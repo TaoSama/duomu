@@ -159,6 +159,7 @@ test("chat selection buttons share a 32px desktop token and a touch-only 44px he
   assert.equal([...app.matchAll(/--qbar-btn-h\s*:/g)].length, 1);
   assert.doesNotMatch(skins, /--qbar-btn-h\s*:/, "Codex, Linear and Kami inherit the base value");
   assert.match(quotes, /\.qbar\.chat-quote-bar button\s*\{\s*height: var\(--qbar-btn-h\)/);
+  assert.match(quotes, /@media \(pointer: coarse\)\s*\{\s*\.qbar\.chat-quote-bar button\s*\{\s*height: 44px;\s*\}\s*\}/);
   const mobile = quotes.split(`@media ${narrow}`)[1];
   assert.match(mobile, /\.qbar\.chat-quote-bar button\s*\{\s*height: 44px;/);
   assert.deepEqual(findDesktopTouchSizes(quotes), []);

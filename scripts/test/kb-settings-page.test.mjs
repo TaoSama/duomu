@@ -140,6 +140,57 @@ test("immediate settings edits use the version returned after switching the exte
   }
 });
 
+test("configureKBEnabled succeeds even if the follow-up settings refresh fails", async () => {
+  const { shared } = modelCardFixture();
+  const orig = shared.api;
+  shared.api = (path, opts) => {
+    if (path === "/api/ext/kb") return Promise.resolve({ ok: true, enabled: true });
+    if (path === "/api/super/kb/settings" && !opts?.body) return Promise.reject(new Error("transient refresh error"));
+    return orig(path, opts);
+  };
+  const result = await shared.configureKBEnabled(true);
+  assert.deepEqual(result, { ok: true, enabled: true });
+});
+
+test("a failed KB toggle does not abort concurrent auto-fade or model saves", async () => {
+  for (const changeModel of [false, true]) {
+    const { shared, panel, fields, settle } = modelCardFixture();
+    const settings = { enabled: true, auto_fade: true, version: 5, provider_id: "sample", model: "first" };
+    let rejectToggle;
+    const saves = [];
+    const orig = shared.api;
+    shared.api = (path, opts) => {
+      if (path === "/api/ext/small-model/providers") return Promise.resolve({ providers: [{ id: "sample", models: ["first", "second"] }] });
+      if (path === "/api/ext/kb") return new Promise((_, reject) => {
+        rejectToggle = () => reject(new Error("toggle failed"));
+      });
+      if (path === "/api/super/kb/settings" && !opts?.body) return Promise.resolve({ settings: { ...settings } });
+      if (path === "/api/super/kb/settings" || path === "/api/super/kb/model") {
+        saves.push(opts.body);
+        return Promise.resolve({ settings: { ...settings, ...opts.body, version: 6 } });
+      }
+      return orig(path, opts);
+    };
+    await shared.mountKBSettingsPanel(panel);
+    await settle();
+    const model = fields.get("#kb-model-name");
+    model.value = "second";
+    model.change();
+
+    const toggle = shared.configureKBEnabled(false).catch((err) => err);
+    const save = changeModel ? fields.get("#kb-model-save").click() : shared.postKBSettings({ auto_fade: false });
+    await settle();
+    assert.equal(saves.length, 0);
+    rejectToggle();
+    const [toggleErr] = await Promise.all([toggle, save]);
+    assert.match(toggleErr.message, /toggle failed/);
+    assert.equal(saves.length, 1);
+    assert.equal(saves[0].version, 5);
+    if (changeModel) assert.equal(saves[0].model, "second");
+    else assert.equal(saves[0].auto_fade, false);
+  }
+});
+
 function modelCardFixture() {
   const pollers = [];
   const f = rulesFixture({ schedule: (callback) => pollers.push(callback) });

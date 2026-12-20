@@ -121,6 +121,19 @@ async function fromShell(key, req) {
   const hit = await c.match(key);
   if (hit) return hit;
   // Not kept yet (KaTeX fonts, versioned icons, or the cache was cleared on sign-out).
+  if (key === SHELL_PAGE) {
+    const res = await fetch(SHELL_PAGE, { cache: "reload" });
+    if (res.ok) {
+      try {
+        await c.put(key, res.clone());
+      } catch (err) {
+        console.warn("updating shell cache:", err);
+      }
+      return res;
+    }
+    if (res.status === 409) return fetch(req);
+    return res;
+  }
   const pathname = new URL(req.url).pathname;
   try {
     const res = await fetch(req);

@@ -240,8 +240,14 @@
   padding: 1px 7px; border-radius: 999px;
   border: var(--bw) solid var(--line); background: var(--bg-2);
   color: var(--t-secondary); font-size: var(--fs-tiny); line-height: 1.5;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  overflow: hidden; white-space: nowrap;
 }
+.kb-cite-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kb-cite .kb-tile.sm { width: 18px; height: 18px; border-radius: 50%; }
+.kb-cite .kb-tile.sm .ico { width: 11px; height: 11px; }
+.kb-cite .kb-ava-wrap.sm .inbox-ava { width: 18px; height: 18px; font-size: var(--fs-micro); }
+.kb-cite .kb-ava-wrap.sm .inbox-ava > svg { width: 11px; height: 11px; }
+.kb-cite .kb-ava-wrap.sm .inbox-ava > .src-logo { display: none; }
 button.kb-cite { cursor: pointer; }
 button.kb-cite:hover { border-color: var(--line-2); color: var(--fg); background: var(--bg-3); }
 .kb-folded {

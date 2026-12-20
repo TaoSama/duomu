@@ -501,16 +501,31 @@ func (s *Server) kbMap(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) decorateKBMapSources(ctx context.Context, topics []kbMapTopic) error {
+	return s.decorateKBMapSourcesWith(ctx, topics, nil, nil)
+}
+
+func (s *Server) decorateKBMapSourcesWith(ctx context.Context, topics []kbMapTopic, cached map[string]kbPortrait, checked map[string]bool) error {
 	var targets []kbPortraitTarget
 	for _, topic := range topics {
 		for _, link := range topic.Links {
+			if _, ok := cached[link.ID]; ok || checked[link.ID] {
+				continue
+			}
 			targets = append(targets, kbPortraitTarget{link.ID, link.Kind})
 		}
 	}
-	portraits, err := s.loadKBPortraits(ctx, targets)
+	var portraits map[string]kbPortrait
+	var err error
+	if len(targets) > 0 {
+		portraits, err = s.loadKBPortraits(ctx, targets)
+	}
 	for _, topic := range topics {
 		for i := range topic.Links {
-			topic.Links[i].Portrait = portraits[topic.Links[i].ID]
+			if p, ok := cached[topic.Links[i].ID]; ok {
+				topic.Links[i].Portrait = p
+			} else if p, ok := portraits[topic.Links[i].ID]; ok {
+				topic.Links[i].Portrait = p
+			}
 		}
 	}
 	return err

@@ -887,3 +887,37 @@ test("Base items use the Bitable icon and keep the document card as an external 
   assert.match(html, /data-ext="larkx" data-kind="doc" data-doc-type="bitable"/);
   assert.doesNotMatch(html, /data-kb-reader-links=/);
 });
+
+test("citation pills wrap source names for ellipsis truncation and size avatars without clipping", async () => {
+  const { shared, hosts, routes } = harness();
+  const project = { object_id: "proj-cite", kind: "project", title: "Cite project" };
+  routes["/api/kb/entries/proj-cite"] = () => ({ entry: project, provenance: [], links: [] });
+  routes["/api/kb/entries/proj-cite/timeline"] = () => ({
+    entries: [
+      { created_at: 1700000000, entry_text: "Shipped", source_id: "chat-1", source_kind: "chat", source_name: "Very Long Group Name That Should Truncate Cleanly", source_ext: "larkx", portrait: { chat_kind: "group" } },
+      { created_at: 1700000100, entry_text: "Noted", source_name: "Unlinked Long Source Name" },
+    ],
+  });
+  await shared.renderKBDetail("proj-cite");
+  const projHTML = hosts.get("kb-detail-col").innerHTML;
+  assert.match(projHTML, /<button type="button" class="kb-cite" data-kb-open-link="chat-1">[\s\S]*?<span class="kb-cite-name">Very Long Group Name That Should Truncate Cleanly<\/span><\/button>/);
+  assert.match(projHTML, /<span class="kb-cite"><span class="kb-cite-name">Unlinked Long Source Name<\/span><\/span>/);
+
+  const topic = { object_id: "topic-cite", kind: "topic", title: "Cite topic" };
+  routes["/api/kb/entries/topic-cite"] = () => ({
+    entry: topic,
+    topic: {
+      id: "topic-cite",
+      links: [{ id: "chat-1", kind: "chat", name: "Long Topic Source Name", portrait: { chat_kind: "group" } }],
+      points: [{ id: "p1", path: [], kind: "fact", text: "Key fact", sources: [{ id: "chat-1", kind: "chat" }] }],
+    },
+  });
+  await shared.renderKBDetail("topic-cite");
+  const topicHTML = hosts.get("kb-detail-col").innerHTML;
+  assert.match(topicHTML, /<button type="button" class="kb-cite" data-kb-open-link="chat-1">[\s\S]*?<span class="kb-cite-name">Long Topic Source Name<\/span><\/button>/);
+
+  const css = readWeb("app-kb.css");
+  assert.match(css, /\.kb-cite-name\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;/);
+  assert.match(css, /\.kb-cite\s+\.kb-ava-wrap\.sm\s+\.inbox-ava\s*\{[^}]*width:\s*18px;[^}]*height:\s*18px;/);
+  assert.match(css, /\.kb-cite\s+\.kb-ava-wrap\.sm\s+\.inbox-ava\s*>\s*\.src-logo\s*\{\s*display:\s*none;\s*\}/);
+});

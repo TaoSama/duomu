@@ -347,8 +347,8 @@ duomuApp.register(function* (shared) {
       const fullT = h().formatFullTime(row.created_at);
       const srcHTML = row.source_name
         ? (row.source_id
-          ? `<button type="button" class="kb-cite" data-kb-open-link="${esc(row.source_id)}">${row.portrait ? shared.kbTileHTML({ kind: row.source_kind, title: row.source_name, source: row.source_ext ? "ext:" + row.source_ext : "", portrait: row.portrait }, "sm") : ""}${esc(row.source_name)}</button>`
-          : `<span class="kb-cite">${esc(row.source_name)}</span>`)
+          ? `<button type="button" class="kb-cite" data-kb-open-link="${esc(row.source_id)}">${row.portrait ? shared.kbTileHTML({ kind: row.source_kind, title: row.source_name, source: row.source_ext ? "ext:" + row.source_ext : "", portrait: row.portrait }, "sm") : ""}<span class="kb-cite-name">${esc(row.source_name)}</span></button>`
+          : `<span class="kb-cite"><span class="kb-cite-name">${esc(row.source_name)}</span></span>`)
         : "";
       return `<div class="kb-tl-row">
         <time class="kb-tl-time"${fullT ? ` title="${esc(fullT)}"` : ""}>${esc(shortT || "—")}</time>
@@ -378,7 +378,7 @@ duomuApp.register(function* (shared) {
       const metaParts = [];
       if (p.when) metaParts.push(`<span>${esc(p.when)}</span>`);
       for (const s of srcs) {
-        metaParts.push(`<button type="button" class="kb-cite" data-kb-open-link="${esc(s.id)}">${s.portrait ? shared.kbTileHTML({ kind: s.kind, title: s.name, portrait: s.portrait }, "sm") : ""}${esc(s.name)}</button>`);
+        metaParts.push(`<button type="button" class="kb-cite" data-kb-open-link="${esc(s.id)}">${s.portrait ? shared.kbTileHTML({ kind: s.kind, title: s.name, portrait: s.portrait }, "sm") : ""}<span class="kb-cite-name">${esc(s.name)}</span></button>`);
       }
       return `<div class="kb-pt">
         <span class="kb-badge ${badgeCls}">${esc(layout.pointKindLabel(p.kind))}</span>

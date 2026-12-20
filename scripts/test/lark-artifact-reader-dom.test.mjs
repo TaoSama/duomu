@@ -595,3 +595,54 @@ test("403 permission apply submits selected level and remark, handles errors and
   bodyHTML = h.root.querySelector("[data-lk-body]").innerHTML;
   assert.match(bodyHTML, /data-lk-perm-submit/);
 });
+
+test("mountHTMLBlocks strips noscript along with script and navigation attributes", () => {
+  const h = loadReaderHarness();
+  const selectors = [];
+  const removed = [];
+  const strippedAttrs = [];
+  const origCreate = h.document.createElement.bind(h.document);
+  h.document.createElement = (tag) => {
+    const node = origCreate(tag);
+    if (tag === "template") {
+      let html = "";
+      Object.defineProperty(node, "innerHTML", {
+        get: () => html,
+        set: (v) => { html = String(v); },
+      });
+      node.content = {
+        querySelectorAll(sel) {
+          selectors.push(sel);
+          if (sel.includes("noscript")) {
+            return [{
+              remove() {
+                removed.push("noscript");
+                html = html.replace(/<noscript[\s\S]*?<\/noscript>/gi, "");
+              },
+            }];
+          }
+          if (sel === "a, area") {
+            return [{
+              removeAttribute(attr) { strippedAttrs.push(attr); },
+            }];
+          }
+          return [];
+        },
+      };
+    }
+    return node;
+  };
+  const frame = new FakeNode("iframe");
+  const source = new FakeNode("template");
+  source.previousElementSibling = frame;
+  source.content = { textContent: "<p>ok</p><noscript><meta http-equiv=\"refresh\" content=\"0;url=https://bad.example\"></noscript>" };
+  const body = new FakeNode("div");
+  body.querySelectorAll = (sel) => (sel === "template[data-lk-html]" ? [source] : []);
+
+  h.context.duomuLarkCore.mountHTMLBlocks(body);
+  assert.ok(selectors.some((sel) => /\bnoscript\b/.test(sel)), `expected noscript in sanitize selector, got ${selectors.join(" | ")}`);
+  assert.deepEqual(removed, ["noscript"]);
+  assert.deepEqual(strippedAttrs, ["href", "xlink:href"]);
+  assert.doesNotMatch(frame.srcdoc, /<noscript/i);
+  assert.match(frame.srcdoc, /<p>ok<\/p>/);
+});

@@ -54,6 +54,9 @@
   /* The toolbar follows the full-screen conversation drawer in the DOM. */
   .qbar.chat-quote-bar { z-index: 49; }
 }
+@media (pointer: coarse) {
+  .qbar.chat-quote-bar button { height: 44px; }
+}
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .qbar.chat-quote-bar {
     right: auto;

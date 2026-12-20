@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -128,8 +129,8 @@ func (s *Server) kbDocumentReader(ctx context.Context, obj *kbObject, item *kbIt
 	if len(refs) == 0 {
 		return nil, nil
 	}
-	var lookups []kbSourceLookup
 	seen := map[string]bool{}
+	budget := kbSourceLookupLimit
 	for _, link := range links {
 		if link.Kind != kbKindChat || link.From != obj.ID || link.Relation != kbDerivedLinkRelation || link.State != kbLinkActive {
 			continue
@@ -141,42 +142,118 @@ func (s *Server) kbDocumentReader(ctx context.Context, obj *kbObject, item *kbIt
 		if err != nil {
 			return nil, err
 		}
-		events, err := storedKBEventsForObject(db, link.TargetID)
+		lookups, err := kbDocumentReaderCandidates(ctx, db, link.TargetID, src, refs, seen, ref, budget)
 		if err != nil {
 			return nil, err
 		}
-		for _, ev := range slices.Backward(events) {
-			if ev.Source != src || ev.MsgID == "" || !refs[ev.Ref] || seen[ev.Ref] {
-				continue
-			}
-			if !slices.ContainsFunc(kbExtractFeishuItems(ev), func(found kbExtractedItem) bool {
-				return found.CanonicalURL == ref.canonical
-			}) {
-				continue
-			}
-			seen[ev.Ref] = true
-			line := &kbEvent{Source: src, Ref: ev.Ref, MsgID: ev.MsgID, Text: ref.canonical}
-			lookups = append(lookups, kbSourceLookup{Source: src, Ref: ev.Ref, Locator: ev.MsgID, Line: line})
-			if len(lookups) == kbSourceLookupLimit {
-				break
+		if len(lookups) == 0 {
+			continue
+		}
+		budget -= len(lookups)
+		rows, err := s.lookupKBSources(ctx, lookups)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if proof := row.ReaderLinks[ref.canonical]; row.Conv != nil && proof != "" {
+				return &kbDocumentReaderSource{Conv: row.Conv.ID, MessageID: row.Locator,
+					Links: map[string]string{ref.canonical: proof}}, nil
 			}
 		}
-		if len(lookups) == kbSourceLookupLimit {
+		if budget <= 0 {
 			break
 		}
 	}
-	if len(lookups) == 0 {
+	return nil, nil
+}
+
+func kbDocumentReaderCandidates(ctx context.Context, db *sql.DB, objectID, src string, refs, seen map[string]bool, ref larkArtifactRef, limit int) ([]kbSourceLookup, error) {
+	if limit <= 0 {
 		return nil, nil
 	}
-	rows, err := s.lookupKBSources(ctx, lookups)
+	refRows, err := db.QueryContext(ctx, `SELECT DISTINCT ref FROM kb_receipts WHERE object_id=? AND source=?`, objectID, src)
 	if err != nil {
 		return nil, err
 	}
-	for _, row := range rows {
-		if proof := row.ReaderLinks[ref.canonical]; row.Conv != nil && proof != "" {
-			return &kbDocumentReaderSource{Conv: row.Conv.ID, MessageID: row.Locator,
-				Links: map[string]string{ref.canonical: proof}}, nil
+	var chatRefs []string
+	for refRows.Next() {
+		var r string
+		if err := refRows.Scan(&r); err != nil {
+			refRows.Close()
+			return nil, err
+		}
+		if refs[r] && !seen[r] {
+			chatRefs = append(chatRefs, r)
 		}
 	}
-	return nil, nil
+	if err := refRows.Err(); err != nil {
+		refRows.Close()
+		return nil, err
+	}
+	refRows.Close()
+	if len(chatRefs) == 0 {
+		return nil, nil
+	}
+
+	args := make([]any, 0, len(chatRefs)+2)
+	args = append(args, src)
+	for _, r := range chatRefs {
+		args = append(args, r)
+	}
+	args = append(args, ref.token)
+	rows, err := db.QueryContext(ctx, `SELECT payload_json FROM kb_outbox
+		WHERE source=? AND ref IN (`+placeholders(len(chatRefs))+`)
+			AND `+storedOutboxClause+` AND instr(payload_json, ?)>0
+		ORDER BY created_at DESC, event_id DESC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	var payloads []string
+	for rows.Next() {
+		var payload string
+		if err := rows.Scan(&payload); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		payloads = append(payloads, payload)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+
+	var lookups []kbSourceLookup
+	remainingRefs := len(chatRefs)
+	for _, payload := range payloads {
+		var ev kbEvent
+		if err := json.Unmarshal([]byte(payload), &ev); err != nil {
+			continue
+		}
+		if ev.Source != src || ev.MsgID == "" || !refs[ev.Ref] || seen[ev.Ref] {
+			continue
+		}
+		if !slices.ContainsFunc(kbExtractFeishuItems(ev), func(found kbExtractedItem) bool {
+			return found.CanonicalURL == ref.canonical
+		}) {
+			continue
+		}
+		var owned int
+		err := db.QueryRowContext(ctx, `SELECT 1 FROM kb_receipts WHERE source=? AND ref=? AND line_hash=? AND object_id=?`,
+			ev.Source, ev.Ref, kbHash(ev.Source, ev.Ref, ev.MsgID, ev.Text), objectID).Scan(&owned)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		seen[ev.Ref] = true
+		remainingRefs--
+		line := &kbEvent{Source: src, Ref: ev.Ref, MsgID: ev.MsgID, Text: ref.canonical}
+		lookups = append(lookups, kbSourceLookup{Source: src, Ref: ev.Ref, Locator: ev.MsgID, Line: line})
+		if len(lookups) == limit || remainingRefs == 0 {
+			break
+		}
+	}
+	return lookups, nil
 }

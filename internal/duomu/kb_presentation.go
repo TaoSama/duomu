@@ -82,10 +82,11 @@ func (s *Server) loadKBPortraits(ctx context.Context, targets []kbPortraitTarget
 			}
 			lookup.Ref, lookup.Locator, lookup.Line = ev.Ref, ev.MsgID, &ev
 		}
-		if kinds[src.id] == kbKindDoc {
+		if kinds[src.id] == kbKindDoc && src.itemURL != "" {
 			if ref, ok := parseLarkArtifact(src.itemURL); ok {
 				out[src.id] = kbPortrait{DocType: ref.kind}
 			}
+			continue
 		}
 		lookups = append(lookups, lookup)
 		owners = append(owners, src)

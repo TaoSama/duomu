@@ -59,6 +59,7 @@ type Server struct {
 	larkArtifactRun     larkCommandRunner
 	larkWhoamiRun       larkCommandRunner
 	larkMedia           larkMediaGrants
+	inboxMediaPrune     inboxMediaPruner
 	larkLookups         larkLookupCache
 	larkPerm            larkPermState
 	taskProjectScan     sync.Mutex

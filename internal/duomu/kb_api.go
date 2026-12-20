@@ -317,7 +317,7 @@ func (s *Server) kbEntryDetail(w http.ResponseWriter, r *http.Request) {
 	for _, link := range links {
 		targets = append(targets, kbPortraitTarget{link.TargetID, link.Kind})
 	}
-	portraits, err := s.loadKBPortraits(r.Context(), targets)
+	portraits, portraitsErr := s.loadKBPortraits(r.Context(), targets)
 	resp := map[string]any{
 		"entry":      view,
 		"meta":       kbEntityMetaToView(meta),
@@ -332,7 +332,7 @@ func (s *Server) kbEntryDetail(w http.ResponseWriter, r *http.Request) {
 			logKBPresentationError(part, err)
 		}
 	}
-	markPartial("portraits", err)
+	markPartial("portraits", portraitsErr)
 	if item != nil {
 		resp["item"] = item
 		source, err := s.kbDocumentReader(r.Context(), &view.kbObject, item, prov, links)
@@ -346,7 +346,14 @@ func (s *Server) kbEntryDetail(w http.ResponseWriter, r *http.Request) {
 		markPartial("topic", err)
 		if topic != nil {
 			resp["topic"] = topic
-			markPartial("topic portraits", s.decorateKBMapSources(r.Context(), []kbMapTopic{*topic}))
+			var checked map[string]bool
+			if portraitsErr == nil {
+				checked = make(map[string]bool, len(targets))
+				for _, target := range targets {
+					checked[target.id] = true
+				}
+			}
+			markPartial("topic portraits", s.decorateKBMapSourcesWith(r.Context(), []kbMapTopic{*topic}, portraits, checked))
 		}
 	}
 	w.Header().Set("Cache-Control", "no-store")

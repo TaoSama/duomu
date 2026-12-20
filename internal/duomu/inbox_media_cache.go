@@ -26,8 +26,47 @@ const (
 	inboxMediaStreamMost    = 100 << 20
 	inboxMediaCacheTTL      = 24 * time.Hour
 	inboxMediaCacheMaxBytes = 512 << 20
+	inboxMediaPruneCooldown = 30 * time.Second
 	inboxMediaShards        = 16
 )
+
+type inboxMediaPruner struct {
+	mu      sync.Mutex
+	running bool
+	lastAt  time.Time
+	wg      sync.WaitGroup
+	pruneFn func(string)
+}
+
+func (s *Server) scheduleInboxMediaPrune(dir string) {
+	if dir == "" {
+		return
+	}
+	p := &s.inboxMediaPrune
+	now := time.Now()
+	p.mu.Lock()
+	if p.running || (!p.lastAt.IsZero() && now.Sub(p.lastAt) < inboxMediaPruneCooldown) {
+		p.mu.Unlock()
+		return
+	}
+	p.running = true
+	p.lastAt = now
+	fn := p.pruneFn
+	if fn == nil {
+		fn = pruneInboxMediaCache
+	}
+	p.wg.Add(1)
+	p.mu.Unlock()
+	go func() {
+		defer func() {
+			p.mu.Lock()
+			p.running = false
+			p.mu.Unlock()
+			p.wg.Done()
+		}()
+		fn(dir)
+	}()
+}
 
 var inboxMediaCacheHex = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
@@ -136,8 +175,11 @@ func (s *Server) inboxMediaOpen(ctx context.Context, c InboxConv, run *extRun, m
 		run.mu.Lock()
 		machine := run.set.Machine
 		run.mu.Unlock()
+		wrote := true
 		if machine == "" {
-			if err := s.stageLocalExtMedia(c.Ext, blob.Path, cachePath); err != nil {
+			var err error
+			wrote, err = s.stageLocalExtMedia(c.Ext, blob.Path, cachePath)
+			if err != nil {
 				return nil, nil, "", http.StatusBadGateway, err.Error()
 			}
 		} else {
@@ -145,7 +187,9 @@ func (s *Server) inboxMediaOpen(ctx context.Context, c InboxConv, run *extRun, m
 				return nil, nil, "", http.StatusBadGateway, err.Error()
 			}
 		}
-		pruneInboxMediaCache(cacheDir)
+		if wrote {
+			s.scheduleInboxMediaPrune(cacheDir)
+		}
 		f, err := os.Open(cachePath)
 		if err != nil {
 			return nil, nil, "", http.StatusBadGateway, "无法打开已缓存的附件"
@@ -161,14 +205,23 @@ func (s *Server) inboxMediaOpen(ctx context.Context, c InboxConv, run *extRun, m
 		return nil, nil, "", http.StatusBadGateway, "附件内容无效"
 	}
 	if cachePath != "" && os.MkdirAll(cacheDir, 0o700) == nil {
-		if writeInboxCacheBytes(cachePath, data) == nil {
-			pruneInboxMediaCache(cacheDir)
-			if f, err := os.Open(cachePath); err == nil {
-				return f, nil, blob.Mime, http.StatusOK, ""
-			}
+		if wrote, err := syncInboxCacheBytes(cachePath, data); err == nil && wrote {
+			s.scheduleInboxMediaPrune(cacheDir)
 		}
 	}
 	return nil, data, blob.Mime, http.StatusOK, ""
+}
+
+func syncInboxCacheBytes(cachePath string, data []byte) (bool, error) {
+	if fi, err := os.Stat(cachePath); err == nil && fi.Mode().IsRegular() && fi.Size() == int64(len(data)) {
+		now := time.Now()
+		_ = os.Chtimes(cachePath, now, now)
+		return false, nil
+	}
+	if err := writeInboxCacheBytes(cachePath, data); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func writeInboxCacheBytes(cachePath string, data []byte) error {
@@ -211,44 +264,52 @@ func openFreshCacheFile(p string, limit int64) *os.File {
 	return f
 }
 
-func (s *Server) stageLocalExtMedia(extID, extPath, cachePath string) error {
+func (s *Server) stageLocalExtMedia(extID, extPath, cachePath string) (bool, error) {
 	allowedRoot := filepath.Join(extDir(s.ext.home, extID), "data", "media-cache")
 	realRoot, err := filepath.EvalSymlinks(allowedRoot)
 	if err != nil {
-		return fmt.Errorf("附件缓存目录不可用")
+		return false, fmt.Errorf("附件缓存目录不可用")
 	}
 	realSrc, err := filepath.EvalSymlinks(extPath)
 	if err != nil {
-		return fmt.Errorf("找不到已缓存的飞书附件")
+		return false, fmt.Errorf("找不到已缓存的飞书附件")
 	}
 	rel, err := filepath.Rel(realRoot, realSrc)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-		return fmt.Errorf("附件路径越界")
+		return false, fmt.Errorf("附件路径越界")
 	}
 	fi, err := os.Stat(realSrc)
 	if err != nil || !fi.Mode().IsRegular() || fi.Size() <= 0 || fi.Size() > inboxMediaStreamMost {
-		return fmt.Errorf("附件内容无效或超过 100 MB 上限")
+		return false, fmt.Errorf("附件内容无效或超过 100 MB 上限")
+	}
+	if cacheFI, err := os.Stat(cachePath); err == nil && os.SameFile(cacheFI, fi) {
+		now := time.Now()
+		_ = os.Chtimes(cachePath, now, now)
+		return false, nil
 	}
 	// Prefer a zero-copy hardlink into the hub cache; fall back to streaming copy.
 	tmp, err := os.CreateTemp(filepath.Dir(cachePath), ".inbox-media-*")
 	if err != nil {
-		return fmt.Errorf("无法写入附件缓存")
+		return false, fmt.Errorf("无法写入附件缓存")
 	}
 	tmpPath := tmp.Name()
 	tmp.Close()
 	_ = os.Remove(tmpPath)
 	if err := os.Link(realSrc, tmpPath); err == nil {
 		if err := os.Rename(tmpPath, cachePath); err == nil {
-			return nil
+			return true, nil
 		}
 		_ = os.Remove(tmpPath)
 	}
 	src, err := os.Open(realSrc)
 	if err != nil {
-		return fmt.Errorf("无法读取附件")
+		return false, fmt.Errorf("无法读取附件")
 	}
 	defer src.Close()
-	return writeCacheStream(src, cachePath)
+	if err := writeCacheStream(src, cachePath); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // validateRemoteExtMediaPath confines a remote node extension media path to

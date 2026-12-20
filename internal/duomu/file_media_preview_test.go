@@ -467,4 +467,139 @@ func TestInboxMediaPathModeImageRevalidates304(t *testing.T) {
 		t.Fatalf("expected 304 for path-mode image revalidation, got code=%d body=%d etag2=%q",
 			w2.Code, w2.Body.Len(), w2.Header().Get("ETag"))
 	}
+	sp.s.inboxMediaPrune.wg.Wait()
+}
+
+func TestInboxMediaImageCacheSkipsRewriteAndPrunesAsyncWithCooldown(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	man := fakeManifest("fake", "receive")
+	man.Contributes.Connector.Capabilities = append(man.Contributes.Connector.Capabilities, capInboxRecent)
+	c, _, err := h.fileIncoming(man, incomingMsg{Chat: "c_img_opt", ID: "m1", At: time.Now(), Live: true, Text: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pngA := []byte("\x89PNG\r\n\x1a\ninline-image-alpha")
+	pngB := []byte("\x89PNG\r\n\x1a\ninline-image-beta-longer")
+	pngC := []byte("\x89PNG\r\n\x1a\ninline-image-gamma")
+
+	hubConn, sourceConn := net.Pipe()
+	t.Cleanup(func() { hubConn.Close(); sourceConn.Close() })
+	srvPeer := extproto.NewPeer(sourceConn, sourceConn, "p", func(_ context.Context, _ string, params json.RawMessage) (any, error) {
+		var req extproto.InboxMediaRequest
+		_ = json.Unmarshal(params, &req)
+		data := pngA
+		if req.Key == "k_b" {
+			data = pngB
+		} else if req.Key == "k_c" {
+			data = pngC
+		}
+		return extproto.Blob{Data: base64.StdEncoding.EncodeToString(data), Mime: "image/png"}, nil
+	}, nil)
+	go srvPeer.Serve(t.Context())
+	run := &extRun{h: h, man: man, peer: extproto.NewPeer(hubConn, hubConn, "h", nil, nil), proc: extProcState{State: extRunning}}
+	go run.peer.Serve(t.Context())
+	h.mu.Lock()
+	h.cat["fake"] = man
+	h.runs["fake"] = run
+	h.mu.Unlock()
+	t.Cleanup(func() {
+		sp.s.inboxMediaPrune.wg.Wait()
+		h.mu.Lock()
+		delete(h.runs, "fake")
+		h.mu.Unlock()
+	})
+
+	var pruneCalls atomic.Int32
+	sp.s.inboxMediaPrune.pruneFn = func(dir string) {
+		pruneCalls.Add(1)
+		pruneInboxMediaCache(dir)
+	}
+
+	get := func(key, etag string) *httptest.ResponseRecorder {
+		q := url.Values{
+			"id": {c.ID}, "message": {"m1"}, "key": {key}, "kind": {"image"},
+			"sig": {sp.s.inboxMediaSig(c.ID, "m1", key, "image")},
+		}
+		req := httptest.NewRequest(http.MethodGet, "/api/inbox/media?"+q.Encode(), nil)
+		if etag != "" {
+			req.Header.Set("If-None-Match", etag)
+		}
+		w := httptest.NewRecorder()
+		sp.s.inboxMedia(w, req)
+		return w
+	}
+
+	// First request populates cache and schedules one async prune.
+	w1 := get("k_a", "")
+	tag := w1.Header().Get("ETag")
+	if w1.Code != http.StatusOK || tag == "" || !bytes.Equal(w1.Body.Bytes(), pngA) {
+		t.Fatalf("first image: code=%d etag=%q len=%d", w1.Code, tag, w1.Body.Len())
+	}
+	sp.s.inboxMediaPrune.wg.Wait()
+	if got := pruneCalls.Load(); got != 1 {
+		t.Fatalf("prune calls after first write = %d, want 1", got)
+	}
+
+	cachePath := filepath.Join(sp.s.inboxMediaCacheDir(), inboxMediaCacheKey(c.ID, "m1", inboxMediaCacheResource("image", "k_a")))
+	fi1, err := os.Stat(cachePath)
+	if err != nil {
+		t.Fatalf("cached file missing: %v", err)
+	}
+	oldTime := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(cachePath, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// Revalidation (304) must not rewrite the temp file/inode or re-prune, while refreshing mtime.
+	w2 := get("k_a", tag)
+	if w2.Code != http.StatusNotModified || w2.Body.Len() != 0 {
+		t.Fatalf("expected 304 on revalidation, got code=%d body=%d", w2.Code, w2.Body.Len())
+	}
+	sp.s.inboxMediaPrune.wg.Wait()
+	fi2, err := os.Stat(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(fi1, fi2) {
+		t.Fatalf("expected cache hit to reuse existing file inode without temp rewrite")
+	}
+	if !fi2.ModTime().After(oldTime) {
+		t.Fatalf("expected cache hit mtime to refresh beyond %v, got %v", oldTime, fi2.ModTime())
+	}
+	if got := pruneCalls.Load(); got != 1 {
+		t.Fatalf("prune calls after cache hit = %d, want 1", got)
+	}
+
+	// Online inline image returns memory bytes directly without reopening the disk file.
+	f, mem, _, status, msg := sp.s.inboxMediaOpen(context.Background(), c, run, "m1", "k_a", "image")
+	if status != http.StatusOK || f != nil || !bytes.Equal(mem, pngA) {
+		t.Fatalf("online inline open = file:%v memLen:%d status:%d msg:%s", f, len(mem), status, msg)
+	}
+	// Offline mode still reads from the persisted disk cache.
+	f, mem, _, status, msg = sp.s.inboxMediaOpen(context.Background(), c, nil, "m1", "k_a", "image")
+	if status != http.StatusOK || f == nil || mem != nil {
+		t.Fatalf("offline open = file:%v memLen:%d status:%d msg:%s", f, len(mem), status, msg)
+	}
+	_ = f.Close()
+
+	// Another distinct write inside the cooldown window does not trigger another prune scan.
+	if w := get("k_b", ""); w.Code != http.StatusOK {
+		t.Fatalf("second distinct image: %d", w.Code)
+	}
+	sp.s.inboxMediaPrune.wg.Wait()
+	if got := pruneCalls.Load(); got != 1 {
+		t.Fatalf("prune calls within cooldown = %d, want 1", got)
+	}
+
+	// After cooldown elapses, the next write schedules a new prune pass.
+	sp.s.inboxMediaPrune.mu.Lock()
+	sp.s.inboxMediaPrune.lastAt = time.Now().Add(-inboxMediaPruneCooldown - time.Second)
+	sp.s.inboxMediaPrune.mu.Unlock()
+	if w := get("k_c", ""); w.Code != http.StatusOK {
+		t.Fatalf("third distinct image: %d", w.Code)
+	}
+	sp.s.inboxMediaPrune.wg.Wait()
+	if got := pruneCalls.Load(); got != 2 {
+		t.Fatalf("prune calls after cooldown = %d, want 2", got)
+	}
 }

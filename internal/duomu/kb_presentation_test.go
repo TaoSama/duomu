@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -297,5 +298,295 @@ func TestKBDetailCanceledPortraitIsPartialWithoutErrorLog(t *testing.T) {
 	log.SetOutput(previous)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"partial":true`) || strings.Contains(logs.String(), "knowledge-base: portraits:") {
 		t.Fatalf("canceled portrait: %d %s, logs: %s", rec.Code, rec.Body, &logs)
+	}
+}
+
+func TestKBDocumentReaderUsesSQLInstrAndStopsEarly(t *testing.T) {
+	sp, h, _ := kbSourcesEnv(t)
+	src := "ext:" + larkxID
+	now := time.Now()
+	chatA, _, err := h.fileIncoming(fakeManifest(larkxID, "receive"), incomingMsg{
+		Chat: "reader-a", ChatName: "群A", ChatKind: "group", ID: "seed-a", At: now, Live: true, Text: "seed",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatB, _, err := h.fileIncoming(fakeManifest(larkxID, "receive"), incomingMsg{
+		Chat: "reader-b", ChatName: "群B", ChatKind: "group", ID: "seed-b", At: now, Live: true, Text: "seed",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const doc = "https://team.feishu.cn/docx/FastReaderDoc99"
+	for _, ev := range []kbEvent{
+		{Source: src, Ref: chatA.ID, MsgID: "a-noise", ChatKind: "group", Mentioned: true, At: now, Text: "无关消息 FastReaderDoc99 非链接"},
+		{Source: src, Ref: chatA.ID, MsgID: "a-owned", ChatKind: "group", Mentioned: true, At: now.Add(time.Second), Text: "看文档 " + doc},
+		{Source: src, Ref: chatA.ID, MsgID: "a-split", ChatKind: "group", Mentioned: true, At: now.Add(2 * time.Second), Text: "较新但已拆分 " + doc},
+		{Source: src, Ref: chatB.ID, MsgID: "b-owned", ChatKind: "group", Mentioned: true, At: now.Add(3 * time.Second), Text: "备用来源 " + doc},
+	} {
+		if err := sp.kb.ingest.enqueue(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := sp.kb.ingest.drainDue(context.Background(), 100); err != nil {
+		t.Fatal(err)
+	}
+	// Reassign a-split's receipt to another object to simulate a split chat;
+	// kbDocumentReader must ignore it and fall back to the owned a-owned row.
+	splitHash := kbHash(src, chatA.ID, "a-split", "较新但已拆分 "+doc)
+	if _, err := sp.db.Exec(`UPDATE kb_receipts SET object_id='other-split-chat' WHERE source=? AND ref=? AND line_hash=?`,
+		src, chatA.ID, splitHash); err != nil {
+		t.Fatal(err)
+	}
+
+	docID := kbItemObjectID(doc)
+	store := &kbObjectStore{db: sp.db}
+	view, _, item, err := store.getEntryView(docID)
+	if err != nil || item == nil {
+		t.Fatalf("getEntryView: %v, %+v", err, item)
+	}
+	prov, err := sp.s.kbSourceViewsContext(context.Background(), &view.kbObject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	links, err := (&kbCorrect{db: sp.db}).detailedLinks(docID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Ensure chatA's link comes before chatB's link deterministically.
+	var chatAObj, chatBObj string
+	for _, l := range links {
+		if l.Kind != kbKindChat {
+			continue
+		}
+		var cnt int
+		_ = sp.db.QueryRow(`SELECT COUNT(1) FROM kb_receipts WHERE object_id=? AND ref=?`, l.TargetID, chatA.ID).Scan(&cnt)
+		if cnt > 0 {
+			chatAObj = l.TargetID
+		} else {
+			chatBObj = l.TargetID
+		}
+	}
+	if chatAObj == "" || chatBObj == "" {
+		t.Fatalf("expected two linked chat objects, got %+v", links)
+	}
+	orderedLinks := []kbLinkView{
+		{From: docID, TargetID: chatAObj, Kind: kbKindChat, Relation: kbDerivedLinkRelation, State: kbLinkActive},
+		{From: docID, TargetID: chatBObj, Kind: kbKindChat, Relation: kbDerivedLinkRelation, State: kbLinkActive},
+	}
+
+	var mu sync.Mutex
+	var calls [][]kbSourceLookup
+	var dropFirstConv bool
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var lookups []kbSourceLookup
+		if !decode(w, r, &lookups) {
+			return
+		}
+		mu.Lock()
+		calls = append(calls, lookups)
+		drop := dropFirstConv
+		mu.Unlock()
+		rows, err := sp.s.describeKBSourceViews(lookups)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if drop {
+			for i := range rows {
+				if rows[i].Ref == chatA.ID {
+					rows[i].Conv = nil
+					rows[i].ReaderLinks = nil
+				}
+			}
+		}
+		writeJSON(w, http.StatusOK, rows)
+	}))
+	defer hub.Close()
+	grant := "fixture"
+	sources := &kbRemoteSources{node: nodeConfig{Hub: hub.URL}}
+	sources.grant.Store(&grant)
+	sp.s.kbRemoteSources = sources
+	defer func() { sp.s.kbRemoteSources = nil }()
+
+	got, err := sp.s.kbDocumentReader(context.Background(), &view.kbObject, item, prov, orderedLinks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || got.Conv != chatA.ID || got.MessageID != "a-owned" || got.Links[doc] == "" {
+		t.Fatalf("first chat proof = %+v", got)
+	}
+	mu.Lock()
+	firstCallCount := len(calls)
+	mu.Unlock()
+	if firstCallCount != 1 {
+		t.Fatalf("expected early stop after 1 lookup call, got %d (%+v)", firstCallCount, calls)
+	}
+
+	// If the first chat cannot produce a proof, continue to the second chat.
+	mu.Lock()
+	calls = nil
+	dropFirstConv = true
+	mu.Unlock()
+	got, err = sp.s.kbDocumentReader(context.Background(), &view.kbObject, item, prov, orderedLinks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || got.Conv != chatB.ID || got.MessageID != "b-owned" || got.Links[doc] == "" {
+		t.Fatalf("fallback chat proof = %+v", got)
+	}
+	mu.Lock()
+	fallbackCallCount := len(calls)
+	mu.Unlock()
+	if fallbackCallCount != 2 {
+		t.Fatalf("expected 2 lookup calls on fallback, got %d", fallbackCallCount)
+	}
+}
+
+func TestKBPortraitsSkipItemURLRPCAndTopicDetailReusesPortraits(t *testing.T) {
+	sp, h, _ := kbSourcesEnv(t)
+	src := "ext:" + larkxID
+	now := time.Now()
+	chatA, _, err := h.fileIncoming(fakeManifest(larkxID, "receive"), incomingMsg{
+		Chat: "reuse-a", ChatName: "复用群A", ChatKind: "group", Avatar: "https://img.example.com/a.png",
+		ID: "seed-a", At: now, Live: true, Text: "seed",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatB, _, err := h.fileIncoming(fakeManifest(larkxID, "receive"), incomingMsg{
+		Chat: "reuse-b", ChatName: "复用群B", ChatKind: "group", Avatar: "https://img.example.com/b.png",
+		ID: "seed-b", At: now, Live: true, Text: "seed",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const doc = "https://team.feishu.cn/docx/NoLookupDoc"
+	const base = "https://team.feishu.cn/base/NoLookupBase"
+	for _, ev := range []kbEvent{
+		{Source: src, Ref: chatA.ID, MsgID: "m-a", ChatKind: "group", Mentioned: true, At: now, Text: "文档",
+			View: &extproto.MessageView{Kind: "post", Nodes: []extproto.MessageNode{
+				{Kind: "link-card", URL: doc, Text: "文档"},
+				{Kind: "link-card", URL: base, Text: "多维表"},
+			}}},
+		{Source: src, Ref: chatB.ID, MsgID: "m-b", ChatKind: "group", Mentioned: true, At: now.Add(time.Second), Text: "普通消息"},
+	} {
+		if err := sp.kb.ingest.enqueue(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := sp.kb.ingest.drainDue(context.Background(), 100); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var queriedRefs []string
+	var urlLookupSeen bool
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var lookups []kbSourceLookup
+		if !decode(w, r, &lookups) {
+			return
+		}
+		mu.Lock()
+		for _, l := range lookups {
+			if strings.HasPrefix(l.Locator, "url:") {
+				urlLookupSeen = true
+			}
+			if l.Portrait {
+				queriedRefs = append(queriedRefs, l.Ref)
+			}
+		}
+		mu.Unlock()
+		rows, err := sp.s.describeKBSourceViews(lookups)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, rows)
+	}))
+	defer hub.Close()
+	grant := "fixture"
+	sources := &kbRemoteSources{node: nodeConfig{Hub: hub.URL}}
+	sources.grant.Store(&grant)
+	sp.s.kbRemoteSources = sources
+	defer func() { sp.s.kbRemoteSources = nil }()
+
+	// Part 1: extracted documents with itemURL must not trigger lookupKBSources RPCs.
+	docID, baseID := kbItemObjectID(doc), kbItemObjectID(base)
+	portraits, err := sp.s.loadKBPortraits(context.Background(), []kbPortraitTarget{{docID, kbKindDoc}, {baseID, kbKindDoc}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if portraits[docID] != (kbPortrait{DocType: "docx"}) || portraits[baseID] != (kbPortrait{DocType: "bitable"}) {
+		t.Fatalf("doc portraits = %+v", portraits)
+	}
+	mu.Lock()
+	if urlLookupSeen || len(queriedRefs) != 0 {
+		t.Fatalf("expected 0 RPC lookups for itemURL docs, got urlLookupSeen=%v refs=%v", urlLookupSeen, queriedRefs)
+	}
+	mu.Unlock()
+
+	// Part 2: topic detail reuses already-loaded portraits for overlapping sources.
+	var chatAObj, chatBObj string
+	chats, err := (&kbObjectStore{db: sp.db}).list([]string{kbKindChat}, 10)
+	if err != nil || len(chats) != 2 {
+		t.Fatalf("chats = %+v, %v", chats, err)
+	}
+	for _, ch := range chats {
+		var cnt int
+		_ = sp.db.QueryRow(`SELECT COUNT(1) FROM kb_receipts WHERE object_id=? AND ref=?`, ch.ID, chatA.ID).Scan(&cnt)
+		if cnt > 0 {
+			chatAObj = ch.ID
+		} else {
+			chatBObj = ch.ID
+		}
+	}
+	if _, err := sp.db.Exec(`INSERT INTO kb_objects (object_id,kind,path,title,updated_at) VALUES('topic-reuse',?,'topics/reuse','复用主题',unixepoch())`, kbKindTopic); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp.db.Exec(`INSERT INTO kb_links (from_id,to_id,relation,state,holder,updated_at) VALUES('topic-reuse',?,?,'active','pipeline',unixepoch())`, chatAObj, kbDerivedLinkRelation); err != nil {
+		t.Fatal(err)
+	}
+	sourcesJSON, _ := json.Marshal([]kbMapSourceRef{
+		{Kind: kbKindChat, ID: chatAObj},
+		{Kind: kbKindChat, ID: chatBObj},
+	})
+	if _, err := sp.db.Exec(`INSERT INTO kb_topic_points (topic_id,point_id,path_json,kind,text,sources_json,created_at,updated_at)
+		VALUES('topic-reuse','pt-1','[]','fact','结论',?,unixepoch(),unixepoch())`, string(sourcesJSON)); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/kb/entries/topic-reuse", nil)
+	req.SetPathValue("id", "topic-reuse")
+	rec := httptest.NewRecorder()
+	sp.s.kbEntryDetail(rec, req)
+	var out struct {
+		Partial bool        `json:"partial"`
+		Topic   *kbMapTopic `json:"topic"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil || out.Partial || out.Topic == nil {
+		t.Fatalf("topic detail = %d %s", rec.Code, rec.Body.String())
+	}
+	byID := map[string]kbPortrait{}
+	for _, link := range out.Topic.Links {
+		byID[link.ID] = link.Portrait
+	}
+	if byID[chatAObj].Avatar == "" || byID[chatBObj].Avatar == "" {
+		t.Fatalf("expected both topic source portraits populated, got %+v", out.Topic.Links)
+	}
+	mu.Lock()
+	var countA, countB int
+	for _, ref := range queriedRefs {
+		if ref == chatA.ID {
+			countA++
+		}
+		if ref == chatB.ID {
+			countB++
+		}
+	}
+	mu.Unlock()
+	if countA != 1 || countB != 1 {
+		t.Fatalf("expected overlapping chatA queried once and missing chatB queried once, got countA=%d countB=%d refs=%v",
+			countA, countB, queriedRefs)
 	}
 }

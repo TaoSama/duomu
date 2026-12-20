@@ -359,3 +359,65 @@ test("non-icon precached shell and vendor assets keep pathname key even with ?v=
   assert.equal(await gotIcon.text(), "cached-icon");
   assert.equal(networkCalls, 1);
 });
+
+test("shell cache miss validates build via SHELL_PAGE and does not cache new HTML on 409", async () => {
+  // Same build (200): fetches SHELL_PAGE with cache=reload and populates cache.
+  const sameCalls = [];
+  const sameSW = loadSW({
+    shell: ["/", "/app-core.js"],
+    fetchImpl: async (input, init) => {
+      sameCalls.push([input, init]);
+      return new Response("<html>same-build</html>", { status: 200 });
+    },
+  });
+  let sameResp;
+  sameSW.handlers.fetch({
+    request: { method: "GET", mode: "navigate", url: "https://c.example/?pair=abc" },
+    respondWith: (pending) => { sameResp = pending; },
+  });
+  assert.equal(await (await sameResp).text(), "<html>same-build</html>");
+  assert.equal(sameCalls.length, 1);
+  assert.equal(sameCalls[0][0], "/?__shell=__BUILD__");
+  assert.deepEqual({ ...sameCalls[0][1] }, { cache: "reload" });
+  assert.equal(await sameSW.store.get("/?__shell=__BUILD__").text(), "<html>same-build</html>");
+
+  // Cross-version upgrade (409 on SHELL_PAGE): falls back to live req without poisoning cache.
+  const upgradeCalls = [];
+  const navReq = { method: "GET", mode: "navigate", url: "https://c.example/" };
+  const upgradeSW = loadSW({
+    shell: ["/", "/app-core.js"],
+    fetchImpl: async (input, init) => {
+      upgradeCalls.push([input, init]);
+      if (input === "/?__shell=__BUILD__") return new Response("web build changed", { status: 409 });
+      return new Response("<html>newer-build</html>", { status: 200 });
+    },
+  });
+  let upgradeResp;
+  upgradeSW.handlers.fetch({
+    request: navReq,
+    respondWith: (pending) => { upgradeResp = pending; },
+  });
+  assert.equal(await (await upgradeResp).text(), "<html>newer-build</html>");
+  assert.equal(upgradeCalls.length, 2);
+  assert.equal(upgradeCalls[0][0], "/?__shell=__BUILD__");
+  assert.equal(upgradeCalls[1][0], navReq);
+  assert.equal(upgradeSW.store.has("/?__shell=__BUILD__"), false, "old SW cache must not store newer-build HTML");
+
+  // Non-409 error (503): returns server response directly without caching or retrying req.
+  const errCalls = [];
+  const errSW = loadSW({
+    shell: ["/", "/app-core.js"],
+    fetchImpl: async (input) => {
+      errCalls.push(input);
+      return new Response("restarting", { status: 503 });
+    },
+  });
+  let errResp;
+  errSW.handlers.fetch({
+    request: navReq,
+    respondWith: (pending) => { errResp = pending; },
+  });
+  assert.equal((await errResp).status, 503);
+  assert.equal(errCalls.length, 1);
+  assert.equal(errSW.store.has("/?__shell=__BUILD__"), false);
+});

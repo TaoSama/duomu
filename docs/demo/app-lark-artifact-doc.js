@@ -313,7 +313,7 @@
       const markup = document.createElement("template");
       markup.innerHTML = source.content.textContent;
       // Keep authored HTML and SVG styling inside a read-only document.
-      markup.content.querySelectorAll("script, iframe, frame, object, embed, base, link, meta, title, form").forEach((el) => el.remove());
+      markup.content.querySelectorAll("script, noscript, iframe, frame, object, embed, base, link, meta, title, form").forEach((el) => el.remove());
       markup.content.querySelectorAll("a, area").forEach((el) => {
         el.removeAttribute("href");
         el.removeAttribute("xlink:href");

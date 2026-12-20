@@ -397,7 +397,7 @@ duomuApp.register(function* (shared) {
   function configureKBEnabled(enabled) {
     const toggle = async () => {
       const result = await api.post("/api/ext/kb", { enabled });
-      await loadKBSettingsCard({ fresh: true });
+      await loadKBSettingsCard({ fresh: true }).catch(() => {});
       return result;
     };
     const request = (settingsToggle ?? Promise.resolve()).then(toggle, toggle);
@@ -411,7 +411,7 @@ duomuApp.register(function* (shared) {
   async function kbSettingsForWrite() {
     // An extension switch increments the same configuration version used by
     // the fade and model controls, even when their DOM is kept mounted.
-    while (settingsToggle) await settingsToggle;
+    while (settingsToggle) await settingsToggle.catch(() => {});
     return state.settingsData?.settings;
   }
 
