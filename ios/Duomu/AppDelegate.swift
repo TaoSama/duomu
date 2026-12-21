@@ -8,7 +8,54 @@ extension Notification.Name {
     static let duomuDidReceiveRemoteRefresh = Notification.Name("duomu.apns.refresh")
 }
 
+/// Coordinates UIApplicationDelegate callbacks with `AppState` so early device tokens are
+/// never lost before observers attach and silent-push background wakeups wait for sync +
+/// Live Activity updates before invoking iOS's `fetchCompletionHandler`.
+@MainActor
+final class AppDelegateBridge {
+    static let shared = AppDelegateBridge()
+
+    private(set) var latestDeviceTokenHex: String?
+    var remoteRefreshHandler: (() async -> UIBackgroundFetchResult)?
+
+    private init() {}
+
+    func recordDeviceToken(_ hex: String) {
+        let normalized = hex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return }
+        latestDeviceTokenHex = normalized
+    }
+}
+
+private final class OnceFetchCompletion: @unchecked Sendable {
+    private let lock = NSLock()
+    private var completed = false
+    private let handler: (UIBackgroundFetchResult) -> Void
+
+    init(_ handler: @escaping (UIBackgroundFetchResult) -> Void) {
+        self.handler = handler
+    }
+
+    func finish(_ result: UIBackgroundFetchResult) {
+        let shouldRun = lock.withLock { () -> Bool in
+            guard !completed else { return false }
+            completed = true
+            return true
+        }
+        guard shouldRun else { return }
+        if Thread.isMainThread {
+            handler(result)
+        } else {
+            DispatchQueue.main.async { [handler] in
+                handler(result)
+            }
+        }
+    }
+}
+
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    private static let silentPushWatchdogSeconds: TimeInterval = 25
+
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
@@ -22,6 +69,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
     ) {
         let hex = deviceToken.hexTokenString
+        Task { @MainActor in
+            AppDelegateBridge.shared.recordDeviceToken(hex)
+        }
         NotificationCenter.default.post(
             name: .duomuDidReceiveAPNsDeviceToken,
             object: nil,
@@ -42,8 +92,22 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         didReceiveRemoteNotification userInfo: [AnyHashable: Any],
         fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
     ) {
-        NotificationCenter.default.post(name: .duomuDidReceiveRemoteRefresh, object: nil, userInfo: userInfo)
-        completionHandler(.newData)
+        let once = OnceFetchCompletion(completionHandler)
+        Task { @MainActor in
+            guard let handler = AppDelegateBridge.shared.remoteRefreshHandler else {
+                NotificationCenter.default.post(name: .duomuDidReceiveRemoteRefresh, object: nil, userInfo: userInfo)
+                once.finish(.noData)
+                return
+            }
+
+            let watchdog = Task {
+                try? await Task.sleep(nanoseconds: UInt64(Self.silentPushWatchdogSeconds * 1_000_000_000))
+                once.finish(.failed)
+            }
+            let result = await handler()
+            watchdog.cancel()
+            once.finish(result)
+        }
     }
 
     func userNotificationCenter(

@@ -109,8 +109,8 @@ public struct DuomuLiveContentState: Codable, Hashable, Sendable {
 }
 
 #if canImport(ActivityKit) && os(iOS)
-/// ActivityAttributes struct name matches Hub `apns.DefaultAttributesType = "DuomuActivityAttributes"`.
-/// Remote push-to-start sends `attributes: {"source": "duomu"}` so `source` decodes cleanly with optional fields.
+/// Module-qualified ActivityAttributes type name matches Hub `apns.DefaultAttributesType = "DuomuCore.DuomuActivityAttributes"`.
+/// Remote push-to-start sends `attributes: {"source": "duomu", ...}` so `source` decodes cleanly with optional fields.
 public struct DuomuActivityAttributes: ActivityAttributes {
     public typealias ContentState = DuomuLiveContentState
 

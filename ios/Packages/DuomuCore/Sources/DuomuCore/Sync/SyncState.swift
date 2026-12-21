@@ -43,6 +43,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
 public enum SyncPolicy {
     public static let unauthorizedRecheckDelaySeconds: TimeInterval = 3
     public static let activeResyncIntervalSeconds: TimeInterval = 3
+    public static let recoveryResyncIntervalSeconds: TimeInterval = 10
     public static let idleResyncIntervalSeconds: TimeInterval = 25
     public static let sseReconnectBaseDelaySeconds: TimeInterval = 2
     public static let sseReconnectMaxDelaySeconds: TimeInterval = 30

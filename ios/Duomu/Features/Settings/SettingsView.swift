@@ -78,7 +78,10 @@ struct SettingsView: View {
                                 get: { appState.preferences.liveRunningEnabled },
                                 set: { enabled in
                                     appState.preferences.liveRunningEnabled = enabled
-                                    Task { await appState.refreshLiveActivityAndWidgets(allowStartingNew: true) }
+                                    Task {
+                                        await appState.refreshLiveActivityAndWidgets(allowStartingNew: true)
+                                        await appState.syncAPNsTokens(force: true)
+                                    }
                                 }
                             ),
                             disabled: !appState.preferences.liveActivityEnabled,

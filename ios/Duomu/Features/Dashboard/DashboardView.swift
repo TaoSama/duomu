@@ -442,7 +442,7 @@ struct DashboardView: View {
                     palette: palette
                 )
 
-                if data.blocked.isEmpty {
+                if data.activeBlocked.isEmpty {
                     Text(
                         data.stateFetchedAt != nil
                             ? String(localized: "home.reply.empty", defaultValue: "暂无待回复的会话")
@@ -454,7 +454,7 @@ struct DashboardView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 13)
                 } else {
-                    ForEach(Array(data.blocked.enumerated()), id: \.element.id) { index, pane in
+                    ForEach(Array(data.activeBlocked.enumerated()), id: \.element.id) { index, pane in
                         if index > 0 { DuomuDivider() }
                         Button {
                             selectedPane = pane

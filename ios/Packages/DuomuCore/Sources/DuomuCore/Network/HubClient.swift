@@ -41,6 +41,7 @@ public protocol HubTransportProtocol: AutoPickReceiptSource, Sendable {
     func pair(origin: String, code: String, deviceName: String) async throws -> HubCredentials
     func verifySession(_ credentials: HubCredentials) async throws
     func fetchDashboard(_ credentials: HubCredentials) async throws -> Dashboard
+    func fetchDashboard(_ credentials: HubCredentials, previous: Dashboard?) async throws -> Dashboard
     func fetchDecisionDetail(_ credentials: HubCredentials, id: String) async throws -> [String: Any]
     func fetchPending(_ credentials: HubCredentials) async throws -> [PendingDecision]
     func submitDecision(_ credentials: HubCredentials, id: String, choice: String?, reply: String?) async throws
@@ -50,6 +51,12 @@ public protocol HubTransportProtocol: AutoPickReceiptSource, Sendable {
     func sendAPNsTest(_ credentials: HubCredentials, deviceToken: String?) async throws -> APNsTestResult
     /// Cancels a scheduled auto-pick. Throws `HubClientError.httpStatus(409)` when already settled.
     func cancelAutoPick(_ credentials: HubCredentials, id: String) async throws
+}
+
+public extension HubTransportProtocol {
+    func fetchDashboard(_ credentials: HubCredentials, previous: Dashboard?) async throws -> Dashboard {
+        try await fetchDashboard(credentials)
+    }
 }
 
 /// URLSession redirect guard ensuring Authorization tokens never leak across origins or non-`/api/` paths.
@@ -91,10 +98,94 @@ private enum OptionalDetailResult: Sendable {
     case delivery(String, SendableJSONBox)
 }
 
+private enum FeedFetchOutcome: Sendable {
+    case ok(SendableJSONBox)
+    case unauthorized
+    case cancelled
+    case failed(HubClientError)
+
+    var object: [String: Any]? {
+        if case .ok(let box) = self { return box.object }
+        return nil
+    }
+
+    var isUnauthorized: Bool {
+        if case .unauthorized = self { return true }
+        return false
+    }
+
+    var isCancelled: Bool {
+        if case .cancelled = self { return true }
+        return false
+    }
+
+    var failureError: HubClientError? {
+        if case .failed(let error) = self { return error }
+        return nil
+    }
+}
+
+private final class SSEActivityTracker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lastActivityNanos: UInt64 = DispatchTime.now().uptimeNanoseconds
+    private var timedOut: Bool = false
+    private var cancelHandler: (() -> Void)?
+
+    func markActive() {
+        lock.withLock {
+            lastActivityNanos = DispatchTime.now().uptimeNanoseconds
+        }
+    }
+
+    func elapsedSeconds() -> TimeInterval {
+        lock.withLock {
+            let now = DispatchTime.now().uptimeNanoseconds
+            let delta = now >= lastActivityNanos ? (now - lastActivityNanos) : 0
+            return TimeInterval(delta) / 1_000_000_000
+        }
+    }
+
+    func attachCancel(_ handler: @escaping () -> Void) {
+        let shouldCancelImmediately = lock.withLock { () -> Bool in
+            if timedOut { return true }
+            cancelHandler = handler
+            return false
+        }
+        if shouldCancelImmediately {
+            handler()
+        }
+    }
+
+    func markTimedOutAndCancel() {
+        let handler = lock.withLock { () -> (() -> Void)? in
+            timedOut = true
+            let h = cancelHandler
+            cancelHandler = nil
+            return h
+        }
+        handler?()
+    }
+
+    func clearCancel() {
+        lock.withLock {
+            cancelHandler = nil
+        }
+    }
+
+    var didTimeOut: Bool {
+        lock.withLock { timedOut }
+    }
+}
+
 public final class HubClient: HubTransportProtocol, @unchecked Sendable {
     private let redirectDelegate = SameOriginRedirectDelegate()
-    private let restSession: URLSession
-    private let streamSession: URLSession
+    private let baseConfiguration: URLSessionConfiguration?
+    private let sessionLock = NSLock()
+    private var _restSession: URLSession
+    private var _streamSession: URLSession
+    private let feedTimeoutSeconds: TimeInterval
+    private let detailTimeoutSeconds: TimeInterval
+    private let sseIdleTimeoutOverride: TimeInterval?
 
     public static func isCancellationError(_ error: Error) -> Bool {
         if error is CancellationError {
@@ -107,18 +198,74 @@ public final class HubClient: HubTransportProtocol, @unchecked Sendable {
         return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
     }
 
-    public init(configuration: URLSessionConfiguration? = nil) {
-        let restConfig = (configuration?.copy() as? URLSessionConfiguration) ?? URLSessionConfiguration.ephemeral
+    public init(
+        configuration: URLSessionConfiguration? = nil,
+        feedTimeoutSeconds: TimeInterval = 15,
+        detailTimeoutSeconds: TimeInterval = 6,
+        sseIdleTimeoutOverride: TimeInterval? = nil
+    ) {
+        self.baseConfiguration = configuration?.copy() as? URLSessionConfiguration
+        self.feedTimeoutSeconds = max(feedTimeoutSeconds, 0.05)
+        self.detailTimeoutSeconds = max(detailTimeoutSeconds, 0.05)
+        self.sseIdleTimeoutOverride = sseIdleTimeoutOverride
+        let sessions = Self.makeSessions(
+            baseConfiguration: self.baseConfiguration,
+            delegate: redirectDelegate
+        )
+        self._restSession = sessions.rest
+        self._streamSession = sessions.stream
+    }
+
+    deinit {
+        sessionLock.lock()
+        let rest = _restSession
+        let stream = _streamSession
+        sessionLock.unlock()
+        rest.finishTasksAndInvalidate()
+        stream.finishTasksAndInvalidate()
+    }
+
+    /// Evicts pooled HTTP/2 / TCP connections left half-open across background sleep,
+    /// NAT timeouts, or interface handoffs by rotating to fresh ephemeral URLSessions.
+    public func rotateTransports() {
+        let next = Self.makeSessions(
+            baseConfiguration: baseConfiguration,
+            delegate: redirectDelegate
+        )
+        sessionLock.lock()
+        let oldRest = _restSession
+        let oldStream = _streamSession
+        _restSession = next.rest
+        _streamSession = next.stream
+        sessionLock.unlock()
+        oldRest.finishTasksAndInvalidate()
+        oldStream.finishTasksAndInvalidate()
+    }
+
+    private var restSession: URLSession {
+        sessionLock.withLock { _restSession }
+    }
+
+    private var streamSession: URLSession {
+        sessionLock.withLock { _streamSession }
+    }
+
+    private static func makeSessions(
+        baseConfiguration: URLSessionConfiguration?,
+        delegate: URLSessionDelegate
+    ) -> (rest: URLSession, stream: URLSession) {
+        let restConfig = (baseConfiguration?.copy() as? URLSessionConfiguration) ?? URLSessionConfiguration.ephemeral
         restConfig.timeoutIntervalForRequest = 20
         restConfig.timeoutIntervalForResource = 30
         restConfig.waitsForConnectivity = false
-        self.restSession = URLSession(configuration: restConfig, delegate: redirectDelegate, delegateQueue: nil)
+        let rest = URLSession(configuration: restConfig, delegate: delegate, delegateQueue: nil)
 
-        let streamConfig = (configuration?.copy() as? URLSessionConfiguration) ?? URLSessionConfiguration.ephemeral
+        let streamConfig = (baseConfiguration?.copy() as? URLSessionConfiguration) ?? URLSessionConfiguration.ephemeral
         streamConfig.timeoutIntervalForRequest = SSEParser.legacyIdleTimeoutSeconds
         streamConfig.timeoutIntervalForResource = 0
         streamConfig.waitsForConnectivity = false
-        self.streamSession = URLSession(configuration: streamConfig, delegate: redirectDelegate, delegateQueue: nil)
+        let stream = URLSession(configuration: streamConfig, delegate: delegate, delegateQueue: nil)
+        return (rest, stream)
     }
 
     public func pair(origin: String, code: String, deviceName: String) async throws -> HubCredentials {
@@ -158,31 +305,91 @@ public final class HubClient: HubTransportProtocol, @unchecked Sendable {
     }
 
     public func fetchDashboard(_ credentials: HubCredentials) async throws -> Dashboard {
+        try await fetchDashboard(credentials, previous: nil)
+    }
+
+    public func fetchDashboard(_ credentials: HubCredentials, previous: Dashboard?) async throws -> Dashboard {
         let fetchedAt = Date()
-        async let superReq = getJSON(
+        let dayWindow = LocalDayWindow.current(now: fetchedAt)
+        let timeout = feedTimeoutSeconds
+
+        async let superRes = fetchFeedWithTimeout(
             credentials: credentials,
             path: "/api/super",
-            query: ["workers": "summary", "entries": "0"]
+            query: ["workers": "summary", "entries": "0"],
+            timeoutSeconds: timeout
         )
-        async let stateReq = getJSON(credentials: credentials, path: "/api/state")
-        async let tasksReq = optionalGetJSON(credentials: credentials, path: "/api/super/memory", query: ["area": "tasks"])
-        let dayWindow = LocalDayWindow.current(now: fetchedAt)
-        async let completedReq = optionalGetJSON(
+        async let stateRes = fetchFeedWithTimeout(
+            credentials: credentials,
+            path: "/api/state",
+            timeoutSeconds: timeout
+        )
+        async let tasksRes = fetchFeedWithTimeout(
+            credentials: credentials,
+            path: "/api/super/memory",
+            query: ["area": "tasks"],
+            timeoutSeconds: timeout
+        )
+        async let completedRes = fetchFeedWithTimeout(
             credentials: credentials,
             path: "/api/super/tasks/completed",
-            query: ["from": dayWindow.from, "to": dayWindow.to]
+            query: ["from": dayWindow.from, "to": dayWindow.to],
+            timeoutSeconds: timeout
         )
-        async let inboxReq = optionalGetJSON(credentials: credentials, path: "/api/inbox")
-        async let timersReq = optionalGetJSON(credentials: credentials, path: "/api/super/timers")
+        async let inboxRes = fetchFeedWithTimeout(
+            credentials: credentials,
+            path: "/api/inbox",
+            timeoutSeconds: timeout
+        )
+        async let timersRes = fetchFeedWithTimeout(
+            credentials: credentials,
+            path: "/api/super/timers",
+            timeoutSeconds: timeout
+        )
 
-        let superView = try await superReq
-        let state = try await stateReq
-        let memory = try await tasksReq
-        let completed = try await completedReq
-        let inbox = try await inboxReq
-        let timers = try await timersReq
+        let superOutcome = await superRes
+        let stateOutcome = await stateRes
+        let tasksOutcome = await tasksRes
+        let completedOutcome = await completedRes
+        let inboxOutcome = await inboxRes
+        let timersOutcome = await timersRes
 
-        let baseDashboard = SnapshotProjection.project(
+        let allOutcomes = [superOutcome, stateOutcome, tasksOutcome, completedOutcome, inboxOutcome, timersOutcome]
+        if allOutcomes.contains(where: \.isUnauthorized) {
+            throw HubClientError.httpStatus(401)
+        }
+        if Task.isCancelled || allOutcomes.allSatisfy(\.isCancelled) {
+            throw CancellationError()
+        }
+
+        let superView = superOutcome.object
+        let state = stateOutcome.object
+        let memory = tasksOutcome.object
+        let completed = completedOutcome.object
+        let inbox = inboxOutcome.object
+        let timers = timersOutcome.object
+
+        let selection = DashboardFeedSelection(
+            hasSuper: superView != nil,
+            hasState: state != nil,
+            hasTasks: memory != nil,
+            hasCompleted: completed != nil,
+            hasInbox: inbox != nil,
+            hasTimers: timers != nil
+        )
+
+        guard selection.hasAnyFeed else {
+            let firstError = superOutcome.failureError
+                ?? stateOutcome.failureError
+                ?? tasksOutcome.failureError
+                ?? completedOutcome.failureError
+                ?? inboxOutcome.failureError
+                ?? timersOutcome.failureError
+                ?? HubClientError.network("Failed to reach Hub.")
+            throw firstError
+        }
+
+        let baseProjected = SnapshotProjection.project(
             superView: superView,
             state: state,
             lastGoodState: state,
@@ -190,8 +397,8 @@ public final class HubClient: HubTransportProtocol, @unchecked Sendable {
             completed: completed,
             inbox: inbox,
             timers: timers,
-            pendingFetchedAt: fetchedAt,
-            stateFetchedAt: fetchedAt,
+            pendingFetchedAt: superView != nil ? fetchedAt : nil,
+            stateFetchedAt: state != nil ? fetchedAt : nil,
             tasksFetchedAt: memory != nil ? fetchedAt : nil,
             inboxFetchedAt: inbox != nil ? fetchedAt : nil,
             completedFetchedAt: completed != nil ? fetchedAt : nil,
@@ -199,17 +406,21 @@ public final class HubClient: HubTransportProtocol, @unchecked Sendable {
             now: fetchedAt
         )
 
-        // Fetch ask details for top 4 active blocked panes and delivery details for top 6 active tasks concurrently.
+        // Fetch ask details for top 4 active blocked panes (when state succeeded) and delivery details
+        // for top 6 active tasks (when tasks succeeded), each bounded by `detailTimeoutSeconds`.
         try Task.checkCancellation()
-        let blockedPanes = Array(baseDashboard.activeBlocked.prefix(4))
-        let recentTasks = Array(
-            baseDashboard.tasks
-                .sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
-                .prefix(6)
-        )
+        let blockedPanes = selection.hasState ? Array(baseProjected.activeBlocked.prefix(4)) : []
+        let recentTasks = selection.hasTasks
+            ? Array(
+                baseProjected.tasks
+                    .sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
+                    .prefix(6)
+            )
+            : []
 
         var asks: [String: [String: Any]] = [:]
         var deliveries: [String: [String: Any]] = [:]
+        let detailTimeout = detailTimeoutSeconds
         if !blockedPanes.isEmpty || !recentTasks.isEmpty {
             try await withThrowingTaskGroup(of: OptionalDetailResult?.self) { group in
                 for pane in blockedPanes {
@@ -218,25 +429,29 @@ public final class HubClient: HubTransportProtocol, @unchecked Sendable {
                     }
                     let paneID = pane.id
                     group.addTask {
-                        guard let ask = try await self.optionalGetJSON(
+                        let outcome = await self.fetchFeedWithTimeout(
                             credentials: credentials,
-                            path: "/api/panes/\(encoded)/ask"
-                        ) else {
-                            return nil
-                        }
+                            path: "/api/panes/\(encoded)/ask",
+                            timeoutSeconds: detailTimeout
+                        )
+                        if outcome.isUnauthorized { throw HubClientError.httpStatus(401) }
+                        if outcome.isCancelled { throw CancellationError() }
+                        guard let ask = outcome.object else { return nil }
                         return .ask(paneID, SendableJSONBox(object: ask))
                     }
                 }
                 for task in recentTasks {
                     let taskPath = task.path
                     group.addTask {
-                        guard let delivery = try await self.optionalGetJSON(
+                        let outcome = await self.fetchFeedWithTimeout(
                             credentials: credentials,
                             path: "/api/super/task/delivery",
-                            query: ["path": taskPath]
-                        ) else {
-                            return nil
-                        }
+                            query: ["path": taskPath],
+                            timeoutSeconds: detailTimeout
+                        )
+                        if outcome.isUnauthorized { throw HubClientError.httpStatus(401) }
+                        if outcome.isCancelled { throw CancellationError() }
+                        guard let delivery = outcome.object else { return nil }
                         return .delivery(taskPath, SendableJSONBox(object: delivery))
                     }
                 }
@@ -253,7 +468,7 @@ public final class HubClient: HubTransportProtocol, @unchecked Sendable {
             }
         }
 
-        return SnapshotProjection.project(
+        let projected = SnapshotProjection.project(
             superView: superView,
             state: state,
             lastGoodState: state,
@@ -263,14 +478,19 @@ public final class HubClient: HubTransportProtocol, @unchecked Sendable {
             timers: timers,
             asks: asks,
             deliveries: deliveries,
-            pendingFetchedAt: fetchedAt,
-            stateFetchedAt: fetchedAt,
+            pendingFetchedAt: superView != nil ? fetchedAt : nil,
+            stateFetchedAt: state != nil ? fetchedAt : nil,
             tasksFetchedAt: memory != nil ? fetchedAt : nil,
             inboxFetchedAt: inbox != nil ? fetchedAt : nil,
             completedFetchedAt: completed != nil ? fetchedAt : nil,
             timersFetchedAt: timers != nil ? fetchedAt : nil,
             asksFetchedAt: asks.isEmpty ? nil : Date(),
             now: Date()
+        )
+        return DashboardFeedMerger.merge(
+            previous: previous,
+            fetched: projected,
+            selection: selection
         )
     }
 
@@ -285,7 +505,7 @@ public final class HubClient: HubTransportProtocol, @unchecked Sendable {
             query: ["workers": "summary", "entries": "0"]
         )
         let dashboard = SnapshotProjection.project(superView: superView, pendingFetchedAt: Date())
-        return dashboard.pending
+        return dashboard.allPending
     }
 
     public func submitDecision(_ credentials: HubCredentials, id: String, choice: String?, reply: String?) async throws {
@@ -390,12 +610,38 @@ public final class HubClient: HubTransportProtocol, @unchecked Sendable {
         if let deviceToken, !deviceToken.isEmpty {
             body["device_token"] = deviceToken
         }
-        let result = try await postJSON(
-            origin: credentials.origin,
-            path: "/api/push/apns/test",
-            token: credentials.token,
-            body: body
-        )
+        let data = try JSONSerialization.data(withJSONObject: body)
+        var req = try buildRequest(origin: credentials.origin, path: "/api/push/apns/test", token: credentials.token)
+        req.httpMethod = "POST"
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+
+        let (respData, response): (Data, URLResponse)
+        do {
+            (respData, response) = try await restSession.data(for: req)
+        } catch {
+            if Self.isCancellationError(error) || Task.isCancelled {
+                throw CancellationError()
+            }
+            throw HubClientError.network(error.localizedDescription)
+        }
+        guard let http = response as? HTTPURLResponse else {
+            throw HubClientError.invalidResponse("Non-HTTP response from Hub.")
+        }
+        if http.statusCode == 401 {
+            throw HubClientError.httpStatus(401)
+        }
+        let json = (try? JSONSerialization.jsonObject(with: respData)) as? [String: Any]
+        if !(200...299).contains(http.statusCode) {
+            if let message = (json?["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !message.isEmpty {
+                return APNsTestResult(ok: false, detail: message)
+            }
+            throw HubClientError.httpStatus(http.statusCode)
+        }
+        guard let result = json else {
+            throw HubClientError.invalidJSON
+        }
         let ok = (result["ok"] as? Bool) == true
         let detail = (result["error"] as? String) ?? (ok ? "Test notification dispatched." : "APNs test failed.")
         return APNsTestResult(ok: ok, detail: detail)
@@ -405,7 +651,13 @@ public final class HubClient: HubTransportProtocol, @unchecked Sendable {
 
     public func eventStream(_ credentials: HubCredentials) -> AsyncThrowingStream<HubSSEEvent, Error> {
         AsyncThrowingStream(bufferingPolicy: .bufferingNewest(32)) { continuation in
-            let task = Task {
+            let tracker = SSEActivityTracker()
+            let readTask = Task {
+                var watchdogTask: Task<Void, Never>?
+                defer {
+                    watchdogTask?.cancel()
+                    tracker.clearCancel()
+                }
                 do {
                     let req = try buildRequest(
                         origin: credentials.origin,
@@ -426,47 +678,93 @@ public final class HubClient: HubTransportProtocol, @unchecked Sendable {
                         throw HubClientError.invalidResponse("Hub did not respond with an event stream.")
                     }
 
+                    let idleTimeout = sseIdleTimeoutOverride ?? SSEParser.idleTimeoutSeconds(headers: http.allHeaderFields)
+                    tracker.markActive()
+
+                    let pollInterval = min(max(idleTimeout / 4, 0.05), 1.0)
+                    watchdogTask = Task {
+                        while !Task.isCancelled {
+                            try? await Task.sleep(nanoseconds: UInt64(pollInterval * 1_000_000_000))
+                            if Task.isCancelled { break }
+                            if tracker.elapsedSeconds() >= idleTimeout {
+                                tracker.markTimedOutAndCancel()
+                                break
+                            }
+                        }
+                    }
+
                     var parser = SSEParser()
                     // Read raw bytes instead of `bytes.lines`: Foundation's AsyncLineSequence skips empty lines,
                     // which are the SSE frame delimiters required to dispatch events.
                     for try await byte in bytes {
                         if Task.isCancelled { break }
+                        tracker.markActive()
                         if let event = try parser.feedByte(byte) {
                             continuation.yield(event)
                         }
                     }
-                    continuation.finish()
+                    watchdogTask?.cancel()
+
+                    if tracker.didTimeOut {
+                        continuation.finish(throwing: HubClientError.network("SSE heartbeat timeout"))
+                    } else {
+                        continuation.finish()
+                    }
                 } catch {
-                    if !Task.isCancelled && !Self.isCancellationError(error) {
+                    watchdogTask?.cancel()
+                    if tracker.didTimeOut {
+                        continuation.finish(throwing: HubClientError.network("SSE heartbeat timeout"))
+                    } else if !Task.isCancelled && !Self.isCancellationError(error) {
                         continuation.finish(throwing: error)
                     } else {
                         continuation.finish()
                     }
                 }
             }
+            tracker.attachCancel {
+                readTask.cancel()
+            }
             continuation.onTermination = { _ in
-                task.cancel()
+                tracker.clearCancel()
+                readTask.cancel()
             }
         }
     }
 
     // MARK: - Low-level HTTP helpers
 
-    private func optionalGetJSON(
+    private func fetchFeedWithTimeout(
         credentials: HubCredentials,
         path: String,
-        query: [String: String] = [:]
-    ) async throws -> [String: Any]? {
+        query: [String: String] = [:],
+        timeoutSeconds: TimeInterval
+    ) async -> FeedFetchOutcome {
         do {
-            return try await getJSON(credentials: credentials, path: path, query: query)
+            let box = try await withThrowingTaskGroup(of: SendableJSONBox.self) { group in
+                group.addTask {
+                    let obj = try await self.getJSON(credentials: credentials, path: path, query: query)
+                    return SendableJSONBox(object: obj)
+                }
+                group.addTask {
+                    let nanos = UInt64(max(timeoutSeconds, 0.05) * 1_000_000_000)
+                    try await Task.sleep(nanoseconds: nanos)
+                    throw HubClientError.network("Hub feed \(path) timed out.")
+                }
+                defer { group.cancelAll() }
+                guard let first = try await group.next() else {
+                    throw HubClientError.network("Hub feed \(path) returned no result.")
+                }
+                return first
+            }
+            return .ok(box)
         } catch let error as HubClientError {
-            if error.isUnauthorized { throw error }
-            return nil
+            if error.isUnauthorized { return .unauthorized }
+            return .failed(error)
         } catch {
             if Self.isCancellationError(error) || Task.isCancelled {
-                throw CancellationError()
+                return .cancelled
             }
-            return nil
+            return .failed(.network(error.localizedDescription))
         }
     }
 

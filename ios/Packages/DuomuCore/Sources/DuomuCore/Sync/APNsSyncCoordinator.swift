@@ -20,11 +20,18 @@ public actor APNsSyncCoordinator {
     public struct PreferencesSnapshot: Equatable, Sendable {
         public let alertsEnabled: Bool
         public let liveActivityEnabled: Bool
+        public let liveRunningEnabled: Bool
         public let privacyLockscreen: Bool
 
-        public init(alertsEnabled: Bool, liveActivityEnabled: Bool, privacyLockscreen: Bool) {
+        public init(
+            alertsEnabled: Bool,
+            liveActivityEnabled: Bool,
+            liveRunningEnabled: Bool = true,
+            privacyLockscreen: Bool
+        ) {
             self.alertsEnabled = alertsEnabled
             self.liveActivityEnabled = liveActivityEnabled
+            self.liveRunningEnabled = liveRunningEnabled
             self.privacyLockscreen = privacyLockscreen
         }
     }
@@ -43,6 +50,7 @@ public actor APNsSyncCoordinator {
         let transport: HubTransportProtocol
         let preferences: PreferencesSnapshot
         let force: Bool
+        let respectRetryBackoff: Bool
     }
 
     private struct PendingUnregister {
@@ -53,6 +61,9 @@ public actor APNsSyncCoordinator {
 
     private let bundleId: String
     private let environment: APNsEnvironment
+    private let now: @Sendable () -> Date
+    private let retryBaseSeconds: TimeInterval
+    private let retryMaxSeconds: TimeInterval
 
     private var minValidSessionID: Int = 0
     private var deviceTokenHex: String?
@@ -63,6 +74,9 @@ public actor APNsSyncCoordinator {
     private var clearedNoActivitySessionID: Int?
     private var lastSubmittedPayload: APNsRegistrationPayload?
     private var lastSubmittedSessionID: Int?
+    private var lastFailedPayload: APNsRegistrationPayload?
+    private var consecutiveFailures: Int = 0
+    private var nextAutoRetryAt: Date?
     private var status: APNsSyncStatus = .idle
 
     private var isDraining: Bool = false
@@ -72,10 +86,16 @@ public actor APNsSyncCoordinator {
 
     public init(
         bundleId: String = DuomuRuntimeConfig.mainBundleID,
-        environment: APNsEnvironment = .current
+        environment: APNsEnvironment = .current,
+        now: @escaping @Sendable () -> Date = Date.init,
+        retryBaseSeconds: TimeInterval = 30,
+        retryMaxSeconds: TimeInterval = 300
     ) {
         self.bundleId = bundleId
         self.environment = environment
+        self.now = now
+        self.retryBaseSeconds = max(retryBaseSeconds, 1)
+        self.retryMaxSeconds = max(retryMaxSeconds, self.retryBaseSeconds)
     }
 
     public func currentState() -> StateSnapshot {
@@ -162,6 +182,7 @@ public actor APNsSyncCoordinator {
         clearedNoActivitySessionID = nil
         lastSubmittedPayload = nil
         lastSubmittedSessionID = nil
+        resetRetryBackoff()
         status = .idle
     }
 
@@ -185,6 +206,7 @@ public actor APNsSyncCoordinator {
         clearedNoActivitySessionID = nil
         lastSubmittedPayload = nil
         lastSubmittedSessionID = nil
+        resetRetryBackoff()
         status = .idle
         return currentState()
     }
@@ -194,19 +216,27 @@ public actor APNsSyncCoordinator {
         credentials: HubCredentials?,
         transport: HubTransportProtocol,
         preferences: PreferencesSnapshot,
-        force: Bool = false
+        force: Bool = false,
+        respectRetryBackoff: Bool = false
     ) async -> StateSnapshot {
         // Reject any stale callback captured before an unpair or session switch.
         guard sessionID >= minValidSessionID else {
             return currentState()
         }
         let mergedForce = force || (desiredSync?.sessionID == sessionID && (desiredSync?.force ?? false))
+        let mergedRespectBackoff: Bool
+        if let existing = desiredSync, existing.sessionID == sessionID {
+            mergedRespectBackoff = respectRetryBackoff && existing.respectRetryBackoff
+        } else {
+            mergedRespectBackoff = respectRetryBackoff
+        }
         desiredSync = DesiredSync(
             sessionID: sessionID,
             credentials: credentials,
             transport: transport,
             preferences: preferences,
-            force: mergedForce
+            force: mergedForce,
+            respectRetryBackoff: mergedRespectBackoff
         )
         await drain()
         return currentState()
@@ -301,6 +331,7 @@ public actor APNsSyncCoordinator {
                     lastSubmittedSessionID = nil
                     shouldClearActivityUpdate = false
                     clearedNoActivitySessionID = request.sessionID
+                    resetRetryBackoff()
                     status = .idle
                 }
                 continue
@@ -314,8 +345,10 @@ public actor APNsSyncCoordinator {
                 activityId: activeActivityId,
                 environment: environment,
                 bundleId: bundleId,
+                hubOrigin: credentials.origin,
                 privacyLockscreen: request.preferences.privacyLockscreen,
                 liveActivityEnabled: request.preferences.liveActivityEnabled,
+                liveRunningEnabled: request.preferences.liveRunningEnabled,
                 alertsEnabled: request.preferences.alertsEnabled,
                 clearActivityUpdate: wantsClearOnly
             )
@@ -328,6 +361,13 @@ public actor APNsSyncCoordinator {
                payload == lastSubmittedPayload {
                 continue
             }
+            if !request.force,
+               request.respectRetryBackoff,
+               payload == lastFailedPayload,
+               let retryAt = nextAutoRetryAt,
+               now() < retryAt {
+                continue
+            }
 
             status = .registering
             do {
@@ -335,14 +375,16 @@ public actor APNsSyncCoordinator {
                 if request.sessionID >= minValidSessionID {
                     lastSubmittedPayload = payload
                     lastSubmittedSessionID = request.sessionID
+                    resetRetryBackoff()
                     if payload.clearActivityUpdate && activityUpdateTokenHex == nil {
                         shouldClearActivityUpdate = false
                         clearedNoActivitySessionID = request.sessionID
                     }
-                    status = .registered(Date())
+                    status = .registered(now())
                 }
             } catch let error as HubClientError where error.isNotFoundOrUnsupported {
                 if request.sessionID >= minValidSessionID {
+                    recordFailure(for: payload)
                     status = .unsupportedOnHub
                 }
             } catch let error as HubClientError where !payload.hasAnyToken && payload.clearActivityUpdate && isBadRequest(error) {
@@ -357,25 +399,43 @@ public actor APNsSyncCoordinator {
                         }
                         lastSubmittedPayload = nil
                         lastSubmittedSessionID = nil
+                        resetRetryBackoff()
                         status = .idle
                     }
                 } catch let unregisterError as HubClientError where unregisterError.isNotFoundOrUnsupported {
                     if request.sessionID >= minValidSessionID {
+                        recordFailure(for: payload)
                         status = .unsupportedOnHub
                     }
                 } catch let unregisterError {
                     // Preserve `shouldClearActivityUpdate` and leave `clearedNoActivitySessionID` unset
                     // so subsequent zero-token syncs retry cleanup instead of silently dropping it.
                     if request.sessionID >= minValidSessionID {
+                        recordFailure(for: payload)
                         status = .failed(unregisterError.localizedDescription)
                     }
                 }
             } catch {
                 if request.sessionID >= minValidSessionID {
+                    recordFailure(for: payload)
                     status = .failed(error.localizedDescription)
                 }
             }
         }
+    }
+
+    private func recordFailure(for payload: APNsRegistrationPayload) {
+        consecutiveFailures += 1
+        lastFailedPayload = payload
+        let exponent = min(max(consecutiveFailures - 1, 0), 6)
+        let delay = min(retryBaseSeconds * pow(2.0, Double(exponent)), retryMaxSeconds)
+        nextAutoRetryAt = now().addingTimeInterval(delay)
+    }
+
+    private func resetRetryBackoff() {
+        consecutiveFailures = 0
+        lastFailedPayload = nil
+        nextAutoRetryAt = nil
     }
 
     private func isBadRequest(_ error: HubClientError) -> Bool {

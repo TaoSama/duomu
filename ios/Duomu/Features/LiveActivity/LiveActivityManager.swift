@@ -9,23 +9,22 @@ import ActivityKit
 /// - Continuously observes `Activity.activityUpdates` for the entire app lifecycle so remotely
 ///   started activities (including background wakeups) immediately register their `pushTokenUpdates`
 ///   and clear Hub registration when ended or dismissed via `activityStateUpdates`
+/// - Adopts remote push-to-start activities even with partial/nil scope attributes, while ending
+///   mismatched-scope orphan activities and redundant duplicates immediately
+/// - Persists activity start timestamps in `LiveActivityLifetimeStore` so 7.5-hour proactive
+///   refreshes before Apple's 8-hour hard cap continue working across app terminations
 /// - Explicitly notifies `onConfirmedNoActiveActivity` when zero active/pending activities exist
-///   (on launch/restart, after terminal state, or after `endAll`) so Hub drops stale update tokens
-/// - Always supplies `ActivityContent(state:staleDate:)` with the 7-minute freshness window
-/// - In foreground: starts, updates, or recreates activities approaching Apple's 8-hour cap
-/// - In background refresh: updates existing activities or ends idle ones (never promises background start)
+///   (on launch/restart, after terminal state, after failed recreate, or after `endAll`)
 @MainActor
 final class LiveActivityManager: ObservableObject {
     @Published private(set) var isActivityActive: Bool = false
     @Published private(set) var areActivitiesEnabled: Bool = false
 
+    private let lifetimeStore = LiveActivityLifetimeStore()
     private var pushToStartTask: Task<Void, Never>?
     private var activityUpdatesTask: Task<Void, Never>?
     private var activityObservationTasks: [String: (tokenTask: Task<Void, Never>, stateTask: Task<Void, Never>)] = [:]
     private var endingActivityIDs: Set<String> = []
-    private var lastStartedAt: Date?
-
-    private let maxLifetimeBeforeRefresh: TimeInterval = 7.5 * 60 * 60
 
     var onPushToStartToken: ((String) -> Void)?
     var onActivityUpdateToken: ((String?, String?) -> Void)?
@@ -47,7 +46,13 @@ final class LiveActivityManager: ObservableObject {
     func refreshAuthorizationStatus() {
         #if canImport(ActivityKit) && os(iOS)
         areActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
-        isActivityActive = Activity<DuomuActivityAttributes>.activities.contains(where: { Self.isAliveState($0.activityState) })
+        let aliveIDs = Set(
+            Activity<DuomuActivityAttributes>.activities
+                .filter { Self.lifecycleState($0.activityState).isAlive }
+                .map(\.id)
+        )
+        isActivityActive = !aliveIDs.isEmpty
+        lifetimeStore.prune(keeping: aliveIDs)
         #else
         areActivitiesEnabled = false
         isActivityActive = false
@@ -71,11 +76,14 @@ final class LiveActivityManager: ObservableObject {
             }
         }
 
-        // Observe all existing activities immediately, or confirm none exist so Hub clears
-        // any stale update token left over from a previous app process.
-        let existingActivities = Activity<DuomuActivityAttributes>.activities
-        let aliveActivities = existingActivities.filter { Self.isAliveState($0.activityState) }
-        for existing in existingActivities {
+        // Observe all existing ALIVE activities immediately (skipping already-ended/dismissed ones),
+        // or confirm none exist so Hub clears any stale update token from a previous process.
+        let aliveActivities = Activity<DuomuActivityAttributes>.activities.filter {
+            Self.lifecycleState($0.activityState).isAlive
+        }
+        let now = Date()
+        for existing in aliveActivities {
+            lifetimeStore.recordAdoptedIfMissing(id: existing.id, at: now)
             observeActivity(existing)
         }
         if aliveActivities.isEmpty {
@@ -88,7 +96,11 @@ final class LiveActivityManager: ObservableObject {
             for await activity in Activity<DuomuActivityAttributes>.activityUpdates {
                 if Task.isCancelled { break }
                 await MainActor.run {
-                    self?.observeActivity(activity)
+                    guard let self else { return }
+                    if Self.lifecycleState(activity.activityState).isAlive {
+                        self.lifetimeStore.recordAdoptedIfMissing(id: activity.id, at: Date())
+                        self.observeActivity(activity)
+                    }
                 }
             }
         }
@@ -120,47 +132,99 @@ final class LiveActivityManager: ObservableObject {
             now: now,
             anomalyEnteredAt: anomalyEnteredAt
         )
-
-        guard let contentState = LiveNoticePolicy.makeContentState(
+        let contentState = LiveNoticePolicy.makeContentState(
             dashboard: dashboard,
             plan: plan,
             privacyLockscreen: privacyLockscreen
-        ) else {
-            if plan.canWithdrawPrimary {
-                await endAll(immediate: true, notifyIfAlreadyEmpty: false)
-            }
-            return
+        )
+
+        let allActivities = Activity<DuomuActivityAttributes>.activities
+        let byId = Dictionary(uniqueKeysWithValues: allActivities.map { ($0.id, $0) })
+        let snapshots = allActivities.map { activity in
+            LiveActivitySnapshot(
+                id: activity.id,
+                hubOrigin: activity.attributes.hubOrigin,
+                deviceId: activity.attributes.deviceId,
+                state: Self.lifecycleState(activity.activityState),
+                hasPushToken: activity.pushToken != nil
+            )
         }
 
-        let content = ActivityContent(state: contentState, staleDate: contentState.staleDate)
-        let existingActivities = Activity<DuomuActivityAttributes>.activities.filter { activity in
-            guard !endingActivityIDs.contains(activity.id) else { return false }
-            let attrs = activity.attributes
-            if attrs.hubOrigin == nil && attrs.deviceId == nil {
-                return true
-            }
-            return attrs.hubOrigin == origin && attrs.deviceId == deviceId
+        let reconcilePlan = LiveActivityReconciliation.plan(
+            activities: snapshots,
+            endingIDs: endingActivityIDs,
+            expectedOrigin: origin,
+            expectedDeviceId: deviceId,
+            hasDesiredContent: contentState != nil,
+            canWithdrawPrimary: plan.canWithdrawPrimary,
+            allowStartingNew: allowStartingNew,
+            startedAtByID: lifetimeStore.allStartedAt(),
+            now: now
+        )
+
+        for terminalId in reconcilePlan.terminalIDsToStopObserving {
+            stopObservingActivity(id: terminalId)
+            lifetimeStore.remove(id: terminalId)
         }
 
-        if let current = existingActivities.first {
-            // End duplicate activities if any exist.
-            for extra in existingActivities.dropFirst() {
-                stopObservingActivity(id: extra.id)
-                await extra.end(content, dismissalPolicy: .immediate)
+        let idsToEndNow = reconcilePlan.orphanIDsToEnd + reconcilePlan.duplicateIDsToEnd
+        if !idsToEndNow.isEmpty {
+            let endSet = Set(idsToEndNow)
+            endingActivityIDs.formUnion(endSet)
+            defer { endingActivityIDs.subtract(endSet) }
+            for id in idsToEndNow {
+                stopObservingActivity(id: id)
+                lifetimeStore.remove(id: id)
+                if let activity = byId[id] {
+                    await activity.end(nil, dismissalPolicy: .immediate)
+                }
+            }
+        }
+
+        let content = contentState.map { ActivityContent(state: $0, staleDate: $0.staleDate) }
+        switch reconcilePlan.primaryAction {
+        case .none:
+            refreshAuthorizationStatus()
+            if reconcilePlan.shouldConfirmNoActiveActivity && !isActivityActive {
+                onConfirmedNoActiveActivity?()
             }
 
-            let approachingCap = lastStartedAt.map { now.timeIntervalSince($0) >= maxLifetimeBeforeRefresh } ?? false
-            if allowStartingNew && (approachingCap || !Self.isAliveState(current.activityState)) {
-                stopObservingActivity(id: current.id)
+        case .update(let id):
+            guard let content, let current = byId[id] else {
+                refreshAuthorizationStatus()
+                return
+            }
+            lifetimeStore.recordAdoptedIfMissing(id: current.id, at: now)
+            await current.update(content)
+            observeActivity(current)
+            refreshAuthorizationStatus()
+
+        case .recreate(let endingId):
+            guard let content else {
+                refreshAuthorizationStatus()
+                return
+            }
+            endingActivityIDs.insert(endingId)
+            stopObservingActivity(id: endingId)
+            lifetimeStore.remove(id: endingId)
+            if let current = byId[endingId] {
                 await current.end(content, dismissalPolicy: .immediate)
-                await startNewActivity(origin: origin, deviceId: deviceId, content: content)
-            } else {
-                await current.update(content)
-                observeActivity(current)
-                isActivityActive = true
             }
-        } else if allowStartingNew {
-            await startNewActivity(origin: origin, deviceId: deviceId, content: content)
+            endingActivityIDs.remove(endingId)
+            let started = await startNewActivity(origin: origin, deviceId: deviceId, content: content, now: now)
+            if !started {
+                refreshAuthorizationStatus()
+                if !isActivityActive {
+                    onConfirmedNoActiveActivity?()
+                }
+            }
+
+        case .startNew:
+            guard let content else {
+                refreshAuthorizationStatus()
+                return
+            }
+            _ = await startNewActivity(origin: origin, deviceId: deviceId, content: content, now: now)
         }
         #endif
     }
@@ -185,31 +249,33 @@ final class LiveActivityManager: ObservableObject {
         defer { endingActivityIDs.subtract(ids) }
         for id in ids {
             stopObservingActivity(id: id)
+            lifetimeStore.remove(id: id)
         }
         for activity in Activity<DuomuActivityAttributes>.activities where ids.contains(activity.id) {
             await activity.end(nil, dismissalPolicy: immediate ? .immediate : .default)
         }
         refreshAuthorizationStatus()
-        if !isActivityActive {
-            lastStartedAt = nil
-            if notifyIfEmpty {
-                onConfirmedNoActiveActivity?()
-            }
+        if !isActivityActive && notifyIfEmpty {
+            onConfirmedNoActiveActivity?()
         }
         #endif
     }
 
     func endAll(immediate: Bool = true, notifyIfAlreadyEmpty: Bool = false) async {
         #if canImport(ActivityKit) && os(iOS)
-        let hadActivities = !Activity<DuomuActivityAttributes>.activities.isEmpty || !activityObservationTasks.isEmpty
+        let allActivities = Activity<DuomuActivityAttributes>.activities
+        let hadActivities = !allActivities.isEmpty || !activityObservationTasks.isEmpty
+        let allIDs = Set(allActivities.map(\.id))
+        endingActivityIDs.formUnion(allIDs)
+        defer { endingActivityIDs.subtract(allIDs) }
         for id in Array(activityObservationTasks.keys) {
             stopObservingActivity(id: id)
         }
-        for activity in Activity<DuomuActivityAttributes>.activities {
+        for activity in allActivities {
             await activity.end(nil, dismissalPolicy: immediate ? .immediate : .default)
         }
+        lifetimeStore.clear()
         isActivityActive = false
-        lastStartedAt = nil
         if hadActivities || notifyIfAlreadyEmpty {
             onConfirmedNoActiveActivity?()
         }
@@ -217,24 +283,30 @@ final class LiveActivityManager: ObservableObject {
     }
 
     #if canImport(ActivityKit) && os(iOS)
-    private static func isAliveState(_ state: ActivityState) -> Bool {
+    private static func lifecycleState(_ state: ActivityState) -> LiveActivityLifecycleState {
         switch state {
-        case .active, .stale:
-            return true
+        case .active:
+            return .active
+        case .stale:
+            return .stale
         case .pending:
-            return true
-        case .ended, .dismissed:
-            return false
+            return .pending
+        case .ended:
+            return .ended
+        case .dismissed:
+            return .dismissed
         @unknown default:
-            return false
+            return .ended
         }
     }
 
+    @discardableResult
     private func startNewActivity(
         origin: String,
         deviceId: String,
-        content: ActivityContent<DuomuLiveContentState>
-    ) async {
+        content: ActivityContent<DuomuLiveContentState>,
+        now: Date
+    ) async -> Bool {
         let attributes = DuomuActivityAttributes(source: "duomu", hubOrigin: origin, deviceId: deviceId)
         do {
             let activity = try Activity.request(
@@ -242,9 +314,10 @@ final class LiveActivityManager: ObservableObject {
                 content: content,
                 pushType: .token
             )
-            lastStartedAt = Date()
+            lifetimeStore.recordStarted(id: activity.id, at: now)
             isActivityActive = true
             observeActivity(activity)
+            return true
         } catch {
             // Fall back to local-only Live Activity when APNs push entitlement is unavailable
             // (for example on iOS Simulator or unsigned local builds).
@@ -254,11 +327,13 @@ final class LiveActivityManager: ObservableObject {
                     content: content,
                     pushType: nil
                 )
-                lastStartedAt = Date()
+                lifetimeStore.recordStarted(id: activity.id, at: now)
                 isActivityActive = true
                 observeActivity(activity)
+                return true
             } catch {
                 refreshAuthorizationStatus()
+                return false
             }
         }
     }
@@ -301,14 +376,14 @@ final class LiveActivityManager: ObservableObject {
             refreshAuthorizationStatus()
         case .ended, .dismissed:
             stopObservingActivity(id: activityId)
+            lifetimeStore.remove(id: activityId)
             refreshAuthorizationStatus()
-            if let remaining = Activity<DuomuActivityAttributes>.activities.first(where: { Self.isAliveState($0.activityState) }) {
+            if let remaining = Activity<DuomuActivityAttributes>.activities.first(where: { Self.lifecycleState($0.activityState).isAlive }) {
                 observeActivity(remaining)
                 if let token = remaining.pushToken {
                     onActivityUpdateToken?(token.hexTokenString, remaining.id)
                 }
-            } else {
-                lastStartedAt = nil
+            } else if !endingActivityIDs.contains(activityId) {
                 onConfirmedNoActiveActivity?()
             }
         @unknown default:

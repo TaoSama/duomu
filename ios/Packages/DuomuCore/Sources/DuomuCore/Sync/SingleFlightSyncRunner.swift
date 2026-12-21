@@ -15,15 +15,23 @@ public enum DashboardSyncOutcome: Equatable, Sendable {
 /// unpair / Hub-switch teardown cannot publish stale snapshots or `.offline`.
 @MainActor
 public final class SingleFlightSyncRunner {
+    private struct PendingFollowUp {
+        let generation: Int
+        var operation: @Sendable () async throws -> Dashboard
+        var onComplete: @MainActor (DashboardSyncOutcome) async -> Void
+        var waiters: [CheckedContinuation<DashboardSyncOutcome, Never>]
+    }
+
     private var nextToken: UInt64 = 0
     private var inFlightToken: UInt64?
     private var inFlightGeneration: Int?
     private var inFlightTask: Task<DashboardSyncOutcome, Never>?
+    private var pendingFollowUp: PendingFollowUp?
 
     public init() {}
 
     public var isRunning: Bool {
-        inFlightTask != nil
+        inFlightTask != nil || pendingFollowUp != nil
     }
 
     public func cancelInFlight() {
@@ -31,25 +39,64 @@ public final class SingleFlightSyncRunner {
         inFlightTask = nil
         inFlightToken = nil
         inFlightGeneration = nil
+        if let followUp = pendingFollowUp {
+            pendingFollowUp = nil
+            for waiter in followUp.waiters {
+                waiter.resume(returning: .cancelled)
+            }
+        }
     }
 
     /// Joins any in-flight sync for `generation`, or starts a new unstructured fetch task.
     /// Cancelling the *caller*'s task does NOT cancel the underlying network fetch.
-    /// `onComplete` runs at most once on the MainActor after `inFlightTask` is cleared,
-    /// before any waiting caller resumes.
+    ///
+    /// When `followUpIfInFlight` is `true` and a sync for `generation` is already in flight,
+    /// coalesces a single fresh follow-up sync immediately after the in-flight sync finishes so
+    /// updates (e.g. SSE events or foreground resume) that arrived after the in-flight request
+    /// began are never silently dropped.
+    ///
+    /// `onComplete` runs at most once per executed fetch on the MainActor after `inFlightTask`
+    /// is cleared, before any waiting caller resumes.
     @discardableResult
     public func run(
         generation: Int,
+        followUpIfInFlight: Bool = false,
         operation: @escaping @Sendable () async throws -> Dashboard,
         onComplete: @escaping @MainActor (DashboardSyncOutcome) async -> Void = { _ in }
     ) async -> DashboardSyncOutcome {
         if let existing = inFlightTask, inFlightGeneration == generation {
-            return await existing.value
+            if !followUpIfInFlight {
+                return await existing.value
+            }
+            return await withCheckedContinuation { continuation in
+                if var pending = pendingFollowUp, pending.generation == generation {
+                    pending.operation = operation
+                    pending.onComplete = onComplete
+                    pending.waiters.append(continuation)
+                    pendingFollowUp = pending
+                } else {
+                    pendingFollowUp = PendingFollowUp(
+                        generation: generation,
+                        operation: operation,
+                        onComplete: onComplete,
+                        waiters: [continuation]
+                    )
+                }
+            }
         }
         if inFlightGeneration != generation {
             cancelInFlight()
         }
 
+        let task = startTask(generation: generation, operation: operation, onComplete: onComplete)
+        return await task.value
+    }
+
+    private func startTask(
+        generation: Int,
+        operation: @escaping @Sendable () async throws -> Dashboard,
+        onComplete: @escaping @MainActor (DashboardSyncOutcome) async -> Void
+    ) -> Task<DashboardSyncOutcome, Never> {
         nextToken &+= 1
         let token = nextToken
         let task = Task<DashboardSyncOutcome, Never> { @MainActor [weak self] in
@@ -73,12 +120,33 @@ public final class SingleFlightSyncRunner {
                 self.inFlightGeneration = nil
             }
             await onComplete(outcome)
+
+            if let self, let followUp = self.pendingFollowUp, followUp.generation == generation {
+                self.pendingFollowUp = nil
+                if outcome == .cancelled || outcome == .unauthorized {
+                    for waiter in followUp.waiters {
+                        waiter.resume(returning: outcome)
+                    }
+                } else {
+                    let followUpTask = self.startTask(
+                        generation: followUp.generation,
+                        operation: followUp.operation,
+                        onComplete: followUp.onComplete
+                    )
+                    Task { @MainActor in
+                        let followUpOutcome = await followUpTask.value
+                        for waiter in followUp.waiters {
+                            waiter.resume(returning: followUpOutcome)
+                        }
+                    }
+                }
+            }
             return outcome
         }
 
         inFlightToken = token
         inFlightGeneration = generation
         inFlightTask = task
-        return await task.value
+        return task
     }
 }

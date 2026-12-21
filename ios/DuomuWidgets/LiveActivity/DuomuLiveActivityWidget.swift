@@ -160,6 +160,8 @@ struct DuomuLiveActivityWidget: Widget {
             return "待回复 \(max(state.sessions, 1))"
         case "anomaly":
             return "异常 \(max(state.anomalies, 1))"
+        case "idle":
+            return "空闲"
         default:
             if let c = state.progressCompleted, let t = state.progressTotal, t > 0 {
                 return "\(c)/\(t)"
@@ -173,6 +175,7 @@ struct DuomuLiveActivityWidget: Widget {
         case "decision": return "待你确认 · \(max(state.decisions, 1))"
         case "session": return "待你回复 · \(max(state.sessions, 1))"
         case "anomaly": return "任务异常 · \(max(state.anomalies, 1))"
+        case "idle": return "空闲"
         default: return "进行中 · \(max(state.running, 1))"
         }
     }

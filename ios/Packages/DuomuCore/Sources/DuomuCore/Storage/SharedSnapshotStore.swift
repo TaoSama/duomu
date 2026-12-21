@@ -11,6 +11,8 @@ public struct SharedDashboardSnapshot: Codable, Equatable, Sendable {
     public let deviceId: String?
     public let isDemoMode: Bool
     public let privacyLockscreen: Bool
+    public let liveActivityEnabled: Bool
+    public let liveRunningEnabled: Bool
     public let syncStatus: SyncStatus
     public let savedAt: Date
 
@@ -20,6 +22,8 @@ public struct SharedDashboardSnapshot: Codable, Equatable, Sendable {
         deviceId: String? = nil,
         isDemoMode: Bool,
         privacyLockscreen: Bool = true,
+        liveActivityEnabled: Bool = true,
+        liveRunningEnabled: Bool = true,
         syncStatus: SyncStatus,
         savedAt: Date = Date()
     ) {
@@ -28,6 +32,8 @@ public struct SharedDashboardSnapshot: Codable, Equatable, Sendable {
         self.deviceId = deviceId
         self.isDemoMode = isDemoMode
         self.privacyLockscreen = privacyLockscreen
+        self.liveActivityEnabled = liveActivityEnabled
+        self.liveRunningEnabled = liveRunningEnabled
         self.syncStatus = syncStatus
         self.savedAt = savedAt
     }
@@ -38,6 +44,8 @@ public struct SharedDashboardSnapshot: Codable, Equatable, Sendable {
         case deviceId
         case isDemoMode
         case privacyLockscreen
+        case liveActivityEnabled
+        case liveRunningEnabled
         case syncStatus
         case savedAt
     }
@@ -50,6 +58,8 @@ public struct SharedDashboardSnapshot: Codable, Equatable, Sendable {
         self.isDemoMode = try c.decodeIfPresent(Bool.self, forKey: .isDemoMode) ?? false
         // Fail closed for lock-screen privacy if an older snapshot lacks the field.
         self.privacyLockscreen = try c.decodeIfPresent(Bool.self, forKey: .privacyLockscreen) ?? true
+        self.liveActivityEnabled = try c.decodeIfPresent(Bool.self, forKey: .liveActivityEnabled) ?? true
+        self.liveRunningEnabled = try c.decodeIfPresent(Bool.self, forKey: .liveRunningEnabled) ?? true
         self.syncStatus = try c.decodeIfPresent(SyncStatus.self, forKey: .syncStatus) ?? .unpaired
         self.savedAt = try c.decodeIfPresent(Date.self, forKey: .savedAt) ?? Date()
     }

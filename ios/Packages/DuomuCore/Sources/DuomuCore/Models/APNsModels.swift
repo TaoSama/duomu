@@ -22,8 +22,10 @@ public struct APNsRegistrationPayload: Codable, Equatable, Sendable {
     public let activityId: String?
     public let environment: APNsEnvironment
     public let bundleId: String?
+    public let hubOrigin: String?
     public let privacyLockscreen: Bool
     public let liveActivityEnabled: Bool
+    public let liveRunningEnabled: Bool
     public let alertsEnabled: Bool
     public let clearActivityUpdate: Bool
 
@@ -34,8 +36,10 @@ public struct APNsRegistrationPayload: Codable, Equatable, Sendable {
         activityId: String? = nil,
         environment: APNsEnvironment = .current,
         bundleId: String? = nil,
+        hubOrigin: String? = nil,
         privacyLockscreen: Bool = false,
         liveActivityEnabled: Bool = true,
+        liveRunningEnabled: Bool = true,
         alertsEnabled: Bool = true,
         clearActivityUpdate: Bool = false
     ) {
@@ -45,8 +49,10 @@ public struct APNsRegistrationPayload: Codable, Equatable, Sendable {
         self.activityId = activityId
         self.environment = environment
         self.bundleId = bundleId
+        self.hubOrigin = hubOrigin
         self.privacyLockscreen = privacyLockscreen
         self.liveActivityEnabled = liveActivityEnabled
+        self.liveRunningEnabled = liveRunningEnabled
         self.alertsEnabled = alertsEnabled
         self.clearActivityUpdate = clearActivityUpdate
     }
@@ -58,8 +64,10 @@ public struct APNsRegistrationPayload: Codable, Equatable, Sendable {
         case activityId = "activity_id"
         case environment
         case bundleId = "bundle_id"
+        case hubOrigin = "hub_origin"
         case privacyLockscreen = "privacy_lockscreen"
         case liveActivityEnabled = "live_activity_enabled"
+        case liveRunningEnabled = "live_running_enabled"
         case alertsEnabled = "alerts_enabled"
         case clearActivityUpdate = "clear_activity_update"
     }

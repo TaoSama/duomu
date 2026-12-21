@@ -51,7 +51,10 @@ final class AppState: ObservableObject {
     private var sessionGeneration: Int = 0
     private var syncingIndicatorCount: Int = 0
     private var hasPendingSSESync: Bool = false
-    private var isInForeground: Bool = true
+    private var isInForeground: Bool = false
+    private var hasEnteredBackground: Bool = false
+    private var pendingAllowStartingLiveActivity: Bool = false
+    private var lastNetworkPathSignature: String?
     private var suppressPrivacyStoreWriteInDidSet: Bool = false
     private var notificationObservers: [NSObjectProtocol] = []
     private var autoPickPollInFlight: Bool = false
@@ -104,6 +107,7 @@ final class AppState: ObservableObject {
         }
 
         wireManagers()
+        wireAppDelegateBridge()
         setupNotificationCenterObservers()
         startNetworkMonitor()
         #if DEBUG
@@ -164,6 +168,17 @@ final class AppState: ObservableObject {
         liveActivityManager.startObservingTokens()
     }
 
+    private func wireAppDelegateBridge() {
+        let bridge = AppDelegateBridge.shared
+        bridge.remoteRefreshHandler = { [weak self] in
+            guard let self else { return .noData }
+            return await self.performRemoteNotificationRefresh()
+        }
+        if let earlyToken = bridge.latestDeviceTokenHex {
+            apnsSyncManager.updateDeviceToken(earlyToken)
+        }
+    }
+
     private func setupNotificationCenterObservers() {
         let nc = NotificationCenter.default
         notificationObservers.append(
@@ -186,18 +201,81 @@ final class AppState: ObservableObject {
         notificationObservers.append(
             nc.addObserver(forName: .duomuDidReceiveRemoteRefresh, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    await self?.syncNow(allowStartingLiveActivity: false)
+                    _ = await self?.performRemoteNotificationRefresh()
+                }
+            }
+        )
+        notificationObservers.append(
+            nc.addObserver(
+                forName: UIApplication.protectedDataDidBecomeAvailableNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    await self?.handleProtectedDataAvailable()
                 }
             }
         )
     }
 
+    private func handleProtectedDataAvailable() async {
+        if credentials == nil && !isDemoMode, let stored = keychainStore.load() {
+            sessionGeneration += 1
+            credentials = stored
+            syncStatus = .connecting
+            if let cached = snapshotStore.load(), cached.origin == stored.origin, !cached.isDemoMode {
+                dashboard = cached.dashboard
+                lastSyncAt = cached.savedAt
+            }
+            await apnsSyncManager.activateSession(sessionGeneration)
+        }
+        guard isAuthenticated, isInForeground else { return }
+        if sseTask == nil || resyncTask == nil {
+            restartForegroundSyncLoops()
+        }
+        await syncNow(
+            allowStartingLiveActivity: true,
+            showSyncingIndicator: lastSyncAt == nil || syncStatus != .synced,
+            followUpIfInFlight: true
+        )
+        await syncAPNsTokens()
+    }
+
+    nonisolated private static func networkPathSignature(_ path: NWPath) -> String {
+        guard path.status == .satisfied else { return "unsatisfied" }
+        var interfaces: [String] = []
+        if path.usesInterfaceType(.wifi) { interfaces.append("wifi") }
+        if path.usesInterfaceType(.cellular) { interfaces.append("cellular") }
+        if path.usesInterfaceType(.wiredEthernet) { interfaces.append("wired") }
+        if path.usesInterfaceType(.other) { interfaces.append("other") }
+        let suffix = interfaces.isEmpty ? "unknown" : interfaces.joined(separator: "+")
+        return "satisfied:\(suffix)"
+    }
+
     private func startNetworkMonitor() {
         pathMonitor.pathUpdateHandler = { [weak self] path in
-            guard path.status == .satisfied else { return }
+            let signature = Self.networkPathSignature(path)
+            let isSatisfied = path.status == .satisfied
             Task { @MainActor [weak self] in
-                guard let self, self.isInForeground, self.credentials != nil, !self.isDemoMode else { return }
+                guard let self else { return }
+                let previousSignature = self.lastNetworkPathSignature
+                self.lastNetworkPathSignature = signature
+                guard isSatisfied, self.isInForeground, self.credentials != nil, !self.isDemoMode else { return }
+
+                let pathChanged = previousSignature != nil && previousSignature != signature
+                let needsRecovery = pathChanged || self.syncStatus == .offline || self.sseTask == nil
+                guard needsRecovery else { return }
+
+                if pathChanged || self.syncStatus == .offline {
+                    self.hubClient.rotateTransports()
+                }
                 self.restartForegroundSyncLoops()
+                await self.syncNow(
+                    allowStartingLiveActivity: true,
+                    showSyncingIndicator: false,
+                    followUpIfInFlight: true
+                )
+                await self.syncAPNsTokens()
             }
         }
         pathMonitor.start(queue: monitorQueue)
@@ -208,21 +286,34 @@ final class AppState: ObservableObject {
     func handleScenePhase(_ phase: ScenePhase) {
         switch phase {
         case .active:
+            let returningFromBackground = hasEnteredBackground
             isInForeground = true
+            hasEnteredBackground = false
+            liveActivityManager.refreshAuthorizationStatus()
+
             Task {
                 await refreshNotificationPermissions()
-                liveActivityManager.refreshAuthorizationStatus()
-                if isAuthenticated {
-                    await syncNow(
-                        allowStartingLiveActivity: true,
-                        showSyncingIndicator: lastSyncAt == nil || syncStatus != .synced
-                    )
-                    restartForegroundSyncLoops()
-                    await syncAPNsTokens()
-                }
+            }
+
+            guard isAuthenticated else { return }
+            if returningFromBackground && !isDemoMode {
+                hubClient.rotateTransports()
+                restartForegroundSyncLoops()
+            } else if !isDemoMode && (sseTask == nil || resyncTask == nil || syncStatus == .offline) {
+                restartForegroundSyncLoops()
+            }
+
+            Task {
+                await syncNow(
+                    allowStartingLiveActivity: true,
+                    showSyncingIndicator: lastSyncAt == nil || syncStatus != .synced,
+                    followUpIfInFlight: true
+                )
+                await syncAPNsTokens()
             }
         case .background:
             isInForeground = false
+            hasEnteredBackground = true
             stopForegroundSyncLoops()
         case .inactive:
             break
@@ -233,8 +324,17 @@ final class AppState: ObservableObject {
 
     func performBackgroundRefresh() async -> Bool {
         guard isAuthenticated else { return false }
-        await syncNow(allowStartingLiveActivity: false)
+        await syncNow(allowStartingLiveActivity: false, followUpIfInFlight: true)
+        if !isDemoMode && credentials != nil {
+            await syncAPNsTokens(respectRetryBackoff: true)
+        }
         return syncStatus == .synced
+    }
+
+    func performRemoteNotificationRefresh() async -> UIBackgroundFetchResult {
+        guard isAuthenticated else { return .noData }
+        let ok = await performBackgroundRefresh()
+        return ok ? .newData : .failed
     }
 
     // MARK: - Pairing, Demo Mode & Unpair
@@ -244,6 +344,7 @@ final class AppState: ObservableObject {
         try keychainStore.save(creds)
         stopForegroundSyncLoops()
         syncRunner.cancelInFlight()
+        pendingAllowStartingLiveActivity = false
         sessionGeneration += 1
         isDemoMode = false
         credentials = creds
@@ -265,6 +366,7 @@ final class AppState: ObservableObject {
     func enterDemoMode() async {
         stopForegroundSyncLoops()
         syncRunner.cancelInFlight()
+        pendingAllowStartingLiveActivity = false
         sessionGeneration += 1
         isDemoMode = true
         demoClient.reset()
@@ -283,6 +385,7 @@ final class AppState: ObservableObject {
     func exitDemoMode() async {
         stopForegroundSyncLoops()
         syncRunner.cancelInFlight()
+        pendingAllowStartingLiveActivity = false
         sessionGeneration += 1
         isDemoMode = false
         highlightedDecisionId = nil
@@ -291,8 +394,10 @@ final class AppState: ObservableObject {
         if let stored = keychainStore.load() {
             credentials = stored
             syncStatus = .connecting
-            await syncNow(allowStartingLiveActivity: true, showSyncingIndicator: true)
+            await apnsSyncManager.activateSession(sessionGeneration)
+            await syncNow(allowStartingLiveActivity: true, showSyncingIndicator: true, followUpIfInFlight: true)
             restartForegroundSyncLoops()
+            await syncAPNsTokens(force: true)
         } else {
             credentials = nil
             dashboard = Dashboard()
@@ -339,6 +444,7 @@ final class AppState: ObservableObject {
     func unpair() async {
         stopForegroundSyncLoops()
         syncRunner.cancelInFlight()
+        pendingAllowStartingLiveActivity = false
         // Capture old session metadata AND existing activity IDs synchronously BEFORE the
         // first `await` so late APNs/ActivityKit callbacks, in-flight quick-ack intents, or
         // a newly paired Hub B's Live Activity can never be interfered with by old Hub A teardown.
@@ -402,10 +508,18 @@ final class AppState: ObservableObject {
 
     // MARK: - Sync & SSE
 
-    func syncNow(allowStartingLiveActivity: Bool = true, showSyncingIndicator: Bool = false) async {
+    func syncNow(
+        allowStartingLiveActivity: Bool = true,
+        showSyncingIndicator: Bool = false,
+        followUpIfInFlight: Bool = false
+    ) async {
         guard let creds = activeCredentials else { return }
         let gen = sessionGeneration
         let transport = activeTransport
+        let previousDashboard: Dashboard? = (lastSyncAt != nil) ? dashboard : nil
+        if allowStartingLiveActivity {
+            pendingAllowStartingLiveActivity = true
+        }
         if showSyncingIndicator {
             syncingIndicatorCount += 1
             isSyncing = true
@@ -419,17 +533,26 @@ final class AppState: ObservableObject {
 
         await syncRunner.run(
             generation: gen,
+            followUpIfInFlight: followUpIfInFlight,
             operation: {
-                try await transport.fetchDashboard(creds)
+                try await transport.fetchDashboard(creds, previous: previousDashboard)
             },
             onComplete: { [weak self] outcome in
                 guard let self, gen == self.sessionGeneration else { return }
+                let allowStart = self.pendingAllowStartingLiveActivity || allowStartingLiveActivity
+                if !self.syncRunner.isRunning {
+                    self.pendingAllowStartingLiveActivity = false
+                }
                 switch outcome {
                 case .synced(let next):
+                    let recoveredFromOffline = self.syncStatus == .offline
                     self.dashboard = next
                     self.syncStatus = .synced
                     self.lastSyncAt = Date()
-                    await self.persistAndPublishSurfaces(allowStartingLiveActivity: allowStartingLiveActivity)
+                    await self.persistAndPublishSurfaces(allowStartingLiveActivity: allowStart)
+                    if recoveredFromOffline && !self.isDemoMode {
+                        await self.syncAPNsTokens()
+                    }
                     await self.pollAutoPickReceipts(credentials: creds, generation: gen)
                 case .unauthorized:
                     await self.handlePossibleUnauthorized(credentials: creds, generation: gen)
@@ -477,7 +600,11 @@ final class AppState: ObservableObject {
                 try? await Task.sleep(nanoseconds: UInt64(SyncPolicy.sseSyncDebounceSeconds * 1_000_000_000))
                 if Task.isCancelled || self.sessionGeneration != generation { break }
                 self.hasPendingSSESync = false
-                await self.syncNow(allowStartingLiveActivity: true, showSyncingIndicator: false)
+                await self.syncNow(
+                    allowStartingLiveActivity: true,
+                    showSyncingIndicator: false,
+                    followUpIfInFlight: true
+                )
                 if Task.isCancelled || self.sessionGeneration != generation { break }
                 if self.hasPendingSSESync {
                     try? await Task.sleep(nanoseconds: UInt64(SyncPolicy.sseSyncMinCooldownSeconds * 1_000_000_000))
@@ -499,7 +626,8 @@ final class AppState: ObservableObject {
                     for try await event in self.hubClient.eventStream(creds) {
                         if Task.isCancelled || self.sessionGeneration != gen { break }
                         backoff = SyncPolicy.sseReconnectBaseDelaySeconds
-                        if event.type != "ping" {
+                        let recoveredFromOffline = self.syncStatus == .offline
+                        if event.type != "ping" || recoveredFromOffline {
                             self.scheduleSSESync(generation: gen)
                         }
                     }
@@ -509,6 +637,7 @@ final class AppState: ObservableObject {
                 } catch {
                     if !Task.isCancelled && !HubClient.isCancellationError(error) && self.sessionGeneration == gen {
                         self.syncStatus = .offline
+                        self.hubClient.rotateTransports()
                     }
                 }
                 if Task.isCancelled || self.sessionGeneration != gen { break }
@@ -520,12 +649,16 @@ final class AppState: ObservableObject {
         resyncTask = Task { [weak self] in
             guard let self else { return }
             while !Task.isCancelled && self.sessionGeneration == gen {
-                let interval = self.dashboard.attentionCount > 0
-                    ? SyncPolicy.activeResyncIntervalSeconds
-                    : SyncPolicy.idleResyncIntervalSeconds
+                let interval = OverviewRecoveryPolicy.effectiveResyncInterval(
+                    dashboard: self.dashboard,
+                    syncStatus: self.syncStatus,
+                    now: Date()
+                )
                 try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
                 if Task.isCancelled || self.sessionGeneration != gen { break }
                 await self.syncNow(allowStartingLiveActivity: true, showSyncingIndicator: false)
+                if Task.isCancelled || self.sessionGeneration != gen { break }
+                await self.syncAPNsTokens(respectRetryBackoff: true)
             }
         }
     }
@@ -743,7 +876,7 @@ final class AppState: ObservableObject {
         }
     }
 
-    func syncAPNsTokens(force: Bool = false) async {
+    func syncAPNsTokens(force: Bool = false, respectRetryBackoff: Bool = false) async {
         guard !isDemoMode, let creds = credentials else { return }
         let gen = sessionGeneration
         await apnsSyncManager.syncIfNeeded(
@@ -752,8 +885,10 @@ final class AppState: ObservableObject {
             transport: hubClient,
             alertsEnabled: preferences.remotePushEnabled,
             liveActivityEnabled: preferences.liveActivityEnabled,
+            liveRunningEnabled: preferences.liveRunningEnabled,
             privacyLockscreen: preferences.lockscreenPrivacyEnabled,
-            force: force
+            force: force,
+            respectRetryBackoff: respectRetryBackoff
         )
     }
 
@@ -775,6 +910,8 @@ final class AppState: ObservableObject {
             deviceId: activeCredentials?.deviceId,
             isDemoMode: isDemoMode,
             privacyLockscreen: preferences.lockscreenPrivacyEnabled,
+            liveActivityEnabled: preferences.liveActivityEnabled,
+            liveRunningEnabled: preferences.liveRunningEnabled,
             syncStatus: syncStatus,
             savedAt: Date()
         )

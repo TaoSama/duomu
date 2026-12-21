@@ -25,6 +25,7 @@ public struct SSEParser: Sendable {
     public static let maxEventLength = 4 * 1024 * 1024
     private static let maxLineBufferLength = maxEventLength + 64
     public static let heartbeatHeader = "X-Duomu-Heartbeat"
+    public static let legacyHeartbeatHeader = "X-Collie-Heartbeat"
     public static let legacyIdleTimeoutSeconds: TimeInterval = 25
     private static let heartbeatMarginSeconds: TimeInterval = 5
     private static let maxNegotiatedHeartbeatSeconds: TimeInterval = 20
@@ -36,6 +37,21 @@ public struct SSEParser: Sendable {
     private var seenFirstLine: Bool = false
 
     public init() {}
+
+    public static func idleTimeoutSeconds(headers: [AnyHashable: Any]) -> TimeInterval {
+        func headerValue(_ name: String) -> String? {
+            let lower = name.lowercased()
+            for (k, v) in headers {
+                if let ks = k as? String, ks.lowercased() == lower {
+                    return v as? String
+                }
+            }
+            return nil
+        }
+        return idleTimeoutSeconds(
+            heartbeatHeader: headerValue(heartbeatHeader) ?? headerValue(legacyHeartbeatHeader)
+        )
+    }
 
     public static func idleTimeoutSeconds(heartbeatHeader: String?) -> TimeInterval {
         guard let raw = heartbeatHeader?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -105,6 +121,9 @@ public struct SSEParser: Sendable {
                 currentType = ""
                 currentData = ""
             }
+            if currentType == "ping" {
+                return HubSSEEvent(type: "ping", rawData: currentData.isEmpty ? "{}" : currentData)
+            }
             guard !currentData.isEmpty else { return nil }
             switch currentType {
             case "super", "state":
@@ -115,13 +134,13 @@ public struct SSEParser: Sendable {
                     throw SSEParserError.invalidSessionVersion
                 }
                 return HubSSEEvent(type: "session-lifecycle", rawData: "{\"version\":\(trimmed)}")
-            case "tasks-version":
+            case "tasks-version", "timers-version":
                 var trimmed = currentData.trimmingCharacters(in: .whitespacesAndNewlines)
                 if trimmed.count >= 2, trimmed.hasPrefix("\""), trimmed.hasSuffix("\"") {
                     trimmed = String(trimmed.dropFirst().dropLast())
                 }
                 guard !trimmed.isEmpty else { return nil }
-                return HubSSEEvent(type: "tasks-version", rawData: trimmed)
+                return HubSSEEvent(type: currentType, rawData: trimmed)
             default:
                 return nil
             }

@@ -20,7 +20,7 @@ struct DuomuApp: App {
                 .onOpenURL { url in
                     appState.handleIncomingURL(url)
                 }
-                .onChange(of: scenePhase) { _, newPhase in
+                .onChange(of: scenePhase, initial: true) { _, newPhase in
                     appState.handleScenePhase(newPhase)
                     if newPhase == .background {
                         Self.scheduleBackgroundRefresh()

@@ -28,6 +28,7 @@ public struct HubCredentials: Codable, Equatable, Sendable {
 
 public struct Dashboard: Codable, Equatable, Sendable {
     public var pending: [PendingDecision]
+    public var otherPending: [PendingDecision]
     public var blocked: [BlockedPane]
     public var tasks: [TaskItem]
     public var openTaskCount: Int
@@ -48,6 +49,7 @@ public struct Dashboard: Codable, Equatable, Sendable {
 
     public init(
         pending: [PendingDecision] = [],
+        otherPending: [PendingDecision] = [],
         blocked: [BlockedPane] = [],
         tasks: [TaskItem] = [],
         openTaskCount: Int = 0,
@@ -67,6 +69,7 @@ public struct Dashboard: Codable, Equatable, Sendable {
         timersFetchedAt: Date? = nil
     ) {
         self.pending = pending
+        self.otherPending = otherPending
         self.blocked = blocked
         self.tasks = tasks
         self.openTaskCount = openTaskCount
@@ -84,6 +87,63 @@ public struct Dashboard: Codable, Equatable, Sendable {
         self.inboxFetchedAt = inboxFetchedAt
         self.completedFetchedAt = completedFetchedAt
         self.timersFetchedAt = timersFetchedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case pending
+        case otherPending
+        case blocked
+        case tasks
+        case openTaskCount
+        case leaders
+        case inbox
+        case completed
+        case nodes
+        case timers
+        case inboxChannels
+        case workbenchEnabled
+        case stateAvailable
+        case pendingFetchedAt
+        case stateFetchedAt
+        case tasksFetchedAt
+        case inboxFetchedAt
+        case completedFetchedAt
+        case timersFetchedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.pending = try c.decodeIfPresent([PendingDecision].self, forKey: .pending) ?? []
+        self.otherPending = try c.decodeIfPresent([PendingDecision].self, forKey: .otherPending) ?? []
+        self.blocked = try c.decodeIfPresent([BlockedPane].self, forKey: .blocked) ?? []
+        self.tasks = try c.decodeIfPresent([TaskItem].self, forKey: .tasks) ?? []
+        self.openTaskCount = try c.decodeIfPresent(Int.self, forKey: .openTaskCount) ?? 0
+        self.leaders = try c.decodeIfPresent([LeaderItem].self, forKey: .leaders) ?? []
+        self.inbox = try c.decodeIfPresent([InboxItem].self, forKey: .inbox) ?? []
+        self.completed = try c.decodeIfPresent([CompletedItem].self, forKey: .completed) ?? []
+        self.nodes = try c.decodeIfPresent([NodeItem].self, forKey: .nodes) ?? []
+        self.timers = try c.decodeIfPresent([TimerItem].self, forKey: .timers) ?? []
+        self.inboxChannels = try c.decodeIfPresent([InboxChannel].self, forKey: .inboxChannels) ?? []
+        self.workbenchEnabled = try c.decodeIfPresent(Bool.self, forKey: .workbenchEnabled) ?? false
+        self.stateAvailable = try c.decodeIfPresent(Bool.self, forKey: .stateAvailable) ?? false
+        self.pendingFetchedAt = try c.decodeIfPresent(Date.self, forKey: .pendingFetchedAt)
+        self.stateFetchedAt = try c.decodeIfPresent(Date.self, forKey: .stateFetchedAt)
+        self.tasksFetchedAt = try c.decodeIfPresent(Date.self, forKey: .tasksFetchedAt)
+        self.inboxFetchedAt = try c.decodeIfPresent(Date.self, forKey: .inboxFetchedAt)
+        self.completedFetchedAt = try c.decodeIfPresent(Date.self, forKey: .completedFetchedAt)
+        self.timersFetchedAt = try c.decodeIfPresent(Date.self, forKey: .timersFetchedAt)
+    }
+
+    /// Main-thread and non-main-thread pending items combined (deduplicated by ID),
+    /// for targeted decision verification (`CheckProtocol` / deep links).
+    public var allPending: [PendingDecision] {
+        guard !otherPending.isEmpty else { return pending }
+        var seen = Set(pending.map(\.id))
+        var combined = pending
+        for item in otherPending where seen.insert(item.id).inserted {
+            combined.append(item)
+        }
+        return combined
     }
 
     public var activeBlocked: [BlockedPane] {
@@ -126,7 +186,7 @@ public struct Dashboard: Codable, Equatable, Sendable {
     public var statusCounts: CompanionStatusCounts {
         CompanionStatusCounts(
             pendingConfirm: pending.count,
-            awaitingReply: blocked.count,
+            awaitingReply: activeBlocked.count,
             inProgress: max(openTaskCount, tasks.count),
             completedToday: completed.count,
             onlineComputers: onlineComputerCount,

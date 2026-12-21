@@ -117,8 +117,10 @@ final class APNsSyncManager: ObservableObject {
         transport: HubTransportProtocol,
         alertsEnabled: Bool,
         liveActivityEnabled: Bool,
+        liveRunningEnabled: Bool = true,
         privacyLockscreen: Bool,
-        force: Bool = false
+        force: Bool = false,
+        respectRetryBackoff: Bool = false
     ) async {
         guard sessionID >= minValidSessionID else { return }
         let epoch = sessionEpoch
@@ -143,6 +145,7 @@ final class APNsSyncManager: ObservableObject {
         let prefs = APNsSyncCoordinator.PreferencesSnapshot(
             alertsEnabled: alertsEnabled,
             liveActivityEnabled: liveActivityEnabled,
+            liveRunningEnabled: liveRunningEnabled,
             privacyLockscreen: privacyLockscreen
         )
         let state = await coordinator.sync(
@@ -150,7 +153,8 @@ final class APNsSyncManager: ObservableObject {
             credentials: credentials,
             transport: transport,
             preferences: prefs,
-            force: force
+            force: force,
+            respectRetryBackoff: respectRetryBackoff
         )
         if sessionID >= minValidSessionID && sessionEpoch == epoch {
             apply(state)

@@ -14,17 +14,20 @@ public struct QuickAckExecutor: Sendable {
     private let readCurrentCredentials: @Sendable () -> HubCredentials?
     private let transport: HubTransportProtocol
     private let onCommitted: @Sendable () -> Void
+    private let onSnapshotCommitted: (@Sendable (SharedDashboardSnapshot) async -> Void)?
 
     public init(
         snapshotStore: SharedSnapshotStore = SharedSnapshotStore(),
         readCurrentCredentials: @escaping @Sendable () -> HubCredentials?,
         transport: HubTransportProtocol = HubClient(),
-        onCommitted: @escaping @Sendable () -> Void = {}
+        onCommitted: @escaping @Sendable () -> Void = {},
+        onSnapshotCommitted: (@Sendable (SharedDashboardSnapshot) async -> Void)? = nil
     ) {
         self.snapshotStore = snapshotStore
         self.readCurrentCredentials = readCurrentCredentials
         self.transport = transport
         self.onCommitted = onCommitted
+        self.onSnapshotCommitted = onSnapshotCommitted
     }
 
     @discardableResult
@@ -35,11 +38,12 @@ public struct QuickAckExecutor: Sendable {
     ) async -> Bool {
         guard !decisionId.isEmpty else { return false }
 
+        let cachedSnapshot = snapshotStore.load()
         let target = QuickAckScopeGuard.resolve(
             expectedOrigin: expectedOrigin,
             expectedDeviceId: expectedDeviceId,
             activeCredentials: readCurrentCredentials(),
-            cachedSnapshot: snapshotStore.load()
+            cachedSnapshot: cachedSnapshot
         )
 
         switch target {
@@ -75,22 +79,29 @@ public struct QuickAckExecutor: Sendable {
                 return false
             }
 
-            if let refreshed = try? await transport.fetchDashboard(creds) {
+            let previousDashboard = (cachedSnapshot?.origin == creds.origin && cachedSnapshot?.isDemoMode == false)
+                ? cachedSnapshot?.dashboard
+                : nil
+            if let refreshed = try? await transport.fetchDashboard(creds, previous: previousDashboard) {
+                let nextSnapshot = SharedDashboardSnapshot(
+                    dashboard: refreshed,
+                    origin: creds.origin,
+                    deviceId: creds.deviceId,
+                    isDemoMode: false,
+                    liveActivityEnabled: cachedSnapshot?.liveActivityEnabled ?? true,
+                    liveRunningEnabled: cachedSnapshot?.liveRunningEnabled ?? true,
+                    syncStatus: .synced,
+                    savedAt: Date()
+                )
                 let committed = snapshotStore.saveIfScopeMatches(
-                    SharedDashboardSnapshot(
-                        dashboard: refreshed,
-                        origin: creds.origin,
-                        deviceId: creds.deviceId,
-                        isDemoMode: false,
-                        syncStatus: .synced,
-                        savedAt: Date()
-                    ),
+                    nextSnapshot,
                     expectedOrigin: expectedOrigin,
                     expectedDeviceId: expectedDeviceId,
                     currentCredentials: readCreds
                 )
                 if committed {
                     onCommitted()
+                    await onSnapshotCommitted?(nextSnapshot)
                 }
                 return committed
             }
@@ -99,21 +110,25 @@ public struct QuickAckExecutor: Sendable {
         case .demo(let demoSnapshot):
             var updated = demoSnapshot.dashboard
             updated.pending.removeAll { $0.id == decisionId }
+            let nextSnapshot = SharedDashboardSnapshot(
+                dashboard: updated,
+                origin: demoSnapshot.origin,
+                deviceId: demoSnapshot.deviceId,
+                isDemoMode: true,
+                liveActivityEnabled: demoSnapshot.liveActivityEnabled,
+                liveRunningEnabled: demoSnapshot.liveRunningEnabled,
+                syncStatus: .synced,
+                savedAt: Date()
+            )
             let committed = snapshotStore.saveIfScopeMatches(
-                SharedDashboardSnapshot(
-                    dashboard: updated,
-                    origin: demoSnapshot.origin,
-                    deviceId: demoSnapshot.deviceId,
-                    isDemoMode: true,
-                    syncStatus: .synced,
-                    savedAt: Date()
-                ),
+                nextSnapshot,
                 expectedOrigin: expectedOrigin,
                 expectedDeviceId: expectedDeviceId,
                 currentCredentials: readCurrentCredentials
             )
             if committed {
                 onCommitted()
+                await onSnapshotCommitted?(nextSnapshot)
             }
             return committed
 

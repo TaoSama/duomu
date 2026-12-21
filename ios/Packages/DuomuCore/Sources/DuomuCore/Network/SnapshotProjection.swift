@@ -109,7 +109,8 @@ public struct SnapshotProjection {
         let workers = objects(superView, "workers").compactMap {
             projectWorker($0, paneById: paneById, workerFetchedAt: pendingFetchedAt, paneFetchedAt: stateFetchedAt)
         }
-        let pending = projectPending(superView)
+        let pending = projectPending(superView, key: "pending")
+        let rawOtherPending = projectPending(superView, key: "other_pending")
         let tasks = projectTasks(
             memory: memory,
             tasksFetchedAt: tasksFetchedAt,
@@ -126,22 +127,28 @@ public struct SnapshotProjection {
             cardActivity: activity["cards"] as? [String: Any]
         )
 
-        let pendingWithTask = pending.map { entry -> PendingDecision in
-            let matchingTask = tasks.first(where: { $0.decision == entry.id })
-                ?? singleMatch(tasks) { !entry.task.isEmpty && $0.workerNames.contains(entry.task) }
-            let matchingLeader = leaders.first(where: { $0.decision == entry.id })
-            let matchingWorker = workers.filter {
-                $0.name == entry.task && (entry.at == nil || $0.createdAt == nil || ($0.createdAt! <= entry.at!))
-            }.max { ($0.createdAt ?? .distantPast) < ($1.createdAt ?? .distantPast) }
+        func enrichPending(_ items: [PendingDecision]) -> [PendingDecision] {
+            items.map { entry -> PendingDecision in
+                let matchingTask = tasks.first(where: { $0.decision == entry.id })
+                    ?? singleMatch(tasks) { !entry.task.isEmpty && $0.workerNames.contains(entry.task) }
+                let matchingLeader = leaders.first(where: { $0.decision == entry.id })
+                let matchingWorker = workers.filter {
+                    $0.name == entry.task && (entry.at == nil || $0.createdAt == nil || ($0.createdAt! <= entry.at!))
+                }.max { ($0.createdAt ?? .distantPast) < ($1.createdAt ?? .distantPast) }
 
-            var copy = entry
-            copy.taskPath = matchingTask?.path ?? matchingLeader?.taskPath ?? ""
-            let taskMachine = matchingTask?.machineId ?? ""
-            let leaderMachine = matchingLeader?.machineId ?? ""
-            copy.machineId = !taskMachine.isEmpty ? taskMachine : (!leaderMachine.isEmpty ? leaderMachine : (matchingWorker?.machineId ?? ""))
-            copy.taskTitle = matchingTask?.title ?? matchingLeader?.title ?? ""
-            return copy
+                var copy = entry
+                copy.taskPath = matchingTask?.path ?? matchingLeader?.taskPath ?? ""
+                let taskMachine = matchingTask?.machineId ?? ""
+                let leaderMachine = matchingLeader?.machineId ?? ""
+                copy.machineId = !taskMachine.isEmpty ? taskMachine : (!leaderMachine.isEmpty ? leaderMachine : (matchingWorker?.machineId ?? ""))
+                copy.taskTitle = matchingTask?.title ?? matchingLeader?.title ?? ""
+                return copy
+            }
         }
+
+        let pendingWithTask = enrichPending(pending)
+        let mainPendingIds = Set(pendingWithTask.map(\.id))
+        let otherPendingWithTask = enrichPending(rawOtherPending.filter { !mainPendingIds.contains($0.id) })
 
         var workerByPane: [String: WorkerSnapshot] = [:]
         for w in workers.filter({ $0.matchedPane && !$0.pane.isEmpty && !$0.status.isEmpty })
@@ -160,10 +167,11 @@ public struct SnapshotProjection {
             dialogActivity: activity["dialogs"] as? [String: Any]
         )
 
-        let openTaskCount = objects(memory, "files").filter { isTaskPath(string($0, "name")) }.count
+        let openTaskCount = tasks.count
 
         return Dashboard(
             pending: pendingWithTask,
+            otherPending: otherPendingWithTask,
             blocked: blocked,
             tasks: tasks,
             openTaskCount: openTaskCount,
@@ -267,9 +275,9 @@ public struct SnapshotProjection {
         raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? localNodeID : raw
     }
 
-    private static func projectPending(_ payload: [String: Any]?) -> [PendingDecision] {
+    private static func projectPending(_ payload: [String: Any]?, key: String = "pending") -> [PendingDecision] {
         var seen: Set<String> = []
-        return objects(payload, "pending").compactMap { entry in
+        return objects(payload, key).compactMap { entry in
             let id = string(entry, "id")
             guard !id.isEmpty, seen.insert(id).inserted else { return nil }
             return PendingDecision(
