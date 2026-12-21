@@ -64,6 +64,7 @@ type Server struct {
 	larkLookups         larkLookupCache
 	larkPerm            larkPermState
 	taskProjectScan     sync.Mutex
+	taskProjectCache    taskProjectLookupCache
 	worktreeMu          sync.Mutex
 
 	models              modelCache

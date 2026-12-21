@@ -73,6 +73,7 @@ duomuApp.register(function* (shared) {
   function updateLayout() {
     syncLayoutMetrics();
     const open = !panel.hidden;
+    const wasCollapsed = collapsed;
     const frame = view.getBoundingClientRect();
     available = availableWidth(frame);
     pinned = preferredPinned && open && available >= MIN_WIDTH;
@@ -112,11 +113,14 @@ duomuApp.register(function* (shared) {
     opener.setAttribute("aria-expanded", String(open && !collapsed));
     opener.classList.toggle("on", open && !collapsed);
     syncControls();
+    if (wasCollapsed && !collapsed && open) shared.renderTaskPanel?.();
   }
 
   function syncPanel() {
+    const wasCollapsed = collapsed;
     collapsed = false;
     updateLayout();
+    if (wasCollapsed && !panel.hidden) shared.renderTaskPanel?.();
   }
 
   function close() {
@@ -127,8 +131,10 @@ duomuApp.register(function* (shared) {
   }
 
   function focusPinned() {
+    const wasCollapsed = collapsed;
     collapsed = false;
     updateLayout();
+    if (wasCollapsed && !panel.hidden) shared.renderTaskPanel?.();
     $("[data-task-control=pin]", panel)?.focus({ preventScroll: true });
   }
 
@@ -148,6 +154,7 @@ duomuApp.register(function* (shared) {
       case "collapse":
         collapsed = true;
         updateLayout();
+        if (typeof window !== "undefined") window.duomuTime?.syncTimers?.();
         restore.focus({ preventScroll: true });
         return;
       case "close":
@@ -246,5 +253,5 @@ duomuApp.register(function* (shared) {
   syncLayoutMetrics();
   narrowMQ.addEventListener("change", syncSize);
 
-  const taskDock = { get pinned() { return pinned; }, get pinHTML() { return pinMarkup(); }, canRestore, dockSpace, restoreSavedPin, controlsHTML, pinHintHTML, syncControls, syncPanel, focusPinned, activate };
+  const taskDock = { get pinned() { return pinned; }, get collapsed() { return collapsed; }, get pinHTML() { return pinMarkup(); }, canRestore, dockSpace, restoreSavedPin, controlsHTML, pinHintHTML, syncControls, syncPanel, focusPinned, activate };
 });

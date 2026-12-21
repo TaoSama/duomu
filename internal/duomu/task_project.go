@@ -11,9 +11,109 @@ import (
 	"time"
 )
 
-const taskProjectLookupTime = 1500 * time.Millisecond
+const (
+	taskProjectLookupTime = 1500 * time.Millisecond
+	taskProjectCacheTTL   = 15 * time.Second
+	taskProjectCacheMax   = 256
+)
 
 const taskOutcomeDone = "done"
+
+type taskProjectCacheKey struct {
+	lookup       string // "edit" or "root"
+	machine      string
+	cwd          string
+	session      string
+	agentKind    string
+	cursorSess   string
+	cursorGen    string
+	cursorAnchor string
+	cursorHead   string
+	cursorOffset int64
+	cursorStart  bool
+}
+
+type taskProjectCacheEntry struct {
+	projects []taskProject
+	at       time.Time
+}
+
+type taskProjectLookupCache struct {
+	mu      sync.Mutex
+	entries map[taskProjectCacheKey]taskProjectCacheEntry
+}
+
+func (c *taskProjectLookupCache) get(key taskProjectCacheKey, now time.Time) ([]taskProject, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		return nil, false
+	}
+	entry, ok := c.entries[key]
+	if !ok || now.Sub(entry.at) >= taskProjectCacheTTL {
+		if ok {
+			delete(c.entries, key)
+		}
+		return nil, false
+	}
+	if len(entry.projects) == 0 {
+		return nil, true
+	}
+	out := make([]taskProject, len(entry.projects))
+	copy(out, entry.projects)
+	return out, true
+}
+
+func (c *taskProjectLookupCache) set(key taskProjectCacheKey, projects []taskProject, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = map[taskProjectCacheKey]taskProjectCacheEntry{}
+	}
+	if len(c.entries) >= taskProjectCacheMax {
+		for k, v := range c.entries {
+			if now.Sub(v.at) >= taskProjectCacheTTL {
+				delete(c.entries, k)
+			}
+		}
+		if len(c.entries) >= taskProjectCacheMax {
+			clear(c.entries)
+		}
+	}
+	var stored []taskProject
+	if len(projects) > 0 {
+		stored = make([]taskProject, len(projects))
+		copy(stored, projects)
+	}
+	c.entries[key] = taskProjectCacheEntry{projects: stored, at: now}
+}
+
+func taskProjectEditCacheKey(machine string, req taskDeliveryRequest) taskProjectCacheKey {
+	key := taskProjectCacheKey{
+		lookup:    "edit",
+		machine:   machine,
+		cwd:       req.Cwd,
+		session:   req.Session,
+		agentKind: req.Kind,
+	}
+	if req.Cursor != nil {
+		key.cursorSess = req.Cursor.Session
+		key.cursorGen = req.Cursor.Generation
+		key.cursorAnchor = req.Cursor.Anchor
+		key.cursorHead = req.Cursor.Head
+		key.cursorOffset = req.Cursor.Offset
+		key.cursorStart = req.Cursor.FromStart
+	}
+	return key
+}
+
+func taskProjectRootCacheKey(machine, cwd string) taskProjectCacheKey {
+	return taskProjectCacheKey{
+		lookup:  "root",
+		machine: machine,
+		cwd:     cwd,
+	}
+}
 
 func (s *Server) workerTaskProject(machine, cwd string) *taskProject {
 	ctx, cancel := context.WithTimeout(context.Background(), taskProjectLookupTime)
@@ -117,64 +217,139 @@ func (sp *Super) taskProjectSnapshots(files []*memFile) []taskProjectSnapshot {
 	return snapshots
 }
 
-func (s *Server) collectTaskProjects(ctx context.Context, snapshots []taskProjectSnapshot) {
+func (s *Server) applyCachedTaskProjects(snapshots []taskProjectSnapshot) {
+	now := time.Now()
+	for _, snapshot := range snapshots {
+		for _, source := range snapshot.sources {
+			worker := source.worker
+			req := worker.request(source.cursor)
+			if req.Cursor != nil && worker.Session != "" && worker.Cwd != "" {
+				if projects, ok := s.taskProjectCache.get(taskProjectEditCacheKey(worker.Machine, req), now); ok && len(projects) > 0 {
+					snapshot.file.Projects = mergeTaskProjects(snapshot.file.Projects, projects)
+				}
+			}
+			if source.root == nil && worker.Cwd != "" {
+				if projects, ok := s.taskProjectCache.get(taskProjectRootCacheKey(worker.Machine, worker.Cwd), now); ok && len(projects) > 0 {
+					snapshot.file.Projects = mergeTaskProjects(snapshot.file.Projects, projects)
+				}
+			}
+		}
+	}
+}
+
+func (s *Server) collectTaskProjects(ctx context.Context, snapshots []taskProjectSnapshot, bypassCache bool) {
+	if ctx.Err() != nil {
+		return
+	}
+	type projectJob struct {
+		key     taskProjectCacheKey
+		machine string
+		req     taskProjectsRequest
+		root    bool
+		targets []*memFile
+	}
+	jobs := map[taskProjectCacheKey]*projectJob{}
+	addJob := func(key taskProjectCacheKey, machine string, req taskProjectsRequest, root bool, file *memFile) {
+		job := jobs[key]
+		if job == nil {
+			job = &projectJob{key: key, machine: machine, req: req, root: root}
+			jobs[key] = job
+		}
+		if !slices.Contains(job.targets, file) {
+			job.targets = append(job.targets, file)
+		}
+	}
+	for _, snapshot := range snapshots {
+		for _, source := range snapshot.sources {
+			worker := source.worker
+			req := worker.request(source.cursor)
+			if req.Cursor != nil && worker.Session != "" && worker.Cwd != "" {
+				key := taskProjectEditCacheKey(worker.Machine, req)
+				addJob(key, worker.Machine, taskProjectsRequest{
+					Cwd: req.Cwd, Session: req.Session, Kind: req.Kind, Cursor: req.Cursor,
+				}, false, snapshot.file)
+			}
+			if source.root == nil && worker.Cwd != "" {
+				key := taskProjectRootCacheKey(worker.Machine, worker.Cwd)
+				addJob(key, worker.Machine, taskProjectsRequest{Cwd: worker.Cwd}, true, snapshot.file)
+			}
+		}
+	}
+	if len(jobs) == 0 {
+		return
+	}
+
+	now := time.Now()
+	var pending []*projectJob
+	for _, job := range jobs {
+		if !bypassCache {
+			if cached, ok := s.taskProjectCache.get(job.key, now); ok {
+				if len(cached) > 0 {
+					for _, file := range job.targets {
+						file.Projects = mergeTaskProjects(file.Projects, cached)
+					}
+				}
+				continue
+			}
+		}
+		pending = append(pending, job)
+	}
+	if len(pending) == 0 {
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, taskProjectLookupTime)
 	defer cancel()
 	var group sync.WaitGroup
 	parallel := make(chan struct{}, 8)
 	var results sync.Mutex
-	for _, snapshot := range snapshots {
-		for _, source := range snapshot.sources {
-			worker := source.worker
-			req := worker.request(source.cursor)
-			lookupRoot := source.root == nil && worker.Cwd != ""
-			collectEdits := req.Cursor != nil && worker.Session != "" && worker.Cwd != ""
-			if !lookupRoot && !collectEdits {
-				continue
+	for _, job := range pending {
+		group.Go(func() {
+			select {
+			case parallel <- struct{}{}:
+				defer func() { <-parallel }()
+			case <-ctx.Done():
+				return
 			}
-			group.Go(func() {
-				select {
-				case parallel <- struct{}{}:
-					defer func() { <-parallel }()
-				case <-ctx.Done():
-					return
+			projects, err := s.taskProjectsOn(ctx, job.machine, job.req)
+			if err != nil {
+				return
+			}
+			if job.root && len(projects) > 1 {
+				projects = projects[:1]
+			}
+			s.taskProjectCache.set(job.key, projects, time.Now())
+			if len(projects) > 0 {
+				results.Lock()
+				for _, file := range job.targets {
+					file.Projects = mergeTaskProjects(file.Projects, projects)
 				}
-				var projects []taskProject
-				if collectEdits {
-					edits, err := s.taskProjectsOn(ctx, worker.Machine, taskProjectsRequest{
-						Cwd: req.Cwd, Session: req.Session, Kind: req.Kind, Cursor: req.Cursor,
-					})
-					if err == nil {
-						projects = edits
-					}
-				}
-				if lookupRoot {
-					if project := s.lookupWorkerProject(ctx, worker.Machine, worker.Cwd); project != nil {
-						projects = append(projects, *project)
-					}
-				}
-				if len(projects) > 0 {
-					results.Lock()
-					snapshot.file.Projects = mergeTaskProjects(snapshot.file.Projects, projects)
-					results.Unlock()
-				}
-			})
-		}
+				results.Unlock()
+			}
+		})
 	}
 	group.Wait()
 }
 
 func (s *Server) enrichTaskPanelProjects(ctx context.Context, files []*memFile) {
+	if ctx.Err() != nil {
+		return
+	}
 	snapshots := s.sup.taskProjectSnapshots(files)
 	if !s.taskProjectScan.TryLock() {
+		s.applyCachedTaskProjects(snapshots)
 		return
 	}
 	defer s.taskProjectScan.Unlock()
-	s.collectTaskProjects(ctx, snapshots)
+	s.collectTaskProjects(ctx, snapshots, false)
+	if ctx.Err() != nil {
+		return
+	}
 
 	sp := s.sup
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
+	var toPersist []*TaskFollowup
 	for _, snapshot := range snapshots {
 		task := sp.st.TaskFollowups[snapshot.file.Name]
 		if task == nil || !task.ClosedAt.IsZero() {
@@ -187,7 +362,10 @@ func (s *Server) enrichTaskPanelProjects(ctx context.Context, files []*memFile) 
 		}
 		next := *task
 		next.Projects = merged
-		if err := sp.saveTaskLocked(&next, nil, nil, nil); err != nil {
+		toPersist = append(toPersist, &next)
+	}
+	if len(toPersist) > 0 {
+		if err := sp.persistTaskProjectsLocked(toPersist); err != nil {
 			log.Printf("persist task project metadata: %v", err)
 		}
 	}
@@ -207,7 +385,7 @@ func (s *Server) captureClosingTaskProjects(ctx context.Context, update *TaskUpd
 	}
 	file.Name = update.Path
 	snapshots := sp.taskProjectSnapshots([]*memFile{file})
-	s.collectTaskProjects(ctx, snapshots)
+	s.collectTaskProjects(ctx, snapshots, true)
 	if len(snapshots) != 0 {
 		update.projects = file.Projects
 		update.projectVersion = snapshots[0].version

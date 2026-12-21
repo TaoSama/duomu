@@ -64,12 +64,24 @@ func (s *Server) superMemory(w http.ResponseWriter, r *http.Request) {
 	sp := s.sup
 	switch r.URL.Query().Get("area") {
 	case "tasks":
+		if r.Context().Err() != nil {
+			return
+		}
 		files, followup := sp.taskPanel()
+		if r.Context().Err() != nil {
+			return
+		}
 		s.enrichTaskPanelProjects(r.Context(), files)
+		if r.Context().Err() != nil {
+			return
+		}
 		machines := s.receiptMachines()
 		sp.mu.Lock()
 		deliveries := sp.findFollowupDeliveriesLocked(machines)
 		sp.mu.Unlock()
+		if r.Context().Err() != nil {
+			return
+		}
 		writeJSON(w, 200, map[string]any{"files": files, "followup": followup,
 			"followup_deliveries": deliveries, "timezone": time.Local.String()})
 		return

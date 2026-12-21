@@ -13,6 +13,19 @@
     .replace(/\s+/g, " ")
     .trim();
 
+  const itemCache = typeof WeakMap === "function" ? new WeakMap() : null;
+  const plainOf = (b) => {
+    if (!b || typeof b !== "object") return plain(b);
+    const raw = b.content;
+    if (!itemCache) return plain(raw);
+    let rec = itemCache.get(b);
+    if (rec && rec.content === raw) return rec.plain;
+    const text = plain(raw);
+    rec = { content: raw, plain: text, hayKey: "", hay: "" };
+    itemCache.set(b, rec);
+    return text;
+  };
+
   const extractTitle = (text, fallback = "未命名书签") => {
     const line = String(text || "").trim().split(/\r?\n/).map((l) => l.trim()).find(Boolean) || fallback;
     const clean = plain(line).replace(/^结论[:：]\s*/, "");
@@ -43,14 +56,32 @@
     };
   };
 
-  const haystack = (b) => [
-    b.title,
-    plain(b.content),
-    b.note,
-    b.source_query,
-    b.source_topic,
-    ...(b.tags || []),
-  ].join(" ").toLowerCase();
+  const haystack = (b) => {
+    const body = plainOf(b);
+    if (itemCache && b && typeof b === "object") {
+      const rec = itemCache.get(b);
+      const key = `${b.title || ""}\0${b.note || ""}\0${b.source_query || ""}\0${b.source_topic || ""}\0${(b.tags || []).join(",")}`;
+      if (rec && rec.hayKey === key) return rec.hay;
+      const hay = [
+        b.title,
+        body,
+        b.note,
+        b.source_query,
+        b.source_topic,
+        ...(b.tags || []),
+      ].join(" ").toLowerCase();
+      if (rec) { rec.hayKey = key; rec.hay = hay; }
+      return hay;
+    }
+    return [
+      b.title,
+      body,
+      b.note,
+      b.source_query,
+      b.source_topic,
+      ...(b.tags || []),
+    ].join(" ").toLowerCase();
+  };
 
   const filter = (list, f = {}) => {
     const all = sort(list);
@@ -112,6 +143,7 @@
 
   globalThis.duomuBookmarks = {
     plain,
+    plainOf,
     extractTitle,
     sort,
     parseSearchQuery,

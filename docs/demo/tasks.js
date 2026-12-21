@@ -71,11 +71,38 @@
     if (!pendingAuthoritative) return raw;
     return pendingIds?.has(raw) ? raw : "";
   }
-  function boundTaskWorkers(followup, allWorkers, textWorkers) {
+  function indexWorkers(allWorkers) {
+    const byName = new Map();
+    const latestByName = new Map();
+    for (const w of allWorkers || []) {
+      if (!w) continue;
+      const name = w.name;
+      if (!name) continue;
+      let list = byName.get(name);
+      if (!list) { list = []; byName.set(name, list); }
+      list.push(w);
+      const cur = latestByName.get(name);
+      if (!cur || compareExactTime(w.created_at, cur.created_at) > 0) latestByName.set(name, w);
+    }
+    return { byName, latestByName };
+  }
+  function boundTaskWorkers(followup, allWorkers, textWorkers, workerIndex) {
     const name = followup?.worker;
     if (!name) return textWorkers || [];
     const created = followup.worker_created;
     const hasCreated = !!parseExactTime(created);
+    if (workerIndex?.byName) {
+      if (hasCreated) {
+        const list = workerIndex.byName.get(name);
+        if (list) {
+          const bound = list.filter((w) => compareExactTime(w.created_at, created) === 0);
+          if (bound.length) return bound;
+        }
+        return [{ name, created_at: created, ended: true, status: "done" }];
+      }
+      const newest = workerIndex.latestByName?.get(name);
+      return newest ? [newest] : [];
+    }
     const pool = allWorkers || [];
     if (hasCreated) {
       const bound = pool.filter((w) => w.name === name && compareExactTime(w.created_at, created) === 0);
@@ -114,7 +141,8 @@
     return ({ name, context }) => names.get(name)?.size > 1 && context ? name + " · " + context : name;
   }
 
-  function groupsHTML(tasks, tab, folded, row, esc) {
+  function groupsHTML(tasks, tab, folded, row, esc, opts) {
+    const lazyFold = !!opts?.lazyFold;
     const projectLabel = projectLabels(tasks);
     const groups = new Map();
     for (const task of tasks) {
@@ -128,9 +156,11 @@
     return [...groups].sort(([a, x], [b, y]) => order(a) - order(b) || x.name.localeCompare(y.name) || a.localeCompare(b))
       .map(([key, group], index) => {
         const fold = tab + ":" + key, open = !folded.has(fold), id = "tp-group-" + tab + "-" + index;
+        const body = lazyFold && !open ? ""
+          : group.tasks.map((task) => row(task, key === "multi" ? task.projects.map(projectLabel).sort((a, b) => a.localeCompare(b)) : [])).join("");
         return `<section class="tp-group">
           <div class="tp-group-head"><button type="button" data-task-group="${esc(fold)}" aria-expanded="${open}" aria-controls="${id}"><span aria-hidden="true">${open ? "▾" : "▸"}</span> ${esc(group.name)} <small>${group.tasks.length}</small></button></div>
-          <div id="${id}"${open ? "" : " hidden"}>${group.tasks.map((task) => row(task, key === "multi" ? task.projects.map(projectLabel).sort((a, b) => a.localeCompare(b)) : [])).join("")}</div>
+          <div id="${id}"${open ? "" : " hidden"}>${body}</div>
         </section>`;
       }).join("");
   }
@@ -193,19 +223,26 @@
   }
 
   function completionSource(api, maxAge, onChange) {
-    let day = "", snapshot = null, at = -Infinity, request = null;
+    let day = "", snapshot = null, at = -Infinity, request = null, pending = false;
     function clear() {
+      pending = false;
       request?.abort();
       request = snapshot = null;
       at = -Infinity;
       day = "";
     }
     function invalidate() { at = -Infinity; }
-    async function refresh(force = false) {
+    async function refresh(force = false, opts = null) {
       const now = new Date(), { start, end } = localDayBounds(now), dayKey = start.toISOString();
       if (day !== dayKey) { clear(); day = dayKey; }
-      if (!force && (request || now.getTime() - at < maxAge)) return;
-      if (force) request?.abort();
+      if (request) {
+        if (!force) return;
+        if (opts?.coalesce) { pending = true; return; }
+        pending = false;
+        request.abort();
+      } else if (!force && now.getTime() - at < maxAge) {
+        return;
+      }
       const controller = request = new AbortController();
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(maxAge)]);
       const params = new URLSearchParams({ from: dayKey, to: end.toISOString() });
@@ -221,9 +258,13 @@
       request = null;
       at = Date.now();
       onChange();
+      if (pending) {
+        pending = false;
+        return refresh(true);
+      }
     }
     return { clear, invalidate, refresh, snapshot: () => localDayBounds(new Date()).start.toISOString() === day ? snapshot : null };
   }
 
-  window.duomuTasks = { parse, parseCache, donePath, activeTaskDecision, boundTaskWorkers, compareActiveTasks, compareCompletedTasks, projectLabels, groupsHTML, tabsHTML, memoryAction, doneRow, localDayBounds, inLocalDay, completionSource };
+  window.duomuTasks = { parse, parseCache, donePath, activeTaskDecision, indexWorkers, boundTaskWorkers, compareActiveTasks, compareCompletedTasks, projectLabels, groupsHTML, tabsHTML, memoryAction, doneRow, localDayBounds, inLocalDay, completionSource };
 })();

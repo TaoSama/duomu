@@ -118,13 +118,16 @@ duomuApp.register(function* (shared) {
     const supFresh = typeof shared.supFreshness === "number" ? shared.supFreshness : 0;
     const pendingAuthoritative = supFresh > 0 && (!tasksFresh || supFresh >= tasksFresh);
     const allWorkers = typeof shared.sup !== "undefined" ? shared.sup?.workers : null;
+    const workerIndex = Array.isArray(allWorkers) && window.duomuTasks.indexWorkers
+      ? window.duomuTasks.indexWorkers(allWorkers) : null;
     return (taskFiles || []).filter(shared.isOpenTask).map((f) => {
-      const t = taskParseCache.get(f.name, f.text), textWorkers = (0, shared.taskWorkers)(f.text);
+      const t = taskParseCache.get(f.name, f.text);
       const followup = taskFollowup[f.name];
+      const textWorkers = followup?.worker ? null : (0, shared.taskWorkers)(f.text, workerIndex);
       const rawDecision = followup?.decision || "";
       const activeDecision = window.duomuTasks.activeTaskDecision(followup, pendingIds, pendingAuthoritative);
       const hasSettledDecision = Boolean((followup?.waiting && followup.last_decision) || (rawDecision && !activeDecision));
-      const ws = window.duomuTasks.boundTaskWorkers(followup, allWorkers ?? textWorkers, textWorkers);
+      const ws = window.duomuTasks.boundTaskWorkers(followup, allWorkers ?? textWorkers, textWorkers, workerIndex);
       // Ended workers remain visible as session links, but never make the
       // task look active.
       const liveWs = ws.filter((w) => !w.ended);
@@ -143,10 +146,10 @@ duomuApp.register(function* (shared) {
       return { f, t, ws, state, needsHuman, activeDecision, busySince: busyInfo.since, busyFallback: busyInfo.fallback, hasBusyWorker, pendingAt, followup, projects: f.projects };
     }).sort(window.duomuTasks.compareActiveTasks);
   }
-  function taskPanelHTML() {
+  function buildTaskPanel() {
     const { controlsHTML, pinHTML, pinHintHTML } = shared.taskDock;
     const detail = shared.leaderDetailHTML(controlsHTML(true), pinHintHTML);
-    if (detail) return detail;
+    if (detail) return { html: detail, headerInnerHTML: "", contentHTML: "", tab: taskTab, isLeaderDetail: true, bookmarkParts: null };
     const tasks = activeTaskRows();
     const activeLeaders = typeof shared.leaderTaskItems === "function" ? shared.leaderTaskItems("active") : [];
     const doneLeaders = typeof shared.leaderTaskItems === "function" ? shared.leaderTaskItems("done") : [];
@@ -166,32 +169,36 @@ duomuApp.register(function* (shared) {
         ${meta || ws.length ? `<div class="tp-foot">${meta}${ws.map(taskChipHTML).join("")}</div>` : ""}</div>
         <div class="tp-follow">${taskFollowupHTML(followup, f.name, activeDecision)}</div></div>`;
     };
-    const done = taskCompletions.snapshot(), isDone = taskTab === "done";
+    const done = taskCompletions.snapshot();
     const doneCount = (done?.tasks?.length ?? 0) + doneLeaders.length;
     const leaderTallyState = (run) => ["uncertain", "waiting_human"].includes(run.state) ? "wait" : "work";
     const tally = TASK_ORDER.filter((k) => TASK_STATE[k] && k !== "idle")
       .map((k) => [k, tasks.filter((x) => x.state === k).length + activeLeaders.filter((run) => leaderTallyState(run) === k).length])
       .filter(([, n]) => n);
     if (doneCount) tally.push(["done", doneCount]);
-    const goals = (0, shared.taskGoals)();
     const topicsEnabled = typeof shared.sup === "undefined" || shared.sup?.topics_goals !== false;
-    const topics = topicsEnabled && typeof shared.taskTopics === "function" ? (0, shared.taskTopics)() : null;
+    const topics = topicsEnabled && typeof shared.taskTopics === "function"
+      ? (0, shared.taskTopics)({ countOnly: taskTab !== "topics" }) : null;
     const hasTopics = topics !== null && topics !== false;
-    const bookmarks = typeof shared.taskBookmarks === "function" ? (0, shared.taskBookmarks)() : null;
+    const bookmarks = typeof shared.taskBookmarks === "function"
+      ? (0, shared.taskBookmarks)({ countOnly: taskTab !== "bookmarks" }) : null;
     const hasBookmarks = bookmarks !== null && bookmarks !== false;
     if (taskTab === "topics" && !hasTopics) taskTab = "active";
     if (taskTab === "bookmarks" && !hasBookmarks) taskTab = "active";
+    const goals = (0, shared.taskGoals)({ countOnly: taskTab !== "goals" });
+    const isDone = taskTab === "done";
     const activeTabCount = taskFiles ? tasks.length + activeLeaders.length : null;
     const doneTabCount = done?.tasks ? done.tasks.length + doneLeaders.length : null;
-    const header = `<div class="tp-header">
-      <div class="tp-h"><span class="tp-title">${(0, shared.esc)(globalThis.DuomuI18n?.t("collie.tasksLabel") ?? "任务")}</span>${pinHTML}${tally.length ? `<span class="tp-tally">${tally.map(([k, n]) => `<span class="${k}">${n} ${(0, shared.esc)(taskStateLabel(k))}</span>`).join("")}</span>` : ""}${controlsHTML()}</div>
+    const headerInnerHTML = `<div class="tp-h"><span class="tp-title">${(0, shared.esc)(globalThis.DuomuI18n?.t("collie.tasksLabel") ?? "任务")}</span>${pinHTML}${tally.length ? `<span class="tp-tally">${tally.map(([k, n]) => `<span class="${k}">${n} ${(0, shared.esc)(taskStateLabel(k))}</span>`).join("")}</span>` : ""}${controlsHTML()}</div>
       ${pinHintHTML}
       ${window.duomuTasks.tabsHTML(taskTab, activeTabCount, doneTabCount, goals, topics, bookmarks)}
-      ${taskTab === "active" ? `<div class="tp-columns"><span>${(0, shared.esc)(globalThis.DuomuI18n?.t("task.colProgress") ?? "任务与进度")}</span><span>${(0, shared.esc)(globalThis.DuomuI18n?.t("task.colFollow") ?? "跟进与交付")}</span></div>` : ""}
+      ${taskTab === "active" ? `<div class="tp-columns"><span>${(0, shared.esc)(globalThis.DuomuI18n?.t("task.colProgress") ?? "任务与进度")}</span><span>${(0, shared.esc)(globalThis.DuomuI18n?.t("task.colFollow") ?? "跟进与交付")}</span></div>` : ""}`;
+    const header = `<div class="tp-header">
+      ${headerInnerHTML}
     </div>`;
     const activeHTML = () => {
       if (!taskFiles) return `<div class="tp-empty" role="status">${taskErr ? (0, shared.esc)(globalThis.DuomuI18n?.t("task.readErr", { err: taskErr }) ?? ("读取失败：" + taskErr)) : (0, shared.esc)(globalThis.DuomuI18n?.t("common.loading") ?? "加载中…")}</div>`;
-      const groups = window.duomuTasks.groupsHTML(tasks, taskTab, foldedTaskGroups, row, shared.esc);
+      const groups = window.duomuTasks.groupsHTML(tasks, taskTab, foldedTaskGroups, row, shared.esc, { lazyFold: true });
       return (groups || (activeLeaders.length ? "" : `<div class="tp-empty">${(0, shared.esc)(globalThis.DuomuI18n?.t("task.empty") ?? "没有进行中的任务")}<span>${(0, shared.esc)(globalThis.DuomuI18n?.t("task.emptySub") ?? "Duomu 接下的活会列在这里，一件事一条。")}</span></div>`)) +
         `<button type="button" class="tp-more" data-task-memory="">${(0, shared.esc)(globalThis.DuomuI18n?.t("task.viewAllMem") ?? "在「记忆」里查看全部，包括已完成的")}</button>`;
     };
@@ -200,12 +207,18 @@ duomuApp.register(function* (shared) {
       const delivery = duomuTaskDelivery.action();
       const doneTasks = [...(done?.tasks || [])].sort(window.duomuTasks.compareCompletedTasks);
       const groups = window.duomuTasks.groupsHTML(doneTasks, taskTab, foldedTaskGroups,
-        (item, projects) => window.duomuTasks.doneRow(item, projects, shared.esc, delivery), shared.esc);
+        (item, projects) => window.duomuTasks.doneRow(item, projects, shared.esc, delivery), shared.esc, { lazyFold: true });
       const notice = done?.error ? (0, shared.esc)(globalThis.DuomuI18n?.t("task.readErr", { err: done.error }) ?? ("读取失败：" + done.error)) : done ? (0, shared.esc)(globalThis.DuomuI18n?.t("task.doneEmpty") ?? "今天还没有完成的任务") : (0, shared.esc)(globalThis.DuomuI18n?.t("common.loading") ?? "加载中…");
       return link + (groups || (done && !done.error && doneLeaders.length ? "" : `<div class="tp-empty" role="status">${notice}</div>`));
     };
     const content = taskTab === "goals" ? goals.html : taskTab === "topics" && hasTopics ? topics.html : taskTab === "bookmarks" && hasBookmarks ? bookmarks.html : isDone ? shared.leaderListHTML(true, doneLeaders) + doneHTML() : shared.leaderListHTML(false, activeLeaders) + activeHTML();
-    return header + `<div id="tp-content" role="tabpanel" aria-labelledby="tp-tab-${taskTab}">${content}</div>`;
+    const html = header + `<div id="tp-content" role="tabpanel" aria-labelledby="tp-tab-${taskTab}">${content}</div>`;
+    return { html, headerInnerHTML, contentHTML: content, tab: taskTab, isLeaderDetail: false, bookmarkParts: taskTab === "bookmarks" && hasBookmarks ? (bookmarks.parts || null) : null };
+  }
+  function taskPanelHTML() {
+    const built = buildTaskPanel();
+    taskPanelHTML._last = built;
+    return built.html;
   }
   function taskFollowupHTML(f, path, activeDecision) {
     const delivery = duomuTaskDelivery.action();
@@ -346,40 +359,83 @@ duomuApp.register(function* (shared) {
     d.querySelector("summary").focus({ preventScroll: true });
   }
   function renderTaskPanel() {
-    if (taskPanel.hidden) return;
+    if (taskPanel.hidden || shared.taskDock?.collapsed || taskPanel.hasAttribute?.("data-collapsed")) return;
     const focused = document.activeElement;
     const bmInputFocused = focused?.id === "bm-panel-q";
     if (bmInputFocused && shared.bmInputComposing) return;
+    taskPanelHTML._last = null;
     const html = taskPanelHTML();
+    const built = taskPanelHTML._last || null;
     if (taskPanel._html !== html) {
-      if (bmInputFocused && taskTab === "bookmarks" && typeof shared.patchBookmarkPanel === "function" && shared.patchBookmarkPanel(taskPanel)) {
-        taskPanel._html = html;
-      } else {
-        const tab = focused?.dataset.taskTab, group = focused?.dataset.taskGroup, control = focused?.dataset.taskControl;
-        const topicFilter = focused?.dataset?.ptxFilter;
-        const bmSelStart = bmInputFocused ? focused.selectionStart : null;
-        const bmSelEnd = bmInputFocused ? focused.selectionEnd : null;
-        const segScroll = taskPanel.querySelector?.(".tp-tabs .seg")?.scrollLeft || 0;
-        taskPanel.innerHTML = taskPanel._html = html;
-        if (typeof window !== "undefined") window.duomuTime?.syncTimers?.(taskPanel);
-        shared.taskDock.syncControls();
-        if (segScroll) taskPanel.querySelector?.(".tp-tabs .seg")?.scrollTo({ left: segScroll });
-        if (typeof shared.syncBookmarkTabUI === "function") shared.syncBookmarkTabUI(taskPanel, { revealTab: false });
-        if (bmInputFocused) {
-          const nextIn = taskPanel.querySelector("#bm-panel-q");
-          if (nextIn) {
-            nextIn.focus({ preventScroll: true });
-            if (bmSelStart != null) nextIn.setSelectionRange(bmSelStart, bmSelEnd ?? bmSelStart);
+      const tab = focused?.dataset.taskTab, group = focused?.dataset.taskGroup, control = focused?.dataset.taskControl;
+      const topicFilter = focused?.dataset?.ptxFilter;
+      const bmSelStart = bmInputFocused ? focused.selectionStart : null;
+      const bmSelEnd = bmInputFocused ? focused.selectionEnd : null;
+      const restoreFocus = (inHeader, inContent) => {
+        const selector = inHeader && tab ? `#tp-tab-${tab}`
+          : inHeader && control ? `[data-task-control="${control}"]`
+          : inContent && group ? `[data-task-group="${CSS.escape(group)}"]`
+          : inContent && topicFilter !== undefined ? `[data-ptx-filter="${CSS.escape(topicFilter)}"]` : "";
+        const refocus = selector ? taskPanel.querySelector(selector) : null;
+        if (refocus) refocus.focus({ preventScroll: true });
+        // The 全部对话 row disappears once its filter clears; keep keyboard place on the list or tab.
+        else if (inContent && topicFilter !== undefined)
+          (taskPanel.querySelector(".pt-row") || taskPanel.querySelector("[data-task-tab]"))?.focus({ preventScroll: true });
+      };
+      if (bmInputFocused && taskTab === "bookmarks" && typeof shared.patchBookmarkPanel === "function" && shared.patchBookmarkPanel(taskPanel, built?.bookmarkParts || null)) {
+        if (built && !built.isLeaderDetail && taskPanel._headerHTML !== built.headerInnerHTML) {
+          const hdr = taskPanel.querySelector?.(".tp-header");
+          if (hdr) {
+            const segScroll = hdr.querySelector?.(".tp-tabs .seg")?.scrollLeft || 0;
+            hdr.innerHTML = built.headerInnerHTML;
+            shared.taskDock.syncControls();
+            if (segScroll) hdr.querySelector?.(".tp-tabs .seg")?.scrollTo({ left: segScroll });
+            if (typeof shared.syncBookmarkTabUI === "function") shared.syncBookmarkTabUI(taskPanel, { revealTab: false });
           }
+          taskPanel._headerHTML = built.headerInnerHTML;
+        }
+        taskPanel._html = html;
+        if (built) taskPanel._contentHTML = built.contentHTML;
+      } else {
+        const hdr = built && !built.isLeaderDetail && taskPanel._html ? taskPanel.querySelector?.(".tp-header") : null;
+        const contentEl = hdr ? taskPanel.querySelector?.("#tp-content") : null;
+        const headerChanged = !built || taskPanel._headerHTML !== built.headerInnerHTML;
+        const contentChanged = !built || taskPanel._contentHTML !== built.contentHTML;
+        if (hdr && contentEl && !headerChanged && contentChanged) {
+          contentEl.innerHTML = built.contentHTML;
+          contentEl.setAttribute?.("aria-labelledby", "tp-tab-" + built.tab);
+          taskPanel._html = html;
+          taskPanel._contentHTML = built.contentHTML;
+          if (typeof window !== "undefined") window.duomuTime?.syncTimers?.(contentEl);
+          if (typeof shared.syncBookmarkTabUI === "function" && built.tab === "bookmarks") shared.syncBookmarkTabUI(taskPanel, { revealTab: false });
+          restoreFocus(false, true);
+        } else if (hdr && contentEl && headerChanged && !contentChanged) {
+          const segScroll = hdr.querySelector?.(".tp-tabs .seg")?.scrollLeft || 0;
+          hdr.innerHTML = built.headerInnerHTML;
+          taskPanel._html = html;
+          taskPanel._headerHTML = built.headerInnerHTML;
+          shared.taskDock.syncControls();
+          if (segScroll) hdr.querySelector?.(".tp-tabs .seg")?.scrollTo({ left: segScroll });
+          if (typeof shared.syncBookmarkTabUI === "function") shared.syncBookmarkTabUI(taskPanel, { revealTab: false });
+          restoreFocus(true, false);
         } else {
-          const selector = tab ? `#tp-tab-${tab}` : group ? `[data-task-group="${CSS.escape(group)}"]`
-            : control ? `[data-task-control="${control}"]`
-            : topicFilter !== undefined ? `[data-ptx-filter="${CSS.escape(topicFilter)}"]` : "";
-          const refocus = selector ? taskPanel.querySelector(selector) : null;
-          if (refocus) refocus.focus({ preventScroll: true });
-          // The 全部对话 row disappears once its filter clears; keep keyboard place on the list or tab.
-          else if (topicFilter !== undefined)
-            (taskPanel.querySelector(".pt-row") || taskPanel.querySelector("[data-task-tab]"))?.focus({ preventScroll: true });
+          const segScroll = taskPanel.querySelector?.(".tp-tabs .seg")?.scrollLeft || 0;
+          taskPanel.innerHTML = taskPanel._html = html;
+          taskPanel._headerHTML = built && !built.isLeaderDetail ? built.headerInnerHTML : "";
+          taskPanel._contentHTML = built && !built.isLeaderDetail ? built.contentHTML : "";
+          if (typeof window !== "undefined") window.duomuTime?.syncTimers?.(taskPanel);
+          shared.taskDock.syncControls();
+          if (segScroll) taskPanel.querySelector?.(".tp-tabs .seg")?.scrollTo({ left: segScroll });
+          if (typeof shared.syncBookmarkTabUI === "function") shared.syncBookmarkTabUI(taskPanel, { revealTab: false });
+          if (bmInputFocused) {
+            const nextIn = taskPanel.querySelector("#bm-panel-q");
+            if (nextIn) {
+              nextIn.focus({ preventScroll: true });
+              if (bmSelStart != null) nextIn.setSelectionRange(bmSelStart, bmSelEnd ?? bmSelStart);
+            }
+          } else {
+            restoreFocus(true, true);
+          }
         }
       }
     } else if (typeof window !== "undefined") {
@@ -411,6 +467,9 @@ duomuApp.register(function* (shared) {
   }
   function clearTaskSnapshot() {
     taskParseCache.clear();
+    loadTasks._ctrl?.abort();
+    loadTasks._ctrl = null;
+    loadTasks._pending = false;
     taskLoad = taskFiles = null;
     taskFollowup = {};
     taskFollowupDeliveries = {};
@@ -433,14 +492,16 @@ duomuApp.register(function* (shared) {
   }
   function tasksVersionChanged() {
     if (!taskAuthenticated) return;
-    if (!taskPanel.hidden || shared.view === "collie") {
-      loadTasks(true);
-      taskCompletions.refresh(true);
+    const panelVisible = !taskPanel.hidden && !shared.taskDock?.collapsed && !taskPanel.hasAttribute?.("data-collapsed");
+    const quickviewOpen = typeof document !== "undefined" && !!document.getElementById?.("quickview-dialog")?.open;
+    if (panelVisible || quickviewOpen) {
+      loadTasks(true, { coalesce: true });
+      taskCompletions.refresh(true, { coalesce: true });
       return;
     }
     taskAt = 0;
     taskFreshness = 0;
-    if (shared.view === "wb" && shared.sup.workbench === true) taskCompletions.refresh(true);
+    if (shared.view === "wb" && shared.sup.workbench === true) taskCompletions.refresh(true, { coalesce: true });
     else taskCompletions.invalidate?.();
   }
   function resetTaskPanel() {
@@ -449,19 +510,39 @@ duomuApp.register(function* (shared) {
     taskDelivery.reset();
     taskCompletions.clear();
     clearTaskSnapshot();
-    taskPanel.innerHTML = taskPanel._html = "";
+    taskPanel.innerHTML = taskPanel._html = taskPanel._headerHTML = taskPanel._contentHTML = "";
     taskReminderEdit = null;
     if (taskReminder.open) taskReminder.close();
     toggleTaskPanel(false);
   }
-  function loadTasks(force = false) {
-    if (taskLoad && !force) return taskLoad;
+  function loadTasks(force = false, opts = null) {
+    if (taskLoad) {
+      if (!force) return taskLoad;
+      if (opts?.coalesce) {
+        loadTasks._pending = true;
+        return taskLoad;
+      }
+      loadTasks._pending = false;
+      loadTasks._ctrl?.abort();
+      loadTasks._ctrl = null;
+    }
     // A reminder write needs a fresh read even if an older refresh is in flight.
     const reqFreshness = typeof shared.nextFreshness === "function" ? shared.nextFreshness() : Date.now();
-    const signal = AbortSignal.timeout(TASK_REFRESH_MS);
+    const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    const timeoutSignal = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(TASK_REFRESH_MS) : null;
+    let signal = timeoutSignal || ctrl?.signal;
+    if (ctrl && timeoutSignal) {
+      if (typeof AbortSignal?.any === "function") {
+        signal = AbortSignal.any([ctrl.signal, timeoutSignal]);
+      } else {
+        timeoutSignal.addEventListener("abort", () => ctrl.abort(timeoutSignal.reason), { once: true });
+        signal = ctrl.signal;
+      }
+    }
+    loadTasks._ctrl = ctrl;
     const request = (0, shared.api)("/api/super/memory?area=tasks", { signal }).then((data) => {
       if (taskLoad !== request) return;
-      signal.throwIfAborted();
+      signal?.throwIfAborted?.();
       taskFiles = data.files || [];
       taskParseCache.retain(taskFiles);
       taskFollowup = data.followup || {};
@@ -474,8 +555,20 @@ duomuApp.register(function* (shared) {
     }).finally(() => {
       if (taskLoad !== request) return;
       taskLoad = null;
+      if (loadTasks._ctrl === ctrl) loadTasks._ctrl = null;
       taskAt = Date.now();
       renderTaskPanel();
+      if (loadTasks._pending) {
+        loadTasks._pending = false;
+        const panelVisible = typeof taskPanel !== "undefined" && !taskPanel.hidden && !shared.taskDock?.collapsed && !taskPanel.hasAttribute?.("data-collapsed");
+        const quickviewOpen = typeof document !== "undefined" && !!document.getElementById?.("quickview-dialog")?.open;
+        if (taskAuthenticated && (panelVisible || quickviewOpen)) {
+          loadTasks(true);
+        } else {
+          taskAt = 0;
+          taskFreshness = 0;
+        }
+      }
     });
     taskLoad = request;
     return request;

@@ -129,20 +129,24 @@ duomuApp.register(function* (shared) {
     if (GOAL_FILE.test(String(path || ""))) loadGoals(true);
   }
   // The 目标 tab's count and content.
-  function taskGoals() {
+  function taskGoals(opts) {
     ensureReady();
     loadGoals(false);
+    const count = okr.loaded && !okr.error ? okr.open : null;
+    if (opts?.countOnly) return { count, html: "" };
     refreshTopics();
-    return { count: okr.loaded && !okr.error ? okr.open : null, html: T.goalsHTML(okr, topics, esc) };
+    return { count, html: T.goalsHTML(okr, topics, esc) };
   }
   // The 话题 tab's count and content (returns null if topics_goals is explicitly off).
-  function taskTopics() {
+  function taskTopics(opts) {
     if (shared.sup?.topics_goals === false) return null;
     ensureReady();
     refreshTopics();
+    const count = topics.size;
+    if (opts?.countOnly) return { count, html: "" };
     const activeFilter = filter && topics.has(filter) ? filter : "";
     return {
-      count: topics.size,
+      count,
       html: T.topicsTabHTML(topics, { filter: activeFilter, formatTime: shared.sepTime }, esc),
     };
   }
@@ -151,12 +155,12 @@ duomuApp.register(function* (shared) {
   const entryOf = (el) => el.dataset.id || el.querySelector(".msg[data-id]")?.dataset.id || "";
   // Called after the chat is drawn. Topic header rows already exist in the
   // DOM as keyed rows, so this only refreshes filter state and washes.
-  function syncTopicDecor() {
+  function syncTopicDecor(opts) {
     ensureReady();
     refreshTopics();
     if (filter && !topics.has(filter)) filter = "";
     renderBar();
-    if (shared.taskPanel && !shared.taskPanel.hidden && typeof shared.renderTaskPanel === "function") shared.renderTaskPanel();
+    if (!opts?.skipTaskPanel && shared.taskPanel && !shared.taskPanel.hidden && !shared.taskDock?.collapsed && !shared.taskPanel.hasAttribute?.("data-collapsed") && typeof shared.renderTaskPanel === "function") shared.renderTaskPanel();
     if (typeof shared.syncComposerTopic === "function") shared.syncComposerTopic();
     if (typeof shared.renderTopicReader === "function") shared.renderTopicReader();
     const box = $("#super-thread");

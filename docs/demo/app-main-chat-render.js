@@ -213,7 +213,8 @@ duomuApp.register(function* (shared) {
     shared.renderRouterFailover?.();
     renderSuperMain(opts);
     (0, shared.renderRun)();
-    (0, shared.syncTopicDecor)?.();
+    (0, shared.syncTopicDecor)?.({ skipTaskPanel: true });
+    if (typeof shared.renderTaskPanel === "function") (0, shared.renderTaskPanel)();
     (0, shared.renderResourceAlerts)();
   }
   function routerRecoveryActions(problem = false) {
@@ -315,10 +316,7 @@ duomuApp.register(function* (shared) {
     return out;
   }
   function renderSuperMain(opts) {
-    if (shared.holdChatQuoteRender(opts)) {
-      if (shared.taskPanel && !shared.taskPanel.hidden) (0, shared.renderTaskPanel)();
-      return;
-    }
+    if (shared.holdChatQuoteRender(opts)) return;
     const force = opts === true || !!opts?.force;
     const forceBottom = !!opts?.scrollBottom;
     const wasReadingHistory = shared.readingHistory;
@@ -407,7 +405,6 @@ duomuApp.register(function* (shared) {
       crew.scrollLeft = wasAtRightEdge ? nextMax : prevScrollLeft;
       syncCrewOverflow();
     }
-    (0, shared.renderTaskPanel)();
     const banner = (0, shared.$)("#receipt-banner");
     const bannerHTML = duomuDeliveryReceipts.banner(shared.sup.offline_receipts || [], shared.esc);
     if (banner._html !== bannerHTML) banner.innerHTML = banner._html = bannerHTML;

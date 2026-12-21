@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"context"
 	"log"
 	"net/http"
 	"os"
@@ -19,6 +20,9 @@ type completedTask struct {
 }
 
 func (s *Server) superCompletedTasks(w http.ResponseWriter, r *http.Request) {
+	if r.Context().Err() != nil {
+		return
+	}
 	query := r.URL.Query()
 	from, errFrom := time.Parse(time.RFC3339, query.Get("from"))
 	to, errTo := time.Parse(time.RFC3339, query.Get("to"))
@@ -26,15 +30,26 @@ func (s *Server) superCompletedTasks(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "provide one local day's from and to as RFC3339 timestamps"})
 		return
 	}
+	tasks := s.sup.completedTaskRowsCtx(r.Context(), from, to, true)
+	if r.Context().Err() != nil {
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"tasks": s.sup.completedTasks(from, to)})
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
 }
 
 func (sp *Super) completedTasks(from, to time.Time) []completedTask {
-	return sp.completedTaskRows(from, to, true)
+	return sp.completedTaskRowsCtx(context.Background(), from, to, true)
 }
 
 func (sp *Super) completedTaskRows(from, to time.Time, includeTitles bool) []completedTask {
+	return sp.completedTaskRowsCtx(context.Background(), from, to, includeTitles)
+}
+
+func (sp *Super) completedTaskRowsCtx(ctx context.Context, from, to time.Time, includeTitles bool) []completedTask {
+	if ctx.Err() != nil {
+		return nil
+	}
 	sp.mu.Lock()
 	var closures []TaskFollowup
 	for _, task := range sp.st.TaskFollowups {
@@ -47,6 +62,9 @@ func (sp *Super) completedTaskRows(from, to time.Time, includeTitles bool) []com
 	var newlyArchived []string
 	dir := sp.memDir()
 	for _, task := range closures {
+		if ctx.Err() != nil {
+			return nil
+		}
 		openDisk := filepath.Join(dir, task.Path)
 		openInfo, openErr := os.Lstat(openDisk)
 		openExists := openErr == nil && openInfo.Mode().IsRegular()
@@ -71,11 +89,17 @@ func (sp *Super) completedTaskRows(from, to time.Time, includeTitles bool) []com
 			tasks = append(tasks, completedTask{Path: path, At: task.ClosedAt})
 			continue
 		}
+		if ctx.Err() != nil {
+			return nil
+		}
 		body, err := os.ReadFile(disk)
 		if err != nil {
 			continue
 		}
 		tasks = append(tasks, completedTask{Path: path, Title: completedTaskTitle(path, string(body)), At: task.ClosedAt, Projects: task.Projects})
+	}
+	if ctx.Err() != nil {
+		return nil
 	}
 	if len(newlyArchived) > 0 {
 		if err := sp.markTasksArchived(newlyArchived, time.Now()); err != nil {

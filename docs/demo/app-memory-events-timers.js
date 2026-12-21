@@ -33,7 +33,19 @@ duomuApp.register(function* (shared) {
   // ───────────────────────────── memory: what Duomu keeps between sessions
   const isOpenTask = (f) => /^tasks\/[^/]+\.md$/.test(f.name); // tasks/done/ holds finished ones
   // A task names the workers on it (a name can be reused: the newest one).
-  function taskWorkers(text) {
+  function taskWorkers(text, workerIndex) {
+    const latestByName = workerIndex?.latestByName;
+    if (latestByName) {
+      if (!latestByName.size || !text) return [];
+      const seen = new Set();
+      const out = [];
+      for (const tok of text.match(/[\w-]+/g) || []) {
+        if (seen.has(tok)) continue;
+        const w = latestByName.get(tok);
+        if (w) { seen.add(tok); out.push(w); }
+      }
+      return out;
+    }
     const names = new Set(text?.match(/[\w-]+/g));
     const latest = new Map();
     for (const w of shared.sup.workers) {

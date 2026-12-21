@@ -403,7 +403,29 @@ duomuApp.register(function* (shared) {
   }, true);
 
   // ─── 4. #task-panel 第 5 页签「书签」渲染、筛选栏与页签栏溢出同步 ───
-  function bookmarksPanelHTML() {
+  const BM_EXCERPT_LIMIT = 320;
+  function bookmarkExcerpt(b, q) {
+    const full = typeof B.plainOf === "function" ? B.plainOf(b) : B.plain(b.content);
+    if (full.length <= BM_EXCERPT_LIMIT) return full;
+    const rawQ = String(q || "").trim().toLowerCase();
+    if (rawQ) {
+      const terms = rawQ.split(/\s+/).filter(Boolean);
+      const lower = full.toLowerCase();
+      let hit = -1;
+      for (const term of terms) {
+        const idx = lower.indexOf(term);
+        if (idx >= 0 && (hit < 0 || idx < hit)) hit = idx;
+      }
+      if (hit >= BM_EXCERPT_LIMIT - 60) {
+        const start = Math.max(0, hit - 60);
+        const end = Math.min(full.length, start + BM_EXCERPT_LIMIT);
+        return (start > 0 ? "…" : "") + full.slice(start, end) + (end < full.length ? "…" : "");
+      }
+    }
+    return full.slice(0, BM_EXCERPT_LIMIT) + "…";
+  }
+
+  function bookmarksPanelParts() {
     const all = B.sort(bookmarks);
     const pinnedCount = all.filter((b) => b.pinned).length;
     const topicCounts = new Map();
@@ -428,10 +450,11 @@ duomuApp.register(function* (shared) {
       }),
     ].join("");
 
-    const filterRail = `<div class="inbox-filter-rail" data-inbox-filters="bookmarks">
-      <button type="button" class="inbox-filter-arrow" data-inbox-filter-arrow="-1" aria-label="${esc(L("filterBack", null, "向左滚动筛选"))}" aria-disabled="true">${ico("chevron-left")}</button>
+    const filterRailInnerHTML = `<button type="button" class="inbox-filter-arrow" data-inbox-filter-arrow="-1" aria-label="${esc(L("filterBack", null, "向左滚动筛选"))}" aria-disabled="true">${ico("chevron-left")}</button>
       <div class="inbox-chips" role="toolbar" aria-label="${esc(L("filterBarAria", null, "书签筛选"))}">${chips}</div>
-      <button type="button" class="inbox-filter-arrow" data-inbox-filter-arrow="1" aria-label="${esc(L("filterForward", null, "向右滚动筛选"))}" aria-disabled="true">${ico("chevron-right")}</button>
+      <button type="button" class="inbox-filter-arrow" data-inbox-filter-arrow="1" aria-label="${esc(L("filterForward", null, "向右滚动筛选"))}" aria-disabled="true">${ico("chevron-right")}</button>`;
+    const filterRail = `<div class="inbox-filter-rail" data-inbox-filters="bookmarks">
+      ${filterRailInnerHTML}
     </div>`;
 
     const entryBanner = bmFilter.entry
@@ -442,7 +465,7 @@ duomuApp.register(function* (shared) {
       ? `<div class="bm-list">${items.map((b) => {
           const when = b.created_at ? (shared.sepTime?.(b.created_at) || "") : "";
           const fullWhen = b.created_at ? (shared.fullTime?.(b.created_at) || "") : "";
-          const excerpt = B.plain(b.content);
+          const excerpt = bookmarkExcerpt(b, bmFilter.q);
           const isExcerpt = b.selection_mode === "excerpt";
           const st = effectiveSourceStatus(b);
           const jumpMissing = st === "missing";
@@ -484,7 +507,8 @@ duomuApp.register(function* (shared) {
         }).join("")}</div>`
       : `<div class="empty-row with-ico bm-empty">${ico("bookmark")}<strong>${esc(all.length ? L("emptyNoMatch", null, "没有匹配的书签") : L("emptyNone", null, "还没有书签"))}</strong><p>${esc(all.length ? L("emptyNoMatchSub", null, "试试切换筛选条件或清空关键词。") : L("emptyNoneSub", null, "在对话里点消息下方的书签图标，或划选一段文字存为书签。"))}</p></div>`;
 
-    return `<div class="bm-panel-tools">
+    const resultsInnerHTML = `${entryBanner}${rows}`;
+    const html = `<div class="bm-panel-tools">
       <div class="inbox-search-actions">
         <label class="inbox-search bm-search input-group">
           ${ico("search")}
@@ -493,36 +517,36 @@ duomuApp.register(function* (shared) {
         </label>
       </div>
       ${filterRail}
-    </div><div class="bm-results" data-bm-results>${entryBanner}${rows}</div>`;
+    </div><div class="bm-results" data-bm-results>${resultsInnerHTML}</div>`;
+    return { filterRailInnerHTML, resultsInnerHTML, html };
   }
 
-  function patchBookmarkPanel(panel = taskPanel) {
+  function patchBookmarkPanel(panel = taskPanel, prebuiltParts = null) {
     if (!panel || panel.hidden) return false;
     const results = panel.querySelector("[data-bm-results]");
     const input = panel.querySelector("#bm-panel-q");
     if (!results || !input) return false;
     if (!bmComposing && input.value !== bmFilter.q) input.value = bmFilter.q;
-    const tmp = panel.ownerDocument.createElement("div");
-    tmp.innerHTML = bookmarksPanelHTML();
-    const nextResults = tmp.querySelector("[data-bm-results]");
-    if (!nextResults) return false;
-    if (results.innerHTML !== nextResults.innerHTML) results.innerHTML = nextResults.innerHTML;
+    const parts = prebuiltParts || bookmarksPanelParts();
+    if (results.innerHTML !== parts.resultsInnerHTML) results.innerHTML = parts.resultsInnerHTML;
     const clearBtn = panel.querySelector("[data-bm-q-clear]");
     if (clearBtn) clearBtn.hidden = !bmFilter.q;
     const curRail = panel.querySelector("[data-inbox-filters='bookmarks']");
-    const nextRail = tmp.querySelector("[data-inbox-filters='bookmarks']");
-    if (curRail && nextRail && curRail.innerHTML !== nextRail.innerHTML) {
+    if (curRail && curRail.innerHTML !== parts.filterRailInnerHTML) {
       railScrollState = bmFilterRail?.capture();
-      curRail.innerHTML = nextRail.innerHTML;
+      curRail.innerHTML = parts.filterRailInnerHTML;
       bmFilterRail?.mount(railScrollState);
       railScrollState = null;
     }
     return true;
   }
 
-  function taskBookmarks() {
+  function taskBookmarks(opts) {
     if (!loaded && shared.taskAuthenticated && !loadPromise) void loadBookmarks(false);
-    return { count: bookmarks.length, html: bookmarksPanelHTML() };
+    const count = bookmarks.length;
+    if (opts?.countOnly) return { count, html: "" };
+    const parts = bookmarksPanelParts();
+    return { count, html: parts.html, parts };
   }
 
   const taskPanel = (0, shared.$)("#task-panel");

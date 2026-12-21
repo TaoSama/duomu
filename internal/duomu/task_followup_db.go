@@ -70,6 +70,42 @@ func (sp *Super) saveTaskLocked(task *TaskFollowup, trigger *Trigger, thread *Th
 	return nil
 }
 
+// persistTaskProjectsLocked writes newly discovered task project metadata in a
+// single transaction without bumping tasksVersion or waking SSE subscribers, so
+// read-path enrichment never triggers a secondary pull loop.
+func (sp *Super) persistTaskProjectsLocked(updated []*TaskFollowup) error {
+	if sp.st == nil || len(updated) == 0 {
+		return nil
+	}
+	if sp.db != nil {
+		tx, err := sp.db.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		for _, task := range updated {
+			data, err := json.Marshal(task)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`INSERT INTO task_followups(path,data) VALUES(?,?)
+				ON CONFLICT(path) DO UPDATE SET data=excluded.data`, task.Path, string(data)); err != nil {
+				return err
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	if sp.st.TaskFollowups == nil {
+		sp.st.TaskFollowups = map[string]*TaskFollowup{}
+	}
+	for _, task := range updated {
+		sp.st.TaskFollowups[task.Path] = task
+	}
+	return nil
+}
+
 func (sp *Super) markTasksArchived(paths []string, now time.Time) error {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
