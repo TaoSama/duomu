@@ -69,7 +69,7 @@ function harness(sup = { kb: true, kb_status: "on" }) {
     window: {},
     innerHeight: 800, innerWidth: 1280,
     structuredClone: (v) => JSON.parse(JSON.stringify(v)),
-    setTimeout, clearTimeout, URLSearchParams, URL,
+    setTimeout, clearTimeout, URLSearchParams, URL, AbortController,
     // Inbox renderers are exercised by their own tests; these stubs only
     // mark which shared piece drew each part of the archive.
     duomuExt: {

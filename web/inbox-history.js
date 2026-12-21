@@ -117,13 +117,13 @@
     return template.content;
   };
 
-  function replaceAround(parent, keep, nextKeep) {
+  function replaceAround(parent, keep, nextKeep, sides = ["previous", "next"]) {
     const active = document.activeElement;
     const focusSel = active && !keep.contains(active)
       ? (globalThis.duomuViewState?.captureFocus(parent, ["data-conv-mode", ["data-conv-set", "data-conv-val"], "data-conv-set", "data-conv-cfg", "data-conv-on", "data-conv-danger"]) || "")
       : "";
     let replaced = false;
-    for (const side of ["previous", "next"]) {
+    for (const side of sides) {
       const sibling = side + "Sibling";
       const old = [], fresh = [];
       for (let n = keep[sibling]; n; n = n[sibling]) old.push(n);
@@ -176,7 +176,7 @@
     docs?.mount(root.querySelector(".doc-card"));
   }
 
-  function patchList(body, html) {
+  function patchList(body, html, keepPosition) {
     const old = body.querySelector(".inbox-split"), detail = old?.querySelector("#inbox-detail");
     const next = parse(html), split = next.querySelector(".inbox-split"), nextDetail = split?.querySelector("#inbox-detail");
     if (!detail || !nextDetail) {
@@ -184,9 +184,58 @@
       return false;
     }
     old.className = split.className;
-    replaceAround(old, detail, nextDetail);
+    const list = old.querySelector(".inbox-list"), nextList = split.querySelector(".inbox-list");
+    if (list && nextList) {
+      const col = list.parentElement, nextCol = nextList.parentElement;
+      patchConversationRows(list, list.querySelector("#inbox-rows"), nextList.querySelector("#inbox-rows"), keepPosition);
+      replaceAround(col, list, nextList);
+      const channelScroll = keepPosition && old.querySelector(".inbox-chs")?.scrollLeft;
+      replaceAround(old, col, nextCol, ["previous"]);
+      const channels = channelScroll && old.querySelector(".inbox-chs");
+      if (channels && channels.scrollLeft !== channelScroll) channels.scrollLeft = channelScroll;
+    } else replaceAround(old, detail, nextDetail);
     replaceAround(body, old, split);
     return true;
+  }
+
+  const conversationKey = (row) => row.querySelector("[data-conv]")?.dataset.conv ?? "";
+
+  function conversationAnchor(list, rows, nextKeys) {
+    if (!list.scrollTop || !list.clientHeight) return null;
+    const top = list.getBoundingClientRect().top;
+    const children = Array.from(rows.children);
+    let low = 0, high = children.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (children[mid].getBoundingClientRect().bottom > top) high = mid;
+      else low = mid + 1;
+    }
+    // If the first row was filtered out, keep the nearest surviving row.
+    const survives = (row) => nextKeys.has(conversationKey(row));
+    const anchor = children.slice(low).find(survives) || children.slice(0, low).findLast(survives);
+    return anchor ? { key: conversationKey(anchor), offset: anchor.getBoundingClientRect().top - top } : null;
+  }
+
+  function patchConversationRows(list, current, next, keepPosition) {
+    const existing = new Map(Array.from(current.children, (row) => [conversationKey(row), row]));
+    const desired = new Map(Array.from(next.children, (row) => {
+      const key = conversationKey(row), old = existing.get(key);
+      return [key, old?.isEqualNode(row) ? old : row];
+    }));
+    const rows = [...desired.values()];
+    if (rows.length !== current.children.length || rows.some((row, i) => row !== current.children[i])) {
+      const anchor = keepPosition && conversationAnchor(list, current, desired);
+      reconcileRows(current, rows);
+      if (anchor) {
+        const offset = desired.get(anchor.key).getBoundingClientRect().top - list.getBoundingClientRect().top;
+        if (Math.abs(offset - anchor.offset) > 0.5) list.scrollTop += offset - anchor.offset;
+      }
+    }
+    if (!keepPosition && list.scrollTop) list.scrollTop = 0;
+  }
+
+  function patchConversationSearchRows(current, html) {
+    patchConversationRows(current.closest(".inbox-list"), current, parse(html), true);
   }
 
   function keyedRows(list) {
@@ -210,6 +259,10 @@
       row._inboxMarkup = markup;
       return row;
     });
+    reconcileRows(list, rows);
+  }
+
+  function reconcileRows(list, rows) {
     const keep = new Set(rows);
     for (const child of Array.from(list.children)) if (!keep.has(child)) child.remove();
     let nextSibling = list.firstElementChild;
@@ -312,5 +365,5 @@
     return { id: first?.id };
   }
 
-  window.duomuInboxHistory = { DETAIL_CACHE_SIZE, DETAIL_TTL_MS, documentDetails, docAIHeader, docAISettings, docAIStatus, refreshDocAI, replaceDocumentCard, patchList, patchDetail, merge, applyReceipts, firstUnread, unreadMention };
+  window.duomuInboxHistory = { DETAIL_CACHE_SIZE, DETAIL_TTL_MS, documentDetails, docAIHeader, docAISettings, docAIStatus, refreshDocAI, replaceDocumentCard, patchList, patchConversationSearchRows, patchDetail, merge, applyReceipts, firstUnread, unreadMention };
 })();

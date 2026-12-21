@@ -402,8 +402,8 @@ duomuApp.register(function* (shared) {
     openTarget: openShareTarget, toast:shared.toast, leave: () => { (0, shared.replaceHash)((0, shared.narrow)() ? "#/" : "#/collie"); if (!(0, shared.$)("#app").hidden) (0, shared.route)(); },
   });
 
-  (0, shared.onDraftChange)(({ key }) => {
-    if (key == null) {
+  (0, shared.onDraftChange)((change) => {
+    if (change.key == null) {
       shared.workbench.clearAnswers();
       shared.draftsSignedOut = true;
       shared.signOutVersion++;
@@ -417,7 +417,7 @@ duomuApp.register(function* (shared) {
       sharePicker.clear();
       (0, shared.resetHeaderStatus)?.();
       (0, shared.showLogin)();
-    } else (0, shared.syncDraftIndex)().then(() => sharePicker.refresh());
+    } else void (0, shared.receiveDraftIndexChange)(change);
   });
 
   let bootSeq = 0, bootState = "idle", bootRetryTimer = 0, bootRetryAttempt = 0, bootAttemptCtrl = null;

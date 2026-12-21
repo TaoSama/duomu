@@ -83,7 +83,7 @@
     return cur.trim() ? cur + "\n\n" + add : add;
   }
 
-  function bindDraft(form, input, active, { save, grow, newID } = {}) {
+  function bindDraft(form, input, active, { save, saveEdit = save, grow, newID } = {}) {
     const box = document.createElement("div");
     box.className = "pastes";
     box.hidden = true;
@@ -177,7 +177,7 @@
         if (metaEl) metaEl.textContent = metaLabel(card.text);
         if (previewEl) previewEl.textContent = previewLine(card.text);
       }
-      save?.(owner);
+      saveEdit?.(owner);
     });
 
     box.addEventListener("keydown", (e) => {

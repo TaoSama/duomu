@@ -80,7 +80,7 @@ export function harness(sup = { kb: true, kb_status: "on" }, opts = {}) {
     location: shared.location,
     window: {},
     structuredClone: (v) => JSON.parse(JSON.stringify(v)),
-    setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout, URLSearchParams,
+    setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout, URLSearchParams, AbortController,
   };
   const modules = [];
   sandbox.globalThis.DuomuI18n = makeI18n();

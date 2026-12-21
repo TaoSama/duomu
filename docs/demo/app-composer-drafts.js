@@ -19,6 +19,7 @@ duomuApp.register(function* (shared) {
     get scheduleDraftPrune() { return scheduleDraftPrune; },
     get draftMissingFromLists() { return draftMissingFromLists; },
     get syncDraftIndex() { return syncDraftIndex; },
+    get receiveDraftIndexChange() { return receiveDraftIndexChange; },
     get bindComposer() { return bindComposer; },
   };
 
@@ -97,7 +98,7 @@ duomuApp.register(function* (shared) {
 
   const draftStorage = duomuShareStorage;
   // Only the submit's restore wait is bounded; logout cleanup and draft writes keep their own lifetime.
-  const DRAFT_RESTORE_WAIT = 5000;
+  const DRAFT_RESTORE_WAIT = 5000, DRAFT_SAVE_DELAY = 250, DRAFT_SAVE_MAX_DELAY = 1000;
   const openDraftSession = () => draftStorage.epoch().catch((err) => { console.warn("opening local drafts:", err); return null; });
   let draftSession = openDraftSession(), draftsSignedOut = false, signOutVersion = 0;
   const retryDraftSession = async (sessionPromise) => {
@@ -121,7 +122,7 @@ duomuApp.register(function* (shared) {
     }
   }
   const legacyDrafts = migrateDraftText().catch((err) => console.warn("migrating local drafts:", err));
-  let draftIndex = new Map(), draftNotice = 0;
+  let draftIndex = new Map(), draftNotice = 0, indexChanges;
   let draftPruneTimer, draftSources = "", nextDraftPrune = Infinity;
   const missingSince = new Map();
   const justSavedDrafts = new Set();
@@ -148,11 +149,13 @@ duomuApp.register(function* (shared) {
           if (due > now) nextDraftPrune = Math.min(nextDraftPrune, due);
           return due !== 0 && due <= now;
         });
-        for (const key of removed) missingSince.delete(key);
-        if (!removed.length) return;
-        await syncDraftIndex();
-        shared.sharePicker.refresh();
-        (0, shared.notifyDraftChange)("", true);
+        let refresh = false;
+        for (const key of removed) {
+          missingSince.delete(key);
+          refresh = updateDraftIndex(key, null) || refresh;
+          (0, shared.notifyDraftChange)(key, true, null);
+        }
+        if (refresh) shared.sharePicker.refresh();
       } catch (err) { console.warn("clearing expired drafts:", err); }
     }, 250);
   }
@@ -165,13 +168,38 @@ duomuApp.register(function* (shared) {
     if (form === "composer") return !(0, shared.find)(id) && ((0, shared.hubSuffix)(node) ? !!hub?.online : shared.localState.ok === true);
     return !shared.ext.some((e) => e.id === id) && ((0, shared.hubSuffix)(node) ? !!hub?.extReady : shared.localExtReady);
   }
-  const refreshDraftIndex = async () => {
-    const notice = ++draftNotice;
-    const entries = await draftStorage.draftIndex();
-    if (notice === draftNotice) draftIndex = new Map(entries.map((record) => [record.key, record]));
-  };
-  function syncDraftIndex() {
-    return refreshDraftIndex().catch((err) => console.warn("reading draft index:", err));
+  function setDraftMeta(index, key, meta) {
+    if (meta) index.set(key, meta);
+    else index.delete(key);
+  }
+  function updateDraftIndex(key, meta) {
+    const previous = draftIndex.get(key);
+    setDraftMeta(draftIndex, key, meta);
+    indexChanges?.set(key, meta);
+    return !!previous !== !!meta || previous?.text !== meta?.text;
+  }
+  async function syncDraftIndex() {
+    const notice = ++draftNotice, changes = indexChanges = new Map();
+    try {
+      const entries = await draftStorage.draftIndex();
+      if (notice !== draftNotice) return;
+      draftIndex = new Map(entries.map((record) => [record.key, record]));
+      for (const [key, meta] of changes) setDraftMeta(draftIndex, key, meta);
+    } catch (err) {
+      console.warn("reading draft index:", err);
+    } finally {
+      if (indexChanges === changes) indexChanges = null;
+    }
+  }
+  async function receiveDraftIndexChange({ key, meta }) {
+    if (draftsSignedOut) return;
+    // Pages still running an older build may send key-only notifications.
+    if (!key) { await syncDraftIndex(); shared.sharePicker.refresh(); return; }
+    const auth = signOutVersion;
+    try {
+      const next = meta === undefined ? await draftStorage.getDraftMeta(key) : meta;
+      if (!draftsSignedOut && auth === signOutVersion && updateDraftIndex(key, next)) shared.sharePicker.refresh();
+    } catch (err) { console.warn("reading draft metadata:", err); }
   }
   const fileSnapshot = ({ file, name, size, path }) => ({ file, name, size, path });
   const snapshotDraft = (draft) => ({
@@ -183,8 +211,7 @@ duomuApp.register(function* (shared) {
     })),
   });
 
-  const draftFilesDiffer = (before, after) => before.length !== after.length ||
-    after.some((f, i) => f.id !== before[i]?.id || f.stamp !== before[i]?.stamp);
+  const { draftFilesDiffer } = draftStorage;
   const sameDraftReply = (a, b) => a?.entry === b?.entry && a?.who === b?.who && a?.label === b?.label && a?.text === b?.text;
 
   function bindComposer(form, input, send, machine, onEmpty, slashOf, scope = () => "", onSelect) {
@@ -219,7 +246,15 @@ duomuApp.register(function* (shared) {
       if (changed) draw(draft);
       if (quotesChanged) (0, shared.drawFeedback)();
     };
+    const hasDeferredSave = (draft) => draft.saveTimer != null || draft.saveWhenReady;
+    const cancelDeferredSave = (draft) => {
+      clearTimeout(draft.saveTimer);
+      draft.saveTimer = null;
+      draft.saveDeadline = null;
+      draft.saveWhenReady = false;
+    };
     const save = (draft) => {
+      cancelDeferredSave(draft);
       if (active === draft && !form._isOptLinked?.() && input.value !== draft.text) draft.text = input.value;
       const compare = draft.inFlight ? draft.queued : draft.baseline;
       const next = snapshotDraft(draft);
@@ -236,25 +271,41 @@ duomuApp.register(function* (shared) {
         const before = draft.baseline;
         const filesChanged = draftFilesDiffer(before.files, next.files);
         const record = await draftStorage.writeDraft(draft.key, session, before, next, filesChanged);
-        if (!record || draft.revoked) return;
+        if (!record || draftsSignedOut || draft.revoked) return;
         draft.saveFailed = false;
         draft.baseline = next;
-        if (draftStorage.hasDraft(record)) {
-          draftIndex.set(draft.key, draftStorage.draftMeta({ ...record, key: draft.key, at: Date.now() }));
-        } else draftIndex.delete(draft.key);
+        if (updateDraftIndex(draft.key, record.meta)) shared.sharePicker?.refresh();
         if (draft.version === version && !draft.pending) apply(draft, record, false);
         else if (draft.pending) draft.needsSync = true;
-        (0, shared.notifyDraftChange)(draft.key);
+        (0, shared.notifyDraftChange)(draft.key, false, record.meta);
         if (filesChanged && next.files.length || !draftStorage.hasDraft(before)) scheduleDraftPrune(draft.key);
       }).catch((err) => {
         draft.saveFailed = true;
         console.warn("saving draft:", err);
       }).finally(() => {
         draft.inFlight--;
+        if (!draft.inFlight && draft.saveWhenReady) save(draft);
       });
       return draft.writing;
     };
+    const scheduleSave = (draft) => {
+      if (draftsSignedOut || draft.revoked) return;
+      const now = Date.now();
+      const deadline = draft.saveDeadline ?? now + DRAFT_SAVE_MAX_DELAY;
+      cancelDeferredSave(draft);
+      draft.saveDeadline = deadline;
+      draft.version++;
+      draft.saveTimer = setTimeout(() => {
+        draft.saveTimer = null;
+        if (draft.inFlight) draft.saveWhenReady = true;
+        else save(draft);
+      }, Math.min(DRAFT_SAVE_DELAY, Math.max(0, deadline - now)));
+    };
+    const flushDeferred = (draft) => {
+      if (draft && hasDeferredSave(draft)) save(draft);
+    };
     const reload = (draft, resume = false) => {
+      flushDeferred(draft);
       const version = draft.version, submits = draft.submits;
       const ready = draft.writing.then(async () => {
         await legacyDrafts;
@@ -288,6 +339,7 @@ duomuApp.register(function* (shared) {
     const selectDraft = form._selectDraft = () => {
       const node = machine?.() || "", next = draftFor(scope(), node);
       if (active === next) { active.hub = (0, shared.hubOf)(node); return active; }
+      flushDeferred(active);
       if (active && !form._isOptLinked?.() && active.text !== input.value) save(active);
       active = next;
       form._resetPromptColon?.();
@@ -319,6 +371,7 @@ duomuApp.register(function* (shared) {
       if (key == null) {
         for (const draft of drafts.values()) {
           draft.revoked = true;
+          cancelDeferredSave(draft);
           apply(draft, draftStorage.emptyDraft(), false);
         }
         drafts.clear();
@@ -339,6 +392,7 @@ duomuApp.register(function* (shared) {
     });
     const pasteBox = globalThis.duomuPasteCards?.bindDraft(form, input, selectDraft, {
       save,
+      saveEdit: scheduleSave,
       grow: shared.grow,
       newID: () => draftStorage.newID(),
     });
@@ -381,7 +435,7 @@ duomuApp.register(function* (shared) {
       const auth = shared.signOutVersion;
       const draft = selectDraft();
       await draft.loading;
-      await draft.writing;
+      await save(draft);
       const session = await draftSession;
       const epoch = session != null ? await draftStorage.epoch() : null;
       // Delivery gap follow-up needs the visible editor. System shares have an explicit destination.
@@ -450,9 +504,14 @@ duomuApp.register(function* (shared) {
     if (typeof shared.bindPromptColon === "function") (0, shared.bindPromptColon)(form, input, selectDraft);
     input.addEventListener("input", () => {
       if (form._isOptLinked?.()) { (0, shared.grow)(input); return; }
-      form._saveDraft();
+      const draft = selectDraft();
+      draft.text = input.value;
+      scheduleSave(draft);
       (0, shared.grow)(input);
     });
+    input.addEventListener("blur", () => flushDeferred(active));
+    document.addEventListener("visibilitychange", () => { if (document.hidden) flushDeferred(active); });
+    globalThis.addEventListener?.("pagehide", () => flushDeferred(active));
     const hint = () => { input.enterKeyHint = shared.touchMQ.matches ? "enter" : "send"; };
     hint(); shared.touchMQ.addEventListener("change", hint);
     input.addEventListener("keydown", (e) => {
@@ -550,6 +609,7 @@ duomuApp.register(function* (shared) {
       const text = input.value, files = owner.files, quotes = owner.quotes, pastes = owner.pastes || [];
       const hasPasteText = pastes.some((p) => p.text.trim());
       if (!text.trim() && !hasPasteText && !files.length && !quotes.length) { onEmpty?.(); return; }
+      flushDeferred(owner);
       owner.submits++;
       input.value = owner.text = owner.restored = "";
       owner.files = [];

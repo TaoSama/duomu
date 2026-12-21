@@ -104,6 +104,7 @@ function composer({
     describeFeedback: () => null, feedbackContext: () => "",
     send, console, onEmpty,
     localShareStateReady: false,
+    sharePicker: { refresh() {} },
     store: { get() {}, set() {}, del() {} },
     localStorage: {},
     crypto,
@@ -150,7 +151,7 @@ function composer({
     const record = disk.patchDraft(records.get(key) || disk.emptyDraft(), before, next, filesChanged);
     if (disk.hasDraft(record)) records.set(key, structuredClone(record));
     else records.delete(key);
-    return record;
+    return { ...record, meta: disk.hasDraft(record) ? disk.draftMeta({ ...record, key, at: Date.now() }) : null };
   };
   vm.runInContext(source + "\nbindComposer(form, input, send, machineOf, onEmpty, null, scope);", context);
   form._selectDraft?.();
@@ -396,6 +397,7 @@ test("tabs restore text and files together and apply a stale edit without discar
   await Promise.all([first.loaded, second.loaded]);
   first.input.value = "existing";
   first.input.emit("input");
+  first.form._saveDraft();
   await flush();
   second.change(key);
   await flush();
@@ -500,6 +502,7 @@ test("a failed epoch can be retried so a recovered draft is still saved", async 
   await flush();
   input.value = "saved after recovery";
   input.emit("input");
+  form._saveDraft();
   await form._selectDraft().writing;
   assert.equal(attempts, 2);
   assert.deepEqual(writes, [9]);
@@ -516,6 +519,7 @@ test("an edit made while draft storage is unavailable survives switching away an
   await loaded;
   input.value = "unsaved edit";
   input.emit("input");
+  form._saveDraft();
   await form._selectDraft().writing;
   await open("B", "node-b");
   down = false;
@@ -538,6 +542,7 @@ test("a pending paste draft write does not serialize a later plain-text send", a
   owner.pastes = [{ id: "paste-1", text: "long paste" }];
   input.value = "first paste";
   input.emit("input");
+  form._saveDraft();
   await owner.writing;
   disk.writeDraft = () => { writes++; return blocked; };
 
@@ -616,6 +621,7 @@ test("a quote pushed in place during submit requires another confirmation", asyn
   await loaded;
   input.value = "review";
   input.emit("input");
+  form._saveDraft();
   await form._selectDraft().writing;
   delayed = true;
   change(draftKey("composer", "A", "node-a"));
@@ -645,4 +651,42 @@ test("a message refused because the pane changed hands comes back with a way to 
   assert.equal(input.value, "for session A");
   assert.deepEqual(messages, ["这个窗格里已经换成了另一个会话，消息没有发出，草稿已保留"]);
   assert.deepEqual(toastActions, [action]);
+});
+
+test("draft typing keeps just the latest edit waiting while IndexedDB is busy", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const { form, input, loaded, disk } = composer();
+  await loaded;
+  const owner = form._selectDraft();
+  const blocked = defer(), started = [];
+  const persist = disk.writeDraft;
+  disk.writeDraft = async (...args) => {
+    started.push(args[3].text);
+    if (started.length === 1) await blocked.promise;
+    return persist(...args);
+  };
+  const type = (text) => {
+    input.value = text;
+    input.emit("input");
+  };
+
+  type("f");
+  type("first");
+  await flush();
+  assert.deepEqual(started, []);
+  t.mock.timers.tick(250);
+  await flush();
+  assert.deepEqual(started, ["first"]);
+  type("first again");
+  t.mock.timers.tick(250);
+  await flush();
+  type("first again and final");
+  t.mock.timers.tick(250);
+  await flush();
+  assert.deepEqual(started, ["first"]);
+  blocked.resolve();
+  await flush();
+  await owner.writing;
+  assert.deepEqual(started, ["first", "first again and final"]);
+  assert.equal(input.value, "first again and final");
 });

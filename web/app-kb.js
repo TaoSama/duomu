@@ -73,11 +73,11 @@ duomuApp.register(function* (shared) {
     sources(id) { return this.get("/api/kb/entries/" + encodeURIComponent(id) + "/sources"); },
     recoverSources(id, after = "") { return this.post("/api/kb/entries/" + encodeURIComponent(id) + "/sources/recover", { after }); },
     summary(id) { return this.get("/api/kb/entries/" + encodeURIComponent(id) + "/summary"); },
-    search(query, kind, scope) {
+    search(query, kind, scope, signal) {
       const params = new URLSearchParams({ q: query });
       if (kind && kind !== "all") params.set("kind", kind);
       if (scope === "public") params.set("scope", "public");
-      return this.get("/api/kb/search?" + params.toString());
+      return (0, shared.api)("/api/kb/search?" + params.toString(), { signal });
     },
     trash() { return this.get("/api/kb/trash"); },
     moveToTrash(id) { return this.post("/api/kb/trash", { object_id: id }); },

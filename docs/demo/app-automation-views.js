@@ -425,7 +425,7 @@ duomuApp.register(function* (shared) {
       if (redrawList) {
         // The list keeps its place while it shows the same channel, filter and query.
         const place = JSON.stringify([channel, sub, shared.inboxQuery]);
-        const listTop = body._place === place ? body.querySelector(".inbox-list")?.scrollTop || 0 : 0;
+        const keepPosition = body._place === place;
         const focusedRow = active?.closest(".inbox-row");
         const focusedAction = active?.dataset.inboxRowAct;
         const focusedChannel = active?.dataset?.inboxChannel;
@@ -436,23 +436,22 @@ duomuApp.register(function* (shared) {
           query: shared.inboxQuery, matches: shared.inboxSearchMatches, helpOpen: shared.inboxHelpOpen, detailOpts: dOpts, workbench: (0, shared.workbenchInbox)(),
         });
         const filterPosition = shared.inboxFilters.capture();
-        if (!duomuInboxHistory.patchList(body, listHTML)) body._dsig = dsig;
+        if (!duomuInboxHistory.patchList(body, listHTML, keepPosition)) body._dsig = dsig;
         shared.inboxFilters.mount(filterPosition);
         const list = body.querySelector(".inbox-list");
-        if (list) list.scrollTop = listTop;
-        if (focusedRow) {
+        if (focusedRow && document.activeElement !== active) {
           const findRow = (id) => list?.querySelector(`[data-conv="${CSS.escape(id)}"]`);
           const row = findRow(focusedRow.dataset.conv);
           const next = neighbor?.querySelector(".inbox-row");
           const target = row?.querySelector(`[data-inbox-row-act="${focusedAction}"]`) || row?.querySelector(".inbox-open")
             || (next && findRow(next.dataset.conv)?.querySelector(".inbox-open")) || body.querySelector(".inbox-chip.on, .inbox-ch.on");
           target?.focus({ preventScroll: true });
-        } else if (focusedChannel) {
+        } else if (focusedChannel && document.activeElement !== active) {
           body.querySelector(`[data-inbox-channel="${CSS.escape(focusedChannel)}"]`)?.focus({ preventScroll: true });
-        } else if (focusedHelp) {
+        } else if (focusedHelp && document.activeElement !== active) {
           body.querySelector("[data-inbox-help]")?.focus({ preventScroll: true });
         }
-        revealInboxChannel(body);
+        if (!keepPosition) revealInboxChannel(body);
       } else {
         // Selecting a row only changes the selection and detail. Keep the list
         // nodes so opening a conversation does not reparse every other row.

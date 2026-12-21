@@ -245,6 +245,7 @@ test("redrawing rows during search refreshes the pin and unread counts", () => {
       mount: (position) => assert.deepEqual(position, { left: 4, channel: "larkx" }),
     },
     workbenchInbox: () => false,
+    duomuInboxHistory: { patchConversationSearchRows: (list, html) => { list.innerHTML = html; } },
     inboxControls: () => ({ querySelector: (s) => elements[`#auto-body ${s}`] }),
     shownInboxConvs: (r) => ext.inboxShown(r, "larkx", "", "匹配"),
     duomuExt: ext, selectedInboxChannel: () => "larkx", selectedInboxFilter: () => "", inboxCur: "", inboxQuery: "匹配", inboxSearchMatches: new Set(),

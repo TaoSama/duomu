@@ -11,7 +11,7 @@ duomuApp.register(function* (shared) {
 
   const { esc, ico } = shared;
   const h = () => shared.kbHelpers;
-  let searchTimer = null;
+  let searchTimer = null, searchRequest, composingInput, pausedSearch = false;
   let delegated = false;
   let filterRail = null;
 
@@ -262,31 +262,40 @@ duomuApp.register(function* (shared) {
       scroll: [".inbox-chips"],
       focusAttrs: ["data-kb-kind", "data-kb-scope", (el) => (el.id === "kb-search-clear" ? "#kb-search-input" : "")],
     });
-    const frag = document.createRange().createContextualFragment(listTopHTML());
-    old.replaceWith(frag);
-    mountFilterRail(prevRail);
-    restore?.(shared.$("#kb-list-top"));
+    const next = document.createRange().createContextualFragment(listTopHTML()).firstElementChild;
+    const input = old.querySelector("#kb-search-input");
+    if (input !== composingInput && input.value !== h().state.query) input.value = h().state.query;
+    const clear = old.querySelector("#kb-search-clear"), nextClear = next.querySelector("#kb-search-clear");
+    if (clear && !nextClear) clear.remove();
+    if (nextClear && !clear) input.after(nextClear);
+    old.lastElementChild.replaceWith(next.lastElementChild);
+    filterRail?.mount(prevRail);
+    restore?.();
   }
 
   async function runSearch(seq) {
     const st = h().state;
     if (st.search.seq !== seq) return;
     const q = st.query.trim();
+    searchRequest?.abort();
     st.search.loading = Boolean(q);
     patchListBody();
     if (!q) return;
+    const request = searchRequest = new AbortController();
     try {
-      const data = await h().api.search(q, st.kindFilter, st.scope);
+      const data = await h().api.search(q, st.kindFilter, st.scope, request.signal);
       if (st.search.seq !== seq) return;
       st.search.results = (data.results || []).map((hit) => ({ ...hit, portrait: data.portraits?.[hit.id] }));
       st.search.loading = false;
       patchListBody();
     } catch (err) {
-      if (st.search.seq !== seq) return;
+      if (request.signal.aborted || st.search.seq !== seq) return;
       st.search.loading = false;
       st.search.results = [];
       shared.toast?.(err.message, "attn");
       patchListBody();
+    } finally {
+      if (searchRequest === request) searchRequest = null;
     }
   }
 
@@ -364,8 +373,8 @@ duomuApp.register(function* (shared) {
     shared.$("#kb-shell")?.classList.toggle("mobile-detail", keepDrill);
     mountFilterRail();
     if (st.query.trim() && st.search.results === null && !st.search.loading) {
-      clearTimeout(searchTimer);
-      void runSearch(++st.search.seq);
+      cancelSearch();
+      void runSearch(st.search.seq);
     } else patchListBody();
     st.explicitSelect = "";
     void (0, shared.renderKBDetail)(selectedID, st.query.trim());
@@ -378,24 +387,48 @@ duomuApp.register(function* (shared) {
     shared.openKBSettings();
   }
 
-  // Delegated once: rows and the filter bar are re-created on every keystroke.
+  function cancelSearch() {
+    h().state.search.seq++;
+    clearTimeout(searchTimer);
+    searchTimer = null;
+    searchRequest?.abort();
+  }
+
+  function updateQuery(input, resume = false) {
+    const st = h().state;
+    if (st.query === input.value && !resume) return;
+    const previous = st.query;
+    st.query = input.value;
+    if (!!previous !== !!st.query || !!previous.trim() !== !!st.query.trim()) renderTop();
+    cancelSearch();
+    const seq = st.search.seq;
+    searchTimer = setTimeout(() => {
+      searchTimer = null;
+      void runSearch(seq);
+    }, 300);
+  }
+
   function bindDelegated() {
     if (delegated) return;
     delegated = true;
+    const searchInput = (ev) => shared.$("#kb-shell") && ev.target.closest?.("#kb-search-input");
+    document.addEventListener("compositionstart", (ev) => {
+      const input = searchInput(ev);
+      if (!input) return;
+      composingInput = input;
+      pausedSearch = searchTimer != null || !!searchRequest;
+      cancelSearch();
+    });
+    document.addEventListener("compositionend", (ev) => {
+      const input = searchInput(ev);
+      if (!input) return;
+      composingInput = null;
+      updateQuery(input, pausedSearch);
+      pausedSearch = false;
+    });
     document.addEventListener("input", (ev) => {
-      const input = ev.target.closest?.("#kb-search-input");
-      if (!input || !shared.$("#kb-shell")) return;
-      const st = h().state;
-      const wasSearching = st.query.trim() !== "";
-      st.query = input.value;
-      const isSearching = st.query.trim() !== "";
-      if (wasSearching !== isSearching) renderTop();
-      st.search.seq++;
-      const seq = st.search.seq;
-      clearTimeout(searchTimer);
-      searchTimer = setTimeout(() => void runSearch(seq), 300);
-      const next = shared.$("#kb-search-input");
-      if (next && next !== input) { next.focus(); next.setSelectionRange(next.value.length, next.value.length); }
+      const input = searchInput(ev);
+      if (input && !ev.isComposing && input !== composingInput) updateQuery(input);
     });
     document.addEventListener("click", (ev) => {
       if (!shared.$("#kb-shell") && !shared.$("#auto-body.kb-full")) return;
@@ -403,8 +436,9 @@ duomuApp.register(function* (shared) {
       if (!b) return;
       const st = h().state;
       if (b.id === "kb-search-clear") {
+        cancelSearch();
         st.query = "";
-        st.search = { seq: st.search.seq + 1, results: null, loading: false };
+        st.search = { seq: st.search.seq, results: null, loading: false };
         renderTop(); patchListBody();
       } else if (b.dataset.kbScope) {
         st.scope = b.dataset.kbScope;

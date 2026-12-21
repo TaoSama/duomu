@@ -201,6 +201,7 @@ function createComposerHarness({
     feedbackContext: () => "",
     send, console, onEmpty,
     localShareStateReady: false,
+    sharePicker: { refresh() {} },
     store: { get() {}, set() {}, del() {} },
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     crypto,
@@ -218,7 +219,7 @@ function createComposerHarness({
     navigator: { userAgent: "Desktop", language: "zh-CN", languages: ["zh-CN"] },
     Intl,
     window: {},
-    AbortController, URL: Object.assign(URL, { createObjectURL: () => "blob:mock", revokeObjectURL() {} }), URLSearchParams,
+    setTimeout, clearTimeout, AbortController, URL: Object.assign(URL, { createObjectURL: () => "blob:mock", revokeObjectURL() {} }), URLSearchParams,
     touchMQ: { matches: false, addEventListener() {} },
     narrowMQ: { matches: false, addEventListener() {} },
     openAttach() {},
@@ -247,7 +248,7 @@ function createComposerHarness({
     const record = disk.patchDraft(records.get(key) || disk.emptyDraft(), before, next, filesChanged);
     if (disk.hasDraft(record)) records.set(key, structuredClone(record));
     else records.delete(key);
-    return record;
+    return { ...record, meta: disk.hasDraft(record) ? disk.draftMeta({ ...record, key, at: Date.now() }) : null };
   };
   vm.runInContext(composerSource + "\nbindComposer(form, input, send, machineOf, onEmpty, null, scope);", context);
   form._selectDraft();
@@ -427,6 +428,7 @@ test("P0-1 regression: single IDB write abort preserves paste card across subseq
   // Subsequent typing must merge uncommitted paste card instead of wiping it
   h.input.value = "补充说明";
   h.input.emit("input");
+  h.form._saveDraft();
   await h.form._selectDraft().writing;
 
   assert.equal(h.form._selectDraft().pastes.length, 1);

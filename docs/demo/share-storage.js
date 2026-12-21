@@ -14,13 +14,15 @@
   function open() {
     if (opening) return opening;
     const attempt = new Promise((resolve, reject) => {
-      const request = indexedDB.open("collie-compose", 2);
+      const request = indexedDB.open("collie-compose", 3);
       request.onupgradeneeded = (event) => {
         const db = request.result;
         if (event.oldVersion === 0) {
           db.createObjectStore("shares").createIndex("expires", "expires");
           db.createObjectStore("draftFiles");
         }
+        db.createObjectStore("draftParts");
+        if (event.oldVersion >= 2) return;
         const index = db.createObjectStore("draftIndex");
         db.createObjectStore("composeSession");
         // Remove this migration after the first release with persisted drafts.
@@ -158,7 +160,29 @@
     return { key: record.key, at: record.at, text: !!(record.text.trim() || record.pastes?.some((p) => p.text?.trim())), bytes };
   };
   const draftIndex = () => single("draftIndex", "readonly", (s) => s.getAll());
-  const getDraft = (key) => single("draftFiles", "readonly", (s) => s.get(key));
+  const getDraftMeta = (key) => single("draftIndex", "readonly", (s) => s.get(key));
+  const PART_FIELDS = ["files", "pastes"];
+  const DRAFT_CONTENT_STORES = ["draftFiles", "draftParts"];
+  const DRAFT_STORES = [...DRAFT_CONTENT_STORES, "draftIndex"];
+  const partKey = (key, field) => [key, field];
+  const draftFilesDiffer = (before, after) => before.length !== after.length ||
+    after.some((f, i) => f.id !== before[i]?.id || f.stamp !== before[i]?.stamp);
+  const partDiffers = { files: draftFilesDiffer, pastes: draftPastesDiffer };
+
+  function readDraft(store, key, done) {
+    onResult(store("draftFiles").get(key), (record) => {
+      if (!record?.parts?.length) { done(record); return; }
+      let pending = record.parts.length;
+      const parts = store("draftParts");
+      for (const field of record.parts) {
+        onResult(parts.get(partKey(key, field)), (value) => {
+          record[field] = value;
+          if (--pending === 0) done(record);
+        });
+      }
+    });
+  }
+  const getDraft = (key) => transaction(DRAFT_CONTENT_STORES, "readonly", (store, finish) => readDraft(store, key, finish));
   // A failed or partial session list can omit an active conversation.
   // Track absence within this page's observations and reset on reappearance.
   function orphanDeadline(missingSince, key, missing, now) {
@@ -176,12 +200,13 @@
       return true;
     });
   }
-  const pruneDrafts = (canRemove) => transaction(["draftFiles", "draftIndex"], "readwrite", (store, finish) => {
+  const pruneDrafts = (canRemove) => transaction(DRAFT_STORES, "readwrite", (store, finish) => {
     onResult(store("draftIndex").getAll(), (index) => {
       const removed = expiredDrafts(index, canRemove);
       for (const { key } of removed) {
         store("draftIndex").delete(key);
         store("draftFiles").delete(key);
+        for (const field of PART_FIELDS) store("draftParts").delete(partKey(key, field));
       }
       finish(removed.map(({ key }) => key));
     });
@@ -251,32 +276,44 @@
     };
   }
   function writeDraft(key, session, before, next, filesChanged, legacy = false) {
-    return inSession(["draftFiles", "draftIndex"], session, (store, finish) => {
-      const drafts = store("draftFiles"), index = store("draftIndex");
-      onResult(drafts.get(key), (previous) => {
-        const draft = legacy && previous?.text ? previous : patchDraft(previous || emptyDraft(), before, next, filesChanged);
-        if (hasDraft(draft)) {
-          const record = { ...draft, key, at: Date.now() };
-          drafts.put(record, key);
-          index.put(draftMeta(record), key);
+    return inSession(DRAFT_STORES, session, (store, finish) => {
+      const drafts = store("draftFiles"), index = store("draftIndex"), parts = store("draftParts");
+      readDraft(store, key, (previous) => {
+        const current = previous || emptyDraft();
+        const draft = legacy && current.text ? current : patchDraft(current, before, next, filesChanged);
+        const has = hasDraft(draft);
+        const { files, pastes = [], ...body } = draft;
+        const payload = { files, pastes };
+        const storedParts = PART_FIELDS.filter((field) => payload[field].length);
+        for (const field of PART_FIELDS) {
+          const present = current.parts?.includes(field);
+          if (payload[field].length) {
+            if (!present || partDiffers[field](current[field], payload[field])) parts.put(payload[field], partKey(key, field));
+          } else if (present) parts.delete(partKey(key, field));
+        }
+        const at = Date.now();
+        const meta = has ? draftMeta({ ...draft, key, at }) : null;
+        if (has) {
+          drafts.put({ ...body, key, at, files: [], pastes: [], parts: storedParts }, key);
+          index.put(meta, key);
         } else {
           drafts.delete(key);
           index.delete(key);
         }
-        finish(draft);
+        finish({ ...body, files, pastes, meta });
       });
     });
   }
-  const clear = () => transaction(["shares", "draftFiles", "draftIndex", "composeSession"], "readwrite", (store) => {
+  const clear = () => transaction(["shares", ...DRAFT_STORES, "composeSession"], "readwrite", (store) => {
     const session = store("composeSession");
     onResult(session.get("epoch"), (value) => {
-      for (const name of ["shares", "draftFiles", "draftIndex"]) store(name).clear();
+      for (const name of ["shares", ...DRAFT_STORES]) store(name).clear();
       session.put((value || 0) + 1, "epoch");
     });
   });
 
   globalThis.duomuShareStorage = {
     MAX_MB, LIFETIME, shareItems, prune, putShare, getShare, updateShare, deleteShare, epoch, clear,
-    draftKey, untangleMachine, newID, emptyDraft, hasDraft, draftQuotesDiffer, draftPastesDiffer, draftIndex, draftMeta, getDraft, writeDraft, pruneDrafts, expiredDrafts, orphanDeadline, mergeText, patchDraft,
+    draftKey, untangleMachine, newID, emptyDraft, hasDraft, draftFilesDiffer, draftQuotesDiffer, draftPastesDiffer, draftIndex, draftMeta, getDraftMeta, getDraft, writeDraft, pruneDrafts, expiredDrafts, orphanDeadline, mergeText, patchDraft,
   };
 })();

@@ -77,3 +77,25 @@ test("device polling pauses in hidden tabs and refreshes immediately on return",
   assert.match(visibility, /document\.hidden \|\| shared\.view !== "devices" \|\| !shared\.devTimer/);
   assert.match(visibility, /shared\.loadDevices\)\(\)/);
 });
+
+test("a device poll never restores the position from before the request", async () => {
+  const { load, ctx, requests } = fixture();
+  let top = 120, writes = 0;
+  const body = {
+    clientHeight: 400,
+    scrollHeight: 1200,
+    get scrollTop() { return top; },
+    set scrollTop(value) { writes++; top = value; },
+  };
+  ctx.$ = () => body;
+  ctx.AT_BOTTOM_PX = 48;
+  ctx.markProgrammaticScroll = () => {};
+  ctx.devTab = "devices";
+  ctx.DEV_VIEW.devices = () => [];
+  const pending = load();
+  top = 530;
+  requests[0].resolve({ devices: [] });
+  await pending;
+  assert.equal(top, 530);
+  assert.equal(writes, 0);
+});

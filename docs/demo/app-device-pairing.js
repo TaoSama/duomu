@@ -43,7 +43,6 @@ duomuApp.register(function* (shared) {
   }
   async function loadDevices(restore = null) {
     const seq = ++devSeq, tab = shared.devTab, body = (0, shared.$)("#devices-body");
-    const keepTop = !restore && body.clientHeight > 0 ? { scrollTop: body.scrollTop, atBottom: body.scrollHeight - body.scrollTop - body.clientHeight <= shared.AT_BOTTOM_PX } : null;
     const listing = deviceList();
     const code = tab === "connect" ? browserCode() : null;
     if (tab === "machines" && Date.now() - shared.sysmAt > 9000 && document.visibilityState !== "hidden" && typeof shared.pollSummary === "function") {
@@ -78,7 +77,6 @@ duomuApp.register(function* (shared) {
     };
     draw();
     if (restore) (0, shared.restoreSimpleScroll)(body, restore);
-    else if (keepTop && !keepTop.atBottom) { (0, shared.markProgrammaticScroll)(); body.scrollTop = keepTop.scrollTop; }
     if (code) {
       await code;
       draw();
