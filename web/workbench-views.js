@@ -3,12 +3,14 @@
   const loc = () => globalThis.DuomuI18n?.locale?.() || "zh-CN";
   const fmtCache = new Map();
   let lastTz = "";
-  const tzKey = () => {
-    const d = new Date(0);
-    return `${d.getTimezoneOffset()}|${new Date().getTimezoneOffset()}|${d.toString()}`;
+  const readTzKey = () => {
+    let iana = "";
+    try { iana = new Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch {}
+    const winter = new Date(Date.UTC(2026, 0, 1, 12)).getTimezoneOffset();
+    const summer = new Date(Date.UTC(2026, 6, 1, 12)).getTimezoneOffset();
+    return `${iana}|${winter}|${summer}|${new Date().getTimezoneOffset()}`;
   };
-  function getFmt(locale, key, options) {
-    const tz = tzKey();
+  function getFmt(locale, key, options, tz = readTzKey()) {
     if (tz !== lastTz) { fmtCache.clear(); lastTz = tz; }
     const cacheKey = `${locale}|${key}`;
     let fmt = fmtCache.get(cacheKey);
@@ -78,9 +80,10 @@
         const at = new Date(view.updated_at);
         if (Number.isFinite(at.getTime())) {
           const locale = loc();
-          const full = getFmt(locale, "full", { year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(at);
+          const tz = readTzKey();
+          const full = getFmt(locale, "full", { year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }, tz).format(at);
           const display = at.toDateString() === new Date().toDateString()
-            ? getFmt(locale, "hhmm", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(at)
+            ? getFmt(locale, "hhmm", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }, tz).format(at)
             : full;
           source.push(`${tx("wb.extDataTime", "数据时间 ")}<time datetime="${esc(view.updated_at)}" title="${esc(full)}">${esc(display)}</time>`);
         }

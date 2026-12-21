@@ -632,10 +632,16 @@ test("#8 s12#1: Today scroll anchor compensates when cards above timeline grow d
 // ═══════════════════════════════════════════════════════════════════════
 test("#9 s12#3: Today reuses Intl.DateTimeFormat, skips unchanged SSE recompute, and lazily renders collapsed details", async () => {
   const baseNow = new Date(2026, 11, 21, 10, 15, 0).getTime();
-  let intlConstructs = 0;
+  let intlFormatters = 0;
+  let intlProbes = 0;
   const h = mountTodayHarness({
     nowMs: baseNow,
-    intlSpy: { onConstruct() { intlConstructs++; } },
+    intlSpy: {
+      onConstruct(...args) {
+        if (args.length === 0) intlProbes++;
+        else intlFormatters++;
+      },
+    },
   });
   const stamp = new Date(baseNow - 600_000).toISOString();
   const timers = Array.from({ length: 150 }, (_, i) => ({
@@ -676,7 +682,8 @@ test("#9 s12#3: Today reuses Intl.DateTimeFormat, skips unchanged SSE recompute,
   agenda.show(h.main, cfg, "");
   await new Promise(setImmediate);
 
-  assert.ok(intlConstructs <= 4, `initial render should reuse cached Intl.DateTimeFormat instances (got ${intlConstructs}, expected <= 4)`);
+  assert.ok(intlFormatters <= 4, `initial render should reuse cached Intl.DateTimeFormat formatters (got ${intlFormatters}, expected <= 4)`);
+  assert.ok(intlProbes <= 4, `initial render should perform O(1) timezone probes instead of per-row probes (got ${intlProbes}, expected <= 4)`);
 
   // Collapsed attention-1 panel (80 items, max 2 visible -> 78 in details) should NOT render 78 hidden <li> until expanded
   const collapsedDetails = h.main.querySelector('[data-wb-agenda-panel="attention-1"]');
@@ -684,13 +691,15 @@ test("#9 s12#3: Today reuses Intl.DateTimeFormat, skips unchanged SSE recompute,
   assert.equal(collapsedDetails.querySelectorAll("li.wb-today-item").length, 0, "collapsed details should lazily omit hidden rows until opened");
 
   // 4 unchanged SSE frames
-  const intlBefore = intlConstructs;
+  const formattersBefore = intlFormatters;
+  const probesBefore = intlProbes;
   const writesBefore = h.doc._stats.innerHTMLWrites;
   titleCalls = 0;
   for (let i = 0; i < 4; i++) {
     agenda.refresh();
   }
-  assert.equal(intlConstructs - intlBefore, 0, "unchanged SSE frames must construct 0 Intl.DateTimeFormat instances");
+  assert.equal(intlFormatters - formattersBefore, 0, "unchanged SSE frames must construct 0 new Intl.DateTimeFormat formatters");
+  assert.ok(intlProbes - probesBefore <= 4, `unchanged SSE frames should probe timezone at most once per refresh (got ${intlProbes - probesBefore})`);
   assert.equal(titleCalls, 0, "unchanged SSE frames must NOT recompute/re-sort agenda items");
   assert.equal(h.doc._stats.innerHTMLWrites, writesBefore, "unchanged SSE frames must do 0 DOM writes");
 
@@ -951,6 +960,7 @@ test("#21 s12#2: workbench messages search controller skips Chinese IME composit
   const ctx = vm.createContext({
     window: { duomuIcons: { svg: () => "" }, addEventListener() {} },
     document: doc,
+    AbortController,
     duomuInboxMessage: { legacyPreview: (s) => s || "" },
     setTimeout(fn, ms) { const t = { fn, ms, cleared: false }; timers.push(t); return t; },
     clearTimeout(t) { if (t) t.cleared = true; },
@@ -1332,6 +1342,7 @@ test("R1 P1#5 (#21): clicking filter/channel before search debounce fires preser
   const ctx = vm.createContext({
     window: { duomuIcons: { svg: () => "" }, addEventListener() {} },
     document: doc,
+    AbortController,
     duomuInboxMessage: { legacyPreview: (s) => s || "" },
     duomuApp: { _regs: [], register(fn) { this._regs.push(fn); } },
     setTimeout(fn, ms) { const t = { fn, ms, cleared: false }; timers.push(t); return t; },
@@ -1405,6 +1416,7 @@ test("R1 P1#6 (#21): distant selected conversation keeps list bounded and does n
   const ctx = vm.createContext({
     window: { duomuIcons: { svg: () => "" }, addEventListener() {} },
     document: doc,
+    AbortController,
     duomuInboxMessage: { legacyPreview: (s) => s || "" },
   });
   ctx.globalThis = ctx;
@@ -1446,6 +1458,7 @@ test("R1 P1#7 (#21): keyboard load-more preserves focus (in-place button or firs
   const ctx = vm.createContext({
     window: { duomuIcons: { svg: () => "" }, addEventListener() {} },
     document: doc,
+    AbortController,
     duomuInboxMessage: { legacyPreview: (s) => s || "" },
   });
   ctx.globalThis = ctx;
@@ -1488,4 +1501,223 @@ test("R1 P1#7 (#21): keyboard load-more preserves focus (in-place button or firs
   const css = readWeb("workbench-messages.css");
   const mobileBlock = css.slice(css.indexOf("@media (max-width: 760px)"));
   assert.match(mobileBlock, /\.wb-messages-more\s+\.btn[^{]*\{[^}]*min-height\s*:\s*44px/i, "mobile load-more button must have >= 44px touch target");
+});
+
+// ═══════════════════════════════════════════════════════════════════════
+// R2 Review 2 P1 Regression Tests (RED -> GREEN)
+// ═══════════════════════════════════════════════════════════════════════
+
+test("R2 P1#1 (#9): switching same-winter-offset timezones (America/Chicago -> America/Mexico_City) updates historical summer times in existing DOM", () => {
+  // On 2026-12-21 (winter), America/Chicago and America/Mexico_City BOTH report
+  // getTimezoneOffset() === 360 and identical Date(0).toString() ("GMT-0600 (Central Standard Time)"),
+  // yet 2026-07-01T12:00:00Z formats as 07:00 in America/Chicago (CDT) vs 06:00 in America/Mexico_City (no DST).
+  let activeTz = "America/Chicago";
+  const winterNowMs = Date.parse("2026-12-21T18:00:00Z");
+  const summerAt = "2026-07-01T12:00:00Z";
+  const RealDate = Date;
+  const RealDTF = Intl.DateTimeFormat;
+
+  class SameOffsetTzDate extends RealDate {
+    constructor(...args) { super(...(args.length ? args : [winterNowMs])); }
+    static now() { return winterNowMs; }
+    getTimezoneOffset() {
+      // Both America/Chicago and America/Mexico_City are UTC-6 (360) on Dec 21 and Jan 1 1970;
+      // only July differs (300 vs 360) and IANA resolvedOptions().timeZone always differs.
+      const m = this.getUTCMonth();
+      if (activeTz === "America/Chicago" && m >= 3 && m <= 9) return 300;
+      return 360;
+    }
+    toString() {
+      if (this.getTime() === 0) return "Wed Dec 31 1969 18:00:00 GMT-0600 (Central Standard Time)";
+      return super.toString();
+    }
+  }
+  class SameOffsetDTF extends RealDTF {
+    constructor(loc, opts) {
+      super(loc, { ...opts, timeZone: activeTz });
+    }
+  }
+
+  const doc = createMockDocument();
+  const main = doc.createElement("div");
+  main.id = "wb-main";
+  doc.body.append(main);
+  const ctx = vm.createContext({
+    window: { addEventListener() {}, removeEventListener() {} },
+    document: doc,
+    Date: SameOffsetTzDate,
+    Intl: { DateTimeFormat: SameOffsetDTF, NumberFormat: Intl.NumberFormat },
+    DuomuI18n: {
+      locale: () => "en-US",
+      getLang: () => "en",
+      isEn: () => true,
+      t: (_k, vars, zh) => (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh),
+    },
+    URL, URLSearchParams, AbortController,
+    CSS: { escape: (s) => String(s) },
+    setInterval: () => 0, clearInterval() {},
+    console,
+  });
+  ctx.globalThis = ctx;
+  for (const file of ["workbench-text.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js"]) {
+    vm.runInContext(readWeb(file), ctx, { filename: file });
+  }
+
+  let state = {
+    entries: [{ id: "d-summer", role: "collie", text: "夏季历史决策", at: summerAt }],
+    workers: [],
+    pending: [{ id: "d-summer", at: summerAt, summary: "夏季历史决策", options: ["同意"] }],
+    inbox: { unread: 0 },
+  };
+  const agenda = ctx.window.duomuWorkbenchToday.mount({
+    api: async () => ({ timers: [], files: [] }),
+    esc: (s) => String(s ?? ""),
+    ico: () => "",
+    snapshot: () => state,
+    arrange: (c) => (c?.groups || []).map((g) => ({ ...g, modules: [] })),
+  });
+  agenda.show(main, { groups: [{ id: "collie", title: "Duomu" }], modules: [] }, "d-summer", false);
+  assert.equal(main.querySelector(".wb-triage time").textContent, "07:00", "America/Chicago should display 07:00 for 2026-07-01T12:00:00Z");
+
+  // Switch timezone from America/Chicago -> America/Mexico_City (same winter offset & Date(0) string!)
+  activeTz = "America/Mexico_City";
+  // First verify even an unchanged-title refresh updates the existing DOM timestamp
+  agenda.refresh();
+  assert.equal(main.querySelector(".wb-triage time").textContent, "06:00", "America/Mexico_City must invalidate formatter cache and update triage historical time to 06:00");
+
+  // Also verify direct triage.patch on title change formats as 06:00
+  state = {
+    ...state,
+    pending: [{ id: "d-summer", at: summerAt, summary: "夏季历史决策（已改标题）", options: ["同意"] }],
+  };
+  agenda.refresh();
+  assert.equal(main.querySelector(".wb-triage time").textContent, "06:00", "patched triage card after timezone switch must keep 06:00");
+});
+
+test("R2 P1#2 (#21): delayed server search response before or after keyboard load-more preserves load-more button focus", async () => {
+  const esc = (s) => String(s ?? "");
+  const doc = createMockDocument();
+  const timers = [];
+  const overview = doc.createElement("div");
+  overview.id = "wb-messages-overview";
+  const page = doc.createElement("div");
+  page.id = "wb-messages";
+  const rowsUl = doc.createElement("ul");
+  rowsUl.id = "inbox-rows";
+  overview.innerHTML = `<input data-inbox-search value=""><span class="inbox-search-meta" hidden><span class="inbox-search-cnt">0</span></span><button data-inbox-read-all>已读</button>`;
+  page.append(overview, rowsUl);
+  doc.body.append(page);
+
+  const searchResolvers = [];
+  const ctx = vm.createContext({
+    duomuIcons: { svg: () => "" },
+    addEventListener() {},
+    document: doc,
+    AbortController,
+    duomuInboxMessage: { legacyPreview: (s) => s || "" },
+    duomuApp: {
+      _regs: [],
+      register(fn) { this._regs.push(fn); },
+    },
+    setTimeout(fn, ms) { const t = { fn, ms, cleared: false }; timers.push(t); return t; },
+    clearTimeout(t) { if (t) t.cleared = true; },
+    requestAnimationFrame(fn) { fn(); return 1; },
+    cancelAnimationFrame() {},
+    location: { hash: "#/wb/_/messages" },
+    console,
+  });
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+  ctx.duomuWorkbench = { mount: () => ({}) };
+  for (const file of ["markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "workbench-messages.js", "app-inbox-search-settings.js", "app-workbench.js"]) {
+    vm.runInContext(readWeb(file), ctx, { filename: file });
+  }
+  ctx.window.duomuExt.init({ esc, hhmm: () => "10:00", calendarDate: () => "12-21", fullTime: () => "2026-12-21 10:00", md: esc, workerHref: () => "" });
+
+  const convs = Array.from({ length: 220 }, (_, i) => ({
+    id: `wechat:w-${i}`, ext: "wechat", kind: "group", chat: `w-${i}`,
+    name: `微信同步群 ${i}`, preview: `内容 ${i}`, label: "微信", unread: 0, last_at: "2026-12-21T02:00:00Z",
+  }));
+
+  const autoBody = doc.createElement("div");
+  autoBody.id = "auto-body";
+  doc.body.append(autoBody);
+
+  const shared = {
+    $: (s) => doc.querySelector(s),
+    store: { get: (_k, d) => d, set() {} },
+    bindTabs() {},
+    wbMessages: ctx.window.duomuWorkbenchMessages,
+    workbenchInbox: () => true,
+    inboxOpen: () => true,
+    showGitHubInbox: () => false,
+    inboxControls: () => overview,
+    shownInboxConvs: (r) => ctx.window.duomuExt.inboxShown(r, "wechat", "all", shared.inboxQuery, shared.inboxSearchMatches, true),
+    inboxQuery: "",
+    inboxCur: "",
+    inboxSearchRequest: null,
+    inboxSearchTimer: null,
+    inboxSearchMatches: new Set(),
+    autoData: { inbox: { convs } },
+    inboxList: { present: (x) => x },
+    selectedInboxChannel: () => "wechat",
+    selectedInboxFilter: () => "all",
+    api: async (path) => {
+      if (path.startsWith("/api/inbox/search?")) {
+        return new Promise((resolve) => { searchResolvers.push(resolve); });
+      }
+      return {};
+    },
+    toast(msg) { throw new Error("unexpected toast: " + msg); }, esc, ask: async () => false, openLink() {},
+    narrow: () => false, narrowViewport: {}, trackOverlay() {}, untrackOverlay() {},
+    sup: { workers: [], entries: [], pending: [] },
+  };
+  // Simulate app-modules.js two-phase generator startup (app-inbox-search-settings -> app-workbench)
+  const gens = ctx.duomuApp._regs.map((reg) => reg(shared));
+  for (const gen of gens) {
+    const { value } = gen.next();
+    if (value) Object.defineProperties(shared, Object.getOwnPropertyDescriptors(value));
+  }
+  for (const gen of gens) gen.next();
+
+  // Order A: Type query -> Enter load-more (80 -> 160) -> delayed server search returns already-listed match ID
+  const input = overview.querySelector("[data-inbox-search]");
+  input.value = "微信同步群";
+  input.dispatchEvent({ type: "input", bubbles: true, isComposing: false });
+  // Flush 120ms debounce -> renders 80 rows & schedules 200ms server search
+  for (const t of timers.splice(0)) if (!t.cleared) t.fn();
+  assert.equal(rowsUl.querySelectorAll("li.inbox-item").length, 80);
+  // Flush 200ms server search timer -> /api/inbox/search is now in-flight (pending)
+  for (const t of timers.splice(0)) if (!t.cleared) t.fn();
+  assert.equal(searchResolvers.length, 1, "expected in-flight server search request");
+
+  // Focus Load more (80/220) and activate it -> 80 -> 160
+  const btnA = rowsUl.querySelector("[data-wb-messages-load-more]");
+  btnA.focus();
+  assert.ok(doc.activeElement === btnA);
+  btnA.dispatchEvent({ type: "click", bubbles: true });
+  assert.equal(rowsUl.querySelectorAll("li.inbox-item").length, 160);
+  assert.ok(doc.activeElement === btnA, "focus must remain on load-more button immediately after Enter");
+
+  // Now release delayed server response with an already-matched conversation ID
+  searchResolvers.shift()({ matches: ["wechat:w-5"] });
+  await new Promise(setImmediate);
+  assert.equal(rowsUl.querySelectorAll("li.inbox-item").length, 160, "delayed server search response must keep 160 loaded rows");
+  assert.ok(rowsUl.querySelector("[data-wb-messages-load-more]") === btnA, "delayed server search response must reuse existing load-more button DOM node");
+  assert.ok(doc.activeElement === btnA, "delayed server search response must NOT drop focus to BODY");
+
+  // Order B: Type a new query -> focus Load more (80/220) -> server search resolves BEFORE Enter -> Enter loads 160
+  input.value = "微信同步";
+  input.dispatchEvent({ type: "input", bubbles: true, isComposing: false });
+  for (const t of timers.splice(0)) if (!t.cleared) t.fn();
+  for (const t of timers.splice(0)) if (!t.cleared) t.fn();
+  const btnB = rowsUl.querySelector("[data-wb-messages-load-more]");
+  btnB.focus();
+  assert.ok(doc.activeElement === btnB);
+  searchResolvers.shift()({ matches: ["wechat:w-12"] });
+  await new Promise(setImmediate);
+  assert.ok(doc.activeElement === btnB, "server search arriving before Enter must keep focus on load-more button");
+  btnB.dispatchEvent({ type: "click", bubbles: true });
+  assert.equal(rowsUl.querySelectorAll("li.inbox-item").length, 160);
+  assert.ok(doc.activeElement === btnB, "Enter after server search must keep focus on load-more button");
 });

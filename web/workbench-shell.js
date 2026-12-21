@@ -3,12 +3,14 @@
   const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const fmtCache = new Map();
   let lastTz = "";
-  const tzKey = () => {
-    const d = new Date(0);
-    return `${d.getTimezoneOffset()}|${new Date().getTimezoneOffset()}|${d.toString()}`;
+  const readTzKey = () => {
+    let iana = "";
+    try { iana = new Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch {}
+    const winter = new Date(Date.UTC(2026, 0, 1, 12)).getTimezoneOffset();
+    const summer = new Date(Date.UTC(2026, 6, 1, 12)).getTimezoneOffset();
+    return `${iana}|${winter}|${summer}|${new Date().getTimezoneOffset()}`;
   };
-  function getFmt(locale, key, options) {
-    const tz = tzKey();
+  function getFmt(locale, key, options, tz = readTzKey()) {
     if (tz !== lastTz) { fmtCache.clear(); lastTz = tz; }
     const cacheKey = `${locale}|${key}`;
     let fmt = fmtCache.get(cacheKey);
@@ -203,10 +205,11 @@
 
     function overviewHTML(groups, title, options) {
       const now = new Date();
+      const tz = readTzKey();
       const isEn = globalThis.DuomuI18n?.isEn?.();
       const date = isEn
-        ? getFmt("en-US", "mdw", { month: "short", day: "numeric", weekday: "short" }).format(now)
-        : `${now.getMonth() + 1} 月 ${now.getDate()} 日 · ${getFmt("zh-CN", "w", { weekday: "short" }).format(now)}`;
+        ? getFmt("en-US", "mdw", { month: "short", day: "numeric", weekday: "short" }, tz).format(now)
+        : `${now.getMonth() + 1} 月 ${now.getDate()} 日 · ${getFmt("zh-CN", "w", { weekday: "short" }, tz).format(now)}`;
       const sep = isEn ? ", " : "，", end = isEn ? "." : "。";
       return `<header class="wb-page-heading"><p class="wb-date">${date}</p><h1>${title}</h1></header>
         ${groups.map((group) => {

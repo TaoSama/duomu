@@ -237,6 +237,17 @@
     return box.firstElementChild;
   }
 
+  function focusRow(row) {
+    if (!row) return;
+    const focusTarget = row.querySelector?.("button, a, [tabindex], [data-conv]") || row;
+    if (typeof focusTarget.focus === "function") {
+      if (!focusTarget.hasAttribute?.("tabindex") && !focusTarget.matches?.("button, a")) {
+        focusTarget.setAttribute?.("tabindex", "-1");
+      }
+      focusTarget.focus({ preventScroll: true });
+    }
+  }
+
   function patchRows(ul, items, moreHTML = "", moreInfo = null) {
     if (!ul) return;
     if (typeof document?.createElement !== "function") {
@@ -253,11 +264,21 @@
       const key = child._wbConvKey || child.querySelector?.("[data-conv]")?.dataset?.conv;
       if (key && !existingByKey.has(key)) existingByKey.set(key, child);
     }
+    const active = document.activeElement;
+    const focusedMore = !!(existingMore && active && existingMore.contains(active));
+    const focusedRowEl = !focusedMore && active && ul.contains(active) ? active.closest?.("li.inbox-item") : null;
+    const focusedRowKey = focusedRowEl
+      ? (focusedRowEl._wbConvKey || focusedRowEl.querySelector?.("[data-conv]")?.dataset?.conv || "")
+      : "";
+
     const nextNodes = [];
     const used = new Set();
+    let firstAdded = null;
+    let moreNode = null;
     for (const item of items) {
       const existing = existingByKey.get(item.key);
-      if (existing && existing._wbRowHTML === item.html) {
+      if (existing && (existing._wbRowHTML === item.html || (!existing._wbRowHTML && existing.outerHTML === item.html))) {
+        existing._wbRowHTML = item.html;
         used.add(existing);
         nextNodes.push(existing);
       } else {
@@ -265,6 +286,7 @@
         if (node) {
           node._wbConvKey = item.key;
           node._wbRowHTML = item.html;
+          if (!firstAdded) firstAdded = node;
           nextNodes.push(node);
         }
       }
@@ -276,9 +298,10 @@
         const btn = existingMore.querySelector?.("[data-wb-messages-load-more]");
         if (btn) btn.textContent = moreLabel(moreInfo.shown, moreInfo.total);
         used.add(existingMore);
+        moreNode = existingMore;
         nextNodes.push(existingMore);
       } else {
-        const moreNode = parseSingleItem(moreHTML);
+        moreNode = parseSingleItem(moreHTML);
         if (moreNode) nextNodes.push(moreNode);
       }
     }
@@ -289,6 +312,21 @@
       const want = nextNodes[i];
       const curNode = ul.children[i] || null;
       if (curNode !== want) ul.insertBefore(want, curNode);
+    }
+    if (focusedMore) {
+      if (moreNode) {
+        if (!moreNode.contains(document.activeElement)) {
+          moreNode.querySelector?.("[data-wb-messages-load-more]")?.focus?.({ preventScroll: true });
+        }
+      } else {
+        const rows = ul.querySelectorAll("li.inbox-item");
+        focusRow(firstAdded || rows[rows.length - 1] || null);
+      }
+    } else if (focusedRowKey && (!document.activeElement || !ul.contains(document.activeElement))) {
+      const match = [...ul.children].find((child) =>
+        (child._wbConvKey || child.querySelector?.("[data-conv]")?.dataset?.conv) === focusedRowKey
+      );
+      focusRow(match);
     }
   }
 
@@ -336,13 +374,13 @@
       const pinnedEl = ul.querySelector("[data-wb-messages-pinned]");
       if (pinnedEl && !pinnedStillBeyond) pinnedEl.remove();
       const anchor = (pinnedStillBeyond && pinnedEl && pinnedEl.parentNode === ul) ? pinnedEl : more;
-      const box = document.createElement("ul");
-      box.innerHTML = batchHTML;
-      let idx = 0;
       let firstNew = null;
-      for (const child of [...box.children]) {
-        const c = batch[idx++];
-        if (c) child._wbConvKey = c.id;
+      for (const c of batch) {
+        const rowHtml = origInboxListRowsHTML({ ...r, convs: [c] }, cur, scope, active, query, matches, true);
+        const child = parseSingleItem(rowHtml);
+        if (!child) continue;
+        child._wbConvKey = c.id;
+        child._wbRowHTML = rowHtml;
         if (!firstNew) firstNew = child;
         ul.insertBefore(child, anchor);
       }
@@ -354,15 +392,7 @@
       } else {
         const hadFocus = !!(document.activeElement && more.contains(document.activeElement));
         more.remove();
-        if (hadFocus && firstNew) {
-          const focusTarget = firstNew.querySelector?.("button, a, [tabindex], [data-conv]") || firstNew;
-          if (typeof focusTarget.focus === "function") {
-            if (!focusTarget.hasAttribute?.("tabindex") && !focusTarget.matches?.("button, a")) {
-              focusTarget.setAttribute?.("tabindex", "-1");
-            }
-            focusTarget.focus({ preventScroll: true });
-          }
-        }
+        if (hadFocus) focusRow(firstNew);
       }
     } else {
       more.remove();

@@ -2,12 +2,14 @@
   const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const fmtCache = new Map();
   let lastTz = "";
-  const tzKey = () => {
-    const d = new Date(0);
-    return `${d.getTimezoneOffset()}|${new Date().getTimezoneOffset()}|${d.toString()}`;
+  const readTzKey = () => {
+    let iana = "";
+    try { iana = new Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch {}
+    const winter = new Date(Date.UTC(2026, 0, 1, 12)).getTimezoneOffset();
+    const summer = new Date(Date.UTC(2026, 6, 1, 12)).getTimezoneOffset();
+    return `${iana}|${winter}|${summer}|${new Date().getTimezoneOffset()}`;
   };
-  function getFmt(locale, key, options) {
-    const tz = tzKey();
+  function getFmt(locale, key, options, tz = readTzKey()) {
     if (tz !== lastTz) { fmtCache.clear(); lastTz = tz; }
     const cacheKey = `${locale}|${key}`;
     let fmt = fmtCache.get(cacheKey);
@@ -17,19 +19,20 @@
     }
     return fmt;
   }
-  const timeFormat = (d) => getFmt(globalThis.DuomuI18n?.locale?.() || "zh-CN", "hhmm", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d);
+  const timeFormat = (d, tz) => getFmt(globalThis.DuomuI18n?.locale?.() || "zh-CN", "hhmm", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }, tz).format(d);
 
-  function dateText(date) {
+  function dateText(date, tz) {
     if (globalThis.DuomuI18n?.isEn?.()) {
-      return getFmt("en-US", "mdw", { month: "short", day: "numeric", weekday: "short" }).format(date);
+      return getFmt("en-US", "mdw", { month: "short", day: "numeric", weekday: "short" }, tz).format(date);
     }
-    const wd = getFmt("zh-CN", "w", { weekday: "short" }).format(date);
+    const wd = getFmt("zh-CN", "w", { weekday: "short" }, tz).format(date);
     return `${date.getMonth() + 1} 月 ${date.getDate()} 日 ${wd}`;
   }
 
   const compact = (raw, max) => window.duomuWorkbenchText.line(raw, max);
 
-  function render({ esc, ico, rows, pending, state, now, outcomes, filesState, detail, openPanels }) {
+  function render({ esc, ico, rows, pending, state, now, outcomes, filesState, detail, openPanels, tz }) {
+    const activeTz = tz || readTzKey();
     const { messagesPath } = window.duomuWorkbenchShell;
     const { itemPath } = window.duomuWorkbenchTodayData;
 
@@ -60,10 +63,10 @@
       const valid = Number.isFinite(date.getTime()) && date.getTime() > 0;
       let stamp = "";
       if (valid) {
-        const hhmm = timeFormat(date);
+        const hhmm = timeFormat(date, activeTz);
         const displayTime = date.toDateString() === now.toDateString()
           ? hhmm : `${date.getMonth() + 1}/${date.getDate()}`;
-        stamp = `<time datetime="${date.toISOString()}" title="${esc(dateText(date) + " " + hhmm)}">${displayTime}</time>`;
+        stamp = `<time datetime="${date.toISOString()}" title="${esc(dateText(date, activeTz) + " " + hhmm)}">${displayTime}</time>`;
       }
       const text = `<span class="wb-today-item-icon">${ico(row.icon)}</span>
         <span class="wb-today-item-copy">

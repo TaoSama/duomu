@@ -2,12 +2,14 @@
   const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const fmtCache = new Map();
   let lastTz = "";
-  const tzKey = () => {
-    const d = new Date(0);
-    return `${d.getTimezoneOffset()}|${new Date().getTimezoneOffset()}|${d.toString()}`;
+  const readTzKey = () => {
+    let iana = "";
+    try { iana = new Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch {}
+    const winter = new Date(Date.UTC(2026, 0, 1, 12)).getTimezoneOffset();
+    const summer = new Date(Date.UTC(2026, 6, 1, 12)).getTimezoneOffset();
+    return `${iana}|${winter}|${summer}|${new Date().getTimezoneOffset()}`;
   };
-  const formatTime = (ms) => {
-    const tz = tzKey();
+  const formatTime = (ms, tz = readTzKey()) => {
     if (tz !== lastTz) { fmtCache.clear(); lastTz = tz; }
     const locale = globalThis.DuomuI18n?.locale?.() || "zh-CN";
     let fmt = fmtCache.get(locale);
@@ -48,7 +50,7 @@
     }
   }
 
-  function buildParts({ esc, ico, item }) {
+  function buildParts({ esc, ico, item, tz }) {
     const back = `<a class="wb-triage-back" href="#/wb" data-wb-home>${ico("chevron-left")}${tx("wb.pageToday", "今天")}</a>`;
     if (!item) {
       const inner = `<div class="wb-triage-content">${back}<h2 id="wb-triage-title">${tx("wb.triageGone", "这条待处理事项已不可用")}</h2></div>`;
@@ -60,11 +62,12 @@
       };
     }
 
+    const activeTz = tz || readTzKey();
     const { id, title, source, at, body, quote, href } = item;
     const formatText = window.duomuWorkbenchText;
     const url = /^#\/d\/(?:pane\/)?[\w~.@%-]+$/.test(href || "") ? esc(href) : "";
     const when = Date.parse(at);
-    const stamp = Number.isFinite(when) ? `<time datetime="${esc(at)}">${formatTime(when)}</time>` : esc(at);
+    const stamp = Number.isFinite(when) ? `<time datetime="${esc(at)}">${formatTime(when, activeTz)}</time>` : esc(at);
     const shownSource = source ? String(source).replace(/^Collie(?=$|\s|·)/i, "Duomu") : "";
     const sourceName = shownSource ? `${ico(shownSource.startsWith("Duomu") ? "wb-duomu" : "message-square-text")}<span>${esc(shownSource)}</span>` : "";
     const review = item.review?.state === "done" ? tx("wb.triageLocalDone", "本机已标记完成") : item.review?.state === "snoozed" ? tx("wb.triageLocalSnoozed", "本机已稍后") : "";

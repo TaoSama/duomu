@@ -128,9 +128,12 @@
     let viewReady = false, userScrolled = false, programmaticScrollActual = null;
     const scrollByIdx = new Map();
     const scrollByRoute = new Map();
-    const tzKey = () => {
-      const d = new Date(0);
-      return `${d.getTimezoneOffset()}|${new Date().getTimezoneOffset()}|${d.toString()}`;
+    const readTzKey = () => {
+      let iana = "";
+      try { iana = new Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch {}
+      const winter = new Date(Date.UTC(2026, 0, 1, 12)).getTimezoneOffset();
+      const summer = new Date(Date.UTC(2026, 6, 1, 12)).getTimezoneOffset();
+      return `${iana}|${winter}|${summer}|${new Date().getTimezoneOffset()}`;
     };
     const currentHistoryIdx = () => (typeof history !== "undefined" && typeof history?.state?.duomuIdx === "number" ? history.state.duomuIdx : null);
     function cancelAgendaRAF() {
@@ -245,8 +248,9 @@
 
     function pageHTML(m) {
       if (m.embed === "iframe") return views.frameHTML(m, FRAME_SANDBOX, FRAME_ALLOW);
-      const tzDate = new Date(0);
-      const tz = `${tzDate.getTimezoneOffset()}|${new Date().getTimezoneOffset()}|${tzDate.toString()}`;
+      let iana = "";
+      try { iana = new Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch {}
+      const tz = `${iana}|${new Date(Date.UTC(2026, 0, 1, 12)).getTimezoneOffset()}|${new Date(Date.UTC(2026, 6, 1, 12)).getTimezoneOffset()}|${new Date().getTimezoneOffset()}`;
       const locale = globalThis.DuomuI18n?.locale?.() || "";
       if (!pageHTML._fmt || pageHTML._locale !== locale || pageHTML._tz !== tz) {
         pageHTML._locale = locale;
@@ -296,7 +300,7 @@
         return;
       }
       const lang = globalThis.DuomuI18n?.getLang?.() || "zh";
-      const tz = tzKey();
+      const tz = readTzKey();
       const key = m ? JSON.stringify([lang, tz, m]) : JSON.stringify([lang, tz, cur, cfg, overview && data?.metrics, overview && data?.moduleMetrics, overview && data?.collie, overview && data?.moduleSummaries]);
       if (main._key === key) {
         if (viewReady && pendingScroll) applyPendingScroll(main);
