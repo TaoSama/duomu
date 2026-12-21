@@ -1109,3 +1109,50 @@ test("share inline delimiter matching keeps escapes, literal backticks and ident
   assert.ok(code[0].styles.includes("bold") && code[1].styles.includes("bold"));
   assert.match(tokens.map((tok) => tok.text).join(""), /a_b_c、\*literal\*、a\`b$/);
 });
+
+test("share cards render an empty language fence in both outputs", async (t) => {
+  const { T } = loadShareCard();
+  const text = ["Before", "~~~js", "~~~", "After"].join("\n");
+  const blocks = T.parseMessageBlocks({ text }, "m0");
+  assert.equal(blocks.find((block) => block.type === "code").lines.length, 0);
+  const model = { messages: [{ role: "collie", author: "Duomu", blocks }], redactedIds: new Set() };
+  const pal = T.resolvePalette();
+
+  await t.test("DOM keeps the language header and surrounding text", () => {
+    const html = T.buildDomCardHtml(model, pal);
+    assert.match(html, /Before[\s\S]*sc-code-head[^>]*><span>js<\/span>[\s\S]*After/);
+  });
+
+  await t.test("Canvas keeps the language header and surrounding text", () => {
+    const canvas = createMockCanvas();
+    T.renderShareCanvas(model, pal, { createCanvas: () => canvas });
+    const text = canvas._ops.filter((op) => op[0] === "fillText").map((op) => op[1]);
+    assert.deepEqual(text, ["Duomu", "Before", "js", "After"]);
+  });
+});
+
+test("share bold preserves literal single asterisks and nested emphasis", async (t) => {
+  const { T } = loadShareCard();
+  const examples = ["匹配 *.js 文件", "2*3 矩阵", "路径 assets/*.ts"];
+  const text = [...examples.map((example) => "**" + example + "**"), "**a *b***", "*c **d***"].join("\n\n");
+  const blocks = T.parseMessageBlocks({ text }, "m0");
+  const model = { messages: [{ role: "collie", blocks }], redactedIds: new Set() };
+  const pal = T.resolvePalette();
+
+  await t.test("DOM retains the outer bold and the deliberate italic spans", () => {
+    const html = T.buildDomCardHtml(model, pal);
+    for (const example of examples) assert.ok(html.includes("<strong>" + example + "</strong>"), example);
+    assert.match(html, /<strong><em>b<\/em><\/strong>/);
+    assert.match(html, /<em><strong>d<\/strong><\/em>/);
+  });
+
+  await t.test("Canvas keeps the literal asterisks inside bold text", () => {
+    const { ops } = T.layoutCardCanvas(createMockCanvas().getContext(), model, pal);
+    const paragraphs = ops.filter((op) => op.kind === "paragraph").map((op) => op.lines.flat());
+    for (const [index, example] of examples.entries()) {
+      const segments = paragraphs[index];
+      assert.equal(segments.map((segment) => segment.text).join(""), example);
+      assert.ok(segments.every((segment) => segment.kind === "bold"), example);
+    }
+  });
+});

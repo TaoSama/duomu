@@ -404,7 +404,8 @@
         const canOpen = !intraword && /\S/.test(after);
         let remaining = delimiter;
         while (remaining && canClose) {
-          const open = frames.findLastIndex((frame) => frame.marker && remaining.startsWith(frame.marker));
+          const exact = frames.findLastIndex((frame) => frame.marker === remaining);
+          const open = exact >= 0 ? exact : frames.findLastIndex((frame) => frame.marker && remaining.startsWith(frame.marker));
           if (open < 0) break;
           while (frames.length - 1 > open) unwind();
           const frame = frames.pop();
@@ -1889,6 +1890,7 @@
   const highlighter = window.duomuHighlight?.createHighlighter(esc);
 
   function highlightedFenceLines(block, sanitize) {
+    if (!block.lines.length) return [];
     const safe = block.lines.map((line) => sanitizePlainText(line.text, sanitize));
     const lang = highlighter?.detectCodeLang(block.lang);
     if (!lang) return block.lines.map((line) => renderCodeLineHtml(line.text, sanitize));
