@@ -118,7 +118,7 @@ public final class ScopedDashboardSyncCoordinator {
 /// - Explicit session invalidation (`cancelInFlight()`) cancels any in-flight fetch so
 ///   unpair / Hub-switch teardown cannot publish stale snapshots or `.offline`.
 /// - Active task ownership (`inFlightToken` / `inFlightGeneration`) is held across both
-///   `operation()` and `onComplete()`, then handed off atomically to `pendingFollowUp`, so
+///   `operation()` and `onComplete()`, then handed off atomically to the queued follow-up, so
 ///   same-generation callers arriving while `onComplete()` is suspended can never cancel
 ///   queued follow-ups or overwrite in-flight state.
 /// - Per-waiter `timeoutSeconds` (used by silent-push background wakeups) releases only the
@@ -132,11 +132,10 @@ public final class SingleFlightSyncRunner {
         let timeoutTask: Task<Void, Never>?
     }
 
-    private struct PendingFollowUp {
-        let generation: Int
-        var operation: @Sendable () async throws -> Dashboard
-        var onComplete: @MainActor (DashboardSyncOutcome) async -> Void
-        var waiters: [Waiter]
+    private struct FollowUpRequest {
+        let waiter: Waiter
+        let operation: @Sendable () async throws -> Dashboard
+        let onComplete: @MainActor (DashboardSyncOutcome) async -> Void
     }
 
     private var nextToken: UInt64 = 0
@@ -145,16 +144,12 @@ public final class SingleFlightSyncRunner {
     private var inFlightGeneration: Int?
     private var inFlightTask: Task<DashboardSyncOutcome, Never>?
     private var waitersByToken: [UInt64: [Waiter]] = [:]
-    private var pendingFollowUp: PendingFollowUp?
+    private var pendingFollowUps: [FollowUpRequest] = []
 
     public init() {}
 
     public var isRunning: Bool {
-        inFlightTask != nil || pendingFollowUp != nil
-    }
-
-    public var hasPendingFollowUp: Bool {
-        pendingFollowUp != nil
+        inFlightTask != nil
     }
 
     public func cancelInFlight() {
@@ -162,12 +157,11 @@ public final class SingleFlightSyncRunner {
         inFlightTask = nil
         inFlightToken = nil
         inFlightGeneration = nil
-        if let followUp = pendingFollowUp {
-            pendingFollowUp = nil
-            for waiter in followUp.waiters {
-                waiter.timeoutTask?.cancel()
-                waiter.continuation.resume(returning: .cancelled)
-            }
+        let followUps = pendingFollowUps
+        pendingFollowUps.removeAll()
+        for request in followUps {
+            request.waiter.timeoutTask?.cancel()
+            request.waiter.continuation.resume(returning: .cancelled)
         }
     }
 
@@ -215,18 +209,12 @@ public final class SingleFlightSyncRunner {
             if let token = inFlightToken, inFlightTask != nil, inFlightGeneration == generation {
                 if !followUpIfInFlight {
                     waitersByToken[token, default: []].append(waiter)
-                } else if var pending = pendingFollowUp, pending.generation == generation {
-                    pending.operation = operation
-                    pending.onComplete = onComplete
-                    pending.waiters.append(waiter)
-                    pendingFollowUp = pending
                 } else {
-                    pendingFollowUp = PendingFollowUp(
-                        generation: generation,
+                    pendingFollowUps.append(FollowUpRequest(
+                        waiter: waiter,
                         operation: operation,
-                        onComplete: onComplete,
-                        waiters: [waiter]
-                    )
+                        onComplete: onComplete
+                    ))
                 }
                 return
             }
@@ -245,11 +233,9 @@ public final class SingleFlightSyncRunner {
     }
 
     private func expireWaiter(id waiterID: UInt64) {
-        if var pending = pendingFollowUp,
-           let idx = pending.waiters.firstIndex(where: { $0.id == waiterID }) {
-            let waiter = pending.waiters.remove(at: idx)
-            pendingFollowUp = pending.waiters.isEmpty ? nil : pending
-            waiter.continuation.resume(returning: .cancelled)
+        if let index = pendingFollowUps.firstIndex(where: { $0.waiter.id == waiterID }) {
+            let request = pendingFollowUps.remove(at: index)
+            request.waiter.continuation.resume(returning: .cancelled)
             cancelIfUnobserved()
             return
         }
@@ -271,7 +257,7 @@ public final class SingleFlightSyncRunner {
     }
 
     private func cancelIfUnobserved() {
-        guard let token = inFlightToken, waitersByToken[token] == nil, pendingFollowUp == nil else { return }
+        guard let token = inFlightToken, waitersByToken[token] == nil, pendingFollowUps.isEmpty else { return }
         cancelInFlight()
     }
 
@@ -317,28 +303,23 @@ public final class SingleFlightSyncRunner {
                 return outcome
             }
 
-            if let followUp = self.pendingFollowUp, followUp.generation == generation {
-                self.pendingFollowUp = nil
-                if finalOutcome == .cancelled || finalOutcome == .unauthorized {
-                    self.inFlightTask = nil
-                    self.inFlightToken = nil
-                    self.inFlightGeneration = nil
-                    for waiter in followUp.waiters {
-                        waiter.timeoutTask?.cancel()
-                        waiter.continuation.resume(returning: finalOutcome)
-                    }
-                } else {
-                    _ = self.startTask(
-                        generation: followUp.generation,
-                        operation: followUp.operation,
-                        onComplete: followUp.onComplete,
-                        initialWaiters: followUp.waiters
-                    )
-                }
+            let followUps = self.pendingFollowUps
+            self.pendingFollowUps.removeAll()
+            if let next = followUps.last, finalOutcome != .cancelled, finalOutcome != .unauthorized {
+                _ = self.startTask(
+                    generation: generation,
+                    operation: next.operation,
+                    onComplete: next.onComplete,
+                    initialWaiters: followUps.map(\.waiter)
+                )
             } else {
                 self.inFlightTask = nil
                 self.inFlightToken = nil
                 self.inFlightGeneration = nil
+                for request in followUps {
+                    request.waiter.timeoutTask?.cancel()
+                    request.waiter.continuation.resume(returning: finalOutcome)
+                }
             }
 
             return outcome

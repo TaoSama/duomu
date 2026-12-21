@@ -29,7 +29,7 @@ final class LiveActivityManager: ObservableObject {
     private var reconciliationRevision = 0
 
     var onPushToStartToken: ((String) -> Void)?
-    var onActivityUpdateToken: ((String?, String?) -> Void)?
+    var onActivityUpdateToken: ((String, String) -> Void)?
     var onConfirmedNoActiveActivity: (() -> Void)?
 
     init() {

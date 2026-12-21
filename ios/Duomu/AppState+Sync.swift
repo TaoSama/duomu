@@ -61,7 +61,8 @@ extension AppState {
             },
             onComplete: { [weak self] outcome in
                 guard let self, gen == self.sessionGeneration else { return }
-                let allowStart = self.pendingAllowStartingLiveActivity || allowStartingLiveActivity
+                let allowStart = (self.isInForeground || self.isDemoMode) &&
+                    (self.pendingAllowStartingLiveActivity || allowStartingLiveActivity)
                 self.pendingAllowStartingLiveActivity = false
                 switch outcome {
                 case .synced(let next):
@@ -71,17 +72,19 @@ extension AppState {
                     self.syncStatus = .synced
                     self.lastSyncAt = Date()
                     await self.persistAndPublishSurfaces(allowStartingLiveActivity: allowStart)
-                    if runOptionalPostSync, !Task.isCancelled, gen == self.sessionGeneration {
+                    let retryAPNs = recoveredFromOffline && !self.isDemoMode
+                    if runOptionalPostSync || retryAPNs, !Task.isCancelled, gen == self.sessionGeneration {
                         // Run optional post-sync work outside the runner's core publish path so
                         // silent-push background wakeups and single-flight handoffs never stall
                         // on receipt polling or APNs token re-registration.
                         Task { @MainActor [weak self] in
                             guard let self, gen == self.sessionGeneration else { return }
-                            if recoveredFromOffline && !self.isDemoMode {
-                                await self.syncAPNsTokens()
+                            if retryAPNs {
+                                await self.syncAPNsTokens(respectRetryBackoff: !runOptionalPostSync)
                             }
-                            guard gen == self.sessionGeneration else { return }
-                            await self.pollAutoPickReceipts(credentials: creds, generation: gen)
+                            if runOptionalPostSync, gen == self.sessionGeneration {
+                                await self.pollAutoPickReceipts(credentials: creds, generation: gen)
+                            }
                         }
                     }
                 case .unauthorized:
@@ -140,7 +143,11 @@ extension AppState {
 
         sseSyncTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.sseSyncTask = nil }
+            defer {
+                if !Task.isCancelled {
+                    self.sseSyncTask = nil
+                }
+            }
             while !Task.isCancelled && self.sessionGeneration == generation && self.hasPendingSSESync {
                 try? await Task.sleep(nanoseconds: UInt64(SyncPolicy.sseSyncDebounceSeconds * 1_000_000_000))
                 if Task.isCancelled || self.sessionGeneration != generation { break }

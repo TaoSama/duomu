@@ -13,7 +13,8 @@ final class APNsSyncManager: ObservableObject {
     @Published private(set) var status: APNsSyncStatus = .idle
 
     private let coordinator = APNsSyncCoordinator()
-    private var pendingNoActiveSessionID: Int?
+    private var activityTokenRevision: UInt64 = 0
+    private var activityTokenUpdate: (revision: UInt64, directive: LiveActivityTokenDirective)?
     private var minValidSessionID: Int = 0
     private var sessionEpoch: Int = 0
 
@@ -40,36 +41,20 @@ final class APNsSyncManager: ObservableObject {
         Task { _ = await coordinator.updatePushToStartToken(normalized) }
     }
 
-    func updateActivityUpdateToken(_ tokenHex: String?, activityId: String?, forSessionID sessionID: Int? = nil) {
-        if let sessionID, sessionID < minValidSessionID {
-            return
-        }
-        let cleanToken = tokenHex?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let normalizedToken = (cleanToken?.isEmpty == true) ? nil : cleanToken
-        let cleanId = activityId?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedId = (cleanId?.isEmpty == true) ? nil : cleanId
-
-        if normalizedToken != nil {
-            pendingNoActiveSessionID = nil
-        }
-        guard normalizedToken != activityUpdateTokenHex || normalizedId != activeActivityId else { return }
-        activityUpdateTokenHex = normalizedToken
-        activeActivityId = normalizedId
-        Task {
-            _ = await coordinator.updateActivityUpdateToken(
-                normalizedToken,
-                activityId: normalizedId,
-                forSessionID: sessionID
-            )
-        }
+    func updateActivityUpdateToken(_ tokenHex: String, activityId: String, forSessionID sessionID: Int) {
+        guard sessionID >= minValidSessionID else { return }
+        activityUpdateTokenHex = tokenHex
+        activeActivityId = activityId
+        activityTokenRevision += 1
+        activityTokenUpdate = (activityTokenRevision, .register(activityId: activityId, tokenHex: tokenHex))
     }
 
     func markNoActiveLiveActivity(forSessionID sessionID: Int) {
         guard sessionID >= minValidSessionID else { return }
         activityUpdateTokenHex = nil
         activeActivityId = nil
-        pendingNoActiveSessionID = sessionID
-        Task { await coordinator.markNoActiveLiveActivity(forSessionID: sessionID) }
+        activityTokenRevision += 1
+        activityTokenUpdate = (activityTokenRevision, .clearOnHub)
     }
 
     func activateSession(_ sessionID: Int) async {
@@ -82,7 +67,7 @@ final class APNsSyncManager: ObservableObject {
         }
         sessionEpoch += 1
         let epoch = sessionEpoch
-        pendingNoActiveSessionID = nil
+        activityTokenUpdate = nil
         await coordinator.activateSession(sessionID)
         if sessionEpoch == epoch {
             let state = await coordinator.currentState()
@@ -99,7 +84,7 @@ final class APNsSyncManager: ObservableObject {
         sessionEpoch += 1
         activityUpdateTokenHex = nil
         activeActivityId = nil
-        pendingNoActiveSessionID = nil
+        activityTokenUpdate = nil
         status = .idle
     }
 
@@ -124,23 +109,14 @@ final class APNsSyncManager: ObservableObject {
     ) async {
         guard sessionID >= minValidSessionID else { return }
         let epoch = sessionEpoch
-        // Ensure latest local tokens & pending activity-absence state are applied in coordinator.
+        // Forward device-level tokens before sending the current activity directive.
         if let deviceTokenHex {
             _ = await coordinator.updateDeviceToken(deviceTokenHex)
         }
         if let pushToStartTokenHex {
             _ = await coordinator.updatePushToStartToken(pushToStartTokenHex)
         }
-        if pendingNoActiveSessionID == sessionID && activityUpdateTokenHex == nil {
-            pendingNoActiveSessionID = nil
-            await coordinator.markNoActiveLiveActivity(forSessionID: sessionID)
-        } else if let activityUpdateTokenHex {
-            _ = await coordinator.updateActivityUpdateToken(
-                activityUpdateTokenHex,
-                activityId: activeActivityId,
-                forSessionID: sessionID
-            )
-        }
+        guard sessionID >= minValidSessionID, sessionEpoch == epoch else { return }
 
         let prefs = APNsSyncCoordinator.PreferencesSnapshot(
             alertsEnabled: alertsEnabled,
@@ -153,6 +129,7 @@ final class APNsSyncManager: ObservableObject {
             credentials: credentials,
             transport: transport,
             preferences: prefs,
+            activityUpdate: activityTokenUpdate,
             force: force,
             respectRetryBackoff: respectRetryBackoff
         )
@@ -172,7 +149,7 @@ final class APNsSyncManager: ObservableObject {
             sessionEpoch += 1
             activityUpdateTokenHex = nil
             activeActivityId = nil
-            pendingNoActiveSessionID = nil
+            activityTokenUpdate = nil
             status = .idle
         }
         let epoch = sessionEpoch
@@ -214,10 +191,7 @@ final class APNsSyncManager: ObservableObject {
     }
 
     private func apply(_ snapshot: APNsSyncCoordinator.StateSnapshot) {
-        deviceTokenHex = snapshot.deviceTokenHex
-        pushToStartTokenHex = snapshot.pushToStartTokenHex
-        activityUpdateTokenHex = snapshot.activityUpdateTokenHex
-        activeActivityId = snapshot.activeActivityId
+        // Token callbacks remain authoritative while an older network request is suspended.
         status = snapshot.status
     }
 }

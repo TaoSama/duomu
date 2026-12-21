@@ -70,6 +70,7 @@ public actor APNsSyncCoordinator {
     private var pushToStartTokenHex: String?
     private var activityUpdateTokenHex: String?
     private var activeActivityId: String?
+    private var lastActivityUpdateRevision: UInt64 = 0
     private var shouldClearActivityUpdate: Bool = false
     private var clearedNoActivitySessionID: Int?
     private var lastSubmittedPayload: APNsRegistrationPayload?
@@ -216,12 +217,27 @@ public actor APNsSyncCoordinator {
         credentials: HubCredentials?,
         transport: HubTransportProtocol,
         preferences: PreferencesSnapshot,
+        activityUpdate: (revision: UInt64, directive: LiveActivityTokenDirective)? = nil,
         force: Bool = false,
         respectRetryBackoff: Bool = false
     ) async -> StateSnapshot {
         // Reject any stale callback captured before an unpair or session switch.
         guard sessionID >= minValidSessionID else {
             return currentState()
+        }
+        if let activityUpdate, activityUpdate.revision > lastActivityUpdateRevision {
+            if sessionID > minValidSessionID {
+                activateSession(sessionID)
+            }
+            lastActivityUpdateRevision = activityUpdate.revision
+            switch activityUpdate.directive {
+            case .register(let id, let token):
+                _ = updateActivityUpdateToken(token, activityId: id, forSessionID: sessionID)
+            case .clearOnHub:
+                markNoActiveLiveActivity(forSessionID: sessionID)
+            case .noChange:
+                break
+            }
         }
         let mergedForce = force || (desiredSync?.sessionID == sessionID && (desiredSync?.force ?? false))
         let mergedRespectBackoff: Bool
