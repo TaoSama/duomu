@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import SwiftUI
 import Network
 import UIKit
@@ -82,10 +83,9 @@ extension AppState {
         guard generation == sessionGeneration else { return }
         if let stored = keychainStore.load() {
             credentials = stored
-            let restored = DashboardCacheRestore.restore(
-                cached: snapshotStore.load(),
-                targetScope: .live(stored)
-            )
+            let cached = await snapshotStore.loadForApp()
+            guard generation == sessionGeneration else { return }
+            let restored = DashboardCacheRestore.restore(cached: cached, targetScope: .live(stored))
             dashboard = restored.dashboard
             lastSyncAt = restored.lastSyncAt
             dashboardScope = restored.scope
@@ -104,8 +104,10 @@ extension AppState {
             dashboardScope = nil
             syncStatus = .unpaired
             liveActivityManager.setActiveScope(origin: nil, deviceId: nil)
-            snapshotStore.clear()
-            WidgetCenter.shared.reloadAllTimelines()
+            await snapshotStore.clearForApp()
+            if generation == sessionGeneration {
+                WidgetCenter.shared.reloadAllTimelines()
+            }
         }
     }
 
@@ -171,7 +173,6 @@ extension AppState {
         highlightedDecisionId = nil
         highlightedPaneId = nil
         keychainStore.clear()
-        snapshotStore.clear()
         stateEnteredStore.clear()
         autoPickCursorStore.reset()
         autoPickPoller.reset()
@@ -182,7 +183,10 @@ extension AppState {
         showSettings = false
         liveActivityManager.setActiveScope(origin: nil, deviceId: nil)
         apnsSyncManager.endLocalSession(oldSessionID: oldGen, nextValidSessionID: sessionGeneration)
-        WidgetCenter.shared.reloadAllTimelines()
+        await snapshotStore.clearForApp()
+        if plan.unpairGeneration == sessionGeneration {
+            WidgetCenter.shared.reloadAllTimelines()
+        }
 
         let stillUnpaired = await plan.executeAsyncCleanup(
             endLocalAPNsSession: { [weak self] sid in
@@ -279,6 +283,10 @@ extension AppState {
     }
 
     func persistAndPublishSurfaces(allowStartingLiveActivity: Bool) async {
+        let generation = sessionGeneration
+        surfaceRevision += 1
+        let revision = surfaceRevision
+        let scope = activeCredentials?.scope ?? "demo"
         let snapshot = SharedDashboardSnapshot(
             dashboard: dashboard,
             origin: currentOrigin,
@@ -290,20 +298,32 @@ extension AppState {
             syncStatus: syncStatus,
             savedAt: Date()
         )
-        snapshotStore.save(snapshot)
-        WidgetCenter.shared.reloadAllTimelines()
+        let publication = await snapshotStore.publishForApp(snapshot)
+        guard generation == sessionGeneration else { return }
+        switch publication {
+        case .saved(reloadWidgets: true):
+            WidgetCenter.shared.reloadAllTimelines()
+        case .failed:
+            Logger(subsystem: Bundle.main.bundleIdentifier ?? "Duomu", category: "SharedSurfaces")
+                .error("Could not publish the shared dashboard snapshot")
+        default:
+            break
+        }
+        guard revision == surfaceRevision, !Task.isCancelled else { return }
 
-        let scope = activeCredentials?.scope ?? "demo"
-        let anomalyKeys = LiveNoticePolicy.anomalyKeys(for: dashboard)
+        let anomalyKeys = await Task.detached(priority: .utility) {
+            LiveNoticePolicy.anomalyKeys(for: snapshot.dashboard)
+        }.value
+        guard generation == sessionGeneration, revision == surfaceRevision, !Task.isCancelled else { return }
         let enteredMap = stateEnteredStore.sync(scope: scope, activeKeys: anomalyKeys, now: Date())
 
         await liveActivityManager.reconcile(
-            dashboard: dashboard,
-            origin: currentOrigin ?? "",
-            deviceId: activeCredentials?.deviceId ?? "demo",
-            liveEnabled: preferences.liveActivityEnabled,
-            liveRunningEnabled: preferences.liveRunningEnabled,
-            privacyLockscreen: preferences.lockscreenPrivacyEnabled,
+            dashboard: snapshot.dashboard,
+            origin: snapshot.origin ?? "",
+            deviceId: snapshot.deviceId ?? "demo",
+            liveEnabled: snapshot.liveActivityEnabled,
+            liveRunningEnabled: snapshot.liveRunningEnabled,
+            privacyLockscreen: snapshot.privacyLockscreen,
             anomalyEnteredAt: enteredMap,
             allowStartingNew: allowStartingLiveActivity
         )

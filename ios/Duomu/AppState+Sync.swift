@@ -39,24 +39,25 @@ extension AppState {
             generation: gen,
             followUpIfInFlight: followUpIfInFlight,
             timeoutSeconds: timeoutSeconds,
-            operation: { [weak self] in
+            operation: { [weak self, snapshotStore] in
                 let fetched = try await transport.fetchDashboardWithSelection(creds)
+                let persisted = await snapshotStore.loadForApp()
                 return await MainActor.run { [weak self] in
                     guard let self, self.sessionGeneration == gen else {
                         return fetched.dashboard
                     }
-                    let persisted = self.snapshotStore.load()
                     let usePersisted = persisted.map {
                         $0.matchesScope(targetScope) &&
                             $0.savedAt >= Date(timeIntervalSince1970: floor((self.lastSyncAt ?? .distantPast).timeIntervalSince1970))
                     } ?? false
-                    return DashboardFeedMerger.mergeScoped(
+                    let merged = DashboardFeedMerger.mergeScoped(
                         previous: usePersisted ? persisted?.dashboard : self.lastSyncAt.map { _ in self.dashboard },
                         previousScope: usePersisted ? targetScope : self.dashboardScope,
                         fetched: fetched.dashboard,
                         targetScope: targetScope,
                         selection: fetched.selection
                     )
+                    return self.mergingCurrentCore(merged, scope: targetScope)
                 }
             },
             onComplete: { [weak self] outcome in
@@ -67,7 +68,8 @@ extension AppState {
                 switch outcome {
                 case .synced(let next):
                     let recoveredFromOffline = self.syncStatus == .offline
-                    self.dashboard = next
+                    let current = self.mergingCurrentCore(next, scope: targetScope)
+                    if current != self.dashboard { self.dashboard = current }
                     self.dashboardScope = targetScope
                     self.syncStatus = .synced
                     self.lastSyncAt = Date()
@@ -90,12 +92,26 @@ extension AppState {
                 case .unauthorized:
                     self.scheduleUnauthorizedRecheck(credentials: creds, generation: gen)
                 case .offline:
-                    self.syncStatus = .offline
-                    await self.persistAndPublishSurfaces(allowStartingLiveActivity: false)
+                    if self.syncStatus != .offline {
+                        self.syncStatus = .offline
+                        await self.persistAndPublishSurfaces(allowStartingLiveActivity: false)
+                    }
                 case .cancelled:
                     break
                 }
             }
+        )
+    }
+
+    private func mergingCurrentCore(_ fetched: Dashboard, scope: DashboardSnapshotScope) -> Dashboard {
+        guard dashboardScope == scope else { return fetched }
+        return DashboardFeedMerger.mergeCurrentCore(
+            previous: dashboard,
+            fetched: fetched,
+            selection: DashboardFeedSelection(
+                hasSuper: true, hasState: true, hasTasks: true, hasCompleted: true, hasInbox: true, hasTimers: true
+            ),
+            pendingMutationAt: pendingMutationAt
         )
     }
 
@@ -165,6 +181,71 @@ extension AppState {
         }
     }
 
+    private func enqueueDashboardFrame(_ event: HubSSEEvent, credentials: HubCredentials, generation: Int) {
+        streamBatch.receive(event)
+        streamNeedsProjection = true
+        guard sseProjectionTask == nil else { return }
+
+        sseProjectionTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if !Task.isCancelled { self.sseProjectionTask = nil }
+            }
+            let scope = DashboardSnapshotScope.live(credentials)
+            while self.streamNeedsProjection {
+                do {
+                    try await Task.sleep(for: .seconds(SyncPolicy.sseSyncDebounceSeconds))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled, generation == self.sessionGeneration else { return }
+                self.streamNeedsProjection = false
+                let batch = self.streamBatch
+                let previous = self.dashboardScope == scope ? self.dashboard : Dashboard()
+                let result = await Task.detached(priority: .utility) {
+                    batch.project(over: previous)
+                }.value
+                guard !Task.isCancelled, generation == self.sessionGeneration else { return }
+
+                guard let result else {
+                    self.hasLiveDashboardStream = false
+                    self.scheduleSSESync(generation: generation)
+                    continue
+                }
+                self.hasLiveDashboardStream = batch.hasBothFeeds
+                let baseline = self.dashboardScope == scope ? self.dashboard : Dashboard()
+                let next = DashboardFeedMerger.mergeCurrentCore(
+                    previous: baseline,
+                    fetched: result.dashboard,
+                    selection: result.selection,
+                    pendingMutationAt: self.pendingMutationAt
+                )
+                if next != baseline {
+                    let autoPicks = baseline.allPending.filter { $0.autoPick != nil }.map(\.id)
+                    let nextAutoPicks = Set(next.allPending.filter { $0.autoPick != nil }.map(\.id))
+                    self.dashboard = next
+                    self.dashboardScope = scope
+                    self.lastSyncAt = Date()
+                    if !nextAutoPicks.isSuperset(of: autoPicks) {
+                        Task { @MainActor [weak self] in
+                            guard let self, generation == self.sessionGeneration else { return }
+                            await self.pollAutoPickReceipts(credentials: credentials, generation: generation)
+                        }
+                    }
+                    await self.persistAndPublishSurfaces(allowStartingLiveActivity: true)
+                }
+            }
+        }
+    }
+
+    private func resetDashboardStream() {
+        sseProjectionTask?.cancel()
+        sseProjectionTask = nil
+        streamBatch = DashboardStreamBatch()
+        streamNeedsProjection = false
+        hasLiveDashboardStream = false
+    }
+
     func restartForegroundSyncLoops() {
         stopForegroundSyncLoops()
         guard let creds = credentials, !isDemoMode, isInForeground else { return }
@@ -174,25 +255,40 @@ extension AppState {
             guard let self else { return }
             var backoff = SyncPolicy.sseReconnectBaseDelaySeconds
             while !Task.isCancelled && self.sessionGeneration == gen {
+                var versions: [String: String] = [:]
                 do {
                     for try await event in self.hubClient.eventStream(creds) {
                         if Task.isCancelled || self.sessionGeneration != gen { break }
                         backoff = SyncPolicy.sseReconnectBaseDelaySeconds
-                        let recoveredFromOffline = self.syncStatus == .offline
-                        if event.type != "ping" || recoveredFromOffline {
-                            self.scheduleSSESync(generation: gen)
+                        switch event.type {
+                        case "super", "state":
+                            self.enqueueDashboardFrame(event, credentials: creds, generation: gen)
+                        case "tasks-version", "timers-version", "session-lifecycle":
+                            if let previous = versions.updateValue(event.rawData, forKey: event.type),
+                               previous != event.rawData {
+                                self.scheduleSSESync(generation: gen)
+                            }
+                        default:
+                            break
                         }
+                        if self.syncStatus == .offline { self.scheduleSSESync(generation: gen) }
                     }
                 } catch let error as HubClientError where error.isUnauthorized {
                     await self.handlePossibleUnauthorized(credentials: creds, generation: gen)
                     break
                 } catch {
                     if !Task.isCancelled && !HubClient.isCancellationError(error) && self.sessionGeneration == gen {
+                        let wasOffline = self.syncStatus == .offline
                         self.syncStatus = .offline
                         self.hubClient.rotateTransports()
+                        if !wasOffline {
+                            self.scheduleSSESync(generation: gen)
+                            await self.persistAndPublishSurfaces(allowStartingLiveActivity: false)
+                        }
                     }
                 }
                 if Task.isCancelled || self.sessionGeneration != gen { break }
+                self.resetDashboardStream()
                 try? await Task.sleep(nanoseconds: UInt64(backoff * 1_000_000_000))
                 backoff = min(backoff * 2, SyncPolicy.sseReconnectMaxDelaySeconds)
             }
@@ -204,7 +300,8 @@ extension AppState {
                 let interval = OverviewRecoveryPolicy.effectiveResyncInterval(
                     dashboard: self.dashboard,
                     syncStatus: self.syncStatus,
-                    now: Date()
+                    now: Date(),
+                    hasLiveDashboardStream: self.hasLiveDashboardStream
                 )
                 try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
                 if Task.isCancelled || self.sessionGeneration != gen { break }
@@ -221,6 +318,7 @@ extension AppState {
         sseSyncTask?.cancel()
         sseSyncTask = nil
         hasPendingSSESync = false
+        resetDashboardStream()
         resyncTask?.cancel()
         resyncTask = nil
     }

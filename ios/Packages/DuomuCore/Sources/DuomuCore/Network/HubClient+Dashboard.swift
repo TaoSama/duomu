@@ -131,7 +131,7 @@ extension HubClient {
             throw firstError
         }
 
-        let baseProjected = SnapshotProjection.project(
+        var projected = SnapshotProjection.project(
             superView: superView,
             state: state,
             lastGoodState: state,
@@ -151,10 +151,10 @@ extension HubClient {
         // Fetch ask details for top 4 active blocked panes (when state succeeded) and delivery details
         // for top 6 active tasks (when tasks succeeded), each bounded by `detailTimeoutSeconds`.
         try Task.checkCancellation()
-        let blockedPanes = selection.hasState ? Array(baseProjected.activeBlocked.prefix(4)) : []
+        let blockedPanes = selection.hasState ? Array(projected.activeBlocked.prefix(4)) : []
         let recentTasks = selection.hasTasks
             ? Array(
-                baseProjected.tasks
+                projected.tasks
                     .sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
                     .prefix(6)
             )
@@ -210,25 +210,7 @@ extension HubClient {
             }
         }
 
-        let projected = SnapshotProjection.project(
-            superView: superView,
-            state: state,
-            lastGoodState: state,
-            memory: memory,
-            completed: completed,
-            inbox: inbox,
-            timers: timers,
-            asks: asks,
-            deliveries: deliveries,
-            pendingFetchedAt: superView != nil ? fetchedAt : nil,
-            stateFetchedAt: state != nil ? fetchedAt : nil,
-            tasksFetchedAt: memory != nil ? fetchedAt : nil,
-            inboxFetchedAt: inbox != nil ? fetchedAt : nil,
-            completedFetchedAt: completed != nil ? fetchedAt : nil,
-            timersFetchedAt: timers != nil ? fetchedAt : nil,
-            asksFetchedAt: asks.isEmpty ? nil : Date(),
-            now: Date()
-        )
+        SnapshotProjection.applyDetails(to: &projected, asks: asks, deliveries: deliveries)
         return DashboardFetchResult(dashboard: projected, selection: selection)
     }
 

@@ -32,7 +32,9 @@ extension AppState {
         let gen = sessionGeneration
         let transport = activeTransport
         decisionPhases[action.id] = .checking
-        defer { decisionPhases.removeValue(forKey: action.id) }
+        defer {
+            if gen == sessionGeneration { decisionPhases.removeValue(forKey: action.id) }
+        }
 
         let isFresh = dashboard.pendingFetchedAt.map {
             Date().timeIntervalSince($0) <= CheckProtocol.freshnessWindowSeconds
@@ -47,7 +49,9 @@ extension AppState {
                 return pending.first(where: { $0.id == id })
             },
             postDecision: { [weak self] act in
-                await self?.markDecisionSubmitting(act.id)
+                guard await self?.markDecisionSubmitting(act.id, generation: gen) == true else {
+                    return false
+                }
                 try await transport.submitDecision(creds, id: act.id, choice: act.choice, reply: act.trimmedReply)
                 return true
             },
@@ -58,12 +62,12 @@ extension AppState {
 
         do {
             let result = try await runner.run(action: action, fresh: isFresh)
-            if result.isSettled && result != .sessionChanged && gen == sessionGeneration {
-                // Optimistically remove settled decision then sync from Hub.
+            guard gen == sessionGeneration else { return .sessionChanged }
+            if result.isSettled {
+                pendingMutationAt = Date()
                 dashboard.pending.removeAll { $0.id == action.id }
                 dashboard.otherPending.removeAll { $0.id == action.id }
-                await persistAndPublishSurfaces(allowStartingLiveActivity: isInForeground)
-                await syncNow(allowStartingLiveActivity: isInForeground)
+                scheduleDecisionRefresh(generation: gen, publish: true)
             }
             showDecisionToast(result)
             return result
@@ -71,6 +75,7 @@ extension AppState {
             await handlePossibleUnauthorized(credentials: creds, generation: gen)
             return .sessionChanged
         } catch {
+            guard gen == sessionGeneration else { return .sessionChanged }
             showToast(String(localized: "decision.unverified", defaultValue: "提交状态未确认，请下拉刷新核对"))
             return .unverified
         }
@@ -101,34 +106,53 @@ extension AppState {
     func cancelAutoPick(id: String, silentSuccess: Bool = false) async -> Bool {
         guard let creds = activeCredentials else { return false }
         guard !autoPickCancelInFlight.contains(id) else { return false }
+        let gen = sessionGeneration
         autoPickCancelInFlight.insert(id)
-        defer { autoPickCancelInFlight.remove(id) }
+        defer {
+            if gen == sessionGeneration { autoPickCancelInFlight.remove(id) }
+        }
 
         do {
             try await activeTransport.cancelAutoPick(creds, id: id)
+            guard gen == sessionGeneration else { return false }
+            pendingMutationAt = Date()
             if let index = dashboard.pending.firstIndex(where: { $0.id == id }) {
                 dashboard.pending[index].autoPick = nil
             }
-            await persistAndPublishSurfaces(allowStartingLiveActivity: isInForeground)
+            if let index = dashboard.otherPending.firstIndex(where: { $0.id == id }) {
+                dashboard.otherPending[index].autoPick = nil
+            }
+            scheduleDecisionRefresh(generation: gen, publish: true)
             if !silentSuccess {
                 showToast(String(localized: "autopick.cancel.done", defaultValue: "已取消代选，仍会等你手动选择"))
             }
-            await syncNow(allowStartingLiveActivity: isInForeground)
             return true
         } catch let error as HubClientError where error.isConflict {
             // The timer settled first: refresh the authoritative snapshot; receipt polling toasts it.
-            await syncNow(allowStartingLiveActivity: isInForeground)
+            scheduleDecisionRefresh(generation: gen, publish: false)
             return false
         } catch let error as HubClientError where error.isNotFoundOrUnsupported {
             // Old Hub without the cancel route cannot schedule auto-pick either; just resync.
-            await syncNow(allowStartingLiveActivity: isInForeground)
-            return true
+            scheduleDecisionRefresh(generation: gen, publish: false)
+            return gen == sessionGeneration
         } catch let error as HubClientError where error.isUnauthorized {
-            await handlePossibleUnauthorized(credentials: creds, generation: sessionGeneration)
+            await handlePossibleUnauthorized(credentials: creds, generation: gen)
             return false
         } catch {
+            guard gen == sessionGeneration else { return false }
             showToast(String(localized: "autopick.cancel.failed", defaultValue: "取消代选失败，请检查网络后重试"))
             return false
+        }
+    }
+
+    private func scheduleDecisionRefresh(generation: Int, publish: Bool) {
+        Task { @MainActor [weak self] in
+            guard let self, generation == self.sessionGeneration else { return }
+            if publish {
+                await self.persistAndPublishSurfaces(allowStartingLiveActivity: self.isInForeground)
+            }
+            guard generation == self.sessionGeneration else { return }
+            await self.syncNow(allowStartingLiveActivity: self.isInForeground, followUpIfInFlight: true)
         }
     }
 
@@ -177,8 +201,10 @@ extension AppState {
         }
     }
 
-    private func markDecisionSubmitting(_ id: String) {
+    private func markDecisionSubmitting(_ id: String, generation: Int) -> Bool {
+        guard generation == sessionGeneration else { return false }
         decisionPhases[id] = .submitting
+        return true
     }
 
     private func isGenerationCurrent(_ generation: Int) -> Bool {

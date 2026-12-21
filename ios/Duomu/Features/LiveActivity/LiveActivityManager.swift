@@ -55,13 +55,15 @@ final class LiveActivityManager: ObservableObject {
 
     func refreshAuthorizationStatus() {
         #if canImport(ActivityKit) && os(iOS)
-        areActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
+        let enabled = ActivityAuthorizationInfo().areActivitiesEnabled
+        if areActivitiesEnabled != enabled { areActivitiesEnabled = enabled }
         let aliveIDs = Set(
             Activity<DuomuActivityAttributes>.activities
                 .filter { Self.lifecycleState($0.activityState).isAlive }
                 .map(\.id)
         )
-        isActivityActive = !aliveIDs.isEmpty
+        let active = !aliveIDs.isEmpty
+        if isActivityActive != active { isActivityActive = active }
         lifetimeStore.prune(keeping: aliveIDs)
         #else
         areActivitiesEnabled = false
@@ -141,18 +143,21 @@ final class LiveActivityManager: ObservableObject {
 
         let now = Date()
         lifetimeStore.observeWallClock(now)
-        let plan = LiveNoticePolicy.plan(
-            dashboard: dashboard,
-            liveEnabled: liveEnabled,
-            liveRunningEnabled: liveRunningEnabled,
-            now: now,
-            anomalyEnteredAt: anomalyEnteredAt
-        )
-        let contentState = LiveNoticePolicy.makeContentState(
-            dashboard: dashboard,
-            plan: plan,
-            privacyLockscreen: privacyLockscreen
-        )
+        let (plan, contentState) = await Task.detached(priority: .utility) {
+            let plan = LiveNoticePolicy.plan(
+                dashboard: dashboard,
+                liveEnabled: liveEnabled,
+                liveRunningEnabled: liveRunningEnabled,
+                now: now,
+                anomalyEnteredAt: anomalyEnteredAt
+            )
+            return (plan, LiveNoticePolicy.makeContentState(
+                dashboard: dashboard,
+                plan: plan,
+                privacyLockscreen: privacyLockscreen
+            ))
+        }.value
+        guard revision == reconciliationRevision, !Task.isCancelled else { return }
 
         let allActivities = Activity<DuomuActivityAttributes>.activities
         let byId = Dictionary(uniqueKeysWithValues: allActivities.map { ($0.id, $0) })
@@ -203,8 +208,12 @@ final class LiveActivityManager: ObservableObject {
         case .update(let id):
             if let content, let current = byId[id], Self.lifecycleState(current.activityState).isAlive {
                 lifetimeStore.recordAdoptedIfMissing(id: id, at: now)
-                await current.update(content)
-                guard revision == reconciliationRevision, !Task.isCancelled else { return }
+                let existing = current.content
+                if content.state.needsUpdate(from: existing.state, now: now) ||
+                    (existing.staleDate != existing.state.staleDate && existing.staleDate != content.staleDate) {
+                    await current.update(content)
+                    guard revision == reconciliationRevision, !Task.isCancelled else { return }
+                }
                 observeActivity(current, emitCurrentToken: false)
                 keptPrimarySnapshot = Self.snapshot(current)
             }

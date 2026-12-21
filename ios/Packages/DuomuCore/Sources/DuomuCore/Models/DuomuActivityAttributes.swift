@@ -98,6 +98,19 @@ public struct DuomuLiveContentState: Codable, Hashable, Sendable {
         self.canAcknowledge = try c.decodeIfPresent(Bool.self, forKey: .canAcknowledge) ?? false
     }
 
+    public func needsUpdate(from current: Self, now: Date = Date()) -> Bool {
+        var content = self
+        content.updatedAt = current.updatedAt
+        if content != current { return true }
+        if updatedAt == current.updatedAt { return false }
+        // Renew identical content before it goes stale without sending an ActivityKit
+        // update for each new fetch timestamp.
+        let freshnessRenewalInterval = noticeFreshnessSeconds / 4
+        return updatedAt < current.updatedAt ||
+            now >= current.staleDate ||
+            staleDate.timeIntervalSince(current.staleDate) >= freshnessRenewalInterval
+    }
+
     public var staleDate: Date {
         Date(timeIntervalSince1970: TimeInterval(updatedAt)).addingTimeInterval(noticeFreshnessSeconds)
     }

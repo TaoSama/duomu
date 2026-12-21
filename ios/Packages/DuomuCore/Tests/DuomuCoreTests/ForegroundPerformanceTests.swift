@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+@testable import DuomuCore
 
 final class ForegroundPerformanceTests: XCTestCase {
     // The UIKit app target is built separately by Xcode. Check the integration sites
@@ -33,5 +34,146 @@ final class ForegroundPerformanceTests: XCTestCase {
         let source = try appSource("AppState+Sync")
         XCTAssertFalse(source.contains("if event.type != \"ping\" || recoveredFromOffline"),
                        "The SSE loop discards every dashboard payload and requests a full refresh")
+    }
+}
+
+extension ForegroundPerformanceTests {
+    func testStreamCoalescesCorePayloadsAndPreservesRESTOnlyFeeds() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let previous = Dashboard(
+            pending: [PendingDecision(id: "old")],
+            tasks: [TaskItem(path: "tasks/one.md", title: "One", decision: "last")],
+            timers: [TimerItem(id: "timer")],
+            pendingFetchedAt: now.addingTimeInterval(-1),
+            tasksFetchedAt: now.addingTimeInterval(-1)
+        )
+        var batch = DashboardStreamBatch()
+        batch.receive(HubSSEEvent(type: "super", rawData: #"{"pending":[{"id":"first"}]}"#), at: now)
+        batch.receive(HubSSEEvent(type: "super", rawData: #"{"pending":[{"id":"last"}]}"#), at: now)
+        batch.receive(
+            HubSSEEvent(type: "state", rawData: #"{"ok":true,"agents":[],"machines":[{"local":true,"name":"Hub"}]}"#),
+            at: now
+        )
+        let result = try XCTUnwrap(batch.project(over: previous))
+        let merged = DashboardFeedMerger.mergeCurrentCore(
+            previous: previous, fetched: result.dashboard, selection: result.selection, pendingMutationAt: .distantPast
+        )
+
+        XCTAssertTrue(batch.hasBothFeeds)
+        XCTAssertEqual(merged.pending.map(\.id), ["last"])
+        XCTAssertEqual(merged.pending.first?.taskTitle, "One")
+        XCTAssertEqual(merged.nodes.map(\.id), [localNodeID])
+        XCTAssertEqual(merged.pendingFetchedAt, now)
+        XCTAssertEqual(merged.stateFetchedAt, now)
+        XCTAssertEqual(merged.tasks, previous.tasks)
+        XCTAssertEqual(merged.timers, previous.timers)
+        XCTAssertEqual(merged.tasksFetchedAt, previous.tasksFetchedAt)
+    }
+
+    func testStreamAcceptsEmptyPendingAndRejectsInvalidPayload() throws {
+        var batch = DashboardStreamBatch()
+        batch.receive(HubSSEEvent(type: "super", rawData: #"{"pending":null}"#))
+        let result = try XCTUnwrap(batch.project(over: Dashboard()))
+        XCTAssertTrue(result.selection.hasSuper)
+        XCTAssertTrue(result.dashboard.pending.isEmpty)
+        batch.receive(HubSSEEvent(type: "super", rawData: #"{"error":"not a dashboard"}"#))
+        XCTAssertNil(batch.project(over: Dashboard()))
+    }
+
+    func testOldFeedCannotRestoreOptimisticallySettledDecision() {
+        let fetchedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let settled = Dashboard(pendingFetchedAt: fetchedAt)
+        let older = Dashboard(
+            pending: [PendingDecision(id: "settled")],
+            nodes: [NodeItem(id: localNodeID, name: "Hub")],
+            pendingFetchedAt: fetchedAt,
+            stateFetchedAt: fetchedAt
+        )
+        let merged = DashboardFeedMerger.mergeCurrentCore(
+            previous: settled,
+            fetched: older,
+            selection: DashboardFeedSelection(hasSuper: true, hasState: true),
+            pendingMutationAt: fetchedAt.addingTimeInterval(1)
+        )
+        XCTAssertTrue(merged.pending.isEmpty)
+        XCTAssertEqual(merged.nodes, older.nodes)
+    }
+
+    func testHealthyStreamUsesPeriodicRecoveryEvenWithPendingDecision() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let dashboard = Dashboard(
+            pending: [PendingDecision(id: "waiting")],
+            pendingFetchedAt: now, stateFetchedAt: now, tasksFetchedAt: now, completedFetchedAt: now
+        )
+        XCTAssertEqual(OverviewRecoveryPolicy.effectiveResyncInterval(
+            dashboard: dashboard, syncStatus: .synced, now: now, hasLiveDashboardStream: true
+        ), SyncPolicy.idleResyncIntervalSeconds)
+        XCTAssertEqual(OverviewRecoveryPolicy.effectiveResyncInterval(
+            dashboard: dashboard, syncStatus: .offline, now: now
+        ), SyncPolicy.activeResyncIntervalSeconds)
+    }
+
+    @MainActor
+    func testSharedPublicationSkipsTimestampOnlyChangesThenPersistsFreshness() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try FileManager.default.removeItem(at: dir) }
+        let store = SharedSnapshotStore(fileURL: dir.appendingPathComponent("dashboard.json"))
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func snapshot(_ elapsed: TimeInterval, privacy: Bool = true) -> SharedDashboardSnapshot {
+            let time = now.addingTimeInterval(elapsed)
+            return SharedDashboardSnapshot(
+                dashboard: Dashboard(pendingFetchedAt: time),
+                origin: "https://example.invalid",
+                deviceId: "test-device",
+                isDemoMode: false,
+                privacyLockscreen: privacy,
+                syncStatus: .synced,
+                savedAt: time
+            )
+        }
+
+        let initial = await store.publishForApp(snapshot(0))
+        let duplicate = await store.publishForApp(snapshot(1))
+        let renewal = await store.publishForApp(snapshot(61))
+        let privacyChange = await store.publishForApp(snapshot(62, privacy: false))
+        let persisted = await store.loadForApp()
+        XCTAssertEqual(initial, .saved(reloadWidgets: true))
+        XCTAssertEqual(duplicate, .unchanged)
+        XCTAssertEqual(renewal, .saved(reloadWidgets: false))
+        XCTAssertEqual(privacyChange, .saved(reloadWidgets: true))
+        XCTAssertEqual(persisted, snapshot(62, privacy: false))
+        await store.clearForApp()
+        let cleared = await store.loadForApp()
+        XCTAssertNil(cleared)
+    }
+
+    func testLiveActivityRenewsFreshnessWithoutUpdatingEverySample() {
+        let state = DuomuLiveContentState(kind: "decision", title: "One", updatedAt: 1_800_000_000)
+        let now = Date(timeIntervalSince1970: TimeInterval(state.updatedAt))
+        var refreshed = state
+        refreshed.updatedAt += 1
+        XCTAssertFalse(refreshed.needsUpdate(from: state, now: now))
+        refreshed.privacy.toggle()
+        XCTAssertTrue(refreshed.needsUpdate(from: state, now: now))
+        refreshed.privacy.toggle()
+        XCTAssertTrue(refreshed.needsUpdate(from: state, now: state.staleDate))
+    }
+
+    func testDetailEnrichmentKeepsDialogSignatureAndTaskDelivery() {
+        var dashboard = Dashboard(
+            blocked: [BlockedPane(id: "pane", sig: "current")],
+            tasks: [TaskItem(path: "tasks/one.md")]
+        )
+        SnapshotProjection.applyDetails(to: &dashboard, asks: [
+            "pane": ["asking": true, "sig": "old", "approval": ["question": "Outdated question"]]
+        ], deliveries: ["tasks/one.md": ["status": "ready"]])
+        XCTAssertEqual(dashboard.blocked.first?.summary, "")
+        XCTAssertEqual(dashboard.tasks.first?.delivery?.status, "ready")
+        SnapshotProjection.applyDetails(to: &dashboard, asks: [
+            "pane": ["asking": true, "sig": "current", "approval": ["title": "Approval", "question": "Proceed?"]]
+        ], deliveries: [:])
+        XCTAssertEqual(dashboard.blocked.first?.title, "Approval")
+        XCTAssertEqual(dashboard.blocked.first?.summary, "Proceed?")
     }
 }

@@ -121,6 +121,30 @@ public enum DashboardFeedMerger {
         return merge(previous: previous, fetched: fetched, selection: selection)
     }
 
+    /// Rejects core slices produced before the current dashboard or a confirmed
+    /// local decision mutation. REST and SSE can complete in either order.
+    public static func mergeCurrentCore(
+        previous: Dashboard,
+        fetched: Dashboard,
+        selection: DashboardFeedSelection,
+        pendingMutationAt: Date
+    ) -> Dashboard {
+        let pendingFloor = max(previous.pendingFetchedAt ?? .distantPast, pendingMutationAt)
+        let stateFloor = previous.stateFetchedAt ?? .distantPast
+        return merge(
+            previous: previous,
+            fetched: fetched,
+            selection: DashboardFeedSelection(
+                hasSuper: selection.hasSuper && (fetched.pendingFetchedAt ?? .distantPast) >= pendingFloor,
+                hasState: selection.hasState && (fetched.stateFetchedAt ?? .distantPast) >= stateFloor,
+                hasTasks: selection.hasTasks,
+                hasCompleted: selection.hasCompleted,
+                hasInbox: selection.hasInbox,
+                hasTimers: selection.hasTimers
+            )
+        )
+    }
+
     public static func merge(
         previous: Dashboard?,
         fetched: Dashboard,
@@ -179,9 +203,10 @@ public enum OverviewRecoveryPolicy {
     public static func effectiveResyncInterval(
         dashboard: Dashboard,
         syncStatus: SyncStatus,
-        now: Date = Date()
+        now: Date = Date(),
+        hasLiveDashboardStream: Bool = false
     ) -> TimeInterval {
-        if dashboard.attentionCount > 0 {
+        if !hasLiveDashboardStream && dashboard.attentionCount > 0 {
             return SyncPolicy.activeResyncIntervalSeconds
         }
         if needsRecovery(dashboard: dashboard, syncStatus: syncStatus, now: now) {

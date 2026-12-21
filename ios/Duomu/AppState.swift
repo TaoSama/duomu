@@ -46,10 +46,22 @@ final class AppState: ObservableObject {
 
     var sseTask: Task<Void, Never>?
     var sseSyncTask: Task<Void, Never>?
+    var sseProjectionTask: Task<Void, Never>?
+    var streamBatch = DashboardStreamBatch()
+    var streamNeedsProjection = false
+    var hasLiveDashboardStream = false
     var resyncTask: Task<Void, Never>?
     private var toastClearTask: Task<Void, Never>?
     var unauthorizedRecheckTask: Task<Void, Never>?
-    var sessionGeneration: Int = 0
+    var sessionGeneration: Int = 0 {
+        didSet {
+            decisionPhases.removeAll()
+            autoPickCancelInFlight.removeAll()
+            pendingMutationAt = .distantPast
+        }
+    }
+    var pendingMutationAt: Date = .distantPast
+    var surfaceRevision = 0
     var dashboardScope: DashboardSnapshotScope?
     var syncingIndicatorCount: Int = 0
     var hasPendingSSESync: Bool = false
@@ -145,6 +157,7 @@ final class AppState: ObservableObject {
     deinit {
         sseTask?.cancel()
         sseSyncTask?.cancel()
+        sseProjectionTask?.cancel()
         resyncTask?.cancel()
         unauthorizedRecheckTask?.cancel()
         pathMonitor.cancel()

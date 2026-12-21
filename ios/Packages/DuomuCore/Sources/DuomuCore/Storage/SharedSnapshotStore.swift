@@ -64,6 +64,13 @@ public struct SharedDashboardSnapshot: Codable, Equatable, Sendable {
         self.savedAt = try c.decodeIfPresent(Date.self, forKey: .savedAt) ?? Date()
     }
 
+    fileprivate func hasSameSurfaceContent(as other: Self) -> Bool {
+        origin == other.origin && deviceId == other.deviceId &&
+            isDemoMode == other.isDemoMode && privacyLockscreen == other.privacyLockscreen &&
+            liveActivityEnabled == other.liveActivityEnabled && liveRunningEnabled == other.liveRunningEnabled &&
+            syncStatus == other.syncStatus && dashboard.surfaceContent == other.dashboard.surfaceContent
+    }
+
     public func matchesScope(_ scope: DashboardSnapshotScope) -> Bool {
         guard isDemoMode == scope.isDemoMode else { return false }
         let cleanOrigin = origin?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -73,6 +80,21 @@ public struct SharedDashboardSnapshot: Codable, Equatable, Sendable {
             return cleanDevice.isEmpty || cleanDevice == scope.deviceId
         }
         return !cleanDevice.isEmpty && cleanDevice == scope.deviceId
+    }
+}
+
+private extension Dashboard {
+    var surfaceContent: Self {
+        var copy = self
+        copy.pendingFetchedAt = nil
+        copy.stateFetchedAt = nil
+        copy.tasksFetchedAt = nil
+        copy.inboxFetchedAt = nil
+        copy.completedFetchedAt = nil
+        copy.timersFetchedAt = nil
+        for index in copy.blocked.indices { copy.blocked[index].statusFetchedAt = nil }
+        for index in copy.tasks.indices { copy.tasks[index].statusFetchedAt = nil }
+        return copy
     }
 }
 
@@ -127,6 +149,8 @@ public final class SharedSnapshotStore: @unchecked Sendable {
     private let fileURL: URL
     private let lockURL: URL
     private let inProcessLock = NSLock()
+    private let appIO = DispatchQueue(label: "duomu.shared-snapshot", qos: .utility)
+    private static let freshnessWriteInterval: TimeInterval = 60
 
     static func resolveContainerURL(appGroupID: String) -> URL {
         if let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID) {
@@ -156,6 +180,50 @@ public final class SharedSnapshotStore: @unchecked Sendable {
     public func save(_ snapshot: SharedDashboardSnapshot) {
         _ = withFileLock {
             saveUnlocked(snapshot)
+        }
+    }
+
+    public enum Publication: Equatable, Sendable {
+        case unchanged
+        case saved(reloadWidgets: Bool)
+        case failed
+    }
+
+    /// The app submits reads, publications, and clears in MainActor order. Disk I/O and
+    /// the cross-process lock stay on the serial queue, including during session changes.
+    @MainActor
+    public func loadForApp() async -> SharedDashboardSnapshot? {
+        await withCheckedContinuation { continuation in
+            appIO.async { continuation.resume(returning: self.load()) }
+        }
+    }
+
+    @MainActor
+    public func publishForApp(_ snapshot: SharedDashboardSnapshot) async -> Publication {
+        await withCheckedContinuation { continuation in
+            appIO.async {
+                continuation.resume(returning: self.withFileLock {
+                    let existing = self.loadUnlocked()
+                    let changed = existing.map { !$0.hasSameSurfaceContent(as: snapshot) } ?? true
+                    if let existing, !changed {
+                        let elapsed = snapshot.savedAt.timeIntervalSince(existing.savedAt)
+                        if existing.dashboard == snapshot.dashboard || (elapsed >= 0 && elapsed < Self.freshnessWriteInterval) {
+                            return .unchanged
+                        }
+                    }
+                    return self.saveUnlocked(snapshot) ? .saved(reloadWidgets: changed) : .failed
+                })
+            }
+        }
+    }
+
+    @MainActor
+    public func clearForApp() async {
+        await withCheckedContinuation { continuation in
+            appIO.async {
+                self.clear()
+                continuation.resume()
+            }
         }
     }
 
