@@ -1,18 +1,28 @@
 (() => {
   const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
-  const timeFormat = (d) => new Intl.DateTimeFormat(globalThis.DuomuI18n?.locale?.() || "zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d);
+  const fmtCache = new Map();
+  function getFmt(locale, key, options) {
+    const cacheKey = `${locale}|${key}`;
+    let fmt = fmtCache.get(cacheKey);
+    if (!fmt) {
+      fmt = new Intl.DateTimeFormat(locale, options);
+      fmtCache.set(cacheKey, fmt);
+    }
+    return fmt;
+  }
+  const timeFormat = (d) => getFmt(globalThis.DuomuI18n?.locale?.() || "zh-CN", "hhmm", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d);
 
   function dateText(date) {
     if (globalThis.DuomuI18n?.isEn?.()) {
-      return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", weekday: "short" }).format(date);
+      return getFmt("en-US", "mdw", { month: "short", day: "numeric", weekday: "short" }).format(date);
     }
-    const wd = new Intl.DateTimeFormat("zh-CN", { weekday: "short" }).format(date);
+    const wd = getFmt("zh-CN", "w", { weekday: "short" }).format(date);
     return `${date.getMonth() + 1} 月 ${date.getDate()} 日 ${wd}`;
   }
 
   const compact = (raw, max) => window.duomuWorkbenchText.line(raw, max);
 
-  function render({ esc, ico, rows, pending, state, now, outcomes, filesState, detail }) {
+  function render({ esc, ico, rows, pending, state, now, outcomes, filesState, detail, openPanels }) {
     const { messagesPath } = window.duomuWorkbenchShell;
     const { itemPath } = window.duomuWorkbenchTodayData;
 
@@ -40,10 +50,14 @@
     const pillTones = { attention: "attn", inbox: "info", activity: "info", error: "bad" };
     function itemHTML(row) {
       const date = new Date(row.at);
-      const displayTime = date.toDateString() === now.toDateString()
-        ? timeFormat(date) : `${date.getMonth() + 1}/${date.getDate()}`;
-      const stamp = Number.isFinite(date.getTime()) && date.getTime() > 0
-        ? `<time datetime="${date.toISOString()}" title="${esc(dateText(date) + " " + timeFormat(date))}">${displayTime}</time>` : "";
+      const valid = Number.isFinite(date.getTime()) && date.getTime() > 0;
+      let stamp = "";
+      if (valid) {
+        const hhmm = timeFormat(date);
+        const displayTime = date.toDateString() === now.toDateString()
+          ? hhmm : `${date.getMonth() + 1}/${date.getDate()}`;
+        stamp = `<time datetime="${date.toISOString()}" title="${esc(dateText(date) + " " + hhmm)}">${displayTime}</time>`;
+      }
       const text = `<span class="wb-today-item-icon">${ico(row.icon)}</span>
         <span class="wb-today-item-copy">
           <strong class="tm-title">${esc(row.title)}</strong>
@@ -59,10 +73,12 @@
     function itemList(rows, key, max) {
       if (!rows.length) return "";
       const visible = rows.slice(0, max), rest = rows.slice(max);
+      const lazy = openPanels instanceof Set;
+      const expanded = !lazy || openPanels.has(key);
       return `<ul class="rows">${visible.map(itemHTML).join("")}</ul>
-        ${rest.length ? `<details class="wb-today-more" data-wb-agenda-panel="${key}">
+        ${rest.length ? `<details class="wb-today-more" data-wb-agenda-panel="${key}"${lazy && expanded ? " open" : ""}>
           <summary>${tx("wb.moreCount", "另有 {n} 项", { n: rest.length })}${ico("chevron-right")}</summary>
-          <ul class="rows">${rest.map(itemHTML).join("")}</ul>
+          ${expanded ? `<ul class="rows">${rest.map(itemHTML).join("")}</ul>` : ""}
         </details>` : ""}`;
     }
 

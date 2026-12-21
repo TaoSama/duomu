@@ -141,4 +141,84 @@ duomuApp.register(function* (shared) {
     },
   });
 
+  // Workbench messages: IME-safe debounced search, keyed incremental patching,
+  // and scroll/click progressive window expansion.
+  const wbMessagesOverview = (0, shared.$)("#wb-messages-overview");
+  const wbMessagesPage = (0, shared.$)("#wb-messages");
+  if (wbMessagesOverview && shared.wbMessages?.createSearchController) {
+    const wbSearchCtrl = shared.wbMessages.createSearchController({
+      delayMs: 120,
+      onCommit(query) {
+        if (!(0, shared.workbenchInbox)()) return;
+        shared.inboxQuery = query;
+        shared.inboxSearchRequest?.abort();
+        clearTimeout(shared.inboxSearchTimer);
+        shared.inboxSearchTimer = null;
+        shared.inboxSearchMatches = new Set();
+        shared.wbMessages.resetWindow?.();
+        const r = shared.inboxList.present(shared.autoData.inbox);
+        const ul = (0, shared.$)("#inbox-rows");
+        if (ul && r) {
+          const channel = (0, shared.selectedInboxChannel)();
+          const sub = (0, shared.selectedInboxFilter)(channel);
+          const shown = shared.wbMessages.renderPatchedRows(ul, r, shared.inboxCur, channel, sub, shared.inboxQuery, shared.inboxSearchMatches);
+          const cnt = wbMessagesOverview.querySelector(".inbox-search-cnt");
+          if (cnt) cnt.textContent = String(shown.length);
+          const meta = wbMessagesOverview.querySelector(".inbox-search-meta");
+          if (meta) meta.hidden = !shared.inboxQuery.trim();
+          const readAllBtn = wbMessagesOverview.querySelector("[data-inbox-read-all]");
+          if (readAllBtn) readAllBtn.disabled = !shown.some((c) => c.unread > 0);
+        }
+        if (query.trim()) {
+          shared.inboxSearchTimer = setTimeout(() => {
+            shared.inboxSearchTimer = null;
+            (0, shared.refreshInboxSearch)();
+          }, 200);
+        }
+      },
+    });
+    wbMessagesOverview.addEventListener("compositionstart", (e) => {
+      if (e.target.matches?.("[data-inbox-search]")) wbSearchCtrl.onCompositionStart();
+    }, true);
+    wbMessagesOverview.addEventListener("compositionend", (e) => {
+      if (e.target.matches?.("[data-inbox-search]")) wbSearchCtrl.onCompositionEnd(e.target.value);
+    }, true);
+    wbMessagesOverview.addEventListener("input", (e) => {
+      if (!e.target.matches?.("[data-inbox-search]")) return;
+      e.stopImmediatePropagation();
+      wbSearchCtrl.onInput(e.target.value, { isComposing: !!e.isComposing });
+    }, true);
+    wbMessagesOverview.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && e.target.matches?.("[data-inbox-search]")) wbSearchCtrl.cancel();
+    }, true);
+    wbMessagesOverview.addEventListener("click", (e) => {
+      if (e.target.closest?.("[data-inbox-search-clear], [data-wb-inbox-search-toggle]")) {
+        wbSearchCtrl.cancel();
+      }
+      if (e.target.closest?.("[data-wb-inbox-filter], [data-inbox-channel]")) {
+        wbSearchCtrl.cancel();
+        shared.wbMessages.resetWindow?.();
+      }
+    }, true);
+  }
+  if (wbMessagesPage && shared.wbMessages?.appendMoreRows) {
+    const expandMore = () => {
+      if (!(0, shared.workbenchInbox)()) return;
+      const ul = (0, shared.$)("#inbox-rows");
+      const r = shared.inboxList.present(shared.autoData.inbox);
+      if (!ul || !r) return;
+      const channel = (0, shared.selectedInboxChannel)();
+      const sub = (0, shared.selectedInboxFilter)(channel);
+      shared.wbMessages.appendMoreRows(ul, r, shared.inboxCur, channel, sub, shared.inboxQuery, shared.inboxSearchMatches);
+    };
+    wbMessagesPage.addEventListener("click", (e) => {
+      if (e.target.closest?.("[data-wb-messages-load-more]")) expandMore();
+    });
+    wbMessagesPage.addEventListener("scroll", (e) => {
+      const list = e.target;
+      if (!list?.classList?.contains("inbox-list")) return;
+      if (list.scrollHeight - list.scrollTop - list.clientHeight <= 240) expandMore();
+    }, { capture: true, passive: true });
+  }
+
 });

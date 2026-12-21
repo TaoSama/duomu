@@ -50,6 +50,8 @@
   scrollbar-gutter: auto;
 }
 .wb-messages-page .inbox-split { grid-template-columns: min(372px, 47%) minmax(0, 1fr); }
+.wb-messages-page .inbox-item { content-visibility: auto; contain-intrinsic-size: auto 68px; }
+.wb-messages-more { list-style: none; padding: 10px 14px; text-align: center; }
 .wb-conv-recent span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wb-conv-recent b { flex: none; }
 
@@ -71,5 +73,4 @@
   .wb-messages-menu button { min-height: 44px; }
   .wb-messages-search-panel .inbox-search-clr, .wb-messages-page .inbox-help-bar .icon-btn { min-width: 44px; min-height: 44px; }
   .wb-messages-page .inbox-split { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
-  .wb-messages-page .inbox-row { content-visibility: visible; }
 }

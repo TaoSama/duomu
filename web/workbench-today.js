@@ -1,6 +1,16 @@
 (() => {
   const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
-  const timeFormat = (d) => new Intl.DateTimeFormat(globalThis.DuomuI18n?.locale?.() || "zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d);
+  const fmtCache = new Map();
+  function getFmt(locale, key, options) {
+    const cacheKey = `${locale}|${key}`;
+    let fmt = fmtCache.get(cacheKey);
+    if (!fmt) {
+      fmt = new Intl.DateTimeFormat(locale, options);
+      fmtCache.set(cacheKey, fmt);
+    }
+    return fmt;
+  }
+  const timeFormat = (d) => getFmt(globalThis.DuomuI18n?.locale?.() || "zh-CN", "hhmm", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d);
   const busyStatuses = new Set(["starting", "working", "waiting", "compacting"]);
 
   function dayStart(now, offset) {
@@ -9,17 +19,18 @@
 
   function dateText(date) {
     if (globalThis.DuomuI18n?.isEn?.()) {
-      return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", weekday: "short" }).format(date);
+      return getFmt("en-US", "mdw", { month: "short", day: "numeric", weekday: "short" }).format(date);
     }
-    const wd = new Intl.DateTimeFormat("zh-CN", { weekday: "short" }).format(date);
+    const wd = getFmt("zh-CN", "w", { weekday: "short" }).format(date);
     return `${date.getMonth() + 1} 月 ${date.getDate()} 日 ${wd}`;
   }
   const shortDate = (date) => globalThis.DuomuI18n?.isEn?.()
-    ? new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }).format(date)
+    ? getFmt("en-US", "md", { month: "short", day: "numeric" }).format(date)
     : `${date.getMonth() + 1} 月 ${date.getDate()} 日`;
 
   const compact = (raw, max) => window.duomuWorkbenchText.line(raw, max);
   const { agendaItems, dayRows, outcomeItems } = window.duomuWorkbenchTodayData;
+  const rowAnchorKey = (row) => row.key || (row.id ? `id:${row.id}` : `${row.kind}:${row.date.getTime()}:${row.title}`);
 
   function mount({ api, esc, ico, snapshot, arrange, completedTasks, loadCompletedTasks, openTaskFile }) {
     const { messagesPath } = window.duomuWorkbenchShell;
@@ -28,6 +39,14 @@
     let dateRequest = null, dateAgenda = null;
     let files = [], filesRequest = null, filesState = "loading";
     let completionsFirst = false;
+    let openPanels = new Set();
+    let lastDisplaySig = "", lastMinuteKey = -1;
+    let agendaRoot = null, scrollEl = null, glanceEl = null, triageEl = null;
+    let lastScrollHTML = "", lastGlanceHTML = "";
+    let pendingRestore = null, suppressScrollTrack = false;
+
+    const hasRealDOM = () => !!(target && typeof document?.createElement === "function" && typeof target.replaceChildren === "function");
+
     function prepare(state = snapshot() || {}, timeline = true) {
       state = { ...state, pending: state.pending || [], entries: state.entries || [], workers: state.workers || [] };
       const now = new Date();
@@ -47,7 +66,7 @@
       const suggestion = row.suggestion ? `<span class="wb-agenda-suggestion">${ico("sparkles")}<span>${esc(row.suggestion)}</span>
         <a class="wb-agenda-action" href="${esc(row.actionHref || row.href)}"${row.attrs || ""} aria-label="${esc(row.action + " " + row.title)}">${row.action}</a>
       </span>` : "";
-      return `<div class="wb-agenda-row is-${row.kind}${selected ? " is-selected" : ""}">
+      return `<div class="wb-agenda-row is-${row.kind}${selected ? " is-selected" : ""}" data-wb-row-key="${esc(rowAnchorKey(row))}">
         <time datetime="${row.date.toISOString()}">${longDate ? `${row.date.getMonth() + 1}/${row.date.getDate()}` : timeFormat(row.date)}</time>
         <span class="wb-agenda-rail" aria-hidden="true"></span>
         <div class="wb-agenda-row-body">
@@ -125,10 +144,14 @@
       </${tag}>`;
     }
 
-    function glanceHTML(glance) {
-      return `<aside class="wb-agenda-glance" aria-label="${esc(tx("wb.glanceAria", "一眼概览"))}">${glance.map((group) =>
+    function glanceInnerHTML(glance) {
+      return glance.map((group) =>
         `<section><h2>${esc(group.title)}</h2>${[...group.rows, ...group.summaries].map(readingHTML).join("")}</section>`
-      ).join("")}</aside>`;
+      ).join("");
+    }
+
+    function glanceHTML(glance) {
+      return `<aside class="wb-agenda-glance" aria-label="${esc(tx("wb.glanceAria", "一眼概览"))}">${glanceInnerHTML(glance)}</aside>`;
     }
 
     function mobileGlanceHTML(glance) {
@@ -212,21 +235,50 @@
       </section>`;
     }
 
-    function content({ now, state, items: { ordered, pending, active } }) {
+    function listSig(list, pick) {
+      if (!Array.isArray(list) || !list.length) return "0";
+      let out = String(list.length);
+      for (let i = 0; i < list.length; i++) out += "\x1f" + pick(list[i]);
+      return out;
+    }
+
+    function displaySignature({ now, state, items }, rows, taskSummary) {
+      const visible = hideDone ? rows.filter((row) => row.kind !== "done") : rows;
+      const cut = day === 0 ? visible.findIndex((row) => row.date > now) : -2;
+      const start = dayStart(now, day);
+      const lang = globalThis.DuomuI18n?.getLang?.() || "zh";
+      const date = dateAgenda?.from === start.getTime() && day !== 0 ? dateAgenda : null;
+      return JSON.stringify([
+        lang, day, start.getTime(), detail, briefOpen, hideDone, futureOpen, completionsFirst,
+        timerState, filesState, cut,
+        items.sig || "",
+        date ? [date.from, date.state, date.rows?.length || 0, date.rows?.[0]?.at || "", date.rows?.at(-1)?.at || ""] : null,
+        [...openPanels].sort(),
+        cfg?.groups?.map((g) => [g.id, g.title]),
+        cfg?.modules?.map((m) => [m.id, m.title, m.group]),
+        state.metrics || null,
+        day === 0 && !detail ? (state.moduleSummaries || null) : null,
+        listSig(state.activity, (a) => `${a?.title || ""}|${a?.detail || ""}|${a?.statusLabel || ""}|${a?.at || ""}|${a?.href || ""}`),
+        listSig(state.inboxAttention, (a) => `${a?.id || ""}|${a?.title || ""}|${a?.detail || ""}|${a?.tag || ""}|${a?.at || ""}|${a?.href || ""}`),
+        state.inboxState || "",
+        Number.isFinite(state.inbox?.unread) ? state.inbox.unread : null,
+        listSig(state.sessionReplies, (r) => `${r?.id || ""}|${r?.pane || ""}|${r?.title || ""}|${r?.detail || ""}|${r?.href || ""}`),
+        listSig(files, (f) => `${f?.name || ""}|${f?.closed_at || ""}|${f?.mod || ""}`),
+        taskSummary ? [taskSummary.error || "", taskSummary.tasks?.length ?? -1, taskSummary.tasks?.[0]?.path || "", taskSummary.tasks?.at(-1)?.path || ""] : null,
+      ]);
+    }
+
+    function buildSections({ now, state, items: { ordered, pending, active } }, rows, taskSummary) {
       const start = dayStart(now, day), end = dayStart(now, day + 1);
       const date = dateAgenda?.from === start.getTime() && day !== 0 ? dateAgenda : null;
-      const rows = dayRows(ordered, date?.rows, start, end, day === 1);
       const future = day === 0 ? ordered.filter((row) => row.date >= end && row.date < dayStart(now, 8)) : [];
       const glance = glanceData(state, active);
-      const taskSummary = completionsFirst && day === 0 && !detail ? completedTasks?.() : null;
       const taskResults = completedTasksHTML(taskSummary);
       const shownTasks = new Set(taskSummary?.tasks?.map((task) => task.path));
       const outcomeFiles = shownTasks.size ? files.filter((file) => !shownTasks.has(file.name)) : files;
       const needs = rows.filter((row) => row.kind === "need").length;
       const sub = needs ? tx("wb.subNeeds", "还有 {n} 件事需要你确认", { n: needs }) : [tx("wb.subYest", "昨天 · 已记录"), tx("wb.subToday", "今天 · 无待确认条目"), tx("wb.subTomorrow", "明天 · 已知安排")][day + 1];
-      return `<div class="wb-agenda${detail ? " is-detail" : ""}">
-        <div class="wb-agenda-scroll">
-          ${daysHTML("wb-agenda-mobile-days")}
+      const scrollInner = `${daysHTML("wb-agenda-mobile-days")}
           <div class="wb-agenda-page">
             <header class="wb-agenda-head"><h1>${dateText(start)}</h1>${daysHTML("wb-agenda-days")}
               <button type="button" class="icon-btn wb-icon-btn wb-agenda-search" data-wb-switch aria-label="${esc(tx("wb.searchOrRun", "搜索或执行"))}" aria-haspopup="dialog">${ico("search")}</button>
@@ -236,7 +288,7 @@
             ${taskResults}
             ${briefHTML(rows, active, now, future, state, date?.state || "loading")}
             ${day === 0 ? window.duomuWorkbenchTodayStatus.render({ esc, ico, rows, pending, state, now, detail,
-              outcomes: outcomeItems(state, outcomeFiles, start, end), filesState }) : ""}
+              outcomes: outcomeItems(state, outcomeFiles, start, end), filesState, openPanels }) : ""}
             ${timelineHTML(rows, now)}
             ${future.length ? `<section class="wb-agenda-later">
               <button type="button" class="wb-agenda-later-toggle" data-wb-agenda-later aria-expanded="${futureOpen}" aria-controls="wb-agenda-upcoming">
@@ -244,11 +296,14 @@
               </button>
               <div id="wb-agenda-upcoming" class="wb-agenda-timeline"${futureOpen ? "" : " hidden"}>${futureOpen ? future.map((row) => rowHTML(row, true)).join("") : ""}</div>
             </section>` : ""}
-          </div>
-        </div>
-        ${glanceHTML(glance)}
-        ${detail ? window.duomuWorkbenchTriage.render({ esc, ico, item: pending.get(detail) }) : ""}
-      </div>`;
+          </div>`;
+      return {
+        scrollInner,
+        glanceInner: glanceInnerHTML(glance),
+        glanceAria: tx("wb.glanceAria", "一眼概览"),
+        glanceFull: glanceHTML(glance),
+        triageItem: detail ? pending.get(detail) : null,
+      };
     }
 
     function updateMore() {
@@ -266,21 +321,58 @@
       });
     }
 
-    function preserveFocus() {
+    function captureScrollAnchor(scroller) {
+      if (!scroller || scroller.scrollTop <= 0 || typeof scroller.getBoundingClientRect !== "function") return null;
+      const sr = scroller.getBoundingClientRect();
+      if (!sr || !Number.isFinite(sr.top)) return null;
+      const rows = scroller.querySelectorAll(".wb-agenda-row[data-wb-row-key]");
+      for (const row of rows) {
+        const rr = row.getBoundingClientRect();
+        if (rr && Number.isFinite(rr.top) && rr.bottom > sr.top + 1) {
+          return { key: row.dataset.wbRowKey, offset: rr.top - sr.top, oldScrollTop: scroller.scrollTop };
+        }
+      }
+      return null;
+    }
+
+    function applyScrollAnchor(scroller, anchor, fallbackTop) {
+      if (!scroller) return;
+      suppressScrollTrack = true;
+      try {
+        if (anchor && typeof scroller.getBoundingClientRect === "function") {
+          scroller.scrollTop = anchor.oldScrollTop;
+          const match = scroller.querySelector(`.wb-agenda-row[data-wb-row-key="${CSS.escape(anchor.key)}"]`);
+          if (match) {
+            const sr = scroller.getBoundingClientRect();
+            const rr = match.getBoundingClientRect();
+            const delta = (rr.top - sr.top) - anchor.offset;
+            if (Number.isFinite(delta) && Math.abs(delta) > 0.5) {
+              scroller.scrollTop = Math.max(0, Math.round(anchor.oldScrollTop + delta));
+              return;
+            }
+          }
+        }
+        scroller.scrollTop = fallbackTop;
+      } finally {
+        suppressScrollTrack = false;
+      }
+    }
+
+    function preserveFocus(scope = target) {
       const active = document.activeElement;
-      if (!active || !target.contains(active)) return null;
+      if (!active || !scope || !scope.contains(active)) return null;
       if (active.matches("[data-wb-agenda-day]")) {
         const nav = active.parentElement.className;
-        return () => target.querySelector(`.${nav} [data-wb-agenda-day="${day}"]`);
+        return () => scope.querySelector(`.${nav} [data-wb-agenda-day="${day}"]`);
       }
-      if (active.matches(".wb-agenda-search")) return () => target.querySelector(".wb-agenda-search");
-      if (active.id === "wb-agenda-task-heading") return () => target.querySelector("#wb-agenda-task-heading");
-      if (active.dataset.wbTaskFile) return () => target.querySelector(`[data-wb-task-file="${CSS.escape(active.dataset.wbTaskFile)}"]`);
-      if (active.matches("[data-wb-agenda-done]")) return () => target.querySelector("[data-wb-agenda-done]");
-      if (active.matches("[data-wb-agenda-later]")) return () => target.querySelector("[data-wb-agenda-later]");
+      if (active.matches(".wb-agenda-search")) return () => scope.querySelector(".wb-agenda-search");
+      if (active.id === "wb-agenda-task-heading") return () => scope.querySelector("#wb-agenda-task-heading");
+      if (active.dataset.wbTaskFile) return () => scope.querySelector(`[data-wb-task-file="${CSS.escape(active.dataset.wbTaskFile)}"]`);
+      if (active.matches("[data-wb-agenda-done]")) return () => scope.querySelector("[data-wb-agenda-done]");
+      if (active.matches("[data-wb-agenda-later]")) return () => scope.querySelector("[data-wb-agenda-later]");
       if (active.matches("[data-wb-agenda-panel] > summary")) {
         const panel = active.parentElement.dataset.wbAgendaPanel;
-        return () => target.querySelector(`[data-wb-agenda-panel="${panel}"] > summary`);
+        return () => scope.querySelector(`[data-wb-agenda-panel="${panel}"] > summary`);
       }
       if (!active.matches("a[href]")) return null;
       const href = active.getAttribute("href");
@@ -289,16 +381,145 @@
       const selector = "." + area.classList[0];
       const links = [...area.querySelectorAll("a[href]")].filter((link) => link.getAttribute("href") === href);
       const index = links.indexOf(active);
-      return () => [...target.querySelectorAll(`${selector} a[href]`)].filter((link) => link.getAttribute("href") === href)[index];
+      return () => [...scope.querySelectorAll(`${selector} a[href]`)].filter((link) => link.getAttribute("href") === href)[index];
+    }
+
+    function applyPendingRestore() {
+      if (!pendingRestore || !target) return;
+      const scroller = scrollEl || target.querySelector(".wb-agenda-scroll");
+      const glance = glanceEl || target.querySelector(".wb-agenda-glance");
+      const mobileGlance = target.querySelector(".wb-agenda-mobile-glance");
+      suppressScrollTrack = true;
+      try {
+        if (scroller && Number.isFinite(pendingRestore.scrollTop)) scroller.scrollTop = pendingRestore.scrollTop;
+        if (glance && Number.isFinite(pendingRestore.glanceTop)) glance.scrollTop = pendingRestore.glanceTop;
+        if (mobileGlance && Number.isFinite(pendingRestore.mobileGlanceLeft)) mobileGlance.scrollLeft = pendingRestore.mobileGlanceLeft;
+      } finally {
+        suppressScrollTrack = false;
+      }
+    }
+
+    function ensurePersistentShell(glanceAria) {
+      if (agendaRoot && agendaRoot.parentNode === target && scrollEl && glanceEl) {
+        agendaRoot.classList.toggle("is-detail", !!detail);
+        if (glanceEl.getAttribute("aria-label") !== glanceAria) glanceEl.setAttribute("aria-label", glanceAria);
+        return;
+      }
+      agendaRoot = document.createElement("div");
+      agendaRoot.className = `wb-agenda${detail ? " is-detail" : ""}`;
+      scrollEl = document.createElement("div");
+      scrollEl.className = "wb-agenda-scroll";
+      glanceEl = document.createElement("aside");
+      glanceEl.className = "wb-agenda-glance";
+      glanceEl.setAttribute("aria-label", glanceAria);
+      triageEl = null;
+      lastScrollHTML = lastGlanceHTML = "";
+      agendaRoot.append(scrollEl, glanceEl);
+      target.replaceChildren(agendaRoot);
     }
 
     function paint({ resetDay = false, focusDetail = false, focusTasks = false, prepared } = {}) {
       if (!target) return;
-      const html = content(prepared || prepare());
-      if (html === lastHTML) return;
+      const prep = prepared || prepare();
+      const { now, state, items: { ordered } } = prep;
+      const start = dayStart(now, day), end = dayStart(now, day + 1);
+      const date = dateAgenda?.from === start.getTime() && day !== 0 ? dateAgenda : null;
+      const rows = dayRows(ordered, date?.rows, start, end, day === 1);
+      const taskSummary = completionsFirst && day === 0 && !detail ? completedTasks?.() : null;
+
+      const sig = displaySignature(prep, rows, taskSummary);
+      const minuteKey = Math.floor(now.getTime() / 60_000);
+      if (sig === lastDisplaySig && !resetDay && !focusDetail && !focusTasks) {
+        if (day !== 0 || minuteKey === lastMinuteKey) return;
+        const nowLine = target.querySelector(".wb-agenda-now-line");
+        if (nowLine) {
+          nowLine.textContent = tx("wb.nowMarker", "现在 {time}", { time: timeFormat(now) });
+          lastMinuteKey = minuteKey;
+          return;
+        }
+      }
+      lastDisplaySig = sig;
+      lastMinuteKey = minuteKey;
+
+      const sections = buildSections(prep, rows, taskSummary);
+
+      if (hasRealDOM()) {
+        ensurePersistentShell(sections.glanceAria);
+
+        // 1) Update .wb-agenda-scroll independently without touching .wb-triage
+        if (sections.scrollInner !== lastScrollHTML || resetDay) {
+          const oldTop = scrollEl.scrollTop || 0;
+          const oldMobileLeft = scrollEl.querySelector(".wb-agenda-mobile-glance")?.scrollLeft || 0;
+          const anchor = !resetDay && !pendingRestore ? captureScrollAnchor(scrollEl) : null;
+          const focused = preserveFocus(scrollEl);
+          scrollEl.innerHTML = lastScrollHTML = sections.scrollInner;
+          for (const panel of scrollEl.querySelectorAll("[data-wb-agenda-panel]")) {
+            panel.open = openPanels.has(panel.dataset.wbAgendaPanel);
+          }
+          if (resetDay) {
+            pendingRestore = null;
+            suppressScrollTrack = true;
+            scrollEl.scrollTop = 0;
+            suppressScrollTrack = false;
+          } else if (pendingRestore) {
+            applyPendingRestore();
+          } else {
+            applyScrollAnchor(scrollEl, anchor, oldTop);
+          }
+          const mobileGlance = scrollEl.querySelector(".wb-agenda-mobile-glance");
+          if (mobileGlance && !pendingRestore) mobileGlance.scrollLeft = oldMobileLeft;
+          if (!focusDetail && !focusTasks) focused?.()?.focus({ preventScroll: true });
+        } else if (pendingRestore) {
+          applyPendingRestore();
+        }
+
+        // 2) Update .wb-agenda-glance independently
+        if (sections.glanceInner !== lastGlanceHTML) {
+          const oldTop = glanceEl.scrollTop || 0;
+          const focused = preserveFocus(glanceEl);
+          glanceEl.innerHTML = lastGlanceHTML = sections.glanceInner;
+          glanceEl.scrollTop = pendingRestore && Number.isFinite(pendingRestore.glanceTop) ? pendingRestore.glanceTop : oldTop;
+          if (!focusDetail && !focusTasks) focused?.()?.focus({ preventScroll: true });
+        }
+
+        // 3) Update or patch .wb-triage in-place (preserving #wb-triage-draft node & IME!)
+        if (detail) {
+          if (!triageEl || triageEl.parentNode !== agendaRoot) {
+            triageEl = document.createElement("section");
+            triageEl.className = "wb-triage";
+            triageEl.setAttribute("tabindex", "-1");
+            triageEl.setAttribute("aria-labelledby", "wb-triage-title");
+            agendaRoot.append(triageEl);
+          }
+          if (typeof window.duomuWorkbenchTriage.patch === "function") {
+            window.duomuWorkbenchTriage.patch(triageEl, { esc, ico, item: sections.triageItem });
+          } else {
+            triageEl.innerHTML = window.duomuWorkbenchTriage.render({ esc, ico, item: sections.triageItem });
+          }
+        } else if (triageEl) {
+          triageEl.remove();
+          triageEl = null;
+        }
+
+        updateMore();
+        if (focusDetail) triageEl?.focus({ preventScroll: true });
+        else if (focusTasks) {
+          const heading = scrollEl.querySelector("#wb-agenda-task-heading");
+          scrollEl.querySelector(".wb-agenda-task-results")?.scrollIntoView({ block: "start" });
+          heading?.focus({ preventScroll: true });
+        }
+        return;
+      }
+
+      // Fallback for minimal string-only DOM mocks in unit tests
+      const html = `<div class="wb-agenda${detail ? " is-detail" : ""}">
+        <div class="wb-agenda-scroll">${sections.scrollInner}</div>
+        ${sections.glanceFull}
+        ${detail ? window.duomuWorkbenchTriage.render({ esc, ico, item: sections.triageItem }) : ""}
+      </div>`;
+      if (html === lastHTML && !resetDay) return;
       const offsets = scrollState();
       const focused = preserveFocus();
-      const openPanels = new Set([...target.querySelectorAll("[data-wb-agenda-panel][open]")].map((node) => node.dataset.wbAgendaPanel));
       const openQuotes = new Set([...target.querySelectorAll(".wb-triage details[open][data-wb-triage-quote]")].map((node) => node.dataset.wbTriageQuote));
       const draft = target.querySelector("#wb-triage-draft[data-item]");
       const draftActive = draft && document.activeElement === draft;
@@ -323,6 +544,7 @@
         if (!(resetDay && selector === ".wb-agenda-scroll")) node.scrollTop = top;
         node.scrollLeft = left;
       }
+      if (pendingRestore) applyPendingRestore();
       updateMore();
       if (focusDetail) target.querySelector(".wb-triage")?.focus({ preventScroll: true });
       else if (focusTasks) {
@@ -330,6 +552,21 @@
         target.querySelector(".wb-agenda-task-results")?.scrollIntoView({ block: "start" });
         heading?.focus({ preventScroll: true });
       } else focused?.()?.focus({ preventScroll: true });
+    }
+
+    function handleToggle(event) {
+      const panel = event.target?.dataset?.wbAgendaPanel;
+      if (!panel) return;
+      if (event.target.open) openPanels.add(panel);
+      else openPanels.delete(panel);
+      paint();
+    }
+
+    function handleScroll(event) {
+      if (suppressScrollTrack) return;
+      if (pendingRestore && event.target === (scrollEl || target?.querySelector(".wb-agenda-scroll"))) {
+        pendingRestore = null;
+      }
     }
 
     function handleClick(event) {
@@ -343,6 +580,7 @@
       if (nav) {
         day = Number(nav.dataset.wbAgendaDay);
         briefOpen = false;
+        pendingRestore = null;
         paint({ resetDay: true });
         loadDateAgenda();
         if (completionsFirst && day === 0 && !detail) loadCompletedTasks?.();
@@ -406,6 +644,10 @@
         if (dateRequest === controller) dateRequest = null;
       }
       paint();
+      if (pendingRestore) {
+        applyPendingRestore();
+        pendingRestore = null;
+      }
     }
 
     async function loadClosed() {
@@ -426,13 +668,40 @@
       paint();
     }
 
-    function show(main, config, detailID = "", focusCompleted = false, prepared) {
+    function captureState() {
+      if (!target) return null;
+      const scroller = scrollEl || target.querySelector(".wb-agenda-scroll");
+      const glance = glanceEl || target.querySelector(".wb-agenda-glance");
+      const mobileGlance = target.querySelector(".wb-agenda-mobile-glance");
+      return {
+        day,
+        briefOpen,
+        hideDone,
+        futureOpen,
+        openPanels: [...openPanels],
+        scrollTop: scroller?.scrollTop || 0,
+        glanceTop: glance?.scrollTop || 0,
+        mobileGlanceLeft: mobileGlance?.scrollLeft || 0,
+      };
+    }
+
+    function show(main, config, detailID = "", focusCompleted = false, prepared, restore = null) {
       if (target && target !== main) hide();
       const newTarget = !target;
       if (newTarget) {
         target = main;
         target.addEventListener("click", handleClick);
+        target.addEventListener("toggle", handleToggle, true);
+        target.addEventListener("scroll", handleScroll, { capture: true, passive: true });
         window.addEventListener("resize", updateMore);
+        if (restore) {
+          day = Number.isInteger(restore.day) ? restore.day : 0;
+          briefOpen = !!restore.briefOpen;
+          hideDone = restore.hideDone !== undefined ? !!restore.hideDone : true;
+          futureOpen = !!restore.futureOpen;
+          openPanels = new Set(Array.isArray(restore.openPanels) ? restore.openPanels : []);
+          pendingRestore = restore;
+        }
         clock = setInterval(() => {
           if (document.hidden) return;
           paint();
@@ -445,7 +714,7 @@
       const focusDetail = !!detailID && detailID !== detail;
       const focusTasks = focusCompleted && !completionsFirst;
       completionsFirst = focusCompleted;
-      if (focusTasks) day = 0;
+      if (focusTasks) { day = 0; pendingRestore = null; }
       cfg = config;
       detail = detailID;
       paint({ focusDetail, focusTasks, prepared });
@@ -453,6 +722,7 @@
       if (newTarget) {
         loadTimers();
         loadClosed();
+        if (day !== 0) loadDateAgenda();
       }
     }
 
@@ -466,22 +736,28 @@
       files = [];
       filesState = "loading";
       target?.removeEventListener("click", handleClick);
+      target?.removeEventListener("toggle", handleToggle, true);
+      target?.removeEventListener("scroll", handleScroll, { capture: true, passive: true });
       window.removeEventListener("resize", updateMore);
       clearInterval(clock);
       clock = null;
       target = cfg = null;
-      lastHTML = detail = "";
+      agendaRoot = scrollEl = glanceEl = triageEl = null;
+      lastHTML = lastScrollHTML = lastGlanceHTML = lastDisplaySig = detail = "";
+      lastMinuteKey = -1;
+      pendingRestore = null;
       completionsFirst = false;
       day = 0;
       briefOpen = false;
       hideDone = true;
       futureOpen = false;
+      openPanels = new Set();
       timerState = "loading";
       timers = [];
     }
 
     return {
-      show, hide, prepare,
+      show, hide, prepare, captureState,
       reloadTimers() {
         if (!target) return;
         void loadTimers(true);

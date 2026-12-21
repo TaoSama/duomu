@@ -420,7 +420,7 @@ test("workbench separates domain overview from module settings and keeps all con
   snapshots = titles = 0;
   await wb.open("");
   assert.equal(snapshots, 1);
-  assert.equal(titles, 201);
+  assert.equal(titles, 0);
   assert.deepEqual(shellNodes.map((id) => writes.get(id)), before);
   assert.equal(writes.get("wb-main"), beforeBody);
 

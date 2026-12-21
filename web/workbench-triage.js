@@ -1,6 +1,15 @@
 (() => {
   const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
-  const formatTime = (ms) => new Intl.DateTimeFormat(globalThis.DuomuI18n?.locale?.() || "zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(ms);
+  const fmtCache = new Map();
+  const formatTime = (ms) => {
+    const locale = globalThis.DuomuI18n?.locale?.() || "zh-CN";
+    let fmt = fmtCache.get(locale);
+    if (!fmt) {
+      fmt = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+      fmtCache.set(locale, fmt);
+    }
+    return fmt.format(ms);
+  };
 
   function sync(target) {
     for (const details of target.querySelectorAll("[data-wb-triage-quote]")) {
@@ -9,11 +18,17 @@
     }
   }
 
-  function render({ esc, ico, item }) {
+  function buildParts({ esc, ico, item }) {
     const back = `<a class="wb-triage-back" href="#/wb" data-wb-home>${ico("chevron-left")}${tx("wb.pageToday", "今天")}</a>`;
-    if (!item) return `<section class="wb-triage" tabindex="-1" aria-labelledby="wb-triage-title">
-      <div class="wb-triage-content">${back}<h2 id="wb-triage-title">${tx("wb.triageGone", "这条待处理事项已不可用")}</h2></div>
-    </section>`;
+    if (!item) {
+      const inner = `<div class="wb-triage-content">${back}<h2 id="wb-triage-title">${tx("wb.triageGone", "这条待处理事项已不可用")}</h2></div>`;
+      return {
+        missing: true,
+        itemId: "",
+        inner,
+        html: `<section class="wb-triage" tabindex="-1" aria-labelledby="wb-triage-title">${inner}</section>`,
+      };
+    }
 
     const { id, title, source, at, body, quote, href } = item;
     const formatText = window.duomuWorkbenchText;
@@ -44,9 +59,8 @@
     const context = item.context.map(({ label, text }) => `<div class="wb-triage-fact">
       <dt>${esc(label)}</dt><dd>${formatText.markup(text, esc)}</dd></div>`).join("");
     const action = (name, label) => `<button type="button" class="btn ghost" data-wb-triage-action="${name}" data-wb-item="${esc(id)}">${label}</button>`;
-
-    return `<section class="wb-triage" tabindex="-1" aria-labelledby="wb-triage-title"><div class="wb-triage-content">
-      ${back}
+    const draftLabel = tx("wb.triageDraftLabel", "交给 Duomu 的草稿");
+    const beforeDraft = `${back}
       ${sourceLine || url ? `<div class="wb-triage-source">${sourceLine}
         ${url ? `<a class="wb-triage-original" href="${url}">${tx("wb.triageOpenOrig", "在原处打开")}${ico("external-link")}</a>` : ""}
       </div>` : ""}
@@ -59,12 +73,12 @@
       </blockquote>` : ""}
       <section class="wb-triage-judgment">
         <h3>${ico("sparkles")}${tx("wb.triageJudgment", "Duomu 的判断")}</h3><p>${esc(judgment)}</p>
-      </section>
-      <div class="wb-triage-draft">
-        <label for="wb-triage-draft">${tx("wb.triageDraftLabel", "交给 Duomu 的草稿")}</label>
+      </section>`;
+    const draftBlock = `<div class="wb-triage-draft">
+        <label for="wb-triage-draft">${draftLabel}</label>
         <textarea id="wb-triage-draft" rows="2" data-item="${esc(id)}">${esc(draft)}</textarea>
-      </div>
-      ${url ? `<div class="wb-triage-actions" role="group" aria-label="${esc(tx("wb.triageActsAria", "待处理操作"))}">
+      </div>`;
+    const afterDraft = `${url ? `<div class="wb-triage-actions" role="group" aria-label="${esc(tx("wb.triageActsAria", "待处理操作"))}">
         <a class="btn primary" href="${url}">${tx("wb.triageOpenDecision", "打开决策")}</a>
         ${action("delegate", tx("inbox.handoffBtn", "交给 Duomu"))}
         <span class="wb-triage-actions-spacer"></span>
@@ -72,9 +86,87 @@
       </div>` : ""}
       ${context || options ? `<section class="wb-triage-context"><h3>${tx("wb.triageContext", "上下文")}</h3>
         ${options ? `<div class="wb-triage-fact"><span>${tx("wb.triageOptions", "选项")}</span><ul class="wb-triage-options" aria-label="${esc(tx("wb.triageOptionsAria", "决策选项"))}">${options}</ul></div>` : ""}
-        ${context ? `<dl>${context}</dl>` : ""}</section>` : ""}
-    </div></section>`;
+        ${context ? `<dl>${context}</dl>` : ""}</section>` : ""}`;
+    const inner = `<div class="wb-triage-content">
+      ${beforeDraft}
+      ${draftBlock}
+      ${afterDraft}
+    </div>`;
+    return {
+      missing: false,
+      itemId: id,
+      beforeDraft,
+      draftLabel,
+      defaultDraft: draft,
+      afterDraft,
+      inner,
+      html: `<section class="wb-triage" tabindex="-1" aria-labelledby="wb-triage-title">${inner}</section>`,
+    };
   }
 
-  window.duomuWorkbenchTriage = { render, sync };
+  function render(args) {
+    return buildParts(args).html;
+  }
+
+  // Update a mounted <section class="wb-triage"> without detaching or recreating
+  // the live #wb-triage-draft textarea when editing the same decision item.
+  function patch(section, args) {
+    const parts = buildParts(args);
+    if (section._triageHTML === parts.html) return false;
+    const openQuotes = new Set(
+      [...section.querySelectorAll("details[open][data-wb-triage-quote]")].map((node) => node.dataset.wbTriageQuote)
+    );
+    const contentEl = section.querySelector(".wb-triage-content");
+    const draftBox = contentEl?.querySelector(".wb-triage-draft");
+    const draftEl = draftBox?.querySelector("#wb-triage-draft[data-item]");
+    if (!parts.missing && contentEl && draftBox && draftEl?.dataset.item === parts.itemId && typeof document?.createElement === "function") {
+      if (section._triageBefore !== parts.beforeDraft) {
+        const beforeNodes = [];
+        let cur = contentEl.firstElementChild;
+        while (cur && cur !== draftBox) {
+          beforeNodes.push(cur);
+          cur = cur.nextElementSibling;
+        }
+        for (const node of beforeNodes) node.remove();
+        const box = document.createElement("div");
+        box.innerHTML = parts.beforeDraft;
+        for (const child of [...box.children]) contentEl.insertBefore(child, draftBox);
+        section._triageBefore = parts.beforeDraft;
+      }
+      const labelEl = draftBox.querySelector('label[for="wb-triage-draft"]');
+      if (labelEl && labelEl.textContent !== parts.draftLabel) labelEl.textContent = parts.draftLabel;
+      if (draftEl.value === draftEl.defaultValue && draftEl.defaultValue !== parts.defaultDraft) {
+        draftEl.defaultValue = parts.defaultDraft;
+        draftEl.value = parts.defaultDraft;
+      }
+      if (section._triageAfter !== parts.afterDraft) {
+        const afterNodes = [];
+        let cur = draftBox.nextElementSibling;
+        while (cur) {
+          afterNodes.push(cur);
+          cur = cur.nextElementSibling;
+        }
+        for (const node of afterNodes) node.remove();
+        const box = document.createElement("div");
+        box.innerHTML = parts.afterDraft;
+        for (const child of [...box.children]) contentEl.append(child);
+        section._triageAfter = parts.afterDraft;
+      }
+      for (const quote of section.querySelectorAll("details[data-wb-triage-quote]")) {
+        quote.open = openQuotes.has(quote.dataset.wbTriageQuote);
+      }
+      section._triageHTML = parts.html;
+      return true;
+    }
+    section.innerHTML = parts.inner;
+    section._triageHTML = parts.html;
+    section._triageBefore = parts.beforeDraft || "";
+    section._triageAfter = parts.afterDraft || "";
+    for (const quote of section.querySelectorAll("details[data-wb-triage-quote]")) {
+      quote.open = openQuotes.has(quote.dataset.wbTriageQuote);
+    }
+    return true;
+  }
+
+  window.duomuWorkbenchTriage = { render, patch, sync };
 })();

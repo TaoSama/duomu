@@ -1,6 +1,16 @@
 (() => {
   const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const loc = () => globalThis.DuomuI18n?.locale?.() || "zh-CN";
+  const fmtCache = new Map();
+  function getFmt(locale, key, options) {
+    const cacheKey = `${locale}|${key}`;
+    let fmt = fmtCache.get(cacheKey);
+    if (!fmt) {
+      fmt = new Intl.DateTimeFormat(locale, options);
+      fmtCache.set(cacheKey, fmt);
+    }
+    return fmt;
+  }
   const STATE_DEFS = {
     offline: ["wb.extOffline", "扩展离线，暂时无法加载"],
     disabled: ["wb.extDisabled", "扩展已停用，可在「接入」重新开启"],
@@ -60,9 +70,10 @@
       if (view?.updated_at) {
         const at = new Date(view.updated_at);
         if (Number.isFinite(at.getTime())) {
-          const full = at.toLocaleString(loc(), { year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+          const locale = loc();
+          const full = getFmt(locale, "full", { year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(at);
           const display = at.toDateString() === new Date().toDateString()
-            ? at.toLocaleTimeString(loc(), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+            ? getFmt(locale, "hhmm", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(at)
             : full;
           source.push(`${tx("wb.extDataTime", "数据时间 ")}<time datetime="${esc(view.updated_at)}" title="${esc(full)}">${esc(display)}</time>`);
         }
@@ -149,6 +160,7 @@
           entry.main.querySelector(".wb-ext-status") || entry.main.querySelector(".wb-ext");
         target?.focus({ preventScroll: true });
       }
+      entry.onRender?.(state, entry.view);
     }
 
     const findAction = (entry, id, enabled = false) => [...entry.main.querySelectorAll("[data-wb-action]")]
@@ -201,8 +213,8 @@
       }
     }
 
-    function showExtension(m, main, prefetched = null) {
-      const entry = { m, main, path: extensionPath(m.id), report: "" };
+    function showExtension(m, main, prefetched = null, onRender = null) {
+      const entry = { m, main, path: extensionPath(m.id), report: "", onRender };
       current = entry;
       if (m.sensitive || ["disabled", "unavailable"].includes(m.ext_view?.state)) cache.delete(m.id);
       const unavailable = states[m.ext_view?.state];

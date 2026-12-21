@@ -124,6 +124,47 @@
     const goHome = app.goHome || ((replace) => { if (replace) location.replace("#/wb"); else location.hash = "#/wb"; });
     const $ = (s) => document.querySelector(s);
     let cfg = null, cur = "", seq = 0, frame = null, coldView, saving = false;
+    let agendaRAF = 0, activeIdx = null, pendingScroll = null, suppressMainScroll = false;
+    const scrollByIdx = new Map();
+    const scrollByRoute = new Map();
+    const currentHistoryIdx = () => (typeof history !== "undefined" && typeof history?.state?.duomuIdx === "number" ? history.state.duomuIdx : null);
+    function cancelAgendaRAF() {
+      if (agendaRAF && typeof cancelAnimationFrame === "function") cancelAnimationFrame(agendaRAF);
+      agendaRAF = 0;
+    }
+    function saveCurrentScroll() {
+      const main = $("#wb-main");
+      if (!main || (!main._key && !main._wbPage)) return;
+      if (cur === messagesPage) return;
+      const snap = onAgenda()
+        ? { route: cur, agenda: agenda.captureState?.() || null }
+        : { route: cur, scrollTop: main.scrollTop || 0 };
+      if (activeIdx !== null) scrollByIdx.set(activeIdx, snap);
+      scrollByRoute.set(cur, snap);
+    }
+    function resolveSavedScroll(id, explicitSaved) {
+      if (explicitSaved && typeof explicitSaved === "object") return explicitSaved;
+      const idx = currentHistoryIdx();
+      if (idx !== null) {
+        const byIdx = scrollByIdx.get(idx);
+        if (byIdx && byIdx.route === id) return byIdx;
+      }
+      const byRoute = scrollByRoute.get(id);
+      return byRoute && byRoute.route === id ? byRoute : null;
+    }
+    function applyPendingScroll(main) {
+      if (!pendingScroll || !main || onAgenda()) return;
+      if (!Number.isFinite(pendingScroll.scrollTop)) return;
+      suppressMainScroll = true;
+      try {
+        main.scrollTop = pendingScroll.scrollTop;
+      } finally {
+        suppressMainScroll = false;
+      }
+    }
+    $("#wb-main")?.addEventListener?.("scroll", () => {
+      if (!suppressMainScroll) pendingScroll = null;
+    }, { passive: true });
     const { messagesPage, completedTasksPage, pages, shell } = window.duomuWorkbenchShell;
     const views = window.duomuWorkbenchViews.mount({ api, esc, ico });
     const switcher = $("#wb-switcher");
@@ -161,7 +202,7 @@
     const review = window.duomuWorkbenchTools.mount({
       api, $, esc, ico, toast, ask, busy, share: SHARE, viewport: app.narrowViewport,
       storage: app.review, item: (id) => agenda.prepare(agendaInputs(), false).items.pending.get(id),
-      module: () => mod(cur), readable, route: () => cur, active: (id) => id === detailID(), goHome, refresh: refreshAgenda,
+      module: () => mod(cur), readable, route: () => cur, active: (id) => id === detailID(), goHome, refresh: runRefreshAgenda,
       read: (id, signal) => api(`/api/super/wb/read/${encodeURIComponent(id)}?human=1`, { signal }),
       send: (m, text) => api("/api/super/say", { body: { text: `来自工作台「${m.title}」的数据：\n\n${text}` } }),
       confirm: views.confirm,
@@ -183,8 +224,15 @@
 
     function pageHTML(m) {
       if (m.embed === "iframe") return views.frameHTML(m, FRAME_SANDBOX, FRAME_ALLOW);
-      const loc = globalThis.DuomuI18n?.locale?.() || undefined;
-      const snap = m.snap_at ? tx("wb.lastSnap", "最近一次快照 {time}", { time: new Date(m.snap_at).toLocaleString(loc, { year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }) }) : "";
+      const locale = globalThis.DuomuI18n?.locale?.() || "";
+      if (!pageHTML._fmt || pageHTML._locale !== locale) {
+        pageHTML._locale = locale;
+        pageHTML._fmt = new Intl.DateTimeFormat(locale || undefined, {
+          year: "numeric", month: "numeric", day: "numeric",
+          hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+        });
+      }
+      const snap = m.snap_at ? tx("wb.lastSnap", "最近一次快照 {time}", { time: pageHTML._fmt.format(new Date(m.snap_at)) }) : "";
       return `<div class="wb-link-card">
         <div class="wb-web-icon">${icon(m)}</div><h1>${esc(m.title)}</h1>
         <p class="muted">${tx("wb.newTabCardDesc", "{host} 在新标签里打开（网站不允许被嵌入时用这种方式）。", { host: esc(host(m.url)) })}</p>
@@ -206,20 +254,34 @@
         return;
       }
       if (today) {
-        if (main._key !== "agenda") { unmountView(); main._key = "agenda"; main.scrollTop = 0; }
-        agenda.show(main, cfg && navigationConfig(cfg), detailID(), cur === completedTasksPage, prepared);
+        let restoreAgenda = null;
+        if (main._key !== "agenda") {
+          unmountView();
+          main._key = "agenda";
+          main._wbPage = cur;
+          main.scrollTop = 0;
+          restoreAgenda = pendingScroll?.agenda || null;
+          pendingScroll = null;
+        }
+        agenda.show(main, cfg && navigationConfig(cfg), detailID(), cur === completedTasksPage, prepared, restoreAgenda);
         return;
       }
       const lang = globalThis.DuomuI18n?.getLang?.() || "zh";
       const key = m ? JSON.stringify([lang, m]) : JSON.stringify([lang, cur, cfg, overview && data?.metrics, overview && data?.moduleMetrics, overview && data?.collie, overview && data?.moduleSummaries]);
-      if (main._key === key) return;
+      if (main._key === key) {
+        if (pendingScroll) applyPendingScroll(main);
+        return;
+      }
       const keepScroll = main._wbPage === cur;
+      const preservedTop = keepScroll ? main.scrollTop : 0;
       unmountView();
       main._key = key;
       main._wbPage = cur;
-      if (!keepScroll) main.scrollTop = 0;
       if (m?.kind === "extension") {
-        views.showExtension(m, main, prefetched);
+        views.showExtension(m, main, prefetched, () => {
+          applyPendingScroll(main);
+          if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => applyPendingScroll(main));
+        });
       } else {
         main.innerHTML = m ? pageHTML(m) : layout.pageHTML(cfg, cur, data || {});
         if (m?.embed === "iframe") frame = views.mountFrame(main, m, enterURL, {
@@ -227,6 +289,14 @@
           menuButton: () => $("#wb-acts [data-menu]"),
           trackOverlay: app.trackOverlay, untrackOverlay: app.untrackOverlay,
         });
+      }
+      if (pendingScroll) {
+        applyPendingScroll(main);
+        if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => applyPendingScroll(main));
+      } else if (keepScroll) {
+        main.scrollTop = preservedTop;
+      } else {
+        main.scrollTop = 0;
       }
     }
     function unmountView() {
@@ -236,12 +306,16 @@
       views.hideExtension();
     }
 
-    async function open(id) {
+    async function open(id, saved = null) {
       if (switcher.open) switcher.close();
       add.close();
       review.closeSnooze();
+      cancelAgendaRAF();
+      saveCurrentScroll();
       const previous = cur;
       cur = id || "";
+      activeIdx = currentHistoryIdx();
+      pendingScroll = resolveSavedScroll(cur, saved);
       const mine = ++seq;
       coldView?.controller.abort();
       coldView = null;
@@ -275,8 +349,12 @@
       }
     }
     function close() {
+      cancelAgendaRAF();
+      saveCurrentScroll();
       seq++;
       cur = "";
+      activeIdx = null;
+      pendingScroll = null;
       coldView?.controller.abort();
       coldView = null;
       if (switcher.open) switcher.close();
@@ -402,15 +480,26 @@
     switcher.addEventListener("click", handleClick);
     function reset() {
       close();
+      scrollByIdx.clear();
+      scrollByRoute.clear();
       cfg = null;
       views.clearCache();
     }
-    function refreshAgenda() {
+    function runRefreshAgenda() {
+      cancelAgendaRAF();
       if (cfg && isOverview()) { render(); return; }
       const today = onAgenda();
       const prepared = agenda.prepare(today ? snapshot() : agendaInputs(), today);
       layout.updateTodayCount(prepared.items.active);
       if (today) agenda.refresh(prepared);
+    }
+    function refreshAgenda() {
+      if (typeof requestAnimationFrame !== "function") { runRefreshAgenda(); return; }
+      if (agendaRAF) return;
+      agendaRAF = requestAnimationFrame(() => {
+        agendaRAF = 0;
+        runRefreshAgenda();
+      });
     }
     function refreshTimers() {
       readouts.refreshTimers?.();

@@ -2,13 +2,20 @@
 // the conversation rows, search, actions and live message history.
 (() => {
   const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
-  const { inboxFilters, shortTime, inboxPlace, inboxShown } = window.duomuExt;
+  const extApi = window.duomuExt;
+  const { inboxFilters, shortTime, inboxPlace } = extApi;
+  const origInboxShown = extApi.inboxShown;
+  const origInboxListRowsHTML = extApi.inboxListRowsHTML;
+  const origInboxHTML = extApi.inboxHTML;
   const { svg: ico } = window.duomuIcons;
   const { channel, aiChannel, listed, unread, atMe, filterCount, chip, chips, rail, channelMenu, search, readAll } = inboxFilters;
   const classic = (key) => inboxFilters.subs.find(([id]) => id === key).slice(1, 3);
   const alert = (c) => !!c.tags?.includes("alert");
   const need = (c) => atMe(c) || (unread(c) && alert(c)) ||
     (classic("dm")[1](c) && c.kind === "dm" && !c.owner && !c.muted);
+  const DEFAULT_WINDOW_SIZE = 80;
+  const WINDOW_STEP = 80;
+
   const getFilters = () => [
     ["need", tx("wb.needLook", "需要看"), need, tx("wb.msgEmptyNeed", "没有需要看的消息")],
     ["all", ...classic(""), tx("inbox.emptyNone", "没有会话")],
@@ -31,6 +38,287 @@
     (key === "pinned" && !hasPinnedFilter(scope)) || (key === "doc" && scope !== channel && scope !== "larkx") ? "need" : filterSpec(key)[0];
   const show = (r, key, scope = channel) => scopeConvs(r, scope).filter(filterSpec(filterFor(r, key, scope))[2]);
   const emptyText = (key) => filterSpec(key)[3];
+
+  const hayCache = new WeakMap();
+  function convHay(c) {
+    const name = c.name || "", chat = c.chat || "", preview = c.preview || "";
+    const cached = hayCache.get(c);
+    if (cached && cached.name === name && cached.chat === chat && cached.preview === preview) return cached.hay;
+    const hay = `${name} ${chat} ${preview}`.toLowerCase();
+    hayCache.set(c, { name, chat, preview, hay });
+    return hay;
+  }
+
+  let shownCache = null;
+  function filterShown(r, scope, key, query = "", matches) {
+    const convs = r?.convs;
+    const active = filterFor(r, key, scope);
+    const q = String(query || "").trim().toLowerCase();
+    const matchSize = matches?.size || 0;
+    if (
+      shownCache &&
+      shownCache.convs === convs &&
+      shownCache.len === (convs?.length || 0) &&
+      shownCache.scope === scope &&
+      shownCache.active === active &&
+      shownCache.q === q &&
+      shownCache.matches === matches &&
+      shownCache.matchSize === matchSize
+    ) {
+      return shownCache.list;
+    }
+    let list = show(r, active, scope);
+    if (q) {
+      list = list.filter((c) => convHay(c).includes(q) || matches?.has(c.id));
+    }
+    shownCache = { convs, len: convs?.length || 0, scope, active, q, matches, matchSize, list };
+    return list;
+  }
+
+  let windowLimit = DEFAULT_WINDOW_SIZE;
+  let windowKey = "";
+  function syncWindow(scope, key, query) {
+    const nextKey = `${scope}|${key}|${String(query || "").trim().toLowerCase()}`;
+    if (nextKey !== windowKey) {
+      windowKey = nextKey;
+      windowLimit = DEFAULT_WINDOW_SIZE;
+    }
+    return windowLimit;
+  }
+  function resetWindow() {
+    windowLimit = DEFAULT_WINDOW_SIZE;
+    windowKey = "";
+  }
+  function expandWindow(step = WINDOW_STEP) {
+    windowLimit += step;
+    return windowLimit;
+  }
+  function getWindowLimit() { return windowLimit; }
+  function moreRowHTML(shownCount, total) {
+    const label = `${tx("common.loadMore", "加载更多")} (${shownCount}/${total})`;
+    return `<li class="wb-messages-more" data-wb-messages-more data-shown="${shownCount}" data-total="${total}"><button type="button" class="btn small ghost" data-wb-messages-load-more>${label}</button></li>`;
+  }
+  function windowedSlice(shown, cur, limit = windowLimit) {
+    let eff = limit;
+    if (cur && shown.length > eff) {
+      const idx = shown.findIndex((c) => c.id === cur);
+      if (idx >= eff) eff = Math.min(shown.length, idx + 20);
+    }
+    const slice = shown.length > eff ? shown.slice(0, eff) : shown;
+    return { slice, total: shown.length, hasMore: shown.length > slice.length };
+  }
+
+  function placeholderConv(r, scope) {
+    const all = listed(r);
+    if (!all.length) return null;
+    if (scope !== channel && scope !== aiChannel && scope !== "github") {
+      return all.find((c) => c.ext === scope) || all[0];
+    }
+    return all[0];
+  }
+
+  if (typeof origInboxShown === "function") {
+    extApi.inboxShown = function workbenchInboxShown(r, scope, sub, query = "", matches, workbench = false) {
+      if (workbench || scope === channel) return filterShown(r, scope, sub, query, matches);
+      return origInboxShown(r, scope, sub, query, matches, workbench);
+    };
+  }
+  if (typeof origInboxListRowsHTML === "function") {
+    extApi.inboxListRowsHTML = function workbenchInboxListRowsHTML(r, cur, scope, sub, query = "", matches, workbench = false) {
+      if (!workbench && scope !== channel) return origInboxListRowsHTML(r, cur, scope, sub, query, matches, workbench);
+      const active = filterFor(r, sub, scope);
+      const limit = syncWindow(scope, active, query);
+      const shown = filterShown(r, scope, active, query, matches);
+      if (!shown.length) {
+        const seed = !String(query || "").trim() ? placeholderConv(r, scope) : null;
+        return origInboxListRowsHTML({ ...r, convs: seed ? [seed] : [] }, cur, scope, active, query, matches, workbench);
+      }
+      const { slice, total, hasMore } = windowedSlice(shown, cur, limit);
+      const html = origInboxListRowsHTML({ ...r, convs: slice }, cur, scope, active, query, matches, workbench);
+      return hasMore ? html + moreRowHTML(slice.length, total) : html;
+    };
+  }
+  if (typeof origInboxHTML === "function") {
+    extApi.inboxHTML = function workbenchInboxHTML(r, cur, detail, scope, sub, opts = {}) {
+      if (!opts?.workbench && scope !== channel) return origInboxHTML(r, cur, detail, scope, sub, opts);
+      const all = listed(r);
+      if (!all.length) return origInboxHTML(r, cur, detail, scope, sub, opts);
+      const active = filterFor(r, sub, scope);
+      const query = String(opts?.query || "");
+      const limit = syncWindow(scope, active, query);
+      const shown = filterShown(r, scope, active, query, opts?.matches);
+      if (!shown.length) {
+        const seed = placeholderConv(r, scope);
+        return origInboxHTML({ ...r, convs: seed ? [seed] : [] }, cur, detail, scope, active, opts);
+      }
+      const { slice, total, hasMore } = windowedSlice(shown, cur, limit);
+      const html = origInboxHTML({ ...r, convs: slice }, cur, detail, scope, active, opts);
+      if (!hasMore) return html;
+      const more = moreRowHTML(slice.length, total);
+      const marker = '</ul></div>\n        </div>\n        <div class="inbox-detail"';
+      const idx = html.indexOf(marker);
+      return idx >= 0 ? html.slice(0, idx) + more + html.slice(idx) : html.replace("</ul></div>", more + "</ul></div>");
+    };
+  }
+
+  function createSearchController({ delayMs = 120, onCommit } = {}) {
+    let composing = false;
+    let timer = null;
+    let raf = 0;
+    let pendingValue = null;
+
+    function cancelScheduled() {
+      if (timer !== null) { clearTimeout(timer); timer = null; }
+      if (raf && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(raf); raf = 0; }
+    }
+    function flush(value) {
+      cancelScheduled();
+      pendingValue = null;
+      onCommit?.(value);
+    }
+    function scheduleFlush(value) {
+      pendingValue = value;
+      if (typeof requestAnimationFrame === "function") {
+        if (raf) cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          const v = pendingValue;
+          pendingValue = null;
+          if (v !== null) onCommit?.(v);
+        });
+      } else {
+        flush(value);
+      }
+    }
+    return {
+      isComposing: () => composing,
+      onCompositionStart() {
+        composing = true;
+        cancelScheduled();
+      },
+      onInput(value, opts = {}) {
+        if (composing || opts.isComposing) return;
+        const next = String(value ?? "");
+        cancelScheduled();
+        if (!next.trim()) {
+          flush(next);
+          return;
+        }
+        timer = setTimeout(() => {
+          timer = null;
+          scheduleFlush(next);
+        }, delayMs);
+      },
+      onCompositionEnd(value) {
+        composing = false;
+        const next = String(value ?? "");
+        cancelScheduled();
+        scheduleFlush(next);
+      },
+      cancel() {
+        composing = false;
+        pendingValue = null;
+        cancelScheduled();
+      },
+    };
+  }
+
+  function parseSingleItem(html) {
+    const box = document.createElement("ul");
+    box.innerHTML = html;
+    return box.firstElementChild;
+  }
+
+  function patchRows(ul, items, moreHTML = "") {
+    if (!ul) return;
+    if (typeof document?.createElement !== "function") {
+      ul.innerHTML = items.map((item) => item.html).join("") + moreHTML;
+      return;
+    }
+    const existingByKey = new Map();
+    for (const child of [...ul.children]) {
+      const key = child._wbConvKey || child.querySelector?.("[data-conv]")?.dataset?.conv;
+      if (key && !existingByKey.has(key)) existingByKey.set(key, child);
+    }
+    const nextNodes = [];
+    const used = new Set();
+    for (const item of items) {
+      const existing = existingByKey.get(item.key);
+      if (existing && existing._wbRowHTML === item.html) {
+        used.add(existing);
+        nextNodes.push(existing);
+      } else {
+        const node = parseSingleItem(item.html);
+        if (node) {
+          node._wbConvKey = item.key;
+          node._wbRowHTML = item.html;
+          nextNodes.push(node);
+        }
+      }
+    }
+    if (moreHTML) {
+      const moreNode = parseSingleItem(moreHTML);
+      if (moreNode) nextNodes.push(moreNode);
+    }
+    for (const child of [...ul.children]) {
+      if (!used.has(child)) child.remove();
+    }
+    for (let i = 0; i < nextNodes.length; i++) {
+      const want = nextNodes[i];
+      const curNode = ul.children[i] || null;
+      if (curNode !== want) ul.insertBefore(want, curNode);
+    }
+  }
+
+  function renderPatchedRows(ul, r, cur, scope, sub, query = "", matches, limit = null) {
+    const active = filterFor(r, sub, scope);
+    const effLimit = limit ?? syncWindow(scope, active, query);
+    const shown = filterShown(r, scope, active, query, matches);
+    if (!shown.length) {
+      const seed = !String(query || "").trim() ? placeholderConv(r, scope) : null;
+      ul.innerHTML = origInboxListRowsHTML({ ...r, convs: seed ? [seed] : [] }, cur, scope, active, query, matches, true);
+      return shown;
+    }
+    const { slice, total, hasMore } = windowedSlice(shown, cur, effLimit);
+    const items = slice.map((c) => ({
+      key: c.id,
+      html: origInboxListRowsHTML({ ...r, convs: [c] }, cur, scope, active, query, matches, true),
+    }));
+    patchRows(ul, items, hasMore ? moreRowHTML(slice.length, total) : "");
+    return shown;
+  }
+
+  function appendMoreRows(ul, r, cur, scope, sub, query = "", matches) {
+    if (!ul || !r) return false;
+    const more = ul.querySelector("[data-wb-messages-more]");
+    if (!more) return false;
+    const active = filterFor(r, sub, scope);
+    const shown = filterShown(r, scope, active, query, matches);
+    const already = Number(more.dataset.shown || 0);
+    if (already >= shown.length) { more.remove(); return false; }
+    const nextLimit = Math.max(already + WINDOW_STEP, expandWindow(WINDOW_STEP));
+    const end = Math.min(shown.length, nextLimit);
+    const batch = shown.slice(already, end);
+    const batchHTML = origInboxListRowsHTML({ ...r, convs: batch }, cur, scope, active, query, matches, true);
+    more.remove();
+    if (typeof document?.createElement === "function") {
+      const box = document.createElement("ul");
+      box.innerHTML = batchHTML;
+      let idx = 0;
+      for (const child of [...box.children]) {
+        const c = batch[idx++];
+        if (c) child._wbConvKey = c.id;
+        ul.append(child);
+      }
+      if (end < shown.length) {
+        const nextMore = parseSingleItem(moreRowHTML(end, shown.length));
+        if (nextMore) ul.append(nextMore);
+      }
+    } else {
+      ul.innerHTML += batchHTML + (end < shown.length ? moreRowHTML(end, shown.length) : "");
+    }
+    return true;
+  }
 
   const channelNames = { larkx: "飞书", wechat: "微信" };
   const stateDefs = {
@@ -76,7 +364,7 @@
         return chip(id, label, n, icons[id], id === active, n && id === "at" ? " attn" : n && !["all", "pinned"].includes(id) ? " info" : "", true);
       });
     const place = inboxPlace(r, scope, active, true);
-    const shown = place.github ? [] : inboxShown(r, scope, active, query, matches, true);
+    const shown = place.github ? [] : filterShown(r, scope, active, query, matches);
     const scopeLabel = place.github ? r?.channels?.github?.label || "GitHub"
       : place.on ? tx("ext.aiHandled", "已交给 AI")
       : (place.ch ? (globalThis.DuomuI18n?.localizeExtLabel?.(place.ch.id, place.ch.label) || place.ch.label) : "");
@@ -102,5 +390,9 @@
       ${channelSync(r?.channel_sync, format)}</div>`;
   }
 
-  window.duomuWorkbenchMessages = { channel, filterFor, show, emptyText, header, alert };
+  window.duomuWorkbenchMessages = {
+    channel, filterFor, show, emptyText, header, alert,
+    filterShown, createSearchController, patchRows, renderPatchedRows, appendMoreRows,
+    resetWindow, expandWindow, getWindowLimit, DEFAULT_WINDOW_SIZE,
+  };
 })();

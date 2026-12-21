@@ -31,7 +31,65 @@
     };
   }
 
+  function arrayFingerprint(list, pick) {
+    if (!Array.isArray(list) || !list.length) return "0";
+    let out = String(list.length);
+    for (let i = 0; i < list.length; i++) out += "\x1f" + pick(list[i]);
+    return out;
+  }
+
+  function reviewFingerprint(reviewMap) {
+    if (!reviewMap || typeof reviewMap !== "object") return "";
+    const keys = Object.keys(reviewMap);
+    if (!keys.length) return "";
+    keys.sort();
+    let out = "";
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i], r = reviewMap[k];
+      out += k + ":" + (r?.state || "") + ":" + (r?.at || 0) + "\x1f";
+    }
+    return out;
+  }
+
+  function textTag(s) {
+    if (typeof s !== "string" || !s) return "0";
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return s.length + ":" + (h >>> 0).toString(36);
+  }
+  const listHash = (arr) => (Array.isArray(arr) && arr.length ? arrayFingerprint(arr, textTag) : "0");
+  const pendingSigOf = (list) => arrayFingerprint(list, (p) => `${p?.id || ""}|${p?.at || ""}|${p?.task || ""}|${textTag(p?.summary)}|${listHash(p?.options)}`);
+  const entriesSigOf = (list) => arrayFingerprint(list, (e) => `${e?.id || ""}|${e?.removed ? 1 : 0}|${e?.role || ""}|${e?.tone || ""}|${e?.ref || ""}|${e?.at || ""}|${e?.ask?.pane || ""}|${e?.ask?.done?.at || ""}|${listHash(e?.ask?.choices)}|${e?.re?.entry || ""}|${textTag(e?.re?.who)}|${textTag(e?.re?.text)}|${listHash(e?.options)}|${e?.check ? 1 : 0}|${textTag(e?.text)}`);
+  const workersSigOf = (list) => arrayFingerprint(list, (w) => `${w?.name || ""}|${w?.ended ? 1 : 0}|${w?.status || ""}|${w?.created_at || ""}`);
+  const timersSigOf = (list) => arrayFingerprint(list, (t) => `${t?.id || ""}|${t?.enabled ? 1 : 0}|${t?.paused ? 1 : 0}|${t?.last_run || ""}|${t?.next_run || ""}|${t?.title || ""}|${textTag(t?.text)}`);
+  const filesSigOf = (list) => arrayFingerprint(list, (f) => `${f?.name || ""}|${f?.closed_at || ""}|${f?.mod || ""}|${textTag(f?.detail)}|${textTag(f?.text)}`);
+
+  let agendaCache = null;
+
   function agendaItems(snapshot, timers, now = new Date(), timeline = true) {
+    const lang = globalThis.DuomuI18n?.getLang?.() || "zh";
+    const nowMs = now instanceof Date ? now.getTime() : Number(now);
+    const sig = [
+      lang,
+      timeline ? "1" : "0",
+      pendingSigOf(snapshot.pending),
+      entriesSigOf(snapshot.entries),
+      workersSigOf(snapshot.workers),
+      timeline ? timersSigOf(timers) : "",
+      reviewFingerprint(snapshot.triageReview),
+    ].join("\x1e");
+    if (
+      agendaCache &&
+      agendaCache.sig === sig &&
+      nowMs >= agendaCache.minValidNowMs &&
+      (agendaCache.nextSnoozeAt === 0 || nowMs < agendaCache.nextSnoozeAt)
+    ) {
+      return agendaCache.result;
+    }
+
     const entries = new Map(snapshot.entries.filter((entry) => !entry.removed).map((entry) => [entry.id, entry]));
     const workers = new Map(snapshot.workers.filter((worker) => !worker.ended).map((worker) => [worker.name, worker]));
     const pending = new Map(snapshot.pending.map((item) => [item.id, decisionItem(item, entries.get(item.id))]));
@@ -63,27 +121,34 @@
         }
       } else if (entry.role === "event" && entry.tone === "error") {
         const refLabel = isDuomuActor(entry.ref) ? "" : compact(entry.ref, 28);
-        rows.push({ at: entry.at, title: titleLine(entry.text), source: refLabel || tx("wb.srcEvent", "Duomu · 事件"), kind: "alert", href: "#/collie?entry=" + encodeURIComponent(entry.id), suggestion: tx("wb.sugAlert", "从对话查看异常记录"), action: tx("wb.view", "查看") });
+        rows.push({ key: "alert:" + entry.id, at: entry.at, title: titleLine(entry.text), source: refLabel || tx("wb.srcEvent", "Duomu · 事件"), kind: "alert", href: "#/collie?entry=" + encodeURIComponent(entry.id), suggestion: tx("wb.sugAlert", "从对话查看异常记录"), action: tx("wb.view", "查看") });
       }
     }
     for (const timer of timeline ? timers : []) {
       const base = { title: timer.title || titleLine(timer.text), href: "#/auto", attrs: ' data-wb-link="auto:timers"' };
-      if (timer.last_run) rows.push({ ...base, at: timer.last_run, sourceKind: "timer_done", source: tx("wb.srcTimerDone", "定时 · 已触发"), kind: "done" });
+      if (timer.last_run) rows.push({ ...base, key: timer.id ? "timer-done:" + timer.id + ":" + timer.last_run : undefined, at: timer.last_run, sourceKind: "timer_done", source: tx("wb.srcTimerDone", "定时 · 已触发"), kind: "done" });
       if (timer.enabled && !timer.paused && timer.next_run) {
-        rows.push({ ...base, at: timer.next_run, kind: "event", sourceKind: "timer", source: tx("wb.srcTimer", "定时"),
+        rows.push({ ...base, key: timer.id ? "timer:" + timer.id + ":" + timer.next_run : undefined, at: timer.next_run, kind: "event", sourceKind: "timer", source: tx("wb.srcTimer", "定时"),
           suggestion: tx("wb.sugTimer", "在定时页查看执行安排"), action: tx("wb.view", "查看") });
       }
     }
     let active = 0;
+    let nextSnoozeAt = 0;
+    let maxExpiredSnoozeAt = -Infinity;
     for (const item of pending.values()) {
       const review = snapshot.triageReview?.[item.id];
       if (review?.state === "done" && Number.isFinite(review.at) && review.at > 0) {
         item.review = review;
         if (timeline) rows.push({ id: item.id, key: "decision:" + item.id, title: item.title, at: review.at, kind: "done", source: tx("wb.srcTriaged", "{source} · 已整理", { source: item.source }), href: itemPath(item.id) });
       } else if (review?.state === "snoozed" && Number.isFinite(review.at) && review.at > 0) {
-        const later = review.at > now.getTime();
-        if (later) item.review = review;
-        else active++;
+        const later = review.at > nowMs;
+        if (later) {
+          item.review = review;
+          if (!nextSnoozeAt || review.at < nextSnoozeAt) nextSnoozeAt = review.at;
+        } else {
+          active++;
+          if (review.at > maxExpiredSnoozeAt) maxExpiredSnoozeAt = review.at;
+        }
         if (timeline) rows.push({ ...item, at: review.at, kind: later ? "snoozed" : "need", tag: later ? tx("wb.tagSnoozed", "稍后") : item.tag,
           href: itemPath(item.id), actionHref: item.href, action: tx("common.open", "打开") });
       } else {
@@ -91,11 +156,18 @@
         if (timeline) rows.push({ ...item, href: itemPath(item.id), actionHref: item.href, action: tx("common.open", "打开") });
       }
     }
-    if (!timeline) return { ordered: [], pending, active };
-    const ordered = rows.map((row) => ({ ...row, date: new Date(row.at) }))
-      .filter((row) => row.title && Number.isFinite(row.date.getTime()))
-      .sort((a, b) => a.date - b.date);
-    return { ordered, pending, active };
+    const result = !timeline
+      ? { ordered: [], pending, active, sig }
+      : {
+          ordered: rows.map((row) => ({ ...row, date: new Date(row.at) }))
+            .filter((row) => row.title && Number.isFinite(row.date.getTime()))
+            .sort((a, b) => a.date - b.date),
+          pending,
+          active,
+          sig,
+        };
+    agendaCache = { sig, nextSnoozeAt, minValidNowMs: maxExpiredSnoozeAt, result };
+    return result;
   }
 
   function dayRows(ordered, extra, start, end, isPlan) {
@@ -119,8 +191,20 @@
     return action === "发布" || action === "发版" ? tx("wb.tagReleased", "已发布") : "";
   }
 
+  let outcomeCache = null;
+
   function outcomeItems(state, files, start, end) {
-    const within = (at) => { const date = new Date(at); return date >= start && date < end; };
+    const lang = globalThis.DuomuI18n?.getLang?.() || "zh";
+    const startMs = start.getTime(), endMs = end.getTime();
+    const sig = [
+      lang, startMs, endMs,
+      filesSigOf(files),
+      pendingSigOf(state.pending),
+      workersSigOf(state.workers),
+      entriesSigOf(state.entries),
+    ].join("\x1e");
+    if (outcomeCache && outcomeCache.sig === sig) return outcomeCache.result;
+    const within = (at) => { const ms = Date.parse(at); return ms >= startMs && ms < endMs; };
     const items = files.filter((file) => within(file.closed_at || file.mod)).map((file) => {
       const lines = String(file.text ?? "").split("\n").map((line) => line.trim()).filter(Boolean);
       const heading = lines.find((line) => /^#\s/.test(line));
@@ -152,7 +236,9 @@
         icon: released ? "package" : concluded ? "list-checks" : "circle-check",
         href: "#/collie?entry=" + encodeURIComponent(entry.id) });
     }
-    return items.filter((item) => item.title).sort((a, b) => new Date(b.at) - new Date(a.at));
+    const result = items.filter((item) => item.title).sort((a, b) => new Date(b.at) - new Date(a.at));
+    outcomeCache = { sig, result };
+    return result;
   }
 
   window.duomuWorkbenchTodayData = { agendaItems, dayRows, outcomeItems, itemPath };
