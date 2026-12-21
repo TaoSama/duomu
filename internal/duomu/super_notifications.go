@@ -358,7 +358,7 @@ func (sp *Super) readyNotices(notices []notice, base string, toPush bool) []noti
 			continue
 		}
 		if slices.ContainsFunc(n.reminderItems, func(p PendingItem) bool { return sp.st.isDeferred(p.ID) }) {
-			items := slices.DeleteFunc(n.reminderItems, func(p PendingItem) bool { return sp.st.isDeferred(p.ID) })
+			items := slices.DeleteFunc(slices.Clone(n.reminderItems), func(p PendingItem) bool { return sp.st.isDeferred(p.ID) })
 			if len(items) == 0 {
 				continue
 			}

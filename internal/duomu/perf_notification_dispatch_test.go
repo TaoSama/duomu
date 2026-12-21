@@ -165,3 +165,20 @@ func TestAPNSAlertDoesNotWaitForBrowserPush(t *testing.T) {
 		t.Fatalf("APNs alert = %+v", got)
 	}
 }
+
+func TestNotificationChannelsFilterDeferredRemindersIndependently(t *testing.T) {
+	now := time.Now()
+	at := now.Add(-2 * remindAge)
+	items := []PendingItem{
+		{ID: "e1", At: at, Summary: "deferred reminder"},
+		{ID: "e2", At: at, Summary: "active reminder"},
+	}
+	sp := &Super{st: &State{Deferred: []string{items[0].ID}}}
+	batch := []notice{{remind: items[0].ID, text: reminderText(items, false), reminderItems: items, reminderAt: now}}
+	for _, toPush := range []bool{false, true} {
+		ready := sp.readyNotices(batch, "", toPush)
+		if len(ready) != 1 || ready[0].remind != "e2" || ready[0].text != reminderText([]PendingItem{{Summary: "active reminder"}}, false) {
+			t.Fatalf("reminder for push=%t = %+v", toPush, ready)
+		}
+	}
+}

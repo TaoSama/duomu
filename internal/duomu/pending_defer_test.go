@@ -187,6 +187,7 @@ func TestDeferPendingSilencesNotificationsAndAutoPick(t *testing.T) {
 		t.Fatalf("daily reminders after transfer: %+v", old)
 	}
 	sp.sendNotificationsNow()
+	sp.notifications.wg.Wait()
 	sent := strings.Join(received(), "\n")
 	if strings.Contains(sent, card.Text) || !strings.Contains(sent, other.Text) || !strings.Contains(sent, worker.Name+" 等你确认") || !strings.Contains(sent, "有 2 件事") {
 		t.Fatalf("queued reminders and notices = %s", sent)
