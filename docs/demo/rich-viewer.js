@@ -32,17 +32,22 @@
     });
   }
 
-  function staticSVG(svg, context = svg) {
+  function staticSVG(svg, context = svg, appearance = null) {
     const copy = svg.cloneNode(true);
     const computed = getComputedStyle(context);
     // SVG images have a separate document and cannot inherit from the chat.
-    for (const [name, value] of Object.entries(window.duomuRichText.palette(computed))) {
+    for (const [name, value] of Object.entries({ ...window.duomuRichText.palette(computed), ...appearance?.palette })) {
       copy.style.setProperty(name, value);
     }
     for (const property of ["color", "font-family", "font-size", "font-weight", "font-style", "letter-spacing"]) {
       copy.style.setProperty(property, computed.getPropertyValue(property));
     }
-    if (svg.classList.contains("rich-svg-light") && document.documentElement.dataset.theme === "dark") {
+    if (appearance) {
+      copy.style.setProperty("color", appearance.color);
+      copy.style.setProperty("font-family", appearance.font);
+    }
+    const dark = appearance?.dark ?? document.documentElement.dataset.theme === "dark";
+    if (svg.classList.contains("rich-svg-light") && dark) {
       copy.style.backgroundColor = computed.getPropertyValue("--logo-bg").trim();
     }
 

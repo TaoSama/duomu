@@ -37,13 +37,6 @@ dialog.sc-sheet::backdrop {
   background: var(--bg);
   flex: none;
 }
-.sc-head-left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  flex: 1;
-}
 .sc-head h2 {
   margin: 0;
   font-size: var(--fs-page);
@@ -53,21 +46,6 @@ dialog.sc-sheet::backdrop {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.sc-theme-pill {
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  padding: 0 9px;
-  border-radius: 999px;
-  background: var(--bg-2);
-  border: var(--bw) solid var(--line);
-  color: var(--t-meta);
-  font-size: var(--fs-small);
-  font-weight: var(--fw-medium);
-  white-space: nowrap;
-  flex: none;
-}
-
 .sc-body {
   display: flex;
   flex: 1;
@@ -111,17 +89,16 @@ dialog.sc-sheet::backdrop {
 .sc-seg {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 3px;
-  padding: 3px;
+  gap: 2px;
+  padding: 2px;
   border-radius: var(--seg-radius);
-  background: var(--bg-2);
-  border: var(--bw) solid var(--line);
+  background: var(--bg-3);
 }
 .sc-seg-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: calc(var(--seg-h) - 2px);
+  min-height: calc(var(--seg-h) - 4px);
   padding: 4px 6px;
   border: 0;
   border-radius: calc(var(--seg-radius) - 2px);
@@ -147,6 +124,11 @@ dialog.sc-sheet::backdrop {
   outline-offset: -2px;
 }
 
+.sc-seg.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.sc-appearance-options { display: grid; gap: 10px; }
+.sc-appearance-row { display: grid; grid-template-columns: 48px minmax(0, 1fr); align-items: center; gap: 6px; }
+.sc-stage-bar:has(.sc-stage-acts > :not([hidden])) { justify-content: flex-end; }
+.sc-stage-bar:not(:has(.sc-stage-acts > :not([hidden]))) { display: none; }
 .sc-seg.cols-4 {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
@@ -178,7 +160,7 @@ dialog.sc-sheet::backdrop {
   text-overflow: ellipsis;
 }
 .sc-slider-row { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
-.sc-slider { flex: 1; width: 100%; height: 4px; accent-color: var(--accent); cursor: pointer; margin: 0; }
+.sc-slider { flex: 1; width: 100%; min-height: var(--input-h); accent-color: var(--accent); cursor: pointer; margin: 0; }
 .sc-slider-bound { font-size: var(--fs-micro); font-family: var(--mono); color: var(--t-meta); font-variant-numeric: tabular-nums; }
 
 .sc-multi-box {
@@ -248,7 +230,7 @@ dialog.sc-sheet::backdrop {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 38px;
+  min-height: var(--input-h);
   padding: 2px 0;
   cursor: pointer;
 }
@@ -341,7 +323,7 @@ dialog.sc-sheet::backdrop {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 26px;
+  min-height: var(--qbar-btn-h);
   padding: 0 8px;
   border: var(--bw) solid var(--line-2);
   border-radius: calc(6px * var(--round));
@@ -400,20 +382,6 @@ dialog.sc-sheet::backdrop {
   font-size: var(--fs-small);
   color: var(--t-meta);
 }
-.sc-stage-tip {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-}
-.sc-stage-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--ok);
-  flex: none;
-}
-
 .sc-png-view {
   width: 100%;
   max-width: 760px;
@@ -434,6 +402,7 @@ dialog.sc-sheet::backdrop {
   font-size: var(--fs-small);
   line-height: 1.45;
 }
+.sc-stage[data-layout="page"] .sc-png-img { border-radius: 0; }
 .sc-png-img {
   display: block;
   width: 100%;
@@ -451,7 +420,6 @@ dialog.sc-sheet::backdrop {
   text-align: center;
   padding: 0 20px;
 }
-.sc-foot-note { font-size: var(--fs-small); color: var(--t-meta); }
 .sc-card-viewport {
   width: 100%;
   flex: none;
@@ -495,12 +463,12 @@ dialog.sc-sheet::backdrop {
   color: var(--t-secondary);
   min-width: 0;
 }
-.sc-eyebrow-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--accent);
-  flex: none;
+.sc-card[data-layout="page"] {
+  border-radius: 0;
+  padding-inline: calc(var(--sc-card-w) * .05 + 10px);
+}
+.sc-card[data-layout="page"] .sc-card-head {
+  border-bottom: 4px double var(--fg-2);
 }
 .sc-card-date {
   flex: none;
@@ -541,6 +509,32 @@ dialog.sc-sheet::backdrop {
   flex-direction: column;
   gap: 6px;
 }
+.sc-card[data-layout="page"] .sc-msg-user {
+  position: relative;
+  align-items: stretch;
+  padding: 0 0 12px 32px;
+  border-bottom: var(--bw) solid var(--line);
+}
+.sc-card[data-layout="page"] .sc-user-bubble {
+  max-width: none;
+  padding: 0;
+  background: transparent;
+}
+.sc-question-stamp {
+  align-self: start;
+  position: absolute;
+  inset: auto auto 12px 0;
+  width: 21px;
+  height: 21px;
+  border: var(--bw) solid var(--sc-stamp);
+  color: var(--sc-stamp);
+  display: grid;
+  place-items: center;
+  font-size: var(--fs-small);
+  font-weight: var(--fw-strong);
+}
+.sc-msg-user:has(.sc-msg-meta) .sc-question-stamp { top: 22px; bottom: auto; }
+.sc-msg-user:not(:has(.sc-msg-meta)) .sc-question-stamp { top: 0; bottom: auto; }
 .sc-msg-duomu {
   display: flex;
   flex-direction: column;
@@ -827,10 +821,8 @@ dialog.sc-sheet::backdrop {
   overflow-wrap: anywhere;
 }
 .sc-user-bubble .sc-quote {
-  background: color-mix(in srgb, var(--user-fg) 12%, transparent);
   color: inherit;
-  border-left-color: currentColor;
-  border-radius: calc(5px * var(--round));
+  border-left-color: var(--line-2);
 }
 .sc-quote-source, .sc-quote-note {
   font-size: var(--fs-small);
@@ -1023,6 +1015,13 @@ dialog.sc-sheet::backdrop {
   background: var(--bg);
   border: var(--bw) solid var(--line);
 }
+.sc-media-preview.sc-svg-preview {
+  margin-inline: auto;
+  max-height: 260px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
 .sc-media-fallback {
   font-size: var(--fs-small);
   color: var(--t-meta);
@@ -1044,59 +1043,44 @@ dialog.sc-sheet::backdrop {
   color: var(--user-fg);
 }
 
-/* Brand colophon footer */
+/* Brand signature */
 .sc-brand-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
   margin-top: 18px;
   padding-top: 12px;
   border-top: var(--bw) solid var(--line);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  color: var(--t-secondary);
+  font-size: var(--fs-small);
+  font-weight: var(--fw-medium);
 }
-.sc-brand-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
+.sc-brand-mark { display: grid; }
+.sc-brand-mark svg { width: 16px; height: 16px; stroke: none; }
+.sc-card[data-layout="page"] .sc-brand-foot {
+  justify-content: flex-start;
+  border-top: 4px double var(--fg-2);
 }
-.sc-brand-mark {
-  width: 22px;
-  height: 22px;
-  border-radius: calc(6px * var(--round));
-  border: var(--bw) solid var(--line);
-  background: var(--bg);
-  display: grid;
-  place-items: center;
-  flex: none;
+.sc-card[data-layout="page"] .sc-table-wrap {
+  border: 0;
+  border-radius: 0;
+  border-block: var(--bw) solid var(--fg-2);
 }
-.sc-brand-mark svg {
-  width: 16px;
-  height: 16px;
-  stroke: none;
-}
-.sc-brand-name {
-  font-size: var(--fs-meta);
-  font-weight: var(--fw-strong);
-  color: var(--fg);
-}
-.sc-brand-sub {
-  font-size: var(--fs-tiny);
-  color: var(--t-meta);
-}
+.sc-card[data-layout="page"] .sc-table tbody td { border-bottom: 0; }
 
 /* ─── footer bar ─── */
 .sc-foot {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 10px;
   padding: 10px 16px;
   border-top: var(--bw) solid var(--line);
   background: var(--bg);
   flex: none;
 }
-.sc-foot-left, .sc-foot-acts {
+.sc-foot-acts {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1140,11 +1124,14 @@ dialog.sc-sheet::backdrop {
   .sc-stage {
     order: -1;
     flex: none;
-    overflow: visible;
+    max-height: calc(var(--vh, 100dvh) * .51);
+    overflow-y: auto;
+    overscroll-behavior: auto;
     padding: 12px max(12px, env(safe-area-inset-right)) 14px max(12px, env(safe-area-inset-left));
     gap: 10px;
   }
-  .sc-stage-top { position: static; padding: 0; border-bottom: 0; }
+  .sc-stage-top { top: -12px; padding: 8px 0; border-bottom: 0; }
+  .sc-png-view { flex: none; }
   .sc-card-viewport, .sc-png-view { padding: 0; }
   .sc-png-meta { padding: 0; }
   .sc-controls {
@@ -1159,9 +1146,6 @@ dialog.sc-sheet::backdrop {
     flex-wrap: wrap;
     gap: 8px;
     padding: 10px max(12px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
-  }
-  .sc-foot-left {
-    flex: 0 0 auto;
   }
   .sc-foot-acts {
     flex: 1 1 auto;
@@ -1179,7 +1163,7 @@ dialog.sc-sheet::backdrop {
     min-height: 44px;
     padding: 6px 8px;
   }
-  .sc-toggle {
+  .sc-toggle, .sc-slider {
     min-height: 44px;
   }
   .sc-multi-item {

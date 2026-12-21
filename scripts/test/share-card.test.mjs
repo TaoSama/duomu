@@ -29,6 +29,7 @@ function createMockCanvas() {
     clip() { ops.push(["clip"]); },
     fill() { ops.push(["fill", this.fillStyle]); },
     stroke() { ops.push(["stroke", this.strokeStyle]); },
+    strokeRect(x, y, w, h) { ops.push(["strokeRect", x, y, w, h, this.strokeStyle]); },
     fillRect(x, y, w, h) { ops.push(["fillRect", x, y, w, h, this.fillStyle]); },
     fillText(text, x, y) { ops.push(["fillText", String(text), x, y, this.fillStyle]); },
     drawImage() { ops.push(["drawImage"]); },
@@ -508,13 +509,11 @@ test("supports all 4 Duomu skins x light/dark, bilingual labels, scale clamp, SV
       const pal = T.resolvePalette(app);
       assert.ok(pal.bg && pal.fg && pal.accent && pal.redactBg);
       assert.match(T.buildFilename(app), new RegExp(`^duomu-share-\\d{8}-\\d{4}-${skin}-${theme}\\.png$`));
-      assert.match(T.formatAppearanceBadge(app), theme === "dark" ? /深色/ : /浅色/);
     }
   }
 
-  // English badge
   const en = loadShareCard({ lang: "en", skin: "kami", theme: "dark" });
-  assert.equal(en.T.formatAppearanceBadge(en.T.getActiveAppearance()), "Kami · Dark");
+  assert.equal(en.ctx.DuomuI18n.t("shareCard.layoutPage"), "Print page");
 
   // Safari 16M pixel area clamp
   assert.equal(en.T.pickSafeScale(648, 1000, 2), 2);
@@ -1155,4 +1154,90 @@ test("share bold preserves literal single asterisks and nested emphasis", async 
       assert.ok(segments.every((segment) => segment.kind === "bold"), example);
     }
   });
+});
+
+test("share layout, surface, theme and reading font remain independent in Canvas", () => {
+  const { T } = loadShareCard({ theme: "dark" });
+  const target = { id: "a", role: "collie", text: "| A | B |\n|---|---|\n| x | y |" };
+  const user = { id: "q", role: "user", text: "A question" };
+  const bundle = T.resolveContextBundle({ target, entries: [user, target] });
+  const model = T.buildRenderModel(bundle, { cardWidth: 600 });
+  const app = T.getActiveAppearance();
+  const page = T.resolvePalette(app, { layout: "page", tone: "light", pageSurface: "cream", pageFont: "serif" });
+  const bright = T.resolvePalette(app, { layout: "page", tone: "light", pageSurface: "white" });
+  const frame = T.resolvePalette(app, { layout: "frame", tone: "follow", frameSurface: "aurora" });
+  const pure = T.resolvePalette(app, { layout: "frame", tone: "follow", frameSurface: "plain" });
+  assert.equal(page.theme, "light");
+  assert.equal(frame.theme, "dark");
+  assert.notEqual(page.cardBg, bright.cardBg);
+  assert.match(page.sans, /Songti/);
+  assert.notEqual(frame.stageBg, pure.stageBg);
+
+  const draw = (pal) => {
+    const canvas = createMockCanvas();
+    T.renderShareCanvas(model, pal, { createCanvas: () => canvas });
+    return canvas;
+  };
+  const printed = draw(page);
+  const framed = draw(frame);
+  assert.equal(printed.width, 1200);
+  assert.equal(pure.stagePad, 0);
+  assert.ok(framed.width > printed.width);
+  assert.ok(printed._ops.some(([op, value]) => op === "fillText" && value === "问"));
+  assert.ok(framed._ops.some(([op, value]) => op === "fill" && value === frame.userBg));
+  assert.ok(!printed._ops.some(([op, value]) => op === "fillText" && /本地/.test(value)));
+});
+
+test("trim recovery masks generic inline-code values and fallback titles before shortening", () => {
+  const { T } = loadShareCard();
+  const target = { id: "a", role: "collie", text: "`GET /draft/" + "example".repeat(9) + "`\n\n| Token |\n| --- |\n| hiddenvalue |\n\nuser@example.org" };
+  const bundle = T.resolveContextBundle({ target, entries: [target] });
+  const opts = { editMode: "trim", includeDeleted: true, deletedIds: new Set(["a-0", "eyebrow"]) };
+  const base = T.buildRenderModel(bundle, opts);
+  for (const rid of T.editableLeafRids(base)) opts.deletedIds.add(rid);
+  const html = (sanitize) => T.buildDomCardHtml(T.buildRenderModel(bundle, { ...opts, sanitize }), T.resolvePalette());
+  assert.match(html(false), /GET \/draft/);
+  assert.match(html(true), /•••/);
+  assert.match(html(false), /hiddenvalue|user@example/);
+  assert.doesNotMatch(html(true), /GET \/draft|hiddenvalue|user@example/);
+});
+
+test("anonymous share hides chat citation timestamps in the fallback title and Canvas", () => {
+  const { T } = loadShareCard();
+  const user = { id: "q", role: "user", text: "[引用 1] 聊天消息 e42 · Someone · 15:17\n> Excerpt\n\nQuestion" };
+  const target = { id: "a", role: "collie", text: "Answer" };
+  const bundle = T.resolveContextBundle({ target, entries: [user, target] });
+  const model = T.buildRenderModel(bundle, { hideUser: true });
+  const canvas = createMockCanvas();
+  T.renderShareCanvas(model, T.resolvePalette(), { createCanvas: () => canvas });
+  assert.ok(canvas._ops.some(([op, value]) => op === "fillText" && value === "Excerpt"));
+  assert.doesNotMatch(JSON.stringify(canvas._ops), /15:17|Someone/);
+  assert.doesNotMatch(T.buildDomCardHtml(model, T.resolvePalette()), /15:17|Someone/);
+});
+
+test("theme SVG capture receives the export palette and paints the loaded image", async () => {
+  const { T, ctx } = loadShareCard();
+  let themed;
+  ctx.duomuRichText = { safeSVG: () => ({}) };
+  ctx.duomuRichViewer = { staticSVG: (_svg, _context, appearance) => {
+    themed = appearance;
+    return '<svg viewBox="0 0 240 80"><rect fill="var(--bg-2)" width="240" height="80"/></svg>';
+  } };
+  ctx.Image = class {
+    naturalWidth = 480;
+    naturalHeight = 160;
+    set src(value) { this.value = value; queueMicrotask(() => this.onload()); }
+  };
+  const target = { id: "a", role: "collie", text: '```svg\n<svg viewBox="0 0 240 80"><rect width="240" height="80"/></svg>\n```' };
+  const bundle = T.resolveContextBundle({ target, entries: [target] });
+  T.state.bundle = bundle;
+  const model = T.buildRenderModel(bundle, { sanitize: true });
+  const pal = T.resolvePalette(T.getActiveAppearance(), { layout: "page", tone: "dark", pageSurface: "charcoal" });
+  await T.captureMediaForModel(model, pal);
+  assert.equal(themed.palette["--bg-2"], pal.bg2);
+  assert.equal(themed.palette["--fg"], pal.fg);
+  assert.equal(themed.dark, true);
+  const canvas = createMockCanvas();
+  T.renderShareCanvas(model, pal, { mediaMap: T.state.mediaCache, createCanvas: () => canvas });
+  assert.ok(canvas._ops.some(([op]) => op === "drawImage"));
 });

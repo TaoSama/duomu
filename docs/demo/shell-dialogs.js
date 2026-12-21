@@ -351,16 +351,58 @@
 </dialog>
 <dialog id="share-card-modal" class="sc-sheet" closedby="any" aria-labelledby="sc-modal-title">
   <header class="sc-head">
-    <div class="sc-head-left">
-      <h2 id="sc-modal-title" data-i18n="shareCard.modalTitle">生成回复分享图</h2>
-      <span class="sc-theme-pill" id="sc-theme-pill"></span>
-    </div>
+    <h2 id="sc-modal-title" data-i18n="shareCard.modalTitle">生成回复分享图</h2>
     <button type="button" class="icon-btn" id="sc-modal-close" autofocus data-i18n-aria="shareCard.modalCloseAria" data-i18n-title="common.closeEsc" aria-label="关闭分享图弹窗" title="关闭 (Esc)">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
     </button>
   </header>
   <div class="sc-body">
     <aside class="sc-controls" data-i18n-aria="shareCard.modalTitle" aria-label="生成回复分享图">
+      <div class="sc-group sc-appearance">
+        <div class="sc-appearance-row">
+          <span class="sc-label" data-i18n="shareCard.layoutLabel">版式</span>
+          <div class="sc-seg cols-2" role="group" data-i18n-aria="shareCard.layoutLabel" aria-label="版式">
+            <button type="button" class="sc-seg-btn" data-sc-appearance="layout" value="page" aria-pressed="false" data-i18n="shareCard.layoutPage">宽版印页</button>
+            <button type="button" class="sc-seg-btn" data-sc-appearance="layout" value="frame" aria-pressed="false" data-i18n="shareCard.layoutFrame">柔雾画框</button>
+          </div>
+        </div>
+        <div class="sc-appearance-row">
+          <span class="sc-label" data-i18n="shareCard.toneLabel">明暗</span>
+          <div class="sc-seg" role="group" data-i18n-aria="shareCard.toneLabel" aria-label="明暗">
+            <button type="button" class="sc-seg-btn" data-sc-appearance="tone" value="follow" aria-pressed="false" data-i18n="shareCard.toneFollow">跟随界面</button>
+            <button type="button" class="sc-seg-btn" data-sc-appearance="tone" value="light" aria-pressed="false" data-i18n="shareCard.toneLight">浅色</button>
+            <button type="button" class="sc-seg-btn" data-sc-appearance="tone" value="dark" aria-pressed="false" data-i18n="shareCard.toneDark">深色</button>
+          </div>
+        </div>
+        <div class="sc-appearance-options" id="sc-page-options" hidden>
+        <div class="sc-appearance-row">
+          <span class="sc-label" data-i18n="shareCard.surfaceLabel">底色</span>
+          <div class="sc-seg" role="group" data-i18n-aria="shareCard.surfaceLabel" aria-label="底色">
+            <button type="button" class="sc-seg-btn" data-sc-appearance="pageSurface" value="white" aria-pressed="false" data-i18n="shareCard.surfaceWhite">宣纸白</button>
+            <button type="button" class="sc-seg-btn" data-sc-appearance="pageSurface" value="cream" aria-pressed="false" data-i18n="shareCard.surfaceCream">暖米</button>
+            <button type="button" class="sc-seg-btn" data-sc-appearance="pageSurface" value="charcoal" aria-pressed="false" data-i18n="shareCard.surfaceCharcoal">石墨</button>
+          </div>
+        </div>
+        <div class="sc-appearance-row">
+          <span class="sc-label" data-i18n="shareCard.fontLabel">字体</span>
+          <div class="sc-seg cols-2" role="group" data-i18n-aria="shareCard.fontLabel" aria-label="字体">
+            <button type="button" class="sc-seg-btn" data-sc-appearance="pageFont" value="sans" aria-pressed="false" data-i18n="shareCard.fontSans">无衬线</button>
+            <button type="button" class="sc-seg-btn" data-sc-appearance="pageFont" value="serif" aria-pressed="false" data-i18n="shareCard.fontSerif">宋体</button>
+          </div>
+        </div>
+        </div>
+        <div class="sc-appearance-options" id="sc-frame-options">
+        <div class="sc-appearance-row">
+          <span class="sc-label" data-i18n="shareCard.surfaceLabel">底色</span>
+          <div class="sc-seg cols-2" role="group" data-i18n-aria="shareCard.surfaceLabel" aria-label="底色">
+            <button type="button" class="sc-seg-btn" data-sc-appearance="frameSurface" value="plain" aria-pressed="false" data-i18n="shareCard.surfacePlain">纯净</button>
+            <button type="button" class="sc-seg-btn" data-sc-appearance="frameSurface" value="mist" aria-pressed="false" data-i18n="shareCard.surfaceMist">柔雾灰</button>
+            <button type="button" class="sc-seg-btn" data-sc-appearance="frameSurface" value="paper" aria-pressed="false" data-i18n="shareCard.surfacePaper">暖宣纸</button>
+            <button type="button" class="sc-seg-btn" data-sc-appearance="frameSurface" value="aurora" aria-pressed="false" data-i18n="shareCard.surfaceAurora">淡岚光</button>
+          </div>
+        </div>
+        </div>
+      </div>
       <div class="sc-group">
         <div class="sc-label"><span data-i18n="shareCard.ctxLabel">上下文范围</span></div>
         <div class="sc-seg" id="sc-context-seg" role="group" data-i18n-aria="shareCard.ctxLabel" aria-label="上下文范围">
@@ -381,8 +423,7 @@
         </div>
         <label class="sc-toggle">
           <span class="sc-toggle-txt">
-            <span class="sc-toggle-title" data-i18n="shareCard.optEyebrow">显示话题眉标</span>
-            <span class="sc-toggle-sub" data-i18n="shareCard.optEyebrowSub">在卡片顶部标出当前对话主题</span>
+            <span class="sc-toggle-title" data-i18n="shareCard.optEyebrow">显示话题</span>
           </span>
           <span class="sc-switch">
             <input type="checkbox" id="sc-opt-eyebrow" checked>
@@ -412,7 +453,6 @@
         <label class="sc-toggle" id="sc-hide-user-row">
           <span class="sc-toggle-txt">
             <span class="sc-toggle-title" data-i18n="shareCard.optHideUser">隐藏提问者与时间</span>
-            <span class="sc-toggle-sub" data-i18n="shareCard.optHideUserSub">匿名展示提问者并隐去时间标识</span>
           </span>
           <span class="sc-switch">
             <input type="checkbox" id="sc-opt-hide-user">
@@ -429,25 +469,23 @@
             <span class="sc-switch-track"></span>
           </span>
         </label>
-        <div class="sc-redact-bar">
-          <span id="sc-trim-counter" data-i18n="shareCard.trimIdle">未删减段落，点「删减段落」可移除多余内容</span>
+        <div class="sc-redact-bar" hidden>
+          <span id="sc-trim-counter"></span>
           <span class="sc-redact-bar-acts">
             <button type="button" class="sc-link-btn" id="sc-trim-reset" disabled data-i18n="shareCard.trimReset">还原全部</button>
           </span>
         </div>
-        <div class="sc-redact-bar">
-          <span id="sc-redact-counter" data-i18n="shareCard.redactIdle">未局部打码，点「局部打码」可涂遮区块</span>
+        <div class="sc-redact-bar" hidden>
+          <span id="sc-redact-counter"></span>
           <span class="sc-redact-bar-acts">
             <button type="button" class="sc-link-btn" id="sc-redact-reset" disabled data-i18n="shareCard.redactReset">重置</button>
           </span>
         </div>
       </div>
       <div class="sc-group">
-        <div class="sc-label"><span data-i18n="shareCard.stampLabel">品牌底栏</span></div>
         <label class="sc-toggle">
           <span class="sc-toggle-txt">
             <span class="sc-toggle-title" data-i18n="shareCard.optStamp">显示 Duomu 底栏</span>
-            <span class="sc-toggle-sub" data-i18n="shareCard.optStampSub">极简标识，纯本地生成无外链</span>
           </span>
           <span class="sc-switch">
             <input type="checkbox" id="sc-opt-stamp" checked>
@@ -464,7 +502,6 @@
           <button type="button" class="sc-seg-btn" data-sc-mode="redact" role="tab" aria-selected="false" data-i18n="shareCard.modeRedact">局部打码</button>
         </div>
         <div class="sc-stage-bar">
-          <span class="sc-stage-tip"><span id="sc-stage-tip-text" data-i18n="shareCard.previewStageHint">纯本地绘制 2× 高清 PNG，已删减内容已紧致重排</span></span>
           <span class="sc-stage-acts">
             <button type="button" class="sc-link-btn" id="sc-stage-trim-reset" hidden data-i18n="shareCard.trimReset">还原全部</button>
             <button type="button" class="sc-link-btn" id="sc-stage-redact-reset" hidden data-i18n="shareCard.redactReset">重置</button>
@@ -484,9 +521,6 @@
     </div>
   </div>
   <footer class="sc-foot">
-    <div class="sc-foot-left">
-      <span class="sc-foot-note" data-i18n="shareCard.localFooter">纯前端本地渲染，内容不上传服务器</span>
-    </div>
     <div class="sc-foot-acts">
       <button type="button" class="btn small" id="sc-download-btn">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>

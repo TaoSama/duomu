@@ -1,6 +1,6 @@
 /* Duomu — Pure-Local Reply Share Card Studio (zero external dependencies)
    Renders Duomu replies into 2x Retina PNGs entirely in the browser via Canvas 2D,
-   with auto-sanitization, click-to-redact pixel masking, 4-skin x light/dark sync,
+   with auto-sanitization, click-to-redact pixel masking, two export layouts with independent light/dark appearance,
    Duomu rich-block rendering (kpi, timeline, callout, tables, code, math, details,
    mermaid/svg/image capture with clean fallback), and Safari-safe clipboard copy. */
 (() => {
@@ -146,16 +146,6 @@
     return { skin, theme, isDark: theme === "dark" };
   }
 
-  function formatAppearanceBadge(app) {
-    const skinLabel = app.skin === "default"
-      ? tx("prefs.skinDefault", "默认")
-      : app.skin === "codex" ? "Codex"
-      : app.skin === "linear" ? "Linear"
-      : "Kami";
-    const themeLabel = app.isDark ? tx("prefs.themeDark", "深色") : tx("prefs.themeLight", "浅色");
-    return `${skinLabel} · ${themeLabel}`;
-  }
-
   let colorProbeEl = null;
   function resolveCssColor(expr, fallback) {
     if (typeof document === "undefined" || !document.body || typeof getComputedStyle !== "function") {
@@ -178,12 +168,25 @@
     }
   }
 
-  function resolvePalette(appOpt = null) {
-    const app = appOpt || getActiveAppearance();
+  const PAGE_SURFACES = {
+    white: ["#f8f7f3", "#1e1e1d"],
+    cream: ["#f8efdf", "#241f1b"],
+    charcoal: ["#ecedec", "#151617"],
+  };
+  const FRAME_SURFACES = {
+    mist: [["#e9edf1", "#dbe4ea"], ["#262b33", "#1a2027"]],
+    paper: [["#f3ede1", "#ece1d0"], ["#302820", "#241e1a"]],
+    aurora: [["#e9e8f5", "#dcebea"], ["#262539", "#1a2b2d"]],
+  };
+
+  function resolvePalette(active = getActiveAppearance(), options = {}) {
+    const theme = options.tone === "light" || options.tone === "dark" ? options.tone : active.theme;
+    const app = { ...active, theme, isDark: theme === "dark" };
+    const followsTheme = theme === getActiveAppearance().theme;
     const preset = SKIN_PRESETS[app.skin] || SKIN_PRESETS.default;
     const base = { ...preset[app.theme] };
 
-    if (typeof document !== "undefined" && document.documentElement && typeof getComputedStyle === "function") {
+    if (followsTheme && typeof getComputedStyle === "function") {
       try {
         const rootStyle = getComputedStyle(document.documentElement);
         const map = [
@@ -218,14 +221,44 @@
       base.round = preset.round;
     }
 
+    const codeColors = {
+      c: base.fg3, k: base.danger, fn: base.hlFn, ty: base.info, s: base.ok,
+      n: base.attn, pr: base.info, m: base.attn, add: base.ok, del: base.danger,
+    };
     base.syntax = Object.fromEntries(syntaxClasses.map((cls) => [
-      cls, resolveCssColor("var(--hl-" + cls + ")", { add: base.ok, del: base.danger, k: base.info, fn: base.hlFn }[cls] || base.codeFg),
+      cls, followsTheme ? resolveCssColor("var(--hl-" + cls + ")", codeColors[cls]) : codeColors[cls],
     ]));
+    const page = options.layout === "page";
+    const index = app.isDark ? 1 : 0;
+    const paper = PAGE_SURFACES[options.pageSurface] || PAGE_SURFACES.white;
+    const frame = options.frameSurface === "plain" ? null : FRAME_SURFACES[options.frameSurface] || FRAME_SURFACES.mist;
+    const mix = (ink, ratio, fallback) => resolveCssColor(
+      `color-mix(in oklab, ${ink} ${ratio}%, ${base.bg})`, fallback,
+    );
+
+    base.page = page;
+    base.stagePad = page || !frame ? 0 : STAGE_PAD;
+    base.stageStops = base.stagePad ? frame[index] : null;
+    if (page) {
+      base.bg = paper[index];
+      base.bg2 = mix(base.fg, 5, app.isDark ? "#292826" : "#eeebe5");
+      base.bg3 = mix(base.fg, 10, app.isDark ? "#32312f" : "#e7e3dc");
+      base.line = mix(base.fg, 16, app.isDark ? "#494742" : "#d0cbc2");
+      base.line2 = mix(base.fg, 24, app.isDark ? "#5e5b55" : "#bbb5ab");
+      base.codeBg = base.bg2;
+      base.stamp = app.isDark ? "#ed9b86" : "#9b4031";
+      base.round = 0.35;
+      base.sans = options.pageFont === "serif"
+        ? '"Songti SC", "Source Han Serif SC", "Noto Serif CJK SC", "Noto Serif SC", SimSun, Georgia, serif'
+        : SKIN_PRESETS.default.sans;
+    }
     base.marker ||= base.fg3;
-    base.stageBg = base.bg2;
+    base.stageBg = base.stageStops?.[0] || base.bg;
     base.cardBg = base.bg;
-    base.redactBg = resolveCssColor("color-mix(in srgb, var(--fg) 10%, var(--bg))", app.isDark ? "#242429" : "#e5e5e1");
-    base.redactStripe = resolveCssColor("color-mix(in srgb, var(--fg) 16%, var(--bg))", app.isDark ? "#2e2e35" : "#d8d8d3");
+    base.userBg = page ? base.bg : mix(base.fg, 8, app.isDark ? "#232327" : "#eeeff1");
+    base.userFg = page ? base.fg2 : base.fg;
+    base.redactBg = mix(base.fg, 10, app.isDark ? "#242429" : "#e5e5e1");
+    base.redactStripe = mix(base.fg, 16, app.isDark ? "#2e2e35" : "#d8d8d3");
     base.redactFg = base.fg2;
     base.skin = app.skin;
     base.theme = app.theme;
@@ -987,9 +1020,16 @@
      ────────────────────────────────────────────────────────────────────────── */
   const entryIdOf = (e) => String(e?.id || e?.client_id || "").trim();
 
-  function snippetOf(entry) {
-    const raw = String(entry?.text || "").replace(/\r\n?/g, "\n");
-    const clean = stripFencedCodeBlocks(raw, " [code] ")
+  function snippetOf(entry, sanitize = false) {
+    let raw = String(entry?.text || "").replace(/\r\n?/g, "\n");
+    if (entry?.role === "user") {
+      const { body } = stripUserAttachHeader(raw);
+      const sent = window.duomuFileQuotes?.parseSent(body.trimStart());
+      if (sent?.quotes.length) raw = sent.text.trim() || sent.quotes[0].snippet;
+    }
+    raw = stripFencedCodeBlocks(raw, " [code] ");
+    if (sanitize) raw = plainSummary(raw);
+    const clean = raw
       .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
       .replace(/[#>*`*_~]/g, "")
       .replace(/\s+/g, " ")
@@ -1069,7 +1109,8 @@
     const defaultMultiIds = candidates.map(entryIdOf).filter((id) => defaultMultiSet.has(id));
 
     const topicRaw = String(ctx?.topic || ctx?.thread?.title || target.topic || "").trim();
-    const fallbackTopic = snippetOf(byId.get(withQIds[0]) || target);
+    const topicEntry = byId.get(withQIds[0]) || target;
+    const fallbackTopic = snippetOf(topicEntry);
     const topic = topicRaw || (fallbackTopic && fallbackTopic !== "…" ? fallbackTopic : tx("shareCard.defaultTopic", "对话摘录"));
 
     return {
@@ -1081,6 +1122,7 @@
       replyOnlyIds: [targetId],
       defaultMultiIds,
       topic,
+      topicEntry: topicRaw ? null : topicEntry,
       assistantName: String(ctx?.assistantName || "Duomu").trim() || "Duomu",
       userLabel: String(ctx?.userLabel || tx("shareCard.userSelf", "我")).trim() || tx("shareCard.userSelf", "我"),
       msgEl: ctx?.msgEl || null,
@@ -1207,7 +1249,7 @@
     }
     const latest = bundle.byId.get(ids[ids.length - 1]) || bundle.target;
     return {
-      topic: bundle.topic,
+      topic: opts.sanitize && bundle.topicEntry ? snippetOf(bundle.topicEntry, true) : bundle.topic,
       dateText: opts.hideUser ? "" : formatTimestamp(latest?.at),
       showEyebrow: opts.showEyebrow !== false && (opts.includeDeleted || !deletedIds.has("eyebrow")),
       hideUser: !!opts.hideUser,
@@ -1441,8 +1483,13 @@
     return mediaTypeTitle(blk.mediaKind || blk.type, "");
   }
 
+  function plainSummary(raw) {
+    const plain = sanitizePlainText(raw, true);
+    return sanitizePlainText(tokenizeInline(plain, true).map((token) => token.text ?? " ").join(""), true);
+  }
+
   function removedStubHtml(rid, summary, san) {
-    const plain = sanitizePlainText(String(summary || ""), san).replace(/\s+/g, " ").trim();
+    const plain = (san ? plainSummary(summary) : String(summary || "")).replace(/\s+/g, " ").trim();
     const chars = Array.from(plain);
     const short = chars.length > 18 ? chars.slice(0, 18).join("") + "…" : plain;
     return `<div class="sc-removed-stub" data-restore-id="${esc(rid)}" tabindex="0" role="button">
@@ -1456,7 +1503,10 @@
     const red = model.redactedIds;
     const del = model.deletedIds || new Set();
     const trim = model.editMode === "trim";
-    if (blk.rid && del.has(blk.rid)) return trim ? removedStubHtml(blk.rid, blockSummary(blk), san) : "";
+    if (blk.rid && del.has(blk.rid)) {
+      const summary = san && blk.type === "image" ? tx("shareCard.imageLabel", "图片") : blockSummary(blk);
+      return trim ? removedStubHtml(blk.rid, summary, san) : "";
+    }
     const rAttr = (rid) => {
       const isR = red.has(rid);
       return `data-rid="${esc(rid)}" tabindex="0" role="button" aria-pressed="${isR}" data-trim-tip="${esc(tx("shareCard.trimHoverTip", "点击移除"))}"${isR ? ` data-redact-label="${esc(redactLabel())}"` : ""}`;
@@ -1525,8 +1575,12 @@
         + ' style="text-align:' + blk.align[ci] + '">' + text + '</' + tag + '>';
       const head = blk.align.map((_, ci) => cell("th", renderInlineHtml(blk.headers[ci], san), ci)).join("");
       const rows = blk.rows.map((r) => {
-        if (del.has(r.rid)) return trim ? '<tr class="sc-removed-cell"><td colspan="' + blk.align.length
-          + '">' + removedStubHtml(r.rid, blockSummary(r), san) + '</td></tr>' : "";
+        if (del.has(r.rid)) {
+          if (!trim) return "";
+          const summary = r.cells.map((value, ci) => shouldMaskTableCell(blk, r, ci, san) ? "•••" : value).join(" · ");
+          return '<tr class="sc-removed-cell"><td colspan="' + blk.align.length
+            + '">' + removedStubHtml(r.rid, summary, san) + '</td></tr>';
+        }
         const cells = blk.align.map((_, ci) => cell("td", shouldMaskTableCell(blk, r, ci, san)
           ? '<span class="sc-sens-mask" aria-label="masked">•••</span>' : renderInlineHtml(r.cells[ci], san), ci)).join("");
         return '<tr class="' + rCls(r.rid) + '" ' + rAttr(r.rid) + '>' + cells + '</tr>';
@@ -1565,6 +1619,11 @@
       const title = mediaTypeTitle(blk.mediaKind, safeTitle);
       const badge = blk.mediaKind.toUpperCase();
       const captured = !red.has(blk.rid) ? lookupCapturedMedia(mediaMap, blk.mediaKey, san) : null;
+      if (blk.mediaKind === "svg" && captured?.src) {
+        return `<div class="${rCls(blk.rid)}" ${rAttr(blk.rid)}>
+          <img class="sc-media-preview sc-svg-preview" src="${esc(captured.src)}" alt="${esc(title)}">
+        </div>`;
+      }
       return `<div class="${rCls(blk.rid, "sc-media-card")}" ${rAttr(blk.rid)}>
         <div class="sc-media-head"><span>${esc(title)}</span><span class="sc-media-badge">${esc(badge)}</span></div>
         ${captured?.src
@@ -1598,7 +1657,7 @@
       ${model.showEyebrow
         ? (del.has("eyebrow") && trim
           ? removedStubHtml("eyebrow", model.topic, model.sanitize)
-          : `<div class="sc-blk sc-eyebrow${red.has("eyebrow") ? " is-redacted" : ""}" data-rid="eyebrow" tabindex="0" role="button" aria-pressed="${red.has("eyebrow")}" data-trim-tip="${esc(tx("shareCard.trimHoverTip", "点击移除"))}"${red.has("eyebrow") ? ` data-redact-label="${esc(redactLabel())}"` : ""}><span class="sc-eyebrow-dot" aria-hidden="true"></span><span>${renderInlineHtml(model.topic, model.sanitize)}</span></div>`)
+          : `<div class="sc-blk sc-eyebrow${red.has("eyebrow") ? " is-redacted" : ""}" data-rid="eyebrow" tabindex="0" role="button" aria-pressed="${red.has("eyebrow")}" data-trim-tip="${esc(tx("shareCard.trimHoverTip", "点击移除"))}"${red.has("eyebrow") ? ` data-redact-label="${esc(redactLabel())}"` : ""}><span>${renderInlineHtml(model.topic, model.sanitize)}</span></div>`)
         : "<span></span>"}
       ${model.dateText ? `<span class="sc-card-date">${esc(model.dateText)}</span>` : ""}
     </header>` : "";
@@ -1607,7 +1666,8 @@
       if (!msg.blocks.length && !trim) return "";
       if (msg.role === "user") {
         const meta = !model.hideUser ? `<div class="sc-msg-meta"><span class="sc-msg-meta-who">${esc(msg.author)}</span>${msg.time ? `<span>${esc(msg.time)}</span>` : ""}</div>` : "";
-        return `<section class="sc-msg-user">${meta}<div class="sc-user-bubble">${msg.blocks.map((b) => buildDomBlockHtml(b, model, mediaMap)).join("")}</div></section>`;
+        const stamp = pal.page ? `<span class="sc-question-stamp">${esc(tx("shareCard.questionStamp", "问"))}</span>` : "";
+        return `<section class="sc-msg-user">${meta}${stamp}<div class="sc-user-bubble">${msg.blocks.map((b) => buildDomBlockHtml(b, model, mediaMap)).join("")}</div></section>`;
       }
       return `<section class="sc-msg-duomu">
         ${model.scopeMode === "block" ? "" : `<div class="sc-duomu-head">
@@ -1620,14 +1680,7 @@
     }).join("");
 
     const footHtml = model.showStamp ? `<footer class="sc-brand-foot">
-      <div class="sc-brand-left">
-        <span class="sc-brand-mark">${duomuMarkSvg(pal.fg)}</span>
-        <div>
-          <div class="sc-brand-name">Duomu</div>
-          <div class="sc-brand-sub">${esc(tx("shareCard.brandTagline", "本地优先 · 离线绘制"))}</div>
-        </div>
-      </div>
-      <span class="sc-brand-sub">${esc(tx("shareCard.localBadge", "纯本地生成"))}</span>
+      <span class="sc-brand-mark">${duomuMarkSvg(pal.fg2)}</span><span>Duomu</span>
     </footer>` : "";
 
     return `${headHtml}<div class="sc-msg-list">${bodyHtml}</div>${footHtml}`;
@@ -1959,12 +2012,12 @@
 
   function paintQuote(ctx, block, x, y, w, pal, isUser = false) {
     const fg = isUser ? pal.userFg : pal.fg2;
-    if (block.title.length || isUser) {
+    if (block.title.length && !isUser) {
       roundRectPath(ctx, x, y, w, block.h, 5 * pal.round);
-      ctx.fillStyle = isUser ? "rgba(128,128,128,0.22)" : pal.bg2;
+      ctx.fillStyle = pal.bg2;
       ctx.fill();
     }
-    ctx.fillStyle = isUser ? pal.userFg : pal.line2;
+    ctx.fillStyle = pal.line2;
     ctx.fillRect(x, y + quotePad, 2, block.h - quotePad * 2);
     const textX = x + quoteInset;
     let textY = y + quotePad;
@@ -1977,7 +2030,8 @@
 
   function layoutCardCanvas(ctx, model, pal, mediaMap = null) {
     const cardW = normalizeCardWidth(model.cardWidth);
-    const innerW = cardW - CARD_PAD_X * 2;
+    const padX = pal.page ? Math.round(cardW * 0.05 + 10) : CARD_PAD_X;
+    const innerW = cardW - padX * 2;
     const ops = [];
     let y = CARD_PAD_TOP;
     const san = model.sanitize;
@@ -1992,7 +2046,7 @@
         ctx.font = `400 11.5px ${pal.sans}`;
         dateW = measureTextW(ctx, model.dateText) + 12;
       }
-      const topicMaxW = Math.max(120, innerW - dateW - 14);
+      const topicMaxW = Math.max(120, innerW - dateW);
       if (model.showEyebrow) {
         topicLines = layoutInlineTokens(ctx, tokenizeInline(model.topic, san), topicMaxW, 13, 600, pal).slice(0, 2);
       }
@@ -2008,7 +2062,7 @@
         topicMaxW,
       });
       y += headH + 14;
-      ops.push({ kind: "divider", y: y - 6 });
+      ops.push({ kind: "divider", y: y - 6, double: pal.page });
       y += 6;
     }
 
@@ -2022,9 +2076,11 @@
           ops.push({ kind: "user-meta", y, author: msg.author, time: msg.time });
           y += 18;
         }
-        const bubbleMaxW = Math.round(innerW * 0.88);
-        const padX = 15, padY = 10;
-        const textMaxW = bubbleMaxW - padX * 2;
+        const stampSpace = 32;
+        const bubbleMaxW = pal.page ? innerW - stampSpace : Math.round(innerW * 0.88);
+        const bubblePadX = pal.page ? 0 : 15;
+        const padY = pal.page ? 0 : 10;
+        const textMaxW = bubbleMaxW - bubblePadX * 2;
         const innerOps = [];
         let by = 0;
         let maxLineW = 0;
@@ -2053,10 +2109,14 @@
             by += h;
           }
         }
-        const bw = Math.min(bubbleMaxW, Math.max(120, Math.ceil(maxLineW) + padX * 2));
+        const bw = pal.page ? bubbleMaxW : Math.min(bubbleMaxW, Math.max(120, Math.ceil(maxLineW) + bubblePadX * 2));
         const bh = by + padY * 2;
-        ops.push({ kind: "user-bubble", y, x: CARD_PAD_X + innerW - bw, w: bw, h: bh, padX, padY, innerOps });
+        ops.push({ kind: "user-bubble", y, x: pal.page ? padX + stampSpace : padX + innerW - bw, w: bw, h: bh, padX: bubblePadX, padY, innerOps });
         y += bh;
+        if (pal.page) {
+          y += 12;
+          ops.push({ kind: "divider", y });
+        }
         continue;
       }
 
@@ -2107,7 +2167,7 @@
               const noteLines = it.note ? layoutInlineTokens(ctx, tokenizeInline(it.note, san), tileW - 20, 11, 400, pal).slice(0, 2) : [];
               const th = 16 + nameLines.length * 16 + valLines.length * 22 + (noteLines.length ? noteLines.length * 15 + 3 : 0);
               if (th > rowH) rowH = th;
-              return { x: CARD_PAD_X + ci * (tileW + gap), w: tileW, nameLines, valLines, noteLines, tone: it.tone, redacted: red.has(it.rid) };
+              return { x: padX + ci * (tileW + gap), w: tileW, nameLines, valLines, noteLines, tone: it.tone, redacted: red.has(it.rid) };
             });
             rows.push({ y, h: rowH, tiles });
             y += rowH + (k + cols < blk.items.length ? gap : 0);
@@ -2123,8 +2183,8 @@
             const label = tx(k, zh);
             ctx.font = `600 12.5px ${pal.sans}`;
             const lblW = measureTextW(ctx, label) + 10;
-            const textX = CARD_PAD_X + 26 + lblW;
-            const textMaxW = Math.max(120, CARD_PAD_X + innerW - textX);
+            const textX = padX + 26 + lblW;
+            const textMaxW = Math.max(120, padX + innerW - textX);
             const lines = layoutInlineTokens(ctx, tokenizeInline(st.text, san), textMaxW, 13.5, 400, pal);
             const sh = Math.max(24, lines.length * 21);
             stepOps.push({ y, h: sh, state: st.state, label, lblW, textX, lines, redacted: red.has(st.rid) });
@@ -2195,7 +2255,7 @@
           const headH = 28;
           y += headH + 8;
           const codeFont = `400 12px ${pal.mono}`;
-          const codeX = CARD_PAD_X + 42;
+          const codeX = padX + 42;
           const codeMaxW = innerW - 52;
           const lineOps = [];
           const highlighted = highlightedFenceLines(blk, san);
@@ -2252,11 +2312,17 @@
             : null;
           let drawW = 0, drawH = 0;
           if (captured?.img && captured.width > 0 && captured.height > 0) {
-            const maxImgW = innerW - 24;
+            const vector = blk.mediaKind === "svg";
+            const maxImgW = vector ? innerW : innerW - 24;
             const maxImgH = model.scopeMode === "block" && blk.mediaKind === "mermaid" ? 720 : 260;
             const ratio = Math.min(maxImgW / captured.width, maxImgH / captured.height, 1);
-            drawW = Math.max(40, Math.round(captured.width * ratio));
-            drawH = Math.max(32, Math.round(captured.height * ratio));
+            drawW = Math.max(vector ? 1 : 40, Math.round(captured.width * ratio));
+            drawH = Math.max(vector ? 1 : 32, Math.round(captured.height * ratio));
+          }
+          if (blk.mediaKind === "svg" && drawH > 0) {
+            ops.push({ kind: "svg", y, w: drawW, h: drawH, captured, fallback: mediaFallbackText("svg") });
+            y += drawH;
+            continue;
           }
           const h = drawH > 0 ? 44 + drawH : 68;
           ops.push({
@@ -2285,16 +2351,16 @@
     // 3. Brand footer
     if (model.showStamp) {
       y += 18;
-      ops.push({ kind: "divider", y });
+      ops.push({ kind: "divider", y, double: pal.page });
       y += 12;
-      ops.push({ kind: "footer", y, h: 28 });
-      y += 28;
+      ops.push({ kind: "footer", y });
+      y += 16;
     }
 
     const cardH = Math.ceil(y + CARD_PAD_BOT);
-    const totalW = cardW + STAGE_PAD * 2;
-    const totalH = cardH + STAGE_PAD * 2;
-    return { ops, cardW, cardH, totalW, totalH };
+    const totalW = cardW + pal.stagePad * 2;
+    const totalH = cardH + pal.stagePad * 2;
+    return { ops, cardW, cardH, totalW, totalH, padX };
   }
 
   function pickSafeScale(totalW, totalH, desired = 2) {
@@ -2325,39 +2391,38 @@
 
     // Stage background
     ctx.fillStyle = pal.stageBg;
+    if (pal.stageStops && ctx.createLinearGradient) {
+      const wash = ctx.createLinearGradient(0, 0, layout.totalW, layout.totalH);
+      pal.stageStops.forEach((color, i) => wash.addColorStop(i, color));
+      ctx.fillStyle = wash;
+    }
     ctx.fillRect(0, 0, layout.totalW, layout.totalH);
 
     // Card surface
     ctx.save();
-    ctx.translate(STAGE_PAD, STAGE_PAD);
-    const cardRadius = Math.round(16 * pal.round);
+    ctx.translate(pal.stagePad, pal.stagePad);
+    const cardRadius = pal.stagePad ? 14 : 0;
     roundRectPath(ctx, 0, 0, layout.cardW, layout.cardH, cardRadius);
     ctx.fillStyle = pal.cardBg;
     ctx.fill();
     ctx.strokeStyle = pal.line;
     ctx.lineWidth = 1;
-    ctx.stroke();
+    if (pal.stagePad) ctx.stroke();
 
-    const innerW = layout.cardW - CARD_PAD_X * 2;
+    const { padX } = layout;
+    const innerW = layout.cardW - padX * 2;
 
     for (const op of layout.ops) {
       if (op.kind === "divider") {
-        ctx.strokeStyle = pal.line;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(CARD_PAD_X, op.y + 0.5);
-        ctx.lineTo(CARD_PAD_X + innerW, op.y + 0.5);
-        ctx.stroke();
+        ctx.fillStyle = op.double ? pal.fg2 : pal.line;
+        ctx.fillRect(padX, op.y, innerW, op.double ? 1.5 : 1);
+        if (op.double) ctx.fillRect(padX, op.y + 4, innerW, 0.5);
       } else if (op.kind === "header") {
         if (op.showEyebrow) {
           if (op.redacted) {
-            drawRedactedBox(ctx, CARD_PAD_X, op.y, Math.min(innerW, op.topicMaxW + 14), op.h, pal, 6 * pal.round);
+            drawRedactedBox(ctx, padX, op.y, Math.min(innerW, op.topicMaxW), op.h, pal, 6 * pal.round);
           } else {
-            ctx.fillStyle = pal.accent;
-            ctx.beginPath();
-            ctx.arc(CARD_PAD_X + 4, op.y + 10, 3.5, 0, Math.PI * 2);
-            ctx.fill();
-            paintInlineLines(ctx, op.topicLines, CARD_PAD_X + 14, op.y, 19, 13, 600, pal.fg2, pal);
+            paintInlineLines(ctx, op.topicLines, padX, op.y, 19, 13, 600, pal.fg, pal);
           }
         }
         if (op.dateText) {
@@ -2365,21 +2430,33 @@
           ctx.fillStyle = pal.fg3;
           ctx.textAlign = "right";
           ctx.textBaseline = "alphabetic";
-          ctx.fillText(op.dateText, CARD_PAD_X + innerW, op.y + 14);
+          ctx.fillText(op.dateText, padX + innerW, op.y + 14);
           ctx.textAlign = "left";
         }
       } else if (op.kind === "user-meta") {
         ctx.font = `500 11.5px ${pal.sans}`;
         ctx.fillStyle = pal.fg3;
-        ctx.textAlign = "right";
+        ctx.textAlign = pal.page ? "left" : "right";
         ctx.textBaseline = "alphabetic";
         const meta = op.time ? `${op.author} · ${op.time}` : op.author;
-        ctx.fillText(meta, CARD_PAD_X + innerW, op.y + 12);
+        ctx.fillText(meta, pal.page ? padX + 32 : padX + innerW, op.y + 12, innerW - 32);
         ctx.textAlign = "left";
       } else if (op.kind === "user-bubble") {
-        roundRectPath(ctx, op.x, op.y, op.w, op.h, Math.round(14 * pal.round));
-        ctx.fillStyle = pal.userBg;
-        ctx.fill();
+        if (pal.page) {
+          ctx.strokeStyle = pal.stamp;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(padX + 0.5, op.y + 1.5, 20, 20);
+          ctx.font = `600 12px ${pal.sans}`;
+          ctx.fillStyle = pal.stamp;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(tx("shareCard.questionStamp", "问"), padX + 10.5, op.y + 12);
+          ctx.textAlign = "left";
+        } else {
+          roundRectPath(ctx, op.x, op.y, op.w, op.h, 12);
+          ctx.fillStyle = pal.userBg;
+          ctx.fill();
+        }
         for (const sub of op.innerOps) {
           const sx = op.x + op.padX;
           const sy = op.y + op.padY + sub.y;
@@ -2400,29 +2477,29 @@
           }
         }
       } else if (op.kind === "collie-head") {
-        roundRectPath(ctx, CARD_PAD_X, op.y, 24, 24, 7 * pal.round);
+        roundRectPath(ctx, padX, op.y, 24, 24, 7 * pal.round);
         ctx.fillStyle = pal.bg;
         ctx.fill();
         ctx.strokeStyle = pal.line;
         ctx.lineWidth = 1;
         ctx.stroke();
-        drawDuomuMark(ctx, CARD_PAD_X + 3, op.y + 3, 18, pal.fg);
+        drawDuomuMark(ctx, padX + 3, op.y + 3, 18, pal.fg);
         ctx.font = `600 13.5px ${pal.sans}`;
         ctx.fillStyle = pal.fg;
         ctx.textBaseline = "middle";
-        ctx.fillText(op.author, CARD_PAD_X + 32, op.y + 12);
+        ctx.fillText(op.author, padX + 30, op.y + 12, innerW * 0.52);
         if (op.time) {
-          const aw = measureTextW(ctx, op.author);
+          const aw = Math.min(measureTextW(ctx, op.author), innerW * 0.52);
           ctx.font = `400 11.5px ${pal.sans}`;
           ctx.fillStyle = pal.fg3;
-          ctx.fillText(op.time, CARD_PAD_X + 40 + aw, op.y + 12);
+          ctx.fillText(op.time, padX + 38 + aw, op.y + 12, innerW - 38 - aw);
         }
       } else if (op.kind === "heading") {
-        if (op.redacted) drawRedactedBox(ctx, CARD_PAD_X, op.y, innerW, op.h, pal, 6 * pal.round);
-        else paintInlineLines(ctx, op.lines, CARD_PAD_X, op.y, op.lh, op.size, 600, pal.fg, pal);
+        if (op.redacted) drawRedactedBox(ctx, padX, op.y, innerW, op.h, pal, 6 * pal.round);
+        else paintInlineLines(ctx, op.lines, padX, op.y, op.lh, op.size, 600, pal.fg, pal);
       } else if (op.kind === "paragraph") {
-        if (op.redacted) drawRedactedBox(ctx, CARD_PAD_X, op.y, innerW, op.h, pal, 6 * pal.round);
-        else paintInlineLines(ctx, op.lines, CARD_PAD_X, op.y, 24, 14.5, 400, pal.fg, pal);
+        if (op.redacted) drawRedactedBox(ctx, padX, op.y, innerW, op.h, pal, 6 * pal.round);
+        else paintInlineLines(ctx, op.lines, padX, op.y, 24, 14.5, 400, pal.fg, pal);
       } else if (op.kind === "kpi") {
         for (const row of op.rows) {
           for (const tile of row.tiles) {
@@ -2454,19 +2531,19 @@
           ctx.strokeStyle = pal.line2;
           ctx.lineWidth = 1;
           ctx.beginPath();
-          ctx.moveTo(CARD_PAD_X + 8.5, first.y + 12);
-          ctx.lineTo(CARD_PAD_X + 8.5, last.y + 12);
+          ctx.moveTo(padX + 8.5, first.y + 12);
+          ctx.lineTo(padX + 8.5, last.y + 12);
           ctx.stroke();
         }
         for (const st of op.steps) {
           if (st.redacted) {
-            drawRedactedBox(ctx, CARD_PAD_X, st.y, innerW, st.h, pal, 6 * pal.round);
+            drawRedactedBox(ctx, padX, st.y, innerW, st.h, pal, 6 * pal.round);
             continue;
           }
           const col = st.state === "done" ? pal.ok : st.state === "failed" ? pal.danger : st.state === "running" ? pal.info : pal.fg3;
           ctx.fillStyle = pal.cardBg;
           ctx.beginPath();
-          ctx.arc(CARD_PAD_X + 8.5, st.y + 11, 7.5, 0, Math.PI * 2);
+          ctx.arc(padX + 8.5, st.y + 11, 7.5, 0, Math.PI * 2);
           ctx.fill();
           ctx.strokeStyle = col;
           ctx.lineWidth = 1.4;
@@ -2476,43 +2553,43 @@
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
           const g = st.state === "done" ? "✓" : st.state === "failed" ? "!" : st.state === "running" ? "●" : "";
-          if (g) ctx.fillText(g, CARD_PAD_X + 8.5, st.y + 11.5);
+          if (g) ctx.fillText(g, padX + 8.5, st.y + 11.5);
           ctx.textAlign = "left";
           ctx.textBaseline = "alphabetic";
           ctx.font = `600 12.5px ${pal.sans}`;
           ctx.fillStyle = pal.fg;
-          ctx.fillText(st.label, CARD_PAD_X + 24, st.y + 15);
+          ctx.fillText(st.label, padX + 24, st.y + 15);
           paintInlineLines(ctx, st.lines, st.textX, st.y, 21, 13.5, 400, pal.fg2, pal);
         }
       } else if (op.kind === "callout") {
         if (op.redacted) {
-          drawRedactedBox(ctx, CARD_PAD_X, op.y, innerW, op.h, pal, 9 * pal.round);
+          drawRedactedBox(ctx, padX, op.y, innerW, op.h, pal, 9 * pal.round);
         } else {
           const tone = calloutToneColor(op.tone, pal);
-          roundRectPath(ctx, CARD_PAD_X, op.y, innerW, op.h, 9 * pal.round);
+          roundRectPath(ctx, padX, op.y, innerW, op.h, 9 * pal.round);
           ctx.fillStyle = pal.bg2;
           ctx.fill();
           ctx.fillStyle = tone;
-          roundRectPath(ctx, CARD_PAD_X, op.y, 3.5, op.h, 2);
+          roundRectPath(ctx, padX, op.y, 3.5, op.h, 2);
           ctx.fill();
-          paintInlineLines(ctx, op.tLines, CARD_PAD_X + op.pad + 4, op.y + op.pad, 20, 13.5, 600, tone, pal);
+          paintInlineLines(ctx, op.tLines, padX + op.pad + 4, op.y + op.pad, 20, 13.5, 600, tone, pal);
           if (op.bLines.length) {
-            paintInlineLines(ctx, op.bLines, CARD_PAD_X + op.pad + 4, op.y + op.pad + op.tLines.length * 20 + 4, 21, 13.5, 400, pal.fg, pal);
+            paintInlineLines(ctx, op.bLines, padX + op.pad + 4, op.y + op.pad + op.tLines.length * 20 + 4, 21, 13.5, 400, pal.fg, pal);
           }
         }
       } else if (op.kind === "quote") {
         if (op.redacted) {
-          drawRedactedBox(ctx, CARD_PAD_X, op.y, innerW, op.h, pal, 6 * pal.round);
+          drawRedactedBox(ctx, padX, op.y, innerW, op.h, pal, 6 * pal.round);
         } else {
-          paintQuote(ctx, op, CARD_PAD_X, op.y, innerW, pal);
+          paintQuote(ctx, op, padX, op.y, innerW, pal);
         }
       } else if (op.kind === "list") {
         for (const it of op.items) {
           if (it.redacted) {
-            drawRedactedBox(ctx, CARD_PAD_X, it.y, innerW, it.h, pal, 5 * pal.round);
+            drawRedactedBox(ctx, padX, it.y, innerW, it.h, pal, 5 * pal.round);
             continue;
           }
-          const markerX = CARD_PAD_X + it.offset;
+          const markerX = padX + it.offset;
           const baseline = it.y + 14 * 0.88;
           if (it.task) {
             roundRectPath(ctx, markerX, it.y + 2, 14, 14, 3 * pal.round);
@@ -2541,19 +2618,19 @@
             ctx.arc(markerX + 5.5, baseline - 4.5, 2.35, 0, Math.PI * 2);
             ctx.fill();
           }
-          paintInlineLines(ctx, it.lines, CARD_PAD_X + it.indent, it.y, 22, 14, 400, pal.fg, pal);
+          paintInlineLines(ctx, it.lines, padX + it.indent, it.y, 22, 14, 400, pal.fg, pal);
         }
       } else if (op.kind === "table") {
-        roundRectPath(ctx, CARD_PAD_X, op.y, innerW, op.h, 9 * pal.round);
+        roundRectPath(ctx, padX, op.y, innerW, op.h, pal.page ? 0 : 9 * pal.round);
         ctx.fillStyle = pal.cardBg;
         ctx.fill();
         ctx.save();
         ctx.clip();
         ctx.fillStyle = pal.bg2;
-        ctx.fillRect(CARD_PAD_X, op.y, innerW, op.headH);
+        ctx.fillRect(padX, op.y, innerW, op.headH);
         const paintCells = (cells, y, weight, color) => {
           for (const [ci, lines] of cells.entries()) {
-            const x = CARD_PAD_X + ci * op.colW + op.cellPadX;
+            const x = padX + ci * op.colW + op.cellPadX;
             for (const [lineIndex, line] of lines.entries()) {
               const remaining = Math.max(0, op.colW - op.cellPadX * 2 - inlineWidth(line));
               const offset = op.align[ci] === "right" ? remaining : op.align[ci] === "center" ? remaining / 2 : 0;
@@ -2565,67 +2642,73 @@
         ctx.strokeStyle = pal.line;
         ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.moveTo(CARD_PAD_X, op.y + op.headH + 0.5);
-        ctx.lineTo(CARD_PAD_X + innerW, op.y + op.headH + 0.5);
+        ctx.moveTo(padX, op.y + op.headH + 0.5);
+        ctx.lineTo(padX + innerW, op.y + op.headH + 0.5);
         ctx.stroke();
         for (let ri = 0; ri < op.rows.length; ri++) {
           const r = op.rows[ri];
           if (r.redacted) {
-            drawRedactedBox(ctx, CARD_PAD_X + 4, r.y + 2, innerW - 8, r.h - 4, pal, 4 * pal.round);
+            drawRedactedBox(ctx, padX + 4, r.y + 2, innerW - 8, r.h - 4, pal, 4 * pal.round);
           } else {
             paintCells(r.cells, r.y, 400, pal.fg);
           }
-          if (ri < op.rows.length - 1) {
+          if (!pal.page && ri < op.rows.length - 1) {
             ctx.strokeStyle = pal.line;
             ctx.beginPath();
-            ctx.moveTo(CARD_PAD_X, r.y + r.h + 0.5);
-            ctx.lineTo(CARD_PAD_X + innerW, r.y + r.h + 0.5);
+            ctx.moveTo(padX, r.y + r.h + 0.5);
+            ctx.lineTo(padX + innerW, r.y + r.h + 0.5);
             ctx.stroke();
           }
         }
         ctx.restore();
-        roundRectPath(ctx, CARD_PAD_X, op.y, innerW, op.h, 9 * pal.round);
-        ctx.strokeStyle = pal.line;
-        ctx.lineWidth = 1;
-        ctx.stroke();
+        if (pal.page) {
+          ctx.fillStyle = pal.fg2;
+          ctx.fillRect(padX, op.y, innerW, 1.5);
+          ctx.fillRect(padX, op.y + op.h - 1.5, innerW, 1.5);
+        } else {
+          roundRectPath(ctx, padX, op.y, innerW, op.h, 9 * pal.round);
+          ctx.strokeStyle = pal.line;
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
       } else if (op.kind === "code") {
-        roundRectPath(ctx, CARD_PAD_X, op.y, innerW, op.h, 10 * pal.round);
+        roundRectPath(ctx, padX, op.y, innerW, op.h, 10 * pal.round);
         ctx.fillStyle = pal.codeBg;
         ctx.fill();
         ctx.save();
         ctx.clip();
         ctx.fillStyle = pal.bg2;
-        ctx.fillRect(CARD_PAD_X, op.y, innerW, op.headH);
+        ctx.fillRect(padX, op.y, innerW, op.headH);
         ctx.font = `500 11.5px ${pal.mono}`;
         ctx.fillStyle = pal.fg3;
         ctx.textBaseline = "middle";
-        ctx.fillText(op.lang, CARD_PAD_X + 12, op.y + op.headH / 2);
+        ctx.fillText(op.lang, padX + 12, op.y + op.headH / 2);
         if (op.diff) {
           const delTxt = `−${op.diff.removed}`;
           const addTxt = `+${op.diff.added}`;
           ctx.textAlign = "right";
           ctx.fillStyle = pal.danger;
-          ctx.fillText(delTxt, CARD_PAD_X + innerW - 12, op.y + op.headH / 2);
+          ctx.fillText(delTxt, padX + innerW - 12, op.y + op.headH / 2);
           const dw = measureTextW(ctx, delTxt) + 8;
           ctx.fillStyle = pal.ok;
-          ctx.fillText(addTxt, CARD_PAD_X + innerW - 12 - dw, op.y + op.headH / 2);
+          ctx.fillText(addTxt, padX + innerW - 12 - dw, op.y + op.headH / 2);
           ctx.textAlign = "left";
         }
         ctx.strokeStyle = pal.line;
         ctx.beginPath();
-        ctx.moveTo(CARD_PAD_X, op.y + op.headH + 0.5);
-        ctx.lineTo(CARD_PAD_X + innerW, op.y + op.headH + 0.5);
+        ctx.moveTo(padX, op.y + op.headH + 0.5);
+        ctx.lineTo(padX + innerW, op.y + op.headH + 0.5);
         ctx.stroke();
         ctx.font = `400 12px ${pal.mono}`;
         ctx.textBaseline = "alphabetic";
         for (const ln of op.lines) {
           if (ln.redacted) {
-            drawRedactedBox(ctx, CARD_PAD_X + 8, ln.y, innerW - 16, ln.h, pal, 4 * pal.round);
+            drawRedactedBox(ctx, padX + 8, ln.y, innerW - 16, ln.h, pal, 4 * pal.round);
             continue;
           }
           ctx.fillStyle = pal.codeLn;
           ctx.textAlign = "right";
-          ctx.fillText(String(ln.num), CARD_PAD_X + 34, ln.y + 13.5);
+          ctx.fillText(String(ln.num), padX + 34, ln.y + 13.5);
           ctx.textAlign = "left";
           for (const [wi, chunks] of ln.wrapped.entries()) {
             let x = op.codeX;
@@ -2640,24 +2723,24 @@
           const my = op.y + op.h - op.moreH;
           ctx.strokeStyle = pal.line;
           ctx.beginPath();
-          ctx.moveTo(CARD_PAD_X, my + 0.5);
-          ctx.lineTo(CARD_PAD_X + innerW, my + 0.5);
+          ctx.moveTo(padX, my + 0.5);
+          ctx.lineTo(padX + innerW, my + 0.5);
           ctx.stroke();
           ctx.font = `400 11px ${pal.sans}`;
           ctx.fillStyle = pal.fg3;
           ctx.textBaseline = "middle";
-          ctx.fillText(tx("shareCard.codeOmitted", "其余 {n} 行已省略", { n: op.omittedLines }), CARD_PAD_X + 12, my + op.moreH / 2);
+          ctx.fillText(tx("shareCard.codeOmitted", "其余 {n} 行已省略", { n: op.omittedLines }), padX + 12, my + op.moreH / 2);
         }
         ctx.restore();
-        roundRectPath(ctx, CARD_PAD_X, op.y, innerW, op.h, 10 * pal.round);
+        roundRectPath(ctx, padX, op.y, innerW, op.h, 10 * pal.round);
         ctx.strokeStyle = pal.line;
         ctx.lineWidth = 1;
         ctx.stroke();
       } else if (op.kind === "math") {
         if (op.redacted) {
-          drawRedactedBox(ctx, CARD_PAD_X, op.y, innerW, op.h, pal, 8 * pal.round);
+          drawRedactedBox(ctx, padX, op.y, innerW, op.h, pal, 8 * pal.round);
         } else {
-          roundRectPath(ctx, CARD_PAD_X, op.y, innerW, op.h, 8 * pal.round);
+          roundRectPath(ctx, padX, op.y, innerW, op.h, 8 * pal.round);
           ctx.fillStyle = pal.bg2;
           ctx.fill();
           ctx.strokeStyle = pal.line;
@@ -2667,29 +2750,39 @@
           ctx.textAlign = "center";
           ctx.textBaseline = "alphabetic";
           for (let wi = 0; wi < op.wrapped.length; wi++) {
-            ctx.fillText(op.wrapped[wi], CARD_PAD_X + innerW / 2, op.y + 8 + wi * 20 + 14);
+            ctx.fillText(op.wrapped[wi], padX + innerW / 2, op.y + 8 + wi * 20 + 14);
           }
           ctx.textAlign = "left";
         }
       } else if (op.kind === "details") {
         if (op.redacted) {
-          drawRedactedBox(ctx, CARD_PAD_X, op.y, innerW, op.h, pal, 9 * pal.round);
+          drawRedactedBox(ctx, padX, op.y, innerW, op.h, pal, 9 * pal.round);
         } else {
-          roundRectPath(ctx, CARD_PAD_X, op.y, innerW, op.h, 9 * pal.round);
+          roundRectPath(ctx, padX, op.y, innerW, op.h, 9 * pal.round);
           ctx.fillStyle = pal.bg2;
           ctx.fill();
           ctx.strokeStyle = pal.line;
           ctx.stroke();
-          paintInlineLines(ctx, op.tLines, CARD_PAD_X + 12, op.y + 9, 20, 13.5, 600, pal.fg, pal);
+          paintInlineLines(ctx, op.tLines, padX + 12, op.y + 9, 20, 13.5, 600, pal.fg, pal);
           if (op.bLines.length) {
-            paintInlineLines(ctx, op.bLines, CARD_PAD_X + 12, op.y + 9 + op.tLines.length * 20 + 4, 19, 12.5, 400, pal.fg2, pal);
+            paintInlineLines(ctx, op.bLines, padX + 12, op.y + 9 + op.tLines.length * 20 + 4, 19, 12.5, 400, pal.fg2, pal);
           }
+        }
+      } else if (op.kind === "svg") {
+        try {
+          ctx.drawImage(op.captured.img, padX + Math.round((innerW - op.w) / 2), op.y, op.w, op.h);
+        } catch (error) {
+          console.warn("share-card SVG drawing:", error);
+          ctx.font = `400 12px ${pal.sans}`;
+          ctx.fillStyle = pal.fg3;
+          ctx.textBaseline = "top";
+          ctx.fillText(op.fallback, padX, op.y, innerW);
         }
       } else if (op.kind === "media") {
         if (op.redacted) {
-          drawRedactedBox(ctx, CARD_PAD_X, op.y, innerW, op.h, pal, 10 * pal.round);
+          drawRedactedBox(ctx, padX, op.y, innerW, op.h, pal, 10 * pal.round);
         } else {
-          roundRectPath(ctx, CARD_PAD_X, op.y, innerW, op.h, 10 * pal.round);
+          roundRectPath(ctx, padX, op.y, innerW, op.h, 10 * pal.round);
           ctx.fillStyle = pal.bg2;
           ctx.fill();
           ctx.strokeStyle = pal.line;
@@ -2698,18 +2791,18 @@
           ctx.font = `600 12.5px ${pal.sans}`;
           ctx.fillStyle = pal.fg2;
           ctx.textBaseline = "middle";
-          ctx.fillText(op.title, CARD_PAD_X + 12, op.y + 18, innerW - 96);
+          ctx.fillText(op.title, padX + 12, op.y + 18, innerW - 96);
           ctx.font = `500 10.5px ${pal.mono}`;
           const bw = measureTextW(ctx, op.badge) + 12;
-          roundRectPath(ctx, CARD_PAD_X + innerW - 12 - bw, op.y + 9, bw, 18, 9);
+          roundRectPath(ctx, padX + innerW - 12 - bw, op.y + 9, bw, 18, 9);
           ctx.fillStyle = pal.bg3;
           ctx.fill();
           ctx.fillStyle = pal.fg3;
           ctx.textAlign = "center";
-          ctx.fillText(op.badge, CARD_PAD_X + innerW - 12 - bw / 2, op.y + 18.5);
+          ctx.fillText(op.badge, padX + innerW - 12 - bw / 2, op.y + 18.5);
           ctx.textAlign = "left";
           if (op.captured?.img && op.drawW > 0 && op.drawH > 0) {
-            const ix = CARD_PAD_X + Math.round((innerW - op.drawW) / 2);
+            const ix = padX + Math.round((innerW - op.drawW) / 2);
             const iy = op.y + 34;
             roundRectPath(ctx, ix - 1, iy - 1, op.drawW + 2, op.drawH + 2, 6 * pal.round);
             ctx.fillStyle = pal.cardBg;
@@ -2719,46 +2812,36 @@
             } catch {
               ctx.font = `400 12px ${pal.sans}`;
               ctx.fillStyle = pal.fg3;
-              ctx.fillText(op.fallback, CARD_PAD_X + 12, op.y + 48);
+              ctx.fillText(op.fallback, padX + 12, op.y + 48);
             }
           } else {
             ctx.font = `400 12px ${pal.sans}`;
             ctx.fillStyle = pal.fg3;
-            ctx.fillText(op.fallback, CARD_PAD_X + 12, op.y + 48, innerW - 24);
+            ctx.fillText(op.fallback, padX + 12, op.y + 48, innerW - 24);
           }
         }
       } else if (op.kind === "attach") {
         if (op.redacted) {
-          drawRedactedBox(ctx, CARD_PAD_X, op.y, Math.min(260, innerW), op.h, pal, 8 * pal.round);
+          drawRedactedBox(ctx, padX, op.y, Math.min(260, innerW), op.h, pal, 8 * pal.round);
         } else {
           ctx.font = `500 12px ${pal.sans}`;
           const w = Math.min(innerW, measureTextW(ctx, op.label) + 22);
-          roundRectPath(ctx, CARD_PAD_X, op.y, w, op.h, 8 * pal.round);
+          roundRectPath(ctx, padX, op.y, w, op.h, 8 * pal.round);
           ctx.fillStyle = pal.bg2;
           ctx.fill();
           ctx.strokeStyle = pal.line;
           ctx.stroke();
           ctx.fillStyle = pal.fg2;
           ctx.textBaseline = "middle";
-          ctx.fillText(op.label, CARD_PAD_X + 11, op.y + op.h / 2);
+          ctx.fillText(op.label, padX + 11, op.y + op.h / 2);
         }
       } else if (op.kind === "footer") {
-        roundRectPath(ctx, CARD_PAD_X, op.y + 2, 22, 22, 6 * pal.round);
-        ctx.fillStyle = pal.bg;
-        ctx.fill();
-        ctx.strokeStyle = pal.line;
-        ctx.stroke();
-        drawDuomuMark(ctx, CARD_PAD_X + 3, op.y + 5, 16, pal.fg);
-        ctx.font = `600 12.5px ${pal.sans}`;
-        ctx.fillStyle = pal.fg;
-        ctx.textBaseline = "alphabetic";
-        ctx.fillText("Duomu", CARD_PAD_X + 30, op.y + 13);
-        ctx.font = `400 10.5px ${pal.sans}`;
-        ctx.fillStyle = pal.fg3;
-        ctx.fillText(tx("shareCard.brandTagline", "本地优先 · 离线绘制"), CARD_PAD_X + 30, op.y + 26);
-        ctx.textAlign = "right";
-        ctx.fillText(tx("shareCard.localBadge", "纯本地生成"), CARD_PAD_X + innerW, op.y + 18);
-        ctx.textAlign = "left";
+        ctx.font = `500 12px ${pal.sans}`;
+        const markX = pal.page ? padX : padX + innerW - measureTextW(ctx, "Duomu") - 21;
+        drawDuomuMark(ctx, markX, op.y, 16, pal.fg2);
+        ctx.fillStyle = pal.fg2;
+        ctx.textBaseline = "middle";
+        ctx.fillText("Duomu", markX + 21, op.y + 8);
       }
     }
 
@@ -2810,6 +2893,11 @@
   const state = {
     bundle: null,
     contextMode: "with-q",
+    layout: "frame",
+    tone: "follow",
+    pageSurface: "white",
+    frameSurface: "mist",
+    pageFont: "sans",
     multiSelectedIds: new Set(),
     showEyebrow: true,
     hideUser: false,
@@ -2905,7 +2993,7 @@
     state.copyTimer = setTimeout(() => clearCopyFeedback(modal), 2000);
   }
 
-  async function captureMediaForModel(model) {
+  async function captureMediaForModel(model, pal = resolvePalette(getActiveAppearance(), state)) {
     const seq = ++state.mediaCaptureSeq;
     const tasks = [];
     const seen = new Set();
@@ -2945,10 +3033,22 @@
           let src = "";
           if (blk.mediaKind === "svg") {
             const inline = svgCards[blk.mediaIndex]?.querySelector(".rich-canvas > svg");
-            const svg = inline || globalThis.duomuRichText.safeSVG(blk.source);
+            const svg = inline || globalThis.duomuRichText?.safeSVG(blk.source);
             if (svg) {
               const context = inline || msgEl || document.body;
-              src = svgSourceToDataUrl(globalThis.duomuRichViewer.staticSVG(svg, context), san);
+              try {
+                const vars = {
+                  "--bg": pal.bg, "--bg-2": pal.bg2, "--bg-3": pal.bg3,
+                  "--line": pal.line, "--line-2": pal.line2, "--fg": pal.fg,
+                  "--t-meta": pal.fg3, "--t-secondary": pal.fg2, "--accent": pal.accent,
+                  "--info": pal.info, "--ok": pal.ok, "--attn": pal.attn, "--danger": pal.danger,
+                  "--sans": pal.sans, "--mono": pal.mono,
+                };
+                const appearance = { palette: vars, color: pal.fg, font: pal.sans, dark: pal.isDark };
+                src = svgSourceToDataUrl(globalThis.duomuRichViewer.staticSVG(svg, context, appearance), san);
+              } catch (error) {
+                console.warn("share-card SVG capture:", error);
+              }
             }
           }
           if (src) {
@@ -2971,17 +3071,26 @@
       }
     }
 
+    const modal = getModal();
+    setMediaPending(modal, tasks.length > 0);
     if (!tasks.length) return;
     await Promise.all(tasks);
     if (seq !== state.mediaCaptureSeq) return;
-    const modal = getModal();
+    setMediaPending(modal, false);
     if (modal?.open) renderPreview({ skipMediaCapture: true });
+  }
+
+  function setMediaPending(modal, pending) {
+    for (const id of ["#sc-copy-btn", "#sc-download-btn"]) {
+      const button = $(id, modal);
+      if (button) button.disabled = pending;
+    }
   }
 
   function renderCurrentPng() {
     if (!state.bundle) return null;
     const model = buildRenderModel(state.bundle, state);
-    const pal = resolvePalette();
+    const pal = resolvePalette(getActiveAppearance(), state);
     const rendered = renderShareCanvas(model, pal, { mediaMap: state.mediaCache });
     const blobPromise = canvasToPngBlob(rendered.canvas);
     return { model, pal, rendered, blobPromise };
@@ -3005,7 +3114,7 @@
       return `<label class="sc-multi-item${checked ? " is-selected" : ""}${isUser ? " is-user" : ""}">
         <input type="checkbox" data-sc-pick="${esc(id)}"${checked ? " checked" : ""}>
         <span class="sc-multi-role">${esc(roleLbl)}</span>
-        <span class="sc-multi-snip">${esc(snippetOf(e))}</span>
+        <span class="sc-multi-snip">${esc(snippetOf(e, state.sanitize))}</span>
       </label>`;
     }).join("");
     restore?.();
@@ -3013,9 +3122,15 @@
 
   function syncModalTexts(modal) {
     if (!modal) return;
-    const app = getActiveAppearance();
-    const themePill = $("#sc-theme-pill", modal);
-    if (themePill) themePill.textContent = formatAppearanceBadge(app);
+    for (const button of $$("[data-sc-appearance]", modal)) {
+      const active = state[button.dataset.scAppearance] === button.value;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-pressed", String(active));
+    }
+    const pageControls = $("#sc-page-options", modal);
+    const frameControls = $("#sc-frame-options", modal);
+    if (pageControls) pageControls.hidden = state.layout !== "page";
+    if (frameControls) frameControls.hidden = state.layout !== "frame";
 
     const isBlock = state.scopeMode === "block" && state.block;
     const titleKey = !isBlock ? "shareCard.modalTitle"
@@ -3056,26 +3171,18 @@
       btn.classList.toggle("is-active", active);
       btn.setAttribute("aria-pressed", String(active));
     }
-    const pngView = $("#sc-png-view", modal);
-    if (pngView) pngView.style.maxWidth = `${state.cardWidth + STAGE_PAD * 2}px`;
 
     for (const btn of $$("[data-sc-mode]", modal)) {
       const active = btn.dataset.scMode === state.editMode;
       btn.classList.toggle("is-active", active);
       btn.setAttribute("aria-selected", String(active));
     }
-    const stageTip = $("#sc-stage-tip-text", modal);
-    if (stageTip) {
-      const key = state.editMode === "trim" ? "shareCard.trimStageHint"
-        : state.editMode === "redact" ? "shareCard.redactStageHint" : "shareCard.previewStageHint";
-      stageTip.textContent = tx(key, "纯本地绘制 2× 高清 PNG，已删减内容已紧致重排");
-    }
-
     const trimN = state.deletedIds.size;
     const trimCounter = $("#sc-trim-counter", modal);
-    if (trimCounter) trimCounter.textContent = trimN
-      ? tx("shareCard.trimCount", "已移除 {n} 处段落/区块", { n: trimN })
-      : tx("shareCard.trimIdle", "未删减段落，点「删减段落」可移除多余内容");
+    if (trimCounter) {
+      trimCounter.parentElement.hidden = trimN === 0;
+      trimCounter.textContent = tx("shareCard.trimCount", "已移除 {n} 处", { n: trimN });
+    }
     const trimReset = $("#sc-trim-reset", modal);
     if (trimReset) trimReset.disabled = trimN === 0;
     const stageTrimReset = $("#sc-stage-trim-reset", modal);
@@ -3087,9 +3194,8 @@
     const n = state.redactedIds.size;
     const counter = $("#sc-redact-counter", modal);
     if (counter) {
-      counter.textContent = n > 0
-        ? tx("shareCard.redactCount", "已局部打码 {n} 处", { n })
-        : tx("shareCard.redactIdle", "未局部打码，点「局部打码」可涂遮区块");
+      counter.parentElement.hidden = n === 0;
+      counter.textContent = tx("shareCard.redactCount", "已局部打码 {n} 处", { n });
     }
     const resetBtn = $("#sc-redact-reset", modal);
     if (resetBtn) resetBtn.disabled = n === 0;
@@ -3180,7 +3286,7 @@
     const modal = getModal();
     if (!modal || !state.bundle) return;
     const exportModel = buildRenderModel(state.bundle, state);
-    const pal = resolvePalette();
+    const pal = resolvePalette(getActiveAppearance(), state);
 
     renderMultiChecklist(modal);
     syncModalTexts(modal);
@@ -3188,6 +3294,9 @@
     const pngView = $("#sc-png-view", modal);
     const viewport = $("#sc-card-viewport", modal);
     const liveCard = $("#sc-live-card", modal);
+    const stage = $(".sc-stage", modal);
+    if (stage) stage.dataset.layout = state.layout;
+    if (pngView) pngView.style.maxWidth = `${state.cardWidth + pal.stagePad * 2}px`;
     const preview = state.editMode === "preview";
     if (pngView) pngView.hidden = !preview;
     if (viewport) viewport.hidden = preview;
@@ -3199,7 +3308,19 @@
           : exportModel;
         const restore = globalThis.duomuViewState?.captureViewState(liveCard, { focusAttrs: ["data-rid", "data-restore-id"] });
         liveCard.dataset.mode = state.editMode;
+        liveCard.dataset.layout = state.layout;
         liveCard.style.setProperty("--sc-card-w", `${state.cardWidth}px`);
+        const colors = {
+          "--bg": pal.bg, "--bg-2": pal.bg2, "--bg-3": pal.bg3, "--fg": pal.fg,
+          "--fg-2": pal.fg2, "--fg-3": pal.fg3, "--line": pal.line, "--line-2": pal.line2,
+          "--accent": pal.accent, "--user-bg": pal.userBg, "--user-fg": pal.userFg,
+          "--ok": pal.ok, "--info": pal.info, "--attn": pal.attn, "--danger": pal.danger,
+          "--code-bg": pal.codeBg, "--code-fg": pal.codeFg, "--code-ln": pal.codeLn,
+          "--sc-redact-bg": pal.redactBg, "--sc-redact-fg": pal.redactFg,
+          "--sans": pal.sans, "--round": pal.round, "--sc-stamp": pal.stamp || pal.accent,
+        };
+        for (const [cls, color] of Object.entries(pal.syntax)) colors["--hl-" + cls] = color;
+        for (const [name, value] of Object.entries(colors)) liveCard.style.setProperty(name, value);
         liveCard.innerHTML = buildDomCardHtml(domModel, pal, state.mediaCache);
         restore?.();
       }
@@ -3220,7 +3341,7 @@
     }
 
     if (!opts.skipMediaCapture) {
-      void captureMediaForModel(exportModel);
+      void captureMediaForModel(exportModel, pal);
     }
   }
 
@@ -3296,7 +3417,7 @@
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = buildFilename();
+      a.download = buildFilename(out.pal);
       a.rel = "noopener";
       document.body.appendChild(a);
       a.click();
@@ -3318,6 +3439,7 @@
       state.widthFrame = 0;
     }
     state.pngRenderSeq++;
+    state.mediaCaptureSeq++;
     if (state.lastUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
       URL.revokeObjectURL(state.lastUrl);
       state.lastUrl = "";
@@ -3380,6 +3502,15 @@
     });
 
     modal.addEventListener("click", (ev) => {
+      const appearance = ev.target?.closest?.("[data-sc-appearance]");
+      if (appearance) {
+        const key = appearance.dataset.scAppearance;
+        if (state[key] === appearance.value) return;
+        state[key] = appearance.value;
+        state.mediaCache.clear();
+        renderPreview();
+        return;
+      }
       const modeBtn = ev.target?.closest?.("[data-sc-mode]");
       if (modeBtn) {
         setEditMode(modeBtn.dataset.scMode);
@@ -3543,10 +3674,8 @@
     setChk("#sc-opt-sanitize", state.sanitize);
     setChk("#sc-opt-stamp", state.showStamp);
 
+    if (!modal.open && typeof modal.showModal === "function") modal.showModal();
     renderPreview();
-    if (!modal.open && typeof modal.showModal === "function") {
-      modal.showModal();
-    }
     return true;
   }
 
@@ -3576,7 +3705,6 @@
       SKIN_PRESETS,
       SENSITIVE_PATTERNS,
       getActiveAppearance,
-      formatAppearanceBadge,
       resolvePalette,
       splitSensitiveSegments,
       sanitizePlainText,

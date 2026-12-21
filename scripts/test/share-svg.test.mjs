@@ -92,14 +92,22 @@ test("sharing a themed SVG preserves its palette, inherited text styles, and vec
       color: fg, "font-family": "system-ui, sans-serif", "font-size": "14px",
     };
     const share = loadCapture(svg, style, theme);
+    const palette = share.resolvePalette(share.getActiveAppearance(), {
+      layout: "page", pageSurface: "cream", pageFont: "serif",
+    });
     await share.captureMediaForModel({
       sanitize: true,
       messages: [{ id: "reply", blocks: [{ type: "media", mediaKey: "reply:svg:0", mediaIndex: 0, mediaKind: "svg" }] }],
-    });
+    }, palette);
     const captured = share.state.mediaCache.get("reply:svg:0:san=1");
     assert.ok(captured);
     const xml = decodeURIComponent(captured.src.split(",")[1]);
-    for (const [name, value] of Object.entries(style)) assert.ok(xml.includes(`${name}:${value}`));
+    const expected = {
+      "--bg-2": palette.bg2, "--fg": palette.fg, "--info": palette.info,
+      "--danger": palette.danger, "--ok": palette.ok, "--line": palette.line,
+      color: palette.fg, "font-family": palette.sans, "font-size": style["font-size"],
+    };
+    for (const [name, value] of Object.entries(expected)) assert.ok(xml.includes(`${name}:${value}`));
     assert.match(xml, /width="360" viewBox="0 0 720 320" height="160"/);
     assert.match(xml, /fill="var\(--attn, var\(--ok, #287a47\)\)"/);
     assert.match(xml, /stroke-dasharray="4 3" marker-end="url\(#arrow\)"/);
