@@ -124,15 +124,34 @@ test("opening another topic during a stalled Back retires the old reader only", 
   assert.equal(h.shared.topicReaderName, "数据迁移");
 });
 
-for (const rejected of [false, true]) {
-  test(`dismissing a reply run ${rejected ? "after rejected traversal" : "without Navigation API"} clears only the run layer`, async () => {
-    const h = topicReaderHistory();
-    const root = { id: "root", role: "collie", text: "Root" };
-    h.shared.runs.threads.set(root.id, { root, items: [], latest: root, parentOf: () => "" });
-    assert.equal(h.shared.openRun(root.id), true);
+function replyRunHistory(length) {
+  const h = topicReaderHistory(length);
+  const root = { id: "root", role: "collie", text: "Root" };
+  h.shared.runs.threads.set(root.id, { root, items: [], latest: root, parentOf: () => "" });
+  assert.equal(h.shared.openRun(root.id), true);
+  return h;
+}
+
+test("legacy reply dismissal restores the parent and preserves Forward", (t) => {
+  const h = replyRunHistory();
+  const opening = h.history.state;
+  const back = t.mock.method(h.history, "back");
+  h.close();
+  assert.equal(h.shared.runOpen, null);
+  assert.equal(back.mock.callCount(), 1);
+  h.visit(h.chat);
+  h.finishTimers();
+  assert.deepEqual(h.history.state, h.chat);
+  h.visit(opening);
+  assert.equal(h.shared.runOpen?.root, opening.run);
+});
+
+for (const scenario of ["a child-frame Back", "no history", "rejected traversal"]) {
+  test(`dismissing a reply run with ${scenario} clears only the run layer`, async (t) => {
+    const h = replyRunHistory(scenario === "no history" ? 1 : 3);
     const opening = h.history.state;
-    h.history.back = () => { throw new Error("Back could traverse a child frame"); };
-    if (rejected) {
+    const back = t.mock.method(h.history, "back");
+    if (scenario === "rejected traversal") {
       h.win.navigation = {
         currentEntry: { key: "run", index: 1 },
         entries: () => [{ key: "chat", sameDocument: true }],
@@ -142,7 +161,14 @@ for (const rejected of [false, true]) {
 
     h.close();
     assert.equal(h.shared.runOpen, null);
+    if (scenario === "a child-frame Back") {
+      assert.equal(h.history.state.run, opening.run, "wait for a top-level popstate before clearing the step");
+      h.visit(opening);
+      assert.equal(h.shared.runOpen, null, "the pending dismissal suppresses another render of its opening step");
+    }
     await Promise.resolve();
+    h.finishTimers();
+    assert.equal(back.mock.callCount(), scenario === "a child-frame Back" ? 1 : 0);
     assert.equal(h.history.state.run, undefined);
     assert.equal(h.history.state.runStart, undefined);
     assert.deepEqual(h.history.state.taskPanel, h.chat.taskPanel);

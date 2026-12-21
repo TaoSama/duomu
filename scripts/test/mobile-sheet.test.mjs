@@ -16,7 +16,7 @@ const besideSource = app.slice(app.indexOf("  const MAIN_MIN ="), app.indexOf(" 
 const closedPaneSource = app.slice(app.indexOf("  function skipClosedPane("), app.indexOf("  const repeatableDialogs ="));
 const focusFeedbackSource = app.slice(app.indexOf("  function focusFeedback("), app.indexOf("  function showFeedbackToast("));
 
-function fixture({ width = 390, narrow = width <= 760, scrollTop = 0, header = false, nestedFiles = 1, nestedRun = false, deferCloseTimer = false, topLevelNavigation = false } = {}) {
+function fixture({ width = 390, narrow = width <= 760, scrollTop = 0, header = false, nestedFiles = 1, nestedRun = false, deferCloseTimer = false } = {}) {
   const listeners = new Map();
   const classes = new Set(nestedRun ? ["has-run"] : []);
   classes.contains = classes.has.bind(classes);
@@ -107,17 +107,6 @@ function fixture({ width = 390, narrow = width <= 760, scrollTop = 0, header = f
       forward() { this.go(1); },
     },
   };
-  if (topLevelNavigation) {
-    const entry = (index) => ({ index, key: String(index), sameDocument: true });
-    env.window.navigation = {
-      get currentEntry() { return entry(env.navCur); },
-      entries: () => entries.map((_, index) => entry(index)),
-      traverseTo(key) {
-        env.history.go(Number(key) - env.navCur);
-        return { finished: Promise.resolve() };
-      },
-    };
-  }
   env.appLayout = env.$("#app");
   env.side = env.$(".side");
   env.duomuApp = { register(generator) {
@@ -310,7 +299,7 @@ test("a wide reader yields the opening replies drawer and closing restores its s
 });
 
 test("forward restores the wide replies drawer while the previous file column is still opening", () => {
-  const { env, open, sheet, widths } = fixture({ width: 1440, topLevelNavigation: true });
+  const { env, open, sheet, widths } = fixture({ width: 1440 });
   sheet.offsetWidth = widths.get("--file-w");
   env.openRun("e12");
   assert.equal(env.history.state.file, undefined);
@@ -341,7 +330,7 @@ test("replacing a wide file after shrinking the window removes the yielded run f
 });
 
 test("replacing a wide run after shrinking the window restores the prior file at its full width", () => {
-  const { env, open, sheet, widths } = fixture({ width: 2000, topLevelNavigation: true });
+  const { env, open, sheet, widths } = fixture({ width: 2000 });
   sheet.offsetWidth = widths.get("--file-w");
   env.openRun("e12");
   env.runPane.offsetWidth = widths.get("--run-w");
@@ -452,7 +441,7 @@ test("an old run history entry can still be explicitly closed before a file", ()
 });
 
 test("explicitly replacing an inherited run takes ownership of the current history step", () => {
-  const { env, open } = fixture({ width: 2000, nestedFiles: 0, topLevelNavigation: true });
+  const { env, open } = fixture({ width: 2000, nestedFiles: 0 });
   env.openRun("e12");
   const firstRun = env.navCur;
   env.showFilePane("first.md");
