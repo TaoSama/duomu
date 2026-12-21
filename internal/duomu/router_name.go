@@ -51,11 +51,12 @@ func (sp *Super) listedRouterPaneLocked() string {
 func (sp *Super) routerPane(ctx context.Context) string {
 	sp.mu.Lock()
 	pane := sp.listedRouterPaneLocked()
+	machine := sp.routerOnLocked()
 	sp.mu.Unlock()
 	if pane != "" {
 		return pane
 	}
-	if _, err := sp.s.herdr.Agents(ctx); err != nil {
+	if _, _, err := sp.s.herdr.AgentsListed(withScopedAgentRoutes(ctx), machine); err != nil {
 		return ""
 	}
 	sp.mu.Lock()

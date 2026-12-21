@@ -73,6 +73,7 @@ type Server struct {
 	usage               *usageHub   // hub only: persisted token usage collector in metrics.db; nil in tests
 	wakes               paneWake    // streams to nudge when input reaches a pane
 	screens             screenMetaCache
+	paneHistories       paneHistoryCache
 	resizer             paneResizer  // temporary PTY resizes for narrow screen-mode viewers
 	direct              directTokens // node only: tokens for a browser on this computer
 	previews            previewStore

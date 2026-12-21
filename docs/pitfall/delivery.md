@@ -36,7 +36,7 @@ Antigravity 首次启动的「Terms of Service & Data Use」页可能被 herdr �
 
 ## tick 拿到的列表可能比 worker 旧
 
-tick 要先问遍所有电脑的 agent 列表，慢的电脑要好几秒。worker 在这期间起来（改名、变成 idle），列表里还没有它，旧代码就判它「已退出」，同一轮再把它的首条任务改投给 Router，下一轮又「回来了」。2026-11-25 两次 `spawn --resume` 的任务就是这样进了 Router 的会话（Router 记录里的批量事件带着 worker 的任务）。
+各电脑的 agent 列表可能先后返回。worker 在查询期间起来（改名、变成 idle），列表里还没有它，旧代码就判它「已退出」，同一轮再把它的首条任务改投给 Router，下一轮又「回来了」。2026-11-25 两次 `spawn --resume` 的任务就是这样进了 Router 的会话（Router 记录里的批量事件带着 worker 的任务）。
 
 - 只有列表开始前就已经不是 `starting` 的那个 worker 对象，才可能因为不在列表里被判退出（`settled`）。
 
@@ -44,7 +44,8 @@ tick 要先问遍所有电脑的 agent 列表，慢的电脑要好几秒。worke
 
 tick 原来只有一个 20 秒的总超时。一台电脑半断线、请求不回时，列表这一步每轮都把 20 秒用完，后面的投递拿着过期的 ctx 立刻失败，人的消息一直送不出去（2026-11-25 15:31 那条等了 4 分钟，直到 hub 重启）。现在：
 
-- 列表单独限时 `tickListWait`，没答话的电脑这一轮跳过；每次投递有自己的 `deliverWait`。
+- 各电脑的列表查询独立限时 `tickListWait`。调度只等新查询最多 150 毫秒，晚到的结果在后续轮次核对电脑、窗格和 worker 身份后使用。每次投递有自己的 `deliverWait`。
+- 主聊快照使用最新的有效 Router 状态，后台只刷新 Router 所在电脑。冷启动时聊天和 SSE 先发，Router 状态在探测返回后更新。
 - 没答话（或还没连上，比如 hub 刚重启）的电脑上的 worker 和 Router，`awayGrace` 内不判退出、不改投、不重起 Router，事件留着，电脑一答话下一轮就投。超过 `awayGrace` 才按退出处理。
 - 拨 herdr socket 超时不等于 herdr 没在跑：只有默认 socket（`~/.config/herdr/herdr.sock`）不存在或被拒、且未设 `DUOMU_NO_AUTO_HERDR=1` 时才去起 `herdr server`（`dialHerdr`）；非默认 socket 直接返回原错误，避免测试或自定义 socket 误拉起孤儿 `herdr server`。
 

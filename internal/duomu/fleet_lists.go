@@ -108,6 +108,14 @@ type skipListMachine struct{}
 // only the raw name returned by herdr on this call.
 type rawAgentNamesKey struct{}
 
+// A scoped live read may refresh locations on its own machine. A watch
+// snapshot never writes routing indexes, even when the caller opts in.
+type scopedAgentRoutesKey struct{}
+
+func withScopedAgentRoutes(ctx context.Context) context.Context {
+	return context.WithValue(ctx, scopedAgentRoutesKey{}, true)
+}
+
 func withRawAgentNames(ctx context.Context) context.Context {
 	return context.WithValue(ctx, rawAgentNamesKey{}, true)
 }
@@ -147,7 +155,20 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 		startNameSeq = h.nameSeq
 		h.mu.RUnlock()
 	}
-	ms := h.Machines()
+	var ms []Machine
+	if len(only) == 1 {
+		h.mu.RLock()
+		m := h.local
+		if only[0] != "" {
+			m = h.remote[only[0]]
+		}
+		if m != nil {
+			ms = append(ms, *m)
+		}
+		h.mu.RUnlock()
+	} else {
+		ms = h.Machines()
+	}
 	type res struct {
 		id        string
 		items     []json.RawMessage
@@ -374,7 +395,8 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 	if method == "agent.list" {
 		rawNames := rawAgentNames(ctx)
 		fullLive := !rawNames && len(only) == 0 && len(cachedMachines) == 0
-		partialLive := !rawNames && len(only) == 0 && len(cachedMachines) > 0 && len(liveMachines) > 0
+		scopedRoutes, _ := ctx.Value(scopedAgentRoutesKey{}).(bool)
+		partialLive := !rawNames && len(liveMachines) > 0 && (scopedRoutes || (len(only) == 0 && len(cachedMachines) > 0))
 		h.applyAgentListRoutes(merged, rawNames, fullLive, partialLive, liveMachines, startNameSeq)
 	}
 	if method == "pane.list" {

@@ -161,7 +161,7 @@ func TestFinishDreamSkillOptionsPendingDBAndLark(t *testing.T) {
 
 	// Lark notification in quiet mode: both option messages notify as orange "Duomu · 需要你" card.
 	sp.notifyAt = time.Time{}
-	sp.sendNotifications()
+	flushTestNotifications(sp)
 	larkRaw, err := os.ReadFile(sent)
 	if err != nil {
 		t.Fatalf("expected lark notification for dream skill options: %v", err)

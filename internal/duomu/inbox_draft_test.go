@@ -324,9 +324,13 @@ func TestInboxDraftRestoredWorkingTurnKeepsDraft(t *testing.T) {
 	f := newDraftWorkerTest(t)
 	id := f.start(t)
 	f.sp.tick(t.Context())
+	f.herdr.mu.Lock()
 	delete(f.herdr.panes, f.worker.PaneID)
+	f.herdr.mu.Unlock()
 	f.sp.tick(t.Context())
+	f.herdr.mu.Lock()
 	f.herdr.panes[f.worker.PaneID] = f.pane
+	f.herdr.mu.Unlock()
 	f.sp.tick(t.Context())
 	f.finish(t, "Restored draft reply.")
 	f.check(t, id, "done", "Restored draft reply.", 0)

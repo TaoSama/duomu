@@ -464,7 +464,7 @@ func TestTD1210C10_05_StaleOrMutedAlertNoticeIsNotSent(t *testing.T) {
 			t.Fatal("mute should succeed")
 		}
 		enqueue(sp, "node-offline:n-mute", "MuteBox 离线")
-		sp.sendNotifications()
+		flushTestNotifications(sp)
 		if bodies := got(); len(bodies) != 0 {
 			t.Fatalf("muted alert must not be sent, got %d webhooks: %v", len(bodies), bodies)
 		}
@@ -494,7 +494,7 @@ func TestTD1210C10_05_StaleOrMutedAlertNoticeIsNotSent(t *testing.T) {
 		}
 
 		enqueue(sp, "guard:hub", "hub 资源危险")
-		sp.sendNotifications()
+		flushTestNotifications(sp)
 		if bodies := got(); len(bodies) != 0 {
 			t.Fatalf("self-cleared alert must not be sent, got %d: %v", len(bodies), bodies)
 		}
@@ -522,7 +522,7 @@ func TestTD1210C10_05_StaleOrMutedAlertNoticeIsNotSent(t *testing.T) {
 		if sp.alertTagStillLive("node-offline:n-flap", cur) {
 			t.Fatal("a recovered incident must not borrow the next unsurfaced incident's offline bit")
 		}
-		sp.sendNotifications()
+		flushTestNotifications(sp)
 		if bodies := got(); len(bodies) != 0 {
 			t.Fatalf("stale incident notice was sent after recovery and re-fire: %v", bodies)
 		}
@@ -542,7 +542,7 @@ func TestTD1210C10_05_StaleOrMutedAlertNoticeIsNotSent(t *testing.T) {
 		sp.resGuard.mu.Unlock()
 
 		enqueue(sp, "guard:hub", "hub 资源危险正文")
-		sp.sendNotifications()
+		flushTestNotifications(sp)
 		bodies := got()
 		if len(bodies) != 1 || !strings.Contains(bodies[0], "hub 资源危险正文") {
 			t.Fatalf("live alert must be sent once, got %v", bodies)

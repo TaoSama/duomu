@@ -342,21 +342,29 @@ type followView struct {
 	NextText string    `json:"next_text"` // what it will look at then
 }
 
+// superState is for callers that need a fresh Router observation, such as
+// choosing the model for an aside. Only the Router's machine is queried.
 func (s *Server) superState(ctx context.Context) superView {
-	return s.superStateWindow(ctx, false, false)
+	sp := s.sup
+	id := sp.routerCacheIdentity()
+	sp.mu.Lock()
+	timeout := sp.routerViewTimeoutLocked()
+	sp.mu.Unlock()
+	liveCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	res := sp.probeRouterView(liveCtx, id)
+	return s.superStateSnapshot(false, false, &res)
 }
 
 func (s *Server) superStateWindow(ctx context.Context, startup, allWorkers bool) superView {
-	sp := s.sup
-	sp.mu.Lock()
-	timeout := superLiveAgentsColdTimeout
-	if sp.hasFreshRouterCacheLocked(time.Now()) {
-		timeout = superLiveAgentsTimeout
+	if ctx.Err() == nil {
+		s.sup.refreshRouterView()
 	}
-	sp.mu.Unlock()
-	liveCtx, cancel := context.WithTimeout(withCachedLists(ctx), timeout)
-	res := sp.liveAgentsDetailed(liveCtx)
-	cancel()
+	return s.superStateSnapshot(startup, allWorkers, nil)
+}
+
+func (s *Server) superStateSnapshot(startup, allWorkers bool, res *routerListResult) superView {
+	sp := s.sup
 	wb := s.workbenchOn() // before sp.mu: an extension's setting may ask where Collie runs
 	inboxPend := s.inboxPending()
 	extLinks := s.ext.larkLinkStates(time.Now())
@@ -364,22 +372,11 @@ func (s *Server) superStateWindow(ctx context.Context, startup, allWorkers bool)
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	now := time.Now()
-	expectedMachine := sp.routerOnLocked()
-	// conn.SetDeadline(dl) can wake just before context.WithTimeout flips
-	// liveCtx.Err(), so rely on the per-machine timeout signal directly.
-	targetTimedOut := ctx.Err() == nil && res.timedOut[expectedMachine]
-	var routerLive liveAgent
-	var routerAlive bool
-	if res.ok && sp.routerIdentityCurrentLocked(res.identity, res.sampledAt[expectedMachine]) {
-		if a, ok := res.byName[routerName]; ok {
-			if sp.routerLiveSampleValidLocked(res.identity, a, res.sampledAt[expectedMachine]) {
-				routerLive, routerAlive = a, true
-			}
-		} else if !res.answered[expectedMachine] && targetTimedOut {
-			routerLive, routerAlive = sp.cachedRouterLiveLocked(now)
-		}
-	} else if !res.ok && targetTimedOut {
-		routerLive, routerAlive = sp.cachedRouterLiveLocked(now)
+	routerLive, routerAlive := sp.cachedRouterLiveLocked(now)
+	if res != nil {
+		// A fresh caller uses the same identity and close fences as the
+		// published view. Only a timeout can fall back to a last observation.
+		routerLive, routerAlive = sp.routerFromProbeLocked(*res, now)
 	}
 	effective := sp.effectiveRouterSettingsLocked()
 	v := superView{Router: routerView{Kind: effective.Kind, Status: "asleep"}, Paused: sp.st.Settings.Paused, WorkerTitle: normalizeWorkerTitle(sp.st.Settings.WorkerTitle), Workbench: wb, ResourceAlerts: resourceAlerts}

@@ -37,7 +37,7 @@ func TestDialogOriginFrozenAndProjected(t *testing.T) {
 	if d := decisionOf(t, sp, "id="+entry.ID); d.Origin.Entry != source.ID || d.Origin.Text != "Fix the pagination regression" {
 		t.Fatalf("old origin was rewritten: %+v", d.Origin)
 	}
-	sp.sendNotifications()
+	flushTestNotifications(sp)
 	if text := strings.Join(webhook(), "\n"); strings.Contains(text, "Fix the pagination regression") {
 		t.Fatalf("origin leaked into notification: %s", text)
 	}

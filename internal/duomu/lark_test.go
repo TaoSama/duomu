@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,8 +22,8 @@ printf '%s\n' "$@" >> "` + sent + `"
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	binCache.Delete("lark-cli")
-	lark.get(true)
-	t.Cleanup(func() { binCache.Delete("lark-cli"); lark.get(true) })
+	lark.get(context.Background(), true)
+	t.Cleanup(func() { binCache.Delete("lark-cli"); lark.get(context.Background(), true) })
 	return sent
 }
 
@@ -33,7 +34,7 @@ func TestLarkNotify(t *testing.T) {
 	// Looking at Collie: held back.
 	sp.seenPage("", "http://hub:7788", false, 0)
 	sp.queueNotifyLocked(&Entry{Role: "collie", Text: "做完了"})
-	sp.sendNotifications()
+	flushTestNotifications(sp)
 	if _, err := os.Stat(sent); err == nil {
 		t.Fatal("sent while you were looking")
 	}
@@ -42,7 +43,7 @@ func TestLarkNotify(t *testing.T) {
 	sp.seenAt = time.Now().Add(-5 * time.Minute)
 	sp.notifyAt = time.Time{}
 	sp.queueNotifyLocked(&Entry{Role: "collie", Text: "报告：都好了"})
-	sp.sendNotifications()
+	flushTestNotifications(sp)
 	b, err := os.ReadFile(sent)
 	if err != nil {
 		t.Fatal("nothing sent")
@@ -89,10 +90,10 @@ func TestLarkJumpURLAndTextFallback(t *testing.T) {
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	binCache.Delete("lark-cli")
-	lark.get(true)
-	t.Cleanup(func() { binCache.Delete("lark-cli"); lark.get(true) })
+	lark.get(context.Background(), true)
+	t.Cleanup(func() { binCache.Delete("lark-cli"); lark.get(context.Background(), true) })
 
-	if err := larkSend([]notice{{text: "降级纯文本"}}, "http://hub:7788/#/collie"); err != nil {
+	if err := larkSend(t.Context(), []notice{{text: "降级纯文本"}}, "http://hub:7788/#/collie"); err != nil {
 		t.Fatalf("larkSend fallback err = %v", err)
 	}
 	b, err := os.ReadFile(sent)

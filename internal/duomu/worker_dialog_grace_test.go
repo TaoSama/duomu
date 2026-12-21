@@ -27,7 +27,7 @@ func TestWorkerBypassDialogGraceExpires(t *testing.T) {
 	}
 	sp.surfaceWorkerAskLocked(w, e, e.Ask.GraceUntil.Add(-time.Nanosecond))
 	assertWorkerQuietAsk(t, sp, w, true)
-	sp.sendNotifications()
+	flushTestNotifications(sp)
 	if len(webhook()) != 0 || len(push.take()) != 0 || len(sp.notifyBuf) != 0 {
 		t.Fatal("sent a notification before the grace deadline")
 	}
@@ -38,7 +38,7 @@ func TestWorkerBypassDialogGraceExpires(t *testing.T) {
 	if len(sp.notifyBuf) != 1 || len(sp.st.Triggers) != 1 || sp.lastAskLocked(w.PaneID) != e {
 		t.Fatal("expected one notification and the same Router decision after the deadline")
 	}
-	sp.sendNotifications()
+	flushTestNotifications(sp)
 	if n := push.waitPush(1)[0]; n.Answer["id"] != e.ID || n.Answer["sig"] != e.Ask.Sig {
 		t.Fatalf("push lost the answerable decision: %+v", n)
 	}
@@ -92,7 +92,7 @@ func TestWorkerBypassDialogAnsweredQuietly(t *testing.T) {
 		t.Fatalf("Router could not answer within the window: %d %s", resp.Code, resp.Body)
 	}
 	sp.surfaceWorkerAskLocked(w, e, e.Ask.GraceUntil.Add(time.Second))
-	sp.sendNotifications()
+	flushTestNotifications(sp)
 	if len(sp.s.superState(t.Context()).Entries) != 0 || len(sp.notifyBuf) != 0 || len(webhook()) != 0 || len(push.take()) != 0 {
 		t.Fatal("an answered quiet decision was shown or sent to the human")
 	}

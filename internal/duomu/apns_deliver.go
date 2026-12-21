@@ -121,6 +121,9 @@ func (ap *apnsPush) broadcastAlerts(ctx context.Context, notes []pushNote) {
 		go func(r apnsReg) {
 			defer wg.Done()
 			for _, n := range notes {
+				if ctx.Err() != nil {
+					return
+				}
 				dctx, cancel := context.WithTimeout(ctx, apnsTimeout)
 				err := ap.deliverAlert(dctx, r, n)
 				cancel()

@@ -2,8 +2,11 @@ package duomu
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/url"
@@ -194,34 +197,164 @@ func (sp *Super) sendNotificationsNow() {
 	sp.sendNotificationsForce(true)
 }
 
-// dropSettledAlertNotices removes alert notices whose tagged alert is no longer
-// visible or has been muted at send time.
-func (sp *Super) dropSettledAlertNotices(notices []notice, now time.Time) []notice {
-	return slices.DeleteFunc(notices, func(n notice) bool {
-		return n.alertTag != "" && !sp.alertTagStillLive(n.alertTag, now)
-	})
-}
+const (
+	notificationBatchNotices = 128
+	notificationWebhookWait  = 10 * time.Second
+	notificationLarkWait     = 35 * time.Second
+	notificationPushWait     = time.Minute
+	notificationDialogWait   = 5 * time.Second
+)
 
 func (sp *Super) sendNotificationsForce(force bool) {
+	sp.notifications.collectMu.Lock()
+	defer sp.notifications.collectMu.Unlock()
 	sp.mu.Lock()
-	if len(sp.notifyBuf) == 0 && !sp.push.dialogsDue() && !sp.apns.hasPendingAlerts() || (!force && time.Since(sp.notifyAt) < notifyEvery) {
+	if (len(sp.notifyBuf) == 0 && !sp.push.dialogsDue() && !sp.apns.hasPendingAlerts()) ||
+		(!force && time.Since(sp.notifyAt) < notifyEvery) {
 		sp.mu.Unlock()
 		return
 	}
-	url, toLark := sp.st.Settings.NotifyWebhook, sp.st.Settings.NotifyLark
+	webhook, toLark := sp.st.Settings.NotifyWebhook, sp.st.Settings.NotifyLark
 	looking := sp.lookingLocked()
-	base := sp.linkBaseLocked()
-	subject := sp.pushSubjectLocked()
-	// A decision settled while it waited here (Collie answered, you did on
-	// the page) is no longer news.
-	var notices, channelNotices []notice
-	var pushes []pushNote
-	for _, n := range sp.notifyBuf {
-		if n.channel != "" {
-			channelNotices = append(channelNotices, n)
-			continue
+	base, subject := sp.linkBaseLocked(), sp.pushSubjectLocked()
+	notices := sp.notifyBuf
+	sp.notifyBuf, sp.notifyAt = nil, time.Now()
+	// Take paced buffers while still under the same lock so a forced flush
+	// cannot claim another batch's dialogs or alert extras.
+	dialogs := sp.push.takeDialogs()
+	apnsExtra := sp.apns.takePendingAlerts()
+	sp.mu.Unlock()
+
+	if len(notices) > notificationBatchNotices {
+		log.Printf("notify: batch full, skipping %d oldest notices", len(notices)-notificationBatchNotices)
+		notices = slices.Clone(notices[len(notices)-notificationBatchNotices:])
+	}
+	if looking {
+		suppressed := len(dialogs) + len(apnsExtra)
+		notices = slices.DeleteFunc(notices, func(n notice) bool {
+			if n.watchTag != "" || n.routerUrgent {
+				return false
+			}
+			if n.hasPushNote() {
+				suppressed++
+			}
+			return true
+		})
+		if suppressed > 0 {
+			log.Printf("push: %d not sent, a page of Duomu is in front of you", suppressed)
 		}
-		if n.pane != "" && sp.suppressAskNotifyLocked(n.pane, n.sig) {
+		dialogs, apnsExtra = nil, nil
+	}
+	if toLark && len(notices) > 0 {
+		sp.notifications.enqueue("lark", notificationLarkWait, func(ctx context.Context) error {
+			sp.mu.Lock()
+			enabled := sp.st.Settings.NotifyLark
+			sp.mu.Unlock()
+			if !enabled {
+				return nil
+			}
+			ready := sp.readyNotices(notices, base, false)
+			if len(ready) == 0 {
+				return nil
+			}
+			link := ""
+			if base != "" {
+				link = strings.TrimRight(base, "/") + "/#/collie"
+			}
+			return larkSend(ctx, ready, link)
+		})
+	}
+	if webhook != "" && len(notices) > 0 {
+		sp.notifications.enqueue("webhook", notificationWebhookWait, func(ctx context.Context) error {
+			sp.mu.Lock()
+			enabled := webhook == sp.st.Settings.NotifyWebhook
+			sp.mu.Unlock()
+			if !enabled {
+				return nil
+			}
+			return sendNoticeWebhook(ctx, webhook, sp.readyNotices(notices, base, false))
+		})
+	}
+	pushes := func() []pushNote {
+		ready := sp.readyNotices(notices, base, true)
+		var out []pushNote
+		for _, n := range ready {
+			if p := noticeNote(n); p != nil {
+				out = append(out, *p)
+			}
+		}
+		return out
+	}
+	hasPushes := slices.ContainsFunc(notices, notice.hasPushNote)
+	if hasPushes || len(apnsExtra) > 0 {
+		sp.queueNotificationPushes(subject, pushes, hasPushes, apnsExtra)
+	}
+	if len(dialogs) > 0 && sp.hasPushTargets() {
+		sp.notifications.enqueue("dialogs", notificationDialogWait, func(ctx context.Context) error {
+			prepared := sp.dialogNotes(ctx, dialogs)
+			if len(prepared) > 0 {
+				sp.queueNotificationPushes(subject, func() []pushNote {
+					return sp.readyDialogPushes(prepared)
+				}, true, nil)
+			}
+			return ctx.Err()
+		})
+	}
+}
+
+func (sp *Super) queueNotificationPushes(subject string, prepare func() []pushNote, shared bool, extra []pushNote) {
+	if shared && sp.push.has() {
+		sp.notifications.enqueue("web push", notificationPushWait, func(ctx context.Context) error {
+			if notes := prepare(); len(notes) > 0 {
+				sp.push.broadcast(ctx, subject, notes)
+			}
+			return ctx.Err()
+		})
+	}
+	if sp.apns.hasAlert() && (shared || len(extra) > 0) {
+		sp.notifications.enqueue("APNs", notificationPushWait, func(ctx context.Context) error {
+			notes := prepare()
+			sp.mu.Lock()
+			looking := sp.lookingLocked()
+			sp.mu.Unlock()
+			if !looking && len(extra) > 0 {
+				notes = append(notes[:len(notes):len(notes)], extra...)
+			}
+			sp.apns.broadcastAlerts(ctx, notes)
+			return ctx.Err()
+		})
+	}
+}
+
+func (n notice) hasPushNote() bool {
+	return n.decision != "" || n.channel != "" || n.watchTag != "" || n.remind != "" || n.alertTag != "" || n.routerEntry != ""
+}
+
+func (sp *Super) readyDialogPushes(notes []pushNote) []pushNote {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.lookingLocked() {
+		return nil
+	}
+	var ready []pushNote
+	for _, n := range notes {
+		sig := n.dialogSig
+		if !sp.suppressAskNotifyLocked(n.Tag, sig) && sp.push.dialogStillPending(n.Tag, sig) {
+			ready = append(ready, n)
+		}
+	}
+	return ready
+}
+
+// A channel may start later than its batch was collected. Recheck decisions,
+// muted or recovered alerts, and whether someone is now looking at Duomu.
+func (sp *Super) readyNotices(notices []notice, base string, toPush bool) []notice {
+	sp.mu.Lock()
+	looking := sp.lookingLocked()
+	ready := make([]notice, 0, len(notices))
+	for _, n := range notices {
+		if (looking && n.watchTag == "" && !n.routerUrgent) || (n.channel != "" && !toPush) ||
+			(n.pane != "" && sp.suppressAskNotifyLocked(n.pane, n.sig)) {
 			continue
 		}
 		if slices.ContainsFunc(n.reminderItems, func(p PendingItem) bool { return sp.st.isDeferred(p.ID) }) {
@@ -246,92 +379,24 @@ func (sp *Super) sendNotificationsForce(force bool) {
 			if base != "" {
 				n.link = strings.TrimRight(base, "/") + "/" + routerEntryHash(n.routerEntry)
 			}
-		} else if n.watchHash != "" && base != "" {
-			n.link = strings.TrimRight(base, "/") + "/" + n.watchHash
-		} else if n.alertHash != "" && base != "" {
-			n.link = strings.TrimRight(base, "/") + "/" + n.alertHash
+		} else if hash := cmp.Or(n.watchHash, n.alertHash); base != "" && hash != "" {
+			n.link = strings.TrimRight(base, "/") + "/" + hash
 		}
-		notices = append(notices, n)
+		ready = append(ready, n)
 	}
-	sp.notifyBuf, sp.notifyAt = nil, time.Now()
 	sp.mu.Unlock()
-	// The 20s coalescing window may have outlived the alert: it could have
-	// self-cleared (recovery/reconnect) or been muted. Drop those notices so
-	// neither the webhook/lark text nor the push goes out.
-	if len(notices) > 0 {
-		kept := sp.dropSettledAlertNotices(notices, sp.now())
-		notices = kept
-		for _, n := range notices {
-			if p := noticeNote(n); p != nil {
-				pushes = append(pushes, *p)
-			}
+	now := sp.now()
+	return slices.DeleteFunc(ready, func(n notice) bool {
+		if n.channel != "" {
+			return sp.s == nil || sp.s.ext == nil || !sp.s.ext.inboxChannelStillDown(n.channel, n.channelDetected)
 		}
-	}
-	for _, n := range channelNotices {
-		if sp.s != nil && sp.s.ext != nil && sp.s.ext.inboxChannelStillDown(n.channel, n.channelDetected) {
-			pushes = append(pushes, *noticeNote(n))
-		}
-	}
-	dialogs := sp.push.takeDialogs()
-	apnsExtra := sp.apns.takePendingAlerts()
-	if looking {
-		var immediatePushes []pushNote
-		var immediateNotices []notice
-		suppressed := len(dialogs) + len(apnsExtra)
-		for _, p := range pushes {
-			if p.Always {
-				immediatePushes = append(immediatePushes, p)
-			} else {
-				suppressed++
-			}
-		}
-		for _, n := range notices {
-			if n.watchTag != "" || n.routerUrgent {
-				immediateNotices = append(immediateNotices, n)
-			}
-		}
-		if suppressed > 0 {
-			log.Printf("push: %d not sent, a page of Duomu is in front of you", suppressed)
-		}
-		if len(immediatePushes) == 0 && len(immediateNotices) == 0 {
-			return
-		}
-		pushes, dialogs, apnsExtra, notices = immediatePushes, nil, nil, immediateNotices
-	}
-	hasWeb := sp.push.has()
-	hasAPNS := sp.apns.hasAlert()
-	if (hasWeb && (len(pushes) > 0 || len(dialogs) > 0)) || (hasAPNS && (len(pushes) > 0 || len(dialogs) > 0 || len(apnsExtra) > 0)) {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-			defer cancel()
-			shared := append(pushes, sp.dialogNotes(ctx, dialogs)...)
-			if hasWeb && len(shared) > 0 {
-				sp.push.broadcast(ctx, subject, shared)
-			}
-			if hasAPNS {
-				apnsNotes := make([]pushNote, 0, len(shared)+len(apnsExtra))
-				apnsNotes = append(apnsNotes, shared...)
-				apnsNotes = append(apnsNotes, apnsExtra...)
-				if len(apnsNotes) > 0 {
-					sp.apns.broadcastAlerts(ctx, apnsNotes)
-				}
-			}
-		}()
-	}
-	if len(notices) == 0 || (url == "" && !toLark) {
-		return
-	}
-	link := ""
-	if base != "" {
-		link = strings.TrimRight(base, "/") + "/#/collie"
-	}
-	if toLark {
-		if err := larkSend(notices, link); err != nil {
-			log.Printf("notify lark: %v", err)
-		}
-	}
-	if url == "" {
-		return
+		return n.alertTag != "" && !sp.alertTagStillLive(n.alertTag, now)
+	})
+}
+
+func sendNoticeWebhook(ctx context.Context, target string, notices []notice) error {
+	if len(notices) == 0 {
+		return nil
 	}
 	text := noticesText(notices)
 	payload := map[string]any{
@@ -341,14 +406,26 @@ func (sp *Super) sendNotificationsForce(force bool) {
 	if d := firstDecision(notices); d != nil {
 		payload["link"] = d.link
 	}
-	body, _ := json.Marshal(payload)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	if resp, err := http.DefaultClient.Do(req); err != nil {
-		log.Printf("notify: %v", err)
-	} else {
-		resp.Body.Close()
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
 	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
+	if err != nil {
+		return errors.New("invalid notification Webhook URL")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		var requestErr *url.Error
+		if errors.As(err, &requestErr) {
+			return requestErr.Err // the URL may contain credentials
+		}
+		return err
+	}
+	closeErr := resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return errors.Join(fmt.Errorf("Webhook returned HTTP %d", resp.StatusCode), closeErr)
+	}
+	return closeErr
 }

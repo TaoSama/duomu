@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"log"
@@ -523,7 +524,7 @@ func (sp *Super) pruneTimerRuns(now time.Time) error {
 	return tx.Commit()
 }
 
-func (sp *Super) listTimerHistory(timerID, statusFilter string, now time.Time) (*TimerHistoryResponse, error) {
+func (sp *Super) listTimerHistory(ctx context.Context, timerID, statusFilter string, now time.Time) (*TimerHistoryResponse, error) {
 	if sp == nil || sp.db == nil {
 		return &TimerHistoryResponse{
 			TimerID:   timerID,
@@ -535,7 +536,7 @@ func (sp *Super) listTimerHistory(timerID, statusFilter string, now time.Time) (
 		now = sp.now()
 	}
 	cutoffUnix := now.Add(-timerHistoryRetention).Unix()
-	rows, err := sp.db.Query(
+	rows, err := sp.db.QueryContext(ctx,
 		`SELECT id, timer_id, fired_at, duration_ms, status, summary, error_line, worker_or_thread_ref
 		 FROM timer_runs
 		 WHERE timer_id = ? AND fired_at >= ?
@@ -577,11 +578,18 @@ func (sp *Super) listTimerHistory(timerID, statusFilter string, now time.Time) (
 			continue
 		}
 		run.FiredAt = time.Unix(firedUnix, 0).Format(time.RFC3339)
-		run.RefLabel = sp.timerRunRefLabel(run.WorkerOrThreadRef)
 		resp.Runs = append(resp.Runs, run)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	// The extension store writes to this same connection while holding its
+	// mutex. Return Rows before taking that mutex in the label lookup.
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	for i := range resp.Runs {
+		resp.Runs[i].RefLabel = sp.timerRunRefLabel(resp.Runs[i].WorkerOrThreadRef)
 	}
 	return resp, nil
 }
@@ -617,7 +625,7 @@ func (s *Server) superTimerHistory(w http.ResponseWriter, r *http.Request) {
 		writeWatchAuthError(w, watchStatus)
 		return
 	}
-	resp, err := sp.listTimerHistory(id, statusFilter, sp.now())
+	resp, err := sp.listTimerHistory(r.Context(), id, statusFilter, sp.now())
 	if err != nil {
 		log.Printf("timer history %s: %v", id, err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "读取定时执行历史失败"})

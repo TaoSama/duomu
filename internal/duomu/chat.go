@@ -823,6 +823,10 @@ func (s *Server) chatTarget(ctx context.Context, pane, kind string, a agentDetai
 
 // transcriptFor resolves (and caches) the transcript for the agent in a pane.
 func (s *Server) transcriptFor(key, pane string, a agentDetail, cache map[string]*transcript) *transcript {
+	return s.transcriptForContext(context.Background(), key, pane, a, cache)
+}
+
+func (s *Server) transcriptForContext(parent context.Context, key, pane string, a agentDetail, cache map[string]*transcript) *transcript {
 	kind := deref(a.Agent)
 	cwd := deref(a.Cwd)
 	ordinary := cwd != "" && !s.isWorkbenchRouterDir(cwd)
@@ -831,7 +835,7 @@ func (s *Server) transcriptFor(key, pane string, a agentDetail, cache map[string
 		sessKind, value = a.Session.Kind, a.Session.Value
 	}
 	if kind == "agy" {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 		defer cancel()
 		path, _ := s.agyPaneSession(ctx, pane, cwd, sessKind, value)
 		ck := key + "|agy"

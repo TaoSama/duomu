@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/url"
 	"os"
@@ -25,30 +26,68 @@ type larkTarget struct {
 	who     string
 	err     string
 	checked time.Time
+	lookup  chan struct{}
 }
 
 var lark larkTarget
 
-// get says who lark-cli would write to, looking again every 10 minutes (or
-// at once when asked), so installing or logging in later just works.
-func (l *larkTarget) get(fresh bool) (bin, openID, who, problem string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if fresh || time.Since(l.checked) > 10*time.Minute {
-		l.checked = time.Now()
-		l.bin, l.openID, l.who, l.err = larkLookup()
+const (
+	larkTargetTTL    = 10 * time.Minute
+	larkTargetRetry  = 30 * time.Second
+	larkLookupWait   = 15 * time.Second
+	larkSendWait     = 10 * time.Second
+	larkCommandDrain = time.Second
+)
+
+// get shares a running lookup with settings and notification callers. No
+// caller holds the cache lock while the CLI runs.
+func (l *larkTarget) get(ctx context.Context, fresh bool) (bin, openID, who, problem string) {
+	for {
+		l.mu.Lock()
+		ttl := larkTargetTTL
+		if l.err != "" {
+			ttl = larkTargetRetry
+		}
+		if !fresh && time.Since(l.checked) < ttl {
+			bin, openID, who, problem = l.bin, l.openID, l.who, l.err
+			l.mu.Unlock()
+			return
+		}
+		if pending := l.lookup; pending != nil {
+			l.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return "", "", "", ctx.Err().Error()
+			case <-pending:
+				fresh = false
+			}
+			continue
+		}
+		pending := make(chan struct{})
+		l.lookup = pending
+		l.mu.Unlock()
+		bin, openID, who, problem = larkLookup(ctx)
+		l.mu.Lock()
+		if ctx.Err() == nil {
+			l.bin, l.openID, l.who, l.err, l.checked = bin, openID, who, problem, time.Now()
+		}
+		l.lookup = nil
+		close(pending)
+		l.mu.Unlock()
+		return
 	}
-	return l.bin, l.openID, l.who, l.err
 }
 
-func larkLookup() (bin, openID, who, problem string) {
+func larkLookup(parent context.Context) (bin, openID, who, problem string) {
 	home, _ := os.UserHomeDir()
 	if bin = findBin("lark-cli", home); bin == "" {
 		return "", "", "", "hub 上没有 lark-cli"
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(parent, larkLookupWait)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "auth", "status").Output()
+	cmd := exec.CommandContext(ctx, bin, "auth", "status")
+	cmd.WaitDelay = larkCommandDrain
+	out, err := cmd.Output()
 	var st struct {
 		Identities struct {
 			Bot struct {
@@ -108,18 +147,23 @@ func larkJumpURL(raw string) string {
 
 // larkSend writes to the logged-in user, as the bot (a message from yourself
 // would not ring): a card, or plain text if the card is turned down.
-func larkSend(ns []notice, link string) error {
-	bin, openID, _, problem := lark.get(false)
+func larkSend(parent context.Context, ns []notice, link string) error {
+	bin, openID, _, problem := lark.get(parent, false)
 	if problem != "" {
 		return errors.New(problem)
 	}
 	jumpLink := larkJumpURL(link)
 	send := func(args ...string) error {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(parent, larkSendWait)
 		defer cancel()
 		args = append([]string{"im", "+messages-send", "--as", "bot", "--user-id", openID}, args...)
-		if out, err := exec.CommandContext(ctx, bin, args...).CombinedOutput(); err != nil {
-			return errors.New(clip(string(out), 300))
+		cmd := exec.CommandContext(ctx, bin, args...)
+		cmd.WaitDelay = larkCommandDrain
+		if out, err := cmd.CombinedOutput(); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("%w %s", err, clip(string(out), 300))
 		}
 		return nil
 	}
@@ -127,12 +171,22 @@ func larkSend(ns []notice, link string) error {
 	if err == nil {
 		return nil
 	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
 	text := noticesText(ns)
 	if jumpLink != "" {
 		text += "\n\n打开 Duomu：" + jumpLink
 	}
 	if err2 := send("--text", text); err2 != nil {
-		lark.get(true) // logged out, or moved: look again next time
+		if parent.Err() == nil {
+			// It may have logged out. Refresh on the next paced batch.
+			lark.mu.Lock()
+			if lark.bin == bin && lark.openID == openID {
+				lark.checked = time.Time{}
+			}
+			lark.mu.Unlock()
+		}
 		return err2
 	}
 	log.Printf("notify lark: card refused, sent as text: %v", err)
