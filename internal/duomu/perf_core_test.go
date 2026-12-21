@@ -314,3 +314,68 @@ func TestSysmonPublishesWhileTokenParsingWouldBlock(t *testing.T) {
 	close(release)
 	<-done
 }
+
+func TestSubUsageCanceledLeaderDoesNotPoisonSharedRound(t *testing.T) {
+	ctx, stop := context.WithTimeout(t.Context(), 4*time.Second)
+	defer stop()
+	leaderCtx, cancelLeader := context.WithCancel(ctx)
+	defer cancelLeader()
+	var calls atomic.Int32
+	started, release := make(chan struct{}), make(chan struct{})
+	var unblock sync.Once
+	defer unblock.Do(func() { close(release) })
+	client := fakeUsageNodeClient(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			close(started)
+		}
+		select {
+		case <-release:
+			writeJSON(w, http.StatusOK, subUsageInventory{})
+		case <-r.Context().Done():
+			http.Error(w, "inventory canceled", http.StatusServiceUnavailable)
+		}
+	})
+	s := &Server{herdr: &Herdr{local: &Machine{Home: t.TempDir()}, remote: map[string]*Machine{
+		"node": {ID: "node", Online: true, client: client},
+	}}}
+	u := s.usageHub()
+	u.lastSnap = &subUsageSnapshot{Machines: []subUsageMachineNode{{ID: "cached"}}}
+	leader, follower := make(chan subUsageSnapshot, 1), make(chan subUsageSnapshot, 1)
+	go func() { leader <- u.collect(leaderCtx, subUsageConfig{}, false) }()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("no shared inventory started")
+	}
+	waiting := make(chan struct{}, 1)
+	go func() { follower <- u.collect(usageWaitingContext{ctx, waiting}, subUsageConfig{}, false) }()
+	select {
+	case <-waiting:
+	case <-ctx.Done():
+		t.Fatal("follower did not join the shared round")
+	}
+	cancelLeader()
+	select {
+	case got := <-leader:
+		if len(got.Machines) != 1 || got.Machines[0].ID != "cached" {
+			t.Errorf("canceled leader did not retain cached data: %+v", got)
+		}
+	case <-ctx.Done():
+		t.Fatal("canceled leader did not return independently of inventory")
+	}
+	if got := u.collectionFallback(); len(got.Machines) != 1 || got.Machines[0].ID != "cached" {
+		t.Errorf("leader cancellation replaced shared cache: %+v", got)
+	}
+	unblock.Do(func() { close(release) })
+	select {
+	case got := <-follower:
+		if len(got.Machines) != 1 || got.Machines[0].ID != "node" || got.Machines[0].Error != "" {
+			t.Errorf("healthy follower received failed inventory: %+v", got)
+		}
+	case <-ctx.Done():
+		t.Fatal("healthy follower did not receive inventory")
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("inventory calls = %d, want a single shared call", got)
+	}
+}

@@ -110,7 +110,7 @@ func (s *Server) inboxItemChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if op != "detail" {
-		h.invalidateInboxItems(id)
+		h.refreshInboxItemsAfterWrite(r.Context(), id)
 	}
 	if op == "read" {
 		var result extproto.InboxItemsReadResult

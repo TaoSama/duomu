@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -170,12 +171,16 @@ func TestInboxItemsReadAndReadBack(t *testing.T) {
 				set.Config = map[string]any{"read_back": true}
 			}
 			h.sets[m.ID] = set
+			delete(h.inboxItems, m.ID)
 			h.mu.Unlock()
 			wantBack := tt.on && !tt.noWrites
 			allowBack.Store(wantBack)
 			if got := h.inboxItemChannels(t.Context())[m.ID]; !got.CanRead || got.ReadBack != wantBack {
 				t.Fatalf("channel options: %+v", got)
 			}
+			waitFor(t, "seed unread snapshot", func() bool {
+				return strings.Contains(string(h.inboxItemChannels(t.Context())[m.ID].View), `"unread":true`)
+			})
 			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"login":"owner","allow_read_back":true,"items":[{"id":"item","version":"v1","read_generation":"thread@sample","notice_at":"2026-01-01T00:00:00Z"}]}`))
 			req.SetPathValue("ext", m.ID)
 			req.SetPathValue("op", "read")
@@ -184,10 +189,9 @@ func TestInboxItemsReadAndReadBack(t *testing.T) {
 			if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "notice_at") {
 				t.Fatalf("read response: %d %s", rec.Code, rec.Body.String())
 			}
-			waitFor(t, "second client sees read state", func() bool {
-				got := h.inboxItemChannels(t.Context())[m.ID]
-				return strings.Contains(string(got.View), `"unread":false`)
-			})
+			if got := h.inboxItemChannels(t.Context())[m.ID]; !strings.Contains(string(got.View), `"unread":false`) {
+				t.Fatalf("second client immediately saw stale or missing read state: %s", got.View)
+			}
 			select {
 			case got := <-writes:
 				if !wantBack || got.Login != "owner" || got.Items[0].Version != "v1" || got.Items[0].NoticeAt == nil {
@@ -278,5 +282,100 @@ func TestInboxItemsReadReplayRechecksWritePermissionBetweenBatches(t *testing.T)
 	r.syncRead(t.Context())
 	if queries.Load() != 4 || writes.Load() != 3 {
 		t.Fatalf("tail was lost or completed reads were replayed: queries %d, writes %d", queries.Load(), writes.Load())
+	}
+}
+
+func TestInboxItemsMarkRefreshesAfterInFlightView(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	m := fakeManifest("items", "archive")
+	m.Contributes.Connector.Capabilities = []string{capInboxItems}
+	client, adapter := net.Pipe()
+	t.Cleanup(func() {
+		if err := client.Close(); err != nil {
+			t.Error(err)
+		}
+		if err := adapter.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	var marked atomic.Bool
+	var views atomic.Int32
+	oldStarted, releaseOld, refreshed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var unblock sync.Once
+	defer unblock.Do(func() { close(releaseOld) })
+	peer := extproto.NewPeer(client, client, "hub", nil, nil)
+	remote := extproto.NewPeer(adapter, adapter, "items", func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		switch method {
+		case extproto.MInboxItems:
+			done := marked.Load()
+			switch views.Add(1) {
+			case 2:
+				close(oldStarted)
+				<-releaseOld
+			case 3:
+				close(refreshed)
+			}
+			return map[string]bool{"done": done}, nil
+		case extproto.MInboxItemsMark:
+			marked.Store(true)
+			return map[string]bool{"ok": true}, nil
+		default:
+			return nil, extproto.Errorf(extproto.ErrUnknownMethod, "unexpected method %s", method)
+		}
+	}, nil)
+	go peer.Serve(t.Context())
+	go remote.Serve(t.Context())
+	h.mu.Lock()
+	h.cat[m.ID], h.sets[m.ID] = m, ExtSetting{ID: m.ID, Enabled: true}
+	h.runs[m.ID] = &extRun{h: h, man: m, peer: peer}
+	h.mu.Unlock()
+	waitFor(t, "seed unmarked snapshot", func() bool {
+		return strings.Contains(string(h.inboxItemChannels(t.Context())[m.ID].View), `"done":false`)
+	})
+	h.mu.Lock()
+	h.inboxItems[m.ID].at = time.Time{}
+	h.mu.Unlock()
+	h.inboxItemChannels(t.Context())
+	select {
+	case <-oldStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no background refresh in flight")
+	}
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "/api/inbox/channel/items/mark", strings.NewReader("{}"))
+		req.SetPathValue("ext", m.ID)
+		req.SetPathValue("op", "mark")
+		rec := httptest.NewRecorder()
+		sp.s.inboxItemChannel(rec, req)
+		done <- rec
+	}()
+	waitFor(t, "mark invalidates the view", func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.inboxItems[m.ID].epoch != 0
+	})
+	if ch := h.inboxItemChannels(t.Context())[m.ID]; strings.Contains(string(ch.View), `"done":false`) {
+		t.Error("poll returned the pre-mark view after invalidation")
+	}
+
+	unblock.Do(func() { close(releaseOld) })
+	// No further inbox poll should be necessary to replace the obsolete refresh.
+	select {
+	case <-refreshed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("obsolete refresh did not schedule a new view")
+	}
+	select {
+	case rec := <-done:
+		if rec.Code != http.StatusOK {
+			t.Fatalf("mark response: %d %s", rec.Code, rec.Body.String())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("mark did not return")
+	}
+	if ch := h.inboxItemChannels(t.Context())[m.ID]; !strings.Contains(string(ch.View), `"done":true`) {
+		t.Fatalf("mark returned before the new view was visible: %s", ch.View)
 	}
 }

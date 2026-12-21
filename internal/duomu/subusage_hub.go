@@ -106,38 +106,48 @@ type subUsageCollection struct {
 func (u *subUsageHub) collect(ctx context.Context, cfg subUsageConfig, fresh bool) subUsageSnapshot {
 	u.ensureCacheLoaded(u.now())
 	key := subUsageCollectionKey{cfg.DedupeAccounts, cfg.RefreshEvery, cfg.ProxyURL}
-	for {
+	for ctx.Err() == nil {
 		u.mu.Lock()
-		if flight := u.inFlight; flight != nil {
-			u.mu.Unlock()
-			select {
-			case <-flight.done:
-				if flight.key == key {
-					return cloneUsageSnapshot(flight.snapshot)
-				}
-				continue // A different collection configuration needs its own round.
-			case <-ctx.Done():
-				return u.collectionFallback()
+		flight := u.inFlight
+		if flight == nil {
+			flight = &subUsageCollection{key: key, done: make(chan struct{})}
+			u.inFlight = flight
+			// The collection is shared. Each caller owns only its wait.
+			go u.runCollection(context.WithoutCancel(ctx), cfg, fresh, flight)
+		}
+		u.mu.Unlock()
+
+		select {
+		case <-flight.done:
+			if flight.key == key && ctx.Err() == nil {
+				return cloneUsageSnapshot(flight.snapshot)
 			}
+			// A different configuration needs its own round.
+		case <-ctx.Done():
+			return u.collectionFallback()
 		}
-		flight := &subUsageCollection{key: key, done: make(chan struct{})}
-		u.inFlight = flight
-		u.mu.Unlock()
-
-		snap := u.runTwoPhase(ctx, cfg, fresh)
-
-		u.mu.Lock()
-		flight.snapshot = snap
-		u.lastSnap = &snap
-		needPersist := u.cacheGen > u.persistedGen
-		u.inFlight = nil
-		close(flight.done)
-		u.mu.Unlock()
-		if needPersist {
-			u.persistCache(snap.CollectedAt)
-		}
-		return cloneUsageSnapshot(snap)
 	}
+	return u.collectionFallback()
+}
+
+func (u *subUsageHub) runCollection(ctx context.Context, cfg subUsageConfig, fresh bool, flight *subUsageCollection) {
+	ctx, cancel := context.WithTimeout(ctx, extHeaderStatusWait)
+	defer cancel()
+	snap := u.runTwoPhase(ctx, cfg, fresh)
+
+	u.mu.Lock()
+	needPersist := u.cacheGen > u.persistedGen
+	u.mu.Unlock()
+	if needPersist {
+		u.persistCache(snap.CollectedAt)
+	}
+
+	u.mu.Lock()
+	flight.snapshot = snap
+	u.lastSnap = &snap
+	u.inFlight = nil
+	close(flight.done)
+	u.mu.Unlock()
 }
 
 func (u *subUsageHub) collectionFallback() subUsageSnapshot {
