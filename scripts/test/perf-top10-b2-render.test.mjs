@@ -586,3 +586,298 @@ test("polling no-op guards, washRO rAF coalescing, incremental rail scrub bar, a
   const devCSS = readWeb("app-devices.css");
   assert.match(devCSS, /body\.show-main:has\(>\s*#app\s*>\s*\.main\s*>\s*#v-duomu:not\(\[hidden\]\)\)\s*>\s*#update-bar/, "mobile update-bar rule must use direct-child :has() chain");
 });
+
+// ─── 5. R1 P1-1: PR CI state/counts and diff additions/deletions invalidate sideSessionHTML cache ───
+test("R1 P1-1: sideSessionHTML invalidates cache when only PR CI or additions/deletions change", () => {
+  const dummyEl = () => ({
+    classList: makeClassList(),
+    style: { setProperty() {}, removeProperty() {} },
+    addEventListener() {}, setAttribute() {}, removeAttribute() {},
+    getAttribute: () => null, hasAttribute: () => false,
+    querySelector: () => null, querySelectorAll: () => [],
+    innerHTML: "", textContent: "", hidden: false,
+  });
+  const shared = {
+    esc: (s) => String(s ?? ""),
+    ico: (n) => `<svg data-ico="${n}"></svg>`,
+    ICON_PIN: "<svg></svg>",
+    CTX_ICONS: { archive: "<svg></svg>" },
+    $: () => dummyEl(),
+    $$: () => [],
+    store: { get: (_, d) => d, set() {} },
+    narrow: () => false,
+    state: { agents: [], shells: [], machines: [] },
+    sup: { router: { status: "idle" }, workers: [] },
+    sideQuery: "",
+    highlightSide: (s) => s,
+    navCur: "",
+    view: "collie",
+  };
+  const ctx = {
+    document: { body: { classList: makeClassList() }, documentElement: { style: { setProperty() {}, removeProperty() {} } }, addEventListener() {}, title: "Duomu", activeElement: null },
+    window: { addEventListener() {}, innerWidth: 1440 },
+    addEventListener() {},
+    innerWidth: 1440,
+    ResizeObserver: class { observe() {} disconnect() {} },
+    duomuMachines: { init() {}, choices: () => [], options: () => "" },
+    duomuIcons: { svg: (n) => `<svg data-ico="${n}"></svg>` },
+    duomuApp: {
+      register(gen) {
+        const it = gen(shared);
+        Object.defineProperties(shared, Object.getOwnPropertyDescriptors(it.next().value || {}));
+        it.next();
+      },
+    },
+  };
+  vm.runInNewContext(readWeb("app-sidebar-git.js"), ctx);
+  vm.runInNewContext(readWeb("app-sidebar.js"), ctx);
+
+  const makeRow = (prOverrides = {}) => ({
+    name: "feat-row", sub: "Codex", glyph: "C", dot: '<span class="dot running"></span>',
+    git: {
+      branch: "feat/ci", worktree: "repo-a", main_worktree: false,
+      prs: [
+        {
+          number: 101, state: "open", url: "https://github.com/org/repo/pull/101", title: "Fix CI",
+          additions: 3, deletions: 1, ci: { state: "running", passed: 2, total: 4 },
+          ...prOverrides,
+        },
+        {
+          number: 102, state: "open", url: "https://github.com/org/repo/pull/102", title: "Other PR",
+          additions: 10, deletions: 2, ci: { state: "ok", passed: 4, total: 4 },
+        },
+      ],
+    },
+  });
+  const opts = { id: "p-ci", key: "k-ci", pinned: false, archived: false, href: "#/p/p-ci", attrs: ' data-row="p-ci"', active: false };
+
+  const h0 = shared.sideSessionHTML(makeRow(), opts);
+  assert.match(h0, /pr-ci-dot running/);
+  assert.match(h0, /\+3<\/span>/);
+
+  // Only ci.state changes (running -> fail) + additions changes (3 -> 42)
+  const h1 = shared.sideSessionHTML(makeRow({ ci: { state: "fail", failed: 1, passed: 2, total: 4 }, additions: 42 }), opts);
+  assert.notEqual(h1, h0, "PR CI state and additions change must invalidate sideSessionHTML cache");
+  assert.match(h1, /pr-ci-dot fail/);
+  assert.match(h1, /\+42<\/span>/);
+
+  // Only ci.failed count changes (1 -> 3)
+  const h2 = shared.sideSessionHTML(makeRow({ ci: { state: "fail", failed: 3, passed: 2, total: 4 }, additions: 42 }), opts);
+  assert.notEqual(h2, h1, "PR CI failed count change must invalidate sideSessionHTML cache");
+  assert.match(h2, /CI 3 失败/);
+
+  // Only deletions changes (1 -> 19)
+  const h3 = shared.sideSessionHTML(makeRow({ ci: { state: "fail", failed: 3, passed: 2, total: 4 }, additions: 42, deletions: 19 }), opts);
+  assert.notEqual(h3, h2, "PR deletions change must invalidate sideSessionHTML cache");
+  assert.match(h3, /-19<\/span>/);
+});
+
+// ─── Helper for SSE connect() domain-gating & scroll-intent tests ───
+function createSSEFixture() {
+  const listeners = new Map();
+  let rafQueue = [];
+  const sideCalls = [];
+  const chatCalls = [];
+  const state = { atBottom: true, seeLatestCalls: 0 };
+
+  const shared = {
+    $: () => ({ className: "", hidden: true, addEventListener() {}, querySelectorAll: () => [] }),
+    openES: () => { throw new Error("unexpected remote openES"); },
+    remote: new Map(),
+    hubs: [],
+    draftStorage: { clear: async () => {} },
+    store: { del() {} },
+    workbench: { clearAnswers() {}, refreshAgenda() {} },
+    normSup: (s) => ({ router: { status: "idle" }, entries: [], workers: [], pending: [], other_pending: [], leaders: [], ...s }),
+    renderResourceAlerts() {},
+    applyWorkbench() {},
+    notifyPending() {},
+    renderTaskPanel() {},
+    renderSide() { sideCalls.push(1); },
+    drawBehindFile(fn) { fn(); },
+    renderBackgroundChat(opts) { chatCalls.push(opts); },
+    superAtBottom: () => state.atBottom,
+    saveSuperRead() {},
+    checkUpdates() {},
+    jumpPinned: false,
+    readingHistory: false,
+    renderHead() {},
+    bootGeneration: 1,
+    reconcileClearPendingLocal() {},
+    pruneSuperAsks() {},
+    lifecycleChanged() {},
+    dropPush: async () => {},
+    dropSnap: async () => {},
+    notifyDraftChange() {},
+    title: (a) => a?.name || "",
+    toast() {},
+    isLocalRouter: () => false,
+    isWorker: () => false,
+    mutedAsksLocal: new Set(),
+    pushOn: () => false,
+  };
+
+  class FakeES {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    static CLOSED = 2;
+    constructor() { this.readyState = 1; }
+    addEventListener(type, fn) { listeners.set(type, fn); }
+    close() { this.readyState = 2; }
+  }
+
+  const unreadCtx = { window: {} };
+  vm.runInNewContext(readWeb("chat-unread.js"), unreadCtx);
+  const realCreate = unreadCtx.window.duomuChatUnread.create;
+
+  const ctx = {
+    EventSource: FakeES,
+    document: { hidden: false, addEventListener() {} },
+    window: { addEventListener() {} },
+    navigator: { userAgent: "Linux Chrome/120" },
+    location: { reload() {} },
+    localStorage: {},
+    console,
+    setTimeout, clearTimeout, setInterval() {},
+    requestAnimationFrame(fn) { rafQueue.push(fn); return rafQueue.length; },
+    duomuChatUnread: {
+      create() {
+        const inst = realCreate();
+        const origSeeLatest = inst.seeLatest.bind(inst);
+        return {
+          ...inst,
+          get read() { return inst.read; },
+          get unread() { return inst.unread; },
+          seeLatest() { state.seeLatestCalls++; return origSeeLatest(); },
+        };
+      },
+    },
+    duomuApp: {
+      register(gen) {
+        const it = gen(shared);
+        Object.defineProperties(shared, Object.getOwnPropertyDescriptors(it.next().value || {}));
+        it.next();
+      },
+    },
+  };
+  vm.runInNewContext(readWeb("app-auth-state.js"), ctx);
+  shared.view = "collie";
+  shared.connect();
+  const flushRAF = () => {
+    const q = rafQueue;
+    rafQueue = [];
+    for (const fn of q) fn();
+  };
+  const emit = (kind, data) => listeners.get(kind)({ data: JSON.stringify(data) });
+  return { shared, sideCalls, chatCalls, state, flushRAF, emit };
+}
+
+// ─── 6. R1 P1-2: supSideSig tracks router.human_turn, sup.worker_title, and worker recovery/ask flags ───
+test("R1 P1-2: changing only router.human_turn, sup.worker_title, or worker recovery refreshes sidebar", () => {
+  const { sideCalls, flushRAF, emit } = createSSEFixture();
+  const baseSup = {
+    quiet_chat: true,
+    worker_title: "topic",
+    router: { status: "working", replied: false, human_turn: false },
+    entries: [{ id: "e1", role: "user", text: "hi" }],
+    read: { id: "e1", latest: "e1", first_unread: "", unread: 0 },
+    workers: [{ name: "w0", status: "working", pane_id: "p0", session: "s0", created_at: "2026-12-21T00:00:00Z" }],
+    pending: [], other_pending: [], leaders: [], queued: 0,
+  };
+  emit("super", baseSup);
+  flushRAF();
+
+  sideCalls.length = 0;
+  emit("super", { ...baseSup, router: { ...baseSup.router, human_turn: true } });
+  flushRAF();
+  assert.equal(sideCalls.length, 1, "P1-2: changing only router.human_turn must trigger renderSide");
+
+  sideCalls.length = 0;
+  emit("super", { ...baseSup, router: { ...baseSup.router, human_turn: true }, worker_title: "name" });
+  flushRAF();
+  assert.equal(sideCalls.length, 1, "P1-2: changing only sup.worker_title must trigger renderSide");
+
+  sideCalls.length = 0;
+  emit("super", {
+    ...baseSup,
+    router: { ...baseSup.router, human_turn: true },
+    worker_title: "name",
+    workers: [{ ...baseSup.workers[0], recovery: "retrying" }],
+  });
+  flushRAF();
+  assert.equal(sideCalls.length, 1, "P1-2: changing only worker.recovery must trigger renderSide");
+});
+
+// ─── 7. R1 P1-3: stateChatSig tracks pane session and hub for workerOwnsPane/crew links ───
+test("R1 P1-3: changing only a tracked worker pane session or hub refreshes main chat", () => {
+  const { chatCalls, flushRAF, emit } = createSSEFixture();
+  const baseSup = {
+    router: { status: "idle" },
+    entries: [{ id: "e1", role: "user", text: "hi" }],
+    read: { id: "e1", latest: "e1", first_unread: "", unread: 0 },
+    workers: [{ name: "w0", status: "working", pane_id: "p0", session: "s0", created_at: "2026-12-21T00:00:00Z" }],
+    pending: [], other_pending: [], leaders: [], queued: 0,
+  };
+  const baseState = {
+    ok: true,
+    machines: [{ id: "", name: "hub", online: true, local: true }],
+    agents: [{ pane_id: "p0", name: "w0", status: "working", kind: "codex", cwd: "/w/0", machine: "", session: "s0" }],
+    shells: [],
+  };
+  emit("super", baseSup);
+  emit("state", baseState);
+  flushRAF();
+
+  chatCalls.length = 0;
+  emit("state", { ...baseState, agents: [{ ...baseState.agents[0], session: "s1" }] });
+  flushRAF();
+  assert.equal(chatCalls.length, 1, "P1-3: changing only tracked pane session must trigger renderBackgroundChat");
+
+  chatCalls.length = 0;
+  emit("state", { ...baseState, agents: [{ ...baseState.agents[0], session: "s1", hub: "remote-1" }] });
+  flushRAF();
+  assert.equal(chatCalls.length, 1, "P1-3: changing only tracked pane hub must trigger renderBackgroundChat");
+});
+
+// ─── 8. R1 P1-4: scrolling up before rAF flush cancels deferred scrollBottom and preserves anchor ───
+test("R1 P1-4: scrolling up between SSE arrival and rAF flush never forces scrollBottom", () => {
+  const { chatCalls, state, flushRAF, emit } = createSSEFixture();
+  const baseSup = {
+    router: { status: "idle" },
+    entries: [{ id: "e1", role: "user", text: "hi" }],
+    read: { id: "e1", latest: "e1", first_unread: "", unread: 0 },
+    workers: [], pending: [], other_pending: [], leaders: [], queued: 0,
+  };
+  emit("super", baseSup);
+  flushRAF();
+
+  // Tail message arrives while at bottom, then user scrolls up 650px before rAF executes
+  chatCalls.length = 0;
+  state.seeLatestCalls = 0;
+  state.atBottom = true;
+  emit("super", {
+    ...baseSup,
+    entries: [...baseSup.entries, { id: "e2", role: "collie", text: "new tail" }],
+    read: { id: "e1", latest: "e2", first_unread: "e2", unread: 1 },
+  });
+  state.atBottom = false;
+  flushRAF();
+  assert.equal(chatCalls.length, 1, "P1-4: queued tail message still renders");
+  assert.notEqual(chatCalls[0]?.scrollBottom, true, "P1-4: up-scrolled viewport must NEVER be forced to scrollBottom");
+  assert.equal(chatCalls[0]?.preserve, true, "P1-4: up-scrolled viewport must preserve reading anchor");
+  assert.equal(state.seeLatestCalls, 0, "P1-4: unread tail must not be marked seen after user scrolled up");
+
+  // Caught-up user staying at bottom through rAF still follows and marks latest seen
+  chatCalls.length = 0;
+  state.seeLatestCalls = 0;
+  state.atBottom = true;
+  emit("super", {
+    ...baseSup,
+    entries: [...baseSup.entries, { id: "e2", role: "collie", text: "new tail" }, { id: "e3", role: "collie", text: "tail 3" }],
+    read: { id: "e2", latest: "e3", first_unread: "e3", unread: 1 },
+  });
+  flushRAF();
+  assert.equal(chatCalls.length, 1);
+  assert.equal(chatCalls[0]?.scrollBottom, true, "caught-up user still at bottom must auto-follow");
+  assert.equal(state.seeLatestCalls, 1, "caught-up user still at bottom must mark latest seen");
+});

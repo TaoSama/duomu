@@ -339,11 +339,10 @@ duomuApp.register(function* (shared) {
     let machineVersions;
     let lastSupSideSig = null, lastStateChatSig = null;
     let bgSideQueued = false, bgChatQueued = false, bgChatOpts = undefined, bgFrame = 0;
+    let bgWantFollow = false, bgFollowPrev = null;
     const mergeChatOpts = (prev, next) => {
       if (!prev) return next;
       if (!next) return prev;
-      if (prev.scrollBottom && !next.scrollBottom) return prev;
-      if (next.scrollBottom) return next;
       return { ...prev, ...next, preserve: !!(prev.preserve || next.preserve) };
     };
     const supSideSig = (s) => {
@@ -351,12 +350,20 @@ duomuApp.register(function* (shared) {
       const r = s.router || {};
       const f = s.follow || {};
       return JSON.stringify([
-        r.status, r.replied, r.quiet_background, r.fallback?.phase || "", !!s.quiet_chat,
-        s.queued || 0, !!s.hasPending, f.next || "", f.next_text || "",
+        r.status, r.replied, !!r.human_turn, r.quiet_background, r.fallback?.phase || "", !!s.quiet_chat,
+        s.worker_title || "", s.queued || 0, !!s.hasPending, f.next || "", f.next_text || "",
         (s.pending || []).map((p) => p && [p.id, !!p.deferred]),
         (s.other_pending || []).map((p) => p && p.id),
-        (s.workers || []).map((w) => w && [w.name, w.status, !!w.ended, w.ended_at || "", w.created_at || "", w.pane_id || "", w.session || "", w.conv || "", w.conv_name || "", w.title || "", w.kind || "", w.machine || ""]),
-        (s.leaders || []).map((l) => l && [l.id, l.pane, l.parent, l.title, l.machine_name, l.alias, l.primitive, l.created_at, l.started_at]),
+        (s.workers || []).map((w) => w && [
+          w.name, w.status, !!w.ended, w.ended_at || "", w.created_at || "", w.pane_id || "", w.session || "",
+          w.conv || "", w.conv_name || "", w.title || "", w.kind || "", w.machine || "",
+          w.recovery || "", !!w.quiet_ask, !!w.ask_muted, w.thread || "", w.cwd || "", w.work_dir || "",
+          w.project_path || "", !!w.pinned, !!w.archived, w.git || null,
+        ]),
+        (s.leaders || []).map((l) => l && [
+          l.id, l.pane, l.parent, l.title, l.machine_name, l.alias, l.primitive,
+          l.created_at, l.started_at, l.status || "", l.ended_at || "",
+        ]),
         s.ext_links || null,
       ]);
     };
@@ -365,18 +372,21 @@ duomuApp.register(function* (shared) {
       const ws = s?.workers || [];
       const workerNames = new Set();
       const workerPanes = new Set();
+      const workerSessions = new Set();
       for (const w of ws) {
         if (w?.name) workerNames.add(w.name);
         if (w?.pane_id) workerPanes.add(w.pane_id);
+        if (w?.session) workerSessions.add(w.session);
       }
       const relevantAgents = [];
       const paneIds = [];
       for (const a of st.agents || []) {
         if (!a) continue;
         paneIds.push(a.pane_id || "");
-        if (a.status === "blocked" || a.is_router || workerPanes.has(a.pane_id) || workerNames.has(a.name)) {
+        if (a.status === "blocked" || a.is_router || workerPanes.has(a.pane_id) || workerNames.has(a.name) || (a.session && workerSessions.has(a.session))) {
           relevantAgents.push([
-            a.pane_id, a.name, a.topic, a.status, a.kind, a.cwd, a.machine,
+            a.pane_id, a.name, a.topic, a.status, a.kind, a.cwd, a.work_dir || "", a.machine,
+            a.session || "", a.hub || "", !!a.is_agent,
             !!a.quiet_ask, !!a.ask_muted, a.ask_sig || "", !!a.is_router, a.git || null,
           ]);
         }
@@ -392,15 +402,41 @@ duomuApp.register(function* (shared) {
       if (bgFrame) return;
       const run = () => {
         bgFrame = 0;
-        if (!current()) { bgSideQueued = false; bgChatQueued = false; bgChatOpts = undefined; return; }
+        if (!current()) {
+          bgSideQueued = false; bgChatQueued = false; bgChatOpts = undefined;
+          bgWantFollow = false; bgFollowPrev = null;
+          return;
+        }
         const doSide = bgSideQueued;
         const doChat = bgChatQueued;
-        const opts = bgChatOpts;
+        let opts = bgChatOpts;
+        const wantFollow = bgWantFollow;
+        const followPrev = bgFollowPrev;
         bgSideQueued = false;
         bgChatQueued = false;
         bgChatOpts = undefined;
+        bgWantFollow = false;
+        bgFollowPrev = null;
+        // Re-check live scroll intent before committing a deferred auto-follow
+        // so scrolling up between SSE arrival and rAF never gets pulled back.
+        const liveFollow = doChat && wantFollow && view === "collie" &&
+          !document.hidden && !readOpenPending && !shared.jumpPinned && !shared.readingHistory &&
+          (0, shared.superAtBottom)();
         if (doSide) (0, shared.drawBehindFile)(shared.renderSide);
-        if (doChat && view === "collie") (0, shared.renderBackgroundChat)(opts);
+        if (doChat && view === "collie") {
+          if (wantFollow) {
+            const canFollowNow = liveFollow && superRead.follow(followPrev, true) &&
+              sup.entries.some((entry) => entry.id === superRead.read?.latest);
+            if (canFollowNow) {
+              superRead.seeLatest();
+              opts = { scrollBottom: true, background: true };
+            } else {
+              opts = { ...(opts || {}), scrollBottom: false, preserve: true };
+            }
+            (0, shared.saveSuperRead)();
+          }
+          (0, shared.renderBackgroundChat)(opts);
+        }
       };
       if (typeof requestAnimationFrame === "function" && (typeof document === "undefined" || !document.hidden)) {
         bgFrame = requestAnimationFrame(run);
@@ -468,18 +504,30 @@ duomuApp.register(function* (shared) {
       }
       if (view !== "collie") shared.renderTaskPanel();
       if (view === "collie") {
-        const keepFollowing = !document.hidden && !readOpenPending && superRead.follow(previous, follow) &&
-          sup.entries.some((entry) => entry.id === superRead.read.latest);
-        if (keepFollowing) superRead.seeLatest();
+        const followBase = bgWantFollow && bgFollowPrev ? bgFollowPrev : previous;
+        const keepFollowing = !document.hidden && !readOpenPending && superRead.follow(followBase, follow) &&
+          sup.entries.some((entry) => entry.id === superRead.read?.latest);
         const readChanged = previous?.latest === superRead.read?.latest && previous?.id !== superRead.read?.id;
         if (readOpenPending) {
           bgChatQueued = false;
           bgChatOpts = undefined;
+          bgWantFollow = false;
+          bgFollowPrev = null;
           (0, shared.openSuperRead)();
+          (0, shared.saveSuperRead)();
+        } else if (keepFollowing) {
+          if (!bgWantFollow) bgFollowPrev = previous;
+          bgWantFollow = true;
+          queueBgChat({ background: true });
         } else {
-          queueBgChat(keepFollowing ? { scrollBottom: true, background: true } : { preserve: readChanged && !follow });
+          const canceledFollow = bgWantFollow && !follow;
+          if (!follow) {
+            bgWantFollow = false;
+            bgFollowPrev = null;
+          }
+          queueBgChat({ preserve: canceledFollow || (readChanged && !follow) });
+          (0, shared.saveSuperRead)();
         }
-        (0, shared.saveSuperRead)();
       }
     });
     ev.addEventListener("state", (e) => {

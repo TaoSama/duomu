@@ -84,7 +84,11 @@ duomuApp.register(function* (shared) {
     if (!git) return "";
     let s = `${git.branch || ""}|${git.detached || ""}|${git.worktree || ""}|${git.main_worktree ? 1 : 0}|${git.ahead || 0}|${git.behind || 0}|${git.dirty ? 1 : 0}|${git.conflicts ? 1 : 0}|${git.pr_url || ""}|${git.pr_number || ""}|${git.pr_state || ""}`;
     if (Array.isArray(git.prs) && git.prs.length) {
-      for (const p of git.prs) s += `;${p.number || ""}:${p.state || ""}:${p.url || ""}:${p.title || ""}:${p.draft ? 1 : 0}`;
+      for (const p of git.prs) {
+        const ci = p?.ci;
+        const ciSig = ci ? `${ci.state || ""}/${ci.failed ?? ""}/${ci.passed ?? ""}/${ci.total ?? ""}` : "";
+        s += `;${p?.number || ""}:${p?.state || ""}:${p?.url || ""}:${p?.title || ""}:${p?.draft ? 1 : 0}:${p?.additions ?? ""}:${p?.deletions ?? ""}:${ciSig}`;
+      }
     }
     return s;
   }
