@@ -679,3 +679,160 @@ esac
 		}
 	})
 }
+
+func TestSessionPRsR2Regressions_ListFailureMarksStaleAndDetailSHAMismatchNotMisattributed(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	modeFile := filepath.Join(bin, "mode")
+	t.Setenv("SESSION_GIT_R2_MODE", modeFile)
+
+	script := `#!/bin/sh
+mode=$(cat "$SESSION_GIT_R2_MODE" 2>/dev/null || echo "")
+endpoint=""
+for a in "$@"; do
+  case "$a" in
+    repos/*) endpoint="$a" ;;
+  esac
+done
+case "$mode:$endpoint" in
+  ok:repos/project/repo/pulls)
+    echo '[{"number":51,"html_url":"https://github.com/project/repo/pull/51","state":"open","title":"Open PR","head":{"sha":"shaA","ref":"feat/r2","repo":{"full_name":"example/fork"}}}]'
+    ;;
+  ok:repos/project/repo/pulls/51)
+    echo '{"number":51,"additions":100,"deletions":10,"head":{"sha":"shaA"}}'
+    ;;
+  ok:repos/project/repo/commits/shaA/check-runs)
+    echo '{"check_runs":[{"status":"completed","conclusion":"success"}]}'
+    ;;
+  ok:repos/project/repo/commits/shaA/status)
+    echo '{"statuses":[{"state":"success"}]}'
+    ;;
+
+  list_fail:repos/project/repo/pulls)
+    echo "github 502" >&2; exit 1
+    ;;
+
+  sha_mismatch:repos/project/repo/pulls)
+    echo '[{"number":51,"html_url":"https://github.com/project/repo/pull/51","state":"closed","merged_at":"2026-12-21T00:00:00Z","title":"Merged PR","head":{"sha":"shaB","ref":"feat/r2","repo":{"full_name":"example/fork"}}}]'
+    ;;
+  sha_mismatch:repos/project/repo/pulls/51)
+    echo '{"number":51,"additions":140,"deletions":22,"head":{"sha":"shaC"}}'
+    ;;
+  sha_mismatch:repos/project/repo/commits/shaB/check-runs)
+    echo '{"check_runs":[{"status":"completed","conclusion":"success"}]}'
+    ;;
+  sha_mismatch:repos/project/repo/commits/shaB/status)
+    echo '{"statuses":[{"state":"success"}]}'
+    ;;
+
+  shaB_match:repos/project/repo/pulls)
+    echo '[{"number":51,"html_url":"https://github.com/project/repo/pull/51","state":"closed","merged_at":"2026-12-21T00:00:00Z","title":"Merged PR","head":{"sha":"shaB","ref":"feat/r2","repo":{"full_name":"example/fork"}}}]'
+    ;;
+  shaB_match:repos/project/repo/pulls/51)
+    echo '{"number":51,"additions":120,"deletions":15,"head":{"sha":"shaB"}}'
+    ;;
+  shaB_match:repos/project/repo/commits/shaB/check-runs)
+    echo '{"check_runs":[{"status":"completed","conclusion":"success"}]}'
+    ;;
+  shaB_match:repos/project/repo/commits/shaB/status)
+    echo '{"statuses":[{"state":"success"}]}'
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	setMode := func(m string) {
+		if err := os.WriteFile(modeFile, []byte(m), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	key := sessionPRKey{"example/fork", "project/repo", "feat/r2"}
+	dir := t.TempDir()
+	s := &Server{}
+	s.sessionGit.dirs = map[string]sessionGitDirEntry{
+		dir: {&sessionGit{Branch: key.branch, Worktree: "checkout"}, []sessionPRKey{key}, time.Now().Add(time.Hour)},
+	}
+
+	// R2 P1-1: Outer PR list failure must clone cached pulls, mark visible CI stale=true,
+	// revoke ciComplete, and recover cleanly to fresh green when GitHub comes back.
+	t.Run("R2-P1-1_list_failure_marks_cached_ci_stale_and_recovers", func(t *testing.T) {
+		setMode("ok")
+		s.deliveryGitHubCache.entries = nil
+		s.refreshSessionPRs(key)
+		fresh := s.sessionGitAt(dir)
+		if fresh == nil || len(fresh.Pulls) != 1 || fresh.Pulls[0].CI == nil || fresh.Pulls[0].CI.State != "ok" || fresh.Pulls[0].CI.Stale {
+			t.Fatalf("initial fresh snapshot = %+v", fresh)
+		}
+
+		setMode("list_fail")
+		s.deliveryGitHubCache.entries = nil
+		s.refreshSessionPRs(key)
+		offline := s.sessionGitAt(dir)
+		if offline == nil || len(offline.Pulls) != 1 || offline.Pulls[0].CI == nil {
+			t.Fatalf("offline snapshot missing PR/CI: %+v", offline)
+		}
+		if !offline.Pulls[0].CI.Stale || offline.Pulls[0].ciComplete {
+			t.Fatalf("R2 P1-1: outer list failure kept fresh green CI: ci=%+v ciComplete=%v", offline.Pulls[0].CI, offline.Pulls[0].ciComplete)
+		}
+		if offline.Pulls[0].CI.Passed != 2 || offline.Pulls[0].CI.Total != 2 || offline.Pulls[0].Additions != 100 || offline.Pulls[0].Deletions != 10 {
+			t.Fatalf("R2 P1-1: outer list failure lost counts/diff: %+v", offline.Pulls[0])
+		}
+		// Previously returned snapshot must not have been mutated in place.
+		if fresh.Pulls[0].CI.Stale {
+			t.Fatalf("R2 P1-1: outer list failure mutated previously published snapshot in place")
+		}
+
+		// Recovery restores fresh green CI.
+		setMode("ok")
+		s.deliveryGitHubCache.entries = nil
+		s.refreshSessionPRs(key)
+		recovered := s.sessionGitAt(dir)
+		if recovered == nil || len(recovered.Pulls) != 1 || recovered.Pulls[0].CI == nil || recovered.Pulls[0].CI.Stale || !recovered.Pulls[0].ciComplete {
+			t.Fatalf("R2 P1-1: recovery did not restore fresh CI: %+v", recovered)
+		}
+	})
+
+	// R2 P1-2: List/CI report shaB while detail returns shaC (+140 -22).
+	// Must NOT attribute shaC's diff to shaB or mark terminal PR reusable for shaB;
+	// keep shaA's confirmed diff and retry until detail agrees on shaB.
+	t.Run("R2-P1-2_detail_sha_mismatch_not_attributed_to_list_sha", func(t *testing.T) {
+		setMode("ok")
+		s.deliveryGitHubCache.entries = nil
+		prev, partial0, err := s.querySessionPRsWithPrev(t.Context(), key, nil)
+		if err != nil || partial0 || len(prev) != 1 {
+			t.Fatalf("seed shaA = (%+v, partial=%v, err=%v)", prev, partial0, err)
+		}
+
+		setMode("sha_mismatch")
+		s.deliveryGitHubCache.entries = nil
+		mismatched, partial1, err := s.querySessionPRsWithPrev(t.Context(), key, prev)
+		if err != nil || len(mismatched) != 1 {
+			t.Fatalf("sha_mismatch query = (%+v, partial=%v, err=%v)", mismatched, partial1, err)
+		}
+		if !partial1 {
+			t.Fatalf("R2 P1-2: expected partialErr=true on detail SHA mismatch (shaB vs shaC)")
+		}
+		if mismatched[0].diffSHA == "shaB" || canReuseTerminalPR(mismatched[0], "merged", "shaB") {
+			t.Fatalf("R2 P1-2: misattributed shaC diff to shaB: pr=%+v reusable=%v", mismatched[0], canReuseTerminalPR(mismatched[0], "merged", "shaB"))
+		}
+		if mismatched[0].Additions != 100 || mismatched[0].Deletions != 10 || mismatched[0].diffSHA != "shaA" {
+			t.Fatalf("R2 P1-2: expected preserved shaA diff (+100 -10), got +%d -%d diffSHA=%q", mismatched[0].Additions, mismatched[0].Deletions, mismatched[0].diffSHA)
+		}
+
+		// Once detail matches shaB, update diff cleanly and allow terminal reuse.
+		setMode("shaB_match")
+		s.deliveryGitHubCache.entries = nil
+		matched, partial2, err := s.querySessionPRsWithPrev(t.Context(), key, mismatched)
+		if err != nil || partial2 || len(matched) != 1 {
+			t.Fatalf("shaB_match query = (%+v, partial=%v, err=%v)", matched, partial2, err)
+		}
+		if matched[0].Additions != 120 || matched[0].Deletions != 15 || matched[0].diffSHA != "shaB" || !canReuseTerminalPR(matched[0], "merged", "shaB") {
+			t.Fatalf("R2 P1-2: expected confirmed shaB diff (+120 -15) & reusable, got %+v", matched[0])
+		}
+	})
+}

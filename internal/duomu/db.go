@@ -1088,20 +1088,14 @@ func threadEntries(db *sql.DB, thread string) []*Entry {
 }
 
 // loadAgentRuns restores the models agents were started with (Herdr.runs) and
-// explicit in-session switch timestamps so switches survive a hub restart
-// before the next turn writes a new transcript entry.
+// explicit in-session switch timestamps, persisting both atomically inside a
+// single SQLite transaction so a write failure or crash cannot leave torn state.
 func loadAgentRuns(db *sql.DB, h *Herdr) {
 	m := map[string][2]string{}
 	var raw string
 	if db.QueryRow(`SELECT v FROM kv WHERE k='agent_runs'`).Scan(&raw) == nil {
 		json.Unmarshal([]byte(raw), &m)
 	}
-	h.LoadRuns(m, func(m map[string][2]string) {
-		b, _ := json.Marshal(m)
-		if _, err := db.Exec(`INSERT INTO kv(k,v) VALUES('agent_runs',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(b)); err != nil {
-			log.Printf("save agent runs: %v", err)
-		}
-	})
 	sw := map[string][2]time.Time{}
 	var rawSw string
 	if db.QueryRow(`SELECT v FROM kv WHERE k='agent_run_switches'`).Scan(&rawSw) == nil {
@@ -1121,9 +1115,10 @@ func loadAgentRuns(db *sql.DB, h *Herdr) {
 			}
 		}
 	}
-	h.LoadRunSwitches(sw, func(m map[string][2]time.Time) {
-		out := make(map[string][2]int64, len(m))
-		for k, ts := range m {
+	h.LoadRunsWithSwitches(m, sw, func(runs map[string][2]string, switches map[string][2]time.Time) {
+		runsJSON, _ := json.Marshal(runs)
+		out := make(map[string][2]int64, len(switches))
+		for k, ts := range switches {
 			var ns [2]int64
 			if !ts[0].IsZero() {
 				ns[0] = ts[0].UnixNano()
@@ -1135,9 +1130,24 @@ func loadAgentRuns(db *sql.DB, h *Herdr) {
 				out[k] = ns
 			}
 		}
-		b, _ := json.Marshal(out)
-		if _, err := db.Exec(`INSERT INTO kv(k,v) VALUES('agent_run_switches',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(b)); err != nil {
+		swJSON, _ := json.Marshal(out)
+		tx, err := db.Begin()
+		if err != nil {
+			log.Printf("save agent runs begin: %v", err)
+			return
+		}
+		if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES('agent_runs',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(runsJSON)); err != nil {
+			_ = tx.Rollback()
+			log.Printf("save agent runs: %v", err)
+			return
+		}
+		if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES('agent_run_switches',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(swJSON)); err != nil {
+			_ = tx.Rollback()
 			log.Printf("save agent run switches: %v", err)
+			return
+		}
+		if err := tx.Commit(); err != nil {
+			log.Printf("save agent runs commit: %v", err)
 		}
 	})
 }

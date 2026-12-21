@@ -253,9 +253,12 @@ func (s *Server) refreshSessionPRs(key sessionPRKey) {
 	c.fetching = false
 	c.retryAt = now.Add(sessionPRInterval)
 	if err != nil {
-		// Keep the previous success while GitHub is unreachable or throttled.
+		// Keep the previous pulls while GitHub is unreachable or throttled,
+		// cloning and marking any visible CI snapshots as stale (and revoking
+		// ciComplete) so failed refreshes never publish a fresh solid green dot.
 		// A failure for one repository must not postpone all the other keys.
 		entry := c.pulls[key]
+		entry.pulls = markSessionPRsStale(entry.pulls)
 		entry.until = now.Add(sessionPRRetry)
 		cacheSessionGit(&c.pulls, key, entry)
 		return
@@ -278,6 +281,25 @@ func clonePRCI(ci *sessionPRCI) *sessionPRCI {
 	}
 	cp := *ci
 	return &cp
+}
+
+func markSessionPRsStale(pulls []sessionPR) []sessionPR {
+	if len(pulls) == 0 {
+		return pulls
+	}
+	out := make([]sessionPR, len(pulls))
+	for i, pr := range pulls {
+		pr.ciComplete = false
+		if pr.CI != nil {
+			ci := clonePRCI(pr.CI)
+			if ci.State != "unknown" {
+				ci.Stale = true
+			}
+			pr.CI = ci
+		}
+		out[i] = pr
+	}
+	return out
 }
 
 func isTerminalPRState(state string) bool {
@@ -527,14 +549,32 @@ func (s *Server) enrichSessionPR(ctx context.Context, sem chan struct{}, repo st
 
 	if needDetail {
 		if detailErr == nil {
-			pr.Additions = detail.Additions
-			pr.Deletions = detail.Deletions
-			pr.diffKnown = true
-			if headSHA == "" {
-				headSHA = strings.TrimSpace(detail.Head.SHA)
-				pr.headSHA = headSHA
+			detailSHA := strings.TrimSpace(detail.Head.SHA)
+			if headSHA != "" && detailSHA != "" && detailSHA != headSHA {
+				// Detail came from a different commit than the list/CI snapshot
+				// (concurrent push or cached response). Keep the last confirmed
+				// diff snapshot and retry until list and detail agree on headSHA.
+				hadErr = true
+				if prev != nil && prev.diffKnown {
+					pr.Additions = prev.Additions
+					pr.Deletions = prev.Deletions
+					pr.diffKnown = true
+					pr.diffSHA = prev.diffSHA
+				}
+			} else {
+				pr.Additions = detail.Additions
+				pr.Deletions = detail.Deletions
+				pr.diffKnown = true
+				if headSHA == "" {
+					headSHA = detailSHA
+					pr.headSHA = headSHA
+				}
+				if detailSHA != "" {
+					pr.diffSHA = detailSHA
+				} else {
+					pr.diffSHA = headSHA
+				}
 			}
-			pr.diffSHA = headSHA
 		} else {
 			hadErr = true
 			if prev != nil && prev.diffKnown {

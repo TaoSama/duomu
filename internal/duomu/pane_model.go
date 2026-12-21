@@ -25,14 +25,17 @@ var (
 )
 
 var (
-	codexModelEffortTokens = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max", "default"}
-	codexModelUnavailRe    = regexp.MustCompile(`(?i)\bModel\s+['"` + "`" + `][^'"` + "`" + `]+['"` + "`" + `]\s+is unavailable\b`)
-	codexModelUnknownRe    = regexp.MustCompile(`(?i)\bUnknown model\b`)
-	codexEffortUnsupRe     = regexp.MustCompile(`(?i)\bReasoning effort\s+['"` + "`" + `][^'"` + "`" + `]+['"` + "`" + `]\s+is not supported for model\b`)
-	codexUnexpectedArgRe   = regexp.MustCompile(`(?i)\bUnexpected argument\s+['"` + "`" + `][^'"` + "`" + `]+['"` + "`" + `]`)
-	codexNotAvailTUIRe     = regexp.MustCompile(`(?i)\bNot available in TUI yet\b`)
-	codexSlugSepRe         = regexp.MustCompile(`[\s_]+`)
+	codexModelUnavailRe  = regexp.MustCompile(`(?i)\bModel\s+['"` + "`" + `][^'"` + "`" + `]+['"` + "`" + `]\s+is unavailable\b`)
+	codexModelUnknownRe  = regexp.MustCompile(`(?i)\bUnknown model\b`)
+	codexEffortUnsupRe   = regexp.MustCompile(`(?i)\bReasoning effort\s+['"` + "`" + `][^'"` + "`" + `]+['"` + "`" + `]\s+is not supported for model\b`)
+	codexUnexpectedArgRe = regexp.MustCompile(`(?i)\bUnexpected argument\s+['"` + "`" + `][^'"` + "`" + `]+['"` + "`" + `]`)
+	codexNotAvailTUIRe   = regexp.MustCompile(`(?i)\bNot available in TUI yet\b`)
+	codexSlugSepRe       = regexp.MustCompile(`[\s_]+`)
 )
+
+func isCodexEffortToken(tok string) bool {
+	return tok == "none" || tok == "default" || slices.Contains(effortOrder, tok)
+}
 
 type pendingModelSwitch struct {
 	Kind      string      `json:"kind"`
@@ -397,7 +400,7 @@ func parseCodexModelReceiptLine(p string) (model, effort string, ok bool) {
 	// Handle trailing parenthesized effort: "gpt-5.4 (high)"
 	if open := strings.LastIndex(rest, "("); open > 0 && strings.HasSuffix(rest, ")") {
 		inside := strings.ToLower(strings.TrimSpace(rest[open+1 : len(rest)-1]))
-		if slices.Contains(codexModelEffortTokens, inside) {
+		if isCodexEffortToken(inside) {
 			return strings.TrimSpace(rest[:open]), inside, true
 		}
 	}
@@ -405,7 +408,7 @@ func parseCodexModelReceiptLine(p string) (model, effort string, ok bool) {
 	fields := strings.Fields(rest)
 	if len(fields) >= 2 {
 		last := strings.ToLower(strings.Trim(fields[len(fields)-1], ".,·"))
-		if slices.Contains(codexModelEffortTokens, last) {
+		if isCodexEffortToken(last) {
 			m := strings.TrimRight(strings.Join(fields[:len(fields)-1], " "), " ·,")
 			if m != "" {
 				return m, last, true
@@ -454,14 +457,29 @@ func (h *Herdr) switchCodexModel(ctx context.Context, pane, model, effort string
 		return "", "", fmt.Errorf("%s: %w", cmd, err)
 	}
 
+	confirmCtx, cancelConfirm := context.WithTimeout(ctx, codexModelConfirmWait)
+	defer cancelConfirm()
+
 	start := time.Now()
-	until := start.Add(codexModelConfirmWait)
 	enterRetried := false
+	modelOnlyConfirmed := false
+	unconfirmedErr := func() error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if modelOnlyConfirmed && effort != "" {
+			return codexModelError("codex_model_unconfirmed", "Codex 回执仅确认模型为 "+model+"，未确认思考强度 "+effort)
+		}
+		return codexModelError("codex_model_unconfirmed", "未读到 Codex 的模型切换生效回执，请查看会话终端")
+	}
 	for {
-		now, err := h.Read(ctx, pane, "recent", "text", promptReadLines)
+		now, err := h.Read(confirmCtx, pane, "recent", "text", promptReadLines)
 		if err != nil {
 			if isPaneChanged(err) || notFound(err) {
 				return "", "", err
+			}
+			if confirmCtx.Err() != nil {
+				return "", "", unconfirmedErr()
 			}
 		} else {
 			nowPlain := plainClaudeEffort(now.Text)
@@ -477,28 +495,37 @@ func (h *Herdr) switchCodexModel(ctx context.Context, pane, model, effort string
 				if !codexModelMatches(gotModel, model) {
 					return "", "", codexModelError("codex_model_rejected", "Codex 回执显示模型为 "+gotModel+"，请求的是 "+model)
 				}
-				if effort != "" && gotEffort != "" && !strings.EqualFold(gotEffort, effort) {
-					return "", "", codexModelError("codex_model_rejected", "Codex 回执显示思考强度为 "+gotEffort+"，请求的是 "+effort)
+				if effort != "" {
+					if gotEffort == "" {
+						// Explicit effort was requested, but receipt only confirmed the
+						// model; wait for an effort receipt instead of claiming success.
+						modelOnlyConfirmed = true
+					} else if !strings.EqualFold(gotEffort, effort) {
+						return "", "", codexModelError("codex_model_rejected", "Codex 回执显示思考强度为 "+gotEffort+"，请求的是 "+effort)
+					} else {
+						return model, effort, nil
+					}
+				} else {
+					actualEffort := ""
+					if gotEffort != "" && gotEffort != "default" {
+						actualEffort = gotEffort
+					}
+					return model, actualEffort, nil
 				}
-				actualEffort := effort
-				if actualEffort == "" && gotEffort != "" && gotEffort != "default" {
-					actualEffort = gotEffort
-				}
-				return model, actualEffort, nil
 			}
 			if !enterRetried && time.Since(start) >= codexModelConfirmWait/2 &&
 				screenHasUnsentPrompt(nowPlain, cmd, "codex") && !screenAsks(nowPlain) {
 				enterRetried = true
-				if err := h.SendKeys(ctx, pane, "enter"); isPaneChanged(err) || notFound(err) {
+				if err := h.SendKeys(confirmCtx, pane, "enter"); isPaneChanged(err) || notFound(err) {
 					return "", "", err
 				}
 			}
 		}
-		if time.Now().After(until) {
-			return "", "", codexModelError("codex_model_unconfirmed", "未读到 Codex 的模型切换生效回执，请查看会话终端")
+		if confirmCtx.Err() != nil {
+			return "", "", unconfirmedErr()
 		}
-		if err := sleepCtx(ctx, codexModelPollInterval); err != nil {
-			return "", "", err
+		if err := sleepCtx(confirmCtx, codexModelPollInterval); err != nil {
+			return "", "", unconfirmedErr()
 		}
 	}
 }

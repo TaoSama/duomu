@@ -89,10 +89,10 @@ type Herdr struct {
 	// runs: the model and effort Collie started an agent with ("" = the
 	// agent's own default), by pane id. What it runs now may differ if the
 	// human switched models inside the agent.
-	runs            map[string][2]string
-	runSwitchedAt   map[string][2]time.Time // pane id → [model, effort] explicit in-session switch times
-	saveRuns        func(map[string][2]string)
-	saveRunSwitches func(map[string][2]time.Time)
+	runs          map[string][2]string
+	runSwitchedAt map[string][2]time.Time // pane id → [model, effort] explicit in-session switch times
+	saveRuns      func(map[string][2]string)
+	saveRunsState func(map[string][2]string, map[string][2]time.Time)
 
 	asks       map[string]askCheck      // pane → recent status from a dialog screen
 	askGen     map[string]uint64        // pane → bumped on send_keys/send_text/prompt
@@ -196,19 +196,23 @@ func (h *Herdr) LoadRuns(m map[string][2]string, save func(map[string][2]string)
 	h.saveRuns = save
 }
 
-// LoadRunSwitches restores per-field explicit switch timestamps and sets how to persist them.
-func (h *Herdr) LoadRunSwitches(m map[string][2]time.Time, save func(map[string][2]time.Time)) {
+// LoadRunsWithSwitches restores both launch/current runs and per-field explicit
+// switch timestamps, and registers an atomic callback to persist both together.
+func (h *Herdr) LoadRunsWithSwitches(runs map[string][2]string, switches map[string][2]time.Time, save func(map[string][2]string, map[string][2]time.Time)) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	for k, v := range runs {
+		h.runs[k] = v
+	}
 	if h.runSwitchedAt == nil {
 		h.runSwitchedAt = map[string][2]time.Time{}
 	}
-	for k, v := range m {
+	for k, v := range switches {
 		if !v[0].IsZero() || !v[1].IsZero() {
 			h.runSwitchedAt[k] = v
 		}
 	}
-	h.saveRunSwitches = save
+	h.saveRunsState = save
 }
 
 // RememberRun records what model and effort an agent in pane was started with.
@@ -218,12 +222,8 @@ func (h *Herdr) RememberRun(pane, model, effort string) {
 	}
 	h.mu.Lock()
 	h.runs[pane] = [2]string{model, effort}
-	_, hadSwitch := h.runSwitchedAt[pane]
 	delete(h.runSwitchedAt, pane)
 	h.persistRunsLocked()
-	if hadSwitch {
-		h.persistRunSwitchesLocked()
-	}
 	h.mu.Unlock()
 }
 
@@ -242,7 +242,6 @@ func (h *Herdr) RememberRunSwitch(pane, model, effort string) {
 	now := h.now()
 	h.runSwitchedAt[pane] = [2]time.Time{now, now}
 	h.persistRunsLocked()
-	h.persistRunSwitchesLocked()
 	h.mu.Unlock()
 }
 
@@ -264,7 +263,6 @@ func (h *Herdr) RememberEffortSwitch(pane, effort string) {
 	sw[1] = h.now()
 	h.runSwitchedAt[pane] = sw
 	h.persistRunsLocked()
-	h.persistRunSwitchesLocked()
 	h.mu.Unlock()
 }
 
@@ -314,15 +312,26 @@ func (h *Herdr) pruneRuns(alive map[string]bool, listed func(machine string) boo
 			delete(h.runSwitchedAt, p)
 		}
 	}
-	if len(h.runs) != n {
+	if len(h.runs) != n || len(h.runSwitchedAt) != nsw {
 		h.persistRunsLocked()
-	}
-	if len(h.runSwitchedAt) != nsw {
-		h.persistRunSwitchesLocked()
 	}
 }
 
 func (h *Herdr) persistRunsLocked() {
+	if h.saveRunsState != nil {
+		runsCp := make(map[string][2]string, len(h.runs))
+		for k, v := range h.runs {
+			runsCp[k] = v
+		}
+		swCp := make(map[string][2]time.Time, len(h.runSwitchedAt))
+		for k, v := range h.runSwitchedAt {
+			if !v[0].IsZero() || !v[1].IsZero() {
+				swCp[k] = v
+			}
+		}
+		h.saveRunsState(runsCp, swCp)
+		return
+	}
 	if h.saveRuns == nil {
 		return
 	}
@@ -331,19 +340,6 @@ func (h *Herdr) persistRunsLocked() {
 		cp[k] = v
 	}
 	h.saveRuns(cp)
-}
-
-func (h *Herdr) persistRunSwitchesLocked() {
-	if h.saveRunSwitches == nil {
-		return
-	}
-	cp := make(map[string][2]time.Time, len(h.runSwitchedAt))
-	for k, v := range h.runSwitchedAt {
-		if !v[0].IsZero() || !v[1].IsZero() {
-			cp[k] = v
-		}
-	}
-	h.saveRunSwitches(cp)
 }
 
 func (h *Herdr) persistNamesLocked() {

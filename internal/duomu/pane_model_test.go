@@ -1332,3 +1332,135 @@ func TestStateNeverPublishesOldRunWithClearedPendingSwitch(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentRunsAndSwitchesPersistAtomicallyOnSecondWriteFailure(t *testing.T) {
+	home := t.TempDir()
+	db, err := openDB(filepath.Join(home, "herd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	t1 := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	t2 := t1.Add(5 * time.Minute)
+	now := t1
+
+	h1 := newHerdr("", "test", home)
+	h1.nowFn = func() time.Time { return now }
+	loadAgentRuns(db, h1)
+
+	const pane = "w1:p1"
+	h1.RememberRunSwitch(pane, "model-A", "medium")
+
+	// Install a SQLite trigger that aborts the second write (agent_run_switches)
+	// so any non-transactional dual write leaves torn state (model-B + t1).
+	if _, err := db.Exec(`CREATE TRIGGER fail_run_switches BEFORE UPDATE ON kv WHEN NEW.k = 'agent_run_switches' BEGIN SELECT RAISE(ABORT, 'injected switch write failure'); END;`); err != nil {
+		t.Fatal(err)
+	}
+
+	now = t2
+	h1.RememberRunSwitch(pane, "model-B", "high")
+
+	// Reload into a fresh Herdr (simulating hub restart after failed second write).
+	h2 := newHerdr("", "test", home)
+	loadAgentRuns(db, h2)
+	run, swAt, ok := h2.RunWithSwitch(pane)
+	if !ok || run == nil {
+		t.Fatalf("reloaded run missing after failed atomic save: ok=%v run=%v", ok, run)
+	}
+	if *run != [2]string{"model-A", "medium"} || !swAt[0].Equal(t1) || !swAt[1].Equal(t1) {
+		t.Fatalf("R2 P1-3: torn DB state after second write failure: got run=%+v swAt=%v, want atomic rollback to [model-A medium] @ %v", *run, swAt, t1)
+	}
+}
+
+func TestCodexModelSwitchRequiresExplicitEffortReceiptSupportsCatalogEffortsAndBoundsReadTimeout(t *testing.T) {
+	prevWait, prevPoll := codexModelConfirmWait, codexModelPollInterval
+	codexModelConfirmWait = 160 * time.Millisecond
+	codexModelPollInterval = 15 * time.Millisecond
+	t.Cleanup(func() {
+		codexModelConfirmWait = prevWait
+		codexModelPollInterval = prevPoll
+	})
+
+	home := t.TempDir()
+	codexHome := filepath.Join(home, ".codex")
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", codexHome)
+	if err := os.MkdirAll(filepath.Join(codexHome, "sessions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Subtest 1: Explicit effort requested (gpt-5.4 --reasoning=high), but Codex
+	// prints ONLY "Model changed to gpt-5.4" without confirming effort.
+	// Must NOT return 200 OK or overwrite known effort with high.
+	t.Run("missing_effort_receipt_not_confirmed", func(t *testing.T) {
+		f := newFakeHerdr(t)
+		pane := f.add("w1", "codex", "codex-r2-1", "codex", "/tmp")
+		p := f.panes[pane]
+		p.status = "idle"
+		p.screen = "› \n"
+		p.onPrompt = func(text string) {
+			p.said = append(p.said, text)
+			p.screen = "• Model changed to gpt-5.4\n› \n"
+		}
+		h := newHerdr("", "test", home)
+		h.local.conn.dial = f.dial
+		h.RememberRun(pane, "gpt-5.3", "medium")
+		s := &Server{herdr: h, home: home}
+
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"kind":"codex","model":"gpt-5.4","effort":"high","from":["gpt-5.3","medium"]}`))
+		req.SetPathValue("id", pane)
+		rec := httptest.NewRecorder()
+		s.switchModel(rec, req)
+		if rec.Code == http.StatusOK {
+			t.Fatalf("R2 P1-4: model-only receipt falsely confirmed high effort: %s", rec.Body.String())
+		}
+		if run, ok := h.Run(pane); !ok || *run != [2]string{"gpt-5.3", "medium"} {
+			t.Fatalf("R2 P1-4: model-only receipt overwrote known run to %+v, want [gpt-5.3 medium]", run)
+		}
+	})
+
+	// Subtest 2: Model catalog effort levels "ultra" and "persistent" are parsed
+	// cleanly in Codex receipts (not treated as part of the model name).
+	t.Run("catalog_efforts_ultra_and_persistent_parsed", func(t *testing.T) {
+		for _, eff := range []string{"ultra", "persistent"} {
+			gotModel, gotEffort, ok := parseCodexModelReceiptLine("Model changed to gpt-6.2 " + eff + " for this conversation")
+			if !ok || gotModel != "gpt-6.2" || gotEffort != eff {
+				t.Fatalf("parseCodexModelReceiptLine(%q) = (%q, %q, %v), want (gpt-6.2, %q, true)", eff, gotModel, gotEffort, ok, eff)
+			}
+		}
+	})
+
+	// Subtest 3: Slow pane.read during confirmation is bounded by codexModelConfirmWait
+	// via child confirmCtx (must not block for the outer 15s/30s RPC timeout).
+	t.Run("slow_read_bounded_by_confirm_ctx", func(t *testing.T) {
+		f := newFakeHerdr(t)
+		pane := f.add("w1", "codex", "codex-r2-3", "codex", "/tmp")
+		p := f.panes[pane]
+		p.status = "idle"
+		p.screen = "› \n"
+
+		gate := make(chan struct{})
+		t.Cleanup(func() { close(gate) })
+		p.onPrompt = func(text string) {
+			p.said = append(p.said, text)
+			// After prompt is submitted, make subsequent pane.read hang on gate.
+			f.readGate = gate
+		}
+		h := newHerdr("", "test", home)
+		h.local.conn.dial = f.dial
+		h.RememberRun(pane, "gpt-5.3", "medium")
+
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		start := time.Now()
+		_, _, err := h.switchCodexModel(ctx, pane, "gpt-5.4", "high")
+		elapsed := time.Since(start)
+		if err == nil {
+			t.Fatalf("expected timeout error on hung pane.read")
+		}
+		if elapsed > 1200*time.Millisecond {
+			t.Fatalf("R2 P1-4: hung pane.read took %v, expected bounded by codexModelConfirmWait (%v)", elapsed, codexModelConfirmWait)
+		}
+	})
+}
