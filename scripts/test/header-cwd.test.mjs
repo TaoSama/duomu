@@ -37,7 +37,7 @@ function fixture({ routing = false } = {}) {
     syncFileSwipeState() {}, syncFile() {}, syncHeaderStatus() {}, inboxOpen: () => false,
     closeRouteOverlays() {}, restoreRouteOverlays() {}, skipClosedPane: () => false, inboxLark: { syncMenu() {} },
     closeExt() {}, workbenchInbox: () => false, inboxLink: () => false, hideSearchPanel() {}, closeRun() {},
-    renderSide() {}, renderPrefs() {}, fitHeaderStatus() {}, maybeRefreshHeaderStatus() {},
+    renderSide() {}, openSettings() {}, fitHeaderStatus() {}, maybeRefreshHeaderStatus() {},
     openExt(id) { shared.extCur = id; shared.renderSessionCwd("x-cwd", "/example/" + id, "/example/" + id); },
   };
   const modules = [];
@@ -136,7 +136,7 @@ test("routing closes the tooltip on session or view changes and leaves it open o
 
   label.dispatchEvent(pointer("pointerenter"));
   assert.equal(tip.hidden, false);
-  location.hash = "#/prefs";
+  location.hash = "#/settings/general";
   shared.route();
   assert.equal(tip.hidden, true);
 });

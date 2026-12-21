@@ -155,6 +155,7 @@ test("back and forward restore the scroll snapshot for the destination pane mode
   const run = (js) => vm.runInContext(js, ctx);
   run(section("  const scrollByIdx", "  function captureDuomuAnchor") +
     section("  function captureViewScroll", "  function restoreSimpleScroll") +
+    section("  const settingsAlias", "  let navCur") +
     section("  const duomuEntryLink", '  addEventListener("popstate", route);'));
   run("route()");
   history.state.duomuIdx = 0;

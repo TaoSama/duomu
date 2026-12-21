@@ -54,7 +54,7 @@ for (const viewport of [
         await page.evaluate((restore) => restore(), restoreHistory);
         await restoreHistory.dispose();
         await page.evaluate(() => { location.hash = "#/prefs"; });
-        await page.locator("#v-prefs").waitFor({ state: "visible" });
+        await page.locator("#v-settings").waitFor({ state: "visible" });
         await page.goBack();
         await readInPanel.waitFor({ state: "visible" });
         assert.equal(await reader.isHidden(), true);
@@ -167,7 +167,7 @@ for (const viewport of [
           const reader = page.locator("#run-view");
           const close = reader.locator("[data-run-close]:visible");
           await page.evaluate(() => { location.hash = "#/prefs"; });
-          await page.locator("#v-prefs").waitFor();
+          await page.locator("#v-settings").waitFor();
           await page.evaluate(() => { location.hash = "#/collie"; });
           if (kind === "bookmark") {
             await page.locator("#task-btn").click();
@@ -225,7 +225,7 @@ for (const viewport of [
           await reader.waitFor({ state: "hidden" });
           await page.waitForFunction((index) => history.state?.duomuIdx === index, parent);
           await page.goBack();
-          await page.waitForURL("**/#/prefs");
+          await page.waitForURL("**/#/settings/general");
           await page.goForward();
           await page.goForward();
           await reader.waitFor();

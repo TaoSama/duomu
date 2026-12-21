@@ -7,7 +7,6 @@ duomuApp.register(function* (shared) {
     get loadAuto() { return loadAuto; },
     get drawAuto() { return drawAuto; },
     get timersVersionChanged() { return timersVersionChanged; },
-    get showLarkWho() { return showLarkWho; },
     get leaderSettingsHTML() { return leaderSettingsHTML; },
     get focusLeaderSettings() { return focusLeaderSettings; },
     get leaderSettingsDraft() { return leaderSettingsDraft; },
@@ -93,7 +92,7 @@ duomuApp.register(function* (shared) {
       if (err.status === 409) {
         limit.value = limit.defaultValue;
         shared.invalidateSuperSettings();
-        shared.loadAuto();
+        shared.loadDuomuSettings();
       }
       throw err;
     } finally {
@@ -118,9 +117,7 @@ duomuApp.register(function* (shared) {
       const entry = shared.chatEntries().find((entry) => entry.id === button.dataset.leaderGuide);
       if (!entry) return;
       guideDraft = entry.text;
-      if (location.hash !== "#/auto") location.hash = "#/auto";
-      shared.store.set("autoTab", shared.autoTab = "settings");
-      if (shared.view === "auto") shared.openAuto();
+      (0, shared.followHash)("#/settings/duomu");
     }
   });
 
@@ -274,7 +271,6 @@ duomuApp.register(function* (shared) {
         (0, shared.scheduleInboxReads)();
       }
       if (tab === "timers") (0, shared.updateTimerChannels)();
-      if (tab === "settings") (0, shared.api)("/api/super/lark?fresh").then((l) => { shared.autoData.lark = l; showLarkWho(); }).catch(() => {});
     } catch (err) {
       if (stillOpen()) {
         const body = (0, shared.$)("#auto-body");
@@ -313,13 +309,6 @@ duomuApp.register(function* (shared) {
     if (shared.view === "auto" && (0, shared.shownAutoTab)() === "timers") {
       void loadAuto(null, { background: true });
     }
-  }
-
-  function showLarkWho() {
-    const el = (0, shared.$)("#lark-who"), l = shared.autoData.lark;
-    if (el && l) el.textContent = l.ready
-      ? (globalThis.DuomuI18n?.t("auto.larkSendTo", { who: l.who || (globalThis.DuomuI18n?.t("auto.larkFallbackWho") ?? "lark-cli 登录的人") }) ?? `发给 ${l.who || "lark-cli 登录的人"}（以机器人身份）`)
-      : (globalThis.DuomuI18n?.t("auto.larkProblem", { problem: l.problem }) ?? `${l.problem}，所以不会发`);
   }
 
   // drawAuto shows r in the open tab, keeping the scroll and which folds are
@@ -510,26 +499,15 @@ duomuApp.register(function* (shared) {
       const sig = JSON.stringify([lang, r]);
       if (sig === body._sig) { if (restore) (0, shared.restoreSimpleScroll)(body, restore); return; }
       body._sig = sig;
-      if (tab === "timers") {
-        const ts = r.timers || [];
-        if (fromPoll && body.querySelector("#timer-form") && body.querySelector("#tm-list-region") && shared.patchTimersList?.(ts)) {
-          applyAfter();
-          return;
-        }
-        const endedOpen = !!body.querySelector("details[data-ended-timers][open]");
-        body.innerHTML = (0, shared.timersHTML)(ts);
-        if (endedOpen) { const d = body.querySelector("details[data-ended-timers]"); if (d) d.open = true; }
-      } else {
-        body.innerHTML = (0, shared.settingsHTML)(r);
-        const form = (0, shared.$)("#settings-form", body);
-        setTimeout(() => { if (form.isConnected) (0, shared.bindSettings)(form, r.settings); });
-        showLarkWho();
+      const ts = r.timers || [];
+      if (fromPoll && body.querySelector("#timer-form") && body.querySelector("#tm-list-region") && shared.patchTimersList?.(ts)) {
+        applyAfter();
+        return;
       }
+      const endedOpen = !!body.querySelector("details[data-ended-timers][open]");
+      body.innerHTML = (0, shared.timersHTML)(ts);
+      if (endedOpen) { const d = body.querySelector("details[data-ended-timers]"); if (d) d.open = true; }
       applyAfter();
-      if (tab === "settings") {
-        focusLeaderSettings();
-        shared.focusRouterFailoverSettings?.();
-      }
     }
   }
 

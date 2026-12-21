@@ -2,6 +2,8 @@ duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get refreshAutoForLang() { return refreshAutoForLang; },
+    get snapshotSettingsForm() { return snapshotSettingsForm; },
+    get restoreSettingsDraft() { return restoreSettingsDraft; },
     get drawAutoHooks() { return drawAutoHooks; },
   };
 
@@ -148,7 +150,7 @@ duomuApp.register(function* (shared) {
     }
   }
 
-  function snapshotSettingsForm(form) {
+  function snapshotSettingsForm(form, savedFailover) {
     const fields = [];
     for (const el of form.querySelectorAll("[name]")) {
       fields.push({
@@ -169,7 +171,7 @@ duomuApp.register(function* (shared) {
     }
     return {
       fields,
-      failover: shared.routerFailoverValues?.(form, shared.autoData.settings?.settings?.router_failover),
+      failover: shared.routerFailoverValues?.(form, savedFailover),
       advOpen: !!adv?.open,
       leaderOn: leaderBtn ? leaderBtn.getAttribute("aria-checked") === "true" : null,
       leaderLimit: leaderLimit ? leaderLimit.value : null,
@@ -343,7 +345,7 @@ duomuApp.register(function* (shared) {
   }
 
   // Re-render the active automation tab for a language change without
-  // dropping unsaved memory, timer, settings, or hooks/extension drafts.
+  // dropping unsaved memory, timer, or hooks/extension drafts.
   function refreshAutoForLang() {
     const body = (0, shared.$)("#auto-body");
     const tab = (0, shared.shownAutoTab)();
@@ -401,22 +403,6 @@ duomuApp.register(function* (shared) {
         body.innerHTML = (0, shared.timersHTML)(r.timers || []);
         if (endedOpen) { const d = body.querySelector("details[data-ended-timers]"); if (d) d.open = true; }
         restoreTimerForm(body, body.querySelector("#timer-form"), snap);
-        (0, shared.markProgrammaticScroll)();
-        body.scrollTop = bodyScroll;
-        return;
-      }
-    }
-    if (tab === "settings" && shared.autoData.settings && body) {
-      const oldForm = body.querySelector("#settings-form");
-      if (oldForm) {
-        const snap = snapshotSettingsForm(oldForm);
-        const bodyScroll = body.scrollTop;
-        const r = shared.autoData.settings;
-        body._sig = JSON.stringify([globalThis.DuomuI18n?.getLang?.() || "zh", r]);
-        body.innerHTML = (0, shared.settingsHTML)(r);
-        const form = body.querySelector("#settings-form");
-        if (form) (0, shared.bindSettings)(form, r.settings, (f2) => restoreSettingsDraft(f2, snap));
-        (0, shared.showLarkWho)?.();
         (0, shared.markProgrammaticScroll)();
         body.scrollTop = bodyScroll;
         return;

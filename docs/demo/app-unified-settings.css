@@ -1,0 +1,55 @@
+#nav-prefs.active { background: var(--bg-3); color: var(--fg); }
+
+#settings-tabs a {
+  display: inline-flex; align-items: center; min-height: var(--seg-h); padding-inline: 12px;
+  border-radius: var(--seg-radius); color: var(--t-secondary); font-size: var(--fs-meta); text-decoration: none;
+}
+#settings-tabs a[aria-current="page"] { background: var(--bg-3); color: var(--fg); font-weight: var(--fw-medium); }
+
+#duomu-settings-body { scroll-padding-block: 12px calc(var(--btn-h) + 26px); }
+.settings-sections { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.settings-sections .btn { border-radius: var(--seg-h); }
+
+.shortcut-board { container: shortcuts / inline-size; }
+.shortcut-platform { width: fit-content; margin-bottom: 14px; }
+.shortcut-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
+.shortcut-grid .card { margin: 0; }
+.shortcut-grid .card-h { margin: 0; }
+.shortcut-grid ul { margin: 0; padding: 0; list-style: none; }
+.shortcut-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 2px 8px;
+  padding: 10px var(--card-px); font-size: var(--fs-meta); line-height: var(--lh-ui);
+}
+.shortcut-row + .shortcut-row { border-top: var(--bw) solid var(--line); }
+.shortcut-action { font-weight: var(--fw-medium); overflow-wrap: anywhere; }
+.shortcut-scope { grid-column: 1 / -1; font-size: var(--fs-small); color: var(--t-desc); overflow-wrap: anywhere; }
+.shortcut-keys { display: flex; align-items: center; justify-content: end; flex-wrap: wrap; gap: 4px; color: var(--t-meta); }
+.shortcut-combo { display: inline-flex; align-items: center; gap: 4px; }
+.shortcut-key {
+  display: inline-block; padding: 1px 5px; border: var(--bw) solid var(--line-2);
+  border-radius: calc(4px * var(--round)); background: var(--bg-2); color: var(--fg);
+  font: var(--fw-medium) var(--fs-tiny)/var(--lh-ui) var(--mono); white-space: nowrap;
+}
+.foot-menu-item .shortcut-key { margin-inline-start: auto; }
+#shortcuts-dialog { width: min(868px, calc(100vw - 32px)); }
+#shortcuts-dialog .sheet-body { padding: 10px 20px 20px; }
+
+@media (min-width: 1121px) {
+  @container shortcuts (min-width: 720px) {
+    .shortcut-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+}
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  #settings-tabs a, .settings-sections .btn, .shortcut-platform button, #shortcuts-dialog .sheet-head .icon-btn {
+    min-height: 44px; min-width: 44px;
+  }
+  #prefs-body .pref .seg { align-self: stretch; height: auto; }
+  #prefs-body .pref .seg button { flex: 1; min-height: 44px; }
+  .shortcut-platform { height: auto; }
+  #shortcuts-dialog { width: 100vw; }
+  #shortcuts-dialog .sheet-body { padding-inline: 12px; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+}
+@container shortcuts (max-width: 350px) {
+  .shortcut-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .shortcut-keys { justify-content: start; }
+}

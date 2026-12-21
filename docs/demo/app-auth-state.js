@@ -95,6 +95,8 @@ duomuApp.register(function* (shared) {
     if (appEl && !appEl.hidden) loginError = null;
     renderLoginError();
     if (view === "wb") shared.workbench.close();
+    if (view === "settings") shared.closeSettings();
+    shared.closeShortcutDialog?.();
     (0, shared.resetTaskPanel)();
     if (typeof shared.resetBookmarks === "function") shared.resetBookmarks();
     (0, shared.resetHeaderStatus)?.();

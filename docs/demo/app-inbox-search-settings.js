@@ -193,16 +193,6 @@ duomuApp.register(function* (shared) {
       } catch (err) { (0, shared.toast)(err.message, "attn"); }
       return;
     }
-    if (t.dataset.act === "alias-refresh") {
-      t.disabled = true; t.textContent = globalThis.DuomuI18n?.t("set.aliasRefreshing") ?? "读取中…";
-      await (0, shared.renderAliasList)(true);
-      const f = (0, shared.$)("#settings-form");
-      if (f) for (const who of ["router", "worker"]) {
-        if (await (0, shared.fillAliases)(f, who)) await (0, shared.fillModels)(f, who);
-      }
-      t.disabled = false; t.textContent = globalThis.DuomuI18n?.t("set.aliasRefresh") ?? "重新读取";
-      return;
-    }
     if (t.dataset.act === "dream-now") {
       t.disabled = true; t.textContent = globalThis.DuomuI18n?.t("mem.dreamStarting") ?? "开始中…";
       try { await (0, shared.api)("/api/super/dream", { body: {} }); (0, shared.toast)(globalThis.DuomuI18n?.t("mem.dreamStarted") ?? "Duomu 去做梦了"); }

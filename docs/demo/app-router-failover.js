@@ -213,6 +213,7 @@ duomuApp.register(function* (shared) {
       }
       renderSlotStatus(row);
     });
+    renderSettingsCooldown(section, rows);
   }
 
   function bindSettings(form, draft) {
@@ -341,14 +342,24 @@ duomuApp.register(function* (shared) {
     const section = shared.$("#router-failover-settings");
     if (!section) return;
     section._showPrimaryHint?.();
+    renderSettingsCooldown(section);
+    section.querySelectorAll(".fb-row").forEach(renderSlotStatus);
+  }
+
+  function renderSettingsCooldown(section, rows = [...section.querySelectorAll(".fb-row")]) {
+    const fallback = current();
+    const hint = fallback?.reset_hint ? t("primaryResetHint", { hint: fallback.reset_hint }) : "";
+    const at = date(fallback?.primary_cooldown_end);
     const cooling = fallback?.phase === "active" && (at || hint);
+    const index = cooling ? rows.findIndex((row) => row.dataset.slotId === fallback.current_slot_id && getSlot(row, "enabled").checked) : -1;
     updateBar(section.querySelector("[data-fallback-cooldown]"), cooling ? {
       tone: "active", dot: "quota-cooling", hint, at,
       text: at ? t("coolingLabel", { at }) : t("cooling"),
-      detail: t("onBackup", { backup: backup(fallback) }),
+      detail: index >= 0
+        ? t("onBackup", { backup: backup({ ...fallback, current_slot_number: index + 1 }) })
+        : t("noSelectedBackup"),
       actions: [`<button type="button" class="btn small" data-fallback-action="probe-primary">${esc(t("probe"))}</button>`],
     } : null, true);
-    section.querySelectorAll(".fb-row").forEach(renderSlotStatus);
   }
 
   function probeMessage(result) {

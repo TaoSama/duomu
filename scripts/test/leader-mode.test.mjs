@@ -325,7 +325,7 @@ test("Leader settings give runnable syntax and reveal the current concurrency li
   assert.match(render({ experimental_leader_mode: true }), /value="6"/);
 });
 
-test("Experimental settings sit inside the settings form above actions and only launcher aliases stay at the bottom", () => {
+test("Experimental settings and launcher aliases precede the sticky save actions", () => {
   let module;
   vm.runInNewContext(readWeb("app-automation-settings.js"), {
     duomuApp: { register: (fn) => { module = fn; } },
@@ -340,9 +340,8 @@ test("Experimental settings sit inside the settings form above actions and only 
   settings.next();
   const [form, afterForm] = settingsHTML({ settings: {} }).split("</form>");
   assert.match(form, /id="settings-form"[\s\S]*id="leader-mode-settings"[\s\S]*class="set-actions"/);
-  assert.doesNotMatch(form, /id="alias-list"/);
-  assert.doesNotMatch(afterForm, /id="leader-mode-settings"/);
-  assert.match(afterForm, /id="alias-list"/);
+  assert.match(form, /id="alias-list"[\s\S]*class="set-actions"/);
+  assert.doesNotMatch(afterForm, /id="(?:leader-mode-settings|alias-list)"/);
 });
 
 test("Experimental switches stage changes locally and Leader settings save with revision and validation", async () => {

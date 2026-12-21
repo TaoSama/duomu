@@ -87,7 +87,7 @@ async function checkSettingsWidth(page, right) {
     return { edge, internal: card.scrollWidth - card.clientWidth, safeEdge: innerWidth - right };
   }).filter(({ edge, internal, safeEdge }) => edge > safeEdge || internal > 1), right);
   assert.deepEqual(overflow, [], "settings cards and their contents fit inside the safe area");
-  assert.ok(await page.locator("#auto-body").evaluate((body) => body.scrollWidth <= body.clientWidth));
+  assert.ok(await page.locator("#duomu-settings-body").evaluate((body) => body.scrollWidth <= body.clientWidth));
 }
 
 const cases = [
@@ -323,6 +323,7 @@ test("Duomu chat adapts to phone, fold-out, tablet, and desktop windows", { skip
 
       const routes = [
         ["auto", "#/auto", "#v-auto .d-head", ".auto-body"],
+        ["settings", "#/settings/duomu", "#v-settings .d-head", "#duomu-settings-body"],
         ["devices", "#/devices", "#v-devices .d-head", ".auto-body"],
         ["pane", "#/p/w6%3Ap1%40macbook", "#detail .d-head", ".viewer"],
         ["reader", "#/file?path=perf-audit-v1.4.md", "#v-file .rv-head-inner", ".rv-scroller"],
@@ -341,8 +342,7 @@ test("Duomu chat adapts to phone, fold-out, tablet, and desktop windows", { skip
           assert.ok(await title.evaluate((el) => el.scrollHeight <= el.clientHeight), "selected row still shows its title");
         }
         await saveScreenshot(page, "after-768-" + name + "-expanded");
-        if (name === "auto") {
-          await page.locator('#auto-tabs [data-tab="settings"]').tap();
+        if (name === "settings") {
           await checkSettingsWidth(page, right);
           await saveScreenshot(page, "after-768-settings-expanded");
         }
@@ -364,7 +364,7 @@ test("Duomu chat adapts to phone, fold-out, tablet, and desktop windows", { skip
         assert.equal(bounds.bodyRight, width);
         assert.ok(bounds.headPadding >= right && bounds.bodyPadding >= right && bounds.headLeftPadding >= 24,
           name + " safe areas: " + JSON.stringify(bounds));
-        if (name === "auto") {
+        if (name === "settings") {
           await checkSettingsWidth(page, right);
           await saveScreenshot(page, "after-768-settings-collapsed");
         } else {

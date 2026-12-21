@@ -236,6 +236,10 @@ duomuApp.register(function* (shared) {
     el._idle = setTimeout(() => el.classList.remove("scrolling"), shared.INBOX_SCROLLBAR_MS);
   }, true);
   duomuExt.init({ esc:shared.esc, hhmm:shared.hhmm, calendarDate:shared.calendarDate, fullTime:shared.fullTime, ago: (t) => (typeof shared.ago === "function" ? shared.ago(t) : ""), md: (t) => (0, shared.md)(t), workerHref: (n) => { const p = (0, shared.paneOf)(n); return p ? `#/p/${encodeURIComponent(p)}` : ""; } });
+  shared.$('#auto-tabs [data-tab="settings"]').addEventListener("click", (event) => {
+    event.preventDefault();
+    (0, shared.followHash)("#/settings/duomu");
+  });
   (0, shared.bindTabs)("#auto-tabs", "auto", "#auto-body", () => shared.autoTab, (t) => {
     shared.autoTab = t; shared.store.set("autoTab", t);
     shared.memReveal = "";
@@ -248,7 +252,7 @@ duomuApp.register(function* (shared) {
 
   // Each tab draws from the last answer to its request at once; the request
   // only refreshes it. The answers ride in the startup snapshot.
-  const AUTO_API = { inbox: "inbox", events: "triggers", timers: "timers", memory: "memory", hooks: "settings", settings: "settings" };
+  const AUTO_API = { inbox: "inbox", events: "triggers", timers: "timers", memory: "memory", hooks: "settings" };
   const AUTO_PATH = { inbox: "/api/inbox", ext: "/api/ext", markets: "/api/ext-markets" };
   let autoData = {}, autoErr = {};
   const autoInflight = {};

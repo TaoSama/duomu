@@ -77,7 +77,8 @@ function navigationFixture({ autoTab = "inbox", devTab = "connect", hash = "#/co
     closeRun() {},
     hooksSub: () => (shared.current && shared.current.startsWith("hooks/") ? shared.current.slice(6) : ""),
     renderSide() {},
-    renderPrefs() {},
+    openSettings() {},
+    closeSettings() {},
     syncFile() {},
     syncRun() {},
     skipClosedPane: () => false,
@@ -361,7 +362,8 @@ test("changelog deep link renders on desktop and mobile, restores on desktop, an
     assert.equal(storeData.get("last"), "#/changelog");
     assert.deepEqual(calls.changelog, [null]);
     navigate("#/prefs");
-    assert.equal(shared.view, "prefs");
+    assert.equal(shared.view, "settings");
+    assert.equal(shared.current, "general");
     assert.equal(calls.closeChangelog, 1);
   }
 

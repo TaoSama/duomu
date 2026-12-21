@@ -387,7 +387,8 @@ duomuApp.register(function* (shared) {
     shared.renderSide?.();
     shared.renderTaskPanel?.();
     shared.renderHeaderStatus?.();
-    if (shared.view === "prefs") shared.renderPrefs?.();
+    shared.refreshShortcutDialog?.();
+    if (shared.view === "settings") shared.refreshSettingsForLang?.();
     else if (shared.view === "changelog") shared.renderChangelog?.();
     else if (shared.view === "devices") shared.openDevices?.();
     else if (shared.view === "auto") (shared.refreshAutoForLang || shared.openAuto)?.(null, true);

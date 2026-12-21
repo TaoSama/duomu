@@ -82,7 +82,6 @@ duomuApp.register(function* (shared) {
       if (pref && val !== undefined) focusSel = `[data-pref="${cssEsc(pref)}"] button[data-v="${cssEsc(val)}"]`;
       else if (pref && active.classList?.contains("switch")) focusSel = `button.switch[data-pref="${cssEsc(pref)}"]`;
       else if (act) focusSel = `button[data-act="${cssEsc(act)}"]`;
-      else if (active.dataset?.autoTab) focusSel = `a[data-auto-tab="${cssEsc(active.dataset.autoTab)}"]`;
       else if (active.getAttribute?.("href")) focusSel = `a[href="${cssEsc(active.getAttribute("href"))}"]`;
     }
     const L = (k, zh, v) => globalThis.DuomuI18n?.t(k, v) ?? zh;
@@ -124,7 +123,7 @@ duomuApp.register(function* (shared) {
           : shared.pushWhy ? L("prefs.pushErr", `没开成：${shared.pushWhy}`, { why: shared.pushWhy }) : L("prefs.pushConnecting", "正在连接…")), shared.pushSub ? `<button type="button" class="btn small" data-act="push-test">${L("prefs.pushTest", "发一条试试")}</button>`
           : shared.pushWhy ? `<button type="button" class="btn small" data-act="push-retry">${L("common.retry", "重试")}</button>` : "") : ""}
       </div>
-      <p class="panel-intro">${L("prefs.footer", 'Duomu 本身的设置（它自己用哪个 agent、派活默认在哪台电脑、通知机器人）在 <a href="#/auto" data-auto-tab="settings">自动化 → 设置</a>；电脑和手机的连接在 <a href="#/devices">设备</a>。')}</p>
+      <p class="panel-intro">${L("prefs.footer", '<a href="#/settings/duomu">Duomu 设置</a> · <a href="#/devices">设备</a>')}</p>
     </div>`;
     if (restore) (0, shared.restoreSimpleScroll)(body, restore);
     if (focusSel) body.querySelector?.(focusSel)?.focus?.({ preventScroll: true });
@@ -144,8 +143,6 @@ duomuApp.register(function* (shared) {
     (0, shared.$)(`.seg[data-pref="lang"] button[data-v="${v}"]`)?.focus({ preventScroll: true });
   });
   (0, shared.$)("#prefs-body").addEventListener("click", async (e) => {
-    const link = e.target.closest("a[data-auto-tab]");
-    if (link) shared.autoTab = link.dataset.autoTab;
     const act = e.target.closest("button[data-act]")?.dataset.act;
     if (act === "push-test") {
       (0, shared.toast)(globalThis.DuomuI18n?.t("prefs.pushTestQueued") ?? "5 秒后推送，可以先锁屏或切到别的 app");
@@ -154,7 +151,7 @@ duomuApp.register(function* (shared) {
         shared.pushLast = r.last || null;
         (0, shared.toast)(globalThis.DuomuI18n?.t("prefs.pushTestOk") ?? "推送服务已收下，看看通知栏");
       } catch (err) { (0, shared.toast)(globalThis.DuomuI18n?.t("prefs.pushTestFail", { err: err.message }) ?? ("推送失败：" + err.message), "attn"); await (0, shared.syncPush)(); }
-      if (shared.view === "prefs") renderPrefs();
+      if (shared.view === "settings" && shared.current === "general") renderPrefs();
       return;
     }
     if (act === "push-retry") { await (0, shared.syncPush)(); return; }

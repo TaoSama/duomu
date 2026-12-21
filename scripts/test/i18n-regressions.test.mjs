@@ -339,7 +339,7 @@ test("cross-tab storage language switch preserves unsaved timer draft & editing 
   assert.equal(body.scrollTop, 55);
 });
 
-test("cross-tab storage language switch preserves unsaved automation settings draft and server baseline (P1-1)", () => {
+test("cross-tab storage language switch preserves the Duomu settings draft and server baseline", async () => {
   const env = createEnv();
   const st = { focused: null, selection: [0, 0, "none"] };
   const makeSettingsForm = () => {
@@ -363,6 +363,32 @@ test("cross-tab storage language switch preserves unsaved automation settings dr
   };
 
   let curForm = makeSettingsForm();
+  let baselineCwdDuringBind = null, larkText = "";
+  const body = {
+    hidden: false,
+    scrollTop: 120,
+    set innerHTML(_v) { curForm = makeSettingsForm(); },
+    querySelector: (sel) => sel === "#settings-form" ? curForm : {
+      set textContent(value) { larkText = value; },
+    },
+    prepend() {}, addEventListener() {},
+  };
+  const settings = { settings: { worker_cwd: "~/code", paused: false, auto_archive: false } };
+  const shared = {
+    $: () => body,
+    view: "settings",
+    current: "duomu",
+    fetchAuto: async () => settings,
+    api: async () => ({ ready: true, who: "Alex" }),
+    settingsHTML: () => "<form id=settings-form></form>",
+    bindSettings(form, _saved, applyDraft) { baselineCwdDuringBind = form.worker_cwd.value; applyDraft?.(form); },
+    focusLeaderSettings() {}, focusRouterFailoverSettings() {}, syncPick() {}, markProgrammaticScroll() {},
+  };
+  env.ctx.document.createElement = () => ({ setAttribute() {} });
+  Object.defineProperty(env.ctx.document, "activeElement", { get: () => st.focused });
+  registerFile(env, shared, "app-automation-hooks.js");
+  registerFile(env, shared, "app-unified-settings.js");
+  await shared.loadDuomuSettings();
   curForm.worker_cwd.value = "~/projects/custom-dir";
   curForm.worker_cwd.setSelectionRange(2, 10, "backward");
   curForm.paused.checked = true;
@@ -372,25 +398,7 @@ test("cross-tab storage language switch preserves unsaved automation settings dr
   curForm._leaderLimit.value = "12";
   st.focused = curForm.worker_cwd;
 
-  let baselineCwdDuringBind = null, larkCalls = 0;
-  const body = {
-    scrollTop: 120,
-    set innerHTML(_v) { curForm = makeSettingsForm(); },
-    querySelector: (s) => (s === "#settings-form" ? curForm : null),
-  };
-  const shared = {
-    $: (sel) => (sel === "#auto-body" ? body : null),
-    shownAutoTab: () => "settings",
-    autoData: { settings: { settings: { worker_cwd: "~/code", paused: false, auto_archive: false } } },
-    settingsHTML: () => "<form id=settings-form></form>",
-    bindSettings(form, _saved, applyDraft) { baselineCwdDuringBind = form.worker_cwd.value; applyDraft?.(form); },
-    showLarkWho() { larkCalls++; }, syncPick() {}, markProgrammaticScroll() {},
-    openAuto() { throw new Error("openAuto must not run for settings language refresh"); },
-  };
-  Object.defineProperty(env.ctx.document, "activeElement", { get: () => st.focused });
-  registerFile(env, shared, "app-automation-hooks.js");
-
-  env.I.onChange(() => shared.refreshAutoForLang());
+  env.I.onChange(() => shared.refreshSettingsForLang());
   env.map.set(env.I.STORAGE_KEY, JSON.stringify("en"));
   for (const fn of env.listeners.get("storage") || []) fn({ key: env.I.STORAGE_KEY });
 
@@ -405,7 +413,7 @@ test("cross-tab storage language switch preserves unsaved automation settings dr
   assert.equal(curForm._leaderRow.hidden, false);
   assert.equal(curForm._leaderLimit.disabled, false);
   assert.equal(curForm._leaderLimit.value, "12");
-  assert.equal(larkCalls, 1);
+  assert.equal(larkText, "Sends to Alex (as bot)");
   assert.equal(st.focused, curForm.worker_cwd);
   assert.deepEqual(st.selection, [2, 10, "backward"]);
   assert.equal(body.scrollTop, 120);

@@ -152,7 +152,6 @@ a.foot-status:hover, a.foot-status.active { background: var(--bg-3); }
 :root[data-text="large"] .composer :is(textarea, .composer-link-preview) { font-size: var(--fs-lead); }
 
 /* preferences */
-.prefs { max-width: 680px; }
 .pref { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: calc(var(--card-py) + 2px) var(--card-px); border-top: var(--bw) solid var(--line); }
 .card-h + .pref { border-top: 0; }
 .pref .pl { min-width: 0; }

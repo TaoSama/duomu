@@ -35,6 +35,7 @@
     "fallback.slotLimited": ["冷却至 {at}", "Cooling until {at}"],
     "fallback.slotUnknown": ["未检测", "Unchecked"],
     "fallback.checked": ["检测完成", "Check complete"],
+    "fallback.noSelectedBackup": ["当前备用通道已从配置中停用或移除", "The active backup is disabled or removed in this configuration"],
     "fallback.onBackup": ["当前由{backup}运行", "Currently running on {backup}"],
     "fallback.cooling": ["主通道冷却中", "Primary cooling"],
     "fallback.coolingLabel": ["主通道冷却至 {at}", "Primary cooling until {at}"],
@@ -48,6 +49,10 @@
     "dev.returnChat": ["返回对话", "Back to chat"],
     "dev.loading": ["正在读取设备…", "Loading devices…"],
 
+    "settings.title": ["设置", "Settings"],
+    "settings.general": ["通用", "General"],
+    "settings.shortcuts": ["快捷键", "Shortcuts"],
+    "settings.sections": ["设置分区", "Settings sections"],
     // Preferences
     "prefs.title": ["偏好设置", "Preferences"],
     "prefs.subtitle": ["只影响这台设备上的这个浏览器", "Applies only to this browser on this device"],
@@ -96,8 +101,8 @@
     "prefs.pushTestFail": ["推送失败：{err}", "Push failed: {err}"],
     "prefs.notifyNotAllowed": ["浏览器没有允许通知", "Browser did not grant notification permission"],
     "prefs.footer": [
-      'Duomu 本身的设置（它自己用哪个 agent、派活默认在哪台电脑、通知机器人）在 <a href="#/auto" data-auto-tab="settings">自动化 → 设置</a>；电脑和手机的连接在 <a href="#/devices">设备</a>。',
-      'Duomu settings (which agent Duomu runs on, default dispatch computer, notification bots) live in <a href="#/auto" data-auto-tab="settings">Automation → Settings</a>; computers and phones are in <a href="#/devices">Devices</a>.',
+      '<a href="#/settings/duomu">Duomu 设置</a> · <a href="#/devices">设备</a>',
+      '<a href="#/settings/duomu">Duomu settings</a> · <a href="#/devices">Devices</a>.',
     ],
 
     // Device pairing & hubs

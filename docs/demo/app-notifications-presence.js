@@ -125,8 +125,12 @@ duomuApp.register(function* (shared) {
   async function syncPush() {
     pushSub = null; pushWhy = "";
     if (!canNotify()) return;
-    if (!pushable()) { pushWhy = globalThis.DuomuI18n?.t("push.unsupported") ?? "这个浏览器不支持推送"; return; }
+    const updatePrefs = () => {
+      if (shared.view === "settings" && shared.current === "general") (0, shared.renderPrefs)();
+    };
+    updatePrefs();
     try {
+      if (!pushable()) { pushWhy = globalThis.DuomuI18n?.t("push.unsupported") ?? "这个浏览器不支持推送"; return; }
       const reg = await swReady();
       if (!reg) { pushWhy = globalThis.DuomuI18n?.t("push.noSW") ?? "后台脚本没有启动，刷新页面再试"; return; }
       let sub = await reg.pushManager.getSubscription();
@@ -145,8 +149,7 @@ duomuApp.register(function* (shared) {
     } catch (err) {
       pushWhy = err.message || String(err);
       console.warn("push subscription:", err);
-    }
-    if (shared.view === "prefs") (0, shared.renderPrefs)();
+    } finally { updatePrefs(); }
   }
   // Whether the push service took the latest push: past it, a notification
   // that never shows is the device's doing (no route to FCM, battery rules).

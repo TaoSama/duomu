@@ -504,7 +504,6 @@
   }
   #settings-form .set-sec .pick:not(.compact), #settings-form .set-sec .pick.compact { width: 100%; min-width: 0; justify-self: stretch; }
   #settings-form .set-sec .pick.compact .pv { flex: 1; }
-  .fb-ops .icon-btn { width: 44px; height: 44px; }
   .fb-head { flex-wrap: wrap; gap: 6px 10px; }
   .fb-head-actions { margin-inline-start: auto; }
   #settings-form .set-grid, #settings-form .set-grid.three, #settings-form .set-grid.four, .set-grid.three.fb-primary, .fb-primary, .fb-policy { grid-template-columns: minmax(0, 1fr); }
@@ -521,4 +520,8 @@
   .fb-ops { grid-column: 1 / -1; grid-row: auto; border-top: var(--bw) solid var(--line); padding-top: 8px; }
   .fb-cell > span { display: block; }
   .fb-cell .pick { padding: 0 8px 0 10px; gap: 6px; }
+}
+
+@media (max-width: 760px), (pointer: coarse) {
+  .fb-ops .icon-btn { width: 44px; height: 44px; }
 }

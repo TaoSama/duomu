@@ -139,7 +139,7 @@ duomuApp.register(function* (shared) {
       s.router_alias !== (cur.router_alias || "") || s.router_args.join(" ") !== (cur.router_args || []).join(" ") ||
       s.ask_permissions !== !!cur.ask_permissions;
   }
-  function bindSettings(form, saved, applyDraft) {
+  function bindSettings(form, saved, applyDraft, onSaved) {
     if (!form || form._bound) return;
     form._bound = true;
     const [secondary, primary] = form.querySelectorAll(".set-actions button");
@@ -183,6 +183,7 @@ duomuApp.register(function* (shared) {
           const authVersion = typeof shared.signOutVersion === "number" ? shared.signOutVersion : 0;
           const result = await (0, shared.api)("/api/super/settings", { body: { settings: { ...cur, ...changes } } });
           saved = result.settings;
+          onSaved?.(saved);
           baseline = draft;
           if (typeof shared.applyMobileQuickviewSetting === "function") shared.applyMobileQuickviewSetting(!!result.settings.mobile_quickview, authVersion);
           (0, shared.invalidateSuperSettings)();
@@ -308,14 +309,14 @@ duomuApp.register(function* (shared) {
     };
   }
 
-  const routerMachineField = (machine, hint) => `<label>${globalThis.DuomuI18n?.t("set.computer") ?? "电脑"}${machinePick("router_machine", machine, globalThis.DuomuI18n?.t("set.routerMachineTitle") ?? "Duomu 自己在哪台电脑上运行")}<small>${(0, shared.esc)(hint || (globalThis.DuomuI18n?.t("set.routerMachineHint") ?? "hub 连不上模型时换一台；记忆仍存在 hub 上，自动同步过去"))}</small></label>`;
+  const routerMachineField = (machine, hint) => `<label>${globalThis.DuomuI18n?.t("set.computer") ?? "电脑"}${machinePick("router_machine", machine, globalThis.DuomuI18n?.t("set.routerMachineTitle") ?? "Duomu 自己在哪台电脑上运行")}<small>${(0, shared.esc)(hint || (globalThis.DuomuI18n?.t("set.routerMachineHint") ?? "连不上模型时可换电脑，记忆会自动同步。"))}</small></label>`;
 
   function settingsHTML(r) {
     const s = r.settings, autoCmd = s.auto_approve_command !== false, autoHint = autoApproveHint(autoCmd, !!s.paused);
     const hasRouterMachine = many(s.router_machine);
     return `<div class="settings"><form class="settings" id="settings-form">
       <section class="card set-sec router-settings">
-        <header><h4>${(0, shared.ico)("bot")}${globalThis.DuomuI18n?.t("set.routerTitle") ?? "Duomu 自己"}</h4><p>${globalThis.DuomuI18n?.t("set.routerDesc", { dir: (0, shared.esc)((0, shared.tilde)(r.router_dir)) }) ?? `只负责理解、分派和回复，轻量快速的模型就够。它在 <code>${(0, shared.esc)((0, shared.tilde)(r.router_dir))}</code> 里工作：ROUTER.md 是操作手册，memory/ 是长期记忆。`}</p></header>
+        <header><h4>${(0, shared.ico)("bot")}${globalThis.DuomuI18n?.t("set.routerTitle") ?? "Duomu 自己"}</h4></header>
         <div class="set-grid four">
           ${agentKindHTML("router", s.router_kind, globalThis.DuomuI18n?.t("set.routerKindTitle") ?? "Duomu 自己用的 agent")}
           ${modelPick("router", s.router_model, s.router_effort, s.router_alias)}
@@ -337,7 +338,7 @@ duomuApp.register(function* (shared) {
       </section>
 
       <section class="card set-sec">
-        <header><h4>${(0, shared.ico)("brain")}${globalThis.DuomuI18n?.t("set.memTitle") ?? "记忆与会话"}</h4><p>${globalThis.DuomuI18n?.t("set.memDesc") ?? "Duomu 的对话变长后会换新会话，要记住的事通过 memory/ 交接；每晚回顾当天的对话，整理记忆。"}</p></header>
+        <header><h4>${(0, shared.ico)("brain")}${globalThis.DuomuI18n?.t("set.memTitle") ?? "记忆与会话"}</h4><p>${globalThis.DuomuI18n?.t("set.memDesc") ?? "Duomu 换新会话时会带上已有记忆，并在晚上回顾当天的对话。"}</p></header>
         <div class="set-grid">
           <label>${globalThis.DuomuI18n?.t("set.rotateLabel") ?? "上下文用到多少时换新会话"}<select name="rotate_pct" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.rotateLabel") ?? "上下文用到多少时换新会话")}">${[50, 60, 70, 80, -1].map((p) => `<option value="${p}" ${(s.rotate_pct || 60) === p ? "selected" : ""}>${p < 0 ? (globalThis.DuomuI18n?.t("set.never") ?? "从不") : p + "%"}</option>`).join("")}</select><small>${globalThis.DuomuI18n?.t("set.rotateHint") ?? "窗口大小按 agent 自己的设置算"}</small></label>
           <label>${globalThis.DuomuI18n?.t("set.dreamLabel") ?? "每晚做梦"}<select name="dream_at" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.dreamLabel") ?? "每晚做梦")}">${["02:00", "04:00", "06:00", "off"].map((t) => `<option value="${t}" ${(s.dream_at || "04:00") === t ? "selected" : ""}>${t === "off" ? (globalThis.DuomuI18n?.t("set.dreamOff") ?? "不做") : t}</option>`).join("")}</select><small>${globalThis.DuomuI18n?.t("set.dreamHint") ?? "当天没有新对话就跳过"}</small></label>
@@ -347,7 +348,7 @@ duomuApp.register(function* (shared) {
       <section class="card set-sec">
         <header><h4>${(0, shared.ico)("bell")}${globalThis.DuomuI18n?.t("set.notifyTitle") ?? "通知"}</h4></header>
         <div class="set-grid">
-          <label class="check span3"><input type="checkbox" name="notify_lark" ${s.notify_lark ? "checked" : ""}><span>${globalThis.DuomuI18n?.t("set.notifyLark") ?? "用 hub 上的 lark-cli 发飞书消息给你"}<small id="lark-who" class="muted">${globalThis.DuomuI18n?.t("set.notifyLarkChecking") ?? "· 正在看 hub 上的 lark-cli…"}</small></span></label>
+          <label class="check span3"><input type="checkbox" name="notify_lark" ${s.notify_lark ? "checked" : ""}><span>${globalThis.DuomuI18n?.t("set.notifyLark") ?? "通过飞书机器人通知我"}<small id="lark-who" class="muted">${globalThis.DuomuI18n?.t("set.notifyLarkChecking") ?? "· 正在检查通知状态…"}</small></span></label>
           <label>Webhook<input name="notify_webhook" value="${(0, shared.esc)(s.notify_webhook || "")}" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/…" autocorrect="off" autocapitalize="off" spellcheck="false"><small>${globalThis.DuomuI18n?.t("set.webhookHint") ?? "飞书 / Lark 机器人或 Slack"}</small></label>
           <label>${globalThis.DuomuI18n?.t("set.notifyWhen") ?? "什么时候推送"}<select name="notify_level" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.notifyWhen") ?? "什么时候推送")}"><option value="quiet" ${s.notify_level === "quiet" ? "selected" : ""} data-sub="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.notifyQuietSub") ?? "卡住、要你确认、出错")}">${globalThis.DuomuI18n?.t("set.notifyQuiet") ?? "只在需要你时"}</option><option value="normal" ${s.notify_level === "normal" ? "selected" : ""} data-sub="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.notifyNormalSub") ?? "外加 Duomu 的回复，比如做完事的汇报")}">${globalThis.DuomuI18n?.t("set.notifyNormal") ?? "也推送 Duomu 的回复"}</option></select><small>${globalThis.DuomuI18n?.t("set.notifyActiveHint") ?? "你正开着 Duomu 的网页时不推"}</small></label>
         </div>
@@ -367,7 +368,7 @@ duomuApp.register(function* (shared) {
           <small>${globalThis.DuomuI18n?.t("set.autoPickSecondsHint") ?? "只用于 Duomu 明确标为可代选、可撤回的推荐项；手动回答或开始自己写会取消。修改时长只影响新卡片，关闭会取消所有待代选。"}</small>
         </label>
         <label class="check"><input type="checkbox" name="bypass" ${s.ask_permissions ? "" : "checked"}><span>${setT("set.bypass", "跳过权限确认：Duomu 和它派出的 agent 直接跑命令、改文件，不停下来问你（重启 Duomu、新派的 agent 生效）")}</span></label>
-        <label class="check"><input type="checkbox" name="auto_approve_command" ${autoCmd ? "checked" : ""}><span>${setT("set.autoApproveCmd", "自动同意权限申请（Yes and always allow）：agent 弹出命令或权限申请时自动选择 Yes and always allow，同时自动跳过 CLI 升级弹窗并安静记录到「事件」；普通提问选择题和登录弹窗仍留给你确认（默认开启，保存后立即生效）")}<small class="muted" id="auto-cmd-hint" ${autoHint ? "" : "hidden"}>${autoHint}</small></span></label>
+        <label class="check"><input type="checkbox" name="auto_approve_command" ${autoCmd ? "checked" : ""}><span>${setT("set.autoApproveCmd", "自动同意权限申请（Yes and always allow）：agent 弹出命令或权限申请时自动选择 Yes and always allow，同时自动跳过升级提示并安静记录到「事件」；普通提问选择题和登录弹窗仍留给你确认（默认开启，保存后立即生效）")}<small class="muted" id="auto-cmd-hint" ${autoHint ? "" : "hidden"}>${autoHint}</small></span></label>
         <label class="check"><input type="checkbox" name="quiet_chat" ${s.quiet_chat ? "checked" : ""}> ${globalThis.DuomuI18n?.t("set.quietChat") ?? "安静回执：显示「已记下」，减少聊天里的后台状态和回报"}</label>
         <label class="check"><input type="checkbox" name="notify_stash" ${s.notify_stash ? "checked" : ""}> ${globalThis.DuomuI18n?.t("set.notifyStash") ?? "后台通知暂存：普通后台进度先放在输入框上方，下次发消息时一起带入（默认关闭）"}</label>
         <label class="check"><input type="checkbox" name="mobile_quickview" ${s.mobile_quickview ? "checked" : ""}> ${globalThis.DuomuI18n?.t("set.mobileQuickview") ?? "手机速览：在手机和平板的会话列表「+」旁显示速览入口，集中查看待处理、任务进展和已启用扩展（默认关闭，桌面不显示）"}</label>
@@ -375,14 +376,13 @@ duomuApp.register(function* (shared) {
       </section>
 
       ${shared.leaderSettingsHTML(r.leader_mode)}
-      <div class="set-actions"><button type="button" class="btn small">${globalThis.DuomuI18n?.t("set.restartDuomu") ?? "重启 Duomu"}</button><span class="grow"></span><button class="btn primary small">${globalThis.DuomuI18n?.t("set.save") ?? "保存"}</button></div>
-    </form>
-
       <section class="card set-sec">
         <header class="set-head"><div><h4>${globalThis.DuomuI18n?.t("set.aliasTitle") ?? "启动 alias"}</h4><p>${globalThis.DuomuI18n?.t("set.aliasDesc") ?? "每台电脑 shell 配置里启动 claude、codex、agy 的 alias。上面选了 alias，就在那台电脑的 shell 里用它启动，带上它设的地址、密钥和模型。"}</p></div>
           <button type="button" class="btn small" data-act="alias-refresh">${globalThis.DuomuI18n?.t("set.aliasRefresh") ?? "重新读取"}</button></header>
         <div id="alias-list" class="alias-list"><p class="muted alias-empty">${globalThis.DuomuI18n?.t("set.aliasLoading") ?? "正在读取各台电脑的 alias…"}</p></div>
       </section>
+      <div class="set-actions"><button type="button" class="btn small">${globalThis.DuomuI18n?.t("set.restartDuomu") ?? "重启 Duomu"}</button><span class="grow"></span><button class="btn primary small">${globalThis.DuomuI18n?.t("set.save") ?? "保存"}</button></div>
+    </form>
     </div>`;
   }
 

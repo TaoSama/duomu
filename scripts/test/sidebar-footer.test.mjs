@@ -28,7 +28,7 @@ test("footer keeps the four approved shortcuts followed by More", () => {
   assert.equal(attr(footer, "nav-changelog", "target"), "");
   assert.equal(attr(footer, "nav-changelog", "rel"), "");
   assert.equal(attr(footer, "nav-machines", "href"), "#/devices/machines");
-  assert.equal(attr(footer, "nav-prefs", "href"), "#/prefs");
+  assert.equal(attr(footer, "nav-prefs", "href"), "#/settings/general");
   assert.equal(attr(footer, "foot-more", "aria-haspopup"), "menu");
   assert.equal(attr(footer, "foot-more", "aria-controls"), "foot-menu");
   assert.equal(attr(footer, "foot-more", "data-menu"), "foot-menu");

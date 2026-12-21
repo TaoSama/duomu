@@ -2,6 +2,15 @@
 (() => {
   "use strict";
   if (typeof document === "undefined") return;
+  document.body.insertAdjacentHTML("beforeend", `<dialog class="sheet" id="shortcuts-dialog" aria-labelledby="shortcuts-title">
+    <form method="dialog">
+      <header class="sheet-head">
+        <h3 id="shortcuts-title" data-i18n="settings.shortcuts">快捷键</h3>
+        <button class="icon-btn" data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭" aria-label="关闭" autofocus><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      </header>
+      <div class="sheet-body"></div>
+    </form>
+  </dialog>`);
   const taskWrap = document.querySelector("#v-duomu .task-wrap");
   const duomuHead = document.querySelector("#v-duomu > header.d-head");
   const duomuView = document.getElementById("v-duomu");

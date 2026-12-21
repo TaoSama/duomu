@@ -82,7 +82,7 @@ duomuApp.register(function* (shared) {
   function bindTabs(bar, page, body, get, set, open) {
     (0, shared.$)(bar).addEventListener("click", (e) => {
       const t = e.target.closest("button")?.dataset.tab;
-      if (!t || t === get()) return;
+      if (!t || t === get() || e.defaultPrevented) return;
       if (shared.view === page) (0, shared.captureViewScroll)(page, null, shared.navCur);
       set(t);
       const saved = shared.scrollByRoute.get(page + ":" + t) || null;
@@ -90,12 +90,13 @@ duomuApp.register(function* (shared) {
       open(saved);
     });
   }
-  const markTab = (bar, cur) => (0, shared.$$)(bar + " button").forEach((b) => b.classList.toggle("on", b.dataset.tab === cur));
+  const markTab = (bar, cur) => (0, shared.$$)(bar + " button[data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === cur));
 
   // ───────────────────────────── automation view
   // 事件 holds what were two tabs (the trigger log and threads); the old
   // names open it at the right part.
   let autoTab = shared.store.get("autoTab", "inbox");
+  if (autoTab === "settings") shared.store.set("autoTab", autoTab = "inbox");
   let eventsSub = shared.store.get("eventsSub", "events");
   if (!["events", "threads", "logs"].includes(eventsSub)) eventsSub = "events";
   if (autoTab === "threads") { autoTab = "events"; eventsSub = "threads"; shared.store.set("autoTab", autoTab); }

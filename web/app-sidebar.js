@@ -353,7 +353,7 @@ duomuApp.register(function* (shared) {
     (0, shared.$)("#nav-auto").classList.toggle("active", shared.view === "auto");
     (0, shared.$)("#nav-devices").classList.toggle("active", shared.view === "devices");
     (0, shared.$)("#nav-machines").classList.toggle("on", shared.view === "devices" && shared.devTab === "machines");
-    (0, shared.$)("#nav-prefs").classList.toggle("active", shared.view === "prefs");
+    (0, shared.$)("#nav-prefs").classList.toggle("active", shared.view === "settings");
     (0, shared.$)("#nav-changelog").classList.toggle("on", shared.view === "changelog");
     (0, shared.$)("#nav-wb").classList.toggle("active", shared.view === "wb");
   }

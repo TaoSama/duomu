@@ -262,11 +262,7 @@ duomuApp.register(function* (shared) {
 
   document.addEventListener("click", (e) => {
     if (e.target.closest("[data-router-devices]")) location.hash = "#/devices";
-    if (e.target.closest("[data-router-settings]")) {
-      shared.autoTab = "settings";
-      shared.store.set("autoTab", shared.autoTab);
-      location.hash = "#/auto";
-    }
+    if (e.target.closest("[data-router-settings]")) (0, shared.followHash)("#/settings/duomu");
     const opener = e.target.closest("[data-router-picker]");
     if (opener && !opener.disabled) openRouterPicker(opener).catch((err) => (0, shared.toast)(err.message, "attn"));
   });
