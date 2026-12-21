@@ -222,27 +222,36 @@
     return compareExactTime(at, start.toISOString()) >= 0 && compareExactTime(at, end.toISOString()) < 0;
   }
 
-  function completionSource(api, maxAge, onChange) {
-    let day = "", snapshot = null, at = -Infinity, request = null, pending = false;
+  function completionSource(api, maxAge, onChange, canFollowUp) {
+    let day = "", snapshot = null, at = -Infinity, request = null, pending = false, generation = 0, requestGen = 0;
     function clear() {
+      generation++;
       pending = false;
       request?.abort();
       request = snapshot = null;
       at = -Infinity;
       day = "";
     }
-    function invalidate() { at = -Infinity; }
+    function invalidate() {
+      generation++;
+      pending = false;
+      at = -Infinity;
+    }
     async function refresh(force = false, opts = null) {
       const now = new Date(), { start, end } = localDayBounds(now), dayKey = start.toISOString();
       if (day !== dayKey) { clear(); day = dayKey; }
       if (request) {
-        if (!force) return;
+        if (!force) {
+          if (generation !== requestGen) pending = true;
+          return;
+        }
         if (opts?.coalesce) { pending = true; return; }
         pending = false;
         request.abort();
       } else if (!force && now.getTime() - at < maxAge) {
         return;
       }
+      const reqGen = requestGen = generation;
       const controller = request = new AbortController();
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(maxAge)]);
       const params = new URLSearchParams({ from: dayKey, to: end.toISOString() });
@@ -256,12 +265,20 @@
         snapshot = { tasks: snapshot?.tasks, error: err.message };
       }
       request = null;
-      at = Date.now();
-      onChange();
-      if (pending) {
-        pending = false;
-        return refresh(true);
+      const stale = generation !== reqGen;
+      const wantTrailing = pending;
+      pending = false;
+      at = (stale || wantTrailing) ? -Infinity : Date.now();
+      let followUp = null;
+      if (wantTrailing) {
+        if (!canFollowUp || canFollowUp()) {
+          followUp = refresh(true);
+        } else {
+          at = -Infinity;
+        }
       }
+      onChange();
+      return followUp;
     }
     return { clear, invalidate, refresh, snapshot: () => localDayBounds(new Date()).start.toISOString() === day ? snapshot : null };
   }

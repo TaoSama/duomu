@@ -184,3 +184,155 @@ func TestCompletedTasksRespectContextCancellation(t *testing.T) {
 		t.Fatalf("cancelled /api/super/tasks/completed still wrote body: %s", rec.Body.String())
 	}
 }
+
+func TestEnrichTaskPanelProjectsSlowReadDoesNotOverwriteCloseCache(t *testing.T) {
+	sp, _, call := newPendingTestEnv(t)
+	startup := taskProject{ID: "root-repo", Name: "root-app"}
+	oldProj := taskProject{ID: "old-repo", Name: "old-app"}
+	newProj := taskProject{ID: "new-repo", Name: "new-app"}
+
+	var calls atomic.Int32
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+
+	remote := http.NewServeMux()
+	remote.HandleFunc("POST "+nodeTaskProjectsPath, func(w http.ResponseWriter, r *http.Request) {
+		var req taskProjectsRequest
+		if !decode(w, r, &req) {
+			return
+		}
+		n := calls.Add(1)
+		if n == 1 {
+			close(firstStarted)
+			<-releaseFirst
+			writeJSON(w, http.StatusOK, []taskProject{oldProj})
+			return
+		}
+		writeJSON(w, http.StatusOK, []taskProject{oldProj, newProj})
+	})
+	attachTaskProjectNode(t, sp, remote)
+
+	now := time.Now()
+	sp.st.Workers["builder"] = &Worker{
+		Name: "builder", Machine: "node", Kind: "codex", Cwd: "/home/demo/root-app",
+		CreatedAt: now, Project: &startup,
+		Session: "overlap-session", FirstSession: "overlap-session",
+	}
+	for _, p := range []string{"tasks/first.md", "tasks/second.md"} {
+		writeTaskProjectFixture(t, sp, p, "# "+p+"\n- builder\n")
+		changeTask(t, sp, now, TaskUpdate{Path: p, Action: "start", Worker: "builder"})
+		sp.mu.Lock()
+		sp.st.TaskFollowups[p].DeliveryCursor = &deliveryCursor{
+			Session: "overlap-session", Generation: "g1", Offset: 64, Anchor: "a1",
+		}
+		sp.mu.Unlock()
+	}
+
+	verBefore := sp.s.tasksVersion.Load()
+
+	// 1. Start a slow GET that sees only oldProj and blocks before returning.
+	firstDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		firstDone <- call("GET", "/api/super/memory?area=tasks", nil)
+	}()
+	select {
+	case <-firstStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first GET scan to start")
+	}
+
+	// 2. While GET #1 is blocked, close tasks/first.md: its bypass-cache scan returns
+	//    [oldProj, newProj] first and updates the shared project cache.
+	closeRes := call("POST", "/api/super/task", TaskUpdate{
+		Path: "tasks/first.md", Action: "close", Detail: "done", Outcome: taskOutcomeDone, Force: true,
+	})
+	if closeRes.Code != http.StatusOK {
+		t.Fatalf("close status=%d body=%s", closeRes.Code, closeRes.Body)
+	}
+	if got := sp.s.tasksVersion.Load(); got <= verBefore {
+		t.Fatalf("close did not advance tasksVersion: before=%d after=%d", verBefore, got)
+	}
+	wantAll := mergeTaskProjects([]taskProject{startup, oldProj, newProj})
+	if got := restoreTasks(t, sp.db).TaskFollowups["tasks/first.md"].Projects; !reflect.DeepEqual(got, wantAll) {
+		t.Fatalf("closed task projects=%+v, want %+v", got, wantAll)
+	}
+
+	// 3. Release slow GET #1 with stale [oldProj]. It must NOT overwrite the newer cache entry.
+	close(releaseFirst)
+	res1 := <-firstDone
+	if res1.Code != http.StatusOK {
+		t.Fatalf("GET #1 status=%d body=%s", res1.Code, res1.Body)
+	}
+
+	// 4. Subsequent GET #2 for remaining open tasks/second.md must still observe newProj from cache.
+	res2 := call("GET", "/api/super/memory?area=tasks", nil)
+	if res2.Code != http.StatusOK {
+		t.Fatalf("GET #2 status=%d body=%s", res2.Code, res2.Body)
+	}
+	var panel struct {
+		Files []memFile `json:"files"`
+	}
+	if err := json.Unmarshal(res2.Body.Bytes(), &panel); err != nil {
+		t.Fatalf("GET #2 unmarshal: %v", err)
+	}
+	var second *memFile
+	for i := range panel.Files {
+		if panel.Files[i].Name == "tasks/second.md" {
+			second = &panel.Files[i]
+			break
+		}
+	}
+	if second == nil {
+		t.Fatalf("GET #2 missing tasks/second.md: %+v", panel.Files)
+	}
+	if !reflect.DeepEqual(second.Projects, wantAll) {
+		t.Fatalf("GET #2 tasks/second.md projects=%+v, want %+v (stale GET #1 overwrote close cache)", second.Projects, wantAll)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("total remote scan calls=%d, want 2", got)
+	}
+}
+
+func TestTaskProjectCacheSkipsCancelledContextResult(t *testing.T) {
+	sp, _, _ := newPendingTestEnv(t)
+	startup := taskProject{ID: "root-repo", Name: "root-app"}
+	remoteProj := taskProject{ID: "remote-repo", Name: "remote-app"}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	remote := http.NewServeMux()
+	remote.HandleFunc("POST "+nodeTaskProjectsPath, func(w http.ResponseWriter, r *http.Request) {
+		// Simulate a scan whose context cancels right before returning a partial/empty result.
+		cancel()
+		writeJSON(w, http.StatusOK, []taskProject{})
+	})
+	attachTaskProjectNode(t, sp, remote)
+
+	now := time.Now()
+	sp.st.Workers["builder"] = &Worker{
+		Name: "builder", Machine: "node", Kind: "codex", Cwd: "/home/demo/root-app",
+		CreatedAt: now, Project: &startup,
+		Session: "cancel-session", FirstSession: "cancel-session",
+	}
+	writeTaskProjectFixture(t, sp, followupTestPath, "# Cancel\n- builder\n")
+	changeTask(t, sp, now, TaskUpdate{Action: "start", Worker: "builder"})
+	cursor := &deliveryCursor{Session: "cancel-session", Generation: "g1", Offset: 16, Anchor: "a1"}
+	sp.mu.Lock()
+	sp.st.TaskFollowups[followupTestPath].DeliveryCursor = cursor
+	sp.mu.Unlock()
+
+	files := []*memFile{{Name: followupTestPath, Text: "# Cancel\n- builder\n"}}
+	snapshots := sp.taskProjectSnapshots(files)
+	sp.s.collectTaskProjects(ctx, snapshots, false)
+
+	key := taskProjectEditCacheKey("node", taskDeliveryRequest{
+		Cwd: "/home/demo/root-app", Session: "cancel-session", Kind: "codex", Cursor: cursor,
+	})
+	if cached, ok := sp.s.taskProjectCache.get(key, time.Now()); ok {
+		t.Fatalf("cancelled scan must not populate cache, got cached=%+v", cached)
+	}
+	// Also verify local taskProjectsOn rejects an already-cancelled context instead of returning err==nil.
+	if got, err := sp.s.taskProjectsOn(ctx, "", taskProjectsRequest{Cwd: t.TempDir()}); err == nil {
+		t.Fatalf("local taskProjectsOn with cancelled ctx returned err=nil, got=%+v", got)
+	}
+	_ = remoteProj
+}

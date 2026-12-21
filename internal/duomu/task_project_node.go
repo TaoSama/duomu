@@ -39,7 +39,14 @@ func (s *Server) nodeTaskProjects(w http.ResponseWriter, r *http.Request) {
 func (s *Server) taskProjectsOn(ctx context.Context, machine string, req taskProjectsRequest) ([]taskProject, error) {
 	req.Machine = machine
 	if machine == "" {
-		return s.readTaskProjects(ctx, req), nil
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		projects := s.readTaskProjects(ctx, req)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return projects, nil
 	}
 	var projects []taskProject
 	client, err := s.herdr.Client(machine)

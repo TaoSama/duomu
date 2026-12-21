@@ -36,11 +36,48 @@ type taskProjectCacheKey struct {
 type taskProjectCacheEntry struct {
 	projects []taskProject
 	at       time.Time
+	seq      uint64
+	valid    bool
 }
 
 type taskProjectLookupCache struct {
-	mu      sync.Mutex
-	entries map[taskProjectCacheKey]taskProjectCacheEntry
+	mu       sync.Mutex
+	nextSeq  uint64
+	floorSeq uint64
+	entries  map[taskProjectCacheKey]taskProjectCacheEntry
+}
+
+func (c *taskProjectLookupCache) pruneLocked(now time.Time) {
+	if len(c.entries) < taskProjectCacheMax {
+		return
+	}
+	for k, v := range c.entries {
+		if now.Sub(v.at) >= taskProjectCacheTTL {
+			delete(c.entries, k)
+		}
+	}
+	if len(c.entries) >= taskProjectCacheMax {
+		clear(c.entries)
+		c.floorSeq = c.nextSeq
+	}
+}
+
+func (c *taskProjectLookupCache) begin(key taskProjectCacheKey, now time.Time) uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = map[taskProjectCacheKey]taskProjectCacheEntry{}
+	}
+	c.pruneLocked(now)
+	c.nextSeq++
+	seq := c.nextSeq
+	entry := c.entries[key]
+	entry.seq = seq
+	if !entry.valid {
+		entry.at = now
+	}
+	c.entries[key] = entry
+	return seq
 }
 
 func (c *taskProjectLookupCache) get(key taskProjectCacheKey, now time.Time) ([]taskProject, bool) {
@@ -50,10 +87,13 @@ func (c *taskProjectLookupCache) get(key taskProjectCacheKey, now time.Time) ([]
 		return nil, false
 	}
 	entry, ok := c.entries[key]
-	if !ok || now.Sub(entry.at) >= taskProjectCacheTTL {
-		if ok {
-			delete(c.entries, key)
-		}
+	if !ok || !entry.valid {
+		return nil, false
+	}
+	if now.Sub(entry.at) >= taskProjectCacheTTL {
+		entry.valid = false
+		entry.projects = nil
+		c.entries[key] = entry
 		return nil, false
 	}
 	if len(entry.projects) == 0 {
@@ -64,28 +104,29 @@ func (c *taskProjectLookupCache) get(key taskProjectCacheKey, now time.Time) ([]
 	return out, true
 }
 
-func (c *taskProjectLookupCache) set(key taskProjectCacheKey, projects []taskProject, now time.Time) {
+func (c *taskProjectLookupCache) set(key taskProjectCacheKey, seq uint64, projects []taskProject, now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if seq <= c.floorSeq {
+		return false
+	}
 	if c.entries == nil {
 		c.entries = map[taskProjectCacheKey]taskProjectCacheEntry{}
 	}
-	if len(c.entries) >= taskProjectCacheMax {
-		for k, v := range c.entries {
-			if now.Sub(v.at) >= taskProjectCacheTTL {
-				delete(c.entries, k)
-			}
-		}
-		if len(c.entries) >= taskProjectCacheMax {
-			clear(c.entries)
-		}
+	if cur, ok := c.entries[key]; ok && seq < cur.seq {
+		return false
+	}
+	c.pruneLocked(now)
+	if seq <= c.floorSeq {
+		return false
 	}
 	var stored []taskProject
 	if len(projects) > 0 {
 		stored = make([]taskProject, len(projects))
 		copy(stored, projects)
 	}
-	c.entries[key] = taskProjectCacheEntry{projects: stored, at: now}
+	c.entries[key] = taskProjectCacheEntry{projects: stored, at: now, seq: seq, valid: true}
+	return true
 }
 
 func taskProjectEditCacheKey(machine string, req taskDeliveryRequest) taskProjectCacheKey {
@@ -298,7 +339,7 @@ func (s *Server) collectTaskProjects(ctx context.Context, snapshots []taskProjec
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, taskProjectLookupTime)
+	lookupCtx, cancel := context.WithTimeout(ctx, taskProjectLookupTime)
 	defer cancel()
 	var group sync.WaitGroup
 	parallel := make(chan struct{}, 8)
@@ -308,17 +349,26 @@ func (s *Server) collectTaskProjects(ctx context.Context, snapshots []taskProjec
 			select {
 			case parallel <- struct{}{}:
 				defer func() { <-parallel }()
-			case <-ctx.Done():
+			case <-lookupCtx.Done():
 				return
 			}
-			projects, err := s.taskProjectsOn(ctx, job.machine, job.req)
-			if err != nil {
+			if lookupCtx.Err() != nil {
+				return
+			}
+			seq := s.taskProjectCache.begin(job.key, time.Now())
+			projects, err := s.taskProjectsOn(lookupCtx, job.machine, job.req)
+			if err != nil || lookupCtx.Err() != nil {
 				return
 			}
 			if job.root && len(projects) > 1 {
 				projects = projects[:1]
 			}
-			s.taskProjectCache.set(job.key, projects, time.Now())
+			now := time.Now()
+			if !s.taskProjectCache.set(job.key, seq, projects, now) {
+				if fresher, ok := s.taskProjectCache.get(job.key, now); ok {
+					projects = fresher
+				}
+			}
 			if len(projects) > 0 {
 				results.Lock()
 				for _, file := range job.targets {

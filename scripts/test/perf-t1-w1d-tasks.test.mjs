@@ -671,3 +671,179 @@ test("#20 s09#7: closed panel skips background fetches, coalesces bursts when op
   await Promise.allSettled([first, second]);
   assert.match(panelEl.innerHTML, /v3/);
 });
+
+function createTaskPanelHarness(extraShared = {}) {
+  const settings = new Map([["taskDockWidth", 340]]);
+  const viewEl = makeEl({ getBoundingClientRect: () => ({ width: 1200, right: 1440, bottom: 960 }) });
+  const chatEl = makeEl({ getBoundingClientRect: () => ({ top: 100 }) });
+  const panelEl = makeEl({ hidden: true, offsetParent: { clientTop: 0, getBoundingClientRect: () => ({ top: 40 }) } });
+  const handleEl = makeEl({ hidden: true });
+  const restoreEl = makeEl({ hidden: true });
+  const btnEl = makeEl();
+  const reminderEl = makeEl({ open: false, querySelector: () => makeEl() });
+  const quickviewEl = makeEl({ open: false });
+  const nodes = {
+    "#app": makeEl(),
+    "#v-duomu": viewEl,
+    "#v-duomu > .chatbg": chatEl,
+    "#task-panel": panelEl,
+    "#task-dock-handle": handleEl,
+    "#task-dock-restore": restoreEl,
+    "#task-btn": btnEl,
+    "#task-reminder": reminderEl,
+    "#task-delivery": makeEl({ querySelector: () => makeEl() }),
+    "#quickview-dialog": quickviewEl,
+    "#super-composer": makeEl({ getBoundingClientRect: () => ({ top: 780 }) }),
+    ".cbox": makeEl({ getBoundingClientRect: () => ({ top: 820 }) }),
+  };
+  const requests = [];
+  let agendaRefreshes = 0;
+  const doc = {
+    hidden: false,
+    activeElement: null,
+    body: makeEl(),
+    documentElement: { style: makeEl().style },
+    getElementById: (id) => nodes["#" + id] || null,
+    querySelector: (s) => nodes[s] || null,
+    querySelectorAll: () => [],
+    addEventListener() {},
+  };
+  const shared = {
+    $: (s) => nodes[s] || makeEl(),
+    $$: () => [],
+    esc,
+    ico: () => "",
+    narrow: () => false,
+    narrowMQ: { addEventListener() {} },
+    store: { get: (k, f) => settings.get(k) ?? f, set: (k, v) => settings.set(k, v) },
+    view: "collie",
+    navCur: 0,
+    supFreshness: 1,
+    sup: { workers: [], workbench: false, topics_goals: false },
+    workbench: { refreshAgenda() { agendaRefreshes++; } },
+    activePending: () => [],
+    isOpenTask: (f) => /^tasks\/[^/]+\.md$/.test(f.name),
+    taskWorkers: () => [],
+    workerStatus: (w) => w.status || "idle",
+    workerBusy: (w) => w.status === "working",
+    workerLabel: (w) => w.name,
+    workerLinkHTML: (w) => w.name,
+    leaderDetailHTML: () => "",
+    leaderListHTML: () => "",
+    setLeaderDetail: () => false,
+    clearDeliveryLink() {},
+    taskGoals: () => ({ count: 0, html: "" }),
+    api: (path, opts = {}) => new Promise((resolve, reject) => {
+      opts.signal?.addEventListener("abort", () => reject(opts.signal.reason || new Error("aborted")), { once: true });
+      requests.push({ path, signal: opts.signal, resolve, reject });
+    }),
+    ...extraShared,
+  };
+  loadDuomuModules(
+    ["icons.js", "tasks.js", "task-delivery.js", "app-task-dock.js", "app-task-panel.js"],
+    shared,
+    { document: doc },
+  );
+  return { shared, requests, panelEl, quickviewEl, getAgendaRefreshes: () => agendaRefreshes };
+}
+
+test("R1 P1-1: stale in-flight responses finishing after collapse+invalidation must not suppress refetch on expand", async () => {
+  const { shared, requests, panelEl } = createTaskPanelHarness();
+  shared.taskAuthenticated = true;
+
+  // 1. Open panel and pin it -> starts initial tasks + completions requests (in flight).
+  shared.toggleTaskPanel(true);
+  assert.equal(requests.length, 2, "opening panel fires tasks + completions");
+  const oldTaskReq = requests.find((r) => r.path.includes("area=tasks"));
+  const oldDoneReq = requests.find((r) => r.path.includes("/completed"));
+
+  // 2. Collapse dock, then receive a new tasks-version while collapsed.
+  shared.taskDock.activate("pin");
+  shared.taskDock.activate("collapse");
+  assert.equal(shared.taskDock.collapsed, true);
+  shared.tasksVersionChanged();
+  assert.equal(requests.length, 2, "version change while collapsed must not fire requests");
+
+  // 3. Earlier in-flight responses land AFTER collapse + invalidation.
+  oldTaskReq.resolve({ files: [{ name: "tasks/old.md", text: "# old · Old Task" }] });
+  oldDoneReq.resolve({ tasks: [] });
+  await flush();
+  assert.equal(requests.length, 2, "old responses settling while collapsed must not fire extra requests");
+
+  // 4. Restore/expand the dock -> BOTH endpoints must refetch fresh data immediately.
+  shared.taskDock.focusPinned();
+  assert.equal(shared.taskDock.collapsed, false);
+  assert.equal(requests.length, 4, "expanding after collapse+invalidation must refetch both tasks and completions");
+  const newTaskReq = requests.slice(2).find((r) => r.path.includes("area=tasks"));
+  const newDoneReq = requests.slice(2).find((r) => r.path.includes("/completed"));
+  assert.ok(newTaskReq, "tasks endpoint must refetch on expand");
+  assert.ok(newDoneReq, "completed endpoint must refetch on expand");
+
+  newTaskReq.resolve({
+    files: [
+      { name: "tasks/old.md", text: "# old · Old Task" },
+      { name: "tasks/new.md", text: "# new · Fresh Task" },
+    ],
+  });
+  newDoneReq.resolve({ tasks: [{ path: "tasks/done/d-new.md", title: "Fresh Done", at: "2026-12-21T09:00:00Z" }] });
+  await flush();
+  assert.match(panelEl.innerHTML, /Fresh Task/, "expanded panel shows latest tasks");
+  assert.match(panelEl.innerHTML, /进行中 2/, "active tab count updates to latest");
+  assert.match(panelEl.innerHTML, /今日完成 1/, "done tab count updates to latest");
+});
+
+test("R1 P1-2: queued trailing completed/tasks refreshes must not fire after panel collapses, and must refetch on expand", async () => {
+  const { shared, requests, panelEl } = createTaskPanelHarness();
+  shared.taskAuthenticated = true;
+
+  // 1. Open and pin panel -> 2 initial requests in flight.
+  shared.toggleTaskPanel(true);
+  shared.taskDock.activate("pin");
+  assert.equal(requests.length, 2);
+  const reqTask1 = requests.find((r) => r.path.includes("area=tasks"));
+  const reqDone1 = requests.find((r) => r.path.includes("/completed"));
+
+  // 2. New tasks-version arrives while panel is STILL visible -> queues trailing refresh on both endpoints.
+  shared.tasksVersionChanged();
+  assert.equal(requests.length, 2, "coalesced version bump must wait for in-flight requests");
+
+  // 3. User collapses panel (quickview closed, not on workbench) BEFORE in-flight responses return.
+  shared.taskDock.activate("collapse");
+  assert.equal(shared.taskDock.collapsed, true);
+
+  // 4. Release both in-flight responses -> ZERO trailing requests may fire while collapsed.
+  reqTask1.resolve({ files: [{ name: "tasks/v1.md", text: "# v1 · First" }] });
+  reqDone1.resolve({ tasks: [] });
+  await flush();
+  assert.equal(requests.length, 2, "collapsed panel with no visible consumer must suppress both trailing requests");
+
+  // 5. Expanding later must immediately refetch both endpoints because invalidation was preserved.
+  shared.taskDock.focusPinned();
+  assert.equal(requests.length, 4, "expanding after suppressed trailing refresh must refetch both endpoints");
+  const reqTask2 = requests.slice(2).find((r) => r.path.includes("area=tasks"));
+  const reqDone2 = requests.slice(2).find((r) => r.path.includes("/completed"));
+  assert.ok(reqTask2 && reqDone2, "both tasks and completed endpoints must refetch on expand");
+  reqTask2.resolve({ files: [{ name: "tasks/v2.md", text: "# v2 · Second" }] });
+  reqDone2.resolve({ tasks: [{ path: "tasks/done/d2.md", title: "Done v2", at: "2026-12-21T09:10:00Z" }] });
+  await flush();
+  assert.match(panelEl.innerHTML, /Second/);
+  assert.match(panelEl.innerHTML, /今日完成 1/);
+
+  // 6. Workbench Today remains an active consumer for completed tasks even when task panel is closed.
+  const wb = createTaskPanelHarness();
+  wb.shared.taskAuthenticated = true;
+  wb.shared.toggleTaskPanel(true);
+  const wbTask1 = wb.requests.find((r) => r.path.includes("area=tasks"));
+  const wbDone1 = wb.requests.find((r) => r.path.includes("/completed"));
+  wb.shared.tasksVersionChanged();
+  wb.shared.toggleTaskPanel(false);
+  wb.shared.view = "wb";
+  wb.shared.sup.workbench = true;
+  wbTask1.resolve({ files: [] });
+  wbDone1.resolve({ tasks: [] });
+  await flush();
+  const trailingTasks = wb.requests.slice(2).filter((r) => r.path.includes("area=tasks"));
+  const trailingDone = wb.requests.slice(2).filter((r) => r.path.includes("/completed"));
+  assert.equal(trailingTasks.length, 0, "workbench view must not fire trailing active-tasks fetch");
+  assert.equal(trailingDone.length, 1, "workbench Today view must still run trailing completed-tasks fetch");
+});

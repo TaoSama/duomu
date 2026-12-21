@@ -41,7 +41,11 @@ duomuApp.register(function* (shared) {
   const taskCompletions = window.duomuTasks.completionSource(shared.api, TASK_REFRESH_MS, () => {
     renderTaskPanel();
     if (shared.view === "wb" && shared.sup.workbench === true) shared.workbench.refreshAgenda();
-  });
+  }, () => taskAuthenticated && (
+    (!taskPanel.hidden && !shared.taskDock?.collapsed && !taskPanel.hasAttribute?.("data-collapsed")) ||
+    (typeof document !== "undefined" && !!document.getElementById?.("quickview-dialog")?.open) ||
+    (shared.view === "wb" && shared.sup?.workbench === true)
+  ));
   const taskBtn = (0, shared.$)("#task-btn"), taskPanel = (0, shared.$)("#task-panel"), taskReminder = (0, shared.$)("#task-reminder");
   const taskDelivery = duomuTaskDelivery.create(taskPanel, { api:shared.api, busy:shared.busy, esc:shared.esc, openPR: (path, pr) => (0, shared.openDeliveryPR)(path, pr),
     openDiff: (path, change) => (0, shared.openDeliveryDiff)(path, change),
@@ -467,6 +471,7 @@ duomuApp.register(function* (shared) {
   }
   function clearTaskSnapshot() {
     taskParseCache.clear();
+    loadTasks._gen = (loadTasks._gen || 0) + 1;
     loadTasks._ctrl?.abort();
     loadTasks._ctrl = null;
     loadTasks._pending = false;
@@ -499,6 +504,8 @@ duomuApp.register(function* (shared) {
       taskCompletions.refresh(true, { coalesce: true });
       return;
     }
+    loadTasks._gen = (loadTasks._gen || 0) + 1;
+    loadTasks._pending = false;
     taskAt = 0;
     taskFreshness = 0;
     if (shared.view === "wb" && shared.sup.workbench === true) taskCompletions.refresh(true, { coalesce: true });
@@ -517,7 +524,10 @@ duomuApp.register(function* (shared) {
   }
   function loadTasks(force = false, opts = null) {
     if (taskLoad) {
-      if (!force) return taskLoad;
+      if (!force) {
+        if ((loadTasks._gen || 0) !== (loadTasks._reqGen || 0)) loadTasks._pending = true;
+        return taskLoad;
+      }
       if (opts?.coalesce) {
         loadTasks._pending = true;
         return taskLoad;
@@ -527,6 +537,7 @@ duomuApp.register(function* (shared) {
       loadTasks._ctrl = null;
     }
     // A reminder write needs a fresh read even if an older refresh is in flight.
+    const reqGen = loadTasks._reqGen = loadTasks._gen || 0;
     const reqFreshness = typeof shared.nextFreshness === "function" ? shared.nextFreshness() : Date.now();
     const ctrl = typeof AbortController === "function" ? new AbortController() : null;
     const timeoutSignal = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(TASK_REFRESH_MS) : null;
@@ -548,7 +559,7 @@ duomuApp.register(function* (shared) {
       taskFollowup = data.followup || {};
       taskFollowupDeliveries = data.followup_deliveries || {};
       taskTimezone = data.timezone || "";
-      taskFreshness = reqFreshness;
+      taskFreshness = (loadTasks._gen || 0) === reqGen ? reqFreshness : 0;
       taskErr = "";
     }).catch((err) => {
       if (taskLoad === request) taskErr = err.message;
@@ -556,10 +567,12 @@ duomuApp.register(function* (shared) {
       if (taskLoad !== request) return;
       taskLoad = null;
       if (loadTasks._ctrl === ctrl) loadTasks._ctrl = null;
-      taskAt = Date.now();
-      renderTaskPanel();
-      if (loadTasks._pending) {
-        loadTasks._pending = false;
+      const stale = (loadTasks._gen || 0) !== reqGen;
+      const wantTrailing = Boolean(loadTasks._pending);
+      loadTasks._pending = false;
+      taskAt = (stale || wantTrailing) ? 0 : Date.now();
+      if (stale) taskFreshness = 0;
+      if (wantTrailing) {
         const panelVisible = typeof taskPanel !== "undefined" && !taskPanel.hidden && !shared.taskDock?.collapsed && !taskPanel.hasAttribute?.("data-collapsed");
         const quickviewOpen = typeof document !== "undefined" && !!document.getElementById?.("quickview-dialog")?.open;
         if (taskAuthenticated && (panelVisible || quickviewOpen)) {
@@ -569,6 +582,7 @@ duomuApp.register(function* (shared) {
           taskFreshness = 0;
         }
       }
+      renderTaskPanel();
     });
     taskLoad = request;
     return request;
