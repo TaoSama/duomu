@@ -34,11 +34,83 @@ public struct DashboardFeedSelection: Equatable, Sendable {
     }
 }
 
+public struct DashboardSnapshotScope: Equatable, Sendable {
+    public let origin: String
+    public let deviceId: String
+    public let isDemoMode: Bool
+
+    public init(origin: String, deviceId: String, isDemoMode: Bool) {
+        self.origin = origin.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.deviceId = deviceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.isDemoMode = isDemoMode
+    }
+
+    public static func live(_ credentials: HubCredentials) -> DashboardSnapshotScope {
+        DashboardSnapshotScope(
+            origin: credentials.origin,
+            deviceId: credentials.deviceId,
+            isDemoMode: false
+        )
+    }
+
+    public static let demo = DashboardSnapshotScope(
+        origin: DemoHubClient.demoOrigin,
+        deviceId: DemoHubClient.demoCredentials.deviceId,
+        isDemoMode: true
+    )
+}
+
+public struct DashboardFetchResult: Equatable, Sendable {
+    public let dashboard: Dashboard
+    public let selection: DashboardFeedSelection
+
+    public init(dashboard: Dashboard, selection: DashboardFeedSelection) {
+        self.dashboard = dashboard
+        self.selection = selection
+    }
+}
+
+public struct RestoredDashboardState: Equatable, Sendable {
+    public let dashboard: Dashboard
+    public let lastSyncAt: Date?
+    public let scope: DashboardSnapshotScope?
+
+    public init(dashboard: Dashboard, lastSyncAt: Date?, scope: DashboardSnapshotScope?) {
+        self.dashboard = dashboard
+        self.lastSyncAt = lastSyncAt
+        self.scope = scope
+    }
+}
+
+public enum DashboardCacheRestore {
+    /// Baseline pre-fix behavior: does not verify deviceId or clear demo slices.
+    public static func restore(
+        cached: SharedDashboardSnapshot?,
+        targetScope: DashboardSnapshotScope
+    ) -> RestoredDashboardState {
+        guard let cached, cached.origin == targetScope.origin else {
+            return RestoredDashboardState(dashboard: Dashboard(), lastSyncAt: nil, scope: nil)
+        }
+        return RestoredDashboardState(dashboard: cached.dashboard, lastSyncAt: cached.savedAt, scope: targetScope)
+    }
+}
+
 /// Preserves previously fetched healthy slices when an individual Hub feed fails or times out,
 /// preventing transient errors on `/api/state`, `/api/super/memory`, `/api/super/tasks/completed`,
 /// `/api/inbox`, or `/api/super/timers` from wiping Live Activity counts to zero or falsifying
 /// freshness timestamps.
 public enum DashboardFeedMerger {
+    public static func mergeScoped(
+        previous: Dashboard?,
+        previousScope: DashboardSnapshotScope?,
+        fetched: Dashboard,
+        targetScope: DashboardSnapshotScope,
+        selection: DashboardFeedSelection
+    ) -> Dashboard {
+        // Baseline pre-fix behavior: ignores scope mismatch for RED test verification.
+        return merge(previous: previous, fetched: fetched, selection: selection)
+    }
+
     public static func merge(
         previous: Dashboard?,
         fetched: Dashboard,

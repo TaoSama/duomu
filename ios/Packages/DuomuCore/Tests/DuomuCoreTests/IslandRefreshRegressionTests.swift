@@ -780,4 +780,734 @@ final class IslandRefreshRegressionTests: XCTestCase {
         XCTAssertEqual(committedSnapshot.get()?.dashboard.pending, [])
         XCTAssertEqual(committedSnapshot.get()?.liveRunningEnabled, false)
     }
+
+    // MARK: - R1 Review Regressions (P1-1 through P1-6 & P2)
+
+    private final class QuickAckPartialURLProtocol: URLProtocol {
+        private static let lock = NSLock()
+        private static var superCallCount = 0
+        private static var onSubmitDecision: (() -> Void)?
+
+        static func reset(onSubmitDecision: (() -> Void)? = nil) {
+            lock.withLock {
+                superCallCount = 0
+                self.onSubmitDecision = onSubmitDecision
+            }
+        }
+
+        override class func canInit(with request: URLRequest) -> Bool {
+            request.url?.host == "quickack-partial.example.com"
+        }
+
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+            request
+        }
+
+        override func startLoading() {
+            guard let url = request.url else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+                return
+            }
+            let status: Int
+            let body: [String: Any]
+            switch url.path {
+            case "/api/super":
+                let n = Self.lock.withLock { () -> Int in
+                    Self.superCallCount += 1
+                    return Self.superCallCount
+                }
+                if n == 1 {
+                    status = 200
+                    body = [
+                        "pending": [
+                            ["id": "d-last-1", "summary": "最后一条待看", "task": "w1", "check": true]
+                        ],
+                        "other_pending": [
+                            ["id": "d-other-1", "summary": "子线程待看", "task": "w2", "check": true]
+                        ],
+                        "workers": []
+                    ]
+                } else {
+                    // Simulate /api/super returning 503 during post-ack dashboard refresh.
+                    status = 503
+                    body = ["error": "super busy"]
+                }
+            case "/api/super/decision":
+                status = 200
+                body = ["id": "d-last-1", "status": "open", "kind": "check", "options": []]
+            case "/api/super/decide":
+                let callback = Self.lock.withLock { Self.onSubmitDecision }
+                callback?()
+                status = 200
+                body = ["ok": true]
+            case "/api/state":
+                status = 200
+                body = ["panes": [], "nodes": []]
+            default:
+                status = 503
+                body = ["error": "unavailable"]
+            }
+
+            let data = (try? JSONSerialization.data(withJSONObject: body)) ?? Data("{}".utf8)
+            guard let resp = HTTPURLResponse(
+                url: url,
+                statusCode: status,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json"]
+            ) else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+                return
+            }
+            client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+
+        override func stopLoading() {}
+    }
+
+    /// P1-1: Cold start discovers both current Hub activity A and old Hub orphan B, plus failure
+    /// and local-only fallback branches during reconcile.
+    func testLiveActivityTokenHandoffRejectsOrphanTokenReassertsPrimaryAndClearsOnLocalOnlyOrFailedStart() {
+        var handoff = LiveActivityTokenHandoff()
+        handoff.setActiveScope(origin: "https://hub-a.example.com", deviceId: "dev-a")
+
+        let actA = LiveActivitySnapshot(
+            id: "act-a",
+            hubOrigin: "https://hub-a.example.com",
+            deviceId: "dev-a",
+            state: .active,
+            pushTokenHex: "aaaa1111"
+        )
+        let actOldOrphan = LiveActivitySnapshot(
+            id: "act-old",
+            hubOrigin: "https://hub-old.example.com",
+            deviceId: "dev-old",
+            state: .active,
+            pushTokenHex: "bbbb2222"
+        )
+
+        // 1. Cold start discovery with [A, oldOrphan]: must pick A (never oldOrphan's token).
+        let discovered = handoff.handleDiscoveredActivities([actA, actOldOrphan])
+        XCTAssertEqual(discovered, .register(activityId: "act-a", tokenHex: "aaaa1111"))
+
+        // 2. Late token callback from oldOrphan must be ignored so Hub never points to B.
+        let orphanCallback = handoff.handleTokenUpdate(
+            activity: actOldOrphan,
+            tokenHex: "bbbb2222",
+            allAliveActivities: [actA, actOldOrphan]
+        )
+        XCTAssertEqual(orphanCallback, .noChange)
+
+        // 3. Reconcile ends orphan B and keeps A: must re-assert A's token to Hub after cleanup.
+        let keepAPlan = LiveActivityReconciliation.plan(
+            activities: [actA, actOldOrphan],
+            expectedOrigin: "https://hub-a.example.com",
+            expectedDeviceId: "dev-a",
+            hasDesiredContent: true,
+            canWithdrawPrimary: true,
+            allowStartingNew: true
+        )
+        let afterCleanup = handoff.applyReconcileOutcome(
+            origin: "https://hub-a.example.com",
+            deviceId: "dev-a",
+            plan: keepAPlan,
+            keptPrimary: actA,
+            startOutcome: nil
+        )
+        XCTAssertEqual(afterCleanup, .register(activityId: "act-a", tokenHex: "aaaa1111"))
+
+        // 4. Reconcile ends orphan B and `.startNew` fails -> must clear stale update token on Hub.
+        let startNewPlan = LiveActivityReconciliation.plan(
+            activities: [actOldOrphan],
+            expectedOrigin: "https://hub-a.example.com",
+            expectedDeviceId: "dev-a",
+            hasDesiredContent: true,
+            canWithdrawPrimary: true,
+            allowStartingNew: true
+        )
+        XCTAssertEqual(startNewPlan.primaryAction, .startNew)
+        let afterFailedStart = handoff.applyReconcileOutcome(
+            origin: "https://hub-a.example.com",
+            deviceId: "dev-a",
+            plan: startNewPlan,
+            keptPrimary: nil,
+            startOutcome: .failed
+        )
+        XCTAssertEqual(afterFailedStart, .clearOnHub)
+
+        // 5. `.recreate` falls back to local-only (`pushType: nil`) -> old activity ended and new
+        // activity has no push token, so Hub must clear the dead update token.
+        let recreatePlan = LiveActivityReconcilePlan(
+            orphanIDsToEnd: [],
+            duplicateIDsToEnd: [],
+            terminalIDsToStopObserving: [],
+            primaryAction: .recreate(endingId: "act-a"),
+            shouldConfirmNoActiveActivity: false
+        )
+        let afterLocalFallback = handoff.applyReconcileOutcome(
+            origin: "https://hub-a.example.com",
+            deviceId: "dev-a",
+            plan: recreatePlan,
+            keptPrimary: nil,
+            startOutcome: .startedLocalOnly(activityId: "act-local")
+        )
+        XCTAssertEqual(afterLocalFallback, .clearOnHub)
+    }
+
+    /// P1-2: Exiting demo mode and merging partial failures must never leak demo or wrong-device
+    /// slices into a real Hub snapshot.
+    func testExitDemoModeAndScopedMergeNeverLeakDemoSlicesIntoRealHub() {
+        let demoTime = Date(timeIntervalSince1970: 1_765_200_000)
+        let stateTime = Date(timeIntervalSince1970: 1_765_200_120)
+        let realCreds = HubCredentials(
+            origin: "https://hub-real.example.com",
+            deviceId: "dev-real-1",
+            token: "tok-real-12345678",
+            deviceName: "iPhone"
+        )
+        let realScope = DashboardSnapshotScope.live(realCreds)
+
+        let demoDashboard = Dashboard(
+            pending: [PendingDecision(id: "demo-d1", summary: "演示待确认", check: true)],
+            tasks: [TaskItem(path: "tasks/demo.md", title: "演示任务", status: "work", statusFetchedAt: demoTime)],
+            openTaskCount: 1,
+            pendingFetchedAt: demoTime,
+            tasksFetchedAt: demoTime
+        )
+
+        // 1. Restoring cache when cached snapshot is demo OR different deviceId must return empty state.
+        let demoCached = SharedDashboardSnapshot(
+            dashboard: demoDashboard,
+            origin: DemoHubClient.demoOrigin,
+            deviceId: DemoHubClient.demoCredentials.deviceId,
+            isDemoMode: true,
+            syncStatus: .synced,
+            savedAt: demoTime
+        )
+        let restoredFromDemo = DashboardCacheRestore.restore(cached: demoCached, targetScope: realScope)
+        XCTAssertEqual(restoredFromDemo.dashboard.pending, [])
+        XCTAssertNil(restoredFromDemo.lastSyncAt)
+        XCTAssertNil(restoredFromDemo.scope)
+
+        let wrongDeviceCached = SharedDashboardSnapshot(
+            dashboard: demoDashboard,
+            origin: realCreds.origin,
+            deviceId: "dev-old-repaired",
+            isDemoMode: false,
+            syncStatus: .synced,
+            savedAt: demoTime
+        )
+        let restoredWrongDevice = DashboardCacheRestore.restore(cached: wrongDeviceCached, targetScope: realScope)
+        XCTAssertEqual(restoredWrongDevice.dashboard.pending, [])
+        XCTAssertNil(restoredWrongDevice.lastSyncAt)
+        XCTAssertNil(restoredWrongDevice.scope)
+
+        // 2. Partial real-Hub sync (/api/super 503, /api/state 200) must ignore previous demo slices.
+        let partialFetched = Dashboard(
+            blocked: [BlockedPane(id: "pane-real", title: "Real Pane", statusFetchedAt: stateTime)],
+            stateAvailable: true,
+            stateFetchedAt: stateTime
+        )
+        let merged = DashboardFeedMerger.mergeScoped(
+            previous: demoDashboard,
+            previousScope: .demo,
+            fetched: partialFetched,
+            targetScope: realScope,
+            selection: DashboardFeedSelection(hasState: true)
+        )
+        XCTAssertEqual(merged.pending, [], "Demo pending must NEVER leak into real Hub")
+        XCTAssertEqual(merged.tasks, [], "Demo tasks must NEVER leak into real Hub")
+        XCTAssertNil(merged.pendingFetchedAt, "Demo pending timestamp must NEVER leak into real Hub")
+        XCTAssertEqual(merged.blocked.map(\.id), ["pane-real"])
+    }
+
+    /// P1-3: A same-generation sync arriving while `onComplete` is suspended must NOT cancel
+    /// a queued follow-up or overwrite in-flight ownership.
+    @MainActor
+    func testSingleFlightSyncRunnerPreservesQueuedFollowUpWhenSameGenArrivesDuringSuspendedOnComplete() async {
+        actor SyncGate {
+            private var fetchCount = 0
+            private var firstFetchStarted = false
+            private var firstFetchReleased = false
+            private var firstCompleteEntered = false
+            private var firstCompleteReleased = false
+
+            private var fetchStartCont: CheckedContinuation<Void, Never>?
+            private var fetchReleaseCont: CheckedContinuation<Void, Never>?
+            private var completeEnterCont: CheckedContinuation<Void, Never>?
+            private var completeReleaseCont: CheckedContinuation<Void, Never>?
+
+            func runFetch() async -> Int {
+                fetchCount += 1
+                let idx = fetchCount
+                if idx == 1 {
+                    firstFetchStarted = true
+                    fetchStartCont?.resume()
+                    fetchStartCont = nil
+                    if !firstFetchReleased {
+                        await withCheckedContinuation { cont in
+                            fetchReleaseCont = cont
+                        }
+                    }
+                }
+                return idx
+            }
+
+            func waitFirstFetchStarted() async {
+                if firstFetchStarted { return }
+                await withCheckedContinuation { cont in
+                    fetchStartCont = cont
+                }
+            }
+
+            func releaseFirstFetch() {
+                firstFetchReleased = true
+                fetchReleaseCont?.resume()
+                fetchReleaseCont = nil
+            }
+
+            func enterFirstComplete() async {
+                firstCompleteEntered = true
+                completeEnterCont?.resume()
+                completeEnterCont = nil
+                if !firstCompleteReleased {
+                    await withCheckedContinuation { cont in
+                        completeReleaseCont = cont
+                    }
+                }
+            }
+
+            func waitFirstCompleteEntered() async {
+                if firstCompleteEntered { return }
+                await withCheckedContinuation { cont in
+                    completeEnterCont = cont
+                }
+            }
+
+            func releaseFirstComplete() {
+                firstCompleteReleased = true
+                completeReleaseCont?.resume()
+                completeReleaseCont = nil
+            }
+
+            func totalFetches() -> Int { fetchCount }
+        }
+
+        let runner = SingleFlightSyncRunner()
+        let gate = SyncGate()
+
+        // 1. Start fetch A whose onComplete suspends (simulating LiveActivity reconcile await).
+        let callerA = Task { @MainActor in
+            await runner.run(
+                generation: 1,
+                followUpIfInFlight: false,
+                operation: {
+                    let n = await gate.runFetch()
+                    return Dashboard(openTaskCount: n)
+                },
+                onComplete: { _ in
+                    await gate.enterFirstComplete()
+                }
+            )
+        }
+        await gate.waitFirstFetchStarted()
+
+        // 2. SSE trigger B queues into pendingFollowUp while A is fetching.
+        let callerB = Task { @MainActor in
+            await runner.run(generation: 1, followUpIfInFlight: true) {
+                let n = await gate.runFetch()
+                return Dashboard(openTaskCount: n)
+            }
+        }
+        await Task.yield()
+
+        // 3. Let A finish fetching and suspend inside `onComplete`.
+        await gate.releaseFirstFetch()
+        await gate.waitFirstCompleteEntered()
+
+        // 4. While A is suspended in `onComplete`, same-generation caller C (join) and caller D (follow-up) arrive.
+        let callerC = Task { @MainActor in
+            await runner.run(generation: 1, followUpIfInFlight: false) {
+                let n = await gate.runFetch()
+                return Dashboard(openTaskCount: n)
+            }
+        }
+        let callerD = Task { @MainActor in
+            await runner.run(generation: 1, followUpIfInFlight: true) {
+                let n = await gate.runFetch()
+                return Dashboard(openTaskCount: n)
+            }
+        }
+        await Task.yield()
+
+        // 5. Release A's `onComplete`.
+        await gate.releaseFirstComplete()
+
+        let outA = await callerA.value
+        let outB = await callerB.value
+        let outC = await callerC.value
+        let outD = await callerD.value
+        let total = await gate.totalFetches()
+
+        XCTAssertEqual(outA, .synced(Dashboard(openTaskCount: 1)))
+        XCTAssertEqual(outC, .synced(Dashboard(openTaskCount: 1)), "Non-follow-up caller arriving during A's publish joins A without cancelling B")
+        XCTAssertEqual(outB, .synced(Dashboard(openTaskCount: 2)), "Queued follow-up B must NOT be cancelled during A's onComplete")
+        XCTAssertEqual(outD, .synced(Dashboard(openTaskCount: 2)), "Follow-up D coalesces cleanly with B into the single follow-up fetch")
+        XCTAssertEqual(total, 2, "Must execute exactly 2 fetches total (A + coalesced B/D)")
+        XCTAssertFalse(runner.isRunning)
+    }
+
+    /// P1-4: Queued follow-up sync hitting partial failure (/api/super fails, /api/state succeeds)
+    /// must merge against the latest committed snapshot (0 pending), never the stale enqueue snapshot (1 pending).
+    @MainActor
+    func testQueuedFollowUpPartialFailureUsesLatestCommittedSnapshotNotStaleEnqueueSnapshot() async {
+        actor SequentialFetchGate {
+            private var callCount = 0
+            private var firstStarted = false
+            private var firstReleased = false
+            private var startCont: CheckedContinuation<Void, Never>?
+            private var releaseCont: CheckedContinuation<Void, Never>?
+
+            func nextFetch(t1: Date, t2: Date) async -> DashboardFetchResult {
+                callCount += 1
+                if callCount == 1 {
+                    firstStarted = true
+                    startCont?.resume()
+                    startCont = nil
+                    if !firstReleased {
+                        await withCheckedContinuation { cont in
+                            releaseCont = cont
+                        }
+                    }
+                    // Round 1 succeeds and clears pending count to 0.
+                    return DashboardFetchResult(
+                        dashboard: Dashboard(pending: [], pendingFetchedAt: t1, stateFetchedAt: t1),
+                        selection: DashboardFeedSelection(hasSuper: true, hasState: true)
+                    )
+                }
+                // Round 2 (/api/super fails 503, /api/state succeeds 200).
+                return DashboardFetchResult(
+                    dashboard: Dashboard(blocked: [], stateAvailable: true, stateFetchedAt: t2),
+                    selection: DashboardFeedSelection(hasSuper: false, hasState: true)
+                )
+            }
+
+            func waitFirstStarted() async {
+                if firstStarted { return }
+                await withCheckedContinuation { cont in
+                    startCont = cont
+                }
+            }
+
+            func releaseFirst() {
+                firstReleased = true
+                releaseCont?.resume()
+                releaseCont = nil
+            }
+        }
+
+        let t0 = Date(timeIntervalSince1970: 1_765_200_000)
+        let t1 = t0.addingTimeInterval(30)
+        let t2 = t0.addingTimeInterval(60)
+        let scope = DashboardSnapshotScope(origin: "https://hub.example.com", deviceId: "dev-1", isDemoMode: false)
+        let initial = Dashboard(
+            pending: [PendingDecision(id: "stale-p1", summary: "旧待确认", check: true)],
+            pendingFetchedAt: t0,
+            stateFetchedAt: t0
+        )
+
+        let coordinator = ScopedDashboardSyncCoordinator(
+            initialDashboard: initial,
+            initialLastSyncAt: t0,
+            initialScope: scope
+        )
+        let gate = SequentialFetchGate()
+
+        let first = Task { @MainActor in
+            await coordinator.sync(generation: 1, targetScope: scope, followUpIfInFlight: false) {
+                await gate.nextFetch(t1: t1, t2: t2)
+            }
+        }
+        await gate.waitFirstStarted()
+
+        // SSE queues follow-up B while coordinator.dashboard still holds 1 pending item (`stale-p1`).
+        let followUp = Task { @MainActor in
+            await coordinator.sync(generation: 1, targetScope: scope, followUpIfInFlight: true) {
+                await gate.nextFetch(t1: t1, t2: t2)
+            }
+        }
+        await Task.yield()
+
+        await gate.releaseFirst()
+        _ = await first.value
+        let followUpOutcome = await followUp.value
+
+        guard case .synced(let finalDashboard) = followUpOutcome else {
+            return XCTFail("Expected follow-up to succeed, got \(followUpOutcome)")
+        }
+        XCTAssertEqual(finalDashboard.pending, [], "Partial follow-up must NOT resurrect pending item cleared by round 1")
+        XCTAssertEqual(finalDashboard.pendingFetchedAt, t1, "Must keep round 1's newer pendingFetchedAt, not enqueue-time t0")
+        XCTAssertEqual(finalDashboard.stateFetchedAt, t2)
+    }
+
+    /// P1-5: Quick-ack succeeding on Hub followed by partial dashboard refresh (/api/super 503,
+    /// /api/state 200) must remove the acknowledged decision and read the latest same-scope snapshot.
+    func testQuickAckRemovesSettledDecisionWhenRefreshSuperFailsAndReadsLatestSameScopeSnapshot() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("duomu-quickack-r1-\(UUID().uuidString)")
+        let fileURL = tempDir.appendingPathComponent("shared-dashboard.json")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tBefore = Date(timeIntervalSince1970: 1_765_200_000)
+        let tAppFresh = tBefore.addingTimeInterval(25)
+        let store = SharedSnapshotStore(fileURL: fileURL)
+        let creds = HubCredentials(
+            origin: "https://quickack-partial.example.com",
+            deviceId: "dev-ack-r1",
+            token: "tok-ack-r1-12345678",
+            deviceName: "iPhone"
+        )
+
+        // Pre-click snapshot contains the last pending item.
+        store.save(SharedDashboardSnapshot(
+            dashboard: Dashboard(
+                pending: [PendingDecision(id: "d-last-1", summary: "最后一条待看", check: true)],
+                otherPending: [PendingDecision(id: "d-last-1", summary: "重复子线程项", check: true)],
+                tasks: [TaskItem(path: "tasks/old.md", title: "Old Task", status: "work", statusFetchedAt: tBefore)],
+                openTaskCount: 1,
+                pendingFetchedAt: tBefore,
+                tasksFetchedAt: tBefore
+            ),
+            origin: creds.origin,
+            deviceId: creds.deviceId,
+            isDemoMode: false,
+            liveActivityEnabled: true,
+            liveRunningEnabled: false,
+            syncStatus: .synced,
+            savedAt: tBefore
+        ))
+
+        // While QuickAckExecutor is submitting to Hub, simulate main app saving a fresher snapshot.
+        QuickAckPartialURLProtocol.reset {
+            store.save(SharedDashboardSnapshot(
+                dashboard: Dashboard(
+                    pending: [PendingDecision(id: "d-last-1", summary: "最后一条待看", check: true)],
+                    otherPending: [PendingDecision(id: "d-last-1", summary: "重复子线程项", check: true)],
+                    tasks: [TaskItem(path: "tasks/newer.md", title: "Newer App Task", status: "work", statusFetchedAt: tAppFresh)],
+                    openTaskCount: 1,
+                    pendingFetchedAt: tBefore,
+                    tasksFetchedAt: tAppFresh
+                ),
+                origin: creds.origin,
+                deviceId: creds.deviceId,
+                isDemoMode: false,
+                liveActivityEnabled: true,
+                liveRunningEnabled: false,
+                syncStatus: .synced,
+                savedAt: tAppFresh
+            ))
+        }
+        defer { QuickAckPartialURLProtocol.reset() }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [QuickAckPartialURLProtocol.self]
+        let client = HubClient(configuration: config)
+        let committedBox = LockedFlagBox<SharedDashboardSnapshot?>(nil)
+        let executor = QuickAckExecutor(
+            snapshotStore: store,
+            readCurrentCredentials: { creds },
+            transport: client,
+            onSnapshotCommitted: { snap in
+                committedBox.set(snap)
+            }
+        )
+
+        let ok = await executor.execute(
+            decisionId: "d-last-1",
+            expectedOrigin: creds.origin,
+            expectedDeviceId: creds.deviceId
+        )
+        XCTAssertTrue(ok)
+
+        let committed = try XCTUnwrap(committedBox.get())
+        XCTAssertEqual(committed.dashboard.pending, [], "Settled decision must be removed even when /api/super returns 503")
+        XCTAssertEqual(committed.dashboard.otherPending, [], "Settled decision must also be removed from otherPending")
+        XCTAssertEqual(committed.dashboard.tasks.map(\.path), ["tasks/newer.md"], "Must merge against latest same-scope snapshot written while ack was in flight")
+        XCTAssertEqual(committed.dashboard.tasksFetchedAt, tAppFresh, "Must preserve original per-feed freshness timestamp")
+        XCTAssertEqual(committed.dashboard.pendingFetchedAt, tBefore, "Failed /api/super must keep original pendingFetchedAt")
+    }
+
+    /// P1-6: Silent push budget measures from receipt timestamp; timing out releases only the timed-out
+    /// waiter, drops its unneeded queued follow-up without cancelling a shared fetch, and cancels a sole fetch.
+    @MainActor
+    func testSingleFlightSyncRunnerTimeoutReleasesTimedOutWaiterCancelsSoleFollowUpAndPreservesSharedFetch() async {
+        // Part A: Wall-clock budget accounts for dispatch delay since receipt.
+        let receivedAt = Date(timeIntervalSince1970: 1_765_200_000)
+        let budget = SilentPushRefreshBudget(receivedAt: receivedAt, budgetSeconds: 25)
+        XCTAssertEqual(budget.remainingSeconds(at: receivedAt.addingTimeInterval(4)), 21, accuracy: 0.001)
+        XCTAssertEqual(budget.remainingSeconds(at: receivedAt.addingTimeInterval(30)), 0, accuracy: 0.001)
+
+        // Part B: Shared slow foreground fetch A + silent push B (followUpIfInFlight: true, short timeout).
+        // When B times out: B returns `.cancelled` promptly, follow-up is dropped (total fetches == 1),
+        // and foreground fetch A still completes `.synced`.
+        actor SlowFetchGate {
+            private var count = 0
+            private var firstStarted = false
+            private var firstReleased = false
+            private var startCont: CheckedContinuation<Void, Never>?
+            private var releaseCont: CheckedContinuation<Void, Never>?
+
+            func runFetch() async -> Int {
+                count += 1
+                if count == 1 {
+                    firstStarted = true
+                    startCont?.resume()
+                    startCont = nil
+                    if !firstReleased {
+                        await withCheckedContinuation { cont in
+                            releaseCont = cont
+                        }
+                    }
+                }
+                return count
+            }
+
+            func waitFirstStarted() async {
+                if firstStarted { return }
+                await withCheckedContinuation { cont in
+                    startCont = cont
+                }
+            }
+
+            func releaseFirst() {
+                firstReleased = true
+                releaseCont?.resume()
+                releaseCont = nil
+            }
+
+            func totalCount() -> Int { count }
+        }
+
+        let runner = SingleFlightSyncRunner()
+        let gate = SlowFetchGate()
+
+        let foregroundTask = Task { @MainActor in
+            await runner.run(generation: 1, followUpIfInFlight: false) {
+                let n = await gate.runFetch()
+                return Dashboard(openTaskCount: n)
+            }
+        }
+        await gate.waitFirstStarted()
+
+        // Safety auto-release after 0.35s so the RED run fails cleanly instead of waiting indefinitely
+        // if timeoutSeconds is ignored; in the GREEN run the 0.08s timeout fires well before 0.35s.
+        let safetyRelease = Task {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            await gate.releaseFirst()
+        }
+        defer { safetyRelease.cancel() }
+
+        let silentPushOutcome = await runner.run(
+            generation: 1,
+            followUpIfInFlight: true,
+            timeoutSeconds: 0.08
+        ) {
+            let n = await gate.runFetch()
+            return Dashboard(openTaskCount: n)
+        }
+        XCTAssertEqual(silentPushOutcome, .cancelled, "Timed-out silent push waiter must release promptly at deadline")
+
+        // Now let the foreground fetch complete: it must succeed AND no orphan follow-up fetch may run.
+        await gate.releaseFirst()
+        let fgOutcome = await foregroundTask.value
+        let total = await gate.totalCount()
+        XCTAssertEqual(fgOutcome, .synced(Dashboard(openTaskCount: 1)), "Shared foreground fetch must survive silent-push timeout")
+        XCTAssertEqual(total, 1, "Unneeded queued follow-up from timed-out silent push must be dropped")
+
+        // Part C: Silent push as SOLE caller on a stalled fetch must cancel the underlying fetch on timeout.
+        let soleCancelled = LockedFlagBox<Bool>(false)
+        let soleOutcome = await runner.run(
+            generation: 1,
+            followUpIfInFlight: false,
+            timeoutSeconds: 0.08
+        ) {
+            do {
+                try await Task.sleep(nanoseconds: 450_000_000)
+                return Dashboard(openTaskCount: 99)
+            } catch {
+                soleCancelled.set(true)
+                throw error
+            }
+        }
+        XCTAssertEqual(soleOutcome, .cancelled)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertTrue(soleCancelled.get(), "Sole-owner background fetch must be cancelled when its deadline expires")
+    }
+
+    /// P2: Clock rollback (e.g. 7.5h elapsed then -1h rollback -> apparent 6.5h) and corrupted
+    /// lifetime storage must proactively schedule foreground recreation instead of hitting Apple's 8h cap.
+    func testLiveActivityLifetimeStoreDetectsClockRollbackAndCorruptStoreRecovery() {
+        let suiteName = "duomu.test.lifetime.p2.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // Case A: Clock rollback by 1 hour after 7.5 hours elapsed.
+        let start = Date(timeIntervalSince1970: 1_765_200_000)
+        let store = LiveActivityLifetimeStore(defaults: defaults, storageKey: "started-rollback")
+        store.recordStarted(id: "act-rollback", at: start)
+        store.observeWallClock(start.addingTimeInterval(7.5 * 3600))
+
+        let rolledBackNow = start.addingTimeInterval(6.5 * 3600)
+        store.observeWallClock(rolledBackNow)
+
+        let rollbackPlan = LiveActivityReconciliation.plan(
+            activities: [
+                LiveActivitySnapshot(id: "act-rollback", hubOrigin: "https://hub.example.com", deviceId: "dev-1", state: .active, hasPushToken: true)
+            ],
+            expectedOrigin: "https://hub.example.com",
+            expectedDeviceId: "dev-1",
+            hasDesiredContent: true,
+            canWithdrawPrimary: true,
+            allowStartingNew: true,
+            startedAtByID: store.allStartedAt(),
+            untrustedAgeIDs: store.allUntrustedAgeIDs(),
+            now: rolledBackNow
+        )
+        XCTAssertEqual(rollbackPlan.primaryAction, .recreate(endingId: "act-rollback"))
+
+        // Case B: Corrupt persisted storage -> adopting existing alive activity must treat age as untrusted.
+        defaults.set(Data("{corrupt-json".utf8), forKey: "started-corrupt")
+        let corruptStore = LiveActivityLifetimeStore(defaults: defaults, storageKey: "started-corrupt")
+        corruptStore.recordAdoptedIfMissing(id: "act-corrupt", at: start)
+
+        let corruptFgPlan = LiveActivityReconciliation.plan(
+            activities: [
+                LiveActivitySnapshot(id: "act-corrupt", hubOrigin: "https://hub.example.com", deviceId: "dev-1", state: .active, hasPushToken: true)
+            ],
+            expectedOrigin: "https://hub.example.com",
+            expectedDeviceId: "dev-1",
+            hasDesiredContent: true,
+            canWithdrawPrimary: true,
+            allowStartingNew: true,
+            startedAtByID: corruptStore.allStartedAt(),
+            untrustedAgeIDs: corruptStore.allUntrustedAgeIDs(),
+            now: start.addingTimeInterval(10)
+        )
+        XCTAssertEqual(corruptFgPlan.primaryAction, .recreate(endingId: "act-corrupt"))
+
+        let corruptBgPlan = LiveActivityReconciliation.plan(
+            activities: [
+                LiveActivitySnapshot(id: "act-corrupt", hubOrigin: "https://hub.example.com", deviceId: "dev-1", state: .active, hasPushToken: true)
+            ],
+            expectedOrigin: "https://hub.example.com",
+            expectedDeviceId: "dev-1",
+            hasDesiredContent: true,
+            canWithdrawPrimary: true,
+            allowStartingNew: false,
+            startedAtByID: corruptStore.allStartedAt(),
+            untrustedAgeIDs: corruptStore.allUntrustedAgeIDs(),
+            now: start.addingTimeInterval(10)
+        )
+        XCTAssertEqual(corruptBgPlan.primaryAction, .update(id: "act-corrupt"))
+    }
 }

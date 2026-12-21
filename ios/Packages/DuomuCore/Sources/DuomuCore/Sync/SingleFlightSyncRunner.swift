@@ -7,6 +7,83 @@ public enum DashboardSyncOutcome: Equatable, Sendable {
     case cancelled
 }
 
+public struct SilentPushRefreshBudget: Equatable, Sendable {
+    public static let defaultBudgetSeconds: TimeInterval = 25
+
+    public let receivedAt: Date
+    public let budgetSeconds: TimeInterval
+
+    public init(receivedAt: Date = Date(), budgetSeconds: TimeInterval = SilentPushRefreshBudget.defaultBudgetSeconds) {
+        self.receivedAt = receivedAt
+        self.budgetSeconds = budgetSeconds
+    }
+
+    public var deadline: Date {
+        receivedAt.addingTimeInterval(budgetSeconds)
+    }
+
+    public func remainingSeconds(at now: Date = Date()) -> TimeInterval {
+        // Baseline pre-fix behavior: ignores elapsed delay since receivedAt.
+        return budgetSeconds
+    }
+}
+
+/// Coordinates scoped dashboard synchronization so queued follow-up syncs resolve their
+/// merge baseline from the latest committed same-scope snapshot instead of stale enqueue state.
+@MainActor
+public final class ScopedDashboardSyncCoordinator {
+    public private(set) var dashboard: Dashboard
+    public private(set) var lastSyncAt: Date?
+    public private(set) var scope: DashboardSnapshotScope?
+
+    private let runner: SingleFlightSyncRunner
+
+    public init(
+        runner: SingleFlightSyncRunner? = nil,
+        initialDashboard: Dashboard = Dashboard(),
+        initialLastSyncAt: Date? = nil,
+        initialScope: DashboardSnapshotScope? = nil
+    ) {
+        self.runner = runner ?? SingleFlightSyncRunner()
+        self.dashboard = initialDashboard
+        self.lastSyncAt = initialLastSyncAt
+        self.scope = initialScope
+    }
+
+    public func sync(
+        generation: Int,
+        targetScope: DashboardSnapshotScope,
+        followUpIfInFlight: Bool = false,
+        timeoutSeconds: TimeInterval? = nil,
+        fetch: @escaping @Sendable () async throws -> DashboardFetchResult,
+        onPublished: @escaping @MainActor (DashboardSyncOutcome) async -> Void = { _ in }
+    ) async -> DashboardSyncOutcome {
+        // Baseline pre-fix behavior: captures previous dashboard eagerly at enqueue time (P1-4).
+        let capturedPrevious: Dashboard? = (lastSyncAt != nil) ? dashboard : nil
+        return await runner.run(
+            generation: generation,
+            followUpIfInFlight: followUpIfInFlight,
+            timeoutSeconds: timeoutSeconds,
+            operation: {
+                let result = try await fetch()
+                return DashboardFeedMerger.merge(
+                    previous: capturedPrevious,
+                    fetched: result.dashboard,
+                    selection: result.selection
+                )
+            },
+            onComplete: { [weak self] outcome in
+                if let self, case .synced(let next) = outcome {
+                    self.dashboard = next
+                    self.scope = targetScope
+                    self.lastSyncAt = Date()
+                }
+                await onPublished(outcome)
+            }
+        )
+    }
+}
+
 /// Runs dashboard fetches in an unstructured, single-flight task isolated from caller
 /// cancellation (for example, SwiftUI `.refreshable` cancelling its structured child task
 /// during pull-to-refresh view updates or scroll bounce).
@@ -61,6 +138,7 @@ public final class SingleFlightSyncRunner {
     public func run(
         generation: Int,
         followUpIfInFlight: Bool = false,
+        timeoutSeconds: TimeInterval? = nil,
         operation: @escaping @Sendable () async throws -> Dashboard,
         onComplete: @escaping @MainActor (DashboardSyncOutcome) async -> Void = { _ in }
     ) async -> DashboardSyncOutcome {

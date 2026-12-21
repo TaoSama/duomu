@@ -25,19 +25,132 @@ public struct LiveActivitySnapshot: Equatable, Sendable {
     public let deviceId: String?
     public let state: LiveActivityLifecycleState
     public let hasPushToken: Bool
+    public let pushTokenHex: String?
 
     public init(
         id: String,
         hubOrigin: String? = nil,
         deviceId: String? = nil,
         state: LiveActivityLifecycleState,
-        hasPushToken: Bool = false
+        hasPushToken: Bool = false,
+        pushTokenHex: String? = nil
     ) {
+        let cleanToken = pushTokenHex?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normalizedToken = (cleanToken?.isEmpty == true) ? nil : cleanToken
         self.id = id
         self.hubOrigin = hubOrigin
         self.deviceId = deviceId
         self.state = state
-        self.hasPushToken = hasPushToken
+        self.pushTokenHex = normalizedToken
+        self.hasPushToken = hasPushToken || (normalizedToken != nil)
+    }
+}
+
+public struct LiveActivityScope: Equatable, Sendable {
+    public let origin: String
+    public let deviceId: String
+
+    public init(origin: String, deviceId: String) {
+        self.origin = origin.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.deviceId = deviceId.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+public enum LiveActivityStartOutcome: Equatable, Sendable {
+    case startedWithPushToken(activityId: String, initialTokenHex: String?)
+    case startedLocalOnly(activityId: String)
+    case failed
+}
+
+public enum LiveActivityTokenDirective: Equatable, Sendable {
+    case register(activityId: String, tokenHex: String)
+    case clearOnHub
+    case noChange
+}
+
+/// Token handoff coordinator separating Live Activity token publication from ActivityKit observers.
+/// (Baseline pre-fix behavior mirrored here for RED regression testing.)
+public struct LiveActivityTokenHandoff: Equatable, Sendable {
+    public private(set) var activeScope: LiveActivityScope?
+    public private(set) var primaryActivityId: String?
+    public private(set) var primaryIsLocalOnly: Bool = false
+    public private(set) var lastPublishedActivityId: String?
+    public private(set) var lastPublishedTokenHex: String?
+
+    public init() {}
+
+    public mutating func setActiveScope(origin: String?, deviceId: String?) {
+        let cleanOrigin = origin?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let cleanDevice = deviceId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if cleanOrigin.isEmpty || cleanDevice.isEmpty {
+            activeScope = nil
+        } else {
+            activeScope = LiveActivityScope(origin: cleanOrigin, deviceId: cleanDevice)
+        }
+    }
+
+    public mutating func handleDiscoveredActivities(_ activities: [LiveActivitySnapshot]) -> LiveActivityTokenDirective {
+        let alive = activities.filter { $0.state.isAlive }
+        if alive.isEmpty {
+            return .clearOnHub
+        }
+        if let lastWithToken = alive.last(where: { $0.pushTokenHex != nil }), let token = lastWithToken.pushTokenHex {
+            lastPublishedActivityId = lastWithToken.id
+            lastPublishedTokenHex = token
+            return .register(activityId: lastWithToken.id, tokenHex: token)
+        }
+        return .noChange
+    }
+
+    public mutating func handleTokenUpdate(
+        activity: LiveActivitySnapshot,
+        tokenHex: String,
+        allAliveActivities: [LiveActivitySnapshot]
+    ) -> LiveActivityTokenDirective {
+        let normalized = tokenHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty, activity.state.isAlive else { return .noChange }
+        lastPublishedActivityId = activity.id
+        lastPublishedTokenHex = normalized
+        return .register(activityId: activity.id, tokenHex: normalized)
+    }
+
+    public mutating func applyReconcileOutcome(
+        origin: String,
+        deviceId: String,
+        plan: LiveActivityReconcilePlan,
+        keptPrimary: LiveActivitySnapshot?,
+        startOutcome: LiveActivityStartOutcome?
+    ) -> LiveActivityTokenDirective {
+        switch plan.primaryAction {
+        case .none:
+            return plan.shouldConfirmNoActiveActivity ? .clearOnHub : .noChange
+        case .update(let id):
+            primaryActivityId = id
+            return .noChange
+        case .recreate:
+            if case .failed = startOutcome {
+                return .clearOnHub
+            }
+            return .noChange
+        case .startNew:
+            return .noChange
+        }
+    }
+
+    public mutating func handleActivityEnded(
+        activityId: String,
+        remainingAlive: [LiveActivitySnapshot],
+        isExplicitlyEnding: Bool
+    ) -> LiveActivityTokenDirective {
+        if let remaining = remainingAlive.first(where: { $0.state.isAlive }) {
+            if let token = remaining.pushTokenHex {
+                lastPublishedActivityId = remaining.id
+                lastPublishedTokenHex = token
+                return .register(activityId: remaining.id, tokenHex: token)
+            }
+            return .noChange
+        }
+        return isExplicitlyEnding ? .noChange : .clearOnHub
     }
 }
 
@@ -114,6 +227,7 @@ public enum LiveActivityReconciliation {
         canWithdrawPrimary: Bool,
         allowStartingNew: Bool,
         startedAtByID: [String: Date] = [:],
+        untrustedAgeIDs: Set<String> = [],
         now: Date = Date(),
         maxLifetimeBeforeRefresh: TimeInterval = defaultMaxLifetimeBeforeRefresh
     ) -> LiveActivityReconcilePlan {
@@ -290,6 +404,14 @@ public final class LiveActivityLifetimeStore: @unchecked Sendable {
         lock.withLock {
             startedAtEpochs.mapValues { Date(timeIntervalSince1970: $0) }
         }
+    }
+
+    public func observeWallClock(_ now: Date = Date()) {
+        // Baseline pre-fix no-op for RED regression testing.
+    }
+
+    public func allUntrustedAgeIDs() -> Set<String> {
+        []
     }
 
     public func remove(id: String) {
