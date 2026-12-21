@@ -123,7 +123,12 @@
     return pickUnique(byRole);
   }
 
-  function formatCoverageSummary(coverage, totalHits, tx) {
+  function normalizeSessionRef(ref) {
+    const s = String(ref || "");
+    return s.startsWith("#/e/") ? "#/x/" + s.slice(4) : s;
+  }
+
+  function formatCoverageSummary(coverage, totalHits, tx, opts = {}) {
     const t = typeof tx === "function" ? tx : (_k, fb, vars) => {
       let s = fb;
       if (vars) for (const [k, v] of Object.entries(vars)) s = s.replaceAll(`{${k}}`, String(v));
@@ -134,8 +139,9 @@
     const offline = Number(coverage?.offline_machines || 0);
     const offlineCached = Math.min(offline, Math.max(0, Number(coverage?.offline_cached_machines || 0)));
     const offlineUncached = Math.max(0, offline - offlineCached);
+    const totalCount = Number(totalHits || 0);
     let head = t("tsearch.headAll", "找到 {total} 条命中 · {sessions} 个会话", {
-      total: Number(totalHits || 0),
+      total: opts?.totalCapped ? `${totalCount}+` : totalCount,
       sessions: matched,
     });
     const notes = [];
@@ -211,6 +217,7 @@
     sanitizeContextMarkdownHTML,
     formatToolOutputLines,
     matchRelocatedHit,
+    normalizeSessionRef,
     formatCoverageSummary,
     buildSearchEndpoint,
     buildExcerptCopyText,

@@ -621,9 +621,10 @@ duomuApp.register(function* (shared) {
       return;
     }
     if (target.sessionRef) {
-      pendingLocate = { sessionRef: target.sessionRef, loc: { ...loc }, at: Date.now() };
+      const ref = model.normalizeSessionRef(target.sessionRef);
+      pendingLocate = { sessionRef: ref, loc: { ...loc }, at: Date.now() };
       if ((0, shared.narrow)()) closeTranscriptReader();
-      (0, shared.followHash)?.(target.sessionRef);
+      (0, shared.followHash)?.(ref);
       setTimeout(() => {
         if (!pendingLocate || Date.now() - pendingLocate.at > 12000) return;
         const job = pendingLocate;
@@ -676,7 +677,7 @@ duomuApp.register(function* (shared) {
         cwd: e?.cwd || "",
         machine: e?.machine || "",
         title: $("#x-name")?.textContent?.trim() || e?.title || "",
-        sessionRef: "#/e/" + encodeURIComponent(shared.extCur),
+        sessionRef: "#/x/" + encodeURIComponent(shared.extCur),
         generation: thread?._generation || "",
       };
     }
@@ -802,6 +803,7 @@ duomuApp.register(function* (shared) {
       hits: [],
       sessions: [],
       total: 0,
+      totalCapped: false,
       hasMore: false,
       nextCursor: "",
       coverage: null,
@@ -869,7 +871,7 @@ duomuApp.register(function* (shared) {
         cwd: hit.cwd || "",
         machine: hit.machine || "",
         title: hit.title || "",
-        sessionRef: hit.session_ref || "",
+        sessionRef: model.normalizeSessionRef(hit.session_ref),
         generation: hit.generation || "",
       };
     }
@@ -913,9 +915,10 @@ duomuApp.register(function* (shared) {
       }
 
       metaEl.hidden = false;
+      const totalDisplay = st.totalCapped ? `${st.total}+` : st.total;
       metaEl.textContent = st.hasMore
-        ? tx("tsearch.countMore", "{shown}/{total} 条", { shown: st.hits.length, total: st.total })
-        : tx("tsearch.count", "{n} 条", { n: st.total });
+        ? tx("tsearch.countMore", "{shown}/{total} 条", { shown: st.hits.length, total: totalDisplay })
+        : tx("tsearch.count", "{n} 条", { n: totalDisplay });
 
       if (!st.hits.length) {
         headEl.innerHTML = "";
@@ -940,7 +943,7 @@ duomuApp.register(function* (shared) {
 
       headEl.hidden = false;
       const headSummary = st.scope === "all"
-        ? model.formatCoverageSummary(st.coverage, st.total, tx)
+        ? model.formatCoverageSummary(st.coverage, st.total, tx, { totalCapped: st.totalCapped })
         : tx("tsearch.headCurrent", "当前会话找到 {total} 条命中（含历史与工具输出）", { total: st.total });
       headEl.innerHTML = `<span>${esc(headSummary)}</span><span class="ts-res-head-hint">${esc(tx("tsearch.headHint", "点选查看原文上下文"))}</span>`;
 
@@ -988,6 +991,7 @@ duomuApp.register(function* (shared) {
       if (!append) {
         st.hits = [];
         st.total = 0;
+        st.totalCapped = false;
         st.hasMore = false;
         st.nextCursor = "";
         st.activeIdx = -1;
@@ -1072,6 +1076,7 @@ duomuApp.register(function* (shared) {
           const incoming = Array.isArray(data.results) ? data.results : [];
           st.hits = append ? [...st.hits, ...incoming] : incoming;
           st.total = Number(data.total || st.hits.length);
+          st.totalCapped = !!data.total_capped;
           st.hasMore = !!data.has_more;
           st.nextCursor = data.next_cursor || "";
           st.coverage = data.coverage || null;

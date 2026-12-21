@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -647,28 +648,68 @@ func (sp *Super) suppressedQuoteEntryDocs(plan searchQueryPlan, terms [][]rune, 
 }
 
 func (sp *Super) searchCount(query string, args []any) (int, error) {
+	return sp.searchCountContext(context.Background(), query, args)
+}
+
+func (sp *Super) searchCountContext(ctx context.Context, query string, args []any) (int, error) {
 	var n int
-	if err := sp.db.QueryRow(query, args...).Scan(&n); err != nil {
+	if err := sp.db.QueryRowContext(ctx, query, args...).Scan(&n); err != nil {
 		return 0, err
 	}
 	return n, nil
 }
 
-func (sp *Super) searchRows(query string, args []any) ([]searchRawRow, error) {
-	rows, err := sp.db.Query(query, args...)
+func (sp *Super) searchExistsContext(ctx context.Context, query string, args []any) (bool, error) {
+	var one int
+	err := sp.db.QueryRowContext(ctx, query, args...).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
-		return nil, err
+		return false, err
+	}
+	return true, nil
+}
+
+func (sp *Super) searchRows(query string, args []any) ([]searchRawRow, error) {
+	return sp.searchRowsContext(context.Background(), query, args)
+}
+
+func (sp *Super) searchRowsContext(ctx context.Context, query string, args []any) ([]searchRawRow, error) {
+	var out []searchRawRow
+	err := sp.scanSearchRowsContext(ctx, query, args, func(r searchRawRow) (bool, error) {
+		out = append(out, r)
+		return true, nil
+	})
+	return out, err
+}
+
+func (sp *Super) scanSearchRowsContext(ctx context.Context, query string, args []any, fn func(searchRawRow) (bool, error)) error {
+	rows, err := sp.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
 	}
 	defer rows.Close()
-	var out []searchRawRow
 	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		var r searchRawRow
 		if err := rows.Scan(&r.docID, &r.kind, &r.title, &r.body, &r.meta, &r.routeJSON, &r.ts, &r.boost, &r.rank); err != nil {
-			return nil, err
+			return err
 		}
-		out = append(out, r)
+		more, err := fn(r)
+		if err != nil {
+			return err
+		}
+		if !more {
+			break
+		}
 	}
-	return out, rows.Err()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return rows.Err()
 }
 
 func (sp *Super) searchMemEntries() map[string]*Entry {

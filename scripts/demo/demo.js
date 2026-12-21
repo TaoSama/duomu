@@ -2683,7 +2683,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
           const msgs = extChats[e.id] || [];
           out.push({
             session_key: `demo:${e.kind}:${e.id}`,
-            session_ref: "#/e/" + encodeURIComponent(e.id),
+            session_ref: "#/x/" + encodeURIComponent(e.id),
             source_type: "external", ext_id: e.id, kind: e.kind || "claude",
             cwd: e.cwd || "", machine: e.machine || "", title: e.title || e.id,
             msgs,

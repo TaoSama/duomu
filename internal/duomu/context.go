@@ -23,6 +23,7 @@ type ctxUsage struct {
 	Used    int `json:"used"`
 	Window  int `json:"window"`
 	modelID string
+	ranAt   time.Time
 	// The model (as asked for, "[1m]" and all) and effort of Claude's or
 	// Antigravity's latest reply.
 	Model  string `json:"model,omitempty"`
@@ -116,6 +117,9 @@ func readUsage(path, format string, size int64) ctxUsage {
 			if bytes.Contains(line, []byte("<local-command-stdout>Set effort level to ")) {
 				if effort := claudeLoggedEffort(line); effort != "" {
 					last.Effort = effort
+					if t := lineTime(line); !t.IsZero() {
+						last.ranAt = t
+					}
 				}
 				continue
 			}
@@ -148,6 +152,9 @@ func readUsage(path, format string, size int64) ctxUsage {
 				last.Model, last.modelID = m, e.Message.Model
 				if e.Effort != "" {
 					last.Effort = e.Effort
+				}
+				if t := lineTime(line); !t.IsZero() {
+					last.ranAt = t
 				}
 			}
 		case "codex":
@@ -195,7 +202,7 @@ func readCodexUsage(line []byte, last *ctxUsage) {
 			} `json:"payload"`
 		}
 		if json.Unmarshal(line, &t) == nil && t.Type == "turn_context" && t.Payload.Model != "" {
-			last.Model, last.Effort = t.Payload.Model, t.Payload.Effort
+			last.Model, last.Effort, last.ranAt = t.Payload.Model, t.Payload.Effort, lineTime(line)
 		}
 		return
 	}

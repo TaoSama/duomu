@@ -127,6 +127,14 @@ test("formatCoverageSummary distinguishes cached offline machines from excluded 
     4,
   );
   assert.equal(allOnline, "找到 4 条命中 · 2 个会话（已覆盖 5 个）");
+
+  const capped = model.formatCoverageSummary(
+    { indexed_sessions: 12, matched_sessions: 5, offline_machines: 0 },
+    1000,
+    undefined,
+    { totalCapped: true },
+  );
+  assert.equal(capped, "找到 1000+ 条命中 · 5 个会话（已覆盖 12 个）");
 });
 
 test("buildSearchEndpoint routes pane, external, and history targets accurately", () => {
@@ -222,6 +230,99 @@ test("opening a result replaces the file column and checks room for the transcri
   assert.equal(f.app.classList.has("has-file"), false);
   assert.equal(f.node("#transcript-view").open, true);
   await new Promise(setImmediate);
+});
+
+test("normalizeSessionRef converts legacy #/e/ routes to #/x/ and leaves other routes intact", () => {
+  assert.equal(model.normalizeSessionRef("#/e/claude-ext-7"), "#/x/claude-ext-7");
+  assert.equal(model.normalizeSessionRef("#/x/claude-ext-7"), "#/x/claude-ext-7");
+  assert.equal(model.normalizeSessionRef("#/p/w1%3Ap1"), "#/p/w1%3Ap1");
+  assert.equal(model.normalizeSessionRef("#/h/hist-1"), "#/h/hist-1");
+  assert.equal(model.normalizeSessionRef(""), "");
+});
+
+test("cross-session openSession normalizes legacy #/e/ ref to #/x/ and renders total_capped boundary", async () => {
+  const followed = [];
+  const nodes = new Map();
+  let createSeq = 0;
+  const makeNode = (id = "") => ({
+    id, hidden: false, value: "", innerHTML: "", textContent: "", events: {}, classList: new Set(),
+    addEventListener(name, cb) { this.events[name] = cb; },
+    setAttribute() {}, insertAdjacentElement() {}, insertAdjacentHTML() {}, querySelector() { return null; },
+    append() {}, focus() {}, select() {}, contains() { return false; },
+    show() { this.open = true; }, close() { this.open = false; },
+    matches() { return false; },
+  });
+  const node = (selector) => {
+    if (!nodes.has(selector)) nodes.set(selector, makeNode(selector));
+    return nodes.get(selector);
+  };
+  const app = node("#app");
+  app.classList.contains = app.classList.has.bind(app.classList);
+  app.classList.remove = app.classList.delete.bind(app.classList);
+  const selectors = new Set([
+    ...nodes.keys(), "#transcript-view", "#v-duomu", "#super-search", "#v-ext", "#v-ext > .d-head", "#x-thread",
+  ]);
+  let reader;
+  vm.runInNewContext(await readFile(path.join(root, "web/app-transcript-reader.js"), "utf8"), {
+    navigator: {}, document: {
+      documentElement: { style: { setProperty() {} } },
+      createElement: (tag) => makeNode(`${tag}-${++createSeq}`),
+      addEventListener() {},
+    },
+    HTMLElement: class {}, matchMedia: () => ({ matches: false, addEventListener() {} }),
+    addEventListener() {}, innerWidth: 1280, setTimeout, clearTimeout, AbortController,
+    duomuTranscriptSearchModel: model,
+    duomuApp: { register(init) {
+      const gen = init({
+        $: (selector, scope) => scope ? node(`${scope.id || "s"}:${selector}`) : (selectors.has(selector) || selector.startsWith("#tr-") ? node(selector) : null),
+        $$: () => [], esc: String, ico: () => "", tx: (_, fb, vars) => {
+          let s = fb;
+          if (vars) for (const [k, v] of Object.entries(vars)) s = s.replaceAll(`{${k}}`, String(v));
+          return s;
+        },
+        composing: () => false, view: "collie", narrow: () => false,
+        store: { get: (_, fb) => fb },
+        followHash: (hash) => followed.push(hash),
+        async api(url) {
+          if (url === "/api/search/sessions") {
+            return {
+              total: 1000,
+              total_capped: true,
+              has_more: true,
+              next_cursor: "next-1",
+              results: [{
+                doc_id: "st:ext-1",
+                source_type: "external",
+                ext_id: "claude-ext-7",
+                session_ref: "#/e/claude-ext-7",
+                kind: "claude",
+                title: "External Legacy Hit",
+                role: "assistant",
+                snippet: "legacy route hit",
+                loc: { at: 42, part: 0 },
+              }],
+              sessions: [],
+              coverage: { indexed_sessions: 10, matched_sessions: 4, offline_machines: 0 },
+            };
+          }
+          return { items: [{ target: true, role: "assistant", text: "legacy route hit", loc: { at: 42, part: 0 } }] };
+        },
+      });
+      reader = gen.next().value;
+      gen.next();
+    } },
+  });
+
+  reader.openCrossSessionSearch("legacy");
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(node("duomu-tsearch:[data-ts-meta]").textContent, "1/1000+ 条");
+  assert.match(node("duomu-tsearch:[data-ts-head]").innerHTML, /找到 1000\+ 条命中/);
+
+  // Open the hit in reader, then click "打开该会话".
+  node("duomu-tsearch:#duomu-ts-input").events.keydown({ key: "Enter", preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 15));
+  await node("#tr-locate-btn").events.click();
+  assert.deepEqual(followed, ["#/x/claude-ext-7"]);
 });
 
 test("buildExcerptCopyText formats user, assistant, and tool turns cleanly", () => {

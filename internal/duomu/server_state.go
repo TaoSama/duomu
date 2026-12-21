@@ -163,25 +163,54 @@ func (s *Server) state(ctx context.Context) PaneState {
 				activityFetchedAt = titleFetched[v.Machine]
 			}
 			v.Gen = ps.Gen
-			v.Run = ps.Run // started by that machine's own node
-			if run, ok := s.herdr.Run(p.ID); ok {
-				// A node can confirm a Claude effort switch for a worker started by the hub.
-				if v.Kind == "claude" && ps.Run != nil && ps.Run[1] != "" {
-					run[1] = ps.Run[1]
+			v.Run = ps.Run // started or switched on that machine's own node
+			runAt := ps.RunAt
+			if run, swAt, ok := s.herdr.RunWithSwitch(p.ID); ok {
+				if v.Machine != "" && !ps.RunAt.IsZero() && ps.Run != nil && !swAt.After(ps.RunAt) {
+					// A remote node executed a newer explicit in-session switch
+					// (e.g. Codex /model or Claude /effort) for a hub-launched pane.
+					merged := *ps.Run
+					if v.Kind == "claude" && merged[0] == "" {
+						merged[0] = run[0]
+					}
+					v.Run = &merged
+					runAt = ps.RunAt
+				} else {
+					merged := *run
+					// A node without run_at can still confirm a Claude effort switch for a hub-launched worker.
+					if v.Kind == "claude" && ps.Run != nil && ps.Run[1] != "" {
+						merged[1] = ps.Run[1]
+					}
+					v.Run = &merged
+					runAt = swAt
 				}
-				v.Run = run // started from here
 			}
 			if ps.Ran != nil {
-				ran := *ps.Ran // what it last replied with, or its session-only effort
-				if v.Run != nil {
-					if ran[0] == "" {
-						ran[0] = v.Run[0]
+				// An explicit in-session switch takes precedence over an older
+				// transcript turn until the next turn logs a newer turn_context
+				// or assistant entry.
+				switchWins := !runAt.IsZero() && v.Run != nil && (ps.RanAt.IsZero() || !ps.RanAt.After(runAt))
+				if switchWins {
+					sw := *v.Run
+					if sw[0] == "" {
+						sw[0] = ps.Ran[0]
 					}
-					if ran[1] == "" {
-						ran[1] = v.Run[1]
+					if sw[1] == "" && v.Kind != "codex" {
+						sw[1] = ps.Ran[1]
 					}
+					v.Run = &sw
+				} else {
+					ran := *ps.Ran // what it last replied with, or its session-only effort
+					if v.Run != nil {
+						if ran[0] == "" {
+							ran[0] = v.Run[0]
+						}
+						if ran[1] == "" {
+							ran[1] = v.Run[1]
+						}
+					}
+					v.Run = &ran
 				}
-				v.Run = &ran
 			}
 			if v.Machine == "" {
 				v.PendingSwitch = s.pendingSwitch(local)

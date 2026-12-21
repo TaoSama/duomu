@@ -5,10 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -845,5 +848,157 @@ func TestRemoteNodeModelSwitchAndCancelInvalidateTitlesCache(t *testing.T) {
 	titles.Unlock()
 	if at3.IsZero() || invAfter3 != inv3 {
 		t.Fatalf("non-200 /model unexpectedly invalidated cache: at=%v inv=%d", at3, invAfter3)
+	}
+}
+
+func TestCodexQueuedSwitchKeepsSwitchedRunBeforeNextTurnAndUpdatesAfterNextTurn(t *testing.T) {
+	prevPoll := pendingSwitchPollInterval
+	pendingSwitchPollInterval = 15 * time.Millisecond
+	t.Cleanup(func() { pendingSwitchPollInterval = prevPoll })
+
+	home := t.TempDir()
+	codexHome := filepath.Join(home, ".codex")
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", codexHome)
+
+	const sessID = "019c0000-0000-7000-8000-00000000c204"
+	rolloutDir := filepath.Join(codexHome, "sessions", "2026", "12", "21")
+	if err := os.MkdirAll(rolloutDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rolloutPath := filepath.Join(rolloutDir, "rollout-2026-12-21T10-00-00-"+sessID+".jsonl")
+	turn1At := time.Now().Add(-2 * time.Minute).UTC().Format(time.RFC3339Nano)
+	turn1Log := fmt.Sprintf(`{"timestamp":%q,"type":"turn_context","payload":{"cwd":"/tmp","model":"gpt-5.3","effort":"medium"}}`+"\n", turn1At)
+	if err := os.WriteFile(rolloutPath, []byte(turn1Log), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	f := newFakeHerdr(t)
+	pane := f.add("w1", "codex", "codex-1", "codex", "/tmp")
+	p := f.panes[pane]
+	p.status = "working"
+	p.screen = "working...\n"
+	p.session = sessID
+	h := newHerdr("", "test", home)
+	h.local.conn.dial = f.dial
+	h.RememberRun(pane, "gpt-5.3", "medium")
+	s := &Server{herdr: h, home: home}
+	t.Cleanup(func() {
+		s.clearPendingSwitch(pane)
+		forgetLocalTitles()
+	})
+
+	// Prime title cache with turn 1's rollout ps.Ran = ["gpt-5.3", "medium"].
+	sessions := s.localSessions(t.Context(), make(projectPaths), nil)
+	if ps := sessions[pane]; ps.Ran == nil || *ps.Ran != [2]string{"gpt-5.3", "medium"} {
+		t.Fatalf("primed ps.Ran = %+v, want [gpt-5.3 medium]", ps.Ran)
+	}
+	installTitleCacheForTest(t, "", &titleCache{at: time.Now(), m: sessions})
+
+	// Queue switch while busy.
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"kind":"codex","model":"gpt-5.4","effort":"high","from":["gpt-5.3","medium"],"queue":true}`))
+	req.SetPathValue("id", pane)
+	rec := httptest.NewRecorder()
+	s.switchModel(rec, req)
+	if rec.Code != http.StatusOK || s.pendingSwitch(pane) == nil {
+		t.Fatalf("queue failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Finish turn: watcher executes /model and clears pending switch.
+	f.mu.Lock()
+	p.status = "idle"
+	p.screen = "› \n"
+	f.mu.Unlock()
+	h.listsChanged()
+	waitFor(t, "codex queued switch applied", func() bool {
+		return s.pendingSwitch(pane) == nil
+	})
+
+	// Refresh localSessions directly (still only turn 1's turn_context on disk) and inspect state().
+	sessionsAfter := s.localSessions(t.Context(), make(projectPaths), nil)
+	installTitleCacheForTest(t, "", &titleCache{at: time.Now(), m: sessionsAfter})
+	st := s.state(t.Context())
+	if len(st.Agents) != 1 {
+		t.Fatalf("agents = %+v", st.Agents)
+	}
+	if st.Agents[0].PendingSwitch != nil {
+		t.Fatalf("pending switch still set: %+v", st.Agents[0].PendingSwitch)
+	}
+	if st.Agents[0].Run == nil || *st.Agents[0].Run != [2]string{"gpt-5.4", "high"} {
+		t.Fatalf("v.Run right after queued switch = %+v, want [gpt-5.4 high] (not overwritten by previous turn ps.Ran)", st.Agents[0].Run)
+	}
+
+	// Next turn actually starts and writes a newer turn_context (e.g. Codex fell back to gpt-5.3/low).
+	turn2At := time.Now().Add(2 * time.Second).UTC().Format(time.RFC3339Nano)
+	turn2Log := turn1Log + fmt.Sprintf(`{"timestamp":%q,"type":"turn_context","payload":{"cwd":"/tmp","model":"gpt-5.3","effort":"low"}}`+"\n", turn2At)
+	if err := os.WriteFile(rolloutPath, []byte(turn2Log), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sessionsNext := s.localSessions(t.Context(), make(projectPaths), nil)
+	installTitleCacheForTest(t, "", &titleCache{at: time.Now(), m: sessionsNext})
+	stNext := s.state(t.Context())
+	if stNext.Agents[0].Run == nil || *stNext.Agents[0].Run != [2]string{"gpt-5.3", "low"} {
+		t.Fatalf("v.Run after newer turn_context = %+v, want [gpt-5.3 low]", stNext.Agents[0].Run)
+	}
+}
+
+func TestRemoteCodexNodeSwitchOverridesHubLaunchRunAndStaleRan(t *testing.T) {
+	home := t.TempDir()
+	codexHome := filepath.Join(home, ".codex")
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", codexHome)
+	const sessID = "019c0000-0000-7000-8000-00000000c205"
+	rolloutDir := filepath.Join(codexHome, "sessions", "2026", "12", "21")
+	if err := os.MkdirAll(rolloutDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rolloutPath := filepath.Join(rolloutDir, "rollout-2026-12-21T10-00-00-"+sessID+".jsonl")
+	turn1At := time.Now().Add(-2 * time.Minute).UTC().Format(time.RFC3339Nano)
+	if err := os.WriteFile(rolloutPath, []byte(fmt.Sprintf(`{"timestamp":%q,"type":"turn_context","payload":{"cwd":"/tmp","model":"gpt-5.3","effort":"medium"}}`+"\n", turn1At)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	f := newFakeHerdr(t)
+	pane := f.add("w1", "remote", "codex-remote", "codex", "/tmp")
+	f.panes[pane].status = "idle"
+	f.panes[pane].screen = "› \n"
+	f.panes[pane].session = sessID
+
+	node := &Server{herdr: newHerdr("", "mac", home), home: home, node: true}
+	node.herdr.local.conn.dial = f.dial
+	hubHerdr, mc := remoteNode(t, f, node.NodeRoutes(), true)
+	hub := &Server{herdr: hubHerdr, home: t.TempDir()}
+	remotePane := pane + "@" + mc.ID
+	// Hub originally launched the remote Codex session with gpt-5.3/medium.
+	hub.herdr.RememberRun(remotePane, "gpt-5.3", "medium")
+	t.Cleanup(func() {
+		forgetLocalTitles()
+		forgetMachineTitles(mc.ID)
+	})
+
+	// Node executes an explicit in-session model switch to gpt-5.4/high.
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"kind":"codex","model":"gpt-5.4","effort":"high","from":["gpt-5.3","medium"]}`))
+	req.SetPathValue("id", pane)
+	rec := httptest.NewRecorder()
+	node.switchModel(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("node switchModel status %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Prime node's local title cache so /api/titles serves the post-switch snapshot,
+	// then let hub fetch remote titles and compute state().
+	nodeSessions := node.localSessions(t.Context(), make(projectPaths), nil)
+	installTitleCacheForTest(t, "", &titleCache{at: time.Now(), m: nodeSessions})
+	installTitleCacheForTest(t, mc.ID, &titleCache{})
+	waitFor(t, "hub fetches remote node titles", func() bool {
+		m, ver := hub.titlesForVersion(mc.ID, t.Context())
+		return ver > 0 && m[pane].Run != nil
+	})
+	st := hub.state(t.Context())
+	if len(st.Agents) != 1 {
+		t.Fatalf("agents = %+v", st.Agents)
+	}
+	if st.Agents[0].Run == nil || *st.Agents[0].Run != [2]string{"gpt-5.4", "high"} {
+		t.Fatalf("remote codex v.Run = %+v, want [gpt-5.4 high]", st.Agents[0].Run)
 	}
 }

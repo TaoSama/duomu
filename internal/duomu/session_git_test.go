@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -317,5 +318,177 @@ esac
 	}
 	if pulls[1].CI == nil || pulls[1].CI.State != "unknown" {
 		t.Fatalf("pr #419 CI = %+v, want unknown on fetch error", pulls[1].CI)
+	}
+}
+
+func TestSummarizePRCIPartialErrorDoesNotReportFalseOK(t *testing.T) {
+	errTimeout := fmt.Errorf("context deadline exceeded")
+	okChecks := githubCheckRuns{CheckRuns: []struct {
+		Status     string `json:"status"`
+		Conclusion string `json:"conclusion"`
+	}{
+		{Status: "completed", Conclusion: "success"},
+		{Status: "completed", Conclusion: "success"},
+	}}
+	// check-runs passed, but commit status timed out -> MUST be unknown, never false ok.
+	if got := summarizePRCI(okChecks, nil, githubCommitStatus{}, errTimeout); got == nil || got.State != "unknown" {
+		t.Fatalf("checks ok + status err = %+v, want unknown", got)
+	}
+	// commit status passed, but check-runs timed out -> MUST be unknown, never false ok.
+	okStatus := githubCommitStatus{Statuses: []struct {
+		State string `json:"state"`
+	}{{State: "success"}}}
+	if got := summarizePRCI(githubCheckRuns{}, errTimeout, okStatus, nil); got == nil || got.State != "unknown" {
+		t.Fatalf("checks err + status ok = %+v, want unknown", got)
+	}
+	// Definitive failure still reports fail even if the other endpoint errored.
+	failChecks := githubCheckRuns{CheckRuns: []struct {
+		Status     string `json:"status"`
+		Conclusion string `json:"conclusion"`
+	}{{Status: "completed", Conclusion: "failure"}}}
+	if got := summarizePRCI(failChecks, nil, githubCommitStatus{}, errTimeout); got == nil || got.State != "fail" {
+		t.Fatalf("checks fail + status err = %+v, want fail", got)
+	}
+}
+
+func TestSessionPRsConcurrentEnrichMergedCacheAndTimeoutPreservesSnapshot(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	logFile := filepath.Join(bin, "gh.log")
+	failFlag := filepath.Join(bin, "fail_enrich")
+	t.Setenv("SESSION_GIT_GH_LOG", logFile)
+	t.Setenv("SESSION_GIT_FAIL_ENRICH", failFlag)
+
+	script := `#!/bin/sh
+endpoint=""
+for a in "$@"; do
+  case "$a" in
+    repos/*) endpoint="$a" ;;
+  esac
+done
+printf '%s\n' "$endpoint" >> "$SESSION_GIT_GH_LOG"
+case "$endpoint" in
+  repos/project/repo/pulls)
+    echo '[{"number":10,"html_url":"https://github.com/project/repo/pull/10","state":"open","title":"Open 1","head":{"sha":"sha10","ref":"feat/multi","repo":{"full_name":"example/fork"}}},{"number":11,"html_url":"https://github.com/project/repo/pull/11","state":"open","title":"Open 2","head":{"sha":"sha11","ref":"feat/multi","repo":{"full_name":"example/fork"}}},{"number":12,"html_url":"https://github.com/project/repo/pull/12","state":"closed","merged_at":"2026-12-20T00:00:00Z","title":"Merged 3","head":{"sha":"sha12","ref":"feat/multi","repo":{"full_name":"example/fork"}}},{"number":13,"html_url":"https://github.com/project/repo/pull/13","state":"closed","title":"Closed 4","head":{"sha":"sha13","ref":"feat/multi","repo":{"full_name":"example/fork"}}}]'
+    ;;
+  repos/project/repo/pulls/*)
+    if [ -f "$SESSION_GIT_FAIL_ENRICH" ]; then
+      echo "timeout" >&2
+      exit 1
+    fi
+    sleep 0.15
+    num="${endpoint##*/}"
+    echo "{\"number\":$num,\"additions\":${num}0,\"deletions\":$num,\"changed_files\":2,\"head\":{\"sha\":\"sha$num\"}}"
+    ;;
+  repos/project/repo/commits/*/check-runs)
+    if [ -f "$SESSION_GIT_FAIL_ENRICH" ]; then
+      echo "timeout" >&2
+      exit 1
+    fi
+    sleep 0.15
+    echo '{"check_runs":[{"status":"completed","conclusion":"success"}]}'
+    ;;
+  repos/project/repo/commits/*/status)
+    if [ -f "$SESSION_GIT_FAIL_ENRICH" ]; then
+      echo "timeout" >&2
+      exit 1
+    fi
+    sleep 0.15
+    echo '{"statuses":[{"state":"success"}]}'
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	key := sessionPRKey{"example/fork", "project/repo", "feat/multi"}
+	dir := t.TempDir()
+	s := &Server{}
+	s.sessionGit.dirs = map[string]sessionGitDirEntry{
+		dir: {&sessionGit{Branch: key.branch, Worktree: "checkout"}, []sessionPRKey{key}, time.Now().Add(time.Hour)},
+	}
+
+	// 1. First refresh enriches 4 PRs (12 sub-calls at 150ms each).
+	// Serial would take >= 1.8s; bounded concurrency should finish well under 1.2s.
+	start := time.Now()
+	s.refreshSessionPRs(key)
+	elapsed := time.Since(start)
+	if elapsed >= 1200*time.Millisecond {
+		t.Fatalf("enrich 4 PRs took %v, expected bounded concurrency (<1.2s, serial would be >=1.8s)", elapsed)
+	}
+	got1 := s.sessionGitAt(dir)
+	if got1 == nil || len(got1.Pulls) != 4 {
+		t.Fatalf("first refresh pulls = %+v", got1)
+	}
+	for i, wantNum := range []int{10, 11, 12, 13} {
+		pr := got1.Pulls[i]
+		if pr.Number != wantNum || pr.Additions != wantNum*10 || pr.Deletions != wantNum {
+			t.Fatalf("pr #%d diff = +%d -%d", pr.Number, pr.Additions, pr.Deletions)
+		}
+		if pr.CI == nil || pr.CI.State != "ok" || pr.CI.Passed != 2 || pr.CI.Total != 2 {
+			t.Fatalf("pr #%d CI = %+v, want ok 2/2", pr.Number, pr.CI)
+		}
+	}
+
+	// 2. Second refresh (with deliveryGitHubCache cleared): terminal merged/closed PRs
+	// (#12, #13) with unchanged headSHA must reuse cached diff & CI without re-calling gh api.
+	if err := os.WriteFile(logFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.deliveryGitHubCache.entries = nil
+	s.refreshSessionPRs(key)
+	logBytes, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logText := string(logBytes)
+	for _, forbidden := range []string{"pulls/12", "sha12/", "pulls/13", "sha13/"} {
+		if strings.Contains(logText, forbidden) {
+			t.Fatalf("terminal PR was re-fetched on second refresh (%s):\n%s", forbidden, logText)
+		}
+	}
+	got2 := s.sessionGitAt(dir)
+	if !reflect.DeepEqual(got2, got1) {
+		t.Fatalf("second refresh altered cached terminal PRs: got=%+v want=%+v", got2, got1)
+	}
+
+	// 3. Third refresh: list succeeds, but detail & CI fail/timeout -> must preserve
+	// existing valid diff (+100 -10) and green CI instead of zeroing to +0 -0 / unknown.
+	if err := os.WriteFile(failFlag, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.deliveryGitHubCache.entries = nil
+	s.refreshSessionPRs(key)
+	got3 := s.sessionGitAt(dir)
+	if !reflect.DeepEqual(got3, got1) {
+		t.Fatalf("enrich failure clobbered valid cached diff/CI:\ngot = %+v\nwant= %+v", got3, got1)
+	}
+	if until := s.sessionGit.pulls[key].until; time.Until(until) <= 0 || time.Until(until) > sessionPRRetry {
+		t.Fatalf("partial enrich failure was not paced with shorter retry TTL: retry in %v", time.Until(until))
+	}
+
+	// 4. Real context deadline during enrich (list succeeds fast, slow enrich times out)
+	// must also preserve the previous valid diff/CI snapshot.
+	if err := os.Remove(failFlag); err != nil {
+		t.Fatal(err)
+	}
+	s.deliveryGitHubCache.entries = nil
+	timeoutCtx, cancel := context.WithTimeout(t.Context(), 80*time.Millisecond)
+	defer cancel()
+	pullsTimeout, partialErr, err := s.querySessionPRsWithPrev(timeoutCtx, key, got1.Pulls)
+	if err != nil {
+		// If list itself timed out on a slow host, skip only that sub-assertion.
+		t.Logf("list timed out under 80ms budget: %v", err)
+	} else {
+		if !partialErr {
+			t.Fatalf("expected partialErr=true when enrich hits deadline")
+		}
+		if !reflect.DeepEqual(pullsTimeout, got1.Pulls) {
+			t.Fatalf("deadline during enrich clobbered cached snapshot:\ngot = %+v\nwant= %+v", pullsTimeout, got1.Pulls)
+		}
 	}
 }

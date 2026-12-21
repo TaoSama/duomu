@@ -1352,3 +1352,211 @@ func TestSessionSearchDelayedToolYieldAndResumeSQLite(t *testing.T) {
 		t.Fatalf("cross-session search missed delayed result after yield+resume: err=%v res=%+v", err, crossRes)
 	}
 }
+
+func TestSessionSearchExternalCanonicalRefAndLegacyCompat(t *testing.T) {
+	if got := canonicalSessionRef("external", "", "codex-ext-1", ""); got != "#/x/codex-ext-1" {
+		t.Fatalf("canonicalSessionRef(external) = %q, want #/x/codex-ext-1", got)
+	}
+	if got := canonicalSessionRef("", "", "codex-ext-2", ""); got != "#/x/codex-ext-2" {
+		t.Fatalf("canonicalSessionRef(fallback external) = %q, want #/x/codex-ext-2", got)
+	}
+
+	srv, sp := newTestSessionSearchServer(t)
+	idx := srv.getSessionIndexer()
+	now := time.Now()
+	p := writeTempJSONL(t, "ext-route.jsonl", []string{
+		fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":"external_route_token_alpha"}}`, now.UTC().Format(time.RFC3339)),
+	})
+	cand := sessionIndexCandidate{
+		SessionKey: "local:claude:ext-route-1",
+		Kind:       "claude",
+		SessionID:  "ext-route-1",
+		SourceType: "external",
+		ExtID:      "claude-ext-42",
+		Title:      "external route test",
+		Cwd:        "/projects/demo",
+		Path:       p,
+		Format:     "claude",
+		Ordinary:   true,
+		LastAt:     now.UnixMilli(),
+	}
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false); err != nil {
+		t.Fatalf("index external candidate: %v", err)
+	}
+
+	res, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "external_route_token_alpha"})
+	if err != nil {
+		t.Fatalf("SearchSessions: %v", err)
+	}
+	if len(res.Results) != 1 || res.Results[0].SessionRef != "#/x/claude-ext-42" {
+		t.Fatalf("fresh external hit session_ref = %+v, want #/x/claude-ext-42", res.Results)
+	}
+	if len(res.Sessions) != 1 || res.Sessions[0].SessionRef != "#/x/claude-ext-42" {
+		t.Fatalf("fresh external session option session_ref = %+v, want #/x/claude-ext-42", res.Sessions)
+	}
+
+	// Simulate an already-indexed DB row carrying the legacy "#/e/" route prefix.
+	legacyRoute, _ := json.Marshal(sessionSearchRoute{
+		Scope:      searchScopeSession,
+		SessionKey: cand.SessionKey,
+		SessionRef: "#/e/claude-ext-42",
+		SourceType: "external",
+		ExtID:      "claude-ext-42",
+		Kind:       "claude",
+		Session:    "ext-route-1",
+		Title:      "external route test",
+		Role:       "user",
+		Turn:       1,
+		At:         now.UnixMilli(),
+	})
+	if _, err := sp.db.Exec(`UPDATE search_docs SET route_json = ? WHERE doc_id = ?`, string(legacyRoute), res.Results[0].DocID); err != nil {
+		t.Fatalf("seed legacy route_json: %v", err)
+	}
+	legacyRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "external_route_token_alpha"})
+	if err != nil {
+		t.Fatalf("SearchSessions legacy: %v", err)
+	}
+	if len(legacyRes.Results) != 1 || legacyRes.Results[0].SessionRef != "#/x/claude-ext-42" {
+		t.Fatalf("legacy external hit session_ref = %+v, want normalized #/x/claude-ext-42", legacyRes.Results)
+	}
+}
+
+func TestSessionSearchCaseSensitiveCancelAndTotalCap(t *testing.T) {
+	srv, sp := newTestSessionSearchServer(t)
+	now := time.Now().UnixMilli()
+
+	// Seed 1,050 indexed session_turn docs matching high-frequency token "Err"
+	// so case-sensitive search exercises streaming scan, cancellation, and cap.
+	tx, err := sp.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const totalDocs = 1050
+	for i := 0; i < totalDocs; i++ {
+		sessKey := fmt.Sprintf("local:claude:bulk-%d", i%5)
+		route, _ := json.Marshal(sessionSearchRoute{
+			Scope:      searchScopeSession,
+			SessionKey: sessKey,
+			SessionRef: fmt.Sprintf("#/p/p-bulk-%d", i%5),
+			SourceType: "pane",
+			PaneID:     fmt.Sprintf("p-bulk-%d", i%5),
+			Kind:       "claude",
+			Title:      "bulk session",
+			Role:       "assistant",
+			Turn:       i + 1,
+			At:         now - int64(i)*1000,
+		})
+		d := searchDoc{
+			DocID:     fmt.Sprintf("st:%s:%d:0", sessKey, i),
+			Kind:      searchKindSessionTurn,
+			Title:     "bulk session",
+			Meta:      "claude assistant",
+			Body:      fmt.Sprintf("Handling Err timeout case #%d in worker loop", i),
+			RouteJSON: string(route),
+			TS:        now - int64(i)*1000,
+			Boost:     1.0,
+		}.withHash()
+		if err := upsertSearchDoc(tx, d); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("upsertSearchDoc %d: %v", i, err)
+		}
+	}
+	for s := 0; s < 5; s++ {
+		sessKey := fmt.Sprintf("local:claude:bulk-%d", s)
+		if _, err := tx.Exec(`INSERT INTO search_session_state(session_key,machine,kind,session_id,source_type,pane_id,title,cwd,path_hash,format,generation,indexed_offset,last_turn,doc_count,last_msg_at,updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			sessKey, "", "claude", fmt.Sprintf("bulk-%d", s), "pane", fmt.Sprintf("p-bulk-%d", s),
+			"bulk session", "/projects/bulk", fmt.Sprintf("h%d", s), "claude", "g1", 100, totalDocs/5, totalDocs/5, now, now); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("insert session state %d: %v", s, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Cancelled context must abort immediately and not return a successful scan.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := srv.SearchSessions(canceledCtx, sessionSearchRequest{
+		Query:         "Err",
+		CaseSensitive: true,
+		Limit:         40,
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled SearchSessions err = %v, want context.Canceled", err)
+	}
+
+	// Single SQLite connection must be immediately usable right after cancellation.
+	var one int
+	if err := sp.db.QueryRowContext(context.Background(), `SELECT 1`).Scan(&one); err != nil || one != 1 {
+		t.Fatalf("SQLite connection unavailable after cancel: one=%d err=%v", one, err)
+	}
+
+	// 2. Large case-sensitive result set must cap exact total at 1000 with total_capped=true
+	// while still returning a full page and valid pagination cursor.
+	res, err := srv.SearchSessions(context.Background(), sessionSearchRequest{
+		Query:         "Err",
+		CaseSensitive: true,
+		Limit:         40,
+	})
+	if err != nil {
+		t.Fatalf("SearchSessions capped: %v", err)
+	}
+	if len(res.Results) != 40 || !res.HasMore || res.NextCursor == "" {
+		t.Fatalf("unexpected first page: len=%d hasMore=%v cursor=%q", len(res.Results), res.HasMore, res.NextCursor)
+	}
+	raw, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		Total       int  `json:"total"`
+		TotalCapped bool `json:"total_capped"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if wire.Total != 1000 || !wire.TotalCapped {
+		t.Fatalf("large case-sensitive total = %d total_capped = %v, want 1000 and true (json=%s)", wire.Total, wire.TotalCapped, string(raw))
+	}
+
+	// 3. Page 2 via NextCursor returns the next 40 distinct hits cleanly.
+	page2, err := srv.SearchSessions(context.Background(), sessionSearchRequest{
+		Query:         "Err",
+		CaseSensitive: true,
+		Limit:         40,
+		Cursor:        res.NextCursor,
+	})
+	if err != nil {
+		t.Fatalf("SearchSessions page 2: %v", err)
+	}
+	if len(page2.Results) != 40 || !page2.HasMore || !page2.TotalCapped || page2.Total != 1000 {
+		t.Fatalf("unexpected page 2: len=%d hasMore=%v capped=%v total=%d", len(page2.Results), page2.HasMore, page2.TotalCapped, page2.Total)
+	}
+	if page2.Results[0].DocID == res.Results[0].DocID {
+		t.Fatalf("page 2 repeated page 1 first doc %q", page2.Results[0].DocID)
+	}
+
+	// 4. Mid-stream cancellation immediately stops scanning and releases the sole SQLite connection.
+	streamCtx, streamCancel := context.WithCancel(context.Background())
+	scanned := 0
+	scanErr := sp.scanSearchRowsContext(streamCtx,
+		`SELECT doc_id,kind,title,body,meta,route_json,ts,boost,1.0 AS rank FROM search_docs WHERE kind = 'session_turn'`,
+		nil,
+		func(searchRawRow) (bool, error) {
+			scanned++
+			if scanned == 5 {
+				streamCancel()
+			}
+			return true, nil
+		})
+	if !errors.Is(scanErr, context.Canceled) {
+		t.Fatalf("mid-stream cancel err = %v, want context.Canceled", scanErr)
+	}
+	if scanned > 6 {
+		t.Fatalf("mid-stream cancel scanned %d rows, want <= 6", scanned)
+	}
+	if err := sp.db.QueryRowContext(context.Background(), `SELECT 1`).Scan(&one); err != nil || one != 1 {
+		t.Fatalf("SQLite connection blocked after mid-stream cancel: one=%d err=%v", one, err)
+	}
+}

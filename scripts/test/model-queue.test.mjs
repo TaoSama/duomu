@@ -255,3 +255,35 @@ test("waiting status (background task wait) allows model/effort queueing without
   assert.equal(bar.classList.contains("attn"), false);
   assert.match(bar.innerHTML, /下轮生效/);
 });
+
+test("codex queued switch keeps new model chip stable, shows success toast, and reflects next-turn fallback", async () => {
+  const pane = { pane_id: "w4:p1", name: "codex-2", kind: "codex", status: "working", is_agent: true, machine: "", run: ["gpt-5.3", "medium"] };
+  const { shared, els, toasts } = bootPaneChips(pane);
+  const mSel = els.get("#p-model");
+  const eSel = els.get("#p-effort");
+  const bar = els.get("#pane-model-queue-bar");
+
+  await shared.renderSessionChips(pane);
+  await shared.switchSession({ model: "gpt-5.4", effort: "high" });
+  assert.equal(bar.hidden, false);
+  assert.equal(mSel._pickQueued, true);
+
+  // Turn finishes and server reports switched run before next turn starts.
+  pane.status = "idle";
+  delete pane.pending_switch;
+  pane.run = ["gpt-5.4", "high"];
+  await shared.renderSessionChips(pane);
+  assert.equal(bar.hidden, true);
+  assert.equal(mSel._pickQueued, false);
+  assert.equal(mSel.value, "gpt-5.4");
+  assert.equal(eSel.value, "high");
+  assert.ok(toasts.some((t) => /已切换至.*GPT-5\.4.*高/.test(t.msg)), `expected success toast, got ${JSON.stringify(toasts)}`);
+
+  // Next turn starts and falls back to gpt-5.3/low: chip updates accurately without re-toasting.
+  const toastCountBeforeFallback = toasts.length;
+  pane.run = ["gpt-5.3", "low"];
+  await shared.renderSessionChips(pane);
+  assert.equal(mSel.value, "gpt-5.3");
+  assert.equal(eSel.value, "low");
+  assert.equal(toasts.length, toastCountBeforeFallback);
+});

@@ -273,7 +273,7 @@ func (s *Server) executeModelSwitch(ctx context.Context, id, kind string, from, 
 		if run, ok := s.herdr.Run(id); ok {
 			model = run[0]
 		}
-		s.herdr.RememberRun(id, model, actual)
+		s.herdr.RememberRunSwitch(id, model, actual)
 		forgetLocalTitles()
 		return map[string]any{"ok": true, "effort": actual}, nil
 	}
@@ -291,7 +291,7 @@ func (s *Server) executeModelSwitch(ctx context.Context, id, kind string, from, 
 			return nil, fmt.Errorf("%s: %w", c, err)
 		}
 	}
-	s.herdr.RememberRun(id, to[0], to[1])
+	s.herdr.RememberRunSwitch(id, to[0], to[1])
 	forgetLocalTitles()
 	return map[string]any{"ok": true, "sent": cmds}, nil
 }
