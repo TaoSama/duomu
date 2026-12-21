@@ -18,19 +18,23 @@
   const external = (url, body, cls = "") =>
     `<a class="${cls}" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${body}</a>`;
 
-  function plainText(value) {
+  function plainText(value, { email = false, linkClass = "url" } = {}) {
     const text = String(value ?? "");
     let out = "", start = 0;
-    for (const m of text.matchAll(/(?<![\w/])https?:\/\/[^\x00-\x20<>"`\x7f-\uffff]+/gi)) {
+    const web = /(?<![\w/])https?:\/\/[^\x00-\x20<>"`\x7f-\uffff]+/gi;
+    const address = /(?<![\w.%+@/-])[a-z0-9_%+-]+(?:\.[a-z0-9_%+-]+)*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?![\w@-])/gi;
+    const links = email ? new RegExp(web.source + "|" + address.source, "gi") : web;
+    for (const m of text.matchAll(links)) {
       let label = m[0];
       while (/[.,;:!?']$/.test(label) ||
           (label.endsWith(")") && label.split(")").length > label.split("(").length) ||
           (label.endsWith("]") && label.split("]").length > label.split("[").length)) {
         label = label.slice(0, -1);
       }
-      const url = httpURL(label);
+      const url = /^https?:/i.test(label) ? httpURL(label) :
+        "mailto:" + encodeURIComponent(label).replace("%40", "@");
       if (!url) continue;
-      out += esc(text.slice(start, m.index)) + external(url, esc(label), "url");
+      out += esc(text.slice(start, m.index)) + external(url, esc(label), linkClass);
       start = m.index + label.length;
     }
     return out + esc(text.slice(start));

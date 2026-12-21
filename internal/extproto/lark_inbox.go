@@ -109,6 +109,7 @@ type LarkUserProfile struct {
 	Status         string             `json:"status,omitempty"`
 	Signature      string             `json:"signature,omitempty"`
 	SignatureURL   string             `json:"signature_url,omitempty"`
+	SignatureParts []LarkProfileText  `json:"signature_parts,omitempty"`
 	SignatureLabel string             `json:"signature_label,omitempty"`
 	Department     string             `json:"department,omitempty"`
 	Leader         *LarkProfileLeader `json:"leader,omitempty"`
@@ -118,6 +119,11 @@ type LarkUserProfile struct {
 	Links          []LarkProfileLink  `json:"links,omitempty"`
 	OpenURL        string             `json:"open_url,omitempty"`
 	DMID           string             `json:"dm_id,omitempty"` // Native chat on RPC, inbox conversation ID on HTTP.
+}
+
+type LarkProfileText struct {
+	Text string `json:"text"`
+	URL  string `json:"url,omitempty"`
 }
 
 type LarkProfileLeader struct {

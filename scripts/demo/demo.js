@@ -1447,8 +1447,12 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
   const demoProfile = (english) => ({
     name: english ? "Si Li" : demoDM.name, avatar: english ? face("#0f766e", "L") : demoDM.avatar, cover: demoCover,
     status: english ? "In a meeting" : "会议中", medal: english ? "Collaboration award" : "协作之星",
-    signature: english ? "Ship the API and its docs together." : "把接口和文档一起交付。",
-    signature_label: english ? "API spec" : "接口规范", signature_url: "https://example.invalid/spec",
+    signature_parts: [
+      { text: english ? "Read the " : "阅读" },
+      { text: english ? "API spec" : "接口规范", url: "https://example.invalid/spec" },
+      { text: english ? ", then check https://example.invalid/updates.\n" : "，更新见 https://example.invalid/updates。\n" },
+      { text: "https://example.invalid/releases/preview/changes-for-the-next-version-of-the-service" },
+    ],
     department: english ? "Product Engineering" : "产品技术", employee_type: english ? "Employee" : "正式员工",
     email: "li.si@example.invalid", city: english ? "Shanghai" : "上海",
     leader: { id: "42", name: english ? "Example Manager" : "示例负责人" }, open_url: "https://example.invalid/chat",

@@ -71,11 +71,12 @@
     };
   }
 
-  function href(value) {
-    if (typeof value !== "string" || !/^https:\/\//i.test(value) || /[\s\u0000-\u001f\u007f]/.test(value)) return "";
+  function href(value, allowHTTP = false) {
+    if (typeof value !== "string" || !/^https?:\/\/[^/]/i.test(value) || /[\\\s\u0000-\u001f\u007f]/.test(value)) return "";
     try {
       const url = new URL(value);
-      return url.protocol === "https:" && url.hostname && !url.username && !url.password ? url.href : "";
+      const allowed = url.protocol === "https:" || (allowHTTP && url.protocol === "http:");
+      return allowed && url.hostname && !url.username && !url.password ? url.href : "";
     } catch {
       return "";
     }
@@ -86,8 +87,8 @@
       aria-label="${esc(label)}" title="${esc(label)}">${icon(glyph)}</button>`;
     const button = (action, label, glyph, style = "ghost small") => `<button type="button" class="btn ${style}"
       data-profile-action="${action}">${icon(glyph)}${esc(label)}</button>`;
-    const link = (value, label, style = "profile-link", glyph = "") => {
-      const url = href(value);
+    const link = (value, label, style = "profile-link", glyph = "", allowHTTP = false) => {
+      const url = href(value, allowHTTP);
       return url && label ? `<a class="${style}" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${glyph ? icon(glyph) : ""}${esc(label)}</a>` : "";
     };
     const field = (title, value, controls = "") => value ? `<div class="profile-field"><dt>${esc(title)}</dt>
@@ -99,8 +100,13 @@
       p.status && `<span class="pill info">${esc(p.status)}</span>`,
       p.medal && `<span class="pill plain">${esc(p.medal)}</span>`,
     ].filter(Boolean).join("") : "";
-    const signatureLink = link(p.signature_url, p.signature_label);
-    const signature = p.signature || signatureLink ? `<p class="profile-signature">${esc(p.signature || "")}${signatureLink ? " " + signatureLink : ""}</p>` : "";
+    const signatureLinkClass = "profile-signature-link";
+    const plain = (value) => window.duomuInboxMessage.plainText(value, { email: true, linkClass: signatureLinkClass });
+    const legacyLink = link(p.signature_url, p.signature_label, signatureLinkClass);
+    const signatureText = p.signature_parts?.length
+      ? p.signature_parts.map(({ text, url }) => url ? link(url, text, signatureLinkClass, "", true) || esc(text) : plain(text)).join("")
+      : plain(p.signature) + (legacyLink ? (p.signature ? " " : "") + legacyLink : "");
+    const signature = signatureText ? `<p class="profile-signature">${signatureText}</p>` : "";
     const fields = ready ? [
       field(tx("profile.department", "所属部门"), esc(p.department || "")),
       field(tx("profile.leader", "直属上级"), p.leader?.id ?

@@ -37,10 +37,11 @@ func TestInboxLarkProfileSourcesAndProjection(t *testing.T) {
 			return nil, err
 		}
 		requests <- fields
-		return extproto.InboxLarkActionResult{Profile: &extproto.LarkUserProfile{
-			Name: "示例甲", Avatar: "https://example.invalid/avatar.png", Cover: "http://example.invalid/cover.png",
-			Leader: &extproto.LarkProfileLeader{ID: "42", Name: "示例乙"}, DMID: "11",
-		}}, nil
+		return json.RawMessage(`{"profile":{
+			"name":"示例甲","avatar":"https://example.invalid/avatar.png","cover":"http://example.invalid/cover.png",
+			"leader":{"id":"42","name":"示例乙"},"dm_id":"11",
+			"signature_parts":[{"text":"读 "},{"text":"接口规范","url":"https://example.invalid/spec"}]
+		}}`), nil
 	}, nil)
 	go host.Serve(t.Context())
 	go peer.Serve(t.Context())
@@ -91,6 +92,9 @@ func TestInboxLarkProfileSourcesAndProjection(t *testing.T) {
 	if group.Header().Get("Cache-Control") != "no-store" || p == nil || p.DMID != "larkx:11" ||
 		p.Cover != "" || !strings.HasPrefix(p.Avatar, "/api/inbox/avatar?") {
 		t.Fatalf("profile projection: %+v", p)
+	}
+	if !strings.Contains(group.Body.String(), `"signature_parts":[{"text":"读 "},{"text":"接口规范","url":"https://example.invalid/spec"}]`) {
+		t.Fatal("ordered signature parts missing from profile response")
 	}
 	dm := post(`{"action":"get_user_profile","id":"larkx:11"}`, http.StatusOK)
 	if req := <-requests; req["lang"] != nil {

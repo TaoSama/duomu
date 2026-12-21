@@ -25,6 +25,39 @@ class UserProfileTest(unittest.TestCase):
         self.now = 100
         self.cards = ProfileCards(self.fetch, clock=lambda: self.now)
 
+    def test_signature_keeps_all_plain_links_and_separators(self):
+        value = "https://example.invalid/a\u200b | http://example.invalid/b\u200b | mail@example.invalid"
+        reply = {"profile": {"userInfo": {"showDescription": True}}, "chatter": {"description": value}}
+        result = project_profile(reply, "41", "zh_cn", lambda _: "", self.now)
+        self.assertEqual(result, {"signature": value})
+
+    def test_signature_projects_localized_titled_links_and_respects_visibility(self):
+        reply = {
+            "profile": {"userInfo": {"showDescription": True}},
+            "chatter": {"description": "Fallback", "i18nDescriptions": {
+                "zh-cn": "读 [接口 <规范>](https://example.invalid/spec_(v2)) ｜ [无效](javascript:alert(1))",
+                "en-us": "[API spec](http://example.invalid/spec) or mail@example.invalid",
+            }},
+        }
+        zh = project_profile(reply, "41", "zh_cn", lambda _: "", self.now)
+        self.assertEqual(zh["signature_parts"], [
+            {"text": "读 "}, {"text": "接口 <规范>", "url": "https://example.invalid/spec_(v2)"},
+            {"text": " ｜ "}, {"text": "无效"},
+        ])
+        self.assertEqual(zh["signature"], "读 接口 <规范> ｜ 无效")
+        en = project_profile(reply, "41", "en_us", lambda _: "", self.now)
+        self.assertEqual(en["signature_parts"], [
+            {"text": "API spec", "url": "http://example.invalid/spec"},
+            {"text": " or mail@example.invalid"},
+        ])
+        reply["profile"]["userInfo"]["showDescription"] = False
+        self.assertEqual(project_profile(reply, "41", "en_us", lambda _: "", self.now), {})
+
+    def test_trailing_url_stays_with_the_original_text(self):
+        value = "Read https://example.invalid/spec"
+        reply = {"profile": {"userInfo": {"showDescription": True}}, "chatter": {"description": value}}
+        self.assertEqual(project_profile(reply, "41", "en_us", lambda _: "", self.now), {"signature": value})
+
     def test_reuses_profile_until_expiry(self):
         expected = {"name": "示例甲", "email": "alpha@example.invalid", "leader": {"id": "42", "name": "示例乙"}}
         self.assertEqual(self.cards.get("41", "zh_cn"), expected)

@@ -27,7 +27,7 @@ PROFILE_FIELD_DEPARTMENT = 100
 PROFILE_CTA_CHAT = 10
 PROFILE_LOCALES = {"zh": "zh_cn", "en": "en_us"}
 PROFILE_WORK_STATUS = {1: ("休假中", "On leave"), 2: ("会议中", "In a meeting")}
-HTTPS_IN_TEXT = re.compile(r"https://[^\s<>]+")
+SIGNATURE_LINK = re.compile(r"\[([^\[\]\r\n]+)\]\(((?:[^\s()]|\([^\s()]*\))+)\)")
 
 # Stable field keys where available, with localized names for legacy custom fields.
 FIELD_NAMES = {
@@ -81,14 +81,17 @@ def local_text(value, locale):
     return text(value) or translated_text(mapped, locale) or text(d.get("defaultVal") or d.get("default_val"))
 
 
-def safe_url(value):
-    if not isinstance(value, str) or len(value) > 4096 or not value.lower().startswith("https://"):
+def safe_url(value, *, allow_http=False):
+    schemes = ("https", "http") if allow_http else ("https",)
+    if not isinstance(value, str) or len(value) > 4096 or "\\" in value:
+        return ""
+    if not any(value.lower().startswith(scheme + "://") for scheme in schemes):
         return ""
     if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value):
         return ""
     try:
         parsed = urlsplit(value)
-        if parsed.scheme == "https" and parsed.hostname and parsed.username is None and parsed.password is None:
+        if parsed.scheme in schemes and parsed.hostname and parsed.username is None and parsed.password is None:
             return value
     except ValueError:
         # A malformed, optional field should not obscure the rest of the card.
@@ -190,12 +193,25 @@ def add_signature(out, raw):
     signature = text(raw)
     if not signature:
         return
-    # A trailing HTTPS link can be opened independently of the signature text.
-    match = HTTPS_IN_TEXT.search(signature)
-    if match and match.end() == len(signature) and (target := safe_url(match.group())):
-        out.update(signature=signature[:match.start()].rstrip(), signature_url=target, signature_label=target)
-    else:
-        out["signature"] = signature
+    # Feishu returns a string. Keep plain text intact, and preserve labels when
+    # the author writes an explicit Markdown link.
+    parts = []
+    end = 0
+    for match in SIGNATURE_LINK.finditer(signature):
+        if match.start() > end:
+            parts.append({"text": signature[end:match.start()]})
+        label, raw_url = match.groups()
+        part = {"text": label}
+        if target := safe_url(raw_url, allow_http=True):
+            part["url"] = target
+        parts.append(part)
+        end = match.end()
+    if parts:
+        if end < len(signature):
+            parts.append({"text": signature[end:]})
+        out["signature_parts"] = parts
+        signature = "".join(part["text"] for part in parts)
+    out["signature"] = signature
 
 
 def add_actions(out, ctas):

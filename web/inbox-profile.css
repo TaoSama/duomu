@@ -21,7 +21,9 @@
 .profile-controls { display: flex; gap: 2px; }
 .inbox-profile .icon-btn { flex: none; width: var(--seg-h); height: var(--seg-h); }
 .inbox-profile .icon-btn > svg { width: 16px; height: 16px; }
-.profile-signature { margin: 12px 0; color: var(--t-secondary); font-size: var(--fs-meta); line-height: var(--lh-ui); overflow-wrap: anywhere; white-space: pre-line; }
+.profile-signature { margin: 12px 0; color: var(--t-secondary); font-size: var(--fs-meta); line-height: var(--lh-ui); overflow-wrap: anywhere; white-space: pre-wrap; }
+.profile-signature-link { color: var(--info); text-decoration: underline; text-underline-offset: 2px; }
+.profile-signature-link:hover { text-decoration-thickness: 2px; }
 
 .profile-fields { margin: 12px 0 0; padding: 3px 0; border-top: var(--bw) solid var(--line); }
 .profile-field {

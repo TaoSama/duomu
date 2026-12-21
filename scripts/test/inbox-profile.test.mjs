@@ -9,7 +9,7 @@ function fixture({ fail = false } = {}) {
     document: { addEventListener() {} },
     URL,
   };
-  for (const file of ["i18n.js", "i18n-inbox.js", "inbox-profile.js"]) {
+  for (const file of ["i18n.js", "i18n-inbox.js", "markdown.js", "inbox-message.js", "inbox-profile.js"]) {
     vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), ctx);
   }
   const calls = [], copied = [];
@@ -26,7 +26,7 @@ function fixture({ fail = false } = {}) {
     async copy(address) { copied.push(address); return true; },
     change() {},
   });
-  return { api, model, calls, copied, i18n: ctx.DuomuI18n };
+  return { api, model, calls, copied, i18n: ctx.DuomuI18n, esc: ctx.window.duomuMarkdown.esc };
 }
 
 test("only the Lark DM header and verified group senders offer an avatar trigger", () => {
@@ -142,4 +142,43 @@ test("profile requests follow the UI language and a switch refreshes the open ma
   model.close();
   i18n.setLang("zh");
   assert.equal(calls.length, 3);
+});
+
+test("signatures linkify mixed text, zero-width separators, and emails while escaping HTML", () => {
+  const { api, esc } = fixture();
+  const html = api.render({ status: "ready", profile: {
+    signature: "看 HTTPS://example.invalid/a?x=1&y=2\u200b｜http://example.invalid/b。 联系 mail@example.invalid <img onerror=alert(1)>",
+  } }, esc);
+  assert.equal((html.match(/target="_blank" rel="noopener noreferrer"/g) || []).length, 3);
+  assert.match(html, /href="https:\/\/example\.invalid\/a\?x=1&amp;y=2"/);
+  assert.match(html, /href="http:\/\/example\.invalid\/b"[^>]*>http:\/\/example\.invalid\/b<\/a>。/);
+  assert.match(html, /href="mailto:mail@example\.invalid"/);
+  assert.match(html, /&lt;img onerror=alert\(1\)&gt;/);
+  assert.doesNotMatch(html, /<img/);
+});
+
+test("titled signature links preserve order, escape labels, and reject unsafe targets", () => {
+  const { api, esc, i18n } = fixture();
+  const render = () => api.render({ status: "ready", profile: {
+    signature: "Legacy fallback", signature_url: "https://example.invalid/legacy", signature_label: "Legacy link",
+    signature_parts: [
+      { text: "Read " }, { text: "<API spec>", url: "https://example.invalid/spec" },
+      { text: " then " }, { text: "<unsafe>", url: "javascript:alert(1)" },
+      { text: " data ", url: "data:text/html,example" },
+      { text: " script ", url: "vbscript:example" },
+      { text: " malformed ", url: "https:///example.invalid/malformed" },
+      { text: " credential ", url: "https://user@example.invalid/private" },
+      { text: " or http://example.invalid/public." },
+    ],
+    department: "Example Dept",
+  } }, esc);
+  for (const [lang, label] of [["zh", "所属部门"], ["en", "Department"]]) {
+    i18n.setLang(lang);
+    const html = render();
+    assert.match(html, /Read <a [^>]*href="https:\/\/example\.invalid\/spec"[^>]*>&lt;API spec&gt;<\/a> then &lt;unsafe&gt;/);
+    assert.match(html, /href="http:\/\/example\.invalid\/public"/);
+    assert.equal((html.match(/target="_blank" rel="noopener noreferrer"/g) || []).length, 2);
+    assert.doesNotMatch(html, /javascript:|data:text|vbscript:|href="[^"]*malformed|user@example|<unsafe>|Legacy/);
+    assert.ok(html.includes(label));
+  }
 });
