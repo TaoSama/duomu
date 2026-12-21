@@ -67,7 +67,7 @@ class SyncKeepAliveService : Service() {
             ?: NO_KEEPALIVE_ATTEMPT_TOKEN
         val runtime = binding() ?: run {
             stoppedIntentionally = true
-            stopSelf()
+            stopSelf(startId)
             return START_NOT_STICKY
         }
         if (!runtime.canAcceptKeepAliveAttempt(attemptToken)) {
@@ -103,7 +103,7 @@ class SyncKeepAliveService : Service() {
             reconcileJob?.cancel()
             if (runtime.isReady) {
                 if (!runtime.shouldKeepAliveRunning()) {
-                    stopSelfAndClear(runtime, attemptToken)
+                    stopSelfAndClear(runtime, attemptToken, startId)
                     return START_NOT_STICKY
                 }
             } else {
@@ -117,9 +117,9 @@ class SyncKeepAliveService : Service() {
                         Log.w(TAG, "Timed out waiting for CompanionRuntime restore; scheduling WorkManager retry and stopping keep-alive service")
                         runCatching { onRestoreTimeout() }
                             .onFailure { Log.w(TAG, "Could not schedule keep-alive retry", it) }
-                        stopSelfAndClear(runtime, attemptToken)
+                        stopSelfAndClear(runtime, attemptToken, startId)
                     } else if (!runtime.shouldKeepAliveRunning()) {
-                        stopSelfAndClear(runtime, attemptToken)
+                        stopSelfAndClear(runtime, attemptToken, startId)
                     }
                 }
             }
@@ -141,7 +141,7 @@ class SyncKeepAliveService : Service() {
             }
             stoppedIntentionally = true
             hasPromotedForeground = false
-            stopSelf()
+            stopSelf(startId)
             START_NOT_STICKY
         }
     }
@@ -165,12 +165,12 @@ class SyncKeepAliveService : Service() {
         super.onDestroy()
     }
 
-    private fun stopSelfAndClear(runtime: KeepAliveRuntimeBinding, attemptToken: Long) {
+    private fun stopSelfAndClear(runtime: KeepAliveRuntimeBinding, attemptToken: Long, startId: Int) {
         stoppedIntentionally = true
         hasPromotedForeground = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         runtime.onKeepAliveForegroundChanged(false, attemptToken)
-        stopSelf()
+        stopSelf(startId)
     }
 
     private companion object {

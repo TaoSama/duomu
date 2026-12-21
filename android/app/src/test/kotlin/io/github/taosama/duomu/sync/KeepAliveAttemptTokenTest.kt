@@ -196,4 +196,106 @@ class KeepAliveAttemptTokenTest {
         assertEquals("stale null intent must not schedule duplicate retry while explicit start is pending", 0, retrySchedules)
         assertTrue("explicit start token=1 must remain valid and undisturbed", controller.isCurrentAttempt(1L))
     }
+
+    /**
+     * R4 P1-1: Cold sticky command A (0L) passes eligibility while the controller is idle, then
+     * explicit start B (1L) is enqueued on a background thread before A's foreground promotion
+     * throws. Failure cleanup must stop only A's own startId so Android does not cancel queued B.
+     */
+    @Test
+    fun coldStickyFailureStopsOnlyOwnStartIdWhenExplicitStartQueuesDuringPromotion() {
+        val queuedIntents = Collections.synchronizedList(mutableListOf<Intent>())
+        val aEnteredPromotion = CountDownLatch(1)
+        val bQueued = CountDownLatch(1)
+        val bFinished = CountDownLatch(1)
+
+        val controller = KeepAliveController(
+            context = app,
+            starter = { _, intent ->
+                queuedIntents += Intent(intent)
+                bQueued.countDown()
+            },
+            stopper = { _, _ -> },
+        )
+
+        val threadB = Thread {
+            try {
+                assertTrue(aEnteredPromotion.await(5, TimeUnit.SECONDS))
+                assertTrue(controller.sync(keepAliveEnabled = true, paired = true, scope = "scope-b"))
+            } finally {
+                bFinished.countDown()
+            }
+        }
+        threadB.start()
+
+        var failColdSticky = true
+        val binding = ControllerBackedBinding(
+            controller = controller,
+            notificationProvider = {
+                if (failColdSticky) {
+                    aEnteredPromotion.countDown()
+                    assertTrue(bQueued.await(5, TimeUnit.SECONDS))
+                    throw SecurityException("simulated cold sticky startForeground rejection after B queued")
+                }
+                barNotification()
+            },
+            readyDeferred = CompletableDeferred(Unit),
+            keepRunning = true,
+        )
+        val serviceController = Robolectric.buildService(SyncKeepAliveService::class.java)
+        val service = serviceController.get()
+        var retrySchedules = 0
+        service.bindingOverride = binding
+        service.onStartFailed = { retrySchedules++ }
+        serviceController.create()
+
+        val mode = service.onStartCommand(null, 0, 41)
+        assertTrue(bFinished.await(5, TimeUnit.SECONDS))
+
+        val shadow = Shadows.shadowOf(service)
+        assertEquals(Service.START_NOT_STICKY, mode)
+        assertTrue(shadow.isStoppedBySelf)
+        assertEquals(
+            "stale cold sticky failure must stop only its own startId so queued B is not cancelled",
+            41,
+            shadow.stopSelfId,
+        )
+        assertEquals("superseded cold sticky failure must not schedule retry", 0, retrySchedules)
+        assertEquals(1, queuedIntents.size)
+        val tokenB = queuedIntents[0].getLongExtra(EXTRA_KEEPALIVE_ATTEMPT_TOKEN, NO_KEEPALIVE_ATTEMPT_TOKEN)
+        assertEquals(1L, tokenB)
+        assertTrue("explicit start B must remain current in controller", controller.isCurrentAttempt(tokenB))
+        assertFalse(controller.running.value)
+
+        // When Android subsequently delivers queued B (startId=42), promotion succeeds cleanly.
+        failColdSticky = false
+        assertEquals(Service.START_STICKY, service.onStartCommand(queuedIntents[0], 0, 42))
+        assertTrue("queued explicit start B must promote cleanly", controller.running.value)
+    }
+
+    /** Stopping after ready-check sees disabled/unpaired must also pass startId, not bare stopSelf(). */
+    @Test
+    fun readyDisabledStopPassesOwnStartId() {
+        val controller = KeepAliveController(
+            context = app,
+            starter = { _, _ -> },
+            stopper = { _, _ -> },
+        )
+        val binding = ControllerBackedBinding(
+            controller = controller,
+            notificationProvider = ::barNotification,
+            readyDeferred = CompletableDeferred(Unit),
+            keepRunning = false,
+        )
+        val serviceController = Robolectric.buildService(SyncKeepAliveService::class.java)
+        val service = serviceController.get()
+        service.bindingOverride = binding
+        serviceController.create()
+
+        val mode = service.onStartCommand(null, 0, 53)
+        val shadow = Shadows.shadowOf(service)
+        assertEquals(Service.START_NOT_STICKY, mode)
+        assertTrue(shadow.isStoppedBySelf)
+        assertEquals("stopSelfAndClear must stop only its own startId", 53, shadow.stopSelfId)
+    }
 }
