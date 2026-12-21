@@ -29,7 +29,7 @@ duomuApp.register(function* (shared) {
   dialog.innerHTML = `<div class="sheet-handle" aria-hidden="true"></div>
     <header class="sheet-head"><h3 id="prompt-result-sheet-title"></h3>
       <button type="button" class="icon-btn" data-preview-action="close">${shared.ico("x")}</button></header>
-    <div class="sheet-body session-markdown" aria-live="polite"></div>
+    <div class="sheet-body session-markdown msg" aria-live="polite"></div>
     <footer class="sheet-foot"></footer>`;
   document.body.append(dialog);
   const heading = dialog.querySelector("h3"), body = dialog.querySelector(".sheet-body");
@@ -78,7 +78,8 @@ duomuApp.register(function* (shared) {
         return model.composerActions(kind, model.failed(kind, { entries, router: shared.sup?.router }));
       }
       case "topic":
-        return model.composerActions(kind, model.failed(kind, { entries: shared.topicReaderEntries }));
+        return shared.topicReaderName
+          ? model.composerActions(kind, model.failed(kind, { entries: shared.topicReaderEntries })) : [];
       case "ext": {
         const ext = shared.ext.find((e) => e.id === shared.extCur);
         if (!ext?.can_send) return [];
@@ -102,11 +103,10 @@ duomuApp.register(function* (shared) {
     const on = enabled();
     document.documentElement.classList.toggle("prompt-buttons-off", !on);
     if (preview && (!on || !isCurrent(preview.context))) close();
-    if (!on) return;
-    const kinds = [viewKind[shared.view], shared.topicReaderName && "topic"].filter(Boolean);
+    const kinds = [on && viewKind[shared.view], "topic"].filter(Boolean);
     for (const kind of kinds) {
       const form = formOf(kind);
-      const actions = dockActions(kind);
+      const actions = on ? dockActions(kind) : [];
       const signature = actions.map((id) => model.label(id)).join("|");
       if (form.dataset.promptButtons === signature) continue;
       form.dataset.promptButtons = signature;
@@ -205,7 +205,7 @@ duomuApp.register(function* (shared) {
     body.setAttribute("aria-busy", "true");
     try {
       const payload = shared.asideRequestBody({ quote: run.quote, history: [] }, run.question);
-      const { reply } = await shared.api("/api/super/aside", { body: { ...payload, preview: true }, signal: request.signal });
+      const { reply } = await shared.api("/api/super/aside", { body: { ...payload, preview: true }, signal: request.signal, hub: false });
       if (preview !== run || !dialog.open || !isCurrent(run.context)) return;
       run.reply = reply;
       renderReady(run);
@@ -247,12 +247,13 @@ duomuApp.register(function* (shared) {
     if (kind === "super" || kind === "topic") {
       const id = button.closest("[data-id]")?.dataset.id;
       const entries = kind === "topic" ? shared.topicReaderEntries : shared.chatEntries();
-      return entries.find((e) => e.id === id)?.text || "";
+      return model.stripPlanMarker(entries.find((e) => e.id === id)?.text || "");
     }
     const msg = button.closest(".ext-msg-wrap")?.querySelector(".msg");
     if (!msg) return "";
     const id = msg.dataset.id;
-    return shared.threadMsgs(thread).find((m) => shared.nonMainShare.virtualId(m) === id)?.text || "";
+    const text = shared.threadMsgs(thread).find((m) => shared.nonMainShare.virtualId(m) === id)?.text || "";
+    return model.stripPlanMarker(text);
   }
 
   document.addEventListener("click", (event) => {
@@ -264,12 +265,16 @@ duomuApp.register(function* (shared) {
     const runKind = shared.topicReaderName ? "topic" : "super";
     const kind = Object.keys(forms).find((key) => form?.matches(forms[key]))
       || ({ "super-thread": "super", "run-thread": runKind, thread: "pane", "x-thread": "ext" })[thread?.id];
-    const code = button.closest(".md-code")?.querySelector("code");
     const inbox = button.closest(".conv-cbox")?.querySelector("[data-conv-input], [data-gh-input]");
-    const inboxCard = inbox?.closest(".conv-card");
-    const excerpt = inboxCard && [...inboxCard.querySelectorAll(".conv-bubble, .gh-body .msg, .gh-tl-body")]
-      .slice(-12).map((node) => node.textContent.trim()).filter(Boolean).join("\n\n");
-    const quote = code?.textContent ?? (thread ? messageSource(button, thread, kind) : excerpt || "");
+    let quote = "";
+    if (model.presets[id].mode === "preview") {
+      const code = button.closest(".md-code")?.querySelector("code");
+      const inboxCard = inbox?.closest(".conv-card");
+      if (code) quote = code.textContent;
+      else if (thread) quote = messageSource(button, thread, kind);
+      else if (inboxCard) quote = [...inboxCard.querySelectorAll(".conv-bubble, .gh-body .msg, .gh-tl-body")]
+        .slice(-12).map((node) => node.textContent.trim()).filter(Boolean).join("\n\n");
+    }
     void act(id, quote, kind, inbox).catch((err) => shared.toast(err.message, "attn"));
   });
 

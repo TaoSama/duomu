@@ -24,7 +24,7 @@ duomuApp.register(function* (shared) {
       return `<button type="button" ${attrs} aria-label="${label}" title="${label}">${shared.ico(icon)}<span>${label}</span></button>`;
     };
     const toMain = kind && kind !== "super"
-      ? action("data-quote-to-collie", "quote", "chat.quoteToMain", "引用到 Duomu 主会话") : "";
+      ? action("data-quote-to-collie", "arrow-up-right", "chat.quoteToMain", "引用到 Duomu 主会话") : "";
     // Main chat and topic rows both carry a durable entry ID.
     const bmSave = globalThis.DuomuI18n?.t("bm.save") ?? "存为书签";
     const bmShort = globalThis.DuomuI18n?.t("bm.saveShort") ?? "书签";

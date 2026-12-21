@@ -395,7 +395,7 @@ test("topic toolbar renders the shared icons and full labels in action order", (
   ]), [
     ["data-copy-fragment", "copy", ["复制"]],
     ['class="q-main"', "quote", ["引用到输入框"]],
-    ["data-quote-to-collie", "quote", ["引用到 Duomu 主会话"]],
+    ["data-quote-to-collie", "arrow-up-right", ["引用到 Duomu 主会话"]],
     ["data-bm-selection", "bookmark-plus", ["存为书签", "书签"]],
     ["data-aside", "message-circle", ["侧边聊天"]],
   ]);

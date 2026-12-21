@@ -13,7 +13,7 @@ before(async () => {
 after(async () => { await browser?.close(); });
 
 async function withPage(opts, run) {
-  const { width = 1440, height = 900, mobile = false, hash = "#/collie" } = opts;
+  const { width = 1440, height = 900, mobile = false, hash = "#/collie", withHub = false } = opts;
   const context = await browser.newContext({
     viewport: { width, height }, isMobile: mobile, hasTouch: mobile,
     locale: "zh-CN", deviceScaleFactor: 2, serviceWorkers: "block",
@@ -24,7 +24,7 @@ async function withPage(opts, run) {
     const page = await context.newPage();
     page.on("pageerror", (err) => errors.push(err.message));
     page.setDefaultTimeout(8000);
-    await page.addInitScript(demoHooks);
+    await page.addInitScript(demoHooks, { withHub });
     await page.goto("http://collie-test.local/" + hash);
     await run(page);
     assert.deepEqual(errors, []);
@@ -159,7 +159,7 @@ test("message and selection compare open isolated RichText previews", { skip: !p
     assert.equal(await page.inputValue("#super-input"), existingDraft);
   }));
 
-function demoHooks() {
+function demoHooks({ withHub }) {
   window.promptTestStreams = [];
   window.promptTestRequests = [];
   let fetcher = window.fetch;
@@ -167,8 +167,12 @@ function demoHooks() {
     configurable: true, get: () => fetcher,
     set(fn) {
       fetcher = (input, init) => {
+        const url = new URL(input, location.href);
+        if (withHub && url.pathname === "/api/hubs") {
+          return Promise.resolve(Response.json({ hubs: [{ key: "secondary", url: "http://secondary.invalid", name: "Secondary" }] }));
+        }
         if (init?.method === "POST" && typeof init.body === "string") {
-          window.promptTestRequests.push({ path: new URL(input, location.href).pathname, body: JSON.parse(init.body) });
+          window.promptTestRequests.push({ origin: url.origin, path: url.pathname, body: JSON.parse(init.body) });
         }
         return fn(input, init);
       };
@@ -187,6 +191,122 @@ function demoHooks() {
     },
   });
 }
+
+async function addAssistantEntry(page, text) {
+  await page.locator("#super-thread .msg.assistant").first().waitFor();
+  const id = "e90001";
+  await page.evaluate(async ({ id, text }) => {
+    const snapshot = await (await fetch("/api/super")).json();
+    const source = window.promptTestStreams.find((stream) => stream.path === "/api/events" && stream.readyState === 1);
+    const entry = { id, role: "collie", at: new Date().toISOString(), text };
+    source.emit("super", { ...snapshot, pending: [], entries: [...snapshot.entries, entry] });
+  }, { id, text });
+  return page.locator('#super-thread .msg[data-id="e90001"]');
+}
+
+test("R1: RichText preview inherits message styling", { skip: !playwright }, () =>
+  withPage({}, async (page) => {
+    const msg = page.locator("#super-thread .msg.assistant:has(.chat-quote-body p)").last();
+    await msg.hover();
+    await page.evaluate(() => {
+      const fetchDemo = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        if (input !== "/api/super/aside") return fetchDemo(input, init);
+        return Promise.resolve(Response.json({ reply: [
+          "> [!TIP]", "> 优先验证方案 A。", "",
+          "```kpi", "已完成 | 1 | 已验证", "```", "",
+          "```timeline", "done | 验证方案 A", "pending | 复核方案 B", "```",
+        ].join("\n") }));
+      };
+    });
+    await msg.getByRole("button", { name: "对比方案" }).click();
+    const sheet = page.locator("dialog.prompt-result-sheet");
+    const tip = sheet.locator('.rich-callout[data-tone="tip"]');
+    assert.equal(await tip.evaluate((node) => getComputedStyle(node).padding), "8px 12px");
+    assert.notEqual(await tip.evaluate((node) => getComputedStyle(node).backgroundColor), "rgba(0, 0, 0, 0)");
+    assert.equal(await sheet.locator(".rich-kpi").evaluate((node) => getComputedStyle(node).display), "grid");
+    assert.equal(await sheet.locator(".rich-timeline").evaluate((node) => getComputedStyle(node).listStyleType), "none");
+  }));
+
+test("R1: compare stays on the current hub and preserves the selected text", { skip: !playwright }, () =>
+  withPage({ withHub: true }, async (page) => {
+    const quote = "这里保留 !secondary 和 %21secondary 原文。";
+    await page.waitForFunction(() => window.promptTestStreams.some((stream) => stream.url.includes("secondary.invalid")));
+    const paragraph = page.locator("#super-thread .msg.assistant .chat-quote-body p").last();
+    await paragraph.evaluate((node, text) => { node.textContent = text; }, quote);
+    await selectMessage(paragraph);
+    await action(page, ".chat-quote-bar", "对比方案").click();
+    await page.locator("dialog.prompt-result-sheet .rich-table").waitFor();
+    const request = await page.evaluate(() => window.promptTestRequests.find((item) => item.path === "/api/super/aside"));
+    assert.equal(request.origin, "http://collie-test.local");
+    assert.equal(request.body.quote, quote);
+  }));
+
+test("R1: closing or replacing a topic clears its shortcuts from the reply composer", { skip: !playwright }, () =>
+  withPage({}, async (page) => {
+    const topic = page.locator("#super-thread [data-pt-open]").last();
+    const dock = page.locator("#run-composer .prompt-buttons-dock");
+    await topic.waitFor();
+    const root = await page.evaluate(async () => {
+      const say = async (text, re) => {
+        const response = await fetch("/api/super/say", { method: "POST", body: JSON.stringify({ text, re }) });
+        return (await response.json()).entry;
+      };
+      const first = await say("普通回复串");
+      await say("第一条回复", first);
+      await say("第二条回复", first);
+      return first;
+    });
+    const replies = page.locator(`#super-thread [data-run="${root}"]`);
+    await replies.waitFor();
+    await topic.click();
+    await dock.waitFor();
+    await replies.click();
+    await page.locator("#run-view:not(.is-topic) #run-input").waitFor();
+    assert.equal(await dock.count(), 0);
+    await topic.click();
+    await dock.waitFor();
+    await page.locator("#run-view [data-run-close]:visible").click();
+    await page.locator("#app:not(.has-run)").waitFor();
+    assert.equal(await dock.count(), 0);
+  }));
+
+test("R1: plan and review drafts omit the source message and its protocol marker", { skip: !playwright }, () =>
+  withPage({}, async (page) => {
+    const marker = "<!-- duomu:plan.ready -->";
+    const plan = await addAssistantEntry(page, "测试方案正文。\n\n" + marker);
+    await plan.hover();
+    for (const [label, id] of [["按此开工", "start"], ["挑刺复核", "review"]]) {
+      await page.fill("#super-input", "已有草稿");
+      await plan.getByRole("button", { name: label }).click();
+      const expected = await page.evaluate((id) => window.duomuPromptButtons.instruction(id, "super"), id);
+      assert.equal(await page.inputValue("#super-input"), "已有草稿\n\n" + expected);
+    }
+    await plan.getByRole("button", { name: "对比方案" }).click();
+    await page.locator("dialog.prompt-result-sheet .rich-table").waitFor();
+    const source = await page.evaluate(() => window.promptTestRequests.find((r) => r.path === "/api/super/aside").body.quote);
+    assert.equal(source, "测试方案正文。");
+  }));
+
+test("R1: PR blockers append only the prompt to the GitHub task draft", { skip: !playwright }, () =>
+  withPage({ hash: "#/auto/inbox" }, async (page) => {
+    await page.locator('[data-inbox-channel="github"]:visible').first().click();
+    await page.locator('[data-gh-item="example/shop-api/pulls/412"]').click();
+    await page.locator(".gh-body .msg").getByText("订单列表改用游标分页。").waitFor();
+    const latestActivity = await page.locator(".gh-tl-body").last().innerText();
+    await page.locator('[data-gh-mode="collie"]').click();
+    await page.fill("[data-gh-input]", "已有草稿");
+    await page.locator(".gh-card [data-prompt-button=pr]").click();
+    const expected = await page.evaluate(() => window.duomuPromptButtons.instruction("pr", "super"));
+    assert.equal(await page.inputValue("[data-gh-input]"), "已有草稿\n\n" + expected);
+    await page.locator('.gh-card [data-gh="send"]').click();
+    await page.waitForFunction(() => window.promptTestRequests.some((r) => r.path === "/api/super/say"));
+    const sent = await page.evaluate(() => window.promptTestRequests.find((r) => r.path === "/api/super/say").body.text);
+    assert.ok(sent.includes(expected));
+    assert.match(sent, /事项链接：.*\/pull\/412/);
+    assert.match(sent, /状态：open/);
+    assert.equal(sent.split(latestActivity).length, 2);
+  }));
 
 async function externalSignal(page, type, detail) {
   await page.evaluate(({ type, detail }) => {
@@ -249,6 +369,10 @@ for (const width of [1440, 1080, 960, 390]) {
       assert.equal(Math.round(geometry.button.height), mobile ? 44 : 32);
       assert.equal(Math.round(geometry.selectionButton.height), mobile ? 44 : 32);
       if (mobile) {
+        const quoteIcons = await bar.locator(":is(.q-main, [data-quote-to-collie]) svg").evaluateAll((icons) =>
+          icons.map((icon) => icon.innerHTML));
+        assert.equal(quoteIcons.length, 2);
+        assert.notEqual(quoteIcons[0], quoteIcons[1]);
         assert.ok(geometry.selection.bottom <= geometry.composer.top);
         assert.ok(geometry.selection.width <= width);
         assert.ok(geometry.selection.top >= geometry.live.bottom, JSON.stringify(geometry));

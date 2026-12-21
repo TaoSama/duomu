@@ -246,6 +246,7 @@ duomuApp.register(function* (shared) {
     runBox._deferredThreadDraw = false;
     runBox._redraw = null;
     reading = null; readerEntries = []; readerBase = []; readerLoaded = ""; readerSig = "";
+    shared.syncPromptButtons?.();
     pane.classList.remove("is-topic");
     const runComposer = $("#run-composer");
     if (runComposer) runComposer.hidden = false;
