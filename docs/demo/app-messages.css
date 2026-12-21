@@ -371,6 +371,23 @@
 }
 .reply-dismiss svg { width: 13px; height: 13px; flex: none; fill: none; stroke: currentColor; stroke-width: calc(1.9 * var(--stroke)); stroke-linecap: round; }
 .reply-dismiss:hover { background: var(--bg-2); color: var(--fg); }
+.reply-defer {
+  border: var(--bw) solid transparent;
+  color: var(--t-secondary);
+}
+.reply-defer[aria-pressed="true"] {
+  border-color: var(--pin-accent);
+  background: color-mix(in srgb, var(--pin-accent) 8%, var(--bg));
+  color: color-mix(in srgb, var(--pin-accent) 80%, var(--fg));
+}
+.reply-defer[aria-pressed="true"] .pin-body { fill: currentColor; }
+.reply-defer[aria-pressed="true"]:hover {
+  background: color-mix(in srgb, var(--pin-accent) 12%, var(--bg));
+}
+.reply-defer[aria-disabled="true"] { cursor: wait; }
+@media (forced-colors: active) {
+  .reply-defer[aria-pressed="true"] { border-color: Highlight; }
+}
 :is(#super-thread, #run-thread) .say:has(> .msg .reply-opt-write[aria-expanded="true"]) > .msg {
   padding-left: 10px; margin-left: -10px;
   border-left: 2px solid var(--attn);
@@ -410,6 +427,7 @@
   .reply-opt-write .draft-preview { max-width: 136px; }
   .reply-opt.reply-opt-delegate { padding: 8px 12px; }
   .reply-dismiss { min-block-size: 44px; min-inline-size: 44px; padding: 8px 12px; }
+  .reply-defer { font-size: var(--fs-body); }
 }
 @media (prefers-reduced-motion: reduce) {
   .reply-opt, .reply-opt-write, .reply-dismiss, .reply-delegate-paw { transition: none; }
@@ -421,7 +439,7 @@
 .reply-check { align-items: center; }
 .reply-ack {
   display: inline-flex; align-items: center; gap: 4px;
-  min-block-size: 27px; min-inline-size: 27px; padding: 3px 10px 3px 8px;
+  min-block-size: var(--seg-h); min-inline-size: var(--seg-h); padding: 3px 10px 3px 8px;
   border: var(--bw) solid var(--line-2); border-radius: 999px;
   background: transparent; color: var(--t-meta); font-size: var(--fs-small); line-height: calc(var(--lh-ui) - 0.2);
   transition: background .14s, border-color .14s, color .14s, transform .1s;

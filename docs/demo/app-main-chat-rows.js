@@ -12,6 +12,7 @@ duomuApp.register(function* (shared) {
     get chatRowKeys() { return KEYS; },
     get computeTopicDecorations() { return computeTopicDecorations; },
     get patchThreadRows() { return patchThreadRows; },
+    get patchFocusedPinRow() { return patchFocusedPinRow; },
   };
 
   const KEYS = {
@@ -105,6 +106,47 @@ duomuApp.register(function* (shared) {
     }
   }
 
+  // Patch the updated row around the focused pin without detaching its ancestors.
+  function patchFocusedPinRow(previous, fresh) {
+    const pin = document.activeElement;
+    if (!pin?.matches(".reply-defer") || !previous.contains(pin)) return false;
+    const id = CSS.escape(pin.dataset.deferPending || pin.dataset.resumePending);
+    const next = fresh.querySelector(`.reply-defer:is([data-defer-pending="${id}"], [data-resume-pending="${id}"])`);
+    if (!next) return false;
+    const ancestors = [];
+    let current = pin, replacement = next;
+    while (current && replacement && current.tagName === replacement.tagName) {
+      ancestors.push([current, replacement]);
+      if (current === previous || replacement === fresh) break;
+      current = current.parentElement;
+      replacement = replacement.parentElement;
+    }
+    if (current !== previous || replacement !== fresh) return false;
+    pin.replaceChildren(...next.childNodes);
+    for (let i = 0; i < ancestors.length; i++) {
+      const [element, incoming] = ancestors[i];
+      for (const { name } of [...element.attributes]) {
+        if (!incoming.hasAttribute(name) && !(element === pin && name === "aria-disabled")) element.removeAttribute(name);
+      }
+      for (const { name, value } of incoming.attributes) {
+        if (element.getAttribute(name) !== value) element.setAttribute(name, value);
+      }
+      if (!i) continue;
+      const [child, nextChild] = ancestors[i - 1];
+      const oldChildren = [...element.childNodes], newChildren = [...incoming.childNodes];
+      const oldIndex = oldChildren.indexOf(child), newIndex = newChildren.indexOf(nextChild);
+      for (const [oldNodes, newNodes, insertBefore] of [
+        [oldChildren.slice(0, oldIndex), newChildren.slice(0, newIndex), child],
+        [oldChildren.slice(oldIndex + 1), newChildren.slice(newIndex + 1), null],
+      ]) {
+        if (oldNodes.length === newNodes.length && oldNodes.every((node, j) => node.isEqualNode(newNodes[j]))) continue;
+        oldNodes.forEach((node) => node.remove());
+        newNodes.forEach((node) => element.insertBefore(node, insertBefore));
+      }
+    }
+    return true;
+  }
+
   // Apply the new row list with node reuse wherever key + signature match.
   // Unchanged nodes stay connected inside the same parent the whole time:
   // detaching a row through a DocumentFragment would reload its sandboxed
@@ -157,6 +199,7 @@ duomuApp.register(function* (shared) {
         if (existing) {
           migrateRichDetails(existing, fresh);
           migrateShowTime(existing, fresh);
+          if (patchFocusedPinRow(existing, fresh)) kept.add(existing);
         }
       }
     }

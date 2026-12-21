@@ -39,7 +39,8 @@ test("parked options stay actionable in the reply view; pane records have no but
   for (const markup of [/data-opt="Accept"/, /data-opt-write="e2"/, /data-delegate="1"/, /data-resume-pending="e2"/, /data-reply-dismiss="e2"/]) {
     assert.match(html, markup);
   }
-  assert.match(render(check, 1), /data-defer-pending="e3"/);
+  assert.match(html, /data-opt-write="e2"[\s\S]*data-delegate="1"[\s\S]*data-reply-dismiss="e2"[\s\S]*data-resume-pending="e2"[^>]*aria-pressed="true"[\s\S]*已钉住/);
+  assert.match(render(check, 1), /data-ack="e3"[\s\S]*data-reply-dismiss="e3"[\s\S]*data-defer-pending="e3"[^>]*aria-pressed="false"[\s\S]*钉住免扰/);
   assert.equal(render(pane, 2), "");
 
   ctx.pendingSays.push({ pending: true, role: "user", text: "Accept", re: { entry: "e2" } });
@@ -60,14 +61,16 @@ test("delayed transfer and undo leave the newer snapshot authoritative", async (
   ctx.toast = (...args) => toasts.push(args);
 
   // The binding can be activated while the page still has a cached snapshot.
-  const button = { dataset: { deferPending: "e20" }, disabled: false };
+  const attrs = new Map();
+  const button = { dataset: { deferPending: "e20" }, setAttribute: attrs.set.bind(attrs), removeAttribute: attrs.delete.bind(attrs) };
   const transferring = deferPending(button);
-  assert.equal(button.disabled, true);
+  assert.equal(attrs.get("aria-disabled"), "true");
+  await deferPending(button);
   assert.deepEqual(calls, [["/api/super/defer-pending", { id: "e20", deferred: true }]]);
   ctx.sup = { pending: [], pinned: [{ id: "e20", deferred: true, regular: true }, { id: "e21" }] };
   resolve({ ok: true });
   await transferring;
-  assert.equal(button.disabled, false);
+  assert.equal(attrs.has("aria-disabled"), false);
   assert.equal(toasts[0][1], "pending-defer-toast");
   assert.equal(toasts[0][2].ms, 5000);
   const undo = toasts[0][2].action.onClick();

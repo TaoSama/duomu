@@ -555,30 +555,38 @@ duomuApp.register(function* (shared) {
   }
   function deferPinButton(id, restore = false, list = false) {
     const t = globalThis.DuomuI18n?.t;
-    const label = restore ? (t?.("chat.deferRestore") ?? "移回待确认") : (t?.("chat.deferPin") ?? "转置顶免提醒");
+    const pin = t?.("chat.deferPin") ?? "钉住免扰";
+    const label = restore ? (t?.("chat.pendingPinned") ?? "已钉住") : pin;
+    const action = restore ? (t?.("chat.deferRestore") ?? "恢复提醒") : pin;
     const cls = list ? "pending-x pending-defer" : "reply-dismiss reply-defer";
-    return `<button type="button" class="${cls}" data-${restore ? "resume-pending" : "defer-pending"}="${shared.esc(id)}" title="${shared.esc(label)}" aria-label="${shared.esc(label)}">${restore ? ICON_X : ICON_PIN}${list ? "" : `<span>${shared.esc(label)}</span>`}</button>`;
+    const aria = list ? `aria-label="${shared.esc(action)}"` : `aria-pressed="${restore}"`;
+    return `<button type="button" class="${cls}" data-${restore ? "resume-pending" : "defer-pending"}="${shared.esc(id)}" title="${shared.esc(action)}" ${aria}>${ICON_PIN}${list ? "" : `<span>${shared.esc(label)}</span>`}</button>`;
   }
 
+  const deferRequests = new Set();
   async function deferPending(button) {
     const id = button.dataset.deferPending || button.dataset.resumePending;
+    if (deferRequests.has(id)) return;
+    deferRequests.add(id);
     const deferred = Boolean(button.dataset.deferPending);
-    button.disabled = true;
+    // Keep native keyboard focus while the server commits the change.
+    button.setAttribute("aria-disabled", "true");
     const request = (value) => shared.api("/api/super/defer-pending", { body: { id, deferred: value } });
     try {
       await request(deferred);
       const t = globalThis.DuomuI18n?.t;
       if (deferred) {
-        shared.toast(t?.("chat.deferred") ?? "已转置顶 · 免提醒", "pending-defer-toast", {
+        shared.toast(t?.("chat.deferred") ?? "已钉住 · 免提醒", "pending-defer-toast", {
           action: { label: t?.("common.undo") ?? "撤销", onClick: () => request(false) }, ms: 5000,
         });
       } else {
-        shared.toast(t?.("chat.deferRestored") ?? "已移回待确认");
+        shared.toast(t?.("chat.deferRestored") ?? "已恢复提醒");
       }
     } catch (err) {
       shared.toast(err.message, "attn");
     } finally {
-      button.disabled = false;
+      deferRequests.delete(id);
+      button.removeAttribute("aria-disabled");
     }
   }
 
@@ -720,7 +728,7 @@ duomuApp.register(function* (shared) {
         const pendRows = [...pend].reverse().map((p) => `<div class="pending-item">
           <button type="button" class="pending-jump" data-goto-pending="${(0, shared.esc)(p.id)}" title="${(0, shared.esc)(p.summary)}">
             <span class="pending-dot"></span>${pinIds.has(p.id) ? `<span class="pending-both-pin" title="${(0, shared.esc)(pinLabel)}">${ICON_PIN}</span>` : ""}<span class="pending-sum">${(0, shared.esc)(p.summary)}</span>${replies.length ? `<span class="pending-time">${(0, shared.esc)(p.options?.length ? (globalThis.DuomuI18n?.t("chat.pleaseChoose") ?? "请选择") : p.check ? (globalThis.DuomuI18n?.t("chat.pleaseCheck") ?? "请查看") : (globalThis.DuomuI18n?.t("chat.pendingShort") ?? "待确认"))}</span>` : ""}<span class="pending-time">${(0, shared.esc)((0, shared.sepTime)(p.at))}</span>
-          </button>${p.options?.length || p.check ? deferPinButton(p.id, false, true) : ""}${dismissButton(p)}
+          </button>${dismissButton(p)}${p.options?.length || p.check ? deferPinButton(p.id, false, true) : ""}
         </div>`);
         const pinRows = [...pinsOnly].reverse().map((p) => {
           const ps = pinDisplaySummary(p);

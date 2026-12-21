@@ -350,8 +350,8 @@
   }
 
   const threadMarkup = new WeakMap();
-  function replaceThread(thread, html) {
-    if (!html.includes('data-rich-card="') && !html.includes('class="rich-details"') && !html.includes('class="md-code-fold"')) {
+  function replaceThread(thread, html, focused = null) {
+    if (!focused && !html.includes('data-rich-card="') && !html.includes('class="rich-details"') && !html.includes('class="md-code-fold"')) {
       thread.innerHTML = html;
       return;
     }
@@ -366,10 +366,18 @@
       if (saved) current.set(saved.id, { row, index, markup: saved.markup });
     });
 
+    const focusedIndex = focused ? [...thread.children].indexOf(focused.row) : -1;
     let lastKept = -1;
     const kept = new Set();
     const nodes = [...template.content.childNodes].map((row) => {
       if (row.nodeType !== Node.ELEMENT_NODE || !row.matches(".say")) return row;
+      const focusMarkup = focusedIndex > lastKept ? row.outerHTML : "";
+      if (focusMarkup && focused.patch(focused.row, row)) {
+        lastKept = focusedIndex;
+        kept.add(focused.row);
+        threadMarkup.set(focused.row, { id: focused.row.querySelector(".msg[data-id]").dataset.id, markup: focusMarkup });
+        return focused.row;
+      }
       const msg = row.querySelector(".msg[data-id]:has([data-rich-card], .rich-details, .md-code-fold)");
       const id = msg?.dataset.id;
       if (!id) return row;

@@ -70,6 +70,7 @@
   display: flex; align-items: center; min-width: 0; border-radius: calc(11px * var(--round));
 }
 .pending-bar {
+  --chat-banner-height: var(--btn-h);
   height: var(--chat-banner-height);
   border: var(--bw) solid color-mix(in srgb, var(--attn) 28%, var(--line-2));
   background: color-mix(in srgb, var(--attn) 6%, var(--bg)); box-shadow: var(--shadow-sm);
@@ -477,8 +478,12 @@ a.pending-jump { padding-right: 10px; }
 .pending-wrap .pending-defer {
   width: var(--seg-h); height: var(--seg-h); align-self: center;
 }
-.pending-defer[data-defer-pending]:hover { color: var(--pin); }
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .pending-wrap .pending-defer { width: 44px; height: 44px; }
-  .pending-wrap .pending-defer::after { content: none; }
+.pending-defer[data-defer-pending]:hover, .pending-defer[data-resume-pending] { color: var(--pin-accent); }
+.pending-defer[data-resume-pending] .pin-body { fill: currentColor; }
+.pending-wrap .pending-item :is(button, a).pending-jump { min-height: var(--seg-h); padding-block: 6px; }
+.pending-wrap .pending-item .pending-x { width: var(--seg-h); height: var(--seg-h); }
+@media (pointer: coarse), (max-width: 760px) {
+  .pending-wrap .pending-item :is(button, a).pending-jump { min-height: 44px; }
+  .pending-wrap .pending-defer, .pending-wrap .pending-item .pending-x { width: 44px; height: 44px; }
+  .pending-wrap .pending-item .pending-x::after, .pending-wrap .pending-defer::after { content: none; }
 }

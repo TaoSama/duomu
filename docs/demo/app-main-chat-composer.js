@@ -145,7 +145,10 @@ duomuApp.register(function* (shared) {
   // Set while a draft-open waits for its auto-pick cancel, so a second click cannot race it.
   let optWriteOpening = false;
   function replaceThreadPreservingOptWrite(box, html, scope) {
-    window.duomuRichText.replaceThread(box, html);
+    const focusedRow = document.activeElement?.closest(".reply-defer")?.closest(".say");
+    window.duomuRichText.replaceThread(box, html, focusedRow?.parentElement === box ? {
+      row: focusedRow, patch: shared.patchFocusedPinRow,
+    } : null);
     if (typeof shared.syncExpandedMsgActs === "function") (0, shared.syncExpandedMsgActs)(box);
     if (typeof shared.optCompose !== "undefined") shared.optCompose?.syncAfterRender?.(scope);
   }
