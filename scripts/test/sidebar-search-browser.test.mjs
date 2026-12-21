@@ -66,8 +66,6 @@ test("each sidebar search action has a labeled, viewport-safe tooltip", { skip: 
       assert.ok(tip.y >= trigger.y + trigger.height, "tooltip opens below its trigger");
       assert.ok(tip.x >= 0 && tip.x + tip.width <= page.viewportSize().width);
       assert.ok(tip.y + tip.height <= page.viewportSize().height);
-      const filters = await page.locator(".side-filter-row").boundingBox();
-      assert.ok(tip.y + tip.height <= filters.y, "tooltip does not cover the filter controls");
       const withinScroller = await tooltip.evaluate((el) => {
         const tipRect = el.getBoundingClientRect();
         const scrollRect = el.closest(".side-scroll").getBoundingClientRect();
@@ -81,6 +79,54 @@ test("each sidebar search action has a labeled, viewport-safe tooltip", { skip: 
     await page.keyboard.press("Tab");
     await page.locator("#side-search-fulltext-tip").waitFor({ state: "visible" });
   });
+});
+
+test("sidebar tooltips leave the toolbar and session list fixed when swept or focused", { skip: !executablePath }, async () => {
+  for (const [width, locale] of [[1440, "zh-CN"], [960, "zh-CN"], [960, "en-US"]]) {
+    await withSidebar(async (page) => {
+      const layout = () => page.locator(".side-filter-row, #side-groups, #side-groups .item[data-row]")
+        .evaluateAll((els) => els.map((el) => el.getBoundingClientRect().y));
+      const start = await layout();
+      const buttons = selectors.map((selector) => page.locator(selector));
+      const tooltips = await Promise.all(buttons.map(async (button) =>
+        page.locator(`#${await button.getAttribute("aria-describedby")}`)));
+      const boxes = await Promise.all(buttons.map((button) => button.boundingBox()));
+      const y = boxes[0].y + boxes[0].height / 2;
+
+      for (const [index, box] of boxes.entries()) {
+        if (index) {
+          const previous = boxes[index - 1];
+          await page.mouse.move((previous.x + previous.width + box.x) / 2, y);
+          assert.deepEqual(await layout(), start, `${width} ${locale}: gap ${index}`);
+          for (const tooltip of tooltips) assert.equal(await tooltip.isVisible(), false);
+        }
+        await page.mouse.move(box.x + box.width / 2, y);
+        assert.equal(await tooltips[index].isVisible(), true);
+        assert.deepEqual(await layout(), start, `${width} ${locale}: hover ${selectors[index]}`);
+      }
+
+      await page.mouse.move(0, y);
+      assert.deepEqual(await layout(), start, `${width} ${locale}: mouse leaves the buttons`);
+      await page.locator("#side-search-input").focus();
+      for (const [index, tooltip] of tooltips.entries()) {
+        await page.keyboard.press("Tab");
+        assert.equal(await tooltip.isVisible(), true);
+        assert.deepEqual(await layout(), start, `${width} ${locale}: focus ${selectors[index]}`);
+      }
+
+      await buttons[0].click();
+      await page.locator("#duomu-tsearch").waitFor({ state: "visible" });
+      const searchTip = tooltips[0];
+      await searchTip.waitFor({ state: "visible" });
+      assert.equal(await searchTip.evaluate((el) => {
+        const style = getComputedStyle(el);
+        const verticalInsets = ["paddingTop", "paddingBottom", "borderTopWidth", "borderBottomWidth"];
+        const singleLineHeight = verticalInsets.reduce((sum, name) => sum + parseFloat(style[name]), parseFloat(style.lineHeight));
+        return el.getBoundingClientRect().height <= singleLineHeight;
+      }), true, `${width} ${locale}: expanded search tooltip fits on one line`);
+      assert.deepEqual(await layout(), start, `${width} ${locale}: expanded search tooltip`);
+    }, { viewport: { width, height: 900 }, locale });
+  }
 });
 
 test("full-text search toggles by mouse and keyboard and restores focus", { skip: !executablePath }, async () => {
