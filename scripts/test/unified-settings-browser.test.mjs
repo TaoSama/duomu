@@ -116,12 +116,14 @@ test("question mark opens one modal and respects editing, modifiers, and confirm
   await dialog.waitFor({ state: "hidden" });
 });
 
-test("Duomu keeps its fields and applies launch edits without moving the caret", { skip: !playwright }, async (t) => {
+test("Duomu omits section shortcuts and keeps settings and launch edits working", { skip: !playwright }, async (t) => {
   const page = await open(t, cases[0], "#/auto/settings");
   await active(page, "duomu");
   const form = page.locator("#settings-form");
   await form.waitFor();
-  assert.equal(await form.locator(".set-sec").count(), 8);
+  assert.deepEqual(await form.locator(".set-sec :is(h4, .fb-head label span)").allTextContents(), [
+    "Duomu 自己", "额度耗尽备用", "派活默认", "记忆与会话", "通知", "其他", "实验性功能", "启动 alias",
+  ]);
   for (const field of [
     "router_kind", "router_args", "router_machine", "router_model", "router_effort", "router_alias",
     "failover_enabled", "failover_primary_mode", "failover_primary_retry", "failover_base_cooldown",
@@ -132,7 +134,6 @@ test("Duomu keeps its fields and applies launch edits without moving the caret",
   ]) assert.equal(await form.locator(`[name="${field}"]`).count(), 1, field);
   assert.equal(await form.locator('[name="auto_pick_seconds"] option').count(), 12);
   assert.equal(await form.locator("#leader-mode-switch, #leader-max-children, #alias-list, [data-act='alias-refresh']").count(), 4);
-  await page.getByRole("navigation", { name: "设置分区" }).getByRole("button", { name: "启动 alias" }).click();
   await form.locator("#alias-list .alias-row").first().waitFor();
   await form.locator("[data-act='alias-refresh']").click();
   await page.waitForFunction(() => !document.querySelector("[data-act='alias-refresh']").disabled);
@@ -160,6 +161,7 @@ test("Duomu keeps its fields and applies launch edits without moving the caret",
   assert.equal(await args.inputValue(), "--example");
   assert.equal(await form.locator("#leader-mode-switch").getAttribute("aria-checked"), "true");
   assert.equal(await form.locator("#leader-max-children").inputValue(), "12");
+  assert.equal(await page.locator("#duomu-settings-body nav").count(), 0, "Duomu has no section shortcut bar");
 });
 
 test("saving primary settings and Leader settings keeps the Leader revision after a language change", { skip: !playwright }, async (t) => {
@@ -289,7 +291,7 @@ for (const viewport of cases) {
     assert.equal(button.height, viewport.mobile ? 44 : 32);
     await capture("duomu");
     if (viewport.mobile) {
-      await page.getByRole("navigation", { name: "设置分区" }).getByRole("button", { name: "额度耗尽备用" }).click();
+      await page.locator("#router-failover-settings").evaluate((el) => el.scrollIntoView({ block: "start" }));
       await capture("cooldown");
     }
     await page.locator('#settings-tabs [data-settings-tab="shortcuts"]').click();

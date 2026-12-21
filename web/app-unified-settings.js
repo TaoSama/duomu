@@ -50,23 +50,6 @@ duomuApp.register(function* (shared) {
     const rendered = data;
     body.innerHTML = shared.settingsHTML(rendered);
     const form = body.querySelector("#settings-form");
-    const sections = [...form.querySelectorAll(".set-sec")];
-    const nav = document.createElement("nav");
-    nav.className = "settings-sections";
-    nav.setAttribute("aria-label", t("settings.sections"));
-    for (const section of sections) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "btn small";
-      button.textContent = (section.querySelector("h4") || section.querySelector(".fb-head label span")).textContent.trim();
-      button.addEventListener("click", () => {
-        section.scrollIntoView({ block: "start" });
-        section.focus({ preventScroll: true });
-      });
-      section.tabIndex = -1;
-      nav.append(button);
-    }
-    body.prepend(nav);
     shared.bindSettings(form, rendered.settings, applyDraft, (saved) => { rendered.settings = saved; });
     showLarkWho();
   }

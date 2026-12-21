@@ -7,8 +7,6 @@
 #settings-tabs a[aria-current="page"] { background: var(--bg-3); color: var(--fg); font-weight: var(--fw-medium); }
 
 #duomu-settings-body { scroll-padding-block: 12px calc(var(--btn-h) + 26px); }
-.settings-sections { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
-.settings-sections .btn { border-radius: var(--seg-h); }
 
 .shortcut-board { container: shortcuts / inline-size; }
 .shortcut-platform { width: fit-content; margin-bottom: 14px; }
@@ -40,7 +38,7 @@
   }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  #settings-tabs a, .settings-sections .btn, .shortcut-platform button, #shortcuts-dialog .sheet-head .icon-btn {
+  #settings-tabs a, .shortcut-platform button, #shortcuts-dialog .sheet-head .icon-btn {
     min-height: 44px; min-width: 44px;
   }
   #prefs-body .pref .seg { align-self: stretch; height: auto; }

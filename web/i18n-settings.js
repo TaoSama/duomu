@@ -52,7 +52,6 @@
     "settings.title": ["设置", "Settings"],
     "settings.general": ["通用", "General"],
     "settings.shortcuts": ["快捷键", "Shortcuts"],
-    "settings.sections": ["设置分区", "Settings sections"],
     // Preferences
     "prefs.title": ["偏好设置", "Preferences"],
     "prefs.subtitle": ["只影响这台设备上的这个浏览器", "Applies only to this browser on this device"],
