@@ -193,6 +193,91 @@ class UnreadAtBatchCacheTest(unittest.TestCase):
         at_calls = [m for m, _ in client.calls if m == "messages.PullUnreadAtMessageIdsRequest"]
         self.assertEqual(len(at_calls), 1, f"expected coalesced single upstream call, got {len(at_calls)}")
 
+    def test_at_chats_generation_bump_wakes_old_follower_and_discards_stale_leader(self):
+        import time as _time
+
+        stale_started = threading.Event()
+        stale_release = threading.Event()
+
+        class StaleBlockClient(FakeClient):
+            def __init__(self):
+                super().__init__()
+                self.at_calls = 0
+
+            def api(self, method, params):
+                self.calls.append((method, params))
+                if method == "messages.PullUnreadAtMessageIdsRequest":
+                    self.at_calls += 1
+                    if self.at_calls == 1:
+                        snap = list(self.unread_at_ids)
+                        stale_started.set()
+                        stale_release.wait(timeout=5)
+                        return {"messageIds": snap}
+                    return {"messageIds": list(self.unread_at_ids)}
+                if method == "messages.PullMessagesByIdsRequest":
+                    return {
+                        "messages": {
+                            mid: self.msg_map[mid]
+                            for mid in params.get("messageIds") or []
+                            if mid in self.msg_map
+                        }
+                    }
+                if method == "messages.PutReadMessagesRequest":
+                    return {"readPosition": params["maxPosition"]}
+                raise AssertionError(f"unexpected api call: {method}")
+
+        class StubCache:
+            def invalidate(self, chat):
+                pass
+
+        client = StaleBlockClient()
+        conv = FakeConvHarness(client)
+        conv.history = StubCache()
+        conv.native_inbox = StubCache()
+
+        leader_res = []
+        follower_res = []
+        follower_done = threading.Event()
+
+        def run_leader():
+            leader_res.append(conv.at_chats())
+
+        def run_follower():
+            follower_res.append(conv.at_chats())
+            follower_done.set()
+
+        t_leader = threading.Thread(target=run_leader)
+        t_leader.start()
+        self.assertTrue(stale_started.wait(timeout=5))
+
+        t_follower = threading.Thread(target=run_follower)
+        t_follower.start()
+        # Give follower time to join gen-0 inflight ev.wait().
+        _time.sleep(0.05)
+
+        # Advance generation via _write_read_position while gen-0 leader is STILL blocked.
+        client.unread_at_ids = ["m2"]
+        with mock.patch.object(
+            lark_conversations.lark_inbox,
+            "_request",
+            side_effect=lambda adapter, method, params, **kw: client.api(method, params),
+        ):
+            conv._write_read_position(client, "101", 9)
+
+        # Follower MUST wake up immediately and return gen-1 {"102"} WITHOUT waiting for stale leader!
+        woke = follower_done.wait(timeout=0.4)
+        try:
+            self.assertTrue(woke, "old-generation follower remained blocked on stale leader after _write_read_position")
+            self.assertEqual(follower_res, [{"102"}])
+        finally:
+            stale_release.set()
+            t_leader.join(timeout=5)
+            t_follower.join(timeout=5)
+
+        # Old leader must discard its stale {"101", "102"} response and return fresh {"102"}
+        # so unread() never emits stale at_me=true after _write_read_position.
+        self.assertEqual(leader_res, [{"102"}])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -787,6 +787,12 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 	// decompressed replay file), resume incrementally when an in-progress
 	// checkpoint (searchSessionEOFPartial) exists for the same generation;
 	// rebuild cleanly for legacy rows (searchSessionEOFUnset) or new generations.
+	// When migrating a legacy row of the exact same path & generation, preserve
+	// existing searchable FTS prefix docs in place (needClean=false) until
+	// replacement records cover them instead of wiping searchable hits first.
+	legacyCompressedRebuild := compressed && hasExisting &&
+		existing.PathHash == pathHash && existing.Generation == generation &&
+		existing.IndexedEOF == searchSessionEOFUnset
 	fullRebuild := !hasExisting || existing.PathHash != pathHash || existing.Generation != generation ||
 		(!compressed && size < existing.IndexedOffset) ||
 		(compressed && existing.IndexedEOF != searchSessionEOFPartial)
@@ -812,11 +818,11 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 	var batch []searchDoc
 	indexedDocs := 0
 	docCount := existing.DocCount
-	if fullRebuild || !hasExisting {
+	if (fullRebuild && !legacyCompressedRebuild) || !hasExisting {
 		docCount = 0
 	}
 	yielded := false
-	needClean := fullRebuild && hasExisting
+	needClean := fullRebuild && hasExisting && !legacyCompressedRebuild
 	lastTurn := baseTurn
 	committedOffset := startOffset
 
@@ -893,7 +899,16 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 					insertedInBatch++
 				}
 			}
-			nextCount += insertedInBatch
+			if legacyCompressedRebuild {
+				counted, err := countSessionSearchDocsTxContext(ctx, tx, cand.SessionKey)
+				if err != nil {
+					tx.Rollback()
+					return err
+				}
+				nextCount = counted
+			} else {
+				nextCount += insertedInBatch
+			}
 			stateRow := sessionSearchStateRow{
 				SessionKey:    cand.SessionKey,
 				Machine:       cand.Machine,
@@ -939,6 +954,14 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 	deadlinePassed := func() bool {
 		return !deadline.IsZero() && time.Now().After(deadline)
 	}
+	// Start the slice indexing budget after openTranscript finishes (including
+	// any uncached >256 MiB zstd replay decode) so decompression latency cannot
+	// prevent a normal slice from indexing records.
+	walkState.OnOpen = func() {
+		if budget > 0 {
+			deadline = time.Now().Add(budget)
+		}
+	}
 	walkState.YieldAfterOversized = func() bool {
 		yielded = deadlinePassed() || (respectFG && idx.fgBusy())
 		return yielded
@@ -950,10 +973,10 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 			yielded = true
 			return false
 		}
-		// Allow the first delivery if an oversized record has already been
-		// read. Rejecting it for time alone would replay the same expensive
-		// read on every pass. Foreground activity still takes priority.
-		if deadlinePassed() && (acceptedMessage || !walkState.ReadOversizedLine) {
+		// Allow the first delivery if an oversized record was already read, or
+		// during any real slice budget (>= 1ms) so slow I/O never stalls at 0
+		// progress; foreground activity still takes priority.
+		if deadlinePassed() && (acceptedMessage || (!walkState.ReadOversizedLine && budget < time.Millisecond)) {
 			yielded = true
 			return false
 		}
@@ -1016,6 +1039,11 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 	//   complete '\n'-terminated line, so an incomplete trailing line being
 	//   written by a live agent is never skipped, and walkState.PendingTools
 	//   preserves bounded pairing state for any still-unresolved tool calls.
+	if yielded && len(batch) == 0 && indexedDocs == 0 {
+		// Zero forward progress on this slice: keep any existing FTS docs and
+		// checkpoint untouched rather than wiping searchable prefix on yield.
+		return 0, errSessionIndexYielded
+	}
 	finalOffset := reachedOffset
 	if err := flushBatch(finalOffset, walkState.PendingTools, !yielded); err != nil {
 		if errors.Is(err, errSessionIndexIneligible) {

@@ -293,3 +293,141 @@ func TestCompressedCodexIncrementalSlicesMonotonicAndLegacyUpgrade(t *testing.T)
 		t.Fatalf("legacy positive-offset compressed row was falsely skipped as upToDate: tail hits=%d err=%v", len(resLegacyTail.Results), err)
 	}
 }
+
+// P1-5 (R2): When a compressed Codex rollout exceeds codexCacheBudget (so every
+// open decompresses afresh and takes longer than the 40ms indexing slice),
+// normal slices must still advance past offset 0, and migrating a legacy
+// positive-offset row (indexed_eof=0) must never wipe existing searchable FTS hits.
+func TestCompressedCodexOversizedUnpackedReplayPreservesLegacyPrefixAndAdvances(t *testing.T) {
+	srv, sp := newTestSessionSearchServer(t)
+	idx := srv.getSessionIndexer()
+
+	origBudget := codexCacheBudget
+	codexCacheBudget = 1 // force uncached replay (same path as >256 MiB rollouts)
+	t.Cleanup(func() { codexCacheBudget = origBudget })
+
+	zstPath := filepath.Join(t.TempDir(), "rollout-2026-12-21T02-00-00-sess-zst-uncached.jsonl.zst")
+	f, err := os.Create(zstPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw, err := zstd.NewWriter(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	pad := strings.Repeat("uncached_codex_payload_", 160) // ~3.7 KB/line -> ~18 MB uncompressed so decode > 40ms
+	const totalTurns = 5000
+	for i := 0; i < totalTurns; i++ {
+		line := fmt.Sprintf(`{"type":"response_item","timestamp":%q,"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"zst_uncached_turn_%04d %s"}]}}`, now, i, pad)
+		if _, err := zw.Write([]byte(line + "\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	cand := sessionIndexCandidate{
+		SessionKey: "local:codex:sess-zst-uncached",
+		Kind:       "codex",
+		SessionID:  "sess-zst-uncached",
+		SourceType: "history",
+		HistoryID:  "h-zst-uncached",
+		Title:      "Uncached Compressed Codex Session",
+		Cwd:        "/tmp/project-zst-uncached",
+		Path:       zstPath,
+		Format:     "codex",
+		Ordinary:   true,
+		LastAt:     time.Now().UnixMilli(),
+	}
+
+	// Part A: Fresh uncached zst under 40ms budget (even with tiny 20ms slice) must advance > 0.
+	var prevOff int64
+	var prevDocs int
+	for slice := 0; slice < 3; slice++ {
+		_, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 20*time.Millisecond, false)
+		if err != nil && err != errSessionIndexYielded {
+			t.Fatalf("uncached slice %d unexpected err: %v", slice, err)
+		}
+		row, ok, lerr := loadSessionSearchState(sp.db, cand.SessionKey)
+		if lerr != nil || !ok {
+			t.Fatalf("uncached slice %d load state: ok=%v err=%v", slice, ok, lerr)
+		}
+		if row.IndexedOffset <= prevOff || row.DocCount <= prevDocs {
+			t.Fatalf("uncached slice %d failed to advance: offset %d->%d docs %d->%d eof=%d",
+				slice, prevOff, row.IndexedOffset, prevDocs, row.DocCount, row.IndexedEOF)
+		}
+		prevOff, prevDocs = row.IndexedOffset, row.DocCount
+	}
+
+	// Part B: Legacy pre-upgrade row (positive offset 5747, indexed_eof=0) with 1
+	// existing searchable FTS doc must NEVER drop hits from 1 -> 0 on first migration slice.
+	if err := deleteSessionSearchDocs(sp.db, cand.SessionKey); err != nil {
+		t.Fatalf("clear session docs: %v", err)
+	}
+	gen, err := sourceGeneration(cand.Path, cand.Format)
+	if err != nil {
+		t.Fatalf("sourceGeneration: %v", err)
+	}
+	pathHash := hashTranscriptPath(resolveTranscriptPath(cand.Path, cand.Format))
+	tx, err := sp.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyDoc := searchDoc{
+		DocID:     fmt.Sprintf("%s%s:0:0", searchSessionDocPrefix, cand.SessionKey),
+		Kind:      searchKindSessionTurn,
+		Title:     cand.Title,
+		Body:      "legacy_searchable_prefix_marker_888",
+		Meta:      "user",
+		RouteJSON: fmt.Sprintf(`{"scope":"session","session_key":%q,"source_type":"history","kind":"codex","role":"user","turn":1}`, cand.SessionKey),
+		TS:        cand.LastAt,
+	}.withHash()
+	if _, err := upsertSearchDocCounted(tx, legacyDoc); err != nil {
+		tx.Rollback()
+		t.Fatalf("seed legacy doc: %v", err)
+	}
+	if _, err := tx.Exec(`INSERT INTO search_session_state(
+		session_key, machine, kind, session_id, source_type, history_id, title, cwd,
+		path_hash, format, generation, indexed_offset, last_turn, doc_count, last_msg_at, updated_at, indexed_eof
+	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)`,
+		cand.SessionKey, "", cand.Kind, cand.SessionID, cand.SourceType, cand.HistoryID,
+		cand.Title, cand.Cwd, pathHash, cand.Format, gen, 5747, 1, 1, cand.LastAt, time.Now().UnixMilli(),
+	); err != nil {
+		tx.Rollback()
+		t.Fatalf("seed legacy row: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Even with a 1ns forced-yield slice, existing FTS hit MUST stay 1 (never wiped to 0!).
+	_, _ = idx.indexSessionCandidate(context.Background(), sp.db, cand, time.Nanosecond, false)
+	resAfter1ns, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "legacy_searchable_prefix_marker_888"})
+	if err != nil || len(resAfter1ns.Results) != 1 {
+		t.Fatalf("legacy FTS prefix wiped after 1ns migration yield: hits=%d err=%v", len(resAfter1ns.Results), err)
+	}
+	rowAfter1ns, ok, err := loadSessionSearchState(sp.db, cand.SessionKey)
+	if err != nil || !ok || rowAfter1ns.IndexedOffset != 5747 {
+		t.Fatalf("legacy offset regressed after 0-progress yield: ok=%v err=%v offset=%d want 5747", ok, err, rowAfter1ns.IndexedOffset)
+	}
+
+	// And a normal 20ms migration slice must preserve searchable hits (turn 0000 & prefix) while advancing > 0!
+	_, err = idx.indexSessionCandidate(context.Background(), sp.db, cand, 20*time.Millisecond, false)
+	if err != nil && err != errSessionIndexYielded {
+		t.Fatalf("legacy 20ms migration slice err: %v", err)
+	}
+	rowAfterMig, ok, err := loadSessionSearchState(sp.db, cand.SessionKey)
+	if err != nil || !ok || rowAfterMig.IndexedOffset <= 0 || rowAfterMig.DocCount < 1 {
+		t.Fatalf("legacy 20ms migration slice did not advance: ok=%v err=%v offset=%d docs=%d",
+			ok, err, rowAfterMig.IndexedOffset, rowAfterMig.DocCount)
+	}
+	resTurn0, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "zst_uncached_turn_0000"})
+	if err != nil || len(resTurn0.Results) != 1 {
+		t.Fatalf("turn 0000 not searchable after legacy migration slice: hits=%d err=%v", len(resTurn0.Results), err)
+	}
+}

@@ -105,7 +105,10 @@ class FeishuConversations:
     def _invalidate_at_chats_locked(self):
         self._at_chats_gen = getattr(self, "_at_chats_gen", 0) + 1
         self._at_chats_cache = None
+        old = getattr(self, "_at_chats_inflight", None)
         self._at_chats_inflight = None
+        if old is not None:
+            old[3].set()
 
     def at_chats(self):
         """The chats of the unread messages that @-mention you or everyone, as Feishu keeps them
@@ -140,9 +143,13 @@ class FeishuConversations:
                     cur_gen = getattr(self, "_at_chats_gen", 0)
                     if cur_gen != gen or self.client is not client or getattr(self, "me", "") != me:
                         continue
-                if inflight[5] is not None:
-                    raise inflight[5]
-                return set(inflight[4])
+                    exc = inflight[5]
+                    res = inflight[4]
+                if exc is not None:
+                    raise exc
+                if res is None:
+                    continue
+                return set(res)
 
             try:
                 ids = [str(i) for i in (client.api("messages.PullUnreadAtMessageIdsRequest", {}) or {}).get("messageIds") or []]
@@ -158,16 +165,24 @@ class FeishuConversations:
                 with self._mu:
                     result = {self.msg_chat.get(i) for i in ids} - {"", None}
                     cur_gen = getattr(self, "_at_chats_gen", 0)
-                    if cur_gen == gen and self.client is client and getattr(self, "me", "") == me:
+                    same_gen = (cur_gen == gen and self.client is client and getattr(self, "me", "") == me)
+                    if same_gen:
                         self._at_chats_cache = (time.monotonic() + AT_CHATS_TTL, gen, client, me, frozenset(result))
-                    inflight[4] = frozenset(result)
+                        inflight[4] = frozenset(result)
                     if getattr(self, "_at_chats_inflight", None) is inflight:
                         self._at_chats_inflight = None
                     ev.set()
-                    return result
+                    if same_gen:
+                        return result
+                # Generation advanced while this request was in flight: discard the
+                # stale @ snapshot and re-read for the current generation so callers
+                # (including unread()) never observe pre-read at_me=true.
+                continue
             except BaseException as exc:
                 with self._mu:
-                    inflight[5] = exc
+                    cur_gen = getattr(self, "_at_chats_gen", 0)
+                    if cur_gen == gen and self.client is client and getattr(self, "me", "") == me:
+                        inflight[5] = exc
                     if getattr(self, "_at_chats_inflight", None) is inflight:
                         self._at_chats_inflight = None
                     ev.set()

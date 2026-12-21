@@ -62,6 +62,9 @@ type walkTranscriptState struct {
 	// before loc, allowing paginated search walks to keep scanning for delayed
 	// tool results.
 	HasUnresolvedBefore func(loc TranscriptLoc) bool
+	// OnOpen runs right after openTranscript completes (including any zstd
+	// decompression) so slice indexing budgets exclude replay unpack latency.
+	OnOpen func()
 }
 
 type detachedWalkTool struct {
@@ -108,6 +111,9 @@ func walkTranscriptWithState(
 		return startOffset, err
 	}
 	defer release()
+	if state != nil && state.OnOpen != nil {
+		state.OnOpen()
+	}
 	fi, err := f.Stat()
 	if err != nil {
 		return startOffset, err

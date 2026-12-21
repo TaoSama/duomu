@@ -127,9 +127,11 @@ type extRun struct {
 	pull              chan struct{}
 	pulling           sync.Mutex
 	readSyncGate      chan struct{}
-	readHotAt         map[string]time.Time
-	readHotCycleAt    time.Time
-	readColdAt        map[string]time.Time
+	readPass          uint64
+	readHotSeen       map[string]uint64
+	readHotCycle      uint64
+	readColdSeen      map[string]uint64
+	readColdCycle     uint64
 	readColdDue       bool
 }
 

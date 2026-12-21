@@ -22,10 +22,11 @@ import (
 
 const (
 	codexZstSuffix   = ".zst"
-	codexCacheBudget = 256 << 20
 	codexCachePrefix = "rollout-v2-"
 	codexUnpackTemp  = ".unpack-"
 )
+
+var codexCacheBudget int64 = 256 << 20
 
 func codexCacheDir() string { return filepath.Join(collieDir(), "cache", "codex") }
 
