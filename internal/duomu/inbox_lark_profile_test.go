@@ -26,17 +26,17 @@ func TestInboxLarkProfileSourcesAndProjection(t *testing.T) {
 			}
 		}
 	})
-	requests := make(chan extproto.InboxLarkActionRequest, 4)
+	requests := make(chan map[string]any, 4)
 	host := extproto.NewPeer(pipe, pipe, "h", nil, nil)
 	peer := extproto.NewPeer(connector, connector, "p", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
-		var req extproto.InboxLarkActionRequest
-		if err := json.Unmarshal(raw, &req); err != nil {
-			return nil, err
-		}
 		if method != extproto.MInboxLarkAction {
 			return nil, extproto.Errorf(extproto.ErrUnknownMethod, "%s", method)
 		}
-		requests <- req
+		var fields map[string]any
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return nil, err
+		}
+		requests <- fields
 		return extproto.InboxLarkActionResult{Profile: &extproto.LarkUserProfile{
 			Name: "示例甲", Avatar: "https://example.invalid/avatar.png", Cover: "http://example.invalid/cover.png",
 			Leader: &extproto.LarkProfileLeader{ID: "42", Name: "示例乙"}, DMID: "11",
@@ -68,6 +68,7 @@ func TestInboxLarkProfileSourcesAndProjection(t *testing.T) {
 		`{"action":"get_user_profile","id":"larkx:12"}`,
 		`{"action":"get_user_profile","id":"larkx:12","message_id":"21","leaders":["bad"]}`,
 		`{"action":"get_user_profile","id":"larkx:13"}`,
+		`{"action":"get_user_profile","id":"larkx:11","lang":"fr"}`,
 	} {
 		post(body, http.StatusBadRequest)
 	}
@@ -75,9 +76,11 @@ func TestInboxLarkProfileSourcesAndProjection(t *testing.T) {
 		t.Fatal("invalid source reached the connector")
 	}
 
-	group := post(`{"action":"get_user_profile","id":"larkx:12","chat_id":"99","message_id":"21","leaders":["42"]}`, http.StatusOK)
+	group := post(`{"action":"get_user_profile","id":"larkx:12","chat_id":"99","message_id":"21","leaders":["42"],"lang":"zh"}`, http.StatusOK)
 	req := <-requests
-	if req.ChatID != "12" || req.MessageID != "21" || len(req.Leaders) != 1 || req.Leaders[0] != "42" {
+	leaders, ok := req["leaders"].([]any)
+	if !ok || req["chat_id"] != "12" || req["message_id"] != "21" || req["lang"] != "zh" ||
+		len(leaders) != 1 || leaders[0] != "42" {
 		t.Fatalf("source rewritten incorrectly: %+v", req)
 	}
 	var reply extproto.InboxLarkActionResult
@@ -90,6 +93,13 @@ func TestInboxLarkProfileSourcesAndProjection(t *testing.T) {
 		t.Fatalf("profile projection: %+v", p)
 	}
 	dm := post(`{"action":"get_user_profile","id":"larkx:11"}`, http.StatusOK)
+	if req := <-requests; req["lang"] != nil {
+		t.Fatalf("legacy request unexpectedly set a language: %+v", req)
+	}
+	post(`{"action":"get_user_profile","id":"larkx:11","lang":"en"}`, http.StatusOK)
+	if req := <-requests; req["lang"] != "en" {
+		t.Fatalf("English request lost its language: %+v", req)
+	}
 	if strings.Contains(dm.Body.String(), "dm_id") {
 		t.Fatal("profile linked back to the current conversation")
 	}

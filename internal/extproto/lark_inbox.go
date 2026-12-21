@@ -67,6 +67,7 @@ type LarkMessage struct {
 }
 
 type InboxLarkActionRequest struct {
+	Lang      string   `json:"lang,omitempty"`    // Duomu UI language for get_user_profile (zh or en).
 	Leaders   []string `json:"leaders,omitempty"` // Path from a verified avatar to the requested manager.
 	ChatID    string   `json:"chat_id"`
 	Action    string   `json:"action"`

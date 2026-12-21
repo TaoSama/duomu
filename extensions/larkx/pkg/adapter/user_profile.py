@@ -25,6 +25,7 @@ PROFILE_FIELD_TEXT = 1
 PROFILE_FIELD_LINK = 2
 PROFILE_FIELD_DEPARTMENT = 100
 PROFILE_CTA_CHAT = 10
+PROFILE_LOCALES = {"zh": "zh_cn", "en": "en_us"}
 PROFILE_WORK_STATUS = {1: ("休假中", "On leave"), 2: ("会议中", "In a meeting")}
 HTTPS_IN_TEXT = re.compile(r"https://[^\s<>]+")
 
@@ -63,10 +64,21 @@ def records(value):
     return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
 
 
+def locale_key(locale):
+    return locale.lower().replace("-", "_")
+
+
+def translated_text(values, locale):
+    for key, value in dictionary(values).items():
+        if locale_key(key) == locale and (localized := text(value)):
+            return localized
+    return ""
+
+
 def local_text(value, locale):
     d = dictionary(value)
-    mapped = dictionary(d.get("i18nVals") or d.get("i18n_vals"))
-    return text(value) or text(mapped.get(locale)) or text(d.get("defaultVal") or d.get("default_val"))
+    mapped = d.get("i18nVals") or d.get("i18n_vals")
+    return text(value) or translated_text(mapped, locale) or text(d.get("defaultVal") or d.get("default_val"))
 
 
 def safe_url(value):
@@ -98,7 +110,14 @@ def field_value(field):
 
 def field_key(field, label):
     key = text(field.get("key")).casefold()
-    return FIELD_NAMES.get(key) or FIELD_NAMES.get(label.casefold()) or key
+    if key in FIELD_NAMES:
+        return FIELD_NAMES[key]
+    # Custom field keys can be opaque. Match their names in either UI language.
+    names = field.get("i18nNames")
+    for candidate in (label, *(local_text(names, locale) for locale in PROFILE_LOCALES.values())):
+        if alias := FIELD_NAMES.get(candidate.casefold()):
+            return alias
+    return key
 
 
 def project_fields(out, fields, locale):
@@ -150,7 +169,7 @@ def add_status(out, rows, locale, now):
         if start > now:
             continue
         if (end > now or interval.get("isOpenWithoutEndTime") and not end) and (
-                name := text(dictionary(item.get("i18nTitle")).get(locale)) or text(item.get("title"))):
+                name := translated_text(item.get("i18nTitle"), locale) or text(item.get("title"))):
             out["status"] = name
             if end:
                 out["_status_until"] = end
@@ -161,7 +180,9 @@ def add_work_status(out, work, locale, now):
     state = PROFILE_WORK_STATUS.get(work.get("status"))
     if not state or out.get("status"):
         return
-    title = text(work.get("description")) or state[0 if locale.lower().startswith("zh") else 1]
+    description = text(work.get("description"))
+    localized = state[0 if locale == PROFILE_LOCALES["zh"] else 1]
+    title = description if description and description not in state else localized
     add_status(out, [{"title": title, "effectiveInterval": work}], locale, now)
 
 
@@ -186,6 +207,7 @@ def add_actions(out, ctas):
 
 
 def project_profile(reply, uid, locale, picture_url, now):
+    locale = locale_key(locale)
     profile = dictionary(reply.get("profile"))
     info = dictionary(profile.get("userInfo"))
     chatter = dictionary(reply.get("chatter"))
@@ -202,7 +224,7 @@ def project_profile(reply, uid, locale, picture_url, now):
         "email": text(chatter.get("enterpriseEmail") or chatter.get("email")),
     }
     if info.get("showDescription"):
-        add_signature(out, text(dictionary(chatter.get("i18nDescriptions")).get(locale)) or chatter.get("description"))
+        add_signature(out, translated_text(chatter.get("i18nDescriptions"), locale) or chatter.get("description"))
     if leader := user_id(info.get("leaderId")):
         out["leader"] = {"id": leader}
     medal = records(dictionary(info.get("medalList")).get("medalMeta"))
@@ -243,7 +265,7 @@ def profile_request(uid, new_layout):
 
 
 class ProfileCards:
-    """Share concurrent reads by user. A new connector sign-in starts a new cache."""
+    """Share concurrent reads by user and locale within a single sign-in."""
 
     def __init__(self, fetch, *, clock=time.monotonic, wall_clock=time.time):
         self.fetch = fetch
@@ -253,35 +275,36 @@ class ProfileCards:
         self.cached = OrderedDict()
         self.pending = {}
 
-    def get(self, uid):
+    def get(self, uid, locale):
+        key = (uid, locale)
         with self.lock:
-            hit = self.cached.get(uid)
+            hit = self.cached.get(key)
             if hit and hit[0] > self.clock():
-                self.cached.move_to_end(uid)
+                self.cached.move_to_end(key)
                 result = hit[1]
                 if not result:
                     raise ValueError(UNAVAILABLE)
                 return result
-            pending = self.pending.get(uid)
+            pending = self.pending.get(key)
             first = pending is None
             if first:
-                self.pending[uid] = pending = Future()
+                self.pending[key] = pending = Future()
         if first:
             try:
-                self._load(uid, pending)
+                self._load(key, pending)
             except Exception as exc:
                 pending.set_exception(exc)
             finally:
                 with self.lock:
-                    del self.pending[uid]
+                    del self.pending[key]
         result = pending.result()
         if not result:
             raise ValueError(UNAVAILABLE)
         return result
 
-    def _load(self, uid, pending):
+    def _load(self, key, pending):
         try:
-            result = dict(self.fetch(uid))
+            result = dict(self.fetch(*key))
         except Exception as exc:
             # Transport errors can carry request metadata. Record the exception type only.
             log.debug("profile read failed: %s", type(exc).__name__)
@@ -290,8 +313,8 @@ class ProfileCards:
         if deadline := result.pop("_status_until", None):
             ttl = min(ttl, max(0, deadline - self.wall_clock()))
         with self.lock:
-            self.cached[uid] = (self.clock() + ttl, result)
-            self.cached.move_to_end(uid)
+            self.cached[key] = (self.clock() + ttl, result)
+            self.cached.move_to_end(key)
             while len(self.cached) > CACHE_LIMIT:
                 self.cached.popitem(last=False)
         pending.set_result(result)
@@ -312,14 +335,14 @@ class ProfileAction:
             raise ValueError(UNAVAILABLE)
         return client
 
-    def fetch(self, uid):
+    def fetch(self, uid, locale):
         try:
-            return self._fetch_layout(uid, new_layout=True)
+            return self._fetch_layout(uid, locale, new_layout=True)
         except (ValueError, OSError) as exc:
             log.debug("new profile layout unavailable: %s", type(exc).__name__)
-            return {**self._fetch_layout(uid, new_layout=False), "_legacy_layout": True}
+            return {**self._fetch_layout(uid, locale, new_layout=False), "_legacy_layout": True}
 
-    def _fetch_layout(self, uid, *, new_layout):
+    def _fetch_layout(self, uid, locale, *, new_layout):
         from lark_conversations import picture_url
         from lark_inbox import _request
 
@@ -330,14 +353,17 @@ class ProfileAction:
                              client=client, require_payload=True)
         finally:
             PROFILE_NEW_LAYOUT.reset(token)
-        return project_profile(reply, uid, client.auth.region.locale, picture_url, time.time())
+        return project_profile(reply, uid, locale, picture_url, time.time())
 
-    def read(self, chat, mid, leaders):
+    def read(self, chat, mid, leaders, lang=""):
         from lark_conversations import CHATTER_USER
         from lark_inbox import _request, pull_message
 
         adapter = self.adapter
         client = self._session()
+        if not isinstance(lang, str) or (lang and lang not in PROFILE_LOCALES):
+            raise ValueError(UNAVAILABLE)
+        locale = PROFILE_LOCALES[lang] if lang else locale_key(client.auth.region.locale)
         if not user_id(chat) or not isinstance(leaders, list) or len(leaders) > MAX_LEADERS or any(
                 not isinstance(uid, str) or not user_id(uid) for uid in leaders):
             raise ValueError(UNAVAILABLE)
@@ -371,12 +397,12 @@ class ProfileAction:
                 raise ValueError(UNAVAILABLE)
 
         seen = {uid}
-        profile = self.profiles.get(uid)
+        profile = self.profiles.get(uid, locale)
         for leader in leaders:
             if leader in seen or leader != (profile.get("leader") or {}).get("id"):
                 raise ValueError(UNAVAILABLE)
             seen.add(leader)
-            uid, profile = leader, self.profiles.get(leader)
+            uid, profile = leader, self.profiles.get(leader, locale)
         result = dict(profile)
         if (result.get("leader") or {}).get("id") in seen or len(leaders) >= MAX_LEADERS:
             result.pop("leader", None)

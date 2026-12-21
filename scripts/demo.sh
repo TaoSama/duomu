@@ -52,6 +52,7 @@ body:has(#transcript-view[open]) .demo-badge { bottom: calc(64px + env(safe-area
   .inbox-profile:modal .profile-actions::after {
     content: "模拟数据"; align-self: center; margin-inline-start: auto; color: var(--t-meta); font-size: var(--fs-small);
   }
+  .inbox-profile:lang(en):modal .profile-actions::after { content: "Demo data"; }
   body:has(.qbar:not([hidden]), .qt-menu:not([hidden]), .qd:not([hidden]), .toast.has-act) .demo-badge { bottom: auto; top: max(52px, env(safe-area-inset-top)); }
 }
 @media (max-width: 360px) {

@@ -9,7 +9,9 @@ function fixture({ fail = false } = {}) {
     document: { addEventListener() {} },
     URL,
   };
-  vm.runInNewContext(readFileSync(new URL("../../web/inbox-profile.js", import.meta.url), "utf8"), ctx);
+  for (const file of ["i18n.js", "i18n-inbox.js", "inbox-profile.js"]) {
+    vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), ctx);
+  }
   const calls = [], copied = [];
   const api = ctx.window.duomuInboxProfile;
   const model = api.createModel({
@@ -24,7 +26,7 @@ function fixture({ fail = false } = {}) {
     async copy(address) { copied.push(address); return true; },
     change() {},
   });
-  return { api, model, calls, copied };
+  return { api, model, calls, copied, i18n: ctx.DuomuI18n };
 }
 
 test("only the Lark DM header and verified group senders offer an avatar trigger", () => {
@@ -101,4 +103,43 @@ test("external profile links require HTTPS in entries, chat actions and signatur
   } }, String);
   assert.equal((html.match(/target="_blank" rel="noopener noreferrer"/g) || []).length, 3);
   assert.match(html, /href="https:\/\/example\.invalid\/calendar"/);
+});
+
+test("profile requests follow the UI language and a switch refreshes the open manager card", async () => {
+  const { api, i18n } = fixture();
+  const calls = [], finishes = [];
+  const model = api.createModel({
+    read(body) {
+      calls.push(body);
+      return new Promise((resolve) => finishes.push(resolve));
+    },
+    copy: async () => true,
+    change() {},
+  });
+  i18n.onChange(model.refreshLanguage);
+  i18n.setLang("zh");
+  const open = model.open({ id: "larkx:11", message_id: "81", name: "示例甲" });
+  assert.equal(calls[0].lang, "zh");
+  assert.match(api.render(model.current, String), /正在加载个人信息/);
+  finishes[0]({ department: "示例部门", leader: { id: "42", name: "示例乙" } });
+  await open;
+  assert.match(api.render(model.current, String), /所属部门/);
+  const drill = model.drill();
+  i18n.setLang("en");
+  assert.equal(calls[2].lang, "en");
+  assert.equal(calls[2].leaders.join(), "42");
+  assert.match(api.render(model.current, String), /Loading profile/);
+  finishes[2]({ name: "Example Manager", department: "Example Dept", email: "manager@example.invalid" });
+  await Promise.resolve();
+  finishes[1]({ name: "示例乙", department: "示例部门" });
+  await drill;
+  await model.copy();
+  const html = api.render(model.current, String);
+  assert.match(html, /Department.*\s+.*Example Dept/);
+  assert.match(html, /Back to previous profile/);
+  assert.match(html, /Email copied/);
+  assert.doesNotMatch(html, /示例部门/);
+  model.close();
+  i18n.setLang("zh");
+  assert.equal(calls.length, 3);
 });

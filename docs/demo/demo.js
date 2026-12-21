@@ -1444,17 +1444,22 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
   const demoCover = "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 344 66">
     <path fill="#d5e6e5" d="M0 0h344v66H0z"/><path fill="#a9cfca" d="M0 64 69 26l48 23 75-33 54 26 98-26v50H0z"/>
     <path fill="#6fa7a3" d="m0 66 79-18 58 11 78-29 34 12 95-24v48z"/></svg>`);
-  const demoProfile = {
-    name: demoDM.name, avatar: demoDM.avatar, cover: demoCover, status: "会议中", medal: "协作之星",
-    signature: "把接口和文档一起交付。", signature_label: "接口规范", signature_url: "https://example.invalid/spec",
-    department: "产品技术", employee_type: "正式员工", email: "li.si@example.invalid", city: "上海",
-    leader: { id: "42", name: "示例负责人" }, open_url: "https://example.invalid/chat",
+  const demoProfile = (english) => ({
+    name: english ? "Si Li" : demoDM.name, avatar: english ? face("#0f766e", "L") : demoDM.avatar, cover: demoCover,
+    status: english ? "In a meeting" : "会议中", medal: english ? "Collaboration award" : "协作之星",
+    signature: english ? "Ship the API and its docs together." : "把接口和文档一起交付。",
+    signature_label: english ? "API spec" : "接口规范", signature_url: "https://example.invalid/spec",
+    department: english ? "Product Engineering" : "产品技术", employee_type: english ? "Employee" : "正式员工",
+    email: "li.si@example.invalid", city: english ? "Shanghai" : "上海",
+    leader: { id: "42", name: english ? "Example Manager" : "示例负责人" }, open_url: "https://example.invalid/chat",
     links: [
       { label: "OKR", url: "https://example.invalid/okr" },
-      { label: "随时反馈", url: "https://example.invalid/feedback" },
-      { label: "日历", url: "https://example.invalid/calendar" },
+      { label: english ? "Feedback" : "随时反馈", url: "https://example.invalid/feedback" },
+      { label: english ? "Calendar" : "日历", url: "https://example.invalid/calendar" },
+      { label: english ? "ByteMoments" : "字节圈", url: "https://example.invalid/moments" },
+      { label: english ? "People Profile" : "人事信息", url: "https://example.invalid/people" },
     ],
-  };
+  });
   const demoBotDM = inboxConvs[0];
   demoBotDM.avatar = face("#3158b5", "私");
   // The lark-bot group that owns a dedicated agent: real group profile, the
@@ -2359,12 +2364,15 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       return json({ conv, msgs, outbox: {}, history });
     }
     if (p === "/api/inbox/lark-action" && method === "POST" && body.action === "get_user_profile") {
+      const english = body.lang === "en";
+      const profile = demoProfile(english);
       if (body.leaders?.join() === "42") return json({ profile: {
-        name: "示例负责人", avatar: face("#335b8e", "示"), email: "manager@example.invalid", department: "产品技术",
+        name: profile.leader.name, avatar: face("#335b8e", english ? "M" : "示"),
+        email: "manager@example.invalid", department: profile.department,
       } });
-      if (body.id === demoDM.id) return json({ profile: demoProfile });
+      if (body.id === demoDM.id) return json({ profile });
       if (body.id === "larkx:oc_1" && body.message_id === "m1") {
-        return json({ profile: { ...demoProfile, cover: "", dm_id: demoDM.id } });
+        return json({ profile: { ...profile, cover: "", dm_id: demoDM.id } });
       }
       const c = inboxConvs.find((row) => row.id === body.id && row.ext === "larkx" && row.kind === "dm");
       return c ? json({ profile: { name: c.name, avatar: c.avatar } }) : json({ error: "飞书名片暂不可用" }, 404);

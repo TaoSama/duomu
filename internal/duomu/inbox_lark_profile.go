@@ -15,7 +15,7 @@ const larkProfileWait = 40 * time.Second
 func validLarkProfileSource(c InboxConv, req extproto.InboxLarkActionRequest) bool {
 	if !larkInboxNumericID.MatchString(c.Chat) || slices.Contains(c.Tags, "bot") ||
 		req.ThreadID != "" || req.CommentID != "" || req.Target != "" || req.Key != "" || req.Active != nil ||
-		len(req.Leaders) > larkProfileMaxLeaders {
+		len(req.Leaders) > larkProfileMaxLeaders || req.Lang != "" && req.Lang != "zh" && req.Lang != "en" {
 		return false
 	}
 	for _, id := range req.Leaders {

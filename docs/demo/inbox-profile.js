@@ -1,6 +1,8 @@
 // Read-only person cards opened from the inbox's existing avatars.
 (() => {
   const tx = (key, zh) => globalThis.DuomuI18n?.t(key, null, zh) ?? zh;
+  const profileLang = () => globalThis.DuomuI18n?.getLang() ?? "zh";
+  const triggerLabel = (name) => tx("profile.open", "查看名片") + " · " + name;
   const icon = (name) => window.duomuIcons.svg(name);
   const mobileQuery = "(max-width: 760px), (max-height: 500px) and (pointer: coarse)";
   const maxLeaders = 8;
@@ -12,19 +14,20 @@
     const groupSender = conv.kind === "group" && id && message.profile_sender && !message.mine &&
       !message.bot && !message.ref && !["system", "recalled"].includes(message.view?.kind);
     if (!name || !(message ? groupSender : conv.kind === "dm")) return avatar;
-    const label = tx("profile.open", "查看名片") + " · " + name;
+    const label = triggerLabel(name);
     return `<button type="button" class="profile-trigger" data-inbox-profile="${esc(id)}" data-profile-name="${esc(name)}"
       aria-haspopup="dialog" aria-expanded="false" aria-label="${esc(label)}" title="${esc(label)}">${avatar}</button>`;
   }
 
   function createModel({ read, copy, change }) {
-    let source, stack = [], current, sequence = 0;
+    let source, stack = [], current, requestedLang, sequence = 0;
     const update = (value) => { current = value; change(current); };
     async function load(entry) {
-      const request = ++sequence;
+      const request = ++sequence, lang = profileLang();
+      requestedLang = lang;
       update({ profile: entry.identity, status: "loading", feedback: "", back: stack.length > 1 });
       try {
-        const profile = await read({ id: source.id, message_id: source.message_id, leaders: stack.slice(1).map((item) => item.id) });
+        const profile = await read({ ...source, leaders: stack.slice(1).map((item) => item.id), lang });
         if (!profile || typeof profile !== "object") throw new Error("Missing profile");
         if (request === sequence) update({ ...current, status: "ready", profile: { ...entry.identity, ...profile } });
       } catch {
@@ -40,6 +43,9 @@
       },
       close() { sequence++; source = current = undefined; stack = []; },
       retry() { return load(stack.at(-1)); },
+      refreshLanguage() {
+        if (source && requestedLang !== profileLang()) return load(stack.at(-1));
+      },
       drill() {
         const leader = current?.profile.leader;
         if (!leader?.id || stack.length > maxLeaders || stack.some((entry) => entry.id === leader.id)) return;
@@ -227,6 +233,14 @@
     document.addEventListener("keydown", (event) => {
       if (anchor && !mobile.matches && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); }
     }, true);
+    globalThis.DuomuI18n?.onChange(() => {
+      for (const button of root.querySelectorAll("[data-inbox-profile]")) {
+        const label = triggerLabel(button.dataset.profileName);
+        button.setAttribute("aria-label", label);
+        button.title = label;
+      }
+      void model.refreshLanguage();
+    });
     root.addEventListener("scroll", place, true);
     mobile.addEventListener("change", () => close());
     window.addEventListener("resize", place);

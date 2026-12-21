@@ -168,7 +168,7 @@ func (s *Server) inboxLarkAction(w http.ResponseWriter, r *http.Request) {
 }
 
 func validLarkInboxAction(req extproto.InboxLarkActionRequest) bool {
-	if len(req.Leaders) != 0 {
+	if len(req.Leaders) != 0 || req.Lang != "" {
 		return false
 	}
 	if req.ThreadID != "" && !larkInboxID.MatchString(req.ThreadID) {

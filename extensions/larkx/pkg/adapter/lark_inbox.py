@@ -343,7 +343,7 @@ class Inbox:
         chat, mid, tid = (params.get(key) or "" for key in ("chat_id", "message_id", "thread_id"))
         action = params.get("action")
         if action == "get_user_profile":
-            return self.profile_action.read(chat, mid, params.get("leaders", []))
+            return self.profile_action.read(chat, mid, params.get("leaders", []), params.get("lang", ""))
         if action == "readers":
             return self.adapter.history.receipts.readers(chat, mid)
         if action == "recall":
