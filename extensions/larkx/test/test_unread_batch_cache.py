@@ -5,6 +5,7 @@ import os
 import sys
 import threading
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ADAPTER = os.path.join(os.path.dirname(HERE), "pkg", "adapter")
@@ -81,6 +82,116 @@ class UnreadAtBatchCacheTest(unittest.TestCase):
         client2.unread_at_ids = ["m2"]
         conv.client = client2
         self.assertEqual(conv.at_chats(), {"102"})
+
+    def test_at_chats_stale_inflight_not_written_back_after_write_read_position(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        class BlockingClient(FakeClient):
+            def __init__(self):
+                super().__init__()
+                self.at_call_count = 0
+
+            def api(self, method, params):
+                self.calls.append((method, params))
+                if method == "messages.PullUnreadAtMessageIdsRequest":
+                    self.at_call_count += 1
+                    if self.at_call_count == 1:
+                        snapshot = list(self.unread_at_ids)
+                        started.set()
+                        release.wait(timeout=5)
+                        return {"messageIds": snapshot}
+                    return {"messageIds": list(self.unread_at_ids)}
+                if method == "messages.PullMessagesByIdsRequest":
+                    return {
+                        "messages": {
+                            mid: self.msg_map[mid]
+                            for mid in params.get("messageIds") or []
+                            if mid in self.msg_map
+                        }
+                    }
+                if method == "messages.PutReadMessagesRequest":
+                    return {"readPosition": params["maxPosition"]}
+                raise AssertionError(f"unexpected api call: {method}")
+
+        class StubCache:
+            def invalidate(self, chat):
+                pass
+
+        client = BlockingClient()
+        conv = FakeConvHarness(client)
+        conv.history = StubCache()
+        conv.native_inbox = StubCache()
+
+        t1_res = []
+
+        def run_stale():
+            t1_res.append(conv.at_chats())
+
+        th = threading.Thread(target=run_stale)
+        th.start()
+        self.assertTrue(started.wait(timeout=5))
+
+        # Mark chat 101 read while stale at_chats() request is still in flight.
+        with mock.patch.object(
+            lark_conversations.lark_inbox,
+            "_request",
+            side_effect=lambda adapter, method, params, **kw: client.api(method, params),
+        ):
+            conv._write_read_position(client, "101", 9)
+        client.unread_at_ids = ["m2"]
+
+        release.set()
+        th.join(timeout=5)
+        self.assertFalse(th.is_alive())
+
+        # Subsequent at_chats() must observe only {"102"}, not the stale {"101", "102"}.
+        got = conv.at_chats()
+        self.assertEqual(got, {"102"})
+
+    def test_at_chats_coalesces_concurrent_same_generation_reads(self):
+        entered = threading.Event()
+        release = threading.Event()
+
+        class SlowClient(FakeClient):
+            def api(self, method, params):
+                self.calls.append((method, params))
+                if method == "messages.PullUnreadAtMessageIdsRequest":
+                    entered.set()
+                    release.wait(timeout=5)
+                    return {"messageIds": list(self.unread_at_ids)}
+                if method == "messages.PullMessagesByIdsRequest":
+                    return {
+                        "messages": {
+                            mid: self.msg_map[mid]
+                            for mid in params.get("messageIds") or []
+                            if mid in self.msg_map
+                        }
+                    }
+                raise AssertionError(f"unexpected api call: {method}")
+
+        client = SlowClient()
+        conv = FakeConvHarness(client)
+        results = [None, None]
+
+        def worker(idx):
+            results[idx] = conv.at_chats()
+
+        t1 = threading.Thread(target=worker, args=(0,))
+        t1.start()
+        self.assertTrue(entered.wait(timeout=5))
+        t2 = threading.Thread(target=worker, args=(1,))
+        t2.start()
+        # Give t2 a moment to join the in-flight read.
+        import time as _time
+        _time.sleep(0.05)
+        release.set()
+        t1.join(timeout=5)
+        t2.join(timeout=5)
+
+        self.assertEqual(results, [{"101", "102"}, {"101", "102"}])
+        at_calls = [m for m, _ in client.calls if m == "messages.PullUnreadAtMessageIdsRequest"]
+        self.assertEqual(len(at_calls), 1, f"expected coalesced single upstream call, got {len(at_calls)}")
 
 
 if __name__ == "__main__":

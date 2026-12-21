@@ -2,6 +2,7 @@
 import base64
 import json
 import logging
+import threading
 import time
 
 import actions
@@ -101,35 +102,76 @@ class FeishuConversations:
         got = self.names.get("chatters:" + chat, look)
         return {k: tuple(v) for k, v in json.loads(got).items()} if got else {}
 
+    def _invalidate_at_chats_locked(self):
+        self._at_chats_gen = getattr(self, "_at_chats_gen", 0) + 1
+        self._at_chats_cache = None
+        self._at_chats_inflight = None
+
     def at_chats(self):
         """The chats of the unread messages that @-mention you or everyone, as Feishu keeps them
         (cards too), the newest hundred: their chats looked up once a message.
 
-        Cached briefly per (client, me) so multi-batch read-state syncs reuse one account-level lookup.
+        Cached briefly per (gen, client, me) so multi-batch read-state syncs reuse one account-level lookup,
+        with generation fencing against concurrent read-position writes and same-generation coalescing.
         """
-        with self._mu:
-            client, me = self.client, getattr(self, "me", "")
-            cached = getattr(self, "_at_chats_cache", None)
-            if (cached is not None and time.monotonic() < cached[0]
-                    and cached[1] is client and cached[2] == me):
-                return set(cached[3])
-        if client is None:
-            return set()
-        ids = [str(i) for i in (client.api("messages.PullUnreadAtMessageIdsRequest", {}) or {}).get("messageIds") or []]
-        with self._mu:
-            unknown = [i for i in ids if i not in self.msg_chat]
-        for i in range(0, len(unknown), READ_BATCH):
-            got = (client.api("messages.PullMessagesByIdsRequest", {"messageIds": unknown[i:i + READ_BATCH]}) or {}).get("messages") or {}
+        while True:
             with self._mu:
-                for mid, m in got.items():
-                    self.msg_chat[str(mid)] = str(m.get("chatId") or "")
-                while len(self.msg_chat) > RECENT_MOST:
-                    self.msg_chat.popitem(last=False)
-        with self._mu:
-            result = {self.msg_chat.get(i) for i in ids} - {"", None}
-            if self.client is client and getattr(self, "me", "") == me:
-                self._at_chats_cache = (time.monotonic() + AT_CHATS_TTL, client, me, frozenset(result))
-            return result
+                client, me = self.client, getattr(self, "me", "")
+                gen = getattr(self, "_at_chats_gen", 0)
+                cached = getattr(self, "_at_chats_cache", None)
+                if (cached is not None and time.monotonic() < cached[0]
+                        and cached[1] == gen and cached[2] is client and cached[3] == me):
+                    return set(cached[4])
+                if client is None:
+                    return set()
+                inflight = getattr(self, "_at_chats_inflight", None)
+                if inflight is not None and inflight[0] == gen and inflight[1] is client and inflight[2] == me:
+                    ev = inflight[3]
+                    is_leader = False
+                else:
+                    ev = threading.Event()
+                    inflight = [gen, client, me, ev, None, None]
+                    self._at_chats_inflight = inflight
+                    is_leader = True
+
+            if not is_leader:
+                ev.wait()
+                with self._mu:
+                    cur_gen = getattr(self, "_at_chats_gen", 0)
+                    if cur_gen != gen or self.client is not client or getattr(self, "me", "") != me:
+                        continue
+                if inflight[5] is not None:
+                    raise inflight[5]
+                return set(inflight[4])
+
+            try:
+                ids = [str(i) for i in (client.api("messages.PullUnreadAtMessageIdsRequest", {}) or {}).get("messageIds") or []]
+                with self._mu:
+                    unknown = [i for i in ids if i not in self.msg_chat]
+                for i in range(0, len(unknown), READ_BATCH):
+                    got = (client.api("messages.PullMessagesByIdsRequest", {"messageIds": unknown[i:i + READ_BATCH]}) or {}).get("messages") or {}
+                    with self._mu:
+                        for mid, m in got.items():
+                            self.msg_chat[str(mid)] = str(m.get("chatId") or "")
+                        while len(self.msg_chat) > RECENT_MOST:
+                            self.msg_chat.popitem(last=False)
+                with self._mu:
+                    result = {self.msg_chat.get(i) for i in ids} - {"", None}
+                    cur_gen = getattr(self, "_at_chats_gen", 0)
+                    if cur_gen == gen and self.client is client and getattr(self, "me", "") == me:
+                        self._at_chats_cache = (time.monotonic() + AT_CHATS_TTL, gen, client, me, frozenset(result))
+                    inflight[4] = frozenset(result)
+                    if getattr(self, "_at_chats_inflight", None) is inflight:
+                        self._at_chats_inflight = None
+                    ev.set()
+                    return result
+            except BaseException as exc:
+                with self._mu:
+                    inflight[5] = exc
+                    if getattr(self, "_at_chats_inflight", None) is inflight:
+                        self._at_chats_inflight = None
+                    ev.set()
+                raise
 
     def mark_read(self, chats, max_unread=None):
         """Marks chats read up to their last message, as opening them in Feishu does. Topic groups keep
@@ -175,7 +217,7 @@ class FeishuConversations:
         if confirmed is None or int(confirmed) < position:
             raise ValueError("飞书没有确认已读位置 %d" % position)
         with self._mu:
-            self._at_chats_cache = None
+            self._invalidate_at_chats_locked()
         self.history.invalidate(chat)
         self.native_inbox.invalidate(chat)
 

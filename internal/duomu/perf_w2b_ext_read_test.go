@@ -255,3 +255,108 @@ func TestExtHousekeepStatusNotBlockedBySlowSyncRead(t *testing.T) {
 		}
 	}
 }
+
+// P1-6: When the first hot batch exhausts extReadSyncBudget, subsequent passes
+// must rotate through the remaining hot tail AND give cold chats a fair turn
+// instead of starving them forever; budget must also cover replay/lock wait.
+func TestExtSyncReadRotatesHotTailAndColdUnderTightBudget(t *testing.T) {
+	_, host, _ := newExtTestHub(t)
+	manifest := fakeManifest(larkxID, "receive")
+	manifest.Contributes.Connector.Capabilities = append(manifest.Contributes.Connector.Capabilities, capRead)
+
+	hubConn, connectorConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = hubConn.Close()
+		_ = connectorConn.Close()
+	})
+
+	origBudget := extReadSyncBudget
+	extReadSyncBudget = 80 * time.Millisecond
+	t.Cleanup(func() { extReadSyncBudget = origBudget })
+
+	var mu sync.Mutex
+	seenCounts := map[string]int{}
+	client := extproto.NewPeer(hubConn, hubConn, "h", nil, nil)
+	connector := extproto.NewPeer(connectorConn, connectorConn, "p", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		if method != extproto.MReadState {
+			return struct{}{}, nil
+		}
+		var req extproto.ReadChats
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, err
+		}
+		// Delay the first full batch (200 chats) past the 80ms budget.
+		if len(req.Chats) >= extReadBatch {
+			time.Sleep(105 * time.Millisecond)
+		}
+		mu.Lock()
+		for _, c := range req.Chats {
+			seenCounts[c]++
+		}
+		mu.Unlock()
+		out := make(map[string]extproto.ChatRead, len(req.Chats))
+		for _, c := range req.Chats {
+			out[c] = extproto.ChatRead{Unread: 0}
+		}
+		return extproto.ReadStates{Chats: out}, nil
+	}, nil)
+	go client.Serve(t.Context())
+	go connector.Serve(t.Context())
+
+	run := &extRun{
+		h:      host,
+		man:    manifest,
+		peer:   client,
+		proc:   extProcState{State: extRunning},
+		status: extproto.Status{State: extproto.StateOK},
+	}
+	host.mu.Lock()
+	host.cat[larkxID] = manifest
+	host.runs[larkxID] = run
+	host.mu.Unlock()
+
+	now := time.Now()
+	// 201 hot chats (within 24h) + 1 cold chat (7d old).
+	for i := 0; i < 201; i++ {
+		chat := fmt.Sprintf("hot-%03d", i)
+		c := &InboxConv{
+			ID:     convID(larkxID, chat),
+			Ext:    larkxID,
+			Chat:   chat,
+			Kind:   "group",
+			Unread: 0,
+			LastAt: now.Add(-time.Duration(i) * time.Minute),
+		}
+		host.store.mu.Lock()
+		host.store.convs[c.ID] = c
+		host.store.putConvLocked(c)
+		host.store.mu.Unlock()
+	}
+	coldConv := &InboxConv{
+		ID:     convID(larkxID, "cold-000"),
+		Ext:    larkxID,
+		Chat:   "cold-000",
+		Kind:   "group",
+		Unread: 0,
+		LastAt: now.Add(-7 * 24 * time.Hour),
+	}
+	host.store.mu.Lock()
+	host.store.convs[coldConv.ID] = coldConv
+	host.store.putConvLocked(coldConv)
+	host.store.mu.Unlock()
+
+	for pass := 0; pass < 3; pass++ {
+		run.syncRead(t.Context())
+	}
+
+	mu.Lock()
+	hottest := seenCounts["hot-000"]
+	hotTail := seenCounts["hot-200"]
+	cold := seenCounts["cold-000"]
+	mu.Unlock()
+
+	if hottest == 0 || hotTail == 0 || cold == 0 {
+		t.Fatalf("starvation across 3 tight-budget syncRead passes: hottest=%d hot_tail=%d cold=%d (want all >= 1)",
+			hottest, hotTail, cold)
+	}
+}

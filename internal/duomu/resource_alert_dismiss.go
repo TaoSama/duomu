@@ -9,8 +9,24 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 )
+
+type snapshotDegradedKey struct{}
+
+func withSnapshotDegradedTracker(ctx context.Context, degraded *atomic.Bool) context.Context {
+	return context.WithValue(ctx, snapshotDegradedKey{}, degraded)
+}
+
+func markSnapshotDegraded(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	if flag, ok := ctx.Value(snapshotDegradedKey{}).(*atomic.Bool); ok && flag != nil {
+		flag.Store(true)
+	}
+}
 
 func (alert resourceAlertView) dismissalID() string {
 	// Cache and model alerts reuse their source IDs across incidents.
@@ -35,6 +51,7 @@ func (sp *Super) applyResourceAlertDismissalsCtx(ctx context.Context, alerts []r
 	}
 	dismissed, err := sp.loadResourceAlertDismissals(ctx)
 	if err != nil {
+		markSnapshotDegraded(ctx)
 		log.Printf("read resource alert dismissals: %v", err)
 	}
 	for i := range alerts {
@@ -63,29 +80,52 @@ func (sp *Super) loadResourceAlertDismissals(ctx context.Context) (map[string]bo
 				return fallback, ctx.Err()
 			}
 		}
+		if err := ctx.Err(); err != nil {
+			fallback := sp.resourceDismissSet
+			sp.resourceDismissMu.Unlock()
+			return fallback, err
+		}
 		flight := make(chan struct{})
 		sp.resourceDismissFlight = flight
 		fallback := sp.resourceDismissSet
 		sp.resourceDismissMu.Unlock()
 
-		dismissed, err := sp.queryAllResourceAlertDismissals(ctx)
-		sp.resourceDismissMu.Lock()
-		if err == nil {
-			if sp.resourceDismissSet != nil {
-				for id := range sp.resourceDismissSet {
-					dismissed[id] = true
+		var (
+			dismissed map[string]bool
+			loadErr   error
+		)
+		go func() {
+			qctx, cancel := context.WithTimeout(context.Background(), sharedSuperBuildTimeout)
+			defer cancel()
+			dismissed, loadErr = sp.queryAllResourceAlertDismissals(qctx)
+			sp.resourceDismissMu.Lock()
+			if loadErr == nil {
+				if sp.resourceDismissSet != nil {
+					for id := range sp.resourceDismissSet {
+						dismissed[id] = true
+					}
 				}
+				sp.resourceDismissSet = dismissed
+				sp.resourceDismissLoaded = true
 			}
-			sp.resourceDismissSet = dismissed
-			sp.resourceDismissLoaded = true
-			fallback = dismissed
+			if sp.resourceDismissFlight == flight {
+				sp.resourceDismissFlight = nil
+			}
+			close(flight)
+			sp.resourceDismissMu.Unlock()
+		}()
+		select {
+		case <-flight:
+			if loadErr != nil {
+				return fallback, loadErr
+			}
+			sp.resourceDismissMu.Lock()
+			set := sp.resourceDismissSet
+			sp.resourceDismissMu.Unlock()
+			return set, nil
+		case <-ctx.Done():
+			return fallback, ctx.Err()
 		}
-		if sp.resourceDismissFlight == flight {
-			sp.resourceDismissFlight = nil
-		}
-		close(flight)
-		sp.resourceDismissMu.Unlock()
-		return fallback, err
 	}
 }
 

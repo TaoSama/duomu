@@ -11,6 +11,7 @@ type askCheck struct {
 	at            time.Time
 	from, status  string
 	sawDialog     bool
+	cleanRead     bool
 	clearedSince  time.Time
 	clearedCount  int
 	vanishedSince time.Time
@@ -49,7 +50,7 @@ func (h *Herdr) hasFreshCleanDialogCheck(pane, rawStatus string) bool {
 	h.mu.RLock()
 	c, ok := h.asks[pane]
 	h.mu.RUnlock()
-	return ok && c.from == rawStatus && c.status == rawStatus && !c.sawDialog && now.Sub(c.at) < dialogCheckTTL
+	return ok && c.cleanRead && c.from == rawStatus && c.status == rawStatus && !c.sawDialog && now.Sub(c.at) < dialogCheckTTL
 }
 
 // hasFreshCleanCompactCheck reports whether pane recently had a clean
@@ -206,9 +207,15 @@ func (h *Herdr) evalDialogStatus(ctx context.Context, pane, kind, raw string, no
 						next.clearedSince = now
 					}
 				}
+				if next.status == raw && !next.sawDialog {
+					next.cleanRead = true
+				}
 			}
-		} else if prevActive && c.status == "blocked" {
-			return c.status
+		} else {
+			if prevActive && c.status == "blocked" {
+				return c.status
+			}
+			return raw
 		}
 	} else {
 		var plain string

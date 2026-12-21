@@ -155,6 +155,10 @@ type Super struct {
 	// the eventual EndedAt keeps the real disappearance time, not the debounce
 	// tick that confirmed it.
 	workerMissingSince map[string]time.Time
+	// workerMissSample records the latest machine snapshot version/timestamp
+	// counted for workerMissed so a single reused watch snapshot cannot advance
+	// absence debounce multiple times.
+	workerMissSample map[string]tickAgentSample
 	// workerSeenLive marks workers observed alive at least once, so a startup
 	// grace can protect never-seen launches from a stale live snapshot.
 	workerSeenLive map[string]bool
@@ -259,6 +263,7 @@ func newSuper(s *Server, dir string) (*Super, error) {
 
 		workerMissed:              map[string]int{},
 		workerMissingSince:        map[string]time.Time{},
+		workerMissSample:          map[string]tickAgentSample{},
 		workerSeenLive:            map[string]bool{},
 		bypassVerified:            map[string]bypassVerifyStamp{},
 		workerNeedsBypassRelaunch: map[string]bool{},

@@ -225,6 +225,7 @@ func (sp *Super) clearWorkerHardeningStateLocked(name string) {
 	}
 	delete(sp.workerMissed, name)
 	delete(sp.workerMissingSince, name)
+	delete(sp.workerMissSample, name)
 	delete(sp.workerSeenLive, name)
 	delete(sp.workerNeedsBypassRelaunch, name)
 	delete(sp.bypassRelaunching, name)

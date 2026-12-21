@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -594,7 +595,10 @@ func (s *Server) tasksDigest() string {
 	return val
 }
 
-const sharedSuperFrameTTL = 800 * time.Millisecond
+const (
+	sharedSuperFrameTTL     = 800 * time.Millisecond
+	sharedSuperBuildTimeout = 5 * time.Second
+)
 
 type superFrameKey struct {
 	omitEntries bool
@@ -612,6 +616,7 @@ type superFrameFlight struct {
 	gen  superFrameGen
 	done chan struct{}
 	data []byte
+	err  error
 }
 
 type superFrameEntry struct {
@@ -622,7 +627,10 @@ type superFrameEntry struct {
 }
 
 func (s *Server) sharedSuperJSON(ctx context.Context, key superFrameKey) ([]byte, error) {
-	if !key.omitEntries && ctx.Err() == nil {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !key.omitEntries {
 		s.sup.refreshRouterView()
 	}
 	gen := superFrameGen{
@@ -631,8 +639,12 @@ func (s *Server) sharedSuperJSON(ctx context.Context, key superFrameKey) ([]byte
 		wbOn:        s.workbenchOn(),
 	}
 	now := time.Now()
+	retried := false
 
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		s.superFrameMu.Lock()
 		if s.superFrames == nil {
 			s.superFrames = make(map[superFrameKey]*superFrameEntry)
@@ -652,6 +664,16 @@ func (s *Server) sharedSuperJSON(ctx context.Context, key superFrameKey) ([]byte
 			s.superFrameMu.Unlock()
 			select {
 			case <-flight.done:
+				if flight.err != nil {
+					if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
+					if !retried {
+						retried = true
+						continue
+					}
+					return nil, flight.err
+				}
 				return flight.data, nil
 			case <-ctx.Done():
 				return nil, ctx.Err()
@@ -661,42 +683,80 @@ func (s *Server) sharedSuperJSON(ctx context.Context, key superFrameKey) ([]byte
 		entry.inflight = flight
 		s.superFrameMu.Unlock()
 
-		var payload any
-		if key.omitEntries {
-			compact := s.superCompactStateCtx(ctx, key.allWorkers)
-			if key.wantSummary {
-				compact = s.summarizeCompact(compact)
+		// Build on a server-level bounded context so one SSE client canceling
+		// never degrades or poisons shared state for concurrent live clients.
+		go func() {
+			baseCtx, buildCancel := context.WithTimeout(context.Background(), sharedSuperBuildTimeout)
+			defer buildCancel()
+			var degraded atomic.Bool
+			buildCtx := withSnapshotDegradedTracker(baseCtx, &degraded)
+			if s.sup != nil {
+				stopCh := s.sup.searchStopNotify()
+				doneCh := baseCtx.Done()
+				go func() {
+					select {
+					case <-stopCh:
+						buildCancel()
+					case <-doneCh:
+					}
+				}()
 			}
-			payload = compact
-		} else {
-			view := s.superStateSnapshotCtx(ctx, false, key.allWorkers, nil)
-			var summarized []workerSummary
-			if key.wantSummary {
-				s.enrichEndedWorkerIndex(view.EndedWorkerIndex)
-				summarized = s.workerSummaries(view.Workers)
-			}
-			payload = view.wireView(key.wantSummary, summarized)
-		}
-		data, err := json.Marshal(payload)
-		if err != nil {
-			data = nil
-		}
-		s.superFrameBuilt.Add(1)
-		flight.data = data
 
-		builtAt := time.Now()
-		s.superFrameMu.Lock()
-		if gen.snapshotSeq >= entry.gen.snapshotSeq && gen.listsVer >= entry.gen.listsVer {
-			entry.gen = gen
-			entry.data = data
-			entry.builtAt = builtAt
+			var payload any
+			if key.omitEntries {
+				compact := s.superCompactStateCtx(buildCtx, key.allWorkers)
+				if key.wantSummary {
+					compact = s.summarizeCompact(compact)
+				}
+				payload = compact
+			} else {
+				view := s.superStateSnapshotCtx(buildCtx, false, key.allWorkers, nil)
+				var summarized []workerSummary
+				if key.wantSummary {
+					s.enrichEndedWorkerIndex(view.EndedWorkerIndex)
+					summarized = s.workerSummaries(view.Workers)
+				}
+				payload = view.wireView(key.wantSummary, summarized)
+			}
+			data, err := json.Marshal(payload)
+			if err != nil {
+				data = nil
+			}
+			buildErr := err
+			if buildErr == nil {
+				buildErr = buildCtx.Err()
+			}
+			s.superFrameBuilt.Add(1)
+			flight.data = data
+			flight.err = buildErr
+
+			builtAt := time.Now()
+			s.superFrameMu.Lock()
+			if buildErr == nil && !degraded.Load() && data != nil &&
+				gen.snapshotSeq >= entry.gen.snapshotSeq && gen.listsVer >= entry.gen.listsVer {
+				entry.gen = gen
+				entry.data = data
+				entry.builtAt = builtAt
+			}
+			if entry.inflight == flight {
+				entry.inflight = nil
+			}
+			close(flight.done)
+			s.superFrameMu.Unlock()
+		}()
+
+		select {
+		case <-flight.done:
+			if flight.err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				return nil, flight.err
+			}
+			return flight.data, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
-		if entry.inflight == flight {
-			entry.inflight = nil
-		}
-		close(flight.done)
-		s.superFrameMu.Unlock()
-		return data, nil
 	}
 }
 

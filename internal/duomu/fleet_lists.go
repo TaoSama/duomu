@@ -148,6 +148,11 @@ func decodeListItems(raw json.RawMessage, key, method string) ([]json.RawMessage
 }
 
 func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...string) (json.RawMessage, map[string]bool, map[string]bool, map[string]time.Time, map[string]listVersion, uint64, error) {
+	raw, answered, _, timedOut, sampledAt, sampleVer, passEpoch, err := h.fanOutSnapshotWithCached(ctx, method, only...)
+	return raw, answered, timedOut, sampledAt, sampleVer, passEpoch, err
+}
+
+func (h *Herdr) fanOutSnapshotWithCached(ctx context.Context, method string, only ...string) (json.RawMessage, map[string]bool, map[string]bool, map[string]bool, map[string]time.Time, map[string]listVersion, uint64, error) {
 	key := map[string]string{"workspace.list": "workspaces", "pane.list": "panes", "agent.list": "agents"}[method]
 	passEpoch := machineEpoch.Load()
 	var startNameSeq uint64
@@ -416,7 +421,7 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 		h.mu.Unlock()
 	}
 	if ok == 0 && localErr != nil {
-		return nil, nil, timedOut, sampledAt, nil, passEpoch, localErr
+		return nil, nil, nil, timedOut, sampledAt, nil, passEpoch, localErr
 	}
 	for _, m := range ms { // stable order: hub machine first
 		merged = append(merged, byMachine[m.ID]...)
@@ -471,5 +476,5 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 		answered[id] = true
 	}
 	raw, err := json.Marshal(map[string]any{key: merged})
-	return raw, answered, timedOut, sampledAt, sampleVer, passEpoch, err
+	return raw, answered, cachedMachines, timedOut, sampledAt, sampleVer, passEpoch, err
 }

@@ -126,8 +126,11 @@ type extRun struct {
 	dialErr           string
 	pull              chan struct{}
 	pulling           sync.Mutex
-	readSyncMu        sync.Mutex
+	readSyncGate      chan struct{}
+	readHotAt         map[string]time.Time
+	readHotCycleAt    time.Time
 	readColdAt        map[string]time.Time
+	readColdDue       bool
 }
 
 func newExtHost(s *Server, sp *Super, home string) *extHost {

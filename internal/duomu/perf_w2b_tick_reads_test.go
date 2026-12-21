@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -140,5 +141,107 @@ func TestTickThrottlesWorkingCompactionReadsWithinTTL(t *testing.T) {
 	afterTick2 := f.count("pane.read")
 	if afterTick2 > workerCount {
 		t.Fatalf("2 ticks issued %d pane.read calls for %d steady working workers (want <= %d)", afterTick2, workerCount, workerCount)
+	}
+}
+
+// P1-1: One reused empty watch snapshot must never count as 3 independent
+// absences to mark a live worker gone, and tickListStartedAt must honor the
+// watch snapshot's sample timestamp.
+func TestTickReusedEmptyWatchSnapshotDoesNotMarkLiveWorkerGone(t *testing.T) {
+	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	sp.st.Settings.Paused = true
+
+	remote := newFakeHerdr(t)
+	pane := remote.add("w1", "worker-live", "worker-live", "claude", t.TempDir())
+	remote.panes[pane].status = "idle"
+	remote.panes[pane].detection = "● OK\n❯"
+
+	addOnlineRemoteMachine(sp.s.herdr, "node-a", t.TempDir(), func(ctx context.Context) (net.Conn, error) {
+		return remote.dial(ctx)
+	})
+
+	mc, err := sp.s.herdr.machine("node-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyAgents, err := json.Marshal(map[string]any{"agents": []any{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mc.snap.setForSeqs(0, map[string]json.RawMessage{"agent.list": emptyAgents}, 1, 1)
+
+	sp.mu.Lock()
+	sp.st.Workers["worker-live"] = &Worker{
+		Name:          "worker-live",
+		Kind:          "claude",
+		Thread:        mainThread,
+		Status:        "idle",
+		Machine:       "node-a",
+		PaneID:        join(pane, "node-a"),
+		CompletionSeq: 1,
+		CreatedAt:     time.Now().Add(-time.Minute),
+	}
+	sp.mu.Unlock()
+
+	for i := 0; i < 3; i++ {
+		sp.tick(t.Context())
+	}
+
+	sp.mu.Lock()
+	w := sp.st.Workers["worker-live"]
+	ended, status := w.Ended, w.Status
+	sp.mu.Unlock()
+	if ended || status == "gone" {
+		t.Fatalf("live worker marked gone from one reused empty snapshot (ended=%v status=%q live list RPCs=%d)",
+			ended, status, remote.count("agent.list"))
+	}
+	if got := remote.count("agent.list"); got == 0 {
+		t.Fatalf("expected live agent.list fallback verification after cached miss, got 0")
+	}
+}
+
+// P1-2: A failed detection pane.read during fixListStatus must NOT be cached
+// as a clean check that skips markCompacting's independent probe.
+func TestFailedDialogProbeDoesNotSkipCompactingCheck(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	sp.st.Settings.Paused = true
+	dir := t.TempDir()
+
+	pane := f.add("w1", "worker-compact", "worker-compact", "claude", dir)
+	f.panes[pane].status = "done"
+	f.panes[pane].detection = "✻ Compacting conversation…\n(esc to interrupt)"
+
+	sp.mu.Lock()
+	sp.st.Workers["worker-compact"] = &Worker{
+		Name:      "worker-compact",
+		Kind:      "claude",
+		Thread:    mainThread,
+		Status:    "done",
+		PaneID:    pane,
+		CreatedAt: time.Now().Add(-time.Minute),
+	}
+	sp.mu.Unlock()
+
+	var readCalls atomic.Int32
+	wrapHerdrDial(sp, f, func(method string, params map[string]any) bool {
+		if method == "pane.read" && params["pane_id"] == pane && readCalls.Add(1) == 1 {
+			return true // fail first detection probe in AgentsListed/fixListStatus
+		}
+		return false
+	})
+
+	list, _, err := sp.s.herdr.AgentsListed(t.Context())
+	if err != nil {
+		t.Fatalf("AgentsListed: %v", err)
+	}
+	live := sp.byName(list)
+	sp.markCompacting(t.Context(), live)
+
+	if got := live["worker-compact"].Status; got != compacting {
+		t.Fatalf("status = %q after failed list probe, want %q (reads=%d)", got, compacting, readCalls.Load())
+	}
+	if got := readCalls.Load(); got < 2 {
+		t.Fatalf("expected markCompacting to issue follow-up pane.read after failed probe, got reads=%d", got)
 	}
 }

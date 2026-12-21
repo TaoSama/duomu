@@ -305,6 +305,7 @@ func (sp *Super) relaunchWorkerWithBypass(ctx context.Context, name, oldPane, ca
 	// any absence debounce so the relaunch window cannot accumulate gone ticks.
 	delete(sp.workerMissed, name)
 	delete(sp.workerMissingSince, name)
+	delete(sp.workerMissSample, name)
 	wsID, cwd, machine := w.WorkspaceID, w.Cwd, w.Machine
 	wKind, wModel, wEffort := w.Kind, w.Model, w.Effort
 	if wModel == "" && wEffort == "" && w.Run != nil {

@@ -3,6 +3,7 @@ package duomu
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -194,5 +195,58 @@ func TestSSESharedSnapshotCoalescesConcurrentClients(t *testing.T) {
 
 	if updateBuilds > 2 {
 		t.Fatalf("8 concurrent SSE clients triggered %d super snapshot builds for 1 update (want <= 2)", updateBuilds)
+	}
+}
+
+// P1-4: A canceled SSE leader must not populate the shared snapshot cache with
+// degraded fallback alert dismissal state (dismissed=false for a persisted dismissal).
+func TestCanceledSSELeaderDoesNotPolluteDismissedAlertsCache(t *testing.T) {
+	sp, _, _ := newPendingTestEnv(t)
+	now := time.Now()
+	populateC1005AlertState(sp, "worker-node-a", now)
+
+	// Persist dismissal directly in SQLite while keeping in-memory dismissal cache cold.
+	initial := sp.resourceAlertViews(now)
+	if len(initial) == 0 {
+		t.Fatal("expected active resource alert")
+	}
+	targetID := initial[0].DismissID
+	if _, err := sp.db.Exec(`INSERT INTO resource_alert_dismissals(id) VALUES (?) ON CONFLICT(id) DO NOTHING`, targetID); err != nil {
+		t.Fatalf("seed dismissal: %v", err)
+	}
+	sp.resourceDismissMu.Lock()
+	sp.resourceDismissLoaded = false
+	sp.resourceDismissSet = nil
+	sp.resourceDismissMu.Unlock()
+
+	key := superFrameKey{omitEntries: true, wantSummary: true, allWorkers: false}
+
+	// First caller arrives with an already-canceled context.
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, _ = sp.s.sharedSuperJSON(canceledCtx, key)
+
+	// Live caller requests the same key and generation immediately after.
+	raw, err := sp.s.sharedSuperJSON(t.Context(), key)
+	if err != nil {
+		t.Fatalf("live sharedSuperJSON: %v", err)
+	}
+	var payload struct {
+		ResourceAlerts []resourceAlertView `json:"resource_alerts"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("unmarshal compact snapshot: %v", err)
+	}
+	found := false
+	for _, a := range payload.ResourceAlerts {
+		if a.DismissID == targetID {
+			found = true
+			if !a.Dismissed {
+				t.Fatalf("live SSE got dismissed=false for persisted dismissal %s after canceled leader", targetID)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("target alert %s missing from compact snapshot (%d alerts)", targetID, len(payload.ResourceAlerts))
 	}
 }

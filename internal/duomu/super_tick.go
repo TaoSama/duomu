@@ -139,7 +139,7 @@ func (sp *Super) tick(parent context.Context) {
 	}
 	fences := sp.tickAgentFencesLocked(observed)
 	sp.mu.Unlock()
-	list, answered, listAt := sp.pollTickAgents(parent, startedAt, fences)
+	list, answered, samples, listAt := sp.pollTickAgents(parent, startedAt, fences)
 	if len(answered) == 0 {
 		// The follow-up clock and the daily batch do not need a live pane.
 		now := time.Now()
@@ -221,7 +221,7 @@ func (sp *Super) tick(parent context.Context) {
 	sp.remindPendingLocked(now)
 	// 2. Worker lifecycle → triggers for the router.
 	live, unconfirmed = sp.filterTickLiveLocked(observed, settled, live, unconfirmed)
-	fin, dead, resumes, noAgentChecks := sp.tickWorkersLocked(now, paused, settled, live, answered, unconfirmed, away)
+	fin, dead, resumes, noAgentChecks := sp.tickWorkersWithSamplesLocked(now, paused, settled, live, answered, unconfirmed, away, samples)
 	sp.tickTaskFollowupsLocked(now, answered)
 	sp.refreshTaskIndexDueLocked(now)
 	// Retry held self @-mention wakes whose finalization previously failed to

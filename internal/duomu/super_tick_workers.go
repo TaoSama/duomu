@@ -53,11 +53,18 @@ func (w *Worker) setSession(session string) {
 }
 
 func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[string]*Worker, live map[string]liveAgent, answered, unconfirmed, away map[string]bool) (fin []workerTickResult, dead, resumes []*Worker, noAgentChecks []noAgentCheck) {
+	return sp.tickWorkersWithSamplesLocked(now, paused, settled, live, answered, unconfirmed, away, nil)
+}
+
+func (sp *Super) tickWorkersWithSamplesLocked(now time.Time, paused bool, settled map[string]*Worker, live map[string]liveAgent, answered, unconfirmed, away map[string]bool, samples map[string]tickAgentSample) (fin []workerTickResult, dead, resumes []*Worker, noAgentChecks []noAgentCheck) {
 	if sp.workerMissed == nil {
 		sp.workerMissed = map[string]int{}
 	}
 	if sp.workerMissingSince == nil {
 		sp.workerMissingSince = map[string]time.Time{}
+	}
+	if sp.workerMissSample == nil {
+		sp.workerMissSample = map[string]tickAgentSample{}
 	}
 	if sp.workerSeenLive == nil {
 		sp.workerSeenLive = map[string]bool{}
@@ -107,6 +114,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 				sp.workerSeenLive[w.Name] = true
 				delete(sp.workerMissed, w.Name)
 				delete(sp.workerMissingSince, w.Name)
+				delete(sp.workerMissSample, w.Name)
 				sp.changed()
 			}
 			continue
@@ -131,9 +139,21 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 					continue
 				}
 				// Absorb single-frame herdr/tunnel glitches: require several
-				// consecutive misses before declaring the worker gone.
+				// consecutive independent samples before declaring the worker gone.
+				sample := samples[w.Machine]
+				if prev, ok := sp.workerMissSample[w.Name]; ok && prev.sameOrOlder(sample) {
+					continue
+				}
 				if sp.workerMissingSince[w.Name].IsZero() {
 					sp.workerMissingSince[w.Name] = now
+				}
+				sp.workerMissSample[w.Name] = sample
+				// Never transition a worker to "gone" on a cached watch snapshot
+				// alone: cap at workerMissThreshold-1 so the next tick performs
+				// a live agent.list confirmation RPC first.
+				if sample.cached && sp.workerMissed[w.Name]+1 >= workerMissThreshold {
+					sp.workerMissed[w.Name] = workerMissThreshold - 1
+					continue
 				}
 				sp.workerMissed[w.Name]++
 				if sp.workerMissed[w.Name] < workerMissThreshold {
@@ -142,6 +162,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 				missingSince := sp.workerMissingSince[w.Name]
 				delete(sp.workerMissed, w.Name)
 				delete(sp.workerMissingSince, w.Name)
+				delete(sp.workerMissSample, w.Name)
 				sp.invalidateBypassVerificationLocked(w.PaneID)
 				w.markEnded(missingSince)
 				w.Status = "gone"
@@ -164,6 +185,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 		sp.workerSeenLive[w.Name] = true
 		delete(sp.workerMissed, w.Name)
 		delete(sp.workerMissingSince, w.Name)
+		delete(sp.workerMissSample, w.Name)
 		// No agent in the pane for a while: it failed to start (a broken
 		// install, a bad flag) or quit. Messages for it would wait forever.
 		if a.stillStarting() {

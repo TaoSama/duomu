@@ -159,6 +159,12 @@ type sessionSearchResponse struct {
 	Coverage    sessionSearchCoverage `json:"coverage"`
 }
 
+const (
+	searchSessionEOFUnset    = 0 // uncompressed or legacy pre-indexed_eof row
+	searchSessionEOFPartial  = 1 // compressed source yielded mid-scan with resumable decompressed offset
+	searchSessionEOFComplete = 2 // compressed source indexed completely to EOF
+)
+
 type sessionSearchStateRow struct {
 	SessionKey    string
 	Machine       string
@@ -179,6 +185,7 @@ type sessionSearchStateRow struct {
 	LastMsgAt     int64
 	UpdatedAt     int64
 	PendingTools  string
+	IndexedEOF    int
 }
 
 type sessionSearchIndexer struct {
@@ -451,12 +458,12 @@ func loadSessionSearchState(db *sql.DB, sessionKey string) (sessionSearchStateRo
 func loadSessionSearchStateContext(ctx context.Context, db *sql.DB, sessionKey string) (sessionSearchStateRow, bool, error) {
 	var row sessionSearchStateRow
 	err := db.QueryRowContext(ctx, `SELECT session_key, machine, kind, session_id, source_type, pane_id, ext_id, history_id,
-		title, cwd, path_hash, format, generation, indexed_offset, last_turn, doc_count, last_msg_at, updated_at, pending_tools
+		title, cwd, path_hash, format, generation, indexed_offset, last_turn, doc_count, last_msg_at, updated_at, pending_tools, indexed_eof
 		FROM search_session_state WHERE session_key=?`, sessionKey).Scan(
 		&row.SessionKey, &row.Machine, &row.Kind, &row.SessionID, &row.SourceType,
 		&row.PaneID, &row.ExtID, &row.HistoryID, &row.Title, &row.Cwd,
 		&row.PathHash, &row.Format, &row.Generation, &row.IndexedOffset,
-		&row.LastTurn, &row.DocCount, &row.LastMsgAt, &row.UpdatedAt, &row.PendingTools,
+		&row.LastTurn, &row.DocCount, &row.LastMsgAt, &row.UpdatedAt, &row.PendingTools, &row.IndexedEOF,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return row, false, nil
@@ -474,8 +481,8 @@ func upsertSessionSearchStateTx(tx *sql.Tx, row sessionSearchStateRow) error {
 func upsertSessionSearchStateTxContext(ctx context.Context, tx *sql.Tx, row sessionSearchStateRow) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO search_session_state(
 			session_key, machine, kind, session_id, source_type, pane_id, ext_id, history_id,
-			title, cwd, path_hash, format, generation, indexed_offset, last_turn, doc_count, last_msg_at, updated_at, pending_tools
-		) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			title, cwd, path_hash, format, generation, indexed_offset, last_turn, doc_count, last_msg_at, updated_at, pending_tools, indexed_eof
+		) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(session_key) DO UPDATE SET
 			machine=excluded.machine,
 			kind=excluded.kind,
@@ -494,11 +501,12 @@ func upsertSessionSearchStateTxContext(ctx context.Context, tx *sql.Tx, row sess
 			doc_count=excluded.doc_count,
 			last_msg_at=excluded.last_msg_at,
 			updated_at=excluded.updated_at,
-			pending_tools=excluded.pending_tools`,
+			pending_tools=excluded.pending_tools,
+			indexed_eof=excluded.indexed_eof`,
 		row.SessionKey, row.Machine, row.Kind, row.SessionID, row.SourceType,
 		row.PaneID, row.ExtID, row.HistoryID, row.Title, row.Cwd,
 		row.PathHash, row.Format, row.Generation, row.IndexedOffset,
-		row.LastTurn, row.DocCount, row.LastMsgAt, row.UpdatedAt, row.PendingTools,
+		row.LastTurn, row.DocCount, row.LastMsgAt, row.UpdatedAt, row.PendingTools, row.IndexedEOF,
 	)
 	return err
 }
@@ -738,8 +746,9 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 		return 0, err
 	}
 
+	compressed := size < 0
 	upToDate := hasExisting && existing.PathHash == pathHash && existing.Generation == generation &&
-		((size >= 0 && existing.IndexedOffset >= size) || (size < 0 && existing.IndexedOffset > 0))
+		((!compressed && existing.IndexedOffset >= size) || (compressed && existing.IndexedEOF == searchSessionEOFComplete))
 	if upToDate {
 		// Verify lifecycle fence before opening tx (never invert lock order).
 		preOK, preVer := owner.isSessionSearchEligiblePreTx(cand, resolved)
@@ -774,25 +783,27 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 		return 0, nil
 	}
 
+	// For compressed Codex sources (which openCodexReplay decodes to a seekable
+	// decompressed replay file), resume incrementally when an in-progress
+	// checkpoint (searchSessionEOFPartial) exists for the same generation;
+	// rebuild cleanly for legacy rows (searchSessionEOFUnset) or new generations.
 	fullRebuild := !hasExisting || existing.PathHash != pathHash || existing.Generation != generation ||
-		(size >= 0 && size < existing.IndexedOffset) || size < 0
+		(!compressed && size < existing.IndexedOffset) ||
+		(compressed && existing.IndexedEOF != searchSessionEOFPartial)
 	startOffset := int64(0)
 	baseTurn := 0
 	lastMsgAt := existing.LastMsgAt
 	if !fullRebuild {
-		if size <= searchSessionSmallRescanBytes && existing.IndexedOffset == 0 {
+		if !compressed && size <= searchSessionSmallRescanBytes && existing.IndexedOffset == 0 {
 			startOffset = 0
 			baseTurn = 0
-		} else if size <= searchSessionSmallRescanBytes && existing.IndexedOffset > 0 && existing.IndexedOffset >= size {
+		} else if !compressed && size <= searchSessionSmallRescanBytes && existing.IndexedOffset > 0 && existing.IndexedOffset >= size {
 			startOffset = 0
 			baseTurn = 0
-		} else if size <= searchSessionSmallRescanBytes && existing.IndexedOffset > 0 {
+		} else {
 			// Continue incrementally from the exact last committed boundary so
 			// yielding mid-scan makes monotonic forward progress and never
 			// loses uncommitted records.
-			startOffset = existing.IndexedOffset
-			baseTurn = existing.LastTurn
-		} else {
 			startOffset = existing.IndexedOffset
 			baseTurn = existing.LastTurn
 		}
@@ -815,22 +826,20 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 	}
 
 	flushBatch := func(safeOffset int64, pending []pendingWalkTool, complete bool) error {
-		if size < 0 {
-			// Compressed Codex logs cannot resume by byte offset: keep
-			// IndexedOffset at 0 until EOF so a mid-scan yield never marks
-			// the remaining suffix as up-to-date.
-			if complete {
-				if safeOffset <= 0 {
-					safeOffset = 1
-				}
-			} else {
-				safeOffset = 0
-			}
-		} else if safeOffset < committedOffset {
+		if safeOffset < committedOffset {
 			safeOffset = committedOffset
+		}
+		nextEOF := searchSessionEOFUnset
+		if compressed {
+			if complete {
+				nextEOF = searchSessionEOFComplete
+			} else {
+				nextEOF = searchSessionEOFPartial
+			}
 		}
 		pendingJSON := encodePendingWalkTools(pending)
 		if !needClean && len(batch) == 0 && hasExisting && safeOffset == existing.IndexedOffset &&
+			existing.IndexedEOF == nextEOF &&
 			existing.PathHash == pathHash && existing.Generation == generation && existing.PendingTools == pendingJSON {
 			return nil
 		}
@@ -905,6 +914,7 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 				LastMsgAt:     max(nextLastMsgAt, fallbackTS),
 				UpdatedAt:     time.Now().UnixMilli(),
 				PendingTools:  pendingJSON,
+				IndexedEOF:    nextEOF,
 			}
 			if err := upsertSessionSearchStateTxContext(ctx, tx, stateRow); err != nil {
 				tx.Rollback()
@@ -929,12 +939,9 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 	deadlinePassed := func() bool {
 		return !deadline.IsZero() && time.Now().After(deadline)
 	}
-	// Compressed Codex replays do not have a resumable index offset.
-	if size >= 0 {
-		walkState.YieldAfterOversized = func() bool {
-			yielded = deadlinePassed() || (respectFG && idx.fgBusy())
-			return yielded
-		}
+	walkState.YieldAfterOversized = func() bool {
+		yielded = deadlinePassed() || (respectFG && idx.fgBusy())
+		return yielded
 	}
 	acceptedMessage := false
 	var flushErr error
@@ -946,7 +953,7 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 		// Allow the first delivery if an oversized record has already been
 		// read. Rejecting it for time alone would replay the same expensive
 		// read on every pass. Foreground activity still takes priority.
-		if deadlinePassed() && (acceptedMessage || !walkState.ReadOversizedLine || size < 0) {
+		if deadlinePassed() && (acceptedMessage || !walkState.ReadOversizedLine) {
 			yielded = true
 			return false
 		}

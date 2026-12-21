@@ -224,6 +224,7 @@ class Feishu(FeishuConversations, FeishuSending):
                 self._link_previews.close()
             self.client = client
             self.me = account
+            self._invalidate_at_chats_locked()
             self.names = _Names()
             self._emojis = None  # (expires, {emoji_key: (label, url)})
             self._link_previews = LinkPreviews(self, client)

@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -161,5 +162,134 @@ func TestSearchScopedDoesNotBlockThreeSecondsOnSlowBackfill(t *testing.T) {
 	}
 	if elapsed > 400*time.Millisecond {
 		t.Fatalf("SearchScoped blocked %v waiting on slow cold backfill (want <400ms)", elapsed)
+	}
+}
+
+// P1-5: Long compressed Codex logs must make monotonic resumable progress
+// across 40ms background slices (positive offset, non-shrinking indexed prefix)
+// and migrate/rebuild legacy pre-upgrade compressed rows with positive offset.
+func TestCompressedCodexIncrementalSlicesMonotonicAndLegacyUpgrade(t *testing.T) {
+	srv, sp := newTestSessionSearchServer(t)
+	idx := srv.getSessionIndexer()
+
+	zstPath := filepath.Join(t.TempDir(), "rollout-2026-12-21T01-00-00-sess-zst-big.jsonl.zst")
+	f, err := os.Create(zstPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw, err := zstd.NewWriter(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	pad := strings.Repeat("alpha_beta_gamma_delta_", 100) // ~2.3 KB per record -> ~6 MB total
+	const totalTurns = 2500
+	for i := 0; i < totalTurns; i++ {
+		line := fmt.Sprintf(`{"type":"response_item","timestamp":%q,"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"zst_big_turn_%04d %s"}]}}`, now, i, pad)
+		if _, err := zw.Write([]byte(line + "\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	cand := sessionIndexCandidate{
+		SessionKey: "local:codex:sess-zst-big",
+		Kind:       "codex",
+		SessionID:  "sess-zst-big",
+		SourceType: "history",
+		HistoryID:  "h-zst-big",
+		Title:      "Big Compressed Codex Session",
+		Cwd:        "/tmp/project-zst-big",
+		Path:       zstPath,
+		Format:     "codex",
+		Ordinary:   true,
+		LastAt:     time.Now().UnixMilli(),
+	}
+
+	// Run 3 production-budget (40ms) slices: offset must advance past 0 and
+	// committed doc_count must be monotonically non-decreasing without losing
+	// previously searchable records.
+	var prevOffset int64
+	var prevDocs int
+	var firstTurnSeen bool
+	for slice := 0; slice < 3; slice++ {
+		_, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, searchSessionBgSliceBudget, false)
+		if err != nil && err != errSessionIndexYielded {
+			t.Fatalf("slice %d unexpected err: %v", slice, err)
+		}
+		row, ok, lerr := loadSessionSearchState(sp.db, cand.SessionKey)
+		if lerr != nil || !ok {
+			t.Fatalf("slice %d load state: ok=%v err=%v", slice, ok, lerr)
+		}
+		if row.DocCount < prevDocs {
+			t.Fatalf("slice %d shrank indexed doc_count: %d -> %d", slice, prevDocs, row.DocCount)
+		}
+		if row.IndexedOffset < prevOffset {
+			t.Fatalf("slice %d regressed indexed_offset: %d -> %d", slice, prevOffset, row.IndexedOffset)
+		}
+		if row.DocCount > 0 {
+			firstTurnSeen = true
+			res, serr := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "zst_big_turn_0000"})
+			if serr != nil || len(res.Results) != 1 {
+				t.Fatalf("slice %d lost early turn 0000: hits=%d err=%v", slice, len(res.Results), serr)
+			}
+		}
+		prevOffset = row.IndexedOffset
+		prevDocs = row.DocCount
+	}
+	if !firstTurnSeen || prevOffset <= 0 {
+		t.Fatalf("after 3 production slices, expected positive resumable offset & docs, got offset=%d docs=%d", prevOffset, prevDocs)
+	}
+
+	// Finish remaining slices under normal budget (or full budget) and verify full coverage + upToDate.
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false); err != nil {
+		t.Fatalf("finish compressed index: %v", err)
+	}
+	row, ok, err := loadSessionSearchState(sp.db, cand.SessionKey)
+	if err != nil || !ok {
+		t.Fatalf("load completed state: ok=%v err=%v", ok, err)
+	}
+	if row.DocCount != totalTurns {
+		t.Fatalf("completed doc_count = %d, want %d", row.DocCount, totalTurns)
+	}
+	resTail, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "zst_big_turn_2499"})
+	if err != nil || len(resTail.Results) != 1 {
+		t.Fatalf("tail turn missing after completion: hits=%d err=%v", len(resTail.Results), err)
+	}
+	if added, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false); err != nil || added != 0 {
+		t.Fatalf("subsequent call on completed compressed session: added=%d err=%v, want 0, nil", added, err)
+	}
+
+	// Part B: Simulate a legacy pre-upgrade DB row (positive indexed_offset,
+	// default indexed_eof=0, truncated docs) — must NOT be treated as upToDate.
+	if err := deleteSessionSearchDocs(sp.db, cand.SessionKey); err != nil {
+		t.Fatalf("clear session docs: %v", err)
+	}
+	gen, err := sourceGeneration(cand.Path, cand.Format)
+	if err != nil {
+		t.Fatalf("sourceGeneration: %v", err)
+	}
+	pathHash := hashTranscriptPath(resolveTranscriptPath(cand.Path, cand.Format))
+	if _, err := sp.db.Exec(`INSERT INTO search_session_state(
+		session_key, machine, kind, session_id, source_type, history_id, title, cwd,
+		path_hash, format, generation, indexed_offset, last_turn, doc_count, last_msg_at, updated_at
+	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		cand.SessionKey, "", cand.Kind, cand.SessionID, cand.SourceType, cand.HistoryID,
+		cand.Title, cand.Cwd, pathHash, cand.Format, gen, 12345, 5, 5, cand.LastAt, time.Now().UnixMilli(),
+	); err != nil {
+		t.Fatalf("seed legacy state: %v", err)
+	}
+
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false); err != nil {
+		t.Fatalf("legacy compressed rebuild: %v", err)
+	}
+	resLegacyTail, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "zst_big_turn_2499"})
+	if err != nil || len(resLegacyTail.Results) != 1 {
+		t.Fatalf("legacy positive-offset compressed row was falsely skipped as upToDate: tail hits=%d err=%v", len(resLegacyTail.Results), err)
 	}
 }

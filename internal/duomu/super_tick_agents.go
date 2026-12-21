@@ -21,11 +21,28 @@ type tickAgentWorker struct {
 	starting      bool
 }
 
+type tickAgentSample struct {
+	ver       listVersion
+	sampledAt time.Time
+	cached    bool
+}
+
+func (prev tickAgentSample) sameOrOlder(next tickAgentSample) bool {
+	if !prev.ver.zero() && !next.ver.zero() {
+		return !prev.ver.before(next.ver)
+	}
+	if !prev.sampledAt.IsZero() && !next.sampledAt.IsZero() {
+		return !next.sampledAt.After(prev.sampledAt)
+	}
+	return false
+}
+
 type tickAgentFence struct {
 	workers  map[string]tickAgentWorker
 	retired  *retiredRouter
 	closeSeq uint64
 	epoch    uint64
+	needLive bool
 }
 
 type tickAgentFences struct {
@@ -52,6 +69,9 @@ func (sp *Super) tickAgentFencesLocked(observed map[string]*Worker) tickAgentFen
 			worker: w, pane: w.PaneID, session: w.Session, createdAt: w.CreatedAt,
 			completion: w.CompletionSeq, starting: w.Status == "starting",
 		}
+		if !w.Ended && w.Status != "starting" && w.Status != "failed" && sp.workerMissed[name] > 0 {
+			m.needLive = true
+		}
 		f.machines[w.Machine] = m
 	}
 	for id, retired := range sp.st.retiredRouters {
@@ -72,9 +92,12 @@ type tickAgentPoll struct {
 	nameSeq   uint64
 
 	// Only read these after done closes.
-	finished time.Time
-	raw      json.RawMessage
-	answered bool
+	finished  time.Time
+	raw       json.RawMessage
+	answered  bool
+	sampledAt time.Time
+	sampleVer listVersion
+	cached    bool
 }
 
 type tickAgentPolls struct {
@@ -85,9 +108,9 @@ type tickAgentPolls struct {
 
 // Healthy nodes participate in the current tick. A slow node keeps its own
 // bounded request and can contribute a reply to a subsequent tick.
-func (sp *Super) pollTickAgents(parent context.Context, started time.Time, fences tickAgentFences) ([]Agent, map[string]bool, time.Time) {
+func (sp *Super) pollTickAgents(parent context.Context, started time.Time, fences tickAgentFences) ([]Agent, map[string]bool, map[string]tickAgentSample, time.Time) {
 	if sp.s == nil || sp.s.herdr == nil {
-		return nil, nil, started
+		return nil, nil, nil, started
 	}
 	h := sp.s.herdr
 	machines := h.Machines()
@@ -115,9 +138,9 @@ func (sp *Super) pollTickAgents(parent context.Context, started time.Time, fence
 		fences.machines[m.ID] = fence
 		p := polls.poll[m.ID]
 		if p != nil {
-			// Discard work from a replaced machine even if the old tunnel
-			// has not yet returned.
-			if p.fence.epoch == fence.epoch {
+			// Discard work from a replaced machine or an older cached poll when
+			// a missing worker now requires a live verification RPC.
+			if p.fence.epoch == fence.epoch && (!fence.needLive || p.fence.needLive) {
 				continue
 			}
 			p.cancel()
@@ -143,6 +166,7 @@ func (sp *Super) pollTickAgents(parent context.Context, started time.Time, fence
 
 	var list []Agent
 	answered := make(map[string]bool, len(machines))
+	samples := make(map[string]tickAgentSample, len(machines))
 	var merged []json.RawMessage
 	var oldestNameSeq uint64
 	for _, m := range machines {
@@ -160,6 +184,7 @@ func (sp *Super) pollTickAgents(parent context.Context, started time.Time, fence
 		isRouter := m.ID == fences.routerMachine
 		if !p.answered || time.Since(p.finished) > tickAgentResultAge ||
 			p.fence.epoch != sp.herdrMachineEpoch(m.ID) || p.fence.closeSeq != h.machineCloseSeq(m.ID) ||
+			p.fence.needLive != fence.needLive ||
 			p.isRouter != isRouter || (isRouter && p.routerGen != fences.routerGen) ||
 			p.fence.retired != fence.retired || !maps.Equal(p.fence.workers, fence.workers) {
 			continue
@@ -175,12 +200,21 @@ func (sp *Super) pollTickAgents(parent context.Context, started time.Time, fence
 			oldestNameSeq = p.nameSeq
 		}
 		answered[m.ID] = true
-		if p.started.Before(started) {
-			started = p.started
+		samples[m.ID] = tickAgentSample{
+			ver:       p.sampleVer,
+			sampledAt: p.sampledAt,
+			cached:    p.cached,
+		}
+		sampleStart := p.started
+		if !p.sampledAt.IsZero() && p.sampledAt.Before(sampleStart) {
+			sampleStart = p.sampledAt
+		}
+		if sampleStart.Before(started) {
+			started = sampleStart
 		}
 	}
 	if len(answered) == 0 {
-		return nil, answered, started
+		return nil, answered, samples, started
 	}
 	full := len(answered) == len(active)
 	h.applyAgentListRoutes(merged, false, full, !full, answered, oldestNameSeq)
@@ -190,13 +224,22 @@ func (sp *Super) pollTickAgents(parent context.Context, started time.Time, fence
 			list = append(list, a)
 		}
 	}
-	return list, answered, started
+	return list, answered, samples, started
 }
 
 func (p *tickAgentPoll) run(ctx context.Context, h *Herdr, machine string, wake chan<- struct{}) {
 	defer p.cancel()
-	raw, answered, _, _, _, _, err := h.fanOutSnapshot(withCachedLists(ctx), "agent.list", machine)
+	pollCtx := ctx
+	if !p.fence.needLive {
+		pollCtx = withCachedLists(ctx)
+	}
+	raw, answered, cachedMachines, _, sampledAt, sampleVer, _, err := h.fanOutSnapshotWithCached(pollCtx, "agent.list", machine)
 	p.raw, p.answered, p.finished = raw, err == nil && answered[machine], time.Now()
+	if p.answered {
+		p.sampledAt = sampledAt[machine]
+		p.sampleVer = sampleVer[machine]
+		p.cached = cachedMachines[machine]
+	}
 	close(p.done)
 	select {
 	case wake <- struct{}{}:
