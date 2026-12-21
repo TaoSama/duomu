@@ -117,6 +117,7 @@ class CompanionRuntime(internal val context: Context, internal val api: HubApi =
     override fun onKeepAliveStartFailed(attemptToken: Long?): Boolean = keepAlive.onForegroundStartFailed(attemptToken)
 
     override fun isCurrentKeepAliveAttempt(attemptToken: Long): Boolean = keepAlive.isCurrentAttempt(attemptToken)
+    override fun canAcceptKeepAliveAttempt(attemptToken: Long): Boolean = keepAlive.canAcceptAttempt(attemptToken)
 
     private fun updateKeepAliveService() = ensureKeepAliveStarted()
 

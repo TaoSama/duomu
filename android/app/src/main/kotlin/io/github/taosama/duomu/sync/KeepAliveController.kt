@@ -127,6 +127,22 @@ internal class KeepAliveController(
         activeAttemptToken == attemptToken || pendingStart?.token == attemptToken
     }
 
+    /**
+     * Returns whether [attemptToken] is eligible to own the service instance right now: either it
+     * matches the active/pending explicit start attempt, or it is an uncontested cold sticky
+     * recreation (`NO_KEEPALIVE_ATTEMPT_TOKEN`) with no newer explicit start active or pending.
+     */
+    fun canAcceptAttempt(attemptToken: Long): Boolean = synchronized(lock) {
+        canAcceptAttemptLocked(attemptToken)
+    }
+
+    private fun canAcceptAttemptLocked(attemptToken: Long): Boolean = when (attemptToken) {
+        NO_KEEPALIVE_ATTEMPT_TOKEN ->
+            pendingStart == null && (activeAttemptToken == null || activeAttemptToken == NO_KEEPALIVE_ATTEMPT_TOKEN)
+        else ->
+            pendingStart?.token == attemptToken || activeAttemptToken == attemptToken
+    }
+
     fun onForegroundEntered(attemptToken: Long? = null) {
         val pending = synchronized(lock) {
             when {
@@ -134,25 +150,19 @@ internal class KeepAliveController(
                     mutableRunning.value = true
                     pendingStart.also { pendingStart = null }
                 }
+                !canAcceptAttemptLocked(attemptToken) -> {
+                    Log.i(TAG, "Ignoring stale keep-alive foreground entry token=$attemptToken activeToken=$activeAttemptToken")
+                    return
+                }
                 attemptToken == NO_KEEPALIVE_ATTEMPT_TOKEN -> {
-                    // Sticky OS recreation (null intent): accept only when no newer explicit
-                    // start attempt is active or awaiting confirmation.
-                    if (pendingStart != null || (activeAttemptToken != null && activeAttemptToken != NO_KEEPALIVE_ATTEMPT_TOKEN)) {
-                        Log.i(TAG, "Ignoring stale sticky keep-alive foreground entry activeToken=$activeAttemptToken")
-                        return
-                    }
                     mutableRunning.value = true
                     activeAttemptToken = NO_KEEPALIVE_ATTEMPT_TOKEN
                     null
                 }
-                pendingStart?.token == attemptToken || activeAttemptToken == attemptToken -> {
+                else -> {
                     mutableRunning.value = true
                     activeAttemptToken = attemptToken
                     if (pendingStart?.token == attemptToken) pendingStart.also { pendingStart = null } else null
-                }
-                else -> {
-                    Log.i(TAG, "Ignoring stale keep-alive foreground entry token=$attemptToken activeToken=$activeAttemptToken")
-                    return
                 }
             }
         }
@@ -183,11 +193,13 @@ internal class KeepAliveController(
      * Returns `true` when the service must NOT schedule a `KEEP` retry — either because an active
      * `KeepAliveRetryWorker` owns bounded retry for this attempt, or because [attemptToken] belongs
      * to a superseded/stopped pairing whose failure must not interfere with the current attempt.
+     * An uncontested cold sticky recreation (`NO_KEEPALIVE_ATTEMPT_TOKEN` with no newer explicit
+     * start) returns `false` so the service schedules WorkManager self-heal.
      */
     fun onForegroundStartFailed(attemptToken: Long? = null): Boolean {
         var suppressServiceSchedule = false
         val pending = synchronized(lock) {
-            if (attemptToken != null && activeAttemptToken != attemptToken && pendingStart?.token != attemptToken) {
+            if (attemptToken != null && !canAcceptAttemptLocked(attemptToken)) {
                 Log.i(TAG, "Ignoring stale keep-alive start failure token=$attemptToken activeToken=$activeAttemptToken")
                 return true
             }

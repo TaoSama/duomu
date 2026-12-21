@@ -31,6 +31,7 @@ class SyncKeepAliveServiceTest {
         private val onStartFailedOverride: ((Long?) -> Boolean)? = null,
         private val onForegroundChangedOverride: ((Boolean, Long?) -> Unit)? = null,
         private val isCurrentAttemptOverride: ((Long) -> Boolean)? = null,
+        private val canAcceptAttemptOverride: ((Long) -> Boolean)? = null,
     ) : KeepAliveRuntimeBinding {
         val foregroundEvents = mutableListOf<Boolean>()
         var isForeground = false
@@ -50,6 +51,9 @@ class SyncKeepAliveServiceTest {
 
         override fun isCurrentKeepAliveAttempt(attemptToken: Long): Boolean =
             isCurrentAttemptOverride?.invoke(attemptToken) ?: true
+
+        override fun canAcceptKeepAliveAttempt(attemptToken: Long): Boolean =
+            canAcceptAttemptOverride?.invoke(attemptToken) ?: true
 
         fun completeRestore(shouldKeepRunning: Boolean) {
             keepRunning = shouldKeepRunning
@@ -253,6 +257,7 @@ class SyncKeepAliveServiceTest {
                 if (running) keepAliveController.onForegroundEntered(token) else keepAliveController.onForegroundStopped(token)
             },
             isCurrentAttemptOverride = { token -> keepAliveController.isCurrentAttempt(token) },
+            canAcceptAttemptOverride = { token -> keepAliveController.canAcceptAttempt(token) },
         )
         val serviceController = Robolectric.buildService(SyncKeepAliveService::class.java)
         val service = serviceController.get()
@@ -374,6 +379,7 @@ class SyncKeepAliveServiceTest {
                 if (running) keepAliveController.onForegroundEntered(token) else keepAliveController.onForegroundStopped(token)
             },
             isCurrentAttemptOverride = { token -> keepAliveController.isCurrentAttempt(token) },
+            canAcceptAttemptOverride = { token -> keepAliveController.canAcceptAttempt(token) },
         )
         keepAliveController = KeepAliveController(
             context = app,

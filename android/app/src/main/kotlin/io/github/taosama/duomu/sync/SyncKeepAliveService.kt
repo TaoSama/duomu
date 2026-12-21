@@ -25,6 +25,7 @@ internal interface KeepAliveRuntimeBinding {
     fun onKeepAliveForegroundChanged(running: Boolean, attemptToken: Long? = null)
     fun onKeepAliveStartFailed(attemptToken: Long? = null): Boolean = false
     fun isCurrentKeepAliveAttempt(attemptToken: Long): Boolean = true
+    fun canAcceptKeepAliveAttempt(attemptToken: Long): Boolean = true
 }
 
 /**
@@ -50,6 +51,7 @@ class SyncKeepAliveService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var reconcileJob: Job? = null
     private var stoppedIntentionally: Boolean = false
+    private var hasPromotedForeground: Boolean = false
     private var currentAttemptToken: Long = NO_KEEPALIVE_ATTEMPT_TOKEN
 
     private fun binding(): KeepAliveRuntimeBinding? =
@@ -61,21 +63,42 @@ class SyncKeepAliveService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        stoppedIntentionally = false
         val attemptToken = intent?.getLongExtra(EXTRA_KEEPALIVE_ATTEMPT_TOKEN, NO_KEEPALIVE_ATTEMPT_TOKEN)
             ?: NO_KEEPALIVE_ATTEMPT_TOKEN
-        currentAttemptToken = attemptToken
         val runtime = binding() ?: run {
             stoppedIntentionally = true
             stopSelf()
             return START_NOT_STICKY
         }
+        if (!runtime.canAcceptKeepAliveAttempt(attemptToken)) {
+            if (hasPromotedForeground && runtime.isCurrentKeepAliveAttempt(currentAttemptToken)) {
+                // Late command for a superseded attempt arrived on a service instance already
+                // promoted for a newer owner: preserve the current owner and foreground state.
+                Log.i(TAG, "Ignoring stale keep-alive start token=$attemptToken; keeping owner=$currentAttemptToken")
+                return START_STICKY
+            }
+            // Fresh service instance received only a stale start command: satisfy Android's FGS
+            // contract best-effort and stop this startId without disturbing the controller.
+            runCatching {
+                startForeground(
+                    KeepAliveNotificationViews.NOTIFICATION_ID,
+                    runtime.keepAliveNotification(),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                )
+            }
+            stoppedIntentionally = true
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        stoppedIntentionally = false
+        currentAttemptToken = attemptToken
         return try {
             startForeground(
                 KeepAliveNotificationViews.NOTIFICATION_ID,
                 runtime.keepAliveNotification(),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
             )
+            hasPromotedForeground = true
             runtime.onKeepAliveForegroundChanged(true, attemptToken)
             reconcileJob?.cancel()
             if (runtime.isReady) {
@@ -89,6 +112,7 @@ class SyncKeepAliveService : Service() {
                         runtime.awaitReady()
                         true
                     } ?: false
+                    if (currentAttemptToken != attemptToken) return@launch
                     if (!ready) {
                         Log.w(TAG, "Timed out waiting for CompanionRuntime restore; scheduling WorkManager retry and stopping keep-alive service")
                         runCatching { onRestoreTimeout() }
@@ -116,6 +140,7 @@ class SyncKeepAliveService : Service() {
                     .onFailure { Log.w(TAG, "Could not schedule keep-alive retry after start failure", it) }
             }
             stoppedIntentionally = true
+            hasPromotedForeground = false
             stopSelf()
             START_NOT_STICKY
         }
@@ -125,6 +150,7 @@ class SyncKeepAliveService : Service() {
 
     override fun onDestroy() {
         serviceScope.cancel()
+        hasPromotedForeground = false
         val runtime = binding()
         if (runtime != null) {
             val wasCurrent = runtime.isCurrentKeepAliveAttempt(currentAttemptToken)
@@ -141,6 +167,7 @@ class SyncKeepAliveService : Service() {
 
     private fun stopSelfAndClear(runtime: KeepAliveRuntimeBinding, attemptToken: Long) {
         stoppedIntentionally = true
+        hasPromotedForeground = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         runtime.onKeepAliveForegroundChanged(false, attemptToken)
         stopSelf()
