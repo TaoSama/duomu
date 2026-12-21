@@ -25,6 +25,12 @@ internal class HubSnapshotSync(private val api: HubApi) {
     suspend fun readOverview(credentials: HubCredentials, onUnauthorized: () -> Unit = {}) =
         readOptionalFeeds(credentials, setOf(Feed.TASKS, Feed.COMPLETED, Feed.INBOX, Feed.TIMERS), onUnauthorized)
 
+    suspend fun readOptionalFeed(
+        credentials: HubCredentials,
+        feed: Feed,
+        onUnauthorized: () -> Unit = {},
+    ): JSONObject? = readOptional(onUnauthorized) { read(credentials, feed) }
+
     suspend fun readOptionalFeeds(
         credentials: HubCredentials,
         feeds: Set<Feed>,

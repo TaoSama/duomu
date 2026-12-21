@@ -32,7 +32,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], manifest = Config.NONE, application = Application::class)
+@Config(sdk = [36], application = Application::class, instrumentedPackages = ["io.github.taosama.duomu.wmcompat"])
 class WorkManagerCompatibilityTest {
     private val context get() = RuntimeEnvironment.getApplication()
 

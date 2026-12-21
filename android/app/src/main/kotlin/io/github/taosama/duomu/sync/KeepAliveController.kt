@@ -13,16 +13,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal const val KEEPALIVE_PROMOTION_TIMEOUT_MILLIS = 10_000L
+internal const val EXTRA_KEEPALIVE_ATTEMPT_TOKEN = "io.github.taosama.duomu.sync.KEEPALIVE_ATTEMPT_TOKEN"
+internal const val NO_KEEPALIVE_ATTEMPT_TOKEN = 0L
 
 /**
  * Starts or stops [SyncKeepAliveService] for the current pairing and keep-alive preference,
- * single-flights concurrent start requests per pairing scope, and tracks whether the service has
- * actually entered the foreground.
- *
- * A background start rejection (either synchronous `ForegroundServiceStartNotAllowedException`
- * from `startForegroundService` or an asynchronous `startForeground()` failure inside the service)
- * leaves [running] false so background SSE and the id-2 ongoing bar fall back cleanly to
- * WorkManager retry with bounded backoff.
+ * single-flights concurrent start requests per pairing scope, tags each start attempt with a
+ * monotonic token so stale callbacks from a superseded service instance can never corrupt a new
+ * pairing's start wait, and tracks whether the service has actually entered the foreground.
  */
 internal class KeepAliveController(
     private val context: Context,
@@ -37,6 +35,7 @@ internal class KeepAliveController(
     private val nowMillis: () -> Long = SystemClock::elapsedRealtime,
 ) {
     private class PendingStart(
+        val token: Long,
         val scope: String,
         val startedAtMillis: Long,
         var ownedByRetryWorker: Boolean,
@@ -52,6 +51,8 @@ internal class KeepAliveController(
     private val lock = Any()
     private val mutableRunning = MutableStateFlow(false)
     val running: StateFlow<Boolean> = mutableRunning.asStateFlow()
+    private var nextAttemptToken = 1L
+    private var activeAttemptToken: Long? = null
     private var activeScope: String? = null
     private var pendingStart: PendingStart? = null
 
@@ -98,7 +99,12 @@ internal class KeepAliveController(
                     }
                     if (promoted == null) {
                         synchronized(lock) {
-                            if (pendingStart === dispatch.pending) pendingStart = null
+                            if (pendingStart === dispatch.pending) {
+                                pendingStart = null
+                                if (activeAttemptToken == dispatch.pending.token) {
+                                    activeAttemptToken = null
+                                }
+                            }
                         }
                         dispatch.pending.result.complete(false)
                         false
@@ -117,40 +123,95 @@ internal class KeepAliveController(
         }
     }
 
-    fun onForegroundEntered() {
+    fun isCurrentAttempt(attemptToken: Long): Boolean = synchronized(lock) {
+        activeAttemptToken == attemptToken || pendingStart?.token == attemptToken
+    }
+
+    fun onForegroundEntered(attemptToken: Long? = null) {
         val pending = synchronized(lock) {
-            mutableRunning.value = true
-            pendingStart.also { pendingStart = null }
+            when {
+                attemptToken == null -> {
+                    mutableRunning.value = true
+                    pendingStart.also { pendingStart = null }
+                }
+                attemptToken == NO_KEEPALIVE_ATTEMPT_TOKEN -> {
+                    // Sticky OS recreation (null intent): accept only when no newer explicit
+                    // start attempt is active or awaiting confirmation.
+                    if (pendingStart != null || (activeAttemptToken != null && activeAttemptToken != NO_KEEPALIVE_ATTEMPT_TOKEN)) {
+                        Log.i(TAG, "Ignoring stale sticky keep-alive foreground entry activeToken=$activeAttemptToken")
+                        return
+                    }
+                    mutableRunning.value = true
+                    activeAttemptToken = NO_KEEPALIVE_ATTEMPT_TOKEN
+                    null
+                }
+                pendingStart?.token == attemptToken || activeAttemptToken == attemptToken -> {
+                    mutableRunning.value = true
+                    activeAttemptToken = attemptToken
+                    if (pendingStart?.token == attemptToken) pendingStart.also { pendingStart = null } else null
+                }
+                else -> {
+                    Log.i(TAG, "Ignoring stale keep-alive foreground entry token=$attemptToken activeToken=$activeAttemptToken")
+                    return
+                }
+            }
         }
         pending?.result?.complete(true)
     }
 
-    fun onForegroundStopped() {
+    fun onForegroundStopped(attemptToken: Long? = null) {
         val pending = synchronized(lock) {
+            if (attemptToken != null && activeAttemptToken != attemptToken && pendingStart?.token != attemptToken) {
+                Log.i(TAG, "Ignoring stale keep-alive stop callback token=$attemptToken activeToken=$activeAttemptToken")
+                return
+            }
             mutableRunning.value = false
-            pendingStart.also { pendingStart = null }
+            if (attemptToken == null || activeAttemptToken == attemptToken) {
+                activeAttemptToken = null
+            }
+            if (attemptToken == null || pendingStart?.token == attemptToken) {
+                pendingStart.also { pendingStart = null }
+            } else {
+                null
+            }
         }
         pending?.result?.complete(false)
     }
 
     /**
      * Reports that `startForeground()` threw inside [SyncKeepAliveService.onStartCommand].
-     * Returns `true` when an active `KeepAliveRetryWorker` is already awaiting this attempt and
-     * will own WorkManager's bounded retry loop, so the service must not race with `KEEP`.
+     * Returns `true` when the service must NOT schedule a `KEEP` retry — either because an active
+     * `KeepAliveRetryWorker` owns bounded retry for this attempt, or because [attemptToken] belongs
+     * to a superseded/stopped pairing whose failure must not interfere with the current attempt.
      */
-    fun onForegroundStartFailed(): Boolean {
+    fun onForegroundStartFailed(attemptToken: Long? = null): Boolean {
+        var suppressServiceSchedule = false
         val pending = synchronized(lock) {
+            if (attemptToken != null && activeAttemptToken != attemptToken && pendingStart?.token != attemptToken) {
+                Log.i(TAG, "Ignoring stale keep-alive start failure token=$attemptToken activeToken=$activeAttemptToken")
+                return true
+            }
             mutableRunning.value = false
-            pendingStart.also { pendingStart = null }
+            if (attemptToken == null || activeAttemptToken == attemptToken) {
+                activeAttemptToken = null
+            }
+            val current = if (attemptToken == null || pendingStart?.token == attemptToken) {
+                pendingStart.also { pendingStart = null }
+            } else {
+                null
+            }
+            suppressServiceSchedule = current?.ownedByRetryWorker == true
+            current
         }
         pending?.result?.complete(false)
-        return pending?.ownedByRetryWorker == true
+        return suppressServiceSchedule
     }
 
     private fun stopService() {
         val pending = synchronized(lock) {
             mutableRunning.value = false
             activeScope = null
+            activeAttemptToken = null
             pendingStart.also { pendingStart = null }
         }
         pending?.result?.complete(false)
@@ -181,22 +242,32 @@ internal class KeepAliveController(
                 return@synchronized StartDispatch.InFlight(existing)
             }
             superseded = existing
-            val next = PendingStart(scope = scope, startedAtMillis = now, ownedByRetryWorker = ownedByRetryWorker)
+            val token = nextAttemptToken++
+            val next = PendingStart(
+                token = token,
+                scope = scope,
+                startedAtMillis = now,
+                ownedByRetryWorker = ownedByRetryWorker,
+            )
             pendingStart = next
             activeScope = scope
+            activeAttemptToken = token
             created = next
             null
         }
         superseded?.result?.complete(false)
         if (earlyResult != null) return earlyResult
         val active = requireNotNull(created)
+        val intent = Intent(context, SyncKeepAliveService::class.java)
+            .putExtra(EXTRA_KEEPALIVE_ATTEMPT_TOKEN, active.token)
         return try {
-            starter(context, Intent(context, SyncKeepAliveService::class.java))
+            starter(context, intent)
             StartDispatch.InFlight(active)
         } catch (error: RuntimeException) {
             synchronized(lock) {
                 mutableRunning.value = false
                 if (pendingStart === active) pendingStart = null
+                if (activeAttemptToken == active.token) activeAttemptToken = null
             }
             active.result.complete(false)
             Log.w(TAG, "Could not update the keep-alive service", error)

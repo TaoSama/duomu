@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
@@ -28,6 +29,7 @@ import java.time.Instant
 internal const val DECISION_RESYNC_FOREGROUND_PENDING_MILLIS = 3_000L
 internal const val DECISION_RESYNC_BACKGROUND_PENDING_MILLIS = 8_000L
 internal const val DECISION_RESYNC_IDLE_MILLIS = 25_000L
+internal const val OVERVIEW_RECOVERY_FEED_TIMEOUT_MILLIS = 15_000L
 internal val OVERVIEW_STALE_REFRESH_AGE: Duration = Duration.ofMinutes(3)
 
 internal const val SYNC_LOG_TAG = "DuomuSync"
@@ -342,18 +344,24 @@ internal fun CompanionRuntime.needsOverviewRecovery(
 
 /**
  * Best-effort recovery for independent overview feeds when `/api/super` is failing or unreachable.
- * Reads each feed independently without coupling its fate to `Feed.SUPER` so tasks, completions,
- * and device state still refresh while the decision endpoint recovers.
+ * Each feed runs with its own timeout and is applied immediately on completion, so a slow or
+ * hanging optional feed (such as `INBOX`) never discards already-completed healthy feeds (`STATE`,
+ * `TASKS`, `COMPLETED`) while still preserving session identity, feed versioning, and 401 recheck.
  */
-internal suspend fun CompanionRuntime.recoverOverviewFeeds(session: PairedSession) {
+internal suspend fun CompanionRuntime.recoverOverviewFeeds(
+    session: PairedSession,
+    feedTimeoutMillis: Long = overviewRecoveryFeedTimeoutMillis,
+) = coroutineScope {
     val version = nextVersion(session)
-    val feeds = withTimeoutOrNull(15_000L) {
-        fetch.readOptionalFeeds(
-            session.credentials,
-            setOf(Feed.STATE, Feed.TASKS, Feed.COMPLETED, Feed.INBOX, Feed.TIMERS),
-        ) { scheduleAuthRecheck(session) }
-    }.orEmpty()
-    if (feeds.isNotEmpty()) {
-        apply(session, version, feeds)
-    }
+    setOf(Feed.STATE, Feed.TASKS, Feed.COMPLETED, Feed.INBOX, Feed.TIMERS).map { feed ->
+        async {
+            val payload = withTimeoutOrNull(feedTimeoutMillis) {
+                fetch.readOptionalFeed(session.credentials, feed) { scheduleAuthRecheck(session) }
+            }
+            if (payload != null) {
+                apply(session, version, mapOf(feed to payload))
+            }
+        }
+    }.awaitAll()
+    Unit
 }

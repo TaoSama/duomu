@@ -374,7 +374,11 @@ internal class VivoSuperXNotifier(
         .build()
 
     private fun hasOrphanCard(): Boolean =
-        supported && (cardStore.readHosted() != null || activeOrphanNotification() != null)
+        supported && (
+            cardStore.readHosted() != null ||
+                activeOrphanNotification() != null ||
+                cardStore.hasPendingHostedClear()
+            )
 
     private fun activeOrphanNotification(): Notification? = try {
         manager.activeNotifications.firstOrNull { posted ->
@@ -414,6 +418,12 @@ internal class VivoSuperXNotifier(
         scenesAlreadyRegistered: Boolean = false,
     ): Boolean {
         if (!supported) return true
+        if (lastCard == null && activeOrphanNotification() == null && cardStore.hasPendingHostedClear()) {
+            // An earlier END in this process was already delivered and the carrier cancelled,
+            // leaving only the persisted-skeleton clear unflushed to disk. Retry the flush
+            // without emitting a duplicate END.
+            return cardStore.clearHosted()
+        }
         val card = lastCard ?: (if (canPostOrphan) resolveOrphanEndCard() else null) ?: return true
         ensureChannel()
         if (!scenesAlreadyRegistered && !sceneRegistrar(manager, app.packageName)) {
@@ -436,9 +446,12 @@ internal class VivoSuperXNotifier(
                 VivoSuperX.LOG_TAG,
                 "SuperX card ended operation=${lifecycle.operation} record=${lifecycle.changedRecord}",
             )
-            cardStore.clearHosted()
             cancelCarrier()
-            true
+            val cleared = cardStore.clearHosted()
+            if (!cleared) {
+                Log.w(VivoSuperX.LOG_TAG, "SuperX end posted, but clearing hosted skeleton failed; retry pending")
+            }
+            cleared
         } catch (error: RuntimeException) {
             Log.w(VivoSuperX.LOG_TAG, "SuperX end post failed; keeping recovery state for retry", error)
             false

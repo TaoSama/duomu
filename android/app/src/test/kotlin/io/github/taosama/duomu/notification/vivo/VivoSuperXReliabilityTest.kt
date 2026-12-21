@@ -325,6 +325,93 @@ class VivoSuperXReliabilityTest {
         assertTrue(posts[0].extras.getInt(P + "changedRecord") >= 1)
     }
 
+    /** R2 P2-1: Failing clearHosted() commit after END must not silently report clean end or proceed to CREATE. */
+    @Test
+    fun failedClearHostedCommitAfterEndDegradesAndRetriesFlushWhenStorageRecovers() {
+        var failClearHostedCommit = false
+        val selectiveContext = SelectiveFailingCommitPrefsContext(app) { isClearHosted ->
+            isClearHosted && failClearHostedCommit
+        }
+        val posts = mutableListOf<Notification>()
+        val notifier = VivoSuperXNotifier(
+            context = selectiveContext,
+            supportProbe = { true },
+            sceneRegistrar = { _, _ -> true },
+            cardPoster = { mgr, notification ->
+                posts += notification
+                mgr.notify(VivoSuperX.TAG, VivoSuperX.NOTIFICATION_ID, notification)
+            },
+            throttle = SuperXThrottle(app) { clockNow },
+            nowProvider = { clockNow },
+            scene = "COURSE",
+        )
+
+        assertEquals(
+            SuperXPublishOutcome.POSTED,
+            notifier.publishLive(tag, decisionNotice(count = 2), scope, "待确认 2"),
+        )
+        assertEquals(1, posts.size)
+
+        // Template switch 8 -> 9: END(2) posts, but clearHosted() commit fails -> must degrade
+        // without issuing CREATE so storage failure is observable and retried.
+        clockNow = clockNow.plusSeconds(11)
+        failClearHostedCommit = true
+        assertEquals(
+            SuperXPublishOutcome.DEGRADED,
+            notifier.publishLive(tag, runningNotice(count = 1), scope, "进行中 1"),
+        )
+        assertEquals(2, posts.size)
+        assertEquals(VivoSuperX.OPERATION_END, posts[1].extras.getInt(P + "operation"))
+        assertEquals(0, activeSuperXCount())
+
+        // Once storage recovers, next publish flushes the pending clear and posts CREATE(3)
+        // without emitting a redundant duplicate END in the same process.
+        failClearHostedCommit = false
+        clockNow = clockNow.plusSeconds(11)
+        assertEquals(
+            SuperXPublishOutcome.POSTED,
+            notifier.publishLive(tag, runningNotice(count = 1), scope, "进行中 1"),
+        )
+        assertEquals(3, posts.size)
+        assertEquals(VivoSuperX.OPERATION_CREATE, posts[2].extras.getInt(P + "operation"))
+        assertEquals(3, posts[2].extras.getInt(P + "changedRecord"))
+    }
+
+    private class SelectiveFailingCommitPrefsContext(
+        base: Context,
+        private val shouldFailCommit: (isClearHosted: Boolean) -> Boolean,
+    ) : ContextWrapper(base) {
+        override fun getApplicationContext(): Context = this
+
+        override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+            val delegate = super.getSharedPreferences(name, mode)
+            if (name != "collie_superx_card_state") return delegate
+            return object : SharedPreferences by delegate {
+                override fun edit(): SharedPreferences.Editor = SelectiveEditor(delegate.edit(), shouldFailCommit)
+            }
+        }
+
+        private class SelectiveEditor(
+            private val delegate: SharedPreferences.Editor,
+            private val shouldFailCommit: (isClearHosted: Boolean) -> Boolean,
+        ) : SharedPreferences.Editor {
+            private var clearingHosted = false
+            override fun putString(key: String?, value: String?): SharedPreferences.Editor = apply { delegate.putString(key, value) }
+            override fun putStringSet(key: String?, values: MutableSet<String>?): SharedPreferences.Editor = apply { delegate.putStringSet(key, values) }
+            override fun putInt(key: String?, value: Int): SharedPreferences.Editor = apply { delegate.putInt(key, value) }
+            override fun putLong(key: String?, value: Long): SharedPreferences.Editor = apply { delegate.putLong(key, value) }
+            override fun putFloat(key: String?, value: Float): SharedPreferences.Editor = apply { delegate.putFloat(key, value) }
+            override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor = apply {
+                if (key == "hosted" && !value) clearingHosted = true
+                delegate.putBoolean(key, value)
+            }
+            override fun remove(key: String?): SharedPreferences.Editor = apply { delegate.remove(key) }
+            override fun clear(): SharedPreferences.Editor = apply { delegate.clear() }
+            override fun commit(): Boolean = if (shouldFailCommit(clearingHosted)) false else delegate.commit()
+            override fun apply() = delegate.apply()
+        }
+    }
+
     private class FailingCommitPrefsContext(base: Context) : ContextWrapper(base) {
         override fun getApplicationContext(): Context = this
 

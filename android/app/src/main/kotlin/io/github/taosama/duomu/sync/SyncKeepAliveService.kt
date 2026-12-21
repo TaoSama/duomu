@@ -22,8 +22,9 @@ internal interface KeepAliveRuntimeBinding {
     suspend fun awaitReady()
     fun shouldKeepAliveRunning(): Boolean
     fun keepAliveNotification(): Notification
-    fun onKeepAliveForegroundChanged(running: Boolean)
-    fun onKeepAliveStartFailed(): Boolean = false
+    fun onKeepAliveForegroundChanged(running: Boolean, attemptToken: Long? = null)
+    fun onKeepAliveStartFailed(attemptToken: Long? = null): Boolean = false
+    fun isCurrentKeepAliveAttempt(attemptToken: Long): Boolean = true
 }
 
 /**
@@ -49,6 +50,7 @@ class SyncKeepAliveService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var reconcileJob: Job? = null
     private var stoppedIntentionally: Boolean = false
+    private var currentAttemptToken: Long = NO_KEEPALIVE_ATTEMPT_TOKEN
 
     private fun binding(): KeepAliveRuntimeBinding? =
         bindingOverride ?: (application as? DuomuApplication)?.runtime
@@ -60,6 +62,9 @@ class SyncKeepAliveService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         stoppedIntentionally = false
+        val attemptToken = intent?.getLongExtra(EXTRA_KEEPALIVE_ATTEMPT_TOKEN, NO_KEEPALIVE_ATTEMPT_TOKEN)
+            ?: NO_KEEPALIVE_ATTEMPT_TOKEN
+        currentAttemptToken = attemptToken
         val runtime = binding() ?: run {
             stoppedIntentionally = true
             stopSelf()
@@ -71,11 +76,11 @@ class SyncKeepAliveService : Service() {
                 runtime.keepAliveNotification(),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
             )
-            runtime.onKeepAliveForegroundChanged(true)
+            runtime.onKeepAliveForegroundChanged(true, attemptToken)
             reconcileJob?.cancel()
             if (runtime.isReady) {
                 if (!runtime.shouldKeepAliveRunning()) {
-                    stopSelfAndClear(runtime)
+                    stopSelfAndClear(runtime, attemptToken)
                     return START_NOT_STICKY
                 }
             } else {
@@ -88,9 +93,9 @@ class SyncKeepAliveService : Service() {
                         Log.w(TAG, "Timed out waiting for CompanionRuntime restore; scheduling WorkManager retry and stopping keep-alive service")
                         runCatching { onRestoreTimeout() }
                             .onFailure { Log.w(TAG, "Could not schedule keep-alive retry", it) }
-                        stopSelfAndClear(runtime)
+                        stopSelfAndClear(runtime, attemptToken)
                     } else if (!runtime.shouldKeepAliveRunning()) {
-                        stopSelfAndClear(runtime)
+                        stopSelfAndClear(runtime, attemptToken)
                     }
                 }
             }
@@ -98,15 +103,15 @@ class SyncKeepAliveService : Service() {
             START_STICKY
         } catch (error: RuntimeException) {
             // Background-start restrictions or a rejected foreground type must not crash the
-            // process; report start failure to any awaiting single-flight caller first. When an
-            // active KeepAliveRetryWorker owns this attempt, let it exit with Result.retry() on
-            // WorkManager's bounded backoff instead of racing with ExistingWorkPolicy.KEEP.
-            val retryOwnedByWorker = runtime.onKeepAliveStartFailed()
-            if (!retryOwnedByWorker) {
-                runtime.onKeepAliveForegroundChanged(false)
+            // process; report start failure with this attempt token first. When an active
+            // KeepAliveRetryWorker owns this attempt (or the attempt is already superseded), skip
+            // KEEP re-enqueue so the active worker or newer pairing remains undisturbed.
+            val suppressReschedule = runtime.onKeepAliveStartFailed(attemptToken)
+            if (!suppressReschedule) {
+                runtime.onKeepAliveForegroundChanged(false, attemptToken)
             }
             Log.w(TAG, "Could not start the keep-alive foreground service", error)
-            if (!retryOwnedByWorker && (!runtime.isReady || runtime.shouldKeepAliveRunning())) {
+            if (!suppressReschedule && (!runtime.isReady || runtime.shouldKeepAliveRunning())) {
                 runCatching { onStartFailed() }
                     .onFailure { Log.w(TAG, "Could not schedule keep-alive retry after start failure", it) }
             }
@@ -121,20 +126,23 @@ class SyncKeepAliveService : Service() {
     override fun onDestroy() {
         serviceScope.cancel()
         val runtime = binding()
-        runtime?.onKeepAliveForegroundChanged(false)
-        if (!stoppedIntentionally && runtime != null && runtime.isReady && runtime.shouldKeepAliveRunning()) {
-            Log.w(TAG, "Keep-alive foreground service destroyed unexpectedly; scheduling WorkManager retry")
-            runCatching { onUnexpectedDestroy() }
-                .onFailure { Log.w(TAG, "Could not schedule keep-alive retry after destroy", it) }
+        if (runtime != null) {
+            val wasCurrent = runtime.isCurrentKeepAliveAttempt(currentAttemptToken)
+            runtime.onKeepAliveForegroundChanged(false, currentAttemptToken)
+            if (wasCurrent && !stoppedIntentionally && runtime.isReady && runtime.shouldKeepAliveRunning()) {
+                Log.w(TAG, "Keep-alive foreground service destroyed unexpectedly; scheduling WorkManager retry")
+                runCatching { onUnexpectedDestroy() }
+                    .onFailure { Log.w(TAG, "Could not schedule keep-alive retry after destroy", it) }
+            }
         }
         Log.i(TAG, "Keep-alive foreground service destroyed")
         super.onDestroy()
     }
 
-    private fun stopSelfAndClear(runtime: KeepAliveRuntimeBinding) {
+    private fun stopSelfAndClear(runtime: KeepAliveRuntimeBinding, attemptToken: Long) {
         stoppedIntentionally = true
         stopForeground(STOP_FOREGROUND_REMOVE)
-        runtime.onKeepAliveForegroundChanged(false)
+        runtime.onKeepAliveForegroundChanged(false, attemptToken)
         stopSelf()
     }
 

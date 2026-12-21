@@ -36,6 +36,10 @@ internal class SuperXCardStore(context: Context) {
     private val preferences: SharedPreferences by lazy {
         app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
+    @Volatile
+    private var dirtyHostedClear: Boolean = false
+
+    fun hasPendingHostedClear(): Boolean = dirtyHostedClear
 
     @Synchronized
     fun readSequence(): Int {
@@ -96,6 +100,7 @@ internal class SuperXCardStore(context: Context) {
                 .putString(KEY_PUBLIC_TITLE, card.publicTitle)
                 .putString(KEY_PUBLIC_BODY, card.publicBody)
                 .commit()
+                .also { committed -> if (committed) dirtyHostedClear = false }
         } catch (error: RuntimeException) {
             Log.w(VivoSuperX.LOG_TAG, "Could not commit SuperX hosted card state", error)
             false
@@ -145,9 +150,9 @@ internal class SuperXCardStore(context: Context) {
     @Synchronized
     fun clearHosted(): Boolean {
         val all = safeAll()
-        if (KEY_HOSTED !in all && KEY_TITLE !in all) return true
+        if (!dirtyHostedClear && KEY_HOSTED !in all && KEY_TITLE !in all) return true
         return try {
-            preferences.edit()
+            val committed = preferences.edit()
                 .putBoolean(KEY_HOSTED, false)
                 .remove(KEY_SCOPE)
                 .remove(KEY_ROUTE)
@@ -164,7 +169,13 @@ internal class SuperXCardStore(context: Context) {
                 .remove(KEY_PUBLIC_TITLE)
                 .remove(KEY_PUBLIC_BODY)
                 .commit()
+            dirtyHostedClear = !committed
+            if (!committed) {
+                Log.w(VivoSuperX.LOG_TAG, "SuperX hosted-card clear commit returned false; marked dirty for retry")
+            }
+            committed
         } catch (error: RuntimeException) {
+            dirtyHostedClear = true
             Log.w(VivoSuperX.LOG_TAG, "Could not clear SuperX hosted card state", error)
             false
         }

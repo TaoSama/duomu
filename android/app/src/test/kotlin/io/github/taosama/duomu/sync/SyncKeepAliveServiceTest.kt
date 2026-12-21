@@ -6,6 +6,7 @@ import io.github.taosama.duomu.data.CompanionStatusCounts
 import io.github.taosama.duomu.notification.KeepAliveNotificationViews
 import io.github.taosama.duomu.notification.NotificationCounts
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -27,8 +28,9 @@ class SyncKeepAliveServiceTest {
         private val notificationProvider: () -> Notification,
         private val readyDeferred: CompletableDeferred<Unit> = CompletableDeferred(),
         var keepRunning: Boolean = false,
-        private val onStartFailedOverride: (() -> Boolean)? = null,
-        private val onForegroundChangedOverride: ((Boolean) -> Unit)? = null,
+        private val onStartFailedOverride: ((Long?) -> Boolean)? = null,
+        private val onForegroundChangedOverride: ((Boolean, Long?) -> Unit)? = null,
+        private val isCurrentAttemptOverride: ((Long) -> Boolean)? = null,
     ) : KeepAliveRuntimeBinding {
         val foregroundEvents = mutableListOf<Boolean>()
         var isForeground = false
@@ -37,14 +39,17 @@ class SyncKeepAliveServiceTest {
         override suspend fun awaitReady() = readyDeferred.await()
         override fun shouldKeepAliveRunning(): Boolean = keepRunning
         override fun keepAliveNotification(): Notification = notificationProvider()
-        override fun onKeepAliveForegroundChanged(running: Boolean) {
+        override fun onKeepAliveForegroundChanged(running: Boolean, attemptToken: Long?) {
             isForeground = running
             foregroundEvents += running
-            onForegroundChangedOverride?.invoke(running)
+            onForegroundChangedOverride?.invoke(running, attemptToken)
         }
 
-        override fun onKeepAliveStartFailed(): Boolean =
-            onStartFailedOverride?.invoke() ?: false
+        override fun onKeepAliveStartFailed(attemptToken: Long?): Boolean =
+            onStartFailedOverride?.invoke(attemptToken) ?: false
+
+        override fun isCurrentKeepAliveAttempt(attemptToken: Long): Boolean =
+            isCurrentAttemptOverride?.invoke(attemptToken) ?: true
 
         fun completeRestore(shouldKeepRunning: Boolean) {
             keepRunning = shouldKeepRunning
@@ -243,10 +248,11 @@ class SyncKeepAliveServiceTest {
             },
             readyDeferred = CompletableDeferred(Unit),
             keepRunning = true,
-            onStartFailedOverride = { keepAliveController.onForegroundStartFailed() },
-            onForegroundChangedOverride = { running ->
-                if (running) keepAliveController.onForegroundEntered() else keepAliveController.onForegroundStopped()
+            onStartFailedOverride = { token -> keepAliveController.onForegroundStartFailed(token) },
+            onForegroundChangedOverride = { running, token ->
+                if (running) keepAliveController.onForegroundEntered(token) else keepAliveController.onForegroundStopped(token)
             },
+            isCurrentAttemptOverride = { token -> keepAliveController.isCurrentAttempt(token) },
         )
         val serviceController = Robolectric.buildService(SyncKeepAliveService::class.java)
         val service = serviceController.get()
@@ -350,5 +356,101 @@ class SyncKeepAliveServiceTest {
         )
         assertEquals(androidx.work.ListenableWorker.Result.retry(), timedOutResult)
         assertEquals(3, fallbackCalls)
+    }
+
+    /** R2 P1-2: Late destroy and late foreground-enter callbacks from an old pairing must not corrupt a new start. */
+    @Test
+    fun lateDestroyAndLateEnterFromOldPairingDoNotCorruptNewStart() = kotlinx.coroutines.runBlocking {
+        val capturedIntents = mutableListOf<android.content.Intent>()
+        lateinit var keepAliveController: KeepAliveController
+        var unexpectedDestroys = 0
+
+        val binding = FakeBinding(
+            notificationProvider = ::barNotification,
+            readyDeferred = CompletableDeferred(Unit),
+            keepRunning = true,
+            onStartFailedOverride = { token -> keepAliveController.onForegroundStartFailed(token) },
+            onForegroundChangedOverride = { running, token ->
+                if (running) keepAliveController.onForegroundEntered(token) else keepAliveController.onForegroundStopped(token)
+            },
+            isCurrentAttemptOverride = { token -> keepAliveController.isCurrentAttempt(token) },
+        )
+        keepAliveController = KeepAliveController(
+            context = app,
+            starter = { _, intent -> capturedIntents += android.content.Intent(intent) },
+            stopper = { _, _ -> },
+        )
+
+        // 1. Start pairing A and promote service A to foreground.
+        assertTrue(keepAliveController.sync(keepAliveEnabled = true, paired = true, scope = "scope-a"))
+        val serviceControllerA = Robolectric.buildService(SyncKeepAliveService::class.java)
+        val serviceA = serviceControllerA.get()
+        serviceA.bindingOverride = binding
+        serviceA.onUnexpectedDestroy = { unexpectedDestroys++ }
+        serviceControllerA.create()
+        serviceA.onStartCommand(capturedIntents[0], 0, 1)
+        assertTrue(keepAliveController.running.value)
+
+        // 2. Stop pairing A (before Android delivers serviceA.onDestroy).
+        assertFalse(keepAliveController.sync(keepAliveEnabled = true, paired = false, scope = null))
+        assertFalse(keepAliveController.running.value)
+
+        // 3. Start pairing B and await foreground promotion.
+        val startB = async(kotlinx.coroutines.Dispatchers.Default) {
+            keepAliveController.startAndAwaitForeground(
+                keepAliveEnabled = true,
+                paired = true,
+                scope = "scope-b",
+                timeoutMillis = 2_000L,
+                ownedByRetryWorker = true,
+            )
+        }
+        kotlinx.coroutines.withTimeout(1_000L) {
+            while (capturedIntents.size < 2) kotlinx.coroutines.delay(10)
+        }
+
+        // 4. Late onDestroy from old service A fires while pairing B is awaiting promotion.
+        serviceControllerA.destroy()
+
+        // 5. Service B now promotes to foreground with its own intent.
+        val serviceControllerB = Robolectric.buildService(SyncKeepAliveService::class.java)
+        val serviceB = serviceControllerB.get()
+        serviceB.bindingOverride = binding
+        serviceControllerB.create()
+        serviceB.onStartCommand(capturedIntents[1], 0, 2)
+
+        assertTrue("old service destruction must not finish the new start", startB.await())
+        assertTrue(keepAliveController.running.value)
+        assertEquals("superseded service destruction must not trigger unexpected-destroy retry", 0, unexpectedDestroys)
+
+        // 6. Late onStartCommand from old pairing A while pairing C awaits promotion must not
+        //    prematurely complete C's start when C itself never promotes.
+        assertFalse(keepAliveController.sync(keepAliveEnabled = true, paired = false, scope = null))
+        val startC = async(kotlinx.coroutines.Dispatchers.Default) {
+            keepAliveController.startAndAwaitForeground(
+                keepAliveEnabled = true,
+                paired = true,
+                scope = "scope-c",
+                timeoutMillis = 120L,
+                ownedByRetryWorker = true,
+            )
+        }
+        kotlinx.coroutines.withTimeout(1_000L) {
+            while (capturedIntents.size < 3) kotlinx.coroutines.delay(10)
+        }
+        val staleServiceA = Robolectric.buildService(SyncKeepAliveService::class.java).get().apply {
+            bindingOverride = binding
+        }
+        staleServiceA.onStartCommand(capturedIntents[0], 0, 3)
+
+        assertFalse("stale foreground entry from old pairing must not satisfy new start", startC.await())
+        assertFalse(keepAliveController.running.value)
+
+        // 7. Sticky OS recreation (null intent) still promotes cleanly when no explicit start is active.
+        val stickyService = Robolectric.buildService(SyncKeepAliveService::class.java).get().apply {
+            bindingOverride = binding
+        }
+        stickyService.onStartCommand(null, 0, 4)
+        assertTrue("sticky OS recreation with null intent must enter foreground", keepAliveController.running.value)
     }
 }

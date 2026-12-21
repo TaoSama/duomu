@@ -73,6 +73,7 @@ class CompanionRuntime(internal val context: Context, internal val api: HubApi =
     internal val superRead = SharedSuperRead(appScope) { session -> paired.value === session }
     internal val authRecheck = SessionAuthRecheck(appScope) { session -> paired.value === session }
     internal var unauthorizedRecheckDelayMillis: Long = SyncPolicy.UNAUTHORIZED_RECHECK_DELAY_MILLIS
+    internal var overviewRecoveryFeedTimeoutMillis: Long = OVERVIEW_RECOVERY_FEED_TIMEOUT_MILLIS
     private val autoPickCursorStore = AutoPickCursorStore(context)
     internal val autoPickReceipts = AutoPickReceiptSyncer(api, autoPickCursorStore)
     internal val autoPickReceiptLock = Mutex()
@@ -110,10 +111,12 @@ class CompanionRuntime(internal val context: Context, internal val api: HubApi =
 
     override fun shouldKeepAliveRunning() = paired.value != null && notifications.settings.value.keepAliveEnabled
     override fun keepAliveNotification() = notifications.keepAliveNotification()
-    override fun onKeepAliveForegroundChanged(running: Boolean) =
-        if (running) keepAlive.onForegroundEntered() else keepAlive.onForegroundStopped()
+    override fun onKeepAliveForegroundChanged(running: Boolean, attemptToken: Long?) =
+        if (running) keepAlive.onForegroundEntered(attemptToken) else keepAlive.onForegroundStopped(attemptToken)
 
-    override fun onKeepAliveStartFailed(): Boolean = keepAlive.onForegroundStartFailed()
+    override fun onKeepAliveStartFailed(attemptToken: Long?): Boolean = keepAlive.onForegroundStartFailed(attemptToken)
+
+    override fun isCurrentKeepAliveAttempt(attemptToken: Long): Boolean = keepAlive.isCurrentAttempt(attemptToken)
 
     private fun updateKeepAliveService() = ensureKeepAliveStarted()
 

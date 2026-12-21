@@ -51,6 +51,7 @@ class BackgroundKeepAliveRecoveryTest {
     private val completedCalls = AtomicInteger()
     @Volatile private var failNextSessionCount = 0
     @Volatile private var failSuperRequests = false
+    @Volatile private var inboxDelayMillis = 0L
     @Volatile private var onSessionFailureHook: (() -> Unit)? = null
     private var stream = Pipe(1 shl 16)
     private var streamSink = stream.sink.buffer()
@@ -113,6 +114,17 @@ class BackgroundKeepAliveRecoveryTest {
                     completedCalls.incrementAndGet()
                     json(JSONObject().put("tasks", JSONArray()))
                 }
+                "/api/inbox" -> {
+                    if (inboxDelayMillis > 0L) {
+                        try {
+                            Thread.sleep(inboxDelayMillis)
+                        } catch (_: InterruptedException) {
+                            throw IOException("inbox interrupted")
+                        }
+                    }
+                    json(JSONObject().put("convs", JSONArray()).put("channels", JSONArray()))
+                }
+                "/api/super/timers" -> json(JSONObject().put("timers", JSONArray()))
                 else -> json(JSONObject())
             }
         }.build(),
@@ -246,12 +258,69 @@ class BackgroundKeepAliveRecoveryTest {
         }
         try {
             withTimeout(5_000) {
-                while (tasksCalls.get() <= tasksBefore || completedCalls.get() <= completedBefore) delay(20)
+                while (
+                    rt.state.value.dashboard.tasksFetchedAt == null ||
+                    rt.state.value.dashboard.completedFetchedAt == null
+                ) {
+                    delay(20)
+                }
             }
+            assertTrue("TASKS endpoint should be called despite /api/super outage", tasksCalls.get() > tasksBefore)
+            assertTrue("COMPLETED endpoint should be called despite /api/super outage", completedCalls.get() > completedBefore)
             assertTrue("TASKS timestamp should be populated despite /api/super outage", rt.state.value.dashboard.tasksFetchedAt != null)
             assertTrue("COMPLETED timestamp should be populated despite /api/super outage", rt.state.value.dashboard.completedFetchedAt != null)
         } finally {
-            resync.cancel()
+            resync.cancelAndJoin()
+        }
+    }
+
+    /** R2 P1-1: A slow/hanging INBOX request must not discard healthy STATE/TASKS/COMPLETED responses. */
+    @Test
+    fun healthyOverviewFeedsSurviveSlowInboxDuringSuperFailure() = runBlocking {
+        val (rt, session) = pairedRuntime()
+        val freshAt = Instant.now().minusSeconds(10)
+        session.snapshot = CachedSnapshot(
+            feeds = mapOf(
+                Feed.SUPER to Sample(JSONObject().put("pending", JSONArray()), freshAt),
+                Feed.STATE to Sample(JSONObject().put("ok", true), freshAt),
+            ),
+            goodState = JSONObject().put("ok", true),
+            goodStateAt = freshAt,
+        )
+        rt.applyDecisions(session, rt.nextVersion(session), JSONObject().put("pending", JSONArray()), DecisionSource.STREAM)
+        assertEquals(SyncStatus.SYNCED, rt.state.value.status)
+
+        failSuperRequests = true
+        rt.overviewRecoveryFeedTimeoutMillis = 250L
+        inboxDelayMillis = 2_000L
+        val stateBefore = stateCalls.get()
+        val resync = launch(Dispatchers.IO) {
+            rt.resyncDecisions(session, cadence = DecisionResyncCadence.fixed(50))
+        }
+        try {
+            withTimeout(5_000) {
+                while (
+                    rt.state.value.dashboard.tasksFetchedAt == null ||
+                    rt.state.value.dashboard.completedFetchedAt == null
+                ) {
+                    delay(20)
+                }
+            }
+            assertTrue(
+                "healthy STATE response should also be fetched and applied despite slow INBOX",
+                stateCalls.get() > stateBefore,
+            )
+            assertTrue(
+                "healthy TASKS response must survive the unrelated INBOX timeout",
+                rt.state.value.dashboard.tasksFetchedAt != null,
+            )
+            assertTrue(
+                "healthy COMPLETED response must survive the unrelated INBOX timeout",
+                rt.state.value.dashboard.completedFetchedAt != null,
+            )
+        } finally {
+            resync.cancelAndJoin()
+            inboxDelayMillis = 0L
         }
     }
 
