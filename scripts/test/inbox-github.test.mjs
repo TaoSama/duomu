@@ -143,3 +143,37 @@ test("GitHub shows truncation while polling without serializing the detail", asy
   });
   assert.match(html, /Description preview\.[\s\S]*正文较长，其余内容请在 GitHub 查看。[\s\S]*Activity after the description/);
 });
+
+test("switching from GitHub replaces the channel list and preserves the detail host", () => {
+  const makeSplit = (rowsSelector) => {
+    const rows = {};
+    const list = { querySelector: (selector) => selector === rowsSelector ? rows : null };
+    const column = { isEqualNode: () => false };
+    const detail = { previousSibling: column };
+    const querySelector = (selector) => selector === ".inbox-list" ? list : selector === "#inbox-detail" ? detail : null;
+    return { column, detail, querySelector };
+  };
+  const previous = makeSplit("[data-gh-rows]"), next = makeSplit("#inbox-rows");
+  previous.className = "inbox-split github-split";
+  next.className = "inbox-split";
+  previous.column.remove = () => { previous.detail.previousSibling = null; };
+  previous.insertBefore = (fragment, reference) => {
+    assert.equal(reference, previous.detail);
+    assert.equal(previous.detail.previousSibling, null);
+    previous.detail.previousSibling = fragment.nodes[0];
+  };
+  const root = { querySelector: (selector) => selector === ".inbox-split" ? previous : null };
+  const html = '<div class="inbox-split"><div class="inbox-col"><div class="inbox-list"><ul id="inbox-rows"></ul></div></div><div id="inbox-detail"></div></div>';
+  const globals = { window: {}, document: {
+    createElement: () => ({
+      set innerHTML(markup) { assert.equal(markup, html); },
+      content: { querySelector: (selector) => selector === ".inbox-split" ? next : null },
+    }),
+    createDocumentFragment: () => ({ append(...nodes) { this.nodes = nodes; } }),
+  } };
+  vm.runInNewContext(readFileSync(new URL("../../web/inbox-history.js", import.meta.url), "utf8"), globals);
+
+  assert.equal(globals.window.duomuInboxHistory.patchList(root, html, false), true);
+  assert.equal(previous.className, "inbox-split");
+  assert.equal(previous.detail.previousSibling, next.column);
+});

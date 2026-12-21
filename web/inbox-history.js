@@ -185,9 +185,10 @@
     }
     old.className = split.className;
     const list = old.querySelector(".inbox-list"), nextList = split.querySelector(".inbox-list");
-    if (list && nextList) {
+    const rows = list?.querySelector("#inbox-rows"), nextRows = nextList?.querySelector("#inbox-rows");
+    if (rows && nextRows) {
       const col = list.parentElement, nextCol = nextList.parentElement;
-      patchConversationRows(list, list.querySelector("#inbox-rows"), nextList.querySelector("#inbox-rows"), keepPosition);
+      patchConversationRows(list, rows, nextRows, keepPosition);
       replaceAround(col, list, nextList);
       const channelScroll = keepPosition && old.querySelector(".inbox-chs")?.scrollLeft;
       replaceAround(old, col, nextCol, ["previous"]);
