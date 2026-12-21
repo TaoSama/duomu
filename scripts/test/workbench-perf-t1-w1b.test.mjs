@@ -164,7 +164,7 @@ function createEl(tag, doc) {
     _textParts: [],
     _rawHTML: "",
     _defaultValue: "",
-    value: "",
+    _value: "",
     selectionStart: 0,
     selectionEnd: 0,
     selectionDirection: "none",
@@ -180,6 +180,14 @@ function createEl(tag, doc) {
     classList: makeClassList(""),
     dataset,
     style: {},
+    get value() { return this._value; },
+    set value(v) {
+      this._value = String(v ?? "");
+      if (this.tagName === "TEXTAREA" || this.tagName === "INPUT") {
+        this.selectionStart = this._value.length;
+        this.selectionEnd = this._value.length;
+      }
+    },
     get defaultValue() { return this._defaultValue; },
     set defaultValue(v) { this._defaultValue = String(v ?? ""); },
     get parentElement() { return this.parentNode; },
@@ -781,7 +789,7 @@ test("#10 s12#7: workbench remembers and restores scroll positions for modules, 
   populateWorkbenchShell(doc);
   const history = { state: { duomuIdx: 1 } };
   let finishExtRender;
-  let extRenderCount = 0;
+  let delayExtRender = false;
   const ctx = vm.createContext({
     window: { addEventListener() {}, removeEventListener() {} },
     document: doc,
@@ -816,8 +824,7 @@ test("#10 s12#7: workbench remembers and restores scroll positions for modules, 
     api: async (path) => {
       if (path === "/api/wb") return wbCfg;
       if (path === `/api/wb/${extId}/render`) {
-        extRenderCount++;
-        if (extRenderCount >= 2) {
+        if (delayExtRender) {
           return new Promise((resolve) => { finishExtRender = () => resolve({ state: "ready", view: { summary: "异步刷新完成", sections: [{ title: "设备", rows: [{ label: "灯", value: "开" }] }] } }); });
         }
         return { state: "ready", view: { summary: "初次加载", sections: [{ title: "设备", rows: [{ label: "灯", value: "开" }] }] } };
@@ -856,7 +863,8 @@ test("#10 s12#7: workbench remembers and restores scroll positions for modules, 
   history.state = { duomuIdx: 4 };
   wb.close();
 
-  // Now Back returns to duomuIdx 3 (extension view)
+  // Now Back returns to duomuIdx 3 (extension view) while background refresh is delayed
+  delayExtRender = true;
   history.state = { duomuIdx: 3 };
   await wb.open(extId);
   assert.equal(wbMain.scrollTop, 520, "returning to extension view should restore scrollTop immediately from cache/state");
@@ -1023,4 +1031,461 @@ test("#21 s12#2: workbench messages search controller skips Chinese IME composit
   assert.equal(expanded, true);
   assert.equal(listUl.querySelectorAll("li.inbox-item").length, messages.DEFAULT_WINDOW_SIZE * 2);
   assert.ok(listUl.children[0] === firstRowNode, "expanding window must append without recreating existing rows");
+});
+
+// ═══════════════════════════════════════════════════════════════════════
+// R1 Review 7 P1 Regression Tests (RED -> GREEN)
+// ═══════════════════════════════════════════════════════════════════════
+
+test("R1 P1#1 (#8): focused unmodified default draft preserves selection [2,7] when item options update", () => {
+  const nowMs = Date.parse("2026-12-21T09:10:00Z");
+  let state = {
+    entries: [{ id: "d1", role: "collie", text: "请确认是否合并", at: "2026-12-21T09:00:00Z" }],
+    workers: [],
+    pending: [{ id: "d1", at: "2026-12-21T09:00:00Z", summary: "请确认是否合并", options: [] }],
+    inbox: { unread: 0 },
+  };
+  const h = mountTodayHarness({ nowMs });
+  const agenda = h.ctx.window.duomuWorkbenchToday.mount({
+    api: async () => ({ timers: [], files: [] }),
+    esc: (s) => String(s ?? ""),
+    ico: () => "",
+    snapshot: () => state,
+    arrange: (c) => (c?.groups || []).map((g) => ({ ...g, modules: [] })),
+  });
+  agenda.show(h.main, { groups: [{ id: "collie", title: "Duomu" }], modules: [] }, "d1", false);
+
+  const draft = h.main.querySelector('#wb-triage-draft[data-item="d1"]');
+  assert.ok(draft, "expected #wb-triage-draft");
+  draft.focus();
+  draft.setSelectionRange(2, 7, "forward");
+  assert.equal(draft.selectionStart, 2);
+  assert.equal(draft.selectionEnd, 7);
+
+  // Same item updates from 0 options -> 2 options while user is focused & selecting [2,7]
+  state = {
+    ...state,
+    pending: [{ id: "d1", at: "2026-12-21T09:00:00Z", summary: "请确认是否合并", options: ["合并", "暂缓"] }],
+  };
+  agenda.refresh();
+
+  const draftAfter = h.main.querySelector('#wb-triage-draft[data-item="d1"]');
+  assert.ok(draftAfter === draft, "same item update must keep textarea DOM node");
+  assert.ok(h.doc.activeElement === draft, "focus must remain on #wb-triage-draft");
+  assert.equal(draftAfter.selectionStart, 2, "selectionStart must stay 2 instead of collapsing to end");
+  assert.equal(draftAfter.selectionEnd, 7, "selectionEnd must stay 7 instead of collapsing to end");
+
+  // Once user blurs without editing, deferred default draft updates cleanly
+  h.doc.activeElement = h.doc.body;
+  draftAfter.dispatchEvent({ type: "blur", bubbles: false });
+  assert.match(draftAfter.value, /2 个选项/, "unmodified draft should adopt deferred default text on blur");
+});
+
+test("R1 P1#2 (#9): Today updates when same-shape history rows or completed tasks change middle item title", async () => {
+  const nowMs = Date.now();
+  const yestBase = new Date(nowMs - 86400_000);
+  const iso = (minOffset) => new Date(yestBase.getFullYear(), yestBase.getMonth(), yestBase.getDate(), 9, minOffset, 0).toISOString();
+  let histVersion = 1;
+  let completedVersion = 1;
+  const completedTasks = () => ({
+    tasks: [
+      { path: "t1.md", title: "首项任务", at: new Date(nowMs).toISOString(), projects: ["alpha"] },
+      { path: "t2.md", title: completedVersion === 1 ? "旧的中间标题" : "新的中间标题", at: new Date(nowMs).toISOString(), projects: ["alpha"] },
+      { path: "t3.md", title: "末项任务", at: new Date(nowMs).toISOString(), projects: ["alpha"] },
+    ],
+  });
+  const state = { entries: [], workers: [], pending: [], inbox: { unread: 0 } };
+  const h = mountTodayHarness({ nowMs });
+  h.ctx.window.duomuTasks = { projectLabels: () => (p) => p };
+  const agenda = h.ctx.window.duomuWorkbenchToday.mount({
+    api: async (path) => {
+      if (path.startsWith("/api/wb/agenda?")) {
+        return {
+          rows: [
+            { at: iso(0), title: "历史第一条", kind: "done" },
+            { at: iso(15), title: histVersion === 1 ? "旧历史中间项" : "新历史中间项", kind: "done" },
+            { at: iso(30), title: "历史最后一条", kind: "done" },
+          ],
+        };
+      }
+      return { timers: [], files: [] };
+    },
+    esc: (s) => String(s ?? ""),
+    ico: () => "",
+    snapshot: () => state,
+    arrange: (c) => (c?.groups || []).map((g) => ({ ...g, modules: [] })),
+    completedTasks,
+  });
+
+  // 1) Completed tasks: same count + same first/last path, only middle title changes
+  agenda.show(h.main, { groups: [{ id: "collie", title: "Duomu" }], modules: [] }, "", true);
+  assert.match(h.main.innerHTML, /旧的中间标题/);
+  completedVersion = 2;
+  agenda.refresh();
+  assert.match(h.main.innerHTML, /新的中间标题/, "completed tasks signature must detect middle item title change");
+
+  // 2) History rows (Yesterday): same count + same first/last timestamp, only middle title changes
+  const yestBtn = h.main.querySelector('[data-wb-agenda-day="-1"]');
+  yestBtn.dispatchEvent({ type: "click", bubbles: true, button: 0 });
+  await new Promise(setImmediate);
+  h.main.querySelector("[data-wb-agenda-done]").dispatchEvent({ type: "click", bubbles: true, button: 0 });
+  assert.match(h.main.innerHTML, /旧历史中间项/);
+  histVersion = 2;
+  agenda.reloadTimers();
+  await new Promise(setImmediate);
+  assert.match(h.main.innerHTML, /新历史中间项/, "history agenda signature must detect middle row title change");
+});
+
+test("R1 P1#3 (#9): runtime timezone change invalidates cached Intl.DateTimeFormat pools and re-renders updated times", () => {
+  let activeTz = "Asia/Shanghai";
+  let fakeOffset = -480;
+  let fakeDateStr = "Thu Jan 01 1970 08:00:00 GMT+0800 (China Standard Time)";
+  const RealDate = Date;
+  const RealDTF = Intl.DateTimeFormat;
+
+  class TzDate extends RealDate {
+    getTimezoneOffset() { return fakeOffset; }
+    toString() { return this.getTime() === 0 ? fakeDateStr : super.toString(); }
+  }
+  class TzDTF extends RealDTF {
+    constructor(loc, opts) {
+      super(loc, { ...opts, timeZone: activeTz });
+    }
+  }
+
+  const doc = createMockDocument();
+  const main = doc.createElement("div");
+  main.id = "wb-main";
+  doc.body.append(main);
+  let lang = "en";
+  const ctx = vm.createContext({
+    window: { addEventListener() {}, removeEventListener() {} },
+    document: doc,
+    Date: TzDate,
+    Intl: { DateTimeFormat: TzDTF, NumberFormat: Intl.NumberFormat },
+    DuomuI18n: {
+      locale: () => (lang === "en" ? "en-US" : "zh-CN"),
+      getLang: () => lang,
+      isEn: () => lang === "en",
+      t: (k, vars, zh) => {
+        if (k === "wb.nowMarker") return (lang === "en" ? "Now " : "现在 ") + (vars?.time || "");
+        return vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh;
+      },
+    },
+    URL, URLSearchParams, AbortController,
+    CSS: { escape: (s) => String(s) },
+    setInterval: () => 0, clearInterval() {},
+    console,
+  });
+  ctx.globalThis = ctx;
+  for (const file of ["workbench-text.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js"]) {
+    vm.runInContext(readWeb(file), ctx, { filename: file });
+  }
+  const fixedNowMs = RealDate.parse("2026-12-21T10:00:00Z"); // 18:00 Asia/Shanghai, 10:00 UTC
+  ctx.Date = class FixedTzDate extends TzDate {
+    constructor(...args) { super(...(args.length ? args : [fixedNowMs])); }
+    static now() { return fixedNowMs; }
+  };
+
+  const state = { entries: [], workers: [], pending: [], inbox: { unread: 0 } };
+  const agenda = ctx.window.duomuWorkbenchToday.mount({
+    api: async () => ({ timers: [], files: [] }),
+    esc: (s) => String(s ?? ""),
+    ico: () => "",
+    snapshot: () => state,
+    arrange: (c) => (c?.groups || []).map((g) => ({ ...g, modules: [] })),
+  });
+  agenda.show(main, { groups: [{ id: "collie", title: "Duomu" }], modules: [] }, "", false);
+  assert.match(main.querySelector(".wb-agenda-now-line").textContent, /Now 18:00/);
+
+  // Switch runtime timezone Asia/Shanghai -> UTC
+  activeTz = "UTC";
+  fakeOffset = 0;
+  fakeDateStr = "Thu Jan 01 1970 00:00:00 GMT+0000 (Coordinated Universal Time)";
+  agenda.refresh();
+  assert.match(main.querySelector(".wb-agenda-now-line").textContent, /Now 10:00/, "timezone switch to UTC must invalidate formatter cache and display 10:00");
+
+  // Switch en -> zh -> en must NOT resurrect stale 18:00 en-US formatter
+  lang = "zh";
+  agenda.refresh();
+  assert.match(main.querySelector(".wb-agenda-now-line").textContent, /现在 10:00/);
+  lang = "en";
+  agenda.refresh();
+  assert.match(main.querySelector(".wb-agenda-now-line").textContent, /Now 10:00/, "switching back to en must keep UTC 10:00");
+});
+
+test("R1 P1#4 (#10): interrupted async extension load keeps 650px snapshot, async scroll event does not cancel restore, and Today same-shell Back restores day (-1)", async () => {
+  const doc = createMockDocument();
+  populateWorkbenchShell(doc);
+  const history = { state: { duomuIdx: 1 } };
+  const pendingExtResolvers = [];
+  let finishDateAgenda;
+  const ctx = vm.createContext({
+    window: { addEventListener() {}, removeEventListener() {} },
+    document: doc,
+    URL, URLSearchParams, AbortController,
+    CSS: { escape: (s) => String(s) },
+    setInterval: () => 0, clearInterval() {},
+    requestAnimationFrame: (fn) => { fn(); return 1; },
+    cancelAnimationFrame() {},
+    location: { hash: "#/wb", replace() {} },
+    history,
+    console,
+  });
+  ctx.globalThis = ctx;
+  ctx.window.duomuTasks = { projectLabels: () => (p) => p };
+  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench-edit.js", "workbench.js"]) {
+    vm.runInContext(readWeb(file), ctx, { filename: file });
+  }
+  const wbMain = doc.querySelector("#wb-main");
+  const extId = "ext-abcdef0123456789abcdef012345";
+  const wbCfg = {
+    groups: [{ id: "life", title: "生活" }],
+    modules: [
+      { id: extId, title: "居家", group: "life", kind: "extension", share: "off", sensitive: true, ext_view: { state: "ready", capabilities: ["render"] } },
+      { id: "books", title: "读书", group: "life", kind: "web", url: "https://books.example.com", embed: "tab", share: "off" },
+    ],
+  };
+  const wb = ctx.window.duomuWorkbench.mount({
+    narrowViewport: { addEventListener() {} },
+    api: async (path) => {
+      if (path === "/api/wb") return wbCfg;
+      if (path === `/api/wb/${extId}/render`) {
+        return new Promise((resolve) => {
+          pendingExtResolvers.push(() => resolve({ state: "ready", view: { summary: "完成", sections: [{ title: "状态", rows: [{ label: "灯", value: "开" }] }] } }));
+        });
+      }
+      if (path.startsWith("/api/wb/agenda?")) {
+        return new Promise((resolve) => {
+          finishDateAgenda = () => resolve({ rows: [{ at: new Date(Date.now() - 86400_000).toISOString(), title: "昨日任务", kind: "done" }] });
+        });
+      }
+      return { timers: [], files: [], summaries: {}, workers: {} };
+    },
+    toast() {}, esc: (s) => String(s ?? ""), ask: async () => false, openLink() {},
+    agenda: () => ({ entries: [], workers: [], pending: [], inbox: { convs: [] } }),
+    completedTasks: () => ({ tasks: [] }),
+    loadCompletedTasks() {},
+    inbox: () => ({ convs: [] }),
+    review: { read: () => null, write() {} },
+  });
+
+  // Part A: Extension loads -> scroll 650 -> leave to modules -> Back (keep response pending!) -> leave again -> Back & resolve -> must still restore 650!
+  history.state = { duomuIdx: 1 };
+  await wb.open(extId);
+  pendingExtResolvers.shift()();
+  await new Promise(setImmediate);
+  wbMain.scrollTop = 650;
+
+  history.state = { duomuIdx: 2 };
+  await wb.open("_/modules");
+
+  // Back to extId while response stays pending (loading placeholder clamps scrollTop to 0 in browser)
+  history.state = { duomuIdx: 1 };
+  await wb.open(extId);
+  wbMain.scrollTop = 0; // browser clamps scrollTop to 0 on short loading placeholder
+  // Leave BEFORE extId finishes loading!
+  history.state = { duomuIdx: 2 };
+  await wb.open("_/modules");
+
+  // Back to extId again and NOW let /render resolve
+  history.state = { duomuIdx: 1 };
+  await wb.open(extId);
+  // Simulate async browser scroll event from programmatic scrollTop assignment
+  wbMain.scrollTop = 0;
+  wbMain.dispatchEvent({ type: "scroll", bubbles: false });
+  pendingExtResolvers.pop()();
+  await new Promise(setImmediate);
+  assert.equal(wbMain.scrollTop, 650, "interrupted loading placeholder must NOT overwrite saved 650px snapshot");
+
+  // Part B: Today same-shell route switch: Yesterday (-1) -> Completed tasks (_/completed -> 0) -> Back ("" -> -1)
+  history.state = { duomuIdx: 10 };
+  await wb.open("");
+  wbMain.querySelector('[data-wb-agenda-day="-1"]').dispatchEvent({ type: "click", bubbles: true, button: 0 });
+  finishDateAgenda?.();
+  await new Promise(setImmediate);
+  assert.equal(wbMain.querySelector('[data-wb-agenda-day="-1"]').getAttribute("aria-pressed"), "true");
+
+  history.state = { duomuIdx: 11 };
+  await wb.open("_/completed/all");
+  assert.equal(wbMain.querySelector('[data-wb-agenda-day="0"]').getAttribute("aria-pressed"), "true");
+
+  history.state = { duomuIdx: 10 };
+  await wb.open("");
+  assert.equal(wbMain.querySelector('[data-wb-agenda-day="-1"]').getAttribute("aria-pressed"), "true", "Back from _/completed/all within Today shell must restore Yesterday (-1)");
+});
+
+test("R1 P1#5 (#21): clicking filter/channel before search debounce fires preserves latest non-composing query", () => {
+  const esc = (s) => String(s ?? "");
+  const doc = createMockDocument();
+  const timers = [];
+  const overview = doc.createElement("div");
+  overview.id = "wb-messages-overview";
+  const page = doc.createElement("div");
+  page.id = "wb-messages";
+  const rowsUl = doc.createElement("ul");
+  rowsUl.id = "inbox-rows";
+  overview.innerHTML = `<input data-inbox-search value="验证会话"><span class="inbox-search-meta"><span class="inbox-search-cnt">0</span></span><button data-wb-inbox-filter="all">全部</button><button data-inbox-read-all>已读</button>`;
+  page.append(overview, rowsUl);
+  doc.body.append(page);
+
+  const ctx = vm.createContext({
+    window: { duomuIcons: { svg: () => "" }, addEventListener() {} },
+    document: doc,
+    duomuInboxMessage: { legacyPreview: (s) => s || "" },
+    duomuApp: { _regs: [], register(fn) { this._regs.push(fn); } },
+    setTimeout(fn, ms) { const t = { fn, ms, cleared: false }; timers.push(t); return t; },
+    clearTimeout(t) { if (t) t.cleared = true; },
+    requestAnimationFrame(fn) { fn(); return 1; },
+    cancelAnimationFrame() {},
+    location: { hash: "#/wb/_/messages" },
+    console,
+  });
+  ctx.globalThis = ctx;
+  ctx.window.duomuWorkbench = { mount: () => ({}) };
+  for (const file of ["markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "workbench-messages.js", "app-workbench.js"]) {
+    vm.runInContext(readWeb(file), ctx, { filename: file });
+  }
+  ctx.window.duomuExt.init({ esc, hhmm: () => "10:00", calendarDate: () => "12-21", fullTime: () => "2026-12-21 10:00", md: esc, workerHref: () => "" });
+
+  const convs = [
+    { id: "larkx:c00", ext: "larkx", kind: "group", chat: "c00", name: "验证会话 00", preview: "p", label: "飞书", unread: 1, last_at: "2026-12-21T02:00:00Z" },
+    { id: "larkx:c01", ext: "larkx", kind: "group", chat: "c01", name: "验证会话 01", preview: "p", label: "飞书", unread: 1, last_at: "2026-12-21T02:00:00Z" },
+  ];
+  let queryObservedByFilterClick = "";
+  const shared = {
+    $: (s) => doc.querySelector(s),
+    store: { get: (_k, d) => d, set() {} },
+    bindTabs() {},
+    wbMessages: ctx.window.duomuWorkbenchMessages,
+    workbenchInbox: () => true,
+    inboxQuery: "验证会话",
+    inboxCur: "",
+    inboxSearchRequest: null,
+    inboxSearchTimer: null,
+    inboxSearchMatches: new Set(),
+    autoData: { inbox: { convs } },
+    inboxList: { present: (x) => x },
+    selectedInboxChannel: () => ctx.window.duomuWorkbenchMessages.channel,
+    selectedInboxFilter: () => "all",
+    refreshInboxSearch() {},
+    api: async () => ({}), toast() {}, esc, ask: async () => false, openLink() {},
+    narrow: () => false, narrowViewport: {}, trackOverlay() {}, untrackOverlay() {},
+    sup: { workers: [], entries: [], pending: [] },
+  };
+  // Register app-workbench
+  for (const reg of ctx.duomuApp._regs) {
+    const gen = reg(shared);
+    gen.next();
+    gen.next();
+  }
+  // Attach bubble-phase filter click handler simulating app-inbox-conversation.js
+  overview.addEventListener("click", (e) => {
+    if (e.target.closest("[data-wb-inbox-filter]")) {
+      queryObservedByFilterClick = shared.inboxQuery;
+    }
+  });
+
+  // Type "验证会话 00" and IMMEDIATELY click filter before 120ms debounce fires
+  const input = overview.querySelector("[data-inbox-search]");
+  input.value = "验证会话 00";
+  input.dispatchEvent({ type: "input", bubbles: true, isComposing: false });
+  const filterBtn = overview.querySelector('[data-wb-inbox-filter="all"]');
+  filterBtn.dispatchEvent({ type: "click", bubbles: true });
+
+  // Flush any timers
+  for (const t of timers.splice(0)) if (!t.cleared) t.fn();
+  assert.equal(shared.inboxQuery, "验证会话 00", "clicking filter must NOT swallow pending typed search query");
+  assert.equal(queryObservedByFilterClick, "验证会话 00", "filter redraw must immediately use the latest typed search query");
+});
+
+test("R1 P1#6 (#21): distant selected conversation keeps list bounded and does not shrink after load-more + redraw", () => {
+  const esc = (s) => String(s ?? "");
+  const doc = createMockDocument();
+  const ctx = vm.createContext({
+    window: { duomuIcons: { svg: () => "" }, addEventListener() {} },
+    document: doc,
+    duomuInboxMessage: { legacyPreview: (s) => s || "" },
+  });
+  ctx.globalThis = ctx;
+  for (const file of ["markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "workbench-messages.js"]) {
+    vm.runInContext(readWeb(file), ctx, { filename: file });
+  }
+  const ext = ctx.window.duomuExt;
+  const messages = ctx.window.duomuWorkbenchMessages;
+  ext.init({ esc, hhmm: () => "10:00", calendarDate: () => "12-21", fullTime: () => "2026-12-21 10:00", md: esc, workerHref: () => "" });
+
+  const convs = Array.from({ length: 3000 }, (_, i) => ({
+    id: `larkx:chat-${i}`, ext: "larkx", kind: "group", chat: `chat-${i}`,
+    name: `研发群 ${i}`, preview: `讨论 ${i}`, label: "飞书", unread: 0, last_at: "2026-12-21T02:00:00Z",
+  }));
+  const data = { convs };
+  const distantCur = "larkx:chat-2890";
+  messages.resetWindow();
+
+  const ul = doc.createElement("ul");
+  ul.innerHTML = ext.inboxListRowsHTML(data, distantCur, messages.channel, "all", "研发群", undefined, true);
+  const initialCount = ul.querySelectorAll("li.inbox-item").length;
+  assert.ok(initialCount <= messages.DEFAULT_WINDOW_SIZE + 1, `first paint with distant selected row must stay bounded (got ${initialCount}, expected <= ${messages.DEFAULT_WINDOW_SIZE + 1})`);
+  assert.ok(ul.querySelector(`[data-conv="${distantCur}"]`), "distant selected row must remain visible in the list");
+
+  // Load more adds 80 rows
+  assert.equal(messages.appendMoreRows(ul, data, distantCur, messages.channel, "all", "研发群"), true);
+  const afterMoreCount = ul.querySelectorAll("li.inbox-item").length;
+  assert.equal(afterMoreCount, initialCount + messages.WINDOW_STEP);
+
+  // Same-query redraw must preserve the expanded window count (no shrink!)
+  const redrawHTML = ext.inboxListRowsHTML(data, distantCur, messages.channel, "all", "研发群", undefined, true);
+  const redrawCount = (redrawHTML.match(/<li class="inbox-item"/g) || []).length;
+  assert.equal(redrawCount, afterMoreCount, "same-query redraw must NOT shrink newly loaded rows");
+});
+
+test("R1 P1#7 (#21): keyboard load-more preserves focus (in-place button or first new row) and mobile CSS gives 44px touch target", () => {
+  const esc = (s) => String(s ?? "");
+  const doc = createMockDocument();
+  const ctx = vm.createContext({
+    window: { duomuIcons: { svg: () => "" }, addEventListener() {} },
+    document: doc,
+    duomuInboxMessage: { legacyPreview: (s) => s || "" },
+  });
+  ctx.globalThis = ctx;
+  for (const file of ["markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "workbench-messages.js"]) {
+    vm.runInContext(readWeb(file), ctx, { filename: file });
+  }
+  const ext = ctx.window.duomuExt;
+  const messages = ctx.window.duomuWorkbenchMessages;
+  ext.init({ esc, hhmm: () => "10:00", calendarDate: () => "12-21", fullTime: () => "2026-12-21 10:00", md: esc, workerHref: () => "" });
+
+  const convs = Array.from({ length: 180 }, (_, i) => ({
+    id: `larkx:k-${i}`, ext: "larkx", kind: "group", chat: `k-${i}`,
+    name: `焦点群 ${i}`, preview: `内容 ${i}`, label: "飞书", unread: 0, last_at: "2026-12-21T02:00:00Z",
+  }));
+  const data = { convs };
+  messages.resetWindow();
+  const ul = doc.createElement("ul");
+  doc.body.append(ul);
+  messages.renderPatchedRows(ul, data, "", messages.channel, "all", "焦点群");
+
+  // 1) Focus load-more button -> activate (80 -> 160, still has more) -> button node & focus stay intact!
+  const btn = ul.querySelector("[data-wb-messages-load-more]");
+  assert.ok(btn);
+  btn.focus();
+  assert.ok(doc.activeElement === btn);
+  messages.appendMoreRows(ul, data, "", messages.channel, "all", "焦点群");
+  assert.equal(ul.querySelectorAll("li.inbox-item").length, 160);
+  const btnAfter = ul.querySelector("[data-wb-messages-load-more]");
+  assert.ok(btnAfter === btn, "load-more button node must stay in place when more rows remain");
+  assert.ok(doc.activeElement === btn, "focus must NOT drop to BODY after keyboard load-more");
+  assert.match(btnAfter.textContent, /160\/180/);
+
+  // 2) Final activation (160 -> 180, button removed) -> focus moves to first newly loaded row, NOT BODY!
+  messages.appendMoreRows(ul, data, "", messages.channel, "all", "焦点群");
+  assert.equal(ul.querySelectorAll("li.inbox-item").length, 180);
+  assert.equal(ul.querySelector("[data-wb-messages-more]"), null);
+  assert.ok(doc.activeElement !== doc.body, "when load-more finishes, focus must move to first new row instead of BODY");
+
+  // 3) Mobile media query ensures >= 44px touch target for load-more button
+  const css = readWeb("workbench-messages.css");
+  const mobileBlock = css.slice(css.indexOf("@media (max-width: 760px)"));
+  assert.match(mobileBlock, /\.wb-messages-more\s+\.btn[^{]*\{[^}]*min-height\s*:\s*44px/i, "mobile load-more button must have >= 44px touch target");
 });

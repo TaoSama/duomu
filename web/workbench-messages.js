@@ -94,18 +94,22 @@
     return windowLimit;
   }
   function getWindowLimit() { return windowLimit; }
+  function moreLabel(shownCount, total) {
+    return `${tx("common.loadMore", "加载更多")} (${shownCount}/${total})`;
+  }
   function moreRowHTML(shownCount, total) {
-    const label = `${tx("common.loadMore", "加载更多")} (${shownCount}/${total})`;
-    return `<li class="wb-messages-more" data-wb-messages-more data-shown="${shownCount}" data-total="${total}"><button type="button" class="btn small ghost" data-wb-messages-load-more>${label}</button></li>`;
+    return `<li class="wb-messages-more" data-wb-messages-more data-shown="${shownCount}" data-total="${total}"><button type="button" class="btn small ghost" data-wb-messages-load-more>${moreLabel(shownCount, total)}</button></li>`;
+  }
+  function markPinnedRowHTML(html) {
+    return html.replace('<li class="inbox-item">', '<li class="inbox-item" data-wb-messages-pinned="1">');
   }
   function windowedSlice(shown, cur, limit = windowLimit) {
-    let eff = limit;
-    if (cur && shown.length > eff) {
-      const idx = shown.findIndex((c) => c.id === cur);
-      if (idx >= eff) eff = Math.min(shown.length, idx + 20);
-    }
-    const slice = shown.length > eff ? shown.slice(0, eff) : shown;
-    return { slice, total: shown.length, hasMore: shown.length > slice.length };
+    const headCount = Math.min(shown.length, limit);
+    const slice = shown.slice(0, headCount);
+    const curIdx = cur ? shown.findIndex((c) => c.id === cur) : -1;
+    const pinned = curIdx >= headCount ? shown[curIdx] : null;
+    const hasMore = headCount < shown.length && !(pinned && headCount === shown.length - 1);
+    return { slice, headCount, pinned, total: shown.length, hasMore };
   }
 
   function placeholderConv(r, scope) {
@@ -133,9 +137,12 @@
         const seed = !String(query || "").trim() ? placeholderConv(r, scope) : null;
         return origInboxListRowsHTML({ ...r, convs: seed ? [seed] : [] }, cur, scope, active, query, matches, workbench);
       }
-      const { slice, total, hasMore } = windowedSlice(shown, cur, limit);
-      const html = origInboxListRowsHTML({ ...r, convs: slice }, cur, scope, active, query, matches, workbench);
-      return hasMore ? html + moreRowHTML(slice.length, total) : html;
+      const { slice, headCount, pinned, total, hasMore } = windowedSlice(shown, cur, limit);
+      let html = origInboxListRowsHTML({ ...r, convs: slice }, cur, scope, active, query, matches, workbench);
+      if (pinned) {
+        html += markPinnedRowHTML(origInboxListRowsHTML({ ...r, convs: [pinned] }, cur, scope, active, query, matches, workbench));
+      }
+      return hasMore ? html + moreRowHTML(headCount, total) : html;
     };
   }
   if (typeof origInboxHTML === "function") {
@@ -151,13 +158,14 @@
         const seed = placeholderConv(r, scope);
         return origInboxHTML({ ...r, convs: seed ? [seed] : [] }, cur, detail, scope, active, opts);
       }
-      const { slice, total, hasMore } = windowedSlice(shown, cur, limit);
+      const { slice, headCount, pinned, total, hasMore } = windowedSlice(shown, cur, limit);
       const html = origInboxHTML({ ...r, convs: slice }, cur, detail, scope, active, opts);
-      if (!hasMore) return html;
-      const more = moreRowHTML(slice.length, total);
+      const tail = (pinned ? markPinnedRowHTML(origInboxListRowsHTML({ ...r, convs: [pinned] }, cur, scope, active, query, opts?.matches, true)) : "")
+        + (hasMore ? moreRowHTML(headCount, total) : "");
+      if (!tail) return html;
       const marker = '</ul></div>\n        </div>\n        <div class="inbox-detail"';
       const idx = html.indexOf(marker);
-      return idx >= 0 ? html.slice(0, idx) + more + html.slice(idx) : html.replace("</ul></div>", more + "</ul></div>");
+      return idx >= 0 ? html.slice(0, idx) + tail + html.slice(idx) : html.replace("</ul></div>", tail + "</ul></div>");
     };
   }
 
@@ -229,14 +237,19 @@
     return box.firstElementChild;
   }
 
-  function patchRows(ul, items, moreHTML = "") {
+  function patchRows(ul, items, moreHTML = "", moreInfo = null) {
     if (!ul) return;
     if (typeof document?.createElement !== "function") {
       ul.innerHTML = items.map((item) => item.html).join("") + moreHTML;
       return;
     }
     const existingByKey = new Map();
+    let existingMore = null;
     for (const child of [...ul.children]) {
+      if (child.hasAttribute?.("data-wb-messages-more")) {
+        existingMore = child;
+        continue;
+      }
       const key = child._wbConvKey || child.querySelector?.("[data-conv]")?.dataset?.conv;
       if (key && !existingByKey.has(key)) existingByKey.set(key, child);
     }
@@ -257,8 +270,17 @@
       }
     }
     if (moreHTML) {
-      const moreNode = parseSingleItem(moreHTML);
-      if (moreNode) nextNodes.push(moreNode);
+      if (existingMore && moreInfo) {
+        existingMore.dataset.shown = String(moreInfo.shown);
+        existingMore.dataset.total = String(moreInfo.total);
+        const btn = existingMore.querySelector?.("[data-wb-messages-load-more]");
+        if (btn) btn.textContent = moreLabel(moreInfo.shown, moreInfo.total);
+        used.add(existingMore);
+        nextNodes.push(existingMore);
+      } else {
+        const moreNode = parseSingleItem(moreHTML);
+        if (moreNode) nextNodes.push(moreNode);
+      }
     }
     for (const child of [...ul.children]) {
       if (!used.has(child)) child.remove();
@@ -279,12 +301,18 @@
       ul.innerHTML = origInboxListRowsHTML({ ...r, convs: seed ? [seed] : [] }, cur, scope, active, query, matches, true);
       return shown;
     }
-    const { slice, total, hasMore } = windowedSlice(shown, cur, effLimit);
+    const { slice, headCount, pinned, total, hasMore } = windowedSlice(shown, cur, effLimit);
     const items = slice.map((c) => ({
       key: c.id,
       html: origInboxListRowsHTML({ ...r, convs: [c] }, cur, scope, active, query, matches, true),
     }));
-    patchRows(ul, items, hasMore ? moreRowHTML(slice.length, total) : "");
+    if (pinned) {
+      items.push({
+        key: pinned.id,
+        html: markPinnedRowHTML(origInboxListRowsHTML({ ...r, convs: [pinned] }, cur, scope, active, query, matches, true)),
+      });
+    }
+    patchRows(ul, items, hasMore ? moreRowHTML(headCount, total) : "", hasMore ? { shown: headCount, total } : null);
     return shown;
   }
 
@@ -296,26 +324,49 @@
     const shown = filterShown(r, scope, active, query, matches);
     const already = Number(more.dataset.shown || 0);
     if (already >= shown.length) { more.remove(); return false; }
-    const nextLimit = Math.max(already + WINDOW_STEP, expandWindow(WINDOW_STEP));
-    const end = Math.min(shown.length, nextLimit);
+    windowKey = `${scope}|${active}|${String(query || "").trim().toLowerCase()}`;
+    windowLimit = Math.max(already + WINDOW_STEP, windowLimit + WINDOW_STEP);
+    const end = Math.min(shown.length, windowLimit);
+    const curIdx = cur ? shown.findIndex((c) => c.id === cur) : -1;
+    const pinnedStillBeyond = curIdx >= end;
+    const hasMore = end < shown.length && !(pinnedStillBeyond && end === shown.length - 1);
     const batch = shown.slice(already, end);
     const batchHTML = origInboxListRowsHTML({ ...r, convs: batch }, cur, scope, active, query, matches, true);
-    more.remove();
     if (typeof document?.createElement === "function") {
+      const pinnedEl = ul.querySelector("[data-wb-messages-pinned]");
+      if (pinnedEl && !pinnedStillBeyond) pinnedEl.remove();
+      const anchor = (pinnedStillBeyond && pinnedEl && pinnedEl.parentNode === ul) ? pinnedEl : more;
       const box = document.createElement("ul");
       box.innerHTML = batchHTML;
       let idx = 0;
+      let firstNew = null;
       for (const child of [...box.children]) {
         const c = batch[idx++];
         if (c) child._wbConvKey = c.id;
-        ul.append(child);
+        if (!firstNew) firstNew = child;
+        ul.insertBefore(child, anchor);
       }
-      if (end < shown.length) {
-        const nextMore = parseSingleItem(moreRowHTML(end, shown.length));
-        if (nextMore) ul.append(nextMore);
+      if (hasMore) {
+        more.dataset.shown = String(end);
+        more.dataset.total = String(shown.length);
+        const btn = more.querySelector("[data-wb-messages-load-more]");
+        if (btn) btn.textContent = moreLabel(end, shown.length);
+      } else {
+        const hadFocus = !!(document.activeElement && more.contains(document.activeElement));
+        more.remove();
+        if (hadFocus && firstNew) {
+          const focusTarget = firstNew.querySelector?.("button, a, [tabindex], [data-conv]") || firstNew;
+          if (typeof focusTarget.focus === "function") {
+            if (!focusTarget.hasAttribute?.("tabindex") && !focusTarget.matches?.("button, a")) {
+              focusTarget.setAttribute?.("tabindex", "-1");
+            }
+            focusTarget.focus({ preventScroll: true });
+          }
+        }
       }
     } else {
-      ul.innerHTML += batchHTML + (end < shown.length ? moreRowHTML(end, shown.length) : "");
+      more.remove();
+      ul.innerHTML += batchHTML + (hasMore ? moreRowHTML(end, shown.length) : "");
     }
     return true;
   }
@@ -393,6 +444,6 @@
   window.duomuWorkbenchMessages = {
     channel, filterFor, show, emptyText, header, alert,
     filterShown, createSearchController, patchRows, renderPatchedRows, appendMoreRows,
-    resetWindow, expandWindow, getWindowLimit, DEFAULT_WINDOW_SIZE,
+    resetWindow, expandWindow, getWindowLimit, DEFAULT_WINDOW_SIZE, WINDOW_STEP,
   };
 })();

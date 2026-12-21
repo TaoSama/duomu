@@ -194,10 +194,26 @@ duomuApp.register(function* (shared) {
     wbMessagesOverview.addEventListener("click", (e) => {
       if (e.target.closest?.("[data-inbox-search-clear], [data-wb-inbox-search-toggle]")) {
         wbSearchCtrl.cancel();
+        return;
       }
       if (e.target.closest?.("[data-wb-inbox-filter], [data-inbox-channel]")) {
+        const wasComposing = wbSearchCtrl.isComposing();
+        const searchInput = wbMessagesOverview.querySelector("[data-inbox-search]");
         wbSearchCtrl.cancel();
         shared.wbMessages.resetWindow?.();
+        if (searchInput && !wasComposing && searchInput.value !== shared.inboxQuery) {
+          shared.inboxQuery = searchInput.value;
+          shared.inboxSearchRequest?.abort();
+          clearTimeout(shared.inboxSearchTimer);
+          shared.inboxSearchTimer = null;
+          shared.inboxSearchMatches = new Set();
+          if (shared.inboxQuery.trim()) {
+            shared.inboxSearchTimer = setTimeout(() => {
+              shared.inboxSearchTimer = null;
+              (0, shared.refreshInboxSearch)();
+            }, 200);
+          }
+        }
       }
     }, true);
   }

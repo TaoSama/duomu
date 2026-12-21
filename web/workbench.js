@@ -124,23 +124,36 @@
     const goHome = app.goHome || ((replace) => { if (replace) location.replace("#/wb"); else location.hash = "#/wb"; });
     const $ = (s) => document.querySelector(s);
     let cfg = null, cur = "", seq = 0, frame = null, coldView, saving = false;
-    let agendaRAF = 0, activeIdx = null, pendingScroll = null, suppressMainScroll = false;
+    let agendaRAF = 0, activeIdx = null, pendingScroll = null;
+    let viewReady = false, userScrolled = false, programmaticScrollActual = null;
     const scrollByIdx = new Map();
     const scrollByRoute = new Map();
+    const tzKey = () => {
+      const d = new Date(0);
+      return `${d.getTimezoneOffset()}|${new Date().getTimezoneOffset()}|${d.toString()}`;
+    };
     const currentHistoryIdx = () => (typeof history !== "undefined" && typeof history?.state?.duomuIdx === "number" ? history.state.duomuIdx : null);
     function cancelAgendaRAF() {
       if (agendaRAF && typeof cancelAnimationFrame === "function") cancelAnimationFrame(agendaRAF);
       agendaRAF = 0;
     }
+    function storeScrollSnapshot(snap) {
+      if (!snap) return;
+      if (activeIdx !== null) scrollByIdx.set(activeIdx, snap);
+      scrollByRoute.set(snap.route, snap);
+    }
     function saveCurrentScroll() {
       const main = $("#wb-main");
       if (!main || (!main._key && !main._wbPage)) return;
       if (cur === messagesPage) return;
+      if (!viewReady || (!onAgenda() && pendingScroll && pendingScroll.route === cur && !userScrolled)) {
+        if (pendingScroll && pendingScroll.route === cur) storeScrollSnapshot(pendingScroll);
+        return;
+      }
       const snap = onAgenda()
         ? { route: cur, agenda: agenda.captureState?.() || null }
         : { route: cur, scrollTop: main.scrollTop || 0 };
-      if (activeIdx !== null) scrollByIdx.set(activeIdx, snap);
-      scrollByRoute.set(cur, snap);
+      storeScrollSnapshot(snap);
     }
     function resolveSavedScroll(id, explicitSaved) {
       if (explicitSaved && typeof explicitSaved === "object") return explicitSaved;
@@ -153,17 +166,25 @@
       return byRoute && byRoute.route === id ? byRoute : null;
     }
     function applyPendingScroll(main) {
-      if (!pendingScroll || !main || onAgenda()) return;
+      if (!pendingScroll || !main || onAgenda() || userScrolled) return;
       if (!Number.isFinite(pendingScroll.scrollTop)) return;
-      suppressMainScroll = true;
-      try {
-        main.scrollTop = pendingScroll.scrollTop;
-      } finally {
-        suppressMainScroll = false;
-      }
+      main.scrollTop = pendingScroll.scrollTop;
+      programmaticScrollActual = main.scrollTop;
     }
-    $("#wb-main")?.addEventListener?.("scroll", () => {
-      if (!suppressMainScroll) pendingScroll = null;
+    const wbMainEl = $("#wb-main");
+    const markUserScroll = () => {
+      userScrolled = true;
+      pendingScroll = null;
+      programmaticScrollActual = null;
+    };
+    wbMainEl?.addEventListener?.("wheel", markUserScroll, { passive: true });
+    wbMainEl?.addEventListener?.("touchstart", markUserScroll, { passive: true });
+    wbMainEl?.addEventListener?.("pointerdown", markUserScroll, { passive: true });
+    wbMainEl?.addEventListener?.("scroll", () => {
+      const top = wbMainEl.scrollTop || 0;
+      if (programmaticScrollActual !== null && Math.abs(top - programmaticScrollActual) <= 2) return;
+      if (!viewReady && pendingScroll) return;
+      markUserScroll();
     }, { passive: true });
     const { messagesPage, completedTasksPage, pages, shell } = window.duomuWorkbenchShell;
     const views = window.duomuWorkbenchViews.mount({ api, esc, ico });
@@ -224,9 +245,12 @@
 
     function pageHTML(m) {
       if (m.embed === "iframe") return views.frameHTML(m, FRAME_SANDBOX, FRAME_ALLOW);
+      const tzDate = new Date(0);
+      const tz = `${tzDate.getTimezoneOffset()}|${new Date().getTimezoneOffset()}|${tzDate.toString()}`;
       const locale = globalThis.DuomuI18n?.locale?.() || "";
-      if (!pageHTML._fmt || pageHTML._locale !== locale) {
+      if (!pageHTML._fmt || pageHTML._locale !== locale || pageHTML._tz !== tz) {
         pageHTML._locale = locale;
+        pageHTML._tz = tz;
         pageHTML._fmt = new Intl.DateTimeFormat(locale || undefined, {
           year: "numeric", month: "numeric", day: "numeric",
           hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
@@ -255,33 +279,51 @@
       }
       if (today) {
         let restoreAgenda = null;
+        const routeChanged = main._key !== "agenda" || main._wbPage !== cur || main._wbIdx !== activeIdx;
         if (main._key !== "agenda") {
           unmountView();
           main._key = "agenda";
-          main._wbPage = cur;
           main.scrollTop = 0;
-          restoreAgenda = pendingScroll?.agenda || null;
+        }
+        if (routeChanged && pendingScroll?.agenda) {
+          restoreAgenda = pendingScroll.agenda;
           pendingScroll = null;
         }
+        main._wbPage = cur;
+        main._wbIdx = activeIdx;
+        viewReady = true;
         agenda.show(main, cfg && navigationConfig(cfg), detailID(), cur === completedTasksPage, prepared, restoreAgenda);
         return;
       }
       const lang = globalThis.DuomuI18n?.getLang?.() || "zh";
-      const key = m ? JSON.stringify([lang, m]) : JSON.stringify([lang, cur, cfg, overview && data?.metrics, overview && data?.moduleMetrics, overview && data?.collie, overview && data?.moduleSummaries]);
+      const tz = tzKey();
+      const key = m ? JSON.stringify([lang, tz, m]) : JSON.stringify([lang, tz, cur, cfg, overview && data?.metrics, overview && data?.moduleMetrics, overview && data?.collie, overview && data?.moduleSummaries]);
       if (main._key === key) {
-        if (pendingScroll) applyPendingScroll(main);
+        if (viewReady && pendingScroll) applyPendingScroll(main);
         return;
       }
-      const keepScroll = main._wbPage === cur;
+      const keepScroll = main._wbPage === cur && viewReady;
       const preservedTop = keepScroll ? main.scrollTop : 0;
       unmountView();
       main._key = key;
       main._wbPage = cur;
+      main._wbIdx = activeIdx;
       if (m?.kind === "extension") {
-        views.showExtension(m, main, prefetched, () => {
-          applyPendingScroll(main);
-          if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => applyPendingScroll(main));
+        viewReady = false;
+        const routeForExt = cur;
+        views.showExtension(m, main, prefetched, (state, view) => {
+          if (cur !== routeForExt) return;
+          if (state === "loading" && !view) {
+            viewReady = false;
+            return;
+          }
+          viewReady = true;
+          if ((state === "ready" || !!view) && pendingScroll) {
+            applyPendingScroll(main);
+            if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => applyPendingScroll(main));
+          }
         });
+        if (!viewReady && !pendingScroll) main.scrollTop = 0;
       } else {
         main.innerHTML = m ? pageHTML(m) : layout.pageHTML(cfg, cur, data || {});
         if (m?.embed === "iframe") frame = views.mountFrame(main, m, enterURL, {
@@ -289,14 +331,15 @@
           menuButton: () => $("#wb-acts [data-menu]"),
           trackOverlay: app.trackOverlay, untrackOverlay: app.untrackOverlay,
         });
-      }
-      if (pendingScroll) {
-        applyPendingScroll(main);
-        if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => applyPendingScroll(main));
-      } else if (keepScroll) {
-        main.scrollTop = preservedTop;
-      } else {
-        main.scrollTop = 0;
+        viewReady = true;
+        if (pendingScroll) {
+          applyPendingScroll(main);
+          if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => applyPendingScroll(main));
+        } else if (keepScroll) {
+          main.scrollTop = preservedTop;
+        } else {
+          main.scrollTop = 0;
+        }
       }
     }
     function unmountView() {
@@ -315,6 +358,8 @@
       const previous = cur;
       cur = id || "";
       activeIdx = currentHistoryIdx();
+      userScrolled = false;
+      programmaticScrollActual = null;
       pendingScroll = resolveSavedScroll(cur, saved);
       const mine = ++seq;
       coldView?.controller.abort();
@@ -323,6 +368,7 @@
       const renderedConfig = cfg && (onAgenda() || pages[cur] || mod(cur)) ? JSON.stringify(cfg) : null;
       if (renderedConfig !== null) render();
       else {
+        viewReady = false;
         unmountView();
         updateShell(null, agenda.prepare(agendaInputs(), false).items.active, inboxUnread());
         $("#wb-main")._key = "";
@@ -355,6 +401,9 @@
       cur = "";
       activeIdx = null;
       pendingScroll = null;
+      viewReady = false;
+      userScrolled = false;
+      programmaticScrollActual = null;
       coldView?.controller.abort();
       coldView = null;
       if (switcher.open) switcher.close();

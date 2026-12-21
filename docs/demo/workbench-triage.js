@@ -1,7 +1,14 @@
 (() => {
   const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const fmtCache = new Map();
+  let lastTz = "";
+  const tzKey = () => {
+    const d = new Date(0);
+    return `${d.getTimezoneOffset()}|${new Date().getTimezoneOffset()}|${d.toString()}`;
+  };
   const formatTime = (ms) => {
+    const tz = tzKey();
+    if (tz !== lastTz) { fmtCache.clear(); lastTz = tz; }
     const locale = globalThis.DuomuI18n?.locale?.() || "zh-CN";
     let fmt = fmtCache.get(locale);
     if (!fmt) {
@@ -10,6 +17,29 @@
     }
     return fmt.format(ms);
   };
+
+  function ensureDraftListeners(section) {
+    if (!section || section._wbDraftListeners || typeof section.addEventListener !== "function") return;
+    section._wbDraftListeners = true;
+    section.addEventListener("compositionstart", (e) => {
+      if (e.target?.id === "wb-triage-draft") e.target._wbComposing = true;
+    }, true);
+    section.addEventListener("compositionend", (e) => {
+      if (e.target?.id === "wb-triage-draft") e.target._wbComposing = false;
+    }, true);
+    section.addEventListener("blur", (e) => {
+      const el = e.target;
+      if (el?.id !== "wb-triage-draft" || el._wbPendingDefault === undefined) return;
+      const next = el._wbPendingDefault;
+      delete el._wbPendingDefault;
+      if (el.value === el.defaultValue) {
+        el.defaultValue = next;
+        el.value = next;
+      } else {
+        el.defaultValue = next;
+      }
+    }, true);
+  }
 
   function sync(target) {
     for (const details of target.querySelectorAll("[data-wb-triage-quote]")) {
@@ -111,6 +141,7 @@
   // Update a mounted <section class="wb-triage"> without detaching or recreating
   // the live #wb-triage-draft textarea when editing the same decision item.
   function patch(section, args) {
+    ensureDraftListeners(section);
     const parts = buildParts(args);
     if (section._triageHTML === parts.html) return false;
     const openQuotes = new Set(
@@ -136,8 +167,15 @@
       const labelEl = draftBox.querySelector('label[for="wb-triage-draft"]');
       if (labelEl && labelEl.textContent !== parts.draftLabel) labelEl.textContent = parts.draftLabel;
       if (draftEl.value === draftEl.defaultValue && draftEl.defaultValue !== parts.defaultDraft) {
-        draftEl.defaultValue = parts.defaultDraft;
-        draftEl.value = parts.defaultDraft;
+        if (document.activeElement === draftEl || draftEl._wbComposing) {
+          draftEl._wbPendingDefault = parts.defaultDraft;
+        } else {
+          delete draftEl._wbPendingDefault;
+          draftEl.defaultValue = parts.defaultDraft;
+          draftEl.value = parts.defaultDraft;
+        }
+      } else if (draftEl.defaultValue === parts.defaultDraft) {
+        delete draftEl._wbPendingDefault;
       }
       if (section._triageAfter !== parts.afterDraft) {
         const afterNodes = [];

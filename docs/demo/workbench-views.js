@@ -2,7 +2,14 @@
   const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const loc = () => globalThis.DuomuI18n?.locale?.() || "zh-CN";
   const fmtCache = new Map();
+  let lastTz = "";
+  const tzKey = () => {
+    const d = new Date(0);
+    return `${d.getTimezoneOffset()}|${new Date().getTimezoneOffset()}|${d.toString()}`;
+  };
   function getFmt(locale, key, options) {
+    const tz = tzKey();
+    if (tz !== lastTz) { fmtCache.clear(); lastTz = tz; }
     const cacheKey = `${locale}|${key}`;
     let fmt = fmtCache.get(cacheKey);
     if (!fmt) {

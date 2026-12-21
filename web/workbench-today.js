@@ -1,7 +1,14 @@
 (() => {
   const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const fmtCache = new Map();
+  let lastTz = "";
+  const tzKey = () => {
+    const d = new Date(0);
+    return `${d.getTimezoneOffset()}|${new Date().getTimezoneOffset()}|${d.toString()}`;
+  };
   function getFmt(locale, key, options) {
+    const tz = tzKey();
+    if (tz !== lastTz) { fmtCache.clear(); lastTz = tz; }
     const cacheKey = `${locale}|${key}`;
     let fmt = fmtCache.get(cacheKey);
     if (!fmt) {
@@ -43,7 +50,7 @@
     let lastDisplaySig = "", lastMinuteKey = -1;
     let agendaRoot = null, scrollEl = null, glanceEl = null, triageEl = null;
     let lastScrollHTML = "", lastGlanceHTML = "";
-    let pendingRestore = null, suppressScrollTrack = false;
+    let pendingRestore = null, programmaticScrollActual = null;
 
     const hasRealDOM = () => !!(target && typeof document?.createElement === "function" && typeof target.replaceChildren === "function");
 
@@ -247,12 +254,17 @@
       const cut = day === 0 ? visible.findIndex((row) => row.date > now) : -2;
       const start = dayStart(now, day);
       const lang = globalThis.DuomuI18n?.getLang?.() || "zh";
+      const tz = tzKey();
       const date = dateAgenda?.from === start.getTime() && day !== 0 ? dateAgenda : null;
       return JSON.stringify([
-        lang, day, start.getTime(), detail, briefOpen, hideDone, futureOpen, completionsFirst,
+        lang, tz, day, start.getTime(), detail, briefOpen, hideDone, futureOpen, completionsFirst,
         timerState, filesState, cut,
         items.sig || "",
-        date ? [date.from, date.state, date.rows?.length || 0, date.rows?.[0]?.at || "", date.rows?.at(-1)?.at || ""] : null,
+        date ? [
+          date.from,
+          date.state,
+          listSig(date.rows, (r) => `${r?.id || ""}|${r?.key || ""}|${r?.kind || ""}|${r?.at || ""}|${r?.title || ""}|${r?.source || ""}|${r?.sourceKind || ""}|${r?.href || ""}|${r?.link || ""}|${r?.tag || ""}|${r?.suggestion || ""}|${r?.action || ""}|${r?.actionHref || ""}`),
+        ] : null,
         [...openPanels].sort(),
         cfg?.groups?.map((g) => [g.id, g.title]),
         cfg?.modules?.map((m) => [m.id, m.title, m.group]),
@@ -263,8 +275,13 @@
         state.inboxState || "",
         Number.isFinite(state.inbox?.unread) ? state.inbox.unread : null,
         listSig(state.sessionReplies, (r) => `${r?.id || ""}|${r?.pane || ""}|${r?.title || ""}|${r?.detail || ""}|${r?.href || ""}`),
-        listSig(files, (f) => `${f?.name || ""}|${f?.closed_at || ""}|${f?.mod || ""}`),
-        taskSummary ? [taskSummary.error || "", taskSummary.tasks?.length ?? -1, taskSummary.tasks?.[0]?.path || "", taskSummary.tasks?.at(-1)?.path || ""] : null,
+        listSig(files, (f) => `${f?.name || ""}|${f?.closed_at || ""}|${f?.mod || ""}|${f?.detail || ""}|${f?.text || ""}`),
+        taskSummary ? [
+          taskSummary.error || "",
+          taskSummary.tasks
+            ? listSig(taskSummary.tasks, (t) => `${t?.path || ""}|${t?.title || ""}|${t?.at || ""}|${Array.isArray(t?.projects) ? t.projects.join(",") : ""}`)
+            : "loading",
+        ] : null,
       ]);
     }
 
@@ -337,25 +354,22 @@
 
     function applyScrollAnchor(scroller, anchor, fallbackTop) {
       if (!scroller) return;
-      suppressScrollTrack = true;
-      try {
-        if (anchor && typeof scroller.getBoundingClientRect === "function") {
-          scroller.scrollTop = anchor.oldScrollTop;
-          const match = scroller.querySelector(`.wb-agenda-row[data-wb-row-key="${CSS.escape(anchor.key)}"]`);
-          if (match) {
-            const sr = scroller.getBoundingClientRect();
-            const rr = match.getBoundingClientRect();
-            const delta = (rr.top - sr.top) - anchor.offset;
-            if (Number.isFinite(delta) && Math.abs(delta) > 0.5) {
-              scroller.scrollTop = Math.max(0, Math.round(anchor.oldScrollTop + delta));
-              return;
-            }
+      if (anchor && typeof scroller.getBoundingClientRect === "function") {
+        scroller.scrollTop = anchor.oldScrollTop;
+        const match = scroller.querySelector(`.wb-agenda-row[data-wb-row-key="${CSS.escape(anchor.key)}"]`);
+        if (match) {
+          const sr = scroller.getBoundingClientRect();
+          const rr = match.getBoundingClientRect();
+          const delta = (rr.top - sr.top) - anchor.offset;
+          if (Number.isFinite(delta) && Math.abs(delta) > 0.5) {
+            scroller.scrollTop = Math.max(0, Math.round(anchor.oldScrollTop + delta));
+            programmaticScrollActual = scroller.scrollTop;
+            return;
           }
         }
-        scroller.scrollTop = fallbackTop;
-      } finally {
-        suppressScrollTrack = false;
       }
+      scroller.scrollTop = fallbackTop;
+      programmaticScrollActual = scroller.scrollTop;
     }
 
     function preserveFocus(scope = target) {
@@ -389,14 +403,12 @@
       const scroller = scrollEl || target.querySelector(".wb-agenda-scroll");
       const glance = glanceEl || target.querySelector(".wb-agenda-glance");
       const mobileGlance = target.querySelector(".wb-agenda-mobile-glance");
-      suppressScrollTrack = true;
-      try {
-        if (scroller && Number.isFinite(pendingRestore.scrollTop)) scroller.scrollTop = pendingRestore.scrollTop;
-        if (glance && Number.isFinite(pendingRestore.glanceTop)) glance.scrollTop = pendingRestore.glanceTop;
-        if (mobileGlance && Number.isFinite(pendingRestore.mobileGlanceLeft)) mobileGlance.scrollLeft = pendingRestore.mobileGlanceLeft;
-      } finally {
-        suppressScrollTrack = false;
+      if (scroller && Number.isFinite(pendingRestore.scrollTop)) {
+        scroller.scrollTop = pendingRestore.scrollTop;
+        programmaticScrollActual = scroller.scrollTop;
       }
+      if (glance && Number.isFinite(pendingRestore.glanceTop)) glance.scrollTop = pendingRestore.glanceTop;
+      if (mobileGlance && Number.isFinite(pendingRestore.mobileGlanceLeft)) mobileGlance.scrollLeft = pendingRestore.mobileGlanceLeft;
     }
 
     function ensurePersistentShell(glanceAria) {
@@ -458,9 +470,8 @@
           }
           if (resetDay) {
             pendingRestore = null;
-            suppressScrollTrack = true;
             scrollEl.scrollTop = 0;
-            suppressScrollTrack = false;
+            programmaticScrollActual = scrollEl.scrollTop;
           } else if (pendingRestore) {
             applyPendingRestore();
           } else {
@@ -563,10 +574,17 @@
     }
 
     function handleScroll(event) {
-      if (suppressScrollTrack) return;
-      if (pendingRestore && event.target === (scrollEl || target?.querySelector(".wb-agenda-scroll"))) {
-        pendingRestore = null;
+      const scroller = scrollEl || target?.querySelector(".wb-agenda-scroll");
+      if (!scroller || event.target !== scroller) return;
+      if (programmaticScrollActual !== null && Math.abs((scroller.scrollTop || 0) - programmaticScrollActual) <= 2) {
+        return;
       }
+      programmaticScrollActual = null;
+      if (pendingRestore) pendingRestore = null;
+    }
+    function handleUserScrollIntent() {
+      programmaticScrollActual = null;
+      pendingRestore = null;
     }
 
     function handleClick(event) {
@@ -685,23 +703,31 @@
       };
     }
 
+    function applyRestoreState(restore) {
+      if (!restore) return;
+      day = Number.isInteger(restore.day) ? restore.day : 0;
+      briefOpen = !!restore.briefOpen;
+      hideDone = restore.hideDone !== undefined ? !!restore.hideDone : true;
+      futureOpen = !!restore.futureOpen;
+      openPanels = new Set(Array.isArray(restore.openPanels) ? restore.openPanels : []);
+      pendingRestore = restore;
+      programmaticScrollActual = null;
+    }
+
     function show(main, config, detailID = "", focusCompleted = false, prepared, restore = null) {
       if (target && target !== main) hide();
       const newTarget = !target;
+      let restoredSameShell = false;
       if (newTarget) {
         target = main;
         target.addEventListener("click", handleClick);
         target.addEventListener("toggle", handleToggle, true);
         target.addEventListener("scroll", handleScroll, { capture: true, passive: true });
+        target.addEventListener("wheel", handleUserScrollIntent, { capture: true, passive: true });
+        target.addEventListener("touchstart", handleUserScrollIntent, { capture: true, passive: true });
+        target.addEventListener("pointerdown", handleUserScrollIntent, { capture: true, passive: true });
         window.addEventListener("resize", updateMore);
-        if (restore) {
-          day = Number.isInteger(restore.day) ? restore.day : 0;
-          briefOpen = !!restore.briefOpen;
-          hideDone = restore.hideDone !== undefined ? !!restore.hideDone : true;
-          futureOpen = !!restore.futureOpen;
-          openPanels = new Set(Array.isArray(restore.openPanels) ? restore.openPanels : []);
-          pendingRestore = restore;
-        }
+        if (restore) applyRestoreState(restore);
         clock = setInterval(() => {
           if (document.hidden) return;
           paint();
@@ -710,6 +736,9 @@
           loadClosed();
           if (completionsFirst && day === 0 && !detail) loadCompletedTasks?.();
         }, 60_000);
+      } else if (restore && !focusCompleted) {
+        applyRestoreState(restore);
+        restoredSameShell = true;
       }
       const focusDetail = !!detailID && detailID !== detail;
       const focusTasks = focusCompleted && !completionsFirst;
@@ -723,6 +752,8 @@
         loadTimers();
         loadClosed();
         if (day !== 0) loadDateAgenda();
+      } else if (restoredSameShell && day !== 0) {
+        loadDateAgenda();
       }
     }
 
@@ -738,6 +769,9 @@
       target?.removeEventListener("click", handleClick);
       target?.removeEventListener("toggle", handleToggle, true);
       target?.removeEventListener("scroll", handleScroll, { capture: true, passive: true });
+      target?.removeEventListener("wheel", handleUserScrollIntent, { capture: true, passive: true });
+      target?.removeEventListener("touchstart", handleUserScrollIntent, { capture: true, passive: true });
+      target?.removeEventListener("pointerdown", handleUserScrollIntent, { capture: true, passive: true });
       window.removeEventListener("resize", updateMore);
       clearInterval(clock);
       clock = null;
@@ -746,6 +780,7 @@
       lastHTML = lastScrollHTML = lastGlanceHTML = lastDisplaySig = detail = "";
       lastMinuteKey = -1;
       pendingRestore = null;
+      programmaticScrollActual = null;
       completionsFirst = false;
       day = 0;
       briefOpen = false;
