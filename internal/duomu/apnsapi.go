@@ -156,6 +156,7 @@ func (s *Server) apnsStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reg := ap.get(id)
+	// Configuration is local. The last delivery result records upstream availability for this device.
 	out := map[string]any{
 		"configured": ap.enabled(),
 		"mode":       ap.mode,
@@ -203,8 +204,8 @@ type apnsRegisterBody struct {
 
 func (s *Server) apnsRegister(w http.ResponseWriter, r *http.Request) {
 	ap := s.sup.apns
-	if ap == nil {
-		writeJSON(w, 503, map[string]any{"error": "apns unavailable"})
+	if !ap.enabled() {
+		writeJSON(w, http.StatusNotImplemented, map[string]any{"error": "APNs 未启用。请在 Hub 配置直连凭证或中继地址。"})
 		return
 	}
 	var body apnsRegisterBody
@@ -503,7 +504,7 @@ func (s *Server) apnsUnregister(w http.ResponseWriter, r *http.Request) {
 func (s *Server) apnsTest(w http.ResponseWriter, r *http.Request) {
 	ap := s.sup.apns
 	if ap == nil || !ap.enabled() {
-		writeJSON(w, 503, map[string]any{"error": "APNs 未启用（DUOMU_APNS_RELAY=off）"})
+		writeJSON(w, 503, map[string]any{"error": "APNs 未启用。请在 Hub 配置直连凭证或中继地址。"})
 		return
 	}
 	var body struct {

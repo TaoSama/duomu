@@ -29,8 +29,8 @@ const (
 
 	// DefaultBundleID is the primary Duomu iOS bundle identifier.
 	DefaultBundleID = "site.taoai.duomu"
-	// DefaultAttributesType is the Swift ActivityAttributes struct name for Live Activity push-to-start.
-	DefaultAttributesType = "DuomuActivityAttributes"
+	// DefaultAttributesType is the module-qualified Swift type for Live Activity push-to-start.
+	DefaultAttributesType = "DuomuCore.DuomuActivityAttributes"
 
 	// MaxPayloadBytes is Apple's maximum APNs JSON payload size (4 KiB).
 	MaxPayloadBytes = 4096

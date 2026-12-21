@@ -22,11 +22,6 @@ import (
 )
 
 const (
-	// defaultAPNSRelayURL is the public stateless APNs relay used by default
-	// when an iOS device registers and no custom relay or direct .p8 key is set.
-	// Hub makes zero relay requests unless at least one iOS device is registered.
-	defaultAPNSRelayURL = "https://push.taoai.site/v1/apns"
-
 	apnsModeRelay    = "relay"
 	apnsModeDirect   = "direct"
 	apnsModeDisabled = "disabled"
@@ -98,6 +93,7 @@ type apnsPush struct {
 
 	mode        string
 	relayURL    string
+	relayBundle string
 	relayToken  string
 	relaySecret string
 	direct      *apns.DirectSender
@@ -184,10 +180,6 @@ func (ap *apnsPush) configureFromEnv() error {
 	keyID := strings.TrimSpace(duomuEnv("APNS_KEY_ID"))
 	teamID := strings.TrimSpace(duomuEnv("APNS_TEAM_ID"))
 	bundleID := strings.TrimSpace(duomuEnv("APNS_BUNDLE_ID"))
-	if bundleID == "" {
-		bundleID = apns.DefaultBundleID
-	}
-
 	switch strings.ToLower(relayRaw) {
 	case "off", "none", "disabled", "0", "false":
 		ap.mode = apnsModeDisabled
@@ -195,7 +187,13 @@ func (ap *apnsPush) configureFromEnv() error {
 	}
 
 	// Direct APNs mode when a .p8 key is explicitly configured and no relay URL overrides it.
-	if (keyPath != "" || keyPEM != "") && (relayRaw == "" || strings.EqualFold(relayRaw, "direct")) {
+	if strings.EqualFold(relayRaw, "direct") || (relayRaw == "" && (keyPath != "" || keyPEM != "" || keyID != "" || teamID != "")) {
+		if keyPath == "" && keyPEM == "" {
+			return errors.New("direct APNs requires DUOMU_APNS_KEY_PATH or DUOMU_APNS_KEY_PEM")
+		}
+		if bundleID == "" {
+			bundleID = apns.DefaultBundleID
+		}
 		var (
 			signer *apns.TokenSigner
 			err    error
@@ -225,17 +223,23 @@ func (ap *apnsPush) configureFromEnv() error {
 		return nil
 	}
 
-	// Default stateless relay mode (official public relay or user-specified URL).
-	target := relayRaw
-	if target == "" {
-		target = defaultAPNSRelayURL
+	if relayRaw == "" {
+		ap.mode = apnsModeDisabled
+		return nil
 	}
-	u, err := url.Parse(target)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		return fmt.Errorf("invalid DUOMU_APNS_RELAY %q", target)
+	u, err := url.Parse(relayRaw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		return errors.New("DUOMU_APNS_RELAY must be an HTTP(S) URL with a hostname and without userinfo or a fragment")
+	}
+	if bundleID != "" {
+		bundleID, err = apns.ValidateBundleID(bundleID)
+		if err != nil {
+			return fmt.Errorf("relay bundle ID invalid: %w", err)
+		}
 	}
 	ap.mode = apnsModeRelay
-	ap.relayURL = target
+	ap.relayURL = relayRaw
+	ap.relayBundle = bundleID
 	ap.relayToken = strings.TrimSpace(duomuEnv("APNS_RELAY_TOKEN"))
 	ap.relaySecret = strings.TrimSpace(duomuEnv("APNS_RELAY_SECRET"))
 	return nil
@@ -249,7 +253,7 @@ func (ap *apnsPush) now() time.Time {
 }
 
 func (ap *apnsPush) enabled() bool {
-	return ap != nil && ap.mode != apnsModeDisabled
+	return ap != nil && (ap.mode == apnsModeDirect || ap.mode == apnsModeRelay)
 }
 
 func (ap *apnsPush) hasAlert() bool {
@@ -593,6 +597,9 @@ func (ap *apnsPush) sendEnvelope(ctx context.Context, req apns.RelayRequest) (ap
 		return res, nil
 
 	case apnsModeRelay:
+		if req.BundleID == "" {
+			req.BundleID = ap.relayBundle
+		}
 		body, err := json.Marshal(req)
 		if err != nil {
 			return apns.RelayResponse{Status: http.StatusBadRequest, Error: "encode apns request failed"}, errors.New("encode apns request failed")

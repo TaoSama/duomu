@@ -412,6 +412,10 @@ func (sp *Super) closedTaskDetails() map[string]closedTaskFile {
 }
 
 func (sp *Super) taskMemFiles() []*memFile {
+	return sp.readTaskMemFiles(true)
+}
+
+func (sp *Super) readTaskMemFiles(includeText bool) []*memFile {
 	dir := filepath.Join(sp.memDir(), "tasks")
 	files := []*memFile{}
 	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
@@ -425,6 +429,16 @@ func (sp *Super) taskMemFiles() []*memFile {
 			return nil
 		}
 		if strings.HasSuffix(p, ".md") {
+			name := "tasks/" + d.Name()
+			// Counters only need the path. The conventional index needs its
+			// content checked because it can also be a user-authored task.
+			if !includeText {
+				if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() &&
+					(!strings.EqualFold(name, taskIndexPath) || !sp.hasGeneratedTaskIndex(name)) {
+					files = append(files, &memFile{Name: name})
+				}
+				return nil
+			}
 			if f := readMemFile(p); f != nil {
 				f.Name = "tasks/" + f.Name
 				if !isGeneratedTaskIndex(f.Name, f.Text) {

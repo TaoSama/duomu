@@ -360,7 +360,8 @@ func TestAPNSDecisionCompletionLiveActivityAnd410Prune(t *testing.T) {
 	sp.syncAPNSLiveActivity()
 	got = fr.wait(1)
 	if got[0].PushType != apns.PushTypeLiveActivity || got[0].Live.Event != apns.LiveEventStart ||
-		got[0].Token != startTok || got[0].Live.ContentState.Kind != "decision" ||
+		got[0].Token != startTok || got[0].Live.AttributesType != "DuomuCore.DuomuActivityAttributes" ||
+		got[0].Live.ContentState.Kind != "decision" ||
 		got[0].Live.ContentState.Decisions != 1 || !got[0].Live.ContentState.Privacy ||
 		got[0].Live.ContentState.Title != "" || got[0].Live.StaleDate != now.Add(apnsLiveFreshness).Unix() {
 		t.Fatalf("live start = %+v", got[0])
@@ -432,9 +433,10 @@ func TestAPNSModesDisabledAndDirect(t *testing.T) {
 	der, _ := x509.MarshalPKCS8PrivateKey(priv)
 	pemStr := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
 
-	var gotApple int
+	const customBundle = "org.example.duomu"
+	topics := make(chan string, 3)
 	apple := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotApple++
+		topics <- r.Header.Get("apns-topic")
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer apple.Close()
@@ -443,7 +445,8 @@ func TestAPNSModesDisabledAndDirect(t *testing.T) {
 	t.Setenv("COLLIE_APNS_KEY_PEM", pemStr)
 	t.Setenv("COLLIE_APNS_KEY_ID", "KEY1234567")
 	t.Setenv("COLLIE_APNS_TEAM_ID", "TEAM123456")
-	t.Setenv("COLLIE_APNS_BUNDLE_ID", "site.taoai.duomu")
+	t.Setenv("DUOMU_APNS_BUNDLE_ID", customBundle)
+	t.Setenv("DUOMU_APNS_ALLOWED_BUNDLE_IDS", "org.example.duomu.dev")
 
 	apDirect, err := newAPNSPush(nil, "hub")
 	if err != nil || apDirect.mode != apnsModeDirect || apDirect.direct == nil {
@@ -464,8 +467,20 @@ func TestAPNSModesDisabledAndDirect(t *testing.T) {
 	if err := apDirect.deliverAlert(t.Context(), reg, pushNote{Title: pushTitle, Body: "direct ok", Tag: "d1"}); err != nil {
 		t.Fatalf("direct deliver = %v", err)
 	}
-	if gotApple != 1 {
-		t.Fatalf("apple hits = %d, want 1", gotApple)
+	if got := <-topics; got != customBundle {
+		t.Fatalf("default topic = %q, want %q", got, customBundle)
+	}
+	for _, bundle := range []string{customBundle, "org.example.duomu.dev"} {
+		_, err := apDirect.sendEnvelope(t.Context(), apns.RelayRequest{
+			Token: reg.DeviceToken, Environment: apns.EnvProduction, BundleID: bundle,
+			PushType: apns.PushTypeAlert, Alert: &apns.AlertData{Title: "Test"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := <-topics; got != bundle {
+			t.Fatalf("explicit topic = %q, want %q", got, bundle)
+		}
 	}
 }
 
@@ -754,6 +769,7 @@ func TestAPNSLiveStateSwiftContractAlignment(t *testing.T) {
 	_ = withAPNSRelay(t, sp, "", "")
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 
+	writeTaskProjectFixture(t, sp, "tasks/active.md", "# Active")
 	total := 5
 	sp.mu.Lock()
 	// Completed worker today + active leader with measured progress (3/5) + pure --check decision.
@@ -780,7 +796,7 @@ func TestAPNSLiveStateSwiftContractAlignment(t *testing.T) {
 
 	st := sp.buildAPNSLiveState(now)
 	if st.Kind != "decision" || st.DecisionID != checkEntry.ID || !st.CanAcknowledge ||
-		st.Completed != 1 || st.ProgressCompleted == nil || *st.ProgressCompleted != 3 || st.ProgressTotal == nil || *st.ProgressTotal != 5 || st.Running != 2 {
+		st.Completed != 0 || st.ProgressCompleted == nil || *st.ProgressCompleted != 3 || st.ProgressTotal == nil || *st.ProgressTotal != 5 || st.Running != 1 {
 		t.Fatalf("unexpected LiveState for check+progress: %+v", st)
 	}
 	// Verify JSON wire keys match Swift DuomuLiveContentState.CodingKeys.

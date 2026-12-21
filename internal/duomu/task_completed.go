@@ -31,6 +31,10 @@ func (s *Server) superCompletedTasks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (sp *Super) completedTasks(from, to time.Time) []completedTask {
+	return sp.completedTaskRows(from, to, true)
+}
+
+func (sp *Super) completedTaskRows(from, to time.Time, includeTitles bool) []completedTask {
 	sp.mu.Lock()
 	var closures []TaskFollowup
 	for _, task := range sp.st.TaskFollowups {
@@ -61,6 +65,10 @@ func (sp *Super) completedTasks(from, to time.Time) []completedTask {
 			// Include immediately once ClosedAt commits, before the Router moves the file into done/.
 			path, disk = task.Path, openDisk
 		default:
+			continue
+		}
+		if !includeTitles {
+			tasks = append(tasks, completedTask{Path: path, At: task.ClosedAt})
 			continue
 		}
 		body, err := os.ReadFile(disk)

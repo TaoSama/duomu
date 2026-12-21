@@ -322,6 +322,7 @@ type superActivity struct {
 type superCompactView struct {
 	Leaders             []leaderView            `json:"leaders,omitempty"`
 	Pending             []PendingItem           `json:"pending"`
+	OtherPending        []PendingItem           `json:"other_pending,omitempty"`
 	InboxPending        []InboxPendingItem      `json:"inbox_pending,omitempty"`
 	ExtLinks            map[string]string       `json:"ext_links,omitempty"`
 	Workers             any                     `json:"workers"`
@@ -590,6 +591,7 @@ func (s *Server) superCompactState(allWorkers bool) superCompactView {
 	return superCompactView{
 		Leaders:             leaders,
 		Pending:             pending,
+		OtherPending:        sp.pendingForScopeLocked(now, false),
 		InboxPending:        inboxPend,
 		ExtLinks:            extLinks,
 		Workers:             workers,

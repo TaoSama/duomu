@@ -342,14 +342,6 @@ func leaderHasFailedProgress(v leaderView) bool {
 	return false
 }
 
-func sameLocalDay(t, now time.Time) bool {
-	if t.IsZero() {
-		return false
-	}
-	lt, ln := t.In(now.Location()), now
-	return lt.Year() == ln.Year() && lt.YearDay() == ln.YearDay()
-}
-
 func isAnomalyExclusive(enteredAt, now, latestRunningAt time.Time) bool {
 	deadline := enteredAt.Add(apnsAnomalyExclusiveWindow)
 	if now.Before(deadline) {
@@ -366,19 +358,16 @@ func isAnomalyExclusive(enteredAt, now, latestRunningAt time.Time) bool {
 // All mutable Super/Worker fields are copied by value while holding sp.mu.
 func (sp *Super) buildAPNSLiveState(now time.Time) apns.LiveState {
 	blockedPanes := sp.push.blockedPanes()
+	openTasks, completedToday := sp.apnsTaskCounts(now)
 
 	sp.mu.Lock()
 	pending := sp.pendingLocked(now)
 	workerPanes := map[string]bool{}
 	var runningWorkers, anomalyWorkers []workerLiveSnap
-	completedToday := 0
 	var latestRunningAt time.Time
 
 	for _, w := range sp.st.Workers {
 		if w.Ended {
-			if !w.Stopped && sameLocalDay(w.EndedAt, now) {
-				completedToday++
-			}
 			continue
 		}
 		if w.PaneID != "" {
@@ -421,9 +410,6 @@ func (sp *Super) buildAPNSLiveState(now time.Time) apns.LiveState {
 	leaders := sp.leaderViewsLocked()
 	var activeLeaders []leaderView
 	for _, run := range sp.leaders.runs {
-		if run.State == "completed" && sameLocalDay(run.FinishedAt, now) {
-			completedToday++
-		}
 		if !leaderTerminal(run.State) {
 			upd := run.Progress.Observed
 			if upd.IsZero() {
@@ -533,7 +519,7 @@ func (sp *Super) buildAPNSLiveState(now time.Time) apns.LiveState {
 		Decisions: len(pending) + len(openAsks),
 		Sessions:  len(nonWorkerBlocked),
 		Anomalies: len(anomalies),
-		Running:   len(runningWorkers) + runningLeaderCount,
+		Running:   openTasks,
 		Completed: completedToday,
 		UpdatedAt: now.Unix(),
 	}
@@ -596,7 +582,7 @@ func (sp *Super) buildAPNSLiveState(now time.Time) apns.LiveState {
 			state.SetProgress(top.progDone, top.progTotal)
 		}
 
-	case state.Running > 0:
+	case state.Running > 0 || len(runningWorkers) > 0 || runningLeaderCount > 0:
 		state.Kind = "running"
 		if len(runningWorkers) > 0 {
 			state.Title = clip(runningWorkers[0].name, 48)
@@ -606,7 +592,7 @@ func (sp *Super) buildAPNSLiveState(now time.Time) apns.LiveState {
 		if state.Title == "" {
 			state.Title = assistantName
 		}
-		if state.Running == 1 {
+		if state.Running <= 1 {
 			state.Summary = "正在执行"
 		} else {
 			state.Summary = fmt.Sprintf("共 %d 个任务进行中", state.Running)

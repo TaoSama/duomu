@@ -219,7 +219,7 @@ func TestDirectSenderAlertAndLiveActivity(t *testing.T) {
 		t.Fatalf("live headers = %v", got[1].headers)
 	}
 	aps := got[1].body["aps"].(map[string]any)
-	if aps["event"] != "start" || aps["attributes-type"] != DefaultAttributesType {
+	if aps["event"] != "start" || aps["attributes-type"] != "DuomuCore.DuomuActivityAttributes" {
 		t.Fatalf("live aps = %+v", aps)
 	}
 }
