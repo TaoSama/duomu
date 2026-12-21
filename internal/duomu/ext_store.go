@@ -215,6 +215,7 @@ type InboxMsg struct {
 }
 
 type extStore struct {
+	searchCache inboxSearchCache
 	db          *sql.DB
 	mu          sync.Mutex
 	convs       map[string]*InboxConv
@@ -230,7 +231,10 @@ func (st *extStore) notifyPending() {
 }
 
 func newExtStore(db *sql.DB) *extStore {
-	st := &extStore{db: db, convs: map[string]*InboxConv{}}
+	st := &extStore{
+		db: db, convs: map[string]*InboxConv{},
+		searchCache: inboxSearchCache{gate: make(chan struct{}, 1)},
+	}
 	loadRows(db, `SELECT data FROM ext_convs`, func(c *InboxConv) { st.convs[c.ID] = c })
 	// Saved before Collie's answers moved a chat's last message on: catch up with them.
 	for id, c := range st.convs {
