@@ -122,6 +122,47 @@ extension ForegroundPerformanceTests {
         XCTAssertEqual(merged.blocked.map(\.summary), ["Current details", ""])
     }
 
+    func testUnmanagedStreamPaneKeepsKnownAskDetails() throws {
+        let previous = Dashboard(blocked: [
+            BlockedPane(id: "external", title: "Approval", summary: "Proceed?", machineId: localNodeID, sig: "ask")
+        ])
+        var batch = DashboardStreamBatch()
+        batch.receive(HubSSEEvent(
+            type: "state",
+            rawData: #"{"ok":true,"agents":[{"pane_id":"external","status":"blocked","is_agent":true}],"machines":[]}"#
+        ))
+        let result = try XCTUnwrap(batch.project(over: previous))
+        let pane = try XCTUnwrap(result.dashboard.blocked.first)
+        XCTAssertEqual([pane.sig, pane.summary, pane.title], ["ask", "Proceed?", "Approval"])
+    }
+
+    func testSlowerRESTFillsAskDetailsForUnsignedStreamDialog() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let streamed = Dashboard(blocked: [BlockedPane(id: "external", at: now)], stateFetchedAt: now)
+        let rest = Dashboard(
+            blocked: [BlockedPane(id: "external", title: "Approval", summary: "Proceed?", sig: "ask", at: now)],
+            stateFetchedAt: now.addingTimeInterval(-1)
+        )
+        let merged = DashboardFeedMerger.mergeCurrentCore(
+            previous: streamed,
+            fetched: rest,
+            selection: DashboardFeedSelection(hasState: true),
+            pendingMutationAt: .distantPast
+        )
+        let pane = try XCTUnwrap(merged.blocked.first)
+        XCTAssertEqual([pane.sig, pane.summary, pane.title], ["ask", "Proceed?", "Approval"])
+    }
+
+    func testAcceptedStreamUpdateSchedulesTargetedAskDetails() throws {
+        let source = try appSource("AppState+Sync")
+        let start = try XCTUnwrap(source.range(of: "if next != baseline {"))
+        let end = try XCTUnwrap(source.range(of: "private func resetDashboardStream()"))
+        let publish = source[start.lowerBound..<end.lowerBound]
+        XCTAssertTrue(publish.contains("refreshStreamAskDetails(") &&
+                       !publish.contains("scheduleSSESync(") && !publish.contains("syncNow("),
+                       "Publishing a stream update must schedule targeted ask details without a full refresh")
+    }
+
     func testHealthyStreamUsesPeriodicRecoveryEvenWithPendingDecision() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let dashboard = Dashboard(
