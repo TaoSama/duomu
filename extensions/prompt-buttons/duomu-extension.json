@@ -1,0 +1,11 @@
+{
+  "manifest_version": 1,
+  "id": "prompt-buttons",
+  "name": "快捷按钮",
+  "label": "快捷按钮",
+  "version": "1.0.0",
+  "icon": "icon.svg",
+  "description": "预览只将所选内容发送给调度模型。",
+  "runtime": {"feature": "prompt-buttons"},
+  "defaults": {"enabled": true}
+}

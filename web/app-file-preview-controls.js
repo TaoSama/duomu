@@ -73,7 +73,7 @@ duomuApp.register(function* (shared) {
           const text = cell.innerText.trim();
           return /[\t\r\n"]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
         }).join("\t")).join("\n");
-      (0, shared.copyText)(text).then((ok) => (0, shared.toast)(ok ? (globalThis.DuomuI18n?.t("reader.copiedTable") ?? "已复制表格") : (globalThis.DuomuI18n?.t("dev.copyFail") ?? "复制失败"), ok ? "" : "attn"));
+      (0, shared.copyText)(text, tableCopy.closest("dialog") || document.body).then((ok) => (0, shared.toast)(ok ? (globalThis.DuomuI18n?.t("reader.copiedTable") ?? "已复制表格") : (globalThis.DuomuI18n?.t("dev.copyFail") ?? "复制失败"), ok ? "" : "attn"));
       return;
     }
     const markdown = e.target.closest(".fv-md, .rv-md");

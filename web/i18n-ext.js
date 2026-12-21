@@ -42,6 +42,7 @@
     "ext.disableBtn": ["关闭", "Disable"],
     "ext.enableAskTitle": ["开启{name}？", "Enable {name}?"],
     "ext.pickMachineFirst": ["先选它运行在哪台电脑", "Select which computer to run it on first"],
+    "ext.disablePromptButtons": ["关闭后收起全部 4 处快捷按钮，已保存的指令与冒号展开仍可使用。", "Hides all four shortcut button areas. Saved prompts and colon shortcuts remain available."],
     "ext.disableFeatureNote": ["关闭后立即停用该功能，配置会保留。", "Disables this feature immediately while keeping your settings."],
     "ext.disableConnectorNote": ["只是暂停收发，数据和登录都还在。", "Pauses messaging while keeping data and sign-in."],
     "ext.enableFeatureNote": ["开启后立即生效。", "Takes effect immediately."],
@@ -337,6 +338,7 @@
 
   // Frontend localization for built-in and well-known extension manifests (zero Go API changes).
   const EXT_MANIFEST_EN = {
+    "prompt-buttons": { name: "Shortcut buttons", label: "Shortcut buttons", description: "Previews send only the selected content to the Router model." },
     kb: {
       label: "Knowledge Base",
       name: "Knowledge Base",

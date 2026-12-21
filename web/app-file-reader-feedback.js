@@ -313,6 +313,7 @@ duomuApp.register(function* (shared) {
   const quoteSelection = shared.fileQuotes.bindSelection({
     current: () => shared.view === "file" ? shared.rvCur : (0, shared.$)("#app").classList.contains("has-file") ? shared.fvCur : null,
     getView: () => shared.view, copy: copySelection, changed: drawFeedback, icon: shared.ico,
+    promptAction: (id, text) => typeof shared.promptAction === "function" && shared.promptAction(id, text),
     add: async (q, from) => {
       if (from === "file") {
         const delivered = await sendFeedback(wideFeedback.from, wideFeedback.target, q);

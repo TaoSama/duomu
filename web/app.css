@@ -3,6 +3,10 @@
    first paint, then by applyLook. Skins and themes only set these variables;
    rules below never hard-code a color, radius or shadow. */
 :root {
+  --prompt-analysis: #3b558c;
+  --prompt-language: #266c61;
+  --prompt-review: #8f581e;
+  --prompt-error: #b42318;
   --git-branch: #1759a5; --git-branch-main: #263b8f;
   --git-wt: #785300; --git-wt-main: #654400;
   --git-pr-open: #186333; --git-pr-merged: #633ca2; --git-pr-closed: #9f2938; --git-pr-draft: #565960;
@@ -182,6 +186,10 @@
   color-scheme: light;
 }
 :root[data-theme="dark"] {
+  --prompt-analysis: #a9bde9;
+  --prompt-language: #90cabb;
+  --prompt-review: #e3b582;
+  --prompt-error: #f5a49e;
   --git-branch: #88baff; --git-branch-main: #adb2ff;
   --git-wt: #f5c253; --git-wt-main: #eed492;
   --git-pr-open: #80d6a0; --git-pr-merged: #c9a5fc; --git-pr-closed: #ffa3ae; --git-pr-draft: #b8bac1;

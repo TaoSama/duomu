@@ -259,10 +259,10 @@ duomuApp.register(function* (shared) {
     onEnd: () => shared.store.set("runW", runDragW),
   });
   // Your reply goes on the chosen quote, or the run's latest message (or current topic when reading one).
-  (0, shared.bindComposer)((0, shared.$)("#run-composer"), runInput, async (draft, ready, owner, hasFiles, hasPastes) => {
+  (0, shared.bindComposer)((0, shared.$)("#run-composer"), runInput, async (draft, ready, owner, hasFiles, hasPastes, _raw, includeReply = true) => {
     const topicName = typeof shared.topicReaderName !== "undefined" ? shared.topicReaderName : "";
     if (topicName) {
-      const picked = owner?.reply;
+      const picked = includeReply ? owner?.reply : null;
       if (picked) { owner.reply = null; (0, shared.drawRunReply)(owner); }
       const re = picked ? { ...picked, topic: picked.topic || topicName } : null;
       try {

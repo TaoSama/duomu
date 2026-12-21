@@ -13,6 +13,7 @@ duomuApp.register(function* (shared) {
   }
   yield {
     get openPromptLibrary() { return open; },
+    get openBuiltinPromptFill() { return openFill; },
     get clearPromptLibrary() { return clear; },
     get preloadPromptLibrary() { return preload; },
     get bindPromptColon() { return bindPromptColon; },
@@ -115,11 +116,11 @@ duomuApp.register(function* (shared) {
     }
     await load();
   }
-  function openFill(ctx, text) {
+  function openFill(ctx, text, builtin = null) {
     const names = duomuPromptLibrary.fields(text);
     if (!names.length) return;
-    context = { ...ctx, replaceAll: true };
-    current = { id: "", title: tx("prompt.title"), text };
+    context = { ...ctx, replaceAll: !builtin, builtin };
+    current = { id: "", title: builtin?.title || tx("prompt.title"), text };
     values = new Map(names.map((name) => [name, ""]));
     view = "fill";
     notice.hidden = true;
@@ -223,7 +224,7 @@ duomuApp.register(function* (shared) {
     if (view === "fill") {
       body.innerHTML = `<div class="prompt-fill-fields">${[...values.keys()].map((name, index) => `<div><label for="prompt-field-${index}">${esc(name)}</label><input id="prompt-field-${index}" data-fill-field="${esc(name)}" type="text" value="${esc(values.get(name))}" autocomplete="off"></div>`).join("")}</div>
         <p class="prompt-preview-cap">${esc(tx("prompt.preview"))}</p><div class="prompt-preview-box" id="prompt-live-preview"></div><p class="prompt-hint" id="prompt-fill-hint"></p>`;
-      foot.innerHTML = context?.replaceAll
+      foot.innerHTML = (context?.replaceAll || context?.builtin)
         ? `<button type="button" class="btn ghost" data-action="close">${esc(tx("common.cancel"))}</button><button type="button" class="btn primary" data-action="insert"></button>`
         : `<button type="button" class="btn ghost" data-action="raw">${esc(tx("prompt.useRaw"))}</button><button type="button" class="btn primary" data-action="insert"></button>`;
       renderFillPreview();
@@ -237,7 +238,9 @@ duomuApp.register(function* (shared) {
   }
 
   function renderFillPreview() {
-    const missing = [...values.keys()].filter((name) => !values.get(name));
+    const fields = [...values.keys()];
+    const required = context?.builtin?.optionalLast ? fields.slice(0, -1) : fields;
+    const missing = required.filter((name) => !values.get(name));
     (0, shared.$)("#prompt-live-preview").innerHTML = duomuPromptLibrary.highlight(current.text, esc, values);
     (0, shared.$)("#prompt-fill-hint").textContent = missing.length ? tx("prompt.missing", { n: missing.length }) : tx("prompt.insertHint");
     const confirm = (0, shared.$)('[data-action="insert"]', foot);
@@ -309,11 +312,14 @@ duomuApp.register(function* (shared) {
 
   async function insert(button, opts = {}) {
     const ctx = context, owner = ctx.owner, source = opts.item || current, sourceView = opts.direct ? "list" : view;
-    const text = view === "fill" ? duomuPromptLibrary.fill(source.text, values) : source.text;
+    const filled = view === "fill" ? duomuPromptLibrary.fill(source.text, values) : source.text;
+    const optional = ctx.builtin?.optionalLast && [...values.keys()].at(-1);
+    const resolved = optional && !values.get(optional) ? filled.replace("{{?" + optional + "}}", "") : filled;
+    const text = ctx.builtin?.quote ? window.duomuPromptButtons.quoteDraft(resolved, ctx.builtin.quote) : resolved;
     working(button, true);
     try {
-      await owner.loading;
-      await owner.writing;
+      await owner?.loading;
+      await owner?.writing;
       if (opts.direct ? !isListCurrent(ctx) : !isCurrent(ctx, source, sourceView)) return;
       const activeOwner = ctx.form._optDraft?.() || ctx.form._selectDraft?.();
       if (activeOwner && owner && (activeOwner !== owner || owner.revoked)) throw new Error(tx("prompt.ownerChanged"));
@@ -355,7 +361,7 @@ duomuApp.register(function* (shared) {
     const button = event.target.closest("[data-action]");
     if (!button) return;
     const action = button.dataset.action;
-    if (action === "close") { if (view === "list" || context?.replaceAll) dlg.close(); else showList(); }
+    if (action === "close") { if (view === "list" || context?.replaceAll || context?.builtin) dlg.close(); else showList(); }
     else if (action === "tab") showList(button.dataset.tab);
     else if (action === "new") showEditor({ text: context.input.value.trim() });
     else if (action === "edit") showEditor(store.items.find((item) => item.id === button.dataset.id));

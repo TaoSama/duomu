@@ -297,12 +297,13 @@ const (
 
 // featureWorkbench: the 工作台, an extension turned on in 接入.
 const (
-	featureKB         = "kb"
-	featureWorkbench  = "workbench"
-	featureSmallModel = "small-model"
+	featureKB            = "kb"
+	featureWorkbench     = "workbench"
+	featureSmallModel    = "small-model"
+	featurePromptButtons = "prompt-buttons"
 )
 
-var extFeatures = map[string]bool{featureKB: true, featureWorkbench: true, featureUsage: true, featureSmallModel: true}
+var extFeatures = map[string]bool{featureKB: true, featureWorkbench: true, featureUsage: true, featureSmallModel: true, featurePromptButtons: true}
 
 var extIDRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 

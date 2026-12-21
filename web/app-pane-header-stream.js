@@ -47,6 +47,7 @@ duomuApp.register(function* (shared) {
   // CTX_WARN_PCT: a session this full is close to compacting.
   const CTX_WARN_PCT = 80;
   function renderHead() {
+    typeof shared.syncPromptButtons === "function" && shared.syncPromptButtons();
     const pane = (0, shared.find)(shared.current);
     const worker = (0, shared.workerAtPane)(shared.current, pane);
     (0, shared.$)('#more-menu [data-act="stop-worker"]').hidden = !worker?.created_at;

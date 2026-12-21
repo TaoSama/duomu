@@ -487,6 +487,8 @@ duomuApp.register(function* (shared) {
       const previousRevision = Number(sup.chat_revision) || 0;
       const follow = view === "collie" && !shared.jumpPinned && (0, shared.superAtBottom)();
       sup = (0, shared.normSup)(JSON.parse(e.data));
+      if (typeof sup.prompt_buttons === "boolean") typeof shared.setPromptButtonsEnabled === "function" && shared.setPromptButtonsEnabled(undefined);
+      else typeof shared.syncPromptButtons === "function" && shared.syncPromptButtons();
       shared.syncLeaderPins?.(sup);
       const nextRevision = Number(sup.chat_revision) || 0;
       if (nextRevision > previousRevision) {

@@ -301,6 +301,11 @@ func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
 		if id == featureWorkbench {
 			s.workbenchToggled()
 		}
+		if id == featurePromptButtons {
+			s.sup.mu.Lock()
+			s.sup.changed()
+			s.sup.mu.Unlock()
+		}
 	}
 	writeJSON(w, 200, map[string]any{"setting": set, "view": s.ext.view(id), "webhook_cleanup": s.ext.gitHubWebhookFailures(id)})
 }

@@ -74,7 +74,8 @@ type superView struct {
 	Paused       bool          `json:"paused"`
 	WorkerTitle  string        `json:"worker_title,omitempty"`
 	// Workbench: the 工作台 is turned on in 接入 (its entry shows).
-	Workbench bool `json:"workbench"`
+	Workbench     bool `json:"workbench"`
+	PromptButtons bool `json:"prompt_buttons"`
 	// Knowledge-base experiment. KB is only true while the experiment is
 	// fully on; the browser gates the whole entry on this strict equality so
 	// starting/error/stopping states never leak the archive.
@@ -328,6 +329,7 @@ type superCompactView struct {
 	Workers             any                     `json:"workers"`
 	ResourceAlerts      []resourceAlertView     `json:"resource_alerts,omitempty"`
 	Workbench           bool                    `json:"workbench"`
+	PromptButtons       bool                    `json:"prompt_buttons"`
 	KB                  bool                    `json:"kb"`
 	KBRev               uint64                  `json:"kb_rev,omitempty"`
 	KBStatus            string                  `json:"kb_status,omitempty"`
@@ -367,6 +369,7 @@ func (s *Server) superStateWindow(ctx context.Context, startup, allWorkers bool)
 func (s *Server) superStateSnapshot(startup, allWorkers bool, res *routerListResult) superView {
 	sp := s.sup
 	wb := s.workbenchOn() // before sp.mu: an extension's setting may ask where Collie runs
+	promptButtons := s.ext.featureOn(featurePromptButtons)
 	inboxPend := s.inboxPending()
 	extLinks := s.ext.larkLinkStates(time.Now())
 	resourceAlerts := sp.resourceAlertViews(time.Now())
@@ -380,7 +383,7 @@ func (s *Server) superStateSnapshot(startup, allWorkers bool, res *routerListRes
 		routerLive, routerAlive = sp.routerFromProbeLocked(*res, now)
 	}
 	effective := sp.effectiveRouterSettingsLocked()
-	v := superView{Router: routerView{Kind: effective.Kind, Status: "asleep"}, Paused: sp.st.Settings.Paused, WorkerTitle: normalizeWorkerTitle(sp.st.Settings.WorkerTitle), Workbench: wb, ResourceAlerts: resourceAlerts}
+	v := superView{Router: routerView{Kind: effective.Kind, Status: "asleep"}, Paused: sp.st.Settings.Paused, WorkerTitle: normalizeWorkerTitle(sp.st.Settings.WorkerTitle), Workbench: wb, PromptButtons: promptButtons, ResourceAlerts: resourceAlerts}
 	if routerAlive {
 		v.Router = routerView{Alive: true, Status: routerLive.Status, PaneID: routerLive.Pane, Kind: routerLive.Kind}
 		if s.paneActivity(routerLive.Pane, routerLive.Kind, routerLive.Status) == compacting {
@@ -575,6 +578,7 @@ func buildSuperActivity(entries []*Entry, leaders []leaderView) superActivity {
 func (s *Server) superCompactState(allWorkers bool) superCompactView {
 	sp := s.sup
 	wb := s.workbenchOn() // before sp.mu: an extension's setting may ask where Collie runs
+	promptButtons := s.ext.featureOn(featurePromptButtons)
 	inboxPend := s.inboxPending()
 	extLinks := s.ext.larkLinkStates(time.Now())
 	resourceAlerts := sp.resourceAlertViews(time.Now())
@@ -597,6 +601,7 @@ func (s *Server) superCompactState(allWorkers bool) superCompactView {
 		Workers:             workers,
 		ResourceAlerts:      resourceAlerts,
 		Workbench:           wb,
+		PromptButtons:       promptButtons,
 		KB:                  kbOn,
 		KBRev:               kbRev,
 		KBStatus:            kbStatus,

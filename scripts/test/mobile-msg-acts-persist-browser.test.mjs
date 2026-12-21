@@ -56,16 +56,18 @@ test("mobile expanded .msg-acts persists across background SSE in main, topic re
     });
     const tapPt = await page.evaluate(() => {
       const msg = document.querySelector("#super-thread .msg[data-id='e110']");
+      const clip = msg.closest(".viewer").getBoundingClientRect();
       const ps = [...msg.querySelectorAll("p")];
       for (let i = ps.length - 1; i >= 0; i--) {
         const r = ps[i].getBoundingClientRect();
-        if (r.top > 180 && r.bottom < 640 && r.width > 50) {
-          for (const frac of [0.15, 0.5, 0.85]) {
-            const x = r.left + r.width * frac;
-            const y = r.top + Math.min(10, r.height / 2);
-            const hit = document.elementFromPoint(x, y);
-            if (hit && msg.contains(hit) && !hit.closest("a, button, .msg-acts, .reply-opts")) return { x, y };
-          }
+        const top = Math.max(r.top, clip.top);
+        const bottom = Math.min(r.bottom, clip.bottom);
+        if (bottom <= top || r.width <= 50) continue;
+        for (const frac of [0.15, 0.5, 0.85]) {
+          const x = r.left + r.width * frac;
+          const y = top + Math.min(10, (bottom - top) / 2);
+          const hit = document.elementFromPoint(x, y);
+          if (hit && ps[i].contains(hit) && !hit.closest("a, button, .msg-acts, .reply-opts")) return { x, y };
         }
       }
       throw new Error("no safe tap point on e110");

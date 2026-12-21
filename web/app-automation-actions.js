@@ -420,7 +420,8 @@ duomuApp.register(function* (shared) {
     } else if (b.hasAttribute("data-ext-enable")) {
       if (await turnOn()) (0, shared.toast)((globalThis.DuomuI18n?.t("ext.enabled") ?? "已开启"));
     } else if (b.hasAttribute("data-ext-disable")) {
-      const text = id === "kb" ? tx("kb.disableExtension", null, "关闭后暂停采集和整理，已有档案与规则会保留。")
+      const text = id === "prompt-buttons" ? tx("ext.disablePromptButtons", null, "关闭后收起全部 4 处快捷按钮，已保存的指令与冒号展开仍可使用。")
+        : id === "kb" ? tx("kb.disableExtension", null, "关闭后暂停采集和整理，已有档案与规则会保留。")
         : mv?.runtime?.feature ? tx("ext.disableFeatureNote", null, "关闭后立即停用该功能，配置会保留。")
         : tx("ext.disableAskText", null, "关闭只是暂停收发，数据和登录都还在，随时可以再开启。");
       if (!(await shared.ask({ title: tx("ext.disableAskTitle", { name: mv?.name || "" }, "关闭{name}？"), text, ok: tx("ext.disableBtn", null, "关闭") }))) return;

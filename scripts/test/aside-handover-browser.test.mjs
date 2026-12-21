@@ -57,7 +57,7 @@ test("desktop: the side chat docks beside the main chat and carries back as a qu
   try {
     await page.waitForSelector("#super-thread .msg.assistant .chat-quote-body");
     await selectIn(page, page.locator("#super-thread .msg.assistant", { hasText: "结论：分页重复" }));
-    const labels = await page.$$eval(".chat-quote-bar button", (bs) => bs.map((b) => b.textContent.trim()));
+    const labels = await page.$$eval(".chat-quote-bar button", (bs) => bs.filter((b) => !b.hasAttribute("data-prompt-button")).map((b) => b.textContent.trim()));
     assert.equal(labels.at(-1), "侧边聊天", "the side chat sits last in the bar");
     await askAside(page, "这段是什么意思？");
     const docked = await page.evaluate(() => {

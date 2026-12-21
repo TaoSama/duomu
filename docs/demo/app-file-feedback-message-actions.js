@@ -194,6 +194,8 @@ duomuApp.register(function* (shared) {
     const label = globalThis.DuomuI18n?.t("feedback.title") ?? "反馈问题";
     return `<button type="button" class="feedback-btn" data-feedback-entry="${(0, shared.esc)(e.id)}" title="${(0, shared.esc)(label)}" aria-label="${(0, shared.esc)(label)}">${shared.ico("message-square-warning")}</button>`;
   };
+  const promptMessageActs = (text) => text?.trim() && window.duomuPromptButtons
+    ? window.duomuPromptButtons.buttons(window.duomuPromptButtons.messageActions(text), "message") : "";
   const msgActs = (e, at, pinned = false) => (e.id ? `<div class="msg-acts">
       ${copyAct(e.id)}
       ${replyAct(e)}
@@ -201,14 +203,15 @@ duomuApp.register(function* (shared) {
       ${typeof shared.bookmarkActBtn === "function" ? shared.bookmarkActBtn(e.id) : ""}
       ${shareCardAct(e)}
       ${feedbackAct(e)}
+      ${promptMessageActs(e.text)}
       ${at ? `<span class="t">${(0, shared.esc)((0, shared.sepTime)(at))}</span>` : ""}</div>` : "");
   // Side-session messages (worker, external, history) reuse the same buttons without pin.
-  const sideMsgActs = (id, { user = false, at = 0, done = false } = {}) => {
+  const sideMsgActs = (id, { user = false, at = 0, done = false, text = "" } = {}) => {
     if (!id) return "";
     const time = at ? `<span class="t">${(0, shared.esc)((0, shared.sepTime)(at))}</span>` : "";
     if (user) return `<div class="msg-acts">${time}${copyAct(id)}${quoteToMainAct(id, done)}</div>`;
     const ref = { id };
-    return `<div class="msg-acts">${copyAct(id)}${quoteToMainAct(id, done)}${shareCardAct(ref)}${feedbackAct(ref)}${time}</div>`;
+    return `<div class="msg-acts">${copyAct(id)}${quoteToMainAct(id, done)}${shareCardAct(ref)}${feedbackAct(ref)}${promptMessageActs(text)}${time}</div>`;
   };
   // Under your own message, at its right edge.
   const mineActs = (e, at, pinned = false, selectable = false) => (e.id ? `<div class="msg-acts">${at ? `<span class="t">${(0, shared.esc)((0, shared.sepTime)(at))}</span>` : ""}

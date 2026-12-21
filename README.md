@@ -125,13 +125,14 @@ Duomu ships a native Android companion app (**requires Android 16+ / API 36**) p
 
 ### Built-in extensions
 
-Built-in extensions are managed in *Automation → Integrations*. All messaging and workspace extensions are **off by default** (only Subscription Usage is enabled by default):
+Built-in extensions are managed in *Automation → Integrations*. Subscription Usage and Shortcut Buttons are **on by default**. Messaging and workspace extensions are off by default.
 
 | Extension | What it does |
 | --- | --- |
 | **Feishu / Lark (as yourself)** (`larkx`) | Sign in via QR code to bring chats into *Automation → Inbox*. Messages you send starting with the trigger word (default `/ai`) in any chat are routed to Duomu or a per-chat dedicated agent with a working indicator and configurable reply footer (`{agent}`, `{model}`, `{effort}`, `{elapsed}`, etc.). Supports image sending, reactions, thread replies, and optional read-back sync. |
 | **WeChat** (`wechat`) | Built-in iLink bot via QR sign-in. Direct messages from your bound account go straight to Duomu and reply back in WeChat without a footer. |
 | **Workbench** (`workbench`) | Pin frequently used web pages (auto-probed iframe embed or new tab, plus optional hub-managed shared login via `--wb-domain`), Duomu views, and extension views under `#/wb` (the grid icon at the bottom of the sidebar). Choose per-module agent access: `off`, `read` (`duomu wb read`), or `keep` (daily snapshots distilled into memory). Includes Today / Yesterday / Tomorrow briefings; sensitive modules are blocked in external chats. See [docs/workbench/workbench.md](docs/workbench/workbench.md). |
+| **Shortcut Buttons** (`prompt-buttons`, on by default) | Summarize progress from the composer, or use message, text selection, and code block actions. Compare Options opens a read-only preview using the Router model. Copy the result, add it to the composer, or send it when the session accepts messages. Saved prompts and colon shortcuts remain available when the extension is off. |
 | **Subscription Usage** (`usage`, on by default) | Aggregates logged-in Claude Code, Codex, and Antigravity subscription quotas across online computers (deduplicated by account with local read-only credentials) and displays remaining quota, reset times, and today's usage in the session header status slot and drawer. |
 
 ### Extension Marketplace

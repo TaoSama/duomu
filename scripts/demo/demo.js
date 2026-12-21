@@ -566,7 +566,7 @@
     router: { alive: true, status: routerStatus, human_turn: routerStatus === "working", pane_id: "w1:p1", kind: "claude", context: 23, used: 230000, window: 1000000, effort: "medium", rotate_at: 70, machine: "macbook", alias: "ccl5", ...demoFailoverView() },
     entries, read: readPosition(), pending: computePending(), other_pending: failoverDemo ? [] : computePending(false, false),
     inbox_pending: failoverDemo ? [] : computeInboxPending(), pinned: failoverDemo ? [] : computePinned(),
-    workers: failoverDemo ? [] : workers, topics: failoverDemo ? [] : topicViews(), queued: 0, queued_router: 0, paused: false, earlier: !failoverDemo, worker_title: settings.settings.worker_title, workbench: true,
+    workers: failoverDemo ? [] : workers, topics: failoverDemo ? [] : topicViews(), queued: 0, queued_router: 0, paused: false, earlier: !failoverDemo, worker_title: settings.settings.worker_title, workbench: true, prompt_buttons: promptButtonsExt.setting.enabled,
     quiet_chat: !!settings.settings.quiet_chat,
     resource_alerts: failoverDemo ? [] : demoResourceAlerts,
     ext_links: { larkx: larkOffline ? "error" : larkPending ? "pending" : "healthy", "lark-bot": larkOffline ? "error" : "healthy" },
@@ -1207,9 +1207,13 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       hide_meego_bug: { type: "boolean", title: "Meego 缺陷同步群不显示", description: "Meego 为缺陷建的群：群描述是缺陷链接，群名带「[缺陷同步群]」。群名太长被截短时也认得出。", default: true, "x-hide": ["tag:meego-issue", "name:[缺陷同步群]"] },
       main_pending_chat: { type: "boolean", title: "私聊和 @我 未读纳入主对话待回复", description: "开启后，飞书单聊未读与群里 @我 的未读会进入主对话顶部待办条和一键清除；普通群未读、免打扰会话不纳入。关闭时主对话不显示任何飞书待办，也不产生相关调用。", default: false, "x-collie-only": true },
       main_pending_doc: { type: "boolean", title: "文档评论未读纳入主对话待回复", description: "开启后，飞书文档评论未读会进入主对话顶部待办条和一键清除；一键清除勾选文档时只做标已读并同步飞书，不发送任何回复。关闭时不纳入。", default: false, "x-collie-only": true } } } };
+  const promptButtonsExt = {
+    manifest: { manifest_version: 1, id: "prompt-buttons", label: "快捷按钮", name: "快捷按钮", version: "1.0.0", icon_url: "ext-icons/prompt-buttons.svg", description: "预览只将所选内容发送给调度模型。", runtime: { feature: "prompt-buttons" }, defaults: { enabled: true } },
+    setting: { id: "prompt-buttons", enabled: true },
+  };
   const extData = { trigger: "", other_trigger_enabled: false, other_trigger: "", default_other_trigger: "/aiq", footer: "", default_trigger: "/ai", working_reaction: "", default_working_reaction: "OnIt", default_footer: "🤖 AI 代答，仅供参考 · {agent} · {model} · {elapsed}",
     machines: [{ id: "", name: "hub", os: "linux/amd64", agents: [], local: true, online: true }, { id: "mini", name: "mac-mini", os: "darwin/arm64", agents: ["claude"], online: true }],
-    extensions: [{ manifest: larkx, setting: { id: "larkx", enabled: true, machine: "mini", chosen: true, config: { region: "feishu", self_mention: true, group_topics: true, hide_muted: false, hide_meego_story: true, hide_meego_bug: true, main_pending_chat: false, main_pending_doc: false } },
+    extensions: [promptButtonsExt, { manifest: larkx, setting: { id: "larkx", enabled: true, machine: "mini", chosen: true, config: { region: "feishu", self_mention: true, group_topics: true, hide_muted: false, hide_meego_story: true, hide_meego_bug: true, main_pending_chat: false, main_pending_doc: false } },
       proc: { state: "running", pid: 4242 }, status: { state: "ok", account: "Alex", account_id: "lark-demo-user" } },
     { manifest: { manifest_version: 1, id: "wechat", label: "微信", name: "微信", version: "1.0.0", icon_url: "ext-icons/wechat.png", engines: { collie_protocol: 1 }, runtime: { builtin: "wechat" },
       description: "在微信里和 Duomu 聊天：扫码绑定一个微信机器人，你私聊它的消息交给 Duomu，回复发回微信。用的是腾讯官方接口（iLink），只处理你本人发的消息。",
@@ -2121,7 +2125,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       }
       return json(marketBundle());
     }
-    if (method === "POST" && /^\/api\/ext\/[^/]+$/.test(p)) {
+    if (method === "POST" && p !== "/api/ext/prompt-buttons" && /^\/api\/ext\/[^/]+$/.test(p)) {
       const id = decodeURIComponent(p.slice("/api/ext/".length));
       const extEntry = extData.extensions.find((x) => x.manifest.id === id);
       if (extEntry && body.auto_update !== undefined) extEntry.setting.auto_update = body.auto_update;
@@ -2249,6 +2253,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         Object.assign(gh.settings, body.config);
         v.setting.config = { ...v.setting.config, ...body.config };
       }
+      if (v === promptButtonsExt) pushAll();
       return json({ setting: v?.setting, view: v });
     }
     if (/^\/api\/ext\/[^/]+\/login$/.test(p)) return json({ step: { done: true } });
@@ -3177,6 +3182,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/super/aside" && method === "POST") {
       await wait(900);
+      if (body.preview) return json({ reply: "| 维度 | 方案 A | 方案 B |\n| --- | --- | --- |\n| 实现成本 | 低 | 中 |\n| 适用场景 | 快速验证 | 长期维护 |\n\n> [!TIP]\n> 先用方案 A 验证需求。\n\n<details>\n<summary>假设与权衡明细</summary>\n维护成本待确认。\n</details>" });
       return json({ reply: `（演示）关于「${String(body.quote).slice(0, 24)}…」：真实环境里由 Duomu 的调度模型只读回答，不调用工具，也不会写进原会话。`, model: "" });
     }
     if (p === "/api/handover/preview" && method === "POST") {

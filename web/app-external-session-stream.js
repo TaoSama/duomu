@@ -90,6 +90,7 @@ duomuApp.register(function* (shared) {
     ev.target._pick?.classList.toggle("changed", !!v);
   });
   function renderExtHead(gone, disconnected = false) {
+    typeof shared.syncPromptButtons === "function" && shared.syncPromptButtons();
     (0, shared.$)("#x-composer")._selectDraft();
     extWorking(gone);
     if (typeof shared.delegated !== "undefined" && !disconnected) {
@@ -183,12 +184,13 @@ duomuApp.register(function* (shared) {
       }
     }
   }
-  (0, shared.bindComposer)((0, shared.$)("#x-composer"), (0, shared.$)("#x-input"), async (draft, ready, owner) => {
+  (0, shared.bindComposer)((0, shared.$)("#x-composer"), (0, shared.$)("#x-input"), async (draft, ready, owner, _files, _pastes, _raw, includeReply = true) => {
     const e = shared.ext.find((x) => x.id === shared.extCur);
     if (!e) throw new Error(globalThis.DuomuI18n?.t("ext.sessionEndedErr") ?? "这个会话已经结束了");
+    typeof shared.promptExternalEvent === "function" && shared.promptExternalEvent("send");
     const eSel = (0, shared.$)("#x-effort");
     const effort = eSel && !eSel.hidden && !eSel.disabled ? eSel.value : "";
-    const re = owner?.reply;
+    const re = includeReply ? owner?.reply : null;
     if (re) { owner.reply = null; (0, shared.drawExtReply)(owner); }
     const shown = re ? (0, shared.withQuotePrefix)(draft, re) : draft;
     const sendReady = re ? Promise.resolve(ready).then((t) => (0, shared.withQuotePrefix)(t, re)) : ready;

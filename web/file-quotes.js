@@ -167,7 +167,7 @@
     return text.trim() && a ? { a, b: Math.max(a, b), text, rect: range.getBoundingClientRect() } : null;
   }
 
-  function bindSelection({ getView, current, copy, add, changed, icon }) {
+  function bindSelection({ getView, current, copy, add, changed, icon, promptAction }) {
     const bar = document.createElement("div");
     bar.className = "qbar";
     bar.hidden = true;
@@ -188,6 +188,10 @@
     function show(sel, cur, band) {
       pending?.band?.remove();
       pending = { ...sel, cur, band };
+      const shortcuts = window.duomuPromptButtons;
+      bar.querySelector(".prompt-buttons-selection")?.remove();
+      if (shortcuts && promptAction) bar.insertAdjacentHTML("beforeend",
+        shortcuts.buttons(shortcuts.selectionActions(cur.kind === "lark" ? "doc" : "file"), "selection"));
       bar.querySelector(".q-where").textContent = where(sel) + (sel.html && sel.a ? tx("qt.matchedSource", "（按原文匹配）") : "");
       bar.hidden = false;
       changed();
@@ -289,7 +293,9 @@
       committing = true;
       const { cur, text, a, b, heading, copyText, kind, url, sheet } = pending;
       try {
-        if (e.target.closest("[data-quote-copy]")) await copy(copyText || text, tx("qt.copiedSelected", "已复制选中的文字"));
+        const prompt = e.target.closest("[data-prompt-button]");
+        if (prompt) await promptAction(prompt.dataset.promptButton, text);
+        else if (e.target.closest("[data-quote-copy]")) await copy(copyText || text, tx("qt.copiedSelected", "已复制选中的文字"));
         else await add({ a, b, heading, text, version: cur.version, partial: cur.partial, node: cur.node,
           path: cur.path, machine: cur.machine, at: cur.at, code: cur.code,
           ...(kind === "lark" && { kind, url, sheet, title: cur.title, label: cur.label }) }, getView());

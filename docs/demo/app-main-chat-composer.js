@@ -289,11 +289,13 @@ duomuApp.register(function* (shared) {
 
   (0, shared.$$)(".composer-editor textarea").forEach(shared.bindComposerLinkPreview);
   if (typeof shared.bindMention === "function") (0, shared.bindMention)((0, shared.$)("#super-input"));
-  (0, shared.bindComposer)((0, shared.$)("#super-composer"), (0, shared.$)("#super-input"), async (draft, ready, owner, hasFiles, hasPastes, rawText) => {
+  (0, shared.bindComposer)((0, shared.$)("#super-composer"), (0, shared.$)("#super-input"), async (draft, ready, owner, hasFiles, hasPastes, rawText, includeReply = true) => {
     if (typeof shared.optCompose !== "undefined") shared.optCompose?.resetCollapsePad?.();
-    const re = owner.reply;
-    owner.reply = null;
-    shared.drawReply(owner);
+    const re = includeReply ? owner.reply : null;
+    if (includeReply) {
+      owner.reply = null;
+      shared.drawReply(owner);
+    }
     try {
       const activeTopic = typeof shared.topicFilter !== "undefined" ? shared.topicFilter : "";
       const sent = await sendSuper(draft, re, ready, null, { topic: activeTopic, clearCrossTopic: true, mentions: true });

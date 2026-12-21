@@ -541,7 +541,7 @@ duomuApp.register(function* (shared) {
       if (quotes.length) (0, shared.drawFeedback)();
       return saved;
     };
-    const queue = (owner, text, files, restore, quotes = [], pastes = []) => {
+    const queue = (owner, text, files, restore, quotes = [], pastes = [], includeReply = true) => {
       for (const f of files) inflightFiles.add(f);
       const hasPastes = pastes.length > 0;
       const bodyText = globalThis.duomuPasteCards ? globalThis.duomuPasteCards.format(pastes, text) : text;
@@ -551,7 +551,7 @@ duomuApp.register(function* (shared) {
       const deliver = async () => {
         // The last arg is the raw textarea text: envelopes (quotes, paste
         // cards, local attachment paths) must not enter prompt history.
-        const sent = send(shown.text, ready, owner, files.length > 0, hasPastes, text);
+        const sent = send(shown.text, ready, owner, files.length > 0, hasPastes, text, includeReply);
         if (!hasPastes) save(owner);
         return sent;
       };
@@ -577,7 +577,7 @@ duomuApp.register(function* (shared) {
       });
       return owner.last;
     };
-    form._sendText = (text) => queue(selectDraft(), text, [], false);
+    form._sendText = (text, { includeReply = true } = {}) => queue(selectDraft(), text, [], false, [], [], includeReply);
     let awaitingSubmit = false;
     form.addEventListener("submit", async (e) => {
       if (form._onOptSubmit?.(e)) return;
@@ -626,12 +626,13 @@ duomuApp.register(function* (shared) {
     });
   }
 
-  bindComposer((0, shared.$)("#composer"), (0, shared.$)("#input"), async (draft, ready, owner) => {
+  bindComposer((0, shared.$)("#composer"), (0, shared.$)("#input"), async (draft, ready, owner, _files, _pastes, _raw, includeReply = true) => {
     const id = shared.current;
     if (!id) throw new Error(globalThis.DuomuI18n?.t("pane.noSession") ?? "没有选中会话");
     // What the page shows now, not when the attachments finish uploading.
     const expect = (0, shared.paneExpect)(id);
-    const re = owner?.reply;
+    typeof shared.promptPaneSend === "function" && shared.promptPaneSend(id);
+    const re = includeReply ? owner?.reply : null;
     if (re) { owner.reply = null; (0, shared.drawPaneReply)(owner); }
     const shown = re ? (0, shared.withQuotePrefix)(draft, re) : draft;
     const sendReady = re ? Promise.resolve(ready).then((t) => (0, shared.withQuotePrefix)(t, re)) : ready;
@@ -646,6 +647,7 @@ duomuApp.register(function* (shared) {
         }
       });
     } catch (err) {
+      if (typeof shared.promptPaneSend === "function") shared.promptPaneSend(id, false);
       if (re) {
         owner.reply ||= re;
         if ((0, shared.$)("#composer")._selectDraft?.() === owner) (0, shared.drawPaneReply)(owner);

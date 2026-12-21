@@ -32,7 +32,7 @@ duomuApp.register(function* (shared) {
     let actions = "";
     if (virtualId) {
       if (typeof shared.sideMsgActs === "function") {
-        actions = (0, shared.sideMsgActs)(virtualId, { user, at, done: isQuotedToMain(virtualId) });
+        actions = (0, shared.sideMsgActs)(virtualId, { user, at, text: msg.text, done: isQuotedToMain(virtualId) });
       } else if (!user && typeof shared.nonMainShare?.shareActHTML === "function") {
         const share = (0, shared.nonMainShare.shareActHTML)(msg);
         if (share) actions = `<div class="msg-acts">${share}</div>`;

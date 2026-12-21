@@ -284,6 +284,7 @@ duomuApp.register(function* (shared) {
       const result = id === "kb" && typeof body.enabled === "boolean"
         ? await shared.configureKBEnabled(body.enabled)
         : await (0, shared.api)("/api/ext/" + encodeURIComponent(id), { body });
+      if (id === "prompt-buttons" && typeof body.enabled === "boolean") typeof shared.setPromptButtonsEnabled === "function" && shared.setPromptButtonsEnabled(result.setting.enabled);
       clearInboxDetails(id);
       if (body.enabled === false && result.webhook_cleanup?.length) (0, shared.toast)((globalThis.DuomuI18n?.t("ext.disabledGhCleanup") ?? "已关闭，部分 GitHub Webhook 待手动清理"), "attn");
       else if (done) (0, shared.toast)(done);

@@ -50,6 +50,7 @@ type asideRequest struct {
 	Quote    string         `json:"quote"`
 	History  []handoverTurn `json:"history"`
 	Question string         `json:"question"`
+	Preview  bool           `json:"preview,omitempty"`
 }
 
 // prompt returns the JSON payload, or "" when the request is out of bounds.
@@ -70,6 +71,13 @@ func (s *Server) superAside(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fail := func(code int, msg string) { writeJSON(w, code, map[string]string{"error": msg}) }
+	if a.Preview && !s.ext.featureOn(featurePromptButtons) {
+		fail(http.StatusForbidden, "快捷按钮已关闭")
+		return
+	}
+	if a.Preview {
+		a.History = nil
+	}
 	prompt := a.prompt()
 	if prompt == "" {
 		fail(http.StatusBadRequest, "请检查选文和问题长度")

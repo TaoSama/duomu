@@ -7,6 +7,7 @@ duomuApp.register(function* (shared) {
   async function openExt(id, restore = null) {
     (0, shared.closeExt)();
     shared.extCur = id;
+    typeof shared.promptExternalEvent === "function" && shared.promptExternalEvent("send");
     (0, shared.$)("#x-composer")._selectDraft();
     if (id.startsWith("h:")) return (0, shared.openHist)(id.slice(2), restore);
     const el = (0, shared.$)("#x-thread");
@@ -49,12 +50,15 @@ duomuApp.register(function* (shared) {
       es.addEventListener("replay-progress", (ev) => active() && (0, shared.setThreadProgress)(el, JSON.parse(ev.data)));
       es.addEventListener("load-error", (ev) => {
         if (!active()) return;
-        if (!JSON.parse(ev.data).retrying) (0, shared.closeExt)();
+        const detail = JSON.parse(ev.data);
+        typeof shared.promptExternalEvent === "function" && shared.promptExternalEvent("load-error", detail);
+        if (!detail.retrying) (0, shared.closeExt)();
         if (!el.querySelector(".msg")) (0, shared.threadLoadError)(el, ev);
       });
       es.addEventListener("patch", (ev) => {
         if (!active()) return;
         const patch = JSON.parse(ev.data);
+        typeof shared.promptExternalEvent === "function" && shared.promptExternalEvent("messages");
         show((0, shared.applyPatch)(el, patch, reconnecting), patch.source_updated || "");
         reconnecting = false;
       });
@@ -67,11 +71,13 @@ duomuApp.register(function* (shared) {
         // drawThread defer, and the redraw after it ends must rebuild from this
         // snapshot rather than a nulled _msgs that would blank the transcript.
         el._msgs = msgs;
+        typeof shared.promptExternalEvent === "function" && shared.promptExternalEvent("messages");
         show(msgs, data.source_updated || "");
       });
       es.addEventListener("run-error", (ev) => {
         if (!active()) return;
         const d = JSON.parse(ev.data);
+        typeof shared.promptExternalEvent === "function" && shared.promptExternalEvent("run-error");
         if (d.error) (0, shared.toast)(d.error, "attn");
         (0, shared.loadExternal)();
       });
@@ -80,7 +86,7 @@ duomuApp.register(function* (shared) {
         if (!active()) return;
         typeof shared.delegated !== "undefined" && shared.delegated.disconnected(id);
         if (es.readyState !== EventSource.CLOSED) return;
-        if (++tries > 20) { (0, shared.renderExtHead)(true, true); return; }
+        if (++tries > 20) { typeof shared.promptExternalEvent === "function" && shared.promptExternalEvent("disconnected"); (0, shared.renderExtHead)(true, true); return; }
         if (!el.querySelector(".msg")) el.innerHTML = `<div class="thread-empty">${globalThis.DuomuI18n?.t("ext.retrying") ?? "连不上那台电脑，正在重试…"}</div>`;
         setTimeout(() => { if (active()) connect(); }, Math.min(1000 * tries, 5000));
       };

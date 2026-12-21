@@ -21,7 +21,7 @@ duomuApp.register(function* (shared) {
     const qEsc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
     const action = (attrs, icon, key, fallback) => {
       const label = qEsc(globalThis.DuomuI18n?.t(key) ?? fallback);
-      return `<button type="button" ${attrs}>${shared.ico(icon)}<span>${label}</span></button>`;
+      return `<button type="button" ${attrs} aria-label="${label}" title="${label}">${shared.ico(icon)}<span>${label}</span></button>`;
     };
     const toMain = kind && kind !== "super"
       ? action("data-quote-to-collie", "quote", "chat.quoteToMain", "引用到 Duomu 主会话") : "";
@@ -35,7 +35,9 @@ duomuApp.register(function* (shared) {
     const copy = action("data-copy-fragment", "copy", "common.copy", "复制");
     const quote = action('class="q-main"', "quote", "chat.quoteToInput", "引用到输入框");
     const aside = action("data-aside", "message-circle", "aside.open", "侧边聊天");
-    bar.innerHTML = copy + quote + toMain + bookmark + aside;
+    const shortcuts = window.duomuPromptButtons;
+    bar.innerHTML = copy + quote + toMain + bookmark + aside
+      + (shortcuts?.buttons(shortcuts.selectionActions(kind), "selection") || "");
   };
   syncQuoteBarText();
   // onChange emits a {pref, lang} detail; wrap it so the detail object is
@@ -197,6 +199,10 @@ duomuApp.register(function* (shared) {
     const surface = pending?.surface || lastSurface;
     if (!surface) return;
     const { form, thread } = surface;
+    if (mode !== "above" && form._promptQuoteSpace) {
+      form.style.removeProperty("--prompt-quote-space");
+      form._promptQuoteSpace = false;
+    }
     form.classList.toggle("chat-quote-dock", mode === "dock");
     form.classList.toggle("chat-quote-above", mode === "above");
     thread.classList.toggle("chat-quote-clearance", mode === "dock");
@@ -250,14 +256,22 @@ duomuApp.register(function* (shared) {
         const draftSpace = surface.form.classList.contains("chat-quote-above")
           ? parseFloat(getComputedStyle(surface.form, "::before").height) : 0;
         const low = r.bottom > visibleBottom + draftSpace - selectionGap && r.top - visibleTop >= selectionGap;
-        pending.mobileMode = (low || formHidden) ? "top" : cboxRect.height > 140 ? "above" : "dock";
+        const keepInput = (typeof shared.promptButtonsOn === "function" && shared.promptButtonsOn());
+        pending.mobileMode = (formHidden || (low && !keepInput)) ? "top" : keepInput || cboxRect.height > 140 ? "above" : "dock";
       }
       const mode = pending.mobileMode;
       showMode(mode);
       bar.style.left = (mode === "top" ? clip.left + gap : cboxRect.left) + "px";
       bar.style.width = (mode === "top" ? clip.width - 2 * gap : cboxRect.width) + "px";
       if (mode === "top") bar.style.top = visibleTop + gap + "px";
-      else if (mode === "above") bar.style.top = clip.bottom + "px";
+      else if (mode === "above") {
+        if ((typeof shared.promptButtonsOn === "function" && shared.promptButtonsOn())) {
+          const height = Math.ceil(bar.getBoundingClientRect().height);
+          surface.form.style.setProperty("--prompt-quote-space", (height + gap) + "px");
+          surface.form._promptQuoteSpace = true;
+          bar.style.top = surface.form.querySelector(".cbox").getBoundingClientRect().top - height - gap / 2 + "px";
+        } else bar.style.top = clip.bottom + "px";
+      }
       else {
         // Keep the composer footprint when it fits and grow upwards for extra rows.
         bar.style.minHeight = cboxRect.height + "px";
@@ -311,6 +325,14 @@ duomuApp.register(function* (shared) {
   }
 
   async function apply(button, quote, msgEl) {
+    if (button.dataset?.promptButton) {
+      const kind = pending?.surface.kind || lastSurface?.kind;
+      getSelection().removeAllRanges();
+      clear();
+      try { await shared.promptAction(button.dataset.promptButton, quote.text, kind); }
+      catch (err) { shared.toast(err.message, "attn"); }
+      return;
+    }
     if (button.hasAttribute("data-copy-fragment")) {
       getSelection().removeAllRanges();
       clear();

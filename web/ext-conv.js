@@ -215,7 +215,7 @@
         const sendReply = `<button type="button" class="btn ${personalSend ? "" : "primary "}small conv-act-btn" data-conv-send-reply>${ico("send")}<span>${esc(sendBtnLabel)}</span></button>`;
         const sendPersonal = personalSend ? `<button type="button" class="btn primary small conv-act-btn" data-conv-send-reply data-conv-send-personal>${ico("send")}<span>${esc(tx("inbox.sendAsSelf", null, "以本人发送"))}</span></button>` : "";
         dockBody = `<div class="conv-dock-hint">${logo(c.ext)}<span>${esc(replyHint)}</span></div>
-          <div class="cbox conv-cbox" data-send-media="${esc(sendMedia)}"><div class="files" hidden></div><div class="conv-media-warn" data-conv-media-warn hidden></div>
+          <div class="cbox conv-cbox" data-send-media="${esc(sendMedia)}">${window.duomuPromptButtons?.buttons(["reply"], "dock") || ""}<div class="files" hidden></div><div class="conv-media-warn" data-conv-media-warn hidden></div>
             ${larkReply ? duomuInboxLark.quoteHTML(larkReply, lark) : ""}
             <textarea class="conv-input" rows="1" data-conv-input placeholder="${esc(inputHint)}">${esc(inputText)}</textarea>
             ${composerBar(attachBtn + emojiBtn, topicCancel + sendReply + sendPersonal, sendLabel)}
@@ -264,7 +264,7 @@
             <button type="button" class="conv-chip-btn" data-conv-duomu-quick="把会话里需要我处理的事情列个清单">${esc(tx("inbox.duomuQuickTodo", null, "提取待办"))}</button>
           </div>`;
         const handoffInput = `<textarea class="conv-input" rows="1" data-conv-input placeholder="${esc(tx("inbox.duomuInputPh", null, "让 Duomu 总结、查代码或派活处理…"))}">${esc(inputText)}</textarea>`;
-        dockBody = `${messageAlert ? "" : handoffHint}<div class="cbox conv-cbox" data-send-media="all"><div class="files" hidden></div>
+        dockBody = `${messageAlert ? "" : handoffHint}<div class="cbox conv-cbox" data-send-media="all">${window.duomuPromptButtons?.buttons(["tasks"], "dock") || ""}<div class="files" hidden></div>
             ${messageAlert ? `<details class="wb-conv-watch-options"${inputText ? " open" : ""}><summary>${esc(tx("inbox.extraNotes", null, "补充说明"))}</summary>${handoffHint}${handoffInput}</details>` : handoffInput}
             ${composerBar(attachBtn, askBtn, sendLabel)}
             <input type="file" multiple hidden></div>`;

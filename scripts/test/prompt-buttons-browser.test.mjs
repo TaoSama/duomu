@@ -1,0 +1,345 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { after, before, test } from "node:test";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+
+const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
+let browser;
+before(async () => {
+  if (playwright) browser = await createRequire(import.meta.url)(playwright).chromium.launch();
+});
+after(async () => { await browser?.close(); });
+
+async function withPage(opts, run) {
+  const { width = 1440, height = 900, mobile = false, hash = "#/collie" } = opts;
+  const context = await browser.newContext({
+    viewport: { width, height }, isMobile: mobile, hasTouch: mobile,
+    locale: "zh-CN", deviceScaleFactor: 2, serviceWorkers: "block",
+  });
+  const errors = [];
+  try {
+    await installDemoRoute(context);
+    const page = await context.newPage();
+    page.on("pageerror", (err) => errors.push(err.message));
+    page.setDefaultTimeout(8000);
+    await page.addInitScript(demoHooks);
+    await page.goto("http://collie-test.local/" + hash);
+    await run(page);
+    assert.deepEqual(errors, []);
+  }
+  finally { await context.close(); }
+}
+
+const action = (page, root, name) => page.locator(root).getByRole("button", { name, exact: true });
+async function selectMessage(message) {
+  await message.evaluate((node) => {
+    node.scrollIntoView({ block: "center" });
+    const range = new Range();
+    const text = node.firstChild;
+    range.setStart(text, 0);
+    range.setEnd(text, Math.min(48, text.length));
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+  });
+}
+
+test("default-on shortcuts can be disabled and restored independently of colon prompts", { skip: !playwright }, () =>
+  withPage({}, async (page) => {
+    const summary = action(page, "#super-composer", "总结进展");
+    await summary.click({ timeout: 5000 });
+    assert.match(await page.inputValue("#super-input"), /多件事并行/);
+    assert.equal(await action(page, "#super-composer", "对比方案").count(), 0);
+    await page.locator("#super-composer .attach").click();
+    await page.locator('.attach-menu [data-attach="prompts"]').click();
+    await page.locator('#prompt-library [data-action="new"]').click();
+    await page.fill("#prompt-name", "测试指令");
+    await page.fill("#prompt-text", "核对当前进度。");
+    await page.locator('#prompt-library [data-action="save"]').click();
+    await page.locator('#prompt-library [data-action="close"]').click();
+    await page.evaluate(() => { location.hash = "#/auto/hooks/ext/prompt-buttons"; });
+    await page.locator("[data-ext-disable]").click();
+    await capture(page, "extension-disable-1440");
+    await page.locator("#ask-ok").click();
+    await page.locator(".ext-danger [data-ext-enable]").waitFor();
+    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.locator("#super-input").waitFor();
+    assert.equal(await page.locator("[data-prompt-button]:visible").count(), 0);
+    await page.fill("#super-input", "");
+    await page.locator("#super-input").pressSequentially(":");
+    const colon = page.locator("#super-composer .prompt-colon-pop:not([hidden])");
+    await colon.getByRole("option", { name: /测试指令/ }).waitFor();
+    await page.locator("#super-input").press("Enter");
+    assert.equal(await page.inputValue("#super-input"), "核对当前进度。");
+    await page.fill("#super-input", "");
+    await page.locator("#super-input").pressSequentially("：");
+    await colon.getByRole("option", { name: /测试指令/ }).waitFor();
+    await page.evaluate(() => { location.hash = "#/p/w3%3Ap1"; });
+    const answer = page.locator("#thread .msg.assistant:has(.md-code)").last();
+    await answer.waitFor();
+    await selectMessage(answer.locator("p").first());
+    await page.locator(".chat-quote-bar:not([hidden]) [data-aside]").waitFor();
+    for (const group of ["dock", "message", "selection", "code"]) {
+      assert.equal(await page.locator(`.prompt-buttons-${group}:visible`).count(), 0);
+    }
+    await page.evaluate(() => { location.hash = "#/auto/hooks/ext/prompt-buttons"; });
+    await page.locator(".ext-danger [data-ext-enable]").click();
+    await page.locator("[data-ext-disable]").waitFor();
+    await page.evaluate(() => { location.hash = "#/collie"; });
+    await summary.waitFor();
+    if (screenshots) {
+      await page.fill("#super-input", "");
+      await page.locator(".toasts .toast").first().waitFor({ state: "hidden" });
+      await page.evaluate(async () => {
+        const snapshot = await (await fetch("/api/super")).json();
+        const eventStream = window.promptTestStreams.find((s) => s.path === "/api/events" && s.readyState === 1);
+        const text = [
+          "进展总览",
+          "```kpi", "卡点／待拍板 | 1 | 需确认上线范围", "进行中 | 2 | 测试与文档",
+          "排队中 | 1 | 发布校验", "已完成 | 2 | 改动已验证", "```", "",
+          "> [!WARNING]", "> 发布范围待确认。", "",
+          "| 事项 | 状态 | 下一步 |", "| --- | --- | --- |",
+          "| 订单分页 | 回归中 | 核对最后一页 |", "| 发布说明 | 待校对 | 补齐验证证据 |", "",
+          "<details>", "<summary>已完成与支撑明细</summary>", "已验证空列表和第一页。", "</details>",
+        ].join("\n");
+        const entry = { id: "e90001", role: "collie", at: new Date().toISOString(), text };
+        eventStream.emit("super", { ...snapshot, pending: [], entries: [...snapshot.entries, entry] });
+      });
+      const lastAnswer = page.locator('#super-thread .msg[data-id="e90001"]');
+      await lastAnswer.getByText("进展总览").waitFor();
+      await lastAnswer.hover();
+      await lastAnswer.getByRole("button", { name: "对比方案" }).waitFor();
+      await capture(page, "main-1440");
+    }
+  }));
+
+test("message and selection compare open isolated RichText previews", { skip: !playwright }, () =>
+  withPage({}, async (page) => {
+    const msg = page.locator("#super-thread .msg.assistant:has(.chat-quote-body p)").last();
+    await msg.hover();
+    const count = await page.locator("#super-thread .msg").count();
+    await msg.getByRole("button", { name: "对比方案" }).click({ timeout: 5000 });
+    const dialog = page.locator("dialog.prompt-result-sheet");
+    await dialog.locator(".rich-table").waitFor();
+    assert.equal(await dialog.locator(".md-table-copy").count(), 2);
+    await page.evaluate(() => {
+      window.promptCopied = [];
+      document.addEventListener("copy", () => window.promptCopied.push(document.activeElement.value));
+    });
+    await dialog.locator('[data-table-format="TSV"]').click();
+    await dialog.locator('[data-table-format="MD"]').click();
+    await dialog.getByRole("button", { name: "复制", exact: true }).click();
+    const copied = await page.evaluate(() => window.promptCopied);
+    assert.match(copied[0], /维度\t方案 A\t方案 B/);
+    assert.match(copied[1], /\| 维度 \| 方案 A \| 方案 B \|/);
+    assert.match(copied[2], /<details>/);
+    await dialog.locator(".rich-details summary").click();
+    assert.equal(await dialog.locator(".rich-details[open]").count(), 1);
+    const requests = await page.evaluate(() => window.promptTestRequests);
+    const preview = requests.find((item) => item.path === "/api/super/aside");
+    assert.match(preview.body.question, /多个备选方案/);
+    assert.ok(preview.body.quote);
+    assert.deepEqual(preview.body.history, []);
+    assert.equal(requests.filter((item) => item.path === "/api/super/say").length, 0);
+    assert.equal(await page.locator("#super-thread .msg").count(), count);
+    await dialog.getByRole("button", { name: "关闭" }).click();
+    await selectMessage(msg.locator(".chat-quote-body p").first());
+    await action(page, ".chat-quote-bar", "对比方案").click();
+    await dialog.locator(".rich-table").waitFor();
+    await dialog.getByRole("button", { name: "塞回输入框" }).click();
+    assert.match(await page.inputValue("#super-input"), /\|/);
+    const existingDraft = await page.inputValue("#super-input");
+    await msg.hover();
+    await msg.getByRole("button", { name: "对比方案" }).click();
+    await dialog.getByRole("button", { name: "直接发送" }).click();
+    await page.waitForFunction(() => window.promptTestRequests.some((r) => r.path === "/api/super/say"));
+    const sent = await page.evaluate(() => window.promptTestRequests.find((r) => r.path === "/api/super/say").body);
+    assert.match(sent.text, /方案 A/);
+    assert.equal(await page.inputValue("#super-input"), existingDraft);
+  }));
+
+function demoHooks() {
+  window.promptTestStreams = [];
+  window.promptTestRequests = [];
+  let fetcher = window.fetch;
+  Object.defineProperty(window, "fetch", {
+    configurable: true, get: () => fetcher,
+    set(fn) {
+      fetcher = (input, init) => {
+        if (init?.method === "POST" && typeof init.body === "string") {
+          window.promptTestRequests.push({ path: new URL(input, location.href).pathname, body: JSON.parse(init.body) });
+        }
+        return fn(input, init);
+      };
+    },
+  });
+  let EventSourceClass = window.EventSource;
+  Object.defineProperty(window, "EventSource", {
+    configurable: true, get: () => EventSourceClass,
+    set(Base) {
+      EventSourceClass = class extends Base {
+        constructor(url) {
+          super(url);
+          window.promptTestStreams.push(this);
+        }
+      };
+    },
+  });
+}
+
+async function externalSignal(page, type, detail) {
+  await page.evaluate(({ type, detail }) => {
+    const stream = window.promptTestStreams.find((stream) => stream.path === "/api/external/cd-2/chat" && stream.readyState === 1);
+    if (!stream) throw new Error("external stream is unavailable");
+    stream.emit(type, detail);
+  }, { type, detail });
+}
+
+test("writable external session isolates actual failures, transient retries and resends", { skip: !playwright }, () =>
+  withPage({ hash: "#/x/cd-2" }, async (page) => {
+    const failure = action(page, "#x-composer", "排查失败");
+    await action(page, "#x-composer", "总结进展").click();
+    assert.match(await page.inputValue("#x-input"), /这「一件事」/);
+    await externalSignal(page, "load-error", { retrying: true });
+    assert.equal(await failure.count(), 0);
+    await externalSignal(page, "run-error", { error: "测试失败" });
+    await failure.waitFor();
+    await page.fill("#x-input", "重新验证");
+    await page.locator("#x-input").press("Enter");
+    await failure.waitFor({ state: "hidden" });
+    await page.evaluate(() => { location.hash = "#/x/cx-7"; });
+    await page.locator("#x-thread .msg").first().waitFor();
+    assert.equal(await failure.count(), 0);
+  }));
+
+const screenshots = process.env.DUOMU_PROMPT_SCREENSHOTS;
+async function capture(page, name) {
+  if (!screenshots) return;
+  await mkdir(screenshots, { recursive: true });
+  await page.screenshot({ path: join(screenshots, name + ".png"), animations: "disabled", style: ".demo-badge { visibility: hidden }" });
+}
+
+for (const width of [1440, 1080, 960, 390]) {
+  const mobile = width === 390;
+  test(`Chromium ${width}px: composer, code and selection controls fit their view`, { skip: !playwright }, () =>
+    withPage({ width, height: mobile ? 844 : 900, mobile, hash: "#/p/w3%3Ap1" }, async (page) => {
+      const summary = action(page, "#composer", "总结进展");
+      await summary.waitFor();
+      const code = page.locator("#thread .md-code").last();
+      await code.scrollIntoViewIfNeeded();
+      const codeButton = code.locator("[data-prompt-button=code]");
+      await codeButton.waitFor();
+      const msg = page.locator("#thread .msg.assistant:has(.md-code)").last();
+      if (!mobile) await msg.hover();
+      await selectMessage(msg.locator("p").first());
+      const bar = page.locator(".chat-quote-bar:not([hidden])");
+      const compare = action(page, ".chat-quote-bar", "对比方案");
+      await compare.waitFor();
+      const geometry = await page.evaluate(() => {
+        const rect = (selector) => {
+          const { top, bottom, width, height } = document.querySelector(selector).getBoundingClientRect();
+          return { top, bottom, width, height };
+        };
+        return { viewport: innerWidth, page: document.documentElement.scrollWidth,
+          button: rect("#composer [data-prompt-button=summary]"), composer: rect("#composer .cbox"),
+          selection: rect(".chat-quote-bar"), live: rect("#live"), selectionButton: rect(".chat-quote-bar [data-prompt-button=compare]") };
+      });
+      assert.equal(geometry.page, geometry.viewport);
+      assert.equal(Math.round(geometry.button.height), mobile ? 44 : 32);
+      assert.equal(Math.round(geometry.selectionButton.height), mobile ? 44 : 32);
+      if (mobile) {
+        assert.ok(geometry.selection.bottom <= geometry.composer.top);
+        assert.ok(geometry.selection.width <= width);
+        assert.ok(geometry.selection.top >= geometry.live.bottom, JSON.stringify(geometry));
+        assert.equal(await summary.evaluate((button) => {
+          const box = button.getBoundingClientRect();
+          return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+        }), true);
+      }
+      await capture(page, `selection-${width}`);
+      if (mobile) await compare.tap();
+      else await compare.click();
+      await page.locator("dialog.prompt-result-sheet .rich-table").waitFor();
+      if (width === 1080 || mobile) await capture(page, `compare-${width}`);
+      await page.keyboard.press("Escape");
+      await page.locator("dialog.prompt-result-sheet").waitFor({ state: "hidden" });
+      await summary.click();
+      assert.match(await page.inputValue("#input"), /timeline/);
+    }));
+}
+
+test("palette stays readable in all four skins across both themes", { skip: !playwright }, () =>
+  withPage({}, async (page) => {
+    const ratios = await page.evaluate(() => {
+      const root = document.documentElement;
+      const luminance = (rgb) => rgb.slice(0, 3).map((n) => {
+        const s = n / 255;
+        return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      }).reduce((sum, n, i) => sum + n * [0.2126, 0.7152, 0.0722][i], 0);
+      const canvas = document.createElement("canvas");
+      const ctx = canvas.getContext("2d");
+      const rgb = (value) => {
+        ctx.clearRect(0, 0, 1, 1);
+        ctx.fillStyle = value;
+        ctx.fillRect(0, 0, 1, 1);
+        return [...ctx.getImageData(0, 0, 1, 1).data];
+      };
+      const results = [];
+      for (const skin of ["", "codex", "linear", "kami"]) {
+        if (skin) root.dataset.skin = skin;
+        else delete root.dataset.skin;
+        for (const theme of ["light", "dark"]) {
+          root.dataset.theme = theme;
+          const css = getComputedStyle(root);
+          const token = (name) => css.getPropertyValue(name).trim();
+          const surfaces = ["--bg", "--bg-2", "--bg-3", "--code-bg"];
+          for (const tone of ["analysis", "language", "review", "error"]) {
+            for (const surface of surfaces) {
+              const base = rgb(token(surface)), ink = rgb(token("--prompt-" + tone));
+              const text = rgb(token("--fg"));
+              const hoverBg = base.map((n, i) => 0.9 * n + 0.1 * ink[i]);
+              const hoverInk = ink.map((n, i) => 0.85 * n + 0.15 * text[i]);
+              for (const [state, fg, bg] of [["rest", ink, base], ["hover", hoverInk, hoverBg]]) {
+                const values = [luminance(fg), luminance(bg)].sort((a, b) => a - b);
+                results.push({ skin, theme, tone, surface, state, ratio: (values[1] + 0.05) / (values[0] + 0.05) });
+              }
+            }
+          }
+        }
+      }
+      return results.sort((a, b) => a.ratio - b.ratio);
+    });
+    assert.ok(ratios[0].ratio >= 4.5, JSON.stringify(ratios[0]));
+    console.log("Minimum contrast", JSON.stringify(ratios[0]));
+  }));
+
+test("main Router error stays out of the single-topic drawer", { skip: !playwright }, () =>
+  withPage({}, async (page) => {
+    const topic = page.locator("#super-thread [data-pt-open]").last();
+    await topic.click();
+    await action(page, "#run-composer", "总结进展").click();
+    assert.match(await page.inputValue("#run-input"), /这「一件事」/);
+    await page.evaluate(async () => {
+      const response = await fetch("/api/super");
+      const sup = await response.json();
+      const source = window.promptTestStreams.find((stream) => stream.path === "/api/events" && stream.readyState === 1);
+      source.emit("super", { ...sup, router: { ...sup.router, status: "idle", problem: "测试调度异常" } });
+    });
+    assert.equal(await action(page, "#run-composer", "排查失败").count(), 0);
+    await action(page, "#super-composer", "排查失败").waitFor();
+  }));
+
+test("read-only external previews can carry the result back to main without sending", { skip: !playwright }, () =>
+  withPage({ hash: "#/x/x1" }, async (page) => {
+    assert.equal(await action(page, "#x-composer", "总结进展").count(), 0);
+    await page.locator("#x-thread .msg.assistant").last().hover();
+    await action(page, "#x-thread .msg-acts", "对比方案").last().click();
+    const dialog = page.locator("dialog.prompt-result-sheet");
+    await dialog.locator(".rich-table").waitFor();
+    assert.equal(await dialog.getByRole("button", { name: "直接发送" }).count(), 0);
+    await dialog.getByRole("button", { name: "塞回主会话" }).click();
+    await page.locator("#super-input").waitFor();
+    assert.match(await page.inputValue("#super-input"), /方案 A/);
+    assert.equal(await page.evaluate(() => window.promptTestRequests.filter((r) => r.path === "/api/super/say").length), 0);
+  }));
