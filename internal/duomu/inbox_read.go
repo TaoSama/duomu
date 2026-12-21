@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"slices"
+	"sort"
 	"time"
 
 	"github.com/TaoSama/duomu/internal/extproto"
@@ -107,31 +108,100 @@ func (s *Server) inboxRead(w http.ResponseWriter, r *http.Request) {
 // read in the app as well when the extension's read-back switch is on.
 
 const (
-	extReadEvery = 30 * time.Second
-	extReadFirst = 5 * time.Second // after a start, once it has signed in
-	extReadBatch = 200             // chats a call
+	extReadBatch       = 200            // chats a call
+	extReadHotWindow   = 24 * time.Hour // recently active conversations refreshed every pass
+	extReadColdPerSync = 100            // max cold historical chats refreshed per pass (one adapter batch)
+)
+
+var (
+	extReadEvery      = 30 * time.Second
+	extReadFirst      = 5 * time.Second // after a start, once it has signed in
+	extReadSyncBudget = 15 * time.Second
 )
 
 // syncRead replays inbox item reads and asks the extension for its chats' unread counts.
+// Active/unread conversations are refreshed first every pass; cold historical
+// conversations rotate in bounded slices within extReadSyncBudget.
 func (r *extRun) syncRead(ctx context.Context) {
 	r.replayInboxItemReads(ctx)
 	if !r.man.has(capRead) || !r.running() || !r.signedIn() {
 		return
 	}
-	var chats []string
-	for _, c := range r.h.store.list(r.man.ID) {
-		if c.Kind != "doc" {
-			chats = append(chats, c.Chat)
+	r.readSyncMu.Lock()
+	defer r.readSyncMu.Unlock()
+
+	syncCtx, cancel := context.WithTimeout(ctx, extReadSyncBudget)
+	defer cancel()
+
+	now := time.Now()
+	convs := r.h.store.list(r.man.ID)
+	var hot, cold []string
+	present := make(map[string]struct{}, len(convs))
+	for _, c := range convs {
+		if c.Kind == "doc" {
+			continue
+		}
+		present[c.Chat] = struct{}{}
+		if c.Unread > 0 || c.AppUnread > 0 || c.AtMe || (!c.LastAt.IsZero() && now.Sub(c.LastAt) <= extReadHotWindow) {
+			hot = append(hot, c.Chat)
+		} else {
+			cold = append(cold, c.Chat)
 		}
 	}
+	if r.readColdAt == nil {
+		r.readColdAt = make(map[string]time.Time, len(cold))
+	} else if len(r.readColdAt) > len(present)*2+64 {
+		for chat := range r.readColdAt {
+			if _, ok := present[chat]; !ok {
+				delete(r.readColdAt, chat)
+			}
+		}
+	}
+
+	if !r.syncReadBatches(syncCtx, hot, false, now) {
+		return
+	}
+	if len(cold) == 0 || syncCtx.Err() != nil {
+		return
+	}
+	// Refresh least-recently-checked cold conversations first (never-checked first,
+	// preserving LastAt DESC order on ties).
+	sort.SliceStable(cold, func(i, j int) bool {
+		return r.readColdAt[cold[i]].Before(r.readColdAt[cold[j]])
+	})
+	if len(cold) > extReadColdPerSync {
+		cold = cold[:extReadColdPerSync]
+	}
+	r.syncReadBatches(syncCtx, cold, true, now)
+}
+
+func (r *extRun) syncReadBatches(ctx context.Context, chats []string, trackCold bool, now time.Time) bool {
 	for part := range slices.Chunk(chats, extReadBatch) {
+		if ctx.Err() != nil {
+			return false
+		}
 		var res extproto.ReadStates
 		if err := r.call(ctx, extproto.MReadState, extproto.ReadChats{Contribution: r.man.Contributes.Connector.ID, Chats: part}, &res); err != nil {
 			log.Printf("ext %s: read state: %v", r.man.ID, err)
-			return
+			return false
 		}
 		r.h.store.appRead(r.man.ID, res.Chats)
+		if trackCold {
+			for _, chat := range part {
+				r.readColdAt[chat] = now
+			}
+		}
 	}
+	return true
+}
+
+func (r *extRun) syncReadChats(ctx context.Context, chats []string) {
+	if !r.man.has(capRead) || !r.running() || !r.signedIn() || len(chats) == 0 {
+		return
+	}
+	r.readSyncMu.Lock()
+	defer r.readSyncMu.Unlock()
+	r.syncReadBatches(ctx, chats, false, time.Now())
 }
 
 // signedIn: its last status was ok; signed out, there is nothing to ask.
@@ -261,5 +331,5 @@ func (r *extRun) markRead(chats []string, maxUnread map[string]int) {
 			log.Printf("ext %s: marked %d read, %d not: %v", r.man.ID, len(res.Marked), len(res.Failed), res.Failed)
 		}
 	}
-	r.syncRead(ctx)
+	r.syncReadChats(ctx, chats)
 }

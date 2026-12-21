@@ -1,0 +1,257 @@
+package duomu
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/TaoSama/duomu/internal/extproto"
+)
+
+func TestExtSyncReadPrioritizesHotAndCapsColdBatch(t *testing.T) {
+	_, host, _ := newExtTestHub(t)
+	manifest := fakeManifest(larkxID, "receive")
+	manifest.Contributes.Connector.Capabilities = append(manifest.Contributes.Connector.Capabilities, capRead)
+
+	hubConn, connectorConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = hubConn.Close()
+		_ = connectorConn.Close()
+	})
+
+	var mu sync.Mutex
+	var batches [][]string
+	client := extproto.NewPeer(hubConn, hubConn, "h", nil, nil)
+	connector := extproto.NewPeer(connectorConn, connectorConn, "p", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		if method != extproto.MReadState {
+			return struct{}{}, nil
+		}
+		var req extproto.ReadChats
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		batches = append(batches, append([]string(nil), req.Chats...))
+		mu.Unlock()
+		out := make(map[string]extproto.ChatRead, len(req.Chats))
+		for _, c := range req.Chats {
+			out[c] = extproto.ChatRead{Unread: 0}
+		}
+		return extproto.ReadStates{Chats: out}, nil
+	}, nil)
+	go client.Serve(t.Context())
+	go connector.Serve(t.Context())
+
+	run := &extRun{
+		h:      host,
+		man:    manifest,
+		peer:   client,
+		proc:   extProcState{State: extRunning},
+		status: extproto.Status{State: extproto.StateOK},
+	}
+	host.mu.Lock()
+	host.cat[larkxID] = manifest
+	host.runs[larkxID] = run
+	host.mu.Unlock()
+
+	now := time.Now()
+	old := now.Add(-7 * 24 * time.Hour)
+	// Seed 5 hot chats (recent or unread) and 450 cold historical chats.
+	for i := 0; i < 5; i++ {
+		chat := fmt.Sprintf("1000%d", i)
+		c := &InboxConv{
+			ID:     convID(larkxID, chat),
+			Ext:    larkxID,
+			Chat:   chat,
+			Kind:   "group",
+			Unread: 1,
+			LastAt: now.Add(-time.Duration(i) * time.Minute),
+		}
+		host.store.mu.Lock()
+		host.store.convs[c.ID] = c
+		host.store.putConvLocked(c)
+		host.store.mu.Unlock()
+	}
+	for i := 0; i < 450; i++ {
+		chat := fmt.Sprintf("200%04d", i)
+		c := &InboxConv{
+			ID:     convID(larkxID, chat),
+			Ext:    larkxID,
+			Chat:   chat,
+			Kind:   "group",
+			Unread: 0,
+			LastAt: old.Add(-time.Duration(i) * time.Minute),
+		}
+		host.store.mu.Lock()
+		host.store.convs[c.ID] = c
+		host.store.putConvLocked(c)
+		host.store.mu.Unlock()
+	}
+
+	// Single syncRead pass must prioritize all 5 hot chats first and cap cold scanning.
+	run.syncRead(t.Context())
+
+	mu.Lock()
+	gotBatches := append([][]string(nil), batches...)
+	mu.Unlock()
+
+	totalQueried := 0
+	for _, b := range gotBatches {
+		totalQueried += len(b)
+	}
+	if len(gotBatches) == 0 {
+		t.Fatal("expected at least one read-state batch")
+	}
+	if totalQueried > 250 {
+		t.Fatalf("single syncRead scanned %d chats across %d batches (want bounded cold slice <= 250)", totalQueried, len(gotBatches))
+	}
+	firstSet := make(map[string]bool, len(gotBatches[0]))
+	for _, c := range gotBatches[0] {
+		firstSet[c] = true
+	}
+	for i := 0; i < 5; i++ {
+		hot := fmt.Sprintf("1000%d", i)
+		if !firstSet[hot] {
+			t.Fatalf("hot chat %s missing from first batch (size=%d)", hot, len(gotBatches[0]))
+		}
+	}
+
+	// Subsequent passes rotate through the remaining cold chats until all 450 are covered.
+	seenCold := map[string]bool{}
+	recordCold := func(bs [][]string) {
+		for _, b := range bs {
+			for _, c := range b {
+				if len(c) == 7 && c[:3] == "200" {
+					seenCold[c] = true
+				}
+			}
+		}
+	}
+	recordCold(gotBatches)
+	for pass := 0; pass < 8 && len(seenCold) < 450; pass++ {
+		mu.Lock()
+		batches = nil
+		mu.Unlock()
+		run.syncRead(t.Context())
+		mu.Lock()
+		recordCold(batches)
+		mu.Unlock()
+	}
+	if len(seenCold) != 450 {
+		t.Fatalf("cold rotation covered %d/450 cold chats across passes", len(seenCold))
+	}
+}
+
+func TestExtHousekeepStatusNotBlockedBySlowSyncRead(t *testing.T) {
+	_, host, _ := newExtTestHub(t)
+	manifest := fakeManifest(larkxID, "receive")
+	manifest.Contributes.Connector.Capabilities = append(manifest.Contributes.Connector.Capabilities, capRead)
+
+	hubConn, connectorConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = hubConn.Close()
+		_ = connectorConn.Close()
+	})
+
+	readEntered := make(chan struct{}, 1)
+	readGate := make(chan struct{})
+	releaseRead := sync.OnceFunc(func() { close(readGate) })
+	t.Cleanup(releaseRead)
+
+	var statusCalls atomic.Int32
+	client := extproto.NewPeer(hubConn, hubConn, "h", nil, nil)
+	connector := extproto.NewPeer(connectorConn, connectorConn, "p", func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+		switch method {
+		case extproto.MReadState:
+			select {
+			case readEntered <- struct{}{}:
+			default:
+			}
+			select {
+			case <-readGate:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return extproto.ReadStates{Chats: map[string]extproto.ChatRead{}}, nil
+		case extproto.MStatus:
+			statusCalls.Add(1)
+			return extproto.Status{State: extproto.StateOK}, nil
+		default:
+			return struct{}{}, nil
+		}
+	}, nil)
+	go client.Serve(t.Context())
+	go connector.Serve(t.Context())
+
+	run := &extRun{
+		h:      host,
+		man:    manifest,
+		peer:   client,
+		pull:   make(chan struct{}, 1),
+		proc:   extProcState{State: extRunning},
+		status: extproto.Status{State: extproto.StateOK},
+	}
+	host.mu.Lock()
+	host.cat[larkxID] = manifest
+	host.runs[larkxID] = run
+	host.mu.Unlock()
+
+	c := &InboxConv{
+		ID:     convID(larkxID, "12345"),
+		Ext:    larkxID,
+		Chat:   "12345",
+		Kind:   "group",
+		Unread: 1,
+		LastAt: time.Now(),
+	}
+	host.store.mu.Lock()
+	host.store.convs[c.ID] = c
+	host.store.putConvLocked(c)
+	host.store.mu.Unlock()
+
+	origFirst := extReadFirst
+	origReadEvery := extReadEvery
+	origStatusEvery := extStatusEvery
+	extReadFirst = 15 * time.Millisecond
+	extReadEvery = 500 * time.Millisecond
+	extStatusEvery = 30 * time.Millisecond
+	t.Cleanup(func() {
+		extReadFirst = origFirst
+		extReadEvery = origReadEvery
+		extStatusEvery = origStatusEvery
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		run.housekeep(ctx, client)
+	}()
+	t.Cleanup(func() {
+		releaseRead()
+		cancel()
+		<-done
+	})
+
+	select {
+	case <-readEntered:
+	case <-time.After(time.Second):
+		t.Fatal("housekeep did not start syncRead")
+	}
+
+	// While syncRead is stalled on readGate, status ticks must continue unimpeded.
+	before := statusCalls.Load()
+	deadline := time.After(400 * time.Millisecond)
+	for statusCalls.Load() <= before {
+		select {
+		case <-deadline:
+			t.Fatalf("slow syncRead blocked housekeep status refresh (statusCalls=%d)", statusCalls.Load())
+		case <-time.After(15 * time.Millisecond):
+		}
+	}
+}

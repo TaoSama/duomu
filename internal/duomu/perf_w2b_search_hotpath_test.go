@@ -1,0 +1,165 @@
+package duomu
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/klauspost/compress/zstd"
+)
+
+func TestSearchSessionsDoesNotBlockOnSlowRemoteHerdr(t *testing.T) {
+	srv, sp := newTestSessionSearchServer(t)
+	f := newFakeHerdr(t)
+	h := newHerdr("", "hub", t.TempDir())
+	h.local.conn.dial = f.dial
+	srv.herdr = h
+
+	var slowDials atomic.Int32
+	addOnlineRemoteMachine(srv.herdr, "slow-peer", t.TempDir(), func(ctx context.Context) (net.Conn, error) {
+		slowDials.Add(1)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+
+	// Seed one already-indexed session in SQLite.
+	now := time.Now()
+	p := writeTempJSONL(t, "indexed.jsonl", []string{
+		fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":"preindexed_fast_path_token_42"}}`, now.UTC().Format(time.RFC3339)),
+	})
+	idx := srv.getSessionIndexer()
+	cand := sessionIndexCandidate{
+		SessionKey: "local:claude:sess-fast",
+		Kind:       "claude",
+		SessionID:  "sess-fast",
+		SourceType: "history",
+		HistoryID:  "h-fast",
+		Title:      "Fast Indexed Session",
+		Cwd:        "/tmp/project-fast",
+		Path:       p,
+		Format:     "claude",
+		Ordinary:   true,
+		LastAt:     now.UnixMilli(),
+	}
+	if n, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false); err != nil || n == 0 {
+		t.Fatalf("seed index: n=%d err=%v", n, err)
+	}
+
+	// Both opening the panel (empty query) and querying an already-indexed term
+	// must return immediately without waiting on slow remote nodes.
+	for _, q := range []string{"", "preindexed_fast_path_token_42"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		start := time.Now()
+		res, err := srv.SearchSessions(ctx, sessionSearchRequest{Query: q})
+		elapsed := time.Since(start)
+		cancel()
+		if err != nil {
+			t.Fatalf("SearchSessions(q=%q) failed after %v: %v", q, elapsed, err)
+		}
+		if elapsed > 250*time.Millisecond {
+			t.Fatalf("SearchSessions(q=%q) took %v (blocked on discovery/remote herdr)", q, elapsed)
+		}
+		if q != "" && len(res.Results) != 1 {
+			t.Fatalf("SearchSessions(q=%q) hits = %d, want 1", q, len(res.Results))
+		}
+	}
+	if dials := slowDials.Load(); dials != 0 {
+		t.Fatalf("SearchSessions dialed unrelated remote machine %d times (want 0)", dials)
+	}
+}
+
+func TestCompressedCodexYieldDoesNotSkipTail(t *testing.T) {
+	srv, sp := newTestSessionSearchServer(t)
+	idx := srv.getSessionIndexer()
+
+	zstPath := filepath.Join(t.TempDir(), "rollout-2026-12-21T00-00-00-sess-zst.jsonl.zst")
+	f, err := os.Create(zstPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw, err := zstd.NewWriter(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	for i := 0; i < 40; i++ {
+		line := fmt.Sprintf(`{"type":"response_item","timestamp":%q,"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"compressed_turn_%02d"}]}}`, now, i)
+		if _, err := zw.Write([]byte(line + "\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tailLine := fmt.Sprintf(`{"type":"response_item","timestamp":%q,"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"compressed_tail_unique_marker_99"}]}}`, now)
+	if _, err := zw.Write([]byte(tailLine + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	cand := sessionIndexCandidate{
+		SessionKey: "local:codex:sess-zst",
+		Kind:       "codex",
+		SessionID:  "sess-zst",
+		SourceType: "history",
+		HistoryID:  "h-zst",
+		Title:      "Compressed Codex Session",
+		Cwd:        "/tmp/project-zst",
+		Path:       zstPath,
+		Format:     "codex",
+		Ordinary:   true,
+		LastAt:     time.Now().UnixMilli(),
+	}
+
+	// Simulate first pass yielding after committing a partial batch (positive offset).
+	// Hold foreground busy so indexSessionCandidate yields mid-scan with positive reachedOffset.
+	_, err = idx.indexSessionCandidate(context.Background(), sp.db, cand, time.Nanosecond, false)
+	if err != errSessionIndexYielded {
+		t.Fatalf("first compressed pass err = %v, want errSessionIndexYielded", err)
+	}
+
+	// Second pass with full budget must NOT treat the yielded compressed file as up-to-date.
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false); err != nil {
+		t.Fatalf("second compressed pass err = %v", err)
+	}
+
+	res, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "compressed_tail_unique_marker_99"})
+	if err != nil {
+		t.Fatalf("SearchSessions compressed tail: %v", err)
+	}
+	if len(res.Results) != 1 {
+		t.Fatalf("compressed codex tail skipped after yield: got %d hits, want 1", len(res.Results))
+	}
+}
+
+func TestSearchScopedDoesNotBlockThreeSecondsOnSlowBackfill(t *testing.T) {
+	_, sp := newTestSessionSearchServer(t)
+	sp.mu.Lock()
+	sp.addEntryLocked("user", mainThread, "already_indexed_fast_entry_77", "", "")
+	sp.mu.Unlock()
+	sp.syncPendingSearchDocs()
+
+	// Simulate a slow cold backfill still in progress.
+	stalled := make(chan struct{})
+	sp.searchBackfillFirstDone = stalled
+
+	start := time.Now()
+	res, err := sp.SearchScoped(mainThread, "already_indexed_fast_entry_77", 10, searchScopeChat, "")
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("SearchScoped: %v", err)
+	}
+	if len(res.Results) != 1 {
+		t.Fatalf("SearchScoped hits = %d, want 1", len(res.Results))
+	}
+	if elapsed > 400*time.Millisecond {
+		t.Fatalf("SearchScoped blocked %v waiting on slow cold backfill (want <400ms)", elapsed)
+	}
+}

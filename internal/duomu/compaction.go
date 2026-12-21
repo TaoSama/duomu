@@ -133,41 +133,90 @@ func screenWorking(kind, screen string) bool {
 	return false
 }
 
+const maxCompactionReadsPerMachine = 4
+
 // markCompacting reads the screen before routing messages or settling turns,
 // catching both compaction and active turns that herdr reports as done/idle.
+// Panes already confirmed clean within dialogCheckTTL are skipped, and reads
+// are bounded per machine to avoid tunnel fanout bursts.
 func (sp *Super) markCompacting(ctx context.Context, live map[string]liveAgent) {
-	var candidates []string
+	type candidate struct {
+		name      string
+		agent     liveAgent
+		wasComp   bool
+		askGen    uint64
+	}
+	var candidates []candidate
+	h := sp.s.herdr
 	sp.mu.Lock()
 	for name, a := range live {
 		if a.stillStarting() || !canCompact(a.Kind, a.Status) {
 			continue
 		}
 		w := sp.st.Workers[name]
-		if name == routerName || (w != nil && (!w.Ended || (!w.Stopped && w.Status == "gone" && w.PaneID == a.Pane))) {
-			candidates = append(candidates, name)
+		if name != routerName && (w == nil || (w.Ended && (w.Stopped || w.Status != "gone" || w.PaneID != a.Pane))) {
+			continue
 		}
+		wasComp := w != nil && w.compacting
+		candidates = append(candidates, candidate{name: name, agent: a, wasComp: wasComp})
 	}
 	sp.mu.Unlock()
+
+	filtered := candidates[:0]
+	for _, c := range candidates {
+		if !c.wasComp {
+			if (c.agent.Status == "idle" || c.agent.Status == "done" || c.agent.Status == "unknown") &&
+				h.hasFreshCleanDialogCheck(c.agent.Pane, c.agent.Status) {
+				continue
+			}
+			if h.hasFreshCleanCompactCheck(c.agent.Pane, c.agent.Status) {
+				continue
+			}
+		}
+		c.askGen = h.askGeneration(c.agent.Pane)
+		filtered = append(filtered, c)
+	}
+	if len(filtered) == 0 {
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	type override struct {
 		name   string
 		status string
 	}
+	sems := make(map[string]chan struct{})
+	for _, c := range filtered {
+		m := machineOf(c.agent.Pane)
+		if _, ok := sems[m]; !ok {
+			sems[m] = make(chan struct{}, maxCompactionReadsPerMachine)
+		}
+	}
 	var reads sync.WaitGroup
-	detected := make(chan override, len(candidates))
-	for _, name := range candidates {
-		a := live[name]
+	detected := make(chan override, len(filtered))
+	for _, c := range filtered {
+		sem := sems[machineOf(c.agent.Pane)]
 		reads.Go(func() {
-			screen, err := sp.s.herdr.Read(ctx, a.Pane, "detection", "text", 0)
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			screen, err := h.Read(ctx, c.agent.Pane, "detection", "text", 0)
 			if err != nil {
 				return
 			}
 			switch {
-			case screenCompacting(a.Kind, screen.Text):
-				detected <- override{name, compacting}
-			case (a.Status == "done" || a.Status == "idle" || a.Status == "unknown") && screenWorking(a.Kind, screen.Text):
-				detected <- override{name, "working"}
+			case screenCompacting(c.agent.Kind, screen.Text):
+				h.clearCompactCheck(c.agent.Pane)
+				detected <- override{c.name, compacting}
+			case (c.agent.Status == "done" || c.agent.Status == "idle" || c.agent.Status == "unknown") && screenWorking(c.agent.Kind, screen.Text):
+				h.clearCompactCheck(c.agent.Pane)
+				detected <- override{c.name, "working"}
+			default:
+				h.recordCleanCompactCheck(c.agent.Pane, c.agent.Status, c.askGen)
 			}
 		})
 	}

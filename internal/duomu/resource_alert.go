@@ -30,6 +30,10 @@ func (st *machineResourceState) criticalVisibleAt(now time.Time, staleTTL time.D
 }
 
 func (sp *Super) resourceAlertViews(now time.Time) []resourceAlertView {
+	return sp.resourceAlertViewsCtx(context.Background(), now)
+}
+
+func (sp *Super) resourceAlertViewsCtx(ctx context.Context, now time.Time) []resourceAlertView {
 	if sp == nil {
 		return []resourceAlertView{}
 	}
@@ -62,7 +66,7 @@ func (sp *Super) resourceAlertViews(now time.Time) []resourceAlertView {
 	items = append(items, sp.cacheAlertViews(now)...)
 	items = append(items, sp.smallModelAlertViews(now)...)
 	sortResourceAlerts(items)
-	sp.applyResourceAlertDismissals(items)
+	sp.applyResourceAlertDismissalsCtx(ctx, items)
 	return items
 }
 

@@ -363,16 +363,20 @@ func (s *Server) superStateWindow(ctx context.Context, startup, allWorkers bool)
 	if ctx.Err() == nil {
 		s.sup.refreshRouterView()
 	}
-	return s.superStateSnapshot(startup, allWorkers, nil)
+	return s.superStateSnapshotCtx(ctx, startup, allWorkers, nil)
 }
 
 func (s *Server) superStateSnapshot(startup, allWorkers bool, res *routerListResult) superView {
+	return s.superStateSnapshotCtx(context.Background(), startup, allWorkers, res)
+}
+
+func (s *Server) superStateSnapshotCtx(ctx context.Context, startup, allWorkers bool, res *routerListResult) superView {
 	sp := s.sup
 	wb := s.workbenchOn() // before sp.mu: an extension's setting may ask where Collie runs
 	promptButtons := s.ext.featureOn(featurePromptButtons)
 	inboxPend := s.inboxPending()
 	extLinks := s.ext.larkLinkStates(time.Now())
-	resourceAlerts := sp.resourceAlertViews(time.Now())
+	resourceAlerts := sp.resourceAlertViewsCtx(ctx, time.Now())
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	now := time.Now()
@@ -462,8 +466,7 @@ func (s *Server) superStateSnapshot(startup, allWorkers bool, res *routerListRes
 	v.LateReceipts = sp.lateReceiptViewsLocked(time.Now(), machines)
 	v.LateSummaries = sp.lateSummaryViewsLocked(time.Now(), machines)
 	v.Read = sp.mainRead
-	v.Pending = sp.pendingLocked(now)
-	v.OtherPending = sp.pendingForScopeLocked(now, false)
+	v.Pending, v.OtherPending = sp.pendingBothScopesLocked(now)
 	if v.Pending == nil {
 		v.Pending = []PendingItem{}
 	}
@@ -576,17 +579,21 @@ func buildSuperActivity(entries []*Entry, leaders []leaderView) superActivity {
 }
 
 func (s *Server) superCompactState(allWorkers bool) superCompactView {
+	return s.superCompactStateCtx(context.Background(), allWorkers)
+}
+
+func (s *Server) superCompactStateCtx(ctx context.Context, allWorkers bool) superCompactView {
 	sp := s.sup
 	wb := s.workbenchOn() // before sp.mu: an extension's setting may ask where Collie runs
 	promptButtons := s.ext.featureOn(featurePromptButtons)
 	inboxPend := s.inboxPending()
 	extLinks := s.ext.larkLinkStates(time.Now())
-	resourceAlerts := sp.resourceAlertViews(time.Now())
+	resourceAlerts := sp.resourceAlertViewsCtx(ctx, time.Now())
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	now := time.Now()
 	leaders := sp.leaderViewsLocked()
-	pending := sp.pendingLocked(now)
+	pending, otherPending := sp.pendingBothScopesLocked(now)
 	if pending == nil {
 		pending = []PendingItem{}
 	}
@@ -595,7 +602,7 @@ func (s *Server) superCompactState(allWorkers bool) superCompactView {
 	return superCompactView{
 		Leaders:             leaders,
 		Pending:             pending,
-		OtherPending:        sp.pendingForScopeLocked(now, false),
+		OtherPending:        otherPending,
 		InboxPending:        inboxPend,
 		ExtLinks:            extLinks,
 		Workers:             workers,

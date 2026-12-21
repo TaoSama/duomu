@@ -476,7 +476,17 @@ func (h *Herdr) watchOnce(ctx context.Context, m *Machine) error {
 }
 
 // listsChanged tells the state streams that a computer's lists changed.
-func (h *Herdr) listsChanged() { h.listWake.wake("") }
+func (h *Herdr) listsChanged() {
+	h.listsSeq.Add(1)
+	h.listWake.wake("")
+}
+
+func (h *Herdr) listsVersion() uint64 {
+	if h == nil {
+		return 0
+	}
+	return h.listsSeq.Load()
+}
 
 // listsUpdates gets a value when any computer's lists change; stop ends it.
 func (h *Herdr) listsUpdates() (updates <-chan struct{}, stop func()) {

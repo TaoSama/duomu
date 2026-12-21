@@ -355,29 +355,135 @@ func (sp *Super) pendingLocked(now time.Time) []PendingItem {
 	return sp.pendingForScopeLocked(now, true)
 }
 
-func (sp *Super) pendingForScopeLocked(now time.Time, main bool) []PendingItem {
-	var out []PendingItem
-	seen := map[string]bool{}
+type indexedQuote struct {
+	idx   int
+	entry *Entry
+}
+
+func (sp *Super) pendingIndexesLocked() (map[string][]indexedQuote, map[string]*TaskFollowup) {
+	var quotes map[string][]indexedQuote
 	for i, e := range sp.st.Entries {
-		if isMainThread(e.Thread) == main && !sp.st.isDeferred(e.ID) && sp.waitsLocked(i, now) {
-			out = append(out, sp.pendingItemLocked(e))
-			seen[e.ID] = true
+		if id := chatQuote(e); id != "" {
+			if quotes == nil {
+				quotes = make(map[string][]indexedQuote)
+			}
+			quotes[id] = append(quotes[id], indexedQuote{idx: i, entry: e})
 		}
 	}
-	var held []PendingItem
-	var quoted map[string][]*Entry
-	if len(sp.st.Held) > 0 {
-		quoted = sp.quotesLocked()
+	var tasks map[string]*TaskFollowup
+	if len(sp.st.TaskFollowups) > 0 {
+		tasks = make(map[string]*TaskFollowup, len(sp.st.TaskFollowups))
+		for _, task := range sp.st.TaskFollowups {
+			if task.Decision != "" {
+				if _, exists := tasks[task.Decision]; !exists {
+					tasks[task.Decision] = task
+				}
+			}
+			for _, past := range task.PastDecisions {
+				if past != "" {
+					if _, exists := tasks[past]; !exists {
+						tasks[past] = task
+					}
+				}
+			}
+		}
 	}
-	for _, id := range sp.st.Held {
-		if sp.st.isDeferred(id) || seen[id] {
+	return quotes, tasks
+}
+
+func decisionReplyIndexed(prompt *Entry, minIdx int, replies []indexedQuote) *Entry {
+	if len(replies) == 0 {
+		return nil
+	}
+	options := cleanOptions(prompt.Options)
+	for _, r := range replies {
+		if r.idx <= minIdx {
 			continue
 		}
-		if e := sp.heldEntryLocked(id); e != nil && isMainThread(e.Thread) == main && sp.heldWaitsLocked(e, now, quoted) {
-			held = append(held, sp.pendingItemLocked(e))
+		reply := r.entry
+		if len(options) == 0 || (reply.Answer && prompt.Tone != "leader-decision") || slices.Contains(options, strings.TrimSpace(reply.Text)) {
+			return reply
 		}
 	}
-	return append(held, out...)
+	return nil
+}
+
+func (sp *Super) waitsIndexedLocked(i int, now time.Time, quotes map[string][]indexedQuote, tasks map[string]*TaskFollowup) bool {
+	e := sp.st.Entries[i]
+	if e.Tone == dreamSkillCard {
+		status, _, err := sp.dreamSkillOutcomeLocked(e.ID)
+		return err != nil || status == decisionOpen
+	}
+	if e.Tone == "leader-decision" {
+		return sp.leaderDecisionPendingLocked(e)
+	}
+	if !askEntry(e) || sp.st.Dismissed[e.ID] || (!sp.st.isDeferred(e.ID) && askExpired(e, now)) || e.AutoPick != nil && e.AutoPick.State == autoPickFired {
+		return false
+	}
+	return !tasks[e.ID].settledDecision(e.ID) && decisionReplyIndexed(e, i, quotes[e.ID]) == nil
+}
+
+func (sp *Super) heldWaitsIndexedLocked(e *Entry, now time.Time, quotes map[string][]indexedQuote, tasks map[string]*TaskFollowup) bool {
+	if e.Tone == dreamSkillCard {
+		status, _, err := sp.dreamSkillOutcomeLocked(e.ID)
+		return err != nil || status == decisionOpen
+	}
+	if e.Tone == "leader-decision" {
+		return sp.leaderDecisionPendingLocked(e)
+	}
+	return !sp.st.Dismissed[e.ID] && (sp.st.isDeferred(e.ID) || !askExpired(e, now)) &&
+		decisionReplyIndexed(e, -1, quotes[e.ID]) == nil &&
+		!(e.AutoPick != nil && e.AutoPick.State == autoPickFired) &&
+		!tasks[e.ID].settledDecision(e.ID)
+}
+
+func (sp *Super) pendingBothScopesLocked(now time.Time) (mainItems, otherItems []PendingItem) {
+	quotes, tasks := sp.pendingIndexesLocked()
+	var mainOut, otherOut []PendingItem
+	seenMain := map[string]bool{}
+	seenOther := map[string]bool{}
+	for i, e := range sp.st.Entries {
+		if sp.st.isDeferred(e.ID) || !sp.waitsIndexedLocked(i, now, quotes, tasks) {
+			continue
+		}
+		item := sp.pendingItemLocked(e)
+		if isMainThread(e.Thread) {
+			mainOut = append(mainOut, item)
+			seenMain[e.ID] = true
+		} else {
+			otherOut = append(otherOut, item)
+			seenOther[e.ID] = true
+		}
+	}
+	var heldMain, heldOther []PendingItem
+	for _, id := range sp.st.Held {
+		if sp.st.isDeferred(id) {
+			continue
+		}
+		if e := sp.heldEntryLocked(id); e != nil {
+			isMain := isMainThread(e.Thread)
+			if isMain && seenMain[id] || !isMain && seenOther[id] {
+				continue
+			}
+			if sp.heldWaitsIndexedLocked(e, now, quotes, tasks) {
+				item := sp.pendingItemLocked(e)
+				if isMain {
+					heldMain = append(heldMain, item)
+				} else {
+					heldOther = append(heldOther, item)
+				}
+			}
+		}
+	}
+	return append(heldMain, mainOut...), append(heldOther, otherOut...)
+}
+
+func (sp *Super) pendingForScopeLocked(now time.Time, main bool) []PendingItem {
+	mainItems, otherItems := sp.pendingBothScopesLocked(now)
+	if main {
+		return mainItems
+	}
+	return otherItems
 }
 
 func (sp *Super) pendingItemLocked(e *Entry) PendingItem {

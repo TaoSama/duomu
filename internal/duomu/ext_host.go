@@ -23,7 +23,6 @@ import (
 
 const (
 	extRedialWait    = 10 * time.Second
-	extStatusEvery   = time.Minute
 	extArchiveEvery  = 10 * time.Minute
 	extArchiveRetry  = time.Second
 	extInterestEvery = 30 * time.Second
@@ -31,6 +30,8 @@ const (
 	extLoginWait     = 50 * time.Second // under the reverse proxy's 60 s: a slow first step is retried by the page
 	extViewLogs      = 12
 )
+
+var extStatusEvery = time.Minute
 
 // ExtSetting is what you chose for one extension (kv "ext_settings").
 type ExtSetting struct {
@@ -125,6 +126,8 @@ type extRun struct {
 	dialErr           string
 	pull              chan struct{}
 	pulling           sync.Mutex
+	readSyncMu        sync.Mutex
+	readColdAt        map[string]time.Time
 }
 
 func newExtHost(s *Server, sp *Super, home string) *extHost {
@@ -552,16 +555,37 @@ func (r *extRun) session(ctx context.Context) error {
 
 // housekeep: status now and then, the archive when told and as a fallback,
 // interest and read state for extensions that want them, and sends still pending.
+// Read-state syncing runs on its own goroutine so slow remote chat batches never
+// stall status refreshes, pending retries, or archive pulls.
 func (r *extRun) housekeep(ctx context.Context, peer *extproto.Peer) {
 	status := time.NewTicker(extStatusEvery)
 	archive := time.NewTicker(extArchiveEvery)
 	interest := time.NewTicker(extInterestEvery)
-	read := time.NewTicker(extReadEvery)
-	defer read.Stop()
-	firstRead := time.After(extReadFirst)
 	defer status.Stop()
 	defer archive.Stop()
 	defer interest.Stop()
+
+	var readWG sync.WaitGroup
+	readWG.Add(1)
+	go func() {
+		defer readWG.Done()
+		read := time.NewTicker(extReadEvery)
+		defer read.Stop()
+		firstRead := time.After(extReadFirst)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-firstRead:
+				firstRead = nil
+				r.syncRead(ctx)
+			case <-read.C:
+				r.syncRead(ctx)
+			}
+		}
+	}()
+	defer readWG.Wait()
+
 	var retryArchive <-chan time.Time
 	for {
 		select {
@@ -577,10 +601,6 @@ func (r *extRun) housekeep(ctx context.Context, peer *extproto.Peer) {
 			r.signalPull()
 		case <-interest.C:
 			r.sendInterest(ctx)
-		case <-firstRead:
-			r.syncRead(ctx)
-		case <-read.C:
-			r.syncRead(ctx)
 		case <-r.pull:
 			if r.man.has(capArchive) && r.running() {
 				if r.pullArchive(ctx) {

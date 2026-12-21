@@ -23,6 +23,7 @@ DOC_CHAT = "doc:"  # a document's comments are a chat of their own
 MEDIA_MOST = 20 << 20
 CHAT_TOPICS = 3  # Chat.ChatMode THREAD_V2: a topic group, whose unread count is new topics
 CHAT_STATE_TTL = 120  # seconds: refresh mute/fold/chat-mode state faster than display names
+AT_CHATS_TTL = 10.0  # seconds: share account-level unread @ snapshot across batches in one read sync
 READ_BATCH = 100
 CHATTER_BATCH = 50
 AT_ALL = "all"  # the user id of an @所有人
@@ -102,17 +103,33 @@ class FeishuConversations:
 
     def at_chats(self):
         """The chats of the unread messages that @-mention you or everyone, as Feishu keeps them
-        (cards too), the newest hundred: their chats looked up once a message."""
-        ids = [str(i) for i in (self.client.api("messages.PullUnreadAtMessageIdsRequest", {}) or {}).get("messageIds") or []]
-        unknown = [i for i in ids if i not in self.msg_chat]
+        (cards too), the newest hundred: their chats looked up once a message.
+
+        Cached briefly per (client, me) so multi-batch read-state syncs reuse one account-level lookup.
+        """
+        with self._mu:
+            client, me = self.client, getattr(self, "me", "")
+            cached = getattr(self, "_at_chats_cache", None)
+            if (cached is not None and time.monotonic() < cached[0]
+                    and cached[1] is client and cached[2] == me):
+                return set(cached[3])
+        if client is None:
+            return set()
+        ids = [str(i) for i in (client.api("messages.PullUnreadAtMessageIdsRequest", {}) or {}).get("messageIds") or []]
+        with self._mu:
+            unknown = [i for i in ids if i not in self.msg_chat]
         for i in range(0, len(unknown), READ_BATCH):
-            got = (self.client.api("messages.PullMessagesByIdsRequest", {"messageIds": unknown[i:i + READ_BATCH]}) or {}).get("messages") or {}
+            got = (client.api("messages.PullMessagesByIdsRequest", {"messageIds": unknown[i:i + READ_BATCH]}) or {}).get("messages") or {}
             with self._mu:
                 for mid, m in got.items():
                     self.msg_chat[str(mid)] = str(m.get("chatId") or "")
                 while len(self.msg_chat) > RECENT_MOST:
                     self.msg_chat.popitem(last=False)
-        return {self.msg_chat.get(i) for i in ids} - {"", None}
+        with self._mu:
+            result = {self.msg_chat.get(i) for i in ids} - {"", None}
+            if self.client is client and getattr(self, "me", "") == me:
+                self._at_chats_cache = (time.monotonic() + AT_CHATS_TTL, client, me, frozenset(result))
+            return result
 
     def mark_read(self, chats, max_unread=None):
         """Marks chats read up to their last message, as opening them in Feishu does. Topic groups keep
@@ -157,6 +174,8 @@ class FeishuConversations:
             confirmed = result.get("chats", {}).get(chat, {}).get("readPosition")
         if confirmed is None or int(confirmed) < position:
             raise ValueError("飞书没有确认已读位置 %d" % position)
+        with self._mu:
+            self._at_chats_cache = None
         self.history.invalidate(chat)
         self.native_inbox.invalidate(chat)
 

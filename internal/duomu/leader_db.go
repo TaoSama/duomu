@@ -94,6 +94,19 @@ type leaderBook struct {
 	recheckAt map[string]time.Time
 	observeAt time.Time
 	observing map[string]bool
+
+	rev          uint64
+	viewsValid   bool
+	viewsRev     uint64
+	viewsMapPtr  uintptr
+	viewsRunLen  int
+	viewsPinAuto uint64
+	viewsCache   []leaderView
+	countsValid  bool
+	countsRev    uint64
+	countsMapPtr uintptr
+	countsRunLen int
+	countsCache  map[string]leaderChildCounts
 }
 
 func loadLeaderBook(db *sql.DB) (leaderBook, error) {
@@ -173,6 +186,7 @@ func (sp *Super) saveLeaderLocked(run *leaderRun, op *leaderOp, entries ...*Entr
 	if run != nil {
 		previous := sp.leaders.runs[run.ID]
 		sp.leaders.runs[run.ID] = *run
+		sp.leaders.rev++
 		if run.State != "uncertain" {
 			delete(sp.leaders.recheckAt, run.ID)
 		} else if previous.State != "uncertain" && leaderHasScreenReceipt(run.Primitive) && !run.SentAt.IsZero() {

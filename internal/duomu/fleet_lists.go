@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"sync"
 	"time"
 )
 
@@ -336,12 +337,40 @@ func (h *Herdr) fanOutSnapshot(ctx context.Context, method string, only ...strin
 					return
 				}
 			}
-			if !fresh && !nodeFixed && (method == "agent.list" || method == "pane.list") {
-				for i, it := range items {
+			if !fresh && !nodeFixed && (method == "agent.list" || method == "pane.list") && len(items) > 0 {
+				if len(items) == 1 {
 					var a map[string]any
-					if json.Unmarshal(it, &a) == nil && h.fixListStatus(ctx, a) {
-						items[i], _ = json.Marshal(a)
+					if json.Unmarshal(items[0], &a) == nil && h.fixListStatus(ctx, a) {
+						items[0], _ = json.Marshal(a)
 					}
+				} else {
+					const maxFixConcurrency = 4
+					sem := make(chan struct{}, maxFixConcurrency)
+					var wg sync.WaitGroup
+					for i := range items {
+						var a map[string]any
+						if json.Unmarshal(items[i], &a) != nil {
+							continue
+						}
+						idx := i
+						item := a
+						wg.Add(1)
+						go func() {
+							defer wg.Done()
+							select {
+							case sem <- struct{}{}:
+								defer func() { <-sem }()
+							case <-ctx.Done():
+								return
+							}
+							if h.fixListStatus(ctx, item) {
+								if b, err := json.Marshal(item); err == nil {
+									items[idx] = b
+								}
+							}
+						}()
+					}
+					wg.Wait()
 				}
 			}
 			var ver listVersion

@@ -311,7 +311,7 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 		return out, nil
 	}
 	terms := searchQueryTerms(q)
-	sp.waitForSearchBackfill()
+	sp.waitForSearchBackfillMax(100 * time.Millisecond)
 
 	if scope == searchScopeAll || scope == searchScopeMemory {
 		sp.syncMemorySearchDocs()

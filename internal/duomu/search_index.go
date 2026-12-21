@@ -122,44 +122,51 @@ type sqlExecer interface {
 // entry inside the caller's transaction (or autocommit when given a *sql.DB).
 // Unchanged hashes return immediately without touching search_fts.
 func upsertSearchDoc(ex sqlExecer, d searchDoc) error {
+	_, err := upsertSearchDocCounted(ex, d)
+	return err
+}
+
+// upsertSearchDocCounted behaves like upsertSearchDoc and reports whether a
+// new search_docs row was inserted (as opposed to updated or unchanged).
+func upsertSearchDocCounted(ex sqlExecer, d searchDoc) (bool, error) {
 	if d.DocID == "" {
-		return nil
+		return false, nil
 	}
 	var existingID int64
 	var existingHash string
 	err := ex.QueryRow(`SELECT id, hash FROM search_docs WHERE doc_id=?`, d.DocID).Scan(&existingID, &existingHash)
 	if err == nil {
 		if existingHash == d.Hash {
-			return nil
+			return false, nil
 		}
 		if _, err := ex.Exec(`UPDATE search_docs SET kind=?, title=?, body=?, meta=?, route_json=?, ts=?, boost=?, hash=? WHERE id=?`,
 			d.Kind, d.Title, d.Body, d.Meta, d.RouteJSON, d.TS, d.Boost, d.Hash, existingID); err != nil {
-			return err
+			return false, err
 		}
 		if _, err := ex.Exec(`DELETE FROM search_fts WHERE rowid=?`, existingID); err != nil {
-			return err
+			return false, err
 		}
 		_, err = ex.Exec(`INSERT INTO search_fts(rowid,doc_id,kind,title,meta,body) VALUES(?,?,?,?,?,?)`,
 			existingID, d.DocID, d.Kind, searchIndexText(d.Title), searchIndexText(d.Meta), searchIndexText(d.Body))
-		return err
+		return false, err
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return err
+		return false, err
 	}
 	res, err := ex.Exec(`INSERT INTO search_docs(doc_id,kind,title,body,meta,route_json,ts,boost,hash) VALUES(?,?,?,?,?,?,?,?,?)`,
 		d.DocID, d.Kind, d.Title, d.Body, d.Meta, d.RouteJSON, d.TS, d.Boost, d.Hash)
 	if err != nil {
-		return err
+		return false, err
 	}
 	id, err := res.LastInsertId()
 	if err != nil || id <= 0 {
 		if err := ex.QueryRow(`SELECT id FROM search_docs WHERE doc_id=?`, d.DocID).Scan(&id); err != nil {
-			return err
+			return false, err
 		}
 	}
 	_, err = ex.Exec(`INSERT INTO search_fts(rowid,doc_id,kind,title,meta,body) VALUES(?,?,?,?,?,?)`,
 		id, d.DocID, d.Kind, searchIndexText(d.Title), searchIndexText(d.Meta), searchIndexText(d.Body))
-	return err
+	return err == nil, err
 }
 
 // deleteSearchDoc removes a search doc and its FTS row. The returned bool is
@@ -1211,8 +1218,8 @@ func (sp *Super) syncMemorySearchDocs() {
 	if sp == nil || sp.db == nil {
 		return
 	}
-	sp.searchSyncMu.Lock()
-	defer sp.searchSyncMu.Unlock()
+	sp.searchMemorySyncMu.Lock()
+	defer sp.searchMemorySyncMu.Unlock()
 
 	type scanFile struct {
 		rel, kind, routePath string
@@ -1432,6 +1439,10 @@ func (sp *Super) runSearchBackfillLoop() {
 }
 
 func (sp *Super) waitForSearchBackfill() {
+	sp.waitForSearchBackfillMax(3 * time.Second)
+}
+
+func (sp *Super) waitForSearchBackfillMax(maxWait time.Duration) {
 	ch := sp.searchBackfillFirstDone
 	if ch == nil {
 		ch = sp.searchBackfillDone
@@ -1439,9 +1450,11 @@ func (sp *Super) waitForSearchBackfill() {
 	if ch == nil {
 		return
 	}
+	timer := time.NewTimer(maxWait)
+	defer timer.Stop()
 	select {
 	case <-ch:
-	case <-time.After(3 * time.Second):
+	case <-timer.C:
 	}
 }
 
@@ -1478,6 +1491,9 @@ func (sp *Super) stopSearchBackfill() {
 			close(sp.searchStop)
 		}
 	})
+	if sp.s != nil && sp.s.sessionIndexer != nil {
+		sp.s.sessionIndexer.waitStop()
+	}
 }
 
 func (sp *Super) searchBackfillStep(name string, fn func() error) error {

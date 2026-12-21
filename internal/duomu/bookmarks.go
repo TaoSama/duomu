@@ -472,7 +472,7 @@ func (s *Server) notifyBookmarksChangedLocked(sp *Super) {
 	s.bookmarksVer()
 	s.bookmarksVersion.Add(1)
 	if sp != nil {
-		sp.notifySubscribersLocked()
+		sp.notifyVersionSubscribersLocked()
 	}
 }
 

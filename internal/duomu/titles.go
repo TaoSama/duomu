@@ -119,11 +119,11 @@ type paneSession struct {
 // prev is the last good answer: a failed process read keeps its Gen.
 func (s *Server) localSessions(ctx context.Context, paths projectPaths, prev map[string]paneSession) map[string]paneSession {
 	out := map[string]paneSession{}
-	agents, err := s.herdr.Agents(ctx)
+	agents, _, err := s.herdr.AgentsListed(withScopedAgentRoutes(withCachedLists(ctx)), "")
 	if err != nil {
 		return nil // a failed refresh must not replace the last good metadata
 	}
-	if panes, err := s.herdr.Panes(ctx); err == nil {
+	if panes, _, err := s.herdr.PanesListed(withCachedLists(ctx), ""); err == nil {
 		alive := map[string]bool{}
 		for _, p := range panes {
 			alive[p.ID] = true

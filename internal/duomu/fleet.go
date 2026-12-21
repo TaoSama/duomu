@@ -96,6 +96,7 @@ type Herdr struct {
 	asks       map[string]askCheck      // pane → recent status from a dialog screen
 	askGen     map[string]uint64        // pane → bumped on send_keys/send_text/prompt
 	askProbing map[string]bool          // pane → async blocked refresh in flight
+	compactChk map[string]compactCheck  // pane → recent clean compaction check for working panes
 	reading    map[string]*inflightRead // pane → in-flight detection/text/0 read
 	unfolded   map[string]time.Time     // pane → when Codex's queued question was last opened
 	nowFn      func() time.Time         // test clock; nil uses time.Now
@@ -103,6 +104,7 @@ type Herdr struct {
 	writeLocks sync.Map // pane → *paneRWLock: checked writes hold it alone, others share it (writePane)
 
 	listWake paneWake               // the state streams, woken when a node's lists change
+	listsSeq atomic.Uint64          // bumped whenever listsChanged fires
 	listVer  map[string]listVersion // machine -> newest pane.list version used for named pruning
 }
 
@@ -529,9 +531,11 @@ func (h *Herdr) call(ctx context.Context, method string, params any) (json.RawMe
 				h.askGen = map[string]uint64{}
 			}
 			delete(h.asks, id)
+			delete(h.compactChk, id)
 			h.askGen[id]++
 			if full := join(id, target); full != id {
 				delete(h.asks, full)
+				delete(h.compactChk, full)
 				h.askGen[full]++
 			}
 			h.mu.Unlock()

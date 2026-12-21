@@ -195,7 +195,7 @@ func (sp *Super) pollTickAgents(parent context.Context, started time.Time, fence
 
 func (p *tickAgentPoll) run(ctx context.Context, h *Herdr, machine string, wake chan<- struct{}) {
 	defer p.cancel()
-	raw, answered, _, _, _, _, err := h.fanOutSnapshot(ctx, "agent.list", machine)
+	raw, answered, _, _, _, _, err := h.fanOutSnapshot(withCachedLists(ctx), "agent.list", machine)
 	p.raw, p.answered, p.finished = raw, err == nil && answered[machine], time.Now()
 	close(p.done)
 	select {

@@ -3,6 +3,7 @@ package duomu
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"hash/fnv"
 	"net/http"
@@ -448,27 +449,20 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 		default:
 		}
 	}
+	superKey := superFrameKey{
+		omitEntries: omitEntries,
+		wantSummary: wantSummary,
+		allWorkers:  allWorkers,
+	}
 	sendSuper := func() error {
 		if s.sup == nil {
 			return nil
 		}
-		var payload any
-		if omitEntries {
-			compact := s.superCompactState(allWorkers)
-			if wantSummary {
-				compact = s.summarizeCompact(compact)
-			}
-			payload = compact
-		} else {
-			view := s.superStateWindow(ctx, false, allWorkers)
-			var summarized []workerSummary
-			if wantSummary {
-				s.enrichEndedWorkerIndex(view.EndedWorkerIndex)
-				summarized = s.workerSummaries(view.Workers)
-			}
-			payload = view.wireView(wantSummary, summarized)
+		data, err := s.sharedSuperJSON(ctx, superKey)
+		if err != nil {
+			return err
 		}
-		if _, err := sse.sendChangedJSON("super", payload, &lastSuper); err != nil {
+		if _, err := sse.sendChangedRaw("super", data, &lastSuper); err != nil {
 			return err
 		}
 		if _, err := sse.sendChangedJSON("tasks-version", s.tasksDigest(), &lastTasks); err != nil {
@@ -600,6 +594,112 @@ func (s *Server) tasksDigest() string {
 	return val
 }
 
+const sharedSuperFrameTTL = 800 * time.Millisecond
+
+type superFrameKey struct {
+	omitEntries bool
+	wantSummary bool
+	allWorkers  bool
+}
+
+type superFrameGen struct {
+	snapshotSeq uint64
+	listsVer    uint64
+	wbOn        bool
+}
+
+type superFrameFlight struct {
+	gen  superFrameGen
+	done chan struct{}
+	data []byte
+}
+
+type superFrameEntry struct {
+	gen      superFrameGen
+	data     []byte
+	builtAt  time.Time
+	inflight *superFrameFlight
+}
+
+func (s *Server) sharedSuperJSON(ctx context.Context, key superFrameKey) ([]byte, error) {
+	if !key.omitEntries && ctx.Err() == nil {
+		s.sup.refreshRouterView()
+	}
+	gen := superFrameGen{
+		snapshotSeq: s.sup.snapshotSeq.Load(),
+		listsVer:    s.herdr.listsVersion(),
+		wbOn:        s.workbenchOn(),
+	}
+	now := time.Now()
+
+	for {
+		s.superFrameMu.Lock()
+		if s.superFrames == nil {
+			s.superFrames = make(map[superFrameKey]*superFrameEntry)
+		}
+		entry := s.superFrames[key]
+		if entry == nil {
+			entry = &superFrameEntry{}
+			s.superFrames[key] = entry
+		}
+		if entry.data != nil && entry.gen == gen && now.Sub(entry.builtAt) < sharedSuperFrameTTL {
+			data := entry.data
+			s.superFrameMu.Unlock()
+			return data, nil
+		}
+		if entry.inflight != nil && entry.inflight.gen == gen {
+			flight := entry.inflight
+			s.superFrameMu.Unlock()
+			select {
+			case <-flight.done:
+				return flight.data, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		flight := &superFrameFlight{gen: gen, done: make(chan struct{})}
+		entry.inflight = flight
+		s.superFrameMu.Unlock()
+
+		var payload any
+		if key.omitEntries {
+			compact := s.superCompactStateCtx(ctx, key.allWorkers)
+			if key.wantSummary {
+				compact = s.summarizeCompact(compact)
+			}
+			payload = compact
+		} else {
+			view := s.superStateSnapshotCtx(ctx, false, key.allWorkers, nil)
+			var summarized []workerSummary
+			if key.wantSummary {
+				s.enrichEndedWorkerIndex(view.EndedWorkerIndex)
+				summarized = s.workerSummaries(view.Workers)
+			}
+			payload = view.wireView(key.wantSummary, summarized)
+		}
+		data, err := json.Marshal(payload)
+		if err != nil {
+			data = nil
+		}
+		s.superFrameBuilt.Add(1)
+		flight.data = data
+
+		builtAt := time.Now()
+		s.superFrameMu.Lock()
+		if gen.snapshotSeq >= entry.gen.snapshotSeq && gen.listsVer >= entry.gen.listsVer {
+			entry.gen = gen
+			entry.data = data
+			entry.builtAt = builtAt
+		}
+		if entry.inflight == flight {
+			entry.inflight = nil
+		}
+		close(flight.done)
+		s.superFrameMu.Unlock()
+		return data, nil
+	}
+}
+
 // timersDigest returns a compact hash of the visible timer list so SSE clients
 // refresh open timer views when CLI, another tab, or a tick mutates any timer
 // even when the main super snapshot payload did not change.
@@ -607,6 +707,16 @@ func (s *Server) timersDigest() string {
 	if s.sup == nil {
 		return "0"
 	}
+	seq := s.sup.snapshotSeq.Load()
+	now := time.Now()
+	s.timersDigestMu.Lock()
+	if s.timersDigestVal != "" && s.timersDigestSeq == seq && now.Sub(s.timersDigestAt) < sharedSuperFrameTTL {
+		val := s.timersDigestVal
+		s.timersDigestMu.Unlock()
+		return val
+	}
+	s.timersDigestMu.Unlock()
+
 	sp := s.sup
 	sp.mu.Lock()
 	ts := sortedTimers(sp.st.Timers)
@@ -654,5 +764,11 @@ func (s *Server) timersDigest() string {
 		}
 	}
 	sp.mu.Unlock()
-	return fmt.Sprintf("%d:%016x", len(ts), h.Sum64())
+	val := fmt.Sprintf("%d:%016x", len(ts), h.Sum64())
+	s.timersDigestMu.Lock()
+	s.timersDigestSeq = seq
+	s.timersDigestAt = now
+	s.timersDigestVal = val
+	s.timersDigestMu.Unlock()
+	return val
 }

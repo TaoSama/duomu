@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -211,6 +212,12 @@ func leaderTerminal(state string) bool {
 }
 
 func (sp *Super) leaderChildCountsLocked() map[string]leaderChildCounts {
+	ptr := reflect.ValueOf(sp.leaders.runs).Pointer()
+	n := len(sp.leaders.runs)
+	if sp.leaders.countsValid && sp.leaders.countsRev == sp.leaders.rev &&
+		sp.leaders.countsMapPtr == ptr && sp.leaders.countsRunLen == n {
+		return sp.leaders.countsCache
+	}
 	counts := make(map[string]leaderChildCounts)
 	for _, child := range sp.leaders.runs {
 		if child.Parent == "" {
@@ -223,7 +230,31 @@ func (sp *Super) leaderChildCountsLocked() map[string]leaderChildCounts {
 		}
 		counts[child.Parent] = count
 	}
+	sp.leaders.countsValid = true
+	sp.leaders.countsRev = sp.leaders.rev
+	sp.leaders.countsMapPtr = ptr
+	sp.leaders.countsRunLen = n
+	sp.leaders.countsCache = counts
 	return counts
+}
+
+func (sp *Super) pinAutoFingerprintLocked() uint64 {
+	if sp.st == nil || len(sp.st.PinAuto) == 0 {
+		return 0
+	}
+	var fp uint64
+	for k, on := range sp.st.PinAuto {
+		if !on {
+			continue
+		}
+		var h uint64 = 14695981039346656037
+		for i := 0; i < len(k); i++ {
+			h ^= uint64(k[i])
+			h *= 1099511628211
+		}
+		fp ^= h
+	}
+	return fp
 }
 
 func leaderRunView(run leaderRun) leaderView {
@@ -272,7 +303,15 @@ func (sp *Super) leaderChildrenLocked(id string) []leaderView {
 }
 
 func (sp *Super) leaderViewsLocked() []leaderView {
-	runs := make([]leaderRun, 0, len(sp.leaders.runs))
+	ptr := reflect.ValueOf(sp.leaders.runs).Pointer()
+	n := len(sp.leaders.runs)
+	pinFP := sp.pinAutoFingerprintLocked()
+	if sp.leaders.viewsValid && sp.leaders.viewsRev == sp.leaders.rev &&
+		sp.leaders.viewsMapPtr == ptr && sp.leaders.viewsRunLen == n &&
+		sp.leaders.viewsPinAuto == pinFP {
+		return sp.leaders.viewsCache
+	}
+	runs := make([]leaderRun, 0, n)
 	for _, run := range sp.leaders.runs {
 		runs = append(runs, run)
 	}
@@ -296,6 +335,12 @@ func (sp *Super) leaderViewsLocked() []leaderView {
 		view.Children = counts[run.ID]
 		views = append(views, view)
 	}
+	sp.leaders.viewsValid = true
+	sp.leaders.viewsRev = sp.leaders.rev
+	sp.leaders.viewsMapPtr = ptr
+	sp.leaders.viewsRunLen = n
+	sp.leaders.viewsPinAuto = pinFP
+	sp.leaders.viewsCache = views
 	return views
 }
 

@@ -92,6 +92,13 @@ type Server struct {
 	tasksDigestVer      uint64
 	tasksDigestAt       time.Time
 	tasksDigestVal      string
+	timersDigestMu      sync.Mutex
+	timersDigestSeq     uint64
+	timersDigestAt      time.Time
+	timersDigestVal     string
+	superFrameMu        sync.Mutex
+	superFrames         map[superFrameKey]*superFrameEntry
+	superFrameBuilt     atomic.Int64
 	nativeInventory     nativeArchiveInventory
 	nativeIndex         nativeArchiveIndex
 	archiveChangeMu     sync.Mutex // hub archive changes during deletion
@@ -539,6 +546,10 @@ func (s *sseWriter) sendChangedJSON(event string, value any, last *[]byte) (bool
 		// An encoding failure is an empty frame after previously valid data.
 		data = nil
 	}
+	return s.sendChangedRaw(event, data, last)
+}
+
+func (s *sseWriter) sendChangedRaw(event string, data []byte, last *[]byte) (bool, error) {
 	if bytes.Equal(data, *last) {
 		return false, nil
 	}
