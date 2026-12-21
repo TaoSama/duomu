@@ -115,6 +115,21 @@ class EditMessage(unittest.TestCase):
         self.assertEqual(rt.innerText.count(agent_actions.AI_FOOTER), 1)
         self.assertEqual(rt.elements.dictionary[rt.elementIds[-1]].tag, richtext.TAG_QUOTE)
 
+    def test_post_edit_serializes_native_mention(self):
+        old = self.U.L.entities.PostContent(title="示例标题")
+        self.raw.update(type=self.M.POST, content=old.SerializeToString())
+        self.edit(text='请 <at user_id="123">示例成员</at> 核对', ai_footer=False)
+
+        req, = self.writes
+        self.assertEqual((req.type, req.content.title), (self.M.POST, old.title))
+        rt = req.content.richText
+        self.assertEqual(rt.innerText, "请 @示例成员 核对")
+        element_id, = rt.atIds
+        node = rt.elements.dictionary[element_id]
+        self.assertEqual(node.tag, richtext.TAG_AT)
+        at = self.U.L.entities.RichTextElement.AtProperty.FromString(node.property)
+        self.assertEqual((at.userId, at.content), ("123", "@示例成员"))
+
     def test_ineligible_messages_fail_before_edit(self):
         disabled = self.M.DisabledAction
         announcement = self.U.L.entities.PostContent(isGroupAnnouncement=True)

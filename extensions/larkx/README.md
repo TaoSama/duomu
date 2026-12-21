@@ -63,6 +63,8 @@
 
 编辑只针对 24 小时内由当前扫码账号发送的原消息。`chat` 和 `message_id` 可从消息读取结果取得，`text` 是完整的新正文，会替换原正文及其中的元素。原消息的 ID、类型、所在会话和富文本标题保留。文本消息按字面写入，富文本消息支持 Markdown 格式（如 `~~删除线~~`）。
 
+在富文本正文或媒体配文中写 `<at user_id="123">示例成员</at>` 可添加飞书原生 @。填写目标成员的飞书数字用户 ID 和显示名。代码、引用及普通 @ 按原有格式显示。
+
 ```sh
 duomu ext do larkx edit_message --arg chat=123 --arg message_id=456 --arg 'text=~~已取消~~' --arg ai_footer=false
 ```

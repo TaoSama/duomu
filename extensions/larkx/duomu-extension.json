@@ -301,7 +301,7 @@
             },
             "text": {
               "type": "string",
-              "title": "消息正文"
+              "title": "消息正文，原生 @ 用 <at user_id=\"123\">显示名</at>"
             },
             "reply_to": {
               "type": "string",
@@ -435,7 +435,7 @@
             },
             "text": {
               "type": "string",
-              "title": "完整的新正文（原消息为富文本时支持 Markdown，如 ~~删除线~~）"
+              "title": "完整的新正文（富文本支持 Markdown 和 <at user_id=\"123\">显示名</at>）"
             },
             "ai_footer": {
               "type": "boolean",

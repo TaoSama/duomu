@@ -65,7 +65,12 @@ class FeishuSending:
         uploaded = upload_images(client.auth, images) if images else ()
         if self.client is not client:
             raise NotSent("飞书登录会话已变更")
-        req.content.richText.CopyFrom(richtext.build(U.L, markdown, footer, emojis=self.emojis, images=uploaded))
+        rich = richtext.build(U.L, markdown, footer, emojis=self.emojis, images=uploaded)
+        req.content.richText.CopyFrom(rich)
+        at_property = U.L.entities.RichTextElement.AtProperty
+        req.atUserIdList.extend(dict.fromkeys(
+            int(at_property.FromString(rich.elements.dictionary[eid].property).userId) for eid in rich.atIds
+        ))
         self._record_own_cid(req.cid)
         try:
             return self._put(U.builders.wrap_packet(CMD_PUT_MESSAGE, req, U.ids.generate_long_request_id()), client=client)

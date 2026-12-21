@@ -263,6 +263,52 @@ class Post(unittest.TestCase):
         self.assertIn(req.cid, f.own_cids)
         self.assertIsNone(f.normalize({"msg_id": "7001", "chat_id": "oc_1", "from_id": "u", "msg_type": 2, "cid": req.cid}))
 
+    def test_post_serializes_only_explicit_mentions_outside_code(self):
+        import agent_actions
+        from main import Extension
+
+        f = self.feishu(answer("7001"))
+        tag = '<at user_id="123">示例成员</at>'
+        other = "<at user_id='456'>演示同事</at>"
+        plain = ('@人 user@example.test @property <at user_id="all">所有人</at> '
+                 '<at user_id="9223372036854775808">无效 ID</at>')
+        escaped = "\\" + tag
+        body = f"请 {tag} 和 **{other}** 核对\n{plain}\n{escaped}\n`{tag}`\n```html\n{tag}\n```"
+
+        with tempfile.TemporaryDirectory() as folder:
+            ext = Extension()
+            ext.data, ext.account, ext.lark, ext.backend = folder, "example", lark, f
+            ext.sent = ext._read_sent()
+            result = agent_actions.execute(ext, "send_message",
+                                           {"chat": "42", "text": body, "ai_footer": False}, "ref")
+        self.assertEqual(result["items"], [{"message_id": "7001"}])
+
+        _, req = self.sent(f)
+        rt = req.content.richText
+        self.assertTrue(req.isNotified)
+        self.assertEqual(list(req.atUserIdList), [123, 456])
+        self.assertEqual(rt.innerText, f"请 @示例成员 和 @演示同事 核对\n{plain}\n{escaped}\n{tag}\n{tag}")
+        self.assertEqual(len(rt.atIds), 2)
+        props = []
+        for element_id in rt.atIds:
+            node = rt.elements.dictionary[element_id]
+            self.assertEqual(node.tag, richtext.TAG_AT)
+            at = E.AtProperty.FromString(node.property)
+            props.append((at.userId, at.content))
+        self.assertEqual(props, [("123", "@示例成员"), ("456", "@演示同事")])
+        decoded = protobuf_to_dict(rt)
+        self.assertEqual(richtext.at_users(U.L, decoded), {"123", "456"})
+        text, spans = richtext.to_text_with_mentions(U.L, decoded)
+        self.assertEqual([(m["user_id"], text[m["start"]:m["end"]]) for m in spans], props)
+
+    def test_mention_tags_inside_nested_and_indented_code_stay_literal(self):
+        tag = '<at user_id="123">示例成员</at>'
+        for body in (f"**样例 `文本** {tag}`**", f"> ```html\n> {tag}\n> ```", f"    {tag}"):
+            with self.subTest(body=body):
+                rich = richtext.build(U.L, body)
+                self.assertIn(tag, rich.innerText)
+                self.assertFalse(rich.atIds)
+
     def test_react(self):
         f = self.feishu(answer("1"))
         asked = []
