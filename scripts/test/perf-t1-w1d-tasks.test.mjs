@@ -829,8 +829,10 @@ test("R1 P1-2: queued trailing completed/tasks refreshes must not fire after pan
   assert.match(panelEl.innerHTML, /Second/);
   assert.match(panelEl.innerHTML, /今日完成 1/);
 
-  // 6. Workbench Today remains an active consumer for completed tasks even when task panel is closed.
-  const wb = createTaskPanelHarness();
+  // 6. Workbench completed-tasks page remains an active consumer for completed tasks even when task panel is closed.
+  const wb = createTaskPanelHarness({
+    workbench: { current: () => "_/completed/all", refreshAgenda() {} },
+  });
   wb.shared.taskAuthenticated = true;
   wb.shared.toggleTaskPanel(true);
   const wbTask1 = wb.requests.find((r) => r.path.includes("area=tasks"));
@@ -845,5 +847,46 @@ test("R1 P1-2: queued trailing completed/tasks refreshes must not fire after pan
   const trailingTasks = wb.requests.slice(2).filter((r) => r.path.includes("area=tasks"));
   const trailingDone = wb.requests.slice(2).filter((r) => r.path.includes("/completed"));
   assert.equal(trailingTasks.length, 0, "workbench view must not fire trailing active-tasks fetch");
-  assert.equal(trailingDone.length, 1, "workbench Today view must still run trailing completed-tasks fetch");
+  assert.equal(trailingDone.length, 1, "workbench completed-tasks page must still run trailing completed-tasks fetch");
+});
+
+test("R2 P1-1: leaving workbench completed-tasks page suppresses queued & version completed fetches and refetches on return", async () => {
+  let route = "_/completed/all";
+  const { shared, requests } = createTaskPanelHarness({
+    view: "wb",
+    workbench: { current: () => route, refreshAgenda() {} },
+  });
+  shared.taskAuthenticated = true;
+  shared.sup.workbench = true;
+
+  // 1. On workbench completed-tasks page (task panel closed, quickview closed), initial load is in flight.
+  const initial = shared.taskCompletions.refresh();
+  assert.equal(requests.length, 1, "initial completed fetch starts on workbench completed-tasks page");
+
+  // 2. A tasks-version update queues a trailing refresh while still on completed-tasks page.
+  shared.tasksVersionChanged();
+  assert.equal(requests.length, 1, "in-flight request coalesces version bump");
+
+  // 3. User switches to another workbench page (_/modules) before the initial response returns.
+  route = "_/modules";
+  requests[0].resolve({ tasks: [{ path: "tasks/done/d1.md", title: "D1", at: "2026-12-21T08:00:00Z" }] });
+  await flush();
+  const countAfterLeave = requests.length;
+  for (const extra of requests.slice(1)) extra.resolve({ tasks: [] });
+  await initial;
+  assert.equal(countAfterLeave, 1, "leaving completed-tasks page must suppress the queued trailing completed request");
+
+  // 4. Another tasks-version while on _/modules or plain workbench overview ("") must also fire 0 requests.
+  shared.tasksVersionChanged();
+  route = "";
+  shared.tasksVersionChanged();
+  assert.equal(requests.length, 1, "non-completed workbench routes must not fetch completed tasks on tasks-version");
+
+  // 5. Returning to completed-tasks page immediately refetches once because invalidation was preserved.
+  route = "_/completed/all";
+  const returned = shared.taskCompletions.refresh();
+  assert.equal(requests.length, 2, "returning to completed-tasks page must refetch once");
+  requests[1].resolve({ tasks: [{ path: "tasks/done/d2.md", title: "D2", at: "2026-12-21T09:00:00Z" }] });
+  await returned;
+  assert.equal(shared.taskCompletions.snapshot()?.tasks?.[0]?.path, "tasks/done/d2.md");
 });

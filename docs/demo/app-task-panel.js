@@ -38,13 +38,19 @@ duomuApp.register(function* (shared) {
   let taskTab = "topics", taskScrollRestore = 0, taskPanelLayer = 0;
   const foldedTaskGroups = new Set();
   const taskParseCache = window.duomuTasks.parseCache();
+  function workbenchCompletionsVisible() {
+    if (shared.view !== "wb" || shared.sup?.workbench !== true) return false;
+    const completedPage = window.duomuWorkbenchShell?.completedTasksPage || "_/completed/all";
+    const cur = typeof shared.workbench?.current === "function" ? shared.workbench.current() : shared.current;
+    return cur === completedPage;
+  }
   const taskCompletions = window.duomuTasks.completionSource(shared.api, TASK_REFRESH_MS, () => {
     renderTaskPanel();
     if (shared.view === "wb" && shared.sup.workbench === true) shared.workbench.refreshAgenda();
   }, () => taskAuthenticated && (
     (!taskPanel.hidden && !shared.taskDock?.collapsed && !taskPanel.hasAttribute?.("data-collapsed")) ||
     (typeof document !== "undefined" && !!document.getElementById?.("quickview-dialog")?.open) ||
-    (shared.view === "wb" && shared.sup?.workbench === true)
+    workbenchCompletionsVisible()
   ));
   const taskBtn = (0, shared.$)("#task-btn"), taskPanel = (0, shared.$)("#task-panel"), taskReminder = (0, shared.$)("#task-reminder");
   const taskDelivery = duomuTaskDelivery.create(taskPanel, { api:shared.api, busy:shared.busy, esc:shared.esc, openPR: (path, pr) => (0, shared.openDeliveryPR)(path, pr),
@@ -508,7 +514,7 @@ duomuApp.register(function* (shared) {
     loadTasks._pending = false;
     taskAt = 0;
     taskFreshness = 0;
-    if (shared.view === "wb" && shared.sup.workbench === true) taskCompletions.refresh(true, { coalesce: true });
+    if (workbenchCompletionsVisible()) taskCompletions.refresh(true, { coalesce: true });
     else taskCompletions.invalidate?.();
   }
   function resetTaskPanel() {

@@ -62,9 +62,12 @@ func (c *taskProjectLookupCache) pruneLocked(now time.Time) {
 	}
 }
 
-func (c *taskProjectLookupCache) begin(key taskProjectCacheKey, now time.Time) uint64 {
+func (c *taskProjectLookupCache) begin(ctx context.Context, key taskProjectCacheKey, now time.Time) (uint64, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if ctx != nil && ctx.Err() != nil {
+		return 0, false
+	}
 	if c.entries == nil {
 		c.entries = map[taskProjectCacheKey]taskProjectCacheEntry{}
 	}
@@ -77,7 +80,7 @@ func (c *taskProjectLookupCache) begin(key taskProjectCacheKey, now time.Time) u
 		entry.at = now
 	}
 	c.entries[key] = entry
-	return seq
+	return seq, true
 }
 
 func (c *taskProjectLookupCache) get(key taskProjectCacheKey, now time.Time) ([]taskProject, bool) {
@@ -104,9 +107,12 @@ func (c *taskProjectLookupCache) get(key taskProjectCacheKey, now time.Time) ([]
 	return out, true
 }
 
-func (c *taskProjectLookupCache) set(key taskProjectCacheKey, seq uint64, projects []taskProject, now time.Time) bool {
+func (c *taskProjectLookupCache) set(ctx context.Context, key taskProjectCacheKey, seq uint64, projects []taskProject, now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
 	if seq <= c.floorSeq {
 		return false
 	}
@@ -355,7 +361,10 @@ func (s *Server) collectTaskProjects(ctx context.Context, snapshots []taskProjec
 			if lookupCtx.Err() != nil {
 				return
 			}
-			seq := s.taskProjectCache.begin(job.key, time.Now())
+			seq, ok := s.taskProjectCache.begin(lookupCtx, job.key, time.Now())
+			if !ok {
+				return
+			}
 			projects, err := s.taskProjectsOn(lookupCtx, job.machine, job.req)
 			if err != nil || lookupCtx.Err() != nil {
 				return
@@ -364,10 +373,16 @@ func (s *Server) collectTaskProjects(ctx context.Context, snapshots []taskProjec
 				projects = projects[:1]
 			}
 			now := time.Now()
-			if !s.taskProjectCache.set(job.key, seq, projects, now) {
+			if !s.taskProjectCache.set(lookupCtx, job.key, seq, projects, now) {
+				if lookupCtx.Err() != nil {
+					return
+				}
 				if fresher, ok := s.taskProjectCache.get(job.key, now); ok {
 					projects = fresher
 				}
+			}
+			if lookupCtx.Err() != nil {
+				return
 			}
 			if len(projects) > 0 {
 				results.Lock()

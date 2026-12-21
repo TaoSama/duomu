@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -335,4 +337,80 @@ func TestTaskProjectCacheSkipsCancelledContextResult(t *testing.T) {
 		t.Fatalf("local taskProjectsOn with cancelled ctx returned err=nil, got=%+v", got)
 	}
 	_ = remoteProj
+}
+
+func TestTaskProjectCacheSkipsCancelWhileWaitingForCommitLock(t *testing.T) {
+	sp, _, _ := newPendingTestEnv(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan struct{})
+
+	attachTaskProjectNode(t, sp, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+		writeJSON(w, http.StatusOK, []taskProject{{ID: "cancelled-repo", Name: "cancelled-app"}})
+	}))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	file := &memFile{Name: "tasks/cancel-lock.md"}
+	snapshots := []taskProjectSnapshot{{
+		file: file,
+		sources: []taskProjectSource{{
+			worker: deliveryWorker{Machine: "node", Cwd: "/home/demo/cancel-lock"},
+		}},
+	}}
+	go func() {
+		defer close(done)
+		sp.s.collectTaskProjects(ctx, snapshots, false)
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for scan to start")
+	}
+
+	// Hold the cache mutex so the returning scan passes its pre-lock check and blocks on set().
+	cache := &sp.s.taskProjectCache
+	cache.mu.Lock()
+	close(release)
+
+	stack := make([]byte, 2<<20)
+	deadline := time.Now().Add(2 * time.Second)
+	waiting := false
+	for time.Now().Before(deadline) {
+		used := runtime.Stack(stack, true)
+		for _, g := range strings.Split(string(stack[:used]), "\n\n") {
+			if strings.Contains(g, "[sync.Mutex.Lock]") && strings.Contains(g, "taskProjectLookupCache).set(") {
+				waiting = true
+				break
+			}
+		}
+		if waiting {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// Cancel context BEFORE releasing the cache lock.
+	cancel()
+	cache.mu.Unlock()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for cancelled scan goroutine")
+	}
+
+	if !waiting {
+		t.Fatal("could not confirm scan reached taskProjectLookupCache.set mutex before cancel")
+	}
+	if cached, ok := cache.get(taskProjectRootCacheKey("node", "/home/demo/cancel-lock"), time.Now()); ok {
+		t.Fatalf("cancelled scan waiting on cache mutex must not populate cache, got %+v", cached)
+	}
+	if len(file.Projects) != 0 {
+		t.Fatalf("cancelled scan must not apply projects to snapshot file, got %+v", file.Projects)
+	}
 }
