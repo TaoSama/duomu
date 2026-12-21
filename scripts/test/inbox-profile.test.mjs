@@ -182,3 +182,17 @@ test("titled signature links preserve order, escape labels, and reject unsafe ta
     assert.ok(html.includes(label));
   }
 });
+
+test("signature keeps plain parentheses and renders a safe explicit mailto title", () => {
+  const { api, esc } = fixture();
+  const html = api.render({ status: "ready", profile: {
+    signature_parts: [
+      { text: "[基础架构](深圳) [联系](mail@example.invalid) " },
+      { text: "Email", url: "mailto:mail@example.invalid" },
+      { text: "Invalid", url: "mailto:mail@example.invalid?subject=unexpected" },
+    ],
+  } }, esc);
+  assert.match(html, /\[基础架构\]\(深圳\) \[联系\]\(<a[^>]*>mail@example\.invalid<\/a>\)/);
+  assert.match(html, /href="mailto:mail@example\.invalid" target="_blank" rel="noopener noreferrer">Email<\/a>/);
+  assert.doesNotMatch(html, /subject=unexpected/);
+});

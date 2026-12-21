@@ -27,7 +27,11 @@ PROFILE_FIELD_DEPARTMENT = 100
 PROFILE_CTA_CHAT = 10
 PROFILE_LOCALES = {"zh": "zh_cn", "en": "en_us"}
 PROFILE_WORK_STATUS = {1: ("休假中", "On leave"), 2: ("会议中", "In a meeting")}
-SIGNATURE_LINK = re.compile(r"\[([^\[\]\r\n]+)\]\(((?:[^\s()]|\([^\s()]*\))+)\)")
+SIGNATURE_LINK = re.compile(
+    r"\[([^\[\]\r\n]+)\]\((([A-Za-z][A-Za-z0-9+.-]*):(?:[^\s()]|\([^\s()]*\))*)\)")
+SIGNATURE_MAILTO = re.compile(
+    r"mailto:[a-z0-9_+-]+(?:\.[a-z0-9_+-]+)*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}",
+    re.IGNORECASE | re.ASCII)
 
 # Stable field keys where available, with localized names for legacy custom fields.
 FIELD_NAMES = {
@@ -198,11 +202,19 @@ def add_signature(out, raw):
     parts = []
     end = 0
     for match in SIGNATURE_LINK.finditer(signature):
+        label, raw_url, scheme = match.groups()
+        scheme = scheme.lower()
+        target = ""
+        if scheme in ("http", "https"):
+            target = safe_url(raw_url, allow_http=True)
+        elif scheme == "mailto" and SIGNATURE_MAILTO.fullmatch(raw_url):
+            target = raw_url
+        if not target and scheme in ("http", "https", "mailto"):
+            continue
         if match.start() > end:
             parts.append({"text": signature[end:match.start()]})
-        label, raw_url = match.groups()
         part = {"text": label}
-        if target := safe_url(raw_url, allow_http=True):
+        if target:
             part["url"] = target
         parts.append(part)
         end = match.end()

@@ -71,11 +71,13 @@
     };
   }
 
-  function href(value, allowHTTP = false) {
-    if (typeof value !== "string" || !/^https?:\/\/[^/]/i.test(value) || /[\\\s\u0000-\u001f\u007f]/.test(value)) return "";
+  function href(value, signature = false) {
+    if (typeof value !== "string" || /[\\\s\u0000-\u001f\u007f]/.test(value)) return "";
+    if (signature && /^mailto:[a-z0-9_+-]+(?:\.[a-z0-9_+-]+)*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/i.test(value)) return value;
+    if (!/^https?:\/\/[^/]/i.test(value)) return "";
     try {
       const url = new URL(value);
-      const allowed = url.protocol === "https:" || (allowHTTP && url.protocol === "http:");
+      const allowed = url.protocol === "https:" || (signature && url.protocol === "http:");
       return allowed && url.hostname && !url.username && !url.password ? url.href : "";
     } catch {
       return "";
@@ -87,8 +89,8 @@
       aria-label="${esc(label)}" title="${esc(label)}">${icon(glyph)}</button>`;
     const button = (action, label, glyph, style = "ghost small") => `<button type="button" class="btn ${style}"
       data-profile-action="${action}">${icon(glyph)}${esc(label)}</button>`;
-    const link = (value, label, style = "profile-link", glyph = "", allowHTTP = false) => {
-      const url = href(value, allowHTTP);
+    const link = (value, label, style = "profile-link", glyph = "", signature = false) => {
+      const url = href(value, signature);
       return url && label ? `<a class="${style}" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${glyph ? icon(glyph) : ""}${esc(label)}</a>` : "";
     };
     const field = (title, value, controls = "") => value ? `<div class="profile-field"><dt>${esc(title)}</dt>

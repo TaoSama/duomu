@@ -31,6 +31,24 @@ class UserProfileTest(unittest.TestCase):
         result = project_profile(reply, "41", "zh_cn", lambda _: "", self.now)
         self.assertEqual(result, {"signature": value})
 
+    def test_signature_preserves_bracketed_plain_text(self):
+        for value in ("[基础架构](深圳) | [值班](周一至周五)", "[联系](mail@example.invalid)"):
+            with self.subTest(signature=value):
+                reply = {"profile": {"userInfo": {"showDescription": True}}, "chatter": {"description": value}}
+                self.assertEqual(project_profile(reply, "41", "zh_cn", lambda _: "", self.now), {"signature": value})
+
+    def test_signature_preserves_plain_text_around_titled_links(self):
+        value = "[基础架构](深圳) [Email](mailto:mail@example.invalid) [联系](mail@example.invalid)"
+        reply = {"profile": {"userInfo": {"showDescription": True}}, "chatter": {"description": value}}
+        self.assertEqual(project_profile(reply, "41", "en_us", lambda _: "", self.now), {
+            "signature": "[基础架构](深圳) Email [联系](mail@example.invalid)",
+            "signature_parts": [
+                {"text": "[基础架构](深圳) "},
+                {"text": "Email", "url": "mailto:mail@example.invalid"},
+                {"text": " [联系](mail@example.invalid)"},
+            ],
+        })
+
     def test_signature_projects_localized_titled_links_and_respects_visibility(self):
         reply = {
             "profile": {"userInfo": {"showDescription": True}},
