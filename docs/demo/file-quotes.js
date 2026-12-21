@@ -35,8 +35,7 @@
     ).concat(extra.trim() ? [preserveExtra ? extra : extra.trim()] : []).join("\n\n");
   };
 
-  // Read the same plain text the agent sees, before the attachment renderer runs.
-  function renderSent(text) {
+  function parseSent(text) {
     const quotes = [];
     // Remote-hub machine ids carry the hub key tag ("node-a!hub-a", or "!hub-a"
     // for that hub's local machine); hub keys reject !/?#&@ and whitespace.
@@ -45,12 +44,6 @@
     // Any Feishu kind label (no colon, unlike a file's "<node>:<path>"); the
     // title may itself contain 》, so it runs to the last 》 before the location.
     const larkHeader = /^\[引用 \d+\] ([^\n《:]+)《([^\n]*)》 · (第 \d+(?:–\d+)? 行|「[^\n]+」一节|正文) · (https:\/\/[^\s（]+)（[^\n]+ 读取）\r?\n/;
-    // Wire header is "<node>:<path>"; machine resolution happens at click time,
-    // the rendered link only carries what the text header can prove.
-    const splitSource = (raw) => {
-      const i = raw.indexOf(":");
-      return i <= 0 ? { node: "", path: raw } : { node: raw.slice(0, i), path: raw.slice(i + 1) };
-    };
     while (text) {
       const chat = chatHeader.exec(text), lark = !chat && larkHeader.exec(text);
       const h = chat || lark || header.exec(text);
@@ -62,6 +55,27 @@
       const note = /^意见：([^\n]*)(?:\n|$)/.exec(text);
       if (note) text = text.slice(note[0].length);
       text = text.replace(/^\n/, "");
+      const label = chat ? h[2] : lark ? h[2] || h[1] : h[1].split("/").pop();
+      quotes.push({
+        kind: chat ? "chat" : lark ? "lark" : "file", label,
+        location: chat ? h[3] : lark ? h[3] : h[2], snippet, note: note?.[1],
+        entry: chat ? h[1] : "", url: lark ? h[4] : "",
+        file: chat || lark ? null : { source: h[1], version: h[3], machine: h[4] },
+      });
+    }
+    return { text, quotes };
+  }
+
+  // Read the same plain text the agent sees, before the attachment renderer runs.
+  function renderSent(rawText) {
+    const { text, quotes } = parseSent(rawText);
+    // Wire header is "<node>:<path>"; machine resolution happens at click time,
+    // the rendered link only carries what the text header can prove.
+    const splitSource = (raw) => {
+      const i = raw.indexOf(":");
+      return i <= 0 ? { node: "", path: raw } : { node: raw.slice(0, i), path: raw.slice(i + 1) };
+    };
+    const html = quotes.map(({ kind, label, location, snippet, note, entry, url, file }) => {
       const locLabel = (raw) => {
         if (!globalThis.DuomuI18n?.isEn?.()) return raw;
         const lm = /^第 (\d+)(?:–(\d+))? 行$/.exec(raw);
@@ -72,25 +86,27 @@
         return raw;
       };
       let source;
-      if (lark) {
-        source = `<a class="re-who" href="${esc(h[4])}" target="_blank" rel="noopener noreferrer">${esc(h[2] || h[1])} · ${esc(locLabel(h[3]))}</a>`;
-      } else if (chat) {
-        source = `<a class="re-who" href="#" data-chat-source="${esc(h[1])}" aria-label="${esc(tx("qt.viewOrigMsg", "查看 {who} {time} 的原消息", { who: h[2], time: h[3] }))}">${esc(h[2])} · ${esc(h[3])}</a>`;
+      if (kind === "lark") {
+        source = `<a class="re-who" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(label)} · ${esc(locLabel(location))}</a>`;
+      } else if (kind === "chat") {
+        const aria = tx("qt.viewOrigMsg", "查看 {who} {time} 的原消息", { who: label, time: location });
+        source = `<a class="re-who" href="#" data-chat-source="${esc(entry)}" aria-label="${esc(aria)}">${esc(label)} · ${esc(location)}</a>`;
       } else {
-        const src = splitSource(h[1]);
-        const lineMatch = /^第 (\d+)(?:–(\d+))? 行$/.exec(h[2]);
+        const src = splitSource(file.source);
+        const lineMatch = /^第 (\d+)(?:–(\d+))? 行$/.exec(location);
         // Only the machine id field proves identity; a display name alone never does.
-        const machineAttr = h[4] !== undefined ? ` data-cite-machine="${esc(h[4] === "本机" ? "" : h[4])}"` : "";
-        const cite = ` data-cite-node="${esc(src.node)}" data-cite-path="${esc(src.path)}" data-cite-version="${esc(h[3])}"`
+        const machineAttr = file.machine === undefined ? "" : ` data-cite-machine="${esc(file.machine === "本机" ? "" : file.machine)}"`;
+        const cite = ` data-cite-node="${esc(src.node)}" data-cite-path="${esc(src.path)}" data-cite-version="${esc(file.version)}"`
           + machineAttr
           + (lineMatch ? ` data-cite-a="${lineMatch[1]}" data-cite-b="${lineMatch[2] || lineMatch[1]}"` : "")
           + ` data-cite-excerpt="${esc(snippet).replace(/\n/g, "&#10;")}"`;
-        source = `<a class="re-who" href="#"${cite}>${esc(h[1].split("/").pop())} · ${esc(locLabel(h[2]))}</a>`;
+        source = `<a class="re-who" href="#"${cite}>${esc(label)} · ${esc(locLabel(location))}</a>`;
       }
       const preview = `<span class="q-t">${source}<span class="q-excerpt">${esc(snippet.replace(/\s+/g, " "))}</span></span>`;
-      quotes.push(`<div class="re${chat ? " chat-quote-sent" : ""}" title="${esc(snippet)}">${preview}${note ? `<span class="q-r">${esc(note[1])}</span>` : ""}</div>`);
-    }
-    return { text, html: quotes.length ? `<div class="qs">${quotes.join("")}</div>` : "" };
+      const noteHTML = note === undefined ? "" : `<span class="q-r">${esc(note)}</span>`;
+      return `<div class="re${kind === "chat" ? " chat-quote-sent" : ""}" title="${esc(snippet)}">${preview}${noteHTML}</div>`;
+    }).join("");
+    return { text, html: html ? `<div class="qs">${html}</div>` : "" };
   }
 
   // Text of every source row in rendered code order; the row-number gutter is
@@ -468,5 +484,5 @@
     };
   }
 
-  window.duomuFileQuotes = { bindDraft, bindSelection, codeLineTexts, fileKey, format, mark, relay, renderSent, selectionIn, validQuote, version, versionLabel, where };
+  window.duomuFileQuotes = { bindDraft, bindSelection, codeLineTexts, fileKey, format, mark, parseSent, relay, renderSent, selectionIn, validQuote, version, versionLabel, where };
 })();

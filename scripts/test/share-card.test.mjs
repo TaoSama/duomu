@@ -82,7 +82,7 @@ function loadShareCard({ lang = "zh", skin = "default", theme = "light", isSecur
   ctx.window = ctx;
   ctx.globalThis = ctx;
   vm.createContext(ctx);
-  for (const f of ["i18n.js", "i18n-core.js", "i18n-chat.js", "i18n-share-card.js", "i18n-settings.js", "i18n-reader.js", "markdown.js", "rich-content.js", "share-card.js"]) {
+  for (const f of ["i18n.js", "i18n-core.js", "i18n-chat.js", "i18n-share-card.js", "i18n-settings.js", "i18n-reader.js", "markdown.js", "rich-content.js", "highlight.js", "html-selection.js", "file-quotes.js", "share-card.js"]) {
     vm.runInContext(readWeb(f), ctx, { filename: f });
   }
   ctx.DuomuI18n.setLang(lang, { persist: false, notify: false });
@@ -1008,4 +1008,104 @@ test("share-card snippetOf stays self-contained when rich-content.js is not load
   });
   assert.doesNotMatch(unclosed.topic, /never-closed/);
   assert.match(unclosed.topic, /Header \[code\]/);
+});
+
+test("nested share inline styles reach the canvas without exposing Markdown delimiters", () => {
+  const { T } = loadShareCard();
+  const text = "**1. 确认：`open_mode` 走 `route_action`？**\n\n"
+    + "**2. *分支*中的 ~~旧入口~~ [`run_job`](https://example.com)？**\n\n"
+    + "**`job_next` 侧需配置：**（不碰已废弃的 `entry_source`）与 *`inline`*";
+  const messages = [{ role: "collie", blocks: T.parseMessageBlocks({ role: "collie", text }, "m0") }];
+  const model = { messages, redactedIds: new Set() };
+  const pal = T.resolvePalette();
+  const layout = T.layoutCardCanvas(createMockCanvas().getContext(), model, pal);
+  const pieces = layout.ops.filter((op) => op.kind === "paragraph").flatMap((op) => op.lines.flat());
+  assert.doesNotMatch(pieces.map((seg) => seg.text).join(""), /[`*~]|https:/);
+  assert.deepEqual(Array.from(pieces.filter((seg) => seg.kind === "code"), (seg) => seg.text),
+    ["open_mode", "route_action", "run_job", "job_next", "entry_source", "inline"]);
+  const html = T.buildDomCardHtml(model, pal);
+  assert.match(html, /<strong><code[^>]*>job_next<\/code><\/strong>/);
+  assert.match(html, /<em><code[^>]*>inline<\/code><\/em>/);
+  assert.match(html, /<strong><em>分支<\/em><\/strong>/);
+  assert.match(html, /<strong><del>旧入口<\/del><\/strong>/);
+});
+
+test("share cards recognize consecutive sent citations and user blockquotes", () => {
+  const { T } = loadShareCard();
+  const entry = { role: "user", text: [
+    "[引用 1] 聊天消息 e42 · Duomu · 15:17", "> 第一行 `job_next`", "> 第二行",
+    "", "[引用 2] 聊天消息 e43 · Duomu · 15:19", "> 另一个引用", "意见：继续核对",
+    "", "> 普通引用", "", "回复正文",
+  ].join("\n") };
+  const blocks = T.parseMessageBlocks(entry, "m0");
+  assert.deepEqual(Array.from(blocks, (b) => b.type), ["quote", "quote", "quote", "paragraph"]);
+  assert.equal(blocks[0].title, "Duomu · 15:17");
+  assert.equal(blocks[0].text, "第一行 `job_next`\n第二行");
+  assert.equal(blocks[1].note, "继续核对");
+  const anonymous = T.parseMessageBlocks(entry, "m0", { hideUser: true });
+  assert.equal(anonymous[0].title, "");
+  assert.equal(anonymous[0].text, blocks[0].text);
+  const model = { messages: [{ role: "user", blocks }], redactedIds: new Set() };
+  const pal = T.resolvePalette();
+  const layout = T.layoutCardCanvas(createMockCanvas().getContext(), model, pal);
+  assert.equal(layout.ops.find((op) => op.kind === "user-bubble").innerOps[0].kind, "user-quote");
+  assert.match(T.buildDomCardHtml(model, pal), /<blockquote[^>]*>[\s\S]*Duomu · 15:17/);
+});
+
+test("share canvas keeps mixed list nesting, source numbering and task markers", () => {
+  const { T } = loadShareCard();
+  const text = "3. parent\n   - child\n     + [x] task\n3. sibling";
+  const model = { messages: [{ role: "collie", blocks: T.parseMessageBlocks({ text }, "m0") }], redactedIds: new Set() };
+  const layout = T.layoutCardCanvas(createMockCanvas().getContext(), model, T.resolvePalette());
+  const items = layout.ops.filter((op) => op.kind === "list").flatMap((op) => op.items);
+  assert.equal(items[0].marker, "3.");
+  assert.ok(items[0].indent < items[1].indent && items[1].indent < items[2].indent);
+  assert.equal(items[2].task, "done");
+  assert.equal(items[3].marker, "4.");
+  assert.equal(items[3].indent, items[0].indent);
+});
+
+test("share table alignment, code highlighting and code wrapping reach both outputs", () => {
+  const { T } = loadShareCard();
+  const long = "long_identifier_".repeat(45);
+  const text = [
+    "## Table and code",
+    "| Left | Center | Right |",
+    "| :--- | :---: | ---: |",
+    "| [Readme.md](https://example.com/a(b)) | **\`" + long + "\`** | 42 |",
+    "---",
+    "~~~javascript",
+    "const message = \"hello\";",
+    "    " + long,
+    "~~~",
+  ].join("\n");
+  const blocks = T.parseMessageBlocks({ text }, "m0");
+  const model = { messages: [{ role: "collie", blocks }], redactedIds: new Set(), cardWidth: 380 };
+  const pal = T.resolvePalette();
+  const canvas = createMockCanvas();
+  const layout = T.layoutCardCanvas(canvas.getContext(), model, pal);
+  const table = layout.ops.find((op) => op.kind === "table");
+  assert.deepEqual(Array.from(table.align), ["left", "center", "right"]);
+  const chipLines = table.rows[0].cells[1];
+  assert.ok(chipLines.length > 1);
+  assert.equal(chipLines.flat().map((seg) => seg.text).join(""), long);
+  assert.ok(chipLines.every((row) => row.reduce((width, seg) => width + seg.w + 2, 0) <= table.colW - table.cellPadX * 2));
+  const html = T.buildDomCardHtml(model, pal);
+  assert.match(html, /text-align:center/);
+  assert.match(html, /Readme\.md<\/span>/);
+  assert.doesNotMatch(html, /https?:/);
+  assert.match(html, /<span class="hl-k">const<\/span>/);
+  assert.match(html, /<span class="hl-s">&quot;hello&quot;<\/span>/);
+  T.renderShareCanvas(model, pal, { createCanvas: () => canvas });
+  assert.ok(canvas._ops.some((op) => op[0] === "fillText" && op[1] === "const"), "Canvas draws highlighted code runs");
+});
+
+test("share inline delimiter matching keeps escapes, literal backticks and identifiers", () => {
+  const { T } = loadShareCard();
+  const input = "（**_强调_并含 \`a*b\`**） 以及 __\`snake_case\`__，***强调*** 和 a_b_c、\\*literal\\*、\`\` a\`b \`\`";
+  const tokens = T.tokenizeInline(input);
+  const code = tokens.filter((tok) => tok.kind === "code");
+  assert.deepEqual(Array.from(code, (tok) => tok.text), ["a*b", "snake_case", "a\`b"]);
+  assert.ok(code[0].styles.includes("bold") && code[1].styles.includes("bold"));
+  assert.match(tokens.map((tok) => tok.text).join(""), /a_b_c、\*literal\*、a\`b$/);
 });

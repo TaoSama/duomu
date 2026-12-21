@@ -682,7 +682,10 @@ dialog.sc-sheet::backdrop {
 .sc-hr { border: 0; border-top: var(--bw) solid var(--line); margin: 4px 0; }
 
 .sc-inline-code {
-  font: .86em var(--mono);
+  font-family: var(--mono);
+  font-size: .86em;
+  overflow-wrap: anywhere;
+  box-decoration-break: clone;
   background: color-mix(in srgb, var(--bg-3) 65%, transparent);
   padding: .08em .3em;
   border-radius: calc(4px * var(--round));
@@ -690,12 +693,15 @@ dialog.sc-sheet::backdrop {
 .sc-user-bubble .sc-inline-code {
   background: color-mix(in srgb, var(--user-fg) 16%, transparent);
 }
+.sc-inline-link { text-decoration: underline; }
 .sc-kbd {
   padding: 1px 5px;
   border-radius: calc(4px * var(--round));
   background: var(--bg-2);
   border: var(--bw) solid var(--line-2);
-  font: var(--fs-small) var(--mono);
+  font-family: var(--mono);
+  font-size: var(--fs-small);
+  overflow-wrap: anywhere;
 }
 .sc-mark {
   background: color-mix(in srgb, var(--attn) var(--mark-mix, 20%), transparent);
@@ -815,27 +821,51 @@ dialog.sc-sheet::backdrop {
 }
 .sc-quote {
   margin: 0;
-  padding: 4px 12px;
-  border-left: 2.5px solid var(--line-2);
+  padding: 6px 12px;
+  border-left: 2px solid var(--line-2);
   color: var(--t-secondary);
+  overflow-wrap: anywhere;
 }
+.sc-user-bubble .sc-quote {
+  background: color-mix(in srgb, var(--user-fg) 12%, transparent);
+  color: inherit;
+  border-left-color: currentColor;
+  border-radius: calc(5px * var(--round));
+}
+.sc-quote-source, .sc-quote-note {
+  font-size: var(--fs-small);
+}
+.sc-quote-source { font-weight: var(--fw-strong); }
 
 /* Lists & Tasks */
 .sc-list {
   margin: 0;
-  padding-left: 18px;
+  padding: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
-}
-.sc-list.is-task {
-  padding-left: 0;
   list-style: none;
 }
-.sc-task-row {
-  display: flex;
+.sc-list-row {
+  margin-inline-start: var(--sc-list-indent);
+  display: grid;
+  grid-template-columns: minmax(11px, max-content) minmax(0, 1fr);
   align-items: baseline;
   gap: 7px;
+  overflow-wrap: anywhere;
+}
+.sc-list-marker {
+  color: var(--marker);
+}
+.sc-list-marker.is-bullet::before {
+  content: "";
+  display: inline-block;
+  width: .34em;
+  height: .34em;
+  margin-inline-start: .22em;
+  vertical-align: .16em;
+  border-radius: 50%;
+  background: currentColor;
 }
 .sc-task-box {
   display: inline-grid;
@@ -862,6 +892,7 @@ dialog.sc-sheet::backdrop {
 .sc-table {
   width: 100%;
   border-collapse: collapse;
+  table-layout: fixed;
   font-size: var(--fs-meta);
 }
 .sc-table th, .sc-table td {
@@ -869,6 +900,7 @@ dialog.sc-sheet::backdrop {
   text-align: left;
   border-bottom: var(--bw) solid var(--line);
   vertical-align: top;
+  overflow-wrap: anywhere;
 }
 .sc-table thead th {
   background: var(--bg-2);
@@ -916,6 +948,7 @@ dialog.sc-sheet::backdrop {
   grid-template-columns: 26px minmax(0, 1fr);
   gap: 8px;
   white-space: pre-wrap;
+  tab-size: 4;
   word-break: break-all;
 }
 .sc-code-ln {

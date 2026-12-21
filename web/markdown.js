@@ -8,6 +8,8 @@
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const unesc = (s) => s.replace(/&(amp|lt|gt|quot|#39);/g, (m) => ({ "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'" }[m]));
   const TABLE_NUMBER = /^[+−-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?[%％]?$/;
+  const tableCells = (row) => row.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
+  const isTableNumber = (value) => TABLE_NUMBER.test(value);
   const QUOTE_LINE = /^ {0,3}&gt;[ \t]?(.*)$/;
 
   const reminderChannels = new Set(["github", "larkx", "lark-bot"]);
@@ -478,7 +480,6 @@
       const flushPara = () => { if (para.length) { out.push(`<p>${para.map(({ line, n }) => sourceLines ? `<span${attrs(n)}>${inline(line)}</span>` : inline(line)).join("<br>")}</p>`); para = []; } };
       const flushList = () => { if (list) { out.push(`<${list.tag}${list.start > 1 ? ` start="${list.start}"` : ""}>${list.items.map(({ line, n, indent }) => rich ? rich.listItem(line, inline, indent) : `<li${attrs(n)}>${inline(line)}</li>`).join("")}</${list.tag}>`); list = null; } };
       // A GFM table: a | row, a |---| row, then more | rows.
-      const cells = (row) => row.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
       const isSep = (row) => /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(row) && row.includes("-");
       const lines = text.split("\n");
       const details = rich?.detailsBlocks(lines, inline);
@@ -500,23 +501,23 @@
         if (details?.has(li)) { flushPara(); flushList(); out.push(details.get(li)); continue; }
         if (line.includes("|") && li + 1 < lines.length && isSep(lines[li + 1]) && lines[li + 1].includes("|")) {
           flushPara(); flushList();
-          const head = cells(line), start = li;
+          const head = tableCells(line), start = li;
           const alignNumbers = session || rich;
-          const align = cells(lines[li + 1]).map((c) => {
+          const align = tableCells(lines[li + 1]).map((c) => {
             if (c.endsWith(":")) return c.startsWith(":") ? "center" : "right";
             return alignNumbers && c.startsWith(":") ? "left" : "";
           });
           const rows = [], rowSources = [];
           li += 2;
           while (li < lines.length && !details?.has(li) && lines[li].includes("|") && lines[li].trim()) {
-            rows.push(cells(lines[li]));
+            rows.push(tableCells(lines[li]));
             rowSources.push(source[li]);
             li++;
           }
           li--;
           const numeric = alignNumbers ? head.map((_, k) => {
             const values = rows.map((row) => row[k]).filter(Boolean);
-            return values.length > 0 && values.every((value) => TABLE_NUMBER.test(value));
+            return values.length > 0 && values.every(isTableNumber);
           }) : [];
           const td = (tag, c, k) => {
             const direction = align[k] || (numeric[k] ? "right" : "");
@@ -563,5 +564,5 @@
     return md;
   }
 
-  window.duomuMarkdown = { createRenderer, esc, unesc, inboxLink, replaceBareLinks, replaceBareURLs };
+  window.duomuMarkdown = { createRenderer, esc, unesc, inboxLink, replaceBareLinks, replaceBareURLs, tableCells, isTableNumber };
 })();
