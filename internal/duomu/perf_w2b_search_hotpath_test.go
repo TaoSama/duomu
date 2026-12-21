@@ -431,3 +431,137 @@ func TestCompressedCodexOversizedUnpackedReplayPreservesLegacyPrefixAndAdvances(
 		t.Fatalf("turn 0000 not searchable after legacy migration slice: hits=%d err=%v", len(resTurn0.Results), err)
 	}
 }
+
+// P1-5 tail (R3): When a compressed Codex rollout starts with a huge non-indexed
+// oversized record (e.g. >8 MiB session_meta), yielding right after that record
+// still made real byte progress (reachedOffset > startOffset) even though 0 docs
+// were emitted. The indexer must commit that safe byte checkpoint while keeping
+// existing legacy FTS docs intact, so the next slice seeks past it and indexes
+// the trailing user turns instead of re-scanning from 0 forever.
+func TestCompressedCodexOversizedNonIndexedFirstRecordAdvancesCheckpointAndPreservesLegacyFTS(t *testing.T) {
+	srv, sp := newTestSessionSearchServer(t)
+	idx := srv.getSessionIndexer()
+
+	origBudget := codexCacheBudget
+	codexCacheBudget = 1 // force uncached replay (same path as >256 MiB rollouts)
+	t.Cleanup(func() { codexCacheBudget = origBudget })
+
+	zstPath := filepath.Join(t.TempDir(), "rollout-2026-12-21T03-00-00-sess-zst-meta.jsonl.zst")
+	f, err := os.Create(zstPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw, err := zstd.NewWriter(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	metaLine := fmt.Sprintf(`{"type":"session_meta","timestamp":%q,"payload":{"id":"sess-zst-meta","blob":"%s"}}`, now, strings.Repeat("m", (9<<20))) + "\n"
+	turn1Line := fmt.Sprintf(`{"type":"response_item","timestamp":%q,"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"zst_after_oversized_meta_turn_001"}]}}`, now) + "\n"
+	turn2Line := fmt.Sprintf(`{"type":"response_item","timestamp":%q,"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"zst_after_oversized_meta_turn_002"}]}}`, now) + "\n"
+	for _, s := range []string{metaLine, turn1Line, turn2Line} {
+		if _, err := zw.Write([]byte(s)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	offsetAfterMeta := int64(len(metaLine))
+	offsetAfterTurn1 := offsetAfterMeta + int64(len(turn1Line))
+
+	cand := sessionIndexCandidate{
+		SessionKey: "local:codex:sess-zst-meta",
+		Kind:       "codex",
+		SessionID:  "sess-zst-meta",
+		SourceType: "history",
+		HistoryID:  "h-zst-meta",
+		Title:      "Oversized Meta Compressed Codex",
+		Cwd:        "/tmp/project-zst-meta",
+		Path:       zstPath,
+		Format:     "codex",
+		Ordinary:   true,
+		LastAt:     time.Now().UnixMilli(),
+	}
+
+	// Seed a legacy pre-upgrade row (indexed_eof=0, positive offset past turn 1)
+	// with 1 real matching FTS document for turn 1.
+	gen, err := sourceGeneration(cand.Path, cand.Format)
+	if err != nil {
+		t.Fatalf("sourceGeneration: %v", err)
+	}
+	pathHash := hashTranscriptPath(resolveTranscriptPath(cand.Path, cand.Format))
+	tx, err := sp.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyDoc := searchDoc{
+		DocID:     fmt.Sprintf("%s%s:%d:0", searchSessionDocPrefix, cand.SessionKey, offsetAfterMeta),
+		Kind:      searchKindSessionTurn,
+		Title:     cand.Title,
+		Body:      "zst_after_oversized_meta_turn_001",
+		Meta:      "user",
+		RouteJSON: fmt.Sprintf(`{"scope":"session","session_key":%q,"source_type":"history","kind":"codex","role":"user","turn":1}`, cand.SessionKey),
+		TS:        cand.LastAt,
+	}.withHash()
+	if _, err := upsertSearchDocCounted(tx, legacyDoc); err != nil {
+		tx.Rollback()
+		t.Fatalf("seed legacy doc: %v", err)
+	}
+	if _, err := tx.Exec(`INSERT INTO search_session_state(
+		session_key, machine, kind, session_id, source_type, history_id, title, cwd,
+		path_hash, format, generation, indexed_offset, last_turn, doc_count, last_msg_at, updated_at, indexed_eof
+	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)`,
+		cand.SessionKey, "", cand.Kind, cand.SessionID, cand.SourceType, cand.HistoryID,
+		cand.Title, cand.Cwd, pathHash, cand.Format, gen, offsetAfterTurn1, 1, 1, cand.LastAt, time.Now().UnixMilli(),
+	); err != nil {
+		tx.Rollback()
+		t.Fatalf("seed legacy row: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Slice 1: yields right after skipping the 9 MiB non-indexed session_meta (0 docs emitted).
+	// Must commit the safe byte checkpoint (offsetAfterMeta, indexed_eof=1) AND keep legacy FTS hit=1!
+	_, err = idx.indexSessionCandidate(context.Background(), sp.db, cand, time.Nanosecond, false)
+	if err != errSessionIndexYielded {
+		t.Fatalf("slice 1 err = %v, want errSessionIndexYielded", err)
+	}
+	row1, ok, err := loadSessionSearchState(sp.db, cand.SessionKey)
+	if err != nil || !ok {
+		t.Fatalf("slice 1 load state: ok=%v err=%v", ok, err)
+	}
+	if row1.IndexedOffset != offsetAfterMeta || row1.IndexedEOF != searchSessionEOFPartial {
+		t.Fatalf("slice 1 failed to commit byte checkpoint past oversized non-indexed record: offset=%d (want %d) eof=%d (want %d)",
+			row1.IndexedOffset, offsetAfterMeta, row1.IndexedEOF, searchSessionEOFPartial)
+	}
+	res1, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "zst_after_oversized_meta_turn_001"})
+	if err != nil || len(res1.Results) != 1 {
+		t.Fatalf("slice 1 wiped legacy FTS hit: hits=%d err=%v", len(res1.Results), err)
+	}
+
+	// Slice 2: normal 40ms slice resumes from offsetAfterMeta (skipping the 9 MiB meta),
+	// completes to EOF, and makes both turns searchable with accurate doc_count=2.
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, searchSessionBgSliceBudget, false); err != nil {
+		t.Fatalf("slice 2 err = %v, want nil (EOF)", err)
+	}
+	row2, ok, err := loadSessionSearchState(sp.db, cand.SessionKey)
+	if err != nil || !ok {
+		t.Fatalf("slice 2 load state: ok=%v err=%v", ok, err)
+	}
+	if row2.IndexedEOF != searchSessionEOFComplete || row2.DocCount != 2 {
+		t.Fatalf("slice 2 final state: eof=%d (want %d) docs=%d (want 2)",
+			row2.IndexedEOF, searchSessionEOFComplete, row2.DocCount)
+	}
+	for _, q := range []string{"zst_after_oversized_meta_turn_001", "zst_after_oversized_meta_turn_002"} {
+		res, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: q})
+		if err != nil || len(res.Results) != 1 {
+			t.Fatalf("slice 2 missing %s: hits=%d err=%v", q, len(res.Results), err)
+		}
+	}
+}

@@ -110,23 +110,29 @@ class FeishuConversations:
         if old is not None:
             old[3].set()
 
-    def at_chats(self):
-        """The chats of the unread messages that @-mention you or everyone, as Feishu keeps them
-        (cards too), the newest hundred: their chats looked up once a message.
+    def _at_chats_token_current(self, token):
+        if token is None:
+            return False
+        gen, client, me = token
+        with self._mu:
+            return (getattr(self, "_at_chats_gen", 0) == gen
+                    and self.client is client
+                    and getattr(self, "me", "") == me)
 
-        Cached briefly per (gen, client, me) so multi-batch read-state syncs reuse one account-level lookup,
-        with generation fencing against concurrent read-position writes and same-generation coalescing.
-        """
+    def _at_chats_snapshot(self):
+        """Returns (at_chat_ids, token) where token identifies the (gen, client, me)
+        snapshot generation so callers like unread() can verify freshness before returning."""
         while True:
             with self._mu:
                 client, me = self.client, getattr(self, "me", "")
                 gen = getattr(self, "_at_chats_gen", 0)
+                token = (gen, client, me)
                 cached = getattr(self, "_at_chats_cache", None)
                 if (cached is not None and time.monotonic() < cached[0]
                         and cached[1] == gen and cached[2] is client and cached[3] == me):
-                    return set(cached[4])
+                    return set(cached[4]), token
                 if client is None:
-                    return set()
+                    return set(), token
                 inflight = getattr(self, "_at_chats_inflight", None)
                 if inflight is not None and inflight[0] == gen and inflight[1] is client and inflight[2] == me:
                     ev = inflight[3]
@@ -149,7 +155,7 @@ class FeishuConversations:
                     raise exc
                 if res is None:
                     continue
-                return set(res)
+                return set(res), token
 
             try:
                 ids = [str(i) for i in (client.api("messages.PullUnreadAtMessageIdsRequest", {}) or {}).get("messageIds") or []]
@@ -173,7 +179,7 @@ class FeishuConversations:
                         self._at_chats_inflight = None
                     ev.set()
                     if same_gen:
-                        return result
+                        return result, token
                 # Generation advanced while this request was in flight: discard the
                 # stale @ snapshot and re-read for the current generation so callers
                 # (including unread()) never observe pre-read at_me=true.
@@ -187,6 +193,15 @@ class FeishuConversations:
                         self._at_chats_inflight = None
                     ev.set()
                 raise
+
+    def at_chats(self):
+        """The chats of the unread messages that @-mention you or everyone, as Feishu keeps them
+        (cards too), the newest hundred: their chats looked up once a message.
+
+        Cached briefly per (gen, client, me) so multi-batch read-state syncs reuse one account-level lookup,
+        with generation fencing against concurrent read-position writes and same-generation coalescing.
+        """
+        return self._at_chats_snapshot()[0]
 
     def mark_read(self, chats, max_unread=None):
         """Marks chats read up to their last message, as opening them in Feishu does. Topic groups keep

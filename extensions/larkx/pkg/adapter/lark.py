@@ -802,10 +802,10 @@ class Feishu(FeishuConversations, FeishuSending):
         """Each chat's unread count in Feishu, and whether an unread message there @-mentions you or
         everyone; chats it doesn't know are left out. When the @ list can't be read, at_me isn't said."""
         try:
-            at = self.at_chats()
+            at, at_token = self._at_chats_snapshot()
         except Exception as e:
             log.warning("unread @ messages: %s", e)
-            at = None
+            at, at_token = None, None
         known_chats = self.chats_now(chats) if known is None else known
         stale_groups = [k for k, v in known_chats.items()
                         if v.get("type") != CHAT_P2P and self.names.peek("feedcard:" + k, ttl=CHAT_STATE_TTL) is None]
@@ -847,6 +847,22 @@ class Feishu(FeishuConversations, FeishuSending):
                 pic = self.group_picture(v)
             if pic:
                 out[k]["avatar"] = pic
+        if at is not None and not self._at_chats_token_current(at_token):
+            # A read-position write or account/client switch invalidated the @
+            # snapshot while unread() was blocked in chats_now/refresh_folded/chatters.
+            # Refresh against the current generation or omit at_me so stale at_me=True
+            # never reaches the Hub.
+            try:
+                fresh_at, fresh_token = self._at_chats_snapshot()
+            except Exception as e:
+                log.warning("unread @ messages refresh: %s", e)
+                fresh_at, fresh_token = None, None
+            if fresh_at is not None and self._at_chats_token_current(fresh_token):
+                for k, item in out.items():
+                    item["at_me"] = k in fresh_at
+            else:
+                for item in out.values():
+                    item.pop("at_me", None)
         return out
 
     def personal_account(self):

@@ -278,6 +278,115 @@ class UnreadAtBatchCacheTest(unittest.TestCase):
         # so unread() never emits stale at_me=true after _write_read_position.
         self.assertEqual(leader_res, [{"102"}])
 
+    def test_unread_refreshes_at_me_when_read_position_written_during_chats_now(self):
+        import types
+        import lark
+
+        chats_started = threading.Event()
+        chats_release = threading.Event()
+
+        class InterleavedUnreadClient(FakeClient):
+            def __init__(self):
+                super().__init__()
+                self.unread_at_ids = ["m1"]
+                self.read_pos = 0
+
+            def api(self, method, params):
+                self.calls.append((method, params))
+                if method == "messages.PullUnreadAtMessageIdsRequest":
+                    return {"messageIds": list(self.unread_at_ids)}
+                if method == "messages.PullMessagesByIdsRequest":
+                    return {
+                        "messages": {
+                            mid: self.msg_map[mid]
+                            for mid in params.get("messageIds") or []
+                            if mid in self.msg_map
+                        }
+                    }
+                if method == "chats.PullChatsByIdsRequest":
+                    chats_started.set()
+                    chats_release.wait(timeout=5)
+                    return {
+                        "chats": {
+                            "101": {
+                                "type": 2,
+                                "chatMode": 1,
+                                "name": "Group 101",
+                                "lastMessagePosition": 10,
+                                "readPosition": self.read_pos,
+                                "lastMessagePositionBadgeCount": 10,
+                                "readPositionBadgeCount": self.read_pos,
+                            }
+                        }
+                    }
+                if method == "messages.PutReadMessagesRequest":
+                    self.read_pos = params["maxPosition"]
+                    return {"readPosition": self.read_pos}
+                raise AssertionError(f"unexpected api call: {method}")
+
+        class StubNames:
+            def __init__(self):
+                self._d = {"feedcard:101": "open"}
+
+            def peek(self, k, ttl=None):
+                return self._d.get(k)
+
+            def put(self, k, v):
+                self._d[k] = v
+
+        class StubCache:
+            def invalidate(self, chat):
+                pass
+
+        class UnreadHarness(lark.Feishu):
+            def __init__(self, client, me="u1"):
+                self._mu = threading.RLock()
+                self.client = client
+                self.me = me
+                self.region = "feishu"
+                self.self_chat = ""
+                self.msg_chat = collections.OrderedDict()
+                self.names = StubNames()
+                self.history = StubCache()
+                self.native_inbox = StubCache()
+                self.U = types.SimpleNamespace(
+                    decoders=types.SimpleNamespace(is_thread_chat=lambda v: False),
+                )
+
+        client = InterleavedUnreadClient()
+        conv = UnreadHarness(client)
+        unread_out = []
+
+        def run_unread():
+            unread_out.append(conv.unread(["101"]))
+
+        th = threading.Thread(target=run_unread)
+        th.start()
+        self.assertTrue(chats_started.wait(timeout=5))
+
+        # at_chats() already returned {"101"} before unread() entered chats_now().
+        # Now mark chat 101 read up to position 9 (1 normal unread left, no @ left).
+        client.unread_at_ids = []
+        with mock.patch.object(
+            lark_conversations.lark_inbox,
+            "_request",
+            side_effect=lambda adapter, method, params, **kw: client.api(method, params),
+        ):
+            conv._write_read_position(client, "101", 9)
+
+        chats_release.set()
+        th.join(timeout=5)
+        self.assertFalse(th.is_alive())
+
+        self.assertEqual(len(unread_out), 1)
+        chat_state = unread_out[0]["101"]
+        self.assertEqual(chat_state["unread"], 1)
+        self.assertNotEqual(
+            chat_state.get("at_me"),
+            True,
+            f"unread() returned stale at_me=True after _write_read_position during chats_now(): {chat_state}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

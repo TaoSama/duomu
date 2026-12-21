@@ -1039,8 +1039,9 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 	//   complete '\n'-terminated line, so an incomplete trailing line being
 	//   written by a live agent is never skipped, and walkState.PendingTools
 	//   preserves bounded pairing state for any still-unresolved tool calls.
-	if yielded && len(batch) == 0 && indexedDocs == 0 {
-		// Zero forward progress on this slice: keep any existing FTS docs and
+	if yielded && len(batch) == 0 && indexedDocs == 0 && reachedOffset <= startOffset {
+		// Zero forward progress on this slice (no docs indexed and byte offset
+		// did not advance past startOffset): keep any existing FTS docs and
 		// checkpoint untouched rather than wiping searchable prefix on yield.
 		return 0, errSessionIndexYielded
 	}
