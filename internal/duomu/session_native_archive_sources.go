@@ -25,7 +25,9 @@ func (s *Server) readNativeArchives(ctx context.Context) nativeArchiveCatalog {
 	read := func(kind string, entries []nativeArchive, err error) {
 		catalog.rows = append(catalog.rows, entries...)
 		if err != nil {
-			log.Printf("read %s native archives: %v", kind, err)
+			if ctx.Err() == nil || !errors.Is(err, ctx.Err()) {
+				log.Printf("read %s native archives: %v", kind, err)
+			}
 			if !slices.Contains(catalog.incomplete, kind) {
 				catalog.incomplete = append(catalog.incomplete, kind)
 			}
@@ -33,8 +35,16 @@ func (s *Server) readNativeArchives(ctx context.Context) nativeArchiveCatalog {
 	}
 	codex, err := s.readCodexArchives(ctx)
 	read("codex", codex, err)
+	if err := ctx.Err(); err != nil {
+		read("agy", nil, err)
+		return catalog
+	}
 	desktopRoot := filepath.Join(s.home, ".gemini", "antigravity")
 	for _, root := range slices.Compact([]string{desktopRoot, s.agyCLIHome()}) {
+		if err := ctx.Err(); err != nil {
+			read("agy", nil, err)
+			break
+		}
 		entries, err := s.readAgyArchives(ctx, root, root != desktopRoot)
 		read("agy", entries, err)
 	}
@@ -64,7 +74,13 @@ func archiveColumns(ctx context.Context, db *sql.DB, query string) (map[string]b
 }
 
 func (s *Server) readCodexArchives(ctx context.Context) ([]nativeArchive, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	legacy, legacyErr := s.legacyCodexArchives(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	path := s.codexStateDB()
 	if path == "" {
 		return legacy, legacyErr
@@ -149,6 +165,9 @@ func (s *Server) legacyCodexArchives(ctx context.Context) ([]nativeArchive, erro
 	seen := map[string]bool{}
 	var errs []error
 	for _, root := range s.codexRoots() {
+		if err := ctx.Err(); err != nil {
+			return list, err
+		}
 		archiveRoot := filepath.Join(root, "archived_sessions")
 		err := filepath.WalkDir(archiveRoot, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {

@@ -26,8 +26,9 @@ const (
 	sysEvery = 10 * time.Second
 	sysKeep  = time.Hour
 	// verEvery: how often the agents' and herdr's versions are read again.
-	verEvery   = time.Hour
-	verTimeout = 5 * time.Second
+	verEvery        = time.Hour
+	verTimeout      = 10 * time.Second
+	verStartupRetry = 30 * time.Second
 
 	// Blackbox: attach Top-N memory processes to samples when memory >= 85%.
 	blackboxMemPct      = 85.0
@@ -233,22 +234,37 @@ func (m *sysMonitor) report(since int64) sysReport {
 }
 
 func (m *sysMonitor) readVersions(ctx context.Context) {
-	for {
-		v := map[string]string{}
+	m.mu.Lock()
+	previous := m.versions
+	m.mu.Unlock()
+	for first := true; ctx.Err() == nil; first = false {
+		versions := map[string]string{}
+		missing := false
 		for _, name := range append(append([]string{}, agentKinds...), "herdr") {
 			if bin := findBin(name, m.home); bin != "" {
-				if ver := binVersion(ctx, bin); ver != "" {
-					v[name] = ver
+				ver := binVersion(ctx, bin)
+				if ver == "" {
+					ver = previous[name]
+				}
+				if ver != "" {
+					versions[name] = ver
+				} else {
+					missing = true
 				}
 			}
 		}
 		m.mu.Lock()
-		m.versions = v
+		m.versions = versions
 		m.mu.Unlock()
+		previous = versions
+		delay := verEvery
+		if first && missing {
+			delay = verStartupRetry
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(verEvery):
+		case <-time.After(delay):
 		}
 	}
 }

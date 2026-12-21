@@ -16,6 +16,9 @@ func (sp *Super) launchColdSwitchRouter(ctx context.Context, hubID string, inten
 		var err error
 		alias, err = sp.s.aliasOn(ctx, target.Machine, target.Alias, kinds[target.Kind])
 		if err != nil {
+			if !errors.Is(err, errAliasMissing) {
+				return err
+			}
 			sp.mu.Lock()
 			defer sp.mu.Unlock()
 			if current := sp.routerFallback.Intent; current == nil || current.Gen != intent.Gen {

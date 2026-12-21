@@ -7,6 +7,7 @@ const source = readFileSync(new URL("../../web/app-delegated-tasks.js", import.m
 
 function fixture(view = "pane", { width = 900, left = 0, right = width, dialogWidth = 780 } = {}) {
   const dom = new Map(), timers = new Map(), requests = [];
+  let failingEndpoint;
   const tasks = [
     { id: "claude-active", status: "blocked", source: "claude_agent", title: "Review checks", has_log: true },
     { id: "claude-done", status: "done", source: "claude_agent", title: "Finished checks", has_log: true },
@@ -57,7 +58,9 @@ function fixture(view = "pane", { width = 900, left = 0, right = width, dialogWi
     state: { machines: [] }, find: () => pane, workerAtPane: () => false, isLocalRouter: () => false,
     async api(url) {
       requests.push(url);
-      return url.includes("/log?") ? { mode: "replace", text: "Excerpt", steps: [] } :
+      const endpoint = url.includes("/log?") ? "log" : "list";
+      if (endpoint === failingEndpoint) throw Object.assign(new Error("unavailable"), { status: 503 });
+      return endpoint === "log" ? { mode: "replace", text: "Excerpt", steps: [] } :
         { tasks, observed_at: "2026-12-20T10:00:00Z", rev: "list" };
     },
     copyText: async () => false,
@@ -80,6 +83,7 @@ function fixture(view = "pane", { width = 900, left = 0, right = width, dialogWi
   const pop = dock.querySelector(".vc-popover");
   return {
     bindings, dock, pop, dialog, requests, timers,
+    fail(endpoint) { failingEndpoint = endpoint; },
     async refresh() {
       const next = timers.entries().next().value;
       assert.ok(next, "list refresh scheduled");
@@ -135,6 +139,26 @@ test("offline external sessions keep their snapshot, and a gone event clears it 
   f.bindings.external(row); // Ignore a stale header refresh after the gone event.
   assert.equal(f.dock.hidden, true);
   assert.equal(f.pop.hidden, true);
+});
+
+test("list and log 503s keep the task dock and open detail", async () => {
+  for (const endpoint of ["list", "log"]) {
+    const f = fixture();
+    f.bindings.pane();
+    await f.refresh();
+    if (endpoint === "log") f.fail(endpoint);
+    f.dock.click("select", "claude-active");
+    await new Promise(setImmediate);
+    if (endpoint === "list") {
+      f.fail(endpoint);
+      f.bindings.signal("pane", "changed");
+      await f.refresh();
+      assert.match(f.dialog.querySelector(".vc-reader").innerHTML, /Excerpt/);
+    }
+    assert.equal(f.dock.hidden, false, endpoint);
+    assert.equal(f.dialog.open, true, endpoint);
+    assert.match(f.dock.querySelector(".vc-bar-main").innerHTML, /delegated.stale/);
+  }
 });
 
 test("clipboard denial selects the displayed excerpt and offers manual copy", async () => {

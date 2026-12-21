@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -40,7 +41,7 @@ type delegatedLog struct {
 
 func delegatedLstat(root *os.Root, path string) (os.FileInfo, error) {
 	if !filepath.IsLocal(path) || path == "." {
-		return nil, fmt.Errorf("invalid log path")
+		return nil, fmt.Errorf("invalid log path: %w", os.ErrNotExist)
 	}
 	parts := strings.Split(filepath.Clean(path), string(filepath.Separator))
 	for i := range parts {
@@ -49,13 +50,13 @@ func delegatedLstat(root *os.Root, path string) (os.FileInfo, error) {
 			return nil, err
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			return nil, fmt.Errorf("linked log path")
+			return nil, fmt.Errorf("linked log path: %w", os.ErrNotExist)
 		}
 		if i == len(parts)-1 {
 			return info, nil
 		}
 	}
-	return nil, fmt.Errorf("invalid log path")
+	return nil, fmt.Errorf("invalid log path: %w", os.ErrNotExist)
 }
 
 func openDelegatedFile(root *os.Root, path string) (*os.File, os.FileInfo, error) {
@@ -64,14 +65,18 @@ func openDelegatedFile(root *os.Root, path string) (*os.File, os.FileInfo, error
 		return nil, nil, err
 	}
 	if !fi.Mode().IsRegular() {
-		return nil, nil, fmt.Errorf("unsupported log type")
+		return nil, nil, fmt.Errorf("unsupported log type: %w", os.ErrNotExist)
 	}
 	f, err := root.Open(path)
 	if err != nil {
 		return nil, nil, err
 	}
 	after, err := f.Stat()
-	if err != nil || !os.SameFile(fi, after) {
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	if !os.SameFile(fi, after) {
 		f.Close()
 		return nil, nil, fmt.Errorf("log changed while opening")
 	}
@@ -105,7 +110,11 @@ func serveDelegatedLog(ctx context.Context, w http.ResponseWriter, q url.Values,
 		var err error
 		out, err = readDelegatedLog(ctx, q, t)
 		if err != nil {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "log unavailable"})
+			status := http.StatusServiceUnavailable
+			if errors.Is(err, os.ErrNotExist) {
+				status = http.StatusNotFound
+			}
+			writeJSON(w, status, map[string]string{"error": "log unavailable"})
 			return
 		}
 	}

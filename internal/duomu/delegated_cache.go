@@ -136,12 +136,9 @@ func (c *delegatedProcessCache) snapshot(ctx context.Context, scan func(context.
 	defer c.mu.Unlock()
 	now := time.Now()
 	if now.Sub(c.scanned) >= delegatedProcessTTL && ctx.Err() == nil {
-		c.scanned = now
 		result, err := scan(ctx)
-		if err != nil {
-			c.processes = nil
-		} else {
-			c.processes = result
+		if err == nil {
+			c.processes, c.scanned = result, now
 		}
 	}
 	return c.processes, c.scanned

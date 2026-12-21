@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"io/fs"
@@ -67,15 +68,21 @@ func (s *Server) resolveDelegated(ctx context.Context, q url.Values) (delegatedS
 		var info struct {
 			Agent agentDetail `json:"agent"`
 		}
-		if s.herdr == nil || s.herdr.Call(ctx, "agent.get", map[string]any{"target": d.pane}, &info) != nil {
-			return d, http.StatusNotFound
+		if s.herdr == nil {
+			return d, http.StatusServiceUnavailable
+		}
+		if err := s.herdr.Call(ctx, "agent.get", map[string]any{"target": d.pane}, &info); err != nil {
+			return d, delegatedPaneErrorStatus(err)
 		}
 		d.kind, d.cwd = externalKinds[deref(info.Agent.Agent)], deref(info.Agent.Cwd)
 		if !s.ordinaryDelegatedPane(d.pane, d.cwd) {
 			return d, http.StatusNotFound
 		}
-		d.session = s.delegatedPaneSession(ctx, d.pane, info.Agent)
-		d = delegatedPaneScope(d.pane, d.kind, d.session, d.cwd, info.Agent.Session)
+		session, err := s.delegatedPaneSession(ctx, d.pane, info.Agent)
+		if err != nil {
+			return d, delegatedPaneErrorStatus(err)
+		}
+		d = delegatedPaneScope(d.pane, d.kind, session, d.cwd, info.Agent.Session)
 	case q.Get("external") != "" && q.Get("pane") == "":
 		e := s.viewableByID(q.Get("external"))
 		if e == nil || !s.ordinaryExternalTranscript(e) {
@@ -95,7 +102,14 @@ func (s *Server) resolveDelegated(ctx context.Context, q url.Values) (delegatedS
 	return d, http.StatusOK
 }
 
-func (s *Server) delegatedPaneSession(ctx context.Context, pane string, info agentDetail) string {
+func delegatedPaneErrorStatus(err error) int {
+	if notFound(err) {
+		return http.StatusNotFound
+	}
+	return http.StatusServiceUnavailable
+}
+
+func (s *Server) delegatedPaneSession(ctx context.Context, pane string, info agentDetail) (string, error) {
 	// The active chat already confirms inferred AGY sessions. Reuse that
 	// binding only while it is fresh and herdr still names the same process.
 	inferredAgy := externalKinds[deref(info.Agent)] == "agy" && (info.Session == nil || info.Session.Value == "")
@@ -106,30 +120,33 @@ func (s *Server) delegatedPaneSession(ctx context.Context, pane string, info age
 		if binding.sessionID != "" && binding.pid > 0 && time.Since(binding.checked) < delegatedCacheTTL {
 			pid, args, err := s.agyForeground(ctx, pane)
 			if err != nil {
-				return ""
+				return "", err
 			}
 			if id := explicitExternalSession("agy", args); id != "" {
-				return id
+				return id, nil
 			}
 			if pid == binding.pid {
-				return binding.sessionID
+				return binding.sessionID, nil
 			}
-			return ""
+			return "", nil
 		}
 	}
 	session := s.paneSessionOf(ctx, pane, Agent{
 		Agent: info.Agent, Cwd: info.Cwd, Session: info.Session,
 		TerminalTitle: cmp.Or(info.TerminalTitleStripped, info.TerminalTitle),
 	})
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if inferredAgy {
 		s.agy.Lock()
 		checked := s.agy.byPane[pane].checked
 		s.agy.Unlock()
 		if time.Since(checked) >= delegatedCacheTTL {
-			return ""
+			return "", errors.New("session inference is unavailable")
 		}
 	}
-	return session
+	return session, nil
 }
 
 func delegatedPaneScope(pane, kind, session, cwd string, reported *agentSession) delegatedScope {

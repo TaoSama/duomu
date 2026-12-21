@@ -200,9 +200,7 @@ func (s *Server) deleteLocalArchive(ctx context.Context, entry sessionLifecycle)
 		log.Printf("delete archived %s session: %v", entry.Kind, err)
 		return archiveDeleteFailure(entry.ID, archivePublicError(err))
 	}
-	s.nativeIndex.Lock()
-	s.nativeIndex.at = time.Time{}
-	s.nativeIndex.Unlock()
+	s.nativeIndex.invalidate()
 	forgetDesktopRows()
 	forgetExternal()
 	forgetArchived()
@@ -264,7 +262,7 @@ func (s *Server) finishArchiveDeletion(ctx context.Context, entry sessionLifecyc
 	s.nativeInventory.Lock()
 	defer s.nativeInventory.Unlock()
 	s.nativeInventory.revision++
-	s.nativeInventory.at = time.Time{}
+	s.nativeInventory.at, s.nativeInventory.retryAt = time.Time{}, time.Time{}
 	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	s.archiveEndingsMu.Lock()

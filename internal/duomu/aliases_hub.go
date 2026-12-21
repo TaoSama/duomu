@@ -22,6 +22,14 @@ const aliasFresh = time.Minute
 // aliasAskTimeout covers a node's shell read plus the trip through the tunnel.
 const aliasAskTimeout = aliasReadTimeout + 4*time.Second
 
+var errAliasMissing = errors.New("alias missing")
+
+// Keep discovery's user-facing detail while giving callers a stable category.
+type aliasMissingError string
+
+func (e aliasMissingError) Error() string { return string(e) }
+func (e aliasMissingError) Unwrap() error { return errAliasMissing }
+
 type aliasSnap struct {
 	rep    aliasReport
 	synced time.Time // last good read; zero if none yet
@@ -111,27 +119,28 @@ func (s *Server) aliasOn(ctx context.Context, machine, name, herdrKind string) (
 		}
 		return nil
 	}
-	// A listed alias is used as listed: the shell resolves the name when it
-	// runs. Only a missing one is worth a read, and not again right after a
-	// read that failed.
-	snap, ok := s.aliases.get(machine)
+	// The shell resolves a matching alias at launch. Confirm absence against
+	// the target computer, with a short backoff after a failed read.
+	snap, _ := s.aliases.get(machine)
 	a := find(snap.rep)
-	if a == nil && (!ok || snap.err == "" || time.Since(snap.tried) > aliasFresh) {
+	if a != nil && a.Kind == herdrKind {
+		return a, nil
+	}
+	if a == nil || snap.err != "" || time.Since(snap.synced) >= aliasFresh {
+		if snap.err != "" && time.Since(snap.tried) < aliasFresh {
+			return nil, fmt.Errorf("读不到这台电脑的 alias：%s", snap.err)
+		}
 		rep, err := s.readAliases(ctx, machine)
-		switch {
-		case err == nil:
-			snap.rep, a = rep, find(rep)
-		case snap.synced.IsZero():
+		if err != nil {
 			return nil, fmt.Errorf("读不到这台电脑的 alias：%w", err)
 		}
-	} else if a == nil && snap.err != "" && snap.synced.IsZero() {
-		return nil, fmt.Errorf("读不到这台电脑的 alias：%s", snap.err)
+		snap.rep, a = rep, find(rep)
 	}
 	if a == nil {
-		return nil, fmt.Errorf("这台电脑的 %s 里没有启动 agent 的 alias %q", snap.rep.RC, name)
+		return nil, aliasMissingError(fmt.Sprintf("这台电脑的 %s 里没有启动 agent 的 alias %q", snap.rep.RC, name))
 	}
 	if a.Kind != herdrKind {
-		return nil, fmt.Errorf("alias %s 启动的是 %s，不是 %s", name, a.Kind, herdrKind)
+		return nil, aliasMissingError(fmt.Sprintf("alias %s 启动的是 %s，不是 %s", name, a.Kind, herdrKind))
 	}
 	return a, nil
 }

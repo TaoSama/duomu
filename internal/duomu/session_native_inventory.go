@@ -15,19 +15,71 @@ import (
 const nativeArchivePath = "/api/node/native-archives"
 const nodeNativeArchivesHeader = "X-Duomu-Native-Archives"
 const nativeArchiveTTL = 20 * time.Second
+const nativeArchiveFetchTimeout = 3 * time.Second
+const nativeArchiveScanTimeout = 10 * time.Second
 const nativeArchivePageSize = 200
 
 type nativeArchiveInventory struct {
 	sync.Mutex
 	at       time.Time
+	retryAt  time.Time
 	done     chan struct{}
 	revision uint64
 }
 
 type nativeArchiveIndex struct {
 	sync.Mutex
-	at      time.Time
-	catalog nativeArchiveCatalog
+	at       time.Time
+	catalog  nativeArchiveCatalog
+	done     chan struct{}
+	revision uint64
+}
+
+func (index *nativeArchiveIndex) invalidate() {
+	index.Lock()
+	index.at = time.Time{}
+	index.revision++
+	index.Unlock()
+}
+
+// A caller waits only as long as its request allows. The shared local scan has
+// its own budget so a short request cannot repeatedly interrupt cache warmup.
+func (index *nativeArchiveIndex) snapshot(ctx context.Context, scan func(context.Context) nativeArchiveCatalog) (nativeArchiveCatalog, time.Time, error) {
+	for {
+		index.Lock()
+		if time.Since(index.at) < nativeArchiveTTL {
+			catalog, at := index.catalog, index.at
+			index.Unlock()
+			return catalog, at, ctx.Err()
+		}
+		if index.done == nil {
+			index.done = make(chan struct{})
+			go index.refresh(index.revision, scan)
+		}
+		done := index.done
+		index.Unlock()
+		select {
+		case <-ctx.Done():
+			return nativeArchiveCatalog{}, time.Time{}, ctx.Err()
+		case <-done:
+			if err := ctx.Err(); err != nil {
+				return nativeArchiveCatalog{}, time.Time{}, err
+			}
+		}
+	}
+}
+
+func (index *nativeArchiveIndex) refresh(revision uint64, scan func(context.Context) nativeArchiveCatalog) {
+	ctx, cancel := context.WithTimeout(context.Background(), nativeArchiveScanTimeout)
+	defer cancel()
+	catalog := scan(ctx)
+	index.Lock()
+	defer index.Unlock()
+	if index.revision == revision {
+		index.catalog, index.at = catalog, time.Now()
+	}
+	close(index.done)
+	index.done = nil
 }
 
 type nativeArchives struct {
@@ -62,23 +114,17 @@ func (s *Server) nodeNativeArchives(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	index := &s.nativeIndex
-	index.Lock()
-	defer index.Unlock()
-	if time.Since(index.at) >= nativeArchiveTTL {
-		catalog := s.readNativeArchives(r.Context())
-		if r.Context().Err() != nil {
-			return
-		}
-		index.catalog, index.at = catalog, time.Now()
+	catalog, at, err := s.nativeIndex.snapshot(r.Context(), s.readNativeArchives)
+	if err != nil {
+		return
 	}
-	if stamp != 0 && stamp != index.at.UnixNano() || start > len(index.catalog.rows) {
+	if stamp != 0 && stamp != at.UnixNano() || start > len(catalog.rows) {
 		writeJSON(w, 409, map[string]string{"error": "归档列表已更新"})
 		return
 	}
-	end := min(start+nativeArchivePageSize, len(index.catalog.rows))
-	page := nativeArchives{Sessions: index.catalog.rows[start:end], Version: index.at.UnixNano(), Incomplete: index.catalog.incomplete}
-	if end < len(index.catalog.rows) {
+	end := min(start+nativeArchivePageSize, len(catalog.rows))
+	page := nativeArchives{Sessions: catalog.rows[start:end], Version: at.UnixNano(), Incomplete: catalog.incomplete}
+	if end < len(catalog.rows) {
 		page.Next = end
 	}
 	writeJSON(w, 200, page)
@@ -93,15 +139,12 @@ type nativeArchiveSnapshot struct {
 
 // A Collie-initiated native write supersedes inventory read before it finished.
 func (s *Server) recordNativeArchiveChange(ctx context.Context, machine, kind, id string, archived bool) {
-	index := &s.nativeIndex
-	index.Lock()
-	index.at = time.Time{}
-	index.Unlock()
+	s.nativeIndex.invalidate()
 	cache := &s.nativeInventory
 	cache.Lock()
 	defer cache.Unlock()
 	cache.revision++
-	cache.at = time.Time{}
+	cache.at, cache.retryAt = time.Time{}, time.Time{}
 	if s.sup == nil {
 		return
 	}
@@ -136,7 +179,7 @@ func (s *Server) recordNativeArchiveChange(ctx context.Context, machine, kind, i
 func (s *Server) refreshNativeArchiveInventory(request context.Context) {
 	cache := &s.nativeInventory
 	cache.Lock()
-	if time.Since(cache.at) < nativeArchiveTTL {
+	if time.Since(cache.at) < nativeArchiveTTL || time.Now().Before(cache.retryAt) {
 		cache.Unlock()
 		return
 	}
@@ -154,8 +197,18 @@ func (s *Server) refreshNativeArchiveInventory(request context.Context) {
 
 func (s *Server) refreshNativeArchives(revision uint64) {
 	cache := &s.nativeInventory
+	ctx, cancel := context.WithTimeout(context.Background(), nativeArchiveFetchTimeout)
+	defer cancel()
 	defer func() {
 		cache.Lock()
+		if cache.revision == revision {
+			if ctx.Err() == nil {
+				cache.at = time.Now()
+			} else {
+				// Let the nodes finish warming their indexes before polling the fleet again.
+				cache.retryAt = time.Now().Add(nativeArchiveScanTimeout)
+			}
+		}
 		close(cache.done)
 		cache.done = nil
 		cache.Unlock()
@@ -170,12 +223,10 @@ func (s *Server) refreshNativeArchives(revision uint64) {
 		}
 		s.herdr.mu.RUnlock()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
 	replies := make(chan nativeArchiveSnapshot, len(machines)+1)
 	go func() {
-		catalog := s.readNativeArchives(ctx)
-		replies <- nativeArchiveSnapshot{rows: catalog.rows, incomplete: catalog.incomplete}
+		catalog, _, err := s.nativeIndex.snapshot(ctx, s.readNativeArchives)
+		replies <- nativeArchiveSnapshot{rows: catalog.rows, incomplete: catalog.incomplete, err: err}
 	}()
 	for _, machine := range machines {
 		go func(machine string) {
@@ -192,6 +243,9 @@ func (s *Server) refreshNativeArchives(revision uint64) {
 		case <-ctx.Done():
 			return
 		case snap := <-replies:
+			if ctx.Err() != nil {
+				return
+			}
 			var status *nodeStatusError
 			if errors.As(snap.err, &status) && status.Code == http.StatusNotFound {
 				continue
@@ -211,11 +265,6 @@ func (s *Server) refreshNativeArchives(revision uint64) {
 			cache.Unlock()
 		}
 	}
-	cache.Lock()
-	if cache.revision == revision && ctx.Err() == nil {
-		cache.at = time.Now()
-	}
-	cache.Unlock()
 }
 
 func (s *Server) saveNativeArchiveSnapshot(ctx context.Context, snap nativeArchiveSnapshot) error {
