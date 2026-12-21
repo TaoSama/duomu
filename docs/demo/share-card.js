@@ -3313,10 +3313,13 @@
         const colors = {
           "--bg": pal.bg, "--bg-2": pal.bg2, "--bg-3": pal.bg3, "--fg": pal.fg,
           "--fg-2": pal.fg2, "--fg-3": pal.fg3, "--line": pal.line, "--line-2": pal.line2,
-          "--accent": pal.accent, "--user-bg": pal.userBg, "--user-fg": pal.userFg,
+          "--t-secondary": pal.fg2, "--t-meta": pal.fg3, "--t-desc": pal.fg3,
+          "--accent": pal.accent, "--on-accent": pal.onAccent,
+          "--user-bg": pal.userBg, "--user-fg": pal.userFg,
           "--ok": pal.ok, "--info": pal.info, "--attn": pal.attn, "--danger": pal.danger,
+          "--marker": pal.marker, "--pin": pal.pin,
           "--code-bg": pal.codeBg, "--code-fg": pal.codeFg, "--code-ln": pal.codeLn,
-          "--sc-redact-bg": pal.redactBg, "--sc-redact-fg": pal.redactFg,
+          "--sc-redact-bg": pal.redactBg, "--sc-redact-fg": pal.redactFg, "--sc-redact-stripe": pal.redactStripe,
           "--sans": pal.sans, "--round": pal.round, "--sc-stamp": pal.stamp || pal.accent,
         };
         for (const [cls, color] of Object.entries(pal.syntax)) colors["--hl-" + cls] = color;

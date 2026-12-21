@@ -127,6 +127,7 @@ dialog.sc-sheet::backdrop {
 .sc-seg.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .sc-appearance-options { display: grid; gap: 10px; }
 .sc-appearance-row { display: grid; grid-template-columns: 48px minmax(0, 1fr); align-items: center; gap: 6px; }
+.sc-appearance-row:lang(en) { grid-template-columns: minmax(0, 1fr); }
 .sc-stage-bar:has(.sc-stage-acts > :not([hidden])) { justify-content: flex-end; }
 .sc-stage-bar:not(:has(.sc-stage-acts > :not([hidden]))) { display: none; }
 .sc-seg.cols-4 {
@@ -160,7 +161,20 @@ dialog.sc-sheet::backdrop {
   text-overflow: ellipsis;
 }
 .sc-slider-row { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
-.sc-slider { flex: 1; width: 100%; min-height: var(--input-h); accent-color: var(--accent); cursor: pointer; margin: 0; }
+.sc-slider {
+  flex: 1;
+  width: 100%;
+  min-height: var(--input-h);
+  accent-color: var(--accent);
+  cursor: pointer;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.sc-slider:focus { box-shadow: none; }
+.sc-slider:focus-visible { outline: 2px solid var(--accent); }
 .sc-slider-bound { font-size: var(--fs-micro); font-family: var(--mono); color: var(--t-meta); font-variant-numeric: tabular-nums; }
 
 .sc-multi-box {
