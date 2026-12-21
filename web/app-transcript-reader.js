@@ -162,10 +162,9 @@ duomuApp.register(function* (shared) {
       readerState.returnFocus = document.activeElement;
     }
     // Mutually exclusive with #file-view (and yield #run-view when space is tight).
-    if (!$("#file-view")?.hidden && typeof shared.closeFile === "function") {
-      (0, shared.closeFile)();
-    }
-    if (!shouldUseModalReader() && typeof shared.roomFor === "function" && !(0, shared.roomFor)("file") && typeof shared.closeRun === "function") {
+    // Close the column in place so a history traversal cannot interrupt the reader.
+    if (appEl.classList.contains("has-file")) (0, shared.closeFilePane)();
+    if (!shouldUseModalReader() && typeof shared.roomFor === "function" && !(0, shared.roomFor)("transcript") && typeof shared.closeRun === "function") {
       (0, shared.closeRun)();
     }
     setTranscriptW(shared.store.get("transcriptW", TR_DEFAULT));
@@ -654,7 +653,7 @@ duomuApp.register(function* (shared) {
       const thread = $("#x-thread");
       if (shared.extCur.startsWith("h:")) {
         const hid = shared.extCur.slice(2);
-        const h = (shared.history || []).find((x) => x.id === hid);
+        const h = (0, shared.historyEntry)(hid);
         if (!h) return null;
         return {
           sourceType: "history",

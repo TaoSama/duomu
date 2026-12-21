@@ -391,12 +391,35 @@ test("summary and rendered badges follow the target head across PR rebinding", a
   assert.match(panel.html, /task-delivery-basis is-report_only/);
   assert.match(panel.html, /<p>Ready<\/p>/);
   await panel.bind();
-  assert.match(panel.html, /本版可核对 1/);
+  assert.match(panel.html, /本版可核对 2/);
   assert.match(panel.html, /task-delivery-count is-muted">只有汇报 0/);
   assert.match(panel.html, /旧版\/未知 2/);
   assert.match(panel.html, /data-delivery-file="0"[^]*?task-delivery-basis is-verifiable/);
   assert.match(panel.html, /lk-delivery-head[^]*?task-delivery-basis is-stale_or_unknown/);
   assert.doesNotMatch(panel.html, /内容已核实正确|task-delivery-report-head/);
+});
+
+test("PR and pushed branch count as verifiable code delivery without duplicating a current diff", async () => {
+  const pr = { head: "A", status: "open", url: "https://github.com/example/repo/pull/1" };
+  const branch = { sha: "A", name: "example-branch" };
+  for (const [result, row] of [[{ pr }, /data-delivery-pr/], [{ branch }, /task-delivery-branch/]]) {
+    const panel = deliveryPanel(result);
+    const { summarizeDeliveryBasis } = panel.helpers;
+    const meta = { reportText: "Ready" };
+    await panel.start(undefined, undefined, undefined, meta);
+    assert.match(panel.html, row);
+    assert.match(panel.html, /本版可核对 1/);
+    assert.match(panel.html, /只有汇报 0/);
+    assert.doesNotMatch(panel.html, /data-delivery-ask-gap/);
+    assert.equal(summarizeDeliveryBasis({ ...result, change: { head: "A" } }, meta).verifiable, 1);
+    const staleDiff = summarizeDeliveryBasis({ ...result, head: "A", change: { head: "B" } }, meta);
+    assert.equal(staleDiff.verifiable, 1);
+    assert.equal(staleDiff.staleOrUnknown, 1);
+  }
+  const { summarizeDeliveryBasis } = deliveryPanel().helpers;
+  for (const result of [{ pr: { ...pr, status: "unavailable" } }, { pr: { ...pr, head: "" } }, { branch: { ...branch, sha: "" } }]) {
+    assert.equal(summarizeDeliveryBasis(result, { reportText: "Ready" }).reportOnly, 1);
+  }
 });
 
 test("localized gap drafts filter, truncate reports, cap named items and omit local paths", () => {

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import vm from "node:vm";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
@@ -147,6 +148,80 @@ test("buildSearchEndpoint routes pane, external, and history targets accurately"
     }),
     "/api/transcript/search?kind=codex&session=sess-99&cwd=%2Ftmp%2Fapp&machine=build-node",
   );
+});
+
+async function readerFixture({ fileOpen = false, ...session } = {}) {
+  const nodes = new Map(), calls = [];
+  const node = (selector) => {
+    if (!nodes.has(selector)) nodes.set(selector, {
+      hidden: false, events: {}, classList: new Set(),
+      addEventListener(name, callback) { this.events[name] = callback; },
+      setAttribute() {}, insertAdjacentElement() {}, querySelector() { return null; }, append() {}, focus() {}, contains() { return false; },
+      show() { this.open = true; }, close() { this.open = false; },
+    });
+    return nodes.get(selector);
+  };
+  const app = node("#app"), file = node("#file-view");
+  app.classList.contains = app.classList.has.bind(app.classList);
+  app.classList.remove = app.classList.delete.bind(app.classList);
+  if (fileOpen) app.classList.add("has-file");
+  file.hidden = !fileOpen;
+  const selectors = new Set([...nodes.keys(), "#transcript-view", "#v-ext", "#v-ext > .d-head", "#x-thread"]);
+  let reader;
+  vm.runInNewContext(await readFile(path.join(root, "web/app-transcript-reader.js"), "utf8"), {
+    navigator: {}, document: {
+      documentElement: { style: { setProperty() {} } },
+      createElement: (tag) => node(tag),
+      addEventListener() {},
+    },
+    HTMLElement: class {}, matchMedia: () => ({ matches: false, addEventListener() {} }),
+    addEventListener() {}, innerWidth: 1280, setTimeout, clearTimeout, AbortController,
+    duomuTranscriptSearchModel: model,
+    duomuApp: { register(init) {
+      const generator = init({
+        $: (selector, scope) => scope || selectors.has(selector) || selector.startsWith("#tr-") ? node(selector) : null,
+        $$: () => [], esc: String, ico: () => "", tx: (_, fallback) => fallback, composing: () => false,
+        view: "ext", narrow: () => false, store: { get: (_, fallback) => fallback },
+        closeFilePane() { calls.push("close-file"); app.classList.delete("has-file"); },
+        roomFor(kind) { calls.push(kind); return false; },
+        closeRun() { calls.push("close-run"); },
+        async api(url, { body }) {
+          calls.push(url);
+          return body.around ? { items: [] } :
+            { hits: [{ snippet: "fixture match", role: "user", loc: { at: 1, part: 0 } }] };
+        },
+        ...session,
+      });
+      reader = generator.next().value;
+      generator.next();
+    } },
+  });
+  return { app, reader, calls, node };
+}
+
+test("current history search resolves a lifecycle-only session via the history accessor", async () => {
+  const f = await readerFixture({
+    extCur: "h:archived", hist: [],
+    historyEntry: (id) => id === "archived" ? { kind: "codex", session: "archived-log" } : undefined,
+  });
+  f.reader.openTranscriptSearch({ query: "fixture" });
+  await new Promise(setImmediate);
+  assert.deepEqual(f.calls, ["/api/transcript/search?kind=codex&session=archived-log"]);
+  assert.match(f.node("[data-ts-list]").innerHTML, /data-ts-idx="0"/);
+});
+
+test("opening a result replaces the file column and checks room for the transcript column", async () => {
+  const f = await readerFixture({ extCur: "live", fileOpen: true });
+  f.reader.openTranscriptSearch({ query: "fixture" });
+  await new Promise(setImmediate);
+  f.node("#ext-ts-input").events.keydown({ key: "Enter", preventDefault() {} });
+  assert.deepEqual(f.calls, [
+    "/api/external/live/transcript/search", "close-file", "transcript", "close-run",
+    "/api/external/live/transcript/search",
+  ]);
+  assert.equal(f.app.classList.has("has-file"), false);
+  assert.equal(f.node("#transcript-view").open, true);
+  await new Promise(setImmediate);
 });
 
 test("buildExcerptCopyText formats user, assistant, and tool turns cleanly", () => {

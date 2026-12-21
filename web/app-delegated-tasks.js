@@ -77,7 +77,10 @@ duomuApp.register(function* (shared) {
   function positionDetail() {
     if (!dialog.open) return;
     const bounds = dock.closest("#detail, #v-ext").getBoundingClientRect();
-    dialog.style.setProperty("--vc-offset", `${bounds.left + bounds.right - innerWidth}px`);
+    const offset = bounds.left + bounds.right - innerWidth;
+    // The inset moves the center by half its value. Keep the CSS viewport gutters.
+    const free = Math.max(0, innerWidth - dialog.offsetWidth - 32);
+    dialog.style.setProperty("--vc-offset", `${Math.max(-free, Math.min(offset, free))}px`);
   }
   const message = () => {
     if (offline()) return current.data?.observed_at ? t("stale", { time: stamp(current.data.observed_at) }) : t("offline");

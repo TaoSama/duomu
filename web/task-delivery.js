@@ -56,7 +56,9 @@
     const reportText = String(meta?.reportText || "").trim();
     const artifacts = Array.isArray(result?.artifacts) ? result.artifacts : [];
     const external = Array.isArray(result?.external_artifacts) ? result.external_artifacts : [];
-    const change = result?.change;
+    const { change, pr, branch } = result || {};
+    const changeBasis = classifyDeliveryChange(change, targetHead);
+    const hasRemoteCode = (pr?.status !== "unavailable" && pr?.head) || branch?.sha;
     const staleItems = [], unknownItems = [];
     let verifiable = 0;
     function count(basis, name, version, old) {
@@ -64,7 +66,9 @@
       else if (old || (version && targetHead && version !== targetHead)) staleItems.push({ name, reason: "old" });
       else unknownItems.push({ name, reason: "unknown" });
     }
-    if (change) count(classifyDeliveryChange(change, targetHead), change.title || tx("deliv.codeChanges", "代码改动"), change.head, change.old);
+    if (change) count(changeBasis, change.title || tx("deliv.codeChanges", "代码改动"), change.head, change.old);
+    // A current local diff and its remote revision represent one code delivery.
+    if (hasRemoteCode && changeBasis !== "verifiable") verifiable++;
     for (const file of artifacts) count(classifyDeliveryArtifact(file, targetHead), file?.name, file?.version, file?.old);
     for (const a of external) count(classifyDeliveryArtifact(a, targetHead),
       a?.name || a?.canonical_url || tx("deliv.larkArtifacts", "飞书产物"), a?.version, a?.old);

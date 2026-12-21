@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 const source = readFileSync(new URL("../../web/app-delegated-tasks.js", import.meta.url), "utf8");
 
-function fixture(view = "pane") {
+function fixture(view = "pane", { width = 900, left = 0, right = width, dialogWidth = 780 } = {}) {
   const dom = new Map(), timers = new Map(), requests = [];
   const tasks = [
     { id: "claude-active", status: "blocked", source: "claude_agent", title: "Review checks", has_log: true },
@@ -14,14 +14,14 @@ function fixture(view = "pane") {
   const element = () => {
     const children = new Map(), listeners = new Map();
     return {
-      hidden: true, children: [], dataset: {}, style: { setProperty() {} },
+      hidden: true, children: [], dataset: {}, style: { setProperty(name, value) { this[name] = value; } },
       classList: { toggle() {} },
       querySelector(selector) {
         if (!children.has(selector)) children.set(selector, element());
         return children.get(selector);
       },
       querySelectorAll: () => [],
-      closest: () => ({ getBoundingClientRect: () => ({ left: 0, right: 900 }) }),
+      closest: () => ({ getBoundingClientRect: () => ({ left, right }) }),
       contains: () => false,
       addEventListener(type, callback) { listeners.set(type, callback); },
       click(action, task) {
@@ -71,11 +71,12 @@ function fixture(view = "pane") {
     } },
     DuomuI18n: { t: (key) => key }, duomuIcons: { svg: () => "" }, document, URLSearchParams, AbortController,
     window: { getSelection: () => ({ removeAllRanges() {}, addRange(range) { selection = range; } }) },
-    addEventListener() {}, innerWidth: 900,
+    addEventListener() {}, innerWidth: width,
     setTimeout(callback) { timers.set(++seq, callback); return seq; },
     clearTimeout(id) { timers.delete(id); }
   });
   const [dock,,,dialog] = made;
+  dialog.offsetWidth = dialogWidth;
   const pop = dock.querySelector(".vc-popover");
   return {
     bindings, dock, pop, dialog, requests, timers,
@@ -154,4 +155,20 @@ test("mobile segmented controls let the track enclose its touch targets", () => 
   const mobile = css.slice(css.indexOf("@media (max-width: 760px)"));
   assert.match(mobile, /\.vc-toolbar \.seg\s*\{\s*height:\s*auto;\s*\}/);
   assert.match(mobile, /\.vc-toolbar \.seg button\s*\{\s*min-height:\s*44px;\s*\}/);
+});
+
+test("delegated detail constrains its offset to the free viewport width", async () => {
+  for (const [width, left, right, dialogWidth, offset] of [
+    [761, 268, 761, 729, "0px"],
+    [960, 268, 960, 780, "148px"],
+    [960, 0, 692, 780, "-148px"],
+    [1079, 268, 1079, 780, "267px"],
+    [1280, 268, 1280, 780, "268px"],
+  ]) {
+    const f = fixture("pane", { width, left, right, dialogWidth });
+    f.bindings.pane();
+    await f.refresh();
+    f.dock.click("select", "claude-active");
+    assert.equal(f.dialog.style["--vc-offset"], offset, String(width));
+  }
 });
