@@ -1560,3 +1560,133 @@ func TestSessionSearchCaseSensitiveCancelAndTotalCap(t *testing.T) {
 		t.Fatalf("SQLite connection blocked after mid-stream cancel: one=%d err=%v", one, err)
 	}
 }
+
+func TestSessionSearchSparseCaseSensitiveBeyondCandidateWindow(t *testing.T) {
+	srv, sp := newTestSessionSearchServer(t)
+	now := time.Now().UnixMilli()
+
+	// Seed 4,005 newer docs containing lowercase "err" plus 1 older doc containing
+	// exact "Err" ranked past the 4,000-row window, plus >400 archived/blocked sessions
+	// with a single unblocked match.
+	tx, err := sp.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const noiseDocs = 4005
+	sessKey := "local:claude:sparse-1"
+	for i := 0; i < noiseDocs; i++ {
+		ts := now - int64(i)*1000
+		route, _ := json.Marshal(sessionSearchRoute{
+			Scope:      searchScopeSession,
+			SessionKey: sessKey,
+			SessionRef: "#/p/p-sparse-1",
+			SourceType: "pane",
+			PaneID:     "p-sparse-1",
+			Kind:       "claude",
+			Title:      "sparse session",
+			Role:       "assistant",
+			Turn:       i + 1,
+			At:         ts,
+		})
+		d := searchDoc{
+			DocID:     fmt.Sprintf("st:%s:%d:0", sessKey, i),
+			Kind:      searchKindSessionTurn,
+			Title:     "sparse session",
+			Meta:      "claude assistant",
+			Body:      fmt.Sprintf("handling err case %d", i),
+			RouteJSON: string(route),
+			TS:        ts,
+			Boost:     1.0,
+		}.withHash()
+		if err := upsertSearchDoc(tx, d); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("upsert noise %d: %v", i, err)
+		}
+	}
+	// Exact uppercase match placed older than all 4,005 lowercase rows.
+	exactTS := now - int64(noiseDocs+100)*1000
+	exactRoute, _ := json.Marshal(sessionSearchRoute{
+		Scope:      searchScopeSession,
+		SessionKey: sessKey,
+		SessionRef: "#/p/p-sparse-1",
+		SourceType: "pane",
+		PaneID:     "p-sparse-1",
+		Kind:       "claude",
+		Title:      "sparse session",
+		Role:       "assistant",
+		Turn:       noiseDocs + 1,
+		At:         exactTS,
+	})
+	exactDoc := searchDoc{
+		DocID:     fmt.Sprintf("st:%s:exact:0", sessKey),
+		Kind:      searchKindSessionTurn,
+		Title:     "sparse session",
+		Meta:      "claude assistant",
+		Body:      "exact needle Err found past candidate cap",
+		RouteJSON: string(exactRoute),
+		TS:        exactTS,
+		Boost:     1.0,
+	}.withHash()
+	if err := upsertSearchDoc(tx, exactDoc); err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("upsert exact: %v", err)
+	}
+	if _, err := tx.Exec(`INSERT INTO search_session_state(session_key,machine,kind,session_id,source_type,pane_id,title,cwd,path_hash,format,generation,indexed_offset,last_turn,doc_count,last_msg_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		sessKey, "", "claude", "sparse-1", "pane", "p-sparse-1",
+		"sparse session", "/projects/sparse", "h-sparse", "claude", "g1", 100, noiseDocs+1, noiseDocs+1, now, now); err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("insert session state: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := srv.SearchSessions(context.Background(), sessionSearchRequest{
+		Query:         "Err",
+		CaseSensitive: true,
+		Limit:         40,
+	})
+	if err != nil {
+		t.Fatalf("SearchSessions sparse exact: %v", err)
+	}
+	if len(res.Results) != 1 || res.Results[0].DocID != exactDoc.DocID {
+		t.Fatalf("sparse exact hit unreachable: len=%d total=%d total_capped=%v has_more=%v cursor=%q",
+			len(res.Results), res.Total, res.TotalCapped, res.HasMore, res.NextCursor)
+	}
+	if res.Total != 1 || res.TotalCapped || res.HasMore {
+		t.Fatalf("unexpected sparse exact metadata: total=%d capped=%v has_more=%v", res.Total, res.TotalCapped, res.HasMore)
+	}
+
+	// Also verify >400 runtime blocked sessions (json_each SQL path) do not hide
+	// a single unblocked exact match.
+	idx := srv.getSessionIndexer()
+	idx.deletedMu.Lock()
+	if idx.deleted == nil {
+		idx.deleted = map[string]time.Time{}
+	}
+	until := time.Now().Add(time.Hour)
+	for i := 0; i < 420; i++ {
+		idx.deleted[fmt.Sprintf("local:claude:blocked-%d", i)] = until
+	}
+	idx.deletedMu.Unlock()
+
+	resBlocked, err := srv.SearchSessions(context.Background(), sessionSearchRequest{
+		Query:         "Err",
+		CaseSensitive: true,
+		Limit:         40,
+	})
+	if err != nil {
+		t.Fatalf("SearchSessions with >400 blocked keys: %v", err)
+	}
+	if len(resBlocked.Results) != 1 || resBlocked.Results[0].DocID != exactDoc.DocID || resBlocked.Total != 1 {
+		t.Fatalf("large blocklist hid sparse exact hit: len=%d total=%d", len(resBlocked.Results), resBlocked.Total)
+	}
+
+	// Cold-index helper respects cancelled context immediately.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := loadSessionSearchStateContext(canceledCtx, sp.db, sessKey); !errors.Is(err, context.Canceled) {
+		t.Fatalf("loadSessionSearchStateContext cancelled err = %v, want context.Canceled", err)
+	}
+}

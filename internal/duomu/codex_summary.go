@@ -97,7 +97,7 @@ func scanCodexSummary(path string, checkTurn bool) (codexReplaySummary, error) {
 		var usage ctxUsage
 		readCodexUsage(line, &usage)
 		if usage.Model != "" {
-			summary.usage.Model, summary.usage.Effort, summary.usage.ranAt, modelAt = usage.Model, usage.Effort, usage.ranAt, offset
+			summary.usage.Model, summary.usage.Effort, summary.usage.ranAt, summary.usage.effortAt, modelAt = usage.Model, usage.Effort, usage.ranAt, usage.effortAt, offset
 		}
 		if usage.Used > 0 {
 			summary.usage.Used, summary.usage.Window, tokensAt = usage.Used, usage.Window, offset
@@ -129,7 +129,7 @@ func scanCodexSummary(path string, checkTurn bool) (codexReplaySummary, error) {
 		summary.humanAt = started
 	}
 	if modelAt < offset-usageTail {
-		summary.usage.Model, summary.usage.Effort, summary.usage.ranAt = "", "", time.Time{}
+		summary.usage.Model, summary.usage.Effort, summary.usage.ranAt, summary.usage.effortAt = "", "", time.Time{}, time.Time{}
 	}
 	if tokensAt < offset-usageTail {
 		summary.usage.Used, summary.usage.Window = 0, 0

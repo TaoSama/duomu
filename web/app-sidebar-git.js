@@ -25,19 +25,23 @@ duomuApp.register(function* (shared) {
 
   function formatPRCI(ci) {
     if (!ci || !ci.state) return null;
+    const stale = !!ci.stale;
+    const wrap = (state, label) => stale
+      ? { state, stale: true, label: tx("pr.ciStale", "{label}（未刷新）", { label }) }
+      : { state, label };
     if (ci.state === "fail") {
       const n = Number(ci.failed) > 0 ? Number(ci.failed) : 1;
-      return { state: "fail", label: tx("pr.ciFail", "CI {n} 失败", { n }) };
+      return wrap("fail", tx("pr.ciFail", "CI {n} 失败", { n }));
     }
     if (ci.state === "running") {
       const total = Number(ci.total) || 0;
       if (total <= 0) return null;
-      return { state: "running", label: tx("pr.ciRunning", "CI {passed}/{total}", { passed: Number(ci.passed) || 0, total }) };
+      return wrap("running", tx("pr.ciRunning", "CI {passed}/{total}", { passed: Number(ci.passed) || 0, total }));
     }
     if (ci.state === "ok") {
       const total = Number(ci.total) || 0;
       if (total <= 0) return null;
-      return { state: "ok", label: tx("pr.ciOk", "CI {passed}/{total}", { passed: Number(ci.passed) || total, total }) };
+      return wrap("ok", tx("pr.ciOk", "CI {passed}/{total}", { passed: Number(ci.passed) || total, total }));
     }
     if (ci.state === "unknown") {
       return { state: "unknown", label: tx("pr.ciUnknown", "CI 未取到") };
@@ -52,16 +56,22 @@ duomuApp.register(function* (shared) {
     return `+${add} -${del}`;
   }
 
+  function ciPriority(fmt) {
+    if (!fmt) return 0;
+    if (fmt.stale && fmt.state === "ok") return CI_PRIORITY.unknown;
+    return CI_PRIORITY[fmt.state] || 0;
+  }
+
   function worstCIState(prs) {
-    let best = "";
+    let best = null;
     let bestRank = 0;
     for (const pr of prs) {
       const fmt = formatPRCI(pr.ci);
       if (!fmt) continue;
-      const rank = CI_PRIORITY[fmt.state] || 0;
+      const rank = ciPriority(fmt);
       if (rank > bestRank) {
         bestRank = rank;
-        best = fmt.state;
+        best = fmt;
       }
     }
     return best;
@@ -72,7 +82,7 @@ duomuApp.register(function* (shared) {
     let chosen = prs[0];
     const score = (pr) => {
       const st = PR_STATE_PRIORITY[pr.state] ?? 0;
-      const ci = CI_PRIORITY[formatPRCI(pr.ci)?.state] ?? 0;
+      const ci = ciPriority(formatPRCI(pr.ci));
       return st * 10 + ci;
     };
     let bestScore = score(chosen);
@@ -136,10 +146,10 @@ duomuApp.register(function* (shared) {
       if (m) metas.push(m);
     }
     if (!metas.length) return null;
-    // Priority: CI fail > blocked / CI unknown > CI running > CI ok > PR > machine
+    // Priority: CI fail > blocked / CI unknown / stale ok > CI running > CI ok > PR > machine
     const urgency = (m) => {
       if (m.ci?.state === "fail") return 50;
-      if (m.blocked || m.ci?.state === "unknown") return 40;
+      if (m.blocked || m.ci?.state === "unknown" || (m.ci?.stale && m.ci.state === "ok")) return 40;
       if (m.ci?.state === "running") return 30;
       if (m.ci?.state === "ok") return 20;
       if (m.pr) return 10;
@@ -186,20 +196,21 @@ duomuApp.register(function* (shared) {
       if (diff) parts.push(diff);
       return parts.join(" · ");
     };
+    const ciCls = (ci) => `${esc(ci.state)}${ci.stale ? " is-stale" : ""}`;
     const link = (pr, menu = false) => {
       const ci = formatPRCI(pr.ci);
       const diff = formatDiffText(pr);
       const title = esc(pr.url.split("/").slice(3, 5).join("/") + " " + label(pr) + (pr.title ? " · " + pr.title : ""));
       const failCls = !menu && ci?.state === "fail" ? " has-ci-fail" : "";
-      const ciDot = !menu && ci ? `<span class="pr-ci-dot ${esc(ci.state)}" aria-hidden="true"></span>` : "";
+      const ciDot = !menu && ci ? `<span class="pr-ci-dot ${ciCls(ci)}" aria-hidden="true"></span>` : "";
       const listMeta = menu
-        ? ` <span>${esc(pr.state)}</span>${ci ? `<span class="pr-list-ci ${esc(ci.state)}">${esc(ci.label)}</span>` : ""}${diff ? `<span class="pr-list-diff"><span class="add">+${Number(pr.additions) || 0}</span><span class="del">-${Number(pr.deletions) || 0}</span></span>` : ""}`
+        ? ` <span>${esc(pr.state)}</span>${ci ? `<span class="pr-list-ci ${ciCls(ci)}">${esc(ci.label)}</span>` : ""}${diff ? `<span class="pr-list-diff"><span class="add">+${Number(pr.additions) || 0}</span><span class="del">-${Number(pr.deletions) || 0}</span></span>` : ""}`
         : "";
       return `<a class="session-pr git-pr-${pr.state}${failCls}" href="${esc(pr.url)}" target="_blank" rel="noopener" title="${title}" aria-label="${title}">${icon(pr)}#${esc(pr.number)}${ciDot}${listMeta}</a>`;
     };
-    const worstCI = prs.length > 1 ? worstCIState(prs) : "";
+    const worstCI = prs.length > 1 ? worstCIState(prs) : null;
     const prHTML = prs.length === 1 ? link(prs[0]) : prs.length > 1
-      ? `<details class="session-prs"><summary class="session-pr" title="${esc(prs.map(label).join(" · "))}" aria-label="${prs.length} PRs">${[...new Map(prs.map((pr) => [pr.state, pr])).values()].map(icon).join("")}${prs.length}${worstCI ? `<span class="pr-ci-dot ${esc(worstCI)}" aria-hidden="true"></span>` : ""}</summary><div class="session-pr-list">${prs.map((pr) => link(pr, true)).join("")}</div></details>`
+      ? `<details class="session-prs"><summary class="session-pr" title="${esc(prs.map(label).join(" · "))}" aria-label="${prs.length} PRs">${[...new Map(prs.map((pr) => [pr.state, pr])).values()].map(icon).join("")}${prs.length}${worstCI ? `<span class="pr-ci-dot ${ciCls(worstCI)}" aria-hidden="true"></span>` : ""}</summary><div class="session-pr-list">${prs.map((pr) => link(pr, true)).join("")}</div></details>`
       : "";
     return `<div class="session-git">${worktreeInSub(git) ? "" : wt}${branch}${prHTML}</div>`;
   }

@@ -514,6 +514,7 @@
     "pr.ciRunning": ["CI {passed}/{total}", "CI {passed}/{total}"],
     "pr.ciOk": ["CI {passed}/{total}", "CI {passed}/{total}"],
     "pr.ciUnknown": ["CI 未取到", "CI unavailable"],
+    "pr.ciStale": ["{label}（未刷新）", "{label} (stale)"],
     "pr.draft": ["草稿", "Draft"],
     "task.tabGoals": ["目标", "Goals"],
     "task.tabTopics": ["话题", "Topics"],

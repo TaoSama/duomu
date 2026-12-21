@@ -55,11 +55,14 @@
 .pr-ci-dot.running { background: var(--info); animation: rest 1.5s ease-in-out infinite; }
 .pr-ci-dot.fail { background: var(--danger); box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 18%, transparent); }
 .pr-ci-dot.unknown { background: transparent; box-shadow: inset 0 0 0 1.4px var(--fg-4); }
+.pr-ci-dot.ok.is-stale { background: transparent; box-shadow: inset 0 0 0 1.4px var(--fg-4); }
+.pr-ci-dot.running.is-stale { background: transparent; box-shadow: inset 0 0 0 1.4px var(--info); animation: none; }
+.pr-ci-dot.fail.is-stale { background: transparent; box-shadow: inset 0 0 0 1.4px var(--danger); }
 .pr-list-ci { margin-inline-start: 4px; font-family: var(--sans); font-size: var(--fs-tiny); font-weight: var(--fw-medium); }
 .pr-list-ci.ok { color: var(--ok); }
 .pr-list-ci.running { color: var(--info); }
 .pr-list-ci.fail { color: var(--danger); }
-.pr-list-ci.unknown { color: var(--t-meta); font-weight: var(--fw-normal); }
+.pr-list-ci.unknown, .pr-list-ci.is-stale { color: var(--t-meta); font-weight: var(--fw-normal); }
 .pr-list-diff { display: inline-flex; align-items: center; gap: 3px; margin-inline-start: 4px; font-size: var(--fs-tiny); font-variant-numeric: tabular-nums; }
 .pr-list-diff .add { color: var(--hl-add); }
 .pr-list-diff .del { color: var(--hl-del); }

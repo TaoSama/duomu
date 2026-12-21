@@ -25,18 +25,21 @@ type sessionPRCI struct {
 	Total   int    `json:"total,omitempty"`
 	Failed  int    `json:"failed,omitempty"`
 	Running int    `json:"running,omitempty"`
+	Stale   bool   `json:"stale,omitempty"`
 }
 
 type sessionPR struct {
-	Number    int          `json:"number"`
-	URL       string       `json:"url"`
-	State     string       `json:"state"`
-	Title     string       `json:"title"`
-	CI        *sessionPRCI `json:"ci,omitempty"`
-	Additions int          `json:"additions,omitempty"`
-	Deletions int          `json:"deletions,omitempty"`
-	headSHA   string
-	diffKnown bool
+	Number     int          `json:"number"`
+	URL        string       `json:"url"`
+	State      string       `json:"state"`
+	Title      string       `json:"title"`
+	CI         *sessionPRCI `json:"ci,omitempty"`
+	Additions  int          `json:"additions,omitempty"`
+	Deletions  int          `json:"deletions,omitempty"`
+	headSHA    string
+	diffKnown  bool
+	diffSHA    string
+	ciComplete bool
 }
 
 type sessionGitDirs map[string]*sessionGit
@@ -288,10 +291,13 @@ func canReuseTerminalPR(prev sessionPR, state, headSHA string) bool {
 	if !isTerminalPRState(state) || !isTerminalPRState(prev.State) {
 		return false
 	}
-	if !prev.diffKnown {
+	if !prev.diffKnown || prev.diffSHA != headSHA {
 		return false
 	}
-	if prev.CI != nil && (prev.CI.State == "unknown" || prev.CI.State == "running") {
+	if !prev.ciComplete {
+		return false
+	}
+	if prev.CI != nil && (prev.CI.Stale || prev.CI.State == "unknown" || prev.CI.State == "running") {
 		return false
 	}
 	return true
@@ -339,6 +345,11 @@ func (s *Server) querySessionPRsWithPrev(ctx context.Context, key sessionPRKey, 
 			continue
 		}
 		sha := strings.TrimSpace(pr.Head.SHA)
+		hasInlineDiff := pr.Additions > 0 || pr.Deletions > 0
+		diffSHA := ""
+		if hasInlineDiff {
+			diffSHA = sha
+		}
 		cand := candidate{
 			pr: sessionPR{
 				Number:    ref.number,
@@ -348,7 +359,8 @@ func (s *Server) querySessionPRsWithPrev(ctx context.Context, key sessionPRKey, 
 				Additions: pr.Additions,
 				Deletions: pr.Deletions,
 				headSHA:   sha,
-				diffKnown: pr.Additions > 0 || pr.Deletions > 0,
+				diffKnown: hasInlineDiff,
+				diffSHA:   diffSHA,
 			},
 			repo:    ref.repo,
 			headSHA: sha,
@@ -360,6 +372,8 @@ func (s *Server) querySessionPRsWithPrev(ctx context.Context, key sessionPRKey, 
 				cand.pr.Additions = prevPR.Additions
 				cand.pr.Deletions = prevPR.Deletions
 				cand.pr.diffKnown = true
+				cand.pr.diffSHA = prevPR.diffSHA
+				cand.pr.ciComplete = true
 				cand.pr.CI = clonePRCI(prevPR.CI)
 				cand.reused = true
 			}
@@ -388,20 +402,22 @@ func (s *Server) querySessionPRsWithPrev(ctx context.Context, key sessionPRKey, 
 		}
 	}
 
-	// Preserve cached diff/CI on any non-selected PR with the same headSHA so it
-	// does not silently reset to +0 -0 / empty CI when many PRs exist.
+	// Preserve cached diff/CI on any non-selected PR so it does not silently
+	// reset to +0 -0 / empty CI when many PRs exist.
 	for i := range cands {
 		if cands[i].reused || selected[i] || !cands[i].hasPrev {
 			continue
 		}
+		if !cands[i].pr.diffKnown && cands[i].prev.diffKnown {
+			cands[i].pr.Additions = cands[i].prev.Additions
+			cands[i].pr.Deletions = cands[i].prev.Deletions
+			cands[i].pr.diffKnown = true
+			cands[i].pr.diffSHA = cands[i].prev.diffSHA
+		}
 		if cands[i].headSHA != "" && cands[i].prev.headSHA == cands[i].headSHA {
-			if !cands[i].pr.diffKnown && cands[i].prev.diffKnown {
-				cands[i].pr.Additions = cands[i].prev.Additions
-				cands[i].pr.Deletions = cands[i].prev.Deletions
-				cands[i].pr.diffKnown = true
-			}
 			if cands[i].pr.CI == nil && cands[i].prev.CI != nil {
 				cands[i].pr.CI = clonePRCI(cands[i].prev.CI)
+				cands[i].pr.ciComplete = cands[i].prev.ciComplete
 			}
 		}
 	}
@@ -460,7 +476,7 @@ func acquireGitHubSlot(ctx context.Context, sem chan struct{}) bool {
 }
 
 func (s *Server) enrichSessionPR(ctx context.Context, sem chan struct{}, repo string, pr *sessionPR, headSHA string, prev *sessionPR) bool {
-	needDetail := !pr.diffKnown
+	needDetail := !pr.diffKnown || (headSHA != "" && pr.diffSHA != headSHA)
 	needCI := headSHA != ""
 	var (
 		detail    githubPull
@@ -518,13 +534,17 @@ func (s *Server) enrichSessionPR(ctx context.Context, sem chan struct{}, repo st
 				headSHA = strings.TrimSpace(detail.Head.SHA)
 				pr.headSHA = headSHA
 			}
+			pr.diffSHA = headSHA
 		} else {
 			hadErr = true
 			if prev != nil && prev.diffKnown {
 				pr.Additions = prev.Additions
 				pr.Deletions = prev.Deletions
-				// Only mark diffKnown when the preserved diff matches the current headSHA.
-				pr.diffKnown = sameSHA
+				// Keep the last confirmed diff snapshot across consecutive
+				// failures while preserving its source diffSHA so refreshes
+				// continue fetching the new headSHA until it succeeds.
+				pr.diffKnown = true
+				pr.diffSHA = prev.diffSHA
 			}
 		}
 	}
@@ -532,9 +552,15 @@ func (s *Server) enrichSessionPR(ctx context.Context, sem chan struct{}, repo st
 		ci := summarizePRCI(checks, checksErr, status, statusErr)
 		if checksErr != nil || statusErr != nil {
 			hadErr = true
+			pr.ciComplete = false
 			if sameSHA && prev.CI != nil && prev.CI.State != "unknown" && (ci == nil || ci.State == "unknown") {
 				ci = clonePRCI(prev.CI)
 			}
+			if ci != nil && ci.State != "unknown" {
+				ci.Stale = true
+			}
+		} else {
+			pr.ciComplete = true
 		}
 		pr.CI = ci
 	}

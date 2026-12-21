@@ -1087,7 +1087,9 @@ func threadEntries(db *sql.DB, thread string) []*Entry {
 	return out
 }
 
-// loadAgentRuns restores the models agents were started with (Herdr.runs).
+// loadAgentRuns restores the models agents were started with (Herdr.runs) and
+// explicit in-session switch timestamps so switches survive a hub restart
+// before the next turn writes a new transcript entry.
 func loadAgentRuns(db *sql.DB, h *Herdr) {
 	m := map[string][2]string{}
 	var raw string
@@ -1098,6 +1100,44 @@ func loadAgentRuns(db *sql.DB, h *Herdr) {
 		b, _ := json.Marshal(m)
 		if _, err := db.Exec(`INSERT INTO kv(k,v) VALUES('agent_runs',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(b)); err != nil {
 			log.Printf("save agent runs: %v", err)
+		}
+	})
+	sw := map[string][2]time.Time{}
+	var rawSw string
+	if db.QueryRow(`SELECT v FROM kv WHERE k='agent_run_switches'`).Scan(&rawSw) == nil {
+		rawNanos := map[string][2]int64{}
+		if json.Unmarshal([]byte(rawSw), &rawNanos) == nil {
+			for k, ns := range rawNanos {
+				var ts [2]time.Time
+				if ns[0] > 0 {
+					ts[0] = time.Unix(0, ns[0])
+				}
+				if ns[1] > 0 {
+					ts[1] = time.Unix(0, ns[1])
+				}
+				if !ts[0].IsZero() || !ts[1].IsZero() {
+					sw[k] = ts
+				}
+			}
+		}
+	}
+	h.LoadRunSwitches(sw, func(m map[string][2]time.Time) {
+		out := make(map[string][2]int64, len(m))
+		for k, ts := range m {
+			var ns [2]int64
+			if !ts[0].IsZero() {
+				ns[0] = ts[0].UnixNano()
+			}
+			if !ts[1].IsZero() {
+				ns[1] = ts[1].UnixNano()
+			}
+			if ns[0] > 0 || ns[1] > 0 {
+				out[k] = ns
+			}
+		}
+		b, _ := json.Marshal(out)
+		if _, err := db.Exec(`INSERT INTO kv(k,v) VALUES('agent_run_switches',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(b)); err != nil {
+			log.Printf("save agent run switches: %v", err)
 		}
 	})
 }

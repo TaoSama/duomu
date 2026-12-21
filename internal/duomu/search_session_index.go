@@ -42,11 +42,10 @@ const (
 )
 
 var (
-	// Bounds for Go-filtered streaming cross-session search (case-sensitive or
-	// large runtime blocklists) so high-frequency terms never lock SQLite.
-	searchSessionFilterMatchCap    = 1000
-	searchSessionFilterScanCap     = 4000
-	searchSessionFilterScanHardCap = 12000
+	// Bound for single-pass streaming cross-session search (case-sensitive or
+	// large runtime blocklists) so high-frequency terms never run full-table
+	// COUNT(*) + COUNT(DISTINCT) + OFFSET loops on the sole SQLite connection.
+	searchSessionFilterMatchCap = 1000
 )
 
 type sessionIndexCandidate struct {
@@ -398,15 +397,19 @@ func deleteSessionSearchDocs(db *sql.DB, sessionKey string) error {
 }
 
 func deleteSessionSearchDocsTx(tx *sql.Tx, sessionKey string) error {
+	return deleteSessionSearchDocsTxContext(context.Background(), tx, sessionKey)
+}
+
+func deleteSessionSearchDocsTxContext(ctx context.Context, tx *sql.Tx, sessionKey string) error {
 	if tx == nil || strings.TrimSpace(sessionKey) == "" {
 		return nil
 	}
 	low, high := sessionDocPrefix(sessionKey)
-	if _, err := tx.Exec(`DELETE FROM search_fts WHERE rowid IN (SELECT id FROM search_docs WHERE kind=? AND doc_id >= ? AND doc_id < ?)`,
+	if _, err := tx.ExecContext(ctx, `DELETE FROM search_fts WHERE rowid IN (SELECT id FROM search_docs WHERE kind=? AND doc_id >= ? AND doc_id < ?)`,
 		searchKindSessionTurn, low, high); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM search_docs WHERE kind=? AND doc_id >= ? AND doc_id < ?`,
+	if _, err := tx.ExecContext(ctx, `DELETE FROM search_docs WHERE kind=? AND doc_id >= ? AND doc_id < ?`,
 		searchKindSessionTurn, low, high); err != nil {
 		return err
 	}
@@ -414,16 +417,24 @@ func deleteSessionSearchDocsTx(tx *sql.Tx, sessionKey string) error {
 }
 
 func countSessionSearchDocsTx(tx *sql.Tx, sessionKey string) (int, error) {
+	return countSessionSearchDocsTxContext(context.Background(), tx, sessionKey)
+}
+
+func countSessionSearchDocsTxContext(ctx context.Context, tx *sql.Tx, sessionKey string) (int, error) {
 	low, high := sessionDocPrefix(sessionKey)
 	var n int
-	err := tx.QueryRow(`SELECT COUNT(*) FROM search_docs WHERE kind=? AND doc_id >= ? AND doc_id < ?`,
+	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM search_docs WHERE kind=? AND doc_id >= ? AND doc_id < ?`,
 		searchKindSessionTurn, low, high).Scan(&n)
 	return n, err
 }
 
 func loadSessionSearchState(db *sql.DB, sessionKey string) (sessionSearchStateRow, bool, error) {
+	return loadSessionSearchStateContext(context.Background(), db, sessionKey)
+}
+
+func loadSessionSearchStateContext(ctx context.Context, db *sql.DB, sessionKey string) (sessionSearchStateRow, bool, error) {
 	var row sessionSearchStateRow
-	err := db.QueryRow(`SELECT session_key, machine, kind, session_id, source_type, pane_id, ext_id, history_id,
+	err := db.QueryRowContext(ctx, `SELECT session_key, machine, kind, session_id, source_type, pane_id, ext_id, history_id,
 		title, cwd, path_hash, format, generation, indexed_offset, last_turn, doc_count, last_msg_at, updated_at, pending_tools
 		FROM search_session_state WHERE session_key=?`, sessionKey).Scan(
 		&row.SessionKey, &row.Machine, &row.Kind, &row.SessionID, &row.SourceType,
@@ -441,7 +452,11 @@ func loadSessionSearchState(db *sql.DB, sessionKey string) (sessionSearchStateRo
 }
 
 func upsertSessionSearchStateTx(tx *sql.Tx, row sessionSearchStateRow) error {
-	_, err := tx.Exec(`INSERT INTO search_session_state(
+	return upsertSessionSearchStateTxContext(context.Background(), tx, row)
+}
+
+func upsertSessionSearchStateTxContext(ctx context.Context, tx *sql.Tx, row sessionSearchStateRow) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO search_session_state(
 			session_key, machine, kind, session_id, source_type, pane_id, ext_id, history_id,
 			title, cwd, path_hash, format, generation, indexed_offset, last_turn, doc_count, last_msg_at, updated_at, pending_tools
 		) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -698,7 +713,7 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 		fallbackTS = fi.ModTime().UnixMilli()
 	}
 
-	existing, hasExisting, err := loadSessionSearchState(db, cand.SessionKey)
+	existing, hasExisting, err := loadSessionSearchStateContext(ctx, db, cand.SessionKey)
 	if err != nil {
 		return 0, err
 	}
@@ -727,7 +742,7 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 				existing.ExtID = cand.ExtID
 				existing.HistoryID = cand.HistoryID
 				existing.UpdatedAt = time.Now().UnixMilli()
-				if upsertSessionSearchStateTx(tx, existing) == nil {
+				if upsertSessionSearchStateTxContext(ctx, tx, existing) == nil {
 					_ = tx.Commit()
 				} else {
 					tx.Rollback()
@@ -818,7 +833,7 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 				return errSessionIndexIneligible
 			}
 			if needClean {
-				if err := deleteSessionSearchDocsTx(tx, cand.SessionKey); err != nil {
+				if err := deleteSessionSearchDocsTxContext(ctx, tx, cand.SessionKey); err != nil {
 					tx.Rollback()
 					return err
 				}
@@ -833,7 +848,7 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 				indexedDocs++
 			}
 			batch = batch[:0]
-			docCount, err := countSessionSearchDocsTx(tx, cand.SessionKey)
+			docCount, err := countSessionSearchDocsTxContext(ctx, tx, cand.SessionKey)
 			if err != nil {
 				tx.Rollback()
 				return err
@@ -859,7 +874,7 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 				UpdatedAt:     time.Now().UnixMilli(),
 				PendingTools:  pendingJSON,
 			}
-			if err := upsertSessionSearchStateTx(tx, stateRow); err != nil {
+			if err := upsertSessionSearchStateTxContext(ctx, tx, stateRow); err != nil {
 				tx.Rollback()
 				return err
 			}
@@ -1104,7 +1119,7 @@ func (s *Server) indexRemoteSessionPage(ctx context.Context, meta remoteSessionM
 		err = tx.QueryRowContext(writeCtx, `SELECT generation, indexed_offset, last_turn, last_msg_at FROM search_session_state WHERE session_key=?`,
 			cand.SessionKey).Scan(&prevGen, &prevOffset, &prevLastMsg, &prevTurn)
 		if err == nil && generation != "" && prevGen != "" && prevGen != generation {
-			if err := deleteSessionSearchDocsTx(tx, cand.SessionKey); err != nil {
+			if err := deleteSessionSearchDocsTxContext(writeCtx, tx, cand.SessionKey); err != nil {
 				tx.Rollback()
 				return 0
 			}
@@ -1116,7 +1131,7 @@ func (s *Server) indexRemoteSessionPage(ctx context.Context, meta remoteSessionM
 				return 0
 			}
 		}
-		docCount, err := countSessionSearchDocsTx(tx, cand.SessionKey)
+		docCount, err := countSessionSearchDocsTxContext(writeCtx, tx, cand.SessionKey)
 		if err != nil {
 			tx.Rollback()
 			return 0
@@ -1141,7 +1156,7 @@ func (s *Server) indexRemoteSessionPage(ctx context.Context, meta remoteSessionM
 			LastMsgAt:     max(max(lastMsgAt, prevLastMsg), fallbackTS),
 			UpdatedAt:     time.Now().UnixMilli(),
 		}
-		if err := upsertSessionSearchStateTx(tx, stateRow); err != nil {
+		if err := upsertSessionSearchStateTxContext(writeCtx, tx, stateRow); err != nil {
 			tx.Rollback()
 			return 0
 		}
@@ -2084,21 +2099,29 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		where = append(where, "json_extract(d.route_json, '$.session_key') = ?")
 		filterArgs = append(filterArgs, sessionFilter)
 	}
-	// Apply runtime blocked keys in SQL when bounded so COUNT(*) and
-	// COUNT(DISTINCT session_key) remain exact on every page.
-	if len(blocked) > 0 && len(blocked) <= 400 {
+	// Apply runtime blocked keys in SQL before ORDER BY and LIMIT so sparse
+	// unblocked hits are never truncated by a candidate cap.
+	if len(blocked) > 0 {
 		keys := make([]string, 0, len(blocked))
 		for k := range blocked {
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
-		marks := strings.TrimSuffix(strings.Repeat("?,", len(keys)), ",")
-		where = append(where, "json_extract(d.route_json, '$.session_key') NOT IN ("+marks+")")
-		for _, k := range keys {
-			filterArgs = append(filterArgs, k)
+		if len(keys) <= 400 {
+			marks := strings.TrimSuffix(strings.Repeat("?,", len(keys)), ",")
+			where = append(where, "json_extract(d.route_json, '$.session_key') NOT IN ("+marks+")")
+			for _, k := range keys {
+				filterArgs = append(filterArgs, k)
+			}
+		} else {
+			blockedJSON, err := json.Marshal(keys)
+			if err != nil {
+				return resp, fmt.Errorf("marshal blocked session keys: %w", err)
+			}
+			where = append(where, "json_extract(d.route_json, '$.session_key') NOT IN (SELECT value FROM json_each(?))")
+			filterArgs = append(filterArgs, string(blockedJSON))
 		}
 	}
-	whereSQL := " AND " + strings.Join(where, " AND ")
 
 	match, groups := buildFTSQuery(q)
 	subTerms := substringSearchTerms(q)
@@ -2106,6 +2129,16 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		return resp, nil
 	}
 	terms := splitTranscriptTerms(q, req.CaseSensitive)
+	// Push exact case-sensitive predicates into SQLite WHERE before ORDER BY
+	// and LIMIT so sparse exact matches past thousands of case-folded FTS
+	// candidates remain reachable without scanning or truncating non-matches.
+	if req.CaseSensitive {
+		for _, term := range terms {
+			where = append(where, `instr(coalesce(d.title,'') || char(10) || coalesce(d.meta,'') || char(10) || coalesce(d.body,''), ?) > 0`)
+			filterArgs = append(filterArgs, string(term))
+		}
+	}
+	whereSQL := " AND " + strings.Join(where, " AND ")
 	nowMS := time.Now().UnixMilli()
 
 	makeFTSPlan := func(m string, loose bool) searchQueryPlan {
@@ -2288,39 +2321,23 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		}
 		matchedSessions = nSess
 	} else {
-		// Single-pass context-cancellable streaming scan so case-sensitive and
-		// large runtime blocklist queries never run O(N^2) OFFSET re-sorts or
-		// hold the sole SQLite connection after cancellation.
+		// Single-pass context-cancellable streaming scan for case-sensitive and
+		// large-blocklist queries. Because exact case-sensitive and blocklist
+		// predicates are already enforced in SQLite WHERE before ORDER BY and
+		// LIMIT, every streamed row is a real match: sparse matches are never
+		// truncated, while dense matches stay bounded by matchLimit without
+		// O(N^2) OFFSET re-sorts or extra full-table COUNT scans.
 		matchLimit := max(searchSessionFilterMatchCap, offset+limit)
-		scanLimit := max(searchSessionFilterScanCap, matchLimit*2)
-		if scanLimit > searchSessionFilterScanHardCap {
-			scanLimit = searchSessionFilterScanHardCap
-		}
 		streamSQL := selectSQL + ` LIMIT ?`
-		streamArgs := append(append([]any{}, baseArgs...), scanLimit+1)
+		streamArgs := append(append([]any{}, baseArgs...), matchLimit+1)
 
 		allMatchedSess := map[string]bool{}
 		exactTotal := 0
-		scanned := 0
 		foundBeyondMatchLimit := false
 
 		err := s.sup.scanSearchRowsContext(ctx, streamSQL, streamArgs, func(r searchRawRow) (bool, error) {
-			scanned++
-			if scanned > scanLimit {
-				totalCapped = true
-				return false, nil
-			}
 			var rt sessionSearchRoute
 			_ = json.Unmarshal([]byte(r.routeJSON), &rt)
-			if blocked[rt.SessionKey] {
-				return true, nil
-			}
-			if req.CaseSensitive {
-				combined := r.title + "\n" + r.meta + "\n" + r.body
-				if _, ok := matchTranscriptTerms(combined, terms, true); !ok {
-					return true, nil
-				}
-			}
 			if exactTotal >= matchLimit {
 				totalCapped = true
 				foundBeyondMatchLimit = true

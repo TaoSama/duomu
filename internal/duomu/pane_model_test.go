@@ -39,6 +39,36 @@ func TestSwitchCommands(t *testing.T) {
 	}
 }
 
+// attachCodexModelEcho simulates a real Codex TUI printing a confirmation
+// receipt ("• Model changed to <model> <effort> for this conversation") upon
+// receiving /model, while recording regular prompts cleanly.
+func attachCodexModelEcho(p *fakePane) {
+	p.onPrompt = func(text string) {
+		p.said = append(p.said, text)
+		p.seq++
+		if rest, ok := strings.CutPrefix(text, "/model "); ok {
+			fields := strings.Fields(rest)
+			if len(fields) > 0 {
+				model := fields[0]
+				effort := ""
+				for _, f := range fields[1:] {
+					if v, ok := strings.CutPrefix(f, "--reasoning="); ok {
+						effort = v
+					}
+				}
+				line := "• Model changed to " + model
+				if effort != "" {
+					line += " " + effort
+				}
+				line += " for this conversation\n› \n"
+				p.screen = strings.TrimSuffix(p.screen, "› \n") + line
+				return
+			}
+		}
+		p.screen = strings.TrimSuffix(p.screen, "› \n") + "› " + text + "\n› \n"
+	}
+}
+
 func TestPendingModelSwitchQueueOverwriteAndApplyAtTurnBoundary(t *testing.T) {
 	prevPoll := pendingSwitchPollInterval
 	pendingSwitchPollInterval = 15 * time.Millisecond
@@ -49,6 +79,7 @@ func TestPendingModelSwitchQueueOverwriteAndApplyAtTurnBoundary(t *testing.T) {
 	p := f.panes[pane]
 	p.status = "working"
 	p.screen = "working...\n"
+	attachCodexModelEcho(p)
 	h := newHerdr("", "test", t.TempDir())
 	h.local.conn.dial = f.dial
 	s := &Server{herdr: h}
@@ -172,6 +203,7 @@ func TestPendingModelSwitchFlushesBeforeSubmit(t *testing.T) {
 	pane := f.add("w1", "codex", "codex-1", "codex", "/")
 	p := f.panes[pane]
 	p.status = "working"
+	attachCodexModelEcho(p)
 	h := newHerdr("", "test", t.TempDir())
 	h.local.conn.dial = f.dial
 	s := &Server{herdr: h}
@@ -219,6 +251,7 @@ func TestPendingModelSwitchConcurrentWatchAndSubmitNoDuplicate(t *testing.T) {
 	p := f.panes[pane]
 	p.status = "working"
 	p.screen = "working...\n"
+	attachCodexModelEcho(p)
 	h := newHerdr("", "test", t.TempDir())
 	h.local.conn.dial = f.dial
 	s := &Server{herdr: h}
@@ -310,6 +343,7 @@ func TestPendingModelSwitchCancelRequeueMonotonicGen(t *testing.T) {
 	p := f.panes[pane]
 	p.status = "working"
 	p.screen = "working...\n"
+	attachCodexModelEcho(p)
 	h := newHerdr("", "test", t.TempDir())
 	h.local.conn.dial = f.dial
 	s := &Server{herdr: h}
@@ -431,6 +465,7 @@ func TestPendingModelSwitchOverwriteMidReadKeepsSoleWatcherAlive(t *testing.T) {
 	p := f.panes[pane]
 	p.status = "working"
 	p.screen = "working...\n"
+	attachCodexModelEcho(p)
 	h := newHerdr("", "test", t.TempDir())
 	h.local.conn.dial = f.dial
 	s := &Server{herdr: h}
@@ -605,6 +640,7 @@ func TestWatchPendingSwitchRetriesAfterTransientAgentAndReadErrors(t *testing.T)
 	p := f.panes[pane]
 	p.status = "working"
 	p.screen = "working...\n"
+	attachCodexModelEcho(p)
 
 	h := newHerdr("", "test", t.TempDir())
 	h.local.conn.dial = f.dial
@@ -879,6 +915,7 @@ func TestCodexQueuedSwitchKeepsSwitchedRunBeforeNextTurnAndUpdatesAfterNextTurn(
 	p.status = "working"
 	p.screen = "working...\n"
 	p.session = sessID
+	attachCodexModelEcho(p)
 	h := newHerdr("", "test", home)
 	h.local.conn.dial = f.dial
 	h.RememberRun(pane, "gpt-5.3", "medium")
@@ -963,6 +1000,7 @@ func TestRemoteCodexNodeSwitchOverridesHubLaunchRunAndStaleRan(t *testing.T) {
 	f.panes[pane].status = "idle"
 	f.panes[pane].screen = "› \n"
 	f.panes[pane].session = sessID
+	attachCodexModelEcho(f.panes[pane])
 
 	node := &Server{herdr: newHerdr("", "mac", home), home: home, node: true}
 	node.herdr.local.conn.dial = f.dial
@@ -1000,5 +1038,297 @@ func TestRemoteCodexNodeSwitchOverridesHubLaunchRunAndStaleRan(t *testing.T) {
 	}
 	if st.Agents[0].Run == nil || *st.Agents[0].Run != [2]string{"gpt-5.4", "high"} {
 		t.Fatalf("remote codex v.Run = %+v, want [gpt-5.4 high]", st.Agents[0].Run)
+	}
+}
+
+func TestClaudeEffortSwitchPreservesTranscriptModel(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cwd := "/tmp/claude-p15"
+	const sessID = "claude-p15-sess"
+	projDir := filepath.Join(home, ".claude", "projects", "-tmp-claude-p15")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t1 := time.Now().Add(-2 * time.Minute).UTC().Format(time.RFC3339Nano)
+	logLine := fmt.Sprintf(`{"type":"assistant","timestamp":%q,"requestedModel":"transcript-model","effort":"medium","message":{"model":"transcript-model","usage":{"input_tokens":10,"output_tokens":5}}}`+"\n", t1)
+	if err := os.WriteFile(filepath.Join(projDir, sessID+".jsonl"), []byte(logLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	f := newFakeHerdr(t)
+	pane := f.add("w1", "claude", "claude-1", "claude", cwd)
+	p := f.panes[pane]
+	p.status = "idle"
+	p.session = sessID
+	p.screen = claudeEffortTestPrompt
+	p.onPrompt = func(text string) {
+		p.said = append(p.said, text)
+		if text == "/effort" {
+			p.screen = claudeEffortTestPicker + "  " + claudeEffortHint + "\n"
+		}
+	}
+	p.onKeys = func(keys []string) {
+		p.sentKeys = append(p.sentKeys, keys...)
+		if slices.Contains(keys, "right") {
+			p.screen = strings.Replace(claudeEffortTestPicker, "──────────▲───────────────────────────────", "─────────────────────▲────────────────────", 1) + "  " + claudeEffortHint + "\n"
+		}
+		if slices.Contains(keys, "s") {
+			p.screen = claudeEffortTestSaved + claudeEffortTestPrompt
+		}
+	}
+
+	h := newHerdr("", "test", home)
+	h.local.conn.dial = f.dial
+	// Originally launched with launch-model/medium, then user switched model inside Claude terminal to transcript-model.
+	h.RememberRun(pane, "launch-model", "medium")
+	s := &Server{herdr: h, home: home}
+	t.Cleanup(func() { forgetLocalTitles() })
+
+	// Before effort switch, state() must show [transcript-model, medium].
+	beforeSessions := s.localSessions(t.Context(), make(projectPaths), nil)
+	installTitleCacheForTest(t, "", &titleCache{at: time.Now(), m: beforeSessions})
+	stBefore := s.state(t.Context())
+	if len(stBefore.Agents) != 1 || stBefore.Agents[0].Run == nil || *stBefore.Agents[0].Run != [2]string{"transcript-model", "medium"} {
+		t.Fatalf("before effort switch v.Run = %+v, want [transcript-model medium]", stBefore.Agents[0].Run)
+	}
+
+	// Switch ONLY effort in Duomu to high.
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"kind":"claude","model":"transcript-model","effort":"high","from":["transcript-model","medium"]}`))
+	req.SetPathValue("id", pane)
+	rec := httptest.NewRecorder()
+	s.switchModel(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("claude effort switch status %d: %s", rec.Code, rec.Body.String())
+	}
+
+	afterSessions := s.localSessions(t.Context(), make(projectPaths), nil)
+	installTitleCacheForTest(t, "", &titleCache{at: time.Now(), m: afterSessions})
+	stAfter := s.state(t.Context())
+	if len(stAfter.Agents) != 1 || stAfter.Agents[0].Run == nil || *stAfter.Agents[0].Run != [2]string{"transcript-model", "high"} {
+		t.Fatalf("P1-5: Claude effort switch regressed model: got %+v, want [transcript-model high]", stAfter.Agents[0].Run)
+	}
+}
+
+func TestCodexModelSwitchRequiresReceiptAndRevertsOnRejectOrUnconfirmed(t *testing.T) {
+	prevWait, prevPoll := codexModelConfirmWait, codexModelPollInterval
+	codexModelConfirmWait = 180 * time.Millisecond
+	codexModelPollInterval = 15 * time.Millisecond
+	prevPendingPoll := pendingSwitchPollInterval
+	pendingSwitchPollInterval = 15 * time.Millisecond
+	t.Cleanup(func() {
+		codexModelConfirmWait = prevWait
+		codexModelPollInterval = prevPoll
+		pendingSwitchPollInterval = prevPendingPoll
+	})
+
+	home := t.TempDir()
+	codexHome := filepath.Join(home, ".codex")
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", codexHome)
+	if err := os.MkdirAll(filepath.Join(codexHome, "sessions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Case 1: Codex CLI prints an explicit rejection ("Model 'gpt-9.9' is unavailable").
+	f := newFakeHerdr(t)
+	pane := f.add("w1", "codex", "codex-p16", "codex", "/tmp")
+	p := f.panes[pane]
+	p.status = "idle"
+	p.screen = "› \n"
+	p.onPrompt = func(text string) {
+		p.said = append(p.said, text)
+		p.seq++
+		p.screen = "• Model 'gpt-9.9' is unavailable. Use /model to see available models.\n› \n"
+	}
+	h := newHerdr("", "test", home)
+	h.local.conn.dial = f.dial
+	h.RememberRun(pane, "gpt-5.3", "medium")
+	s := &Server{herdr: h, home: home}
+
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"kind":"codex","model":"gpt-9.9","effort":"high","from":["gpt-5.3","medium"]}`))
+	req.SetPathValue("id", pane)
+	rec := httptest.NewRecorder()
+	s.switchModel(rec, req)
+	if rec.Code == http.StatusOK {
+		t.Fatalf("P1-6: rejected Codex /model returned 200 OK instead of error: %s", rec.Body.String())
+	}
+	if run, ok := h.Run(pane); !ok || *run != [2]string{"gpt-5.3", "medium"} {
+		t.Fatalf("P1-6: rejected Codex /model overwrote Run to %+v, want old [gpt-5.3 medium]", run)
+	}
+
+	// Case 2: Codex CLI accepts input silently with NO confirmation receipt on screen.
+	p.screen = "› \n"
+	p.onPrompt = func(text string) {
+		p.said = append(p.said, text)
+		p.seq++
+	}
+	req2 := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"kind":"codex","model":"gpt-5.4","effort":"high","from":["gpt-5.3","medium"]}`))
+	req2.SetPathValue("id", pane)
+	rec2 := httptest.NewRecorder()
+	s.switchModel(rec2, req2)
+	if rec2.Code == http.StatusOK {
+		t.Fatalf("P1-6: unconfirmed Codex /model returned 200 OK without receipt: %s", rec2.Body.String())
+	}
+	if run, ok := h.Run(pane); !ok || *run != [2]string{"gpt-5.3", "medium"} {
+		t.Fatalf("P1-6: unconfirmed Codex /model overwrote Run to %+v, want old [gpt-5.3 medium]", run)
+	}
+
+	// Case 3: Codex opens an unexpected interactive picker -> must press Esc to close it, fail, and keep old Run.
+	p.screen = "› \n"
+	p.sentKeys = nil
+	p.onPrompt = func(text string) {
+		p.said = append(p.said, text)
+		p.screen = "Select Model and Effort\n  gpt-5.4\nPress enter to select reasoning effort, or esc to dismiss.\n"
+	}
+	p.onKeys = func(keys []string) {
+		p.sentKeys = append(p.sentKeys, keys...)
+		if slices.Contains(keys, "esc") {
+			p.screen = "› \n"
+		}
+	}
+	req3 := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"kind":"codex","model":"gpt-5.4","effort":"high","from":["gpt-5.3","medium"]}`))
+	req3.SetPathValue("id", pane)
+	rec3 := httptest.NewRecorder()
+	s.switchModel(rec3, req3)
+	if rec3.Code == http.StatusOK {
+		t.Fatalf("P1-6: interactive picker unexpectedly returned 200 OK: %s", rec3.Body.String())
+	}
+	if !slices.Contains(p.sentKeys, "esc") {
+		t.Fatalf("P1-6: expected esc to close unexpected Codex picker, got keys=%v", p.sentKeys)
+	}
+	if run, ok := h.Run(pane); !ok || *run != [2]string{"gpt-5.3", "medium"} {
+		t.Fatalf("P1-6: picker fallback overwrote Run to %+v, want [gpt-5.3 medium]", run)
+	}
+
+	// Case 4: Queued switch rejected at turn boundary -> stops immediately (single attempt),
+	// clears pending switch, and preserves old Run so UI does not toast success.
+	p.said = nil
+	p.status = "working"
+	p.screen = "working...\n"
+	p.onPrompt = func(text string) {
+		p.said = append(p.said, text)
+		p.screen = "• Reasoning effort `xhigh` is not supported for model `gpt-5.4`. Supported reasoning efforts: low, medium, high\n› \n"
+	}
+	qReq := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"kind":"codex","model":"gpt-5.4","effort":"xhigh","from":["gpt-5.3","medium"],"queue":true}`))
+	qReq.SetPathValue("id", pane)
+	qRec := httptest.NewRecorder()
+	s.switchModel(qRec, qReq)
+	if qRec.Code != http.StatusOK || s.pendingSwitch(pane) == nil {
+		t.Fatalf("queue failed: %d %s", qRec.Code, qRec.Body.String())
+	}
+	f.mu.Lock()
+	p.status = "idle"
+	p.screen = "› \n"
+	f.mu.Unlock()
+	h.listsChanged()
+	waitFor(t, "rejected queued switch cleared without retry spam", func() bool {
+		return s.pendingSwitch(pane) == nil
+	})
+	f.mu.Lock()
+	attempts := len(p.said)
+	f.mu.Unlock()
+	if attempts != 1 {
+		t.Fatalf("rejected queued switch retried %d times, want 1", attempts)
+	}
+	if run, ok := h.Run(pane); !ok || *run != [2]string{"gpt-5.3", "medium"} {
+		t.Fatalf("rejected queued switch overwrote Run to %+v, want [gpt-5.3 medium]", run)
+	}
+}
+
+func TestCodexSwitchTimestampPersistsAcrossHubRestart(t *testing.T) {
+	home := t.TempDir()
+	codexHome := filepath.Join(home, ".codex")
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", codexHome)
+	const sessID = "019c0000-0000-7000-8000-00000000c206"
+	rolloutDir := filepath.Join(codexHome, "sessions", "2026", "12", "21")
+	if err := os.MkdirAll(rolloutDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	turn1At := time.Now().Add(-2 * time.Minute).UTC().Format(time.RFC3339Nano)
+	if err := os.WriteFile(filepath.Join(rolloutDir, "rollout-2026-12-21T10-00-00-"+sessID+".jsonl"),
+		[]byte(fmt.Sprintf(`{"timestamp":%q,"type":"turn_context","payload":{"cwd":"/tmp","model":"gpt-5.3","effort":"medium"}}`+"\n", turn1At)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := openDB(filepath.Join(home, "herd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	f := newFakeHerdr(t)
+	pane := f.add("w1", "codex", "codex-restart", "codex", "/tmp")
+	f.panes[pane].status = "idle"
+	f.panes[pane].screen = "› \n"
+	f.panes[pane].session = sessID
+	attachCodexModelEcho(f.panes[pane])
+
+	h1 := newHerdr("", "test", home)
+	h1.local.conn.dial = f.dial
+	loadAgentRuns(db, h1)
+	h1.RememberRun(pane, "gpt-5.3", "medium")
+	s1 := &Server{herdr: h1, home: home}
+
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"kind":"codex","model":"gpt-5.4","effort":"high","from":["gpt-5.3","medium"]}`))
+	req.SetPathValue("id", pane)
+	rec := httptest.NewRecorder()
+	s1.switchModel(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("switchModel before restart failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Simulate hub restart with a fresh Herdr loading from the same SQLite DB.
+	h2 := newHerdr("", "test", home)
+	h2.local.conn.dial = f.dial
+	loadAgentRuns(db, h2)
+	s2 := &Server{herdr: h2, home: home}
+	t.Cleanup(func() { forgetLocalTitles() })
+
+	sessions := s2.localSessions(t.Context(), make(projectPaths), nil)
+	installTitleCacheForTest(t, "", &titleCache{at: time.Now(), m: sessions})
+	st := s2.state(t.Context())
+	if len(st.Agents) != 1 || st.Agents[0].Run == nil || *st.Agents[0].Run != [2]string{"gpt-5.4", "high"} {
+		t.Fatalf("after hub restart v.Run = %+v, want persisted [gpt-5.4 high]", st.Agents[0].Run)
+	}
+}
+
+func TestStateNeverPublishesOldRunWithClearedPendingSwitch(t *testing.T) {
+	f := newFakeHerdr(t)
+	pane := f.add("w1", "codex", "codex-race", "codex", "/tmp")
+	f.panes[pane].status = "idle"
+	f.panes[pane].screen = "› \n"
+	h := newHerdr("", "test", t.TempDir())
+	h.local.conn.dial = f.dial
+	s := &Server{herdr: h}
+	t.Cleanup(func() {
+		s.clearPendingSwitch(pane)
+		forgetLocalTitles()
+	})
+
+	for i := 0; i < 60; i++ {
+		h.RememberRun(pane, "gpt-5.3", "medium")
+		s.setPendingSwitch(pane, pendingModelSwitch{
+			Kind:   "codex",
+			Model:  "gpt-5.4",
+			Effort: "high",
+			From:   [2]string{"gpt-5.3", "medium"},
+		})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			h.RememberRunSwitch(pane, "gpt-5.4", "high")
+			s.clearPendingSwitch(pane)
+		}()
+		st := s.state(t.Context())
+		<-done
+		if len(st.Agents) != 1 {
+			t.Fatalf("iter %d: agents = %+v", i, st.Agents)
+		}
+		ag := st.Agents[0]
+		if ag.PendingSwitch == nil && (ag.Run == nil || *ag.Run != [2]string{"gpt-5.4", "high"}) {
+			t.Fatalf("iter %d: torn snapshot observed nil PendingSwitch with old Run %+v", i, ag.Run)
+		}
 	}
 }

@@ -37,6 +37,7 @@ test("formatPRCI enforces failure priority and omits zero-check entries", () => 
   assert.deepEqual({ ...formatPRCI({ state: "fail", failed: 2, passed: 1, total: 3 }) }, { state: "fail", label: "CI 2 失败" });
   assert.deepEqual({ ...formatPRCI({ state: "running", passed: 2, total: 4 }) }, { state: "running", label: "CI 2/4" });
   assert.deepEqual({ ...formatPRCI({ state: "ok", passed: 4, total: 4 }) }, { state: "ok", label: "CI 4/4" });
+  assert.deepEqual({ ...formatPRCI({ state: "ok", passed: 2, total: 2, stale: true }) }, { state: "ok", stale: true, label: "CI 2/2（未刷新）" });
   assert.deepEqual({ ...formatPRCI({ state: "unknown" }) }, { state: "unknown", label: "CI 未取到" });
   assert.equal(formatPRCI({ state: "ok", passed: 0, total: 0 }), null);
   assert.equal(formatPRCI(null), null);
@@ -73,6 +74,22 @@ test("sessionGitHTML renders CI dot on single and multi PR badges and diff stats
   assert.match(multi, /class="pr-list-ci running">CI 2\/4</);
   assert.match(multi, /class="pr-list-diff"><span class="add">\+10<\/span><span class="del">-2<\/span>/);
   assert.doesNotMatch(multi, /\+0<\/span><span class="del">-0/);
+
+  const staleSingle = sessionGitHTML({
+    worktree: "wt-s",
+    branch: "fix/s",
+    prs: [{
+      number: 430,
+      url: "https://github.com/example/repo/pull/430",
+      state: "open",
+      title: "Stale ok",
+      ci: { state: "ok", passed: 2, total: 2, stale: true },
+      additions: 12,
+      deletions: 3,
+    }],
+  });
+  assert.match(staleSingle, /class="pr-ci-dot ok is-stale"/);
+  assert.match(staleSingle, /CI 2\/2（未刷新）/);
 });
 
 test("summarizeTaskEng ranks multi-worker urgency and counts extra parallel workers", () => {

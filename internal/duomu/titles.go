@@ -81,10 +81,11 @@ func (s *Server) agyTitle(id string) string {
 
 // paneSession is what a machine knows about one of its agents' sessions.
 type paneSession struct {
-	Title   string     `json:"title,omitempty"`
-	Session string     `json:"session,omitempty"` // id to resume it by
-	Run     *[2]string `json:"run,omitempty"`     // model, effort it was started with or switched to
-	RunAt   time.Time  `json:"run_at,omitzero"`   // timestamp of the last explicit in-session switch
+	Title       string     `json:"title,omitempty"`
+	Session     string     `json:"session,omitempty"` // id to resume it by
+	Run         *[2]string `json:"run,omitempty"`     // model, effort it was started with or switched to
+	RunModelAt  time.Time  `json:"run_model_at,omitzero"`
+	RunEffortAt time.Time  `json:"run_effort_at,omitzero"`
 	// WorkDir: the checkout its transcript last worked in, and WorkRepo the
 	// repository that checkout belongs to (session_workdir.go). Empty: the
 	// pane's own directory.
@@ -92,8 +93,9 @@ type paneSession struct {
 	WorkRepo string `json:"work_repo,omitempty"`
 	// Ran: the model and effort its latest reply used, from its own log. It
 	// beats Run unless an explicit in-session switch happened more recently.
-	Ran   *[2]string `json:"ran,omitempty"`
-	RanAt time.Time  `json:"ran_at,omitzero"`
+	Ran         *[2]string `json:"ran,omitempty"`
+	RanAt       time.Time  `json:"ran_at,omitzero"`
+	RanEffortAt time.Time  `json:"ran_effort_at,omitzero"`
 	// Context: how full its context window is, from the same log.
 	Context *ctxUsage `json:"context,omitempty"`
 	// HumanAt: when the human last wrote in it, else when it started (humanAt).
@@ -183,8 +185,20 @@ func (s *Server) localSessions(ctx context.Context, paths projectPaths, prev map
 		if s.isWorkbenchRouterDir(deref(a.Cwd)) {
 			t = "Duomu"
 		}
+		// Read pendingSwitch BEFORE RunWithSwitch (reverse of writer order:
+		// RememberRunSwitch -> clearPendingSwitch) so a snapshot can never
+		// publish (old Run, nil PendingSwitch).
+		pending := s.pendingSwitch(local)
 		run, runAt, _ := s.herdr.RunWithSwitch(local)
-		ps := paneSession{Title: t, Session: sess, Run: run, RunAt: runAt, Archived: archived[sess]}
+		ps := paneSession{
+			Title:         t,
+			Session:       sess,
+			Run:           run,
+			RunModelAt:    runAt[0],
+			RunEffortAt:   runAt[1],
+			Archived:      archived[sess],
+			PendingSwitch: pending,
+		}
 		if gen, _, err := s.herdr.paneGen(ctx, a.PaneID); err == nil {
 			ps.Gen = gen
 		} else if !isPaneChanged(err) {
@@ -215,13 +229,13 @@ func (s *Server) localSessions(ctx context.Context, paths projectPaths, prev map
 				if u.Model != "" || u.Effort != "" {
 					ps.Ran = &[2]string{u.Model, u.Effort}
 					ps.RanAt = u.ranAt
+					ps.RanEffortAt = u.effortAt
 				}
 				if u.Used > 0 {
 					ps.Context = &ctxUsage{Used: u.Used, Window: u.Window}
 				}
 			}
 		}
-		ps.PendingSwitch = s.pendingSwitch(local)
 		if t != "" || sess != "" || ps.WorkDir != "" || run != nil || ps.Context != nil || !ps.HumanAt.IsZero() || !ps.ActivityAt.IsZero() || ps.Gen != "" || ps.PendingSwitch != nil {
 			out[local] = ps
 		}

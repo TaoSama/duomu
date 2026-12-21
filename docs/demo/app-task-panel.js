@@ -263,6 +263,7 @@ duomuApp.register(function* (shared) {
   function taskWorkerCIHTML(ci) {
     if (!ci) return "";
     const esc = shared.esc;
+    if (ci.stale) return `<span class="tp-ci unknown"><span>${esc(ci.label)}</span></span>`;
     if (ci.state === "ok") return `<span class="tp-ci ok">${(0, shared.ico)("circle-check")}<span>${esc(ci.label)}</span></span>`;
     if (ci.state === "running") return `<span class="tp-ci running"><span class="ci-pulse" aria-hidden="true"></span><span>${esc(ci.label)}</span></span>`;
     if (ci.state === "fail") return `<span class="tp-ci fail">${(0, shared.ico)("circle-x")}<span>${esc(ci.label)}</span></span>`;

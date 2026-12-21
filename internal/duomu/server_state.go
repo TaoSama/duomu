@@ -163,59 +163,71 @@ func (s *Server) state(ctx context.Context) PaneState {
 				activityFetchedAt = titleFetched[v.Machine]
 			}
 			v.Gen = ps.Gen
-			v.Run = ps.Run // started or switched on that machine's own node
-			runAt := ps.RunAt
-			if run, swAt, ok := s.herdr.RunWithSwitch(p.ID); ok {
-				if v.Machine != "" && !ps.RunAt.IsZero() && ps.Run != nil && !swAt.After(ps.RunAt) {
-					// A remote node executed a newer explicit in-session switch
-					// (e.g. Codex /model or Claude /effort) for a hub-launched pane.
-					merged := *ps.Run
-					if v.Kind == "claude" && merged[0] == "" {
-						merged[0] = run[0]
-					}
-					v.Run = &merged
-					runAt = ps.RunAt
-				} else {
-					merged := *run
-					// A node without run_at can still confirm a Claude effort switch for a hub-launched worker.
-					if v.Kind == "claude" && ps.Run != nil && ps.Run[1] != "" {
-						merged[1] = ps.Run[1]
-					}
-					v.Run = &merged
-					runAt = swAt
-				}
-			}
-			if ps.Ran != nil {
-				// An explicit in-session switch takes precedence over an older
-				// transcript turn until the next turn logs a newer turn_context
-				// or assistant entry.
-				switchWins := !runAt.IsZero() && v.Run != nil && (ps.RanAt.IsZero() || !ps.RanAt.After(runAt))
-				if switchWins {
-					sw := *v.Run
-					if sw[0] == "" {
-						sw[0] = ps.Ran[0]
-					}
-					if sw[1] == "" && v.Kind != "codex" {
-						sw[1] = ps.Ran[1]
-					}
-					v.Run = &sw
-				} else {
-					ran := *ps.Ran // what it last replied with, or its session-only effort
-					if v.Run != nil {
-						if ran[0] == "" {
-							ran[0] = v.Run[0]
-						}
-						if ran[1] == "" {
-							ran[1] = v.Run[1]
-						}
-					}
-					v.Run = &ran
-				}
-			}
+			// Read local PendingSwitch BEFORE RunWithSwitch (reverse of writer
+			// order: RememberRunSwitch -> clearPendingSwitch) so state() can
+			// never publish a torn frame with old Run and nil PendingSwitch.
 			if v.Machine == "" {
 				v.PendingSwitch = s.pendingSwitch(local)
 			} else {
 				v.PendingSwitch = ps.PendingSwitch
+			}
+			v.Run = ps.Run // started or switched on that machine's own node
+			runAt := [2]time.Time{ps.RunModelAt, ps.RunEffortAt}
+			if run, swAt, ok := s.herdr.RunWithSwitch(p.ID); ok {
+				if v.Machine == "" {
+					merged := *run
+					v.Run = &merged
+					runAt = swAt
+				} else {
+					var merged [2]string
+					var mergedAt [2]time.Time
+					for i := 0; i < 2; i++ {
+						if ps.Run != nil && !runAt[i].IsZero() && !swAt[i].After(runAt[i]) {
+							// Remote node executed a newer explicit in-session switch
+							// for this field on a hub-launched pane.
+							merged[i] = ps.Run[i]
+							mergedAt[i] = runAt[i]
+						} else if i == 1 && v.Kind == "claude" && ps.Run != nil && ps.Run[1] != "" && swAt[1].IsZero() {
+							// An older node without run_effort_at can still report a Claude effort switch.
+							merged[1] = ps.Run[1]
+						} else {
+							merged[i] = run[i]
+							mergedAt[i] = swAt[i]
+						}
+					}
+					v.Run = &merged
+					runAt = mergedAt
+				}
+			}
+			if ps.Ran != nil {
+				// Merge model and effort independently with per-field switch
+				// timestamps so a Claude effort-only switch never overwrites a
+				// transcript-reported model with the stale launch model.
+				var out [2]string
+				modelSwitchWins := !runAt[0].IsZero() && v.Run != nil && v.Run[0] != "" && (ps.RanAt.IsZero() || !ps.RanAt.After(runAt[0]))
+				if modelSwitchWins {
+					out[0] = v.Run[0]
+				} else if ps.Ran[0] != "" {
+					out[0] = ps.Ran[0]
+				} else if v.Run != nil {
+					out[0] = v.Run[0]
+				}
+				ranEffortAt := ps.RanEffortAt
+				if ranEffortAt.IsZero() && ps.Ran[1] != "" {
+					ranEffortAt = ps.RanAt
+				}
+				effortSwitchWins := !runAt[1].IsZero() && v.Run != nil && (ranEffortAt.IsZero() || !ranEffortAt.After(runAt[1]))
+				if effortSwitchWins {
+					out[1] = v.Run[1]
+					if out[1] == "" && v.Kind != "codex" {
+						out[1] = ps.Ran[1]
+					}
+				} else if ps.Ran[1] != "" {
+					out[1] = ps.Ran[1]
+				} else if v.Run != nil {
+					out[1] = v.Run[1]
+				}
+				v.Run = &out
 			}
 		}
 		if v.IsRouter || s.isWorkbenchRouterDir(cwd) || cwd != "" && v.Machine == machine && cwd == routerDir {

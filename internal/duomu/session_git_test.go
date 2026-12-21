@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -457,22 +458,31 @@ esac
 	}
 
 	// 3. Third refresh: list succeeds, but detail & CI fail/timeout -> must preserve
-	// existing valid diff (+100 -10) and green CI instead of zeroing to +0 -0 / unknown.
+	// existing valid diff (+100 -10) and CI counts instead of zeroing to +0 -0 / unknown,
+	// marking open PRs' unconfirmed CI as stale while cached terminal PRs stay fresh.
+	wantOnFail := slices.Clone(got1.Pulls)
+	for i := range wantOnFail {
+		wantOnFail[i].CI = clonePRCI(wantOnFail[i].CI)
+		if !isTerminalPRState(wantOnFail[i].State) {
+			wantOnFail[i].ciComplete = false
+			wantOnFail[i].CI.Stale = true
+		}
+	}
 	if err := os.WriteFile(failFlag, []byte("1"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s.deliveryGitHubCache.entries = nil
 	s.refreshSessionPRs(key)
 	got3 := s.sessionGitAt(dir)
-	if !reflect.DeepEqual(got3, got1) {
-		t.Fatalf("enrich failure clobbered valid cached diff/CI:\ngot = %+v\nwant= %+v", got3, got1)
+	if got3 == nil || !reflect.DeepEqual(got3.Pulls, wantOnFail) {
+		t.Fatalf("enrich failure clobbered valid cached diff/CI:\ngot = %+v\nwant= %+v", got3, wantOnFail)
 	}
 	if until := s.sessionGit.pulls[key].until; time.Until(until) <= 0 || time.Until(until) > sessionPRRetry {
 		t.Fatalf("partial enrich failure was not paced with shorter retry TTL: retry in %v", time.Until(until))
 	}
 
 	// 4. Real context deadline during enrich (list succeeds fast, slow enrich times out)
-	// must also preserve the previous valid diff/CI snapshot.
+	// must also preserve the previous valid diff/CI snapshot (with stale=true on unconfirmed open PRs).
 	if err := os.Remove(failFlag); err != nil {
 		t.Fatal(err)
 	}
@@ -487,8 +497,185 @@ esac
 		if !partialErr {
 			t.Fatalf("expected partialErr=true when enrich hits deadline")
 		}
-		if !reflect.DeepEqual(pullsTimeout, got1.Pulls) {
-			t.Fatalf("deadline during enrich clobbered cached snapshot:\ngot = %+v\nwant= %+v", pullsTimeout, got1.Pulls)
+		if !reflect.DeepEqual(pullsTimeout, wantOnFail) {
+			t.Fatalf("deadline during enrich clobbered cached snapshot:\ngot = %+v\nwant= %+v", pullsTimeout, wantOnFail)
 		}
 	}
+}
+
+func TestSessionPRsR1Regressions_TerminalPartialCIStaleSameSHAAndConsecutiveDiff(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	modeFile := filepath.Join(bin, "mode")
+	t.Setenv("SESSION_GIT_R1_MODE", modeFile)
+
+	script := `#!/bin/sh
+mode=$(cat "$SESSION_GIT_R1_MODE" 2>/dev/null || echo "")
+endpoint=""
+for a in "$@"; do
+  case "$a" in
+    repos/*) endpoint="$a" ;;
+  esac
+done
+case "$mode:$endpoint" in
+  p12_partial:repos/project/repo/pulls)
+    echo '[{"number":21,"html_url":"https://github.com/project/repo/pull/21","state":"closed","title":"Closed partial","head":{"sha":"sha21","ref":"feat/r1","repo":{"full_name":"example/fork"}}}]'
+    ;;
+  p12_partial:repos/project/repo/pulls/21)
+    echo '{"number":21,"additions":42,"deletions":7,"head":{"sha":"sha21"}}'
+    ;;
+  p12_partial:repos/project/repo/commits/sha21/check-runs)
+    echo '{"check_runs":[{"status":"completed","conclusion":"failure"}]}'
+    ;;
+  p12_partial:repos/project/repo/commits/sha21/status)
+    echo "status timeout" >&2; exit 1
+    ;;
+  p12_recovered:repos/project/repo/pulls)
+    echo '[{"number":21,"html_url":"https://github.com/project/repo/pull/21","state":"closed","title":"Closed partial","head":{"sha":"sha21","ref":"feat/r1","repo":{"full_name":"example/fork"}}}]'
+    ;;
+  p12_recovered:repos/project/repo/pulls/21)
+    echo '{"number":21,"additions":42,"deletions":7,"head":{"sha":"sha21"}}'
+    ;;
+  p12_recovered:repos/project/repo/commits/sha21/check-runs)
+    echo '{"check_runs":[{"status":"completed","conclusion":"success"}]}'
+    ;;
+  p12_recovered:repos/project/repo/commits/sha21/status)
+    echo '{"statuses":[{"state":"success"}]}'
+    ;;
+
+  p13_ok:repos/project/repo/pulls)
+    echo '[{"number":31,"html_url":"https://github.com/project/repo/pull/31","state":"open","title":"Open stale","head":{"sha":"shaA","ref":"feat/r1","repo":{"full_name":"example/fork"}}}]'
+    ;;
+  p13_ok:repos/project/repo/pulls/31)
+    echo '{"number":31,"additions":100,"deletions":10,"head":{"sha":"shaA"}}'
+    ;;
+  p13_ok:repos/project/repo/commits/shaA/check-runs)
+    echo '{"check_runs":[{"status":"completed","conclusion":"success"}]}'
+    ;;
+  p13_ok:repos/project/repo/commits/shaA/status)
+    echo '{"statuses":[{"state":"success"}]}'
+    ;;
+  p13_ci_fail:repos/project/repo/pulls)
+    echo '[{"number":31,"html_url":"https://github.com/project/repo/pull/31","state":"open","title":"Open stale","head":{"sha":"shaA","ref":"feat/r1","repo":{"full_name":"example/fork"}}}]'
+    ;;
+  p13_ci_fail:repos/project/repo/pulls/31)
+    echo '{"number":31,"additions":100,"deletions":10,"head":{"sha":"shaA"}}'
+    ;;
+  p13_ci_fail:repos/project/repo/commits/shaA/check-runs)
+    echo "checks cancelled" >&2; exit 1
+    ;;
+  p13_ci_fail:repos/project/repo/commits/shaA/status)
+    echo "status cancelled" >&2; exit 1
+    ;;
+
+  p14_shaB_fail:repos/project/repo/pulls)
+    echo '[{"number":31,"html_url":"https://github.com/project/repo/pull/31","state":"open","title":"Open stale","head":{"sha":"shaB","ref":"feat/r1","repo":{"full_name":"example/fork"}}}]'
+    ;;
+  p14_shaB_fail:repos/project/repo/pulls/31)
+    echo "detail timeout" >&2; exit 1
+    ;;
+  p14_shaB_fail:repos/project/repo/commits/shaB/check-runs)
+    echo '{"check_runs":[{"status":"completed","conclusion":"success"}]}'
+    ;;
+  p14_shaB_fail:repos/project/repo/commits/shaB/status)
+    echo '{"statuses":[{"state":"success"}]}'
+    ;;
+  p14_shaB_ok:repos/project/repo/pulls)
+    echo '[{"number":31,"html_url":"https://github.com/project/repo/pull/31","state":"open","title":"Open stale","head":{"sha":"shaB","ref":"feat/r1","repo":{"full_name":"example/fork"}}}]'
+    ;;
+  p14_shaB_ok:repos/project/repo/pulls/31)
+    echo '{"number":31,"additions":140,"deletions":22,"head":{"sha":"shaB"}}'
+    ;;
+  p14_shaB_ok:repos/project/repo/commits/shaB/check-runs)
+    echo '{"check_runs":[{"status":"completed","conclusion":"success"}]}'
+    ;;
+  p14_shaB_ok:repos/project/repo/commits/shaB/status)
+    echo '{"statuses":[{"state":"success"}]}'
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	setMode := func(m string) {
+		if err := os.WriteFile(modeFile, []byte(m), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	key := sessionPRKey{"example/fork", "project/repo", "feat/r1"}
+	s := &Server{}
+
+	// P1-2: Closed PR with partial CI failure (check-runs fail + status err) must NOT
+	// be permanently reused on the next refresh; once GitHub recovers it must refresh to ok 2/2.
+	t.Run("P1-2_terminal_partial_ci_not_cached", func(t *testing.T) {
+		setMode("p12_partial")
+		s.deliveryGitHubCache.entries = nil
+		p1, partial1, err := s.querySessionPRsWithPrev(t.Context(), key, nil)
+		if err != nil || !partial1 || len(p1) != 1 || p1[0].CI == nil || p1[0].CI.State != "fail" {
+			t.Fatalf("p12 partial = (%+v, partial=%v, err=%v)", p1, partial1, err)
+		}
+		s.deliveryGitHubCache.entries = nil
+		setMode("p12_recovered")
+		p2, partial2, err := s.querySessionPRsWithPrev(t.Context(), key, p1)
+		if err != nil || partial2 || len(p2) != 1 {
+			t.Fatalf("p12 recovered = (%+v, partial=%v, err=%v)", p2, partial2, err)
+		}
+		if p2[0].CI == nil || p2[0].CI.State != "ok" || p2[0].CI.Passed != 2 || p2[0].CI.Total != 2 {
+			t.Fatalf("P1-2: closed PR permanently reused partial CI failure instead of refreshing: %+v", p2[0].CI)
+		}
+	})
+
+	// P1-3: Same SHA CI failure must preserve last confirmed counts AND mark stale=true
+	// so UI does not render an unconfirmed refresh as freshly confirmed green.
+	var q1 []sessionPR
+	t.Run("P1-3_same_sha_stale_ci", func(t *testing.T) {
+		s.deliveryGitHubCache.entries = nil
+		setMode("p13_ok")
+		var partialQ1 bool
+		var err error
+		q1, partialQ1, err = s.querySessionPRsWithPrev(t.Context(), key, nil)
+		if err != nil || partialQ1 || len(q1) != 1 || q1[0].CI == nil || q1[0].CI.State != "ok" {
+			t.Fatalf("p13 ok = (%+v, partial=%v, err=%v)", q1, partialQ1, err)
+		}
+		s.deliveryGitHubCache.entries = nil
+		setMode("p13_ci_fail")
+		q2, partialQ2, err := s.querySessionPRsWithPrev(t.Context(), key, q1)
+		if err != nil || !partialQ2 || len(q2) != 1 || q2[0].CI == nil {
+			t.Fatalf("p13 ci fail = (%+v, partial=%v, err=%v)", q2, partialQ2, err)
+		}
+		ciJSON, err := json.Marshal(q2[0].CI)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(ciJSON), `"stale":true`) || q2[0].CI.Passed != 2 || q2[0].CI.Total != 2 {
+			t.Fatalf("P1-3: same-SHA failed CI must preserve 2/2 and carry stale=true, got %s", string(ciJSON))
+		}
+	})
+
+	// P1-4: PR advances SHA A -> SHA B; consecutive detail failures must keep +100 -10
+	// across BOTH fail #1 and fail #2, and update once SHA B detail succeeds.
+	t.Run("P1-4_consecutive_diff_failures_keep_snapshot", func(t *testing.T) {
+		s.deliveryGitHubCache.entries = nil
+		setMode("p14_shaB_fail")
+		r1, partialR1, err := s.querySessionPRsWithPrev(t.Context(), key, q1)
+		if err != nil || !partialR1 || len(r1) != 1 || r1[0].Additions != 100 || r1[0].Deletions != 10 {
+			t.Fatalf("P1-4 fail #1 = (%+v, partial=%v, err=%v), want +100 -10", r1, partialR1, err)
+		}
+		s.deliveryGitHubCache.entries = nil
+		r2, partialR2, err := s.querySessionPRsWithPrev(t.Context(), key, r1)
+		if err != nil || !partialR2 || len(r2) != 1 || r2[0].Additions != 100 || r2[0].Deletions != 10 {
+			t.Fatalf("P1-4 fail #2 dropped cached diff snapshot: got +%d -%d (partial=%v err=%v), want +100 -10",
+				r2[0].Additions, r2[0].Deletions, partialR2, err)
+		}
+		s.deliveryGitHubCache.entries = nil
+		setMode("p14_shaB_ok")
+		r3, partialR3, err := s.querySessionPRsWithPrev(t.Context(), key, r2)
+		if err != nil || partialR3 || len(r3) != 1 || r3[0].Additions != 140 || r3[0].Deletions != 22 {
+			t.Fatalf("P1-4 recovered = (%+v, partial=%v, err=%v), want +140 -22", r3, partialR3, err)
+		}
+	})
 }
