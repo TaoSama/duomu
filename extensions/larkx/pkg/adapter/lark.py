@@ -15,6 +15,7 @@ from pathlib import Path
 import actions
 import history
 import lark_inbox
+from user_profile import PROFILE_GATEWAY_COMMAND, PROFILE_NEW_LAYOUT, PROFILE_WEB_VERSION
 from lark_send import FeishuSending
 import message_view
 import peer
@@ -72,6 +73,8 @@ def gateway_post(url, *, headers, **kwargs):
     # Older command versions receive the upgrade placeholder instead of Card JSON 2.0.
     if headers["x-command"] in CARD_HISTORY_COMMANDS:
         headers = {**headers, "x-command-version": CARD_HISTORY_VERSION}
+    if headers["x-command"] == PROFILE_GATEWAY_COMMAND and PROFILE_NEW_LAYOUT.get():
+        headers = {**headers, "x-command-version": PROFILE_WEB_VERSION, "x-web-version": PROFILE_WEB_VERSION}
     return requests.post(url, headers=headers, **kwargs)
 
 

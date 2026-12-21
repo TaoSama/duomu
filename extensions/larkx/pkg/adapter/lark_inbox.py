@@ -9,6 +9,7 @@ import unicodedata
 
 import message_view
 import peer
+import user_profile
 
 log = logging.getLogger("larkx")
 
@@ -63,6 +64,8 @@ def _request(adapter, method, data, *, forwarding=False, uncertain_message="", c
         raw = client._gateway_post(pkt)
     except requests.exceptions.HTTPError as e:
         status = e.response.status_code if e.response is not None else 0
+        if method == user_profile.LARK_PROFILE and status in (401, 403):
+            raise user_profile.ProfileDenied(user_profile.UNAVAILABLE) from e
         if 400 <= status < 500 and not (message_if_uncertain and status == 408):
             if forwarding and status == 403:
                 raise ValueError("飞书拒绝转发，请检查这条消息和目标会话的转发权限（HTTP 403）") from e
@@ -75,6 +78,8 @@ def _request(adapter, method, data, *, forwarding=False, uncertain_message="", c
     try:
         reply = U.P.Packet.FromString(raw)
         if reply.status:
+            if method == user_profile.LARK_PROFILE and reply.status in (401, 403):
+                raise user_profile.ProfileDenied(user_profile.UNAVAILABLE)
             if forwarding and reply.status == 403:
                 raise ValueError("飞书拒绝转发，请检查这条消息和目标会话的转发权限（状态 403）")
             raise ValueError("飞书拒绝操作（状态 %s）" % reply.status)
@@ -135,6 +140,7 @@ class Inbox:
         self.mru = (0, [])
         self.reads = OrderedDict()
         self.read_generation = 0
+        self.profile_action = user_profile.ProfileAction(self)
         self.recall_pending = set()
         self.recall_requested = set()  # A write that may have arrived is never sent again in this session.
 
@@ -336,6 +342,8 @@ class Inbox:
         require_client(self.adapter)
         chat, mid, tid = (params.get(key) or "" for key in ("chat_id", "message_id", "thread_id"))
         action = params.get("action")
+        if action == "get_user_profile":
+            return self.profile_action.read(chat, mid, params.get("leaders", []))
         if action == "readers":
             return self.adapter.history.receipts.readers(chat, mid)
         if action == "recall":

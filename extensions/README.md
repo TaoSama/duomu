@@ -198,6 +198,8 @@ DUOMU_HOME/ext/<id>/
 
 带 `lark_inbox` 能力时，`inbox.recent` 可返回 `lark`（话题群模式、表情资源和常用表情），消息可带表情聚合及话题元数据。消息可带 `reply_quote:{message_id,sender_name,summary}`。私聊的 `history.peer_reads` 按原生消息 ID 给出对方回执，`true` 为已读，`false` 为未读，`null` 为本次未能确认。普通群的 `history.group_reads` 同样以原生消息 ID 为键，值为扣除发送者后的 `{read,unread}` 或 `null`。只读动作 `readers` 核对会话及发送者，返回 `{group_readers:{read,unread}}`，两列成员包含 `name` 和可选 `avatar`，头像地址由 Hub 签名代取。Hub 调用 `connector.inbox.lark_action` 时传飞书的 `chat_id` 和动作所需的消息、话题或目标会话 ID。扩展校验消息和话题的归属。`topic` 返回 `{messages}`，`reaction`、`subscribe` 和 `forward` 成功返回 `{}`。表情和订阅用 `active` 指定期望状态。转发答复不明时不自动重发。消息回读可用 `can_recall` 标记本人可尝试撤回的文字消息。`recall` 只接收会话 ID 和单条飞书消息 ID，扩展回读确认后返回 `{}`，结果不明时返回 `uncertain`。
 
+只读动作 `get_user_profile` 从 `chat_id` 解析私聊对端，或从同一群里的 `message_id` 核实发言人。可用 `leaders` 传从该发言人或对端出发的上级链，扩展逐跳验证。返回 `{profile}`，仅包含名片所需的可见字段。资料短期缓存在当前飞书登录会话内。
+
 此能力也允许 `channel.send` 携带 `reply_mode`。`quote`、`create_topic` 和 `comment` 用 `reply_to` 指定目标消息，`publish` 在话题群发布根帖。没指定模式时沿用原发送行为。
 
 带 `inbox_items` 能力的市场扩展在 hub 运行。安装后，`GET /api/inbox` 在 `channels` 里暴露启用状态和列表快照。扩展负责同步、保存事项及已读、已处理状态，宿主负责渲染及用户操作。扩展同时声明 `inbox_items_read` 时，渠道返回 `can_read: true` 并提供本地已读操作。渠道的 `read_back` 表示原站同步开关已打开且接入允许写入。

@@ -96,7 +96,7 @@ func avatarFile(m *ExtManifest, raw string) (string, error) {
 		return path, nil
 	}
 	if _, serr := os.Stat(path); serr == nil {
-		log.Printf("inbox avatar: %v; the old copy stays", err)
+		log.Printf("inbox avatar refresh failed (%T); the old copy stays", err)
 		return path, nil
 	}
 	return "", err

@@ -5,6 +5,24 @@
   if (!I) return;
 
   I.add({
+    // Inbox person cards
+    "profile.open": ["查看名片", "View profile"],
+    "profile.department": ["所属部门", "Department"],
+    "profile.leader": ["直属上级", "Manager"],
+    "profile.employeeType": ["人员类型", "Workforce type"],
+    "profile.email": ["邮箱", "Email"],
+    "profile.copy": ["复制邮箱", "Copy email"],
+    "profile.city": ["城市", "Location"],
+    "profile.loading": ["正在加载个人信息", "Loading profile"],
+    "profile.error": ["个人信息暂时无法加载", "Profile unavailable"],
+    "profile.dm": ["打开私聊", "Open chat"],
+    "profile.openLark": ["在飞书打开", "Open in Lark"],
+    "profile.retry": ["重试", "Retry"],
+    "profile.copied": ["已复制邮箱", "Email copied"],
+    "profile.copyFailed": ["无法复制邮箱", "Could not copy email"],
+    "profile.back": ["返回上一张名片", "Back to previous profile"],
+    "profile.close": ["关闭名片", "Close profile"],
+
     // Outbox & conversation kinds
     "inbox.outPending": ["发送中", "Sending"],
     "inbox.outSent": ["已发出", "Sent"],

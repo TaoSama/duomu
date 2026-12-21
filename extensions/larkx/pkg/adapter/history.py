@@ -482,7 +482,7 @@ class History:
             if entry["owner"] and recallable(adapter, raw, adapter.me):
                 entry["can_recall"] = True
             if sender and not is_system:
-                authors.append(entry)
+                authors.append((entry, raw.get("fromType"), recalled))
             M = adapter.U.L.entities.Message
             thread_type = msg["thread_message_type"]
             root = raw_id(raw.get("_root")) or message_view.topic_root(
@@ -500,10 +500,14 @@ class History:
                 cal_pairs.append((msg, entry))
         calendars = READ_POOL.submit(actions.enrich_calendars, adapter, cal_pairs) if cal_pairs else None
         topics = READ_POOL.submit(self._normal_topic_counts, chat, messages) if topic_counts else None
-        pictures = adapter.user_pictures(chat, {m["sender"] for m in authors})
-        for entry in authors:
+        pictures = adapter.user_pictures(chat, {m["sender"] for m, _, _ in authors})
+        M = adapter.U.L.entities.Message
+        for entry, sender_type, recalled in authors:
             sender = entry["sender"]
             entry["sender_name"] = adapter.user_name(sender, chat)
+            sender_kind = adapter.names.peek("sender_type:" + sender)
+            if not recalled and sender_type != M.BOT and (sender_type == M.USER or sender_kind == 1):
+                entry["profile_sender"] = True
             if entry["sender_name"] and pictures.get(sender):
                 entry["sender_avatar"] = pictures[sender]
         adapter.fill_forward_authors(forwards)

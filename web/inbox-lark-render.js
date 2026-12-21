@@ -82,9 +82,10 @@
     const headingHTML = window.duomuInboxEmoji.text(heading, lark);
     const boundary = m.comment_boundary;
     const unreadComments = m.unread_comments && (!boundary || Math.max(boundary.badge, c.read_topics?.[boundary.stream]?.badge || 0) < boundary.last_badge);
+    const face = `<span class="conv-ava" aria-hidden="true">${esc((m.sender_name || "?").slice(0, 1))}${m.avatar ? `<img class="inbox-pic" src="${esc(m.avatar)}" alt="" loading="lazy" decoding="async">` : ""}</span>`;
     return `<li class="lark-topic-card" data-msg-id="${esc(m.id)}"${unreadAnchor ? " data-unread-anchor" : ""}>
       <div class="lark-topic-body${detail ? " im-rich" : ""}"${messageAttrs(m, lark)}>
-        <div class="lark-topic-meta"><span class="conv-ava" aria-hidden="true">${esc((m.sender_name || "?").slice(0, 1))}${m.avatar ? `<img class="inbox-pic" src="${esc(m.avatar)}" alt="" loading="lazy" decoding="async">` : ""}</span>
+        <div class="lark-topic-meta">${window.duomuInboxProfile?.trigger(c, m, face, esc) ?? face}
           <b>${esc(m.mine ? tx("inbox.you", "你") : m.sender_name || "")}</b><time>${esc(clock(m.at))}</time>${unreadAnchor === "exact" ? `<span class="lark-topic-unread">${tx("lark.firstUnreadTopic", "第一条未读话题")}</span>` : ""}${unreadComments ? `<span class="lark-topic-unread">${tx("lark.unreadComments", "有未读评论")}</span>` : ""}</div>
         ${heading ? `<h3>${detail ? headingHTML : `<button type="button" data-lark-open-topic>${headingHTML}</button>`}</h3>` : ""}
         ${body ? `<div class="lark-topic-content">${body}</div>` : ""}

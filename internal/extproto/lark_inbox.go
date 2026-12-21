@@ -53,6 +53,7 @@ type LarkReplyQuote struct {
 }
 
 type LarkMessage struct {
+	ProfileSender   bool               `json:"profile_sender,omitempty"` // Verified personal account in native group history.
 	ReplyQuote      *LarkReplyQuote    `json:"reply_quote,omitempty"`
 	InboxPosition   *InboxPosition     `json:"inbox_position,omitempty"`
 	CommentBoundary *InboxReadBoundary `json:"comment_boundary,omitempty"`
@@ -66,14 +67,15 @@ type LarkMessage struct {
 }
 
 type InboxLarkActionRequest struct {
-	ChatID    string `json:"chat_id"`
-	Action    string `json:"action"`
-	MessageID string `json:"message_id,omitempty"`
-	CommentID string `json:"comment_id,omitempty"`
-	ThreadID  string `json:"thread_id,omitempty"`
-	Key       string `json:"key,omitempty"`
-	Active    *bool  `json:"active,omitempty"`
-	Target    string `json:"target,omitempty"`
+	Leaders   []string `json:"leaders,omitempty"` // Path from a verified avatar to the requested manager.
+	ChatID    string   `json:"chat_id"`
+	Action    string   `json:"action"`
+	MessageID string   `json:"message_id,omitempty"`
+	CommentID string   `json:"comment_id,omitempty"`
+	ThreadID  string   `json:"thread_id,omitempty"`
+	Key       string   `json:"key,omitempty"`
+	Active    *bool    `json:"active,omitempty"`
+	Target    string   `json:"target,omitempty"`
 }
 
 type LarkGroupRead struct {
@@ -92,6 +94,37 @@ type LarkGroupReaders struct {
 }
 
 type InboxLarkActionResult struct {
+	Profile      *LarkUserProfile  `json:"profile,omitempty"`
 	Messages     []Message         `json:"messages,omitempty"`
 	GroupReaders *LarkGroupReaders `json:"group_readers,omitempty"`
+}
+
+// LarkUserProfile is the read-only card projection. Values are transient.
+type LarkUserProfile struct {
+	Name           string             `json:"name,omitempty"`
+	Avatar         string             `json:"avatar,omitempty"`
+	Cover          string             `json:"cover,omitempty"`
+	Medal          string             `json:"medal,omitempty"`
+	Status         string             `json:"status,omitempty"`
+	Signature      string             `json:"signature,omitempty"`
+	SignatureURL   string             `json:"signature_url,omitempty"`
+	SignatureLabel string             `json:"signature_label,omitempty"`
+	Department     string             `json:"department,omitempty"`
+	Leader         *LarkProfileLeader `json:"leader,omitempty"`
+	EmployeeType   string             `json:"employee_type,omitempty"`
+	Email          string             `json:"email,omitempty"`
+	City           string             `json:"city,omitempty"`
+	Links          []LarkProfileLink  `json:"links,omitempty"`
+	OpenURL        string             `json:"open_url,omitempty"`
+	DMID           string             `json:"dm_id,omitempty"` // Native chat on RPC, inbox conversation ID on HTTP.
+}
+
+type LarkProfileLeader struct {
+	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
+}
+
+type LarkProfileLink struct {
+	Label string `json:"label"`
+	URL   string `json:"url"`
 }

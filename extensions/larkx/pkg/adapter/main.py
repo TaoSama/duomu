@@ -123,6 +123,8 @@ class Extension(PendingMessages):
             except peer.Error:
                 raise
             except Exception as e:
+                if params.get("action") == "get_user_profile":
+                    raise peer.Error("internal", "飞书名片暂不可用") from e
                 raise peer.Error("internal", str(e))
         if method == "connector.inbox.media":
             chat_id = params.get("chat_id") or ""

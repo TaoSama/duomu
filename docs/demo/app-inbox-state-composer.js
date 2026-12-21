@@ -246,6 +246,12 @@ duomuApp.register(function* (shared) {
   const inboxFileDrafts = new Map();
   let inboxFileBox = null;
   duomuInboxLark.init(shared.esc);
+  window.duomuInboxProfile?.bind((0, shared.$)("#auto-body"), {
+    esc: shared.esc,
+    read: async (body) => (await (0, shared.api)("/api/inbox/lark-action", { body: { ...body, action: "get_user_profile" } })).profile,
+    copy: (...args) => (0, shared.copyText)(...args),
+    openDM: (id) => (0, shared.openInboxConv)(id),
+  });
   const inboxLark = duomuInboxLark.bind((0, shared.$)("#auto-body"), {
     detail: () => inboxOpen() ? inboxDetail : null,
     convs: () => shared.autoData.inbox?.convs || [],

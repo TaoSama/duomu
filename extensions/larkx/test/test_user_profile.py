@@ -1,0 +1,175 @@
+"""Read-only card projection, gateway degradation and session cache."""
+import json
+import os
+import sys
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Event
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pkg" / "adapter"))
+
+import lark  # noqa: F401
+import lark_inbox
+from user_profile import (LARK_PROFILE, PROFILE_NEW_LAYOUT, PROFILE_WEB_VERSION, ProfileAction, ProfileCards, ProfileDenied,
+                          profile_request, project_profile)
+
+
+class UserProfileTest(unittest.TestCase):
+    def setUp(self):
+        self.fetch = Mock(return_value={"name": "示例甲", "email": "alpha@example.invalid",
+                                        "leader": {"id": "42", "name": "示例乙"}})
+        self.now = 100
+        self.cards = ProfileCards(self.fetch, clock=lambda: self.now)
+
+    def test_reuses_profile_until_expiry(self):
+        expected = {"name": "示例甲", "email": "alpha@example.invalid", "leader": {"id": "42", "name": "示例乙"}}
+        self.assertEqual(self.cards.get("41"), expected)
+        self.assertEqual(self.cards.get("41"), expected)
+        self.fetch.assert_called_once_with("41")
+        self.now += 61
+        self.cards.get("41")
+        self.assertEqual(self.fetch.call_count, 2)
+
+    def test_legacy_layout_has_shorter_retry_window(self):
+        self.fetch.side_effect = [
+            {"name": "示例甲", "_legacy_layout": True},
+            {"name": "示例甲", "city": "示例地点"},
+        ]
+        self.assertEqual(self.cards.get("41"), {"name": "示例甲"})
+        self.assertNotIn("city", self.cards.get("41"))
+        self.now += 6
+        self.assertEqual(self.cards.get("41")["city"], "示例地点")
+        self.assertEqual(self.fetch.call_count, 2)
+
+    def test_status_expires_before_profile_ttl(self):
+        self.fetch.side_effect = [{"name": "示例甲", "status": "会议中", "_status_until": 102}, {"name": "示例甲"}]
+        self.cards.wall_clock = lambda: self.now
+        self.assertEqual(self.cards.get("41")["status"], "会议中")
+        self.now += 3
+        self.assertNotIn("status", self.cards.get("41"))
+
+    def test_failure_is_generic_and_backs_off(self):
+        self.fetch.side_effect = ValueError("synthetic")
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError, "^飞书名片暂不可用$"):
+                self.cards.get("41")
+        self.fetch.assert_called_once_with("41")
+
+    def test_same_user_requests_share_read(self):
+        release = Event()
+        started = Event()
+
+        def primary(_):
+            started.set()
+            if not release.wait(2):
+                raise AssertionError("read was not released")
+            return {"name": "示例甲"}
+
+        self.fetch.side_effect = primary
+        with ThreadPoolExecutor(2) as pool:
+            first = pool.submit(self.cards.get, "41")
+            self.assertTrue(started.wait(2))
+            second = pool.submit(self.cards.get, "41")
+            release.set()
+            self.assertEqual(first.result(), second.result())
+        self.fetch.assert_called_once_with("41")
+
+
+class ProfileSourceTest(unittest.TestCase):
+    def test_manager_path_and_client_switch(self):
+        client = SimpleNamespace(auth=SimpleNamespace(user_id="11"))
+        adapter = SimpleNamespace(client=client)
+        inbox = SimpleNamespace(adapter=adapter)
+        adapter.native_inbox = inbox
+        action = ProfileAction(inbox)
+        action.profiles.get = Mock(side_effect=lambda uid: {
+            "41": {"name": "示例甲", "leader": {"id": "42", "name": "示例乙"}},
+            "42": {"name": "示例乙"},
+        }[uid])
+        roster = {"chatters": {"11": {"type": 1}, "41": {"type": 1}}}
+        with patch.object(lark_inbox, "_request", side_effect=[roster, roster, {"chatterChatMap": {"42": "21"}}]) as rpc:
+            with self.assertRaisesRegex(ValueError, "名片暂不可用"):
+                action.read("12", "", ["99"])
+            action.profiles.get.assert_called_once_with("41")
+            self.assertEqual(action.read("12", "", ["42"])["profile"]["dm_id"], "21")
+            self.assertTrue(all(call.kwargs["client"] is client for call in rpc.call_args_list))
+            adapter.client = SimpleNamespace(auth=SimpleNamespace(user_id="13"))
+            with self.assertRaisesRegex(ValueError, "名片暂不可用"):
+                action.read("12", "", [])
+            self.assertEqual(rpc.call_count, 3)
+
+
+class ProfileLayoutTest(unittest.TestCase):
+    def test_new_layout_wire_switches(self):
+        upstream = os.environ.get("LARKX_UPSTREAM", "")
+        if not upstream:
+            self.skipTest("LARKX_UPSTREAM not set")
+        with tempfile.TemporaryDirectory() as scratch:
+            sdk = lark.load_upstream(upstream, scratch, "feishu")
+            cmd, request, _ = sdk.gateway.resolve_cmd(LARK_PROFILE)
+            new = sdk.gateway.request_from_dict(request, profile_request("41", True))
+            old = sdk.gateway.request_from_dict(request, profile_request("41", False))
+            self.assertEqual(cmd, 5031)
+            self.assertEqual(new.SerializeToString().hex(), "080112023431580160017001")
+            self.assertEqual(old.SerializeToString().hex(), "080112023431580160007001")
+
+    def test_version_headers_are_scoped_to_new_layout(self):
+        with patch("requests.post") as request:
+            header = {"x-command": "5031", "x-command-version": "5.7.0", "x-web-version": "3.9.32"}
+            token = PROFILE_NEW_LAYOUT.set(True)
+            try:
+                lark.gateway_post("https://example.invalid/gateway", headers=header)
+                new_headers = request.call_args.kwargs["headers"]
+                self.assertEqual(new_headers["x-command-version"], PROFILE_WEB_VERSION)
+                self.assertEqual(new_headers["x-web-version"], PROFILE_WEB_VERSION)
+            finally:
+                PROFILE_NEW_LAYOUT.reset(token)
+            lark.gateway_post("https://example.invalid/gateway", headers=header)
+            self.assertEqual(request.call_args.kwargs["headers"], header)
+
+    def test_projection_combines_fields_tab_and_chatter(self):
+        def field(key, kind, value, visible=True):
+            return {"key": key, "visible": visible, "fieldValueType": kind, "strFieldVal": json.dumps(value)}
+
+        tab_field = {"key": "ByteMoments", "i18n_names": {"default_val": "字节圈"}, "field_value_type": 2, "visible": True,
+                     "str_field_val": '{"link":{"default_val":"https://example.invalid/moments"}}'}
+        reply = {
+            "chatter": {"id": "41", "name": "示例甲", "email": "hidden@example.invalid"},
+            "profile": {
+                "userInfo": {"leaderId": "42", "topImage": {"url": "https://example.invalid/cover"}},
+                "fields": [
+                    field("Location", 1, {"text": {"default_val": "示例城市"}}),
+                    field("Workforce Type", 1, {"text": {"default_val": "示例类型"}}),
+                    field("Direct Manager", 2, {"title": {"default_val": "示例乙"}}),
+                    field("Email", 1, {"text": "hidden@example.invalid"}, visible=False),
+                    field("Calendar", 2, {"link": "lark://client/calendar"}),
+                    {"key": "Department", "visible": True, "fieldValueType": 100,
+                     "fieldVal": b'{"department_paths":[{"department_nodes":[{"name":"Sample Dept"}]}]}'},
+                ],
+                "tabs": [{"tabType": 2, "content": json.dumps({"single_field": tab_field})}],
+            },
+        }
+        profile = project_profile(reply, "41", "zh-CN", lambda _: "", 0)
+        self.assertEqual(profile["city"], "示例城市")
+        self.assertEqual(profile["employee_type"], "示例类型")
+        self.assertEqual(profile["leader"], {"id": "42", "name": "示例乙"})
+        self.assertEqual(profile["department"], "Sample Dept")
+        self.assertEqual(profile["cover"], "https://example.invalid/cover")
+        self.assertEqual([item["key"] for item in profile["links"]], ["calendar", "moments"])
+        self.assertNotIn("email", profile)
+
+    def test_fetch_falls_back_and_old_fields_can_be_sparse(self):
+        action = ProfileAction(SimpleNamespace(adapter=SimpleNamespace(client=None)))
+        with patch.object(action, "_fetch_layout", side_effect=[ValueError("synthetic"), {"name": "示例甲"}]) as fetch:
+            self.assertEqual(action.fetch("41"), {"name": "示例甲", "_legacy_layout": True})
+            self.assertEqual([call.kwargs["new_layout"] for call in fetch.call_args_list], [True, False])
+        with patch.object(action, "_fetch_layout", side_effect=ProfileDenied("synthetic")) as fetch:
+            with self.assertRaises(ProfileDenied):
+                action.fetch("41")
+            fetch.assert_called_once_with("41", new_layout=True)
+        self.assertEqual(project_profile({"chatter": {"id": "41", "name": "示例甲"}},
+                                         "41", "zh-CN", lambda _: "", 0), {"name": "示例甲"})

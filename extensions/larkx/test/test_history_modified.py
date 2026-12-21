@@ -15,6 +15,8 @@ class _FakeMessage:
     NORMAL = 0
     DELETED = 1
     MODIFIED = 2
+    USER = 1
+    BOT = 2
     THREAD_ROOT_MESSAGE = 10
     THREAD_REPLY_MESSAGE = 11
 
@@ -25,6 +27,7 @@ class _FakeAdapter:
             L=types.SimpleNamespace(entities=types.SimpleNamespace(Message=_FakeMessage)),
         )
         self.me = "u_me"
+        self.names = types.SimpleNamespace(peek=lambda _: None)
         self.recent = {}
         self.recall_cache = None
 
@@ -56,7 +59,7 @@ class HistoryModifiedTest(unittest.TestCase):
             {"id": "101", "chatId": "c1", "fromId": "u_me", "type": message_view.TEXT,
              "status": _FakeMessage.NORMAL, "createTime": 1_700_000_001, "_text": "原消息"},
             {"id": "102", "chatId": "c1", "fromId": "u_me", "type": message_view.TEXT,
-             "status": _FakeMessage.MODIFIED, "createTime": 1_700_000_002, "_text": "编辑后的消息"},
+             "status": _FakeMessage.MODIFIED, "fromType": _FakeMessage.USER, "createTime": 1_700_000_002, "_text": "编辑后的消息"},
             {"id": "103", "chatId": "c1", "fromId": "u_me", "type": message_view.TEXT,
              "status": _FakeMessage.DELETED, "createTime": 1_700_000_003, "_text": "已撤回"},
         ]
@@ -89,6 +92,9 @@ class HistoryModifiedTest(unittest.TestCase):
         by_id = {m["id"]: m for m in rendered}
         self.assertNotIn("updated", by_id["101"])
         self.assertTrue(by_id["102"].get("updated"))
+        self.assertNotIn("profile_sender", by_id["101"])
+        self.assertTrue(by_id["102"]["profile_sender"])
+        self.assertNotIn("profile_sender", by_id["103"])
         self.assertEqual(by_id["102"]["text"], "编辑后的消息")
         self.assertNotIn("updated", by_id["103"])
         self.assertEqual(by_id["103"]["view"]["kind"], "recalled")
