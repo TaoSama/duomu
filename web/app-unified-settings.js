@@ -112,6 +112,8 @@ duomuApp.register(function* (shared) {
     }
     const draft = shared.snapshotSettingsForm(body.querySelector("#settings-form"), data.settings.router_failover);
     const scrollTop = body.scrollTop;
+    // Leader saves update the shared cache independently of the main form.
+    data.leader_mode = shared.autoData?.settings?.leader_mode ?? data.leader_mode;
     drawDuomuSettings((form) => shared.restoreSettingsDraft(form, draft));
     shared.markProgrammaticScroll();
     body.scrollTop = scrollTop;

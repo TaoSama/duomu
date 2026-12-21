@@ -162,6 +162,57 @@ test("Duomu keeps its fields and applies launch edits without moving the caret",
   assert.equal(await form.locator("#leader-max-children").inputValue(), "12");
 });
 
+test("saving primary settings and Leader settings keeps the Leader revision after a language change", { skip: !playwright }, async (t) => {
+  const page = await open(t, cases[0], "#/settings/duomu");
+  const form = page.locator("#settings-form");
+  await form.waitFor();
+  await page.evaluate(() => {
+    const fetch = window.fetch.bind(window);
+    window.settingsRequests = [];
+    window.fetch = async (input, init) => {
+      const response = await fetch(input, init);
+      const path = new URL(typeof input === "string" ? input : input.url, location.href).pathname;
+      if (["/api/super/settings", "/api/super/leader-mode"].includes(path)) {
+        window.settingsRequests.push({ path, method: init?.method || "GET", status: response.status });
+      }
+      return response;
+    };
+  });
+  const save = form.locator(".set-actions .primary");
+  await form.locator('[name="quiet_chat"]').check();
+  await save.click();
+  await page.waitForFunction(() => {
+    const requests = window.settingsRequests.filter(({ path }) => path === "/api/super/settings");
+    const post = requests.findIndex(({ method, status }) => method === "POST" && status === 200);
+    return post >= 0 && requests.slice(post + 1).some(({ method, status }) => method === "GET" && status === 200);
+  });
+
+  const leader = form.locator("#leader-mode-switch");
+  const limit = form.locator("#leader-max-children");
+  await leader.click();
+  await limit.fill("10");
+  await save.click();
+  await form.locator('#leader-mode-switch[data-version="1"][data-saved="true"]').waitFor();
+
+  await page.locator('#settings-tabs [data-settings-tab="general"]').click();
+  await page.locator('#prefs-body [data-pref="lang"] [data-v="en"]').click();
+  await page.locator('#settings-tabs [data-settings-tab="duomu"]').click();
+  await active(page, "duomu");
+  const revision = await leader.getAttribute("data-version");
+  const saved = await leader.getAttribute("data-saved");
+  const defaultLimit = await limit.evaluate((input) => input.defaultValue);
+  await limit.fill("11");
+  await save.click();
+  await page.waitForFunction(() => window.settingsRequests.filter(({ path }) => path === "/api/super/leader-mode").length === 2);
+  const statuses = await page.evaluate(() => window.settingsRequests
+    .filter(({ path }) => path === "/api/super/leader-mode").map(({ status }) => status));
+  assert.deepEqual({ revision, saved, defaultLimit, statuses }, {
+    revision: "1", saved: "true", defaultLimit: "10", statuses: [200, 200],
+  });
+  await form.locator('#leader-mode-switch[data-version="2"]').waitFor();
+  assert.equal(await limit.inputValue(), "11");
+});
+
 test("push retry renders failure, connecting, and subscribed states in General", { skip: !playwright }, async (t) => {
   const page = await open(t, cases[0], "#/prefs", () => {
     let requests = 0;
