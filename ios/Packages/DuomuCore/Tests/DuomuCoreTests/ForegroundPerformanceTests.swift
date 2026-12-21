@@ -163,6 +163,70 @@ extension ForegroundPerformanceTests {
                        "Publishing a stream update must schedule targeted ask details without a full refresh")
     }
 
+    func testNewBlockedPaneAndChangedSignatureRequestOnlyTheirAskRoutes() async throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let previous = Dashboard(blocked: [
+            BlockedPane(id: "changed", machineId: localNodeID, sig: "old"),
+            BlockedPane(id: "unchanged", machineId: localNodeID)
+        ], stateFetchedAt: now)
+        var batch = DashboardStreamBatch()
+        batch.receive(HubSSEEvent(
+            type: "state",
+            rawData: """
+            {"ok":true,"agents":[{"pane_id":"new","status":"blocked"},
+            {"pane_id":"changed","status":"blocked","ask_sig":"current"},
+            {"pane_id":"unchanged","status":"blocked"}],"machines":[]}
+            """
+        ), at: now.addingTimeInterval(1))
+        let result = try XCTUnwrap(batch.project(over: previous))
+        let targets = DashboardFeedMerger.streamAskTargets(previous: previous, current: result.dashboard)
+        XCTAssertEqual(Set(targets.map(\.id)), ["new", "changed"])
+        XCTAssertTrue(DashboardFeedMerger.streamAskTargets(previous: result.dashboard, current: result.dashboard).isEmpty)
+
+        StreamAskURLProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StreamAskURLProtocol.self]
+        let client = HubClient(configuration: configuration)
+        let credentials = HubCredentials(origin: "https://stream-ask.example.invalid", deviceId: "test-device", token: "test-token")
+        var updated = result.dashboard
+        for pane in targets {
+            let response = try await client.fetchAskDetails(credentials, for: pane)
+            let detail = try XCTUnwrap(response)
+            XCTAssertTrue(DashboardFeedMerger.applyStreamAskDetails(detail, requested: pane, to: &updated))
+        }
+        XCTAssertEqual(StreamAskURLProtocol.requestPaths.sorted(), ["/api/panes/changed/ask", "/api/panes/new/ask"])
+        XCTAssertEqual(updated.blocked.filter { !$0.summary.isEmpty }.map(\.summary), ["Proceed?", "Proceed?"])
+    }
+
+    func testSuperFrameCanChangeDialogWithoutANewStateFrame() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let previous = Dashboard(blocked: [
+            BlockedPane(id: "worker", summary: "Old question", machineId: localNodeID, sig: "old")
+        ], pendingFetchedAt: now, stateFetchedAt: now)
+        var batch = DashboardStreamBatch()
+        batch.receive(HubSSEEvent(
+            type: "state", rawData: #"{"ok":true,"agents":[{"pane_id":"worker","status":"blocked"}],"machines":[]}"#
+        ), at: now)
+        batch.receive(HubSSEEvent(
+            type: "super", rawData: #"{"pending":[],"activity":{"dialogs":{"worker":{"sig":"current"}}}}"#
+        ), at: now.addingTimeInterval(1))
+        let result = try XCTUnwrap(batch.project(over: previous))
+        let merged = DashboardFeedMerger.mergeCurrentCore(
+            previous: previous, fetched: result.dashboard, selection: result.selection, pendingMutationAt: .distantPast
+        )
+        XCTAssertEqual(merged.blocked.first?.sig, "current")
+        XCTAssertEqual(DashboardFeedMerger.streamAskTargets(previous: previous, current: merged).map(\.id), ["worker"])
+    }
+
+    func testTargetedAskResponseDoesNotOverwriteNewerDialog() {
+        let original = BlockedPane(id: "pane", sig: "old")
+        let response = BlockedPane(id: "pane", summary: "Old details", sig: "old")
+        let current = BlockedPane(id: "pane", sig: "current")
+        var dashboard = Dashboard(blocked: [current])
+        XCTAssertFalse(DashboardFeedMerger.applyStreamAskDetails(response, requested: original, to: &dashboard))
+        XCTAssertEqual(dashboard.blocked, [current])
+    }
+
     func testHealthyStreamUsesPeriodicRecoveryEvenWithPendingDecision() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let dashboard = Dashboard(
@@ -240,4 +304,36 @@ extension ForegroundPerformanceTests {
         XCTAssertEqual(dashboard.blocked.first?.title, "Approval")
         XCTAssertEqual(dashboard.blocked.first?.summary, "Proceed?")
     }
+}
+
+private final class StreamAskURLProtocol: URLProtocol {
+    private static let lock = NSLock()
+    private static var paths: [String] = []
+
+    static var requestPaths: [String] { lock.withLock { paths } }
+
+    static func reset() {
+        lock.withLock { paths.removeAll() }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host == "stream-ask.example.invalid"
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url,
+              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        Self.lock.withLock { Self.paths.append(url.path) }
+        let payload = #"{"asking":true,"sig":"current","approval":{"title":"Approval","question":"Proceed?"}}"#
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(payload.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }

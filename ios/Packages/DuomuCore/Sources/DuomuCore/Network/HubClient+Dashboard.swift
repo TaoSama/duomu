@@ -151,7 +151,7 @@ extension HubClient {
         // Fetch ask details for top 4 active blocked panes (when state succeeded) and delivery details
         // for top 6 active tasks (when tasks succeeded), each bounded by `detailTimeoutSeconds`.
         try Task.checkCancellation()
-        let blockedPanes = selection.hasState ? Array(projected.activeBlocked.prefix(4)) : []
+        let blockedPanes = selection.hasState ? Array(projected.activeBlocked.prefix(SyncPolicy.dashboardAskDetailLimit)) : []
         let recentTasks = selection.hasTasks
             ? Array(
                 projected.tasks
@@ -166,20 +166,9 @@ extension HubClient {
         if !blockedPanes.isEmpty || !recentTasks.isEmpty {
             try await withThrowingTaskGroup(of: OptionalDetailResult?.self) { group in
                 for pane in blockedPanes {
-                    guard let encoded = pane.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
-                        continue
-                    }
-                    let paneID = pane.id
                     group.addTask {
-                        let outcome = await self.fetchFeedWithTimeout(
-                            credentials: credentials,
-                            path: "/api/panes/\(encoded)/ask",
-                            timeoutSeconds: detailTimeout
-                        )
-                        if outcome.isUnauthorized { throw HubClientError.httpStatus(401) }
-                        if outcome.isCancelled { throw CancellationError() }
-                        guard let ask = outcome.object else { return nil }
-                        return .ask(paneID, SendableJSONBox(object: ask))
+                        guard let ask = try await self.fetchPaneAsk(credentials, paneID: pane.id) else { return nil }
+                        return .ask(pane.id, ask)
                     }
                 }
                 for task in recentTasks {
@@ -212,6 +201,22 @@ extension HubClient {
 
         SnapshotProjection.applyDetails(to: &projected, asks: asks, deliveries: deliveries)
         return DashboardFetchResult(dashboard: projected, selection: selection)
+    }
+
+    public func fetchAskDetails(_ credentials: HubCredentials, for pane: BlockedPane) async throws -> BlockedPane? {
+        guard let ask = try await fetchPaneAsk(credentials, paneID: pane.id) else { return nil }
+        return SnapshotProjection.enrichingAsk(pane, with: ask.object)
+    }
+
+    private func fetchPaneAsk(_ credentials: HubCredentials, paneID: String) async throws -> SendableJSONBox? {
+        guard let encoded = paneID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else { return nil }
+        let outcome = await fetchFeedWithTimeout(
+            credentials: credentials, path: "/api/panes/\(encoded)/ask", timeoutSeconds: detailTimeoutSeconds
+        )
+        if outcome.isUnauthorized { throw HubClientError.httpStatus(401) }
+        if outcome.isCancelled { throw CancellationError() }
+        guard case .ok(let ask) = outcome else { return nil }
+        return ask
     }
 
     private func fetchFeedWithTimeout(

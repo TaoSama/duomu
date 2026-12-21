@@ -41,6 +41,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
 }
 
 public enum SyncPolicy {
+    public static let dashboardAskDetailLimit = 4
     public static let unauthorizedRecheckDelaySeconds: TimeInterval = 3
     public static let activeResyncIntervalSeconds: TimeInterval = 3
     public static let recoveryResyncIntervalSeconds: TimeInterval = 10

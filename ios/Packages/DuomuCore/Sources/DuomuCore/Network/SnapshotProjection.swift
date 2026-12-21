@@ -200,12 +200,9 @@ public struct SnapshotProjection {
         if !asks.isEmpty {
             for index in dashboard.blocked.indices {
                 let pane = dashboard.blocked[index]
-                guard let ask = asks[pane.id], bool(ask, "asking"),
-                      pane.sig.isEmpty || pane.sig == string(ask, "sig") else { continue }
-                let approval = ask["approval"] as? [String: Any]
-                if pane.title.isEmpty { dashboard.blocked[index].title = string(approval, "title") }
-                dashboard.blocked[index].summary = string(approval, "question")
-                if pane.sig.isEmpty { dashboard.blocked[index].sig = string(ask, "sig") }
+                if let ask = asks[pane.id], let enriched = enrichingAsk(pane, with: ask) {
+                    dashboard.blocked[index] = enriched
+                }
             }
         }
         if !deliveries.isEmpty {
@@ -215,6 +212,17 @@ public struct SnapshotProjection {
                 }
             }
         }
+    }
+
+    static func enrichingAsk(_ original: BlockedPane, with ask: [String: Any]) -> BlockedPane? {
+        let sig = string(ask, "sig")
+        guard bool(ask, "asking"), original.sig.isEmpty || original.sig == sig else { return nil }
+        let approval = ask["approval"] as? [String: Any]
+        var pane = original
+        if pane.title.isEmpty { pane.title = string(approval, "title") }
+        pane.summary = string(approval, "question")
+        if pane.sig.isEmpty { pane.sig = sig }
+        return pane
     }
 
     public static func isTaskPath(_ path: String, archived: Bool = false) -> Bool {
@@ -428,7 +436,7 @@ public struct SnapshotProjection {
                 title: title,
                 machineId: machineId,
                 machineName: nodes.first(where: { $0.id == machineId })?.name ?? "",
-                sig: dialogSig,
+                sig: dialogSig.isEmpty ? string(pane, "ask_sig") : dialogSig,
                 at: HubDateParser.parse(string(dialog, "at")) ?? HubDateParser.parse(string(pane, "human_at")),
                 taskPath: task?.path ?? "",
                 taskTitle: task?.title ?? "",

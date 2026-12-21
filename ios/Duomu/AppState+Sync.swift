@@ -226,6 +226,9 @@ extension AppState {
                     self.dashboard = next
                     self.dashboardScope = scope
                     self.lastSyncAt = Date()
+                    self.refreshStreamAskDetails(
+                        previous: baseline, current: next, credentials: credentials, generation: generation
+                    )
                     if !nextAutoPicks.isSuperset(of: autoPicks) {
                         Task { @MainActor [weak self] in
                             guard let self, generation == self.sessionGeneration else { return }
@@ -241,9 +244,46 @@ extension AppState {
     private func resetDashboardStream() {
         sseProjectionTask?.cancel()
         sseProjectionTask = nil
+        for task in streamAskTasks.values { task.cancel() }
+        streamAskTasks.removeAll()
         streamBatch = DashboardStreamBatch()
         streamNeedsProjection = false
         hasLiveDashboardStream = false
+    }
+
+    private func refreshStreamAskDetails(
+        previous: Dashboard, current: Dashboard, credentials: HubCredentials, generation: Int
+    ) {
+        let eligibleIDs = Set(current.activeBlocked.prefix(SyncPolicy.dashboardAskDetailLimit).map(\.id))
+        for id in streamAskTasks.keys where !eligibleIDs.contains(id) {
+            streamAskTasks.removeValue(forKey: id)?.cancel()
+        }
+        let scope = DashboardSnapshotScope.live(credentials)
+        for pane in DashboardFeedMerger.streamAskTargets(previous: previous, current: current) {
+            streamAskTasks.removeValue(forKey: pane.id)?.cancel()
+            streamAskTasks[pane.id] = Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer {
+                    if !Task.isCancelled { self.streamAskTasks.removeValue(forKey: pane.id) }
+                }
+                do {
+                    guard let details = try await self.hubClient.fetchAskDetails(credentials, for: pane),
+                          !Task.isCancelled, generation == self.sessionGeneration,
+                          self.dashboardScope == scope, self.isInForeground else { return }
+                    var next = self.dashboard
+                    guard DashboardFeedMerger.applyStreamAskDetails(details, requested: pane, to: &next) else { return }
+                    self.dashboard = next
+                    await self.persistAndPublishSurfaces(allowStartingLiveActivity: true)
+                } catch let error as HubClientError where error.isUnauthorized {
+                    if !Task.isCancelled {
+                        self.scheduleUnauthorizedRecheck(credentials: credentials, generation: generation)
+                    }
+                } catch {
+                    // Cancelled or unavailable details are recovered by a later dashboard refresh.
+                    return
+                }
+            }
+        }
     }
 
     func restartForegroundSyncLoops() {

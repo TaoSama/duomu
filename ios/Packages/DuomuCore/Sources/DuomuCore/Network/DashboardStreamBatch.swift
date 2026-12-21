@@ -46,12 +46,14 @@ public struct DashboardStreamBatch: Sendable {
         )
         DashboardFeedMerger.keepAskDetails(in: &projected.blocked, from: previous.blocked)
 
+        let hasNewSuper = superFrame.map { $0.receivedAt > (previous.pendingFetchedAt ?? .distantPast) } ?? false
+        let previousStateAt = previous.stateFetchedAt ?? .distantPast
+        let hasStateUpdate = stateFrame.map {
+            $0.receivedAt > previousStateAt || (hasNewSuper && $0.receivedAt == previousStateAt)
+        } ?? false
         return DashboardFetchResult(
             dashboard: projected,
-            selection: DashboardFeedSelection(
-                hasSuper: superFrame.map { $0.receivedAt > (previous.pendingFetchedAt ?? .distantPast) } ?? false,
-                hasState: stateFrame.map { $0.receivedAt > (previous.stateFetchedAt ?? .distantPast) } ?? false
-            )
+            selection: DashboardFeedSelection(hasSuper: hasNewSuper, hasState: hasStateUpdate)
         )
     }
 }

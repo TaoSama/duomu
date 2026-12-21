@@ -144,10 +144,9 @@ public enum DashboardFeedMerger {
                 hasTimers: selection.hasTimers
             )
         )
-        if selection.hasState && !acceptsState {
-            // A slower REST response may have useful ask details even when its pane
-            // list has been superseded by SSE. Only reuse details for the same dialog.
-            keepAskDetails(in: &merged.blocked, from: fetched.blocked)
+        if selection.hasState {
+            // A slower response may still provide details for the same dialog.
+            keepAskDetails(in: &merged.blocked, from: acceptsState ? previous.blocked : fetched.blocked)
         }
         return merged
     }
@@ -157,11 +156,48 @@ public enum DashboardFeedMerger {
         let byID = Dictionary(previous.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for index in panes.indices {
             let pane = panes[index]
-            guard let old = byID[pane.id], old.machineId == pane.machineId, old.at == pane.at,
-                  !pane.sig.isEmpty, old.sig == pane.sig else { continue }
-            if pane.summary.isEmpty { panes[index].summary = old.summary }
-            if pane.title.isEmpty { panes[index].title = old.title }
+            guard let old = byID[pane.id], samePaneOccurrence(pane, old),
+                  pane.sig.isEmpty || old.sig == pane.sig else { continue }
+            fillAskDetails(in: &panes[index], from: old)
         }
+    }
+
+    public static func streamAskTargets(previous: Dashboard, current: Dashboard) -> [BlockedPane] {
+        let previousPanes = previous.activeBlocked.prefix(SyncPolicy.dashboardAskDetailLimit)
+        let byID = Dictionary(previousPanes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return Array(current.activeBlocked.prefix(SyncPolicy.dashboardAskDetailLimit)).filter { pane in
+            guard pane.summary.isEmpty else { return false }
+            guard let old = byID[pane.id] else { return true }
+            return !samePaneOccurrence(pane, old) || pane.sig != old.sig
+        }
+    }
+
+    @discardableResult
+    public static func applyStreamAskDetails(
+        _ details: BlockedPane,
+        requested: BlockedPane,
+        to dashboard: inout Dashboard
+    ) -> Bool {
+        guard let index = dashboard.blocked.firstIndex(where: { $0.id == requested.id && !$0.archived }) else {
+            return false
+        }
+        let current = dashboard.blocked[index]
+        guard samePaneOccurrence(current, requested),
+              current.sig == requested.sig || (requested.sig.isEmpty && current.sig == details.sig) else {
+            return false
+        }
+        fillAskDetails(in: &dashboard.blocked[index], from: details)
+        return dashboard.blocked[index] != current
+    }
+
+    private static func samePaneOccurrence(_ pane: BlockedPane, _ other: BlockedPane) -> Bool {
+        pane.id == other.id && pane.machineId == other.machineId && pane.at == other.at
+    }
+
+    private static func fillAskDetails(in pane: inout BlockedPane, from details: BlockedPane) {
+        if pane.sig.isEmpty { pane.sig = details.sig }
+        if pane.summary.isEmpty { pane.summary = details.summary }
+        if pane.title.isEmpty { pane.title = details.title }
     }
 
     public static func merge(

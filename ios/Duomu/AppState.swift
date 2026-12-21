@@ -47,6 +47,7 @@ final class AppState: ObservableObject {
     var sseTask: Task<Void, Never>?
     var sseSyncTask: Task<Void, Never>?
     var sseProjectionTask: Task<Void, Never>?
+    var streamAskTasks: [String: Task<Void, Never>] = [:]
     var streamBatch = DashboardStreamBatch()
     var streamNeedsProjection = false
     var hasLiveDashboardStream = false
@@ -162,6 +163,7 @@ final class AppState: ObservableObject {
         sseTask?.cancel()
         sseSyncTask?.cancel()
         sseProjectionTask?.cancel()
+        for task in streamAskTasks.values { task.cancel() }
         resyncTask?.cancel()
         unauthorizedRecheckTask?.cancel()
         pathMonitor.cancel()
