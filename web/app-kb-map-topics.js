@@ -33,15 +33,17 @@ duomuApp.register(function* (shared) {
   // panel only come with a map.
   async function renderKBTopics(isCurrent) {
     const st = h().state;
-    if (!st.map.topics) {
+    let topics = st.map.topics;
+    if (!topics) {
       const el = inner();
       if (el) el.innerHTML = `<div class="kb-empty" role="status"><p>${esc(h().tt("common.loading", "加载中…"))}</p></div>`;
       const data = await h().api.map();
       if (!isCurrent()) return;
-      st.map.topics = data.topics || [];
+      topics = data.topics || [];
+      if (!data.partial) st.map.topics = topics;
     }
-    if (view.data !== st.map.topics) {
-      view.data = st.map.topics;
+    if (view.data !== topics) {
+      view.data = topics;
       view.root = view.data.length ? M().buildTopicMap(view.data) : null;
       Object.assign(view, { L: null, shift: { x: 0, y: 0 }, zoom: 1, sel: "", fitted: false });
       index();

@@ -27,7 +27,7 @@
 
 PWA 没有浏览器的返回按钮，靠系统返回手势走 `history`。从通知或链接直接打开某个会话时，历史只有一条，返回会直接退出 app。所以手机冷启动到深链时，先在下面垫一条 `#/`。
 
-盖在页面上的面板（回复串抽屉、文件预览）也要在历史里占一步，否则返回手势会把下面那一页也带走。打开时 `layerStep` 用 `pushState` 压一条同 hash 的历史，`history.state` 里的 `run` / `file` 记着这一步开着哪些面板（只记还开着的）。返回时 `route()` 看到 hash 没变，就按 `history.state` 开关面板（`syncRun`、`syncFile`）：回到打开那一步之前就关掉，前进到那一步就重新打开。手动关面板（返回按钮、×、Esc）时，如果当前这一步就是它打开的那一步，走 `history.back()` 收回这一步，不留空步；如果不是（比如桌面上抽屉和文件都开着，关的是下面那个），就直接关掉，并记下这一步（`runShut` / `fileShut`），之后再退回来也不重新打开。
+盖在页面上的面板（回复串抽屉、文件预览）也要在历史里占一步，否则返回手势会把下面那一页也带走。打开时 `layerStep` 用 `pushState` 压一条同 hash 的历史，`history.state` 里的 `run` / `file` 记着这一步开着哪些面板（只记还开着的）。返回时 `route()` 看到 hash 没变，就按 `history.state` 开关面板（`syncRun`、`syncFile`）：回到打开那一步之前就关掉，前进到那一步就重新打开。手动关闭回复串或书签阅读器时立即收起面板。如果当前是阅读器的打开步，而且 Navigation API 能定位同一文档的上一条顶层历史，则跳到该步，浏览器 Forward 仍可重开。当前还有其他面板层、处于 Leader 对话，或无法完成顶层回退时，在原地清除对应的阅读器状态，并记下它的打开步，之后回到携带该阅读器的历史项时也不会重开。 文件预览在自己的打开步上关闭时收回预览的历史步。若关闭的是较低一层，则原地关闭并通过 `fileShut` 避免返回旧历史项时重开。
 
 从任务面板进入 Leader 对话时，先收回手机任务列表和详情步，再压入不继承来源 `file` / `run` / `reader` / `delivery` / `overlays` 的干净对话项；重复打开当前对话则原地重建该项。来源面板会关闭，但来源历史项不变，Back 仍能恢复。Leader 对话内的文件、回复串、话题、交付和浮层改用 `replaceState` 更新当前项，连续打开后一次 Back 回到进入任务面板之前；宽屏 `#/file` 内的文件链接也复用当前项。任务面板、header-status 和速览自己的 push 步不携带 `leaderChat`，所以从这些步打开的话题关闭时仍按普通历史步返回，不留下空步。一次性弹窗在 Forward 时只清理不可恢复的记录，不跳过 Leader 对话；叠开的可恢复浮层必须全部恢复。回归用 `COLLIE_TEST_PLAYWRIGHT=/path/to/playwright node --test scripts/test/leader-chat-navigation-browser.test.mjs`，覆盖桌面、手机、Back/Forward 和这些状态边界。
 

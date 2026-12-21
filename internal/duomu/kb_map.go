@@ -496,8 +496,12 @@ func (s *Server) kbMap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	logKBPresentationError("portraits", s.decorateKBMapSources(r.Context(), topics))
-	writeJSON(w, http.StatusOK, map[string]any{"topics": topics})
+	resp := map[string]any{"topics": topics}
+	if err := s.decorateKBMapSources(r.Context(), topics); err != nil {
+		resp["partial"] = true
+		logKBPresentationError("portraits", err)
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) decorateKBMapSources(ctx context.Context, topics []kbMapTopic) error {

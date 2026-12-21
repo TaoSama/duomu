@@ -225,3 +225,23 @@ test("the view switch is a radio group that arrows move", async () => {
   assert.equal(shared.kbState.map.mode, "tree");
   assert.match(hosts.get("auto-body").innerHTML, /role="radio" aria-checked="true" tabindex="0" class="on" data-kb-map-mode="tree"/);
 });
+
+test("a partial topics map renders its points and retries portraits before caching", async () => {
+  const { shared, hosts } = topicsHarness();
+  const topics = fixture();
+  let reads = 0;
+  shared.api = async (path) => {
+    assert.equal(path, "/api/kb/map");
+    if (++reads === 1) return { topics, partial: true };
+    const complete = structuredClone(topics);
+    complete[0].links[0].portrait = { avatar: "https://example.com/avatar.png" };
+    return { topics: complete };
+  };
+  await shared.renderKBMap();
+  assert.match(hosts.get("kb-map-inner").innerHTML, /Big · 9/);
+  assert.equal(shared.kbHelpers.state.map.topics, null, "partial topics are usable but must not enter the cache");
+  await shared.renderKBMap();
+  assert.equal(shared.kbHelpers.state.map.topics[0].links[0].portrait.avatar, "https://example.com/avatar.png");
+  await shared.renderKBMap();
+  assert.equal(reads, 2, "the complete response is reused");
+});

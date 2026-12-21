@@ -847,14 +847,14 @@ duomuApp.register(function* (shared) {
   }
 
   function dismissBookmarkReader() {
-    const st = history.state || {};
-    if (st.reader?.kind === "bookmark" && shared.navCur === readerIdx && !st.leaderChat) {
-      history.back();
-      return;
-    }
+    const index = readerIdx;
     closeBookmarkReader(false);
-    readerShut = readerIdx;
-    if (st.reader?.kind === "bookmark") history.replaceState({ ...st, reader: undefined, readerStart: undefined }, "");
+    if (history.state?.reader?.kind !== "bookmark") { readerShut = index; return; }
+    lender.dismissPaneStep(index, () => {
+      readerShut = index;
+      const st = history.state;
+      if (st?.reader?.kind === "bookmark") history.replaceState({ ...st, reader: undefined, readerStart: undefined }, "");
+    });
   }
 
   function syncBookmarkReader(st) {

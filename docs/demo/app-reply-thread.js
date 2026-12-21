@@ -97,6 +97,7 @@ duomuApp.register(function* (shared) {
       },
       isBorrowed: () => !!activeBorrower(),
       stepReader,
+      dismissPaneStep,
       setWidth: () => (0, shared.setBesideW)("run", shared.store.get("runW", 0) || RUN_W),
     };
   }
@@ -110,14 +111,34 @@ duomuApp.register(function* (shared) {
       history.replaceState({ ...st, ...fileGone, reader: req, readerStart: shared.navCur }, "");
     } else (0, shared.layerStep)({ reader: req, readerStart: shared.navCur + 1 });
   }
-  // Closing it by hand takes back its step in history.
+  // Joint history includes iframe steps. Only traverse a known top-level
+  // entry and keep Forward working when that traversal succeeds.
+  function dismissPaneStep(index, forget) {
+    if (shared.navCur !== index || history.state?.leaderChat) { forget(); return; }
+    const nav = window.navigation;
+    const entry = nav?.currentEntry;
+    const previous = entry && nav.entries()[entry.index - 1];
+    if (!previous?.sameDocument) {
+      forget();
+      return;
+    }
+    nav.traverseTo(previous.key).finished.catch((err) => {
+      if (nav.currentEntry?.key === entry.key && !shared.runOpen && !activeBorrower()) forget();
+      if (err.name !== "AbortError") console.warn("关闭阅读面板：", err);
+    });
+  }
+
   function dismissRun() {
     const borrower = activeBorrower();
     if (borrower) { borrower.dismiss(); return; }
-    if (shared.runOpen && history.state?.run && shared.navCur === runIdx && !history.state?.leaderChat) { history.back(); return; }
+    if (!shared.runOpen) return;
+    const index = runIdx;
     closeRun();
-    runShut = runIdx;
-    if (history.state?.run) clearRunStep();
+    if (!history.state?.run) { runShut = index; return; }
+    dismissPaneStep(index, () => {
+      runShut = index;
+      if (history.state?.run) clearRunStep();
+    });
   }
   function clearRunStep(closed = false) {
     history.replaceState({ ...history.state, run: undefined, runStart: undefined, ...(closed && { closedPane: true }) }, "");

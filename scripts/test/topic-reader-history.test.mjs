@@ -123,3 +123,32 @@ test("opening another topic during a stalled Back retires the old reader only", 
   h.visit(next);
   assert.equal(h.shared.topicReaderName, "数据迁移");
 });
+
+for (const rejected of [false, true]) {
+  test(`dismissing a reply run ${rejected ? "after rejected traversal" : "without Navigation API"} clears only the run layer`, async () => {
+    const h = topicReaderHistory();
+    const root = { id: "root", role: "collie", text: "Root" };
+    h.shared.runs.threads.set(root.id, { root, items: [], latest: root, parentOf: () => "" });
+    assert.equal(h.shared.openRun(root.id), true);
+    const opening = h.history.state;
+    h.history.back = () => { throw new Error("Back could traverse a child frame"); };
+    if (rejected) {
+      h.win.navigation = {
+        currentEntry: { key: "run", index: 1 },
+        entries: () => [{ key: "chat", sameDocument: true }],
+        traverseTo: () => ({ finished: Promise.reject(new DOMException("Aborted", "AbortError")) }),
+      };
+    }
+
+    h.close();
+    assert.equal(h.shared.runOpen, null);
+    await Promise.resolve();
+    assert.equal(h.history.state.run, undefined);
+    assert.equal(h.history.state.runStart, undefined);
+    assert.deepEqual(h.history.state.taskPanel, h.chat.taskPanel);
+
+    h.visit({ ...opening, duomuIdx: opening.duomuIdx + 1 });
+    assert.equal(h.shared.runOpen, null);
+    assert.equal(h.history.state.run, undefined);
+  });
+}
