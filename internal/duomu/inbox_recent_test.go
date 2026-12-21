@@ -160,16 +160,25 @@ func TestUpdateMsgViewSkipsUnchangedRecall(t *testing.T) {
 		}
 		return n
 	}
+	searchRevision := func() int64 {
+		t.Helper()
+		var rev int64
+		if err := db.QueryRow("SELECT rev FROM inbox_search_changes WHERE conv = ?", msg.Conv).Scan(&rev); err != nil {
+			t.Fatal(err)
+		}
+		return rev
+	}
 	const recalled = "撤回了一条消息"
 	for _, tc := range []struct {
-		title  string
-		writes int
+		title            string
+		messageWrites    int
+		searchInvalidate bool
 	}{
-		{"", 1},
-		{"", 0},
-		{"更新后的视图", 1},
+		{title: "", messageWrites: 1, searchInvalidate: true},
+		{title: "", messageWrites: 0},
+		{title: "更新后的视图", messageWrites: 1},
 	} {
-		before := changes()
+		before, beforeRevision := changes(), searchRevision()
 		view := &extproto.MessageView{Kind: "recalled", Title: tc.title}
 		if err := st.updateMsgViewLocked(msg.Conv, msg.ID, recalled, view); err != nil {
 			t.Fatal(err)
@@ -178,8 +187,16 @@ func TestUpdateMsgViewSkipsUnchangedRecall(t *testing.T) {
 		if len(got) != 1 || got[0].Text != recalled || got[0].View == nil || got[0].View.Kind != view.Kind || got[0].View.Title != tc.title {
 			t.Fatalf("stored messages = %+v", got)
 		}
-		if writes := changes() - before; writes != tc.writes {
-			t.Errorf("view %q: SQLite changes = %d, want %d", tc.title, writes, tc.writes)
+		if invalidated := searchRevision() > beforeRevision; invalidated != tc.searchInvalidate {
+			t.Errorf("view %q: search invalidated = %v, want %v", tc.title, invalidated, tc.searchInvalidate)
+		}
+		// total_changes includes the version row written by the search trigger.
+		wantWrites := tc.messageWrites
+		if tc.searchInvalidate {
+			wantWrites++
+		}
+		if writes := changes() - before; writes != wantWrites {
+			t.Errorf("view %q: SQLite changes = %d, want %d", tc.title, writes, wantWrites)
 		}
 	}
 }
