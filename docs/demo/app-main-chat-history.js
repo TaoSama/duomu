@@ -314,7 +314,7 @@ duomuApp.register(function* (shared) {
     const dist = (sc.scrollHeight - pad) - sc.scrollTop - sc.clientHeight;
     const backTop = superJumpBackTop(sc);
     const stage = superJumping?.stage || superJumpStage(sc, backTop);
-    const unread = shared.superRead.waterline((0, shared.chatEntries)()).unread;
+    const unread = shared.superRead.unread ? shared.superRead.waterline((0, shared.chatEntries)()).unread : 0;
     const capped = unread > 99 ? "99+" : String(unread);
     const label = stage === "unread-return"
       ? (globalThis.DuomuI18n?.t("collie.jumpUnreadReturn", { n: capped }) ?? `回到未读（${capped} 条）`)
@@ -368,12 +368,14 @@ duomuApp.register(function* (shared) {
   function advanceReadByScroll(sc = (0, shared.viewScroller)("collie")) {
     if (shared.view !== "collie" || document.hidden || shared.readingHistory ||
         shared.chatSelectionActive() || shared.mainChatScroll?.navigating || !sc?.clientHeight) return;
-    if (shared.superRead.skippedUnread) return;
+    const unread = shared.superRead.unread;
+    if ((!unread && !scrollReadTimer) || shared.superRead.skippedUnread) return;
     if (superAtBottom(sc)) {
       if (scrollReadTimer) { clearTimeout(scrollReadTimer); scrollReadTimer = 0; }
       markSuperRead();
       return;
     }
+    if (!unread) return;
     const box = (0, shared.$)("#super-thread");
     const cutoff = sc.getBoundingClientRect().top + 24;
     let pick = null;

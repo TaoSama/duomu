@@ -31,7 +31,12 @@ function makeMsg(id, top) {
   };
 }
 
-function loadController() {
+function loadController({ asyncIdle = false } = {}) {
+  const timers = new Map();
+  let timerId = 0;
+  const flushIdle = () => {
+    for (const [id, fn] of [...timers]) { timers.delete(id); fn(); }
+  };
   const sc = makeScroller();
   const msgs = new Map();
   const thread = {
@@ -72,8 +77,12 @@ function loadController() {
       const i = rafQueue.findIndex((fn) => fn._rafId === id);
       if (i >= 0) rafQueue.splice(i, 1);
     },
-    setTimeout: (fn) => { fn(); return 1; },
-    clearTimeout() {},
+    setTimeout: (fn, delay) => {
+      if (!asyncIdle || delay !== 200) { fn(); return 1; }
+      timers.set(++timerId, fn);
+      return timerId;
+    },
+    clearTimeout: (id) => timers.delete(id),
     performance: { now: () => 0 },
     ResizeObserver: class {
       constructor(fn) { this.cb = fn; roInstances.push(this); }
@@ -89,7 +98,7 @@ function loadController() {
   const duomuApp = { register(fn) { const g = fn(shared); exportsObj = g.next().value; g.next(); } };
   ctx.duomuApp = duomuApp;
   vm.runInContext(source, ctx);
-  return { ctrl: exportsObj.mainChatScroll, sc, thread, msgs, shared, roObservations, roInstances, flushRAF, makeMsg };
+  return { ctrl: exportsObj.mainChatScroll, sc, thread, msgs, shared, roObservations, roInstances, flushRAF, flushIdle, makeMsg };
 }
 
 test("fresh controller follows bottom and re-pins on render", () => {
@@ -101,15 +110,13 @@ test("fresh controller follows bottom and re-pins on render", () => {
 });
 
 test("user scroll settles into a reading anchor and growth above it is compensated in one write", () => {
-  const { ctrl, sc, msgs, makeMsg } = loadController();
+  const { ctrl, sc, msgs, makeMsg, flushIdle } = loadController({ asyncIdle: true });
   msgs.set("e10", makeMsg("e10", 250));
   sc.scrollTop = 400;
   ctrl.start();
-  // A wheel marks user intent; the idle timer (stub runs synchronously) settles
-  // the mode against the current first visible row.
   sc.dispatch("wheel");
-  // Force an anchored state deterministically.
   sc.dispatch("scroll");
+  flushIdle();
   // Simulate the settled anchor directly via a navigation landing.
   const token = ctrl.beginNavigation("entry", "e10");
   ctrl.land(token, { mode: "anchor", id: "e10", viewportY: 250 });
@@ -185,7 +192,7 @@ test("frame listeners receive scroll events and can be unsubscribed", () => {
 });
 
 test("reconcile never fights an active user or an active text selection", () => {
-  const { ctrl, sc, roInstances, flushRAF } = loadController();
+  const { ctrl, sc, roInstances, flushRAF } = loadController({ asyncIdle: true });
   ctrl.start();
   sc.scrollTop = 120;
   // Wheel marks user intent; no scroll event follows, so the idle sweep has
@@ -473,3 +480,24 @@ test("captureSnapshot ignores an off-screen stale anchor and non-programmatic sc
   assert.equal(ctrl.captureSnapshot({ allowBottom: false }).anchorId, "e90");
   assert.equal(sc.scrollTop, 4000, "reconcile does not snap back to stale e10");
 });
+
+for (const [event, input] of [["wheel", { deltaY: 120 }], ["keydown", { key: "End" }]]) {
+  test(`boundary ${event} releases user intent without a scroll event and resumes following`, () => {
+    const { ctrl, sc, roInstances, flushRAF, flushIdle } = loadController({ asyncIdle: true });
+    ctrl.start();
+    sc.scrollTop = sc.maxTop();
+    sc.dispatch(event, { ...input, target: sc });
+    assert.equal(ctrl.userInteracting, true);
+    sc.scrollHeight += 130;
+    roInstances[0].trigger();
+    flushRAF();
+    assert.equal(sc.maxTop() - sc.scrollTop, 130, "active intent temporarily suppresses pinning");
+    flushIdle();
+    assert.equal(ctrl.userInteracting, false, "intent must expire even without scroll");
+    assert.equal(sc.scrollTop, sc.maxTop(), "settling restores tail following after growth");
+    sc.scrollHeight += 130;
+    roInstances[0].trigger();
+    flushRAF();
+    assert.equal(sc.scrollTop, sc.maxTop());
+  });
+}

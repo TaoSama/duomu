@@ -226,9 +226,10 @@ duomuApp.register(function* (shared) {
       list = []; base = p.from;
     }
     list = list.slice(0, p.from - base);
+    let appended;
     if (p.append_text && list.length) {
       const tail = list.at(-1);
-      list[list.length - 1] = { ...tail, text: (tail.text || "") + p.append_text };
+      list[list.length - 1] = appended = { ...tail, text: (tail.text || "") + p.append_text };
     }
     list = list.concat(p.msgs);
     if (p.base > base) {
@@ -237,6 +238,11 @@ duomuApp.register(function* (shared) {
     }
     el._msgs = list; el._base = base; el._generation = p.generation; el._liveEarlier = p.earlier || 0;
     el._plan = p.plan;
+    // A single patch may grow an assistant message and also append a tool.
+    const live = appended || list.at(-1);
+    el._markdownStream = live?.kind === "assistant" && !live.turn_done && !live.turn_ms
+      ? { message: live, id: JSON.stringify([p.generation, appended ? p.from - 1 : base + list.length - 1]) }
+      : null;
     return threadMsgs(el);
   }
   // Absolute positions can change when the server reopens the log from its tail.

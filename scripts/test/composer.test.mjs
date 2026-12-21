@@ -332,7 +332,9 @@ test("attach menu stays open on sibling scroll and repositions across keyboard r
     closeCtx() {},
     syncToastPos() {},
   });
-  const setVHSrc = section("  function setVH()", "  setVH();");
+  const frames = [];
+  Object.assign(context, { mainChatScroll: undefined, optCompose: undefined, requestAnimationFrame: (fn) => frames.push(fn) });
+  const setVHSrc = section("  let viewportState, viewportScheduled", "  // A keyboard or a growing composer");
   vm.runInContext(attachSrc + "\n" + setVHSrc + "\nglobalThis.openAttach = openAttach;", context);
 
   context.openAttach(btn, { camera() {}, photos() {}, files() {} });
@@ -349,6 +351,8 @@ test("attach menu stays open on sibling scroll and repositions across keyboard r
   rect = { left: 21, top: 790, bottom: 822 };
   for (const cb of winListeners.get("resize") || []) cb({});
   for (const cb of vvListeners.get("resize") || []) cb({});
+  assert.equal(frames.length, 1, "window and visual viewport share the scheduled frame");
+  frames.shift()();
   assert.equal(pop.hidden, false);
   assert.equal(pop.style.top, "632px");
 

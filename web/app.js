@@ -16,58 +16,73 @@ duomuApp.register(function* (shared) {
   // ───────────────────────────── viewport (mobile keyboard)
   // The app fills the visible area: its height shrinks above the keyboard, and
   // it follows the visible area when the browser scrolls the page for it.
-  const selectingIn = (el) => el.matches("#v-duomu > .viewer") && shared.chatSelectionActive();
   const isDuomuViewer = (el) => el.matches("#v-duomu > .viewer");
+  const translatedApp = matchMedia("(pointer: coarse)");
+  let viewportState, viewportScheduled = false;
   function setVH() {
     const v = window.visualViewport;
-    const root = document.documentElement.style;
-    // Chats and terminals that were showing their latest lines keep showing them as the keyboard takes space.
-    // The main Duomu conversation is owned by mainChatScroll, not this generic pin.
-    const optLinked = (el) => el.matches("#v-duomu > .viewer") && typeof shared.optCompose !== "undefined" && !!shared.optCompose?.isLinked?.("main");
-    const pinned = [...document.querySelectorAll(".viewer, #log, #screen")].filter((el) => el.offsetParent && !isDuomuViewer(el) && !selectingIn(el) && !optLinked(el) && el.scrollHeight - el.scrollTop - el.clientHeight <= shared.AT_BOTTOM_PX);
-    root.setProperty("--vh", (v ? v.height : innerHeight) + "px");
-    pinned.forEach((el) => { el.scrollTop = el.scrollHeight; });
-    if (typeof shared.optCompose !== "undefined") shared.optCompose?.onViewportResize?.();
-    root.setProperty("--vtop", (v ? Math.max(0, v.offsetTop) : 0) + "px");
-    // iOS: the keyboard shrinks only the visual viewport (pinch zoom does too).
-    const kb = !!v && v.scale < 1.05 && innerHeight - v.height > 120;
-    // A settings field the keyboard just covered scrolls back into view.
-    if (kb && !document.documentElement.classList.contains("kb-open")) {
-      const f = document.activeElement;
-      if (f?.closest?.(".auto-body")) requestAnimationFrame(() => f.scrollIntoView({ block: "nearest" }));
+    const height = v?.height ?? innerHeight;
+    const top = Math.max(0, v?.offsetTop ?? 0);
+    const width = innerWidth;
+    // Pinch zoom also shrinks the visual viewport.
+    const kb = !!v && v.scale < 1.05 && innerHeight - height > 120;
+    const previous = viewportState;
+    if (previous?.height === height && previous.top === top && previous.width === width && previous.kb === kb) return;
+    viewportState = { height, top, width, kb };
+
+    const root = document.documentElement;
+    if (previous?.height !== height) root.style.setProperty("--vh", height + "px");
+    if (previous?.top !== top) root.style.setProperty("--vtop", top + "px");
+    if (previous?.kb !== kb) {
+      root.classList.toggle("kb-open", kb);
+      const field = document.activeElement;
+      if (kb && field?.closest?.(".auto-body")) requestAnimationFrame(() => field.scrollIntoView({ block: "nearest" }));
     }
-    document.documentElement.classList.toggle("kb-open", kb);
-    if ((0, shared.$)("#toasts")?.childElementCount) (0, shared.syncToastPos)();
-    if (shared.attachOpen) (0, shared.positionAttach)();
+    shared.mainChatScroll?.viewportChanged();
+    // Size changes pin chat and terminal scrollers through the resize observers.
+    // Only visible overlays need to read geometry after the viewport write.
+    shared.optCompose?.onViewportResize?.();
+    if (shared.$("#toasts")?.childElementCount) shared.syncToastPos();
+    if (shared.attachOpen) shared.positionAttach();
   }
-  window.visualViewport?.addEventListener("resize", setVH);
-  window.visualViewport?.addEventListener("scroll", setVH);
-  addEventListener("resize", setVH);
+  function scheduleVH() {
+    if (viewportScheduled) return;
+    viewportScheduled = true;
+    requestAnimationFrame(() => {
+      viewportScheduled = false;
+      setVH();
+    });
+  }
+  window.visualViewport?.addEventListener("resize", scheduleVH);
+  window.visualViewport?.addEventListener("scroll", scheduleVH);
+  addEventListener("resize", scheduleVH);
   setVH();
-  // The same when something below a chat grows (the input box getting
-  // taller, the pending tray, attached files) and its scroller shrinks.
+
+  // A keyboard or a growing composer can shrink the scroller. Compare the
+  // scroller's top edge relative to the translated app and batch scroll writes.
   const pinObs = new ResizeObserver((entries) => {
+    const shift = translatedApp.matches ? viewportState.top : 0;
+    const writes = [];
     for (const { target: el, contentRect: r } of entries) {
-      const was = el._pinH || 0, wasTop = el._pinTop;
-      const top = r.height > 0 ? el.getBoundingClientRect().top : null;
-      el._pinH = r.height;
-      el._pinTop = top;
       const isDuomu = isDuomuViewer(el);
       if (isDuomu) continue; // mainChatScroll owns every main-chat scroll write
-      if (selectingIn(el) || !(was > 0 && r.height > 0)) continue;
-      if (typeof shared.optCompose !== "undefined" && shared.optCompose?.suppressesPin?.()) continue;
-      // Several shrinks can land in one frame, before the pin's scroll event:
-      // judge "was at the bottom" against the old height too.
-      const atBottom = el._atBottom || el.scrollHeight - el.scrollTop - was <= shared.AT_BOTTOM_PX;
+      const was = el._pinH, wasTop = el._pinTop;
+      const top = r.height > 0 ? el.getBoundingClientRect().top - shift : null;
+      el._pinH = r.height;
+      el._pinTop = top;
+      if (!(was > 0 && r.height > 0) || shared.optCompose?.suppressesPin?.()) continue;
+      const { scrollHeight, scrollTop } = el;
+      // A resize can land before the scroll event that updates _atBottom.
+      const atBottom = el._atBottom || scrollHeight - scrollTop - was <= shared.AT_BOTTOM_PX;
       if (atBottom) {
-        if (r.height < was) el.scrollTop = el.scrollHeight;
-      } else if (wasTop != null) {
-        const dTop = top - wasTop;
-        if (dTop) {
-          (0, shared.markProgrammaticScroll)();
-          el.scrollTop = Math.max(0, el.scrollTop + dTop);
-        }
+        if (r.height < was) writes.push([el, scrollHeight, false]);
+      } else if (wasTop != null && top !== wasTop) {
+        writes.push([el, Math.max(0, scrollTop + top - wasTop), true]);
       }
+    }
+    for (const [el, top, preserve] of writes) {
+      if (preserve) shared.markProgrammaticScroll();
+      el.scrollTop = top;
     }
   });
   (0, shared.$$)(".viewer, #log, #screen").forEach((el) => {

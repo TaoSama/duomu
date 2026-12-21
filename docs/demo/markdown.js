@@ -87,28 +87,92 @@
   }
   const imageSize = (name, value) => /^[1-9][0-9]{0,5}$/.test(value) ? ` ${name}="${value}"` : "";
 
+  const CACHE_BYTES = 4 * 1024 ** 2;
+  const CACHE_ENTRY_OVERHEAD = 128;
+  // Fences can contain blank lines. Details and citation rewrites can span
+  // them too, so keep those constructs in the mutable suffix for the parser.
+  function stablePrefixEnd(text) {
+    let end = 0, closeFence = null;
+    for (let start = 0, newline; (newline = text.indexOf("\n", start)) >= 0; start = newline + 1) {
+      const line = text.slice(start, text[newline - 1] === "\r" ? newline - 1 : newline);
+      if (/[\r\u0000\u0001\u2028\u2029]/.test(line)) break;
+      if (closeFence) {
+        if (closeFence.test(line)) {
+          closeFence = null;
+          end = newline + 1;
+        }
+        continue;
+      }
+      const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (fence && (fence[1][0] === "~" || !fence[2].includes("`"))) {
+        closeFence = new RegExp("^ {0,3}" + fence[1][0] + "{" + fence[1].length + ",}[ \\t]*$");
+      } else if (/<(?:details(?: |>)|oai-mem-citation>)/i.test(line)) {
+        break;
+      } else if (!line.trim()) {
+        end = newline + 1;
+      }
+    }
+    return end;
+  }
+
   function createRenderer({ fileLinkAttrs, filePattern = /(?!)/g, imagePattern, thumbnailURL, detectCodeLang, highlightCode, externalContent = false, externalImages = false, hideComments = false }) {
-    // Minimal, safe Markdown: escape first, then add a little structure.
-    const previewCaches = [new Map(), new Map()], fileCache = new Map(), sessionCaches = [new Map(), new Map()];
-    const CODE_CHIP_MAX = 24; // inline code up to this many characters is kept on one line in a table cell
-    function md(src, { session = false, rich = false, copyCode = session, shareBlocks = false, sourceLines = false, relativeFiles = false, fileImage = null, cwd = "", workers = [] } = {}) {
+    const cache = new Map();
+    let cacheBytes = 0;
+    const CODE_CHIP_MAX = 24; // inline code up to this length stays on one line in a table cell
+    function get(key) {
+      const entry = cache.get(key);
+      if (entry) {
+        cache.delete(key);
+        cache.set(key, entry);
+      }
+      return entry;
+    }
+    function put(key, value, length) {
+      // Account for both the key and rendered strings at two bytes per code
+      // unit, plus a fixed allowance for the entry and its metadata.
+      const bytes = (key.length + length) * 2 + CACHE_ENTRY_OVERHEAD;
+      cacheBytes -= cache.get(key)?.bytes || 0;
+      cache.delete(key);
+      if (bytes > CACHE_BYTES) return;
+      while (cacheBytes + bytes > CACHE_BYTES) {
+        const oldest = cache.keys().next().value;
+        cacheBytes -= cache.get(oldest).bytes;
+        cache.delete(oldest);
+      }
+      cache.set(key, { ...value, bytes });
+      cacheBytes += bytes;
+    }
+    function md(src, { session = false, rich = false, copyCode = session, shareBlocks = false, sourceLines = false, relativeFiles = false, fileImage = null, cwd = "", workers = [], stream = "", streamId = "" } = {}) {
       rich = rich && !externalContent ? window.duomuRichContent : null;
       const text = String(src || "");
       if ((sourceLines || fileImage) && !session) return mdRender(text, { rich, relativeFiles, sourceLines, fileImage, copyCode, shareBlocks });
-      const mdCache = relativeFiles ? fileCache : (session ? sessionCaches : previewCaches)[rich ? 1 : 0];
-      const langTag = globalThis.DuomuI18n?.getLang?.() || "zh";
-      // Include the dictionary generation so HTML rendered before a lazy
-      // dictionary loaded (with fallback copy) is not reused afterwards. A
-      // single JSON array key avoids variable-width concatenation ambiguity.
-      const dictVer = globalThis.DuomuI18n?.dictVersion?.() ?? 0;
-      const key = JSON.stringify([langTag, dictVer, copyCode, shareBlocks, cwd, workers, text]);
-      let out = mdCache.get(key);
-      if (out === undefined) {
-        out = mdRender(text, { session, rich, relativeFiles, copyCode, shareBlocks, cwd, workers });
-        if (mdCache.size > 8000) mdCache.delete(mdCache.keys().next().value);
-        mdCache.set(key, out);
+      const opts = { session, rich, relativeFiles, copyCode, shareBlocks, cwd, workers };
+      const lang = globalThis.DuomuI18n?.getLang?.() || "zh";
+      const version = globalThis.DuomuI18n?.dictVersion?.() ?? 0;
+      const config = JSON.stringify([lang, version, session, !!rich, copyCode, shareBlocks, relativeFiles, cwd, workers]);
+      if (stream) {
+        if (hideComments) return mdRender(text, opts);
+        const key = "stream:" + stream;
+        const prior = get(key);
+        const same = prior?.id === streamId && prior.config === config && text.startsWith(prior.text);
+        if (same && text === prior.text) return prior.prefix + prior.tail;
+        const start = same ? prior.end : 0;
+        let prefix = same ? prior.prefix : "";
+        const next = text.slice(start);
+        const cut = stablePrefixEnd(next);
+        if (cut) prefix += mdRender(next.slice(0, cut), opts);
+        const tail = mdRender(next.slice(cut), opts);
+        put(key, { id: streamId, config, text, end: start + cut, prefix, tail },
+          streamId.length + config.length + text.length + prefix.length + tail.length);
+        return prefix + tail;
       }
-      return out;
+      // JSON escapes newlines in config, leaving this separator unambiguous.
+      const key = config + "\n" + text;
+      const cached = get(key);
+      if (cached) return cached.html;
+      const html = mdRender(text, opts);
+      put(key, { html }, html.length);
+      return html;
     }
     function parseInlineCodePath(raw) {
       if (!raw || raw.includes("://") || raw.includes("//") || /[\s<>"'`*?;$&|()\\]/.test(raw)) return "";

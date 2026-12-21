@@ -32,6 +32,7 @@ duomuApp.register(function* (shared) {
   let nav = null; // { token, kind, targetId }
   let navSeq = 0;
   let userActive = false;
+  let userScrolled = false;
   let idleTimer = 0;
   let ro = null;
   let roRAF = 0;
@@ -133,6 +134,7 @@ duomuApp.register(function* (shared) {
 
   function markUserIntent() {
     if (!inDuomu()) return;
+    if (!userActive) userScrolled = false;
     userActive = true;
     if (nav) {
       // Only the user cancels a navigation; SSE frames, read acks and timer
@@ -151,7 +153,11 @@ duomuApp.register(function* (shared) {
       idleTimer = 0;
       if (!userActive) return;
       userActive = false;
-      if (!nav) settleFromCurrent();
+      if (nav) return;
+      // An input at either boundary can produce no scroll event, even if
+      // content grows while the gesture temporarily suppresses pinning.
+      if (userScrolled) settleFromCurrent();
+      else reconcile();
     }, IDLE_MS);
   }
 
@@ -483,7 +489,10 @@ duomuApp.register(function* (shared) {
     started = true;
     const el = sc(), b = thread();
     if (!el || !b) return;
-    el.addEventListener("wheel", markUserIntent, { passive: true });
+    el.addEventListener("wheel", () => {
+      markUserIntent();
+      scheduleIdle();
+    }, { passive: true });
     el.addEventListener("touchstart", markUserIntent, { passive: true });
     el.addEventListener("touchmove", markUserIntent, { passive: true });
     // Only a press directly on the scroller (scrollbar drag / empty track)
@@ -497,6 +506,7 @@ duomuApp.register(function* (shared) {
     el.addEventListener("keydown", (ev) => {
       if (ev.target === el && ["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " "].includes(ev.key)) {
         markUserIntent();
+        scheduleIdle();
       }
     });
     el.addEventListener("scroll", () => {
@@ -504,6 +514,7 @@ duomuApp.register(function* (shared) {
       // the flag directly in writeTop.
       const programmatic = programmaticPending > 0 || !!nav;
       if (!programmatic && !nav) {
+        userScrolled = true;
         userActive = true;
         scheduleIdle();
       }
@@ -517,13 +528,11 @@ duomuApp.register(function* (shared) {
       ro.observe(b);
       ro.observe(el);
     }
-    window.visualViewport?.addEventListener("resize", scheduleReconcile);
-    window.visualViewport?.addEventListener("scroll", scheduleReconcile);
-    addEventListener("resize", scheduleReconcile);
   }
 
   const controller = {
     start,
+    viewportChanged: scheduleReconcile,
     get mode() { return mode; },
     get navigating() { return mode === "navigating-to-target"; },
     get navTargetId() { return nav?.targetId || ""; },

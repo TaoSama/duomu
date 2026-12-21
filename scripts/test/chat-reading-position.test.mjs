@@ -183,6 +183,7 @@ test("jump button caps the unread-return count at 99+ and shows the pill stage",
     view: "collie", pendingOpen: false, SUPER_JUMP_DIST: 160,
     superRead: {
       stage: () => stage,
+      get unread() { return unreadCount; },
       waterline: () => ({ firstUnread: "e11", unread: unreadCount }),
       get skippedUnread() { return stage === "unread-return" ? { unreadFirstId: "e11" } : null; },
     },

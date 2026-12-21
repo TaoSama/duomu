@@ -263,9 +263,11 @@ duomuApp.register(function* (shared) {
         const hasNonMain = typeof shared.nonMainShare === "object" && shared.nonMainShare !== null;
         const actionable = hasNonMain && !m.sending && (m.kind === "user" || m.kind === "assistant") && String(m.text || "").trim().length > 0;
         const virtualId = actionable ? (0, shared.nonMainShare.virtualId)(m) : "";
+        const liveMarkdown = el._markdownStream?.message === m
+          ? { stream: el.id, streamId: el._markdownStream.id } : null;
         const body = m.kind === "user"
           ? (0, shared.userText)(m.text)
-          : (0, shared.md)(m.text, { session: top, rich: true, shareBlocks: !!virtualId });
+          : (0, shared.md)(m.text, { session: top, rich: true, shareBlocks: !!virtualId, ...liveMarkdown });
         if (typeof shared.extMessageRow === "function") {
           html += (0, shared.extMessageRow)(m, i, className, body, virtualId, { ext: el.id === "x-thread" });
         } else {

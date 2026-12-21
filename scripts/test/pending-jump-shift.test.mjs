@@ -98,7 +98,7 @@ test("app.js resize observers skip the Duomu viewer owned by the controller", ()
   assert.match(src, /isDuomuViewer/);
   const pinSection = src.slice(src.indexOf("const pinObs"), src.indexOf("(0, shared.\\$\\$)"));
   assert.match(pinSection, /if \(isDuomu\) continue/);
-  assert.match(src, /!isDuomuViewer\(el\)/);
+  assert.ok(pinSection.indexOf("if (isDuomu) continue") < pinSection.indexOf("getBoundingClientRect"));
 });
 
 test("the chat scroller opts out of browser overflow anchoring", () => {

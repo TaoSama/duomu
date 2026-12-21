@@ -64,10 +64,10 @@ function withServer(run) {
   });
 }
 
-async function launchBrowser(chromium, viewport, theme) {
+async function launchBrowser(chromium, viewport, theme, mobile = false) {
   const executablePath = process.env.COLLIE_TEST_CHROMIUM;
   const browser = await chromium.launch(executablePath ? { executablePath } : undefined);
-  const context = await browser.newContext({ viewport });
+  const context = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile });
   if (theme) {
     await context.addInitScript((t) => localStorage.setItem("collie.theme", JSON.stringify(t)), theme);
   }
@@ -364,6 +364,23 @@ test("desktop: jump anchoring, async growth, keyed reuse, SSE immunity, shrink a
         });
         assert.deepEqual(afterScroll, { stage: "bottom", pointsUp: false },
           "later read echoes never flip the latched bottom stage");
+
+        await page.reload({ waitUntil: "load" });
+        await page.waitForSelector("#v-duomu .viewer.chatbg");
+        const boundaryIds = await page.evaluate(() => window.__e2e.dom.seedConversation(40));
+        await nf(page);
+        const scroller = page.locator("#v-duomu .viewer.chatbg");
+        await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+        await page.waitForTimeout(230);
+        await scroller.hover();
+        await page.mouse.wheel(0, 200);
+        await page.waitForTimeout(230);
+        const shortHeight = await scroller.evaluate((el) => el.scrollHeight);
+        await page.evaluate((id) => window.__e2e.dom.growInside(id, 130), boundaryIds.at(-1));
+        await page.waitForFunction((oldHeight) => {
+          const sc = window.__e2e.dom.scroller();
+          return sc.scrollHeight > oldHeight && sc.scrollHeight - sc.scrollTop - sc.clientHeight <= 1;
+        }, shortHeight);
       } finally {
         await h.close();
       }
@@ -415,4 +432,69 @@ test("mobile 390x844 light+dark: jump anchoring, growth, overflow, read-echo sep
         }
       });
     }
+  });
+
+test("pane SSE reuses closed Markdown while keyboard resize and pan preserve scroll position",
+  { skip: !canRunBrowser }, async () => {
+    const { chromium } = createRequire(import.meta.url)(playwrightPath);
+    await withServer(async (origin) => {
+      const h = await launchBrowser(chromium, { width: 390, height: 844 }, undefined, true);
+      const { page } = h;
+      try {
+        await page.addInitScript(() => {
+          const viewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, scale: 1 });
+          Object.defineProperty(window, "visualViewport", { value: viewport });
+        });
+        await h.goto(origin);
+        await page.evaluate(() => {
+          const agent = { pane_id: "p1", name: "session", status: "working", kind: "claude", is_agent: true };
+          const app = window.__e2eES.instances.find((es) => es.url.includes("/api/events"));
+          app.emit("state", { agents: [agent], machines: [], shells: [], ok: true });
+          location.hash = "#/p/p1";
+        });
+        await page.waitForFunction(() => window.__e2eES.instances.some((es) => es.url.includes("/chat?patch=append")));
+        const parsed = await page.evaluate(() => {
+          const pane = window.__e2eES.instances.find((es) => es.url.includes("/chat?patch=append"));
+          const patch = (data) => pane.emit("patch", { generation: "transcript", base: 0, msgs: [], ...data });
+          const rich = window.duomuRichContent;
+          const original = rich.extractFences;
+          let seen = 0;
+          rich.extractFences = (text, ...opts) => {
+            seen += Number(text.includes("closed_prefix_token"));
+            return original(text, ...opts);
+          };
+          try {
+            patch({ from: 0, msgs: [{ kind: "assistant", text: "```text\nclosed_prefix_token\n```\n\n" }] });
+            for (let i = 0; i < 8; i++) patch({ from: 1, append_text: ("Streaming line " + i + "\n\n").repeat(8) });
+            patch({ from: 1, append_text: "Stream complete.", msgs: [{ kind: "tool", name: "Search", input: "fixture" }] });
+          } finally {
+            rich.extractFences = original;
+          }
+          return seen;
+        });
+        assert.equal(parsed, 1);
+        await page.locator("#thread .msg").getByText("Stream complete.").waitFor();
+        await page.locator("#thread code").getByText("closed_prefix_token").waitFor();
+        const before = await page.evaluate(async () => {
+          const sc = document.querySelector("#thread").closest(".viewer");
+          sc.scrollTop = 430;
+          await window.__e2e.nextFrame();
+          const before = { scroll: sc.scrollTop, top: sc.getBoundingClientRect().top };
+          Object.assign(visualViewport, { height: 520, offsetTop: 60 });
+          visualViewport.dispatchEvent(new Event("resize"));
+          visualViewport.dispatchEvent(new Event("scroll"));
+          window.dispatchEvent(new Event("resize"));
+          return before;
+        });
+        await nf(page);
+        const after = await page.locator("#thread").evaluate((thread) => {
+          const sc = thread.closest(".viewer");
+          return { scroll: sc.scrollTop, shift: sc.getBoundingClientRect().top, app: document.querySelector("#app").clientHeight };
+        });
+        assert.deepEqual(after, { scroll: before.scroll, shift: before.top + 60, app: 520 });
+        assert.deepEqual(h.errors, []);
+      } finally {
+        await h.close();
+      }
+    });
   });
