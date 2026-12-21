@@ -60,13 +60,16 @@ internal class SyncWork(context: Context) {
     }
 
     companion object {
-        fun scheduleKeepAliveRetry(context: Context) {
+        fun scheduleKeepAliveRetry(
+            context: Context,
+            policy: ExistingWorkPolicy = ExistingWorkPolicy.REPLACE,
+        ) {
             val work = OneTimeWorkRequestBuilder<KeepAliveRetryWorker>()
                 .setInitialDelay(KEEPALIVE_RETRY_DELAY_SECONDS, TimeUnit.SECONDS)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, KEEPALIVE_RETRY_DELAY_SECONDS, TimeUnit.SECONDS)
                 .build()
             WorkManager.getInstance(context)
-                .enqueueUniqueWork(KEEPALIVE_RETRY_WORK, ExistingWorkPolicy.REPLACE, work)
+                .enqueueUniqueWork(KEEPALIVE_RETRY_WORK, policy, work)
         }
     }
 }

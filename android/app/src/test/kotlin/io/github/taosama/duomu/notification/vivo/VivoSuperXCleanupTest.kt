@@ -110,19 +110,27 @@ class VivoSuperXCleanupTest {
             nowProvider = { now },
         )
 
-        // 1. Offline/stale withdrawal after restart cancels orphan carrier without emitting END.
+        // 1. Offline/stale withdrawal after restart emits END(2) with advancing record and cancels carrier.
         postOrphanCarrier()
         freshNotifier().withdrawTransient()
         assertEquals(0, activeSuperXCount())
-        assertTrue(posts.isEmpty())
+        assertEquals(1, posts.size)
+        assertEquals(VivoSuperX.OPERATION_END, posts[0].extras.getInt(VivoSuperX.PREFIX + "operation"))
+        assertEquals(1, posts[0].extras.getInt(VivoSuperX.PREFIX + "changedRecord"))
 
-        // 2. Idle boundary after restart cancels orphan carrier without emitting END.
+        // Withdrawing again with no orphan present must not emit spurious END posts.
+        freshNotifier().withdrawTransient()
+        assertEquals(1, posts.size)
+
+        // 2. Idle boundary after restart emits END(2) with strictly greater record and cancels carrier.
         postOrphanCarrier()
         freshNotifier().onIdleBoundary()
         assertEquals(0, activeSuperXCount())
-        assertTrue(posts.isEmpty())
+        assertEquals(2, posts.size)
+        assertEquals(VivoSuperX.OPERATION_END, posts[1].extras.getInt(VivoSuperX.PREFIX + "operation"))
+        assertEquals(2, posts[1].extras.getInt(VivoSuperX.PREFIX + "changedRecord"))
 
-        // 3. Persisted 8h HANDOFF_EXPIRED after restart cancels orphan carrier and degrades.
+        // 3. Persisted 8h HANDOFF_EXPIRED after restart emits END(2), cancels carrier, and degrades.
         val throttle = SuperXThrottle(app) { now }
         throttle.forceExpire(scope)
         postOrphanCarrier()
@@ -140,14 +148,17 @@ class VivoSuperXCleanupTest {
             freshNotifier(throttle).publishLive(tag, running, scope, "进行中 1", now = now),
         )
         assertEquals(0, activeSuperXCount())
-        assertTrue(posts.isEmpty())
+        assertEquals(3, posts.size)
+        assertEquals(VivoSuperX.OPERATION_END, posts[2].extras.getInt(VivoSuperX.PREFIX + "operation"))
+        assertEquals(3, posts[2].extras.getInt(VivoSuperX.PREFIX + "changedRecord"))
 
-        // 4. Unsupported builds do not cancel anything on withdraw/idle.
+        // 4. Unsupported builds do not post or cancel anything on withdraw/idle.
         postOrphanCarrier()
         val unsupported = VivoSuperXNotifier(app, supportProbe = { false })
         unsupported.withdrawTransient()
         unsupported.onIdleBoundary()
         assertEquals(1, activeSuperXCount())
+        assertEquals(3, posts.size)
     }
 
     @Test

@@ -204,14 +204,18 @@ class VivoSuperXProtocolTest {
     }
 
     @Test
-    fun cardClockSequenceRestartsPerProcessInstance() {
-        // A new process starts a fresh clock; the first post is CREATE with record 1 over the
-        // card the system may still be hosting from the previous process.
-        val first = SuperXCardClock().create()
-        val second = SuperXCardClock().create()
-        assertEquals(1, first.changedRecord)
-        assertEquals(1, second.changedRecord)
-        assertEquals(VivoSuperX.OPERATION_CREATE, first.operation)
+    fun persistedCardClockContinuesMonotonicallyAcrossRestartedInstances() {
+        var persisted = 0
+        val firstProcess = SuperXCardClock(initialSequence = persisted, persistSequence = { persisted = it })
+        assertEquals(SuperXCardLifecycle(VivoSuperX.OPERATION_CREATE, 1), firstProcess.create())
+        assertEquals(SuperXCardLifecycle(VivoSuperX.OPERATION_UPDATE, 2), firstProcess.update())
+        assertEquals(2, persisted)
+
+        // A restarted process restores the persisted sequence instead of resetting back to 1.
+        val secondProcess = SuperXCardClock(initialSequence = persisted, persistSequence = { persisted = it })
+        assertEquals(SuperXCardLifecycle(VivoSuperX.OPERATION_END, 3), secondProcess.end())
+        assertEquals(SuperXCardLifecycle(VivoSuperX.OPERATION_CREATE, 4), secondProcess.create())
+        assertEquals(4, persisted)
     }
 
     @Test

@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import org.json.JSONObject
 import java.io.IOException
+import java.time.Duration
+import java.time.Instant
 
 /**
  * While the event stream is held open, the decision snapshot is also re-read on a tiered cadence so
@@ -25,6 +27,7 @@ import java.io.IOException
 internal const val DECISION_RESYNC_FOREGROUND_PENDING_MILLIS = 3_000L
 internal const val DECISION_RESYNC_BACKGROUND_PENDING_MILLIS = 8_000L
 internal const val DECISION_RESYNC_IDLE_MILLIS = 25_000L
+internal val OVERVIEW_STALE_REFRESH_AGE: Duration = Duration.ofMinutes(3)
 
 internal const val SYNC_LOG_TAG = "DuomuSync"
 
@@ -66,13 +69,26 @@ internal fun CompanionRuntime.decisionResyncIntervals(
 internal suspend fun CompanionRuntime.resyncDecisions(
     session: PairedSession,
     cadence: DecisionResyncCadence = DecisionResyncCadence(),
-    onTick: suspend () -> Unit = { refreshDecisions(session, DecisionSource.RESYNC) },
+    onTick: (suspend () -> Unit)? = null,
 ) {
+    var lastOverviewRecoveryAt: Instant? = null
     decisionResyncIntervals(session, cadence).collectLatest { intervalMillis ->
         while (true) {
             delay(intervalMillis)
             try {
-                onTick()
+                if (onTick != null) {
+                    onTick()
+                } else {
+                    val now = Instant.now()
+                    val allowOverviewRetry = lastOverviewRecoveryAt == null ||
+                        !now.isBefore(lastOverviewRecoveryAt!!.plusMillis(OVERVIEW_STEADY_INTERVAL_MILLIS))
+                    val shouldRefreshOverview = allowOverviewRetry && needsOverviewRecovery(session, now)
+                    refreshDecisions(session, DecisionSource.RESYNC)
+                    if (shouldRefreshOverview) {
+                        lastOverviewRecoveryAt = now
+                        requestSync()
+                    }
+                }
             } catch (error: IOException) {
                 if (error is HubHttpException && error.status == 401) {
                     scheduleAuthRecheck(session)
@@ -295,3 +311,16 @@ internal suspend fun CompanionRuntime.applyDecisions(
 
 private fun CompanionRuntime.pendingIds(session: PairedSession): List<String> =
     state.value.takeIf { it.scopeKey == session.scope }?.dashboard?.pending?.map { it.id }.orEmpty()
+
+internal fun CompanionRuntime.needsOverviewRecovery(
+    session: PairedSession,
+    now: Instant = Instant.now(),
+): Boolean {
+    val current = state.value
+    if (current.scopeKey != session.scope) return false
+    if (current.status == SyncStatus.OFFLINE) return true
+    val cutoff = now.minus(OVERVIEW_STALE_REFRESH_AGE)
+    val dash = current.dashboard
+    return listOfNotNull(dash.stateFetchedAt, dash.tasksFetchedAt, dash.completedFetchedAt)
+        .any { it.isBefore(cutoff) }
+}

@@ -192,4 +192,33 @@ class SyncKeepAliveServiceTest {
         binding.completeRestore(shouldKeepRunning = false)
         assertEquals(eventsAtDestroy, binding.foregroundEvents.size)
     }
+
+    @Test
+    fun unexpectedDestroyWhilePairedAndEnabledSchedulesSelfHealWhileIntentionalStopDoesNot() {
+        val ready = CompletableDeferred(Unit)
+        val binding = FakeBinding(::barNotification, readyDeferred = ready, keepRunning = true)
+        val controller = Robolectric.buildService(SyncKeepAliveService::class.java)
+        val service = controller.get()
+        var unexpectedDestroys = 0
+        service.bindingOverride = binding
+        service.onUnexpectedDestroy = { unexpectedDestroys++ }
+        controller.create()
+        service.onStartCommand(null, 0, 1)
+
+        // OS destroys the service while pairing + keep-alive remain enabled -> schedules self-heal.
+        controller.destroy()
+        assertEquals(1, unexpectedDestroys)
+
+        // Intentional stop (keep-alive turned off or unpaired before destroy) -> no self-heal.
+        val controller2 = Robolectric.buildService(SyncKeepAliveService::class.java)
+        val service2 = controller2.get()
+        val binding2 = FakeBinding(::barNotification, readyDeferred = CompletableDeferred(Unit), keepRunning = true)
+        service2.bindingOverride = binding2
+        service2.onUnexpectedDestroy = { unexpectedDestroys++ }
+        controller2.create()
+        service2.onStartCommand(null, 0, 1)
+        binding2.keepRunning = false
+        controller2.destroy()
+        assertEquals(1, unexpectedDestroys)
+    }
 }

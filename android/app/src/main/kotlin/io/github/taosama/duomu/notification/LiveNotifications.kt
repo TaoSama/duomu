@@ -25,7 +25,6 @@ private const val LIVE_PREFIX = "collie-live/"
 private const val REMINDER_PREFIX = "collie-pending/"
 private const val NOTICE_ID = 1
 private const val LOG_TAG = "DuomuNotifications"
-private val renewalInterval = Duration.ofMinutes(2)
 
 data class NotificationPermissionStatus(
     val notificationsEnabled: Boolean,
@@ -38,32 +37,6 @@ data class NotificationPermissionStatus(
     /** ColorOS keeps promoted Live Updates behind a per-app switch that is off by default. */
     val promotionAllowed: Boolean? = null,
 )
-
-private data class Publication(
-    val notice: Notice,
-    val live: Boolean,
-    val promoted: Boolean = false,
-    val focusAllowed: Boolean? = null,
-    val stale: Boolean = false,
-    val capsule: String = "",
-    val runningMeta: String? = null,
-    /** Count fields this card shows; an island card may not stay up once one expires. */
-    val shownFields: Set<CountField> = emptySet(),
-    /** Tone of the capsule shown, and counts it displays; a lower live count ends the card. */
-    val capsuleTone: CapsuleTone? = null,
-    val shownAnomalies: Int = 0,
-    val shownPending: Int = 0,
-) {
-    val expiry: Instant? get() = notice.freshUntil.takeUnless { live }
-
-    fun matchesRecentlyPublished(previous: Publication): Boolean {
-        if (copy(notice = notice.copy(fetchedAt = previous.notice.fetchedAt)) != previous) return false
-        val deadline = expiry ?: return true
-        val previousDeadline = previous.expiry ?: return false
-        val shift = Duration.between(previousDeadline, deadline)
-        return !shift.isNegative && shift < renewalInterval
-    }
-}
 
 /**
  * Owns the Direction B Android notification surfaces (all existing channel IDs and importances
@@ -111,7 +84,7 @@ class LiveNotifications internal constructor(
 
     private var lastBarSignature: BarSignature? = null
     private var observedPromotedLive: Boolean = false
-    private var focusRecoveryAttempted: Boolean = false
+    private val focusRecovery = FocusRecoveryGate()
 
     val settings = preferences.settings
 
@@ -188,7 +161,7 @@ class LiveNotifications internal constructor(
         val promoteLive = canPromote && romProvider() != PhoneRom.ORIGIN_OS && focusAllowed != false
         val focusKeys = if (focusAllowed == true) focusKeysProvider(app) else null
         val inFocusList = activeLive?.let { sbn -> focusKeys?.let { sbn.key in it } }
-        if (inFocusList == true || focusAllowed == false) focusRecoveryAttempted = false
+        if (inFocusList == true || focusAllowed == false) focusRecovery.reset()
 
         val selected = selectStatusCapsule(counts.values, plan.exclusiveAnomalies.size, counts.available)
         val capsule = selected.text(app, plan.totalAnomalyCount)
@@ -197,6 +170,7 @@ class LiveNotifications internal constructor(
         // know whether vivo 4101 is inside its 10s throttle window or handed off.
         var islandHostingActive = false
         var vivoFallbackForAnomaly = false
+        var focusRecoveryRetryAt: Instant? = null
         val desiredLive: Publication? = plan.primary
             ?.takeIf { !offline }
             ?.let { primary ->
@@ -214,6 +188,8 @@ class LiveNotifications internal constructor(
                     capsuleTone = selected.tone,
                     shownAnomalies = selected.tone.shownAnomalies(plan.exclusiveAnomalies.size, plan.totalAnomalyCount),
                     shownPending = if (selected.tone == CapsuleTone.Pending) counts.values.pendingConfirm else 0,
+                    shownReply = if (selected.tone == CapsuleTone.Reply) counts.values.awaitingReply else 0,
+                    shownInProgress = if (selected.tone == CapsuleTone.Running || running) counts.values.inProgress else 0,
                 )
             }
 
@@ -221,7 +197,7 @@ class LiveNotifications internal constructor(
             manager.cancel(liveTag, NOTICE_ID)
             lastPublished.remove(liveTag)
             observedPromotedLive = false
-            focusRecoveryAttempted = false
+            focusRecovery.reset()
             if (!offline && plan.canWithdrawPrimary) {
                 superxIsland.onIdleBoundary()
                 lastPrimaryBoundaryKey = null
@@ -261,14 +237,14 @@ class LiveNotifications internal constructor(
                     lastPublished[liveTag] = desiredLive
                     lastPrimaryBoundaryKey = primary.key
                     observedPromotedLive = false
-                    focusRecoveryAttempted = false
+                    focusRecovery.reset()
                     islandHostingActive = true
                 }
                 SuperXPublishOutcome.THROTTLED -> {
                     manager.cancel(liveTag, NOTICE_ID)
                     lastPrimaryBoundaryKey = primary.key
                     observedPromotedLive = false
-                    focusRecoveryAttempted = false
+                    focusRecovery.reset()
                     islandHostingActive = true
                     vivoFallbackForAnomaly = true
                 }
@@ -287,7 +263,7 @@ class LiveNotifications internal constructor(
                             desiredLive.focusAllowed == true &&
                             observedPromotedLive &&
                             !currentlyPromoted
-                        val missingFromXiaomiFocus = allowPromoted && inFocusList == false && !focusRecoveryAttempted
+                        val missingFromXiaomiFocus = allowPromoted && inFocusList == false && focusRecovery.canAttempt(now)
                         val focusRecovered = allowPromoted &&
                             desiredLive.focusAllowed == true &&
                             liveTag in active &&
@@ -309,13 +285,16 @@ class LiveNotifications internal constructor(
                             )
                             if (focusRecovered) {
                                 observedPromotedLive = false
-                                focusRecoveryAttempted = true
+                                focusRecovery.recordAttempt(now)
                                 manager.cancel(liveTag, NOTICE_ID)
                             }
                             if (notify(liveTag, NOTICE_ID, liveNotification)) {
                                 lastPublished[liveTag] = desiredLive
                                 lastPrimaryBoundaryKey = primary.key
                             }
+                        }
+                        if (allowPromoted && inFocusList == false && !focusRecovery.canAttempt(now)) {
+                            focusRecoveryRetryAt = focusRecovery.nextAllowedAt()?.takeIf { now.isBefore(it) }
                         }
                         islandHostingActive = allowPromoted &&
                             (liveTag in active || lastPublished[liveTag] == desiredLive)
@@ -325,7 +304,7 @@ class LiveNotifications internal constructor(
                         manager.cancel(liveTag, NOTICE_ID)
                         lastPublished.remove(liveTag)
                         observedPromotedLive = false
-                        focusRecoveryAttempted = false
+                        focusRecovery.reset()
                         islandHostingActive = false
                     }
                 }
@@ -391,8 +370,9 @@ class LiveNotifications internal constructor(
         val hostedDeadline = lastPublished[liveTag]?.notice?.freshUntil
             ?.takeIf { it != plan.primary?.freshUntil && now.isBefore(it) && superxIsland.isMirroring(liveTag) }
         val superxDeadline = superxIsland.nextScheduledAt(scope, now)
-        val nextChangeAt = listOfNotNull(plan.nextChangeAt, countsDeadline, hostedDeadline, superxDeadline)
-            .minOrNull()
+        val nextChangeAt = listOfNotNull(
+            plan.nextChangeAt, countsDeadline, hostedDeadline, superxDeadline, focusRecoveryRetryAt,
+        ).minOrNull()
         scheduleFreshness(scope, nextChangeAt, now)
         return nextChangeAt
     }
@@ -405,7 +385,7 @@ class LiveNotifications internal constructor(
         lastBarSignature = null
         lastPrimaryBoundaryKey = null
         observedPromotedLive = false
-        focusRecoveryAttempted = false
+        focusRecovery.reset()
         barState = KeepAliveBarState()
         clearFreshness()
         superxIsland.clear()
@@ -427,20 +407,6 @@ class LiveNotifications internal constructor(
             NoticeKind.Running, NoticeKind.LongTask, NoticeKind.Workflow -> R.string.live_summary_running
         },
     )
-
-    /**
-     * Whether the SuperX card on screen may stay through the 10s window: its notice is fresh, a
-     * decision is still open with the same actions, and every shown count is still valid; a lower
-     * live anomaly or pending count ends the card at once.
-     */
-    private fun Publication.canStayHosted(snapshot: Dashboard, counts: NotificationCounts, plan: NoticePlan, now: Instant): Boolean {
-        val shown = notice.pending
-        val liveAnomalies = capsuleTone?.shownAnomalies(plan.exclusiveAnomalies.size, plan.totalAnomalyCount) ?: 0
-        return !notice.isStale(now) && shownFields.all(counts::has) && liveAnomalies >= shownAnomalies &&
-            counts.values.pendingConfirm >= shownPending && (
-                shown == null || snapshot.pending.any { it.id == shown.id && it.notificationActions() == shown.notificationActions() }
-            )
-    }
 
     private fun publishKeepAliveBar(
         state: KeepAliveBarState,

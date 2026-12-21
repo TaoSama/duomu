@@ -71,6 +71,7 @@ internal suspend fun CompanionRuntime.observeForeground(
     visible: Flow<Boolean>,
     paired: Flow<PairedSession?>,
 ) {
+    var hadUsableNetwork: Boolean? = null
     combine(visible, paired, defaultNetwork(context)) { foreground, session, network ->
         observedNetwork.value = when {
             network == null -> ObservedNetwork.ABSENT
@@ -83,10 +84,19 @@ internal suspend fun CompanionRuntime.observeForeground(
         foregroundRefresh.cancelUnless(connection?.session)
         superRead.cancelUnless(connection?.session)
         authRecheck.cancelUnless(connection?.session)
-        if (connection == null || !connection.visible) return@collectLatest
+        val usableNow = connection?.network != null && !connection.network.blocked
+        val networkRecovered = hadUsableNetwork == false && usableNow
+        hadUsableNetwork = usableNow
+        if (connection == null) return@collectLatest
+        if (!connection.visible) {
+            if (networkRecovered && shouldKeepAliveRunning() && !keepAliveRunning.value) {
+                retryKeepAlive()
+            }
+            return@collectLatest
+        }
         api.rotateSyncTransport()
         cancelReadSync()
-        if (connection.network == null || connection.network.blocked) {
+        if (!usableNow) {
             markOffline(connection.session)
         } else {
             stayConnected(connection.session)
@@ -209,7 +219,12 @@ internal suspend fun CompanionRuntime.stayConnected(
         } catch (error: IOException) {
             Log.i(SYNC_LOG_TAG, "Hub event stream disconnected: ${error.message}")
             if (handleConnectionError(session, error)) return
+            // Evict any half-open pooled HTTP/2 connection left over from OS freeze or NAT drop.
+            api.rotateSyncTransport()
         }
-        delay(backoff.next(window.elapsedNow().inWholeMilliseconds, Random.nextDouble()))
+        val waitMillis = backoff.next(window.elapsedNow().inWholeMilliseconds, Random.nextDouble())
+        if (awaitReconnectBackoff(waitMillis)) {
+            backoff.reset()
+        }
     }
 }

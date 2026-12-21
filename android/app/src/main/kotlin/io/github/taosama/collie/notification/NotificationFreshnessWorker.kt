@@ -17,7 +17,13 @@ open class NotificationFreshnessWorker(context: Context, parameters: WorkerParam
         val scope = inputData.getString(FRESHNESS_INPUT_SCOPE) ?: return Result.failure()
         val runtime = (applicationContext as DuomuApplication).runtime
         runtime.awaitReady()
-        if (runtime.state.value.scopeKey == scope) runtime.renderSurfaces()
+        if (runtime.state.value.scopeKey == scope) {
+            if (runtime.shouldKeepAliveRunning() && !runtime.keepAliveRunning.value) {
+                runtime.retryKeepAlive()
+                runtime.refresh(scope)
+            }
+            runtime.renderSurfaces()
+        }
         return Result.success()
     }
 }

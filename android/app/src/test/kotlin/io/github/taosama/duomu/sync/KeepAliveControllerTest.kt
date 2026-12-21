@@ -78,4 +78,22 @@ class KeepAliveControllerTest {
         assertFalse(controller.running.value)
         assertEquals(2, stops)
     }
+
+    @Test
+    fun backgroundStartRejectionSchedulesSelfHealUnlessSuppressedForRetryWorker() {
+        var rejectedCallbacks = 0
+        val controller = KeepAliveController(
+            context = context,
+            starter = { _, _ -> throw IllegalStateException("ForegroundServiceStartNotAllowed") },
+            stopper = { _, _ -> },
+            onStartRejected = { rejectedCallbacks++ },
+        )
+
+        assertFalse(controller.sync(keepAliveEnabled = true, paired = true, scheduleOnFailure = true))
+        assertEquals(1, rejectedCallbacks)
+
+        // Retry worker suppresses re-scheduling because WorkManager owns its own retry backoff.
+        assertFalse(controller.sync(keepAliveEnabled = true, paired = true, scheduleOnFailure = false))
+        assertEquals(1, rejectedCallbacks)
+    }
 }

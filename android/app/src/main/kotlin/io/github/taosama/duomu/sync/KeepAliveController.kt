@@ -24,11 +24,12 @@ internal class KeepAliveController(
     private val stopper: (Context, Intent) -> Unit = { ctx, intent ->
         ctx.stopService(intent)
     },
+    private val onStartRejected: () -> Unit = {},
 ) {
     private val mutableRunning = MutableStateFlow(false)
     val running: StateFlow<Boolean> = mutableRunning.asStateFlow()
 
-    fun sync(keepAliveEnabled: Boolean, paired: Boolean): Boolean {
+    fun sync(keepAliveEnabled: Boolean, paired: Boolean, scheduleOnFailure: Boolean = true): Boolean {
         val intent = Intent(context, SyncKeepAliveService::class.java)
         return try {
             if (keepAliveEnabled && paired) {
@@ -44,6 +45,10 @@ internal class KeepAliveController(
         } catch (error: RuntimeException) {
             mutableRunning.value = false
             Log.w(TAG, "Could not update the keep-alive service", error)
+            if (keepAliveEnabled && paired && scheduleOnFailure) {
+                runCatching { onStartRejected() }
+                    .onFailure { Log.w(TAG, "Could not schedule keep-alive recovery after rejection", it) }
+            }
             false
         }
     }

@@ -19,6 +19,9 @@ open class HubSyncWorker(context: Context, parameters: WorkerParameters) : Corou
         val scope = inputData.getString(SYNC_WORK_SCOPE) ?: return Result.failure()
         val runtime = (applicationContext as DuomuApplication).runtime
         val synced = runtime.refresh(scope)
+        if (runtime.shouldKeepAliveRunning() && !runtime.keepAliveRunning.value) {
+            runtime.retryKeepAlive()
+        }
         runtime.renderSurfaces()
         return if (synced) Result.success() else Result.retry()
     }

@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
 import android.util.Log
+import androidx.work.ExistingWorkPolicy
 import io.github.taosama.duomu.DuomuApplication
 import io.github.taosama.duomu.notification.KeepAliveNotificationViews
 import kotlinx.coroutines.CoroutineScope
@@ -38,8 +39,15 @@ class SyncKeepAliveService : Service() {
     internal var bindingOverride: KeepAliveRuntimeBinding? = null
     internal var restoreTimeoutMillis: Long = RESTORE_TIMEOUT_MILLIS
     internal var onRestoreTimeout: () -> Unit = { SyncWork.scheduleKeepAliveRetry(this) }
+    internal var onStartFailed: () -> Unit = {
+        SyncWork.scheduleKeepAliveRetry(this, ExistingWorkPolicy.KEEP)
+    }
+    internal var onUnexpectedDestroy: () -> Unit = {
+        SyncWork.scheduleKeepAliveRetry(this, ExistingWorkPolicy.KEEP)
+    }
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var reconcileJob: Job? = null
+    private var stoppedIntentionally: Boolean = false
 
     private fun binding(): KeepAliveRuntimeBinding? =
         bindingOverride ?: (application as? DuomuApplication)?.runtime
@@ -50,7 +58,9 @@ class SyncKeepAliveService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        stoppedIntentionally = false
         val runtime = binding() ?: run {
+            stoppedIntentionally = true
             stopSelf()
             return START_NOT_STICKY
         }
@@ -87,9 +97,14 @@ class SyncKeepAliveService : Service() {
             START_STICKY
         } catch (error: RuntimeException) {
             // Background-start restrictions or a rejected foreground type must not crash the
-            // process; report stopped so SSE and id=2 fall back to WorkManager until foregrounded.
+            // process; report stopped and schedule WorkManager self-heal.
             runtime.onKeepAliveForegroundChanged(false)
             Log.w(TAG, "Could not start the keep-alive foreground service", error)
+            if (!runtime.isReady || runtime.shouldKeepAliveRunning()) {
+                runCatching { onStartFailed() }
+                    .onFailure { Log.w(TAG, "Could not schedule keep-alive retry after start failure", it) }
+            }
+            stoppedIntentionally = true
             stopSelf()
             START_NOT_STICKY
         }
@@ -99,12 +114,19 @@ class SyncKeepAliveService : Service() {
 
     override fun onDestroy() {
         serviceScope.cancel()
-        binding()?.onKeepAliveForegroundChanged(false)
+        val runtime = binding()
+        runtime?.onKeepAliveForegroundChanged(false)
+        if (!stoppedIntentionally && runtime != null && runtime.isReady && runtime.shouldKeepAliveRunning()) {
+            Log.w(TAG, "Keep-alive foreground service destroyed unexpectedly; scheduling WorkManager retry")
+            runCatching { onUnexpectedDestroy() }
+                .onFailure { Log.w(TAG, "Could not schedule keep-alive retry after destroy", it) }
+        }
         Log.i(TAG, "Keep-alive foreground service destroyed")
         super.onDestroy()
     }
 
     private fun stopSelfAndClear(runtime: KeepAliveRuntimeBinding) {
+        stoppedIntentionally = true
         stopForeground(STOP_FOREGROUND_REMOVE)
         runtime.onKeepAliveForegroundChanged(false)
         stopSelf()

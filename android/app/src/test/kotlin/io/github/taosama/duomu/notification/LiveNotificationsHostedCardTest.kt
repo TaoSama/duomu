@@ -372,6 +372,70 @@ class LiveNotificationsHostedCardTest {
         assertEquals("待确认 1", lastCapsule())
     }
 
+    @Test
+    fun droppingReplyOrInProgressCountEndsStaleCardDuringThrottle() {
+        notifications.setRemindersEnabled(false)
+        val twoTasks = running().copy(
+            tasks = listOf(
+                TaskItem("tasks/a.md", title = "任务 A", status = "work", updatedAt = start),
+                TaskItem("tasks/b.md", title = "任务 B", status = "work", updatedAt = start.plusSeconds(1)),
+            ),
+            openTaskCount = 2,
+        )
+        render(twoTasks)
+        assertEquals("进行中 2", lastCapsule())
+        assertEquals(1, posts.size)
+
+        // One task completes inside the 10s window (进行中 2 -> 1): stale card must END immediately.
+        now = start.plusSeconds(2)
+        val oneTask = twoTasks.copy(
+            tasks = listOf(TaskItem("tasks/a.md", title = "任务 A", status = "work", updatedAt = start)),
+            openTaskCount = 1,
+            tasksFetchedAt = now,
+        )
+        assertEquals(flushAt, render(oneTask))
+        assertEquals(VivoSuperX.OPERATION_END, lastOperation())
+        assertFalse(superXActive())
+        assertTrue(inboxLines().orEmpty().first().contains("进行中 1"))
+
+        now = flushAt
+        render(oneTask)
+        assertTrue(superXActive())
+        assertEquals(VivoSuperX.OPERATION_CREATE, lastOperation())
+        assertEquals("进行中 1", lastCapsule())
+
+        // Also verify awaitingReply drop (待回复 2 -> 1) ends the stale card inside the 10s window.
+        now = flushAt.plusSeconds(11)
+        val replyStart = now
+        val twoReplies = oneTask.copy(
+            blocked = listOf(
+                io.github.taosama.duomu.data.BlockedPane("p1", title = "会话 1", summary = "请回复", at = replyStart),
+                io.github.taosama.duomu.data.BlockedPane("p2", title = "会话 2", summary = "请回复", at = replyStart.plusSeconds(1)),
+            ),
+            pendingFetchedAt = replyStart,
+            stateFetchedAt = replyStart,
+            tasksFetchedAt = replyStart,
+            completedFetchedAt = replyStart,
+        )
+        render(twoReplies)
+        assertEquals("待回复 2", lastCapsule())
+
+        now = replyStart.plusSeconds(2)
+        val oneReply = twoReplies.copy(
+            blocked = listOf(twoReplies.blocked.last()),
+            stateFetchedAt = now,
+        )
+        assertEquals(replyStart.plus(SUPERX_THROTTLE_WINDOW), render(oneReply))
+        assertEquals(VivoSuperX.OPERATION_END, lastOperation())
+        assertFalse(superXActive())
+
+        now = replyStart.plus(SUPERX_THROTTLE_WINDOW)
+        render(oneReply)
+        assertTrue(superXActive())
+        assertEquals(VivoSuperX.OPERATION_CREATE, lastOperation())
+        assertEquals("待回复 1", lastCapsule())
+    }
+
     /** R2 P1-3: path dedup with a temporary task anomaly must not reset the leader anomaly age. */
     @Test
     fun temporaryTaskDedupPreservesLeaderAnomalyAge() {

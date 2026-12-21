@@ -12,6 +12,8 @@ import io.github.taosama.duomu.R
 import io.github.taosama.duomu.ui.Routes
 import org.json.JSONArray
 import org.json.JSONException
+import java.time.Duration
+import java.time.Instant
 
 /**
  * Builds the Xiaomi HyperOS 3 live island notification (`collie-live/<scope>`, id 1) on
@@ -186,4 +188,44 @@ internal fun queryXiaomiFocusKeys(context: Context): Set<String>? = try {
     null
 } catch (_: RuntimeException) {
     null
+}
+
+internal val FOCUS_RECOVERY_INITIAL_BACKOFF: Duration = Duration.ofMinutes(2)
+internal val FOCUS_RECOVERY_MAX_BACKOFF: Duration = Duration.ofMinutes(15)
+
+/**
+ * Gates cancel-and-repost recovery when Xiaomi HyperOS drops an eligible live notification from
+ * `focus_notifs`. The first recovery runs immediately; repeated misses back off exponentially
+ * (2m -> 4m -> 8m -> 15m cap) instead of locking out permanently, and reset as soon as the card
+ * re-enters `focus_notifs`, focus is turned off, or the card is withdrawn.
+ */
+internal class FocusRecoveryGate(
+    private val initialBackoff: Duration = FOCUS_RECOVERY_INITIAL_BACKOFF,
+    private val maxBackoff: Duration = FOCUS_RECOVERY_MAX_BACKOFF,
+) {
+    private var lastAttemptAt: Instant? = null
+    private var attempts: Int = 0
+
+    fun canAttempt(now: Instant): Boolean {
+        val next = nextAllowedAt() ?: return true
+        return !now.isBefore(next)
+    }
+
+    fun nextAllowedAt(): Instant? {
+        val last = lastAttemptAt ?: return null
+        if (attempts <= 0) return null
+        val shift = (attempts - 1).coerceAtMost(10)
+        val backoffMillis = (initialBackoff.toMillis() shl shift).coerceAtMost(maxBackoff.toMillis())
+        return last.plusMillis(backoffMillis)
+    }
+
+    fun recordAttempt(now: Instant) {
+        lastAttemptAt = now
+        attempts = (attempts + 1).coerceAtMost(10)
+    }
+
+    fun reset() {
+        lastAttemptAt = null
+        attempts = 0
+    }
 }

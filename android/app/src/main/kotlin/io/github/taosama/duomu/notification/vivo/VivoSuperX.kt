@@ -246,24 +246,45 @@ internal data class SuperXCardLifecycle(
 )
 
 /**
- * Issues the lifecycle tokens for a single mirrored card within one process.
+ * Issues monotonic lifecycle tokens for the single mirrored SuperX card.
  *
  * `changedRecord` is an ordering token: the SuperX service discards an update whose record is
  * not greater than the last accepted one, so every create/update/end post gets the next
- * sequence value. The clock starts at zero on process start; after process death the first
- * post is a CREATE over the card the system keeps hosting (the default `dismissWhenKill=false`).
+ * sequence value. Production instances back the counter with [SuperXCardStore] so process death
+ * and restarts never regress `changedRecord` back to 1 over a card OriginOS still hosts.
  */
-internal class SuperXCardClock {
-    private var sequence = 0
+internal class SuperXCardClock(
+    initialSequence: Int = 0,
+    private val persistSequence: (Int) -> Unit = {},
+) {
+    constructor(context: Context) : this(SuperXCardStore(context))
+
+    internal constructor(store: SuperXCardStore) : this(
+        initialSequence = store.readSequence(),
+        persistSequence = store::writeSequence,
+    )
+
+    private var sequence = initialSequence.coerceAtLeast(0)
+
+    @Synchronized
+    private fun next(): Int {
+        val next = if (sequence >= Int.MAX_VALUE) 1 else sequence + 1
+        sequence = next
+        persistSequence(next)
+        return next
+    }
+
+    @Synchronized
+    fun currentSequence(): Int = sequence
 
     fun create(): SuperXCardLifecycle =
-        SuperXCardLifecycle(VivoSuperX.OPERATION_CREATE, ++sequence)
+        SuperXCardLifecycle(VivoSuperX.OPERATION_CREATE, next())
 
     fun update(): SuperXCardLifecycle =
-        SuperXCardLifecycle(VivoSuperX.OPERATION_UPDATE, ++sequence)
+        SuperXCardLifecycle(VivoSuperX.OPERATION_UPDATE, next())
 
     fun end(): SuperXCardLifecycle =
-        SuperXCardLifecycle(VivoSuperX.OPERATION_END, ++sequence)
+        SuperXCardLifecycle(VivoSuperX.OPERATION_END, next())
 
     /**
      * Token for one render of a logical tag: the first mirror of a tag is CREATE, every later
