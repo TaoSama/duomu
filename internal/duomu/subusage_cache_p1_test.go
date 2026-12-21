@@ -208,7 +208,7 @@ func TestSubUsageTimeoutReusingLastSnapPrunesExpiredWindows(t *testing.T) {
 	expiredWinAt := now.Add(-(24*time.Hour + time.Minute))
 	uh.mu.Lock()
 	uh.cacheLoaded = true
-	uh.inFlight = block1
+	uh.inFlight = &subUsageCollection{done: block1}
 	uh.lastSnap = &subUsageSnapshot{
 		CollectedAt: now.Add(-2 * time.Minute),
 		CachedAccounts: []subUsageAccount{{
@@ -237,7 +237,7 @@ func TestSubUsageTimeoutReusingLastSnapPrunesExpiredWindows(t *testing.T) {
 	exact24h := now.Add(-24 * time.Hour)
 	over24h := now.Add(-(24*time.Hour + time.Second))
 	uh.mu.Lock()
-	uh.inFlight = block2
+	uh.inFlight = &subUsageCollection{done: block2}
 	uh.lastSnap = &subUsageSnapshot{
 		CollectedAt: now.Add(-2 * time.Minute),
 		Machines: []subUsageMachineNode{{

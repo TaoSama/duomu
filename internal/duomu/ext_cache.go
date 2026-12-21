@@ -27,9 +27,12 @@ func extAssetTag(b []byte) string {
 }
 
 func serveExtAsset(w http.ResponseWriter, r *http.Request, typ, version string, body []byte) {
+	serveTaggedExtAsset(w, r, typ, version, body, extAssetTag(body))
+}
+
+func serveTaggedExtAsset(w http.ResponseWriter, r *http.Request, typ, version string, body []byte, tag string) {
 	h := w.Header()
 	policy := privateRevalidate
-	tag := extAssetTag(body)
 	if version != "" && r.URL.Query().Get("v") == version {
 		policy = privateImmutable
 	}

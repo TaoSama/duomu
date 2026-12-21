@@ -424,12 +424,12 @@ func applyFleetCoverage(p *usagePace, cov usageFleetCoverage) {
 	p.CanCompare = p.HasBaseline && !cov.partial
 }
 
-// TodayPace returns the hub's baseline pace and fleet coverage for the header status drawer.
+// TodayPace reads the persisted baseline. The background collector owns the
+// usage cursor and is responsible for publishing new transcript buckets.
 func (h *usageHub) TodayPace(ctx context.Context, now time.Time) *usagePace {
 	if h == nil || h.db == nil {
 		return nil
 	}
-	h.syncLocal(ctx, now)
 	cov := h.fleetCoverage()
 	resp, err := h.db.queryToday(ctx, now, cov.onlineIDs)
 	if err != nil {
@@ -449,7 +449,6 @@ func (s *Server) getUsageToday(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.usage.now()
-	s.usage.syncLocal(r.Context(), now)
 	cov := s.usage.fleetCoverage()
 	resp, err := s.usage.db.queryToday(r.Context(), now, cov.onlineIDs)
 	if err != nil {
@@ -467,7 +466,6 @@ func (s *Server) getUsageSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.usage.now()
-	s.usage.syncLocal(r.Context(), now)
 	cov := s.usage.fleetCoverage()
 	resp, err := s.usage.db.querySummary(r.Context(), now, cov.onlineIDs)
 	if err != nil {

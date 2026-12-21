@@ -25,34 +25,6 @@ type inboxItemChannel struct {
 	Error    string          `json:"error,omitempty"`
 }
 
-func (h *extHost) inboxItemChannels(ctx context.Context) map[string]inboxItemChannel {
-	h.mu.Lock()
-	channels := make(map[string]inboxItemChannel)
-	for id, m := range h.cat {
-		if m.has(capInboxItems) {
-			set := h.settingLocked(id)
-			channels[id] = inboxItemChannel{Label: extLabel(m), IconURL: m.IconURL, On: set.Enabled, Settings: set.Config,
-				CanRead: m.has(extproto.CapInboxItemsRead), ReadBack: inboxItemReadBack(m, set)}
-		}
-	}
-	h.mu.Unlock()
-	for id, ch := range channels {
-		if !ch.On {
-			continue
-		}
-		callCtx, cancel := context.WithTimeout(ctx, time.Second)
-		out, err := h.Call(callCtx, id, extproto.MInboxItems, nil)
-		cancel()
-		if err != nil {
-			ch.Error = "正在连接扩展"
-		} else {
-			ch.View = out
-		}
-		channels[id] = ch
-	}
-	return channels
-}
-
 func (s *Server) inboxItemChannel(w http.ResponseWriter, r *http.Request) {
 	id, op := r.PathValue("ext"), r.PathValue("op")
 	h := s.ext
@@ -136,6 +108,9 @@ func (s *Server) inboxItemChannel(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, status, map[string]string{"error": err.Error()})
 		}
 		return
+	}
+	if op != "detail" {
+		h.invalidateInboxItems(id)
 	}
 	if op == "read" {
 		var result extproto.InboxItemsReadResult

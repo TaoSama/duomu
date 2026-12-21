@@ -7,16 +7,22 @@ import (
 	"time"
 )
 
+// A downsampled row's representative ts can precede its last real sample.
+// Keep the index and predecessor query on the same effective end time.
+const metricsSampleEnd = `(CASE WHEN max_ts > 0 THEN max_ts ELSE ts END)`
+
+const metricsGapPredecessor = `
+	SELECT ` + metricsSampleEnd + `
+	FROM machine_metrics INDEXED BY machine_metrics_end
+	WHERE machine_id = ? AND ` + metricsSampleEnd + ` < ?
+	ORDER BY ` + metricsSampleEnd + ` DESC LIMIT 1`
+
 // recordBatchGaps captures real >30s outage intervals before downsampling so
 // 40-minute disconnects survive 7d/30d bucketing, and trims/splits any recorded
 // gap if late-arriving samples backfill into it.
 func recordBatchGaps(ctx context.Context, tx *sql.Tx, machineID string, sorted []sysSample) error {
 	var prevTS sql.NullInt64
-	if err := tx.QueryRowContext(ctx, `
-		SELECT MAX(CASE WHEN max_ts > 0 THEN max_ts ELSE ts END)
-		FROM machine_metrics
-		WHERE machine_id = ? AND (CASE WHEN max_ts > 0 THEN max_ts ELSE ts END) < ?`,
-		machineID, sorted[0].T).Scan(&prevTS); err != nil {
+	if err := tx.QueryRowContext(ctx, metricsGapPredecessor, machineID, sorted[0].T).Scan(&prevTS); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	prev := int64(0)
@@ -50,7 +56,7 @@ func recordBatchGaps(ctx context.Context, tx *sql.Tx, machineID string, sorted [
 }
 
 func splitCoveredGaps(ctx context.Context, tx *sql.Tx, machineID string, ts int64) error {
-	rows, err := tx.QueryContext(ctx, `SELECT start_ts, end_ts FROM machine_gaps WHERE machine_id = ? AND start_ts < ? AND end_ts > ?`, machineID, ts, ts)
+	rows, err := tx.QueryContext(ctx, `SELECT start_ts, end_ts FROM machine_gaps INDEXED BY machine_gaps_machine_end WHERE machine_id = ? AND start_ts < ? AND end_ts > ?`, machineID, ts, ts)
 	if err != nil {
 		return err
 	}
@@ -58,12 +64,13 @@ func splitCoveredGaps(ctx context.Context, tx *sql.Tx, machineID string, ts int6
 	for rows.Next() {
 		var a, b int64
 		if err := rows.Scan(&a, &b); err != nil {
-			rows.Close()
-			return err
+			return errors.Join(err, rows.Close())
 		}
 		hits = append(hits, [2]int64{a, b})
 	}
-	rows.Close()
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
 	for _, h := range hits {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM machine_gaps WHERE machine_id = ? AND start_ts = ?`, machineID, h[0]); err != nil {
 			return err

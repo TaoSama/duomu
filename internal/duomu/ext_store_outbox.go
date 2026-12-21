@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -248,11 +249,42 @@ func (st *extStore) recentOuts(conv string, since time.Time) ([]*OutboxItem, err
 	return out, err
 }
 
-// lastOut is conv's latest send, nil when none.
-func (st *extStore) lastOut(conv string) *OutboxItem {
-	var o *OutboxItem
-	loadRows(st.db, `SELECT data FROM ext_outbox WHERE conv = ? ORDER BY at DESC LIMIT 1`, func(x *OutboxItem) { o = x }, conv)
-	return o
+// inboxLastOuts uses one indexed lookup per open conversation inside one
+// statement. json_each keeps a large inbox within SQLite's parameter limit.
+func (st *extStore) inboxLastOuts(ctx context.Context, ids []string) (map[string]*OutboxItem, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := st.db.QueryContext(ctx, `
+		SELECT id.value, o.data
+		FROM json_each(?) AS id
+		CROSS JOIN ext_outbox o ON o.rowid = (
+			SELECT rowid FROM ext_outbox
+			WHERE conv = id.value ORDER BY at DESC LIMIT 1
+		)`, string(raw))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]*OutboxItem)
+	for rows.Next() {
+		var id string
+		var raw []byte
+		if err := rows.Scan(&id, &raw); err != nil {
+			return nil, err
+		}
+		var item OutboxItem
+		if err := json.Unmarshal(raw, &item); err != nil {
+			log.Printf("ext: decode latest send for inbox: %v", err)
+			continue
+		}
+		out[id] = &item
+	}
+	return out, rows.Err()
 }
 
 // waitingConvs are the conversations with a send not yet out.

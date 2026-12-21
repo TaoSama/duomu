@@ -86,6 +86,8 @@ type extHost struct {
 	botAgents        map[string]larkBotAgentSettings
 	larkBotViews     map[string][]extproto.BotStatus // last list per runtime computer, only for display
 	inboxOutages     map[string]*channelOutage
+	inboxItems       map[string]*inboxItemSnapshot // guarded by mu
+	inboxList        inboxListCache
 
 	avatarBytes []byte
 	avatarType  string

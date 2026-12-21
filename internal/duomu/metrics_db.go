@@ -177,6 +177,12 @@ func openMetricsDB(path string) (*metricsDB, error) {
 		db.Close()
 		return nil, err
 	}
+	// Earlier databases gain max_ts in migrateMetricsDB.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS machine_metrics_end
+		ON machine_metrics(machine_id, ` + metricsSampleEnd + `)`); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &metricsDB{db: db}, nil
 }
 

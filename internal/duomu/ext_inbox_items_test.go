@@ -184,9 +184,10 @@ func TestInboxItemsReadAndReadBack(t *testing.T) {
 			if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "notice_at") {
 				t.Fatalf("read response: %d %s", rec.Code, rec.Body.String())
 			}
-			if got := h.inboxItemChannels(t.Context())[m.ID]; !strings.Contains(string(got.View), `"unread":false`) {
-				t.Fatalf("second client did not see read state: %s", got.View)
-			}
+			waitFor(t, "second client sees read state", func() bool {
+				got := h.inboxItemChannels(t.Context())[m.ID]
+				return strings.Contains(string(got.View), `"unread":false`)
+			})
 			select {
 			case got := <-writes:
 				if !wantBack || got.Login != "owner" || got.Items[0].Version != "v1" || got.Items[0].NoticeAt == nil {

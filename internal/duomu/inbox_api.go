@@ -33,44 +33,6 @@ type convView struct {
 	BotName string `json:"bot_name,omitempty"`
 }
 
-func (s *Server) inboxList(w http.ResponseWriter, r *http.Request) {
-	convs := s.ext.store.list(r.URL.Query().Get("ext"))
-	out := make([]convView, 0, len(convs))
-	hides := map[string][]string{}
-	iconURLs := map[string]string{}
-	readBack := map[string]bool{} // extensions that mark what you read here read in the app too
-	for _, c := range convs {
-		if c.DocAlias != "" || !s.ext.showLarkDoc(c) {
-			continue
-		}
-		v := s.convView(c)
-		v.ReadTopics = nil // comment positions are scoped to an opened conversation
-		if m := s.ext.manifest(c.Ext); m != nil {
-			if _, ok := hides[c.Ext]; !ok {
-				if m.IconURL != "" {
-					iconURLs[c.Ext] = m.IconURL
-				}
-				cfg := s.ext.setting(c.Ext).Config
-				hides[c.Ext] = m.hides(cfg)
-				if m.readBack(cfg) {
-					readBack[c.Ext] = true
-				}
-			}
-		}
-		v.Hidden = hiddenInInbox(c, hides[c.Ext])
-		if c.On {
-			v.Out = s.ext.store.lastOut(c.ID)
-		}
-		out = append(out, v)
-	}
-	now := time.Now()
-	writeExtView(w, r, map[string]any{
-		"convs": out, "trigger": s.ext.trigger(), "read_back": readBack, "doc_read_back": s.ext.larkDocReadBack(), "icon_urls": iconURLs,
-		"channel_issues": s.ext.inboxChannelIssues(now), "channel_sync": s.ext.inboxChannelSync(now),
-		"channels": s.ext.inboxItemChannels(r.Context()),
-	})
-}
-
 // hiddenInInbox: folded in the chat app, or caught by a rule switched on.
 // Only the list leaves it out: your own trigger word works there as anywhere.
 func hiddenInInbox(c InboxConv, rules []string) bool {

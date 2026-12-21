@@ -123,11 +123,13 @@ func startSysmon(ctx context.Context, home string) *sysMonitor {
 	m := &sysMonitor{home: home, probe: newSysProbe(ctx), meter: newTokenMeter(home)}
 	m.sysinfo = m.probe.info()
 	go m.readVersions(ctx)
-	go m.run(ctx)
+	go runSysmonTicks(ctx, m.tick)
+	// The token meter owns its file offsets on a separate, serial loop.
+	go runSysmonTicks(ctx, m.meter.scan)
 	return m
 }
 
-func (m *sysMonitor) run(ctx context.Context) {
+func runSysmonTicks(ctx context.Context, tick func(time.Time)) {
 	for {
 		now := time.Now()
 		next := now.Truncate(sysEvery).Add(sysEvery)
@@ -136,7 +138,7 @@ func (m *sysMonitor) run(ctx context.Context) {
 			return
 		case <-time.After(next.Sub(now)):
 		}
-		m.tick(next)
+		tick(next)
 	}
 }
 
@@ -144,9 +146,6 @@ func (m *sysMonitor) tick(at time.Time) {
 	s := sysSample{T: at.Unix()}
 	disks := m.probe.sample(&s)
 	m.maybeAttachBlackbox(at, &s)
-	if m.meter != nil {
-		m.meter.scan(at)
-	}
 	m.mu.Lock()
 	m.disks = disks
 	m.ring = append(m.ring, s)

@@ -141,21 +141,31 @@ func (u *usageDB) upsertLive(ctx context.Context, machineID string, buckets []us
 	defer tx.Rollback()
 
 	if len(buckets) > 0 {
+		firstHour := (buckets[0].TS / usageHourStep) * usageHourStep
+		lastHour := firstHour
+		for _, b := range buckets[1:] {
+			hour := (b.TS / usageHourStep) * usageHourStep
+			firstHour, lastHour = min(firstHour, hour), max(lastHour, hour)
+		}
 		existingHourly := map[int64]bool{}
 		hRows, err := tx.QueryContext(ctx, `
 			SELECT DISTINCT ts
 			FROM usage_buckets
-			WHERE machine_id = ? AND step = ?`, machineID, usageHourStep)
+			WHERE machine_id = ? AND step = ? AND ts BETWEEN ? AND ?`,
+			machineID, usageHourStep, firstHour, lastHour)
 		if err != nil {
 			return err
 		}
 		for hRows.Next() {
 			var hr int64
-			if hRows.Scan(&hr) == nil {
-				existingHourly[hr] = true
+			if err := hRows.Scan(&hr); err != nil {
+				return errors.Join(err, hRows.Close())
 			}
+			existingHourly[hr] = true
 		}
-		hRows.Close()
+		if err := errors.Join(hRows.Err(), hRows.Close()); err != nil {
+			return err
+		}
 
 		replaceHours := map[int64]bool{}
 		if fullSnapshot && len(existingHourly) > 0 {
@@ -635,8 +645,8 @@ func (u *usageDB) QuerySummary(ctx context.Context, now time.Time) (usageSummary
 func (u *usageDB) querySummary(ctx context.Context, now time.Time, todayOnlineIDs map[string]bool) (usageSummaryResponse, error) {
 	loc := now.Location()
 	todayStart := localMidnight(now)
-	start7d := todayStart.AddDate(0, 0, -6)  // 7 days inclusive of today
-	start3d := todayStart.AddDate(0, 0, -2)  // 3 days inclusive of today
+	start7d := todayStart.AddDate(0, 0, -6)   // 7 days inclusive of today
+	start3d := todayStart.AddDate(0, 0, -2)   // 3 days inclusive of today
 	start30d := todayStart.AddDate(0, 0, -29) // 30 days inclusive of today
 	todayEnd := todayStart.AddDate(0, 0, 1)
 
