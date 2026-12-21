@@ -134,3 +134,88 @@ test("an exhausted primary probe requests restore only after explicit confirmati
     assert.deepEqual(calls, expected);
   }
 });
+
+test("failover settings controls use enhanced pickers without data-native and keep agent glyphs", () => {
+  const { exports } = fixture({
+    AGENT_KINDS: [["claude", "Claude"], ["codex", "Codex"], ["agy", "Antigravity"]],
+    aliasKind: (kind) => kind === "agy" ? "antigravity" : kind,
+    aliasOpts: (_list, alias) => `<option value="${esc(alias)}" selected>${esc(alias || "-")}</option>`,
+    machineChoices: () => [{ id: "", name: "hub" }],
+    machineOptions: () => `<option value="" selected>hub</option>`,
+  });
+  const primary = exports.routerFailoverPrimaryHTML({ primary_account_mode: "pool", primary_same_alias_retries: -1 });
+  const settings = exports.routerFailoverSettingsHTML({
+    enabled: true,
+    base_cooldown_minutes: 15,
+    auto_restore: false,
+    chain: [{ id: "fb_1", enabled: true, kind: "antigravity", alias: "gemini-pool", machine: "", account_mode: "pool", same_alias_max_retries: -1 }],
+  });
+  for (const html of [primary, settings]) {
+    assert.doesNotMatch(html, /\bdata-native\b/, "failover selects must use .pick to match sibling settings typography on desktop and mobile");
+    const selects = [...html.matchAll(/<select\b[^>]*>/g)].map((m) => m[0]);
+    assert.ok(selects.length > 0);
+    for (const tag of selects) {
+      assert.match(tag, /\bdata-title="/, `select should provide data-title for picker header: ${tag}`);
+    }
+  }
+  assert.match(settings, /value="claude" data-glyph="claude"/);
+  assert.match(settings, /value="codex" data-glyph="codex"/);
+  assert.match(settings, /value="antigravity" data-glyph="agy"/);
+});
+
+test("restoreRouterFailoverDraft syncs enhanced picker state for primary and policy selects", () => {
+  const synced = [];
+  const { exports } = fixture({
+    AGENT_KINDS: [["claude", "Claude"], ["codex", "Codex"]],
+    aliasKind: (kind) => kind,
+    aliasOpts: () => `<option value="">-</option>`,
+    machineChoices: () => [],
+    machineOptions: () => `<option value="">hub</option>`,
+    syncPick: (sel) => { synced.push(sel); },
+  });
+  const makeSelect = (value) => ({ value: String(value), dataset: {}, innerHTML: "", disabled: false });
+  const mode = makeSelect("single");
+  const retry = makeSelect("0");
+  const backoff = makeSelect("15");
+  const autoRestore = makeSelect("prompt");
+  const chainEl = { innerHTML: "" };
+  const section = { querySelector: (sel) => sel === ".fb-chain" ? chainEl : null };
+  const form = {
+    querySelector: () => section,
+    failover_primary_mode: mode,
+    failover_primary_retry: retry,
+    failover_base_cooldown: backoff,
+    failover_auto_restore: autoRestore,
+  };
+  exports.restoreRouterFailoverDraft(form, {
+    primary_account_mode: "pool",
+    primary_same_alias_retries: 2,
+    chain: [{ id: "fb_1", enabled: true, kind: "codex", alias: "", machine: "", account_mode: "single", same_alias_max_retries: 0 }],
+  });
+  assert.equal(mode.value, "pool");
+  assert.equal(retry.disabled, false);
+  assert.equal(retry.value, 2);
+  assert.ok(synced.includes(mode));
+  assert.ok(synced.includes(retry));
+  assert.ok(synced.includes(backoff));
+  assert.ok(synced.includes(autoRestore));
+});
+
+test("failover CSS enforces design-system type scale, half-screen 2-col layout, and mobile touch consistency", () => {
+  const settingsCss = readWeb("app-settings.css");
+  const routerCss = readWeb("app-router.css");
+  const i18nSettings = readWeb("i18n-settings.js");
+  const autoSettings = readWeb("app-automation-settings.js");
+
+  assert.doesNotMatch(settingsCss, /\.fb-cell\s+select\[data-native\]/, "native select padding-inline override causes chevron collision");
+  assert.match(settingsCss, /\.fb-status\s+small\s*\{[^}]*font-size:\s*var\(--fs-small\)/, "helper hint under status pill must stay >= 12px (--fs-small)");
+  assert.match(settingsCss, /\.fb-list-head\s*\{[^}]*font-weight:\s*var\(--fw-strong\)/, "table header weight must match sibling settings labels");
+  assert.match(settingsCss, /\.fb-row\s+\.fb-idx\s*\{[^}]*font-size:\s*var\(--fs-meta\)/, "slot index should use --fs-meta to match .set-sec .check");
+  assert.match(settingsCss, /\.set-grid\.three\.fb-primary\s*\{[^}]*grid-template-columns:/, "3-column primary failover grid must outrank .set-grid.three");
+  assert.match(settingsCss, /@container\s+settings\s*\(max-width:\s*680px\)\s*\{[\s\S]*?\.fb-row\s*\{\s*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/, "half-screen container must switch backup rows to 2 columns");
+  assert.match(settingsCss, /\.set-sec\.router-settings\s+\.pick:not\(\.compact\),[\s\S]*?#router-failover-settings\s+\.pick\s*\{[^}]*width:\s*100%/, "mobile failover and router pickers must align full-width");
+  assert.match(routerCss, /\.router-failover-bar\s*\{[^}]*padding:\s*6px\s+16px/);
+  assert.match(routerCss, /@media\s*\(max-width:\s*760px\)[\s\S]*?\.router-failover-bar\s*\{[^}]*padding:\s*8px\s+12px/);
+  assert.match(i18nSettings, /"fallback\.onBackup":\s*\["当前由\{backup\}运行"/);
+  assert.match(autoSettings, /set-grid\$\{hasRouterMachine \? " three" : ""\} fb-primary/);
+});

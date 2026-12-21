@@ -18,9 +18,12 @@ duomuApp.register(function* (shared) {
   const sectionOf = (form) => form.querySelector("#router-failover-settings");
   const date = (value) => globalThis.duomuRouterRecovery.recoveryDate(value);
   const agentKinds = () => shared.AGENT_KINDS.map(([kind, label]) => [shared.aliasKind(kind), label]);
+  const kindGlyph = (kind) => kind === "antigravity" ? "agy" : kind;
   const backup = (fallback) => globalThis.duomuRouterRecovery.backupName(fallback, Object.fromEntries(agentKinds()));
   const opts = (items, selected) => items.map(([value, label]) =>
     `<option value="${esc(value)}"${value === selected ? " selected" : ""}>${esc(label)}</option>`).join("");
+  const kindOpts = (selected) => agentKinds().map(([value, label]) =>
+    `<option value="${esc(value)}" data-glyph="${esc(kindGlyph(value))}"${value === selected ? " selected" : ""}>${esc(label)}</option>`).join("");
   const checked = (state) => state ? " checked" : "";
   const retryValue = (retry, isPool) => isPool ? (poolRetries.includes(retry) ? retry : DEFAULT_POOL_RETRIES) : 0;
 
@@ -30,10 +33,10 @@ duomuApp.register(function* (shared) {
 
   function primaryHTML(policy = {}) {
     const isPool = policy.primary_account_mode === "pool";
-    return `<label>${esc(t("primaryAccount"))}<select data-fallback-primary-mode name="failover_primary_mode" data-native>
+    return `<label>${esc(t("primaryAccount"))}<select data-fallback-primary-mode name="failover_primary_mode" data-title="${esc(t("primaryAccount"))}">
         ${opts([["single", t("single")], ["pool", t("pool")]], isPool ? "pool" : "single")}
       </select><small data-fallback-primary-hint hidden>${esc(t("spotPool"))}</small></label>
-      <label>${esc(t("retries"))}<select data-fallback-primary-retry name="failover_primary_retry" data-native${isPool ? "" : " disabled"}>
+      <label>${esc(t("retries"))}<select data-fallback-primary-retry name="failover_primary_retry" data-title="${esc(t("retries"))}"${isPool ? "" : " disabled"}>
         ${retryOptions(retryValue(policy.primary_same_alias_retries, isPool), isPool ? poolRetries : [0])}
       </select></label>`;
   }
@@ -46,13 +49,13 @@ duomuApp.register(function* (shared) {
     const action = (key, ico, disabled, danger = false) =>
       `<button type="button" class="icon-btn${danger ? " danger" : ""}" data-slot-action="${key}" aria-label="${label(key)}"${disabled ? " disabled" : ""}>${icon(ico)}</button>`;
     const computer = globalThis.DuomuI18n.t("set.computer");
-    const field = (name, title, html, native = true) => `<label class="fb-cell"><span>${esc(title)}</span>
-      <select data-slot-field="${name}" data-title="${esc(title)}" aria-label="${esc(title)}"${native ? " data-native" : ""}>${html}</select></label>`;
+    const field = (name, title, html) => `<label class="fb-cell"><span>${esc(title)}</span>
+      <select data-slot-field="${name}" data-title="${esc(title)}" aria-label="${esc(title)}">${html}</select></label>`;
     return `<div class="fb-row${enabled ? "" : " off"}" data-slot-id="${esc(id)}" data-initial="${esc(JSON.stringify(slot))}">
       <label class="fb-idx"><input type="checkbox" data-slot-field="enabled" aria-label="${label("enable")}"${checked(enabled)}><span>#${number}</span></label>
-      ${field("kind", "Agent", opts(agentKinds(), kind))}
+      ${field("kind", "Agent", kindOpts(kind))}
       ${field("alias", "Alias", shared.aliasOpts([], alias))}
-      ${field("machine", computer, shared.machineOptions(shared.machineChoices(machine), machine), false)}
+      ${field("machine", computer, shared.machineOptions(shared.machineChoices(machine), machine))}
       ${field("retry", t("retries"), retryOptions(value, [0, ...poolRetries]))}
       <div class="fb-status" data-slot-status></div>
       <div class="fb-ops">${action("up", "arrow-up", index === 0)}${action("down", "arrow-down", false)}${action("remove", "x", false, true)}</div>
@@ -79,8 +82,8 @@ duomuApp.register(function* (shared) {
         <div class="fb-empty"${chain.length ? " hidden" : ""}>${esc(t("empty"))}</div>
       </div>
       <div class="set-grid fb-policy">
-        <label>${esc(t("backoff"))}<select name="failover_base_cooldown" data-native>${opts(choices.map((n) => [n, t("backoffMinutes", { n })]), base)}</select></label>
-        <label>${esc(t("afterCooldown"))}<select name="failover_auto_restore" data-native>
+        <label>${esc(t("backoff"))}<select name="failover_base_cooldown" data-title="${esc(t("backoff"))}">${opts(choices.map((n) => [n, t("backoffMinutes", { n })]), base)}</select></label>
+        <label>${esc(t("afterCooldown"))}<select name="failover_auto_restore" data-title="${esc(t("afterCooldown"))}">
           ${opts([["prompt", t("prompt")], ["auto", t("auto")]], policy.auto_restore ? "auto" : "prompt")}
         </select></label>
       </div>
@@ -124,8 +127,12 @@ duomuApp.register(function* (shared) {
     const section = sectionOf(form);
     const retry = form.failover_primary_retry;
     form.failover_primary_mode.value = draft.primary_account_mode;
+    shared.syncPick?.(form.failover_primary_mode);
     syncPrimaryRetry(form, draft.primary_same_alias_retries);
     retry.value = draft.primary_same_alias_retries;
+    shared.syncPick?.(retry);
+    shared.syncPick?.(form.failover_base_cooldown);
+    shared.syncPick?.(form.failover_auto_restore);
     section.querySelector(".fb-chain").innerHTML = draft.chain.map(slotHTML).join("");
   }
 
@@ -136,6 +143,7 @@ duomuApp.register(function* (shared) {
     const isPool = form.failover_primary_mode.value === "pool";
     picker.disabled = !isPool;
     picker.innerHTML = retryOptions(retryValue(preferred ?? +picker.dataset.poolRetry, isPool), isPool ? poolRetries : [0]);
+    shared.syncPick?.(picker);
   }
 
   async function refreshSlotAliases(row, keep) {
@@ -150,8 +158,9 @@ duomuApp.register(function* (shared) {
     const want = keep ? selected : shared.keptAlias(list, matching, selected);
     select.innerHTML = shared.aliasOpts(matching, want);
     select.value = want;
+    select.title = select.selectedOptions?.[0]?.textContent || "";
     row._aliasSuggestsPool = matching.some((alias) => alias.name === want && alias.base_url);
-    shared.syncPick(select);
+    shared.syncPick?.(select);
     renderSlotStatus(row);
   }
 
@@ -192,6 +201,11 @@ duomuApp.register(function* (shared) {
         const button = row.querySelector(`[data-slot-action="${action}"]`);
         button.setAttribute("aria-label", t(action, { n }));
         button.disabled = (action === "up" && index === 0) || (action === "down" && index === rows.length - 1);
+      }
+      for (const name of ["kind", "alias", "machine", "retry"]) {
+        const sel = getSlot(row, name);
+        if (sel?.selectedOptions?.[0]) sel.title = sel.selectedOptions[0].textContent || "";
+        shared.syncPick?.(sel);
       }
       renderSlotStatus(row);
     });
@@ -271,6 +285,7 @@ duomuApp.register(function* (shared) {
         const id = "fb_" + crypto.getRandomValues(new Uint32Array(2)).join("_");
         chain.insertAdjacentHTML("beforeend", slotHTML({ id, kind: form.router_kind.value === "codex" ? "claude" : "codex", enabled: true }, chain.children.length));
         const row = chain.lastElementChild;
+        row.querySelectorAll("select").forEach((sel) => shared.enhance?.(sel));
         void refreshSlotAliases(row, true);
         getSlot(row, "kind").focus();
       } else {

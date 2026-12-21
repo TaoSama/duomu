@@ -34,7 +34,7 @@
     "fallback.slotLimited": ["冷却至 {at}", "Cooling until {at}"],
     "fallback.slotUnknown": ["未检测", "Unchecked"],
     "fallback.checked": ["检测完成", "Check complete"],
-    "fallback.onBackup": ["当前由 {backup} 运行", "Currently running on {backup}"],
+    "fallback.onBackup": ["当前由{backup}运行", "Currently running on {backup}"],
     "fallback.cooling": ["主通道冷却中", "Primary cooling"],
     "fallback.coolingLabel": ["主通道冷却至 {at}", "Primary cooling until {at}"],
 

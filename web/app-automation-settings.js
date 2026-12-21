@@ -312,6 +312,7 @@ duomuApp.register(function* (shared) {
 
   function settingsHTML(r) {
     const s = r.settings, autoCmd = s.auto_approve_command !== false, autoHint = autoApproveHint(autoCmd, !!s.paused);
+    const hasRouterMachine = many(s.router_machine);
     return `<div class="settings"><form class="settings" id="settings-form">
       <section class="card set-sec router-settings">
         <header><h4>${(0, shared.ico)("bot")}${globalThis.DuomuI18n?.t("set.routerTitle") ?? "Duomu 自己"}</h4><p>${globalThis.DuomuI18n?.t("set.routerDesc", { dir: (0, shared.esc)((0, shared.tilde)(r.router_dir)) }) ?? `只负责理解、分派和回复，轻量快速的模型就够。它在 <code>${(0, shared.esc)((0, shared.tilde)(r.router_dir))}</code> 里工作：ROUTER.md 是操作手册，memory/ 是长期记忆。`}</p></header>
@@ -319,8 +320,8 @@ duomuApp.register(function* (shared) {
           ${agentKindHTML("router", s.router_kind, globalThis.DuomuI18n?.t("set.routerKindTitle") ?? "Duomu 自己用的 agent")}
           ${modelPick("router", s.router_model, s.router_effort, s.router_alias)}
         </div>
-        <div class="set-grid three fb-primary">
-          ${many(s.router_machine) ? routerMachineField(s.router_machine) : ""}
+        <div class="set-grid${hasRouterMachine ? " three" : ""} fb-primary">
+          ${hasRouterMachine ? routerMachineField(s.router_machine) : ""}
           ${shared.routerFailoverPrimaryHTML?.(s.router_failover) || ""}
         </div>
         <details class="set-adv" ${(s.router_args || []).length ? "open" : ""} ${s.router_alias ? "hidden" : ""}><summary>${globalThis.DuomuI18n?.t("set.moreArgs") ?? "更多启动参数"}</summary>
