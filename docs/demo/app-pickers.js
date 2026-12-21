@@ -76,8 +76,9 @@ duomuApp.register(function* (shared) {
     }
     return found;
   }
+  const isOptionDisabled = (o) => !o || !!o.disabled || Boolean(o.parentElement?.tagName === "OPTGROUP" && o.parentElement.disabled) || Boolean(o.closest?.("optgroup[disabled]"));
   function commitPickIndex(sel, index) {
-    if (sel.disabled || index < 0 || index >= sel.options.length || sel.options[index]?.disabled) return false;
+    if (sel.disabled || index < 0 || index >= sel.options.length || isOptionDisabled(sel.options[index])) return false;
     if (sel.selectedIndex === index && !sel._allowReselect) return false;
     sel.selectedIndex = index;
     syncPick(sel);
@@ -104,7 +105,7 @@ duomuApp.register(function* (shared) {
     b.addEventListener("keydown", (e) => {
       if (pickOpen === sel || sel.disabled) return;
       if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); openPick(sel); return; }
-      const enabled = [...sel.options].filter((o) => !o.disabled);
+      const enabled = [...sel.options].filter((o) => !isOptionDisabled(o));
       if (!enabled.length) return;
       if (e.key === "Home") { e.preventDefault(); commitPickIndex(sel, enabled[0].index); }
       else if (e.key === "End") { e.preventDefault(); commitPickIndex(sel, enabled[enabled.length - 1].index); }
@@ -142,13 +143,14 @@ duomuApp.register(function* (shared) {
       const badge = badges?.get(o.value);
       const cls = `po${isCur ? " on" : ""}${badge?.cls ? " " + badge.cls : ""}`;
       const badgeHTML = badge ? `<span class="opt-badge">${(0, shared.esc)(badge.text)}</span>` : "";
-      return `<button type="button" class="${cls}" role="option" aria-selected="${isCur}" data-i="${o.index}" ${o.disabled ? "disabled" : ""}${o.title ? ` title="${(0, shared.esc)(o.title)}"` : ""}>
+      return `<button type="button" class="${cls}" role="option" aria-selected="${isCur}" data-i="${o.index}" ${isOptionDisabled(o) ? "disabled" : ""}${o.title ? ` title="${(0, shared.esc)(o.title)}"` : ""}>
       ${optIcon(o) || iconGap}<span class="pl"><span>${(0, shared.esc)(o.textContent)}</span>${o.dataset.sub ? `<small>${(0, shared.esc)(o.dataset.sub)}</small>` : ""}</span>
       ${badgeHTML}<svg class="ck" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>`;
     };
     const headerTitle = sel._pickHeader || sel.dataset.title;
     let html = headerTitle && sel._group === null ? `<div class="ph">${(0, shared.esc)(headerTitle)}</div>` : "";
     const groups = [...sel.children].filter((c) => c.tagName === "OPTGROUP");
+    if (drill && sel._group !== null && groups[sel._group]?.disabled) sel._group = null;
     if (drill && sel._group === null) {
       html += groups.map((g, gi) => `<button type="button" class="po${g.contains(sel.selectedOptions[0]) ? " on" : ""}" data-g="${gi}" aria-haspopup="listbox" ${g.disabled ? "disabled" : ""}>
         ${optIcon(g) || iconGap}<span class="pl"><span>${(0, shared.esc)(g.label)}</span>${g.dataset.sub ? `<small>${(0, shared.esc)(g.dataset.sub)}</small>` : ""}</span>${CHEVRON_NEXT}</button>`).join("");
@@ -205,7 +207,7 @@ duomuApp.register(function* (shared) {
   }
   pickPop.addEventListener("click", async (e) => {
     const o = e.target.closest(".po");
-    if (!o || !pickOpen) return;
+    if (!o || o.disabled || !pickOpen) return;
     const sel = pickOpen;
     if (o.dataset.g !== undefined || o.hasAttribute("data-back")) {
       openPick(sel, o.hasAttribute("data-back") ? null : +o.dataset.g);
@@ -224,11 +226,7 @@ duomuApp.register(function* (shared) {
     }
     closePick(true);
     // By position: a placeholder may share its value with a real option.
-    if (sel.selectedIndex === +o.dataset.i && !sel._allowReselect) return;
-    sel.selectedIndex = +o.dataset.i;
-    syncPick(sel);
-    sel.dispatchEvent(new Event("input", { bubbles: true }));
-    sel.dispatchEvent(new Event("change", { bubbles: true }));
+    commitPickIndex(sel, +o.dataset.i);
   });
   pickPop.addEventListener("keydown", (e) => {
     const items = (0, shared.$$)(".po:not([disabled])", pickPop);

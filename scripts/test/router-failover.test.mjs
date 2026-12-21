@@ -361,12 +361,12 @@ function makePickerHarness({ isEn = false } = {}) {
       buildPopItems(sel);
       origOpenPick(sel);
     },
-    makeSelect({ dataset = {}, ariaLabel = "", title = "", options = [], selectedIndex = 0 } = {}) {
+    makeSelect({ dataset = {}, ariaLabel = "", title = "", options = [], groups = null, selectedIndex = 0 } = {}) {
       const sel = makeEl("select");
       sel.dataset = { ...dataset };
       sel.title = title;
       if (ariaLabel) sel.setAttribute("aria-label", ariaLabel);
-      sel.options = options.map((o, idx) => ({
+      const makeOpt = (o, idx, parentGroup = null) => ({
         tagName: "OPTION",
         index: idx,
         value: o.value ?? "",
@@ -375,8 +375,35 @@ function makePickerHarness({ isEn = false } = {}) {
         get selected() { return sel.selectedIndex === idx; },
         disabled: !!o.disabled,
         title: o.title || "",
-      }));
-      sel.children = sel.options;
+        parentElement: parentGroup,
+        closest(selector) {
+          if (selector === "optgroup[disabled]") return parentGroup?.disabled ? parentGroup : null;
+          return null;
+        },
+      });
+      if (groups) {
+        const flat = [];
+        sel.children = groups.map((g) => {
+          const og = {
+            tagName: "OPTGROUP",
+            label: g.label,
+            disabled: !!g.disabled,
+            dataset: { ...(g.dataset || {}) },
+            children: [],
+            contains(node) { return this.children.includes(node); },
+          };
+          og.children = (g.options || []).map((o) => {
+            const opt = makeOpt(o, flat.length, og);
+            flat.push(opt);
+            return opt;
+          });
+          return og;
+        });
+        sel.options = flat;
+      } else {
+        sel.options = options.map((o, idx) => makeOpt(o, idx, null));
+        sel.children = sel.options;
+      }
       sel.selectedIndex = selectedIndex;
       Object.defineProperty(sel, "selectedOptions", {
         get() { return sel.options[sel.selectedIndex] ? [sel.options[sel.selectedIndex]] : []; },
@@ -483,6 +510,72 @@ test("enhanced pickers support Home, End, first-letter jump and single-Tab hando
   assert.equal(escRes.prevented, true);
   assert.equal(h.pickPop.hidden, true);
   assert.equal(h.doc.activeElement, sel._pick);
+});
+
+test("enhanced pickers never navigate into or select options inside disabled optgroups", () => {
+  const h = makePickerHarness();
+  const sel = h.makeSelect({
+    dataset: { title: "派活 Agent" },
+    groups: [
+      {
+        label: "Disabled First",
+        disabled: true,
+        options: [{ value: "first:a", text: "Alpha Disabled" }],
+      },
+      {
+        label: "Codex",
+        disabled: false,
+        options: [
+          { value: "codex:a:cx", text: "cx" },
+          { value: "codex:m:gpt", text: "GPT-5" },
+        ],
+      },
+      {
+        label: "Antigravity",
+        disabled: true,
+        options: [
+          { value: "agy:m:gemini-4-pro", text: "Gemini 4 Pro" },
+          { value: "agy:m:gemini-4-flash", text: "Gemini 4 Flash" },
+        ],
+      },
+    ],
+    selectedIndex: 1,
+  });
+  h.enhance(sel);
+  sel._pick.focus();
+
+  // Closed End must stop on last enabled option (GPT-5), not enter disabled Antigravity optgroup.
+  assert.equal(sel._pick.triggerKey("End").prevented, true);
+  assert.equal(sel.options[sel.selectedIndex].value, "codex:m:gpt");
+
+  // Closed Home must stop on first enabled option (cx), not enter disabled first optgroup.
+  assert.equal(sel._pick.triggerKey("Home").prevented, true);
+  assert.equal(sel.options[sel.selectedIndex].value, "codex:a:cx");
+
+  // Closed typeahead for disabled optgroup labels ('a' for Alpha, 'g' for Gemini) must only match enabled options, never disabled optgroups.
+  assert.equal(sel._pick.triggerKey("a").prevented, true);
+  assert.equal(sel.options[sel.selectedIndex].value, "codex:a:cx");
+  assert.equal(sel._pick.triggerKey("g").prevented, true);
+  assert.equal(sel.options[sel.selectedIndex].value, "codex:m:gpt");
+  assert.equal(sel._pick.triggerKey("g").prevented, true);
+  assert.equal(sel.options[sel.selectedIndex].value, "codex:m:gpt");
+
+  // Open non-drill menu renders disabled attribute on options inside disabled optgroups.
+  h.openPick(sel);
+  assert.match(h.pickPop.innerHTML, /data-i="0"\s+disabled/);
+  assert.match(h.pickPop.innerHTML, /data-i="3"\s+disabled/);
+  assert.match(h.pickPop.innerHTML, /data-i="4"\s+disabled/);
+  assert.doesNotMatch(h.pickPop.innerHTML, /data-i="1"\s+disabled/);
+  assert.doesNotMatch(h.pickPop.innerHTML, /data-i="2"\s+disabled/);
+  h.closePick();
+
+  // Drill mode keeps disabled optgroups disabled and skips them on Home/End/typeahead.
+  sel.dataset.drill = "";
+  h.openPick(sel);
+  assert.match(h.pickPop.innerHTML, /data-g="0"[^>]*disabled/);
+  assert.doesNotMatch(h.pickPop.innerHTML, /data-g="1"[^>]*disabled/);
+  assert.match(h.pickPop.innerHTML, /data-g="2"[^>]*disabled/);
+  h.closePick();
 });
 
 test("adding and removing failover backup slots restores focus to visible picker or add button", async () => {
