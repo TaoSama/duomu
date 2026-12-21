@@ -288,7 +288,7 @@ func (sp *Super) closeTopicLocked(name string) (bool, error) {
 	nextState := *sp.st
 	nextState.Dismissed = nextDismissed
 	nextState.Held = nextHeld
-	if err := saveStateWithKVAndSearchCache(sp.db, &nextState, sp.deletedTimers, extraKV, sp.searchHashes); err != nil {
+	if err := sp.saveStateDeltaLocked(&nextState, extraKV); err != nil {
 		return false, err
 	}
 	sp.st.Dismissed = nextDismissed
@@ -407,7 +407,7 @@ func (sp *Super) undoCloseTopicLocked(name string) (bool, error) {
 	nextState := *sp.st
 	nextState.Dismissed = nextDismissed
 	nextState.Held = nextHeld
-	if err := saveStateWithKVAndSearchCache(sp.db, &nextState, sp.deletedTimers, extraKV, sp.searchHashes); err != nil {
+	if err := sp.saveStateDeltaLocked(&nextState, extraKV); err != nil {
 		return false, err
 	}
 	sp.st.Dismissed = nextDismissed
@@ -477,7 +477,7 @@ func (sp *Super) commitManualCloseMapLocked(mutate func(next map[string]manualCl
 	}
 	extraKV[topicManualCloseKVKey] = string(manualJSON)
 	nextState := *sp.st
-	if err := saveStateWithKVAndSearchCache(sp.db, &nextState, sp.deletedTimers, extraKV, sp.searchHashes); err != nil {
+	if err := sp.saveStateDeltaLocked(&nextState, extraKV); err != nil {
 		return false, err
 	}
 	sp.applyCommittedTopicChatLocked(stagedChat)

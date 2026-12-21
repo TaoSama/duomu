@@ -41,6 +41,7 @@ type Super struct {
 	searchBackfillDone    chan struct{}
 	searchStop            chan struct{}
 	searchStopOnce        sync.Once
+	stateSaveVersions     stateSaveVersions
 	searchHashes          map[string]string
 	searchHashesInit      bool
 	memMetaMu             sync.Mutex
@@ -266,6 +267,12 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	sp.searchDeleteGen = readSearchDeleteGen(db)
 	if sp.st, err = loadState(db); err != nil {
 		return nil, err
+	}
+	if err := sp.initStateSaveVersions(); err != nil {
+		if closeErr := db.Close(); closeErr != nil {
+			log.Printf("close state database: %v", closeErr)
+		}
+		return nil, fmt.Errorf("initialize state save versions: %w", err)
 	}
 	sp.loadLastDBMaint()
 	if sp.mainRead, err = loadMainChatRead(db); err != nil {

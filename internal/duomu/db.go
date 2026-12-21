@@ -793,6 +793,10 @@ func saveStateWithKV(db *sql.DB, st *State, deletedTimers []string, extraKV map[
 }
 
 func saveStateWithKVAndSearchCache(db *sql.DB, st *State, deletedTimers []string, extraKV map[string]string, searchHashes map[string]string, autoChanges ...*autoPickChanges) error {
+	return saveStateTransaction(db, st, deletedTimers, extraKV, searchHashes, nil, autoChanges...)
+}
+
+func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV map[string]string, searchHashes map[string]string, delta *stateSaveDelta, autoChanges ...*autoPickChanges) error {
 	if len(autoChanges) > 1 {
 		return fmt.Errorf("save state accepts at most one auto-pick change set")
 	}
@@ -801,12 +805,25 @@ func saveStateWithKVAndSearchCache(db *sql.DB, st *State, deletedTimers []string
 		return err
 	}
 	defer tx.Rollback()
+	if err := delta.observeDatabaseWrites(tx); err != nil {
+		return err
+	}
 	put := func(q string, args ...any) {
 		if err == nil {
 			_, err = tx.Exec(q, args...)
 		}
 	}
-	js := func(v any) string { b, _ := json.Marshal(v); return string(b) }
+	putKV := func(k, v string) {
+		put(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v WHERE kv.v IS NOT excluded.v`, k, v)
+	}
+	js := func(v any) string {
+		if err != nil {
+			return ""
+		}
+		var b []byte
+		b, err = json.Marshal(v)
+		return string(b)
+	}
 
 	pinnedSet := make(map[string]bool, len(st.Pinned))
 	for _, id := range st.Pinned {
@@ -843,10 +860,10 @@ func saveStateWithKVAndSearchCache(db *sql.DB, st *State, deletedTimers []string
 	}
 
 	err = writeStateSeq(tx, st.Seq)
-	put(`INSERT INTO kv(k,v) VALUES('chat_revision',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, strconv.Itoa(st.ChatRevision))
-	put(`INSERT INTO kv(k,v) VALUES('settings',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(st.Settings))
-	put(`INSERT INTO kv(k,v) VALUES('retired_routers',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(st.retiredRouters))
-	put(`INSERT INTO kv(k,v) VALUES('policies',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(st.Policies))
+	putKV("chat_revision", strconv.Itoa(st.ChatRevision))
+	putKV("settings", js(st.Settings))
+	putKV("retired_routers", js(st.retiredRouters))
+	putKV("policies", js(st.Policies))
 	dismissed := make([]string, 0, len(st.Dismissed))
 	for id, on := range st.Dismissed {
 		if on && id != "" {
@@ -860,12 +877,12 @@ func saveStateWithKVAndSearchCache(db *sql.DB, st *State, deletedTimers []string
 		}
 		return dismissed[i] < dismissed[j]
 	})
-	put(`INSERT INTO kv(k,v) VALUES('dismissed',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(dismissed))
+	putKV("dismissed", js(dismissed))
 	mutedAsks := st.MutedAsks
 	if mutedAsks == nil {
 		mutedAsks = map[string]MutedAsk{}
 	}
-	put(`INSERT INTO kv(k,v) VALUES('muted_asks',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(mutedAsks))
+	putKV("muted_asks", js(mutedAsks))
 	pinned := st.Pinned
 	if pinned == nil {
 		pinned = []string{}
@@ -873,21 +890,21 @@ func saveStateWithKVAndSearchCache(db *sql.DB, st *State, deletedTimers []string
 	if len(pinned) > maxPinned {
 		pinned = pinned[len(pinned)-maxPinned:]
 	}
-	put(`INSERT INTO kv(k,v) VALUES('pinned',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(pinned))
+	putKV("pinned", js(pinned))
 	pinAuto := map[string]bool{}
 	for _, id := range pinned {
 		if st.PinAuto[id] {
 			pinAuto[id] = true
 		}
 	}
-	put(`INSERT INTO kv(k,v) VALUES('pin_auto',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(pinAuto))
-	put(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, deferredPendingKey, js(st.Deferred))
+	putKV("pin_auto", js(pinAuto))
+	putKV(deferredPendingKey, js(st.Deferred))
 	held := st.Held
 	if held == nil {
 		held = []string{}
 	}
-	put(`INSERT INTO kv(k,v) VALUES('held',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(held))
-	put(`INSERT INTO kv(k,v) VALUES('reminded_at',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(st.RemindedAt))
+	putKV("held", js(held))
+	putKV("reminded_at", js(st.RemindedAt))
 	if len(extraKV) > 0 {
 		keys := make([]string, 0, len(extraKV))
 		for k := range extraKV {
@@ -898,7 +915,7 @@ func saveStateWithKVAndSearchCache(db *sql.DB, st *State, deletedTimers []string
 			if extraKV[k] == "" {
 				put(`DELETE FROM kv WHERE k=?`, k)
 			} else {
-				put(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, extraKV[k])
+				putKV(k, extraKV[k])
 			}
 		}
 	}
@@ -906,24 +923,28 @@ func saveStateWithKVAndSearchCache(db *sql.DB, st *State, deletedTimers []string
 		indexDoc(d)
 	}
 	for _, t := range st.Triggers {
-		if err == nil {
+		if err == nil && delta.writes("triggers", t.ID) {
 			err = writeTrigger(tx, t)
 		}
 	}
 	for _, th := range st.Threads {
 		if err == nil {
-			err = writeThread(tx, th)
-			indexDoc(searchDocForThread(th))
+			if delta.writes("threads", th.ID) {
+				err = writeThread(tx, th)
+			}
+			indexDoc(delta.searchDoc("threads", th.ID, func() searchDoc { return searchDocForThread(th) }))
 		}
 	}
 	for _, w := range st.Workers {
 		if err == nil {
-			err = writeWorker(tx, w)
-			indexDoc(searchDocForWorker(w))
+			if delta.writes("workers", w.Name) {
+				err = writeWorker(tx, w)
+			}
+			indexDoc(delta.searchDoc("workers", w.Name, func() searchDoc { return searchDocForWorker(w) }))
 		}
 	}
-	for _, wt := range st.ManagedWorktrees {
-		if err == nil {
+	for key, wt := range st.ManagedWorktrees {
+		if err == nil && delta.writes("managed_worktrees", key) {
 			err = writeManagedWorktree(tx, wt)
 		}
 	}
@@ -936,16 +957,19 @@ func saveStateWithKVAndSearchCache(db *sql.DB, st *State, deletedTimers []string
 	reconcileTopicRaw := []string{}
 	for _, e := range st.Entries {
 		if err == nil {
-			err = writeEntry(tx, e)
-			if err == nil && e != nil && e.ID != "" {
+			write := delta.writes("entries", e.ID)
+			if write {
+				err = writeEntry(tx, e)
+			}
+			if err == nil && e.ID != "" {
 				if searchEntryIndexable(e) {
-					indexDoc(searchDocForEntry(e, pinnedSet))
-					for _, fd := range searchDocsForEntryFiles(e) {
+					indexDoc(delta.searchDoc("entries", e.ID, func() searchDoc { return searchDocForEntry(e, pinnedSet) }))
+					for _, fd := range delta.entryFiles(e) {
 						if cur, ok := latestFiles[fd.DocID]; !ok || fd.TS >= cur.TS {
 							latestFiles[fd.DocID] = fd
 						}
 					}
-				} else if e.Removed && dropDoc("entry:"+e.ID) {
+				} else if e.Removed && (write || searchHashes["entry:"+e.ID] != "") && dropDoc("entry:"+e.ID) {
 					// A removed entry stays in the in-memory working set until
 					// pruned. Only the flush that actually deletes its search
 					// doc may trigger aggregate reconciliation; later flushes
@@ -979,13 +1003,20 @@ func saveStateWithKVAndSearchCache(db *sql.DB, st *State, deletedTimers []string
 		}
 	}
 	for _, t := range st.Timers {
-		put(`INSERT INTO timers(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data`, t.ID, js(t))
+		if err == nil && delta.writes("timers", t.ID) {
+			err = writeTimerRow(tx, t)
+		}
 	}
 	for _, id := range deletedTimers {
 		put(`DELETE FROM timers WHERE id=?`, id)
 	}
 	if err != nil {
 		return err
+	}
+	if delta != nil {
+		if _, err := tx.Exec(`DELETE FROM state_save_changes`); err != nil {
+			return err
+		}
 	}
 	if len(autoChanges) == 1 {
 		if err := autoChanges[0].writeTx(tx); err != nil {

@@ -52,7 +52,8 @@ func writeManagedWorktree(tx *sql.Tx, wt *ManagedWorktree) error {
 		return err
 	}
 	_, err = tx.Exec(`INSERT INTO managed_worktrees(key,machine,repo,path,data) VALUES(?,?,?,?,?)
-		ON CONFLICT(key) DO UPDATE SET machine=excluded.machine, repo=excluded.repo, path=excluded.path, data=excluded.data`,
+		ON CONFLICT(key) DO UPDATE SET machine=excluded.machine, repo=excluded.repo, path=excluded.path, data=excluded.data
+		WHERE managed_worktrees.data IS NOT excluded.data`,
 		worktreeKey(wt.Machine, wt.Path), wt.Machine, wt.Repo, wt.Path, string(b))
 	return err
 }
@@ -66,7 +67,8 @@ func persistManagedWorktree(db *sql.DB, wt *ManagedWorktree) {
 		return
 	}
 	if _, err := db.Exec(`INSERT INTO managed_worktrees(key,machine,repo,path,data) VALUES(?,?,?,?,?)
-		ON CONFLICT(key) DO UPDATE SET machine=excluded.machine, repo=excluded.repo, path=excluded.path, data=excluded.data`,
+		ON CONFLICT(key) DO UPDATE SET machine=excluded.machine, repo=excluded.repo, path=excluded.path, data=excluded.data
+		WHERE managed_worktrees.data IS NOT excluded.data`,
 		worktreeKey(wt.Machine, wt.Path), wt.Machine, wt.Repo, wt.Path, string(b)); err != nil {
 		log.Printf("persist managed worktree %s: %v", wt.Path, err)
 	}

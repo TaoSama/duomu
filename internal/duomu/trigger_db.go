@@ -8,7 +8,7 @@ import (
 )
 
 func writeStateSeq(tx *sql.Tx, seq int) error {
-	_, err := tx.Exec(`INSERT INTO kv(k,v) VALUES('seq',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, strconv.Itoa(seq))
+	_, err := tx.Exec(`INSERT INTO kv(k,v) VALUES('seq',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v WHERE kv.v IS NOT excluded.v`, strconv.Itoa(seq))
 	return err
 }
 
@@ -18,7 +18,8 @@ func writeTrigger(tx *sql.Tx, t *Trigger) error {
 		return err
 	}
 	_, err = tx.Exec(`INSERT INTO triggers(id,n,at,status,source,thread,data) VALUES(?,?,?,?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET status=excluded.status, data=excluded.data`,
+		ON CONFLICT(id) DO UPDATE SET status=excluded.status, data=excluded.data
+		WHERE triggers.status IS NOT excluded.status OR triggers.data IS NOT excluded.data`,
 		t.ID, idNum(t.ID), t.At.Unix(), t.Status, t.Source, t.Thread, string(data))
 	return err
 }
@@ -29,7 +30,8 @@ func writeThread(tx *sql.Tx, th *Thread) error {
 		return err
 	}
 	_, err = tx.Exec(`INSERT INTO threads(id,last_at,data) VALUES(?,?,?)
-		ON CONFLICT(id) DO UPDATE SET last_at=excluded.last_at, data=excluded.data`, th.ID, th.LastAt.Unix(), string(data))
+		ON CONFLICT(id) DO UPDATE SET last_at=excluded.last_at, data=excluded.data
+		WHERE threads.last_at IS NOT excluded.last_at OR threads.data IS NOT excluded.data`, th.ID, th.LastAt.Unix(), string(data))
 	return err
 }
 
@@ -39,7 +41,7 @@ func writeEntry(tx *sql.Tx, e *Entry) error {
 		return err
 	}
 	_, err = tx.Exec(`INSERT INTO entries(id,n,at,thread,data) VALUES(?,?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET data=excluded.data`, e.ID, idNum(e.ID), e.At.Unix(), e.Thread, string(data))
+		ON CONFLICT(id) DO UPDATE SET data=excluded.data WHERE entries.data IS NOT excluded.data`, e.ID, idNum(e.ID), e.At.Unix(), e.Thread, string(data))
 	return err
 }
 
@@ -49,7 +51,7 @@ func writeWorker(tx *sql.Tx, w *Worker) error {
 		return err
 	}
 	_, err = tx.Exec(`INSERT INTO workers(name,created_at,data) VALUES(?,?,?)
-		ON CONFLICT(name) DO UPDATE SET data=excluded.data`, w.Name, w.CreatedAt.Unix(), string(data))
+		ON CONFLICT(name) DO UPDATE SET data=excluded.data WHERE workers.data IS NOT excluded.data`, w.Name, w.CreatedAt.Unix(), string(data))
 	if err != nil {
 		return err
 	}

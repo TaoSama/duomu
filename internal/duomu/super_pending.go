@@ -326,7 +326,7 @@ func (sp *Super) commitDismissLocked(id, doneTopic string, doneAt time.Time, clo
 		nextState.Deferred = nextDeferred
 	}
 	autoChanges := sp.autoPickCancellationChangesLocked(id, "dismiss", doneAt)
-	if err := saveStateWithKVAndSearchCache(sp.db, &nextState, sp.deletedTimers, extraKV, sp.searchHashes, autoChanges); err != nil {
+	if err := sp.saveStateDeltaLocked(&nextState, extraKV, autoChanges); err != nil {
 		return err
 	}
 	sp.st.Dismissed = nextDismissed

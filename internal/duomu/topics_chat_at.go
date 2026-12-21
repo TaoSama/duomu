@@ -68,7 +68,7 @@ func (sp *Super) saveStateWithTopicMetaLocked() error {
 	if err != nil {
 		return err
 	}
-	if err := saveStateWithKVAndSearchCache(sp.db, sp.st, sp.deletedTimers, extraKV, sp.searchHashes); err != nil {
+	if err := sp.saveStateDeltaLocked(sp.st, extraKV); err != nil {
 		return err
 	}
 	sp.markTopicMetaSavedLocked(extraKV)

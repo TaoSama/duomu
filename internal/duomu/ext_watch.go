@@ -1159,7 +1159,8 @@ func writeTimerRow(w inboxWriter, t *Timer) error {
 	if err != nil {
 		return err
 	}
-	_, err = w.Exec(`INSERT INTO timers(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data`, t.ID, string(b))
+	_, err = w.Exec(`INSERT INTO timers(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data
+		WHERE timers.data IS NOT excluded.data`, t.ID, string(b))
 	return err
 }
 

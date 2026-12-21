@@ -567,7 +567,7 @@ func (sp *Super) commitClearPendingLocked(dismissIDs []string, addMuted map[stri
 	nextState.Dismissed = nextDismissed
 	nextState.Held = nextHeld
 	nextState.MutedAsks = nextMuted
-	if err := saveStateWithKVAndSearchCache(sp.db, &nextState, sp.deletedTimers, extraKV, sp.searchHashes, autoChanges); err != nil {
+	if err := sp.saveStateDeltaLocked(&nextState, extraKV, autoChanges); err != nil {
 		return err
 	}
 	sp.st.Dismissed = nextDismissed
@@ -699,7 +699,7 @@ func (sp *Super) commitMutedAsksLocked(nextMuted map[string]MutedAsk) error {
 	}
 	nextState := *sp.st
 	nextState.MutedAsks = nextMuted
-	if err := saveStateWithKVAndSearchCache(sp.db, &nextState, sp.deletedTimers, extraKV, sp.searchHashes); err != nil {
+	if err := sp.saveStateDeltaLocked(&nextState, extraKV); err != nil {
 		return err
 	}
 	sp.st.MutedAsks = nextMuted
@@ -945,7 +945,7 @@ func (sp *Super) commitRestorePendingLocked(nextDismissed map[string]bool, nextH
 	nextState.Dismissed = nextDismissed
 	nextState.Held = nextHeld
 	nextState.MutedAsks = nextMuted
-	if err := saveStateWithKVAndSearchCache(sp.db, &nextState, sp.deletedTimers, extraKV, sp.searchHashes); err != nil {
+	if err := sp.saveStateDeltaLocked(&nextState, extraKV); err != nil {
 		return err
 	}
 	sp.st.Dismissed = nextDismissed
