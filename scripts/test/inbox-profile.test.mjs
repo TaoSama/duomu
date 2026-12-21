@@ -67,7 +67,7 @@ test("empty fields disappear and an error keeps the initial identity and can ret
   assert.doesNotMatch(html, /城市|所属部门|个人信息暂时无法加载/);
 });
 
-test("closing invalidates a pending request and links only use supported schemes", async () => {
+test("closing invalidates a pending request", async () => {
   const { api } = fixture();
   let finish;
   const model = api.createModel({
@@ -80,10 +80,25 @@ test("closing invalidates a pending request and links only use supported schemes
   finish({ name: "迟到的资料" });
   await read;
   assert.equal(model.current, undefined);
+});
+
+test("external profile links require HTTPS in entries, chat actions and signatures", () => {
+  const { api } = fixture();
+  for (const url of [
+    "lark://client/calendar", "feishu://client/chat", "javascript:alert(1)",
+    "http://example.invalid/calendar", "https://user:secret@example.invalid/calendar",
+    "https://example.invalid/a\nb", "https:example.invalid/calendar",
+  ]) {
+    const html = api.render({ status: "ready", profile: {
+      open_url: url, signature_url: url, signature_label: "签名链接",
+      links: [{ label: "日历", url }],
+    } }, String);
+    assert.doesNotMatch(html, /<a |日历|签名链接|在飞书打开/, url);
+  }
   const html = api.render({ status: "ready", profile: {
-    name: "示例甲", open_url: "javascript:alert(1)",
-    links: [{ label: "日历", url: "lark://client/calendar" }],
+    open_url: "https://example.invalid/chat", signature_url: "https://example.invalid/doc", signature_label: "签名链接",
+    links: [{ label: "日历", url: "https://example.invalid/calendar" }],
   } }, String);
-  assert.doesNotMatch(html, /javascript:|在飞书打开/);
-  assert.match(html, /lark:\/\/client\/calendar/);
+  assert.equal((html.match(/target="_blank" rel="noopener noreferrer"/g) || []).length, 3);
+  assert.match(html, /href="https:\/\/example\.invalid\/calendar"/);
 });

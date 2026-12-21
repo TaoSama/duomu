@@ -69,14 +69,14 @@ def local_text(value, locale):
     return text(value) or text(mapped.get(locale)) or text(d.get("defaultVal") or d.get("default_val"))
 
 
-def safe_url(value, native=False):
-    value = value.strip() if isinstance(value, str) else ""
-    if not value or len(value) > 4096 or any(char.isspace() or ord(char) < 32 for char in value):
+def safe_url(value):
+    if not isinstance(value, str) or len(value) > 4096 or not value.lower().startswith("https://"):
+        return ""
+    if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value):
         return ""
     try:
         parsed = urlsplit(value)
-        schemes = ("https", "lark", "feishu") if native else ("https",)
-        if parsed.scheme in schemes and parsed.hostname and not parsed.username and not parsed.password:
+        if parsed.scheme == "https" and parsed.hostname and parsed.username is None and parsed.password is None:
             return value
     except ValueError:
         # A malformed, optional field should not obscure the rest of the card.
@@ -130,7 +130,7 @@ def project_fields(out, fields, locale):
             email = target.removeprefix("mailto:").split("?", 1)[0] if target.startswith("mailto:") else name
             if "@" in email and not any(char.isspace() for char in email):
                 out["email"] = email
-        elif key in ENTRY_ORDER and kind == PROFILE_FIELD_LINK and (url := safe_url(target, native=True)):
+        elif key in ENTRY_ORDER and kind == PROFILE_FIELD_LINK and (url := safe_url(target)):
             links[key] = {"key": key, "label": label or name or text(field.get("key")), "url": url}
     if links:
         out["links"] = [links[key] for key in ENTRY_ORDER if key in links]
@@ -180,7 +180,7 @@ def add_signature(out, raw):
 def add_actions(out, ctas):
     for item in records(ctas):
         if item.get("enable") and item.get("ctaType") == PROFILE_CTA_CHAT:
-            if target := safe_url(item.get("link"), native=True):
+            if target := safe_url(item.get("link")):
                 out["open_url"] = target
             return
 

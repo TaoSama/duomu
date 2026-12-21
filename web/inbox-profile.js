@@ -65,12 +65,11 @@
     };
   }
 
-  function href(value, native = true) {
-    if (!value || /[\u0000-\u0020\u007f]/.test(value)) return "";
+  function href(value) {
+    if (typeof value !== "string" || !/^https:\/\//i.test(value) || /[\s\u0000-\u001f\u007f]/.test(value)) return "";
     try {
       const url = new URL(value);
-      return !url.username && !url.password && url.hostname &&
-        (url.protocol === "https:" || (native && ["lark:", "feishu:"].includes(url.protocol))) ? url.href : "";
+      return url.protocol === "https:" && url.hostname && !url.username && !url.password ? url.href : "";
     } catch {
       return "";
     }
@@ -81,8 +80,8 @@
       aria-label="${esc(label)}" title="${esc(label)}">${icon(glyph)}</button>`;
     const button = (action, label, glyph, style = "ghost small") => `<button type="button" class="btn ${style}"
       data-profile-action="${action}">${icon(glyph)}${esc(label)}</button>`;
-    const link = (value, label, style = "profile-link", native = true, glyph = "") => {
-      const url = href(value, native);
+    const link = (value, label, style = "profile-link", glyph = "") => {
+      const url = href(value);
       return url && label ? `<a class="${style}" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${glyph ? icon(glyph) : ""}${esc(label)}</a>` : "";
     };
     const field = (title, value, controls = "") => value ? `<div class="profile-field"><dt>${esc(title)}</dt>
@@ -94,7 +93,7 @@
       p.status && `<span class="pill info">${esc(p.status)}</span>`,
       p.medal && `<span class="pill plain">${esc(p.medal)}</span>`,
     ].filter(Boolean).join("") : "";
-    const signatureLink = link(p.signature_url, p.signature_label, "profile-link", false);
+    const signatureLink = link(p.signature_url, p.signature_label);
     const signature = p.signature || signatureLink ? `<p class="profile-signature">${esc(p.signature || "")}${signatureLink ? " " + signatureLink : ""}</p>` : "";
     const fields = ready ? [
       field(tx("profile.department", "所属部门"), esc(p.department || "")),
@@ -110,7 +109,7 @@
     if (status === "error") body = `<p class="profile-error" role="status">${esc(tx("profile.error", "个人信息暂时无法加载"))}</p>`;
     const actions = [
       ready && p.dm_id && button("dm", tx("profile.dm", "打开私聊"), "message-circle", ""),
-      ready && link(p.open_url, tx("profile.openLark", "在飞书打开"), "btn ghost small", true, "external-link"),
+      ready && link(p.open_url, tx("profile.openLark", "在飞书打开"), "btn ghost small", "external-link"),
       status === "error" && button("retry", tx("profile.retry", "重试"), "refresh-cw"),
     ].filter(Boolean).join("");
     const note = copied ? tx("profile.copied", "已复制邮箱") : tx("profile.copyFailed", "无法复制邮箱");

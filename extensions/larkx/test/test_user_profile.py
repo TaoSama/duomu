@@ -146,7 +146,7 @@ class ProfileLayoutTest(unittest.TestCase):
                     field("Workforce Type", 1, {"text": {"default_val": "示例类型"}}),
                     field("Direct Manager", 2, {"title": {"default_val": "示例乙"}}),
                     field("Email", 1, {"text": "hidden@example.invalid"}, visible=False),
-                    field("Calendar", 2, {"link": "lark://client/calendar"}),
+                    field("Calendar", 2, {"link": "https://example.invalid/calendar"}),
                     {"key": "Department", "visible": True, "fieldValueType": 100,
                      "fieldVal": b'{"department_paths":[{"department_nodes":[{"name":"Sample Dept"}]}]}'},
                 ],
@@ -161,6 +161,26 @@ class ProfileLayoutTest(unittest.TestCase):
         self.assertEqual(profile["cover"], "https://example.invalid/cover")
         self.assertEqual([item["key"] for item in profile["links"]], ["calendar", "moments"])
         self.assertNotIn("email", profile)
+
+    def test_external_links_and_chat_actions_require_https(self):
+        for url in (
+            "lark://client/calendar", "feishu://client/chat", "javascript:alert(1)",
+            "http://example.invalid/calendar", "https://user:secret@example.invalid/calendar",
+            "https://example.invalid/a\nb", "https:example.invalid/calendar",
+            "https://example.invalid/calendar",
+        ):
+            with self.subTest(url=url):
+                profile = project_profile({"chatter": {"id": "41"}, "profile": {
+                    "fields": [{"key": "Calendar", "fieldValueType": 2, "visible": True,
+                                "strFieldVal": json.dumps({"link": url})}],
+                    "ctas": [{"enable": True, "ctaType": 10, "link": url}],
+                }}, "41", "zh-CN", lambda _: "", 0)
+                if url == "https://example.invalid/calendar":
+                    self.assertEqual(profile["links"][0]["url"], url)
+                    self.assertEqual(profile["open_url"], url)
+                else:
+                    self.assertNotIn("links", profile)
+                    self.assertNotIn("open_url", profile)
 
     def test_fetch_falls_back_and_old_fields_can_be_sparse(self):
         action = ProfileAction(SimpleNamespace(adapter=SimpleNamespace(client=None)))
