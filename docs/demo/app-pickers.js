@@ -42,13 +42,48 @@ duomuApp.register(function* (shared) {
     b.disabled = sel.disabled;
     b.hidden = sel.hidden;
     if (sel.title) b.title = sel.title;
-    if (sel.dataset.icon) {
-      const prefix = sel.dataset.title || sel.title;
+    const prefix = sel.getAttribute?.("aria-label") || sel.dataset.title || (sel.dataset.icon ? sel.title : "");
+    if (prefix) {
       const sep = globalThis.DuomuI18n?.isEn?.() ? ": " : "：";
-      if (prefix && label) b.setAttribute("aria-label", `${prefix}${sep}${label}`);
-      else if (prefix) b.setAttribute("aria-label", prefix);
-      else b.removeAttribute("aria-label");
+      b.setAttribute("aria-label", label ? `${prefix}${sep}${label}` : prefix);
+    } else {
+      b.removeAttribute("aria-label");
     }
+  }
+  let typeBuf = "", typeTimer = null, typeTarget = null;
+  function matchTypeahead(target, key, items, startIndex, labelOf) {
+    const ch = key.toLowerCase();
+    const repeat = typeTarget === target && typeBuf.length === 1 && typeBuf === ch;
+    typeBuf = typeTarget === target && !repeat ? typeBuf + ch : ch;
+    typeTarget = target;
+    clearTimeout(typeTimer);
+    typeTimer = setTimeout(() => { typeBuf = ""; typeTarget = null; }, 600);
+    typeTimer?.unref?.();
+    const n = items.length;
+    if (!n) return -1;
+    const search = (prefix, offset) => {
+      for (let k = 0; k < n; k++) {
+        const idx = (offset + k) % n;
+        if (labelOf(items[idx]).startsWith(prefix)) return idx;
+      }
+      return -1;
+    };
+    const from = startIndex >= 0 ? (repeat ? (startIndex + 1) % n : startIndex) : 0;
+    let found = search(typeBuf, from);
+    if (found < 0 && typeBuf.length > 1) {
+      typeBuf = ch;
+      found = search(ch, startIndex >= 0 ? (startIndex + 1) % n : 0);
+    }
+    return found;
+  }
+  function commitPickIndex(sel, index) {
+    if (sel.disabled || index < 0 || index >= sel.options.length || sel.options[index]?.disabled) return false;
+    if (sel.selectedIndex === index && !sel._allowReselect) return false;
+    sel.selectedIndex = index;
+    syncPick(sel);
+    sel.dispatchEvent(new Event("input", { bubbles: true }));
+    sel.dispatchEvent(new Event("change", { bubbles: true }));
+    return true;
   }
   function enhance(sel) {
     if (sel._pick || "native" in sel.dataset) return;
@@ -67,7 +102,18 @@ duomuApp.register(function* (shared) {
     sel.addEventListener("focus", () => b.focus({ preventScroll: true }));
     b.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); pickOpen === sel ? closePick() : openPick(sel); });
     b.addEventListener("keydown", (e) => {
-      if ((e.key === "ArrowDown" || e.key === "ArrowUp") && pickOpen !== sel) { e.preventDefault(); openPick(sel); }
+      if (pickOpen === sel || sel.disabled) return;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); openPick(sel); return; }
+      const enabled = [...sel.options].filter((o) => !o.disabled);
+      if (!enabled.length) return;
+      if (e.key === "Home") { e.preventDefault(); commitPickIndex(sel, enabled[0].index); }
+      else if (e.key === "End") { e.preventDefault(); commitPickIndex(sel, enabled[enabled.length - 1].index); }
+      else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && e.key !== " ") {
+        e.preventDefault();
+        const cur = enabled.findIndex((o) => o.index === sel.selectedIndex);
+        const found = matchTypeahead(b, e.key, enabled, cur, (o) => (o.textContent || "").trim().toLowerCase());
+        if (found >= 0) commitPickIndex(sel, enabled[found].index);
+      }
     });
     syncPick(sel);
   }
@@ -190,9 +236,26 @@ duomuApp.register(function* (shared) {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      items[0]?.focus();
+      items[0]?.scrollIntoView?.({ block: "nearest" });
+    } else if (e.key === "End") {
+      e.preventDefault();
+      items[items.length - 1]?.focus();
+      items[items.length - 1]?.scrollIntoView?.({ block: "nearest" });
     } else if (e.key === "ArrowLeft" && pickOpen?._group != null) { e.preventDefault(); openPick(pickOpen, null); }
     else if (e.key === "ArrowRight" && document.activeElement?.dataset.g !== undefined) { e.preventDefault(); document.activeElement.click(); }
-    else if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); closePick(true); }
+    else if (e.key === "Escape") { e.preventDefault(); closePick(true); }
+    else if (e.key === "Tab") { closePick(true); }
+    else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && e.key !== " ") {
+      e.preventDefault();
+      const found = matchTypeahead(pickPop, e.key, items, i, (it) => (it.querySelector(".pl > span")?.textContent || it.textContent || "").trim().toLowerCase());
+      if (found >= 0) {
+        items[found].focus();
+        items[found].scrollIntoView?.({ block: "nearest" });
+      }
+    }
   });
   pickBack.addEventListener("click", () => closePick());
   document.addEventListener("mousedown", (e) => {

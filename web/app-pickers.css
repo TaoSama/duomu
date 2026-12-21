@@ -58,7 +58,7 @@ select.picked { display: none; }
   animation: pick-in .12s ease-out;
 }
 @keyframes pick-in { from { opacity: 0; transform: translateY(-3px); } }
-.pick-pop .ph { padding: 6px 9px 4px; font-size: calc(var(--fs-tiny) + 0.5px); color: var(--t-meta); }
+.pick-pop .ph { padding: 6px 9px 4px; font-size: var(--fs-small); color: var(--t-meta); }
 .po {
   display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 9px; border: 0; border-radius: calc(6px * var(--round));
   background: transparent; color: var(--fg); text-align: left; font-size: var(--fs-meta); cursor: pointer; outline: none;
@@ -67,7 +67,7 @@ select.picked { display: none; }
 .po:disabled { opacity: .45; cursor: default; }
 .po .pl { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .po .pl > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.po small { font-size: calc(var(--fs-tiny) + 0.5px); color: var(--t-desc); }
+.po small { font-size: var(--fs-small); color: var(--t-desc); }
 .po .ck { width: 14px; height: 14px; flex: none; color: var(--fg); visibility: hidden; }
 .po.on .ck, .po .ck.pn { visibility: visible; }
 .po .ck.pn { color: var(--t-icon); }

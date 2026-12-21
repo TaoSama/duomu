@@ -23,6 +23,7 @@
     "fallback.down": ["下移备用 #{n}", "Move backup #{n} down"],
     "fallback.remove": ["删除备用 #{n}", "Remove backup #{n}"],
     "fallback.enable": ["启用备用 #{n}", "Enable backup #{n}"],
+    "fallback.slotField": ["备用 #{n} {field}", "Backup #{n} {field}"],
     "fallback.empty": ["未配置备用通道", "No backup channels"],
     "fallback.backoff": ["无重置时间退避", "Backoff without a reset time"],
     "fallback.backoffMinutes": ["{n} 分钟起（封顶 24h）", "From {n} min (up to 24h)"],

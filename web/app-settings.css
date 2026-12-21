@@ -437,7 +437,7 @@
 .fb-cooldown .fb-bar-text .dot { margin-top: 5.5px; }
 .fb-cooldown[hidden], .fb-list-head[hidden], .fb-empty[hidden], [data-fallback-primary-hint][hidden] { display: none; }
 .fb-list {
-  --fb-columns: minmax(46px, auto) minmax(122px, 1.15fr) minmax(108px, 1.12fr) minmax(114px, 1.18fr) minmax(76px, .78fr) minmax(96px, 1fr) auto;
+  --fb-columns: minmax(44px, auto) minmax(134px, 1.34fr) minmax(110px, 1.12fr) minmax(112px, 1.14fr) minmax(80px, .84fr) minmax(96px, 1.06fr) auto;
   min-width: 0; border: var(--bw) solid var(--line); border-radius: calc(10px * var(--round));
 }
 .fb-list-head, .fb-row {
@@ -459,8 +459,8 @@
 .fb-idx input[type=checkbox] { margin: 0; }
 .fb-cell > span { display: none; }
 .fb-cell :is(select, .pick) { width: 100%; min-width: 0; height: var(--input-h); }
-.fb-cell .pick { gap: 4px; padding: 0 7px 0 8px; }
-.fb-cell .pick .pv { gap: 5px; }
+.fb-cell .pick { gap: 4px; padding: 0 6px 0 8px; }
+.fb-cell .pick .pv { gap: 4px; }
 .fb-cell .pick .pi { width: 15px; height: 15px; }
 .fb-cell [data-slot-field="alias"] + .pick .pi { display: none; }
 .fb-status {
@@ -480,7 +480,7 @@
 .fb-ops .danger { color: var(--danger); }
 .fb-ops .danger:hover { background: color-mix(in srgb, var(--danger) 8%, var(--bg)); }
 .fb-empty { padding: 18px 12px; text-align: center; color: var(--t-empty); font-size: var(--fs-meta); }
-@container settings (max-width: 760px) {
+@container settings (max-width: 784px) {
   .fb-list-head { display: none; }
   .fb-row { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; padding: 12px; }
   .fb-row:first-child { border-top: 0; }
@@ -489,7 +489,6 @@
   .fb-ops { grid-row: 1; grid-column: 4; }
   .fb-cell > span { display: block; }
   .fb-cell .pick { padding: 0 8px 0 10px; gap: 6px; }
-  .fb-cell [data-slot-field="alias"] + .pick .pi { display: grid; }
 }
 @container settings (max-width: 680px) {
   .set-grid.three.fb-primary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -500,16 +499,16 @@
   .fb-ops { grid-row: auto; grid-column: 1 / -1; border-top: var(--bw) solid var(--line); padding-top: 6px; }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .router-settings :is(select, .pick, input:not([type=checkbox])), #router-failover-settings :is(.btn.small, select, .pick, .icon-btn, .fb-idx), .fb-head .check {
+  #settings-form .set-sec :is(select, .pick, input:not([type=checkbox])), #router-failover-settings :is(.btn.small, .icon-btn, .fb-idx), .fb-head .check {
     height: auto; min-height: 44px;
   }
-  .set-sec.router-settings .pick:not(.compact), .set-sec.router-settings .pick.compact, #router-failover-settings .pick { width: 100%; min-width: 0; justify-self: stretch; }
-  .set-sec.router-settings .pick.compact .pv { flex: 1; }
+  #settings-form .set-sec .pick:not(.compact), #settings-form .set-sec .pick.compact { width: 100%; min-width: 0; justify-self: stretch; }
+  #settings-form .set-sec .pick.compact .pv { flex: 1; }
   .fb-ops .icon-btn { width: 44px; height: 44px; }
   .fb-head { flex-wrap: wrap; gap: 6px 10px; }
   .fb-head-actions { margin-inline-start: auto; }
-  .router-settings > .set-grid.four, .set-grid.three.fb-primary, .fb-primary, .fb-policy { grid-template-columns: minmax(0, 1fr); }
-  .set-grid.three.fb-primary > :first-child { grid-column: auto; }
+  #settings-form .set-grid, #settings-form .set-grid.three, #settings-form .set-grid.four, .set-grid.three.fb-primary, .fb-primary, .fb-policy { grid-template-columns: minmax(0, 1fr); }
+  #settings-form .set-grid .span2, #settings-form .set-grid .span3, .set-grid.three.fb-primary > :first-child { grid-column: auto; }
   #settings-form .set-actions > .grow { display: none; }
   #settings-form .set-actions > .btn.small { flex: 1; min-height: 44px; }
   .fb-cooldown { flex-direction: column; align-items: stretch; gap: 10px; padding: 10px 12px; }
@@ -522,5 +521,4 @@
   .fb-ops { grid-column: 1 / -1; grid-row: auto; border-top: var(--bw) solid var(--line); padding-top: 8px; }
   .fb-cell > span { display: block; }
   .fb-cell .pick { padding: 0 8px 0 10px; gap: 6px; }
-  .fb-cell [data-slot-field="alias"] + .pick .pi { display: grid; }
 }

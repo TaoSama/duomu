@@ -50,7 +50,7 @@ duomuApp.register(function* (shared) {
       `<button type="button" class="icon-btn${danger ? " danger" : ""}" data-slot-action="${key}" aria-label="${label(key)}"${disabled ? " disabled" : ""}>${icon(ico)}</button>`;
     const computer = globalThis.DuomuI18n.t("set.computer");
     const field = (name, title, html) => `<label class="fb-cell"><span>${esc(title)}</span>
-      <select data-slot-field="${name}" data-title="${esc(title)}" aria-label="${esc(title)}">${html}</select></label>`;
+      <select data-slot-field="${name}" data-title="${esc(title)}" aria-label="${esc(t("slotField", { n: number, field: title }))}">${html}</select></label>`;
     return `<div class="fb-row${enabled ? "" : " off"}" data-slot-id="${esc(id)}" data-initial="${esc(JSON.stringify(slot))}">
       <label class="fb-idx"><input type="checkbox" data-slot-field="enabled" aria-label="${label("enable")}"${checked(enabled)}><span>#${number}</span></label>
       ${field("kind", "Agent", kindOpts(kind))}
@@ -91,6 +91,7 @@ duomuApp.register(function* (shared) {
   }
 
   const getSlot = (row, field) => row.querySelector(`[data-slot-field="${field}"]`);
+  const focusControl = (el) => (el?._pick || el)?.focus();
   function slotValues(row) {
     const initial = JSON.parse(row.dataset.initial);
     const kind = getSlot(row, "kind").value;
@@ -202,9 +203,12 @@ duomuApp.register(function* (shared) {
         button.setAttribute("aria-label", t(action, { n }));
         button.disabled = (action === "up" && index === 0) || (action === "down" && index === rows.length - 1);
       }
+      const fieldTitles = { kind: "Agent", alias: "Alias", machine: globalThis.DuomuI18n.t("set.computer"), retry: t("retries") };
       for (const name of ["kind", "alias", "machine", "retry"]) {
         const sel = getSlot(row, name);
-        if (sel?.selectedOptions?.[0]) sel.title = sel.selectedOptions[0].textContent || "";
+        if (!sel) continue;
+        sel.setAttribute("aria-label", t("slotField", { n, field: fieldTitles[name] }));
+        if (sel.selectedOptions?.[0]) sel.title = sel.selectedOptions[0].textContent || "";
         shared.syncPick?.(sel);
       }
       renderSlotStatus(row);
@@ -281,13 +285,14 @@ duomuApp.register(function* (shared) {
         }
         return;
       }
+      let focusTarget = null;
       if (action === "add") {
         const id = "fb_" + crypto.getRandomValues(new Uint32Array(2)).join("_");
         chain.insertAdjacentHTML("beforeend", slotHTML({ id, kind: form.router_kind.value === "codex" ? "claude" : "codex", enabled: true }, chain.children.length));
         const row = chain.lastElementChild;
         row.querySelectorAll("select").forEach((sel) => shared.enhance?.(sel));
         void refreshSlotAliases(row, true);
-        getSlot(row, "kind").focus();
+        focusTarget = getSlot(row, "kind");
       } else {
         const row = button.closest(".fb-row");
         if (action === "remove") {
@@ -295,13 +300,14 @@ duomuApp.register(function* (shared) {
           if (!await shared.ask({ title: t("remove", { n }), warn: true })) return;
           const next = row.nextElementSibling || row.previousElementSibling;
           row.remove();
-          (next ? getSlot(next, "kind") : section.querySelector('[data-slot-action="add"]')).focus();
+          focusTarget = next ? getSlot(next, "kind") : section.querySelector('[data-slot-action="add"]');
         }
         if (action === "up") chain.insertBefore(row, row.previousElementSibling);
         if (action === "down") chain.insertBefore(row.nextElementSibling, row);
-        if (action !== "remove") getSlot(row, "enabled").focus();
+        if (action !== "remove") focusTarget = getSlot(row, "enabled");
       }
       syncRows(section);
+      focusControl(focusTarget);
       form._updateSettingsActions();
     });
     syncRows(section);
