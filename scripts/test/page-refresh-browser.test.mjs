@@ -74,24 +74,26 @@ test("knowledge search keeps focus and waits for IME commit", { skip: !cdpEndpoi
   } finally { await browser.close(); }
 });
 
-test("inbox poll preserves visible conversation and unchanged row when another moves", { skip: !cdpEndpoint }, async () => {
+async function checkInboxPoll(options) {
   const browser = await connectBrowser();
   try {
-    const { context, page } = await openDemoPage(browser, { hash: "#/auto" });
+    const { context, page } = await openDemoPage(browser, { hash: "#/auto", ...options });
     try {
       await page.evaluate(() => {
-        window.reorderInbox = false;
+        window.holdInbox = false;
         const original = window.fetch;
-        window.fetch = (request, ...args) => {
+        window.fetch = async (request, ...args) => {
           if (new URL(request, location.href).pathname !== "/api/inbox") return original(request, ...args);
+          const reorder = window.holdInbox;
+          if (reorder) await new Promise((resolve) => { window.releaseInbox = resolve; });
           const convs = Array.from({ length: 60 }, (_, i) => ({
             id: "fixture-" + i, chat: "chat-" + i, name: "Group " + i, kind: "group", ext: "larkx",
-            preview: i === 59 && window.reorderInbox ? "updated preview" : "Preview",
-            unread: i === 59 && window.reorderInbox ? 3 : 0,
-            last_at: new Date(Date.UTC(2024, 0, i === 59 && window.reorderInbox ? 62 : 61 - i)).toISOString(),
+            preview: i === 59 && reorder ? "updated preview" : "Preview",
+            unread: i === 59 && reorder ? 3 : 0,
+            last_at: new Date(Date.UTC(2024, 0, i === 59 && reorder ? 62 : 61 - i)).toISOString(),
           }));
-          if (window.reorderInbox) convs.unshift(convs.pop());
-          return Promise.resolve(Response.json({ convs }));
+          if (reorder) convs.unshift(convs.pop());
+          return Response.json({ convs });
         };
         location.hash = "#/auto/inbox";
       });
@@ -101,25 +103,40 @@ test("inbox poll preserves visible conversation and unchanged row when another m
       const originalList = await list.elementHandle();
       const originalRow = await anchor.elementHandle();
       const originalChanged = await list.locator('[data-conv="fixture-59"]').elementHandle();
-      const offset = await originalRow.evaluate((el) => {
+      await page.evaluate(() => { window.holdInbox = true; });
+      await page.waitForFunction(() => !!window.releaseInbox);
+      const offset = await originalRow.evaluate(async (el) => {
         const scroller = el.closest(".inbox-list");
-        scroller.scrollTop += el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + 8;
+        const align = () => { scroller.scrollTop += el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + 8; };
+        const settle = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        // Mobile content-visibility resolves estimated heights when rows reach the viewport.
+        align();
+        await settle();
+        align();
+        await settle();
         return el.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
       });
       assert.ok(Math.abs(offset) < 14, "fixture must place the reading row at the top of the viewport");
-      await page.evaluate(() => { window.reorderInbox = true; });
+      await page.evaluate(() => { window.releaseInbox(); });
       await list.getByText("updated preview").waitFor({ state: "attached" });
       assert.equal(await originalList.evaluate((el) => el.isConnected), true);
       assert.equal(await originalRow.evaluate((el) => el.isConnected), true);
       assert.equal(await originalChanged.evaluate((el) => el.isConnected), false);
       assert.equal(await list.locator(".inbox-row").first().getAttribute("data-conv"), "fixture-59");
-      const nextOffset = await originalRow.evaluate((el) => el.getBoundingClientRect().top - el.closest(".inbox-list").getBoundingClientRect().top);
-      assert.ok(Math.abs(nextOffset - offset) <= 1);
+      const nextOffset = await originalRow.evaluate(async (el) => {
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return el.getBoundingClientRect().top - el.closest(".inbox-list").getBoundingClientRect().top;
+      });
+      assert.ok(Math.abs(nextOffset - offset) <= 1, `reading offset moved from ${offset} to ${nextOffset}`);
       await anchor.getByRole("button", { name: "Group 20" }).focus();
       assert.equal(await originalRow.evaluate((el) => el.contains(document.activeElement)), true);
     } finally { await context.close(); }
   } finally { await browser.close(); }
-});
+}
+
+test("inbox poll preserves the reading row and scroll on desktop", { skip: !cdpEndpoint }, () => checkInboxPoll({}));
+test("inbox poll preserves the reading row and scroll on mobile", { skip: !cdpEndpoint }, () =>
+  checkInboxPoll({ width: 390, height: 844, mobile: true }));
 
 test("draft typing coalesces IDB writes and updates unrelated tabs without a read", { skip: !cdpEndpoint }, async () => {
   const browser = await connectBrowser();

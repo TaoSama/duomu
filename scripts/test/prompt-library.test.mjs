@@ -364,6 +364,7 @@ test("switching shared composer drafts resets colon popover, placeholder guide b
     ["prompt-library-foot", promptFoot],
     ["prompt-live-preview", makeEl("div", "prompt-live-preview")],
     ["prompt-fill-hint", makeEl("p", "prompt-fill-hint")],
+    ["app", body],
     ["prompt-draft-notice", promptNotice],
   ]);
   const doc = {
@@ -431,9 +432,10 @@ test("switching shared composer drafts resets colon popover, placeholder guide b
       draftKey: (f, id, node) => `${f}:${node}:${id}`,
       emptyDraft: () => ({ text: "", reply: null, files: [], quotes: [], pastes: [] }),
       getDraft: async () => null,
-      writeDraft: async (_k, _s, _b, next) => next,
+      writeDraft: async (key, _session, _before, next) => ({ ...next, meta: { key, text: !!next.text } }),
       hasDraft: (r) => !!(r && r.text),
       draftMeta: (r) => r,
+      draftFilesDiffer: () => false,
       draftQuotesDiffer: () => false,
       draftPastesDiffer: () => false,
       init: async () => 1,
