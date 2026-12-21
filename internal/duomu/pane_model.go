@@ -516,8 +516,13 @@ func (h *Herdr) switchCodexModel(ctx context.Context, pane, model, effort string
 			if !enterRetried && time.Since(start) >= codexModelConfirmWait/2 &&
 				screenHasUnsentPrompt(nowPlain, cmd, "codex") && !screenAsks(nowPlain) {
 				enterRetried = true
-				if err := h.SendKeys(confirmCtx, pane, "enter"); isPaneChanged(err) || notFound(err) {
-					return "", "", err
+				if err := h.SendKeys(confirmCtx, pane, "enter"); err != nil {
+					if isPaneChanged(err) || notFound(err) {
+						return "", "", err
+					}
+					if confirmCtx.Err() != nil {
+						return "", "", unconfirmedErr()
+					}
 				}
 			}
 		}

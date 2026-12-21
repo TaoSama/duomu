@@ -231,32 +231,189 @@ func (s *Server) guardPane(ctx context.Context, pane string, want *paneTarget, e
 	}})
 }
 
-func (h *Herdr) paneWriteLock(pane string) *sync.RWMutex {
-	mu, _ := h.writeLocks.LoadOrStore(pane, &sync.RWMutex{})
-	return mu.(*sync.RWMutex)
+// paneRWLock is a FIFO reader/writer lock whose acquisition respects context
+// cancellation so writes with a deadline (such as Codex's /model confirmation
+// Enter retry) cannot block past ctx.Done() behind another caller's slow write.
+type paneRWLock struct {
+	mu      sync.Mutex
+	readers int
+	writer  bool
+	waiters []*paneLockWaiter
+}
+
+type paneLockWaiter struct {
+	exclusive bool
+	granted   bool
+	ready     chan struct{}
+}
+
+func (l *paneRWLock) rLock(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	l.mu.Lock()
+	if !l.writer && len(l.waiters) == 0 {
+		l.readers++
+		l.mu.Unlock()
+		return nil
+	}
+	w := &paneLockWaiter{exclusive: false, ready: make(chan struct{})}
+	l.waiters = append(l.waiters, w)
+	l.mu.Unlock()
+
+	select {
+	case <-w.ready:
+		if err := ctx.Err(); err != nil {
+			l.rUnlock()
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		l.mu.Lock()
+		if w.granted {
+			l.mu.Unlock()
+			l.rUnlock()
+			return ctx.Err()
+		}
+		l.removeWaiterLocked(w)
+		l.wakeLocked()
+		l.mu.Unlock()
+		return ctx.Err()
+	}
+}
+
+func (l *paneRWLock) lock(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	l.mu.Lock()
+	if !l.writer && l.readers == 0 && len(l.waiters) == 0 {
+		l.writer = true
+		l.mu.Unlock()
+		return nil
+	}
+	w := &paneLockWaiter{exclusive: true, ready: make(chan struct{})}
+	l.waiters = append(l.waiters, w)
+	l.mu.Unlock()
+
+	select {
+	case <-w.ready:
+		if err := ctx.Err(); err != nil {
+			l.unlock()
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		l.mu.Lock()
+		if w.granted {
+			l.mu.Unlock()
+			l.unlock()
+			return ctx.Err()
+		}
+		l.removeWaiterLocked(w)
+		l.wakeLocked()
+		l.mu.Unlock()
+		return ctx.Err()
+	}
+}
+
+func (l *paneRWLock) rUnlock() {
+	l.mu.Lock()
+	l.readers--
+	if l.readers == 0 {
+		l.wakeLocked()
+	}
+	l.mu.Unlock()
+}
+
+func (l *paneRWLock) unlock() {
+	l.mu.Lock()
+	l.writer = false
+	l.wakeLocked()
+	l.mu.Unlock()
+}
+
+func (l *paneRWLock) removeWaiterLocked(target *paneLockWaiter) {
+	for i, w := range l.waiters {
+		if w == target {
+			copy(l.waiters[i:], l.waiters[i+1:])
+			l.waiters[len(l.waiters)-1] = nil
+			l.waiters = l.waiters[:len(l.waiters)-1]
+			return
+		}
+	}
+}
+
+func (l *paneRWLock) wakeLocked() {
+	if l.writer || len(l.waiters) == 0 {
+		return
+	}
+	if l.waiters[0].exclusive {
+		if l.readers > 0 {
+			return
+		}
+		w := l.waiters[0]
+		copy(l.waiters, l.waiters[1:])
+		l.waiters[len(l.waiters)-1] = nil
+		l.waiters = l.waiters[:len(l.waiters)-1]
+		l.writer = true
+		w.granted = true
+		close(w.ready)
+		return
+	}
+	n := 0
+	for n < len(l.waiters) && !l.waiters[n].exclusive {
+		w := l.waiters[n]
+		l.readers++
+		w.granted = true
+		close(w.ready)
+		l.waiters[n] = nil
+		n++
+	}
+	copy(l.waiters, l.waiters[n:])
+	for i := len(l.waiters) - n; i < len(l.waiters); i++ {
+		l.waiters[i] = nil
+	}
+	l.waiters = l.waiters[:len(l.waiters)-n]
+}
+
+func (h *Herdr) paneWriteLock(pane string) *paneRWLock {
+	mu, _ := h.writeLocks.LoadOrStore(pane, &paneRWLock{})
+	return mu.(*paneRWLock)
 }
 
 // writePane is the one way Collie writes to a pane. A checked write holds
 // the pane's lock alone across its target check and its write, so no other
 // writer (a page, the Router, a close) can switch the pane between them;
 // unchecked writes share the lock and run as they always have. The lock is
-// held for one herdr call, never across Prompt's read-back.
+// held for one herdr call, never across Prompt's read-back, and waiting for
+// the lock stops promptly if ctx is cancelled.
 func (h *Herdr) writePane(ctx context.Context, pane string, write func() error) error {
 	if pane == "" {
 		return write()
 	}
 	mu := h.paneWriteLock(pane)
 	if !guardsPane(ctx, pane) {
-		mu.RLock()
-		defer mu.RUnlock()
+		if err := mu.rLock(ctx); err != nil {
+			return err
+		}
+		defer mu.rUnlock()
 		if err := h.refuseBareShell(ctx, pane); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		return write()
 	}
-	mu.Lock()
-	defer mu.Unlock()
+	if err := mu.lock(ctx); err != nil {
+		return err
+	}
+	defer mu.unlock()
 	if err := ctx.Value(paneGuardKey{}).(*paneGuard).check(ctx); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	return write()

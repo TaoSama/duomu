@@ -60,14 +60,15 @@ type sessionPREntry struct {
 }
 
 type sessionGitCache struct {
-	mu       sync.Mutex
-	dirs     map[string]sessionGitDirEntry
-	scans    map[string]bool
-	queue    []string
-	workers  int
-	pulls    map[sessionPRKey]sessionPREntry
-	fetching bool
-	retryAt  time.Time
+	mu           sync.Mutex
+	dirs         map[string]sessionGitDirEntry
+	scans        map[string]bool
+	queue        []string
+	workers      int
+	pulls        map[sessionPRKey]sessionPREntry
+	enrichCursor map[sessionPRKey]int
+	fetching     bool
+	retryAt      time.Time
 }
 
 const (
@@ -264,10 +265,28 @@ func (s *Server) refreshSessionPRs(key sessionPRKey) {
 		return
 	}
 	ttl := sessionPRTTL
-	if partialErr {
+	if partialErr || hasStalePR(pulls) {
 		ttl = sessionPRRetry
 	}
 	cacheSessionGit(&c.pulls, key, sessionPREntry{pulls, now.Add(ttl)})
+}
+
+func hasStalePR(pulls []sessionPR) bool {
+	for i := range pulls {
+		if pulls[i].CI != nil && pulls[i].CI.Stale {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) nextSessionPREnrichCursor(key sessionPRKey) int {
+	c := &s.sessionGit
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cur := c.enrichCursor[key]
+	cacheSessionGit(&c.enrichCursor, key, cur+1)
+	return cur
 }
 
 func (s *Server) querySessionPRs(ctx context.Context, key sessionPRKey) ([]sessionPR, error) {
@@ -403,26 +422,68 @@ func (s *Server) querySessionPRsWithPrev(ctx context.Context, key sessionPRKey, 
 		cands = append(cands, cand)
 	}
 
-	// Pick active (open/draft) PRs first, then remaining uncached PRs up to
-	// sessionPRDetailLimit, and enrich them with bounded concurrency.
-	var toEnrich []int
-	selected := make([]bool, len(cands))
-	for pass := 0; pass < 2 && len(toEnrich) < sessionPRDetailLimit; pass++ {
-		for i := range cands {
-			if len(toEnrich) >= sessionPRDetailLimit {
-				break
+	// Partition non-reused candidates with a headSHA so active PRs still get
+	// priority while stale/incomplete terminal PRs receive a rotating recovery
+	// slot within sessionPRDetailLimit and cannot be starved indefinitely.
+	var inactiveStale, activeNeeds, activeFresh, inactiveOther []int
+	for i := range cands {
+		if cands[i].reused || cands[i].headSHA == "" {
+			continue
+		}
+		active := cands[i].pr.State == "open" || cands[i].pr.State == "draft"
+		freshPrev := cands[i].hasPrev &&
+			cands[i].prev.headSHA == cands[i].headSHA &&
+			cands[i].prev.diffKnown && cands[i].prev.diffSHA == cands[i].headSHA &&
+			cands[i].prev.ciComplete &&
+			(cands[i].prev.CI == nil || !cands[i].prev.CI.Stale)
+		if active {
+			if freshPrev {
+				activeFresh = append(activeFresh, i)
+			} else {
+				activeNeeds = append(activeNeeds, i)
 			}
-			if cands[i].reused || cands[i].headSHA == "" {
-				continue
+		} else {
+			if cands[i].hasPrev && !freshPrev {
+				inactiveStale = append(inactiveStale, i)
+			} else {
+				inactiveOther = append(inactiveOther, i)
 			}
-			active := cands[i].pr.State == "open" || cands[i].pr.State == "draft"
-			if (pass == 0) != active {
-				continue
-			}
-			selected[i] = true
-			toEnrich = append(toEnrich, i)
 		}
 	}
+
+	totalEligible := len(inactiveStale) + len(activeNeeds) + len(activeFresh) + len(inactiveOther)
+	cursor := 0
+	if totalEligible > sessionPRDetailLimit {
+		cursor = s.nextSessionPREnrichCursor(key)
+	}
+	var toEnrich []int
+	selected := make([]bool, len(cands))
+	pick := func(idx int) {
+		if selected[idx] || len(toEnrich) >= sessionPRDetailLimit {
+			return
+		}
+		selected[idx] = true
+		toEnrich = append(toEnrich, idx)
+	}
+	pickRotated := func(bucket []int, max int) {
+		n := len(bucket)
+		if n == 0 || max <= 0 {
+			return
+		}
+		start := cursor % n
+		for k := 0; k < n && k < max && len(toEnrich) < sessionPRDetailLimit; k++ {
+			pick(bucket[(start+k)%n])
+		}
+	}
+	// Reserve one rotating slot for stale/incomplete terminal PRs so active PRs
+	// cannot starve them; once recovered, terminal PRs are reused for free.
+	if len(inactiveStale) > 0 && sessionPRDetailLimit > 1 {
+		pickRotated(inactiveStale, 1)
+	}
+	pickRotated(activeNeeds, sessionPRDetailLimit)
+	pickRotated(inactiveStale, sessionPRDetailLimit)
+	pickRotated(activeFresh, sessionPRDetailLimit)
+	pickRotated(inactiveOther, sessionPRDetailLimit)
 
 	// Preserve cached diff/CI on any non-selected PR so it does not silently
 	// reset to +0 -0 / empty CI when many PRs exist.
@@ -550,10 +611,11 @@ func (s *Server) enrichSessionPR(ctx context.Context, sem chan struct{}, repo st
 	if needDetail {
 		if detailErr == nil {
 			detailSHA := strings.TrimSpace(detail.Head.SHA)
-			if headSHA != "" && detailSHA != "" && detailSHA != headSHA {
-				// Detail came from a different commit than the list/CI snapshot
-				// (concurrent push or cached response). Keep the last confirmed
-				// diff snapshot and retry until list and detail agree on headSHA.
+			if headSHA != "" && detailSHA != headSHA {
+				// When the list already gave a head SHA, require the detail
+				// response to echo the exact same non-empty SHA before trusting
+				// its diff counts (guards against concurrent pushes, stale
+				// caches, or partial responses missing head.sha).
 				hadErr = true
 				if prev != nil && prev.diffKnown {
 					pr.Additions = prev.Additions
@@ -569,11 +631,7 @@ func (s *Server) enrichSessionPR(ctx context.Context, sem chan struct{}, repo st
 					headSHA = detailSHA
 					pr.headSHA = headSHA
 				}
-				if detailSHA != "" {
-					pr.diffSHA = detailSHA
-				} else {
-					pr.diffSHA = headSHA
-				}
+				pr.diffSHA = detailSHA
 			}
 		} else {
 			hadErr = true

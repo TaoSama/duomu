@@ -3,6 +3,7 @@ package duomu
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -319,6 +320,89 @@ func TestConcurrentCheckedWritesNeverCrossSessions(t *testing.T) {
 	wg.Wait()
 	if len(violations) != 0 {
 		t.Fatalf("checked writes crossed sessions: %v", violations)
+	}
+}
+
+func TestPaneWriteLockRespectsContextCancelAndWakesQueuedReaders(t *testing.T) {
+	h := &Herdr{}
+	const pane = "w1:p1"
+
+	// 1. Hold shared lock with R1, queue exclusive writer W1 with short timeout,
+	// and queue shared reader R2 behind W1. When W1's context expires, W1 must
+	// return context.DeadlineExceeded promptly without running check/write, AND
+	// R2 must immediately acquire the shared lock while R1 is still held.
+	r1Held := make(chan struct{})
+	releaseR1 := make(chan struct{})
+	r1Done := make(chan error, 1)
+	go func() {
+		r1Done <- h.writePane(t.Context(), pane, func() error {
+			close(r1Held)
+			<-releaseR1
+			return nil
+		})
+	}()
+	<-r1Held
+
+	w1Ran := false
+	w1Ctx, w1Cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer w1Cancel()
+	w1Ctx = context.WithValue(w1Ctx, paneGuardKey{}, &paneGuard{
+		pane: pane,
+		check: func(context.Context) error {
+			w1Ran = true
+			return nil
+		},
+	})
+	w1Done := make(chan error, 1)
+	w1Start := time.Now()
+	go func() {
+		w1Done <- h.writePane(w1Ctx, pane, func() error {
+			w1Ran = true
+			return nil
+		})
+	}()
+
+	time.Sleep(15 * time.Millisecond)
+	r2Done := make(chan error, 1)
+	go func() {
+		r2Done <- h.writePane(t.Context(), pane, func() error { return nil })
+	}()
+
+	var w1Err error
+	select {
+	case w1Err = <-w1Done:
+	case <-time.After(300 * time.Millisecond):
+		close(releaseR1)
+		<-w1Done
+		<-r2Done
+		<-r1Done
+		t.Fatal("cancelled writer blocked on pane lock past 50ms deadline")
+	}
+	w1Elapsed := time.Since(w1Start)
+	if !errors.Is(w1Err, context.DeadlineExceeded) {
+		t.Fatalf("cancelled writer err = %v, want DeadlineExceeded", w1Err)
+	}
+	if w1Ran {
+		t.Fatalf("cancelled writer executed check/write after deadline")
+	}
+	if w1Elapsed >= 250*time.Millisecond {
+		t.Fatalf("cancelled writer waited %v instead of cancelling at ~50ms", w1Elapsed)
+	}
+
+	// R2 must unblock even though R1 has not released yet!
+	select {
+	case err := <-r2Done:
+		if err != nil {
+			t.Fatalf("queued reader R2 failed: %v", err)
+		}
+	case <-time.After(300 * time.Millisecond):
+		close(releaseR1)
+		t.Fatal("queued reader R2 remained stuck after queued writer W1 cancelled")
+	}
+
+	close(releaseR1)
+	if err := <-r1Done; err != nil {
+		t.Fatalf("R1 failed: %v", err)
 	}
 }
 

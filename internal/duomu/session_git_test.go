@@ -836,3 +836,233 @@ esac
 		}
 	})
 }
+
+func TestSessionPRsR3Regressions_StaleTerminalRecoveryNotStarvedAndMissingDetailSHANotReusable(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	modeFile := filepath.Join(bin, "mode")
+	logFile := filepath.Join(bin, "gh.log")
+	t.Setenv("SESSION_GIT_R3_MODE", modeFile)
+	t.Setenv("SESSION_GIT_R3_LOG", logFile)
+
+	script := `#!/bin/sh
+mode=$(cat "$SESSION_GIT_R3_MODE" 2>/dev/null || echo "")
+endpoint=""
+for a in "$@"; do
+  case "$a" in
+    repos/*) endpoint="$a" ;;
+  esac
+done
+printf '%s:%s\n' "$mode" "$endpoint" >> "$SESSION_GIT_R3_LOG"
+case "$mode:$endpoint" in
+  seed_closed:repos/project/repo/pulls)
+    echo '[{"number":50,"html_url":"https://github.com/project/repo/pull/50","state":"closed","title":"Closed 50","head":{"sha":"sha50","ref":"feat/r3","repo":{"full_name":"example/fork"}}}]'
+    ;;
+  seed_two_closed:repos/project/repo/pulls)
+    echo '[{"number":49,"html_url":"https://github.com/project/repo/pull/49","state":"closed","title":"Closed 49","head":{"sha":"sha49","ref":"feat/r3","repo":{"full_name":"example/fork"}}},{"number":50,"html_url":"https://github.com/project/repo/pull/50","state":"closed","title":"Closed 50","head":{"sha":"sha50","ref":"feat/r3","repo":{"full_name":"example/fork"}}}]'
+    ;;
+  list_fail:repos/project/repo/pulls)
+    echo "github 502" >&2; exit 1
+    ;;
+  four_open_plus_closed:repos/project/repo/pulls)
+    echo '[{"number":51,"html_url":"https://github.com/project/repo/pull/51","state":"open","title":"Open 51","head":{"sha":"sha51","ref":"feat/r3","repo":{"full_name":"example/fork"}}},{"number":52,"html_url":"https://github.com/project/repo/pull/52","state":"open","title":"Open 52","head":{"sha":"sha52","ref":"feat/r3","repo":{"full_name":"example/fork"}}},{"number":53,"html_url":"https://github.com/project/repo/pull/53","state":"open","title":"Open 53","head":{"sha":"sha53","ref":"feat/r3","repo":{"full_name":"example/fork"}}},{"number":54,"html_url":"https://github.com/project/repo/pull/54","state":"open","title":"Open 54","head":{"sha":"sha54","ref":"feat/r3","repo":{"full_name":"example/fork"}}},{"number":50,"html_url":"https://github.com/project/repo/pull/50","state":"closed","title":"Closed 50","head":{"sha":"sha50","ref":"feat/r3","repo":{"full_name":"example/fork"}}}]'
+    ;;
+  churn1:repos/project/repo/pulls)
+    echo '[{"number":51,"html_url":"https://github.com/project/repo/pull/51","state":"open","title":"Open 51","head":{"sha":"sha51a","ref":"feat/r3","repo":{"full_name":"example/fork"}}},{"number":52,"html_url":"https://github.com/project/repo/pull/52","state":"open","title":"Open 52","head":{"sha":"sha52a","ref":"feat/r3","repo":{"full_name":"example/fork"}}},{"number":53,"html_url":"https://github.com/project/repo/pull/53","state":"open","title":"Open 53","head":{"sha":"sha53a","ref":"feat/r3","repo":{"full_name":"example/fork"}}},{"number":54,"html_url":"https://github.com/project/repo/pull/54","state":"open","title":"Open 54","head":{"sha":"sha54a","ref":"feat/r3","repo":{"full_name":"example/fork"}}},{"number":49,"html_url":"https://github.com/project/repo/pull/49","state":"closed","title":"Closed 49","head":{"sha":"sha49","ref":"feat/r3","repo":{"full_name":"example/fork"}}},{"number":50,"html_url":"https://github.com/project/repo/pull/50","state":"closed","title":"Closed 50","head":{"sha":"sha50","ref":"feat/r3","repo":{"full_name":"example/fork"}}}]'
+    ;;
+  churn2:repos/project/repo/pulls)
+    echo '[{"number":51,"html_url":"https://github.com/project/repo/pull/51","state":"open","title":"Open 51","head":{"sha":"sha51b","ref":"feat/r3","repo":{"full_name":"example/fork"}}},{"number":52,"html_url":"https://github.com/project/repo/pull/52","state":"open","title":"Open 52","head":{"sha":"sha52b","ref":"feat/r3","repo":{"full_name":"example/fork"}}},{"number":53,"html_url":"https://github.com/project/repo/pull/53","state":"open","title":"Open 53","head":{"sha":"sha53b","ref":"feat/r3","repo":{"full_name":"example/fork"}}},{"number":54,"html_url":"https://github.com/project/repo/pull/54","state":"open","title":"Open 54","head":{"sha":"sha54b","ref":"feat/r3","repo":{"full_name":"example/fork"}}},{"number":49,"html_url":"https://github.com/project/repo/pull/49","state":"closed","title":"Closed 49","head":{"sha":"sha49","ref":"feat/r3","repo":{"full_name":"example/fork"}}},{"number":50,"html_url":"https://github.com/project/repo/pull/50","state":"closed","title":"Closed 50","head":{"sha":"sha50","ref":"feat/r3","repo":{"full_name":"example/fork"}}}]'
+    ;;
+
+  shaA_seed:repos/project/repo/pulls)
+    echo '[{"number":61,"html_url":"https://github.com/project/repo/pull/61","state":"open","title":"PR 61","head":{"sha":"shaA","ref":"feat/r3","repo":{"full_name":"example/fork"}}}]'
+    ;;
+  shaA_seed:repos/project/repo/pulls/61)
+    echo '{"number":61,"additions":100,"deletions":10,"head":{"sha":"shaA"}}'
+    ;;
+  shaB_missing_detail_sha:repos/project/repo/pulls)
+    echo '[{"number":61,"html_url":"https://github.com/project/repo/pull/61","state":"closed","merged_at":"2026-12-21T00:00:00Z","title":"PR 61","head":{"sha":"shaB","ref":"feat/r3","repo":{"full_name":"example/fork"}}}]'
+    ;;
+  shaB_missing_detail_sha:repos/project/repo/pulls/61)
+    echo '{"number":61,"additions":140,"deletions":22}'
+    ;;
+  shaB_exact_detail_sha:repos/project/repo/pulls)
+    echo '[{"number":61,"html_url":"https://github.com/project/repo/pull/61","state":"closed","merged_at":"2026-12-21T00:00:00Z","title":"PR 61","head":{"sha":"shaB","ref":"feat/r3","repo":{"full_name":"example/fork"}}}]'
+    ;;
+  shaB_exact_detail_sha:repos/project/repo/pulls/61)
+    echo '{"number":61,"additions":120,"deletions":15,"head":{"sha":"shaB"}}'
+    ;;
+
+  *:repos/project/repo/pulls/*)
+    num="${endpoint##*/}"
+    sha="sha${num}"
+    case "$mode:$num" in
+      churn1:51|churn1:52|churn1:53|churn1:54) sha="sha${num}a" ;;
+      churn2:51|churn2:52|churn2:53|churn2:54) sha="sha${num}b" ;;
+    esac
+    echo "{\"number\":$num,\"additions\":${num},\"deletions\":5,\"head\":{\"sha\":\"$sha\"}}"
+    ;;
+  *:repos/project/repo/commits/*/check-runs)
+    echo '{"check_runs":[{"status":"completed","conclusion":"success"}]}'
+    ;;
+  *:repos/project/repo/commits/*/status)
+    echo '{"statuses":[{"state":"success"}]}'
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	setMode := func(m string) {
+		if err := os.WriteFile(modeFile, []byte(m), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	key := sessionPRKey{"example/fork", "project/repo", "feat/r3"}
+
+	// R3 P1-1: Stale closed PR must recover even when 4 open PRs compete for
+	// sessionPRDetailLimit slots, and once recovered must be reused without refetching.
+	t.Run("R3-P1-1_stale_closed_pr_recovers_despite_four_active_prs", func(t *testing.T) {
+		dir := t.TempDir()
+		s := &Server{}
+		s.sessionGit.dirs = map[string]sessionGitDirEntry{
+			dir: {&sessionGit{Branch: key.branch, Worktree: "checkout"}, []sessionPRKey{key}, time.Now().Add(time.Hour)},
+		}
+
+		// 1. Cache closed PR #50 with fresh ok 2/2.
+		setMode("seed_closed")
+		s.deliveryGitHubCache.entries = nil
+		s.refreshSessionPRs(key)
+		seeded := s.sessionGitAt(dir)
+		if seeded == nil || len(seeded.Pulls) != 1 || seeded.Pulls[0].CI == nil || seeded.Pulls[0].CI.Stale || !seeded.Pulls[0].ciComplete {
+			t.Fatalf("seed closed PR failed: %+v", seeded)
+		}
+
+		// 2. Outer list failure marks closed PR #50 stale and revokes ciComplete.
+		setMode("list_fail")
+		s.deliveryGitHubCache.entries = nil
+		s.refreshSessionPRs(key)
+		staleSnap := s.sessionGitAt(dir)
+		if staleSnap == nil || len(staleSnap.Pulls) != 1 || !staleSnap.Pulls[0].CI.Stale || staleSnap.Pulls[0].ciComplete {
+			t.Fatalf("expected stale closed PR after list_fail: %+v", staleSnap)
+		}
+
+		// 3. List recovers with 4 open PRs (#51-#54) + closed PR #50.
+		// Within 3 successful refreshes, ALL 4 open PRs AND closed PR #50 must be fresh,
+		// and on round 3 closed PR #50 should be reused with zero detail/CI refetches.
+		setMode("four_open_plus_closed")
+		for round := 1; round <= 3; round++ {
+			if round == 3 {
+				if err := os.WriteFile(logFile, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.deliveryGitHubCache.entries = nil
+			s.refreshSessionPRs(key)
+		}
+		got := s.sessionGitAt(dir)
+		if got == nil || len(got.Pulls) != 5 {
+			t.Fatalf("expected 5 PRs after recovery, got %+v", got)
+		}
+		byNum := map[int]sessionPR{}
+		for _, pr := range got.Pulls {
+			byNum[pr.Number] = pr
+		}
+		closedPR := byNum[50]
+		if closedPR.CI == nil || closedPR.CI.State != "ok" || closedPR.CI.Stale || !closedPR.ciComplete {
+			t.Fatalf("R3 P1-1: closed PR #50 stayed starved/stale after 3 refreshes: %+v ci=%+v", closedPR, closedPR.CI)
+		}
+		for _, num := range []int{51, 52, 53, 54} {
+			pr := byNum[num]
+			if pr.CI == nil || pr.CI.State != "ok" || pr.CI.Stale || !pr.ciComplete {
+				t.Fatalf("R3 P1-1: active PR #%d not fresh after recovery: %+v ci=%+v", num, pr, pr.CI)
+			}
+		}
+		logBytes, err := os.ReadFile(logFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(logBytes), "pulls/50") || strings.Contains(string(logBytes), "sha50/") {
+			t.Fatalf("R3 P1-1: recovered closed PR #50 was not reused on round 3:\n%s", string(logBytes))
+		}
+	})
+
+	// R3 P1-1 (harder rotation case): 4 active PRs changing SHA every round +
+	// 2 stale closed PRs (#49, #50) must still rotate and recover both closed PRs.
+	t.Run("R3-P1-1_rotating_recovery_with_churning_active_prs", func(t *testing.T) {
+		dir := t.TempDir()
+		s := &Server{}
+		s.sessionGit.dirs = map[string]sessionGitDirEntry{
+			dir: {&sessionGit{Branch: key.branch, Worktree: "checkout"}, []sessionPRKey{key}, time.Now().Add(time.Hour)},
+		}
+
+		setMode("seed_two_closed")
+		s.deliveryGitHubCache.entries = nil
+		s.refreshSessionPRs(key)
+
+		setMode("list_fail")
+		s.deliveryGitHubCache.entries = nil
+		s.refreshSessionPRs(key)
+
+		for _, mode := range []string{"churn1", "churn2"} {
+			setMode(mode)
+			s.deliveryGitHubCache.entries = nil
+			s.refreshSessionPRs(key)
+		}
+		got := s.sessionGitAt(dir)
+		byNum := map[int]sessionPR{}
+		for _, pr := range got.Pulls {
+			byNum[pr.Number] = pr
+		}
+		for _, num := range []int{49, 50} {
+			pr := byNum[num]
+			if pr.CI == nil || pr.CI.Stale || !pr.ciComplete {
+				t.Fatalf("R3 P1-1: stale closed PR #%d starved under churning active PRs: %+v ci=%+v", num, pr, pr.CI)
+			}
+		}
+	})
+
+	// R3 P1-2: Detail response missing head.sha (empty string) when list has shaB
+	// must NOT attribute +140 -22 to shaB or allow terminal reuse for shaB.
+	t.Run("R3-P1-2_detail_missing_sha_not_cached_or_reusable", func(t *testing.T) {
+		s := &Server{}
+		setMode("shaA_seed")
+		s.deliveryGitHubCache.entries = nil
+		prev, partial0, err := s.querySessionPRsWithPrev(t.Context(), key, nil)
+		if err != nil || partial0 || len(prev) != 1 || prev[0].diffSHA != "shaA" {
+			t.Fatalf("seed shaA = (%+v, partial=%v, err=%v)", prev, partial0, err)
+		}
+
+		setMode("shaB_missing_detail_sha")
+		s.deliveryGitHubCache.entries = nil
+		missing, partial1, err := s.querySessionPRsWithPrev(t.Context(), key, prev)
+		if err != nil || len(missing) != 1 {
+			t.Fatalf("missing detail sha query = (%+v, partial=%v, err=%v)", missing, partial1, err)
+		}
+		if !partial1 {
+			t.Fatalf("R3 P1-2: expected partialErr=true when detail omits head.sha for list shaB")
+		}
+		if missing[0].diffSHA == "shaB" || canReuseTerminalPR(missing[0], "merged", "shaB") {
+			t.Fatalf("R3 P1-2: empty detail head.sha was attributed to shaB / marked reusable: pr=%+v reusable=%v",
+				missing[0], canReuseTerminalPR(missing[0], "merged", "shaB"))
+		}
+		if missing[0].Additions != 100 || missing[0].Deletions != 10 || missing[0].diffSHA != "shaA" {
+			t.Fatalf("R3 P1-2: expected preserved shaA diff (+100 -10), got +%d -%d diffSHA=%q",
+				missing[0].Additions, missing[0].Deletions, missing[0].diffSHA)
+		}
+
+		setMode("shaB_exact_detail_sha")
+		s.deliveryGitHubCache.entries = nil
+		exact, partial2, err := s.querySessionPRsWithPrev(t.Context(), key, missing)
+		if err != nil || partial2 || len(exact) != 1 {
+			t.Fatalf("exact detail sha query = (%+v, partial=%v, err=%v)", exact, partial2, err)
+		}
+		if exact[0].Additions != 120 || exact[0].Deletions != 15 || exact[0].diffSHA != "shaB" || !canReuseTerminalPR(exact[0], "merged", "shaB") {
+			t.Fatalf("R3 P1-2: expected confirmed shaB diff (+120 -15) & reusable, got %+v", exact[0])
+		}
+	})
+}

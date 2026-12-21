@@ -91,7 +91,6 @@ type Herdr struct {
 	// human switched models inside the agent.
 	runs          map[string][2]string
 	runSwitchedAt map[string][2]time.Time // pane id → [model, effort] explicit in-session switch times
-	saveRuns      func(map[string][2]string)
 	saveRunsState func(map[string][2]string, map[string][2]time.Time)
 
 	asks       map[string]askCheck      // pane → recent status from a dialog screen
@@ -101,7 +100,7 @@ type Herdr struct {
 	unfolded   map[string]time.Time     // pane → when Codex's queued question was last opened
 	nowFn      func() time.Time         // test clock; nil uses time.Now
 
-	writeLocks sync.Map // pane → *sync.RWMutex: checked writes hold it alone, others share it (writePane)
+	writeLocks sync.Map // pane → *paneRWLock: checked writes hold it alone, others share it (writePane)
 
 	listWake paneWake               // the state streams, woken when a node's lists change
 	listVer  map[string]listVersion // machine -> newest pane.list version used for named pruning
@@ -184,16 +183,6 @@ func (h *Herdr) Remember(pane, name string) {
 	h.bumpNameRevLocked(name)
 	h.persistNamesLocked()
 	h.mu.Unlock()
-}
-
-// LoadRuns restores the recorded launch models and sets how to persist them.
-func (h *Herdr) LoadRuns(m map[string][2]string, save func(map[string][2]string)) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for k, v := range m {
-		h.runs[k] = v
-	}
-	h.saveRuns = save
 }
 
 // LoadRunsWithSwitches restores both launch/current runs and per-field explicit
@@ -318,28 +307,20 @@ func (h *Herdr) pruneRuns(alive map[string]bool, listed func(machine string) boo
 }
 
 func (h *Herdr) persistRunsLocked() {
-	if h.saveRunsState != nil {
-		runsCp := make(map[string][2]string, len(h.runs))
-		for k, v := range h.runs {
-			runsCp[k] = v
-		}
-		swCp := make(map[string][2]time.Time, len(h.runSwitchedAt))
-		for k, v := range h.runSwitchedAt {
-			if !v[0].IsZero() || !v[1].IsZero() {
-				swCp[k] = v
-			}
-		}
-		h.saveRunsState(runsCp, swCp)
+	if h.saveRunsState == nil {
 		return
 	}
-	if h.saveRuns == nil {
-		return
-	}
-	cp := make(map[string][2]string, len(h.runs))
+	runsCp := make(map[string][2]string, len(h.runs))
 	for k, v := range h.runs {
-		cp[k] = v
+		runsCp[k] = v
 	}
-	h.saveRuns(cp)
+	swCp := make(map[string][2]time.Time, len(h.runSwitchedAt))
+	for k, v := range h.runSwitchedAt {
+		if !v[0].IsZero() || !v[1].IsZero() {
+			swCp[k] = v
+		}
+	}
+	h.saveRunsState(runsCp, swCp)
 }
 
 func (h *Herdr) persistNamesLocked() {

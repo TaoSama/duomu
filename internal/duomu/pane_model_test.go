@@ -1464,3 +1464,83 @@ func TestCodexModelSwitchRequiresExplicitEffortReceiptSupportsCatalogEffortsAndB
 		}
 	})
 }
+
+func TestCodexModelSwitchEnterRetryRespectsConfirmDeadlineUnderPaneLock(t *testing.T) {
+	prevWait, prevPoll := codexModelConfirmWait, codexModelPollInterval
+	codexModelConfirmWait = 140 * time.Millisecond
+	codexModelPollInterval = 15 * time.Millisecond
+	t.Cleanup(func() {
+		codexModelConfirmWait = prevWait
+		codexModelPollInterval = prevPoll
+	})
+
+	for _, checked := range []bool{false, true} {
+		name := "unchecked_retry_blocked_by_writer_lock"
+		if checked {
+			name = "checked_retry_blocked_by_writer_lock"
+		}
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			codexHome := filepath.Join(home, ".codex")
+			t.Setenv("HOME", home)
+			t.Setenv("CODEX_HOME", codexHome)
+			if err := os.MkdirAll(filepath.Join(codexHome, "sessions"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			f := newFakeHerdr(t)
+			pane := f.add("w1", "codex", "codex-r3-lock", "codex", "/tmp")
+			p := f.panes[pane]
+			p.status = "idle"
+			p.screen = "› \n"
+
+			h := newHerdr("", "test", home)
+			h.local.conn.dial = f.dial
+			h.RememberRun(pane, "gpt-5.3", "medium")
+			s := &Server{herdr: h, home: home}
+
+			holderLocked := make(chan struct{})
+			holderDone := make(chan struct{})
+			p.onPrompt = func(text string) {
+				// Draft remains unsent in input box so mid-window Enter retry triggers.
+				p.box = text
+				p.screen = "› " + text + "\n"
+				// Acquire exclusive pane write lock right after submit returns and hold
+				// it for 530ms (far longer than the 140ms confirm window).
+				go func() {
+					defer close(holderDone)
+					lockCtx := context.WithValue(context.Background(), paneGuardKey{}, &paneGuard{
+						pane: pane,
+						check: func(context.Context) error {
+							close(holderLocked)
+							time.Sleep(530 * time.Millisecond)
+							return nil
+						},
+					})
+					_ = h.writePane(lockCtx, pane, func() error { return nil })
+				}()
+			}
+
+			ctx := t.Context()
+			if checked {
+				ctx = s.withPaneTarget(ctx, pane, &paneTarget{Kind: "codex"})
+			}
+			start := time.Now()
+			_, _, err := h.switchCodexModel(ctx, pane, "gpt-5.4", "high")
+			elapsed := time.Since(start)
+			<-holderLocked
+			<-holderDone
+
+			var he *HerdrError
+			if !errors.As(err, &he) || he.Code != "codex_model_unconfirmed" {
+				t.Fatalf("expected codex_model_unconfirmed, got %v", err)
+			}
+			if elapsed >= 380*time.Millisecond {
+				t.Fatalf("R3 P1-3: Enter retry waited %v on pane lock past %v confirm deadline", elapsed, codexModelConfirmWait)
+			}
+			if got := f.count("pane.send_keys"); got != 0 {
+				t.Fatalf("R3 P1-3: cancelled Enter retry still sent %d pane.send_keys after lock released", got)
+			}
+		})
+	}
+}
