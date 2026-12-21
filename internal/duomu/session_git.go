@@ -475,14 +475,14 @@ func (s *Server) querySessionPRsWithPrev(ctx context.Context, key sessionPRKey, 
 			pick(bucket[(start+k)%n])
 		}
 	}
-	// Reserve one rotating slot for stale/incomplete terminal PRs so active PRs
-	// cannot starve them; once recovered, terminal PRs are reused for free.
+	// Give stale terminal PRs one rotating recovery slot. Prioritize both active
+	// buckets for the other slots, then let stale terminal PRs fill spare capacity.
 	if len(inactiveStale) > 0 && sessionPRDetailLimit > 1 {
 		pickRotated(inactiveStale, 1)
 	}
 	pickRotated(activeNeeds, sessionPRDetailLimit)
-	pickRotated(inactiveStale, sessionPRDetailLimit)
 	pickRotated(activeFresh, sessionPRDetailLimit)
+	pickRotated(inactiveStale, sessionPRDetailLimit)
 	pickRotated(inactiveOther, sessionPRDetailLimit)
 
 	// Preserve cached diff/CI on any non-selected PR so it does not silently
