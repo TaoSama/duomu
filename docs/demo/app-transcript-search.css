@@ -5,11 +5,10 @@
    - Reuses native <dialog class="sheet"> for modal bottom sheet & focus trap on narrow/mobile */
 
 /* ── Sidebar "Full text" trigger in .side-search-row ── */
-.side-search-fulltext {
-  flex: none;
-  height: var(--input-h);
-  padding: 0 9px;
-  white-space: nowrap;
+.side-search-fulltext[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--info) 12%, var(--bg));
+  border: var(--bw) solid color-mix(in srgb, var(--info) 40%, var(--line));
+  color: var(--info);
 }
 .side-empty-fulltext {
   display: block;
@@ -30,6 +29,7 @@
   background: var(--bg);
 }
 .ts-wrap[hidden] { display: none; }
+.side-scroll > .ts-wrap { z-index: auto; }
 
 .ts-bar {
   display: flex;
@@ -704,10 +704,6 @@ dialog.sheet.transcriptpane:not([open]) {
     width: 44px;
     height: 44px;
   }
-  .side-search-fulltext {
-    height: 44px;
-    min-height: 44px;
-  }
   .ts-bar {
     flex-wrap: wrap;
     padding: 8px 12px 6px;
@@ -824,7 +820,6 @@ dialog.sheet.transcriptpane:not([open]) {
   .ts-chip,
   .ts-select,
   .ts-cross-filters .pick,
-  .side-search-fulltext,
   #tr-raw-toggle,
   .tr-edge-btn,
   .tr-chunk-acts .btn,

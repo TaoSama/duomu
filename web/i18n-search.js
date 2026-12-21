@@ -7,7 +7,7 @@
     "tsearch.openTitle": ["全文搜索会话内容", "Search session full text"],
     "tsearch.openShortcut": ["全文搜索会话内容 ({key})", "Search session full text ({key})"],
     "tsearch.sideFulltext": ["搜全文", "Full text"],
-    "tsearch.sideFulltextTitle": ["跨所有 Agent 会话搜索正文与工具输出 ({key})", "Search across all Agent sessions ({key})"],
+    "tsearch.sideFulltextClose": ["关闭全文搜索", "Close full-text search"],
     "tsearch.sideSearchFallback": ["在所有会话正文中搜索「{q}」", "Search \"{q}\" across all sessions"],
     "tsearch.scopeCurrent": ["当前会话", "This session"],
     "tsearch.scopeAll": ["全部会话", "All sessions"],

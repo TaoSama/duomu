@@ -686,6 +686,7 @@ duomuApp.register(function* (shared) {
 
   // ───────────────────────────── Inline Search Bar Controller (pane / ext / duomu)
   const controllers = new Map();
+  const sidebarSearchAnchor = $(".side-tools");
 
   function createSearchController(viewKind, viewSel, anchorSel, headerSel) {
     const viewEl = $(viewSel);
@@ -818,7 +819,9 @@ duomuApp.register(function* (shared) {
       seq: 0,
     };
 
+    let inSidebar = false;
     const isViewActive = () => {
+      if (inSidebar) return !shared.view && shared.narrow();
       if (viewKind === "duomu") return isDuomuMainView();
       return shared.view === viewKind && !viewEl.hidden;
     };
@@ -833,6 +836,7 @@ duomuApp.register(function* (shared) {
       input.placeholder = st.scope === "all"
         ? tx("tsearch.placeholderAll", "跨所有 Agent 会话搜索正文与工具输出…")
         : tx("tsearch.placeholderCurrent", "搜索当前会话的提问、回答与工具输出…");
+      syncSidebarSearch();
     }
 
     function syncSessionSelect() {
@@ -1103,7 +1107,11 @@ duomuApp.register(function* (shared) {
       }
     }
 
-    function open({ scope, query, selectExisting = false } = {}) {
+    function open({ scope, query, selectExisting = false, sidebar = false } = {}) {
+      if (inSidebar !== sidebar) {
+        (sidebar ? sidebarSearchAnchor : anchorEl).insertAdjacentElement("afterend", wrap);
+        inSidebar = sidebar;
+      }
       if (scope && (scope === "all" || supportsCurrent)) st.scope = scope;
       if (typeof query === "string") input.value = query;
       st.open = true;
@@ -1120,10 +1128,16 @@ duomuApp.register(function* (shared) {
       cancelPending();
       st.open = false;
       wrap.hidden = true;
+      const returnFocus = inSidebar ? ftBtn : triggerBtn;
+      if (inSidebar) {
+        anchorEl.insertAdjacentElement("afterend", wrap);
+        inSidebar = false;
+      }
       triggerBtn?.classList.remove("on");
       triggerBtn?.setAttribute("aria-expanded", "false");
+      syncSidebarSearch();
       if (readerState.controller === api) closeTranscriptReader();
-      if (refocus) triggerBtn?.focus({ preventScroll: true });
+      if (refocus) returnFocus?.focus({ preventScroll: true });
     }
 
     triggerBtn?.addEventListener("click", (e) => {
@@ -1253,6 +1267,7 @@ duomuApp.register(function* (shared) {
       open,
       close,
       isOpen: () => st.open,
+      isCrossSessionOpen: () => st.open && st.scope === "all",
       isInputFocused: () => document.activeElement === input,
       isViewActive,
       targetForHit,
@@ -1304,7 +1319,11 @@ duomuApp.register(function* (shared) {
   const extCtrl = createSearchController("ext", "#v-ext", "#v-ext > .d-head", "#v-ext > .d-head");
   const duomuCtrl = createSearchController("duomu", "#v-duomu", "#super-search", null);
 
+  let crossSearchTimer = 0;
+
   function closeAllSearchBars() {
+    clearTimeout(crossSearchTimer);
+    crossSearchTimer = 0;
     for (const c of controllers.values()) c.close(false);
     closeTranscriptReader(true);
   }
@@ -1316,48 +1335,57 @@ duomuApp.register(function* (shared) {
   }
 
   function openCrossSessionSearch(initialQuery = "") {
-    const q = typeof initialQuery === "string" ? initialQuery : "";
-    if (shared.view === "pane" && paneCtrl) {
-      paneCtrl.open({ scope: "all", query: q, selectExisting: true });
-      return;
-    }
-    if (shared.view === "ext" && extCtrl) {
-      extCtrl.open({ scope: "all", query: q, selectExisting: true });
-      return;
-    }
-    const alreadyMain = isDuomuMainView();
-    if (!alreadyMain) {
-      (0, shared.followHash)?.(mainChatHref());
-    }
-    setTimeout(() => {
-      if (duomuCtrl) duomuCtrl.open({ scope: "all", query: q, selectExisting: true });
-    }, alreadyMain ? 0 : 80);
+    clearTimeout(crossSearchTimer);
+    crossSearchTimer = 0;
+    const opts = { scope: "all", query: typeof initialQuery === "string" ? initialQuery : "", selectExisting: true };
+    if (shared.view === "pane" && paneCtrl) { paneCtrl.open(opts); return; }
+    if (shared.view === "ext" && extCtrl) { extCtrl.open(opts); return; }
+    if (isDuomuMainView()) { duomuCtrl?.open(opts); return; }
+    (0, shared.followHash)?.(mainChatHref());
+    crossSearchTimer = setTimeout(() => {
+      crossSearchTimer = 0;
+      if (isDuomuMainView()) duomuCtrl?.open(opts);
+    }, 80);
   }
 
   // ───────────────────────────── Sidebar "搜全文" trigger & zero-match fallback
-  const sideField = $("#side-search-field");
   const sideInput = $("#side-search-input");
-  if (sideField && !$("#side-search-fulltext")) {
-    const ftBtn = Object.assign(document.createElement("button"), {
-      type: "button",
-      className: "btn small side-search-fulltext",
-      id: "side-search-fulltext",
-      textContent: tx("tsearch.sideFulltext", "搜全文"),
-    });
-    const syncFtTitle = () => {
-      const key = isMac ? "⇧⌘F" : "Ctrl+Shift+F";
-      ftBtn.title = tx("tsearch.sideFulltextTitle", "跨所有 Agent 会话搜索正文与工具输出 ({key})", { key });
-      ftBtn.setAttribute("aria-label", ftBtn.title);
-      ftBtn.textContent = tx("tsearch.sideFulltext", "搜全文");
-    };
-    syncFtTitle();
-    globalThis.DuomuI18n?.onChange?.(syncFtTitle);
-    const sideRow = sideField.closest(".side-search-row");
-    if (sideRow) sideField.insertAdjacentElement("afterend", ftBtn);
-    else sideField.append(ftBtn);
-    ftBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      openCrossSessionSearch(sideInput?.value?.trim() || "");
+  const ftBtn = $("#side-search-fulltext");
+  const ftTipLabel = $("#side-search-fulltext-tip strong");
+
+  function activeCrossSessionSearch() {
+    return [...controllers.values()].find((ctrl) => ctrl.isViewActive() && ctrl.isCrossSessionOpen());
+  }
+
+  function syncSidebarSearch() {
+    if (!ftBtn) return;
+    const ctrl = activeCrossSessionSearch();
+    const expanded = String(!!ctrl);
+    const label = ctrl ? tx("tsearch.sideFulltextClose", "关闭全文搜索") : tx("tsearch.sideFulltext", "搜全文");
+    ftBtn.setAttribute("aria-expanded", expanded);
+    ftBtn.setAttribute("aria-pressed", expanded);
+    ftBtn.setAttribute("aria-label", label);
+    ftTipLabel.textContent = label;
+  }
+
+  if (ftBtn) {
+    ftBtn.innerHTML = ico("text-search");
+    $("#side-search-fulltext-tip .tip-sub").textContent = isMac ? "⇧⌘F" : "Ctrl+Shift+F";
+    ftBtn.setAttribute("aria-keyshortcuts", isMac ? "Meta+Shift+F" : "Control+Shift+F");
+    syncSidebarSearch();
+    globalThis.DuomuI18n?.onChange?.(syncSidebarSearch);
+    ftBtn.addEventListener("click", () => {
+      if (activeCrossSessionSearch() || crossSearchTimer) {
+        closeAllSearchBars();
+        ftBtn.focus({ preventScroll: true });
+      } else {
+        const query = sideInput.value.trim();
+        if (duomuCtrl && sidebarSearchAnchor && shared.narrow() && !shared.view) {
+          duomuCtrl.open({ scope: "all", query, selectExisting: true, sidebar: true });
+        } else {
+          openCrossSessionSearch(query);
+        }
+      }
     });
   }
 
@@ -1431,13 +1459,20 @@ duomuApp.register(function* (shared) {
     }
   });
 
+  function closeInactiveDuomuSearch() {
+    if (duomuCtrl?.isOpen() && !duomuCtrl.isViewActive()) duomuCtrl.close(false);
+  }
+
+  shared.narrowMQ.addEventListener("change", closeInactiveDuomuSearch);
+
   // Watch hash / session switches to refresh single-session results or close stale reader on narrow screens.
   addEventListener("hashchange", () => {
     if (shouldUseModalReader() && readerState.open) closeTranscriptReader(true);
     setTimeout(() => {
       paneCtrl?.resetForSessionChange();
       extCtrl?.resetForSessionChange();
-      if (duomuCtrl?.isOpen() && !isDuomuMainView()) duomuCtrl.close(false);
+      closeInactiveDuomuSearch();
+      syncSidebarSearch();
     }, 60);
   });
 });

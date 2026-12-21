@@ -38,6 +38,10 @@ duomuApp.register(function* (shared) {
   }
 
   function syncSideSelect() {
+    const label = selecting ? t("side.selectStop", "退出多选") : t("side.select", "多选会话");
+    const tip = (0, shared.$)("#side-select-tip > strong");
+    if (tip) tip.textContent = label;
+    btn?.setAttribute("aria-label", label);
     if (!selecting && !bar?.innerHTML) return;
     const items = rowItems();
     const rows = selectable(items);

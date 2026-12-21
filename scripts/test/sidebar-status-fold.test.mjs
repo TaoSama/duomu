@@ -29,7 +29,8 @@ function createSidebarFixture(initialStore = {}, cold = {}) {
     "#side-only": { _html: "", innerHTML: "", hidden: false },
     "#side-search-input": { value: "" },
     "#side-search-clear": { hidden: true },
-    "#side-batch-read": { title: "", setAttribute() {} },
+    "#side-batch-read": { setAttribute() {} },
+    "#side-batch-read-tip > strong": { textContent: "" },
     "#side-batch-unread-dot": { hidden: true },
   };
   let clickHandler = null;
@@ -568,12 +569,12 @@ test("the mark-all-read control shows an info dot only while unread rows exist",
   });
   f.renderSessions();
   assert.equal(f.elements["#side-batch-unread-dot"].hidden, false);
-  assert.match(f.elements["#side-batch-read"].title, /1 未读/);
+  assert.match(f.elements["#side-batch-read-tip > strong"].textContent, /1 未读/);
 
   const g = createSidebarFixture();
   g.renderSessions();
   assert.equal(g.elements["#side-batch-unread-dot"].hidden, true);
-  assert.match(g.elements["#side-batch-read"].title, /当前无未读会话/);
+  assert.match(g.elements["#side-batch-read-tip > strong"].textContent, /当前无未读会话/);
 });
 
 test("a fold clicked during a search holds for the search and never touches the saved folds", () => {

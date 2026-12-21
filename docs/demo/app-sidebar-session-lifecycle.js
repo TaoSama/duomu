@@ -891,10 +891,12 @@ duomuApp.register(function* (shared) {
     const batchBtn = (0, shared.$)("#side-batch-read"), batchDot = (0, shared.$)("#side-batch-unread-dot");
     if (batchBtn) {
       const n = unreadRows.length;
-      batchBtn.title = n
+      const label = n
         ? tSide("side.markAllReadCount", `全部标为已读（${n} 未读）`, { n })
         : tSide("side.noUnread", "当前无未读会话");
-      batchBtn.setAttribute("aria-label", batchBtn.title);
+      const tip = (0, shared.$)("#side-batch-read-tip > strong");
+      if (tip) tip.textContent = label;
+      batchBtn.setAttribute("aria-label", label);
     }
     if (batchDot) batchDot.hidden = !unreadRows.length;
     const side = box.closest?.(".side") || (0, shared.$)("#session-sidebar");

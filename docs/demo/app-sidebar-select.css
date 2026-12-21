@@ -35,7 +35,6 @@
 .group.proj[data-machine-offline] .proj-act-btn[data-proj-archive] { cursor: not-allowed; }
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .side-select-btn { width: 44px; height: 44px; }
   .ssb-head .btn { height: 44px; }
   .ssb-acts { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .btn.small.ssb-act { flex-direction: column; gap: 2px; height: 52px; padding: 0 4px; font-size: var(--fs-small); }

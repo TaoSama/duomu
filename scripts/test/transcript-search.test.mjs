@@ -190,6 +190,7 @@ async function readerFixture({ fileOpen = false, ...session } = {}) {
         $: (selector, scope) => scope || selectors.has(selector) || selector.startsWith("#tr-") ? node(selector) : null,
         $$: () => [], esc: String, ico: () => "", tx: (_, fallback) => fallback, composing: () => false,
         view: "ext", narrow: () => false, store: { get: (_, fallback) => fallback },
+        narrowMQ: { addEventListener() {} },
         closeFilePane() { calls.push("close-file"); app.classList.delete("has-file"); },
         roomFor(kind) { calls.push(kind); return false; },
         closeRun() { calls.push("close-run"); },
@@ -281,6 +282,7 @@ test("cross-session openSession normalizes legacy #/e/ ref to #/x/ and renders t
           return s;
         },
         composing: () => false, view: "collie", narrow: () => false,
+        narrowMQ: { addEventListener() {} },
         store: { get: (_, fb) => fb },
         followHash: (hash) => followed.push(hash),
         async api(url) {

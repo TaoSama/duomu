@@ -46,13 +46,17 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
             </button>
           </div>
-          <button type="button" class="icon-btn side-select-btn" id="side-select-btn" title="多选" data-i18n-title="side.select" data-i18n-aria="side.select" aria-label="多选" aria-pressed="false">
+          <button type="button" class="icon-btn side-search-fulltext" id="side-search-fulltext" aria-label="搜全文" aria-describedby="side-search-fulltext-tip" aria-expanded="false" aria-pressed="false"></button>
+          <span class="nav-badge-tip" id="side-search-fulltext-tip" role="tooltip"><span class="nav-badge-tip-hover"><strong></strong><span class="tip-sub"></span></span></span>
+          <button type="button" class="icon-btn side-select-btn" id="side-select-btn" aria-label="多选会话" aria-describedby="side-select-tip" aria-pressed="false">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 5 2 2 4-4m-6 9 2 2 4-4m-6 9 2 2 4-4m3-11h9m-9 7h9m-9 7h9"/></svg>
           </button>
-          <button type="button" class="icon-btn side-batch-read" id="side-batch-read" title="全部标为已读" data-i18n-title="side.markAllRead" data-i18n-aria="side.markAllRead" aria-label="全部标为已读">
+          <span class="nav-badge-tip" id="side-select-tip" role="tooltip"><strong>多选会话</strong></span>
+          <button type="button" class="icon-btn side-batch-read" id="side-batch-read" aria-label="全部标为已读" aria-describedby="side-batch-read-tip">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg>
             <span class="unread-dot" id="side-batch-unread-dot" hidden></span>
           </button>
+          <span class="nav-badge-tip" id="side-batch-read-tip" role="tooltip"><strong>全部标为已读</strong></span>
         </div>
         <div class="side-filter-row">
           <div class="side-views" id="side-view"></div>
