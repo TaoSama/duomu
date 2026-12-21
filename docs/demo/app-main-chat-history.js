@@ -321,17 +321,23 @@ duomuApp.register(function* (shared) {
       : stage === "unread" ? (globalThis.DuomuI18n?.t("collie.jumpUnread") ?? "跳到未读起点")
         : stage === "return" ? (globalThis.DuomuI18n?.t("collie.jumpReturn") ?? "返回上次阅读位置")
           : (globalThis.DuomuI18n?.t("collie.jumpLatest") ?? "跳到最新消息");
-    btn.dataset.stage = stage;
-    btn.classList.toggle("points-up", superJumping?.pointsUp ?? superJumpPointsUp(sc, stage));
-    btn.title = label;
-    btn.setAttribute("aria-label", unread ? (globalThis.DuomuI18n?.t("collie.jumpUnreadAria", { label, n: unread }) ?? `${label}，${unread} 条未读`) : label);
+    const wantAria = unread ? (globalThis.DuomuI18n?.t("collie.jumpUnreadAria", { label, n: unread }) ?? `${label}，${unread} 条未读`) : label;
+    const wantPointsUp = !!(superJumping?.pointsUp ?? superJumpPointsUp(sc, stage));
+    if (btn.dataset.stage !== stage) btn.dataset.stage = stage;
+    if (typeof btn.classList?.contains !== "function" || btn.classList.contains("points-up") !== wantPointsUp) btn.classList.toggle("points-up", wantPointsUp);
+    if (btn.title !== label) btn.title = label;
+    if (typeof btn.getAttribute !== "function" || btn.getAttribute("aria-label") !== wantAria) btn.setAttribute("aria-label", wantAria);
     const badge = (0, shared.$)("#super-unread-count");
-    badge.hidden = !unread || stage === "unread-return";
-    badge.textContent = capped;
+    if (badge) {
+      const hideBadge = !unread || stage === "unread-return";
+      if (badge.hidden !== hideBadge) badge.hidden = hideBadge;
+      if (badge.textContent !== capped) badge.textContent = capped;
+    }
     const text = (0, shared.$)("#super-jump-label");
     if (text) {
-      text.hidden = stage !== "unread-return";
-      if (!text.hidden) text.textContent = label;
+      const hideText = stage !== "unread-return";
+      if (text.hidden !== hideText) text.hidden = hideText;
+      if (!hideText && text.textContent !== label) text.textContent = label;
     }
     const linked = typeof shared.optCompose !== "undefined" && !!shared.optCompose?.isLinked?.("main");
     const show = shared.view === "collie" && !pendingOpen && !linked &&

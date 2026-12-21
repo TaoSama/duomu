@@ -248,7 +248,7 @@
 .ptx-bar-tally .wait { color: var(--attn); font-weight: var(--fw-medium); }
 /* The full list over the chat, or one topic shown alone: the jump to the
    whole chat's unread or bottom would cover it or point elsewhere. */
-body:has(.ptx-bar-panel, .ptx-bar-note) #super-jump { display: none !important; }
+#super-composer:has(> #ptx-bar > :is(.ptx-bar-panel, .ptx-bar-note)) > #super-jump { display: none !important; }
 @media (min-width: 761px) and (pointer: fine) {
   .ptx-bar-row.done-only, .ptx-bar-row.done-only .ptx-chips { min-height: var(--btn-h); }
   .ptx-bar-row.done-only :is(.ptx-chip, .ptx-eye, .ptx-more) { min-height: var(--btn-h); min-width: var(--btn-h); }

@@ -13,6 +13,8 @@ duomuApp.register(function* (shared) {
     get renderSide() { return renderSide; },
     get scheduleRouteSidebar() { return scheduleRouteSidebar; },
     get replaceSessionGroups() { return replaceSessionGroups; },
+    get patchSessionGroups() { return patchSessionGroups; },
+    get sideHashSig() { return sideHashSig; },
     get dragGrip() { return dragGrip; },
     get besideW() { return besideW; },
     get besideMax() { return besideMax; },
@@ -63,10 +65,40 @@ duomuApp.register(function* (shared) {
     if (!split) return `<div class="sub">${subHTML || (0, shared.esc)(sub)}</div>`;
     return `<div class="sub sub-timed"><span class="sub-lead">${subHTML || (0, shared.esc)(split[0])}</span><span class="sub-time">${(0, shared.esc)(split[1])}</span></div>`;
   }
+  const SIDE_ROW_CACHE_MAX = 600;
+  const sideRowCache = new Map();
+  const sideHTMLSigCache = new Map();
+  function sideHashSig(s) {
+    const str = String(s || "");
+    const cached = sideHTMLSigCache.get(str);
+    if (cached !== undefined) return cached;
+    let h1 = 0x811c9dc5, h2 = 5381;
+    for (let i = 0; i < str.length; i++) {
+      const c = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 0x01000193);
+      h2 = (Math.imul(h2, 33) ^ c) | 0;
+    }
+    return str.length.toString(36) + ":" + (h1 >>> 0).toString(36) + ":" + (h2 >>> 0).toString(36);
+  }
+  function gitSigOf(git) {
+    if (!git) return "";
+    let s = `${git.branch || ""}|${git.detached || ""}|${git.worktree || ""}|${git.main_worktree ? 1 : 0}|${git.ahead || 0}|${git.behind || 0}|${git.dirty ? 1 : 0}|${git.conflicts ? 1 : 0}|${git.pr_url || ""}|${git.pr_number || ""}|${git.pr_state || ""}`;
+    if (Array.isArray(git.prs) && git.prs.length) {
+      for (const p of git.prs) s += `;${p.number || ""}:${p.state || ""}:${p.url || ""}:${p.title || ""}:${p.draft ? 1 : 0}`;
+    }
+    return s;
+  }
   function sideSessionHTML(row, { id, key, pinned, archived, href, attrs, active, canPin, tree, statusUnread = false, nameHTML, subHTML, unread = false }) {
+    const query = shared.sideQuery?.trim() || "";
+    const lang = globalThis.DuomuI18n?.getLang?.() || "zh";
+    let cacheKey = "";
+    if (!tree && id) {
+      cacheKey = `${lang}\0${query}\0${id}\0${key || ""}\0${pinned ? 1 : 0}${archived ? 1 : 0}${active ? 1 : 0}${canPin === false ? 0 : 1}${statusUnread ? 1 : 0}${unread ? 1 : 0}\0${href || ""}\0${attrs || ""}\0${nameHTML ?? ""}\0${subHTML ?? ""}\0${row.name || ""}\0${row.sub || ""}\0${row.subTime || ""}\0${row.glyph || ""}\0${row.dot || ""}\0${row.owned ? 1 : 0}${row.ended ? 1 : 0}${row.scheduled ? 1 : 0}\0${row.navIcon || ""}\0${gitSigOf(row.git)}`;
+      const hit = sideRowCache.get(id);
+      if (hit && hit.key === cacheKey) return hit.html;
+    }
     const acts = rowActsHTML(id, key, pinned, archived, canPin, unread);
     // While searching, every row re-renders with its matched slices marked.
-    const query = shared.sideQuery?.trim();
     const highlightedName = nameHTML ?? (query ? (0, shared.highlightSide)(row.name) : undefined);
     const worktree = row.git ? (0, shared.sessionWorktreeHTML)(row.git) : "";
     const lead = query || worktree ? splitSubTime(row)?.[0] ?? row.sub : "";
@@ -79,9 +111,17 @@ duomuApp.register(function* (shared) {
     const item = sessionRowHTML(row, { href, attrs, active, statusUnread, gitLine: !!git, nameHTML: highlightedName, subHTML: highlightedSub });
     const classes = `${acts || git ? "srow" : ""}${git ? " srow-with-git" : ""}${pinned ? " is-pinned" : ""}`;
     if (tree) return `<li class="leader-parent"><div class="${classes} leader-parent-line">${item}${git}${acts}${tree.toggle}</div>${tree.list}</li>`;
-    return `<li class="${classes}">${item}${git}${acts}</li>`;
+    const html = `<li class="${classes}">${item}${git}${acts}</li>`;
+    if (cacheKey) {
+      const sig = sideHashSig(html);
+      if (sideRowCache.size >= SIDE_ROW_CACHE_MAX) sideRowCache.clear();
+      if (sideHTMLSigCache.size >= SIDE_ROW_CACHE_MAX) sideHTMLSigCache.clear();
+      sideRowCache.set(id, { key: cacheKey, html, sig });
+      sideHTMLSigCache.set(html, sig);
+    }
+    return html;
   }
-  function panePresentation(v, { includeMachine = true } = {}) {
+  function panePresentation(v, { includeMachine = true, workerByPane = null } = {}) {
     const where = includeMachine && (shared.state.machines || []).length > 1 ? machineName(v.machine) + " · " : "";
     const named = v.is_agent && !(0, shared.isLocalRouter)(v) && (!(0, shared.isWorker)(v.name) || (0, shared.byTopic)()) && v.name && !(0, shared.autoName)(v.name) && v.topic && v.topic !== v.name ? v.name + " · " : "";
     const sub = (0, shared.isLocalRouter)(v) ? (globalThis.DuomuI18n?.t("side.duomuBlocked") ?? "Duomu 停在一个对话框上")
@@ -90,7 +130,9 @@ duomuApp.register(function* (shared) {
       : v.is_agent ? `${named}${shared.KIND_LABEL[v.kind] || v.kind} · ${where}${(0, shared.base)((0, shared.tilde)(v.work_dir || v.cwd))}` : where + (0, shared.tilde)(v.cwd);
     const name = v.is_agent ? (0, shared.title)(v) : (0, shared.termName)(v);
     const owned = isDuomuOwned(v) && !(0, shared.isLocalRouter)(v);
-    const worker = v.is_agent && shared.sup.workers.find((w) => (0, shared.workerOwnsPane)(w, v));
+    const worker = v.is_agent
+      ? (workerByPane ? workerByPane.get(v.pane_id) : shared.sup.workers.find((w) => (0, shared.workerOwnsPane)(w, v)))
+      : null;
     const effectiveStatus = worker ? (0, shared.workerStatus)(worker, v) : (v.status === "blocked" && !v.quiet_ask && (v.ask_muted || shared.mutedAsksLocal?.has(v.pane_id)) ? "muted-wait" : v.status);
     // Automatic retries stay quiet in the sidebar; terminal errors still surface.
     const status = effectiveStatus === "retrying" ? "working" : effectiveStatus;
@@ -331,6 +373,293 @@ duomuApp.register(function* (shared) {
     });
   }
 
+  const SIDE_FOCUS_ATTRS = [["data-row-act", "data-row"], "data-row", "data-rowmenu", "data-lifecycle-more", "data-proj-pin", "data-proj-archive", "data-leader-tree"];
+
+  function migrateSessionPrOpen(oldLi, newLi) {
+    const oldPr = oldLi?.querySelector?.("details.session-prs[open]");
+    if (!oldPr) return;
+    const newPr = newLi?.querySelector?.("details.session-prs");
+    if (newPr) newPr.open = true;
+  }
+
+  function directChildrenByTag(parent, tag) {
+    const out = [];
+    for (const child of parent.children) {
+      if (child.tagName === tag) out.push(child);
+    }
+    return out;
+  }
+
+  function stampListRows(ul, items) {
+    if (!ul || !items) return;
+    const kids = ul.children;
+    for (let i = 0; i < items.length && i < kids.length; i++) {
+      kids[i]._rowKey = items[i].key;
+      kids[i]._rowSig = items[i].sig;
+    }
+  }
+
+  function stampGroupNode(el, d) {
+    if (!el || !d) return;
+    el._groupSig = d.sig;
+    el._summarySig = d.summarySig;
+    el._archiveSig = d.archiveActionHTML;
+    el._listSig = d.listClass ? d.listSig : "";
+    el._derivedSig = d.derived ? d.derived.sig : "";
+    el._projectsSig = d.projects ? d.projects.map((p) => p.fold + ":" + p.sig).join("\0") : "";
+    for (const child of el.children) {
+      if (child.tagName === "UL" && d.listItems) stampListRows(child, d.listItems);
+      else if (child.tagName === "DETAILS" && child.classList.contains("derived-group") && d.derived) {
+        child._summarySig = d.derived.summaryHTML;
+        child._listSig = d.derived.listSig;
+        const ul = directChildrenByTag(child, "UL")[0];
+        if (ul) stampListRows(ul, d.derived.items);
+      }
+    }
+    if (d.projects?.length) {
+      const nested = [...el.children].filter((c) => c.tagName === "DETAILS" && c.classList.contains("group"));
+      for (let i = 0; i < d.projects.length && i < nested.length; i++) {
+        stampGroupNode(nested[i], d.projects[i]);
+      }
+    }
+  }
+
+  function patchRowList(ul, items, doc) {
+    const previous = new Map();
+    for (const li of ul.children) {
+      const k = li._rowKey;
+      if (k) previous.set(k, li);
+    }
+    const kept = new Set();
+    const dirty = [];
+    const dirtyIdx = [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      const existing = previous.get(item.key);
+      if (existing && existing._rowSig === item.sig) {
+        kept.add(existing);
+      } else {
+        dirty.push(item);
+        dirtyIdx.push(i);
+      }
+    }
+    let freshByIdx = null;
+    if (dirty.length) {
+      const tpl = doc.createElement("template");
+      tpl.innerHTML = dirty.map((it) => it.html).join("");
+      const parsed = [...tpl.content.children];
+      if (parsed.length !== dirty.length) {
+        ul.innerHTML = items.map((it) => it.html).join("");
+        stampListRows(ul, items);
+        return;
+      }
+      freshByIdx = new Map();
+      for (let d = 0; d < dirty.length; d++) {
+        const fresh = parsed[d];
+        fresh._rowKey = dirty[d].key;
+        fresh._rowSig = dirty[d].sig;
+        const existing = previous.get(dirty[d].key);
+        if (existing) migrateSessionPrOpen(existing, fresh);
+        freshByIdx.set(dirtyIdx[d], fresh);
+      }
+    }
+    for (const li of [...ul.children]) {
+      if (!kept.has(li)) li.remove();
+    }
+    let cursor = ul.firstChild;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      const existing = previous.get(item.key);
+      if (kept.has(existing)) {
+        if (existing !== cursor) ul.insertBefore(existing, cursor);
+        cursor = existing.nextSibling;
+      } else {
+        const fresh = freshByIdx.get(i);
+        ul.insertBefore(fresh, cursor);
+      }
+    }
+  }
+
+  function patchGroupNode(el, d, doc) {
+    if (el.className !== d.cls) el.className = d.cls;
+    if (el.dataset.dflt !== d.dflt) el.dataset.dflt = d.dflt;
+    if (el.open !== d.open) el.open = d.open;
+    if (d.offline) {
+      if (el.dataset.machineOffline !== d.offline) el.dataset.machineOffline = d.offline;
+    } else if (el.hasAttribute("data-machine-offline")) {
+      el.removeAttribute("data-machine-offline");
+    }
+
+    let summary = null, archiveBtn = null, ul = null, derivedEl = null;
+    for (const child of el.children) {
+      if (!summary && child.tagName === "SUMMARY") summary = child;
+      else if (!archiveBtn && child.tagName === "BUTTON" && child.classList.contains("archive-delete-action")) archiveBtn = child;
+      else if (!ul && child.tagName === "UL") ul = child;
+      else if (!derivedEl && child.tagName === "DETAILS" && child.classList.contains("derived-group")) derivedEl = child;
+    }
+    if (summary && el._summarySig !== d.summarySig) {
+      if (d.summaryTitle) {
+        if (summary.title !== d.summaryTitle) summary.title = d.summaryTitle;
+      } else if (summary.hasAttribute("title")) {
+        summary.removeAttribute("title");
+      }
+      summary.innerHTML = d.summaryHTML;
+      el._summarySig = d.summarySig;
+    }
+    if (el._archiveSig !== d.archiveActionHTML) {
+      if (!d.archiveActionHTML) {
+        archiveBtn?.remove();
+        archiveBtn = null;
+      } else {
+        const tpl = doc.createElement("template");
+        tpl.innerHTML = d.archiveActionHTML;
+        const freshBtn = tpl.content.firstElementChild;
+        if (archiveBtn) archiveBtn.replaceWith(freshBtn);
+        else if (summary) summary.after(freshBtn);
+        else el.prepend(freshBtn);
+        archiveBtn = freshBtn;
+      }
+      el._archiveSig = d.archiveActionHTML;
+    }
+    const wantListSig = d.listClass ? d.listSig : "";
+    if (!d.listClass) {
+      if (ul) { ul.remove(); ul = null; }
+      el._listSig = "";
+    } else if (el._listSig !== wantListSig || !ul) {
+      if (!ul) {
+        ul = doc.createElement("ul");
+        ul.className = d.listClass;
+        const after = archiveBtn || summary;
+        if (after) after.after(ul);
+        else el.append(ul);
+      } else if (ul.className !== d.listClass) {
+        ul.className = d.listClass;
+      }
+      patchRowList(ul, d.listItems, doc);
+      el._listSig = wantListSig;
+    }
+    const wantDerivedSig = d.derived ? d.derived.sig : "";
+    if (!d.derived) {
+      if (derivedEl) { derivedEl.remove(); derivedEl = null; }
+      el._derivedSig = "";
+    } else if (el._derivedSig !== wantDerivedSig || !derivedEl) {
+      if (derivedEl && derivedEl.dataset.derived === d.derived.key) {
+        if (derivedEl.open !== d.derived.open) derivedEl.open = d.derived.open;
+        const dSum = directChildrenByTag(derivedEl, "SUMMARY")[0];
+        if (dSum && derivedEl._summarySig !== d.derived.summaryHTML) {
+          dSum.innerHTML = d.derived.summaryHTML;
+          derivedEl._summarySig = d.derived.summaryHTML;
+        }
+        const dUl = directChildrenByTag(derivedEl, "UL")[0];
+        if (dUl && derivedEl._listSig !== d.derived.listSig) {
+          patchRowList(dUl, d.derived.items, doc);
+          derivedEl._listSig = d.derived.listSig;
+        }
+      } else {
+        const tpl = doc.createElement("template");
+        tpl.innerHTML = d.derived.html();
+        const freshDerived = tpl.content.firstElementChild;
+        if (freshDerived) {
+          freshDerived._summarySig = d.derived.summaryHTML;
+          freshDerived._listSig = d.derived.listSig;
+          const dUl = directChildrenByTag(freshDerived, "UL")[0];
+          if (dUl) stampListRows(dUl, d.derived.items);
+          if (derivedEl) derivedEl.replaceWith(freshDerived);
+          else el.append(freshDerived);
+          derivedEl = freshDerived;
+        }
+      }
+      el._derivedSig = wantDerivedSig;
+    }
+    const wantProjectsSig = d.projects ? d.projects.map((p) => p.fold + ":" + p.sig).join("\0") : "";
+    if (el._projectsSig !== wantProjectsSig) {
+      patchGroupChildren(el, d.projects || [], doc, { nested: true });
+      el._projectsSig = wantProjectsSig;
+    }
+    el._groupSig = d.sig;
+  }
+
+  function patchGroupChildren(parent, descriptors, doc, { nested = false } = {}) {
+    const prevByFold = new Map();
+    for (const child of parent.children) {
+      if (child.tagName === "DETAILS" && child.classList.contains("group") && child.dataset?.fold) {
+        prevByFold.set(child.dataset.fold, child);
+      }
+    }
+    const kept = new Set();
+    const resolved = new Array(descriptors.length);
+    for (let i = 0; i < descriptors.length; i++) {
+      const d = descriptors[i];
+      const existing = prevByFold.get(d.fold);
+      if (existing) {
+        kept.add(existing);
+        if (existing._groupSig !== d.sig) patchGroupNode(existing, d, doc);
+        resolved[i] = existing;
+      } else {
+        const tpl = doc.createElement("template");
+        tpl.innerHTML = d.html();
+        const fresh = tpl.content.firstElementChild;
+        if (fresh) stampGroupNode(fresh, d);
+        resolved[i] = fresh;
+      }
+    }
+    for (const child of [...parent.children]) {
+      if (nested) {
+        if (child.tagName === "DETAILS" && child.classList.contains("group") && !kept.has(child)) child.remove();
+      } else if (!kept.has(child)) {
+        child.remove();
+      }
+    }
+    let cursor = nested ? null : parent.firstChild;
+    if (nested) {
+      // Nested pinned projects sit after summary / archive button / list.
+      for (const child of parent.children) {
+        if (child.tagName === "DETAILS" && child.classList.contains("group")) { cursor = child; break; }
+      }
+    }
+    for (let i = 0; i < resolved.length; i++) {
+      const node = resolved[i];
+      if (!node) continue;
+      if (node !== cursor) parent.insertBefore(node, cursor);
+      cursor = node.nextSibling;
+    }
+  }
+
+  function patchSessionGroups(box, descriptors) {
+    const doc = box.ownerDocument;
+    if (!doc) {
+      box.innerHTML = descriptors.map((d) => d.html()).join("");
+      return;
+    }
+    const isEmpty = descriptors.length === 1 && descriptors[0].kind === "empty";
+    if (isEmpty) {
+      if (box._emptySig === descriptors[0].sig) return;
+      box._emptySig = descriptors[0].sig;
+      box._groupsSig = "";
+      box.innerHTML = descriptors[0].html();
+      return;
+    }
+    box._emptySig = "";
+    const topSig = descriptors.map((d) => d.fold + ":" + d.sig).join("\0");
+    if (box._groupsSig === topSig) return;
+    if (!box.childElementCount || !box.firstElementChild?.classList?.contains("group")) {
+      box.innerHTML = descriptors.map((d) => d.html()).join("");
+      const kids = box.children;
+      for (let i = 0; i < descriptors.length && i < kids.length; i++) {
+        stampGroupNode(kids[i], descriptors[i]);
+      }
+      box._groupsSig = topSig;
+      return;
+    }
+    const active = doc.activeElement;
+    const restore = active && box.contains?.(active)
+      ? globalThis.duomuViewState?.captureViewState(box, { focusAttrs: SIDE_FOCUS_ATTRS })
+      : null;
+    patchGroupChildren(box, descriptors, doc, { nested: false });
+    box._groupsSig = topSig;
+    if (restore && (!doc.activeElement || !box.contains?.(doc.activeElement))) restore();
+  }
+
   function replaceSessionGroups(box, html) {
     const doc = box.ownerDocument;
     if (!doc || !box.childElementCount) {
@@ -350,6 +679,8 @@ duomuApp.register(function* (shared) {
       if (next && current?.isEqualNode(next)) {
         next.replaceWith(current);
         previous.delete(item.dataset.row);
+      } else if (next && current) {
+        migrateSessionPrOpen(current, next);
       }
     }
     box.replaceChildren(template.content);
@@ -364,43 +695,70 @@ duomuApp.register(function* (shared) {
 
     const online = machines.filter((m) => m.local ? shared.state.ok : m.online).length;
     const waiting = shared.localState === shared.initialPaneState;
-    (0, shared.$)("#conn").className = waiting ? "conn" : "conn " + (online ? "on" : "off");
+    const connEl = (0, shared.$)("#conn");
+    const wantConn = waiting ? "conn" : "conn " + (online ? "on" : "off");
+    if (connEl && connEl.className !== wantConn) connEl.className = wantConn;
     const statusText = waiting ? (globalThis.DuomuI18n?.t("side.syncing") ?? "正在同步电脑…") : !online ? (globalThis.DuomuI18n?.t("side.herdrDown") ?? "herdr 不可用") : multi ? (globalThis.DuomuI18n?.t("side.onlineComputers", { online, total: machines.length }) ?? `${online}/${machines.length} 台电脑在线`) : (globalThis.DuomuI18n?.t("side.agentCount", { n: shared.state.agents.length }) ?? `${shared.state.agents.length} 个 agent`);
     const status = (0, shared.$)("#herdr-status"), statusShort = (0, shared.$)("#herdr-status-short");
     const devicesLink = (0, shared.$)("#nav-devices");
-    status.textContent = statusText;
-    statusShort.textContent = multi && online ? (globalThis.DuomuI18n?.t("side.onlineShort", { online, total: machines.length }) ?? `${online}/${machines.length} 在线`) : statusText;
-    devicesLink.title = !shared.state.ok && shared.state.error ? shared.state.error : "";
-    if (shared.view !== "file") document.title = blocked.length ? `(${blocked.length}) Duomu` : "Duomu";
+    if (status && status.textContent !== statusText) status.textContent = statusText;
+    const wantShort = multi && online ? (globalThis.DuomuI18n?.t("side.onlineShort", { online, total: machines.length }) ?? `${online}/${machines.length} 在线`) : statusText;
+    if (statusShort && statusShort.textContent !== wantShort) statusShort.textContent = wantShort;
+    const wantDevTitle = !shared.state.ok && shared.state.error ? shared.state.error : "";
+    if (devicesLink && devicesLink.title !== wantDevTitle) devicesLink.title = wantDevTitle;
+    const wantDocTitle = blocked.length ? `(${blocked.length}) Duomu` : "Duomu";
+    if (shared.view !== "file" && document.title !== wantDocTitle) document.title = wantDocTitle;
 
     const r = shared.sup.router || {};
     const active = shared.sup.workers.filter((w) => !w.ended);
-    (0, shared.$)("#nav-duomu-sub").textContent = [(0, shared.duomuStatus)(r.status, shared.quietRouterBackground(r)), (0, shared.activeWorkerSummary)(active)].filter(Boolean).join(" · ");
+    const navSub = (0, shared.$)("#nav-duomu-sub");
+    const wantNavSub = [(0, shared.duomuStatus)(r.status, shared.quietRouterBackground(r)), (0, shared.activeWorkerSummary)(active)].filter(Boolean).join(" · ");
+    if (navSub && navSub.textContent !== wantNavSub) navSub.textContent = wantNavSub;
     // The next time Duomu set itself to look again, under 自动化 where its
     // timers are: "明天 09:00 再看：复查 paper_df…".
     const f = shared.sup.follow;
-    (0, shared.$)("#nav-auto-sub").textContent = f?.next ? (globalThis.DuomuI18n?.t("side.followNext", { when: whenShort(f.next), text: f.next_text || "" }) ?? `${whenShort(f.next)} 再看：${f.next_text || ""}`) : (globalThis.DuomuI18n?.t("side.autoSub") ?? "收件箱 · 定时 · 接入");
-    (0, shared.$)("#nav-auto-sub").title = f?.next ? (globalThis.DuomuI18n?.t("side.followTitle", { text: f.next_text || "" }) ?? `Duomu 设的下一次跟进：${f.next_text || ""}（点开看进行中的任务）`) : "";
-    (0, shared.$)("#nav-auto-sub").classList.toggle("follow", !!f?.next);
-    (0, shared.$)("#nav-duomu-dot").className = "dot " + (0, shared.duomuDot)(r.status);
+    const autoSub = (0, shared.$)("#nav-auto-sub");
+    if (autoSub) {
+      const wantAutoText = f?.next ? (globalThis.DuomuI18n?.t("side.followNext", { when: whenShort(f.next), text: f.next_text || "" }) ?? `${whenShort(f.next)} 再看：${f.next_text || ""}`) : (globalThis.DuomuI18n?.t("side.autoSub") ?? "收件箱 · 定时 · 接入");
+      const wantAutoTitle = f?.next ? (globalThis.DuomuI18n?.t("side.followTitle", { text: f.next_text || "" }) ?? `Duomu 设的下一次跟进：${f.next_text || ""}（点开看进行中的任务）`) : "";
+      if (autoSub.textContent !== wantAutoText) autoSub.textContent = wantAutoText;
+      if (autoSub.title !== wantAutoTitle) autoSub.title = wantAutoTitle;
+      const wantFollow = !!f?.next;
+      if (typeof autoSub.classList?.contains !== "function" || autoSub.classList.contains("follow") !== wantFollow) autoSub.classList.toggle("follow", wantFollow);
+    }
+    const navDot = (0, shared.$)("#nav-duomu-dot");
+    const wantDot = "dot " + (0, shared.duomuDot)(r.status);
+    if (navDot && navDot.className !== wantDot) navDot.className = wantDot;
     const pend = (0, shared.activePending)();
     const pendCount = pend.length;
     const queuedCount = Math.max(0, Math.floor(Number(shared.sup.queued) || 0));
     const np = (0, shared.$)("#nav-pending");
     if (np) {
-      np.hidden = pendCount === 0;
-      np.textContent = formatNavBadgeCount(pendCount);
-      np.title = pendCount ? pendingBadgeTitle(pendCount) : "";
-      if (pendCount) np.setAttribute("aria-label", pendingBadgeTitle(pendCount));
-      else np.removeAttribute("aria-label");
+      const wantHidden = pendCount === 0;
+      const wantText = formatNavBadgeCount(pendCount);
+      const wantTitle = pendCount ? pendingBadgeTitle(pendCount) : "";
+      if (np.hidden !== wantHidden) np.hidden = wantHidden;
+      if (np.textContent !== wantText) np.textContent = wantText;
+      if (np.title !== wantTitle) np.title = wantTitle;
+      if (pendCount) {
+        if (typeof np.getAttribute !== "function" || np.getAttribute("aria-label") !== wantTitle) np.setAttribute("aria-label", wantTitle);
+      } else if (typeof np.hasAttribute !== "function" || np.hasAttribute("aria-label")) {
+        np.removeAttribute("aria-label");
+      }
     }
     const nq = (0, shared.$)("#nav-queue");
     if (nq) {
-      nq.hidden = queuedCount === 0;
-      nq.textContent = formatNavBadgeCount(queuedCount);
-      nq.title = queuedCount ? queuedBadgeTitle(queuedCount) : "";
-      if (queuedCount) nq.setAttribute("aria-label", queuedBadgeTitle(queuedCount));
-      else nq.removeAttribute("aria-label");
+      const wantHidden = queuedCount === 0;
+      const wantText = formatNavBadgeCount(queuedCount);
+      const wantTitle = queuedCount ? queuedBadgeTitle(queuedCount) : "";
+      if (nq.hidden !== wantHidden) nq.hidden = wantHidden;
+      if (nq.textContent !== wantText) nq.textContent = wantText;
+      if (nq.title !== wantTitle) nq.title = wantTitle;
+      if (queuedCount) {
+        if (typeof nq.getAttribute !== "function" || nq.getAttribute("aria-label") !== wantTitle) nq.setAttribute("aria-label", wantTitle);
+      } else if (typeof nq.hasAttribute !== "function" || nq.hasAttribute("aria-label")) {
+        nq.removeAttribute("aria-label");
+      }
     }
     navBadgeState.pending = pendCount;
     navBadgeState.queued = queuedCount;

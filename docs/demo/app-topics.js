@@ -235,7 +235,7 @@ duomuApp.register(function* (shared) {
     }
   }
   const threadBox = $("#super-thread");
-  if (typeof ResizeObserver === "function") washRO = new ResizeObserver(() => { if (ready && washes) placeWashes(); });
+  if (typeof ResizeObserver === "function") washRO = new ResizeObserver(() => { if (ready && washes) scheduleWashes(); });
   if (typeof MutationObserver === "function") {
     vDuomuMO = new MutationObserver(() => {
       if ($("#v-duomu")?.hidden) { clearWashObserver(); closeBar(false); }
@@ -301,9 +301,16 @@ duomuApp.register(function* (shared) {
     }
   }
   window.addEventListener?.("resize", () => { if (bar && !bar.hidden) syncChipsMask(bar.querySelector?.(".ptx-chips")); });
+  let lastAppliedFilter = "";
   function applyFilter() {
     const box = $("#super-thread");
-    for (const el of box.children) el.classList.toggle("pt-hide", !!filter && (el.dataset.ptTopic || el.dataset.ptSeg || "") !== filter);
+    if (filter || lastAppliedFilter) {
+      for (const el of box.children) {
+        const hide = !!filter && (el.dataset.ptTopic || el.dataset.ptSeg || "") !== filter;
+        if (el.classList.contains("pt-hide") !== hide) el.classList.toggle("pt-hide", hide);
+      }
+      lastAppliedFilter = filter;
+    }
     placeWashes();
   }
   const inWindow = (name) => $$("#super-thread > [data-pt-topic]").some((el) => el.dataset.ptTopic === name);

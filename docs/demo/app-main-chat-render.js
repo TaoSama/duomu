@@ -65,17 +65,34 @@ duomuApp.register(function* (shared) {
     };
     const pendById = new Map((0, shared.activePending)(true).map((p) => [p.id, p]));
     const deferredIDs = new Set((shared.sup.pinned || []).filter((p) => p.deferred).map((p) => p.id));
+    // Pre-index candidate user replies by target entry id once (O(N)) instead of
+    // slicing allEntries for every option/check entry (O(N^2)).
+    const repliesByTarget = new Map();
+    for (let i = 0; i < allEntries.length; i++) {
+      const next = allEntries[i];
+      const targetId = next?.re?.entry;
+      if (!targetId || next.role !== "user" || next.removed || next.receipt?.state === "failed") continue;
+      let list = repliesByTarget.get(targetId);
+      if (!list) repliesByTarget.set(targetId, list = []);
+      list.push({ idx: i, entry: next });
+    }
+    const findSettledReply = (idx, id, options) => {
+      if (!id) return null;
+      const list = repliesByTarget.get(id);
+      if (!list) return null;
+      const start = idx >= 0 ? idx + 1 : 0;
+      for (let i = 0; i < list.length; i++) {
+        const item = list[i];
+        if (item.idx >= start && shared.answersPending(item.entry, id, options)) return item.entry;
+      }
+      return null;
+    };
     const entryPending = (idx, id, options) => {
       if (!id) return false;
       if (deferredIDs.has(id)) return !shared.dismissedLocal.has(id) && !findSettledReply(idx, id, options);
       if (shared.sup.hasPending) return pendById.has(id);
       if (shared.dismissedLocal.has(id) || replyDismissRecord(id)) return false;
-      return !allEntries.slice(idx + 1).some((next) => next.receipt?.state !== "failed" && shared.answersPending(next, id, options));
-    };
-    const findSettledReply = (idx, id, options) => {
-      if (!id) return null;
-      const start = idx >= 0 ? idx + 1 : 0;
-      return allEntries.slice(start).find((next) => next.receipt?.state !== "failed" && shared.answersPending(next, id, options)) || null;
+      return !findSettledReply(idx, id, options);
     };
     const renderSettledOpt = (e, opts, ans, scope, dismissed = false) => {
       const fullText = dismissed ? (globalThis.DuomuI18n?.t("chat.dismissed") ?? "已忽略") : settledHumanText(ans.text);
@@ -269,6 +286,34 @@ duomuApp.register(function* (shared) {
     }
     return "";
   }
+  function rowHashSig(html) {
+    const s = String(html || "");
+    let h1 = 0x811c9dc5, h2 = 0x9e3779b1;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 0x01000193);
+      h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b);
+    }
+    return s.length + ":" + (h1 >>> 0).toString(36) + ":" + (h2 >>> 0).toString(36);
+  }
+  const talkRowCache = new Map();
+  function entryFilesSig(files) {
+    if (!files?.length) return "";
+    let out = "";
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      if (!f) continue;
+      if (f.url) out += "u|" + f.url + "|" + (f.name || "") + "|" + (f.title || "") + "|" + (f.kind || "") + "\n";
+      else out += "f|" + (f.name || "") + "|" + (f.path || "") + "|" + (f.machine || "") + "|" + (f.machine ? (0, shared.machineName)(f.machine) : "") + "|" + (f.fallback ? 1 : 0) + "\n";
+    }
+    return out;
+  }
+  function workerLinksSig(links) {
+    if (!links?.length) return "";
+    let out = "";
+    for (let i = 0; i < links.length; i++) out += links[i][0] + "=" + links[i][1] + "\n";
+    return out;
+  }
   function renderSuperMain(opts) {
     if (shared.holdChatQuoteRender(opts)) {
       if (shared.taskPanel && !shared.taskPanel.hidden) (0, shared.renderTaskPanel)();
@@ -370,7 +415,8 @@ duomuApp.register(function* (shared) {
 
     const KEYS = shared.chatRowKeys;
     const rows = [];
-    const push = (html, key, flags = {}) => rows.push({ key, sig: html, html, ...flags });
+    const push = (html, key, flags = {}) => rows.push({ key, sig: flags.sig || rowHashSig(html), html, ...flags });
+    const seenTalkKeys = new Set();
     const emptyChat = !allEntries.length;
     const quotaPaused = failoverPhase === "exhausted";
     let unreadDivider = false;
@@ -459,6 +505,17 @@ duomuApp.register(function* (shared) {
         if (e.id) return e.role === "event" ? KEYS.evt(e.id) : KEYS.msg(e.id);
         return KEYS.pending(e.client_id || e._k || ("p" + fallbackIdx));
       };
+      const renderLang = globalThis.DuomuI18n?.getLang?.() || "zh";
+      const renderTheme = typeof document !== "undefined" ? (document.documentElement?.dataset?.theme || "light") : "light";
+      const todayStr = new Date().toDateString();
+      const bookmarkBtn = typeof shared.bookmarkActBtn === "function" ? shared.bookmarkActBtn : null;
+      const workersByName = new Map();
+      for (const w of shared.sup.workers || []) {
+        if (!w?.name) continue;
+        let list = workersByName.get(w.name);
+        if (!list) workersByName.set(w.name, list = []);
+        list.push({ w, createdMs: +new Date(w.created_at) });
+      }
       let pendingIdx = 0;
       for (let ei = 0; ei < allEntries.length; ei++) {
         const e = allEntries[ei];
@@ -514,12 +571,47 @@ duomuApp.register(function* (shared) {
         const cont = e.role === "collie" && prev === "collie";
         prev = e.role;
         if (e.role === "user") {
-          push((0, shared.talkHTML)(e, { mentionEcho: true, selectable: true, quote: quote(e), pinned, more: (0, shared.runMore)(e), receipt: (0, shared.receiptHTML)(e), attached: typeof shared.notifyStashContextHTML === "function" ? (0, shared.notifyStashContextHTML)(e, stashedByMessage.get(e.id)) : "" }),
-            rowKeyOf(e, pendingIdx++), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
+          const rk = rowKeyOf(e, pendingIdx++);
+          const qHTML = quote(e);
+          const moreHTML = (0, shared.runMore)(e);
+          const recHTML = (0, shared.receiptHTML)(e);
+          const attHTML = typeof shared.notifyStashContextHTML === "function" ? (0, shared.notifyStashContextHTML)(e, stashedByMessage.get(e.id)) : "";
+          const bmHTML = e.id && bookmarkBtn ? bookmarkBtn(e.id) : "";
+          const depKey = "u\0" + renderLang + "\0" + renderTheme + "\0" + todayStr
+            + "\0" + (e.id || "") + "\0" + (e.at || "") + "\0" + (e.receipt?.state === "sending" ? 1 : 0)
+            + "\0" + (pinned ? 1 : 0) + "\0" + qHTML + "\0" + moreHTML + "\0" + recHTML + "\0" + attHTML + "\0" + bmHTML
+            + "\0" + (e.text || "");
+          seenTalkKeys.add(rk);
+          let cached = talkRowCache.get(rk);
+          if (!cached || cached.depKey !== depKey) {
+            const html = (0, shared.talkHTML)(e, { mentionEcho: true, selectable: true, quote: qHTML, pinned, more: moreHTML, receipt: recHTML, attached: attHTML });
+            cached = { depKey, html, sig: rowHashSig(html) };
+            talkRowCache.set(rk, cached);
+          }
+          push(cached.html, rk, decor ? { sig: cached.sig, ptTopic: decor.topic, ptEnd: decor.end || null } : { sig: cached.sig });
           lastUser = e.id; sinceUser = 0; lastEvent = ""; sinceDuomu++;
         } else if (e.role === "collie") {
-          push((0, shared.talkHTML)(e, { selectable: true, quote: quote(e), cont, pinned, opts: replyOpts(e, ei), workers: workerLinks(e), more: (0, shared.runMore)(e) }),
-            rowKeyOf(e, pendingIdx++), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
+          const rk = rowKeyOf(e, pendingIdx++);
+          const qHTML = quote(e);
+          const optsHTML = replyOpts(e, ei);
+          const wLinks = workerLinks(e);
+          const moreHTML = (0, shared.runMore)(e);
+          const bmHTML = e.id && bookmarkBtn ? bookmarkBtn(e.id) : "";
+          const rem = e.inbox_reminder;
+          const remKey = rem ? (rem.href || "") + "|" + (rem.draft ? 1 : 0) : "";
+          const depKey = "c\0" + renderLang + "\0" + renderTheme + "\0" + todayStr
+            + "\0" + (e.id || "") + "\0" + (e.at || "") + "\0" + (e.cwd || "") + "\0" + (e.machine || "")
+            + "\0" + (cont ? 1 : 0) + "\0" + (pinned ? 1 : 0)
+            + "\0" + qHTML + "\0" + optsHTML + "\0" + workerLinksSig(wLinks) + "\0" + moreHTML + "\0" + bmHTML
+            + "\0" + remKey + "\0" + entryFilesSig(e.files) + "\0" + (e.text || "");
+          seenTalkKeys.add(rk);
+          let cached = talkRowCache.get(rk);
+          if (!cached || cached.depKey !== depKey) {
+            const html = (0, shared.talkHTML)(e, { selectable: true, quote: qHTML, cont, pinned, opts: optsHTML, workers: wLinks, more: moreHTML });
+            cached = { depKey, html, sig: rowHashSig(html) };
+            talkRowCache.set(rk, cached);
+          }
+          push(cached.html, rk, decor ? { sig: cached.sig, ptTopic: decor.topic, ptEnd: decor.end || null } : { sig: cached.sig });
           sinceUser++; lastEvent = ""; lastDuomu = e.id; sinceDuomu = 0;
         } else {
           lastEvent = e.ref || "";
@@ -543,7 +635,16 @@ duomuApp.register(function* (shared) {
             : past ? `a href="#/h/${encodeURIComponent(past.id)}" title="${(0, shared.esc)(rs ? srcTitle : globalThis.DuomuI18n?.t("chat.histFullTitle") ?? "看它的完整记录")}"`
             : pane ? `a href="#/p/${encodeURIComponent(pane)}"${e.pane_id || rs ? ` title="${(0, shared.esc)(srcTitle)}"` : ""}` : "div";
           // A spawn line spins only while that worker is still at it; history stays still.
-          const w = e.tone === "spawn" ? shared.sup.workers.find((x) => x.name === e.ref && new Date(x.created_at) <= new Date(e.receipt?.received || e.at)) : null;
+          let w = null;
+          if (e.tone === "spawn" && e.ref) {
+            const candidates = workersByName.get(e.ref);
+            if (candidates) {
+              const evMs = +new Date(e.receipt?.received || e.at);
+              for (let ci = 0; ci < candidates.length; ci++) {
+                if (candidates[ci].createdMs <= evMs) { w = candidates[ci].w; break; }
+              }
+            }
+          }
           const busy = w && (0, shared.workerBusy)(w);
           const st = w && (0, shared.workerStatus)(w);
           const stuck = w && !w.ended && st === "blocked";
@@ -612,24 +713,29 @@ duomuApp.register(function* (shared) {
     }
     if (typeof shared.renderNotifyStash === "function") (0, shared.renderNotifyStash)();
     (0, shared.renderPendingBar)();
+    if (talkRowCache.size > seenTalkKeys.size) {
+      for (const k of talkRowCache.keys()) if (!seenTalkKeys.has(k)) talkRowCache.delete(k);
+    }
     const olderHTML = (0, shared.olderPagerHTML)(), newerHTML = (0, shared.newerPagerHTML)();
-    if (newerHTML) rows.push({ key: KEYS.pagerNewer, sig: newerHTML, html: newerHTML });
-    if (olderHTML) rows.unshift({ key: KEYS.pagerOlder, sig: olderHTML, html: olderHTML });
+    if (newerHTML) rows.push({ key: KEYS.pagerNewer, sig: rowHashSig(newerHTML), html: newerHTML });
+    if (olderHTML) rows.unshift({ key: KEYS.pagerOlder, sig: rowHashSig(olderHTML), html: olderHTML });
     const busyChanged = (busy || "") !== prevBusy, crewChanged = !crewStripBox?.hidden && crewHTML !== prevCrew;
     // Topic attributes (data-pt-topic / pt-seg / pt-end) can change without
     // the row HTML changing; include them so the keyed patch refreshes them.
-    const sig = JSON.stringify(rows.map((row) => row.key + " " + row.sig +
-      "|" + (row.ptTopic || "") + "|" + (row.ptSeg || "") + "|" + (row.ptEnd ? 1 : 0)));
+    const sig = rows.map((row) => row.key + " " + row.sig +
+      "|" + (row.ptTopic || "") + "|" + (row.ptSeg || "") + "|" + (row.ptEnd ? 1 : 0)).join("\n");
     let changed = true;
     if (sig !== shared.superSig || force) {
       shared.superSig = sig;
       // Decision cards already on screen should not rise again on a redraw.
-      const had = new Set([...box.querySelectorAll(".ask[data-pane]")].map((x) => x.dataset.pane));
+      const had = needs.length ? new Set([...box.querySelectorAll(".ask[data-pane]")].map((x) => x.dataset.pane)) : null;
       changed = (0, shared.patchThreadRows)(box, rows);
       if (typeof shared.syncExpandedMsgActs === "function") (0, shared.syncExpandedMsgActs)(box);
-      if (typeof shared.syncApprovalContexts === "function") (0, shared.syncApprovalContexts)(box);
+      if (needs.length && typeof shared.syncApprovalContexts === "function") (0, shared.syncApprovalContexts)(box);
       if (typeof shared.optCompose !== "undefined") shared.optCompose?.syncAfterRender?.("main");
-      for (const x of box.querySelectorAll(".ask[data-pane]")) if (had.has(x.dataset.pane)) x.classList.add("still");
+      if (had?.size) {
+        for (const x of box.querySelectorAll(".ask[data-pane]")) if (had.has(x.dataset.pane)) x.classList.add("still");
+      }
       const flashing = shared.flashEntry.until > Date.now() ? shared.flashEntry.id : "";
       for (const msg of box.querySelectorAll(":is(.msg, .event).flash")) {
         if (msg.dataset.id !== flashing) msg.classList.remove("flash");

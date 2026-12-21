@@ -76,6 +76,7 @@ duomuApp.register(function* (shared) {
       const href = pane ? `#/p/${encodeURIComponent(pane)}` : past?.length === 1 ? `#/h/${encodeURIComponent(past[0].id)}` : "";
       add(w, start, Infinity, href, !!pane);
     }
+    if (!byName.size) return () => [];
     return (entry) => {
       if (resolved.has(entry)) return resolved.get(entry);
       const links = [], at = Date.parse(entry.at);

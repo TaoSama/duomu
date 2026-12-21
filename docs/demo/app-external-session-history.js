@@ -68,7 +68,7 @@ duomuApp.register(function* (shared) {
     if (item.session && owned.has(item.session)) return true;
     return isDuomuExternalTitle(item.title);
   }
-  let extLoadSeq = 0, extAppliedSeq = 0;
+  let extLoadSeq = 0, extAppliedSeq = 0, lastExtSig = "", lastExtVersion = -1;
   async function loadExternal() {
     if (document.hidden && ext.length) return;
     const version = sessionListsVersion;
@@ -89,8 +89,13 @@ duomuApp.register(function* (shared) {
     if (!isFresh()) return;
     extAppliedSeq = seq;
     if (typeof shared.notifyExternalCompletions === "function") (0, shared.notifyExternalCompletions)(ext, rows);
+    const wasReady = localExtReady;
+    const sig = JSON.stringify(rows);
     ext = rows;
     localExtReady = true;
+    if (wasReady && version === lastExtVersion && sig === lastExtSig) return;
+    lastExtVersion = version;
+    lastExtSig = sig;
     (0, shared.renderExt)();
     if (shared.view === "ext") (0, shared.renderExtHead)();
     if (shared.view === "wb") shared.workbench.refreshAgenda();
@@ -501,6 +506,7 @@ duomuApp.register(function* (shared) {
     }
     return best;
   };
+  let lastHistSig = "", lastHistVersion = -1;
   async function loadHistory() {
     (0, shared.loadMarks)();
     const version = sessionListsVersion;
@@ -512,8 +518,13 @@ duomuApp.register(function* (shared) {
     }
     const rows = local.concat(...await fromHubs("/api/history", "hist"));
     if (version !== sessionListsVersion) return;
+    const wasReady = localHistReady;
+    const sig = JSON.stringify(rows);
     hist = rows;
     localHistReady = true;
+    if (wasReady && version === lastHistVersion && sig === lastHistSig) return;
+    lastHistVersion = version;
+    lastHistSig = sig;
     renderHist();
     if (shared.view === "collie") (0, shared.renderSuper)();
     if (shared.view === "ext" && extCur?.startsWith("h:")) renderHistHead(extCur.slice(2));
@@ -625,6 +636,7 @@ duomuApp.register(function* (shared) {
       if (!lifecycleID(hid)) {
         await (0, shared.api)(`/api/history/${encodeURIComponent(h.id)}/delete`, { body: {} }).catch(() => {});
         hist = hist.filter((x) => x.id !== h.id);
+        lastHistSig = "";
       }
       renderHist();
       (0, shared.replaceHash)("#/p/" + encodeURIComponent(r.pane_id));
@@ -639,6 +651,7 @@ duomuApp.register(function* (shared) {
     if (!hid) return;
     try { await (0, shared.api)(`/api/history/${encodeURIComponent(hid)}/delete`, { body: {} }); } catch (err) { (0, shared.toast)(err.message, "attn"); return; }
     hist = hist.filter((x) => x.id !== hid);
+    lastHistSig = "";
     renderHist();
     if (shared.store.get("last") === location.hash) shared.store.set("last", "#/collie");
     (0, shared.goBack)(true);

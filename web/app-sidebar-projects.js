@@ -22,6 +22,9 @@ duomuApp.register(function* (shared) {
     get derivedOpen() { return derivedOpen; },
     get setDerivedOpen() { return setDerivedOpen; },
     get renderProjectGroup() { return renderProjectGroup; },
+    get projectGroupDescriptor() { return projectGroupDescriptor; },
+    get readProjectPins() { return readPrefs; },
+    get readDerivedOpenMap() { return readDerivedMap; },
     get pinnedCountHTML() { return pinnedCountHTML; },
     get initSidebarProjects() { return initSidebarProjects; },
   };
@@ -37,16 +40,25 @@ duomuApp.register(function* (shared) {
   const isSideComposing = () => composing;
 
   const t = (key, fallback, params) => globalThis.DuomuI18n?.t(key, params, fallback) ?? fallback;
-  const queryTerms = () => [...new Set(sideQuery.trim().toLowerCase().split(/\s+/).filter(Boolean))];
+  let cachedQueryStr = null, cachedTerms = [], cachedHighlightRe = null;
+  function syncQueryCache() {
+    if (cachedQueryStr === sideQuery) return;
+    cachedQueryStr = sideQuery;
+    cachedTerms = [...new Set(sideQuery.trim().toLowerCase().split(/\s+/).filter(Boolean))];
+    cachedHighlightRe = cachedTerms.length
+      ? new RegExp("(" + cachedTerms.map(shared.reEsc).join("|") + ")", "gi")
+      : null;
+  }
+  const queryTerms = () => { syncQueryCache(); return cachedTerms; };
 
   // Escape first, then wrap the matched slices so user typing can't become HTML.
   function highlightSide(text) {
     const value = String(text ?? "");
-    const terms = queryTerms();
-    if (!terms.length) return (0, shared.esc)(value);
-    const re = new RegExp("(" + terms.map(shared.reEsc).join("|") + ")", "gi");
+    syncQueryCache();
+    if (!cachedHighlightRe) return (0, shared.esc)(value);
+    cachedHighlightRe.lastIndex = 0;
     let out = "", pos = 0;
-    for (const m of value.matchAll(re)) {
+    for (const m of value.matchAll(cachedHighlightRe)) {
       if (m.index > pos) out += (0, shared.esc)(value.slice(pos, m.index));
       if (!m[0]) continue;
       out += `<mark class="side-mark">${(0, shared.esc)(m[0])}</mark>`;
@@ -229,7 +241,8 @@ duomuApp.register(function* (shared) {
   // Derived groups default to collapsed; only explicit opens are stored. While
   // searching they open, and folding one then is kept apart from the saved state.
   const derivedFoldKey = (key) => "d:" + key;
-  const derivedOpen = (key) => !!(shared.store.get(DERIVED_KEY, {}) || {})[key];
+  const readDerivedMap = () => shared.store.get(DERIVED_KEY, {}) || {};
+  const derivedOpen = (key) => !!readDerivedMap()[key];
   function setDerivedOpen(key, open) {
     const map = { ...(shared.store.get(DERIVED_KEY, {}) || {}) };
     if (open) map[key] = true; else delete map[key];
@@ -275,12 +288,12 @@ duomuApp.register(function* (shared) {
   }
 
   // A live project group: root sessions plus a foldable worktree-derived group.
-  function renderProjectGroup(g, ctx) {
-    const { query, rows, sideFold, foldOf, endedRank, extAll, recentN } = ctx;
+  function projectGroupDescriptor(g, ctx) {
+    const { query, rows, sideFold, foldOf, endedRank, extAll, recentN, matchedProjects, derivedMap } = ctx;
     const fk = "p:" + g.key;
     // While searching, a project that still has a match is forced open and the
     // saved fold is ignored; with no query, the stored fold preference applies.
-    const hasMatch = !query || rows.some((r) => (0, shared.rowProjectKey)(r) === g.key);
+    const hasMatch = !query || (matchedProjects ? matchedProjects.has(g.key) : rows.some((r) => (0, shared.rowProjectKey)(r) === g.key));
     const folded = foldOf(fk, fk in sideFold ? sideFold[fk] : false, query, !hasMatch);
     // labelLeaderSessions moves tree children out of g.rows; keep the same
     // membership when splitting root and derived sections for rendering.
@@ -299,7 +312,8 @@ duomuApp.register(function* (shared) {
     const cur = shared.view === "ext" && shared.extCur && ended.find((r) => r.id === shared.extCur && !shown.includes(r));
     if (cur) shown = [...shown, cur];
     const shownRows = [...open, ...shown];
-    const derivedExpanded = !foldOf(derivedFoldKey(g.key), !derivedOpen(g.key), query);
+    const isDerivedOpen = derivedMap ? !!derivedMap[g.key] : derivedOpen(g.key);
+    const derivedExpanded = !foldOf(derivedFoldKey(g.key), !isDerivedOpen, query);
     const pinLabel = tSide(g.pinned ? "side.unpinProject" : "side.pinProject", g.pinned ? "取消置顶项目" : "置顶项目");
     const archLabel = tSide("side.archiveProject", "归档项目");
     const archiveBusy = archivingProjects.has(g.key) ? 'aria-busy="true" disabled' : "";
@@ -312,18 +326,69 @@ duomuApp.register(function* (shared) {
       ? `<li><button type="button" class="more-row" data-act="ext-more">${(0, shared.esc)(extAll
         ? (globalThis.DuomuI18n?.t("side.showLess") ?? "收起")
         : tSide("side.moreCount", `还有 ${ended.length - recentN} 个`, { n: ended.length - recentN }))}</button></li>` : "";
-    const derivedHTML = derived.length ? `<details class="derived-group" data-derived="${(0, shared.esc)(g.key)}" ${derivedExpanded ? "open" : ""}>
-      <summary>${shared.ico("git-branch")}<span>${(0, shared.esc)(tSide("side.derivedBranches", `派生分支 · ${derived.length}`, { n: derived.length }))}</span>${shared.ico("chevron-right", "dg-chev")}</summary>
+    const hashSig = typeof shared.sideHashSig === "function" ? shared.sideHashSig : (s) => s;
+    const rowSig = (r) => r._sig || (r._sig = hashSig(r.html));
+    const derivedSummaryHTML = derived.length
+      ? `${shared.ico("git-branch")}<span>${(0, shared.esc)(tSide("side.derivedBranches", `派生分支 · ${derived.length}`, { n: derived.length }))}</span>${shared.ico("chevron-right", "dg-chev")}`
+      : "";
+    const derivedItems = derived.length
+      ? derived.map((r) => ({ key: "row:" + r.id, sig: rowSig(r), html: r.html }))
+      : null;
+    const buildDerivedHTML = () => derived.length ? `<details class="derived-group" data-derived="${(0, shared.esc)(g.key)}" ${derivedExpanded ? "open" : ""}>
+      <summary>${derivedSummaryHTML}</summary>
       <ul class="list">${derived.map((r) => r.html).join("")}</ul>
     </details>` : "";
     // The computer's name marks a project whose computer is down, on one
     // computer or many, for the read-only notice.
-    const offline = (0, shared.machineOnline)(g.machine) ? "" : ` data-machine-offline="${(0, shared.esc)((0, shared.machineName)(g.machine))}"`;
-    return `<details class="group proj"${offline} data-fold="${(0, shared.esc)(fk)}" data-dflt="0" ${folded ? "" : "open"}>
-      <summary${g.title ? ` title="${(0, shared.esc)(g.title)}"` : ""}><h2>${shared.FOLDER_SVG}<span class="gname">${query ? (0, shared.highlightSide)(g.label) : (0, shared.esc)(g.label)}</span>${projectMachineHTML(g)}${projectAgentsHTML(g.rows)}</h2>${acts}</summary>
-      <ul class="list">${derivedOnly ? `<li class="status-sublabel" role="presentation">${(0, shared.esc)(tSide("side.derivedOnly", `没有 main 上的会话 · ${branchRows.length}\u00a0个在派生分支`, { n: branchRows.length }))}</li>` : ""}${shownRows.map((r) => r.html).join("")}${more}</ul>
-      ${derivedHTML}
+    const offlineName = (0, shared.machineOnline)(g.machine) ? "" : (0, shared.machineName)(g.machine);
+    const offline = offlineName ? ` data-machine-offline="${(0, shared.esc)(offlineName)}"` : "";
+    const summaryHTML = `<h2>${shared.FOLDER_SVG}<span class="gname">${query ? (0, shared.highlightSide)(g.label) : (0, shared.esc)(g.label)}</span>${projectMachineHTML(g)}${projectAgentsHTML(g.rows)}</h2>${acts}`;
+    const listItems = [];
+    if (derivedOnly) {
+      const subHTML = `<li class="status-sublabel" role="presentation">${(0, shared.esc)(tSide("side.derivedOnly", `没有 main 上的会话 · ${branchRows.length}\u00a0个在派生分支`, { n: branchRows.length }))}</li>`;
+      listItems.push({ key: "sublabel:derivedOnly", sig: hashSig(subHTML), html: subHTML });
+    }
+    for (const r of shownRows) listItems.push({ key: "row:" + r.id, sig: rowSig(r), html: r.html });
+    if (more) listItems.push({ key: "more", sig: hashSig(more), html: more });
+    const listSig = hashSig(listItems.map((it) => it.key + ":" + it.sig).join("\0"));
+    const derivedListSig = derivedItems ? hashSig(derivedItems.map((it) => it.key + ":" + it.sig).join("\0")) : "";
+    const derivedObj = derived.length ? {
+      key: g.key,
+      open: derivedExpanded,
+      summaryHTML: derivedSummaryHTML,
+      items: derivedItems,
+      listSig: derivedListSig,
+      sig: g.key + "|" + (derivedExpanded ? 1 : 0) + "|" + hashSig(derivedSummaryHTML) + "|" + derivedListSig,
+      html: buildDerivedHTML,
+    } : null;
+    const summarySig = hashSig((g.title || "") + "\0" + summaryHTML);
+    const fullHTML = () => `<details class="group proj"${offline} data-fold="${(0, shared.esc)(fk)}" data-dflt="0" ${folded ? "" : "open"}>
+      <summary${g.title ? ` title="${(0, shared.esc)(g.title)}"` : ""}>${summaryHTML}</summary>
+      <ul class="list">${listItems.map((it) => it.html).join("")}</ul>
+      ${buildDerivedHTML()}
     </details>`;
+    return {
+      kind: "group",
+      fold: fk,
+      open: !folded,
+      dflt: "0",
+      cls: "group proj",
+      offline: offlineName,
+      summaryTitle: g.title || "",
+      summaryHTML,
+      summarySig,
+      archiveActionHTML: "",
+      listClass: "list",
+      listItems,
+      listSig,
+      derived: derivedObj,
+      projects: null,
+      sig: fk + "|" + (folded ? 0 : 1) + "|" + offlineName + "|" + summarySig + "|" + listSig + "|" + (derivedObj ? derivedObj.sig : ""),
+      html: fullHTML,
+    };
+  }
+  function renderProjectGroup(g, ctx) {
+    return projectGroupDescriptor(g, ctx).html();
   }
 
   // Re-rendering rebuilds the sidebar DOM. Normally put keyboard focus back

@@ -49,7 +49,7 @@
   #router-model { display: none; }
   .d-head { min-height: 0; padding-block: 6px; }
   .composer textarea { max-height: calc(var(--vh) * .25); }
-  .detail:has(#input:focus) .d-head, #v-duomu:has(.composer textarea:focus) .d-head { display: none; }
+  .detail:has(#input:focus) .d-head, #v-duomu > .d-head:has(~ #super-composer textarea:focus) { display: none; }
   .login-card { padding: 20px 24px; gap: 8px; }
   .login-mark { width: 44px; height: 44px; }
 }

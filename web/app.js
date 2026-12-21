@@ -298,6 +298,7 @@ duomuApp.register(function* (shared) {
   // Offline hosts stop returning their panes. Keep their last known rows in
   // the picker so a missing connection is visible and can explain itself.
   let knownShareTargets = shared.store.get("share-targets", []);
+  let knownShareTargetsJSON = JSON.stringify(knownShareTargets);
   const shareHostDown = (id) => {
     const m = (shared.state.machines || []).find((x) => x.id === id);
     return m ? m.online === false || (m.local && shared.state.ok === false)
@@ -323,8 +324,10 @@ duomuApp.register(function* (shared) {
       return !present.has(r.src + ":" + r.id) && (!loaded(r) || shareHostDown(r.machine));
     });
     const combined = [...fresh, ...retained];
-    if (JSON.stringify(combined) !== JSON.stringify(knownShareTargets)) {
+    const combinedJSON = JSON.stringify(combined);
+    if (combinedJSON !== knownShareTargetsJSON) {
       knownShareTargets = combined;
+      knownShareTargetsJSON = combinedJSON;
       shared.store.set("share-targets", combined);
     }
   }
@@ -394,6 +397,7 @@ duomuApp.register(function* (shared) {
       shared.missingSince.clear();
       shared.nextDraftPrune = Infinity;
       knownShareTargets = [];
+      knownShareTargetsJSON = "[]";
       (0, shared.$)("#app").hidden = true;
       sharePicker.clear();
       (0, shared.resetHeaderStatus)?.();

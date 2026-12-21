@@ -64,7 +64,12 @@ duomuApp.register(function* (shared) {
     return reply;
   }
 
+  let lastToolsSig = "", lastDotsHTML = "", lastActiveScrub = -1;
   function syncTools() {
+    const lang = document.documentElement.lang || "";
+    const sig = `${state.searchOpen ? 1 : 0}|${shared.topicWashes ? 1 : 0}|${lang}`;
+    if (sig === lastToolsSig) return;
+    lastToolsSig = sig;
     const search = tools.querySelector("[data-rail-search]"), eye = tools.querySelector("[data-rail-eye]");
     search.className = `tr-tool${state.searchOpen ? " on" : ""}`;
     search.setAttribute("aria-expanded", String(state.searchOpen)); search.setAttribute("aria-label", tx("rail.search", "搜索话题"));
@@ -74,12 +79,32 @@ duomuApp.register(function* (shared) {
     eye.setAttribute("aria-label", label); eye.title = label; eye.innerHTML = ico(shared.topicWashes ? "droplet" : "droplet-off");
   }
 
+  function patchScrubBar(items) {
+    const want = items.length;
+    while (scrubBar.children.length > want) scrubBar.lastElementChild.remove();
+    for (let i = 0; i < want; i++) {
+      const tc = items[i].color || "var(--fg-3)";
+      let seg = scrubBar.children[i];
+      if (!seg) {
+        seg = document.createElement("span");
+        seg.className = "mts-seg";
+        seg.style.setProperty("--tc", tc);
+        seg._tc = tc;
+        scrubBar.append(seg);
+      } else if (seg._tc !== tc) {
+        seg.style.setProperty("--tc", tc);
+        seg._tc = tc;
+      }
+    }
+    if (lastActiveScrub >= want) lastActiveScrub = -1;
+  }
+
   function refresh() {
     const items = collect(), shown = visible(), topicSig = [...(shared.topicRuntime?.topics.values() || [])].map((t) => `${t.name}:${t.color}:${t.state}:${t.count}:${t.latest}`).join("|");
     const unchanged = state.ready && state.washes === shared.topicWashes && state.filter === shared.topicFilter &&
       state.wasVisible === shown && state.topicSig === topicSig && state.lang === document.documentElement.lang &&
       state.items.length === items.length && state.items.every((it, i) => it.target === items[i].target && it.preview === items[i].preview && it.topic === items[i].topic && it.color === items[i].color);
-    if (unchanged && !pendingSelectedKey) { syncActive(true); return; }
+    if (unchanged && !pendingSelectedKey) { scheduleSync(true); return; }
     const selectedKey = itemKey(state.items[state.selected]);
     Object.assign(state, { items, ready: true, washes: shared.topicWashes, filter: shared.topicFilter, wasVisible: shown, topicSig, lang: document.documentElement.lang });
     state.selected = selectedKey ? items.findIndex((it) => itemKey(it) === selectedKey)
@@ -87,39 +112,68 @@ duomuApp.register(function* (shared) {
     if (state.selected >= 0) pendingSelectedKey = "";
     state.groups = shared.topicWashes ? model.groupMain(state.items, tx("rail.other", "其他提问")) : [];
     const grouped = shared.topicWashes, hasRail = grouped ? state.groups.length > 0 : state.items.length >= 2;
-    rail.hidden = !shown || !hasRail; scrub.hidden = !shown || state.items.length < 2;
-    dots.innerHTML = grouped ? state.groups.map((g, i) => {
+    const hideRail = !shown || !hasRail, hideScrub = !shown || state.items.length < 2;
+    if (rail.hidden !== hideRail) rail.hidden = hideRail;
+    if (scrub.hidden !== hideScrub) scrub.hidden = hideScrub;
+    const nextDotsHTML = grouped ? state.groups.map((g, i) => {
       const last = g.entries.at(-1);
       return `<button type="button" class="tr-dot${g.topic ? " is-topic" : ""}" data-rail-group="${i}" data-rail-idx="${last.idx}" style="--dot-c:${g.color}" aria-label="${esc(g.label)} (${g.entries.length})"><span class="tr-pip"></span></button>`;
     }).join("") : state.items.map((it, i) => `<button type="button" class="tr-dot" data-rail-idx="${i}" aria-label="${esc(it.preview)}"><span class="tr-pip"></span></button>`).join("");
-    scrubBar.innerHTML = state.items.map((it) => `<span class="mts-seg" style="--tc:${it.color || "var(--fg-3)"}"></span>`).join("");
-    syncTools(); syncActive(true);
+    if (nextDotsHTML !== lastDotsHTML) {
+      dots.innerHTML = lastDotsHTML = nextDotsHTML;
+    }
+    patchScrubBar(state.items);
+    syncTools(); scheduleSync(true);
     if (state.searchOpen) renderSearch(tip.querySelector(".tr-search-in")?.value || "");
   }
 
+  let syncForce = false;
   function syncActive(force = false) {
     if (!state.items.length) return;
     if (!force && Date.now() < state.lockUntil) return;
     const rect = viewer.getBoundingClientRect(), atBottom = viewer.scrollHeight - viewer.scrollTop - viewer.clientHeight <= 24;
     const shown = model.visibleIndexes(state.items, { top: rect.top, bottom: rect.bottom, threadBottom: thread.getBoundingClientRect().bottom }, atBottom);
     if (state.selected >= 0 && !shown.has(state.selected)) state.selected = -1;
-    const anchor = rect.top + rect.height * .34;
     let best = 0;
-    state.items.forEach((it, i) => { const top = it.target?.getBoundingClientRect?.().top; if (top != null && top <= anchor) best = i; });
-    if (atBottom) best = state.items.length - 1;
+    if (atBottom) {
+      best = state.items.length - 1;
+    } else {
+      const anchor = rect.top + rect.height * .34;
+      let lo = 0, hi = state.items.length - 1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        const top = state.items[mid].target?.getBoundingClientRect?.().top;
+        if (top != null && top <= anchor) { best = mid; lo = mid + 1; }
+        else hi = mid - 1;
+      }
+    }
     state.active = best;
-    [...dots.querySelectorAll(".tr-dot")].forEach((btn, i) => {
+    const dotNodes = dots.children;
+    for (let i = 0; i < dotNodes.length; i++) {
+      const btn = dotNodes[i];
+      if (!btn.classList.contains("tr-dot")) continue;
+      let wantVis = false, wantSel = false;
       if (shared.topicWashes) {
         const g = state.groups[i];
-        btn.classList.toggle("is-visible", !!g?.entries.some((e) => shown.has(e.idx)));
-        btn.classList.toggle("is-selected", !!g?.entries.some((e) => e.idx === state.selected));
+        wantVis = !!g?.entries.some((e) => shown.has(e.idx));
+        wantSel = !!g?.entries.some((e) => e.idx === state.selected);
       } else {
-        btn.classList.toggle("is-visible", shown.has(i)); btn.classList.toggle("is-selected", i === state.selected);
+        wantVis = shown.has(i);
+        wantSel = i === state.selected;
       }
-    });
-    [...scrubBar.children].forEach((seg, i) => seg.classList.toggle("is-active", i === best));
+      if (btn.classList.contains("is-visible") !== wantVis) btn.classList.toggle("is-visible", wantVis);
+      if (btn.classList.contains("is-selected") !== wantSel) btn.classList.toggle("is-selected", wantSel);
+    }
+    if (lastActiveScrub !== best) {
+      if (lastActiveScrub >= 0 && scrubBar.children[lastActiveScrub]) scrubBar.children[lastActiveScrub].classList.remove("is-active");
+      if (scrubBar.children[best]) scrubBar.children[best].classList.add("is-active");
+      lastActiveScrub = best;
+    }
   }
-  const scheduleSync = () => { if (!syncRAF) syncRAF = requestAnimationFrame(() => { syncRAF = 0; syncActive(); }); };
+  const scheduleSync = (force = false) => {
+    if (force) syncForce = true;
+    if (!syncRAF) syncRAF = requestAnimationFrame(() => { syncRAF = 0; const f = syncForce; syncForce = false; syncActive(f); });
+  };
 
   function positionTip(btn) {
     tip.hidden = false;
@@ -245,7 +299,11 @@ duomuApp.register(function* (shared) {
     const it = state.items[scrubIdx]; if (!it) return;
     scrubTip.hidden = false;
     scrubTip.innerHTML = `<span class="pt-dot" style="--tc:${it.color || "var(--fg-3)"}"></span><span class="mts-name">${esc(it.topic || `#${scrubIdx + 1}`)}</span><span class="mts-sub">${esc(it.preview)}</span>`;
-    [...scrubBar.children].forEach((seg, i) => seg.classList.toggle("is-active", i === scrubIdx));
+    if (lastActiveScrub !== scrubIdx) {
+      if (lastActiveScrub >= 0 && scrubBar.children[lastActiveScrub]) scrubBar.children[lastActiveScrub].classList.remove("is-active");
+      if (scrubBar.children[scrubIdx]) scrubBar.children[scrubIdx].classList.add("is-active");
+      lastActiveScrub = scrubIdx;
+    }
   }
   function endScrub() {
     if (!scrubbing) return;

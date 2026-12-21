@@ -48,13 +48,15 @@ duomuApp.register(function* (shared) {
     for (const item of items) {
       const id = item.dataset.row;
       if (selecting && rows.has(id)) {
-        item.dataset.pick = picked.has(id) ? "1" : "0";
-        item.setAttribute("aria-checked", String(picked.has(id)));
-        item.setAttribute("role", "checkbox");
+        const wantPick = picked.has(id) ? "1" : "0";
+        const wantChecked = String(picked.has(id));
+        if (item.dataset.pick !== wantPick) item.dataset.pick = wantPick;
+        if (typeof item.getAttribute !== "function" || item.getAttribute("aria-checked") !== wantChecked) item.setAttribute("aria-checked", wantChecked);
+        if (typeof item.getAttribute !== "function" || item.getAttribute("role") !== "checkbox") item.setAttribute("role", "checkbox");
       } else {
-        delete item.dataset.pick;
-        item.removeAttribute("aria-checked");
-        item.removeAttribute("role");
+        if ("pick" in item.dataset) delete item.dataset.pick;
+        if (typeof item.hasAttribute !== "function" || item.hasAttribute("aria-checked")) item.removeAttribute("aria-checked");
+        if (typeof item.hasAttribute !== "function" || item.hasAttribute("role")) item.removeAttribute("role");
       }
     }
     renderBar(rows);

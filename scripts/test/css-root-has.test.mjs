@@ -82,8 +82,6 @@ const BASELINE = [
   "body:has(> #update-bar:not([hidden])) #v-duomu:not([hidden]) > .d-head", // topic-card-ui-overlaps.test.mjs 约 180 行锁定：update-bar 存在时为 .d-head 预留 margin-bottom
   "body:has(#v-duomu:not([hidden])) #update-bar", // topic-card-ui-overlaps.test.mjs 约 178 行锁定：折叠屏 761-1000px 下 update-bar 顶部偏移取 --duomu-head-h
   "body:has(#v-duomu:not([hidden]) > .d-head .hdr-slots:not([hidden])) #update-bar", // 上一条的 .hdr-slots 高头部变体，同一折叠屏契约锁定
-  "#v-duomu:has(.composer textarea:focus) .d-head", // 可等价收窄为 .d-head:has(~ #super-composer textarea:focus)，方案 A 限定本分支只改两处，刻意保留待后续
-  "body:has(.ptx-bar-panel, .ptx-bar-note) #super-jump", // 可收窄为 #super-composer:has(.ptx-bar-panel, .ptx-bar-note) #super-jump，方案 A 限定本分支只改两处，刻意保留待后续
 ];
 
 test("root-level :has() selectors equal the closed baseline set", () => {
@@ -123,5 +121,21 @@ test("file toast bottom offset uses the sibling selector instead of body:has", (
   assert.ok(
     css.includes("#app.has-file ~ .toasts:has(.for-file)"),
     "the toasts element must be reached as a sibling of #app.has-file",
+  );
+});
+
+test("topic bar overlay hides #super-jump through #super-composer instead of body:has", () => {
+  const css = normalizeSelector(readFileSync(new URL("../../web/app-topics.css", import.meta.url), "utf8"));
+  assert.ok(
+    css.includes("#super-composer:has(> #ptx-bar > :is(.ptx-bar-panel, .ptx-bar-note)) > #super-jump"),
+    "#super-composer must own the :has() selector for #ptx-bar panel/note",
+  );
+});
+
+test("landscape composer focus hides .d-head through the sibling-scoped selector instead of #v-duomu:has", () => {
+  const css = normalizeSelector(readFileSync(new URL("../../web/app-responsive.css", import.meta.url), "utf8"));
+  assert.ok(
+    css.includes("#v-duomu > .d-head:has(~ #super-composer textarea:focus)"),
+    "d-head must own the :has() and reach #super-composer via a sibling combinator",
   );
 });

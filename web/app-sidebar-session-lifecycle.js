@@ -56,7 +56,7 @@ duomuApp.register(function* (shared) {
   // What the hub keeps about a session for you (marked unread, hidden, the
   // name you gave it), by computer, agent and session. A remote hub's tag is
   // spelled differently in the key so the request stays on this hub.
-  let marks = {}, marksVersion = 0, sideByRow = new Map(), lastRows = [], visibleRows = [];
+  let marks = {}, marksVersion = 0, lastMarksSig = "", sideByRow = new Map(), lastRows = [], visibleRows = [];
   // Ids from another hub may carry its tag more than once; the key keeps one.
   const machineParts = (machine) => String(machine || "").split("!");
   const markKey = (machine, kind, session) => {
@@ -69,13 +69,18 @@ duomuApp.register(function* (shared) {
     let result;
     try { result = await (0, shared.api)("/api/marks"); } catch { return; }
     if (version !== marksVersion) return;
-    marks = result.marks || {};
+    const next = result.marks || {};
+    const sig = JSON.stringify(next);
+    if (sig === lastMarksSig) return;
+    lastMarksSig = sig;
+    marks = next;
     renderSessions();
   }
   // Only Claude used the old hub archive field.
   const isDuomuArchived = ({ kind, mark }) => !!(mark?.collie_archived || (kind === "claude" && mark?.archived));
   async function setMark(key, change) {
     marks = (await (0, shared.api)("/api/marks", { body: { key, ...change } })).marks || {};
+    lastMarksSig = JSON.stringify(marks);
     marksVersion++;
     renderSessions();
   }
@@ -116,6 +121,14 @@ duomuApp.register(function* (shared) {
       const dot = e.live ? `<span class="dot ${(0, shared.esc)(e.status || "unknown")}" title="${(0, shared.esc)(extStateLabel(e.status))}"></span>` : m?.unread ? unreadDot : "";
       return { name: m?.title || (0, shared.extName)(e), sub, glyph: (0, shared.sessionGlyph)(e.kind, e.surface), dot, scheduled: e.scheduled, git: e.git, ended: !e.live };
     };
+    const workerByPane = new Map();
+    const allWorkers = shared.sup.workers || [];
+    if (typeof shared.workerOwnsPane === "function" && allWorkers.length) {
+      for (const a of shared.state.agents || []) {
+        const w = allWorkers.find((x) => (0, shared.workerOwnsPane)(x, a));
+        if (w) workerByPane.set(a.pane_id, w);
+      }
+    }
     const pane = (a, term) => {
       const kind = term ? "" : (0, shared.shortKind)(a.kind);
       const key = term || (0, shared.isLocalRouter)(a) ? "" : markKey(a.machine, a.kind, a.session), m = marks[key];
@@ -127,7 +140,7 @@ duomuApp.register(function* (shared) {
       const v = status === a.status ? a : { ...a, status };
       const rank = RANK[v.status] ?? 3;
       const bucket = term ? "term" : v.status === "blocked" ? "attn" : v.status === "done" ? "done" : v.status === "muted-wait" ? "idle" : rank <= 1 ? "going" : "idle";
-      const presentation = (0, shared.panePresentation)(v);
+      const presentation = (0, shared.panePresentation)(v, { workerByPane });
       const active = (shared.view === "pane" && v.pane_id === shared.current) || (!shared.view && shared.lastSideRow === v.pane_id);
       const href = "#/p/" + encodeURIComponent(a.pane_id), attrs = rowAttrs(a.pane_id, m);
       const html = (0, shared.sideSessionHTML)(presentation, { id: a.pane_id, key, pinned, archived, active, attrs, href, unread: (0, shared.isRowUnread)({ src: "pane", status: v.status, mark: m }) });
@@ -272,14 +285,23 @@ duomuApp.register(function* (shared) {
     }
     const displayLabels = shared.projectDisplayLabels?.(allProjectRows) || new Map();
     for (const [key, project] of by) project.label = displayLabels.get(key) || project.label;
-    for (const g of by.values()) g.pinned = (0, shared.projectPin)(g.key);
+    const pinPrefs = typeof shared.readProjectPins === "function" ? shared.readProjectPins() : null;
+    const isProjectPinned = (key) => (pinPrefs ? !!pinPrefs[key]?.p : (0, shared.projectPin)(key));
+    for (const g of by.values()) g.pinned = isProjectPinned(g.key);
     const groups = [...by.values()].sort((x, y) => Number(y.pinned) - Number(x.pinned)
       || y.last - x.last || x.label.localeCompare(y.label));
+    // O(P) cross-machine baseLabel collision index instead of O(P^2) scan.
+    const machinesByBaseLabel = new Map();
+    for (const g of groups) {
+      let set = machinesByBaseLabel.get(g.baseLabel);
+      if (!set) machinesByBaseLabel.set(g.baseLabel, set = new Set());
+      set.add(g.machine);
+    }
     for (const g of groups) {
       g.title = [...g.paths].join("\n");
       // Path suffixes disambiguate local roots; another computer using the
       // original basename still needs its machine label.
-      if (groups.some((o) => o !== g && o.machine !== g.machine && o.baseLabel === g.baseLabel)) g.on = (0, shared.machineName)(g.machine);
+      if ((machinesByBaseLabel.get(g.baseLabel)?.size || 0) > 1) g.on = (0, shared.machineName)(g.machine);
       sortRows(g.rows);
       for (const r of g.rows) ((0, shared.isDerivedRow)(r) ? g.derivedRows : g.rootRows).push(r);
     }
@@ -319,10 +341,10 @@ duomuApp.register(function* (shared) {
   // A Feishu worker whose pane was reclaimed still sits in the 2-minute fade
   // window: build a quiet ended row from the summary so the folder can show it
   // without any live agent data.
-  function endedLarkRow(w) {
+  function endedLarkRow(w, extBySession = null, histBySession = null) {
     const id = "larkw:" + w.name;
-    const ext = shared.ext.find((e) => e.session === w.session);
-    const hist = !ext && w.session ? shared.hist.find((h) => h.session === w.session) : null;
+    const ext = w.session ? (extBySession ? extBySession.get(w.session) : shared.ext.find((e) => e.session === w.session)) : null;
+    const hist = !ext && w.session ? (histBySession ? histBySession.get(w.session) : shared.hist.find((h) => h.session === w.session)) : null;
     const href = ext ? "#/x/" + encodeURIComponent(ext.id) : hist ? "#/h/" + encodeURIComponent(hist.id) : "";
     const presentation = larkEndedPresentation(w);
     const attrs = ` data-row="${(0, shared.esc)(id)}"`;
@@ -360,11 +382,11 @@ duomuApp.register(function* (shared) {
   // A pinned Feishu worker whose pane was reclaimed is rendered back into the
   // 置顶 group (never the fade folder), carrying its real mark key so the
   // existing pin/unpin and navigation actions keep working.
-  function pinnedLarkRow(w) {
+  function pinnedLarkRow(w, extBySession = null, histBySession = null) {
     const id = "larkw:" + w.name;
     const key = markKey(w.machine, w.kind, w.session);
-    const ext = shared.ext.find((e) => e.session === w.session);
-    const hist = !ext && w.session ? shared.hist.find((h) => h.session === w.session) : null;
+    const ext = w.session ? (extBySession ? extBySession.get(w.session) : shared.ext.find((e) => e.session === w.session)) : null;
+    const hist = !ext && w.session ? (histBySession ? histBySession.get(w.session) : shared.hist.find((h) => h.session === w.session)) : null;
     const href = ext ? "#/x/" + encodeURIComponent(ext.id) : hist ? "#/h/" + encodeURIComponent(hist.id) : "";
     const presentation = w.ended
       ? larkEndedPresentation(w, undefined, { withFade: false })
@@ -434,12 +456,35 @@ duomuApp.register(function* (shared) {
     // is ignored, matching project folder behavior.
     const folded = foldOf(fk, fk in sideFold ? sideFold[fk] : false, query);
     const title = globalThis.DuomuI18n?.t("side.lark.folder") ?? "飞书消息任务";
+    const summaryHTML = `<h2>${logo}<span class="gname">${(0, shared.esc)(title)}</span>${conn}<span class="count">${rows.length}</span></h2>`;
+    const listItems = rows.map((r) => ({ key: "row:" + r.id, sig: r.html, html: r.html }));
+    const listSig = listItems.map((it) => it.key + ":" + it.sig).join("\0");
+    const fullHTML = `<details class="group proj lark-task-fold" data-fold="${(0, shared.esc)(fk)}" data-dflt="0" ${folded ? "" : "open"}>
+        <summary>${summaryHTML}</summary>
+        <ul class="list">${rows.map((r) => r.html).join("")}</ul>
+      </details>`;
     return {
       key: "lark-tasks", lark: true, label: title, rows, folded,
-      html: `<details class="group proj lark-task-fold" data-fold="${(0, shared.esc)(fk)}" data-dflt="0" ${folded ? "" : "open"}>
-        <summary><h2>${logo}<span class="gname">${(0, shared.esc)(title)}</span>${conn}<span class="count">${rows.length}</span></h2></summary>
-        <ul class="list">${rows.map((r) => r.html).join("")}</ul>
-      </details>`,
+      html: fullHTML,
+      descriptor: {
+        kind: "group",
+        fold: fk,
+        open: !folded,
+        dflt: "0",
+        cls: "group proj lark-task-fold",
+        offline: "",
+        summaryTitle: "",
+        summaryHTML,
+        summarySig: "\0" + summaryHTML,
+        archiveActionHTML: "",
+        listClass: "list",
+        listItems,
+        listSig,
+        derived: null,
+        projects: null,
+        sig: fk + "|" + (folded ? 0 : 1) + "|" + summaryHTML + "|" + listSig,
+        html: () => fullHTML,
+      },
     };
   }
   // Only a real channel fault (error: sync disconnected, process failed or
@@ -639,10 +684,18 @@ duomuApp.register(function* (shared) {
       .map(({ row, worker }) => larkLiveRow(row, worker));
     const obeysMachineKind = (w) => (on === null || w.machine === on)
       && (!sideKind || (0, shared.shortKind)(w.kind) === sideKind);
+    const extBySession = new Map();
+    const histBySession = new Map();
+    if (larkPartition.ended.length || larkPartition.pinnedOrphans.length) {
+      const extList = typeof shared.ext !== "undefined" && Array.isArray(shared.ext) ? shared.ext : [];
+      for (const e of extList) if (e.session && !extBySession.has(e.session)) extBySession.set(e.session, e);
+      const histList = typeof shared.hist !== "undefined" && Array.isArray(shared.hist) ? shared.hist : [];
+      for (const h of histList) if (h.session && !histBySession.has(h.session)) histBySession.set(h.session, h);
+    }
     const larkEndedRows = larkPartition.ended
       .filter(obeysMachineKind)
       .filter((w) => (0, shared.larkMatchesTerms)(w, null, larkTerms))
-      .map(endedLarkRow);
+      .map((w) => endedLarkRow(w, extBySession, histBySession));
     const larkEndedShown = (0, shared.markOffline)(larkEndedRows);
     // Reclaimed but persistently pinned workers go back to 置顶, not the folder.
     // Archive takes precedence (no resurrection), and they obey the active
@@ -651,7 +704,7 @@ duomuApp.register(function* (shared) {
       .filter((w) => !isWorkerArchived(w))
       .filter(obeysMachineKind)
       .filter((w) => (0, shared.larkMatchesTerms)(w, null, larkTerms))
-      .map(pinnedLarkRow);
+      .map((w) => pinnedLarkRow(w, extBySession, histBySession));
     const pinnedOrphanShown = (0, shared.markOffline)(pinnedOrphanRows);
     // Their unpin, archive and menu look the row up here like any other row.
     for (const r of pinnedOrphanShown) sideByRow.set(r.id, r);
@@ -685,11 +738,17 @@ duomuApp.register(function* (shared) {
     }).join("");
 
     const tSide = (key, zh, vars) => globalThis.DuomuI18n?.t(key, vars, zh) ?? zh;
-    const projectCtx = { query, rows, sideFold, foldOf, endedRank: ENDED_RANK, extAll, recentN: shared.RECENT_N };
-    const projectGroupHTML = (g) => (0, shared.renderProjectGroup)(g, projectCtx);
-    const groupHTML = (g) => {
-      if (g.lark) return g.html;
-      if (g.project) return projectGroupHTML(g);
+    const matchedProjects = query ? new Set(rows.map((r) => (0, shared.rowProjectKey)(r))) : null;
+    const derivedMap = typeof shared.readDerivedOpenMap === "function" ? shared.readDerivedOpenMap() : null;
+    const projectCtx = { query, rows, sideFold, foldOf, endedRank: ENDED_RANK, extAll, recentN: shared.RECENT_N, matchedProjects, derivedMap };
+    const projectGroupDesc = (g) => {
+      if (typeof shared.projectGroupDescriptor === "function") return (0, shared.projectGroupDescriptor)(g, projectCtx);
+      const html = (0, shared.renderProjectGroup)(g, projectCtx);
+      return { kind: "group", fold: "p:" + g.key, sig: html, html: () => html };
+    };
+    const groupDesc = (g) => {
+      if (g.lark) return g.descriptor;
+      if (g.project) return projectGroupDesc(g);
       const mergedStatus = sideView === "status" && g.key === "going";
       const open = g.rows.filter((r) => r.rank < ENDED_RANK), ended = g.rows.filter((r) => r.rank >= ENDED_RANK);
       let shown = extAll || g.key === "pinned" ? ended : ended.slice(0, shared.RECENT_N);
@@ -720,32 +779,70 @@ duomuApp.register(function* (shared) {
       } else {
         visibleRows = [...open, ...shown];
       }
-      const rowsHTML = visibleRows.map((r, i) => {
-        let sep = "";
+      const listItems = [];
+      for (let i = 0; i < visibleRows.length; i++) {
+        const r = visibleRows[i];
         if (mergedStatus && i > 0) {
           const prevSub = (0, shared.statusSubKind)(visibleRows[i - 1]);
           const curSub = (0, shared.statusSubKind)(r);
           if (curSub !== prevSub) {
             if (curSub === "running") {
-              sep = `<li class="status-sublabel" role="presentation">${(0, shared.esc)(globalThis.DuomuI18n?.t("side.running") ?? "正在运行")}</li>`;
+              const sep = `<li class="status-sublabel" role="presentation">${(0, shared.esc)(globalThis.DuomuI18n?.t("side.running") ?? "正在运行")}</li>`;
+              listItems.push({ key: "sublabel:running", sig: sep, html: sep });
             } else if (curSub === "idle") {
-              sep = `<li class="status-sublabel" role="presentation">${(0, shared.esc)(globalThis.DuomuI18n?.t("side.grp.idle") ?? "空闲")}</li>`;
+              const sep = `<li class="status-sublabel" role="presentation">${(0, shared.esc)(globalThis.DuomuI18n?.t("side.grp.idle") ?? "空闲")}</li>`;
+              listItems.push({ key: "sublabel:idle", sig: sep, html: sep });
             }
           }
         }
-        return sep + (mergedStatus && !r._leaderRendered ? renderSideRowHTML(r, { inMergedStatus: true }) : r.html);
-      }).join("");
-      const listHTML = `${rowsHTML}${empty}${cold ? (cold.kind === sideKind && cold.next
-          ? `<li><button type="button" class="more-row" data-lifecycle-more="${g.key}">${(0, shared.esc)(globalThis.DuomuI18n?.t("side.loadMore") ?? "加载更多")}</button></li>` : "")
-          : g.key !== "pinned" && ended.length > shared.RECENT_N ?
-           `<li><button type="button" class="more-row" data-act="ext-more">${(0, shared.esc)(extAll ? (globalThis.DuomuI18n?.t("side.showLess") ?? "收起") : (globalThis.DuomuI18n?.t("side.moreCount", { n: ended.length - shared.RECENT_N }) ?? `还有 ${ended.length - shared.RECENT_N} 个`))}</button></li>` : ""}`;
-      // 置顶 holding only projects has no list of its own to leave a gap.
-      const list = listHTML || !pinnedProjects.length ? `<ul class="list ${g.key === "attn" ? "attn" : ""}">${listHTML}</ul>` : "";
-      return `<details class="group${pinnedProjects.length ? " has-projects" : ""}" data-fold="${(0, shared.esc)(fk)}" data-dflt="${dflt ? 1 : 0}" ${folded ? "" : "open"}>
-        <summary${g.title ? ` title="${(0, shared.esc)(g.title)}"` : ""}>${sessionGroupTitle(titleGroup, count)}</summary>${folded ? "" : archiveAction}
+        const rowHTML = mergedStatus && !r._leaderRendered ? renderSideRowHTML(r, { inMergedStatus: true }) : r.html;
+        const hashSig = typeof shared.sideHashSig === "function" ? shared.sideHashSig : (s) => s;
+        const rSig = rowHTML === r.html ? (r._sig || (r._sig = hashSig(rowHTML))) : hashSig(rowHTML);
+        listItems.push({ key: "row:" + r.id, sig: rSig, html: rowHTML });
+      }
+      if (empty) listItems.push({ key: "empty", sig: empty, html: empty });
+      const moreHTML = cold ? (cold.kind === sideKind && cold.next
+        ? `<li><button type="button" class="more-row" data-lifecycle-more="${g.key}">${(0, shared.esc)(globalThis.DuomuI18n?.t("side.loadMore") ?? "加载更多")}</button></li>` : "")
+        : g.key !== "pinned" && ended.length > shared.RECENT_N
+          ? `<li><button type="button" class="more-row" data-act="ext-more">${(0, shared.esc)(extAll ? (globalThis.DuomuI18n?.t("side.showLess") ?? "收起") : (globalThis.DuomuI18n?.t("side.moreCount", { n: ended.length - shared.RECENT_N }) ?? `还有 ${ended.length - shared.RECENT_N} 个`))}</button></li>` : "";
+      if (moreHTML) listItems.push({ key: "more", sig: moreHTML, html: moreHTML });
+      const hasList = listItems.length > 0 || !pinnedProjects.length;
+      const listClass = hasList ? `list${g.key === "attn" ? " attn" : ""}` : null;
+      const hashSig = typeof shared.sideHashSig === "function" ? shared.sideHashSig : (s) => s;
+      const listSig = hasList ? hashSig(listItems.map((it) => it.key + ":" + it.sig).join("\0")) : "";
+      const summaryHTML = sessionGroupTitle(titleGroup, count);
+      const summarySig = (g.title || "") + "\0" + summaryHTML;
+      const shownArchive = folded ? "" : archiveAction;
+      const projectDescs = !folded && pinnedProjects.length ? pinnedProjects.map(projectGroupDesc) : null;
+      const projectsSig = projectDescs ? projectDescs.map((p) => p.fold + ":" + p.sig).join("\0") : "";
+      const cls = `group${pinnedProjects.length ? " has-projects" : ""}`;
+      const fullHTML = () => {
+        const list = hasList ? `<ul class="${listClass}">${listItems.map((it) => it.html).join("")}</ul>` : "";
+        return `<details class="${cls}" data-fold="${(0, shared.esc)(fk)}" data-dflt="${dflt ? 1 : 0}" ${folded ? "" : "open"}>
+        <summary${g.title ? ` title="${(0, shared.esc)(g.title)}"` : ""}>${summaryHTML}</summary>${shownArchive}
         ${list}
-        ${folded ? "" : pinnedProjects.map(projectGroupHTML).join("")}
+        ${projectDescs ? projectDescs.map((p) => p.html()).join("") : ""}
       </details>`;
+      };
+      return {
+        kind: "group",
+        fold: fk,
+        open: !folded,
+        dflt: dflt ? "1" : "0",
+        cls,
+        offline: "",
+        summaryTitle: g.title || "",
+        summaryHTML,
+        summarySig,
+        archiveActionHTML: shownArchive,
+        listClass,
+        listItems,
+        listSig,
+        derived: null,
+        projects: projectDescs,
+        sig: fk + "|" + (folded ? 0 : 1) + "|" + (dflt ? 1 : 0) + "|" + cls + "|" + summarySig + "|" + shownArchive + "|" + (listClass || "") + "|" + listSig + "|" + projectsSig,
+        html: fullHTML,
+      };
     };
     // 进行中 is always there when nothing runs, to say how to start one.
     const groups = sideGroups(regularRows).filter((g) => g.rows.length || g.projects?.length || (g.key === "going" && !sideKind
@@ -770,7 +867,7 @@ duomuApp.register(function* (shared) {
         groups.splice(terminal < 0 ? groups.length : terminal, 0, { key, label: groupLabel(key, label), rows: cold, count, total: shared.lifecycleCounts.counts.archived_total });
       }
     }
-    const groupsHTML = labelLeaderSessions(groups, regularRows, sideView).map(groupHTML).join("");
+    const groupDescs = labelLeaderSessions(groups, regularRows, sideView).map(groupDesc);
     const emptyText = query
       ? tSide("side.searchEmpty", `未找到匹配「${query}」的项目或会话。`, { q: query })
       : sideKind === "term" ? (globalThis.DuomuI18n?.t("side.emptyTerm") ?? "没有开着的终端。")
@@ -780,7 +877,8 @@ duomuApp.register(function* (shared) {
     const emptyFallback = query
       ? `<button type="button" class="btn small side-empty-fulltext" data-side-fulltext="${(0, shared.esc)(query)}">${(0, shared.esc)(tSide("tsearch.sideSearchFallback", `在所有会话正文中搜索「${query}」`, { q: query }))}</button>`
       : "";
-    const html = groupsHTML || `<p class="empty-hint">${(0, shared.esc)(emptyText)}</p>${emptyFallback}`;
+    const emptyHTML = `<p class="empty-hint">${(0, shared.esc)(emptyText)}</p>${emptyFallback}`;
+    const descriptors = groupDescs.length ? groupDescs : [{ kind: "empty", sig: emptyHTML, html: () => emptyHTML }];
     const box = (0, shared.$)("#side-groups"), views = (0, shared.$)("#side-view"), bar = (0, shared.$)("#side-only");
     const searchInput = (0, shared.$)("#side-search-input"), searchClear = (0, shared.$)("#side-search-clear");
     // While an IME composition owns the field, a background render must not
@@ -804,10 +902,15 @@ duomuApp.register(function* (shared) {
       if (sideView === "status") side.dataset.sideView = "status";
       else delete side.dataset.sideView;
     }
-    if (box._html !== html) {
-      box._html = html;
-      if (typeof shared.replaceSessionGroups === "function") (0, shared.replaceSessionGroups)(box, html);
-      else box.innerHTML = html;
+    if (typeof shared.patchSessionGroups === "function" && box.ownerDocument) {
+      (0, shared.patchSessionGroups)(box, descriptors);
+    } else {
+      const html = descriptors.map((d) => d.html()).join("");
+      if (box._html !== html) {
+        box._html = html;
+        if (typeof shared.replaceSessionGroups === "function") (0, shared.replaceSessionGroups)(box, html);
+        else box.innerHTML = html;
+      }
     }
     if (views._html !== viewHTML) {
       const restore = globalThis.duomuViewState?.captureViewState(views, { focusAttrs: ["data-view"] });

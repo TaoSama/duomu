@@ -43,7 +43,7 @@ duomuApp.register(function* (shared) {
   for (const [id, snap] of Object.entries(shared.store.get(STORE_KEY, {}) || {})) {
     if (!Array.isArray(snap?.rows)) continue;
     const rows = snap.rows.slice(0, MAX_ROWS);
-    seen.set(id, { at: +snap.at || 0, rows: rows.map(revive), text: JSON.stringify(rows) });
+    seen.set(id, { at: +snap.at || 0, rows: rows.map(revive), slimRows: rows, text: JSON.stringify(rows) });
   }
   // Signing out or losing the session forgets the saved rows with the startup snapshot.
   function clearOfflineCache() {
@@ -62,14 +62,15 @@ duomuApp.register(function* (shared) {
     for (const m of machines) {
       if (!machineOnline(m.id)) continue;
       const rows = (byMachine.get(m.id) || []).slice(0, MAX_ROWS);
-      const text = JSON.stringify(rows.map(slim));
+      const slimRows = rows.map(slim);
+      const text = JSON.stringify(slimRows);
       const old = seen.get(m.id);
       if (old?.text === text && now - old.at < REFRESH_MS) { old.rows = rows; continue; }
-      seen.set(m.id, { at: now, rows, text });
+      seen.set(m.id, { at: now, rows, slimRows, text });
       changed = true;
     }
     if (!changed) return;
-    shared.store.set(STORE_KEY, Object.fromEntries([...seen].map(([id, snap]) => [id, { at: snap.at, rows: JSON.parse(snap.text) }])));
+    shared.store.set(STORE_KEY, Object.fromEntries([...seen].map(([id, snap]) => [id, { at: snap.at, rows: snap.slimRows }])));
   }
 
   // Each computer's own color, so two computers never read alike: the

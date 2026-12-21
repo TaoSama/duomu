@@ -229,12 +229,27 @@ duomuApp.register(function* (shared) {
     state = mergedState();
     if (typeof shared.reconcileClearPendingLocal === "function") shared.reconcileClearPendingLocal(null, state.agents);
   }
+  let remoteSideFrame = 0;
+  function scheduleRemoteSide() {
+    if (remoteSideFrame) return;
+    const run = () => {
+      remoteSideFrame = 0;
+      (0, shared.drawBehindFile)(shared.renderSide);
+    };
+    if (typeof requestAnimationFrame === "function" && (typeof document === "undefined" || !document.hidden)) {
+      remoteSideFrame = requestAnimationFrame(run);
+    } else {
+      remoteSideFrame = 1;
+      if (typeof queueMicrotask === "function") queueMicrotask(run);
+      else setTimeout(run, 0);
+    }
+  }
   function remoteChanged() {
     const m = mergedState();
     if (typeof shared.pruneSuperAsks === "function") (0, shared.pruneSuperAsks)(m.agents);
     notifyTransitions(m);
     state = m;
-    (0, shared.drawBehindFile)(shared.renderSide);
+    scheduleRemoteSide();
     if (view === "pane") (0, shared.renderHead)();
     if (view === "wb") shared.workbench.refreshAgenda();
   }
@@ -322,6 +337,81 @@ duomuApp.register(function* (shared) {
     const ev = new EventSource("/api/events?workers=summary");
     ev._bornAt = Date.now();
     let machineVersions;
+    let lastSupSideSig = null, lastStateChatSig = null;
+    let bgSideQueued = false, bgChatQueued = false, bgChatOpts = undefined, bgFrame = 0;
+    const mergeChatOpts = (prev, next) => {
+      if (!prev) return next;
+      if (!next) return prev;
+      if (prev.scrollBottom && !next.scrollBottom) return prev;
+      if (next.scrollBottom) return next;
+      return { ...prev, ...next, preserve: !!(prev.preserve || next.preserve) };
+    };
+    const supSideSig = (s) => {
+      if (!s) return "";
+      const r = s.router || {};
+      const f = s.follow || {};
+      return JSON.stringify([
+        r.status, r.replied, r.quiet_background, r.fallback?.phase || "", !!s.quiet_chat,
+        s.queued || 0, !!s.hasPending, f.next || "", f.next_text || "",
+        (s.pending || []).map((p) => p && [p.id, !!p.deferred]),
+        (s.other_pending || []).map((p) => p && p.id),
+        (s.workers || []).map((w) => w && [w.name, w.status, !!w.ended, w.ended_at || "", w.created_at || "", w.pane_id || "", w.session || "", w.conv || "", w.conv_name || "", w.title || "", w.kind || "", w.machine || ""]),
+        (s.leaders || []).map((l) => l && [l.id, l.pane, l.parent, l.title, l.machine_name, l.alias, l.primitive, l.created_at, l.started_at]),
+        s.ext_links || null,
+      ]);
+    };
+    const stateChatSig = (st, s) => {
+      if (!st) return "";
+      const ws = s?.workers || [];
+      const workerNames = new Set();
+      const workerPanes = new Set();
+      for (const w of ws) {
+        if (w?.name) workerNames.add(w.name);
+        if (w?.pane_id) workerPanes.add(w.pane_id);
+      }
+      const relevantAgents = [];
+      const paneIds = [];
+      for (const a of st.agents || []) {
+        if (!a) continue;
+        paneIds.push(a.pane_id || "");
+        if (a.status === "blocked" || a.is_router || workerPanes.has(a.pane_id) || workerNames.has(a.name)) {
+          relevantAgents.push([
+            a.pane_id, a.name, a.topic, a.status, a.kind, a.cwd, a.machine,
+            !!a.quiet_ask, !!a.ask_muted, a.ask_sig || "", !!a.is_router, a.git || null,
+          ]);
+        }
+      }
+      return JSON.stringify([
+        !!st.ok,
+        (st.machines || []).map((m) => [m.id, m.name, !!m.online, !!m.local, m.os || "", m.arch || ""]),
+        paneIds,
+        relevantAgents,
+      ]);
+    };
+    const scheduleBgFlush = () => {
+      if (bgFrame) return;
+      const run = () => {
+        bgFrame = 0;
+        if (!current()) { bgSideQueued = false; bgChatQueued = false; bgChatOpts = undefined; return; }
+        const doSide = bgSideQueued;
+        const doChat = bgChatQueued;
+        const opts = bgChatOpts;
+        bgSideQueued = false;
+        bgChatQueued = false;
+        bgChatOpts = undefined;
+        if (doSide) (0, shared.drawBehindFile)(shared.renderSide);
+        if (doChat && view === "collie") (0, shared.renderBackgroundChat)(opts);
+      };
+      if (typeof requestAnimationFrame === "function" && (typeof document === "undefined" || !document.hidden)) {
+        bgFrame = requestAnimationFrame(run);
+      } else {
+        bgFrame = 1;
+        if (typeof queueMicrotask === "function") queueMicrotask(run);
+        else setTimeout(run, 0);
+      }
+    };
+    const queueBgSide = () => { bgSideQueued = true; scheduleBgFlush(); };
+    const queueBgChat = (opts) => { bgChatQueued = true; bgChatOpts = mergeChatOpts(bgChatOpts, opts); scheduleBgFlush(); };
     ev._opened = !!liveEv?._opened;
     const current = () => liveEv === ev;
     ev.addEventListener("session-lifecycle", (e) => { if (current()) shared.lifecycleChanged(e); });
@@ -371,15 +461,24 @@ duomuApp.register(function* (shared) {
       (0, shared.applyWorkbench)();
       if (typeof shared.applyKB === "function") (0, shared.applyKB)();
       (0, shared.notifyPending)();
-      (0, shared.drawBehindFile)(shared.renderSide);
+      const nextSupSideSig = supSideSig(sup);
+      if (nextSupSideSig !== lastSupSideSig) {
+        lastSupSideSig = nextSupSideSig;
+        queueBgSide();
+      }
       if (view !== "collie") shared.renderTaskPanel();
       if (view === "collie") {
         const keepFollowing = !document.hidden && !readOpenPending && superRead.follow(previous, follow) &&
           sup.entries.some((entry) => entry.id === superRead.read.latest);
         if (keepFollowing) superRead.seeLatest();
         const readChanged = previous?.latest === superRead.read?.latest && previous?.id !== superRead.read?.id;
-        (0, shared.renderBackgroundChat)(keepFollowing ? { scrollBottom: true, background: true } : { preserve: readChanged && !follow });
-        if (readOpenPending) (0, shared.openSuperRead)();
+        if (readOpenPending) {
+          bgChatQueued = false;
+          bgChatOpts = undefined;
+          (0, shared.openSuperRead)();
+        } else {
+          queueBgChat(keepFollowing ? { scrollBottom: true, background: true } : { preserve: readChanged && !follow });
+        }
         (0, shared.saveSuperRead)();
       }
     });
@@ -397,9 +496,15 @@ duomuApp.register(function* (shared) {
       if (typeof shared.pruneSuperAsks === "function") (0, shared.pruneSuperAsks)(next.agents);
       notifyTransitions(next);
       state = next;
-      (0, shared.drawBehindFile)(shared.renderSide);
+      queueBgSide();
       if (view === "pane") (0, shared.renderHead)();
-      if (view === "collie") (0, shared.renderBackgroundChat)();
+      if (view === "collie") {
+        const nextStateChatSig = stateChatSig(next, sup);
+        if (nextStateChatSig !== lastStateChatSig) {
+          lastStateChatSig = nextStateChatSig;
+          queueBgChat();
+        }
+      }
       if (view === "wb") shared.workbench.refreshAgenda();
     });
     ev.onopen = () => {

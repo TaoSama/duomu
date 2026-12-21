@@ -57,14 +57,28 @@ duomuApp.register(function* (shared) {
     return meta;
   }
 
+  const ROOT_TAG_RE = /^\s*<([a-zA-Z][a-zA-Z0-9-]*)/;
+  function rootTagOf(html) {
+    const m = typeof html === "string" ? ROOT_TAG_RE.exec(html) : null;
+    return m ? m[1].toUpperCase() : "";
+  }
+
   function decorateRow(el, row) {
-    el.dataset.rowKey = row.key;
-    el.dataset.rowSig = row.sig;
-    if (row.ptTopic) el.dataset.ptTopic = row.ptTopic;
-    else el.removeAttribute("data-pt-topic");
-    if (row.ptSeg) el.dataset.ptSeg = row.ptSeg;
-    if (row.ptEnd) el.setAttribute("data-pt-end", "");
-    else el.removeAttribute("data-pt-end");
+    if (el.dataset.rowKey !== row.key) el.dataset.rowKey = row.key;
+    if (el.dataset.rowSig !== row.sig) el.dataset.rowSig = row.sig;
+    if (row.ptTopic) {
+      if (el.dataset.ptTopic !== row.ptTopic) el.dataset.ptTopic = row.ptTopic;
+    } else if ("ptTopic" in el.dataset || el.hasAttribute("data-pt-topic")) {
+      el.removeAttribute("data-pt-topic");
+    }
+    if (row.ptSeg) {
+      if (el.dataset.ptSeg !== row.ptSeg) el.dataset.ptSeg = row.ptSeg;
+    }
+    if (row.ptEnd) {
+      if (!el.hasAttribute("data-pt-end")) el.setAttribute("data-pt-end", "");
+    } else if (el.hasAttribute("data-pt-end")) {
+      el.removeAttribute("data-pt-end");
+    }
   }
 
   // Carry the open state of rich-detail trays onto a replacement row.
@@ -104,27 +118,48 @@ duomuApp.register(function* (shared) {
       const k = el.dataset?.rowKey;
       if (k) previous.set(k, el);
     }
-    const template = document.createElement("template");
-    template.innerHTML = rows.map((r) => r.html).join("");
-    const freshNodes = [...template.content.children];
-    if (freshNodes.length !== rows.length) {
-      // A row descriptor must map 1:1 to an element; fall back to a hard
-      // replace rather than silently dropping content.
-      box.replaceChildren(...template.content.childNodes);
-      return new Set(rows.map((r) => r.key));
-    }
-    // Pass 1: decide the exact kept set; carry tray state onto replacements.
+    // Pass 1: decide the exact kept set BEFORE parsing any HTML so unchanged
+    // rows never enter template.innerHTML.
     const kept = new Set();
+    const dirty = [];
+    const dirtyIndices = [];
     rows.forEach((row, i) => {
       const existing = previous.get(row.key);
+      const wantTag = existing ? rootTagOf(row.html) : "";
       if (existing && existing.dataset.rowSig === row.sig &&
-          existing.tagName === freshNodes[i].tagName) {
+          (!wantTag || existing.tagName === wantTag)) {
         kept.add(existing);
-      } else if (existing) {
-        migrateRichDetails(existing, freshNodes[i]);
-        migrateShowTime(existing, freshNodes[i]);
+      } else {
+        dirty.push(row);
+        dirtyIndices.push(i);
       }
     });
+    // Parse ONLY dirty rows (0 bytes parsed when no row HTML changed).
+    let freshByIndex = null;
+    if (dirty.length) {
+      const template = document.createElement("template");
+      template.innerHTML = dirty.map((r) => r.html).join("");
+      const parsed = [...template.content.children];
+      if (parsed.length !== dirty.length) {
+        // A row descriptor must map 1:1 to an element; fall back to a hard
+        // replace rather than silently dropping content.
+        const full = document.createElement("template");
+        full.innerHTML = rows.map((r) => r.html).join("");
+        box.replaceChildren(...full.content.childNodes);
+        return new Set(rows.map((r) => r.key));
+      }
+      freshByIndex = new Map();
+      for (let d = 0; d < dirty.length; d++) {
+        const idx = dirtyIndices[d];
+        const fresh = parsed[d];
+        freshByIndex.set(idx, fresh);
+        const existing = previous.get(dirty[d].key);
+        if (existing) {
+          migrateRichDetails(existing, fresh);
+          migrateShowTime(existing, fresh);
+        }
+      }
+    }
     // Pass 2: drop every non-kept child first (same-key old nodes, removed
     // rows and any keyless stray markup), so the alignment cursor only walks
     // surviving nodes.
@@ -142,7 +177,7 @@ duomuApp.register(function* (shared) {
         if (existing !== cursor) box.insertBefore(existing, cursor);
         cursor = existing.nextSibling;
       } else {
-        const fresh = freshNodes[i];
+        const fresh = freshByIndex.get(i);
         decorateRow(fresh, row);
         box.insertBefore(fresh, cursor);
         changed.add(row.key);
