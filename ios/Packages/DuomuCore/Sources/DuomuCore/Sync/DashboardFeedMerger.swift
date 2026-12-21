@@ -131,18 +131,37 @@ public enum DashboardFeedMerger {
     ) -> Dashboard {
         let pendingFloor = max(previous.pendingFetchedAt ?? .distantPast, pendingMutationAt)
         let stateFloor = previous.stateFetchedAt ?? .distantPast
-        return merge(
+        let acceptsState = selection.hasState && (fetched.stateFetchedAt ?? .distantPast) >= stateFloor
+        var merged = merge(
             previous: previous,
             fetched: fetched,
             selection: DashboardFeedSelection(
                 hasSuper: selection.hasSuper && (fetched.pendingFetchedAt ?? .distantPast) >= pendingFloor,
-                hasState: selection.hasState && (fetched.stateFetchedAt ?? .distantPast) >= stateFloor,
+                hasState: acceptsState,
                 hasTasks: selection.hasTasks,
                 hasCompleted: selection.hasCompleted,
                 hasInbox: selection.hasInbox,
                 hasTimers: selection.hasTimers
             )
         )
+        if selection.hasState && !acceptsState {
+            // A slower REST response may have useful ask details even when its pane
+            // list has been superseded by SSE. Only reuse details for the same dialog.
+            keepAskDetails(in: &merged.blocked, from: fetched.blocked)
+        }
+        return merged
+    }
+
+    static func keepAskDetails(in panes: inout [BlockedPane], from previous: [BlockedPane]) {
+        guard !panes.isEmpty, !previous.isEmpty else { return }
+        let byID = Dictionary(previous.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for index in panes.indices {
+            let pane = panes[index]
+            guard let old = byID[pane.id], old.machineId == pane.machineId, old.at == pane.at,
+                  !pane.sig.isEmpty, old.sig == pane.sig else { continue }
+            if pane.summary.isEmpty { panes[index].summary = old.summary }
+            if pane.title.isEmpty { panes[index].title = old.title }
+        }
     }
 
     public static func merge(

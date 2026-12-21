@@ -279,10 +279,16 @@ extension AppState {
     }
 
     func refreshLiveActivityAndWidgets(allowStartingNew: Bool = true) async {
-        await persistAndPublishSurfaces(allowStartingLiveActivity: allowStartingNew)
+        await persistAndPublishSurfaces(
+            allowStartingLiveActivity: allowStartingNew,
+            forceActivityReconcile: true
+        )
     }
 
-    func persistAndPublishSurfaces(allowStartingLiveActivity: Bool) async {
+    func persistAndPublishSurfaces(
+        allowStartingLiveActivity: Bool,
+        forceActivityReconcile: Bool = false
+    ) async {
         let generation = sessionGeneration
         surfaceRevision += 1
         let revision = surfaceRevision
@@ -310,13 +316,25 @@ extension AppState {
             break
         }
         guard revision == surfaceRevision, !Task.isCancelled else { return }
-
-        let anomalyKeys = await Task.detached(priority: .utility) {
-            LiveNoticePolicy.anomalyKeys(for: snapshot.dashboard)
+        // Periodic reconciliation still advances expiry and lifetime even if the
+        // dashboard has been quiet. A foreground start or change can run immediately.
+        let canStart = allowStartingLiveActivity && (isInForeground || isDemoMode)
+        let lastActivitySnapshot = self.lastActivitySnapshot
+        let sinceReconcile = snapshot.savedAt.timeIntervalSince(lastActivitySnapshot?.savedAt ?? .distantPast)
+        let due = forceActivityReconcile || (canStart && !lastActivityAllowedStart) ||
+            sinceReconcile < 0 || sinceReconcile >= SyncPolicy.idleResyncIntervalSeconds
+        let anomalyKeys = await Task.detached(priority: .utility) { () -> Set<String>? in
+            if !due, let lastActivitySnapshot, snapshot.hasSameSurfaceContent(as: lastActivitySnapshot) {
+                return nil
+            }
+            return LiveNoticePolicy.anomalyKeys(for: snapshot.dashboard)
         }.value
-        guard generation == sessionGeneration, revision == surfaceRevision, !Task.isCancelled else { return }
+        guard let anomalyKeys, generation == sessionGeneration, revision == surfaceRevision,
+              !Task.isCancelled else { return }
         let enteredMap = stateEnteredStore.sync(scope: scope, activeKeys: anomalyKeys, now: Date())
 
+        let canStartNow = canStart && (isInForeground || isDemoMode)
+        self.lastActivitySnapshot = nil
         await liveActivityManager.reconcile(
             dashboard: snapshot.dashboard,
             origin: snapshot.origin ?? "",
@@ -325,7 +343,11 @@ extension AppState {
             liveRunningEnabled: snapshot.liveRunningEnabled,
             privacyLockscreen: snapshot.privacyLockscreen,
             anomalyEnteredAt: enteredMap,
-            allowStartingNew: allowStartingLiveActivity
+            allowStartingNew: canStartNow
         )
+        if generation == sessionGeneration, revision == surfaceRevision, !Task.isCancelled {
+            self.lastActivitySnapshot = snapshot
+            lastActivityAllowedStart = canStartNow && (isInForeground || isDemoMode)
+        }
     }
 }

@@ -58,10 +58,14 @@ final class AppState: ObservableObject {
             decisionPhases.removeAll()
             autoPickCancelInFlight.removeAll()
             pendingMutationAt = .distantPast
+            lastActivitySnapshot = nil
+            lastActivityAllowedStart = false
         }
     }
     var pendingMutationAt: Date = .distantPast
     var surfaceRevision = 0
+    var lastActivitySnapshot: SharedDashboardSnapshot?
+    var lastActivityAllowedStart = false
     var dashboardScope: DashboardSnapshotScope?
     var syncingIndicatorCount: Int = 0
     var hasPendingSSESync: Bool = false
@@ -333,6 +337,7 @@ final class AppState: ObservableObject {
             }
         case .background:
             isInForeground = false
+            lastActivityAllowedStart = false
             hasEnteredBackground = true
             stopForegroundSyncLoops()
         case .inactive:

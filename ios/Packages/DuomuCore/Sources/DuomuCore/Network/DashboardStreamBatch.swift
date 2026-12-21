@@ -29,10 +29,12 @@ public struct DashboardStreamBatch: Sendable {
         let state = stateFrame?.event.jsonObject()
         // The compact Hub contract always includes pending (null for an empty Go slice).
         if superFrame != nil {
-            guard let pending = superView?["pending"], pending is [Any] || pending is NSNull else { return nil }
+            guard let pending = superView?["pending"], pending is [[String: Any]] || pending is NSNull else { return nil }
         }
         if stateFrame != nil {
-            guard (state?["ok"] as? Bool) == true else { return nil }
+            guard (state?["ok"] as? Bool) == true,
+                  let agents = state?["agents"], agents is [[String: Any]] || agents is NSNull,
+                  let machines = state?["machines"], machines is [[String: Any]] || machines is NSNull else { return nil }
         }
 
         var projected = SnapshotProjection.project(
@@ -42,16 +44,7 @@ public struct DashboardStreamBatch: Sendable {
             stateFetchedAt: stateFrame?.receivedAt,
             previousTasks: previous.tasks
         )
-        // Ask details are fetched via REST. Reuse them only for the same dialog.
-        let blockedByID = Dictionary(previous.blocked.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        for index in projected.blocked.indices {
-            let pane = projected.blocked[index]
-            guard let old = blockedByID[pane.id],
-                  old.machineId == pane.machineId, old.at == pane.at,
-                  !pane.sig.isEmpty, old.sig == pane.sig else { continue }
-            projected.blocked[index].summary = old.summary
-            if pane.title.isEmpty { projected.blocked[index].title = old.title }
-        }
+        DashboardFeedMerger.keepAskDetails(in: &projected.blocked, from: previous.blocked)
 
         return DashboardFetchResult(
             dashboard: projected,

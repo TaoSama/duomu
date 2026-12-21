@@ -274,6 +274,8 @@ extension AppState {
                         if self.syncStatus == .offline { self.scheduleSSESync(generation: gen) }
                     }
                 } catch let error as HubClientError where error.isUnauthorized {
+                    guard !Task.isCancelled, self.sessionGeneration == gen else { break }
+                    self.resetDashboardStream()
                     await self.handlePossibleUnauthorized(credentials: creds, generation: gen)
                     break
                 } catch {
@@ -288,6 +290,9 @@ extension AppState {
                     }
                 }
                 if Task.isCancelled || self.sessionGeneration != gen { break }
+                if self.hasLiveDashboardStream && self.syncStatus != .offline {
+                    self.scheduleSSESync(generation: gen)
+                }
                 self.resetDashboardStream()
                 try? await Task.sleep(nanoseconds: UInt64(backoff * 1_000_000_000))
                 backoff = min(backoff * 2, SyncPolicy.sseReconnectMaxDelaySeconds)

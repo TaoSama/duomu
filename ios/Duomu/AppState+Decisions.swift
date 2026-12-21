@@ -63,7 +63,7 @@ extension AppState {
         do {
             let result = try await runner.run(action: action, fresh: isFresh)
             guard gen == sessionGeneration else { return .sessionChanged }
-            if result.isSettled {
+            if result.isSettled && result != .sessionChanged {
                 pendingMutationAt = Date()
                 dashboard.pending.removeAll { $0.id == action.id }
                 dashboard.otherPending.removeAll { $0.id == action.id }

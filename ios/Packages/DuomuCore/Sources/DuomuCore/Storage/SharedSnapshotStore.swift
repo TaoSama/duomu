@@ -64,7 +64,7 @@ public struct SharedDashboardSnapshot: Codable, Equatable, Sendable {
         self.savedAt = try c.decodeIfPresent(Date.self, forKey: .savedAt) ?? Date()
     }
 
-    fileprivate func hasSameSurfaceContent(as other: Self) -> Bool {
+    public func hasSameSurfaceContent(as other: Self) -> Bool {
         origin == other.origin && deviceId == other.deviceId &&
             isDemoMode == other.isDemoMode && privacyLockscreen == other.privacyLockscreen &&
             liveActivityEnabled == other.liveActivityEnabled && liveRunningEnabled == other.liveRunningEnabled &&

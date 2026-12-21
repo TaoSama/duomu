@@ -99,6 +99,29 @@ extension ForegroundPerformanceTests {
         XCTAssertEqual(merged.nodes, older.nodes)
     }
 
+    func testSlowerRESTKeepsDetailsForTheCurrentStreamDialog() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let streamed = Dashboard(
+            blocked: [BlockedPane(id: "one", sig: "same"), BlockedPane(id: "two", sig: "current")],
+            stateFetchedAt: now
+        )
+        let rest = Dashboard(
+            blocked: [
+                BlockedPane(id: "one", summary: "Current details", sig: "same"),
+                BlockedPane(id: "two", summary: "Old details", sig: "expired")
+            ],
+            stateFetchedAt: now.addingTimeInterval(-1)
+        )
+        let merged = DashboardFeedMerger.mergeCurrentCore(
+            previous: streamed,
+            fetched: rest,
+            selection: DashboardFeedSelection(hasState: true),
+            pendingMutationAt: .distantPast
+        )
+        XCTAssertEqual(merged.stateFetchedAt, now)
+        XCTAssertEqual(merged.blocked.map(\.summary), ["Current details", ""])
+    }
+
     func testHealthyStreamUsesPeriodicRecoveryEvenWithPendingDecision() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let dashboard = Dashboard(
