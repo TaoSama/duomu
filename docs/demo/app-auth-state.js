@@ -425,10 +425,13 @@ duomuApp.register(function* (shared) {
         if (doSide) (0, shared.drawBehindFile)(shared.renderSide);
         if (doChat && view === "collie") {
           if (wantFollow) {
-            const canFollowNow = liveFollow && superRead.follow(followPrev, true) &&
-              sup.entries.some((entry) => entry.id === superRead.read?.latest);
-            if (canFollowNow) {
+            const hasLatest = sup.entries.some((entry) => entry.id === superRead.read?.latest);
+            if (liveFollow && hasLatest && superRead.follow(followPrev, true)) {
               superRead.seeLatest();
+              opts = { scrollBottom: true, background: true };
+            } else if (liveFollow && hasLatest && !superRead.unread) {
+              // Another device already marked the new tail read in the same
+              // frame: no unread cursor advance is needed, keep live bottom follow.
               opts = { scrollBottom: true, background: true };
             } else {
               opts = { ...(opts || {}), scrollBottom: false, preserve: true };

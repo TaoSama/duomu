@@ -881,3 +881,60 @@ test("R1 P1-4: scrolling up between SSE arrival and rAF flush never forces scrol
   assert.equal(chatCalls[0]?.scrollBottom, true, "caught-up user still at bottom must auto-follow");
   assert.equal(state.seeLatestCalls, 1, "caught-up user still at bottom must mark latest seen");
 });
+
+// ─── 9. R2 P1: same-frame cross-device read receipt keeps live-at-bottom auto-follow ───
+test("R2 P1: same-frame tail message + cross-device read receipt preserves bottom follow without breaking up-scroll guard", () => {
+  const { chatCalls, state, flushRAF, emit } = createSSEFixture();
+  const baseSup = {
+    router: { status: "idle" },
+    entries: [{ id: "e44", role: "user", text: "hi" }],
+    read: { id: "e44", latest: "e44", first_unread: "", unread: 0 },
+    workers: [], pending: [], other_pending: [], leaders: [], queued: 0,
+  };
+  emit("super", baseSup);
+  flushRAF();
+
+  // Case A: Tail message arrives while at bottom, then another device marks it
+  // read in the SAME rAF frame while this viewport stays at bottom.
+  chatCalls.length = 0;
+  state.seeLatestCalls = 0;
+  state.atBottom = true;
+  const withTail = [...baseSup.entries, { id: "e45", role: "collie", text: "tail reply" }];
+  emit("super", {
+    ...baseSup,
+    entries: withTail,
+    read: { id: "e44", latest: "e45", first_unread: "e45", unread: 1 },
+  });
+  emit("super", {
+    ...baseSup,
+    entries: withTail,
+    read: { id: "e45", latest: "e45", first_unread: "", unread: 0 },
+  });
+  flushRAF();
+  assert.equal(chatCalls.length, 1, "R2 P1: two same-frame super events coalesce into one chat render");
+  assert.notEqual(chatCalls[0]?.preserve, true, "R2 P1: same-frame cross-device read must NOT force preserve=true when viewport stays at bottom");
+  assert.equal(chatCalls[0]?.scrollBottom, true, "R2 P1: live-at-bottom viewport must still stick to bottom");
+  assert.equal(state.seeLatestCalls, 0, "R2 P1: already-read tail needs no redundant seeLatest()");
+
+  // Case B: Same two frames arrive while at bottom, THEN user scrolls up 650px
+  // before rAF fires -> must STILL preserve anchor and never pull back to bottom.
+  chatCalls.length = 0;
+  state.seeLatestCalls = 0;
+  state.atBottom = true;
+  const withTail2 = [...withTail, { id: "e46", role: "collie", text: "tail reply 2" }];
+  emit("super", {
+    ...baseSup,
+    entries: withTail2,
+    read: { id: "e45", latest: "e46", first_unread: "e46", unread: 1 },
+  });
+  emit("super", {
+    ...baseSup,
+    entries: withTail2,
+    read: { id: "e46", latest: "e46", first_unread: "", unread: 0 },
+  });
+  state.atBottom = false;
+  flushRAF();
+  assert.equal(chatCalls.length, 1);
+  assert.notEqual(chatCalls[0]?.scrollBottom, true, "R2 P1 + P1-4: up-scrolled viewport must NEVER be pulled to bottom");
+  assert.equal(chatCalls[0]?.preserve, true, "R2 P1 + P1-4: up-scrolled viewport must preserve anchor");
+});
