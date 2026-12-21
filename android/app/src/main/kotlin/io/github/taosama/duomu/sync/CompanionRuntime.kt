@@ -36,6 +36,7 @@ import org.json.JSONObject
 import java.io.IOException
 import java.time.Duration
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 enum class SyncStatus { UNPAIRED, CONNECTING, SYNCED, OFFLINE }
@@ -76,10 +77,11 @@ class CompanionRuntime(internal val context: Context, internal val api: HubApi =
     internal val autoPickReceipts = AutoPickReceiptSyncer(api, autoPickCursorStore)
     internal val autoPickReceiptLock = Mutex()
     val notifications = LiveNotifications(context)
-    private val keepAlive = KeepAliveController(context, onStartRejected = ::onKeepAliveStartRejected)
+    internal val keepAlive = KeepAliveController(context, onStartRejected = ::onKeepAliveStartRejected)
     internal val keepAliveRunning = keepAlive.running
     internal val hubStreamScope = MutableStateFlow<String?>(null)
     internal val observedNetwork = MutableStateFlow<ObservedNetwork?>(null)
+    internal val reconnectWakeGeneration = AtomicLong(0L)
     internal val backoffWakeup = AtomicReference<CompletableDeferred<Unit>?>(null)
 
     init {
@@ -111,11 +113,9 @@ class CompanionRuntime(internal val context: Context, internal val api: HubApi =
     override fun onKeepAliveForegroundChanged(running: Boolean) =
         if (running) keepAlive.onForegroundEntered() else keepAlive.onForegroundStopped()
 
-    internal fun retryKeepAlive(): Boolean =
-        keepAlive.sync(notifications.settings.value.keepAliveEnabled, paired.value != null, scheduleOnFailure = false)
+    override fun onKeepAliveStartFailed(): Boolean = keepAlive.onForegroundStartFailed()
 
-    private fun updateKeepAliveService() =
-        keepAlive.sync(notifications.settings.value.keepAliveEnabled, paired.value != null, scheduleOnFailure = true)
+    private fun updateKeepAliveService() = ensureKeepAliveStarted()
 
     override suspend fun awaitReady() = firstLoad.await()
 

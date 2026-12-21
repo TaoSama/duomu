@@ -10,6 +10,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -75,25 +76,39 @@ internal suspend fun CompanionRuntime.resyncDecisions(
     decisionResyncIntervals(session, cadence).collectLatest { intervalMillis ->
         while (true) {
             delay(intervalMillis)
-            try {
-                if (onTick != null) {
+            if (onTick != null) {
+                try {
                     onTick()
-                } else {
-                    val now = Instant.now()
-                    val allowOverviewRetry = lastOverviewRecoveryAt == null ||
-                        !now.isBefore(lastOverviewRecoveryAt!!.plusMillis(OVERVIEW_STEADY_INTERVAL_MILLIS))
-                    val shouldRefreshOverview = allowOverviewRetry && needsOverviewRecovery(session, now)
+                } catch (error: IOException) {
+                    if (error is HubHttpException && error.status == 401) {
+                        scheduleAuthRecheck(session)
+                    }
+                    Log.w(SYNC_LOG_TAG, "Decision resync failed; retrying next interval", error)
+                }
+            } else {
+                val now = Instant.now()
+                val allowOverviewRetry = lastOverviewRecoveryAt == null ||
+                    !now.isBefore(lastOverviewRecoveryAt!!.plusMillis(OVERVIEW_STEADY_INTERVAL_MILLIS))
+                val shouldRefreshOverview = allowOverviewRetry && needsOverviewRecovery(session, now)
+                var decisionsError: IOException? = null
+                try {
                     refreshDecisions(session, DecisionSource.RESYNC)
-                    if (shouldRefreshOverview) {
-                        lastOverviewRecoveryAt = now
+                } catch (error: IOException) {
+                    decisionsError = error
+                    if (error is HubHttpException && error.status == 401) {
+                        scheduleAuthRecheck(session)
+                    }
+                    Log.w(SYNC_LOG_TAG, "Decision resync failed; retrying next interval", error)
+                }
+                val unauthorized = decisionsError is HubHttpException && decisionsError.status == 401
+                if (shouldRefreshOverview && !unauthorized && paired.value === session) {
+                    lastOverviewRecoveryAt = now
+                    if (decisionsError == null) {
                         requestSync()
+                    } else {
+                        recoverOverviewFeeds(session)
                     }
                 }
-            } catch (error: IOException) {
-                if (error is HubHttpException && error.status == 401) {
-                    scheduleAuthRecheck(session)
-                }
-                Log.w(SYNC_LOG_TAG, "Decision resync failed; retrying next interval", error)
             }
         }
     }
@@ -321,6 +336,24 @@ internal fun CompanionRuntime.needsOverviewRecovery(
     if (current.status == SyncStatus.OFFLINE) return true
     val cutoff = now.minus(OVERVIEW_STALE_REFRESH_AGE)
     val dash = current.dashboard
-    return listOfNotNull(dash.stateFetchedAt, dash.tasksFetchedAt, dash.completedFetchedAt)
-        .any { it.isBefore(cutoff) }
+    return listOf(dash.stateFetchedAt, dash.tasksFetchedAt, dash.completedFetchedAt)
+        .any { it == null || it.isBefore(cutoff) }
+}
+
+/**
+ * Best-effort recovery for independent overview feeds when `/api/super` is failing or unreachable.
+ * Reads each feed independently without coupling its fate to `Feed.SUPER` so tasks, completions,
+ * and device state still refresh while the decision endpoint recovers.
+ */
+internal suspend fun CompanionRuntime.recoverOverviewFeeds(session: PairedSession) {
+    val version = nextVersion(session)
+    val feeds = withTimeoutOrNull(15_000L) {
+        fetch.readOptionalFeeds(
+            session.credentials,
+            setOf(Feed.STATE, Feed.TASKS, Feed.COMPLETED, Feed.INBOX, Feed.TIMERS),
+        ) { scheduleAuthRecheck(session) }
+    }.orEmpty()
+    if (feeds.isNotEmpty()) {
+        apply(session, version, feeds)
+    }
 }

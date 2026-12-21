@@ -27,6 +27,8 @@ class SyncKeepAliveServiceTest {
         private val notificationProvider: () -> Notification,
         private val readyDeferred: CompletableDeferred<Unit> = CompletableDeferred(),
         var keepRunning: Boolean = false,
+        private val onStartFailedOverride: (() -> Boolean)? = null,
+        private val onForegroundChangedOverride: ((Boolean) -> Unit)? = null,
     ) : KeepAliveRuntimeBinding {
         val foregroundEvents = mutableListOf<Boolean>()
         var isForeground = false
@@ -38,7 +40,11 @@ class SyncKeepAliveServiceTest {
         override fun onKeepAliveForegroundChanged(running: Boolean) {
             isForeground = running
             foregroundEvents += running
+            onForegroundChangedOverride?.invoke(running)
         }
+
+        override fun onKeepAliveStartFailed(): Boolean =
+            onStartFailedOverride?.invoke() ?: false
 
         fun completeRestore(shouldKeepRunning: Boolean) {
             keepRunning = shouldKeepRunning
@@ -220,5 +226,129 @@ class SyncKeepAliveServiceTest {
         binding2.keepRunning = false
         controller2.destroy()
         assertEquals(1, unexpectedDestroys)
+    }
+
+    /** P1-5: Start request accepted, but startForeground() throws while KeepAliveRetryWorker is still running. */
+    @Test
+    fun keepAliveRetryWorkerRetriesBoundedWhenPromotionFailsWhileWorkerIsRunning() = kotlinx.coroutines.runBlocking {
+        var serviceReschedules = 0
+        var fallbackCalls = 0
+        lateinit var keepAliveController: KeepAliveController
+        var failPromotion = true
+
+        val binding = FakeBinding(
+            notificationProvider = {
+                if (failPromotion) throw SecurityException("simulated startForeground rejection")
+                barNotification()
+            },
+            readyDeferred = CompletableDeferred(Unit),
+            keepRunning = true,
+            onStartFailedOverride = { keepAliveController.onForegroundStartFailed() },
+            onForegroundChangedOverride = { running ->
+                if (running) keepAliveController.onForegroundEntered() else keepAliveController.onForegroundStopped()
+            },
+        )
+        val serviceController = Robolectric.buildService(SyncKeepAliveService::class.java)
+        val service = serviceController.get()
+        service.bindingOverride = binding
+        service.onStartFailed = { serviceReschedules++ }
+        serviceController.create()
+
+        keepAliveController = KeepAliveController(
+            context = app,
+            starter = { _, intent ->
+                // Simulate startForegroundService() returning normally and AMS delivering onStartCommand
+                // while the KeepAliveRetryWorker is still RUNNING and awaiting foreground confirmation.
+                service.onStartCommand(intent, 0, 1)
+            },
+            stopper = { _, _ -> },
+        )
+
+        // 1. Start request succeeds, but startForeground() throws inside service -> worker retries
+        //    on its own bounded backoff without racing ExistingWorkPolicy.KEEP via service.onStartFailed.
+        val retryResult = runKeepAliveRetry(
+            attempt = 0,
+            awaitReady = { true },
+            shouldKeepAliveRunning = { true },
+            retryKeepAlive = {
+                keepAliveController.startAndAwaitForeground(
+                    keepAliveEnabled = true,
+                    paired = true,
+                    scope = "scope-a",
+                    timeoutMillis = 500L,
+                    ownedByRetryWorker = true,
+                )
+            },
+            fallbackRefresh = { fallbackCalls++ },
+        )
+        assertEquals(androidx.work.ListenableWorker.Result.retry(), retryResult)
+        assertEquals(1, fallbackCalls)
+        assertFalse(keepAliveController.running.value)
+        assertEquals("active retry worker owns retry; service must not race KEEP", 0, serviceReschedules)
+
+        // 2. Reaching max attempts returns bounded failure instead of looping forever.
+        val exhaustedResult = runKeepAliveRetry(
+            attempt = 4,
+            awaitReady = { true },
+            shouldKeepAliveRunning = { true },
+            retryKeepAlive = {
+                keepAliveController.startAndAwaitForeground(
+                    keepAliveEnabled = true,
+                    paired = true,
+                    scope = "scope-a",
+                    timeoutMillis = 500L,
+                    ownedByRetryWorker = true,
+                )
+            },
+            fallbackRefresh = { fallbackCalls++ },
+        )
+        assertEquals(androidx.work.ListenableWorker.Result.failure(), exhaustedResult)
+        assertEquals(2, fallbackCalls)
+        assertEquals(0, serviceReschedules)
+
+        // 3. When promotion actually succeeds, worker exits success without fallback refresh.
+        failPromotion = false
+        val successResult = runKeepAliveRetry(
+            attempt = 1,
+            awaitReady = { true },
+            shouldKeepAliveRunning = { true },
+            retryKeepAlive = {
+                keepAliveController.startAndAwaitForeground(
+                    keepAliveEnabled = true,
+                    paired = true,
+                    scope = "scope-a",
+                    timeoutMillis = 500L,
+                    ownedByRetryWorker = true,
+                )
+            },
+            fallbackRefresh = { fallbackCalls++ },
+        )
+        assertEquals(androidx.work.ListenableWorker.Result.success(), successResult)
+        assertTrue(keepAliveController.running.value)
+        assertEquals(2, fallbackCalls)
+
+        // 4. If start request succeeds but service never promotes before timeout -> retry.
+        val hangingController = KeepAliveController(
+            context = app,
+            starter = { _, _ -> },
+            stopper = { _, _ -> },
+        )
+        val timedOutResult = runKeepAliveRetry(
+            attempt = 0,
+            awaitReady = { true },
+            shouldKeepAliveRunning = { true },
+            retryKeepAlive = {
+                hangingController.startAndAwaitForeground(
+                    keepAliveEnabled = true,
+                    paired = true,
+                    scope = "scope-a",
+                    timeoutMillis = 50L,
+                    ownedByRetryWorker = true,
+                )
+            },
+            fallbackRefresh = { fallbackCalls++ },
+        )
+        assertEquals(androidx.work.ListenableWorker.Result.retry(), timedOutResult)
+        assertEquals(3, fallbackCalls)
     }
 }

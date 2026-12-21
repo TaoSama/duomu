@@ -90,7 +90,7 @@ internal suspend fun CompanionRuntime.observeForeground(
         if (connection == null) return@collectLatest
         if (!connection.visible) {
             if (networkRecovered && shouldKeepAliveRunning() && !keepAliveRunning.value) {
-                retryKeepAlive()
+                ensureKeepAliveStarted()
             }
             return@collectLatest
         }
@@ -150,6 +150,7 @@ internal suspend fun CompanionRuntime.stayConnected(
     val backoff = ReconnectBackoff()
     while (paired.value === session) {
         val window = TimeSource.Monotonic.markNow()
+        val wakeGeneration = reconnectWakeGeneration.get()
         try {
             api.verifySession(session.credentials)
             requestSync()
@@ -223,7 +224,7 @@ internal suspend fun CompanionRuntime.stayConnected(
             api.rotateSyncTransport()
         }
         val waitMillis = backoff.next(window.elapsedNow().inWholeMilliseconds, Random.nextDouble())
-        if (awaitReconnectBackoff(waitMillis)) {
+        if (awaitReconnectBackoff(waitMillis, sinceGeneration = wakeGeneration)) {
             backoff.reset()
         }
     }

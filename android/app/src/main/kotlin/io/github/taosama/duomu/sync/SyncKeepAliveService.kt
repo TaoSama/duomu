@@ -23,6 +23,7 @@ internal interface KeepAliveRuntimeBinding {
     fun shouldKeepAliveRunning(): Boolean
     fun keepAliveNotification(): Notification
     fun onKeepAliveForegroundChanged(running: Boolean)
+    fun onKeepAliveStartFailed(): Boolean = false
 }
 
 /**
@@ -97,10 +98,15 @@ class SyncKeepAliveService : Service() {
             START_STICKY
         } catch (error: RuntimeException) {
             // Background-start restrictions or a rejected foreground type must not crash the
-            // process; report stopped and schedule WorkManager self-heal.
-            runtime.onKeepAliveForegroundChanged(false)
+            // process; report start failure to any awaiting single-flight caller first. When an
+            // active KeepAliveRetryWorker owns this attempt, let it exit with Result.retry() on
+            // WorkManager's bounded backoff instead of racing with ExistingWorkPolicy.KEEP.
+            val retryOwnedByWorker = runtime.onKeepAliveStartFailed()
+            if (!retryOwnedByWorker) {
+                runtime.onKeepAliveForegroundChanged(false)
+            }
             Log.w(TAG, "Could not start the keep-alive foreground service", error)
-            if (!runtime.isReady || runtime.shouldKeepAliveRunning()) {
+            if (!retryOwnedByWorker && (!runtime.isReady || runtime.shouldKeepAliveRunning())) {
                 runCatching { onStartFailed() }
                     .onFailure { Log.w(TAG, "Could not schedule keep-alive retry after start failure", it) }
             }

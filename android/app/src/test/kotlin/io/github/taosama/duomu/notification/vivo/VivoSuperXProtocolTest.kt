@@ -206,16 +206,28 @@ class VivoSuperXProtocolTest {
     @Test
     fun persistedCardClockContinuesMonotonicallyAcrossRestartedInstances() {
         var persisted = 0
-        val firstProcess = SuperXCardClock(initialSequence = persisted, persistSequence = { persisted = it })
+        val firstProcess = SuperXCardClock(initialSequence = persisted, persistSequence = { persisted = it; true })
         assertEquals(SuperXCardLifecycle(VivoSuperX.OPERATION_CREATE, 1), firstProcess.create())
         assertEquals(SuperXCardLifecycle(VivoSuperX.OPERATION_UPDATE, 2), firstProcess.update())
         assertEquals(2, persisted)
 
         // A restarted process restores the persisted sequence instead of resetting back to 1.
-        val secondProcess = SuperXCardClock(initialSequence = persisted, persistSequence = { persisted = it })
+        val secondProcess = SuperXCardClock(initialSequence = persisted, persistSequence = { persisted = it; true })
         assertEquals(SuperXCardLifecycle(VivoSuperX.OPERATION_END, 3), secondProcess.end())
         assertEquals(SuperXCardLifecycle(VivoSuperX.OPERATION_CREATE, 4), secondProcess.create())
         assertEquals(4, persisted)
+    }
+
+    @Test
+    fun cardClockRefusesWrapAtMaxValueAndAbortsOnPersistenceFailure() {
+        val exhausted = SuperXCardClock(initialSequence = Int.MAX_VALUE)
+        assertEquals(null, exhausted.create())
+        assertEquals(null, exhausted.end())
+        assertEquals(Int.MAX_VALUE, exhausted.currentSequence())
+
+        val failingStore = SuperXCardClock(initialSequence = 5, persistSequence = { false })
+        assertEquals(null, failingStore.update())
+        assertEquals(5, failingStore.currentSequence())
     }
 
     @Test

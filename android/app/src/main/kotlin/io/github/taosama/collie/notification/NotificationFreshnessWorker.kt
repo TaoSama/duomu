@@ -5,6 +5,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import io.github.taosama.duomu.DuomuApplication
 import io.github.taosama.duomu.notification.FRESHNESS_INPUT_SCOPE
+import io.github.taosama.duomu.sync.ensureKeepAliveStarted
 
 /**
  * Persisted WorkManager worker kept at its pre-rename package path so in-place
@@ -19,7 +20,7 @@ open class NotificationFreshnessWorker(context: Context, parameters: WorkerParam
         runtime.awaitReady()
         if (runtime.state.value.scopeKey == scope) {
             if (runtime.shouldKeepAliveRunning() && !runtime.keepAliveRunning.value) {
-                runtime.retryKeepAlive()
+                runtime.ensureKeepAliveStarted()
                 runtime.refresh(scope)
             }
             runtime.renderSurfaces()

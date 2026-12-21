@@ -124,19 +124,50 @@ private fun CompanionRuntime.startAuthRecheck(session: PairedSession): Deferred<
         },
     )
 
+internal fun CompanionRuntime.ensureKeepAliveStarted(): Boolean {
+    val session = paired.value
+    return keepAlive.sync(
+        keepAliveEnabled = notifications.settings.value.keepAliveEnabled,
+        paired = session != null,
+        scheduleOnFailure = true,
+        scope = session?.scope,
+    )
+}
+
+internal suspend fun CompanionRuntime.retryKeepAliveAndAwait(
+    timeoutMillis: Long = KEEPALIVE_PROMOTION_TIMEOUT_MILLIS,
+): Boolean {
+    val session = paired.value
+    return keepAlive.startAndAwaitForeground(
+        keepAliveEnabled = notifications.settings.value.keepAliveEnabled,
+        paired = session != null,
+        scope = session?.scope,
+        timeoutMillis = timeoutMillis,
+        ownedByRetryWorker = true,
+    )
+}
+
 internal fun CompanionRuntime.onKeepAliveStartRejected() {
     SyncWork.scheduleKeepAliveRetry(context, ExistingWorkPolicy.KEEP)
     paired.value?.let { work.queue(it.scope) }
 }
 
 internal fun CompanionRuntime.wakeReconnect() {
+    reconnectWakeGeneration.incrementAndGet()
     backoffWakeup.getAndSet(null)?.complete(Unit)
 }
 
-internal suspend fun CompanionRuntime.awaitReconnectBackoff(delayMillis: Long): Boolean {
+internal suspend fun CompanionRuntime.awaitReconnectBackoff(
+    delayMillis: Long,
+    sinceGeneration: Long = reconnectWakeGeneration.get(),
+): Boolean {
+    if (reconnectWakeGeneration.get() != sinceGeneration) return true
     val wake = CompletableDeferred<Unit>()
     backoffWakeup.set(wake)
     return try {
+        // Re-check after publishing the waiter so a foreground event arriving between failure
+        // handling and waiter registration can never be lost.
+        if (reconnectWakeGeneration.get() != sinceGeneration) return true
         withTimeoutOrNull(delayMillis) {
             wake.await()
             true

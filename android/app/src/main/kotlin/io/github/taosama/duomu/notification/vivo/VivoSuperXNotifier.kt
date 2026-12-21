@@ -75,8 +75,11 @@ internal class VivoSuperXNotifier(
     /** Logical render tag of the card currently mirrored (the SuperX id itself is fixed). */
     private var activeTag: String? = null
 
-    /** Persisted monotonic operation/changedRecord tokens for create/update/end posts. */
-    private val clock = SuperXCardClock(cardStore)
+    /**
+     * Lazily opened monotonic clock: only initialized after [supported] passes on background
+     * render/worker paths so Application startup and unsupported builds perform zero prefs I/O.
+     */
+    private val clock: SuperXCardClock by lazy { SuperXCardClock(cardStore) }
 
     /** Recipe of the last posted card, reused to emit the protocol END post with the same body. */
     private var lastCard: LastCard? = null
@@ -95,6 +98,15 @@ internal class VivoSuperXNotifier(
     ) {
         val template: Int
             get() = if (spec.buttons.isNotEmpty()) VivoSuperX.TEMPLATE_BUTTONS else VivoSuperX.TEMPLATE_FOCUS
+
+        fun toPersistedCard(app: Context): SuperXPersistedCard = SuperXPersistedCard(
+            scope = scope,
+            route = route,
+            spec = spec,
+            publicTitle = publicCopy.title.resolve(app),
+            publicBody = publicCopy.body.resolve(app),
+            capsuleBgColor = capsuleBgColor,
+        )
     }
 
     /**
@@ -150,7 +162,8 @@ internal class VivoSuperXNotifier(
             SuperXThrottleDecision.POST_NOW -> Unit
         }
         if (!sceneRegistrar(manager, app.packageName)) {
-            endCard(canPostOrphan = false)
+            // Preserve persisted skeleton & carrier so a subsequent render/withdraw can emit END
+            // cleanly once scene registration succeeds again.
             activeTag = null
             lastCard = null
             return SuperXPublishOutcome.DEGRADED
@@ -206,29 +219,36 @@ internal class VivoSuperXNotifier(
             if (activeTag == tag && previousCard != null && previousCard.template != card.template) {
                 // OriginOS does not reliably mutate template 8 <-> 9 in place on UPDATE(1):
                 // tear down the previous template with END(2) and open the new one with CREATE(0).
-                endCard(canPostOrphan = false, scenesAlreadyRegistered = true)
+                val ended = endCard(canPostOrphan = false, scenesAlreadyRegistered = true)
                 activeTag = null
                 lastCard = null
+                if (!ended) return SuperXPublishOutcome.DEGRADED
             } else if (activeTag == null && previousCard == null && hasOrphanCard()) {
-                // Restarted process over an OriginOS-hosted card from a killed process:
+                // Restarted process or in-place upgrade over an OriginOS-hosted card:
                 // cleanly END the orphan with a strictly growing changedRecord before CREATE.
-                endCard(canPostOrphan = true, scenesAlreadyRegistered = true)
+                val ended = endCard(canPostOrphan = true, scenesAlreadyRegistered = true)
+                if (!ended) return SuperXPublishOutcome.DEGRADED
             }
-            val lifecycle = clock.forTag(activeTag, tag)
+            if (!syncSequenceFloor()) {
+                Log.w(VivoSuperX.LOG_TAG, "SuperX post aborted: could not persist sequence floor")
+                activeTag = null
+                lastCard = null
+                return SuperXPublishOutcome.DEGRADED
+            }
+            val persistedCard = card.toPersistedCard(app)
+            val lifecycle = clock.forTag(activeTag, tag) { seq ->
+                cardStore.commitHostedPost(seq, persistedCard)
+            }
+            if (lifecycle == null) {
+                Log.w(VivoSuperX.LOG_TAG, "SuperX post aborted: sequence exhausted or storage commit failed")
+                activeTag = null
+                lastCard = null
+                return SuperXPublishOutcome.DEGRADED
+            }
             cardPoster(manager, buildCardNotification(card, lifecycle))
             activeTag = tag
             lastCard = card
             withdrawnTag = null
-            cardStore.writeHosted(
-                SuperXPersistedCard(
-                    scope = scope,
-                    route = notice.route,
-                    spec = spec,
-                    publicTitle = publicCopy.title.resolve(app),
-                    publicBody = publicCopy.body.resolve(app),
-                    capsuleBgColor = capsuleBgColor,
-                ),
-            )
             throttle.recordPosted(scope, now)
             Log.i(
                 VivoSuperX.LOG_TAG,
@@ -239,13 +259,11 @@ internal class VivoSuperXNotifier(
             SuperXPublishOutcome.POSTED
         } catch (error: SecurityException) {
             Log.w(VivoSuperX.LOG_TAG, "SuperX notify rejected by permission", error)
-            endCard(canPostOrphan = false)
             activeTag = null
             lastCard = null
             SuperXPublishOutcome.DEGRADED
         } catch (error: RuntimeException) {
             Log.w(VivoSuperX.LOG_TAG, "SuperX card build or post failed", error)
-            endCard(canPostOrphan = false)
             activeTag = null
             lastCard = null
             SuperXPublishOutcome.DEGRADED
@@ -303,7 +321,9 @@ internal class VivoSuperXNotifier(
     /** Withdraw the mirrored card unconditionally (unpair / permission loss / clear). */
     fun clear() {
         throttle.clearAll()
-        endCard(canPostOrphan = true, scenesAlreadyRegistered = false)
+        if (supported) {
+            endCard(canPostOrphan = true, scenesAlreadyRegistered = false)
+        }
         activeTag = null
         lastCard = null
         withdrawnTag = null
@@ -365,13 +385,17 @@ internal class VivoSuperXNotifier(
         null
     }
 
-    private fun resolveOrphanEndCard(scenesAlreadyRegistered: Boolean): LastCard? {
+    private fun syncSequenceFloor(): Boolean {
+        val persisted = cardStore.readSequence()
+        val carrierRecord = activeOrphanNotification()?.let(::readOrphanChangedRecord) ?: 0
+        return clock.raiseFloor(maxOf(persisted, carrierRecord))
+    }
+
+    private fun resolveOrphanEndCard(): LastCard? {
         if (!supported) return null
         val persisted = cardStore.readHosted()
         val orphan = if (persisted == null) activeOrphanNotification() else null
         val skeleton = persisted ?: orphan?.let { fallbackOrphanCard(app, it) } ?: return null
-        ensureChannel()
-        if (!scenesAlreadyRegistered && !sceneRegistrar(manager, app.packageName)) return null
         val cardClick = Routes.pendingIntent(app, skeleton.route, skeleton.scope)
         val buttonIntents = List(skeleton.spec.buttons.size) { cardClick }
         return LastCard(
@@ -385,23 +409,39 @@ internal class VivoSuperXNotifier(
         )
     }
 
-    private fun endCard(canPostOrphan: Boolean = true, scenesAlreadyRegistered: Boolean = false) {
-        val card = lastCard ?: if (canPostOrphan) resolveOrphanEndCard(scenesAlreadyRegistered) else null
-        if (card != null) {
-            try {
-                val lifecycle = clock.end()
-                cardPoster(manager, buildCardNotification(card, lifecycle))
-                Log.i(
-                    VivoSuperX.LOG_TAG,
-                    "SuperX card ended operation=${lifecycle.operation} record=${lifecycle.changedRecord}",
-                )
-            } catch (error: RuntimeException) {
-                Log.w(VivoSuperX.LOG_TAG, "SuperX end post failed; cancelling carrier", error)
-            }
+    private fun endCard(
+        canPostOrphan: Boolean = true,
+        scenesAlreadyRegistered: Boolean = false,
+    ): Boolean {
+        if (!supported) return true
+        val card = lastCard ?: (if (canPostOrphan) resolveOrphanEndCard() else null) ?: return true
+        ensureChannel()
+        if (!scenesAlreadyRegistered && !sceneRegistrar(manager, app.packageName)) {
+            Log.w(VivoSuperX.LOG_TAG, "SuperX end deferred: scene registration rejected")
+            return false
         }
-        if (supported) {
+        if (!syncSequenceFloor()) {
+            Log.w(VivoSuperX.LOG_TAG, "SuperX end aborted: could not persist sequence floor")
+            return false
+        }
+        val persisted = card.toPersistedCard(app)
+        val lifecycle = clock.end { seq -> cardStore.commitHostedPost(seq, persisted) }
+        if (lifecycle == null) {
+            Log.w(VivoSuperX.LOG_TAG, "SuperX end aborted: sequence exhausted or storage commit failed")
+            return false
+        }
+        return try {
+            cardPoster(manager, buildCardNotification(card, lifecycle))
+            Log.i(
+                VivoSuperX.LOG_TAG,
+                "SuperX card ended operation=${lifecycle.operation} record=${lifecycle.changedRecord}",
+            )
             cardStore.clearHosted()
             cancelCarrier()
+            true
+        } catch (error: RuntimeException) {
+            Log.w(VivoSuperX.LOG_TAG, "SuperX end post failed; keeping recovery state for retry", error)
+            false
         }
     }
 

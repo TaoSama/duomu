@@ -86,7 +86,7 @@ internal suspend fun runKeepAliveRetry(
     attempt: Int,
     awaitReady: suspend () -> Boolean,
     shouldKeepAliveRunning: () -> Boolean,
-    retryKeepAlive: () -> Boolean,
+    retryKeepAlive: suspend () -> Boolean,
     fallbackRefresh: suspend () -> Unit,
 ): androidx.work.ListenableWorker.Result {
     if (!awaitReady()) {

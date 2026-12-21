@@ -12,6 +12,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -191,6 +192,10 @@ internal class ReadSyncQueue(
 
     fun request() {
         val toStart = synchronized(lock) {
+            if (!scope.isActive) {
+                queued = false
+                return
+            }
             queued = true
             if (activeJob != null) return
             lateinit var launched: Job
@@ -210,7 +215,12 @@ internal class ReadSyncQueue(
             launched.invokeOnCompletion {
                 val restart = synchronized(lock) {
                     if (activeJob === launched) activeJob = null
-                    queued && activeJob == null
+                    if (!scope.isActive) {
+                        queued = false
+                        false
+                    } else {
+                        queued && activeJob == null
+                    }
                 }
                 if (restart) request()
             }

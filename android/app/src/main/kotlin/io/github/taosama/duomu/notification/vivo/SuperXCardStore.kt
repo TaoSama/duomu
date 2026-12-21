@@ -3,6 +3,8 @@ package io.github.taosama.duomu.notification.vivo
 import android.annotation.SuppressLint
 import android.app.Notification
 import android.content.Context
+import android.content.SharedPreferences
+import android.util.Log
 import io.github.taosama.duomu.R
 import io.github.taosama.duomu.notification.NoticeCopy
 import io.github.taosama.duomu.notification.NoticeText
@@ -23,45 +25,101 @@ internal data class SuperXPersistedCard(
  * Persists the vivo SuperX monotonic `changedRecord` sequence and the minimal skeleton of the
  * currently hosted 4101 card across process death.
  *
- * OriginOS keeps hosting `(VIVO_SUPERX_TAG, 4101)` across process kills (`dismissWhenKill=false`)
- * and silently drops updates whose `changedRecord` is not strictly greater than the last accepted
- * value. Persisting the sequence monotonically (never reset on `clearHosted` or unpair) prevents
- * restarted processes from regressing back to 1, and persisting the hosted card skeleton lets a
- * restarted process emit a protocol-matching `OPERATION_END (2)` before withdrawal or re-CREATE.
+ * Preferences are opened lazily so constructing the notifier on Application startup or unsupported
+ * builds performs zero disk I/O. Every read tolerates corrupted or mismatched key types without
+ * throwing, and every state-advancing write commits synchronously before binder delivery so a
+ * `SIGKILL` immediately after `NotificationManager.notify` can never roll `changedRecord` back or
+ * lose the skeleton needed for a clean `OPERATION_END (2)`.
  */
 internal class SuperXCardStore(context: Context) {
-    private val preferences = context.applicationContext
-        .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val app = context.applicationContext
+    private val preferences: SharedPreferences by lazy {
+        app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
 
     @Synchronized
-    fun readSequence(): Int = preferences.getInt(KEY_SEQUENCE, 0).coerceAtLeast(0)
+    fun readSequence(): Int {
+        val raw = safeAll()[KEY_SEQUENCE] ?: return 0
+        return when (raw) {
+            is Int -> if (raw >= 0) raw else {
+                Log.w(VivoSuperX.LOG_TAG, "Ignoring negative persisted changedRecord=$raw")
+                0
+            }
+            is Long -> if (raw in 0L..Int.MAX_VALUE.toLong()) raw.toInt() else {
+                Log.w(VivoSuperX.LOG_TAG, "Ignoring out-of-range persisted changedRecord=$raw")
+                0
+            }
+            else -> {
+                Log.w(VivoSuperX.LOG_TAG, "Ignoring corrupted persisted changedRecord type=${raw::class.java.simpleName}")
+                0
+            }
+        }
+    }
 
     @SuppressLint("ApplySharedPref")
     @Synchronized
-    fun writeSequence(sequence: Int) {
-        // Synchronous commit (always called on background render/worker dispatchers) guarantees a
-        // SIGKILL immediately after NotificationManager.notify cannot roll changedRecord back
-        // below what OriginOS already accepted.
-        preferences.edit().putInt(KEY_SEQUENCE, sequence.coerceAtLeast(0)).commit()
+    fun commitSequence(sequence: Int): Boolean {
+        if (sequence < 0) return false
+        return try {
+            preferences.edit().putInt(KEY_SEQUENCE, sequence).commit()
+        } catch (error: RuntimeException) {
+            Log.w(VivoSuperX.LOG_TAG, "Could not persist SuperX changedRecord", error)
+            false
+        }
+    }
+
+    /**
+     * Atomically persists both the next monotonic `changedRecord` and the hosted card skeleton
+     * before `NotificationManager.notify`. Returns false if synchronous commit fails so the caller
+     * aborts delivery and degrades instead of sending an unpersisted record.
+     */
+    @SuppressLint("ApplySharedPref")
+    @Synchronized
+    fun commitHostedPost(sequence: Int, card: SuperXPersistedCard): Boolean {
+        if (sequence < 0) return false
+        return try {
+            preferences.edit()
+                .putInt(KEY_SEQUENCE, sequence)
+                .putBoolean(KEY_HOSTED, true)
+                .putString(KEY_SCOPE, card.scope)
+                .putString(KEY_ROUTE, card.route)
+                .putString(KEY_TITLE, card.spec.title)
+                .putString(KEY_CONTENT, card.spec.content)
+                .putString(KEY_LEFT, card.spec.left)
+                .putString(KEY_RIGHT, card.spec.right)
+                .putString(KEY_HIGHLIGHT, card.spec.highlight)
+                .putString(KEY_NORMAL, card.spec.normal)
+                .putString(KEY_SUB, card.spec.sub)
+                .putString(KEY_ASSIST, card.spec.assist)
+                .putString(KEY_BUTTONS, encodeButtons(card.spec.buttons))
+                .putInt(KEY_CAPSULE_BG, card.capsuleBgColor)
+                .putString(KEY_PUBLIC_TITLE, card.publicTitle)
+                .putString(KEY_PUBLIC_BODY, card.publicBody)
+                .commit()
+        } catch (error: RuntimeException) {
+            Log.w(VivoSuperX.LOG_TAG, "Could not commit SuperX hosted card state", error)
+            false
+        }
     }
 
     @Synchronized
     fun readHosted(): SuperXPersistedCard? {
-        if (!preferences.getBoolean(KEY_HOSTED, false)) return null
-        val title = preferences.getString(KEY_TITLE, null) ?: return null
-        val content = preferences.getString(KEY_CONTENT, null) ?: title
-        val left = preferences.getString(KEY_LEFT, null) ?: title
-        val right = preferences.getString(KEY_RIGHT, null) ?: left
-        val highlight = preferences.getString(KEY_HIGHLIGHT, null) ?: title
-        val normal = preferences.getString(KEY_NORMAL, null) ?: "\n$content"
-        val sub = preferences.getString(KEY_SUB, null) ?: right
-        val assist = preferences.getString(KEY_ASSIST, null) ?: content
-        val buttons = decodeButtons(preferences.getString(KEY_BUTTONS, null))
-        val route = preferences.getString(KEY_ROUTE, null)?.takeIf(Routes::valid) ?: Routes.home()
-        val scope = preferences.getString(KEY_SCOPE, null).orEmpty()
-        val publicTitle = preferences.getString(KEY_PUBLIC_TITLE, null) ?: left
-        val publicBody = preferences.getString(KEY_PUBLIC_BODY, null) ?: right
-        val capsuleBgColor = preferences.getInt(KEY_CAPSULE_BG, VivoSuperX.CAPSULE_BACKGROUND)
+        val all = safeAll()
+        if (safeBoolean(all, KEY_HOSTED) != true) return null
+        val title = safeString(all, KEY_TITLE) ?: return null
+        val content = safeString(all, KEY_CONTENT) ?: title
+        val left = safeString(all, KEY_LEFT) ?: title
+        val right = safeString(all, KEY_RIGHT) ?: left
+        val highlight = safeString(all, KEY_HIGHLIGHT) ?: title
+        val normal = safeString(all, KEY_NORMAL) ?: "\n$content"
+        val sub = safeString(all, KEY_SUB) ?: right
+        val assist = safeString(all, KEY_ASSIST) ?: content
+        val buttons = decodeButtons(safeString(all, KEY_BUTTONS))
+        val route = safeString(all, KEY_ROUTE)?.takeIf(Routes::valid) ?: Routes.home()
+        val scope = safeString(all, KEY_SCOPE).orEmpty()
+        val publicTitle = safeString(all, KEY_PUBLIC_TITLE) ?: left
+        val publicBody = safeString(all, KEY_PUBLIC_BODY) ?: right
+        val capsuleBgColor = safeInt(all, KEY_CAPSULE_BG) ?: VivoSuperX.CAPSULE_BACKGROUND
         return SuperXPersistedCard(
             scope = scope,
             route = route,
@@ -82,48 +140,65 @@ internal class SuperXCardStore(context: Context) {
         )
     }
 
+    /** Clears only the hosted-card skeleton; `changed_record` stays strictly monotonic. */
+    @SuppressLint("ApplySharedPref")
     @Synchronized
-    fun writeHosted(card: SuperXPersistedCard) {
-        preferences.edit()
-            .putBoolean(KEY_HOSTED, true)
-            .putString(KEY_SCOPE, card.scope)
-            .putString(KEY_ROUTE, card.route)
-            .putString(KEY_TITLE, card.spec.title)
-            .putString(KEY_CONTENT, card.spec.content)
-            .putString(KEY_LEFT, card.spec.left)
-            .putString(KEY_RIGHT, card.spec.right)
-            .putString(KEY_HIGHLIGHT, card.spec.highlight)
-            .putString(KEY_NORMAL, card.spec.normal)
-            .putString(KEY_SUB, card.spec.sub)
-            .putString(KEY_ASSIST, card.spec.assist)
-            .putString(KEY_BUTTONS, encodeButtons(card.spec.buttons))
-            .putInt(KEY_CAPSULE_BG, card.capsuleBgColor)
-            .putString(KEY_PUBLIC_TITLE, card.publicTitle)
-            .putString(KEY_PUBLIC_BODY, card.publicBody)
-            .apply()
+    fun clearHosted(): Boolean {
+        val all = safeAll()
+        if (KEY_HOSTED !in all && KEY_TITLE !in all) return true
+        return try {
+            preferences.edit()
+                .putBoolean(KEY_HOSTED, false)
+                .remove(KEY_SCOPE)
+                .remove(KEY_ROUTE)
+                .remove(KEY_TITLE)
+                .remove(KEY_CONTENT)
+                .remove(KEY_LEFT)
+                .remove(KEY_RIGHT)
+                .remove(KEY_HIGHLIGHT)
+                .remove(KEY_NORMAL)
+                .remove(KEY_SUB)
+                .remove(KEY_ASSIST)
+                .remove(KEY_BUTTONS)
+                .remove(KEY_CAPSULE_BG)
+                .remove(KEY_PUBLIC_TITLE)
+                .remove(KEY_PUBLIC_BODY)
+                .commit()
+        } catch (error: RuntimeException) {
+            Log.w(VivoSuperX.LOG_TAG, "Could not clear SuperX hosted card state", error)
+            false
+        }
     }
 
-    /** Clears only the hosted-card skeleton; `changed_record` stays strictly monotonic. */
-    @Synchronized
-    fun clearHosted() {
-        if (!preferences.getBoolean(KEY_HOSTED, false)) return
-        preferences.edit()
-            .putBoolean(KEY_HOSTED, false)
-            .remove(KEY_SCOPE)
-            .remove(KEY_ROUTE)
-            .remove(KEY_TITLE)
-            .remove(KEY_CONTENT)
-            .remove(KEY_LEFT)
-            .remove(KEY_RIGHT)
-            .remove(KEY_HIGHLIGHT)
-            .remove(KEY_NORMAL)
-            .remove(KEY_SUB)
-            .remove(KEY_ASSIST)
-            .remove(KEY_BUTTONS)
-            .remove(KEY_CAPSULE_BG)
-            .remove(KEY_PUBLIC_TITLE)
-            .remove(KEY_PUBLIC_BODY)
-            .apply()
+    private fun safeAll(): Map<String, *> = try {
+        preferences.all
+    } catch (error: RuntimeException) {
+        Log.w(VivoSuperX.LOG_TAG, "Could not read SuperX card store", error)
+        emptyMap<String, Any>()
+    }
+
+    private fun safeBoolean(all: Map<String, *>, key: String): Boolean? {
+        val value = all[key] ?: return null
+        return value as? Boolean ?: run {
+            Log.w(VivoSuperX.LOG_TAG, "Ignoring corrupted SuperX boolean key=$key type=${value::class.java.simpleName}")
+            null
+        }
+    }
+
+    private fun safeString(all: Map<String, *>, key: String): String? {
+        val value = all[key] ?: return null
+        return value as? String ?: run {
+            Log.w(VivoSuperX.LOG_TAG, "Ignoring corrupted SuperX string key=$key type=${value::class.java.simpleName}")
+            null
+        }
+    }
+
+    private fun safeInt(all: Map<String, *>, key: String): Int? {
+        val value = all[key] ?: return null
+        return value as? Int ?: run {
+            Log.w(VivoSuperX.LOG_TAG, "Ignoring corrupted SuperX int key=$key type=${value::class.java.simpleName}")
+            null
+        }
     }
 
     private fun encodeButtons(buttons: List<String>): String = JSONArray(buttons).toString()
@@ -164,24 +239,41 @@ internal class SuperXCardStore(context: Context) {
 }
 
 /**
+ * Extracts a positive `notification.superx.changedRecord` from an active 4101 carrier notification
+ * (such as one left over by an older build before `SuperXCardStore` existed) without throwing on
+ * malformed or unexpected extra types.
+ */
+internal fun readOrphanChangedRecord(orphan: Notification): Int? = try {
+    @Suppress("DEPRECATION")
+    when (val raw = orphan.extras?.get(VivoSuperX.PREFIX + "changedRecord")) {
+        is Int -> raw.takeIf { it > 0 }
+        is Long -> raw.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt()
+        else -> null
+    }
+} catch (error: RuntimeException) {
+    Log.w(VivoSuperX.LOG_TAG, "Could not inspect orphan carrier changedRecord", error)
+    null
+}
+
+/**
  * Fallback skeleton when an orphan 4101 carrier exists in NotificationManager without persisted
  * metadata (for example right after an in-place upgrade from a build that did not persist cards).
  */
 internal fun fallbackOrphanCard(app: Context, orphan: Notification): SuperXPersistedCard {
     val brand = app.getString(R.string.notification_brand)
-    val extras = orphan.extras
     val p = VivoSuperX.PREFIX
-    val baseInfos = extras?.getBundle(p + "baseInfos")
-    val infos = extras?.getBundle(p + "infos")
-    val shortInfos = extras?.getBundle(p + "shortInfos")
-    val title = baseInfos?.getCharSequence(p + "baseInfos.title")?.toString()
-        ?: extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+    val extras = runCatching { orphan.extras }.getOrNull()
+    val baseInfos = runCatching { extras?.getBundle(p + "baseInfos") }.getOrNull()
+    val infos = runCatching { extras?.getBundle(p + "infos") }.getOrNull()
+    val shortInfos = runCatching { extras?.getBundle(p + "shortInfos") }.getOrNull()
+    val title = runCatching { baseInfos?.getCharSequence(p + "baseInfos.title")?.toString() }.getOrNull()
+        ?: runCatching { extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString() }.getOrNull()
         ?: brand
-    val content = baseInfos?.getCharSequence(p + "baseInfos.content")?.toString()
-        ?: extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+    val content = runCatching { baseInfos?.getCharSequence(p + "baseInfos.content")?.toString() }.getOrNull()
+        ?: runCatching { extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString() }.getOrNull()
         ?: brand
-    val status = shortInfos?.getString(p + "shortInfos.coreInfoShort") ?: brand
-    val buttons = infos?.getStringArrayList(p + "infos.btnTextList").orEmpty()
+    val status = runCatching { shortInfos?.getString(p + "shortInfos.coreInfoShort") }.getOrNull() ?: brand
+    val buttons = runCatching { infos?.getStringArrayList(p + "infos.btnTextList") }.getOrNull().orEmpty()
     val spec = buildSuperXCardSpec(
         title = title,
         body = content,
