@@ -66,6 +66,35 @@ class LinkPreviewTest(unittest.TestCase):
         self.feishu.user_name = lambda *_: "示例用户"
         self.addCleanup(self.feishu.logout)
 
+    def test_localized_link_preview_has_separate_pending_and_cache_entries(self):
+        url = "https://example.feishu.cn/minutes/sample"
+        requests = []
+
+        class PreviewClient(Client):
+            def api(self, method, params):
+                if method != "url_preview.GetPreviewRequest":
+                    raise AssertionError(method)
+                requests.append(params["locale"])
+                return {"previewEntityMap": {"preview": {"localeI18nTemplates": {"title": {
+                    "i18nTemplates": {"ZH-cn": "合成回顾", "eN_US": "Synthetic recap"},
+                }}}}}
+
+        sign_in(self.feishu, PreviewClient("", None), "1")
+        inbox = self.feishu.history
+        message = message_view.decode(U, wire_message(url, "210"))
+        message["url_previews"] = {"link": {"url": url, "previewId": "preview"}}
+        zh, en = {"text": url}, {"text": url}
+        self.assertTrue(inbox.previews.enrich([(message, zh)], locale="zh_CN"))
+        self.assertTrue(inbox.previews.enrich([(message, en)], locale="en_US"))
+        wait_for_previews(inbox)
+        self.assertEqual(requests, ["zh_CN", "en_US"])
+        for locale, expected, label in (("ZH-cn", "合成回顾", "飞书妙记"),
+                                        ("en-us", "Synthetic recap", "Feishu Minutes")):
+            row = {"text": url}
+            self.assertFalse(inbox.previews.enrich([(message, row)], locale=locale))
+            self.assertEqual(row["view"]["nodes"][0]["text"], expected)
+            self.assertEqual(row["view"]["nodes"][0]["name"], label)
+
     def test_logout_splits_warm_and_inflight_previews_from_new_account(self):
         raw = wire_message(URL, "200")
         old = Client("旧账号标题", raw, blocked_url=OTHER)

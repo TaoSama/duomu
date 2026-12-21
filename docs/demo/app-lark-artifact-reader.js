@@ -465,6 +465,7 @@
   const inlineListeners = new Set();
   let enhanceQueued = false;
   const enhancedAnchors = new WeakSet();
+  const INLINE_READ_LABEL = "deliv.larkRead";
 
   function readableLarkHref(href) {
     if (!C.larkDocRef(href)) return "";
@@ -489,11 +490,26 @@
       a.dataset.larkEnhanced = "1";
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "lk-read-inline";
       btn.dataset.larkRead = "1";
       btn.dataset.larkUrl = href;
-      btn.textContent = tx("deliv.larkRead", "阅读正文");
-      a.insertAdjacentElement("afterend", btn);
+      const label = tx(INLINE_READ_LABEL, "阅读正文");
+      if (a.matches?.(".im-link-card")) {
+        const card = document.createElement("span");
+        card.className = "lk-read-card";
+        btn.className = "lk-read-card-button";
+        btn.title = label;
+        btn.setAttribute("aria-label", label);
+        btn.setAttribute("data-i18n-title", INLINE_READ_LABEL);
+        btn.setAttribute("data-i18n-aria", INLINE_READ_LABEL);
+        btn.innerHTML = svg("book-open");
+        a.replaceWith(card);
+        card.append(a, btn);
+      } else {
+        btn.className = "lk-read-inline";
+        btn.setAttribute("data-i18n", INLINE_READ_LABEL);
+        btn.textContent = label;
+        a.insertAdjacentElement("afterend", btn);
+      }
     });
   }
   function scheduleEnhance() {
@@ -511,6 +527,11 @@
     document.querySelectorAll(".lk-delivery").forEach((section) => { section.hidden = !inlineEnabled; });
     if (!inlineEnabled) {
       document.querySelectorAll(".lk-read-inline").forEach((b) => b.remove());
+      document.querySelectorAll(".lk-read-card").forEach((card) => {
+        const link = card.querySelector("a.im-link-card");
+        if (link) card.replaceWith(link);
+        else card.remove();
+      });
       document.querySelectorAll('[data-lark-enhanced="1"]').forEach((a) => {
         delete a.dataset.larkEnhanced;
         enhancedAnchors.delete(a);
@@ -528,7 +549,7 @@
     const url = btn.dataset.larkUrl || "";
     const proofs = row?.dataset.kbReaderLinks;
     const archiveProof = proofs ? JSON.parse(proofs)[C.larkDocRef(url)?.canonical] : undefined;
-    return { conv: conv || "", messageId: messageId || "", url, archiveProof };
+    return { conv: conv || "", messageId: messageId || "", url, archiveProof, lang: globalThis.DuomuI18n?.getLang?.() };
   }
 
   document.addEventListener("click", (event) => {

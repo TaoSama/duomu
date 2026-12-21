@@ -4,6 +4,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import message_view
+from card_view import DEFAULT_LOCALE, locale_key
 from link_preview import (
     BATCH_SIZE, CACHE_MAX, LinkCache, _cache_key, _extract_message_links, _fallback_info, _link_card_node,
     _parse_doc_entry, _parse_preview_entity, classify_url, collect_links, render_links,
@@ -33,7 +34,8 @@ class LinkPreviews:
                 self._pool.shutdown(wait=False, cancel_futures=True)
                 self._pool = None
 
-    def enrich(self, pairs, *, include_fallback=False):
+    def enrich(self, pairs, *, include_fallback=False, locale=DEFAULT_LOCALE):
+        locale = "en_US" if locale_key(locale) == "en_us" else DEFAULT_LOCALE
         found = collect_links(self._U, pairs)
         if not found:
             return False
@@ -41,14 +43,14 @@ class LinkPreviews:
             if self._pool is None:
                 return False
             if self.client is None:
-                render_links(self._U, self.cache, found, include_fallback)
+                render_links(self._U, self.cache, found, include_fallback, locale)
                 return False
             keys, work = set(), []
             pending = False
             for msg, _, links, emb_eid, emb_url in found:
                 missing = []
                 for u, pid, eid, base in links:
-                    key = _cache_key(u)
+                    key = _cache_key(u, locale)
                     if (emb_eid.get(eid) or emb_url.get(u) or {}).get("title"):
                         continue
                     if key in self._pending:
@@ -64,10 +66,10 @@ class LinkPreviews:
                 if missing:
                     # The gateway can fill missing hang points without mutating the delivered message.
                     work.append((dict(msg), missing))
-            render_links(self._U, self.cache, found, include_fallback)
+            render_links(self._U, self.cache, found, include_fallback, locale)
             if keys and len(keys | self._pending) <= CACHE_MAX:
                 self._pending.update(keys)
-                self._pool.submit(self._fetch, work, keys)
+                self._pool.submit(self._lookup, self.client, work, keys, locale)
                 pending = True
             return pending
 
@@ -98,14 +100,11 @@ class LinkPreviews:
                 out.append(dict(_link_card_node(u, _fallback_info(u, info)), resolved=bool(info.get("title"))))
         return out
 
-    def _fetch(self, per_msg, keys):
-        self._lookup(self.client, per_msg, keys)
-
-    def _lookup(self, client, per_msg, keys):
+    def _lookup(self, client, per_msg, keys, locale=DEFAULT_LOCALE):
         """Resolve keys this login marked pending; a miss cools down before it is asked again."""
         try:
             _resolve(self._U, client, self.cache, per_msg, keys,
-                     lambda uid: self._names.peek("user:" + str(uid)) or "")
+                     lambda uid: self._names.peek("user:" + str(uid)) or "", locale)
         except Exception:
             log.exception("resolving link previews")
         finally:
@@ -116,7 +115,7 @@ class LinkPreviews:
                 self._pending.difference_update(keys)
 
 
-def _resolve(U, client, cache, per_msg, keys, user_peek):
+def _resolve(U, client, cache, per_msg, keys, user_peek, locale):
     url_to_base, pids_to_fetch = {}, {}
     msgs_needing_hp = []
     for msg, missing in per_msg:
@@ -141,7 +140,7 @@ def _resolve(U, client, cache, per_msg, keys, user_peek):
             if hp := message_view.obj(raw_m.get("urlPreviewHangPointMap")):
                 m["url_previews"] = hp
                 for u, pid, _, base in _extract_message_links(U, m):
-                    if pid and _cache_key(u) in keys:
+                    if pid and _cache_key(u, locale) in keys:
                         pids_to_fetch.setdefault(pid, (u, base))
 
     # Resolve cloud docs before trying generic URL previews.
@@ -159,17 +158,17 @@ def _resolve(U, client, cache, per_msg, keys, user_peek):
                 base = url_to_base.get(u) or classify_url(u)
                 if base and isinstance(doc_obj, dict):
                     info = _parse_doc_entry(doc_obj, base)
-                    ck = _cache_key(u)
+                    ck = _cache_key(u, locale)
                     resolved_fresh[ck] = info
                     cache.put(ck, info)
             for u in list(message_view.seq(resp.get("noPermUrls"))) + list(message_view.seq(resp.get("noPermUrlsV2"))):
-                ck = _cache_key(u)
+                ck = _cache_key(u, locale)
                 if ck not in resolved_fresh and u in url_to_base:
                     info = dict(url_to_base[u], no_perm=True)
                     resolved_fresh[ck] = info
                     cache.put(ck, info)
             for u in message_view.seq(resp.get("deletedUrlsV2")):
-                ck = _cache_key(u)
+                ck = _cache_key(u, locale)
                 if ck not in resolved_fresh and u in url_to_base:
                     info = dict(url_to_base[u], deleted=True)
                     resolved_fresh[ck] = info
@@ -178,7 +177,7 @@ def _resolve(U, client, cache, per_msg, keys, user_peek):
     seen_preview_cks = set()
     remaining_pids = {}
     for pid, (u, base) in pids_to_fetch.items():
-        ck = _cache_key(u)
+        ck = _cache_key(u, locale)
         if ck in seen_preview_cks or (resolved_fresh.get(ck) or {}).get("title") or cache.get(ck) is not None:
             continue
         seen_preview_cks.add(ck)
@@ -189,7 +188,7 @@ def _resolve(U, client, cache, per_msg, keys, user_peek):
             chunk = pid_list[i:i + BATCH_SIZE]
             try:
                 resp = client.api("url_preview.GetPreviewRequest",
-                                  {"appId": 1, "previewIds": chunk, "locale": "zh_CN"}) or {}
+                                  {"appId": 1, "previewIds": chunk, "locale": locale}) or {}
             except Exception as e:
                 log.warning("url_preview.GetPreviewRequest: %s", e)
                 continue
@@ -199,5 +198,5 @@ def _resolve(U, client, cache, per_msg, keys, user_peek):
                 if not ent:
                     continue
                 u, base = remaining_pids[pid]
-                info = _parse_preview_entity(ent, base, user_lookup=user_peek)
-                cache.put(_cache_key(u), info)
+                info = _parse_preview_entity(ent, base, user_lookup=user_peek, locale=locale)
+                cache.put(_cache_key(u, locale), info)

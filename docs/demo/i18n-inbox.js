@@ -35,6 +35,7 @@
     "inbox.kindGroupFull": ["群聊", "Group"],
     "inbox.kindSelf": ["和自己", "Self"],
     "inbox.kindDoc": ["文档评论", "Doc comments"],
+    "inbox.kindBot": ["机器人", "Bot"],
     "inbox.weekdayPrefix": ["周{day}", "{day}"],
     "inbox.wd0": ["日", "Sun"],
     "inbox.wd1": ["一", "Mon"],

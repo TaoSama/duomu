@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -57,6 +58,63 @@ func TestLarkArtifactReadAPIValidatesStoredMessageSource(t *testing.T) {
 		if rec.Code != 404 || strings.Contains(rec.Body.String(), "authorized body") || len(cli.allCalls()) != before {
 			t.Fatalf("forged source = %d %s; calls=%d", rec.Code, rec.Body, len(cli.allCalls()))
 		}
+	}
+}
+
+func TestLarkArtifactReadVerifiesLocalizedHistoryMessage(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	manifest := fakeManifest(larkxID, "receive")
+	manifest.Contributes.Connector.Capabilities = append(manifest.Contributes.Connector.Capabilities, capLarkInbox)
+	const chat, message = "123", "456"
+	conv, _, err := h.fileIncoming(manifest, incomingMsg{Chat: chat, ID: message, Text: "Source preview", At: time.Now(), Live: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hubConn, extConn := net.Pipe()
+	defer hubConn.Close()
+	defer extConn.Close()
+	const doc = "https://example.feishu.cn/docx/SampleEnglish"
+	hub := extproto.NewPeer(hubConn, hubConn, "hub", nil, nil)
+	remote := extproto.NewPeer(extConn, extConn, "ext", func(_ context.Context, method string, input json.RawMessage) (any, error) {
+		var req extproto.InboxLarkActionRequest
+		if err := json.Unmarshal(input, &req); err != nil {
+			return nil, err
+		}
+		if method != extproto.MInboxLarkAction || req.Action != "read_message" || req.ChatID != chat || req.Lang != "en" {
+			t.Errorf("unexpected message lookup: %s %+v", method, req)
+		}
+		sourceChat := chat
+		if req.MessageID != message {
+			sourceChat = "789"
+		}
+		return extproto.InboxLarkActionResult{Messages: []extproto.Message{{ID: req.MessageID, ChatID: sourceChat,
+			Text: "Read " + doc}}}, nil
+	}, nil)
+	go hub.Serve(t.Context())
+	go remote.Serve(t.Context())
+	h.mu.Lock()
+	h.cat[larkxID] = manifest
+	h.runs[larkxID] = &extRun{h: h, man: manifest, peer: hub, proc: extProcState{State: extRunning}}
+	h.mu.Unlock()
+
+	var req larkArtifactReadRequest
+	if err := json.Unmarshal([]byte(`{"lang":"en"}`), &req); err != nil {
+		t.Fatal(err)
+	}
+	req.Conv, req.MessageID, req.URL = conv.ID, message, doc
+	if _, err := sp.s.resolveLarkArtifactSource(t.Context(), req); err != nil {
+		t.Errorf("localized native history link rejected: %v", err)
+	}
+	req.URL = strings.TrimSuffix(doc, "English")
+	if _, err := sp.s.resolveLarkArtifactSource(t.Context(), req); err == nil {
+		t.Error("accepted a document token that merely prefixes the linked token")
+	}
+	req.MessageID, req.URL = "999", doc
+	if _, err := sp.s.resolveLarkArtifactSource(t.Context(), req); err == nil {
+		t.Error("accepted a connector row from another conversation")
+	}
+	if rows := h.store.msgs(conv.ID, time.Time{}); len(rows) != 0 {
+		t.Errorf("reader wrote transient history to the inbox: %d rows", len(rows))
 	}
 }
 

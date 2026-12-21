@@ -325,6 +325,7 @@ test("message entry enhancement can be recreated after disable and re-enable", (
     if (selector === ".lk-read-inline") return inserted.filter((button) => button.isConnected);
     if (selector === '[data-lark-enhanced="1"]') return anchor.dataset.larkEnhanced ? [anchor] : [];
     if (selector === ".lk-delivery") return [delivery];
+    if (selector === ".lk-read-card") return [];
     return [anchor];
   };
   reader.setInlineEnabled(true);
@@ -338,6 +339,50 @@ test("message entry enhancement can be recreated after disable and re-enable", (
   reader.enhanceInline(h.context.document);
   assert.equal(inserted.length, 2);
   assert.equal(delivery.hidden, false);
+});
+
+test("a Feishu document preview keeps its external link and reader action on one row", () => {
+  const h = loadReaderHarness();
+  const reader = h.context.duomuLarkReader;
+  const anchor = inboxAnchor("https://team.feishu.cn/docx/example", "larkx:bot");
+  anchor.matches = (selector) => selector === ".im-link-card";
+  const row = new FakeNode();
+  row.children = [anchor];
+  anchor.insertAdjacentElement = (_, button) => row.children.push(button);
+  anchor.replaceWith = (card) => {
+    row.children = [card];
+    card.append = (...children) => card.children.push(...children);
+    card.querySelector = () => anchor;
+    card.replaceWith = (link) => { row.children = [link]; };
+  };
+  h.context.document.querySelectorAll = (selector) => {
+    if (selector === ".lk-read-card") return row.children.filter((node) => node.className === "lk-read-card");
+    if (selector === '[data-lark-enhanced="1"]') return anchor.dataset.larkEnhanced ? [anchor] : [];
+    return [];
+  };
+  const scope = { querySelectorAll: () => [anchor] };
+
+  reader.setInlineEnabled(true);
+  reader.enhanceInline(scope);
+  assert.equal(row.children.length, 1, "no full-width reader button after the preview");
+  const [card] = row.children;
+  const [link, button] = card.children;
+  assert.equal(card.className, "lk-read-card");
+  assert.equal(link, anchor);
+  assert.equal(button.tagName, "BUTTON");
+  assert.equal(button.className, "lk-read-card-button");
+  assert.equal(button.dataset.larkUrl, anchor.href);
+  assert.equal(button.getAttribute("aria-label"), "阅读正文");
+  assert.equal(button.textContent, "", "card reader action uses an icon");
+  reader.enhanceInline(scope);
+  assert.equal(card.children.length, 2, "enhancement is idempotent");
+
+  reader.setInlineEnabled(false);
+  assert.deepEqual(row.children, [anchor], "remove the action and its layout when disabled");
+  assert.equal(anchor.dataset.larkEnhanced, undefined);
+  reader.setInlineEnabled(true);
+  reader.enhanceInline(scope);
+  assert.equal(row.children[0].children.length, 2);
 });
 
 test("desktop web-only APP button requests the URL then asks browser choice", async () => {

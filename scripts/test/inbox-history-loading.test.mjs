@@ -4,25 +4,28 @@ import vm from "node:vm";
 import { readFileSync } from "node:fs";
 import { readAppFiles } from "./app-source.cjs";
 
-const prefetchURL = "/api/inbox/conv?id=larkx%3A123&before=m%3A25";
+const prefetchURL = "/api/inbox/conv?id=larkx%3A123&lang=zh&before=m%3A25";
 
 function fixture() {
-  const timers = new Set(), requests = [];
+  const timers = new Set(), requests = [], draws = [];
+  let lang = "zh", onLanguage;
   const history = { next: "m:25", pages: [] };
   const shared = {
-    inboxCur: "larkx:123", inboxDetail: { msgs: [{ id: "latest", at: "2026-11-25" }] }, inboxOlder: history,
-    autoData: {}, drawAuto() {}, inboxOpen: () => true,
+    inboxCur: "larkx:123", inboxDetail: { conv: { id: "larkx:123", ext: "larkx" }, msgs: [{ id: "latest", at: "2026-11-25" }] }, inboxOlder: history,
+    inboxDetails: new Map(), inboxLark: { refreshTopic: async () => {} }, autoData: {},
+    drawAuto: () => draws.push(shared.inboxDetail?.msgs[0]?.id), inboxOpen: () => true,
     api(url, { signal } = {}) {
-      const before = new URL(url, "https://example.com").searchParams.get("before");
+      const params = new URL(url, "https://example.com").searchParams;
       return new Promise((resolve, reject) => {
-        requests.push({ before, resolve, reject });
+        requests.push({ before: params.get("before"), lang: params.get("lang"), resolve, reject });
         signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
       });
     },
   };
   const setTimer = (fn) => (timers.add(fn), fn);
   const context = vm.createContext({
-    window: {}, AbortController, console, setTimeout: setTimer, clearTimeout: (timer) => timers.delete(timer),
+    window: {}, AbortController, console,
+    DuomuI18n: { getLang: () => lang, t: (_key, _vars, fallback) => fallback, onChange: (listener) => { onLanguage = listener; } }, setTimeout: setTimer, clearTimeout: (timer) => timers.delete(timer),
     AbortSignal: { timeout() {
       const controller = new AbortController();
       setTimer(() => controller.abort(new DOMException("Timed out", "TimeoutError")));
@@ -39,13 +42,16 @@ function fixture() {
   for (const { name, source } of readAppFiles()) {
     if (name === "app-inbox-history.js" || name === "app-main-chat-pagination.js") vm.runInContext(source, context);
   }
-  return { shared, history, requests, expire() {
-    assert.equal(timers.size, 1);
-    for (const timer of [...timers]) {
-      timers.delete(timer);
-      timer();
-    }
-  } };
+  return { shared, history, requests, draws,
+    setLanguage(next) { lang = next; return onLanguage({ lang }); },
+    expire() {
+      assert.equal(timers.size, 1);
+      for (const timer of [...timers]) {
+        timers.delete(timer);
+        timer();
+      }
+    },
+  };
 }
 
 test("an in-flight inbox prefetch keeps its deadline when the reader reaches the top", async () => {
@@ -172,4 +178,27 @@ test("history completion updates the busy row while a card is focused", () => {
   Object.assign(older, { next: "", error: "" });
   shared.drawAuto({}, null, true, false, true);
   assert.equal(row.outerHTML, "");
+});
+
+test("switching language reloads the open Lark chat and ignores older responses", async () => {
+  const f = fixture();
+  const conv = f.shared.inboxDetail.conv;
+  f.shared.inboxDetails.set("larkx:other", { detail: { conv } });
+  const older = f.shared.loadInboxOlder();
+  const recent = f.shared.loadConv();
+  assert.deepEqual(f.requests.map(({ before, lang }) => [before, lang]), [["m:25", "zh"], [null, "zh"]]);
+
+  const refresh = f.setLanguage("en");
+  assert.equal(f.shared.inboxDetail.msgs[0].id, "latest", "keep the active conversation mounted while refreshing");
+  assert.deepEqual(f.requests.map(({ lang }) => lang), ["zh", "zh", "en"]);
+  assert.equal(f.shared.inboxDetails.has("larkx:other"), false);
+  f.requests[2].resolve({ conv, msgs: [{ id: "English" }], history: { next: "m:25" } });
+  await refresh;
+
+  f.requests[0].resolve({ msgs: [{ id: "old-zh-page" }], history: {} });
+  f.requests[1].resolve({ conv, msgs: [{ id: "old-zh-recent" }], history: {} });
+  await Promise.all([older, recent]);
+  assert.deepEqual(Array.from(f.shared.inboxDetail.msgs, (m) => m.id), ["English"]);
+  assert.equal(f.draws.at(-1), "English");
+  assert.equal(f.shared.inboxOlder.next, "m:25");
 });

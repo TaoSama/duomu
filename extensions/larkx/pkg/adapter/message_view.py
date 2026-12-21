@@ -5,8 +5,9 @@ import re
 
 import forward_view
 import richtext
-from card_view import (CardTree, TEXT_MOST, VIEW_DEPTH, VIEW_NODES, allowed_action_url, card_text,
-                       confirmation, content, json_obj, link_of, media_key, node, obj, seq)
+from card_view import (DEFAULT_LOCALE, CardTree, TEXT_MOST, VIEW_DEPTH, VIEW_NODES, allowed_action_url,
+                       confirmation, content, describe_card, first_translation, json_obj, locale_key, localized_value,
+                       media_key, node, obj, seq)
 
 log = logging.getLogger("larkx")
 POST, FILE, TEXT, IMAGE, SYSTEM, AUDIO, STICKER, CALENDAR, CARD, MEDIA, SHARED_EVENT, GENERAL_EVENT = 2, 3, 4, 5, 6, 7, 10, 12, 14, 15, 16, 18
@@ -16,6 +17,9 @@ CONTROL_KINDS = ("button", "select", "overflow", "date", "time", "datetime")
 CAL_STATUS = {1: "needs_action", 2: "accept", 3: "tentative", 4: "decline", 5: "removed"}
 LABELS = {POST: "富文本", FILE: "文件", IMAGE: "图片", SYSTEM: "系统消息", AUDIO: "语音", STICKER: "表情包",
           CARD: "卡片", MEDIA: "视频", CALENDAR: "日历", SHARED_EVENT: "日历", GENERAL_EVENT: "日历"}
+EN_LABELS = {POST: "Rich text", FILE: "File", IMAGE: "Image", SYSTEM: "System message", AUDIO: "Voice",
+             STICKER: "Sticker", CARD: "Card", MEDIA: "Video", CALENDAR: "Calendar", SHARED_EVENT: "Calendar",
+             GENERAL_EVENT: "Calendar"}
 
 
 def resource_key(media, kind, data):
@@ -49,8 +53,9 @@ def _positive_str(value):
     return str(n) if n > 0 else ""
 
 
-def _video_node(name, key, size, duration, mime, cover_key=""):
-    kids = [node("image", name or "视频封面", key=cover_key, tone="poster")] if cover_key else []
+def _video_node(name, key, size, duration, mime, cover_key="", *, locale=DEFAULT_LOCALE):
+    poster = "Video cover" if locale_key(locale) == "en_us" else "视频封面"
+    kids = [node("image", name or poster, key=cover_key, tone="poster")] if cover_key else []
     return node("video", name, kids, key=key, tone=_positive_str(size), meta=content(mime), value=_positive_str(duration))
 
 
@@ -73,14 +78,15 @@ def preview_text(text):
     return " ".join(text.split())[:500]
 
 
-def rich_confirmation(prop):
+def rich_confirmation(prop, locale):
     if not prop.HasField("confirm"):
         return {}
-    return confirmation({"confirm": {"title": prop.confirm.title, "text": prop.confirm.text}})
+    return confirmation({"confirm": {"title": prop.confirm.title, "text": prop.confirm.text}}, locale)
 
 
 class Tree(CardTree):
-    def __init__(self, U, emojis=None, actions=None, attachments=None, sender_cannot_click=False, self_id=""):
+    def __init__(self, U, emojis=None, actions=None, attachments=None, sender_cannot_click=False, self_id="",
+                 locale=DEFAULT_LOCALE):
         self.E = U.L.entities.RichTextElement
         self.left = VIEW_NODES
         self.characters = BODY_MOST
@@ -91,6 +97,7 @@ class Tree(CardTree):
         self.users = obj(obj(attachments).get("atUsers"))
         self.sender_cannot_click = bool(sender_cannot_click)
         self.self_id = self_id
+        self.locale = locale
 
     def _action_target(self, action_id):
         if not action_id or self.sender_cannot_click:
@@ -192,7 +199,8 @@ class Tree(CardTree):
             return [node("image", image.alt[:500], key=media_key(image.originKey or image.token))]
         if tag == E.MEDIA:
             mp = prop(E.MediaProperty)
-            return [_video_node(content(mp.name), media_key(mp.key), mp.size, mp.duration, mp.mime, _image_set_key(mp.image))]
+            return [_video_node(content(mp.name), media_key(mp.key), mp.size, mp.duration, mp.mime, _image_set_key(mp.image),
+                                locale=self.locale)]
         if tag == E.A:
             a = prop(E.AnchorProperty)
             return [node("link", content(a.textContent or a.content or a.href), children, url=content(a.pcHref or a.href))]
@@ -205,7 +213,7 @@ class Tree(CardTree):
             return [node("mention", content(at.content) or "@", tone=tone)]
         if tag == E.EMOTION:
             label, url = self.emoji(prop(E.EmotionProperty).key)
-            return [node("emoji", label or "表情", url=url)]
+            return [node("emoji", label or ("Emoji" if locale_key(self.locale) == "en_us" else "表情"), url=url)]
         if tag == E.MARKDOWN:
             md = prop(E.MarkdownProperty)
             images = {k: {"token": v.originKey or v.token} for k, v in md.images.items()}
@@ -230,17 +238,21 @@ class Tree(CardTree):
                 elif kind_t == "action":
                     action = target
             return [node("button", words(children), url=url, action=action, tone=tone,
-                         disabled=disabled or (not url and not action), **rich_confirmation(bp))]
+                         disabled=disabled or (not url and not action), **rich_confirmation(bp, self.locale))]
         if tag == E.SELECTMENU:
             sp = prop(E.SelectMenuProperty)
-            ph = sp.placeHolder or ("选择成员" if sp.type == 2 else "请选择")
+            en = locale_key(self.locale) == "en_us"
+            if sp.type == 2:
+                ph = sp.placeHolder or ("Select a person" if en else "选择成员")
+            else:
+                ph = sp.placeHolder or ("Select an option" if en else "请选择")
             if sp.type == 2:  # PERSON
                 return [node("select", placeholder=ph, tone="person", disabled=True)]
             kind_t, target = self._action_target(sp.actionId)
             action = target if kind_t == "action" else ""
             opts = [{"text": o.text or o.value, "value": o.value} for o in sp.options[:50]]
             return [node("select", placeholder=ph, value=sp.initialOption, action=action,
-                         options=opts, disabled=not action, **rich_confirmation(sp))]
+                         options=opts, disabled=not action, **rich_confirmation(sp, self.locale))]
         if tag == E.OVERFLOWMENU:
             op = prop(E.OverflowMenuProperty)
             opts = []
@@ -258,7 +270,7 @@ class Tree(CardTree):
                     opts.append({k: v for k, v in dict(
                         text=o.text or o.value, value=o.value, url=ourl, action=oact,
                     ).items() if v})
-            return [node("overflow", options=opts, **rich_confirmation(op))] if opts else []
+            return [node("overflow", options=opts, **rich_confirmation(op, self.locale))] if opts else []
         if tag in (E.DATEPICKER, E.TIMEPICKER, E.DATETIMEPICKER):
             pkind, cls, init_field = {
                 E.DATEPICKER: ("date", E.DatePickerProperty, "initialDate"),
@@ -269,7 +281,7 @@ class Tree(CardTree):
             kind_t, target = self._action_target(dp.actionId)
             action = target if kind_t == "action" else ""
             return [node(pkind, placeholder=dp.placeHolder, value=getattr(dp, init_field, ""),
-                         action=action, disabled=not action, **rich_confirmation(dp))]
+                         action=action, disabled=not action, **rich_confirmation(dp, self.locale))]
         if tag == E.PROGRESS_SELECT_OPTION:
             pp = prop(E.ProgressSelectOptionProperty)
             kind_t, target = self._action_target(pp.actionId)
@@ -287,14 +299,6 @@ class Tree(CardTree):
         if container and children:
             return [node(container, children=children)]
         return children
-
-
-def localized_card(data):
-    # Web clients can receive either the JSON card or the equivalent open-card bytes.
-    card = json_obj(data.get("jsonCard")) or json_obj(data.get("openCardContent"))
-    if isinstance(card.get("card"), dict):
-        card = card["card"]
-    return card
 
 
 def event_time(value):
@@ -322,7 +326,7 @@ def _ts_int(value):
     return 0
 
 
-def calendar_meta(data):
+def calendar_meta(data, locale=DEFAULT_LOCALE):
     """Extract normalized fields and RSVP lookup identity across type 12/16/18 calendar messages."""
     cal_json = json_obj(data.get("calendar"))
     rsvp_info = obj(data.get("rsvpCardInfo"))
@@ -330,18 +334,18 @@ def calendar_meta(data):
     invite_title = ""
     if cal_json:
         t_els = obj(obj(cal_json.get("title")).get("elements"))
-        invite_title = content(obj(t_els.get("title")).get("property")) or content(cal_json.get("title"))
-    summary = content(event.get("summary") or (event.get("title") if isinstance(event.get("title"), str) else ""))
-    title = summary or invite_title or "日程"
+        invite_title = content(obj(t_els.get("title")).get("property"), locale) or content(cal_json.get("title"), locale)
+    summary = content(event.get("summary") or event.get("title"), locale)
+    title = summary or invite_title or ("Event" if locale_key(locale) == "en_us" else "日程")
     subtitle = invite_title if invite_title and invite_title != title else ""
 
     raw_start = event.get("startTime") or event.get("start_time") or event.get("start")
     raw_end = event.get("endTime") or event.get("end_time") or event.get("end")
-    location = content(event.get("location") or obj(next(iter(seq(event.get("locations"))), {})).get("name"))
+    location = content(event.get("location") or obj(next(iter(seq(event.get("locations"))), {})).get("name"), locale)
     if not location and cal_json:
         c_els = obj(obj(cal_json.get("contents")).get("elements"))
-        location = content(obj(c_els.get("meeting_room_content")).get("property"))
-    desc = content(event.get("description") or event.get("desc"))
+        location = content(obj(c_els.get("meeting_room_content")).get("property"), locale)
+    desc = content(event.get("description") or event.get("desc"), locale)
     uid = content(event.get("uniqueKey") or event.get("uid") or event.get("key"))
     original_time = _ts_int(event.get("originalTime") or event.get("original_time"))
     self_status = event.get("selfAttendeeStatus")
@@ -361,8 +365,8 @@ def calendar_meta(data):
     )
 
 
-def calendar(data):
-    meta = calendar_meta(data)
+def calendar(data, locale=DEFAULT_LOCALE):
+    meta = calendar_meta(data, locale)
     view = dict(kind="calendar", title=meta["title"], start=meta["start"], end=meta["end"],
                 all_day=meta["all_day"], url=meta["url"],
                 nodes=[node("note", s) for s in (meta["location"], meta["desc"]) if s])
@@ -385,17 +389,34 @@ def calendar(data):
     return view, " · ".join(s for s in (meta["title"], day) if s)
 
 
-def system_text(data):
-    values = {str(k): "、".join(content(obj(i).get("text")) for i in seq(obj(v).get("items")))
-              for k, v in obj(data.get("sysContentValues")).items()}
-    values.update({str(k): content(v) for k, v in obj(data.get("contents")).items() if str(k) not in values})
-    template = content(data.get("messageTemplate"))
+def system_text(data, locale=DEFAULT_LOCALE):
+    en = locale_key(locale) == "en_us"
+    separator = ", " if en else "、"
+
+    def value_text(value):
+        value = obj(value)
+        items = []
+        for item in seq(value.get("items")):
+            item = obj(item)
+            variants = item.get("i18nText")
+            text = (content(localized_value(variants, locale), locale) or content(item.get("text"), locale)
+                    or content(first_translation(variants), locale))
+            if text:
+                items.append(text)
+        return separator.join(items) or content(value.get("text"), locale)
+
+    values = {str(k): content(v, locale) for k, v in obj(data.get("contents")).items()}
+    for key in ("contentValues", "newContentValues", "sysContentValues"):
+        values.update({str(k): text for k, v in obj(data.get(key)).items() if (text := value_text(v))})
+    localized = data.get("i18nMessageTemplate") or data.get("i18n_message_template")
+    template = content(localized_value(localized, locale) or data.get("messageTemplate") or first_translation(localized),
+                       locale)
     if template:
         # Some messages provide only a localization key, with no user-facing sentence.
         rendered = re.sub(r"(?:\{|%)(\w+)\}?", lambda m: values.get(m.group(1), m.group(0)), template)
         if not re.fullmatch(r"[\w.:-]+", rendered, re.ASCII):
             return rendered
-    return " · ".join(v for v in values.values() if v) or "系统消息"
+    return " · ".join(v for v in values.values() if v) or ("System message" if en else "系统消息")
 
 
 def _group_inline(nodes):
@@ -419,64 +440,54 @@ def _has_tag(rich, *tags):
     return any(obj(el).get("tag") in tags for el in els.values())
 
 
-def describe(U, msg, emojis=None, me="", force_post=False, locale="zh_CN"):
+def describe(U, msg, emojis=None, me="", force_post=False, locale=DEFAULT_LOCALE):
     """Return (view, preview) from the same content. Plain messages can use their existing text."""
     kind, data = msg.get("msg_type"), obj(msg.get("content_data"))
+    en = locale_key(locale) == "en_us"
+    labels = EN_LABELS if en else LABELS
+    kind_label = labels.get(kind, "Feishu message" if en else "飞书消息")
+    label = f"[{kind_label}]"
     sender_locked = kind == CARD and data.get("extra") == 1 and bool(me) and str(msg.get("from_id") or "") == str(me)
     tree = Tree(U, emojis=emojis, actions=data.get("actions") if kind == CARD else None,
-                attachments=json_obj(data.get("jsonAttachment")), sender_cannot_click=sender_locked, self_id=str(me or ""))
+                attachments=json_obj(data.get("jsonAttachment")), sender_cannot_click=sender_locked, self_id=str(me or ""),
+                locale=locale)
     if kind == CARD:
-        card = localized_card(data)
-        header, old_header = obj(card.get("header")), obj(data.get("cardHeader"))
-        header = obj(header.get("property")) or header
-        title = card_text(header.get("title") or old_header.get("mainTitle") or old_header.get("title"))
-        subtitle = card_text(header.get("subtitle") or old_header.get("subtitle"))
-        i18n = obj(card.get("i18n_elements"))
-        new_body = obj(obj(card.get("newBody")).get("property"))
-        elements = (new_body.get("elements") or obj(card.get("body")).get("elements") or card.get("elements")
-                    or i18n.get("zh_cn") or i18n.get("en_us"))
-        nodes = tree.card(elements) or tree.rich(obj(data.get("richtext") or data.get("richText")))
-        summary = content(data.get("cardDesc")) or content(obj(card.get("summary")).get("content"))
-        title = title or content(card.get("title"))
-        if not nodes and summary and summary != title:
-            nodes = [node("text", summary)]
-        first = title or words(nodes) or summary or subtitle
-        return dict(kind="card", title=title, subtitle=subtitle, tone=content(header.get("template") or old_header.get("theme")),
-                    url=link_of(obj(card.get("card_link"))) or content(data.get("actionUrl")), nodes=nodes), (
-                        "[卡片] " + preview_text(first) if first else "[卡片]")
+        view, summary = describe_card(tree, data)
+        first = view["title"] or words(view["nodes"]) or summary or view["subtitle"]
+        return view, label + " " + preview_text(first) if first else label
     if kind in (CALENDAR, SHARED_EVENT, GENERAL_EVENT):
-        view, summary = calendar(data)
-        return view, "[日历] " + summary
+        view, summary = calendar(data, locale)
+        return view, label + " " + summary
     if kind == SYSTEM:
-        text = system_text(data)
+        text = system_text(data, locale)
         return dict(kind="system", nodes=[node("text", tree.take(text))]), text
     if kind == STICKER:
         key = media_key(U.media.extract_resource_key(kind, data))
-        return dict(kind="media", nodes=[node("image", "表情包", key=key, tone="sticker")]), "[表情包]"
+        return dict(kind="media", nodes=[node("image", kind_label, key=key, tone="sticker")]), label
     if kind in (IMAGE, FILE):
         key = resource_key(U.media, kind, data)
-        name = content(data.get("name"))
+        name = content(data.get("name"), locale)
         size = data.get("size")
         mime = content(data.get("mime")) if kind == FILE else ""
         return dict(kind="media", nodes=[node("image" if kind == IMAGE else "file", name, key=key,
                                               tone=str(size) if isinstance(size, (str, int)) else "", meta=mime)]), (
-            "[图片]" if kind == IMAGE else ("[文件] " + name).strip())
+            label if kind == IMAGE else (label + " " + name).strip())
     if kind == MEDIA:
         key = resource_key(U.media, kind, data)
-        name = content(data.get("name"))
+        name = content(data.get("name"), locale)
         cover = _image_set_key(data.get("image"))
         return dict(kind="media", nodes=[_video_node(name, key, data.get("size"), data.get("duration"),
-                                                     data.get("mime"), cover)]), (
-            ("[视频] " + name).strip() if name else "[视频]")
+                                                     data.get("mime"), cover, locale=locale)]), (
+            (label + " " + name).strip() if name else label)
     if kind == AUDIO:
         key = resource_key(U.media, kind, data)
         recog = obj(data.get("audioRecognition"))
-        transcript = "" if recog.get("isHidden") else content(recog.get("recognitionResult"))
+        transcript = "" if recog.get("isHidden") else content(recog.get("recognitionResult"), locale)
         kids = [node("note", tree.take(transcript))] if transcript else []
-        return dict(kind="media", nodes=[node("audio", "语音", kids, key=key,
+        return dict(kind="media", nodes=[node("audio", kind_label, kids, key=key,
                                               tone=_positive_str(data.get("size")),
                                               value=_positive_str(data.get("duration")))]), (
-            ("[语音] " + preview_text(transcript)).strip() if transcript else "[语音]")
+            (label + " " + preview_text(transcript)).strip() if transcript else label)
     if kind in (POST, TEXT):
         rich = obj(data.get("richText"))
         has_em = _has_tag(rich, tree.E.EMOTION, "EMOTION")
@@ -485,20 +496,21 @@ def describe(U, msg, emojis=None, me="", force_post=False, locale="zh_CN"):
         if (kind == TEXT and not force_post and not (has_em or has_at or has_media)
                 and not any(rich.get(k) for k in ("imageIds", "markdownIds", "mediaIds"))):
             return None, ""
-        title = content(data.get("title"))
+        title = content(data.get("title"), locale)
         nodes = tree.rich(rich)
-        plain = content(data.get("text"))
+        plain = content(data.get("text"), locale)
         if not nodes and plain:
             nodes = [node("text", plain)]
-        summary = title or (richtext.to_text(U.L, rich, emojis=emojis) if has_em or has_at else content(rich)) or words(nodes) or plain
-        return dict(kind="post", title=title, nodes=nodes), preview_text(summary) or "[富文本]"
+        rendered = richtext.to_text(U.L, rich, emojis=emojis) if has_em or has_at else content(rich, locale)
+        summary = title or rendered or words(nodes) or plain
+        return dict(kind="post", title=title, nodes=nodes), preview_text(summary) or f"[{labels[POST]}]"
     raw = content(msg.get("content"))
     cleaned = re.sub(r",?\s*(key|imageKey|stickerId)=\S+", "", raw).strip()
     structure = re.search(r'(?:^|\s)([{\[])\s*[{"\[]', cleaned)
     if structure:
         cleaned = cleaned[:structure.start()].strip()
     view = forward_view.render(U, data, emojis=emojis, locale=locale) if kind == forward_view.MERGE_FORWARD else None
-    return view, cleaned or "[" + LABELS.get(kind, "飞书消息") + "]"
+    return view, cleaned or label
 
 
 def topic_root(message, mid, root, thread_type, *, topic_mode=False, position=None):

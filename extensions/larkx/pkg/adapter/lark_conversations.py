@@ -1,6 +1,5 @@
 """Feishu conversations, read state and message actions."""
 import base64
-import json
 import logging
 import threading
 import time
@@ -10,6 +9,7 @@ import forward_view
 import lark_inbox
 import message_view
 import richtext
+from user_profile import locale_key, translated_text
 
 log = logging.getLogger("larkx")
 
@@ -62,6 +62,16 @@ def picture_url(image):
     return ""
 
 
+def chatter_translations(person):
+    display = person.get("displayName") or {}
+    english = {"en_us": person["enUsName"]} if person.get("enUsName") else {}
+    return {
+        **english,
+        **{locale_key(key): value for key, value in (person.get("internationalName") or {}).items() if value},
+        **{locale_key(key): value for key, value in (display.get("i18nVals") or {}).items() if value},
+    }
+
+
 def unread_of(info):
     """A chat's unread count as Feishu's own list shows it: messages, or new topics in a topic group."""
     if info.get("chatMode") == CHAT_TOPICS:
@@ -88,19 +98,46 @@ class FeishuConversations:
         other = next((v for k, v in people.items() if k != self.me), None) or people.get(self.me)
         return other[1] if other else ""
 
-    def chatters(self, chat):
-        """A direct chat's people, {user id: (name, picture, bot flag or None)}, cached for an hour."""
-        if self.client is None:
+    def _chatters(self, chat):
+        with self._mu:
+            client, names = self.client, self.names
+        if client is None:
             return {}
 
         def look():
-            r = self.client.api("chats.PullChatChattersRequest", {"chatId": chat, "needChatters": True, "limit": 10}) or {}
-            people = {k: [v.get("localizedName") or v.get("name") or "", picture_url(v.get("avatar") or {}), v["type"] == CHATTER_BOT if v.get("type") in (CHATTER_USER, CHATTER_BOT) else None]
-                      for k, v in (r.get("chatters") or {}).items()}
-            return json.dumps(people, ensure_ascii=False) if people else ""
+            reply = client.api("chats.PullChatChattersRequest", {"chatId": chat, "needChatters": True, "limit": 10}) or {}
+            people = {}
+            for uid, person in (reply.get("chatters") or {}).items():
+                kind = person.get("type")
+                bot = kind == CHATTER_BOT if kind in (CHATTER_USER, CHATTER_BOT) else None
+                people[uid] = (
+                    person.get("localizedName") or person.get("name") or "",
+                    picture_url(person.get("avatar") or {}), bot, chatter_translations(person),
+                )
+                names.put("user-i18n:" + uid, people[uid][3])
+            return people
 
-        got = self.names.get("chatters:" + chat, look)
-        return {k: tuple(v) for k, v in json.loads(got).items()} if got else {}
+        return names.get("chatters:" + chat, look) or {}
+
+    def chatters(self, chat):
+        """A direct chat's people, {user id: (name, picture, bot flag or None)}, cached for an hour."""
+        return {uid: person[:3] for uid, person in self._chatters(chat).items()}
+
+    def inbox_chat_name(self, chat, info, locale):
+        key = locale_key(locale)
+        if info.get("type") == CHAT_P2P:
+            return next((person[3].get(key, "") for uid, person in self._chatters(chat).items()
+                         if uid != self.me and person[2]), "")
+        i18n = info.get("i18nInf") or {}
+        return (translated_text(i18n.get("i18nNames"), key)
+                or translated_text(info.get("i18nNames"), key)
+                or translated_text(i18n.get("i18nTranslatedNames"), key))
+
+    def inbox_bot_names(self, chat, uids, locale):
+        names = self.names
+        self.cache_chat_profiles(chat, (uid for uid in uids if names.peek("user-i18n:" + uid) is None))
+        key = locale_key(locale)
+        return {uid: (names.peek("user-i18n:" + uid) or {}).get(key, "") for uid in uids}
 
     def _invalidate_at_chats_locked(self):
         self._at_chats_gen = getattr(self, "_at_chats_gen", 0) + 1
@@ -334,6 +371,7 @@ class FeishuConversations:
                 person = people.get(uid)
                 if not person:
                     continue
+                names.put("user-i18n:" + uid, chatter_translations(person))
                 if "type" in person:
                     names.put("sender_type:" + uid, person["type"])
                 picture = picture_url(person.get("avatar") or {})
@@ -384,8 +422,8 @@ class FeishuConversations:
             while len(self.own_cids) > RECENT_MOST:
                 self.own_cids.popitem(last=False)
 
-    def inbox_recent(self, chat, before=""):
-        return self.native_inbox.recent(chat, before)
+    def inbox_recent(self, chat, before="", lang=""):
+        return self.native_inbox.recent(chat, before, lang)
 
     def inbox_lark_action(self, params):
         return self.native_inbox.action(params)
@@ -468,12 +506,12 @@ class FeishuConversations:
                 self._emojis = (time.monotonic() + EMOJI_TTL, out)
         return out
 
-    def describe_message(self, msg, forwards=None):
-        locale = "zh_CN"
-        if msg.get("msg_type") == forward_view.MERGE_FORWARD:
+    def describe_message(self, msg, forwards=None, *, locale=""):
+        if not locale and msg.get("msg_type") == forward_view.MERGE_FORWARD:
             auth = getattr(self.client, "auth", None)
             region = getattr(auth, "region", None) or self.U.region.get_region(self.region)
             locale = region.locale
+        locale = locale or "zh_CN"
         view, preview = message_view.describe(self.U, msg, emojis=self.emojis, me=self.me, locale=locale)
         if view and view["kind"] == "forward":
             chat, entries = forward_view.snapshot_authors(msg, view, picture_url, locale)

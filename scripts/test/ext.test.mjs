@@ -266,12 +266,22 @@ test("redrawing rows during search refreshes the pin and unread counts", () => {
   assert.equal(readAll.disabled, false);
 });
 
-test("a direct chat with a bot is labelled bot, not 私聊, in the list and the open chat", () => {
-  const bot = { id: "larkx:b1", ext: "larkx", chat: "b1", label: "飞书", name: "会议纪要助手", kind: "dm", tags: ["bot"], unread: 1, preview: "纪要已生成", last_at: "2026-11-27T16:10:00+08:00" };
-  assert.match(ext.inboxListRowsHTML({ convs: [bot] }, "", "larkx", "", ""), /title="飞书 · bot"/);
-  const html = ext.convHTML({ conv: bot, msgs: [], outbox: {} }, "/ai", {});
-  assert.match(html, /飞书 · bot/);
-  assert.doesNotMatch(html, /私聊/);
+test("a direct chat with a bot translates its kind in the list and the open chat", () => {
+  const bot = { id: "larkx:b1", ext: "larkx", chat: "b1", label: "飞书", name: "示例机器人", kind: "dm", tags: ["bot"], unread: 1, preview: "合成消息", last_at: "2026-11-27T16:10:00+08:00" };
+  try {
+    const localeContext = vm.createContext({});
+    for (const file of ["i18n.js", "i18n-core.js", "i18n-ext.js", "i18n-inbox.js"]) {
+      vm.runInContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), localeContext);
+    }
+    ctx.DuomuI18n = localeContext.DuomuI18n;
+    for (const [lang, expected] of [["zh", /飞书 · 机器人/], ["en", /Feishu · Bot/]]) {
+      ctx.DuomuI18n.setLang(lang, { persist: false });
+      assert.match(ext.inboxListRowsHTML({ convs: [bot] }, "", "larkx", "", ""), expected);
+      assert.match(ext.convHTML({ conv: bot, msgs: [], outbox: {} }, "/ai", {}), expected);
+    }
+  } finally {
+    delete ctx.DuomuI18n;
+  }
 });
 
 test("convHTML renders chronological order, unread anchor + jump controls, human vs AI replies, and honest WeChat bot labels", () => {

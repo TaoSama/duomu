@@ -18,11 +18,11 @@
     group: ["inbox.kindGroup", "群"],
     self: ["inbox.kindSelf", "和自己"],
     doc: ["inbox.kindDoc", "文档评论"],
+    bot: ["inbox.kindBot", "机器人"],
   };
-  const isBot = (c) => !!c.tags?.includes("bot");
+  const isBot = (c) => c.kind === "bot" || !!c.tags?.includes("bot");
   const kindLabel = (c) => {
-    if (isBot(c)) return "bot";
-    const k = KIND_KEY[c.kind];
+    const k = KIND_KEY[isBot(c) ? "bot" : c.kind];
     return k ? tx(k[0], null, k[1]) : (c.kind || "");
   };
   const KIND_ICON = { dm: "user", group: "users", self: "user", doc: "file-text" };
@@ -92,7 +92,7 @@
     }
 
     const avatarImage = (pic) => pic ? `<img class="inbox-pic" src="${esc(pic)}" alt="" loading="lazy" decoding="async">` : "";
-    const avatar = (c, title = "") => `<span class="inbox-ava${SQUARE.has(c.ext) ? " sq" : ""}"${title ? ` title="${esc(title)}"` : ""}>${c.ext === "larkx" && c.kind === "doc" ? window.duomuLarkDocIcons.svg(c.doc_type) : c.kind === "person" ? esc([...(c.name || "?")][0]) : ico(c.kind === "bot" || c.tags?.includes("bot") ? "bot" : KIND_ICON[c.kind] || "message-circle")}${avatarImage(c.avatar)}${logo(c.ext)}</span>`;
+    const avatar = (c, title = "") => `<span class="inbox-ava${SQUARE.has(c.ext) ? " sq" : ""}"${title ? ` title="${esc(title)}"` : ""}>${c.ext === "larkx" && c.kind === "doc" ? window.duomuLarkDocIcons.svg(c.doc_type) : c.kind === "person" ? esc([...(c.name || "?")][0]) : ico(isBot(c) ? "bot" : KIND_ICON[c.kind] || "message-circle")}${avatarImage(c.avatar)}${logo(c.ext)}</span>`;
 
     const convApi = window.duomuExtConv ? window.duomuExtConv.create({
       esc, hhmm, fullTime, md, workerHref, ico, logo,

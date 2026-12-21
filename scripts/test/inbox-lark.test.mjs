@@ -21,8 +21,8 @@ function eventTarget(props = {}) {
   };
 }
 
-function fixture({ topicMode = false, menuHistory = false, forwardError, recallError, message = topic, topicRows = [topic] } = {}) {
-  let now = 1000, timer, focusCount = 0, step = 0;
+function fixture({ topicMode = false, menuHistory = false, forwardError, recallError, message = topic, topicRows = [topic], readTopic } = {}) {
+  let now = 1000, timer, focusCount = 0, step = 0, lang = "zh";
   const calls = [], toasts = [], copies = [];
   const entries = [null], draws = [];
   const select = { value: "larkx:destination" };
@@ -46,7 +46,7 @@ function fixture({ topicMode = false, menuHistory = false, forwardError, recallE
   });
   const window = { duomuIcons: { svg: () => "" }, innerWidth: 400, innerHeight: 800, getSelection: () => null, addEventListener() {} };
   const ctx = {
-    window, document, TypeError, crypto: globalThis.crypto, CSS: { escape: (value) => value }, performance: { now: () => now },
+    window, document, TypeError, DuomuI18n: { getLang: () => lang, t: (_key, _vars, fallback) => fallback }, crypto: globalThis.crypto, CSS: { escape: (value) => value }, performance: { now: () => now },
     setTimeout: (fn) => { timer = fn; return 1; },
     clearTimeout: () => { timer = null; },
     duomuInboxMessage: {
@@ -67,7 +67,7 @@ function fixture({ topicMode = false, menuHistory = false, forwardError, recallE
       calls.push(body);
       if (body.action === "forward" && forwardError) throw forwardError;
       if (body.action === "recall" && recallError) throw recallError;
-      return { msgs: topicRows };
+      return body.action === "topic" && readTopic ? readTopic(body) : { msgs: topicRows };
     },
     menuSnapshot: () => entries[step],
     menuStep(snapshot, replace) {
@@ -102,6 +102,7 @@ function fixture({ topicMode = false, menuHistory = false, forwardError, recallE
   const click = (b) => dialog.dispatch("click", { target: { closest: () => b } });
   return {
     root, document, dialog, msg, button, click, binding, calls, toasts, copies, lark, detail, draws,
+    setLanguage(next) { lang = next; },
     navigate(stepDelta) {
       step += stepDelta;
       while (binding.consumedForward(entries[step])) {
@@ -380,7 +381,7 @@ test("a linked Feishu root outside recent history opens the native topic and sen
   for (const topicMode of [false, true]) {
     const f = fixture({ topicMode, message: { id: "recent" }, topicRows: [native] });
     assert.equal(await f.binding.openLinkedTopic("root", () => true), true);
-    assert.deepEqual({ ...f.calls[0] }, { id: "larkx:g", action: "topic", message_id: "root" });
+    assert.deepEqual({ ...f.calls[0] }, { id: "larkx:g", action: "topic", lang: "zh", message_id: "root" });
     assert.equal(f.binding.opts().topicRoot.thread_id, "native-thread");
     assert.deepEqual({ ...f.binding.sendOpts() }, { reply_to: "out:1", reply_mode: "comment" });
   }
@@ -503,6 +504,25 @@ test("the latest comment target opens a topic outside the window", async () => {
   const comment = { ...target, id: target.message_id, text: "latest comment" };
   const f = fixture({ message: { id: "recent" }, topicRows: [topic, comment] });
   assert.equal(await f.binding.openLinkedTopic(target.root_id, () => true, target, false), true);
-  assert.deepEqual({ ...f.calls[0] }, { id: "larkx:g", action: "topic", message_id: "root", thread_id: "thread", comment_id: "latest" });
+  assert.deepEqual({ ...f.calls[0] }, { id: "larkx:g", action: "topic", lang: "zh", message_id: "root", thread_id: "thread", comment_id: "latest" });
   assert.equal(f.binding.opts().topicMsgs[1], comment);
+});
+
+test("topic actions pass the UI language and a stale topic refresh cannot overwrite the new locale", async () => {
+  const pending = [];
+  const f = fixture({ readTopic: (body) => new Promise((resolve) => pending.push({ body, resolve })) });
+  const open = f.binding.openLinkedTopic("root", () => true);
+  assert.equal(pending[0].body.lang, "zh");
+  pending[0].resolve({ msgs: [topic] });
+  assert.equal(await open, true);
+
+  const chinese = f.binding.refreshTopic();
+  f.setLanguage("en");
+  const english = f.binding.refreshTopic();
+  assert.deepEqual(pending.map(({ body }) => body.lang), ["zh", "zh", "en"]);
+  pending[2].resolve({ msgs: [{ ...topic, text: "Release notes" }] });
+  await english;
+  pending[1].resolve({ msgs: [topic] });
+  await chinese;
+  assert.equal(f.binding.opts().topicRoot.text, "Release notes");
 });

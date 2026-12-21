@@ -31,7 +31,7 @@ class _FakeAdapter:
         self.recent = {}
         self.recall_cache = None
 
-    def describe_message(self, msg, forwards=None):
+    def describe_message(self, msg, forwards=None, *, locale=""):
         return None, ""
 
     def _written(self, sender, data):
@@ -53,7 +53,7 @@ class _FakeAdapter:
 class HistoryModifiedTest(unittest.TestCase):
     def test_render_marks_modified_messages_as_updated(self):
         adapter = _FakeAdapter()
-        previews = types.SimpleNamespace(enrich=lambda pairs, include_fallback=True: False)
+        previews = types.SimpleNamespace(enrich=lambda pairs, **options: False)
         hist = history.History(adapter, previews)
         raws = [
             {"id": "101", "chatId": "c1", "fromId": "u_me", "type": message_view.TEXT,

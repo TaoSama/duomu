@@ -1,6 +1,7 @@
 """Display data for the messages carried by a Feishu merged forward."""
 
 import richtext
+from card_view import locale_key, localized_value
 from lark_inbox import raw_id
 
 MERGE_FORWARD = 11
@@ -8,35 +9,30 @@ ENTRY_LIMIT = 20
 ENTRY_TEXT_LIMIT = 12000
 
 
-def _localized(names, locale):
-    names = {k.lower().replace("-", "_"): v for k, v in (names or {}).items() if v}
-    return names.get(locale.lower().replace("-", "_")) or next(iter(names.values()), "")
-
-
-def _body(U, message, emojis):
+def _body(U, message, emojis, locale):
     # message_view delegates merged forwards here, so defer the import.
     import message_view
 
     kind = U.decoders.enum_to_int(message.get("type", 0))
     M = U.L.entities.Message
+    english = locale_key(locale) == "en_us"
     if kind == M.MERGE_FORWARD:
-        return "[合并转发]", None
+        return "[Forwarded messages]" if english else "[合并转发]", None
     msg = message_view.decode(U, message)
     summary, data = msg["content"], msg["content_data"]
-    view, _ = message_view.describe(U, msg, emojis=emojis) if kind in (M.POST, M.TEXT, M.IMAGE, M.STICKER, M.FILE, M.MEDIA, M.AUDIO) else (None, "")
+    view, preview = (message_view.describe(U, msg, emojis=emojis, locale=locale)
+                     if kind in (M.POST, M.TEXT, M.IMAGE, M.STICKER, M.FILE, M.MEDIA, M.AUDIO, M.CARD, M.SYSTEM)
+                     else (None, ""))
     if kind in (M.POST, M.TEXT):
         body = richtext.to_text(U.L, data.get("richText") or {}, emojis=emojis) or data.get("text") or ""
         title = data.get("title") or ""
         return "\n".join(t for t in (title, body) if t).strip() or summary, view
-    if kind in (M.IMAGE, M.STICKER, M.MEDIA, M.AUDIO):
-        return {M.IMAGE: "[图片]", M.STICKER: "[表情包]", M.MEDIA: "[视频]", M.AUDIO: "[语音]"}[kind], view
-    if kind == M.FILE:
-        return ("[文件] " + (data.get("name") or "")).rstrip(), view
-    if kind == M.CARD:
-        head = data.get("cardHeader") or {}
-        title = head.get("title") or head.get("mainTitle") or data.get("cardDesc") or ""
-        return ("[卡片] " + title).rstrip(), None
-    return summary, None
+    if kind in (M.IMAGE, M.STICKER, M.MEDIA, M.AUDIO, M.FILE):
+        labels = {M.IMAGE: ("图片", "Image"), M.STICKER: ("表情包", "Sticker"),
+                  M.MEDIA: ("视频", "Video"), M.AUDIO: ("语音", "Voice message"), M.FILE: ("文件", "File")}
+        name = data.get("name") if kind == M.FILE else ""
+        return f"[{labels[kind][english]}] {name or ''}".rstrip(), view
+    return preview or summary, view
 
 
 def render(U, data, emojis=None, locale="zh_CN"):
@@ -49,19 +45,22 @@ def render(U, data, emojis=None, locale="zh_CN"):
     if root:
         messages = sorted(messages, key=lambda m: str(m.get("id")) != root)
     group = data.get("groupChatName") or ""
-    if not group and data.get("p2pCreatorName") and data.get("p2pPartnerName"):
-        group = "%s与%s的会话" % (data["p2pCreatorName"], data["p2pPartnerName"])
+    creator = localized_value(data.get("creatorI18nNames"), locale) or data.get("p2pCreatorName")
+    partner = localized_value(data.get("partnerI18nNames"), locale) or data.get("p2pPartnerName")
+    if not group and creator and partner:
+        group = f"{creator} and {partner}" if locale_key(locale) == "en_us" else f"{creator}与{partner}的会话"
     entries = []
     for m in messages[:ENTRY_LIMIT]:
         anonymous = m.get("anonymousInfo") or {}
         owner = thread.get("ownerId") if root and str(m.get("id")) == root else ""
         sender = anonymous.get("anonymousChatterId") if anonymous.get("isAnonymous") else m.get("fromId") or owner
-        text, view = _body(U, m, emojis)
+        text, view = _body(U, m, emojis, locale)
         entry = dict(sender=raw_id(sender), anonymous=bool(anonymous.get("isAnonymous")), text=text[:ENTRY_TEXT_LIMIT])
         if view and view.get("nodes"):
             entry["view"] = view
         entries.append(entry)
-    title = thread.get("topic") or _localized(data.get("i18nThreadTitle"), locale)
+    titles = data.get("i18nThreadTitle") or {}
+    title = localized_value(titles, locale) or thread.get("topic") or next(iter(titles.values()), "")
     return dict(kind="forward", title=title, subtitle=group,
                 forward=dict(type="topic" if is_topic else "messages", count=len(messages), entries=entries))
 
@@ -77,13 +76,13 @@ def snapshot_authors(msg, view, picture_url, locale):
     for entry in entries:
         uid = entry["sender"]
         chatter = chatters.get(uid) or {}
-        name = _localized(chatter.get("i18nName"), locale) or chatter.get("name") or ""
+        name = localized_value(chatter.get("i18nName"), locale) or chatter.get("name") or ""
         if entry.pop("anonymous") or chatter.get("isAnonymous"):
             entry["sender"] = ""  # Keep the snapshot's anonymous identity.
         elif not name and uid and uid == raw_id(data.get("p2pCreatorUserId")):
-            name = _localized(data.get("creatorI18nNames"), locale) or data.get("p2pCreatorName") or ""
+            name = localized_value(data.get("creatorI18nNames"), locale) or data.get("p2pCreatorName") or ""
         elif not name and uid and uid == raw_id(data.get("p2pPartnerUserId")):
-            name = _localized(data.get("partnerI18nNames"), locale) or data.get("p2pPartnerName") or ""
+            name = localized_value(data.get("partnerI18nNames"), locale) or data.get("p2pPartnerName") or ""
         entry["sender_name"] = name
         entry["sender_avatar"] = picture_url(chatter.get("avatar") or {}) or picture_url({"origin": chatter.get("avatarEntity")})
     return chat, entries

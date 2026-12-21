@@ -32,6 +32,8 @@ const (
 
 type inboxRecentResult struct {
 	msgs          []InboxMsg
+	localized     bool
+	chatName      string
 	unavailable   bool
 	connecting    bool
 	cursorInvalid bool
@@ -66,10 +68,10 @@ func (r *extRun) historyConnecting(err error, now time.Time) bool {
 }
 
 func (s *Server) inboxRecent(ctx context.Context, c *InboxConv, stored []InboxMsg, outs map[string]*OutboxItem) inboxRecentResult {
-	return s.inboxRecentWindow(ctx, c, stored, outs, "")
+	return s.inboxRecentWindow(ctx, c, stored, outs, "", "")
 }
 
-func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []InboxMsg, outs map[string]*OutboxItem, before string) inboxRecentResult {
+func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []InboxMsg, outs map[string]*OutboxItem, before, lang string) inboxRecentResult {
 	result := inboxRecentResult{msgs: stored}
 	if m := s.ext.manifest(c.Ext); m == nil || !m.has(capInboxRecent) || c.Kind == "doc" {
 		return result
@@ -87,6 +89,9 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 	var recent extproto.InboxRecentResult
 	started := time.Now()
 	req := extproto.InboxRecentRequest{ChatID: c.Chat, Before: before}
+	if c.Ext == larkxID {
+		req.Lang = lang
+	}
 	if c.Ext == larkBotID {
 		req.Known = inboxRecentKnown(stored, outs)
 	}
@@ -110,7 +115,7 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 		s.applyRecentChat(c, recent.Chat)
 		s.backfillInboxIdentities(*c, stored, outs, recent.Messages)
 	}
-	if c.Ext != larkBotID {
+	if req.Lang == "" && c.Ext != larkBotID {
 		for _, m := range recent.Messages {
 			if m.ID == "" || m.ChatID != c.Chat {
 				continue
@@ -138,6 +143,20 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 		return result
 	}
 	result.history = recent.History
+	if c.Ext == larkxID && recent.Lark != nil && run.man.has(capLarkInbox) {
+		s.inboxEmojiURLs(*c, recent.Lark)
+		result.lark = recent.Lark
+	}
+	if req.Lang != "" {
+		// A browser's language must not overwrite previews, names, or views used
+		// by other browsers and by callers that use the connector's source locale.
+		result.localized = true
+		if recent.Chat != nil {
+			result.chatName = recent.Chat.Name
+		}
+		result.msgs = mergeInboxRecent(*c, stored, recent.Messages, outs, s.ext.footer())
+		return result
+	}
 	s.repairInboxPreview(c, recent.Messages)
 	merged := mergeInboxRecent(*c, stored, recent.Messages, outs, s.ext.footer())
 	// The chat app may have a message newer than the list shows (one that
@@ -156,10 +175,6 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 				c.LastAt, c.Preview, c.LatestTopic = cur.LastAt, cur.Preview, cur.LatestTopic
 			}
 		}
-	}
-	if c.Ext == larkxID && recent.Lark != nil && run.man.has(capLarkInbox) {
-		s.inboxEmojiURLs(*c, recent.Lark)
-		result.lark = recent.Lark
 	}
 	result.msgs = merged
 	return result
@@ -264,6 +279,9 @@ func mergeInboxRecent(c InboxConv, stored []InboxMsg, recent []extproto.Message,
 			}
 			stored[i].AtMe = m.AtMe
 			stored[i].Avatar = m.SenderAvatar
+			if c.Ext == larkxID && stored[i].Ref == "" && m.SenderName != "" {
+				stored[i].SenderName = m.SenderName
+			}
 			if m.ThreadID == "" && m.RootID == "" {
 				m.ThreadID, m.RootID = stored[i].ThreadID, stored[i].RootID
 			}

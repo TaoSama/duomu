@@ -10,6 +10,8 @@ TEXT_MOST = 12000
 MEDIA_KEY = re.compile(r"[A-Za-z0-9_-]{1,256}")
 VIEW_NODES = 320
 VIEW_DEPTH = 16
+DEFAULT_LOCALE = "zh_CN"
+LOCALE = re.compile(r"(?:[a-z]{2}|fil)(?:_[a-z]{4})?_[a-z]{2}")
 
 
 def obj(value):
@@ -20,21 +22,29 @@ def seq(value):
     return value if isinstance(value, list) else []
 
 
-def content(value):
+def locale_key(locale):
+    key = locale.strip().lower().replace("-", "_") if isinstance(locale, str) else ""
+    return {"zh": "zh_cn", "en": "en_us"}.get(key, key)
+
+
+def localized_value(values, locale):
+    wanted = locale_key(locale)
+    return next((v for k, v in obj(values).items() if locale_key(k) == wanted and v is not None), None)
+
+
+def first_translation(values):
+    return next((v for k, v in obj(values).items() if v and LOCALE.fullmatch(locale_key(k))), None)
+
+
+def content(value, locale=DEFAULT_LOCALE, *, strip=True):
     for _ in range(6):
         if isinstance(value, str):
-            return value.strip()[:TEXT_MOST]
+            return (value.strip() if strip else value)[:TEXT_MOST]
         data = obj(value)
-        value = (data.get("content") or data.get("innerText") or data.get("inner_text") or data.get("text")
-                 or data.get("zh_cn") or data.get("zh-CN") or data.get("en_us") or data.get("en-US"))
-        if not value:
-            localized = obj(data.get("i18n_content") or data.get("i18nContent"))
-            for locale in ("zh_cn", "zh-CN", "zh_CN", "en_us", "en-US", "en_US"):
-                value = localized.get(locale)
-                if isinstance(value, str) and value.strip():
-                    break
-            else:
-                value = next((text for text in localized.values() if isinstance(text, str) and text.strip()), data.get("property"))
+        localized = data.get("i18n_content") or data.get("i18nContent")
+        value = (localized_value(localized, locale) or localized_value(data, locale) or data.get("content")
+                 or data.get("innerText") or data.get("inner_text") or data.get("text")
+                 or first_translation(localized) or first_translation(data) or data.get("property"))
         if value is None:
             break
     return ""
@@ -65,15 +75,74 @@ def property_of(data):
     return obj(data.get("property")) or data
 
 
-def card_text(value, depth=0):
+def card_text(value, locale=DEFAULT_LOCALE, depth=0):
     if isinstance(value, str) or depth >= 4:
-        return content(value) if depth < 4 else ""
+        return content(value, locale) if depth < 4 else ""
     data = obj(value)
     p = property_of(data)
-    text = content(p) or content(data)
+    text = content(p, locale) or content(data, locale)
     if text:
         return text
-    return " ".join(filter(None, (card_text(e, depth + 1) for e in seq(p.get("elements"))[:32])))[:TEXT_MOST]
+    return " ".join(filter(None, (card_text(e, locale, depth + 1) for e in seq(p.get("elements"))[:32])))[:TEXT_MOST]
+
+
+def localized_card(data, locale):
+    # Web clients can receive either the JSON card or the equivalent open-card bytes.
+    variants = obj(data.get("jsonCardI18nInfo")).get("i18nJsonCard")
+    card = (json_obj(localized_value(variants, locale)) or json_obj(data.get("jsonCard"))
+            or json_obj(data.get("openCardContent")) or json_obj(first_translation(variants)))
+    if isinstance(card.get("card"), dict):
+        return card["card"]
+    return card
+
+
+def card_elements(card, locale):
+    bodies = [property_of(obj(card.get(key))) for key in ("newBody", "body")] + [card]
+    variants = [body.get("i18n_elements") or body.get("i18nElements") for body in bodies]
+    for values in variants:
+        translated = localized_value(values, locale)
+        if isinstance(translated, list):
+            return translated
+    for body in bodies:
+        if body.get("elements"):
+            return body["elements"]
+    return next((translated for values in variants if (translated := first_translation(values))), None)
+
+
+def card_header_text(card, header, old_header, locale, field, legacy_fields):
+    dsl_key = "i18n_" + field
+    packed_key = "i18n" + field.capitalize()
+    variants = (header.get(dsl_key) or header.get(packed_key) or card.get(dsl_key) or card.get(packed_key))
+    legacy = [(old_header.get(localized), old_header.get(plain)) for localized, plain in legacy_fields]
+    field_value = property_of(obj(header.get(field)))
+    field_variants = field_value.get("i18n_content") or field_value.get("i18nContent") or field_value
+    candidates = [localized_value(variants, locale), localized_value(field_variants, locale)]
+    candidates.extend(localized_value(translated, locale) for translated, _ in legacy)
+    candidates.extend([header.get(field), card.get(field)])
+    candidates.extend(plain for _, plain in legacy)
+    candidates.append(first_translation(variants))
+    candidates.extend(first_translation(translated) for translated, _ in legacy)
+    return next((text for value in candidates if (text := card_text(value, locale))), "")
+
+
+def describe_card(tree, data):
+    locale = tree.locale
+    card = localized_card(data, locale)
+    header, old_header = property_of(obj(card.get("header"))), obj(data.get("cardHeader"))
+    title = card_header_text(card, header, old_header, locale, "title", (("mainTitleI18n", "mainTitle"),
+                                                                       ("titleI18n", "title")))
+    subtitle = card_header_text(card, header, old_header, locale, "subtitle", (("subTitleI18n", "subtitle"),))
+    elements = card_elements(card, locale)
+    nodes = tree.card(elements)
+    if not nodes and elements != []:
+        nodes = tree.rich(obj(data.get("richtext") or data.get("richText")))
+    summaries = data.get("cardDescI18n")
+    summary = (content(localized_value(summaries, locale), locale) or content(card.get("summary"), locale)
+               or content(data.get("cardDesc"), locale) or content(first_translation(summaries), locale))
+    if not nodes and summary and summary != title and elements != []:
+        nodes = [node("text", summary)]
+    return dict(kind="card", title=title, subtitle=subtitle, tone=content(header.get("template") or old_header.get("theme")),
+                url=link_of(obj(card.get("card_link"))) or content(data.get("actionUrl")), nodes=nodes), summary
 
 
 def open_links(data):
@@ -120,11 +189,13 @@ def card_style(n):
     )
 
 
-def confirmation(n):
+def confirmation(n, locale=DEFAULT_LOCALE):
     confirm = n.get("confirm")
     if not isinstance(confirm, dict):
         return {}
-    return dict(confirm_title=card_text(confirm.get("title")) or "确认操作", confirm_text=card_text(confirm.get("text")))
+    fallback = "Confirm action" if locale_key(locale) == "en_us" else "确认操作"
+    return dict(confirm_title=card_text(confirm.get("title"), locale) or fallback,
+                confirm_text=card_text(confirm.get("text"), locale))
 
 
 def action_id(n):
@@ -143,13 +214,16 @@ def action_id(n):
 
 
 class CardTree:
+    def label(self, value):
+        return card_text(value, self.locale)
+
     def card_image(self, n):
         ref = n.get("imageID") or n.get("image_id") or n.get("img_id")
         resource = obj(self.images.get(str(ref))) if ref else {}
         key = next(filter(None, map(media_key, (
             resource.get("token"), resource.get("originKey"), n.get("img_key"), n.get("image_key"),
         ))), "")
-        return node("image", self.take(card_text(n.get("alt")) or content(resource.get("alt"))), key=key)
+        return node("image", self.take(self.label(n.get("alt")) or self.label(resource.get("alt"))), key=key)
 
     def card_list(self, items, depth):
         roots, stack = [], []
@@ -184,8 +258,9 @@ class CardTree:
             tag = n.get("tag")
             n = property_of(n)
             text_obj = n.get("text")
-            text = content(n.get("content")) or card_text(text_obj)
-            if tag == "markdown" and n.get("elements"):
+            text = content(n, self.locale) or self.label(text_obj)
+            variants = n.get("i18n_content") or n.get("i18nContent")
+            if tag == "markdown" and n.get("elements") and not self.label(localized_value(variants, self.locale)):
                 # Packed markdown contains inline elements, with br separating lines.
                 for is_break, line in groupby(seq(n["elements"]), key=lambda elem: obj(elem).get("tag") == "br"):
                     if not is_break:
@@ -221,9 +296,9 @@ class CardTree:
                 out.append(node("mention", self.take(text or content(users.get("content")) or content(users.get("name")) or "@")))
             elif tag == "collapsible_panel":
                 head = property_of(obj(n.get("header")))
-                out.append(node("disclosure", self.take(card_text(head.get("title"))),
+                out.append(node("disclosure", self.take(self.label(head.get("title"))),
                                 children=children, expanded=n.get("expanded") is True,
-                                expanded_title=self.take(card_text(head.get("expandedTitle") or head.get("expanded_title"))),
+                                expanded_title=self.take(self.label(head.get("expandedTitle") or head.get("expanded_title"))),
                                 layout=content(head.get("iconPosition") or head.get("icon_position")),
                                 **card_style(n)))
             elif tag == "interactive_container":
@@ -232,7 +307,7 @@ class CardTree:
                 kind_t, target = self._action_target(action_id(n)) if not disabled and not url else ("", "")
                 out.append(node("panel", children=children, url=url or (target if kind_t == "url" else ""),
                                 action=target if kind_t == "action" else "", disabled=disabled,
-                                layout=content(n.get("direction")), **card_style(n), **confirmation(n)))
+                                layout=content(n.get("direction")), **card_style(n), **confirmation(n, self.locale)))
             elif tag in ("button", "overflow"):
                 if tag == "overflow":
                     opts = []
@@ -243,11 +318,11 @@ class CardTree:
                         ourl = link_of(oo) or (target if kind_t == "url" else "")
                         oact = target if kind_t == "action" and not ourl else ""
                         opts.append({k: v for k, v in dict(
-                            text=card_text(oo.get("text")) or content(oo.get("value")),
+                            text=self.label(oo.get("text")) or content(oo.get("value")),
                             value=content(oo.get("value")), url=ourl, action=oact, disabled=bool(oo.get("disabled")),
                         ).items() if v})
                     out.append(node("overflow", options=opts, disabled=bool(n.get("disabled")) or self.sender_cannot_click,
-                                    **confirmation(n)))
+                                    **confirmation(n, self.locale)))
                 else:
                     disabled = bool(n.get("disabled")) or self.sender_cannot_click
                     url = "" if disabled else link_of(n)
@@ -259,16 +334,21 @@ class CardTree:
                     fname = "submit" if n.get("form_action_type") == "submit" else ""
                     out.append(node("button", self.take(text), url=url, action=action, name=fname, tone=content(n.get("type")),
                                     layout=content(obj(n.get("widthValue")).get("value") or n.get("width")),
-                                    disabled=disabled or (not url and not action), **confirmation(n)))
+                                    disabled=disabled or (not url and not action), **confirmation(n, self.locale)))
             elif tag in ("select_static", "select_person"):
-                ph = card_text(n.get("placeholder")) or ("选择成员" if tag == "select_person" else "请选择")
+                en = locale_key(self.locale) == "en_us"
+                if tag == "select_person":
+                    fallback = "Select a person" if en else "选择成员"
+                else:
+                    fallback = "Select an option" if en else "请选择"
+                ph = self.label(n.get("placeholder")) or fallback
                 if tag == "select_person":
                     out.append(node("select", placeholder=ph, tone="person", disabled=True))
                 else:
                     aid = action_id(n)
                     kind_t, target = self._action_target(aid)
                     action = target if kind_t == "action" and not n.get("disabled") else ""
-                    opts = [{"text": self.take(card_text(obj(o).get("text")) or content(obj(o).get("value"))),
+                    opts = [{"text": self.take(self.label(obj(o).get("text")) or content(obj(o).get("value"))),
                              "value": content(obj(o).get("value")), "disabled": bool(obj(o).get("disabled"))}
                             for o in seq(n.get("options"))[:50]]
                     initial = content(n.get("initial_option"))
@@ -277,7 +357,7 @@ class CardTree:
                         initial = opts[index]["value"]
                     out.append(node("select", placeholder=self.take(ph), value=initial,
                                     name=content(n.get("name")), action=action, options=opts,
-                                    disabled=bool(n.get("disabled")) or not action, **confirmation(n)))
+                                    disabled=bool(n.get("disabled")) or not action, **confirmation(n, self.locale)))
             elif tag in ("date_picker", "picker_time", "picker_datetime"):
                 pkind = {"date_picker": "date", "picker_time": "time", "picker_datetime": "datetime"}[tag]
                 aid = action_id(n)
@@ -285,12 +365,12 @@ class CardTree:
                 action = target if kind_t == "action" and not n.get("disabled") else ""
                 init = content(n.get("initial_date") or n.get("initialDate") or n.get("initial_time") or n.get("initialTime")
                                or n.get("initial_datetime") or n.get("initialDatetime"))
-                out.append(node(pkind, placeholder=content(n.get("placeholder")), value=init,
+                out.append(node(pkind, placeholder=self.label(n.get("placeholder")), value=init,
                                 name=content(n.get("name")), action=action, disabled=bool(n.get("disabled")) or not action,
-                                **confirmation(n)))
+                                **confirmation(n, self.locale)))
             elif tag == "input":
-                out.append(node("input", text=content(n.get("label")), placeholder=content(n.get("placeholder")),
-                                value=content(n.get("default_value")), name=content(n.get("name")),
+                out.append(node("input", text=self.label(n.get("label")), placeholder=self.label(n.get("placeholder")),
+                                value=self.label(n.get("default_value")), name=content(n.get("name")),
                                 disabled=bool(n.get("disabled"))))
             elif tag == "form":
                 out.append(node("form", name=content(n.get("name")), children=children))
@@ -314,11 +394,12 @@ class CardTree:
                     out.extend(self.card([n["extra"]], depth + 1))
                 out.extend(children)
             else:
-                if text or (tag == "plain_text" and isinstance(n.get("content"), str) and n["content"]):
+                if tag == "plain_text":
+                    # Packed markdown uses separate runs, including whitespace between runs.
+                    text = content(n, self.locale, strip=False)
+                if text:
                     marks = seq(obj(n.get("textStyle")).get("attributes"))
                     tone = " ".join(mark for mark in marks if mark in ("bold", "italic", "underline", "strike"))
-                    raw = n.get("content")
-                    text = raw[:TEXT_MOST] if tag == "plain_text" and isinstance(raw, str) else text
                     out.append(node("text", self.take(text), tone=tone))
                 out.extend(children)
         return out

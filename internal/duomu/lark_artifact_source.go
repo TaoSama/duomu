@@ -20,6 +20,7 @@ type larkArtifactReadRequest struct {
 	Share        string `json:"share,omitempty"`
 	Conv         string `json:"conv,omitempty"`
 	MessageID    string `json:"message_id,omitempty"`
+	Lang         string `json:"lang,omitempty"`
 	ArchiveProof string `json:"archive_proof,omitempty"`
 	Entry        string `json:"entry,omitempty"`   // a Collie chat entry that attached or linked URL
 	Session      string `json:"session,omitempty"` // an agent session whose message linked URL
@@ -122,13 +123,20 @@ func (s *Server) resolveLarkArtifactSource(ctx context.Context, req larkArtifact
 	if req.Conv == "" || req.MessageID == "" || req.URL == "" {
 		return larkArtifactRef{}, larkReadError(http.StatusBadRequest, "消息来源参数不完整")
 	}
+	if !validInboxLanguage(req.Lang) {
+		return larkArtifactRef{}, larkReadError(http.StatusBadRequest, "无效的收件箱语言")
+	}
 	ref, ok := parseLarkArtifact(req.URL)
 	if !ok {
 		return larkArtifactRef{}, larkReadError(http.StatusUnprocessableEntity, "不是可读取的飞书链接")
 	}
 	if !s.validKBReaderLink(req, ref) {
 		if err := s.verifyLarkArtifactMessage(req.Conv, req.MessageID, ref.share.URL); err != nil {
-			return larkArtifactRef{}, err
+			var readErr *larkArtifactReadError
+			if !errors.As(err, &readErr) || readErr.status != http.StatusNotFound ||
+				!s.verifyNativeLarkArtifactMessage(ctx, req, ref.share.URL) {
+				return larkArtifactRef{}, err
+			}
 		}
 	}
 	return ref, nil
@@ -240,21 +248,55 @@ func (s *Server) verifyLarkArtifactMessage(conv, id, rawURL string) error {
 	if err != nil {
 		return larkReadError(http.StatusServiceUnavailable, "暂时无法核对消息来源")
 	}
-	quoted := message != nil && message.ReplyQuote != nil && strings.Contains(message.ReplyQuote.Summary, rawURL)
+	quoted := message != nil && message.ReplyQuote != nil && larkTextContainsURL(message.ReplyQuote.Summary, rawURL)
 	if message == nil || !quoted && !larkMessageContainsURL(message.Text, message.View, rawURL, 0) {
 		return larkReadError(http.StatusNotFound, "该链接不属于此消息")
 	}
 	return nil
 }
 
+func (s *Server) verifyNativeLarkArtifactMessage(ctx context.Context, req larkArtifactReadRequest, rawURL string) bool {
+	if s.ext == nil || s.ext.store == nil || !strings.HasPrefix(req.Conv, larkxID+":") {
+		return false
+	}
+	conv, ok := s.ext.store.conv(req.Conv)
+	if !ok || !larkInboxNumericID.MatchString(conv.Chat) {
+		return false
+	}
+	id := s.larkInboxMessageID(conv, req.MessageID)
+	run := s.larkInboxRun(conv)
+	if run == nil || !larkInboxNumericID.MatchString(id) {
+		return false
+	}
+	// Closed conversations only keep their list summary. Verify the displayed
+	// source against the connector, without retaining the message in the hub.
+	ctx, cancel := context.WithTimeout(ctx, inboxRecentWait)
+	defer cancel()
+	var result extproto.InboxLarkActionResult
+	err := run.call(ctx, extproto.MInboxLarkAction, extproto.InboxLarkActionRequest{
+		Action: "read_message", ChatID: conv.Chat, MessageID: id, Lang: req.Lang,
+	}, &result)
+	if err != nil || s.larkInboxRun(conv) != run {
+		return false
+	}
+	return slices.ContainsFunc(result.Messages, func(message extproto.Message) bool {
+		return message.ID == id && message.ChatID == conv.Chat &&
+			larkMessageContainsURL(message.Text, message.View, rawURL, 0)
+	})
+}
+
+func larkTextContainsURL(text, rawURL string) bool {
+	return strings.Contains(text, rawURL) && slices.Contains(larkTextLinks(text), rawURL)
+}
+
 func larkMessageContainsURL(text string, view *extproto.MessageView, rawURL string, depth int) bool {
-	if strings.Contains(text, rawURL) {
+	if larkTextContainsURL(text, rawURL) {
 		return true
 	}
 	if view == nil || depth > 32 {
 		return false
 	}
-	if strings.Contains(view.Title, rawURL) || strings.Contains(view.Subtitle, rawURL) || view.URL == rawURL {
+	if larkTextContainsURL(view.Title, rawURL) || larkTextContainsURL(view.Subtitle, rawURL) || view.URL == rawURL {
 		return true
 	}
 	var visit func([]extproto.MessageNode, int) bool
@@ -263,12 +305,12 @@ func larkMessageContainsURL(text string, view *extproto.MessageView, rawURL stri
 			return false
 		}
 		for _, node := range nodes {
-			if node.URL == rawURL || strings.Contains(node.Text, rawURL) || strings.Contains(node.Value, rawURL) ||
-				strings.Contains(node.Action, rawURL) || visit(node.Children, level+1) {
+			if node.URL == rawURL || larkTextContainsURL(node.Text, rawURL) || larkTextContainsURL(node.Value, rawURL) ||
+				larkTextContainsURL(node.Action, rawURL) || visit(node.Children, level+1) {
 				return true
 			}
 			for _, option := range node.Options {
-				if option.URL == rawURL || strings.Contains(option.Text, rawURL) || strings.Contains(option.Value, rawURL) || strings.Contains(option.Action, rawURL) {
+				if option.URL == rawURL || larkTextContainsURL(option.Text, rawURL) || larkTextContainsURL(option.Value, rawURL) || larkTextContainsURL(option.Action, rawURL) {
 					return true
 				}
 			}

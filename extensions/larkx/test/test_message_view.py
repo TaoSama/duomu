@@ -864,9 +864,9 @@ class MessageViewTest(unittest.TestCase):
 
         # Calendar WS sync push invalidates cached chat
         f.history.recent("123")
-        self.assertIn("123", f.history.cache)
+        self.assertIn(("123", ""), f.history.cache)
         f._pushes._push(1020003, b"", None, lambda _: None)
-        self.assertNotIn("123", f.history.cache)
+        self.assertNotIn(("123", ""), f.history.cache)
 
         # Card update push marks updated=True
         f.chat_info = lambda c: {"name": "云文档助手"}

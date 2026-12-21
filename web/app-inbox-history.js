@@ -59,7 +59,10 @@ duomuApp.register(function* (shared) {
     u.jump = false;
   }
   const INBOX_HISTORY_TIMEOUT_MS = 10_000;
-  const inboxHistoryURL = (id, before) => "/api/inbox/conv?id=" + encodeURIComponent(id) + "&before=" + encodeURIComponent(before);
+  const inboxLang = () => globalThis.DuomuI18n?.getLang?.() ?? "zh";
+  const localizedLarkConv = (id) => id?.startsWith("larkx:") && !id.startsWith("larkx:doc:");
+  const inboxConvURL = (id, lang) => "/api/inbox/conv?id=" + encodeURIComponent(id) + (lang ? "&lang=" + lang : "");
+  const inboxHistoryURL = (id, before) => inboxConvURL(id, localizedLarkConv(id) ? inboxLang() : "") + "&before=" + encodeURIComponent(before);
   function maybeLoadInboxOlder(list) {
     if (!shared.inboxCur || !shared.inboxOlder?.next || shared.inboxOlder.loading || shared.inboxOlder.error) return;
     const more = list.querySelector("[data-inbox-older]");
@@ -201,10 +204,12 @@ duomuApp.register(function* (shared) {
   function loadConv(preview = false, openDoc = false) {
     const id = shared.inboxCur;
     if (!id) return Promise.resolve();
-    if (inboxLoading?.id === id && (!openDoc || inboxLoading.openDoc)) return inboxLoading.promise;
-    const request = { id, openDoc };
+    const lang = localizedLarkConv(id) ? inboxLang() : "";
+    if (inboxLoading?.id === id && inboxLoading.lang === lang && (!openDoc || inboxLoading.openDoc)) return inboxLoading.promise;
+    const sourceName = lang ? shared.autoData.inbox?.convs?.find((conv) => conv.id === id)?.name : undefined;
+    const request = { id, openDoc, lang };
     inboxLoading = request;
-    const url = "/api/inbox/conv?id=" + encodeURIComponent(id);
+    const url = inboxConvURL(id, lang);
     const fresh = openDoc
       ? (0, shared.api)(url.replace("/conv?", "/conv/open?"), { method: "POST" })
       : (0, shared.api)(url);
@@ -224,7 +229,7 @@ duomuApp.register(function* (shared) {
         d.conv = { ...d.conv, id };
       }
       const prev = shared.inboxDetail;
-      if (d.history_unavailable && prev?.conv?.id === id && (!prev.history_unavailable || prev.history_loaded)) {
+      if (d.history_unavailable && prev?.conv?.id === id && (!lang || lang === prev.inboxLang) && (!prev.history_unavailable || prev.history_loaded)) {
         d = {
           ...d,
           msgs: duomuInboxHistory.merge(prev.msgs || [], d.msgs || []),
@@ -238,9 +243,10 @@ duomuApp.register(function* (shared) {
         shared.inboxNeedBottom = true;
       }
       d.msgs = duomuInboxHistory.applyReceipts(d.msgs || [], d.history);
+      if (lang) d.inboxLang = lang;
       shared.inboxDetails.delete(id);
       if (!d.history_unavailable) {
-        shared.inboxDetails.set(id, { detail: d, until: Date.now() + shared.INBOX_DETAIL_TTL_MS });
+        shared.inboxDetails.set(id, { detail: d, sourceName, until: Date.now() + shared.INBOX_DETAIL_TTL_MS });
         if (shared.inboxDetails.size > shared.INBOX_DETAIL_CACHE_SIZE) shared.inboxDetails.delete(shared.inboxDetails.keys().next().value);
       }
       if (!shared.inboxOlder?.paged && !shared.inboxOlder?.loading && !d.history_unavailable && shared.inboxOlder?.next !== d.history?.next) {
@@ -314,6 +320,27 @@ duomuApp.register(function* (shared) {
       if (cached.detail.conv.ext === ext) shared.inboxDetails.delete(id);
     }
   }
+  let activeInboxLang = inboxLang();
+  globalThis.DuomuI18n?.onChange?.(({ lang }) => {
+    if (lang === activeInboxLang) return;
+    activeInboxLang = lang;
+    clearInboxDetails("larkx");
+    const id = shared.inboxCur;
+    if (!localizedLarkConv(id)) return;
+    if (inboxLoading?.id === id && inboxLoading.lang !== lang) inboxLoading = null;
+    shared.inboxOlderPrefetch.cancel();
+    shared.inboxOlder = null;
+    shared.inboxPreview = null;
+    if (!(0, shared.inboxOpen)()) {
+      shared.inboxDetail = null;
+      return;
+    }
+    return loadConv().then(() => {
+      if (shared.inboxCur === id && activeInboxLang === lang && (0, shared.inboxOpen)()) {
+        (0, shared.drawAuto)(shared.autoData.inbox, null, true, true);
+      }
+    });
+  });
   function forgetInboxDocAccount() {
     for (const [id, cached] of shared.inboxDetails) {
       if (cached.detail.conv.kind === "doc") shared.inboxDetails.delete(id);

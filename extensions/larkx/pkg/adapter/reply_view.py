@@ -8,7 +8,7 @@ log = logging.getLogger("larkx")
 SUMMARY_LIMIT = 160
 
 
-def enrich(adapter, chat, links, rows):
+def enrich(adapter, chat, links, rows, *, locale=""):
     if not links:
         return
     by_id = {row["id"]: row for _, row in rows}
@@ -32,7 +32,8 @@ def enrich(adapter, chat, links, rows):
                         or raw.get("isNoTraceRemoved") or msg["msg_type"] == message_view.SYSTEM
                         or not msg["from_id"]):
                     continue
-                _, preview = message_view.describe(adapter.U, msg, emojis=adapter.emojis, me=adapter.me)
+                _, preview = message_view.describe(adapter.U, msg, emojis=adapter.emojis, me=adapter.me,
+                                                   locale=locale or "zh_CN")
                 sender = str(msg["from_id"])
                 text = ""
                 if msg["msg_type"] in (message_view.TEXT, message_view.POST):

@@ -8,12 +8,13 @@ import tempfile
 import threading
 import time
 import uuid
+from contextvars import copy_context
 
 from requests import HTTPError, RequestException, Timeout
 
 import actions
 from inbox_receipts import Receipts
-from lark_inbox import READ_POOL, TOPIC_PREVIEW_REPLIES, raw_id, recallable, require_client
+from lark_inbox import INBOX_LOCALES, READ_POOL, TOPIC_PREVIEW_REPLIES, raw_id, recallable, require_client
 import message_view
 import reply_view
 from peer import Error
@@ -119,18 +120,26 @@ def original_view(view, text):
     return view or dict(kind="post", nodes=[message_view.node("text", text)])
 
 
-def remember(adapter, mid, view, text):
+def recall_key(mid, locale):
+    return f"{mid}:{locale}" if locale else mid
+
+
+def remember(adapter, mid, view, text, *, locale=""):
     if (cache := adapter.recall_cache) is not None and adapter.me and (view or text):
-        cache.put(adapter.me, mid, original_view(view, text))
+        cache.put(adapter.me, recall_key(mid, locale), original_view(view, text))
 
 
-def recalled_view(adapter, mid):
+def recalled_view(adapter, mid, *, locale=""):
     """The recalled placeholder, carrying the cached original when the switch is on.
     The original only rides in this response; the hub keeps the placeholder."""
     view = _recalled_view()
-    if (adapter.show_recalled and (cache := adapter.recall_cache) is not None and adapter.me
-            and (original := cache.get(adapter.me, mid))):
-        view["original"] = original
+    cache = adapter.recall_cache
+    if adapter.show_recalled and cache is not None and adapter.me:
+        # If a recall made other translations unavailable, still show the saved original.
+        for language in dict.fromkeys((locale, "", *INBOX_LOCALES.values())):
+            if (original := cache.get(adapter.me, recall_key(mid, language))):
+                view["original"] = original
+                break
     return view
 
 
@@ -159,8 +168,7 @@ class History:
             replies.move_to_end(entry["id"])
             if len(replies) > RECENT_COUNT:
                 replies.popitem(last=False)
-            self.cache.pop(chat, None)
-            self.active.pop(chat, None)
+            self._invalidate_windows(chat)
 
     def invalidate(self, chat, *, recalled_id="", edited_id=""):
         with self.lock:
@@ -171,60 +179,68 @@ class History:
                                view=recalled_view(self.adapter, recalled_id)))
             if edited_id and chat in self.topic_replies:
                 self.topic_replies[chat].pop(edited_id, None)
-            self.cache.pop(chat, None)
-            self.active.pop(chat, None)
+            self._invalidate_windows(chat)
             if recalled_id or edited_id:
                 for key in list(self.older_previews):
                     if key[0] == chat:
                         del self.older_previews[key]
+
+    def _invalidate_windows(self, chat):
+        for windows in (self.cache, self.active):
+            for key in list(windows):
+                if key[0] == chat:
+                    del windows[key]
 
     def changed_receipts(self, pairs):
         self.receipts.changed(pairs)
 
     def invalidate_calendars(self):
         with self.lock:
-            for chat in list(self.cache):
-                msgs = self.cache[chat][1]
+            for key, (_, msgs, _, _) in list(self.cache.items()):
                 if any((m.get("view") or {}).get("kind") == "calendar" for _, m in msgs):
-                    self.cache.pop(chat, None)
-                    self.active.pop(chat, None)
+                    self._invalidate_windows(key[0])
 
-    def recent(self, chat):
-        return self.page(chat)[0]
+    def recent(self, chat, *, locale=""):
+        return self.page(chat, locale=locale)[0]
 
-    def page(self, chat, before=""):
+    def page(self, chat, before="", *, locale=""):
         if not chat.isdigit():
             return [], None, False
         if before:
-            return self._older_page(chat, before)
+            return self._older_page(chat, before, locale)
+        key = (chat, locale)
         topic_mode, history = False, None
         receipt_changes = None
         with self.lock:
-            cached = self.cache.get(chat)
-            if (cached and cached[0] > time.monotonic()) or chat in self.active:
+            cached = self.cache.get(key)
+            siblings = {k: v for k, v in self.cache.items() if k[0] == chat}
+            if (cached and cached[0] > time.monotonic()) or key in self.active:
                 # A poll or second browser can reuse the last window while one request refreshes it.
                 window, topic_mode, history = cached[1:] if cached else ([], False, None)
                 fetch = None
-                if cached and chat not in self.active and chat not in self.receipt_reads:
+                if cached and key not in self.active and chat not in self.receipt_reads:
                     receipt_changes = self.receipts.take_changes(chat)
                     if receipt_changes:
                         self.receipt_reads.add(chat)
             else:
-                fetch = self.active[chat] = object()
+                fetch = self.active[key] = object()
                 self.receipts.take_changes(chat)  # the full window rereads all watched IDs
         if fetch is not None:
             try:
-                window, topic_mode, history = self._read(chat)
+                window, topic_mode, history = self._read(chat, locale=locale)
                 with self.lock:
-                    if self.active.get(chat) is fetch:
-                        self.cache[chat] = (time.monotonic() + RECENT_TTL, window, topic_mode, history)
-                        self.cache.move_to_end(chat)
+                    if self.active.get(key) is fetch:
+                        for receipt_key in ("group_reads", "peer_reads"):
+                            if updates := history.get(receipt_key):
+                                self._merge_cached_receipts(siblings, receipt_key, updates)
+                        self.cache[key] = (time.monotonic() + RECENT_TTL, window, topic_mode, history)
+                        self.cache.move_to_end(key)
                         while len(self.cache) > RECENT_CHATS:
                             self.cache.popitem(last=False)
             finally:
                 with self.lock:
-                    if self.active.get(chat) is fetch:
-                        del self.active[chat]
+                    if self.active.get(key) is fetch:
+                        del self.active[key]
 
         if receipt_changes:
             batch, owner, other, client = receipt_changes
@@ -233,29 +249,38 @@ class History:
                     return [], None, False
                 updates = self.receipts.read(chat, batch, owner, other, client)
                 with self.lock:
-                    if self.cache.get(chat) is cached:
-                        key = "group_reads" if other is None else "peer_reads"
-                        history = {**history, key: {**history.get(key, {}), **updates}}
-                        self.cache[chat] = (cached[0], window, topic_mode, history)
+                    receipt_key = "group_reads" if other is None else "peer_reads"
+                    self._merge_cached_receipts(siblings, receipt_key, updates)
+                    if self.cache.get(key) is not None and self.cache[key][1] is window:
+                        history = self.cache[key][3]
             finally:
                 with self.lock:
                     self.receipt_reads.remove(chat)
 
-        return (self._shown(window), history, topic_mode) if self is self.adapter.history else ([], None, False)
+        return (self._shown(window, locale=locale), history, topic_mode) if self is self.adapter.history else ([], None, False)
 
-    def _older_page(self, chat, before):
-        key = (chat, before)
+    def _merge_cached_receipts(self, siblings, receipt_key, updates):
+        # Receipts apply to every translation, provided its window did not change
+        # while this read was in flight.
+        for key, record in siblings.items():
+            if self.cache.get(key) is record:
+                expires, rows, mode, metadata = record
+                metadata = {**metadata, receipt_key: {**metadata.get(receipt_key, {}), **updates}}
+                self.cache[key] = (expires, rows, mode, metadata)
+
+    def _older_page(self, chat, before, locale):
+        key = (chat, before, locale)
         with self.lock:
             cached = self.older_previews.get(key)
             if cached and cached[0] <= time.monotonic():
                 del self.older_previews[key]
                 cached = None
-        window, topic_mode, history = cached[1:] if cached else self._read(chat, before)
+        window, topic_mode, history = cached[1:] if cached else self._read(chat, before, locale=locale)
         if self is not self.adapter.history:
             return [], None, False
         # Retry the preview renderer on the same window while metadata is being resolved.
         response = dict(history)
-        messages = self._shown(window, response)
+        messages = self._shown(window, response, locale=locale)
         with self.lock:
             if response.get("preview_pending"):
                 if not cached:
@@ -269,10 +294,9 @@ class History:
 
     def topic_mode(self, chat):
         with self.lock:
-            cached = self.cache.get(chat)
-            return cached[2] if cached else False
+            return any(key[0] == chat and cached[2] for key, cached in self.cache.items())
 
-    def _shown(self, window, history=None):
+    def _shown(self, window, history=None, *, locale=""):
         # Cache the unadorned window so each poll can pick up newly resolved previews.
         messages, pairs = [], []
         for raw, entry in window:
@@ -282,7 +306,7 @@ class History:
                     entry["view"] = dict(entry["view"])
                 pairs.append((raw, entry))
             messages.append(entry)
-        if self.previews.enrich(pairs, include_fallback=True) and history is not None:
+        if self.previews.enrich(pairs, include_fallback=True, locale=locale or "zh_CN") and history is not None:
             history["preview_pending"] = True
         return messages
 
@@ -390,7 +414,7 @@ class History:
         rows = sorted((result.get("messages") or {}).items(), key=lambda kv: int(kv[0]))
         return [{**raw, "_inbox_position": inbox_position("m", position, raw)} for position, raw in rows], history
 
-    def _read(self, chat, before=""):
+    def _read(self, chat, before="", *, locale=""):
         adapter = self.adapter
         sample = read_sample()
         info = adapter.chats_now([chat]).get(chat) or {}
@@ -398,7 +422,9 @@ class History:
         raws, history = self._pull_raw(chat, info, topic_mode, before)
         if boundary := history.get("read"):
             boundary.update(sample)
-        window = self._render(chat, raws, topic_counts=not topic_mode, topic_mode=topic_mode)
+        if locale and not before and (name := adapter.inbox_chat_name(chat, info, locale)):
+            history["chat_name"] = name
+        window = self._render(chat, raws, topic_counts=not topic_mode, topic_mode=topic_mode, locale=locale)
         group = info.get("type") == adapter.U.L.entities.Chat.GROUP
         if receipts := self.receipts.fetch(chat, info, window, bool(before), group=group):
             history["group_reads" if group else "peer_reads"] = receipts
@@ -407,7 +433,20 @@ class History:
         with self.lock:
             replies = list(self.topic_replies.get(chat, {}).values())
         ids = {m["id"] for _, m in window}
-        window += [(msg, m) for msg, m in replies if m["id"] not in ids]
+        for msg, entry in replies:
+            if entry["id"] in ids:
+                continue
+            if locale and (entry.get("view") or {}).get("kind") == "recalled":
+                entry = dict(entry, view=recalled_view(adapter, entry["id"], locale=locale))
+            if locale and msg and msg["msg_type"] in (
+                message_view.CARD, message_view.POST, message_view.forward_view.MERGE_FORWARD,
+            ):
+                view, preview = adapter.describe_message(msg, locale=locale)
+                entry = dict(entry, view=view, preview=preview)
+                if msg["msg_type"] != message_view.POST:
+                    entry["text"] = preview
+            link_msg = msg if msg and msg["msg_type"] in (message_view.TEXT, message_view.POST) else None
+            window.append((link_msg, entry))
         window.sort(key=lambda item: item[1]["at"])
         # Keep the full positional window so pushed replies cannot open a gap.
         return window, topic_mode, history
@@ -433,10 +472,10 @@ class History:
         return [raw for mid, raw in self.thread_rows(chat, result).items()
                 if (root := raw.get("_root")) and root != mid and verified.get(root) == raw.get("_thread")]
 
-    def render_rows(self, chat, raws):
-        return self._shown(self._render(chat, sorted(raws, key=_raw_time_key)))
+    def render_rows(self, chat, raws, *, locale=""):
+        return self._shown(self._render(chat, sorted(raws, key=_raw_time_key), locale=locale), locale=locale)
 
-    def _render(self, chat, raws, topic_counts=False, topic_mode=False):
+    def _render(self, chat, raws, topic_counts=False, topic_mode=False, *, locale=""):
         adapter = self.adapter
         messages = []
         authors = []
@@ -454,9 +493,9 @@ class History:
             is_system = msg["msg_type"] == message_view.SYSTEM
             if recalled:
                 text = preview = RECALLED_TEXT
-                view = recalled_view(adapter, str(msg["msg_id"]))
+                view = recalled_view(adapter, str(msg["msg_id"]), locale=locale)
             else:
-                view, preview = adapter.describe_message(msg, forwards)
+                view, preview = adapter.describe_message(msg, forwards, locale=locale)
                 text = preview
                 if msg["msg_type"] in (message_view.TEXT, message_view.POST):
                     text = adapter._written(sender, msg["content_data"] or {})[0]
@@ -499,28 +538,31 @@ class History:
             if view and view.get("kind") == "calendar":
                 cal_pairs.append((msg, entry))
         calendars = READ_POOL.submit(actions.enrich_calendars, adapter, cal_pairs) if cal_pairs else None
-        topics = READ_POOL.submit(self._normal_topic_counts, chat, messages) if topic_counts else None
+        topics = READ_POOL.submit(copy_context().run, self._normal_topic_counts, chat, messages) if topic_counts else None
         pictures = adapter.user_pictures(chat, {m["sender"] for m, _, _ in authors})
         M = adapter.U.L.entities.Message
+        bot_ids = {entry["sender"] for entry, kind, _ in authors
+                   if kind == M.BOT or adapter.names.peek("sender_type:" + entry["sender"]) == M.BOT}
+        bot_names = adapter.inbox_bot_names(chat, bot_ids, locale) if locale and bot_ids else {}
         for entry, sender_type, recalled in authors:
             sender = entry["sender"]
-            entry["sender_name"] = adapter.user_name(sender, chat)
+            entry["sender_name"] = bot_names.get(sender) or adapter.user_name(sender, chat)
             sender_kind = adapter.names.peek("sender_type:" + sender)
             if not recalled and sender_type != M.BOT and (sender_type == M.USER or sender_kind == 1):
                 entry["profile_sender"] = True
             if entry["sender_name"] and pictures.get(sender):
                 entry["sender_avatar"] = pictures[sender]
         adapter.fill_forward_authors(forwards)
-        reply_view.enrich(adapter, chat, links, messages)
+        reply_view.enrich(adapter, chat, links, messages, locale=locale)
         if calendars is not None:
             calendars.result()
         if topics is not None:
             ids = {entry["id"] for _, entry in messages}
             replies = [row for row in topics.result() if str(row.get("id")) not in ids]
-            messages.extend(self._render(chat, replies) if replies else [])
+            messages.extend(self._render(chat, replies, locale=locale) if replies else [])
             messages.sort(key=lambda item: item[1]["at"])
         for mid, view, text in seen:
-            remember(adapter, mid, view, text)
+            remember(adapter, mid, view, text, locale=locale)
         return messages
 
     def media(self, chat, mid, key, max_bytes=MEDIA_MOST):

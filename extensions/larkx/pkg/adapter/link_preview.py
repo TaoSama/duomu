@@ -16,6 +16,7 @@ import time
 from urllib.parse import urlparse
 
 import message_view
+from card_view import DEFAULT_LOCALE, content, first_translation, locale_key, localized_value
 
 log = logging.getLogger("larkx")
 
@@ -94,6 +95,17 @@ STATUS_TONES = {
     "已终止": "muted",
 }
 
+EN_PREVIEW_LABELS = {
+    "飞书文档": "Feishu Docs", "文档": "Doc",
+    "电子表格": "Spreadsheet", "表格": "Sheet",
+    "多维表格": "Base", "幻灯片": "Slides", "知识库": "Wiki",
+    "思维笔记": "Mind note", "云文件": "Cloud file",
+    "文件": "File", "云文件夹": "Cloud folder", "文件夹": "Folder",
+    "飞书妙记": "Feishu Minutes", "妙记": "Minutes", "画板": "Board",
+    "飞书项目": "Meego", "缺陷": "Issue", "需求": "Story", "视图": "View",
+    "缺陷视图": "Issue view", "需求视图": "Story view",
+}
+
 
 def classify_url(raw_url):
     """Classify a Feishu cloud doc or Meego URL, or return None for other URLs."""
@@ -162,16 +174,15 @@ def _iso_time(ts):
         return ""
 
 
-def _cache_key(url):
-    """Normalize a URL for cache lookup (drop volatile query params on Meego detail URLs)."""
+def _cache_key(url, locale=DEFAULT_LOCALE):
+    """Normalize the URL and separate cached lists, misses and labels by locale."""
     try:
         u = urlparse(url)
     except ValueError:
-        return url
+        return url, locale_key(locale or DEFAULT_LOCALE)
     host = (u.hostname or "").lower()
-    if MEEGO_HOST_RE.match(host):
-        return f"{u.scheme}://{host}{u.path}"
-    return f"{u.scheme}://{host}{u.path}" + (f"?{u.query}" if u.query and "sheet=" in u.query else "")
+    query = f"?{u.query}" if not MEEGO_HOST_RE.match(host) and u.query and "sheet=" in u.query else ""
+    return f"{u.scheme}://{host}{u.path}{query}", locale_key(locale or DEFAULT_LOCALE)
 
 
 class LinkCache:
@@ -204,16 +215,10 @@ class LinkCache:
                 self._items.popitem(last=False)
 
 
-def _pick_i18n(tpl_map, key):
+def _pick_i18n(tpl_map, key, locale):
     entry = message_view.obj(message_view.obj(tpl_map).get(key))
     langs = message_view.obj(entry.get("i18nTemplates"))
-    for k in ("zh_cn", "zh-CN", "zh_CN", "en_us", "en-US"):
-        if langs.get(k):
-            return str(langs[k]).strip()
-    for v in langs.values():
-        if v:
-            return str(v).strip()
-    return ""
+    return content(localized_value(langs, locale) or first_translation(langs), locale)
 
 
 def _tag_tone(tag, is_priority=False):
@@ -240,11 +245,12 @@ def _apply_doc_type(info, dtype, *, keep_wiki_label=True):
     info.update(kind=kind, label=label, short_label=short_label)
 
 
-def _parse_preview_entity(ent, base_info, user_lookup=None):
+def _parse_preview_entity(ent, base_info, user_lookup=None, locale=DEFAULT_LOCALE):
     """Extract normalized link metadata from a url_preview.UrlPreviewEntity dict."""
     info = dict(base_info)
+    en = locale_key(locale) == "en_us"
     tpl = ent.get("localeI18nTemplates") or {}
-    raw_title = _pick_i18n(tpl, ent.get("i18nTitleKey") or "title")
+    raw_title = _pick_i18n(tpl, ent.get("i18nTitleKey") or "title", locale)
     title = raw_title
     if info["family"] == "meego" and title:
         title = MEEGO_TITLE_PREFIX.sub("", title).strip() or raw_title
@@ -260,7 +266,7 @@ def _parse_preview_entity(ent, base_info, user_lookup=None):
             _apply_doc_type(info, doc_img.get("docType"), keep_wiki_label=False)
             txt = message_view.obj(ev.get("text")).get("text")
             if isinstance(txt, str) and txt.strip().lower() in PERM_LABELS:
-                info["permission"] = PERM_LABELS[txt.strip().lower()]
+                info["permission"] = txt.strip() if en else PERM_LABELS[txt.strip().lower()]
         if title:
             info["title"] = title
         return info
@@ -301,7 +307,7 @@ def _parse_preview_entity(ent, base_info, user_lookup=None):
                 if tag not in priorities:
                     priorities.append(tag)
             elif info["kind"] != "meego-view":
-                localized = STATUS_LABELS.get(tag.lower(), tag)
+                localized = tag if en else STATUS_LABELS.get(tag.lower(), tag)
                 if localized not in statuses:
                     statuses.append(localized)
 
@@ -345,9 +351,13 @@ def _parse_doc_entry(doc_obj, base_info):
     return info
 
 
-def _fallback_info(url, base_info):
+def _fallback_info(url, base_info, locale=DEFAULT_LOCALE):
     """Build a readable fallback when no API metadata is available."""
     info = dict(base_info)
+    en = locale_key(locale) == "en_us"
+    if en:
+        for key in ("label", "short_label"):
+            info[key] = " · ".join(EN_PREVIEW_LABELS.get(part, part) for part in info[key].split(" · "))
     if info.get("title"):
         return info
     if info["family"] == "meego":
@@ -361,9 +371,9 @@ def _fallback_info(url, base_info):
             info["space_label"] = space
     else:
         if info.get("deleted"):
-            info["title"] = f"{info['label']}（已删除）"
+            info["title"] = info["label"] + (" (deleted)" if en else "（已删除）")
         elif info.get("no_perm"):
-            info["title"] = f"{info['label']}（无权限访问）"
+            info["title"] = info["label"] + (" (no access)" if en else "（无权限访问）")
         else:
             info["title"] = info["label"]
     return info
@@ -511,7 +521,7 @@ def _looks_like_raw_url(text, url):
     return False
 
 
-def _meta_text(info):
+def _meta_text(info, locale):
     """Build secondary metadata line (owner or Meego space/item count)."""
     parts = []
     if info["family"] == "meego":
@@ -520,7 +530,9 @@ def _meta_text(info):
         if info.get("owner"):
             parts.append(info["owner"])
         elif info.get("item_count"):
-            parts.append(f"{info['item_count']} 项预览")
+            count = info["item_count"]
+            label = f"{count} item" + ("s" if count != 1 else "") if locale_key(locale) == "en_us" else f"{count} 项预览"
+            parts.append(label)
     else:
         if info.get("owner"):
             parts.append(info["owner"])
@@ -529,7 +541,7 @@ def _meta_text(info):
     return " · ".join(parts)
 
 
-def _link_card_node(url, info):
+def _link_card_node(url, info, locale=DEFAULT_LOCALE):
     """Build a link-card MessageNode."""
     n = {
         "kind": "link-card",
@@ -538,7 +550,7 @@ def _link_card_node(url, info):
         "tone": info.get("icon_kind", info["kind"]),
         "name": info["label"],
     }
-    meta = _meta_text(info)
+    meta = _meta_text(info, locale)
     if meta:
         n["meta"] = meta
     if info.get("updated_at"):
@@ -572,7 +584,7 @@ def _split_text_urls(text, resolved_map):
     return parts
 
 
-def _enrich_nodes(nodes, resolved_map, card_mode):
+def _enrich_nodes(nodes, resolved_map, card_mode, locale):
     """Walk MessageNodes: replace raw URLs with rich inline links and promote standalone links."""
     promoted_urls = set()
 
@@ -629,7 +641,7 @@ def _enrich_nodes(nodes, resolved_map, card_mode):
                 u = non_blank[0].get("url") or ""
                 info = resolved_map.get(u)
                 if info:
-                    final_nodes.append(_link_card_node(u, info))
+                    final_nodes.append(_link_card_node(u, info, locale))
                     promoted_urls.add(u)
                     continue
         final_nodes.append(n)
@@ -659,7 +671,7 @@ def collect_links(U, pairs):
     return found
 
 
-def render_links(U, cache, per_msg, include_fallback=False):
+def render_links(U, cache, per_msg, include_fallback=False, locale=DEFAULT_LOCALE):
     """Enrich views and previews without changing the text used by agents."""
     for msg, out, links, emb_eid, emb_url in per_msg:
         resolved_map = {}
@@ -674,11 +686,11 @@ def render_links(U, cache, per_msg, include_fallback=False):
                 info = dict(base, title=e_hit["title"])
                 _apply_doc_type(info, e_hit.get("docType"))
             else:
-                ck = _cache_key(u)
+                ck = _cache_key(u, locale)
                 info = cache.get(ck) or base
                 if include_fallback and info.get("title"):
-                    cold_links[u] = _fallback_info(u, base)
-            info = _fallback_info(u, info)
+                    cold_links[u] = _fallback_info(u, base, locale)
+            info = _fallback_info(u, info, locale)
             resolved_map[u] = info
             ordered_urls.append(u)
 
@@ -688,19 +700,19 @@ def render_links(U, cache, per_msg, include_fallback=False):
         # Ensure view exists (TEXT messages without emojis/images start with view=None)
         view = out.get("view")
         if view is None:
-            view, _ = message_view.describe(U, msg, force_post=True)
+            view, _ = message_view.describe(U, msg, force_post=True, locale=locale)
             if view is None:
                 continue
             out["view"] = view
 
         card_mode = len(ordered_urls) <= MAX_CARDS
-        new_nodes, promoted = _enrich_nodes(view.get("nodes") or [], resolved_map, card_mode=card_mode)
+        new_nodes, promoted = _enrich_nodes(view.get("nodes") or [], resolved_map, card_mode, locale)
 
         # Append preview cards for inline links when the message has <= MAX_CARDS unique previewable links
         if card_mode:
             for u in ordered_urls:
                 if u not in promoted:
-                    new_nodes.append(_link_card_node(u, resolved_map[u]))
+                    new_nodes.append(_link_card_node(u, resolved_map[u], locale))
 
         view["nodes"] = new_nodes
         base_preview = out.get("preview") or out.get("text") or ""

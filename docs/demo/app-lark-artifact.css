@@ -404,7 +404,42 @@
 }
 .lk-read-inline:hover { background: var(--bg-2); color: var(--fg); border-color: var(--fg-4); }
 .lk-read-inline:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+.lk-read-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  border: var(--bw) solid var(--line);
+  border-radius: calc(9px * var(--round));
+  background: var(--bg);
+}
+.lk-read-card > .im-link-card {
+  align-self: stretch;
+  min-width: 0;
+  border: 0;
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+.lk-read-card .im-link-seg { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.lk-read-card-button {
+  display: grid;
+  place-items: center;
+  margin-inline: 4px;
+  width: var(--input-h);
+  min-height: var(--input-h);
+  padding: 0;
+  border: 0;
+  border-radius: var(--btn-radius);
+  background: transparent;
+  color: var(--t-secondary);
+  cursor: pointer;
+}
+.lk-read-card-button > svg { width: 16px; height: 16px; }
+.lk-read-card-button:hover { background: var(--bg-2); color: var(--fg); }
+.lk-read-card-button:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 [data-lk-source-highlight="true"] { outline: 2px solid var(--info); outline-offset: 3px; border-radius: var(--btn-radius); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .lk-read-inline { min-height: 44px; padding: 6px 14px; font-size: var(--fs-small); }
+  .lk-read-card-button { width: 44px; min-height: 44px; }
 }

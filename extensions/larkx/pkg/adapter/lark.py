@@ -73,6 +73,8 @@ def gateway_post(url, *, headers, **kwargs):
     # Older command versions receive the upgrade placeholder instead of Card JSON 2.0.
     if headers["x-command"] in CARD_HISTORY_COMMANDS:
         headers = {**headers, "x-command-version": CARD_HISTORY_VERSION}
+        if locale := lark_inbox.INBOX_GATEWAY_LOCALE.get():
+            headers["locale"] = locale
     if headers["x-command"] == PROFILE_GATEWAY_COMMAND and PROFILE_NEW_LAYOUT.get():
         headers = {**headers, "x-command-version": PROFILE_WEB_VERSION, "x-web-version": PROFILE_WEB_VERSION}
     return requests.post(url, headers=headers, **kwargs)
@@ -769,7 +771,7 @@ class Feishu(FeishuConversations, FeishuSending):
         link_msg = msg if mtype in (richtext.MSG_POST, MSG_TEXT) else None
         if root and root != mid:
             entry = {k: out[k] for k in HISTORY_FIELDS if k in out}
-            inbox.saw_topic_reply(chat, link_msg, entry)
+            inbox.saw_topic_reply(chat, msg, entry)
             self.native_inbox.invalidate(chat)
         if link_msg is not None:
             if out.get("view") is not None:

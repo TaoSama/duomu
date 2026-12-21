@@ -115,7 +115,8 @@ class Extension(PendingMessages):
             return link_cards([u for u in urls if isinstance(u, str)] if isinstance(urls, list) else [])
         if method == "connector.inbox.recent":
             started = time.monotonic()
-            result = self._backend().inbox_recent(params.get("chat_id") or "", params.get("before") or "")
+            result = self._backend().inbox_recent(params.get("chat_id") or "", params.get("before") or "",
+                                                  params.get("lang", ""))
             return {**result, "processing_ms": (time.monotonic() - started) * 1000}
         if method == "connector.inbox.lark_action":
             try:

@@ -369,6 +369,7 @@ type InboxRecentChat struct {
 type InboxRecentRequest struct {
 	ChatID string `json:"chat_id"`
 	Before string `json:"before,omitempty"` // opaque cursor from history.next
+	Lang   string `json:"lang,omitempty"`   // requested display language, zh or en
 	// Known lists saved messages missing a name or avatar. Newer extensions
 	// fill their identities without reading group history; older extensions
 	// ignore the field.

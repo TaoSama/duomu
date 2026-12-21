@@ -252,7 +252,7 @@ func TestInboxRecentWindowSendsKnownAndPersistsChatAndIdentities(t *testing.T) {
 		t.Fatal("missing conv")
 	}
 	stored := h.store.msgs(c.ID, time.Time{})
-	res := s.inboxRecentWindow(t.Context(), &c, stored, nil, "")
+	res := s.inboxRecent(t.Context(), &c, stored, nil)
 	if res.unavailable {
 		t.Fatal("recent should be available")
 	}
@@ -286,7 +286,7 @@ func TestInboxRecentWindowSendsKnownAndPersistsChatAndIdentities(t *testing.T) {
 	// A rerun must not ask for the now-complete identity again.
 	c2, _ := h.store.conv(c.ID)
 	stored2 := h.store.msgs(c.ID, time.Time{})
-	if res2 := s.inboxRecentWindow(t.Context(), &c2, stored2, nil, ""); res2.unavailable {
+	if res2 := s.inboxRecent(t.Context(), &c2, stored2, nil); res2.unavailable {
 		t.Fatal("second recent unavailable")
 	}
 	if calls.Load() != 2 {
@@ -333,7 +333,7 @@ func TestInboxRecentWindowIgnoresProfileBackfillForLarkX(t *testing.T) {
 	if !ok {
 		t.Fatal("missing conv")
 	}
-	res := s.inboxRecentWindow(t.Context(), &c, h.store.msgs(c.ID, time.Time{}), nil, "")
+	res := s.inboxRecent(t.Context(), &c, h.store.msgs(c.ID, time.Time{}), nil)
 	if res.unavailable {
 		t.Fatal("recent should be available")
 	}

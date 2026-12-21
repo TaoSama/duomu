@@ -693,3 +693,26 @@ test("failed and connecting polls keep loaded history, merge local messages, and
   assert.equal(f.detailNow().history_connecting, undefined);
   assert.equal(f.detailNow().history_loaded, undefined);
 });
+
+test("cached Lark detail preserves its localized name while the list name stays current", async () => {
+  const f = fixture(["larkx:one", "two"]);
+  f.convs[0].name = "Default name";
+  const first = f.openInboxConv("larkx:one");
+  const detail = f.detail(0, "Localized message");
+  detail.conv.name = "显示名称";
+  f.reads[0].resolve(detail);
+  await first;
+  f.closeInboxConv();
+
+  const reopened = f.openInboxConv("larkx:one");
+  assert.equal(f.draws.at(-1).detail.conv.name, "显示名称");
+  f.reads[1].resolve(detail);
+  await reopened;
+  f.closeInboxConv();
+
+  f.convs[0].name = "Renamed";
+  const renamed = f.openInboxConv("larkx:one");
+  assert.equal(f.draws.at(-1).detail.conv.name, "Renamed");
+  f.reads[2].resolve(f.detail(0, "New message"));
+  await renamed;
+});

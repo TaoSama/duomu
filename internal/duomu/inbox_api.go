@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"log"
@@ -61,7 +62,12 @@ const (
 
 func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
-	id := r.URL.Query().Get("id")
+	query := r.URL.Query()
+	id, lang := query.Get("id"), query.Get("lang")
+	if !validInboxLanguage(lang) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "无效的收件箱语言"})
+		return
+	}
 	c, ok := s.ext.store.conv(id)
 	if !ok {
 		writeJSON(w, 404, map[string]any{"error": "no conversation " + id})
@@ -71,16 +77,17 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 		s.inboxLarkDocDetail(w, r, c)
 		return
 	}
-	if r.URL.Query().Get("preview") == "1" {
+	if query.Get("preview") == "1" {
 		s.inboxConvPreview(w, c)
 		return
 	}
-	if before := r.URL.Query().Get("before"); before != "" {
+	w.Header().Set("Cache-Control", "no-store")
+	if before := query.Get("before"); before != "" {
 		if len(before) > 128 {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"code": inboxHistoryCursor, "error": "无效的历史位置，请重新打开会话"})
 			return
 		}
-		page := s.inboxRecentWindow(r.Context(), &c, nil, nil, before)
+		page := s.inboxRecentWindow(r.Context(), &c, nil, nil, before, lang)
 		if page.cursorInvalid {
 			writeJSON(w, http.StatusConflict, map[string]string{"code": inboxHistoryCursor, "error": "历史位置已失效，请重新打开会话"})
 			return
@@ -116,10 +123,20 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 		}
 		msgs = sent
 	}
-	recent := s.inboxRecent(r.Context(), &c, msgs, outs)
+	recent := s.inboxRecentWindow(r.Context(), &c, msgs, outs, "", lang)
 	msgs = recent.msgs
 	if recent.history != nil && recent.history.Read != nil {
 		c = s.observeInboxRead(c, recent.history.Read)
+	}
+	if recent.localized {
+		if recent.chatName != "" {
+			c.Name = recent.chatName
+		}
+		if at, preview := latestLine(msgs); at.After(c.LastAt) {
+			c.LastAt, c.Preview = at, preview
+			last := msgs[len(msgs)-1]
+			c.LatestTopic = latestTopicTarget(cmp.Or(last.SourceID, last.ID), last.LarkMessage)
+		}
 	}
 	for i := range msgs {
 		s.inboxMessageURLs(c.ID, &msgs[i])
@@ -152,6 +169,10 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 		timing("relay", recent.connector-recent.extension)
 	}
 	writeJSON(w, 200, out)
+}
+
+func validInboxLanguage(lang string) bool {
+	return lang == "" || lang == "zh" || lang == "en"
 }
 
 func (s *Server) inboxSetConv(w http.ResponseWriter, r *http.Request) {

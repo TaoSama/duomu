@@ -239,7 +239,7 @@ class ReplyReceiptsTest(unittest.TestCase):
         push.pairs.add(chatId="31", messageId="82")
         payload = push.SerializeToString()
 
-        def refresh(chat):
+        def refresh(chat, *, locale):
             self.assertEqual(chat, "31")
             return recent, False, {"peer_reads": receipts.fetch(chat, self.info, recent, False)}
 
@@ -262,7 +262,7 @@ class ReplyReceiptsTest(unittest.TestCase):
         self.adapter._pushes._push(CMD_PUSH_SID, b"", SimpleNamespace(sid="5", compactedSids=[]), None)
         self.assertEqual(page(), {"82": False, "83": False})
         self.assertEqual(self.api.call_count, 3)
-        self.history._read.assert_called_once_with("31")
+        self.history._read.assert_called_once_with("31", locale="")
 
 
     def test_nonzero_gateway_status_warns_without_replacing_body_or_guessing_receipts(self):
@@ -282,7 +282,7 @@ class ReplyReceiptsTest(unittest.TestCase):
 
         self.api.return_value = {}
         receipts = self.history.receipts
-        self.history._read = Mock(side_effect=lambda chat: (
+        self.history._read = Mock(side_effect=lambda chat, **options: (
             [], False, {"peer_reads": receipts.fetch(chat, self.info, window(100), False)}))
         self.history.page("31")
         for start in (88, 76, 64, 52, 40):
@@ -292,13 +292,13 @@ class ReplyReceiptsTest(unittest.TestCase):
         self.assertEqual(receipts.watched["31"][:12], [str(mid) for mid in range(111, 99, -1)])
         self.assertNotIn("51", receipts.watched["31"])
         self.history.page("31")
-        self.history._read.assert_called_once_with("31")
+        self.history._read.assert_called_once_with("31", locale="")
 
         notice = self.U.gateway.resolve_type(READ_PUSH)()
         notice.pairs.add(chatId="31", messageId="100")
         self.adapter._pushes._push(READ_PUSH_CMD, notice.SerializeToString(), None, None)
         self.history.page("31")
-        self.history._read.assert_called_once_with("31")
+        self.history._read.assert_called_once_with("31", locale="")
         self.assertEqual(self.api.call_args.args[1]["pairs"], [{"chatId": "31", "messageId": "100"}])
 
     def test_notice_during_receipt_read_is_refreshed_on_the_next_page(self):

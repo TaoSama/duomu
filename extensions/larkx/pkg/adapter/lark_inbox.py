@@ -2,6 +2,8 @@
 
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import ContextVar
 import logging
 import threading
 import time
@@ -25,6 +27,21 @@ RECALL_READBACK_WAITS = (0, 0.25, 0.5)
 UNCERTAIN_FORWARD = "没有收到转发回执，消息可能已经转发，请到飞书确认"
 EMOJI_KEY_MAX = 256
 READ_POOL = ThreadPoolExecutor(max_workers=8)
+INBOX_LOCALES = {"zh": "zh_CN", "en": "en_US"}
+INBOX_GATEWAY_LOCALE = ContextVar("inbox_gateway_locale", default="")
+
+
+def inbox_locale(lang):
+    return INBOX_LOCALES.get(lang, "") if isinstance(lang, str) else ""
+
+
+@contextmanager
+def gateway_locale(locale):
+    token = INBOX_GATEWAY_LOCALE.set(locale)
+    try:
+        yield
+    finally:
+        INBOX_GATEWAY_LOCALE.reset(token)
 
 
 def raw_id(value):
@@ -168,22 +185,29 @@ class Inbox:
                     self.reads.popitem(last=False)
         return found
 
-    def recent(self, chat, before=""):
+    def recent(self, chat, before="", lang=""):
         adapter = self.adapter
+        locale = inbox_locale(lang)
         require_client(adapter)
         if not raw_id(chat):
-            return {"messages": adapter.history.recent(chat)}
+            return {"messages": adapter.history.recent(chat, locale=locale)}
         if before:
-            messages, history, _ = adapter.history.page(chat, before)
+            with gateway_locale(locale):
+                messages, history, _ = adapter.history.page(chat, before, locale=locale)
             self.enrich_reactions(chat, messages)
             return {"messages": messages, "history": history}
         emojis = READ_POOL.submit(adapter.emojis)
         mru = READ_POOL.submit(self._recent_emoji)
         try:
-            messages, history, topic_mode = adapter.history.page(chat)
+            with gateway_locale(locale):
+                messages, history, topic_mode = adapter.history.page(chat, locale=locale)
             self.enrich_reactions(chat, messages)
-            return {"messages": messages, "history": history,
-                    "lark": self.emoji_catalog(emojis.result(), mru.result(), topic_mode)}
+            result = {"messages": messages, "history": history,
+                      "lark": self.emoji_catalog(emojis.result(), mru.result(), topic_mode)}
+            if history and (name := history.get("chat_name")):
+                result["history"] = {key: value for key, value in history.items() if key != "chat_name"}
+                result["chat"] = {"name": name}
+            return result
         except Exception:
             emojis.cancel()
             mru.cancel()
@@ -300,7 +324,7 @@ class Inbox:
             raise ValueError("飞书话题与所选消息不一致")
         return root, topic, reply
 
-    def comments(self, chat, tid, mid, comment_id=""):
+    def comments(self, chat, tid, mid, comment_id="", *, locale=""):
         root, topic, reply = self.topic(chat, tid, mid)
         history = self.adapter.history
         rows = history.thread_rows(chat, reply, self.adapter.me)
@@ -334,29 +358,42 @@ class Inbox:
             setting = (reply.get("settings") or {}).get(tid) or {}
             rows[root] = history.topic_root(raw, tid, root, topic, setting)
         rows[root]["_comment_boundary"] = history.read_boundary(topic, "r:" + tid, self.adapter.me)
-        messages = history.render_rows(chat, rows.values())
+        messages = history.render_rows(chat, rows.values(), locale=locale)
         self.enrich_reactions(chat, messages)
         return messages
 
     def action(self, params):
-        require_client(self.adapter)
+        client = require_client(self.adapter)
         chat, mid, tid = (params.get(key) or "" for key in ("chat_id", "message_id", "thread_id"))
         action = params.get("action")
         if action == "get_user_profile":
             return self.profile_action.read(chat, mid, params.get("leaders", []), params.get("lang", ""))
         if action == "readers":
             return self.adapter.history.receipts.readers(chat, mid)
+        if action == "read_message":
+            history = self.adapter.history
+            locale = inbox_locale(params.get("lang"))
+            with gateway_locale(locale):
+                raw = self.message(chat, mid)
+                if raw.get("isRemoved") or raw.get("isNoTraceRemoved"):
+                    raise ValueError("该消息不可读取")
+                messages = history.render_rows(chat, [raw], locale=locale)
+            if self.adapter.client is not client or self.adapter.history is not history:
+                raise ValueError("飞书登录账号已变更")
+            return {"messages": messages}
         if action == "recall":
             return self.recall(chat, mid)
         if action == "topic":
-            if not tid and mid:
-                raw = self.message(chat, mid)
-                tid = raw_id(raw.get("threadId"))
-                if not tid:
-                    raise ValueError("这条消息还没有可打开的话题")
-            comment_id = params.get("comment_id") or ""
-            return {"messages": self._cached(("comments", chat, tid, mid, comment_id),
-                                             lambda: self.comments(chat, tid, mid, comment_id))}
+            locale = inbox_locale(params.get("lang"))
+            with gateway_locale(locale):
+                if not tid and mid:
+                    raw = self.message(chat, mid)
+                    tid = raw_id(raw.get("threadId"))
+                    if not tid:
+                        raise ValueError("这条消息还没有可打开的话题")
+                comment_id = params.get("comment_id") or ""
+                return {"messages": self._cached(("comments", chat, tid, mid, comment_id, locale),
+                                                 lambda: self.comments(chat, tid, mid, comment_id, locale=locale))}
         if action == "reaction":
             self.message(chat, mid)
             try:

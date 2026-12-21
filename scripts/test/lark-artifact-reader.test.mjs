@@ -328,9 +328,11 @@ test("closing a parent tab releases embedded payloads without deleting an open c
 });
 
 test("embedded child from a message returns to the message parent key", async () => {
-  const store = C.createStore({ request: async () => docResponse() });
+  const requests = [];
+  const store = C.createStore({ request: async (body) => { requests.push(body); return docResponse(); } });
   const url = "https://team.feishu.cn/docx/doc1#embed-one";
-  await store.openMessage({ conv: "larkx:c", messageId: "m1", url });
+  await store.openMessage({ conv: "larkx:c", messageId: "m1", url, lang: "en" });
+  assert.equal(requests[0].lang, "en");
   const parentKey = C.messageTabKey("larkx:c", "m1", url);
   const childKey = C.childTabKey(docResponse().embedded_sheets[0]);
   const child = store.openChild(childKey);

@@ -1,20 +1,26 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
-import { readAppSource } from "./app-source.cjs";
+import { readAppFiles, readAppSource } from "./app-source.cjs";
 
 test("opening a document replaces an in-flight preview with the explicit read request", async () => {
-  const app = readAppSource();
-  const code = app.slice(app.indexOf("  let inboxLoading = null;"), app.indexOf("  async function setConv("));
+  const { source } = readAppFiles().find(({ name }) => name === "app-inbox-history.js");
   const requests = [], id = "larkx:doc:sample";
   const ctx = {
     inboxCur: id, inboxDetail: null, inboxPreview: null, inboxOlder: null, inboxDetails: new Map(),
     INBOX_DETAIL_TTL_MS: 100, INBOX_DETAIL_CACHE_SIZE: 10,
-    duomuInboxHistory: { applyReceipts: (rows) => rows },
-    refreshInboxUnread() {}, resolveInboxUnread() {}, inboxLark: { async refreshTopic() {} },
+    inboxLark: { async refreshTopic() {} },
     api: (path, opts) => new Promise((resolve) => requests.push({ path, opts, resolve })),
   };
-  const load = vm.runInNewContext(code + "\nloadConv", ctx);
+  vm.runInNewContext(source, {
+    duomuInboxHistory: { applyReceipts: (rows) => rows },
+    duomuApp: { register(module) {
+      const bindings = module(ctx);
+      Object.defineProperties(ctx, Object.getOwnPropertyDescriptors(bindings.next().value));
+      bindings.next();
+    } },
+  });
+  const load = ctx.loadConv;
   const preview = load();
   const opened = load(false, true);
   assert.deepEqual(requests.map(({ path, opts }) => [path.split("?")[0], opts?.method || "GET"]),

@@ -321,16 +321,19 @@
         focusInput();
       }
     }
+    const topicLang = () => globalThis.DuomuI18n?.getLang?.() ?? "zh";
     async function refreshTopic(notify = false) {
       if (!topic || !isCurrent()) return;
-      if (topicRequest?.topic === topic) return topicRequest.promise;
+      const lang = topicLang();
+      if (topicRequest?.topic === topic && topicRequest.lang === lang) return topicRequest.promise;
       const query = topic, id = convID;
-      const request = { topic: query };
+      const request = { topic: query, lang };
       topicRequest = request;
-      request.promise = hooks.action({ id, action: "topic", thread_id: query.root.thread_id, message_id: query.root.id,
+      const active = () => topicRequest === request && topic === query && isCurrent() && topicLang() === lang;
+      request.promise = hooks.action({ id, action: "topic", lang, thread_id: query.root.thread_id, message_id: query.root.id,
         ...(query.commentID && { comment_id: query.commentID }) })
-        .then((res) => { if (topicRequest === request && topic === query && isCurrent()) query.msgs = res.msgs || []; })
-        .catch((err) => { if (notify && topicRequest === request && topic === query && isCurrent()) hooks.toast(err.message, "attn"); })
+        .then((res) => { if (active()) query.msgs = res.msgs || []; })
+        .catch((err) => { if (notify && active()) hooks.toast(err.message, "attn"); })
         .finally(() => { if (topicRequest === request) topicRequest = null; });
       return request.promise;
     }
@@ -357,11 +360,16 @@
       if (!isCurrent() || !getDetail().lark || !active()) return false;
       const matches = (m) => isRoot(m) && rawID(m) === rootID;
       const known = getDetail().msgs?.find(matches);
-      const res = await hooks.action({
-        id: convID, action: "topic", message_id: rootID,
-        ...(target ? { thread_id: target.thread_id, comment_id: target.message_id } : known && { thread_id: known.thread_id }),
-      });
-      if (!isCurrent() || !active()) return false;
+      const id = convID;
+      let res, lang;
+      do {
+        lang = topicLang();
+        res = await hooks.action({
+          id, action: "topic", lang, message_id: rootID,
+          ...(target ? { thread_id: target.thread_id, comment_id: target.message_id } : known && { thread_id: known.thread_id }),
+        });
+        if (id !== convID || !isCurrent() || !active()) return false;
+      } while (lang !== topicLang());
       const msgs = res.msgs || [];
       const found = msgs.find(matches);
       if (!found) return false;

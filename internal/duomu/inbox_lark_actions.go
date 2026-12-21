@@ -148,6 +148,7 @@ func (s *Server) inboxLarkAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Action == "topic" {
+		w.Header().Set("Cache-Control", "no-store")
 		msgs := mergeInboxRecent(c, []InboxMsg{}, res.Messages, nil, s.ext.footer())
 		var commentBoundary *extproto.InboxReadBoundary
 		for _, row := range msgs {
@@ -168,7 +169,7 @@ func (s *Server) inboxLarkAction(w http.ResponseWriter, r *http.Request) {
 }
 
 func validLarkInboxAction(req extproto.InboxLarkActionRequest) bool {
-	if len(req.Leaders) != 0 || req.Lang != "" {
+	if len(req.Leaders) != 0 || !validInboxLanguage(req.Lang) || req.Lang != "" && req.Action != "topic" {
 		return false
 	}
 	if req.ThreadID != "" && !larkInboxID.MatchString(req.ThreadID) {

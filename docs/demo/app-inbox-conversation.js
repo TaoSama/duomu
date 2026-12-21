@@ -44,10 +44,15 @@ duomuApp.register(function* (shared) {
       const cached = shared.inboxDetails.get(id), previous = cached?.detail.conv;
       // Both endpoints expose the same conversation fields. Use the entire
       // list row so optional fields that disappeared cannot survive a reopen.
+      // Keep a name localized by Feishu while the source list name matches.
+      const localizedName = cached?.detail.inboxLang && cached.sourceName === prevConv?.name && previous.name !== prevConv?.name ? previous.name : "";
+      const currentConv = localizedName || previous?.read_topics
+        ? { ...prevConv, ...(localizedName && { name: localizedName }), ...(previous.read_topics && { read_topics: previous.read_topics }) }
+        : prevConv;
       shared.inboxDetail = previous && cached.until > Date.now() && prevConv && !hadUnread &&
         previous.last_at === prevConv.last_at && previous.preview === prevConv.preview &&
         !!previous.on === !!prevConv.on && !!previous.owner === !!prevConv.owner
-        ? { ...cached.detail, conv: previous.read_topics ? { ...prevConv, read_topics: previous.read_topics } : prevConv } : null;
+        ? { ...cached.detail, conv: currentConv } : null;
       shared.inboxPreview = !shared.inboxDetail && prevConv ? { conv: prevConv } : null;
       inboxDraftSeq++;
       shared.inboxInput = "";
