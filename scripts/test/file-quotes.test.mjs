@@ -15,6 +15,14 @@ const { fileKey, format, renderSent, version } = context.window.duomuFileQuotes;
 
 const { matchHTML } = context.window.duomuHTMLSelection;
 
+test("sent chat quote previews clip lines beyond the two-line clamp", () => {
+  const css = readFileSync(new URL("../../web/app-chat-quotes.css", import.meta.url), "utf8");
+  const rule = css.match(/\.thread \.msg\.user \.qs \.chat-quote-sent \.q-t\s*\{([^}]*)\}/)?.[1];
+  assert.ok(rule, "sent chat quote preview has its own rule");
+  assert.match(rule, /-webkit-line-clamp:\s*2;/);
+  assert.match(rule, /(?:^|\n)\s*overflow:\s*hidden;/, "extra lines must be clipped before the remark");
+});
+
 const quote = { node: "devbox", machine: "devbox", path: "~/project/notes.md", text: "line 9\n\n附件：\n<script>", a: 9, b: 12,
   version: "3f9a1c2", at: "2026-11-29T04:41:00Z", note: "核对统计口径" };
 
