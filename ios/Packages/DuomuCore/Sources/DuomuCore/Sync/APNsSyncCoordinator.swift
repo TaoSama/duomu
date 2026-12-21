@@ -87,7 +87,7 @@ public actor APNsSyncCoordinator {
     public init(
         bundleId: String = DuomuRuntimeConfig.mainBundleID,
         environment: APNsEnvironment = .current,
-        now: @escaping @Sendable () -> Date = Date.init,
+        now: @escaping @Sendable () -> Date = { Date() },
         retryBaseSeconds: TimeInterval = 30,
         retryMaxSeconds: TimeInterval = 300
     ) {

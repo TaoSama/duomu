@@ -83,15 +83,21 @@ public struct RestoredDashboardState: Equatable, Sendable {
 }
 
 public enum DashboardCacheRestore {
-    /// Baseline pre-fix behavior: does not verify deviceId or clear demo slices.
+    /// Restores a cached dashboard snapshot only when origin, deviceId, and demo-mode flags
+    /// all match `targetScope`. Otherwise returns an empty state so demo or previous-device
+    /// slices can never leak into a newly active Hub session.
     public static func restore(
         cached: SharedDashboardSnapshot?,
         targetScope: DashboardSnapshotScope
     ) -> RestoredDashboardState {
-        guard let cached, cached.origin == targetScope.origin else {
+        guard let cached, cached.matchesScope(targetScope) else {
             return RestoredDashboardState(dashboard: Dashboard(), lastSyncAt: nil, scope: nil)
         }
-        return RestoredDashboardState(dashboard: cached.dashboard, lastSyncAt: cached.savedAt, scope: targetScope)
+        return RestoredDashboardState(
+            dashboard: cached.dashboard,
+            lastSyncAt: cached.savedAt,
+            scope: targetScope
+        )
     }
 }
 
@@ -100,6 +106,8 @@ public enum DashboardCacheRestore {
 /// `/api/inbox`, or `/api/super/timers` from wiping Live Activity counts to zero or falsifying
 /// freshness timestamps.
 public enum DashboardFeedMerger {
+    /// Merges partial feed updates ONLY when `previousScope == targetScope`. Any scope mismatch
+    /// (for example demo -> real Hub, or repaired device ID) discards `previous` completely.
     public static func mergeScoped(
         previous: Dashboard?,
         previousScope: DashboardSnapshotScope?,
@@ -107,7 +115,9 @@ public enum DashboardFeedMerger {
         targetScope: DashboardSnapshotScope,
         selection: DashboardFeedSelection
     ) -> Dashboard {
-        // Baseline pre-fix behavior: ignores scope mismatch for RED test verification.
+        guard let previous, previousScope == targetScope else {
+            return fetched
+        }
         return merge(previous: previous, fetched: fetched, selection: selection)
     }
 

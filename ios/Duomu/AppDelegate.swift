@@ -5,18 +5,21 @@ import DuomuCore
 extension Notification.Name {
     static let duomuDidReceiveAPNsDeviceToken = Notification.Name("duomu.apns.deviceToken")
     static let duomuDidReceiveRemoteRoute = Notification.Name("duomu.apns.route")
-    static let duomuDidReceiveRemoteRefresh = Notification.Name("duomu.apns.refresh")
 }
 
 /// Coordinates UIApplicationDelegate callbacks with `AppState` so early device tokens are
-/// never lost before observers attach and silent-push background wakeups wait for sync +
-/// Live Activity updates before invoking iOS's `fetchCompletionHandler`.
+/// never lost before observers attach and silent-push background wakeups measure their budget
+/// from notification receipt and wait only for core snapshot + Live Activity publication.
 @MainActor
 final class AppDelegateBridge {
+    typealias RemoteRefreshHandler = (SilentPushRefreshBudget) async -> UIBackgroundFetchResult
+
     static let shared = AppDelegateBridge()
 
     private(set) var latestDeviceTokenHex: String?
-    var remoteRefreshHandler: (() async -> UIBackgroundFetchResult)?
+    private(set) var remoteRefreshHandler: RemoteRefreshHandler?
+    private var handlerWaiters: [UInt64: CheckedContinuation<RemoteRefreshHandler?, Never>] = [:]
+    private var nextWaiterID: UInt64 = 0
 
     private init() {}
 
@@ -25,37 +28,40 @@ final class AppDelegateBridge {
         guard !normalized.isEmpty else { return }
         latestDeviceTokenHex = normalized
     }
-}
 
-private final class OnceFetchCompletion: @unchecked Sendable {
-    private let lock = NSLock()
-    private var completed = false
-    private let handler: (UIBackgroundFetchResult) -> Void
-
-    init(_ handler: @escaping (UIBackgroundFetchResult) -> Void) {
-        self.handler = handler
+    func installRemoteRefreshHandler(_ handler: @escaping RemoteRefreshHandler) {
+        remoteRefreshHandler = handler
+        let waiters = handlerWaiters
+        handlerWaiters.removeAll()
+        for continuation in waiters.values {
+            continuation.resume(returning: handler)
+        }
     }
 
-    func finish(_ result: UIBackgroundFetchResult) {
-        let shouldRun = lock.withLock { () -> Bool in
-            guard !completed else { return false }
-            completed = true
-            return true
+    func waitForRemoteRefreshHandler(budget: SilentPushRefreshBudget) async -> RemoteRefreshHandler? {
+        if let handler = remoteRefreshHandler {
+            return handler
         }
-        guard shouldRun else { return }
-        if Thread.isMainThread {
-            handler(result)
-        } else {
-            DispatchQueue.main.async { [handler] in
-                handler(result)
+        let maxWait = min(budget.remainingSeconds(), 3.0)
+        guard maxWait > 0.05 else { return nil }
+        return await withCheckedContinuation { continuation in
+            nextWaiterID &+= 1
+            let id = nextWaiterID
+            handlerWaiters[id] = continuation
+            Task { @MainActor [weak self] in
+                do {
+                    try await Task.sleep(for: .seconds(maxWait))
+                } catch {
+                    return
+                }
+                guard let self, let pending = self.handlerWaiters.removeValue(forKey: id) else { return }
+                pending.resume(returning: self.remoteRefreshHandler)
             }
         }
     }
 }
 
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
-    private static let silentPushWatchdogSeconds: TimeInterval = 25
-
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
@@ -92,21 +98,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         didReceiveRemoteNotification userInfo: [AnyHashable: Any],
         fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
     ) {
-        let once = OnceFetchCompletion(completionHandler)
+        let budget = SilentPushRefreshBudget()
         Task { @MainActor in
-            guard let handler = AppDelegateBridge.shared.remoteRefreshHandler else {
-                NotificationCenter.default.post(name: .duomuDidReceiveRemoteRefresh, object: nil, userInfo: userInfo)
-                once.finish(.noData)
+            guard let handler = await AppDelegateBridge.shared.waitForRemoteRefreshHandler(budget: budget) else {
+                completionHandler(budget.remainingSeconds() > 0 ? .noData : .failed)
                 return
             }
-
-            let watchdog = Task {
-                try? await Task.sleep(nanoseconds: UInt64(Self.silentPushWatchdogSeconds * 1_000_000_000))
-                once.finish(.failed)
-            }
-            let result = await handler()
-            watchdog.cancel()
-            once.finish(result)
+            completionHandler(await handler(budget))
         }
     }
 

@@ -21,10 +21,12 @@ final class LiveActivityManager: ObservableObject {
     @Published private(set) var areActivitiesEnabled: Bool = false
 
     private let lifetimeStore = LiveActivityLifetimeStore()
+    private var tokenHandoff = LiveActivityTokenHandoff()
     private var pushToStartTask: Task<Void, Never>?
     private var activityUpdatesTask: Task<Void, Never>?
     private var activityObservationTasks: [String: (tokenTask: Task<Void, Never>, stateTask: Task<Void, Never>)] = [:]
     private var endingActivityIDs: Set<String> = []
+    private var reconciliationRevision = 0
 
     var onPushToStartToken: ((String) -> Void)?
     var onActivityUpdateToken: ((String?, String?) -> Void)?
@@ -41,6 +43,14 @@ final class LiveActivityManager: ObservableObject {
             entry.tokenTask.cancel()
             entry.stateTask.cancel()
         }
+    }
+
+    /// Sets the active paired Hub `(origin, deviceId)` scope used to gate Live Activity push
+    /// token publication so explicit old-Hub orphans or duplicates can never overwrite Hub's
+    /// registered `activity_update_token`. Pass `(nil, nil)` when unpaired or in demo mode.
+    func setActiveScope(origin: String?, deviceId: String?) {
+        reconciliationRevision += 1
+        tokenHandoff.setActiveScope(origin: origin, deviceId: deviceId)
     }
 
     func refreshAuthorizationStatus() {
@@ -76,19 +86,20 @@ final class LiveActivityManager: ObservableObject {
             }
         }
 
-        // Observe all existing ALIVE activities immediately (skipping already-ended/dismissed ones),
-        // or confirm none exist so Hub clears any stale update token from a previous process.
+        // Observe all existing ALIVE activities (skipping already-ended/dismissed ones),
+        // while delegating token publication exclusively through `tokenHandoff` so explicit
+        // old-Hub orphans or duplicates never overwrite the active Hub's update token.
         let aliveActivities = Activity<DuomuActivityAttributes>.activities.filter {
             Self.lifecycleState($0.activityState).isAlive
         }
         let now = Date()
+        lifetimeStore.observeWallClock(now)
+        let aliveSnapshots = aliveActivities.map { Self.snapshot($0) }
         for existing in aliveActivities {
             lifetimeStore.recordAdoptedIfMissing(id: existing.id, at: now)
-            observeActivity(existing)
+            observeActivity(existing, emitCurrentToken: false)
         }
-        if aliveActivities.isEmpty {
-            onConfirmedNoActiveActivity?()
-        }
+        applyTokenDirective(tokenHandoff.handleDiscoveredActivities(aliveSnapshots))
 
         // Continuously observe newly created activities, including remote APNs push-to-start wakeups.
         activityUpdatesTask?.cancel()
@@ -99,7 +110,7 @@ final class LiveActivityManager: ObservableObject {
                     guard let self else { return }
                     if Self.lifecycleState(activity.activityState).isAlive {
                         self.lifetimeStore.recordAdoptedIfMissing(id: activity.id, at: Date())
-                        self.observeActivity(activity)
+                        self.observeActivity(activity, emitCurrentToken: true)
                     }
                 }
             }
@@ -118,6 +129,10 @@ final class LiveActivityManager: ObservableObject {
         allowStartingNew: Bool
     ) async {
         #if canImport(ActivityKit) && os(iOS)
+        guard !Task.isCancelled else { return }
+        reconciliationRevision += 1
+        let revision = reconciliationRevision
+        defer { refreshAuthorizationStatus() }
         refreshAuthorizationStatus()
         guard areActivitiesEnabled, liveEnabled else {
             await endAll(immediate: true, notifyIfAlreadyEmpty: false)
@@ -125,6 +140,7 @@ final class LiveActivityManager: ObservableObject {
         }
 
         let now = Date()
+        lifetimeStore.observeWallClock(now)
         let plan = LiveNoticePolicy.plan(
             dashboard: dashboard,
             liveEnabled: liveEnabled,
@@ -140,15 +156,7 @@ final class LiveActivityManager: ObservableObject {
 
         let allActivities = Activity<DuomuActivityAttributes>.activities
         let byId = Dictionary(uniqueKeysWithValues: allActivities.map { ($0.id, $0) })
-        let snapshots = allActivities.map { activity in
-            LiveActivitySnapshot(
-                id: activity.id,
-                hubOrigin: activity.attributes.hubOrigin,
-                deviceId: activity.attributes.deviceId,
-                state: Self.lifecycleState(activity.activityState),
-                hasPushToken: activity.pushToken != nil
-            )
-        }
+        let snapshots = allActivities.map { Self.snapshot($0) }
 
         let reconcilePlan = LiveActivityReconciliation.plan(
             activities: snapshots,
@@ -159,6 +167,7 @@ final class LiveActivityManager: ObservableObject {
             canWithdrawPrimary: plan.canWithdrawPrimary,
             allowStartingNew: allowStartingNew,
             startedAtByID: lifetimeStore.allStartedAt(),
+            untrustedAgeIDs: lifetimeStore.allUntrustedAgeIDs(),
             now: now
         )
 
@@ -167,65 +176,60 @@ final class LiveActivityManager: ObservableObject {
             lifetimeStore.remove(id: terminalId)
         }
 
-        let idsToEndNow = reconcilePlan.orphanIDsToEnd + reconcilePlan.duplicateIDsToEnd
-        if !idsToEndNow.isEmpty {
-            let endSet = Set(idsToEndNow)
-            endingActivityIDs.formUnion(endSet)
-            defer { endingActivityIDs.subtract(endSet) }
-            for id in idsToEndNow {
-                stopObservingActivity(id: id)
-                lifetimeStore.remove(id: id)
-                if let activity = byId[id] {
-                    await activity.end(nil, dismissalPolicy: .immediate)
-                }
-            }
-        }
+        let idsToEnd = Set(reconcilePlan.orphanIDsToEnd + reconcilePlan.duplicateIDsToEnd)
+        await endActivities(ids: idsToEnd)
+        guard revision == reconciliationRevision, !Task.isCancelled else { return }
 
         let content = contentState.map { ActivityContent(state: $0, staleDate: $0.staleDate) }
+        var keptPrimarySnapshot: LiveActivitySnapshot?
+        var startOutcome: LiveActivityStartOutcome?
+
         switch reconcilePlan.primaryAction {
         case .none:
-            refreshAuthorizationStatus()
-            if reconcilePlan.shouldConfirmNoActiveActivity && !isActivityActive {
-                onConfirmedNoActiveActivity?()
+            let remainingMatching = currentAliveActivities().map { Self.snapshot($0) }.filter {
+                LiveActivityReconciliation.matchesScope(
+                    hubOrigin: $0.hubOrigin,
+                    deviceId: $0.deviceId,
+                    expectedOrigin: origin,
+                    expectedDeviceId: deviceId
+                )
             }
+            keptPrimarySnapshot = LiveActivityReconciliation.rankAliveActivities(
+                remainingMatching,
+                expectedOrigin: origin,
+                expectedDeviceId: deviceId
+            ).first
 
         case .update(let id):
-            guard let content, let current = byId[id] else {
-                refreshAuthorizationStatus()
-                return
+            if let content, let current = byId[id], Self.lifecycleState(current.activityState).isAlive {
+                lifetimeStore.recordAdoptedIfMissing(id: id, at: now)
+                await current.update(content)
+                guard revision == reconciliationRevision, !Task.isCancelled else { return }
+                observeActivity(current, emitCurrentToken: false)
+                keptPrimarySnapshot = Self.snapshot(current)
             }
-            lifetimeStore.recordAdoptedIfMissing(id: current.id, at: now)
-            await current.update(content)
-            observeActivity(current)
-            refreshAuthorizationStatus()
 
         case .recreate(let endingId):
-            guard let content else {
-                refreshAuthorizationStatus()
-                return
-            }
-            endingActivityIDs.insert(endingId)
-            stopObservingActivity(id: endingId)
-            lifetimeStore.remove(id: endingId)
-            if let current = byId[endingId] {
-                await current.end(content, dismissalPolicy: .immediate)
-            }
-            endingActivityIDs.remove(endingId)
-            let started = await startNewActivity(origin: origin, deviceId: deviceId, content: content, now: now)
-            if !started {
-                refreshAuthorizationStatus()
-                if !isActivityActive {
-                    onConfirmedNoActiveActivity?()
-                }
+            if let content {
+                await endActivities(ids: [endingId])
+                guard revision == reconciliationRevision, !Task.isCancelled else { return }
+                startOutcome = startNewActivity(origin: origin, deviceId: deviceId, content: content, now: now)
             }
 
         case .startNew:
-            guard let content else {
-                refreshAuthorizationStatus()
-                return
+            if let content {
+                startOutcome = startNewActivity(origin: origin, deviceId: deviceId, content: content, now: now)
             }
-            _ = await startNewActivity(origin: origin, deviceId: deviceId, content: content, now: now)
         }
+
+        let tokenDirective = tokenHandoff.applyReconcileOutcome(
+            origin: origin,
+            deviceId: deviceId,
+            plan: reconcilePlan,
+            keptPrimary: keptPrimarySnapshot,
+            startOutcome: startOutcome
+        )
+        applyTokenDirective(tokenDirective)
         #endif
     }
 
@@ -244,6 +248,7 @@ final class LiveActivityManager: ObservableObject {
     /// and observers untouched.
     func endActivities(ids: Set<String>, immediate: Bool = true, notifyIfEmpty: Bool = false) async {
         #if canImport(ActivityKit) && os(iOS)
+        let ids = ids.subtracting(endingActivityIDs)
         guard !ids.isEmpty else { return }
         endingActivityIDs.formUnion(ids)
         defer { endingActivityIDs.subtract(ids) }
@@ -255,28 +260,25 @@ final class LiveActivityManager: ObservableObject {
             await activity.end(nil, dismissalPolicy: immediate ? .immediate : .default)
         }
         refreshAuthorizationStatus()
-        if !isActivityActive && notifyIfEmpty {
-            onConfirmedNoActiveActivity?()
+        if !isActivityActive {
+            tokenHandoff.resetAfterEndAll()
+            if notifyIfEmpty {
+                onConfirmedNoActiveActivity?()
+            }
         }
         #endif
     }
 
     func endAll(immediate: Bool = true, notifyIfAlreadyEmpty: Bool = false) async {
         #if canImport(ActivityKit) && os(iOS)
-        let allActivities = Activity<DuomuActivityAttributes>.activities
-        let hadActivities = !allActivities.isEmpty || !activityObservationTasks.isEmpty
-        let allIDs = Set(allActivities.map(\.id))
-        endingActivityIDs.formUnion(allIDs)
-        defer { endingActivityIDs.subtract(allIDs) }
-        for id in Array(activityObservationTasks.keys) {
-            stopObservingActivity(id: id)
-        }
-        for activity in allActivities {
-            await activity.end(nil, dismissalPolicy: immediate ? .immediate : .default)
-        }
+        reconciliationRevision += 1
+        let revision = reconciliationRevision
+        let ids = currentActivityIDs().union(activityObservationTasks.keys)
+        await endActivities(ids: ids, immediate: immediate)
+        guard revision == reconciliationRevision, !isActivityActive else { return }
         lifetimeStore.clear()
-        isActivityActive = false
-        if hadActivities || notifyIfAlreadyEmpty {
+        tokenHandoff.resetAfterEndAll()
+        if !ids.isEmpty || notifyIfAlreadyEmpty {
             onConfirmedNoActiveActivity?()
         }
         #endif
@@ -300,13 +302,40 @@ final class LiveActivityManager: ObservableObject {
         }
     }
 
-    @discardableResult
+    private func currentAliveActivities() -> [Activity<DuomuActivityAttributes>] {
+        Activity<DuomuActivityAttributes>.activities.filter {
+            !endingActivityIDs.contains($0.id) && Self.lifecycleState($0.activityState).isAlive
+        }
+    }
+
+    private static func snapshot(_ activity: Activity<DuomuActivityAttributes>) -> LiveActivitySnapshot {
+        LiveActivitySnapshot(
+            id: activity.id,
+            hubOrigin: activity.attributes.hubOrigin,
+            deviceId: activity.attributes.deviceId,
+            state: lifecycleState(activity.activityState),
+            hasPushToken: activity.pushToken != nil,
+            pushTokenHex: activity.pushToken?.hexTokenString
+        )
+    }
+
+    private func applyTokenDirective(_ directive: LiveActivityTokenDirective) {
+        switch directive {
+        case .register(let activityId, let tokenHex):
+            onActivityUpdateToken?(tokenHex, activityId)
+        case .clearOnHub:
+            onConfirmedNoActiveActivity?()
+        case .noChange:
+            break
+        }
+    }
+
     private func startNewActivity(
         origin: String,
         deviceId: String,
         content: ActivityContent<DuomuLiveContentState>,
         now: Date
-    ) async -> Bool {
+    ) -> LiveActivityStartOutcome {
         let attributes = DuomuActivityAttributes(source: "duomu", hubOrigin: origin, deviceId: deviceId)
         do {
             let activity = try Activity.request(
@@ -316,11 +345,15 @@ final class LiveActivityManager: ObservableObject {
             )
             lifetimeStore.recordStarted(id: activity.id, at: now)
             isActivityActive = true
-            observeActivity(activity)
-            return true
+            observeActivity(activity, emitCurrentToken: false)
+            return .startedWithPushToken(
+                activityId: activity.id,
+                initialTokenHex: activity.pushToken?.hexTokenString
+            )
         } catch {
             // Fall back to local-only Live Activity when APNs push entitlement is unavailable
-            // (for example on iOS Simulator or unsigned local builds).
+            // (for example on iOS Simulator or unsigned local builds). The caller explicitly
+            // clears any stale Hub `activity_update_token` because `pushType: nil` never emits one.
             do {
                 let activity = try Activity.request(
                     attributes: attributes,
@@ -329,30 +362,32 @@ final class LiveActivityManager: ObservableObject {
                 )
                 lifetimeStore.recordStarted(id: activity.id, at: now)
                 isActivityActive = true
-                observeActivity(activity)
-                return true
+                observeActivity(activity, emitCurrentToken: false)
+                return .startedLocalOnly(activityId: activity.id)
             } catch {
                 refreshAuthorizationStatus()
-                return false
+                return .failed
             }
         }
     }
 
-    private func observeActivity(_ activity: Activity<DuomuActivityAttributes>) {
+    private func observeActivity(_ activity: Activity<DuomuActivityAttributes>, emitCurrentToken: Bool) {
         let actId = activity.id
-        guard activityObservationTasks[actId] == nil else { return }
+        guard activityObservationTasks[actId] == nil, !endingActivityIDs.contains(actId),
+              Self.lifecycleState(activity.activityState).isAlive else { return }
 
         let tokenTask = Task { [weak self] in
-            if let existing = activity.pushToken {
+            if emitCurrentToken, let existing = activity.pushToken {
+                let hex = existing.hexTokenString
                 await MainActor.run {
-                    self?.onActivityUpdateToken?(existing.hexTokenString, actId)
+                    self?.handleActivityTokenUpdate(activityId: actId, tokenHex: hex)
                 }
             }
             for await tokenData in activity.pushTokenUpdates {
                 if Task.isCancelled { break }
                 let hex = tokenData.hexTokenString
                 await MainActor.run {
-                    self?.onActivityUpdateToken?(hex, actId)
+                    self?.handleActivityTokenUpdate(activityId: actId, tokenHex: hex)
                 }
             }
         }
@@ -370,6 +405,19 @@ final class LiveActivityManager: ObservableObject {
         refreshAuthorizationStatus()
     }
 
+    private func handleActivityTokenUpdate(activityId: String, tokenHex: String) {
+        let allAlive = currentAliveActivities()
+        guard let target = allAlive.first(where: { $0.id == activityId }) else { return }
+        let snapshots = allAlive.map { Self.snapshot($0) }
+        let targetSnapshot = Self.snapshot(target)
+        let directive = tokenHandoff.handleTokenUpdate(
+            activity: targetSnapshot,
+            tokenHex: tokenHex,
+            allAliveActivities: snapshots
+        )
+        applyTokenDirective(directive)
+    }
+
     private func handleActivityStateChange(activityId: String, state: ActivityState) {
         switch state {
         case .active, .stale, .pending:
@@ -378,14 +426,18 @@ final class LiveActivityManager: ObservableObject {
             stopObservingActivity(id: activityId)
             lifetimeStore.remove(id: activityId)
             refreshAuthorizationStatus()
-            if let remaining = Activity<DuomuActivityAttributes>.activities.first(where: { Self.lifecycleState($0.activityState).isAlive }) {
-                observeActivity(remaining)
-                if let token = remaining.pushToken {
-                    onActivityUpdateToken?(token.hexTokenString, remaining.id)
-                }
-            } else if !endingActivityIDs.contains(activityId) {
-                onConfirmedNoActiveActivity?()
+            let remainingAlive = currentAliveActivities()
+            let remainingSnapshots = remainingAlive.map { Self.snapshot($0) }
+            let directive = tokenHandoff.handleActivityEnded(
+                activityId: activityId,
+                remainingAlive: remainingSnapshots,
+                isExplicitlyEnding: endingActivityIDs.contains(activityId)
+            )
+            if case .register(let nextId, _) = directive,
+               let nextActivity = remainingAlive.first(where: { $0.id == nextId }) {
+                observeActivity(nextActivity, emitCurrentToken: false)
             }
+            applyTokenDirective(directive)
         @unknown default:
             refreshAuthorizationStatus()
         }

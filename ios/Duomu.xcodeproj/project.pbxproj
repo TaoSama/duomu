@@ -8,6 +8,9 @@
 
 /* Begin PBXBuildFile section */
 		625657FDA221ECDC373E17AE /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC52A43ED6F16E15A250ECF2 /* AppDelegate.swift */; };
+		6F8308E89B9B863F716C4DB4 /* AppState+Decisions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BE3161B4DD96BA85A3C3301 /* AppState+Decisions.swift */; };
+		D3DBD1B785C43B832E9F637F /* AppState+Session.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEBD36ED12857E58B491199D /* AppState+Session.swift */; };
+		DAD68B625684B9075383B63D /* AppState+Sync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B637C77477865126988F424 /* AppState+Sync.swift */; };
 		F4EC6C9268AD964411EDAB12 /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E5B10A3955DE530307221DD /* AppState.swift */; };
 		8356229BB617C1A4A7802A63 /* DuomuComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31334F0A72FCA6ED9EC6BA3F /* DuomuComponents.swift */; };
 		5D8EB2F7BC706A5E1491D8A4 /* DuomuApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F6A3D4C5BEB2E544AB9C6F2 /* DuomuApp.swift */; };
@@ -68,6 +71,9 @@
 
 /* Begin PBXFileReference section */
 		CC52A43ED6F16E15A250ECF2 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AppDelegate.swift; path = Duomu/AppDelegate.swift; sourceTree = SOURCE_ROOT; };
+		0BE3161B4DD96BA85A3C3301 /* AppState+Decisions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AppState+Decisions.swift"; path = "Duomu/AppState+Decisions.swift"; sourceTree = SOURCE_ROOT; };
+		DEBD36ED12857E58B491199D /* AppState+Session.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AppState+Session.swift"; path = "Duomu/AppState+Session.swift"; sourceTree = SOURCE_ROOT; };
+		8B637C77477865126988F424 /* AppState+Sync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AppState+Sync.swift"; path = "Duomu/AppState+Sync.swift"; sourceTree = SOURCE_ROOT; };
 		5E5B10A3955DE530307221DD /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AppState.swift; path = Duomu/AppState.swift; sourceTree = SOURCE_ROOT; };
 		31334F0A72FCA6ED9EC6BA3F /* DuomuComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DuomuComponents.swift; path = Duomu/Components/DuomuComponents.swift; sourceTree = SOURCE_ROOT; };
 		5F6A3D4C5BEB2E544AB9C6F2 /* DuomuApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DuomuApp.swift; path = Duomu/DuomuApp.swift; sourceTree = SOURCE_ROOT; };
@@ -151,6 +157,9 @@
 			isa = PBXGroup;
 			children = (
 				CC52A43ED6F16E15A250ECF2 /* AppDelegate.swift */,
+				0BE3161B4DD96BA85A3C3301 /* AppState+Decisions.swift */,
+				DEBD36ED12857E58B491199D /* AppState+Session.swift */,
+				8B637C77477865126988F424 /* AppState+Sync.swift */,
 				5E5B10A3955DE530307221DD /* AppState.swift */,
 				31334F0A72FCA6ED9EC6BA3F /* DuomuComponents.swift */,
 				5F6A3D4C5BEB2E544AB9C6F2 /* DuomuApp.swift */,
@@ -309,6 +318,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				625657FDA221ECDC373E17AE /* AppDelegate.swift */,
+				6F8308E89B9B863F716C4DB4 /* AppState+Decisions.swift */,
+				D3DBD1B785C43B832E9F637F /* AppState+Session.swift */,
+				DAD68B625684B9075383B63D /* AppState+Sync.swift */,
 				F4EC6C9268AD964411EDAB12 /* AppState.swift */,
 				8356229BB617C1A4A7802A63 /* DuomuComponents.swift */,
 				5D8EB2F7BC706A5E1491D8A4 /* DuomuApp.swift */,

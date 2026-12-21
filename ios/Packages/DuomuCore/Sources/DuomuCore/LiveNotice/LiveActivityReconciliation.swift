@@ -68,8 +68,17 @@ public enum LiveActivityTokenDirective: Equatable, Sendable {
     case noChange
 }
 
-/// Token handoff coordinator separating Live Activity token publication from ActivityKit observers.
-/// (Baseline pre-fix behavior mirrored here for RED regression testing.)
+/// Scope-guarded token handoff coordinator for Duomu Live Activities.
+///
+/// Guarantees:
+/// - Only the authoritative primary activity matching the active Hub `(origin, deviceId)` scope
+///   can publish its `activity_update_token` to Hub. Explicit old-Hub orphans and duplicates
+///   can never overwrite Hub's registered update token.
+/// - After ending orphans/duplicates while retaining a primary activity, re-publishes the kept
+///   primary's push token so Hub converges even if the token did not rotate.
+/// - Whenever zero push-capable primary activity remains (idle withdrawal, failed `.startNew` or
+///   `.recreate`, or `.startedLocalOnly` fallback with `pushType: nil`), emits `.clearOnHub` so
+///   Hub clears any dead `activity_update_token` and falls back to Push-to-Start cleanly.
 public struct LiveActivityTokenHandoff: Equatable, Sendable {
     public private(set) var activeScope: LiveActivityScope?
     public private(set) var primaryActivityId: String?
@@ -82,24 +91,28 @@ public struct LiveActivityTokenHandoff: Equatable, Sendable {
     public mutating func setActiveScope(origin: String?, deviceId: String?) {
         let cleanOrigin = origin?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let cleanDevice = deviceId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if cleanOrigin.isEmpty || cleanDevice.isEmpty {
-            activeScope = nil
-        } else {
-            activeScope = LiveActivityScope(origin: cleanOrigin, deviceId: cleanDevice)
+        let nextScope: LiveActivityScope? = (cleanOrigin.isEmpty || cleanDevice.isEmpty)
+            ? nil
+            : LiveActivityScope(origin: cleanOrigin, deviceId: cleanDevice)
+        if nextScope != activeScope {
+            activeScope = nextScope
+            primaryActivityId = nil
+            primaryIsLocalOnly = false
+            lastPublishedActivityId = nil
+            lastPublishedTokenHex = nil
         }
     }
 
+    public mutating func resetAfterEndAll() {
+        primaryActivityId = nil
+        primaryIsLocalOnly = false
+        lastPublishedActivityId = nil
+        lastPublishedTokenHex = nil
+    }
+
     public mutating func handleDiscoveredActivities(_ activities: [LiveActivitySnapshot]) -> LiveActivityTokenDirective {
-        let alive = activities.filter { $0.state.isAlive }
-        if alive.isEmpty {
-            return .clearOnHub
-        }
-        if let lastWithToken = alive.last(where: { $0.pushTokenHex != nil }), let token = lastWithToken.pushTokenHex {
-            lastPublishedActivityId = lastWithToken.id
-            lastPublishedTokenHex = token
-            return .register(activityId: lastWithToken.id, tokenHex: token)
-        }
-        return .noChange
+        guard activeScope != nil else { return .noChange }
+        return selectPrimary(rankedMatching(activities).first, force: true)
     }
 
     public mutating func handleTokenUpdate(
@@ -107,11 +120,13 @@ public struct LiveActivityTokenHandoff: Equatable, Sendable {
         tokenHex: String,
         allAliveActivities: [LiveActivitySnapshot]
     ) -> LiveActivityTokenDirective {
-        let normalized = tokenHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !normalized.isEmpty, activity.state.isAlive else { return .noChange }
-        lastPublishedActivityId = activity.id
-        lastPublishedTokenHex = normalized
-        return .register(activityId: activity.id, tokenHex: normalized)
+        guard let scope = activeScope, activity.state.isAlive, matches(activity, scope: scope) else {
+            return .noChange
+        }
+        let candidates = rankedMatching(allAliveActivities)
+        let primary = candidates.first { $0.id == primaryActivityId } ?? candidates.first
+        guard primary?.id == activity.id else { return .noChange }
+        return publish(id: activity.id, token: tokenHex)
     }
 
     public mutating func applyReconcileOutcome(
@@ -121,19 +136,22 @@ public struct LiveActivityTokenHandoff: Equatable, Sendable {
         keptPrimary: LiveActivitySnapshot?,
         startOutcome: LiveActivityStartOutcome?
     ) -> LiveActivityTokenDirective {
+        guard activeScope == LiveActivityScope(origin: origin, deviceId: deviceId) else { return .noChange }
         switch plan.primaryAction {
-        case .none:
-            return plan.shouldConfirmNoActiveActivity ? .clearOnHub : .noChange
-        case .update(let id):
-            primaryActivityId = id
-            return .noChange
-        case .recreate:
-            if case .failed = startOutcome {
-                return .clearOnHub
+        case .none, .update:
+            let cleanedUp = !plan.orphanIDsToEnd.isEmpty || !plan.duplicateIDsToEnd.isEmpty
+            return selectPrimary(keptPrimary, force: cleanedUp)
+        case .recreate, .startNew:
+            switch startOutcome {
+            case .startedWithPushToken(let id, let token):
+                return publish(id: id, token: token)
+            case .startedLocalOnly(let id):
+                let directive = clearOnHub(keeping: id)
+                primaryIsLocalOnly = true
+                return directive
+            case .failed, .none:
+                return clearOnHub()
             }
-            return .noChange
-        case .startNew:
-            return .noChange
         }
     }
 
@@ -142,15 +160,57 @@ public struct LiveActivityTokenHandoff: Equatable, Sendable {
         remainingAlive: [LiveActivitySnapshot],
         isExplicitlyEnding: Bool
     ) -> LiveActivityTokenDirective {
-        if let remaining = remainingAlive.first(where: { $0.state.isAlive }) {
-            if let token = remaining.pushTokenHex {
-                lastPublishedActivityId = remaining.id
-                lastPublishedTokenHex = token
-                return .register(activityId: remaining.id, tokenHex: token)
-            }
+        guard activeScope != nil, !isExplicitlyEnding else { return .noChange }
+        let remaining = rankedMatching(remainingAlive.filter { $0.id != activityId })
+        if remaining.contains(where: { $0.id == primaryActivityId }) {
             return .noChange
         }
-        return isExplicitlyEnding ? .noChange : .clearOnHub
+        return selectPrimary(remaining.first, force: true)
+    }
+
+    private func matches(_ activity: LiveActivitySnapshot, scope: LiveActivityScope) -> Bool {
+        LiveActivityReconciliation.matchesScope(
+            hubOrigin: activity.hubOrigin,
+            deviceId: activity.deviceId,
+            expectedOrigin: scope.origin,
+            expectedDeviceId: scope.deviceId
+        )
+    }
+
+    private func rankedMatching(_ activities: [LiveActivitySnapshot]) -> [LiveActivitySnapshot] {
+        guard let scope = activeScope else { return [] }
+        return LiveActivityReconciliation.rankAliveActivities(
+            activities.filter { $0.state.isAlive && matches($0, scope: scope) },
+            expectedOrigin: scope.origin,
+            expectedDeviceId: scope.deviceId
+        )
+    }
+
+    private mutating func selectPrimary(_ primary: LiveActivitySnapshot?, force: Bool) -> LiveActivityTokenDirective {
+        guard let primary, primary.state.isAlive else { return clearOnHub() }
+        return publish(id: primary.id, token: primary.pushTokenHex, force: force)
+    }
+
+    private mutating func publish(id: String, token: String?, force: Bool = false) -> LiveActivityTokenDirective {
+        let normalized = token?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let normalized, !normalized.isEmpty else {
+            if lastPublishedActivityId == id { return .noChange }
+            return clearOnHub(keeping: id)
+        }
+        primaryActivityId = id
+        primaryIsLocalOnly = false
+        guard force || lastPublishedActivityId != id || lastPublishedTokenHex != normalized else { return .noChange }
+        lastPublishedActivityId = id
+        lastPublishedTokenHex = normalized
+        return .register(activityId: id, tokenHex: normalized)
+    }
+
+    private mutating func clearOnHub(keeping primary: String? = nil) -> LiveActivityTokenDirective {
+        let wasLocalOnly = primaryActivityId == primary && primaryIsLocalOnly
+        resetAfterEndAll()
+        primaryActivityId = primary
+        primaryIsLocalOnly = wasLocalOnly
+        return .clearOnHub
     }
 }
 
@@ -201,6 +261,7 @@ public struct LiveActivityReconcilePlan: Equatable, Sendable {
 ///   restarts) are proactively recreated when foreground start is allowed.
 public enum LiveActivityReconciliation {
     public static let defaultMaxLifetimeBeforeRefresh: TimeInterval = 7.5 * 60 * 60
+    public static let clockRollbackToleranceSeconds: TimeInterval = 60
 
     public static func matchesScope(
         hubOrigin: String?,
@@ -285,8 +346,14 @@ public enum LiveActivityReconciliation {
         if let primary = rankedMatching.first {
             let duplicateIDs = Array(rankedMatching.dropFirst().map(\.id))
             let approachingCap: Bool
-            if let started = startedAtByID[primary.id] {
-                approachingCap = now.timeIntervalSince(started) >= maxLifetimeBeforeRefresh
+            if untrustedAgeIDs.contains(primary.id) {
+                approachingCap = true
+            } else if let started = startedAtByID[primary.id] {
+                let elapsed = now.timeIntervalSince(started)
+                let invalidOrFuture = !started.timeIntervalSince1970.isFinite
+                    || started.timeIntervalSince1970 <= 0
+                    || elapsed < -clockRollbackToleranceSeconds
+                approachingCap = invalidOrFuture || elapsed >= maxLifetimeBeforeRefresh
             } else {
                 approachingCap = false
             }
@@ -313,7 +380,7 @@ public enum LiveActivityReconciliation {
         )
     }
 
-    private static func rankAliveActivities(
+    public static func rankAliveActivities(
         _ activities: [LiveActivitySnapshot],
         expectedOrigin: String,
         expectedDeviceId: String
@@ -350,99 +417,5 @@ public enum LiveActivityReconciliation {
         guard let value else { return nil }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
-    }
-}
-
-/// Persists Live Activity creation/adoption timestamps across app terminations so the 7.5-hour
-/// proactive refresh before Apple's 8-hour ActivityKit cap works reliably after process restarts.
-public final class LiveActivityLifetimeStore: @unchecked Sendable {
-    private let defaults: UserDefaults
-    private let storageKey: String
-    private let lock = NSLock()
-    private var startedAtEpochs: [String: TimeInterval]
-
-    public static let defaultStorageKey = "duomu.live_activity.started_at.v1"
-
-    public init(
-        defaults: UserDefaults = .standard,
-        storageKey: String = LiveActivityLifetimeStore.defaultStorageKey
-    ) {
-        self.defaults = defaults
-        self.storageKey = storageKey
-        if let data = defaults.data(forKey: storageKey),
-           let decoded = try? JSONDecoder().decode([String: TimeInterval].self, from: data) {
-            self.startedAtEpochs = decoded
-        } else {
-            self.startedAtEpochs = [:]
-        }
-    }
-
-    public func recordStarted(id: String, at date: Date = Date()) {
-        guard !id.isEmpty else { return }
-        lock.withLock {
-            startedAtEpochs[id] = date.timeIntervalSince1970
-            persistLocked()
-        }
-    }
-
-    public func recordAdoptedIfMissing(id: String, at date: Date = Date()) {
-        guard !id.isEmpty else { return }
-        lock.withLock {
-            guard startedAtEpochs[id] == nil else { return }
-            startedAtEpochs[id] = date.timeIntervalSince1970
-            persistLocked()
-        }
-    }
-
-    public func startedAt(for id: String) -> Date? {
-        lock.withLock {
-            startedAtEpochs[id].map { Date(timeIntervalSince1970: $0) }
-        }
-    }
-
-    public func allStartedAt() -> [String: Date] {
-        lock.withLock {
-            startedAtEpochs.mapValues { Date(timeIntervalSince1970: $0) }
-        }
-    }
-
-    public func observeWallClock(_ now: Date = Date()) {
-        // Baseline pre-fix no-op for RED regression testing.
-    }
-
-    public func allUntrustedAgeIDs() -> Set<String> {
-        []
-    }
-
-    public func remove(id: String) {
-        lock.withLock {
-            guard startedAtEpochs.removeValue(forKey: id) != nil else { return }
-            persistLocked()
-        }
-    }
-
-    public func prune(keeping activeIDs: Set<String>) {
-        lock.withLock {
-            let before = startedAtEpochs.count
-            startedAtEpochs = startedAtEpochs.filter { activeIDs.contains($0.key) }
-            if startedAtEpochs.count != before {
-                persistLocked()
-            }
-        }
-    }
-
-    public func clear() {
-        lock.withLock {
-            startedAtEpochs.removeAll()
-            defaults.removeObject(forKey: storageKey)
-        }
-    }
-
-    private func persistLocked() {
-        if startedAtEpochs.isEmpty {
-            defaults.removeObject(forKey: storageKey)
-        } else if let data = try? JSONEncoder().encode(startedAtEpochs) {
-            defaults.set(data, forKey: storageKey)
-        }
     }
 }
