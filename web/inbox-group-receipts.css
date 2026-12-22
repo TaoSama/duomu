@@ -1,19 +1,20 @@
+/* Give the receipt its own space beside the bubble, within the message row. */
+.conv-bubble-line { display: flex; align-items: flex-end; gap: 4px; min-width: 0; max-width: 100%; }
 .lark-group-receipt.lark-message-receipt {
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 20px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--seg-h);
+  height: var(--seg-h);
   padding: 0;
   border: 0;
   border-radius: 50%;
   background: transparent;
 }
-.lark-group-receipt::after { content: ""; position: absolute; inset: -12px -5px; }
-.lark-group-receipt:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+.lark-group-receipt:focus-visible { outline: 2px solid var(--info); outline-offset: -2px; }
 .lark-group-receipt:hover, .lark-group-receipt[aria-expanded="true"] {
   background: color-mix(in srgb, var(--ok) 13%, transparent);
 }
-.conv-msg.me:has(.lark-group-receipt) { padding-inline-end: 24px; }
 .lark-receipt-ring {
   box-sizing: border-box;
   width: 14px;
@@ -70,6 +71,9 @@
 }
 .lark-receipt-columns p { color: var(--t-meta); font-size: var(--fs-meta); }
 
+@media (pointer: coarse) {
+  .lark-group-receipt.lark-message-receipt { width: 44px; height: 44px; }
+}
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .lark-receipt-panel.lark-inbox-menu {
     width: 100%;

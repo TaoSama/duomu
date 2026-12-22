@@ -18,14 +18,6 @@
   background: color-mix(in srgb, var(--user-fg) 28%, transparent);
   color: var(--user-fg);
 }
-#super-thread .msg:has(.chat-quote-body) > .msg-acts { margin-top: 5px; }
-#super-thread .mine:focus-within .msg-acts { opacity: 1; }
-#v-duomu #super-thread .msg-acts,
-#v-duomu #super-thread .msg-acts button { pointer-events: none; }
-#v-duomu #super-thread :is(.say, .mine):is(:hover, :focus-within) .msg-acts button,
-#v-duomu #super-thread .msg.show-time .msg-acts button,
-#v-duomu #super-thread .msg.show-time ~ .msg-acts button { pointer-events: auto; }
-
 .qbar.chat-quote-bar { flex-wrap: wrap; touch-action: manipulation; user-select: none; }
 .qbar.chat-quote-bar button { height: var(--qbar-btn-h); padding-inline: 7px; }
 .qbar.chat-quote-bar button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }

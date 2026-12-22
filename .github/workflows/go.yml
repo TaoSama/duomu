@@ -144,6 +144,10 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Install Chromium system dependencies
+        run: |
+          version=$(cat scripts/test/playwright-version)
+          npm exec --yes --ignore-scripts --package="playwright@$version" -- playwright install-deps chromium
       - name: Check frontend sources and tests
         shell: bash
         env:

@@ -180,15 +180,6 @@ duomuApp.register(function* (shared) {
     for (const el of washObserved) if (!want.has(el)) { washRO.unobserve(el); washObserved.delete(el); }
     for (const el of want) if (!washObserved.has(el)) { washRO.observe(el, el === box ? { box: "border-box" } : undefined); washObserved.add(el); }
   }
-  function segEndBottom(end) {
-    let bottom = end.offsetTop + end.offsetHeight;
-    const acts = end.querySelector?.(".msg-acts");
-    if (acts && acts.offsetParent) {
-      const extra = acts.getBoundingClientRect().bottom - end.getBoundingClientRect().bottom;
-      if (extra > 0.5) bottom += Math.ceil(extra);
-    }
-    return bottom;
-  }
   function scheduleWashes() {
     if (washRAF || !ready) return;
     washRAF = requestAnimationFrame(() => { washRAF = 0; placeWashes(); });
@@ -221,13 +212,14 @@ duomuApp.register(function* (shared) {
     const insetL = Math.max(0, Math.round(parseFloat(cs.paddingLeft) - WASH_INSET));
     const insetR = Math.max(0, Math.round(parseFloat(cs.paddingRight) - WASH_INSET));
     const boxRect = box.getBoundingClientRect(), layerRect = washLayer.getBoundingClientRect();
-    const baseLeft = Math.round(boxRect.left - layerRect.left), baseTop = Math.round(boxRect.top - layerRect.top);
+    const baseLeft = Math.round(boxRect.left - layerRect.left);
     const left = baseLeft + insetL;
     const width = Math.max(0, Math.round(box.clientWidth - insetL - insetR));
-    const minTop = baseTop, maxBottom = baseTop + box.offsetHeight;
+    const minTop = Math.round(boxRect.top - layerRect.top);
+    const maxBottom = Math.round(boxRect.bottom - layerRect.top);
     const want = segs.map((g) => {
-      const top = Math.max(minTop, Math.round(baseTop + g.badge.offsetTop - WASH_TOP));
-      const bottom = Math.min(maxBottom, Math.round(baseTop + segEndBottom(g.end) + WASH_BOTTOM));
+      const top = Math.max(minTop, Math.round(g.badge.getBoundingClientRect().top - layerRect.top - WASH_TOP));
+      const bottom = Math.min(maxBottom, Math.round(g.end.getBoundingClientRect().bottom - layerRect.top + WASH_BOTTOM));
       return `--tc:var(--topic-${g.t.color});top:${top}px;height:${Math.max(0, bottom - top)}px;left:${left}px;width:${width}px`;
     });
     const have = washLayer.children;

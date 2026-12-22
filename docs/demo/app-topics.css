@@ -44,8 +44,6 @@
 #super-thread > .pt-seg:first-child { margin-top: 0; }
 #super-thread > .time-sep + .pt-seg { margin-top: 16px; }
 #super-thread > .pt-seg + * { margin-top: 8px; }
-/* Keep the final action bar inside the hovered row and its topic wash. */
-.topics-on:not(.ptx-nowash) #super-thread > :is(.mine, .say)[data-pt-end] .msg-acts { margin-bottom: 0; }
 .topics-on:not(.ptx-nowash) #super-thread > [data-pt-end] + :is(.event, .needs, .say.cont, .super-unread-separator) { margin-top: 22px; }
 .topics-on:not(.ptx-nowash) #super-thread:has(> :nth-last-child(1 of :not(.pt-hide))[data-pt-end]) + #super-working { margin-top: 4px; }
 .pt-badge { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; margin: 0; padding: 0; border: 0; background: none;
@@ -255,7 +253,6 @@
   .ptx-bar-row.done-only :is(.ptx-chip, .ptx-eye, .ptx-more) { min-height: var(--btn-h); min-width: var(--btn-h); }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  #super-thread > .pt-seg { margin-top: 24px; }
   #super-thread > .pt-seg:first-child { margin-top: 0; }
   #super-thread > .time-sep + .pt-seg { margin-top: 14px; }
   .ptx-bar-row { min-height: 44px; gap: 4px; }

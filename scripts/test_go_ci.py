@@ -109,6 +109,36 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(plan["full"])
 
 
+class BrowserGateTests(unittest.TestCase):
+    def test_browser_suites_use_fresh_demo_and_explicit_playwright(self):
+        with (
+            mock.patch.object(check, "run") as run,
+            mock.patch.object(check, "capture") as capture,
+            mock.patch.object(check, "playwright_module", return_value="/installed/playwright"),
+        ):
+            check.run_browser_tests()
+
+        build, test = run.call_args_list
+        demo = build.kwargs["env"]["DUOMU_DEMO_OUTPUT"]
+        self.assertEqual(build.args[0], ["sh", "scripts/demo.sh"])
+        self.assertEqual(test.args[0], ["node", "--test", *check.BROWSER_TESTS])
+        self.assertEqual(test.kwargs["env"]["DUOMU_TEST_DEMO_DIR"], demo)
+        self.assertEqual(test.kwargs["env"]["COLLIE_TEST_PLAYWRIGHT"], "/installed/playwright")
+        capture.assert_called_once_with(["diff", "-qr", str(check.ROOT / "docs" / "demo"), demo])
+        self.assertFalse(Path(demo).parent.exists())
+
+    def test_stale_demo_fails_without_starting_browser(self):
+        with (
+            mock.patch.object(check, "run") as run,
+            mock.patch.object(check, "capture", side_effect=check.CheckError("app-messages.css")),
+            mock.patch.object(check, "playwright_module") as playwright,
+        ):
+            with self.assertRaisesRegex(check.CheckError, "Run sh scripts/demo.sh"):
+                check.run_browser_tests()
+        playwright.assert_not_called()
+        run.assert_called_once()
+
+
 class ShardTests(unittest.TestCase):
     def test_shards_are_stable_disjoint_and_complete(self):
         names = [f"TestExample{index}" for index in range(1000)]

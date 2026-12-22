@@ -181,7 +181,7 @@ duomuApp.register(function* (shared) {
     else if (kind === "ext") setComposerReply("#x-composer", "#x-re-draft", "#x-input", quote);
   }
   const chatRowMessage = (target) => target?.closest(":is(#super-thread, #run-thread) > :is(.say, .mine)")?.querySelector(":scope > .msg");
-  const MSG_ACTION_IGNORE = "a, button, input, textarea, select, summary, .thumb, .msg img, .md-code-copy, .reply-opt, .reply-opt-write, .reply-write, .reply-ack, .settled-block, .settled-opts-toggle, .re, .msg-acts, .run-more, .ask-card, .rich-card figcaption, .rich-visual-note, .rich-canvas [data-note]";
+  const MSG_ACTION_IGNORE = "a, button, input, textarea, select, summary, .thumb, .msg img, .md-code-copy, .reply-opt, .reply-opt-write, .reply-write, .reply-ack, .settled-block, .settled-opts-toggle, .re, .mine-footer, .msg-acts, .run-more, .ask-card, .rich-card figcaption, .rich-visual-note, .rich-canvas [data-note]";
   const MSG_HOLD_MS = 480;
   let msgHold = null;
   const dropMsgHold = () => { if (msgHold?.t) clearTimeout(msgHold.t); if (msgHold) msgHold.t = 0; };

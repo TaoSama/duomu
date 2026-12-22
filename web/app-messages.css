@@ -202,20 +202,32 @@
   border-left-color: color-mix(in srgb, var(--user-fg) 52%, transparent);
 }
 .thread .msg.user .re-who { color: var(--user-fg); opacity: .94; }
-/* Under a Duomu message: copy, quote, its time. The row keeps its place
-   and shows on hover; on a phone it opens when you tap the message. */
-/* It takes no room of its own: it sits in the gap before the next item
-   (and keeps its room only when a close follow-up message leaves no gap). */
-.msg-acts { display: flex; align-items: center; gap: 2px; height: 24px; margin: 0 0 -24px -6px; color: var(--t-icon); position: relative; z-index: 1;
-  opacity: 0; pointer-events: none; transition: opacity .12s; }
+/* Reserve the toolbar inside its message so hover and click stay within the row. */
+.msg-acts {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin-block-start: 2px;
+  max-width: 100%; color: var(--t-icon); position: relative;
+  opacity: 0; pointer-events: none; transition: opacity .12s;
+}
 :is(#v-duomu, #run-view) .say:is(:hover, :focus-within) .msg-acts, :is(#v-duomu, #run-view) .msg.show-time .msg-acts { opacity: 1; pointer-events: auto; }
-/* your own message: the row sits under the bubble's right edge */
 :is(#v-duomu, #run-view) .mine { display: flex; flex-direction: column; align-items: flex-end; align-self: stretch; }
-:is(#v-duomu, #run-view) .mine .msg-acts { justify-content: flex-end; margin: 2px -6px -26px 0; }
-:is(#v-duomu, #run-view) .say:has(+ .say.cont) .msg-acts { margin-bottom: 0; }
+:is(#v-duomu, #run-view) .mine .msg-acts { justify-content: flex-end; }
 :is(#v-duomu, #run-view) .mine .msg-acts .t { margin: 0 6px 0 0; }
-:is(#v-duomu, #run-view) .mine:is(:hover, :focus-within) .msg-acts, :is(#v-duomu, #run-view) .mine .msg.show-time ~ .msg-acts { opacity: 1; pointer-events: auto; }
-.msg-acts button { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: calc(6px * var(--round)); background: none; color: inherit; cursor: pointer; }
+:is(#v-duomu, #run-view) .mine:is(:hover, :focus-within) .msg-acts,
+:is(#v-duomu, #run-view) .mine:has(> .msg.show-time) .msg-acts { opacity: 1; pointer-events: auto; }
+.msg-acts button {
+  display: grid; flex: none; place-items: center; width: var(--input-h); height: var(--input-h);
+  padding: 0; border: 0; border-radius: var(--btn-radius); background: none; color: inherit; cursor: pointer;
+}
+.msg-acts button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (hover: hover) {
+  :is(#super-thread, #run-thread) > :is(.mine, .say) + :is(.mine, .say:not(.cont)) { margin-block-start: 12px; }
+}
+@media (pointer: coarse), (max-width: 760px) {
+  .msg-acts button { width: 44px; height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .msg-acts { transition: none; }
+}
 .msg-acts button:hover { background: var(--bg-2); color: var(--fg); }
 /* Loading feedback for an action button awaiting lazy assets; keeps the
    footprint and swaps its icon for a scoped spinner rather than resizing.
@@ -251,9 +263,8 @@
 .thread .msg:is(:hover, :focus-within) .msg-acts,
 .thread .msg.show-time .msg-acts { opacity: 1; pointer-events: auto; }
 @media (hover: none) {
-  .msg-acts, :is(#v-duomu, #run-view) .mine .msg-acts { display: none; margin-bottom: 0; }
-  :is(#v-duomu, #run-view) .msg.show-time .msg-acts, :is(#v-duomu, #run-view) .mine .msg.show-time ~ .msg-acts { display: flex; }
-  .thread .msg-acts { display: none; margin-bottom: 0; }
+  .msg-acts { display: none; }
+  :is(#v-duomu, #run-view) .msg.show-time .msg-acts, :is(#v-duomu, #run-view) .mine:has(> .msg.show-time) .msg-acts { display: flex; }
   .thread .msg.show-time .msg-acts { display: flex; }
 }
 .re-draft {

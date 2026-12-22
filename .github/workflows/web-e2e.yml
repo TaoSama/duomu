@@ -3,9 +3,9 @@ name: Web replay
 on:
   push:
     branches: ['**']
-    paths: ['internal/duomu/**', 'web/**', 'scripts/test/fixture-hub/**', 'scripts/test/update-toast-browser.test.mjs', 'scripts/test/sidebar-git-browser.test.mjs', 'scripts/test/lark-artifact-reader-browser.test.mjs', '.github/workflows/web-e2e.yml']
+    paths: ['internal/duomu/**', 'web/**', 'scripts/test/fixture-hub/**', 'scripts/test/update-toast-browser.test.mjs', 'scripts/test/sidebar-git-browser.test.mjs', 'scripts/test/lark-artifact-reader-browser.test.mjs', 'scripts/test/playwright-version', '.github/workflows/web-e2e.yml']
   pull_request:
-    paths: ['internal/duomu/**', 'web/**', 'scripts/test/fixture-hub/**', 'scripts/test/update-toast-browser.test.mjs', 'scripts/test/sidebar-git-browser.test.mjs', 'scripts/test/lark-artifact-reader-browser.test.mjs', '.github/workflows/web-e2e.yml']
+    paths: ['internal/duomu/**', 'web/**', 'scripts/test/fixture-hub/**', 'scripts/test/update-toast-browser.test.mjs', 'scripts/test/sidebar-git-browser.test.mjs', 'scripts/test/lark-artifact-reader-browser.test.mjs', 'scripts/test/playwright-version', '.github/workflows/web-e2e.yml']
   workflow_dispatch:
 
 permissions:
@@ -28,7 +28,8 @@ jobs:
           go-version-file: go.mod
       - name: Install pinned browser tooling
         run: |
-          npm install --prefix "$RUNNER_TEMP/browser" --no-save --ignore-scripts playwright@1.63.0
+          version=$(cat scripts/test/playwright-version)
+          npm install --prefix "$RUNNER_TEMP/browser" --no-save --ignore-scripts "playwright@$version"
           "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium
       - name: Record fixture and replay in desktop and mobile browsers
         run: |

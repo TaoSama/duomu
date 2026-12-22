@@ -7,7 +7,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const cdpEndpoint = process.env.COLLIE_TEST_CDP || "";
-export const demoDir = fileURLToPath(new URL("../../docs/demo", import.meta.url));
+export const demoDir = process.env.DUOMU_TEST_DEMO_DIR
+  ? path.resolve(process.env.DUOMU_TEST_DEMO_DIR)
+  : fileURLToPath(new URL("../../docs/demo", import.meta.url));
 const require = createRequire(import.meta.url);
 
 const MIME = {

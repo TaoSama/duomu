@@ -47,10 +47,8 @@
 .feedback-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 20px 16px; border-top: var(--bw) solid var(--line); }
 .feedback-foot-note { color: var(--t-meta); font-size: var(--fs-tiny); }
 .feedback-foot-btns { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
-.msg-acts .feedback-btn { position: relative; }
 
 @media (pointer: coarse) {
-  .msg-acts .feedback-btn::after { content: ""; position: absolute; inset: -9px; }
   .feedback-sheet .sheet-head > .icon-btn { width: 44px; height: 44px; }
   .feedback-context-toggle { min-height: 44px; }
   .feedback-attachment button { width: 44px; height: 44px; }

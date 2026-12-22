@@ -152,10 +152,8 @@ for (const scenario of cases) {
       assert.ok(gap > 0, `adjacent topic cards must be separated (got ${gap}px)`);
       assert.deepEqual(hits, expected);
       assert.match(await page.locator("#re-draft").innerText(), /release checklist is ready/);
-    } else {
-      const inputHeight = await acts.evaluate(node => getComputedStyle(node).getPropertyValue("--input-h").trim());
-      assert.equal(margin, "-" + inputHeight);
     }
+    assert.equal(margin, "0px");
     assert.equal(shortcutHeight, scenario.shortcuts && scenario.content !== "user" ? (mobile ? 44 : 32) : 0);
     assert.equal(overflow, 0);
     assert.deepEqual(errors, []);

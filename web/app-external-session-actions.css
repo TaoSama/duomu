@@ -1,11 +1,8 @@
 /* Side-session (worker, external, history) message action rows and result reveal. */
 :is(#thread, #x-thread) .ext-msg-wrap { display: flex; flex-direction: column; align-self: stretch; min-width: 0; }
-:is(#thread, #x-thread) .ext-msg-wrap.is-user { align-items: flex-end; }
 :is(#thread, #x-thread) > .tools + .ext-msg-wrap, :is(#thread, #x-thread) .turn-body > .tools + .ext-msg-wrap { margin-top: 22px; }
 :is(#thread, #x-thread) .ext-msg-wrap .msg { position: relative; }
-:is(#thread, #x-thread) .msg-acts { height: 24px; margin: 2px 0 -26px -6px; }
-:is(#thread, #x-thread) .ext-msg-wrap.is-user .msg-acts { justify-content: flex-end; margin: 2px -6px -26px 0; }
-:is(#thread, #x-thread) .ext-msg-wrap:has(+ :is(.ask-card, .tools, .retry-note, .worker-turn-live)) .msg-acts { margin-bottom: 0; }
+:is(#thread, #x-thread) .ext-msg-wrap.is-user .msg-acts { justify-content: flex-end; }
 :is(#thread, #x-thread) .ext-msg-wrap.is-user .msg-acts .t { margin: 0 6px 0 0; }
 :is(#thread, #x-thread) .ext-msg-wrap:is(:hover, :focus-within, .acts-show) .msg-acts,
 :is(#thread, #x-thread) .ext-msg-wrap .msg.show-time ~ .msg-acts,
@@ -13,7 +10,7 @@
 :is(#thread, #x-thread) .msg-acts button { position: relative; }
 .msg-acts .re-to-main.done { color: var(--ok); }
 .msg-acts .re-dest {
-  position: absolute; right: 1px; top: 1px; width: 8px; height: 8px; border-radius: 50%;
+  position: absolute; inset-inline-end: 4px; inset-block-start: 4px; width: 8px; height: 8px; border-radius: 50%;
   background: var(--bg); box-shadow: 0 0 0 1px var(--bg);
   display: grid; place-items: center; pointer-events: none;
 }
@@ -26,14 +23,13 @@
 .ext-msg-wrap.is-user .msg-acts .re-to-main.tip-side .re-dest-tip { left: auto; right: calc(100% + 8px); }
 .msg-acts .re-to-main:not(.done):is(:hover, :focus-visible) .re-dest-tip { display: flex; }
 #x-thread .msg.flash { border-radius: calc(8px * var(--round)); animation: flash-collie 1.6s ease-out; }
+@media (hover: hover) {
+  /* The previous row already reserves its actions, leaving a quiet gap between rows. */
+  :is(#thread, #x-thread) .ext-msg-wrap:has(> .msg-acts) + .ext-msg-wrap { margin-block-start: 8px; }
+}
 @media (hover: none) {
   :is(#thread, #x-thread) .ext-msg-wrap:not(.is-user) .msg-acts {
-    display: flex; margin: 4px 0 -10px -6px;
-    opacity: 1; pointer-events: auto;
-  }
-  :is(#thread, #x-thread) .ext-msg-wrap.is-user .msg-acts {
-    display: none; margin: 4px -6px 0 0;
-    opacity: 0; pointer-events: none;
+    display: flex; opacity: 1; pointer-events: auto;
   }
   :is(#thread, #x-thread) .ext-msg-wrap.is-user .msg.show-time ~ .msg-acts,
   :is(#thread, #x-thread) .ext-msg-wrap.is-user:has(.re-to-main.done) .msg-acts {
@@ -41,7 +37,7 @@
   }
   .msg-acts .re-to-main:not(.done) {
     display: inline-flex; align-items: center; justify-content: center; gap: 4px;
-    width: auto; height: 32px; padding: 0 var(--btn-small-px); margin-inline: 2px;
+    width: auto; padding-inline: var(--btn-small-px);
     border: var(--bw) solid var(--line-2); border-radius: calc(8px * var(--round));
     background: var(--bg); color: var(--t-secondary);
     font-size: var(--fs-meta); font-weight: var(--fw-medium); white-space: nowrap;
@@ -51,12 +47,6 @@
   .msg-acts .re-to-main:not(.done) .re-dest-label { display: inline; }
   .msg-acts .re-to-main.done:hover { background: none; color: var(--ok); }
   .msg-acts .re-dest-tip { display: none; }
-}
-@media (pointer: coarse) {
-  :is(#thread, #x-thread) .msg-acts, :is(#thread, #x-thread) .ext-msg-wrap.is-user .msg-acts { height: 44px; gap: 4px; }
-  :is(#thread, #x-thread) .msg-acts [data-copy]::after { content: ""; position: absolute; inset: -9px; }
-  :is(#thread, #x-thread) .msg-acts .re-to-main::after { content: ""; position: absolute; inset: -6px 0; }
-  :is(#thread, #x-thread) .msg-acts .re-to-main.done::after { inset: -9px; }
 }
 @media (prefers-reduced-motion: reduce) {
   #x-thread .msg.flash { animation-duration: .8s; }

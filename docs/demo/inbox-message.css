@@ -274,7 +274,7 @@
 }
 .im-rsvp-lab { color: var(--t-secondary); font-size: var(--fs-meta); }
 .im-rsvp-val { font-size: var(--fs-meta); font-weight: var(--fw-medium); }
-.im-rsvp-select, .im-cal-foot > .pick { min-height: 28px; height: 28px; padding: 0 8px 0 10px; font-weight: var(--fw-medium); }
+.im-rsvp-select, .im-cal-foot > .pick { min-height: var(--input-h); height: auto; padding: 0 8px 0 10px; font-weight: var(--fw-medium); }
 .im-system { color: var(--t-secondary); font-size: var(--fs-meta); }
 .im-figure { margin: 0; min-width: 0; }
 .im-figure > .im-image[hidden] { display: none; }
@@ -661,18 +661,17 @@
   border-block: 0; border-inline-end: 0; background: transparent; text-align: start;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+button.lark-message-quote { min-width: var(--seg-h); min-height: var(--seg-h); }
 button.lark-message-quote:hover { text-decoration: underline; }
 /* A recalled message shown from the extension's local copy. */
 .conv-msg .conv-bubble.recalled { background: color-mix(in srgb, var(--danger) 10%, var(--bg)); }
 .im-recalled { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 2px 4px; min-width: 0; }
 .im-recalled > :first-child { min-width: 0; max-width: 100%; }
 .im-recalled-tag { color: var(--danger); white-space: nowrap; }
-.conv-msg.me:has(.lark-message-receipt) { padding-inline-end: 18px; }
+.conv-msg.me:has(.conv-bubble > .lark-message-receipt) { padding-inline-end: 18px; }
 .conv-bubble:has(> .lark-message-receipt) { position: relative; }
-.lark-message-receipt {
-  position: absolute; inset-inline-start: calc(100% + 4px); inset-block-end: 0;
-  display: flex; color: var(--t-icon);
-}
+.conv-bubble > .lark-message-receipt { position: absolute; inset-inline-start: calc(100% + 4px); inset-block-end: 0; }
+.lark-message-receipt { display: flex; color: var(--t-icon); }
 .lark-message-receipt.read { color: var(--ok); }
 .lark-message-receipt .ico { width: 14px; height: 14px; }
 .lark-inbox-quote {
@@ -692,6 +691,7 @@ button.lark-message-quote:hover { text-decoration: underline; }
   .im-panel:has(.im-panel-target) { min-height: 44px; align-content: center; }
   .im-content .im-action { min-height: 44px; }
   .im-panel-link { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; }
+  button.lark-message-quote, .im-rsvp-select, .im-cal-foot > .pick { min-width: 44px; min-height: 44px; }
   .lark-inbox-reaction, .lark-topic-acts button, .lark-topic-tabs button { min-height: 44px; }
   .lark-inbox-reaction::before { inset-block: 6px; }
   .im-forward-head .icon-btn { min-width: 44px; min-height: 44px; }

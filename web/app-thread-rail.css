@@ -1,20 +1,47 @@
 /* Conversation position: desktop dot rails and mobile topic/query navigation. */
-#v-duomu, #detail, #v-ext { position: relative; }
+#v-duomu, #detail, #v-ext {
+  position: relative;
+  --thread-rail-inset: 12px;
+  --thread-rail-dot-width: 18px;
+  --thread-rail-dot-padding: 2px;
+  --thread-rail-clearance: 4px;
+}
+#v-duomu {
+  --thread-rail-tool-size: 24px;
+  --thread-rail-tool-padding: 3px;
+}
 .thread-rail {
-  position: absolute; right: 12px; top: 50%; transform: translateY(-50%); z-index: 14;
+  position: absolute; right: var(--thread-rail-inset); top: 50%; transform: translateY(-50%); z-index: 14;
   display: flex; flex-direction: column; align-items: center; gap: 4px; max-height: calc(100% - 140px);
 }
 .thread-rail[hidden] { display: none; }
 #v-duomu[data-task-docked] .thread-rail { right: calc(var(--task-dock-reserve, 338px) + 10px); }
 #detail:not(.chat-mode) .thread-rail { display: none; }
+@media (width > 760px) and ((height > 500px) or (not (pointer: coarse))) {
+  /* Keep the main chat's tools and messages in separate columns. */
+  #v-duomu > .viewer:has(~ #collie-rail:not([hidden])) #super-thread {
+    padding-inline-end: max(
+      calc((100% - var(--col)) / 2),
+      calc(var(--thread-rail-inset) + var(--thread-rail-tool-size) + 2 * (var(--thread-rail-tool-padding) + var(--bw)) + var(--thread-rail-clearance))
+    );
+  }
+  /* Reserve the visible query rail's column before laying out the message edge. */
+  #detail.chat-mode:has(> #pane-rail:not([hidden])) #thread,
+  #v-ext:has(> #ext-rail:not([hidden])) #x-thread {
+    padding-inline-end: max(
+      calc((100% - var(--col)) / 2),
+      calc(var(--thread-rail-inset) + var(--thread-rail-dot-width) + 2 * var(--thread-rail-dot-padding) + var(--thread-rail-clearance))
+    );
+  }
+}
 .tr-tools {
-  display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 3px;
+  display: flex; flex-direction: column; align-items: center; gap: 2px; padding: var(--thread-rail-tool-padding);
   border: var(--bw) solid var(--line); border-radius: 999px;
   background: color-mix(in srgb, var(--bg) 84%, transparent);
   backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
 }
 .tr-tool {
-  width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%;
+  width: var(--thread-rail-tool-size); height: var(--thread-rail-tool-size); padding: 0; border: 0; border-radius: 50%;
   background: transparent; color: var(--t-secondary); display: grid; place-items: center; cursor: pointer;
   transition: background .12s, color .12s;
 }
@@ -25,12 +52,12 @@
 .tr-dots {
   display: flex; flex-direction: column; align-items: center; gap: 1px;
   max-height: calc(100vh - 220px); overflow-y: auto; scrollbar-width: none;
-  padding: 5px 2px; border-radius: 999px; background: color-mix(in srgb, var(--bg) 76%, transparent);
+  padding: 5px var(--thread-rail-dot-padding); border-radius: 999px; background: color-mix(in srgb, var(--bg) 76%, transparent);
   backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
 }
 .tr-dots::-webkit-scrollbar { display: none; }
 .tr-dot {
-  flex: none; width: 18px; height: 14px; padding: 0; border: 0; border-radius: 999px;
+  flex: none; width: var(--thread-rail-dot-width); height: 14px; padding: 0; border: 0; border-radius: 999px;
   background: transparent; display: grid; place-items: center; cursor: pointer;
 }
 .tr-dot:focus-visible, .tr-tool:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 32%, transparent); outline-offset: -1px; }
@@ -157,8 +184,12 @@
   #detail:not(.chat-mode) .query-jump-btn { display: none; }
   #detail > .d-head, #v-ext > .d-head { position: relative; z-index: 12; }
   .session-jump { width: 44px; height: 44px; }
+  #v-duomu { --topic-scrub-width: 44px; }
+  #v-duomu > .viewer:has(~ #mobile-topic-scrub:not([hidden])) #super-thread {
+    padding-inline-end: max(var(--chat-gutter), calc(var(--topic-scrub-width) + var(--thread-rail-clearance)));
+  }
   .mobile-topic-scrub:not([hidden]) {
-    position: absolute; right: 0; top: 50%; transform: translateY(-50%); z-index: 12; width: 44px; max-height: 52%;
+    position: absolute; right: 0; top: 50%; transform: translateY(-50%); z-index: 12; width: var(--topic-scrub-width); max-height: 52%;
     display: flex; align-items: center; justify-content: flex-end; padding: 6px 3px 6px 14px; touch-action: none; cursor: ns-resize;
   }
   .qj-item, .qj-more { min-height: 44px; }

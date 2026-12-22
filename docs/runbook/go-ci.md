@@ -10,6 +10,14 @@ sh scripts/check.sh --base origin/main      # 相对目标分支的增量门禁�
 sh scripts/check.sh --base origin/main --plan  # 只输出 JSON 计划，不执行检查
 ```
 
+前端门禁要求 Node.js 和 npm。首次运行会从 npm 和 Playwright 下载固定版本的测试工具及 Chromium Headless Shell，后续复用本机缓存。构建产物写到临时目录并与 `docs/demo/` 核对。浏览器用临时产物测试消息操作栏，覆盖真实鼠标轨迹、触控命中和相邻消息间距。源码改动后用 `sh scripts/demo.sh` 更新提交里的演示产物。
+
+```bash
+sh scripts/check.sh --component frontend
+```
+
+已安装可用的 Playwright 和 Chromium 时，可传 `COLLIE_TEST_PLAYWRIGHT=/path/to/node_modules/playwright` 复用。Linux 首次配置如缺浏览器系统依赖，按 [Playwright 浏览器依赖说明](https://playwright.dev/docs/browsers#install-system-dependencies) 安装 Chromium 依赖。`Go / frontend` 作业会自动安装。
+
 `--base` 先取与 `HEAD` 的 merge-base，再比较工作区，因此包含已提交、暂存、未暂存和未跟踪文件。基线无效时直接失败，不自动降级为空计划。无参数始终全量；没有受影响检查时要确认基线是否符合预期。
 
 单独调试一个分片（编号从 0 开始）：
@@ -47,7 +55,7 @@ python3 scripts/go_test_shards.py --package ./internal/duomu --shard-index 0 --s
 
 | 改动路径 | 执行内容 |
 | --- | --- |
-| `web/**` 非 Go 文件 | 全量 Go build/vet + 前端语法、设计规则和 Node 测试；不跑 Go 测试 |
+| `web/**` 非 Go 文件 | 全量 Go build/vet + 前端语法、设计规则、Node 测试与 Chromium 回归 |
 | `*.go` | 全量 Go build/vet + 被改包及模块内全部反向依赖的测试 |
 | `go.mod`、`go.sum`、`scripts/**`、`extensions/**`、Go workflow | 全量门禁 |
 | 嵌入式模板、未知资源或无法映射到 Go 包的 `.go` 文件 | 全量门禁，避免漏跑 |

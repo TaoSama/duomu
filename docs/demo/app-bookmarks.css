@@ -515,7 +515,3 @@ mark.bm-jump-mark.is-fading {
   .ss-item.is-bm .ss-bm-query .ss-bm-topic { display: inline-flex; }
   .bm-reader-acts .btn.small { min-height: 44px; }
 }
-@media (pointer: coarse) {
-  .msg-acts button.bm-btn { position: relative; }
-  .msg-acts button.bm-btn::after { content: ""; position: absolute; inset: -9px; }
-}

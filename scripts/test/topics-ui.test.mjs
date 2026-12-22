@@ -79,7 +79,10 @@ function topicsRuntimeFixture({ paddingLeft = 90, paddingRight = 90, boxWidth = 
       if (this.classList.contains("pt-wash")) stats.washRemoved++;
     }
     replaceChildren(...nodes) { for (const c of [...this.children]) c.remove(); this.append(...nodes); }
-    getBoundingClientRect() { return this._rect; }
+    getBoundingClientRect() {
+      const { left, right, width } = this._rect;
+      return { left, right, width, top: this.offsetTop, bottom: this.offsetTop + this.offsetHeight, height: this.offsetHeight };
+    }
     focus() { this.focused = true; }
     addEventListener() {}
     matches(sel) {
@@ -246,12 +249,6 @@ function topicsRuntimeFixture({ paddingLeft = 90, paddingRight = 90, boxWidth = 
         }
         lastTopicEl = el;
       }
-      if (r.actsOverflow) {
-        const acts = new El("div");
-        acts.className = "msg-acts";
-        acts._rect = { top: r.top + r.h + 2, bottom: r.top + r.h + r.actsOverflow, left: 0, right: boxWidth, width: boxWidth, height: 24 };
-        el.append(acts);
-      }
       out.push(el);
       if (topic) prevTopic = topic;
     }
@@ -412,7 +409,7 @@ test("expanded topic panel closes on outside click and layers Escape with reader
   assert.equal(f.appEl.classList.contains("has-run"), false);
 });
 
-test("segment end marks data-pt-end and wash bottom encloses overhanging desktop msg-acts", () => {
+test("segment end marks data-pt-end and wash bottom follows the last message border box", () => {
   const f = topicsRuntimeFixture({ boxWidth: 800, boxHeight: 600 });
   f.shared.sup.entries = [
     { id: "e1", role: "collie", topic: "话题甲", text: "一", at: "2026-12-07T10:00:00Z" },
@@ -421,8 +418,8 @@ test("segment end marks data-pt-end and wash bottom encloses overhanging desktop
   ];
   f.populateThread([
     { id: "e1", top: 40, h: 60 },
-    { id: "e1u", top: 128, h: 50, actsOverflow: 26 },
-    { id: "e3", top: 530, h: 50, actsOverflow: 26 },
+    { id: "e1u", top: 128, h: 76 },
+    { id: "e3", top: 530, h: 76 },
   ]);
   f.shared.paintTopics(); f.syncBadgePositions(); f.shared.paintTopics();
 
@@ -434,7 +431,7 @@ test("segment end marks data-pt-end and wash bottom encloses overhanging desktop
   const washLayer = f.viewer.children.find((c) => c.classList.contains("pt-washes"));
   const w0Bottom = px(washLayer.children[0], "top") + px(washLayer.children[0], "height");
   const w1Bottom = px(washLayer.children[1], "top") + px(washLayer.children[1], "height");
-  // Wash 0 encloses acts bottom (128 + 50 + 26 = 204) + 12px bottom pad = 216.
+  // Wash 0 ends 12px below the last message, including its toolbar.
   assert.equal(w0Bottom, 216);
   // Wash 1 clamps cleanly to container maxBottom (600) with zero overflow.
   assert.equal(w1Bottom, 600);

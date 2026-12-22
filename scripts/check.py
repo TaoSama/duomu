@@ -5,9 +5,11 @@ import argparse
 import concurrent.futures
 import glob
 import json
+import os
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -16,6 +18,11 @@ MODULE = (ROOT / "go.mod").read_text(encoding="utf-8").splitlines()[0].split()[1
 INTERNAL_DUOMU = MODULE + "/internal/duomu"
 SHARD_COUNT = 4
 COMPONENTS = ("all", "build", "internal", "other", "frontend")
+BROWSER_TESTS = (
+    "scripts/test/message-toolbar-browser.test.mjs",
+    "scripts/test/side-message-toolbar-browser.test.mjs",
+    "scripts/test/inbox-message-hotspots-browser.test.mjs",
+)
 
 
 class CheckError(RuntimeError):
@@ -26,9 +33,9 @@ def command_string(command):
     return "+ " + shlex.join(str(part) for part in command)
 
 
-def run(command):
+def run(command, *, env=None):
     print(command_string(command), flush=True)
-    subprocess.run([str(part) for part in command], cwd=ROOT, check=True)
+    subprocess.run([str(part) for part in command], cwd=ROOT, check=True, env=env)
 
 
 def capture(command):
@@ -189,10 +196,44 @@ def run_frontend():
     for source in sources:
         run(["node", "--check", source])
     run(["node", "scripts/check-design-system.mjs"])
-    tests = sorted(glob.glob(str(ROOT / "scripts" / "test" / "*.test.mjs")))
+    mandatory = {ROOT / name for name in BROWSER_TESTS}
+    tests = sorted(path for path in (ROOT / "scripts" / "test").glob("*.test.mjs") if path not in mandatory)
     if not tests:
         raise CheckError("no frontend tests found")
     run(["node", "--test", *tests])
+    run_browser_tests()
+
+
+def playwright_module():
+    configured = os.environ.get("COLLIE_TEST_PLAYWRIGHT")
+    if configured:
+        return configured
+
+    version = (ROOT / "scripts/test/playwright-version").read_text(encoding="utf-8").strip()
+    # npm exec reuses its versioned package cache. Playwright owns the browser
+    # cache and serializes downloads across concurrent worktrees.
+    executable = capture([
+        "npm", "exec", "--yes", "--ignore-scripts", "--prefer-offline",
+        f"--package=playwright@{version}", "--call", "command -v playwright",
+    ])
+    cli = Path(executable).resolve(strict=True)
+    run(["node", cli, "install", "--only-shell", "--no-remove", "chromium"])
+    return str(cli.parent)
+
+
+def run_browser_tests():
+    with tempfile.TemporaryDirectory(prefix="duomu-browser-test-") as directory:
+        demo = str(Path(directory) / "demo")
+        run(["sh", "scripts/demo.sh"], env={**os.environ, "DUOMU_DEMO_OUTPUT": demo})
+        try:
+            capture(["diff", "-qr", str(ROOT / "docs" / "demo"), demo])
+        except CheckError as error:
+            raise CheckError(f"docs/demo differs from the current web source. Run sh scripts/demo.sh.\n{error}") from error
+        run(["node", "--test", *BROWSER_TESTS], env={
+            **os.environ,
+            "COLLIE_TEST_PLAYWRIGHT": playwright_module(),
+            "DUOMU_TEST_DEMO_DIR": demo,
+        })
 
 
 def run_parallel_tests(jobs):

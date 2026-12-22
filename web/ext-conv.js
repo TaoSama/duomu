@@ -156,11 +156,13 @@
         if (c.ext === "larkx" && m.reply_quote && indexedList !== list) { indexedList = list; quoteIndex = duomuInboxLark.messageIndex(list); }
         const quote = c.ext === "larkx" && m.reply_quote ? duomuInboxLark.messageQuote(m.reply_quote, quoteIndex, topicRoot, lark) : "";
         const receipt = c.ext === "larkx" ? duomuInboxLark.messageReceipt(c, m) : "";
+        const hasGroupReceipt = c.kind === "group" && !!receipt;
+        const bubble = `<div class="msg conv-bubble${card ? " bare" : ""}${recalled ? " recalled" : ""} ${rich ? "im-rich" : (m.ref && !m.human) ? "assistant" : ""}"${lark ? duomuInboxLark.messageAttrs(m, lark) : ""}>${quote}${body}${lark ? reactions(m) : ""}${hasGroupReceipt ? "" : receipt}</div>`;
         const meta = head ? `<div class="meta">${name ? `<b>${esc(name)}</b>` : ""}${ai ? `<span class="conv-ai">${ico("bot")}${esc(tx("inbox.aiReplyBadge", null, "AI 代答"))}</span>` : ""}<time title="${esc(fullTime(m.at))}">${esc(hhmm(m.at))}</time></div>` : "";
         return `${dayEl}${unreadEl}<li class="conv-msg ${mine ? "me" : "them"}${head ? " head" : ""}" data-msg-id="${esc(m.id || "")}"${topicUnreadAnchor ? " data-unread-anchor" : ""}>
           ${mine ? "" : senderAvatar(c, head, ai, pic, name, m)}
           <div class="conv-body">${meta}
-            <div class="msg conv-bubble${card ? " bare" : ""}${recalled ? " recalled" : ""} ${rich ? "im-rich" : (m.ref && !m.human) ? "assistant" : ""}"${lark ? duomuInboxLark.messageAttrs(m, lark) : ""}>${quote}${body}${lark ? reactions(m) : ""}${receipt}</div>
+            ${hasGroupReceipt ? `<div class="conv-bubble-line">${bubble}${receipt}</div>` : bubble}
             ${lark && !topicRoot && !topicFeed ? duomuInboxLark.openButton(m, commentSummaries?.get(m.source_id || m.id)) : ""}${o ? outLine(o) : ""}</div></li>`;
       };
 

@@ -1193,14 +1193,6 @@ dialog.sc-sheet::backdrop {
     min-width: 44px;
     padding: 0 12px;
   }
-  .msg-acts .share-card-btn {
-    position: relative;
-  }
-  .msg-acts .share-card-btn::after {
-    content: "";
-    position: absolute;
-    inset: -9px;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

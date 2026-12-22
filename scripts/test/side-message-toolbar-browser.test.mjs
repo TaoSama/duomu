@@ -1,0 +1,259 @@
+import assert from "node:assert/strict";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { demoDir, installDemoRoute } from "./activity-log-browser-harness.mjs";
+
+const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
+const evidence = process.env.DUOMU_MESSAGE_TOOLBAR_EVIDENCE;
+if (!playwright) throw new Error("Run sh scripts/check.sh --component frontend to provision Chromium");
+let browser;
+before(async () => {
+  browser = await createRequire(import.meta.url)(playwright).chromium.launch();
+});
+after(async () => { await browser?.close(); });
+
+const messages = [
+  { kind: "user", text: "核对分页和筛选条件是否都已覆盖。", at: "2026-12-22T08:08:00Z" },
+  { kind: "assistant", text: "初步核查完成。\n\n[检查清单](https://example.invalid/checklist)\n\n```go\nfunc checkPagination() {}\n```" },
+  { kind: "user", text: "好。", at: "2026-12-22T08:09:00Z" },
+  { kind: "assistant", text: "补齐最后一页的回归用例。" },
+  { kind: "tool", name: "Read", input: "orders/list.go", output: "已读取分页实现" },
+  { kind: "retry", text: "从失败处继续核对。" },
+  { kind: "assistant", text: "核查通过，结果已记入检查清单。", at: "2026-12-22T08:10:00Z" },
+  { kind: "ask", name: "wrap_up", text: "下一步做什么？", options: ["继续检查", "结束"] },
+];
+
+function fixture(messages, shortcuts) {
+  const emit = EventSource.prototype.emit;
+  EventSource.prototype.emit = function (type, data) {
+    if (type === "patch" && ["/api/panes/w4:p1/chat", "/api/external/x1/chat"].includes(decodeURIComponent(this.path))) {
+      data = { ...data, msgs: messages, earlier: 0 };
+    }
+    if (type === "super") data = { ...data, prompt_buttons: shortcuts };
+    return emit.call(this, type, data);
+  };
+  const fetch = window.fetch.bind(window);
+  window.fetch = async (input, init) => {
+    const url = new URL(input, location.href);
+    if (url.pathname === "/api/transcript" && url.searchParams.get("session") === "s3") {
+      return Response.json({ messages, earlier: 0 });
+    }
+    const response = await fetch(input, init);
+    if (url.pathname === "/api/super") return Response.json({ ...await response.json(), prompt_buttons: shortcuts });
+    return response;
+  };
+}
+
+async function installSideFixture(context, shortcuts) {
+  await installDemoRoute(context);
+  const demo = await readFile(join(demoDir, "demo.js"), "utf8");
+  await context.route("http://collie-test.local/demo.js", route => route.fulfill({
+    contentType: "application/javascript",
+    body: demo + `\n;(${fixture})(${JSON.stringify(messages)}, ${shortcuts});\n`,
+  }));
+}
+
+const mid = b => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 });
+
+async function trace(page, row, from, to, xStride = 1) {
+  await page.mouse.move(from.x, from.y);
+  await row.evaluate(node => {
+    window.sideToolbarTrace = [];
+    const seen = window.sideToolbarTrace;
+    const onMove = event => {
+      const acts = node.querySelector(".msg-acts");
+      seen.push({
+        x: event.clientX, y: event.clientY,
+        active: node.matches(":hover") && getComputedStyle(acts).pointerEvents === "auto",
+      });
+    };
+    onMove({ clientX: null, clientY: null });
+    document.addEventListener("mousemove", onMove, { signal: (window.sideToolbarTrack = new AbortController()).signal });
+  });
+  const steps = Math.max(1, Math.ceil(Math.abs(to.x - from.x) / xStride), Math.ceil(Math.abs(to.y - from.y)));
+  await page.mouse.move(to.x, to.y, { steps });
+  return page.evaluate(() => {
+    window.sideToolbarTrack.abort();
+    const points = window.sideToolbarTrace;
+    return { samples: points.length, lost: points.filter(point => !point.active) };
+  });
+}
+
+async function clickHits(page, button, point, touch) {
+  await button.evaluate(node => {
+    window.sideToolbarClick = false;
+    window.addEventListener("click", event => {
+      window.sideToolbarClick = node.contains(event.target);
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }, { capture: true, once: true });
+  });
+  if (touch) await page.touchscreen.tap(point.x, point.y);
+  else await page.mouse.click(point.x, point.y);
+  return page.evaluate(() => window.sideToolbarClick);
+}
+
+async function measure(page, row, touch) {
+  const bubble = row.locator(":scope > .msg");
+  const toolbar = row.locator(":scope > .msg-acts");
+  const user = await row.evaluate(node => node.classList.contains("is-user"));
+  await bubble.evaluate(node => node.scrollIntoView({ block: "center", behavior: "instant" }));
+  if (touch && user) {
+    assert.equal(await toolbar.isVisible(), false);
+    await bubble.tap();
+  }
+  const body = await bubble.boundingBox();
+  const bar = await toolbar.boundingBox();
+  const controls = [];
+  const paths = [];
+  const buttons = await toolbar.locator("button:visible").all();
+  const start = { x: mid(body).x, y: body.y + body.height - 2 };
+  const copy = mid(await buttons[0].boundingBox());
+  if (!touch) {
+    for (const ratio of [0.05, 0.5, 0.95]) {
+      paths.push(await trace(page, row, { ...start, x: body.x + body.width * ratio }, copy, 6));
+    }
+    const aligned = Math.min(body.x + body.width - 1, Math.max(body.x + 1, copy.x));
+    paths.push(await trace(page, row, { ...start, x: aligned }, copy));
+    for (let i = 1; i < buttons.length; i++) {
+      const prev = mid(await buttons[i - 1].boundingBox());
+      const next = mid(await buttons[i].boundingBox());
+      // Compare along the same button row. Wrapped rows also get a diagonal path.
+      paths.push(await trace(page, row, prev, next));
+    }
+  }
+  for (const button of buttons) {
+    const bounds = await button.boundingBox();
+    if (!touch) {
+      await page.mouse.move(start.x, start.y);
+      await page.mouse.move(mid(bounds).x, mid(bounds).y);
+    }
+    const edgeHits = await button.evaluate(node => {
+      const r = node.getBoundingClientRect();
+      const x = r.left + r.width / 2;
+      const y = r.top + r.height / 2;
+      const inside = [[r.left + 1, y], [r.right - 1, y], [x, r.top + 1], [x, r.bottom - 1]];
+      const outside = [[r.left - 1, y], [r.right + 1, y], [x, r.top - 1], [x, r.bottom + 1]];
+      const hit = ([dx, dy]) => document.elementFromPoint(dx, dy);
+      return {
+        inside: inside.map(point => node.contains(hit(point))),
+        outside: outside.map(point => node.contains(hit(point))),
+        misses: inside.filter(point => !node.contains(hit(point))).map(point => ({
+          point, hit: hit(point)?.outerHTML.slice(0, 160), message: node.closest(".ext-msg-wrap").querySelector(".msg").textContent.slice(0, 60),
+        })),
+      };
+    });
+    controls.push({
+      label: await button.getAttribute("aria-label"),
+      width: bounds.width, height: bounds.height, edgeHits,
+      click: await clickHits(page, button, mid(bounds), touch),
+    });
+  }
+  const geometry = await row.evaluate(node => {
+    const r = node.getBoundingClientRect();
+    const next = node.nextElementSibling;
+    const bar = node.querySelector(".msg-acts");
+    const b = bar.getBoundingClientRect();
+    const bottom = Math.max(b.bottom, ...Array.from(bar.querySelectorAll("button"), n => n.getBoundingClientRect().bottom));
+    return { outside: Math.max(0, bottom - r.bottom), nextGap: next ? next.getBoundingClientRect().top - bottom : null };
+  });
+  if (touch && user) await bubble.tap();
+  return { paths, controls, ...geometry, barHeight: bar.height };
+}
+
+const scenarios = [
+  { name: "external-desktop", width: 1440, hash: "#/x/x1", thread: "#x-thread", shortcuts: true },
+  { name: "terminal-compact-dark", width: 960, hash: "#/p/w4:p1", thread: "#thread", shortcuts: false, dark: true },
+  { name: "history-compact", width: 960, hash: "#/h/h1", thread: "#x-thread", shortcuts: true },
+  { name: "external-phone", width: 390, hash: "#/x/x1", thread: "#x-thread", shortcuts: true, touch: true },
+  { name: "terminal-tablet-dark", width: 900, hash: "#/p/w4:p1", thread: "#thread", shortcuts: true, touch: true, dark: true },
+];
+
+for (const scenario of scenarios) {
+  test(`side message toolbar: ${scenario.name}`, async t => {
+    const { name, width, hash, thread, shortcuts, touch = false, dark = false } = scenario;
+    const context = await browser.newContext({
+      viewport: { width, height: touch ? 844 : 900 }, deviceScaleFactor: 2,
+      isMobile: touch, hasTouch: touch, locale: "zh-CN", serviceWorkers: "block",
+    });
+    t.after(() => context.close());
+    await installSideFixture(context, shortcuts);
+    const page = await context.newPage();
+    page.setDefaultTimeout(8000);
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text()); });
+    await page.addInitScript(theme => localStorage.setItem("duomu.theme", JSON.stringify(theme)), dark ? "dark" : "light");
+    await page.goto("http://collie-test.local/" + hash);
+    await page.locator(thread).getByText("核对分页和筛选条件是否都已覆盖。", { exact: true }).waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    const rows = page.locator(`${thread} > .ext-msg-wrap`);
+    const results = [];
+    for (const row of await rows.all()) results.push(await measure(page, row, touch));
+
+    // A tap on a nearby summary must still operate the tool disclosure.
+    const neighbor = page.locator(`${thread} :is(.msg a[href], .tools summary, .ask-card [data-act="ask-reply"])`);
+    const neighborHits = [];
+    for (const control of await neighbor.all()) {
+      await control.evaluate(node => node.scrollIntoView({ block: "center", behavior: "instant" }));
+      neighborHits.push(await control.evaluate(node => {
+        const r = node.getBoundingClientRect();
+        return node.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+      }));
+    }
+    const rail = page.locator(`${thread === "#thread" ? "#pane-rail" : "#ext-rail"} .tr-dot:visible`);
+    const railHits = await rail.evaluateAll(dots => dots.map(dot => {
+      const r = dot.getBoundingClientRect();
+      return dot.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    }));
+    const overflow = await page.locator(thread).evaluate(node =>
+      Math.max(node.scrollWidth - node.clientWidth, document.documentElement.scrollWidth - innerWidth));
+    if (evidence) {
+      await mkdir(evidence, { recursive: true });
+      const example = rows.nth(1).locator(".msg");
+      await example.evaluate(node => node.scrollIntoView({ block: "center", behavior: "instant" }));
+      if (!touch) {
+        await example.hover();
+        const toolbar = rows.nth(1).locator(".msg-acts");
+        await page.waitForFunction(node => getComputedStyle(node).opacity === "1", await toolbar.elementHandle());
+      }
+      await page.screenshot({ path: join(evidence, name + ".png") });
+      await writeFile(join(evidence, name + ".json"), JSON.stringify({ results, neighborHits, railHits, overflow, errors }, null, 2) + "\n");
+    }
+
+    assert.deepEqual(errors, []);
+    assert.equal(overflow, 0);
+    assert.ok(neighborHits.length >= 4 && neighborHits.every(Boolean), JSON.stringify(neighborHits));
+    assert.equal(railHits.length, width > 760 ? 2 : 0);
+    assert.ok(railHits.every(Boolean), JSON.stringify(railHits));
+    assert.equal(results.length, 5);
+    for (const { paths, controls, outside, nextGap } of results) {
+      assert.equal(outside, 0, "the toolbar and all its controls fit inside the message row");
+      assert.ok(nextGap === null || nextGap >= 0, `toolbar overlaps its next row by ${-nextGap}px`);
+      assert.ok(controls.length >= 2);
+      for (const path of paths) {
+        assert.equal(path.lost.length, 0, JSON.stringify(path.lost.slice(0, 5)));
+      }
+      for (const control of controls) {
+        const min = touch ? 44 : 32;
+        assert.ok(control.width >= min && control.height >= min, JSON.stringify(control));
+        assert.ok(control.click && control.edgeHits.inside.every(Boolean), JSON.stringify(control));
+        assert.ok(control.edgeHits.outside.every(hit => !hit), JSON.stringify(control));
+      }
+    }
+
+    const tool = page.locator(`${thread} .tools details.tool`).first();
+    await tool.locator("summary").click();
+    assert.equal(await tool.getAttribute("open"), "");
+    const user = rows.first().locator(".msg");
+    if (touch) await user.tap();
+    else await user.hover();
+    const quote = rows.first().locator(".re-to-main");
+    if (touch) await quote.tap();
+    else await quote.click();
+    assert.match(await quote.getAttribute("class"), /\bdone\b/);
+    assert.deepEqual(errors, []);
+  });
+}

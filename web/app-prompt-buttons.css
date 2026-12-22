@@ -50,13 +50,7 @@
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-:root:not(.prompt-buttons-off) .msg-acts:has(.prompt-buttons) .t { white-space: nowrap; }
-:root:not(.prompt-buttons-off) .msg-acts:has(.prompt-buttons) {
-  flex-wrap: wrap;
-  height: auto;
-  min-height: var(--input-h);
-  margin-bottom: calc(-1 * var(--input-h));
-}
+.msg-acts .prompt-buttons { flex-wrap: wrap; max-width: 100%; }
 .prompt-result-sheet .sheet-body { min-width: 0; padding: 8px var(--card-px) 12px; overflow-wrap: anywhere; }
 .prompt-result-sheet .sheet-foot { flex-wrap: wrap; }
 .prompt-result-sheet .sheet-foot:empty { display: none; }
@@ -64,10 +58,6 @@
 
 @media (pointer: coarse), (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .prompt-buttons [data-prompt-button] { width: 44px; height: 44px; }
-  :root:not(.prompt-buttons-off) :is(.msg-acts, #thread .msg-acts, #x-thread .msg-acts):has(.prompt-buttons) {
-    margin-bottom: 0;
-    height: auto;
-  }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   :root:not(.prompt-buttons-off) .chat-quote-bar button {
