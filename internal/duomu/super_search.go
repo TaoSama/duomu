@@ -332,6 +332,7 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 			filterArgs = append(filterArgs, rawThread)
 		}
 	case searchScopeAll:
+		where = append(where, "d.kind IN ('entry','worker','topic','memory','dream','file')")
 		where = append(where, "(d.kind != 'entry' OR json_extract(d.route_json,'$.role') IN ('user','collie'))")
 		if rawThread != "" {
 			if rawThread == mainThread {
@@ -615,8 +616,12 @@ func (sp *Super) suppressedQuoteEntryDocs(plan searchQueryPlan, terms [][]rune, 
 	if len(candidates) == 0 {
 		return nil, nil
 	}
-	parentMatched := map[string]bool{}
-	var suppressed map[string]bool
+	type quoteCheck struct {
+		docID    string
+		parentID string
+	}
+	var checks []quoteCheck
+	parentIDs := map[string]bool{}
 	for docID := range candidates {
 		id := strings.TrimPrefix(docID, "entry:")
 		e := sp.searchLoadEntry(id, mem)
@@ -624,44 +629,87 @@ func (sp *Super) suppressedQuoteEntryDocs(plan searchQueryPlan, terms [][]rune, 
 			continue
 		}
 		parentID := e.Re.Entry
-		ok, checked := parentMatched[parentID]
-		if !checked {
-			parent := sp.searchLoadEntry(parentID, mem)
-			ok = searchEntryIndexable(parent) && entrySelfMatches(parent, terms)
-			if ok {
-				matched, err := sp.searchDocMatches(plan, "entry:"+parentID)
-				if err != nil {
-					return nil, err
-				}
-				ok = matched
-			}
-			parentMatched[parentID] = ok
+		checks = append(checks, quoteCheck{docID: docID, parentID: parentID})
+		parentIDs[parentID] = true
+	}
+	if len(checks) == 0 {
+		return nil, nil
+	}
+	// Pre-filter parents that self-match in memory/DB, then batch-verify FTS
+	// matches in chunks of 400 to avoid O(N) individual FTS queries on common terms.
+	var toQuery []string
+	for parentID := range parentIDs {
+		parent := sp.searchLoadEntry(parentID, mem)
+		if searchEntryIndexable(parent) && entrySelfMatches(parent, terms) {
+			toQuery = append(toQuery, "entry:"+parentID)
 		}
-		if ok {
+	}
+	parentMatched := map[string]bool{}
+	const batchSize = 400
+	for start := 0; start < len(toQuery); start += batchSize {
+		end := min(len(toQuery), start+batchSize)
+		chunk := toQuery[start:end]
+		marks := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		qParent := `SELECT d.doc_id ` + plan.fromWhere + ` AND d.doc_id IN (` + marks + `)`
+		args := make([]any, 0, len(plan.args)+len(chunk))
+		args = append(args, plan.args...)
+		for _, docID := range chunk {
+			args = append(args, docID)
+		}
+		pRows, err := sp.db.Query(qParent, args...)
+		if err != nil {
+			return nil, err
+		}
+		for pRows.Next() {
+			var docID string
+			if err := pRows.Scan(&docID); err != nil {
+				pRows.Close()
+				return nil, err
+			}
+			parentMatched[strings.TrimPrefix(docID, "entry:")] = true
+		}
+		if err := pRows.Err(); err != nil {
+			pRows.Close()
+			return nil, err
+		}
+		pRows.Close()
+	}
+	var suppressed map[string]bool
+	for _, c := range checks {
+		if parentMatched[c.parentID] {
 			if suppressed == nil {
 				suppressed = map[string]bool{}
 			}
-			suppressed[docID] = true
+			suppressed[c.docID] = true
 		}
 	}
 	return suppressed, nil
 }
 
-func (sp *Super) searchCount(query string, args []any) (int, error) {
-	return sp.searchCountContext(context.Background(), query, args)
+func searchRecencyBonus(nowMS, ts int64) float64 {
+	if ts <= 0 || nowMS <= 0 {
+		return 0
+	}
+	ratio := float64(nowMS-ts) / float64(searchRecencyWindowMS)
+	if ratio < 0 {
+		ratio = 0
+	} else if ratio > 1 {
+		ratio = 1
+	}
+	return searchRecencyWeight * (1.0 - ratio)
 }
 
-func (sp *Super) searchCountContext(ctx context.Context, query string, args []any) (int, error) {
+func searchCountDB(ctx context.Context, db *sql.DB, query string, args []any) (int, error) {
 	var n int
-	if err := sp.db.QueryRowContext(ctx, query, args...).Scan(&n); err != nil {
+	if err := db.QueryRowContext(ctx, query, args...).Scan(&n); err != nil {
 		return 0, err
 	}
 	return n, nil
 }
 
-func (sp *Super) searchExistsContext(ctx context.Context, query string, args []any) (bool, error) {
+func searchExistsDB(ctx context.Context, db *sql.DB, query string, args []any) (bool, error) {
 	var one int
-	err := sp.db.QueryRowContext(ctx, query, args...).Scan(&one)
+	err := db.QueryRowContext(ctx, query, args...).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -671,21 +719,17 @@ func (sp *Super) searchExistsContext(ctx context.Context, query string, args []a
 	return true, nil
 }
 
-func (sp *Super) searchRows(query string, args []any) ([]searchRawRow, error) {
-	return sp.searchRowsContext(context.Background(), query, args)
-}
-
-func (sp *Super) searchRowsContext(ctx context.Context, query string, args []any) ([]searchRawRow, error) {
+func searchRowsDB(ctx context.Context, db *sql.DB, query string, args []any) ([]searchRawRow, error) {
 	var out []searchRawRow
-	err := sp.scanSearchRowsContext(ctx, query, args, func(r searchRawRow) (bool, error) {
+	err := scanSearchRowsDB(ctx, db, query, args, func(r searchRawRow) (bool, error) {
 		out = append(out, r)
 		return true, nil
 	})
 	return out, err
 }
 
-func (sp *Super) scanSearchRowsContext(ctx context.Context, query string, args []any, fn func(searchRawRow) (bool, error)) error {
-	rows, err := sp.db.QueryContext(ctx, query, args...)
+func scanSearchRowsDB(ctx context.Context, db *sql.DB, query string, args []any, fn func(searchRawRow) (bool, error)) error {
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
@@ -710,6 +754,30 @@ func (sp *Super) scanSearchRowsContext(ctx context.Context, query string, args [
 		return err
 	}
 	return rows.Err()
+}
+
+func (sp *Super) searchCount(query string, args []any) (int, error) {
+	return searchCountDB(context.Background(), sp.db, query, args)
+}
+
+func (sp *Super) searchCountContext(ctx context.Context, query string, args []any) (int, error) {
+	return searchCountDB(ctx, sp.db, query, args)
+}
+
+func (sp *Super) searchExistsContext(ctx context.Context, query string, args []any) (bool, error) {
+	return searchExistsDB(ctx, sp.db, query, args)
+}
+
+func (sp *Super) searchRows(query string, args []any) ([]searchRawRow, error) {
+	return searchRowsDB(context.Background(), sp.db, query, args)
+}
+
+func (sp *Super) searchRowsContext(ctx context.Context, query string, args []any) ([]searchRawRow, error) {
+	return searchRowsDB(ctx, sp.db, query, args)
+}
+
+func (sp *Super) scanSearchRowsContext(ctx context.Context, query string, args []any, fn func(searchRawRow) (bool, error)) error {
+	return scanSearchRowsDB(ctx, sp.db, query, args, fn)
 }
 
 func (sp *Super) searchMemEntries() map[string]*Entry {

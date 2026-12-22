@@ -119,10 +119,20 @@ func runNode(args []string) {
 	defer srv.previews.close()
 	srv.herdr.logged = srv.promptLogged
 	srv.kbRuntimeNode = &kbOwnerRuntime{root: kbPairedRuntimeRoot(collieDir(), cfg), sources: &kbRemoteSources{node: cfg}}
+	if searchDB, err := openNodeSearchDB(filepath.Join(dir, nodeSessionSearchDBFilename)); err != nil {
+		log.Printf("search: open local node index: %v", err)
+	} else {
+		srv.sessionSearchDB = searchDB
+		defer func() {
+			srv.stopSessionSearchIndexer()
+			_ = searchDB.Close()
+		}()
+	}
 	api := srv.NodeRoutes()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	srv.startNodeSessionSearchIndexer(ctx)
 	var reportService *reportOutboxService
 	if service, err := newReportOutboxService(); err != nil {
 		log.Printf("report outbox: %v", err)
@@ -316,6 +326,7 @@ func nodeSessionWithConnect(ctx context.Context, cfg nodeConfig, name, home, bin
 	setDualHeader(req.Header, nodeWBPrivateHeader, "1")
 	setDualHeader(req.Header, nodeNativeArchivesHeader, "1")
 	setDualHeader(req.Header, autoArchiveCheckHeader, "1")
+	setDualHeader(req.Header, nodeSessionSearchHeader, "1")
 	setDualHeader(req.Header, "X-Duomu-Agents", agentsHeader(localAgents(home, true)))
 	if nodeUI != "" {
 		setDualHeader(req.Header, "X-Duomu-UI", nodeUI)

@@ -163,12 +163,6 @@ func (s *Server) recordNativeArchiveChange(ctx context.Context, machine, kind, i
 		log.Printf("record native archive change: %v", err)
 		return
 	}
-	if archived {
-		if err := deleteSessionSearchStateTx(ctx, tx, key); err != nil {
-			log.Printf("delete archived session search docs: %v", err)
-			return
-		}
-	}
 	if err := tx.Commit(); err != nil {
 		log.Printf("commit native archive change: %v", err)
 		return
@@ -320,9 +314,6 @@ func (s *Server) saveNativeArchiveSnapshot(ctx context.Context, snap nativeArchi
 			key, lifecycleID(key), snap.machine, a.Kind, a.ID, a.Title, a.Cwd, a.Surface, max(1, a.At))
 		if err != nil {
 			return fmt.Errorf("insert native archive: %w", err)
-		}
-		if err := deleteSessionSearchStateTx(ctx, tx, key); err != nil {
-			return fmt.Errorf("delete native archived search docs: %w", err)
 		}
 	}
 	for key, previous := range seen {

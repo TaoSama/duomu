@@ -31,8 +31,9 @@ const agyArchivedSQL = `SELECT conversation_id FROM conversations_fts WHERE chun
 
 var archivedCache struct {
 	sync.Mutex
-	at  time.Time
-	ids map[string]bool
+	home string
+	at   time.Time
+	ids  map[string]bool
 }
 
 // archivedIDs: this computer's archived Codex threads and Antigravity
@@ -40,7 +41,7 @@ var archivedCache struct {
 func (s *Server) archivedIDs() map[string]bool {
 	archivedCache.Lock()
 	defer archivedCache.Unlock()
-	if time.Since(archivedCache.at) < 5*time.Second && archivedCache.ids != nil {
+	if (archivedCache.home == "" || archivedCache.home == s.home) && time.Since(archivedCache.at) < 5*time.Second && archivedCache.ids != nil {
 		return archivedCache.ids
 	}
 	ids := map[string]bool{}
@@ -57,12 +58,13 @@ func (s *Server) archivedIDs() map[string]bool {
 	for _, id := range found {
 		ids[id] = true
 	}
-	archivedCache.at, archivedCache.ids = time.Now(), ids
+	archivedCache.home, archivedCache.at, archivedCache.ids = s.home, time.Now(), ids
 	return ids
 }
 
 func forgetArchived() {
 	archivedCache.Lock()
+	archivedCache.home = ""
 	archivedCache.at = time.Time{}
 	archivedCache.Unlock()
 }
