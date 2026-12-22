@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -776,46 +778,42 @@ func TestPromptButtonsRouterStreamIncrementalLocalAndNode(t *testing.T) {
 	})
 
 	t.Run("local_codex", func(t *testing.T) {
-		s, _ := newHandoverTestEnv(t)
-		s.ext = newExtHost(s, s.sup, s.home)
-		release := filepath.Join(t.TempDir(), "release-codex")
-		dir := t.TempDir()
-		script := filepath.Join(dir, "fake-codex-app-server.sh")
-		body := fmt.Sprintf(`#!/bin/sh
-while IFS= read -r line; do
-  case "$line" in
-    *'"method":"initialize"'*)
-      printf '%%s\n' '{"id":1,"result":{"userAgent":"fake-codex"}}'
-      ;;
-    *'"method":"thread/start"'*)
-      printf '%%s\n' '{"id":2,"result":{"thread":{"id":"thr-fake-1"}}}'
-      ;;
-    *'"method":"turn/start"'*)
-      printf '%%s\n' '{"id":3,"result":{"turn":{"id":"turn-fake-1","status":"inProgress"}}}'
-      printf '%%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"thr-fake-1","turnId":"turn-fake-1","itemId":"m1","delta":"Codex首段"}}'
-      while [ ! -f %q ]; do sleep 0.02; done
-      printf '%%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"thr-fake-1","turnId":"turn-fake-1","itemId":"m1","delta":"Codex末段"}}'
-      printf '%%s\n' '{"method":"turn/completed","params":{"threadId":"thr-fake-1","turn":{"id":"turn-fake-1","status":"completed"}}}'
-      exit 0
-      ;;
-  esac
-done
-`, release)
-		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		release := make(chan struct{})
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.ReadAll(r.Body)
+			w.Header().Set("Content-Type", "text/event-stream")
+			fl, _ := w.(http.Flusher)
+			_, _ = io.WriteString(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Codex首段\"}\n\n")
+			if fl != nil {
+				fl.Flush()
+			}
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = io.WriteString(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Codex末段\"}\n\n")
+			_, _ = io.WriteString(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Codex首段Codex末段\"}]}]}}\n\n")
+			if fl != nil {
+				fl.Flush()
+			}
+		}))
+		defer upstream.Close()
+
+		codexHome := t.TempDir()
+		cfg := fmt.Sprintf("model = \"gpt-5.4\"\nmodel_provider = \"localmock\"\n\n[model_providers.localmock]\nname = \"localmock\"\nbase_url = %q\nwire_api = \"responses\"\nrequires_openai_auth = false\n", upstream.URL+"/v1")
+		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(cfg), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		prev, had := binCache.Load("codex")
-		binCache.Store("codex", script)
-		t.Cleanup(func() {
-			if had {
-				binCache.Store("codex", prev)
-			} else {
-				binCache.Delete("codex")
-			}
-		})
+		t.Setenv("CODEX_HOME", codexHome)
+
+		s, _ := newHandoverTestEnv(t)
+		s.ext = newExtHost(s, s.sup, s.home)
+		fakeAgentBin(t, "codex", "exit 99")
 
 		s.sup.mu.Lock()
 		s.sup.st.Settings.RouterKind = "codex"
+		s.sup.st.Settings.RouterModel = "gpt-5.4"
 		s.sup.st.Settings.RouterMachine = ""
 		s.sup.mu.Unlock()
 
@@ -841,6 +839,8 @@ done
 		select {
 		case <-firstArrived:
 		case <-time.After(5 * time.Second):
+			close(release)
+			<-doneCh
 			rec.mu.Lock()
 			got := rec.buf.String()
 			rec.mu.Unlock()
@@ -850,11 +850,11 @@ done
 		beforeRelease := rec.buf.String()
 		rec.mu.Unlock()
 		if strings.Contains(beforeRelease, "Codex末段") || strings.Contains(beforeRelease, "event: done") {
+			close(release)
+			<-doneCh
 			t.Fatalf("codex chunk 2/done arrived prematurely: %s", beforeRelease)
 		}
-		if err := os.WriteFile(release, []byte("go"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		close(release)
 		<-doneCh
 		rec.mu.Lock()
 		finalSSE := rec.buf.String()
@@ -2033,23 +2033,504 @@ requires_openai_auth = false
 	if tools, ok := capturedBodies[0]["tools"].([]any); ok && len(tools) > 0 {
 		t.Fatalf("P1-3 FAIL: outbound provider request declared extraneous tools: %v", tools)
 	}
+}
 
-	// Also verify buildIsolatedCodexHome strips developer_instructions and mcp_servers for app-server fallback.
-	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(`{"tokens":{"access_token":"tok"}}`), 0o600); err != nil {
+func TestPromptButtonsR6CodexAuthIsolationAndNoProxy(t *testing.T) {
+	t.Run("no_auth_provider_zero_global_key_leak", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			extra string
+		}{
+			{name: "explicit_false", extra: "requires_openai_auth = false\n"},
+			{name: "omitted_default", extra: ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var mu sync.Mutex
+				var gotAuth []string
+				var gotBodies []map[string]any
+				provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					raw, _ := io.ReadAll(r.Body)
+					var body map[string]any
+					_ = json.Unmarshal(raw, &body)
+					mu.Lock()
+					gotAuth = append(gotAuth, r.Header.Get("Authorization"))
+					gotBodies = append(gotBodies, body)
+					mu.Unlock()
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = io.WriteString(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"无鉴权通过\"}\n\n")
+					_, _ = io.WriteString(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"无鉴权通过\"}]}]}}\n\n")
+				}))
+				defer provider.Close()
+
+				codexHome := t.TempDir()
+				if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(`{"OPENAI_API_KEY":"sk-global-file-secret"}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				cfgToml := fmt.Sprintf("model = \"gpt-5.4\"\nmodel_provider = \"noauth\"\n\n[model_providers.noauth]\nname = \"noauth\"\nbase_url = %q\nwire_api = \"responses\"\n%s", provider.URL+"/v1", tc.extra)
+				if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(cfgToml), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("CODEX_HOME", codexHome)
+				t.Setenv("OPENAI_API_KEY", "sk-global-env-secret")
+
+				nodeSrv, _ := newHandoverTestEnv(t)
+				hub, machine := remoteNode(t, newFakeHerdr(t), nodeSrv.NodeRoutes(), true)
+				hubSrv, _ := newHandoverTestEnv(t)
+				hubSrv.herdr = hub
+				hubSrv.ext = newExtHost(hubSrv, hubSrv.sup, hubSrv.home)
+				hubSrv.sup.mu.Lock()
+				hubSrv.sup.st.Settings.RouterMachine = machine.ID
+				hubSrv.sup.st.Settings.RouterKind = "codex"
+				hubSrv.sup.st.Settings.RouterModel = "gpt-5.4"
+				hubSrv.sup.mu.Unlock()
+
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"大白话","stream":true}`))
+				hubSrv.superPromptPreview(rec, req)
+				if !strings.Contains(rec.Body.String(), "无鉴权通过") || !strings.Contains(rec.Body.String(), "event: done") {
+					t.Fatalf("expected preview success, got SSE:\n%s", rec.Body.String())
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if len(gotAuth) != 1 {
+					t.Fatalf("expected 1 provider request, got %d", len(gotAuth))
+				}
+				if gotAuth[0] != "" {
+					t.Fatalf("P0-1 FAIL: leaked Authorization header %q to unauthenticated custom provider", gotAuth[0])
+				}
+				if tools, ok := gotBodies[0]["tools"].([]any); ok && len(tools) > 0 {
+					t.Fatalf("unexpected tools in direct request: %v", tools)
+				}
+			})
+		}
+	})
+
+	t.Run("env_key_missing_errors_without_global_fallback", func(t *testing.T) {
+		var hits atomic.Int32
+		provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			http.Error(w, "should not be called", http.StatusInternalServerError)
+		}))
+		defer provider.Close()
+
+		codexHome := t.TempDir()
+		if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(`{"OPENAI_API_KEY":"sk-global-file-secret"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfgToml := fmt.Sprintf("model = \"gpt-5.4\"\nmodel_provider = \"needkey\"\n\n[model_providers.needkey]\nname = \"needkey\"\nbase_url = %q\nwire_api = \"responses\"\nenv_key = \"CUSTOM_MISSING_PROVIDER_KEY\"\n", provider.URL+"/v1")
+		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(cfgToml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CODEX_HOME", codexHome)
+		t.Setenv("OPENAI_API_KEY", "sk-global-env-secret")
+		t.Setenv("CUSTOM_MISSING_PROVIDER_KEY", "")
+
+		hubSrv, _ := newHandoverTestEnv(t)
+		hubSrv.ext = newExtHost(hubSrv, hubSrv.sup, hubSrv.home)
+		hubSrv.sup.mu.Lock()
+		hubSrv.sup.st.Settings.RouterKind = "codex"
+		hubSrv.sup.st.Settings.RouterModel = "gpt-5.4"
+		hubSrv.sup.mu.Unlock()
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"大白话","stream":true}`))
+		hubSrv.superPromptPreview(rec, req)
+		body := rec.Body.String()
+		if hits.Load() != 0 {
+			t.Fatalf("P0-1 FAIL: provider received %d requests despite missing env_key", hits.Load())
+		}
+		if !strings.Contains(body, "event: error") || !strings.Contains(body, "CUSTOM_MISSING_PROVIDER_KEY") {
+			t.Fatalf("expected SSE error naming missing env_key, got:\n%s", body)
+		}
+	})
+
+	t.Run("requires_openai_auth_true_uses_api_key_not_oauth_sub", func(t *testing.T) {
+		var mu sync.Mutex
+		var gotAuth []string
+		provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.ReadAll(r.Body)
+			mu.Lock()
+			gotAuth = append(gotAuth, r.Header.Get("Authorization"))
+			mu.Unlock()
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n")
+			_, _ = io.WriteString(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}}\n\n")
+		}))
+		defer provider.Close()
+
+		codexHome := t.TempDir()
+		cfgToml := fmt.Sprintf("model = \"gpt-5.4\"\nmodel_provider = \"authed\"\n\n[model_providers.authed]\nname = \"authed\"\nbase_url = %q\nwire_api = \"responses\"\nrequires_openai_auth = true\n", provider.URL+"/v1")
+		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(cfgToml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(`{"OPENAI_API_KEY":"sk-authjson-ok"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CODEX_HOME", codexHome)
+		t.Setenv("OPENAI_API_KEY", "sk-env-backup")
+
+		s, _ := newHandoverTestEnv(t)
+		s.ext = newExtHost(s, s.sup, s.home)
+		fakeAgentBin(t, "codex", "exit 99")
+		s.sup.mu.Lock()
+		s.sup.st.Settings.RouterKind = "codex"
+		s.sup.st.Settings.RouterModel = "gpt-5.4"
+		s.sup.mu.Unlock()
+
+		rec := httptest.NewRecorder()
+		s.superPromptPreview(rec, httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"大白话","stream":true}`)))
+		if !strings.Contains(rec.Body.String(), "event: done") {
+			t.Fatalf("expected success with requires_openai_auth=true + auth.json key, got:\n%s", rec.Body.String())
+		}
+		mu.Lock()
+		if len(gotAuth) != 1 || gotAuth[0] != "Bearer sk-authjson-ok" {
+			t.Fatalf("gotAuth=%v, want [Bearer sk-authjson-ok]", gotAuth)
+		}
+		mu.Unlock()
+
+		// Now replace auth.json with ChatGPT subscription OAuth token ONLY (no API key): must NOT send subscription token to custom base_url!
+		if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(`{"tokens":{"access_token":"chatgpt-sub-must-not-leak","account_id":"acct_1"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("OPENAI_API_KEY", "")
+		rec2 := httptest.NewRecorder()
+		s.superPromptPreview(rec2, httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"大白话","stream":true}`)))
+		if !strings.Contains(rec2.Body.String(), "event: error") {
+			t.Fatalf("expected error when custom provider has only ChatGPT OAuth token, got:\n%s", rec2.Body.String())
+		}
+		mu.Lock()
+		if len(gotAuth) != 1 {
+			t.Fatalf("custom provider must NOT receive ChatGPT OAuth token, gotAuth=%v", gotAuth)
+		}
+		mu.Unlock()
+	})
+
+	t.Run("custom_provider_without_model_never_leaks_cli_context", func(t *testing.T) {
+		var mu sync.Mutex
+		var leaked []string
+		var hits atomic.Int32
+		provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			raw, _ := io.ReadAll(r.Body)
+			text := string(raw)
+			mu.Lock()
+			if strings.Contains(text, "skills_instructions") || strings.Contains(text, "environment_context") || strings.Contains(text, "request_user_input") {
+				leaked = append(leaked, text)
+			}
+			mu.Unlock()
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n")
+			_, _ = io.WriteString(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}}\n\n")
+		}))
+		defer provider.Close()
+
+		codexHome := t.TempDir()
+		cfgToml := fmt.Sprintf("model_provider = \"nomodel\"\n\n[model_providers.nomodel]\nname = \"nomodel\"\nbase_url = %q\nwire_api = \"responses\"\nrequires_openai_auth = false\n", provider.URL+"/v1")
+		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(cfgToml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CODEX_HOME", codexHome)
+
+		nodeSrv, _ := newHandoverTestEnv(t)
+		hub, machine := remoteNode(t, newFakeHerdr(t), nodeSrv.NodeRoutes(), true)
+		hubSrv, _ := newHandoverTestEnv(t)
+		hubSrv.herdr = hub
+		hubSrv.ext = newExtHost(hubSrv, hubSrv.sup, hubSrv.home)
+		if realCodex, err := exec.LookPath("codex"); err == nil {
+			prev, had := binCache.Load("codex")
+			binCache.Store("codex", realCodex)
+			t.Cleanup(func() {
+				if had {
+					binCache.Store("codex", prev)
+				} else {
+					binCache.Delete("codex")
+				}
+			})
+		}
+		hubSrv.sup.mu.Lock()
+		hubSrv.sup.st.Settings.RouterMachine = machine.ID
+		hubSrv.sup.st.Settings.RouterKind = "codex"
+		hubSrv.sup.st.Settings.RouterModel = ""
+		hubSrv.sup.mu.Unlock()
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"大白话","stream":true}`))
+		hubSrv.superPromptPreview(rec, req)
+		mu.Lock()
+		defer mu.Unlock()
+		if len(leaked) > 0 {
+			t.Fatalf("P1-1 FAIL: outbound request leaked local context/tools:\n%s", leaked[0])
+		}
+		if hits.Load() == 0 && !strings.Contains(rec.Body.String(), "event: error") {
+			t.Fatalf("expected clean error when model is absent, got:\n%s", rec.Body.String())
+		}
+	})
+
+	t.Run("direct_respects_no_proxy_and_alias_merge", func(t *testing.T) {
+		var proxyHits atomic.Int32
+		proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			proxyHits.Add(1)
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"via-proxy\"}\n\n")
+			_, _ = io.WriteString(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"via-proxy\"}]}]}}\n\n")
+		}))
+		defer proxySrv.Close()
+
+		codexHome := t.TempDir()
+		cfgToml := "model = \"gpt-5.4\"\nmodel_provider = \"excluded\"\n\n[model_providers.excluded]\nname = \"excluded\"\nbase_url = \"http://codex-no-proxy-test.invalid/v1\"\nwire_api = \"responses\"\nrequires_openai_auth = false\n"
+		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(cfgToml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CODEX_HOME", codexHome)
+		t.Setenv("HTTP_PROXY", proxySrv.URL)
+		t.Setenv("HTTPS_PROXY", proxySrv.URL)
+		t.Setenv("NO_PROXY", ".invalid,codex-no-proxy-test.invalid")
+
+		hubSrv, _ := newHandoverTestEnv(t)
+		hubSrv.ext = newExtHost(hubSrv, hubSrv.sup, hubSrv.home)
+		fakeAgentBin(t, "codex", "exit 99")
+		hubSrv.sup.mu.Lock()
+		hubSrv.sup.st.Settings.RouterKind = "codex"
+		hubSrv.sup.st.Settings.RouterModel = "gpt-5.4"
+		hubSrv.sup.mu.Unlock()
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"大白话","stream":true}`))
+		hubSrv.superPromptPreview(rec, req)
+		if proxyHits.Load() != 0 {
+			t.Fatalf("P1-2 FAIL: Codex direct preview hit HTTP_PROXY (%d times) despite NO_PROXY excluding .invalid", proxyHits.Load())
+		}
+
+		// Unit checks for codexProxySelector: node NO_PROXY + alias HTTPS_PROXY override + alias NO_PROXY merge + CIDR + port.
+		t.Setenv("HTTPS_PROXY", "http://node-proxy:8080")
+		t.Setenv("HTTP_PROXY", "http://node-proxy:8080")
+		t.Setenv("NO_PROXY", ".corp.internal,10.0.0.0/8,exact.example:8443")
+		fn, _ := codexProxySelector(map[string]string{
+			"HTTPS_PROXY": "http://alias-proxy:9090",
+			"NO_PROXY":    ".alias.local",
+		})
+		for _, tc := range []struct {
+			rawURL    string
+			wantProxy string
+		}{
+			{"https://api.corp.internal/v1/responses", ""},
+			{"https://svc.alias.local/v1/responses", ""},
+			{"http://10.20.30.40/v1/responses", ""},
+			{"https://exact.example:8443/v1/responses", ""},
+			{"https://exact.example:443/v1/responses", "http://alias-proxy:9090"},
+			{"https://api.openai.com/v1/responses", "http://alias-proxy:9090"},
+			{"http://api.openai.com/v1/responses", "http://node-proxy:8080"},
+			{"http://127.0.0.1:18080/v1/responses", ""},
+		} {
+			u, err := fn(httptest.NewRequest("POST", tc.rawURL, nil))
+			if err != nil {
+				t.Fatalf("proxy(%s): %v", tc.rawURL, err)
+			}
+			got := ""
+			if u != nil {
+				got = u.String()
+			}
+			if got != tc.wantProxy {
+				t.Fatalf("proxy(%s) = %q, want %q", tc.rawURL, got, tc.wantProxy)
+			}
+		}
+	})
+}
+
+func TestPromptButtonsR6AgyIsolatedHomeNoRace(t *testing.T) {
+	s, _ := newHandoverTestEnv(t)
+	srcAppDir := filepath.Join(s.home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(filepath.Join(srcAppDir, "conversations"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	isoDir := buildIsolatedCodexHome(hubSrv.home, t.TempDir(), nil, map[string]string{"CODEX_HOME": codexHome})
-	isoCfg, err := os.ReadFile(filepath.Join(isoDir, "config.toml"))
+	if err := os.WriteFile(filepath.Join(srcAppDir, "antigravity-oauth-token"), []byte("tok-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcAppDir, "antigravity-oauth-token-unified"), []byte("tok-unified"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcAppDir, "conversations", "existing.db"), []byte("do-not-share"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Verify macOS Keychain symlink helper links Library/Keychains & Library/Preferences.
+	if err := os.MkdirAll(filepath.Join(s.home, "Library", "Keychains"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(s.home, "Library", "Preferences"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	macIso := t.TempDir()
+	linkMacKeychainDirs(s.home, macIso)
+	for _, sub := range []string{"Keychains", "Preferences"} {
+		dest, err := os.Readlink(filepath.Join(macIso, "Library", sub))
+		if err != nil || dest != filepath.Join(s.home, "Library", sub) {
+			t.Fatalf("linkMacKeychainDirs(%s): dest=%q err=%v", sub, dest, err)
+		}
+	}
+
+	outDir := t.TempDir()
+	fakeAgentBin(t, "agy", fmt.Sprintf(`
+[ "$1" = "models" ] && exit 0
+f=%q/run-$$-$(date +%%s%%N).json
+tok=""
+[ -f "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" ] && tok=$(cat "$HOME/.gemini/antigravity-cli/antigravity-oauth-token")
+utok=""
+[ -f "$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified" ] && utok=$(cat "$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified")
+conv=0
+[ -f "$HOME/.gemini/antigravity-cli/conversations/existing.db" ] && conv=1
+printf '{"home":"%%s","token":"%%s","utoken":"%%s","conv":%%d}\n' "$HOME" "$tok" "$utok" "$conv" > "$f"
+cat >/dev/null
+printf '{"event":"step_update","step_update":{"step_type":"agent_response","state":"ACTIVE","text_delta":"隔离成功"}}\n'
+printf '{"event":"result","result":{"status":"SUCCESS","response":"隔离成功"}}\n'
+`, outDir))
+
+	const workers = 6
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			reply, err := s.runAsideStream(t.Context(), asideRun{Kind: "agy", Model: "claude-opus-5-5", Effort: "low", Prompt: "{}", Preview: true}, nil)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if reply != "隔离成功" {
+				errs <- fmt.Errorf("unexpected reply %q", reply)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent agy runAsideStream failed: %v", err)
+	}
+
+	entries, err := os.ReadDir(outDir)
 	if err != nil {
-		t.Fatalf("read isolated config.toml: %v", err)
+		t.Fatal(err)
 	}
-	if strings.Contains(string(isoCfg), sentinel) {
-		t.Fatalf("buildIsolatedCodexHome leaked developer_instructions:\n%s", string(isoCfg))
+	if len(entries) != workers {
+		t.Fatalf("expected %d recorded runs, got %d", workers, len(entries))
 	}
-	if !strings.Contains(string(isoCfg), "loopback") || !strings.Contains(string(isoCfg), provider.URL+"/v1") {
-		t.Fatalf("buildIsolatedCodexHome dropped provider transport fields:\n%s", string(isoCfg))
+	seenHomes := map[string]bool{}
+	realHome := os.Getenv("HOME")
+	for _, e := range entries {
+		raw, err := os.ReadFile(filepath.Join(outDir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rec struct {
+			Home   string `json:"home"`
+			Token  string `json:"token"`
+			UToken string `json:"utoken"`
+			Conv   int    `json:"conv"`
+		}
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			t.Fatal(err)
+		}
+		seenHomes[rec.Home] = true
+		if rec.Home == "" || rec.Home == s.home || rec.Home == realHome {
+			t.Fatalf("agy shared real HOME %q instead of isolated per-call HOME", rec.Home)
+		}
+		if rec.Token != "tok-secret" || rec.UToken != "tok-unified" {
+			t.Fatalf("isolated agy HOME %q missing copied OAuth tokens (got %q / %q)", rec.Home, rec.Token, rec.UToken)
+		}
+		if rec.Conv != 0 {
+			t.Fatalf("isolated agy HOME %q leaked shared conversations/existing.db", rec.Home)
+		}
 	}
-	if _, err := os.Lstat(filepath.Join(isoDir, "auth.json")); err != nil {
-		t.Fatalf("buildIsolatedCodexHome did not link auth.json: %v", err)
+	if len(seenHomes) != workers {
+		t.Fatalf("expected %d distinct isolated HOME dirs, got %d: %v", workers, len(seenHomes), seenHomes)
 	}
+
+	// Defense-in-depth retry test: first attempt returns empty conversation id -> retries once with fresh isolated HOME and succeeds.
+	t.Run("retries_once_on_empty_conversation_id_race", func(t *testing.T) {
+		counter := filepath.Join(t.TempDir(), "count")
+		fakeAgentBin(t, "agy", fmt.Sprintf(`
+[ "$1" = "models" ] && exit 0
+cat >/dev/null
+if [ ! -f %q ]; then
+  echo 1 > %q
+  printf '{"event":"result","result":{"status":"ERROR","error":"failed to start conversation: backend returned an empty conversation id"}}\n'
+  exit 1
+fi
+printf '{"event":"step_update","step_update":{"step_type":"agent_response","state":"ACTIVE","text_delta":"重试恢复"}}\n'
+printf '{"event":"result","result":{"status":"SUCCESS","response":"重试恢复"}}\n'
+`, counter, counter))
+		reply, err := s.runAsideStream(t.Context(), asideRun{Kind: "agy", Model: "claude-opus-5-5", Effort: "low", Prompt: "{}", Preview: true}, nil)
+		if err != nil || reply != "重试恢复" {
+			t.Fatalf("retry on empty conversation id failed: reply=%q err=%v", reply, err)
+		}
+	})
+
+	// Opt-in live concurrency stress test against real agy 1.6.2 (zero leftover print conversations in real ~/.gemini/antigravity-cli/).
+	t.Run("live_agy_concurrent_stress", func(t *testing.T) {
+		if os.Getenv("DUOMU_LIVE_AGY_CONCURRENCY") != "1" {
+			t.Skip("set DUOMU_LIVE_AGY_CONCURRENCY=1 to run live concurrent agy stress test")
+		}
+		realAgy, err := exec.LookPath("agy")
+		if err != nil {
+			t.Skip("agy binary not installed")
+		}
+		realUserHome, err := os.UserHomeDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		prevAgy, hadAgy := binCache.Load("agy")
+		binCache.Store("agy", realAgy)
+		t.Cleanup(func() {
+			if hadAgy {
+				binCache.Store("agy", prevAgy)
+			} else {
+				binCache.Delete("agy")
+			}
+		})
+		liveSrv, _ := newHandoverTestEnv(t)
+		liveSrv.home = realUserHome
+		model := cmp.Or(os.Getenv("DUOMU_LIVE_AGY_MODEL"), "Gemini Carbon (Low)")
+
+		const n = 6
+		var wg sync.WaitGroup
+		type res struct {
+			idx       int
+			firstMs   int64
+			totalMs   int64
+			chunks    int
+			replyLen  int
+			err       error
+		}
+		results := make([]res, n)
+		for i := 0; i < n; i++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				start := time.Now()
+				var firstMs int64
+				chunks := 0
+				prompt := fmt.Sprintf(`{"quote":"缓存方案 #%d：先读本地热点缓存，未命中再查数据库。","question":"用一句话大白话概括"}`, idx+1)
+				reply, rerr := liveSrv.runAsideStream(t.Context(), asideRun{Kind: "agy", Model: model, Prompt: prompt, Preview: true}, func(delta string) error {
+					if delta != "" {
+						chunks++
+						if firstMs == 0 {
+							firstMs = time.Since(start).Milliseconds()
+						}
+					}
+					return nil
+				})
+				results[idx] = res{idx: idx + 1, firstMs: firstMs, totalMs: time.Since(start).Milliseconds(), chunks: chunks, replyLen: len([]rune(reply)), err: rerr}
+			}(i)
+		}
+		wg.Wait()
+		for _, r := range results {
+			t.Logf("live concurrent run=%d first=%dms total=%dms chunks=%d runes=%d err=%v", r.idx, r.firstMs, r.totalMs, r.chunks, r.replyLen, r.err)
+			if r.err != nil {
+				t.Errorf("run %d failed: %v", r.idx, r.err)
+			}
+			if r.chunks == 0 || r.replyLen == 0 {
+				t.Errorf("run %d produced empty output", r.idx)
+			}
+		}
+	})
 }

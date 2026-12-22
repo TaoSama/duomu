@@ -78,7 +78,17 @@
 .pb-pref-ctrl { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .pb-pref-sub {
   padding: 0 var(--card-px) 12px;
-  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px;
+  min-width: 0;
+}
+.pb-pref-note {
+  margin: 0;
+  flex: 1 1 200px;
+  min-width: 0;
+  font-size: var(--fs-row-desc);
+  line-height: var(--lh-ui);
+  color: var(--t-meta);
+  overflow-wrap: anywhere;
 }
 .pb-pref-sub label { display: flex; flex-direction: column; gap: 4px; min-width: 180px; flex: 1 1 180px; font-size: var(--fs-small); color: var(--t-secondary); }
 .pb-pref-sub select { height: var(--input-h); }

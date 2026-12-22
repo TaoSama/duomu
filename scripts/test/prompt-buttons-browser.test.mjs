@@ -1250,3 +1250,78 @@ test("User #t75265: review quotes earlier message natively, waiting UX streams w
     await dlg.locator('[data-preview-action="copy"]').waitFor();
     await dlg.locator('[data-preview-action="close"]').first().click();
   }));
+
+test("R5 P1-3 & P2-1: 390px auto-select status fits inside card and obeys backend active_engine/fallback_reason", { skip: !playwright }, () =>
+  withPage({ width: 390, height: 844, hash: "#/auto/hooks/ext/prompt-buttons" }, async (page) => {
+    await page.locator("[data-pb-prefs-card]").waitFor();
+    // Case A (P1-3): Small Model ready -> select "自动优选" at 390px and assert zero horizontal clipping inside card.
+    await page.evaluate(() => {
+      const orig = window.fetch.bind(window);
+      let mode = "";
+      let readyMode = true;
+      window.__setMockReady = (v) => { readyMode = v; };
+      window.fetch = async (input, init) => {
+        if (input === "/api/prompt-buttons") {
+          const res = await orig(input, init);
+          const data = await res.json();
+          if (init?.method === "POST" && init?.body) {
+            const b = JSON.parse(init.body);
+            if (b.action === "set_prefs" && typeof b.preview_engine === "string") mode = b.preview_engine;
+          }
+          const provider = readyMode
+            ? { id: "p-ready", name: "MiniMax", default_model: "mini-fast", models: ["mini-fast"], has_api_key: true }
+            : { id: "p-nomodel", name: "EmptyProvider", default_model: "", models: [], has_api_key: true };
+          const active = (mode === "auto" || mode === "small-model") && readyMode ? "small-model" : "router";
+          const fallback = (mode === "auto" || mode === "small-model") && !readyMode ? "small_model_unconfigured" : "";
+          data.preview_engine = mode;
+          data.preview_status = {
+            small_model_enabled: true,
+            active_engine: active,
+            fallback_reason: fallback,
+            providers: [provider],
+          };
+          return new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        return orig(input, init);
+      };
+    });
+
+    await page.locator('[data-pb-engine="auto"]').click();
+    await page.locator('[data-pb-engine="auto"].on').waitFor();
+    const readyBounds = await page.evaluate(() => {
+      const card = document.querySelector("[data-pb-prefs-card]");
+      const sub = card.querySelector(".pb-pref-sub");
+      const cr = card.getBoundingClientRect();
+      const children = [...sub.children].map((el) => {
+        const r = el.getBoundingClientRect();
+        return { tag: el.tagName, cls: el.className, text: el.textContent.trim(), width: Math.round(r.width), right: Math.round(r.right), cardRight: Math.round(cr.right), overflow: Math.round(r.right - cr.right) };
+      });
+      return { cardW: Math.round(cr.width), docOverflow: document.documentElement.scrollWidth - window.innerWidth, children };
+    });
+    assert.equal(readyBounds.docOverflow, 0, JSON.stringify(readyBounds));
+    for (const c of readyBounds.children) {
+      assert.ok(c.overflow <= 1, `P1-3 FAIL: element clipped past 390px card right edge: ${JSON.stringify(c)}`);
+    }
+
+    // Case B (P2-1): Provider has API key ONLY (no default_model and empty models[]) -> backend reports router + small_model_unconfigured.
+    await page.evaluate(() => window.__setMockReady(false));
+    await page.locator('[data-pb-engine=""]').click();
+    await page.locator('[data-pb-engine=""].on').waitFor();
+    await page.locator('[data-pb-engine="auto"]').click();
+    await page.locator('[data-pb-engine="auto"].on').waitFor();
+    const unconf = await page.evaluate(() => {
+      const card = document.querySelector("[data-pb-prefs-card]");
+      const sub = card.querySelector(".pb-pref-sub");
+      const cr = card.getBoundingClientRect();
+      return {
+        text: sub.innerText.trim(),
+        hasOkPill: !!sub.querySelector(".pill.ok"),
+        hasGoLink: !!sub.querySelector('a[href="#/auto/hooks/ext/small-model"]'),
+        maxOverflow: Math.max(0, ...[...sub.children].map((el) => Math.round(el.getBoundingClientRect().right - cr.right))),
+      };
+    });
+    assert.equal(unconf.hasOkPill, false, `P2-1 FAIL: must not show ok pill when backend active_engine=router: ${JSON.stringify(unconf)}`);
+    assert.equal(/已检测到可用小模型|小模型可用/.test(unconf.text), false, `P2-1 FAIL: misleading ready copy: ${JSON.stringify(unconf)}`);
+    assert.equal(unconf.hasGoLink, true, `P2-1 FAIL: expected link to small-model config: ${JSON.stringify(unconf)}`);
+    assert.ok(unconf.maxOverflow <= 1, `P1-3 FAIL: unconfigured auto status clipped at 390px: ${JSON.stringify(unconf)}`);
+  }));
