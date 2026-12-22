@@ -343,6 +343,7 @@ test("global search dialog exposes retry continuation when has_more=false with r
     replaceChildren(...els) { this.children = [...els]; }
     insertBefore(el) { this.children.unshift(el); return el; }
     querySelector() { return null; }
+    querySelectorAll() { return []; }
     focus() {}
     select() {}
     showModal() { this.open = true; }
