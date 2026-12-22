@@ -131,9 +131,10 @@ type subUsageCollector struct {
 	client   *http.Client
 	now      func() time.Time
 
-	claudeURL string
-	codexURL  string
-	agyURLs   []string
+	claudeURL       string
+	codexURL        string
+	agyURLs         []string
+	agyStrictModels bool // when true, always await fetchAvailableModels (within backfill wait) to validate cross-source integrity
 
 	readClaudeKeychainFn       func(ctx context.Context, service string) ([]byte, bool)
 	readCodexKeychainFn        func(ctx context.Context, service string) ([]byte, bool)

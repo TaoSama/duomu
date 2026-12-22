@@ -37,8 +37,8 @@ func aliasRuns(home string, a *LauncherAlias) string {
 		}
 	case "agy":
 		if model == "" {
-			shell := evalAgyAliasShell(a, home, "", true)
-			if shell.uncertain || shell.hasChildUnresolvable("HOME") || shell.childHome == "" {
+			simple := evalAgySimpleAlias(a, home, "")
+			if simple.complex || simple.childHome == "" {
 				return ""
 			}
 			// The list as last asked: asking takes longer than the hub waits.
@@ -47,14 +47,18 @@ func aliasRuns(home string, a *LauncherAlias) string {
 			if a.rawShell != nil {
 				argWords = a.rawShell.argWords
 			}
-			if valWord, inline, found := extractAgySettingsWord(a.launchArgs(), argWords); found {
-				resolved, _, err := resolveAgySettingsFromShell(valWord, inline, shell)
+			valWord, inline, found, dup := extractAgySettingsWord(a.launchArgs(), argWords)
+			if dup {
+				return ""
+			}
+			if found {
+				resolved, _, err := resolveAgySimpleSettings(valWord, inline, simple)
 				if err != nil {
 					return ""
 				}
-				id = agySettingsModel(shell.shellHome, resolved, list)
+				id = agySettingsModel(simple.shellHome, resolved, list)
 			}
-			model, _ = agySplit(cmp.Or(id, agyDefault(shell.childHome, list)))
+			model, _ = agySplit(cmp.Or(id, agyDefault(simple.childHome, list)))
 		}
 	case "codex":
 		if model == "" {

@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"bytes"
 	"encoding/json"
 	"math"
 	"strings"
@@ -9,6 +10,181 @@ import (
 
 func validAgyFraction(f *float64) bool {
 	return f != nil && !math.IsNaN(*f) && !math.IsInf(*f, 0) && *f >= 0 && *f <= 1
+}
+
+// parseAgyRawFraction decodes a raw JSON remainingFraction field without
+// letting overflow (e.g. 1e309) or non-numeric values abort sibling entries.
+// present is false only when the field is omitted or JSON null.
+func parseAgyRawFraction(raw json.RawMessage) (val float64, present, valid bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return 0, false, false
+	}
+	var f float64
+	if err := json.Unmarshal(trimmed, &f); err != nil {
+		return 0, true, false
+	}
+	if math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f > 1 {
+		return 0, true, false
+	}
+	return f, true, true
+}
+
+type agyQuotaSummaryWire struct {
+	Groups []struct {
+		DisplayName string `json:"displayName"`
+		Description string `json:"description"`
+		Buckets     []struct {
+			BucketID          string          `json:"bucketId"`
+			DisplayName       string          `json:"displayName"`
+			Window            string          `json:"window"`
+			RemainingFraction json.RawMessage `json:"remainingFraction"`
+			ResetTime         string          `json:"resetTime"`
+			Disabled          bool            `json:"disabled"`
+		} `json:"buckets"`
+	} `json:"groups"`
+}
+
+func (w agyQuotaSummaryWire) toSummaryAndInvalid() (agyQuotaSummaryResp, map[string]bool) {
+	var sr agyQuotaSummaryResp
+	var invalid map[string]bool
+	mark := func(pool string) {
+		if pool == "" {
+			pool = "*"
+		}
+		if invalid == nil {
+			invalid = map[string]bool{}
+		}
+		invalid[pool] = true
+	}
+	for _, g := range w.Groups {
+		gText := strings.ToLower(strings.TrimSpace(g.DisplayName + " " + g.Description))
+		sg := struct {
+			DisplayName string `json:"displayName"`
+			Description string `json:"description"`
+			Buckets     []struct {
+				BucketID          string   `json:"bucketId"`
+				DisplayName       string   `json:"displayName"`
+				Window            string   `json:"window"`
+				RemainingFraction *float64 `json:"remainingFraction"`
+				ResetTime         string   `json:"resetTime"`
+				Disabled          bool     `json:"disabled"`
+			} `json:"buckets"`
+		}{
+			DisplayName: g.DisplayName,
+			Description: g.Description,
+		}
+		for _, b := range g.Buckets {
+			var remPtr *float64
+			if !b.Disabled {
+				bid := strings.ToLower(strings.TrimSpace(b.BucketID))
+				wStr := strings.ToLower(strings.TrimSpace(b.Window))
+				bText := bid + " " + strings.ToLower(strings.TrimSpace(b.DisplayName))
+				var scopedModel string
+				switch {
+				case strings.Contains(bid, "gemini") || strings.Contains(gText, "gemini"):
+					scopedModel = "gemini"
+				case strings.Contains(bid, "3p") || strings.Contains(bid, "partner") || strings.Contains(gText, "claude") || strings.Contains(gText, "gpt") || strings.Contains(gText, "partner"):
+					scopedModel = "partner"
+				}
+				is5h := wStr == "5h" || wStr == "five_hour" || strings.Contains(bText, "5h") || strings.Contains(bText, "five hour")
+				isWeekly := wStr == "weekly" || wStr == "week" || wStr == "7d" || strings.Contains(bText, "weekly") || strings.Contains(bText, "7d")
+				val, _, ok := parseAgyRawFraction(b.RemainingFraction)
+				if !ok || (!is5h && !isWeekly) {
+					mark(scopedModel)
+				} else {
+					v := val
+					remPtr = &v
+				}
+			}
+			sg.Buckets = append(sg.Buckets, struct {
+				BucketID          string   `json:"bucketId"`
+				DisplayName       string   `json:"displayName"`
+				Window            string   `json:"window"`
+				RemainingFraction *float64 `json:"remainingFraction"`
+				ResetTime         string   `json:"resetTime"`
+				Disabled          bool     `json:"disabled"`
+			}{
+				BucketID:          b.BucketID,
+				DisplayName:       b.DisplayName,
+				Window:            b.Window,
+				RemainingFraction: remPtr,
+				ResetTime:         b.ResetTime,
+				Disabled:          b.Disabled,
+			})
+		}
+		sr.Groups = append(sr.Groups, sg)
+	}
+	return sr, invalid
+}
+
+type agyFetchModelsWire struct {
+	Models map[string]struct {
+		DisplayName string `json:"displayName"`
+		QuotaInfo   *struct {
+			RemainingFraction json.RawMessage `json:"remainingFraction"`
+			ResetTime         string          `json:"resetTime"`
+		} `json:"quotaInfo"`
+	} `json:"models"`
+}
+
+func (w agyFetchModelsWire) toModelsAndInvalid() (agyFetchModelsResp, map[string]bool) {
+	mr := agyFetchModelsResp{}
+	if len(w.Models) > 0 {
+		mr.Models = make(map[string]struct {
+			DisplayName string `json:"displayName"`
+			QuotaInfo   *struct {
+				RemainingFraction *float64 `json:"remainingFraction"`
+				ResetTime         string   `json:"resetTime"`
+			} `json:"quotaInfo"`
+		}, len(w.Models))
+	}
+	var invalid map[string]bool
+	mark := func(pool string) {
+		if pool == "" {
+			pool = "*"
+		}
+		if invalid == nil {
+			invalid = map[string]bool{}
+		}
+		invalid[pool] = true
+	}
+	for id, m := range w.Models {
+		entry := struct {
+			DisplayName string `json:"displayName"`
+			QuotaInfo   *struct {
+				RemainingFraction *float64 `json:"remainingFraction"`
+				ResetTime         string   `json:"resetTime"`
+			} `json:"quotaInfo"`
+		}{DisplayName: m.DisplayName}
+		if m.QuotaInfo != nil {
+			val, present, ok := parseAgyRawFraction(m.QuotaInfo.RemainingFraction)
+			if present && !ok {
+				lid := strings.ToLower(strings.TrimSpace(id))
+				if !strings.HasPrefix(lid, "tab_") {
+					switch {
+					case strings.HasPrefix(lid, "gemini-"):
+						mark("gemini")
+					case strings.HasPrefix(lid, "claude-") || strings.HasPrefix(lid, "gpt-oss-"):
+						mark("partner")
+					default:
+						mark("*")
+					}
+				}
+			} else if ok {
+				v := val
+				entry.QuotaInfo = &struct {
+					RemainingFraction *float64 `json:"remainingFraction"`
+					ResetTime         string   `json:"resetTime"`
+				}{
+					RemainingFraction: &v,
+					ResetTime:         m.QuotaInfo.ResetTime,
+				}
+			}
+		}
+		mr.Models[id] = entry
+	}
+	return mr, invalid
 }
 
 func mergeInvalidPools(dst, src map[string]bool) map[string]bool {
@@ -24,79 +200,6 @@ func mergeInvalidPools(dst, src map[string]bool) map[string]bool {
 		}
 	}
 	return dst
-}
-
-// inspectAgyFetchModelsInvalidPools reports pools whose model quota entries
-// contained an explicit but out-of-range/non-finite remainingFraction.
-func inspectAgyFetchModelsInvalidPools(mr agyFetchModelsResp) map[string]bool {
-	var invalid map[string]bool
-	for id, m := range mr.Models {
-		if m.QuotaInfo == nil || m.QuotaInfo.RemainingFraction == nil {
-			continue
-		}
-		if validAgyFraction(m.QuotaInfo.RemainingFraction) {
-			continue
-		}
-		lid := strings.ToLower(strings.TrimSpace(id))
-		if strings.HasPrefix(lid, "tab_") {
-			continue
-		}
-		var pool string
-		switch {
-		case strings.HasPrefix(lid, "gemini-"):
-			pool = "gemini"
-		case strings.HasPrefix(lid, "claude-") || strings.HasPrefix(lid, "gpt-oss-"):
-			pool = "partner"
-		default:
-			continue
-		}
-		if invalid == nil {
-			invalid = map[string]bool{}
-		}
-		invalid[pool] = true
-	}
-	return invalid
-}
-
-// inspectAgyQuotaSummaryInvalidPools reports pools ("gemini", "partner", or
-// "*" for unrecognized pools) that had any non-disabled summary bucket with an
-// invalid/out-of-range/missing remainingFraction or unrecognized window.
-func inspectAgyQuotaSummaryInvalidPools(sr agyQuotaSummaryResp) map[string]bool {
-	var invalid map[string]bool
-	mark := func(pool string) {
-		if pool == "" {
-			pool = "*"
-		}
-		if invalid == nil {
-			invalid = map[string]bool{}
-		}
-		invalid[pool] = true
-	}
-	for _, g := range sr.Groups {
-		gText := strings.ToLower(strings.TrimSpace(g.DisplayName + " " + g.Description))
-		for _, b := range g.Buckets {
-			if b.Disabled {
-				continue
-			}
-			bid := strings.ToLower(strings.TrimSpace(b.BucketID))
-			wStr := strings.ToLower(strings.TrimSpace(b.Window))
-			bText := bid + " " + strings.ToLower(strings.TrimSpace(b.DisplayName))
-
-			var scopedModel string
-			switch {
-			case strings.Contains(bid, "gemini") || strings.Contains(gText, "gemini"):
-				scopedModel = "gemini"
-			case strings.Contains(bid, "3p") || strings.Contains(bid, "partner") || strings.Contains(gText, "claude") || strings.Contains(gText, "gpt") || strings.Contains(gText, "partner"):
-				scopedModel = "partner"
-			}
-			is5h := wStr == "5h" || wStr == "five_hour" || strings.Contains(bText, "5h") || strings.Contains(bText, "five hour")
-			isWeekly := wStr == "weekly" || wStr == "week" || wStr == "7d" || strings.Contains(bText, "weekly") || strings.Contains(bText, "7d")
-			if !validAgyFraction(b.RemainingFraction) || (!is5h && !isWeekly) {
-				mark(scopedModel)
-			}
-		}
-	}
-	return invalid
 }
 
 func parseAgyFetchModels(mr agyFetchModelsResp, checkedAt string) []subUsageWindow {

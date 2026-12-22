@@ -21,480 +21,193 @@ import (
 
 var routerProbeGeminiModel = regexp.MustCompile(`^gemini-[a-z0-9][a-z0-9.-]*$`)
 
-const routerGeminiAPI = "https://generativelanguage.googleapis.com/v1beta/models/"
+const (
+	routerGeminiAPI       = "https://generativelanguage.googleapis.com/v1beta/models/"
+	agyComplexAliasReason = "别名写法过于复杂，跳过零消耗试探"
+)
 
-func isShellIdentStart(c byte) bool {
-	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'
+var agyAllowedPrefixEnvKeys = []string{
+	"HOME",
+	"GOOGLE_API_KEY",
+	"GEMINI_API_KEY",
+	"GOOGLE_GENAI_USE_VERTEXAI",
+	"GOOGLE_CLOUD_PROJECT",
+	"GOOGLE_GEMINI_BASE_URL",
+	"GOOGLE_GENAI_BASE_URL",
 }
 
-func isShellIdentPart(c byte) bool {
-	return isShellIdentStart(c) || (c >= '0' && c <= '9')
+func hasDotDotSegment(p string) bool {
+	return slices.Contains(strings.Split(filepath.ToSlash(p), "/"), "..")
 }
 
-// expandShellSimpleVars expands plain $VAR and ${VAR} references using lookup.
-// Command substitutions, arithmetic, parameter operators (${a:-b}), special
-// parameters ($1, $?, etc.), and unknown variables fail closed (ok = false).
-func expandShellSimpleVars(s string, lookup func(string) (string, bool)) (expanded string, usedVar bool, ok bool) {
-	var out strings.Builder
-	out.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c == '`' {
-			return "", false, false
-		}
-		if c != '$' {
-			out.WriteByte(c)
-			continue
-		}
-		if i+1 >= len(s) {
-			return "", false, false
-		}
-		next := s[i+1]
-		switch {
-		case next == '(':
-			return "", false, false
-		case next == '{':
-			end := strings.IndexByte(s[i+2:], '}')
-			if end < 0 {
-				return "", false, false
-			}
-			name := s[i+2 : i+2+end]
-			if !routerProbeEnvName.MatchString(name) {
-				return "", false, false
-			}
-			val, exists := lookup(name)
-			if !exists {
-				return "", false, false
-			}
-			out.WriteString(val)
-			usedVar = true
-			i = i + 2 + end
-		case isShellIdentStart(next):
-			end := i + 2
-			for end < len(s) && isShellIdentPart(s[end]) {
-				end++
-			}
-			name := s[i+1 : end]
-			val, exists := lookup(name)
-			if !exists {
-				return "", false, false
-			}
-			out.WriteString(val)
-			usedVar = true
-			i = end - 1
-		default:
-			return "", false, false
-		}
-	}
-	return out.String(), usedVar, true
-}
-
-type agyResolvedShell struct {
-	shellEnv          map[string]string
-	shellUnset        map[string]bool
-	shellUnresolvable map[string]bool
-	childEnv          map[string]string
-	childUnset        map[string]bool
-	childUnresolvable map[string]bool
-	envClear          bool
-	shellHome         string
-	childHome         string
-	shellCwd          string
-	childCwd          string
-	cwdKnown          bool
-	cwdExplicit       bool
-	uncertain         bool
-	includeOS         bool
-	serverHome        string
-}
-
-func (rs *agyResolvedShell) lookupShell(name string) (string, bool) {
-	if rs.shellUnresolvable[name] {
+func resolveSimpleHomeLiteral(raw string, valQuotedLead bool, serverHome string) (string, bool) {
+	if strings.TrimSpace(raw) == "" || shellOnly(raw) || hasDotDotSegment(raw) {
 		return "", false
 	}
-	if v, ok := rs.shellEnv[name]; ok {
-		return v, true
-	}
-	if rs.shellUnset[name] {
-		return "", true
-	}
-	if name == "HOME" && rs.serverHome != "" {
-		return rs.serverHome, true
-	}
-	if rs.includeOS {
-		if v, ok := os.LookupEnv(name); ok {
-			return v, true
+	if raw == "~" || strings.HasPrefix(raw, "~/") {
+		if valQuotedLead || serverHome == "" {
+			return "", false
 		}
-	}
-	return "", false
-}
-
-func (rs *agyResolvedShell) expandWord(w shWord, allowTilde bool) (val string, expandedFromVar bool, ok bool) {
-	if w.literalShell && shellOnly(w.text) {
-		return "", false, false
-	}
-	raw := w.text
-	tildeExpanded := false
-	if allowTilde && !w.quotedLead && (raw == "~" || strings.HasPrefix(raw, "~/")) {
-		if rs.shellUnresolvable["HOME"] || rs.shellHome == "" {
-			return "", false, false
+		expanded := expandTilde(raw, serverHome)
+		if !filepath.IsAbs(expanded) || hasDotDotSegment(expanded) {
+			return "", false
 		}
-		raw = expandTilde(raw, rs.shellHome)
-		tildeExpanded = true
-	} else if allowTilde && !w.quotedLead && strings.HasPrefix(raw, "~") {
-		return "", false, false
+		return filepath.Clean(expanded), true
 	}
-	if !w.literalShell && shellOnly(raw) {
-		exp, usedVar, ok := expandShellSimpleVars(raw, rs.lookupShell)
-		if !ok {
-			return "", false, false
-		}
-		return exp, usedVar && !tildeExpanded, true
-	}
-	return raw, false, true
-}
-
-func (rs *agyResolvedShell) expandAssign(w shWord) (k, v string, ok bool) {
-	var rawVal string
-	var hasEq bool
-	k, rawVal, hasEq = strings.Cut(w.text, "=")
-	if !hasEq || !routerProbeEnvName.MatchString(k) {
-		return "", "", false
-	}
-	valWord := shWord{
-		text:         rawVal,
-		quotedLead:   w.valQuotedLead,
-		literalShell: w.literalShell,
-	}
-	expanded, _, ok := rs.expandWord(valWord, true)
-	if !ok {
-		return k, "", false
-	}
-	return k, expanded, true
-}
-
-func (rs *agyResolvedShell) childValue(key string) (value string, fromAlias bool) {
-	if v, ok := rs.childEnv[key]; ok {
-		return v, true
-	}
-	if rs.childUnset[key] || rs.envClear {
+	if strings.HasPrefix(raw, "~") || !filepath.IsAbs(raw) {
 		return "", false
 	}
-	if key == "HOME" && rs.childHome != "" {
-		return rs.childHome, false
+	return filepath.Clean(raw), true
+}
+
+// agySimpleAlias holds the validated configuration of a whitelisted simple
+// Antigravity launcher alias. Any alias outside the strict whitelist sets
+// complex = true so callers fail closed without guessing shell semantics.
+type agySimpleAlias struct {
+	shellHome string
+	childHome string
+	cwd       string
+	childEnv  map[string]string
+	complex   bool
+}
+
+func (sa agySimpleAlias) envValue(key string, includeOS bool) (value string, fromAlias bool) {
+	if v, ok := sa.childEnv[key]; ok {
+		return v, true
 	}
-	if rs.includeOS {
+	if includeOS {
 		return os.Getenv(key), false
 	}
 	return "", false
 }
 
-func (rs *agyResolvedShell) hasChildUnresolvable(keys ...string) bool {
-	for _, k := range keys {
-		if rs.childUnresolvable[k] {
-			return true
-		}
-	}
-	return false
-}
-
-func evalAgyAliasShell(a *LauncherAlias, serverHome, initialCwd string, includeOS bool) agyResolvedShell {
-	rs := agyResolvedShell{
-		shellEnv:          map[string]string{},
-		shellUnset:        map[string]bool{},
-		shellUnresolvable: map[string]bool{},
-		childEnv:          map[string]string{},
-		childUnset:        map[string]bool{},
-		childUnresolvable: map[string]bool{},
-		shellHome:         serverHome,
-		childHome:         serverHome,
-		shellCwd:          initialCwd,
-		childCwd:          initialCwd,
-		cwdKnown:          initialCwd != "",
-		includeOS:         includeOS,
-		serverHome:        serverHome,
+// evalAgySimpleAlias validates an Antigravity alias against the minimal,
+// provably safe whitelist:
+//   - bare `agy` (or no-flag wrapper such as `command agy` / `exec agy`)
+//   - optional single `export HOME=<literal>; agy ...` OR optional single
+//     command-prefix assignment `KEY=<literal> agy ...` for a whitelisted key
+//   - literal arguments only (no variable/command expansion, no `cd`, no `env`,
+//     no multi-prefix chains, no `..`, no symlink relative paths)
+func evalAgySimpleAlias(a *LauncherAlias, serverHome, cwd string) agySimpleAlias {
+	sa := agySimpleAlias{
+		shellHome: serverHome,
+		childHome: serverHome,
+		cwd:       cwd,
+		childEnv:  map[string]string{},
 	}
 	if a == nil {
-		return rs
+		return sa
 	}
 	if a.rawShell == nil {
 		// Synthetic LauncherAlias constructed without parseLauncher.
+		if len(a.rawEnv) > 1 {
+			sa.complex = true
+			return sa
+		}
 		for k, v := range a.rawEnv {
-			w := shWord{text: k + "=" + v}
-			if _, exp, ok := rs.expandAssign(w); ok {
-				rs.childEnv[k] = exp
-				if k == "HOME" {
-					rs.childHome = exp
+			if !slices.Contains(agyAllowedPrefixEnvKeys, k) || shellOnly(v) {
+				sa.complex = true
+				return sa
+			}
+			if k == "HOME" {
+				h, ok := resolveSimpleHomeLiteral(v, false, serverHome)
+				if !ok {
+					sa.complex = true
+					return sa
 				}
+				sa.childHome = h
+				sa.childEnv["HOME"] = h
 			} else {
-				rs.childUnresolvable[k] = true
+				if strings.HasPrefix(v, "~") {
+					sa.complex = true
+					return sa
+				}
+				sa.childEnv[k] = v
 			}
 		}
-		return rs
+		return sa
 	}
-	if a.rawShell.uncertain {
-		rs.uncertain = true
+
+	ctx := a.rawShell
+	if ctx.usedEnv || ctx.usedWrapperFlag || ctx.nonSemiOp || ctx.hasTrailing || ctx.uncertain {
+		sa.complex = true
+		return sa
 	}
-	for _, step := range a.rawShell.steps {
-		switch step.kind {
-		case aliasStepUnknown:
-			rs.uncertain = true
-		case aliasStepExport:
-			type expItem struct {
-				isAssign bool
-				key      string
-				val      string
-				ok       bool
-			}
-			var items []expItem
-			parsingOpts := true
-			for _, w := range step.args {
-				if parsingOpts {
-					if w.text == "--" {
-						parsingOpts = false
-						continue
-					}
-					if w.text == "-p" {
-						continue
-					}
-					if strings.HasPrefix(w.text, "-") {
-						rs.uncertain = true
-						continue
-					}
-					parsingOpts = false
-				}
-				if assignRe.MatchString(w.text) {
-					k, v, ok := rs.expandAssign(w)
-					items = append(items, expItem{isAssign: true, key: k, val: v, ok: ok})
-				} else if routerProbeEnvName.MatchString(w.text) {
-					items = append(items, expItem{isAssign: false, key: w.text, ok: true})
-				} else {
-					rs.uncertain = true
-				}
-			}
-			for _, it := range items {
-				if it.isAssign {
-					if it.ok {
-						rs.shellEnv[it.key] = it.val
-						rs.childEnv[it.key] = it.val
-						delete(rs.shellUnset, it.key)
-						delete(rs.childUnset, it.key)
-						delete(rs.shellUnresolvable, it.key)
-						delete(rs.childUnresolvable, it.key)
-						if it.key == "HOME" {
-							rs.shellHome = it.val
-							rs.childHome = it.val
-						}
-					} else {
-						rs.shellUnresolvable[it.key] = true
-						rs.childUnresolvable[it.key] = true
-						delete(rs.shellEnv, it.key)
-						delete(rs.childEnv, it.key)
-					}
-				} else {
-					if rs.shellUnresolvable[it.key] {
-						rs.childUnresolvable[it.key] = true
-					} else if v, ok := rs.shellEnv[it.key]; ok {
-						rs.childEnv[it.key] = v
-						delete(rs.childUnset, it.key)
-						delete(rs.childUnresolvable, it.key)
-						if it.key == "HOME" {
-							rs.childHome = v
-						}
-					}
-				}
-			}
-		case aliasStepAssign:
-			for _, w := range step.args {
-				k, v, ok := rs.expandAssign(w)
-				if ok {
-					rs.shellEnv[k] = v
-					delete(rs.shellUnset, k)
-					delete(rs.shellUnresolvable, k)
-					if k == "HOME" {
-						rs.shellHome = v
-					}
-					_, alreadyChild := rs.childEnv[k]
-					_, inOS := os.LookupEnv(k)
-					if alreadyChild || k == "HOME" || (rs.includeOS && inOS && !rs.childUnset[k]) {
-						rs.childEnv[k] = v
-						delete(rs.childUnset, k)
-						delete(rs.childUnresolvable, k)
-						if k == "HOME" {
-							rs.childHome = v
-						}
-					}
-				} else {
-					rs.shellUnresolvable[k] = true
-					delete(rs.shellEnv, k)
-					_, alreadyChild := rs.childEnv[k]
-					_, inOS := os.LookupEnv(k)
-					if alreadyChild || k == "HOME" || (rs.includeOS && inOS && !rs.childUnset[k]) {
-						rs.childUnresolvable[k] = true
-						delete(rs.childEnv, k)
-					}
-				}
-			}
-		case aliasStepUnset:
-			parsingOpts := true
-			for _, w := range step.args {
-				if parsingOpts {
-					if w.text == "--" {
-						parsingOpts = false
-						continue
-					}
-					if w.text == "-v" {
-						continue
-					}
-					if strings.HasPrefix(w.text, "-") {
-						rs.uncertain = true
-						continue
-					}
-					parsingOpts = false
-				}
-				if !routerProbeEnvName.MatchString(w.text) {
-					rs.uncertain = true
-					continue
-				}
-				delete(rs.shellEnv, w.text)
-				delete(rs.childEnv, w.text)
-				delete(rs.shellUnresolvable, w.text)
-				delete(rs.childUnresolvable, w.text)
-				rs.shellUnset[w.text] = true
-				rs.childUnset[w.text] = true
-				if w.text == "HOME" {
-					rs.shellHome = ""
-					rs.childHome = ""
-				}
-			}
-		case aliasStepCD:
-			var targets []shWord
-			parsingOpts := true
-			for _, w := range step.args {
-				if parsingOpts {
-					if w.text == "--" {
-						parsingOpts = false
-						continue
-					}
-					if w.text == "-L" || w.text == "-P" {
-						continue
-					}
-					if strings.HasPrefix(w.text, "-") && w.text != "-" {
-						rs.uncertain = true
-						continue
-					}
-					parsingOpts = false
-				}
-				targets = append(targets, w)
-			}
-			switch len(targets) {
-			case 0:
-				if rs.shellUnresolvable["HOME"] || rs.shellHome == "" {
-					rs.cwdKnown = false
-					rs.uncertain = true
-				} else {
-					rs.shellCwd = filepath.Clean(rs.shellHome)
-					rs.childCwd = rs.shellCwd
-					rs.cwdKnown = true
-					rs.cwdExplicit = true
-				}
-			case 1:
-				tw := targets[0]
-				if tw.text == "-" {
-					rs.cwdKnown = false
-					rs.uncertain = true
-					break
-				}
-				dir, fromVar, ok := rs.expandWord(tw, true)
-				if !ok || strings.TrimSpace(dir) == "" || (strings.HasPrefix(dir, "~") && (tw.quotedLead || fromVar)) {
-					rs.cwdKnown = false
-					rs.uncertain = true
-					break
-				}
-				if filepath.IsAbs(dir) {
-					rs.shellCwd = filepath.Clean(dir)
-					rs.childCwd = rs.shellCwd
-					rs.cwdKnown = true
-					rs.cwdExplicit = true
-				} else if rs.cwdKnown {
-					rs.shellCwd = filepath.Join(rs.shellCwd, dir)
-					rs.childCwd = rs.shellCwd
-					rs.cwdExplicit = true
-				} else {
-					rs.cwdKnown = false
-				}
-			default:
-				rs.cwdKnown = false
-				rs.uncertain = true
-			}
+	for _, w := range ctx.argWords {
+		if shellOnly(w.text) && !(w.literalShell && strings.HasPrefix(strings.TrimSpace(w.text), "{")) {
+			sa.complex = true
+			return sa
 		}
 	}
 
-	// Command-prefix assignments and `env` options expand against the pre-launch
-	// shell context and modify only the child process environment/cwd.
-	for _, op := range a.rawShell.prefixOps {
-		switch op.kind {
-		case aliasPrefixUncertain:
-			rs.uncertain = true
-		case aliasPrefixEnvClear:
-			rs.envClear = true
-			clear(rs.childEnv)
-			clear(rs.childUnset)
-			clear(rs.childUnresolvable)
-			rs.childHome = ""
-		case aliasPrefixEnvUnset:
-			name, _, ok := rs.expandWord(op.word, false)
-			if !ok || !routerProbeEnvName.MatchString(name) {
-				rs.uncertain = true
-				continue
-			}
-			delete(rs.childEnv, name)
-			delete(rs.childUnresolvable, name)
-			rs.childUnset[name] = true
-			if name == "HOME" {
-				rs.childHome = ""
-			}
-		case aliasPrefixEnvChdir:
-			dir, fromVar, ok := rs.expandWord(op.word, !op.inline)
-			if !ok || strings.TrimSpace(dir) == "" || (strings.HasPrefix(dir, "~") && (op.inline || op.word.quotedLead || fromVar)) {
-				rs.cwdKnown = false
-				rs.uncertain = true
-				continue
-			}
-			if filepath.IsAbs(dir) {
-				rs.childCwd = filepath.Clean(dir)
-				rs.cwdKnown = true
-				rs.cwdExplicit = true
-			} else if rs.cwdKnown {
-				rs.childCwd = filepath.Join(rs.childCwd, dir)
-				rs.cwdExplicit = true
-			} else {
-				rs.cwdKnown = false
-			}
-		case aliasPrefixAssign:
-			k, v, ok := rs.expandAssign(op.word)
-			if ok {
-				rs.childEnv[k] = v
-				delete(rs.childUnset, k)
-				delete(rs.childUnresolvable, k)
-				if k == "HOME" {
-					rs.childHome = v
-				}
-			} else {
-				rs.childUnresolvable[k] = true
-				delete(rs.childEnv, k)
-			}
+	switch len(ctx.steps) {
+	case 0:
+	case 1:
+		step := ctx.steps[0]
+		if step.kind != aliasStepExport || len(step.args) != 1 || len(ctx.prefixOps) != 0 {
+			sa.complex = true
+			return sa
 		}
+		w := step.args[0]
+		k, v, hasEq := strings.Cut(w.text, "=")
+		if !hasEq || k != "HOME" || w.literalShell {
+			sa.complex = true
+			return sa
+		}
+		h, ok := resolveSimpleHomeLiteral(v, w.valQuotedLead, serverHome)
+		if !ok {
+			sa.complex = true
+			return sa
+		}
+		sa.shellHome = h
+		sa.childHome = h
+		sa.childEnv["HOME"] = h
+	default:
+		sa.complex = true
+		return sa
 	}
-	return rs
+
+	switch len(ctx.prefixOps) {
+	case 0:
+	case 1:
+		op := ctx.prefixOps[0]
+		if op.kind != aliasPrefixAssign || op.word.literalShell {
+			sa.complex = true
+			return sa
+		}
+		k, v, hasEq := strings.Cut(op.word.text, "=")
+		if !hasEq || !slices.Contains(agyAllowedPrefixEnvKeys, k) || shellOnly(v) {
+			sa.complex = true
+			return sa
+		}
+		if k == "HOME" {
+			h, ok := resolveSimpleHomeLiteral(v, op.word.valQuotedLead, serverHome)
+			if !ok {
+				sa.complex = true
+				return sa
+			}
+			sa.childHome = h
+			sa.childEnv["HOME"] = h
+		} else {
+			if strings.HasPrefix(v, "~") {
+				sa.complex = true
+				return sa
+			}
+			sa.childEnv[k] = v
+		}
+	default:
+		sa.complex = true
+		return sa
+	}
+	return sa
 }
 
-func agyShellUnsupported(rs *agyResolvedShell) bool {
-	if rs.uncertain || rs.hasChildUnresolvable("GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_CLOUD_PROJECT", "GOOGLE_GEMINI_BASE_URL", "GOOGLE_GENAI_BASE_URL") {
+func agySimpleUnsupported(sa agySimpleAlias, includeOS bool) bool {
+	if sa.complex {
 		return false
 	}
 	val := func(key string) string {
-		v, _ := rs.childValue(key)
+		v, _ := sa.envValue(key, includeOS)
 		return v
 	}
 	return strings.EqualFold(val("GOOGLE_GENAI_USE_VERTEXAI"), "true") ||
@@ -504,8 +217,8 @@ func agyShellUnsupported(rs *agyResolvedShell) bool {
 }
 
 func agyEnvUnsupported(a *LauncherAlias, includeOS bool) bool {
-	rs := evalAgyAliasShell(a, "", "", includeOS)
-	return agyShellUnsupported(&rs)
+	sa := evalAgySimpleAlias(a, "", "")
+	return agySimpleUnsupported(sa, includeOS)
 }
 
 func agyModelPool(model string) string {
@@ -534,8 +247,7 @@ type agyLaunchConfig struct {
 	provider    string
 	pool        string
 	cwd         string
-	cwdExplicit bool
-	shell       agyResolvedShell
+	childEnv    map[string]string
 }
 
 func readAgySettingsFile(path string) (model, provider string, found bool, err error) {
@@ -556,99 +268,76 @@ func readAgySettingsFile(path string) (model, provider string, found bool, err e
 	return strings.TrimSpace(cfg.Model), strings.TrimSpace(cfg.ModelProvider), true, nil
 }
 
-func extractAgySettingsWord(args []string, argWords []shWord) (valWord shWord, inline, found bool) {
+func extractAgySettingsWord(args []string, argWords []shWord) (valWord shWord, inline, found, duplicate bool) {
 	wordAt := func(idx int) shWord {
 		if idx < len(argWords) {
 			return argWords[idx]
 		}
 		return shWord{text: args[idx]}
 	}
+	count := 0
 	for i := 0; i < len(args); i++ {
 		w := args[i]
 		if f, v, ok := strings.Cut(w, "="); ok && f == "--settings" {
 			sw := wordAt(i)
 			valWord = shWord{text: v, quotedLead: sw.valQuotedLead, literalShell: sw.literalShell}
 			inline, found = true, true
+			count++
 			continue
 		}
 		if w == "--settings" && i+1 < len(args) {
 			valWord = wordAt(i + 1)
 			inline, found = false, true
+			count++
 			i++
 		}
 	}
-	return valWord, inline, found
+	return valWord, inline, found, count > 1
 }
 
-// resolveAgySettingsFromShell resolves an Antigravity --settings argument the
-// same way a POSIX shell + agy process does: unquoted separate-word ~/...
-// expands against the shell's HOME (before prefix HOME= assignments), $VAR
-// expands against the pre-launch shell environment, relative paths resolve
-// against the child's effective working directory (after any cd / env -C), and
-// ambiguous forms fail closed.
-func resolveAgySettingsFromShell(valWord shWord, inline bool, rs agyResolvedShell) (resolved string, isInlineJSON bool, err error) {
+// resolveAgySimpleSettings resolves a whitelisted literal --settings argument:
+// inline JSON, explicit absolute path without `..`, unquoted separate-word
+// `~/...` without `..`, or a simple non-symlink relative path in Router's cwd.
+func resolveAgySimpleSettings(valWord shWord, inline bool, sa agySimpleAlias) (resolved string, isInlineJSON bool, err error) {
 	val := valWord.text
-	expandedFromVar := false
-	if !valWord.literalShell && shellOnly(val) {
-		exp, fromVar, ok := rs.expandWord(valWord, !inline)
-		if !ok || strings.TrimSpace(exp) == "" {
-			return "", false, errors.New("无法确认启动别名的额度试探配置")
-		}
-		val, expandedFromVar = exp, fromVar
-	} else if valWord.literalShell && shellOnly(val) {
-		if strings.HasPrefix(strings.TrimSpace(val), "{") {
+	if strings.TrimSpace(val) == "" {
+		return "", false, errors.New(agyComplexAliasReason)
+	}
+	if shellOnly(val) {
+		if valWord.literalShell && strings.HasPrefix(strings.TrimSpace(val), "{") {
 			return val, true, nil
 		}
-		return "", false, errors.New("无法确认启动别名的额度试探配置")
-	} else if !inline && !valWord.quotedLead && (val == "~" || strings.HasPrefix(val, "~/")) {
-		if rs.shellUnresolvable["HOME"] || rs.shellHome == "" {
-			return "", false, errors.New("无法确认启动别名的额度试探配置")
-		}
-		val = expandTilde(val, rs.shellHome)
+		return "", false, errors.New(agyComplexAliasReason)
 	}
 	if strings.HasPrefix(strings.TrimSpace(val), "{") {
 		return val, true, nil
 	}
-	if strings.TrimSpace(val) == "" {
-		return "", false, errors.New("无法确认启动别名的额度试探配置")
-	}
-	if strings.HasPrefix(val, "~") {
-		if inline || valWord.quotedLead || expandedFromVar {
-			return "", false, errors.New("无法确认启动别名的额度试探配置")
+	if val == "~" || strings.HasPrefix(val, "~/") {
+		if inline || valWord.quotedLead || sa.shellHome == "" || hasDotDotSegment(val) {
+			return "", false, errors.New(agyComplexAliasReason)
 		}
-		return "", false, errors.New("无法确认启动别名的额度试探配置")
+		return expandTilde(val, sa.shellHome), false, nil
+	}
+	if strings.HasPrefix(val, "~") || hasDotDotSegment(val) {
+		return "", false, errors.New(agyComplexAliasReason)
 	}
 	if filepath.IsAbs(val) {
-		return filepath.Clean(val), false, nil
+		return val, false, nil
 	}
-	if !rs.cwdKnown || rs.childCwd == "" {
-		return "", false, errors.New("无法确认启动别名的额度试探配置")
+	if sa.cwd == "" {
+		return "", false, errors.New(agyComplexAliasReason)
 	}
-	return filepath.Join(rs.childCwd, val), false, nil
-}
-
-func extractAgyModelWord(args []string, argWords []shWord) (valWord shWord, found bool) {
-	wordAt := func(idx int) shWord {
-		if idx < len(argWords) {
-			return argWords[idx]
-		}
-		return shWord{text: args[idx]}
-	}
-	for i := 0; i < len(args); i++ {
-		w := args[i]
-		if f, v, ok := strings.Cut(w, "="); ok && f == "--model" {
-			sw := wordAt(i)
-			valWord = shWord{text: v, quotedLead: sw.valQuotedLead, literalShell: sw.literalShell}
-			found = true
+	cur := sa.cwd
+	for _, comp := range strings.Split(filepath.ToSlash(val), "/") {
+		if comp == "" || comp == "." {
 			continue
 		}
-		if w == "--model" && i+1 < len(args) {
-			valWord = wordAt(i + 1)
-			found = true
-			i++
+		cur = filepath.Join(cur, comp)
+		if fi, statErr := os.Lstat(cur); statErr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return "", false, errors.New(agyComplexAliasReason)
 		}
 	}
-	return valWord, found
+	return filepath.Join(sa.cwd, val), false, nil
 }
 
 func readAgySettingsOverlay(childHome, resolvedSettings string, isInlineJSON bool, variants []ModelOpt) (model, provider, settingsArg string, err error) {
@@ -694,9 +383,9 @@ func readAgySettingsOverlay(childHome, resolvedSettings string, isInlineJSON boo
 	return model, provider, settingsArg, nil
 }
 
-func (s *Server) resolveAgyLaunchConfig(target routerTargetRef, rawArgs []string, a *LauncherAlias, rs agyResolvedShell) (agyLaunchConfig, error) {
-	if rs.uncertain || rs.hasChildUnresolvable("HOME") || strings.TrimSpace(rs.childHome) == "" {
-		return agyLaunchConfig{}, errors.New("无法确认启动别名的额度试探配置")
+func (s *Server) resolveAgyLaunchConfig(target routerTargetRef, rawArgs []string, a *LauncherAlias, sa agySimpleAlias) (agyLaunchConfig, error) {
+	if sa.complex || strings.TrimSpace(sa.childHome) == "" {
+		return agyLaunchConfig{}, errors.New(agyComplexAliasReason)
 	}
 	var argWords []shWord
 	if a != nil && a.rawShell != nil {
@@ -704,25 +393,28 @@ func (s *Server) resolveAgyLaunchConfig(target routerTargetRef, rawArgs []string
 	}
 	var resolvedSettings string
 	var isInlineJSON bool
-	if valWord, inline, found := extractAgySettingsWord(rawArgs, argWords); found {
+	valWord, inline, found, dup := extractAgySettingsWord(rawArgs, argWords)
+	if dup {
+		return agyLaunchConfig{}, errors.New(agyComplexAliasReason)
+	}
+	if found {
 		var err error
-		resolvedSettings, isInlineJSON, err = resolveAgySettingsFromShell(valWord, inline, rs)
+		resolvedSettings, isInlineJSON, err = resolveAgySimpleSettings(valWord, inline, sa)
 		if err != nil {
 			return agyLaunchConfig{}, err
 		}
 	}
-	settingsModel, provider, settingsArg, err := readAgySettingsOverlay(rs.childHome, resolvedSettings, isInlineJSON, agyKnownVariants())
+	settingsModel, provider, settingsArg, err := readAgySettingsOverlay(sa.childHome, resolvedSettings, isInlineJSON, agyKnownVariants())
 	if err != nil {
 		return agyLaunchConfig{}, err
 	}
 	model := target.Model
 	if model == "" {
-		if mw, found := extractAgyModelWord(rawArgs, argWords); found && mw.text != "" {
-			expanded, _, ok := rs.expandWord(mw, false)
-			if !ok || strings.TrimSpace(expanded) == "" {
-				return agyLaunchConfig{}, errors.New("无法确认启动别名的额度试探配置")
+		if flagModel, _ := launchFlags("agy", rawArgs); flagModel != "" {
+			if shellOnly(flagModel) {
+				return agyLaunchConfig{}, errors.New(agyComplexAliasReason)
 			}
-			model = expanded
+			model = flagModel
 		}
 	}
 	if model == "" {
@@ -734,35 +426,34 @@ func (s *Server) resolveAgyLaunchConfig(target routerTargetRef, rawArgs []string
 		pool = agyModelPool(model)
 	}
 	return agyLaunchConfig{
-		home:        rs.childHome,
+		home:        sa.childHome,
 		settingsArg: settingsArg,
 		model:       model,
 		provider:    provider,
 		pool:        pool,
-		cwd:         rs.childCwd,
-		cwdExplicit: rs.cwdExplicit,
-		shell:       rs,
+		cwd:         sa.cwd,
+		childEnv:    sa.childEnv,
 	}, nil
 }
 
 func (s *Server) probeRouterGemini(ctx context.Context, bin string, target routerTargetRef, rawArgs []string, a *LauncherAlias, cwd string) routerQuotaProbe {
-	rs := evalAgyAliasShell(a, s.home, cwd, true)
-	if rs.uncertain || rs.hasChildUnresolvable("HOME", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_CLOUD_PROJECT", "GOOGLE_GEMINI_BASE_URL", "GOOGLE_GENAI_BASE_URL", "GOOGLE_API_KEY", "GEMINI_API_KEY") {
-		return routerQuotaProbe{Status: probeError, Reason: "无法确认启动别名的额度试探配置"}
+	sa := evalAgySimpleAlias(a, s.home, cwd)
+	if sa.complex {
+		return routerQuotaProbe{Status: probeError, Reason: agyComplexAliasReason}
 	}
 	// Vertex AI, Google Cloud Project, and custom Gemini gateways do not expose
 	// an isolated zero-side-effect quota probe; let callers skip probing on restore.
-	if agyShellUnsupported(&rs) {
+	if agySimpleUnsupported(sa, true) {
 		return routerQuotaProbe{Status: probeUnsupported}
 	}
 
-	cfg, err := s.resolveAgyLaunchConfig(target, rawArgs, a, rs)
+	cfg, err := s.resolveAgyLaunchConfig(target, rawArgs, a, sa)
 	if err != nil {
 		return routerQuotaProbe{Status: probeError, Reason: err.Error()}
 	}
 
-	googleKey, googleFromAlias := rs.childValue("GOOGLE_API_KEY")
-	geminiKey, geminiFromAlias := rs.childValue("GEMINI_API_KEY")
+	googleKey, googleFromAlias := sa.envValue("GOOGLE_API_KEY", true)
+	geminiKey, geminiFromAlias := sa.envValue("GEMINI_API_KEY", true)
 	apiKey := orStr(googleKey, geminiKey)
 	fromAlias := (googleKey != "" && googleFromAlias) || (googleKey == "" && geminiKey != "" && geminiFromAlias)
 
@@ -794,16 +485,23 @@ func probeGeminiModel(ctx context.Context, model, apiKey string) routerQuotaProb
 }
 
 type agyUsageCLIBucket struct {
-	ID                string   `json:"id"`
-	BucketID          string   `json:"bucketId"`
-	Name              string   `json:"name"`
-	DisplayName       string   `json:"displayName"`
-	Window            string   `json:"window"`
-	RemainingFraction *float64 `json:"remaining_fraction"`
-	RemainingCamel    *float64 `json:"remainingFraction"`
-	ResetTime         string   `json:"reset_time"`
-	ResetCamel        string   `json:"resetTime"`
-	Disabled          bool     `json:"disabled"`
+	ID                string          `json:"id"`
+	BucketID          string          `json:"bucketId"`
+	Name              string          `json:"name"`
+	DisplayName       string          `json:"displayName"`
+	Window            string          `json:"window"`
+	RemainingFraction json.RawMessage `json:"remaining_fraction"`
+	RemainingCamel    json.RawMessage `json:"remainingFraction"`
+	ResetTime         string          `json:"reset_time"`
+	ResetCamel        string          `json:"resetTime"`
+	Disabled          bool            `json:"disabled"`
+}
+
+func (b agyUsageCLIBucket) rawRemaining() json.RawMessage {
+	if len(bytes.TrimSpace(b.RemainingFraction)) > 0 {
+		return b.RemainingFraction
+	}
+	return b.RemainingCamel
 }
 
 type agyUsageCLIGroup struct {
@@ -869,12 +567,10 @@ func agyUsageEnvelopeToSummary(env *agyUsageCLIEnvelope) agyQuotaSummaryResp {
 			Description: g.Description,
 		}
 		for _, b := range g.Buckets {
-			rem := b.RemainingFraction
-			if rem == nil {
-				rem = b.RemainingCamel
-			}
-			if !validAgyFraction(rem) {
-				rem = nil
+			var rem *float64
+			if val, _, ok := parseAgyRawFraction(b.rawRemaining()); ok {
+				v := val
+				rem = &v
 			}
 			sg.Buckets = append(sg.Buckets, struct {
 				BucketID          string   `json:"bucketId"`
@@ -929,11 +625,7 @@ func inspectAgyUsagePoolIncomplete(env *agyUsageCLIEnvelope, pool string) bool {
 			if scopedModel != "" && scopedModel != pool {
 				continue
 			}
-			rem := b.RemainingFraction
-			if rem == nil {
-				rem = b.RemainingCamel
-			}
-			if !validAgyFraction(rem) {
+			if _, _, ok := parseAgyRawFraction(b.rawRemaining()); !ok {
 				return true
 			}
 			wStr := strings.ToLower(strings.TrimSpace(b.Window))
@@ -1021,21 +713,6 @@ func evaluateAgyQuotaWindows(wins []subUsageWindow, pool string, now time.Time, 
 	return routerQuotaProbe{Status: probeHealthy}
 }
 
-func dropEnvKeys(env []string, drop map[string]bool) []string {
-	if len(drop) == 0 {
-		return env
-	}
-	out := make([]string, 0, len(env))
-	for _, kv := range env {
-		k, _, _ := strings.Cut(kv, "=")
-		if drop[k] {
-			continue
-		}
-		out = append(out, kv)
-	}
-	return out
-}
-
 func (s *Server) probeRouterAgyOAuth(ctx context.Context, bin string, cfg agyLaunchConfig) routerQuotaProbe {
 	now := time.Now()
 	args := make([]string, 0, 4)
@@ -1044,24 +721,18 @@ func (s *Server) probeRouterAgyOAuth(ctx context.Context, bin string, cfg agyLau
 	}
 	args = append(args, "usage", "--json")
 	cmd := exec.CommandContext(ctx, bin, args...)
-	if cfg.shell.envClear {
-		cmd.Env = []string{"AGY_CLI_DISABLE_AUTO_UPDATE=1"}
-	} else {
-		cmd.Env = setEnvKV(dropEnvKeys(asideEnv(os.Environ()), cfg.shell.childUnset), "AGY_CLI_DISABLE_AUTO_UPDATE", "1")
-	}
-	for _, k := range slices.Sorted(maps.Keys(cfg.shell.childEnv)) {
+	cmd.Env = setEnvKV(asideEnv(os.Environ()), "AGY_CLI_DISABLE_AUTO_UPDATE", "1")
+	for _, k := range slices.Sorted(maps.Keys(cfg.childEnv)) {
 		if strings.HasPrefix(k, "DUOMU_") || strings.HasPrefix(k, "COLLIE_") {
 			continue
 		}
-		cmd.Env = setEnvKV(cmd.Env, k, cfg.shell.childEnv[k])
+		cmd.Env = setEnvKV(cmd.Env, k, cfg.childEnv[k])
 	}
 	if cfg.home != "" && cfg.home != s.home {
 		cmd.Env = setEnvKV(cmd.Env, "HOME", cfg.home)
 	}
 	if cfg.cwd != "" {
-		if cfg.cwdExplicit {
-			cmd.Dir = cfg.cwd
-		} else if info, err := os.Stat(cfg.cwd); err == nil && info.IsDir() {
+		if info, err := os.Stat(cfg.cwd); err == nil && info.IsDir() {
 			cmd.Dir = cfg.cwd
 		}
 	}
@@ -1108,17 +779,20 @@ func (s *Server) probeRouterAgyOAuth(ctx context.Context, bin string, cfg agyLau
 
 func (s *Server) probeRouterAgySubUsage(ctx context.Context, home, pool string, now time.Time) routerQuotaProbe {
 	col := s.localSubUsageCollector()
-	if home != "" && home != col.home {
-		alt := newSubUsageCollector(home, col.sysmon)
-		alt.agyURLs = append([]string(nil), col.agyURLs...)
-		alt.client = col.client
-		alt.readKeychainMetaFn = col.readKeychainMetaFn
-		alt.readKeychainSecretFn = col.readKeychainSecretFn
-		alt.readKeychainMetaStatusFn = col.readKeychainMetaStatusFn
-		alt.readKeychainSecretStatusFn = col.readKeychainSecretStatusFn
-		col = alt
+	probeHome := home
+	if probeHome == "" {
+		probeHome = col.home
 	}
-	res := col.probeAntigravity(ctx, now, "")
+	probeCol := newSubUsageCollector(probeHome, col.sysmon)
+	probeCol.agyURLs = append([]string(nil), col.agyURLs...)
+	probeCol.client = col.client
+	probeCol.now = col.now
+	probeCol.readKeychainMetaFn = col.readKeychainMetaFn
+	probeCol.readKeychainSecretFn = col.readKeychainSecretFn
+	probeCol.readKeychainMetaStatusFn = col.readKeychainMetaStatusFn
+	probeCol.readKeychainSecretStatusFn = col.readKeychainSecretStatusFn
+	probeCol.agyStrictModels = true
+	res := probeCol.probeAntigravity(ctx, now, "")
 	if ctx.Err() != nil {
 		return routerQuotaProbe{Status: probeError, Reason: "额度试探超时"}
 	}
