@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -1090,6 +1091,193 @@ Allow calling this tool?
 				if k == "esc" {
 					t.Fatalf("manual submission path must never receive auto Esc, got keys=%v", keys)
 				}
+			}
+		})
+
+		newRemoteQuotaPane := func(t *testing.T, wrapNode func(http.Handler) http.Handler) (*fakeHerdr, *Super, *Server, string, string, string) {
+			t.Helper()
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			sp.st.Settings.RouterKind = "antigravity"
+			sp.st.Settings.RouterFailover = defaultRouterFailoverPolicy()
+			sp.st.Settings.RouterFailover.Enabled = true
+			sp.st.Settings.RouterFailover.Chain = []RouterFallbackTarget{
+				{ID: "backup", Enabled: true, Kind: "codex", AccountMode: RouterAccountSingle},
+			}
+			localPane := f.add("ws", routerLabel, routerName, "agy", sp.routerCwd(""))
+			f.mu.Lock()
+			f.panes[localPane].status = "blocked"
+			f.panes[localPane].screen = agyScreenshotTruncatedQuotaDialog
+			f.mu.Unlock()
+
+			node := &Server{herdr: sp.s.herdr, node: true}
+			routes := node.NodeRoutes()
+			if wrapNode != nil {
+				routes = wrapNode(routes)
+			}
+			hub, machine := remoteNode(t, f, routes, true)
+			sp.s.herdr = hub
+			sp.st.Settings.RouterMachine = machine.ID
+			remotePane := join(localPane, machine.ID)
+			dlg, ok := visibleApproval(agyScreenshotTruncatedQuotaDialog)
+			if !ok {
+				t.Fatal("fixture did not parse")
+			}
+			return f, sp, node, localPane, remotePane, askSig(dlg)
+		}
+
+		t.Run("remote manual submission waiting for redraw blocks failover and extra Esc", func(t *testing.T) {
+			f, sp, node, localPane, remotePane, sig := newRemoteQuotaPane(t, nil)
+
+			picked, err := sp.answerPane(t.Context(), remotePane, byYou, dialogSelection{
+				Sig:    sig,
+				Choice: "Continue with another available model (/model)",
+			})
+			if err != nil {
+				t.Fatalf("remote answerPane failed: %v", err)
+			}
+			if picked != "Continue with another available model (/model)" {
+				t.Fatalf("picked = %q, want switch model choice", picked)
+			}
+			if writes := f.count("pane.send_keys"); writes != 1 {
+				t.Fatalf("node pane.send_keys = %d, want 1 after manual choice", writes)
+			}
+			node.dialogs.mu.Lock()
+			nodeSub := node.dialogs.panes[localPane]
+			node.dialogs.mu.Unlock()
+			if nodeSub.sig != sig || time.Since(nodeSub.at) >= dialogRedraw {
+				t.Fatalf("expected node to record recent sig=%q, got %+v", sig, nodeSub)
+			}
+
+			// Terminal has not redrawn yet (still shows old quota dialog).
+			handled := sp.checkRouterQuotaDialog(t.Context(), liveAgent{Pane: remotePane, Kind: "agy", Status: "blocked"})
+			if handled {
+				t.Fatalf("expected checkRouterQuotaDialog=false during remote redraw window")
+			}
+			if sp.routerFallback.Phase != "" || sp.routerFallback.Intent != nil {
+				t.Fatalf("remote redraw window must not persist failover intent: %+v", sp.routerFallback)
+			}
+			if writes := f.count("pane.send_keys"); writes != 1 {
+				t.Fatalf("remote redraw window must not send extra Esc, pane.send_keys = %d", writes)
+			}
+			f.mu.Lock()
+			keys := append([]string(nil), f.panes[localPane].sentKeys...)
+			f.mu.Unlock()
+			for _, k := range keys {
+				if k == "esc" {
+					t.Fatalf("remote manual submission must not receive auto Esc, got keys=%v", keys)
+				}
+			}
+		})
+
+		t.Run("remote manual submission in flight and redraw both block failover", func(t *testing.T) {
+			entered := make(chan struct{})
+			proceed := make(chan struct{})
+			var unblockOnce sync.Once
+			unblock := func() { unblockOnce.Do(func() { close(proceed) }) }
+			defer unblock()
+			f, sp, _, _, remotePane, sig := newRemoteQuotaPane(t, func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if strings.HasSuffix(r.URL.Path, "/decide") {
+						close(entered)
+						select {
+						case <-proceed:
+						case <-r.Context().Done():
+							return
+						}
+					}
+					next.ServeHTTP(w, r)
+				})
+			})
+
+			done := make(chan error, 1)
+			go func() {
+				_, err := sp.s.submitPaneDialog(t.Context(), remotePane, dialogSelection{
+					Sig:    sig,
+					Choice: "Continue with another available model (/model)",
+					By:     byYou,
+				})
+				done <- err
+			}()
+
+			<-entered
+			if handled := sp.checkRouterQuotaDialog(t.Context(), liveAgent{Pane: remotePane, Kind: "agy", Status: "blocked"}); handled {
+				t.Fatalf("checkRouterQuotaDialog must back off while remote /decide is in flight")
+			}
+			if sp.routerFallback.Phase != "" || sp.routerFallback.Intent != nil {
+				t.Fatalf("in-flight remote /decide must not persist failover intent: %+v", sp.routerFallback)
+			}
+			if writes := f.count("pane.send_keys"); writes != 0 {
+				t.Fatalf("expected 0 writes while /decide is blocked, got %d", writes)
+			}
+
+			unblock()
+			if err := <-done; err != nil {
+				t.Fatalf("remote submitPaneDialog failed: %v", err)
+			}
+			if writes := f.count("pane.send_keys"); writes != 1 {
+				t.Fatalf("expected 1 write after remote /decide completes, got %d", writes)
+			}
+
+			// Immediately after remote /decide completes, before terminal redraw.
+			if handled := sp.checkRouterQuotaDialog(t.Context(), liveAgent{Pane: remotePane, Kind: "agy", Status: "blocked"}); handled {
+				t.Fatalf("checkRouterQuotaDialog must back off during remote redraw window")
+			}
+			if sp.routerFallback.Phase != "" || sp.routerFallback.Intent != nil {
+				t.Fatalf("remote redraw window must not persist failover intent: %+v", sp.routerFallback)
+			}
+			if writes := f.count("pane.send_keys"); writes != 1 {
+				t.Fatalf("remote redraw window must not append Esc, got %d writes", writes)
+			}
+		})
+
+		t.Run("remote quota dialog without manual submission still triggers failover and Esc", func(t *testing.T) {
+			f, sp, _, localPane, remotePane, _ := newRemoteQuotaPane(t, nil)
+
+			handled := sp.checkRouterQuotaDialog(t.Context(), liveAgent{Pane: remotePane, Kind: "agy", Status: "blocked"})
+			if !handled {
+				t.Fatalf("expected remote quota dialog without manual submission to trigger failover")
+			}
+			if sp.routerFallback.Phase != fallbackSwitching || sp.routerFallback.Intent == nil ||
+				sp.routerFallback.Intent.State != coldSwitchPlanned || sp.routerFallback.Intent.OldPane != remotePane {
+				t.Fatalf("expected planned failover intent for remote pane %s, got %+v", remotePane, sp.routerFallback)
+			}
+			if writes := f.count("pane.send_keys"); writes != 1 {
+				t.Fatalf("expected 1 Esc write on remote pane, got %d", writes)
+			}
+			f.mu.Lock()
+			keys := append([]string(nil), f.panes[localPane].sentKeys...)
+			f.mu.Unlock()
+			if len(keys) == 0 || keys[len(keys)-1] != "esc" {
+				t.Fatalf("expected Esc sent to remote pane, got %v", keys)
+			}
+		})
+
+		t.Run("remote manual submission after redraw expiry allows failover", func(t *testing.T) {
+			f, sp, _, _, remotePane, sig := newRemoteQuotaPane(t, nil)
+			if _, err := sp.answerPane(t.Context(), remotePane, byYou, dialogSelection{
+				Sig:    sig,
+				Choice: "Continue with another available model (/model)",
+			}); err != nil {
+				t.Fatalf("remote answerPane failed: %v", err)
+			}
+			// Simulate redraw window expiring while the quota dialog stayed stuck.
+			sp.s.dialogs.mu.Lock()
+			if d, ok := sp.s.dialogs.panes[remotePane]; ok {
+				d.at = time.Now().Add(-dialogRedraw - time.Second)
+				sp.s.dialogs.panes[remotePane] = d
+			}
+			sp.s.dialogs.mu.Unlock()
+
+			handled := sp.checkRouterQuotaDialog(t.Context(), liveAgent{Pane: remotePane, Kind: "agy", Status: "blocked"})
+			if !handled {
+				t.Fatalf("expected failover after remote redraw window expires")
+			}
+			if sp.routerFallback.Phase != fallbackSwitching || sp.routerFallback.Intent == nil || sp.routerFallback.Intent.State != coldSwitchPlanned {
+				t.Fatalf("expected planned failover intent after redraw expiry, got %+v", sp.routerFallback)
+			}
+			if writes := f.count("pane.send_keys"); writes != 2 {
+				t.Fatalf("expected manual choice + Esc after redraw expiry (2 writes), got %d", writes)
 			}
 		})
 	})
