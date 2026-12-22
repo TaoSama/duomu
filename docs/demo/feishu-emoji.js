@@ -198,7 +198,7 @@
     const src = imageURL(selected);
     const choices = EMOJIS.map(([key]) => {
       const on = key === selected;
-      return `<button type="button" class="emoji-choice" data-emoji-key="${esc(key)}" title="${esc(key)}" aria-label="${esc(key)}" aria-pressed="${on}" tabindex="${on ? 0 : -1}"><img src="${esc(imageURL(key))}" alt="" width="24" height="24" loading="lazy" decoding="async"></button>`;
+      return `<button type="button" class="emoji-choice" data-emoji-key="${esc(key)}" data-tip="${esc(key)}" aria-label="${esc(key)}" aria-pressed="${on}" tabindex="${on ? 0 : -1}"><img src="${esc(imageURL(key))}" alt="" width="24" height="24" loading="lazy" decoding="async"></button>`;
     }).join("");
     return `<div class="reaction-setting span2" data-emoji-field role="group" aria-label="${esc(label)}">
       <span class="reaction-title">${esc(label)}</span>

@@ -1002,7 +1002,7 @@
         <div class="mt-sheet-head-right">
           <span class="mt-step-hint">${esc(d.enabled ? tx("mt.pillEnabledFull", null, "已启用") : tx("mt.pillPausedFull", null, "已暂停"))}</span>
           <button type="button" class="switch" data-mt-toggle-enabled role="switch" aria-checked="${d.enabled}" aria-label="${esc(tx("mt.ruleSwitchAria", null, "启用或暂停当前规则"))}"></button>
-          <button type="button" class="icon-btn" data-mt-sheet-close aria-label="${esc(tx("mt.closeSheet", null, "关闭弹窗"))}">${icon("x", "mt-ico")}</button>
+          <button type="button" class="icon-btn" data-mt-sheet-close aria-label="${esc(tx("mt.closeSheet", null, "关闭弹窗"))}" data-tip="${esc(tx("mt.closeSheet", null, "关闭弹窗"))}">${icon("x", "mt-ico")}</button>
         </div>
       </div>
       ${tabBar}

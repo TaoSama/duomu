@@ -159,7 +159,7 @@
     const cancel = esc(tx("common.cancelQuote", "取消引用"));
     return reply?.message ? `<div class="lark-inbox-quote"><div><b>${reply.mode === "create_topic" ? tx("lark.createTopic", "创建话题") : tx("inbox.replyTitle", "回复")}${reply.message.sender_name ? ` · ${esc(reply.message.mine ? tx("inbox.you", "你") : reply.message.sender_name)}` : ""}</b>
       <span>${window.duomuInboxEmoji.text(duomuInboxMessage.legacyPreview(reply.message.text).trim() || title(reply.message), lark)}</span></div>
-      <button type="button" class="icon-btn" data-lark-cancel-reply aria-label="${cancel}" title="${cancel}">${ico("x")}</button></div>` : "";
+      <button type="button" class="icon-btn" data-lark-cancel-reply aria-label="${cancel}" data-tip="${cancel}">${ico("x")}</button></div>` : "";
   }
 
   window.duomuInboxLarkRender = {

@@ -113,10 +113,11 @@ test("block share buttons carry data-i18n so the lazy dictionary can re-translat
   assert.match(codeBtn, /data-i18n-aria="shareCard.codeModalTitle"/);
   assert.match(codeBtn, /<span data-i18n="shareCard.blockExport">/);
 
-  // Mermaid block (icon-only): title/aria re-translated.
+  // Mermaid block (icon-only): data-tip/aria re-translated without native title.
   const mermaidBtn = html.match(/<button[^>]*data-share-block="mermaid"[\s\S]*?<\/button>/)[0];
-  assert.match(mermaidBtn, /data-i18n-title="shareCard.diagramModalTitle"/);
+  assert.match(mermaidBtn, /data-i18n-tip="shareCard.diagramModalTitle"/);
   assert.match(mermaidBtn, /data-i18n-aria="shareCard.diagramModalTitle"/);
+  assert.doesNotMatch(mermaidBtn, /\btitle="/);
 
   // Table block: title/aria plus the visible export label.
   const tableBtn = html.match(/<button[^>]*md-table-share[\s\S]*?<\/button>/)[0];

@@ -70,7 +70,7 @@
   function mediaDownloadLink(url, name) {
     const dl = `${url}${url.includes("?") ? "&" : "?"}download=1`;
     const label = esc(tx("im.downloadNamed", "下载 {name}", { name }));
-    return `<a class="im-file-dl" href="${esc(dl)}" download="${esc(name)}" aria-label="${label}" title="${esc(tx("im.downloadFile", "下载文件"))}">${window.duomuIcons.svg("download")}</a>`;
+    return `<a class="im-file-dl" href="${esc(dl)}" download="${esc(name)}" aria-label="${label}" data-tip="${esc(tx("im.downloadFile", "下载文件"))}">${window.duomuIcons.svg("download")}</a>`;
   }
 
   function media(n) {
@@ -496,7 +496,7 @@
     const heading = title ? `<strong class="im-forward-title">${window.duomuInboxEmoji.text(title, lark)}</strong>` : "";
     if (detail) {
       return `<header class="im-forward-head"><h2>${topic ? tx("lark.topicDetailAria", "话题详情") : records ? tx("im.fwdHistoryTitle", "合并转发记录") : tx("lark.forwardDetailAria", "合并转发详情")}</h2>
-        <button type="button" class="icon-btn" data-lark-forward-close aria-label="${esc(tx("im.closeDetail", "关闭详情"))}">${window.duomuIcons.svg("x")}</button></header>
+        <button type="button" class="icon-btn" data-lark-forward-close aria-label="${esc(tx("im.closeDetail", "关闭详情"))}" data-tip="${esc(tx("im.closeDetail", "关闭详情"))}">${window.duomuIcons.svg("x")}</button></header>
         <div class="im-forward-detail-body">${origin}<p class="im-forward-meta">${view.subtitle ? window.duomuInboxEmoji.text(view.subtitle, lark) + " · " : ""}${amount}</p>
           ${items.map((item, index) => `<article class="im-forward-entry">${topic && !index ? heading : forwardOrigin(item, "")}
             <small>${topic && !index ? tx("im.topicFirst", "话题首条") : tx("im.msgIndex", "消息 {n}", { n: index + 1 })}</small>${item.view ? render(item.view, { lark }) : `<p>${window.duomuInboxEmoji.text(item.text, lark)}</p>`}</article>`).join("")}

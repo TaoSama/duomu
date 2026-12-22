@@ -16,7 +16,7 @@
     if (!name || !(message ? groupSender : conv.kind === "dm")) return avatar;
     const label = triggerLabel(name);
     return `<button type="button" class="profile-trigger" data-inbox-profile="${esc(id)}" data-profile-name="${esc(name)}"
-      aria-haspopup="dialog" aria-expanded="false" aria-label="${esc(label)}" title="${esc(label)}">${avatar}</button>`;
+      aria-haspopup="dialog" aria-expanded="false" aria-label="${esc(label)}" data-tip="${esc(label)}">${avatar}</button>`;
   }
 
   function createModel({ read, copy, change }) {
@@ -86,7 +86,7 @@
 
   function render({ profile: p, status, feedback, back }, esc) {
     const control = (action, label, glyph) => `<button type="button" class="icon-btn" data-profile-action="${action}"
-      aria-label="${esc(label)}" title="${esc(label)}">${icon(glyph)}</button>`;
+      aria-label="${esc(label)}" data-tip="${esc(label)}">${icon(glyph)}</button>`;
     const button = (action, label, glyph, style = "ghost small") => `<button type="button" class="btn ${style}"
       data-profile-action="${action}">${icon(glyph)}${esc(label)}</button>`;
     const link = (value, label, style = "profile-link", glyph = "", signature = false) => {
@@ -245,7 +245,8 @@
       for (const button of root.querySelectorAll("[data-inbox-profile]")) {
         const label = triggerLabel(button.dataset.profileName);
         button.setAttribute("aria-label", label);
-        button.title = label;
+        button.dataset.tip = label;
+        button.removeAttribute?.("title");
       }
       void model.refreshLanguage();
     });

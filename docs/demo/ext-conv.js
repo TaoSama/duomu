@@ -137,9 +137,11 @@
       const orderedOuts = Object.values(outs).filter(Boolean).sort((a, b) => outTime(b) - outTime(a));
       const failed = orderedOuts.find((o) => ["failed", "uncertain", "expired"].includes(o.state));
       const sent = orderedOuts.find((o) => o.state === "sent");
+      const closeOutLabel = esc(tx("inbox.closeOutAlert", null, "关闭发件提示"));
+      const closeBannerLabel = esc(tx("inbox.closeBanner", null, "关闭提示"));
       const outAlert = failed && failed.ref !== opts.dismissedOutRef && !(sent && outTime(sent) > outTime(failed))
-        ? `<div class="conv-banner warn">${outLine(failed)}<button type="button" class="icon-btn" data-conv-out-alert-close="${esc(failed.ref)}" aria-label="${esc(tx("inbox.closeOutAlert", null, "关闭发件提示"))}">${ico("x")}</button></div>` : "";
-      const sentBanner = opts.sentBanner ? `<div class="conv-banner info"><span>${esc(opts.sentBanner)}</span><a href="#/collie">${esc(tx("inbox.viewChatLink", null, "查看对话 →"))}</a><button type="button" class="icon-btn" data-conv-banner-close aria-label="${esc(tx("inbox.closeBanner", null, "关闭提示"))}">${ico("x")}</button></div>` : "";
+        ? `<div class="conv-banner warn">${outLine(failed)}<button type="button" class="icon-btn" data-conv-out-alert-close="${esc(failed.ref)}" aria-label="${closeOutLabel}" data-tip="${closeOutLabel}">${ico("x")}</button></div>` : "";
+      const sentBanner = opts.sentBanner ? `<div class="conv-banner info"><span>${esc(opts.sentBanner)}</span><a href="#/collie">${esc(tx("inbox.viewChatLink", null, "查看对话 →"))}</a><button type="button" class="icon-btn" data-conv-banner-close aria-label="${closeBannerLabel}" data-tip="${closeBannerLabel}">${ico("x")}</button></div>` : "";
 
       const commentSummaries = lark && !topicFeed && !topicRoot ? duomuInboxLark.commentSummaries(msgs) : null;
       let indexedList, quoteIndex;

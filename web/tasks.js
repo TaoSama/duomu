@@ -187,7 +187,10 @@
     </div>`;
     if (!showBookmarks) return `<div class="tp-tabs">${seg}</div>`;
     const ico = (name) => window.duomuIcons?.svg(name) || "";
-    const arrow = (dir, key, fallback, iconName) => `<button type="button" class="inbox-filter-arrow" data-bm-tabs-arrow="${dir}" aria-label="${tx(key, fallback)}" aria-disabled="true">${ico(iconName)}</button>`;
+    const arrow = (dir, key, fallback, iconName) => {
+      const lbl = tx(key, fallback);
+      return `<button type="button" class="inbox-filter-arrow" data-bm-tabs-arrow="${dir}" aria-label="${lbl}" data-tip="${lbl}" aria-disabled="true">${ico(iconName)}</button>`;
+    };
     return `<div class="tp-tabs"><div class="inbox-filter-rail bm-tab-rail">${arrow(-1, "bm.tabsBack", "向左滚动页签", "chevron-left")}${seg}${arrow(1, "bm.tabsForward", "向右滚动页签", "chevron-right")}</div></div>`;
   }
 

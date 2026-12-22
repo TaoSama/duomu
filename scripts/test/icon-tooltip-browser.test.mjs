@@ -296,10 +296,24 @@ for (const cfg of [
       await capture(page, `${cfg.name}-side-session`);
     }
 
-    // 9. Inbox list row actions (P1-1: Feishu pin/read, GitHub read), conversation chrome (settings/attach/emoji/reply),
-    //    and GitHub dock ("提炼结论待办" / "梳理 PR 阻塞").
+    // 9. Inbox list row actions (Feishu pin/read, GitHub read), compact help, doc-comment settings,
+    //    conversation chrome (settings/attach/emoji/reply), and GitHub dock ("提炼结论待办" / "梳理 PR 阻塞").
     await page.evaluate(() => { location.hash = "#/auto/inbox"; });
     await page.locator('[data-inbox-channel="larkx"]:visible').first().click();
+
+    // Compact help button: hidden text at <=1180px shows unified tooltip; wide desktop hides redundant tooltip.
+    const helpBtn = page.locator("[data-inbox-help]:visible").first();
+    assert.equal(await helpBtn.getAttribute("title"), null);
+    await helpBtn.hover();
+    if (cfg.width <= 1180) {
+      await assertTipInsideViewport(await inspectTip(page), "收件箱使用说明");
+      if (cfg.name === "compact-960-light" || cfg.name === "compact-960-dark") {
+        await capture(page, `${cfg.name}-inbox-help`);
+      }
+    } else {
+      assert.equal((await inspectTip(page)).visible, false, "wide help button with visible text should not show redundant tooltip");
+    }
+
     const unreadRow = page.locator(".inbox-row.unread:visible").first();
     await unreadRow.waitFor();
     await unreadRow.hover();
@@ -335,6 +349,23 @@ for (const cfg of [
         await emojiBtn.first().hover();
         await assertTipInsideViewport(await inspectTip(page), "插入表情");
       }
+    }
+
+    // Document comment settings icon (web/inbox-history.js).
+    const backBeforeDoc = page.locator(".conv-back:visible");
+    if (await backBeforeDoc.count()) await backBeforeDoc.first().click();
+    await page.locator('[data-inbox-sub="doc"]:visible').first().click();
+    const docRow = page.locator(".inbox-row:visible").first();
+    await docRow.waitFor();
+    await docRow.locator(".inbox-open").click();
+    await page.locator(".doc-card .doc-title").waitFor();
+    const docCfgBtn = page.locator(".doc-card .conv-cfg-btn");
+    await docCfgBtn.waitFor();
+    assert.equal(await docCfgBtn.getAttribute("title"), null);
+    await docCfgBtn.hover();
+    await assertTipInsideViewport(await inspectTip(page), "会话设置");
+    if (cfg.name === "compact-960-light" || cfg.name === "compact-960-dark") {
+      await capture(page, `${cfg.name}-doc-settings`);
     }
 
     const backBtn = page.locator(".conv-back:visible");
@@ -432,6 +463,52 @@ test("icon hover tooltips: English locale and in-page zh/en switching", async (t
   await acts.locator("[data-share-card]").hover();
   await assertTipInsideViewport(await inspectTip(page), "生成分享图");
   assert.deepEqual(errors, []);
+});
+
+test("inbox filter overflow arrows and workbench search rebuild stay clean", async (t) => {
+  // 1. Overflowing inbox filter rail arrows at 820x900 (R2 P1-1).
+  {
+    const { page, errors } = await openPage(t, { width: 820, height: 900, theme: "light" });
+    await page.evaluate(() => { location.hash = "#/auto/inbox"; });
+    await page.locator('[data-inbox-channel="larkx"]:visible').first().click();
+    const rail = page.locator('.inbox-filter-rail[data-overflow]:visible').first();
+    await rail.waitFor();
+    const leftArrow = rail.locator('[data-inbox-filter-arrow="-1"]');
+    const rightArrow = rail.locator('[data-inbox-filter-arrow="1"]');
+    assert.equal(await leftArrow.getAttribute("title"), null);
+    assert.equal(await rightArrow.getAttribute("title"), null);
+    // Disabled left arrow stays silent; enabled right arrow shows unified single-line tooltip.
+    assert.equal(await leftArrow.getAttribute("aria-disabled"), "true");
+    await leftArrow.hover();
+    assert.equal((await inspectTip(page)).visible, false, "disabled filter arrow must not show tooltip");
+    assert.equal(await rightArrow.getAttribute("aria-disabled"), "false");
+    await rightArrow.hover();
+    await assertTipInsideViewport(await inspectTip(page), "向右滚动筛选");
+    await capture(page, "inbox-filter-arrow-820-light");
+    assert.deepEqual(errors, []);
+  }
+
+  // 2. Workbench messages search toggle click rebuilds DOM without re-opening tooltip while stationary (R2 P1-2).
+  for (const theme of ["light", "dark"]) {
+    const { page, errors } = await openPage(t, { width: 1440, height: 900, theme });
+    await page.evaluate(() => { location.hash = "#/wb/_/messages"; });
+    await page.locator(".inbox-row:visible").first().waitFor();
+    const search = page.locator("[data-wb-inbox-search-toggle]:visible");
+    assert.equal(await search.getAttribute("title"), null);
+    await search.hover();
+    await assertTipInsideViewport(await inspectTip(page), "搜索会话");
+    await search.click();
+    await page.locator("[data-wb-inbox-search-panel]:visible").waitFor();
+    await page.waitForTimeout(500);
+    assert.equal((await inspectTip(page)).visible, false, "tooltip must not re-open after click rebuild while pointer is stationary");
+    if (theme === "light") await capture(page, "wb-messages-search-clicked-1440-light");
+
+    // Moving pointer away and re-entering restores tooltip.
+    await page.mouse.move(10, 10);
+    await search.hover();
+    await assertTipInsideViewport(await inspectTip(page), "搜索会话");
+    assert.deepEqual(errors, []);
+  }
 });
 
 for (const cfg of [

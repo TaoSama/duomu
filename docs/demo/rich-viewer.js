@@ -11,7 +11,8 @@
     const label = showSource ? tx("rich.preview", "预览") : tx("rich.source", "源码");
     button.setAttribute("aria-pressed", String(showSource));
     button.setAttribute("aria-label", label);
-    button.title = label;
+    button.dataset.tip = label;
+    button.removeAttribute?.("title");
     button.innerHTML = icon(showSource ? "image" : "file-code");
   }
 
@@ -92,12 +93,12 @@
     dialog.innerHTML = `
       <header class="rich-dialog-head"><strong title="${esc(title)}">${esc(title)}</strong>
         <span class="rich-actions">
-          <button type="button" data-zoom-out aria-label="${zoomOut}" title="${zoomOut}" disabled>−</button>
+          <button type="button" data-zoom-out aria-label="${zoomOut}" data-tip="${zoomOut}" disabled>−</button>
           <output aria-label="${esc(tx("rich.zoomScaleAria", "缩放倍率"))}">100%</output>
-          <button type="button" data-zoom-in aria-label="${zoomIn}" title="${zoomIn}" disabled>+</button>
-          <a data-download aria-label="${dlSvg}" title="${dlSvg}">${icon("arrow-down")}</a>
-          <button type="button" data-viewer-source aria-label="${srcLbl}" title="${srcLbl}" aria-pressed="false">${icon("file-code")}</button>
-          <button type="button" data-close aria-label="${closeLbl}" title="${closeLbl}" autofocus>${icon("x")}</button>
+          <button type="button" data-zoom-in aria-label="${zoomIn}" data-tip="${zoomIn}" disabled>+</button>
+          <a data-download aria-label="${dlSvg}" data-tip="${dlSvg}">${icon("arrow-down")}</a>
+          <button type="button" data-viewer-source aria-label="${srcLbl}" data-tip="${srcLbl}" aria-pressed="false">${icon("file-code")}</button>
+          <button type="button" data-close aria-label="${closeLbl}" data-tip="${closeLbl}" autofocus>${icon("x")}</button>
         </span>
       </header>
       <div class="rich-viewer-stage"><img class="is-svg" draggable="false" alt="${esc(title)}" hidden></div>

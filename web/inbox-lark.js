@@ -106,9 +106,12 @@
       }
       const d = getDetail(), emojis = emojiCatalog(d.lark);
       const quick = [...new Set([...(d.lark.recent_emoji || []), ...emojis.keys()])].filter((key) => emojis.has(key)).slice(0, 6);
-      const pick = (key) => `<button type="button" data-lark-emoji="${esc(key)}" aria-label="${esc(emojiLabel(emojis.get(key), key))}"
-        title="${esc(emojiLabel(emojis.get(key), key))}" aria-pressed="${!!target.reactions?.some((r) => r.key === key && r.mine)}">${emojiIcon(emojis.get(key), key)}</button>`;
-      const heading = (text) => `<div class="lark-menu-head"><b>${text}</b><button type="button" class="icon-btn" data-lark-menu-close aria-label="${esc(tx("common.close", "关闭"))}">${ico("x")}</button></div>`;
+      const pick = (key) => {
+        const label = esc(emojiLabel(emojis.get(key), key));
+        return `<button type="button" data-lark-emoji="${esc(key)}" aria-label="${label}" data-tip="${label}" aria-pressed="${!!target.reactions?.some((r) => r.key === key && r.mine)}">${emojiIcon(emojis.get(key), key)}</button>`;
+      };
+      const closeLabel = esc(tx("common.close", "关闭"));
+      const heading = (text) => `<div class="lark-menu-head"><b>${text}</b><button type="button" class="icon-btn" data-lark-menu-close aria-label="${closeLabel}" data-tip="${closeLabel}">${ico("x")}</button></div>`;
       const forwardTitle = target.forwardThread ? tx("lark.forwardTopicTitle", "转发话题") : tx("lark.forwardMsgTitle", "转发消息");
       const recall = kind === "recall";
       dialog.classList.toggle("forward", kind === "forward" || recall);
@@ -129,7 +132,7 @@
         }).join("");
         const moreLabel = esc(tx("lark.moreEmoji", "更多表情"));
         dialog.innerHTML = `<div class="lark-menu-quick">${quick.map(pick).join("")}
-          <button type="button" data-lark-more aria-label="${moreLabel}" title="${moreLabel}">${ico("ellipsis")}</button></div>
+          <button type="button" data-lark-more aria-label="${moreLabel}" data-tip="${moreLabel}">${ico("ellipsis")}</button></div>
           <div class="lark-menu-actions">${actions}</div>`;
       } else if (kind === "emoji") {
         dialog.innerHTML = `${heading(tx("lark.emojiTitle", "表情回应"))}${quick.length ? `<h3>${tx("lark.recentEmoji", "常用表情")}</h3><div class="lark-menu-grid">${quick.map(pick).join("")}</div>` : ""}

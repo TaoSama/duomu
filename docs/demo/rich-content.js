@@ -56,11 +56,11 @@
       const defaultTitle = { mermaid: tx("rich.diagram", "图表"), svg: tx("rich.svg", "矢量图"), html: tx("rich.htmlCard", "HTML 卡片") }[card];
       const heading = title || defaultTitle;
       const srcLabel = esc(tx("rich.source", "源码"));
-      const sourceButton = card !== "mermaid" ? `<button type="button" data-rich-source aria-label="${srcLabel}" title="${srcLabel}" aria-pressed="false" disabled>${icon("file-code")}</button>` : "";
+      const sourceButton = card !== "mermaid" ? `<button type="button" data-rich-source aria-label="${srcLabel}" data-tip="${srcLabel}" aria-pressed="false" disabled>${icon("file-code")}</button>` : "";
       const shareLabel = esc(tx("shareCard.diagramModalTitle", "导出图表为图片"));
-      const shareButton = card === "mermaid" && shareBlocks ? `<button type="button" data-share-block="mermaid" data-i18n-title="shareCard.diagramModalTitle" data-i18n-aria="shareCard.diagramModalTitle" aria-label="${shareLabel}" title="${shareLabel}" disabled>${icon("image")}</button>` : "";
+      const shareButton = card === "mermaid" && shareBlocks ? `<button type="button" data-share-block="mermaid" data-i18n-tip="shareCard.diagramModalTitle" data-i18n-aria="shareCard.diagramModalTitle" aria-label="${shareLabel}" data-tip="${shareLabel}" disabled>${icon("image")}</button>` : "";
       const expandLabel = esc(card === "mermaid" ? tx("rich.expandDiagram", "放大图表") : tx("rich.expandSvg", "放大矢量图"));
-      const expandButton = card !== "html" ? `<button type="button" data-rich-expand aria-label="${expandLabel}" title="${expandLabel}" disabled>${icon("maximize-2")}</button>` : "";
+      const expandButton = card !== "html" ? `<button type="button" data-rich-expand aria-label="${expandLabel}" data-tip="${expandLabel}" disabled>${icon("maximize-2")}</button>` : "";
       return `<figure class="rich-card" data-rich-card="${card}">
         <figcaption><span>${esc(heading)}</span><span class="rich-actions">${sourceButton}${shareButton}${expandButton}</span></figcaption>
         <div class="rich-canvas"></div><pre class="rich-source" hidden>${esc(source)}</pre>
