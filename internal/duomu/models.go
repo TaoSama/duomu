@@ -28,7 +28,7 @@ type ModelOpt struct {
 	DefaultEffort string   `json:"default_effort,omitempty"`
 	Efforts       []string `json:"efforts"` // nil: the kind's efforts; empty: none
 	Unconfirmed   bool     `json:"unconfirmed,omitempty"`
-	fromProbe     bool
+	Probed        bool     `json:"probed,omitempty"` // Codex app-server confirmed the model
 	synthetic     bool
 }
 
@@ -160,7 +160,7 @@ func (c *modelCache) getWithBackoff(ctx context.Context, key string, refresh boo
 	if p == nil {
 		p = &modelProbe{done: make(chan struct{})}
 		mk.pending = p
-		go c.fetch(ctx, mk, p, probe)
+		go c.fetch(ctx, key, mk, p, probe)
 	}
 	c.Unlock()
 	select {
@@ -186,7 +186,7 @@ func (c *modelCache) last(key string) *ModelInfo {
 	return nil
 }
 
-func (c *modelCache) fetch(ctx context.Context, mk *modelMark, p *modelProbe, probe func(context.Context) (*ModelInfo, bool)) {
+func (c *modelCache) fetch(ctx context.Context, key string, mk *modelMark, p *modelProbe, probe func(context.Context) (*ModelInfo, bool)) {
 	// A browser changing its selection can cancel its own wait. The probe is
 	// shared with other requests and has its own deadline.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
@@ -204,7 +204,9 @@ func (c *modelCache) fetch(ctx context.Context, mk *modelMark, p *modelProbe, pr
 	} else if ok && len(info.Models) > 0 {
 		mk.at = time.Now()
 	} else {
-		if mk.info != nil && (!mk.info.Stale || mk.info.Cached) {
+		if mk.info != nil && strings.HasSuffix(key, "\x00codex") {
+			info = staleCodexLaunchCatalog(mk.info)
+		} else if mk.info != nil && (!mk.info.Stale || mk.info.Cached) {
 			last := *mk.info
 			info = &last
 			info.Cached = true
@@ -310,7 +312,8 @@ func claudeModelsFrom(cfg claudeSettings, info *ModelInfo) {
 		gw = append(gw, o)
 	}
 	// Keep aliases first, with the capabilities of their gateway model.
-	for _, a := range []struct{ id, env string }{{"opus", "ANTHROPIC_DEFAULT_OPUS_MODEL"}, {"sonnet", "ANTHROPIC_DEFAULT_SONNET_MODEL"}, {"haiku", "ANTHROPIC_DEFAULT_HAIKU_MODEL"}} {
+	families := []struct{ id, env string }{{"opus", "ANTHROPIC_DEFAULT_OPUS_MODEL"}, {"sonnet", "ANTHROPIC_DEFAULT_SONNET_MODEL"}, {"haiku", "ANTHROPIC_DEFAULT_HAIKU_MODEL"}}
+	for _, a := range families {
 		mapped := cfg.env(a.env)
 		o := ModelOpt{ID: a.id, Label: aliasLabel(a.id), Note: mapped, DefaultEffort: cfg.ModelSettings[a.id].Effort}
 		for _, m := range gw {
@@ -328,16 +331,23 @@ func claudeModelsFrom(cfg claudeSettings, info *ModelInfo) {
 	for _, o := range gw {
 		add(o)
 	}
+	for _, a := range families {
+		id := a.id + "[1m]"
+		if !seen[id] && cfg.Model != id && claudeLongGatewayModel(info, a.id).ID == "" {
+			continue
+		}
+		m := findModelForEffort(info, id)
+		if seen[id] {
+			i := slices.IndexFunc(info.Models, func(o ModelOpt) bool { return o.ID == id })
+			info.Models[i].Efforts = m.Efforts
+			continue
+		}
+		add(ModelOpt{ID: id, Efforts: m.Efforts, DefaultEffort: cmp.Or(cfg.ModelSettings[id].Effort, m.DefaultEffort)})
+	}
 	if cfg.Model != "" && !seen[cfg.Model] {
 		o := ModelOpt{ID: cfg.Model, Label: aliasLabel(cfg.Model), DefaultEffort: cfg.ModelSettings[cfg.Model].Effort}
-		if base, ok := strings.CutSuffix(cfg.Model, "[1m]"); ok {
-			if m := findModel(info.Models, base); m.ID != "" {
-				o.Efforts = m.Efforts
-				if o.DefaultEffort == "" {
-					o.DefaultEffort = m.DefaultEffort
-				}
-			}
-		}
+		m := findModelForEffort(info, cfg.Model)
+		o.Efforts, o.DefaultEffort = m.Efforts, cmp.Or(o.DefaultEffort, m.DefaultEffort)
 		add(o)
 	}
 }
@@ -373,7 +383,7 @@ func (s *Server) codexModels(ctx context.Context, info *ModelInfo) bool {
 		info.Default = cmp.Or(probedDefault, diskDefault)
 	}
 	for i, m := range info.Models {
-		info.Models[i].fromProbe = true
+		info.Models[i].Probed = true
 		if m.DefaultEffort == "" && len(m.Efforts) > 0 {
 			info.Models[i].DefaultEffort = findModel(disk, m.ID).DefaultEffort
 		}

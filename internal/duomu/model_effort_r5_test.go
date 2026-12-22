@@ -2,9 +2,12 @@ package duomu
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -91,7 +94,17 @@ func TestCodexHubLaunchHonorsNodeDiskDowngradeUntilProbeRecovers(t *testing.T) {
 	node := &Server{home: t.TempDir(), node: true}
 	writeCodexEffortFixture(t, node.home, "")
 	writeFiles(t, node.codexHome(), map[string]string{"models_cache.json": codexDiskLevelsFixture})
-	h, machine := remoteNode(t, newFakeHerdr(t), http.HandlerFunc(node.listModels), true)
+	var rpcStatus atomic.Int32
+	h, machine := remoteNode(t, newFakeHerdr(t), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if status := rpcStatus.Load(); status == http.StatusGatewayTimeout {
+			<-r.Context().Done()
+			return
+		} else if status != 0 {
+			w.WriteHeader(int(status))
+			return
+		}
+		node.listModels(w, r)
+	}), true)
 	hub := &Server{herdr: h}
 	args := []string{"-m", "gpt-6.2-sol"}
 	assertLaunch := func(t *testing.T, s *Server, machine, want string) {
@@ -104,6 +117,29 @@ func TestCodexHubLaunchHonorsNodeDiskDowngradeUntilProbeRecovers(t *testing.T) {
 	}
 	assertLaunch(t, hub, machine.ID, "medium")
 	hubKey := nodeModelKey(machine.ID, "codex")
+	expireHub := func() {
+		hub.models.Lock()
+		defer hub.models.Unlock()
+		hub.models.entries[hubKey].at, hub.models.entries[hubKey].tried = time.Time{}, time.Time{}
+	}
+	t.Run("RPC failure after disk fallback", func(t *testing.T) {
+		rpcStatus.Store(http.StatusBadGateway)
+		defer rpcStatus.Store(0)
+		expireHub()
+		assertLaunch(t, hub, machine.ID, "")
+		info := hub.modelsOn(t.Context(), machine.ID, "codex")
+		if !info.Stale || info.Cached || !findModel(info.Models, args[1]).Unconfirmed {
+			t.Errorf("after RPC failure: %+v; want stale, unconfirmed disk entry", info)
+		}
+	})
+	t.Run("RPC timeout after disk fallback", func(t *testing.T) {
+		expireHub()
+		assertLaunch(t, hub, machine.ID, "medium")
+		rpcStatus.Store(http.StatusGatewayTimeout)
+		defer rpcStatus.Store(0)
+		expireHub()
+		assertLaunch(t, hub, machine.ID, "")
+	})
 	for _, entry := range []struct {
 		cache *modelCache
 		key   string
@@ -139,6 +175,9 @@ printf '%s
 	t.Run("recovered probe", func(t *testing.T) {
 		assertLaunch(t, node, "", "high")
 		assertLaunch(t, hub, machine.ID, "high")
+		rpcStatus.Store(http.StatusBadGateway)
+		expireHub()
+		assertLaunch(t, hub, machine.ID, "high")
 	})
 }
 
@@ -159,6 +198,7 @@ func TestLaunchEffortDistinguishesResumeFromFlagValuesAndAliasOverrides(t *testi
 		name, kind, alias, want string
 		s                       *Server
 		args                    []string
+		forwarded               []string
 	}{
 		{name: "Claude name value", s: claude, kind: "claude", args: []string{"--name", "--continue", "hello"}, want: "medium"},
 		{name: "Claude short name value", s: claude, kind: "claude", args: []string{"-n", "--resume", "hello"}, want: "medium"},
@@ -167,6 +207,11 @@ func TestLaunchEffortDistinguishesResumeFromFlagValuesAndAliasOverrides(t *testi
 		{name: "AGY alias continue disabled by long flag", s: agy, kind: "agy", alias: "agy --continue", args: []string{"--continue=false"}, want: "medium"},
 		{name: "AGY pinned alias continue disabled", s: agy, kind: "agy", alias: "agy --model gemini-4-neon --continue", args: []string{"-c=false"}, want: "medium"},
 		{name: "AGY alias continues", s: agy, kind: "agy", alias: "agy --continue"},
+		{name: "Claude alias name equals continue token", s: claude, kind: "claude", alias: "claude --name '--continue'", args: []string{"--continue"}, forwarded: []string{"--continue"}},
+		{name: "Claude duplicate system prompt", s: claude, kind: "claude", alias: "claude --system-prompt base", args: []string{"--system-prompt", "--continue", "hello"}, want: "medium", forwarded: []string{"hello", "--effort", "medium"}},
+		{name: "Claude duplicate system prompt file", s: claude, kind: "claude", alias: "claude --append-system-prompt-file base", args: []string{"--append-system-prompt-file", "--resume"}, want: "medium", forwarded: []string{"--effort", "medium"}},
+		{name: "Claude prompt value looks like effort", s: claude, kind: "claude", args: []string{"--name", "--effort", "hello"}, want: "medium"},
+		{name: "AGY alias single dash continue disabled", s: agy, kind: "agy", alias: "agy -continue", args: []string{"-continue=false"}, want: "medium"},
 		{name: "AGY alias with actual resume", s: agy, kind: "agy", alias: "agy --continue", args: []string{"-c=false", "-r", "saved"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -183,8 +228,52 @@ func TestLaunchEffortDistinguishesResumeFromFlagValuesAndAliasOverrides(t *testi
 			if err != nil || !slices.Equal(got, wantArgs) || run[1] != tc.want {
 				t.Fatalf("args=%q run=%v err=%v; want args=%q effort=%q", got, run, err, wantArgs, tc.want)
 			}
-			if alias != nil && tc.want != "" && !slices.Equal(aliasArgs(alias, got), wantArgs) {
+			if tc.forwarded != nil {
+				wantArgs = tc.forwarded
+			}
+			if alias != nil && (tc.forwarded != nil || tc.want != "") && !slices.Equal(aliasArgs(alias, got), wantArgs) {
 				t.Fatalf("arguments forwarded to alias = %q; want %q", aliasArgs(alias, got), wantArgs)
+			}
+		})
+	}
+}
+
+func TestClaudeLongFamilyCatalogMatchesLaunch(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+	writeFiles(t, home, map[string]string{
+		".claude/settings.json": `{"model":"sonnet[1m]","modelSettings":{"sonnet":{"effortLevel":"low"}},"env":{"ANTHROPIC_DEFAULT_SONNET_MODEL":"fixture-sonnet","ANTHROPIC_DEFAULT_OPUS_MODEL":"fixture-opus","CLAUDE_CODE_MODEL_CAPABILITIES":"fixture-sonnet=effort;fixture-sonnet[1m]=xhigh_effort;fixture-opus=effort;fixture-opus[1m]=effort,max_effort"}}`,
+	})
+	s := &Server{home: home}
+	for _, query := range []string{"kind=claude", "kind=claude&launch=1"} {
+		t.Run(query, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			s.listModels(w, httptest.NewRequest(http.MethodGet, "/api/models?"+query, nil))
+			var info ModelInfo
+			if err := json.Unmarshal(w.Body.Bytes(), &info); err != nil || w.Code != http.StatusOK {
+				t.Fatalf("catalog HTTP %d: %s (%v)", w.Code, w.Body, err)
+			}
+			for _, tc := range []struct {
+				id      string
+				efforts []string
+			}{
+				{"sonnet[1m]", []string{"xhigh"}},
+				{"opus[1m]", []string{"low", "medium", "high", "max"}},
+			} {
+				m := findModel(info.Models, tc.id)
+				resolved := findModelForEffort(&info, tc.id)
+				if m.ID == "" || !slices.Equal(m.Efforts, tc.efforts) || !slices.Equal(m.Efforts, resolved.Efforts) {
+					t.Errorf("catalog %q: got %+v, launch resolves %+v, want %v", tc.id, m, resolved, tc.efforts)
+				}
+			}
+			if m := findModel(info.Models, "sonnet[1m]"); m.DefaultEffort != "low" {
+				t.Errorf("family setting missing: %+v", m)
+			}
+			for _, effort := range []string{"xhigh", "medium"} {
+				_, _, err := s.resolveLaunchEffort(t.Context(), "", "claude", nil, []string{"--effort", effort}, true)
+				if (err == nil) != (effort == "xhigh") {
+					t.Errorf("launch effort %s: %v", effort, err)
+				}
 			}
 		})
 	}
