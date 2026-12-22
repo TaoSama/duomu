@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -331,14 +332,21 @@ func aliasLabel(id string) string {
 }
 
 func (s *Server) codexModels(ctx context.Context, info *ModelInfo) bool {
-	disk := s.codexDiskModels(info)
+	disk, diskDefault := s.codexDiskModelsWithDefault(info)
+	var probedDefault string
 	if bin := findBin("codex", s.home); bin != "" {
-		info.Models = codexModelList(ctx, bin)
+		info.Models, probedDefault = codexModelListWithDefault(ctx, bin)
 	}
 	if len(info.Models) == 0 {
 		info.Models = disk
+		if info.Default == "" {
+			info.Default = diskDefault
+		}
 		discovered := finishCodexModels(info)
 		return discovered && !codexCatalogHasMissingEfforts(disk)
+	}
+	if info.Default == "" {
+		info.Default = cmp.Or(probedDefault, diskDefault)
 	}
 	for i, m := range info.Models {
 		if m.DefaultEffort == "" {
@@ -390,14 +398,24 @@ func unionEfforts(models []ModelOpt) []string {
 
 // codexModelList asks a short-lived `codex app-server` for its models.
 func codexModelList(ctx context.Context, bin string) []ModelOpt {
+	models, _ := codexModelListWithDefault(ctx, bin)
+	return models
+}
+
+func codexModelListWithDefault(ctx context.Context, bin string) ([]ModelOpt, string) {
 	raw, err := codexOnce(ctx, bin, "model/list", map[string]any{})
 	if err != nil {
-		return nil
+		return nil, ""
 	}
-	return parseCodexModelList(raw)
+	return parseCodexModelListWithDefault(raw)
 }
 
 func parseCodexModelList(raw []byte) []ModelOpt {
+	models, _ := parseCodexModelListWithDefault(raw)
+	return models
+}
+
+func parseCodexModelListWithDefault(raw []byte) ([]ModelOpt, string) {
 	var res struct {
 		Data []struct {
 			ID            string `json:"id"`
@@ -405,6 +423,7 @@ func parseCodexModelList(raw []byte) []ModelOpt {
 			Display       string `json:"displayName"`
 			Desc          string `json:"description"`
 			Hidden        bool   `json:"hidden"`
+			IsDefault     bool   `json:"isDefault"`
 			DefaultEffort string `json:"defaultReasoningEffort"`
 			Efforts       []struct {
 				Effort string `json:"reasoningEffort"`
@@ -412,9 +431,10 @@ func parseCodexModelList(raw []byte) []ModelOpt {
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
-		return nil
+		return nil, ""
 	}
 	var list []ModelOpt
+	var defaultModel string
 	for _, d := range res.Data {
 		if d.Hidden {
 			continue
@@ -426,6 +446,9 @@ func parseCodexModelList(raw []byte) []ModelOpt {
 		if id == "" {
 			continue
 		}
+		if d.IsDefault && defaultModel == "" {
+			defaultModel = id
+		}
 		o := ModelOpt{ID: id, Label: d.Display, Note: d.Desc, DefaultEffort: d.DefaultEffort}
 		for _, e := range d.Efforts {
 			if e.Effort != "" {
@@ -434,7 +457,7 @@ func parseCodexModelList(raw []byte) []ModelOpt {
 		}
 		list = append(list, o)
 	}
-	return list
+	return list, defaultModel
 }
 
 // findBin locates an agent's program: PATH, the usual install places, then
