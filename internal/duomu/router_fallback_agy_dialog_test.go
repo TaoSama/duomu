@@ -133,6 +133,74 @@ You've reached your Claude Opus 5.5 quota limit.
 `,
 			wantReset: "tomorrow at 1:08 AM",
 		},
+		{
+			name: "localized chinese quota dialog with tomorrow reset",
+			screen: `
+模型配额已用尽
+
+❯ 1. 继续使用其他可用模型 (/model)
+  2. 暂不
+  3. 等待配额明天 1:08 重置
+
+Esc 取消
+`,
+			wantReset: "明天 1:08",
+		},
+		{
+			name: "localized chinese AI credits exhausted dialog",
+			screen: `
+AI 积分不足
+您的 AI 积分余额不足，无法继续。
+
+❯ 1. 购买 AI 积分
+  2. 切换其他模型 (/model)
+  3. 暂不
+
+Esc 取消
+`,
+		},
+		{
+			name: "narrow wrap between quota and resets in last option",
+			screen: `
+  4. Continue with another
+     available model (/model)
+  5. Not now
+❯ 6. Wait until quota
+     resets tomorrow at 1:08 AM
+
+Esc to cancel
+`,
+			wantReset: "tomorrow at 1:08 AM",
+		},
+		{
+			name: "narrow wrap inside time phrase with indented footer excluded",
+			screen: `
+  4. Continue with another available
+     model (/model)
+  5. Not now
+❯ 6. Wait until quota resets
+     tomorrow at
+     1:08 AM
+  auto · Claude Opus 5.5 · high
+
+Esc to cancel
+`,
+			wantReset: "tomorrow at 1:08 AM",
+		},
+		{
+			name: "narrow wrap on last switch-model option without reset time",
+			screen: `
+Quota limit reached
+You've reached your Claude Opus 5.5 quota limit.
+
+❯ 1. Upgrade to keep going
+  2. Not now
+  3. Continue with another
+     available model (/model)
+
+↑/↓ Navigate · Enter Confirm · Esc Cancel
+`,
+		},
 	}
 
 	for _, tc := range positive {
@@ -247,6 +315,72 @@ Model not found: claude-opus-9
 ↑/↓ Navigate · Enter Confirm · Esc Cancel
 `,
 		},
+		{
+			name: "stale quota header above current CLI update prompt",
+			screen: `
+Quota limit reached
+
+Update available: v2.1.0
+
+❯ 1. Update now
+  2. Skip until next version
+  3. Not now
+
+↑/↓ Navigate · Enter Confirm · Esc Cancel
+`,
+		},
+		{
+			name: "stale quota header above current permission prompt",
+			screen: `
+Quota limit reached
+
+Allow running shell command?
+
+❯ 1. Yes, allow once
+  2. Not now
+
+↑/↓ Navigate · Enter Confirm · Esc Cancel
+`,
+		},
+		{
+			name: "chinese permission prompt mentioning quota text",
+			screen: `
+允许执行该命令？
+模型配额已用尽
+
+❯ 1. 允许本次
+  2. 允许此任务
+  3. 拒绝
+
+Esc 取消
+`,
+		},
+		{
+			name: "chinese folder trust prompt",
+			screen: `
+访问工作目录：
+/tmp/project
+
+❯ 1. 信任此目录
+  2. 暂不
+
+Esc 取消
+`,
+		},
+		{
+			name: "stale chinese quota header above chinese update prompt",
+			screen: `
+模型配额已用尽
+
+发现新版本 v2.2.0
+
+❯ 1. 立即更新
+  2. 跳过此版本
+  3. 暂不
+
+Esc 取消
+`,
+		},
 	}
 
 	for _, tc := range negative {
@@ -323,6 +457,18 @@ func TestExtractQuotaResetHintTomorrowAndVariants(t *testing.T) {
 				raw:  "Quota resets automatically.\nWait until quota resets tomorrow at 1:08 AM",
 				want: time.Date(2026, 12, 23, 1, 8, 0, 0, loc),
 			},
+			{
+				raw:  "Quota limit reached. Resets\nWait until quota resets tomorrow at 1:08 AM",
+				want: time.Date(2026, 12, 23, 1, 8, 0, 0, loc),
+			},
+			{
+				raw:  "等待配额明天 1:08 重置",
+				want: time.Date(2026, 12, 23, 1, 8, 0, 0, loc),
+			},
+			{
+				raw:  "等待配额今天 23:30 重置",
+				want: time.Date(2026, 12, 22, 23, 30, 0, 0, loc),
+			},
 		}
 		for _, c := range cases {
 			got, hint := extractQuotaResetHint(c.raw, now)
@@ -335,9 +481,46 @@ func TestExtractQuotaResetHintTomorrowAndVariants(t *testing.T) {
 		if got, _ := extractQuotaResetHint("Wait until quota resets today at 9:00 PM", now); !got.IsZero() {
 			t.Errorf("past today clock bumped unexpectedly: %v", got)
 		}
+		if got, _ := extractQuotaResetHint("等待配额今天 21:00 重置", now); !got.IsZero() {
+			t.Errorf("past chinese today clock bumped unexpectedly: %v", got)
+		}
 		// Invalid 12-hour clock must not parse.
 		if got, _ := extractQuotaResetHint("Wait until quota resets tomorrow at 13:08 AM", now); !got.IsZero() {
 			t.Errorf("invalid 13:08 AM parsed as %v", got)
+		}
+		// Invalid explicit IANA timezone must be rejected rather than falling back to local time.
+		if got, _ := extractQuotaResetHint("Wait until quota resets tomorrow at 1:08 AM (Mars/Olympus)", now); !got.IsZero() {
+			t.Errorf("invalid explicit timezone parsed as %v", got)
+		}
+	})
+
+	t.Run("lowercase explicit utc and gmt honor UTC not local timezone", func(t *testing.T) {
+		now := time.Date(2026, 12, 31, 20, 2, 0, 0, sh) // 2026-12-31 12:02 UTC
+		for _, raw := range []string{
+			"Wait until quota resets tomorrow at 1:08 AM utc",
+			"Wait until quota resets tomorrow at 1:08 AM (utc)",
+			"Wait until quota resets tomorrow at 1:08 AM gmt",
+		} {
+			got, hint := extractQuotaResetHint(raw, now)
+			want := time.Date(2027, 1, 1, 1, 8, 0, 0, time.UTC)
+			if !got.Equal(want) || hint == "" {
+				t.Errorf("%q: got (%v, %q), want (%v, non-empty)", raw, got, hint, want)
+			}
+		}
+		if got, ok := resetTime("Wait until quota resets tomorrow at 1:08 AM utc", now); !ok || !got.Equal(time.Date(2027, 1, 1, 1, 8, 0, 0, time.UTC)) {
+			t.Errorf("resetTime lowercase utc = (%v, %v), want 2027-01-01 01:08 UTC", got, ok)
+		}
+		if got, ok := resetTime("Wait until quota resets tomorrow at 1:08 AM (Mars/Olympus)", now); ok {
+			t.Errorf("resetTime invalid zone unexpectedly succeeded: %v", got)
+		}
+	})
+
+	t.Run("bare resets at end of line does not swallow next line on NYE", func(t *testing.T) {
+		now := time.Date(2026, 12, 31, 22, 2, 0, 0, loc)
+		got, hint := extractQuotaResetHint("Quota limit reached. Resets\nWait until quota resets tomorrow at 1:08 AM", now)
+		want := time.Date(2027, 1, 1, 1, 8, 0, 0, loc)
+		if !got.Equal(want) || hint == "" {
+			t.Fatalf("bare resets line swallowed next line: got (%v, %q), want (%v, non-empty)", got, hint, want)
 		}
 	})
 
@@ -428,6 +611,9 @@ func TestRouterAgyQuotaDialogTriggersFailoverAndRestoresAfterProbe(t *testing.T)
 	}
 
 	// Dialog push must be suppressed while failover owns the Router pane.
+	wp, err := newWebPush(sp.db)
+	must(t, err)
+	sp.push = wp
 	if notes := sp.dialogNotes(t.Context(), []string{oldPane}); len(notes) != 0 {
 		t.Fatalf("expected dialog push suppressed during failover, got %+v", notes)
 	}
@@ -579,6 +765,9 @@ Command: echo "Wait until quota resets tomorrow at 1:08 AM"
 		if len(keys) == 0 || keys[len(keys)-1] != "esc" {
 			t.Fatalf("expected Esc to dismiss blocked dialog on exhaustion, got %v", keys)
 		}
+		wp, err := newWebPush(sp.db)
+		must(t, err)
+		sp.push = wp
 		if notes := sp.dialogNotes(t.Context(), []string{pane}); len(notes) != 0 {
 			t.Fatalf("expected confirmation push suppressed on exhausted failover, got %+v", notes)
 		}
@@ -602,6 +791,176 @@ Command: echo "Wait until quota resets tomorrow at 1:08 AM"
 		if sp.routerFallback.Phase != "" || sp.routerFallback.Intent != nil {
 			t.Fatalf("non-agy router pane should not trigger agy dialog failover: %+v", sp.routerFallback)
 		}
+	})
+
+	t.Run("persistence failure does not send Esc or claim handled", func(t *testing.T) {
+		f := newFakeHerdr(t)
+		sp := newRouterTestSuper(t, f)
+		sp.st.Settings.RouterKind = "antigravity"
+		sp.st.Settings.RouterFailover = defaultRouterFailoverPolicy()
+		sp.st.Settings.RouterFailover.Enabled = true
+		sp.st.Settings.RouterFailover.Chain = []RouterFallbackTarget{{ID: "backup", Enabled: true, Kind: "codex", AccountMode: RouterAccountSingle}}
+
+		pane := f.add("ws", routerLabel, routerName, "agy", sp.routerCwd(""))
+		f.mu.Lock()
+		f.panes[pane].status = "blocked"
+		f.panes[pane].screen = agyScreenshotTruncatedQuotaDialog
+		f.mu.Unlock()
+
+		// Close SQLite to force failover persistence failure.
+		_ = sp.db.Close()
+
+		handled := sp.checkRouterQuotaDialog(t.Context(), liveAgent{Pane: pane, Kind: "agy", Status: "blocked"})
+		if handled {
+			t.Fatalf("expected checkRouterQuotaDialog=false when persistence fails")
+		}
+		if sp.routerFallback.Phase != "" || sp.routerFallback.Intent != nil {
+			t.Fatalf("failed persistence leaked fallback state: %+v", sp.routerFallback)
+		}
+		f.mu.Lock()
+		keys := append([]string(nil), f.panes[pane].sentKeys...)
+		f.mu.Unlock()
+		if len(keys) != 0 {
+			t.Fatalf("persistence failure must not send Esc to terminal, got keys=%v", keys)
+		}
+	})
+
+	t.Run("dismiss verifies dialog signature before sending Esc", func(t *testing.T) {
+		f := newFakeHerdr(t)
+		sp := newRouterTestSuper(t, f)
+		pane := f.add("ws", routerLabel, routerName, "agy", sp.routerCwd(""))
+		origDlg, ok := visibleApproval(agyScreenshotTruncatedQuotaDialog)
+		if !ok {
+			t.Fatal("fixture did not parse")
+		}
+		sig := askSig(origDlg)
+
+		// Scenario A: Dialog already changed to a normal approval before Esc is sent.
+		f.mu.Lock()
+		f.panes[pane].status = "blocked"
+		f.panes[pane].screen = `
+Allow calling this tool?
+
+❯ 1. Yes, allow once
+  2. No
+
+↑/↓ Navigate · Enter Confirm · Esc Cancel
+`
+		f.mu.Unlock()
+		sp.dismissRouterQuotaDialog(t.Context(), pane, sig)
+		f.mu.Lock()
+		keys := append([]string(nil), f.panes[pane].sentKeys...)
+		f.mu.Unlock()
+		if len(keys) != 0 {
+			t.Fatalf("changed dialog must not receive delayed Esc, got keys=%v", keys)
+		}
+
+		// Scenario B: Human already submitted the same sig (recorded in s.dialogs).
+		f.mu.Lock()
+		f.panes[pane].screen = agyScreenshotTruncatedQuotaDialog
+		f.mu.Unlock()
+		sp.s.dialogs.mu.Lock()
+		sp.s.dialogs.panes = map[string]dialogSubmission{pane: {sig: sig, at: time.Now()}}
+		sp.s.dialogs.mu.Unlock()
+		sp.dismissRouterQuotaDialog(t.Context(), pane, sig)
+		f.mu.Lock()
+		keys = append([]string(nil), f.panes[pane].sentKeys...)
+		f.mu.Unlock()
+		if len(keys) != 0 {
+			t.Fatalf("already-submitted dialog must not receive duplicate Esc, got keys=%v", keys)
+		}
+	})
+
+	t.Run("dialog push suppression boundaries", func(t *testing.T) {
+		normalApproval := `
+Allow calling this tool?
+
+❯ 1. Yes, allow once
+  2. No
+
+↑/↓ Navigate · Enter Confirm · Esc Cancel
+`
+		// 1. Exhausted Claude Router with a real approval dialog must still push.
+		t.Run("exhausted non-agy router real approval still pushes", func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			wp, err := newWebPush(sp.db)
+			must(t, err)
+			sp.push = wp
+			sp.st.Settings.RouterKind = "claude"
+			sp.st.Settings.RouterFailover = defaultRouterFailoverPolicy()
+			sp.st.Settings.RouterFailover.Enabled = true
+			sp.routerFallback.Phase = fallbackExhausted
+
+			pane := f.add("ws", routerLabel, routerName, "claude", sp.routerCwd(""))
+			f.mu.Lock()
+			f.panes[pane].status = "blocked"
+			f.panes[pane].screen = normalApproval
+			f.mu.Unlock()
+
+			notes := sp.dialogNotes(t.Context(), []string{pane})
+			if len(notes) != 1 {
+				t.Fatalf("expected 1 push for real Claude approval during fallbackExhausted, got %+v", notes)
+			}
+		})
+
+		// 2. Failover disabled with stale fallbackExhausted phase must still push agy quota dialog.
+		t.Run("failover disabled pushes even if stale phase existed", func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			wp, err := newWebPush(sp.db)
+			must(t, err)
+			sp.push = wp
+			sp.st.Settings.RouterKind = "antigravity"
+			sp.st.Settings.RouterFailover.Enabled = false
+			sp.routerFallback.Phase = fallbackExhausted
+
+			pane := f.add("ws", routerLabel, routerName, "agy", sp.routerCwd(""))
+			f.mu.Lock()
+			f.panes[pane].status = "blocked"
+			f.panes[pane].screen = agyScreenshotTruncatedQuotaDialog
+			f.mu.Unlock()
+
+			notes := sp.dialogNotes(t.Context(), []string{pane})
+			if len(notes) != 1 {
+				t.Fatalf("expected 1 push when failover is disabled, got %+v", notes)
+			}
+		})
+
+		// 3. New backup pane during awaiting_receipt showing a real approval must still push.
+		t.Run("new backup pane real approval still pushes", func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			wp, err := newWebPush(sp.db)
+			must(t, err)
+			sp.push = wp
+			sp.st.Settings.RouterKind = "antigravity"
+			sp.st.Settings.RouterFailover = defaultRouterFailoverPolicy()
+			sp.st.Settings.RouterFailover.Enabled = true
+
+			newPane := f.add("ws-new", routerGenLabel("01234567", 2), routerName, "codex", sp.routerCwd(""))
+			f.mu.Lock()
+			f.panes[newPane].status = "blocked"
+			f.panes[newPane].screen = normalApproval
+			f.mu.Unlock()
+			sp.routerFallback = routerFallbackRuntime{
+				HubInstanceID: "01234567",
+				SwitchGen:     2,
+				Active:        true,
+				Phase:         fallbackActive,
+				Intent: &routerSwitchIntent{
+					Gen:     2,
+					State:   coldSwitchAwaitingReceipt,
+					OldPane: "ws-old:p1",
+					NewPane: newPane,
+				},
+			}
+
+			notes := sp.dialogNotes(t.Context(), []string{newPane})
+			if len(notes) != 1 {
+				t.Fatalf("expected 1 push for real approval on new backup pane, got %+v", notes)
+			}
+		})
 	})
 
 	t.Run("backup agy channel hitting quota dialog cascades to next spare", func(t *testing.T) {
