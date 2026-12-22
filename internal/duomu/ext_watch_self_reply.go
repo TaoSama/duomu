@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -308,128 +307,6 @@ type selfReplyCancelResult struct {
 	cancelledBatches int
 }
 
-// pruneWatchBatchPromptText drops entries belonging to removedKeys from a
-// formatted batch wake prompt and updates the item count in its header.
-func pruneWatchBatchPromptText(text string, removedKeys []string, remaining int) string {
-	if len(removedKeys) == 0 || text == "" {
-		return text
-	}
-	removed := map[string]bool{}
-	for _, k := range removedKeys {
-		removed[k] = true
-	}
-	lines := strings.Split(text, "\n")
-	var out []string
-	skipping := false
-	newIdx := 0
-	for _, line := range lines {
-		trim := strings.TrimSpace(line)
-		if strings.HasPrefix(trim, "【回复方式约束】") || strings.HasPrefix(trim, "【用户配置的处理指令】") {
-			skipping = false
-		}
-		if strings.HasPrefix(trim, "[") {
-			if pos := strings.Index(trim, "] msg_key="); pos > 0 {
-				key := strings.TrimSpace(trim[pos+len("] msg_key="):])
-				if removed[key] {
-					skipping = true
-					continue
-				}
-				skipping = false
-				newIdx++
-				out = append(out, fmt.Sprintf("[%d] msg_key=%s", newIdx, key))
-				continue
-			}
-		}
-		if skipping {
-			continue
-		}
-		out = append(out, line)
-	}
-	res := strings.Join(out, "\n")
-	if remaining > 0 {
-		if idx := strings.Index(res, " 条合并]"); idx > 0 {
-			if sep := strings.LastIndex(res[:idx], " · "); sep > 0 {
-				res = res[:sep+len(" · ")] + fmt.Sprintf("%d", remaining) + res[idx:]
-			}
-		}
-	}
-	return res
-}
-
-// pruneTriggerItems filters source items on t using covered; if all items are
-// covered the trigger transitions to ignored, otherwise only stale items are
-// removed and the anchor/prompt are updated to the remaining items.
-func pruneTriggerItems(t *Trigger, covered func(chatKind, msgID, rootID, topic string, msgAt time.Time) bool) (Trigger, []string, bool) {
-	cp := *t
-	chatKind := watchTriggerChatKind(t)
-	if len(t.WatchBatchMsgs) > 0 {
-		var kept []WatchBatchMsgRef
-		var staleKeys []string
-		for _, m := range t.WatchBatchMsgs {
-			at := m.At
-			if at.IsZero() {
-				at = t.watchLatestMsgAt()
-			}
-			if covered(chatKind, m.MsgID, m.RootID, firstNonEmpty(m.Topic, topicOf(m.Thread)), at) {
-				if m.MsgKey != "" {
-					staleKeys = append(staleKeys, m.MsgKey)
-				}
-				continue
-			}
-			kept = append(kept, m)
-		}
-		if len(staleKeys) == 0 {
-			return cp, nil, false
-		}
-		if len(kept) == 0 {
-			cp.Status = "ignored"
-			cp.Action = "ignore"
-			cp.Targets = nil
-			cp.PromptNote = watchSelfRepliedReason
-			return cp, watchTriggerHitKeys(t), true
-		}
-		cp.WatchBatchMsgs = kept
-		latest := kept[len(kept)-1]
-		cp.WatchMsgKey = latest.MsgKey
-		cp.WatchOriginMsgID = latest.MsgID
-		cp.WatchOriginRootID = latest.RootID
-		cp.WatchOriginTopic = firstNonEmpty(latest.Topic, topicOf(latest.Thread))
-		if latest.Thread != "" {
-			cp.WatchOriginThread = latest.Thread
-		}
-		if !latest.At.IsZero() {
-			cp.WatchOriginAt = latest.At
-		}
-		cp.Text = pruneWatchBatchPromptText(t.Text, staleKeys, len(kept))
-		return cp, staleKeys, true
-	}
-	if !covered(chatKind, t.WatchOriginMsgID, t.WatchOriginRootID,
-		firstNonEmpty(t.WatchOriginTopic, topicOf(t.WatchOriginThread)), t.watchLatestMsgAt()) {
-		return cp, nil, false
-	}
-	cp.Status = "ignored"
-	cp.Action = "ignore"
-	cp.Targets = nil
-	cp.PromptNote = watchSelfRepliedReason
-	return cp, watchTriggerHitKeys(t), true
-}
-
-func applyTriggerCopy(orig *Trigger, cp Trigger) {
-	orig.Status = cp.Status
-	orig.Action = cp.Action
-	orig.Targets = cp.Targets
-	orig.PromptNote = cp.PromptNote
-	orig.Deliveries = cp.Deliveries
-	orig.WatchBatchMsgs = cp.WatchBatchMsgs
-	orig.WatchMsgKey = cp.WatchMsgKey
-	orig.WatchOriginMsgID = cp.WatchOriginMsgID
-	orig.WatchOriginRootID = cp.WatchOriginRootID
-	orig.WatchOriginTopic = cp.WatchOriginTopic
-	orig.WatchOriginThread = cp.WatchOriginThread
-	orig.WatchOriginAt = cp.WatchOriginAt
-	orig.Text = cp.Text
-}
-
 // cancelStaleWatchesForSelfReplyTx prunes or cancels collecting watch batches
 // and queued watch triggers in the same conversation whose source items are
 // covered by the human's manual reply. Caller applies res after tx.Commit().
@@ -517,12 +394,16 @@ func (sp *Super) cancelStaleWatchesForSelfReplyTx(tx *sql.Tx, ev IngressEvent, s
 		if !ok || conv != ev.ConvID {
 			continue
 		}
+		var rule *ExtWatchRule
 		if t.WatchRuleID != "" {
-			if _, rule := sp.watchByIDLocked(t.WatchRuleID); rule != nil && rule.IncludeSelf {
-				continue
+			if _, r := sp.watchByIDLocked(t.WatchRuleID); r != nil {
+				if r.IncludeSelf {
+					continue
+				}
+				rule = r
 			}
 		}
-		cp, staleKeys, changed := pruneTriggerItems(t, covered)
+		cp, staleKeys, changed := pruneTriggerItems(t, rule, covered)
 		if !changed {
 			continue
 		}
@@ -554,19 +435,66 @@ func (sp *Super) applySelfReplyCancelLocked(res *selfReplyCancelResult) {
 	sp.changed()
 }
 
+// settleManualInboxOutboxSentLockedTx atomically commits the outbox sent CAS
+// update together with the human self-reply watermark, conversation metadata,
+// and stale watch pruning in one SQLite transaction.
+func (sp *Super) settleManualInboxOutboxSentLockedTx(o *OutboxItem, c InboxConv, boundaryAt time.Time, from ...string) (*InboxConv, bool, error) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	now := sp.now()
+	tx, err := sp.db.Begin()
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback()
+	changed, err := putOutIfChangedTx(tx, o, from...)
+	if err != nil || !changed {
+		return nil, false, err
+	}
+	scopes := selfReplyScopesForInboxSend(tx, c, o.ReplyTo, o.ReplyMode)
+	var persistedConv *InboxConv
+	var raw string
+	if err := tx.QueryRow(`SELECT data FROM ext_convs WHERE id = ?`, c.ID).Scan(&raw); err == nil && raw != "" {
+		var persisted InboxConv
+		if json.Unmarshal([]byte(raw), &persisted) == nil {
+			for _, sc := range scopes {
+				persisted.recordSelfReply(sc, boundaryAt)
+			}
+			if err := putInboxConv(tx, &persisted); err != nil {
+				return nil, false, err
+			}
+			persistedConv = &persisted
+		}
+	}
+	ev := IngressEvent{Channel: c.Ext, ConvID: c.ID, Chat: c.Chat, ChatKind: c.Kind, Thread: c.thread(), At: boundaryAt, Live: true, FromYou: true}
+	res, err := sp.cancelStaleWatchesForSelfReplyTx(tx, ev, scopes, now)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, false, err
+	}
+	sp.applySelfReplyCancelLocked(res)
+	return persistedConv, true, nil
+}
+
 // cancelStaleWatchesForInboxSend records a confirmed manual send from Duomu's
 // own inbox UI and prunes/cancels stale collecting/queued watches using the
 // send's resolved target scope and submission timestamp.
 func (sp *Super) cancelStaleWatchesForInboxSend(c InboxConv, replyTo, replyMode string, at time.Time) {
+	_ = sp.cancelStaleWatchesForInboxSendErr(c, replyTo, replyMode, at)
+}
+
+func (sp *Super) cancelStaleWatchesForInboxSendErr(c InboxConv, replyTo, replyMode string, at time.Time) error {
 	if sp == nil || sp.db == nil || c.ID == "" || c.Kind == chatSelf || at.IsZero() {
-		return
+		return nil
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	now := sp.now()
 	tx, err := sp.db.Begin()
 	if err != nil {
-		return
+		return err
 	}
 	defer tx.Rollback()
 	scopes := selfReplyScopesForInboxSend(tx, c, replyTo, replyMode)
@@ -578,17 +506,18 @@ func (sp *Super) cancelStaleWatchesForInboxSend(c InboxConv, replyTo, replyMode 
 				persisted.recordSelfReply(sc, at)
 			}
 			if err := putInboxConv(tx, &persisted); err != nil {
-				return
+				return err
 			}
 		}
 	}
 	ev := IngressEvent{Channel: c.Ext, ConvID: c.ID, Chat: c.Chat, ChatKind: c.Kind, Thread: c.thread(), At: at, Live: true, FromYou: true}
 	res, err := sp.cancelStaleWatchesForSelfReplyTx(tx, ev, scopes, now)
 	if err != nil {
-		return
+		return err
 	}
 	if err := tx.Commit(); err != nil {
-		return
+		return err
 	}
 	sp.applySelfReplyCancelLocked(res)
+	return nil
 }

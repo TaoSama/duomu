@@ -625,7 +625,7 @@ func (h *extHost) delivered(r *extRun, d extproto.Delivery) error {
 		// extension may still deliver one; count it once it really went out.
 		from = append(from, extproto.DeliveryExpired)
 	}
-	changed, err := h.store.putOutIfChanged(o, from...)
+	changed, err := h.settleOutboxIfChanged(o, from...)
 	if err != nil || !changed {
 		return err
 	}

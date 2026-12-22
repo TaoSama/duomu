@@ -108,17 +108,31 @@ type Trigger struct {
 }
 
 // WatchBatchMsgRef identifies one source message inside a merged watch wake.
-// The full source text stays in Trigger.Text and the durable batch item.
+// Structured per-item fields allow partial pruning and compact delivery
+// rendering to rebuild prompts, sender/thread anchors, and media sets directly
+// without brittle free-text parsing.
 type WatchBatchMsgRef struct {
-	MsgKey     string    `json:"msg_key"`
-	MsgID      string    `json:"msg_id,omitempty"`
-	RootID     string    `json:"root_id,omitempty"`
-	Topic      string    `json:"topic,omitempty"`
-	Sender     string    `json:"sender,omitempty"`
-	SenderName string    `json:"sender_name,omitempty"`
-	Thread     string    `json:"thread,omitempty"`
-	InboxHref  string    `json:"inbox_href,omitempty"`
-	At         time.Time `json:"at,omitzero"`
+	MsgKey           string              `json:"msg_key"`
+	MsgID            string              `json:"msg_id,omitempty"`
+	RootID           string              `json:"root_id,omitempty"`
+	Topic            string              `json:"topic,omitempty"`
+	Channel          string              `json:"channel,omitempty"`
+	Chat             string              `json:"chat,omitempty"`
+	ChatName         string              `json:"chat_name,omitempty"`
+	ChatKind         string              `json:"chat_kind,omitempty"`
+	Sender           string              `json:"sender,omitempty"`
+	SenderName       string              `json:"sender_name,omitempty"`
+	Thread           string              `json:"thread,omitempty"`
+	InboxHref        string              `json:"inbox_href,omitempty"`
+	Summary          string              `json:"summary,omitempty"`
+	Quote            string              `json:"quote,omitempty"`
+	Body             string              `json:"body,omitempty"`
+	Unsupported      []string            `json:"unsupported,omitempty"`
+	Images           []string            `json:"images,omitempty"`
+	Files            []string            `json:"files,omitempty"`
+	MediaRefs        []extproto.MediaRef `json:"media_refs,omitempty"`
+	MediaUnavailable bool                `json:"media_unavailable,omitempty"`
+	At               time.Time           `json:"at,omitzero"`
 }
 
 func (t *Trigger) watchBatchMessage(msgKey string) (WatchBatchMsgRef, bool) {
@@ -179,12 +193,13 @@ func (t *Trigger) effectiveExtThread() string {
 }
 
 type deliveryAttempt struct {
-	Pane         string            `json:"pane"`
-	At           time.Time         `json:"at"`
-	SessionStart bool              `json:"session_start,omitempty"`
-	TailGen      uint64            `json:"tail_gen,omitempty"`
-	ReadBack     *deliveryReadBack `json:"read_back,omitempty"`
-	Baseline     *deliveryBaseline `json:"baseline,omitempty"`
+	Pane                  string            `json:"pane"`
+	At                    time.Time         `json:"at"`
+	SessionStart          bool              `json:"session_start,omitempty"`
+	TailGen               uint64            `json:"tail_gen,omitempty"`
+	NewWatchDeliveryGroup bool              `json:"new_watch_delivery_group,omitempty"`
+	ReadBack              *deliveryReadBack `json:"read_back,omitempty"`
+	Baseline              *deliveryBaseline `json:"baseline,omitempty"`
 }
 
 // deliveryBaseline records the pre-submit terminal and log state for a retry

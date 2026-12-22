@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -69,12 +70,16 @@ func (st *extStore) putOutIf(o *OutboxItem, from ...string) error {
 }
 
 func (st *extStore) putOutIfChanged(o *OutboxItem, from ...string) (bool, error) {
+	return putOutIfChangedExec(st.db, o, from...)
+}
+
+func putOutIfChangedExec(w inboxWriter, o *OutboxItem, from ...string) (bool, error) {
 	b, err := json.Marshal(o)
 	if err != nil {
 		log.Printf("ext: save send: %v", err)
 		return false, err
 	}
-	res, err := st.db.Exec(`UPDATE ext_outbox SET state = ?, data = ? WHERE ref = ? AND state IN (?`+strings.Repeat(",?", len(from)-1)+`)`,
+	res, err := w.Exec(`UPDATE ext_outbox SET state = ?, data = ? WHERE ref = ? AND state IN (?`+strings.Repeat(",?", len(from)-1)+`)`,
 		append([]any{o.State, string(b), o.Ref}, toAny(from)...)...)
 	if err != nil {
 		log.Printf("ext: save send: %v", err)
@@ -86,6 +91,10 @@ func (st *extStore) putOutIfChanged(o *OutboxItem, from ...string) (bool, error)
 		return false, err
 	}
 	return n > 0, nil
+}
+
+func putOutIfChangedTx(tx *sql.Tx, o *OutboxItem, from ...string) (bool, error) {
+	return putOutIfChangedExec(tx, o, from...)
 }
 
 func toAny(ss []string) []any {

@@ -424,12 +424,16 @@ func (in incomingMsg) triggerRequest(m *ExtManifest, conv InboxConv, request str
 	return request, request != "" || in.hasAttachments() || len(in.Unsupported) > 0
 }
 
-const outboxEchoTextWindow = 5 * time.Minute
+const (
+	outboxEchoTextWindow = 5 * time.Minute
+	outboxEchoClockSkew  = 15 * time.Second
+)
 
 // ours: a message Collie itself sent there, by its confirmed message id, by
-// matching text of an outbox item that is still awaiting echo (never a failed
-// or expired send, nor a send already confirmed with a different message id),
-// or by the footer's fixed start as its last line.
+// matching text of an outbox item that has actually been attempted and is still
+// plausibly producing an echo (never a failed, expired, or unattempted pending
+// send, nor a send already confirmed with a different message id), or by the
+// footer's fixed start as its last line.
 func (h *extHost) ours(conv, id, text, footer string) (bool, error) {
 	return h.oursAt(conv, id, text, footer, time.Time{})
 }
@@ -459,18 +463,29 @@ func (h *extHost) oursAt(conv, id, text, footer string, msgAt time.Time) (bool, 
 		if id != "" && o.MessageID != "" && o.MessageID != id {
 			continue
 		}
+		if o.State == outPending && o.Tries == 0 {
+			if _, inFlight := h.sending.Load(o.Ref); !inFlight {
+				continue
+			}
+		}
 		if norm == "" || oneLine(o.Text) != norm {
 			continue
 		}
-		// Only match by text while an echo is plausibly in flight (or for an
-		// extension that returns no MessageID) within a tight time window.
-		refAt := o.At
-		if !o.DoneAt.IsZero() && o.DoneAt.After(refAt) {
-			refAt = o.DoneAt
+		// Only match by text while an echo is causally plausible (not predating
+		// the send attempt beyond a small clock-skew allowance, nor trailing
+		// completion past outboxEchoTextWindow).
+		refStart := o.At
+		refEnd := o.At
+		if !o.DoneAt.IsZero() {
+			if refStart.IsZero() || o.DoneAt.Before(refStart) {
+				refStart = o.DoneAt
+			}
+			if o.DoneAt.After(refEnd) {
+				refEnd = o.DoneAt
+			}
 		}
-		if !refAt.IsZero() {
-			delta := checkAt.Sub(refAt)
-			if delta < -outboxEchoTextWindow || delta > outboxEchoTextWindow {
+		if !refStart.IsZero() {
+			if checkAt.Before(refStart.Add(-outboxEchoClockSkew)) || checkAt.After(refEnd.Add(outboxEchoTextWindow)) {
 				continue
 			}
 		}

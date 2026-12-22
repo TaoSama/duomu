@@ -258,7 +258,7 @@ func writeDeliveryText(b *strings.Builder, t *Trigger, target, bin, text string)
 	}
 	runes := []rune(strings.TrimSpace(text))
 	if len(runes) > limit {
-		if t.Source == watchSource && footer == "" {
+		if t.Source == watchSource && t.WatchReplyMode != "" && footer == "" {
 			text = formatCompactWatchDeliveryText(t, bin, text, limit)
 		} else {
 			text = string(runes[:limit]) + fmt.Sprintf(" … [spilled; run `%s show %s`]", bin, t.ID)
@@ -602,15 +602,17 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 			// Keep the journal intact so the next tick can check the terminal.
 			logDeliveryError(target, list[0], err)
 		default:
-			if he == nil || (he.Code != "agent_blocked" && he.Code != "agent_not_ready") {
-				logDeliveryError(target, list[0], err)
-				if isRouterWorkerDelivery(list[0], target) {
-					if sp.retryRouterWorkerDeliveryLocked(target, list, err.Error(), true) {
-						return
-					}
-					sp.finishDeliveryLocked(target, list, false, err.Error())
+			if he != nil && (he.Code == "agent_blocked" || he.Code == "agent_not_ready") {
+				sp.finishDeliveryUnreachedLocked(target, list)
+				return
+			}
+			logDeliveryError(target, list[0], err)
+			if isRouterWorkerDelivery(list[0], target) {
+				if sp.retryRouterWorkerDeliveryLocked(target, list, err.Error(), true) {
 					return
 				}
+				sp.finishDeliveryLocked(target, list, false, err.Error())
+				return
 			}
 			sp.finishDeliveryLocked(target, list, true, "")
 		}

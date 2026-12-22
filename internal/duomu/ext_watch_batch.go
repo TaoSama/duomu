@@ -463,11 +463,28 @@ func (sp *Super) flushWatchBatchTriggerTx(tx *sql.Tx, staged map[string]*Thread,
 	trig.WatchNoAIFooter = b.NoAIFooter
 	trig.WatchBatchID = b.ID
 	for _, item := range items {
+		ev := item.Event
 		trig.WatchBatchMsgs = append(trig.WatchBatchMsgs, WatchBatchMsgRef{
-			MsgKey: item.Event.MsgKey, MsgID: item.Event.MsgID,
-			RootID: item.Event.RootID, Topic: item.Event.Topic,
-			Sender: item.Event.Sender, SenderName: item.Event.SenderName,
-			Thread: item.Event.Thread, InboxHref: item.Event.InboxHref, At: item.Event.At,
+			MsgKey:      ev.MsgKey,
+			MsgID:       ev.MsgID,
+			RootID:      ev.RootID,
+			Topic:       ev.Topic,
+			Channel:     ev.Channel,
+			Chat:        ev.Chat,
+			ChatName:    ev.ChatName,
+			ChatKind:    ev.ChatKind,
+			Sender:      ev.Sender,
+			SenderName:  ev.SenderName,
+			Thread:      ev.Thread,
+			InboxHref:   ev.InboxHref,
+			Summary:     item.Summary,
+			Quote:       ev.Quote,
+			Body:        ingressEventBody(ev),
+			Unsupported: slices.Clone(ev.Unsupported),
+			Images:      slices.Clone(ev.Images),
+			Files:       slices.Clone(ev.Files),
+			MediaRefs:   slices.Clone(ev.MediaRefs),
+			At:          ev.At,
 		})
 	}
 	sp.stageTriggerThreadLocked(staged, trig, th)

@@ -31,6 +31,8 @@ CREATE TABLE IF NOT EXISTS triggers (id TEXT PRIMARY KEY, n INTEGER NOT NULL, at
 CREATE INDEX IF NOT EXISTS triggers_status ON triggers(status);
 CREATE INDEX IF NOT EXISTS triggers_thread ON triggers(thread, n);
 CREATE INDEX IF NOT EXISTS idx_triggers_status_source_at ON triggers(status, source, at);
+CREATE INDEX IF NOT EXISTS triggers_watch_delivery_group ON triggers(json_extract(data, '$.watch_delivery_group'))
+    WHERE json_extract(data, '$.watch_delivery_group') IS NOT NULL;
 CREATE TABLE IF NOT EXISTS threads  (id TEXT PRIMARY KEY, last_at INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS workers  (name TEXT PRIMARY KEY, created_at INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS entries  (id TEXT PRIMARY KEY, n INTEGER NOT NULL, at INTEGER NOT NULL, thread TEXT NOT NULL, data TEXT NOT NULL);
@@ -65,6 +67,12 @@ CREATE INDEX IF NOT EXISTS entries_search_thread_n ON entries(thread, n)
       AND COALESCE(json_extract(data, '$.removed'), 0) = 0;
 CREATE INDEX IF NOT EXISTS entries_auto_pick_receipts ON entries(data->>'$.auto_pick.receipt_seq')
     WHERE ` + autoPickFiredWhere + ` AND data->>'$.auto_pick.receipt_seq' IS NOT NULL;
+CREATE INDEX IF NOT EXISTS entries_watch_batch ON entries(json_extract(data, '$.inbox_reminder.watch_batch_id'))
+    WHERE json_extract(data, '$.inbox_reminder.watch_batch_id') IS NOT NULL
+      AND COALESCE(json_extract(data, '$.removed'), 0) = 0;
+CREATE INDEX IF NOT EXISTS entries_watch_delivery_group ON entries(json_extract(data, '$.inbox_reminder.watch_delivery_group'))
+    WHERE json_extract(data, '$.inbox_reminder.watch_delivery_group') IS NOT NULL
+      AND COALESCE(json_extract(data, '$.removed'), 0) = 0;
 CREATE TABLE IF NOT EXISTS task_followups (path TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS timers   (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, device TEXT NOT NULL, data TEXT NOT NULL);
