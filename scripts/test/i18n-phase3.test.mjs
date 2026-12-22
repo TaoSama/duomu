@@ -90,6 +90,8 @@ test("Phase 3: extension manifest & label localizers switch live without mutatin
   assert.doesNotMatch(enManifest.configuration.properties.personal_tone.description, /[\u4e00-\u9fff]/);
   assert.equal(enManifest.configuration.properties.instructions.title, "Additional rules");
   assert.match(enManifest.configuration.properties.instructions["x-placeholder"], /Allowed scope/);
+  assert.match(enManifest.configuration.properties.instructions.description, /session logs/i);
+  assert.doesNotMatch(enManifest.configuration.properties.instructions.description, /Stored locally/i);
   assert.doesNotMatch(enManifest.configuration.properties.instructions.description, /[\u4e00-\u9fff]/);
   for (const act of enManifest.contributes.connector.actions) {
     assert.doesNotMatch(act.description, /[\u4e00-\u9fff]/);

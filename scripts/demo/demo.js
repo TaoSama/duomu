@@ -1202,7 +1202,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       ] }, channel: { format: "markdown" } },
     configuration: { type: "object", properties: { region: { type: "string", title: "站点", default: "feishu", enum: ["feishu", "lark"], "x-labels": ["飞书", "Lark（国际版）"] },
       personal_tone: { type: "string", title: "个人口吻", description: "AI 帮回草稿和代你起草飞书消息时参考的个人表达习惯，留空则不额外约束。", default: "", "x-multiline": true, "x-placeholder": "例如：简短直接、少用感叹号、熟人偏口语…" },
-      instructions: { type: "string", title: "附加规则", description: "随飞书请求附带给助手的额外规则，只保存在本地，留空不生效。", default: "", "x-multiline": true, "x-collie-only": true, "x-placeholder": "例如：允许自动处理的范围、答复约定…" },
+      instructions: { type: "string", title: "附加规则", description: "随飞书请求送入目标助手及对应会话记录，勿填密钥；留空不生效。", default: "", "x-multiline": true, "x-collie-only": true, "x-placeholder": "例如：允许自动处理的范围、答复约定…" },
       self_mention: { type: "boolean", title: "@自己唤起", description: "你在消息里 @ 自己，也算唤起 agent。", default: true, "x-ui-hidden": true },
       group_topics: { type: "boolean", title: "群话题各开对话", description: "群里每个话题各用一段对话。", default: true },
       read_back: { type: "boolean", title: "在 Duomu 里读过的同步为飞书已读", description: "普通会话同步浏览到的位置和「读到这里」。右滑标为已读或点「全部已读」会在飞书读到会话末尾。会改你在飞书上的未读状态。话题群的已读只记在 Duomu。", default: false, "x-read-back": true },
