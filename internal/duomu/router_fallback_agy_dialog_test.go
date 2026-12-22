@@ -933,7 +933,7 @@ Allow calling this tool?
 		f.panes[pane].screen = agyScreenshotTruncatedQuotaDialog
 		f.mu.Unlock()
 		sp.s.dialogs.mu.Lock()
-		sp.s.dialogs.panes = map[string]dialogSubmission{pane: {sig: sig, at: time.Now()}}
+		sp.s.dialogs.panes = map[string]dialogSubmission{pane: {redraw: map[string]time.Time{sig: time.Now().Add(dialogRedraw)}}}
 		sp.s.dialogs.mu.Unlock()
 		sp.dismissRouterQuotaDialog(t.Context(), pane, sig)
 		f.mu.Lock()
@@ -996,9 +996,9 @@ Allow calling this tool?
 
 		t.Run("manual submission waiting for redraw", func(t *testing.T) {
 			f, sp, pane, sig := newQuotaPane(t)
-			submittedAt := time.Now()
+			redrawUntil := time.Now().Add(dialogRedraw)
 			sp.s.dialogs.mu.Lock()
-			sp.s.dialogs.panes = map[string]dialogSubmission{pane: {sig: sig, at: submittedAt}}
+			sp.s.dialogs.panes = map[string]dialogSubmission{pane: {redraw: map[string]time.Time{sig: redrawUntil}}}
 			sp.s.dialogs.mu.Unlock()
 
 			handled := sp.checkRouterQuotaDialog(t.Context(), liveAgent{Pane: pane, Kind: "agy", Status: "blocked"})
@@ -1017,7 +1017,7 @@ Allow calling this tool?
 			sp.s.dialogs.mu.Lock()
 			got := sp.s.dialogs.panes[pane]
 			sp.s.dialogs.mu.Unlock()
-			if got.busy || got.sig != sig || !got.at.Equal(submittedAt) {
+			if got.busy || !got.redraw[sig].Equal(redrawUntil) {
 				t.Fatalf("expected redraw guard preserved, got %+v", got)
 			}
 		})
@@ -1026,7 +1026,7 @@ Allow calling this tool?
 			f, sp, pane, sig := newQuotaPane(t)
 			sp.s.dialogs.mu.Lock()
 			sp.s.dialogs.panes = map[string]dialogSubmission{
-				pane: {sig: sig, at: time.Now().Add(-dialogRedraw - time.Second)},
+				pane: {redraw: map[string]time.Time{sig: time.Now().Add(-time.Second)}},
 			}
 			sp.s.dialogs.mu.Unlock()
 
@@ -1145,7 +1145,7 @@ Allow calling this tool?
 			node.dialogs.mu.Lock()
 			nodeSub := node.dialogs.panes[localPane]
 			node.dialogs.mu.Unlock()
-			if nodeSub.sig != sig || time.Since(nodeSub.at) >= dialogRedraw {
+			if !time.Now().Before(nodeSub.redraw[sig]) {
 				t.Fatalf("expected node to record recent sig=%q, got %+v", sig, nodeSub)
 			}
 
@@ -1264,8 +1264,7 @@ Allow calling this tool?
 			// Simulate redraw window expiring while the quota dialog stayed stuck.
 			sp.s.dialogs.mu.Lock()
 			if d, ok := sp.s.dialogs.panes[remotePane]; ok {
-				d.at = time.Now().Add(-dialogRedraw - time.Second)
-				sp.s.dialogs.panes[remotePane] = d
+				d.redraw[sig] = time.Now().Add(-time.Second)
 			}
 			sp.s.dialogs.mu.Unlock()
 
