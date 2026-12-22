@@ -196,7 +196,7 @@ duomuApp.register(function* (shared) {
     return {
       sourceType: hit.source_type || (hit.pane_id ? "pane" : hit.ext_id ? "external" : "history"),
       paneId: hit.pane_id, extId: hit.ext_id, historyId: hit.history_id, kind: hit.kind,
-      cwd: hit.cwd, machine: hit.machine, title: hit.title,
+      session: hit.session, cwd: hit.cwd, machine: hit.machine, title: hit.title,
       sessionRef: model.normalizeSessionRef(hit.session_ref), generation: hit.generation,
     };
   }
@@ -434,7 +434,7 @@ duomuApp.register(function* (shared) {
   $("#side-search-fulltext-tip .tip-sub").textContent = isMac ? "⇧⌘F" : "Ctrl+Shift+F";
   sideBtn.innerHTML = ico("text-search");
   sideBtn.setAttribute("aria-controls", dialog.id);
-  sideBtn.addEventListener("click", () => open("all", { text: sideInput.value.trim(), trigger: sideBtn }));
+  sideBtn.addEventListener("click", () => open("all", { text: sideInput.value.trim() || undefined, trigger: sideBtn }));
   $("#side-groups").addEventListener("click", (e) => {
     const button = e.target.closest("[data-side-fulltext]");
     if (button) open("all", { text: button.dataset.sideFulltext, trigger: button });
@@ -475,7 +475,7 @@ duomuApp.register(function* (shared) {
     } else if (key === "f" && (dialog.open || !$("dialog:modal")) && !$("#app").hidden) {
       if (e.shiftKey) {
         e.preventDefault();
-        open("all", { text: sideInput.value.trim() || (dialog.open ? input.value : "") });
+        open("all", { text: sideInput.value.trim() || (dialog.open && input.value.trim() ? input.value : undefined) });
       } else {
         const target = shared.activeSessionTarget(shared.view);
         if (!target || (dialog.open && document.activeElement === input)) return;

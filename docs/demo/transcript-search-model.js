@@ -140,7 +140,9 @@
     const offlineCached = Math.min(offline, Math.max(0, Number(coverage?.offline_cached_machines || 0)));
     const offlineUncached = Math.max(0, offline - offlineCached);
     const totalCount = Number(totalHits || 0);
-    let head = opts.omitTotal ? t("search.matchedSessions", "{n} 个会话", { n: matched }) : t("tsearch.headAll", "找到 {total} 条命中 · {sessions} 个会话", {
+    const matchedLabel = matched === 1 ? t("search.matchedOneSession", "1 个会话")
+      : t("search.matchedSessions", "{n} 个会话", { n: matched });
+    let head = opts.omitTotal ? matchedLabel : t("tsearch.headAll", "找到 {total} 条命中 · {sessions} 个会话", {
       total: opts?.totalCapped ? `${totalCount}+` : totalCount,
       sessions: matched,
     });

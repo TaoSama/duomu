@@ -158,7 +158,6 @@ duomuApp.register(function* (shared) {
     if (scope === "current") {
       const endpoint = duomuTranscriptSearchModel.buildSearchEndpoint(target);
       if (!endpoint) throw new Error(tx("tsearch.failed", "搜索失败，请重试"));
-      if (!q && !role) return { hits: [] };
       const body = { query: q, roles: role ? [role] : ["user", "assistant", "tool"], case_sensitive: caseSensitive, limit, browse: !q };
       if (!refreshGen && target.generation) body.generation = target.generation;
       if (page?.before) body.before = page.before;

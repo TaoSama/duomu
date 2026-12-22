@@ -92,6 +92,7 @@ dialog.sheet.global-search {
 .search-preview .tr-inner { width: 100%; }
 .search-preview .tr-body { scroll-padding: 16px; }
 .search-preview .tr-turn.is-target { border-inline-start: 2px solid var(--info); }
+.search-preview .tr-turn.is-target .tr-tool-box { border: 0; }
 .search-preview .tr-foot { flex-wrap: wrap; justify-content: flex-end; gap: 4px 8px; }
 .search-preview .tr-foot-acts { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; }
 .search-preview .tr-foot-acts .btn { white-space: normal; }
