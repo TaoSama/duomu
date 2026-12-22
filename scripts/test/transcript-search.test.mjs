@@ -393,6 +393,8 @@ test("global search dialog exposes retry continuation when has_more=false with r
   const caseBtnEl = new FakeEl("button");
   els.set("[data-search-case]", caseBtnEl);
   const noticeEl = new FakeEl("div");
+  const noticeTextEl = new FakeEl("span");
+  noticeEl.querySelector = (sel) => (sel === "[data-search-notice-text]" ? noticeTextEl : null);
   els.set("[data-search-notice]", noticeEl);
 
   let dialogEl;
@@ -556,17 +558,34 @@ test("global search dialog exposes retry continuation when has_more=false with r
   assert.match(coverageEl.textContent, /1 台超时未返回/);
   assert.match(coverageEl.textContent, /计数可能含重复/);
 
-  // Case 4 (R3 P1): Expired recovery state (HTTP 409) on continuation click must show stale notice
-  // and hide append button so the user refreshes the original query instead of appending duplicates.
+  // Case 4 (R3 P1 + R4 P2): Expired recovery state (HTTP 409 with code="search_cursor_expired")
+  // must show the dedicated cursor-expired notice (not "会话记录已更新") and hide append button.
   apiResponder = () => {
     const err = new Error("conflict");
     err.status = 409;
+    err.code = "search_cursor_expired";
     throw err;
   };
   dialogEl.dispatch("click", { target: { closest: () => moreEl } });
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(noticeEl.hidden, false, "HTTP 409 on expired recovery cursor must show stale refresh notice");
   assert.equal(moreEl.hidden, true, "HTTP 409 on expired recovery cursor must disable continuation button");
+  assert.equal(noticeTextEl.dataset.i18n, "search.cursorExpired", "409 search_cursor_expired must use cursor-expired i18n key");
+  assert.match(noticeTextEl.textContent, /过期/, `expected ZH cursor-expired copy, got: ${noticeTextEl.textContent}`);
+  assert.ok(dict["search.cursorExpired"] && /expired/i.test(dict["search.cursorExpired"][1]), "expected EN cursor-expired copy");
+
+  // Case 5 (R4 P2): A 409 without search_cursor_expired (generation conflict) must preserve "search.stale".
+  apiResponder = () => {
+    const err = new Error("conflict");
+    err.status = 409;
+    throw err;
+  };
+  sideInput.value = "gen-conflict";
+  sideBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(noticeEl.hidden, false);
+  assert.equal(noticeTextEl.dataset.i18n, "search.stale", "409 generation conflict must preserve search.stale i18n key");
+  assert.equal(noticeTextEl.textContent, "会话记录已更新");
 
   // Also verify formatCoverageSummary directly when totalCapped/timed_out_machines + count_uncertain coexist.
   const combinedHead = model.formatCoverageSummary(

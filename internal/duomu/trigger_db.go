@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func writeStateSeq(tx *sql.Tx, seq int) error {
@@ -55,7 +56,15 @@ func writeWorker(tx *sql.Tx, w *Worker) error {
 	if err != nil {
 		return err
 	}
-	return writeWorkerInstance(tx, w)
+	if err := writeWorkerInstance(tx, w); err != nil {
+		return err
+	}
+	if workerInherentlySearchExcluded(w) {
+		if err := writeSearchExcludedSessionKeysTx(tx, workerSearchSessionKeys(w), time.Now().UnixMilli()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (sp *Super) persistTriggerLocked(tx *sql.Tx, t *Trigger, th *Thread) error {

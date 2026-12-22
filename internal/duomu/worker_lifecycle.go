@@ -45,7 +45,10 @@ func (sp *Super) retireBotAgentLocked(w *Worker) {
 		w.Status = "gone"
 	}
 	if th := sp.st.Threads[w.Thread]; th != nil {
-		th.Subscribers = remove(th.Subscribers, w.Name)
+		sp.removeSubscriberLocked(th, w.Name)
+	}
+	if sp.workerContentSearchExcludedLocked(w) {
+		sp.markWorkerSearchExcludedLocked(w)
 	}
 	sp.changed()
 }

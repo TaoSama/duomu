@@ -285,7 +285,7 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 	}
 	if old.Name != "" && old.Name != w.Name {
 		if th := h.sp.st.Threads[spec.Thread]; th != nil {
-			th.Subscribers = remove(th.Subscribers, old.Name)
+			h.sp.removeSubscriberLocked(th, old.Name)
 		}
 		if previous := h.sp.st.Workers[old.Name]; previous != nil && previous.Conv == key &&
 			(conv.Ext == larkBotID || conv.Kind == "doc" || previous.Restricted) {

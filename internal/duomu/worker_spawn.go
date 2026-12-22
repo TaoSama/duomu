@@ -369,6 +369,12 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	w.Conv = spec.Conv
 	w.SummaryTitle = spec.SummaryTitle
 	w.AskPermissions = sp.st.Settings.AskPermissions
+	if workerInherentlySearchExcluded(w) ||
+		slices.ContainsFunc(subscribeThreads, isExternalOrDraftThread) ||
+		(resume != "" && sp.sessionSearchExcludedLocked(m.ID, kind, resume)) {
+		w.SearchExcluded = true
+		sp.recordExcludedSessionKeysLocked(workerSearchSessionKeys(w))
+	}
 	where := ""
 	if !m.Local {
 		where = " @ " + m.Name
@@ -414,6 +420,9 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	// A same-name re-dispatch replaces the previous generation: drop its bypass
 	// stamp before the new worker (with an empty pane) overwrites the map entry.
 	if old := sp.st.Workers[name]; old != nil {
+		if sp.workerContentSearchExcludedLocked(old) {
+			sp.markWorkerSearchExcludedLocked(old)
+		}
 		sp.invalidateBypassVerificationLocked(old.PaneID)
 	}
 	sp.st.Workers[name] = w

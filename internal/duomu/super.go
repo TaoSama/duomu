@@ -645,6 +645,26 @@ func addSubscriberLocked(th *Thread, name string) {
 	}
 }
 
+func (sp *Super) subscribeWorkerLocked(th *Thread, name string) {
+	if th == nil || name == "" {
+		return
+	}
+	addSubscriberLocked(th, name)
+	if isExternalOrDraftThread(th.ID) {
+		sp.markWorkerSearchExcludedLocked(sp.st.Workers[name])
+	}
+}
+
+func (sp *Super) removeSubscriberLocked(th *Thread, name string) {
+	if th == nil || name == "" {
+		return
+	}
+	if isExternalOrDraftThread(th.ID) && slices.Contains(th.Subscribers, name) {
+		sp.markWorkerSearchExcludedLocked(sp.st.Workers[name])
+	}
+	th.Subscribers = remove(th.Subscribers, name)
+}
+
 // Ingest puts one trigger in the inbox after the fast-path policy check.
 // It returns the trigger (nil when it was a duplicate).
 func (sp *Super) Ingest(source, thread, from, text, key, target, ref string) *Trigger {

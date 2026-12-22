@@ -91,6 +91,11 @@ type Worker struct {
 	RestrictedLaunch bool      `json:"restricted_launch,omitempty"` // started with explicit CLI restrictions
 	// DraftTrigger identifies a dedicated draft turn independently of the in-memory draft's lifetime.
 	DraftTrigger string `json:"draft_trigger,omitempty"`
+	// SearchExcluded is a sticky fence set whenever this worker is bound to,
+	// subscribes to, or receives content from an external, draft, or restricted
+	// context. Unsubscribing, stopping, retiring, or hibernating never clears
+	// it so the worker's historical session stays excluded from private search.
+	SearchExcluded bool `json:"search_excluded,omitempty"`
 	// CwdFallback records why the worker started in home, including after a restart.
 	CwdFallback        string `json:"cwd_fallback,omitempty"`
 	dialogReadFailures int
@@ -333,6 +338,11 @@ type MutedAsk struct {
 type State struct {
 	TaskFollowups    map[string]*TaskFollowup    `json:"-"`
 	ManagedWorktrees map[string]*ManagedWorktree `json:"-"`
+	// ExcludedSessions caches durable session_key exclusions loaded from and
+	// persisted to search_session_excluded so session fences survive worker
+	// stop, unsubscribe, hibernation, thread delete, and same-name respawn.
+	ExcludedSessions        map[string]bool `json:"-"`
+	pendingExcludedSessions map[string]bool
 	Seq              int                         `json:"seq"`
 	// ChatRevision invalidates paged chat history after a bulk topic rewrite.
 	ChatRevision int                 `json:"chat_revision,omitempty"`
@@ -364,6 +374,7 @@ func defaultState() *State {
 		Threads:          map[string]*Thread{},
 		Workers:          map[string]*Worker{},
 		ManagedWorktrees: map[string]*ManagedWorktree{},
+		ExcludedSessions: map[string]bool{},
 		Dismissed:        map[string]bool{},
 		MutedAsks:        map[string]MutedAsk{},
 		Policies: []Policy{

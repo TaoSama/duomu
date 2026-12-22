@@ -25,6 +25,7 @@
     "search.contextEmpty": ["没有可预览的正文", "No text to preview"],
     "search.quote": ["引用", "Quote"],
     "search.stale": ["会话记录已更新", "Session log updated"],
+    "search.cursorExpired": ["搜索分页状态已过期，请刷新重新搜索", "Search pagination state expired. Refresh to search again."],
     "search.locateFailed": ["未能在会话中定位命中", "Could not locate the match in the session"],
     "search.matchedOneSession": ["1 个会话", "1 session"],
     "search.matchedSessions": ["{n} 个会话", "{n} sessions"],
