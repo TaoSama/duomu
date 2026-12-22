@@ -423,3 +423,57 @@ printf '%s\n' '{"id":2,"result":{"data":[{"model":"old-active","isDefault":true,
 		t.Fatalf("post-refresh disk-only launch = %q run=%v err=%v; want high", warmArgs, warmRun, err)
 	}
 }
+
+func TestCodexExpiredDiskFallbackIsNotTreatedAsConfirmedProbe(t *testing.T) {
+	node := &Server{home: t.TempDir()}
+	writeCodexEffortFixture(t, node.home, "")
+	writeFiles(t, node.codexHome(), map[string]string{
+		"config.toml":       "",
+		"models_cache.json": `{"models":[{"slug":"disk-only","default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"medium"},{"effort":"high"}]}]}`,
+	})
+	// Prime the cache while app-server fails so the cache entry comes from disk fallback.
+	fakeAgentBin(t, "codex", "exit 1")
+	rec := httptest.NewRecorder()
+	node.listModels(rec, httptest.NewRequest(http.MethodGet, "/api/models?kind=codex", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("prime GET /api/models returned %d %s", rec.Code, rec.Body)
+	}
+
+	// Expire both TTL and backoff, then replace app-server with a slow 1s
+	// authoritative probe returning high-only for disk-only.
+	node.models.Lock()
+	node.models.entries["codex"].at = time.Now().Add(-2 * modelCacheTTL)
+	node.models.entries["codex"].tried = time.Now().Add(-2 * modelCacheTTL)
+	node.models.Unlock()
+	fakeAgentBin(t, "codex", `read -r first
+printf '%s\n' '{"id":1,"result":{}}'
+read -r initialized
+read -r request
+sleep 1.0
+printf '%s\n' '{"id":2,"result":{"data":[{"model":"disk-only","isDefault":true,"supportedReasoningEfforts":[{"reasoningEffort":"high"}]}]}}'`)
+
+	// During the 350ms refresh wait, the prior cache came only from disk fallback
+	// (never app-server) and must NOT clear Unconfirmed or inject medium.
+	refreshArgs, refreshRun, err := node.resolveLaunchEffort(t.Context(), "", "codex", nil, []string{"-m", "disk-only"}, false)
+	if err != nil || !slices.Equal(refreshArgs, []string{"-m", "disk-only"}) || refreshRun != [2]string{"disk-only", ""} {
+		t.Fatalf("refreshing after disk fallback = %q run=%v err=%v; must not inject unconfirmed disk medium", refreshArgs, refreshRun, err)
+	}
+	info := node.localModelsForLaunch(t.Context(), "codex")
+	if !info.Stale || info.Cached || !findModel(info.Models, "disk-only").Unconfirmed {
+		t.Fatalf("launch catalog during refresh after disk fallback = %+v (disk-only=%+v); want stale, not cached, unconfirmed", info, findModel(info.Models, "disk-only"))
+	}
+
+	// Wait for the authoritative app-server refresh to complete via picker.
+	rec2 := httptest.NewRecorder()
+	node.listModels(rec2, httptest.NewRequest(http.MethodGet, "/api/models?kind=codex", nil))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("refreshed GET /api/models returned %d %s", rec2.Code, rec2.Body)
+	}
+
+	// Once confirmed by app-server, launch injects authoritative high.
+	warmArgs, warmRun, err := node.resolveLaunchEffort(t.Context(), "", "codex", nil, []string{"-m", "disk-only"}, false)
+	wantWarm := []string{"-m", "disk-only", "-c", `model_reasoning_effort="high"`}
+	if err != nil || !slices.Equal(warmArgs, wantWarm) || warmRun != [2]string{"disk-only", "high"} {
+		t.Fatalf("post-refresh disk-only launch = %q run=%v err=%v; want high", warmArgs, warmRun, err)
+	}
+}

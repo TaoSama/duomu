@@ -28,6 +28,7 @@ type ModelOpt struct {
 	DefaultEffort string   `json:"default_effort,omitempty"`
 	Efforts       []string `json:"efforts"` // nil: the kind's efforts; empty: none
 	Unconfirmed   bool     `json:"unconfirmed,omitempty"`
+	fromProbe     bool
 	synthetic     bool
 }
 
@@ -323,7 +324,18 @@ func claudeModelsFrom(cfg claudeSettings, info *ModelInfo) {
 	for _, o := range gw {
 		add(o)
 	}
-	add(ModelOpt{ID: cfg.Model, Label: aliasLabel(cfg.Model), DefaultEffort: cfg.ModelSettings[cfg.Model].Effort})
+	if cfg.Model != "" && !seen[cfg.Model] {
+		o := ModelOpt{ID: cfg.Model, Label: aliasLabel(cfg.Model), DefaultEffort: cfg.ModelSettings[cfg.Model].Effort}
+		if base, ok := strings.CutSuffix(cfg.Model, "[1m]"); ok {
+			if m := findModel(info.Models, base); m.ID != "" {
+				o.Efforts = m.Efforts
+				if o.DefaultEffort == "" {
+					o.DefaultEffort = m.DefaultEffort
+				}
+			}
+		}
+		add(o)
+	}
 }
 
 var bareAlias = regexp.MustCompile(`^[a-z]+$`)
@@ -357,6 +369,7 @@ func (s *Server) codexModels(ctx context.Context, info *ModelInfo) bool {
 		info.Default = cmp.Or(probedDefault, diskDefault)
 	}
 	for i, m := range info.Models {
+		info.Models[i].fromProbe = true
 		if m.DefaultEffort == "" && len(m.Efforts) > 0 {
 			info.Models[i].DefaultEffort = findModel(disk, m.ID).DefaultEffort
 		}

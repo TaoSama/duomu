@@ -442,7 +442,7 @@ func (s *Server) superStateSnapshotCtx(ctx context.Context, startup, allWorkers 
 		if v.Router.PaneID != "" && s.herdr != nil {
 			if actual, ok := s.herdr.Run(v.Router.PaneID); ok {
 				if actual[0] != "" {
-					if !sameRouterModel(actual[0], v.Router.Model) {
+					if v.Router.Model == "" || !sameRouterModel(actual[0], v.Router.Model) {
 						v.Router.Effort = ""
 					}
 					v.Router.Model = actual[0]
@@ -454,13 +454,13 @@ func (s *Server) superStateSnapshotCtx(ctx context.Context, startup, allWorkers 
 		}
 		// What its latest reply used, when it says: an alias or the agent's
 		// own default may pick what the settings leave open. Keep the launch
-		// effort only when the observed model still matches the snapshot.
+		// effort only when both snapshot and observation identify the same model.
 		if u.Model != "" {
 			prevModel, prevEffort := v.Router.Model, v.Router.Effort
 			v.Router.Model = u.Model
 			if u.Effort != "" {
 				v.Router.Effort = u.Effort
-			} else if prevModel == "" || sameRouterModel(prevModel, u.Model) {
+			} else if prevModel != "" && sameRouterModel(prevModel, u.Model) {
 				v.Router.Effort = prevEffort
 			} else {
 				v.Router.Effort = ""

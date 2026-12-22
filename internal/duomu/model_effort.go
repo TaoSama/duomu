@@ -146,12 +146,26 @@ func (e *unsupportedModelEffort) Error() string {
 // no compatible user effort exists, it resolves to "medium" (or the closest
 // supported level). Automatic callers may adapt a saved or carried-over choice;
 // UI/API choices are validated against the target model.
+func findModelForEffort(info *ModelInfo, model string) ModelOpt {
+	if m := findModel(info.Models, model); m.ID != "" {
+		return m
+	}
+	if info.Kind == "claude" {
+		if base, ok := strings.CutSuffix(model, "[1m]"); ok {
+			if m := findModel(info.Models, base); m.ID != "" {
+				return m
+			}
+		}
+	}
+	return ModelOpt{}
+}
+
 func resolveModelEffort(info *ModelInfo, model, effort string, strict bool) (string, error) {
 	if info == nil || (info.Stale && !info.Cached) {
 		return effort, nil
 	}
 	model = cmp.Or(model, info.Default)
-	m := findModel(info.Models, model)
+	m := findModelForEffort(info, model)
 	if len(m.Efforts) == 0 || m.Unconfirmed {
 		return effort, nil
 	}
@@ -233,19 +247,20 @@ func readClaudeSettingsArg(home, raw string) (claudeSettings, bool) {
 	return c, true
 }
 
-func (s *Server) claudeModelsForLaunch(ctx context.Context, machine string, alias *LauncherAlias, passed []string) (*ModelInfo, string, bool) {
-	if !claudeLaunchUsesOtherConfig(alias, passed) {
-		info := s.modelsOn(ctx, machine, "claude")
-		return info, info.Default, true
+func (s *Server) claudeModelsForLaunch(ctx context.Context, machine string, alias *LauncherAlias, passed []string) (info *ModelInfo, rawModel, runModel string, known bool) {
+	other := claudeLaunchUsesOtherConfig(alias, passed)
+	if !other && (machine != "" || alias == nil || len(alias.rawEnv) == 0) {
+		info = s.modelsOn(ctx, machine, "claude")
+		return info, info.Default, info.Default, true
 	}
 	if machine != "" {
-		return nil, "", false
+		return nil, "", "", false
 	}
 	dir := claudeRoot(s.home)
 	if alias != nil && slices.Contains(alias.Env, "CLAUDE_CONFIG_DIR") {
 		rawDir := alias.rawEnv["CLAUDE_CONFIG_DIR"]
 		if rawDir == "" || strings.HasPrefix(rawDir, "$") {
-			return nil, "", false
+			return nil, "", "", false
 		}
 		dir = expandIn(s.home, rawDir)
 	}
@@ -257,7 +272,7 @@ func (s *Server) claudeModelsForLaunch(ctx context.Context, machine string, alia
 	if sArg != "" {
 		overlay, ok := readClaudeSettingsArg(s.home, sArg)
 		if !ok {
-			return nil, "", false
+			return nil, "", "", false
 		}
 		cfg = mergeClaudeSettings(cfg, overlay)
 	}
@@ -278,13 +293,13 @@ func (s *Server) claudeModelsForLaunch(ctx context.Context, machine string, alia
 	if alias != nil && slices.Contains(alias.Env, "CLAUDE_CODE_EFFORT_LEVEL") {
 		rawEff := alias.rawEnv["CLAUDE_CODE_EFFORT_LEVEL"]
 		if rawEff == "" || strings.HasPrefix(rawEff, "$") {
-			return nil, "", false
+			return nil, "", "", false
 		}
 		cfg.Effort = rawEff
 	}
-	info := &ModelInfo{Kind: "claude", Efforts: allEfforts}
+	info = &ModelInfo{Kind: "claude", Efforts: allEfforts}
 	claudeModelsFrom(cfg, info)
-	return info, remapClaudeBareAlias(cfg.Model, rawEnv, cfg.Env), true
+	return info, cfg.Model, remapClaudeBareAlias(cfg.Model, rawEnv, cfg.Env), true
 }
 
 // resolveLaunchEffort runs after alias resolution so it validates against the
@@ -306,6 +321,7 @@ func (s *Server) resolveLaunchEffort(ctx context.Context, machine, kind string, 
 	if effort == "" && (isResumeLaunch(kind, args) || isResumeLaunch(kind, passed) || (alias != nil && isResumeLaunch(kind, alias.launchArgs()))) {
 		return args, run, nil
 	}
+	lookupModel := model
 	var info *ModelInfo
 	switch kind {
 	case "agy":
@@ -345,12 +361,14 @@ func (s *Server) resolveLaunchEffort(ctx context.Context, machine, kind string, 
 					return args, [2]string{cmp.Or(base, model), level}, nil
 				}
 				model = cmp.Or(base, model)
+				lookupModel = model
 				run[0] = model
 			} else {
 				cp := *info
 				cp.Default, cp.DefaultEffort = base, ""
 				info = &cp
 				model = cmp.Or(base, model)
+				lookupModel = model
 				run[0] = model
 			}
 		}
@@ -361,9 +379,9 @@ func (s *Server) resolveLaunchEffort(ctx context.Context, machine, kind string, 
 			return args, run, nil
 		}
 	case "claude":
-		var effectiveModel string
+		var rawModel, runModel string
 		var known bool
-		info, effectiveModel, known = s.claudeModelsForLaunch(ctx, machine, alias, passed)
+		info, rawModel, runModel, known = s.claudeModelsForLaunch(ctx, machine, alias, passed)
 		if !known {
 			return args, run, nil
 		}
@@ -371,20 +389,31 @@ func (s *Server) resolveLaunchEffort(ctx context.Context, machine, kind string, 
 		if alias != nil {
 			pinned = alias.Model
 		}
-		if pinned == "" {
-			if claudeLaunchUsesOtherConfig(alias, passed) {
-				model = effectiveModel
-				run[0] = model
-			} else if alias != nil && effectiveModel != "" {
-				model = effectiveModel
-				run[0] = model
+		if pinned != "" {
+			// Keep the requested family/model key (e.g. "sonnet") for user
+			// modelSettings lookup, falling back to the remapped ID when the
+			// raw key is not in the catalog.
+			if findModelForEffort(info, pinned).ID != "" {
+				lookupModel = pinned
 			}
+		} else if claudeLaunchUsesOtherConfig(alias, passed) {
+			lookupModel = rawModel
+			if rawModel != "" && findModelForEffort(info, rawModel).ID == "" && runModel != "" {
+				lookupModel = runModel
+			}
+			run[0] = runModel
+		} else if alias != nil && rawModel != "" {
+			lookupModel = rawModel
+			if findModelForEffort(info, rawModel).ID == "" && runModel != "" {
+				lookupModel = runModel
+			}
+			run[0] = runModel
 		}
 	}
 	if info == nil {
 		info = s.modelsOn(ctx, machine, kind)
 	}
-	resolved, err := resolveModelEffort(info, model, effort, strict)
+	resolved, err := resolveModelEffort(info, lookupModel, effort, strict)
 	if err != nil || resolved == effort {
 		return args, run, err
 	}
