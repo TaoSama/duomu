@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -65,6 +66,9 @@ func TestWorkerGCLosslessHibernationAndSafetyVetoes(t *testing.T) {
 
 	// Eligible worker: idle 150m, has session, managed by collie.
 	pOk, _ := addIdleWorker("w-hibernate", "sess-ok-1", "collie", 150*time.Minute, idleScreen)
+	sp.mu.Lock()
+	sp.subscribeWorkerLocked(sp.threadLocked(extThreadPrefix+"chat:gc-fixture"), "w-hibernate")
+	sp.mu.Unlock()
 	// Veto 1: empty session -> strictly lossless, must NOT be hibernated.
 	pNoSess, _ := addIdleWorker("w-nosess", "", "collie", 150*time.Minute, idleScreen)
 	// Veto 2: manual/cli worker -> exempt.
@@ -94,6 +98,19 @@ func TestWorkerGCLosslessHibernationAndSafetyVetoes(t *testing.T) {
 		}
 	}
 	sp.mu.Unlock()
+	state, err := loadState(sp.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded := state.Workers["w-hibernate"]
+	if reloaded == nil || !reloaded.Hibernated || !reloaded.SearchExcluded || !state.ExcludedSessions[sessionKey("", "claude", "sess-ok-1")] {
+		t.Fatal("hibernation and search exclusion must survive reload")
+	}
+	for _, th := range state.Threads {
+		if slices.Contains(th.Subscribers, "w-hibernate") {
+			t.Fatal("hibernated worker still subscribed after reload")
+		}
+	}
 	// Hibernation must stay silent in chat:main (no noisy stop banner).
 	if strings.Contains(chatEvents(sp), "w-hibernate") {
 		t.Fatalf("hibernation should be silent in chat:main: %s", chatEvents(sp))
