@@ -116,6 +116,7 @@ DUOMU_HOME/ext/<id>/
 | `working` | `channel.working` | Duomu 接下一条请求时告诉扩展，扩展在原应用里标出「在处理」（飞书：表情回复） |
 | `header_status` | `connector.header_status` | 在会话页顶部标题栏右侧槽位显示结构化状态与明细弹层 |
 | `usage_provider` | `connector.usage_provider.publish`（扩展主动请求） | 在会话页的「订阅用量」面板贡献额度和模型负载 |
+| `usage_provider_read` | `connector.usage_provider.list`（扩展主动请求） | 只读读取同一宿主上其他扩展已发布的有效 `usage_provider` 快照 |
 | `inbox_items_read` | `connector.inbox.items.read`、`connector.read.mark` | 事项按版本保存已读，可选回写原应用 |
 | `inbox_items_read_replay` | `connector.inbox.items.read_pending` | 恢复尚未完成的事项已读回写 |
 | `read` | `connector.read.state`、`connector.read.mark` | 原应用自己的未读数，以及把在 Duomu 里读过的会话在原应用里标为已读 |
@@ -243,7 +244,12 @@ DUOMU_HOME/ext/<id>/
 - `name` 和 `primary` 必填。额度需要 `label`，以及 0–100 的 `used_percent` 或成对的 `used`（非负）与 `total`（正数），数值上限为 10¹⁵。两种表示可同时填写。`unit` 置于数字前，`resets_at` 用 RFC 3339。最多三条 `supplemental`。
 - `plan`、`status`、`updated_at` 和 `models` 可选。`status` 按枚举映射为与原生一致的状态徽标与中英文文案（`available`/`ok`、`limited`、`exhausted`、`stale`/`cached`、`partial_stale`、`expired`、`unavailable`、`error`，其余未知值统一显示为「未知」）。最多二十条模型，每条有 `name`、`load`（`low`、`medium`、`high` 或 `unknown`），可带正数 `multiplier`（上限 10⁶）及 RFC 3339 的 `updated_at`。`models_expanded: true` 设置初始展开。
 - `ttl_s` 默认 900 秒，可指定 60–3600 秒，从宿主收到上报时起算。扩展应在过期前刷新。连接断开、停用、换机、重启或卸载会清除快照，重新连上后以下一次上报为准。主动清除发 `{"clear":true}`。
-- 字段只参与文本或数值渲染。名称最多 80 个字符，套餐、状态和额度标签最多 48 个字符，单位最多 8 个字符。
+- 字段只参与文本或数值渲染。名称最多 80 个字符，套餐、状态和额度标签最多 48 个字符，单位最多 8 个字符。展示文本字段对同宿主上已授权 `usage_provider_read` 的扩展原值可见，发布方不得在其中写入密钥或私密信息。
+
+声明 `usage_provider_read` 的扩展在 `initialize.hub.capabilities` 中确认宿主支持后，可调用只读请求 `connector.usage_provider.list` 获取同宿主上其他已启用扩展当前未过期的 `usage_provider` 快照（返回 `{"providers":[{"id","icon_url?","data"}]}`，按 `id` 排序，始终排除调用方自身，且不暴露配置、密钥或账号原始响应）：
+
+- 默认请求 `{}`（或省略参数）按全量授权返回全部符合条件的其他提供者；可传 `{"ids":["ext-a"]}`（最多 64 项）缩小查询范围。未知参数字段和多余 JSON 令牌一律返回 `invalid_params`，避免拼写错误意外扩大读取范围。
+- 该接口严格只读，跳过已过期或已停用的快照而不改写宿主存储状态；过期与断连清理由宿主生命周期独立维护。未声明 `usage_provider_read` 返回 `no_contribution`，已停用或被替换的旧运行实例返回 `not_running`。
 
 声明 `managed_webhook` 的扩展在 `initialize.hub.capabilities` 中确认授权后调用 `webhook.endpoint`，将 `url` 和 `secret` 分别传给 GitHub 的 webhook 配置。回调 URL 不含凭证。`secret` 只经扩展协议传输，用于核验原始请求体的 `X-Hub-Signature-256`，不能写入日志或状态。扩展通过 `repos` 上报拟管理及仍有本地记录的仓库。停用或卸载时，Hub 先撤销签名，再调用 `connector.webhook.cleanup`。扩展停止同步，逐仓尝试删除并返回 `{failures:[{repo,reason}]}`。停用和卸载继续完成，未确认删除的仓库和手动操作命令会留在「接入」和 API 的 `webhook_cleanup` 状态里。
 

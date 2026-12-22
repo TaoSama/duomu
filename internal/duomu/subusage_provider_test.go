@@ -400,7 +400,7 @@ func TestUsageProviderReadAuthorizationFilteringAndExpiry(t *testing.T) {
 		t.Fatalf("filtered providers: %+v", res.Providers)
 	}
 
-	// Invalid params are rejected.
+	// Invalid params (including unknown fields and trailing tokens) are rejected.
 	tooManyIDs := make([]string, 65)
 	for i := range tooManyIDs {
 		tooManyIDs[i] = "p"
@@ -410,25 +410,31 @@ func TestUsageProviderReadAuthorizationFilteringAndExpiry(t *testing.T) {
 		json.RawMessage(`[]`),
 		json.RawMessage(`"bad"`),
 		json.RawMessage(`{broken`),
+		json.RawMessage(`{"id":["provider"]}`),
+		json.RawMessage(`{"ids":["provider"],"extra":true}`),
+		json.RawMessage(`{"ids":["provider"]} {}`),
 		tooManyRaw,
 		json.RawMessage(strings.Repeat(" ", usagePayloadLimit+1) + `{}`),
 	} {
 		if _, err := reader.listUsageProviders(bad, now); !extproto.IsCode(err, extproto.ErrInvalidParams) {
-			t.Fatalf("invalid list params %q accepted: %v", string(bad[:min(len(bad), 24)]), err)
+			t.Fatalf("invalid list params %q accepted: %v", string(bad[:min(len(bad), 40)]), err)
 		}
 	}
 
-	// Expiry removes providerA (60s TTL) while providerB (120s TTL) remains.
+	// Expiry skips providerA (60s TTL) without mutating its stored snapshot (strictly read-only).
 	out, err = reader.listUsageProviders(nil, now.Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
 	res = out.(extproto.UsageProviderListResult)
-	if len(res.Providers) != 1 || res.Providers[0].ID != "provider-b" || providerA.usageProvider != nil {
+	if len(res.Providers) != 1 || res.Providers[0].ID != "provider-b" {
 		t.Fatalf("post-expiry providers: %+v", res.Providers)
 	}
+	if providerA.usageProvider == nil {
+		t.Fatal("read-only listUsageProviders must not mutate expired snapshot")
+	}
 
-	// Disabling providerB hides it immediately and returns non-nil empty slice.
+	// Disabling providerB hides it without mutating stored state and returns non-nil empty slice.
 	h.sets[manB.ID] = ExtSetting{ID: manB.ID, Enabled: false}
 	out, err = reader.listUsageProviders(nil, now.Add(time.Minute))
 	if err != nil {
@@ -437,6 +443,9 @@ func TestUsageProviderReadAuthorizationFilteringAndExpiry(t *testing.T) {
 	res = out.(extproto.UsageProviderListResult)
 	if res.Providers == nil || len(res.Providers) != 0 {
 		t.Fatalf("expected non-nil empty slice, got %#v", res.Providers)
+	}
+	if providerB.usageProvider == nil {
+		t.Fatal("read-only listUsageProviders must not mutate disabled snapshot")
 	}
 
 	// Cancelled context fails fast in handle().

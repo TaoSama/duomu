@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"sort"
 	"strconv"
 	"strings"
@@ -126,7 +127,13 @@ func decodeUsageProviderListParams(params json.RawMessage) (map[string]bool, err
 		return nil, nil
 	}
 	var in extproto.UsageProviderListParams
-	if err := json.Unmarshal(trimmed, &in); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
+		return nil, fmt.Errorf("invalid usage list params")
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
 		return nil, fmt.Errorf("invalid usage list params")
 	}
 	if len(in.IDs) > usageListMaxIDs {
@@ -167,7 +174,6 @@ func (r *extRun) listUsageProviders(params json.RawMessage, now time.Time) (any,
 			continue
 		}
 		if !p.expires.After(now) || !h.settingLocked(id).Enabled {
-			run.usageProvider = nil
 			continue
 		}
 		if id == r.man.ID {
