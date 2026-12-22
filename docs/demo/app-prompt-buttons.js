@@ -1316,7 +1316,7 @@ duomuApp.register(function* (shared) {
       const stageEl = body.querySelector("[data-pb-stage]");
       const elapsedEl = body.querySelector("[data-pb-elapsed]");
       if (stageEl && secs >= 3) {
-        stageEl.textContent = tx("模型思考中，首字到达后将实时显示…", "Thinking — text will stream as soon as the first token arrives…");
+        stageEl.textContent = tx("模型思考中…", "Thinking…");
       }
       if (elapsedEl) {
         elapsedEl.textContent = tx(`已等待 ${secs}s`, `Elapsed ${secs}s`);

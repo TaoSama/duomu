@@ -44,16 +44,25 @@ var errAgyAsideNoResult = errors.New("agy gave no result")
 
 func agyAsideReply(out []byte) (string, error) {
 	var result agyAsideResult
+	var streamed strings.Builder
 	if json.Unmarshal(out, &result) != nil || result.Status == "" {
 		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-		for i := len(lines) - 1; i >= 0; i-- {
+		for _, line := range lines {
 			var frame struct {
-				Event  string         `json:"event"`
-				Result agyAsideResult `json:"result"`
+				Event      string         `json:"event"`
+				Result     agyAsideResult `json:"result"`
+				StepUpdate *struct {
+					StepType  string `json:"step_type"`
+					TextDelta string `json:"text_delta"`
+				} `json:"step_update"`
 			}
-			if json.Unmarshal([]byte(lines[i]), &frame) == nil && frame.Event == "result" {
+			if json.Unmarshal([]byte(line), &frame) != nil {
+				continue
+			}
+			if frame.Event == "step_update" && frame.StepUpdate != nil && frame.StepUpdate.StepType == "agent_response" && frame.StepUpdate.TextDelta != "" {
+				streamed.WriteString(frame.StepUpdate.TextDelta)
+			} else if frame.Event == "result" {
 				result = frame.Result
-				break
 			}
 		}
 	}
@@ -64,6 +73,9 @@ func agyAsideReply(out []byte) (string, error) {
 		return "", fmt.Errorf("agy: %s", clip(oneLine(cmp.Or(strings.TrimSpace(result.Error), result.Status)), 240))
 	}
 	if reply := strings.TrimSpace(result.Response); reply != "" {
+		return reply, nil
+	}
+	if reply := strings.TrimSpace(streamed.String()); reply != "" {
 		return reply, nil
 	}
 	return "", errAgyAsideNoResult

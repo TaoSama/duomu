@@ -538,10 +538,17 @@ test("extension settings panel manages all 16 defaults, edits, resets, custom bu
     await mount.locator('[data-pb-add-starter="pro-pr-summary"]').click();
     await mount.locator('[data-pb-starter="pro-pr-summary"] .pill.ok').waitFor();
 
+    await mount.locator('[data-pb-engine="auto"]').click();
+    await page.waitForFunction(() => document.querySelector('[data-pb-engine="auto"]')?.classList.contains("on"));
+    await mount.locator('.pb-pref-sub .pill').waitFor();
+    assert.equal(await page.evaluate(async () => (await (await fetch("/api/prompt-buttons")).json()).preview_engine), "auto");
+
     await mount.locator('[data-pb-engine="small-model"]').click();
     await mount.locator('.pb-pref-sub [data-pb-pref="preview_provider_id"]').waitFor({ state: "attached" });
     await mount.locator('.pb-pref-sub .pick').first().waitFor();
     await mount.locator('[data-pb-engine=""]').click();
+    await page.waitForFunction(() => document.querySelector('[data-pb-engine=""]')?.classList.contains("on"));
+    assert.equal(await page.evaluate(async () => (await (await fetch("/api/prompt-buttons")).json()).preview_engine), "");
 
     // Export and import roundtrip through the UI (reject invalid format/version first, then confirm valid overwrite).
     const exported = await page.evaluate(async () => (await fetch("/api/prompt-buttons?export=1")).json());

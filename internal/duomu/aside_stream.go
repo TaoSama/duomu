@@ -12,10 +12,15 @@ import (
 	"log"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
+	"time"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
 // nodeAsideStreamPath streams one preview/side-chat question from a node over SSE.
@@ -181,12 +186,17 @@ func (s *Server) asideStreamOn(ctx context.Context, machine string, run asideRun
 		case "error":
 			var ev struct {
 				Error string `json:"error"`
+				Code  string `json:"code"`
 			}
 			msg := "远端流式预览中断"
 			if json.Unmarshal([]byte(raw), &ev) == nil && strings.TrimSpace(ev.Error) != "" {
 				msg = strings.TrimSpace(ev.Error)
 			}
-			streamErr = errors.New(msg)
+			if ev.Code == "truncated" {
+				streamErr = fmt.Errorf("%w: %s", errSmallModelTruncated, strings.TrimPrefix(msg, errSmallModelTruncated.Error()+": "))
+			} else {
+				streamErr = errors.New(msg)
+			}
 			return streamErr
 		}
 		return nil
@@ -265,7 +275,12 @@ func (s *Server) nodeAsideStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		_ = writeEv("error", map[string]string{"error": err.Error()})
+		payload := map[string]string{"error": err.Error()}
+		if errors.Is(err, errSmallModelTruncated) {
+			payload["code"] = "truncated"
+			payload["error"] = strings.TrimPrefix(err.Error(), errSmallModelTruncated.Error()+": ")
+		}
+		_ = writeEv("error", payload)
 		return
 	}
 	_ = writeEv("done", map[string]string{"reply": reply})
@@ -298,7 +313,11 @@ func (s *Server) runAsideStream(ctx context.Context, run asideRun, onDelta func(
 		if m != "" {
 			model, run.Model = m, ""
 		}
-		if e != "" || (bin == "agy" && !agyTakesEffort(m)) {
+		if run.Preview && run.Effort != "" && (bin != "agy" || agyTakesEffort(model)) {
+			if e != "" && bin != "codex" {
+				keep = withoutEffortFlag(keep)
+			}
+		} else if e != "" || (bin == "agy" && !agyTakesEffort(m)) {
 			run.Effort = ""
 		}
 	} else if bin == "codex" && run.Model == "" {
@@ -338,6 +357,9 @@ func (s *Server) runAsideStream(ctx context.Context, run asideRun, onDelta func(
 	}()
 
 	if bin == "codex" {
+		if target, ok := resolveCodexDirectProvider(s.home, model, run.Effort, keep, aliasEnv); ok {
+			return streamCodexDirectHTTP(ctx, target, asidePreamble, run.Prompt, onDelta)
+		}
 		return s.runCodexAppServerStream(ctx, path, dir, routerView{Kind: run.Kind, Model: model, Effort: run.Effort}, keep, aliasEnv, via, asidePreamble+run.Prompt, onDelta)
 	}
 
@@ -351,6 +373,9 @@ func (s *Server) runAsideStream(ctx context.Context, run asideRun, onDelta func(
 	cmd, err := s.asideCommand(runCtx, path, args, aliasEnv, via)
 	if err != nil {
 		return "", err
+	}
+	if isoHome := buildIsolatedCodexHome(s.home, dir, keep, aliasEnv); isoHome != "" {
+		cmd.Env = setEnvKV(cmd.Env, "CODEX_HOME", isoHome)
 	}
 	cmd.Dir = dir
 	prompt := asidePreamble + run.Prompt
@@ -655,16 +680,39 @@ func parseCodexStreamLine(raw []byte) (delta, snapshot string, done bool, err er
 
 func parseAgyStreamLine(raw []byte) (delta, snapshot string, done bool, err error) {
 	var frame struct {
-		Event  string         `json:"event"`
-		Delta  string         `json:"delta"`
-		Text   string         `json:"text"`
-		Result agyAsideResult `json:"result"`
-		Error  string         `json:"error"`
+		Event      string         `json:"event"`
+		Delta      string         `json:"delta"`
+		Text       string         `json:"text"`
+		Result     agyAsideResult `json:"result"`
+		Error      string         `json:"error"`
+		StepUpdate *struct {
+			StepType  string `json:"step_type"`
+			State     string `json:"state"`
+			TextDelta string `json:"text_delta"`
+			Text      string `json:"text"`
+			Error     string `json:"error"`
+		} `json:"step_update"`
 	}
 	if json.Unmarshal(raw, &frame) != nil {
 		return "", "", false, nil
 	}
 	switch frame.Event {
+	case "step_update":
+		su := frame.StepUpdate
+		if su == nil {
+			return "", "", false, nil
+		}
+		if strings.TrimSpace(su.Error) != "" || strings.EqualFold(su.State, "ERROR") || strings.EqualFold(su.State, "FAILED") || strings.EqualFold(su.StepType, "error") {
+			return "", "", false, fmt.Errorf("agy: %s", clip(oneLine(cmp.Or(strings.TrimSpace(su.Error), su.State, "error")), 240))
+		}
+		if su.StepType == "agent_response" {
+			if su.TextDelta != "" {
+				return su.TextDelta, "", false, nil
+			}
+			if su.Text != "" {
+				return "", su.Text, false, nil
+			}
+		}
 	case "delta", "text", "chunk":
 		return cmp.Or(frame.Delta, frame.Text), "", false, nil
 	case "error":
@@ -676,6 +724,527 @@ func parseAgyStreamLine(raw []byte) (delta, snapshot string, done bool, err erro
 		return "", frame.Result.Response, true, nil
 	}
 	return "", "", false, nil
+}
+
+type codexDirectProvider struct {
+	model       string
+	effort      string
+	baseURL     string
+	wireAPI     string
+	apiKey      string
+	headers     map[string]string
+	queryParams map[string]string
+	proxyURL    string
+}
+
+func codexEffectiveHome(home string, aliasEnv map[string]string) string {
+	if aliasEnv != nil && strings.TrimSpace(aliasEnv["CODEX_HOME"]) != "" {
+		return strings.TrimSpace(aliasEnv["CODEX_HOME"])
+	}
+	return cmp.Or(strings.TrimSpace(os.Getenv("CODEX_HOME")), codexRoot(home))
+}
+
+func codexLookupEnv(key string, aliasEnv map[string]string) string {
+	if key == "" {
+		return ""
+	}
+	if aliasEnv != nil {
+		if v := strings.TrimSpace(aliasEnv[key]); v != "" {
+			return v
+		}
+	}
+	return strings.TrimSpace(os.Getenv(key))
+}
+
+func codexAuthJSONAPIKey(codexHome string) string {
+	raw, err := os.ReadFile(filepath.Join(codexHome, "auth.json"))
+	if err != nil || len(raw) == 0 {
+		return ""
+	}
+	var doc map[string]any
+	if json.Unmarshal(raw, &doc) != nil {
+		return ""
+	}
+	if k, ok := doc["OPENAI_API_KEY"].(string); ok {
+		return strings.TrimSpace(k)
+	}
+	return ""
+}
+
+func parseCodexConfigOverrides(keep []string) (modelOverride, providerOverride, effortOverride string, providerFields map[string]map[string]string) {
+	providerFields = map[string]map[string]string{}
+	unquote := func(v string) string {
+		v = strings.TrimSpace(v)
+		if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
+			return v[1 : len(v)-1]
+		}
+		return v
+	}
+	for i := 0; i < len(keep); i++ {
+		flag, val, inline := strings.Cut(keep[i], "=")
+		switch flag {
+		case "-m", "--model":
+			if !inline {
+				if i+1 >= len(keep) {
+					continue
+				}
+				i++
+				val = keep[i]
+			}
+			if u := unquote(val); u != "" {
+				modelOverride = u
+			}
+		case "-c", "--config":
+			if !inline {
+				if i+1 >= len(keep) {
+					continue
+				}
+				i++
+				val = keep[i]
+			}
+			k, v, ok := strings.Cut(val, "=")
+			if !ok {
+				continue
+			}
+			k = strings.TrimSpace(k)
+			u := unquote(v)
+			switch {
+			case k == "model":
+				modelOverride = u
+			case k == "model_provider":
+				providerOverride = u
+			case k == "model_reasoning_effort":
+				effortOverride = u
+			case strings.HasPrefix(k, "model_providers."):
+				rest := strings.TrimPrefix(k, "model_providers.")
+				pname, field, ok := strings.Cut(rest, ".")
+				if ok && pname != "" && field != "" {
+					if providerFields[pname] == nil {
+						providerFields[pname] = map[string]string{}
+					}
+					providerFields[pname][field] = u
+				}
+			}
+		default:
+			if strings.HasPrefix(flag, "-m") && !strings.HasPrefix(flag, "--") && len(flag) > 2 && !inline {
+				modelOverride = flag[2:]
+			}
+		}
+	}
+	return
+}
+
+// resolveCodexDirectProvider inspects ONLY Codex model, provider, and transport
+// fields (never developer_instructions, instructions, skills, or MCP servers).
+// When the active Codex provider targets an HTTP Responses or Chat endpoint
+// with direct API auth (or requires_openai_auth=false), previews stream directly
+// over HTTP with zero tools and minimal prompt context.
+func resolveCodexDirectProvider(home, model, effort string, keep []string, aliasEnv map[string]string) (codexDirectProvider, bool) {
+	chome := codexEffectiveHome(home, aliasEnv)
+	cfgPath := filepath.Join(chome, "config.toml")
+	var cfg map[string]any
+	if raw, err := os.ReadFile(cfgPath); err == nil && len(raw) > 0 {
+		_ = toml.Unmarshal(raw, &cfg)
+	}
+	mOv, pOv, eOv, pFields := parseCodexConfigOverrides(keep)
+	model = cmp.Or(model, mOv)
+	if model == "" && cfg != nil {
+		if s, ok := cfg["model"].(string); ok {
+			model = strings.TrimSpace(s)
+		}
+	}
+	effort = cmp.Or(effort, eOv)
+	provider := pOv
+	if provider == "" && cfg != nil {
+		if s, ok := cfg["model_provider"].(string); ok {
+			provider = strings.TrimSpace(s)
+		}
+	}
+	if provider == "" || provider == "openai" || model == "" {
+		return codexDirectProvider{}, false
+	}
+
+	var pdef map[string]any
+	if cfg != nil {
+		if providers, ok := cfg["model_providers"].(map[string]any); ok {
+			pdef, _ = providers[provider].(map[string]any)
+		}
+	}
+	strField := func(name string) string {
+		if ov, ok := pFields[provider][name]; ok {
+			return strings.TrimSpace(ov)
+		}
+		if pdef != nil {
+			if s, ok := pdef[name].(string); ok {
+				return strings.TrimSpace(s)
+			}
+		}
+		return ""
+	}
+
+	baseURL := strField("base_url")
+	if baseURL == "" {
+		return codexDirectProvider{}, false
+	}
+	wireAPI := strings.ToLower(strField("wire_api"))
+	if wireAPI == "" {
+		wireAPI = "responses"
+	}
+	if wireAPI != "responses" && wireAPI != "chat" {
+		return codexDirectProvider{}, false
+	}
+
+	requiresAuth := true
+	if ov, ok := pFields[provider]["requires_openai_auth"]; ok {
+		requiresAuth = !strings.EqualFold(strings.TrimSpace(ov), "false")
+	} else if pdef != nil {
+		if b, ok := pdef["requires_openai_auth"].(bool); ok {
+			requiresAuth = b
+		}
+	}
+
+	headers := map[string]string{}
+	if pdef != nil {
+		if hh, ok := pdef["http_headers"].(map[string]any); ok {
+			for k, v := range hh {
+				if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+					headers[k] = s
+				}
+			}
+		}
+		if eh, ok := pdef["env_http_headers"].(map[string]any); ok {
+			for k, v := range eh {
+				if envName, ok := v.(string); ok {
+					if val := codexLookupEnv(strings.TrimSpace(envName), aliasEnv); val != "" {
+						headers[k] = val
+					}
+				}
+			}
+		}
+	}
+	queryParams := map[string]string{}
+	if pdef != nil {
+		if qp, ok := pdef["query_params"].(map[string]any); ok {
+			for k, v := range qp {
+				if s, ok := v.(string); ok {
+					queryParams[k] = s
+				}
+			}
+		}
+	}
+
+	apiKey := strField("experimental_bearer_token")
+	if apiKey == "" {
+		if envKey := strField("env_key"); envKey != "" {
+			apiKey = codexLookupEnv(envKey, aliasEnv)
+		}
+	}
+	if apiKey == "" {
+		apiKey = cmp.Or(codexLookupEnv("OPENAI_API_KEY", aliasEnv), codexAuthJSONAPIKey(chome))
+	}
+	hasAuthHeader := false
+	for k := range headers {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk == "authorization" || lk == "api-key" || lk == "x-api-key" {
+			hasAuthHeader = true
+			break
+		}
+	}
+	if requiresAuth && apiKey == "" && !hasAuthHeader {
+		return codexDirectProvider{}, false
+	}
+
+	proxyURL := cmp.Or(codexLookupEnv("HTTPS_PROXY", aliasEnv), codexLookupEnv("https_proxy", aliasEnv), codexLookupEnv("HTTP_PROXY", aliasEnv), codexLookupEnv("http_proxy", aliasEnv))
+	return codexDirectProvider{
+		model:       model,
+		effort:      effort,
+		baseURL:     baseURL,
+		wireAPI:     wireAPI,
+		apiKey:      apiKey,
+		headers:     headers,
+		queryParams: queryParams,
+		proxyURL:    proxyURL,
+	}, true
+}
+
+func streamCodexDirectHTTP(ctx context.Context, target codexDirectProvider, sysPrompt, userPrompt string, onDelta func(string) error) (string, error) {
+	proto := smallModelProtoOpenAIResponses
+	if target.wireAPI == "chat" {
+		proto = smallModelProtoOpenAIChat
+	}
+	endpoint, err := smallModelEndpointURL(target.baseURL, proto)
+	if err != nil {
+		return "", err
+	}
+	if len(target.queryParams) > 0 {
+		u, uerr := url.Parse(endpoint)
+		if uerr != nil {
+			return "", uerr
+		}
+		q := u.Query()
+		for _, k := range slices.Sorted(maps.Keys(target.queryParams)) {
+			q.Set(k, target.queryParams[k])
+		}
+		u.RawQuery = q.Encode()
+		endpoint = u.String()
+	}
+
+	var payload map[string]any
+	if proto == smallModelProtoOpenAIResponses {
+		payload = map[string]any{
+			"model":        target.model,
+			"instructions": sysPrompt,
+			"input": []map[string]any{
+				{"role": "user", "content": userPrompt},
+			},
+			"stream": true,
+		}
+		if target.effort != "" {
+			payload["reasoning"] = map[string]string{"effort": target.effort}
+		}
+	} else {
+		payload = map[string]any{
+			"model": target.model,
+			"messages": []map[string]string{
+				{"role": "system", "content": sysPrompt},
+				{"role": "user", "content": userPrompt},
+			},
+			"stream": true,
+		}
+	}
+
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return "", errors.New(scrubSmallModelSecrets(err.Error(), target.apiKey, target.proxyURL))
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	hasAuth := false
+	for k, v := range target.headers {
+		req.Header.Set(k, v)
+		if strings.EqualFold(k, "authorization") {
+			hasAuth = true
+		}
+	}
+	if !hasAuth && target.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+target.apiKey)
+	}
+
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if target.proxyURL != "" {
+		if pu, perr := url.Parse(target.proxyURL); perr == nil {
+			transport.Proxy = func(r *http.Request) (*url.URL, error) {
+				if isLoopbackHost(r.URL.Hostname()) {
+					return nil, nil
+				}
+				return pu, nil
+			}
+		}
+	}
+	client := &http.Client{Transport: transport, Timeout: asideTimeout + 5*time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", smallModelTransportError(err, target.apiKey, target.proxyURL)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, smallModelMaxRespBytes))
+		msg := fmt.Sprintf("codex provider HTTP %d", resp.StatusCode)
+		if snippet := strings.TrimSpace(clip(scrubSmallModelSecrets(string(raw), target.apiKey, target.proxyURL), 240)); snippet != "" {
+			msg += ": " + snippet
+		}
+		return "", errors.New(msg)
+	}
+
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if !strings.Contains(ct, "text/event-stream") {
+		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, smallModelMaxRespBytes))
+		if rerr != nil {
+			return "", smallModelTransportError(rerr, target.apiKey, target.proxyURL)
+		}
+		text, perr := parseSmallModelReply(proto, raw, nil)
+		if perr != nil {
+			return "", errors.New(scrubSmallModelSecrets(perr.Error(), target.apiKey, target.proxyURL))
+		}
+		if text != "" && onDelta != nil {
+			if werr := onDelta(text); werr != nil {
+				return text, werr
+			}
+		}
+		return strings.TrimSpace(text), nil
+	}
+
+	reader := bufio.NewReaderSize(io.LimitReader(resp.Body, smallModelMaxRespBytes), 16*1024)
+	var full strings.Builder
+	var eventName string
+	var dataLines []string
+	var completed bool
+	var streamErr error
+	var streamState smallModelStreamState
+
+	dispatch := func() error {
+		if len(dataLines) == 0 {
+			eventName = ""
+			return nil
+		}
+		data := strings.TrimSpace(strings.Join(dataLines, "\n"))
+		evName := eventName
+		eventName = ""
+		dataLines = nil
+		if data == "" {
+			return nil
+		}
+		if data == "[DONE]" {
+			if proto == smallModelProtoOpenAIChat {
+				if ferr := streamState.finishError(proto); ferr != nil {
+					streamErr = ferr
+					return streamErr
+				}
+				completed = true
+			}
+			return nil
+		}
+		delta, done, perr := parseSmallModelStreamEvent(proto, evName, []byte(data), &streamState)
+		if delta != "" {
+			full.WriteString(delta)
+			if onDelta != nil {
+				if werr := onDelta(delta); werr != nil {
+					return werr
+				}
+			}
+		}
+		if perr != nil {
+			if errors.Is(perr, errSmallModelTruncated) {
+				streamErr = perr
+			} else {
+				streamErr = errors.New(scrubSmallModelSecrets(perr.Error(), target.apiKey, target.proxyURL))
+			}
+			return streamErr
+		}
+		if done {
+			completed = true
+		}
+		return nil
+	}
+
+	for {
+		if ctx.Err() != nil {
+			return full.String(), ctx.Err()
+		}
+		line, rerr := reader.ReadString('\n')
+		if len(line) > 0 {
+			trimmed := strings.TrimRight(line, "\r\n")
+			if trimmed == "" {
+				if derr := dispatch(); derr != nil {
+					return full.String(), derr
+				}
+				if completed {
+					break
+				}
+			} else if strings.HasPrefix(trimmed, "event:") {
+				eventName = strings.TrimSpace(strings.TrimPrefix(trimmed, "event:"))
+			} else if strings.HasPrefix(trimmed, "data:") {
+				dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(trimmed, "data:")))
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				if derr := dispatch(); derr != nil {
+					return full.String(), derr
+				}
+				break
+			}
+			return full.String(), smallModelTransportError(rerr, target.apiKey, target.proxyURL)
+		}
+	}
+	if streamErr != nil {
+		return full.String(), streamErr
+	}
+	if !completed {
+		if ferr := streamState.finishError(proto); ferr != nil {
+			return full.String(), ferr
+		}
+		return full.String(), errors.New("codex 流式输出未收到结束信号")
+	}
+	text := strings.TrimSpace(full.String())
+	if text == "" {
+		return "", errors.New("codex gave no result")
+	}
+	return text, nil
+}
+
+// buildIsolatedCodexHome creates a minimal CODEX_HOME carrying ONLY auth.json
+// and model/provider transport fields from config.toml (stripping user
+// developer_instructions, instructions, MCP servers, skills, and AGENTS.md).
+func buildIsolatedCodexHome(home, dir string, keep []string, aliasEnv map[string]string) string {
+	srcHome := codexEffectiveHome(home, aliasEnv)
+	isoHome := filepath.Join(dir, "codex-home")
+	if err := os.MkdirAll(isoHome, 0o700); err != nil {
+		return ""
+	}
+	if srcAuth := filepath.Join(srcHome, "auth.json"); func() bool { _, serr := os.Stat(srcAuth); return serr == nil }() {
+		_ = os.Symlink(srcAuth, filepath.Join(isoHome, "auth.json"))
+	}
+	raw, err := os.ReadFile(filepath.Join(srcHome, "config.toml"))
+	if err != nil || len(raw) == 0 {
+		return isoHome
+	}
+	var cfg map[string]any
+	if toml.Unmarshal(raw, &cfg) != nil {
+		return isoHome
+	}
+	_, pOv, _, _ := parseCodexConfigOverrides(keep)
+	minimal := map[string]any{}
+	if m, ok := cfg["model"].(string); ok && strings.TrimSpace(m) != "" {
+		minimal["model"] = strings.TrimSpace(m)
+	}
+	if cat, ok := cfg["model_catalog_json"].(string); ok && strings.TrimSpace(cat) != "" {
+		minimal["model_catalog_json"] = strings.TrimSpace(cat)
+	}
+	provider := pOv
+	if provider == "" {
+		if p, ok := cfg["model_provider"].(string); ok {
+			provider = strings.TrimSpace(p)
+		}
+	}
+	if provider != "" {
+		minimal["model_provider"] = provider
+		if providers, ok := cfg["model_providers"].(map[string]any); ok {
+			if pdef, ok := providers[provider].(map[string]any); ok {
+				allowedFields := []string{
+					"name", "base_url", "wire_api", "env_key", "env_key_instructions",
+					"experimental_bearer_token", "http_headers", "env_http_headers",
+					"query_params", "requires_openai_auth", "request_max_retries",
+					"stream_max_retries", "stream_idle_timeout_ms",
+				}
+				cleanDef := map[string]any{}
+				for _, k := range allowedFields {
+					if v, exists := pdef[k]; exists {
+						cleanDef[k] = v
+					}
+				}
+				if len(cleanDef) > 0 {
+					minimal["model_providers"] = map[string]any{provider: cleanDef}
+				}
+			}
+		}
+	}
+	if len(minimal) > 0 {
+		if out, merr := toml.Marshal(minimal); merr == nil {
+			_ = os.WriteFile(filepath.Join(isoHome, "config.toml"), out, 0o600)
+		}
+	}
+	return isoHome
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
 }
 
 // runCodexAppServerStream runs an isolated ephemeral turn over `codex app-server --stdio`
@@ -696,6 +1265,9 @@ func (s *Server) runCodexAppServerStream(
 	cmd, err := s.asideCommand(runCtx, path, args, aliasEnv, via)
 	if err != nil {
 		return "", err
+	}
+	if isoHome := buildIsolatedCodexHome(s.home, dir, keep, aliasEnv); isoHome != "" {
+		cmd.Env = setEnvKV(cmd.Env, "CODEX_HOME", isoHome)
 	}
 	cmd.Dir = dir
 	cmd.SysProcAttr = extSysProcAttr()
@@ -808,10 +1380,11 @@ func (s *Server) runCodexAppServerStream(
 	}
 
 	threadParams := map[string]any{
-		"ephemeral":      true,
-		"cwd":            dir,
-		"approvalPolicy": "never",
-		"sandbox":        "read-only",
+		"ephemeral":        true,
+		"cwd":              dir,
+		"approvalPolicy":   "never",
+		"sandbox":          "read-only",
+		"baseInstructions": asidePreamble,
 	}
 	if router.Model != "" {
 		threadParams["model"] = router.Model

@@ -1264,8 +1264,8 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       starters: demoPromptButtonStarters.map((st) => ({ ...st, added: addedSet.has(st.id) })),
       preview_status: {
         small_model_enabled: smOn,
-        active_engine: demoPromptButtonsState.preview_engine === "small-model" && smReady ? "small-model" : "router",
-        fallback_reason: demoPromptButtonsState.preview_engine === "small-model" && !smReady ? (smOn ? "small_model_unconfigured" : "small_model_disabled") : "",
+        active_engine: (demoPromptButtonsState.preview_engine === "small-model" || demoPromptButtonsState.preview_engine === "auto") && smReady ? "small-model" : "router",
+        fallback_reason: (demoPromptButtonsState.preview_engine === "small-model" || demoPromptButtonsState.preview_engine === "auto") && !smReady ? (smOn ? "small_model_unconfigured" : "small_model_disabled") : "",
         providers: demoSmallModelProviders.map((p) => ({ id: p.id, name: p.name, default_model: p.default_model, models: [...(p.models || [])], has_api_key: !!p.has_api_key })),
       },
       custom_count: customs.length,
@@ -1925,7 +1925,13 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
           }
           upsert({ ...JSON.parse(JSON.stringify(st.template)), id: `pb_demo_${++seq}`, starter_id: st.id, builtin_id: "", builtin: false, enabled: body.enabled !== false, rank: 1000 + (demoPromptButtonsState.items.length + 1) * 10 });
         } else if (body.action === "set_prefs") {
-          if (typeof body.preview_engine === "string") demoPromptButtonsState.preview_engine = body.preview_engine;
+          if (typeof body.preview_engine === "string") {
+            const raw = body.preview_engine.trim();
+            if (raw !== "" && raw !== "router" && raw !== "auto" && raw !== "small-model") {
+              return json({ error: `不支持的预览引擎 ${raw}` }, 400);
+            }
+            demoPromptButtonsState.preview_engine = raw === "router" ? "" : raw;
+          }
           if (typeof body.preview_provider_id === "string") demoPromptButtonsState.preview_provider_id = body.preview_provider_id;
           if (typeof body.preview_model === "string") demoPromptButtonsState.preview_model = body.preview_model;
           if (typeof body.defaults_enabled === "boolean") demoPromptButtonsState.defaults_enabled = body.defaults_enabled;
@@ -3407,7 +3413,8 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/prompt-preview" && method === "POST") {
       if (!promptButtonsExt.setting.enabled) return json({ error: "快捷按钮已关闭" }, 403);
-      const smOn = demoPromptButtonsState.preview_engine === "small-model" && !!extData.extensions.find((x) => x.manifest.id === "small-model")?.setting?.enabled;
+      const wantsSmall = demoPromptButtonsState.preview_engine === "small-model" || demoPromptButtonsState.preview_engine === "auto";
+      const smOn = wantsSmall && !!extData.extensions.find((x) => x.manifest.id === "small-model")?.setting?.enabled;
       const engine = smOn ? "small-model" : "router";
       const modelName = smOn ? (demoPromptButtonsState.preview_model || demoSmallModelProviders[0]?.default_model || "") : "";
       const fallback = demoPromptButtonsState.preview_engine === "small-model" && !smOn;
@@ -3436,7 +3443,8 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if (p === "/api/super/aside" && method === "POST") {
       await wait(900);
       if (body.preview) {
-        const smOn = demoPromptButtonsState.preview_engine === "small-model" && !!extData.extensions.find((x) => x.manifest.id === "small-model")?.setting?.enabled;
+        const wantsSmall = demoPromptButtonsState.preview_engine === "small-model" || demoPromptButtonsState.preview_engine === "auto";
+        const smOn = wantsSmall && !!extData.extensions.find((x) => x.manifest.id === "small-model")?.setting?.enabled;
         return json({
           reply: "| 维度 | 方案 A | 方案 B |\n| --- | --- | --- |\n| 实现成本 | 低 | 中 |\n| 适用场景 | 快速验证 | 长期维护 |\n\n> [!TIP]\n> 先用方案 A 验证需求。\n\n<details>\n<summary>假设与权衡明细</summary>\n维护成本待确认。\n</details>",
           engine: smOn ? "small-model" : "router",
