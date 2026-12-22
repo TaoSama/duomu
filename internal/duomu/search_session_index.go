@@ -158,6 +158,7 @@ type sessionSearchCoverage struct {
 	UnsupportedMachines     int               `json:"unsupported_machines,omitempty"`
 	UnsupportedMachineNames []string          `json:"unsupported_machine_names,omitempty"`
 	MachineErrors           map[string]string `json:"machine_errors,omitempty"`
+	CountUncertain          bool              `json:"count_uncertain,omitempty"`
 	Indexing                bool              `json:"indexing,omitempty"`
 }
 
@@ -1030,14 +1031,29 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 	yielded := false
 	needClean := fullRebuild && hasExisting && !preserveExisting
 	lastTurn := baseTurn
+	lastNewLineAt := int64(-1)
+	turnBeforeLastNewLine := baseTurn
 	committedOffset := startOffset
 
-	walkState := &walkTranscriptState{}
+	// turnAtBoundary returns the exact count of visible non-update turns strictly
+	// BEFORE byte offset boundary. When boundary falls on the current line
+	// (which will be re-read on resume), it returns the turn count strictly
+	// before that line so retrying never shifts turn numbers.
+	turnAtBoundary := func(boundary int64) int {
+		if lastNewLineAt >= 0 && boundary <= lastNewLineAt {
+			return turnBeforeLastNewLine
+		}
+		return lastTurn
+	}
+
+	walkState := &walkTranscriptState{
+		BaseTurn: baseTurn,
+	}
 	if !fullRebuild && startOffset > 0 && existing.PendingTools != "" {
 		walkState.PendingTools = decodePendingWalkTools(existing.PendingTools)
 	}
 
-	flushBatch := func(safeOffset int64, pending []pendingWalkTool, complete bool) error {
+	flushBatch := func(safeOffset int64, safeTurn int, pending []pendingWalkTool, complete bool) error {
 		if safeOffset < committedOffset {
 			safeOffset = committedOffset
 		}
@@ -1109,15 +1125,15 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 					insertedInBatch++
 				}
 			}
-			if preserveExisting {
+			nextCount += insertedInBatch
+			if preserveExisting && nextCount == 0 && len(batch) > 0 {
+				// Fallback only when a pre-existing state row lacked a baseline doc_count.
 				counted, err := countSessionSearchDocsTxContext(ctx, tx, cand.SessionKey)
 				if err != nil {
 					tx.Rollback()
 					return err
 				}
 				nextCount = counted
-			} else {
-				nextCount += insertedInBatch
 			}
 			stateRow := sessionSearchStateRow{
 				SessionKey:    cand.SessionKey,
@@ -1134,7 +1150,7 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 				Format:        cand.Format,
 				Generation:    generation,
 				IndexedOffset: safeOffset,
-				LastTurn:      lastTurn,
+				LastTurn:      safeTurn,
 				DocCount:      nextCount,
 				LastMsgAt:     max(nextLastMsgAt, fallbackTS),
 				UpdatedAt:     time.Now().UnixMilli(),
@@ -1196,7 +1212,10 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 		acceptedMessage = true
 		turn := wm.Turn
 		if !wm.Update {
-			turn = baseTurn + wm.Turn
+			if wm.LineAt > lastNewLineAt {
+				turnBeforeLastNewLine = lastTurn
+				lastNewLineAt = wm.LineAt
+			}
 			if turn > lastTurn {
 				lastTurn = turn
 			}
@@ -1210,11 +1229,17 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 			}
 			batch = append(batch, doc)
 			if len(batch) >= searchSessionBatchSize {
-				// Commit boundary is wm.LineAt (the current JSONL line offset)
-				// so subsequent parts on the same line are still safely
-				// re-visited if interrupted, while pending tool stubs before
-				// commitAt are persisted alongside it.
+				// Commit boundary is the minimum of wm.LineAt and any buffered
+				// unsettled message offset so subsequent parts on the same line
+				// (and any buffered messages) are safely re-visited if
+				// interrupted, with LastTurn and PendingTools aligned strictly
+				// BEFORE commitAt.
 				commitAt := wm.LineAt
+				if walkState.SafeBoundary != nil {
+					if sb := walkState.SafeBoundary(); sb < commitAt {
+						commitAt = sb
+					}
+				}
 				if commitAt < committedOffset {
 					commitAt = committedOffset
 				}
@@ -1222,7 +1247,7 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 				if walkState.SnapshotPending != nil {
 					snap = walkState.SnapshotPending(commitAt)
 				}
-				if err := flushBatch(commitAt, snap, false); err != nil {
+				if err := flushBatch(commitAt, turnAtBoundary(commitAt), snap, false); err != nil {
 					flushErr = err
 					return false
 				}
@@ -1241,7 +1266,7 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 		// up to reachedOffset (which walkTranscript guarantees <= earliest
 		// unemitted message) if we have buffered docs.
 		if len(batch) > 0 {
-			_ = flushBatch(reachedOffset, walkState.PendingTools, false)
+			_ = flushBatch(reachedOffset, turnAtBoundary(reachedOffset), walkState.PendingTools, false)
 		}
 		return indexedDocs, walkErr
 	}
@@ -1259,7 +1284,7 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 		return 0, errSessionIndexYielded
 	}
 	finalOffset := reachedOffset
-	if err := flushBatch(finalOffset, walkState.PendingTools, !yielded); err != nil {
+	if err := flushBatch(finalOffset, turnAtBoundary(finalOffset), walkState.PendingTools, !yielded); err != nil {
 		if errors.Is(err, errSessionIndexIneligible) {
 			return 0, nil
 		}
@@ -2599,12 +2624,12 @@ func turnContentFingerprint(role, toolName, slot, body string) string {
 
 // canonicalTurnKey produces a self-describing turn deduplication key:
 //   - v2 rows (persisted untruncated TurnFP): "<compat>|v2|<msgTS>|<turnFP>"
-//   - v1/legacy rows (no TurnFP):             "<compat>|v1"
+//   - v1 rows with msgTS (pre-v2 R2 rows):    "<compat>|v1|<msgTS>"
+//   - v1/legacy rows (no TurnFP, no msgTS):   "<compat>|v1"
 // where "<compat>" is "<cs>|<pos>|<part>|<slot>|<bodyFP>".
-// When all owners of an overlapping session have v2 keys, Hub compares the full
-// v2 keys (preserving same-offset and long-message middle divergences); when
-// mixing v2 with pre-upgrade DB rows or older node binaries, compatTurnKey
-// reduces both sides to "<compat>" so identical turns never double-count.
+// Per-turn matching always distinguishes distinct v2 keys strictly by full
+// (compat, msgTS, turnFP), and falls back to compat/msgTS matching ONLY for
+// legacy turns lacking turnFP.
 func canonicalTurnKey(kind, session, fallbackKey string, loc TranscriptLoc, msgTS int64, turn int, role, toolName, body, turnFP string) string {
 	cs := canonicalSessionIdentity(kind, session, fallbackKey)
 	bodyFP := turnContentFingerprint(role, toolName, loc.Slot, body)
@@ -2616,11 +2641,19 @@ func canonicalTurnKey(kind, session, fallbackKey string, loc TranscriptLoc, msgT
 	if turnFP != "" {
 		return base + "|v2|" + strconvItoa64(msgTS) + "|" + turnFP
 	}
+	if msgTS > 0 {
+		return base + "|v1|" + strconvItoa64(msgTS)
+	}
 	return base + "|v1"
 }
 
-func isV2TurnKey(tk string) bool {
-	return strings.Contains(tk, "|v2|")
+type parsedTurnKey struct {
+	raw      string
+	compat   string
+	msgTS    int64
+	hasMsgTS bool // true for v2 (including 0) and legacy keys carrying msgTS > 0
+	turnFP   string
+	hasFP    bool // true ONLY for v2 keys carrying untruncated turnFP
 }
 
 func isDigitsASCII(s string) bool {
@@ -2635,21 +2668,77 @@ func isDigitsASCII(s string) bool {
 	return true
 }
 
-// compatTurnKey normalizes v2, v1, and legacy R2 turn keys to the common
-// "<cs>|<pos>|<part>|<slot>|<bodyFP>" representation for mixed-version dedup.
-func compatTurnKey(tk string) string {
+func parseInt64ASCII(s string) int64 {
+	var n int64
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0
+		}
+		n = n*10 + int64(s[i]-'0')
+	}
+	return n
+}
+
+// parseTurnKey parses v2, v1 (with or without msgTS), and legacy R2 node turn keys.
+func parseTurnKey(tk string) parsedTurnKey {
 	if idx := strings.Index(tk, "|v2|"); idx >= 0 {
-		return tk[:idx]
+		base := tk[:idx]
+		rest := tk[idx+4:]
+		tsStr, fp, ok := strings.Cut(rest, "|")
+		if ok && fp != "" {
+			return parsedTurnKey{
+				raw:      tk,
+				compat:   base,
+				msgTS:    parseInt64ASCII(tsStr),
+				hasMsgTS: true,
+				turnFP:   fp,
+				hasFP:    true,
+			}
+		}
+	}
+	if idx := strings.Index(tk, "|v1|"); idx >= 0 {
+		base := tk[:idx]
+		tsStr := tk[idx+4:]
+		ts := parseInt64ASCII(tsStr)
+		return parsedTurnKey{
+			raw:      tk,
+			compat:   base,
+			msgTS:    ts,
+			hasMsgTS: ts > 0,
+		}
 	}
 	if strings.HasSuffix(tk, "|v1") {
-		return tk[:len(tk)-3]
+		return parsedTurnKey{
+			raw:    tk,
+			compat: tk[:len(tk)-3],
+		}
 	}
 	// Legacy R2 node format: kind|session|pos|part|slot|msgTS|bodyFP (7 fields)
+	// or fallbackKey|pos|part|slot|msgTS|bodyFP (6 fields).
 	parts := strings.Split(tk, "|")
-	if len(parts) == 7 && len(parts[6]) == 32 && isDigitsASCII(parts[5]) {
-		return parts[0] + "|" + parts[1] + "|" + parts[2] + "|" + parts[3] + "|" + parts[4] + "|" + parts[6]
+	if len(parts) >= 6 && len(parts[len(parts)-1]) == 32 && isDigitsASCII(parts[len(parts)-2]) {
+		ts := parseInt64ASCII(parts[len(parts)-2])
+		compat := strings.Join(parts[:len(parts)-2], "|") + "|" + parts[len(parts)-1]
+		return parsedTurnKey{
+			raw:      tk,
+			compat:   compat,
+			msgTS:    ts,
+			hasMsgTS: ts > 0,
+		}
 	}
-	return tk
+	return parsedTurnKey{raw: tk, compat: tk}
+}
+
+// legacyMatchesV2 reports whether a legacy turn (missing full-content turnFP)
+// is compatible with a v2 turn, respecting available timestamp information.
+func legacyMatchesV2(legacy, v2 parsedTurnKey) bool {
+	if legacy.hasFP || !v2.hasFP || legacy.compat != v2.compat {
+		return false
+	}
+	if legacy.hasMsgTS && legacy.msgTS > 0 {
+		return v2.msgTS == legacy.msgTS
+	}
+	return true
 }
 
 func fnv64a(s string) uint64 {

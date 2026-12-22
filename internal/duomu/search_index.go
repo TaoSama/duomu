@@ -126,15 +126,21 @@ func upsertSearchDoc(ex sqlExecer, d searchDoc) error {
 	return err
 }
 
+var testOnSearchFTSRewrite func(docID string)
+
 // upsertSearchDocCounted behaves like upsertSearchDoc and reports whether a
 // new search_docs row was inserted (as opposed to updated or unchanged).
+// When only non-indexed metadata (route_json, ts, boost, hash) changed while
+// indexed text fields (kind, title, meta, body) are identical, search_fts is
+// left untouched to avoid redundant delete+re-tokenize+insert work.
 func upsertSearchDocCounted(ex sqlExecer, d searchDoc) (bool, error) {
 	if d.DocID == "" {
 		return false, nil
 	}
 	var existingID int64
-	var existingHash string
-	err := ex.QueryRow(`SELECT id, hash FROM search_docs WHERE doc_id=?`, d.DocID).Scan(&existingID, &existingHash)
+	var existingHash, existingKind, existingTitle, existingMeta, existingBody string
+	err := ex.QueryRow(`SELECT id, hash, kind, title, meta, body FROM search_docs WHERE doc_id=?`, d.DocID).
+		Scan(&existingID, &existingHash, &existingKind, &existingTitle, &existingMeta, &existingBody)
 	if err == nil {
 		if existingHash == d.Hash {
 			return false, nil
@@ -142,6 +148,12 @@ func upsertSearchDocCounted(ex sqlExecer, d searchDoc) (bool, error) {
 		if _, err := ex.Exec(`UPDATE search_docs SET kind=?, title=?, body=?, meta=?, route_json=?, ts=?, boost=?, hash=? WHERE id=?`,
 			d.Kind, d.Title, d.Body, d.Meta, d.RouteJSON, d.TS, d.Boost, d.Hash, existingID); err != nil {
 			return false, err
+		}
+		if existingKind == d.Kind && existingTitle == d.Title && existingMeta == d.Meta && existingBody == d.Body {
+			return false, nil
+		}
+		if testOnSearchFTSRewrite != nil {
+			testOnSearchFTSRewrite(d.DocID)
 		}
 		if _, err := ex.Exec(`DELETE FROM search_fts WHERE rowid=?`, existingID); err != nil {
 			return false, err
@@ -163,6 +175,9 @@ func upsertSearchDocCounted(ex sqlExecer, d searchDoc) (bool, error) {
 		if err := ex.QueryRow(`SELECT id FROM search_docs WHERE doc_id=?`, d.DocID).Scan(&id); err != nil {
 			return false, err
 		}
+	}
+	if testOnSearchFTSRewrite != nil {
+		testOnSearchFTSRewrite(d.DocID)
 	}
 	_, err = ex.Exec(`INSERT INTO search_fts(rowid,doc_id,kind,title,meta,body) VALUES(?,?,?,?,?,?)`,
 		id, d.DocID, d.Kind, searchIndexText(d.Title), searchIndexText(d.Meta), searchIndexText(d.Body))
