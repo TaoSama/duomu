@@ -496,10 +496,20 @@
         }
         return n;
       });
+      let detailsDepth = 0;
       for (let li = 0; li < lines.length; li++) {
         const line = lines[li], n = source[li];
         let m;
-        if (details?.has(li)) { flushPara(); flushList(); out.push(details.get(li)); continue; }
+        if (details?.has(li)) {
+          flushPara(); flushList();
+          const chunk = details.get(li);
+          if (chunk) {
+            out.push(chunk);
+            detailsDepth += (chunk.match(/<details\b/gi) || []).length;
+            detailsDepth = Math.max(0, detailsDepth - (chunk.match(/<\/details>/gi) || []).length);
+          }
+          continue;
+        }
         if (line.includes("|") && li + 1 < lines.length && isSep(lines[li + 1]) && lines[li + 1].includes("|")) {
           flushPara(); flushList();
           const head = tableCells(line), start = li;
@@ -526,7 +536,7 @@
           };
           const body = rows.map((row, i) => `<tr${attrs(rowSources[i])}>${head.map((_, k) => td("td", row[k] || "", k)).join("")}</tr>`).join("");
           const table = `<table><thead><tr${attrs(n)}>${head.map((c, k) => td("th", c, k)).join("")}</tr></thead><tbody>${body}</tbody></table>`;
-          out.push(rich ? rich.table(table, head.length, lines.slice(start, li + 1).map(unesc).join("\n"), shareBlocks)
+          out.push(rich ? rich.table(table, head.length, lines.slice(start, li + 1).map(unesc).join("\n"), shareBlocks && detailsDepth === 0)
             : `<div class="md-table" tabindex="0" role="region" aria-label="${esc(tx("md.dataTable", "数据表格"))}">${table}</div>`);
           continue;
         }

@@ -200,7 +200,14 @@
     svg :is(.flowchart-link,.edge-thickness-normal){stroke:var(--t-meta)!important}
     svg marker path{stroke:var(--t-meta)!important;fill:var(--t-meta)!important}
     svg .edgeLabel :is(rect,.labelBkg){fill:var(--bg-2)!important}
-    svg .edgeLabel text{fill:var(--t-meta)!important}
+    svg .edgeLabel :is(text,tspan){fill:var(--t-meta)!important}
+    svg .cluster rect{fill:var(--bg-3)!important;stroke:var(--line-2)!important}
+    svg .cluster-label :is(text,tspan){fill:var(--fg)!important}
+    svg :is(.entityBox,.classGroup rect){fill:var(--bg)!important;stroke:var(--line-2)!important}
+    svg :is(.entityLabel,.classGroup text,.classGroup tspan){fill:var(--fg)!important}
+    svg :is(.relationshipLine,.relation){stroke:var(--t-meta)!important}
+    svg .relationshipLabelBox{fill:var(--bg-2)!important}
+    svg .relationshipLabel{fill:var(--t-meta)!important}
     svg .node :is(.state-start,.state-end){fill:var(--t-meta)!important}
     svg#duomu-diagram[aria-roledescription="gantt"] :is(.titleText,.sectionTitle,.tick text,.taskTextOutsideLeft,.taskTextOutsideRight),
     svg#duomu-diagram[aria-roledescription="pie"] :is(.pieTitleText,.legend text){fill:var(--fg)!important}
@@ -265,6 +272,110 @@
     frame.srcdoc = frameHead(bareCSP + "; script-src data:") +
       `<style>${diagramStyle}</style></head><body><div id="diagram"></div><div id="note" role="status"></div>${scripts.map((url) => `<script src="${url}"></script>`).join("")}</body></html>`;
     canvas.append(frame);
+  }
+
+  let offscreenDiagram = null;
+  let offscreenDiagramSeq = 0;
+  let offscreenDiagramQueue = Promise.resolve();
+  let offscreenIdleTimer = 0;
+
+  function disposeDiagramRenderer() {
+    if (offscreenIdleTimer) {
+      clearTimeout(offscreenIdleTimer);
+      offscreenIdleTimer = 0;
+    }
+    if (offscreenDiagram?.frame) offscreenDiagram.frame.remove();
+    offscreenDiagram = null;
+  }
+
+  function scheduleDiagramRendererCleanup() {
+    if (offscreenIdleTimer) clearTimeout(offscreenIdleTimer);
+    offscreenIdleTimer = setTimeout(() => {
+      offscreenIdleTimer = 0;
+      disposeDiagramRenderer();
+    }, 10000);
+  }
+
+  async function ensureOffscreenDiagram(width, signal) {
+    if (offscreenDiagram?.frame?.isConnected) {
+      offscreenDiagram.frame.style.width = `${Math.max(320, Math.round(width || 600))}px`;
+      await offscreenDiagram.ready;
+      return offscreenDiagram.frame;
+    }
+    disposeDiagramRenderer();
+    const scripts = await offlineDiagramScripts();
+    signal?.throwIfAborted?.();
+    if (!document.body) throw new Error(tx("rich.diagramFail", "无法渲染图表"));
+    const frame = document.createElement("iframe");
+    frame.setAttribute("sandbox", "allow-scripts");
+    frame.setAttribute("aria-hidden", "true");
+    frame.style.cssText = `position:fixed;left:-99999px;top:0;width:${Math.max(320, Math.round(width || 600))}px;height:1px;opacity:0;pointer-events:none;border:0;visibility:hidden`;
+    const ready = new Promise((resolve, reject) => {
+      const onLoad = () => resolve();
+      const onAbort = () => {
+        frame.removeEventListener("load", onLoad);
+        disposeDiagramRenderer();
+        reject(signal.reason || new Error("Aborted"));
+      };
+      frame.addEventListener("load", onLoad, { once: true });
+      signal?.addEventListener?.("abort", onAbort, { once: true });
+    });
+    frame.srcdoc = frameHead(bareCSP + "; script-src data:") +
+      `<style>${diagramStyle}</style></head><body><div id="diagram"></div><div id="note" role="status"></div>${scripts.map((url) => `<script src="${url}"></script>`).join("")}</body></html>`;
+    document.body.append(frame);
+    offscreenDiagram = { frame, ready };
+    await ready;
+    return frame;
+  }
+
+  function renderDiagramSVG(source, { palette: customPalette = null, narrow = false, width = 600, signal = null } = {}) {
+    const task = offscreenDiagramQueue.then(async () => {
+      signal?.throwIfAborted?.();
+      if (offscreenIdleTimer) {
+        clearTimeout(offscreenIdleTimer);
+        offscreenIdleTimer = 0;
+      }
+      const frame = await ensureOffscreenDiagram(width, signal);
+      signal?.throwIfAborted?.();
+      const content = frame.contentWindow;
+      if (!content) {
+        disposeDiagramRenderer();
+        throw new Error(tx("rich.diagramFail", "无法渲染图表"));
+      }
+      const id = `offscreen-${++offscreenDiagramSeq}`;
+      const colors = {
+        ...palette(),
+        "--diagram-scheme": document.documentElement.dataset.theme === "dark" ? "dark" : "light",
+        ...(customPalette || {}),
+      };
+      const svg = await new Promise((resolve, reject) => {
+        let settled = false;
+        const finish = (err, value) => {
+          if (settled) return;
+          settled = true;
+          window.removeEventListener("message", receive);
+          signal?.removeEventListener?.("abort", onAbort);
+          if (err) reject(err);
+          else resolve(value);
+        };
+        const receive = (event) => {
+          if (event.source !== content || event.origin !== "null" || event.data?.type !== "duomu-diagram-svg" || event.data?.id !== id) return;
+          if (typeof event.data.svg === "string" && event.data.svg) finish(null, event.data.svg);
+          else finish(new Error(tx("rich.diagramFail", "无法渲染图表")));
+        };
+        const onAbort = () => {
+          disposeDiagramRenderer();
+          finish(signal.reason || new Error("Aborted"));
+        };
+        window.addEventListener("message", receive);
+        signal?.addEventListener?.("abort", onAbort, { once: true });
+        content.postMessage({ type: "duomu-diagram-render-export", id, source, palette: colors, narrow: !!narrow }, "*");
+      });
+      scheduleDiagramRendererCleanup();
+      return svg;
+    });
+    offscreenDiagramQueue = task.catch(() => {});
+    return task;
   }
 
   // Remember the rendered height per diagram source so a revisited card mounts
@@ -410,7 +521,7 @@
     }
     thread.append(batch);
   }
-  window.duomuRichText = { replaceThread, safeSVG, palette };
+  window.duomuRichText = { replaceThread, safeSVG, palette, renderDiagramSVG, disposeDiagramRenderer };
 
   const mounted = new WeakSet();
   const pending = new IntersectionObserver((entries, observer) => {
