@@ -10,13 +10,15 @@ duomuApp.register(function* (shared) {
   };
 
   const taskQuery = globalThis.duomuSearchTaskQuery;
-  const recentTaskLimit = 10;
+  const recentActiveTaskLimit = 5;
+  const recentChatLimit = 10;
+  const recentArchivedTaskLimit = 3;
   const highlightSnippet = (text, q) => duomuTranscriptSearchModel.highlightTermsHTML(text || "", q, false, shared.esc);
 
   const localTaskMatches = (q) => {
-    const words = q.toLowerCase().split(/\s+/);
+    const words = String(q || "").toLowerCase().split(/\s+/).filter(Boolean);
     return shared.sup.workers.flatMap((w) => {
-      if (!w.searchable) return [];
+      if (!w.searchable || w.conv) return [];
       const live = (0, shared.liveWorkerPane)(w);
       if (!live) return [];
       const label = live.topic || w.name;
@@ -46,7 +48,7 @@ duomuApp.register(function* (shared) {
       return [{ ...w, href, status: state, bucket: taskQuery.bucket(status, ended) }];
     }).filter((task) => taskQuery.matches(filter, task));
     if (recent) {
-      return hits.sort((a, b) => (+new Date(b.at) || 0) - (+new Date(a.at) || 0)).slice(0, recentTaskLimit);
+      return hits.sort((a, b) => (+new Date(b.at) || 0) - (+new Date(a.at) || 0));
     }
     return hits;
   };
@@ -56,13 +58,17 @@ duomuApp.register(function* (shared) {
     const onlyBookmarks = scope === "bookmarks" || bookmarkQuery.onlyBookmark;
     const parsed = taskQuery.parse(onlyBookmarks ? "" : q);
     const bookmarks = shared.matchBookmarksForSearch(q);
-    const bookmarkHits = (onlyBookmarks || q ? bookmarks : bookmarks.slice(0, 3))
-      .map((bookmark) => ({ bookmark, key: "bookmark:" + bookmark.id }));
-    if (onlyBookmarks) return { hits: bookmarkHits, total: bookmarkHits.length };
+    if (onlyBookmarks) {
+      const group = !q ? "search.groupAllBookmarks" : "";
+      const bookmarkHits = bookmarks.map((bookmark) => ({ bookmark, key: "bookmark:" + bookmark.id, group }));
+      return { hits: bookmarkHits, total: bookmarkHits.length };
+    }
 
-    const params = new URLSearchParams({ q, limit: "30", workers: "1" });
+    const browse = !q;
+    const params = new URLSearchParams({ q, limit: String(browse ? recentChatLimit : 30), workers: "1" });
+    if (browse) params.set("browse", "1");
     if (parsed.status) params.set("task_q", parsed.textQuery);
-    if (cursor) params.set("cursor", cursor);
+    if (!browse && cursor) params.set("cursor", cursor);
     let data, error;
     try {
       data = await (0, shared.api)(`/api/super/search?${params}`, { signal });
@@ -70,13 +76,29 @@ duomuApp.register(function* (shared) {
       if (signal.aborted) throw err;
       error = true;
     }
-    const localTasks = q ? localTaskMatches(parsed.textQuery) : [];
-    const tasks = taskHits([...(data?.workers || []), ...localTasks], parsed)
+    const localTasks = localTaskMatches(parsed.textQuery);
+    const allTasks = taskHits([...(data?.workers || []), ...localTasks], parsed)
       .map((task) => ({ ...task, key: "task:" + task.href }));
+    if (browse) {
+      const activeTasks = allTasks
+        .filter((task) => !task.history_id && task.bucket !== "ended")
+        .slice(0, recentActiveTaskLimit)
+        .map((task) => ({ ...task, group: "search.groupActiveTasks" }));
+      const messages = (data?.results || [])
+        .slice(0, recentChatLimit)
+        .map((msg) => ({ ...msg, key: "chat:" + msg.id, group: "search.groupRecentChat" }));
+      const archivedTasks = allTasks
+        .filter((task) => task.history_id || task.bucket === "ended")
+        .slice(0, recentArchivedTaskLimit)
+        .map((task) => ({ ...task, group: "search.groupArchivedTasks" }));
+      const hits = [...activeTasks, ...messages, ...archivedTasks];
+      return { hits, total: hits.length, cursor: "", hasMore: false, error };
+    }
+    const bookmarkHits = bookmarks.map((bookmark) => ({ bookmark, key: "bookmark:" + bookmark.id }));
     const messages = (data?.results || []).map((msg) => ({ ...msg, key: "chat:" + msg.id }));
     return {
-      hits: [...bookmarkHits, ...tasks, ...messages],
-      total: bookmarkHits.length + tasks.length + (data?.total ?? messages.length),
+      hits: [...bookmarkHits, ...allTasks, ...messages],
+      total: bookmarkHits.length + allTasks.length + (data?.total ?? messages.length),
       cursor: data?.next_cursor || "", hasMore: !!data?.has_more && !!data?.next_cursor,
       error,
     };
@@ -89,19 +111,25 @@ duomuApp.register(function* (shared) {
     const chatKindLabel = globalThis.DuomuI18n?.t("search.kindChat") ?? "会话";
     const taskBadge = `<span class="pill plain">${(0, shared.ico)("list-checks")}<span>${(0, shared.esc)(taskKindLabel)}</span></span>`;
     const chatBadge = `<span class="pill plain">${(0, shared.ico)("message-square-text")}<span>${(0, shared.esc)(chatKindLabel)}</span></span>`;
+    let prevGroup = "";
     return hits.map((h, i) => {
+      let heading = "";
+      if (h.group && h.group !== prevGroup) {
+        prevGroup = h.group;
+        heading = `<div class="search-group-h" role="presentation">${(0, shared.esc)(globalThis.DuomuI18n?.t(h.group) ?? h.group)}</div>`;
+      }
       if (h.bookmark && shared.bookmarkSearchItemHTML) {
-        return shared.bookmarkSearchItemHTML(h.bookmark, bmParsed.cleanQ, `ss-opt-${i}`, highlightSnippet);
+        return heading + shared.bookmarkSearchItemHTML(h.bookmark, bmParsed.cleanQ, `ss-opt-${i}`, highlightSnippet);
       }
       const who = h.role === "user" ? (globalThis.DuomuI18n?.t("chat.you") ?? "你") : "Duomu";
       if (h.href) {
-        return `<button type="button" class="ss-item is-task" id="ss-opt-${i}" role="option" aria-selected="false">
+        return heading + `<button type="button" class="ss-item is-task" id="ss-opt-${i}" role="option" aria-selected="false">
           <div class="ss-top"><span class="ss-lead">${taskBadge}<span class="ss-who user">${highlightSnippet(h.title, parsed.textQuery)}</span></span><span class="ss-when">${(0, shared.esc)(h.status)}</span></div>
           <div class="ss-snip">${highlightSnippet(h.snippet, parsed.textQuery)}</div>
         </button>`;
       }
       const at = +new Date(h.at) || 0;
-      return `<button type="button" class="ss-item is-chat" id="ss-opt-${i}" role="option" aria-selected="false" data-hit-id="${(0, shared.esc)(h.id)}">
+      return heading + `<button type="button" class="ss-item is-chat" id="ss-opt-${i}" role="option" aria-selected="false" data-hit-id="${(0, shared.esc)(h.id)}">
         <div class="ss-top"><span class="ss-lead">${chatBadge}<span class="ss-who ${h.role === "user" ? "user" : "collie"}">${who}</span></span><span class="ss-when"${at ? ` title="${(0, shared.esc)((0, shared.fullTime)(at))}"` : ""}>${(0, shared.esc)(at ? (0, shared.sepTime)(at) : "")}</span></div>
         <div class="ss-snip">${highlightSnippet(h.snippet, q)}</div>
       </button>`;

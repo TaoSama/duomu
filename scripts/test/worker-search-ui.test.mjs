@@ -82,8 +82,10 @@ test("worker recovery is visible and chat search opens live and historical tasks
         await recent.waitFor();
         assert.equal(await recent.count(), 1);
         assert.match(await recent.innerText(), /补齐订单分页回归用例/);
+        assert.ok(await page.locator("#super-search-list").getByRole("option").filter({ hasText: "会话" }).count() > 0);
         await capture("recent-tasks");
-        await input.press("Enter");
+        await recent.focus();
+        await recent.press("Enter");
         await page.waitForURL(hashIs("#/h/h1"));
         await page.goBack();
         await page.waitForURL(hashIs("#/collie"));

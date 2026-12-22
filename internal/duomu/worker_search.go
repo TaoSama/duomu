@@ -25,7 +25,7 @@ func (w *Worker) searchableTask() bool {
 	return w.Conv == "" && (w.Thread == mainThread || w.Thread == "")
 }
 
-func (s *Server) searchWorkerTasks(q string, recentOnly bool) []WorkerSearchHit {
+func (s *Server) searchWorkerTasks(q string, browse bool) []WorkerSearchHit {
 	s.sup.mu.Lock()
 	var candidates []Worker
 	for _, worker := range s.sup.st.Workers {
@@ -52,9 +52,6 @@ func (s *Server) searchWorkerTasks(q string, recentOnly bool) []WorkerSearchHit 
 	}
 	hits := make([]WorkerSearchHit, 0)
 	for _, w := range candidates {
-		if recentOnly && !w.Ended {
-			continue
-		}
 		hit := WorkerSearchHit{Name: w.Name, Title: w.Name, At: w.CreatedAt, Session: w.Session}
 		switch {
 		case w.Ended:
@@ -63,7 +60,7 @@ func (s *Server) searchWorkerTasks(q string, recentOnly bool) []WorkerSearchHit 
 				continue
 			}
 			hit.Title, hit.HistoryID = cmp.Or(h.Title, w.Name), h.ID
-			if recentOnly && !h.Ended.IsZero() {
+			if browse && !h.Ended.IsZero() {
 				hit.At = h.Ended
 			}
 		case w.PaneID != "":
@@ -77,6 +74,15 @@ func (s *Server) searchWorkerTasks(q string, recentOnly bool) []WorkerSearchHit 
 		}
 	}
 	slices.SortFunc(hits, func(a, b WorkerSearchHit) int {
+		if browse {
+			aEnded, bEnded := a.HistoryID != "", b.HistoryID != ""
+			if aEnded != bEnded {
+				if aEnded {
+					return 1
+				}
+				return -1
+			}
+		}
 		if order := b.At.Compare(a.At); order != 0 {
 			return order
 		}
