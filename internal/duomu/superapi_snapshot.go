@@ -443,8 +443,9 @@ func (s *Server) superStateSnapshotCtx(ctx context.Context, startup, allWorkers 
 		if sp.routerFallbackBlocksLaunchLocked() || sp.routerFallback.CascadeProbe {
 			v.Router.Pending = false
 		}
+		var effortSwitchedAt time.Time
 		if v.Router.PaneID != "" && s.herdr != nil {
-			if actual, ok := s.herdr.Run(v.Router.PaneID); ok {
+			if actual, switchedAt, ok := s.herdr.RunWithSwitch(v.Router.PaneID); ok {
 				if actual[0] != "" {
 					if v.Router.Model == "" || !sameRouterModel(actual[0], v.Router.Model) {
 						v.Router.Effort = ""
@@ -453,16 +454,27 @@ func (s *Server) superStateSnapshotCtx(ctx context.Context, startup, allWorkers 
 				}
 				if actual[1] != "" {
 					v.Router.Effort = actual[1]
+					if switchedAt[1].After(switchedAt[0]) {
+						effortSwitchedAt = switchedAt[1]
+					}
 				}
 			}
 		}
 		// What its latest reply used, when it says: an alias or the agent's
 		// own default may pick what the settings leave open. Keep the launch
-		// effort only when both snapshot and observation identify the same model.
+		// effort only for the same model. An effort-only switch has its own
+		// confirmation, independent of the launch model.
 		if u.Model != "" {
 			prevModel, prevEffort := v.Router.Model, v.Router.Effort
 			v.Router.Model = u.Model
-			if u.Effort != "" {
+			observedEffortAt := u.effortAt
+			if observedEffortAt.IsZero() {
+				observedEffortAt = u.ranAt
+			}
+			switchWins := !effortSwitchedAt.IsZero() && (u.Effort == "" || !observedEffortAt.IsZero() && effortSwitchedAt.After(observedEffortAt))
+			if switchWins {
+				v.Router.Effort = prevEffort
+			} else if u.Effort != "" {
 				v.Router.Effort = u.Effort
 			} else if prevModel != "" && sameRouterModel(prevModel, u.Model) {
 				v.Router.Effort = prevEffort

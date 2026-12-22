@@ -197,7 +197,11 @@ func (c *modelCache) fetch(ctx context.Context, mk *modelMark, p *modelProbe, pr
 	if info.Models == nil {
 		info.Models = []ModelOpt{}
 	}
-	if ok && len(info.Models) > 0 {
+	// A successful degraded reply carries the node's current per-model
+	// trust decisions. Keep it with the short retry backoff.
+	if ok && info.Stale {
+		mk.at = time.Time{}
+	} else if ok && len(info.Models) > 0 {
 		mk.at = time.Now()
 	} else {
 		if mk.info != nil && (!mk.info.Stale || mk.info.Cached) {
