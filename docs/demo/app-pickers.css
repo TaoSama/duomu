@@ -133,11 +133,16 @@ select.picked { display: none; }
 .detail:not(.chat-mode) .composer { padding: 8px 12px 12px; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
 .detail:not(.chat-mode) .cbox { flex-direction: row; flex-wrap: wrap; align-items: center; border-radius: calc(12px * var(--round)); box-shadow: none; }
 .detail:not(.chat-mode) .cbox .files { width: 100%; }
+.detail:not(.chat-mode) .cbox > :is(.composer-queue-bar, .prompt-placeholder-bar) { flex: 1 1 100%; }
 .detail:not(.chat-mode) .composer-editor { flex: 1; min-width: min(160px, 100%); }
 .detail:not(.chat-mode) .composer textarea { min-height: 40px; }
 .detail:not(.chat-mode) .composer :is(textarea, .composer-link-preview) { padding: 9px 12px; font: var(--fs-meta)/calc(var(--lh-code) - 0.05) var(--mono); }
 .detail:not(.chat-mode) .cbar { padding: 0 5px 0 0; }
 .detail:not(.chat-mode) .cbar .spacer { display: none; }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  /* Leave room for the composer buttons' 6px touch expansion. */
+  .detail:not(.chat-mode) .cbar { min-width: 0; max-width: 100%; padding-inline: 6px; }
+}
 
 /* Duomu's context gauge in its header */
 #router-ctx.warn, #d-ctx.warn { color: var(--attn); }

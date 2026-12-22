@@ -800,7 +800,7 @@ func TestLarkMediaRefsDeliverTimeoutErrorRetriesAndBoundedWindowFailsVisibly(t *
 
 	trig := sp.Ingest(larkSource, larkSource+":g-to", "you", "/ai 看图", "", routerName, "m-to")
 	sp.mu.Lock()
-	trig.At = now
+	trig.At = now.Add(-2 * larkMediaRetryWindow)
 	trig.LarkRequest = &larkRequest{Actor: larkOwner}
 	trig.LarkText = "看图"
 	trig.LarkMediaRefs = []extproto.MediaRef{{ChatID: "g-to", MessageID: "m-to", Kind: "image", Key: "img_to"}}
@@ -810,7 +810,7 @@ func TestLarkMediaRefsDeliverTimeoutErrorRetriesAndBoundedWindowFailsVisibly(t *
 	}
 	sp.mu.Unlock()
 
-	// Within the 3-minute retry window, ErrTimeout must defer (stay queued, 0 prompts sent).
+	// The queue is already older than the retry window. Its first failure must still defer.
 	sp.deliver(t.Context(), routerName, []*Trigger{trig})
 	sp.mu.Lock()
 	st1, refs1 := trig.Status, len(trig.LarkMediaRefs)
@@ -1100,14 +1100,14 @@ func TestLarkMediaRefsNotReadyAndTimeoutRetryableWhilePermanentErrorsClearPendin
 	for _, retryable := range []string{extproto.ErrNotReady, extproto.ErrTimeout} {
 		errCode.Store(retryable)
 		_, _, failed, retryRefs := host.fetchLarkMediaRefs(t.Context(), refs)
-		if !failed || len(retryRefs) != 1 {
+		if !failed.image || len(retryRefs) != 1 {
 			t.Fatalf("code=%q: failed=%v retryRefs=%d, want true/1", retryable, failed, len(retryRefs))
 		}
 	}
 	for _, permanent := range []string{"media_forbidden", "media_unavailable", "media_too_large", "not_signed_in"} {
 		errCode.Store(permanent)
 		_, _, failed, retryRefs := host.fetchLarkMediaRefs(t.Context(), refs)
-		if !failed || len(retryRefs) != 0 {
+		if !failed.image || len(retryRefs) != 0 {
 			t.Fatalf("code=%q: failed=%v retryRefs=%d, want true/0", permanent, failed, len(retryRefs))
 		}
 	}

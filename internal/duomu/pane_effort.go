@@ -251,23 +251,26 @@ func (h *Herdr) switchClaudeEffort(ctx context.Context, pane, effort string) (_ 
 	switch found.Agent.AgentStatus {
 	case "idle", "done":
 	case "blocked":
-		return "", claudeEffortError("Claude 正在等你确认，请先处理终端里的问题")
+		return "", &HerdrError{Code: "agent_blocked", Message: "Claude 正在等你确认，请先处理终端里的问题"}
 	default:
-		return "", claudeEffortError("Claude 还没有空闲，请等这轮结束再换思考强度")
+		return "", &HerdrError{Code: "agent_busy", Message: "Claude 还没有空闲，请等这轮结束再换思考强度"}
 	}
 	before, err := h.Read(ctx, pane, "visible", "ansi", 0)
 	if err != nil {
 		return "", err
 	}
 	if screenAsks(plainClaudeEffort(before.Text)) {
-		return "", claudeEffortError("Claude 正在等你确认，请先处理终端里的问题")
+		return "", &HerdrError{Code: "agent_blocked", Message: "Claude 正在等你确认，请先处理终端里的问题"}
+	}
+	if screenWorking("claude", before.Text) || screenCompacting("claude", before.Text) || hasBackground(before.Text) {
+		return "", &HerdrError{Code: "agent_busy", Message: "Claude 还没有空闲，请等这轮结束再换思考强度"}
 	}
 	beforeAbove, empty, ok := claudeEffortPrompt(before.Text)
 	if !ok {
 		return "", claudeEffortError("没认出 Claude 的空闲输入框，请查看会话终端")
 	}
 	if !empty {
-		return "", claudeEffortError("Claude 终端有输入草稿，请先发送或清空")
+		return "", &HerdrError{Code: "agent_busy", Message: "Claude 终端有输入草稿，请先发送或清空"}
 	}
 	opened := false
 	defer func() {

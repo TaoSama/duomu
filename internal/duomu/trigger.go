@@ -51,14 +51,16 @@ type Trigger struct {
 	Deliveries map[string]deliveryAttempt `json:"deliveries,omitempty"`
 	Receipt    *deliveryReceipt           `json:"delivery_receipt,omitempty"`
 	// FirstDeliveryAttemptAt is permanent: Deliveries may be cleared by completion or retry.
-	FirstDeliveryAttemptAt time.Time    `json:"first_delivery_attempt_at,omitzero"`
-	AutoPickTimerID        string       `json:"auto_pick_timer_id,omitempty"`
+	FirstDeliveryAttemptAt time.Time           `json:"first_delivery_attempt_at,omitzero"`
+	AutoPickTimerID        string              `json:"auto_pick_timer_id,omitempty"`
 	LarkText               string              `json:"lark_text,omitempty"` // the request without the assembled prompt context
 	LarkRequest            *larkRequest        `json:"lark_request,omitempty"`
 	LarkImages             []string            `json:"lark_images,omitempty"`            // saved request images on the hub
 	LarkFiles              []string            `json:"lark_files,omitempty"`             // saved request files on the hub
 	LarkMediaRefs          []extproto.MediaRef `json:"lark_media_refs,omitempty"`        // lazy request attachments fetched via connector.inbox.media
 	LarkMediaUnavailable   bool                `json:"lark_media_unavailable,omitempty"` // at least one lazy attachment could not be fetched
+
+	LarkMediaFirstFailureAt time.Time `json:"lark_media_first_failure_at,omitzero"` // first retryable download failure
 	// WatchOriginSource, WatchOriginThread, WatchOriginMsgID, and WatchOriginSender
 	// record the originating external channel/thread/message when a watch or
 	// early-wake timer carries external content.

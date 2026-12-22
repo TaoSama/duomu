@@ -262,3 +262,44 @@ func TestClaudeEffortStatusWithHerdr(t *testing.T) {
 	}
 	status("blocked")
 }
+
+func TestPendingClaudeEffortKeepsDraftAndReportsPermanentRejection(t *testing.T) {
+	f := newFakeHerdr(t)
+	pane := f.add("w1", "effort", "claude-1", "claude", "/")
+	p := f.panes[pane]
+	p.status, p.screen = "idle", idleClaude
+	h := newHerdr("", "test", t.TempDir())
+	h.local.conn.dial = f.dial
+	s := &Server{herdr: h}
+	sw := pendingModelSwitch{Kind: "claude", Model: "sonnet", From: [2]string{"sonnet", "medium"}, Effort: "max"}
+	s.setPendingSwitch(pane, sw)
+	t.Cleanup(func() { s.clearPendingSwitch(pane) })
+
+	s.flushPendingSwitchBeforeSubmit(t.Context(), pane, nil)
+	if pending, failure := s.pendingSwitchState(pane); pending == nil || failure != nil {
+		t.Fatalf("draft discarded a queued effort switch: pending=%+v failure=%+v", pending, failure)
+	}
+	f.mu.Lock()
+	p.screen = claudeEffortTestPrompt
+	p.onPrompt = func(text string) {
+		p.said = append(p.said, text)
+		p.screen = strings.Replace(claudeEffortTestPicker, "      max ", "          ", 1) + "  " + claudeEffortHint
+	}
+	p.onKeys = func(keys []string) {
+		if slices.Contains(keys, "esc") {
+			p.screen = claudeEffortTestPrompt
+		}
+	}
+	f.mu.Unlock()
+
+	s.flushPendingSwitchBeforeSubmit(t.Context(), pane, nil)
+	if pending, failure := s.pendingSwitchState(pane); pending != nil || failure == nil ||
+		!strings.Contains(failure.Reason, "不提供这个思考强度") {
+		t.Fatalf("unsupported effort did not clear the queue with a reason: pending=%+v failure=%+v", pending, failure)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !slices.Equal(p.said, []string{"/effort"}) {
+		t.Fatalf("sent commands = %v, want one after the draft cleared", p.said)
+	}
+}

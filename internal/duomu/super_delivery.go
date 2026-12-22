@@ -393,7 +393,7 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 			cur := sp.triggerInMemoryLocked(list[0].ID)
 			stillPending := cur != nil && len(cur.LarkMediaRefs) > 0
 			expired := stillPending && !errors.Is(ctx.Err(), context.Canceled) &&
-				!cur.At.IsZero() && sp.now().Sub(cur.At) >= larkMediaRetryWindow
+				cur.larkMediaRetryExpired(sp.now())
 			if expired {
 				sp.failPendingLarkMediaLocked(target, cur)
 			}

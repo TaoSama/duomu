@@ -20,6 +20,7 @@ import (
 )
 
 const (
+	larkMediaFetchParallel  = 3 // Leave connector workers available for messages and receipts.
 	larkInboundMediaBudget  = 20 << 20
 	larkMediaFetchTimeout   = 90 * time.Second
 	larkMediaRetryWindow    = 3 * time.Minute
@@ -63,6 +64,10 @@ func isRetryableMediaCallErr(ctx context.Context, err error) bool {
 		extproto.IsCode(err, extproto.ErrNotReady)
 }
 
+type larkMediaFailures struct {
+	image, file, permanent bool
+}
+
 type larkMediaRefKey struct {
 	chatID, msgID, key string
 }
@@ -72,16 +77,28 @@ type larkMediaRefKey struct {
 // independent HTTP/yamux stream rather than inline base64 over the ext stream).
 // retryRefs holds only refs that failed due to transient connector unavailability
 // or context cancellation so partial progress is never re-downloaded.
-func (h *extHost) fetchLarkMediaRefs(ctx context.Context, refs []extproto.MediaRef) (images, files []string, hadFailure bool, retryRefs []extproto.MediaRef) {
+func (h *extHost) fetchLarkMediaRefs(ctx context.Context, refs []extproto.MediaRef) (images, files []string, failures larkMediaFailures, retryRefs []extproto.MediaRef) {
 	if len(refs) == 0 {
-		return nil, nil, false, nil
+		return nil, nil, failures, nil
 	}
-	if h == nil {
-		return nil, nil, true, slices.Clone(refs)
+	markFailure := func(ref extproto.MediaRef, retry bool) {
+		failures.image = failures.image || ref.Kind == "image"
+		failures.file = failures.file || ref.Kind == "file"
+		failures.permanent = failures.permanent || !retry
+		if retry {
+			retryRefs = append(retryRefs, ref)
+		}
 	}
-	run := h.run(larkxID)
+
+	var run *extRun
+	if h != nil {
+		run = h.run(larkxID)
+	}
 	if run == nil || !run.man.has(capInboxRecent) || !run.running() {
-		return nil, nil, true, slices.Clone(refs)
+		for _, ref := range refs {
+			markFailure(ref, true)
+		}
+		return nil, nil, failures, retryRefs
 	}
 
 	remaining := larkInboundMediaBudget
@@ -90,18 +107,17 @@ func (h *extHost) fetchLarkMediaRefs(ctx context.Context, refs []extproto.MediaR
 
 	for i, ref := range refs {
 		if ctx.Err() != nil {
-			hadFailure = true
 			for _, rem := range refs[i:] {
 				k := larkMediaRefKey{chatID: rem.ChatID, msgID: rem.MessageID, key: rem.Key}
 				if _, dup := seen[k]; !dup {
 					seen[k] = struct{}{}
-					retryRefs = append(retryRefs, rem)
+					markFailure(rem, true)
 				}
 			}
 			break
 		}
 		if ref.ChatID == "" || ref.MessageID == "" || ref.Key == "" || (ref.Kind != "image" && ref.Kind != "file") {
-			hadFailure = true
+			markFailure(ref, false)
 			continue
 		}
 		k := larkMediaRefKey{chatID: ref.ChatID, msgID: ref.MessageID, key: ref.Key}
@@ -110,7 +126,7 @@ func (h *extHost) fetchLarkMediaRefs(ctx context.Context, refs []extproto.MediaR
 		}
 		seen[k] = struct{}{}
 		if remaining <= 0 {
-			hadFailure = true
+			markFailure(ref, false)
 			continue
 		}
 
@@ -124,10 +140,7 @@ func (h *extHost) fetchLarkMediaRefs(ctx context.Context, refs []extproto.MediaR
 		}
 		if err := run.call(ctx, extproto.MInboxMedia, req, &blob); err != nil {
 			log.Printf("larkx: fetch inbound %s %s/%s: %v", ref.Kind, ref.MessageID, ref.Key, err)
-			hadFailure = true
-			if isRetryableMediaCallErr(ctx, err) {
-				retryRefs = append(retryRefs, ref)
-			}
+			markFailure(ref, isRetryableMediaCallErr(ctx, err))
 			continue
 		}
 
@@ -141,7 +154,7 @@ func (h *extHost) fetchLarkMediaRefs(ctx context.Context, refs []extproto.MediaR
 		case blob.Path != "":
 			if blob.Size > 0 && blob.Size > int64(remaining) {
 				log.Printf("larkx: inbound %s %s exceeds remaining budget (%d > %d)", ref.Kind, ref.MessageID, blob.Size, remaining)
-				hadFailure = true
+				markFailure(ref, false)
 				continue
 			}
 			run.mu.Lock()
@@ -155,10 +168,7 @@ func (h *extHost) fetchLarkMediaRefs(ctx context.Context, refs []extproto.MediaR
 		}
 		if err != nil {
 			log.Printf("larkx: save fetched %s %s: %v", ref.Kind, ref.MessageID, err)
-			hadFailure = true
-			if ctx.Err() != nil || retryable {
-				retryRefs = append(retryRefs, ref)
-			}
+			markFailure(ref, ctx.Err() != nil || retryable)
 			continue
 		}
 		remaining -= int(written)
@@ -168,7 +178,7 @@ func (h *extHost) fetchLarkMediaRefs(ctx context.Context, refs []extproto.MediaR
 			files = append(files, saved)
 		}
 	}
-	return images, files, hadFailure, retryRefs
+	return images, files, failures, retryRefs
 }
 
 func (h *extHost) saveLarkMediaFromPath(ctx context.Context, machine, extPath string, ref extproto.MediaRef, hintMIME string, maxBytes int) (string, int64, bool, error) {
@@ -335,7 +345,20 @@ func (sp *Super) prefetchTriggerMedia(trigID string) {
 	if !hasRefs {
 		return
 	}
-	<-sp.startTriggerMediaFetch(trigID)
+	if done := sp.startTriggerMediaFetch(trigID); done != nil {
+		<-done
+	}
+}
+
+func (sp *Super) larkMediaSlots() chan struct{} {
+	sp.mediaSlotsOnce.Do(func() {
+		sp.mediaSlots = make(chan struct{}, larkMediaFetchParallel)
+	})
+	return sp.mediaSlots
+}
+
+func (t *Trigger) larkMediaRetryExpired(now time.Time) bool {
+	return !t.LarkMediaFirstFailureAt.IsZero() && now.Sub(t.LarkMediaFirstFailureAt) >= larkMediaRetryWindow
 }
 
 func (sp *Super) clearMediaFetchBackoff(trigID string) {
@@ -434,6 +457,13 @@ func (sp *Super) startTriggerMediaFetchOpts(trigID string, checkBackoff bool, no
 			return nil, false
 		}
 	}
+	slots := sp.larkMediaSlots()
+	select {
+	case slots <- struct{}{}:
+	default:
+		sp.mediaFetchMu.Unlock()
+		return nil, false // A later tick can retry without starting the timeout.
+	}
 	doneCh := make(chan struct{})
 	sp.mediaFetching[trigID] = doneCh
 	sp.mediaFetchMu.Unlock()
@@ -465,6 +495,7 @@ func (sp *Super) startTriggerMediaFetchOpts(trigID string, checkBackoff bool, no
 				b.nextAt = backoffNow.Add(delay)
 				sp.mediaFetchRetry[trigID] = b
 			}
+			<-slots
 			close(doneCh)
 			sp.mediaFetchMu.Unlock()
 			if wake {
@@ -502,10 +533,14 @@ func (sp *Super) startTriggerMediaFetchOpts(trigID string, checkBackoff bool, no
 				cur.LarkFiles = append(cur.LarkFiles, newFiles...)
 			}
 			cur.LarkMediaRefs = retryRefs
-			if failed && len(retryRefs) == 0 {
+			if failed.permanent {
 				cur.LarkMediaUnavailable = true
 			}
 			stateChanged := len(newImgs) > 0 || len(newFiles) > 0 || refsChanged || cur.LarkMediaUnavailable != prevUnavail
+			if len(retryRefs) > 0 && cur.LarkMediaFirstFailureAt.IsZero() {
+				cur.LarkMediaFirstFailureAt = sp.now()
+				stateChanged = true
+			}
 			if stateChanged {
 				if err := sp.persistTriggerOnlyLocked(cur); err != nil {
 					log.Printf("larkx: persist fetched trigger media for %s: %v", trigID, err)
@@ -565,9 +600,11 @@ func (sp *Super) ensureTriggerMedia(ctx context.Context, trigID string) (images,
 	sp.mu.Unlock()
 
 	waitCh := sp.startTriggerMediaFetch(trigID)
-	select {
-	case <-waitCh:
-	case <-ctx.Done():
+	if waitCh != nil {
+		select {
+		case <-waitCh:
+		case <-ctx.Done():
+		}
 	}
 
 	sp.mu.Lock()
@@ -594,28 +631,26 @@ func (sp *Super) resolveIngressEventMedia(ctx context.Context, ev *IngressEvent)
 	if sp.s != nil {
 		ext = sp.s.ext
 	}
-	imgs, fls, failed, _ := ext.fetchLarkMediaRefs(ctx, ev.MediaRefs)
-	if len(imgs) > 0 {
-		ev.Images = append(ev.Images, imgs...)
+	var imgs, fls []string
+	var failed larkMediaFailures
+	slots := sp.larkMediaSlots()
+	select {
+	case slots <- struct{}{}:
+		imgs, fls, failed, _ = ext.fetchLarkMediaRefs(ctx, ev.MediaRefs)
+		<-slots
+	case <-ctx.Done():
+		for _, ref := range ev.MediaRefs {
+			failed.image = failed.image || ref.Kind == "image"
+			failed.file = failed.file || ref.Kind == "file"
+		}
 	}
-	if len(fls) > 0 {
-		ev.Files = append(ev.Files, fls...)
+	ev.Images = append(ev.Images, imgs...)
+	ev.Files = append(ev.Files, fls...)
+	if failed.image && !slices.Contains(ev.Unsupported, "部分飞书图片未能读取") {
+		ev.Unsupported = append(ev.Unsupported, "部分飞书图片未能读取")
 	}
-	if failed {
-		var wantImg, wantFile bool
-		for _, r := range ev.MediaRefs {
-			if r.Kind == "image" {
-				wantImg = true
-			} else if r.Kind == "file" {
-				wantFile = true
-			}
-		}
-		if wantImg && len(imgs) == 0 && !slices.Contains(ev.Unsupported, "部分飞书图片未能读取") {
-			ev.Unsupported = append(ev.Unsupported, "部分飞书图片未能读取")
-		}
-		if wantFile && len(fls) == 0 && !slices.Contains(ev.Unsupported, "部分飞书文件未能读取") {
-			ev.Unsupported = append(ev.Unsupported, "部分飞书文件未能读取")
-		}
+	if failed.file && !slices.Contains(ev.Unsupported, "部分飞书文件未能读取") {
+		ev.Unsupported = append(ev.Unsupported, "部分飞书文件未能读取")
 	}
 	ev.MediaRefs = nil
 }

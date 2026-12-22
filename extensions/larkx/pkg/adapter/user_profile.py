@@ -41,7 +41,7 @@ FIELD_NAMES = {
     "direct manager": "leader", "直属上级": "leader",
     "okr": "okr", "feedback": "feedback", "随时反馈": "feedback",
     "calendar": "calendar", "日历": "calendar",
-    "bytemoments": "moments", "字节圈": "moments",
+    "moments": "moments", "公司圈": "moments",
     "people profile": "people", "人事信息": "people",
 }
 ENTRY_ORDER = ("okr", "feedback", "calendar", "moments", "people")
@@ -119,6 +119,9 @@ def field_key(field, label):
     key = text(field.get("key")).casefold()
     if key in FIELD_NAMES:
         return FIELD_NAMES[key]
+    # Enterprise deployments can prefix the built-in link key.
+    if key.endswith("moments"):
+        return "moments"
     # Custom field keys can be opaque. Match their names in either UI language.
     names = field.get("i18nNames")
     for candidate in (label, *(local_text(names, locale) for locale in PROFILE_LOCALES.values())):

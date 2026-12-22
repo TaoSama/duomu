@@ -86,7 +86,7 @@ function boot() {
   realGenerator.next();
   const dlg = elements.get("#prompt-library");
   const body = elements.get("#prompt-library-body");
-  return { api, dlg, body, historyItems, shared };
+  return { api, dlg, body, historyItems, shared, sandbox };
 }
 
 test("index.html still ships the prompt library modules", () => {
@@ -141,4 +141,41 @@ test("recent rows keep quoting-safe text intact through the data attribute", asy
   const restored = unescapeAttr(match[1]);
   assert.equal(restored, historyItems[0]);
   assert.equal(shared.esc(restored), match[1]);
+});
+
+test("template guide reflects the actual selection after filling the first of two placeholders", async () => {
+  const { api, sandbox, shared } = boot();
+  const template = { id: "template", title: "Review", text: "Review {{?goal}} within {{?scope}}" };
+  shared.api = async () => ({ items: [template] });
+  await api.preloadPromptLibrary();
+
+  const input = fakeElement("input");
+  input.value = ":Review";
+  input.setSelectionRange = (start, end) => Object.assign(input, { selectionStart: start, selectionEnd: end });
+  input.dispatchEvent = (event) => input.emit(event.type, event);
+  input.setSelectionRange(input.value.length, input.value.length);
+  sandbox.document = { activeElement: input, createElement: () => fakeElement("") };
+  const children = [];
+  const box = { querySelector: () => null, append: (node) => children.push(node), prepend: (node) => children.unshift(node) };
+  const form = fakeElement("composer");
+  form.contains = () => false;
+  form.querySelector = () => box;
+  api.bindPromptColon(form, input);
+  const guide = children.find((node) => node.className === "prompt-placeholder-bar");
+  const press = (key) => input.emit("keydown", { key, preventDefault() {}, stopImmediatePropagation() {} });
+  input.emit("input", {});
+  press("Enter");
+  assert.match(guide.innerHTML, /prompt.guideSelected/);
+  assert.equal(input.value.slice(input.selectionStart, input.selectionEnd), "{{?goal}}");
+
+  input.value = input.value.replace("{{?goal}}", "the release");
+  const caret = input.value.indexOf(" within");
+  input.setSelectionRange(caret, caret);
+  input.emit("input", {});
+  assert.match(guide.innerHTML, /prompt.guideUnselected/);
+  assert.doesNotMatch(guide.innerHTML, /prompt.guideSelected/);
+
+  press("Tab");
+  assert.equal(input.value.slice(input.selectionStart, input.selectionEnd), "{{?scope}}");
+  assert.match(guide.innerHTML, /prompt.guideSelected/);
 });

@@ -61,6 +61,7 @@ globalThis.DuomuI18n?.add({
   "prompt.colonFooter": ["全会话共用 · 支持中文 ： 触发", "Shared across all sessions · type : to expand"],
   "prompt.colonManage": ["管理模板", "Manage"],
   "prompt.guideTag": ["占位符 {index}/{total}", "Field {index}/{total}"],
+  "prompt.guideUnselected": ["待填写 {name}", "Fill in {name}"],
   "prompt.guideSelected": ["已选中 {name}，直接打字替换，按 Tab 跳下一处", "Selected {name} — type to replace, Tab for next"],
   "prompt.guideNext": ["下一处", "Next"],
   "prompt.guideForm": ["表单填写", "Form fill"],

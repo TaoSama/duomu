@@ -462,15 +462,15 @@ a.pending-jump { padding-right: 10px; }
 .composer-queue-bar .bar-tag { color: var(--info); font-weight: var(--fw-medium); margin-right: 4px; }
 .composer-queue-bar.attn .bar-tag { color: var(--attn); }
 .composer-queue-bar .bar-close {
-  flex: none; display: inline-grid; place-items: center; height: 24px; padding: 0 7px;
+  flex: none; display: inline-grid; place-items: center; height: var(--qbar-btn-h); padding: 0 7px;
   border: 0; border-radius: calc(6px * var(--round)); background: transparent;
-  color: var(--t-secondary); font-size: var(--fs-small); font-weight: var(--fw-medium); white-space: nowrap;
+  color: var(--t-secondary); font-size: var(--btn-fs); font-weight: var(--fw-medium); white-space: nowrap;
 }
 .composer-queue-bar .bar-close:hover { background: color-mix(in srgb, var(--info) 12%, var(--bg-2)); color: var(--fg); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .composer-queue-bar { min-height: 44px; margin: 6px 8px 0; }
   .composer-queue-bar .bar-sub { display: none; }
-  .composer-queue-bar .bar-close { min-height: 36px; padding: 0 10px; }
+  .composer-queue-bar .bar-close { min-width: 44px; min-height: 44px; padding: 0 10px; }
 }
 .kbd-toggle.on { background: var(--bg-3); color: var(--fg); }
 

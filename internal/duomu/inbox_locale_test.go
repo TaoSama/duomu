@@ -14,7 +14,7 @@ import (
 	"github.com/TaoSama/duomu/internal/extproto"
 )
 
-func TestInboxHistoryProjectsLocaleWithoutChangingSharedPreview(t *testing.T) {
+func TestInboxHistoryProjectsLocaleAndSyncsSourceState(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
 	manifest := fakeManifest(larkxID, "receive")
 	manifest.Contributes.Connector.Capabilities = append(manifest.Contributes.Connector.Capabilities, capInboxRecent, capLarkInbox)
@@ -22,9 +22,23 @@ func TestInboxHistoryProjectsLocaleWithoutChangingSharedPreview(t *testing.T) {
 	defer hubConn.Close()
 	defer extConn.Close()
 	now := time.Now().Truncate(time.Second)
-	conv, _, err := h.fileIncoming(manifest, incomingMsg{Chat: "123", ID: "10", Text: "Source preview", At: now, Live: true})
+	conv, _, err := h.fileIncoming(manifest, incomingMsg{Chat: "123", ID: "seed", At: now.Add(-2 * time.Second), Live: true})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, ok := h.store.update(conv.ID, func(c *InboxConv) { c.On = true }); !ok {
+		t.Fatal("could not enable inbox history")
+	}
+	if _, _, err := h.fileIncoming(manifest, incomingMsg{
+		Chat: conv.Chat, ID: "10", Text: "erase-this-unique-text", At: now, Live: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h.fileIncoming(manifest, incomingMsg{Chat: conv.Chat, ID: "11", Text: "Before edit", At: now.Add(-time.Second), Live: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := requestInboxSearchProbe(t, sp.s, "erase-this-unique-text"); !strings.Contains(got, conv.ID) {
+		t.Fatalf("search did not index original message: %s", got)
 	}
 	peer := extproto.NewPeer(hubConn, hubConn, "h", nil, nil)
 	remote := extproto.NewPeer(extConn, extConn, "p", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
@@ -35,8 +49,17 @@ func TestInboxHistoryProjectsLocaleWithoutChangingSharedPreview(t *testing.T) {
 			return nil, err
 		}
 		title := map[string]string{"": "Source update", "zh": "示例卡片", "en": "Example card"}[req.Lang]
-		msgs := []extproto.Message{{ChatID: conv.Chat, ID: "12", At: now.Add(time.Second).Format(time.RFC3339),
-			Text: title, Preview: title, View: &extproto.MessageView{Kind: "card", Title: title}}}
+		recall := map[string]string{"": inboxRecallText, "zh": inboxRecallText, "en": "Recalled a message"}[req.Lang]
+		edit := map[string]string{"": "Source edit", "zh": "已编辑", "en": "Edited text"}[req.Lang]
+		msgs := []extproto.Message{
+			{ChatID: conv.Chat, ID: "11", At: now.Add(-time.Second).Format(time.RFC3339), Updated: true,
+				Text: edit, View: &extproto.MessageView{Kind: "post", Title: edit}},
+			{ChatID: conv.Chat, ID: "10", At: now.Format(time.RFC3339), Text: recall, Preview: recall,
+				View: &extproto.MessageView{Kind: "recalled", Original: &extproto.MessageView{Kind: "post", Title: "erase-this-unique-text"}}},
+			{ChatID: conv.Chat, ID: "12", At: now.Add(time.Second).Format(time.RFC3339),
+				Text: title, Preview: title, View: &extproto.MessageView{Kind: "card", Title: title},
+				LarkMessage: extproto.LarkMessage{ThreadID: "17", RootID: "8"}},
+		}
 		if method == extproto.MInboxLarkAction {
 			return extproto.InboxLarkActionResult{Messages: msgs}, nil
 		}
@@ -65,8 +88,19 @@ func TestInboxHistoryProjectsLocaleWithoutChangingSharedPreview(t *testing.T) {
 			t.Errorf("topic %s: %d %s", row.lang, rec.Code, rec.Body.String())
 		}
 	}
-	if got, _ := h.store.conv(conv.ID); got.Preview != conv.Preview {
-		t.Errorf("localized view changed the shared preview: %q → %q", conv.Preview, got.Preview)
+	if got, _ := h.store.conv(conv.ID); got.Preview != "Source update" ||
+		!got.LastAt.Equal(now.Add(time.Second)) || got.LatestTopic == nil || got.LatestTopic.ThreadID != "17" {
+		t.Errorf("shared conversation did not catch up in source locale: %+v", got)
+	}
+	// A stale edit response cannot restore the recalled content.
+	h.store.updateMsgView(conv.ID, "10", "erase-this-unique-text", &extproto.MessageView{Kind: "post"})
+	msgs := h.store.msgs(conv.ID, time.Time{})
+	if len(msgs) != 2 || msgs[0].ID != "11" || msgs[0].Text != "Source edit" || msgs[0].View == nil || msgs[0].View.Title != "Source edit" ||
+		msgs[1].ID != "10" || msgs[1].Text != inboxRecallText || msgs[1].View == nil || msgs[1].View.Original != nil {
+		t.Errorf("stored messages after localized history: %+v", msgs)
+	}
+	if got := requestInboxSearchProbe(t, sp.s, "erase-this-unique-text"); got != `{"matches":[]}` {
+		t.Errorf("search still exposes recalled content: %s", got)
 	}
 	rec := httptest.NewRecorder()
 	sp.s.inboxConv(rec, httptest.NewRequest(http.MethodGet, "/api/inbox/conv?id="+url.QueryEscape(conv.ID)+"&lang=fr", nil))

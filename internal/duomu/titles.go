@@ -113,6 +113,7 @@ type paneSession struct {
 	Gen string `json:"gen,omitempty"`
 	// PendingSwitch: model/effort switch queued while this session is busy.
 	PendingSwitch *pendingModelSwitch `json:"pending_switch,omitempty"`
+	SwitchFailure *modelSwitchFailure `json:"switch_failure,omitempty"`
 }
 
 // localSessions maps this machine's agent panes (local ids) to their sessions.
@@ -188,7 +189,7 @@ func (s *Server) localSessions(ctx context.Context, paths projectPaths, prev map
 		// Read pendingSwitch BEFORE RunWithSwitch (reverse of writer order:
 		// RememberRunSwitch -> clearPendingSwitch) so a snapshot can never
 		// publish (old Run, nil PendingSwitch).
-		pending := s.pendingSwitch(local)
+		pending, failure := s.pendingSwitchState(local)
 		run, runAt, _ := s.herdr.RunWithSwitch(local)
 		ps := paneSession{
 			Title:         t,
@@ -198,6 +199,7 @@ func (s *Server) localSessions(ctx context.Context, paths projectPaths, prev map
 			RunEffortAt:   runAt[1],
 			Archived:      archived[sess],
 			PendingSwitch: pending,
+			SwitchFailure: failure,
 		}
 		if gen, _, err := s.herdr.paneGen(ctx, a.PaneID); err == nil {
 			ps.Gen = gen

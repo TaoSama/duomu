@@ -1460,7 +1460,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       { label: "OKR", url: "https://example.invalid/okr" },
       { label: english ? "Feedback" : "随时反馈", url: "https://example.invalid/feedback" },
       { label: english ? "Calendar" : "日历", url: "https://example.invalid/calendar" },
-      { label: english ? "ByteMoments" : "字节圈", url: "https://example.invalid/moments" },
+      { label: english ? "Moments" : "公司圈", url: "https://example.invalid/moments" },
       { label: english ? "People Profile" : "人事信息", url: "https://example.invalid/people" },
     ],
   });

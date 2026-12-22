@@ -209,7 +209,7 @@ class ProfileLayoutTest(unittest.TestCase):
         def field(key, kind, value, visible=True):
             return {"key": key, "visible": visible, "fieldValueType": kind, "strFieldVal": json.dumps(value)}
 
-        tab_field = {"key": "ByteMoments", "i18n_names": {"default_val": "字节圈"}, "field_value_type": 2, "visible": True,
+        tab_field = {"key": "CompanyMoments", "i18n_names": {"default_val": "社区"}, "field_value_type": 2, "visible": True,
                      "str_field_val": '{"link":{"default_val":"https://example.invalid/moments"}}'}
         reply = {
             "chatter": {"id": "41", "name": "示例甲", "email": "hidden@example.invalid"},

@@ -422,7 +422,7 @@ duomuApp.register(function* (shared) {
     }
 
     let state = null; // { start, q, items, idx }
-    let guide = null; // { name, index, total }
+    let guide = null; // { name, index, total, selected }
     let imeComposing = false;
     let blurTimer = 0;
 
@@ -443,7 +443,7 @@ duomuApp.register(function* (shared) {
       }
       guideBar.hidden = false;
       const tag = tx("prompt.guideTag", { index: guide.index, total: guide.total });
-      const desc = tx("prompt.guideSelected", { name: guide.name });
+      const desc = tx(guide.selected ? "prompt.guideSelected" : "prompt.guideUnselected", { name: guide.name });
       guideBar.innerHTML = `<span class="bar-ico">${icon("library")}</span>
         <span class="bar-text"><span class="bar-tag">${esc(tag)}</span>${esc(desc)}</span>
         <button type="button" class="bar-btn" data-guide-next>${esc(tx("prompt.guideNext"))}</button>
@@ -451,24 +451,22 @@ duomuApp.register(function* (shared) {
         <button type="button" class="bar-close" data-guide-close aria-label="${esc(tx("common.close"))}" title="${esc(tx("common.close"))}">${icon("x")}</button>`;
     };
 
-    const syncGuide = (selectIndex = -1) => {
+    const syncGuide = (force = false) => {
+      if (!guide && !force) return;
       const spans = duomuPromptLibrary.fieldSpans(input.value);
       if (!spans.length) {
         guide = null;
         drawGuide();
         return;
       }
-      if (selectIndex >= 0 && spans[selectIndex]) {
-        const sp = spans[selectIndex];
-        guide = { name: sp.name, index: selectIndex + 1, total: spans.length };
-        drawGuide();
-        return;
-      }
-      if (!guide) return;
-      const curPos = input.selectionStart ?? 0;
-      let idx = spans.findIndex((s) => curPos >= s.start && curPos <= s.end);
-      if (idx < 0) idx = 0;
-      guide = { name: spans[idx].name, index: idx + 1, total: spans.length };
+      const start = input.selectionStart ?? 0;
+      const end = input.selectionEnd ?? start;
+      const selected = spans.findIndex((span) => span.start === start && span.end === end);
+      const nextField = spans.findIndex((span) => span.end > start);
+      const idx = selected >= 0 ? selected : Math.max(0, nextField);
+      const next = { name: spans[idx].name, index: idx + 1, total: spans.length, selected: selected >= 0 };
+      if (!force && guide && Object.keys(next).every((key) => guide[key] === next[key])) return;
+      guide = next;
       drawGuide();
     };
 
@@ -484,10 +482,9 @@ duomuApp.register(function* (shared) {
       let nextIdx = spans.findIndex((s) => s.start >= curEnd);
       if (nextIdx < 0) nextIdx = 0;
       const sp = spans[nextIdx];
-      guide = { name: sp.name, index: nextIdx + 1, total: spans.length };
-      drawGuide();
       input.focus({ preventScroll: true });
       input.setSelectionRange(sp.start, sp.end);
+      syncGuide(true);
       return true;
     };
 
@@ -541,12 +538,10 @@ duomuApp.register(function* (shared) {
       if (insertedIdx >= 0) {
         const first = allSpans[insertedIdx];
         input.setSelectionRange(first.start, first.end);
-        guide = { name: first.name, index: insertedIdx + 1, total: allSpans.length };
-        drawGuide();
+        syncGuide(true);
       } else {
-        guide = allSpans.length ? guide : null;
-        drawGuide();
         input.setSelectionRange(res.insertEnd, res.insertEnd);
+        syncGuide();
         (0, shared.toast)(tx("prompt.directToast", { title: duomuPromptLibrary.title(item) }));
       }
     };
@@ -566,6 +561,7 @@ duomuApp.register(function* (shared) {
       else if (!imeComposing) update();
       if (guide) syncGuide();
     });
+    input.addEventListener("select", () => syncGuide());
     input.addEventListener("click", () => {
       if (!imeComposing) update();
       if (guide) syncGuide();
@@ -659,14 +655,7 @@ duomuApp.register(function* (shared) {
       input,
       onLoaded() { if (typeof document !== "undefined" && document.activeElement === input) update(); },
       syncGuide(force = false) {
-        if (!guide && !force) return;
-        const spans = duomuPromptLibrary.fieldSpans(input.value);
-        if (!spans.length) { guide = null; drawGuide(); }
-        else {
-          const idx = guide ? Math.min(Math.max(0, guide.index - 1), spans.length - 1) : 0;
-          guide = { name: spans[idx].name, index: idx + 1, total: spans.length };
-          drawGuide();
-        }
+        if (guide || force) syncGuide(true);
       },
       reset: resetColon,
     });

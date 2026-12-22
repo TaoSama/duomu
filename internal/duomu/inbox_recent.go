@@ -115,19 +115,30 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 		s.applyRecentChat(c, recent.Chat)
 		s.backfillInboxIdentities(*c, stored, outs, recent.Messages)
 	}
-	if req.Lang == "" && c.Ext != larkBotID {
-		for _, m := range recent.Messages {
-			if m.ID == "" || m.ChatID != c.Chat {
-				continue
-			}
-			if m.View != nil && m.View.Kind == "recalled" {
-				view := *m.View
-				view.Original = nil // the recalled content stays with the extension
-				s.ext.store.updateMsgView(c.ID, m.ID, cmp.Or(m.Text, "撤回了一条消息"), &view)
-			} else if m.Updated && (m.View != nil || m.Text != "") {
-				s.ext.store.updateMsgView(c.ID, m.ID, m.Text, m.View)
+	canonical := recent.Messages
+	if req.Lang != "" {
+		s.syncRecentMessageViews(c, recent.Messages, false)
+		canonical = nil
+		if before == "" {
+			current := *c
+			s.repairInboxPreview(&current, recent.Messages, true)
+		}
+		// Preserve browser localization while syncing from the connector's
+		// source locale. Most history reads need no second request.
+		if needsSourceInboxRecent(*c, recent.Messages, before != "") {
+			sourceReq := req
+			sourceReq.Lang = ""
+			var source extproto.InboxRecentResult
+			if err := run.call(ctx, extproto.MInboxRecent, sourceReq, &source); err != nil {
+				log.Printf("ext %s: sync source inbox history: %v", c.Ext, err)
+			} else {
+				canonical = source.Messages
+				retainRecentRecalls(c.Chat, canonical, recent.Messages)
 			}
 		}
+	}
+	if c.Ext != larkBotID {
+		s.syncRecentMessageViews(c, canonical, true)
 	}
 	if before != "" {
 		// A legacy connector can ignore the cursor and return the newest page.
@@ -148,23 +159,96 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 		result.lark = recent.Lark
 	}
 	if req.Lang != "" {
-		// A browser's language must not overwrite previews, names, or views used
-		// by other browsers and by callers that use the connector's source locale.
 		result.localized = true
 		if recent.Chat != nil {
 			result.chatName = recent.Chat.Name
 		}
+		if len(canonical) > 0 {
+			current := *c
+			merged := mergeInboxRecent(current, slices.Clone(stored), canonical, outs, s.ext.footer())
+			s.syncRecentInboxList(&current, canonical, merged)
+		}
+	} else {
 		result.msgs = mergeInboxRecent(*c, stored, recent.Messages, outs, s.ext.footer())
+		s.syncRecentInboxList(c, canonical, result.msgs)
 		return result
 	}
-	s.repairInboxPreview(c, recent.Messages)
-	merged := mergeInboxRecent(*c, stored, recent.Messages, outs, s.ext.footer())
+	result.msgs = mergeInboxRecent(*c, stored, recent.Messages, outs, s.ext.footer())
+	return result
+}
+
+const inboxRecallText = "撤回了一条消息"
+
+func (s *Server) syncRecentMessageViews(c *InboxConv, messages []extproto.Message, canonical bool) {
+	for _, m := range messages {
+		if m.ID == "" || m.ChatID != c.Chat {
+			continue
+		}
+		if m.View != nil && m.View.Kind == "recalled" {
+			// Persist only the tombstone. The connector owns the original and
+			// formats the recalled message for the browser's locale.
+			s.ext.store.updateMsgView(c.ID, m.ID, inboxRecallText, &extproto.MessageView{Kind: "recalled"})
+		} else if canonical && m.Updated && (m.View != nil || m.Text != "") {
+			s.ext.store.updateMsgView(c.ID, m.ID, m.Text, m.View)
+		}
+	}
+}
+
+func needsSourceInboxRecent(c InboxConv, messages []extproto.Message, older bool) bool {
+	for _, m := range messages {
+		if m.ID == "" || m.ChatID != c.Chat {
+			continue
+		}
+		if m.Updated && (m.View == nil || m.View.Kind != "recalled") {
+			return true
+		}
+		if older {
+			continue
+		}
+		at := parseAt(m.At)
+		if at.After(c.LastAt) || at.Equal(c.LastAt) &&
+			(m.PreviewFallback != "" || legacyInboxPreview.MatchString(c.Preview) ||
+				c.LatestTopic == nil && latestTopicTarget(m.ID, m.LarkMessage) != nil) {
+			return true
+		}
+	}
+	return false
+}
+
+func retainRecentRecalls(chat string, source, localized []extproto.Message) {
+	// The source-locale window may be cached independently. A recall
+	// observed in the browser's window takes precedence over an old copy.
+	var recalled map[string]bool
+	for _, m := range localized {
+		if m.ID != "" && m.ChatID == chat && m.View != nil && m.View.Kind == "recalled" {
+			if recalled == nil {
+				recalled = make(map[string]bool)
+			}
+			recalled[m.ID] = true
+		}
+	}
+	for i := range source {
+		if m := &source[i]; m.ChatID == chat && recalled[m.ID] {
+			m.Text, m.Preview, m.View = inboxRecallText, inboxRecallText, &extproto.MessageView{Kind: "recalled"}
+		}
+	}
+}
+
+func (s *Server) syncRecentInboxList(c *InboxConv, messages []extproto.Message, merged []InboxMsg) {
+	s.repairInboxPreview(c, messages, false)
+	if len(merged) == 0 {
+		return
+	}
+	last := merged[len(merged)-1]
+	if c.Ext == larkxID && last.View != nil && last.View.Kind == "recalled" {
+		last.Text = inboxRecallText
+	}
+
 	// The chat app may have a message newer than the list shows (one that
 	// came while nothing passed it on): the list follows it.
-	if at, preview := latestLine(merged); !at.IsZero() && !at.Before(c.LastAt) {
+	if at, preview := latestLine([]InboxMsg{last}); !at.IsZero() && !at.Before(c.LastAt) {
 		var topic *inboxTopicTarget
 		if c.Ext == larkxID {
-			last := merged[len(merged)-1]
 			topic = latestTopicTarget(cmp.Or(last.SourceID, last.ID), last.LarkMessage)
 		}
 		// At the same timestamp, only repair topic metadata for the preview
@@ -176,8 +260,6 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 			}
 		}
 	}
-	result.msgs = merged
-	return result
 }
 
 func (s *Server) inboxEmojiURLs(c InboxConv, lark *extproto.LarkInbox) {
@@ -212,7 +294,7 @@ func latestLine(msgs []InboxMsg) (time.Time, string) {
 }
 
 // Refresh a stored preview when history has newer information about that message.
-func (s *Server) repairInboxPreview(c *InboxConv, messages []extproto.Message) {
+func (s *Server) repairInboxPreview(c *InboxConv, messages []extproto.Message, recallOnly bool) {
 	if c.Ext != larkxID {
 		return
 	}
@@ -228,6 +310,12 @@ func (s *Server) repairInboxPreview(c *InboxConv, messages []extproto.Message) {
 		recalled := latest && m.View != nil && m.View.Kind == "recalled"
 		latest = false
 		card := legacy && m.View != nil && (m.View.Kind == "card" || m.View.Kind == "calendar")
+		if recalled {
+			m.Preview = inboxRecallText
+		}
+		if recallOnly && !recalled {
+			continue
+		}
 		if m.Preview == "" || (!link && !card && !recalled) {
 			continue
 		}

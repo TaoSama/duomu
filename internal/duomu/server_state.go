@@ -46,6 +46,7 @@ type AgentView struct {
 	Machine         string              `json:"machine"`
 	Run             *[2]string          `json:"run,omitempty"` // model, effort: its latest reply's, else what Collie started it with
 	PendingSwitch   *pendingModelSwitch `json:"pending_switch,omitempty"`
+	SwitchFailure   *modelSwitchFailure `json:"switch_failure,omitempty"`
 	Context         *ctxUsage           `json:"context,omitempty"`
 	DoneSince       time.Time  `json:"done_since,omitzero"` // when the current unread "done" round finished
 	HumanAt         time.Time  `json:"human_at,omitzero"`   // the human's last message in it, else its start
@@ -169,9 +170,9 @@ func (s *Server) state(ctx context.Context) PaneState {
 			// order: RememberRunSwitch -> clearPendingSwitch) so state() can
 			// never publish a torn frame with old Run and nil PendingSwitch.
 			if v.Machine == "" {
-				v.PendingSwitch = s.pendingSwitch(local)
+				v.PendingSwitch, v.SwitchFailure = s.pendingSwitchState(local)
 			} else {
-				v.PendingSwitch = ps.PendingSwitch
+				v.PendingSwitch, v.SwitchFailure = ps.PendingSwitch, ps.SwitchFailure
 			}
 			v.Run = ps.Run // started or switched on that machine's own node
 			runAt := [2]time.Time{ps.RunModelAt, ps.RunEffortAt}

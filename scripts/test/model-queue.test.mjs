@@ -287,3 +287,26 @@ test("codex queued switch keeps new model chip stable, shows success toast, and 
   assert.equal(eSel.value, "low");
   assert.equal(toasts.length, toastCountBeforeFallback);
 });
+
+test("a rejected Claude effort switch shows its reason once and clears the queue", async () => {
+  const pane = {
+    pane_id: "w1:p2", name: "claude-1", kind: "claude", status: "working", is_agent: true,
+    machine: "", run: ["claude-sonnet-4-6", "medium"],
+  };
+  const { shared, els, toasts } = bootPaneChips(pane);
+  await shared.renderSessionChips(pane);
+  await shared.switchSession({ effort: "xhigh" });
+  const bar = els.get("#pane-model-queue-bar");
+  assert.equal(bar.hidden, false);
+
+  pane.status = "idle";
+  delete pane.pending_switch;
+  pane.switch_failure = { generation: 1, reason: "当前模型不提供这个思考强度" };
+  await shared.renderSessionChips(pane);
+  await shared.renderSessionChips(pane);
+
+  assert.equal(bar.hidden, true);
+  assert.deepEqual(toasts.filter((toast) => toast.tone === "attn"), [
+    { msg: "未能切换思考强度：当前模型不提供这个思考强度", tone: "attn" },
+  ]);
+});

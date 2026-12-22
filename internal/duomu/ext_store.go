@@ -462,6 +462,10 @@ func (st *extStore) updateMsgViewLocked(conv, id, text string, view *extproto.Me
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
 		return err
 	}
+	// A late history response must not restore an edited copy of a recalled message.
+	if m.View != nil && m.View.Kind == "recalled" && (view == nil || view.Kind != "recalled") {
+		return nil
+	}
 	if view != nil {
 		m.View = view
 	} else if text != "" && m.View != nil && m.View.Kind == "post" {

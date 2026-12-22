@@ -132,7 +132,7 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 		if recent.chatName != "" {
 			c.Name = recent.chatName
 		}
-		if at, preview := latestLine(msgs); at.After(c.LastAt) {
+		if at, preview := latestLine(msgs); !at.IsZero() && !at.Before(c.LastAt) {
 			c.LastAt, c.Preview = at, preview
 			last := msgs[len(msgs)-1]
 			c.LatestTopic = latestTopicTarget(cmp.Or(last.SourceID, last.ID), last.LarkMessage)

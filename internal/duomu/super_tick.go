@@ -301,7 +301,7 @@ func (sp *Super) tick(parent context.Context) {
 			}
 		}
 		if len(t.LarkMediaRefs) > 0 && len(t.Deliveries) == 0 {
-			if !paused && !t.At.IsZero() && now.Sub(t.At) >= larkMediaRetryWindow {
+			if !paused && t.larkMediaRetryExpired(now) {
 				if sp.failPendingLarkMediaLocked("", t) {
 					expiredMediaIDs = append(expiredMediaIDs, t.ID)
 				}

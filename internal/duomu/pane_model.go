@@ -53,11 +53,17 @@ type pendingSwitchEntry struct {
 	watching bool
 }
 
+type modelSwitchFailure struct {
+	Generation uint64 `json:"generation"`
+	Reason     string `json:"reason"`
+}
+
 type pendingSwitchStore struct {
 	mu       sync.Mutex
 	nextGen  uint64
 	by       map[string]*pendingSwitchEntry
 	applying map[string]chan struct{}
+	failures map[string]modelSwitchFailure
 }
 
 func clonePaneTarget(t *paneTarget) *paneTarget {
@@ -69,16 +75,24 @@ func clonePaneTarget(t *paneTarget) *paneTarget {
 }
 
 func (s *Server) pendingSwitch(id string) *pendingModelSwitch {
+	pending, _ := s.pendingSwitchState(id)
+	return pending
+}
+
+func (s *Server) pendingSwitchState(id string) (*pendingModelSwitch, *modelSwitchFailure) {
 	st := &s.pendingSwitches
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	e := st.by[id]
 	if e == nil {
-		return nil
+		if failure, ok := st.failures[id]; ok {
+			return nil, &failure
+		}
+		return nil, nil
 	}
 	cp := e.sw
 	cp.Expect = clonePaneTarget(e.sw.Expect)
-	return &cp
+	return &cp, nil
 }
 
 func (s *Server) setPendingSwitch(id string, sw pendingModelSwitch) (pendingModelSwitch, chan struct{}) {
@@ -87,6 +101,7 @@ func (s *Server) setPendingSwitch(id string, sw pendingModelSwitch) (pendingMode
 	if st.by == nil {
 		st.by = make(map[string]*pendingSwitchEntry)
 	}
+	delete(st.failures, id)
 	st.nextGen++
 	gen := st.nextGen
 	sw.Expect = clonePaneTarget(sw.Expect)
@@ -155,7 +170,12 @@ func (s *Server) clearPendingSwitch(id string) bool {
 	st.mu.Lock()
 	e := st.by[id]
 	if e == nil {
+		_, hadFailure := st.failures[id]
+		delete(st.failures, id)
 		st.mu.Unlock()
+		if hadFailure {
+			s.notifyPendingSwitchChanged()
+		}
 		return false
 	}
 	delete(st.by, id)
@@ -169,6 +189,10 @@ func (s *Server) clearPendingSwitch(id string) bool {
 }
 
 func (s *Server) clearPendingSwitchIfGen(id string, gen uint64) bool {
+	return s.finishPendingSwitch(id, gen, nil)
+}
+
+func (s *Server) finishPendingSwitch(id string, gen uint64, failure error) bool {
 	st := &s.pendingSwitches
 	st.mu.Lock()
 	e := st.by[id]
@@ -177,6 +201,17 @@ func (s *Server) clearPendingSwitchIfGen(id string, gen uint64) bool {
 		return false
 	}
 	delete(st.by, id)
+	if failure != nil && e.sw.Kind == "claude" {
+		if st.failures == nil {
+			st.failures = make(map[string]modelSwitchFailure)
+		}
+		reason := "请查看会话终端"
+		var he *HerdrError
+		if errors.As(failure, &he) {
+			reason = he.Message
+		}
+		st.failures[id] = modelSwitchFailure{Generation: gen, Reason: reason}
+	}
 	if e.watching {
 		e.watching = false
 		close(e.stop)
@@ -198,6 +233,11 @@ func (s *Server) prunePendingSwitches(alive map[string]bool) {
 				close(e.stop)
 			}
 			changed = true
+		}
+	}
+	for id := range st.failures {
+		if !alive[id] {
+			delete(st.failures, id)
 		}
 	}
 	st.mu.Unlock()
@@ -275,6 +315,11 @@ func (s *Server) paneSwitchReadiness(ctx context.Context, id, kind string) (stri
 
 func codexModelError(code, message string) error {
 	return &HerdrError{Code: code, Message: message}
+}
+
+func isDeferredModelSwitchError(err error) bool {
+	var he *HerdrError
+	return errors.As(err, &he) && (he.Code == "agent_blocked" || he.Code == "agent_busy")
 }
 
 func isTerminalModelSwitchError(err error) bool {
@@ -541,7 +586,7 @@ func (s *Server) executeModelSwitch(ctx context.Context, id, kind string, from, 
 			return nil, claudeEffortError("Claude 会话仅支持切换思考强度")
 		}
 		if _, busy := s.effortSwitches.LoadOrStore(id, struct{}{}); busy {
-			return nil, claudeEffortError("这个会话正在切换思考强度")
+			return nil, &HerdrError{Code: "agent_busy", Message: "这个会话正在切换思考强度"}
 		}
 		defer s.effortSwitches.Delete(id)
 		actual, err := s.herdr.switchClaudeEffort(ctx, id, to[1])
@@ -704,15 +749,14 @@ func (s *Server) watchPendingSwitch(id string, stopCh chan struct{}) {
 			}
 			if isTerminalModelSwitchError(err) {
 				log.Printf("pending model switch for %s failed: %v", id, err)
-				return s.clearPendingSwitchIfGen(id, gen)
+				return s.finishPendingSwitch(id, gen, err)
 			}
-			var he *HerdrError
-			if errors.As(err, &he) && (he.Code == "agent_blocked" || he.Code == "agent_busy") {
+			if isDeferredModelSwitchError(err) {
 				return false
 			}
 			retries++
 			if retries >= pendingSwitchMaxRetries {
-				return s.clearPendingSwitchIfGen(id, gen)
+				return s.finishPendingSwitch(id, gen, err)
 			}
 			return false
 		}()
@@ -782,7 +826,7 @@ func (s *Server) flushPendingSwitchBeforeSubmit(ctx context.Context, id string, 
 				s.clearPendingSwitchIfGen(id, gen)
 			} else if isTerminalModelSwitchError(err) {
 				log.Printf("flush pending model switch for %s: %v", id, err)
-				s.clearPendingSwitchIfGen(id, gen)
+				s.finishPendingSwitch(id, gen, err)
 			} else {
 				log.Printf("flush pending model switch for %s: %v", id, err)
 			}

@@ -126,6 +126,7 @@ duomuApp.register(function* (shared) {
   // change whatever the agent is doing.
   let sess = null, sessSeq = 0, sessBusy = false;
   const queuedNotes = new Map(); // pane_id → adapted effort note
+  const seenSwitchFailures = new Map();
   const seenPending = new Map(); // pane_id → { kind, model, effort, target }
 
   const txPane = (key, fallback, vars) => globalThis.DuomuI18n?.t(key, vars) ?? fallback.replace(/\{(\w+)\}/g, (_, k) => vars?.[k] ?? "");
@@ -170,6 +171,13 @@ duomuApp.register(function* (shared) {
     const run = v.run || w?.run || ["", ""];
     const ps = v.pending_switch || null;
     const prevPending = seenPending.get(v.pane_id);
+    const failure = v.switch_failure;
+    if (failure && !ps && seenSwitchFailures.get(v.pane_id) !== failure.generation) {
+      seenSwitchFailures.set(v.pane_id, failure.generation);
+      (0, shared.toast)(txPane("pane.queueFailed", "未能切换思考强度：{reason}", { reason: failure.reason }), "attn");
+    } else if (!failure) {
+      seenSwitchFailures.delete(v.pane_id);
+    }
     if (ps) {
       seenPending.set(v.pane_id, {
         kind: (0, shared.shortKind)(v.kind),
@@ -183,7 +191,7 @@ duomuApp.register(function* (shared) {
       const matched = prevPending.kind === "claude"
         ? (prevPending.effort && run[1] === prevPending.effort)
         : ((!prevPending.model || run[0] === prevPending.model) && (!prevPending.effort || run[1] === prevPending.effort));
-      if (matched && prevPending.target) {
+      if (!failure && matched && prevPending.target) {
         (0, shared.toast)(txPane("pane.queueApplied", "已切换至 {target}", { target: prevPending.target }));
       }
     }

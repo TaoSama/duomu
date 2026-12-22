@@ -76,6 +76,8 @@ type Super struct {
 	semanticSem               chan struct{}
 	semanticWg                sync.WaitGroup
 	selfMentionTakeovers      map[string]*selfMentionTakeover
+	mediaSlotsOnce            sync.Once
+	mediaSlots                chan struct{}
 	mediaFetchMu              sync.Mutex
 	mediaFetching             map[string]chan struct{}
 	mediaFetchRetry           map[string]mediaFetchBackoff

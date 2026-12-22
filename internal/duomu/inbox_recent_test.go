@@ -135,7 +135,7 @@ func TestInboxHistoryShowsRecalledMessage(t *testing.T) {
 	if got := mergeInboxRecent(c, sent, source, outs, ""); len(got) != 1 || got[0].Text != recalled {
 		t.Fatalf("detail messages = %+v", got)
 	}
-	sp.s.repairInboxPreview(&c, source)
+	sp.s.repairInboxPreview(&c, source, false)
 	if got, _ := h.store.conv(c.ID); got.Preview != "小林: "+recalled || got.Unread != c.Unread || !got.LastAt.Equal(at) {
 		t.Fatalf("list preview=%q, at=%v, unread=%d", got.Preview, got.LastAt, got.Unread)
 	}

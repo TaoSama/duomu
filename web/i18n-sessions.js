@@ -427,6 +427,7 @@
     "pane.queueToast": ["已排队：下轮自动切换至 {target}", "Queued: switches to {target} on next turn"],
     "pane.queueCleared": ["已恢复当前配置，无需排队", "Back to current setting — queue cleared"],
     "pane.queueCancelled": ["已取消下轮切换", "Cancelled queued switch"],
+    "pane.queueFailed": ["未能切换思考强度：{reason}", "Could not switch effort: {reason}"],
     "pane.queueApplied": ["已切换至 {target}", "Switched to {target}"],
     "pane.termLoadFailed": ["终端组件加载失败", "Failed to load terminal component"],
     "pane.reconnecting": ["重连中", "Reconnecting"],
