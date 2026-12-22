@@ -604,3 +604,143 @@ test("share card respects 10s Mermaid script timeout cap without waiting for sta
     await page.context().close();
   }
 });
+
+test("R2 P1 #1-3: invalid Mermaid cleans up offscreen iframe, 380px 18-col edit preview avoids cross-column clip, and escaped/multiline details keep tables intact", { skip: !playwrightPath }, async () => {
+  const cols = Array.from({ length: 18 }, (_, i) => `WWWW ${i + 1}`);
+  const row = cols.map((_, i) => `Val${i + 1}`);
+  const r2Messages = [
+    {
+      id: "e920", role: "collie", topic: "无效图表清理", at: "2026-12-23T00:15:00Z", thread: "chat:main",
+      text: "```mermaid\nflowchart LR\n  A --> --> broken[\n```",
+    },
+    {
+      id: "e921", role: "collie", topic: "窄卡宽表与折叠边界", at: "2026-12-23T00:16:00Z", thread: "chat:main",
+      text: [
+        "<details>",
+        "<summary>18列与转义边界</summary>",
+        "",
+        "反斜杠转义 \\</details>",
+        "",
+        "跨行 `片段开始",
+        "</details>",
+        "片段结束` 正文。",
+        "",
+        "<details>",
+        "<summary>内层</summary>",
+        "内层项",
+        "</details> 紧随说明",
+        "",
+        `| ${cols.join(" | ")} |`,
+        `| ${cols.map(() => "---").join(" | ")} |`,
+        `| ${row.join(" | ")} |`,
+        "",
+        "</details>",
+      ].join("\n"),
+    },
+  ];
+  const page = await browser.newPage({
+    viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, locale: "zh-CN", timezoneId: "UTC",
+  });
+  try {
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.addInitScript(() => {
+      if (window !== window.top) return;
+      localStorage.setItem("duomu.lang", JSON.stringify("zh"));
+      localStorage.setItem("duomu.theme", JSON.stringify("light"));
+    });
+    await page.route("**/demo.js", async (route) => {
+      const response = await route.fetch();
+      const marker = "  // ?auto-pick adds";
+      const source = await response.text();
+      await route.fulfill({ response, body: source.replace(marker, `  entries.push(...${JSON.stringify(r2Messages)});\n${marker}`) });
+    });
+    await page.goto(address);
+
+    // P1 #1: invalid Mermaid syntax must dispose its offscreen iframe immediately on failed render (not lingering open).
+    const badMsg = page.locator('.msg[data-id="e920"]');
+    await badMsg.waitFor();
+    await badMsg.evaluate((el) => {
+      for (const frame of el.querySelectorAll("iframe.rich-diagram")) frame.remove();
+    });
+    await badMsg.locator(".share-card-btn").evaluate((el) => el.click());
+    const dialog = page.locator("#share-card-modal[open]");
+    await dialog.waitFor();
+    await page.waitForFunction(() => {
+      const dl = document.querySelector("#sc-download-btn");
+      return dl && !dl.disabled;
+    }, { timeout: 15000 });
+    assert.equal(await page.locator('iframe[aria-hidden="true"]').count(), 0, "invalid Mermaid must immediately dispose its offscreen iframe after failure");
+    await dialog.locator("#sc-modal-close").click();
+    await dialog.waitFor({ state: "hidden" });
+
+    // P1 #2 & #3: 380px trim/edit preview splits 18-col table without cross-column overflow or right-edge clip, and escaped/multiline details keep table inside outer details.
+    const edgeMsg = page.locator('.msg[data-id="e921"]');
+    await edgeMsg.waitFor();
+    await edgeMsg.locator(".share-card-btn").evaluate((el) => el.click());
+    await dialog.waitFor();
+    await dialog.locator('[data-sc-ctx="reply-only"]').click();
+    await dialog.locator("#sc-width-slider").evaluate((el) => {
+      el.value = "380";
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await dialog.locator('[data-sc-mode="trim"]').click();
+    await page.waitForFunction(() => (
+      window.duomuShareCard?._test?.state?.cardWidth === 380
+      && !document.querySelector("#sc-live-card")?.hidden
+    ), { timeout: 5000 });
+
+    const domAudit = await dialog.locator("#sc-live-card").evaluate((card) => {
+      const T = window.duomuShareCard._test;
+      const model = T.buildRenderModel(T.state.bundle, T.state);
+      const targetMsg = model.messages.find((m) => m.id === "e921");
+      const topTables = (targetMsg?.blocks || []).filter((b) => b.type === "table").length;
+      const outerDetails = (targetMsg?.blocks || []).find((b) => b.type === "details");
+      const innerDetails = (outerDetails?.blocks || []).find((b) => b.type === "details");
+      const tables = Array.from(card.querySelectorAll(".sc-details .sc-table"));
+      const ths = Array.from(card.querySelectorAll(".sc-details .sc-table th"));
+      const cardRect = card.getBoundingClientRect();
+      let overflowingHeaders = 0;
+      let clippedHeaders = 0;
+      for (const th of ths) {
+        if (th.scrollWidth > th.clientWidth + 1) overflowingHeaders++;
+        if (th.getBoundingClientRect().right > cardRect.right + 1) clippedHeaders++;
+      }
+      return {
+        topTables,
+        outerHasTable: Boolean(outerDetails?.blocks?.some((b) => b.type === "table")),
+        innerHasTable: Boolean(innerDetails?.blocks?.some((b) => b.type === "table")),
+        bandCount: tables.length,
+        headerCount: ths.length,
+        overflowingHeaders,
+        clippedHeaders,
+      };
+    });
+    assert.equal(domAudit.topTables, 0, "escaped \\</details> and multiline code span must not leak table to top level");
+    assert.equal(domAudit.outerHasTable, true, "18-col table must remain inside outer details");
+    assert.equal(domAudit.innerHasTable, false, "outer table must not be swallowed into inner details");
+    assert.ok(domAudit.bandCount >= 2, `380px trim DOM must split 18-col table into multiple bands (got ${domAudit.bandCount})`);
+    assert.equal(domAudit.headerCount, 18);
+    assert.equal(domAudit.overflowingHeaders, 0, "no table header may overflow its column cell in 380px edit preview");
+    assert.equal(domAudit.clippedHeaders, 0, "no table header may be clipped beyond the 380px card edge");
+
+    // Also check narrow 390px mobile viewport in edit preview
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(150);
+    const mobileAudit = await dialog.locator("#sc-live-card").evaluate((card) => {
+      const ths = Array.from(card.querySelectorAll(".sc-details .sc-table th"));
+      return {
+        overflowingHeaders: ths.filter((th) => th.scrollWidth > th.clientWidth + 1).length,
+        modalOverflow: document.querySelector("#share-card-modal").scrollWidth > document.querySelector("#share-card-modal").clientWidth + 1,
+      };
+    });
+    assert.equal(mobileAudit.overflowingHeaders, 0, "mobile 390px edit preview must have zero overflowing table headers");
+    assert.equal(mobileAudit.modalOverflow, false, "mobile 390px dialog must have zero horizontal overflow");
+
+    await dialog.locator("#sc-modal-close").click();
+    await dialog.waitFor({ state: "hidden" });
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.context().close();
+  }
+});

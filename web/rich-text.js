@@ -388,37 +388,51 @@
         "--diagram-scheme": document.documentElement.dataset.theme === "dark" ? "dark" : "light",
         ...(customPalette || {}),
       };
-      const svg = await new Promise((resolve, reject) => {
-        let settled = false;
-        const finish = (err, value) => {
-          if (settled) return;
-          settled = true;
-          window.removeEventListener("message", receive);
-          signal?.removeEventListener?.("abort", onAbort);
-          offscreenCancels.delete(onDispose);
-          if (err) reject(err);
-          else resolve(value);
-        };
-        const receive = (event) => {
-          if (event.source !== content || event.origin !== "null" || event.data?.type !== "duomu-diagram-svg" || event.data?.id !== id) return;
-          if (typeof event.data.svg === "string" && event.data.svg) finish(null, event.data.svg);
-          else finish(new Error(tx("rich.diagramFail", "无法渲染图表")));
-        };
-        const onAbort = () => {
-          if (offscreenDiagram?.frame === frame) {
-            offscreenDiagram = null;
-            frame.remove();
+      let succeeded = false;
+      try {
+        const svg = await new Promise((resolve, reject) => {
+          let settled = false;
+          const finish = (err, value) => {
+            if (settled) return;
+            settled = true;
+            window.removeEventListener("message", receive);
+            signal?.removeEventListener?.("abort", onAbort);
+            offscreenCancels.delete(onDispose);
+            if (err) reject(err);
+            else resolve(value);
+          };
+          const receive = (event) => {
+            if (event.source !== content || event.origin !== "null" || event.data?.type !== "duomu-diagram-svg" || event.data?.id !== id) return;
+            if (typeof event.data.svg === "string" && event.data.svg) finish(null, event.data.svg);
+            else finish(new Error(tx("rich.diagramFail", "无法渲染图表")));
+          };
+          const onAbort = () => {
+            if (offscreenDiagram?.frame === frame) {
+              offscreenDiagram = null;
+              frame.remove();
+            }
+            finish(signal.reason || new Error("Aborted"));
+          };
+          const onDispose = () => finish(new Error("Disposed"));
+          window.addEventListener("message", receive);
+          signal?.addEventListener?.("abort", onAbort, { once: true });
+          offscreenCancels.add(onDispose);
+          try {
+            content.postMessage({ type: "duomu-diagram-render-export", id, source, palette: colors, narrow: !!narrow }, "*");
+          } catch (error) {
+            finish(error);
           }
-          finish(signal.reason || new Error("Aborted"));
-        };
-        const onDispose = () => finish(new Error("Disposed"));
-        window.addEventListener("message", receive);
-        signal?.addEventListener?.("abort", onAbort, { once: true });
-        offscreenCancels.add(onDispose);
-        content.postMessage({ type: "duomu-diagram-render-export", id, source, palette: colors, narrow: !!narrow }, "*");
-      });
-      if (!signal?.aborted) scheduleDiagramRendererCleanup();
-      return svg;
+        });
+        succeeded = true;
+        return svg;
+      } finally {
+        if (!succeeded || signal?.aborted) {
+          if (offscreenDiagram?.frame === frame) disposeDiagramRenderer();
+          else frame.remove();
+        } else if (offscreenDiagram?.frame?.isConnected) {
+          scheduleDiagramRendererCleanup();
+        }
+      }
     };
     const turn = prev.then(() => (signal?.aborted ? Promise.reject(signal.reason || new Error("Aborted")) : run()));
     offscreenDiagramQueue = turn.catch(() => {});

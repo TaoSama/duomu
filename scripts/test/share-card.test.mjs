@@ -1619,3 +1619,124 @@ test("P1 #5: table-only callout inside details parses plain GFM separator withou
   assert.doesNotMatch(drawn, /\|\s*---\s*\|/);
   assert.match(drawn, /表格说明/);
 });
+
+test("R2 P1 #2: wide 18-column table DOM edit preview shares column bands with Canvas and preserves row trim/redact ids", () => {
+  const { T } = loadShareCard({ lang: "zh", skin: "default", theme: "light" });
+  const cols = Array.from({ length: 18 }, (_, i) => `WWWW ${i + 1}`);
+  const sep = cols.map(() => "---");
+  const row1 = cols.map((_, i) => `V1-${i + 1}`);
+  const row2 = cols.map((_, i) => `V2-${i + 1}`);
+  const entry = {
+    id: "e-dom-wide-18",
+    role: "collie",
+    at: "2026-12-23T00:15:00Z",
+    text: [
+      `| ${cols.join(" | ")} |`,
+      `| ${sep.join(" | ")} |`,
+      `| ${row1.join(" | ")} |`,
+      `| ${row2.join(" | ")} |`,
+    ].join("\n"),
+  };
+  const bundle = T.resolveContextBundle({ target: entry, entries: [entry], topic: "宽表编辑" });
+  const base = T.buildRenderModel(bundle, { contextMode: "reply-only", cardWidth: 380, sanitize: false });
+  const table = base.messages[0].blocks.find((b) => b.type === "table");
+  const pal = T.resolvePalette({ skin: "default", theme: "light", isDark: false });
+
+  const model = T.buildRenderModel(bundle, {
+    contextMode: "reply-only",
+    cardWidth: 380,
+    editMode: "trim",
+    includeDeleted: true,
+    deletedIds: new Set([table.rows[0].rid]),
+    redactedIds: new Set([table.rows[1].rid]),
+    sanitize: false,
+  });
+  const html = T.buildDomCardHtml(model, pal);
+  const tableMatches = html.match(/<table class="sc-table">/g) || [];
+  assert.ok(tableMatches.length >= 2, "DOM edit preview must split 18-column table at 380px into multiple bands");
+  assert.match(html, /class="sc-table-bands"/);
+  assert.equal((html.match(new RegExp(`data-restore-id="${table.rows[0].rid}"`, "g")) || []).length, 1, "deleted row should show a single restore stub across bands");
+  assert.equal((html.match(new RegExp(`data-rid="${table.rows[1].rid}"`, "g")) || []).length, tableMatches.length, "live row keeps the same rid across all bands for synchronized trim/redact");
+});
+
+test("R2 P1 #3: escaped closing tag, multi-line inline code span, and nested closing tag with trailing text keep details boundaries intact", () => {
+  const { T } = loadShareCard({ lang: "zh", skin: "default", theme: "light" });
+
+  // Case 1: backslash-escaped \</details> at end of line
+  const escapedEntry = {
+    id: "e-esc-det",
+    role: "collie",
+    at: "2026-12-23T00:15:00Z",
+    text: [
+      "<details>",
+      "<summary>转义标签</summary>",
+      "",
+      "说明末尾写 \\</details>",
+      "",
+      "| A | B |",
+      "| --- | --- |",
+      "| 1 | 2 |",
+      "",
+      "</details>",
+    ].join("\n"),
+  };
+  const escBlocks = T.parseMessageBlocks(escapedEntry, "m-esc");
+  assert.equal(escBlocks.length, 1, "escaped \\</details> must not prematurely close details");
+  assert.equal(escBlocks[0].type, "details");
+  assert.equal(escBlocks[0].blocks.some((b) => b.type === "table"), true, "table after escaped \\</details> must stay inside details");
+
+  // Case 2: multi-line backtick inline code span containing a standalone </details> line
+  const multilineCodeEntry = {
+    id: "e-ml-code-det",
+    role: "collie",
+    at: "2026-12-23T00:15:00Z",
+    text: [
+      "<details>",
+      "<summary>跨行行内代码</summary>",
+      "",
+      "示例 `第一行",
+      "</details>",
+      "第三行` 结束。",
+      "",
+      "| A | B |",
+      "| --- | --- |",
+      "| 1 | 2 |",
+      "",
+      "</details>",
+    ].join("\n"),
+  };
+  const mlBlocks = T.parseMessageBlocks(multilineCodeEntry, "m-ml");
+  assert.equal(mlBlocks.length, 1, "standalone </details> inside multi-line inline code span must not close details");
+  assert.equal(mlBlocks[0].type, "details");
+  assert.equal(mlBlocks[0].blocks.some((b) => b.type === "table"), true, "table after multi-line code span must stay inside details");
+
+  // Case 3: nested details closing tag followed by trailing prose on the same line must keep subsequent table in outer details (not swallowed into inner details)
+  const nestedTrailingEntry = {
+    id: "e-nested-trail-det",
+    role: "collie",
+    at: "2026-12-23T00:15:00Z",
+    text: [
+      "<details>",
+      "<summary>外层折叠</summary>",
+      "",
+      "<details>",
+      "<summary>内层折叠</summary>",
+      "内层正文",
+      "</details> 同一行后续说明",
+      "",
+      "| 列1 | 列2 |",
+      "| --- | --- |",
+      "| 甲 | 乙 |",
+      "",
+      "</details>",
+    ].join("\n"),
+  };
+  const ntBlocks = T.parseMessageBlocks(nestedTrailingEntry, "m-nt");
+  assert.equal(ntBlocks.length, 1, "outer details must remain a single top-level block");
+  const outerChildren = ntBlocks[0].blocks;
+  const innerDetails = outerChildren.find((b) => b.type === "details");
+  assert.ok(innerDetails, "inner details must be parsed");
+  assert.equal(innerDetails.blocks.some((b) => b.type === "table"), false, "outer table must NOT be swallowed into inner details");
+  assert.equal(outerChildren.some((b) => b.type === "table"), true, "table after nested </details> + trailing text must remain in outer details");
+  assert.equal(outerChildren.some((b) => b.type === "paragraph" && /同一行后续说明/.test(b.text)), true, "trailing prose after inner </details> must remain in outer details");
+});

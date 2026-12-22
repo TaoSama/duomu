@@ -755,43 +755,133 @@
     return false;
   }
 
-  function stripInlineCodeSpans(str) {
-    let out = "";
-    let i = 0;
-    while (i < str.length) {
-      if (str[i] === "\\") {
-        out += str.slice(i, i + 2);
-        i += 2;
+  const ASCII_PUNCT = /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/;
+
+  function findMatchingTicksInParagraph(lines, startLine, startCol, tickLen) {
+    for (let li = startLine; li < lines.length; li++) {
+      const s = lines[li];
+      if (li > startLine) {
+        if (!s.trim() || matchFenceOpen(s)) return null;
+      }
+      let k = li === startLine ? startCol : 0;
+      while (k < s.length) {
+        if (s[k] === "`") {
+          let m = k;
+          while (m < s.length && s[m] === "`") m++;
+          if (m - k === tickLen) return { line: li, endCol: m };
+          k = m;
+        } else {
+          k++;
+        }
+      }
+    }
+    return null;
+  }
+
+  function scanDetailsBlock(lines, startIdx) {
+    let tagDepth = 0;
+    let fenceClose = null;
+    let openCodeUntil = null;
+    const tagRe = /<details(?:\s+[^>]*)?>|<\/details>/gi;
+    const closeTagRe = /<\/details>/gi;
+
+    for (let j = startIdx; j < lines.length; j++) {
+      const str = lines[j];
+      if (fenceClose) {
+        if (fenceClose.test(str)) fenceClose = null;
         continue;
       }
-      if (str[i] === "`") {
-        let j = i;
-        while (j < str.length && str[j] === "`") j++;
-        const tickLen = j - i;
-        let k = j;
-        let found = -1;
-        while (k < str.length) {
-          if (str[k] === "`") {
-            let m = k;
-            while (m < str.length && str[m] === "`") m++;
-            if (m - k === tickLen) { found = m; break; }
-            k = m;
-          } else {
-            k++;
-          }
-        }
-        if (found !== -1) {
-          out += " ";
-          i = found;
+      let scanStart = 0;
+      if (openCodeUntil) {
+        if (j < openCodeUntil.line) continue;
+        scanStart = openCodeUntil.endCol;
+        openCodeUntil = null;
+      } else if (j > startIdx) {
+        const fmInner = matchFenceOpen(str);
+        if (fmInner) {
+          fenceClose = new RegExp(`^ {0,3}${fmInner[2][0]}{${fmInner[2].length},}[ \\t]*$`);
           continue;
         }
-        out += str.slice(i, j);
-        i = j;
+        if (/^\s*>/.test(str)) continue;
+      }
+
+      // Build an equal-length masked string with backslash-escaped punctuation
+      // and single/multi-line backtick code spans replaced by spaces.
+      let masked = scanStart > 0 ? " ".repeat(scanStart) : "";
+      let i = scanStart;
+      while (i < str.length) {
+        if (str[i] === "\\" && i + 1 < str.length && ASCII_PUNCT.test(str[i + 1])) {
+          masked += "  ";
+          i += 2;
+          continue;
+        }
+        if (str[i] === "`") {
+          let endTicks = i;
+          while (endTicks < str.length && str[endTicks] === "`") endTicks++;
+          const tickLen = endTicks - i;
+          const match = findMatchingTicksInParagraph(lines, j, endTicks, tickLen);
+          if (match) {
+            if (match.line === j) {
+              masked += " ".repeat(match.endCol - i);
+              i = match.endCol;
+              continue;
+            }
+            masked += " ".repeat(str.length - i);
+            openCodeUntil = match;
+            break;
+          }
+          masked += str.slice(i, endTicks);
+          i = endTicks;
+          continue;
+        }
+        masked += str[i++];
+      }
+
+      if (scanStart === 0 && /^ {0,3}<details(?:\s+[^>]*)?>/i.test(masked)) {
+        tagRe.lastIndex = 0;
+        let m;
+        while ((m = tagRe.exec(masked)) !== null) {
+          if (m[0][1] === "/") {
+            tagDepth = Math.max(0, tagDepth - 1);
+            if (tagDepth === 0) {
+              return { endLine: j, closed: true, closeStart: m.index, closeEnd: m.index + m[0].length };
+            }
+          } else {
+            tagDepth++;
+          }
+        }
         continue;
       }
-      out += str[i++];
+
+      let leadEnd = 0;
+      const leadClose = masked.match(/^\s*(?:<\/details>\s*)+/i);
+      if (leadClose) {
+        leadEnd = leadClose[0].length;
+        closeTagRe.lastIndex = 0;
+        let cm;
+        while ((cm = closeTagRe.exec(leadClose[0])) !== null) {
+          tagDepth = Math.max(0, tagDepth - 1);
+          if (tagDepth === 0) {
+            return { endLine: j, closed: true, closeStart: cm.index, closeEnd: cm.index + cm[0].length };
+          }
+        }
+      }
+
+      const rest = masked.slice(leadEnd);
+      const trailClose = rest.match(/(?:<\/details>\s*)+$/i);
+      if (trailClose) {
+        const base = leadEnd + trailClose.index;
+        closeTagRe.lastIndex = 0;
+        let cm;
+        while ((cm = closeTagRe.exec(trailClose[0])) !== null) {
+          tagDepth = Math.max(0, tagDepth - 1);
+          if (tagDepth === 0) {
+            return { endLine: j, closed: true, closeStart: base + cm.index, closeEnd: base + cm.index + cm[0].length };
+          }
+        }
+      }
     }
-    return out;
+    return { endLine: lines.length - 1, closed: false, closeStart: -1, closeEnd: -1 };
   }
 
   function parseBlockLines(lines, msgPrefix, opts = {}) {
@@ -802,11 +892,12 @@
     const mediaSeq = opts._mediaSeq || { mermaid: 0, svg: 0, html: 0 };
     const nestedMediaSeq = opts._nestedMediaSeq || { mermaid: 0, svg: 0, html: 0 };
     const blocks = [];
+    let workLines = lines;
     let bi = 0;
     let i = 0;
 
-    while (i < lines.length) {
-      const line = lines[i];
+    while (i < workLines.length) {
+      const line = workLines[i];
       if (!line.trim()) { i++; continue; }
 
       // Fenced blocks: kpi, timeline, mermaid, svg, html card/preview, code
@@ -820,11 +911,11 @@
         const indentRe = indent ? new RegExp(`^ {1,${indent.length}}`) : null;
         const codeLines = [];
         i++;
-        while (i < lines.length && !closeRe.test(lines[i])) {
-          codeLines.push(indentRe ? lines[i].replace(indentRe, "") : lines[i]);
+        while (i < workLines.length && !closeRe.test(workLines[i])) {
+          codeLines.push(indentRe ? workLines[i].replace(indentRe, "") : workLines[i]);
           i++;
         }
-        if (i < lines.length) i++;
+        if (i < workLines.length) i++;
         const rawCode = codeLines.join("\n");
         const tokens = info ? info.split(/\s+/) : [];
         let tag = (tokens[0] || "").toLowerCase().replace(/^language-/, "");
@@ -902,14 +993,14 @@
         let j = i + 1;
         const inner = [trimmed.slice(2)];
         let found = false;
-        while (j < lines.length) {
-          const rt = lines[j].trimEnd();
+        while (j < workLines.length) {
+          const rt = workLines[j].trimEnd();
           if (rt.endsWith(closeTok)) {
             inner.push(rt.slice(0, -2));
             found = true;
             break;
           }
-          inner.push(lines[j]);
+          inner.push(workLines[j]);
           j++;
         }
         if (found) {
@@ -922,38 +1013,19 @@
         }
       }
 
-      // <details> block (supports nested <details> and full block-level Markdown body)
+      // <details> block (supports nested <details>, escaped tags, multi-line inline code, and full block-level Markdown body)
       if (/^ {0,3}<details(?:\s+[^>]*)?>/i.test(line)) {
-        const rawLines = [line];
-        let j = i;
-        let tagDepth = 0;
-        let fenceClose = null;
-        const scanDetailsLine = (str) => {
-          if (fenceClose) {
-            if (fenceClose.test(str)) fenceClose = null;
-            return;
-          }
-          const fmInner = matchFenceOpen(str);
-          if (fmInner) {
-            fenceClose = new RegExp(`^ {0,3}${fmInner[2][0]}{${fmInner[2].length},}[ \\t]*$`);
-            return;
-          }
-          if (/^ {0,3}<details(?:\s+[^>]*)?>/i.test(str)) tagDepth++;
-          const stripped = stripInlineCodeSpans(str);
-          const trailingClose = stripped.match(/(?:<\/details>\s*)+$/i);
-          if (trailingClose) {
-            tagDepth = Math.max(0, tagDepth - (trailingClose[0].match(/<\/details>/gi) || []).length);
-          }
-        };
-        scanDetailsLine(line);
-        while (tagDepth > 0 && j + 1 < lines.length) {
-          j++;
-          rawLines.push(lines[j]);
-          scanDetailsLine(lines[j]);
+        const scanned = scanDetailsBlock(workLines, i);
+        const j = scanned.endLine;
+        const rawLines = workLines.slice(i, j + 1);
+        let trailing = "";
+        if (scanned.closed && scanned.closeStart >= 0) {
+          const lastRaw = rawLines[rawLines.length - 1];
+          rawLines[rawLines.length - 1] = lastRaw.slice(0, scanned.closeStart);
+          trailing = lastRaw.slice(scanned.closeEnd).trim();
         }
         const joined = rawLines.join("\n");
-        let inner = joined.replace(/^ {0,3}<details(?:\s+[^>]*)?>/i, "");
-        if (tagDepth === 0) inner = inner.replace(/<\/details>\s*$/i, "");
+        const inner = joined.replace(/^ {0,3}<details(?:\s+[^>]*)?>/i, "");
         // Only consume a leading direct <summary> for this <details>, preserving any nested <details><summary>.
         const sumM = inner.match(/^\s*<summary(?:\s+[^>]*)?>([\s\S]*?)<\/summary>/i);
         const title = sumM ? sumM[1].trim() : tx("rich.details", "详情");
@@ -965,7 +1037,13 @@
           })
           : [];
         blocks.push({ type: "details", rid, title, body, blocks: children });
-        i = j + 1;
+        if (trailing) {
+          if (workLines === lines) workLines = lines.slice();
+          workLines[j] = trailing;
+          i = j;
+        } else {
+          i = j + 1;
+        }
         continue;
       }
 
@@ -1005,15 +1083,15 @@
       }
 
       // GFM Pipe Table
-      if (line.includes("|") && i + 1 < lines.length && isTableSepLine(lines[i + 1])) {
+      if (line.includes("|") && i + 1 < workLines.length && isTableSepLine(workLines[i + 1])) {
         const rid = `${msgPrefix}-b${bi++}`;
         const headers = window.duomuMarkdown.tableCells(line);
-        const separators = window.duomuMarkdown.tableCells(lines[i + 1]);
+        const separators = window.duomuMarkdown.tableCells(workLines[i + 1]);
         i += 2;
         const rows = [];
         let ri = 0;
-        while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
-          const cells = window.duomuMarkdown.tableCells(lines[i]);
+        while (i < workLines.length && workLines[i].trim() && workLines[i].includes("|")) {
+          const cells = window.duomuMarkdown.tableCells(workLines[i]);
           if (cells.length) rows.push({ rid: `${rid}-r${ri++}`, cells });
           i++;
         }
@@ -1026,8 +1104,8 @@
       // Callout & Blockquote
       if (/^\s*>/.test(line)) {
         const qLines = [];
-        while (i < lines.length && /^\s*>/.test(lines[i])) {
-          qLines.push(lines[i].replace(/^\s*>\s?/, ""));
+        while (i < workLines.length && /^\s*>/.test(workLines[i])) {
+          qLines.push(workLines[i].replace(/^\s*>\s?/, ""));
           i++;
         }
         const first = qLines[0] || "";
@@ -1063,7 +1141,7 @@
 
       if (listMarker.test(line)) {
         const rid = msgPrefix + "-b" + bi++;
-        const { items, end } = parseList(lines, i, rid);
+        const { items, end } = parseList(workLines, i, rid);
         blocks.push({ type: "list", rid, items });
         i = end;
         continue;
@@ -1072,12 +1150,12 @@
       // Paragraph
       const pLines = [line.trimStart()];
       i++;
-      while (i < lines.length) {
-        const nxt = lines[i];
+      while (i < workLines.length) {
+        const nxt = workLines[i];
         if (!nxt.trim()) break;
         if (matchFenceOpen(nxt)) break;
         if (listMarker.test(nxt) || horizontalRule.test(nxt) || /^\s*(?:#{1,4}\s+|>|\$\$|\\\[|<details\b)/i.test(nxt)) break;
-        if (nxt.includes("|") && i + 1 < lines.length && isTableSepLine(lines[i + 1])) break;
+        if (nxt.includes("|") && i + 1 < workLines.length && isTableSepLine(workLines[i + 1])) break;
         if (/^\s*(?:\[image:[^\]]+\]\s*)+$/.test(nxt)) break;
         pLines.push(nxt.trimStart());
         i++;
@@ -1657,6 +1735,9 @@
     const del = model.deletedIds || new Set();
     const trim = model.editMode === "trim";
     const nested = !!opts.nested;
+    const curW = Number.isFinite(opts.width) && opts.width > 0
+      ? opts.width
+      : Math.max(100, normalizeCardWidth(model.cardWidth) - CARD_PAD_X * 2);
     if (!nested && blk.rid && del.has(blk.rid)) {
       const summary = san && blk.type === "image" ? tx("shareCard.imageLabel", "图片") : blockSummary(blk);
       return trim ? removedStubHtml(blk.rid, summary, san) : "";
@@ -1703,8 +1784,9 @@
     if (blk.type === "callout") {
       const [k, zh] = CALLOUT_LABELS[blk.toneKey] || CALLOUT_LABELS.NOTE;
       const heading = blk.title ? renderInlineHtml(blk.title, san) : esc(tx(k, zh));
+      const childW = Math.max(100, curW - 28);
       const bodyHtml = Array.isArray(blk.blocks) && blk.blocks.length
-        ? blk.blocks.map((child) => buildDomBlockHtml(child, model, mediaMap, { nested: true })).join("")
+        ? blk.blocks.map((child) => buildDomBlockHtml(child, model, mediaMap, { nested: true, width: childW })).join("")
         : (blk.text ? renderInlineHtml(blk.text, san) : "");
       return `<aside class="${rCls(blk.rid, "sc-callout")}" data-tone="${esc(blk.tone)}" ${rAttr(blk.rid)}>
         <div class="sc-callout-title">${heading}</div>
@@ -1729,22 +1811,34 @@
       }).join("") + '</ul>';
     }
     if (blk.type === "table") {
-      const cell = (tag, text, ci) => '<' + tag + (tag === "th" ? ' scope="col"' : "")
-        + ' style="text-align:' + blk.align[ci] + '">' + text + '</' + tag + '>';
-      const head = blk.align.map((_, ci) => cell("th", renderInlineHtml(blk.headers[ci], san), ci)).join("");
-      const rows = blk.rows.map((r) => {
-        if (!nested && del.has(r.rid)) {
-          if (!trim) return "";
-          const summary = r.cells.map((value, ci) => shouldMaskTableCell(blk, r, ci, san) ? "•••" : value).join(" · ");
-          return '<tr class="sc-removed-cell"><td colspan="' + blk.align.length
-            + '">' + removedStubHtml(r.rid, summary, san) + '</td></tr>';
-        }
-        const cells = blk.align.map((_, ci) => cell("td", shouldMaskTableCell(blk, r, ci, san)
-          ? '<span class="sc-sens-mask" aria-label="masked">•••</span>' : renderInlineHtml(r.cells[ci], san), ci)).join("");
-        return '<tr class="' + rCls(r.rid) + '" ' + rAttr(r.rid) + '>' + cells + '</tr>';
-      }).join("");
-      return '<div class="sc-table-wrap"><table class="sc-table"><thead><tr>' + head
-        + '</tr></thead><tbody>' + rows + '</tbody></table></div>';
+      const slices = tableColumnSlices(blk.align.length, curW);
+      const renderSlice = ({ start, end }, sliceIndex) => {
+        const sliceCount = end - start;
+        const cell = (tag, text, ci) => '<' + tag + (tag === "th" ? ' scope="col"' : "")
+          + ' style="text-align:' + blk.align[ci] + '">' + text + '</' + tag + '>';
+        const head = Array.from({ length: sliceCount }, (_, offset) => {
+          const ci = start + offset;
+          return cell("th", renderInlineHtml(blk.headers[ci], san), ci);
+        }).join("");
+        const rows = blk.rows.map((r) => {
+          if (!nested && del.has(r.rid)) {
+            if (!trim || sliceIndex > 0) return "";
+            const summary = r.cells.map((value, ci) => shouldMaskTableCell(blk, r, ci, san) ? "•••" : value).join(" · ");
+            return '<tr class="sc-removed-cell"><td colspan="' + sliceCount
+              + '">' + removedStubHtml(r.rid, summary, san) + '</td></tr>';
+          }
+          const cells = Array.from({ length: sliceCount }, (_, offset) => {
+            const ci = start + offset;
+            return cell("td", shouldMaskTableCell(blk, r, ci, san)
+              ? '<span class="sc-sens-mask" aria-label="masked">•••</span>' : renderInlineHtml(r.cells[ci], san), ci);
+          }).join("");
+          return '<tr class="' + rCls(r.rid) + '" ' + rAttr(r.rid) + '>' + cells + '</tr>';
+        }).join("");
+        return '<div class="sc-table-wrap"><table class="sc-table"><thead><tr>' + head
+          + '</tr></thead><tbody>' + rows + '</tbody></table></div>';
+      };
+      if (slices.length <= 1) return renderSlice(slices[0], 0);
+      return '<div class="sc-table-bands">' + slices.map((slice, si) => renderSlice(slice, si)).join("") + '</div>';
     }
     if (blk.type === "code") {
       const highlighted = highlightedFenceLines(blk, san);
@@ -1767,8 +1861,9 @@
       return `<div class="${rCls(blk.rid, "sc-math")}" ${rAttr(blk.rid)}>${renderCodeLineHtml(blk.text, san)}</div>`;
     }
     if (blk.type === "details") {
+      const childW = Math.max(100, curW - 24);
       const bodyHtml = Array.isArray(blk.blocks) && blk.blocks.length
-        ? blk.blocks.map((child) => buildDomBlockHtml(child, model, mediaMap, { nested: true })).join("")
+        ? blk.blocks.map((child) => buildDomBlockHtml(child, model, mediaMap, { nested: true, width: childW })).join("")
         : (blk.body ? renderInlineHtml(blk.body, san) : "");
       return `<div class="${rCls(blk.rid, "sc-details")}" ${rAttr(blk.rid)}>
         <div class="sc-details-title">▾ ${renderInlineHtml(blk.title, san)}</div>
@@ -1824,12 +1919,16 @@
       ${model.dateText ? `<span class="sc-card-date">${esc(model.dateText)}</span>` : ""}
     </header>` : "";
 
+    const cardW = normalizeCardWidth(model.cardWidth);
+    const padX = pal?.page ? Math.round(cardW * 0.05 + 10) : CARD_PAD_X;
+    const innerW = Math.max(100, cardW - padX * 2);
+
     const bodyHtml = model.messages.map((msg) => {
       if (!msg.blocks.length && !trim) return "";
       if (msg.role === "user") {
         const meta = !model.hideUser ? `<div class="sc-msg-meta"><span class="sc-msg-meta-who">${esc(msg.author)}</span>${msg.time ? `<span>${esc(msg.time)}</span>` : ""}</div>` : "";
         const stamp = pal.page ? `<span class="sc-question-stamp">${esc(tx("shareCard.questionStamp", "问"))}</span>` : "";
-        return `<section class="sc-msg-user">${meta}${stamp}<div class="sc-user-bubble">${msg.blocks.map((b) => buildDomBlockHtml(b, model, mediaMap)).join("")}</div></section>`;
+        return `<section class="sc-msg-user">${meta}${stamp}<div class="sc-user-bubble">${msg.blocks.map((b) => buildDomBlockHtml(b, model, mediaMap, { width: innerW })).join("")}</div></section>`;
       }
       return `<section class="sc-msg-duomu">
         ${model.scopeMode === "block" ? "" : `<div class="sc-duomu-head">
@@ -1837,7 +1936,7 @@
           <span class="sc-msg-meta-who">${esc(msg.author)}</span>
           ${msg.time ? `<span class="sc-card-date">${esc(msg.time)}</span>` : ""}
         </div>`}
-        <div class="sc-blocks">${msg.blocks.map((b) => buildDomBlockHtml(b, model, mediaMap)).join("")}</div>
+        <div class="sc-blocks">${msg.blocks.map((b) => buildDomBlockHtml(b, model, mediaMap, { width: innerW })).join("")}</div>
       </section>`;
     }).join("");
 
