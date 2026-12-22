@@ -204,6 +204,9 @@ func (sp *Super) commitTriggerReportReceiptLocked(t *Trigger, th *Thread, entry 
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	if worker != nil && workerInherentlySearchExcluded(worker) {
+		sp.publishExcludedSessionKeysLocked(workerSearchSessionKeys(worker))
+	}
 	if hasTopicDoneKV {
 		sp.applyCommittedTopicDoneLocked(doneTopic, doneAt, closesTopic, reopenTopic)
 	}

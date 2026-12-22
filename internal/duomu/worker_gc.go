@@ -393,7 +393,7 @@ func (sp *Super) hibernateWorker(ctx context.Context, c workerGCCandidate, now t
 		return false
 	}
 	if snapshot.Session != "" && snapshot.Session != w.Session {
-		w.setSession(snapshot.Session)
+		sp.setWorkerSessionLocked(w, snapshot.Session)
 	}
 	w.stopping = false
 	w.markEnded(now)

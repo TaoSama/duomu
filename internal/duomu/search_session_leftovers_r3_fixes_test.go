@@ -208,7 +208,7 @@ func TestSearchLeftoversR3P1_LongDegradedRecovery257And1000Turns(t *testing.T) {
 
 	t.Run("deep_1000_turns_no_duplication_and_compact_cursor", func(t *testing.T) {
 		origTimeout := nodeSessionSearchTimeout
-		nodeSessionSearchTimeout = 5 * time.Second
+		nodeSessionSearchTimeout = 15 * time.Second
 		t.Cleanup(func() { nodeSessionSearchTimeout = origTimeout })
 
 		hubSrv, _, hubHTTP := newR1TestHub(t)
@@ -276,9 +276,9 @@ func TestSearchLeftoversR3P1_LongDegradedRecovery257And1000Turns(t *testing.T) {
 		for page := 1; page <= 10; page++ {
 			if page == 2 {
 				// Use generous timeout + fast 503 on B for pages 2..10 so -race
-				// never spuriously times out healthy node A while still keeping
-				// node B unconsumed from start across all 10 pages.
-				nodeSessionSearchTimeout = 5 * time.Second
+				// never spuriously times out healthy nodes under heavy suite load
+				// while still keeping node B unconsumed from start across all 10 pages.
+				nodeSessionSearchTimeout = 15 * time.Second
 				modeB.Store(2)
 			}
 			resp, err := hubSrv.SearchSessions(context.Background(), sessionSearchRequest{

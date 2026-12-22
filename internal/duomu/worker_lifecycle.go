@@ -92,7 +92,7 @@ func (sp *Super) finishBotAgentRetirements(ctx context.Context, answered map[str
 			log.Printf("retire worker %s: %v", w.Name, err)
 		} else if _, ok := sp.workerMatchesGenerationLocked(snapshot.Name, w, createdAt); ok && w.WorkspaceID == snapshot.WorkspaceID && w.PaneID == snapshot.PaneID {
 			if w.Session == "" && session != "" {
-				w.setSession(session)
+				sp.setWorkerSessionLocked(w, session)
 			}
 			if tailText != "" {
 				if key, ok := terminalTailKey(w.Machine, w.Kind, w.Session); ok {
