@@ -311,7 +311,7 @@ func showQuote(w string) string {
 
 // valueFlags: launch flags that take a value, by herdr kind.
 var valueFlags = map[string][]string{
-	"claude": {"--model", "--effort", "--allowedTools", "--permission-mode", "--resume", "--add-dir", "--settings", "--mcp-config"},
+	"claude": {"--model", "--effort", "--allowedTools", "--permission-mode", "--resume", "--add-dir", "--settings", "--mcp-config", "--name", "-n"},
 	"agy":    {"--model", "--effort", "--conversation", "--settings"},
 	"codex":  {"-m", "--model", "-c", "--config", "-a", "--ask-for-approval", "-s", "--sandbox", "-p", "--profile", "-C", "--cd"},
 }
@@ -357,6 +357,8 @@ func aliasArgs(a *LauncherAlias, args []string) []string {
 			if effort == a.Effort || levelled {
 				continue
 			}
+		case a.Kind == "agy" && f == "--continue":
+			// An explicit boolean value can override the alias's continue flag.
 		case has[f] && !slices.Contains(repeatFlags, f):
 			continue // the alias's own (with its value, when it takes one) wins
 		}

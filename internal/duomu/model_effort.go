@@ -48,14 +48,17 @@ func (s *Server) modelsOn(ctx context.Context, machine, kind string) *ModelInfo 
 			return info, false
 		}
 		err = nodeJSON(ctx, client, "GET", "/api/models?kind="+kind+"&launch=1", nil, info)
-		return info, err == nil && !info.Stale
+		// Codex launch responses distinguish verified probe results from
+		// unconfirmed disk entries even while the node is refreshing.
+		return info, err == nil && (kind == "codex" || !info.Stale)
 	})
 	if err == nil {
 		return info
 	}
 	if last := s.models.last(key); last != nil {
 		stale := *last
-		stale.Stale, stale.Cached = true, len(last.Models) > 0
+		stale.Stale = true
+		stale.Cached = last.Cached || !last.Stale && len(last.Models) > 0
 		return &stale
 	}
 	return &ModelInfo{Kind: kind, Stale: true}
@@ -141,25 +144,35 @@ func (e *unsupportedModelEffort) Error() string {
 	return fmt.Sprintf("模型 %s 不支持思考强度 %q，可选值：%s", e.model, e.effort, strings.Join(e.supported, ", "))
 }
 
+func findModelForEffort(info *ModelInfo, model string) ModelOpt {
+	m := findModel(info.Models, model)
+	base, long := strings.CutSuffix(model, "[1m]")
+	if info.Kind != "claude" || !long {
+		return m
+	}
+	family := findModel(info.Models, base)
+	if m.ID == "" {
+		m = family
+	}
+	switch base {
+	case "opus", "sonnet", "haiku":
+		// Family entries store the configured gateway ID in Note. Keep the
+		// family's user settings while using the exact gateway enum.
+		mapped, _ := strings.CutSuffix(family.Note, "[1m]")
+		if mapped != "" {
+			if exact := findModel(info.Models, mapped+"[1m]"); exact.ID != "" {
+				m.Efforts = exact.Efforts
+			}
+		}
+	}
+	return m
+}
+
 // resolveModelEffort leaves unknown models and compatible user-configured
 // defaults to the CLI. For new sessions whose model capabilities are known and
 // no compatible user effort exists, it resolves to "medium" (or the closest
 // supported level). Automatic callers may adapt a saved or carried-over choice;
 // UI/API choices are validated against the target model.
-func findModelForEffort(info *ModelInfo, model string) ModelOpt {
-	if m := findModel(info.Models, model); m.ID != "" {
-		return m
-	}
-	if info.Kind == "claude" {
-		if base, ok := strings.CutSuffix(model, "[1m]"); ok {
-			if m := findModel(info.Models, base); m.ID != "" {
-				return m
-			}
-		}
-	}
-	return ModelOpt{}
-}
-
 func resolveModelEffort(info *ModelInfo, model, effort string, strict bool) (string, error) {
 	if info == nil || (info.Stale && !info.Cached) {
 		return effort, nil
@@ -306,9 +319,10 @@ func (s *Server) claudeModelsForLaunch(ctx context.Context, machine string, alia
 // model the command will actually use. The returned run describes the flags
 // applied to the process, including a default Duomu had to make explicit.
 func (s *Server) resolveLaunchEffort(ctx context.Context, machine, kind string, alias *LauncherAlias, args []string, strict bool) ([]string, [2]string, error) {
-	passed := args
+	passed, effective := args, args
 	if alias != nil {
 		passed = aliasArgs(alias, args)
+		effective = slices.Concat(alias.launchArgs(), passed)
 	}
 	explicitModel, effort := launchFlags(kind, passed)
 	model := aliasModel(alias, explicitModel)
@@ -318,7 +332,7 @@ func (s *Server) resolveLaunchEffort(ctx context.Context, machine, kind string, 
 	run := [2]string{model, effort}
 	// Resuming an existing conversation preserves its original effort unless
 	// the caller explicitly asks for an override.
-	if effort == "" && (isResumeLaunch(kind, args) || isResumeLaunch(kind, passed) || (alias != nil && isResumeLaunch(kind, alias.launchArgs()))) {
+	if effort == "" && isResumeLaunch(kind, effective) {
 		return args, run, nil
 	}
 	lookupModel := model

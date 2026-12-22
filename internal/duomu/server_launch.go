@@ -81,7 +81,7 @@ func claudeIsResume(args []string) bool {
 			"--append-system-prompt", "--append-system-prompt-file", "--autocompact",
 			"--betas", "--disallowedTools", "--disallowed-tools", "--effort",
 			"--fallback-model", "--input-format", "--json-schema", "--max-budget-usd",
-			"--max-turns", "--mcp-config", "--model", "--output-format",
+			"--max-turns", "--mcp-config", "--model", "--name", "-n", "--output-format",
 			"--permission-mode", "--plugin-dir", "--session-id", "--setting-sources",
 			"--settings", "--system-prompt", "--system-prompt-file", "--tools":
 			if !hasEq {
