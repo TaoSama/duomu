@@ -345,3 +345,262 @@ test("share card renders Mermaid on demand in light and dark themes and renders 
     await page.context().close();
   }
 });
+
+test("share card handles modal-close Mermaid cancellation, narrow 18-col tables, inline </details>, table-only callouts, and oversized table guard in Chromium", { skip: !playwrightPath }, async () => {
+  const cols = Array.from({ length: 18 }, (_, i) => `C${i + 1}`);
+  const wideRow = cols.map((_, i) => `V${i + 1}`);
+  const hugeRows = Array.from({ length: 1500 }, (_, i) => `| R${i + 1} | Row value ${i + 1} |`);
+  const edgeMessages = [
+    {
+      id: "e901", role: "collie", topic: "边界组合", at: "2026-12-22T15:00:00Z", thread: "chat:main",
+      text: [
+        "```mermaid",
+        "flowchart LR",
+        "  A[Start] --> B[End]",
+        "```",
+        "",
+        "<details>",
+        "<summary>边界集合</summary>",
+        "",
+        "说明包含行内 `</details>` 标签，不应提前结束。",
+        "",
+        "> [!NOTE] 纯表提示",
+        "> | A | B |",
+        "> | --- | --- |",
+        "> | x | y |",
+        "",
+        `| ${cols.join(" | ")} |`,
+        `| ${cols.map(() => "---").join(" | ")} |`,
+        `| ${wideRow.join(" | ")} |`,
+        "",
+        "</details>",
+      ].join("\n"),
+    },
+    {
+      id: "e902", role: "collie", topic: "超长表", at: "2026-12-22T15:01:00Z", thread: "chat:main",
+      text: [
+        "前导说明",
+        "",
+        "<details>",
+        "<summary>1500行超长表</summary>",
+        "",
+        "| 编号 | 说明 |",
+        "| --- | --- |",
+        ...hugeRows,
+        "</details>",
+      ].join("\n"),
+    },
+  ];
+  const page = await browser.newPage({
+    viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, locale: "zh-CN", timezoneId: "UTC",
+  });
+  try {
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.addInitScript(() => {
+      if (window !== window.top) return;
+      localStorage.setItem("duomu.lang", JSON.stringify("zh"));
+      localStorage.setItem("duomu.theme", JSON.stringify("light"));
+    });
+    await page.route("**/demo.js", async (route) => {
+      const response = await route.fetch();
+      const marker = "  // ?auto-pick adds";
+      const source = await response.text();
+      await route.fulfill({ response, body: source.replace(marker, `  entries.push(...${JSON.stringify(edgeMessages)});\n${marker}`) });
+    });
+
+    // Delay mermaid.min.js by 1.2s to verify closing the modal while loading never creates an orphan offscreen iframe.
+    let delayMermaidMs = 1200;
+    await page.route("**/vendor/mermaid/mermaid.min.js", async (route) => {
+      if (delayMermaidMs > 0) await new Promise((r) => setTimeout(r, delayMermaidMs));
+      await route.continue();
+    });
+
+    await page.goto(address);
+    const msg1 = page.locator('.msg[data-id="e901"]');
+    await msg1.waitFor();
+    await msg1.evaluate((el) => {
+      for (const frame of el.querySelectorAll("iframe.rich-diagram")) frame.remove();
+    });
+
+    // P1 #1: open, switch to dark while mermaid.min.js is delayed, immediately close -> iframe count stays 0 even after delay elapses.
+    await msg1.locator(".share-card-btn").evaluate((el) => el.click());
+    const dialog = page.locator("#share-card-modal[open]");
+    await dialog.waitFor();
+    await choose(dialog, "tone", "dark");
+    await dialog.locator("#sc-modal-close").click();
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(await page.locator('iframe[aria-hidden="true"]').count(), 0);
+    await page.waitForTimeout(1600);
+    assert.equal(await page.locator('iframe[aria-hidden="true"]').count(), 0, "closing modal must cancel pending offscreen Mermaid iframe creation");
+
+    // Reopen with zero delay and verify P1 #2, #4, #5 at 380px width.
+    delayMermaidMs = 0;
+    await msg1.locator(".share-card-btn").evaluate((el) => el.click());
+    await dialog.waitFor();
+    await dialog.locator("#sc-width-slider").evaluate((el) => {
+      el.value = "380";
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await page.waitForFunction(() => {
+      const img = document.querySelector("#sc-png-img");
+      const dl = document.querySelector("#sc-download-btn");
+      return img && img.naturalWidth > 0 && dl && !dl.disabled
+        && window.duomuShareCard?._test?.state?.cardWidth === 380
+        && window.duomuShareCard?._test?.state?.mediaCache?.has("e901:mermaid:0:san=1");
+    }, { timeout: 15000 });
+
+    const edgeCheck = await page.evaluate(() => {
+      const T = window.duomuShareCard._test;
+      const pal = T.resolvePalette(T.getActiveAppearance(), T.state);
+      const model = T.buildRenderModel(T.state.bundle, T.state);
+      const targetMsg = model.messages.find((m) => m.id === "e901");
+      const blocks = targetMsg?.blocks || [];
+      const detailsBlk = blocks.find((b) => b.type === "details");
+      const calloutBlk = detailsBlk?.blocks?.find((b) => b.type === "callout");
+      const layout = T.layoutCardCanvas(document.createElement("canvas").getContext("2d"), model, pal, T.state.mediaCache);
+      const detailsOp = layout.ops.find((op) => op.kind === "details");
+      const tableOps = (detailsOp?.childOps || []).filter((op) => op.kind === "table");
+      let maxOverflow = 0;
+      let totalCols = 0;
+      for (const op of tableOps) {
+        totalCols += op.colCount;
+        const innerW = op.colW - op.cellPadX * 2;
+        for (const cell of [...op.headCells, ...op.rows.flatMap((r) => r.cells)]) {
+          for (const line of cell) {
+            const lw = line.reduce((w, s) => w + s.w, 0);
+            if (lw - innerW > maxOverflow) maxOverflow = lw - innerW;
+          }
+        }
+      }
+      return {
+        hasDetails: Boolean(detailsBlk),
+        topLevelTables: blocks.filter((b) => b.type === "table").length,
+        calloutHasTable: Boolean(calloutBlk?.blocks?.some((b) => b.type === "table")),
+        bandCount: tableOps.length,
+        totalCols,
+        maxOverflow,
+      };
+    });
+    assert.equal(edgeCheck.hasDetails, true, "target message e901 must contain parsed details block");
+    assert.equal(edgeCheck.topLevelTables, 0, "inline </details> must not leak inner table to top level");
+    assert.equal(edgeCheck.calloutHasTable, true, "table-only callout inside details must parse structured table");
+    assert.ok(edgeCheck.bandCount >= 2, "18-col table at 380px must split into readable bands");
+    assert.equal(edgeCheck.totalCols, 18);
+    assert.ok(edgeCheck.maxOverflow <= 0.5, `wide table cells must not overflow column inner width (overflow=${edgeCheck.maxOverflow})`);
+
+    await dialog.locator("#sc-modal-close").click();
+    await dialog.waitFor({ state: "hidden" });
+
+    // P1 #3: 1500-row details table at 380px triggers over-limit guard cleanly without PNG encoding crash.
+    const msg2 = page.locator('.msg[data-id="e902"]');
+    await msg2.waitFor();
+    await msg2.locator(".share-card-btn").evaluate((el) => el.click());
+    await dialog.waitFor();
+    await dialog.locator("#sc-width-slider").evaluate((el) => {
+      el.value = "380";
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await page.waitForFunction(() => window.duomuShareCard?._test?.state?.cardWidth === 380 && !document.querySelector("#sc-png-notice")?.hidden, { timeout: 5000 });
+    const limitState = await page.evaluate(async () => {
+      const notice = document.querySelector("#sc-png-notice");
+      const dl = document.querySelector("#sc-download-btn");
+      const copy = document.querySelector("#sc-copy-btn");
+      const img = document.querySelector("#sc-png-img");
+      const dlOk = await window.duomuShareCard.downloadImage();
+      return {
+        noticeVisible: Boolean(notice && !notice.hidden && notice.textContent.trim()),
+        dlDisabled: Boolean(dl?.disabled),
+        copyDisabled: Boolean(copy?.disabled),
+        imgHidden: Boolean(img?.hidden),
+        dlOk,
+      };
+    });
+    assert.equal(limitState.noticeVisible, true, "oversized share card must display a clear limit notice");
+    assert.equal(limitState.dlDisabled, true, "download button must be disabled when over canvas limit");
+    assert.equal(limitState.copyDisabled, true, "copy button must be disabled when over canvas limit");
+    assert.equal(limitState.imgHidden, true, "preview image must stay hidden when over canvas limit");
+    assert.equal(limitState.dlOk, false, "programmatic downloadImage must fail cleanly without empty blob error");
+
+    // Trimming the huge <details> block restores normal PNG rendering and re-enables export.
+    await dialog.locator('[data-sc-mode="trim"]').click();
+    await dialog.locator("#sc-live-card .sc-details[data-rid]").click();
+    await dialog.locator('[data-sc-mode="preview"]').click();
+    await page.waitForFunction(() => {
+      const img = document.querySelector("#sc-png-img");
+      const dl = document.querySelector("#sc-download-btn");
+      return img && !img.hidden && img.naturalWidth > 0 && dl && !dl.disabled;
+    }, { timeout: 10000 });
+
+    await dialog.locator("#sc-modal-close").click();
+    await dialog.waitFor({ state: "hidden" });
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.context().close();
+  }
+});
+
+test("share card respects 10s Mermaid script timeout cap without waiting for stalled network responses", { skip: !playwrightPath }, async () => {
+  const slowMsg = [
+    {
+      id: "e910", role: "collie", topic: "超时上限", at: "2026-12-22T15:05:00Z", thread: "chat:main",
+      text: "```mermaid\nflowchart LR\n  A[Start] --> B[End]\n```",
+    },
+  ];
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, locale: "zh-CN", timezoneId: "UTC",
+  });
+  try {
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.addInitScript(() => {
+      if (window !== window.top) return;
+      localStorage.setItem("duomu.lang", JSON.stringify("zh"));
+      localStorage.setItem("duomu.theme", JSON.stringify("light"));
+    });
+    await page.route("**/demo.js", async (route) => {
+      const response = await route.fetch();
+      const marker = "  // ?auto-pick adds";
+      const source = await response.text();
+      await route.fulfill({ response, body: source.replace(marker, `  entries.push(...${JSON.stringify(slowMsg)});\n${marker}`) });
+    });
+    let releaseMermaid;
+    const mermaidGate = new Promise((r) => { releaseMermaid = r; });
+    await page.route("**/vendor/mermaid/mermaid.min.js", async (route) => {
+      await mermaidGate;
+      await route.continue();
+    });
+
+    await page.goto(address);
+    const msg = page.locator('.msg[data-id="e910"]');
+    await msg.waitFor();
+    await msg.evaluate((el) => {
+      for (const frame of el.querySelectorAll("iframe.rich-diagram")) frame.remove();
+    });
+
+    const t0 = Date.now();
+    await msg.locator(".share-card-btn").evaluate((el) => el.click());
+    const dialog = page.locator("#share-card-modal[open]");
+    await dialog.waitFor();
+    assert.equal(await dialog.locator("#sc-download-btn").isDisabled(), true, "download button should be disabled while Mermaid capture is pending");
+
+    // Must recover right around the 10s cap even while mermaid.min.js is still completely stalled.
+    await page.waitForFunction(() => {
+      const dl = document.querySelector("#sc-download-btn");
+      return dl && !dl.disabled;
+    }, { timeout: 11500 });
+    const elapsed = Date.now() - t0;
+    assert.ok(elapsed >= 9500 && elapsed < 11500, `expected recovery near 10s timeout cap, got ${elapsed}ms`);
+
+    // Release the stalled script response now and confirm no orphan offscreen iframe is created.
+    releaseMermaid();
+    await page.waitForTimeout(300);
+    assert.equal(await page.locator('iframe[aria-hidden="true"]').count(), 0, "timed-out Mermaid capture must not spawn an offscreen iframe later");
+
+    await dialog.locator("#sc-modal-close").click();
+    await dialog.waitFor({ state: "hidden" });
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.context().close();
+  }
+});

@@ -370,6 +370,90 @@ test("shared frameSVG export rejects when its caller aborts", async () => {
   await assert.rejects(pending, /export timeout/);
 });
 
+test("renderDiagramSVG aborts while awaiting slow scripts without creating an offscreen iframe or stalling the queue", async () => {
+  let resolveFetch;
+  const fetchPromise = new Promise((resolve) => { resolveFetch = resolve; });
+  const appendedFrames = [];
+  const listeners = new Set();
+  const body = {
+    append(el) {
+      el.isConnected = true;
+      appendedFrames.push(el);
+    },
+  };
+  const ctx = {
+    window: null,
+    globalThis: null,
+    URL,
+    AbortController,
+    AbortSignal,
+    Error,
+    Promise,
+    Set,
+    Map,
+    WeakMap,
+    WeakSet,
+    setTimeout,
+    clearTimeout,
+    console,
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    HTMLElement: function HTMLElement() {},
+    duomuMarkdown: { esc: (s) => String(s) },
+    duomuIcons: { svg: () => "" },
+    matchMedia: () => ({ matches: false }),
+    getComputedStyle: () => ({ getPropertyValue: () => "" }),
+    IntersectionObserver: class { observe() {} unobserve() {} },
+    ResizeObserver: class { observe() {} unobserve() {} },
+    MutationObserver: class { observe() {} },
+    fetch: () => fetchPromise,
+    addEventListener(type, fn) { if (type === "message") listeners.add(fn); },
+    removeEventListener(type, fn) { if (type === "message") listeners.delete(fn); },
+    document: {
+      currentScript: { src: "https://duomu.test/rich-text.js" },
+      documentElement: { dataset: { theme: "light" } },
+      body,
+      createElement(tag) {
+        return {
+          tagName: tag.toUpperCase(),
+          style: {},
+          isConnected: false,
+          attributes: {},
+          setAttribute(k, v) { this.attributes[k] = v; },
+          addEventListener(type, fn) { this._listeners ||= {}; this._listeners[type] = fn; },
+          removeEventListener(type) { if (this._listeners) delete this._listeners[type]; },
+          remove() { this.isConnected = false; },
+          contentWindow: { postMessage() {} },
+        };
+      },
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+  };
+  ctx.HTMLElement.prototype = {};
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(read("web/rich-text.js"), ctx);
+  const baseListeners = listeners.size;
+
+  const ac = new AbortController();
+  const pending = ctx.duomuRichText.renderDiagramSVG("flowchart LR\nA-->B", { signal: ac.signal });
+  // Let the queued task enter ensureOffscreenDiagram and suspend on slow offlineDiagramScripts()
+  await new Promise((r) => setTimeout(r, 15));
+  ac.abort(new Error("modal closed"));
+  const raced = await Promise.race([
+    pending.then(() => "resolved", (e) => `rejected:${e.message}`),
+    new Promise((r) => setTimeout(() => r("timed-out"), 80)),
+  ]);
+  assert.equal(raced, "rejected:modal closed", "must abort immediately while waiting on slow script fetch");
+
+  // Even after the slow script fetch later resolves, no orphan offscreen iframe may be appended
+  resolveFetch({ ok: true, text: async () => "/* mermaid */" });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(appendedFrames.length, 0, "aborted render must never append an offscreen iframe after close");
+  assert.equal(listeners.size, baseListeners, "aborted render must not leak message listeners");
+});
+
 // A container reaches the fixture via its host bridge. Keep the browser URL
 // on localhost so its secure-context service worker works over HTTP.
 const endpoint = process.env.COLLIE_TEST_CDP;

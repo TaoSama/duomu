@@ -41,6 +41,8 @@
     "shareCard.redactResetToast": ["已恢复全部手动打码区块", "Restored all manually redacted blocks"],
     "shareCard.pngAlt": ["Duomu 对话分享图预览", "Duomu reply image preview"],
     "shareCard.pngMeta": ["{w} × {h} px · {scale}× PNG", "{w} x {h} px · {scale}x PNG"],
+    "shareCard.pngMetaOverLimit": ["{w} × {h} px · 超出 PNG 导出上限", "{w} x {h} px · Exceeds PNG limit"],
+    "shareCard.tooLargeNotice": ["当前内容尺寸超出 PNG 导出上限（{w} × {h} px），请切换到「删减段落」移除部分内容或减少消息后再导出", "Image size ({w} x {h} px) exceeds the PNG export limit; use Trim or select fewer messages before exporting"],
     "shareCard.optStamp": ["显示 Duomu 底栏", "Show Duomu footer"],
     "shareCard.downloadBtn": ["下载 PNG", "Save PNG"],
     "shareCard.copyBtn": ["复制图片", "Copy image"],

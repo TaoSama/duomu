@@ -18,6 +18,8 @@
   const MIN_CARD_WIDTH = 380;
   const MAX_CARD_WIDTH = 960;
   const MAX_CANVAS_AREA = 16000000;
+  const MAX_CANVAS_SIDE = 16384;
+  const MIN_TABLE_COL_W = 50;
   const MAX_INLINE_NESTING = 32;
   const syntaxClasses = ["c", "k", "fn", "ty", "s", "n", "pr", "m", "add", "del"];
   const LEAF_BLOCK_KEYS = ["items", "rows", "lines"];
@@ -741,7 +743,56 @@
     return { items, end };
   }
 
-  const CALLOUT_BLOCK_HINT = /(?:^|\n)[ \t]*(?:[-*+•][ \t]+|\d{1,9}[.)][ \t]+|#{1,4}[ \t]+|(?:`{3,}|~{3,})|\$\$|\\\[|<details\b)|(?:^|\n)[^\n]*\|[^\n]*\n[ \t]*\|?[ \t]*:?-+:/i;
+  const CALLOUT_BLOCK_HINT = /(?:^|\n)[ \t]*(?:[-*+•][ \t]+|\d{1,9}[.)][ \t]+|#{1,4}[ \t]+|(?:`{3,}|~{3,})|\$\$|\\\[|<details\b)|(?:\n[ \t]*\n)/i;
+
+  function hasCalloutBlockContent(text) {
+    if (!text) return false;
+    if (CALLOUT_BLOCK_HINT.test(text)) return true;
+    const ls = text.split("\n");
+    for (let k = 0; k + 1 < ls.length; k++) {
+      if (ls[k].includes("|") && isTableSepLine(ls[k + 1])) return true;
+    }
+    return false;
+  }
+
+  function stripInlineCodeSpans(str) {
+    let out = "";
+    let i = 0;
+    while (i < str.length) {
+      if (str[i] === "\\") {
+        out += str.slice(i, i + 2);
+        i += 2;
+        continue;
+      }
+      if (str[i] === "`") {
+        let j = i;
+        while (j < str.length && str[j] === "`") j++;
+        const tickLen = j - i;
+        let k = j;
+        let found = -1;
+        while (k < str.length) {
+          if (str[k] === "`") {
+            let m = k;
+            while (m < str.length && str[m] === "`") m++;
+            if (m - k === tickLen) { found = m; break; }
+            k = m;
+          } else {
+            k++;
+          }
+        }
+        if (found !== -1) {
+          out += " ";
+          i = found;
+          continue;
+        }
+        out += str.slice(i, j);
+        i = j;
+        continue;
+      }
+      out += str[i++];
+    }
+    return out;
+  }
 
   function parseBlockLines(lines, msgPrefix, opts = {}) {
     const maxCodeLines = opts.maxCodeLines || MAX_CODE_LINES;
@@ -887,8 +938,12 @@
             fenceClose = new RegExp(`^ {0,3}${fmInner[2][0]}{${fmInner[2].length},}[ \\t]*$`);
             return;
           }
-          tagDepth += (str.match(/<details(?:\s+[^>]*)?>/gi) || []).length;
-          tagDepth -= (str.match(/<\/details>/gi) || []).length;
+          if (/^ {0,3}<details(?:\s+[^>]*)?>/i.test(str)) tagDepth++;
+          const stripped = stripInlineCodeSpans(str);
+          const trailingClose = stripped.match(/(?:<\/details>\s*)+$/i);
+          if (trailingClose) {
+            tagDepth = Math.max(0, tagDepth - (trailingClose[0].match(/<\/details>/gi) || []).length);
+          }
         };
         scanDetailsLine(line);
         while (tagDepth > 0 && j + 1 < lines.length) {
@@ -897,9 +952,8 @@
           scanDetailsLine(lines[j]);
         }
         const joined = rawLines.join("\n");
-        const inner = joined
-          .replace(/^ {0,3}<details(?:\s+[^>]*)?>/i, "")
-          .replace(/<\/details>\s*$/i, "");
+        let inner = joined.replace(/^ {0,3}<details(?:\s+[^>]*)?>/i, "");
+        if (tagDepth === 0) inner = inner.replace(/<\/details>\s*$/i, "");
         // Only consume a leading direct <summary> for this <details>, preserving any nested <details><summary>.
         const sumM = inner.match(/^\s*<summary(?:\s+[^>]*)?>([\s\S]*?)<\/summary>/i);
         const title = sumM ? sumM[1].trim() : tx("rich.details", "详情");
@@ -982,7 +1036,7 @@
         if (cm && Object.hasOwn(CALLOUT_LABELS, tone)) {
           const rid = `${msgPrefix}-b${bi++}`;
           const calloutText = qLines.slice(1).join("\n").trim();
-          const hasBlocks = calloutText && depth < 8 && (CALLOUT_BLOCK_HINT.test(calloutText) || /\n\s*\n/.test(calloutText));
+          const hasBlocks = calloutText && depth < 8 && hasCalloutBlockContent(calloutText);
           const calloutBlocks = hasBlocks
             ? parseBlockLines(calloutText.split("\n"), `${rid}-c`, {
               ...opts, _depth: depth + 1, entry, _mediaSeq: mediaSeq, _nestedMediaSeq: nestedMediaSeq,
@@ -1507,22 +1561,27 @@
     };
   }
 
-  function loadSafeImage(src, dims = null) {
-    if (!src || typeof Image === "undefined" || typeof document === "undefined") {
+  function loadSafeImage(src, dims = null, signal = null) {
+    if (!src || signal?.aborted || typeof Image === "undefined" || typeof document === "undefined") {
       return Promise.resolve(null);
     }
     return new Promise((resolve) => {
       const img = new Image();
       let done = false;
+      const onAbort = () => finish(null);
       const finish = (val) => {
         if (done) return;
         done = true;
+        clearTimeout(timer);
+        signal?.removeEventListener?.("abort", onAbort);
+        img.onload = null;
+        img.onerror = null;
         resolve(val);
       };
       const timer = setTimeout(() => finish(null), 5000);
+      signal?.addEventListener?.("abort", onAbort, { once: true });
       img.onload = () => {
-        clearTimeout(timer);
-        if (!img.naturalWidth || !img.naturalHeight) { finish(null); return; }
+        if (signal?.aborted || !img.naturalWidth || !img.naturalHeight) { finish(null); return; }
         // Probe taint safety on a 2x2 offscreen canvas before using in main Canvas 2D
         try {
           const probe = document.createElement("canvas");
@@ -1541,7 +1600,7 @@
           finish(null);
         }
       };
-      img.onerror = () => { clearTimeout(timer); finish(null); };
+      img.onerror = () => finish(null);
       img.src = src;
     });
   }
@@ -2262,28 +2321,49 @@
         continue;
       }
       if (blk.type === "table") {
-        const colCount = blk.align.length;
-        const colW = width / colCount;
-        const cellPadX = Math.min(9, colW / 6), cellPadY = 7;
-        const headCells = Array.from({ length: colCount }, (_, ci) => (
-          layoutInlineTokens(ctx, tokenizeInline(blk.headers[ci] || "", san), Math.max(36, colW - cellPadX * 2), 12.5, 600, pal)
-        ));
-        const headH = Math.max(28, Math.max(...headCells.map((ls) => ls.length)) * 18 + cellPadY * 2);
-        const startYTable = y;
-        y += headH;
-        const rowOps = [];
-        for (const r of blk.rows) {
-          const rCells = Array.from({ length: colCount }, (_, ci) => {
-            const tokens = shouldMaskTableCell(blk, r, ci, san)
-              ? [{ kind: "masked", text: "•••" }]
-              : tokenizeInline(r.cells[ci] || "", san);
-            return layoutInlineTokens(ctx, tokens, Math.max(36, colW - cellPadX * 2), 12.5, 400, pal);
+        const slices = tableColumnSlices(blk.align.length, width);
+        for (let si = 0; si < slices.length; si++) {
+          if (si > 0) y += 8;
+          const { start, end } = slices[si];
+          const colCount = end - start;
+          const colW = width / colCount;
+          const cellPadX = Math.min(9, colW / 6), cellPadY = 7;
+          const cellInnerW = Math.max(1, colW - cellPadX * 2);
+          const headCells = Array.from({ length: colCount }, (_, ci) => (
+            layoutInlineTokens(ctx, tokenizeInline(blk.headers[start + ci] || "", san), cellInnerW, 12.5, 600, pal)
+          ));
+          const headH = Math.max(28, Math.max(...headCells.map((ls) => ls.length)) * 18 + cellPadY * 2);
+          const startYTable = y;
+          y += headH;
+          const rowOps = [];
+          for (const r of blk.rows) {
+            const rCells = Array.from({ length: colCount }, (_, ci) => {
+              const colIndex = start + ci;
+              const tokens = shouldMaskTableCell(blk, r, colIndex, san)
+                ? [{ kind: "masked", text: "•••" }]
+                : tokenizeInline(r.cells[colIndex] || "", san);
+              return layoutInlineTokens(ctx, tokens, cellInnerW, 12.5, 400, pal);
+            });
+            const rh = Math.max(28, Math.max(...rCells.map((ls) => ls.length)) * 18 + cellPadY * 2);
+            rowOps.push({ y, h: rh, cells: rCells, redacted: !nested && red.has(r.rid) });
+            y += rh;
+          }
+          ops.push({
+            kind: "table",
+            x,
+            w: width,
+            y: startYTable,
+            h: y - startYTable,
+            colCount,
+            colW,
+            cellPadX,
+            cellPadY,
+            headH,
+            headCells,
+            align: blk.align.slice(start, end),
+            rows: rowOps,
           });
-          const rh = Math.max(28, Math.max(...rCells.map((ls) => ls.length)) * 18 + cellPadY * 2);
-          rowOps.push({ y, h: rh, cells: rCells, redacted: !nested && red.has(r.rid) });
-          y += rh;
         }
-        ops.push({ kind: "table", x, w: width, y: startYTable, h: y - startYTable, colCount, colW, cellPadX, cellPadY, headH, headCells, align: blk.align, rows: rowOps });
         continue;
       }
       if (blk.type === "code") {
@@ -2548,20 +2628,62 @@
     return { ops, cardW, cardH, totalW, totalH, padX };
   }
 
+  function tableColumnSlices(colCount, width) {
+    if (colCount <= 1 || width / colCount >= MIN_TABLE_COL_W) {
+      return [{ start: 0, end: colCount }];
+    }
+    const maxCols = Math.max(1, Math.floor(width / MIN_TABLE_COL_W));
+    const bandCount = Math.ceil(colCount / maxCols);
+    const slices = [];
+    let cursor = 0;
+    for (let b = 0; b < bandCount; b++) {
+      const size = Math.ceil((colCount - cursor) / (bandCount - b));
+      slices.push({ start: cursor, end: cursor + size });
+      cursor += size;
+    }
+    return slices;
+  }
+
   function pickSafeScale(totalW, totalH, desired = 2) {
     let scale = desired;
-    while (scale > 1 && totalW * totalH * scale * scale > MAX_CANVAS_AREA) {
+    while (
+      scale > 1 && (
+        Math.round(totalW * scale) * Math.round(totalH * scale) > MAX_CANVAS_AREA
+        || Math.round(totalW * scale) > MAX_CANVAS_SIDE
+        || Math.round(totalH * scale) > MAX_CANVAS_SIDE
+      )
+    ) {
       scale = Math.max(1, +(scale - 0.25).toFixed(2));
     }
     return scale;
+  }
+
+  function checkCanvasBudget(totalW, totalH, desired = 2) {
+    const scale = pickSafeScale(totalW, totalH, desired);
+    const width = Math.round(totalW * scale);
+    const height = Math.round(totalH * scale);
+    const area = width * height;
+    const ok = width > 0 && height > 0
+      && width <= MAX_CANVAS_SIDE
+      && height <= MAX_CANVAS_SIDE
+      && area <= MAX_CANVAS_AREA;
+    return { ok, scale, width, height, area, maxArea: MAX_CANVAS_AREA, maxSide: MAX_CANVAS_SIDE };
   }
 
   function measureShareCanvas(model, pal, opts = {}) {
     const createCanvas = opts.createCanvas || (() => document.createElement("canvas"));
     const measureCanvas = createCanvas();
     const layout = layoutCardCanvas(measureCanvas.getContext("2d"), model, pal, opts.mediaMap || null);
-    const scale = pickSafeScale(layout.totalW, layout.totalH, opts.scale || 2);
-    return { layout, scale };
+    const budget = checkCanvasBudget(layout.totalW, layout.totalH, opts.scale || 2);
+    return {
+      layout,
+      scale: budget.scale,
+      width: budget.width,
+      height: budget.height,
+      area: budget.area,
+      overLimit: !budget.ok,
+      budget,
+    };
   }
 
   function paintBlockOps(ctx, ops, pal) {
@@ -2789,17 +2911,22 @@
         ctx.clip();
         ctx.fillStyle = pal.bg2;
         ctx.fillRect(ox, op.y, ow, op.headH);
-        const paintCells = (cells, y, weight, color) => {
+        const paintCells = (cells, cellY, cellH, weight, color) => {
           for (const [ci, lines] of cells.entries()) {
-            const cx = ox + ci * op.colW + op.cellPadX;
+            const colX = ox + ci * op.colW;
+            const cx = colX + op.cellPadX;
+            ctx.save();
+            roundRectPath(ctx, colX, cellY, op.colW, cellH, 0);
+            ctx.clip();
             for (const [lineIndex, line] of lines.entries()) {
               const remaining = Math.max(0, op.colW - op.cellPadX * 2 - inlineWidth(line));
               const offset = op.align[ci] === "right" ? remaining : op.align[ci] === "center" ? remaining / 2 : 0;
-              paintInlineLines(ctx, [line], cx + offset, y + op.cellPadY + lineIndex * 18, 18, 12.5, weight, color, pal);
+              paintInlineLines(ctx, [line], cx + offset, cellY + op.cellPadY + lineIndex * 18, 18, 12.5, weight, color, pal);
             }
+            ctx.restore();
           }
         };
-        paintCells(op.headCells, op.y, 600, pal.fg2);
+        paintCells(op.headCells, op.y, op.headH, 600, pal.fg2);
         ctx.strokeStyle = pal.line;
         ctx.lineWidth = 1;
         ctx.beginPath();
@@ -2811,7 +2938,7 @@
           if (r.redacted) {
             drawRedactedBox(ctx, ox + 4, r.y + 2, ow - 8, r.h - 4, pal, 4 * pal.round);
           } else {
-            paintCells(r.cells, r.y, 400, pal.fg);
+            paintCells(r.cells, r.y, r.h, 400, pal.fg);
           }
           if (!pal.page && ri < op.rows.length - 1) {
             ctx.strokeStyle = pal.line;
@@ -3013,11 +3140,21 @@
 
   function renderShareCanvas(model, pal, opts = {}) {
     const createCanvas = opts.createCanvas || (() => document.createElement("canvas"));
-    const { layout, scale } = measureShareCanvas(model, pal, opts);
+    const measured = opts.measured || measureShareCanvas(model, pal, opts);
+    const { layout, scale } = measured;
+    if (measured.overLimit) {
+      const err = new Error(resolvePngNotice("too-large", "", { w: measured.width, h: measured.height }));
+      err.code = "SHARE_CARD_TOO_LARGE";
+      err.width = measured.width;
+      err.height = measured.height;
+      err.maxArea = MAX_CANVAS_AREA;
+      err.maxSide = MAX_CANVAS_SIDE;
+      throw err;
+    }
 
     const canvas = createCanvas();
-    canvas.width = Math.round(layout.totalW * scale);
-    canvas.height = Math.round(layout.totalH * scale);
+    canvas.width = measured.width;
+    canvas.height = measured.height;
     const ctx = canvas.getContext("2d");
     ctx.scale(scale, scale);
 
@@ -3110,8 +3247,12 @@
     widthFrame: 0,
     pngNotice: "",
     pngNoticeKind: "",
+    pngNoticeVars: null,
     pngRenderSeq: 0,
     mediaCaptureSeq: 0,
+    mediaCaptureAbort: null,
+    mediaPending: false,
+    exportOverLimit: false,
     mediaCache: new Map(),
     lastUrl: "",
     lastCanvasMeta: null,
@@ -3164,10 +3305,17 @@
     return ios && standalone;
   }
 
-  function resolvePngNotice(kind, raw) {
+  function resolvePngNotice(kind, raw, vars = null) {
     if (kind === "http") return tx("shareCard.httpCopyFallback", "当前为 HTTP 链接，浏览器限制写入剪贴板，可右键预览图复制或点下载 PNG");
     if (kind === "copy-fail") return tx("shareCard.copyFailFallback", "未能写入剪贴板，可右键预览图复制或点下载 PNG");
     if (kind === "ios-save") return tx("shareCard.iosSaveHint", "长按上方预览图即可存储到相册");
+    if (kind === "too-large") {
+      return tx(
+        "shareCard.tooLargeNotice",
+        "当前内容尺寸超出 PNG 导出上限（{w} × {h} px），请切换到「删减段落」移除部分内容或减少消息后再导出",
+        vars || state.pngNoticeVars || { w: 0, h: 0 },
+      );
+    }
     return raw || "";
   }
 
@@ -3211,8 +3359,61 @@
     }
   }
 
+  function makeAbortController() {
+    if (typeof AbortController === "function") return new AbortController();
+    const listeners = new Set();
+    const signal = {
+      aborted: false,
+      reason: undefined,
+      addEventListener(type, fn) { if (type === "abort" && typeof fn === "function") listeners.add(fn); },
+      removeEventListener(type, fn) { if (type === "abort") listeners.delete(fn); },
+      throwIfAborted() { if (this.aborted) throw this.reason || new Error("Aborted"); },
+    };
+    return {
+      signal,
+      abort(reason = new Error("Aborted")) {
+        if (signal.aborted) return;
+        signal.aborted = true;
+        signal.reason = reason;
+        for (const fn of Array.from(listeners)) { listeners.delete(fn); fn(); }
+      },
+    };
+  }
+
+  function createCaptureSignal(parentSignal, timeoutMs) {
+    const ctrl = makeAbortController();
+    const abortFromParent = () => ctrl.abort(parentSignal.reason || new Error("Aborted"));
+    if (parentSignal?.aborted) {
+      abortFromParent();
+      return { signal: ctrl.signal, cleanup() {} };
+    }
+    parentSignal?.addEventListener?.("abort", abortFromParent, { once: true });
+    const timer = timeoutMs > 0
+      ? setTimeout(() => ctrl.abort(new Error("Timeout")), timeoutMs)
+      : 0;
+    return {
+      signal: ctrl.signal,
+      cleanup() {
+        if (timer) clearTimeout(timer);
+        parentSignal?.removeEventListener?.("abort", abortFromParent);
+      },
+    };
+  }
+
+  function abortMediaCapture() {
+    const active = state.mediaCaptureAbort;
+    state.mediaCaptureAbort = null;
+    if (active) {
+      try { active.abort(new Error("Aborted")); } catch {}
+    }
+  }
+
   async function captureMediaForModel(model, pal = resolvePalette(getActiveAppearance(), state)) {
+    abortMediaCapture();
     const seq = ++state.mediaCaptureSeq;
+    const roundController = makeAbortController();
+    const roundSignal = roundController.signal;
+    state.mediaCaptureAbort = roundController;
     const tasks = [];
     const seen = new Set();
     const san = !!model.sanitize;
@@ -3247,37 +3448,46 @@
             if (canReuseLive || typeof renderer === "function" || (frame && typeof exporter === "function")) {
               tasks.push((async () => {
                 let markup = "";
-                if (canReuseLive) {
+                if (canReuseLive && !roundSignal.aborted) {
+                  const scoped = createCaptureSignal(roundSignal, 5000);
                   try {
-                    markup = await exporter(frame, AbortSignal.timeout(5000));
+                    markup = await exporter(frame, scoped.signal);
                   } catch (error) {
-                    console.warn("share-card Mermaid live capture:", error);
+                    if (!roundSignal.aborted) console.warn("share-card Mermaid live capture:", error);
+                  } finally {
+                    scoped.cleanup();
                   }
                 }
-                if (!markup && typeof renderer === "function" && blk.source) {
+                if (!markup && !roundSignal.aborted && typeof renderer === "function" && blk.source) {
+                  const scoped = createCaptureSignal(roundSignal, 10000);
                   try {
                     markup = await renderer(blk.source, {
                       palette: diagramVars,
                       width: diagramTargetWidth,
                       narrow: false,
-                      signal: AbortSignal.timeout(10000),
+                      signal: scoped.signal,
                     });
                   } catch (error) {
-                    console.warn("share-card Mermaid on-demand capture:", error);
+                    if (!roundSignal.aborted) console.warn("share-card Mermaid on-demand capture:", error);
+                  } finally {
+                    scoped.cleanup();
                   }
                 }
-                if (!markup && !canReuseLive && frame && typeof exporter === "function") {
+                if (!markup && !roundSignal.aborted && !canReuseLive && frame && typeof exporter === "function") {
+                  const scoped = createCaptureSignal(roundSignal, 5000);
                   try {
-                    markup = await exporter(frame, AbortSignal.timeout(5000));
+                    markup = await exporter(frame, scoped.signal);
                   } catch (error) {
-                    console.warn("share-card Mermaid fallback capture:", error);
+                    if (!roundSignal.aborted) console.warn("share-card Mermaid fallback capture:", error);
+                  } finally {
+                    scoped.cleanup();
                   }
                 }
-                if (!markup) return;
+                if (!markup || roundSignal.aborted || seq !== state.mediaCaptureSeq) return;
                 const prepared = prepareMermaidSvgDataUrl(markup, san);
                 if (!prepared?.src) return;
-                const cap = await loadSafeImage(prepared.src, { width: prepared.logicalW, height: prepared.logicalH });
-                if (cap && seq === state.mediaCaptureSeq) state.mediaCache.set(cacheKey, cap);
+                const cap = await loadSafeImage(prepared.src, { width: prepared.logicalW, height: prepared.logicalH }, roundSignal);
+                if (cap && !roundSignal.aborted && seq === state.mediaCaptureSeq) state.mediaCache.set(cacheKey, cap);
               })());
             }
             return;
@@ -3297,8 +3507,8 @@
             }
           }
           if (src) {
-            tasks.push(loadSafeImage(src).then((cap) => {
-              if (cap && seq === state.mediaCaptureSeq) state.mediaCache.set(cacheKey, cap);
+            tasks.push(loadSafeImage(src, null, roundSignal).then((cap) => {
+              if (cap && !roundSignal.aborted && seq === state.mediaCaptureSeq) state.mediaCache.set(cacheKey, cap);
             }));
           }
         } else if (!san && blk.type === "image" && blk.paths?.[0]) {
@@ -3308,8 +3518,8 @@
           seen.add(cacheKey);
           const url = typeof bridge.getThumbUrl === "function" ? bridge.getThumbUrl(p) : "";
           if (url) {
-            tasks.push(loadSafeImage(url).then((cap) => {
-              if (cap && seq === state.mediaCaptureSeq) state.mediaCache.set(cacheKey, cap);
+            tasks.push(loadSafeImage(url, null, roundSignal).then((cap) => {
+              if (cap && !roundSignal.aborted && seq === state.mediaCaptureSeq) state.mediaCache.set(cacheKey, cap);
             }));
           }
         }
@@ -3318,27 +3528,44 @@
 
     const modal = getModal();
     setMediaPending(modal, tasks.length > 0);
-    if (!tasks.length) return;
-    await Promise.all(tasks);
-    if (seq !== state.mediaCaptureSeq) return;
-    setMediaPending(modal, false);
+    if (!tasks.length) {
+      if (state.mediaCaptureAbort === roundController) state.mediaCaptureAbort = null;
+      return;
+    }
+    try {
+      await Promise.all(tasks);
+    } finally {
+      if (state.mediaCaptureAbort === roundController) state.mediaCaptureAbort = null;
+      if (seq === state.mediaCaptureSeq) setMediaPending(modal, false);
+    }
+    if (roundSignal.aborted || seq !== state.mediaCaptureSeq) return;
     if (modal?.open) renderPreview({ skipMediaCapture: true });
   }
 
-  function setMediaPending(modal, pending) {
+  function syncExportActions(modal) {
+    const disabled = Boolean(state.mediaPending || state.exportOverLimit);
     for (const id of ["#sc-copy-btn", "#sc-download-btn"]) {
       const button = $(id, modal);
-      if (button) button.disabled = pending;
+      if (button) button.disabled = disabled;
     }
+  }
+
+  function setMediaPending(modal, pending) {
+    state.mediaPending = Boolean(pending);
+    syncExportActions(modal);
   }
 
   function renderCurrentPng() {
     if (!state.bundle) return null;
     const model = buildRenderModel(state.bundle, state);
     const pal = resolvePalette(getActiveAppearance(), state);
-    const rendered = renderShareCanvas(model, pal, { mediaMap: state.mediaCache });
+    const measured = measureShareCanvas(model, pal, { mediaMap: state.mediaCache });
+    if (measured.overLimit) {
+      return { model, pal, measured, overLimit: true, rendered: null, blobPromise: null };
+    }
+    const rendered = renderShareCanvas(model, pal, { mediaMap: state.mediaCache, measured });
     const blobPromise = canvasToPngBlob(rendered.canvas);
-    return { model, pal, rendered, blobPromise };
+    return { model, pal, measured, overLimit: false, rendered, blobPromise };
   }
 
   function renderMultiChecklist(modal) {
@@ -3466,14 +3693,24 @@
   }
 
   function updateExportMeta(rendered) {
-    state.lastCanvasMeta = { width: rendered.width, height: rendered.height, scale: rendered.scale };
+    state.lastCanvasMeta = {
+      width: rendered.width,
+      height: rendered.height,
+      scale: rendered.scale,
+      overLimit: Boolean(rendered.overLimit),
+    };
     const meta = $("#sc-png-meta", getModal());
     if (meta) {
-      meta.textContent = tx("shareCard.pngMeta", "{w} × {h} px · {scale}× PNG · 仅本地绘制", {
-        w: rendered.width,
-        h: rendered.height,
-        scale: rendered.scale,
-      });
+      meta.textContent = rendered.overLimit
+        ? tx("shareCard.pngMetaOverLimit", "{w} × {h} px · 超出 PNG 导出上限", {
+          w: rendered.width,
+          h: rendered.height,
+        })
+        : tx("shareCard.pngMeta", "{w} × {h} px · {scale}× PNG · 仅本地绘制", {
+          w: rendered.width,
+          h: rendered.height,
+          scale: rendered.scale,
+        });
     }
   }
 
@@ -3505,7 +3742,10 @@
     updateExportMeta(rendered);
 
     const img = $("#sc-png-img", modal);
-    if (img) img.alt = tx("shareCard.pngAlt", "Duomu 对话分享图预览");
+    if (img) {
+      img.hidden = false;
+      img.alt = tx("shareCard.pngAlt", "Duomu 对话分享图预览");
+    }
 
     blobPromise.then((blob) => {
       if (!blob || seq !== state.pngRenderSeq || !modal.open) return;
@@ -3533,8 +3773,21 @@
     const exportModel = buildRenderModel(state.bundle, state);
     const pal = resolvePalette(getActiveAppearance(), state);
 
+    const measured = measureShareCanvas(exportModel, pal, { mediaMap: state.mediaCache });
+    state.exportOverLimit = measured.overLimit;
+    if (measured.overLimit) {
+      state.pngNoticeKind = "too-large";
+      state.pngNoticeVars = { w: measured.width, h: measured.height };
+      state.pngNotice = resolvePngNotice("too-large", "", state.pngNoticeVars);
+    } else if (state.pngNoticeKind === "too-large") {
+      state.pngNoticeKind = "";
+      state.pngNoticeVars = null;
+      state.pngNotice = "";
+    }
+
     renderMultiChecklist(modal);
     syncModalTexts(modal);
+    syncExportActions(modal);
 
     const pngView = $("#sc-png-view", modal);
     const viewport = $("#sc-card-viewport", modal);
@@ -3575,15 +3828,34 @@
     }
 
     if (preview) {
-      const exportRendered = renderShareCanvas(exportModel, pal, { mediaMap: state.mediaCache });
-      const blobPromise = canvasToPngBlob(exportRendered.canvas);
-      refreshPngPreview({ model: exportModel, pal, rendered: exportRendered, blobPromise });
+      if (measured.overLimit) {
+        state.pngRenderSeq++;
+        if (state.lastUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+          URL.revokeObjectURL(state.lastUrl);
+          state.lastUrl = "";
+        }
+        const img = $("#sc-png-img", modal);
+        if (img) {
+          img.hidden = true;
+          img.removeAttribute("src");
+        }
+        updateExportMeta({
+          width: measured.width,
+          height: measured.height,
+          scale: measured.scale,
+          overLimit: true,
+        });
+      } else {
+        const exportRendered = renderShareCanvas(exportModel, pal, { mediaMap: state.mediaCache, measured });
+        const blobPromise = canvasToPngBlob(exportRendered.canvas);
+        refreshPngPreview({ model: exportModel, pal, rendered: exportRendered, blobPromise });
+      }
     } else {
-      const { layout, scale } = measureShareCanvas(exportModel, pal, { mediaMap: state.mediaCache });
       updateExportMeta({
-        width: Math.round(layout.totalW * scale),
-        height: Math.round(layout.totalH * scale),
-        scale,
+        width: measured.width,
+        height: measured.height,
+        scale: measured.scale,
+        overLimit: measured.overLimit,
       });
       raf(syncLiveCardScale);
     }
@@ -3593,12 +3865,27 @@
     }
   }
 
+  function handleOverLimitExport(modal, measured) {
+    setEditMode("preview");
+    state.exportOverLimit = true;
+    state.pngNoticeKind = "too-large";
+    state.pngNoticeVars = { w: measured.width, h: measured.height };
+    state.pngNotice = resolvePngNotice("too-large", "", state.pngNoticeVars);
+    syncModalTexts(modal);
+    syncExportActions(modal);
+    notify(state.pngNotice, "attn");
+  }
+
   function copyShareImage() {
     const modal = getModal();
     if (!modal || !state.bundle) return Promise.resolve(false);
 
     const out = renderCurrentPng();
     if (!out) return Promise.resolve(false);
+    if (out.overLimit) {
+      handleOverLimitExport(modal, out.measured);
+      return Promise.resolve(false);
+    }
     const { blobPromise } = out;
 
     const secure = typeof window === "undefined" ? true : window.isSecureContext !== false;
@@ -3650,6 +3937,10 @@
     if (!modal || !state.bundle) return false;
     const out = renderCurrentPng();
     if (!out) return false;
+    if (out.overLimit) {
+      handleOverLimitExport(modal, out.measured);
+      return false;
+    }
 
     if (isIOSStandalone()) {
       setEditMode("preview");
@@ -3686,8 +3977,12 @@
       caf(state.widthFrame);
       state.widthFrame = 0;
     }
+    abortMediaCapture();
     state.pngRenderSeq++;
     state.mediaCaptureSeq++;
+    state.mediaPending = false;
+    state.exportOverLimit = false;
+    syncExportActions(modal);
     globalThis.duomuRichText?.disposeDiagramRenderer?.();
     if (state.lastUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
       URL.revokeObjectURL(state.lastUrl);
@@ -3875,6 +4170,7 @@
       });
       window.addEventListener("collie:theme", () => {
         if (!modal.open) return;
+        abortMediaCapture();
         state.mediaCaptureSeq++;
         state.mediaCache.clear();
         raf(() => {
@@ -3912,9 +4208,12 @@
     state.cardWidth = options.block ? defaultBlockWidth(selected, options.block) : CARD_W;
     if (state.widthFrame) { caf(state.widthFrame); state.widthFrame = 0; }
     state.mediaCache.clear();
+    abortMediaCapture();
+    state.exportOverLimit = false;
     setEditMode("preview");
     state.pngNotice = "";
     state.pngNoticeKind = "";
+    state.pngNoticeVars = null;
     clearCopyFeedback(modal);
 
     const setChk = (sel, val) => { const el = $(sel, modal); if (el) el.checked = !!val; };
@@ -3951,6 +4250,8 @@
       MIN_CARD_WIDTH,
       MAX_CARD_WIDTH,
       MAX_CANVAS_AREA,
+      MAX_CANVAS_SIDE,
+      MIN_TABLE_COL_W,
       SKIN_PRESETS,
       SENSITIVE_PATTERNS,
       getActiveAppearance,
@@ -3975,6 +4276,8 @@
       layoutCardCanvas,
       renderShareCanvas,
       pickSafeScale,
+      checkCanvasBudget,
+      measureShareCanvas,
       canvasToPngBlob,
       buildFilename,
       isSafeSvgMarkup,
