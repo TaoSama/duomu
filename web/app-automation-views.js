@@ -368,6 +368,7 @@ duomuApp.register(function* (shared) {
       }
       const channel = (0, shared.selectedInboxChannel)(), sub = (0, shared.selectedInboxFilter)(channel);
       if ((0, shared.showGitHubInbox)() && r?.channels?.github) {
+        if (fromPoll && shared.mobileSendTapActive?.() && shared.mobileSendTapActive((0, shared.$)("#inbox-detail"))) return;
         body._sig = body._dsig = "";
         window.duomuInboxDocs?.release(body.querySelector(".doc-card"));
         const channels = duomuExt.githubChannels(r, shared.inboxHelpOpen, (0, shared.workbenchInbox)());
@@ -385,7 +386,8 @@ duomuApp.register(function* (shared) {
       const interactingCard = !!(active?.closest?.(".im-card") || shared.pickOpen?.closest?.(".im-card"));
       const attachInInbox = !!(shared.attachOpen && (0, shared.$)("#inbox-detail")?.contains(shared.attachOpen.btn));
       const uploadingInbox = !!(shared.inboxCur && (0, shared.selectInboxFiles)().files.some((f) => !f.path && !f.err));
-      const lockDock = typingDock || interactingCard || attachInInbox || uploadingInbox || shared.inboxLark.interacting() || !!shared.mobileSendTapActive?.();
+      const lockDock = typingDock || interactingCard || attachInInbox || uploadingInbox || shared.inboxLark.interacting()
+        || !!(shared.mobileSendTapActive?.() && shared.mobileSendTapActive((0, shared.$)("#inbox-detail")));
       const dOpts = (0, shared.inboxDetailOpts)();
       if (lockDock && keepInboxAnchor && body._conv === shared.inboxCur && !dOpts.older?.loading) {
         // Finish the loading indicator while leaving the focused card or composer mounted.
