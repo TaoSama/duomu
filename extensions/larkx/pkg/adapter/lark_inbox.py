@@ -34,6 +34,15 @@ CHAT_MEMBERS_MAX_PAGES = 10
 CHAT_MEMBERS_PAGE_LIMIT = 100
 CHAT_MEMBERS_MAX_RETURN = 200
 URGENT_USERS_MAX = 200
+CHATTER_TYPE_USER = 1  # entities.ChatterType.USER
+CHATTER_TYPE_BOT = 2  # entities.ChatterType.BOT
+URGENT_RESTRICTION_FIELDS = (
+    ("emptyPhoneCount", "emptyPhoneChatterIds", "empty_phone"),
+    ("emptyNameCount", "emptyNameChatterIds", "empty_name"),
+    ("userSettingNotSmsPhoneCount", "userSettingNotSmsPhoneChatterIds", "setting_off"),
+    ("crossFailedCount", "crossChatterIds", "cross_tenant"),
+    ("externalNotFriendCount", "externalNotFriendChatterIds", "external"),
+)
 EMOJI_KEY_MAX = 256
 READ_POOL = ThreadPoolExecutor(max_workers=8)
 INBOX_LOCALES = {"zh": "zh_CN", "en": "en_US"}
@@ -815,8 +824,19 @@ class Inbox:
         return {"members": members, "can_at_all": _can_at_all(info, owner, chat_entity), "total": total}
 
     def _pull_urgent_restrictions(self, chat, mid, owner, client):
+        # Supported terminal page shapes:
+        # 1. Explicit hasMore=False (proto2 presence) with valid business fields.
+        # 2. Omitted hasMore only when no continuation cursor/pageToken is present
+        #    and valid chatter ID/count fields were decoded.
+        # Any empty/unknown-field-only decode, continuation pointer without hasMore,
+        # stalled/looping/exhausted pagination, or unattributed count fails closed.
         reasons = {}
         allowed_ids = set()
+        success_ids = set()
+        max_success_count = 0
+        cat_ids = {ids_field: set() for _, ids_field, _ in URGENT_RESTRICTION_FIELDS}
+        cat_max_count = {ids_field: 0 for _, ids_field, _ in URGENT_RESTRICTION_FIELDS}
+        saw_chatter_data = False
         cursor = 0
         page_token = ""
         seen_pages = {(0, "")}
@@ -839,27 +859,41 @@ class Inbox:
                 client=client,
                 require_payload=True,
             )
-            for uid in reply.get("successChatterIds") or ():
-                sid = raw_id(uid)
-                if sid:
-                    allowed_ids.add(sid)
-            for field, reason in (
-                ("emptyPhoneChatterIds", "empty_phone"),
-                ("emptyNameChatterIds", "empty_name"),
-                ("userSettingNotSmsPhoneChatterIds", "setting_off"),
-                ("crossChatterIds", "cross_tenant"),
-                ("externalNotFriendChatterIds", "external"),
-            ):
-                for uid in reply.get(field) or ():
+            if not isinstance(reply, dict) or not reply:
+                raise ValueError("飞书未返回有效的加急限制信息")
+            if "successCount" in reply:
+                saw_chatter_data = True
+                max_success_count = max(max_success_count, _count(reply.get("successCount")))
+            if "successChatterIds" in reply:
+                saw_chatter_data = True
+                for uid in reply.get("successChatterIds") or ():
                     sid = raw_id(uid)
                     if sid:
-                        reasons[sid] = reason
                         allowed_ids.add(sid)
-            if not reply.get("hasMore"):
-                completed = True
-                break
+                        success_ids.add(sid)
+            for count_field, ids_field, reason in URGENT_RESTRICTION_FIELDS:
+                if count_field in reply:
+                    saw_chatter_data = True
+                    cat_max_count[ids_field] = max(cat_max_count[ids_field], _count(reply.get(count_field)))
+                if ids_field in reply:
+                    saw_chatter_data = True
+                    for uid in reply.get(ids_field) or ():
+                        sid = raw_id(uid)
+                        if sid:
+                            reasons[sid] = reason
+                            allowed_ids.add(sid)
+                            cat_ids[ids_field].add(sid)
+            has_more = reply.get("hasMore")
             next_cursor = _count(reply.get("nextCursor"))
             next_token = str(reply.get("pageToken") or "")
+            if has_more is False:
+                completed = True
+                break
+            if has_more is None:
+                if next_cursor or next_token:
+                    raise ValueError("飞书加急限制响应缺少分页完成标志")
+                completed = True
+                break
             page_key = (next_cursor, next_token)
             if page_key in seen_pages:
                 raise ValueError("飞书加急限制分页游标停滞")
@@ -867,20 +901,32 @@ class Inbox:
             cursor, page_token = next_cursor, next_token
         if not completed:
             raise ValueError("飞书加急限制分页未完整返回")
+        if not saw_chatter_data:
+            raise ValueError("飞书加急限制响应缺少有效名单数据")
+        if len(success_ids) < max_success_count:
+            raise ValueError("飞书加急限制计数与返回名单不一致")
+        for _, ids_field, _ in URGENT_RESTRICTION_FIELDS:
+            if len(cat_ids[ids_field]) < cat_max_count[ids_field]:
+                raise ValueError("飞书加急限制计数与返回名单不一致")
         return reasons, allowed_ids
 
     def _resolve_dm_peer(self, chat, owner, client):
+        adapter = self.adapter
+        with adapter._mu:
+            if adapter.client is not client:
+                raise peer.Error("not_signed_in", "飞书登录会话已变更，请重新打开消息")
+            names = adapter.names
         rows = self._pull_chat_members(chat, client)
         peer_row = next((r for r in rows if r["id"] != owner), None) or next((r for r in rows if r["id"] == owner), None)
         if peer_row is not None:
             return dict(peer_row)
-        people = self.adapter.chatters(chat)
+        people = adapter.chatters(chat)
         pid = next((uid for uid in people if uid != owner), None) or (owner if owner in people else "")
         if not pid:
             raise ValueError("暂时无法识别私聊接收人")
         pname, ppic, is_bot = people[pid]
         if is_bot is None:
-            is_bot = self.adapter.names.peek("sender_type:" + pid) == 2
+            is_bot = names.peek("sender_type:" + pid) == CHATTER_TYPE_BOT
         return {
             "id": pid,
             "name": pname or "飞书用户",
@@ -897,6 +943,10 @@ class Inbox:
         ]
         if not missing:
             return {}
+        with adapter._mu:
+            if adapter.client is not client:
+                raise peer.Error("not_signed_in", "飞书登录会话已变更，请重新打开消息")
+            names = adapter.names
         fetched = {}
         for _, people in adapter.chat_profile_batches(client, chat, missing, required=True):
             for uid, person in people.items():
@@ -904,29 +954,20 @@ class Inbox:
                     continue
                 fetched[uid] = person
                 if "type" in person:
-                    adapter.names.put("sender_type:" + uid, person["type"])
+                    names.put("sender_type:" + uid, person["type"])
                 name = person.get("localizedName") or person.get("name")
-                if name and not adapter.names.peek("user:" + uid):
-                    adapter.names.put("user:" + uid, name)
+                if name and not names.peek("user:" + uid):
+                    names.put("user:" + uid, name)
                 pic = _avatar_url(person.get("avatar") or person.get("avatarImage"))
-                if pic or adapter.names.peek("pic:" + uid) is None:
-                    adapter.names.put("pic:" + uid, pic)
+                if pic or names.peek("pic:" + uid) is None:
+                    names.put("pic:" + uid, pic)
         verified = {}
         for uid in missing:
             person = fetched.get(uid)
-            if person is not None:
-                if person.get("type") == 2:
-                    continue
-                verified[uid] = _chatter_row(uid, person)
+            # Fail closed unless current-chat ByIDs readback explicitly proves a human USER.
+            if person is None or person.get("type") != CHATTER_TYPE_USER:
                 continue
-            if adapter.names.peek("sender_type:" + uid) == 2:
-                continue
-            verified[uid] = {
-                "id": uid,
-                "name": adapter.names.peek("user:" + uid) or "飞书用户",
-                **({"avatar": url} if (url := adapter.names.peek("pic:" + uid) or "") else {}),
-                "sms_phone": True,
-            }
+            verified[uid] = _chatter_row(uid, person)
         return verified
 
     def urgent_targets(self, chat, mid):
