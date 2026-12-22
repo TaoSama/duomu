@@ -368,6 +368,7 @@ func (h *extHost) configureWithOptions(id string, restart, upgrade bool, newMani
 	}
 	if m.ID == larkxID {
 		x.Config[larkPersonalToneKey] = normalizeLarkPersonalTone(x.Config[larkPersonalToneKey])
+		x.Config[larkInstructionsKey] = normalizeLarkInstructions(x.Config[larkInstructionsKey])
 	}
 	if id == larkBotID && !upgrade && (x.Enabled != before.Enabled || x.Machine != before.Machine || restart ||
 		!sameJSON(m.programConfig(x.Config), m.programConfig(before.Config))) {
@@ -528,7 +529,7 @@ func (r *extRun) session(ctx context.Context) error {
 	defer conn.Close()
 	cfg := map[string]any{}
 	for k, v := range r.set.Config {
-		if r.man.ID == larkxID && k == larkPersonalToneKey {
+		if r.man.ID == larkxID && (k == larkPersonalToneKey || k == larkInstructionsKey) {
 			continue
 		}
 		cfg[k] = v

@@ -331,6 +331,11 @@ func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, t
 			}
 		}
 	}
+	if t := policy; t.Source == larkSource || t.WatchOriginSource == larkSource {
+		if sp.s != nil && sp.s.ext != nil {
+			lark.instructions = sp.s.ext.larkInstructions()
+		}
+	}
 	if t := policy; t.Source == larkBotSource || t.WatchOriginSource == larkBotSource {
 		botThread := t.Thread
 		if t.WatchOriginSource == larkBotSource && t.WatchOriginThread != "" {
