@@ -65,7 +65,8 @@ duomuApp.register(function* (shared) {
     }
 
     const browse = !q;
-    const textQ = parsed.status ? parsed.textQuery : q;
+    const pureStatusFilter = !!parsed.status && !parsed.textQuery;
+    const textQ = pureStatusFilter ? "" : q;
     const params = new URLSearchParams({ q: textQ, limit: String(browse ? recentChatLimit : 30), workers: "1" });
     if (browse) params.set("browse", "1");
     if (parsed.status) params.set("task_q", parsed.textQuery);
@@ -96,7 +97,7 @@ duomuApp.register(function* (shared) {
       const hits = [...activeTasks, ...messages, ...archivedTasks];
       return { hits, total: hits.length, cursor: "", hasMore: false, error };
     }
-    const bookmarkHits = parsed.status
+    const bookmarkHits = pureStatusFilter
       ? []
       : bookmarks.map((bookmark) => ({ bookmark, key: "bookmark:" + bookmark.id }));
     const messages = (data?.results || []).map((msg) => ({ ...msg, key: "chat:" + msg.id }));
@@ -111,7 +112,8 @@ duomuApp.register(function* (shared) {
   function renderMainSearchHits(hits, q) {
     const bmParsed = shared.parseBookmarkSearchQuery(q);
     const parsed = taskQuery.parse(q);
-    const textQ = parsed.status ? parsed.textQuery : q;
+    const pureStatusFilter = !!parsed.status && !parsed.textQuery;
+    const textQ = pureStatusFilter ? "" : q;
     const taskKindLabel = globalThis.DuomuI18n?.t("search.kindTask") ?? "任务";
     const chatKindLabel = globalThis.DuomuI18n?.t("search.kindChat") ?? "会话";
     const taskBadge = `<span class="pill plain">${(0, shared.ico)("list-checks")}<span>${(0, shared.esc)(taskKindLabel)}</span></span>`;

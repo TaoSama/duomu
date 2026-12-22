@@ -100,13 +100,15 @@ duomuApp.register(function* (shared) {
   const onAgentScope = () => scope === "all" || scope === "current";
   const rows = () => Array.from(list.querySelectorAll('[role="option"]'));
   const query = () => input.value.trim();
-  const effectiveTextQuery = () => {
+  const effectiveTextQuery = (hit) => {
     const raw = query();
     if (!raw || onAgentScope()) return raw;
     const bm = shared.parseBookmarkSearchQuery?.(raw);
     if (scope === "bookmarks" || bm?.onlyBookmark) return bm?.cleanQ || "";
     const parsed = globalThis.duomuSearchTaskQuery?.parse(raw);
-    return parsed?.status ? parsed.textQuery : raw;
+    if (!parsed?.status) return raw;
+    if (!parsed.textQuery) return "";
+    return hit?.href ? parsed.textQuery : raw;
   };
   const searchGroupLabelHTML = (key) => `<div class="group-label" role="presentation">${label(key)}</div>`;
   const narrow = () => (0, shared.narrow)();
@@ -244,7 +246,7 @@ duomuApp.register(function* (shared) {
     const hit = result.hits[active];
     const target = hit && (onAgentScope() ? hitTarget(hit) : shared.mainSearchPreviewTarget(hit));
     shared.openContextHit(hit, target, {
-      query: effectiveTextQuery(),
+      query: effectiveTextQuery(hit),
       caseSensitive: criteria.caseSensitive, hits: result.hits, hitIdx: active,
       load: hit && !onAgentScope() ? (before, after, signal) => shared.loadMainSearchPreview(hit, before, after, signal) : null,
       controller: { refreshSearch: refresh, markStaleGeneration: () => { stale = true; syncUI(); } },

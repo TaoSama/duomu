@@ -59,6 +59,10 @@ CREATE INDEX IF NOT EXISTS entries_conv_n ON entries(n)
       AND COALESCE(json_extract(data, '$.removed'), 0) = 0
       AND thread != 'workbench:asks'
       AND trim(COALESCE(data->>'text', '')) != '';
+CREATE INDEX IF NOT EXISTS entries_search_thread_n ON entries(thread, n)
+    WHERE json_valid(data)
+      AND data->>'role' IN ('user', 'collie')
+      AND COALESCE(json_extract(data, '$.removed'), 0) = 0;
 CREATE INDEX IF NOT EXISTS entries_auto_pick_receipts ON entries(data->>'$.auto_pick.receipt_seq')
     WHERE ` + autoPickFiredWhere + ` AND data->>'$.auto_pick.receipt_seq' IS NOT NULL;
 CREATE TABLE IF NOT EXISTS task_followups (path TEXT PRIMARY KEY, data TEXT NOT NULL);
