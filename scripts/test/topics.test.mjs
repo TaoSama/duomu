@@ -163,6 +163,6 @@ test("topic card CSS tightens badge-to-message spacing and isolates wash layer",
   assert.match(css, /\.topics-on #v-duomu > \.viewer\.chatbg\s*\{[^}]*isolation:\s*isolate/);
   assert.match(css, /\.pt-washes\s*\{[^}]*position:\s*absolute/);
   assert.match(css, /#super-thread > \.pt-seg \+ \*\s*\{[^}]*margin-top:\s*8px/);
-  assert.match(css, /\.topics-on:not\(\.ptx-nowash\) #super-thread > \.mine\[data-pt-end\] \.msg-acts\s*\{[^}]*margin-bottom:\s*0/);
+  assert.match(css, /\.topics-on:not\(\.ptx-nowash\) #super-thread > :is\(\.mine, \.say\)\[data-pt-end\] \.msg-acts\s*\{[^}]*margin-bottom:\s*0/);
   assert.match(css, /\.pt-badge > span\s*\{[^}]*overflow-wrap:\s*anywhere/);
 });
