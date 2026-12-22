@@ -314,7 +314,7 @@ for (const cfg of [
       assert.equal((await inspectTip(page)).visible, false, "wide help button with visible text should not show redundant tooltip");
     }
 
-    const unreadRow = page.locator(".inbox-row.unread:visible").first();
+    const unreadRow = page.locator('.inbox-row.unread:not([data-conv^="larkx:doc:"]):visible').first();
     await unreadRow.waitFor();
     await unreadRow.hover();
     const pinAct = unreadRow.locator('[data-inbox-row-act="pin"]');
@@ -613,7 +613,7 @@ test("R3 leftovers: composer/shell icons, rich-content title boundary, and nativ
   // 4. P1-2 + P1-3 (Feishu emoji popover): child img omits native title, and tooltip paints visibly above popover!
   await page.evaluate(() => { location.hash = "#/auto/inbox"; });
   await page.locator('[data-inbox-channel="larkx"]:visible').first().click();
-  await page.locator(".inbox-row.unread:visible").first().locator(".inbox-open").click();
+  await page.locator('.inbox-row.unread:not([data-conv^="larkx:doc:"]):visible').first().locator(".inbox-open").click();
   await page.locator(".conv-card [data-inline-emoji]").waitFor();
   await page.evaluate(() => {
     const trigger = document.querySelector(".conv-card [data-inline-emoji]");
