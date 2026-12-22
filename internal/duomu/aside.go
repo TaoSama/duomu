@@ -225,7 +225,11 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		keep, via = asideAliasArgs(bin, a.launchArgs(), s.home), a.Via
+		keep, _, err = asideAliasArgs(bin, a.launchArgs(), s.home)
+		if err != nil {
+			return "", err
+		}
+		via = a.Via
 		for k, v := range a.rawEnv {
 			if !strings.HasPrefix(k, "DUOMU_") && !strings.HasPrefix(k, "COLLIE_") {
 				aliasEnv[k] = expandTilde(v, s.home)
@@ -250,11 +254,6 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 		keep = append(keep, codexConfigProviderArgs(file)...)
 	} else if bin == "claude" {
 		maps.Copy(aliasEnv, claudeSettingsSafeEnv(s.home))
-	}
-	if bin == "codex" {
-		if explicitProfile, hasExplicit := explicitCodexProfile(keep); hasExplicit && (explicitProfile == "" || !routerProbeConfigKey.MatchString(explicitProfile)) {
-			return "", fmt.Errorf("Codex profile 名称 %q 无效", explicitProfile)
-		}
 	}
 	_, pinnedEffort := launchFlags(bin, keep)
 	_, variantEffort := agySplit(model)
@@ -381,24 +380,40 @@ func (s *Server) asideCommand(ctx context.Context, path string, args []string, a
 // and, for codex, model settings such as the provider. Everything else — a
 // sandbox, tools, settings, MCP, plugins, permissions — would undo the side
 // chat's isolation, so it goes, together with any words that follow it.
-func asideAliasArgs(bin string, raw []string, home string) []string {
+func asideAliasArgs(bin string, raw []string, home string) ([]string, string, error) {
 	keepFlags := []string{"--model", "--effort", "--fallback-model"}
 	switch bin {
 	case "agy":
 		keepFlags = []string{"--model", "--effort"}
 	case "codex":
-		keepFlags = []string{"-m", "--model", "-c", "--config", "-p", "--profile"}
+		keepFlags = []string{"-m", "--model", "-c", "--config"}
 	}
 	var out []string
+	var profile string
 	for i := 0; i < len(raw); i++ {
-		flag, val, inline := strings.Cut(raw[i], "=")
-		if bin == "codex" && !strings.HasPrefix(flag, "--") && len(flag) > 2 && !inline {
-			if strings.HasPrefix(flag, "-m") {
-				out = append(out, raw[i]) // -mgpt-5
+		arg := raw[i]
+		flag, val, inline := strings.Cut(arg, "=")
+		if bin == "codex" {
+			if flag != "-p" && strings.HasPrefix(flag, "-p") {
+				flag, val, inline = "-p", arg[2:], true
+			}
+			if flag == "-p" || flag == "--profile" {
+				if profile != "" {
+					return nil, "", fmt.Errorf("Codex profile 参数重复")
+				}
+				if !inline && i+1 < len(raw) && !strings.HasPrefix(raw[i+1], "-") {
+					i++
+					val = raw[i]
+				}
+				if !routerProbeConfigKey.MatchString(val) {
+					return nil, "", fmt.Errorf("Codex profile 名称 %q 无效", val)
+				}
+				profile = val
+				out = append(out, flag, val)
 				continue
 			}
-			if strings.HasPrefix(flag, "-p") {
-				out = append(out, "-p", flag[2:])
+			if strings.HasPrefix(flag, "-m") && len(flag) > 2 && !inline {
+				out = append(out, arg) // -mgpt-5
 				continue
 			}
 		}
@@ -410,10 +425,10 @@ func asideAliasArgs(bin string, raw []string, home string) []string {
 		}
 		if !inline {
 			if i+1 >= len(raw) {
-				if bin == "codex" && (flag == "-p" || flag == "--profile") {
-					out = append(out, flag, "")
-				}
 				break
+			}
+			if bin == "codex" && (strings.HasPrefix(raw[i+1], "-p") || raw[i+1] == "--profile" || strings.HasPrefix(raw[i+1], "--profile=")) {
+				return nil, "", fmt.Errorf("Codex 参数 %s 缺少值，无法解析 profile", flag)
 			}
 			i++
 			val = raw[i]
@@ -421,36 +436,9 @@ func asideAliasArgs(bin string, raw []string, home string) []string {
 		if (flag == "-c" || flag == "--config") && !strings.HasPrefix(val, "model") {
 			continue
 		}
-		if bin == "codex" && (flag == "-p" || flag == "--profile") {
-			out = append(out, flag, val)
-			continue
-		}
 		out = append(out, flag, expandTilde(val, home))
 	}
-	return out
-}
-
-func explicitCodexProfile(args []string) (name string, explicit bool) {
-	for i := 0; i < len(args); i++ {
-		w := args[i]
-		if f, v, ok := strings.Cut(w, "="); ok && (f == "-p" || f == "--profile") {
-			name, explicit = v, true
-			continue
-		}
-		if w == "-p" || w == "--profile" {
-			if i+1 < len(args) {
-				name, explicit = args[i+1], true
-				i++
-			} else {
-				name, explicit = "", true
-			}
-			continue
-		}
-		if strings.HasPrefix(w, "-p") && len(w) > 2 {
-			name, explicit = w[2:], true
-		}
-	}
-	return name, explicit
+	return out, profile, nil
 }
 
 // claudeAsideReply reads the answer from claude's JSON result: the last line

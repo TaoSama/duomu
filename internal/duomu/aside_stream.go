@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -245,14 +246,18 @@ func (s *Server) runAsideStream(ctx context.Context, run asideRun, onDelta func(
 		return "", fmt.Errorf("%s not found", bin)
 	}
 	var keep []string
-	model := run.Model
+	model, profile := run.Model, ""
 	via, aliasEnv := "", map[string]string{}
 	if run.Alias != "" {
 		a, err := s.aliasOn(ctx, "", run.Alias, bin)
 		if err != nil {
 			return "", err
 		}
-		keep, via = asideAliasArgs(bin, a.launchArgs(), s.home), a.Via
+		keep, profile, err = asideAliasArgs(bin, a.launchArgs(), s.home)
+		if err != nil {
+			return "", err
+		}
+		via = a.Via
 		for k, v := range a.rawEnv {
 			if !strings.HasPrefix(k, "DUOMU_") && !strings.HasPrefix(k, "COLLIE_") {
 				aliasEnv[k] = expandTilde(v, s.home)
@@ -296,7 +301,7 @@ func (s *Server) runAsideStream(ctx context.Context, run asideRun, onDelta func(
 	}
 
 	if bin == "codex" {
-		target, err := s.resolveCodexDirectProvider(ctx, model, run.Effort, keep, aliasEnv)
+		target, err := s.resolveCodexDirectProvider(ctx, model, run.Effort, profile, keep, aliasEnv)
 		if err != nil {
 			return "", err
 		}
@@ -661,20 +666,13 @@ func hasHeaderCaseInsensitive(headers map[string]string, name string) bool {
 //     external auth command, unsupported wire_api), return a clear error rather
 //     than launching `codex app-server` (which injects local skills/environment
 //     context and tools such as request_user_input).
-func (s *Server) resolveCodexDirectProvider(ctx context.Context, model, effort string, keep []string, aliasEnv map[string]string) (codexDirectProvider, error) {
+func (s *Server) resolveCodexDirectProvider(ctx context.Context, model, effort, profile string, keep []string, aliasEnv map[string]string) (codexDirectProvider, error) {
 	chome := codexEffectiveHome(s.home, aliasEnv)
 	var cfg routerProbeCodexConfig
 	if _, err := readRouterProbeCodexConfig(filepath.Join(chome, "config.toml"), &cfg); err != nil {
 		return codexDirectProvider{}, fmt.Errorf("无法读取 Codex 配置：%w", err)
 	}
-	explicitProfile, hasExplicitProfile := explicitCodexProfile(keep)
-	profileName := cfg.Profile
-	if hasExplicitProfile {
-		profileName = explicitProfile
-		if profileName == "" || !routerProbeConfigKey.MatchString(profileName) {
-			return codexDirectProvider{}, fmt.Errorf("Codex profile 名称 %q 无效", profileName)
-		}
-	}
+	profileName := cmp.Or(profile, cfg.Profile)
 	if profileName != "" {
 		if !routerProbeConfigKey.MatchString(profileName) {
 			return codexDirectProvider{}, fmt.Errorf("Codex profile 名称 %q 无效", profileName)
@@ -878,21 +876,6 @@ func codexProxySelector(aliasEnv map[string]string) (func(*http.Request) (*url.U
 	}
 	noProxy := strings.Join(noProxyParts, ",")
 
-	parseProxy := func(raw string) (*url.URL, error) {
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			return nil, nil
-		}
-		u, err := url.Parse(raw)
-		if err != nil || u.Scheme == "" || u.Host == "" {
-			if u2, err2 := url.Parse("http://" + raw); err2 == nil && u2.Host != "" {
-				return u2, nil
-			}
-			return nil, err
-		}
-		return u, nil
-	}
-
 	var secrets []string
 	if httpProxy != "" {
 		secrets = append(secrets, httpProxy)
@@ -922,14 +905,29 @@ func codexProxySelector(aliasEnv map[string]string) (func(*http.Request) (*url.U
 		}
 		switch strings.ToLower(r.URL.Scheme) {
 		case "https":
-			return parseProxy(httpsProxy)
+			return parseCodexProxy(httpsProxy)
 		case "http":
-			return parseProxy(httpProxy)
+			return parseCodexProxy(httpProxy)
 		default:
 			return nil, nil
 		}
 	}
 	return fn, secrets
+}
+
+func parseCodexProxy(raw string) (*url.URL, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		if u2, err2 := url.Parse("http://" + raw); err2 == nil && u2.Host != "" {
+			return u2, nil
+		}
+		return nil, err
+	}
+	return u, nil
 }
 
 func codexNoProxyMatch(noProxy, host, port string) bool {
@@ -1006,7 +1004,7 @@ func isLoopbackHost(host string) bool {
 
 // collectCodexSecrets gathers every credential-bearing value attached to a
 // direct Codex HTTP request (API key, all configured http_headers /
-// env_http_headers values, query_params values, and proxy URLs) so neither
+// env_http_headers values, query_params values, and proxy credentials) so neither
 // upstream error bodies nor transport errors can echo them into logs or SSE.
 func collectCodexSecrets(apiKey string, headers, queryParams map[string]string, proxySecrets []string) []string {
 	seen := map[string]bool{}
@@ -1043,6 +1041,19 @@ func collectCodexSecrets(apiKey string, headers, queryParams map[string]string, 
 	}
 	for _, p := range proxySecrets {
 		add(p)
+		u, err := parseCodexProxy(p)
+		if err != nil || u == nil || u.User == nil {
+			continue
+		}
+		password, _ := u.User.Password()
+		add(password)
+		// net/http uses the decoded userinfo to build Proxy-Authorization.
+		credentials := []byte(u.User.Username() + ":" + password)
+		for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+			token := encoding.EncodeToString(credentials)
+			add(token)
+			add(url.PathEscape(token))
+		}
 	}
 	slices.SortFunc(out, func(a, b string) int {
 		if len(a) != len(b) {
@@ -1054,24 +1065,19 @@ func collectCodexSecrets(apiKey string, headers, queryParams map[string]string, 
 }
 
 func scrubCodexSecrets(msg, apiKey string, proxySecrets, secrets []string) string {
-	out := scrubSmallModelSecrets(msg, apiKey, "")
+	out := msg
+	for _, secret := range secrets {
+		out = strings.ReplaceAll(out, secret, "[REDACTED]")
+	}
+	out = scrubSmallModelSecrets(out, apiKey, "")
 	for _, p := range proxySecrets {
 		out = scrubSmallModelSecrets(out, "", p)
-	}
-	for _, s := range secrets {
-		if len(s) >= 3 {
-			out = strings.ReplaceAll(out, s, "[REDACTED]")
-		}
 	}
 	return out
 }
 
 func codexTransportError(err error, target codexDirectProvider) error {
-	firstProxy := ""
-	if len(target.proxySecrets) > 0 {
-		firstProxy = target.proxySecrets[0]
-	}
-	wrapped := smallModelTransportError(err, target.apiKey, firstProxy)
+	wrapped := smallModelTransportError(err, "", "")
 	var callErr *smallModelCallError
 	if errors.As(wrapped, &callErr) {
 		cp := *callErr
