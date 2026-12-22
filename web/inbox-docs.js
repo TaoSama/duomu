@@ -127,7 +127,7 @@
       content = `<div class="conv-draft">
         <div class="conv-draft-head"><b class="conv-draft-title">${ico("sparkles")} ${tx("doc.draftTitle", "回复草稿")}</b><span class="muted">${tx("doc.draftPending", "待你确认")}</span></div>
         ${draft.context?.length ? `<details class="doc-context"><summary>${tx("doc.draftContext", "查看起草所用上下文")}</summary>${draft.context.map((s) => `<p>${esc(s)}</p>`).join("")}</details>` : ""}
-        <div class="doc-editor cbox"><textarea class="conv-draft-text" aria-label="${esc(tx("doc.draftEditAria", "编辑回复草稿"))}" data-doc-input>${esc(draft.text)}</textarea></div>
+        <div class="doc-editor cbox"><textarea class="conv-draft-text" aria-label="${esc(tx("doc.draftEditAria", "编辑回复草稿"))}" data-doc-input data-doc-draft="${esc(draftKey(state))}">${esc(draft.text)}</textarea></div>
         <div class="doc-controls conv-cbar">${editorEmoji()}${button("discard", tx("inbox.discardDraft", "放弃草稿"), waiting, "btn ghost")}${button("review", tx("doc.previewReply", "预览回复"), !canReply || !draft.text?.trim() || waiting)}</div>
       </div>`;
     } else {
@@ -135,7 +135,7 @@
       const label = mode === "ai" ? tx("doc.draftForComment", "按当前评论起草") : mode === "collie" ? tx("doc.previewHandoff", "预览交办") : tx("doc.previewReply", "预览回复");
       const disabledHint = thread?.solved ? tx("doc.solvedHint", "评论已解决") : thread?.whole && !state.result.can_reply_whole ? tx("doc.wholeHint", "全文评论请在飞书回复") : draft.uncertain ? tx("doc.uncertainHint", "请到飞书确认回复是否发出") : tx("doc.replyInFeishu", "请在飞书中回复");
       content = `<div class="conv-dock-hint">${ico(mode === "ai" ? "file-text" : "info")}<span>${canAct ? hint : disabledHint}</span></div>
-        <div class="doc-editor cbox"><textarea aria-label="${esc(placeholder)}" placeholder="${esc(placeholder)}" data-doc-input${disabled(waiting || !canAct)}>${esc(draft.text || "")}</textarea>
+        <div class="doc-editor cbox"><textarea aria-label="${esc(placeholder)}" placeholder="${esc(placeholder)}" data-doc-input data-doc-draft="${esc(draftKey(state))}"${disabled(waiting || !canAct)}>${esc(draft.text || "")}</textarea>
         <div class="doc-controls conv-cbar">${mode === "direct" ? editorEmoji() : ""}${waiting ? `${button("discard", tx("doc.cancelDraft", "取消起草"), false, "btn ghost")}<span role="status">${tx("doc.drafting", "正在起草…")}</span>`
           : button(action, label, !canAct || (mode === "direct" && !draft.text?.trim()))}</div></div>`;
     }
