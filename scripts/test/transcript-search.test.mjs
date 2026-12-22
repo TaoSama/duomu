@@ -245,3 +245,295 @@ test("search modules use Duomu branding and contain no legacy brand literals", a
   assert.ok(i18nSrc.includes("tsearch.copyFallback"));
   assert.ok(i18nSrc.includes("tsearch.contextStale"));
 });
+
+test("formatCoverageSummary surfaces count_uncertain and degraded node counts", () => {
+  const certain = model.formatCoverageSummary(
+    { indexed_sessions: 5, matched_sessions: 2, offline_machines: 0, count_uncertain: false },
+    4,
+  );
+  const uncertain = model.formatCoverageSummary(
+    { indexed_sessions: 5, matched_sessions: 2, offline_machines: 0, count_uncertain: true },
+    4,
+  );
+  assert.notEqual(uncertain, certain, "count_uncertain=true must visibly change the summary");
+  assert.ok(uncertain.includes("~4"), `expected approximate total in summary, got: ${uncertain}`);
+  assert.ok(uncertain.includes("计数可能含重复"), `expected uncertain note in summary, got: ${uncertain}`);
+
+  const omitTotalUncertain = model.formatCoverageSummary(
+    { indexed_sessions: 5, matched_sessions: 2, timed_out_machines: 1, failed_machines: 1, count_uncertain: true },
+    4,
+    undefined,
+    { omitTotal: true },
+  );
+  assert.ok(omitTotalUncertain.includes("1 台超时未返回"));
+  assert.ok(omitTotalUncertain.includes("1 台查询失败"));
+  assert.ok(omitTotalUncertain.includes("计数可能含重复"));
+});
+
+test("searchSessionHits marks has_more=false with non-empty next_cursor as retryable", async () => {
+  const search = await sessionSearchFixture({
+    async api(url, { body }) {
+      assert.equal(url, "/api/search/sessions");
+      if (!body.cursor) {
+        return {
+          total: 1,
+          has_more: false,
+          next_cursor: "k:recover-b",
+          results: [{ doc_id: "doc-a" }],
+          coverage: { indexed_sessions: 2, matched_sessions: 1, timed_out_machines: 1 },
+        };
+      }
+      assert.equal(body.cursor, "k:recover-b");
+      return {
+        total: 2,
+        has_more: false,
+        next_cursor: "",
+        results: [{ doc_id: "doc-b" }],
+        coverage: { indexed_sessions: 2, matched_sessions: 2, timed_out_machines: 0 },
+      };
+    },
+  });
+  const p1 = await search.searchSessionHits("all", null, "needle", { since: "all", engine: "", role: "" }, null, false, undefined, 40);
+  assert.equal(p1.hasMore, false);
+  assert.equal(p1.retryable, true);
+  assert.equal(p1.cursor, "k:recover-b");
+
+  const p2 = await search.searchSessionHits("all", null, "needle", { since: "all", engine: "", role: "" }, p1, false, undefined, 40);
+  assert.equal(p2.hasMore, false);
+  assert.equal(p2.retryable, false);
+  assert.equal(p2.cursor, "");
+  assert.equal(p2.hits[0].key, "doc-b");
+});
+
+test("global search dialog exposes retry continuation when has_more=false with recovery cursor (partial & 0-hit)", async () => {
+  class FakeEl {
+    constructor(tag = "div") {
+      this.tagName = tag.toUpperCase();
+      this.id = "";
+      this.className = "";
+      this.dataset = {};
+      this.attrs = {};
+      this.hidden = false;
+      this.disabled = false;
+      this.open = false;
+      this.value = "";
+      this.placeholder = "";
+      this.textContent = "";
+      this.children = [];
+      this.listeners = {};
+      this.selectedOptions = [];
+      this._innerHTML = "";
+      this.classList = {
+        _set: new Set(),
+        add: (...c) => c.forEach((x) => this.classList._set.add(x)),
+        remove: (...c) => c.forEach((x) => this.classList._set.delete(x)),
+        toggle: (x, on) => (on ? this.classList._set.add(x) : this.classList._set.delete(x)),
+        contains: (x) => this.classList._set.has(x),
+      };
+    }
+    set innerHTML(v) { this._innerHTML = String(v); }
+    get innerHTML() { return this._innerHTML; }
+    setAttribute(k, v) { this.attrs[k] = String(v); }
+    getAttribute(k) { return this.attrs[k] ?? null; }
+    removeAttribute(k) { delete this.attrs[k]; }
+    hasAttribute(k) { return k in this.attrs; }
+    addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); }
+    dispatch(ev, e = {}) { for (const fn of this.listeners[ev] || []) fn(e); }
+    append(...els) { this.children.push(...els); }
+    replaceChildren(...els) { this.children = [...els]; }
+    insertBefore(el) { this.children.unshift(el); return el; }
+    querySelector() { return null; }
+    focus() {}
+    select() {}
+    showModal() { this.open = true; }
+    close() { this.open = false; }
+    contains(el) { return el === this || this.children.includes(el); }
+    closest() { return null; }
+    getClientRects() { return [1]; }
+  }
+
+  const els = new Map();
+  const make = (id, tag = "div") => {
+    const el = new FakeEl(tag);
+    el.id = id;
+    els.set("#" + id, el);
+    return el;
+  };
+  const appEl = make("app");
+  const sideInput = make("side-search-input", "input");
+  const sideBtn = make("side-search-fulltext", "button");
+  const sideTipStrong = new FakeEl("strong");
+  els.set("#side-search-fulltext-tip strong", sideTipStrong);
+  const sideTipSub = new FakeEl("span");
+  els.set("#side-search-fulltext-tip .tip-sub", sideTipSub);
+  const sideGroups = make("side-groups");
+  const mainBtn = make("super-search-btn", "button");
+  const detailHead = new FakeEl("div");
+  els.set("#detail > .d-head", detailHead);
+  const extHead = new FakeEl("div");
+  els.set("#v-ext > .d-head", extHead);
+  const previewEl = make("search-preview");
+
+  const inputEl = make("super-search-input", "input");
+  const listEl = make("super-search-list");
+  const metaEl = make("super-search-meta", "span");
+  const clearEl = make("super-search-clear", "button");
+  const emptyEl = new FakeEl("div");
+  els.set(".search-empty", emptyEl);
+  const coverageEl = new FakeEl("div");
+  els.set(".search-coverage", coverageEl);
+  const moreEl = new FakeEl("button");
+  els.set("[data-search-more]", moreEl);
+  const filtersEl = new FakeEl("div");
+  els.set(".search-filters", filtersEl);
+  const crossFiltersEl = new FakeEl("div");
+  els.set(".ts-cross-filters", crossFiltersEl);
+  const sessionSelEl = new FakeEl("select");
+  els.set("[data-search-filter=session]", sessionSelEl);
+  const caseBtnEl = new FakeEl("button");
+  els.set("[data-search-case]", caseBtnEl);
+  const noticeEl = new FakeEl("div");
+  els.set("[data-search-notice]", noticeEl);
+
+  let dialogEl;
+  const ctx = {
+    navigator: { platform: "Linux" },
+    location: { hash: "#/collie" },
+    Option: class { constructor(text, value) { this.textContent = text; this.value = value; } },
+    addEventListener() {},
+    setTimeout,
+    clearTimeout,
+    AbortController,
+    document: {
+      activeElement: null,
+      body: { append(el) { dialogEl = el; } },
+      createElement(tag) { return new FakeEl(tag); },
+      addEventListener() {},
+    },
+    duomuTranscriptSearchModel: model,
+    DuomuI18n: null,
+    duomuApp: null,
+  };
+  ctx.globalThis = ctx;
+
+  // Load real i18n strings.
+  const dict = {};
+  ctx.DuomuI18n = {
+    add(entries) { Object.assign(dict, entries); },
+    t(key, vars) {
+      let s = (dict[key] && dict[key][0]) || key;
+      if (vars) for (const [k, v] of Object.entries(vars)) s = s.replaceAll(`{${k}}`, String(v));
+      return s;
+    },
+    onChange() {},
+  };
+  vm.runInNewContext(await readFile(path.join(root, "web/i18n-search.js"), "utf8"), ctx);
+
+  // Wire real app-session-search.js alongside app-global-search.js!
+  const apiCalls = [];
+  let apiResponder;
+  let sessionExports;
+  ctx.duomuApp = {
+    register(init) {
+      const shared = {
+        $(sel) { return els.get(sel) || null; },
+        $$(sel) { return sel === "[data-search-scope]" || sel === "[data-search-role]" || sel === "[data-search-filter]" || sel === "[data-current-search]" ? [] : []; },
+        esc: (s) => String(s ?? ""),
+        ico: () => "",
+        tx: (k, fb, vars) => {
+          let s = (dict[k] && dict[k][0]) || fb;
+          if (vars) for (const [kk, vv] of Object.entries(vars)) s = s.replaceAll(`{${kk}}`, String(vv));
+          return s;
+        },
+        narrow: () => false,
+        narrowMQ: { addEventListener() {} },
+        enhance() {},
+        syncPick() {},
+        composing: () => false,
+        searchTurnTime: () => "10:00",
+        searchRoleLabel: (r) => r || "user",
+        activeSessionTarget: () => null,
+        closeTranscriptReader() {},
+        openContextHit() {},
+        async api(url, opts) {
+          apiCalls.push({ url, body: opts?.body });
+          return apiResponder(opts?.body);
+        },
+        get searchSessionHits() { return sessionExports?.searchSessionHits; },
+      };
+      const gen = init(shared);
+      const exp = gen.next().value;
+      if (exp?.searchSessionHits) sessionExports = exp;
+      gen.next();
+    },
+  };
+  vm.runInNewContext(await readFile(path.join(root, "web/app-session-search.js"), "utf8"), ctx);
+  vm.runInNewContext(await readFile(path.join(root, "web/app-global-search.js"), "utf8"), ctx);
+
+  // Case 1: Partial result (has_more=false, non-empty next_cursor, timed_out_machines=1).
+  apiResponder = (body) => {
+    if (!body.cursor) {
+      return {
+        total: 1,
+        has_more: false,
+        next_cursor: "k:recover-1",
+        results: [{ doc_id: "doc-a", title: "Session A", role: "user", snippet: "needle from A", at: 1000 }],
+        coverage: { indexed_sessions: 2, matched_sessions: 1, timed_out_machines: 1 },
+      };
+    }
+    return {
+      total: 2,
+      has_more: false,
+      next_cursor: "",
+      results: [{ doc_id: "doc-b", title: "Session B", role: "user", snippet: "needle from B", at: 2000 }],
+      coverage: { indexed_sessions: 2, matched_sessions: 2, timed_out_machines: 0 },
+    };
+  };
+
+  sideInput.value = "needle";
+  sideBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(apiCalls.length, 1);
+  assert.equal(moreEl.hidden, false, "retry continuation button must be visible when has_more=false and recovery next_cursor is present");
+
+  // Clicking the continuation button triggers the recovery API request with cursor!
+  dialogEl.dispatch("click", { target: { closest: () => moreEl } });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(apiCalls.length, 2);
+  assert.equal(apiCalls[1].body.cursor, "k:recover-1");
+  assert.equal(moreEl.hidden, true, "continuation button must hide once recovery completes cleanly");
+  assert.ok(listEl.innerHTML.includes("from A") && listEl.innerHTML.includes("from B"));
+
+  // Case 2: 0-hit degraded page (has_more=false, non-empty next_cursor, timed_out_machines=1).
+  apiCalls.length = 0;
+  apiResponder = (body) => {
+    if (!body.cursor) {
+      return {
+        total: 0,
+        has_more: false,
+        next_cursor: "k:recover-zero",
+        results: [],
+        coverage: { indexed_sessions: 1, matched_sessions: 0, timed_out_machines: 1 },
+      };
+    }
+    return {
+      total: 1,
+      has_more: false,
+      next_cursor: "",
+      results: [{ doc_id: "doc-z", title: "Session Z", role: "user", snippet: "recovered zero hit", at: 3000 }],
+      coverage: { indexed_sessions: 2, matched_sessions: 1, timed_out_machines: 0 },
+    };
+  };
+  sideInput.value = "zero-hit-needle";
+  sideBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(apiCalls.length, 1);
+  assert.equal(moreEl.hidden, false, "0-hit degraded page with recovery cursor must still show retry button");
+
+  dialogEl.dispatch("click", { target: { closest: () => moreEl } });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(apiCalls.length, 2);
+  assert.equal(apiCalls[1].body.cursor, "k:recover-zero");
+  assert.equal(moreEl.hidden, true);
+  assert.ok(listEl.innerHTML.includes("recovered zero hit"));
+});

@@ -168,10 +168,13 @@ duomuApp.register(function* (shared) {
     const body = { query: q, engine, role, since, session, case_sensitive: caseSensitive, limit, browse: !q };
     if (page?.cursor) body.cursor = page.cursor;
     const data = await (0, shared.api)("/api/search/sessions", { body, signal });
+    const cursor = data.next_cursor || "";
+    const hasMore = !!data.has_more && !!cursor;
+    const retryable = !hasMore && !!cursor;
     return {
       hits: (data.results || []).map((h) => ({ ...h, key: h.doc_id })),
-      total: data.total, totalCapped: data.total_capped, hasMore: !!data.has_more && !!data.next_cursor,
-      cursor: data.next_cursor, coverage: data.coverage, sessions: data.sessions,
+      total: data.total, totalCapped: !!data.total_capped, hasMore, retryable,
+      cursor, coverage: data.coverage, sessions: data.sessions,
     };
   }
 });

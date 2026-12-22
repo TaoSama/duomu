@@ -1125,15 +1125,17 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 					insertedInBatch++
 				}
 			}
-			nextCount += insertedInBatch
-			if preserveExisting && nextCount == 0 && len(batch) > 0 {
-				// Fallback only when a pre-existing state row lacked a baseline doc_count.
+			if preserveExisting && docCount == 0 && len(batch) > 0 {
+				// Pre-existing state row lacked a baseline doc_count: count once
+				// (which already includes any rows inserted in this batch).
 				counted, err := countSessionSearchDocsTxContext(ctx, tx, cand.SessionKey)
 				if err != nil {
 					tx.Rollback()
 					return err
 				}
 				nextCount = counted
+			} else {
+				nextCount += insertedInBatch
 			}
 			stateRow := sessionSearchStateRow{
 				SessionKey:    cand.SessionKey,

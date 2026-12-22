@@ -172,17 +172,27 @@ duomuApp.register(function* (shared) {
     const restoreRow = rowWithFocus && list.contains(rowWithFocus);
     const hadMoreFocus = document.activeElement === more;
     list.innerHTML = onAgentScope() ? renderSessionHits() : shared.renderMainSearchHits(result.hits, query());
-    more.hidden = !result.hasMore;
+    const canContinue = !!(result.hasMore || (result.retryable && result.cursor));
+    more.hidden = !canContinue;
+    const moreKey = result.hasMore ? "tsearch.loadMore" : "tsearch.retryIncomplete";
+    more.dataset.i18n = moreKey;
+    more.textContent = t(moreKey);
     more.setAttribute("aria-disabled", String(loading));
     coverage.textContent = result.coverage
-      ? model.formatCoverageSummary(result.coverage, result.total, shared.tx, { omitTotal: true }) : "";
+      ? model.formatCoverageSummary(result.coverage, result.total, shared.tx, { omitTotal: true, totalCapped: result.totalCapped }) : "";
     coverage.hidden = !coverage.textContent;
-    const total = result.totalCapped ? `${result.total}+` : result.total;
-    $("#super-search-meta").textContent = result.total == null || result.error ? "" : result.hasMore
+    const incompleteNodes = !!(result.coverage?.timed_out_machines || result.coverage?.failed_machines);
+    const uncertainCount = !!result.coverage?.count_uncertain;
+    const total = result.totalCapped || incompleteNodes
+      ? `${result.total}+`
+      : uncertainCount
+        ? `~${result.total}`
+        : result.total;
+    $("#super-search-meta").textContent = result.total == null || result.error ? "" : canContinue
       ? t("tsearch.countMore", { shown: result.hits.length, total })
       : t("tsearch.count", { n: total });
     const message = loading ? (onAgentScope() ? "tsearch.loading" : "search.loading")
-      : result.error || (!stale && !result.hits.length ? "search.noResults" : "");
+      : result.error || (!stale && !result.hits.length ? (result.retryable ? "tsearch.partialEmpty" : "search.noResults") : "");
     empty.hidden = !message;
     empty.innerHTML = message ? `<span>${label(message)}</span>
       ${slow && loading ? `<button type="button" class="btn small ghost" data-search-cancel>${label("tsearch.cancelSearch")}</button>` : ""}
@@ -254,7 +264,9 @@ duomuApp.register(function* (shared) {
       syncSessions(data.sessions);
       const previous = append ? result.hits : [];
       const keys = new Set(previous.map((hit) => hit.key));
-      result = { ...data, error: data.error ? "search.failed" : "", hits: [...previous, ...data.hits.filter((hit) => !keys.has(hit.key))] };
+      const mergedHits = [...previous, ...data.hits.filter((hit) => !keys.has(hit.key))];
+      const total = data.total == null ? null : Math.max(Number(data.total || 0), mergedHits.length);
+      result = { ...data, total, error: data.error ? "search.failed" : "", hits: mergedHits };
       active = result.hits.length ? Math.max(0, active) : -1;
     } catch (error) {
       if (ctrl.signal.aborted) return;

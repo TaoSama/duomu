@@ -139,11 +139,20 @@
     const offline = Number(coverage?.offline_machines || 0);
     const offlineCached = Math.min(offline, Math.max(0, Number(coverage?.offline_cached_machines || 0)));
     const offlineUncached = Math.max(0, offline - offlineCached);
+    const timedOut = Math.max(0, Number(coverage?.timed_out_machines || 0));
+    const failed = Math.max(0, Number(coverage?.failed_machines || 0));
+    const unsupported = Math.max(0, Number(coverage?.unsupported_machines || 0));
+    const uncertain = Boolean(coverage?.count_uncertain);
     const totalCount = Number(totalHits || 0);
+    const totalLabel = opts?.totalCapped
+      ? `${totalCount}+`
+      : uncertain
+        ? `~${totalCount}`
+        : totalCount;
     const matchedLabel = matched === 1 ? t("search.matchedOneSession", "1 个会话")
       : t("search.matchedSessions", "{n} 个会话", { n: matched });
     let head = opts.omitTotal ? matchedLabel : t("tsearch.headAll", "找到 {total} 条命中 · {sessions} 个会话", {
-      total: opts?.totalCapped ? `${totalCount}+` : totalCount,
+      total: totalLabel,
       sessions: matched,
     });
     const notes = [];
@@ -155,6 +164,18 @@
     }
     if (offlineUncached > 0) {
       notes.push(t("tsearch.headOffline", "{n} 台离线未纳入", { n: offlineUncached }));
+    }
+    if (timedOut > 0) {
+      notes.push(t("tsearch.headTimedOut", "{n} 台超时未返回", { n: timedOut }));
+    }
+    if (failed > 0) {
+      notes.push(t("tsearch.headFailed", "{n} 台查询失败", { n: failed }));
+    }
+    if (unsupported > 0) {
+      notes.push(t("tsearch.headUnsupported", "{n} 台版本过旧未纳入", { n: unsupported }));
+    }
+    if (uncertain) {
+      notes.push(t("tsearch.headCountUncertain", "计数可能含重复"));
     }
     if (notes.length) head += `（${notes.join(" · ")}）`;
     return head;
