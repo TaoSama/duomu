@@ -16,13 +16,6 @@
 .composer > .cbox:has(> :is(.re-draft, .opt-link-bar, .qd):not([hidden])) > .prompt-buttons-dock {
   display: none;
 }
-.composer > .cbox > :is(.re-draft, .opt-link-bar):nth-child(1 of :not([hidden], .prompt-buttons-dock, .linked > .re-draft)) {
-  margin: 0;
-  border-radius: calc(18px * var(--round) - var(--bw)) calc(18px * var(--round) - var(--bw)) 0 0;
-}
-.composer > .cbox > .qd:nth-child(1 of :not([hidden], .prompt-buttons-dock, .linked > .re-draft)) {
-  margin-block-start: 0;
-}
 [data-prompt-tone="analysis"] { --prompt-color: var(--prompt-analysis); }
 [data-prompt-tone="language"] { --prompt-color: var(--prompt-language); }
 [data-prompt-tone="review"] { --prompt-color: var(--prompt-review); }

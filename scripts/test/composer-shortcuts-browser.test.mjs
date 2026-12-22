@@ -22,11 +22,15 @@ function seedTopic(theme) {
     text: "输入框快捷按钮布局已准备好，请确认处理方式。",
     options: ["同意", "继续讨论"],
   };
-  const unfiled = { id: "e90000", role: "collie", at: decision.at, text: "这条消息可以独立引用。" };
+  const filePath = "~/code/shop-api/internal/orders/list.go";
+  const unfiled = {
+    id: "e90000", role: "collie", at: decision.at, text: "这条消息可以独立引用。",
+    options: ["查看文件", "继续讨论"], files: [{ name: "list.go", path: filePath }],
+  };
   const addDecision = (snapshot) => ({
     ...snapshot, entries: [...snapshot.entries, unfiled, decision],
     topics: [...snapshot.topics, { name: topic, color: 2, state: "pending" }],
-    pending: [...snapshot.pending, { ...decision, summary: decision.text }],
+    pending: [...snapshot.pending, ...[unfiled, decision].map((entry) => ({ ...entry, summary: entry.text }))],
   });
   let fetcher = window.fetch;
   Object.defineProperty(window, "fetch", {
@@ -35,8 +39,14 @@ function seedTopic(theme) {
     set(demoFetch) {
       fetcher = async (input, init) => {
         const response = await demoFetch(input, init);
-        if (new URL(input, location.href).pathname === "/api/super") {
+        const url = new URL(input, location.href);
+        if (url.pathname === "/api/super") {
           return Response.json(addDecision(await response.json()));
+        }
+        if (url.pathname === "/api/file" && url.searchParams.get("path")?.endsWith("/internal/orders/list.go")) {
+          const headers = new Headers(response.headers);
+          headers.set("X-File-Version", "abcdef0");
+          return new Response(response.body, { status: response.status, headers });
         }
         return response;
       };
@@ -54,7 +64,7 @@ function seedTopic(theme) {
   });
 }
 
-async function assertLayout(t, page, first, state) {
+async function assertLayout(t, page, first, state, { dockVisible = false, inset = [0, 0, 0] } = {}) {
   const geometry = await page.locator("#super-composer .cbox").evaluate((box, first) => {
     const bar = box.querySelector(first);
     const { top, left, right } = box.getBoundingClientRect();
@@ -65,24 +75,25 @@ async function assertLayout(t, page, first, state) {
       leftGap: inner.left - left - parseFloat(css.borderLeftWidth),
       rightGap: right - inner.right - parseFloat(css.borderRightWidth),
       dockHeight: box.querySelector(".prompt-buttons-dock").getBoundingClientRect().height,
-      overflow: Math.max(
-        document.documentElement.scrollWidth - innerWidth,
-        box.scrollWidth - box.clientWidth,
-        bar.scrollWidth - bar.clientWidth,
-      ),
+      topLeftRadius: getComputedStyle(bar).borderTopLeftRadius,
+      documentOverflow: document.documentElement.scrollWidth - innerWidth,
+      composerOverflow: box.scrollWidth - box.clientWidth,
+      barOverflow: bar.scrollWidth - bar.clientWidth,
     };
   }, first);
   t.diagnostic(state + " " + JSON.stringify(geometry));
-  if (state === "normal" || state === "restored") {
-    assert.ok(geometry.dockHeight > 0);
-  } else {
-    assert.equal(geometry.dockHeight, 0);
-    for (const gap of [geometry.topGap, geometry.leftGap, geometry.rightGap]) assert.ok(Math.abs(gap) < 1);
+  assert.equal(geometry.dockHeight > 0, dockVisible);
+  const gaps = [geometry.topGap, geometry.leftGap, geometry.rightGap];
+  for (const [index, expected] of inset.entries()) {
+    assert.ok(Math.abs(gaps[index] - expected) < 0.5, `${state}: expected ${inset}, got ${gaps}`);
   }
-  assert.equal(geometry.overflow, 0);
+  if (inset[0] > 0) assert.equal(geometry.topLeftRadius, "0px");
+  assert.equal(geometry.documentOverflow, 0);
+  assert.equal(geometry.composerOverflow, 0);
+  assert.equal(geometry.barOverflow, 0);
 }
 
-for (const width of [1440, 390]) {
+for (const width of [1440, 960, 390]) {
   for (const theme of ["light", "dark"]) {
     test(`Chromium ${width}px ${theme}: shortcut dock follows quote and option replies`, { skip: !playwright }, async (t) => {
       const mobile = width === 390;
@@ -117,16 +128,16 @@ for (const width of [1440, 390]) {
         await mkdir(screenshots, { recursive: true });
         await box.screenshot({ path: join(screenshots, `${width}-${theme}-${state}.png`), animations: "disabled" });
       }
-      async function enterQuote() {
-        if (mobile) await body.tap();
-        else await body.hover();
-        await quote.click();
+      async function enterQuote(messageBody = body, quoteButton = quote) {
+        if (mobile) await messageBody.tap();
+        else await messageBody.hover();
+        await quoteButton.click();
         await box.locator(".re-draft").waitFor();
       }
 
       await dock.waitFor();
       assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
-      await assertLayout(t, page, ".prompt-buttons-dock", "normal");
+      await assertLayout(t, page, ".prompt-buttons-dock", "normal", { dockVisible: true });
       await enterQuote();
       assert.match(await strip.innerText(), /随引用发到「输入框按钮布局」/);
       await assertLayout(t, page, ".topic-draft", "quote");
@@ -140,7 +151,7 @@ for (const width of [1440, 390]) {
       await capture("options");
       await box.locator(".opt-link-close").click();
       await dock.waitFor();
-      await assertLayout(t, page, ".prompt-buttons-dock", "restored");
+      await assertLayout(t, page, ".prompt-buttons-dock", "restored", { dockVisible: true });
       await capture("restored");
 
       await enterQuote();
@@ -162,18 +173,43 @@ for (const width of [1440, 390]) {
       await quote.evaluate((button) => button.click());
       await box.locator(".re-draft").waitFor();
       await fill.waitFor({ state: "hidden" });
+      assert.ok(await input.evaluate((node) => node === document.activeElement));
       await box.locator(".re-draft button").click();
       await dock.waitFor();
 
-      if (!mobile && theme === "light") {
-        const unfiled = page.locator('#super-thread [data-id="e90000"]');
-        await unfiled.locator(".chat-quote-body p").first().hover();
-        await unfiled.locator(".re-btn").click();
-        await strip.waitFor({ state: "hidden" });
-        await assertLayout(t, page, ".re-draft", "quote without topic");
-        await box.locator(".re-draft button").click();
-        await dock.waitFor();
+      const unfiled = page.locator('#super-thread [data-id="e90000"]');
+      const unfiledQuote = page.locator('#super-thread .re-btn[data-re="e90000"]');
+      await enterQuote(unfiled.locator(".chat-quote-body p").first(), unfiledQuote);
+      await strip.waitFor({ state: "hidden" });
+      await assertLayout(t, page, ".re-draft", "quote without topic", { inset: mobile ? [10, 10, 10] : [10, 12, 12] });
+      await capture("quote-without-topic");
+      await box.locator(".re-draft button").click();
+      await dock.waitFor();
+
+      await page.locator('#super-thread [data-opt-write="e90000"]').click();
+      await box.locator(".opt-link-bar").waitFor();
+      await strip.waitFor({ state: "hidden" });
+      await assertLayout(t, page, ".opt-link-bar", "options without topic", { inset: mobile ? [6, 8, 8] : [8, 10, 10] });
+      await capture("options-without-topic");
+      await box.locator(".opt-link-close").click();
+      await dock.waitFor();
+
+      await unfiled.getByRole("link", { name: "list.go" }).click();
+      await page.locator("#fv-body .fv-ln button").first().click();
+      await page.locator(".qbar:not(.chat-quote-bar):visible .q-main").press("Enter");
+      if (mobile) await page.getByRole("button", { name: "回去写意见" }).click();
+      else await page.locator("#file-view [data-fv-close]:visible").first().click();
+      await page.locator("#file-view").waitFor({ state: "hidden" });
+      await box.locator(".qd").waitFor();
+      await strip.waitFor({ state: "hidden" });
+      await assertLayout(t, page, ".qd", "file quote without topic", { inset: [10, 10, 10] });
+      await capture("file-quote-without-topic");
+      const removeFileQuote = box.locator(".qd [data-q-remove='']");
+      if (mobile && !await removeFileQuote.isVisible()) {
+        await box.locator(".chat-quote-toggle").click();
       }
+      await removeFileQuote.click();
+      await dock.waitFor();
       assert.deepEqual(errors, []);
     });
   }

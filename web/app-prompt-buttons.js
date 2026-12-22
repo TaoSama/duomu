@@ -162,7 +162,10 @@ duomuApp.register(function* (shared) {
         const cbox = dock.parentElement;
         const observer = new MutationObserver(() => {
           const currentDock = cbox.querySelector(".prompt-buttons-dock");
-          if (currentDock && getComputedStyle(currentDock).display === "none" && fillDialog.open) fillDialog.close();
+          if (currentDock && getComputedStyle(currentDock).display === "none" && fillDialog.open) {
+            fillDialog.close();
+            input.focus({ preventScroll: true });
+          }
         });
         observer.observe(cbox, { subtree: true, attributes: true, attributeFilter: ["hidden"] });
         fillDialog.addEventListener("close", () => observer.disconnect(), { once: true });
