@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 type routerQuotaVerdict uint8
@@ -38,7 +40,7 @@ var (
 	agyQuotaNotNowChoiceRe      = regexp.MustCompile(`(?i)^(?:not\s+now|暂不|稍后再说|以后再说|现在不用|暂时不用)$`)
 	agyQuotaHeaderRe            = regexp.MustCompile(`(?i)(?:\b(?:model\s+)?quota\s+limit\s+reached\b|\bmodel\s+quota\s+reached\b|\bindividual\s+quota\s+reached\b|\byou(?:'ve|\s+have)\s+reached\s+your(?:\s+[^\n.!?]{1,60})?\s+quota\s+limit\b|\bout\s+of\s+ai\s+credits\b|\byour\s+ai\s+credits\s+balance\s+is\s+too\s+low\b|(?:模型|个人|账户|账号)?(?:配额|额度|用量)(?:上限)?(?:已|已经)?(?:达到上限|用完|用尽|耗尽|超限|满|不足)|(?:AI\s*)?(?:积分|点数|余额)(?:已|已经)?(?:用完|用尽|耗尽|不足))`)
 	agyQuotaApprovalGuardRe     = regexp.MustCompile(`(?i)^(?:yes,\s*(?:allow|i\s+trust|continue|update|install|upgrade)|allow\s+(?:once|for\s+this|always)|trust\s+and\s+continue|update\s+now\b|install\s+update\b|skip\s+until\s+next\b|允许(?:本次|此次|一次|此任务|始终|并继续)?|始终允许|同意(?:并继续)?|信任此(?:目录|文件夹|项目)|信任并继续|立即更新|现在更新|安装更新|立即升级|跳过(?:此版本|直到下个版本|更新))`)
-	agyDialogFooterRe           = regexp.MustCompile(`(?i)(?:^(?:auto|plan|normal|bypass)\s*·|\?\s*for\s+shortcuts|shift\+tab\s+to\s+cycle|·\s*(?:minimal|low|medium|high|xhigh|max)\s*$|context\s+\S+\s+used|⏎\s*send|←\s*for\s+agents)`)
+	agyDialogFooterRe           = regexp.MustCompile(`(?i)(?:^(?:auto|plan|normal|bypass|自动|规划|普通|跳过)\s*·|\?\s*for\s+shortcuts|shift\+tab\s+to\s+cycle|·\s*(?:minimal|low|medium|high|xhigh|max)\s*$|·\s*思考\s*(?:极低|低|中|高|极高|最大)\s*$|context\s+\S+\s+used|⏎\s*send|←\s*for\s+agents)`)
 )
 
 func classifyRouterQuotaError(raw string) routerQuotaVerdict {
@@ -263,20 +265,70 @@ func routerQuotaAccountNamespace(kind string) string {
 	return kinds[kind]
 }
 
+func isCJKWordRune(r rune) bool {
+	return unicode.Is(unicode.Han, r)
+}
+
+// joinWrappedChoiceLine rejoins a wrapped terminal line without inserting an
+// ASCII space between adjacent CJK characters (mid-word column wrap), while
+// keeping word-separating spaces for Latin/ASCII text.
+func joinWrappedChoiceLine(prev, next string) string {
+	prev = strings.TrimSpace(prev)
+	next = strings.TrimSpace(next)
+	if prev == "" {
+		return next
+	}
+	if next == "" {
+		return prev
+	}
+	last, _ := utf8.DecodeLastRuneInString(prev)
+	first, _ := utf8.DecodeRuneInString(next)
+	if isCJKWordRune(last) && isCJKWordRune(first) {
+		return prev + next
+	}
+	return prev + " " + next
+}
+
+// collapseCJKSpaces removes ASCII spaces/tabs that parseApproval or line
+// wrapping inserted directly between two CJK characters while leaving spaces
+// around ASCII words, digits, and punctuation untouched.
+func collapseCJKSpaces(s string) string {
+	if !strings.ContainsAny(s, " \t") {
+		return s
+	}
+	runes := []rune(s)
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(runes); {
+		if runes[i] == ' ' || runes[i] == '\t' {
+			j := i
+			for j < len(runes) && (runes[j] == ' ' || runes[j] == '\t') {
+				j++
+			}
+			if i > 0 && j < len(runes) && isCJKWordRune(runes[i-1]) && isCJKWordRune(runes[j]) {
+				i = j
+				continue
+			}
+			for k := i; k < j; k++ {
+				b.WriteRune(runes[k])
+			}
+			i = j
+			continue
+		}
+		b.WriteRune(runes[i])
+		i++
+	}
+	return b.String()
+}
+
 func agyQuotaDialogChoiceText(c Choice) string {
-	label, desc := oneLine(c.Label), oneLine(c.Desc)
-	if label == "" {
-		return desc
-	}
-	if desc == "" {
-		return label
-	}
-	return label + " " + desc
+	return collapseCJKSpaces(joinWrappedChoiceLine(oneLine(c.Label), oneLine(c.Desc)))
 }
 
 // agyLastNumberedChoiceText recovers wrapped continuation lines beneath the
 // last numbered choice before classification (e.g. "6. Wait until quota\n
-// resets tomorrow at 1:08 AM"), while refusing to absorb status-bar footers.
+// resets tomorrow at 1:08 AM" or CJK mid-word wraps like "6. 等待配\n
+// 额明天 1:08 重置"), while refusing to absorb status-bar footers.
 func agyLastNumberedChoiceText(c Choice, screen string) string {
 	base := agyQuotaDialogChoiceText(c)
 	if base == "" || c.Text == "" || screen == "" {
@@ -310,10 +362,10 @@ func agyLastNumberedChoiceText(c Choice, screen string) string {
 		}
 		part := oneLine(trimmed)
 		if part != "" && !strings.HasSuffix(strings.ToLower(joined), strings.ToLower(part)) {
-			joined += " " + part
+			joined = joinWrappedChoiceLine(joined, part)
 		}
 	}
-	return joined
+	return collapseCJKSpaces(joined)
 }
 
 func agyDialogChoiceTexts(a Approval) []string {
@@ -330,8 +382,9 @@ func agyDialogChoiceTexts(a Approval) []string {
 
 // agyDialogCurrentHeader returns only the title and the contiguous non-empty
 // paragraph directly above the active menu so earlier scrollback (separated by
-// blank lines) cannot contaminate the current dialog's classification.
-func agyDialogCurrentHeader(a Approval) string {
+// blank lines) cannot contaminate the current dialog's classification, along
+// with the reflowed paragraph text for narrow-column wrapped headers.
+func agyDialogCurrentHeader(a Approval) (string, string) {
 	var cur []string
 	for _, line := range strings.Split(a.Question, "\n") {
 		trimmed := strings.TrimSpace(line)
@@ -343,10 +396,15 @@ func agyDialogCurrentHeader(a Approval) string {
 		}
 		cur = append(cur, trimmed)
 	}
-	if title := oneLine(a.Title); title != "" {
-		return strings.TrimSpace(title + "\n" + strings.Join(cur, "\n"))
+	joinedCur := ""
+	for _, line := range cur {
+		joinedCur = joinWrappedChoiceLine(joinedCur, line)
 	}
-	return strings.Join(cur, "\n")
+	joinedCur = collapseCJKSpaces(joinedCur)
+	if title := oneLine(a.Title); title != "" {
+		return strings.TrimSpace(title + "\n" + strings.Join(cur, "\n")), joinedCur
+	}
+	return strings.Join(cur, "\n"), joinedCur
 }
 
 // agyQuotaExhaustedDialog recognizes Antigravity CLI's interactive quota /
@@ -385,16 +443,22 @@ func agyQuotaExhaustedDialog(a Approval) (string, bool) {
 	}
 
 	var quotaHeaderLine string
-	headerText := agyDialogCurrentHeader(a)
-	for _, line := range strings.Split(headerText, "\n") {
+	headerText, joinedHeader := agyDialogCurrentHeader(a)
+	checkHeaderLine := func(line string) {
 		line = strings.TrimSpace(line)
 		if line == "" || !agyQuotaHeaderRe.MatchString(line) {
-			continue
+			return
 		}
 		if workerHardQuotaNegZhRe.MatchString(line) && !workerHardQuotaExplicitZhRe.MatchString(line) {
-			continue
+			return
 		}
 		quotaHeaderLine = line
+	}
+	for _, line := range strings.Split(headerText, "\n") {
+		checkHeaderLine(line)
+	}
+	if quotaHeaderLine == "" && joinedHeader != "" {
+		checkHeaderLine(joinedHeader)
 	}
 
 	matched := (waitResetChoice != "" && (hasSwitchModel || hasNotNow || hasUpgradeOrCredits || quotaHeaderLine != "")) ||
@@ -433,7 +497,7 @@ func (sp *Super) routerCanHandleQuotaDialogLocked(pane string) bool {
 	if sp.routerFallbackBlocksLaunchLocked() || sp.routerFallback.CascadeProbe ||
 		sp.routerRestarting || sp.routerLaunching || sp.routerSwitch != nil ||
 		sp.handover != nil || sp.dream != nil || sp.routerBusySendingLocked() ||
-		sp.privateAskPane == pane {
+		sp.privateAskPane == pane || sp.answering[pane] {
 		return false
 	}
 	if intent := sp.routerFallback.Intent; intent != nil && intent.NewPane != pane {
@@ -445,12 +509,23 @@ func (sp *Super) routerCanHandleQuotaDialogLocked(pane string) bool {
 	return true
 }
 
-// dismissRouterQuotaDialog re-reads pane under the per-pane dialog submission
-// lock and sends Esc only if the exact same quota dialog (matching sig) is
-// still open and has not already been answered by the human or another caller.
-func (sp *Super) dismissRouterQuotaDialog(ctx context.Context, pane, sig string) {
-	if sp.s == nil || sp.s.herdr == nil || pane == "" || sig == "" {
-		return
+func (sp *Super) paneDialogBusy(pane string) bool {
+	if sp.s == nil || pane == "" {
+		return false
+	}
+	g := &sp.s.dialogs
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.panes[pane].busy
+}
+
+// claimPaneDialog atomically reserves pane in sp.s.dialogs so automatic quota
+// failover and human dialog submissions serialize on the same per-pane busy
+// and redraw state. When skipSig is non-empty, a recent submission with the
+// same signature causes the claim to back off.
+func (sp *Super) claimPaneDialog(pane, skipSig string) (func(submittedSig string), bool) {
+	if sp.s == nil || pane == "" {
+		return nil, false
 	}
 	g := &sp.s.dialogs
 	g.mu.Lock()
@@ -460,9 +535,9 @@ func (sp *Super) dismissRouterQuotaDialog(ctx context.Context, pane, sig string)
 		}
 	}
 	last := g.panes[pane]
-	if last.busy || last.sig == sig {
+	if last.busy || (skipSig != "" && last.sig == skipSig) {
 		g.mu.Unlock()
-		return
+		return nil, false
 	}
 	if g.panes == nil {
 		g.panes = map[string]dialogSubmission{}
@@ -470,37 +545,69 @@ func (sp *Super) dismissRouterQuotaDialog(ctx context.Context, pane, sig string)
 	g.panes[pane] = dialogSubmission{busy: true}
 	g.mu.Unlock()
 
-	defer func() {
+	released := false
+	return func(submittedSig string) {
+		if released {
+			return
+		}
+		released = true
 		g.mu.Lock()
-		if last.sig == "" {
+		if submittedSig != "" {
+			g.panes[pane] = dialogSubmission{sig: submittedSig, at: time.Now()}
+		} else if last.sig == "" {
 			delete(g.panes, pane)
 		} else {
 			g.panes[pane] = last
 		}
 		g.mu.Unlock()
-	}()
+	}, true
+}
 
+// sendRouterQuotaDialogEsc re-reads pane under an already-held claimPaneDialog
+// reservation and sends Esc only if the exact same quota dialog is still open.
+func (sp *Super) sendRouterQuotaDialogEsc(ctx context.Context, pane, sig string) bool {
+	if sp.s == nil || sp.s.herdr == nil || pane == "" || sig == "" {
+		return false
+	}
 	dctx, dcancel := context.WithTimeout(ctx, 2*time.Second)
 	defer dcancel()
 	cur, err := sp.s.herdr.Read(dctx, pane, "detection", "text", 0)
 	if err != nil {
-		return
+		return false
 	}
 	curDlg, ok := visibleApproval(cur.Text)
 	if !ok || askSig(curDlg) != sig {
-		return
+		return false
 	}
 	if _, stillQuota := agyQuotaExhaustedDialog(curDlg); !stillQuota {
-		return
+		return false
 	}
 	if err := sp.s.herdr.SendKeys(dctx, pane, "esc"); err != nil {
 		if !notFound(err) {
 			log.Printf("dismiss Router quota dialog in pane %s: %v", pane, err)
 		}
+		return false
+	}
+	sp.s.wakes.wake(pane)
+	return true
+}
+
+// dismissRouterQuotaDialog re-reads pane under the per-pane dialog submission
+// lock and sends Esc only if the exact same quota dialog (matching sig) is
+// still open and has not already been answered by the human or another caller.
+func (sp *Super) dismissRouterQuotaDialog(ctx context.Context, pane, sig string) {
+	if sp.s == nil || sp.s.herdr == nil || pane == "" || sig == "" {
 		return
 	}
-	last = dialogSubmission{sig: sig, at: time.Now()}
-	sp.s.wakes.wake(pane)
+	release, ok := sp.claimPaneDialog(pane, sig)
+	if !ok {
+		return
+	}
+	submitted := ""
+	defer func() { release(submitted) }()
+	if sp.sendRouterQuotaDialogEsc(ctx, pane, sig) {
+		submitted = sig
+	}
 }
 
 // checkRouterQuotaDialog inspects a blocked Antigravity Router pane and hands
@@ -513,7 +620,7 @@ func (sp *Super) checkRouterQuotaDialog(ctx context.Context, router liveAgent) b
 	sp.mu.Lock()
 	ok := sp.routerCanHandleQuotaDialogLocked(router.Pane)
 	sp.mu.Unlock()
-	if !ok {
+	if !ok || sp.paneDialogBusy(router.Pane) {
 		return false
 	}
 	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -526,11 +633,32 @@ func (sp *Super) checkRouterQuotaDialog(ctx context.Context, router liveAgent) b
 	if !visible {
 		return false
 	}
-	raw, isQuota := agyQuotaExhaustedDialog(dlg)
-	if !isQuota {
+	if _, isQuota := agyQuotaExhaustedDialog(dlg); !isQuota {
 		return false
 	}
 	sig := askSig(dlg)
+	release, claimed := sp.claimPaneDialog(router.Pane, sig)
+	if !claimed {
+		return false
+	}
+	submittedSig := ""
+	defer func() { release(submittedSig) }()
+
+	// Re-verify the live dialog after claiming per-pane submission ownership so
+	// a concurrent human choice or terminal redraw cannot race with failover.
+	cur, err := sp.s.herdr.Read(rctx, router.Pane, "detection", "text", 0)
+	if err != nil {
+		return false
+	}
+	curDlg, curVisible := visibleApproval(cur.Text)
+	if !curVisible || askSig(curDlg) != sig {
+		return false
+	}
+	raw, stillQuota := agyQuotaExhaustedDialog(curDlg)
+	if !stillQuota {
+		return false
+	}
+
 	sp.mu.Lock()
 	if !sp.routerCanHandleQuotaDialogLocked(router.Pane) {
 		sp.mu.Unlock()
@@ -547,6 +675,8 @@ func (sp *Super) checkRouterQuotaDialog(ctx context.Context, router liveAgent) b
 	}
 	// Best-effort dismiss only after failover state persisted cleanly and only
 	// if the exact same quota dialog is still visible on screen.
-	sp.dismissRouterQuotaDialog(ctx, router.Pane, sig)
+	if sp.sendRouterQuotaDialogEsc(ctx, router.Pane, sig) {
+		submittedSig = sig
+	}
 	return true
 }
