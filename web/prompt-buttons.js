@@ -533,11 +533,15 @@
   const quoteDraft = (text, quote) => quote
     ? quote.split(/\r?\n/).map((line) => "> " + line).join("\n") + "\n\n" + text : text;
 
-  function buttons(ids, group) {
+  function buttons(ids, group, opts = {}) {
     const valid = (Array.isArray(ids) ? ids : []).filter((id) => !!item(id));
     if (!valid.length) return "";
     const isDockLike = group === "dock" || group === "tools" || group === "left" || group === "right";
-    return `<span class="prompt-buttons prompt-buttons-${escAttr(group)}">${valid.map((id) => {
+    const dockSlot = group === "dock" ? "top" : isDockLike ? group : "";
+    const surfaceAttr = opts?.surface ? ` data-prompt-surface="${escAttr(opts.surface)}"` : "";
+    const canDrag = isDockLike && !opts?.surface && opts?.draggable !== false;
+    const slotAttr = dockSlot && !opts?.surface ? ` data-prompt-dock-slot="${escAttr(dockSlot)}"` : "";
+    return `<span class="prompt-buttons prompt-buttons-${escAttr(group)}"${slotAttr}>${valid.map((id) => {
       const it = item(id);
       const icon = it.icon || "sparkles";
       const tone = it.tone || "analysis";
@@ -545,7 +549,8 @@
       const showLab = isDockLike && !!it.show_label;
       const tipAttr = isDockLike && !showLab ? ` data-prompt-tip="${title}"` : ` title="${title}"`;
       const labHtml = showLab ? `<span class="pb-btn-lab">${title}</span>` : "";
-      return `<button type="button"${showLab ? ' class="has-label"' : ""} data-prompt-button="${escAttr(id)}" data-prompt-tone="${escAttr(tone)}" aria-label="${title}"${tipAttr}>${window.duomuIcons?.svg(icon) || ""}${labHtml}</button>`;
+      const dragAttr = canDrag ? ` draggable="true" data-prompt-dock="${escAttr(it.mounts?.dock || dockSlot)}"` : "";
+      return `<button type="button"${showLab ? ' class="has-label"' : ""} data-prompt-button="${escAttr(id)}" data-prompt-tone="${escAttr(tone)}"${surfaceAttr}${dragAttr} aria-label="${title}"${tipAttr}>${window.duomuIcons?.svg(icon) || ""}${labHtml}</button>`;
     }).join("")}</span>`;
   }
 

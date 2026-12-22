@@ -98,6 +98,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/saved-prompts", s.superSavedPrompts)
 	api("GET /api/prompt-buttons", s.superPromptButtonsGet)
 	api("POST /api/prompt-buttons", s.superPromptButtonsPost)
+	api("POST /api/prompt-buttons/gif", s.superPromptButtonsGIF)
 	api("POST /api/prompt-preview", s.superPromptPreview)
 	api("GET /api/super/aliases", s.superAliases)
 	api("POST /api/super/seen", s.superSeen)

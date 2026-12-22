@@ -1733,18 +1733,33 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			text, noReply := "", false
+			toolErr := false
+			wantOutcome := r.URL.Query().Get("outcome") == "1"
 			if trigger != "" {
 				text, noReply = tr.replyStateForTrigger(trigger)
 			} else {
 				page, _ := tr.publicPage()
 				text = latestAssistant(page.Messages)
+				if loadErr == nil {
+					toolErr = transcriptLastTurnToolError(page.Messages)
+				}
 			}
 			if text != "" {
 				out := map[string]any{"text": text}
 				if trigger != "" {
 					out["trigger"] = trigger
 				}
+				if toolErr {
+					out["last_turn_tool_error"] = true
+				}
 				writeJSON(w, 200, out)
+				return
+			}
+			if wantOutcome && loadErr == nil {
+				writeJSON(w, 200, map[string]any{
+					"has_transcript":       true,
+					"last_turn_tool_error": toolErr,
+				})
 				return
 			}
 			if noReply && loadErr == nil {

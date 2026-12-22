@@ -737,3 +737,295 @@ test("extension settings layout stays overflow-free across 1440/960/390 in light
     }
   }
 });
+
+test("R2 P1-2: truncated SSE stream blocks send/copy and offers retry until done arrives", { skip: !playwright }, () =>
+  withPage({ width: 1440, height: 900, hash: "#/collie" }, async (page) => {
+    await page.evaluate(() => {
+      const orig = window.fetch.bind(window);
+      let attempt = 0;
+      window.fetch = (input, init) => {
+        if (input !== "/api/prompt-preview") return orig(input, init);
+        attempt++;
+        const enc = new TextEncoder();
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(enc.encode(`event: meta\ndata: {"engine":"small-model","model":"mini-fast","fallback":false}\n\n`));
+            controller.enqueue(enc.encode(`event: chunk\ndata: {"delta":"半截流式内容"}\n\n`));
+            if (attempt >= 2) {
+              controller.enqueue(enc.encode(`event: chunk\ndata: {"delta":"，完整补齐"}\n\n`));
+              controller.enqueue(enc.encode(`event: done\ndata: {"reply":"半截流式内容，完整补齐","engine":"small-model","model":"mini-fast","fallback":false}\n\n`));
+            }
+            controller.close();
+          },
+        });
+        return Promise.resolve(new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } }));
+      };
+    });
+    const msg = page.locator("#super-thread .msg.assistant").last();
+    await msg.hover();
+    await msg.getByRole("button", { name: "对比方案" }).click();
+    const dlg = page.locator("dialog.prompt-result-sheet");
+    await dlg.locator(".pb-preview-warn").waitFor();
+    assert.equal(await dlg.locator('[data-preview-action="send"]').count(), 0);
+    assert.equal(await dlg.locator('[data-preview-action="copy"]').count(), 0);
+    assert.equal(await dlg.locator('[data-preview-action="draft"]').count(), 0);
+    await dlg.locator('[data-preview-action="retry"]').click();
+    await dlg.locator('[data-preview-action="send"]').waitFor();
+    assert.match(await dlg.locator(".sheet-body").innerText(), /完整补齐/);
+    await dlg.locator('[data-preview-action="close"]').click();
+  }));
+
+test("R2 P1-3: composer buttons support direct drag re-docking, invalid drop no-op, and keyboard move", { skip: !playwright }, () =>
+  withPage({ width: 1440, height: 900, hash: "#/collie" }, async (page) => {
+    const id = await page.evaluate(async () => {
+      const res = await fetch("/api/prompt-buttons", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "save",
+          item: {
+            enabled: true, label: "左侧停靠项", prompt: "执行测试", icon: "zap",
+            tone: "analysis", mode: "draft", show_label: true, mounts: { dock: "left" },
+          },
+        }),
+      });
+      const cfg = await res.json();
+      window.duomuPromptButtons.applyConfig(cfg);
+      return cfg.items.find((x) => x.label === "左侧停靠项").id;
+    });
+    await page.evaluate(() => { location.hash = "#/auto/hooks/ext/prompt-buttons"; });
+    await page.locator("#pb-panel-mount").waitFor();
+    await page.evaluate(() => { location.hash = "#/collie"; });
+    const leftBtn = page.locator(`#super-composer .prompt-buttons-left [data-prompt-button="${id}"]`);
+    await leftBtn.waitFor();
+    assert.equal(await leftBtn.getAttribute("draggable"), "true");
+
+    // Invalid drop outside composer zones must NOT write config.
+    const savesBefore = await page.evaluate(() =>
+      window.promptTestRequests.filter((r) => r.path === "/api/prompt-buttons" && r.body?.action === "save").length);
+    await page.evaluate((btnId) => {
+      const btn = document.querySelector(`#super-composer [data-prompt-button="${btnId}"]`);
+      const dt = new DataTransfer();
+      btn.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: dt }));
+      document.body.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }));
+      btn.dispatchEvent(new DragEvent("dragend", { bubbles: true, dataTransfer: dt }));
+    }, id);
+    await page.waitForTimeout(100);
+    const savesAfterInvalid = await page.evaluate(() =>
+      window.promptTestRequests.filter((r) => r.path === "/api/prompt-buttons" && r.body?.action === "save").length);
+    assert.equal(savesAfterInvalid, savesBefore);
+
+    // Direct drag from left dock to top dock moves the button and saves dock="top".
+    await page.evaluate((btnId) => {
+      const btn = document.querySelector(`#super-composer [data-prompt-button="${btnId}"]`);
+      const topDock = document.querySelector("#super-composer .prompt-buttons-dock");
+      const dt = new DataTransfer();
+      btn.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: dt }));
+      topDock.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt }));
+      topDock.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }));
+      btn.dispatchEvent(new DragEvent("dragend", { bubbles: true, dataTransfer: dt }));
+    }, id);
+    const topBtn = page.locator(`#super-composer .prompt-buttons-dock [data-prompt-button="${id}"]`);
+    await topBtn.waitFor();
+    assert.equal(await page.evaluate((btnId) => window.duomuPromptButtons.item(btnId)?.mounts?.dock, id), "top");
+
+    // Keyboard Alt+ArrowRight moves to right dock, and Shift+F10 opens accessible move menu.
+    await topBtn.focus();
+    await page.keyboard.press("Alt+ArrowRight");
+    const rightBtn = page.locator(`#super-composer .prompt-buttons-right [data-prompt-button="${id}"]`);
+    await rightBtn.waitFor();
+    await rightBtn.focus();
+    await page.keyboard.press("Shift+F10");
+    await page.locator('.prompt-btn-ctx-menu [data-pb-ctx="move-dock"][data-pb-dock="top"]').click();
+    await topBtn.waitFor();
+  }));
+
+test("R2 P1-4: Pro Feishu brief and 4-scene GIF previews require recipient confirmation and attach real GIF", { skip: !playwright }, () =>
+  withPage({ width: 1440, height: 900, hash: "#/collie" }, async (page) => {
+    await page.evaluate(async () => {
+      await fetch("/api/prompt-buttons", { method: "POST", body: JSON.stringify({ action: "add_starter", starter_id: "pro-team-brief", enabled: true }) });
+      const res = await fetch("/api/prompt-buttons", { method: "POST", body: JSON.stringify({ action: "add_starter", starter_id: "pro-gif-intro", enabled: true }) });
+      window.duomuPromptButtons.applyConfig(await res.json());
+    });
+    const msg = await addAssistantEntry(page, "本轮上线已完成。\n\n<!-- duomu:brief.ready -->");
+    await msg.hover();
+    await msg.getByRole("button", { name: "转团队简报发飞书" }).click();
+    // Optional field dialog appears -> confirm to generate preview
+    await page.locator('dialog[open] [data-action="insert"]').click();
+    const dlg = page.locator("dialog.prompt-result-sheet");
+    await dlg.locator(".pb-lark-panel [data-pb-lark-target]").waitFor({ state: "attached" });
+    assert.equal(await dlg.locator('[data-preview-action="send"]').count(), 0);
+    await dlg.locator('[data-preview-action="lark-confirm"]').waitFor();
+    // Cancel confirmation -> ZERO /api/inbox/reply requests!
+    await dlg.locator('[data-preview-action="lark-confirm"]').click();
+    await page.locator("[data-ask-cancel]").click();
+    const repliesAfterCancel = await page.evaluate(() =>
+      window.promptTestRequests.filter((r) => r.path === "/api/inbox/reply").length);
+    assert.equal(repliesAfterCancel, 0);
+    // Confirm send -> POST /api/inbox/reply with selected Feishu conv ID!
+    await dlg.locator('[data-preview-action="lark-confirm"]').click();
+    await page.locator("#ask-ok").click();
+    await dlg.waitFor({ state: "hidden" });
+    const briefSent = await page.evaluate(() =>
+      window.promptTestRequests.find((r) => r.path === "/api/inbox/reply")?.body);
+    assert.ok(briefSent && briefSent.id.startsWith("lark"), JSON.stringify(briefSent));
+
+    // Now test 4-scene GIF starter: generates GIF artifact + preview img + confirmed attachment send!
+    await msg.hover();
+    await msg.getByRole("button", { name: "制作四幕介绍动图发飞书" }).click();
+    await page.locator('dialog[open] [data-action="insert"]').click();
+    await dlg.locator(".pb-gif-preview").waitFor();
+    await capture(page, "r3-lark-gif-preview-1440");
+    await dlg.locator('[data-preview-action="lark-confirm"]').click();
+    await page.locator("#ask-ok").click();
+    await dlg.waitFor({ state: "hidden" });
+    const gifSent = await page.evaluate(() =>
+      window.promptTestRequests.filter((r) => r.path === "/api/inbox/reply").at(-1)?.body);
+    assert.ok(gifSent?.files?.length === 1 && gifSent.files[0].mime === "image/gif", JSON.stringify(gifSent));
+  }));
+
+test("R2 P1-6: GitHub issue dock hot-syncs on revision push while preserving draft and focus", { skip: !playwright }, () =>
+  withPage({ width: 1440, height: 900, hash: "#/auto/inbox" }, async (page) => {
+    await page.addStyleTag({ content: ".demo-badge{display:none!important}" });
+    await page.locator('[data-inbox-channel="github"]:visible').first().click();
+    await page.locator('[data-gh-item="example/shop-api/pulls/412"]').click();
+    await page.locator('[data-gh-mode="collie"]').click();
+    const ghInput = page.locator("[data-gh-input]");
+    await ghInput.fill("保留中的 GitHub 草稿");
+    await ghInput.focus();
+    await page.locator('.pb-gh-dock-slot [data-prompt-button="pr"]').waitFor();
+
+    // Disable `pr` remotely and push new revision through SSE/API refresh.
+    await page.evaluate(async () => {
+      await fetch("/api/prompt-buttons", { method: "POST", body: JSON.stringify({ action: "toggle", id: "pr", enabled: false }) });
+    });
+    // Trigger revision notification by pushing an SSE super_state event with higher prompt_buttons_rev.
+    await page.evaluate(() => {
+      const sse = window.promptTestStreams.find((s) => s.path === "/api/events" && s.readyState === 1);
+      if (sse) {
+        sse.emit("message", JSON.stringify({ type: "super", prompt_buttons_rev: 99 }));
+      }
+    });
+    // Wait for pr button to disappear in place without wiping draft or focus!
+    await page.locator('.pb-gh-dock-slot [data-prompt-button="pr"]').waitFor({ state: "detached" });
+    assert.equal(await ghInput.inputValue(), "保留中的 GitHub 草稿");
+    assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute("data-gh-input")), true);
+  }));
+
+test("R2 P1-7: main-session latest-reply preview isolates from newer topic replies", { skip: !playwright }, () =>
+  withPage({ width: 1440, height: 900, hash: "#/collie" }, async (page) => {
+    await page.evaluate(async () => {
+      const res = await fetch("/api/prompt-buttons", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "save",
+          item: {
+            enabled: true, label: "复核主会话最新", prompt: "只读核对最新回复", icon: "circle-check",
+            tone: "review", mode: "preview", input_source: "latest",
+            mounts: { dock: "top", session_scope: "main" },
+          },
+        }),
+      });
+      window.duomuPromptButtons.applyConfig(await res.json());
+    });
+    await page.evaluate(() => { location.hash = "#/auto/hooks/ext/prompt-buttons"; });
+    await page.locator("#pb-panel-mount").waitFor();
+    await page.evaluate(() => { location.hash = "#/collie"; });
+
+    await addAssistantEntry(page, "主会话最新回复正文");
+    await page.evaluate(() => {
+      const state = window.promptTestStreams.find((s) => s.path === "/api/events" && s.readyState === 1);
+      if (!state) throw new Error("missing /api/events stream");
+      // Inject a newer assistant entry belonging to another topic!
+      const topicEntry = {
+        id: "e-topic-newer-999", role: "collie", kind: "reply", topic: "other-topic",
+        at: new Date(Date.now() + 5000).toISOString(), text: "其他话题更晚回复正文",
+      };
+      // Read existing demo entries via snapshot and append topicEntry
+      fetch("/api/super").then((r) => r.json()).then((snap) => {
+        snap.entries = [...(snap.entries || []), topicEntry];
+        state.emit("message", JSON.stringify({ type: "super", ...snap }));
+      });
+    });
+    await page.waitForTimeout(150);
+    const btn = action(page, "#super-composer", "复核主会话最新");
+    await btn.waitFor();
+    await btn.click();
+    await page.locator("dialog.prompt-result-sheet [data-preview-action=copy]").waitFor();
+    const quote = await page.evaluate(() =>
+      window.promptTestRequests.filter((r) => r.path === "/api/prompt-preview").at(-1)?.body?.quote);
+    assert.equal(quote, "主会话最新回复正文");
+    await page.locator("dialog.prompt-result-sheet [data-preview-action=close]").click();
+  }));
+
+test("R2 P1-8: 7 labelled left/right side-dock buttons preserve editable textarea width on 390px and 960px", { skip: !playwright }, async () => {
+  for (const { width, height, mobile, minTa, shot } of [
+    { width: 390, height: 844, mobile: true, minTa: 200, shot: "r3-side-docks-390-light" },
+    { width: 960, height: 900, mobile: false, minTa: 240, shot: "r3-side-docks-960-light" },
+  ]) {
+    await withPage({ width, height, mobile, hash: "#/collie" }, async (page) => {
+      await page.evaluate(async () => {
+        for (let i = 1; i <= 4; i++) {
+          await fetch("/api/prompt-buttons", {
+            method: "POST",
+            body: JSON.stringify({
+              action: "save",
+              item: {
+                enabled: true, label: `左侧按钮${i}号`, prompt: `左侧动作 ${i}`, icon: "zap",
+                tone: "analysis", mode: "draft", show_label: true, mounts: { dock: "left" },
+              },
+            }),
+          });
+        }
+        let lastCfg;
+        for (let i = 1; i <= 3; i++) {
+          const r = await fetch("/api/prompt-buttons", {
+            method: "POST",
+            body: JSON.stringify({
+              action: "save",
+              item: {
+                enabled: true, label: `右侧按钮${i}号`, prompt: `右侧动作 ${i}`, icon: "pencil",
+                tone: "language", mode: "draft", show_label: true, mounts: { dock: "right" },
+              },
+            }),
+          });
+          lastCfg = await r.json();
+        }
+        window.duomuPromptButtons.applyConfig(lastCfg);
+      });
+      await page.evaluate(() => { location.hash = "#/auto/hooks/ext/prompt-buttons"; });
+      await page.locator("#pb-panel-mount").waitFor();
+      await page.evaluate(() => { location.hash = "#/collie"; });
+      await page.locator("#super-composer [data-prompt-button]").first().waitFor();
+
+      const metrics = await page.evaluate(() => {
+        const cbox = document.querySelector("#super-composer .cbox");
+        const wrap = document.querySelector("#super-composer .pb-input-side-wrap");
+        const ta = document.querySelector("#super-input");
+        const btns = [...document.querySelectorAll("#super-composer [data-prompt-button]")];
+        const maxRight = Math.max(0, ...btns.map((b) => Math.round(b.getBoundingClientRect().right)));
+        return {
+          viewport: innerWidth,
+          docOverflow: document.documentElement.scrollWidth - innerWidth,
+          cboxOverflow: cbox ? cbox.scrollWidth - cbox.clientWidth : 0,
+          wrapOverflow: wrap ? wrap.scrollWidth - wrap.clientWidth : 0,
+          taWidth: ta ? Math.round(ta.getBoundingClientRect().width) : 0,
+          maxBtnRight: maxRight,
+          visibleCount: btns.length,
+          hasOverflowFinder: !!document.querySelector("#super-composer [data-pb-overflow-finder]"),
+        };
+      });
+      assert.equal(metrics.docOverflow, 0, JSON.stringify(metrics));
+      assert.equal(metrics.cboxOverflow, 0, JSON.stringify(metrics));
+      assert.equal(metrics.wrapOverflow, 0, JSON.stringify(metrics));
+      assert.ok(metrics.taWidth >= minTa, `textarea squeezed at ${width}px: ${JSON.stringify(metrics)}`);
+      assert.ok(metrics.maxBtnRight <= width, `button pushed outside viewport at ${width}px: ${JSON.stringify(metrics)}`);
+      await capture(page, shot);
+      if (mobile) {
+        assert.equal(metrics.hasOverflowFinder, true, `expected +N overflow Finder button on 390px: ${JSON.stringify(metrics)}`);
+        await page.locator("#super-composer [data-pb-overflow-finder]").click();
+        await page.locator("dialog.prompt-finder-sheet[open]").waitFor();
+        await page.locator("dialog.prompt-finder-sheet [data-finder-close]").click();
+      }
+    });
+  }
+});

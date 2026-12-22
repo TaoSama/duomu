@@ -2,9 +2,13 @@ package duomu
 
 import (
 	"bytes"
+	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"image/gif"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +17,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 func TestPromptButtonsEnablementAndAsideIsolation(t *testing.T) {
@@ -690,4 +696,495 @@ func TestWorkerTranscriptToolErrorSetsLastTurnOutcome(t *testing.T) {
 	if detectTranscriptLastTurnError(passLog, "claude") {
 		t.Fatal("passing follow-up turn must not be marked failed")
 	}
+}
+
+// P1-1: Default Router streaming preview (local Claude, local Codex, and remote node)
+// must emit chunk 1 incrementally BEFORE the CLI process finishes chunk 2.
+func TestPromptButtonsRouterStreamIncrementalLocalAndNode(t *testing.T) {
+	installFakeStreamingCLI := func(t *testing.T, name, releaseFile, chunk1JSON, chunk2JSON, doneJSON string) {
+		t.Helper()
+		script := "printf '%s\\n' '" + chunk1JSON + "'\n" +
+			"i=0\n" +
+			"while [ ! -f '" + releaseFile + "' ] && [ $i -lt 200 ]; do\n" +
+			"  sleep 0.02\n" +
+			"  i=$((i+1))\n" +
+			"done\n" +
+			"printf '%s\\n' '" + chunk2JSON + "'\n" +
+			"printf '%s\\n' '" + doneJSON + "'"
+		fakeAgentBin(t, name, script)
+	}
+
+	t.Run("local_claude", func(t *testing.T) {
+		s, _ := newHandoverTestEnv(t)
+		s.ext = newExtHost(s, s.sup, s.home)
+		release := filepath.Join(t.TempDir(), "release-claude")
+		installFakeStreamingCLI(t, "claude", release,
+			`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"第一段路由流"}}}`,
+			`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"第二段完成"}}}`,
+			`{"type":"result","result":"第一段路由流第二段完成","is_error":false}`,
+		)
+		s.sup.mu.Lock()
+		s.sup.st.Settings.RouterKind = "claude"
+		s.sup.st.Settings.RouterMachine = ""
+		s.sup.mu.Unlock()
+
+		firstArrived := make(chan struct{}, 1)
+		rec := &blockingStreamRecorder{
+			onWrite: func(chunk string) error {
+				if strings.Contains(chunk, "第一段路由流") {
+					select {
+					case firstArrived <- struct{}{}:
+					default:
+					}
+				}
+				return nil
+			},
+		}
+		doneCh := make(chan struct{})
+		go func() {
+			defer close(doneCh)
+			req := httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"润色","stream":true}`))
+			s.superPromptPreview(rec, req)
+		}()
+
+		select {
+		case <-firstArrived:
+		case <-time.After(5 * time.Second):
+			rec.mu.Lock()
+			got := rec.buf.String()
+			rec.mu.Unlock()
+			t.Fatalf("did not receive chunk 1 before release; got: %s", got)
+		}
+		rec.mu.Lock()
+		beforeRelease := rec.buf.String()
+		rec.mu.Unlock()
+		if strings.Contains(beforeRelease, "第二段完成") || strings.Contains(beforeRelease, "event: done") {
+			t.Fatalf("chunk 2/done arrived prematurely: %s", beforeRelease)
+		}
+		if err := os.WriteFile(release, []byte("go"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		<-doneCh
+		rec.mu.Lock()
+		finalSSE := rec.buf.String()
+		rec.mu.Unlock()
+		if !strings.Contains(finalSSE, "第二段完成") || !strings.Contains(finalSSE, "event: done") {
+			t.Fatalf("missing chunk 2 or done in final SSE: %s", finalSSE)
+		}
+	})
+
+	t.Run("local_codex", func(t *testing.T) {
+		s, _ := newHandoverTestEnv(t)
+		s.ext = newExtHost(s, s.sup, s.home)
+		release := filepath.Join(t.TempDir(), "release-codex")
+		installFakeStreamingCLI(t, "codex", release,
+			`{"type":"agent_message_delta","delta":"Codex首段"}`,
+			`{"type":"agent_message_delta","delta":"Codex末段"}`,
+			`{"type":"turn.completed"}`,
+		)
+		s.sup.mu.Lock()
+		s.sup.st.Settings.RouterKind = "codex"
+		s.sup.st.Settings.RouterMachine = ""
+		s.sup.mu.Unlock()
+
+		firstArrived := make(chan struct{}, 1)
+		rec := &blockingStreamRecorder{
+			onWrite: func(chunk string) error {
+				if strings.Contains(chunk, "Codex首段") {
+					select {
+					case firstArrived <- struct{}{}:
+					default:
+					}
+				}
+				return nil
+			},
+		}
+		doneCh := make(chan struct{})
+		go func() {
+			defer close(doneCh)
+			req := httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"润色","stream":true}`))
+			s.superPromptPreview(rec, req)
+		}()
+
+		select {
+		case <-firstArrived:
+		case <-time.After(5 * time.Second):
+			t.Fatal("codex chunk 1 did not stream before release")
+		}
+		if err := os.WriteFile(release, []byte("go"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		<-doneCh
+		rec.mu.Lock()
+		finalSSE := rec.buf.String()
+		rec.mu.Unlock()
+		if !strings.Contains(finalSSE, "Codex末段") || !strings.Contains(finalSSE, "event: done") {
+			t.Fatalf("codex final SSE missing completion: %s", finalSSE)
+		}
+	})
+
+	t.Run("remote_node_stream", func(t *testing.T) {
+		nodeSrv, _ := newHandoverTestEnv(t)
+		hub, machine := remoteNode(t, newFakeHerdr(t), nodeSrv.NodeRoutes(), true)
+		s, _ := newHandoverTestEnv(t)
+		s.herdr = hub
+		s.ext = newExtHost(s, s.sup, s.home)
+		release := filepath.Join(t.TempDir(), "release-node")
+		installFakeStreamingCLI(t, "claude", release,
+			`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"远端节点首段"}}}`,
+			`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"远端节点尾段"}}}`,
+			`{"type":"result","result":"远端节点首段远端节点尾段","is_error":false}`,
+		)
+		s.sup.mu.Lock()
+		s.sup.st.Settings.RouterKind = "claude"
+		s.sup.st.Settings.RouterMachine = machine.ID
+		s.sup.mu.Unlock()
+
+		firstArrived := make(chan struct{}, 1)
+		rec := &blockingStreamRecorder{
+			onWrite: func(chunk string) error {
+				if strings.Contains(chunk, "远端节点首段") {
+					select {
+					case firstArrived <- struct{}{}:
+					default:
+					}
+				}
+				return nil
+			},
+		}
+		doneCh := make(chan struct{})
+		go func() {
+			defer close(doneCh)
+			req := httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"润色","stream":true}`))
+			s.superPromptPreview(rec, req)
+		}()
+
+		select {
+		case <-firstArrived:
+		case <-time.After(5 * time.Second):
+			rec.mu.Lock()
+			got := rec.buf.String()
+			rec.mu.Unlock()
+			t.Fatalf("remote node chunk 1 did not stream before release; got: %s", got)
+		}
+		if err := os.WriteFile(release, []byte("go"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		<-doneCh
+		rec.mu.Lock()
+		finalSSE := rec.buf.String()
+		rec.mu.Unlock()
+		if !strings.Contains(finalSSE, "远端节点尾段") || !strings.Contains(finalSSE, "event: done") {
+			t.Fatalf("remote node final SSE missing completion: %s", finalSSE)
+		}
+	})
+}
+
+// P1-2: Truncated SSE (EOF without protocol completion signal) and upstream error
+// frames must emit event: error and NEVER event: done across all three protocols.
+func TestPromptButtonsStreamTruncationAndUpstreamErrors(t *testing.T) {
+	cases := []struct {
+		name     string
+		proto    string
+		body     string
+		wantDone bool
+	}{
+		{
+			name:     "openai_chat_truncated_eof",
+			proto:    smallModelProtoOpenAIChat,
+			body:     "data: {\"choices\":[{\"delta\":{\"content\":\"半截文本\"}}]}\n\n",
+			wantDone: false,
+		},
+		{
+			name:     "openai_chat_done",
+			proto:    smallModelProtoOpenAIChat,
+			body:     "data: {\"choices\":[{\"delta\":{\"content\":\"完整文本\"}}]}\n\ndata: [DONE]\n\n",
+			wantDone: true,
+		},
+		{
+			name:     "openai_responses_truncated_eof",
+			proto:    smallModelProtoOpenAIResponses,
+			body:     "data: {\"type\":\"response.output_text.delta\",\"delta\":\"半截\"}\n\n",
+			wantDone: false,
+		},
+		{
+			name:     "openai_responses_failed_event",
+			proto:    smallModelProtoOpenAIResponses,
+			body:     "data: {\"type\":\"response.output_text.delta\",\"delta\":\"半截\"}\n\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"rate_limit\"}}}\n\n",
+			wantDone: false,
+		},
+		{
+			name:     "openai_responses_completed",
+			proto:    smallModelProtoOpenAIResponses,
+			body:     "data: {\"type\":\"response.output_text.delta\",\"delta\":\"完整\"}\n\ndata: {\"type\":\"response.completed\"}\n\n",
+			wantDone: true,
+		},
+		{
+			name:     "anthropic_truncated_eof",
+			proto:    smallModelProtoAnthropicMessages,
+			body:     "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"半截\"}}\n\n",
+			wantDone: false,
+		},
+		{
+			name:     "anthropic_error_event",
+			proto:    smallModelProtoAnthropicMessages,
+			body:     "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"半截\"}}\n\ndata: {\"type\":\"error\",\"error\":{\"message\":\"overloaded\"}}\n\n",
+			wantDone: false,
+		},
+		{
+			name:     "anthropic_message_stop",
+			proto:    smallModelProtoAnthropicMessages,
+			body:     "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"完整\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n",
+			wantDone: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+
+			s, _ := newHandoverTestEnv(t)
+			s.ext = newExtHost(s, s.sup, s.home)
+			if _, err := s.ext.configure(featureSmallModel, func(st *ExtSetting) { st.Enabled = true }); err != nil {
+				t.Fatal(err)
+			}
+			p, err := s.ext.smallModel.upsertProvider(SmallModelUpsert{
+				Name: "mock", Protocol: tc.proto, BaseURL: srv.URL, Models: []string{"m1"}, DefaultModel: "m1", APIKey: "sk-test",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			prefBody, _ := json.Marshal(map[string]any{
+				"action": "set_prefs", "preview_engine": "small-model",
+				"preview_provider_id": p.ID, "preview_model": "m1",
+			})
+			recPref := httptest.NewRecorder()
+			s.superPromptButtonsPost(recPref, httptest.NewRequest("POST", "/api/prompt-buttons", bytes.NewReader(prefBody)))
+
+			rec := httptest.NewRecorder()
+			s.superPromptPreview(rec, httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"q","question":"p","stream":true}`)))
+			out := rec.Body.String()
+			hasDone := strings.Contains(out, "event: done")
+			hasErr := strings.Contains(out, "event: error")
+			if tc.wantDone && (!hasDone || hasErr) {
+				t.Fatalf("want event: done without error, got: %s", out)
+			}
+			if !tc.wantDone && (hasDone || !hasErr) {
+				t.Fatalf("truncated/error stream must emit event: error and NEVER event: done, got: %s", out)
+			}
+		})
+	}
+}
+
+// P1-4: 4-scene GIF endpoint generates a real 4-frame GIF89a in hub uploads,
+// zero messages are sent prior to confirmation, and confirmed /api/inbox/reply
+// delivers the exact target chat + text + GIF bytes through the Lark connector.
+func TestPromptButtonsGifGenerationAndLarkConnectorDelivery(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	m := fakeManifest(larkxID, "receive")
+	m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities, capSendImages, capLarkInbox)
+	left, right := net.Pipe()
+	t.Cleanup(func() { left.Close(); right.Close() })
+	requests := make(chan extproto.Send, 4)
+	host := extproto.NewPeer(left, left, "h", nil, nil)
+	adapter := extproto.NewPeer(right, right, "p", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		if method == extproto.MChannelSend {
+			var send extproto.Send
+			if err := json.Unmarshal(raw, &send); err != nil {
+				return nil, err
+			}
+			requests <- send
+			return extproto.SendResult{MessageID: "gif-msg-1"}, nil
+		}
+		return nil, extproto.Errorf(extproto.ErrUnknownMethod, "%s", method)
+	}, nil)
+	go host.Serve(t.Context())
+	go adapter.Serve(t.Context())
+	h.mu.Lock()
+	h.cat[larkxID] = m
+	h.runs[larkxID] = &extRun{h: h, man: m, peer: host, proc: extProcState{State: extRunning}}
+	h.sets[featurePromptButtons] = ExtSetting{ID: featurePromptButtons, Enabled: true}
+	h.mu.Unlock()
+
+	c, _, err := h.fileIncoming(m, incomingMsg{
+		Chat: "oc_team_brief", ID: "m1", At: time.Now(), Live: true, Text: "欢迎同步进展", SenderName: "群成员",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Step 1: Generate real 4-scene GIF artifact via POST /api/prompt-buttons/gif
+	gifReq := `{"title":"Duomu Release","text":"1. 第1幕 背景与痛点\n2. 第2幕 快捷按钮解法\n3. 第3幕 效率提升\n4. 第4幕 立即体验"}`
+	gifRec := httptest.NewRecorder()
+	sp.s.superPromptButtonsGIF(gifRec, httptest.NewRequest("POST", "/api/prompt-buttons/gif", strings.NewReader(gifReq)))
+	if gifRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/prompt-buttons/gif = %d: %s", gifRec.Code, gifRec.Body.String())
+	}
+	var artifact struct {
+		Path    string   `json:"path"`
+		Name    string   `json:"name"`
+		Mime    string   `json:"mime"`
+		Size    int      `json:"size"`
+		Frames  int      `json:"frames"`
+		Scenes  []string `json:"scenes"`
+		DataURL string   `json:"data_url"`
+	}
+	if err := json.Unmarshal(gifRec.Body.Bytes(), &artifact); err != nil {
+		t.Fatal(err)
+	}
+	if artifact.Frames != 4 || artifact.Mime != "image/gif" || !strings.HasPrefix(artifact.DataURL, "data:image/gif;base64,") {
+		t.Fatalf("unexpected gif artifact metadata: %+v", artifact)
+	}
+	fileBytes, err := os.ReadFile(artifact.Path)
+	if err != nil {
+		t.Fatalf("read generated gif file: %v", err)
+	}
+	decoded, err := gif.DecodeAll(bytes.NewReader(fileBytes))
+	if err != nil || len(decoded.Image) != 4 {
+		t.Fatalf("expected valid 4-frame GIF, err=%v frames=%d", err, len(decoded.Image))
+	}
+
+	// Step 2: Before human confirmation, connector receives ZERO messages.
+	select {
+	case unexpected := <-requests:
+		t.Fatalf("unexpected unconfirmed send: %+v", unexpected)
+	default:
+	}
+
+	// Step 3: Confirmed send via /api/inbox/reply attaches the exact GIF file to selected Feishu chat.
+	replyPayload, _ := json.Marshal(map[string]any{
+		"id":    c.ID,
+		"text":  "团队四幕简报已整理完成",
+		"files": []inboxReplyFile{{Path: artifact.Path, Name: artifact.Name, Mime: artifact.Mime}},
+	})
+	replyRec := httptest.NewRecorder()
+	sp.s.inboxReply(replyRec, httptest.NewRequest(http.MethodPost, "/api/inbox/reply", bytes.NewReader(replyPayload)))
+	if replyRec.Code != http.StatusOK || !strings.Contains(replyRec.Body.String(), `"state":"sent"`) {
+		t.Fatalf("POST /api/inbox/reply = %d: %s", replyRec.Code, replyRec.Body.String())
+	}
+	select {
+	case sent := <-requests:
+		if sent.Chat != "oc_team_brief" || !strings.Contains(sent.Text, "团队四幕简报已整理完成") {
+			t.Fatalf("wrong recipient or text: %+v", sent)
+		}
+		wantB64 := base64.StdEncoding.EncodeToString(fileBytes)
+		if len(sent.Images) != 1 || sent.Images[0].Mime != "image/gif" || sent.Images[0].Data != wantB64 {
+			t.Fatalf("GIF image attachment mismatch: images=%d files=%d", len(sent.Images), len(sent.Files))
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for Lark connector send")
+	}
+}
+
+// P1-5: inspectWorkerTurnOutcome resolves standard Claude config dir separated
+// from Worker.Cwd, routes remote workers to their node's /api/panes/{id}/last?outcome=1,
+// and never stamps stale errors when a new turn starts while IO is in flight.
+func TestWorkerOutcomeInspectorStandardConfigDirRemoteNodeAndTurnRace(t *testing.T) {
+	t.Run("local_standard_claude_config_dir", func(t *testing.T) {
+		s, _ := newHandoverTestEnv(t)
+		projDir := t.TempDir() // Separate from s.home/.claude/projects/...
+		sessID := "sess-standard-claude"
+		logDir := filepath.Join(claudeRoot(s.home), "projects", "encoded-proj")
+		if err := os.MkdirAll(logDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		failLines := strings.Join([]string{
+			`{"type":"user","message":{"content":"check build"}}`,
+			`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"go test"}}]}}`,
+			`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"exit status 1","is_error":true}]}}`,
+			`{"type":"assistant","message":{"content":[{"type":"text","text":"build failed"}]}}`,
+		}, "\n") + "\n"
+		if err := os.WriteFile(filepath.Join(logDir, sessID+".jsonl"), []byte(failLines), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w := &Worker{
+			Name: "w-local-claude", Kind: "claude", Cwd: projDir,
+			Session: sessID, Status: "done", CompletionSeq: 2, CreatedAt: time.Now(),
+		}
+		s.sup.mu.Lock()
+		s.sup.st.Workers[w.Name] = w
+		s.sup.mu.Unlock()
+
+		s.sup.inspectWorkerTurnOutcome(t.Context(), w)
+		s.sup.mu.Lock()
+		got := w.LastTurnOutcome
+		s.sup.mu.Unlock()
+		if got != "error" {
+			t.Fatalf("LastTurnOutcome = %q, want %q when log is in standard claudeRoot", got, "error")
+		}
+	})
+
+	t.Run("remote_node_and_fast_next_turn_guard", func(t *testing.T) {
+		blockReq := make(chan struct{})
+		releaseReq := make(chan struct{})
+		var reqCount int
+		var mu sync.Mutex
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /api/panes/{id}/last", func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("outcome") != "1" {
+				http.Error(w, "missing outcome=1", http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			reqCount++
+			n := reqCount
+			mu.Unlock()
+			if n == 2 {
+				close(blockReq)
+				<-releaseReq
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"has_transcript":       true,
+				"last_turn_tool_error": true,
+			})
+		})
+		hub, machine := remoteNode(t, newFakeHerdr(t), mux, true)
+		s, _ := newHandoverTestEnv(t)
+		s.herdr = hub
+
+		// Case A: Remote worker settles on a failed tool call -> LastTurnOutcome="error".
+		w := &Worker{
+			Name: "w-remote", Kind: "claude", PaneID: join("p1", machine.ID),
+			Session: "s-remote-1", Status: "done", CompletionSeq: 3, CreatedAt: time.Now(),
+		}
+		s.sup.mu.Lock()
+		s.sup.st.Workers[w.Name] = w
+		s.sup.mu.Unlock()
+		s.sup.inspectWorkerTurnOutcome(t.Context(), w)
+		s.sup.mu.Lock()
+		gotA := w.LastTurnOutcome
+		s.sup.mu.Unlock()
+		if gotA != "error" {
+			t.Fatalf("remote LastTurnOutcome = %q, want %q", gotA, "error")
+		}
+
+		// Case B: While remote outcome IO is in flight, a new turn completes (CompletionSeq advances) -> stale error discarded!
+		s.sup.mu.Lock()
+		w.LastTurnOutcome = ""
+		w.CompletionSeq = 4
+		s.sup.mu.Unlock()
+
+		doneCh := make(chan struct{})
+		go func() {
+			defer close(doneCh)
+			s.sup.inspectWorkerTurnOutcome(t.Context(), w)
+		}()
+		<-blockReq
+		s.sup.mu.Lock()
+		w.CompletionSeq = 5 // Next turn finished while old turn's outcome IO was still running
+		s.sup.mu.Unlock()
+		close(releaseReq)
+		<-doneCh
+
+		s.sup.mu.Lock()
+		gotB := w.LastTurnOutcome
+		s.sup.mu.Unlock()
+		if gotB != "" {
+			t.Fatalf("stale turn error leaked onto newer turn: LastTurnOutcome = %q", gotB)
+		}
+	})
 }

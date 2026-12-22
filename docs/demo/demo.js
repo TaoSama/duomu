@@ -1228,7 +1228,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     { id: "pro-multi-translate", category: "多语种与写作", category_en: "Languages & Writing", summary: "指定目标语言和语气的划词精翻预览", summary_en: "Translate selection into a chosen language", template: { starter_id: "pro-multi-translate", enabled: true, label: "多语种精翻", label_en: "Multi-language translate", icon: "globe", tone: "language", mode: "preview", mounts: { dock: "none", selection: true, selection_in: ["chat", "doc", "file", "inbox"] }, fields: [{ name: "目标语言", type: "select", options: ["英文", "简体中文", "日文", "韩文"], default: "英文" }], prompt: "请将选中内容翻译为「{{?目标语言}}」，保留代码与专有名词原文。" } },
     { id: "pro-polish-draft", category: "多语种与写作", category_en: "Languages & Writing", summary: "读取当前输入框草稿，在预览窗润色得更精炼清晰", summary_en: "Polish the current composer draft in an isolated preview", template: { starter_id: "pro-polish-draft", enabled: true, label: "润色当前草稿", label_en: "Polish current draft", icon: "pencil", tone: "language", mode: "preview", input_source: "draft", mounts: { dock: "tools" }, prompt: "请润色我输入框里的这段草稿，保持原意、事实和专有名词不变。" } },
     { id: "pro-team-brief", category: "对外汇报与飞书", category_en: "Reporting & Feishu", summary: "命中进展汇报标记时，转为团队简报并在发送前确认目标群/人", summary_en: "Turn a progress brief into a team update with recipient confirmation", template: { starter_id: "pro-team-brief", enabled: true, label: "转团队简报发飞书", label_en: "Team brief to Feishu", icon: "presentation", tone: "analysis", mode: "preview", confirm_target: "lark", when: "hook", match: "brief.ready", fields: [{ name: "目标群或接收人", type: "text", optional: true }], mounts: { dock: "none", message: true }, prompt: "请把目标进展汇报改写成适合发给飞书（接收对象：{{?目标群或接收人}}）的团队简报草稿，仅预览并提醒二次确认接收对象后再发。" } },
-    { id: "pro-gif-intro", category: "对外汇报与飞书", category_en: "Reporting & Feishu", summary: "按四幕分镜将核心内容整理为介绍动图脚本，确认目标群/人后再发", summary_en: "Draft a 4-scene animated intro storyboard with recipient confirmation", template: { starter_id: "pro-gif-intro", enabled: true, label: "制作四幕介绍动图发飞书", label_en: "4-scene intro GIF for Feishu", icon: "sparkles", tone: "language", mode: "preview", confirm_target: "lark", fields: [{ name: "目标群或接收人", type: "text", optional: true }], mounts: { dock: "none", message: true }, prompt: "请规划面向飞书（接收对象：{{?目标群或接收人}}）的四幕介绍动图分镜与文案，仅预览并提醒二次确认后再制作或外发。" } },
+    { id: "pro-gif-intro", category: "对外汇报与飞书", category_en: "Reporting & Feishu", summary: "按四幕分镜将核心内容整理为介绍动图脚本，确认目标群/人后再发", summary_en: "Draft a 4-scene animated intro storyboard with recipient confirmation", template: { starter_id: "pro-gif-intro", enabled: true, label: "制作四幕介绍动图发飞书", label_en: "4-scene intro GIF for Feishu", icon: "sparkles", tone: "language", mode: "preview", confirm_target: "lark-gif", fields: [{ name: "目标群或接收人", type: "text", optional: true }], mounts: { dock: "none", message: true }, prompt: "请规划面向飞书（接收对象：{{?目标群或接收人}}）的四幕介绍动图分镜与文案，仅预览并提醒二次确认后再制作或外发。" } },
     { id: "pro-compare-draft", category: "决策与核查", category_en: "Decisions & Verification", summary: "把对比方案要求写入输入框草稿，适合在主会话内深入讨论", summary_en: "Insert a structured option comparison request into the composer", template: { starter_id: "pro-compare-draft", enabled: true, label: "对比方案（草稿）", label_en: "Compare options (draft)", icon: "arrow-left-right", tone: "review", mode: "draft", mounts: { dock: "none", message: true, selection: true, selection_in: ["chat", "doc", "file"] }, prompt: "请把这里提到的多个备选方案做一次结构化对比并给出明确推荐项。" } },
     { id: "pro-meeting-notes", category: "决策与核查", category_en: "Decisions & Verification", summary: "整理长讨论/纪要为结论、分歧与带负责人待办", summary_en: "Distill discussions into structured meeting minutes", template: { starter_id: "pro-meeting-notes", enabled: true, label: "整理会议纪要", label_en: "Meeting minutes", icon: "scroll-text", tone: "analysis", mode: "preview", mounts: { dock: "none", message: true, selection: true, selection_in: ["chat", "doc", "inbox"] }, prompt: "请将这段讨论整理成结构化会议纪要，包含结论、分歧与待办表格。" } },
     { id: "pro-verify-source", category: "决策与核查", category_en: "Decisions & Verification", summary: "核实选段中的论断是否有代码或文档一手出处", summary_en: "Fact-check claims against actual code or docs", template: { starter_id: "pro-verify-source", enabled: true, label: "核实源码出处", label_en: "Verify against source", icon: "text-search", tone: "review", mode: "draft", mounts: { dock: "none", selection: true, selection_in: ["chat", "doc", "file"] }, prompt: "请只读核实引用内容里的技术论断是否与仓库源码一致（附 file:line）。" } },
@@ -3390,6 +3390,20 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if ((m = /^\/api\/panes\/([^/]+)\/(earlier|last)$/.exec(p))) {
       if (m[2] === "earlier") return json(railEarlier(decodeURIComponent(m[1]), q));
       return json({ messages: [], earlier: 0, text: "" });
+    }
+    if (p === "/api/prompt-buttons/gif" && method === "POST") {
+      if (!promptButtonsExt.setting.enabled) return json({ error: "快捷按钮已关闭" }, 403);
+      if (!String(body.text || "").trim()) return json({ error: "分镜内容不能为空" }, 400);
+      const gifB64 = "R0lGODlhAQABAIAAAE9nmf///yH5BAAAAAAALAAAAAABAAEAAAICRAEAOw==";
+      return json({
+        path: "/demo/uploads/intro-4scene.gif",
+        name: "intro-4scene.gif",
+        mime: "image/gif",
+        size: 42,
+        frames: 4,
+        scenes: ["第 1 幕：背景", "第 2 幕：方案", "第 3 幕：效果", "第 4 幕：下一步"],
+        data_url: "data:image/gif;base64," + gifB64,
+      });
     }
     if (p === "/api/prompt-preview" && method === "POST") {
       if (!promptButtonsExt.setting.enabled) return json({ error: "快捷按钮已关闭" }, 403);

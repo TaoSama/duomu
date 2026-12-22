@@ -12,12 +12,124 @@
   background: var(--line);
   margin-inline: 3px;
 }
-.prompt-buttons-dock { padding: 2px 8px 0; }
-.prompt-buttons-tools { margin-inline-start: 2px; }
+.prompt-buttons-dock {
+  display: flex;
+  flex-wrap: wrap;
+  max-width: 100%;
+  padding: 2px 8px 0;
+}
+.pb-gh-dock-slot:empty { display: none; }
+.prompt-buttons-tools { margin-inline-start: 2px; flex-wrap: wrap; max-width: 100%; }
 .prompt-buttons-tools::before { display: none; }
 .prompt-buttons-left::before, .prompt-buttons-right::before { display: none; }
-.pb-input-side-wrap { display: flex; align-items: flex-end; gap: 4px; width: 100%; }
-.pb-input-side-wrap > textarea { flex: 1; min-width: 0; }
+.prompt-buttons-left, .prompt-buttons-right { flex: none; max-width: 100%; }
+.pb-input-side-wrap {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+.pb-input-side-wrap > textarea { flex: 1 1 200px; min-width: 200px; }
+.pb-overflow-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--input-h);
+  min-width: var(--input-h);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--btn-radius);
+  background: transparent;
+  color: var(--t-meta);
+  font-size: var(--fs-small);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+.pb-overflow-btn:hover, .pb-overflow-btn:focus-visible {
+  background: var(--bg-2);
+  color: var(--fg);
+}
+.pb-drop-zone {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 26px;
+  padding: 2px 8px;
+  border: var(--bw) dashed var(--line-2);
+  border-radius: var(--btn-radius);
+  color: var(--t-meta);
+  font-size: var(--fs-small);
+  background: color-mix(in srgb, var(--bg-2) 60%, transparent);
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.pb-drop-zone.pb-drop-top { width: calc(100% - 16px); margin: 4px 8px 0; }
+.pb-drop-zone.pb-drop-tools { margin-inline-start: 4px; }
+.pb-drop-zone.pb-drop-left, .pb-drop-zone.pb-drop-right { flex: none; align-self: center; }
+.pb-drop-over,
+.prompt-buttons.pb-drop-over {
+  border-color: var(--accent);
+  outline: var(--bw) dashed var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--fg);
+}
+.prompt-buttons [data-prompt-button].pb-dragging { opacity: 0.45; }
+.prompt-btn-ctx-sep { height: var(--bw); background: var(--line); margin: 4px 0; }
+.prompt-btn-ctx-head { padding: 4px 10px 2px; font-size: var(--fs-small); color: var(--t-meta); }
+.pb-lark-panel {
+  border-top: var(--bw) solid var(--line);
+  padding: 10px var(--card-px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--bg-2);
+}
+.pb-lark-panel[hidden] { display: none; }
+.pb-lark-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pb-lark-lab { font-size: var(--fs-meta); color: var(--t-meta); flex: none; }
+.pb-lark-row .pick { flex: 1 1 200px; min-width: 0; }
+.pb-gif-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: var(--bw) solid var(--line);
+  border-radius: calc(8px * var(--round));
+  background: var(--bg);
+}
+.pb-gif-preview {
+  display: block;
+  width: 100%;
+  max-width: 360px;
+  max-height: 204px;
+  height: auto;
+  object-fit: contain;
+  border-radius: calc(6px * var(--round));
+  border: var(--bw) solid var(--line);
+}
+.pb-gif-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: var(--fs-small);
+  color: var(--t-meta);
+}
+.pb-preview-warn {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: calc(6px * var(--round));
+  background: color-mix(in srgb, var(--bad) 10%, transparent);
+  color: var(--bad);
+  font-size: var(--fs-meta);
+}
 .composer > .cbox:has(> :is(.re-draft, .opt-link-bar, .qd):not([hidden])) > .prompt-buttons-dock {
   display: none;
 }
@@ -44,6 +156,7 @@
   align-items: center;
   gap: 5px;
   width: auto;
+  max-width: min(148px, 42vw);
   padding: 0 8px;
   font-size: var(--fs-small);
   font-weight: var(--fw-medium);
@@ -141,6 +254,8 @@
 
 @media (pointer: coarse), (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .prompt-buttons [data-prompt-button] { width: 44px; height: 44px; }
+  .prompt-buttons [data-prompt-button].has-label { width: auto; min-width: 44px; max-width: min(124px, 44vw); }
+  .pb-overflow-btn { height: 44px; min-width: 44px; }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   :root:not(.prompt-buttons-off) .chat-quote-bar button {
