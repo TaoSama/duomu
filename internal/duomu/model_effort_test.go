@@ -735,6 +735,11 @@ func TestAgyAlternativeResumeFlagsPreserveEffort(t *testing.T) {
 		{name: "short -r", args: []string{"-r", "saved"}, wantArgs: []string{"-r", "saved"}, wantRun: [2]string{"", ""}},
 		{name: "continue", args: []string{"--continue"}, wantArgs: []string{"--continue"}, wantRun: [2]string{"", ""}},
 		{name: "short -c", args: []string{"-c"}, wantArgs: []string{"-c"}, wantRun: [2]string{"", ""}},
+		{name: "continue=true", args: []string{"--continue=true"}, wantArgs: []string{"--continue=true"}, wantRun: [2]string{"", ""}},
+		{name: "continue=false is new session", args: []string{"--continue=false"}, wantArgs: []string{"--continue=false", "--effort", "medium"}, wantRun: [2]string{"", "medium"}},
+		{name: "prompt-interactive value --continue is new session", args: []string{"--prompt-interactive", "--continue"}, wantArgs: []string{"--prompt-interactive", "--continue", "--effort", "medium"}, wantRun: [2]string{"", "medium"}},
+		{name: "prompt-interactive inline --continue is new session", args: []string{"--prompt-interactive=--continue"}, wantArgs: []string{"--prompt-interactive=--continue", "--effort", "medium"}, wantRun: [2]string{"", "medium"}},
+		{name: "short -i value --resume is new session", args: []string{"-i", "--resume"}, wantArgs: []string{"-i", "--resume", "--effort", "medium"}, wantRun: [2]string{"", "medium"}},
 		{name: "resume with explicit effort", args: []string{"--model", "gemini-4-neon", "--resume", "saved", "--effort", "high"}, strict: true, wantArgs: []string{"--model", "gemini-4-neon", "--resume", "saved", "--effort", "high"}, wantRun: [2]string{"gemini-4-neon", "high"}},
 		{name: "new session without resume defaults to medium", args: []string{"--model", "gemini-4-neon"}, wantArgs: []string{"--model", "gemini-4-neon", "--effort", "medium"}, wantRun: [2]string{"gemini-4-neon", "medium"}},
 	} {
@@ -744,5 +749,110 @@ func TestAgyAlternativeResumeFlagsPreserveEffort(t *testing.T) {
 				t.Fatalf("args=%q run=%v err=%v; want args=%q run=%v", got, run, err, tc.wantArgs, tc.wantRun)
 			}
 		})
+	}
+}
+
+func TestClaudeFamilyAliasPreservesPerModelLowEffort(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+	writeFiles(t, home, map[string]string{
+		".claude/settings.json": `{"modelSettings":{"sonnet":{"effortLevel":"low"}},"env":{"ANTHROPIC_DEFAULT_SONNET_MODEL":"fixture-model","CLAUDE_CODE_MODEL_CAPABILITIES":"fixture-model=effort"}}`,
+	})
+	s := &Server{home: home}
+
+	t.Run("--settings family alias preserves sonnet low", func(t *testing.T) {
+		args := []string{"--settings", `{"model":"sonnet"}`}
+		got, run, err := s.resolveLaunchEffort(t.Context(), "", "claude", nil, args, false)
+		if err != nil || !slices.Equal(got, args) || run != [2]string{"fixture-model", ""} {
+			t.Fatalf("--settings sonnet = %q run=%v err=%v; want unchanged args (inherit low)", got, run, err)
+		}
+	})
+
+	t.Run("--settings family alias [1m] preserves sonnet low", func(t *testing.T) {
+		args := []string{"--settings", `{"model":"sonnet[1m]"}`}
+		got, run, err := s.resolveLaunchEffort(t.Context(), "", "claude", nil, args, false)
+		if err != nil || !slices.Equal(got, args) || run != [2]string{"fixture-model[1m]", ""} {
+			t.Fatalf("--settings sonnet[1m] = %q run=%v err=%v; want unchanged args (inherit low)", got, run, err)
+		}
+	})
+
+	t.Run("launcher alias pinning family preserves sonnet low", func(t *testing.T) {
+		alias, ok := parseLauncher("ccsonnet", "ANTHROPIC_DEFAULT_SONNET_MODEL=fixture-model claude --model sonnet")
+		if !ok {
+			t.Fatal("invalid claude alias")
+		}
+		alias.Runs = aliasRuns(home, &alias)
+		got, run, err := s.resolveLaunchEffort(t.Context(), "", "claude", &alias, nil, false)
+		if err != nil || len(got) != 0 || run != [2]string{"fixture-model", ""} {
+			t.Fatalf("alias --model sonnet = %q run=%v err=%v; want unchanged args (inherit low)", got, run, err)
+		}
+	})
+
+	t.Run("direct gateway model without own setting still defaults to medium", func(t *testing.T) {
+		args := []string{"--model", "fixture-model"}
+		got, run, err := s.resolveLaunchEffort(t.Context(), "", "claude", nil, args, false)
+		want := []string{"--model", "fixture-model", "--effort", "medium"}
+		if err != nil || !slices.Equal(got, want) || run != [2]string{"fixture-model", "medium"} {
+			t.Fatalf("direct fixture-model = %q run=%v err=%v; want medium", got, run, err)
+		}
+	})
+
+	t.Run("--settings family alias with incompatible global max emits low", func(t *testing.T) {
+		homeMax := t.TempDir()
+		t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(homeMax, ".claude"))
+		writeFiles(t, homeMax, map[string]string{
+			".claude/settings.json": `{"effortLevel":"max","modelSettings":{"sonnet":{"effortLevel":"low"}},"env":{"ANTHROPIC_DEFAULT_SONNET_MODEL":"fixture-model","CLAUDE_CODE_MODEL_CAPABILITIES":"fixture-model=effort"}}`,
+		})
+		args := []string{"--settings", `{"model":"sonnet"}`}
+		got, run, err := (&Server{home: homeMax}).resolveLaunchEffort(t.Context(), "", "claude", nil, args, false)
+		want := []string{"--settings", `{"model":"sonnet"}`, "--effort", "low"}
+		if err != nil || !slices.Equal(got, want) || run != [2]string{"fixture-model", "low"} {
+			t.Fatalf("--settings sonnet with incompatible max = %q run=%v err=%v; want low", got, run, err)
+		}
+	})
+}
+
+func TestRouterWithoutSnapshotModelClearsOldEffortOnObservedModel(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	root := filepath.Join(sp.s.home, ".codex")
+	t.Setenv("CODEX_HOME", root)
+	writeFiles(t, root, map[string]string{
+		"config.toml":       "",
+		"models_cache.json": `{"default_model":"fixture-old","models":[{"slug":"fixture-old","is_default":true,"supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"}]},{"slug":"fixture-new","supported_reasoning_levels":[{"effort":"high"}]}]}`,
+	})
+	fakeAgentBin(t, "codex", "exit 1")
+	sp.st.Settings.RouterKind = "codex"
+	sp.st.Settings.RouterModel = ""
+	sp.st.Settings.RouterEffort = ""
+
+	launchRouter(t, sp)
+	pane := sp.s.herdr.paneOfName(t.Context(), routerName)
+	run, ok := sp.s.herdr.Run(pane)
+	if !ok || *run != [2]string{"", "medium"} {
+		t.Fatalf("router pane %q run = %v; want [\"\" \"medium\"]", pane, run)
+	}
+	view := sp.s.superState(t.Context()).Router
+	if !view.Alive || view.Model != "" || view.Effort != "medium" {
+		t.Fatalf("initial router view = %+v; want alive with empty model and medium effort", view)
+	}
+
+	// Observing a model without an observed effort must NOT attach the unanchored
+	// launch effort to the observed model.
+	sp.mu.Lock()
+	sp.routerUsage = ctxUsage{Model: "fixture-new"}
+	sp.mu.Unlock()
+	view = sp.s.superState(t.Context()).Router
+	if view.Model != "fixture-new" || view.Effort != "" {
+		t.Fatalf("observed model without snapshot model = %+v; want fixture-new with empty effort", view)
+	}
+
+	// An explicit observed effort for the observed model is still shown.
+	sp.mu.Lock()
+	sp.routerUsage = ctxUsage{Model: "fixture-new", Effort: "high"}
+	sp.mu.Unlock()
+	view = sp.s.superState(t.Context()).Router
+	if view.Model != "fixture-new" || view.Effort != "high" {
+		t.Fatalf("observed model with effort = %+v; want fixture-new high", view)
 	}
 }

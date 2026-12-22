@@ -111,11 +111,14 @@ func (s *Server) codexModelsForLaunch(ctx context.Context, disk *ModelInfo) *Mod
 			disk.Models[i].Unconfirmed = true
 		}
 	}
-	probedConfirmed := probed != nil && (!probed.Stale || probed.Cached)
 	if probed != nil {
-		disk.Models = mergeCodexLaunchModels(disk.Models, probed.Models, probedConfirmed)
+		disk.Models = mergeCodexLaunchModels(disk.Models, probed.Models, staleOrRefreshing)
 		disk.catalogDefault = cmp.Or(probed.catalogDefault, diskDefault)
-		disk.Cached = probed.Cached || (err != nil && !probed.Stale && len(probed.Models) > 0)
+		if staleOrRefreshing {
+			disk.Cached = slices.ContainsFunc(disk.Models, func(m ModelOpt) bool { return m.fromProbe })
+		} else {
+			disk.Cached = probed.Cached
+		}
 	} else {
 		disk.catalogDefault = diskDefault
 	}
@@ -127,20 +130,23 @@ func (s *Server) codexModelsForLaunch(ctx context.Context, disk *ModelInfo) *Mod
 	return disk
 }
 
-func mergeCodexLaunchModels(disk, probed []ModelOpt, probedConfirmed bool) []ModelOpt {
+func mergeCodexLaunchModels(disk, probed []ModelOpt, staleOrRefreshing bool) []ModelOpt {
 	models := slices.Clone(disk)
 	for _, p := range probed {
 		if p.synthetic {
 			continue
 		}
-		if !probedConfirmed {
-			p.Unconfirmed = true
+		if staleOrRefreshing {
+			p.Unconfirmed = !p.fromProbe
+		} else {
+			p.Unconfirmed = false
 		}
 		i := slices.IndexFunc(models, func(m ModelOpt) bool { return m.ID == p.ID })
 		if i < 0 {
 			models = append(models, p)
 		} else {
 			models[i].Efforts = p.Efforts
+			models[i].fromProbe = p.fromProbe
 			models[i].Unconfirmed = p.Unconfirmed
 			if len(p.Efforts) > 0 {
 				models[i].DefaultEffort = cmp.Or(p.DefaultEffort, models[i].DefaultEffort)
