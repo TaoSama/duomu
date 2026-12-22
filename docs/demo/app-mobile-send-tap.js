@@ -25,6 +25,7 @@ duomuApp.register(function* (shared) {
   const GHOST_CLICK_RADIUS_PX = 28;
   const CLICK_SUPPRESS_MS = 700;
   const TOUCHEND_SUPPRESS_MS = 300;
+  const CANCELLED_POINTER_TTL_MS = 10_000;
   const RECENT_BLUR_MS = 400;
   const NATIVE_POINTER_CLICK_WINDOW_MS = 80;
   const KEYBOARD_ACTIVATE_WINDOW_MS = 120;
@@ -35,7 +36,9 @@ duomuApp.register(function* (shared) {
     : (fn) => Promise.resolve().then(fn);
 
   const composingInputs = new WeakSet();
+  const unconfirmedInputs = new WeakSet();
   const activePointers = new Set();
+  const cancelledPointers = new Map();
   let lastInputBlur = { el: null, at: 0 };
   let activeTap = null;
   let pendingImeSend = null;
@@ -44,7 +47,7 @@ duomuApp.register(function* (shared) {
   let activeMouseDown = false;
   let lastNativePointerUp = null;
   let lastKeyboardActivateAt = 0;
-  let dispatchingSyntheticClick = false;
+  let dispatchingSyntheticSend = false;
 
   function activeOperation() {
     if (activeTap) {
@@ -97,6 +100,16 @@ duomuApp.register(function* (shared) {
     return !!el && (el.tagName === "TEXTAREA" || el.tagName === "INPUT");
   }
 
+  function hasPendingImeFor(container, input) {
+    if (!pendingImeSend) return false;
+    return (!!container && pendingImeSend.container === container)
+      || (!!input && pendingImeSend.input === input);
+  }
+
+  function isImeBlocked(container, input) {
+    return hasPendingImeFor(container, input) || (!!input && unconfirmedInputs.has(input));
+  }
+
   function visualPoint(e) {
     const vv = window.visualViewport;
     return {
@@ -143,6 +156,31 @@ duomuApp.register(function* (shared) {
     return false;
   }
 
+  function pruneCancelledPointers(t) {
+    if (!cancelledPointers.size) return;
+    for (const [id, entry] of cancelledPointers.entries()) {
+      if (t - entry.cancelledAt >= CANCELLED_POINTER_TTL_MS) cancelledPointers.delete(id);
+    }
+  }
+
+  function trackCancelledPointer(pointerId, pointerType, btn, start) {
+    const t = now();
+    pruneCancelledPointers(t);
+    cancelledPointers.set(pointerId, {
+      pointerId,
+      pointerType,
+      btn,
+      start,
+      cancelledAt: t,
+    });
+  }
+
+  function cancelActiveTap(tap = activeTap) {
+    if (!tap) return;
+    trackCancelledPointer(tap.pointerId, tap.pointerType, tap.btn, tap.start);
+    if (tap === activeTap) activeTap = null;
+  }
+
   function pruneSuppressedClicks(t) {
     if (!suppressedClicks.length) return;
     suppressedClicks = suppressedClicks.filter((entry) => t < entry.until);
@@ -163,29 +201,29 @@ duomuApp.register(function* (shared) {
     });
   }
 
-  function matchesNativePointerUp(e, entry, t) {
-    if (!lastNativePointerUp) return false;
+  function matchesNativeMousePointerUp(e, entry, t) {
+    if (!lastNativePointerUp || lastNativePointerUp.pointerType !== "mouse") return false;
+    if (e.detail === 0) return false;
     if (t - lastNativePointerUp.at >= NATIVE_POINTER_CLICK_WINDOW_MS) return false;
     if (lastNativePointerUp.at <= entry.createdAt) return false;
     return lastNativePointerUp.target === e.target
-      || (lastNativePointerUp.btn && sendButtonOf(e.target) === lastNativePointerUp.btn)
-      || nearPoint(e, lastNativePointerUp.point);
+      || (lastNativePointerUp.btn && sendButtonOf(e.target) === lastNativePointerUp.btn);
   }
 
   function findSuppressedIndex(e, t) {
     pruneSuppressedClicks(t);
     if (!suppressedClicks.length) return -1;
-    const targetBtn = sendButtonOf(e.target);
     const hasPointerId = typeof e.pointerId === "number" && e.pointerId >= 0;
+    if (hasPointerId) {
+      for (let i = 0; i < suppressedClicks.length; i++) {
+        if (suppressedClicks[i].pointerId === e.pointerId) return i;
+      }
+      return -1;
+    }
+    const targetBtn = sendButtonOf(e.target);
     for (let i = 0; i < suppressedClicks.length; i++) {
       const entry = suppressedClicks[i];
-      if (hasPointerId) {
-        if (entry.pointerId === e.pointerId && (targetBtn === entry.btn || nearPoint(e, entry.point))) {
-          return i;
-        }
-        continue;
-      }
-      if (matchesNativePointerUp(e, entry, t)) continue;
+      if (matchesNativeMousePointerUp(e, entry, t)) continue;
       if (targetBtn === entry.btn || nearPoint(e, entry.point)) return i;
     }
     return -1;
@@ -220,16 +258,16 @@ duomuApp.register(function* (shared) {
 
   function invokeSend(btn) {
     if (!btn?.isConnected || btn.disabled) return;
-    if (btn.form && btn.type === "submit") {
-      if (typeof btn.form.requestSubmit === "function") btn.form.requestSubmit(btn);
-      else btn.form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-      return;
-    }
-    dispatchingSyntheticClick = true;
+    dispatchingSyntheticSend = true;
     try {
+      if (btn.form && btn.type === "submit") {
+        if (typeof btn.form.requestSubmit === "function") btn.form.requestSubmit(btn);
+        else btn.form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+        return;
+      }
       btn.click();
     } finally {
-      dispatchingSyntheticClick = false;
+      dispatchingSyntheticSend = false;
     }
   }
 
@@ -238,7 +276,7 @@ duomuApp.register(function* (shared) {
   }
 
   function resetActiveGestures() {
-    activeTap = null;
+    cancelActiveTap();
     activePointers.clear();
     activeMouseDown = false;
     suppressNextTouchend = null;
@@ -272,6 +310,7 @@ duomuApp.register(function* (shared) {
       done = true;
       cleanup();
       composingInputs.delete(tap.input);
+      unconfirmedInputs.add(tap.input);
     };
 
     const onCompositionEnd = () => {
@@ -285,6 +324,7 @@ duomuApp.register(function* (shared) {
         done = true;
         cleanup();
         composingInputs.delete(tap.input);
+        unconfirmedInputs.delete(tap.input);
         if (!tap.btn.isConnected) return;
         if (!sawInput && tap.input.value !== valueBefore) {
           tap.input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -312,13 +352,32 @@ duomuApp.register(function* (shared) {
   }
 
   document.addEventListener("compositionstart", (e) => {
-    if (isTextControl(e.target)) composingInputs.add(e.target);
+    if (!isTextControl(e.target)) return;
+    composingInputs.add(e.target);
+    unconfirmedInputs.delete(e.target);
   }, true);
   document.addEventListener("compositionend", (e) => {
     composingInputs.delete(e.target);
+    unconfirmedInputs.delete(e.target);
+  }, true);
+  document.addEventListener("input", (e) => {
+    if (!isTextControl(e.target)) return;
+    if (e.isComposing === true) {
+      composingInputs.add(e.target);
+      unconfirmedInputs.delete(e.target);
+      return;
+    }
+    if (!composingInputs.has(e.target)) {
+      unconfirmedInputs.delete(e.target);
+    }
   }, true);
   document.addEventListener("focusin", (e) => {
-    if (isTextControl(e.target)) composingInputs.delete(e.target);
+    if (!isTextControl(e.target)) return;
+    if (pendingImeSend && pendingImeSend.input === e.target) {
+      pendingImeSend.cancel();
+      return;
+    }
+    composingInputs.delete(e.target);
   }, true);
   document.addEventListener("blur", (e) => {
     if (isTextControl(e.target)) {
@@ -332,34 +391,53 @@ duomuApp.register(function* (shared) {
   document.addEventListener("pointerdown", (e) => {
     suppressNextTouchend = null;
     lastKeyboardActivateAt = 0;
-    cancelPendingImeSend();
+
     if (e.pointerType === "mouse") {
       activeMouseDown = true;
-      activeTap = null;
+      cancelActiveTap();
+      const btn = sendButtonOf(e.target);
+      const container = btn ? containerOf(btn) : null;
+      const input = btn ? inputFor(btn, container) : null;
+      if (!hasPendingImeFor(container, input)) cancelPendingImeSend();
       return;
     }
     if (e.pointerType !== "touch" && e.pointerType !== "pen") {
-      activeTap = null;
+      cancelActiveTap();
+      cancelPendingImeSend();
       return;
     }
 
+    cancelledPointers.delete(e.pointerId);
     const hadOtherPointer = activePointers.size > 0 && !activePointers.has(e.pointerId);
     activePointers.add(e.pointerId);
     if (hadOtherPointer || e.isPrimary === false || (typeof e.button === "number" && e.button !== 0)) {
-      if (activeTap) {
-        armGestureSuppression(activeTap, activeTap.start, activeTap.pointerType, { suppressTouchend: false });
-        activeTap = null;
-      }
+      cancelActiveTap();
+      const btn = sendButtonOf(e.target);
+      const container = btn ? containerOf(btn) : null;
+      const input = btn ? inputFor(btn, container) : null;
+      if (!hasPendingImeFor(container, input)) cancelPendingImeSend();
       return;
     }
 
     const btn = sendButtonOf(e.target);
     if (!btn || btn.disabled) {
+      cancelPendingImeSend();
       activeTap = null;
       return;
     }
     const container = containerOf(btn);
     const input = inputFor(btn, container);
+    if (hasPendingImeFor(container, input)) {
+      trackCancelledPointer(e.pointerId, e.pointerType, btn, visualPoint(e));
+      activeTap = null;
+      return;
+    }
+    cancelPendingImeSend();
+    if (input && unconfirmedInputs.has(input) && document.activeElement !== input) {
+      trackCancelledPointer(e.pointerId, e.pointerType, btn, visualPoint(e));
+      activeTap = null;
+      return;
+    }
     if (!input || !isInputActiveOrRecent(input, container)) {
       activeTap = null;
       return;
@@ -392,14 +470,16 @@ duomuApp.register(function* (shared) {
 
   document.addEventListener("pointercancel", (e) => {
     activePointers.delete(e.pointerId);
+    cancelledPointers.delete(e.pointerId);
     if (e.pointerType === "mouse") activeMouseDown = false;
     if (activeTap && e.pointerId === activeTap.pointerId) activeTap = null;
   }, true);
 
   document.addEventListener("contextmenu", () => {
     if (!activeTap) return;
-    armGestureSuppression(activeTap, activeTap.start, activeTap.pointerType);
-    activeTap = null;
+    const tap = activeTap;
+    cancelActiveTap(tap);
+    armGestureSuppression(tap, tap.start, tap.pointerType);
   }, true);
 
   document.addEventListener("pointerup", (e) => {
@@ -407,6 +487,15 @@ duomuApp.register(function* (shared) {
     if (e.pointerType === "mouse") activeMouseDown = false;
 
     const pt = visualPoint(e);
+    if (cancelledPointers.has(e.pointerId)) {
+      const cancelled = cancelledPointers.get(e.pointerId);
+      cancelledPointers.delete(e.pointerId);
+      if (now() - cancelled.cancelledAt < CANCELLED_POINTER_TTL_MS) {
+        armGestureSuppression(cancelled, pt, e.pointerType);
+      }
+      return;
+    }
+
     if (!activeTap || e.pointerId !== activeTap.pointerId) {
       lastNativePointerUp = {
         pointerType: e.pointerType,
@@ -432,8 +521,11 @@ duomuApp.register(function* (shared) {
 
     armGestureSuppression(tap, pt, e.pointerType);
 
-    if (composingInputs.has(tap.input)) {
-      startPendingImeSend(tap);
+    if (hasPendingImeFor(tap.container, tap.input)) return;
+    if (composingInputs.has(tap.input) || unconfirmedInputs.has(tap.input)) {
+      if (composingInputs.has(tap.input) || document.activeElement === tap.input) {
+        startPendingImeSend(tap);
+      }
       return;
     }
 
@@ -460,8 +552,30 @@ duomuApp.register(function* (shared) {
     }
   }, true);
 
+  document.addEventListener("submit", (e) => {
+    if (dispatchingSyntheticSend) return;
+    const form = e.target;
+    if (!form || form.tagName !== "FORM") return;
+    const input = form.querySelector?.(".composer-editor textarea") || form.querySelector?.("textarea");
+    if (isImeBlocked(form, input)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
+  }, true);
+
   document.addEventListener("click", (e) => {
-    if (dispatchingSyntheticClick || !suppressedClicks.length) return;
+    if (dispatchingSyntheticSend) return;
+    const btn = sendButtonOf(e.target);
+    if (btn) {
+      const container = containerOf(btn);
+      const input = inputFor(btn, container);
+      if (isImeBlocked(container, input)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return;
+      }
+    }
+    if (!suppressedClicks.length) return;
     if (isNonPointerClick(e) || e.pointerType === "mouse") return;
     const idx = findSuppressedIndex(e, now());
     if (idx >= 0) {
