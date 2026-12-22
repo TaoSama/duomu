@@ -427,13 +427,13 @@ duomuApp.register(function* (shared) {
           return;
         }
       }
-      const keepBackup = () => ["active", "primary_ready"].includes(current()?.phase ?? phase);
+      const keepBackup = ["active", "primary_ready"].includes(current()?.phase);
       const restored = action === "restore" && (result.status === "healthy" || (result.status === "unsupported" && skipProbe));
       const message = action === "recover" ? t("switchRequested")
-        : restored ? t("restoreRequested") : probeMessage(result, { keepBackup: keepBackup() });
+        : restored ? t("restoreRequested") : probeMessage(result, { keepBackup });
       if (message) shared.toast(message, ["limited", "error"].includes(result.status) ? "attn" : "");
     } catch (err) {
-      const keepBackup = ["active", "primary_ready"].includes(current()?.phase ?? phase);
+      const keepBackup = ["active", "primary_ready"].includes(current()?.phase);
       shared.toast(probeMessage(err.data, { keepBackup }) || err.message, "attn");
     } finally {
       shared.busy(button, false, probing ? label : undefined);
