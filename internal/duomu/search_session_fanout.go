@@ -23,6 +23,7 @@ func (s *Server) machineHasLocalSessionSearch(machine string) bool {
 
 type sourceCursorBound struct {
 	FromStart bool    `json:"fs,omitempty"` // resume source from beginning (After = nil)
+	Exhausted bool    `json:"ex,omitempty"` // source returned 0 hits and hit EOF; skip hit query
 	Score     float64 `json:"s,omitempty"`
 	At        int64   `json:"a,omitempty"`
 	DocID     string  `json:"d,omitempty"`
@@ -32,11 +33,11 @@ type sourceCursorBound struct {
 // boundStrictlyEarlier returns true if bound a starts strictly earlier
 // (higher-ranked) than bound b in global descending order.
 func boundStrictlyEarlier(a, b sourceCursorBound) bool {
-	if a.FromStart != b.FromStart {
-		return a.FromStart
-	}
-	if a.FromStart && b.FromStart {
+	if a.Exhausted || b.FromStart {
 		return false
+	}
+	if a.FromStart || b.Exhausted {
+		return true
 	}
 	if a.Score != b.Score {
 		return a.Score > b.Score
@@ -51,7 +52,7 @@ func boundStrictlyEarlier(a, b sourceCursorBound) bool {
 }
 
 func (b sourceCursorBound) toKeysetBound() *searchKeysetBound {
-	if b.FromStart {
+	if b.FromStart || b.Exhausted {
 		return nil
 	}
 	return &searchKeysetBound{
@@ -62,15 +63,22 @@ func (b sourceCursorBound) toKeysetBound() *searchKeysetBound {
 	}
 }
 
+const (
+	maxCursorEmittedTurnHashes = 512
+	unseenMachineTier          = 1 << 30
+)
+
 type sessionSearchCursor struct {
-	NowMS        int64                        `json:"n,omitempty"`
-	Score        float64                      `json:"s,omitempty"`
-	At           int64                        `json:"a,omitempty"`
-	DocID        string                       `json:"d,omitempty"`
-	Machine      string                       `json:"m,omitempty"`
-	Browse       bool                         `json:"b,omitempty"`
-	Offset       int                          `json:"o,omitempty"`
-	SourceBounds map[string]sourceCursorBound `json:"sb,omitempty"`
+	NowMS             int64                        `json:"n,omitempty"`
+	Score             float64                      `json:"s,omitempty"`
+	At                int64                        `json:"a,omitempty"`
+	DocID             string                       `json:"d,omitempty"`
+	Machine           string                       `json:"m,omitempty"`
+	Browse            bool                         `json:"b,omitempty"`
+	Offset            int                          `json:"o,omitempty"`
+	SourceBounds      map[string]sourceCursorBound `json:"sb,omitempty"`
+	MachineTier       map[string]int               `json:"mt,omitempty"`
+	EmittedTurnHashes []uint64                     `json:"et,omitempty"`
 }
 
 func encodeSessionSearchCursor(c sessionSearchCursor) string {
@@ -89,7 +97,7 @@ func decodeSessionSearchCursor(raw string) (sessionSearchCursor, bool) {
 	if rest, ok := strings.CutPrefix(raw, "k:"); ok {
 		if b, err := base64.RawURLEncoding.DecodeString(rest); err == nil {
 			var c sessionSearchCursor
-			if json.Unmarshal(b, &c) == nil && (c.DocID != "" || c.At != 0 || c.NowMS != 0) {
+			if json.Unmarshal(b, &c) == nil && (c.DocID != "" || c.At != 0 || c.NowMS != 0 || len(c.SourceBounds) > 0) {
 				return c, true
 			}
 		}
@@ -490,6 +498,7 @@ type sourceQueryState struct {
 	machineName string
 	client      *http.Client // nil for Hub local
 	metaOnly    bool
+	exhausted   bool // source had 0 hits and reached EOF on an earlier recovery page
 	resp        nodeSessionSearchResponse
 	ok          bool
 	timedOut    bool
@@ -640,6 +649,14 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		m := sources[si].machineID
 		if sb, ok := cur.SourceBounds[m]; ok {
 			inBounds[si] = sb
+			if sb.Exhausted {
+				sources[si].exhausted = true
+				sources[si].metaOnly = true
+			}
+		} else if cur.DocID == "" && cur.At == 0 && cur.Score == 0 {
+			// Recovery cursor from a 0-result degraded page: any newly joined
+			// source without an explicit bound starts from the beginning.
+			inBounds[si] = sourceCursorBound{FromStart: true}
 		} else {
 			inBounds[si] = sourceCursorBound{
 				Score:     cur.Score,
@@ -690,7 +707,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 				NowMS:       nowMS,
 				IncludeMeta: true,
 			}
-			if !tgt.metaOnly {
+			if !sources[slot].metaOnly {
 				nodeReq.sessionSearchRequest = sessionSearchRequest{
 					Browse:        req.Browse,
 					Query:         q,
@@ -830,7 +847,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 
 	// Build coverage snapshot dynamically from unified source states across all
 	// phases (Phase 1 initial search, Phase 2 KeysOnly dedup, Phase 3 refill).
-	buildCoverage := func(matchedSessions int) sessionSearchCoverage {
+	buildCoverage := func(matchedSessions int, countUncertain bool) sessionSearchCoverage {
 		timedOutSet := map[string]bool{}
 		failedSet := map[string]bool{}
 		machineErrors := map[string]string{}
@@ -864,6 +881,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 
 		cov := s.sessionSearchCoverageInfo(totalIndexed, matchedSessions)
 		cov.Indexing = anyIndexing
+		cov.CountUncertain = countUncertain
 		if len(timedOutNames) > 0 {
 			cov.TimedOutMachines = len(timedOutNames)
 			cov.TimedOutMachineNames = timedOutNames
@@ -885,7 +903,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 	if !hasQuery {
 		s.upsertSearchSessionRefs(ctx, nil, sessions)
 		resp.Sessions = sessions
-		resp.Coverage = buildCoverage(0)
+		resp.Coverage = buildCoverage(0, false)
 		return resp, nil
 	}
 
@@ -910,14 +928,33 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		}
 	}
 
+	machineTierOf := func(m string) int {
+		if len(cur.MachineTier) == 0 {
+			return 0
+		}
+		if t, ok := cur.MachineTier[m]; ok && t > 0 {
+			return t
+		}
+		return unseenMachineTier
+	}
+
 	var overlapList []string
 	overlapBySource := make([][]string, len(sources))
 	for cs, owners := range sessionOwners {
 		if len(owners) > 1 {
 			overlapList = append(overlapList, cs)
-			// Order owning sources deterministically by priority.
+			// Order owning sources deterministically by recovery tier first (freezing
+			// replica ownership across a degraded pagination sequence so a recovering
+			// preferred replica cannot re-emit turns already owned/emitted by an
+			// earlier healthy replica), then by normal source priority.
 			sort.Slice(owners, func(i, j int) bool {
 				si, sj := owners[i], owners[j]
+				if len(cur.MachineTier) > 0 {
+					ti, tj := machineTierOf(sources[si].machineID), machineTierOf(sources[sj].machineID)
+					if ti != tj {
+						return ti < tj
+					}
+				}
 				pi, okI := prioBySourceSession[si][cs]
 				if !okI {
 					pi = sourcePriorityMeta{docCount: sources[si].resp.MatchedSessionCounts[cs], machine: sources[si].machineID}
@@ -937,16 +974,14 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 	sort.Strings(overlapList)
 
 	// Compute exact deduplicated totalHits and per-source suppressed turn keys.
+	// Per-turn compatibility matching keeps full v2 keys strictly distinct from
+	// one another even when legacy rows exist elsewhere in the same session.
 	totalHits := 0
+	countUncertain := false
 	suppressedTurnKeys := make([]map[string]bool, len(sources))
+	logicalTurnKeyBySource := make([]map[string]string, len(sources))
 	fullyShadowedSessions := make([][]string, len(sources))
-	compatSession := map[string]bool{}
-	effectiveTurnKey := func(tk, cs string) string {
-		if compatSession[cs] {
-			return compatTurnKey(tk)
-		}
-		return tk
-	}
+	keysOK := make([]bool, len(sources))
 
 	if len(overlapList) == 0 {
 		for si := range sources {
@@ -958,7 +993,6 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		// Fetch compact TurnKeys in parallel ONLY for the overlapping canonical sessions,
 		// sharing the single request fanoutCtx deadline and recording any failures.
 		turnKeysBySource := make([]map[string]bool, len(sources))
-		keysOK := make([]bool, len(sources))
 		var keysLocalErr error
 		var keyWG sync.WaitGroup
 		for si := range sources {
@@ -1050,6 +1084,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 			r := sources[si].resp
 			prefix := cs + "|"
 			var out []string
+			seen := map[string]bool{}
 			for i, h := range r.Results {
 				tk := ""
 				if i < len(r.HitTurnKeys) {
@@ -1058,101 +1093,192 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 				if tk == "" {
 					tk = canonicalTurnKey(h.Kind, h.Session, h.SessionKey, h.Loc, 0, h.Turn, h.Role, h.ToolName, h.Snippet, "")
 				}
-				if strings.HasPrefix(tk, prefix) {
+				if strings.HasPrefix(tk, prefix) && !seen[tk] {
+					seen[tk] = true
 					out = append(out, tk)
 				}
 			}
 			return out
 		}
 
-		// Detect mixed-version overlapping sessions (any owner returning a pre-v2
-		// or older-binary turn key) so both old and new rows reduce to the same
-		// cross-version compatible key during upgrade transitions.
-		for _, cs := range overlapList {
-			prefix := cs + "|"
-			mixed := false
-			for _, si := range sessionOwners[cs] {
-				if keysOK[si] {
-					for tk := range turnKeysBySource[si] {
-						if strings.HasPrefix(tk, prefix) && !isV2TurnKey(tk) {
-							mixed = true
-							break
-						}
-					}
-				} else {
-					for _, tk := range phase1TurnKeys(si, cs) {
-						if !isV2TurnKey(tk) {
-							mixed = true
-							break
-						}
-					}
-				}
-				if mixed {
-					break
-				}
+		suppressRaw := func(si int, rawTK string) {
+			if suppressedTurnKeys[si] == nil {
+				suppressedTurnKeys[si] = map[string]bool{}
 			}
-			if mixed {
-				compatSession[cs] = true
+			suppressedTurnKeys[si][rawTK] = true
+		}
+		setLogical := func(si int, rawTK, logicalID string) {
+			if logicalTurnKeyBySource[si] == nil {
+				logicalTurnKeyBySource[si] = map[string]string{}
 			}
+			logicalTurnKeyBySource[si][rawTK] = logicalID
 		}
 
-		// For each overlapping canonical session, assign each turn key to its
-		// highest-priority owning source and suppress it on lower-priority replicas.
-		// If any owner's KeysOnly sub-request failed, stay conservative so totalHits
-		// never undercounts returned results and coverage flags the degraded node.
+		type bucketEntry struct {
+			oi int
+			si int
+			p  parsedTurnKey
+		}
+
+		// Resolve overlapping sessions per compat bucket:
+		// - Complete v2 keys ALWAYS distinguish from other distinct v2 keys.
+		// - Legacy keys (missing turnFP) match a v2 key 1-to-1 ONLY when there
+		//   is a unique compatible v2 candidate (respecting available msgTS).
+		// - If a legacy key matches 2+ distinct compatible v2 (or timestamped
+		//   legacy) candidates, keep all candidates unsuppressed and flag
+		//   coverage.count_uncertain = true.
 		for _, cs := range overlapList {
 			owners := sessionOwners[cs]
 			prefix := cs + "|"
-			ownedByHigher := map[string]bool{}
-			higherDegraded := false
+			buckets := map[string][]bucketEntry{}
 			for oi, si := range owners {
 				if keysOK[si] {
-					uniqueHere := 0
-					seenHere := map[string]bool{}
 					for rawTK := range turnKeysBySource[si] {
 						if !strings.HasPrefix(rawTK, prefix) {
 							continue
 						}
-						tk := effectiveTurnKey(rawTK, cs)
-						if seenHere[tk] {
-							continue
+						p := parseTurnKey(rawTK)
+						buckets[p.compat] = append(buckets[p.compat], bucketEntry{oi: oi, si: si, p: p})
+					}
+				} else {
+					for _, rawTK := range phase1TurnKeys(si, cs) {
+						p := parseTurnKey(rawTK)
+						buckets[p.compat] = append(buckets[p.compat], bucketEntry{oi: oi, si: si, p: p})
+					}
+				}
+			}
+
+			bucketKeys := make([]string, 0, len(buckets))
+			for ck := range buckets {
+				bucketKeys = append(bucketKeys, ck)
+			}
+			sort.Strings(bucketKeys)
+
+			uniqueByOwner := make([]int, len(owners))
+			knownDupByOwner := make([]int, len(owners))
+
+			assignGroup := func(logicalID string, group []bucketEntry) {
+				if len(group) == 0 {
+					return
+				}
+				sort.Slice(group, func(i, j int) bool {
+					if group[i].oi != group[j].oi {
+						return group[i].oi < group[j].oi
+					}
+					return group[i].p.raw < group[j].p.raw
+				})
+				winner := group[0]
+				setLogical(winner.si, winner.p.raw, logicalID)
+				if keysOK[winner.si] {
+					uniqueByOwner[winner.oi]++
+				}
+				for _, e := range group[1:] {
+					setLogical(e.si, e.p.raw, logicalID)
+					if e.si == winner.si && e.p.raw == winner.p.raw {
+						continue
+					}
+					suppressRaw(e.si, e.p.raw)
+					if !keysOK[e.si] {
+						knownDupByOwner[e.oi]++
+					}
+				}
+			}
+
+			keepAmbiguous := func(e bucketEntry) {
+				countUncertain = true
+				ambigID := "ambig:" + sources[e.si].machineID + ":" + e.p.raw
+				setLogical(e.si, e.p.raw, ambigID)
+				if keysOK[e.si] {
+					uniqueByOwner[e.oi]++
+				}
+			}
+
+			for _, ck := range bucketKeys {
+				entries := buckets[ck]
+				v2Groups := map[string][]bucketEntry{}
+				var v2Order []string
+				v2Parsed := map[string]parsedTurnKey{}
+				var legacyEntries []bucketEntry
+
+				for _, e := range entries {
+					if e.p.hasFP {
+						if _, exists := v2Groups[e.p.raw]; !exists {
+							v2Order = append(v2Order, e.p.raw)
+							v2Parsed[e.p.raw] = e.p
 						}
-						seenHere[tk] = true
-						if ownedByHigher[tk] {
-							if suppressedTurnKeys[si] == nil {
-								suppressedTurnKeys[si] = map[string]bool{}
-							}
-							suppressedTurnKeys[si][tk] = true
-						} else {
-							ownedByHigher[tk] = true
-							uniqueHere++
+						v2Groups[e.p.raw] = append(v2Groups[e.p.raw], e)
+					} else {
+						legacyEntries = append(legacyEntries, e)
+					}
+				}
+				sort.Strings(v2Order)
+
+				var unmatchedLegacy []bucketEntry
+				for _, e := range legacyEntries {
+					var matchedV2 []string
+					for _, vr := range v2Order {
+						if legacyMatchesV2(e.p, v2Parsed[vr]) {
+							matchedV2 = append(matchedV2, vr)
 						}
 					}
-					totalHits += uniqueHere
-					if !higherDegraded && oi > 0 && uniqueHere == 0 {
+					switch len(matchedV2) {
+					case 0:
+						unmatchedLegacy = append(unmatchedLegacy, e)
+					case 1:
+						v2Groups[matchedV2[0]] = append(v2Groups[matchedV2[0]], e)
+					default:
+						keepAmbiguous(e)
+					}
+				}
+
+				for _, vr := range v2Order {
+					assignGroup(vr, v2Groups[vr])
+				}
+
+				if len(unmatchedLegacy) > 0 {
+					tsGroups := map[int64][]bucketEntry{}
+					var tsOrder []int64
+					var noTSEntries []bucketEntry
+					for _, e := range unmatchedLegacy {
+						if e.p.hasMsgTS && e.p.msgTS > 0 {
+							if _, exists := tsGroups[e.p.msgTS]; !exists {
+								tsOrder = append(tsOrder, e.p.msgTS)
+							}
+							tsGroups[e.p.msgTS] = append(tsGroups[e.p.msgTS], e)
+						} else {
+							noTSEntries = append(noTSEntries, e)
+						}
+					}
+					sort.Slice(tsOrder, func(i, j int) bool { return tsOrder[i] < tsOrder[j] })
+					switch len(tsOrder) {
+					case 0:
+						assignGroup(ck+"|v1", noTSEntries)
+					case 1:
+						tsOnly := tsOrder[0]
+						tsGroups[tsOnly] = append(tsGroups[tsOnly], noTSEntries...)
+						assignGroup(ck+"|v1|"+strconvItoa64(tsOnly), tsGroups[tsOnly])
+					default:
+						for _, e := range noTSEntries {
+							keepAmbiguous(e)
+						}
+						for _, ts := range tsOrder {
+							assignGroup(ck+"|v1|"+strconvItoa64(ts), tsGroups[ts])
+						}
+					}
+				}
+			}
+
+			higherDegraded := false
+			for oi, si := range owners {
+				if keysOK[si] {
+					totalHits += uniqueByOwner[oi]
+					if !higherDegraded && oi > 0 && uniqueByOwner[oi] == 0 {
 						fullyShadowedSessions[si] = append(fullyShadowedSessions[si], cs)
 					}
 				} else {
 					higherDegraded = true
-					knownDup := 0
-					seenLocal := map[string]bool{}
-					for _, rawTK := range phase1TurnKeys(si, cs) {
-						tk := effectiveTurnKey(rawTK, cs)
-						if seenLocal[tk] {
-							continue
-						}
-						seenLocal[tk] = true
-						if ownedByHigher[tk] {
-							if suppressedTurnKeys[si] == nil {
-								suppressedTurnKeys[si] = map[string]bool{}
-							}
-							suppressedTurnKeys[si][tk] = true
-							knownDup++
-						} else {
-							ownedByHigher[tk] = true
-						}
-					}
-					rem := sources[si].resp.MatchedSessionCounts[cs] - knownDup
+					countUncertain = true
+					rem := sources[si].resp.MatchedSessionCounts[cs] - knownDupByOwner[oi]
 					if rem > 0 {
 						totalHits += rem
 					}
@@ -1161,7 +1287,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		}
 	}
 
-	qualifyHit := func(m string, h sessionSearchHit, rawDocID, hitTurnKey string) (mergedSearchHit, bool) {
+	qualifyHit := func(si int, m string, h sessionSearchHit, rawDocID, hitTurnKey string) (mergedSearchHit, string, bool) {
 		if rawDocID == "" {
 			rawDocID = h.DocID
 		}
@@ -1169,7 +1295,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		if m != "" {
 			qKey = qualifyRemoteSessionKey(m, h.Kind, h.Session, h.SessionKey, h.PaneID, h.ExtID)
 			if qKey != "" && blocked[qKey] {
-				return mergedSearchHit{}, false
+				return mergedSearchHit{}, "", false
 			}
 			h.Machine = m
 			h.SessionKey = qKey
@@ -1181,7 +1307,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 				h.ExtID = join(h.ExtID, m)
 			}
 		} else if qKey != "" && blocked[qKey] {
-			return mergedSearchHit{}, false
+			return mergedSearchHit{}, "", false
 		}
 		if h.SourceType == "history" {
 			if hid := enrich.historyIDs[qKey]; hid != "" {
@@ -1195,13 +1321,22 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		}
 		h.SessionRef = canonicalSessionRef(h.SourceType, h.PaneID, h.ExtID, h.HistoryID)
 		h.Title = sessionDisplayTitle(h.Title, h.Cwd, h.Kind)
-		cs := canonicalSessionIdentity(h.Kind, h.Session, qKey)
-		tk := hitTurnKey
-		if tk == "" {
-			tk = canonicalTurnKey(h.Kind, h.Session, qKey, h.Loc, 0, h.Turn, h.Role, h.ToolName, h.Snippet, "")
+		rawTK := hitTurnKey
+		if rawTK == "" {
+			rawTK = canonicalTurnKey(h.Kind, h.Session, qKey, h.Loc, 0, h.Turn, h.Role, h.ToolName, h.Snippet, "")
 		}
-		tk = effectiveTurnKey(tk, cs)
-		return mergedSearchHit{hit: h, rawDocID: rawDocID, turnKey: tk}, true
+		logicalTK := rawTK
+		if lm := logicalTurnKeyBySource[si]; lm != nil {
+			if mapped, ok := lm[rawTK]; ok && mapped != "" {
+				logicalTK = mapped
+			}
+		}
+		return mergedSearchHit{hit: h, rawDocID: rawDocID, turnKey: logicalTK}, rawTK, true
+	}
+
+	emittedSet := map[uint64]bool{}
+	for _, h := range cur.EmittedTurnHashes {
+		emittedSet[h] = true
 	}
 
 	// Collect valid hits from Phase 1 for every source first, then determine the
@@ -1230,11 +1365,14 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 				htk = r.HitTurnKeys[idxHit]
 			}
 			lastBoundBySource[si] = &searchKeysetBound{Score: h.Score, At: h.At, DocID: rawID, Inclusive: false}
-			mh, ok := qualifyHit(m, h, rawID, htk)
+			mh, rawTK, ok := qualifyHit(si, m, h, rawID, htk)
 			if !ok {
 				continue
 			}
-			if sup != nil && sup[mh.turnKey] {
+			if sup != nil && sup[rawTK] {
+				continue
+			}
+			if len(emittedSet) > 0 && mh.turnKey != "" && emittedSet[fnv64a(mh.turnKey)] {
 				continue
 			}
 			validBySource[si] = append(validBySource[si], mh)
@@ -1273,7 +1411,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		if !sources[si].ok || sources[si].metaOnly {
 			continue
 		}
-		if len(suppressedTurnKeys[si]) == 0 || !hasMoreBySource[si] || len(validBySource[si]) >= needPerSource || lastBoundBySource[si] == nil {
+		if (len(suppressedTurnKeys[si]) == 0 && len(emittedSet) == 0) || !hasMoreBySource[si] || len(validBySource[si]) >= needPerSource || lastBoundBySource[si] == nil {
 			continue
 		}
 		if boundAfterCutoff(lastBoundBySource[si], sources[si].machineID, pageCutoff) {
@@ -1387,14 +1525,12 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		pageMerged = deduped[start:end]
 	}
 
-	anySourceHasMore := false
 	anyHealthySourceHasMore := false
 	var advanceBound *mergedSearchHit
 	for si, hm := range hasMoreBySource {
 		if !hm {
 			continue
 		}
-		anySourceHasMore = true
 		if !sources[si].failed && !sources[si].timedOut {
 			anyHealthySourceHasMore = true
 			if b := lastBoundBySource[si]; b != nil {
@@ -1409,31 +1545,130 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 			}
 		}
 	}
-	hasMore := len(deduped) > start+len(pageMerged) || (len(pageMerged) > 0 && anySourceHasMore)
+
+	inSources := make(map[string]bool, len(sources))
+	for si := range sources {
+		inSources[sources[si].machineID] = true
+	}
+
+	anySourceDegraded := false
+	anyDegradedIncomplete := false
+	for si := range sources {
+		if sources[si].metaOnly && !sources[si].exhausted {
+			continue
+		}
+		if !sources[si].ok || sources[si].failed || sources[si].timedOut {
+			anySourceDegraded = true
+		}
+		if !sources[si].ok {
+			anyDegradedIncomplete = true
+			continue
+		}
+		if (sources[si].failed || sources[si].timedOut) && hasMoreBySource[si] {
+			if len(pageMerged) == 0 || !boundAfterCutoff(lastBoundBySource[si], sources[si].machineID, &pageMerged[len(pageMerged)-1]) {
+				anyDegradedIncomplete = true
+			}
+		}
+	}
+	for m, sb := range cur.SourceBounds {
+		if !inSources[m] && !sb.Exhausted {
+			anyDegradedIncomplete = true
+		}
+	}
+
+	hasMore := len(deduped) > start+len(pageMerged) || (len(pageMerged) > 0 && anyHealthySourceHasMore)
+
+	buildRecoveryState := func() (map[string]int, []uint64) {
+		if !anySourceDegraded && !anyDegradedIncomplete && len(cur.MachineTier) == 0 && len(cur.EmittedTurnHashes) == 0 {
+			return nil, nil
+		}
+		nextTier := make(map[string]int, len(cur.MachineTier)+len(sources))
+		maxTier := 0
+		for m, t := range cur.MachineTier {
+			if t > 0 {
+				nextTier[m] = t
+				if t > maxTier {
+					maxTier = t
+				}
+			}
+		}
+		newTier := maxTier + 1
+		for si := range sources {
+			if sources[si].metaOnly && !sources[si].exhausted {
+				continue
+			}
+			if !sources[si].ok || sources[si].failed || sources[si].timedOut {
+				continue
+			}
+			if len(overlapBySource[si]) > 0 && !keysOK[si] {
+				continue
+			}
+			m := sources[si].machineID
+			if nextTier[m] == 0 {
+				nextTier[m] = newTier
+			}
+		}
+		if len(nextTier) == 0 {
+			nextTier = nil
+		}
+
+		nextEmitted := make([]uint64, 0, len(cur.EmittedTurnHashes)+len(pageMerged))
+		seenH := make(map[uint64]bool, len(cur.EmittedTurnHashes)+len(pageMerged))
+		for _, h := range cur.EmittedTurnHashes {
+			if !seenH[h] {
+				seenH[h] = true
+				nextEmitted = append(nextEmitted, h)
+			}
+		}
+		for _, mh := range pageMerged {
+			if mh.turnKey == "" {
+				continue
+			}
+			h := fnv64a(mh.turnKey)
+			if !seenH[h] {
+				seenH[h] = true
+				nextEmitted = append(nextEmitted, h)
+			}
+		}
+		if len(nextEmitted) > maxCursorEmittedTurnHashes {
+			nextEmitted = nextEmitted[len(nextEmitted)-maxCursorEmittedTurnHashes:]
+		}
+		if len(nextEmitted) == 0 {
+			nextEmitted = nil
+		}
+		return nextTier, nextEmitted
+	}
+
+	laterBound := func(a, b sourceCursorBound) sourceCursorBound {
+		if boundStrictlyEarlier(a, b) {
+			return b
+		}
+		return a
+	}
 
 	pageHits := make([]sessionSearchHit, len(pageMerged))
 	for i, mh := range pageMerged {
 		pageHits[i] = mh.hit
 	}
 	nextCursor := ""
-	if hasMore && len(pageMerged) > 0 {
+	if (hasMore || anyDegradedIncomplete) && len(pageMerged) > 0 {
 		last := pageMerged[len(pageMerged)-1]
 		nextSB := map[string]sourceCursorBound{}
 		// Preserve any per-source recovery bounds for machines temporarily absent from sources.
-		inSources := make(map[string]bool, len(sources))
-		for si := range sources {
-			inSources[sources[si].machineID] = true
-		}
 		for m, sb := range cur.SourceBounds {
 			if !inSources[m] {
 				nextSB[m] = sb
 			}
 		}
 		for si := range sources {
+			m := sources[si].machineID
+			if sources[si].exhausted {
+				nextSB[m] = sourceCursorBound{Exhausted: true}
+				continue
+			}
 			if sources[si].metaOnly {
 				continue
 			}
-			m := sources[si].machineID
 			globalForSource := sourceCursorBound{
 				Score:     last.hit.Score,
 				At:        last.hit.At,
@@ -1458,10 +1693,33 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 				} else {
 					nextSB[m] = inBounds[si]
 				}
+			case !hasMoreBySource[si] && lastBoundBySource[si] == nil:
+				// Source returned 0 hits and reached EOF: mark exhausted if started
+				// from start, otherwise preserve its already-consumed boundary.
+				if inBounds[si].FromStart {
+					nextSB[m] = sourceCursorBound{Exhausted: true}
+				} else {
+					nextSB[m] = inBounds[si]
+				}
+			case !hasMoreBySource[si] && !boundAfterCutoff(lastBoundBySource[si], m, &last):
+				// Source hit EOF and every row it returned is at or before last.
+				// Record a strict exclusive boundary past its last hit (rather than
+				// Exhausted) so on recovery pages it returns 0 new hits while still
+				// reporting MatchedSessionCounts for cross-node dedup.
+				b := lastBoundBySource[si]
+				afterLast := sourceCursorBound{
+					Score:     b.Score,
+					At:        b.At,
+					DocID:     b.DocID,
+					Inclusive: false,
+				}
+				eff := laterBound(laterBound(globalForSource, afterLast), inBounds[si])
+				if eff != globalForSource || anyDegradedIncomplete {
+					nextSB[m] = eff
+				}
 			default:
-				// Source finished scanning past last (or hit EOF): enforce monotonic
-				// non-rewinding progress when another recovering source emitted hits
-				// ranked ahead of this source's already-consumed boundary.
+				// Source finished scanning past last (or still has buffered rows
+				// ranked after last): enforce monotonic non-rewinding progress.
 				if boundStrictlyEarlier(globalForSource, inBounds[si]) {
 					nextSB[m] = inBounds[si]
 				}
@@ -1470,46 +1728,74 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		if len(nextSB) == 0 {
 			nextSB = nil
 		}
+		nextTier, nextEmitted := buildRecoveryState()
 		nextCursor = encodeSessionSearchCursor(sessionSearchCursor{
-			NowMS:        nowMS,
-			Score:        last.hit.Score,
-			At:           last.hit.At,
-			DocID:        last.rawDocID,
-			Machine:      last.hit.Machine,
-			Browse:       q == "",
-			SourceBounds: nextSB,
+			NowMS:             nowMS,
+			Score:             last.hit.Score,
+			At:                last.hit.At,
+			DocID:             last.rawDocID,
+			Machine:           last.hit.Machine,
+			Browse:            q == "",
+			SourceBounds:      nextSB,
+			MachineTier:       nextTier,
+			EmittedTurnHashes: nextEmitted,
 		})
-	} else if len(pageMerged) == 0 && anyHealthySourceHasMore && advanceBound != nil {
-		// Edge case: a healthy replica scanned past thousands of consecutive
-		// suppressed duplicates and hit the per-request refill attempt cap; emit
-		// a strictly advancing keyset cursor so the next page reaches the tail.
+	} else if len(pageMerged) == 0 && ((anyHealthySourceHasMore && advanceBound != nil) || anyDegradedIncomplete) {
+		// Either a healthy replica hit the refill cap scanning suppressed duplicates,
+		// or all healthy sources returned 0 hits while one or more sources degraded
+		// and still hold unconsumed boundaries for recovery.
 		nextSB := map[string]sourceCursorBound{}
+		for m, sb := range cur.SourceBounds {
+			if !inSources[m] {
+				nextSB[m] = sb
+			}
+		}
 		for si := range sources {
+			m := sources[si].machineID
+			if sources[si].exhausted {
+				nextSB[m] = sourceCursorBound{Exhausted: true}
+				continue
+			}
 			if sources[si].metaOnly {
 				continue
 			}
-			m := sources[si].machineID
 			if !sources[si].ok {
 				nextSB[m] = inBounds[si]
-			} else if hasMoreBySource[si] && lastBoundBySource[si] != nil {
+			} else if lastBoundBySource[si] != nil {
 				b := lastBoundBySource[si]
 				nextSB[m] = sourceCursorBound{Score: b.Score, At: b.At, DocID: b.DocID, Inclusive: false}
+			} else if !hasMoreBySource[si] {
+				if inBounds[si].FromStart {
+					nextSB[m] = sourceCursorBound{Exhausted: true}
+				} else {
+					nextSB[m] = inBounds[si]
+				}
 			}
 		}
 		if len(nextSB) == 0 {
 			nextSB = nil
 		}
-		candCursor := encodeSessionSearchCursor(sessionSearchCursor{
-			NowMS:        nowMS,
-			Score:        advanceBound.hit.Score,
-			At:           advanceBound.hit.At,
-			DocID:        advanceBound.rawDocID,
-			Machine:      advanceBound.hit.Machine,
-			Browse:       q == "",
-			SourceBounds: nextSB,
-		})
-		if candCursor != "" && candCursor != strings.TrimSpace(req.Cursor) {
-			hasMore = true
+		nextTier, nextEmitted := buildRecoveryState()
+		nextCur := sessionSearchCursor{
+			NowMS:             nowMS,
+			Browse:            q == "",
+			SourceBounds:      nextSB,
+			MachineTier:       nextTier,
+			EmittedTurnHashes: nextEmitted,
+		}
+		if anyHealthySourceHasMore && advanceBound != nil {
+			nextCur.Score = advanceBound.hit.Score
+			nextCur.At = advanceBound.hit.At
+			nextCur.DocID = advanceBound.rawDocID
+			nextCur.Machine = advanceBound.hit.Machine
+		}
+		candCursor := encodeSessionSearchCursor(nextCur)
+		if anyHealthySourceHasMore && advanceBound != nil {
+			if candCursor != "" && candCursor != strings.TrimSpace(req.Cursor) {
+				hasMore = true
+				nextCursor = candCursor
+			}
+		} else if anyDegradedIncomplete && candCursor != "" {
 			nextCursor = candCursor
 		}
 	}
@@ -1526,7 +1812,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 	resp.TotalCapped = totalCapped
 	resp.HasMore = hasMore
 	resp.NextCursor = nextCursor
-	resp.Coverage = buildCoverage(totalMatchedSessions)
+	resp.Coverage = buildCoverage(totalMatchedSessions, countUncertain)
 	return resp, nil
 }
 

@@ -50,6 +50,13 @@ type walkTranscriptState struct {
 	ReadOversizedLine bool
 	// YieldAfterOversized can stop at a complete line with no buffered messages.
 	YieldAfterOversized func() bool
+	// BaseTurn seeds the starting visible turn counter when resuming from
+	// startOffset > 0 so emitted turns and detached tool updates carry true
+	// absolute turn numbers across incremental batches.
+	BaseTurn int
+	// SafeBoundary returns the earliest safe byte offset <= any currently
+	// buffered unsettled message in the walker (or current file offset when empty).
+	SafeBoundary func() int64
 	// PendingTools seeds unresolved tools when resuming from startOffset > 0,
 	// and is populated on return with unresolved tools remaining at the returned
 	// resume boundary.
@@ -147,6 +154,9 @@ func walkTranscriptWithState(
 	addedUserTurn := map[*Message]int{}
 	userTurns := 0
 	visibleSeq := 0
+	if state != nil && state.BaseTurn > 0 {
+		visibleSeq = state.BaseTurn
+	}
 	stopped := false
 	stoppedAt := startOffset
 
@@ -355,12 +365,6 @@ func walkTranscriptWithState(
 		return false
 	}
 
-	if state != nil {
-		state.ReadOversizedLine = false
-		state.SnapshotPending = snapshotPending
-		state.HasUnresolvedBefore = hasUnresolvedBefore
-	}
-
 	safeBufferedBoundary := func() int64 {
 		if len(t.msgs) > 0 && t.msgs[0] != nil {
 			if t.msgs[0].at >= startOffset {
@@ -372,6 +376,13 @@ func walkTranscriptWithState(
 			return t.offset
 		}
 		return startOffset
+	}
+
+	if state != nil {
+		state.ReadOversizedLine = false
+		state.SnapshotPending = snapshotPending
+		state.HasUnresolvedBefore = hasUnresolvedBefore
+		state.SafeBoundary = safeBufferedBoundary
 	}
 
 	emitOne := func(m *Message) {
