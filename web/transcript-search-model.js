@@ -144,10 +144,11 @@
     const unsupported = Math.max(0, Number(coverage?.unsupported_machines || 0));
     const uncertain = Boolean(coverage?.count_uncertain);
     const totalCount = Number(totalHits || 0);
-    const totalLabel = opts?.totalCapped
-      ? `${totalCount}+`
-      : uncertain
-        ? `~${totalCount}`
+    const incomplete = timedOut > 0 || failed > 0;
+    const totalLabel = uncertain
+      ? `~${totalCount}`
+      : (opts?.totalCapped || incomplete)
+        ? `${totalCount}+`
         : totalCount;
     const matchedLabel = matched === 1 ? t("search.matchedOneSession", "1 个会话")
       : t("search.matchedSessions", "{n} 个会话", { n: matched });

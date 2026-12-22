@@ -1245,9 +1245,14 @@ func (s *Server) authorizeSuperSearch(w http.ResponseWriter, r *http.Request) bo
 	return true
 }
 
-func (sp *Super) workerSearchBlockedLocked(w *Worker) bool {
-	if w == nil || w.Ended {
-		return true
+// workerContentSearchExcludedLocked reports whether a worker's session content
+// belongs to a restricted, external, or draft context that must be excluded
+// from private session search results. Unlike workerSearchBlockedLocked (which
+// also denies ended workers from calling search APIs), ordinary ended workers
+// remain searchable.
+func (sp *Super) workerContentSearchExcludedLocked(w *Worker) bool {
+	if w == nil {
+		return false
 	}
 	if w.Restricted || w.Conv != "" || w.LarkRequestTrigger != "" || w.DraftTrigger != "" {
 		return true
@@ -1256,6 +1261,13 @@ func (sp *Super) workerSearchBlockedLocked(w *Worker) bool {
 		return true
 	}
 	return sp.workerOnExternalLocked(w, false)
+}
+
+func (sp *Super) workerSearchBlockedLocked(w *Worker) bool {
+	if w == nil || w.Ended {
+		return true
+	}
+	return sp.workerContentSearchExcludedLocked(w)
 }
 
 func (sp *Super) routerSearchBlockedLocked() bool {

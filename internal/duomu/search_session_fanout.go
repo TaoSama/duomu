@@ -64,8 +64,7 @@ func (b sourceCursorBound) toKeysetBound() *searchKeysetBound {
 }
 
 const (
-	maxCursorEmittedTurns = 256
-	unseenMachineTier     = 1 << 30
+	unseenMachineTier = 1 << 30
 )
 
 // emittedTurnRef records compact identity metadata for a turn emitted during a
@@ -114,9 +113,10 @@ type sessionSearchCursor struct {
 	Machine      string                       `json:"m,omitempty"`
 	Browse       bool                         `json:"b,omitempty"`
 	Offset       int                          `json:"o,omitempty"`
-	SourceBounds map[string]sourceCursorBound `json:"sb,omitempty"`
-	MachineTier  map[string]int               `json:"mt,omitempty"`
-	EmittedTurns []emittedTurnRef             `json:"et,omitempty"`
+	SourceBounds    map[string]sourceCursorBound `json:"sb,omitempty"`
+	MachineTier     map[string]int               `json:"mt,omitempty"`
+	RecoveryStateID string                       `json:"rs,omitempty"`
+	EmittedTurns    []emittedTurnRef             `json:"et,omitempty"`
 }
 
 func encodeSessionSearchCursor(c sessionSearchCursor) string {
@@ -592,6 +592,16 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		limit = searchSessionMaxLimit
 	}
 	cur, isKeyset := decodeSessionSearchCursor(req.Cursor)
+	var emittedTurns []emittedTurnRef
+	if cur.RecoveryStateID != "" {
+		loaded, ok := idx.loadRecoveryEmitted(cur.RecoveryStateID)
+		if !ok {
+			return resp, errSessionSearchCursorExpired
+		}
+		emittedTurns = loaded
+	} else if len(cur.EmittedTurns) > 0 {
+		emittedTurns = cur.EmittedTurns
+	}
 	nowMS := time.Now().UnixMilli()
 	if isKeyset && cur.NowMS > 0 {
 		nowMS = cur.NowMS
@@ -1389,7 +1399,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 
 	emittedByKey := map[uint64]bool{}
 	emittedByCompat := map[uint64][]emittedTurnRef{}
-	for _, ref := range cur.EmittedTurns {
+	for _, ref := range emittedTurns {
 		if ref.KeyHash != 0 {
 			emittedByKey[ref.KeyHash] = true
 		}
@@ -1405,7 +1415,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 	// ambiguous against 2+ distinct candidates on this page or in emitted history,
 	// it preserves the candidate and flags countUncertain = true.
 	checkEmittedSuppression := func(logicalTK string) bool {
-		if logicalTK == "" || len(cur.EmittedTurns) == 0 {
+		if logicalTK == "" || len(emittedTurns) == 0 {
 			return false
 		}
 		if emittedByKey[fnv64a(logicalTK)] {
@@ -1545,7 +1555,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		if !sources[si].ok || sources[si].metaOnly {
 			continue
 		}
-		if (len(suppressedTurnKeys[si]) == 0 && len(cur.EmittedTurns) == 0) || !hasMoreBySource[si] || len(validBySource[si]) >= needPerSource || lastBoundBySource[si] == nil {
+		if (len(suppressedTurnKeys[si]) == 0 && len(emittedTurns) == 0) || !hasMoreBySource[si] || len(validBySource[si]) >= needPerSource || lastBoundBySource[si] == nil {
 			continue
 		}
 		if boundAfterCutoff(lastBoundBySource[si], sources[si].machineID, pageCutoff) {
@@ -1712,9 +1722,9 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 
 	hasMore := len(deduped) > start+len(pageMerged) || (len(pageMerged) > 0 && anyHealthySourceHasMore)
 
-	buildRecoveryState := func() (map[string]int, []emittedTurnRef) {
-		if !anySourceDegraded && !anyDegradedIncomplete && len(cur.MachineTier) == 0 && len(cur.EmittedTurns) == 0 {
-			return nil, nil
+	buildRecoveryState := func() (map[string]int, string) {
+		if !anySourceDegraded && !anyDegradedIncomplete && len(cur.MachineTier) == 0 && len(emittedTurns) == 0 && cur.RecoveryStateID == "" {
+			return nil, ""
 		}
 		nextTier := make(map[string]int, len(cur.MachineTier)+len(sources))
 		maxTier := 0
@@ -1746,23 +1756,17 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 			nextTier = nil
 		}
 
-		nextEmitted := make([]emittedTurnRef, 0, len(cur.EmittedTurns)+len(pageMerged))
-		seenH := make(map[uint64]bool, len(cur.EmittedTurns)+len(pageMerged))
-		for _, ref := range cur.EmittedTurns {
-			if ref.KeyHash != 0 && !seenH[ref.KeyHash] {
-				seenH[ref.KeyHash] = true
-				nextEmitted = append(nextEmitted, ref)
-			}
-		}
+		newRefs := make([]emittedTurnRef, 0, len(pageMerged))
+		seenNew := make(map[uint64]bool, len(pageMerged))
 		for _, mh := range pageMerged {
 			if mh.turnKey == "" {
 				continue
 			}
 			kh := fnv64a(mh.turnKey)
-			if seenH[kh] {
+			if emittedByKey[kh] || seenNew[kh] {
 				continue
 			}
-			seenH[kh] = true
+			seenNew[kh] = true
 			ref := emittedTurnRef{KeyHash: kh}
 			if !strings.HasPrefix(mh.turnKey, "ambig:") {
 				p := parseTurnKey(mh.turnKey)
@@ -1771,15 +1775,10 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 				ref.HasMsgTS = p.hasMsgTS
 				ref.MsgTS = p.msgTS
 			}
-			nextEmitted = append(nextEmitted, ref)
+			newRefs = append(newRefs, ref)
 		}
-		if len(nextEmitted) > maxCursorEmittedTurns {
-			nextEmitted = nextEmitted[len(nextEmitted)-maxCursorEmittedTurns:]
-		}
-		if len(nextEmitted) == 0 {
-			nextEmitted = nil
-		}
-		return nextTier, nextEmitted
+		nextRecoveryID, _ := idx.storeRecoveryEmitted(cur.RecoveryStateID, cur.EmittedTurns, newRefs)
+		return nextTier, nextRecoveryID
 	}
 
 	laterBound := func(a, b sourceCursorBound) sourceCursorBound {
@@ -1871,17 +1870,17 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		if len(nextSB) == 0 {
 			nextSB = nil
 		}
-		nextTier, nextEmitted := buildRecoveryState()
+		nextTier, nextRecoveryID := buildRecoveryState()
 		nextCursor = encodeSessionSearchCursor(sessionSearchCursor{
-			NowMS:        nowMS,
-			Score:        last.hit.Score,
-			At:           last.hit.At,
-			DocID:        last.rawDocID,
-			Machine:      last.hit.Machine,
-			Browse:       q == "",
-			SourceBounds: nextSB,
-			MachineTier:  nextTier,
-			EmittedTurns: nextEmitted,
+			NowMS:           nowMS,
+			Score:           last.hit.Score,
+			At:              last.hit.At,
+			DocID:           last.rawDocID,
+			Machine:         last.hit.Machine,
+			Browse:          q == "",
+			SourceBounds:    nextSB,
+			MachineTier:     nextTier,
+			RecoveryStateID: nextRecoveryID,
 		})
 	} else if len(pageMerged) == 0 && ((anyHealthySourceHasMore && advanceBound != nil) || anyDegradedIncomplete) {
 		// Either a healthy replica hit the refill cap scanning suppressed duplicates,
@@ -1918,13 +1917,13 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		if len(nextSB) == 0 {
 			nextSB = nil
 		}
-		nextTier, nextEmitted := buildRecoveryState()
+		nextTier, nextRecoveryID := buildRecoveryState()
 		nextCur := sessionSearchCursor{
-			NowMS:        nowMS,
-			Browse:       q == "",
-			SourceBounds: nextSB,
-			MachineTier:  nextTier,
-			EmittedTurns: nextEmitted,
+			NowMS:           nowMS,
+			Browse:          q == "",
+			SourceBounds:    nextSB,
+			MachineTier:     nextTier,
+			RecoveryStateID: nextRecoveryID,
 		}
 		if anyHealthySourceHasMore && advanceBound != nil {
 			nextCur.Score = advanceBound.hit.Score
