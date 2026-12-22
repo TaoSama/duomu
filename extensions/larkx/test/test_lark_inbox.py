@@ -837,3 +837,146 @@ class NativeInbox(unittest.TestCase):
                 self.inbox.urgent("31", "90", ids_201, "app")
             with self.assertRaisesRegex(peer.Error, "200"):
                 agent_actions.execute(ext, "urgent_message", {"chat": "31", "message_id": "90", "users": ",".join(ids_201)}, "r-201")
+
+    def test_urgent_r2_p1_restrictions_fail_closed_and_unified_eligibility(self):
+        C = self.U.L.entities.Chat
+        orig_api = self.api
+        r30009_mode = {"mode": "normal"}
+        dm_source = {"mode": "roster_bot"}
+        write_calls = []
+
+        def api_r2(method, params):
+            if method == "chats.PullChatsByIdsRequest":
+                return {"chats": {
+                    "31": {"id": "31", "type": C.GROUP, "ownerId": "12",
+                           "chatEntitySetting": {"createUrgentSetting": 1}},
+                    "35": {"id": "35", "type": C.P2P},
+                }}
+            if method == "messages.PullMessageReadStateRequest":
+                return {"readStates": {"90": {
+                    "readUserIds": [],
+                    "unreadUserIds": ["20", "99", "42", "500", "599"],
+                    "readCount": 0,
+                    "unreadCount": 5,
+                }}}
+            if method == "chatters.PullWantedAtChatterRequest":
+                return {}
+            if method == "chats.PullChatChattersRequest":
+                if params.get("chatId") == "35":
+                    if dm_source["mode"] == "roster_bot":
+                        return {"chatters": {
+                            "12": {"id": "12", "name": "我", "type": 1},
+                            "88": {"id": "88", "name": "助手机器人", "type": 2},
+                        }}
+                    return {"chatters": {}}
+                return {"chatters": {
+                    "12": {"id": "12", "name": "我", "type": 1},
+                    "20": {"id": "20", "name": "林溪", "type": 1, "acceptSmsPhoneUrgent": True},
+                    "99": {"id": "99", "name": "群内机器人", "type": 2, "acceptSmsPhoneUrgent": True},
+                }}
+            if method == "chats.PullChatChattersByIDsRequest":
+                by_id = {
+                    "500": {"id": "500", "name": "大群成员", "type": 1, "acceptSmsPhoneUrgent": True},
+                    "599": {"id": "599", "name": "大群机器人", "type": 2, "acceptSmsPhoneUrgent": True},
+                }
+                return {"chatters": {str(uid): by_id[str(uid)] for uid in params.get("chatterIds") or () if str(uid) in by_id}}
+            return orig_api(method, params)
+
+        def post_r2(packet):
+            if packet.cmd == 8:
+                _, _, resp = self.U.gateway.resolve_cmd("messages.PullMessagesByIdsRequest")
+                mid = "91" if dm_source.get("active_dm") else "90"
+                cid = "35" if mid == "91" else "31"
+                raw = {**self.raw_message(mid, cid), "fromId": "12",
+                       "atUserIdList": [20, 99, 42, 500, 599] if cid == "31" else []}
+                payload = self.U.gateway.request_from_dict(resp, {"messages": {mid: raw}}).SerializeToString()
+                return self.U.P.Packet(cmd=8, payload=payload).SerializeToString()
+            if packet.cmd == 30009:
+                _, req_cls, resp_cls = self.U.gateway.resolve_cmd("urgent.PullSelectUrgentChattersRequest")
+                req = req_cls.FromString(packet.payload)
+                m = r30009_mode["mode"]
+                if m == "empty_payload":
+                    return self.U.P.Packet(cmd=30009, payload=b"").SerializeToString()
+                if m == "stalled_cursor":
+                    payload = self.U.gateway.request_from_dict(resp_cls, {
+                        "successChatterIds": [20],
+                        "hasMore": True,
+                        "nextCursor": req.cursor,
+                        "pageToken": req.pageToken,
+                    }).SerializeToString()
+                    return self.U.P.Packet(cmd=30009, payload=payload).SerializeToString()
+                if m == "exhaust_pages":
+                    payload = self.U.gateway.request_from_dict(resp_cls, {
+                        "successChatterIds": [20],
+                        "hasMore": True,
+                        "nextCursor": (req.cursor or 0) + 1,
+                    }).SerializeToString()
+                    return self.U.P.Packet(cmd=30009, payload=payload).SerializeToString()
+                payload = self.U.gateway.request_from_dict(resp_cls, {
+                    "successChatterIds": [20, 99, 500, 599],
+                    "hasMore": False,
+                }).SerializeToString()
+                return self.U.P.Packet(cmd=30009, payload=payload).SerializeToString()
+            if packet.cmd == 30000:
+                _, req_cls, resp_cls = self.U.gateway.resolve_cmd("urgent.PutUrgentRequest")
+                req = req_cls.FromString(packet.payload)
+                write_calls.append((req.urgentType, list(req.chatterIds)))
+                payload = self.U.gateway.request_from_dict(resp_cls, {
+                    "urgent": {"messageId": req.messageId, "type": req.urgentType, "fromId": "12"},
+                    "chatterIds": list(req.chatterIds),
+                }).SerializeToString()
+                return self.U.P.Packet(cmd=30000, payload=payload).SerializeToString()
+            raise AssertionError(packet.cmd)
+
+        with patch.object(self, "api", side_effect=api_r2), patch.object(self, "_gateway_post", side_effect=post_r2):
+            # P1-1: empty payload, stalled cursor, and exhausted pagination x (sms, phone) all fail closed with 0 writes
+            for bad_mode in ("empty_payload", "stalled_cursor", "exhaust_pages"):
+                r30009_mode["mode"] = bad_mode
+                write_calls.clear()
+                t_bad = self.inbox.urgent_targets("31", "90")["urgent_targets"]
+                self.assertTrue(t_bad.get("restrictions_unknown"), f"{bad_mode} must set restrictions_unknown")
+                self.assertTrue(all(m["sms_phone"] is False for m in t_bad["members"]), f"{bad_mode} must disable sms_phone")
+                for utype in ("sms", "phone"):
+                    with self.assertRaises(peer.Error) as ctx:
+                        self.inbox.urgent("31", "90", ["20"], utype)
+                    self.assertEqual(ctx.exception.code, "restrictions_unavailable")
+                self.assertEqual(write_calls, [], f"{bad_mode} must produce 0 write calls")
+
+            # P1-2: group read/write eligibility parity:
+            # - known bot 99 (@ + unread + in 30009) excluded from read and rejected on write
+            # - historical @ member 42 (not in roster, not in 30009) excluded from read and rejected on write
+            # - large-group human 500 (not in roster, in 30009 + PullChatChattersByIDs type=1) included in read and allowed on write
+            # - large-group bot 599 (not in roster, in 30009, PullChatChattersByIDs type=2) excluded from read and rejected on write
+            r30009_mode["mode"] = "normal"
+            write_calls.clear()
+            t_ok = self.inbox.urgent_targets("31", "90")["urgent_targets"]
+            ids = [m["id"] for m in t_ok["members"]]
+            self.assertEqual(ids, ["20", "500"])
+            m500 = next(m for m in t_ok["members"] if m["id"] == "500")
+            self.assertEqual(m500["name"], "大群成员")
+            self.assertTrue(m500["mentioned"] and m500["unread"] and m500["sms_phone"])
+            for rejected_id in ("99", "42", "599"):
+                with self.assertRaisesRegex(ValueError, "不在当前群"):
+                    self.inbox.urgent("31", "90", [rejected_id], "app")
+            self.assertEqual(write_calls, [])
+            res500 = self.inbox.urgent("31", "90", ["500"], "sms")["urgent"]
+            self.assertEqual(res500["chatter_ids"], ["500"])
+            self.assertEqual(write_calls, [(2, ["500"])])
+
+            # P1-2: DM bot rejected in both primary roster source and chatters() fallback (0 writes)
+            dm_source["active_dm"] = True
+            write_calls.clear()
+            dm_source["mode"] = "roster_bot"
+            with self.assertRaisesRegex(ValueError, "机器人"):
+                self.inbox.urgent_targets("35", "91")
+            with self.assertRaisesRegex(ValueError, "机器人"):
+                self.inbox.urgent("35", "91", [], "app")
+            self.assertEqual(write_calls, [])
+
+            dm_source["mode"] = "fallback_bot"
+            with patch.object(self.adapter, "chatters", return_value={"12": ("我", "", False), "88": ("助手机器人", "", True)}):
+                with self.assertRaisesRegex(ValueError, "机器人"):
+                    self.inbox.urgent_targets("35", "91")
+                with self.assertRaisesRegex(ValueError, "机器人"):
+                    self.inbox.urgent("35", "91", [], "app")
+            self.assertEqual(write_calls, [])

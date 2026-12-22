@@ -398,10 +398,24 @@ test("CSS keeps 4-column override scoped to urgent and restricts 44px touch size
   assert.ok(start > 0 && coarse > start);
   const desktopSection = css.slice(start, coarse);
   assert.doesNotMatch(desktopSection, /\b44px\b/, "desktop urgent/mention styles must not use 44px touch sizing");
-  // P2-1: zero duplicated avatar hex palette or #fff in urgent/mention code
+  // P2-1: zero duplicated avatar hex palette or #fff in urgent/mention code; palette in CSS tokens >= 4.5:1
   assert.doesNotMatch(source("inbox-lark.js"), /#0f766e/, "inbox-lark.js must reuse R.avatarColor");
   assert.doesNotMatch(source("inbox-mention.js"), /#0f766e/, "inbox-mention.js must reuse duomuInboxLarkRender.avatarColor");
+  assert.doesNotMatch(source("inbox-lark-render.js"), /#0f766e|#a66c38/, "inbox-lark-render.js must use CSS avatar tokens");
+  assert.match(source("inbox-lark-render.js"), /var\(--lark-ava-0\)/, "inbox-lark-render.js must use --lark-ava-* design tokens");
   assert.doesNotMatch(desktopSection, /color:\s*#fff/i, "avatar text must use var(--lark-on-avatar)");
+  const appCss = source("app.css");
+  const relLum = (hex) => {
+    const ch = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+      .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+  };
+  for (let i = 0; i < 6; i++) {
+    const m = appCss.match(new RegExp(`--lark-ava-${i}:\\s*(#[0-9a-fA-F]{6})`));
+    assert.ok(m, `app.css must define --lark-ava-${i}`);
+    const ratio = (1.0 + 0.05) / (relLum(m[1]) + 0.05);
+    assert.ok(ratio >= 4.5, `--lark-ava-${i} (${m[1]}) contrast ${ratio.toFixed(2)}:1 must be >= 4.5:1`);
+  }
 });
 
 test("P1-1/P1-2/P1-3: tri-state read/unread/unknown, unknown read state disables unread quick-select, and restrictions_unknown blocks SMS/phone", async () => {

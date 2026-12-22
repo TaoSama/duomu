@@ -80,15 +80,24 @@ test("desktop 1440: context menu, urgent picker, keyboard focus, search, SMS, li
   assert.equal(await urgentDialog.locator("details.urgent-read-group").evaluate((el) => el.open), false, "read section collapsed by default");
   assert.equal(await urgentDialog.locator("[data-urgent-count]").textContent(), "已选 2 人");
 
-  // Verify desktop control heights & typography (32-34px range, 13px form input)
-  const heights = await urgentDialog.evaluate((d) => ({
-    segBtn: Math.round(d.querySelector(".lark-urgent-type button").getBoundingClientRect().height),
-    search: Math.round(d.querySelector(".lark-urgent-search").getBoundingClientRect().height),
-    searchFont: getComputedStyle(d.querySelector(".lark-urgent-search input")).fontSize,
-    submit: Math.round(d.querySelector("[data-lark-urgent-confirm]").getBoundingClientRect().height),
-  }));
-  assert.ok(heights.segBtn >= 30 && heights.segBtn <= 36, `desktop seg button height=${heights.segBtn}`);
-  assert.ok(heights.search >= 32 && heights.search <= 38, `desktop search height=${heights.search}`);
+  // Verify desktop control heights & typography (outer .seg = 32px, search = 32-34px & 13px font)
+  const measureDesktop = () => urgentDialog.evaluate((d) => {
+    const seg = d.querySelector(".lark-urgent-type").getBoundingClientRect();
+    const segBtn = d.querySelector(".lark-urgent-type button").getBoundingClientRect();
+    return {
+      segOuter: Math.round(seg.height),
+      segBtn: Math.round(segBtn.height),
+      segFits: segBtn.bottom <= seg.bottom + 1,
+      search: Math.round(d.querySelector(".lark-urgent-search").getBoundingClientRect().height),
+      searchFont: getComputedStyle(d.querySelector(".lark-urgent-search input")).fontSize,
+      submit: Math.round(d.querySelector("[data-lark-urgent-confirm]").getBoundingClientRect().height),
+    };
+  });
+  const heights = await measureDesktop();
+  assert.equal(heights.segOuter, 32, `desktop 1440 zh .seg outer height=${heights.segOuter}`);
+  assert.equal(heights.segBtn, 28, `desktop 1440 zh .seg button height=${heights.segBtn}`);
+  assert.equal(heights.segFits, true, "desktop .seg button must fit inside 32px outer container");
+  assert.ok(heights.search >= 32 && heights.search <= 36, `desktop search height=${heights.search}`);
   assert.equal(heights.searchFont, "13px", `desktop search input fontSize=${heights.searchFont}`);
   assert.ok(heights.submit >= 30 && heights.submit <= 38, `desktop submit height=${heights.submit}`);
 
@@ -126,6 +135,9 @@ test("desktop 1440: context menu, urgent picker, keyboard focus, search, SMS, li
   assert.equal(await urgentDialog.locator("[data-urgent-count]").textContent(), "1 selected");
   assert.match(await urgentDialog.locator("[data-urgent-warn]").textContent(), /SMS alert/);
   assert.equal(await urgentDialog.locator("[data-lark-urgent-confirm]").textContent(), "Send SMS urgent");
+  const enHeights = await measureDesktop();
+  assert.equal(enHeights.segOuter, 32, `desktop 1440 en .seg outer height=${enHeights.segOuter}`);
+  assert.equal(enHeights.segBtn, 28, `desktop 1440 en .seg button height=${enHeights.segBtn}`);
   await shot(page, "e2e-1440-light-urgent-en.png");
   await page.evaluate(() => window.DuomuI18n.setLang("zh"));
 
@@ -254,8 +266,22 @@ test("desktop 1440 dark + tablet 960 en: screenshots and zero overflow", async (
   await tb.waitFor({ state: "visible" });
   await tb.click({ button: "right" });
   await tab.page.locator('dialog.lark-inbox-menu[open] [data-lark-menu-action="urgent"]').click();
-  await tab.page.locator('dialog.lark-urgent-dialog[open] input[data-urgent-uid="u_sun"]').waitFor({ state: "visible" });
+  const tabDialog = tab.page.locator("dialog.lark-urgent-dialog[open]");
+  await tabDialog.locator('input[data-urgent-uid="u_sun"]').waitFor({ state: "visible" });
+  const tabSegEn = await tabDialog.evaluate((d) => ({
+    outer: Math.round(d.querySelector(".lark-urgent-type").getBoundingClientRect().height),
+    btn: Math.round(d.querySelector(".lark-urgent-type button").getBoundingClientRect().height),
+  }));
+  assert.equal(tabSegEn.outer, 32, `desktop 960 en .seg outer height=${tabSegEn.outer}`);
+  assert.equal(tabSegEn.btn, 28, `desktop 960 en .seg button height=${tabSegEn.btn}`);
   await shot(tab.page, "e2e-960-light-urgent-en.png");
+  await tab.page.evaluate(() => window.DuomuI18n.setLang("zh"));
+  const tabSegZh = await tabDialog.evaluate((d) => ({
+    outer: Math.round(d.querySelector(".lark-urgent-type").getBoundingClientRect().height),
+    btn: Math.round(d.querySelector(".lark-urgent-type button").getBoundingClientRect().height),
+  }));
+  assert.equal(tabSegZh.outer, 32, `desktop 960 zh .seg outer height=${tabSegZh.outer}`);
+  assert.equal(tabSegZh.btn, 28, `desktop 960 zh .seg button height=${tabSegZh.btn}`);
   const tabOverflow = await tab.page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
   assert.equal(tabOverflow, false);
   assert.deepEqual(tab.errors, []);

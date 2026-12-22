@@ -7,12 +7,15 @@
     THUMBSUP: "👍", HEART: "❤️", LAUGH: "😂", THANKS: "🙏", EYES: "👀", PARTY: "🎉",
     OK: "👌", SMILE: "🙂", OnIt: "👀", SOB: "😭", CLAP: "👏", FIRE: "🔥",
   };
-  const AVATAR_COLORS = ["#0f766e", "#7957a8", "#26769a", "#566f9d", "#a35872", "#a66c38"];
+  const AVATAR_TOKENS = [
+    "var(--lark-ava-0)", "var(--lark-ava-1)", "var(--lark-ava-2)",
+    "var(--lark-ava-3)", "var(--lark-ava-4)", "var(--lark-ava-5)",
+  ];
   const avatarColor = (seed) => {
     let h = 0;
     const s = String(seed || "");
     for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
-    return AVATAR_COLORS[h % AVATAR_COLORS.length];
+    return AVATAR_TOKENS[h % AVATAR_TOKENS.length];
   };
   let esc;
   const rawID = (m) => m.source_id || m.id;
