@@ -188,6 +188,108 @@ function fixtureMessages(conv, lang) {
       at: at(10),
       text: `${en ? "Direct link for reference: " : "纯文本链接参考："}${mainDocUrl}`,
     },
+    // 6. R2 P1-1: same doc with different sheet / range / block anchors vs bottom cards
+    {
+      ...base,
+      id: "msg-sublocation-diff",
+      at: at(8),
+      text: "Sub-location targets",
+      view: {
+        kind: "post",
+        nodes: [
+          {
+            kind: "paragraph",
+            children: [
+              { kind: "link", tone: "sheet", name: sheetShort, text: en ? "Tab B" : "工作表 B", url: "https://example.feishu.cn/sheets/ReviewSheetA?sheet=B" },
+              { kind: "text", text: " · " },
+              { kind: "link", tone: "sheet", name: sheetShort, text: en ? "Range B2" : "选区 B2", url: "https://example.feishu.cn/sheets/ReviewSheetR?range=B2" },
+              { kind: "text", text: " · " },
+              { kind: "link", tone: "docx", name: docShort, text: en ? "Section B" : "章节 B", url: "https://example.feishu.cn/docx/ReviewDocB#doxcnReviewB" },
+            ],
+          },
+          {
+            kind: "link-card",
+            tone: "sheet",
+            url: "https://example.feishu.cn/sheets/ReviewSheetA?sheet=A",
+            text: en ? "Tab A" : "工作表 A",
+            name: en ? "Spreadsheet" : "电子表格",
+            meta: en ? "Alex Chen" : "成员甲",
+            updated_at: updated,
+          },
+          {
+            kind: "link-card",
+            tone: "sheet",
+            url: "https://example.feishu.cn/sheets/ReviewSheetR?range=A1",
+            text: en ? "Range A1" : "选区 A1",
+            name: en ? "Spreadsheet" : "电子表格",
+            meta: en ? "Alex Chen" : "成员甲",
+            updated_at: updated,
+          },
+          {
+            kind: "link-card",
+            tone: "docx",
+            url: "https://example.feishu.cn/docx/ReviewDocB#doxcnReviewA",
+            text: en ? "Section A" : "章节 A",
+            name: docLabel,
+            meta: en ? "Alex Chen" : "成员甲",
+            updated_at: updated,
+          },
+        ],
+      },
+    },
+    // 7. R2 P1-1: cardless wiki table/view combinations and ?sheet=Same vs #Same
+    {
+      ...base,
+      id: "msg-wiki-table-view",
+      at: at(6),
+      text: "Wiki table/view targets",
+      view: {
+        kind: "post",
+        nodes: [
+          {
+            kind: "paragraph",
+            children: [
+              { kind: "link", tone: "wiki", name: wikiShort, text: "T1-V1", url: "https://example.feishu.cn/wiki/ReviewWikiTV?table=T1&view=V1" },
+              { kind: "text", text: " · " },
+              { kind: "link", tone: "wiki", name: wikiShort, text: "T2-V1", url: "https://example.feishu.cn/wiki/ReviewWikiTV?table=T2&view=V1" },
+              { kind: "text", text: " · " },
+              { kind: "link", tone: "wiki", name: wikiShort, text: "T1-V2", url: "https://example.feishu.cn/wiki/ReviewWikiTV?table=T1&view=V2" },
+              { kind: "text", text: " · " },
+              { kind: "link", tone: "sheet", name: sheetShort, text: "Sheet Same", url: "https://example.feishu.cn/sheets/ReviewSheetCol?sheet=Same" },
+              { kind: "text", text: " · " },
+              { kind: "link", tone: "sheet", name: sheetShort, text: "Hash Same", url: "https://example.feishu.cn/sheets/ReviewSheetCol#Same" },
+            ],
+          },
+        ],
+      },
+    },
+    // 8. R2 P1-2: unreadable non-standard port (:8443) card must not suppress valid inline link
+    {
+      ...base,
+      id: "msg-port-unreadable-card",
+      at: at(4),
+      text: "Non-standard port card",
+      view: {
+        kind: "post",
+        nodes: [
+          {
+            kind: "paragraph",
+            children: [
+              { kind: "link", tone: "docx", name: docShort, text: en ? "Valid Doc Link" : "有效文档链接", url: "https://example.feishu.cn/docx/ReviewDocPort" },
+            ],
+          },
+          {
+            kind: "link-card",
+            tone: "docx",
+            url: "https://example.feishu.cn:8443/docx/ReviewDocPort",
+            text: en ? "Custom Port Card" : "非标准端口卡片",
+            name: docLabel,
+            meta: en ? "Alex Chen" : "成员甲",
+            updated_at: updated,
+          },
+        ],
+      },
+    },
   ];
 }
 
@@ -289,6 +391,9 @@ for (const cfg of CASES) {
         cardlessMulti: readMsg("msg-cardless-multi"),
         quoteBlock: readMsg("msg-quote-block"),
         plainUrl: readMsg("msg-plain-url"),
+        sublocationDiff: readMsg("msg-sublocation-diff"),
+        wikiTableView: readMsg("msg-wiki-table-view"),
+        portUnreadableCard: readMsg("msg-port-unreadable-card"),
         overflow: Math.max(
           (scroller?.scrollWidth || 0) - (scroller?.clientWidth || 0),
           document.documentElement.scrollWidth - innerWidth,
@@ -327,6 +432,31 @@ for (const cfg of CASES) {
     assert.equal(inspect.plainUrl.cardBtns.length, 0);
     assert.equal(inspect.plainUrl.inlineBtns.length, 1);
     assert.equal(inspect.plainUrl.inlineBtns[0].text, expectedLabel);
+
+    // 6. R2 P1-1: cards for sheet=A / range=A1 / #doxcnReviewA never suppress inline sheet=B / range=B2 / #doxcnReviewB
+    assert.equal(inspect.sublocationDiff.cardBtns.length, 3);
+    assert.equal(inspect.sublocationDiff.inlineBtns.length, 3,
+      `distinct sub-locations must keep inline read entries: ${JSON.stringify(inspect.sublocationDiff)}`);
+    assert.deepEqual(
+      inspect.sublocationDiff.inlineBtns.map((b) => b.url),
+      [
+        "https://example.feishu.cn/sheets/ReviewSheetA?sheet=B",
+        "https://example.feishu.cn/sheets/ReviewSheetR?range=B2",
+        "https://example.feishu.cn/docx/ReviewDocB#doxcnReviewB",
+      ],
+    );
+
+    // 7. R2 P1-1: cardless wiki table/view params & ?sheet=Same vs #Same keep 5 distinct entries
+    assert.equal(inspect.wikiTableView.cardBtns.length, 0);
+    assert.equal(inspect.wikiTableView.inlineBtns.length, 5,
+      `table/view and ?sheet=Same vs #Same must keep 5 distinct entries: ${JSON.stringify(inspect.wikiTableView)}`);
+
+    // 8. R2 P1-2: unreadable :8443 card gets no reader button and does not cover valid inline link
+    assert.equal(inspect.portUnreadableCard.cardBtns.length, 0,
+      `unreadable :8443 card must not get a reader button: ${JSON.stringify(inspect.portUnreadableCard)}`);
+    assert.equal(inspect.portUnreadableCard.inlineBtns.length, 1,
+      `valid inline link must keep its read button: ${JSON.stringify(inspect.portUnreadableCard)}`);
+    assert.equal(inspect.portUnreadableCard.inlineBtns[0].url, "https://example.feishu.cn/docx/ReviewDocPort");
 
     // Clicking the bottom card's book-open button still opens the Feishu reader cleanly
     await page.locator('[data-msg-id="msg-post-at-card"] .lk-read-card-button').click();
