@@ -1,7 +1,10 @@
 package duomu
 
 import (
+	"database/sql"
+	"encoding/json"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"time"
@@ -95,96 +98,98 @@ func watchBatchRefToItem(t *Trigger, ref WatchBatchMsgRef, seq int64) watchBatch
 	}
 }
 
-func watchBatchHasStructuredItemData(refs []WatchBatchMsgRef) bool {
+func watchBatchHasStructuredMessages(refs []WatchBatchMsgRef) bool {
 	for _, m := range refs {
-		if m.Channel != "" || m.Body != "" || len(m.Images) > 0 || len(m.Files) > 0 || len(m.MediaRefs) > 0 {
+		if m.Channel != "" || m.Body != "" {
 			return true
 		}
 	}
 	return false
 }
 
-func fallbackWatchRuleFromTrigger(t *Trigger) ExtWatchRule {
-	rule := ExtWatchRule{ID: t.WatchRuleID}
-	if idx := strings.Index(t.Text, "[消息回复规则命中 · "); idx >= 0 {
-		rest := t.Text[idx+len("[消息回复规则命中 · "):]
-		if end := strings.Index(rest, " · "); end > 0 {
-			rule.Name = strings.TrimSpace(rest[:end])
-		} else if end := strings.Index(rest, "]"); end > 0 {
-			rule.Name = strings.TrimSpace(rest[:end])
+func watchBatchPromptFromTrigger(q singleRowQuerier, t *Trigger) watchPromptSnapshot {
+	if t.WatchPrompt != nil {
+		return *t.WatchPrompt
+	}
+	if q != nil && t.WatchBatchID != "" {
+		var raw string
+		err := q.QueryRow(`SELECT rule_json FROM ext_watch_batches WHERE id = ?`, t.WatchBatchID).Scan(&raw)
+		if err == nil {
+			var rule ExtWatchRule
+			if err = json.Unmarshal([]byte(raw), &rule); err == nil {
+				return snapshotWatchPrompt(rule)
+			}
+		}
+		if err != sql.ErrNoRows {
+			log.Printf("watch batch %s: read accepted rule snapshot: %v", t.WatchBatchID, err)
 		}
 	}
-	const instrMarker = "\n【用户配置的处理指令】\n"
-	if idx := strings.LastIndex(t.Text, instrMarker); idx >= 0 {
-		prompt := strings.TrimSpace(t.Text[idx+len(instrMarker):])
-		if prompt != "" {
-			rule.Semantic = map[string]any{"llm_prompt": prompt}
+	snap := watchPromptSnapshot{Name: t.WatchRuleID}
+	header, _, _ := strings.Cut(t.Text, "\n")
+	if name, ok := strings.CutPrefix(header, "[消息回复规则命中 · "); ok {
+		if suffix := strings.LastIndex(name, " 条合并] (rule="); suffix >= 0 {
+			if sep := strings.LastIndex(name[:suffix], " · "); sep >= 0 {
+				snap.Name = name[:sep]
+			}
 		}
 	}
-	return rule
+	_, tail := splitWatchPromptTemplateTail(t.Text)
+	if _, instruction, ok := strings.Cut(tail, watchUserInstrTemplateMarker); ok {
+		snap.Instruction = strings.TrimSpace(instruction)
+	}
+	return snap
 }
 
-// pruneWatchBatchPromptText drops entries belonging to removedKeys from a
-// legacy formatted batch wake prompt, updates the count header, and rewrites
-// the auto-reply --thread command when the latest item's thread changes.
-func pruneWatchBatchPromptText(text string, removedKeys []string, remaining int, oldThread, newThread string) string {
-	if len(removedKeys) == 0 || text == "" {
-		return text
-	}
-	removed := map[string]bool{}
-	for _, k := range removedKeys {
-		removed[k] = true
-	}
-	// Separate trailing template metadata via the last real constraint header
-	// so body text containing the same phrase cannot corrupt pruning.
-	const constraintMarker = "\n【回复方式约束】\n- 当前规则"
-	bodyPart, tailPart := text, ""
-	if idx := strings.LastIndex(text, constraintMarker); idx >= 0 {
-		bodyPart, tailPart = text[:idx], text[idx:]
-	}
-	lines := strings.Split(bodyPart, "\n")
-	var out []string
-	skipping := false
-	newIdx := 0
+// pruneWatchBatchPromptText works from the message order and keys persisted
+// by older hubs. Numbered lines with other keys remain part of the message.
+func pruneWatchBatchPromptText(t *Trigger, kept []WatchBatchMsgRef, newThread string) (string, bool) {
+	body, tail := splitWatchPromptTemplateTail(t.Text)
+	lines := strings.Split(body, "\n")
+	out := make([]string, 0, len(lines))
+	var item, nextKept int
+	skip := false
 	for _, line := range lines {
-		trim := strings.TrimSpace(line)
-		if strings.HasPrefix(trim, "[") {
-			if pos := strings.Index(trim, "] msg_key="); pos > 0 {
-				key := strings.TrimSpace(trim[pos+len("] msg_key="):])
-				if removed[key] {
-					skipping = true
-					continue
+		if item < len(t.WatchBatchMsgs) {
+			key := t.WatchBatchMsgs[item].MsgKey
+			if line == legacyWatchBatchHeader(item+1, key) {
+				item++
+				skip = nextKept >= len(kept) || kept[nextKept].MsgKey != key
+				if !skip {
+					nextKept++
+					out = append(out, legacyWatchBatchHeader(nextKept, key))
 				}
-				skipping = false
-				newIdx++
-				out = append(out, fmt.Sprintf("[%d] msg_key=%s", newIdx, key))
 				continue
 			}
 		}
-		if skipping {
-			continue
-		}
-		out = append(out, line)
-	}
-	if tailPart != "" && oldThread != "" && newThread != "" && oldThread != newThread {
-		tailPart = strings.ReplaceAll(tailPart, "--thread "+oldThread+" ", "--thread "+newThread+" ")
-	}
-	res := strings.Join(out, "\n") + tailPart
-	if remaining > 0 {
-		if idx := strings.Index(res, " 条合并]"); idx > 0 {
-			if sep := strings.LastIndex(res[:idx], " · "); sep > 0 {
-				res = res[:sep+len(" · ")] + fmt.Sprintf("%d", remaining) + res[idx:]
-			}
+		if !skip {
+			out = append(out, line)
 		}
 	}
-	return res
+	if item != len(t.WatchBatchMsgs) || nextKept != len(kept) || len(out) == 0 {
+		return "", false
+	}
+	if t.WatchOriginThread != "" && newThread != "" && t.WatchOriginThread != newThread {
+		constraint, instruction, hasInstruction := strings.Cut(tail, watchUserInstrTemplateMarker)
+		tail = strings.Replace(constraint, "--thread "+t.WatchOriginThread+" ", "--thread "+newThread+" ", 1)
+		if hasInstruction {
+			tail += watchUserInstrTemplateMarker + instruction
+		}
+	}
+	oldCount := fmt.Sprintf(" · %d 条合并] (rule=", len(t.WatchBatchMsgs))
+	newCount := fmt.Sprintf(" · %d 条合并] (rule=", len(kept))
+	out[0] = strings.Replace(out[0], oldCount, newCount, 1)
+	return strings.Join(out, "\n") + tail, true
+}
+
+func legacyWatchBatchHeader(index int, key string) string {
+	return fmt.Sprintf("[%d] msg_key=%s", index, key)
 }
 
 // pruneTriggerItems filters source items on t using covered; if all items are
 // covered the trigger transitions to ignored, otherwise only stale items are
 // removed and the prompt, sender/thread anchor, and attachment sets are rebuilt
 // strictly from the remaining items.
-func pruneTriggerItems(t *Trigger, rule *ExtWatchRule, covered func(chatKind, msgID, rootID, topic string, msgAt time.Time) bool) (Trigger, []string, bool) {
+func pruneTriggerItems(q singleRowQuerier, t *Trigger, covered func(chatKind, msgID, rootID, topic string, msgAt time.Time) bool) (Trigger, []string, bool) {
 	cp := *t
 	chatKind := watchTriggerChatKind(t)
 	if len(t.WatchBatchMsgs) > 0 {
@@ -203,7 +208,7 @@ func pruneTriggerItems(t *Trigger, rule *ExtWatchRule, covered func(chatKind, ms
 			}
 			kept = append(kept, m)
 		}
-		if len(staleKeys) == 0 {
+		if len(kept) == len(t.WatchBatchMsgs) {
 			return cp, nil, false
 		}
 		if len(kept) == 0 {
@@ -229,43 +234,51 @@ func pruneTriggerItems(t *Trigger, rule *ExtWatchRule, covered func(chatKind, ms
 		if !latest.At.IsZero() {
 			cp.WatchOriginAt = latest.At
 		}
-		if sender := firstNonEmpty(strings.TrimSpace(latest.SenderName), latest.Sender); sender != "" {
-			cp.WatchOriginSender = sender
+		cp.WatchOriginSender = firstNonEmpty(strings.TrimSpace(latest.SenderName), latest.Sender)
+		keptItems := make([]watchBatchItem, len(kept))
+		cp.LarkMediaUnavailable = false
+		for i, m := range kept {
+			keptItems[i] = watchBatchRefToItem(t, m, int64(i+1))
+			cp.LarkMediaUnavailable = cp.LarkMediaUnavailable || m.MediaUnavailable
 		}
-		if watchBatchHasStructuredItemData(t.WatchBatchMsgs) {
-			keptItems := make([]watchBatchItem, len(kept))
-			unavail := false
-			for i, m := range kept {
-				keptItems[i] = watchBatchRefToItem(t, m, int64(i+1))
-				if m.MediaUnavailable {
-					unavail = true
-				}
-			}
-			cp.LarkImages, cp.LarkFiles = collectWatchBatchAttachments(keptItems)
+		cp.LarkImages, cp.LarkFiles = collectWatchBatchAttachments(keptItems)
+		if watchBatchHasStructuredMessages(t.WatchBatchMsgs) {
 			cp.LarkMediaRefs = collectWatchBatchMediaRefs(keptItems, len(cp.LarkImages)+len(cp.LarkFiles))
-			cp.LarkMediaUnavailable = unavail
-			effRule := fallbackWatchRuleFromTrigger(t)
-			if rule != nil {
-				effRule = *rule
-			}
-			cp.Text = formatWatchBatchWakePrompt(effRule, cp.WatchReplyMode, keptItems)
+			cp.Text = watchBatchPromptFromTrigger(q, t).formatBatch(t.WatchRuleID, cp.WatchReplyMode, keptItems)
 		} else {
-			keptMsgIDs := make(map[string]bool, len(kept))
-			for _, m := range kept {
-				if m.MsgID != "" {
-					keptMsgIDs[m.MsgID] = true
+			// Old triggers only attributed media downloads that finished on a
+			// newer hub, plus unresolved refs that include the source message ID.
+			cp.LarkMediaRefs = nil
+			for _, ref := range t.LarkMediaRefs {
+				if ref.MessageID != "" && slices.ContainsFunc(kept, func(m WatchBatchMsgRef) bool {
+					return m.MsgID == ref.MessageID
+				}) {
+					cp.LarkMediaRefs = append(cp.LarkMediaRefs, ref)
 				}
 			}
-			if len(cp.LarkMediaRefs) > 0 {
-				var filtered []extproto.MediaRef
-				for _, r := range cp.LarkMediaRefs {
-					if keptMsgIDs[r.MessageID] {
-						filtered = append(filtered, r)
-					}
+			knownPaths := make(map[string]bool)
+			for _, m := range t.WatchBatchMsgs {
+				for _, path := range m.Images {
+					knownPaths[path] = true
 				}
-				cp.LarkMediaRefs = filtered
+				for _, path := range m.Files {
+					knownPaths[path] = true
+				}
 			}
-			cp.Text = pruneWatchBatchPromptText(t.Text, staleKeys, len(kept), t.WatchOriginThread, cp.WatchOriginThread)
+			unattributed := func(path string) bool { return !knownPaths[path] }
+			cp.LarkMediaUnavailable = cp.LarkMediaUnavailable || t.LarkMediaUnavailable ||
+				slices.ContainsFunc(t.LarkImages, unattributed) || slices.ContainsFunc(t.LarkFiles, unattributed)
+			if cp.LarkMediaUnavailable {
+				const mediaNote = "部分旧批次附件无法确认归属，请在保留的原消息中单独查看附件。"
+				if !strings.Contains(cp.PromptNote, mediaNote) {
+					cp.PromptNote = strings.TrimSpace(cp.PromptNote + "\n" + mediaNote)
+				}
+			}
+			if prompt, ok := pruneWatchBatchPromptText(t, kept, cp.WatchOriginThread); ok {
+				cp.Text = prompt
+			} else {
+				cp.Text = watchBatchPromptFromTrigger(q, t).formatBatch(t.WatchRuleID, cp.WatchReplyMode, keptItems)
+			}
 		}
 		return cp, staleKeys, true
 	}

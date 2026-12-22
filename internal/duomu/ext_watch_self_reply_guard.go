@@ -21,8 +21,8 @@ func inboxHrefForThread(thread string) string {
 	return strings.TrimSpace(strings.TrimPrefix(line, "inbox: "))
 }
 
-func (sp *Super) pruneTriggerAgainstStoreLocked(q singleRowQuerier, t *Trigger, rule *ExtWatchRule, conv string) (Trigger, []string, bool) {
-	return pruneTriggerItems(t, rule, func(chatKind, msgID, rootID, topic string, msgAt time.Time) bool {
+func (sp *Super) pruneTriggerAgainstStoreLocked(q singleRowQuerier, t *Trigger, conv string) (Trigger, []string, bool) {
+	return pruneTriggerItems(q, t, func(chatKind, msgID, rootID, topic string, msgAt time.Time) bool {
 		return sp.isWatchMsgSelfRepliedLocked(q, conv, chatKind, msgID, rootID, topic, msgAt)
 	})
 }
@@ -41,20 +41,14 @@ func (sp *Super) cancelSelfRepliedWatchTriggersLocked(list []*Trigger) bool {
 		if t == nil || t.Source != watchSource || t.Status != "queued" || t.WatchOriginThread == "" {
 			continue
 		}
-		var rule *ExtWatchRule
-		if t.WatchRuleID != "" {
-			if _, r := sp.watchByIDLocked(t.WatchRuleID); r != nil {
-				if r.IncludeSelf {
-					continue
-				}
-				rule = r
-			}
+		if _, rule := sp.watchByIDLocked(t.WatchRuleID); rule != nil && rule.IncludeSelf {
+			continue
 		}
 		_, conv, ok := channelOf(t.WatchOriginThread)
 		if !ok {
 			continue
 		}
-		cp, staleKeys, changed := sp.pruneTriggerAgainstStoreLocked(sp.db, t, rule, conv)
+		cp, staleKeys, changed := sp.pruneTriggerAgainstStoreLocked(sp.db, t, conv)
 		if changed {
 			changes = append(changes, change{orig: t, cp: cp, staleKeys: staleKeys})
 		}
@@ -123,22 +117,16 @@ func (sp *Super) recheckWatchDeliveryBeforePrompt(target string, list []*Trigger
 			untouched = append(untouched, t)
 			continue
 		}
-		var rule *ExtWatchRule
-		if t.WatchRuleID != "" {
-			if _, r := sp.watchByIDLocked(t.WatchRuleID); r != nil {
-				if r.IncludeSelf {
-					untouched = append(untouched, t)
-					continue
-				}
-				rule = r
-			}
+		if _, rule := sp.watchByIDLocked(t.WatchRuleID); rule != nil && rule.IncludeSelf {
+			untouched = append(untouched, t)
+			continue
 		}
 		_, conv, ok := channelOf(t.WatchOriginThread)
 		if !ok {
 			untouched = append(untouched, t)
 			continue
 		}
-		cp, staleKeys, changed := sp.pruneTriggerAgainstStoreLocked(sp.db, t, rule, conv)
+		cp, staleKeys, changed := sp.pruneTriggerAgainstStoreLocked(sp.db, t, conv)
 		if !changed {
 			untouched = append(untouched, t)
 			continue
@@ -252,20 +240,20 @@ func (sp *Super) resolveWatchDraftReminderLocked(reID string, reminder *inboxRem
 			}
 			selectedTrig = found
 		}
-		if selectedTrig.WatchBatchID != "" && len(selectedTrig.WatchBatchMsgs) > 0 {
-			anchorKey := explicitKey
-			if anchorKey == "" {
-				anchorKey = selectedTrig.WatchMsgKey
-			}
-			anchor, ok := selectedTrig.watchBatchMessage(anchorKey)
-			if !ok {
-				if sp.watchMsgKeyCancelledSelfRepliedLocked(selectedTrig.WatchRuleID, anchorKey) {
+		if selectedTrig.WatchBatchID != "" {
+			var expectedHref string
+			if len(selectedTrig.WatchBatchMsgs) == 0 {
+				// An old batch may only have its persisted default anchor.
+				expectedHref = inboxHrefForThread(selectedTrig.WatchOriginThread)
+			} else {
+				anchorKey := firstNonEmpty(explicitKey, selectedTrig.WatchMsgKey)
+				anchor, ok := selectedTrig.watchBatchMessage(anchorKey)
+				if !ok && sp.watchMsgKeyCancelledSelfRepliedLocked(selectedTrig.WatchRuleID, anchorKey) {
 					return anchorTrig, selectedTrig, errWatchSelfReplied
 				}
-				return anchorTrig, selectedTrig, watchDraftBadRequestError("inbox 与所选批量消息的来源不匹配")
+				expectedHref = anchor.InboxHref
 			}
-			if strings.HasPrefix(anchor.InboxHref, inboxLinkPrefix) &&
-				anchor.InboxHref != reminder.Href && !sameInboxTarget(anchor.InboxHref, reminder.Href) {
+			if !sameInboxTarget(expectedHref, reminder.Href) {
 				return anchorTrig, selectedTrig, watchDraftBadRequestError("inbox 与所选批量消息的来源不匹配")
 			}
 		} else if selectedTrig.WatchOriginThread != "" {

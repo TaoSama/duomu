@@ -3,12 +3,13 @@ package duomu
 import (
 	"context"
 	"encoding/base64"
-	"github.com/TaoSama/duomu/internal/extproto"
 	"log"
 	"os"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 // The adapter's file upload batch budgets ten minutes (chunked uploads plus
@@ -35,6 +36,7 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 		return true
 	}
 	defer h.sending.Delete(o.Ref)
+	defer h.sendAttempts.Delete(o.Ref)
 	persistedSent := false
 	defer func() {
 		if o.Trigger != "" || !o.isWatchAutoReply() || o.WatchMsgKey == "" || h.sp == nil || persistedSent {
@@ -107,7 +109,11 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 			return h.store.putOutIf(o, outPending) == nil
 		}
 	}
-	o.Tries++
+	start := func() {
+		o.Tries++
+		o.AttemptAt = time.Now()
+		h.sendAttempts.Store(o.Ref, o.AttemptAt)
+	}
 	if o.ReplyMode != "" && !r.man.has(capLarkInbox) {
 		o.State, o.Reason, o.DoneAt = extproto.DeliveryFailed, "飞书扩展版本不支持这个回复方式", time.Now()
 		return h.store.putOutIf(o, outPending) == nil
@@ -185,7 +191,7 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 			send.Text = withBigFileLinks(send.Text, o.Footer, inlineLinks)
 		}
 		sendCtx, cancel := context.WithTimeout(ctx, extSendWait(r.man.ID, send))
-		err = r.call(sendCtx, extproto.MChannelSend, send, &res)
+		err = r.callWithStart(sendCtx, extproto.MChannelSend, send, &res, start)
 		cancel()
 	} else {
 		var out extproto.ActionResult
@@ -193,8 +199,8 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 		if o.ReplyTo != "" {
 			args["reply_to"] = o.ReplyTo
 		}
-		err = r.call(ctx, extproto.MActionsDo, extproto.ActionsDo{Contribution: r.man.Contributes.Connector.ID,
-			Name: r.man.Contributes.Connector.SendAction, Args: args, RequestID: o.Ref}, &out)
+		err = r.callWithStart(ctx, extproto.MActionsDo, extproto.ActionsDo{Contribution: r.man.Contributes.Connector.ID,
+			Name: r.man.Contributes.Connector.SendAction, Args: args, RequestID: o.Ref}, &out, start)
 		if err == nil {
 			res.MessageID = sentIDOf(out.Text)
 		}
@@ -234,6 +240,11 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 // commit in a single SQLite transaction so a write error or crash cannot mark
 // the send as sent without persisting the watermark.
 func (h *extHost) settleOutboxIfChanged(o *OutboxItem, from ...string) (bool, error) {
+	if o != nil && o.AttemptAt.IsZero() {
+		if started, ok := h.sendAttempts.Load(o.Ref); ok {
+			o.AttemptAt = started.(time.Time)
+		}
+	}
 	if o == nil || o.State != extproto.DeliverySent || !o.ManualHuman || o.WatchRuleID != "" || h.sp == nil || h.sp.db == nil {
 		return h.store.putOutIfChanged(o, from...)
 	}

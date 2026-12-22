@@ -89,10 +89,11 @@ type Trigger struct {
 	Key            string    `json:"key,omitempty"` // idempotency key
 	Ref            string    `json:"ref,omitempty"` // related object id (worker, timer…)
 	// Watch / message trigger attribution metadata.
-	WatchRuleID     string `json:"watch_rule_id,omitempty"`
-	WatchMsgKey     string `json:"watch_msg_key,omitempty"`
-	WatchReplyMode  string `json:"watch_reply_mode,omitempty"`
-	WatchNoAIFooter bool   `json:"watch_no_ai_footer,omitempty"`
+	WatchRuleID     string               `json:"watch_rule_id,omitempty"`
+	WatchMsgKey     string               `json:"watch_msg_key,omitempty"`
+	WatchReplyMode  string               `json:"watch_reply_mode,omitempty"`
+	WatchNoAIFooter bool                 `json:"watch_no_ai_footer,omitempty"`
+	WatchPrompt     *watchPromptSnapshot `json:"watch_prompt,omitempty"`
 	// WatchBatchID groups the individual message references carried by one
 	// merged wake. WatchMsgKey remains the latest/default reply anchor.
 	WatchBatchID   string             `json:"watch_batch_id,omitempty"`

@@ -76,7 +76,8 @@ type extHost struct {
 	draftsRestored   bool
 	draftPrunedAt    time.Time
 	deciding         sync.Map // cards whose terminal submission is in progress
-	sending          sync.Map // refs being sent right now
+	sending          sync.Map // refs claimed by trySend, including preparation
+	sendAttempts     sync.Map // ref -> time the active connector send RPC started
 	starting         sync.Map // conversation IDs with a dedicated worker launch in flight
 	mu               sync.Mutex
 	cat              map[string]*ExtManifest
@@ -634,6 +635,10 @@ func (r *extRun) signalPull() {
 }
 
 func (r *extRun) call(ctx context.Context, method string, params, out any) error {
+	return r.callWithStart(ctx, method, params, out, nil)
+}
+
+func (r *extRun) callWithStart(ctx context.Context, method string, params, out any, start func()) error {
 	r.mu.Lock()
 	peer := r.peer
 	r.mu.Unlock()
@@ -644,6 +649,9 @@ func (r *extRun) call(ctx context.Context, method string, params, out any) error
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, extCallWait)
 		defer cancel()
+	}
+	if start != nil {
+		start()
 	}
 	return peer.Call(ctx, method, params, out)
 }

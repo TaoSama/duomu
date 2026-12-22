@@ -44,6 +44,7 @@ type OutboxItem struct {
 	// forwarded to chat:main only after the group reply is actually delivered.
 	Feedback          []duomuFeedback `json:"feedback,omitempty"`
 	MalformedFeedback []string        `json:"malformed_feedback,omitempty"`
+	AttemptAt time.Time `json:"attempt_at,omitzero"`
 }
 
 func (o *OutboxItem) isWatchAutoReply() bool {

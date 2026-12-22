@@ -210,7 +210,7 @@ func (sp *Super) deliveryPromptWithTail(target, bin string, list []*Trigger, lar
 				}
 			}
 		}
-		writeDeliveryText(&b, t, target, bin, text)
+		writeDeliveryText(&b, t, target, bin, text, lark.mode != "")
 		if !coalescedWatch || i == len(list)-1 {
 			lark.writeRequestImages(&b)
 		}
@@ -244,7 +244,7 @@ func workerInitialBrief(t *Trigger, target string) bool {
 	return strings.HasPrefix(t.Text, head+"\n") || strings.HasPrefix(t.Text, legacyHead+"\n")
 }
 
-func writeDeliveryText(b *strings.Builder, t *Trigger, target, bin, text string) {
+func writeDeliveryText(b *strings.Builder, t *Trigger, target, bin, text string, lark bool) {
 	limit, footer := deliveryTextLimit, ""
 	if t.LarkRequest != nil && t.LarkRequest.Doc != nil {
 		limit = docPromptLimit
@@ -260,6 +260,9 @@ func writeDeliveryText(b *strings.Builder, t *Trigger, target, bin, text string)
 	if len(runes) > limit {
 		if t.Source == watchSource && t.WatchReplyMode != "" && footer == "" {
 			text = formatCompactWatchDeliveryText(t, bin, text, limit)
+			if lark {
+				text = larkPromptData(text)
+			}
 		} else {
 			text = string(runes[:limit]) + fmt.Sprintf(" … [spilled; run `%s show %s`]", bin, t.ID)
 		}

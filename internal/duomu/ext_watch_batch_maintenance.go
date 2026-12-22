@@ -123,6 +123,21 @@ func watchReplyRefused(err error) bool {
 		errors.Is(err, errWatchSelfReplied) || errors.As(err, &quota)
 }
 
+// SQLite requires the original partial-index predicate alongside comparisons
+// on the CASE expression. Keep these fragments shared with the schema.
+const (
+	watchTriggerGroupValue = `json_extract(data, '$.watch_delivery_group')`
+	watchEntryBatchValue   = `json_extract(data, '$.inbox_reminder.watch_batch_id')`
+	watchEntryGroupValue   = `json_extract(data, '$.inbox_reminder.watch_delivery_group')`
+	watchTriggerGroupExpr  = `CASE WHEN json_valid(data) THEN ` + watchTriggerGroupValue + ` END`
+	watchEntryBatchExpr    = `CASE WHEN json_valid(data) THEN ` + watchEntryBatchValue + ` END`
+	watchEntryGroupExpr    = `CASE WHEN json_valid(data) THEN ` + watchEntryGroupValue + ` END`
+	watchEntryNotRemoved   = ` AND COALESCE(json_extract(data, '$.removed'), 0) = 0`
+	watchTriggerGroupWhere = `json_valid(data) AND ` + watchTriggerGroupValue + ` IS NOT NULL`
+	watchEntryBatchWhere   = `json_valid(data) AND ` + watchEntryBatchValue + ` IS NOT NULL` + watchEntryNotRemoved
+	watchEntryGroupWhere   = `json_valid(data) AND ` + watchEntryGroupValue + ` IS NOT NULL` + watchEntryNotRemoved
+)
+
 type singleRowQuerier interface {
 	QueryRow(string, ...any) *sql.Row
 }
@@ -137,8 +152,7 @@ func (sp *Super) watchDeliveryGroupTriggersLocked(q sqlQuerier, groupID string) 
 		return nil, nil
 	}
 	rows, err := q.Query(`SELECT data FROM triggers
-		WHERE json_valid(data)
-		  AND CASE WHEN json_valid(data) THEN json_extract(data, '$.watch_delivery_group') END = ?`, groupID)
+		WHERE `+watchTriggerGroupWhere+` AND `+watchTriggerGroupExpr+` = ?`, groupID)
 	if err != nil {
 		return nil, err
 	}
@@ -176,9 +190,7 @@ func (sp *Super) watchBatchRepliedLocked(q sqlQuerier, batchID string) error {
 	}
 	var drafted int
 	if err := q.QueryRow(`SELECT COUNT(*) FROM entries
-		WHERE json_valid(data)
-		  AND CASE WHEN json_valid(data) THEN json_extract(data, '$.inbox_reminder.watch_batch_id') END = ?
-		  AND COALESCE(json_extract(data, '$.removed'), 0) = 0`, batchID).Scan(&drafted); err != nil {
+		WHERE `+watchEntryBatchWhere+` AND `+watchEntryBatchExpr+` = ?`, batchID).Scan(&drafted); err != nil {
 		return err
 	}
 	if drafted > 0 {
@@ -216,8 +228,7 @@ func (sp *Super) watchDeliveryGroupRepliedLocked(q sqlQuerier, groupID string) e
 	}
 	if q != nil {
 		rows, err := q.Query(`SELECT id, COALESCE(json_extract(data, '$.watch_batch_id'), '') FROM triggers
-			WHERE json_valid(data)
-			  AND CASE WHEN json_valid(data) THEN json_extract(data, '$.watch_delivery_group') END = ?`, groupID)
+			WHERE `+watchTriggerGroupWhere+` AND `+watchTriggerGroupExpr+` = ?`, groupID)
 		if err != nil {
 			return err
 		}
@@ -256,9 +267,7 @@ func (sp *Super) watchDeliveryGroupRepliedLocked(q sqlQuerier, groupID string) e
 	}
 	var drafted int
 	if err := q.QueryRow(`SELECT COUNT(*) FROM entries
-		WHERE json_valid(data)
-		  AND CASE WHEN json_valid(data) THEN json_extract(data, '$.inbox_reminder.watch_delivery_group') END = ?
-		  AND COALESCE(json_extract(data, '$.removed'), 0) = 0`, groupID).Scan(&drafted); err != nil {
+		WHERE `+watchEntryGroupWhere+` AND `+watchEntryGroupExpr+` = ?`, groupID).Scan(&drafted); err != nil {
 		return err
 	}
 	if drafted > 0 {
@@ -270,9 +279,7 @@ func (sp *Super) watchDeliveryGroupRepliedLocked(q sqlQuerier, groupID string) e
 			bids = append(bids, bid)
 		}
 		if err := q.QueryRow(`SELECT COUNT(*) FROM entries
-			WHERE json_valid(data)
-			  AND CASE WHEN json_valid(data) THEN json_extract(data, '$.inbox_reminder.watch_batch_id') END IN (?`+strings.Repeat(",?", len(bids)-1)+`)
-			  AND COALESCE(json_extract(data, '$.removed'), 0) = 0`, bids...).Scan(&drafted); err != nil {
+			WHERE `+watchEntryBatchWhere+` AND `+watchEntryBatchExpr+` IN (?`+strings.Repeat(",?", len(bids)-1)+`)`, bids...).Scan(&drafted); err != nil {
 			return err
 		}
 		if drafted > 0 {

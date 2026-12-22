@@ -766,7 +766,7 @@ func TestWatchLongBatchDeliveryPreservesAllKeysBodiesAndInstructions(t *testing.
 		},
 	}
 	var rendered strings.Builder
-	writeDeliveryText(&rendered, trig, routerName, "duomu", prompt)
+	writeDeliveryText(&rendered, trig, routerName, "duomu", prompt, false)
 	out := rendered.String()
 
 	for _, want := range []string{
@@ -802,7 +802,7 @@ func TestWatchLongBatchDeliveryPreservesAllKeysBodiesAndInstructions(t *testing.
 		WatchReplyMode: watchReplyModeApproval,
 	}
 	var singleRendered strings.Builder
-	writeDeliveryText(&singleRendered, singleTrig, routerName, "duomu", singlePrompt)
+	writeDeliveryText(&singleRendered, singleTrig, routerName, "duomu", singlePrompt, false)
 	singleOut := singleRendered.String()
 	for _, want := range []string{
 		"larkx:oc_single:m_s1",
