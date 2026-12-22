@@ -39,51 +39,19 @@ var agyAllowedPrefixEnvKeys = []string{
 	"GOOGLE_GENAI_BASE_URL",
 }
 
-// agyHarmlessPrefixEnvKey reports whether a non-modeled prefix env key k is
-// provably unrelated to authentication, credentials, config/state/cache paths,
-// proxy/network/endpoint routing, TLS/CA trust, model/provider selection, or
-// executable/library/shell resolution. Any key outside this safe set fails
-// closed as a complex alias.
-func agyHarmlessPrefixEnvKey(k string) bool {
-	if k == "" {
-		return false
-	}
-	u := strings.ToUpper(k)
-	switch u {
-	case "PATH", "HOME", "USER", "LOGNAME", "SHELL", "ENV", "ZDOTDIR",
-		"CDPATH", "IFS", "FPATH", "MANPATH", "PWD", "OLDPWD",
-		"TMPDIR", "TEMP", "TMP", "GODEBUG", "GOCACHE", "GOPATH", "GOROOT":
-		return false
-	}
-	for _, prefix := range []string{
-		"GOOGLE_", "GEMINI_", "CLOUDSDK_", "GCLOUD_", "VERTEX_", "ANTIGRAVITY_",
-		"XDG_", "SSL_", "TLS_", "NODE_", "GRPC_", "CURL_", "REQUESTS_",
-		"LD_", "DYLD_", "BASH_", "ZSH_", "PYTHON", "RUBY", "PERL",
-		"DUOMU_", "COLLIE_", "HERDR_",
-		"HTTP_", "HTTPS_", "FTP_", "SOCKS_", "ALL_",
-	} {
-		if strings.HasPrefix(u, prefix) {
-			return false
-		}
-	}
-	for _, sub := range []string{
-		"PROXY", "AUTH", "TOKEN", "CREDENTIAL", "CRED", "API_KEY", "APIKEY",
-		"SECRET", "OAUTH", "COOKIE", "KEYCHAIN", "NETRC",
-		"ENDPOINT", "BASE_URL", "URL", "HOST", "PORT",
-		"CERT", "CA_BUNDLE", "CA_FILE", "TLS", "SSL",
-		"HOME", "CONFIG", "SETTINGS", "PROFILE", "ACCOUNT", "PROJECT",
-		"MODEL", "PROVIDER", "REGION", "LOCATION", "ZONE", "TIER",
-		"DIR", "PATH", "BIN", "EXEC", "LIB",
-	} {
-		if strings.Contains(u, sub) {
-			return false
-		}
-	}
-	return true
+// agyHarmlessPrefixEnvKeys is the explicit, case-sensitive allowlist of
+// non-modeled CLI-tuning prefix env keys known not to alter authentication,
+// credentials, config paths, proxy/TLS/endpoint routing, model/provider
+// selection, or probe safety guards. Any key outside agyAllowedPrefixEnvKeys
+// and agyHarmlessPrefixEnvKeys fails closed as a complex alias.
+var agyHarmlessPrefixEnvKeys = []string{
+	"AGY_CLI_AUTO_COMPACT_OVERRIDE",
+	"NO_COLOR",
+	"TZ",
 }
 
 func agyPrefixEnvKeyAllowed(k string) bool {
-	return slices.Contains(agyAllowedPrefixEnvKeys, k) || agyHarmlessPrefixEnvKey(k)
+	return slices.Contains(agyAllowedPrefixEnvKeys, k) || slices.Contains(agyHarmlessPrefixEnvKeys, k)
 }
 
 func hasDotDotSegment(p string) bool {
@@ -222,7 +190,7 @@ func evalAgySimpleAlias(a *LauncherAlias, serverHome, cwd string) agySimpleAlias
 		}
 		w := step.args[0]
 		k, v, hasEq := strings.Cut(w.text, "=")
-		if !hasEq || k != "HOME" || w.literalShell || w.expandShell || w.unquotedRedir {
+		if !hasEq || k != "HOME" || w.quotedBeforeEq || w.literalShell || w.expandShell || w.unquotedRedir {
 			sa.complex = true
 			return sa
 		}
@@ -243,7 +211,7 @@ func evalAgySimpleAlias(a *LauncherAlias, serverHome, cwd string) agySimpleAlias
 	case 0:
 	case 1:
 		op := ctx.prefixOps[0]
-		if op.kind != aliasPrefixAssign || op.word.literalShell || op.word.expandShell || op.word.unquotedRedir {
+		if op.kind != aliasPrefixAssign || op.afterWrapper || op.word.quotedBeforeEq || op.word.literalShell || op.word.expandShell || op.word.unquotedRedir {
 			sa.complex = true
 			return sa
 		}
@@ -880,7 +848,7 @@ func (s *Server) probeRouterAgyOAuth(ctx context.Context, bin string, cfg agyLau
 	}
 	args = append(args, "usage", "--json")
 	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Env = setEnvKV(asideEnv(os.Environ()), "AGY_CLI_DISABLE_AUTO_UPDATE", "1")
+	cmd.Env = asideEnv(os.Environ())
 	for _, k := range slices.Sorted(maps.Keys(cfg.childEnv)) {
 		if strings.HasPrefix(k, "DUOMU_") || strings.HasPrefix(k, "COLLIE_") {
 			continue
@@ -890,6 +858,9 @@ func (s *Server) probeRouterAgyOAuth(ctx context.Context, bin string, cfg agyLau
 	if cfg.home != "" && cfg.home != s.home {
 		cmd.Env = setEnvKV(cmd.Env, "HOME", cfg.home)
 	}
+	// Apply probe protection after merging alias env so no alias assignment
+	// can override it.
+	cmd.Env = setEnvKV(cmd.Env, "AGY_CLI_DISABLE_AUTO_UPDATE", "1")
 	if cfg.cwd != "" {
 		if info, err := os.Stat(cfg.cwd); err == nil && info.IsDir() {
 			cmd.Dir = cfg.cwd

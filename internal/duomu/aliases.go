@@ -258,13 +258,14 @@ func aliasDefs(shell string, out []byte) ([][2]string, error) {
 // shWord is one word of a command line; op marks an unquoted control
 // operator (; & && | || or a newline).
 type shWord struct {
-	text          string
-	op            bool
-	quotedLead    bool
-	valQuotedLead bool // for K=V words: whether the char immediately after first '=' was quoted/escaped
-	literalShell  bool // whether any '$' or '`' appeared single-quoted or escaped (must not be var-expanded)
-	expandShell   bool // whether any unescaped '$' or '`' appeared outside single quotes (shell-expanded)
-	unquotedRedir bool // whether any unquoted '<' or '>' appeared (redirection or process substitution)
+	text           string
+	op             bool
+	quotedLead     bool
+	quotedBeforeEq bool // for K=V words: whether any quote/escape appeared before the first unquoted '=' (or '=' itself was quoted/escaped)
+	valQuotedLead  bool // for K=V words: whether the char immediately after first '=' was quoted/escaped
+	literalShell   bool // whether any '$' or '`' appeared single-quoted or escaped (must not be var-expanded)
+	expandShell    bool // whether any unescaped '$' or '`' appeared outside single quotes (shell-expanded)
+	unquotedRedir  bool // whether any unquoted '<' or '>' appeared (redirection or process substitution)
 }
 
 // shellSplit splits a command line the way a POSIX shell does, without
@@ -274,6 +275,7 @@ func shellSplit(s string) ([]shWord, error) {
 	var cur strings.Builder
 	inWord := false
 	quotedLead := false
+	quotedBeforeEq := false
 	seenEq := false
 	afterEq := false
 	valQuotedLead := false
@@ -283,16 +285,18 @@ func shellSplit(s string) ([]shWord, error) {
 	flush := func() {
 		if inWord {
 			out = append(out, shWord{
-				text:          cur.String(),
-				quotedLead:    quotedLead,
-				valQuotedLead: valQuotedLead,
-				literalShell:  literalShell,
-				expandShell:   expandShell,
-				unquotedRedir: unquotedRedir,
+				text:           cur.String(),
+				quotedLead:     quotedLead,
+				quotedBeforeEq: quotedBeforeEq,
+				valQuotedLead:  valQuotedLead,
+				literalShell:   literalShell,
+				expandShell:    expandShell,
+				unquotedRedir:  unquotedRedir,
 			})
 			cur.Reset()
 			inWord = false
 			quotedLead = false
+			quotedBeforeEq = false
 			seenEq = false
 			afterEq = false
 			valQuotedLead = false
@@ -304,6 +308,9 @@ func shellSplit(s string) ([]shWord, error) {
 	markQuoted := func() {
 		if !inWord {
 			quotedLead = true
+		}
+		if !seenEq {
+			quotedBeforeEq = true
 		}
 		if afterEq {
 			valQuotedLead = true

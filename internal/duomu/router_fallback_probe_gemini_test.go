@@ -691,8 +691,11 @@ JSON`, probeLog, probeLog, usageJSON))
 			{name: "single_vertex_prefix", line: "GOOGLE_GENAI_USE_VERTEXAI=true agy", wantState: probeUnsupported},
 			{name: "harmless_cli_tuning_prefix_partner_command", line: "AGY_CLI_AUTO_COMPACT_OVERRIDE=372K command agy --model claude-opus-5-5 --effort high --dangerously-skip-permissions", wantState: probeLimited, wantWin: "partner_weekly"},
 			{name: "harmless_cli_tuning_prefix_gemini_command", line: "AGY_CLI_AUTO_COMPACT_OVERRIDE=372K command agy --model gemini-4-neon --effort high --dangerously-skip-permissions", wantState: probeHealthy},
+			{name: "harmless_cli_tuning_prefix_quoted_val", line: "AGY_CLI_AUTO_COMPACT_OVERRIDE='372K' command agy --model gemini-4-neon --effort high --dangerously-skip-permissions", wantState: probeHealthy},
 			{name: "harmless_no_color_prefix", line: "NO_COLOR=1 agy", wantState: probeHealthy},
+			{name: "harmless_no_color_quoted_val", line: "NO_COLOR='1' agy", wantState: probeHealthy},
 			{name: "harmless_tz_prefix_with_abs_settings", line: fmt.Sprintf("TZ=Asia/Shanghai command agy --settings %s", partnerPath), wantState: probeLimited, wantWin: "partner_weekly"},
+			{name: "harmless_tz_double_quoted_val", line: fmt.Sprintf(`TZ="Asia/Shanghai" command agy --settings %s`, partnerPath), wantState: probeLimited, wantWin: "partner_weekly"},
 			{name: "quoted_gt_in_inline_json_settings", line: `agy --settings='{"model":"claude-opus-5-5","note":"a>b"}'`, wantState: probeLimited, wantWin: "partner_weekly"},
 		} {
 			t.Run("allow/"+tc.name, func(t *testing.T) {
@@ -748,6 +751,22 @@ JSON`, probeLog, probeLog, usageJSON))
 			{name: "agy_api_key", line: "AGY_API_KEY=secret agy"},
 			{name: "agy_base_url", line: "AGY_BASE_URL=https://gateway.example agy"},
 			{name: "agy_model_env", line: "AGY_MODEL=claude-opus-5-5 agy"},
+			{name: "agy_unknown_fixture", line: "AGY_UNKNOWN_FIXTURE=1 agy"},
+			{name: "agy_disable_auto_update_empty", line: "AGY_CLI_DISABLE_AUTO_UPDATE= agy --model gemini-4-neon"},
+			{name: "agy_disable_auto_update_zero", line: "AGY_CLI_DISABLE_AUTO_UPDATE=0 agy --model gemini-4-neon"},
+			{name: "lowercase_no_color", line: "no_color=1 agy"},
+			{name: "lowercase_tz", line: "tz=UTC agy"},
+			{name: "lowercase_auto_compact", line: "agy_cli_auto_compact_override=372K command agy --model gemini-4-neon"},
+			{name: "lowercase_home", line: fmt.Sprintf("home=%s agy", partnerHome)},
+			{name: "quoted_assign_key_inner", line: `NO_"COLOR"=1 agy`},
+			{name: "escaped_assign_eq", line: `NO_COLOR\=1 agy`},
+			{name: "quoted_assign_eq", line: `NO_COLOR"="1 agy`},
+			{name: "single_quoted_whole_assign", line: `'NO_COLOR=1' agy`},
+			{name: "escaped_assign_key_lead", line: `\NO_COLOR=1 agy`},
+			{name: "escaped_compact_eq", line: `AGY_CLI_AUTO_COMPACT_OVERRIDE\=372K command agy --model gemini-4-neon`},
+			{name: "assign_after_command_wrapper", line: "command NO_COLOR=1 agy"},
+			{name: "compact_assign_after_command_wrapper", line: "command AGY_CLI_AUTO_COMPACT_OVERRIDE=372K agy --model gemini-4-neon"},
+			{name: "assign_after_exec_wrapper", line: "exec NO_COLOR=1 agy"},
 			{name: "duomu_home_override", line: fmt.Sprintf("DUOMU_HOME=%s agy", partnerHome)},
 			{name: "harmless_key_var_expand", line: "AGY_CLI_AUTO_COMPACT_OVERRIDE=$LIMIT command agy"},
 			{name: "harmless_key_literal_dollar", line: "AGY_CLI_AUTO_COMPACT_OVERRIDE='$LIMIT' command agy"},
@@ -830,6 +849,77 @@ JSON`, probeLog, probeLog, usageJSON))
 				if got.Status != probeError || got.Reason != wantComplexReason || got.ReasonCode != wantComplexCode {
 					t.Fatalf("%q: probe got %+v, want error %q (%s)", tc.line, got, wantComplexReason, wantComplexCode)
 				}
+			}
+		})
+
+		t.Run("subprocess_env_preserves_disable_auto_update_guard", func(t *testing.T) {
+			t.Setenv("AGY_CLI_DISABLE_AUTO_UPDATE", "0")
+			t.Setenv("AGY_CLI_AUTO_COMPACT_OVERRIDE", "")
+			t.Setenv("NO_COLOR", "")
+			envLog := filepath.Join(t.TempDir(), "env.txt")
+			envHome := installFakeAgyScript(t, fmt.Sprintf("printf 'UPDATE=%%s\\nCOMPACT=%%s\\nNO_COLOR=%%s\\n' \"$AGY_CLI_DISABLE_AUTO_UPDATE\" \"$AGY_CLI_AUTO_COMPACT_OVERRIDE\" \"$NO_COLOR\" > %q\ncat <<'JSON'\n%s\nJSON", envLog, usageJSON))
+			envSrv := &Server{home: envHome}
+
+			for _, tc := range []struct {
+				name        string
+				line        string
+				wantCompact string
+				wantNoColor string
+			}{
+				{
+					name:        "compact_command",
+					line:        "AGY_CLI_AUTO_COMPACT_OVERRIDE=372K command agy --model gemini-4-neon --effort high --dangerously-skip-permissions",
+					wantCompact: "372K",
+				},
+				{
+					name:        "no_color_quoted",
+					line:        "NO_COLOR='1' agy",
+					wantNoColor: "1",
+				},
+			} {
+				al, ok := parseLauncher(tc.name, tc.line)
+				if !ok {
+					t.Fatalf("parseLauncher failed for %q", tc.line)
+				}
+				envSrv.aliases.put("", aliasReport{Aliases: []LauncherAlias{al}}, nil)
+				got := envSrv.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Alias: tc.name})
+				if got.Status != probeHealthy {
+					t.Fatalf("%q: got %+v, want healthy", tc.line, got)
+				}
+				raw, err := os.ReadFile(envLog)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := fmt.Sprintf("UPDATE=1\nCOMPACT=%s\nNO_COLOR=%s\n", tc.wantCompact, tc.wantNoColor)
+				if string(raw) != want {
+					t.Fatalf("%q: subprocess env got:\n%s\nwant:\n%s", tc.line, string(raw), want)
+				}
+			}
+
+			// Direct defense-in-depth check: even if childEnv contains AGY_CLI_DISABLE_AUTO_UPDATE="",
+			// probeRouterAgyOAuth must still force AGY_CLI_DISABLE_AUTO_UPDATE=1 in the subprocess.
+			binPath, err := exec.LookPath("agy")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := envSrv.probeRouterAgyOAuth(t.Context(), binPath, agyLaunchConfig{
+				home: envHome,
+				pool: "gemini",
+				childEnv: map[string]string{
+					"AGY_CLI_DISABLE_AUTO_UPDATE":   "",
+					"AGY_CLI_AUTO_COMPACT_OVERRIDE": "372K",
+				},
+			})
+			if got.Status != probeHealthy {
+				t.Fatalf("direct probeRouterAgyOAuth: got %+v, want healthy", got)
+			}
+			raw, err := os.ReadFile(envLog)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const wantDirect = "UPDATE=1\nCOMPACT=372K\nNO_COLOR=\n"
+			if string(raw) != wantDirect {
+				t.Fatalf("direct subprocess env got:\n%s\nwant:\n%s", string(raw), wantDirect)
 			}
 		})
 	})

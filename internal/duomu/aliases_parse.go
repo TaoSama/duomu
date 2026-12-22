@@ -66,9 +66,10 @@ const (
 )
 
 type aliasPrefixOp struct {
-	kind   aliasPrefixOpKind
-	word   shWord
-	inline bool // for env --chdir=DIR (no tilde expansion)
+	kind         aliasPrefixOpKind
+	word         shWord
+	inline       bool // for env --chdir=DIR (no tilde expansion)
+	afterWrapper bool // assignment token appeared after a command wrapper (e.g. `command K=V cmd`)
 }
 
 type aliasShellCtx struct {
@@ -214,11 +215,12 @@ func commandAt(seg []string, setEnv func(string)) int {
 // commandAtWords finds where seg's command is, past assignments and wrappers,
 // collecting prefix env operations without mutating caller state.
 func commandAtWords(seg []shWord) (cmdIdx int, ops []aliasPrefixOp, assigns []string, usedEnv, usedWrapperFlag bool) {
+	seenWrapper := false
 	for i := 0; i < len(seg); {
 		w := seg[i]
 		switch {
 		case assignRe.MatchString(w.text):
-			ops = append(ops, aliasPrefixOp{kind: aliasPrefixAssign, word: w})
+			ops = append(ops, aliasPrefixOp{kind: aliasPrefixAssign, word: w, afterWrapper: seenWrapper})
 			assigns = append(assigns, w.text)
 			i++
 		case w.text == "env":
@@ -229,6 +231,7 @@ func commandAtWords(seg []shWord) (cmdIdx int, ops []aliasPrefixOp, assigns []st
 			ops = append(ops, envOps...)
 			assigns = append(assigns, envAssigns...)
 		case slices.Contains(aliasWrappers, w.text):
+			seenWrapper = true
 			wrapper := w.text
 			i++
 			for i < len(seg) && strings.HasPrefix(seg[i].text, "-") { // command -p, exec -c
