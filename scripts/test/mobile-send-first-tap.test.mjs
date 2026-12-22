@@ -166,6 +166,7 @@ function createHarness() {
       }
     },
     WeakSet,
+    WeakMap,
     Set,
     Map,
     Math,
@@ -632,4 +633,97 @@ test("R2 P1-2: cancelled gesture suppresses tail touch/click across mouse interl
   h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 54, target: underneath, clientX: 354, clientY: 462 }));
   const nearbyLegacyGhost = h.dispatchDoc("click", h.makeEvent("click", { target: underneath, detail: 0, clientX: 350, clientY: 460 }));
   assert.equal(nearbyLegacyGhost.defaultPrevented, true, "delayed legacy ghost click must not be bypassed by nearby touch pointerup");
+});
+
+test("R3 P1-1: unconfirmed IME draft stays blocked across inbox DOM rebuild until edited or compositionend", () => {
+  const h = createHarness();
+  let clicks = 0;
+
+  function buildInboxEditor(value) {
+    const card = h.makeNode("div", {
+      matches: ["[data-conv-id]"],
+    });
+    card.dataset = { convId: "larkx:oc_2" };
+    const box = h.makeNode("div", {
+      parent: card,
+      matches: [".conv-cbox"],
+    });
+    const input = h.makeNode("textarea", {
+      value,
+      parent: box,
+      attrs: ["data-conv-input"],
+    });
+    box.querySelector = (sel) => (sel.includes("[data-conv-input]") ? input : null);
+    const btn = h.makeNode("button", {
+      type: "button",
+      parent: box,
+      matches: [".conv-cbox [data-conv-send-reply]"],
+    });
+    btn.click = () => {
+      const ev = h.dispatchDoc("click", h.makeEvent("click", { target: btn, clientX: 330, clientY: 440 }));
+      if (!ev.defaultPrevented) clicks++;
+    };
+    return { card, box, input, btn };
+  }
+
+  // 1. IME composing "nihao" -> tap send -> timeout without compositionend.
+  const ed1 = buildInboxEditor("");
+  h.setActive(ed1.input);
+  h.dispatchDoc("compositionstart", h.makeEvent("compositionstart", { target: ed1.input }));
+  ed1.input.value = "nihao";
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 60, target: ed1.btn, clientX: 330, clientY: 440 }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 60, target: ed1.btn, clientX: 330, clientY: 440 }));
+  h.advance(300);
+  assert.equal(clicks, 0);
+
+  // 2. Poll redraw replaces DOM nodes with fresh textarea carrying same unconfirmed "nihao".
+  ed1.input.isConnected = false;
+  ed1.btn.isConnected = false;
+  const ed2 = buildInboxEditor("nihao");
+
+  // Touch retry and native click on rebuilt button without editing must stay blocked.
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 61, target: ed2.btn, clientX: 330, clientY: 440 }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 61, target: ed2.btn, clientX: 330, clientY: 440 }));
+  const nativeClick = h.dispatchDoc("click", h.makeEvent("click", { pointerType: "touch", pointerId: 61, detail: 1, target: ed2.btn, clientX: 330, clientY: 440 }));
+  assert.equal(nativeClick.defaultPrevented, true, "rebuilt inbox node must keep unconfirmed IME blocked");
+  assert.equal(clicks, 0);
+
+  // 3. Editing the rebuilt textarea confirms the draft and allows sending.
+  h.setActive(ed2.input);
+  ed2.input.value = "你好";
+  ed2.input.dispatchEvent(h.makeEvent("input", { target: ed2.input, isComposing: false }));
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 62, target: ed2.btn, clientX: 330, clientY: 440 }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 62, target: ed2.btn, clientX: 330, clientY: 440 }));
+  assert.equal(clicks, 1, "editing rebuilt inbox textarea must clear unconfirmed state and allow send");
+});
+
+test("R3 P1-2: cancelled pen contact with reused pointerId does not swallow the next independent pen click", () => {
+  const h = createHarness();
+  let submits = 0;
+  const input = h.makeNode("textarea", { value: "draft" });
+  const form = h.makeNode("form", {
+    id: "super-composer",
+    queryMap: { ".composer-editor textarea": input },
+  });
+  form.requestSubmit = () => { submits++; };
+  const btn = h.makeNode("button", { type: "submit", form, parent: form, matches: ["form.composer button.send"] });
+  const otherBtn = h.makeNode("button", { id: "other-btn", type: "button" });
+  input.parentElement = form;
+
+  // Contact 1 (pen, pointerId: 2): pressed on send button, cancelled via contextmenu, released -> click on sendBtn suppressed.
+  h.setActive(input);
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "pen", pointerId: 2, target: btn, clientX: 350, clientY: 460 }));
+  h.dispatchDoc("contextmenu", h.makeEvent("contextmenu", { target: btn, clientX: 350, clientY: 460 }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "pen", pointerId: 2, target: btn, clientX: 350, clientY: 460 }));
+  const firstClick = h.dispatchDoc("click", h.makeEvent("click", { pointerType: "pen", pointerId: 2, detail: 1, target: btn, clientX: 350, clientY: 460 }));
+  assert.equal(firstClick.defaultPrevented, true, "cancelled contact 1 click must be suppressed");
+  assert.equal(submits, 0);
+
+  // Contact 2 (SAME pen pointerId: 2): immediately clicks independent button >28px away -> must NOT be swallowed.
+  h.advance(20);
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "pen", pointerId: 2, target: otherBtn, clientX: 80, clientY: 120 }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "pen", pointerId: 2, target: otherBtn, clientX: 80, clientY: 120 }));
+  const secondClick = h.dispatchDoc("click", h.makeEvent("click", { pointerType: "pen", pointerId: 2, detail: 1, target: otherBtn, clientX: 80, clientY: 120 }));
+  assert.equal(secondClick.defaultPrevented, false, "independent pen contact reusing pointerId must not be swallowed");
+  assert.equal(secondClick.immediateStopped, false);
 });

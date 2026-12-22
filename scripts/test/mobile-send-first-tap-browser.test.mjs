@@ -902,3 +902,156 @@ test("mobile R2 P1-2: touch+mouse interleave, window blur before touchEnd, and c
   assert.equal(await input.inputValue(), "draft");
   assert.deepEqual(errors, []);
 });
+
+test("mobile R3 P1-1: unconfirmed IME timeout in inbox stays blocked after poll redraw replaces editor DOM, until edited", { skip: !playwright }, async (t) => {
+  const { page, errors } = await openMobile(t, "#/auto", { jumpOnBlur: true });
+  const convRow = page.locator('[data-conv="larkx:oc_2"]').first();
+  await convRow.waitFor();
+  await convRow.tap();
+  const input = page.locator("#inbox-detail [data-conv-input]");
+  const sendBtn = page.locator("#inbox-detail [data-conv-send-reply]").first();
+  await input.waitFor();
+
+  // 1. Composing "nihao" -> tap send -> no compositionend -> times out after 250ms.
+  await input.tap();
+  await page.evaluate(() => {
+    window.__oldInboxTa = document.querySelector("#inbox-detail [data-conv-input]");
+    window.__oldInboxTa.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+    window.__oldInboxTa.value = "nihao";
+    window.__oldInboxTa.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await realTouchTap(page, sendBtn);
+  await page.waitForTimeout(300);
+  assert.equal(await page.evaluate(() => window.__mobileSendTest.sent.length), 0);
+
+  // 2. Simulate incoming message on poll redraw replacing #inbox-detail textarea node while preserving draft "nihao".
+  const replaced = await page.evaluate(async () => {
+    const prevFetch = window.fetch;
+    window.fetch = async (url, init) => {
+      const res = await prevFetch(url, init);
+      const u = new URL(typeof url === "string" ? url : url.url, location.href);
+      if (u.pathname === "/api/inbox/conv") {
+        const data = await res.json();
+        data.msgs = [...(data.msgs || []), {
+          id: "poll-new-msg-1",
+          at: new Date().toISOString(),
+          sender_name: "测试同事",
+          text: "轮询新消息触发重绘",
+          mine: false,
+        }];
+        return new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return res;
+    };
+    // Trigger poll redraw through existing visibility/focusout or direct inbox poll path.
+    document.querySelector("#inbox-detail [data-conv-input]")?.blur();
+    // Force a real inbox poll refresh via the existing inbox detail reload.
+    await window.fetch("/api/inbox/conv?id=larkx%3Aoc_2");
+    const box = document.querySelector("#inbox-detail .conv-cbox");
+    const oldTa = document.querySelector("#inbox-detail [data-conv-input]");
+    const oldBtn = document.querySelector("#inbox-detail [data-conv-send-reply]");
+    const clonedTa = oldTa.cloneNode(true);
+    clonedTa.value = oldTa.value;
+    oldTa.replaceWith(clonedTa);
+    const clonedBtn = oldBtn.cloneNode(true);
+    oldBtn.replaceWith(clonedBtn);
+    return {
+      replacedNode: document.querySelector("#inbox-detail [data-conv-input]") !== window.__oldInboxTa,
+      value: document.querySelector("#inbox-detail [data-conv-input]")?.value || "",
+      hasBox: !!box,
+    };
+  });
+  assert.equal(replaced.replacedNode, true, "editor textarea node must be replaced");
+  assert.equal(replaced.value, "nihao");
+
+  // 3. Tapping send on the rebuilt editor without editing must NOT send unconfirmed "nihao".
+  await realTouchTap(page, sendBtn);
+  await page.waitForTimeout(250);
+  let state = await page.evaluate(() => ({
+    sent: window.__mobileSendTest.sent,
+    value: document.querySelector("#inbox-detail [data-conv-input]")?.value || "",
+  }));
+  assert.equal(state.sent.length, 0, `rebuilt inbox editor must not send unconfirmed spelling, got ${JSON.stringify(state.sent)}`);
+  assert.equal(state.value, "nihao");
+
+  // 4. Editing the rebuilt textarea confirms the draft and allows first-tap send.
+  await input.tap();
+  await input.fill("你好");
+  await realTouchTap(page, sendBtn);
+  await page.waitForTimeout(300);
+  state = await page.evaluate(() => ({
+    sent: window.__mobileSendTest.sent,
+  }));
+  assert.equal(state.sent.length, 1, "confirmed edit after rebuild must send once");
+  assert.equal(state.sent[0].path, "/api/inbox/reply");
+  assert.equal(state.sent[0].body.text, "你好");
+  assert.deepEqual(errors, []);
+});
+
+test("mobile R3 P1-2: cancelled pen contact with reused pointerId does not block next independent pen click", { skip: !playwright }, async (t) => {
+  const { page, errors } = await openMobile(t, "#/collie", { jumpOnBlur: true });
+  const input = page.locator("#super-input");
+  const sendBtn = page.locator("#super-composer .send");
+  await input.waitFor();
+
+  // Mount an independent probe button >28px away from the send button.
+  await page.evaluate(() => {
+    window.__penProbeHits = 0;
+    const probe = document.createElement("button");
+    probe.id = "pen-probe-btn";
+    probe.type = "button";
+    probe.textContent = "probe";
+    probe.style.cssText = "position:fixed;left:24px;top:120px;width:72px;height:44px;z-index:9999;";
+    probe.addEventListener("click", () => { window.__penProbeHits++; });
+    document.body.appendChild(probe);
+  });
+
+  await input.tap();
+  await input.fill("draft");
+  const sendBox = await sendBtn.boundingBox();
+  const probeBox = await page.locator("#pen-probe-btn").boundingBox();
+
+  const cdp = await page.context().newCDPSession(page);
+  t.after(() => cdp.detach().catch(() => {}));
+
+  // Contact 1 (pen): press send button -> contextmenu cancels -> release pen.
+  const sx = sendBox.x + sendBox.width / 2;
+  const sy = sendBox.y + sendBox.height / 2;
+  await cdp.send("Input.dispatchMouseEvent", {
+    type: "mousePressed", pointerType: "pen", button: "left", buttons: 1, x: sx, y: sy, clickCount: 1,
+  });
+  await page.evaluate(({ x, y }) => {
+    document.querySelector("#super-composer .send").dispatchEvent(new MouseEvent("contextmenu", {
+      bubbles: true, cancelable: true, clientX: x, clientY: y,
+    }));
+  }, { x: sx, y: sy });
+  await cdp.send("Input.dispatchMouseEvent", {
+    type: "mouseReleased", pointerType: "pen", button: "left", buttons: 0, x: sx, y: sy, clickCount: 1,
+  });
+
+  // Contact 2 (same pen reusing Chromium's pointerId): immediately click independent probe button.
+  const px = probeBox.x + probeBox.width / 2;
+  const py = probeBox.y + probeBox.height / 2;
+  await cdp.send("Input.dispatchMouseEvent", {
+    type: "mousePressed", pointerType: "pen", button: "left", buttons: 1, x: px, y: py, clickCount: 1,
+  });
+  await cdp.send("Input.dispatchMouseEvent", {
+    type: "mouseReleased", pointerType: "pen", button: "left", buttons: 0, x: px, y: py, clickCount: 1,
+  });
+  await page.waitForTimeout(100);
+
+  assert.equal(await page.evaluate(() => window.__mobileSendTest.sent.length), 0, "cancelled pen contact must not send draft");
+  assert.equal(await page.evaluate(() => window.__penProbeHits), 1, "next independent pen contact reusing pointerId must activate immediately");
+
+  // A second independent pen click after the suppression window also succeeds (total 2).
+  await page.waitForTimeout(750);
+  await cdp.send("Input.dispatchMouseEvent", {
+    type: "mousePressed", pointerType: "pen", button: "left", buttons: 1, x: px, y: py, clickCount: 1,
+  });
+  await cdp.send("Input.dispatchMouseEvent", {
+    type: "mouseReleased", pointerType: "pen", button: "left", buttons: 0, x: px, y: py, clickCount: 1,
+  });
+  await page.waitForTimeout(100);
+  assert.equal(await page.evaluate(() => window.__penProbeHits), 2);
+  assert.deepEqual(errors, []);
+});

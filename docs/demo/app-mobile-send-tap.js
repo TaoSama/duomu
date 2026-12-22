@@ -36,15 +36,17 @@ duomuApp.register(function* (shared) {
     : (fn) => Promise.resolve().then(fn);
 
   const composingInputs = new WeakSet();
-  const unconfirmedInputs = new WeakSet();
+  const unconfirmedInputs = new WeakMap();
+  const unconfirmedDrafts = new Map();
   const activePointers = new Set();
   const cancelledPointers = new Map();
+  let nextGestureId = 1;
   let lastInputBlur = { el: null, at: 0 };
   let activeTap = null;
   let pendingImeSend = null;
   let suppressedClicks = [];
   let suppressNextTouchend = null;
-  let activeMouseDown = false;
+  let activeDirectPointerDown = false;
   let lastNativePointerUp = null;
   let lastKeyboardActivateAt = 0;
   let dispatchingSyntheticSend = false;
@@ -88,6 +90,10 @@ duomuApp.register(function* (shared) {
     return btn.form || btn.closest?.(".conv-cbox, .conv-dock") || null;
   }
 
+  function containerOfInput(el) {
+    return el?.form || el?.closest?.(".conv-cbox, .conv-dock") || null;
+  }
+
   function inputFor(btn, container) {
     if (!container) return null;
     if (container.tagName === "FORM") {
@@ -100,14 +106,83 @@ duomuApp.register(function* (shared) {
     return !!el && (el.tagName === "TEXTAREA" || el.tagName === "INPUT");
   }
 
+  function inputSlot(input) {
+    if (!input) return "";
+    if (input.hasAttribute?.("data-conv-draft-text")) return "conv-draft";
+    if (input.hasAttribute?.("data-conv-input")) return "conv-input";
+    if (input.hasAttribute?.("data-gh-input")) return "gh-input";
+    if (input.hasAttribute?.("data-doc-input")) return "doc-input";
+    return input.id || input.tagName || "";
+  }
+
+  function logicalDraftKey(input, container) {
+    if (!input) return "";
+    const convCard = input.closest?.("[data-conv-id]") || container?.closest?.("[data-conv-id]");
+    if (convCard?.dataset?.convId) {
+      const topic = shared?.inboxTopicContext || "";
+      return `conv:${convCard.dataset.convId}:${topic}:${inputSlot(input)}`;
+    }
+    const ghCard = input.closest?.("[data-gh-current]") || container?.closest?.("[data-gh-current]");
+    if (ghCard?.dataset?.ghCurrent) {
+      return `gh:${ghCard.dataset.ghCurrent}:${inputSlot(input)}`;
+    }
+    const docCard = input.closest?.("[data-doc-card]") || container?.closest?.("[data-doc-card]");
+    if (docCard?.dataset?.docCard) {
+      return `doc:${docCard.dataset.docCard}:${inputSlot(input)}`;
+    }
+    const form = input.form || (container?.tagName === "FORM" ? container : null);
+    if (form?.id) return `form:${form.id}:${inputSlot(input)}`;
+    const aside = input.closest?.("dialog.aside-sheet") || container?.closest?.("dialog.aside-sheet");
+    if (aside) return `aside:${aside.dataset?.owner || ""}:${inputSlot(input)}`;
+    const inboxDetail = input.closest?.("#inbox-detail") || container?.closest?.("#inbox-detail");
+    if (inboxDetail) return `inbox:${shared?.inboxCur || ""}:${shared?.inboxTopicContext || ""}:${inputSlot(input)}`;
+    return "";
+  }
+
+  function markUnconfirmed(input, container) {
+    if (!input) return;
+    const val = input.value || "";
+    if (!val) {
+      clearUnconfirmed(input, container);
+      return;
+    }
+    unconfirmedInputs.set(input, val);
+    const key = logicalDraftKey(input, container);
+    if (key) unconfirmedDrafts.set(key, val);
+  }
+
+  function clearUnconfirmed(input, container) {
+    if (!input) return;
+    unconfirmedInputs.delete(input);
+    const key = logicalDraftKey(input, container);
+    if (key) unconfirmedDrafts.delete(key);
+  }
+
+  function isUnconfirmedInput(input, container) {
+    if (!input) return false;
+    const curVal = input.value || "";
+    if (unconfirmedInputs.has(input)) {
+      if (curVal && curVal === unconfirmedInputs.get(input)) return true;
+      unconfirmedInputs.delete(input);
+    }
+    const key = logicalDraftKey(input, container);
+    if (!key || !unconfirmedDrafts.has(key)) return false;
+    if (curVal && curVal === unconfirmedDrafts.get(key)) return true;
+    unconfirmedDrafts.delete(key);
+    return false;
+  }
+
   function hasPendingImeFor(container, input) {
     if (!pendingImeSend) return false;
-    return (!!container && pendingImeSend.container === container)
-      || (!!input && pendingImeSend.input === input);
+    if ((container && pendingImeSend.container === container) || (input && pendingImeSend.input === input)) {
+      return true;
+    }
+    const key = logicalDraftKey(input, container);
+    return !!(key && pendingImeSend.draftKey && pendingImeSend.draftKey === key);
   }
 
   function isImeBlocked(container, input) {
-    return hasPendingImeFor(container, input) || (!!input && unconfirmedInputs.has(input));
+    return hasPendingImeFor(container, input) || isUnconfirmedInput(input, container);
   }
 
   function visualPoint(e) {
@@ -163,10 +238,11 @@ duomuApp.register(function* (shared) {
     }
   }
 
-  function trackCancelledPointer(pointerId, pointerType, btn, start) {
+  function trackCancelledPointer(pointerId, pointerType, btn, start, gestureId = nextGestureId++) {
     const t = now();
     pruneCancelledPointers(t);
     cancelledPointers.set(pointerId, {
+      gestureId,
       pointerId,
       pointerType,
       btn,
@@ -177,7 +253,7 @@ duomuApp.register(function* (shared) {
 
   function cancelActiveTap(tap = activeTap) {
     if (!tap) return;
-    trackCancelledPointer(tap.pointerId, tap.pointerType, tap.btn, tap.start);
+    trackCancelledPointer(tap.pointerId, tap.pointerType, tap.btn, tap.start, tap.gestureId);
     if (tap === activeTap) activeTap = null;
   }
 
@@ -186,19 +262,32 @@ duomuApp.register(function* (shared) {
     suppressedClicks = suppressedClicks.filter((entry) => t < entry.until);
   }
 
+  function retireSuppressedPointerId(pointerId) {
+    if (typeof pointerId !== "number" || pointerId < 0 || !suppressedClicks.length) return;
+    for (const entry of suppressedClicks) {
+      if (entry.pointerId === pointerId) entry.pointerId = null;
+    }
+  }
+
   function armGestureSuppression(tap, pt, pointerType, { suppressTouchend = true } = {}) {
     const t = now();
     pruneSuppressedClicks(t);
     if (suppressTouchend && pointerType === "touch") {
       suppressNextTouchend = { until: t + TOUCHEND_SUPPRESS_MS };
     }
-    suppressedClicks.push({
+    const nextEntry = {
+      gestureId: tap.gestureId,
       pointerId: tap.pointerId,
       btn: tap.btn,
       point: pt,
       createdAt: t,
       until: t + CLICK_SUPPRESS_MS,
-    });
+    };
+    const existingIdx = tap.gestureId != null
+      ? suppressedClicks.findIndex((entry) => entry.gestureId === tap.gestureId)
+      : -1;
+    if (existingIdx >= 0) suppressedClicks[existingIdx] = nextEntry;
+    else suppressedClicks.push(nextEntry);
   }
 
   function matchesNativeMousePointerUp(e, entry, t) {
@@ -278,7 +367,7 @@ duomuApp.register(function* (shared) {
   function resetActiveGestures() {
     cancelActiveTap();
     activePointers.clear();
-    activeMouseDown = false;
+    activeDirectPointerDown = false;
     suppressNextTouchend = null;
     cancelPendingImeSend();
   }
@@ -286,6 +375,7 @@ duomuApp.register(function* (shared) {
   function startPendingImeSend(tap) {
     cancelPendingImeSend();
     const valueBefore = tap.input.value;
+    const draftKey = logicalDraftKey(tap.input, tap.container);
     let done = false;
     let sawInput = false;
     let timerId = null;
@@ -310,7 +400,7 @@ duomuApp.register(function* (shared) {
       done = true;
       cleanup();
       composingInputs.delete(tap.input);
-      unconfirmedInputs.add(tap.input);
+      markUnconfirmed(tap.input, tap.container);
     };
 
     const onCompositionEnd = () => {
@@ -324,7 +414,7 @@ duomuApp.register(function* (shared) {
         done = true;
         cleanup();
         composingInputs.delete(tap.input);
-        unconfirmedInputs.delete(tap.input);
+        clearUnconfirmed(tap.input, tap.container);
         if (!tap.btn.isConnected) return;
         if (!sawInput && tap.input.value !== valueBefore) {
           tap.input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -339,6 +429,7 @@ duomuApp.register(function* (shared) {
       btn: tap.btn,
       input: tap.input,
       container: tap.container,
+      draftKey,
       cancel: onCancel,
     };
     pendingImeSend = entry;
@@ -354,21 +445,22 @@ duomuApp.register(function* (shared) {
   document.addEventListener("compositionstart", (e) => {
     if (!isTextControl(e.target)) return;
     composingInputs.add(e.target);
-    unconfirmedInputs.delete(e.target);
+    clearUnconfirmed(e.target, containerOfInput(e.target));
   }, true);
   document.addEventListener("compositionend", (e) => {
     composingInputs.delete(e.target);
-    unconfirmedInputs.delete(e.target);
+    clearUnconfirmed(e.target, containerOfInput(e.target));
   }, true);
   document.addEventListener("input", (e) => {
     if (!isTextControl(e.target)) return;
+    const container = containerOfInput(e.target);
     if (e.isComposing === true) {
       composingInputs.add(e.target);
-      unconfirmedInputs.delete(e.target);
+      clearUnconfirmed(e.target, container);
       return;
     }
     if (!composingInputs.has(e.target)) {
-      unconfirmedInputs.delete(e.target);
+      clearUnconfirmed(e.target, container);
     }
   }, true);
   document.addEventListener("focusin", (e) => {
@@ -391,9 +483,10 @@ duomuApp.register(function* (shared) {
   document.addEventListener("pointerdown", (e) => {
     suppressNextTouchend = null;
     lastKeyboardActivateAt = 0;
+    retireSuppressedPointerId(e.pointerId);
 
     if (e.pointerType === "mouse") {
-      activeMouseDown = true;
+      activeDirectPointerDown = true;
       cancelActiveTap();
       const btn = sendButtonOf(e.target);
       const container = btn ? containerOf(btn) : null;
@@ -421,6 +514,7 @@ duomuApp.register(function* (shared) {
 
     const btn = sendButtonOf(e.target);
     if (!btn || btn.disabled) {
+      if (e.pointerType === "pen") activeDirectPointerDown = true;
       cancelPendingImeSend();
       activeTap = null;
       return;
@@ -433,16 +527,18 @@ duomuApp.register(function* (shared) {
       return;
     }
     cancelPendingImeSend();
-    if (input && unconfirmedInputs.has(input) && document.activeElement !== input) {
+    if (input && isUnconfirmedInput(input, container) && document.activeElement !== input) {
       trackCancelledPointer(e.pointerId, e.pointerType, btn, visualPoint(e));
       activeTap = null;
       return;
     }
     if (!input || !isInputActiveOrRecent(input, container)) {
+      if (e.pointerType === "pen") activeDirectPointerDown = true;
       activeTap = null;
       return;
     }
     activeTap = {
+      gestureId: nextGestureId++,
       pointerId: e.pointerId,
       pointerType: e.pointerType,
       btn,
@@ -471,7 +567,7 @@ duomuApp.register(function* (shared) {
   document.addEventListener("pointercancel", (e) => {
     activePointers.delete(e.pointerId);
     cancelledPointers.delete(e.pointerId);
-    if (e.pointerType === "mouse") activeMouseDown = false;
+    if (e.pointerType === "mouse" || e.pointerType === "pen") activeDirectPointerDown = false;
     if (activeTap && e.pointerId === activeTap.pointerId) activeTap = null;
   }, true);
 
@@ -484,7 +580,7 @@ duomuApp.register(function* (shared) {
 
   document.addEventListener("pointerup", (e) => {
     activePointers.delete(e.pointerId);
-    if (e.pointerType === "mouse") activeMouseDown = false;
+    if (e.pointerType === "mouse" || e.pointerType === "pen") activeDirectPointerDown = false;
 
     const pt = visualPoint(e);
     if (cancelledPointers.has(e.pointerId)) {
@@ -522,7 +618,7 @@ duomuApp.register(function* (shared) {
     armGestureSuppression(tap, pt, e.pointerType);
 
     if (hasPendingImeFor(tap.container, tap.input)) return;
-    if (composingInputs.has(tap.input) || unconfirmedInputs.has(tap.input)) {
+    if (composingInputs.has(tap.input) || isUnconfirmedInput(tap.input, tap.container)) {
       if (composingInputs.has(tap.input) || document.activeElement === tap.input) {
         startPendingImeSend(tap);
       }
@@ -542,7 +638,7 @@ duomuApp.register(function* (shared) {
   }, { capture: true, passive: false });
 
   document.addEventListener("mousedown", (e) => {
-    if (activeMouseDown) return;
+    if (activeDirectPointerDown) return;
     if (activeTap && sendButtonOf(e.target) === activeTap.btn) {
       e.preventDefault();
       return;
