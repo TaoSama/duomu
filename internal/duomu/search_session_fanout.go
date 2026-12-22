@@ -422,6 +422,20 @@ func mergedHitBefore(a, b mergedSearchHit) bool {
 	return a.hit.Machine > b.hit.Machine
 }
 
+// boundAfterCutoff returns true when cutoff strictly precedes b in the global
+// merge order. Because every source returns rows strictly descending after b,
+// no subsequent row from this source can rank ahead of cutoff.
+func boundAfterCutoff(b *searchKeysetBound, machine string, cutoff *mergedSearchHit) bool {
+	if b == nil || cutoff == nil {
+		return false
+	}
+	probe := mergedSearchHit{
+		hit:      sessionSearchHit{Score: b.Score, At: b.At, Machine: machine},
+		rawDocID: b.DocID,
+	}
+	return mergedHitBefore(*cutoff, probe)
+}
+
 type fanoutTarget struct {
 	id       string
 	name     string
@@ -498,8 +512,8 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 	// Classify online remote nodes: FTS-capable vs init-failed vs legacy unsupported.
 	targetMachine, scopedMachine := targetMachineForSessionFilter(req.Session)
 	var targets []fanoutTarget
-	var failedNames, unsupportedNames []string
-	machineErrors := map[string]string{}
+	var initFailedNames, unsupportedNames []string
+	initMachineErrors := map[string]string{}
 	if s.herdr != nil {
 		s.herdr.mu.RLock()
 		for id, m := range s.herdr.remote {
@@ -516,8 +530,8 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 					metaOnly: scopedMachine && id != targetMachine,
 				})
 			case m.sessionSearchErr != "":
-				failedNames = append(failedNames, name)
-				machineErrors[name] = m.sessionSearchErr
+				initFailedNames = append(initFailedNames, name)
+				initMachineErrors[name] = m.sessionSearchErr
 			default:
 				// Legacy online node without local FTS5 indexing: never tap
 				// bodies into Hub DB; report explicitly as unsupported.
@@ -526,7 +540,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		}
 		s.herdr.mu.RUnlock()
 		sort.Slice(targets, func(i, j int) bool { return targets[i].id < targets[j].id })
-		sort.Strings(failedNames)
+		sort.Strings(initFailedNames)
 		sort.Strings(unsupportedNames)
 	}
 
@@ -534,6 +548,26 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 	initialFetchLimit := limit + 1
 	if !isKeyset && cur.Offset > 0 {
 		initialFetchLimit = min(nodeSessionSearchFanoutMaxLimit, cur.Offset+limit+1)
+	}
+
+	// Single shared fan-out deadline budget across Phase 1 (initial search),
+	// Phase 2 (KeysOnly dedup), and Phase 3 (parallel refill) so a slow node
+	// never stacks multiple per-RPC timeouts on one search request.
+	fanoutCtx, fanoutCancel := context.WithTimeout(ctx, nodeSessionSearchTimeout)
+	defer fanoutCancel()
+
+	recordSourceErr := func(st *sourceQueryState, err error) {
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(fanoutCtx.Err(), context.DeadlineExceeded) {
+			st.timedOut = true
+		} else {
+			st.failed = true
+			if st.errMsg == "" {
+				st.errMsg = sanitizeSingleLineHeader(err.Error(), 200)
+			}
+		}
 	}
 
 	// Build source states: index 0 is Hub local, indices 1..N are online remote nodes.
@@ -593,8 +627,6 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		wg.Add(1)
 		go func(slot int, tgt fanoutTarget) {
 			defer wg.Done()
-			nodeCtx, cancel := context.WithTimeout(ctx, nodeSessionSearchTimeout)
-			defer cancel()
 			nodeReq := nodeSessionSearchRequest{
 				ExcludeKeys: machineExcludeKeysForNode(blocked, tgt.id),
 				NowMS:       nowMS,
@@ -621,17 +653,12 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 				}
 			}
 			var nodeResp nodeSessionSearchResponse
-			err := nodeJSON(nodeCtx, tgt.client, http.MethodPost, nodeSessionSearchPath, nodeReq, &nodeResp)
+			err := nodeJSON(fanoutCtx, tgt.client, http.MethodPost, nodeSessionSearchPath, nodeReq, &nodeResp)
 			if err == nil {
 				sources[slot].ok = true
 				sources[slot].resp = nodeResp
-			} else if ctx.Err() == nil {
-				if errors.Is(err, context.DeadlineExceeded) || errors.Is(nodeCtx.Err(), context.DeadlineExceeded) {
-					sources[slot].timedOut = true
-				} else {
-					sources[slot].failed = true
-					sources[slot].errMsg = sanitizeSingleLineHeader(err.Error(), 200)
-				}
+			} else {
+				recordSourceErr(&sources[slot], err)
 			}
 		}(1+i, tgt)
 	}
@@ -643,26 +670,12 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		return resp, localErr
 	}
 
-	var timedOutNames []string
 	anyIndexing := idx.isBackfilling()
 	for i := 1; i < len(sources); i++ {
-		st := &sources[i]
-		switch {
-		case st.ok:
-			if st.resp.Coverage.Indexing {
-				anyIndexing = true
-			}
-		case st.timedOut:
-			timedOutNames = append(timedOutNames, st.machineName)
-		case st.failed:
-			failedNames = append(failedNames, st.machineName)
-			if st.errMsg != "" {
-				machineErrors[st.machineName] = st.errMsg
-			}
+		if sources[i].ok && sources[i].resp.Coverage.Indexing {
+			anyIndexing = true
 		}
 	}
-	sort.Strings(timedOutNames)
-	sort.Strings(failedNames)
 
 	enrich := s.loadHubSessionEnrichment(ctx)
 
@@ -762,8 +775,40 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		}
 	}
 
-	// Build base coverage helper so metadata-only queries return immediately.
+	// Build coverage snapshot dynamically from unified source states across all
+	// phases (Phase 1 initial search, Phase 2 KeysOnly dedup, Phase 3 refill).
 	buildCoverage := func(matchedSessions int) sessionSearchCoverage {
+		timedOutSet := map[string]bool{}
+		failedSet := map[string]bool{}
+		machineErrors := map[string]string{}
+		for _, name := range initFailedNames {
+			failedSet[name] = true
+		}
+		for name, msg := range initMachineErrors {
+			machineErrors[name] = msg
+		}
+		for i := 1; i < len(sources); i++ {
+			st := &sources[i]
+			if st.timedOut {
+				timedOutSet[st.machineName] = true
+			}
+			if st.failed {
+				failedSet[st.machineName] = true
+				if st.errMsg != "" {
+					machineErrors[st.machineName] = st.errMsg
+				}
+			}
+		}
+		var timedOutNames, failedNames []string
+		for name := range timedOutSet {
+			timedOutNames = append(timedOutNames, name)
+		}
+		for name := range failedSet {
+			failedNames = append(failedNames, name)
+		}
+		sort.Strings(timedOutNames)
+		sort.Strings(failedNames)
+
 		cov := s.sessionSearchCoverageInfo(totalIndexed, matchedSessions)
 		cov.Indexing = anyIndexing
 		if len(timedOutNames) > 0 {
@@ -850,8 +895,11 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 			}
 		}
 	} else {
-		// Fetch compact TurnKeys in parallel ONLY for the overlapping canonical sessions.
+		// Fetch compact TurnKeys in parallel ONLY for the overlapping canonical sessions,
+		// sharing the single request fanoutCtx deadline and recording any failures.
 		turnKeysBySource := make([]map[string]bool, len(sources))
+		keysOK := make([]bool, len(sources))
+		var keysLocalErr error
 		var keyWG sync.WaitGroup
 		for si := range sources {
 			if len(overlapBySource[si]) == 0 {
@@ -862,10 +910,12 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 			go func(si int, sf []string) {
 				defer keyWG.Done()
 				var keys []string
+				var err error
 				if si == 0 {
 					localReq := req
 					localReq.Cursor = ""
-					r, err := s.searchLocalSessionIndex(ctx, localReq, localSearchOptions{
+					var r nodeSessionSearchResponse
+					r, err = s.searchLocalSessionIndex(ctx, localReq, localSearchOptions{
 						ExtraBlocked:   blocked,
 						NowMS:          nowMS,
 						KeysOnly:       true,
@@ -873,10 +923,11 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 					})
 					if err == nil {
 						keys = r.TurnKeys
+					} else {
+						keysLocalErr = err
+						return
 					}
 				} else {
-					nodeCtx, cancel := context.WithTimeout(ctx, nodeSessionSearchTimeout)
-					defer cancel()
 					nodeReq := nodeSessionSearchRequest{
 						sessionSearchRequest: sessionSearchRequest{
 							Browse:        req.Browse,
@@ -893,8 +944,12 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 						SessionsFilter: sf,
 					}
 					var r nodeSessionSearchResponse
-					if err := nodeJSON(nodeCtx, sources[si].client, http.MethodPost, nodeSessionSearchPath, nodeReq, &r); err == nil {
+					err = nodeJSON(fanoutCtx, sources[si].client, http.MethodPost, nodeSessionSearchPath, nodeReq, &r)
+					if err == nil {
 						keys = r.TurnKeys
+					} else {
+						recordSourceErr(&sources[si], err)
+						return
 					}
 				}
 				m := make(map[string]bool, len(keys))
@@ -902,9 +957,16 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 					m[tk] = true
 				}
 				turnKeysBySource[si] = m
+				keysOK[si] = true
 			}(si, overlapBySource[si])
 		}
 		keyWG.Wait()
+		if err := ctx.Err(); err != nil {
+			return resp, err
+		}
+		if keysLocalErr != nil {
+			return resp, keysLocalErr
+		}
 
 		// Non-overlapping sessions contribute their exact counts directly.
 		overlapSet := make(map[string]bool, len(overlapList))
@@ -922,37 +984,86 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 			}
 		}
 
+		// Collect Phase 1 hit turn keys per source+session so degraded Phase 2
+		// fallbacks can still suppress known duplicates while counting conservatively.
+		phase1TurnKeys := func(si int, cs string) []string {
+			r := sources[si].resp
+			prefix := cs + "|"
+			var out []string
+			for i, h := range r.Results {
+				tk := ""
+				if i < len(r.HitTurnKeys) {
+					tk = r.HitTurnKeys[i]
+				}
+				if tk == "" {
+					tk = canonicalTurnKey(h.Kind, h.Session, h.SessionKey, h.Loc, 0, h.Turn, h.Role, h.ToolName, h.Snippet)
+				}
+				if strings.HasPrefix(tk, prefix) {
+					out = append(out, tk)
+				}
+			}
+			return out
+		}
+
 		// For each overlapping canonical session, assign each turn key to its
-		// highest-priority owning source and suppress it on all lower-priority replicas.
+		// highest-priority owning source and suppress it on lower-priority replicas.
+		// If any owner's KeysOnly sub-request failed, stay conservative so totalHits
+		// never undercounts returned results and coverage flags the degraded node.
 		for _, cs := range overlapList {
 			owners := sessionOwners[cs]
 			prefix := cs + "|"
 			ownedByHigher := map[string]bool{}
+			higherDegraded := false
 			for oi, si := range owners {
-				uniqueHere := 0
-				for tk := range turnKeysBySource[si] {
-					if !strings.HasPrefix(tk, prefix) {
-						continue
-					}
-					if ownedByHigher[tk] {
-						if suppressedTurnKeys[si] == nil {
-							suppressedTurnKeys[si] = map[string]bool{}
+				if keysOK[si] {
+					uniqueHere := 0
+					for tk := range turnKeysBySource[si] {
+						if !strings.HasPrefix(tk, prefix) {
+							continue
 						}
-						suppressedTurnKeys[si][tk] = true
-					} else {
-						ownedByHigher[tk] = true
-						uniqueHere++
+						if ownedByHigher[tk] {
+							if suppressedTurnKeys[si] == nil {
+								suppressedTurnKeys[si] = map[string]bool{}
+							}
+							suppressedTurnKeys[si][tk] = true
+						} else {
+							ownedByHigher[tk] = true
+							uniqueHere++
+						}
 					}
-				}
-				if oi > 0 && uniqueHere == 0 {
-					fullyShadowedSessions[si] = append(fullyShadowedSessions[si], cs)
+					totalHits += uniqueHere
+					if !higherDegraded && oi > 0 && uniqueHere == 0 {
+						fullyShadowedSessions[si] = append(fullyShadowedSessions[si], cs)
+					}
+				} else {
+					higherDegraded = true
+					knownDup := 0
+					seenLocal := map[string]bool{}
+					for _, tk := range phase1TurnKeys(si, cs) {
+						if seenLocal[tk] {
+							continue
+						}
+						seenLocal[tk] = true
+						if ownedByHigher[tk] {
+							if suppressedTurnKeys[si] == nil {
+								suppressedTurnKeys[si] = map[string]bool{}
+							}
+							suppressedTurnKeys[si][tk] = true
+							knownDup++
+						} else {
+							ownedByHigher[tk] = true
+						}
+					}
+					rem := sources[si].resp.MatchedSessionCounts[cs] - knownDup
+					if rem > 0 {
+						totalHits += rem
+					}
 				}
 			}
-			totalHits += len(ownedByHigher)
 		}
 	}
 
-	qualifyHit := func(m string, h sessionSearchHit, rawDocID string) (mergedSearchHit, bool) {
+	qualifyHit := func(m string, h sessionSearchHit, rawDocID, hitTurnKey string) (mergedSearchHit, bool) {
 		if rawDocID == "" {
 			rawDocID = h.DocID
 		}
@@ -986,52 +1097,102 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		}
 		h.SessionRef = canonicalSessionRef(h.SourceType, h.PaneID, h.ExtID, h.HistoryID)
 		h.Title = sessionDisplayTitle(h.Title, h.Cwd, h.Kind)
-		tk := canonicalTurnKey(h.Kind, h.Session, qKey, h.Loc, h.At, h.Turn, h.Role)
+		tk := hitTurnKey
+		if tk == "" {
+			tk = canonicalTurnKey(h.Kind, h.Session, qKey, h.Loc, 0, h.Turn, h.Role, h.ToolName, h.Snippet)
+		}
 		return mergedSearchHit{hit: h, rawDocID: rawDocID, turnKey: tk}, true
 	}
 
-	// Collect valid hits from each source, refilling any source whose initial
-	// page lost rows to cross-node replica suppression.
-	needPerSource := limit + 1
+	// Collect valid hits from Phase 1 for every source first, then determine the
+	// global page cutoff and run Phase 3 refills IN PARALLEL under fanoutCtx.
+	start := 0
 	if !isKeyset && cur.Offset > 0 {
-		needPerSource = cur.Offset + limit + 1
+		start = cur.Offset
 	}
+	needPerSource := start + limit + 1
 
 	validBySource := make([][]mergedSearchHit, len(sources))
 	hasMoreBySource := make([]bool, len(sources))
+	lastBoundBySource := make([]*searchKeysetBound, len(sources))
+
+	ingestSourceBatch := func(si int, r nodeSessionSearchResponse) {
+		m := sources[si].machineID
+		sup := suppressedTurnKeys[si]
+		hasMoreBySource[si] = r.HasMore
+		for idxHit, h := range r.Results {
+			rawID := h.DocID
+			if idxHit < len(r.RawDocIDs) && r.RawDocIDs[idxHit] != "" {
+				rawID = r.RawDocIDs[idxHit]
+			}
+			htk := ""
+			if idxHit < len(r.HitTurnKeys) {
+				htk = r.HitTurnKeys[idxHit]
+			}
+			lastBoundBySource[si] = &searchKeysetBound{Score: h.Score, At: h.At, DocID: rawID, Inclusive: false}
+			mh, ok := qualifyHit(m, h, rawID, htk)
+			if !ok {
+				continue
+			}
+			if sup != nil && sup[mh.turnKey] {
+				continue
+			}
+			validBySource[si] = append(validBySource[si], mh)
+		}
+	}
+
 	for si := range sources {
 		if !sources[si].ok || sources[si].metaOnly {
 			continue
 		}
-		m := sources[si].machineID
-		sup := suppressedTurnKeys[si]
-		hasMoreBySource[si] = sources[si].resp.HasMore
-		var lastBound *searchKeysetBound
-		ingestBatch := func(r nodeSessionSearchResponse) {
-			hasMoreBySource[si] = r.HasMore
-			for idxHit, h := range r.Results {
-				rawID := h.DocID
-				if idxHit < len(r.RawDocIDs) && r.RawDocIDs[idxHit] != "" {
-					rawID = r.RawDocIDs[idxHit]
-				}
-				lastBound = &searchKeysetBound{Score: h.Score, At: h.At, DocID: rawID, Inclusive: false}
-				mh, ok := qualifyHit(m, h, rawID)
-				if !ok {
-					continue
-				}
-				if sup != nil && sup[mh.turnKey] {
-					continue
-				}
-				validBySource[si] = append(validBySource[si], mh)
-			}
-		}
-		ingestBatch(sources[si].resp)
+		ingestSourceBatch(si, sources[si].resp)
+	}
 
-		// Refill only if replica suppression depleted this source while it still has more rows.
-		if len(sup) > 0 && hasMoreBySource[si] && len(validBySource[si]) < needPerSource && lastBound != nil {
+	// Compute the global page cutoff if Phase 1 already gathered >= start+limit valid hits.
+	var pageCutoff *mergedSearchHit
+	{
+		totalValid := 0
+		for si := range validBySource {
+			totalValid += len(validBySource[si])
+		}
+		if totalValid >= start+limit && start+limit > 0 {
+			probe := make([]mergedSearchHit, 0, totalValid)
+			for si := range validBySource {
+				probe = append(probe, validBySource[si]...)
+			}
+			sort.Slice(probe, func(i, j int) bool { return mergedHitBefore(probe[i], probe[j]) })
+			c := probe[start+limit-1]
+			pageCutoff = &c
+		}
+	}
+
+	// Phase 3: refill depleted sources IN PARALLEL sharing fanoutCtx.
+	var refillLocalErr error
+	var refillWG sync.WaitGroup
+	for si := range sources {
+		if !sources[si].ok || sources[si].metaOnly {
+			continue
+		}
+		if len(suppressedTurnKeys[si]) == 0 || !hasMoreBySource[si] || len(validBySource[si]) >= needPerSource || lastBoundBySource[si] == nil {
+			continue
+		}
+		if boundAfterCutoff(lastBoundBySource[si], sources[si].machineID, pageCutoff) {
+			continue
+		}
+		refillWG.Add(1)
+		go func(si int) {
+			defer refillWG.Done()
+			m := sources[si].machineID
 			refillLim := min(nodeSessionSearchFanoutMaxLimit, max(limit+1, 100))
-			for attempt := 0; attempt < 16 && hasMoreBySource[si] && len(validBySource[si]) < needPerSource; attempt++ {
+			for attempt := 0; attempt < 32 && hasMoreBySource[si] && len(validBySource[si]) < needPerSource; attempt++ {
+				if boundAfterCutoff(lastBoundBySource[si], m, pageCutoff) {
+					break
+				}
 				if ctx.Err() != nil {
+					break
+				}
+				if si > 0 && fanoutCtx.Err() != nil {
+					recordSourceErr(&sources[si], fanoutCtx.Err())
 					break
 				}
 				var nextResp nodeSessionSearchResponse
@@ -1043,11 +1204,10 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 					nextResp, err = s.searchLocalSessionIndex(ctx, localReq, localSearchOptions{
 						ExtraBlocked:    blocked,
 						NowMS:           nowMS,
-						After:           lastBound,
+						After:           lastBoundBySource[si],
 						ExcludeSessions: fullyShadowedSessions[si],
 					})
 				} else {
-					nodeCtx, cancel := context.WithTimeout(ctx, nodeSessionSearchTimeout)
 					nodeReq := nodeSessionSearchRequest{
 						sessionSearchRequest: sessionSearchRequest{
 							Browse:        req.Browse,
@@ -1061,25 +1221,36 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 						},
 						ExcludeKeys:     machineExcludeKeysForNode(blocked, m),
 						NowMS:           nowMS,
-						After:           lastBound,
+						After:           lastBoundBySource[si],
 						ExcludeSessions: fullyShadowedSessions[si],
 					}
-					err = nodeJSON(nodeCtx, sources[si].client, http.MethodPost, nodeSessionSearchPath, nodeReq, &nextResp)
-					cancel()
+					err = nodeJSON(fanoutCtx, sources[si].client, http.MethodPost, nodeSessionSearchPath, nodeReq, &nextResp)
 				}
 				if err != nil {
+					if si == 0 {
+						refillLocalErr = err
+					} else {
+						recordSourceErr(&sources[si], err)
+					}
 					break
 				}
 				if len(nextResp.Results) == 0 {
 					hasMoreBySource[si] = false
 					break
 				}
-				ingestBatch(nextResp)
+				ingestSourceBatch(si, nextResp)
 				if refillLim < nodeSessionSearchFanoutMaxLimit {
 					refillLim = min(nodeSessionSearchFanoutMaxLimit, refillLim*2)
 				}
 			}
-		}
+		}(si)
+	}
+	refillWG.Wait()
+	if err := ctx.Err(); err != nil {
+		return resp, err
+	}
+	if refillLocalErr != nil {
+		return resp, refillLocalErr
 	}
 
 	merged := make([]mergedSearchHit, 0, needPerSource)
@@ -1110,10 +1281,6 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		deduped = append(deduped, mh)
 	}
 
-	start := 0
-	if !isKeyset && cur.Offset > 0 {
-		start = cur.Offset
-	}
 	var pageMerged []mergedSearchHit
 	if start < len(deduped) {
 		end := min(len(deduped), start+limit)
@@ -1121,13 +1288,28 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 	}
 
 	anySourceHasMore := false
-	for _, hm := range hasMoreBySource {
-		if hm {
-			anySourceHasMore = true
-			break
+	anyHealthySourceHasMore := false
+	var advanceBound *mergedSearchHit
+	for si, hm := range hasMoreBySource {
+		if !hm {
+			continue
+		}
+		anySourceHasMore = true
+		if !sources[si].failed && !sources[si].timedOut {
+			anyHealthySourceHasMore = true
+			if b := lastBoundBySource[si]; b != nil {
+				cand := mergedSearchHit{
+					hit:      sessionSearchHit{Score: b.Score, At: b.At, Machine: sources[si].machineID},
+					rawDocID: b.DocID,
+				}
+				if advanceBound == nil || mergedHitBefore(cand, *advanceBound) {
+					c := cand
+					advanceBound = &c
+				}
+			}
 		}
 	}
-	hasMore := len(deduped) > start+len(pageMerged) || (len(pageMerged) == limit && anySourceHasMore)
+	hasMore := len(deduped) > start+len(pageMerged) || (len(pageMerged) > 0 && anySourceHasMore)
 
 	pageHits := make([]sessionSearchHit, len(pageMerged))
 	for i, mh := range pageMerged {
@@ -1144,6 +1326,25 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 			Machine: last.hit.Machine,
 			Browse:  q == "",
 		})
+	} else if len(pageMerged) == 0 && anyHealthySourceHasMore && advanceBound != nil {
+		// Edge case: a healthy replica scanned past thousands of consecutive
+		// suppressed duplicates and hit the per-request refill attempt cap; emit
+		// a strictly advancing keyset cursor so the next page reaches the tail.
+		candCursor := encodeSessionSearchCursor(sessionSearchCursor{
+			NowMS:   nowMS,
+			Score:   advanceBound.hit.Score,
+			At:      advanceBound.hit.At,
+			DocID:   advanceBound.rawDocID,
+			Machine: advanceBound.hit.Machine,
+			Browse:  q == "",
+		})
+		if candCursor != "" && candCursor != strings.TrimSpace(req.Cursor) {
+			hasMore = true
+			nextCursor = candCursor
+		}
+	}
+	if totalHits < len(deduped) {
+		totalHits = len(deduped)
 	}
 
 	// Persist lightweight refs so clicking #/h/s-... resolves without 404.

@@ -147,14 +147,6 @@ func (s *Server) deleteLocalSessionSearchIndex(kind, session string) error {
 		return nil
 	}
 	key := sessionKey("", kind, session)
-	s.markSessionSearchDeleted(key)
-	idx := s.getSessionIndexer()
-	idx.candCacheMu.Lock()
-	idx.candCacheAt = time.Time{}
-	idx.candCacheMu.Unlock()
-	idx.diskCacheMu.Lock()
-	idx.diskCacheAt = time.Time{}
-	idx.diskCacheMu.Unlock()
 	db := s.sessionSearchIndexDB()
 	if db == nil {
 		if s.node && s.sessionSearchInitErr != "" {
@@ -177,8 +169,78 @@ func (s *Server) deleteLocalSessionSearchIndex(kind, session string) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	s.markSessionSearchDeleted(key)
+	idx := s.getSessionIndexer()
+	idx.candCacheMu.Lock()
+	idx.candCacheAt = time.Time{}
+	idx.candCacheMu.Unlock()
+	idx.diskCacheMu.Lock()
+	idx.diskCacheAt = time.Time{}
+	idx.diskCacheMu.Unlock()
 	idx.invalidateStatsCache()
 	return nil
+}
+
+// recordSessionSearchDeleteTx writes the deletion tombstone, removes any local
+// search docs/state/refs, and enqueues a remote delete outbox entry inside the
+// caller's SQLite transaction so history deletion and search deletion commit
+// or roll back atomically together.
+func recordSessionSearchDeleteTx(ctx context.Context, tx *sql.Tx, machine, kind, session string, nowMS int64) (string, error) {
+	if tx == nil || session == "" {
+		return "", nil
+	}
+	if k := externalKinds[kind]; k != "" {
+		kind = k
+	}
+	if kind == "" {
+		return "", nil
+	}
+	key := sessionKey(machine, kind, session)
+	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO search_session_deleted(session_key, deleted_at) VALUES (?, ?)`, key, nowMS); err != nil {
+		return "", err
+	}
+	if err := deleteSessionSearchStateTx(ctx, tx, key); err != nil {
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM search_session_refs WHERE session_key = ?`, key); err != nil {
+		return "", err
+	}
+	if machine != "" {
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO search_session_delete_outbox(session_key, machine, kind, session, created_at) VALUES (?, ?, ?, ?, ?)`,
+			key, machine, kind, session, nowMS); err != nil {
+			return "", err
+		}
+	}
+	return key, nil
+}
+
+func (s *Server) afterSessionSearchDeleteCommitted(ctx context.Context, machine, kind, session, key string) {
+	if s == nil || key == "" {
+		return
+	}
+	if k := externalKinds[kind]; k != "" {
+		kind = k
+	}
+	s.markSessionSearchDeleted(key)
+	idx := s.getSessionIndexer()
+	idx.candCacheMu.Lock()
+	idx.candCacheAt = time.Time{}
+	idx.candCacheMu.Unlock()
+	idx.diskCacheMu.Lock()
+	idx.diskCacheAt = time.Time{}
+	idx.diskCacheMu.Unlock()
+	idx.invalidateStatsCache()
+	s.lifecycleVersion.Add(1)
+
+	if machine != "" && s.sup != nil && s.sup.db != nil {
+		rpcCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		if err := s.deliverNodeDeleteSessionSearch(rpcCtx, machine, kind, session); err == nil {
+			_, _ = s.sup.db.Exec(`DELETE FROM search_session_delete_outbox WHERE session_key = ?`, key)
+		} else {
+			log.Printf("search: remote delete queued in outbox for %s (%s): %v", machine, key, err)
+		}
+	}
 }
 
 // recordAndDeleteSessionSearch durably records a Hub-initiated history/session
@@ -195,54 +257,22 @@ func (s *Server) recordAndDeleteSessionSearch(ctx context.Context, machine, kind
 	if kind == "" {
 		return nil
 	}
-	key := sessionKey(machine, kind, session)
-	s.markSessionSearchDeleted(key)
-	idx := s.getSessionIndexer()
-	idx.candCacheMu.Lock()
-	idx.candCacheAt = time.Time{}
-	idx.candCacheMu.Unlock()
-	idx.diskCacheMu.Lock()
-	idx.diskCacheAt = time.Time{}
-	idx.diskCacheMu.Unlock()
-
 	if s.sup == nil || s.sup.db == nil {
 		return nil
 	}
-	nowMS := time.Now().UnixMilli()
 	tx, err := s.sup.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO search_session_deleted(session_key, deleted_at) VALUES (?, ?)`, key, nowMS); err != nil {
+	key, err := recordSessionSearchDeleteTx(ctx, tx, machine, kind, session, time.Now().UnixMilli())
+	if err != nil {
 		return err
-	}
-	if err := deleteSessionSearchStateTx(ctx, tx, key); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM search_session_refs WHERE session_key = ?`, key); err != nil {
-		return err
-	}
-	if machine != "" {
-		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO search_session_delete_outbox(session_key, machine, kind, session, created_at) VALUES (?, ?, ?, ?, ?)`,
-			key, machine, kind, session, nowMS); err != nil {
-			return err
-		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	idx.invalidateStatsCache()
-
-	if machine != "" {
-		rpcCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-		defer cancel()
-		if err := s.deliverNodeDeleteSessionSearch(rpcCtx, machine, kind, session); err == nil {
-			_, _ = s.sup.db.Exec(`DELETE FROM search_session_delete_outbox WHERE session_key = ?`, key)
-		} else {
-			log.Printf("search: remote delete queued in outbox for %s (%s): %v", machine, key, err)
-		}
-	}
+	s.afterSessionSearchDeleteCommitted(ctx, machine, kind, session, key)
 	return nil
 }
 

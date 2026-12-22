@@ -86,6 +86,7 @@ type sessionSearchRoute struct {
 	Role       string `json:"role"`
 	ToolName   string `json:"tool_name,omitempty"`
 	Turn       int    `json:"turn,omitempty"`
+	MsgTS      int64  `json:"msg_ts,omitempty"`
 	Generation string `json:"generation,omitempty"`
 	Archived   bool   `json:"archived,omitempty"`
 }
@@ -200,37 +201,46 @@ type sessionSearchStateRow struct {
 	Archived      bool
 }
 
+type sessionStateSnapshot struct {
+	rows     []sessionSearchStateRow
+	hashes   []uint64
+	options  []sessionSearchOption
+	archived map[string]bool
+}
+
 type sessionSearchIndexer struct {
-	mu              sync.Mutex
-	fgActive        atomic.Int32
-	indexing        atomic.Bool
-	initialPassDone atomic.Bool
-	bgStarted       atomic.Bool
-	discoveredCount atomic.Int64
-	pendingBackfill atomic.Int64
-	started         sync.Once
-	stopOnce        sync.Once
-	stopCh          chan struct{}
-	bgWG            sync.WaitGroup
-	deletedMu       sync.Mutex
-	deleted         map[string]time.Time
-	candCacheMu     sync.Mutex
-	candCacheAt     time.Time
-	candCache       []sessionIndexCandidate
-	candIncomplete  map[string]bool
-	diskCacheMu     sync.Mutex
-	diskCacheAt     time.Time
-	diskCache       []sessionIndexCandidate
-	diskIncomplete  map[string]bool
-	statsMu         sync.Mutex
-	statsAt         time.Time
-	statsRowCount   int
-	statsGen        uint64
-	statsRows       []sessionSearchStateRow
-	refreshMu       sync.Mutex
-	refreshLastAt   time.Time
-	refreshInFly    bool
-	refreshWG       sync.WaitGroup
+	mu               sync.Mutex
+	fgActive         atomic.Int32
+	indexing         atomic.Bool
+	initialPassDone  atomic.Bool
+	bgStarted        atomic.Bool
+	remotePurgeDone  atomic.Bool
+	remotePurgeErrMu sync.Mutex
+	remotePurgeErr   string
+	discoveredCount  atomic.Int64
+	pendingBackfill  atomic.Int64
+	started          sync.Once
+	stopOnce         sync.Once
+	stopCh           chan struct{}
+	bgWG             sync.WaitGroup
+	deletedMu        sync.Mutex
+	deleted          map[string]time.Time
+	candCacheMu      sync.Mutex
+	candCacheAt      time.Time
+	candCache        []sessionIndexCandidate
+	candIncomplete   map[string]bool
+	diskCacheMu      sync.Mutex
+	diskCacheAt      time.Time
+	diskCache        []sessionIndexCandidate
+	diskIncomplete   map[string]bool
+	statsMu          sync.Mutex
+	statsAt          time.Time
+	statsGen         uint64
+	statsSnap        *sessionStateSnapshot
+	refreshMu        sync.Mutex
+	refreshLastAt    time.Time
+	refreshInFly     bool
+	refreshWG        sync.WaitGroup
 }
 
 func (idx *sessionSearchIndexer) invalidateStatsCache() {
@@ -239,7 +249,7 @@ func (idx *sessionSearchIndexer) invalidateStatsCache() {
 	}
 	idx.statsMu.Lock()
 	idx.statsAt = time.Time{}
-	idx.statsRows = nil
+	idx.statsSnap = nil
 	idx.statsGen++
 	idx.statsMu.Unlock()
 }
@@ -713,10 +723,11 @@ func buildSessionTurnDoc(cand sessionIndexCandidate, generation string, wm walke
 		return searchDoc{}, 0
 	}
 
-	ts := m.LoggedAt
+	loggedTS := m.LoggedAt
 	if role == "tool" && m.ToolAt != 0 {
-		ts = m.ToolAt
+		loggedTS = m.ToolAt
 	}
+	ts := loggedTS
 	if ts <= 0 {
 		ts = fallbackTS
 	}
@@ -747,6 +758,7 @@ func buildSessionTurnDoc(cand sessionIndexCandidate, generation string, wm walke
 		Role:       role,
 		ToolName:   toolName,
 		Turn:       turn,
+		MsgTS:      loggedTS,
 		Generation: generation,
 		Archived:   cand.Archived,
 	})
@@ -2227,12 +2239,18 @@ func (s *Server) runSessionSearchIndexPassBatch(sliceBudget time.Duration, respe
 		return false
 	}
 	idx := s.getSessionIndexer()
-	if !idx.mu.TryLock() {
-		return false
+	if respectFG {
+		if !idx.mu.TryLock() {
+			return false
+		}
+	} else {
+		idx.mu.Lock()
 	}
 	defer idx.mu.Unlock()
 	idx.indexing.Store(true)
 	defer idx.indexing.Store(false)
+
+	s.retryPurgeRemoteSessionSearchDocs(db)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -2310,6 +2328,36 @@ func (s *Server) runSessionSearchIndexPassBatch(sliceBudget time.Duration, respe
 		}
 	}
 	return yieldedAny
+}
+
+// retryPurgeRemoteSessionSearchDocs retries the Hub-only cleanup of legacy
+// remote-machine transcript copies if the initial attempt during openDB failed.
+// Failures are logged and retained for subsequent retries without blocking startup
+// or local indexing.
+func (s *Server) retryPurgeRemoteSessionSearchDocs(db *sql.DB) {
+	if s == nil || s.node || db == nil {
+		return
+	}
+	idx := s.getSessionIndexer()
+	if idx.remotePurgeDone.Load() {
+		return
+	}
+	purged, err := purgeRemoteSessionSearchDocs(db)
+	if err != nil {
+		idx.remotePurgeErrMu.Lock()
+		idx.remotePurgeErr = err.Error()
+		idx.remotePurgeErrMu.Unlock()
+		log.Printf("search: retry remote session index purge failed (will retry): %v", err)
+		return
+	}
+	idx.remotePurgeErrMu.Lock()
+	idx.remotePurgeErr = ""
+	idx.remotePurgeErrMu.Unlock()
+	idx.remotePurgeDone.Store(true)
+	if purged {
+		idx.invalidateStatsCache()
+		log.Printf("search: remote session index purge retry completed")
+	}
 }
 
 // reconcileRemovedLocalSessionIndexes prunes stale index rows for local
@@ -2468,6 +2516,8 @@ func (s *Server) syncSessionSearchQuick(ctx context.Context, budget time.Duratio
 	idx.indexing.Store(true)
 	defer idx.indexing.Store(false)
 
+	s.retryPurgeRemoteSessionSearchDocs(db)
+
 	passCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	deadline := time.Now().Add(budget)
@@ -2490,12 +2540,53 @@ func canonicalSessionIdentity(kind, session, fallbackKey string) string {
 	return fallbackKey
 }
 
-func canonicalTurnKey(kind, session, fallbackKey string, loc TranscriptLoc, at int64, turn int, role string) string {
-	cs := canonicalSessionIdentity(kind, session, fallbackKey)
-	if loc.At != 0 || loc.Part != 0 || loc.Slot != "" {
-		return cs + "|" + strconvItoa64(loc.At) + "|" + strconvItoa(loc.Part) + "|" + loc.Slot
+// turnContentFingerprint returns a compact, zero-allocation 128-bit hex
+// fingerprint of a turn's logical content and engine metadata.
+func turnContentFingerprint(role, toolName, slot, body string) string {
+	var h1 uint64 = 14695981039346656037
+	var h2 uint64 = 0x6c62272e07bb0142
+	mix := func(s string) {
+		for i := 0; i < len(s); i++ {
+			b := uint64(s[i])
+			h1 ^= b
+			h1 *= 1099511628211
+			h2 ^= b + 0x9e3779b97f4a7c15
+			h2 *= 1099511628211
+		}
+		h1 ^= 0xff
+		h1 *= 1099511628211
+		h2 ^= 0xff
+		h2 *= 1099511628211
 	}
-	return cs + "|t|" + strconvItoa64(at) + "|" + strconvItoa(turn) + "|" + role
+	mix(strings.TrimSpace(role))
+	mix(strings.TrimSpace(toolName))
+	mix(strings.TrimSpace(slot))
+	mix(strings.TrimSpace(body))
+	var buf [32]byte
+	const hexChars = "0123456789abcdef"
+	for i := 0; i < 16; i++ {
+		buf[i] = hexChars[(h1>>uint((15-i)*4))&0xf]
+		buf[16+i] = hexChars[(h2>>uint((15-i)*4))&0xf]
+	}
+	return string(buf[:])
+}
+
+// canonicalTurnKey identifies a logical turn across cross-node replicas of the
+// same session using turn position + content fingerprint + engine logged
+// timestamp (when present), so diverged branches that happen to occupy the
+// exact same JSONL byte offset remain distinct while synced identical turns
+// deduplicate reliably.
+func canonicalTurnKey(kind, session, fallbackKey string, loc TranscriptLoc, msgTS int64, turn int, role, toolName, body string) string {
+	cs := canonicalSessionIdentity(kind, session, fallbackKey)
+	fp := turnContentFingerprint(role, toolName, loc.Slot, body)
+	pos := "t:" + strconvItoa(turn)
+	if turn <= 0 {
+		pos = "a:" + strconvItoa64(loc.At)
+	}
+	if msgTS > 0 {
+		return cs + "|" + pos + "|" + strconvItoa(loc.Part) + "|" + loc.Slot + "|" + strconvItoa64(msgTS) + "|" + fp
+	}
+	return cs + "|" + pos + "|" + strconvItoa(loc.Part) + "|" + loc.Slot + "|" + fp
 }
 
 func fnv64a(s string) uint64 {
@@ -2528,6 +2619,7 @@ type localSearchOptions struct {
 type nodeSessionSearchResponse struct {
 	sessionSearchResponse
 	RawDocIDs            []string       `json:"raw_doc_ids,omitempty"`
+	HitTurnKeys          []string       `json:"hit_turn_keys,omitempty"`
 	MatchedSessionCounts map[string]int `json:"matched_session_counts,omitempty"`
 	IndexedSessionHashes []uint64       `json:"indexed_session_hashes,omitempty"`
 	TurnKeys             []string       `json:"turn_keys,omitempty"`
@@ -2535,23 +2627,20 @@ type nodeSessionSearchResponse struct {
 
 const sessionStatsCacheTTL = 5 * time.Second
 
-// loadSessionStateSnapshot reads all local indexed session state rows in a
-// single query, using a short-lived cache invalidated on any write or row-count
-// change (so direct test SQL inserts are observed immediately).
-func (s *Server) loadSessionStateSnapshot(ctx context.Context, db *sql.DB) ([]sessionSearchStateRow, error) {
+// loadSessionStateSnapshot returns an immutable cached snapshot of local
+// indexed sessions (including precomputed canonical hashes and top-200 options).
+// Cache hits avoid any SQLite query and are invalidated immediately by all
+// production index/delete write paths via invalidateStatsCache.
+func (s *Server) loadSessionStateSnapshot(ctx context.Context, db *sql.DB) (*sessionStateSnapshot, error) {
 	if db == nil {
 		return nil, nil
 	}
-	var count int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM search_session_state WHERE machine = '' AND doc_count > 0`).Scan(&count); err != nil {
-		return nil, err
-	}
 	idx := s.getSessionIndexer()
 	idx.statsMu.Lock()
-	if idx.statsRows != nil && idx.statsRowCount == count && time.Since(idx.statsAt) < sessionStatsCacheTTL {
-		cached := append([]sessionSearchStateRow(nil), idx.statsRows...)
+	if idx.statsSnap != nil && time.Since(idx.statsAt) < sessionStatsCacheTTL {
+		snap := idx.statsSnap
 		idx.statsMu.Unlock()
-		return cached, nil
+		return snap, nil
 	}
 	gen := idx.statsGen
 	idx.statsMu.Unlock()
@@ -2564,7 +2653,9 @@ func (s *Server) loadSessionStateSnapshot(ctx context.Context, db *sql.DB) ([]se
 		return nil, err
 	}
 	defer rows.Close()
-	out := make([]sessionSearchStateRow, 0, count)
+	snap := &sessionStateSnapshot{
+		archived: map[string]bool{},
+	}
 	for rows.Next() {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -2575,7 +2666,29 @@ func (s *Server) loadSessionStateSnapshot(ctx context.Context, db *sql.DB) ([]se
 			return nil, err
 		}
 		r.Archived = archived != 0
-		out = append(out, r)
+		snap.rows = append(snap.rows, r)
+		snap.hashes = append(snap.hashes, fnv64a(canonicalSessionIdentity(r.Kind, r.SessionID, r.SessionKey)))
+		if r.Archived {
+			snap.archived[r.SessionKey] = true
+		}
+		if len(snap.options) < 200 {
+			snap.options = append(snap.options, sessionSearchOption{
+				SessionKey: r.SessionKey,
+				SessionRef: canonicalSessionRef(r.SourceType, r.PaneID, r.ExtID, r.HistoryID),
+				SourceType: r.SourceType,
+				PaneID:     r.PaneID,
+				ExtID:      r.ExtID,
+				HistoryID:  r.HistoryID,
+				Machine:    r.Machine,
+				Kind:       r.Kind,
+				Session:    r.SessionID,
+				Cwd:        r.Cwd,
+				Title:      sessionDisplayTitle(r.Title, r.Cwd, r.Kind),
+				LastMsgAt:  r.LastMsgAt,
+				DocCount:   r.DocCount,
+				Archived:   r.Archived,
+			})
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -2583,12 +2696,11 @@ func (s *Server) loadSessionStateSnapshot(ctx context.Context, db *sql.DB) ([]se
 
 	idx.statsMu.Lock()
 	if idx.statsGen == gen {
-		idx.statsRows = append([]sessionSearchStateRow(nil), out...)
-		idx.statsRowCount = len(out)
+		idx.statsSnap = snap
 		idx.statsAt = time.Now()
 	}
 	idx.statsMu.Unlock()
-	return out, nil
+	return snap, nil
 }
 
 func (s *Server) loadHubArchivedLifecycleKeys(ctx context.Context) map[string]bool {
@@ -2690,44 +2802,69 @@ func (s *Server) searchLocalSessionIndex(
 			return out, fmt.Errorf("load indexed sessions: %w", err)
 		}
 		archivedKeys = s.loadHubArchivedLifecycleKeys(ctx)
-		sessions := make([]sessionSearchOption, 0, min(200, len(snap)))
-		var hashes []uint64
-		if opts.IncludeMeta {
-			hashes = make([]uint64, 0, len(snap))
-		}
-		for _, r := range snap {
-			if blocked[r.SessionKey] {
-				continue
-			}
-			indexedCount++
-			if r.Archived {
-				archivedKeys[r.SessionKey] = true
-			}
-			if opts.IncludeMeta {
-				hashes = append(hashes, fnv64a(canonicalSessionIdentity(r.Kind, r.SessionID, r.SessionKey)))
-			}
-			if len(sessions) < 200 {
-				o := sessionSearchOption{
-					SessionKey: r.SessionKey,
-					SessionRef: canonicalSessionRef(r.SourceType, r.PaneID, r.ExtID, r.HistoryID),
-					SourceType: r.SourceType,
-					PaneID:     r.PaneID,
-					ExtID:      r.ExtID,
-					HistoryID:  r.HistoryID,
-					Machine:    r.Machine,
-					Kind:       r.Kind,
-					Session:    r.SessionID,
-					Cwd:        r.Cwd,
-					Title:      sessionDisplayTitle(r.Title, r.Cwd, r.Kind),
-					LastMsgAt:  r.LastMsgAt,
-					DocCount:   r.DocCount,
-					Archived:   r.Archived || archivedKeys[r.SessionKey],
+		if snap != nil {
+			if len(blocked) == 0 {
+				indexedCount = len(snap.rows)
+				if opts.IncludeMeta {
+					out.IndexedSessionHashes = snap.hashes
 				}
-				sessions = append(sessions, o)
+				if len(archivedKeys) == 0 {
+					out.Sessions = snap.options
+					archivedKeys = snap.archived
+				} else {
+					for k := range snap.archived {
+						archivedKeys[k] = true
+					}
+					sessions := make([]sessionSearchOption, len(snap.options))
+					copy(sessions, snap.options)
+					for i := range sessions {
+						if archivedKeys[sessions[i].SessionKey] {
+							sessions[i].Archived = true
+						}
+					}
+					out.Sessions = sessions
+				}
+			} else {
+				sessions := make([]sessionSearchOption, 0, min(200, len(snap.rows)))
+				var hashes []uint64
+				if opts.IncludeMeta {
+					hashes = make([]uint64, 0, len(snap.rows))
+				}
+				for i, r := range snap.rows {
+					if blocked[r.SessionKey] {
+						continue
+					}
+					indexedCount++
+					if r.Archived {
+						archivedKeys[r.SessionKey] = true
+					}
+					if opts.IncludeMeta {
+						hashes = append(hashes, snap.hashes[i])
+					}
+					if len(sessions) < 200 {
+						o := sessionSearchOption{
+							SessionKey: r.SessionKey,
+							SessionRef: canonicalSessionRef(r.SourceType, r.PaneID, r.ExtID, r.HistoryID),
+							SourceType: r.SourceType,
+							PaneID:     r.PaneID,
+							ExtID:      r.ExtID,
+							HistoryID:  r.HistoryID,
+							Machine:    r.Machine,
+							Kind:       r.Kind,
+							Session:    r.SessionID,
+							Cwd:        r.Cwd,
+							Title:      sessionDisplayTitle(r.Title, r.Cwd, r.Kind),
+							LastMsgAt:  r.LastMsgAt,
+							DocCount:   r.DocCount,
+							Archived:   r.Archived || archivedKeys[r.SessionKey],
+						}
+						sessions = append(sessions, o)
+					}
+				}
+				out.Sessions = sessions
+				out.IndexedSessionHashes = hashes
 			}
 		}
-		out.Sessions = sessions
-		out.IndexedSessionHashes = hashes
 		out.Coverage = s.sessionSearchCoverageInfo(indexedCount, 0)
 	}
 
@@ -2759,7 +2896,9 @@ func (s *Server) searchLocalSessionIndex(
 
 	where := []string{
 		"d.kind = 'session_turn'",
-		"COALESCE(json_extract(d.route_json, '$.machine'), '') = ''",
+	}
+	if !s.node {
+		where = append(where, "COALESCE(json_extract(d.route_json, '$.machine'), '') = ''")
 	}
 	var filterArgs []any
 	if engine != "" {
@@ -2956,7 +3095,19 @@ func (s *Server) searchLocalSessionIndex(
 
 	// KeysOnly fast path for exact cross-node deduplication on overlapping sessions.
 	if opts.KeysOnly {
-		rows, err := db.QueryContext(ctx, `SELECT d.route_json, d.ts `+plan.fromWhere, plan.args...)
+		type turnKeyRoute struct {
+			SessionKey string `json:"session_key"`
+			Kind       string `json:"kind"`
+			Session    string `json:"session"`
+			At         int64  `json:"at"`
+			Part       int    `json:"part"`
+			Slot       string `json:"slot"`
+			Role       string `json:"role"`
+			ToolName   string `json:"tool_name"`
+			Turn       int    `json:"turn"`
+			MsgTS      int64  `json:"msg_ts"`
+		}
+		rows, err := db.QueryContext(ctx, `SELECT d.route_json, d.body `+plan.fromWhere, plan.args...)
 		if err != nil {
 			return out, fmt.Errorf("session search turn keys: %w", err)
 		}
@@ -2967,14 +3118,13 @@ func (s *Server) searchLocalSessionIndex(
 			if err := ctx.Err(); err != nil {
 				return out, err
 			}
-			var routeJSON string
-			var ts int64
-			if err := rows.Scan(&routeJSON, &ts); err != nil {
+			var routeJSON, body string
+			if err := rows.Scan(&routeJSON, &body); err != nil {
 				return out, err
 			}
-			var rt sessionSearchRoute
+			var rt turnKeyRoute
 			_ = json.Unmarshal([]byte(routeJSON), &rt)
-			tk := canonicalTurnKey(rt.Kind, rt.Session, rt.SessionKey, TranscriptLoc{At: rt.At, Part: rt.Part, Slot: rt.Slot}, ts, rt.Turn, rt.Role)
+			tk := canonicalTurnKey(rt.Kind, rt.Session, rt.SessionKey, TranscriptLoc{At: rt.At, Part: rt.Part, Slot: rt.Slot}, rt.MsgTS, rt.Turn, rt.Role, rt.ToolName, body)
 			if tk != "" && !seen[tk] {
 				seen[tk] = true
 				keys = append(keys, tk)
@@ -3046,11 +3196,16 @@ func (s *Server) searchLocalSessionIndex(
 
 	var hits []sessionSearchHit
 	var rawDocIDs []string
+	var hitTurnKeys []string
 	var total int
 	var matchedSessions int
 	var matchedCounts map[string]int
 	totalCapped := false
 	hasMore := false
+
+	rowTurnKey := func(rt sessionSearchRoute, body string) string {
+		return canonicalTurnKey(rt.Kind, rt.Session, rt.SessionKey, TranscriptLoc{At: rt.At, Part: rt.Part, Slot: rt.Slot}, rt.MsgTS, rt.Turn, rt.Role, rt.ToolName, body)
+	}
 
 	if !needGoFilter {
 		selSQL, selArgs := buildSelectSQL(opts.After)
@@ -3073,11 +3228,13 @@ func (s *Server) searchLocalSessionIndex(
 		}
 		hits = make([]sessionSearchHit, 0, len(rows))
 		rawDocIDs = make([]string, 0, len(rows))
+		hitTurnKeys = make([]string, 0, len(rows))
 		for _, r := range rows {
 			var rt sessionSearchRoute
 			_ = json.Unmarshal([]byte(r.routeJSON), &rt)
 			hits = append(hits, toHit(r, rt))
 			rawDocIDs = append(rawDocIDs, r.docID)
+			hitTurnKeys = append(hitTurnKeys, rowTurnKey(rt, r.body))
 		}
 		total = count
 		if opts.IncludeMeta {
@@ -3138,6 +3295,7 @@ func (s *Server) searchLocalSessionIndex(
 			if opts.After == nil && exactTotal >= offset && len(hits) < limit {
 				hits = append(hits, toHit(r, rt))
 				rawDocIDs = append(rawDocIDs, r.docID)
+				hitTurnKeys = append(hitTurnKeys, rowTurnKey(rt, r.body))
 			}
 			exactTotal++
 			return true, nil
@@ -3162,11 +3320,13 @@ func (s *Server) searchLocalSessionIndex(
 			}
 			hits = make([]sessionSearchHit, 0, len(rows))
 			rawDocIDs = make([]string, 0, len(rows))
+			hitTurnKeys = make([]string, 0, len(rows))
 			for _, r := range rows {
 				var rt sessionSearchRoute
 				_ = json.Unmarshal([]byte(r.routeJSON), &rt)
 				hits = append(hits, toHit(r, rt))
 				rawDocIDs = append(rawDocIDs, r.docID)
+				hitTurnKeys = append(hitTurnKeys, rowTurnKey(rt, r.body))
 			}
 		} else if offset+len(hits) < exactTotal || foundBeyondMatchLimit {
 			hasMore = true
@@ -3178,6 +3338,7 @@ func (s *Server) searchLocalSessionIndex(
 	}
 	out.Results = hits
 	out.RawDocIDs = rawDocIDs
+	out.HitTurnKeys = hitTurnKeys
 	out.MatchedSessionCounts = matchedCounts
 	out.Total = total
 	out.TotalCapped = totalCapped

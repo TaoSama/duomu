@@ -256,9 +256,8 @@ func openDB(path string) (*sql.DB, error) {
 		db.Close()
 		return nil, err
 	}
-	if err := migratePurgeRemoteSessionSearchDocs(db); err != nil {
-		db.Close()
-		return nil, err
+	if _, err := purgeRemoteSessionSearchDocs(db); err != nil {
+		log.Printf("search: deferred remote session index purge during openDB (will retry in background): %v", err)
 	}
 	if err := migrateExtWatchHits(db); err != nil {
 		db.Close()
@@ -309,30 +308,36 @@ func migrateSearchSessionState(db *sql.DB) error {
 	return nil
 }
 
-// migratePurgeRemoteSessionSearchDocs removes any pre-existing remote-machine
+// purgeRemoteSessionSearchDocs removes any pre-existing remote-machine
 // transcript bodies and FTS5 entries from the Hub's herd.db so transcript text
 // stays strictly on the machine that owns the session (data-stays-local).
-func migratePurgeRemoteSessionSearchDocs(db *sql.DB) error {
+// It returns (true, nil) if remote rows were found and purged, (false, nil) if
+// already clean, or (false, err) with the transaction rolled back so callers
+// can retry without blocking startup.
+func purgeRemoteSessionSearchDocs(db *sql.DB) (bool, error) {
 	var hasRemote int
 	if err := db.QueryRow(`SELECT EXISTS(
 		SELECT 1 FROM search_session_state WHERE machine != ''
 		UNION ALL
 		SELECT 1 FROM search_docs WHERE kind = 'session_turn' AND COALESCE(json_extract(route_json, '$.machine'), '') != ''
 	)`).Scan(&hasRemote); err != nil {
-		return err
+		return false, err
 	}
 	if hasRemote == 0 {
-		return nil
+		return false, nil
 	}
 	tx, err := db.Begin()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
 	if err := deleteRemoteSessionSearchDocsTx(tx); err != nil {
-		return err
+		return false, err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func migratePaneSeen(db *sql.DB) error {
