@@ -90,13 +90,12 @@ test("worker recovery is visible and chat search opens live and historical tasks
         await open();
         await input.focus();
         await recent.waitFor();
-        await page.evaluate(() => window.__duomuHideSearchPanel());
         await input.evaluate((el) => {
           el.value = "订单分";
           el.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
           el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, isComposing: true }));
         });
-        assert.equal(await page.locator("#super-search-panel").isVisible(), false);
+        assert.equal(await page.locator("#super-search").isVisible(), true);
         await input.fill("订单分页");
         const options = page.locator("#super-search-list").getByRole("option");
         const live = options.filter({ hasText: "任务" }).filter({ hasText: "重试中" });
@@ -105,7 +104,8 @@ test("worker recovery is visible and chat search opens live and historical tasks
         assert.equal(await options.count(), 2);
         assert.equal(await live.getAttribute("aria-selected"), "true");
         await capture("search");
-        await live.click();
+        await live.focus();
+        await live.press("Enter");
         await page.waitForURL(hashIs("#/p/w5%3Ap1"));
         await page.locator("#thread .msg.user").first().waitFor();
         await page.locator("#thread .retry-note").filter({ hasText: "模型临时中断，已自动续跑" }).waitFor();
@@ -192,21 +192,16 @@ async function verifySearchRestarts(page) {
     };
   });
   const input = page.locator("#super-search-input");
-  const panel = page.locator("#super-search-panel");
-  const outside = page.locator("#v-duomu .d-name");
+  const panel = page.locator("#super-search");
+  const reopen = () => page.locator("#super-search-btn").click();
   const ended = panel.getByRole("option").filter({ hasText: "任务 · 已结束" });
   const calls = (q) => page.evaluate((q) => window.searchAttempts[q], q);
 
   await input.fill("verify-pagination");
   await panel.getByText("正在搜索…").waitFor();
-  await outside.click();
+  await page.keyboard.press("Escape");
   await panel.waitFor({ state: "hidden" });
-  await input.click();
-  await ended.waitFor();
-  assert.equal(await calls("verify-pagination"), 2);
-  // A finished result can be reopened without sending the same query again.
-  await outside.click();
-  await input.click();
+  await reopen();
   await ended.waitFor();
   assert.equal(await calls("verify-pagination"), 2);
 
@@ -214,30 +209,29 @@ async function verifySearchRestarts(page) {
   await page.waitForFunction(() => window.searchAttempts["分页"] === 1);
   await page.locator("#super-search-close").click();
   await input.waitFor({ state: "hidden" });
-  await page.locator("#super-search-btn").click();
+  await reopen();
   await ended.waitFor();
   assert.equal(await calls("分页"), 2);
 
   await input.fill("订单分页");
-  await panel.getByRole("option").filter({ hasText: "任务 · 重试中" }).click();
+  await panel.getByRole("option").filter({ hasText: "任务 · 重试中" }).press("Enter");
   await page.waitForURL((url) => url.hash === "#/p/w5%3Ap1");
   await page.goBack();
   await page.waitForURL((url) => url.hash === "#/collie");
-  await input.click();
+  await reopen();
   await ended.waitFor();
   assert.equal(await calls("订单分页"), 2);
 
   await input.fill("TestOrdersPagination");
   await panel.getByText("搜索失败，请重试").waitFor();
-  await outside.click();
-  await input.click();
+  await input.press("Enter");
   await panel.getByRole("option").filter({ hasText: "任务 · 重试中" }).waitFor();
   assert.equal(await calls("TestOrdersPagination"), 2);
 
   await input.fill("修复订单分页");
-  await panel.getByText("消息搜索失败", { exact: false }).waitFor();
-  await input.press("Enter");
-  await panel.getByText(/1 个任务 · \d+ 条消息/).waitFor();
+  await panel.getByText("搜索失败，请重试").waitFor();
+  await panel.locator(".search-empty [data-search-refresh]").click();
+  await panel.getByRole("option").filter({ hasText: "任务 · 重试中" }).waitFor();
   assert.equal(await calls("修复订单分页"), 2);
   assert.equal(new URL(page.url()).hash, "#/collie");
 }

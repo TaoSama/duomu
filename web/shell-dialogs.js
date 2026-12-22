@@ -12,7 +12,6 @@
     </form>
   </dialog>`);
   const taskWrap = document.querySelector("#v-duomu .task-wrap");
-  const duomuHead = document.querySelector("#v-duomu > header.d-head");
   const duomuView = document.getElementById("v-duomu");
   const wbSw = document.getElementById("wb-switcher");
   const wbEdit = document.getElementById("wb-edit");
@@ -33,28 +32,6 @@
               </footer>
             </form>
           </dialog>`);
-  if (duomuHead) duomuHead.insertAdjacentHTML("afterend", `      <search class="super-search" id="super-search" hidden>
-        <div class="ss-bar">
-          <div class="ss-field input-group">
-            <label class="ss-ico" for="super-search-input">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.2 4.2"/></svg>
-              <span class="visually-hidden" data-i18n="collie.searchSr">搜索和 Duomu 的对话或 Worker 任务</span>
-            </label>
-            <input id="super-search-input" name="q" type="search" data-i18n-placeholder="collie.searchPlaceholder" placeholder="搜索对话、书签或任务（is:bookmark 只看书签）" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="super-search-list">
-            <span class="ss-meta" id="super-search-meta" hidden></span>
-            <button type="button" class="ss-clear" id="super-search-clear" data-i18n-title="common.clearInput" data-i18n-aria="common.clearInput" title="清空输入" aria-label="清空输入" hidden>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8l8 8M16 8l-8 8"/></svg>
-            </button>
-          </div>
-          <button type="button" class="icon-btn ss-close" id="super-search-close" data-i18n-title="collie.searchClose" data-i18n-aria="collie.searchCloseAria" title="关闭搜索 (Esc)" aria-label="关闭搜索">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
-          </button>
-        </div>
-        <div class="ss-panel" id="super-search-panel" hidden>
-          <div class="ss-head" id="super-search-head" hidden></div>
-          <div class="ss-list" id="super-search-list" role="listbox" data-i18n-aria="collie.searchResults" aria-label="搜索结果"></div>
-        </div>
-      </search>`);
   if (duomuView) duomuView.insertAdjacentHTML("beforeend", `      <form class="composer" id="super-composer">
         <button type="button" class="super-jump" id="super-jump" data-i18n-title="collie.jumpLatest" data-i18n-aria="collie.jumpLatest" title="跳到最新消息" aria-label="跳到最新消息" hidden><span id="super-unread-count" aria-hidden="true" hidden></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6.5v11M7.25 12.75L12 17.5l4.75-4.75"/></svg><span id="super-jump-label" aria-hidden="true" hidden></span></button>
         <div class="pending-wrap notify-stash-wrap" id="notify-stash-wrap" hidden>

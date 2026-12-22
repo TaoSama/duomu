@@ -135,7 +135,8 @@
   }
 
   function live(m, index, open) {
-    return `<details class="worker-turn-live" data-i="${index}" ${open ? "open" : ""}>
+    const loc = m.loc ? ` data-loc-at="${esc(m.loc.at)}" data-loc-part="${esc(m.loc.part || 0)}"` : "";
+    return `<details class="worker-turn-live" data-i="${index}"${loc} ${open ? "open" : ""}>
       <summary><i class="worker-turn-dot"></i><span><strong>${esc(tx("wt.runningTool", "正在运行 {name}", { name: m.name }))}</strong>
       ${m.input ? `<code>${esc(m.input)}</code>` : ""}</span><time data-turn-at="${Number(m.tool_at) || 0}" hidden></time>${arrow()}</summary>
       ${m.output ? `<pre>${esc(m.output)}</pre>` : '<pre data-turn-tail hidden></pre>'}</details>`;

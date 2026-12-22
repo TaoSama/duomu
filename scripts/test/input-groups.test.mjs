@@ -16,7 +16,8 @@ const markup = {
   "ext-inbox.js": "inbox-search",
   "inbox-github.js": "inbox-search",
   "index.html": "input-group",
-  "shell-dialogs.js": ["ss-field", "sh-search"],
+  "shell-dialogs.js": "sh-search",
+  "app-global-search.js": "search-field",
   "shell-views.js": "side-search-field",
 };
 const readWeb = (file) => readFile(new URL("../../web/" + file, import.meta.url), "utf8");

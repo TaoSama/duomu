@@ -9,10 +9,8 @@
     "shortcuts.media": ["终端与媒体", "Terminal and media"],
     "shortcuts.navigation": ["面板与导航", "Panels and navigation"],
 
-    "shortcuts.mainSearch": ["搜索对话或任务", "Search conversations or tasks"],
-    "shortcuts.mainSearch.scope": ["主对话（Duomu）", "Main conversation (Duomu)"],
-    "shortcuts.togglePalette": ["打开 / 关闭命令面板", "Toggle the command palette"],
-    "shortcuts.togglePalette.scope": ["工作台", "Workbench"],
+    "shortcuts.mainSearch": ["搜索主对话、任务或书签", "Search main chat, tasks, or bookmarks"],
+    "shortcuts.mainSearch.scope": ["全局入口 · 主对话范围", "Global shortcut · Main chat scope"],
     "shortcuts.openPalette": ["打开命令面板", "Open the command palette"],
     "shortcuts.openPalette.scope": ["工作台（未在输入时）", "Workbench (outside input fields)"],
     "shortcuts.globalSearch": ["跨会话全文搜索", "Search across sessions"],
@@ -20,7 +18,7 @@
     "shortcuts.sessionSearch": ["当前会话全文搜索", "Search the current session"],
     "shortcuts.sessionSearch.scope": ["Agent 会话与外部只读会话（没有打开模态弹窗时，搜索框聚焦后再按交给浏览器查找）", "Agent and read-only sessions (when no modal is open, press again in the search field for browser Find)"],
     "shortcuts.searchResults": ["切换并打开搜索命中项", "Select and open a search result"],
-    "shortcuts.searchResults.scope": ["主对话搜索 / 会话搜索 / 工作台命令面板", "Main conversation search / session search / Workbench command palette"],
+    "shortcuts.searchResults.scope": ["搜索浮层 / 工作台命令面板", "Search dialog / Workbench command palette"],
     "shortcuts.newTab": ["在新标签页打开原链接", "Open the original link in a new tab"],
     "shortcuts.newTab.scope": ["带原链接的消息与卡片（也支持中键）", "Messages and cards with an original link (middle click also works)"],
 

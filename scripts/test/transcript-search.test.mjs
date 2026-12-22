@@ -158,79 +158,36 @@ test("buildSearchEndpoint routes pane, external, and history targets accurately"
   );
 });
 
-async function readerFixture({ fileOpen = false, ...session } = {}) {
-  const nodes = new Map(), calls = [];
-  const node = (selector) => {
-    if (!nodes.has(selector)) nodes.set(selector, {
-      hidden: false, events: {}, classList: new Set(),
-      addEventListener(name, callback) { this.events[name] = callback; },
-      setAttribute() {}, insertAdjacentElement() {}, querySelector() { return null; }, append() {}, focus() {}, contains() { return false; },
-      show() { this.open = true; }, close() { this.open = false; },
-    });
-    return nodes.get(selector);
-  };
-  const app = node("#app"), file = node("#file-view");
-  app.classList.contains = app.classList.has.bind(app.classList);
-  app.classList.remove = app.classList.delete.bind(app.classList);
-  if (fileOpen) app.classList.add("has-file");
-  file.hidden = !fileOpen;
-  const selectors = new Set([...nodes.keys(), "#transcript-view", "#v-ext", "#v-ext > .d-head", "#x-thread"]);
-  let reader;
-  vm.runInNewContext(await readFile(path.join(root, "web/app-transcript-reader.js"), "utf8"), {
-    navigator: {}, document: {
-      documentElement: { style: { setProperty() {} } },
-      createElement: (tag) => node(tag),
-      addEventListener() {},
-    },
-    HTMLElement: class {}, matchMedia: () => ({ matches: false, addEventListener() {} }),
-    addEventListener() {}, innerWidth: 1280, setTimeout, clearTimeout, AbortController,
+async function sessionSearchFixture(overrides) {
+  let search;
+  vm.runInNewContext(await readFile(path.join(root, "web/app-session-search.js"), "utf8"), {
     duomuTranscriptSearchModel: model,
     duomuApp: { register(init) {
-      const generator = init({
-        $: (selector, scope) => scope || selectors.has(selector) || selector.startsWith("#tr-") ? node(selector) : null,
-        $$: () => [], esc: String, ico: () => "", tx: (_, fallback) => fallback, composing: () => false,
-        view: "ext", narrow: () => false, store: { get: (_, fallback) => fallback },
-        narrowMQ: { addEventListener() {} },
-        closeFilePane() { calls.push("close-file"); app.classList.delete("has-file"); },
-        roomFor(kind) { calls.push(kind); return false; },
-        closeRun() { calls.push("close-run"); },
-        async api(url, { body }) {
-          calls.push(url);
-          return body.around ? { items: [] } :
-            { hits: [{ snippet: "fixture match", role: "user", loc: { at: 1, part: 0 } }] };
-        },
-        ...session,
-      });
-      reader = generator.next().value;
-      generator.next();
+      const module = init({ $: () => null, tx: (_, fallback) => fallback, ...overrides });
+      search = module.next().value;
+      module.next();
     } },
   });
-  return { app, reader, calls, node };
+  return search;
 }
 
 test("current history search resolves a lifecycle-only session via the history accessor", async () => {
-  const f = await readerFixture({
+  const calls = [];
+  const search = await sessionSearchFixture({
     extCur: "h:archived", hist: [],
     historyEntry: (id) => id === "archived" ? { kind: "codex", session: "archived-log" } : undefined,
+    async api(url, { body }) {
+      calls.push(url);
+      assert.equal(body.query, "fixture");
+      assert.deepEqual(Array.from(body.roles), ["tool"]);
+      return { hits: [{ role: "tool", loc: { at: 1, part: 0 } }], total: 1 };
+    },
   });
-  f.reader.openTranscriptSearch({ query: "fixture" });
-  await new Promise(setImmediate);
-  assert.deepEqual(f.calls, ["/api/transcript/search?kind=codex&session=archived-log"]);
-  assert.match(f.node("[data-ts-list]").innerHTML, /data-ts-idx="0"/);
-});
-
-test("opening a result replaces the file column and checks room for the transcript column", async () => {
-  const f = await readerFixture({ extCur: "live", fileOpen: true });
-  f.reader.openTranscriptSearch({ query: "fixture" });
-  await new Promise(setImmediate);
-  f.node("#ext-ts-input").events.keydown({ key: "Enter", preventDefault() {} });
-  assert.deepEqual(f.calls, [
-    "/api/external/live/transcript/search", "close-file", "transcript", "close-run",
-    "/api/external/live/transcript/search",
-  ]);
-  assert.equal(f.app.classList.has("has-file"), false);
-  assert.equal(f.node("#transcript-view").open, true);
-  await new Promise(setImmediate);
+  const target = search.activeSessionTarget("ext");
+  assert.equal(target.sessionRef, "#/h/archived");
+  const results = await search.searchSessionHits("current", target, "fixture", { role: "tool" }, null, false, undefined, 40);
+  assert.deepEqual(calls, ["/api/transcript/search?kind=codex&session=archived-log"]);
+  assert.equal(results.hits[0].key, "#/h/archived:1:0");
 });
 
 test("normalizeSessionRef converts legacy #/e/ routes to #/x/ and leaves other routes intact", () => {
@@ -241,90 +198,26 @@ test("normalizeSessionRef converts legacy #/e/ routes to #/x/ and leaves other r
   assert.equal(model.normalizeSessionRef(""), "");
 });
 
-test("cross-session openSession normalizes legacy #/e/ ref to #/x/ and renders total_capped boundary", async () => {
-  const followed = [];
-  const nodes = new Map();
-  let createSeq = 0;
-  const makeNode = (id = "") => ({
-    id, hidden: false, value: "", innerHTML: "", textContent: "", events: {}, classList: new Set(),
-    addEventListener(name, cb) { this.events[name] = cb; },
-    setAttribute() {}, insertAdjacentElement() {}, insertAdjacentHTML() {}, querySelector() { return null; },
-    append() {}, focus() {}, select() {}, contains() { return false; },
-    show() { this.open = true; }, close() { this.open = false; },
-    matches() { return false; },
-  });
-  const node = (selector) => {
-    if (!nodes.has(selector)) nodes.set(selector, makeNode(selector));
-    return nodes.get(selector);
-  };
-  const app = node("#app");
-  app.classList.contains = app.classList.has.bind(app.classList);
-  app.classList.remove = app.classList.delete.bind(app.classList);
-  const selectors = new Set([
-    ...nodes.keys(), "#transcript-view", "#v-duomu", "#super-search", "#v-ext", "#v-ext > .d-head", "#x-thread",
-  ]);
-  let reader;
-  vm.runInNewContext(await readFile(path.join(root, "web/app-transcript-reader.js"), "utf8"), {
-    navigator: {}, document: {
-      documentElement: { style: { setProperty() {} } },
-      createElement: (tag) => makeNode(`${tag}-${++createSeq}`),
-      addEventListener() {},
+test("empty cross-session query keeps filters and pagination together", async () => {
+  const search = await sessionSearchFixture({
+    async api(url, { body }) {
+      assert.equal(url, "/api/search/sessions");
+      assert.equal(body.browse, true);
+      assert.equal(body.query, "");
+      assert.equal(body.since, "today");
+      assert.equal(body.engine, "codex");
+      assert.equal(body.role, "tool");
+      assert.equal(body.cursor, "first");
+      return { total: 1000, total_capped: true, has_more: false, results: [{ doc_id: "second" }] };
     },
-    HTMLElement: class {}, matchMedia: () => ({ matches: false, addEventListener() {} }),
-    addEventListener() {}, innerWidth: 1280, setTimeout, clearTimeout, AbortController,
-    duomuTranscriptSearchModel: model,
-    duomuApp: { register(init) {
-      const gen = init({
-        $: (selector, scope) => scope ? node(`${scope.id || "s"}:${selector}`) : (selectors.has(selector) || selector.startsWith("#tr-") ? node(selector) : null),
-        $$: () => [], esc: String, ico: () => "", tx: (_, fb, vars) => {
-          let s = fb;
-          if (vars) for (const [k, v] of Object.entries(vars)) s = s.replaceAll(`{${k}}`, String(v));
-          return s;
-        },
-        composing: () => false, view: "collie", narrow: () => false,
-        narrowMQ: { addEventListener() {} },
-        store: { get: (_, fb) => fb },
-        followHash: (hash) => followed.push(hash),
-        async api(url) {
-          if (url === "/api/search/sessions") {
-            return {
-              total: 1000,
-              total_capped: true,
-              has_more: true,
-              next_cursor: "next-1",
-              results: [{
-                doc_id: "st:ext-1",
-                source_type: "external",
-                ext_id: "claude-ext-7",
-                session_ref: "#/e/claude-ext-7",
-                kind: "claude",
-                title: "External Legacy Hit",
-                role: "assistant",
-                snippet: "legacy route hit",
-                loc: { at: 42, part: 0 },
-              }],
-              sessions: [],
-              coverage: { indexed_sessions: 10, matched_sessions: 4, offline_machines: 0 },
-            };
-          }
-          return { items: [{ target: true, role: "assistant", text: "legacy route hit", loc: { at: 42, part: 0 } }] };
-        },
-      });
-      reader = gen.next().value;
-      gen.next();
-    } },
   });
-
-  reader.openCrossSessionSearch("legacy");
-  await new Promise((r) => setTimeout(r, 25));
-  assert.equal(node("duomu-tsearch:[data-ts-meta]").textContent, "1/1000+ 条");
-  assert.match(node("duomu-tsearch:[data-ts-head]").innerHTML, /找到 1000\+ 条命中/);
-
-  // Open the hit in reader, then click "打开该会话".
-  node("duomu-tsearch:#duomu-ts-input").events.keydown({ key: "Enter", preventDefault() {} });
-  await new Promise((r) => setTimeout(r, 15));
-  await node("#tr-locate-btn").events.click();
-  assert.deepEqual(followed, ["#/x/claude-ext-7"]);
+  const results = await search.searchSessionHits("all", null, "", {
+    since: "today", engine: "codex", role: "tool",
+  }, { cursor: "first" }, false, undefined, 40);
+  assert.equal(results.total, 1000);
+  assert.equal(results.totalCapped, true);
+  assert.equal(results.hasMore, false);
+  assert.equal(results.hits[0].key, "second");
 });
 
 test("buildExcerptCopyText formats user, assistant, and tool turns cleanly", () => {

@@ -22,7 +22,6 @@ duomuApp.register(function* (shared) {
     return [
       ["search", "search", [
         ["mainSearch", [[mod, "K"]]],
-        ["togglePalette", [[mod, "K"]]],
         ["openPalette", [["/"]]],
         ["globalSearch", [[shift, mod, "F"]]],
         ["sessionSearch", [[mod, "F"]]],
