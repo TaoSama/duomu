@@ -1299,12 +1299,23 @@ func workerSearchSessionKeys(w *Worker) []string {
 	return keys
 }
 
-func (sp *Super) recordExcludedSessionKeysLocked(keys []string) {
+func (sp *Super) publishExcludedSessionKeysLocked(keys []string) {
 	if sp == nil || sp.st == nil || len(keys) == 0 {
 		return
 	}
 	if sp.st.ExcludedSessions == nil {
 		sp.st.ExcludedSessions = map[string]bool{}
+	}
+	for _, k := range keys {
+		if k != "" {
+			sp.st.ExcludedSessions[k] = true
+		}
+	}
+}
+
+func (sp *Super) recordExcludedSessionKeysLocked(keys []string) {
+	if sp == nil || sp.st == nil || len(keys) == 0 {
+		return
 	}
 	if sp.st.pendingExcludedSessions == nil {
 		sp.st.pendingExcludedSessions = map[string]bool{}
@@ -1313,8 +1324,30 @@ func (sp *Super) recordExcludedSessionKeysLocked(keys []string) {
 		if k == "" {
 			continue
 		}
-		sp.st.ExcludedSessions[k] = true
 		sp.st.pendingExcludedSessions[k] = true
+		if sp.db == nil {
+			if sp.st.ExcludedSessions == nil {
+				sp.st.ExcludedSessions = map[string]bool{}
+			}
+			sp.st.ExcludedSessions[k] = true
+		}
+	}
+}
+
+func (sp *Super) setWorkerSessionLocked(w *Worker, session string) {
+	if w == nil {
+		return
+	}
+	excluded := sp != nil && sp.workerContentSearchExcludedLocked(w)
+	if excluded {
+		if !w.SearchExcluded {
+			w.SearchExcluded = true
+		}
+		sp.recordExcludedSessionKeysLocked(workerSearchSessionKeys(w))
+	}
+	w.setSession(session)
+	if excluded {
+		sp.recordExcludedSessionKeysLocked(workerSearchSessionKeys(w))
 	}
 }
 
@@ -1334,14 +1367,17 @@ func (sp *Super) markWorkerSearchExcludedLocked(w *Worker) bool {
 }
 
 func (sp *Super) sessionSearchExcludedLocked(machine, kind, session string) bool {
-	if sp == nil || sp.st == nil || session == "" || len(sp.st.ExcludedSessions) == 0 {
+	if sp == nil || sp.st == nil || session == "" || (len(sp.st.ExcludedSessions) == 0 && len(sp.st.pendingExcludedSessions) == 0) {
 		return false
 	}
+	hasKey := func(k string) bool {
+		return sp.st.ExcludedSessions[k] || sp.st.pendingExcludedSessions[k]
+	}
 	if k := externalKinds[kind]; k != "" {
-		return sp.st.ExcludedSessions[sessionKey(machine, k, session)]
+		return hasKey(sessionKey(machine, k, session))
 	}
 	for _, k := range []string{"claude", "codex", "agy"} {
-		if sp.st.ExcludedSessions[sessionKey(machine, k, session)] {
+		if hasKey(sessionKey(machine, k, session)) {
 			return true
 		}
 	}

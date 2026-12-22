@@ -903,11 +903,180 @@ func writeSearchExcludedSessionKeysTx(tx *sql.Tx, keys []string, nowMS int64) er
 	return nil
 }
 
+// externalTriggerEventMeta returns the authoritative delivery/report time,
+// pane, machine, and delivery status for associating an external/draft trigger
+// with a worker generation during upgrade backfill.
+func externalTriggerEventMeta(t *Trigger, target string, fromReport bool) (eventAt time.Time, pane string, machine string, hasMachine bool, delivered bool) {
+	if t == nil {
+		return time.Time{}, "", "", false, false
+	}
+	if fromReport {
+		return t.At, "", "", false, !t.At.IsZero()
+	}
+	att, hasAttempt := t.Deliveries[target]
+	if hasAttempt {
+		if att.Pane != "" {
+			pane = att.Pane
+			machine = machineOf(att.Pane)
+			hasMachine = true
+			delivered = true
+		}
+		if att.ReadBack != nil && att.ReadBack.Submitted != nil && !att.ReadBack.Submitted.IsZero() {
+			eventAt = *att.ReadBack.Submitted
+			delivered = true
+		} else if !att.At.IsZero() {
+			eventAt = att.At
+			delivered = true
+		}
+	}
+	if r := t.Receipt; r != nil && r.Target == target {
+		if pane == "" && r.PaneID != "" {
+			pane = r.PaneID
+		}
+		if !hasMachine && (r.Machine != "" || r.PaneID != "") {
+			if r.Machine != "" {
+				machine = r.Machine
+				hasMachine = true
+			} else if r.PaneID != "" {
+				machine = machineOf(r.PaneID)
+				hasMachine = true
+			}
+		}
+		if eventAt.IsZero() {
+			for _, ts := range []*time.Time{r.Confirmed, r.Submitted, r.Started, r.Finished, r.Received} {
+				if ts != nil && !ts.IsZero() && ts.After(eventAt) {
+					eventAt = *ts
+				}
+			}
+		}
+		if r.Confirmed != nil || r.Submitted != nil || r.Started != nil || r.PaneID != "" {
+			delivered = true
+		}
+	}
+	if eventAt.IsZero() && !t.FirstDeliveryAttemptAt.IsZero() {
+		eventAt = t.FirstDeliveryAttemptAt
+		delivered = true
+	}
+	if eventAt.IsZero() {
+		eventAt = t.At
+	}
+	if !delivered && t.Status == "delivered" {
+		delivered = true
+	}
+	if t.Status == "ignored" && !hasAttempt && t.FirstDeliveryAttemptAt.IsZero() {
+		delivered = false
+	}
+	return eventAt, pane, machine, hasMachine, delivered
+}
+
+// externalTriggerMatchesWorkerGeneration reports whether an external/draft
+// trigger can be attributed to the specific worker instance w (rather than an
+// earlier generation that happened to share the same worker name).
+func externalTriggerMatchesWorkerGeneration(t *Trigger, target string, w *Worker, fromReport bool) bool {
+	if t == nil || w == nil {
+		return false
+	}
+	eventAt, pane, machine, hasMachine, delivered := externalTriggerEventMeta(t, target, fromReport)
+	if !delivered {
+		return false
+	}
+	if hasMachine && machine != w.Machine {
+		return false
+	}
+	if pane != "" && w.PaneID != "" && pane != w.PaneID {
+		return false
+	}
+	if !w.CreatedAt.IsZero() {
+		if eventAt.IsZero() {
+			return pane != "" && w.PaneID != "" && pane == w.PaneID
+		}
+		if eventAt.Before(w.CreatedAt) {
+			return false
+		}
+	} else if eventAt.IsZero() {
+		return false
+	}
+	if !w.EndedAt.IsZero() && !eventAt.IsZero() && eventAt.After(w.EndedAt.Add(time.Minute)) {
+		return false
+	}
+	return true
+}
+
+// resolveHistoricalLifecycleKeyForExternalTrigger attempts to resolve an
+// unambiguous historical owned session in session_lifecycle for an older
+// generation of target whose worker row has been replaced or removed.
+func resolveHistoricalLifecycleKeyForExternalTrigger(db *sql.DB, target string, eventAt time.Time, machine string, hasMachine bool, currentWorker *Worker) string {
+	if db == nil || target == "" || eventAt.IsZero() {
+		return ""
+	}
+	rows, err := db.Query(`SELECT key, machine, stopped FROM session_lifecycle WHERE owned = 1 AND name = ? AND stopped >= ?`,
+		target, eventAt.UnixMilli())
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+
+	currentKeys := map[string]bool{}
+	var upperBoundMS int64
+	if currentWorker != nil {
+		for _, k := range workerSearchSessionKeys(currentWorker) {
+			currentKeys[k] = true
+		}
+		if !currentWorker.CreatedAt.IsZero() {
+			upperBoundMS = currentWorker.CreatedAt.UnixMilli()
+		}
+	}
+
+	var matched string
+	for rows.Next() {
+		var key, rowMachine string
+		var stopped int64
+		if rows.Scan(&key, &rowMachine, &stopped) != nil || key == "" {
+			continue
+		}
+		if hasMachine && rowMachine != machine {
+			continue
+		}
+		if upperBoundMS > 0 && stopped > upperBoundMS {
+			continue
+		}
+		if currentKeys[key] {
+			continue
+		}
+		if matched != "" && matched != key {
+			return "" // ambiguous across multiple older generations
+		}
+		matched = key
+	}
+	return matched
+}
+
+func externalSubscribedWorkers(st *State) map[string]bool {
+	if st == nil || len(st.Threads) == 0 {
+		return nil
+	}
+	var out map[string]bool
+	for id, th := range st.Threads {
+		if th == nil || !isExternalOrDraftThread(id) || len(th.Subscribers) == 0 {
+			continue
+		}
+		if out == nil {
+			out = map[string]bool{}
+		}
+		for _, sub := range th.Subscribers {
+			if sub != "" {
+				out[sub] = true
+			}
+		}
+	}
+	return out
+}
+
 // loadSearchExcludedSessions loads durable session-level search exclusions and,
 // on upgrade from older DBs (before searchExcludedBackfillKVKey is recorded),
 // backfills SearchExcluded and search_session_excluded from live external
-// subscriptions, inherent worker flags, and historical external/draft triggers.
-// Errors are non-fatal so Hub startup is never blocked.
+// subscriptions, inherent worker flags, and generation-matched historical
+// external/draft triggers. Errors are non-fatal so Hub startup is never blocked.
 func loadSearchExcludedSessions(db *sql.DB, st *State, kv map[string]string) error {
 	if st.ExcludedSessions == nil {
 		st.ExcludedSessions = map[string]bool{}
@@ -928,6 +1097,15 @@ func loadSearchExcludedSessions(db *sql.DB, st *State, kv map[string]string) err
 
 	dirtyWorkers := map[string]*Worker{}
 	newKeys := map[string]bool{}
+	recordKey := func(k string) {
+		if k == "" {
+			return
+		}
+		st.ExcludedSessions[k] = true
+		if !persisted[k] {
+			newKeys[k] = true
+		}
+	}
 	markExcluded := func(w *Worker) {
 		if w == nil {
 			return
@@ -937,10 +1115,7 @@ func loadSearchExcludedSessions(db *sql.DB, st *State, kv map[string]string) err
 			dirtyWorkers[w.Name] = w
 		}
 		for _, k := range workerSearchSessionKeys(w) {
-			st.ExcludedSessions[k] = true
-			if !persisted[k] {
-				newKeys[k] = true
-			}
+			recordKey(k)
 		}
 	}
 
@@ -983,6 +1158,7 @@ func loadSearchExcludedSessions(db *sql.DB, st *State, kv map[string]string) err
 		if err != nil {
 			return err
 		}
+		var histTriggers []Trigger
 		for rows.Next() {
 			var raw string
 			if rows.Scan(&raw) != nil {
@@ -995,21 +1171,47 @@ func loadSearchExcludedSessions(db *sql.DB, st *State, kv map[string]string) err
 			if !isExternalOrDraftTrigger(&t) {
 				continue
 			}
+			histTriggers = append(histTriggers, t)
+		}
+		rows.Close()
+
+		attributeTarget := func(t *Trigger, target string, fromReport bool) {
+			if target == "" || target == routerName {
+				return
+			}
+			w := st.Workers[target]
+			if externalTriggerMatchesWorkerGeneration(t, target, w, fromReport) {
+				markExcluded(w)
+				return
+			}
+			eventAt, _, machine, hasMachine, delivered := externalTriggerEventMeta(t, target, fromReport)
+			if !delivered {
+				return
+			}
+			if histKey := resolveHistoricalLifecycleKeyForExternalTrigger(db, target, eventAt, machine, hasMachine, w); histKey != "" {
+				recordKey(histKey)
+			}
+		}
+
+		for i := range histTriggers {
+			t := &histTriggers[i]
+			seenTargets := map[string]bool{}
 			for _, target := range t.Targets {
-				if target != "" && target != routerName {
-					markExcluded(st.Workers[target])
+				if target != "" && target != routerName && !seenTargets[target] {
+					seenTargets[target] = true
+					attributeTarget(t, target, false)
 				}
 			}
 			for target := range t.Deliveries {
-				if target != "" && target != routerName {
-					markExcluded(st.Workers[target])
+				if target != "" && target != routerName && !seenTargets[target] {
+					seenTargets[target] = true
+					attributeTarget(t, target, false)
 				}
 			}
 			if t.Source == "worker" && t.LarkRequestTrigger != "" && t.From != "" && t.From != routerName {
-				markExcluded(st.Workers[t.From])
+				attributeTarget(t, t.From, true)
 			}
 		}
-		rows.Close()
 	}
 
 	if !needBackfill && len(dirtyWorkers) == 0 && len(newKeys) == 0 {
@@ -1197,10 +1399,21 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 			indexDoc(delta.searchDoc("threads", th.ID, func() searchDoc { return searchDocForThread(th) }))
 		}
 	}
+	extSubs := externalSubscribedWorkers(st)
+	var writtenExcluded []string
 	for _, w := range st.Workers {
 		if err == nil {
 			if delta.writes("workers", w.Name) {
 				err = writeWorker(tx, w)
+				if err == nil && (workerInherentlySearchExcluded(w) || extSubs[w.Name]) {
+					keys := workerSearchSessionKeys(w)
+					if !workerInherentlySearchExcluded(w) && len(keys) > 0 {
+						err = writeSearchExcludedSessionKeysTx(tx, keys, time.Now().UnixMilli())
+					}
+					if err == nil && len(keys) > 0 {
+						writtenExcluded = append(writtenExcluded, keys...)
+					}
+				}
 			}
 			indexDoc(delta.searchDoc("workers", w.Name, func() searchDoc { return searchDocForWorker(w) }))
 		}
@@ -1297,8 +1510,21 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	for _, k := range flushedExcluded {
-		delete(st.pendingExcludedSessions, k)
+	if len(writtenExcluded) > 0 || len(flushedExcluded) > 0 {
+		if st.ExcludedSessions == nil {
+			st.ExcludedSessions = map[string]bool{}
+		}
+		for _, k := range writtenExcluded {
+			if k != "" {
+				st.ExcludedSessions[k] = true
+			}
+		}
+		for _, k := range flushedExcluded {
+			if k != "" {
+				st.ExcludedSessions[k] = true
+			}
+			delete(st.pendingExcludedSessions, k)
+		}
 	}
 	if searchHashes != nil {
 		for _, id := range deletedSearch {

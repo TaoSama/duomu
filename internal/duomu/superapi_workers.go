@@ -506,7 +506,7 @@ func (s *Server) stopWorkerGeneration(ctx context.Context, name string, force bo
 					return err
 				}
 				if wk.Session == "" && session != "" {
-					wk.setSession(session)
+					sp.setWorkerSessionLocked(wk, session)
 				}
 				// A concurrent launch can publish its pane while cleanup is in flight.
 				if wk.PaneID == old.PaneID && wk.WorkspaceID == old.WorkspaceID {

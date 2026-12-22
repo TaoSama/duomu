@@ -237,7 +237,7 @@ func (sp *Super) tickWorkersWithSamplesLocked(now time.Time, paused bool, settle
 			sp.changed()
 		}
 		if a.Session != "" && (a.Session != w.Session || w.needsSessionConfirmation()) {
-			w.setSession(a.Session)
+			sp.setWorkerSessionLocked(w, a.Session)
 			sp.dirty = true
 		}
 		prev, prevComp := w.Status, w.CompletionSeq

@@ -75,7 +75,13 @@ func (sp *Super) persistWorkerRegistrationLocked(w *Worker) error {
 	if err := writeWorker(tx, w); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if workerInherentlySearchExcluded(w) {
+		sp.publishExcludedSessionKeysLocked(workerSearchSessionKeys(w))
+	}
+	return nil
 }
 
 func (sp *Super) bindReportInstanceLocked(req *reportRequest) error {

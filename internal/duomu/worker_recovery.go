@@ -265,7 +265,7 @@ func (sp *Super) recoverStartingCandidate(rawCtx context.Context, snap recoveryS
 	}
 	if match.agent != nil {
 		if sid := workerAgentSession(*match.agent); sid != "" && cur.Session == "" {
-			cur.setSession(sid)
+			sp.setWorkerSessionLocked(cur, sid)
 		}
 	}
 	sp.clearLaunchingReceiptLocked(target.name)

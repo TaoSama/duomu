@@ -2138,6 +2138,11 @@ func (s *Server) collectSearchBlockedKeys() map[string]bool {
 					blocked[k] = true
 				}
 			}
+			for k := range s.sup.st.pendingExcludedSessions {
+				if k != "" {
+					blocked[k] = true
+				}
+			}
 			for _, w := range s.sup.st.Workers {
 				if w == nil || !s.sup.workerContentSearchExcludedLocked(w) {
 					continue

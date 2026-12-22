@@ -269,6 +269,9 @@ func (sp *Super) organizeTopics(ctx context.Context, req topicOrganizeRequest) (
 	for name := range plan.workers {
 		if w := sp.st.Workers[name]; w != nil {
 			w.Topic = req.To
+			if workerInherentlySearchExcluded(w) {
+				sp.publishExcludedSessionKeysLocked(workerSearchSessionKeys(w))
+			}
 		}
 	}
 	for _, timer := range sp.st.Timers {

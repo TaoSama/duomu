@@ -373,7 +373,6 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		slices.ContainsFunc(subscribeThreads, isExternalOrDraftThread) ||
 		(resume != "" && sp.sessionSearchExcludedLocked(m.ID, kind, resume)) {
 		w.SearchExcluded = true
-		sp.recordExcludedSessionKeysLocked(workerSearchSessionKeys(w))
 	}
 	where := ""
 	if !m.Local {
