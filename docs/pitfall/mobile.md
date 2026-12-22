@@ -14,6 +14,7 @@
 - 「键盘是否打开」只能在 iOS 上判断（`innerHeight - visualViewport.height > 120`，排除双指缩放），结果写成 `<html class="kb-open">`，用来去掉被键盘挡住的底部安全区留白。
 - 手机横屏输入时用 `:has(textarea:focus)` 收起标题栏，不要用高度媒体查询：iOS 键盘不改变视口高度。顶部派出的 Agent 条带不再随输入聚焦或短屏自动隐藏，改为由主对话右上角菜单里的双端独立开关控制。
 - 输入框低于 16px 时 iOS 聚焦会放大页面。全局规则用了 `:where()`，任何自带 `font` 简写的输入框（登录、记忆编辑）都会把它盖掉，要在 `(pointer: coarse)` 里单独补上。
+- 触屏输入时直接点发送按钮，若交给原生 `click`，输入框 `blur` 会先触发键盘收起与视口高度恢复（`--vh` / `interactive-widget=resizes-content`），把底部发送栏往下推走并吞掉首击 `click`；收件箱 `focusout` 也会在 `relatedTarget === null` 时触发重绘。统一由 `web/app-mobile-send-tap.js` 在 `pointerup` 完成首击发送、提交中 IME 先 `blur()` 落词再发，并显式 `blur()` 收键盘同时拦住随后的 `touchend` / `mousedown` / `click` 避免双发或穿透点到消息区；收件箱 `lockDock` 在 `mobileSendTapActive()` 期间暂停轮询重绘。回归用 `COLLIE_TEST_PLAYWRIGHT=/path/to/playwright node --test scripts/test/mobile-send-first-tap-browser.test.mjs`。
 
 ## 停在底部
 
