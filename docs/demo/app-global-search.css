@@ -54,16 +54,11 @@ dialog.sheet.global-search {
   scroll-padding: 6px;
 }
 .global-search .ss-list { overflow: visible; padding: 0; }
-.search-group-h {
+.global-search .ss-list .group-label {
   padding: 10px 10px 4px;
-  font-size: var(--fs-group);
-  font-weight: var(--fw-group);
-  text-transform: var(--tt-group);
-  letter-spacing: var(--ls-caps);
-  color: var(--t-group);
   user-select: none;
 }
-.search-group-h:first-child { padding-top: 4px; }
+.global-search .ss-list .group-label:first-child { padding-top: 4px; }
 .global-search :is(.ss-item, .ts-hit) {
   min-width: 0;
   min-height: var(--btn-h);

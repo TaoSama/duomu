@@ -65,7 +65,8 @@ duomuApp.register(function* (shared) {
     }
 
     const browse = !q;
-    const params = new URLSearchParams({ q, limit: String(browse ? recentChatLimit : 30), workers: "1" });
+    const textQ = parsed.status ? parsed.textQuery : q;
+    const params = new URLSearchParams({ q: textQ, limit: String(browse ? recentChatLimit : 30), workers: "1" });
     if (browse) params.set("browse", "1");
     if (parsed.status) params.set("task_q", parsed.textQuery);
     if (!browse && cursor) params.set("cursor", cursor);
@@ -81,20 +82,23 @@ duomuApp.register(function* (shared) {
       .map((task) => ({ ...task, key: "task:" + task.href }));
     if (browse) {
       const activeTasks = allTasks
-        .filter((task) => !task.history_id && task.bucket !== "ended")
+        .filter((task) => !task.history_id)
+        .sort((a, b) => (a.bucket === "ended") - (b.bucket === "ended") || (+new Date(b.at) || 0) - (+new Date(a.at) || 0))
         .slice(0, recentActiveTaskLimit)
         .map((task) => ({ ...task, group: "search.groupActiveTasks" }));
       const messages = (data?.results || [])
         .slice(0, recentChatLimit)
         .map((msg) => ({ ...msg, key: "chat:" + msg.id, group: "search.groupRecentChat" }));
       const archivedTasks = allTasks
-        .filter((task) => task.history_id || task.bucket === "ended")
+        .filter((task) => !!task.history_id)
         .slice(0, recentArchivedTaskLimit)
         .map((task) => ({ ...task, group: "search.groupArchivedTasks" }));
       const hits = [...activeTasks, ...messages, ...archivedTasks];
       return { hits, total: hits.length, cursor: "", hasMore: false, error };
     }
-    const bookmarkHits = bookmarks.map((bookmark) => ({ bookmark, key: "bookmark:" + bookmark.id }));
+    const bookmarkHits = parsed.status
+      ? []
+      : bookmarks.map((bookmark) => ({ bookmark, key: "bookmark:" + bookmark.id }));
     const messages = (data?.results || []).map((msg) => ({ ...msg, key: "chat:" + msg.id }));
     return {
       hits: [...bookmarkHits, ...allTasks, ...messages],
@@ -107,6 +111,7 @@ duomuApp.register(function* (shared) {
   function renderMainSearchHits(hits, q) {
     const bmParsed = shared.parseBookmarkSearchQuery(q);
     const parsed = taskQuery.parse(q);
+    const textQ = parsed.status ? parsed.textQuery : q;
     const taskKindLabel = globalThis.DuomuI18n?.t("search.kindTask") ?? "任务";
     const chatKindLabel = globalThis.DuomuI18n?.t("search.kindChat") ?? "会话";
     const taskBadge = `<span class="pill plain">${(0, shared.ico)("list-checks")}<span>${(0, shared.esc)(taskKindLabel)}</span></span>`;
@@ -116,7 +121,7 @@ duomuApp.register(function* (shared) {
       let heading = "";
       if (h.group && h.group !== prevGroup) {
         prevGroup = h.group;
-        heading = `<div class="search-group-h" role="presentation">${(0, shared.esc)(globalThis.DuomuI18n?.t(h.group) ?? h.group)}</div>`;
+        heading = shared.searchGroupLabelHTML(h.group);
       }
       if (h.bookmark && shared.bookmarkSearchItemHTML) {
         return heading + shared.bookmarkSearchItemHTML(h.bookmark, bmParsed.cleanQ, `ss-opt-${i}`, highlightSnippet);
@@ -131,7 +136,7 @@ duomuApp.register(function* (shared) {
       const at = +new Date(h.at) || 0;
       return heading + `<button type="button" class="ss-item is-chat" id="ss-opt-${i}" role="option" aria-selected="false" data-hit-id="${(0, shared.esc)(h.id)}">
         <div class="ss-top"><span class="ss-lead">${chatBadge}<span class="ss-who ${h.role === "user" ? "user" : "collie"}">${who}</span></span><span class="ss-when"${at ? ` title="${(0, shared.esc)((0, shared.fullTime)(at))}"` : ""}>${(0, shared.esc)(at ? (0, shared.sepTime)(at) : "")}</span></div>
-        <div class="ss-snip">${highlightSnippet(h.snippet, q)}</div>
+        <div class="ss-snip">${highlightSnippet(h.snippet, textQ)}</div>
       </button>`;
     }).join("");
   }

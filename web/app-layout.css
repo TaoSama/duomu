@@ -70,7 +70,7 @@
 
 .side-scroll { flex: 1; overflow: auto; padding: 0 8px 16px; border-top: var(--bw) solid var(--line); margin-top: 4px; }
 .group { margin-top: 14px; }
-.group h2, .group > :is(summary, .group-label) {
+.group h2, .group > summary, .group-label {
   font-size: var(--fs-group); font-weight: var(--fw-group); text-transform: var(--tt-group); letter-spacing: calc(var(--ls-caps) * 2);
   color: var(--t-group); margin: 0; padding: 0 var(--row-px) 6px; list-style: none;
 }

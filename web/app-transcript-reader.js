@@ -124,7 +124,9 @@ duomuApp.register(function* (shared) {
     const hasHits = readerState.hits.length > 0 && readerState.hitIdx >= 0;
     trStep.hidden = !hasHits;
     if (hasHits) {
-      trStepPos.textContent = `${readerState.hitIdx + 1} / ${readerState.hits.length}`;
+      const hasQuery = !!String(readerState.query || "").trim();
+      trStepPos.textContent = hasQuery ? `${readerState.hitIdx + 1} / ${readerState.hits.length}` : "";
+      trStepPos.hidden = !hasQuery;
       trPrev.disabled = readerState.hitIdx <= 0;
       trNext.disabled = readerState.hitIdx >= readerState.hits.length - 1;
     }
