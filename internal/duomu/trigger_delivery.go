@@ -97,6 +97,18 @@ func (sp *Super) beginDeliveryWithTailLocked(target, pane string, list []*Trigge
 			worker = &next
 		}
 	}
+	coalesceGroup := ""
+	if target == routerName && isCoalescedWatchList(list) {
+		for _, t := range list {
+			if t.WatchDeliveryGroup != "" {
+				coalesceGroup = t.WatchDeliveryGroup
+				break
+			}
+		}
+		if coalesceGroup == "" {
+			coalesceGroup = "wg_" + list[len(list)-1].ID
+		}
+	}
 	// Router→worker retries journal their attempt before checkBeforeRetry.
 	// Preserve that evidence check's original hold deadline until it settles or
 	// schedules a new retry; all other submissions start a fresh retry round.
@@ -117,6 +129,9 @@ func (sp *Super) beginDeliveryWithTailLocked(target, pane string, list []*Trigge
 		}
 		if t.FirstDeliveryAttemptAt.IsZero() {
 			t.FirstDeliveryAttemptAt = attempt.At
+		}
+		if coalesceGroup != "" && t.WatchDeliveryGroup == "" {
+			t.WatchDeliveryGroup = coalesceGroup
 		}
 		if t.Deliveries == nil {
 			t.Deliveries = map[string]deliveryAttempt{}
@@ -400,6 +415,7 @@ func (sp *Super) updateDeliveryStateWithRowsLocked(list []*Trigger, notice *Entr
 		t.RetryCount, t.RetryAt, t.RetryHoldUntil = updated[i].RetryCount, updated[i].RetryAt, updated[i].RetryHoldUntil
 		t.HoldForHuman = updated[i].HoldForHuman
 		t.LarkMediaRefs, t.LarkMediaUnavailable = updated[i].LarkMediaRefs, updated[i].LarkMediaUnavailable
+		t.WatchDeliveryGroup = updated[i].WatchDeliveryGroup
 	}
 	if progress != nil {
 		progress.publish(sp)

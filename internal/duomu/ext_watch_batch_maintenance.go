@@ -3,6 +3,7 @@ package duomu
 import (
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/TaoSama/duomu/internal/extproto"
@@ -87,8 +88,11 @@ func pruneTerminalWatchBatches(db *sql.DB, cutoffMs int64) error {
 		watchBatchStatusCollecting, cutoffMs); err != nil {
 		return err
 	}
-	_, err := db.Exec(`DELETE FROM ext_watch_batches WHERE status<>? AND updated_at<?`,
-		watchBatchStatusCollecting, cutoffMs)
+	if _, err := db.Exec(`DELETE FROM ext_watch_batches WHERE status<>? AND updated_at<?`,
+		watchBatchStatusCollecting, cutoffMs); err != nil {
+		return err
+	}
+	_, err := db.Exec(`DELETE FROM ext_self_replies WHERE at<?`, cutoffMs)
 	return err
 }
 
@@ -144,26 +148,92 @@ func (sp *Super) watchBatchRepliedLocked(q singleRowQuerier, batchID string) err
 	return nil
 }
 
-// watchReplyBatchLocked returns the merged batch a send answers, if any. It
-// may read SQLite, so call it before opening the send's transaction.
+// watchDeliveryGroupRepliedLocked enforces one reply (draft or direct send)
+// across all member triggers of a coalesced Router watch delivery turn.
+func (sp *Super) watchDeliveryGroupRepliedLocked(q singleRowQuerier, groupID string) error {
+	if groupID == "" {
+		return nil
+	}
+	memberIDs := map[string]bool{}
+	memberBatches := map[string]bool{}
+	for _, t := range sp.st.Triggers {
+		if t != nil && t.WatchDeliveryGroup == groupID {
+			memberIDs[t.ID] = true
+			if t.WatchBatchID != "" {
+				memberBatches[t.WatchBatchID] = true
+			}
+		}
+	}
+	for _, e := range sp.st.Entries {
+		if e.InboxReminder == nil {
+			continue
+		}
+		if e.InboxReminder.WatchDeliveryGroup == groupID ||
+			(e.InboxReminder.WatchBatchID != "" && memberBatches[e.InboxReminder.WatchBatchID]) {
+			return errWatchBatchReplied
+		}
+	}
+	if q == nil {
+		return nil
+	}
+	var sent int
+	if err := q.QueryRow(`SELECT COUNT(*) FROM ext_outbox
+		WHERE COALESCE(json_extract(data, '$.watch_delivery_group'), '') = ?
+		  AND state NOT IN (?, ?)`,
+		groupID, extproto.DeliveryFailed, extproto.DeliveryExpired).Scan(&sent); err != nil {
+		return err
+	}
+	if sent > 0 {
+		return errWatchBatchReplied
+	}
+	if len(memberIDs) > 0 {
+		ids := make([]any, 0, len(memberIDs)+2)
+		for id := range memberIDs {
+			ids = append(ids, id)
+		}
+		ids = append(ids, extproto.DeliveryFailed, extproto.DeliveryExpired)
+		if err := q.QueryRow(`SELECT COUNT(*) FROM ext_outbox
+			WHERE data->>'trigger' IN (?`+strings.Repeat(",?", len(memberIDs)-1)+`)
+			  AND state NOT IN (?, ?)`, ids...).Scan(&sent); err != nil {
+			return err
+		}
+		if sent > 0 {
+			return errWatchBatchReplied
+		}
+	}
+	return nil
+}
+
+// watchReplyBatchLocked returns the merged batch or coalesced watch trigger a
+// send answers, if any. It may read SQLite, so call it before opening the
+// send's transaction.
 func (sp *Super) watchReplyBatchLocked(o *OutboxItem) (*Trigger, error) {
 	if o.Trigger == "" {
 		return nil, nil
 	}
 	t, err := sp.deliveryTriggerLocked(o.Trigger)
-	if err != nil || t == nil || t.WatchBatchID == "" {
+	if err != nil || t == nil || (t.WatchBatchID == "" && t.WatchDeliveryGroup == "") {
 		return nil, err
 	}
 	return t, nil
 }
 
-// checkWatchReplyTx enforces the batch, approval and quota limits in the
-// transaction that persists the send, so concurrent replies cannot both pass.
-// A quota refusal is written to the hit ledger in the same transaction; the
-// caller commits it without the send.
+// checkWatchReplyTx enforces the batch, coalesced delivery group, approval and
+// quota limits in the transaction that persists the send, so concurrent replies
+// cannot both pass. A quota refusal is written to the hit ledger in the same
+// transaction; the caller commits it without the send.
 func (sp *Super) checkWatchReplyTx(tx *sql.Tx, o *OutboxItem, batch *Trigger) error {
-	if batch != nil {
+	if batch != nil && batch.WatchBatchID != "" {
 		if err := sp.watchBatchRepliedLocked(tx, batch.WatchBatchID); err != nil {
+			return err
+		}
+	}
+	groupID := o.WatchDeliveryGroup
+	if groupID == "" && batch != nil {
+		groupID = batch.WatchDeliveryGroup
+	}
+	if groupID != "" && o.WatchReplyKind != watchReplyKindApproved {
+		if err := sp.watchDeliveryGroupRepliedLocked(tx, groupID); err != nil {
 			return err
 		}
 	}

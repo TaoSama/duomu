@@ -135,7 +135,16 @@ func (sp *Super) deliveryPromptWithTail(target, bin string, list []*Trigger, lar
 	} else {
 		fmt.Fprintf(&b, "[collie] %d new events (batched)\n", len(list))
 	}
-	coalescedWatch := len(list) > 1 && sameWatchDeliveryGroup(list[0], list[1])
+	coalescedWatch := isCoalescedWatchList(list)
+	anchorID := ""
+	var memberIDs []string
+	if coalescedWatch {
+		anchorID = list[len(list)-1].ID
+		memberIDs = make([]string, len(list))
+		for i, m := range list {
+			memberIDs[i] = m.ID
+		}
+	}
 	for i, t := range list {
 		fmt.Fprintf(&b, "\n#%s · ", t.ID)
 		if lark.mode != "" {
@@ -172,8 +181,10 @@ func (sp *Super) deliveryPromptWithTail(target, bin string, list []*Trigger, lar
 		}
 		text := t.Text
 		if lark.mode != "" {
-			if !coalescedWatch || i == 0 {
+			if !coalescedWatch {
 				lark.writePrompt(&b, t, target, bin)
+			} else if i == 0 {
+				lark.writePromptForAnchor(&b, list[len(list)-1], anchorID, memberIDs, target, bin)
 			}
 			text = larkPromptData(text)
 		}
@@ -205,11 +216,14 @@ func (sp *Super) deliveryPromptWithTail(target, bin string, list []*Trigger, lar
 		}
 	}
 	if coalescedWatch {
-		lastID := list[len(list)-1].ID
-		fmt.Fprintf(&b, "\n以上 %d 条事件来自同一会话与同一规则，请合并为一条回复或草稿（使用最新事件 `--re %s`）。\n", len(list), lastID)
+		fmt.Fprintf(&b, "\n以上 %d 条事件来自同一会话与同一规则，请合并为一条回复或草稿，并统一使用 `--re %s`（本轮共享一次回复上限，不得逐条分别回复）。\n", len(list), anchorID)
 	}
 	if target == routerName {
-		fmt.Fprintf(&b, "\n%s Follow each event’s return instructions. In ordinary Duomu chat, use `%s reply` only for an answer, verified result or decision the human needs. Usually ≤%d characters.", routerReplyGuidance, bin, words)
+		if coalescedWatch {
+			fmt.Fprintf(&b, "\n%s Reply once for this coalesced watch turn using the single `--re %s` command above. In ordinary Duomu chat, use `%s reply` only for an answer, verified result or decision the human needs. Usually ≤%d characters.", routerReplyGuidance, anchorID, bin, words)
+		} else {
+			fmt.Fprintf(&b, "\n%s Follow each event’s return instructions. In ordinary Duomu chat, use `%s reply` only for an answer, verified result or decision the human needs. Usually ≤%d characters.", routerReplyGuidance, bin, words)
+		}
 	}
 
 	return b.String()
@@ -244,7 +258,11 @@ func writeDeliveryText(b *strings.Builder, t *Trigger, target, bin, text string)
 	}
 	runes := []rune(strings.TrimSpace(text))
 	if len(runes) > limit {
-		text = string(runes[:limit]) + fmt.Sprintf(" … [spilled; run `%s show %s`]", bin, t.ID)
+		if t.Source == watchSource && footer == "" {
+			text = formatCompactWatchDeliveryText(t, bin, text, limit)
+		} else {
+			text = string(runes[:limit]) + fmt.Sprintf(" … [spilled; run `%s show %s`]", bin, t.ID)
+		}
 	} else {
 		text = string(runes)
 	}
@@ -515,6 +533,9 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 		text = sp.deliveryPromptWithTail(target, sp.promptBin(machine), list, lark, fresh, words, nonce, tail)
 		if lark.mode == "" && machine != "" && hasNonLarkExtTrigger(list) {
 			text = sp.s.localizeUploadsFrom(ctx, "", machine, text)
+		}
+		if !sp.recheckWatchDeliveryBeforePrompt(target, list) {
+			return
 		}
 	}
 	if workerRetry {

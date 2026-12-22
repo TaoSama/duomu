@@ -497,6 +497,12 @@ func (sp *Super) replyWithAutoPick(thread, text, reID string, options []string, 
 			return nil, "", err
 		}
 	}
+	if reminder != nil && reminder.WatchDeliveryGroup != "" {
+		if err := sp.watchDeliveryGroupRepliedLocked(sp.db, reminder.WatchDeliveryGroup); err != nil {
+			sp.mu.Unlock()
+			return nil, "", err
+		}
+	}
 	if err := sp.checkDraftSelfRepliedLocked(reID, reminder); err != nil {
 		sp.mu.Unlock()
 		return nil, "", err

@@ -68,6 +68,9 @@ type Trigger struct {
 	WatchOriginThread   string              `json:"watch_origin_thread,omitempty"`
 	WatchOriginChatKind string              `json:"watch_origin_chat_kind,omitempty"`
 	WatchOriginMsgID    string              `json:"watch_origin_msg_id,omitempty"`
+	WatchOriginRootID   string              `json:"watch_origin_root_id,omitempty"`
+	WatchOriginTopic    string              `json:"watch_origin_topic,omitempty"`
+	WatchOriginAt       time.Time           `json:"watch_origin_at,omitzero"`
 	WatchOriginSender   string              `json:"watch_origin_sender,omitempty"`
 	DraftRequest      *draftRequestAnchor `json:"draft_request,omitempty"`
 	// LarkRequestTrigger is the original request copied onto a worker report.
@@ -94,6 +97,9 @@ type Trigger struct {
 	// merged wake. WatchMsgKey remains the latest/default reply anchor.
 	WatchBatchID   string             `json:"watch_batch_id,omitempty"`
 	WatchBatchMsgs []WatchBatchMsgRef `json:"watch_batch_msgs,omitempty"`
+	// WatchDeliveryGroup identifies one coalesced Router watch delivery turn
+	// whose member triggers share a single one-reply-per-turn boundary.
+	WatchDeliveryGroup string `json:"watch_delivery_group,omitempty"`
 	// PendingWorking records an owed extension "working" hint that has not been
 	// sent yet. It is durable so a held wake released after a restart still sends
 	// the hint once the connector is ready; the single flusher clears it only when
@@ -106,6 +112,8 @@ type Trigger struct {
 type WatchBatchMsgRef struct {
 	MsgKey     string    `json:"msg_key"`
 	MsgID      string    `json:"msg_id,omitempty"`
+	RootID     string    `json:"root_id,omitempty"`
+	Topic      string    `json:"topic,omitempty"`
 	Sender     string    `json:"sender,omitempty"`
 	SenderName string    `json:"sender_name,omitempty"`
 	Thread     string    `json:"thread,omitempty"`
@@ -143,6 +151,9 @@ func (t *Trigger) watchLatestMsgAt() time.Time {
 	}
 	if !latest.IsZero() {
 		return latest
+	}
+	if !t.WatchOriginAt.IsZero() {
+		return t.WatchOriginAt
 	}
 	return t.At
 }

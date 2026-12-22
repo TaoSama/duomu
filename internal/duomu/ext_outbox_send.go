@@ -219,12 +219,35 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 	changed, saveErr := h.store.putOutIfChanged(o, outPending)
 	if saveErr == nil && changed && o.State == extproto.DeliverySent {
 		persistedSent = true
-		// The reply passed the current authorization check and reached the
-		// chat; only now may its feedback side effect enter chat:main.
-		h.deliverOutboxFeedback(o)
-		h.recordWatchReplySentIfNeeded(o)
+		h.onOutboxSent(o)
 	}
 	return true
+}
+
+// onOutboxSent runs post-settlement side effects once an outbox item actually
+// transitions into DeliverySent (covering immediate send, retry, and async
+// delivery receipts).
+func (h *extHost) onOutboxSent(o *OutboxItem) {
+	// The reply passed the current authorization check and reached the
+	// chat; only now may its feedback side effect enter chat:main.
+	h.deliverOutboxFeedback(o)
+	h.recordWatchReplySentIfNeeded(o)
+	h.recordManualInboxSentIfNeeded(o)
+}
+
+func (h *extHost) recordManualInboxSentIfNeeded(o *OutboxItem) {
+	if o == nil || !o.ManualHuman || o.WatchRuleID != "" || h.sp == nil {
+		return
+	}
+	c, ok := h.store.conv(o.Conv)
+	if !ok {
+		return
+	}
+	boundaryAt := o.At
+	if boundaryAt.IsZero() {
+		boundaryAt = o.DoneAt
+	}
+	h.sp.cancelStaleWatchesForInboxSend(c, o.ReplyTo, o.ReplyMode, boundaryAt)
 }
 
 func (h *extHost) recordWatchReplyFailedIfNeeded(o *OutboxItem) {
