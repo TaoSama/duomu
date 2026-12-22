@@ -573,6 +573,7 @@ duomuApp.register(function* (shared) {
     const isWorkerHistory = (h) => h && (h.owned || shared.sup.workers.some((w) =>
       w.ended && w.session && w.session === h.session && (w.machine || "") === (h.machine || "")));
     el._historyWorker = isWorkerHistory(historyEntry(hid));
+    el._extStatus = "";
     const mine = () => shared.view === "ext" && extCur === "h:" + hid;
     const stillOpening = () => mine() && el._earlier === opening;
     el._msgs = null;

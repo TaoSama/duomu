@@ -12,6 +12,7 @@ duomuApp.register(function* (shared) {
     if (id.startsWith("h:")) return (0, shared.openHist)(id.slice(2), restore);
     const el = (0, shared.$)("#x-thread");
     el._historyWorker = false;
+    el._extStatus = "";
     const opening = (0, shared.resetEarlier)(el, (c) => `/api/external/${encodeURIComponent(id)}/earlier?before=${c}`);
     el._msgs = null;
     el._sourceUpdated = "";
@@ -42,7 +43,7 @@ duomuApp.register(function* (shared) {
         if (!active()) return;
         if (sourceUpdated) el._sourceUpdated = sourceUpdated;
         (0, shared.drawThread)((0, shared.withSending)("x:" + id, msgs), el, globalThis.DuomuI18n?.t("ext.noMessages") ?? "这个会话还没有消息。");
-        (0, shared.extWorking)();
+        (0, shared.extWorking)(false, { redraw: false });
         if (typeof shared.revealExternalResultInThread === "function") (0, shared.revealExternalResultInThread)(id, el);
       };
       el._redraw = () => show((0, shared.threadMsgs)(el));

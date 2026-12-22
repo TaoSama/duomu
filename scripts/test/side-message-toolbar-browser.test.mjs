@@ -190,8 +190,18 @@ for (const scenario of scenarios) {
     await page.locator(thread).getByText("核对分页和筛选条件是否都已覆盖。", { exact: true }).waitFor();
     await page.evaluate(() => document.fonts.ready);
     const rows = page.locator(`${thread} > .ext-msg-wrap`);
+    const allRows = await rows.all();
+    assert.equal(allRows.length, 5);
+    const actionableRows = [];
+    const intermediateRows = [];
+    for (const row of allRows) {
+      if (await row.locator(":scope > .msg-acts").count()) actionableRows.push(row);
+      else intermediateRows.push(row);
+    }
+    assert.equal(intermediateRows.length, 1, "interleaved assistant commentary before tool call must omit .msg-acts");
+    assert.match(await intermediateRows[0].locator(":scope > .msg").textContent(), /补齐最后一页的回归用例/);
     const results = [];
-    for (const row of await rows.all()) results.push(await measure(page, row, touch));
+    for (const row of actionableRows) results.push(await measure(page, row, touch));
 
     // A tap on a nearby summary must still operate the tool disclosure.
     const neighbor = page.locator(`${thread} :is(.msg a[href], .tools summary, .ask-card [data-act="ask-reply"])`);
@@ -228,7 +238,7 @@ for (const scenario of scenarios) {
     assert.ok(neighborHits.length >= 4 && neighborHits.every(Boolean), JSON.stringify(neighborHits));
     assert.equal(railHits.length, width > 760 ? 2 : 0);
     assert.ok(railHits.every(Boolean), JSON.stringify(railHits));
-    assert.equal(results.length, 5);
+    assert.equal(results.length, 4);
     for (const { paths, controls, outside, nextGap } of results) {
       assert.equal(outside, 0, "the toolbar and all its controls fit inside the message row");
       assert.ok(nextGap === null || nextGap >= 0, `toolbar overlaps its next row by ${-nextGap}px`);
@@ -242,6 +252,14 @@ for (const scenario of scenarios) {
         assert.ok(control.click && control.edgeHits.inside.every(Boolean), JSON.stringify(control));
         assert.ok(control.edgeHits.outside.every(hit => !hit), JSON.stringify(control));
       }
+    }
+    if (touch) {
+      const quoteStyle = await actionableRows[1].locator(".re-to-main").evaluate((node) => {
+        const st = getComputedStyle(node);
+        return { border: st.borderTopWidth, borderStyle: st.borderTopStyle, bg: st.backgroundColor };
+      });
+      assert.equal(quoteStyle.border, "0px", JSON.stringify(quoteStyle));
+      assert.equal(quoteStyle.bg, "rgba(0, 0, 0, 0)", JSON.stringify(quoteStyle));
     }
 
     const tool = page.locator(`${thread} .tools details.tool`).first();

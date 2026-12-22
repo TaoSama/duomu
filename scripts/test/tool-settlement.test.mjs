@@ -80,7 +80,7 @@ test("a finished turn keeps its final reply and end-of-turn card visible", () =>
       { kind: "assistant", text: "Review complete." },
       { kind: "ask", name, text: "Continue?", input: "Next steps", options: ["Continue"], turn_ms: 420000 },
     ]);
-    assert.match(html, /class="turn-body"><div class="msg assistant" data-id="nm:\d+">Checking\.<\/div><div class="tools">/);
+    assert.match(html, /class="turn-body"><div class="msg assistant">Checking\.<\/div><div class="tools">/);
     assert.match(html, /<\/details><div class="msg assistant session-markdown" data-id="nm:\d+">Review complete\.<\/div><div class="(?:ask-card open|recap-note)">/, name);
   }
 });

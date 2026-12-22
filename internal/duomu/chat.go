@@ -38,6 +38,7 @@ type Message struct {
 	// steps before it can fold away once the turn is done.
 	TurnMS      int64          `json:"turn_ms,omitempty"`
 	TurnDone    bool           `json:"turn_done,omitempty"`
+	Phase       string         `json:"phase,omitempty"` // codex message phase (e.g. "commentary", "final_answer")
 	ToolFiles   []*TurnFile    `json:"tool_files,omitempty"`
 	ToolFailure string         `json:"tool_failure,omitempty"`
 	ToolAt      int64          `json:"tool_at,omitempty"`
@@ -496,6 +497,7 @@ func (t *transcript) codexLine(line []byte) bool {
 		Payload struct {
 			Type       string          `json:"type"`
 			Role       string          `json:"role"`
+			Phase      string          `json:"phase"`
 			Content    json.RawMessage `json:"content"`
 			Name       string          `json:"name"`
 			Arguments  json.RawMessage `json:"arguments"`
@@ -546,7 +548,11 @@ func (t *transcript) codexLine(line []byte) bool {
 		if e.Metadata.CompactionOutput {
 			kind = "compaction"
 		}
-		t.add(&Message{Kind: kind, Text: strings.Join(parts, "\n\n"), LoggedAt: timestampMillis(e.Timestamp), compact: e.Metadata.CompactionOutput})
+		phase := ""
+		if kind == "assistant" {
+			phase = p.Phase
+		}
+		t.add(&Message{Kind: kind, Text: strings.Join(parts, "\n\n"), Phase: phase, LoggedAt: timestampMillis(e.Timestamp), compact: e.Metadata.CompactionOutput})
 		return true
 	case "function_call", "custom_tool_call", "local_shell_call":
 		args := p.Arguments
