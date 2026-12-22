@@ -547,7 +547,7 @@
       const tone = it.tone || "analysis";
       const title = escAttr(label(id));
       const showLab = isDockLike && !!it.show_label;
-      const tipAttr = isDockLike && !showLab ? ` data-prompt-tip="${title}"` : ` title="${title}"`;
+      const tipAttr = !showLab ? ` data-tip="${title}" data-prompt-tip="${title}"` : "";
       const labHtml = showLab ? `<span class="pb-btn-lab">${title}</span>` : "";
       const dragAttr = canDrag ? ` draggable="true" data-prompt-dock="${escAttr(it.mounts?.dock || dockSlot)}"` : "";
       return `<button type="button"${showLab ? ' class="has-label"' : ""} data-prompt-button="${escAttr(id)}" data-prompt-tone="${escAttr(tone)}"${surfaceAttr}${dragAttr} aria-label="${title}"${tipAttr}>${window.duomuIcons?.svg(icon) || ""}${labHtml}</button>`;

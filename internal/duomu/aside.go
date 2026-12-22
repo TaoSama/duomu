@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
 // Side chat about a selected passage: one question to the Router's model CLI.
@@ -235,11 +237,17 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 		if e != "" || (bin == "agy" && !agyTakesEffort(m)) {
 			run.Effort = ""
 		}
-	} else if bin == "codex" && run.Model == "" {
-		// The isolated process skips the user config, so carry its default model.
+	} else if bin == "codex" {
+		// The isolated process skips the user config, so carry its default model
+		// and any custom model_provider definition needed to reach the API.
 		file := filepath.Join(cmp.Or(os.Getenv("CODEX_HOME"), codexRoot(s.home)), "config.toml")
-		run.Model = codexConfigModel(file, readCodexConfig(file).value("", "profile"))
-		model = run.Model
+		if run.Model == "" {
+			run.Model = codexConfigModel(file, readCodexConfig(file).value("", "profile"))
+			model = run.Model
+		}
+		keep = append(keep, codexConfigProviderArgs(file)...)
+	} else if bin == "claude" {
+		maps.Copy(aliasEnv, claudeSettingsSafeEnv(s.home))
 	}
 	_, pinnedEffort := launchFlags(bin, keep)
 	_, variantEffort := agySplit(model)
@@ -408,4 +416,83 @@ func claudeAsideReply(out []byte) (string, error) {
 		return res.Result, nil
 	}
 	return "", fmt.Errorf("claude gave no result")
+}
+
+// codexConfigProviderArgs extracts custom model_provider settings from Codex's
+// config.toml so isolated `codex exec --ignore-user-config` invocations still
+// reach custom endpoints without inheriting tools, MCP servers, or hooks.
+func codexConfigProviderArgs(file string) []string {
+	raw, err := os.ReadFile(file)
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	var cfg map[string]any
+	if toml.Unmarshal(raw, &cfg) != nil {
+		return nil
+	}
+	provider, _ := cfg["model_provider"].(string)
+	provider = strings.TrimSpace(provider)
+	if provider == "" || provider == "openai" {
+		return nil
+	}
+	var args []string
+	args = append(args, "-c", fmt.Sprintf("model_provider=%q", provider))
+	if cat, ok := cfg["model_catalog_json"].(string); ok && strings.TrimSpace(cat) != "" {
+		args = append(args, "-c", fmt.Sprintf("model_catalog_json=%q", strings.TrimSpace(cat)))
+	}
+	if providers, ok := cfg["model_providers"].(map[string]any); ok {
+		if pdef, ok := providers[provider].(map[string]any); ok {
+			for _, k := range slices.Sorted(maps.Keys(pdef)) {
+				switch v := pdef[k].(type) {
+				case string:
+					args = append(args, "-c", fmt.Sprintf("model_providers.%s.%s=%q", provider, k, v))
+				case bool:
+					args = append(args, "-c", fmt.Sprintf("model_providers.%s.%s=%t", provider, k, v))
+				case int64:
+					args = append(args, "-c", fmt.Sprintf("model_providers.%s.%s=%d", provider, k, v))
+				case float64:
+					args = append(args, "-c", fmt.Sprintf("model_providers.%s.%s=%g", provider, k, v))
+				}
+			}
+		}
+	}
+	return args
+}
+
+// claudeSettingsSafeEnv reads only API/model transport environment variables
+// from ~/.claude/settings.json when launching Claude without a Duomu alias and
+// with `--setting-sources ""`, keeping hooks, tools, and MCP servers disabled.
+func claudeSettingsSafeEnv(home string) map[string]string {
+	raw, err := os.ReadFile(filepath.Join(claudeRoot(home), "settings.json"))
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	var doc struct {
+		Env map[string]string `json:"env"`
+	}
+	if json.Unmarshal(raw, &doc) != nil || len(doc.Env) == 0 {
+		return nil
+	}
+	allowed := map[string]bool{
+		"ANTHROPIC_BASE_URL":             true,
+		"ANTHROPIC_AUTH_TOKEN":           true,
+		"ANTHROPIC_API_KEY":              true,
+		"ANTHROPIC_MODEL":                true,
+		"ANTHROPIC_SMALL_FAST_MODEL":     true,
+		"ANTHROPIC_DEFAULT_HAIKU_MODEL":  true,
+		"ANTHROPIC_DEFAULT_SONNET_MODEL": true,
+		"ANTHROPIC_DEFAULT_OPUS_MODEL":   true,
+		"API_TIMEOUT_MS":                 true,
+	}
+	out := map[string]string{}
+	for k, v := range doc.Env {
+		if !allowed[k] || strings.TrimSpace(v) == "" {
+			continue
+		}
+		if _, exists := os.LookupEnv(k); exists {
+			continue
+		}
+		out[k] = v
+	}
+	return out
 }

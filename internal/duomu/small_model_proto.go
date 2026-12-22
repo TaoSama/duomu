@@ -434,6 +434,7 @@ func (sm *smallModelHost) callProtocolStream(ctx context.Context, call smallMode
 	var dataLines []string
 	var completed bool
 	var streamErr error
+	var streamState smallModelStreamState
 
 	dispatch := func() error {
 		if len(dataLines) == 0 {
@@ -449,18 +450,15 @@ func (sm *smallModelHost) callProtocolStream(ctx context.Context, call smallMode
 		}
 		if data == "[DONE]" {
 			if proto == smallModelProtoOpenAIChat {
+				if err := streamState.finishError(proto); err != nil {
+					streamErr = err
+					return streamErr
+				}
 				completed = true
 			}
 			return nil
 		}
-		delta, done, perr := parseSmallModelStreamEvent(proto, evName, []byte(data))
-		if perr != nil {
-			streamErr = &smallModelCallError{
-				message: scrubSmallModelSecrets(perr.Error(), apiKey, proxyURL),
-				failure: smallModelCallInvalidReply,
-			}
-			return streamErr
-		}
+		delta, done, perr := parseSmallModelStreamEvent(proto, evName, []byte(data), &streamState)
 		if delta != "" {
 			full.WriteString(delta)
 			if onDelta != nil {
@@ -468,6 +466,20 @@ func (sm *smallModelHost) callProtocolStream(ctx context.Context, call smallMode
 					return werr
 				}
 			}
+		}
+		if perr != nil {
+			cause := error(nil)
+			msg := perr.Error()
+			if errors.Is(perr, errSmallModelTruncated) {
+				cause = errSmallModelTruncated
+				msg = strings.TrimPrefix(msg, errSmallModelTruncated.Error()+": ")
+			}
+			streamErr = &smallModelCallError{
+				message: scrubSmallModelSecrets(msg, apiKey, proxyURL),
+				failure: smallModelCallInvalidReply,
+				cause:   cause,
+			}
+			return streamErr
 		}
 		if done {
 			completed = true
@@ -509,6 +521,9 @@ func (sm *smallModelHost) callProtocolStream(ctx context.Context, call smallMode
 		return full.String(), streamErr
 	}
 	if !completed {
+		if err := streamState.finishError(proto); err != nil {
+			return full.String(), err
+		}
 		return full.String(), &smallModelCallError{message: "流式响应未收到结束信号（已中断）", failure: smallModelCallInvalidReply}
 	}
 	text := strings.TrimSpace(full.String())
@@ -518,7 +533,50 @@ func (sm *smallModelHost) callProtocolStream(ctx context.Context, call smallMode
 	return text, nil
 }
 
-func parseSmallModelStreamEvent(proto, eventName string, raw []byte) (delta string, done bool, err error) {
+var errSmallModelTruncated = errors.New("model_response_truncated")
+
+type smallModelStreamState struct {
+	finishReason string
+	stopReason   string
+}
+
+func smallModelTruncationErr(reason string) error {
+	switch reason {
+	case "length", "max_tokens", "max_output_tokens", "model_context_window_exceeded":
+		return fmt.Errorf("%w: 生成未完成（达到长度上限被截断），请重试或缩短输入后继续", errSmallModelTruncated)
+	case "content_filter", "refusal":
+		return fmt.Errorf("%w: 生成未完成（内容触发安全策略被截断）", errSmallModelTruncated)
+	default:
+		return fmt.Errorf("%w: 生成未完成（模型异常中止：%s）", errSmallModelTruncated, reason)
+	}
+}
+
+func (st *smallModelStreamState) finishError(proto string) error {
+	switch proto {
+	case smallModelProtoOpenAIChat:
+		if st.finishReason != "" && st.finishReason != "stop" {
+			return &smallModelCallError{
+				message: strings.TrimPrefix(smallModelTruncationErr(st.finishReason).Error(), errSmallModelTruncated.Error()+": "),
+				failure: smallModelCallInvalidReply,
+				cause:   errSmallModelTruncated,
+			}
+		}
+	case smallModelProtoAnthropicMessages:
+		if st.stopReason != "" && st.stopReason != "end_turn" && st.stopReason != "stop_sequence" {
+			return &smallModelCallError{
+				message: strings.TrimPrefix(smallModelTruncationErr(st.stopReason).Error(), errSmallModelTruncated.Error()+": "),
+				failure: smallModelCallInvalidReply,
+				cause:   errSmallModelTruncated,
+			}
+		}
+	}
+	return nil
+}
+
+func parseSmallModelStreamEvent(proto, eventName string, raw []byte, state *smallModelStreamState) (delta string, done bool, err error) {
+	if state == nil {
+		state = &smallModelStreamState{}
+	}
 	switch proto {
 	case smallModelProtoOpenAIChat:
 		var ev struct {
@@ -540,8 +598,15 @@ func parseSmallModelStreamEvent(proto, eventName string, raw []byte) (delta stri
 		}
 		if len(ev.Choices) > 0 {
 			ch := ev.Choices[0]
-			isDone := ch.FinishReason != ""
-			return ch.Delta.Content, isDone, nil
+			reason := strings.TrimSpace(ch.FinishReason)
+			if reason != "" {
+				state.finishReason = reason
+				if reason == "stop" {
+					return ch.Delta.Content, true, nil
+				}
+				return ch.Delta.Content, false, smallModelTruncationErr(reason)
+			}
+			return ch.Delta.Content, false, nil
 		}
 	case smallModelProtoOpenAIResponses:
 		var ev struct {
@@ -568,18 +633,24 @@ func parseSmallModelStreamEvent(proto, eventName string, raw []byte) (delta stri
 		case "response.output_text.delta":
 			return ev.Delta, false, nil
 		case "response.completed":
+			if ev.Response != nil {
+				if ev.Response.IncompleteDetails != nil && strings.TrimSpace(ev.Response.IncompleteDetails.Reason) != "" {
+					return "", false, smallModelTruncationErr(strings.TrimSpace(ev.Response.IncompleteDetails.Reason))
+				}
+				if ev.Response.Status != "" && ev.Response.Status != "completed" {
+					return "", false, smallModelTruncationErr(ev.Response.Status)
+				}
+			}
 			return "", true, nil
 		case "response.incomplete":
 			reason := ""
 			if ev.Response != nil && ev.Response.IncompleteDetails != nil {
-				reason = ev.Response.IncompleteDetails.Reason
+				reason = strings.TrimSpace(ev.Response.IncompleteDetails.Reason)
 			}
-			return "", false, fmt.Errorf("模型流式响应不完整%s", func() string {
-				if reason != "" {
-					return "：" + reason
-				}
-				return ""
-			}())
+			if reason == "" {
+				reason = "incomplete"
+			}
+			return "", false, smallModelTruncationErr(reason)
 		case "response.failed", "error":
 			msg := ""
 			if ev.Error != nil {
@@ -594,8 +665,9 @@ func parseSmallModelStreamEvent(proto, eventName string, raw []byte) (delta stri
 		var ev struct {
 			Type  string `json:"type"`
 			Delta struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
+				Type       string `json:"type"`
+				Text       string `json:"text"`
+				StopReason string `json:"stop_reason"`
 			} `json:"delta"`
 			Error *struct {
 				Message string `json:"message"`
@@ -610,7 +682,14 @@ func parseSmallModelStreamEvent(proto, eventName string, raw []byte) (delta stri
 			if ev.Delta.Type == "text_delta" {
 				return ev.Delta.Text, false, nil
 			}
+		case "message_delta":
+			if reason := strings.TrimSpace(ev.Delta.StopReason); reason != "" {
+				state.stopReason = reason
+			}
 		case "message_stop":
+			if state.stopReason != "" && state.stopReason != "end_turn" && state.stopReason != "stop_sequence" {
+				return "", false, smallModelTruncationErr(state.stopReason)
+			}
 			return "", true, nil
 		case "error":
 			msg := ""
