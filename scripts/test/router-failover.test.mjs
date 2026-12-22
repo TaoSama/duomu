@@ -91,6 +91,17 @@ test("router failover renders progress, steady backup, ready and exhausted actio
   assert.equal(display("primary_ready", { ready_dismissed_at: new Date().toISOString() }).tone, "neutral");
   assert.equal(display("exhausted").tone, "danger");
   assert.match(display("exhausted").actions.join(""), /data-fallback-settings-link/);
+
+  // Primary without isolated quota probe replaces probe actions with direct skip-probe restore.
+  const activeSkip = display("active", { primary_probe_unsupported: true }).actions.join("");
+  assert.doesNotMatch(activeSkip, /data-fallback-action="probe-primary"/);
+  assert.match(activeSkip, /data-fallback-action="restore"[^>]*>fallback\.skipProbeRestore</);
+  const readySkip = display("primary_ready", { primary_probe_unsupported: true, ready_dismissed_at: "0001-01-01T00:00:00Z" }).actions.join("");
+  assert.match(readySkip, /data-fallback-action="restore"[^>]*>fallback\.skipProbeRestore</);
+  assert.match(readySkip, /data-fallback-action="dismiss"/);
+  const exhaustedSkip = display("exhausted", { primary_probe_unsupported: true }).actions.join("");
+  assert.doesNotMatch(exhaustedSkip, /data-fallback-action="probe-primary"/);
+  assert.match(exhaustedSkip, /data-fallback-action="restore"[^>]*>fallback\.skipProbeRestore</);
 });
 
 test("only the current recovery card offers actions and the chosen option persists in history", () => {
@@ -136,6 +147,130 @@ test("an exhausted primary probe requests restore only after explicit confirmati
     await events.click({ target: { closest: (selector) => selector === "[data-fallback-action]" ? button : null } });
     assert.deepEqual(calls, expected);
   }
+});
+
+test("unsupported primary probe prompts to skip probe and restore directly without error toast", async () => {
+  for (const [phase, confirm, expectedCalls, expectedToasts] of [
+    ["active", true, ["probe-primary", "confirm", "restore"], [["fallback.restoreRequested", ""]]],
+    ["active", false, ["probe-primary", "confirm"], []],
+    ["exhausted", true, ["probe-primary", "confirm", "restore"], [["fallback.restoreRequested", ""]]],
+  ]) {
+    const calls = [];
+    const toasts = [];
+    const fallback = { phase, switch_gen: 4 };
+    const { events } = fixture({
+      sup: { router: { fallback } }, busy() {},
+      toast: (msg, tone) => toasts.push([msg, tone || ""]),
+      api: async (path) => {
+        calls.push(path.split("/").at(-1));
+        return { status: "unsupported" };
+      },
+      ask: async (opts) => {
+        calls.push("confirm");
+        assert.equal(opts.title, "fallback.skipProbeRestoreAsk");
+        assert.equal(opts.ok, "fallback.skipProbeRestore");
+        return confirm;
+      },
+    });
+    const button = { dataset: { fallbackAction: "probe-primary" } };
+    await events.click({ target: { closest: (selector) => selector === "[data-fallback-action]" ? button : null } });
+    assert.deepEqual(calls, expectedCalls);
+    assert.deepEqual(toasts, expectedToasts);
+  }
+
+  // Direct restore button when backend skips probe also shows positive toast.
+  const directToasts = [];
+  const { events } = fixture({
+    sup: { router: { fallback: { phase: "active", switch_gen: 4, primary_probe_unsupported: true } } }, busy() {},
+    toast: (msg, tone) => directToasts.push([msg, tone || ""]),
+    api: async () => ({ status: "unsupported", handover: true }),
+    ask: async () => { throw new Error("direct restore should not re-prompt"); },
+  });
+  const restoreBtn = { dataset: { fallbackAction: "restore" } };
+  await events.click({ target: { closest: (selector) => selector === "[data-fallback-action]" ? restoreBtn : null } });
+  assert.deepEqual(directToasts, [["fallback.restoreRequested", ""]]);
+});
+
+test("settings check renders unsupported slot as plain pill and swaps cooldown action to skip-probe restore", async () => {
+  const statusEl = { innerHTML: "", _html: "" };
+  const cooldownEl = { hidden: true, dataset: {}, innerHTML: "", _html: "" };
+  const row = {
+    dataset: { slotId: "fb_1", initial: JSON.stringify({ id: "fb_1", kind: "antigravity", alias: "", machine: "", enabled: true }) },
+    isConnected: true,
+    classList: { toggle() {} },
+    querySelector(sel) {
+      if (sel === '[data-slot-field="enabled"]') return { checked: true, setAttribute() {} };
+      if (sel === '[data-slot-field="kind"]') return { value: "antigravity", setAttribute() {}, selectedOptions: [{ textContent: "Antigravity" }] };
+      if (sel === '[data-slot-field="alias"]') return { value: "", setAttribute() {}, selectedOptions: [{ textContent: "-" }] };
+      if (sel === '[data-slot-field="machine"]') return { value: "", setAttribute() {}, selectedOptions: [{ textContent: "hub" }] };
+      if (sel === '[data-slot-field="retry"]') return { value: "0", setAttribute() {}, selectedOptions: [{ textContent: "0" }] };
+      if (sel === "[data-slot-status]") return statusEl;
+      if (sel.startsWith('[data-slot-action="')) return { disabled: false, setAttribute() {} };
+      if (sel === ".fb-idx span") return { textContent: "#1" };
+      return null;
+    },
+  };
+  let clickHandler = null;
+  const section = {
+    addEventListener(type, fn) { if (type === "click") clickHandler = fn; },
+    querySelector(sel) {
+      if (sel === ".fb-chain") return { addEventListener() {}, querySelectorAll: () => [row] };
+      if (sel === ".fb-empty") return { hidden: true };
+      if (sel === ".fb-list-head") return { hidden: false };
+      if (sel === '[data-slot-action="add"]') return { disabled: false };
+      if (sel === "[data-fallback-cooldown]") return cooldownEl;
+      return null;
+    },
+    querySelectorAll: (sel) => sel === ".fb-row" ? [row] : [],
+  };
+  const form = {
+    isConnected: true,
+    reportValidity: () => true,
+    router_kind: { value: "antigravity" },
+    router_alias: { value: "" },
+    router_machine: { value: "" },
+    failover_enabled: { checked: true },
+    failover_primary_mode: { value: "single", addEventListener() {} },
+    failover_primary_retry: { value: "0", dataset: {} },
+    addEventListener() {},
+    querySelector(sel) {
+      if (sel === "#router-failover-settings") return section;
+      if (sel === "[data-fallback-primary-hint]") return { hidden: true };
+      return null;
+    },
+  };
+  const toasts = [];
+  const fallback = {
+    phase: "active",
+    current_slot_id: "other",
+    primary_probe_unsupported: true,
+    primary_cooldown_end: new Date(Date.now() + 3600000).toISOString(),
+  };
+  const { exports } = fixture({
+    AGENT_KINDS: [["claude", "Claude"], ["codex", "Codex"], ["agy", "Antigravity"]],
+    aliasKind: (k) => k === "agy" ? "antigravity" : k,
+    aliasOpts: () => `<option value="">-</option>`,
+    aliasesOn: async () => [],
+    aliasesOfKind: () => [],
+    keptAlias: () => "",
+    sup: { router: { fallback } },
+    $: (sel) => sel === "#router-failover-settings" ? section : null,
+    busy() {},
+    syncPick() {},
+    toast: (msg, tone) => toasts.push([msg, tone || ""]),
+    api: async () => ({
+      primary: { status: "unsupported" },
+      chain: [{ id: "fb_1", status: "unsupported" }],
+    }),
+  });
+  exports.bindRouterFailoverSettings(form, () => ({ router_kind: "antigravity" }));
+  assert.match(cooldownEl.innerHTML, /data-fallback-action="restore"[^>]*>fallback\.skipProbeRestore</);
+  assert.doesNotMatch(cooldownEl.innerHTML, /data-fallback-action="probe-primary"/);
+
+  const checkBtn = { dataset: { slotAction: "check" }, disabled: false, getAttribute: () => null };
+  await clickHandler({ target: { closest: (s) => s === "[data-slot-action]" ? checkBtn : null } });
+  assert.match(statusEl.innerHTML, /class="pill plain"[^>]*>fallback\.skipProbe</);
+  assert.deepEqual(toasts, [["fallback.primarySkipProbe", ""]]);
 });
 
 test("failover settings controls use enhanced pickers without data-native and keep agent glyphs", () => {

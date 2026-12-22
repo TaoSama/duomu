@@ -543,6 +543,7 @@
       current_slot_number: failoverChain.findIndex((slot) => slot.id === currentBackup.id) + 1,
       same_alias_attempts: 1, same_alias_total_rotations: 3, same_alias_max: -1,
       same_alias_banner_dismiss: failoverDismissed, ready_dismissed_at: failoverDismissed ? ago(0) : "",
+      primary_probe_unsupported: failoverQuery.get("failoverProbe") === "unsupported",
       primary_cooldown_end: failoverPhase === "primary_ready" ? ago(60) : primaryReset,
       recovery_entry_id: failoverPhase === "exhausted" ? quotaEntry.id : "", recent_recovery_at: soonestReset,
       first_spare: { id: failoverChain[0].id, number: 1 },
@@ -1727,19 +1728,24 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if (p.startsWith("/api/super/router/fallback/") && method === "POST") {
       const action = p.split("/").at(-1);
       const pool = body.settings?.router_alias === failoverPrimary.alias;
-      const healthy = failoverQuery.get("failoverProbe") === "healthy" || !failoverDemo;
-      const result = healthy ? { status: "healthy" } : { status: "limited", cooldown_end: primaryReset };
+      const probeMode = failoverQuery.get("failoverProbe");
+      const unsupported = probeMode === "unsupported";
+      const healthy = probeMode === "healthy" || (!failoverDemo && !unsupported);
+      const result = unsupported ? { status: "unsupported" }
+        : healthy ? { status: "healthy" } : { status: "limited", cooldown_end: primaryReset };
       switch (action) {
         case "probe":
           return json({
             primary: { ...result, suggest_pool: pool },
-            chain: (body.settings?.router_failover?.chain || []).filter((slot) => slot.enabled).map((slot) => ({ id: slot.id, status: "healthy" })),
+            chain: (body.settings?.router_failover?.chain || []).filter((slot) => slot.enabled).map((slot) => ({
+              id: slot.id, status: unsupported && slot.kind === "antigravity" ? "unsupported" : "healthy",
+            })),
           });
         case "probe-primary":
           return json(result);
         case "restore":
-          if (healthy) { failoverPhase = "normal"; failoverGeneration++; pushAll(); }
-          return json({ ...result, handover: healthy });
+          if (healthy || unsupported) { failoverPhase = "normal"; failoverGeneration++; pushAll(); }
+          return json({ ...result, handover: healthy || unsupported });
         case "dismiss":
           failoverDismissed = true;
           pushAll();

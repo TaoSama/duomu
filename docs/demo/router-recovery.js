@@ -67,6 +67,7 @@
     if (!phase || (phase === "same_alias_active" && fallback.same_alias_banner_dismiss)) return null;
     const button = (...args) => actionButton(esc, ...args);
     const probe = (style) => button("probe-primary", t("probe"), style);
+    const skipProbe = !!fallback.primary_probe_unsupported;
     const at = recoveryDate(fallback.primary_cooldown_end);
     if (phase === "rotating_same_alias" || phase === "same_alias_active") {
       const rotating = phase === "rotating_same_alias";
@@ -85,19 +86,19 @@
     if (phase === "primary_ready" && !recoveryDate(fallback.ready_dismissed_at)) {
       const primary = targetName(fallback.primary, labels);
       return { tone: "ready", dot: "online", text: primary ? t("ready", { primary }) : t("readyNoTarget"),
-        actions: [button("restore", t("probeRestore"), "primary"), button("dismiss", t("continue"))] };
+        actions: [button("restore", t(skipProbe ? "skipProbeRestore" : "probeRestore"), "primary"), button("dismiss", t("continue"))] };
     }
     if (phase === "active" || phase === "primary_ready") {
       const backup = backupName(fallback, labels);
       const cooling = phase === "active" && at;
       return { tone: cooling ? "active" : "neutral", dot: cooling ? "quota-cooling" : "idle",
         text: cooling ? t("active", { backup, at }) : t("activeNoDate", { backup }),
-        actions: [probe(), button("restore", t("restore"), "primary")] };
+        actions: skipProbe ? [button("restore", t("skipProbeRestore"), "primary")] : [probe(), button("restore", t("restore"), "primary")] };
     }
     if (phase === "exhausted") {
       const recoveryAt = recoveryDate(fallback.recent_recovery_at);
       return { tone: "danger", dot: "error", text: recoveryAt ? t("exhaustedUntil", { at: recoveryAt }) : t("exhausted"),
-        actions: [`<button type="button" class="btn small danger" data-router-settings data-fallback-settings-link>${esc(t("settings"))}</button>`, probe("primary")] };
+        actions: [`<button type="button" class="btn small danger" data-router-settings data-fallback-settings-link>${esc(t("settings"))}</button>`, skipProbe ? button("restore", t("skipProbeRestore"), "primary") : probe("primary")] };
     }
     return null;
   }
