@@ -238,11 +238,11 @@ duomuApp.register(function* (shared) {
           <button type="button" class="${st.scope === "public" ? "on" : ""}" data-kb-scope="public">${esc(t("kb.scopePublic", "仅公开索引"))}</button>
         </div></div>`
         : `<div class="inbox-filter-rail kb-filter-rail" data-inbox-filters="kb">
-          <button type="button" class="inbox-filter-arrow" data-inbox-filter-arrow="-1" aria-label="${esc(t("common.prev", "向左"))}" aria-disabled="true">${ico("chevron-left")}</button>
+          <button type="button" class="inbox-filter-arrow" data-inbox-filter-arrow="-1" aria-label="${esc(t("common.prev", "向左"))}" data-tip="${esc(t("common.prev", "向左"))}" aria-disabled="true">${ico("chevron-left")}</button>
           <div class="inbox-chips" role="tablist" aria-label="${esc(t("kb.kindAll", "全部"))}">
             ${chips.map(([k, label, icon, count]) => `<button type="button" class="inbox-chip${st.kindFilter === k ? " on" : ""}" data-kb-kind="${k}" data-inbox-sub="${k}"${st.kindFilter === k ? ' aria-current="true"' : ""}>${icon ? ico(icon) : ""}<span>${esc(label)}</span>${count !== null && count !== undefined ? `<span class="inbox-nav-n">${count}</span>` : ""}</button>`).join("")}
           </div>
-          <button type="button" class="inbox-filter-arrow" data-inbox-filter-arrow="1" aria-label="${esc(t("common.next", "向右"))}" aria-disabled="true">${ico("chevron-right")}</button>
+          <button type="button" class="inbox-filter-arrow" data-inbox-filter-arrow="1" aria-label="${esc(t("common.next", "向右"))}" data-tip="${esc(t("common.next", "向右"))}" aria-disabled="true">${ico("chevron-right")}</button>
         </div>`}
     </div>`;
   }

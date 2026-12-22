@@ -51,9 +51,10 @@
   function docAIHeader(state) {
     const ai = state.detail.doc?.ai;
     if (!ai?.available) return "";
+    const cfgLabel = escDoc(tx("inbox.chatSettings", "会话设置"));
     return `<div class="conv-ai-pill" title="${escDoc(tx("doc.aiHandleDoc", "处理这个文档"))}">
       <span class="conv-ai-lab">AI</span>${docAISwitch("", escDoc(tx("doc.aiAutoAria", "自动回评文档评论")), ai.enabled, state.busy)}
-    </div><button type="button" class="icon-btn conv-cfg-btn${state.settingsOpen ? " on" : ""}" aria-expanded="${!!state.settingsOpen}" aria-label="${escDoc(tx("inbox.chatSettings", "会话设置"))}" title="${escDoc(tx("inbox.chatSettingsTitle", "会话处理设置"))}" data-doc-action="ai-panel">${window.duomuIcons.svg("sliders-horizontal")}</button>`;
+    </div><button type="button" class="icon-btn conv-cfg-btn${state.settingsOpen ? " on" : ""}" aria-expanded="${!!state.settingsOpen}" aria-label="${cfgLabel}" data-tip="${cfgLabel}" data-doc-action="ai-panel">${window.duomuIcons.svg("sliders-horizontal")}</button>`;
   }
 
   function docAISettings(state) {

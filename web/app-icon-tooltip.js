@@ -31,7 +31,7 @@
   }
 
   function tipText(el) {
-    if (!el || el.disabled || el.getAttribute?.("aria-busy") === "true" || el.classList?.contains?.("done")) return "";
+    if (!el || el.disabled || el.getAttribute?.("aria-disabled") === "true" || el.getAttribute?.("aria-busy") === "true" || el.classList?.contains?.("done")) return "";
     if (el.hasAttribute?.("data-tip-icon-only")) {
       const hasVisibleText = Array.from(el.querySelectorAll?.("span") || [])
         .some((span) => span.textContent?.trim() && span.getClientRects?.().length > 0);
@@ -47,8 +47,25 @@
   let activeAnchor = null;
   let activeSource = "";
   let dismissedAnchor = null;
+  let dismissedAtPoint = null;
+  let lastMousePoint = null;
   let lastPointerTouch = false;
   let observer = null;
+
+  function pointOf(ev) {
+    if (typeof ev?.clientX !== "number" || typeof ev?.clientY !== "number") return null;
+    return { x: ev.clientX, y: ev.clientY };
+  }
+
+  function samePoint(ev, pt) {
+    if (!pt || typeof ev?.clientX !== "number" || typeof ev?.clientY !== "number") return false;
+    return Math.hypot(ev.clientX - pt.x, ev.clientY - pt.y) <= 2;
+  }
+
+  function clearDismissed() {
+    dismissedAnchor = null;
+    dismissedAtPoint = null;
+  }
 
   function ensureTip() {
     if (tipEl && tipEl.isConnected) return tipEl;
@@ -112,7 +129,7 @@
     });
     observer.observe(anchor, {
       attributes: true,
-      attributeFilter: ["data-tip", "aria-label", "disabled", "aria-busy", "class"],
+      attributeFilter: ["data-tip", "aria-label", "disabled", "aria-disabled", "aria-busy", "class"],
     });
   }
 
@@ -137,38 +154,74 @@
     document.addEventListener("pointerover", (ev) => {
       if (ev.pointerType && ev.pointerType !== "mouse") return;
       lastPointerTouch = false;
+      const pt = pointOf(ev);
+      if (pt) lastMousePoint = pt;
       const anchor = ev.target?.closest?.("[data-tip]");
-      if (!anchor) return;
+      if (!anchor) {
+        if (dismissedAnchor && (!dismissedAnchor.isConnected ? !samePoint(ev, dismissedAtPoint) : !dismissedAnchor.contains?.(ev.target))) {
+          clearDismissed();
+        }
+        return;
+      }
       if (anchor === dismissedAnchor) return;
+      if (dismissedAnchor && !dismissedAnchor.isConnected && dismissedAtPoint && samePoint(ev, dismissedAtPoint)) {
+        dismissedAnchor = anchor;
+        return;
+      }
       const from = ev.relatedTarget?.closest?.("[data-tip]");
       if (anchor === activeAnchor && activeSource === "hover") {
         positionFor(anchor);
         return;
       }
       if (from === anchor) return;
-      dismissedAnchor = null;
+      clearDismissed();
       show(anchor, "hover");
     });
+
+    document.addEventListener("pointermove", (ev) => {
+      if (ev.pointerType && ev.pointerType !== "mouse") return;
+      const pt = pointOf(ev);
+      if (pt) lastMousePoint = pt;
+      if (!dismissedAnchor) return;
+      if (dismissedAnchor.isConnected) {
+        if (dismissedAnchor.contains?.(ev.target)) {
+          if (pt) dismissedAtPoint = pt;
+        } else {
+          clearDismissed();
+        }
+      } else if (dismissedAtPoint && !samePoint(ev, dismissedAtPoint)) {
+        clearDismissed();
+      }
+    }, { passive: true });
 
     document.addEventListener("pointerout", (ev) => {
       const left = ev.target?.closest?.("[data-tip]");
       const related = ev.relatedTarget;
-      if (left && left === dismissedAnchor && (!related || !left.contains(related))) {
-        dismissedAnchor = null;
+      if (left && left === dismissedAnchor && (!related || !left.contains?.(related))) {
+        const detachedSameSpot = !left.isConnected && dismissedAtPoint && (!related || samePoint(ev, dismissedAtPoint));
+        if (!detachedSameSpot) clearDismissed();
       }
       if (!activeAnchor || activeSource !== "hover") return;
-      if (related && activeAnchor.contains(related)) return;
+      if (related && activeAnchor.contains?.(related)) return;
       if (left === activeAnchor || !activeAnchor.isConnected) hide();
     });
 
     document.addEventListener("pointerdown", (ev) => {
       lastPointerTouch = ev.pointerType === "touch";
-      dismissedAnchor = activeAnchor || ev.target?.closest?.("[data-tip]") || dismissedAnchor;
+      const target = activeAnchor || ev.target?.closest?.("[data-tip]");
+      if (target) {
+        dismissedAnchor = target;
+        dismissedAtPoint = !lastPointerTouch ? (pointOf(ev) || lastMousePoint) : null;
+      }
       if (activeAnchor) hide();
     }, true);
 
     document.addEventListener("click", (ev) => {
-      dismissedAnchor = activeAnchor || ev.target?.closest?.("[data-tip]") || dismissedAnchor;
+      const target = activeAnchor || ev.target?.closest?.("[data-tip]");
+      if (target) {
+        dismissedAnchor = target;
+        if (ev.detail > 0) dismissedAtPoint = pointOf(ev) || dismissedAtPoint || lastMousePoint;
+      }
       if (activeAnchor) hide();
     }, true);
 
@@ -179,33 +232,40 @@
       let focusVisible = false;
       try { focusVisible = anchor.matches(":focus-visible"); } catch {}
       if (!focusVisible) return;
-      dismissedAnchor = null;
+      clearDismissed();
       show(anchor, "focus");
     });
 
     document.addEventListener("focusout", (ev) => {
       const left = ev.target?.closest?.("[data-tip]");
-      if (left && left === dismissedAnchor && (!ev.relatedTarget || !left.contains(ev.relatedTarget))) {
-        dismissedAnchor = null;
+      if (left && left === dismissedAnchor && !dismissedAtPoint && (!ev.relatedTarget || !left.contains?.(ev.relatedTarget))) {
+        clearDismissed();
       }
       if (!activeAnchor || activeSource !== "focus") return;
-      if (ev.relatedTarget && activeAnchor.contains(ev.relatedTarget)) return;
+      if (ev.relatedTarget && activeAnchor.contains?.(ev.relatedTarget)) return;
       hide();
     });
 
     document.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") {
-        if (activeAnchor) dismissedAnchor = activeAnchor;
+        if (activeAnchor) {
+          dismissedAnchor = activeAnchor;
+          dismissedAtPoint = activeSource === "hover" ? lastMousePoint : null;
+        }
         hide();
       }
       if (ev.key === "Tab") {
         lastPointerTouch = false;
-        dismissedAnchor = null;
+        clearDismissed();
       }
     }, true);
 
-    document.addEventListener("scroll", () => {
-      if (activeAnchor) hide();
+    document.addEventListener("scroll", (ev) => {
+      if (!activeAnchor) return;
+      const scroller = ev.target;
+      if (scroller === document || scroller === document.documentElement || scroller === document.body || scroller?.contains?.(activeAnchor)) {
+        hide();
+      }
     }, { capture: true, passive: true });
 
     document.addEventListener("visibilitychange", () => {

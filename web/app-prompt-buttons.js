@@ -189,8 +189,10 @@ duomuApp.register(function* (shared) {
       preview = { context, quote, question, id, reply: "" };
       heading.textContent = model.label(id);
       const x = dialog.querySelector("[data-preview-action=close]");
-      x.title = tx("关闭", "Close");
-      x.setAttribute("aria-label", x.title);
+      const closeLabel = tx("关闭", "Close");
+      x.dataset.tip = closeLabel;
+      x.removeAttribute("title");
+      x.setAttribute("aria-label", closeLabel);
       dialog.showModal();
       shared.trackOverlay(dialog, null, close);
       await requestPreview(preview);

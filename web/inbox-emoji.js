@@ -51,7 +51,7 @@
     const recent = [...new Set([...(lark.recent_emoji || []), ...keys.keys()])]
       .filter((key) => keys.has(key)).slice(0, 6).map((key) => keys.get(key));
     const group = (title, values) => `<h3>${title}</h3><div class="inline-emoji-grid">${[...values].map(({ label, url }) =>
-      `<button type="button" data-emoji-label="${esc(label)}" aria-label="${esc(label)}" title="${esc(label)}">${icon(label, url)}</button>`).join("")}</div>`;
+      `<button type="button" data-emoji-label="${esc(label)}" aria-label="${esc(label)}" data-tip="${esc(label)}">${icon(label, url)}</button>`).join("")}</div>`;
     return group(tx("lark.recentEmoji", "常用表情"), recent) + group(tx("lark.allEmoji", "全部表情"), items.values());
   }
 

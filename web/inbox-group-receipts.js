@@ -12,15 +12,16 @@
     const icon = unread ? '<span class="lark-receipt-ring" aria-hidden="true"></span>' : ico("circle-check");
     return `<button type="button" class="lark-message-receipt lark-group-receipt${read ? " read" : ""}"
       data-lark-readers style="--receipt-progress:${read / (read + unread)}turn"
-      aria-label="${title(read, unread)}" title="${title(read, unread)}" aria-haspopup="dialog" aria-expanded="false">${icon}</button>`;
+      aria-label="${title(read, unread)}" data-tip="${title(read, unread)}" aria-haspopup="dialog" aria-expanded="false">${icon}</button>`;
   }
 
   function bind({ esc, narrow, action, draw }) {
     const panel = document.createElement("dialog");
     panel.className = "lark-inbox-menu lark-receipt-panel";
     panel.setAttribute("aria-labelledby", "lark-receipt-title");
+    const closeLbl = esc(tx("common.close", "关闭"));
     panel.innerHTML = `<div class="lark-menu-head"><b id="lark-receipt-title"></b>
-      <button type="button" class="icon-btn" aria-label="${esc(tx("common.close", "关闭"))}" data-receipt-close>${ico("x")}</button></div>
+      <button type="button" class="icon-btn" aria-label="${closeLbl}" data-tip="${closeLbl}" data-receipt-close>${ico("x")}</button></div>
       <div class="lark-receipt-content"></div>`;
     const heading = panel.querySelector("b"), content = panel.querySelector(".lark-receipt-content");
     document.body.append(panel);

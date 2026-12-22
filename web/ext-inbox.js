@@ -146,7 +146,10 @@
       return out + esc(s.slice(pos));
     }
 
-    const helpButton = (open) => `<button type="button" class="inbox-help-btn${open ? " on" : ""}" data-inbox-help aria-expanded="${!!open}" title="${esc(tx("inbox.helpTitle", null, "收件箱使用说明"))}">${ico("help-circle")}<span>${esc(tx("inbox.help", null, "说明"))}</span></button>`;
+    const helpButton = (open) => {
+      const tip = esc(tx("inbox.helpTitle", null, "收件箱使用说明"));
+      return `<button type="button" class="inbox-help-btn${open ? " on" : ""}" data-inbox-help aria-expanded="${!!open}" aria-label="${tip}" data-tip="${tip}" data-tip-icon-only>${ico("help-circle")}<span>${esc(tx("inbox.help", null, "说明"))}</span></button>`;
+    };
 
     function channelsHTML(p, r, helpOpen = false, compact = false) {
       const item = (key, lead, label, n, tone, on) => {
@@ -171,7 +174,7 @@
     }
     const inboxChipsHTML = (label, chips) => `<div class="inbox-chips" role="toolbar" aria-label="${esc(label)}">${chips}</div>`;
     function inboxFilterRailHTML(channel, chips) {
-      const arrow = (direction, icon, label) => `<button type="button" class="inbox-filter-arrow" data-inbox-filter-arrow="${direction}" aria-label="${esc(label)}" aria-disabled="true" title="${esc(label)}">${ico(icon)}</button>`;
+      const arrow = (direction, icon, label) => `<button type="button" class="inbox-filter-arrow" data-inbox-filter-arrow="${direction}" aria-label="${esc(label)}" aria-disabled="true" data-tip="${esc(label)}">${ico(icon)}</button>`;
       return `<div class="inbox-filter-rail" data-inbox-filters="${esc(channel)}">${arrow(-1, "chevron-left", tx("inbox.filterScrollLeft", null, "向左滚动筛选"))}${chips}${arrow(1, "chevron-right", tx("inbox.filterScrollRight", null, "向右滚动筛选"))}</div>`;
     }
     function inboxFiltersHTML(p) {

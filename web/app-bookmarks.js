@@ -451,9 +451,11 @@ duomuApp.register(function* (shared) {
       }),
     ].join("");
 
-    const filterRailInnerHTML = `<button type="button" class="inbox-filter-arrow" data-inbox-filter-arrow="-1" aria-label="${esc(L("filterBack", null, "向左滚动筛选"))}" aria-disabled="true">${ico("chevron-left")}</button>
+    const backTip = esc(L("filterBack", null, "向左滚动筛选"));
+    const fwdTip = esc(L("filterForward", null, "向右滚动筛选"));
+    const filterRailInnerHTML = `<button type="button" class="inbox-filter-arrow" data-inbox-filter-arrow="-1" aria-label="${backTip}" data-tip="${backTip}" aria-disabled="true">${ico("chevron-left")}</button>
       <div class="inbox-chips" role="toolbar" aria-label="${esc(L("filterBarAria", null, "书签筛选"))}">${chips}</div>
-      <button type="button" class="inbox-filter-arrow" data-inbox-filter-arrow="1" aria-label="${esc(L("filterForward", null, "向右滚动筛选"))}" aria-disabled="true">${ico("chevron-right")}</button>`;
+      <button type="button" class="inbox-filter-arrow" data-inbox-filter-arrow="1" aria-label="${fwdTip}" data-tip="${fwdTip}" aria-disabled="true">${ico("chevron-right")}</button>`;
     const filterRail = `<div class="inbox-filter-rail" data-inbox-filters="bookmarks">
       ${filterRailInnerHTML}
     </div>`;
