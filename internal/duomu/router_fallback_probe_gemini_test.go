@@ -615,6 +615,275 @@ JSON`, probeLog, probeLog, usageJSON))
 		}
 	})
 
+	t.Run("export var overrides inherited OS env in --settings while prefix assignment does not", func(t *testing.T) {
+		probeLog := filepath.Join(t.TempDir(), "probe-export-var.txt")
+		serverHome := installFakeAgyScript(t, fmt.Sprintf(`
+printf 'AGY_R3_SETTINGS=%%s\n' "$AGY_R3_SETTINGS" > %q
+printf '%%s\n' "$@" >> %q
+cat <<'JSON'
+%s
+JSON`, probeLog, probeLog, usageJSON))
+		dir := t.TempDir()
+		geminiPath := filepath.Join(dir, "gemini.json")
+		partnerPath := filepath.Join(dir, "partner.json")
+		if err := os.WriteFile(geminiPath, []byte(`{"model":"gemini-4-neon-high"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(partnerPath, []byte(`{"model":"claude-opus-5-5"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("AGY_R3_SETTINGS", geminiPath)
+
+		// Verify real /bin/sh behavior first for export vs prefix assignment.
+		spyDir := t.TempDir()
+		spyLog := filepath.Join(t.TempDir(), "spy-export-var.txt")
+		spyAgy := filepath.Join(spyDir, "agy")
+		if err := os.WriteFile(spyAgy, []byte(fmt.Sprintf("#!/bin/sh\nprintf 'AGY_R3_SETTINGS=%%s\\n' \"$AGY_R3_SETTINGS\" > %q\nprintf '%%s\\n' \"$@\" >> %q\n", spyLog, spyLog)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		exportLine := fmt.Sprintf(`export AGY_R3_SETTINGS=%s; agy --settings "$AGY_R3_SETTINGS"`, partnerPath)
+		shCmd := exec.Command("/bin/sh", "-c", exportLine)
+		shCmd.Env = setEnvKV(setEnvKV(os.Environ(), "PATH", spyDir+":"+os.Getenv("PATH")), "AGY_R3_SETTINGS", geminiPath)
+		if out, err := shCmd.CombinedOutput(); err != nil {
+			t.Fatalf("real /bin/sh export check failed: %v\n%s", err, out)
+		}
+		shellObserved, err := os.ReadFile(spyLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantShellExport := fmt.Sprintf("AGY_R3_SETTINGS=%s\n--settings\n%s\n", partnerPath, partnerPath)
+		if string(shellObserved) != wantShellExport {
+			t.Fatalf("real shell export observed %q, want %q", string(shellObserved), wantShellExport)
+		}
+
+		aliasExport, ok := parseLauncher("export-settings", exportLine)
+		if !ok {
+			t.Fatalf("parseLauncher failed for %q", exportLine)
+		}
+		if got := aliasRuns(serverHome, &aliasExport); got != "claude-opus-5-5" {
+			t.Fatalf("aliasRuns(export-settings) = %q, want claude-opus-5-5", got)
+		}
+		srv := &Server{home: serverHome}
+		srv.aliases.put("", aliasReport{Aliases: []LauncherAlias{aliasExport}}, nil)
+		got := srv.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Alias: "export-settings"})
+		if got.Status != probeLimited || got.ResetWindowKind != "partner_weekly" {
+			t.Fatalf("export AGY_R3_SETTINGS: got %+v, want limited partner_weekly", got)
+		}
+		probeObserved, err := os.ReadFile(probeLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantProbeExport := fmt.Sprintf("AGY_R3_SETTINGS=%s\n--settings\n%s\nusage\n--json\n", partnerPath, partnerPath)
+		if string(probeObserved) != wantProbeExport {
+			t.Fatalf("probe export observed %q, want %q", string(probeObserved), wantProbeExport)
+		}
+
+		// Contrast: command-prefix assignment does NOT affect shell expansion of "$AGY_R3_SETTINGS".
+		prefixLine := fmt.Sprintf(`AGY_R3_SETTINGS=%s agy --settings "$AGY_R3_SETTINGS"`, partnerPath)
+		shPrefix := exec.Command("/bin/sh", "-c", prefixLine)
+		shPrefix.Env = setEnvKV(setEnvKV(os.Environ(), "PATH", spyDir+":"+os.Getenv("PATH")), "AGY_R3_SETTINGS", geminiPath)
+		if out, err := shPrefix.CombinedOutput(); err != nil {
+			t.Fatalf("real /bin/sh prefix check failed: %v\n%s", err, out)
+		}
+		shellPrefixObserved, err := os.ReadFile(spyLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantShellPrefix := fmt.Sprintf("AGY_R3_SETTINGS=%s\n--settings\n%s\n", partnerPath, geminiPath)
+		if string(shellPrefixObserved) != wantShellPrefix {
+			t.Fatalf("real shell prefix observed %q, want %q", string(shellPrefixObserved), wantShellPrefix)
+		}
+		aliasPrefix, ok := parseLauncher("prefix-settings", prefixLine)
+		if !ok {
+			t.Fatalf("parseLauncher failed for %q", prefixLine)
+		}
+		srv.aliases.put("", aliasReport{Aliases: []LauncherAlias{aliasPrefix}}, nil)
+		got = srv.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Alias: "prefix-settings"})
+		if got.Status != probeHealthy {
+			t.Fatalf("prefix AGY_R3_SETTINGS: got %+v, want healthy (gemini pool from inherited env)", got)
+		}
+		probePrefixObserved, err := os.ReadFile(probeLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantProbePrefix := fmt.Sprintf("AGY_R3_SETTINGS=%s\n--settings\n%s\nusage\n--json\n", partnerPath, geminiPath)
+		if string(probePrefixObserved) != wantProbePrefix {
+			t.Fatalf("probe prefix observed %q, want %q", string(probePrefixObserved), wantProbePrefix)
+		}
+
+		// Single-quoted '$AGY_R3_SETTINGS' must NOT expand to OS env; fails closed.
+		aliasSingle, ok := parseLauncher("single-quoted", `agy --settings '$AGY_R3_SETTINGS'`)
+		if !ok {
+			t.Fatal("parseLauncher failed for single-quoted")
+		}
+		srv.aliases.put("", aliasReport{Aliases: []LauncherAlias{aliasSingle}}, nil)
+		if got := srv.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Alias: "single-quoted"}); got.Status != probeError {
+			t.Fatalf("single-quoted '$AGY_R3_SETTINGS': got %+v, want error", got)
+		}
+
+		// Standalone non-exported assignment and chained interpolation resolve in shell context.
+		chainedLine := fmt.Sprintf(`export AGY_R3_DIR=%s; export AGY_R3_SETTINGS="$AGY_R3_DIR/partner.json"; agy --settings "$AGY_R3_SETTINGS"`, dir)
+		aliasChained, ok := parseLauncher("chained-export", chainedLine)
+		if !ok {
+			t.Fatal("parseLauncher failed for chained-export")
+		}
+		srv.aliases.put("", aliasReport{Aliases: []LauncherAlias{aliasChained}}, nil)
+		if got := srv.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Alias: "chained-export"}); got.Status != probeLimited || got.ResetWindowKind != "partner_weekly" {
+			t.Fatalf("chained export: got %+v, want limited partner_weekly", got)
+		}
+
+		localAssignLine := fmt.Sprintf(`LOCAL_CFG=%s; agy --settings "$LOCAL_CFG"`, partnerPath)
+		aliasLocal, ok := parseLauncher("local-assign", localAssignLine)
+		if !ok {
+			t.Fatal("parseLauncher failed for local-assign")
+		}
+		srv.aliases.put("", aliasReport{Aliases: []LauncherAlias{aliasLocal}}, nil)
+		if got := srv.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Alias: "local-assign"}); got.Status != probeLimited || got.ResetWindowKind != "partner_weekly" {
+			t.Fatalf("standalone shell assignment: got %+v, want limited partner_weekly", got)
+		}
+
+		// Inline --settings="$AGY_R3_SETTINGS" expands exported variable just like separate-word form.
+		inlineVarLine := fmt.Sprintf(`export AGY_R3_SETTINGS=%s; agy --settings="$AGY_R3_SETTINGS"`, partnerPath)
+		aliasInlineVar, ok := parseLauncher("inline-export-var", inlineVarLine)
+		if !ok {
+			t.Fatal("parseLauncher failed for inline-export-var")
+		}
+		srv.aliases.put("", aliasReport{Aliases: []LauncherAlias{aliasInlineVar}}, nil)
+		if got := srv.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Alias: "inline-export-var"}); got.Status != probeLimited || got.ResetWindowKind != "partner_weekly" {
+			t.Fatalf("inline --settings=\"$AGY_R3_SETTINGS\": got %+v, want limited partner_weekly", got)
+		}
+
+		// unset GOOGLE_GENAI_USE_VERTEXAI clears inherited Vertex env so OAuth probe runs.
+		t.Setenv("GOOGLE_GENAI_USE_VERTEXAI", "true")
+		aliasUnset, ok := parseLauncher("unset-vertex", "unset GOOGLE_GENAI_USE_VERTEXAI; agy")
+		if !ok {
+			t.Fatal("parseLauncher failed for unset-vertex")
+		}
+		if agyEnvUnsupported(&aliasUnset, true) {
+			t.Fatalf("unset GOOGLE_GENAI_USE_VERTEXAI should not be marked unsupported")
+		}
+		srv.aliases.put("", aliasReport{Aliases: []LauncherAlias{aliasUnset}}, nil)
+		if got := srv.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Alias: "unset-vertex"}); got.Status != probeHealthy {
+			t.Fatalf("unset GOOGLE_GENAI_USE_VERTEXAI: got %+v, want healthy", got)
+		}
+	})
+
+	t.Run("preceding cd updates cwd for relative --settings and uncertain preamble fails closed", func(t *testing.T) {
+		probeLog := filepath.Join(t.TempDir(), "probe-cd.txt")
+		serverHome := installFakeAgyScript(t, fmt.Sprintf(`
+printf 'PWD=%%s\n' "$PWD" > %q
+printf '%%s\n' "$@" >> %q
+cat <<'JSON'
+%s
+JSON`, probeLog, probeLog, usageJSON))
+		routerBase := t.TempDir()
+		routerDir := filepath.Join(routerBase, "router")
+		if err := os.MkdirAll(routerDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(routerDir, "profile.json"), []byte(`{"model":"gemini-4-neon-high"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(serverHome, "profile.json"), []byte(`{"model":"claude-opus-5-5"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		subDir := filepath.Join(routerDir, "sub")
+		if err := os.MkdirAll(subDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(subDir, "profile.json"), []byte(`{"model":"claude-opus-5-5"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Verify real /bin/sh resolves relative profile.json inside cd target.
+		spyDir := t.TempDir()
+		spyLog := filepath.Join(t.TempDir(), "spy-cd.txt")
+		spyAgy := filepath.Join(spyDir, "agy")
+		if err := os.WriteFile(spyAgy, []byte(fmt.Sprintf("#!/bin/sh\nprintf 'PWD=%%s\\n' \"$PWD\" > %q\nprintf '%%s\\n' \"$@\" >> %q\n", spyLog, spyLog)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cdLine := fmt.Sprintf("cd %s; agy --settings profile.json", serverHome)
+		shCmd := exec.Command("/bin/sh", "-c", cdLine)
+		shCmd.Dir = routerDir
+		shCmd.Env = setEnvKV(os.Environ(), "PATH", spyDir+":"+os.Getenv("PATH"))
+		if out, err := shCmd.CombinedOutput(); err != nil {
+			t.Fatalf("real /bin/sh cd check failed: %v\n%s", err, out)
+		}
+		shellObserved, err := os.ReadFile(spyLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantShellCD := fmt.Sprintf("PWD=%s\n--settings\nprofile.json\n", serverHome)
+		if string(shellObserved) != wantShellCD {
+			t.Fatalf("real shell cd observed %q, want %q", string(shellObserved), wantShellCD)
+		}
+
+		srv := &Server{home: serverHome, sup: &Super{dir: routerBase}}
+		aliasCD, ok := parseLauncher("cd-abs", cdLine)
+		if !ok {
+			t.Fatalf("parseLauncher failed for %q", cdLine)
+		}
+		if got := aliasRuns(serverHome, &aliasCD); got != "claude-opus-5-5" {
+			t.Fatalf("aliasRuns(cd-abs) = %q, want claude-opus-5-5", got)
+		}
+		srv.aliases.put("", aliasReport{Aliases: []LauncherAlias{aliasCD}}, nil)
+		got := srv.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Alias: "cd-abs"})
+		if got.Status != probeLimited || got.ResetWindowKind != "partner_weekly" {
+			t.Fatalf("cd abs + relative profile.json: got %+v, want limited partner_weekly", got)
+		}
+		probeObserved, err := os.ReadFile(probeLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantProbeCD := fmt.Sprintf("PWD=%s\n--settings\n%s\nusage\n--json\n", serverHome, filepath.Join(serverHome, "profile.json"))
+		if string(probeObserved) != wantProbeCD {
+			t.Fatalf("probe cd observed %q, want %q", string(probeObserved), wantProbeCD)
+		}
+
+		// Relative cd from router cwd and env -C both resolve to partner profile.
+		for _, tc := range []struct {
+			name string
+			line string
+		}{
+			{name: "cd_rel", line: "cd sub && agy --settings profile.json"},
+			{name: "cd_home_tilde", line: "cd ~ && agy --settings profile.json"},
+			{name: "env_chdir", line: fmt.Sprintf("env -C %s agy --settings profile.json", serverHome)},
+		} {
+			al, ok := parseLauncher(tc.name, tc.line)
+			if !ok {
+				t.Fatalf("%s: parseLauncher failed", tc.name)
+			}
+			srv.aliases.put("", aliasReport{Aliases: []LauncherAlias{al}}, nil)
+			if got := srv.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Alias: tc.name}); got.Status != probeLimited || got.ResetWindowKind != "partner_weekly" {
+				t.Fatalf("%s (%q): got %+v, want limited partner_weekly", tc.name, tc.line, got)
+			}
+		}
+
+		// Uncertain preamble commands/operators must fail closed with probeError.
+		for _, tc := range []struct {
+			name string
+			line string
+		}{
+			{name: "source_env", line: "source ./env.sh; agy --settings profile.json"},
+			{name: "dot_env", line: ". ./env.sh; agy"},
+			{name: "eval_env", line: `eval "$(load_profile)"; agy`},
+			{name: "cd_dash", line: "cd -; agy --settings profile.json"},
+			{name: "cd_unknown_var", line: `cd "$AGY_UNKNOWN_DIR"; agy --settings profile.json`},
+			{name: "or_operator", line: fmt.Sprintf("cd %s || cd %s; agy --settings profile.json", serverHome, routerDir)},
+			{name: "unknown_helper", line: "my_setup_fn; agy"},
+		} {
+			al, ok := parseLauncher(tc.name, tc.line)
+			if !ok {
+				t.Fatalf("%s: parseLauncher failed for %q", tc.name, tc.line)
+			}
+			srv.aliases.put("", aliasReport{Aliases: []LauncherAlias{al}}, nil)
+			if got := srv.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Alias: tc.name}); got.Status != probeError {
+				t.Fatalf("%s (%q): got %+v, want error", tc.name, tc.line, got)
+			}
+		}
+	})
+
 	t.Run("unrecognized model pool returns error instead of healthy", func(t *testing.T) {
 		home := installFakeAgyScript(t, fmt.Sprintf("cat <<'JSON'\n%s\nJSON", usageJSON))
 		srv := &Server{home: home}
@@ -631,7 +900,9 @@ func TestRouterFallbackProbeAgyLegacyFallbackToSubUsage(t *testing.T) {
 
 	for _, tc := range []struct {
 		name      string
+		model     string
 		summary   string
+		models    string
 		wantState string
 		wantWin   string
 		wantNot   string
@@ -658,6 +929,51 @@ func TestRouterFallbackProbeAgyLegacyFallbackToSubUsage(t *testing.T) {
 			wantState: probeError,
 		},
 		{
+			name:      "out-of-range summary 5h 80 must not be masked by valid fetchAvailableModels backfill",
+			summary:   fmt.Sprintf(`{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-5h","displayName":"Five Hour","window":"5h","remainingFraction":80,"resetTime":%q},{"bucketId":"gemini-weekly","displayName":"Weekly","window":"weekly","remainingFraction":0.65,"resetTime":%q}]}]}`, now.Add(3*time.Hour).Format(time.RFC3339), now.Add(96*time.Hour).Format(time.RFC3339)),
+			models:    fmt.Sprintf(`{"models":{"gemini-3-flash":{"quotaInfo":{"remainingFraction":0.8,"resetTime":%q}}}}`, now.Add(3*time.Hour).Format(time.RFC3339)),
+			wantState: probeError,
+		},
+		{
+			name:      "negative summary 5h -0.1 must not be masked by valid fetchAvailableModels backfill",
+			summary:   fmt.Sprintf(`{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-5h","displayName":"Five Hour","window":"5h","remainingFraction":-0.1,"resetTime":%q},{"bucketId":"gemini-weekly","displayName":"Weekly","window":"weekly","remainingFraction":0.65,"resetTime":%q}]}]}`, now.Add(3*time.Hour).Format(time.RFC3339), now.Add(96*time.Hour).Format(time.RFC3339)),
+			models:    fmt.Sprintf(`{"models":{"gemini-3-flash":{"quotaInfo":{"remainingFraction":0.8,"resetTime":%q}}}}`, now.Add(3*time.Hour).Format(time.RFC3339)),
+			wantState: probeError,
+		},
+		{
+			name:      "out-of-range fetchAvailableModels fraction 80 invalidates same pool even with valid summary",
+			summary:   fmt.Sprintf(`{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-5h","displayName":"Five Hour","window":"5h","remainingFraction":0.72},{"bucketId":"gemini-weekly","displayName":"Weekly","window":"weekly","remainingFraction":0.65,"resetTime":%q}]}]}`, now.Add(96*time.Hour).Format(time.RFC3339)),
+			models:    fmt.Sprintf(`{"models":{"gemini-3-flash":{"quotaInfo":{"remainingFraction":80,"resetTime":%q}}}}`, now.Add(3*time.Hour).Format(time.RFC3339)),
+			wantState: probeError,
+		},
+		{
+			name:      "out-of-range summary 5h 80 with exhausted weekly still reports limited",
+			summary:   fmt.Sprintf(`{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-5h","displayName":"Five Hour","window":"5h","remainingFraction":80,"resetTime":%q},{"bucketId":"gemini-weekly","displayName":"Weekly","window":"weekly","remainingFraction":0.0,"resetTime":%q}]}]}`, now.Add(3*time.Hour).Format(time.RFC3339), now.Add(3*time.Hour).Format(time.RFC3339)),
+			models:    fmt.Sprintf(`{"models":{"gemini-3-flash":{"quotaInfo":{"remainingFraction":0.8,"resetTime":%q}}}}`, now.Add(3*time.Hour).Format(time.RFC3339)),
+			wantState: probeLimited,
+			wantWin:   "gemini_weekly",
+		},
+		{
+			name:      "legitimate omitted summary 5h backfilled from valid fetchAvailableModels stays healthy",
+			summary:   fmt.Sprintf(`{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-weekly","displayName":"Weekly","window":"weekly","remainingFraction":0.65,"resetTime":%q}]}]}`, now.Add(96*time.Hour).Format(time.RFC3339)),
+			models:    fmt.Sprintf(`{"models":{"gemini-3-flash":{"quotaInfo":{"remainingFraction":0.8,"resetTime":%q}}}}`, now.Add(3*time.Hour).Format(time.RFC3339)),
+			wantState: probeHealthy,
+		},
+		{
+			name:      "out-of-range partner 5h does not block clean gemini pool",
+			model:     "gemini-4-neon-high",
+			summary:   fmt.Sprintf(`{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-5h","window":"5h","remainingFraction":0.72,"resetTime":%q},{"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.65,"resetTime":%q}]},{"displayName":"Claude and GPT models","buckets":[{"bucketId":"3p-5h","window":"5h","remainingFraction":80,"resetTime":%q},{"bucketId":"3p-weekly","window":"weekly","remainingFraction":0.5,"resetTime":%q}]}]}`, now.Add(3*time.Hour).Format(time.RFC3339), now.Add(96*time.Hour).Format(time.RFC3339), now.Add(3*time.Hour).Format(time.RFC3339), now.Add(96*time.Hour).Format(time.RFC3339)),
+			models:    fmt.Sprintf(`{"models":{"claude-opus-5-5":{"quotaInfo":{"remainingFraction":0.8,"resetTime":%q}}}}`, now.Add(3*time.Hour).Format(time.RFC3339)),
+			wantState: probeHealthy,
+		},
+		{
+			name:      "out-of-range partner 5h blocks partner pool even when models backfills",
+			model:     "claude-opus-5-5",
+			summary:   fmt.Sprintf(`{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-5h","window":"5h","remainingFraction":0.72,"resetTime":%q},{"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.65,"resetTime":%q}]},{"displayName":"Claude and GPT models","buckets":[{"bucketId":"3p-5h","window":"5h","remainingFraction":80,"resetTime":%q},{"bucketId":"3p-weekly","window":"weekly","remainingFraction":0.5,"resetTime":%q}]}]}`, now.Add(3*time.Hour).Format(time.RFC3339), now.Add(96*time.Hour).Format(time.RFC3339), now.Add(3*time.Hour).Format(time.RFC3339), now.Add(96*time.Hour).Format(time.RFC3339)),
+			models:    fmt.Sprintf(`{"models":{"claude-opus-5-5":{"quotaInfo":{"remainingFraction":0.8,"resetTime":%q}}}}`, now.Add(3*time.Hour).Format(time.RFC3339)),
+			wantState: probeError,
+		},
+		{
 			name:      "both 200 empty skip does not report invalid credentials or unsupported",
 			summary:   `{"groups":[]}`,
 			wantState: probeError,
@@ -677,6 +993,10 @@ func TestRouterFallbackProbeAgyLegacyFallbackToSubUsage(t *testing.T) {
 			}
 
 			resetAt := now.Add(3 * time.Hour)
+			modelsBody := tc.models
+			if modelsBody == "" {
+				modelsBody = `{"models":{}}`
+			}
 			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.URL.Path {
@@ -685,7 +1005,7 @@ func TestRouterFallbackProbeAgyLegacyFallbackToSubUsage(t *testing.T) {
 				case "/v1internal:retrieveUserQuotaSummary":
 					_, _ = fmt.Fprint(w, tc.summary)
 				case "/v1internal:fetchAvailableModels":
-					_, _ = fmt.Fprint(w, `{"models":{}}`)
+					_, _ = fmt.Fprint(w, modelsBody)
 				default:
 					http.NotFound(w, r)
 				}
@@ -698,7 +1018,11 @@ func TestRouterFallbackProbeAgyLegacyFallbackToSubUsage(t *testing.T) {
 			col.readKeychainMetaFn = nil
 			col.readKeychainSecretFn = nil
 
-			got := srv.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Model: "gemini-4-neon-high"})
+			model := tc.model
+			if model == "" {
+				model = "gemini-4-neon-high"
+			}
+			got := srv.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Model: model})
 			if got.Status != tc.wantState {
 				t.Fatalf("legacy fallback: got %+v, want %s", got, tc.wantState)
 			}

@@ -40,6 +40,49 @@ var (
 	secretQueryRe = regexp.MustCompile(`[?&](key|token|secret|auth)[^=]*=`)
 )
 
+type aliasShellStepKind uint8
+
+const (
+	aliasStepExport aliasShellStepKind = iota + 1
+	aliasStepAssign
+	aliasStepUnset
+	aliasStepCD
+	aliasStepUnknown
+)
+
+type aliasShellStep struct {
+	kind aliasShellStepKind
+	args []shWord
+}
+
+type aliasPrefixOpKind uint8
+
+const (
+	aliasPrefixAssign aliasPrefixOpKind = iota + 1
+	aliasPrefixEnvClear
+	aliasPrefixEnvUnset
+	aliasPrefixEnvChdir
+	aliasPrefixUncertain
+)
+
+type aliasPrefixOp struct {
+	kind   aliasPrefixOpKind
+	word   shWord
+	inline bool // for env --chdir=DIR (no tilde expansion)
+}
+
+type aliasShellCtx struct {
+	steps     []aliasShellStep
+	argWords  []shWord
+	prefixOps []aliasPrefixOp
+	uncertain bool
+}
+
+type shSegment struct {
+	words  []shWord
+	prevOp string
+}
+
 // parseLauncher reads one alias; ok is false unless it starts an agent.
 func parseLauncher(name, value string) (LauncherAlias, bool) {
 	words, err := shellSplit(value)
@@ -48,7 +91,6 @@ func parseLauncher(name, value string) (LauncherAlias, bool) {
 	}
 	env := map[string]string{}
 	var envNames []string
-	shellHomeRaw := ""
 	setEnv := func(w string) {
 		k, v, _ := strings.Cut(w, "=")
 		if _, seen := env[k]; !seen {
@@ -56,33 +98,60 @@ func parseLauncher(name, value string) (LauncherAlias, bool) {
 		}
 		env[k] = v
 	}
-	for _, segWords := range segmentsWords(words) {
+	var steps []aliasShellStep
+	uncertain := false
+	for _, s := range segmentsWithOps(words) {
+		if s.prevOp != "" && s.prevOp != ";" && s.prevOp != "\n" && s.prevOp != "&&" {
+			uncertain = true
+		}
+		segWords := s.words
 		seg := make([]string, len(segWords))
 		for idx, w := range segWords {
 			seg[idx] = w.text
 		}
 		if seg[0] == "export" {
+			steps = append(steps, aliasShellStep{kind: aliasStepExport, args: segWords[1:]})
 			for _, w := range seg[1:] {
 				if assignRe.MatchString(w) {
 					setEnv(w)
-					if k, v, _ := strings.Cut(w, "="); k == "HOME" {
-						shellHomeRaw = v
-					}
 				}
 			}
 			continue
 		}
-		i := commandAt(seg, setEnv)
-		if i < 0 || !slices.Contains(agentKinds, path.Base(seg[i])) {
+		if seg[0] == "unset" {
+			steps = append(steps, aliasShellStep{kind: aliasStepUnset, args: segWords[1:]})
 			continue
+		}
+		if seg[0] == "cd" {
+			steps = append(steps, aliasShellStep{kind: aliasStepCD, args: segWords[1:]})
+			continue
+		}
+		if seg[0] == ":" || seg[0] == "true" {
+			continue
+		}
+		i, prefixOps, cmdAssigns := commandAtWords(segWords)
+		if i < 0 {
+			// Standalone shell variable assignment segment (no command).
+			if len(segWords) > 0 && len(cmdAssigns) == len(segWords) {
+				steps = append(steps, aliasShellStep{kind: aliasStepAssign, args: segWords})
+				for _, w := range cmdAssigns {
+					setEnv(w)
+				}
+			} else {
+				steps = append(steps, aliasShellStep{kind: aliasStepUnknown, args: segWords})
+			}
+			continue
+		}
+		if !slices.Contains(agentKinds, path.Base(seg[i])) {
+			steps = append(steps, aliasShellStep{kind: aliasStepUnknown, args: segWords})
+			continue
+		}
+		for _, w := range cmdAssigns {
+			setEnv(w)
 		}
 		kind := path.Base(seg[i])
 		a := LauncherAlias{Name: name, Kind: kind, Env: envNames}
 		args := seg[i+1:]
-		rawQuoted := make([]bool, len(args))
-		for idx, w := range segWords[i+1:] {
-			rawQuoted[idx] = w.quotedLead
-		}
 		a.Model, a.Effort = launchModel(kind, args)
 		if kind == "claude" {
 			a.Model = cmp.Or(a.Model, env[envAnthropicModel])
@@ -98,7 +167,13 @@ func parseLauncher(name, value string) (LauncherAlias, bool) {
 		if !modelNameRe.MatchString(a.Effort) {
 			a.Effort = ""
 		}
-		a.raw, a.rawQuoted, a.rawEnv, a.shellHomeRaw = args, rawQuoted, env, shellHomeRaw
+		a.raw, a.rawEnv = args, env
+		a.rawShell = &aliasShellCtx{
+			steps:     steps,
+			argWords:  segWords[i+1:],
+			prefixOps: prefixOps,
+			uncertain: uncertain,
+		}
 		a.Args = redactArgs(args)
 		a.Command = redactCommand(words)
 		return a, true
@@ -108,42 +183,74 @@ func parseLauncher(name, value string) (LauncherAlias, bool) {
 
 // commandAt: where seg's command is, past assignments and wrappers; -1 if none.
 func commandAt(seg []string, setEnv func(string)) int {
+	words := make([]shWord, len(seg))
+	for i, s := range seg {
+		words[i] = shWord{text: s}
+	}
+	idx, _, assigns := commandAtWords(words)
+	if setEnv != nil {
+		for _, w := range assigns {
+			setEnv(w)
+		}
+	}
+	return idx
+}
+
+// commandAtWords finds where seg's command is, past assignments and wrappers,
+// collecting prefix env operations without mutating caller state.
+func commandAtWords(seg []shWord) (cmdIdx int, ops []aliasPrefixOp, assigns []string) {
 	for i := 0; i < len(seg); {
 		w := seg[i]
 		switch {
-		case assignRe.MatchString(w):
-			setEnv(w)
+		case assignRe.MatchString(w.text):
+			ops = append(ops, aliasPrefixOp{kind: aliasPrefixAssign, word: w})
+			assigns = append(assigns, w.text)
 			i++
-		case w == "env":
-			i = skipEnvOpts(seg, i+1, setEnv)
-		case slices.Contains(aliasWrappers, w):
+		case w.text == "env":
+			var envOps []aliasPrefixOp
+			var envAssigns []string
+			i, envOps, envAssigns = skipEnvOptsWords(seg, i+1)
+			ops = append(ops, envOps...)
+			assigns = append(assigns, envAssigns...)
+		case slices.Contains(aliasWrappers, w.text):
+			wrapper := w.text
 			i++
-			for i < len(seg) && strings.HasPrefix(seg[i], "-") { // command -p, exec -c
+			for i < len(seg) && strings.HasPrefix(seg[i].text, "-") { // command -p, exec -c
+				if wrapper == "exec" && seg[i].text == "-c" {
+					ops = append(ops, aliasPrefixOp{kind: aliasPrefixEnvClear})
+				} else if wrapper == "exec" && seg[i].text == "-a" && i+1 < len(seg) {
+					i++ // exec -a argv0 cmd
+				}
 				i++
 			}
 		default:
-			return i
+			return i, ops, assigns
 		}
 	}
-	return -1
+	return -1, ops, assigns
 }
 
-// segmentsWords splits words at control operators while preserving word metadata.
-func segmentsWords(words []shWord) [][]shWord {
-	var out [][]shWord
+// segmentsWithOps splits words at control operators while preserving word
+// metadata and the strongest preceding control operator.
+func segmentsWithOps(words []shWord) []shSegment {
+	var out []shSegment
 	var cur []shWord
+	pendingOp := ""
 	for _, w := range words {
 		if w.op {
 			if len(cur) > 0 {
-				out = append(out, cur)
+				out = append(out, shSegment{words: cur, prevOp: pendingOp})
+				cur = nil
+				pendingOp = w.text
+			} else if pendingOp == "" || (w.text != ";" && w.text != "\n") {
+				pendingOp = w.text
 			}
-			cur = nil
 			continue
 		}
 		cur = append(cur, w)
 	}
 	if len(cur) > 0 {
-		out = append(out, cur)
+		out = append(out, shSegment{words: cur, prevOp: pendingOp})
 	}
 	return out
 }
@@ -168,25 +275,57 @@ func segments(words []shWord) [][]string {
 	return out
 }
 
-// skipEnvOpts steps over env's options and assignments from seg[i].
-func skipEnvOpts(seg []string, i int, setEnv func(string)) int {
+// skipEnvOptsWords steps over env's options and assignments from seg[i].
+func skipEnvOptsWords(seg []shWord, i int) (next int, ops []aliasPrefixOp, assigns []string) {
 	for i < len(seg) {
 		w := seg[i]
 		switch {
-		case w == "--":
-			return i + 1
-		case w == "-u" || w == "--unset" || w == "-C" || w == "--chdir":
-			i += 2
-		case strings.HasPrefix(w, "-"): // -i, --ignore-environment, -u=NAME…
+		case w.text == "--":
+			return i + 1, ops, assigns
+		case w.text == "-i" || w.text == "--ignore-environment" || w.text == "-":
+			ops = append(ops, aliasPrefixOp{kind: aliasPrefixEnvClear})
 			i++
-		case assignRe.MatchString(w):
-			setEnv(w)
+		case w.text == "-u" || w.text == "--unset":
+			if i+1 < len(seg) {
+				ops = append(ops, aliasPrefixOp{kind: aliasPrefixEnvUnset, word: seg[i+1]})
+			} else {
+				ops = append(ops, aliasPrefixOp{kind: aliasPrefixUncertain})
+			}
+			i += 2
+		case strings.HasPrefix(w.text, "--unset="):
+			ops = append(ops, aliasPrefixOp{
+				kind: aliasPrefixEnvUnset,
+				word: shWord{text: strings.TrimPrefix(w.text, "--unset="), quotedLead: w.valQuotedLead, literalShell: w.literalShell},
+			})
+			i++
+		case w.text == "-C" || w.text == "--chdir":
+			if i+1 < len(seg) {
+				ops = append(ops, aliasPrefixOp{kind: aliasPrefixEnvChdir, word: seg[i+1]})
+			} else {
+				ops = append(ops, aliasPrefixOp{kind: aliasPrefixUncertain})
+			}
+			i += 2
+		case strings.HasPrefix(w.text, "--chdir="):
+			ops = append(ops, aliasPrefixOp{
+				kind:   aliasPrefixEnvChdir,
+				word:   shWord{text: strings.TrimPrefix(w.text, "--chdir="), quotedLead: w.valQuotedLead, literalShell: w.literalShell},
+				inline: true,
+			})
+			i++
+		case strings.HasPrefix(w.text, "-"): // unknown env option (-S, -u=..., etc.)
+			if w.text != "-0" && w.text != "--null" {
+				ops = append(ops, aliasPrefixOp{kind: aliasPrefixUncertain})
+			}
+			i++
+		case assignRe.MatchString(w.text):
+			ops = append(ops, aliasPrefixOp{kind: aliasPrefixAssign, word: w})
+			assigns = append(assigns, w.text)
 			i++
 		default:
-			return i
+			return i, ops, assigns
 		}
 	}
-	return i
+	return i, ops, assigns
 }
 
 // launchModel reads the model and effort a launcher's flags pin.

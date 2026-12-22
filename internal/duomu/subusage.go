@@ -61,6 +61,10 @@ type subUsageProbeResult struct {
 	RetryAfter int              `json:"retry_after,omitempty"` // seconds from Retry-After header
 	AuthFailed bool             `json:"auth_failed,omitempty"` // HTTP 401/403 or locally expired
 	Skip       bool             `json:"skip,omitempty"`        // endpoint has no current account this round
+
+	// Unexported probe-local diagnostics: pools ("gemini", "partner", or "*")
+	// where any source reported an invalid/out-of-range or unparseable quota entry.
+	invalidPools map[string]bool
 }
 
 // subUsageMachineReport is what GET /api/sub-usage returns for one machine.

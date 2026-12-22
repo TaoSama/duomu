@@ -226,6 +226,7 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 
 	var sumRes, modRes agyCallRes
 	var sumWins, modWins []subUsageWindow
+	var invalidPools map[string]bool
 	var sumOK, modOK, gotSum, gotMod bool
 	var backfillTimer *time.Timer
 	var backfillCh <-chan time.Time
@@ -251,6 +252,7 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 				if parseSubUsageJSON(sumRes.body, &sr) == nil {
 					sumOK = true
 					sumWins = parseAgyQuotaSummary(sr, checkedAt)
+					invalidPools = mergeInvalidPools(invalidPools, inspectAgyQuotaSummaryInvalidPools(sr))
 					if !gotMod && agySummaryHasQuota(sumWins) {
 						// Check non-blockingly if models already finished so we merge
 						// reset times for free when fast, without stalling on slow models.
@@ -262,6 +264,7 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 								if parseSubUsageJSON(modRes.body, &mr) == nil {
 									modOK = true
 									modWins = parseAgyFetchModels(mr, checkedAt)
+									invalidPools = mergeInvalidPools(invalidPools, inspectAgyFetchModelsInvalidPools(mr))
 								}
 							}
 						default:
@@ -286,6 +289,7 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 				if parseSubUsageJSON(modRes.body, &mr) == nil {
 					modOK = true
 					modWins = parseAgyFetchModels(mr, checkedAt)
+					invalidPools = mergeInvalidPools(invalidPools, inspectAgyFetchModelsInvalidPools(mr))
 				}
 			}
 		case <-backfillCh:
@@ -305,7 +309,7 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 			acct.Status = "limited"
 			acct.AvailableAt = availAt
 		}
-		return subUsageProbeResult{Account: acct}
+		return subUsageProbeResult{Account: acct, invalidPools: invalidPools}
 	}
 
 	rl.record(sumRes.code, sumRes.hdr, now)
@@ -321,7 +325,7 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 		return subUsageProbeResult{Account: acct, AuthFailed: true}
 	}
 	if sumOK && modOK {
-		return subUsageProbeResult{Skip: true}
+		return subUsageProbeResult{Skip: true, invalidPools: invalidPools}
 	}
 
 	acct.Status = "error"

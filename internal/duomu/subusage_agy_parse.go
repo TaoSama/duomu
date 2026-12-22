@@ -11,6 +11,94 @@ func validAgyFraction(f *float64) bool {
 	return f != nil && !math.IsNaN(*f) && !math.IsInf(*f, 0) && *f >= 0 && *f <= 1
 }
 
+func mergeInvalidPools(dst, src map[string]bool) map[string]bool {
+	if len(src) == 0 {
+		return dst
+	}
+	if dst == nil {
+		dst = make(map[string]bool, len(src))
+	}
+	for k, v := range src {
+		if v {
+			dst[k] = true
+		}
+	}
+	return dst
+}
+
+// inspectAgyFetchModelsInvalidPools reports pools whose model quota entries
+// contained an explicit but out-of-range/non-finite remainingFraction.
+func inspectAgyFetchModelsInvalidPools(mr agyFetchModelsResp) map[string]bool {
+	var invalid map[string]bool
+	for id, m := range mr.Models {
+		if m.QuotaInfo == nil || m.QuotaInfo.RemainingFraction == nil {
+			continue
+		}
+		if validAgyFraction(m.QuotaInfo.RemainingFraction) {
+			continue
+		}
+		lid := strings.ToLower(strings.TrimSpace(id))
+		if strings.HasPrefix(lid, "tab_") {
+			continue
+		}
+		var pool string
+		switch {
+		case strings.HasPrefix(lid, "gemini-"):
+			pool = "gemini"
+		case strings.HasPrefix(lid, "claude-") || strings.HasPrefix(lid, "gpt-oss-"):
+			pool = "partner"
+		default:
+			continue
+		}
+		if invalid == nil {
+			invalid = map[string]bool{}
+		}
+		invalid[pool] = true
+	}
+	return invalid
+}
+
+// inspectAgyQuotaSummaryInvalidPools reports pools ("gemini", "partner", or
+// "*" for unrecognized pools) that had any non-disabled summary bucket with an
+// invalid/out-of-range/missing remainingFraction or unrecognized window.
+func inspectAgyQuotaSummaryInvalidPools(sr agyQuotaSummaryResp) map[string]bool {
+	var invalid map[string]bool
+	mark := func(pool string) {
+		if pool == "" {
+			pool = "*"
+		}
+		if invalid == nil {
+			invalid = map[string]bool{}
+		}
+		invalid[pool] = true
+	}
+	for _, g := range sr.Groups {
+		gText := strings.ToLower(strings.TrimSpace(g.DisplayName + " " + g.Description))
+		for _, b := range g.Buckets {
+			if b.Disabled {
+				continue
+			}
+			bid := strings.ToLower(strings.TrimSpace(b.BucketID))
+			wStr := strings.ToLower(strings.TrimSpace(b.Window))
+			bText := bid + " " + strings.ToLower(strings.TrimSpace(b.DisplayName))
+
+			var scopedModel string
+			switch {
+			case strings.Contains(bid, "gemini") || strings.Contains(gText, "gemini"):
+				scopedModel = "gemini"
+			case strings.Contains(bid, "3p") || strings.Contains(bid, "partner") || strings.Contains(gText, "claude") || strings.Contains(gText, "gpt") || strings.Contains(gText, "partner"):
+				scopedModel = "partner"
+			}
+			is5h := wStr == "5h" || wStr == "five_hour" || strings.Contains(bText, "5h") || strings.Contains(bText, "five hour")
+			isWeekly := wStr == "weekly" || wStr == "week" || wStr == "7d" || strings.Contains(bText, "weekly") || strings.Contains(bText, "7d")
+			if !validAgyFraction(b.RemainingFraction) || (!is5h && !isWeekly) {
+				mark(scopedModel)
+			}
+		}
+	}
+	return invalid
+}
+
 func parseAgyFetchModels(mr agyFetchModelsResp, checkedAt string) []subUsageWindow {
 	type bucket struct {
 		found    bool

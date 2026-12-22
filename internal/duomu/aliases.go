@@ -44,10 +44,9 @@ type LauncherAlias struct {
 	// opens (bash at login, aliases only in ~/.zshrc).
 	Via string `json:"via,omitempty"`
 
-	raw          []string          // Args before redaction: only for use on this computer
-	rawQuoted    []bool            // parallel to raw: whether the arg word began quoted/escaped
-	rawEnv       map[string]string // what it sets, as written: likewise
-	shellHomeRaw string            // HOME set via preceding `export` (affects shell ~ expansion)
+	raw      []string          // Args before redaction: only for use on this computer
+	rawEnv   map[string]string // what it sets, as written: likewise
+	rawShell *aliasShellCtx    // structured pre-launch shell context and word quoting
 }
 
 // aliasReport is what one computer has: its shell, the rc file and the aliases.
@@ -259,9 +258,11 @@ func aliasDefs(shell string, out []byte) ([][2]string, error) {
 // shWord is one word of a command line; op marks an unquoted control
 // operator (; & && | || or a newline).
 type shWord struct {
-	text       string
-	op         bool
-	quotedLead bool
+	text          string
+	op            bool
+	quotedLead    bool
+	valQuotedLead bool // for K=V words: whether the char immediately after first '=' was quoted/escaped
+	literalShell  bool // whether any '$' or '`' appeared single-quoted or escaped (must not be var-expanded)
 }
 
 // shellSplit splits a command line the way a POSIX shell does, without
@@ -271,13 +272,36 @@ func shellSplit(s string) ([]shWord, error) {
 	var cur strings.Builder
 	inWord := false
 	quotedLead := false
+	seenEq := false
+	afterEq := false
+	valQuotedLead := false
+	literalShell := false
 	flush := func() {
 		if inWord {
-			out = append(out, shWord{text: cur.String(), quotedLead: quotedLead})
+			out = append(out, shWord{
+				text:          cur.String(),
+				quotedLead:    quotedLead,
+				valQuotedLead: valQuotedLead,
+				literalShell:  literalShell,
+			})
 			cur.Reset()
 			inWord = false
 			quotedLead = false
+			seenEq = false
+			afterEq = false
+			valQuotedLead = false
+			literalShell = false
 		}
+	}
+	markQuoted := func() {
+		if !inWord {
+			quotedLead = true
+		}
+		if afterEq {
+			valQuotedLead = true
+			afterEq = false
+		}
+		inWord = true
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -298,48 +322,52 @@ func shellSplit(s string) ([]shWord, error) {
 			}
 			i--
 		case c == '\\':
-			if !inWord {
-				quotedLead = true
+			if i+1 < len(s) && s[i+1] == '\n' {
+				i++
+				continue
 			}
-			inWord = true
+			markQuoted()
 			if i+1 < len(s) {
 				i++
-				if s[i] != '\n' {
-					cur.WriteByte(s[i])
+				if s[i] == '$' || s[i] == '`' {
+					literalShell = true
 				}
+				cur.WriteByte(s[i])
 			}
 		case c == '\'':
-			if !inWord {
-				quotedLead = true
-			}
-			inWord = true
+			markQuoted()
 			j := strings.IndexByte(s[i+1:], '\'')
 			if j < 0 {
 				return nil, errors.New("unterminated '")
 			}
-			cur.WriteString(s[i+1 : i+1+j])
+			lit := s[i+1 : i+1+j]
+			if strings.ContainsAny(lit, "$`") {
+				literalShell = true
+			}
+			cur.WriteString(lit)
 			i += j + 1
 		case c == '$' && i+1 < len(s) && s[i+1] == '\'':
-			if !inWord {
-				quotedLead = true
-			}
-			inWord = true
+			markQuoted()
+			before := cur.Len()
 			j, err := ansiQuoted(s, i+2, &cur, false)
 			if err != nil {
 				return nil, err
 			}
+			if strings.ContainsAny(cur.String()[before:], "$`") {
+				literalShell = true
+			}
 			i = j
 		case c == '"':
-			if !inWord {
-				quotedLead = true
-			}
-			inWord = true
+			markQuoted()
 			j := i + 1
 			for ; j < len(s) && s[j] != '"'; j++ {
 				if s[j] == '\\' && j+1 < len(s) && strings.IndexByte("$`\"\\\n", s[j+1]) >= 0 {
 					j++
 					if s[j] == '\n' {
 						continue
+					}
+					if s[j] == '$' || s[j] == '`' {
+						literalShell = true
 					}
 				}
 				cur.WriteByte(s[j])
@@ -350,6 +378,13 @@ func shellSplit(s string) ([]shWord, error) {
 			i = j
 		default:
 			inWord = true
+			if afterEq {
+				afterEq = false
+			}
+			if c == '=' && !seenEq {
+				seenEq = true
+				afterEq = true
+			}
 			cur.WriteByte(c)
 		}
 	}
