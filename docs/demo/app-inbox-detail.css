@@ -259,24 +259,28 @@
 .update-log-item .status-txt.attn { color: var(--attn); }
 .update-log-item time { color: var(--t-meta); white-space: nowrap; flex: none; }
 .ext-update-bar {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px;
   padding: 11px var(--card-px);
   background: color-mix(in srgb, var(--info) 7%, var(--bg));
   border-bottom: var(--bw) solid var(--line);
 }
 .ext-update-bar.is-bad { background: color-mix(in srgb, var(--danger) 8%, var(--bg)); }
-.ext-update-bar-t { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: var(--fs-meta); min-width: 0; }
+.ext-update-bar-t { display: flex; flex: 1 1 240px; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: var(--fs-meta); min-width: 0; }
+.ext-update-bar > .btn { flex: none; margin-inline-start: auto; }
 .ext-update-bar-t b { font-weight: var(--fw-medium); color: var(--fg); }
 .ext-update-reason { font-size: var(--fs-small); }
 .ext-update-err { color: var(--danger); font-size: var(--fs-small); }
 .ext-update-card .ext-update-bar { border-bottom: 0; }
 .market-auto-card .pref, .ext-auto-pref { cursor: pointer; }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .market-bar { flex-direction: column; align-items: stretch; }
-  .market-bar-acts { width: 100%; flex-wrap: wrap; }
-  .market-bar-acts .btn { flex: 1 1 auto; min-height: 44px; }
-  .market-h .btn, .market-entry .btn, .ext-update-bar .btn { min-height: 44px; }
-  .ext-update-bar { flex-direction: column; align-items: stretch; }
+  .market-bar { flex-direction: column; align-items: stretch; gap: 10px; }
+  .market-bar-acts { align-self: flex-end; justify-content: flex-end; flex-wrap: wrap; max-width: 100%; }
+  .market-bar-acts .btn, .ext-update-bar .btn {
+    flex: 0 0 auto; position: relative; height: 30px; min-height: 30px; padding: 0 10px; font-size: var(--fs-small);
+  }
+  .market-bar-acts .btn::after, .ext-update-bar .btn::after { content: ""; position: absolute; inset: -7px 0; }
+  .market-h .btn, .market-entry .btn { min-height: 44px; }
+  .ext-update-bar { padding: 8px var(--card-px); gap: 6px 10px; }
   .update-log-item { flex-direction: column; gap: 2px; }
   /* The global mobile .pref rule stacks settings rows; these auto-update rows
      keep the draft's label-left / switch-right layout and a 44px touch band. */

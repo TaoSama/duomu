@@ -379,10 +379,43 @@ test("failover CSS enforces design-system type scale, half-screen 2-col layout, 
   assert.match(pickersCss, /\.pick-pop\s+\.ph\s*\{[^}]*font-size:\s*var\(--fs-small\)/, "picker menu header must be >= 12px (--fs-small)");
   assert.match(pickersCss, /\.po\s+small\s*\{[^}]*font-size:\s*var\(--fs-small\)/, "picker menu subtitle must be >= 12px (--fs-small)");
   assert.match(routerCss, /\.router-failover-bar\s*\{[^}]*padding:\s*6px\s+16px/);
+  assert.match(routerCss, /\.router-failover-bar\s*\{[^}]*flex-wrap:\s*wrap/);
   assert.match(routerCss, /@media\s*\(max-width:\s*760px\)[\s\S]*?\.router-failover-bar\s*\{[^}]*padding:\s*8px\s+12px/);
   assert.match(i18nSettings, /"fallback\.onBackup":\s*\["当前由\{backup\}运行"/);
   assert.match(i18nSettings, /"fallback\.slotField":\s*\["备用 #\{n\} \{field\}",\s*"Backup #\{n\} \{field\}"\]/);
   assert.match(autoSettings, /set-grid\$\{hasRouterMachine \? " three" : ""\} fb-primary/);
+});
+
+test("failover and sibling status banners keep compact content-width buttons without full-width slabs", () => {
+  const routerCss = readWeb("app-router.css");
+  const settingsCss = readWeb("app-settings.css");
+  const inboxDetailCss = readWeb("app-inbox-detail.css");
+  const monitorCss = readWeb("machine-monitor.css");
+
+  // Desktop rules outside @media must not declare 44px controls.
+  const firstMedia = routerCss.indexOf("@media");
+  assert.doesNotMatch(routerCss.slice(0, firstMedia), /44px/, "desktop router CSS must not declare 44px heights");
+
+  // Failover & cooldown banners: never stretch buttons to full width; keep compact visual height with ::after hit extension.
+  assert.doesNotMatch(routerCss, /\.fb-bar-actions\s+\.btn\s*\{[^}]*flex:\s*1/, "failover actions must not stretch to 50%/100% width");
+  assert.doesNotMatch(routerCss, /\.router-failover-bar\s*\{[^}]*flex-direction:\s*column/, "failover bar should flex-wrap so foldable/half-screen stays single-row");
+  assert.match(routerCss, /:is\(\.router-failover-bar,\s*\.fb-cooldown\)\s+\.fb-bar-actions\s+\.btn\s*\{[^}]*flex:\s*0\s+0\s+auto[^}]*height:\s*30px/);
+  assert.match(routerCss, /:is\(\.router-failover-bar,\s*\.fb-cooldown\)\s+\.fb-bar-actions\s+\.btn::after\s*\{[^}]*inset:\s*-7px\s+0/);
+  assert.match(routerCss, /:is\(\.router-failover-bar,\s*\.fb-cooldown\)\s+\.fb-bar-actions\s+\.icon-btn::after\s*\{[^}]*inset:\s*-7px/);
+
+  // Settings cooldown banner inherits compact wrapping without 100% stretched action bar.
+  assert.doesNotMatch(settingsCss, /\.fb-cooldown\s+\.fb-bar-actions\s*\{[^}]*width:\s*100%/);
+  assert.match(settingsCss, /#router-failover-settings\s+\.fb-cooldown\s+\.fb-bar-actions\s+\.btn\.small\s*\{\s*height:\s*30px;\s*min-height:\s*30px;\s*\}/);
+
+  // Sibling top status banners (.ext-update-bar, .market-bar, .mon-banner) follow the same compact pattern on mobile.
+  assert.doesNotMatch(inboxDetailCss, /\.market-bar-acts\s+\.btn\s*\{[^}]*flex:\s*1/);
+  assert.doesNotMatch(inboxDetailCss, /\.ext-update-bar\s*\{[^}]*flex-direction:\s*column/);
+  assert.match(inboxDetailCss, /\.market-bar-acts\s+\.btn,\s*\.ext-update-bar\s+\.btn\s*\{[^}]*flex:\s*0\s+0\s+auto[^}]*height:\s*30px/);
+  assert.match(inboxDetailCss, /\.market-bar-acts\s+\.btn::after,\s*\.ext-update-bar\s+\.btn::after\s*\{[^}]*inset:\s*-7px\s+0/);
+
+  assert.doesNotMatch(monitorCss, /\.mon-banner-acts\s+\.btn\s*\{[^}]*flex:\s*1\b/);
+  assert.match(monitorCss, /\.mon-banner-acts\s+\.btn\s*\{[^}]*flex:\s*0\s+0\s+auto[^}]*height:\s*30px/);
+  assert.match(monitorCss, /\.mon-banner-acts\s+\.btn::after\s*\{[^}]*inset:\s*-7px\s+0/);
 });
 
 function makePickerHarness({ isEn = false } = {}) {

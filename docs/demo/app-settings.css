@@ -429,7 +429,7 @@
 .fb-head-actions, .fb-ops { display: flex; align-items: center; flex: none; gap: 6px; }
 .fb-head-actions svg { width: 14px; height: 14px; }
 .fb-cooldown {
-  display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px;
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 10px; padding: 8px 12px;
   border: var(--bw) solid color-mix(in srgb, var(--attn) 30%, var(--line));
   border-radius: calc(10px * var(--round)); background: color-mix(in srgb, var(--attn) 7%, var(--bg));
 }
@@ -510,8 +510,8 @@
   #settings-form .set-grid .span2, #settings-form .set-grid .span3, .set-grid.three.fb-primary > :first-child { grid-column: auto; }
   #settings-form .set-actions > .grow { display: none; }
   #settings-form .set-actions > .btn.small { flex: 1; min-height: 44px; }
-  .fb-cooldown { flex-direction: column; align-items: stretch; gap: 10px; padding: 10px 12px; }
-  .fb-cooldown .fb-bar-actions { width: 100%; }
+  .fb-cooldown { gap: 6px 10px; padding: 8px 12px; }
+  #router-failover-settings .fb-cooldown .fb-bar-actions .btn.small { height: 30px; min-height: 30px; }
   .fb-list-head { display: none; }
   .fb-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 12px; }
   .fb-row:first-child { border-top: 0; }

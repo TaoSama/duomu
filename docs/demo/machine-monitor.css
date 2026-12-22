@@ -292,9 +292,13 @@
   .mx-seg button { height: 44px; min-width: 44px; justify-content: center; }
 
   .mon { gap: 10px; }
-  .mon-banner { flex-wrap: wrap; padding: 10px 12px; gap: 8px 10px; }
-  .mon-banner-acts { width: 100%; }
-  .mon-banner-acts .btn { flex: 1; min-height: 44px; }
+  .mon-banner { flex-wrap: wrap; padding: 8px 12px; gap: 6px 10px; }
+  .mon-banner-t { flex: 1 1 200px; }
+  .mon-banner-acts { margin-inline-start: auto; flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
+  .mon-banner-acts .btn {
+    flex: 0 0 auto; position: relative; height: 30px; min-height: 30px; padding: 0 10px; font-size: var(--fs-small);
+  }
+  .mon-banner-acts .btn::after { content: ""; position: absolute; inset: -7px 0; }
   .mon-bar { padding: 10px 12px; gap: 8px; }
   .mon-bar-right { width: 100%; flex-direction: column; align-items: stretch; }
   .mon-bar .seg { width: 100%; height: 48px; padding: 2px; }
