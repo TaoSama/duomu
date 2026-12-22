@@ -242,7 +242,7 @@ func startRealSearchNode(
 	done := make(chan error, 1)
 	cfg := nodeConfig{Hub: hubURL, ID: machineID, Name: machineName, Token: token}
 	go func() {
-		done <- nodeSessionWithConnect(ctx, cfg, machineName, nodeHome, os.Args[0], socket, nodeSrv.NodeRoutes(), func() {
+		done <- nodeSessionForServer(ctx, cfg, machineName, nodeHome, os.Args[0], socket, nodeSrv, nodeSrv.NodeRoutes(), func() {
 			select {
 			case <-connected:
 			default:
@@ -598,7 +598,9 @@ func TestSearchSessionsMultiNodeRealTunnelFanoutDegradationAndRace(t *testing.T)
 	if beforeDel.Total != 1 {
 		t.Fatalf("expected 1 hit before explicit delete, got %d", beforeDel.Total)
 	}
-	hubSrv.notifyNodeDeleteSessionSearch("node-alpha", "claude", alphaDeleteID)
+	if err := hubSrv.recordAndDeleteSessionSearch(context.Background(), "node-alpha", "claude", alphaDeleteID); err != nil {
+		t.Fatalf("recordAndDeleteSessionSearch: %v", err)
+	}
 	afterDel, _ := postSearch(sessionSearchRequest{Query: "explicit_delete_target_token_555"})
 	if afterDel.Total != 0 || len(afterDel.Results) != 0 {
 		t.Fatalf("deleted remote session still searchable: %+v", afterDel)

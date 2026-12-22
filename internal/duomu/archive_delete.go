@@ -201,7 +201,10 @@ func (s *Server) deleteLocalArchive(ctx context.Context, entry sessionLifecycle)
 		return archiveDeleteFailure(entry.ID, archivePublicError(err))
 	}
 	s.nativeIndex.invalidate()
-	s.deleteLocalSessionSearchIndex(entry.Kind, entry.Session)
+	if err := s.deleteLocalSessionSearchIndex(entry.Kind, entry.Session); err != nil {
+		log.Printf("delete archived %s search index: %v", entry.Kind, err)
+		return archiveDeleteFailure(entry.ID, errors.New("会话文件已删除，但搜索索引清理失败，请重试"))
+	}
 	forgetDesktopRows()
 	forgetExternal()
 	forgetArchived()
@@ -330,6 +333,15 @@ func (s *Server) removeArchiveMetadata(ctx context.Context, entry sessionLifecyc
 		return err
 	}
 	if err := deleteSessionSearchStateTx(ctx, tx, key); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO search_session_deleted(session_key, deleted_at) VALUES (?, ?)`, key, time.Now().UnixMilli()); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM search_session_refs WHERE session_key=?`, key); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM search_session_delete_outbox WHERE session_key=?`, key); err != nil {
 		return err
 	}
 	marks := maps.Clone(s.marks.m)

@@ -572,56 +572,50 @@ func TestSessionSearchLifecycleFenceArchiveAndPermanentDelete(t *testing.T) {
 func TestSessionSearchRemoteCacheAndUnboundedAccurateCounts(t *testing.T) {
 	srv, sp := newTestSessionSearchServer(t)
 
-	// 1. Remote session ingestion via indexRemoteSessionPage makes remote node
-	// sessions searchable with machine metadata.
-	remoteMsgs := []*Message{
-		{
-			Kind:     "user",
-			Text:     "Debug remote_MacBook_Token_99 on macbook node",
-			LoggedAt: time.Now().UnixMilli(),
-			Location: &TranscriptLoc{At: 100, Part: 0},
-		},
-		{
-			Kind:     "assistant",
-			Text:     "Fixed remote_macbook_token_99 in handler",
-			LoggedAt: time.Now().UnixMilli() + 1000,
-			Location: &TranscriptLoc{At: 220, Part: 0},
-		},
-	}
-	n := srv.indexRemoteSessionPage(context.Background(), remoteSessionMeta{
-		Machine:    "macbook",
-		Kind:       "codex",
-		SessionID:  "remote-s1",
-		SourceType: "pane",
-		PaneID:     "w9:p1@macbook",
-		Title:      "MacBook API fix",
-		Cwd:        "/Users/alex/api",
-	}, "gen-remote-1", remoteMsgs)
-	if n != 2 {
-		t.Fatalf("want 2 remote docs indexed, got %d", n)
-	}
-
-	// Also ingest a second remote session with mixed-case tokens to verify
-	// cross-page and case-sensitive counts.
-	srv.indexRemoteSessionPage(context.Background(), remoteSessionMeta{
-		Machine:    "macbook",
-		Kind:       "claude",
-		SessionID:  "remote-s2",
-		SourceType: "external",
-		ExtID:      "claude-remote-2@macbook",
-		Title:      "MacBook UI fix",
-		Cwd:        "/Users/alex/web",
-	}, "gen-remote-2", []*Message{
-		{
-			Kind:     "user",
-			Text:     "Check remote_MacBook_Token_99 uppercase match",
-			LoggedAt: time.Now().UnixMilli() + 2000,
-			Location: &TranscriptLoc{At: 50, Part: 0},
-		},
+	// 1. Seed 2 local sessions with mixed-case tokens (data-stays-local: Hub
+	// indexes its own local sessions, never persisting remote machine bodies).
+	now := time.Now()
+	p1 := writeTempJSONL(t, "local-s1.jsonl", []string{
+		fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":"Debug local_Host_Token_99 on local box"}}`, now.UTC().Format(time.RFC3339)),
+		fmt.Sprintf(`{"type":"assistant","timestamp":%q,"message":{"id":"a1","content":[{"type":"text","text":"Fixed local_host_token_99 in handler"}]}}`, now.Add(time.Second).UTC().Format(time.RFC3339)),
 	})
+	p2 := writeTempJSONL(t, "local-s2.jsonl", []string{
+		fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":"Check local_Host_Token_99 uppercase match"}}`, now.Add(2*time.Second).UTC().Format(time.RFC3339)),
+	})
+	idx := srv.getSessionIndexer()
+	if n, err := idx.indexSessionCandidate(context.Background(), sp.db, sessionIndexCandidate{
+		SessionKey: sessionKey("", "claude", "local-s1"),
+		Kind:       "claude",
+		SessionID:  "local-s1",
+		SourceType: "pane",
+		PaneID:     "w9:p1",
+		Title:      "Local API fix",
+		Cwd:        "/projects/api",
+		Path:       p1,
+		Format:     "claude",
+		Ordinary:   true,
+		LastAt:     now.UnixMilli(),
+	}, 0, false); err != nil || n != 2 {
+		t.Fatalf("want 2 local docs indexed, got n=%d err=%v", n, err)
+	}
+	if n, err := idx.indexSessionCandidate(context.Background(), sp.db, sessionIndexCandidate{
+		SessionKey: sessionKey("", "claude", "local-s2"),
+		Kind:       "claude",
+		SessionID:  "local-s2",
+		SourceType: "external",
+		ExtID:      "claude-local-2",
+		Title:      "Local UI fix",
+		Cwd:        "/projects/web",
+		Path:       p2,
+		Format:     "claude",
+		Ordinary:   true,
+		LastAt:     now.Add(2 * time.Second).UnixMilli(),
+	}, 0, false); err != nil || n != 1 {
+		t.Fatalf("want 1 local doc indexed, got n=%d err=%v", n, err)
+	}
 
-	// 2. Insert 205 additional indexed session state rows to verify Coverage.IndexedSessions
-	// is NOT capped at the 200-option dropdown limit.
+	// 2. Insert 205 additional indexed local session state rows to verify
+	// Coverage.IndexedSessions is NOT capped at the 200-option dropdown limit.
 	tx, err := sp.db.Begin()
 	if err != nil {
 		t.Fatal(err)
@@ -653,7 +647,7 @@ func TestSessionSearchRemoteCacheAndUnboundedAccurateCounts(t *testing.T) {
 
 	// Case-insensitive paged query: 3 total hits across 2 sessions, limit=2.
 	page1, err := srv.SearchSessions(context.Background(), sessionSearchRequest{
-		Query: "remote_macbook_token_99",
+		Query: "local_host_token_99",
 		Limit: 2,
 	})
 	if err != nil {
@@ -669,9 +663,9 @@ func TestSessionSearchRemoteCacheAndUnboundedAccurateCounts(t *testing.T) {
 		t.Fatalf("page1 counts wrong: total=%d hasMore=%v matchedSess=%d", page1.Total, page1.HasMore, page1.Coverage.MatchedSessions)
 	}
 
-	// Last page (offset=2, hasMore=false) MUST still report full matched_sessions=2 (not 1!).
+	// Last page (hasMore=false) MUST still report full matched_sessions=2 (not 1!).
 	page2, err := srv.SearchSessions(context.Background(), sessionSearchRequest{
-		Query:  "remote_macbook_token_99",
+		Query:  "local_host_token_99",
 		Limit:  2,
 		Cursor: page1.NextCursor,
 	})
@@ -685,9 +679,9 @@ func TestSessionSearchRemoteCacheAndUnboundedAccurateCounts(t *testing.T) {
 		t.Fatalf("last page matched_sessions drifted: total=%d matchedSess=%d", page2.Total, page2.Coverage.MatchedSessions)
 	}
 
-	// Case-sensitive paged query: only 2 of the 3 docs match "remote_MacBook_Token_99" across 2 sessions.
+	// Case-sensitive paged query: only 2 of the 3 docs match "local_Host_Token_99" across 2 sessions.
 	cs1, err := srv.SearchSessions(context.Background(), sessionSearchRequest{
-		Query:         "remote_MacBook_Token_99",
+		Query:         "local_Host_Token_99",
 		CaseSensitive: true,
 		Limit:         1,
 	})
@@ -698,7 +692,7 @@ func TestSessionSearchRemoteCacheAndUnboundedAccurateCounts(t *testing.T) {
 		t.Fatalf("case-sensitive page 1 counts wrong: total=%d hasMore=%v matchedSess=%d len=%d", cs1.Total, cs1.HasMore, cs1.Coverage.MatchedSessions, len(cs1.Results))
 	}
 	cs2, err := srv.SearchSessions(context.Background(), sessionSearchRequest{
-		Query:         "remote_MacBook_Token_99",
+		Query:         "local_Host_Token_99",
 		CaseSensitive: true,
 		Limit:         1,
 		Cursor:        cs1.NextCursor,
@@ -1022,136 +1016,52 @@ func TestSessionSearchCrossBatchToolResultAndMidScanYield(t *testing.T) {
 }
 
 func TestSessionSearchRemotePatchStreamAndZeroOffset(t *testing.T) {
-	srv, _ := newTestSessionSearchServer(t)
+	srv, sp := newTestSessionSearchServer(t)
 
-	// 1. Verify valid byte offset 0 is preserved (never rewritten to 1).
-	meta := remoteSessionMeta{
-		Machine:    "macbook",
-		Kind:       "claude",
-		SessionID:  "remote-zero-off",
-		SourceType: "external",
-		ExtID:      "claude-zero@macbook",
-		Title:      "Zero Offset Session",
-		Cwd:        "/Users/alex/zero",
-	}
-	srv.indexRemoteSessionPage(context.Background(), meta, "gen-zero", []*Message{
-		{
-			Kind:     "user",
-			Text:     "ZERO_OFFSET_FIRST_RECORD_TOKEN",
-			LoggedAt: time.Now().UnixMilli(),
-			Location: &TranscriptLoc{At: 0, Part: 0},
-		},
+	// 1. Verify valid byte offset 0 is preserved on a local transcript (never rewritten to 1).
+	now := time.Now()
+	p0 := writeTempJSONL(t, "zero-off.jsonl", []string{
+		fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":"ZERO_OFFSET_FIRST_RECORD_TOKEN"}}`, now.UTC().Format(time.RFC3339)),
 	})
+	if n, err := srv.getSessionIndexer().indexSessionCandidate(context.Background(), sp.db, sessionIndexCandidate{
+		SessionKey: sessionKey("", "claude", "local-zero-off"),
+		Kind:       "claude",
+		SessionID:  "local-zero-off",
+		SourceType: "external",
+		ExtID:      "claude-zero",
+		Title:      "Zero Offset Session",
+		Cwd:        "/projects/zero",
+		Path:       p0,
+		Format:     "claude",
+		Ordinary:   true,
+		LastAt:     now.UnixMilli(),
+	}, 0, false); err != nil || n != 1 {
+		t.Fatalf("index local zero-offset session: n=%d err=%v", n, err)
+	}
 	zRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "ZERO_OFFSET_FIRST_RECORD_TOKEN"})
 	if err != nil || len(zRes.Results) != 1 {
-		t.Fatalf("expected 1 hit for offset 0 remote record, got err=%v res=%+v", err, zRes)
+		t.Fatalf("expected 1 hit for offset 0 local record, got err=%v res=%+v", err, zRes)
 	}
 	if zRes.Results[0].Loc.At != 0 {
 		t.Fatalf("valid offset 0 was overwritten: got %d want 0", zRes.Results[0].Loc.At)
 	}
 
-	// 2. Verify SSE "event: patch" (including multiple append_text deltas) is
-	// ingested in strict causal order without an older patch overwriting newer text.
-	p1, _ := json.Marshal(msgPatch{
-		Generation: "gen-patch-1",
-		Base:       0,
-		From:       0,
-		Msgs: []*Message{
-			{
-				Kind:     "assistant",
-				Text:     "SSE_PATCH_INITIAL_TOKEN ",
-				LoggedAt: time.Now().UnixMilli(),
-				Location: &TranscriptLoc{At: 0, Part: 0},
-			},
-		},
-	})
-	p2, _ := json.Marshal(msgPatch{
-		Generation: "gen-patch-1",
-		Base:       0,
-		From:       1,
-		AppendText: "SSE_PATCH_APPENDED_DELTA_TOKEN ",
-	})
-	p3, _ := json.Marshal(msgPatch{
-		Generation: "gen-patch-1",
-		Base:       0,
-		From:       1,
-		AppendText: "SSE_PATCH_FINAL_DELTA_TOKEN",
-	})
-	ssePayload := "event: patch\ndata: " + string(p1) + "\n\nevent: patch\ndata: " + string(p2) + "\n\nevent: patch\ndata: " + string(p3) + "\n\n"
-	tap := srv.newRemoteChatSearchTap(context.Background(), io.NopCloser(strings.NewReader(ssePayload)), remoteSessionMeta{
-		Machine:    "devbox-remote",
-		Kind:       "codex",
-		SessionID:  "remote-patch-1",
-		SourceType: "pane",
-		PaneID:     "w8:p1@devbox-remote",
-		Title:      "Remote Patch Stream",
-		Cwd:        "/srv/app",
-	})
+	// 2. Under node-local FTS5 (data-stays-local), tapRemoteChatSearchIndex must
+	// forward the SSE stream untouched without persisting remote transcript text into Hub DB.
+	ssePayload := "event: patch\ndata: {\"generation\":\"gen-patch-1\",\"base\":0,\"from\":0,\"msgs\":[{\"kind\":\"assistant\",\"text\":\"REMOTE_SSE_MUST_STAY_LOCAL_TOKEN\"}]}\n\n"
+	req := httptest.NewRequest(http.MethodGet, "/api/panes/w8:p1@devbox-remote/chat", nil)
+	tap := srv.tapRemoteChatSearchIndex(context.Background(), io.NopCloser(strings.NewReader(ssePayload)), req, "devbox-remote")
 	outBytes, err := io.ReadAll(tap)
 	_ = tap.Close()
 	if err != nil || string(outBytes) != ssePayload {
 		t.Fatalf("tap mutated SSE stream: err=%v len=%d/%d", err, len(outBytes), len(ssePayload))
 	}
-	if rt, ok := tap.(*remoteChatSearchTap); !ok || !rt.waitIndexed(3*time.Second) {
-		t.Fatal("remote SSE tap writer did not drain within 3s")
+	var leaked int
+	if err := sp.db.QueryRow(`SELECT COUNT(*) FROM search_docs WHERE body LIKE '%REMOTE_SSE_MUST_STAY_LOCAL_TOKEN%'`).Scan(&leaked); err != nil {
+		t.Fatal(err)
 	}
-	for _, token := range []string{"SSE_PATCH_INITIAL_TOKEN", "SSE_PATCH_APPENDED_DELTA_TOKEN", "SSE_PATCH_FINAL_DELTA_TOKEN"} {
-		r, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: token})
-		if err != nil || len(r.Results) != 1 || r.Results[0].Loc.At != 0 {
-			t.Fatalf("ordered SSE patch missing %s after full drain: err=%v res=%+v", token, err, r)
-		}
-	}
-
-	// 3. Verify generation switch in SSE stream preserves only the newer generation
-	// and never allows the older generation to overwrite it.
-	g1, _ := json.Marshal(msgPatch{
-		Generation: "gen-old-1",
-		Base:       0,
-		From:       0,
-		Msgs: []*Message{
-			{
-				Kind:     "assistant",
-				Text:     "OLD_GEN_ONLY_TOKEN",
-				LoggedAt: time.Now().UnixMilli(),
-				Location: &TranscriptLoc{At: 0, Part: 0},
-			},
-		},
-	})
-	g2, _ := json.Marshal(msgPatch{
-		Generation: "gen-new-2",
-		Base:       0,
-		From:       0,
-		Msgs: []*Message{
-			{
-				Kind:     "assistant",
-				Text:     "NEW_GEN_WINNING_TOKEN",
-				LoggedAt: time.Now().UnixMilli(),
-				Location: &TranscriptLoc{At: 0, Part: 0},
-			},
-		},
-	})
-	genPayload := "event: patch\ndata: " + string(g1) + "\n\nevent: patch\ndata: " + string(g2) + "\n\n"
-	tap2 := srv.newRemoteChatSearchTap(context.Background(), io.NopCloser(strings.NewReader(genPayload)), remoteSessionMeta{
-		Machine:    "devbox-remote",
-		Kind:       "codex",
-		SessionID:  "remote-patch-gen-switch",
-		SourceType: "pane",
-		PaneID:     "w8:p2@devbox-remote",
-		Title:      "Remote Gen Switch",
-		Cwd:        "/srv/app",
-	})
-	_, _ = io.ReadAll(tap2)
-	_ = tap2.Close()
-	if rt, ok := tap2.(*remoteChatSearchTap); !ok || !rt.waitIndexed(3*time.Second) {
-		t.Fatal("remote SSE gen-switch tap writer did not drain within 3s")
-	}
-	newRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "NEW_GEN_WINNING_TOKEN"})
-	if err != nil || len(newRes.Results) != 1 || newRes.Results[0].Generation != "gen-new-2" {
-		t.Fatalf("newer generation token missing or wrong gen: err=%v res=%+v", err, newRes)
-	}
-	oldRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "OLD_GEN_ONLY_TOKEN"})
-	if err != nil || len(oldRes.Results) != 0 {
-		t.Fatalf("stale generation leaked or overwrote newer gen: err=%v res=%+v", err, oldRes)
+	if leaked != 0 {
+		t.Fatalf("remote SSE transcript leaked %d docs into Hub DB", leaked)
 	}
 }
 

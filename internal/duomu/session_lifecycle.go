@@ -317,9 +317,14 @@ func (s *Server) lifecycleCounts(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getLifecycle(w http.ResponseWriter, r *http.Request) {
-	row := s.sup.db.QueryRowContext(r.Context(), `SELECT `+lifecycleColumns+` FROM session_lifecycle WHERE id=?`, r.PathValue("id"))
+	id := r.PathValue("id")
+	row := s.sup.db.QueryRowContext(r.Context(), `SELECT `+lifecycleColumns+` FROM session_lifecycle WHERE id=?`, id)
 	entry, err := scanLifecycle(row)
 	if errors.Is(err, sql.ErrNoRows) {
+		if fallback, ok := s.lookupSearchSessionRefLifecycle(r.Context(), id); ok {
+			writeJSON(w, 200, fallback)
+			return
+		}
 		writeJSON(w, 404, map[string]string{"error": "找不到这个会话"})
 	} else if err != nil {
 		writeLifecycleError(w, err)

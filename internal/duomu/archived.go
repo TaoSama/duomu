@@ -29,11 +29,16 @@ import (
 // agyArchivedSQL: the archived conversations in an Antigravity index.
 const agyArchivedSQL = `SELECT conversation_id FROM conversations_fts WHERE chunk_index = -1 AND archived = 1`
 
+type archivedCacheEntry struct {
+	at  time.Time
+	ids map[string]bool
+}
+
 var archivedCache struct {
 	sync.Mutex
-	home string
-	at   time.Time
-	ids  map[string]bool
+	at     time.Time
+	ids    map[string]bool
+	byHome map[string]archivedCacheEntry
 }
 
 // archivedIDs: this computer's archived Codex threads and Antigravity
@@ -41,8 +46,11 @@ var archivedCache struct {
 func (s *Server) archivedIDs() map[string]bool {
 	archivedCache.Lock()
 	defer archivedCache.Unlock()
-	if (archivedCache.home == "" || archivedCache.home == s.home) && time.Since(archivedCache.at) < 5*time.Second && archivedCache.ids != nil {
+	if time.Since(archivedCache.at) < 5*time.Second && archivedCache.ids != nil {
 		return archivedCache.ids
+	}
+	if ent, ok := archivedCache.byHome[s.home]; ok && time.Since(ent.at) < 5*time.Second && ent.ids != nil {
+		return ent.ids
 	}
 	ids := map[string]bool{}
 	var found []string
@@ -58,14 +66,18 @@ func (s *Server) archivedIDs() map[string]bool {
 	for _, id := range found {
 		ids[id] = true
 	}
-	archivedCache.home, archivedCache.at, archivedCache.ids = s.home, time.Now(), ids
+	if archivedCache.byHome == nil {
+		archivedCache.byHome = map[string]archivedCacheEntry{}
+	}
+	archivedCache.byHome[s.home] = archivedCacheEntry{at: time.Now(), ids: ids}
 	return ids
 }
 
 func forgetArchived() {
 	archivedCache.Lock()
-	archivedCache.home = ""
 	archivedCache.at = time.Time{}
+	archivedCache.ids = nil
+	clear(archivedCache.byHome)
 	archivedCache.Unlock()
 }
 
