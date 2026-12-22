@@ -1,5 +1,10 @@
 (() => {
   "use strict";
+  const planMarker = "<!-- duomu:plan.ready -->";
+  const escAttr = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[ch]));
+
   const prompts = {
     summaryMain: `请仅依据当前主会话已有记录和已验证结果，用 Duomu 富文本块做一次「多件事并行」进展汇报（今天做了什么、进展如何、什么在排队、有什么卡点），不同事项不要混成一段：
 1. 顶部用 \`kpi\` 代码块（每行 \`指标名 | 数值 | 简短说明\`）列出 4 项核心概览：卡点/待拍板、进行中、排队中、已完成；
@@ -20,7 +25,8 @@
 1. 明确核心目标、边界和关键假设（信息不足先向我确认）；
 2. 拆成可独立验收的小步骤，标清先后依赖、风险点和每步的验收标准；
 3. 仅给方案，先不要改文件或直接开工，等我确认后再执行。
-补充范围或约束（如有）：{{?范围或约束}}`,
+补充范围或约束（如有）：{{?范围或约束}}
+4. 可供我确认开工的完整方案，请在末尾单独一行加上 ${planMarker}。`,
 
     diff: `请只读检查当前工作区的未提交改动（git status / git diff），输出一份简短审查摘要：
 1. 按模块概括核心改动意图；
@@ -33,6 +39,23 @@
 2. 按可能性从高到低列出 1–3 个原因，并给出风险最低的最小验证步骤；
 3. 先不要修改文件，也不要自动重试，等我确认排查方向。`,
 
+    plain: `请把这条回复用好懂、直接的大白话重新讲一遍：
+1. 先用 1–2 句话说清核心结论和对我的直接影响；
+2. 去掉官腔套话、自造黑话和冗长日志堆砌，分条讲清来龙去脉；
+3. 必须保留并复用产品功能名、界面按钮文案以及代码仓库里真实存在的模块/字段/命令名，不要为了通俗把准确概念改名说歪；遇到生僻机制用「原名词 + 一句话直白解释或类比」说明；
+4. 保留关键数字、路径与限制条件，尽量控制在 250 字以内。`,
+
+    translate: `请直接翻译这段内容（自动判定语言：原文以中文为主则译为自然地道的英文；原文以英文或其他外语为主则译为自然准确的简体中文）：
+1. 准确传达原意、语气和原有段落/列表结构，不添油加醋、不擅自省略；
+2. 代码块、行内代码、CLI 命令、文件路径、URL、API/字段名、产品功能名与业内通用专有名词一律保留原文，不要硬翻；
+3. 只输出可直接使用的译文正文，不要加开场白或额外解释。`,
+
+    compare: `请基于目标消息或选中内容中提到的多个备选方案，在独立预览中整理一份 Duomu 原生 RichText 对比方案（只分析，不要修改文件）：
+1. 用标准 Markdown 表格做横向对比：维度（核心思路、适用场景、实现成本、主要风险、可逆性/维护成本）作为行，各方案作为列，结论直给、短句对齐；
+2. 紧接着用 \`> [!TIP]\` 高亮块给出明确推荐结论（说明首选哪个、理由和唯一前提条件）；
+3. 若有隐含假设、待确认信息或边界权衡，用折叠块收起细节（按 Duomu 协议逐行书写：\`<details>\` 独占一行，紧接下一行写 \`<summary>假设与权衡明细</summary>\` 且中间无空行，正文写 Markdown，最后 \`</details>\` 独占一行）；
+4. 缺少依据的单元格标为「待确认」，不要脑补未提及的数据。`,
+
     review: `请站在挑刺评审的角度复核刚才这条回复：
 1. 找出最可能出错的边界条件、反例或漏考虑的场景；
 2. 标出哪些结论缺少直接证据或只是未经验证的假设；
@@ -44,48 +67,230 @@
 2. 每完成一个关键里程碑附上可复现的验证结果；
 3. 全部完成后汇总改动清单、验证证据和剩余风险。`,
 
-    compare: `请基于目标消息或选中内容中提到的多个备选方案，在独立预览中整理一份 Duomu 原生 RichText 对比方案（只分析，不要修改文件）：
-1. 用标准 Markdown 表格做横向对比：维度（核心思路、适用场景、实现成本、主要风险、可逆性/维护成本）作为行，各方案作为列，结论直给、短句对齐；
-2. 紧接着用 \`> [!TIP]\` 高亮块给出明确推荐结论（说明首选哪个、理由和唯一前提条件）；
-3. 若有隐含假设、待确认信息或边界权衡，用折叠块收起细节（按 Duomu 协议逐行书写：\`<details>\` 独占一行，紧接下一行写 \`<summary>假设与权衡明细</summary>\` 且中间无空行，正文写 Markdown，最后 \`</details>\` 独占一行）；
-4. 缺少依据的单元格标为「待确认」，不要脑补未提及的数据。`,
+    explain: `请结合技术或业务语境，用清晰直白的语言解释选中的这段内容：
+1. 先说清它核心在表达什么、起什么作用；
+2. 保留并复用准确的产品功能名、代码模块/字段/命令名，对生僻概念顺手用一句话解释；
+3. 举一个贴近实际的简短例子帮助理解。
+只依据选中内容作答，不要延伸改写原文。`,
+
+    edit: `请只针对引用的这一段进行修改，要求：{{?修改要求}}。
+注意：
+1. 严格保持其余上下文和风格不变，不要顺手重构未提及的部分；
+2. 修改后简要说明改了哪里以及为什么这样改。`,
+
+    code: `请只读检查这段代码或命令的潜在风险：
+1. 若是程序代码：按影响高低列出可能的 Bug、边界/空值/并发漏处理与性能隐患；
+2. 若是 Shell / Git / SQL 命令：明确指出执行后会改哪些状态、是否存在不可逆或破坏性副作用（如删除、覆盖、强推、全表改动），以及更安全的只读预检写法；
+3. 给出最小修改建议或验证方式，不要直接改文件或执行命令。`,
+
+    reply: `请根据选中的外部消息，以我的口吻用「{{?语气}}」的风格起草一条可直接发送的回复草稿：
+1. 先直接回应对方最关心的问题或结论，再写清下一步；
+2. 若缺少关键信息，代我提出 1 个具体明确的反问；
+3. 严禁擅自承诺未确认的排期、指标或结论，也不要带 AI 腔和多余客套；
+4. 只输出回复正文，绝不代发。
+我的核心意思（选填）：{{?我的核心意思}}`,
+
+    tasks: `请仅依据这段外部讨论内容，帮我快速提炼：
+1. 一句话核心结论（如尚未达成共识，直接写明分歧点）；
+2. 需要我处理的待办事项（列出事项、相关人、截止时间；原文没提的标为「未说明」）；
+3. 潜在风险或需要追问的缺口。
+不要脑补原文没有的事实，不要代发任何外部消息。`,
+
+    pr: `请结合这条 GitHub 事项的上下文、CI 检查和 Review 讨论，帮我梳理：
+1. 当前核心改动或问题是什么；
+2. 为什么需要我介入（Review 卡点、失败的检查项或待拍板争议）；
+3. 建议我下一步怎么回复或处理，并先给一段可直接参考的评论草稿。
+只在这里回复我，不要直接评论或改动 GitHub 状态。`,
   };
 
-  const planMarker = "<!-- duomu:plan.ready -->";
-  prompts.plan += "\n4. 可供我确认开工的完整方案，请在末尾单独一行加上 " + planMarker + "。";
-  Object.assign(prompts, {
-    plain: "请用大白话重讲目标消息。保留关键结论、适用条件与风险。必要时举一个具体例子。",
-    translate: "请完整翻译选中的原文。中文译为英文，英文及其他语言译为中文。保留结构、术语、代码和链接，只输出译文。",
-    explain: "请解释选中内容的意思与上下文。先给简短结论，再说明其中容易误解的术语或前提。",
-    edit: "请按照「{{?修改要求}}」只修改引用的这一段。保留其他段落和未提及的信息不变。",
-    code: "请只读检查这段代码或命令的副作用、危险操作、权限和回滚条件，并列出最小安全验证步骤。不要执行命令。",
-    reply: "请根据选中内容拟一份可直接发送的回复草稿，明确回应问题和下一步，不承诺尚未确认的事项。只输出草稿。",
-    tasks: "请提炼原文的结论、未决问题和待办。负责人和截止时间仅在原文明确时列出，其余标为待确认。",
-    pr: "请只读梳理引用的 PR 当前合并阻塞，按评审意见、检查结果与待确认事项归类，并给出最小下一步。不要修改或合并 PR。",
+  const DEFAULT_PRESETS = [
+    {
+      id: "continue", builtin_id: "continue", builtin: true, enabled: true, rank: 5,
+      icon: "play", tone: "analysis", label: "是的，继续", label_en: "Yes, continue", mode: "draft",
+      prompt: "是的，继续", prompt_en: "Yes, continue",
+      mounts: { dock: "top" },
+    },
+    {
+      id: "plan", builtin_id: "plan", builtin: true, enabled: true, rank: 10,
+      icon: "layers", tone: "analysis", label: "拆方案", label_en: "Break down a plan", mode: "fill",
+      prompt: prompts.plan, follow: "plan.ready",
+      mounts: { dock: "top", session_scope: "main" },
+      fields: [{ name: "目标", type: "text" }, { name: "范围或约束", type: "textarea", optional: true }],
+    },
+    {
+      id: "summary", builtin_id: "summary", builtin: true, enabled: true, rank: 20,
+      icon: "layout-list", tone: "analysis", label: "总结进展", label_en: "Summarize progress", mode: "draft",
+      prompt: prompts.summaryMain, prompt_single: prompts.summarySingle, follow: "brief.ready",
+      mounts: { dock: "top" },
+    },
+    {
+      id: "diff", builtin_id: "diff", builtin: true, enabled: true, rank: 30,
+      icon: "file-diff", tone: "review", label: "看改动风险", label_en: "Review change risks", mode: "draft",
+      prompt: prompts.diff,
+      mounts: { dock: "top", session_scope: "dev" },
+    },
+    {
+      id: "debug", builtin_id: "debug", builtin: true, enabled: true, rank: 40,
+      icon: "bug", tone: "error", label: "排查失败", label_en: "Investigate failure", mode: "draft",
+      prompt: prompts.debug, when: "error",
+      mounts: { dock: "top" },
+    },
+    {
+      id: "plain", builtin_id: "plain", builtin: true, enabled: true, rank: 50,
+      icon: "lightbulb", tone: "language", label: "大白话重讲", label_en: "Explain in plain language", mode: "preview",
+      prompt: prompts.plain,
+      mounts: { dock: "none", message: true },
+    },
+    {
+      id: "explain", builtin_id: "explain", builtin: true, enabled: true, rank: 55,
+      icon: "book-open", tone: "language", label: "解释这段", label_en: "Explain selection", mode: "preview",
+      prompt: prompts.explain,
+      mounts: { dock: "none", selection: true, selection_in: ["chat", "doc", "file", "inbox"] },
+    },
+    {
+      id: "translate", builtin_id: "translate", builtin: true, enabled: true, rank: 60,
+      icon: "languages", tone: "language", label: "翻译", label_en: "Translate", mode: "preview",
+      prompt: prompts.translate,
+      mounts: { dock: "none", message: true, selection: true, selection_in: ["chat", "doc", "file", "inbox"] },
+    },
+    {
+      id: "compare", builtin_id: "compare", builtin: true, enabled: true, rank: 70,
+      icon: "arrow-left-right", tone: "review", label: "对比方案", label_en: "Compare options", mode: "preview",
+      prompt: prompts.compare,
+      mounts: { dock: "none", message: true, selection: true, selection_in: ["chat", "doc", "file", "inbox"] },
+    },
+    {
+      id: "review", builtin_id: "review", builtin: true, enabled: true, rank: 80,
+      icon: "shield-check", tone: "review", label: "挑刺复核", label_en: "Critique the answer", mode: "draft",
+      prompt: prompts.review,
+      mounts: { dock: "none", message: true },
+    },
+    {
+      id: "start", builtin_id: "start", builtin: true, enabled: true, rank: 90,
+      icon: "play", tone: "analysis", label: "按此开工", label_en: "Start from this plan", mode: "draft",
+      prompt: prompts.start, when: "hook", match: "plan.ready",
+      mounts: { dock: "none", message: true },
+    },
+    {
+      id: "edit", builtin_id: "edit", builtin: true, enabled: true, rank: 110,
+      icon: "pen-line", tone: "language", label: "只改这一段", label_en: "Edit only this passage", mode: "fill",
+      prompt: prompts.edit,
+      mounts: { dock: "none", selection: true, selection_in: ["chat", "file"] },
+      fields: [{ name: "修改要求", type: "text" }],
+    },
+    {
+      id: "code", builtin_id: "code", builtin: true, enabled: true, rank: 120,
+      icon: "shield-alert", tone: "review", label: "查代码与命令风险", label_en: "Review code and command risks", mode: "preview",
+      prompt: prompts.code,
+      mounts: { dock: "none", code: true },
+    },
+    {
+      id: "reply", builtin_id: "reply", builtin: true, enabled: true, rank: 130,
+      icon: "message-square-reply", tone: "language", label: "拟回复草稿", label_en: "Draft a reply", mode: "preview",
+      prompt: prompts.reply,
+      mounts: { dock: "none", selection: true, selection_in: ["doc", "inbox"], inbox: "reply" },
+      fields: [
+        { name: "语气", type: "select", options: ["自然简洁", "正式礼貌", "友好委婉", "坚定拒绝"], default: "自然简洁" },
+        { name: "我的核心意思", type: "textarea", optional: true },
+      ],
+    },
+    {
+      id: "tasks", builtin_id: "tasks", builtin: true, enabled: true, rank: 140,
+      icon: "list-checks", tone: "analysis", label: "提炼结论待办", label_en: "Extract decisions and to-dos", mode: "preview",
+      prompt: prompts.tasks,
+      mounts: { dock: "none", selection: true, selection_in: ["doc", "inbox"], inbox: "duomu" },
+    },
+    {
+      id: "pr", builtin_id: "pr", builtin: true, enabled: true, rank: 150,
+      icon: "git-pull-request", tone: "review", label: "梳理 PR 阻塞", label_en: "Identify PR blockers", mode: "draft",
+      prompt: prompts.pr,
+      mounts: { dock: "none", inbox: "github" },
+    },
+  ];
+
+  const defaultById = new Map(DEFAULT_PRESETS.map((item) => [item.id, item]));
+  const presets = Object.fromEntries(DEFAULT_PRESETS.map((item) => [item.id, {
+    icon: item.icon,
+    tone: item.tone,
+    label: [item.label, item.label_en],
+    mode: item.mode,
+  }]));
+
+  const cloneItem = (item) => ({
+    ...item,
+    mounts: {
+      ...(item.mounts || {}),
+      ...(Array.isArray(item.mounts?.selection_in) ? { selection_in: [...item.mounts.selection_in] } : {}),
+    },
+    fields: Array.isArray(item.fields)
+      ? item.fields.map((f) => ({ ...f, ...(Array.isArray(f.options) ? { options: [...f.options] } : {}) }))
+      : [],
   });
-  const presets = {
-    plan: { icon: "layers", tone: "analysis", label: ["拆方案", "Break down a plan"], mode: "fill" },
-    summary: { icon: "layout-list", tone: "analysis", label: ["总结进展", "Summarize progress"], mode: "draft" },
-    debug: { icon: "bug", tone: "error", label: ["排查失败", "Investigate failure"], mode: "draft" },
-    diff: { icon: "file-diff", tone: "review", label: ["看改动风险", "Review change risks"], mode: "draft" },
-    plain: { icon: "lightbulb", tone: "language", label: ["大白话重讲", "Explain in plain language"], mode: "preview" },
-    translate: { icon: "languages", tone: "language", label: ["翻译", "Translate"], mode: "preview" },
-    compare: { icon: "arrow-left-right", tone: "review", label: ["对比方案", "Compare options"], mode: "preview" },
-    review: { icon: "shield-check", tone: "review", label: ["挑刺复核", "Critique the answer"], mode: "draft" },
-    start: { icon: "play", tone: "analysis", label: ["按此开工", "Start from this plan"], mode: "draft" },
-    explain: { icon: "book-open", tone: "language", label: ["解释这段", "Explain selection"], mode: "preview" },
-    edit: { icon: "pen-line", tone: "language", label: ["只改这一段", "Edit only this passage"], mode: "fill" },
-    code: { icon: "shield-alert", tone: "review", label: ["查代码与命令风险", "Review code and command risks"], mode: "preview" },
-    reply: { icon: "message-square-reply", tone: "language", label: ["拟回复草稿", "Draft a reply"], mode: "preview" },
-    tasks: { icon: "list-checks", tone: "analysis", label: ["提炼结论待办", "Extract decisions and to-dos"], mode: "preview" },
-    pr: { icon: "git-pull-request", tone: "review", label: ["梳理 PR 阻塞", "Identify PR blockers"], mode: "draft" },
-  };
-  const label = (id) => presets[id].label[window.DuomuI18n?.isEn?.() ? 1 : 0];
-  const instruction = (id, kind) => prompts[id === "summary" ? kind === "super" ? "summaryMain" : "summarySingle" : id];
 
-  function failed(kind, { entries = [], router, status, external = false } = {}) {
-    if (kind === "pane") return status === "error" || status === "failed";
-    if (kind === "ext") return external;
+  let runtimeConfig = {
+    version: 1,
+    revision: 0,
+    preview_engine: "",
+    preview_provider_id: "",
+    preview_model: "",
+    defaults_enabled: true,
+    items: DEFAULT_PRESETS.map(cloneItem),
+    starters: [],
+    preview_status: { small_model_enabled: false, active_engine: "router", providers: [] },
+    custom_count: 0,
+    custom_limit: 32,
+  };
+  let runtimeById = new Map(runtimeConfig.items.map((item) => [item.id, item]));
+
+  function applyConfig(cfg) {
+    if (!cfg || !Array.isArray(cfg.items)) return runtimeConfig;
+    const normalized = cfg.items.map((raw) => {
+      const def = raw.builtin_id ? defaultById.get(raw.builtin_id) : defaultById.get(raw.id);
+      const merged = def ? { ...cloneItem(def), ...cloneItem(raw), builtin: true, builtin_id: def.id, id: def.id } : cloneItem(raw);
+      if (def && !merged.label_en) merged.label_en = def.label_en;
+      if (def && !merged.prompt_single && def.prompt_single) merged.prompt_single = def.prompt_single;
+      return merged;
+    });
+    normalized.sort((a, b) => (a.rank || 0) - (b.rank || 0) || String(a.id).localeCompare(String(b.id)));
+    runtimeConfig = {
+      ...runtimeConfig,
+      ...cfg,
+      items: normalized,
+    };
+    runtimeById = new Map(normalized.map((item) => [item.id, item]));
+    return runtimeConfig;
+  }
+
+  const getConfig = () => runtimeConfig;
+  const listItems = () => runtimeConfig.items;
+  const item = (id) => runtimeById.get(id) || defaultById.get(id) || null;
+  const fieldsOf = (id) => item(id)?.fields || [];
+  const modeOf = (id) => item(id)?.mode || presets[id]?.mode || "draft";
+
+  function label(id) {
+    const it = item(id);
+    if (!it) return String(id || "");
+    const def = it.builtin_id ? defaultById.get(it.builtin_id) : null;
+    if (window.DuomuI18n?.isEn?.()) {
+      if (def && it.label !== def.label) return it.label;
+      return it.label_en || it.label;
+    }
+    return it.label || it.label_en || String(id || "");
+  }
+
+  function instruction(id, kind) {
+    const it = item(id);
+    if (!it) return "";
+    if (it.prompt_single && kind && kind !== "super") return it.prompt_single;
+    const def = it.builtin_id ? defaultById.get(it.builtin_id) : null;
+    if (window.DuomuI18n?.isEn?.() && def?.prompt_en && it.prompt === def.prompt) return def.prompt_en;
+    return it.prompt || "";
+  }
+
+  function failed(kind, { entries = [], router, status, outcome = "", external = false, error = false } = {}) {
+    if (kind === "pane") return status === "error" || status === "failed" || (status !== "blocked" && outcome === "error");
+    if (kind === "ext") return Boolean(external);
+    if (kind === "aside") return Boolean(error);
     if (kind === "super" && router?.status === "working") return false;
     const latest = entries.findLast((e) => !e.removed && ["user", "collie", "assistant", "event"].includes(e.role));
     if (latest?.role === "user" && ["sending", "queued", "working"].includes(latest.receipt?.state)) return false;
@@ -98,47 +303,147 @@
     switch (event) {
       case "run-error":
       case "disconnected": return true;
-      case "load-error": return detail.retrying ? previous : true;
+      case "load-error": return detail?.retrying ? previous : true;
       case "messages":
       case "send": return false;
       default: return previous;
     }
   }
 
-  const composerActions = (kind, error, development = kind === "pane") => [
-    ...(kind === "super" ? ["plan"] : []), "summary",
-    ...(development ? ["diff"] : []), ...(error ? ["debug"] : []),
-  ];
-  function stripPlanMarker(text) {
-    const clean = text.trimEnd();
-    if (!clean.endsWith("\n" + planMarker)) return text;
-    const before = clean.slice(0, -planMarker.length).trimEnd();
+  function stripMarker(text, markerName = "plan.ready") {
+    const raw = String(text ?? "");
+    const marker = `<!-- duomu:${markerName} -->`;
+    const clean = raw.trimEnd();
+    if (!clean.endsWith("\n" + marker) && clean !== marker) return raw;
+    const before = clean.slice(0, -marker.length).trimEnd();
     let fence = "";
     for (const line of before.split("\n")) {
-      const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-      if (!marker) continue;
-      if (!fence) fence = marker[1];
-      else if (marker[1].startsWith(fence) && !marker[2].trim()) fence = "";
+      const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (!m) continue;
+      if (!fence) fence = m[1];
+      else if (m[1].startsWith(fence) && !m[2].trim()) fence = "";
     }
-    return fence ? text : before;
+    return fence ? raw : before;
   }
-  const messageActions = (text) => ["plain", "translate", "compare", "review",
-    ...(stripPlanMarker(text) !== text ? ["start"] : [])];
-  const selectionActions = (surface) => [
-    "explain", "translate", "compare",
-    ...(surface === "doc" ? ["reply", "tasks"] : surface === "inbox" ? ["reply", "tasks"] : ["edit"]),
-  ];
+
+  const stripPlanMarker = (text) => stripMarker(text, "plan.ready");
+  const hasMarker = (text, markerName) => !!markerName && stripMarker(text, markerName) !== String(text ?? "");
+
+  function composerActions(kind, error, development = kind === "pane") {
+    const isSingle = kind === "topic" || kind === "pane" || kind === "ext";
+    return runtimeConfig.items.filter((it) => {
+      if (!it.enabled) return false;
+      if (it.mounts?.dock !== "top") return false;
+      if (it.when === "hook") return false;
+      if (it.when === "error") return Boolean(error);
+      if (kind === "aside") return false;
+      const scope = it.mounts?.session_scope || "";
+      if (scope === "main") return kind === "super";
+      if (scope === "single") return isSingle;
+      if (scope === "dev") return Boolean(development);
+      if (scope === "inbox") return false;
+      return true;
+    }).map((it) => it.id);
+  }
+
+  function messageActions(text) {
+    return runtimeConfig.items.filter((it) => {
+      if (!it.enabled || !it.mounts?.message) return false;
+      if (it.when === "error") return false;
+      if (it.when === "hook") return hasMarker(text, it.match);
+      return true;
+    }).map((it) => it.id);
+  }
+
+  function selectionActions(surface) {
+    const mapped = surface === "doc" ? "doc" : surface === "file" ? "file" : surface === "inbox" ? "inbox" : "chat";
+    return runtimeConfig.items.filter((it) => {
+      if (!it.enabled || !it.mounts?.selection) return false;
+      if (it.when === "error" || it.when === "hook") return false;
+      const allowed = it.mounts?.selection_in;
+      if (!Array.isArray(allowed) || !allowed.length) return mapped !== "inbox";
+      return allowed.includes(mapped);
+    }).map((it) => it.id);
+  }
+
+  function codeActions() {
+    return runtimeConfig.items.filter((it) => it.enabled && it.mounts?.code && !it.when).map((it) => it.id);
+  }
+
+  function inboxActions(channelMode) {
+    return runtimeConfig.items.filter((it) => {
+      if (!it.enabled || it.when) return false;
+      const target = it.mounts?.inbox || "";
+      if (channelMode === "github") return target === "github" || (it.id === "tasks" && target === "duomu");
+      return target === channelMode;
+    }).map((it) => it.id);
+  }
+
+  // Unified quick-chip source for ext-conv.js (AI draft & send-to-Duomu tabs).
+  // Eliminates duplicate "tasks" dock icon vs "提取待办" chip while keeping
+  // built-in preset toggles reflected live in the inbox dock.
+  function inboxChips(mode) {
+    const isEn = !!window.DuomuI18n?.isEn?.();
+    if (mode === "ai") {
+      return [
+        { attr: "data-conv-ai-quick", value: "先回复收到，告知我会跟进", label: isEn ? "Acknowledge" : "先回收到" },
+        { attr: "data-conv-ai-quick", value: "说明正在排查，有进展同步", label: isEn ? "Share progress" : "同步进展" },
+        { attr: "data-conv-ai-quick", value: "礼貌说明改期到明天下午", label: isEn ? "Reschedule" : "礼貌改期" },
+      ];
+    }
+    if (mode === "duomu") {
+      const chips = [
+        { attr: "data-conv-duomu-quick", value: "帮我总结这个会话的重点结论和待办", label: isEn ? "Summarize" : "总结要点" },
+        { attr: "data-conv-duomu-quick", value: "根据会话里提到的报错和需求，帮我查一下相关代码", label: isEn ? "Check code" : "查相关代码" },
+      ];
+      for (const id of inboxActions("duomu")) {
+        chips.push({ promptId: id, label: label(id), tone: item(id)?.tone || "analysis", icon: item(id)?.icon || "" });
+      }
+      return chips;
+    }
+    return [];
+  }
 
   const quoteDraft = (text, quote) => quote
     ? quote.split(/\r?\n/).map((line) => "> " + line).join("\n") + "\n\n" + text : text;
 
   function buttons(ids, group) {
-    return `<span class="prompt-buttons prompt-buttons-${group}">${ids.map((id) => {
-      const { icon, tone } = presets[id];
-      const title = label(id);
-      return `<button type="button" data-prompt-button="${id}" data-prompt-tone="${tone}" aria-label="${title}" title="${title}">${window.duomuIcons.svg(icon)}</button>`;
+    const valid = (Array.isArray(ids) ? ids : []).filter((id) => !!item(id));
+    if (!valid.length) return "";
+    const dockTip = group === "dock";
+    return `<span class="prompt-buttons prompt-buttons-${escAttr(group)}">${valid.map((id) => {
+      const it = item(id);
+      const icon = it.icon || "sparkles";
+      const tone = it.tone || "analysis";
+      const title = escAttr(label(id));
+      const tipAttr = dockTip ? ` data-prompt-tip="${title}"` : ` title="${title}"`;
+      return `<button type="button" data-prompt-button="${escAttr(id)}" data-prompt-tone="${escAttr(tone)}" aria-label="${title}"${tipAttr}>${window.duomuIcons?.svg(icon) || ""}</button>`;
     }).join("")}</span>`;
   }
 
-  window.duomuPromptButtons = { presets, label, instruction, failed, externalError, composerActions, messageActions, selectionActions, buttons, stripPlanMarker, quoteDraft };
+  window.duomuPromptButtons = {
+    DEFAULT_PRESETS,
+    presets,
+    applyConfig,
+    getConfig,
+    listItems,
+    item,
+    fieldsOf,
+    modeOf,
+    label,
+    instruction,
+    failed,
+    externalError,
+    composerActions,
+    messageActions,
+    selectionActions,
+    codeActions,
+    inboxActions,
+    inboxChips,
+    buttons,
+    stripPlanMarker,
+    stripMarker,
+    hasMarker,
+    quoteDraft,
+  };
 })();

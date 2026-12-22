@@ -172,6 +172,7 @@ duomuApp.register(function* (shared) {
       } else if (chat.error) status.textContent = chat.error;
       send.disabled = !!chat.request || !input.value.trim();
       input.readOnly = !!chat.request;
+      shared.syncAsidePromptButtons?.(dlg.querySelector("form"), !!chat.error);
       // A long answer starts at its question, not at the bottom.
       const lastQ = [...log.querySelectorAll(".msg.user")].pop();
       body.scrollTop = lastQ ? Math.max(0, lastQ.offsetTop - body.offsetTop - 12) : 0;
@@ -207,6 +208,7 @@ duomuApp.register(function* (shared) {
       // the open one owns the docking state.
       if (active?.dlg === dlg) {
         active = null;
+        shared.syncAsidePromptButtons?.(null, false);
         document.body.classList.remove("aside-docked");
         document.body.style.removeProperty("--aside-dock-width");
       }
@@ -219,6 +221,7 @@ duomuApp.register(function* (shared) {
     input.addEventListener("input", () => {
       shared.grow?.(input);
       chat.error = "";
+      shared.syncAsidePromptButtons?.(dlg.querySelector("form"), false);
       send.disabled = !!chat.request || !input.value.trim();
     });
     input.addEventListener("keydown", (e) => {

@@ -5,6 +5,7 @@ duomuApp.register(function* (shared) {
     get chatSelectionActive() { return chatSelectionActive; },
     get chatTextAt() { return chatTextAt; },
     get selectionWithin() { return selectionWithin; },
+    get syncChatQuoteBar() { return () => syncQuoteBarText(); },
   };
 
   const app = document.querySelector("#app");

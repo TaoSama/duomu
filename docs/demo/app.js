@@ -579,6 +579,7 @@ duomuApp.register(function* (shared) {
     const applySuper = (value) => {
       shared.sup = (0, shared.normSup)(value);
       typeof shared.setPromptButtonsEnabled === "function" && shared.setPromptButtonsEnabled(undefined);
+      typeof shared.promptButtonsRevSeen === "function" && shared.promptButtonsRevSeen(shared.sup.prompt_buttons_rev);
       if (typeof shared.markSupFresh === "function") shared.markSupFresh();
       shared.superRead.receive(shared.sup.read);
       (0, shared.applyWorkbench)();

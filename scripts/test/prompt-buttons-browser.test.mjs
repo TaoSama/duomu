@@ -467,3 +467,122 @@ test("read-only external previews can carry the result back to main without send
     assert.match(await page.inputValue("#super-input"), /方案 A/);
     assert.equal(await page.evaluate(() => window.promptTestRequests.filter((r) => r.path === "/api/super/say").length), 0);
   }));
+
+test("extension settings panel manages all 16 defaults, edits, resets, custom buttons, Pro starters, import/export, and preview engine", { skip: !playwright }, () =>
+  withPage({ hash: "#/auto/hooks/ext/prompt-buttons" }, async (page) => {
+    const mount = page.locator("#pb-panel-mount");
+    await mount.locator("[data-pb-defaults-card]").waitFor();
+    assert.equal(await mount.locator("[data-pb-defaults-card] [data-pb-item]").count(), 16);
+    await mount.locator('[data-pb-item="continue"] .pb-row-name', { hasText: "是的，继续" }).waitFor();
+
+    // Toggle built-in "plan" off and verify it vanishes in #super-composer.
+    await mount.locator('[data-pb-toggle="plan"]').click();
+    await page.waitForFunction(() => !document.querySelector('[data-pb-toggle="plan"]').checked);
+    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.locator("#super-composer").waitFor();
+    assert.equal(await action(page, "#super-composer", "拆方案").count(), 0);
+    await action(page, "#super-composer", "总结进展").waitFor();
+
+    // Toggle "plan" back on and verify it returns.
+    await page.evaluate(() => { location.hash = "#/auto/hooks/ext/prompt-buttons"; });
+    await mount.locator('[data-pb-toggle="plan"]').click();
+    await page.waitForFunction(() => document.querySelector('[data-pb-toggle="plan"]').checked);
+
+    // Edit built-in "plain", verify modified badge, then reset single default.
+    await mount.locator('[data-pb-edit="plain"]').click();
+    const editor = page.locator("dialog.pb-editor-sheet");
+    await editor.waitFor();
+    await editor.locator("#pb-ed-label").fill("极简大白话");
+    await editor.locator("[data-pb-ed-save]").click();
+    await editor.waitFor({ state: "hidden" });
+    await mount.locator('[data-pb-item="plain"] .pb-row-name', { hasText: "极简大白话" }).waitFor();
+    await mount.locator('[data-pb-reset-one="plain"]').click();
+    await mount.locator('[data-pb-item="plain"] .pb-row-name', { hasText: "大白话重讲" }).waitFor();
+
+    // Create a custom button on composer top bar and trigger it in #/collie.
+    await mount.locator("[data-pb-new]").click();
+    await editor.waitFor();
+    await editor.locator("#pb-ed-label").fill("周报提炼");
+    await editor.locator("#pb-ed-prompt").fill("请按已完成、进行中、下周计划整理本周工作摘要。");
+    await editor.locator('[data-pb-ed-icon="zap"]').click();
+    await editor.locator("[data-pb-ed-save]").click();
+    await editor.waitFor({ state: "hidden" });
+    await mount.locator("[data-pb-custom-card] .pb-row-name", { hasText: "周报提炼" }).waitFor();
+
+    await page.evaluate(() => { location.hash = "#/collie"; });
+    const customBtn = action(page, "#super-composer", "周报提炼");
+    await customBtn.waitFor();
+    await customBtn.click();
+    assert.match(await page.inputValue("#super-input"), /整理本周工作摘要/);
+
+    // Return to settings: add a Pro starter, switch preview engine to small-model, test import dialog.
+    await page.evaluate(() => { location.hash = "#/auto/hooks/ext/prompt-buttons"; });
+    await mount.locator("[data-pb-starters-fold] > summary").click();
+    await mount.locator('[data-pb-add-starter="pro-pr-summary"]').click();
+    await mount.locator('[data-pb-starter="pro-pr-summary"] .pill.ok').waitFor();
+
+    await mount.locator('[data-pb-engine="small-model"]').click();
+    await mount.locator('.pb-pref-sub [data-pb-pref="preview_provider_id"]').waitFor({ state: "attached" });
+    await mount.locator('.pb-pref-sub .pick').first().waitFor();
+    await mount.locator('[data-pb-engine=""]').click();
+
+    // Export and import roundtrip through the UI.
+    const exported = await page.evaluate(async () => (await fetch("/api/prompt-buttons?export=1")).json());
+    await mount.locator("[data-pb-import-open]").click();
+    const impDlg = page.locator("dialog.pb-import-sheet");
+    await impDlg.waitFor();
+    await impDlg.locator("[data-pb-import-text]").fill(JSON.stringify(exported));
+    await impDlg.locator("[data-pb-import-submit]").click();
+    await impDlg.waitFor({ state: "hidden" });
+    assert.equal(await mount.locator("[data-pb-custom-card] [data-pb-item]").count(), 2);
+  }));
+
+test("default continue button appears in main and external composers with hover tooltip and draft insert", { skip: !playwright }, async () => {
+  await withPage({ width: 1440, height: 900, hash: "#/collie" }, async (page) => {
+    const cont = action(page, "#super-composer", "是的，继续");
+    await cont.waitFor();
+    await cont.hover();
+    assert.equal(await cont.getAttribute("data-prompt-tip"), "是的，继续");
+    await capture(page, "continue-main-1440");
+    await cont.click();
+    assert.equal(await page.inputValue("#super-input"), "是的，继续");
+  });
+  await withPage({ width: 1440, height: 900, hash: "#/x/cd-2" }, async (page) => {
+    const cont = action(page, "#x-composer", "是的，继续");
+    await cont.waitFor();
+    await cont.hover();
+    assert.equal(await cont.getAttribute("data-prompt-tip"), "是的，继续");
+    await capture(page, "continue-external-1440");
+    await cont.click();
+    assert.equal(await page.inputValue("#x-input"), "是的，继续");
+  });
+});
+
+test("extension settings layout stays overflow-free across 1440/960/390 in light and dark themes", { skip: !playwright }, async () => {
+  for (const width of [1440, 960, 390]) {
+    const mobile = width === 390;
+    for (const theme of ["light", "dark"]) {
+      await withPage({ width, height: mobile ? 844 : 900, mobile, hash: "#/auto/hooks/ext/prompt-buttons" }, async (page) => {
+        await page.evaluate((t) => { document.documentElement.dataset.theme = t; }, theme);
+        const mount = page.locator("#pb-panel-mount");
+        await mount.locator("[data-pb-defaults-card]").waitFor();
+        assert.equal(await mount.locator("[data-pb-defaults-card] [data-pb-item]").count(), 16);
+        const overflow = await page.evaluate(() => ({
+          viewport: innerWidth,
+          docWidth: document.documentElement.scrollWidth,
+        }));
+        assert.equal(overflow.docWidth, overflow.viewport, `overflow at ${width}px ${theme}: ${JSON.stringify(overflow)}`);
+        await capture(page, `pb-settings-${width}-${theme}`);
+        if (width === 1440 && theme === "light") {
+          await mount.locator('[data-pb-edit="reply"]').click();
+          await page.locator("dialog.pb-editor-sheet").waitFor();
+          await capture(page, "pb-editor-1440-light");
+          await page.locator("dialog.pb-editor-sheet [data-pb-ed-close]").first().click();
+          await mount.locator("[data-pb-starters-fold] > summary").click();
+          await mount.locator('[data-pb-starter="pro-pr-summary"]').scrollIntoViewIfNeeded();
+          await capture(page, "pb-starters-1440-light");
+        }
+      });
+    }
+  }
+});

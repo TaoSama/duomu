@@ -119,9 +119,14 @@ duomuApp.register(function* (shared) {
   function openFill(ctx, text, builtin = null) {
     const names = duomuPromptLibrary.fields(text);
     if (!names.length) return;
-    context = { ...ctx, replaceAll: !builtin, builtin };
+    const fieldSpecs = new Map((builtin?.fields || []).map((f) => [f.name, f]));
+    context = { ...ctx, replaceAll: !builtin, builtin: builtin ? { ...builtin, fieldSpecs } : null };
     current = { id: "", title: builtin?.title || tx("prompt.title"), text };
-    values = new Map(names.map((name) => [name, ""]));
+    values = new Map(names.map((name) => {
+      const spec = fieldSpecs.get(name);
+      const defVal = spec?.default || (spec?.type === "select" && spec.options?.length ? spec.options[0] : "");
+      return [name, defVal];
+    }));
     view = "fill";
     notice.hidden = true;
     setError("");
@@ -182,6 +187,7 @@ duomuApp.register(function* (shared) {
     tools.innerHTML = `<div class="seg prompt-tabs" role="group" aria-label="${esc(tx("prompt.title"))}">
       <button type="button" class="${tab === "templates" ? "on" : ""}" data-action="tab" data-tab="templates">${esc(tx("prompt.templates"))}</button>
       <button type="button" class="${tab === "recent" ? "on" : ""}" data-action="tab" data-tab="recent">${esc(tx("prompt.recent"))}</button></div>
+      ${shared.promptButtonsOn?.() ? `<a class="btn small ghost prompt-pb-link" href="#/auto/hooks/ext/prompt-buttons" data-action="open-pb-settings">${icon("sliders-horizontal")}<span>${esc(tx("pb.manageLink") !== "pb.manageLink" ? tx("pb.manageLink") : (globalThis.DuomuI18n?.isEn?.() ? "Shortcuts" : "快捷按钮"))}</span></a>` : ""}
       ${count < 5 ? "" : `<div class="prompt-search input-group">${icon("search")}<input class="native-search-clear" type="search" data-prompt-search value="${esc(query)}" aria-label="${esc(tx("prompt.search"))}" placeholder="${esc(tx(tab === "templates" ? "prompt.searchTemplates" : "prompt.searchRecent"))}" autocomplete="off"></div>`}`;
     restore?.();
   }
@@ -223,7 +229,21 @@ duomuApp.register(function* (shared) {
   function renderUse() {
     const text = current.text;
     if (view === "fill") {
-      body.innerHTML = `<div class="prompt-fill-fields">${[...values.keys()].map((name, index) => `<div><label for="prompt-field-${index}">${esc(name)}</label><input id="prompt-field-${index}" data-fill-field="${esc(name)}" type="text" value="${esc(values.get(name))}" autocomplete="off"></div>`).join("")}</div>
+      const specs = context?.builtin?.fieldSpecs;
+      body.innerHTML = `<div class="prompt-fill-fields">${[...values.keys()].map((name, index) => {
+        const spec = specs?.get(name);
+        const val = values.get(name) || "";
+        const optMark = spec?.optional ? ` <span class="muted">(${esc(globalThis.DuomuI18n?.isEn?.() ? "optional" : "选填")})</span>` : "";
+        let control;
+        if (spec?.type === "select" && Array.isArray(spec.options) && spec.options.length) {
+          control = `<select id="prompt-field-${index}" data-fill-field="${esc(name)}">${spec.options.map((opt) => `<option value="${esc(opt)}"${opt === val ? " selected" : ""}>${esc(opt)}</option>`).join("")}</select>`;
+        } else if (spec?.type === "textarea") {
+          control = `<textarea id="prompt-field-${index}" data-fill-field="${esc(name)}" rows="3">${esc(val)}</textarea>`;
+        } else {
+          control = `<input id="prompt-field-${index}" data-fill-field="${esc(name)}" type="text" value="${esc(val)}" autocomplete="off">`;
+        }
+        return `<div><label for="prompt-field-${index}">${esc(name)}${optMark}</label>${control}</div>`;
+      }).join("")}</div>
         <p class="prompt-preview-cap">${esc(tx("prompt.preview"))}</p><div class="prompt-preview-box" id="prompt-live-preview"></div><p class="prompt-hint" id="prompt-fill-hint"></p>`;
       foot.innerHTML = (context?.replaceAll || context?.builtin)
         ? `<button type="button" class="btn ghost" data-action="close">${esc(tx("common.cancel"))}</button><button type="button" class="btn primary" data-action="insert"></button>`
@@ -240,12 +260,15 @@ duomuApp.register(function* (shared) {
 
   function renderFillPreview() {
     const fields = [...values.keys()];
-    const required = context?.builtin?.optionalLast ? fields.slice(0, -1) : fields;
+    const specs = context?.builtin?.fieldSpecs;
+    const required = specs?.size
+      ? fields.filter((name) => !specs.get(name)?.optional)
+      : (context?.builtin?.optionalLast ? fields.slice(0, -1) : fields);
     const missing = required.filter((name) => !values.get(name));
     (0, shared.$)("#prompt-live-preview").innerHTML = duomuPromptLibrary.highlight(current.text, esc, values);
     (0, shared.$)("#prompt-fill-hint").textContent = missing.length ? tx("prompt.missing", { n: missing.length }) : tx("prompt.insertHint");
     const confirm = (0, shared.$)('[data-action="insert"]', foot);
-    confirm.textContent = draftLabel();
+    confirm.textContent = context?.builtin?.confirmLabel || draftLabel();
     confirm.disabled = missing.length > 0;
   }
 
@@ -314,8 +337,21 @@ duomuApp.register(function* (shared) {
   async function insert(button, opts = {}) {
     const ctx = context, owner = ctx.owner, source = opts.item || current, sourceView = opts.direct ? "list" : view;
     const filled = view === "fill" ? duomuPromptLibrary.fill(source.text, values) : source.text;
-    const optional = ctx.builtin?.optionalLast && [...values.keys()].at(-1);
-    const resolved = optional && !values.get(optional) ? filled.replace("{{?" + optional + "}}", "") : filled;
+    let resolved = filled;
+    const specs = ctx.builtin?.fieldSpecs;
+    if (specs?.size) {
+      for (const [name, spec] of specs.entries()) {
+        if (spec?.optional && !values.get(name)) resolved = resolved.replaceAll("{{?" + name + "}}", "");
+      }
+    } else {
+      const optional = ctx.builtin?.optionalLast && [...values.keys()].at(-1);
+      if (optional && !values.get(optional)) resolved = resolved.replace("{{?" + optional + "}}", "");
+    }
+    if (typeof ctx.builtin?.onConfirm === "function") {
+      dlg.close();
+      ctx.builtin.onConfirm(resolved);
+      return;
+    }
     const text = ctx.builtin?.quote ? window.duomuPromptButtons.quoteDraft(resolved, ctx.builtin.quote) : resolved;
     working(button, true);
     try {
@@ -358,10 +394,19 @@ duomuApp.register(function* (shared) {
       renderFillPreview();
     }
   });
+  dlg.addEventListener("change", (event) => {
+    const target = event.target;
+    if (target.dataset.fillField !== undefined) {
+      values.set(target.dataset.fillField, target.value.trim());
+      setError("");
+      renderFillPreview();
+    }
+  });
   dlg.addEventListener("click", async (event) => {
     const button = event.target.closest("[data-action]");
     if (!button) return;
     const action = button.dataset.action;
+    if (action === "open-pb-settings") { dlg.close(); return; }
     if (action === "close") { if (view === "list" || context?.replaceAll || context?.builtin) dlg.close(); else showList(); }
     else if (action === "tab") showList(button.dataset.tab);
     else if (action === "new") showEditor({ text: context.input.value.trim() });

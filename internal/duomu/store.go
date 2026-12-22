@@ -103,8 +103,9 @@ type Worker struct {
 	// on an error that passes (worker_resume.go); Resumed counts those in a row.
 	ResumeAt      time.Time `json:"resume_at,omitempty"`
 	Resumed       int       `json:"resumed,omitempty"`
-	LastError     string    `json:"last_error,omitempty"`
-	ErrorRetries  int       `json:"error_retries,omitempty"`
+	LastError       string    `json:"last_error,omitempty"`
+	LastTurnOutcome string    `json:"last_turn_outcome,omitempty"` // "" | "ok" | "blocked" | "error"
+	ErrorRetries    int       `json:"error_retries,omitempty"`
 	RuntimeError  bool      `json:"runtime_error,omitempty"` // agent stopped and needs intervention
 	RetryBrief    string    `json:"retry_brief,omitempty"`   // rejected initial trigger waiting to be submitted again
 	ResumeProbe   string    `json:"resume_probe,omitempty"`  // read-back marker saved before sending

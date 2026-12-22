@@ -750,6 +750,37 @@ func isBlockedReport(text string) bool {
 	return strings.HasPrefix(rest, ":") || strings.HasPrefix(rest, "：")
 }
 
+func isErrorReport(text string) bool {
+	s := strings.TrimSpace(text)
+	for _, prefix := range []string{"ERROR", "FAILED"} {
+		if len(s) >= len(prefix)+1 && strings.EqualFold(s[:len(prefix)], prefix) {
+			rest := strings.TrimLeft(s[len(prefix):], " \t")
+			if strings.HasPrefix(rest, ":") || strings.HasPrefix(rest, "：") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func resolveReportOutcome(explicit, text string) string {
+	switch strings.ToLower(strings.TrimSpace(explicit)) {
+	case "ok":
+		return "ok"
+	case "blocked":
+		return "blocked"
+	case "error", "failed":
+		return "error"
+	}
+	if isBlockedReport(text) {
+		return "blocked"
+	}
+	if isErrorReport(text) {
+		return "error"
+	}
+	return "ok"
+}
+
 func (sp *Super) Report(ctx context.Context, name, text string) error {
 	return sp.report(ctx, name, text, "")
 }
@@ -825,6 +856,12 @@ func (sp *Super) submitReport(ctx context.Context, req reportRequest) (*reportRe
 	defer sp.mu.Unlock()
 	updated := *w
 	updated.LastReport, updated.ReportAt = req.Text, time.Now()
+	outcome := resolveReportOutcome(req.Outcome, req.Text)
+	if outcome == "ok" {
+		updated.LastTurnOutcome = ""
+	} else {
+		updated.LastTurnOutcome = outcome
+	}
 	updated.clearResume()
 	t, th := sp.prepareTriggerLocked("worker", w.Thread, name, fmt.Sprintf("report from %s:\n%s", name, req.Text), "", "", name)
 	t.LarkRequestTrigger, t.LarkReplyRun = w.LarkRequestTrigger, run

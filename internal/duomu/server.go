@@ -119,6 +119,9 @@ type Server struct {
 	transcriptSearchOnce  sync.Once
 	transcriptSearchSlots chan struct{}
 	sessionIndexer        *sessionSearchIndexer
+
+	promptButtonsMu    sync.Mutex
+	promptButtonsCache *promptButtonsState
 }
 
 func (s *Server) Routes() http.Handler {
