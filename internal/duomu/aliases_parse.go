@@ -72,10 +72,14 @@ type aliasPrefixOp struct {
 }
 
 type aliasShellCtx struct {
-	steps     []aliasShellStep
-	argWords  []shWord
-	prefixOps []aliasPrefixOp
-	uncertain bool
+	steps           []aliasShellStep
+	argWords        []shWord
+	prefixOps       []aliasPrefixOp
+	usedEnv         bool
+	usedWrapperFlag bool
+	nonSemiOp       bool
+	hasTrailing     bool
+	uncertain       bool
 }
 
 type shSegment struct {
@@ -99,10 +103,15 @@ func parseLauncher(name, value string) (LauncherAlias, bool) {
 		env[k] = v
 	}
 	var steps []aliasShellStep
+	nonSemiOp := false
 	uncertain := false
-	for _, s := range segmentsWithOps(words) {
-		if s.prevOp != "" && s.prevOp != ";" && s.prevOp != "\n" && s.prevOp != "&&" {
-			uncertain = true
+	segs, trailingOp := segmentsWithOps(words)
+	for segIdx, s := range segs {
+		if s.prevOp != "" && s.prevOp != ";" && s.prevOp != "\n" {
+			nonSemiOp = true
+			if s.prevOp != "&&" {
+				uncertain = true
+			}
 		}
 		segWords := s.words
 		seg := make([]string, len(segWords))
@@ -127,12 +136,13 @@ func parseLauncher(name, value string) (LauncherAlias, bool) {
 			continue
 		}
 		if seg[0] == ":" || seg[0] == "true" {
+			steps = append(steps, aliasShellStep{kind: aliasStepUnknown, args: segWords})
 			continue
 		}
-		i, prefixOps, cmdAssigns := commandAtWords(segWords)
+		i, prefixOps, cmdAssigns, usedEnv, usedWrapperFlag := commandAtWords(segWords)
 		if i < 0 {
 			// Standalone shell variable assignment segment (no command).
-			if len(segWords) > 0 && len(cmdAssigns) == len(segWords) {
+			if len(segWords) > 0 && len(cmdAssigns) == len(segWords) && !usedEnv {
 				steps = append(steps, aliasShellStep{kind: aliasStepAssign, args: segWords})
 				for _, w := range cmdAssigns {
 					setEnv(w)
@@ -167,12 +177,17 @@ func parseLauncher(name, value string) (LauncherAlias, bool) {
 		if !modelNameRe.MatchString(a.Effort) {
 			a.Effort = ""
 		}
+		hasTrailing := segIdx+1 < len(segs) || (trailingOp != "" && trailingOp != ";" && trailingOp != "\n")
 		a.raw, a.rawEnv = args, env
 		a.rawShell = &aliasShellCtx{
-			steps:     steps,
-			argWords:  segWords[i+1:],
-			prefixOps: prefixOps,
-			uncertain: uncertain,
+			steps:           steps,
+			argWords:        segWords[i+1:],
+			prefixOps:       prefixOps,
+			usedEnv:         usedEnv,
+			usedWrapperFlag: usedWrapperFlag,
+			nonSemiOp:       nonSemiOp,
+			hasTrailing:     hasTrailing,
+			uncertain:       uncertain,
 		}
 		a.Args = redactArgs(args)
 		a.Command = redactCommand(words)
@@ -187,7 +202,7 @@ func commandAt(seg []string, setEnv func(string)) int {
 	for i, s := range seg {
 		words[i] = shWord{text: s}
 	}
-	idx, _, assigns := commandAtWords(words)
+	idx, _, assigns, _, _ := commandAtWords(words)
 	if setEnv != nil {
 		for _, w := range assigns {
 			setEnv(w)
@@ -198,7 +213,7 @@ func commandAt(seg []string, setEnv func(string)) int {
 
 // commandAtWords finds where seg's command is, past assignments and wrappers,
 // collecting prefix env operations without mutating caller state.
-func commandAtWords(seg []shWord) (cmdIdx int, ops []aliasPrefixOp, assigns []string) {
+func commandAtWords(seg []shWord) (cmdIdx int, ops []aliasPrefixOp, assigns []string, usedEnv, usedWrapperFlag bool) {
 	for i := 0; i < len(seg); {
 		w := seg[i]
 		switch {
@@ -207,6 +222,7 @@ func commandAtWords(seg []shWord) (cmdIdx int, ops []aliasPrefixOp, assigns []st
 			assigns = append(assigns, w.text)
 			i++
 		case w.text == "env":
+			usedEnv = true
 			var envOps []aliasPrefixOp
 			var envAssigns []string
 			i, envOps, envAssigns = skipEnvOptsWords(seg, i+1)
@@ -216,6 +232,7 @@ func commandAtWords(seg []shWord) (cmdIdx int, ops []aliasPrefixOp, assigns []st
 			wrapper := w.text
 			i++
 			for i < len(seg) && strings.HasPrefix(seg[i].text, "-") { // command -p, exec -c
+				usedWrapperFlag = true
 				if wrapper == "exec" && seg[i].text == "-c" {
 					ops = append(ops, aliasPrefixOp{kind: aliasPrefixEnvClear})
 				} else if wrapper == "exec" && seg[i].text == "-a" && i+1 < len(seg) {
@@ -224,15 +241,15 @@ func commandAtWords(seg []shWord) (cmdIdx int, ops []aliasPrefixOp, assigns []st
 				i++
 			}
 		default:
-			return i, ops, assigns
+			return i, ops, assigns, usedEnv, usedWrapperFlag
 		}
 	}
-	return -1, ops, assigns
+	return -1, ops, assigns, usedEnv, usedWrapperFlag
 }
 
 // segmentsWithOps splits words at control operators while preserving word
-// metadata and the strongest preceding control operator.
-func segmentsWithOps(words []shWord) []shSegment {
+// metadata, the strongest preceding control operator, and any trailing operator.
+func segmentsWithOps(words []shWord) ([]shSegment, string) {
 	var out []shSegment
 	var cur []shWord
 	pendingOp := ""
@@ -251,8 +268,9 @@ func segmentsWithOps(words []shWord) []shSegment {
 	}
 	if len(cur) > 0 {
 		out = append(out, shSegment{words: cur, prevOp: pendingOp})
+		return out, ""
 	}
-	return out
+	return out, pendingOp
 }
 
 // segments splits words at control operators, dropping empty commands.

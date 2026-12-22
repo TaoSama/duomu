@@ -248,11 +248,12 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 		case sumRes = <-sCh:
 			gotSum = true
 			if sumRes.err == nil && sumRes.code >= 200 && sumRes.code < 300 {
-				var sr agyQuotaSummaryResp
-				if parseSubUsageJSON(sumRes.body, &sr) == nil {
+				var sw agyQuotaSummaryWire
+				if parseSubUsageJSON(sumRes.body, &sw) == nil {
 					sumOK = true
+					sr, sumInvalid := sw.toSummaryAndInvalid()
 					sumWins = parseAgyQuotaSummary(sr, checkedAt)
-					invalidPools = mergeInvalidPools(invalidPools, inspectAgyQuotaSummaryInvalidPools(sr))
+					invalidPools = mergeInvalidPools(invalidPools, sumInvalid)
 					if !gotMod && agySummaryHasQuota(sumWins) {
 						// Check non-blockingly if models already finished so we merge
 						// reset times for free when fast, without stalling on slow models.
@@ -260,11 +261,14 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 						case modRes = <-modCh:
 							gotMod = true
 							if modRes.err == nil && modRes.code >= 200 && modRes.code < 300 {
-								var mr agyFetchModelsResp
-								if parseSubUsageJSON(modRes.body, &mr) == nil {
+								var mw agyFetchModelsWire
+								if parseSubUsageJSON(modRes.body, &mw) == nil {
 									modOK = true
+									mr, modInvalid := mw.toModelsAndInvalid()
 									modWins = parseAgyFetchModels(mr, checkedAt)
-									invalidPools = mergeInvalidPools(invalidPools, inspectAgyFetchModelsInvalidPools(mr))
+									invalidPools = mergeInvalidPools(invalidPools, modInvalid)
+								} else {
+									invalidPools = mergeInvalidPools(invalidPools, map[string]bool{"*": true})
 								}
 							}
 						default:
@@ -272,6 +276,9 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 					}
 					if !gotMod && agySummaryHasQuota(sumWins) {
 						wait := agyOptionalBackfillWait(fetchCtx, sumWins)
+						if wait <= 0 && c.agyStrictModels {
+							wait = agyResetBackfillWait
+						}
 						if wait <= 0 {
 							modCancel()
 							gotMod = true
@@ -280,16 +287,21 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 							backfillCh = backfillTimer.C
 						}
 					}
+				} else {
+					invalidPools = mergeInvalidPools(invalidPools, map[string]bool{"*": true})
 				}
 			}
 		case modRes = <-mCh:
 			gotMod = true
 			if modRes.err == nil && modRes.code >= 200 && modRes.code < 300 {
-				var mr agyFetchModelsResp
-				if parseSubUsageJSON(modRes.body, &mr) == nil {
+				var mw agyFetchModelsWire
+				if parseSubUsageJSON(modRes.body, &mw) == nil {
 					modOK = true
+					mr, modInvalid := mw.toModelsAndInvalid()
 					modWins = parseAgyFetchModels(mr, checkedAt)
-					invalidPools = mergeInvalidPools(invalidPools, inspectAgyFetchModelsInvalidPools(mr))
+					invalidPools = mergeInvalidPools(invalidPools, modInvalid)
+				} else {
+					invalidPools = mergeInvalidPools(invalidPools, map[string]bool{"*": true})
 				}
 			}
 		case <-backfillCh:
