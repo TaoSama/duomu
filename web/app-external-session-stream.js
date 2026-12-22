@@ -16,10 +16,14 @@ duomuApp.register(function* (shared) {
   function extWorking(gone, { redraw = true } = {}) {
     const box = (0, shared.$)("#x-working");
     const th = (0, shared.$)("#x-thread");
-    const e = !gone && !shared.extCur?.startsWith("h:") && shared.ext.find((x) => x.id === shared.extCur);
-    const st = e && e.live ? e.status : "";
+    const exited = !!gone || !!th?._extGone;
+    const e = !exited && !shared.extCur?.startsWith("h:") && shared.ext.find((x) => x.id === shared.extCur);
+    const st = exited ? "gone" : (e && e.live ? e.status : "");
     const prevSt = th?._extStatus || "";
-    if (th) th._extStatus = st;
+    if (th) {
+      if (gone) th._extGone = true;
+      th._extStatus = st;
+    }
     if (redraw && th && st !== prevSt && th._renderedMsgs) th._redraw?.();
     const text = {
       working: e && e.send_via === "headless" ? (globalThis.DuomuI18n?.t("ext.workingHeadless") ?? "正在原地运行…") : (globalThis.DuomuI18n?.t("ext.workingIn", { app: (e && e.app ? (globalThis.DuomuI18n?.localizeServerText?.(e.app) ?? e.app) : "") || (globalThis.DuomuI18n?.t("ext.workingThere") ?? "那边") }) ?? `${e && e.app || "那边"}里还在跑…`),

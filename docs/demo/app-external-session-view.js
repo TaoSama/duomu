@@ -4,7 +4,10 @@ duomuApp.register(function* (shared) {
     get openExt() { return openExt; },
   };
 
+  let extViewSeq = 0;
+
   async function openExt(id, restore = null) {
+    const seq = ++extViewSeq;
     (0, shared.closeExt)();
     shared.extCur = id;
     typeof shared.promptExternalEvent === "function" && shared.promptExternalEvent("send");
@@ -12,6 +15,7 @@ duomuApp.register(function* (shared) {
     if (id.startsWith("h:")) return (0, shared.openHist)(id.slice(2), restore);
     const el = (0, shared.$)("#x-thread");
     el._historyWorker = false;
+    el._extGone = false;
     el._extStatus = "";
     const opening = (0, shared.resetEarlier)(el, (c) => `/api/external/${encodeURIComponent(id)}/earlier?before=${c}`);
     el._msgs = null;
@@ -20,8 +24,19 @@ duomuApp.register(function* (shared) {
     (0, shared.primeThread)(el, "x:" + id, shared.ext.find((e) => e.id === id)?.machine || (0, shared.paneMachine)(id) || (0, shared.hubOf)(id)?.name);
     shared.extSoonN = 0;
     if (!shared.ext.some((e) => e.id === id)) await (0, shared.loadExternal)();
-    const mine = () => shared.view === "ext" && shared.extCur === id;
+    const mine = () => shared.view === "ext" && shared.extCur === id && extViewSeq === seq;
     if (!mine() || el._earlier !== opening) return;
+    const render = (msgs) => {
+      if (!mine()) return;
+      (0, shared.drawThread)((0, shared.withSending)("x:" + id, msgs), el, globalThis.DuomuI18n?.t("ext.noMessages") ?? "这个会话还没有消息。");
+      (0, shared.extWorking)(!!el._extGone, { redraw: false });
+      if (typeof shared.revealExternalResultInThread === "function") (0, shared.revealExternalResultInThread)(id, el);
+    };
+    el._redraw = () => {
+      if (!mine()) return;
+      const msgs = el._msgs || el._older ? (0, shared.threadMsgs)(el) : el._renderedMsgs;
+      if (msgs) render(msgs);
+    };
     (0, shared.renderExtHead)();
     // The stream drops when the hub restarts or the computer reconnects:
     // try again in a moment, keeping what is on screen.
@@ -42,11 +57,8 @@ duomuApp.register(function* (shared) {
         (0, shared.keepThread)("x:" + id, msgs);
         if (!active()) return;
         if (sourceUpdated) el._sourceUpdated = sourceUpdated;
-        (0, shared.drawThread)((0, shared.withSending)("x:" + id, msgs), el, globalThis.DuomuI18n?.t("ext.noMessages") ?? "这个会话还没有消息。");
-        (0, shared.extWorking)(false, { redraw: false });
-        if (typeof shared.revealExternalResultInThread === "function") (0, shared.revealExternalResultInThread)(id, el);
+        render(msgs);
       };
-      el._redraw = () => show((0, shared.threadMsgs)(el));
       es.addEventListener("live", (ev) => { if (active()) typeof shared.delegated !== "undefined" && shared.delegated.signal(id, JSON.parse(ev.data).delegated_sig); });
       es.addEventListener("replay-progress", (ev) => active() && (0, shared.setThreadProgress)(el, JSON.parse(ev.data)));
       es.addEventListener("load-error", (ev) => {
@@ -82,7 +94,15 @@ duomuApp.register(function* (shared) {
         if (d.error) (0, shared.toast)(d.error, "attn");
         (0, shared.loadExternal)();
       });
-      es.addEventListener("gone", () => { if (active()) { (0, shared.closeExt)(); (0, shared.renderExtHead)(true); } });
+      es.addEventListener("gone", () => {
+        if (!active()) return;
+        const snapshot = el._msgs || el._older ? (0, shared.threadMsgs)(el) : (el._renderedMsgs || []);
+        el._extGone = true;
+        (0, shared.closeExt)();
+        if (snapshot.length) el._msgs = snapshot;
+        (0, shared.renderExtHead)(true);
+        el._redraw?.();
+      });
       es.onerror = () => {
         if (!active()) return;
         typeof shared.delegated !== "undefined" && shared.delegated.disconnected(id);

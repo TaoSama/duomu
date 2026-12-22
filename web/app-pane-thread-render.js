@@ -75,14 +75,15 @@ duomuApp.register(function* (shared) {
     const shift = el._renderedMsgs ? messageShift(el._renderedMsgs, msgs) : 0;
     const open = new Set((0, shared.$$)("details[data-i][open]", el).map((d) =>
       shift ? d.dataset.i.replace(/\d+$/, (i) => +i + shift) : d.dataset.i));
-    const extItem = el.id === "x-thread" && !el._historyWorker
-      && typeof shared.extCur === "string" && !shared.extCur.startsWith("h:")
+    const isHistory = el.id === "x-thread" && (el._historyWorker || (typeof shared.extCur === "string" && shared.extCur.startsWith("h:")));
+    const extItem = el.id === "x-thread" && !isHistory
+      && typeof shared.extCur === "string"
       && typeof shared.ext !== "undefined" && Array.isArray(shared.ext)
       ? shared.ext.find((x) => x.id === shared.extCur) : null;
     const paneStatus = el.id === "thread"
       ? (el._workerStatus || (typeof shared.find === "function" ? (0, shared.find)(shared.current)?.status : "") || (w && w.status) || "")
       : "";
-    const extStatus = extItem ? (extItem.live ? extItem.status || "" : "") : (el._extStatus || "");
+    const extStatus = isHistory ? "" : (el._extGone ? "gone" : (extItem ? (extItem.live ? extItem.status || "" : "") : (el._extStatus || "")));
     const status = el._historyWorker ? "done" : (el.id === "x-thread" ? extStatus : paneStatus);
     const sessionActive = status === "working" || status === "waiting" || status === "compacting" || status === "starting" || status === "blocked";
     const toolPending = worker?.pending || ((t) => !!t.tool_running || (!t.tool_done && !t.error && !t.output));
@@ -90,7 +91,7 @@ duomuApp.register(function* (shared) {
       const item = msgs[idx];
       if (!isTop) return false;
       if (item.phase === "commentary") return false;
-      if (item.turn_done || item.turn_ms) return true;
+      if (item.phase === "final_answer" || item.turn_done || item.turn_ms) return true;
       let turnClosed = false;
       for (let k = idx + 1; k < msgs.length; k++) {
         const next = msgs[k];
@@ -98,7 +99,8 @@ duomuApp.register(function* (shared) {
           turnClosed = true;
           break;
         }
-        if (next.kind === "tool" || next.kind === "compaction" || next.kind === "retry" || next.kind === "assistant") {
+        if (next.kind === "compaction") continue;
+        if (next.kind === "tool" || next.kind === "assistant" || retryNoticeKind(next)) {
           return false;
         }
       }
@@ -106,7 +108,7 @@ duomuApp.register(function* (shared) {
       if (sessionActive) return false;
       for (let k = idx - 1; k >= 0; k--) {
         const prev = msgs[k];
-        if (isRealUserTurn(prev) || prev.turn_done || prev.turn_ms) break;
+        if (isRealUserTurn(prev) || prev.kind === "compaction" || prev.turn_done || prev.turn_ms) break;
         if (prev.kind === "tool" && toolPending(prev)) return false;
       }
       return true;
@@ -297,20 +299,20 @@ duomuApp.register(function* (shared) {
           ? `msg user${m.sending ? " sending" : ""}`
           : `msg assistant${top ? " session-markdown" : ""}${top && worker && (m.turn_ms || m.turn_done || plan.receipts.has(i)) ? " worker-turn-answer" : ""}`;
         const hasNonMain = typeof shared.nonMainShare === "object" && shared.nonMainShare !== null;
-        const actionable = hasNonMain && !m.sending && String(m.text || "").trim().length > 0
+        const virtualId = hasNonMain && !m.sending ? (0, shared.nonMainShare.virtualId)(m) : "";
+        const showActs = !!virtualId && String(m.text || "").trim().length > 0
           && (m.kind === "user" || (m.kind === "assistant" && assistantActionable(i, top)));
-        const virtualId = actionable ? (0, shared.nonMainShare.virtualId)(m) : "";
         const liveMarkdown = el._markdownStream?.message === m
           ? { stream: el.id, streamId: el._markdownStream.id } : null;
         const body = m.kind === "user"
           ? (0, shared.userText)(m.text)
           : (0, shared.md)(m.text, { session: top, rich: true, shareBlocks: !!virtualId, ...liveMarkdown });
         if (typeof shared.extMessageRow === "function") {
-          html += (0, shared.extMessageRow)(m, i, className, body, virtualId, { ext: el.id === "x-thread" });
+          html += (0, shared.extMessageRow)(m, i, className, body, virtualId, { ext: el.id === "x-thread", actions: showActs });
         } else {
           const dataId = virtualId ? ` data-id="${(0, shared.esc)(virtualId)}"` : "";
           const locAttr = m.loc ? ` data-loc-at="${m.loc.at}" data-loc-part="${m.loc.part || 0}"` : "";
-          const shareAction = virtualId && m.kind === "assistant" ? (0, shared.nonMainShare.shareActHTML)(m) : "";
+          const shareAction = showActs && m.kind === "assistant" ? (0, shared.nonMainShare.shareActHTML)(m) : "";
           html += `<div class="${className}"${dataId}${locAttr}>${body}${shareAction ? `<div class="msg-acts" title="">${shareAction}</div>` : ""}</div>`;
         }
         cut();

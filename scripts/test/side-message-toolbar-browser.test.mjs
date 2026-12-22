@@ -275,3 +275,132 @@ for (const scenario of scenarios) {
     assert.deepEqual(errors, []);
   });
 }
+
+test("external session gone restores trailing message action bar in Chromium", async t => {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2,
+    locale: "zh-CN", serviceWorkers: "block",
+  });
+  t.after(() => context.close());
+  await installDemoRoute(context);
+  const demo = await readFile(join(demoDir, "demo.js"), "utf8");
+  const goneFixture = () => {
+    window.__extGoneState = { status: "working", live: true };
+    window.__extGoneStreams = [];
+    const origEmit = EventSource.prototype.emit;
+    EventSource.prototype.emit = function (type, data) {
+      if (decodeURIComponent(this.path) === "/api/external/x3/chat") {
+        if (!window.__extGoneStreams.includes(this)) window.__extGoneStreams.push(this);
+        if (type === "patch") {
+          data = {
+            ...data,
+            earlier: 0,
+            msgs: [
+              { kind: "user", text: "检查退出恢复逻辑。" },
+              { kind: "assistant", text: "先收集日志。", phase: "commentary" },
+              { kind: "tool", name: "Read", input: "app.log", output: "ok", tool_done: true },
+              { kind: "assistant", text: "没有 turn_done 的尾条结论。" },
+            ],
+          };
+        }
+      }
+      return origEmit.call(this, type, data);
+    };
+    const origFetch = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const url = new URL(input, location.href);
+      const res = await origFetch(input, init);
+      if (url.pathname === "/api/external") {
+        const body = await res.json();
+        const sessions = (body.sessions || []).map((s) => (
+          s.id === "x3" ? { ...s, status: window.__extGoneState.status, live: window.__extGoneState.live } : s
+        ));
+        return Response.json({ ...body, sessions });
+      }
+      return res;
+    };
+  };
+  await context.route("http://collie-test.local/demo.js", route => route.fulfill({
+    contentType: "application/javascript",
+    body: demo + `\n;(${goneFixture})();\n`,
+  }));
+  const page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text()); });
+
+  await page.goto("http://collie-test.local/#/x/x3");
+  await page.locator("#x-thread").getByText("没有 turn_done 的尾条结论。", { exact: true }).waitFor();
+  const tailWrap = page.locator("#x-thread > .ext-msg-wrap").last();
+  assert.equal(await tailWrap.locator(":scope > .msg-acts").count(), 0, "hidden while external session is working");
+
+  await page.evaluate(() => {
+    const stream = window.__extGoneStreams.at(-1);
+    stream.emit("gone", {});
+  });
+  await page.locator("#x-status").getByText("已退出").waitFor();
+  assert.equal(await tailWrap.locator(":scope > .msg-acts").count(), 1, "restored immediately when external session emits gone");
+
+  await page.evaluate(() => { window.__extGoneState.status = "idle"; });
+  await page.evaluate(() => window.duomuApp && document.dispatchEvent(new Event("visibilitychange")));
+  assert.equal(await tailWrap.locator(":scope > .msg-acts").count(), 1, "remains visible after status settles to idle");
+  assert.equal(await page.locator("#x-thread > .ext-msg-wrap").nth(1).locator(":scope > .msg-acts").count(), 0, "pre-tool commentary remains without action bar");
+  assert.deepEqual(errors, []);
+});
+
+test("history session preserves finalized replies before standalone compaction and keeps code block actions on intermediate messages", async t => {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2,
+    locale: "zh-CN", serviceWorkers: "block",
+  });
+  t.after(() => context.close());
+  await installDemoRoute(context);
+  const demo = await readFile(join(demoDir, "demo.js"), "utf8");
+  const histMsgs = [
+    { kind: "user", text: "第一轮核对。" },
+    { kind: "assistant", text: "第一轮明确最终结论。", phase: "final_answer" },
+    { kind: "compaction", text: "独立压缩摘要一" },
+    { kind: "user", text: "第二轮核对。" },
+    { kind: "assistant", text: "第二轮旧格式最终结论。" },
+    { kind: "compaction", text: "独立压缩摘要二" },
+    { kind: "user", text: "第三轮核对。" },
+    { kind: "assistant", text: "第三轮过程说明含代码块：\n\n```js\nconst ok = true;\n```" },
+    { kind: "tool", name: "Read", input: "a.js", output: "ok", tool_done: true },
+    { kind: "assistant", text: "第三轮最终结论。", turn_done: true },
+  ];
+  const histFixture = (msgs) => {
+    const origFetch = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const url = new URL(input, location.href);
+      if (url.pathname === "/api/transcript" && url.searchParams.get("session") === "s3") {
+        return Response.json({ messages: msgs, earlier: 0 });
+      }
+      const res = await origFetch(input, init);
+      if (url.pathname === "/api/super") return Response.json({ ...await res.json(), prompt_buttons: true });
+      return res;
+    };
+  };
+  await context.route("http://collie-test.local/demo.js", route => route.fulfill({
+    contentType: "application/javascript",
+    body: demo + `\n;(${histFixture})(${JSON.stringify(histMsgs)});\n`,
+  }));
+  const page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text()); });
+
+  await page.goto("http://collie-test.local/#/h/h1");
+  await page.locator("#x-thread").getByText("第三轮最终结论。", { exact: true }).waitFor();
+  const actsFor = async (text) => page.locator("#x-thread > .ext-msg-wrap", { hasText: text }).locator(":scope > .msg-acts").count();
+  assert.equal(await actsFor("第一轮明确最终结论。"), 1, "explicit final_answer before compaction keeps action bar");
+  assert.equal(await actsFor("第二轮旧格式最终结论。"), 1, "legacy final reply before standalone compaction keeps action bar");
+  assert.equal(await actsFor("第三轮过程说明含代码块"), 0, "pre-tool intermediate message hides bottom action bar");
+  assert.equal(await actsFor("第三轮最终结论。"), 1, "turn_done final reply keeps action bar");
+
+  const intermediateCode = page.locator("#x-thread > .ext-msg-wrap", { hasText: "第三轮过程说明含代码块" }).locator(".md-code");
+  assert.equal(await intermediateCode.locator("[data-prompt-button=code]").count(), 1, "in-body code prompt button stays intact");
+  assert.equal(await intermediateCode.locator("[data-share-block=code]").count(), 1, "in-body code share button stays intact");
+  assert.deepEqual(errors, []);
+});
