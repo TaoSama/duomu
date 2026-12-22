@@ -1,8 +1,10 @@
 package duomu
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"log"
 	"net/url"
 	"path"
 	"regexp"
@@ -28,6 +30,13 @@ var (
 	quotaResetTomorrowRe  = regexp.MustCompile(`(?:明日|明天)\s*(\d{1,2}):(\d\d)`)
 	quotaResetLocalRe     = regexp.MustCompile(`(?i)\bresets?\s+at\s+(\d{1,2}):(\d\d)(?:\s*(UTC|Z\b|[+-]\d\d:?\d\d))?([ \t]+[A-Za-z]{2,5}\b)?`)
 	quotaResetUnknownRe   = regexp.MustCompile(`(?i)\bresets?\s+at\s+([0-9][0-9:./+\- ]{2,24}(?:[A-Z]{2,5}\b)?)`)
+
+	agyQuotaWaitResetChoiceRe   = regexp.MustCompile(`(?i)^wait\s+until\s+quota\s+resets\b`)
+	agyQuotaSwitchModelChoiceRe = regexp.MustCompile(`(?i)^(?:continue\s+with\s+another\s+available\s+model|switch\s+model)\s*\(/model\)$`)
+	agyQuotaUpgradeChoiceRe     = regexp.MustCompile(`(?i)^(?:upgrade\s+to\s+keep\s+going|(?:use|add)\s+ai\s+credits)$`)
+	agyQuotaNotNowChoiceRe      = regexp.MustCompile(`(?i)^not\s+now$`)
+	agyQuotaHeaderRe            = regexp.MustCompile(`(?i)(?:\b(?:model\s+)?quota\s+limit\s+reached\b|\bmodel\s+quota\s+reached\b|\bindividual\s+quota\s+reached\b|\byou(?:'ve|\s+have)\s+reached\s+your(?:\s+[^\n.!?]{1,60})?\s+quota\s+limit\b|\bout\s+of\s+ai\s+credits\b|\byour\s+ai\s+credits\s+balance\s+is\s+too\s+low\b)`)
+	agyQuotaApprovalGuardRe     = regexp.MustCompile(`(?i)^(?:yes,\s*(?:allow|i\s+trust|continue)|allow\s+(?:once|for\s+this|always)|trust\s+and\s+continue)\b`)
 )
 
 func classifyRouterQuotaError(raw string) routerQuotaVerdict {
@@ -95,22 +104,30 @@ func extractQuotaResetHint(raw string, now time.Time) (time.Time, string) {
 		date := local.AddDate(0, 0, 1)
 		return quotaLocalClock(date.Year(), date.Month(), date.Day(), m[1], m[2], date.Location()), m[0]
 	}
-	if m := resetAtRe.FindStringSubmatch(raw); m != nil && resetAtValueFullRe.MatchString(m[1]) {
-		if z := resetZoneRe.FindStringSubmatch(m[1]); z != nil {
+	for _, m := range resetAtRe.FindAllStringSubmatch(raw, -1) {
+		val := strings.TrimSpace(m[1])
+		if !resetAtValueFullRe.MatchString(val) {
+			continue
+		}
+		if z := resetZoneRe.FindStringSubmatch(val); z != nil {
 			if _, err := time.LoadLocation(orStr(z[1], z[2])); err != nil {
-				return time.Time{}, m[1]
+				return time.Time{}, val
 			}
 		}
 		if reset, ok := parseResetAt(m[0], time.Time{}, local, 0); ok {
-			md, dm := resetMDRe.FindStringSubmatch(m[1]), resetDMRe.FindStringSubmatch(m[1])
+			md, dm := resetMDRe.FindStringSubmatch(val), resetDMRe.FindStringSubmatch(val)
 			// A month/day without a year can identify a day in this year when it is still ahead.
 			if ((md != nil && md[3] == "") || (dm != nil && dm[3] == "")) && reset.Year() != now.In(reset.Location()).Year() {
-				return time.Time{}, m[1]
+				return time.Time{}, val
 			}
-			if !reset.After(now) && md == nil && dm == nil && !resetDayRe.MatchString(m[1]) {
+			relDay := resetRelDayRe.MatchString(val)
+			if relDay && !reset.After(now) {
+				return time.Time{}, val
+			}
+			if !reset.After(now) && md == nil && dm == nil && !resetDayRe.MatchString(val) && !relDay {
 				reset = reset.AddDate(0, 0, 1)
 			}
-			return reset, m[1]
+			return reset, val
 		}
 	}
 	if m := quotaResetLocalRe.FindStringSubmatch(raw); m != nil {
@@ -233,4 +250,183 @@ func routerQuotaAccountNamespace(kind string) string {
 		return "antigravity"
 	}
 	return kinds[kind]
+}
+
+func agyQuotaDialogChoiceText(c Choice) string {
+	label, desc := oneLine(c.Label), oneLine(c.Desc)
+	if label == "" {
+		return desc
+	}
+	if desc == "" {
+		return label
+	}
+	return label + " " + desc
+}
+
+// agyWaitQuotaResetText recovers wrapped continuation lines beneath the last
+// numbered option (e.g. "6. Wait until quota resets\n   tomorrow at 1:08 AM"),
+// which parseApproval leaves after the menu slice when the option is last.
+func agyWaitQuotaResetText(choiceText, screen string) string {
+	if strings.TrimSpace(choiceText) == "" || screen == "" {
+		return choiceText
+	}
+	lines := strings.Split(screen, "\n")
+	want := strings.ToLower(oneLine(choiceText))
+	for i, line := range lines {
+		if !strings.Contains(strings.ToLower(oneLine(line)), want) {
+			continue
+		}
+		joined := choiceText
+		for j := i + 1; j < len(lines) && j <= i+2; j++ {
+			next := lines[j]
+			trimmed := strings.TrimSpace(next)
+			if trimmed == "" || numberedRe.MatchString(next) || cursorRe.MatchString(next) ||
+				hintRe.MatchString(next) || idleRe.MatchString(next) || approvalIndent(next) < 2 {
+				break
+			}
+			joined += " " + oneLine(trimmed)
+		}
+		return joined
+	}
+	return choiceText
+}
+
+// agyQuotaExhaustedDialog recognizes Antigravity CLI's interactive quota /
+// AI-credits recovery menu (including views where the heading has scrolled
+// above the detection window) while rejecting ordinary tool approvals,
+// /model pickers, CLI update prompts, folder trust, and onboarding menus.
+func agyQuotaExhaustedDialog(a Approval) (string, bool) {
+	if a.TerminalOnly || len(a.Choices) < 2 {
+		return "", false
+	}
+	var waitResetChoice string
+	var hasSwitchModel, hasUpgradeOrCredits, hasNotNow bool
+	for _, c := range a.Choices {
+		text := agyQuotaDialogChoiceText(c)
+		if text == "" {
+			continue
+		}
+		if agyQuotaApprovalGuardRe.MatchString(text) {
+			return "", false
+		}
+		switch {
+		case agyQuotaWaitResetChoiceRe.MatchString(text):
+			if waitResetChoice == "" {
+				waitResetChoice = agyWaitQuotaResetText(text, a.Screen)
+			}
+		case agyQuotaSwitchModelChoiceRe.MatchString(text):
+			hasSwitchModel = true
+		case agyQuotaUpgradeChoiceRe.MatchString(text):
+			hasUpgradeOrCredits = true
+		case agyQuotaNotNowChoiceRe.MatchString(text):
+			hasNotNow = true
+		}
+	}
+
+	var quotaHeaderLine string
+	headerText := strings.TrimSpace(oneLine(a.Title) + "\n" + a.Question)
+	for _, line := range strings.Split(headerText, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && agyQuotaHeaderRe.MatchString(line) {
+			quotaHeaderLine = line
+		}
+	}
+
+	matched := (waitResetChoice != "" && (hasSwitchModel || hasNotNow || hasUpgradeOrCredits || quotaHeaderLine != "")) ||
+		(quotaHeaderLine != "" && (hasSwitchModel || hasUpgradeOrCredits || hasNotNow)) ||
+		(hasSwitchModel && hasUpgradeOrCredits)
+	if !matched {
+		return "", false
+	}
+	if waitResetChoice == "" && quotaHeaderLine == "" &&
+		(isRegionRestrictedError(headerText) || routerModelErrRe.MatchString(headerText)) {
+		return "", false
+	}
+
+	parts := make([]string, 0, 3)
+	if quotaHeaderLine != "" {
+		parts = append(parts, quotaHeaderLine)
+	}
+	if waitResetChoice != "" {
+		parts = append(parts, waitResetChoice)
+	}
+	raw := strings.Join(parts, "\n")
+	if raw == "" || classifyRouterQuotaError(raw) == quotaNone {
+		if raw == "" {
+			raw = "Quota limit reached"
+		} else {
+			raw = "Quota limit reached\n" + raw
+		}
+	}
+	return raw, true
+}
+
+func (sp *Super) routerCanHandleQuotaDialogLocked(pane string) bool {
+	if pane == "" || sp.s == nil || sp.s.herdr == nil || !sp.st.Settings.RouterFailover.Enabled || sp.st.Settings.Paused {
+		return false
+	}
+	if sp.routerFallbackBlocksLaunchLocked() || sp.routerFallback.CascadeProbe ||
+		sp.routerRestarting || sp.routerLaunching || sp.routerSwitch != nil ||
+		sp.handover != nil || sp.dream != nil || sp.routerBusySendingLocked() ||
+		sp.privateAskPane == pane {
+		return false
+	}
+	if intent := sp.routerFallback.Intent; intent != nil && intent.NewPane != pane {
+		return false
+	}
+	if listed := sp.listedRouterPaneLocked(); listed != "" && listed != pane {
+		return false
+	}
+	return true
+}
+
+// checkRouterQuotaDialog inspects a blocked Antigravity Router pane and hands
+// an interactive quota-exhaustion menu over to the Router failover state
+// machine instead of leaving the human stuck on a terminal confirmation card.
+func (sp *Super) checkRouterQuotaDialog(ctx context.Context, router liveAgent) bool {
+	if router.Pane == "" || router.Status != "blocked" || externalKinds[router.Kind] != "agy" {
+		return false
+	}
+	sp.mu.Lock()
+	ok := sp.routerCanHandleQuotaDialogLocked(router.Pane)
+	sp.mu.Unlock()
+	if !ok {
+		return false
+	}
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	res, err := sp.s.herdr.Read(rctx, router.Pane, "detection", "text", 0)
+	if err != nil {
+		return false
+	}
+	dlg, visible := visibleApproval(res.Text)
+	if !visible {
+		return false
+	}
+	raw, isQuota := agyQuotaExhaustedDialog(dlg)
+	if !isQuota {
+		return false
+	}
+	sp.mu.Lock()
+	if !sp.routerCanHandleQuotaDialogLocked(router.Pane) {
+		sp.mu.Unlock()
+		return false
+	}
+	session := router.Session
+	if session == "" {
+		session = sp.routerQuotaSessionLocked(router.Pane)
+	}
+	handled := sp.handleRouterQuotaLocked(router.Pane, session, raw, nil)
+	sp.mu.Unlock()
+	if !handled {
+		return false
+	}
+	// Best-effort dismiss so the old pane leaves the "blocked" state right away
+	// during same-alias cooldown waits or when all failover channels are exhausted.
+	dctx, dcancel := context.WithTimeout(ctx, 2*time.Second)
+	defer dcancel()
+	if err := sp.s.herdr.SendKeys(dctx, router.Pane, "esc"); err != nil && !notFound(err) {
+		log.Printf("dismiss Router quota dialog in pane %s: %v", router.Pane, err)
+	}
+	return true
 }

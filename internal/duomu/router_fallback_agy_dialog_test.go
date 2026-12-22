@@ -1,0 +1,671 @@
+package duomu
+
+import (
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+const agyScreenshotTruncatedQuotaDialog = `
+  4. Continue with another available model (/model)
+  5. Not now
+❯ 6. Wait until quota resets tomorrow at 1:08 AM
+
+↑/↓ Navigate · Enter Confirm · Esc Cancel
+auto · Claude Opus 5.5 · high
+`
+
+const agyFullQuotaDialogOpus = `
+Quota limit reached
+You've reached your Claude Opus 5.5 quota limit. Resets tomorrow at 1:08 AM.
+
+❯ 1. Upgrade to keep going
+  2. Use AI credits
+  3. Add AI credits
+  4. Continue with another available model (/model)
+  5. Not now
+  6. Wait until quota resets tomorrow at 1:08 AM
+
+↑/↓ Navigate · Enter Confirm · Esc Cancel
+auto · Claude Opus 5.5 · high
+`
+
+func TestAgyQuotaExhaustedDialogClassification(t *testing.T) {
+	positive := []struct {
+		name      string
+		screen    string
+		wantReset string
+	}{
+		{
+			name:      "screenshot truncated choices 4-6",
+			screen:    agyScreenshotTruncatedQuotaDialog,
+			wantReset: "tomorrow at 1:08 AM",
+		},
+		{
+			name:      "full opus quota dialog",
+			screen:    agyFullQuotaDialogOpus,
+			wantReset: "tomorrow at 1:08 AM",
+		},
+		{
+			name: "gemini model quota dialog with relative reset",
+			screen: `
+Quota limit reached
+You've reached your Gemini 4 Neon quota limit. Resets in 3h 20m.
+
+❯ 1. Upgrade to keep going
+  2. Continue with another available model (/model)
+  3. Not now
+  4. Wait until quota resets in 3h 20m
+
+↑/↓ Navigate · Enter Confirm · Esc Cancel
+`,
+			wantReset: "resets in 3h 20m",
+		},
+		{
+			name: "gpt partner quota dialog with date reset and unnumbered cursor menu",
+			screen: `
+Quota limit reached
+You've reached your GPT-5.4 quota limit.
+
+❯ Continue with another available model (/model)
+  Not now
+  Wait until quota resets on Mon at 9:30 AM
+
+↑/↓ Navigate · Enter Confirm · Esc Cancel
+`,
+			wantReset: "Mon at 9:30 AM",
+		},
+		{
+			name: "no reset timestamp upgrade + switch model menu",
+			screen: `
+Quota limit reached
+You've reached your Claude Sonnet 5.5 quota limit.
+
+❯ 1. Upgrade to keep going
+  2. Switch model (/model)
+  3. Not now
+
+↑/↓ Navigate · Enter Confirm · Esc Cancel
+`,
+		},
+		{
+			name: "out of AI credits recovery menu",
+			screen: `
+Out of AI credits
+Your AI credits balance is too low to continue.
+
+❯ 1. Add AI credits
+  2. Continue with another available model (/model)
+  3. Not now
+
+↑/↓ Navigate · Enter Confirm · Esc Cancel
+`,
+		},
+		{
+			name: "narrow wrapped choices 4-6",
+			screen: `
+  4. Continue with another available
+     model (/model)
+  5. Not now
+❯ 6. Wait until quota resets
+     tomorrow at 1:08 AM
+
+Esc to cancel
+`,
+			wantReset: "tomorrow at 1:08 AM",
+		},
+		{
+			name: "stale HTTP 500 in scrollback above quota dialog does not veto classification",
+			screen: `
+API Error: 500 Internal Server Error
+connection reset by peer
+
+Quota limit reached
+You've reached your Claude Opus 5.5 quota limit.
+
+  4. Continue with another available model (/model)
+  5. Not now
+❯ 6. Wait until quota resets tomorrow at 1:08 AM
+
+↑/↓ Navigate · Enter Confirm · Esc Cancel
+`,
+			wantReset: "tomorrow at 1:08 AM",
+		},
+	}
+
+	for _, tc := range positive {
+		t.Run("match/"+tc.name, func(t *testing.T) {
+			dlg, ok := visibleApproval(tc.screen)
+			if !ok {
+				t.Fatalf("fixture did not parse as visibleApproval: %+v", dlg)
+			}
+			raw, matched := agyQuotaExhaustedDialog(dlg)
+			if !matched {
+				t.Fatalf("agyQuotaExhaustedDialog = false for %+v", dlg)
+			}
+			if verdict := classifyRouterQuotaError(raw); verdict != quotaSingleAccount {
+				t.Fatalf("classifyRouterQuotaError(%q) = %v, want quotaSingleAccount", raw, verdict)
+			}
+			if tc.wantReset != "" {
+				now := time.Date(2026, 12, 22, 22, 2, 0, 0, time.Local)
+				reset, hint := extractQuotaResetHint(raw, now)
+				if reset.IsZero() || !strings.Contains(strings.ToLower(hint), strings.ToLower(tc.wantReset)) {
+					t.Fatalf("extractQuotaResetHint(%q) = (%v, %q), want reset matching %q", raw, reset, hint, tc.wantReset)
+				}
+			}
+		})
+	}
+
+	negative := []struct {
+		name   string
+		screen string
+	}{
+		{
+			name: "normal tool approval mentioning quota strings in command",
+			screen: `
+Allow calling this tool?
+Run: rg "Wait until quota resets tomorrow at 1:08 AM" && echo "Quota limit reached"
+
+❯ 1. Yes, allow once
+  2. Yes, allow for this task
+  3. No
+
+↑/↓ Navigate · Enter Confirm · Esc Cancel
+`,
+		},
+		{
+			name: "interactive /model picker",
+			screen: `
+Select model (/model)
+
+❯ 1. Gemini 4 Neon (High)
+  2. Claude Opus 5.5 (High)
+  3. Claude Sonnet 5.5 (Medium)
+
+↑/↓ Navigate · Enter Confirm · Esc Cancel
+`,
+		},
+		{
+			name: "CLI update prompt with Not now",
+			screen: `
+Update available: v2.1.0
+
+❯ 1. Update now
+  2. Skip until next version
+  3. Not now
+
+↑/↓ Navigate · Enter Confirm · Esc Cancel
+`,
+		},
+		{
+			name: "folder trust prompt",
+			screen: `
+Accessing workspace:
+/tmp/project
+
+Do you trust the contents of this project?
+
+❯ 1. Yes, I trust this folder
+  2. No
+
+↑/↓ Navigate · Enter Confirm · Esc Cancel
+`,
+		},
+		{
+			name: "onboarding plan selection without quota exhaustion",
+			screen: `
+Select available subscription
+
+❯ 1. Upgrade to a Google AI plan for higher usage limits
+  2. Limited usage at no cost with Google Workspace
+  3. Not now
+
+↑/↓ Navigate · Enter Confirm · Esc Cancel
+`,
+		},
+		{
+			name: "region restricted prompt with switch model option",
+			screen: `
+User location is not supported for the API use.
+
+❯ 1. Continue with another available model (/model)
+  2. Not now
+
+↑/↓ Navigate · Enter Confirm · Esc Cancel
+`,
+		},
+		{
+			name: "model not found prompt with switch model option",
+			screen: `
+Model not found: claude-opus-9
+
+❯ 1. Continue with another available model (/model)
+  2. Not now
+
+↑/↓ Navigate · Enter Confirm · Esc Cancel
+`,
+		},
+	}
+
+	for _, tc := range negative {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			dlg, ok := visibleApproval(tc.screen)
+			if !ok {
+				t.Fatalf("negative fixture did not parse as visibleApproval: %+v", dlg)
+			}
+			if raw, matched := agyQuotaExhaustedDialog(dlg); matched {
+				t.Fatalf("unexpected match on non-quota dialog: raw=%q dlg=%+v", raw, dlg)
+			}
+		})
+	}
+}
+
+func TestExtractQuotaResetHintTomorrowAndVariants(t *testing.T) {
+	sh, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Skip(err)
+	}
+	loc := time.Local
+
+	t.Run("evening before midnight", func(t *testing.T) {
+		now := time.Date(2026, 12, 22, 22, 2, 0, 0, loc)
+		cases := []struct {
+			raw  string
+			want time.Time
+		}{
+			{
+				raw:  "Wait until quota resets tomorrow at 1:08 AM",
+				want: time.Date(2026, 12, 23, 1, 8, 0, 0, loc),
+			},
+			{
+				raw:  "You've reached your Claude Opus 5.5 quota limit. Resets tomorrow at 1:08 AM.",
+				want: time.Date(2026, 12, 23, 1, 8, 0, 0, loc),
+			},
+			{
+				raw:  "Wait until quota resets today at 11:30 PM",
+				want: time.Date(2026, 12, 22, 23, 30, 0, 0, loc),
+			},
+			{
+				raw:  "Wait until quota resets at 1:08 AM",
+				want: time.Date(2026, 12, 23, 1, 8, 0, 0, loc),
+			},
+			{
+				raw:  "Wait until quota resets tomorrow at 01:08",
+				want: time.Date(2026, 12, 23, 1, 8, 0, 0, loc),
+			},
+			{
+				raw:  "Wait until quota resets tomorrow at 12:00 AM",
+				want: time.Date(2026, 12, 23, 0, 0, 0, 0, loc),
+			},
+			{
+				raw:  "Wait until quota resets tomorrow at 12:30 PM",
+				want: time.Date(2026, 12, 23, 12, 30, 0, 0, loc),
+			},
+			{
+				raw:  "Wait until quota resets tomorrow at 1:08 AM (Asia/Shanghai)",
+				want: time.Date(now.In(sh).Year(), now.In(sh).Month(), now.In(sh).Day(), 1, 8, 0, 0, sh).AddDate(0, 0, 1),
+			},
+			{
+				raw:  "Wait until quota resets tomorrow at 1:08 AM UTC",
+				want: time.Date(now.UTC().Year(), now.UTC().Month(), now.UTC().Day(), 1, 8, 0, 0, time.UTC).AddDate(0, 0, 1),
+			},
+			{
+				raw:  "Wait until quota resets on Mon at 1:08 AM",
+				want: time.Date(2026, 12, 28, 1, 8, 0, 0, loc),
+			},
+			{
+				raw:  "Wait until quota resets Mon, Dec 28 at 1:08 AM",
+				want: time.Date(2026, 12, 28, 1, 8, 0, 0, loc),
+			},
+			{
+				raw:  "Quota resets automatically.\nWait until quota resets tomorrow at 1:08 AM",
+				want: time.Date(2026, 12, 23, 1, 8, 0, 0, loc),
+			},
+		}
+		for _, c := range cases {
+			got, hint := extractQuotaResetHint(c.raw, now)
+			if !got.Equal(c.want) || hint == "" {
+				t.Errorf("%q: got (%v, %q), want (%v, non-empty)", c.raw, got, hint, c.want)
+			}
+		}
+
+		// Past "today" time must not silently bump to tomorrow.
+		if got, _ := extractQuotaResetHint("Wait until quota resets today at 9:00 PM", now); !got.IsZero() {
+			t.Errorf("past today clock bumped unexpectedly: %v", got)
+		}
+		// Invalid 12-hour clock must not parse.
+		if got, _ := extractQuotaResetHint("Wait until quota resets tomorrow at 13:08 AM", now); !got.IsZero() {
+			t.Errorf("invalid 13:08 AM parsed as %v", got)
+		}
+	})
+
+	t.Run("after midnight tomorrow still means next calendar day", func(t *testing.T) {
+		now := time.Date(2026, 12, 22, 0, 30, 0, 0, loc)
+		got, _ := extractQuotaResetHint("Wait until quota resets tomorrow at 1:08 AM", now)
+		want := time.Date(2026, 12, 23, 1, 8, 0, 0, loc)
+		if !got.Equal(want) {
+			t.Fatalf("after midnight tomorrow: got %v want %v", got, want)
+		}
+	})
+
+	t.Run("new years eve rollover", func(t *testing.T) {
+		now := time.Date(2026, 12, 31, 22, 2, 0, 0, loc)
+		got, _ := extractQuotaResetHint("Wait until quota resets tomorrow at 1:08 AM", now)
+		want := time.Date(2027, 1, 1, 1, 8, 0, 0, loc)
+		if !got.Equal(want) {
+			t.Fatalf("new year rollover: got %v want %v", got, want)
+		}
+	})
+}
+
+func TestRouterAgyQuotaDialogTriggersFailoverAndRestoresAfterProbe(t *testing.T) {
+	clearAgyProbeEnv(t)
+
+	loc := time.Local
+	var nowMu sync.Mutex
+	now := time.Date(2026, 12, 22, 22, 2, 0, 0, loc)
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	sp.nowFn = func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return now
+	}
+
+	st := &sp.st.Settings
+	st.RouterKind = "antigravity"
+	st.RouterModel = "claude-opus-5-5-high"
+	st.AutoApproveCommand = true
+	st.RouterFailover = defaultRouterFailoverPolicy()
+	st.RouterFailover.Enabled = true
+	st.RouterFailover.Chain = []RouterFallbackTarget{{
+		ID:          "backup-codex",
+		Enabled:     true,
+		Kind:        "codex",
+		AccountMode: RouterAccountSingle,
+	}}
+
+	oldPane := f.add("old-ws", routerLabel, routerName, "agy", sp.routerCwd(""))
+	f.mu.Lock()
+	f.panes[oldPane].session = "agy-sess-1"
+	f.panes[oldPane].status = "blocked"
+	f.panes[oldPane].screen = agyScreenshotTruncatedQuotaDialog
+	f.mu.Unlock()
+
+	// Active unsettled turn + queued backlog (like the 23 queued events in production).
+	sp.routerTurn = &routerTurn{Pane: oldPane, StartedAt: now.Add(-time.Minute), LastAt: now.Add(-10 * time.Second), Triggers: []string{"t1"}}
+	queued := queueRouterChat(t, sp, "queued human request while agy dialog blocked")
+
+	sp.tick(t.Context())
+
+	rt := sp.routerFallback
+	if rt.Phase != fallbackSwitching || rt.Intent == nil || rt.Intent.TargetSlotID != "backup-codex" {
+		t.Fatalf("expected failover to backup-codex, got fallback=%+v", rt)
+	}
+	if rt.Intent.OldPane != oldPane || rt.Intent.OldSession != "agy-sess-1" {
+		t.Fatalf("switch intent lost old pane/session: %+v", rt.Intent)
+	}
+	primary := primaryRouterTarget(*st)
+	cd := rt.Cooldowns[primary.key()]
+	wantCooldownEnd := time.Date(2026, 12, 23, 1, 10, 0, 0, loc) // 01:08 + 2m skew buffer
+	if !cd.CooldownEnd.Equal(wantCooldownEnd) || cd.CooldownSource != "error_reset_at" {
+		t.Fatalf("primary cooldown = %+v, want CooldownEnd=%v source=error_reset_at", cd, wantCooldownEnd)
+	}
+	if sp.routerTurn == nil || !sp.routerTurn.Failed || sp.routerTurn.FailClass != "quota" {
+		t.Fatalf("active turn should be marked failed/quota for handoff: %+v", sp.routerTurn)
+	}
+	if queued.Status != "queued" {
+		t.Fatalf("queued trigger should stay queued for backup delivery: %+v", queued)
+	}
+	// Modal should be dismissed with Esc (best-effort) so it doesn't stay blocked.
+	f.mu.Lock()
+	keys := append([]string(nil), f.panes[oldPane].sentKeys...)
+	f.mu.Unlock()
+	if len(keys) == 0 || keys[len(keys)-1] != "esc" {
+		t.Fatalf("expected Esc sent to dismiss quota dialog, got keys=%v", keys)
+	}
+
+	// Dialog push must be suppressed while failover owns the Router pane.
+	if notes := sp.dialogNotes(t.Context(), []string{oldPane}); len(notes) != 0 {
+		t.Fatalf("expected dialog push suppressed during failover, got %+v", notes)
+	}
+
+	// Execute cold-switch pass: old blocked pane is closed and backup-codex launches.
+	if err := sp.reconcileColdSwitchPass(t.Context(), sp.routerFallback.HubInstanceID, *sp.routerFallback.Intent); err != nil {
+		t.Fatalf("reconcileColdSwitchPass: %v", err)
+	}
+	if f.panes[oldPane] != nil {
+		t.Fatalf("old blocked agy pane should be closed after cold switch")
+	}
+	if !sp.routerFallback.Active || sp.routerFallback.CurrentSlotID != "backup-codex" {
+		t.Fatalf("backup channel not active after cold switch: %+v", sp.routerFallback)
+	}
+	newPane := sp.routerFallback.Intent.NewPane
+	if p := f.panes[newPane]; p == nil || p.kind != "codex" {
+		t.Fatalf("expected new codex backup pane, got %+v", p)
+	}
+	// Finish awaiting receipt so primary probe/restore can run once cooldown expires.
+	sp.mu.Lock()
+	sp.routerFallback.Intent = nil
+	sp.routerFallback.PendingTail = nil
+	sp.routerTurn = nil
+	f.panes[newPane].session = "codex-sess-1"
+	sp.mu.Unlock()
+
+	// Advance past cooldown (01:10) and probe primary via `agy usage --json` (partner pool healthy).
+	nextNow := time.Date(2026, 12, 23, 1, 11, 0, 0, loc)
+	nowMu.Lock()
+	now = nextNow
+	nowMu.Unlock()
+	sp.mu.Lock()
+	sp.advanceRouterCooldownLocked(nextNow)
+	sp.mu.Unlock()
+	if sp.routerFallback.Phase != fallbackReady {
+		t.Fatalf("expected primary ready after cooldown expiry, got phase=%q", sp.routerFallback.Phase)
+	}
+
+	usageJSON := fmt.Sprintf(`{
+		"status": "SUCCESS",
+		"command": {
+			"name": "usage",
+			"data": {
+				"groups": [
+					{
+						"name": "Gemini Models",
+						"buckets": [
+							{"id":"gemini-5h","window":"5h","remaining_fraction":0.8,"reset_time":%q},
+							{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.7,"reset_time":%q}
+						]
+					},
+					{
+						"name": "Claude and GPT models",
+						"buckets": [
+							{"id":"3p-5h","window":"5h","remaining_fraction":0.95,"reset_time":%q},
+							{"id":"3p-weekly","window":"weekly","remaining_fraction":0.9,"reset_time":%q}
+						]
+					}
+				]
+			}
+		}
+	}`, nextNow.Add(4*time.Hour).Format(time.RFC3339), nextNow.Add(96*time.Hour).Format(time.RFC3339),
+		nextNow.Add(5*time.Hour).Format(time.RFC3339), nextNow.Add(120*time.Hour).Format(time.RFC3339))
+	sp.s.home = installFakeAgyScript(t, fmt.Sprintf("cat <<'JSON'\n%s\nJSON", usageJSON))
+
+	res, err := sp.runRouterPrimaryProbe(t.Context(), routerProbeOnly)
+	if err != nil {
+		t.Fatalf("runRouterPrimaryProbe: %v", err)
+	}
+	if res.Status != probeHealthy {
+		t.Fatalf("primary partner probe after reset = %+v, want healthy", res)
+	}
+}
+
+func TestRouterAgyQuotaDialogDisabledFailoverAndNonQuotaUntouched(t *testing.T) {
+	t.Run("failover disabled leaves quota dialog for human", func(t *testing.T) {
+		f := newFakeHerdr(t)
+		sp := newRouterTestSuper(t, f)
+		sp.st.Settings.RouterKind = "antigravity"
+		sp.st.Settings.RouterFailover.Enabled = false
+
+		pane := f.add("ws", routerLabel, routerName, "agy", sp.routerCwd(""))
+		f.mu.Lock()
+		f.panes[pane].status = "blocked"
+		f.panes[pane].screen = agyScreenshotTruncatedQuotaDialog
+		f.mu.Unlock()
+
+		sp.tick(t.Context())
+		if sp.routerFallback.Phase != "" || sp.routerFallback.Intent != nil {
+			t.Fatalf("failover disabled must not switch: %+v", sp.routerFallback)
+		}
+		f.mu.Lock()
+		keys := append([]string(nil), f.panes[pane].sentKeys...)
+		f.mu.Unlock()
+		if len(keys) != 0 {
+			t.Fatalf("failover disabled must not press keys: %v", keys)
+		}
+	})
+
+	t.Run("normal approval dialog never triggers failover", func(t *testing.T) {
+		f := newFakeHerdr(t)
+		sp := newRouterTestSuper(t, f)
+		sp.st.Settings.RouterKind = "antigravity"
+		sp.st.Settings.RouterFailover = defaultRouterFailoverPolicy()
+		sp.st.Settings.RouterFailover.Enabled = true
+		sp.st.Settings.RouterFailover.Chain = []RouterFallbackTarget{{ID: "backup", Enabled: true, Kind: "codex", AccountMode: RouterAccountSingle}}
+
+		pane := f.add("ws", routerLabel, routerName, "agy", sp.routerCwd(""))
+		f.mu.Lock()
+		f.panes[pane].status = "blocked"
+		f.panes[pane].screen = `
+Allow calling this tool?
+Command: echo "Wait until quota resets tomorrow at 1:08 AM"
+
+❯ 1. Yes, allow once
+  2. Yes, allow for this task
+  3. No
+
+↑/↓ Navigate · Enter Confirm · Esc Cancel
+`
+		f.mu.Unlock()
+
+		sp.tick(t.Context())
+		if sp.routerFallback.Phase != "" || sp.routerFallback.Intent != nil {
+			t.Fatalf("normal permission dialog triggered failover: %+v", sp.routerFallback)
+		}
+	})
+
+	t.Run("all channels exhausted dismisses dialog and suppresses confirmation push", func(t *testing.T) {
+		f := newFakeHerdr(t)
+		sp := newRouterTestSuper(t, f)
+		sp.st.Settings.RouterKind = "antigravity"
+		sp.st.Settings.RouterFailover = defaultRouterFailoverPolicy()
+		sp.st.Settings.RouterFailover.Enabled = true
+
+		pane := f.add("ws", routerLabel, routerName, "agy", sp.routerCwd(""))
+		f.mu.Lock()
+		f.panes[pane].status = "blocked"
+		f.panes[pane].screen = agyFullQuotaDialogOpus
+		f.mu.Unlock()
+
+		sp.tick(t.Context())
+		if sp.routerFallback.Phase != fallbackExhausted || sp.routerFallback.RecoveryEntryID == "" {
+			t.Fatalf("expected fallbackExhausted with recovery entry, got %+v", sp.routerFallback)
+		}
+		f.mu.Lock()
+		keys := append([]string(nil), f.panes[pane].sentKeys...)
+		f.mu.Unlock()
+		if len(keys) == 0 || keys[len(keys)-1] != "esc" {
+			t.Fatalf("expected Esc to dismiss blocked dialog on exhaustion, got %v", keys)
+		}
+		if notes := sp.dialogNotes(t.Context(), []string{pane}); len(notes) != 0 {
+			t.Fatalf("expected confirmation push suppressed on exhausted failover, got %+v", notes)
+		}
+	})
+
+	t.Run("non-agy pane is ignored by agy quota dialog handler", func(t *testing.T) {
+		f := newFakeHerdr(t)
+		sp := newRouterTestSuper(t, f)
+		sp.st.Settings.RouterKind = "claude"
+		sp.st.Settings.RouterFailover = defaultRouterFailoverPolicy()
+		sp.st.Settings.RouterFailover.Enabled = true
+		sp.st.Settings.RouterFailover.Chain = []RouterFallbackTarget{{ID: "backup", Enabled: true, Kind: "codex", AccountMode: RouterAccountSingle}}
+
+		pane := f.add("ws", routerLabel, routerName, "claude", sp.routerCwd(""))
+		f.mu.Lock()
+		f.panes[pane].status = "blocked"
+		f.panes[pane].screen = agyScreenshotTruncatedQuotaDialog
+		f.mu.Unlock()
+
+		sp.tick(t.Context())
+		if sp.routerFallback.Phase != "" || sp.routerFallback.Intent != nil {
+			t.Fatalf("non-agy router pane should not trigger agy dialog failover: %+v", sp.routerFallback)
+		}
+	})
+
+	t.Run("backup agy channel hitting quota dialog cascades to next spare", func(t *testing.T) {
+		now := time.Date(2026, 12, 22, 22, 2, 0, 0, time.Local)
+		f := newFakeHerdr(t)
+		sp := newRouterTestSuper(t, f)
+		sp.nowFn = func() time.Time { return now }
+		st := &sp.st.Settings
+		st.RouterKind = "antigravity"
+		st.RouterModel = "claude-opus-5-5-high"
+		st.RouterFailover = defaultRouterFailoverPolicy()
+		st.RouterFailover.Enabled = true
+		st.RouterFailover.Chain = []RouterFallbackTarget{
+			{ID: "backup-agy", Enabled: true, Kind: "antigravity", Model: "gemini-4-neon-high", AccountMode: RouterAccountSingle},
+			{ID: "backup-codex", Enabled: true, Kind: "codex", AccountMode: RouterAccountSingle},
+		}
+		primary := primaryRouterTarget(*st)
+		sp.routerFallback = routerFallbackRuntime{
+			HubInstanceID: "01234567",
+			SwitchGen:     2,
+			Active:        true,
+			Phase:         fallbackActive,
+			Primary:       primary,
+			Current:       st.RouterFailover.Chain[0].target(),
+			CurrentSlotID: "backup-agy",
+			HopsThisOutage: 1,
+			Cooldowns: map[string]routerCooldownEntry{
+				primary.key(): {Key: primary.key(), CooldownEnd: now.Add(3 * time.Hour)},
+			},
+		}
+		backupPane := f.add("ws-b1", routerGenLabel("01234567", 2), routerName, "agy", sp.routerCwd(""))
+		f.mu.Lock()
+		f.panes[backupPane].status = "blocked"
+		f.panes[backupPane].session = "agy-b1-sess"
+		f.panes[backupPane].screen = agyFullQuotaDialogOpus
+		f.mu.Unlock()
+
+		sp.tick(t.Context())
+		if sp.routerFallback.Phase != fallbackSwitching || sp.routerFallback.Intent == nil || sp.routerFallback.Intent.TargetSlotID != "backup-codex" {
+			t.Fatalf("backup agy quota dialog did not cascade to backup-codex: %+v", sp.routerFallback)
+		}
+	})
+}
+
+func TestAgyPlainQuotaAndCreditsErrorsClassified(t *testing.T) {
+	now := time.Date(2026, 12, 22, 22, 2, 0, 0, time.Local)
+	for _, screen := range []string{
+		"You've reached your Claude Opus 5.5 quota limit. Resets tomorrow at 1:08 AM.\n❯",
+		"⚠ You've reached your Gemini 4 Neon quota limit. Resets in 2h 15m.\n❯",
+		"Your AI credits balance is too low to continue.\n❯",
+		"Out of AI credits\n❯",
+	} {
+		msg, _, _ := routerScreenErrorFull(screen, false, true)
+		if msg == "" {
+			t.Errorf("routerScreenErrorFull(%q) = empty, want quota diagnostic", screen)
+			continue
+		}
+		if verdict := classifyRouterQuotaError(msg); verdict != quotaSingleAccount {
+			t.Errorf("classifyRouterQuotaError(%q) = %v, want quotaSingleAccount", msg, verdict)
+		}
+	}
+	got, _ := extractQuotaResetHint("You've reached your Claude Opus 5.5 quota limit. Resets tomorrow at 1:08 AM.", now)
+	want := time.Date(2026, 12, 23, 1, 8, 0, 0, time.Local)
+	if !got.Equal(want) {
+		t.Fatalf("extractQuotaResetHint plain agy line = %v, want %v", got, want)
+	}
+}
