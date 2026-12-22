@@ -150,10 +150,7 @@ func (sp *Super) routerCachedQuotaAccount(target routerTargetRef, matches func(s
 func routerTargetModelPool(target routerTargetRef) string {
 	model := strings.ToLower(target.Model)
 	if kinds[target.Kind] == "agy" && model != "" {
-		if strings.HasPrefix(model, "gemini") {
-			return "gemini"
-		}
-		return "partner"
+		return agyModelPool(model)
 	}
 	return model
 }

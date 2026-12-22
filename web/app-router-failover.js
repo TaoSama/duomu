@@ -178,9 +178,10 @@ duomuApp.register(function* (shared) {
     const at = date(probe?.cooldown_end);
     const label = {
       active: t("enabled"), disabled: t("disabled"), healthy: t("healthy"), error: t("checkFailed"),
+      unsupported: t("skipProbe"),
       limited: at ? t("slotLimited", { at }) : t("limited"), unknown: t("slotUnknown"),
     }[state] || t("slotUnknown");
-    const tone = { active: "ok", healthy: "ok", limited: "attn", error: "bad" }[state];
+    const tone = { active: "ok", healthy: "ok", limited: "attn", error: "bad", unsupported: "plain" }[state];
     const suggest = slot.account_mode === "single" && (row._aliasSuggestsPool || probe?.suggest_pool);
     const status = row.querySelector("[data-slot-status]");
     const datedLimit = state === "limited" && at;
@@ -358,12 +359,15 @@ duomuApp.register(function* (shared) {
       detail: index >= 0
         ? t("onBackup", { backup: backup({ ...fallback, current_slot_number: index + 1 }) })
         : t("noSelectedBackup"),
-      actions: [`<button type="button" class="btn small" data-fallback-action="probe-primary">${esc(t("probe"))}</button>`],
+      actions: [fallback.primary_probe_unsupported
+        ? `<button type="button" class="btn small primary" data-fallback-action="restore">${esc(t("skipProbeRestore"))}</button>`
+        : `<button type="button" class="btn small" data-fallback-action="probe-primary">${esc(t("probe"))}</button>`],
     } : null, true);
   }
 
   function probeMessage(result) {
     if (result?.status === "healthy") return t("primaryHealthy");
+    if (result?.status === "unsupported") return t("primarySkipProbe");
     if (result?.status === "error") return result.reason || t("checkFailed");
     if (result?.status !== "limited") return "";
     const at = date(result.cooldown_end);
@@ -397,15 +401,24 @@ duomuApp.register(function* (shared) {
     try {
       let result = await shared.api(`/api/super/router/fallback/${action}`, { body });
       if (action === "dismiss") return;
-      const sameOutage = () => phase === "exhausted" && current()?.phase === phase && current()?.switch_gen === generation;
+      const sameState = () => current()?.phase === phase && current()?.switch_gen === generation;
+      const sameOutage = () => phase === "exhausted" && sameState();
       if (action === "probe-primary" && result.status === "healthy" && sameOutage()) {
         if (await shared.ask({ title: t("restoreAsk"), ok: t("restore") }) && sameOutage()) {
           action = "restore";
           result = await shared.api("/api/super/router/fallback/restore", { body: {} });
         }
+      } else if (action === "probe-primary" && result.status === "unsupported" && sameState()) {
+        if (await shared.ask({ title: t("skipProbeRestoreAsk"), ok: t("skipProbeRestore") }) && sameState()) {
+          action = "restore";
+          result = await shared.api("/api/super/router/fallback/restore", { body: {} });
+        } else {
+          return;
+        }
       }
+      const restored = action === "restore" && (result.status === "healthy" || result.status === "unsupported");
       const message = action === "recover" ? t("switchRequested")
-        : action === "restore" && result.status === "healthy" ? t("restoreRequested") : probeMessage(result);
+        : restored ? t("restoreRequested") : probeMessage(result);
       if (message) shared.toast(message, ["limited", "error"].includes(result.status) ? "attn" : "");
     } catch (err) {
       shared.toast(probeMessage(err.data) || err.message, "attn");

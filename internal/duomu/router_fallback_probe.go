@@ -240,7 +240,13 @@ func (sp *Super) probeRouterTarget(ctx context.Context, target routerTargetRef, 
 	}
 	result := sp.s.routerQuotaProbeOn(ctx, target)
 	if result.Status == probeLimited {
-		result.ResetAt, result.ResetWindowKind, result.Source = computeBlockingResetAt(sp.now(), result.ResetAt, account, model)
+		prevReset, prevKind, prevSource := result.ResetAt, result.ResetWindowKind, result.Source
+		reset, kind, source := computeBlockingResetAt(sp.now(), prevReset, account, model)
+		if reset.After(prevReset) || (prevSource == "" && !reset.IsZero()) {
+			result.ResetAt, result.ResetWindowKind, result.Source = reset, kind, source
+		} else {
+			result.ResetAt, result.ResetWindowKind, result.Source = prevReset, prevKind, prevSource
+		}
 	}
 	if target.AccountMode == RouterAccountSingle {
 		if provider := sp.routerProbeProvider(target); provider != "" {
@@ -316,7 +322,7 @@ func (sp *Super) commitRouterPrimaryProbeLocked(purpose routerProbePurpose, snap
 				next.Phase = fallbackActive
 			}
 			result.CooldownEnd = cd.CooldownEnd
-		case probeError:
+		case probeError, probeUnsupported:
 			result.CooldownEnd = cd.CooldownEnd
 		}
 		if next.Cooldowns == nil {
@@ -326,8 +332,9 @@ func (sp *Super) commitRouterPrimaryProbeLocked(purpose routerProbePurpose, snap
 	}
 	// A true restore consumes the proof in the same critical section that
 	// selects its destination. Cold restoration keeps the interrupted turn.
+	canRestore := result.Status == probeHealthy || (result.Status == probeUnsupported && purpose != routerProbeOnly)
 	needsColdRestore := snap.ActivePane == "" && (rt.PendingTail != nil || sp.hasActiveRouterTurnLocked())
-	if result.Status == probeHealthy && purpose != routerProbeOnly &&
+	if canRestore && purpose != routerProbeOnly &&
 		(snap.Phase == fallbackExhausted || purpose == routerProbeCascade || needsColdRestore) {
 		target.SlotID = ""
 		next.CascadeProbe = false
@@ -346,7 +353,7 @@ func (sp *Super) commitRouterPrimaryProbeLocked(purpose routerProbePurpose, snap
 			sp.routerProbeCache = &routerPrimaryProbeCache{targetKey: target.key(), snap: snap, at: now, result: result}
 		}
 	}
-	if result.Status == probeHealthy && purpose != routerProbeOnly {
+	if canRestore && purpose != routerProbeOnly {
 		skipHandover := snap.ActivePane == "" || sp.skipRouterHandoverLocked(agent)
 		if snap.ActiveSession == "" && !skipHandover {
 			return routerQuotaProbe{}, errRouterProbeBusy
@@ -372,5 +379,5 @@ func (sp *Super) probePrimaryForCascade(ctx context.Context) bool {
 	if err != nil && !errors.Is(err, errRouterProbeBusy) && !errors.Is(err, errRouterProbeChanged) && ctx.Err() == nil {
 		log.Printf("cascade router quota probe: %v", err)
 	}
-	return err == nil && result.Status == probeHealthy
+	return err == nil && (result.Status == probeHealthy || result.Status == probeUnsupported)
 }

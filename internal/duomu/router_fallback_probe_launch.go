@@ -24,6 +24,7 @@ const (
 	probeHealthy        = "healthy"
 	probeLimited        = "limited"
 	probeError          = "error"
+	probeUnsupported    = "unsupported"
 )
 
 type routerQuotaProbe struct {
@@ -116,7 +117,7 @@ func (s *Server) runRouterQuotaProbe(ctx context.Context, target routerTargetRef
 		return fail("目标电脑尚未安装该 Agent")
 	}
 	if kind == "agy" {
-		return s.probeRouterGemini(ctx, target, rawArgs, alias)
+		return s.probeRouterGemini(ctx, bin, target, rawArgs, alias)
 	}
 	if kind == "codex" {
 		var aliasEnv map[string]string

@@ -43,6 +43,7 @@ type routerFallbackView struct {
 	PrimaryCooldownEnd      time.Time                `json:"primary_cooldown_end,omitzero"`
 	RecentRecoveryAt        time.Time                `json:"recent_recovery_at,omitzero"`
 	ReadyDismissedAt        time.Time                `json:"ready_dismissed_at,omitzero"`
+	PrimaryProbeUnsupported bool                     `json:"primary_probe_unsupported,omitempty"`
 	RecoveryEntryID         string                   `json:"recovery_entry_id,omitempty"`
 	ResetWindowKind         string                   `json:"reset_window_kind,omitempty"`
 	ResetHint               string                   `json:"reset_hint,omitempty"`
@@ -65,7 +66,7 @@ func (sp *Super) routerFallbackViewLocked(now time.Time) *routerFallbackView {
 		SuggestPool: rt.SuggestPool, Phase: rt.Phase, SwitchGen: rt.SwitchGen, Primary: fallbackTargetView(primary), Current: fallbackTargetView(current),
 		CurrentSlotID: rt.CurrentSlotID, SameAliasAttempts: rt.SameAliasAttempts, SameAliasTotalRotations: rt.SameAliasTotalRotations,
 		SameAliasMax: rt.SameAliasMax, SameAliasBannerDismiss: rt.SameAliasBannerDismiss, PrimaryCooldownEnd: cooling.CooldownEnd,
-		ReadyDismissedAt: rt.ReadyDismissedAt, RecoveryEntryID: rt.RecoveryEntryID, ResetWindowKind: cooling.ResetWindowKind, ResetHint: cooling.ResetHint,
+		ReadyDismissedAt: rt.ReadyDismissedAt, PrimaryProbeUnsupported: cooling.LastProbeResult == probeUnsupported || sp.primaryProbeKnownUnsupportedLocked(primary), RecoveryEntryID: rt.RecoveryEntryID, ResetWindowKind: cooling.ResetWindowKind, ResetHint: cooling.ResetHint,
 	}
 	for _, c := range rt.Cooldowns {
 		if c.CooldownEnd.After(now) && (v.RecentRecoveryAt.IsZero() || c.CooldownEnd.Before(v.RecentRecoveryAt)) {
@@ -95,6 +96,25 @@ func (sp *Super) routerFallbackViewLocked(now time.Time) *routerFallbackView {
 		v.Slots = append(v.Slots, slot)
 	}
 	return v
+}
+
+func (sp *Super) primaryProbeKnownUnsupportedLocked(primary routerTargetRef) bool {
+	if kinds[primary.Kind] != "agy" {
+		return false
+	}
+	var alias *LauncherAlias
+	if primary.Alias != "" && sp.s != nil {
+		if snap, ok := sp.s.aliases.get(primary.Machine); ok && snap.err == "" {
+			for i := range snap.rep.Aliases {
+				a := &snap.rep.Aliases[i]
+				if a.Name == primary.Alias && a.Kind == "agy" {
+					alias = a
+					break
+				}
+			}
+		}
+	}
+	return agyEnvUnsupported(alias, primary.Machine == "")
 }
 
 func routerFallbackLabel(target routerTargetRef) string {

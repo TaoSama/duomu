@@ -41,7 +41,7 @@ func (s *Server) respondRouterPrimaryProbe(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	status := http.StatusOK
-	if purpose == routerProbeRestore && result.Status == probeHealthy {
+	if purpose == routerProbeRestore && (result.Status == probeHealthy || result.Status == probeUnsupported) {
 		status = http.StatusAccepted
 	}
 	result.ResetAt, result.Source = time.Time{}, ""
