@@ -198,7 +198,7 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 	var keep []string
 	via, aliasEnv := "", map[string]string{}
 	if run.Alias != "" {
-		a, err := s.aliasOn(ctx, "", run.Alias, run.Kind)
+		a, err := s.aliasOn(ctx, "", run.Alias, bin)
 		if err != nil {
 			return "", err
 		}

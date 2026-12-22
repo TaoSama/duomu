@@ -58,6 +58,24 @@ func TestSuperAsideAntigravity(t *testing.T) {
 	}
 }
 
+func TestSuperAsideAntigravityWithAlias(t *testing.T) {
+	s, _ := newHandoverTestEnv(t)
+	s.ext = newExtHost(s, s.sup, s.home)
+	s.sup.st.Settings.RouterKind = "antigravity"
+	s.sup.st.Settings.RouterAlias = "agyn"
+	s.aliases.put("", aliasReport{Aliases: []LauncherAlias{
+		{Name: "agyn", Kind: "agy", raw: []string{"--model", "gemini-4-neon", "--effort", "high"}},
+	}}, nil)
+	fakeAgentBin(t, "agy", `test "$1 $2 $3 $4" = "--model gemini-4-neon --effort high" || exit 2
+cat >/dev/null || exit 2
+printf '%s\n' '`+agyAsideSuccess+`'`)
+
+	code, reply := asideHTTP(t, s, asideRequest{Quote: "原文", Question: "重讲", Preview: true})
+	if code != http.StatusOK || reply["reply"] != "把查过的结果存起来，下次直接用。" {
+		t.Fatalf("status=%d reply=%v", code, reply)
+	}
+}
+
 func TestSuperAsideRejectsUnknownEngine(t *testing.T) {
 	s, _ := newHandoverTestEnv(t)
 	s.sup.st.Settings.RouterKind = "other"
