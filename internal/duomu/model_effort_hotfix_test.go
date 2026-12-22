@@ -1,0 +1,241 @@
+package duomu
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+const codexDiskLevelsFixture = `{"models":[{
+	"slug": "gpt-6.2-sol",
+	"display_name": "GPT-6.2 Sol",
+	"default_reasoning_level": "medium",
+	"supported_reasoning_levels": [
+		{"effort": "low", "description": "Lower reasoning effort"},
+		{"effort": "medium", "description": "Balanced reasoning effort"},
+		{"effort": "high", "description": "Higher reasoning effort"},
+		{"effort": "xhigh", "description": "Very high reasoning effort"},
+		{"effort": "max", "description": "Maximum reasoning effort"}
+	]
+}]}`
+
+func TestCodexModelDiskLevelsAvoidAppServer(t *testing.T) {
+	node := &Server{home: t.TempDir()}
+	writeCodexEffortFixture(t, node.home, "persistent")
+	writeFiles(t, node.codexHome(), map[string]string{"models_cache.json": codexDiskLevelsFixture})
+	fakeAgentBin(t, "codex", "exit 1")
+
+	info := node.localModelsForLaunch(t.Context(), "codex")
+	model := findModel(info.Models, "gpt-6.2-sol")
+	if info.Stale || model.DefaultEffort != "medium" || !slices.Equal(model.Efforts, []string{"low", "medium", "high", "xhigh", "max"}) {
+		t.Fatalf("launch disk catalog = %+v, model = %+v", info, model)
+	}
+	node.models.Lock()
+	_, probed := node.models.entries["codex"]
+	node.models.Unlock()
+	if probed {
+		t.Fatal("launch probed app-server despite a complete disk catalog")
+	}
+
+	probedInfo := &ModelInfo{Kind: "codex"}
+	if !node.codexModels(t.Context(), probedInfo) || findModel(probedInfo.Models, model.ID).DefaultEffort != "medium" {
+		t.Fatalf("failed app-server probe did not retain the complete disk catalog: %+v", probedInfo)
+	}
+}
+
+func TestCodexModelDiskLevelsTakePrecedence(t *testing.T) {
+	models := parseCodexEffortCatalog([]byte(`{"models":[
+		{"slug":"both","default_reasoning_level":"high","supported_reasoning_levels":[{"effort":"high"}],
+		 "default_reasoning_effort":"low","supported_reasoning_efforts":[{"effort":"low"}]},
+		{"slug":"legacy","default_reasoning_effort":"low","supported_reasoning_efforts":[{"effort":"low"}]}
+	]}`))
+	for _, tc := range []struct{ id, effort string }{{"both", "high"}, {"legacy", "low"}} {
+		model := findModel(models, tc.id)
+		if model.DefaultEffort != tc.effort || !slices.Equal(model.Efforts, []string{tc.effort}) {
+			t.Errorf("disk entry %q = %+v", tc.id, model)
+		}
+	}
+}
+
+func TestCodexModelIncompleteProbeRemainsStaleThroughHub(t *testing.T) {
+	node := &Server{home: t.TempDir(), node: true}
+	writeCodexEffortFixture(t, node.home, "persistent")
+	writeFiles(t, node.codexHome(), map[string]string{"models_cache.json": `{"models":[{"slug":"test-model"}]}`})
+	fakeAgentBin(t, "codex", "exit 1")
+	h, machine := remoteNode(t, newFakeHerdr(t), http.HandlerFunc(node.listModels), true)
+	hub := &Server{herdr: h}
+
+	info := hub.modelsOn(t.Context(), machine.ID, "codex")
+	if !info.Stale || info.DefaultEffort != "persistent" || findModel(info.Models, "test-model").ID == "" {
+		t.Fatalf("hub must receive the incomplete catalog marked stale: %+v", info)
+	}
+	nodeInfo := node.models.last("codex")
+	if nodeInfo == nil || !nodeInfo.Stale {
+		t.Fatalf("node probe cache must be stale: %+v", nodeInfo)
+	}
+
+	// Simulate the short retry window elapsing, without waiting for the
+	// fresh-catalog TTL. A recovered probe must fill the missing levels.
+	fakeAgentBin(t, "codex", `read -r first
+printf '%s\n' '{"id":1,"result":{}}'
+read -r initialized
+read -r request
+printf '%s\n' '{"id":2,"result":{"data":[{"model":"test-model","defaultReasoningEffort":"high","supportedReasoningEfforts":[{"reasoningEffort":"high"}]}]}}'`)
+	for _, entry := range []struct {
+		cache *modelCache
+		key   string
+	}{{&node.models, "codex"}, {&hub.models, nodeModelKey(machine.ID, "codex")}} {
+		entry.cache.Lock()
+		entry.cache.entries[entry.key].tried = time.Now().Add(-modelLookupBackoff)
+		entry.cache.Unlock()
+	}
+	info = hub.modelsOn(t.Context(), machine.ID, "codex")
+	model := findModel(info.Models, "test-model")
+	if info.Stale || model.DefaultEffort != "high" || !slices.Equal(model.Efforts, []string{"high"}) {
+		t.Fatalf("hub did not pick up the recovered catalog: %+v, model %+v", info, model)
+	}
+}
+
+func TestCodexModelLaunchEnrichesIncompleteDiskCatalog(t *testing.T) {
+	node := &Server{home: t.TempDir(), node: true}
+	writeCodexEffortFixture(t, node.home, "persistent")
+	writeFiles(t, node.codexHome(), map[string]string{
+		"models_cache.json": `{"models":[{"slug":"gpt-6.2-sol"},{"slug":"gpt-6.3-astra"}]}`,
+	})
+	fakeAgentBin(t, "codex", `read -r first
+printf '%s\n' '{"id":1,"result":{}}'
+read -r initialized
+read -r request
+printf '%s\n' '{"id":2,"result":{"data":[{"model":"gpt-6.2-sol","defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"},{"reasoningEffort":"xhigh"},{"reasoningEffort":"max"},{"reasoningEffort":"ultra"}]}]}}'`)
+
+	h, machine := remoteNode(t, newFakeHerdr(t), http.HandlerFunc(node.listModels), true)
+	s := &Server{herdr: h}
+	alias, ok := parseLauncher("codex62", "codex -m gpt-6.2-sol")
+	if !ok {
+		t.Fatal("invalid test alias")
+	}
+	// Let the cold launch discover abilities on the node, without a selector
+	// request priming its catalog.
+	assertCodexAliasEffort(t, s, machine.ID, &alias, nil, "low")
+	assertCodexAliasEffort(t, s, machine.ID, &alias, []string{"--profile", "tuned"}, "")
+
+	req := httptest.NewRequest(http.MethodGet, "/api/models?kind=codex&machine="+machine.ID, nil)
+	resp := httptest.NewRecorder()
+	s.routed(s.listModels)(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("selector returned %d %s", resp.Code, resp.Body)
+	}
+	info := s.modelsOn(t.Context(), machine.ID, "codex")
+	model := findModel(info.Models, "gpt-6.2-sol")
+	if model.DefaultEffort != "low" || !slices.Equal(model.Efforts, []string{"low", "medium", "high", "xhigh", "max", "ultra"}) {
+		t.Fatalf("launch catalog did not gain the app-server entry: %+v", model)
+	}
+	if model := findModel(info.Models, "gpt-6.3-astra"); model.ID == "" || len(model.Efforts) != 0 {
+		t.Fatalf("custom disk model was lost or gained fabricated capabilities: %+v", model)
+	}
+}
+
+// Exercise the same routed launcher used by the browser, including the
+// command written to the remote shell and the agent's recorded run.
+func TestRemoteAgentLaunchOverridesIncompatibleCodexAliasEffort(t *testing.T) {
+	f := newFakeHerdr(t)
+	f.onCreate = func(p *fakePane) {
+		p.screen = "% "
+		p.onKeys = func(keys []string) {
+			if keys[0] == "enter" && len(p.writes) > 0 {
+				p.kind = "codex"
+			}
+		}
+	}
+	node := newRouterTestSuper(t, f).s
+	node.node = true
+	writeCodexEffortFixture(t, node.home, "persistent")
+	writeFiles(t, node.codexHome(), map[string]string{
+		"models_cache.json": codexDiskLevelsFixture,
+	})
+	fakeAgentBin(t, "codex", "exit 1")
+	alias, ok := parseLauncher("codex62", "codex -m gpt-6.2-sol")
+	if !ok {
+		t.Fatal("invalid test alias")
+	}
+	node.aliases.put("", aliasReport{Aliases: []LauncherAlias{alias}}, nil)
+
+	h, machine := remoteNode(t, f, node.NodeRoutes(), true)
+	hub := &Server{herdr: h}
+	body := `{"machine":"` + machine.ID + `","kind":"codex","name":"test-effort","alias":"codex62","cwd":` +
+		strconv.Quote(node.home) + `,"require_cwd":true}`
+	resp := httptest.NewRecorder()
+	hub.routed(hub.launchAgent)(resp, httptest.NewRequest(http.MethodPost, "/api/agents", strings.NewReader(body)))
+	if resp.Code != http.StatusOK {
+		t.Fatalf("launch returned %d %s", resp.Code, resp.Body)
+	}
+	var launch struct {
+		PaneID string `json:"pane_id"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &launch); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := split(launch.PaneID)
+	f.mu.Lock()
+	writes := strings.Join(f.panes[id].writes, "\n")
+	f.mu.Unlock()
+	run, ok := node.herdr.Run(id)
+	if !ok || *run != [2]string{"gpt-6.2-sol", "medium"} || !strings.Contains(writes, `model_reasoning_effort="medium"`) {
+		t.Fatalf("alias launched with run %v and command %q", run, writes)
+	}
+}
+
+func TestCodexAliasEffortPreservesUnknownRemoteCapabilities(t *testing.T) {
+	for _, tc := range []struct {
+		name, model, global, want string
+		args                      []string
+		unavailable, timeout      bool
+	}{
+		{name: "empty enum", model: "gpt-6.2-sol", global: "persistent"},
+		{name: "probe failed", model: "gpt-6.2-sol", unavailable: true},
+		{name: "probe timeout", model: "gpt-6.2-sol", timeout: true},
+		{name: "explicit profile on probe failure", model: "gpt-6.2-sol", args: []string{"--profile", "tuned"}, unavailable: true},
+		{name: "compatible global", model: "gpt-6.2-sol", global: "high"},
+		{name: "no global", model: "gpt-6.2-sol"},
+		{name: "explicit effort", model: "gpt-6.2-sol", global: "persistent", args: []string{"-c", `model_reasoning_effort="max"`}, want: "max"},
+		{name: "custom model", model: "gpt-6.3-astra", global: "persistent"},
+		{name: "custom model on probe failure", model: "gpt-6.3-astra", unavailable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.timeout {
+					<-r.Context().Done()
+					return
+				}
+				if tc.unavailable {
+					http.Error(w, "model probe unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				writeJSON(w, http.StatusOK, ModelInfo{Kind: "codex", Default: "gpt-6.3-astra", DefaultEffort: tc.global, Models: []ModelOpt{{ID: tc.model}}})
+			})
+			h, machine := remoteNode(t, newFakeHerdr(t), api, true)
+			alias, ok := parseLauncher("local-codex", "codex -m "+tc.model)
+			if !ok {
+				t.Fatal("invalid test alias")
+			}
+			assertCodexAliasEffort(t, &Server{herdr: h}, machine.ID, &alias, tc.args, tc.want)
+		})
+	}
+}
+
+func assertCodexAliasEffort(t *testing.T, s *Server, machine string, alias *LauncherAlias, args []string, want string) {
+	t.Helper()
+	got, run, err := s.resolveLaunchEffort(t.Context(), machine, "codex", alias, args, true)
+	wantArgs := args
+	if _, effort := launchFlags("codex", args); want != "" && effort == "" {
+		wantArgs = append(slices.Clone(args), "-c", "model_reasoning_effort="+strconv.Quote(want))
+	}
+	if err != nil || run != [2]string{alias.Model, want} || !slices.Equal(got, wantArgs) {
+		t.Fatalf("alias args = %q, run = %q, err = %v; want args %q, effort %q", got, run, err, wantArgs, want)
+	}
+}

@@ -337,11 +337,12 @@ func (s *Server) codexModels(ctx context.Context, info *ModelInfo) bool {
 	}
 	if len(info.Models) == 0 {
 		info.Models = disk
-	} else {
-		for i, m := range info.Models {
-			if m.DefaultEffort == "" {
-				info.Models[i].DefaultEffort = findModel(disk, m.ID).DefaultEffort
-			}
+		discovered := finishCodexModels(info)
+		return discovered && !codexCatalogHasMissingEfforts(disk)
+	}
+	for i, m := range info.Models {
+		if m.DefaultEffort == "" {
+			info.Models[i].DefaultEffort = findModel(disk, m.ID).DefaultEffort
 		}
 	}
 	return finishCodexModels(info)
