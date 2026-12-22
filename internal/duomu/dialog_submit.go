@@ -34,45 +34,76 @@ type dialogSubmissions struct {
 }
 
 type dialogSubmission struct {
-	busy bool
-	sig  string
-	at   time.Time
+	busy   bool
+	redraw map[string]time.Time
 }
 
 // The agent may still show a submitted dialog until the next terminal redraw.
 const dialogRedraw = 2 * time.Second
 
-func (s *Server) submitDialog(ctx context.Context, pane string, selection dialogSelection, olderNode bool) (dialogPick, error) {
-	g := &s.dialogs
+// claim serializes submissions on a pane. Each signature keeps its own
+// redraw window, including when a later request has an uncertain outcome.
+func (g *dialogSubmissions) claim(pane, skipSig string) (map[string]time.Time, func(string), error) {
 	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := time.Now()
 	for id, d := range g.panes {
-		if !d.busy && time.Since(d.at) >= dialogRedraw {
+		if d.busy {
+			continue
+		}
+		for sig, until := range d.redraw {
+			if !now.Before(until) {
+				delete(d.redraw, sig)
+			}
+		}
+		if len(d.redraw) == 0 {
 			delete(g.panes, id)
 		}
 	}
-	last := g.panes[pane]
-	if last.busy {
-		g.mu.Unlock()
-		return dialogPick{}, errDialogApplying
+	d := g.panes[pane]
+	if d.busy {
+		return nil, nil, errDialogApplying
+	}
+	if _, guarded := d.redraw[skipSig]; guarded {
+		return nil, nil, errNotAsking
 	}
 	if g.panes == nil {
 		g.panes = map[string]dialogSubmission{}
 	}
-	g.panes[pane] = dialogSubmission{busy: true}
-	g.mu.Unlock()
+	d.busy = true
+	g.panes[pane] = d
 
-	defer func() {
+	// The claimant can read redraw until release. Other claims skip busy panes.
+	return d.redraw, func(submittedSig string) {
 		g.mu.Lock()
-		if last.sig == "" {
+		defer g.mu.Unlock()
+		if !d.busy {
+			return
+		}
+		d.busy = false
+		if submittedSig != "" {
+			if d.redraw == nil {
+				d.redraw = make(map[string]time.Time)
+			}
+			d.redraw[submittedSig] = time.Now().Add(dialogRedraw)
+		}
+		if len(d.redraw) == 0 {
 			delete(g.panes, pane)
 		} else {
-			g.panes[pane] = last
+			g.panes[pane] = d
 		}
-		g.mu.Unlock()
-	}()
+	}, nil
+}
+
+func (s *Server) submitDialog(ctx context.Context, pane string, selection dialogSelection, olderNode bool) (dialogPick, error) {
+	redraw, release, err := s.dialogs.claim(pane, "")
+	if err != nil {
+		return dialogPick{}, err
+	}
+	submittedSig := ""
+	defer func() { release(submittedSig) }()
 
 	var screen string
-	var err error
 	if selection.NoUnfold {
 		var res ReadResult
 		res, err = s.herdr.Read(ctx, pane, "detection", "text", 0)
@@ -88,7 +119,6 @@ func (s *Server) submitDialog(ctx context.Context, pane string, selection dialog
 	}
 	a, asking := visibleApproval(screen)
 	if !asking {
-		last = dialogSubmission{}
 		return dialogPick{}, errNotAsking
 	}
 	sig := askSig(a)
@@ -96,7 +126,7 @@ func (s *Server) submitDialog(ctx context.Context, pane string, selection dialog
 	if !matches && olderNode {
 		matches = selection.Sig == approvalSignature(a, false)
 	}
-	if last.sig == sig || !matches {
+	if _, guarded := redraw[sig]; guarded || !matches {
 		return dialogPick{}, errNotAsking
 	}
 	if s.sup != nil {
@@ -132,7 +162,7 @@ func (s *Server) submitDialog(ctx context.Context, pane string, selection dialog
 	}
 	// If the response is lost after writing, the same screen may still be visible.
 	err = s.herdr.chooseDialog(ctx, pane, c)
-	last = dialogSubmission{sig: sig, at: time.Now()}
+	submittedSig = sig
 	if err != nil {
 		return dialogPick{}, rollbackFamily(err)
 	}
@@ -179,43 +209,12 @@ func (s *Server) submitRemotePaneDialog(ctx context.Context, pane, local, machin
 	if err != nil {
 		return dialogPick{}, err
 	}
-	g := &s.dialogs
-	g.mu.Lock()
-	for id, d := range g.panes {
-		if !d.busy && time.Since(d.at) >= dialogRedraw {
-			delete(g.panes, id)
-		}
+	_, release, err := s.dialogs.claim(pane, selection.Sig)
+	if err != nil {
+		return dialogPick{}, err
 	}
-	last := g.panes[pane]
-	if last.busy {
-		g.mu.Unlock()
-		return dialogPick{}, errDialogApplying
-	}
-	if selection.Sig != "" && last.sig == selection.Sig {
-		g.mu.Unlock()
-		return dialogPick{}, errNotAsking
-	}
-	if g.panes == nil {
-		g.panes = map[string]dialogSubmission{}
-	}
-	g.panes[pane] = dialogSubmission{busy: true}
-	g.mu.Unlock()
-
-	released := false
-	release := func(next dialogSubmission) {
-		if released {
-			return
-		}
-		released = true
-		g.mu.Lock()
-		if next.sig == "" {
-			delete(g.panes, pane)
-		} else {
-			g.panes[pane] = next
-		}
-		g.mu.Unlock()
-	}
-	defer func() { release(last) }()
+	submittedSig := ""
+	defer func() { release(submittedSig) }()
 
 	var out dialogPick
 	path := "/api/panes/" + url.PathEscape(local) + "/decide"
@@ -246,7 +245,7 @@ func (s *Server) submitRemotePaneDialog(ctx context.Context, pane, local, machin
 	if errors.As(err, &status) && status.Code == http.StatusNotFound {
 		// Older node without /decide: release our hub-side reservation before
 		// falling back to submitDialog, which claims the same pane slot itself.
-		release(last)
+		release("")
 		return s.submitDialog(ctx, pane, selection, true)
 	}
 	if err == nil {
@@ -254,16 +253,14 @@ func (s *Server) submitRemotePaneDialog(ctx context.Context, pane, local, machin
 		if sig == "" {
 			sig = selection.Sig
 		}
-		if sig != "" {
-			last = dialogSubmission{sig: sig, at: time.Now()}
-		}
+		submittedSig = sig
 		return out, nil
 	}
 	// If the remote outcome is uncertain (e.g. transport error or 5xx after the
 	// node may have sent keys), keep the redraw guard for selection.Sig so auto
 	// failover does not immediately fire Esc over an in-progress human choice.
 	if selection.Sig != "" && isUncertainDialogSubmitErr(err) {
-		last = dialogSubmission{sig: selection.Sig, at: time.Now()}
+		submittedSig = selection.Sig
 	}
 	return out, err
 }

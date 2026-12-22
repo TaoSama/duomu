@@ -527,40 +527,8 @@ func (sp *Super) claimPaneDialog(pane, skipSig string) (func(submittedSig string
 	if sp.s == nil || pane == "" {
 		return nil, false
 	}
-	g := &sp.s.dialogs
-	g.mu.Lock()
-	for id, d := range g.panes {
-		if !d.busy && time.Since(d.at) >= dialogRedraw {
-			delete(g.panes, id)
-		}
-	}
-	last := g.panes[pane]
-	if last.busy || (skipSig != "" && last.sig == skipSig) {
-		g.mu.Unlock()
-		return nil, false
-	}
-	if g.panes == nil {
-		g.panes = map[string]dialogSubmission{}
-	}
-	g.panes[pane] = dialogSubmission{busy: true}
-	g.mu.Unlock()
-
-	released := false
-	return func(submittedSig string) {
-		if released {
-			return
-		}
-		released = true
-		g.mu.Lock()
-		if submittedSig != "" {
-			g.panes[pane] = dialogSubmission{sig: submittedSig, at: time.Now()}
-		} else if last.sig == "" {
-			delete(g.panes, pane)
-		} else {
-			g.panes[pane] = last
-		}
-		g.mu.Unlock()
-	}, true
+	_, release, err := sp.s.dialogs.claim(pane, skipSig)
+	return release, err == nil
 }
 
 // sendRouterQuotaDialogEsc re-reads pane under an already-held claimPaneDialog
