@@ -248,6 +248,205 @@ type sessionSearchIndexer struct {
 	refreshLastAt    time.Time
 	refreshInFly     bool
 	refreshWG        sync.WaitGroup
+	recoveryMu         sync.Mutex
+	recoveryNodes      map[string]*searchRecoveryNode
+	recoveryTotalTurns int
+}
+
+const (
+	searchRecoveryStateTTL     = 15 * time.Minute
+	searchRecoveryMaxSeqTurns  = 50000
+	searchRecoveryMaxAllTurns  = 200000
+	searchRecoveryExpiredToken = "expired"
+)
+
+type searchRecoveryNode struct {
+	id         string
+	parentID   string
+	delta      []emittedTurnRef
+	totalCount int
+	lastUsed   time.Time
+}
+
+func hashRecoveryNodeID(parentID string, delta []emittedTurnRef) string {
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "p:%s\n", parentID)
+	for _, ref := range delta {
+		_, _ = fmt.Fprintf(h, "%x|%x|%t|%t|%d\n", ref.KeyHash, ref.CompatHash, ref.HasFP, ref.HasMsgTS, ref.MsgTS)
+	}
+	sum := h.Sum(nil)
+	return hex.EncodeToString(sum[:16])
+}
+
+func (idx *sessionSearchIndexer) pruneRecoveryLocked(now time.Time, protect map[string]bool) {
+	if len(idx.recoveryNodes) == 0 {
+		return
+	}
+	for id, n := range idx.recoveryNodes {
+		if protect[id] {
+			continue
+		}
+		if now.Sub(n.lastUsed) > searchRecoveryStateTTL {
+			idx.recoveryTotalTurns -= len(n.delta)
+			delete(idx.recoveryNodes, id)
+		}
+	}
+	if idx.recoveryTotalTurns <= searchRecoveryMaxAllTurns {
+		if idx.recoveryTotalTurns < 0 {
+			idx.recoveryTotalTurns = 0
+		}
+		return
+	}
+	type evictCand struct {
+		id       string
+		lastUsed time.Time
+	}
+	cands := make([]evictCand, 0, len(idx.recoveryNodes))
+	for id, n := range idx.recoveryNodes {
+		if protect[id] {
+			continue
+		}
+		cands = append(cands, evictCand{id: id, lastUsed: n.lastUsed})
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		if !cands[i].lastUsed.Equal(cands[j].lastUsed) {
+			return cands[i].lastUsed.Before(cands[j].lastUsed)
+		}
+		return cands[i].id < cands[j].id
+	})
+	for _, c := range cands {
+		if idx.recoveryTotalTurns <= searchRecoveryMaxAllTurns {
+			break
+		}
+		if n, ok := idx.recoveryNodes[c.id]; ok {
+			idx.recoveryTotalTurns -= len(n.delta)
+			delete(idx.recoveryNodes, c.id)
+		}
+	}
+	if idx.recoveryTotalTurns < 0 {
+		idx.recoveryTotalTurns = 0
+	}
+}
+
+func (idx *sessionSearchIndexer) loadRecoveryEmitted(stateID string) ([]emittedTurnRef, bool) {
+	if stateID == "" {
+		return nil, true
+	}
+	if idx == nil || stateID == searchRecoveryExpiredToken {
+		return nil, false
+	}
+	now := time.Now()
+	idx.recoveryMu.Lock()
+	defer idx.recoveryMu.Unlock()
+	if len(idx.recoveryNodes) == 0 {
+		return nil, false
+	}
+	var chain []*searchRecoveryNode
+	seen := map[string]bool{}
+	total := 0
+	for cur := stateID; cur != ""; {
+		if seen[cur] || len(chain) > searchRecoveryMaxSeqTurns {
+			return nil, false
+		}
+		seen[cur] = true
+		n, ok := idx.recoveryNodes[cur]
+		if !ok || now.Sub(n.lastUsed) > searchRecoveryStateTTL {
+			return nil, false
+		}
+		chain = append(chain, n)
+		total += len(n.delta)
+		cur = n.parentID
+	}
+	for _, n := range chain {
+		n.lastUsed = now
+	}
+	out := make([]emittedTurnRef, 0, total)
+	for i := len(chain) - 1; i >= 0; i-- {
+		out = append(out, chain[i].delta...)
+	}
+	return out, true
+}
+
+func (idx *sessionSearchIndexer) storeRecoveryEmitted(parentID string, seed []emittedTurnRef, delta []emittedTurnRef) (string, bool) {
+	if idx == nil {
+		return searchRecoveryExpiredToken, false
+	}
+	if parentID == searchRecoveryExpiredToken {
+		return searchRecoveryExpiredToken, false
+	}
+	var fullDelta []emittedTurnRef
+	if parentID == "" && len(seed) > 0 {
+		fullDelta = make([]emittedTurnRef, 0, len(seed)+len(delta))
+		fullDelta = append(fullDelta, seed...)
+		fullDelta = append(fullDelta, delta...)
+	} else if len(delta) > 0 {
+		fullDelta = make([]emittedTurnRef, len(delta))
+		copy(fullDelta, delta)
+	}
+
+	now := time.Now()
+	idx.recoveryMu.Lock()
+	defer idx.recoveryMu.Unlock()
+
+	protect := map[string]bool{}
+	parentTotal := 0
+	if parentID != "" {
+		var chain []*searchRecoveryNode
+		for cur := parentID; cur != ""; {
+			if protect[cur] || len(chain) > searchRecoveryMaxSeqTurns {
+				return searchRecoveryExpiredToken, false
+			}
+			n, ok := idx.recoveryNodes[cur]
+			if !ok || now.Sub(n.lastUsed) > searchRecoveryStateTTL {
+				return searchRecoveryExpiredToken, false
+			}
+			protect[cur] = true
+			chain = append(chain, n)
+			cur = n.parentID
+		}
+		for _, n := range chain {
+			n.lastUsed = now
+		}
+		parentTotal = chain[0].totalCount
+	}
+
+	if len(fullDelta) == 0 {
+		return parentID, true
+	}
+	if parentTotal+len(fullDelta) > searchRecoveryMaxSeqTurns {
+		return searchRecoveryExpiredToken, false
+	}
+
+	id := hashRecoveryNodeID(parentID, fullDelta)
+	protect[id] = true
+	if idx.recoveryNodes == nil {
+		idx.recoveryNodes = map[string]*searchRecoveryNode{}
+	}
+	if existing, ok := idx.recoveryNodes[id]; ok {
+		existing.lastUsed = now
+		idx.pruneRecoveryLocked(now, protect)
+		return id, true
+	}
+	idx.recoveryNodes[id] = &searchRecoveryNode{
+		id:         id,
+		parentID:   parentID,
+		delta:      fullDelta,
+		totalCount: parentTotal + len(fullDelta),
+		lastUsed:   now,
+	}
+	idx.recoveryTotalTurns += len(fullDelta)
+	idx.pruneRecoveryLocked(now, protect)
+	return id, true
+}
+
+func (idx *sessionSearchIndexer) clearRecoveryStatesForTest() {
+	if idx == nil {
+		return
+	}
+	idx.recoveryMu.Lock()
+	idx.recoveryNodes = nil
+	idx.recoveryTotalTurns = 0
+	idx.recoveryMu.Unlock()
 }
 
 func (idx *sessionSearchIndexer) invalidateStatsCache() {
@@ -1844,7 +2043,7 @@ func (s *Server) workerBlockedForSessionIndex(name, paneID, sessionID string) bo
 	}
 	if name != "" {
 		if w := s.sup.st.Workers[name]; w != nil {
-			return s.sup.workerSearchBlockedLocked(w)
+			return s.sup.workerContentSearchExcludedLocked(w)
 		}
 	}
 	for _, w := range s.sup.st.Workers {
@@ -1852,8 +2051,7 @@ func (s *Server) workerBlockedForSessionIndex(name, paneID, sessionID string) bo
 			continue
 		}
 		if (paneID != "" && w.PaneID == paneID) || (sessionID != "" && w.Session == sessionID) {
-			if w.Restricted || w.Conv != "" || w.LarkRequestTrigger != "" || w.DraftTrigger != "" ||
-				strings.HasPrefix(w.Thread, extThreadPrefix) || strings.HasPrefix(w.Thread, draftThreadPrefix) {
+			if s.sup.workerContentSearchExcludedLocked(w) {
 				return true
 			}
 		}
@@ -1913,7 +2111,7 @@ func (s *Server) collectSearchBlockedKeys() map[string]bool {
 		s.sup.mu.Lock()
 		if s.sup.st != nil {
 			for _, w := range s.sup.st.Workers {
-				if w == nil || !s.sup.workerSearchBlockedLocked(w) {
+				if w == nil || !s.sup.workerContentSearchExcludedLocked(w) {
 					continue
 				}
 				if w.PaneID != "" {
@@ -1922,9 +2120,10 @@ func (s *Server) collectSearchBlockedKeys() map[string]bool {
 				if w.Session != "" {
 					if kind := externalKinds[w.Kind]; kind != "" {
 						blocked[sessionKey(w.Machine, kind, w.Session)] = true
-					}
-					for _, k := range []string{"claude", "codex", "agy"} {
-						blocked[sessionKey(w.Machine, k, w.Session)] = true
+					} else {
+						for _, k := range []string{"claude", "codex", "agy"} {
+							blocked[sessionKey(w.Machine, k, w.Session)] = true
+						}
 					}
 				}
 			}
@@ -2584,7 +2783,10 @@ func (s *Server) syncSessionSearchQuick(ctx context.Context, budget time.Duratio
 	}
 }
 
-var errSessionSearchUnavailable = errors.New("session search index unavailable")
+var (
+	errSessionSearchUnavailable   = errors.New("session search index unavailable")
+	errSessionSearchCursorExpired = errors.New("session search recovery state expired")
+)
 
 func canonicalSessionIdentity(kind, session, fallbackKey string) string {
 	if kind != "" && session != "" {
@@ -3548,6 +3750,13 @@ func (s *Server) searchSessionsAuth(w http.ResponseWriter, r *http.Request) {
 	resp, err := s.SearchSessions(r.Context(), req)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || r.Context().Err() != nil {
+			return
+		}
+		if errors.Is(err, errSessionSearchCursorExpired) {
+			writeJSON(w, http.StatusConflict, map[string]string{
+				"error": "搜索恢复状态已过期，请重新搜索",
+				"code":  "search_cursor_expired",
+			})
 			return
 		}
 		log.Printf("search sessions: %v", err)

@@ -183,10 +183,10 @@ duomuApp.register(function* (shared) {
     coverage.hidden = !coverage.textContent;
     const incompleteNodes = !!(result.coverage?.timed_out_machines || result.coverage?.failed_machines);
     const uncertainCount = !!result.coverage?.count_uncertain;
-    const total = result.totalCapped || incompleteNodes
-      ? `${result.total}+`
-      : uncertainCount
-        ? `~${result.total}`
+    const total = uncertainCount
+      ? `~${result.total}`
+      : (result.totalCapped || incompleteNodes)
+        ? `${result.total}+`
         : result.total;
     $("#super-search-meta").textContent = result.total == null || result.error ? "" : canContinue
       ? t("tsearch.countMore", { shown: result.hits.length, total })
@@ -271,8 +271,12 @@ duomuApp.register(function* (shared) {
     } catch (error) {
       if (ctrl.signal.aborted) return;
       stale = error.status === 409;
-      if (stale && currentTarget) currentTarget.generation = "";
-      if (!stale) result.error = error.status === 429 ? "tsearch.rateLimited" : error.status === 503 ? "tsearch.offlineNode" : "tsearch.failed";
+      if (stale) {
+        if (currentTarget) currentTarget.generation = "";
+        result = { ...result, hasMore: false, retryable: false, cursor: "" };
+      } else {
+        result.error = error.status === 429 ? "tsearch.rateLimited" : error.status === 503 ? "tsearch.offlineNode" : "tsearch.failed";
+      }
     } finally {
       if (request === ctrl) {
         clearTimeout(slowTimer);

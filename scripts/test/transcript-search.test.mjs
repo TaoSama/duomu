@@ -536,4 +536,47 @@ test("global search dialog exposes retry continuation when has_more=false with r
   assert.equal(apiCalls[1].body.cursor, "k:recover-zero");
   assert.equal(moreEl.hidden, true);
   assert.ok(listEl.innerHTML.includes("recovered zero hit"));
+
+  // Case 3 (R3 P2): Simultaneous timed_out_machines=1 AND count_uncertain=true must NOT display
+  // misleading lower-bound "N+" in #super-search-meta; it must use approximate "~N" while keeping
+  // both timeout and count-uncertain notes in coverage summary.
+  apiCalls.length = 0;
+  apiResponder = () => ({
+    total: 1,
+    has_more: false,
+    next_cursor: "k:recover-uncertain",
+    results: [{ doc_id: "doc-u", title: "Session U", role: "user", snippet: "uncertain timed out hit", at: 4000 }],
+    coverage: { indexed_sessions: 2, matched_sessions: 1, timed_out_machines: 1, count_uncertain: true },
+  });
+  sideInput.value = "uncertain-timeout";
+  sideBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(metaEl.textContent, "1/~1 条");
+  assert.ok(!metaEl.textContent.includes("+"), `heading must not use lower-bound "+" when count_uncertain=true: ${metaEl.textContent}`);
+  assert.match(coverageEl.textContent, /1 台超时未返回/);
+  assert.match(coverageEl.textContent, /计数可能含重复/);
+
+  // Case 4 (R3 P1): Expired recovery state (HTTP 409) on continuation click must show stale notice
+  // and hide append button so the user refreshes the original query instead of appending duplicates.
+  apiResponder = () => {
+    const err = new Error("conflict");
+    err.status = 409;
+    throw err;
+  };
+  dialogEl.dispatch("click", { target: { closest: () => moreEl } });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(noticeEl.hidden, false, "HTTP 409 on expired recovery cursor must show stale refresh notice");
+  assert.equal(moreEl.hidden, true, "HTTP 409 on expired recovery cursor must disable continuation button");
+
+  // Also verify formatCoverageSummary directly when totalCapped/timed_out_machines + count_uncertain coexist.
+  const combinedHead = model.formatCoverageSummary(
+    { indexed_sessions: 4, matched_sessions: 1, timed_out_machines: 1, count_uncertain: true },
+    1,
+    undefined,
+    { totalCapped: true },
+  );
+  assert.match(combinedHead, /找到 ~1 条命中/);
+  assert.ok(!combinedHead.includes("1+"), `formatCoverageSummary must not emit 1+ when count_uncertain=true: ${combinedHead}`);
+  assert.match(combinedHead, /1 台超时未返回/);
+  assert.match(combinedHead, /计数可能含重复/);
 });

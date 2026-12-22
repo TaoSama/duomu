@@ -338,7 +338,7 @@ func (s *Server) nodeSearchSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req nodeSessionSearchRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
 	if err := dec.Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "无效的搜索请求"})
 		return
