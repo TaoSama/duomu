@@ -192,7 +192,8 @@ CREATE TABLE IF NOT EXISTS search_session_state (
     updated_at     INTEGER NOT NULL DEFAULT 0,
     pending_tools  TEXT NOT NULL DEFAULT '',
     indexed_eof    INTEGER NOT NULL DEFAULT 0,
-    archived       INTEGER NOT NULL DEFAULT 0
+    archived       INTEGER NOT NULL DEFAULT 0,
+    turn_id_ver    INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS search_session_state_updated ON search_session_state(updated_at);
 CREATE TABLE IF NOT EXISTS search_session_deleted (
@@ -302,6 +303,14 @@ func migrateSearchSessionState(db *sql.DB) error {
 	}
 	if has == 0 {
 		if _, err := db.Exec(`ALTER TABLE search_session_state ADD COLUMN archived INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('search_session_state') WHERE name='turn_id_ver'`).Scan(&has); err != nil {
+		return err
+	}
+	if has == 0 {
+		if _, err := db.Exec(`ALTER TABLE search_session_state ADD COLUMN turn_id_ver INTEGER NOT NULL DEFAULT 0`); err != nil {
 			return err
 		}
 	}

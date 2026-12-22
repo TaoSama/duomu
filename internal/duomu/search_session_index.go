@@ -87,6 +87,7 @@ type sessionSearchRoute struct {
 	ToolName   string `json:"tool_name,omitempty"`
 	Turn       int    `json:"turn,omitempty"`
 	MsgTS      int64  `json:"msg_ts,omitempty"`
+	TurnFP     string `json:"turn_fp,omitempty"`
 	Generation string `json:"generation,omitempty"`
 	Archived   bool   `json:"archived,omitempty"`
 }
@@ -175,6 +176,10 @@ const (
 	searchSessionEOFUnset    = 0 // uncompressed or legacy pre-indexed_eof row
 	searchSessionEOFPartial  = 1 // compressed source yielded mid-scan with resumable decompressed offset
 	searchSessionEOFComplete = 2 // compressed source indexed completely to EOF
+
+	searchSessionTurnIDLegacy     = 0 // pre-v2 row without full-content turn_fp / msg_ts
+	searchSessionTurnIDInProgress = 1 // incremental v2 turn identity upgrade in progress
+	searchSessionTurnIDVersion    = 2 // full-content turn_fp + real logged msg_ts persisted
 )
 
 type sessionSearchStateRow struct {
@@ -199,6 +204,7 @@ type sessionSearchStateRow struct {
 	PendingTools  string
 	IndexedEOF    int
 	Archived      bool
+	TurnIDVer     int
 }
 
 type sessionStateSnapshot struct {
@@ -606,12 +612,12 @@ func loadSessionSearchStateContext(ctx context.Context, db *sql.DB, sessionKey s
 	var row sessionSearchStateRow
 	var archived int
 	err := db.QueryRowContext(ctx, `SELECT session_key, machine, kind, session_id, source_type, pane_id, ext_id, history_id,
-		title, cwd, path_hash, format, generation, indexed_offset, last_turn, doc_count, last_msg_at, updated_at, pending_tools, indexed_eof, archived
+		title, cwd, path_hash, format, generation, indexed_offset, last_turn, doc_count, last_msg_at, updated_at, pending_tools, indexed_eof, archived, turn_id_ver
 		FROM search_session_state WHERE session_key=?`, sessionKey).Scan(
 		&row.SessionKey, &row.Machine, &row.Kind, &row.SessionID, &row.SourceType,
 		&row.PaneID, &row.ExtID, &row.HistoryID, &row.Title, &row.Cwd,
 		&row.PathHash, &row.Format, &row.Generation, &row.IndexedOffset,
-		&row.LastTurn, &row.DocCount, &row.LastMsgAt, &row.UpdatedAt, &row.PendingTools, &row.IndexedEOF, &archived,
+		&row.LastTurn, &row.DocCount, &row.LastMsgAt, &row.UpdatedAt, &row.PendingTools, &row.IndexedEOF, &archived, &row.TurnIDVer,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return row, false, nil
@@ -634,8 +640,8 @@ func upsertSessionSearchStateTxContext(ctx context.Context, tx *sql.Tx, row sess
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO search_session_state(
 			session_key, machine, kind, session_id, source_type, pane_id, ext_id, history_id,
-			title, cwd, path_hash, format, generation, indexed_offset, last_turn, doc_count, last_msg_at, updated_at, pending_tools, indexed_eof, archived
-		) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			title, cwd, path_hash, format, generation, indexed_offset, last_turn, doc_count, last_msg_at, updated_at, pending_tools, indexed_eof, archived, turn_id_ver
+		) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(session_key) DO UPDATE SET
 			machine=excluded.machine,
 			kind=excluded.kind,
@@ -656,11 +662,12 @@ func upsertSessionSearchStateTxContext(ctx context.Context, tx *sql.Tx, row sess
 			updated_at=excluded.updated_at,
 			pending_tools=excluded.pending_tools,
 			indexed_eof=excluded.indexed_eof,
-			archived=excluded.archived`,
+			archived=excluded.archived,
+			turn_id_ver=excluded.turn_id_ver`,
 		row.SessionKey, row.Machine, row.Kind, row.SessionID, row.SourceType,
 		row.PaneID, row.ExtID, row.HistoryID, row.Title, row.Cwd,
 		row.PathHash, row.Format, row.Generation, row.IndexedOffset,
-		row.LastTurn, row.DocCount, row.LastMsgAt, row.UpdatedAt, row.PendingTools, row.IndexedEOF, archived,
+		row.LastTurn, row.DocCount, row.LastMsgAt, row.UpdatedAt, row.PendingTools, row.IndexedEOF, archived, row.TurnIDVer,
 	)
 	return err
 }
@@ -693,14 +700,14 @@ func buildSessionTurnDoc(cand sessionIndexCandidate, generation string, wm walke
 	if role == "ask" {
 		role = "assistant"
 	}
-	var body, slot, toolName string
+	var body, rawFullBody, slot, toolName string
 	switch role {
 	case "user", "assistant":
-		body = strings.TrimSpace(m.Text)
+		rawFullBody = strings.TrimSpace(m.Text)
 		if m.Kind == "ask" && m.Input != "" {
-			body = strings.TrimSpace(body + "\n" + m.Input)
+			rawFullBody = strings.TrimSpace(rawFullBody + "\n" + m.Input)
 		}
-		body = clipSearchToolOutput(body, searchSessionTurnMaxBodyBytes)
+		body = clipSearchToolOutput(rawFullBody, searchSessionTurnMaxBodyBytes)
 	case "tool":
 		toolName = strings.TrimSpace(m.Name)
 		inText := strings.TrimSpace(m.Input)
@@ -708,13 +715,15 @@ func buildSessionTurnDoc(cand sessionIndexCandidate, generation string, wm walke
 		if outText != "" {
 			slot = "tool_out"
 			if inText != "" {
-				body = clipSearchToolOutput(toolName+" "+inText+"\n"+outText, searchSessionTurnMaxBodyBytes)
+				rawFullBody = toolName + " " + inText + "\n" + outText
 			} else {
-				body = clipSearchToolOutput(outText, searchSessionTurnMaxBodyBytes)
+				rawFullBody = outText
 			}
+			body = clipSearchToolOutput(rawFullBody, searchSessionTurnMaxBodyBytes)
 		} else {
 			slot = "tool_in"
-			body = truncateUTF8Bytes(strings.TrimSpace(toolName+" "+inText), searchSessionTurnMaxBodyBytes)
+			rawFullBody = strings.TrimSpace(toolName + " " + inText)
+			body = truncateUTF8Bytes(rawFullBody, searchSessionTurnMaxBodyBytes)
 		}
 	default:
 		return searchDoc{}, 0
@@ -722,6 +731,10 @@ func buildSessionTurnDoc(cand sessionIndexCandidate, generation string, wm walke
 	if strings.TrimSpace(body) == "" {
 		return searchDoc{}, 0
 	}
+	// Compute stable 128-bit fingerprint over the FULL untruncated turn content
+	// before FTS body clipping so long messages/tool outputs that share identical
+	// head and tail but diverge in the middle keep distinct dedup identities.
+	turnFP := turnContentFingerprint(role, toolName, slot, rawFullBody)
 
 	loggedTS := m.LoggedAt
 	if role == "tool" && m.ToolAt != 0 {
@@ -759,6 +772,7 @@ func buildSessionTurnDoc(cand sessionIndexCandidate, generation string, wm walke
 		ToolName:   toolName,
 		Turn:       turn,
 		MsgTS:      loggedTS,
+		TurnFP:     turnFP,
 		Generation: generation,
 		Archived:   cand.Archived,
 	})
@@ -925,6 +939,7 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 
 	compressed := size < 0
 	upToDate := hasExisting && existing.PathHash == pathHash && existing.Generation == generation &&
+		existing.TurnIDVer >= searchSessionTurnIDVersion &&
 		((!compressed && existing.IndexedOffset >= size) || (compressed && existing.IndexedEOF == searchSessionEOFComplete))
 	if upToDate {
 		// Verify lifecycle fence before opening tx (never invert lock order).
@@ -978,9 +993,15 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 	legacyCompressedRebuild := compressed && hasExisting &&
 		existing.PathHash == pathHash && existing.Generation == generation &&
 		existing.IndexedEOF == searchSessionEOFUnset
+	legacyTurnIDUpgrade := hasExisting && existing.PathHash == pathHash && existing.Generation == generation &&
+		existing.TurnIDVer == searchSessionTurnIDLegacy
+	inProgressTurnIDUpgrade := hasExisting && existing.PathHash == pathHash && existing.Generation == generation &&
+		existing.TurnIDVer == searchSessionTurnIDInProgress
 	fullRebuild := !hasExisting || existing.PathHash != pathHash || existing.Generation != generation ||
+		legacyTurnIDUpgrade ||
 		(!compressed && size < existing.IndexedOffset) ||
 		(compressed && existing.IndexedEOF != searchSessionEOFPartial)
+	preserveExisting := legacyCompressedRebuild || legacyTurnIDUpgrade || inProgressTurnIDUpgrade
 	startOffset := int64(0)
 	baseTurn := 0
 	lastMsgAt := existing.LastMsgAt
@@ -1003,11 +1024,11 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 	var batch []searchDoc
 	indexedDocs := 0
 	docCount := existing.DocCount
-	if (fullRebuild && !legacyCompressedRebuild) || !hasExisting {
+	if (fullRebuild && !preserveExisting) || !hasExisting {
 		docCount = 0
 	}
 	yielded := false
-	needClean := fullRebuild && hasExisting && !legacyCompressedRebuild
+	needClean := fullRebuild && hasExisting && !preserveExisting
 	lastTurn := baseTurn
 	committedOffset := startOffset
 
@@ -1028,9 +1049,13 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 				nextEOF = searchSessionEOFPartial
 			}
 		}
+		nextTurnIDVer := searchSessionTurnIDVersion
+		if !complete && (legacyTurnIDUpgrade || inProgressTurnIDUpgrade) {
+			nextTurnIDVer = searchSessionTurnIDInProgress
+		}
 		pendingJSON := encodePendingWalkTools(pending)
 		if !needClean && len(batch) == 0 && hasExisting && safeOffset == existing.IndexedOffset &&
-			existing.IndexedEOF == nextEOF &&
+			existing.IndexedEOF == nextEOF && existing.TurnIDVer == nextTurnIDVer &&
 			existing.PathHash == pathHash && existing.Generation == generation && existing.PendingTools == pendingJSON {
 			return nil
 		}
@@ -1084,7 +1109,7 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 					insertedInBatch++
 				}
 			}
-			if legacyCompressedRebuild {
+			if preserveExisting {
 				counted, err := countSessionSearchDocsTxContext(ctx, tx, cand.SessionKey)
 				if err != nil {
 					tx.Rollback()
@@ -1116,6 +1141,7 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 				PendingTools:  pendingJSON,
 				IndexedEOF:    nextEOF,
 				Archived:      cand.Archived,
+				TurnIDVer:     nextTurnIDVer,
 			}
 			if err := upsertSessionSearchStateTxContext(ctx, tx, stateRow); err != nil {
 				tx.Rollback()
@@ -2571,22 +2597,59 @@ func turnContentFingerprint(role, toolName, slot, body string) string {
 	return string(buf[:])
 }
 
-// canonicalTurnKey identifies a logical turn across cross-node replicas of the
-// same session using turn position + content fingerprint + engine logged
-// timestamp (when present), so diverged branches that happen to occupy the
-// exact same JSONL byte offset remain distinct while synced identical turns
-// deduplicate reliably.
-func canonicalTurnKey(kind, session, fallbackKey string, loc TranscriptLoc, msgTS int64, turn int, role, toolName, body string) string {
+// canonicalTurnKey produces a self-describing turn deduplication key:
+//   - v2 rows (persisted untruncated TurnFP): "<compat>|v2|<msgTS>|<turnFP>"
+//   - v1/legacy rows (no TurnFP):             "<compat>|v1"
+// where "<compat>" is "<cs>|<pos>|<part>|<slot>|<bodyFP>".
+// When all owners of an overlapping session have v2 keys, Hub compares the full
+// v2 keys (preserving same-offset and long-message middle divergences); when
+// mixing v2 with pre-upgrade DB rows or older node binaries, compatTurnKey
+// reduces both sides to "<compat>" so identical turns never double-count.
+func canonicalTurnKey(kind, session, fallbackKey string, loc TranscriptLoc, msgTS int64, turn int, role, toolName, body, turnFP string) string {
 	cs := canonicalSessionIdentity(kind, session, fallbackKey)
-	fp := turnContentFingerprint(role, toolName, loc.Slot, body)
+	bodyFP := turnContentFingerprint(role, toolName, loc.Slot, body)
 	pos := "t:" + strconvItoa(turn)
 	if turn <= 0 {
 		pos = "a:" + strconvItoa64(loc.At)
 	}
-	if msgTS > 0 {
-		return cs + "|" + pos + "|" + strconvItoa(loc.Part) + "|" + loc.Slot + "|" + strconvItoa64(msgTS) + "|" + fp
+	base := cs + "|" + pos + "|" + strconvItoa(loc.Part) + "|" + loc.Slot + "|" + bodyFP
+	if turnFP != "" {
+		return base + "|v2|" + strconvItoa64(msgTS) + "|" + turnFP
 	}
-	return cs + "|" + pos + "|" + strconvItoa(loc.Part) + "|" + loc.Slot + "|" + fp
+	return base + "|v1"
+}
+
+func isV2TurnKey(tk string) bool {
+	return strings.Contains(tk, "|v2|")
+}
+
+func isDigitsASCII(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// compatTurnKey normalizes v2, v1, and legacy R2 turn keys to the common
+// "<cs>|<pos>|<part>|<slot>|<bodyFP>" representation for mixed-version dedup.
+func compatTurnKey(tk string) string {
+	if idx := strings.Index(tk, "|v2|"); idx >= 0 {
+		return tk[:idx]
+	}
+	if strings.HasSuffix(tk, "|v1") {
+		return tk[:len(tk)-3]
+	}
+	// Legacy R2 node format: kind|session|pos|part|slot|msgTS|bodyFP (7 fields)
+	parts := strings.Split(tk, "|")
+	if len(parts) == 7 && len(parts[6]) == 32 && isDigitsASCII(parts[5]) {
+		return parts[0] + "|" + parts[1] + "|" + parts[2] + "|" + parts[3] + "|" + parts[4] + "|" + parts[6]
+	}
+	return tk
 }
 
 func fnv64a(s string) uint64 {
@@ -3105,6 +3168,7 @@ func (s *Server) searchLocalSessionIndex(
 			ToolName   string `json:"tool_name"`
 			Turn       int    `json:"turn"`
 			MsgTS      int64  `json:"msg_ts"`
+			TurnFP     string `json:"turn_fp"`
 		}
 		rows, err := db.QueryContext(ctx, `SELECT d.route_json, d.body `+plan.fromWhere, plan.args...)
 		if err != nil {
@@ -3123,7 +3187,7 @@ func (s *Server) searchLocalSessionIndex(
 			}
 			var rt turnKeyRoute
 			_ = json.Unmarshal([]byte(routeJSON), &rt)
-			tk := canonicalTurnKey(rt.Kind, rt.Session, rt.SessionKey, TranscriptLoc{At: rt.At, Part: rt.Part, Slot: rt.Slot}, rt.MsgTS, rt.Turn, rt.Role, rt.ToolName, body)
+			tk := canonicalTurnKey(rt.Kind, rt.Session, rt.SessionKey, TranscriptLoc{At: rt.At, Part: rt.Part, Slot: rt.Slot}, rt.MsgTS, rt.Turn, rt.Role, rt.ToolName, body, rt.TurnFP)
 			if tk != "" && !seen[tk] {
 				seen[tk] = true
 				keys = append(keys, tk)
@@ -3203,7 +3267,7 @@ func (s *Server) searchLocalSessionIndex(
 	hasMore := false
 
 	rowTurnKey := func(rt sessionSearchRoute, body string) string {
-		return canonicalTurnKey(rt.Kind, rt.Session, rt.SessionKey, TranscriptLoc{At: rt.At, Part: rt.Part, Slot: rt.Slot}, rt.MsgTS, rt.Turn, rt.Role, rt.ToolName, body)
+		return canonicalTurnKey(rt.Kind, rt.Session, rt.SessionKey, TranscriptLoc{At: rt.At, Part: rt.Part, Slot: rt.Slot}, rt.MsgTS, rt.Turn, rt.Role, rt.ToolName, body, rt.TurnFP)
 	}
 
 	if !needGoFilter {
