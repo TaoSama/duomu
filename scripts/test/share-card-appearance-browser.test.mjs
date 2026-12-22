@@ -744,3 +744,83 @@ test("R2 P1 #1-3: invalid Mermaid cleans up offscreen iframe, 380px 18-col edit 
     await page.context().close();
   }
 });
+
+test("R3 P1: trimming first details with unpaired backtick keeps adjacent details table and following heading intact in Chromium", { skip: !playwrightPath }, async () => {
+  const r3Messages = [
+    {
+      id: "e930", role: "collie", topic: "相邻折叠独立删减", at: "2026-12-23T00:55:00Z", thread: "chat:main",
+      text: [
+        "<details>",
+        "<summary>第一块</summary>",
+        "第一块含未配对反引号 `",
+        "</details>",
+        "<details>",
+        "<summary>第二块</summary>",
+        "第二块含未配对反引号 `",
+        "",
+        "| 项 | 值 |",
+        "| --- | --- |",
+        "| 指标A | 42 |",
+        "",
+        "</details>",
+        "### 紧接标题 `inline`",
+        "外部尾段正文。",
+      ].join("\n"),
+    },
+  ];
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2, locale: "zh-CN", timezoneId: "UTC",
+  });
+  try {
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.addInitScript(() => {
+      if (window !== window.top) return;
+      localStorage.setItem("duomu.lang", JSON.stringify("zh"));
+      localStorage.setItem("duomu.theme", JSON.stringify("light"));
+    });
+    await page.route("**/demo.js", async (route) => {
+      const response = await route.fetch();
+      const marker = "  // ?auto-pick adds";
+      const source = await response.text();
+      await route.fulfill({ response, body: source.replace(marker, `  entries.push(...${JSON.stringify(r3Messages)});\n${marker}`) });
+    });
+    await page.goto(address);
+    const msg = page.locator('.msg[data-id="e930"]');
+    await msg.waitFor();
+    await msg.locator(".share-card-btn").evaluate((el) => el.click());
+    const dialog = page.locator("#share-card-modal[open]");
+    await dialog.waitFor();
+    await dialog.locator('[data-sc-ctx="reply-only"]').click();
+    await dialog.locator('[data-sc-mode="trim"]').click();
+    await page.waitForFunction(() => !document.querySelector("#sc-live-card")?.hidden, { timeout: 5000 });
+
+    const beforeTrim = await dialog.locator("#sc-live-card").evaluate((card) => ({
+      topDetailsCount: card.querySelectorAll(".sc-blocks > .sc-details").length,
+      headingCount: card.querySelectorAll(".sc-blocks > .sc-h").length,
+      firstHasTable: Boolean(card.querySelector(".sc-blocks > .sc-details")?.querySelector(".sc-table")),
+    }));
+    assert.equal(beforeTrim.topDetailsCount, 2, "must render two independent top-level details blocks");
+    assert.equal(beforeTrim.headingCount, 1, "following heading must stay outside details");
+    assert.equal(beforeTrim.firstHasTable, false, "first details must not swallow second details' table");
+
+    // Click to trim the first details block; second details + table + following heading must survive.
+    await dialog.locator("#sc-live-card .sc-blocks > .sc-details").first().click();
+    const afterTrim = await dialog.locator("#sc-live-card").evaluate((card) => ({
+      remainingDetails: card.querySelectorAll(".sc-blocks > .sc-details").length,
+      remainingText: card.querySelector(".sc-blocks > .sc-details")?.textContent || "",
+      remainingTableRows: card.querySelectorAll(".sc-blocks > .sc-details .sc-table tbody tr").length,
+      headingText: card.querySelector(".sc-blocks > .sc-h")?.textContent || "",
+    }));
+    assert.equal(afterTrim.remainingDetails, 1, "trimming first details must preserve second details");
+    assert.match(afterTrim.remainingText, /第二块/);
+    assert.equal(afterTrim.remainingTableRows, 1, "second details table must survive trimming first details");
+    assert.match(afterTrim.headingText, /紧接标题/);
+
+    await dialog.locator("#sc-modal-close").click();
+    await dialog.waitFor({ state: "hidden" });
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.context().close();
+  }
+});
