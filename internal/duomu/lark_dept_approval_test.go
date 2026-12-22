@@ -107,7 +107,7 @@ func TestLarkDeptApprovalGate(t *testing.T) {
 	router.sim = true
 	sp.routerFresh = true
 
-	manifest := fakeManifest(larkxID, "receive")
+	manifest := loadBuiltinLarkxManifest(t, h)
 	manifest.Contributes.Connector.Capabilities = append(
 		manifest.Contributes.Connector.Capabilities,
 		capLarkInbox, capLarkDoc, capLarkDocAI, capLarkUserDepts, capLarkTicketApprove,
@@ -167,7 +167,7 @@ func TestLarkDeptApprovalGate(t *testing.T) {
 		man:        manifest,
 		peer:       hostPeer,
 		proc:       extProcState{State: extRunning},
-		status:     extproto.Status{State: extproto.StateOK, AccountID: "feishu:me-1"},
+		status:     extproto.Status{State: extproto.StateOK, TicketApprovalReady: true, AccountID: "feishu:me-1"},
 	}
 	h.mu.Lock()
 	h.cat[larkxID] = manifest
@@ -410,7 +410,7 @@ func TestLarkDeptApprovalGate(t *testing.T) {
 	if strings.Contains(router.said[len(router.said)-1], "ticket_approve=dept") {
 		t.Fatalf("signed-out larkx must fail closed:\n%s", router.said[len(router.said)-1])
 	}
-	run.rememberStatus(extproto.Status{State: extproto.StateOK, AccountID: "feishu:me-1"}, nowFn().Add(time.Second))
+	run.rememberStatus(extproto.Status{State: extproto.StateOK, TicketApprovalReady: true, AccountID: "feishu:me-1"}, nowFn().Add(time.Second))
 
 	// 5d. observed_at freshness: observation 9m ago expires in 1m (NOT 10m from Hub receipt!).
 	rpcMu.Lock()
@@ -500,8 +500,12 @@ func TestLarkApproveTicketExecutionGate(t *testing.T) {
 		_ = pipe.Close()
 		_ = connector.Close()
 	})
-	hostPeer := extproto.NewPeer(pipe, pipe, "h", nil, nil)
-	connPeer := extproto.NewPeer(connector, connector, "p", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+	var run *extRun
+	hostPeer := extproto.NewPeer(pipe, pipe, "h", func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+		return run.handle(ctx, method, raw)
+	}, nil)
+	var connPeer *extproto.Peer
+	connPeer = extproto.NewPeer(connector, connector, "p", func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 		switch method {
 		case extproto.MInboxLarkAction:
 			var req extproto.InboxLarkActionRequest
@@ -523,7 +527,26 @@ func TestLarkApproveTicketExecutionGate(t *testing.T) {
 			lastApprove = req
 			fn := approveFn
 			rpcMu.Unlock()
-			return fn(req)
+			out, err := fn(req)
+			if err != nil || len(out.Items) != 1 {
+				return out, err
+			}
+			var receipt verifiedTicketReceipt
+			if err := json.Unmarshal(out.Items[0], &receipt); err != nil {
+				return nil, err
+			}
+			if receipt.Verified && receipt.ApproverID == "me-99" && receipt.InstanceID == req.Args["instance_id"] &&
+				(receipt.Status == "approved" || receipt.Status == "already_approved") {
+				approval := ticketApprovalAuthorization{
+					AttemptID: req.RequestID, InstanceID: receipt.InstanceID, TaskID: receipt.TaskID,
+					Key:    ticketApprovalKey("feishu:me-99", receipt.InstanceID, receipt.TaskID),
+					Submit: receipt.Status == "approved",
+				}
+				if err := connPeer.Call(ctx, extproto.MTicketApprovalAuthorize, approval, nil); err != nil {
+					return nil, err
+				}
+			}
+			return out, nil
 		default:
 			return nil, extproto.Errorf(extproto.ErrUnknownMethod, "%s", method)
 		}
@@ -531,14 +554,14 @@ func TestLarkApproveTicketExecutionGate(t *testing.T) {
 	go hostPeer.Serve(t.Context())
 	go connPeer.Serve(t.Context())
 
-	run := &extRun{
+	run = &extRun{
 		h:          h,
 		runID:      1,
 		sessionGen: 1,
 		man:        manifest,
 		peer:       hostPeer,
 		proc:       extProcState{State: extRunning},
-		status:     extproto.Status{State: extproto.StateOK, AccountID: "feishu:me-99"},
+		status:     extproto.Status{State: extproto.StateOK, TicketApprovalReady: true, AccountID: "feishu:me-99"},
 	}
 	h.mu.Lock()
 	h.cat[larkxID] = manifest
@@ -577,10 +600,18 @@ func TestLarkApproveTicketExecutionGate(t *testing.T) {
 
 	callExtDo := func(pane, action string, args map[string]any, re string) *httptest.ResponseRecorder {
 		t.Helper()
-		payload, _ := json.Marshal(map[string]any{"action": action, "args": args, "re": re})
+		sp.mu.Lock()
+		who := sp.workerByPaneLocked(pane)
+		if who == "" && pane == routerPane {
+			who = routerName
+		}
+		grant := sp.ticketApprovalGrants[who].token
+		sp.mu.Unlock()
+		payload, _ := json.Marshal(map[string]any{"action": action, "args": args, "re": re, "approval_grant": grant})
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodPost, "/api/super/ext/larkx/do?pane="+pane, strings.NewReader(string(payload)))
 		r.SetPathValue("id", larkxID)
+		r.Header.Set("Authorization", "Bearer "+srv.token)
 		srv.extDo(w, r)
 		return w
 	}
@@ -640,6 +671,28 @@ func TestLarkApproveTicketExecutionGate(t *testing.T) {
 		t.Fatalf("unexpected refusal exec audit: %s", rejectDetail)
 	}
 
+	// Revoke the department after the pending audit, before the connector
+	// receives permission to submit. A pre-send rejection may be retried.
+	approveFn = func(req extproto.ActionsDo) (extproto.ActionResult, error) {
+		sp.mu.Lock()
+		sp.st.Settings.ExtOtherApproveDepts = nil
+		sp.mu.Unlock()
+		return extproto.ActionResult{Items: []json.RawMessage{json.RawMessage(
+			`{"verified":true,"status":"approved","ticket_system":"feishu_approval","instance_id":"73008801","task_id":"T-8801","approver_id":"me-99","action":"approve"}`,
+		)}}, nil
+	}
+	wRevoked := callExtDo(routerPane, larkActionApproveTicket, map[string]any{"instance_id": "73008801"}, trigIn.ID)
+	if wRevoked.Code != http.StatusBadRequest || !strings.Contains(wRevoked.Body.String(), "adapter-refused") {
+		t.Fatalf("revocation after pending audit must refuse authorization: %d %s", wRevoked.Code, wRevoked.Body.String())
+	}
+	var reserved int
+	if err := sp.db.QueryRow("SELECT COUNT(*) FROM lark_ticket_attempts").Scan(&reserved); err != nil || reserved != 0 {
+		t.Fatalf("unsent attempt remained reserved: count=%d err=%v", reserved, err)
+	}
+	sp.mu.Lock()
+	sp.st.Settings.ExtOtherApproveDepts = []string{"od-dept-root"}
+	sp.mu.Unlock()
+
 	// 3. Valid approve_ticket executes and writes structured sanitized execution audit!
 	approveFn = func(req extproto.ActionsDo) (extproto.ActionResult, error) {
 		itemJSON, _ := json.Marshal(map[string]any{
@@ -673,7 +726,7 @@ func TestLarkApproveTicketExecutionGate(t *testing.T) {
 	if okSeverity != "ok" {
 		t.Fatalf("success exec severity = %q, want ok", okSeverity)
 	}
-	for _, want := range []string{`"outcome":"approved"`, `"instance_id":"73008801"`, `"task_id":"T-8801"`, `"ticket_system":"feishu_approval"`, `"approver_id":"me-99"`, `"sender_id":"1001"`, `"department_id":"od-dept-root"`} {
+	for _, want := range []string{`"outcome":"approved"`, `"instance_id":"73008801"`, `"task_id":"T-8801"`, `"ticket_system":"feishu_approval"`, `"approver_id":"me-99"`, `"sender_id":"1001"`, `"department_id":"od-dept-root"`, `"executed_at":"2026-12-22T22:00:00Z"`, `"observed_at":"2026-12-22T22:00:00Z"`} {
 		if !strings.Contains(okDetail, want) {
 			t.Errorf("success exec audit missing %s: %s", want, okDetail)
 		}
@@ -750,6 +803,7 @@ func TestLarkApproveTicketExecutionGate(t *testing.T) {
 	sp.mu.Lock()
 	trigOut.Status = "delivered"
 	sp.st.Workers["w-exec-out"] = &Worker{Name: "w-exec-out", PaneID: workerPane, Thread: trigOut.Thread, Conv: "larkx:dm-2002", ConvTrigger: trigOut.ID}
+	sp.issueTicketApprovalGrantLocked("w-exec-out", workerPane, trigOut.ID, currentTestTicketBinding(t, h))
 	sp.mu.Unlock()
 	callsBeforeOut := approveCalls
 	wOut := callExtDo(workerPane, larkActionApproveTicket, map[string]any{"instance_id": "73008802"}, trigOut.ID)
@@ -842,8 +896,12 @@ func TestLarkApproveTicketR2SecurityInvariants(t *testing.T) {
 		_ = pipe.Close()
 		_ = connector.Close()
 	})
-	hostPeer := extproto.NewPeer(pipe, pipe, "h", nil, nil)
-	connPeer := extproto.NewPeer(connector, connector, "p", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+	var run *extRun
+	hostPeer := extproto.NewPeer(pipe, pipe, "h", func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+		return run.handle(ctx, method, raw)
+	}, nil)
+	var connPeer *extproto.Peer
+	connPeer = extproto.NewPeer(connector, connector, "p", func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 		switch method {
 		case extproto.MInboxLarkAction:
 			var req extproto.InboxLarkActionRequest
@@ -864,7 +922,26 @@ func TestLarkApproveTicketR2SecurityInvariants(t *testing.T) {
 			seenReqIDs = append(seenReqIDs, req.RequestID)
 			fn := approveFn
 			rpcMu.Unlock()
-			return fn(req)
+			out, err := fn(req)
+			if err != nil || len(out.Items) != 1 {
+				return out, err
+			}
+			var receipt verifiedTicketReceipt
+			if err := json.Unmarshal(out.Items[0], &receipt); err != nil {
+				return nil, err
+			}
+			if receipt.Verified && receipt.ApproverID == "me-99" && receipt.InstanceID == req.Args["instance_id"] &&
+				(receipt.Status == "approved" || receipt.Status == "already_approved") {
+				approval := ticketApprovalAuthorization{
+					AttemptID: req.RequestID, InstanceID: receipt.InstanceID, TaskID: receipt.TaskID,
+					Key:    ticketApprovalKey("feishu:me-99", receipt.InstanceID, receipt.TaskID),
+					Submit: receipt.Status == "approved",
+				}
+				if err := connPeer.Call(ctx, extproto.MTicketApprovalAuthorize, approval, nil); err != nil {
+					return nil, err
+				}
+			}
+			return out, nil
 		default:
 			return nil, extproto.Errorf(extproto.ErrUnknownMethod, "%s", method)
 		}
@@ -872,14 +949,14 @@ func TestLarkApproveTicketR2SecurityInvariants(t *testing.T) {
 	go hostPeer.Serve(t.Context())
 	go connPeer.Serve(t.Context())
 
-	run := &extRun{
+	run = &extRun{
 		h:          h,
 		runID:      1,
 		sessionGen: 1,
 		man:        manifest,
 		peer:       hostPeer,
 		proc:       extProcState{State: extRunning},
-		status:     extproto.Status{State: extproto.StateOK, AccountID: "feishu:me-99"},
+		status:     extproto.Status{State: extproto.StateOK, TicketApprovalReady: true, AccountID: "feishu:me-99"},
 	}
 	h.mu.Lock()
 	h.cat[larkxID] = manifest
@@ -923,7 +1000,14 @@ func TestLarkApproveTicketR2SecurityInvariants(t *testing.T) {
 
 	callExtDo := func(pane string, args map[string]any, re string) *httptest.ResponseRecorder {
 		t.Helper()
-		payload, _ := json.Marshal(map[string]any{"action": larkActionApproveTicket, "args": args, "re": re})
+		sp.mu.Lock()
+		who := sp.workerByPaneLocked(pane)
+		if who == "" && pane == routerPane {
+			who = routerName
+		}
+		grant := sp.ticketApprovalGrants[who].token
+		sp.mu.Unlock()
+		payload, _ := json.Marshal(map[string]any{"action": larkActionApproveTicket, "args": args, "re": re, "approval_grant": grant})
 		w := httptest.NewRecorder()
 		url := "/api/super/ext/larkx/do"
 		if pane != "" {
@@ -931,6 +1015,7 @@ func TestLarkApproveTicketR2SecurityInvariants(t *testing.T) {
 		}
 		r := httptest.NewRequest(http.MethodPost, url, strings.NewReader(string(payload)))
 		r.SetPathValue("id", larkxID)
+		r.Header.Set("Authorization", "Bearer "+srv.token)
 		srv.extDo(w, r)
 		return w
 	}
@@ -978,6 +1063,7 @@ func TestLarkApproveTicketR2SecurityInvariants(t *testing.T) {
 	// P1-3d: Undelivered (status=queued) trigger MUST be refused even if referenced by routerTurn!
 	sp.mu.Lock()
 	sp.routerTurn = &routerTurn{Pane: routerPane, Triggers: []string{boundTrig.ID}}
+	sp.issueTicketApprovalGrantLocked(routerName, routerPane, boundTrig.ID, currentTestTicketBinding(t, h))
 	sp.mu.Unlock()
 	wQueued := callExtDo(routerPane, map[string]any{"instance_id": "73001"}, boundTrig.ID)
 	if wQueued.Code != http.StatusBadRequest || approveCalls != 0 {
@@ -987,6 +1073,7 @@ func TestLarkApproveTicketR2SecurityInvariants(t *testing.T) {
 	// P1-3e: Missing trigger ID in routerTurn MUST cleanly refuse without panic!
 	sp.mu.Lock()
 	sp.routerTurn = &routerTurn{Pane: routerPane, Triggers: []string{"t-does-not-exist"}}
+	sp.issueTicketApprovalGrantLocked(routerName, routerPane, "t-does-not-exist", currentTestTicketBinding(t, h))
 	sp.mu.Unlock()
 	wMissing := callExtDo(routerPane, map[string]any{"instance_id": "73001"}, "t-does-not-exist")
 	if wMissing.Code != http.StatusBadRequest || approveCalls != 0 {
@@ -1027,6 +1114,9 @@ func TestLarkApproveTicketR2SecurityInvariants(t *testing.T) {
 		t.Fatalf("sessionGen change during lookup must hard refuse: code=%d calls=%d body=%s", wGenRace.Code, approveCalls, wGenRace.Body.String())
 	}
 	deptFn = origDeptFn
+	sp.mu.Lock()
+	sp.issueTicketApprovalGrantLocked(routerName, routerPane, boundTrig.ID, currentTestTicketBinding(t, h))
+	sp.mu.Unlock()
 
 	// P1-7: Unverified / empty / wrong-approver RPC response MUST NEVER be treated as approved!
 	for _, badCase := range []struct {
@@ -1057,9 +1147,9 @@ func TestLarkApproveTicketR2SecurityInvariants(t *testing.T) {
 		})
 	}
 
-	// P1-5: Deterministic business RequestID reused across calls for same ticket!
-	if len(seenReqIDs) < 2 || seenReqIDs[0] == "" || seenReqIDs[0] != seenReqIDs[1] {
-		t.Fatalf("P1-5 expected stable business RequestID across retries, got %v", seenReqIDs)
+	// RequestID identifies a single attempt. The verified task determines the stable business key.
+	if len(seenReqIDs) < 2 || seenReqIDs[0] == "" || seenReqIDs[0] == seenReqIDs[1] {
+		t.Fatalf("expected distinct attempt IDs, got %v", seenReqIDs)
 	}
 
 	// Happy path + P1-8 toast stripping on Hub response!
@@ -1161,7 +1251,7 @@ func TestLarkDeptApprovalAllowDangerousRemoteAttachment(t *testing.T) {
 	sp.st.Settings.ExtOtherApproveDepts = []string{"od-dept-root"}
 	sp.mu.Unlock()
 
-	manifest := fakeManifest(larkxID, "receive")
+	manifest := loadBuiltinLarkxManifest(t, h)
 	manifest.Contributes.Connector.Capabilities = append(
 		manifest.Contributes.Connector.Capabilities,
 		capLarkInbox, capLarkUserDepts, capLarkTicketApprove,
@@ -1192,7 +1282,7 @@ func TestLarkDeptApprovalAllowDangerousRemoteAttachment(t *testing.T) {
 	run := &extRun{
 		h: h, runID: 1, sessionGen: 1, man: manifest, peer: hostPeer,
 		proc:   extProcState{State: extRunning},
-		status: extproto.Status{State: extproto.StateOK, AccountID: "feishu:me-1"},
+		status: extproto.Status{State: extproto.StateOK, TicketApprovalReady: true, AccountID: "feishu:me-1"},
 	}
 	h.mu.Lock()
 	h.cat[larkxID] = manifest

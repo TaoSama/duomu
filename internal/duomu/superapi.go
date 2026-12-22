@@ -486,6 +486,7 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		} else {
 			sp.st.Settings = ns
 		}
+		sp.revokeChangedTicketApprovalGrantsLocked(prev, ns)
 		sp.invalidateRouterPrimaryProbeLocked()
 		sp.syncNotifyStashSettingsLocked(ns.NotifyStash)
 	}

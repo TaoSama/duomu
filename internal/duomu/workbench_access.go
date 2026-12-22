@@ -1,81 +1,82 @@
 package duomu
 
 import (
+	"crypto/rand"
+	"crypto/subtle"
 	"log"
 	"net/http"
 	"slices"
 	"strings"
 )
 
-// approveTicketCaller explicitly proves the caller class for controlled ticket
-// approval writes. Any unrecognized pane, ended worker, machine token without
-// a live pane, or incomplete agent listing resolves to approveCallerUnknown
-// and is hard-refused (never treated as an owner fallback).
 const (
 	approveCallerUnknown  = "unknown"
-	approveCallerHuman    = "human"
-	approveCallerOwner    = "owner_session"
 	approveCallerExternal = "external_session"
 )
 
 type approveTicketCaller struct {
-	kind string
-	who  string
-	pane string
+	kind       string
+	who        string
+	pane       string
+	grant      string
+	deliveryID string
 }
 
-func (s *Server) resolveApproveTicketCaller(r *http.Request, pane string) approveTicketCaller {
-	_, d := s.identity(r)
-	machine := d != nil && d.Kind == "machine"
-	if pane == "" {
-		if machine {
-			return approveTicketCaller{kind: approveCallerUnknown}
-		}
-		return approveTicketCaller{kind: approveCallerHuman, who: wbHuman}
+type ticketApprovalGrant struct {
+	token      string
+	pane       string
+	deliveryID string
+	binding    larkRunBinding
+}
+
+func (sp *Super) issueTicketApprovalGrantLocked(who, pane, deliveryID string, binding larkRunBinding) string {
+	token := rand.Text()
+	if sp.ticketApprovalGrants == nil {
+		sp.ticketApprovalGrants = make(map[string]ticketApprovalGrant)
 	}
-	if machine {
+	sp.ticketApprovalGrants[who] = ticketApprovalGrant{token: token, pane: pane, deliveryID: deliveryID, binding: binding}
+	return token
+}
+
+func (sp *Super) revokeChangedTicketApprovalGrantsLocked(before, after Settings) {
+	_, beforeWord := before.triggerWords()
+	_, afterWord := after.triggerWords()
+	if before.ExtOtherTriggerEnabled != after.ExtOtherTriggerEnabled || beforeWord != afterWord ||
+		!slices.Equal(before.ExtOtherApproveDepts, after.ExtOtherApproveDepts) {
+		sp.ticketApprovalSettingsGen++
+		clear(sp.ticketApprovalGrants)
+	}
+}
+
+func (sp *Super) hasTicketApprovalGrantLocked(c approveTicketCaller) bool {
+	g := sp.ticketApprovalGrants[c.who]
+	return g.token != "" && g.pane == c.pane && g.deliveryID == c.deliveryID &&
+		subtle.ConstantTimeCompare([]byte(g.token), []byte(c.grant)) == 1
+}
+
+func (s *Server) resolveApproveTicketCaller(r *http.Request, pane, grant, re string) approveTicketCaller {
+	master, d := s.identity(r)
+	if pane == "" || grant == "" || (!master && (d == nil || d.Kind != "machine")) {
+		return approveTicketCaller{kind: approveCallerUnknown}
+	}
+	if d != nil {
 		pane = join(pane, d.ID)
 	}
 	sp := s.sup
-	agents, answered, listed := sp.agentsListed(withCachedLists(r.Context()))
-	if !listed {
-		return approveTicketCaller{kind: approveCallerUnknown, pane: pane}
+	c := approveTicketCaller{
+		kind: approveCallerExternal, pane: pane, grant: grant,
+		deliveryID: strings.TrimPrefix(strings.TrimSpace(re), "#"),
 	}
-	live := sp.byName(agents)
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if name := sp.workerByPaneLocked(pane); name != "" {
-		w := sp.st.Workers[name]
-		if w == nil || w.Ended || w.Stopped || w.stopping || w.PaneID != pane {
-			return approveTicketCaller{kind: approveCallerUnknown, pane: pane}
-		}
-		if sp.workerOnExternalLocked(w, true) || (w.ConvTrigger != "" && sp.callerTriggerLocked(w.ConvTrigger) == nil) {
-			return approveTicketCaller{kind: approveCallerExternal, who: name, pane: pane}
-		}
-		return approveTicketCaller{kind: approveCallerOwner, who: name, pane: pane}
+	c.who = sp.workerByPaneLocked(pane)
+	if c.who == "" && sp.routerTurn != nil && sp.routerTurn.Pane == pane {
+		c.who = routerName
 	}
-	if live[routerName].Pane == pane ||
-		(sp.routerTurn != nil && (sp.routerTurn.Pane == pane || sp.routerTurn.HandoffPane == pane)) {
-		if !answered[sp.routerOnLocked()] {
-			return approveTicketCaller{kind: approveCallerUnknown, pane: pane}
-		}
-		if sp.routerOnExternalLocked(true) || sp.routerHasMissingTriggerLocked() {
-			return approveTicketCaller{kind: approveCallerExternal, who: routerName, pane: pane}
-		}
-		return approveTicketCaller{kind: approveCallerOwner, who: routerName, pane: pane}
+	if sp.hasTicketApprovalGrantLocked(c) {
+		return c
 	}
-	// Ended workers and unrecognized panes are NEVER treated as owner sessions.
-	return approveTicketCaller{kind: approveCallerUnknown, pane: pane}
-}
-
-func (sp *Super) routerHasMissingTriggerLocked() bool {
-	for _, id := range sp.routerUnsettledTriggersLocked() {
-		t, err := sp.deliveryTriggerLocked(id)
-		if err != nil || t == nil {
-			return true
-		}
-	}
-	return false
+	return approveTicketCaller{kind: approveCallerUnknown}
 }
 
 // paneCaller identifies the human, Router, or a managed worker and its conversation.

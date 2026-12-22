@@ -503,6 +503,14 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 				}
 			}
 		}
+		sp.mu.Lock()
+		delete(sp.ticketApprovalGrants, target)
+		if lark.ticketApproval && approval.settingsGen == sp.ticketApprovalSettingsGen {
+			lark.ticketApprovalGrant = sp.issueTicketApprovalGrantLocked(target, pane, list[0].ID, approval.binding)
+		} else {
+			lark.ticketApproval = false
+		}
+		sp.mu.Unlock()
 		text = sp.deliveryPromptWithTail(target, sp.promptBin(machine), list, lark, fresh, words, nonce, tail)
 		if lark.mode == "" && machine != "" && hasNonLarkExtTrigger(list) {
 			text = sp.s.localizeUploadsFrom(ctx, "", machine, text)

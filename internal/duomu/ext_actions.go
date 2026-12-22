@@ -68,6 +68,7 @@ func (s *Server) extDo(w http.ResponseWriter, r *http.Request) {
 		Action string         `json:"action"`
 		Args   map[string]any `json:"args"`
 		Re     string         `json:"re,omitempty"`
+		Grant  string         `json:"approval_grant,omitempty"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -75,7 +76,7 @@ func (s *Server) extDo(w http.ResponseWriter, r *http.Request) {
 	paneParam := r.URL.Query().Get("pane")
 	if r.PathValue("id") == larkxID && body.Action == larkActionApproveTicket {
 		resolveCaller := func() approveTicketCaller {
-			return s.resolveApproveTicketCaller(r, paneParam)
+			return s.resolveApproveTicketCaller(r, paneParam, body.Grant, body.Re)
 		}
 		res, err := s.ext.doLarkApproveTicket(r.Context(), resolveCaller, body.Re, body.Args)
 		if err != nil {
@@ -133,6 +134,9 @@ func (h *extHost) doAs(ctx context.Context, id, name string, args map[string]any
 }
 
 func (h *extHost) doAsWithDraft(ctx context.Context, id, name string, args map[string]any, readOnlyCaller bool, continuation *draftContinuation) (*actionOut, error) {
+	if id == larkxID && name == larkActionApproveTicket {
+		return nil, extproto.Errorf(errRefused, "工单审批需要有效的 /aiq 回合授权")
+	}
 	h.mu.Lock()
 	m, set, r := h.cat[id], h.settingLocked(id), h.runs[id]
 	h.mu.Unlock()

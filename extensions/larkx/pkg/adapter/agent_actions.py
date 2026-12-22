@@ -357,6 +357,13 @@ def _approve_ticket(ext, args, rid):
         expected_instance_id=_text(args, "_expected_instance_id"),
         expected_task_id=_text(args, "_expected_task_id"),
         data_dir=ext.data or "",
+        attempt_id=_text(args, "_attempt_id"),
+        authorize=lambda attempt, key, instance, task, submit: ext.peer.call(
+            "connector.lark.ticket_approval.authorize",
+            {"attempt_id": attempt, "business_key": key, "instance_id": instance,
+             "task_id": task, "submit": submit},
+            wait=15,
+        ),
     )
     status = payload.get("status")
     if payload.get("verified") is not True or status not in ("approved", "already_approved"):

@@ -87,6 +87,9 @@ type Super struct {
 	searchBackfillRetryHook func(attempt int, err error) // test hook for repairing an injected failure
 	searchMemorySyncMu      sync.Mutex                   // isolates memory/dreams disk walk from searchSyncMu
 
+	ticketApprovalSettingsGen uint64
+	ticketApprovalGrants      map[string]ticketApprovalGrant // keyed by managed session name, under mu
+
 	routerLaunching      bool
 	routerFilesWG        sync.WaitGroup
 	promiseMu            sync.Mutex

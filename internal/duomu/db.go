@@ -133,20 +133,17 @@ CREATE TABLE IF NOT EXISTS lark_perm_requests (
     remark     TEXT NOT NULL DEFAULT '',
     applied_at INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS lark_ticket_approvals (
-    approval_key    TEXT PRIMARY KEY,
-    idempotency_key TEXT NOT NULL,
-    trigger_id      TEXT NOT NULL DEFAULT '',
-    account_id      TEXT NOT NULL,
-    ticket_system   TEXT NOT NULL,
-    instance_id     TEXT NOT NULL DEFAULT '',
-    task_id         TEXT NOT NULL DEFAULT '',
-    action          TEXT NOT NULL,
-    state           TEXT NOT NULL,
-    executed_at     TEXT NOT NULL DEFAULT '',
-    updated_at      INTEGER NOT NULL
+CREATE TABLE IF NOT EXISTS lark_ticket_event_bindings (
+    trigger_id   TEXT PRIMARY KEY,
+    business_key TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS lark_ticket_approvals_trigger ON lark_ticket_approvals(trigger_id) WHERE trigger_id != '';
+CREATE TABLE IF NOT EXISTS lark_ticket_attempts (
+    business_key TEXT PRIMARY KEY,
+    attempt_id   TEXT NOT NULL,
+    state        TEXT NOT NULL,
+    executed_at  TEXT NOT NULL DEFAULT '',
+    observed_at  INTEGER NOT NULL
+);
 `
 
 const searchDocumentSchema = `

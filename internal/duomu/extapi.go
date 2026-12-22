@@ -200,6 +200,7 @@ func (s *Server) extSaveSettings(w http.ResponseWriter, r *http.Request) {
 	if body.Footer != nil {
 		next.ExtFooter = strings.TrimSpace(clip(*body.Footer, 200))
 	}
+	sp.revokeChangedTicketApprovalGrantsLocked(sp.st.Settings, next)
 	sp.st.Settings = next
 	set := next
 	sp.changed()

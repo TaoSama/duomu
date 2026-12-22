@@ -49,6 +49,9 @@ const (
 	MChannelDelivery = EDelivery
 )
 
+// MTicketApprovalAuthorize is the extension's pre-send authorization callback.
+const MTicketApprovalAuthorize = "connector.lark.ticket_approval.authorize"
+
 // InitializeParams is the first call after the program starts.
 type InitializeParams struct {
 	Protocol  int            `json:"protocol"`
@@ -92,6 +95,9 @@ type Status struct {
 	Guide     []string `json:"guide,omitempty"`
 	LastSync  string   `json:"last_sync,omitempty"`
 	SyncState string   `json:"sync_state,omitempty"` // incoming sync readiness, independent of login state
+
+	// TicketApprovalReady is set only by a connector with a verified approval transport.
+	TicketApprovalReady bool `json:"ticket_approval_ready,omitempty"`
 	// Extensions may add their own fields: the host shows Detail as is.
 	Detail  map[string]any  `json:"detail,omitempty"`
 	Binding *ChannelBinding `json:"binding,omitempty"`

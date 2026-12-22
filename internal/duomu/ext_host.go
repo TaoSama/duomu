@@ -90,6 +90,7 @@ type extHost struct {
 	inboxItems       map[string]*inboxItemSnapshot // guarded by mu
 	inboxList        inboxListCache
 	deptCache        larkDeptCache
+	ticketAttempts   sync.Map // per-RPC approval authorization, keyed by attempt ID
 	runSeq           atomic.Uint64
 
 	avatarBytes []byte
@@ -378,6 +379,9 @@ func (h *extHost) configureWithOptions(id string, restart, upgrade bool, newMani
 		if x.Enabled || before.Enabled {
 			x.EnabledAt = time.Now()
 		}
+	}
+	if id == larkxID && (x.NoWrites != before.NoWrites || x.Enabled != before.Enabled) {
+		x.BindingEpoch++
 	}
 	h.sets[id] = x
 	h.saveSetsLocked()
@@ -717,7 +721,7 @@ func (r *extRun) rememberStatus(st extproto.Status, at time.Time) extproto.Statu
 		case st.State == extproto.StateNotSignedIn && r.status.State != extproto.StateNotSignedIn:
 			r.h.store.purgeLarkDocSearch("", true)
 		}
-		if st.AccountID != previousAccount || st.State != previousState {
+		if st.AccountID != previousAccount || st.State != previousState || st.TicketApprovalReady != r.status.TicketApprovalReady {
 			r.sessionGen++
 			invalidateDepts = true
 		}
@@ -866,6 +870,8 @@ func (r *extRun) event(name string, params json.RawMessage) {
 // process side keeps them on its computer).
 func (r *extRun) handle(ctx context.Context, method string, params json.RawMessage) (any, error) {
 	switch method {
+	case extproto.MTicketApprovalAuthorize:
+		return struct{}{}, r.h.authorizeTicketApproval(ctx, r, params)
 	case extproto.MUsageProviderPublish:
 		if err := ctx.Err(); err != nil {
 			return nil, err

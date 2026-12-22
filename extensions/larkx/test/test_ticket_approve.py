@@ -4,6 +4,8 @@ import os
 import stat
 import sys
 import tempfile
+import threading
+import uuid
 import types
 import unittest
 from unittest import mock
@@ -14,6 +16,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "pkg", "adapter"))
 import agent_actions as aa  # noqa: E402
 import peer  # noqa: E402
 import ticket_approve as ta  # noqa: E402
+from ticket_approval_fixture import FixtureApprovalSession  # noqa: E402
 
 
 def _make_approval_instance(
@@ -105,6 +108,7 @@ class FakeHTTPResponse:
 
 class FakeApprovalAdapter:
     def __init__(self, messages=None, me="u_me", domain="feishu.cn", region_name="feishu"):
+        self._mu = threading.Lock()
         self.me = me
         self.region = region_name
         self.emojis = {}
@@ -166,13 +170,78 @@ class TicketApproveTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        ta._reset_state_for_tests()
 
     def _run(self, adapter, request_fn, **kwargs):
         kwargs.setdefault("data_dir", self.tmp.name)
-        kwargs.setdefault("request_fn", request_fn)
+        kwargs.setdefault("session_factory", lambda auth: FixtureApprovalSession(auth, request_fn))
+        kwargs.setdefault("attempt_id", uuid.uuid4().hex)
+        kwargs.setdefault("authorize", lambda *_: None)
         with mock.patch.object(ta.message_view, "decode", side_effect=_fake_decode):
             return ta.approve_ticket(adapter, **kwargs)
+
+    def test_unverified_transport_is_never_used_in_production(self):
+        with mock.patch("requests.request", side_effect=AssertionError("unexpected network")):
+            with self.assertRaisesRegex(peer.Error, "接口尚未验证"):
+                ta.approve_ticket(FakeApprovalAdapter(), instance_id="73001001", data_dir=self.tmp.name)
+
+    def test_missing_business_time_stays_unknown(self):
+        inst = _make_approval_instance()
+        inst["tasks"][0]["status"] = "APPROVED"
+        result = self._run(FakeApprovalAdapter(),
+                           lambda *args, **kwargs: FakeHTTPResponse(200, {"code": 0, "data": inst}),
+                           instance_id="73001001")
+        self.assertEqual(result["status"], "already_approved")
+        self.assertEqual(result["executed_at"], "")
+
+    def test_pending_task_is_ambiguous_when_original_instance_has_another_owned_task(self):
+        inst = _make_approval_instance()
+        inst["tasks"].append(dict(inst["tasks"][0], task_id="other-task", status="APPROVED"))
+        with self.assertRaisesRegex(peer.Error, "无法唯一确定"):
+            self._run(FakeApprovalAdapter(),
+                      lambda *args, **kwargs: FakeHTTPResponse(200, {"code": 0, "data": inst}),
+                      instance_id="73001001")
+
+    def test_independent_sqlite_connections_allow_only_one_post(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        read_barrier = threading.Barrier(2)
+        posts = []
+        instance = _make_approval_instance()
+
+        def transport(method, url, **kwargs):
+            if method == "GET":
+                read_barrier.wait(timeout=5)
+                return FakeHTTPResponse(200, {"code": 0, "data": instance})
+            posts.append(kwargs["json"]["idempotency_key"])
+            return FakeHTTPResponse(503)
+
+        def run():
+            with self.assertRaises(peer.Error) as err:
+                self._run(FakeApprovalAdapter(), transport, instance_id="73001001")
+            self.assertEqual(err.exception.code, "uncertain")
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(run) for _ in range(2)]
+            for future in futures:
+                future.result(timeout=10)
+        self.assertEqual(len(posts), 1)
+
+    def test_login_change_during_durable_claim_refuses_before_send(self):
+        adapter = FakeApprovalAdapter()
+        real_claim = ta.ApprovalStore.claim
+
+        def claim(store, *args):
+            result = real_claim(store, *args)
+            adapter.client = adapter._make_client("another_user", "feishu.cn", "feishu")
+            return result
+
+        def transport(method, url, **kwargs):
+            self.assertEqual(method, "GET")
+            return FakeHTTPResponse(200, {"code": 0, "data": _make_approval_instance()})
+
+        with mock.patch.object(ta.ApprovalStore, "claim", claim):
+            with self.assertRaisesRegex(peer.Error, "登录账号在校验期间发生变更"):
+                self._run(adapter, transport, instance_id="73001001")
 
     # P1-1 + P1-2 + P1-7 + P1-8: Happy path via official structured approval API
     def test_approves_structured_non_financial_task_and_projects_strict_fields(self):
@@ -419,8 +488,7 @@ class TicketApproveTests(unittest.TestCase):
         self.assertTrue(os.path.exists(db_path))
         self.assertEqual(stat.S_IMODE(os.stat(db_path).st_mode), 0o600)
 
-        # Simulate extension restart (clear all in-process memory state!).
-        ta._reset_state_for_tests()
+        # Each run reopens the same SQLite file with a new connection.
         res2 = self._run(adapter, fake_req, instance_id="73005001")
         self.assertEqual(res2["status"], "already_approved")
         self.assertEqual(len(posts), 1)  # Zero second POST!
@@ -450,15 +518,13 @@ class TicketApproveTests(unittest.TestCase):
         self.assertEqual(cm.exception.code, "uncertain")
         self.assertEqual(phase["posts"], 1)
 
-        # Simulate process restart! Live task is still PENDING -> MUST stay uncertain with 0 new POSTs!
-        ta._reset_state_for_tests()
+        # A new connection still sees the uncertain claim and sends no second POST.
         with self.assertRaises(peer.Error) as cm2:
             self._run(adapter, fake_req, instance_id="73005002")
         self.assertEqual(cm2.exception.code, "uncertain")
         self.assertEqual(phase["posts"], 1)
 
         # Now upstream reflects APPROVED -> restart read-back reconciles cleanly to already_approved with 0 new POSTs!
-        ta._reset_state_for_tests()
         phase["state"] = "now_approved"
         res = self._run(adapter, fake_req, instance_id="73005002")
         self.assertEqual(res["status"], "already_approved")

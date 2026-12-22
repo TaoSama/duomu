@@ -1,45 +1,18 @@
-"""Verified structured ticket approval execution via Feishu Approval API.
+"""Approve only a verified, uniquely bound, non-financial task for the logged-in user.
 
-Execution-time invariants enforced here (all fail closed):
-  1. Trusted structured approval data: reads instance/task metadata directly
-     from the region-bound official Feishu Approval API. Never infers approver,
-     category, status, or action semantics from generic interactive card text,
-     display names, mentions, or button labels.
-  2. Single pinned session & conditional write: captures (client, auth, me,
-     account) once, verifies the adapter session did not change before writing,
-     and submits a conditional write (expected_version + idempotency_key) on
-     the same pinned session. Never invokes generic card callbacks.
-  3. Non-financial allowlist & explicit approver check BEFORE terminal status:
-     requires an allowlisted non-financial category, explicit is_financial=False,
-     no financial flags/widgets, and a task assigned to `me` with role=APPROVER
-     before returning `already_approved` or approving a pending task.
-  4. Durable idempotency & uncertain recovery: persists in_flight, approved,
-     refused, and uncertain state in `ticket_approvals.sqlite3` (mode 0600)
-     keyed by (account, ticket_system, instance_id, task_id, "APPROVE") using
-     a deterministic business idempotency key. Recovers uncertain/crashed
-     records by reading back the live task first; never blind-retries.
-  5. Verifiable post-write receipt & strict projection: requires HTTP 200,
-     integer code == 0, and verifiable transition to APPROVED for the exact
-     (instance_id, task_id, approver_id), performing live read-back if the
-     write response lacks a complete receipt. Projects ONLY verified structured
-     business fields (no toast, labels, or display text).
+A vetted approval transport must provide structured reads and conditional writes.
+The connector currently supplies no such transport.
 """
 import datetime as dt
-import hashlib
-import logging
-import os
-from pathlib import Path
 import re
 import sqlite3
-import threading
-import time
 from urllib.parse import parse_qs, urlsplit
 
 import card_view
 import message_view
 import peer
+from ticket_approval_store import ApprovalStore, business_keys
 
-log = logging.getLogger("larkx")
 
 TICKET_SYSTEM_FEISHU = "feishu_approval"
 SUPPORTED_SYSTEMS = frozenset({TICKET_SYSTEM_FEISHU})
@@ -47,11 +20,6 @@ SUPPORTED_SYSTEMS = frozenset({TICKET_SYSTEM_FEISHU})
 SITE_DOMAINS = {
     "feishu.cn": ("feishu.cn", "larkoffice.com"),
     "larksuite.com": ("larksuite.com",),
-}
-OFFICIAL_API_HOSTS = {
-    "feishu.cn": "www.feishu.cn",
-    "larkoffice.com": "www.larkoffice.com",
-    "larksuite.com": "www.larksuite.com",
 }
 APPLINK_HOSTS = {
     "feishu.cn": ("applink.feishu.cn", "applink.larkoffice.com"),
@@ -94,20 +62,6 @@ FORBIDDEN_FORM_FIELD_TYPES = frozenset({
 
 KNOWN_INSTANCE_STATUSES = frozenset({"PENDING", "APPROVED", "REJECTED", "CANCELED", "DELETED"})
 KNOWN_TASK_STATUSES = frozenset({"PENDING", "APPROVED", "REJECTED", "CANCELED", "TRANSFERRED", "DONE"})
-TERMINAL_NON_APPROVED = frozenset({"REJECTED", "CANCELED", "TRANSFERRED", "DELETED"})
-
-_LOCK = threading.Lock()
-_IN_FLIGHT = set()
-_STORES = {}
-
-
-def _reset_state_for_tests():
-    with _LOCK:
-        _IN_FLIGHT.clear()
-        for store in _STORES.values():
-            store.close()
-        _STORES.clear()
-
 
 def _valid_id(value):
     s = str(value or "").strip()
@@ -130,10 +84,6 @@ def _valid_rfc3339(value):
         return parsed.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     except ValueError:
         return ""
-
-
-def _now_rfc3339():
-    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _domain_matches(host, domains):
@@ -260,223 +210,6 @@ def _resolve_card_target(adapter, client, me, region_domain, chat_id, message_id
     return inst_id, task_id
 
 
-class FeishuApprovalSession:
-    """Region-bound authenticated HTTP client for official Feishu Approval APIs."""
-
-    def __init__(self, auth, request_fn=None):
-        region = getattr(auth, "region", None)
-        domain = str(getattr(region, "domain", "") or "").strip().lower()
-        api_host = OFFICIAL_API_HOSTS.get(domain)
-        if not api_host:
-            raise peer.Error("refused", "当前登录区域不支持飞书审批接口")
-        self.auth = auth
-        self.domain = domain
-        self.origin = "https://" + api_host
-        self.cookies = getattr(auth, "cookies", {}) or {}
-        if not self.cookies:
-            raise peer.Error("not_signed_in", "飞书会话凭证不可用")
-        self.csrf_token = str(getattr(auth, "csrf_token", "") or (
-            self.cookies.get("swp_csrf_token", "") if isinstance(self.cookies, dict) else ""
-        ))
-        self.locale = str(getattr(region, "locale", "") or "zh_CN")
-        if request_fn is None:
-            import requests
-            self._request = requests.request
-        else:
-            self._request = request_fn
-
-    def _headers(self, extra=None):
-        hdrs = {
-            "content-type": "application/json",
-            "locale": self.locale,
-            "origin": self.origin,
-            "referer": self.origin + "/approval/",
-            "x-csrf-token": self.csrf_token,
-        }
-        if extra:
-            hdrs.update(extra)
-        return hdrs
-
-    def get_instance(self, instance_id):
-        url = f"{self.origin}/approval/api/v1/instances/{instance_id}"
-        try:
-            resp = self._request(
-                "GET", url,
-                headers=self._headers(),
-                cookies=self.cookies,
-                timeout=(3, 10),
-                allow_redirects=False,
-            )
-        except OSError as exc:
-            raise peer.Error("unavailable", "飞书审批服务暂不可用") from exc
-        status = getattr(resp, "status_code", 0)
-        if status in (401, 403):
-            raise peer.Error("refused", "当前账号无权查看该审批单")
-        if status == 404:
-            raise peer.Error("refused", "审批系统中找不到该审批单")
-        if 300 <= status < 400:
-            raise peer.Error("refused", "需在飞书审批中操作")
-        if status >= 500 or status != 200:
-            raise peer.Error("unavailable", "飞书审批服务返回异常状态")
-        try:
-            payload = resp.json()
-        except ValueError as exc:
-            raise peer.Error("unavailable", "飞书审批返回格式无法解析") from exc
-        if not isinstance(payload, dict):
-            raise peer.Error("unavailable", "飞书审批返回格式无效")
-        code = payload.get("code")
-        if type(code) is not int or code != 0:
-            raise peer.Error("refused", "飞书审批拒绝返回该单据详情")
-        data = payload.get("data")
-        if not isinstance(data, dict):
-            raise peer.Error("refused", "飞书审批单据缺少结构化业务字段")
-        return data
-
-    def approve_task(self, *, instance_id, task_id, approver_id, expected_version, idempotency_key):
-        url = f"{self.origin}/approval/api/v1/tasks/approve"
-        body = {
-            "instance_id": instance_id,
-            "task_id": task_id,
-            "approver_id": approver_id,
-            "action": "APPROVE",
-            "expected_version": expected_version,
-            "idempotency_key": idempotency_key,
-        }
-        try:
-            resp = self._request(
-                "POST", url,
-                headers=self._headers({"Idempotency-Key": idempotency_key}),
-                cookies=self.cookies,
-                json=body,
-                timeout=(3, 12),
-                allow_redirects=False,
-            )
-        except OSError as exc:
-            return ("uncertain", None, "network-error")
-        status = getattr(resp, "status_code", 0)
-        if status >= 500 or status <= 0:
-            return ("uncertain", None, "server-error")
-        if 300 <= status < 400:
-            return ("refused", None, "redirect-required")
-        if status in (400, 401, 403, 404, 409, 422):
-            return ("refused", None, f"http-{status}")
-        if status != 200:
-            return ("uncertain", None, f"http-{status}")
-        try:
-            payload = resp.json()
-        except ValueError:
-            return ("uncertain", None, "invalid-json")
-        if not isinstance(payload, dict):
-            return ("uncertain", None, "invalid-payload")
-        code = payload.get("code")
-        if type(code) is not int:
-            return ("uncertain", None, "missing-code")
-        if code != 0:
-            return ("refused", None, "business-rejected")
-        data = payload.get("data")
-        return ("ok", data if isinstance(data, dict) else {}, "")
-
-
-class _ApprovalStore:
-    """Durable SQLite idempotency & state store (mode 0600)."""
-
-    def __init__(self, data_dir):
-        self.mu = threading.Lock()
-        self.path = Path(data_dir) / "ticket_approvals.sqlite3"
-        os.makedirs(self.path.parent, mode=0o700, exist_ok=True)
-        os.close(os.open(self.path, os.O_WRONLY | os.O_CREAT, 0o600))
-        os.chmod(self.path, 0o600)
-        self.db = sqlite3.connect(self.path, check_same_thread=False)
-        self.db.execute("PRAGMA secure_delete = ON")
-        self.db.execute("PRAGMA synchronous = FULL")
-        with self.db:
-            self.db.execute("""
-                CREATE TABLE IF NOT EXISTS ticket_approvals (
-                    approval_key TEXT PRIMARY KEY,
-                    idempotency_key TEXT NOT NULL,
-                    account_id TEXT NOT NULL,
-                    ticket_system TEXT NOT NULL,
-                    instance_id TEXT NOT NULL,
-                    task_id TEXT NOT NULL,
-                    action TEXT NOT NULL,
-                    approver_id TEXT NOT NULL,
-                    task_version TEXT NOT NULL,
-                    state TEXT NOT NULL,
-                    pid INTEGER NOT NULL DEFAULT 0,
-                    executed_at TEXT NOT NULL DEFAULT '',
-                    updated_at REAL NOT NULL
-                )
-            """)
-
-    def close(self):
-        with self.mu:
-            try:
-                self.db.close()
-            except sqlite3.Error:
-                pass
-
-    def get(self, key):
-        with self.mu:
-            row = self.db.execute(
-                "SELECT idempotency_key, approver_id, task_version, state, pid, executed_at FROM ticket_approvals WHERE approval_key = ?",
-                (key,),
-            ).fetchone()
-        if not row:
-            return None
-        return {
-            "idempotency_key": row[0],
-            "approver_id": row[1],
-            "task_version": row[2],
-            "state": row[3],
-            "pid": row[4],
-            "executed_at": row[5],
-        }
-
-    def upsert(self, *, approval_key, idempotency_key, account_id, ticket_system,
-               instance_id, task_id, approver_id, task_version, state, executed_at=""):
-        with self.mu, self.db:
-            self.db.execute(
-                """
-                INSERT INTO ticket_approvals(
-                    approval_key, idempotency_key, account_id, ticket_system,
-                    instance_id, task_id, action, approver_id, task_version,
-                    state, pid, executed_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 'APPROVE', ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(approval_key) DO UPDATE SET
-                    idempotency_key = excluded.idempotency_key,
-                    approver_id = excluded.approver_id,
-                    task_version = excluded.task_version,
-                    state = excluded.state,
-                    pid = excluded.pid,
-                    executed_at = CASE WHEN excluded.executed_at != '' THEN excluded.executed_at ELSE ticket_approvals.executed_at END,
-                    updated_at = excluded.updated_at
-                """,
-                (
-                    approval_key, idempotency_key, account_id, ticket_system,
-                    instance_id, task_id, approver_id, task_version,
-                    state, os.getpid(), executed_at, time.time(),
-                ),
-            )
-
-
-def _get_store(data_dir):
-    if not data_dir:
-        raise peer.Error("refused", "缺少扩展数据目录，无法持久化审批幂等状态")
-    resolved = os.path.abspath(data_dir)
-    with _LOCK:
-        store = _STORES.get(resolved)
-        if store is None:
-            store = _ApprovalStore(resolved)
-            _STORES[resolved] = store
-        return store
-
-
-def _business_keys(account_id, ticket_system, instance_id, task_id):
-    approval_key = f"{account_id}|{ticket_system}|{instance_id}|{task_id}|APPROVE"
-    idem_key = hashlib.sha256(approval_key.encode("utf-8")).hexdigest()[:32]
-    return approval_key, idem_key
-
-
 def _verify_non_financial(data):
     category = str(data.get("category") or data.get("biz_category") or "").strip().lower()
     if not category or category in FORBIDDEN_FINANCIAL_CATEGORIES or category not in ALLOWED_NON_FINANCIAL_CATEGORIES:
@@ -559,7 +292,7 @@ def _verify_instance_and_task(data, expected_instance_id, expected_task_id, me):
     # 2. Approver identity & role verification BEFORE checking already_approved.
     if expected_task_id:
         matching = [t for t in parsed_tasks if t["task_id"] == expected_task_id]
-        if not matching:
+        if len(matching) != 1:
             raise peer.Error("refused", "审批系统中找不到指定的审批任务")
         task = matching[0]
         if task["approver_id"] != me or task["role"] != "APPROVER":
@@ -568,15 +301,9 @@ def _verify_instance_and_task(data, expected_instance_id, expected_task_id, me):
         my_tasks = [t for t in parsed_tasks if t["approver_id"] == me and t["role"] == "APPROVER"]
         if not my_tasks:
             raise peer.Error("refused", "当前账号并非该审批单的审批人")
-        pending_mine = [t for t in my_tasks if t["status"] == "PENDING"]
-        if len(pending_mine) > 1:
-            raise peer.Error("refused", "当前账号在该审批单存在多个待办任务，请指定 task_id")
-        if len(pending_mine) == 1:
-            task = pending_mine[0]
-        elif len(my_tasks) == 1:
-            task = my_tasks[0]
-        else:
-            raise peer.Error("refused", "无法唯一确定当前账号的目标审批任务")
+        if len(my_tasks) != 1:
+            raise peer.Error("refused", "无法唯一确定当前账号的目标审批任务，请提供绑定具体任务的原始审批链接")
+        task = my_tasks[0]
 
     return {
         "ticket_system": system,
@@ -595,15 +322,15 @@ def _project_result(*, status, ticket_system, instance_id, task_id, approver_id,
         "task_id": task_id,
         "approver_id": approver_id,
         "action": "approve",
-        "executed_at": executed_at or _now_rfc3339(),
+        "executed_at": executed_at,
     }
 
 
-def _verify_pinned_session(adapter, pinned_client, pinned_me, pinned_account):
+def _verify_pinned_session(adapter, pinned_client, pinned_auth, pinned_me, pinned_account):
     cur_client = getattr(adapter, "client", None)
     cur_me = str(getattr(adapter, "me", "") or getattr(getattr(cur_client, "auth", None), "user_id", "") or "").strip()
     cur_account = adapter.personal_account() if hasattr(adapter, "personal_account") else cur_me
-    if cur_client is None or cur_client is not pinned_client or cur_me != pinned_me or cur_account != pinned_account:
+    if cur_client is None or cur_client is not pinned_client or cur_client.auth is not pinned_auth or cur_me != pinned_me or cur_account != pinned_account:
         raise peer.Error("refused", "飞书连接或登录账号在校验期间发生变更，已拒绝执行")
 
 
@@ -619,9 +346,14 @@ def approve_ticket(
     expected_instance_id="",
     expected_task_id="",
     data_dir="",
-    request_fn=None,
+    attempt_id="",
+    authorize=None,
+    session_factory=None,
 ):
-    """Verify a live Feishu Approval task via structured API and execute ONLY Approve."""
+    if session_factory is None:
+        raise peer.Error("refused", "飞书审批接口尚未验证，已关闭自动审批")
+    if not authorize or not _valid_id(attempt_id):
+        raise peer.Error("refused", "缺少 Hub 审批授权，已拒绝执行")
     chat_id = str(chat_id or "").strip()
     message_id = str(message_id or "").strip()
     req_inst = _valid_id(instance_id) if str(instance_id or "").strip() else ""
@@ -648,7 +380,7 @@ def approve_ticket(
     if expected_approver_id and pinned_me != expected_approver_id:
         raise peer.Error("refused", "当前登录用户与授权审批人不一致，已拒绝执行")
 
-    session = FeishuApprovalSession(pinned_auth, request_fn=request_fn)
+    session = session_factory(pinned_auth)
 
     # 2. If card (chat, message_id) supplied, pull ONCE on pinned client and extract official Approval URL.
     if chat_id and message_id:
@@ -671,176 +403,89 @@ def approve_ticket(
         req_task = expected_task_id
 
     # 3. Read structured task state from official Feishu Approval API.
-    raw_instance = session.get_instance(req_inst)
-    verified = _verify_instance_and_task(raw_instance, req_inst, req_task, pinned_me)
+    verified = _verify_instance_and_task(session.get_instance(req_inst), req_inst, req_task, pinned_me)
     ticket_system = verified["ticket_system"]
     inst_id = verified["instance_id"]
     task = verified["task"]
     tid = task["task_id"]
 
-    store = _get_store(data_dir)
-    approval_key, idem_key = _business_keys(pinned_account, ticket_system, inst_id, tid)
-    existing = store.get(approval_key)
-
-    # 4. Already-approved handling (only reached AFTER non-financial + approver checks!).
-    if task["status"] == "APPROVED":
-        exec_at = task["approved_at"] or (existing.get("executed_at") if existing else "") or _now_rfc3339()
-        store.upsert(
-            approval_key=approval_key, idempotency_key=idem_key,
-            account_id=pinned_account, ticket_system=ticket_system,
-            instance_id=inst_id, task_id=tid, approver_id=pinned_me,
-            task_version=task["version"] or "done", state="approved", executed_at=exec_at,
-        )
-        return _project_result(
-            status="already_approved",
-            ticket_system=ticket_system,
-            instance_id=inst_id,
-            task_id=tid,
-            approver_id=pinned_me,
-            executed_at=exec_at,
-        )
-
-    if task["status"] in TERMINAL_NON_APPROVED or verified["instance_status"] in TERMINAL_NON_APPROVED:
-        if existing and existing["state"] in ("uncertain", "in_flight"):
-            store.upsert(
-                approval_key=approval_key, idempotency_key=idem_key,
-                account_id=pinned_account, ticket_system=ticket_system,
-                instance_id=inst_id, task_id=tid, approver_id=pinned_me,
-                task_version=task["version"] or "terminal", state="refused",
-            )
-        raise peer.Error("refused", "该审批任务已处于拒绝、撤回、转交或终止状态")
-
-    if task["status"] != "PENDING" or verified["instance_status"] != "PENDING":
-        raise peer.Error("refused", "该审批任务当前不处于待审批状态")
-
-    if "APPROVE" not in task["allowed_actions"]:
-        raise peer.Error("refused", "该审批任务当前不允许执行同意操作")
-    if not task["version"]:
-        raise peer.Error("refused", "该审批任务缺少版本标识，无法执行条件写入")
-
-    # 5. Durable idempotency & uncertain recovery check (protects across lag & restarts).
-    with _LOCK:
-        if approval_key in _IN_FLIGHT:
-            raise peer.Error("uncertain", "该工单审批正在执行中，请稍候核实结果")
-        existing = store.get(approval_key)
-        if existing:
-            if existing["state"] == "approved" and existing["approver_id"] == pinned_me:
-                return _project_result(
-                    status="already_approved",
-                    ticket_system=ticket_system,
-                    instance_id=inst_id,
-                    task_id=tid,
-                    approver_id=pinned_me,
-                    executed_at=existing.get("executed_at") or _now_rfc3339(),
-                )
-            if existing["state"] in ("uncertain", "in_flight"):
-                # Live read-back above still showed PENDING -> never blind-resubmit!
-                store.upsert(
-                    approval_key=approval_key, idempotency_key=idem_key,
-                    account_id=pinned_account, ticket_system=ticket_system,
-                    instance_id=inst_id, task_id=tid, approver_id=pinned_me,
-                    task_version=task["version"], state="uncertain",
-                )
-                raise peer.Error("uncertain", "该工单上次审批结果未确认且回读仍为待审批，请到飞书核实后再处理")
-
-        # Re-verify pinned session BEFORE persisting in_flight or writing!
-        _verify_pinned_session(adapter, pinned_client, pinned_me, pinned_account)
-        try:
-            store.upsert(
-                approval_key=approval_key, idempotency_key=idem_key,
-                account_id=pinned_account, ticket_system=ticket_system,
-                instance_id=inst_id, task_id=tid, approver_id=pinned_me,
-                task_version=task["version"], state="in_flight",
-            )
-        except sqlite3.Error as exc:
-            raise peer.Error("refused", "审批幂等状态无法持久化，已拒绝执行") from exc
-        _IN_FLIGHT.add(approval_key)
-
+    approval_key, idem_key = business_keys(pinned_account, ticket_system, inst_id, tid)
+    has_approved = task["status"] == "APPROVED"
     try:
-        outcome, resp_data, reason = session.approve_task(
-            instance_id=inst_id,
-            task_id=tid,
-            approver_id=pinned_me,
-            expected_version=task["version"],
-            idempotency_key=idem_key,
-        )
+        with ApprovalStore(data_dir) as store:
+            stored = store.get(approval_key)
+            was_confirmed = stored is not None and stored[0] == "approved" and bool(stored[2])
+            if has_approved or (task["status"] == verified["instance_status"] == "PENDING" and was_confirmed):
+                executed_at = task["approved_at"] or (stored[1] if was_confirmed else "")
+                store.confirm(approval_key, idem_key, pinned_account, ticket_system, inst_id, tid, pinned_me,
+                              task["version"], attempt_id, executed_at)
+                with adapter._mu:
+                    _verify_pinned_session(adapter, pinned_client, pinned_auth, pinned_me, pinned_account)
+                    authorize(attempt_id, idem_key, inst_id, tid, False)
+                return _project_result(status="already_approved", ticket_system=ticket_system,
+                                       instance_id=inst_id, task_id=tid, approver_id=pinned_me,
+                                       executed_at=executed_at)
+
+            if task["status"] != "PENDING" or verified["instance_status"] != "PENDING":
+                raise peer.Error("refused", "该审批任务当前不处于待审批状态")
+            if "APPROVE" not in task["allowed_actions"] or not task["version"]:
+                raise peer.Error("refused", "该任务缺少同意动作或条件写入所需的版本标识")
+
+            if not store.claim(approval_key, idem_key, pinned_account, ticket_system, inst_id, tid,
+                               pinned_me, task["version"], attempt_id):
+                raise peer.Error("uncertain", "该工单已有审批尝试，请到飞书核实，系统不会重复提交")
+            return _send_approval(store, approval_key, idem_key, adapter, pinned_client, pinned_auth,
+                                  pinned_me, pinned_account, session, verified, attempt_id, authorize)
+    except (sqlite3.Error, OSError) as exc:
+        raise peer.Error("uncertain", "审批持久化状态无法核实，请到飞书核实，系统不会重复提交") from exc
+
+
+def _send_approval(store, approval_key, idem_key, adapter, client, auth, me, account, session,
+                   verified, attempt_id, authorize):
+    inst_id = verified["instance_id"]
+    task = verified["task"]
+    tid = task["task_id"]
+    # Serialize with login changes. The Hub authorizes after both durable
+    # reservations. No database access may intervene between approval and send.
+    authorized = False
+    try:
+        with adapter._mu:
+            _verify_pinned_session(adapter, client, auth, me, account)
+            authorize(attempt_id, idem_key, inst_id, tid, True)
+            authorized = True
+            outcome, data, _ = session.approve_task(
+                instance_id=inst_id, task_id=tid, approver_id=me,
+                expected_version=task["version"], idempotency_key=idem_key,
+            )
         if outcome == "refused":
-            store.upsert(
-                approval_key=approval_key, idempotency_key=idem_key,
-                account_id=pinned_account, ticket_system=ticket_system,
-                instance_id=inst_id, task_id=tid, approver_id=pinned_me,
-                task_version=task["version"], state="refused",
-            )
-            raise peer.Error("refused", f"飞书审批拒绝了本次同意操作（{reason}）")
+            store.finish(approval_key, attempt_id, "refused")
+            raise peer.Error("refused", "飞书审批拒绝了本次同意操作")
         if outcome != "ok":
-            store.upsert(
-                approval_key=approval_key, idempotency_key=idem_key,
-                account_id=pinned_account, ticket_system=ticket_system,
-                instance_id=inst_id, task_id=tid, approver_id=pinned_me,
-                task_version=task["version"], state="uncertain",
-            )
             raise peer.Error("uncertain", "审批请求已发出但结果未确认，请到飞书核实")
+        executed_at = _verify_receipt(session, data, inst_id, tid, me)
+        store.confirm(approval_key, idem_key, account, verified["ticket_system"], inst_id, tid, me,
+                      task["version"], attempt_id, executed_at)
+        return _project_result(status="approved", ticket_system=verified["ticket_system"],
+                               instance_id=inst_id, task_id=tid, approver_id=me, executed_at=executed_at)
+    except peer.Error as exc:
+        if not authorized:
+            store.release(approval_key, attempt_id)
+        elif exc.code != "refused":
+            store.finish(approval_key, attempt_id, "uncertain")
+        raise
 
-        # 6. Verify authoritative business receipt or live read-back transition to APPROVED.
-        receipt_ok = (
-            isinstance(resp_data, dict)
-            and _valid_id(resp_data.get("instance_id")) == inst_id
-            and _valid_id(resp_data.get("task_id")) == tid
-            and _valid_id(resp_data.get("approver_id") or resp_data.get("user_id")) == pinned_me
-            and str(resp_data.get("status") or resp_data.get("task_status") or "").strip().upper() == "APPROVED"
-        )
-        executed_at = _valid_rfc3339(
-            (resp_data or {}).get("approved_at") or (resp_data or {}).get("executed_at")
-        ) if receipt_ok else ""
 
-        if not receipt_ok:
-            try:
-                post_raw = session.get_instance(inst_id)
-                post_verified = _verify_instance_and_task(post_raw, inst_id, tid, pinned_me)
-            except peer.Error:
-                store.upsert(
-                    approval_key=approval_key, idempotency_key=idem_key,
-                    account_id=pinned_account, ticket_system=ticket_system,
-                    instance_id=inst_id, task_id=tid, approver_id=pinned_me,
-                    task_version=task["version"], state="uncertain",
-                )
-                raise peer.Error("uncertain", "审批写入后无法回读核实状态，请到飞书核实")
-            post_task = post_verified["task"]
-            if post_task["status"] == "APPROVED":
-                receipt_ok = True
-                executed_at = post_task["approved_at"] or _now_rfc3339()
-            elif post_task["status"] in TERMINAL_NON_APPROVED:
-                store.upsert(
-                    approval_key=approval_key, idempotency_key=idem_key,
-                    account_id=pinned_account, ticket_system=ticket_system,
-                    instance_id=inst_id, task_id=tid, approver_id=pinned_me,
-                    task_version=post_task["version"] or "terminal", state="refused",
-                )
-                raise peer.Error("refused", "审批任务未通过，当前已处于终止状态")
-            else:
-                store.upsert(
-                    approval_key=approval_key, idempotency_key=idem_key,
-                    account_id=pinned_account, ticket_system=ticket_system,
-                    instance_id=inst_id, task_id=tid, approver_id=pinned_me,
-                    task_version=post_task["version"] or task["version"], state="uncertain",
-                )
-                raise peer.Error("uncertain", "审批操作后未观测到任务状态迁移为已通过，请到飞书核实")
-
-        executed_at = executed_at or _now_rfc3339()
-        store.upsert(
-            approval_key=approval_key, idempotency_key=idem_key,
-            account_id=pinned_account, ticket_system=ticket_system,
-            instance_id=inst_id, task_id=tid, approver_id=pinned_me,
-            task_version=task["version"], state="approved", executed_at=executed_at,
-        )
-        return _project_result(
-            status="approved",
-            ticket_system=ticket_system,
-            instance_id=inst_id,
-            task_id=tid,
-            approver_id=pinned_me,
-            executed_at=executed_at,
-        )
-    finally:
-        with _LOCK:
-            _IN_FLIGHT.discard(approval_key)
+def _verify_receipt(session, data, inst_id, tid, me):
+    if (isinstance(data, dict) and _valid_id(data.get("instance_id")) == inst_id
+            and _valid_id(data.get("task_id")) == tid
+            and _valid_id(data.get("approver_id") or data.get("user_id")) == me
+            and str(data.get("status") or data.get("task_status") or "").strip().upper() == "APPROVED"):
+        return _valid_rfc3339(data.get("approved_at") or data.get("executed_at"))
+    try:
+        post = _verify_instance_and_task(session.get_instance(inst_id), inst_id, tid, me)
+    except peer.Error as exc:
+        raise peer.Error("uncertain", "审批写入后无法回读核实状态，请到飞书核实") from exc
+    task = post["task"]
+    if task["status"] != "APPROVED":
+        raise peer.Error("uncertain", "审批写入后未确认任务已通过，请到飞书核实")
+    return task["approved_at"]

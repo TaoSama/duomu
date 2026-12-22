@@ -344,26 +344,6 @@ func (h *extHost) invalidateLarkDeptCache() {
 	c.mu.Unlock()
 }
 
-func (h *extHost) lookupLarkUserDepartments(ctx context.Context, userID string) (*extproto.LarkUserDepartments, error) {
-	if h == nil || !larkInboxNumericID.MatchString(userID) {
-		return nil, errors.New("invalid Feishu user id")
-	}
-	run := h.run(larkxID)
-	if run == nil || !run.running() || !run.man.has(capLarkUserDepts) {
-		return nil, errors.New("larkx department lookup unavailable")
-	}
-	run.mu.Lock()
-	runID := run.runID
-	sessionGen := run.sessionGen
-	state := run.status.State
-	account := run.status.AccountID
-	run.mu.Unlock()
-	if state != extproto.StateOK || account == "" {
-		return nil, errors.New("larkx account not signed in")
-	}
-	return h.lookupLarkUserDepartmentsPinned(ctx, run, runID, sessionGen, account, userID)
-}
-
 func (h *extHost) lookupLarkUserDepartmentsPinned(ctx context.Context, run *extRun, runID, sessionGen uint64, account, userID string) (*extproto.LarkUserDepartments, error) {
 	if h == nil || run == nil || !larkInboxNumericID.MatchString(userID) || account == "" {
 		return nil, errors.New("invalid Feishu user department lookup")
@@ -521,12 +501,14 @@ func matchLarkApproveDept(depts *extproto.LarkUserDepartments, allowed []string)
 }
 
 type larkTicketApprovalDecision struct {
-	triggerID string
-	sender    string
-	dept      string
-	allowed   bool
-	checked   bool
-	reason    string
+	settingsGen uint64
+	binding     larkRunBinding
+	triggerID   string
+	sender      string
+	dept        string
+	allowed     bool
+	checked     bool
+	reason      string
 }
 
 func (sp *Super) isAIQDeptApprovalEligibleLocked(policy *Trigger) (sender string, allowedDepts []string, reason string, ok bool) {
@@ -587,6 +569,7 @@ func (sp *Super) resolveLarkTicketApproval(ctx context.Context, first *Trigger) 
 	}
 	sender, allowedDepts, reason, ok := sp.isAIQDeptApprovalEligibleLocked(policy)
 	triggerID := policy.ID
+	settingsGen := sp.ticketApprovalSettingsGen
 	sp.mu.Unlock()
 	if !ok {
 		if reason == "empty-sender" {
@@ -595,7 +578,11 @@ func (sp *Super) resolveLarkTicketApproval(ctx context.Context, first *Trigger) 
 		return larkTicketApprovalDecision{}
 	}
 
-	depts, err := sp.s.ext.lookupLarkUserDepartments(ctx, sender)
+	binding, _, _, unavailable, bindErr := sp.s.ext.captureLarkApproveBinding(true)
+	if bindErr != nil {
+		return larkTicketApprovalDecision{triggerID: triggerID, sender: sender, checked: true, reason: unavailable}
+	}
+	depts, err := sp.s.ext.lookupLarkUserDepartmentsPinned(ctx, binding.run, binding.runID, binding.sessionGen, binding.accountID, sender)
 	if err != nil {
 		return larkTicketApprovalDecision{triggerID: triggerID, sender: sender, checked: true, reason: "lookup-error"}
 	}
@@ -604,17 +591,19 @@ func (sp *Super) resolveLarkTicketApproval(ctx context.Context, first *Trigger) 
 		return larkTicketApprovalDecision{triggerID: triggerID, sender: sender, checked: true, reason: "not-in-department"}
 	}
 	return larkTicketApprovalDecision{
-		triggerID: triggerID,
-		sender:    sender,
-		dept:      matched,
-		allowed:   true,
-		checked:   true,
-		reason:    "dept-matched",
+		binding:     binding,
+		settingsGen: settingsGen,
+		triggerID:   triggerID,
+		sender:      sender,
+		dept:        matched,
+		allowed:     true,
+		checked:     true,
+		reason:      "dept-matched",
 	}
 }
 
 func (sp *Super) applyLarkTicketApprovalLocked(policy *Trigger, d *larkDelivery, approval larkTicketApprovalDecision) (string, bool) {
-	if !approval.allowed || policy == nil || policy.ID != approval.triggerID || policy.Source != larkSource {
+	if !approval.allowed || approval.settingsGen != sp.ticketApprovalSettingsGen || policy == nil || policy.ID != approval.triggerID || policy.Source != larkSource {
 		return approval.reason, false
 	}
 	sender, allowedDepts, reason, ok := sp.isAIQDeptApprovalEligibleLocked(policy)
