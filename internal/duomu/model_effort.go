@@ -56,6 +56,9 @@ func (s *Server) modelsOn(ctx context.Context, machine, kind string) *ModelInfo 
 		return info
 	}
 	if last := s.models.last(key); last != nil {
+		if kind == "codex" {
+			return staleCodexLaunchCatalog(last)
+		}
 		stale := *last
 		stale.Stale = true
 		stale.Cached = last.Cached || !last.Stale && len(last.Models) > 0
@@ -156,16 +159,20 @@ func findModelForEffort(info *ModelInfo, model string) ModelOpt {
 	}
 	switch base {
 	case "opus", "sonnet", "haiku":
-		// Family entries store the configured gateway ID in Note. Keep the
-		// family's user settings while using the exact gateway enum.
-		mapped, _ := strings.CutSuffix(family.Note, "[1m]")
-		if mapped != "" {
-			if exact := findModel(info.Models, mapped+"[1m]"); exact.ID != "" {
-				m.Efforts = exact.Efforts
-			}
+		if exact := claudeLongGatewayModel(info, base); exact.ID != "" {
+			m.Efforts = exact.Efforts
 		}
 	}
 	return m
+}
+
+func claudeLongGatewayModel(info *ModelInfo, family string) ModelOpt {
+	// Family entries store the configured gateway ID in Note.
+	mapped, _ := strings.CutSuffix(findModel(info.Models, family).Note, "[1m]")
+	if mapped == "" {
+		return ModelOpt{}
+	}
+	return findModel(info.Models, mapped+"[1m]")
 }
 
 // resolveModelEffort leaves unknown models and compatible user-configured

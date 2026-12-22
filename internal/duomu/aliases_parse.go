@@ -170,6 +170,9 @@ func launchModel(kind string, args []string) (model, effort string) {
 // launchFlags: the model and effort flags as given.
 func launchFlags(kind string, args []string) (model, effort string) {
 	for i := 0; i < len(args); i++ {
+		if args[i] == "--" {
+			break
+		}
 		flag, val, inline := strings.Cut(args[i], "=")
 		next := func() string {
 			if inline {
@@ -196,6 +199,8 @@ func launchFlags(kind string, args []string) (model, effort string) {
 			case codexEffortKey:
 				effort = tomlString(v)
 			}
+		case kind == "claude" && !inline && i+1 < len(args) && aliasFlagConsumesValue(kind, flag, args[i+1]):
+			i++
 		}
 	}
 	return model, effort
@@ -309,9 +314,20 @@ func showQuote(w string) string {
 
 // ---------------------------------------------------------------- launching
 
-// valueFlags: launch flags that take a value, by herdr kind.
+// Claude's --resume/-r has an optional value.
+var claudeValueFlags = []string{
+	"--add-dir", "--agent", "--agents", "--allowedTools", "--allowed-tools",
+	"--append-system-prompt", "--append-system-prompt-file", "--autocompact",
+	"--betas", "--disallowedTools", "--disallowed-tools", "--effort",
+	"--fallback-model", "--input-format", "--json-schema", "--max-budget-usd",
+	"--max-turns", "--mcp-config", "--model", "--name", "-n", "--output-format",
+	"--permission-mode", "--plugin-dir", "--session-id", "--setting-sources",
+	"--settings", "--system-prompt", "--system-prompt-file", "--tools",
+}
+
+// valueFlags: launch flags that take a mandatory value, by herdr kind.
 var valueFlags = map[string][]string{
-	"claude": {"--model", "--effort", "--allowedTools", "--permission-mode", "--resume", "--add-dir", "--settings", "--mcp-config", "--name", "-n"},
+	"claude": claudeValueFlags,
 	"agy":    {"--model", "--effort", "--conversation", "--settings"},
 	"codex":  {"-m", "--model", "-c", "--config", "-a", "--ask-for-approval", "-s", "--sandbox", "-p", "--profile", "-C", "--cd"},
 }
@@ -319,17 +335,33 @@ var valueFlags = map[string][]string{
 // repeatFlags may be given again: their values add up or the last one wins.
 var repeatFlags = []string{"-c", "--config", "--allowedTools", "--add-dir"}
 
+func aliasFlagConsumesValue(kind, flag, next string) bool {
+	if kind == "claude" && (flag == "--resume" || flag == "-r") {
+		return !strings.HasPrefix(next, "-")
+	}
+	return slices.Contains(valueFlags[kind], flag)
+}
+
 // aliasArgs: what Collie adds after the alias's name. A flag the alias
 // already has stays out (codex refuses a flag given twice), and so do any
 // model (the alias runs its own) and an effort equal to the alias's.
 func aliasArgs(a *LauncherAlias, args []string) []string {
 	has := map[string]bool{}
-	for _, w := range a.launchArgs() {
-		f, _, _ := strings.Cut(w, "=")
-		if a.Kind == "codex" && strings.HasPrefix(f, "-m") && !strings.HasPrefix(f, "--") {
-			f = "-m" // -mgpt-5
+	bound := a.launchArgs()
+	for i := 0; i < len(bound); i++ {
+		w := bound[i]
+		if w == "--" {
+			break
+		}
+		f, _, inline := strings.Cut(w, "=")
+		if a.Kind == "codex" && strings.HasPrefix(f, "-m") && f != "-m" {
+			has["-m"] = true // -mgpt-5 already contains its value
+			continue
 		}
 		has[f] = true
+		if !inline && i+1 < len(bound) && aliasFlagConsumesValue(a.Kind, f, bound[i+1]) {
+			i++
+		}
 	}
 	// Antigravity refuses another --effort for a model id that names its level.
 	levelled := false
@@ -341,9 +373,12 @@ func aliasArgs(a *LauncherAlias, args []string) []string {
 	var out []string
 	for i := 0; i < len(args); i++ {
 		w := args[i]
+		if w == "--" {
+			return append(out, args[i:]...)
+		}
 		f, _, inline := strings.Cut(w, "=")
 		pair := []string{w}
-		if !inline && slices.Contains(valueFlags[a.Kind], w) && i+1 < len(args) {
+		if !inline && i+1 < len(args) && aliasFlagConsumesValue(a.Kind, f, args[i+1]) {
 			pair = append(pair, args[i+1])
 			i++
 		}
@@ -357,7 +392,7 @@ func aliasArgs(a *LauncherAlias, args []string) []string {
 			if effort == a.Effort || levelled {
 				continue
 			}
-		case a.Kind == "agy" && f == "--continue":
+		case a.Kind == "agy" && (f == "--continue" || f == "-continue" || f == "-c"):
 			// An explicit boolean value can override the alias's continue flag.
 		case has[f] && !slices.Contains(repeatFlags, f):
 			continue // the alias's own (with its value, when it takes one) wins

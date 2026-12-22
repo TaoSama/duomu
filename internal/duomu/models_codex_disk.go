@@ -115,7 +115,7 @@ func (s *Server) codexModelsForLaunch(ctx context.Context, disk *ModelInfo) *Mod
 		disk.Models = mergeCodexLaunchModels(disk.Models, probed.Models, staleOrRefreshing)
 		disk.catalogDefault = cmp.Or(probed.catalogDefault, diskDefault)
 		if staleOrRefreshing {
-			disk.Cached = slices.ContainsFunc(disk.Models, func(m ModelOpt) bool { return m.fromProbe })
+			disk.Cached = slices.ContainsFunc(disk.Models, func(m ModelOpt) bool { return m.Probed })
 		} else {
 			disk.Cached = probed.Cached
 		}
@@ -130,6 +130,19 @@ func (s *Server) codexModelsForLaunch(ctx context.Context, disk *ModelInfo) *Mod
 	return disk
 }
 
+// A lost RPC leaves only app-server results usable for effort resolution.
+func staleCodexLaunchCatalog(last *ModelInfo) *ModelInfo {
+	stale := *last
+	stale.Stale, stale.Cached = true, false
+	stale.Models = slices.Clone(last.Models)
+	for i := range stale.Models {
+		m := &stale.Models[i]
+		m.Unconfirmed = m.Unconfirmed || !m.Probed
+		stale.Cached = stale.Cached || !m.Unconfirmed
+	}
+	return &stale
+}
+
 func mergeCodexLaunchModels(disk, probed []ModelOpt, staleOrRefreshing bool) []ModelOpt {
 	models := slices.Clone(disk)
 	for _, p := range probed {
@@ -137,7 +150,7 @@ func mergeCodexLaunchModels(disk, probed []ModelOpt, staleOrRefreshing bool) []M
 			continue
 		}
 		if staleOrRefreshing {
-			p.Unconfirmed = !p.fromProbe
+			p.Unconfirmed = !p.Probed
 		} else {
 			p.Unconfirmed = false
 		}
@@ -146,7 +159,7 @@ func mergeCodexLaunchModels(disk, probed []ModelOpt, staleOrRefreshing bool) []M
 			models = append(models, p)
 		} else {
 			models[i].Efforts = p.Efforts
-			models[i].fromProbe = p.fromProbe
+			models[i].Probed = p.Probed
 			models[i].Unconfirmed = p.Unconfirmed
 			if len(p.Efforts) > 0 {
 				models[i].DefaultEffort = cmp.Or(p.DefaultEffort, models[i].DefaultEffort)

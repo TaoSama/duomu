@@ -40,7 +40,7 @@ test("launcher shows the selected model's actual default and only its declared l
   const select = { innerHTML: "", value: "" };
   const shared = {
     $: () => select,
-    EFFORT_LABEL: { low: "低", medium: "中", high: "高", persistent: "持续" },
+    EFFORT_LABEL: { low: "低", medium: "中", high: "高", xhigh: "很高", persistent: "持续" },
     esc: String,
     syncPick() {},
   };
@@ -69,6 +69,22 @@ test("launcher shows the selected model's actual default and only its declared l
   assert.match(select.innerHTML, /默认（继承 profile）/);
   assert.doesNotMatch(select.innerHTML, /默认（中）/);
   assert.equal(select.value, "");
+
+  const claude = {
+    kind: "claude",
+    default: "sonnet[1m]",
+    models: [
+      { id: "sonnet", efforts: ["low", "medium", "high"], default_effort: "low" },
+      { id: "sonnet[1m]", efforts: ["xhigh"], default_effort: "low" },
+    ],
+  };
+  fill(claude, "medium", "");
+  assert.match(select.innerHTML, /默认（很高）/);
+  assert.deepEqual([...select.innerHTML.matchAll(/value="([^"]*)"/g)].map((m) => m[1]), ["", "xhigh"]);
+  assert.equal(select.value, "");
+  fill(claude, "", "sonnet");
+  assert.match(select.innerHTML, /默认（低）/);
+  assert.deepEqual([...select.innerHTML.matchAll(/value="([^"]*)"/g)].map((m) => m[1]), ["", "low", "medium", "high"]);
 });
 
 
