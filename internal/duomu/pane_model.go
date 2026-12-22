@@ -895,18 +895,27 @@ func (s *Server) switchModel(w http.ResponseWriter, r *http.Request) {
 		_, machine := split(id)
 		info := s.modelsOn(r.Context(), machine, kind)
 		effort, strict := body.Effort, true
-		if kind == "codex" && effort == "" && body.Model != body.From[0] && body.From[1] != "" {
+		preserveExisting := false
+		if kind == "codex" && effort == "" && body.Model != body.From[0] {
 			levels := findModel(info.Models, body.Model).Efforts
-			if len(levels) > 0 && !slices.Contains(levels, body.From[1]) {
-				effort, strict = body.From[1], false
+			if body.From[1] != "" {
+				if len(levels) > 0 && !slices.Contains(levels, body.From[1]) {
+					effort, strict = body.From[1], false
+				} else {
+					preserveExisting = true
+				}
+			} else if info.DefaultEffort == "" || slices.Contains(levels, info.DefaultEffort) {
+				preserveExisting = true
 			}
 		}
-		effort, err := resolveModelEffort(info, body.Model, effort, strict)
-		if err != nil {
-			writeJSON(w, 400, map[string]any{"error": err.Error()})
-			return
+		if !preserveExisting {
+			effort, err := resolveModelEffort(info, body.Model, effort, strict)
+			if err != nil {
+				writeJSON(w, 400, map[string]any{"error": err.Error()})
+				return
+			}
+			body.Effort = effort
 		}
-		body.Effort = effort
 	}
 	to := [2]string{body.Model, body.Effort}
 	if kind == "claude" {

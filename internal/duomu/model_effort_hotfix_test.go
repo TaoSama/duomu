@@ -24,7 +24,7 @@ const codexDiskLevelsFixture = `{"models":[{
 	]
 }]}`
 
-func TestCodexModelDiskLevelsAvoidAppServer(t *testing.T) {
+func TestCodexModelDiskLevelsFallbackWhenAppServerUnavailable(t *testing.T) {
 	node := &Server{home: t.TempDir()}
 	writeCodexEffortFixture(t, node.home, "persistent")
 	writeFiles(t, node.codexHome(), map[string]string{"models_cache.json": codexDiskLevelsFixture})
@@ -35,16 +35,43 @@ func TestCodexModelDiskLevelsAvoidAppServer(t *testing.T) {
 	if info.Stale || model.DefaultEffort != "medium" || !slices.Equal(model.Efforts, []string{"low", "medium", "high", "xhigh", "max"}) {
 		t.Fatalf("launch disk catalog = %+v, model = %+v", info, model)
 	}
-	node.models.Lock()
-	_, probed := node.models.entries["codex"]
-	node.models.Unlock()
-	if probed {
-		t.Fatal("launch probed app-server despite a complete disk catalog")
-	}
 
 	probedInfo := &ModelInfo{Kind: "codex"}
 	if !node.codexModels(t.Context(), probedInfo) || findModel(probedInfo.Models, model.ID).DefaultEffort != "medium" {
 		t.Fatalf("failed app-server probe did not retain the complete disk catalog: %+v", probedInfo)
+	}
+}
+
+func TestCodexLaunchAndPickerShareAuthoritativeAppServerEnum(t *testing.T) {
+	node := &Server{home: t.TempDir()}
+	writeCodexEffortFixture(t, node.home, "")
+	// Stale disk cache claims medium is supported, while live app-server only allows [low, high].
+	writeFiles(t, node.codexHome(), map[string]string{
+		"models_cache.json": `{"models":[{"slug":"gpt-6.2-sol","default_reasoning_level":"low","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"}]}]}`,
+	})
+	fakeAgentBin(t, "codex", `read -r first
+printf '%s\n' '{"id":1,"result":{}}'
+read -r initialized
+read -r request
+printf '%s\n' '{"id":2,"result":{"data":[{"model":"gpt-6.2-sol","defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]}]}}'`)
+
+	rec := httptest.NewRecorder()
+	node.listModels(rec, httptest.NewRequest(http.MethodGet, "/api/models?kind=codex", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/models returned %d %s", rec.Code, rec.Body)
+	}
+	var picker ModelInfo
+	if err := json.Unmarshal(rec.Body.Bytes(), &picker); err != nil {
+		t.Fatal(err)
+	}
+	if got := findModel(picker.Models, "gpt-6.2-sol").Efforts; !slices.Equal(got, []string{"low", "high"}) {
+		t.Fatalf("picker efforts = %v; want [low high]", got)
+	}
+
+	got, run, err := node.resolveLaunchEffort(t.Context(), "", "codex", nil, []string{"-m", "gpt-6.2-sol"}, false)
+	wantArgs := []string{"-m", "gpt-6.2-sol", "-c", `model_reasoning_effort="high"`}
+	if err != nil || !slices.Equal(got, wantArgs) || run != [2]string{"gpt-6.2-sol", "high"} {
+		t.Fatalf("launch with app-server [low,high] vs stale disk [low,medium,high] = %q run=%v err=%v; want high", got, run, err)
 	}
 }
 

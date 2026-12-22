@@ -8,9 +8,19 @@ import (
 	"slices"
 )
 
-var codexEffortCatalog contextConfigCache[[]ModelOpt]
+type codexDiskCatalog struct {
+	models       []ModelOpt
+	defaultModel string
+}
+
+var codexEffortCatalog contextConfigCache[codexDiskCatalog]
 
 func (s *Server) codexDiskModels(info *ModelInfo) []ModelOpt {
+	models, _ := s.codexDiskModelsWithDefault(info)
+	return models
+}
+
+func (s *Server) codexDiskModelsWithDefault(info *ModelInfo) ([]ModelOpt, string) {
 	root := s.codexHome()
 	cfg := readCodexConfig(filepath.Join(root, "config.toml"))
 	profile := cfg.value("", "profile")
@@ -22,18 +32,25 @@ func (s *Server) codexDiskModels(info *ModelInfo) []ModelOpt {
 	} else if !filepath.IsAbs(path) {
 		path = filepath.Join(root, path)
 	}
-	return codexEffortCatalog.load(path, parseCodexEffortCatalog)
+	loaded := codexEffortCatalog.load(path, parseCodexEffortCatalogWithDefault)
+	return loaded.models, loaded.defaultModel
 }
 
 func parseCodexEffortCatalog(data []byte) []ModelOpt {
+	return parseCodexEffortCatalogWithDefault(data).models
+}
+
+func parseCodexEffortCatalogWithDefault(data []byte) codexDiskCatalog {
 	type level struct {
 		Effort string `json:"effort"`
 	}
 	var catalog struct {
-		Models []struct {
+		DefaultModel string `json:"default_model"`
+		Models       []struct {
 			Slug          string  `json:"slug"`
 			Label         string  `json:"display_name"`
 			Note          string  `json:"description"`
+			IsDefault     bool    `json:"is_default"`
 			DefaultLevel  string  `json:"default_reasoning_level"`
 			Levels        []level `json:"supported_reasoning_levels"`
 			DefaultEffort string  `json:"default_reasoning_effort"`
@@ -41,12 +58,16 @@ func parseCodexEffortCatalog(data []byte) []ModelOpt {
 		} `json:"models"`
 	}
 	if err := json.Unmarshal(data, &catalog); err != nil {
-		return nil
+		return codexDiskCatalog{}
 	}
 	var models []ModelOpt
+	defaultModel := catalog.DefaultModel
 	for _, m := range catalog.Models {
 		if m.Slug == "" {
 			continue
+		}
+		if m.IsDefault && defaultModel == "" {
+			defaultModel = m.Slug
 		}
 		model := ModelOpt{ID: m.Slug, Label: m.Label, Note: m.Note, DefaultEffort: cmp.Or(m.DefaultLevel, m.DefaultEffort)}
 		levels := m.Levels
@@ -60,22 +81,20 @@ func parseCodexEffortCatalog(data []byte) []ModelOpt {
 		}
 		models = append(models, model)
 	}
-	return models
+	return codexDiskCatalog{models: models, defaultModel: defaultModel}
 }
 
 func codexCatalogHasMissingEfforts(models []ModelOpt) bool {
 	return slices.ContainsFunc(models, func(m ModelOpt) bool { return len(m.Efforts) == 0 })
 }
 
-// Launch prefers the local configuration and disk capabilities. A catalog can
-// list a model without its levels, so fill gaps from the same cached app-server
-// probe the picker uses. The caller can still proceed after a short wait.
+// Launch shares the same cached app-server probe as the model picker so UI
+// display and launch-time effort validation use the same authoritative enum.
+// Local config.toml is always read fresh, and disk models fill custom entries
+// or serve as fallback when app-server is unavailable within the launch wait.
 func (s *Server) codexModelsForLaunch(ctx context.Context, disk *ModelInfo) *ModelInfo {
-	disk.Models = s.codexDiskModels(disk)
-	if len(disk.Models) > 0 && !codexCatalogHasMissingEfforts(disk.Models) {
-		finishCodexModels(disk)
-		return disk
-	}
+	diskModels, diskDefault := s.codexDiskModelsWithDefault(disk)
+	disk.Models = diskModels
 
 	ctx, cancel := context.WithTimeout(ctx, localModelLookupWait)
 	defer cancel()
@@ -85,7 +104,13 @@ func (s *Server) codexModelsForLaunch(ctx context.Context, disk *ModelInfo) *Mod
 	}
 	if probed != nil {
 		disk.Models = mergeCodexLaunchModels(disk.Models, probed.Models)
+		if disk.Default == "" {
+			disk.Default = probed.Default
+		}
 		disk.Cached = probed.Cached
+	}
+	if disk.Default == "" {
+		disk.Default = diskDefault
 	}
 	discovered := finishCodexModels(disk)
 	disk.Stale = !discovered || err != nil || (probed != nil && probed.Stale)
@@ -98,7 +123,7 @@ func mergeCodexLaunchModels(disk, probed []ModelOpt) []ModelOpt {
 		i := slices.IndexFunc(models, func(m ModelOpt) bool { return m.ID == p.ID })
 		if i < 0 {
 			models = append(models, p)
-		} else if len(models[i].Efforts) == 0 && len(p.Efforts) > 0 {
+		} else if len(p.Efforts) > 0 {
 			models[i].Efforts = p.Efforts
 			models[i].DefaultEffort = cmp.Or(p.DefaultEffort, models[i].DefaultEffort)
 		}

@@ -52,7 +52,7 @@ duomuApp.register(function* (shared) {
       (0, shared.syncPick)(aSel);
       const effort = useAliasEffort ? a?.effort || "" : eSel.value;
       if ((0, shared.followAlias)(mSel, a, info)) {
-        fillLaunchEfforts(info, effort, (0, shared.aliasRuns)(a), a?.effort);
+        fillLaunchEfforts(info, effort, (0, shared.aliasRuns)(a), a?.effort, a);
         return;
       }
       const model = mSel.value, def = info.default ? (0, shared.modelName)(info.default) : "";
@@ -69,13 +69,16 @@ duomuApp.register(function* (shared) {
     return ready;
   }
   (0, shared.$)("#l-alias").addEventListener("change", () => refreshLaunchModels(true));
-  function fillLaunchEfforts(info, want, model = (0, shared.$)("#l-model").value, aliasEffort = "") {
+  function fillLaunchEfforts(info, want, model = (0, shared.$)("#l-model").value, aliasEffort = "", alias = null) {
     const eSel = (0, shared.$)("#l-effort");
     const cur = (0, shared.modelOption)(info, model);
     const effs = (0, shared.effortsOf)(info, cur);
-    const defE = (0, shared.defaultEffortOf)(info, cur, aliasEffort);
+    const defE = (0, shared.defaultEffortOf)(info, cur, aliasEffort, alias);
+    const inheritProfile = !defE && (0, shared.aliasUsesOtherCodexConfig)(alias);
     const defLbl = globalThis.DuomuI18n?.t("mach.default") ?? "默认";
-    const agentDecides = globalThis.DuomuI18n?.t("pane.agentDecides") ?? "agent 自己定";
+    const agentDecides = inheritProfile
+      ? (globalThis.DuomuI18n?.t("effort.inheritProfile") ?? "继承 profile")
+      : (globalThis.DuomuI18n?.t("pane.agentDecides") ?? "agent 自己定");
     const defShort = shared.EFFORT_LABEL[defE] || defE || defLbl;
     const defText = globalThis.DuomuI18n?.t("launch.defaultWith", { v: shared.EFFORT_LABEL[defE] || defE || agentDecides }) ?? `默认（${shared.EFFORT_LABEL[defE] || defE || agentDecides}）`;
     eSel.innerHTML = `<option value="" data-short="${(0, shared.esc)(defShort)}">${(0, shared.esc)(defText)}</option>` +

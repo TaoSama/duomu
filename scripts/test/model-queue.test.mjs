@@ -130,7 +130,7 @@ function bootPaneChips(livePane) {
     duomuApp: { register(gen) { mods.push(gen(shared)); } },
   });
   const helpers = modelEffortHelpers(readWeb("app-model-pickers.js"));
-  vm.runInContext(helpers + "\nObject.assign(shared, { modelOption, defaultEffortOf });", ctx);
+  vm.runInContext(helpers + "\nObject.assign(shared, { modelOption, defaultEffortOf, observedEffortOf: typeof observedEffortOf === 'function' ? observedEffortOf : defaultEffortOf });", ctx);
   const src = readWeb("app-pane-header-stream.js");
   // Extract only the session chip + lock + switch section so stream plumbing isn't needed.
   const start = src.indexOf("  const CODEX_INLINE_MODEL =");
@@ -328,4 +328,15 @@ test("a model switch adapts to medium instead of a low catalog default", async (
   const options = els.get("#p-effort").innerHTML;
   assert.doesNotMatch(options, /value="persistent"/);
   assert.match(options, /value="medium"/);
+});
+
+test("existing session with unobserved effort does not display new launch medium policy", async () => {
+  const pane = { pane_id: "w1:p3", name: "codex-old", kind: "codex", status: "idle", is_agent: true, machine: "", run: ["gpt-6.1-sol", ""] };
+  const { shared, els } = bootPaneChips(pane);
+  shared.modelsFor = async () => ({
+    kind: "codex", default: "gpt-6.1-sol", default_effort: "",
+    models: [{ id: "gpt-6.1-sol", efforts: ["low", "medium", "high"], default_effort: "low" }],
+  });
+  await shared.renderSessionChips(pane);
+  assert.equal(els.get("#p-effort").value, "");
 });

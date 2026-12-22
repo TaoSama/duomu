@@ -544,6 +544,7 @@
     "effort.max": ["最高", "Max"],
     "effort.ultra": ["极致", "Ultra"],
     "effort.persistent": ["持续", "Persistent"],
+    "effort.inheritProfile": ["继承 profile", "Inherit profile"],
     "slash.builtin": ["内置", "Built-in"],
     "slash.skill": ["技能", "Skill"],
     "slash.command": ["命令", "Command"],

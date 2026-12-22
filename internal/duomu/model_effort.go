@@ -96,14 +96,6 @@ func effortRank(effort string) int {
 	return slices.Index(effortOrder, effort)
 }
 
-func effortBelowMedium(effort string) bool {
-	if effort == "none" {
-		return true
-	}
-	rank := effortRank(effort)
-	return rank >= 0 && rank < effortRank(defaultModelEffort)
-}
-
 // modelEffortDefault prefers "medium". When a model does not support "medium",
 // it picks the closest supported level in effortOrder (breaking ties toward the
 // higher tier so fallback does not unnecessarily drop to low/minimal) and
@@ -146,8 +138,10 @@ func (e *unsupportedModelEffort) Error() string {
 	return fmt.Sprintf("模型 %s 不支持思考强度 %q，可选值：%s", e.model, e.effort, strings.Join(e.supported, ", "))
 }
 
-// resolveModelEffort leaves unknown models and compatible inherited defaults
-// to the CLI. Automatic callers may adapt a saved or carried-over choice;
+// resolveModelEffort leaves unknown models and compatible user-configured
+// defaults to the CLI. For new sessions whose model capabilities are known and
+// no compatible user effort exists, it resolves to "medium" (or the closest
+// supported level). Automatic callers may adapt a saved or carried-over choice;
 // UI/API choices are validated against the target model.
 func resolveModelEffort(info *ModelInfo, model, effort string, strict bool) (string, error) {
 	model = cmp.Or(model, info.Default)
@@ -169,21 +163,22 @@ func resolveModelEffort(info *ModelInfo, model, effort string, strict bool) (str
 	if info.Kind == "agy" && model != info.Default {
 		global = ""
 	}
-	compatible := slices.Contains(m.Efforts, global)
+	// Claude's m.DefaultEffort comes from user settings.json modelSettings;
+	// Codex's comes from upstream catalog metadata and must not override
+	// Duomu's default medium policy.
+	userModelDefault := ""
+	if info.Kind == "claude" && slices.Contains(m.Efforts, m.DefaultEffort) {
+		userModelDefault = m.DefaultEffort
+	}
+	compatibleGlobal := slices.Contains(m.Efforts, global)
 	if effort == "" {
-		if info.Kind == "agy" || compatible {
+		if userModelDefault != "" {
+			if global != "" && !compatibleGlobal {
+				return userModelDefault, nil
+			}
 			return "", nil
 		}
-		if global == "" {
-			if info.Kind == "codex" && effortBelowMedium(m.DefaultEffort) {
-				chosen, reason := modelEffortDefault(m)
-				if reason != "" {
-					log.Printf("model effort fallback (kind=%s, catalog_default=%q): %s", info.Kind, m.DefaultEffort, reason)
-				}
-				if chosen != "" && chosen != m.DefaultEffort {
-					return chosen, nil
-				}
-			}
+		if compatibleGlobal {
 			return "", nil
 		}
 		chosen, reason := modelEffortDefault(m)
@@ -192,7 +187,10 @@ func resolveModelEffort(info *ModelInfo, model, effort string, strict bool) (str
 		}
 		return chosen, nil
 	}
-	if compatible {
+	if userModelDefault != "" {
+		return userModelDefault, nil
+	}
+	if compatibleGlobal {
 		return global, nil
 	}
 	chosen, reason := modelEffortDefault(m)
@@ -225,7 +223,9 @@ func (s *Server) resolveLaunchEffort(ctx context.Context, machine, kind string, 
 		}
 	}
 	run := [2]string{model, effort}
-	if model == "" && effort == "" && (kind == "agy" || isResumeLaunch(kind, args)) {
+	// Resuming an existing conversation preserves its original effort unless
+	// the caller explicitly asks for an override.
+	if effort == "" && isResumeLaunch(kind, args) {
 		return args, run, nil
 	}
 	// The machine catalog describes its default configuration. An explicit

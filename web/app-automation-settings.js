@@ -44,9 +44,14 @@ duomuApp.register(function* (shared) {
       if (form.id === "settings-form" && keepCurrent && m?.efforts == null && cur && !effs.includes(cur)) {
         effs = [...effs, cur];
       }
-      const def = (0, shared.defaultEffortOf)(info, m, a?.effort);
+      const def = (0, shared.defaultEffortOf)(info, m, a?.effort, a);
+      const inheritProfile = !def && (0, shared.aliasUsesOtherCodexConfig)(a);
       const label = shared.EFFORT_LABEL[def] || def;
-      const sub = def ? (globalThis.DuomuI18n?.t("set.nowIs", { val: label }) ?? ("现在是 " + label)) : (globalThis.DuomuI18n?.t("set.useAgentDefault") ?? "用 agent 自己的设置");
+      const sub = def
+        ? (globalThis.DuomuI18n?.t("set.nowIs", { val: label }) ?? ("现在是 " + label))
+        : (inheritProfile
+          ? (globalThis.DuomuI18n?.t("effort.inheritProfile") ?? "继承 profile")
+          : (globalThis.DuomuI18n?.t("set.useAgentDefault") ?? "用 agent 自己的设置"));
       effSel.innerHTML = `<option value="" data-sub="${(0, shared.esc)(sub)}">${globalThis.DuomuI18n?.t("set.default") ?? "默认"}</option>`
         + effs.map((e) => `<option value="${(0, shared.esc)(e)}" data-sub="${(0, shared.esc)(e)}" ${e === cur ? "selected" : ""}>${(0, shared.esc)(shared.EFFORT_LABEL[e] || e)}</option>`).join("");
       delete effSel.dataset.value;

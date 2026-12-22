@@ -17,6 +17,7 @@ import (
 
 func writeCodexEffortFixture(t *testing.T, home, effort string) {
 	t.Helper()
+	fakeAgentBin(t, "codex", "exit 1")
 	root := filepath.Join(home, ".codex")
 	t.Setenv("CODEX_HOME", root)
 	if err := os.MkdirAll(root, 0o700); err != nil {
@@ -62,13 +63,19 @@ func TestModelEffortResolution(t *testing.T) {
 		{name: "incompatible global defaults to medium over declared high", kind: "codex", model: "gpt-6.2-sol", global: "persistent", declared: "high", want: "medium"},
 		{name: "incompatible global defaults to medium over declared low", kind: "codex", model: "gpt-6.2-sol", global: "persistent", declared: "low", want: "medium"},
 		{name: "compatible config", kind: "codex", model: "gpt-6.2-sol", global: "high", declared: "low"},
-		{name: "Codex without a global effort inherits high model default", kind: "codex", model: "gpt-6.2-sol", declared: "high"},
+		{name: "Codex without a global effort defaults to medium over catalog high", kind: "codex", model: "gpt-6.2-sol", declared: "high", want: "medium"},
+		{name: "Codex without a global effort defaults to medium without catalog default", kind: "codex", model: "gpt-6.2-sol", want: "medium"},
 		{name: "Codex without a global effort upgrades low catalog default to medium", kind: "codex", model: "gpt-6.2-sol", declared: "low", want: "medium"},
 		{name: "Codex without a global effort upgrades minimal catalog default to closest low", kind: "codex", model: "minimal-low", declared: "minimal", want: "low"},
-		{name: "Claude gateway without effortLevel uses the CLI default", kind: "claude", model: "opus"},
+		{name: "Codex without a global effort resolves none or minimal declared on low-high to high", kind: "codex", model: "low-high", declared: "none", want: "high"},
+		{name: "Claude gateway without effortLevel defaults to medium when capabilities known", kind: "claude", model: "opus", want: "medium"},
 		{name: "Claude incompatible effortLevel falls back to medium", kind: "claude", model: "sonnet", global: "max", want: "medium"},
+		{name: "Claude incompatible effortLevel preserves per-model user low", kind: "claude", model: "sonnet", global: "max", declared: "low", want: "low"},
+		{name: "Claude without global effortLevel preserves per-model user low", kind: "claude", model: "sonnet", declared: "low"},
 		{name: "Claude incompatible effortLevel without medium picks closest high", kind: "claude", model: "low-high", global: "max", want: "high"},
-		{name: "AGY variant does not set a cross-model effort", kind: "agy", model: "gemini-4-hydrogen", global: "medium"},
+		{name: "AGY cross-model without medium defaults to closest high", kind: "agy", model: "gemini-4-hydrogen", global: "medium", want: "high"},
+		{name: "AGY cross-model with medium defaults to medium", kind: "agy", model: "gemini-4-neon", global: "high", want: "medium"},
+		{name: "AGY default model preserves configured settings effort", kind: "agy", model: "gemini-3.8-flash", global: "medium"},
 		{name: "AGY automatic adaptation without medium picks closest high", kind: "agy", model: "gemini-4-hydrogen", explicit: "max", want: "high"},
 		{name: "invalid declared default falls back to medium", kind: "codex", model: "gpt-6.2-sol", global: "persistent", declared: "persistent", want: "medium"},
 		{name: "fallback without medium prefers closest higher tier", kind: "codex", model: "gemini-4-hydrogen", global: "persistent", want: "high"},
@@ -88,10 +95,12 @@ func TestModelEffortResolution(t *testing.T) {
 				{ID: "gpt-6.3-astra"},
 				{ID: "low-only", Efforts: []string{"low"}},
 				{ID: "minimal-low", Efforts: []string{"minimal", "low"}, DefaultEffort: tc.declared},
-				{ID: "low-high", Efforts: []string{"low", "high"}},
+				{ID: "low-high", Efforts: []string{"low", "high"}, DefaultEffort: tc.declared},
 				{ID: "opus", Efforts: []string{"low", "medium", "high", "max"}},
-				{ID: "sonnet", Efforts: []string{"low", "medium", "high"}},
+				{ID: "sonnet", Efforts: []string{"low", "medium", "high"}, DefaultEffort: tc.declared},
+				{ID: "gemini-3.8-flash", Efforts: []string{"low", "medium"}, DefaultEffort: "medium"},
 				{ID: "gemini-4-hydrogen", Efforts: []string{"low", "high", "xhigh"}},
+				{ID: "gemini-4-neon", Efforts: []string{"low", "medium", "high", "xhigh"}},
 			}}
 			got, err := resolveModelEffort(info, tc.model, tc.explicit, tc.strict)
 			if got != tc.want || (err != nil) != tc.invalid {
@@ -161,7 +170,7 @@ func TestRunAsideCodexOmittingEffortUpgradesLowCatalogDefault(t *testing.T) {
 		"models_cache.json": `{"models":[{"slug":"gpt-6.2-sol","default_reasoning_level":"low","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"}]}]}`,
 	})
 	argLog := filepath.Join(t.TempDir(), "args")
-	fakeAgentBin(t, "codex", `for a in "$@"; do printf '%s\n' "$a"; done > `+argLog+`; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done; cat >/dev/null; echo ok > "$out"`)
+	fakeAgentBin(t, "codex", `[ "$1" = app-server ] && exit 1; for a in "$@"; do printf '%s\n' "$a"; done > `+argLog+`; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done; cat >/dev/null; echo ok > "$out"`)
 	reply, err := s.runAside(t.Context(), asideRun{Kind: "codex", Model: "gpt-6.2-sol", Prompt: "ping"})
 	if err != nil || strings.TrimSpace(reply) != "ok" {
 		t.Fatalf("reply = %q err=%v", reply, err)
@@ -314,15 +323,35 @@ func TestCodexModelListParsesDefaultEffort(t *testing.T) {
 }
 
 func TestModelEffortLaunchPreservesAgentDefaults(t *testing.T) {
-	t.Run("Claude gateway without effortLevel", func(t *testing.T) {
+	t.Run("Claude gateway without effortLevel defaults to medium when capabilities known", func(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
 		writeFiles(t, home, map[string]string{
 			".claude/settings.json": `{"env":{"ANTHROPIC_DEFAULT_OPUS_MODEL":"gateway-opus","CLAUDE_CODE_MODEL_CAPABILITIES":"gateway-opus=effort,xhigh_effort"}}`,
 		})
+		got, run, err := (&Server{home: home}).resolveLaunchEffort(t.Context(), "", "claude", nil, []string{"--model", "opus"}, false)
+		if err != nil || !slices.Equal(got, []string{"--model", "opus", "--effort", "medium"}) || run != [2]string{"opus", "medium"} {
+			t.Fatalf("claude gateway launch = %q run=%v err=%v; want medium", got, run, err)
+		}
+	})
+	t.Run("Claude without capability enum keeps passthrough", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+		writeFiles(t, home, map[string]string{".claude/settings.json": `{}`})
 		assertUnchangedModelArgs(t, &Server{home: home}, "claude", "opus", []string{"--model", "opus"})
 	})
-	t.Run("AGY cross-model launch", func(t *testing.T) {
+	t.Run("Claude per-model low preserved over incompatible global max", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+		writeFiles(t, home, map[string]string{
+			".claude/settings.json": `{"effortLevel":"max","modelSettings":{"sonnet":{"effortLevel":"low"}},"env":{"ANTHROPIC_DEFAULT_SONNET_MODEL":"gateway-sonnet","CLAUDE_CODE_MODEL_CAPABILITIES":"gateway-sonnet=effort"}}`,
+		})
+		got, run, err := (&Server{home: home}).resolveLaunchEffort(t.Context(), "", "claude", nil, []string{"--model", "sonnet"}, false)
+		if err != nil || !slices.Equal(got, []string{"--model", "sonnet", "--effort", "low"}) || run != [2]string{"sonnet", "low"} {
+			t.Fatalf("claude per-model launch = %q run=%v err=%v; want low", got, run, err)
+		}
+	})
+	t.Run("AGY cross-model launch resolves closest supported effort", func(t *testing.T) {
 		s := &Server{home: agyHome(t)}
 		_, err := s.models.get(t.Context(), "agy", false, func(_ context.Context) (*ModelInfo, bool) {
 			info := &ModelInfo{Kind: "agy"}
@@ -332,7 +361,13 @@ func TestModelEffortLaunchPreservesAgentDefaults(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		assertUnchangedModelArgs(t, s, "agy", "gemini-4-hydrogen", []string{"--model", "gemini-4-hydrogen"})
+		got, run, err := s.resolveLaunchEffort(t.Context(), "", "agy", nil, []string{"--model", "gemini-4-hydrogen"}, false)
+		if err != nil || !slices.Equal(got, []string{"--model", "gemini-4-hydrogen", "--effort", "high"}) || run != [2]string{"gemini-4-hydrogen", "high"} {
+			t.Fatalf("agy cross-model launch = %q run=%v err=%v; want high", got, run, err)
+		}
+		// Default model configured in settings.json and no-effort model keep passthrough.
+		assertUnchangedModelArgs(t, s, "agy", "gemini-3.8-flash", []string{"--model", "gemini-3.8-flash"})
+		assertUnchangedModelArgs(t, s, "agy", "claude-sonnet-4-6", []string{"--model", "claude-sonnet-4-6"})
 	})
 	t.Run("Codex explicit profile", func(t *testing.T) {
 		s := &Server{home: t.TempDir()}
@@ -340,6 +375,79 @@ func TestModelEffortLaunchPreservesAgentDefaults(t *testing.T) {
 		writeFiles(t, s.codexHome(), map[string]string{"config.toml": "[profiles.fast]\nmodel_reasoning_effort = \"high\"\n"})
 		assertUnchangedModelArgs(t, s, "codex", "gpt-6.2-sol", []string{"-p", "fast", "-m", "gpt-6.2-sol"})
 	})
+}
+
+func TestResumeLaunchWithAliasPreservesOriginalEffort(t *testing.T) {
+	s := &Server{home: t.TempDir()}
+	writeCodexEffortFixture(t, s.home, "")
+	writeFiles(t, s.codexHome(), map[string]string{
+		"models_cache.json": `{"models":[{"slug":"gpt-6.2-sol","default_reasoning_level":"low","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"}]}]}`,
+	})
+	fakeAgentBin(t, "codex", "exit 1")
+	alias, ok := parseLauncher("codex62", "codex -m gpt-6.2-sol")
+	if !ok {
+		t.Fatal("invalid test alias")
+	}
+	resume := []string{"resume", "saved-session"}
+	got, run, err := s.resolveLaunchEffort(t.Context(), "", "codex", &alias, resume, false)
+	if err != nil || !slices.Equal(got, resume) || run != [2]string{"gpt-6.2-sol", ""} {
+		t.Fatalf("resume with alias = %q run=%v err=%v; want unchanged resume args", got, run, err)
+	}
+	// Explicit effort override on resume is still respected.
+	resumeExplicit := []string{"resume", "saved-session", "-c", `model_reasoning_effort="high"`}
+	got, run, err = s.resolveLaunchEffort(t.Context(), "", "codex", &alias, resumeExplicit, true)
+	if err != nil || !slices.Equal(got, resumeExplicit) || run != [2]string{"gpt-6.2-sol", "high"} {
+		t.Fatalf("resume with explicit effort = %q run=%v err=%v; want explicit high", got, run, err)
+	}
+	// Claude and AGY resume with model-pinning aliases also preserve original effort.
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+	writeFiles(t, home, map[string]string{
+		".claude/settings.json": `{"env":{"ANTHROPIC_DEFAULT_SONNET_MODEL":"gateway-sonnet","CLAUDE_CODE_MODEL_CAPABILITIES":"gateway-sonnet=effort"}}`,
+	})
+	ccAlias, ok := parseLauncher("cc-sonnet", "claude --model sonnet")
+	if !ok {
+		t.Fatal("invalid claude alias")
+	}
+	ccResume := []string{"--resume", "sess-1"}
+	got, run, err = (&Server{home: home}).resolveLaunchEffort(t.Context(), "", "claude", &ccAlias, ccResume, false)
+	if err != nil || !slices.Equal(got, ccResume) || run != [2]string{"sonnet", ""} {
+		t.Fatalf("claude resume with alias = %q run=%v err=%v; want unchanged", got, run, err)
+	}
+	agySrv := &Server{home: agyHome(t)}
+	_, _ = agySrv.models.get(t.Context(), "agy", false, func(_ context.Context) (*ModelInfo, bool) {
+		info := &ModelInfo{Kind: "agy"}
+		agySrv.fillAgyModels(info, agyKnownVariants())
+		return info, true
+	})
+	agyAlias, ok := parseLauncher("ag-h", "agy --model gemini-4-hydrogen")
+	if !ok {
+		t.Fatal("invalid agy alias")
+	}
+	agyResume := []string{"--conversation", "conv-1"}
+	got, run, err = agySrv.resolveLaunchEffort(t.Context(), "", "agy", &agyAlias, agyResume, false)
+	if err != nil || !slices.Equal(got, agyResume) || run != [2]string{"gemini-4-hydrogen", ""} {
+		t.Fatalf("agy resume with alias = %q run=%v err=%v; want unchanged", got, run, err)
+	}
+}
+
+func TestCodexLaunchWithoutConfigModelUsesCatalogDefaultModel(t *testing.T) {
+	s := &Server{home: t.TempDir()}
+	root := filepath.Join(s.home, ".codex")
+	t.Setenv("CODEX_HOME", root)
+	writeFiles(t, root, map[string]string{
+		"config.toml": "",
+	})
+	fakeAgentBin(t, "codex", `read -r first
+printf '%s\n' '{"id":1,"result":{}}'
+read -r initialized
+read -r request
+printf '%s\n' '{"id":2,"result":{"data":[{"model":"gpt-6.2-sol","isDefault":true,"defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]}]}}'`)
+
+	got, run, err := s.resolveLaunchEffort(t.Context(), "", "codex", nil, nil, false)
+	if err != nil || !slices.Equal(got, []string{"-c", `model_reasoning_effort="medium"`}) || run != [2]string{"", "medium"} {
+		t.Fatalf("bare codex launch with catalog isDefault = %q run=%v err=%v; want medium", got, run, err)
+	}
 }
 
 func assertUnchangedModelArgs(t *testing.T, s *Server, kind, model string, args []string) {
