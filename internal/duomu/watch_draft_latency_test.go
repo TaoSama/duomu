@@ -334,7 +334,7 @@ func TestWatchBatchPromptKeepsOriginalMessagesAndMsgKeysBeforeTruncation(t *test
 	}
 	prompt := formatWatchBatchWakePrompt(rule, watchReplyModeApproval, items)
 	var rendered strings.Builder
-	writeDeliveryText(&rendered, &Trigger{ID: "t1", Source: watchSource}, routerName, "duomu", prompt)
+	writeDeliveryText(&rendered, &Trigger{ID: "t1", Source: watchSource}, routerName, "duomu", prompt, false)
 	out := rendered.String()
 
 	for _, want := range []string{"larkx:oc_1:m1", "东门和西门都能上车吗", "larkx:oc_1:m2", "我可能带个行李箱"} {

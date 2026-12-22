@@ -445,7 +445,8 @@ func (sp *Super) flushWatchBatchTx(tx *sql.Tx, res *ingressEvalResult, staged ma
 func (sp *Super) flushWatchBatchTriggerTx(tx *sql.Tx, staged map[string]*Thread, b *watchBatchRecord, items []watchBatchItem) (*Trigger, error) {
 	rule := b.Rule
 	latest := items[len(items)-1].Event
-	text := formatWatchBatchWakePrompt(rule, b.ReplyMode, items)
+	prompt := snapshotWatchPrompt(rule)
+	text := prompt.formatBatch(rule.ID, b.ReplyMode, items)
 	trig, th := sp.prepareTriggerLocked(watchSource, b.TargetThread, rule.ID, text,
 		"watch-batch:"+b.ID, b.Target, rule.ID)
 	if trig == nil {
@@ -462,6 +463,7 @@ func (sp *Super) flushWatchBatchTriggerTx(tx *sql.Tx, staged map[string]*Thread,
 	trig.WatchReplyMode = b.ReplyMode
 	trig.WatchNoAIFooter = b.NoAIFooter
 	trig.WatchBatchID = b.ID
+	trig.WatchPrompt = &prompt
 	for _, item := range items {
 		ev := item.Event
 		trig.WatchBatchMsgs = append(trig.WatchBatchMsgs, WatchBatchMsgRef{

@@ -840,7 +840,7 @@ func TestR3CompactWatchPromptBudgetSpoofedMarkerAndPlainWatch(t *testing.T) {
 			WatchRuleID: "w_plain", WatchReplyMode: "",
 		}
 		var b strings.Builder
-		writeDeliveryText(&b, tr, routerName, "duomu", longText)
+		writeDeliveryText(&b, tr, routerName, "duomu", longText, false)
 		got := b.String()
 		if strings.Contains(got, "人工审批") || strings.Contains(got, "--draft") {
 			t.Fatalf("plain watch without WatchReplyMode was mislabeled as approval reply rule:\n%s", got)

@@ -2946,6 +2946,9 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 				trig.WatchMsgKey = ev.MsgKey
 				trig.WatchReplyMode = effectiveMode
 				trig.WatchNoAIFooter = noAIFooter
+				prompt := snapshotWatchPrompt(*cp)
+				prompt.Body, prompt.Source = watchPromptBody(ev), formatIngressSourceLabel(ev)
+				trig.WatchPrompt = &prompt
 				if trig.WatchOriginSource == larkSource {
 					if _, ok := sp.larkDeliveryLockedWithSnapshot(trig, convSnapshot); !ok {
 						log.Printf("watch %s: drop semantic wake for %s: source conversation gone", ruleID, ev.MsgKey)

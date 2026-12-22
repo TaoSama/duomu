@@ -57,7 +57,10 @@ func formatCompactWatchDeliveryText(t *Trigger, bin, text string, limit int) str
 	header = clipRunesBudget(header, 64)
 
 	mainPart, tailMeta := splitWatchPromptTemplateTail(trimmed)
-	hasUserInstr := strings.Contains(tailMeta, watchUserInstrTemplateMarker) || strings.HasPrefix(strings.TrimSpace(tailMeta), "【用户配置的处理指令】")
+	hasUserInstr := strings.Contains(tailMeta, watchUserInstrTemplateMarker)
+	if t.WatchPrompt != nil {
+		hasUserInstr = t.WatchPrompt.Instruction != ""
+	}
 
 	modeHint := "回复策略：人工审批（严禁直发飞书，用 --draft 提交审批）"
 	if t.WatchReplyMode == watchReplyModeAuto {
@@ -111,44 +114,36 @@ func splitWatchPromptTemplateTail(text string) (mainPart, tailMeta string) {
 }
 
 func extractCompactWatchEntries(t *Trigger, mainPart string) []watchCompactEntry {
-	if t != nil && len(t.WatchBatchMsgs) > 0 && watchBatchHasStructuredItemData(t.WatchBatchMsgs) {
-		entries := make([]watchCompactEntry, 0, len(t.WatchBatchMsgs))
-		for _, m := range t.WatchBatchMsgs {
-			body := m.Body
-			if body == "" && (len(m.Images) > 0 || len(m.Files) > 0 || len(m.MediaRefs) > 0) {
-				body = "[附件]"
-			}
-			source := formatCompactBatchRefSource(m)
-			entries = append(entries, watchCompactEntry{
-				msgKey: m.MsgKey,
-				source: source,
-				body:   body,
-			})
+	if len(t.WatchBatchMsgs) == 0 {
+		if t.WatchMsgKey == "" {
+			return nil
 		}
-		return entries
+		entry := watchCompactEntry{msgKey: t.WatchMsgKey}
+		if snap := t.WatchPrompt; snap != nil {
+			entry.source, entry.body = snap.Source, snap.Body
+		} else {
+			entry.source, entry.body = parseSinglePromptPreview(mainPart)
+		}
+		return []watchCompactEntry{entry}
 	}
-	var allowedKeys map[string]bool
-	if t != nil && len(t.WatchBatchMsgs) > 0 {
-		allowedKeys = make(map[string]bool, len(t.WatchBatchMsgs))
+	if !watchBatchHasStructuredMessages(t.WatchBatchMsgs) {
+		allowedKeys := make(map[string]bool, len(t.WatchBatchMsgs))
 		for _, m := range t.WatchBatchMsgs {
 			if m.MsgKey != "" {
 				allowedKeys[m.MsgKey] = true
 			}
 		}
+		return parseBatchPromptEntries(mainPart, allowedKeys)
 	}
-	if idx := strings.Index(mainPart, "\n[1] msg_key="); idx >= 0 {
-		return parseBatchPromptEntries(mainPart[idx+1:], allowedKeys)
-	}
-	if idx := strings.Index(mainPart, "msg_key="); idx >= 0 {
-		e := parseSinglePromptEntry(mainPart[idx:])
-		if e.msgKey == "" && t != nil {
-			e.msgKey = t.WatchMsgKey
+	entries := make([]watchCompactEntry, 0, len(t.WatchBatchMsgs))
+	for _, m := range t.WatchBatchMsgs {
+		body := m.Body
+		if body == "" && (len(m.Images) > 0 || len(m.Files) > 0 || len(m.MediaRefs) > 0) {
+			body = "[附件]"
 		}
-		if e.msgKey != "" {
-			return []watchCompactEntry{e}
-		}
+		entries = append(entries, watchCompactEntry{msgKey: m.MsgKey, source: formatCompactBatchRefSource(m), body: body})
 	}
-	return nil
+	return entries
 }
 
 func formatCompactBatchRefSource(m WatchBatchMsgRef) string {
@@ -413,7 +408,7 @@ func parseBatchPromptEntries(section string, allowedKeys map[string]bool) []watc
 		if strings.HasPrefix(line, "[") {
 			if pos := strings.Index(line, "] msg_key="); pos > 0 {
 				key := strings.TrimSpace(line[pos+len("] msg_key="):])
-				if len(allowedKeys) == 0 || allowedKeys[key] {
+				if allowedKeys[key] {
 					flush()
 					cur = &watchCompactEntry{msgKey: key}
 					continue
@@ -437,17 +432,12 @@ func parseBatchPromptEntries(section string, allowedKeys map[string]bool) []watc
 	return entries
 }
 
-func parseSinglePromptEntry(section string) watchCompactEntry {
+func parseSinglePromptPreview(section string) (source, body string) {
 	lines := strings.Split(section, "\n")
-	var entry watchCompactEntry
 	var bodyLines []string
 	inBody := false
 	for _, raw := range lines {
 		line := strings.TrimSpace(raw)
-		if entry.msgKey == "" && strings.HasPrefix(line, "msg_key=") {
-			entry.msgKey = strings.TrimSpace(strings.TrimPrefix(line, "msg_key="))
-			continue
-		}
 		if inBody {
 			if strings.HasPrefix(line, "引用：") || strings.HasPrefix(line, "（还带了收不到的内容：") {
 				continue
@@ -457,13 +447,12 @@ func parseSinglePromptEntry(section string) watchCompactEntry {
 		}
 		switch {
 		case strings.HasPrefix(line, "来源："):
-			entry.source = strings.TrimSpace(strings.TrimPrefix(line, "来源："))
-		case strings.HasPrefix(line, "发送者：") && entry.source == "":
-			entry.source = strings.TrimSpace(strings.TrimPrefix(line, "发送者："))
+			source = strings.TrimSpace(strings.TrimPrefix(line, "来源："))
+		case strings.HasPrefix(line, "发送者：") && source == "":
+			source = strings.TrimSpace(strings.TrimPrefix(line, "发送者："))
 		case strings.HasPrefix(line, "以下是外部消息原文"):
 			inBody = true
 		}
 	}
-	entry.body = strings.TrimSpace(strings.Join(bodyLines, "\n"))
-	return entry
+	return source, strings.TrimSpace(strings.Join(bodyLines, "\n"))
 }

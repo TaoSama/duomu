@@ -898,11 +898,16 @@ func TestWatchBatchDraftAfterDirectSendIsRefused(t *testing.T) {
 	x.send()
 	x.flush(3 * time.Second)
 	trig := watchRuleTriggers(x.sp, x.rule.ID)[0]
+	// Give this draft-dedup fixture a concrete inbox source.
+	const inbox = "#/inbox/larkx/dm_q"
+	x.sp.mu.Lock()
+	trig.WatchBatchMsgs[0].InboxHref = inbox
+	x.sp.mu.Unlock()
 	if err := x.modelSend(trig, extproto.KindAnswer); err != nil {
 		t.Fatal(err)
 	}
 	for _, re := range []string{trig.ID, "#" + trig.ID} {
-		reminder := &inboxReminder{Href: "#/inbox/fake/dm_q", Draft: "草稿", WatchRuleID: x.rule.ID, WatchMsgKey: trig.WatchMsgKey, WatchBatchID: trig.WatchBatchID}
+		reminder := &inboxReminder{Href: inbox, Draft: "草稿", WatchRuleID: x.rule.ID, WatchMsgKey: trig.WatchMsgKey, WatchBatchID: trig.WatchBatchID}
 		if _, _, err := x.sp.replyWithAutoPick(mainThread, "草稿", re, nil, false, reminder, nil, "", "", "", nil); !errors.Is(err, errWatchBatchReplied) {
 			t.Fatalf("draft with re=%q after a direct send err=%v", re, err)
 		}

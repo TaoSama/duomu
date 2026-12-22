@@ -394,16 +394,10 @@ func (sp *Super) cancelStaleWatchesForSelfReplyTx(tx *sql.Tx, ev IngressEvent, s
 		if !ok || conv != ev.ConvID {
 			continue
 		}
-		var rule *ExtWatchRule
-		if t.WatchRuleID != "" {
-			if _, r := sp.watchByIDLocked(t.WatchRuleID); r != nil {
-				if r.IncludeSelf {
-					continue
-				}
-				rule = r
-			}
+		if _, rule := sp.watchByIDLocked(t.WatchRuleID); rule != nil && rule.IncludeSelf {
+			continue
 		}
-		cp, staleKeys, changed := pruneTriggerItems(t, rule, covered)
+		cp, staleKeys, changed := pruneTriggerItems(tx, t, covered)
 		if !changed {
 			continue
 		}

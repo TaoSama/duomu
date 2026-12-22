@@ -463,26 +463,27 @@ func (h *extHost) oursAt(conv, id, text, footer string, msgAt time.Time) (bool, 
 		if id != "" && o.MessageID != "" && o.MessageID != id {
 			continue
 		}
-		if o.State == outPending && o.Tries == 0 {
-			if _, inFlight := h.sending.Load(o.Ref); !inFlight {
-				continue
-			}
-		}
 		if norm == "" || oneLine(o.Text) != norm {
 			continue
 		}
-		// Only match by text while an echo is causally plausible (not predating
-		// the send attempt beyond a small clock-skew allowance, nor trailing
-		// completion past outboxEchoTextWindow).
-		refStart := o.At
-		refEnd := o.At
-		if !o.DoneAt.IsZero() {
-			if refStart.IsZero() || o.DoneAt.Before(refStart) {
+		// Pending rows require an active connector send, including the interval
+		// before its receipt is persisted. Older settled rows lack AttemptAt.
+		refStart := o.AttemptAt
+		if o.State == outPending {
+			started, inFlight := h.sendAttempts.Load(o.Ref)
+			if !inFlight {
+				continue
+			}
+			refStart = started.(time.Time)
+		} else if refStart.IsZero() {
+			refStart = o.At
+			if !o.DoneAt.IsZero() && (refStart.IsZero() || o.DoneAt.Before(refStart)) {
 				refStart = o.DoneAt
 			}
-			if o.DoneAt.After(refEnd) {
-				refEnd = o.DoneAt
-			}
+		}
+		refEnd := refStart
+		if o.DoneAt.After(refEnd) {
+			refEnd = o.DoneAt
 		}
 		if !refStart.IsZero() {
 			if checkAt.Before(refStart.Add(-outboxEchoClockSkew)) || checkAt.After(refEnd.Add(outboxEchoTextWindow)) {
