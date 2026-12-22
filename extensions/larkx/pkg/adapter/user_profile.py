@@ -500,11 +500,15 @@ class ProfileAction:
         if not target:
             raise ValueError(UNAVAILABLE)
         locale = locale_key(client.auth.region.locale)
-        profile = self.profiles.get(target, locale)
+        # Always fetch live directory membership (bypassing the 60s UI card
+        # cache) and stamp the observation time so Hub enforces a single 10m TTL.
+        profile = self.fetch(target, locale)
+        observed_at = int(time.time())
         if adapter.client is not client or adapter.native_inbox is not self.inbox:
             raise ValueError(UNAVAILABLE)
         return {"departments": {
             "user_id": target,
             "department_ids": list(profile.get("_department_ids") or ()),
             "department_names": list(profile.get("_department_names") or ()),
+            "observed_at": observed_at,
         }}

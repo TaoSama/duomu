@@ -9,23 +9,24 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 const (
+	capLarkUserDepts           = "lark_user_departments"
+	capLarkTicketApprove       = "lark_ticket_approve"
+	larkActionApproveTicket    = "approve_ticket"
 	larkDeptCacheTTL           = 10 * time.Minute
+	larkDeptClockSkewMax       = time.Minute
 	larkDeptCacheMax           = 512
 	larkDeptLookupWait         = 5 * time.Second
 	otherApproveDeptMaxEntries = 64
-	otherApproveDeptMaxRunes   = 128
 )
 
 var (
-	ticketURLRe = regexp.MustCompile(`https?://[^\s<>()"'，。！？；：、】）]+`)
-	ticketNumRe = regexp.MustCompile(`\b[0-9]{6,24}\b`)
+	larkDeptIDRe       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+	larkSafeTicketIDRe = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
 )
 
 func normalizeOtherApproveDepts(raw []string) ([]string, error) {
@@ -38,13 +39,8 @@ func normalizeOtherApproveDepts(raw []string) ([]string, error) {
 		if v == "" {
 			continue
 		}
-		if utf8.RuneCountInString(v) > otherApproveDeptMaxRunes {
-			return nil, fmt.Errorf("部门 ID 或名称最长 %d 个字", otherApproveDeptMaxRunes)
-		}
-		if strings.IndexFunc(v, func(r rune) bool {
-			return unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)
-		}) >= 0 {
-			return nil, errors.New("部门 ID 或名称不能包含控制字符或换行")
+		if !larkDeptIDRe.MatchString(v) {
+			return nil, errors.New("放行部门仅支持飞书部门 ID（字母、数字、下划线或连字符，最长 64 位）")
 		}
 		if !slices.Contains(out, v) {
 			out = append(out, v)
@@ -67,8 +63,10 @@ func nonNilStrings(in []string) []string {
 }
 
 type larkDeptKey struct {
-	account string
-	userID  string
+	runID      uint64
+	sessionGen uint64
+	account    string
+	userID     string
 }
 
 type larkDeptEntry struct {
@@ -103,22 +101,36 @@ func (h *extHost) setDeptClock(fn func() time.Time) {
 	h.deptCache.mu.Unlock()
 }
 
+func (h *extHost) invalidateLarkDeptCache() {
+	if h == nil {
+		return
+	}
+	c := &h.deptCache
+	c.mu.Lock()
+	clear(c.entries)
+	c.order = nil
+	c.mu.Unlock()
+}
+
 func (h *extHost) lookupLarkUserDepartments(ctx context.Context, userID string) (*extproto.LarkUserDepartments, error) {
 	if h == nil || !larkInboxNumericID.MatchString(userID) {
 		return nil, errors.New("invalid Feishu user id")
 	}
 	run := h.run(larkxID)
-	if run == nil || !run.running() || !run.man.has(capLarkInbox) {
-		return nil, errors.New("larkx connector unavailable")
+	if run == nil || !run.running() || !run.man.has(capLarkUserDepts) {
+		return nil, errors.New("larkx department lookup unavailable")
 	}
 	run.mu.Lock()
+	runID := run.runID
+	sessionGen := run.sessionGen
+	state := run.status.State
 	account := run.status.AccountID
 	run.mu.Unlock()
-	if account == "" {
+	if state != extproto.StateOK || account == "" {
 		return nil, errors.New("larkx account not signed in")
 	}
 
-	key := larkDeptKey{account: account, userID: userID}
+	key := larkDeptKey{runID: runID, sessionGen: sessionGen, account: account, userID: userID}
 	c := &h.deptCache
 	c.mu.Lock()
 	now := c.now()
@@ -160,17 +172,44 @@ func (h *extHost) lookupLarkUserDepartments(ctx context.Context, userID string) 
 	cancel()
 
 	var result *extproto.LarkUserDepartments
+	var expiresAt time.Time
 	if err == nil {
-		if h.run(larkxID) != run || h.larkAccountID() != account {
+		run.mu.Lock()
+		curRunID := run.runID
+		curGen := run.sessionGen
+		curState := run.status.State
+		curAccount := run.status.AccountID
+		run.mu.Unlock()
+		switch {
+		case h.run(larkxID) != run || !run.running() || !run.man.has(capLarkUserDepts) ||
+			curRunID != runID || curGen != sessionGen || curState != extproto.StateOK || curAccount != account:
 			err = errors.New("larkx session changed during lookup")
-		} else if res.Departments == nil {
+		case res.Departments == nil:
 			err = errors.New("empty department response")
-		} else if res.Departments.UserID != "" && res.Departments.UserID != userID {
+		case res.Departments.UserID != "" && res.Departments.UserID != userID:
 			err = errors.New("department user mismatch")
-		} else {
-			cp := cloneLarkUserDepartments(*res.Departments)
-			cp.UserID = userID
-			result = &cp
+		case res.Departments.ObservedAt <= 0:
+			err = errors.New("missing department observation timestamp")
+		default:
+			c.mu.Lock()
+			checkNow := c.now()
+			c.mu.Unlock()
+			obs := time.Unix(res.Departments.ObservedAt, 0)
+			if obs.After(checkNow.Add(larkDeptClockSkewMax)) {
+				err = errors.New("invalid department observation timestamp")
+			} else {
+				if obs.After(checkNow) {
+					obs = checkNow
+				}
+				expiresAt = obs.Add(larkDeptCacheTTL)
+				if !checkNow.Before(expiresAt) {
+					err = errors.New("stale department observation")
+				} else {
+					cp := cloneLarkUserDepartments(*res.Departments)
+					cp.UserID = userID
+					result = &cp
+				}
+			}
 		}
 	}
 
@@ -182,7 +221,7 @@ func (h *extHost) lookupLarkUserDepartments(ctx context.Context, userID string) 
 		}
 		c.entries[key] = larkDeptEntry{
 			depts:     cloneLarkUserDepartments(*result),
-			expiresAt: c.now().Add(larkDeptCacheTTL),
+			expiresAt: expiresAt,
 		}
 		c.order = slices.DeleteFunc(c.order, func(k larkDeptKey) bool { return k == key })
 		c.order = append(c.order, key)
@@ -208,19 +247,23 @@ func cloneLarkUserDepartments(in extproto.LarkUserDepartments) extproto.LarkUser
 		UserID:          in.UserID,
 		DepartmentIDs:   slices.Clone(in.DepartmentIDs),
 		DepartmentNames: slices.Clone(in.DepartmentNames),
+		ObservedAt:      in.ObservedAt,
 	}
 }
 
+// matchLarkApproveDept matches only Feishu department IDs across all ancestor
+// paths; display names are never used for authorization so same-name nodes in
+// different subtrees cannot spoof membership.
 func matchLarkApproveDept(depts *extproto.LarkUserDepartments, allowed []string) (string, bool) {
 	if depts == nil || len(allowed) == 0 {
 		return "", false
 	}
 	for _, raw := range allowed {
 		want := strings.TrimSpace(raw)
-		if want == "" {
+		if want == "" || !larkDeptIDRe.MatchString(want) {
 			continue
 		}
-		if slices.Contains(depts.DepartmentIDs, want) || slices.Contains(depts.DepartmentNames, want) {
+		if slices.Contains(depts.DepartmentIDs, want) {
 			return want, true
 		}
 	}
@@ -236,6 +279,34 @@ type larkTicketApprovalDecision struct {
 	reason    string
 }
 
+func (sp *Super) isAIQDeptApprovalEligibleLocked(policy *Trigger) (sender string, allowedDepts []string, reason string, ok bool) {
+	if policy == nil || policy.Source != larkSource || policy.LarkRequest == nil {
+		return "", nil, "not-lark-request", false
+	}
+	req := policy.LarkRequest
+	if req.Actor != larkMember {
+		return "", nil, "not-member", false
+	}
+	if !req.OtherTrigger {
+		return "", nil, "not-other-trigger", false
+	}
+	if !strings.EqualFold(strings.TrimSpace(req.TriggerWord), defaultOtherTrigger) {
+		return "", nil, "not-aiq-trigger", false
+	}
+	_, otherWord := sp.st.Settings.triggerWords()
+	if !sp.st.Settings.ExtOtherTriggerEnabled || !strings.EqualFold(otherWord, defaultOtherTrigger) {
+		return "", nil, "aiq-disabled", false
+	}
+	allowedDepts = slices.Clone(sp.st.Settings.ExtOtherApproveDepts)
+	if len(allowedDepts) == 0 {
+		return "", nil, "no-approve-depts", false
+	}
+	if req.Sender == "" {
+		return "", nil, "empty-sender", false
+	}
+	return req.Sender, allowedDepts, "", true
+}
+
 func (sp *Super) resolveLarkTicketApproval(ctx context.Context, first *Trigger) larkTicketApprovalDecision {
 	if sp == nil || first == nil || sp.s == nil || sp.s.ext == nil {
 		return larkTicketApprovalDecision{}
@@ -246,21 +317,16 @@ func (sp *Super) resolveLarkTicketApproval(ctx context.Context, first *Trigger) 
 		sp.mu.Unlock()
 		return larkTicketApprovalDecision{}
 	}
-	req := policy.LarkRequest
-	_, otherWord := sp.st.Settings.triggerWords()
-	otherWake := req != nil && req.OtherTrigger && sp.st.Settings.ExtOtherTriggerEnabled && otherWord != ""
-	allowedDepts := slices.Clone(sp.st.Settings.ExtOtherApproveDepts)
-	if !otherWake || req.Actor != larkMember || len(allowedDepts) == 0 {
-		sp.mu.Unlock()
+	sender, allowedDepts, reason, ok := sp.isAIQDeptApprovalEligibleLocked(policy)
+	triggerID := policy.ID
+	sp.mu.Unlock()
+	if !ok {
+		if reason == "empty-sender" {
+			return larkTicketApprovalDecision{triggerID: triggerID, checked: true, reason: reason}
+		}
 		return larkTicketApprovalDecision{}
 	}
-	triggerID := policy.ID
-	sender := req.Sender
-	sp.mu.Unlock()
 
-	if sender == "" {
-		return larkTicketApprovalDecision{triggerID: triggerID, checked: true, reason: "empty-sender"}
-	}
 	depts, err := sp.s.ext.lookupLarkUserDepartments(ctx, sender)
 	if err != nil {
 		return larkTicketApprovalDecision{triggerID: triggerID, sender: sender, checked: true, reason: "lookup-error"}
@@ -283,81 +349,49 @@ func (sp *Super) applyLarkTicketApprovalLocked(policy *Trigger, d *larkDelivery,
 	if !approval.allowed || policy == nil || policy.ID != approval.triggerID || policy.Source != larkSource {
 		return approval.reason, false
 	}
-	req := policy.LarkRequest
-	_, otherWord := sp.st.Settings.triggerWords()
-	if req == nil || req.Actor != larkMember || req.Sender == "" || req.Sender != approval.sender ||
-		!req.OtherTrigger || !sp.st.Settings.ExtOtherTriggerEnabled || otherWord == "" {
-		return "policy-changed", false
+	sender, allowedDepts, reason, ok := sp.isAIQDeptApprovalEligibleLocked(policy)
+	if !ok || sender != approval.sender {
+		if reason == "" {
+			reason = "policy-changed"
+		}
+		return reason, false
 	}
-	if !slices.Contains(sp.st.Settings.ExtOtherApproveDepts, approval.dept) {
+	if !slices.Contains(allowedDepts, approval.dept) {
 		return "dept-removed", false
 	}
+	// Department ticket approval always runs in restricted mode, even in chats
+	// or docs that otherwise carry a general AllowDangerous grant.
+	d.mode = larkRestricted
+	d.grant = 0
 	d.ticketApproval = true
 	d.ticketApprovalDept = approval.dept
 	return approval.reason, true
 }
 
-func extractTicketRefs(texts ...string) []string {
-	var out []string
-	add := func(s string) {
-		s = strings.TrimRight(strings.TrimSpace(s), ".,;!?)]}，。；！？】）")
-		if s == "" || slices.Contains(out, s) {
-			return
-		}
-		if len(out) < 5 {
-			out = append(out, s)
-		}
-	}
-	for _, text := range texts {
-		for _, u := range ticketURLRe.FindAllString(text, 5) {
-			add(u)
-		}
-		// Only record standalone numeric ticket IDs when not already part of a URL.
-		withoutURLs := ticketURLRe.ReplaceAllString(text, " ")
-		for _, num := range ticketNumRe.FindAllString(withoutURLs, 5) {
-			add(num)
-		}
-	}
-	return out
-}
-
-func larkTicketApprovalAuditLog(t *Trigger, sender, dept string, now time.Time) *ActivityLogInput {
+// larkTicketAuthAuditLog records the delivery-time authorization decision using
+// only trusted structured identifiers (no raw prompt text or scraped URLs).
+func larkTicketAuthAuditLog(t *Trigger, sender, dept string, now time.Time) *ActivityLogInput {
 	if t == nil {
 		return nil
-	}
-	who := strings.TrimSpace(t.From)
-	if who == "" {
-		who = sender
-	}
-	reqText := strings.TrimSpace(t.LarkText)
-	refSource := reqText
-	if reqText == "" {
-		reqText = strings.TrimSpace(t.Text)
-		refSource = reqText
-	}
-	refs := extractTicketRefs(refSource)
-	detail := map[string]string{
-		"trigger":     t.ID,
-		"sender_id":   sender,
-		"sender_name": who,
-		"department":  dept,
-		"thread":      t.Thread,
-		"request":     clip(oneLine(reqText), 240),
-		"at":          now.UTC().Format(time.RFC3339),
-	}
-	if len(refs) > 0 {
-		detail["ticket_refs"] = strings.Join(refs, ", ")
 	}
 	return &ActivityLogInput{
 		At:       now,
 		Category: "auto",
-		Kind:     "lark-aiq-ticket-approve",
-		Severity: "ok",
+		Kind:     "lark-aiq-ticket-auth",
+		Severity: "info",
 		Machine:  "hub",
 		Session:  t.Thread,
-		Summary:  fmt.Sprintf("放行同部门 %s 的待办工单审批请求（%s）", who, dept),
-		Surfaced: "仅留痕（已授权本次同部门审批）",
-		RefID:    "lark-aiq-approve:" + t.ID,
-		Detail:   detail,
+		Summary:  fmt.Sprintf("授权同部门成员 %s 通过 /aiq 使用工单审批入口（%s）", sender, dept),
+		Surfaced: "仅留痕（已授权本次同部门 /aiq 审批入口）",
+		RefID:    "lark-aiq-auth:" + t.ID,
+		Detail: map[string]string{
+			"event":         "authorized",
+			"trigger":       t.ID,
+			"sender_id":     sender,
+			"department_id": dept,
+			"thread":        t.Thread,
+			"trigger_word":  defaultOtherTrigger,
+			"at":            now.UTC().Format(time.RFC3339),
+		},
 	}
 }

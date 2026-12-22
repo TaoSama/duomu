@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pkg" / "adapter"))
 
 import lark  # noqa: F401
 import lark_inbox
+import user_profile
 from user_profile import (LARK_PROFILE, PROFILE_NEW_LAYOUT, PROFILE_WEB_VERSION, ProfileAction, ProfileCards, ProfileDenied,
                           profile_request, project_profile)
 
@@ -375,15 +376,19 @@ class ProfileLayoutTest(unittest.TestCase):
                 return reply
             raise ValueError("directory error")
 
-        with patch.object(lark_inbox, "_request", side_effect=request):
+        with patch.object(lark_inbox, "_request", side_effect=request), \
+                patch.object(user_profile.time, "time", side_effect=[1766400000.0, 1766400005.0, 1766400010.0, 1766400015.0]):
             res = inbox.action({"action": "get_user_departments", "user_id": "41"})
             self.assertEqual(res["departments"]["user_id"], "41")
             self.assertEqual(res["departments"]["department_ids"], ["od-company", "od-dept-root", "7001", "od-matrix"])
+            self.assertGreater(res["departments"]["observed_at"], 0)
             for expected_name in ("示例公司", "Example Corp", "示例大部门", "Example Division", "示例子团队", "矩阵组"):
                 self.assertIn(expected_name, res["departments"]["department_names"])
-            # Second read hits ProfileCards cache.
-            self.assertEqual(inbox.action({"action": "get_user_departments", "user_id": "41"}), res)
-            self.assertEqual(calls, ["41"])
+            # Department lookup must read fresh directory data (bypassing the 60s UI card cache).
+            res2 = inbox.action({"action": "get_user_departments", "user_id": "41"})
+            self.assertEqual(res2["departments"]["department_ids"], res["departments"]["department_ids"])
+            self.assertGreaterEqual(res2["departments"]["observed_at"], res["departments"]["observed_at"])
+            self.assertEqual(calls, ["41", "41"])
             # Invalid or failed lookups raise (fail-closed).
             for bad in ("", "not-a-num", "0", "99"):
                 with self.assertRaises(ValueError):

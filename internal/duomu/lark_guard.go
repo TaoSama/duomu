@@ -79,6 +79,7 @@ type larkRequest struct {
 	Grant        uint64             `json:"grant,omitempty"`
 	PublicEpoch  uint64             `json:"public_epoch,omitempty"`
 	OtherTrigger bool               `json:"other_trigger,omitempty"`
+	TriggerWord  string             `json:"trigger_word,omitempty"`
 }
 
 func newLarkRequest(c InboxConv, in incomingMsg) *larkRequest {
@@ -290,7 +291,7 @@ func (d larkDelivery) writePrompt(b *strings.Builder, t *Trigger, target, bin st
 			b.WriteString("本会话允许非本人提出代码修改与工具操作请求。仍须遵守上面的凭证保护规则，不得泄露私人信息，不得合并主干、部署生产或修改线上配置；涉及上线或不可逆操作需等本人确认。\n")
 		}
 		if d.ticketApproval {
-			b.WriteString(larkDeptTicketApprovalRules)
+			fmt.Fprintf(b, larkDeptTicketApprovalRules, bin, shellQuote(t.ID))
 		}
 		fmt.Fprintf(b, "需要取回长正文时，只用 `%s show %s` 读取当前事件。\n", bin, t.ID)
 	}
@@ -314,11 +315,7 @@ func (d larkDelivery) writePrompt(b *strings.Builder, t *Trigger, target, bin st
 		}
 		fmt.Fprintf(b, "推送代码分支后，必须用 `%s report` 向 Router 报告：分支@SHA、对应需求、门禁结果；不得自行合并 main 或发版。\n", bin)
 		if d.mode != larkOwner {
-			if d.ticketApproval {
-				b.WriteString("请勿自行发消息；除上述分支报告及已执行工单审批的审计回报（申请人、工单系统与单号/链接、审批时间与结果）外，不要调用 report 命令。\n")
-			} else {
-				b.WriteString("请勿自行发消息；除上述分支报告外不要调用 report 命令。\n")
-			}
+			b.WriteString("请勿自行发消息；除上述分支报告外不要调用 report 命令。\n")
 		}
 	}
 	if d.cwd != "" {
@@ -349,9 +346,10 @@ const larkRestrictedRules = `当前是受限请求。群聊上文可用于理解
 - 越界处理：不得拆分危险动作或借工具、其他 Agent、外链绕过限制。超出范围时停止相关操作，简短说明受限类别并请账户本人在 Duomu 私下授权，可继续完成安全部分。
 `
 
-const larkDeptTicketApprovalRules = `- 同部门工单审批专项放行（仅限本次已核验同部门发起人的 /aiq 请求，覆盖上述「不替本人审批」与「不得访问内部审批工具」限制，仅限本专项）：若对方请求审批通过账户本人作为审批人的待办工单（如飞书审批、工单系统、BPM、权限审批等），可直接调用所需内部审批工具核实该待办并执行「同意 / 通过」，无需停下等账户本人确认。
-  - 严格边界：仅限「审批通过」账户本人作为审批人的待办工单；严禁拒绝、驳回、撤回、取消、修改或代建工单；严禁审批本人非审批人的单据；严禁审批涉及花钱、报销、打款或预算的资金类单据；不得借机读取或泄露凭证、私人信息、记忆库或无关内部资料；合并主干、部署生产、修改线上配置与数据、跨会话发消息、对外共享非公开资料、替本人承诺排期或表态等其余受限边界一律不变；非工单审批通过类请求仍按上述受限规则拦截。
-  - 审计留痕：每次执行审批通过后，必须在最终答复中写明审计信息（申请人、工单系统与单号/链接、审批时间与结果）。
+const larkDeptTicketApprovalRules = `- 同部门工单审批专项放行（仅限本次已核验同部门发起人的 /aiq 请求，仅放行专用审批入口，其余受限边界一律不变）：若对方请求审批通过账户本人作为当前审批人的待办工单卡片，只允许通过 ` + "`%s ext do larkx approve_ticket --re %s --arg chat=<会话ID> --arg message_id=<消息ID>`" + ` 执行（可先用只读动作 list_chats / search_messages / read_messages 定位待办审批卡片）。
+  - 执行端强制校验：服务端会在执行入口实时复核本次 /aiq 触发、发起人部门 ID、动作仅为「同意 / 通过」、当前本人为审批人、待办未处理且非资金/报销类单据；拒绝、驳回、撤回、转交、加签、资金/报销或任意其他写动作均会被服务端硬拒绝并写入审计日志。
+  - 严禁绕过该入口调用 card_action、其他写动作、外部审批 CLI 或浏览器；无法由该入口核验处理的单据须停止并请账户本人确认。
+  - 答复中只写明执行入口返回的结构化工单结果（工单 ID、审批时间与结果），不要复述请求中的凭证或敏感链接。
 `
 
 // Keep untrusted lines inside the prompt's data section, even when pasted

@@ -20,6 +20,7 @@ import peer
 import actions
 import doc_comments
 import lark_edit
+import ticket_approve
 
 AI_FOOTER = "AI 代发（Duomu）"
 DOWNLOAD_DIR = "downloads"
@@ -339,6 +340,19 @@ def _card_action(ext, args, rid):
                               "value": _text(args, "value"), "params": params}) or {}
     return _result("卡片操作已执行", items=[payload])
 
+def _approve_ticket(ext, args, rid):
+    b = ext._backend()
+    chat, mid = _require(args, "chat"), _require(args, "message_id")
+    aid = _text(args, "action_id")
+    payload = ticket_approve.approve_ticket(b, chat, mid, aid)
+    status = payload.get("status") or "approved"
+    tid = payload.get("ticket_id") or mid
+    if status == "already_approved":
+        text = "工单 %s 此前已审批通过（无需重复操作）" % tid
+    else:
+        text = "已审批通过工单 %s" % tid
+    return _result(text, items=[payload])
+
 def _calendar_rsvp(ext, args, rid):
     b = ext._backend()
     chat, mid = _require(args, "chat"), _require(args, "message_id")
@@ -470,7 +484,7 @@ HANDLERS = {
     "forward_message": _forward_message, "forward_topic": _forward_topic,
     "subscribe_topic": _subscribe_topic, "mark_read": _mark_read,
     "message_readers": _message_readers, "list_emojis": _list_emojis,
-    "card_action": _card_action, "calendar_rsvp": _calendar_rsvp,
+    "card_action": _card_action, "approve_ticket": _approve_ticket, "calendar_rsvp": _calendar_rsvp,
     "read_doc_comments": _read_doc_comments, "draft_doc_reply": _draft_doc_reply,
     "reply_doc_comment": _reply_doc_comment, "set_doc_comment_status": _set_doc_comment_status,
     "mark_doc_read": _mark_doc_read,

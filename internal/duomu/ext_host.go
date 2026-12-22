@@ -90,6 +90,7 @@ type extHost struct {
 	inboxItems       map[string]*inboxItemSnapshot // guarded by mu
 	inboxList        inboxListCache
 	deptCache        larkDeptCache
+	runSeq           atomic.Uint64
 
 	avatarBytes []byte
 	avatarType  string
@@ -108,6 +109,7 @@ type extHost struct {
 // extRun is one enabled extension's connection.
 type extRun struct {
 	h             *extHost
+	runID         uint64
 	man           *ExtManifest
 	set           ExtSetting
 	usageProvider *usageProviderSnapshot // guarded by h.mu
@@ -115,6 +117,7 @@ type extRun struct {
 	wake          chan struct{}
 
 	mu                sync.Mutex
+	sessionGen        uint64
 	peer              *extproto.Peer
 	proc              extProcState
 	status            extproto.Status
@@ -389,6 +392,9 @@ func (h *extHost) configureWithOptions(id string, restart, upgrade bool, newMani
 	// The old program stops before a new one starts: two at once would
 	// steal each other's messages.
 	if old != nil {
+		if id == larkxID {
+			h.invalidateLarkDeptCache()
+		}
 		old.stop(x.Machine != before.Machine || !x.Enabled)
 	}
 	if pendingSwitched {
@@ -419,7 +425,7 @@ func (h *extHost) startLocked(m *ExtManifest, set ExtSetting) {
 		return // nothing to run: on is all it takes
 	}
 	ctx, cancel := context.WithCancel(h.ctx)
-	r := &extRun{h: h, man: m, set: set, cancel: cancel, wake: make(chan struct{}, 1), pull: make(chan struct{}, 1)}
+	r := &extRun{h: h, runID: h.runSeq.Add(1), man: m, set: set, cancel: cancel, wake: make(chan struct{}, 1), pull: make(chan struct{}, 1)}
 	r.proc = extProcState{State: extStarting}
 	h.runs[m.ID] = r
 	go r.loop(ctx)
@@ -502,10 +508,14 @@ func (r *extRun) loop(ctx context.Context) {
 		err := r.session(ctx)
 		r.mu.Lock()
 		r.peer = nil
+		r.sessionGen++
 		if err != nil && ctx.Err() == nil {
 			r.dialErr = err.Error()
 		}
 		r.mu.Unlock()
+		if r.man.ID == larkxID {
+			r.h.invalidateLarkDeptCache()
+		}
 		r.clearUsageProvider()
 		t := time.NewTimer(extRedialWait)
 		select {
@@ -550,11 +560,15 @@ func (r *extRun) session(ctx context.Context) error {
 	defer cancel()
 	peer := extproto.NewPeer(bufio.NewReaderSize(conn, 64<<10), conn, "h", r.handle, r.event)
 	r.mu.Lock()
+	r.sessionGen++
 	r.peer, r.dialErr = peer, ""
 	if inboxStatusChannel(r.man.ID) {
 		r.channelAttachedAt = time.Now()
 	}
 	r.mu.Unlock()
+	if r.man.ID == larkxID {
+		r.h.invalidateLarkDeptCache()
+	}
 	go func() { <-sctx.Done(); conn.Close() }()
 	go r.housekeep(sctx, peer)
 	err = peer.Serve(sctx)
@@ -673,6 +687,8 @@ func (r *extRun) rememberStatus(st extproto.Status, at time.Time) extproto.Statu
 		return st
 	}
 	previousAccount := r.status.AccountID
+	previousState := r.status.State
+	invalidateDepts := false
 	if r.man.ID == larkxID {
 		switch {
 		case st.AccountID != "" && st.AccountID != previousAccount:
@@ -680,12 +696,19 @@ func (r *extRun) rememberStatus(st extproto.Status, at time.Time) extproto.Statu
 		case st.State == extproto.StateNotSignedIn && r.status.State != extproto.StateNotSignedIn:
 			r.h.store.purgeLarkDocSearch("", true)
 		}
+		if st.AccountID != previousAccount || st.State != previousState && st.State != extproto.StateOK {
+			r.sessionGen++
+			invalidateDepts = true
+		}
 	}
 	r.status, r.statusAt = st, at
 	if inboxStatusChannel(r.man.ID) && channelHealth(true, &r.proc, &st, r.dialErr, at) == channelHealthy {
 		r.channelHealthyAt = at
 	}
 	r.mu.Unlock()
+	if invalidateDepts {
+		r.h.invalidateLarkDeptCache()
+	}
 	if r.man.ID == larkBotID && st.Bots != nil && st.State != extproto.ErrNotReady {
 		r.cacheLarkBotViews(st.Bots, at)
 	}

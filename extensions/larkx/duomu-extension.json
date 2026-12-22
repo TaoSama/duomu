@@ -54,7 +54,9 @@
         "lark_doc",
         "lark_doc_ai",
         "lark_link_cards",
-        "bot_dm_text"
+        "bot_dm_text",
+        "lark_user_departments",
+        "lark_ticket_approve"
       ],
       "actions": [
         {
@@ -665,6 +667,32 @@
             "chat",
             "message_id",
             "action_id"
+          ]
+        },
+        {
+          "name": "approve_ticket",
+          "description": "核实待办工单审批卡片（当前本人为审批人、处于待处理状态、非资金/报销类）并仅执行「同意 / 通过」操作；受限或批量 Agent 回合用 --re EVENT 指定原触发事件。",
+          "readonly": false,
+          "destructive": false,
+          "open_world": true,
+          "timeout_s": 60,
+          "params": {
+            "chat": {
+              "type": "string",
+              "title": "待办审批卡片所在的飞书会话 ID"
+            },
+            "message_id": {
+              "type": "string",
+              "title": "待办审批卡片的飞书消息 ID"
+            },
+            "action_id": {
+              "type": "string",
+              "title": "可选：指定卡片中的「同意 / 通过」按钮 action_id（服务端仍会强校验该按钮确为同意操作）"
+            }
+          },
+          "required": [
+            "chat",
+            "message_id"
           ]
         },
         {

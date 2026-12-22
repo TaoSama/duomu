@@ -103,12 +103,13 @@ type InboxLarkActionResult struct {
 }
 
 // LarkUserDepartments reports a user's Feishu directory department IDs and
-// exact department node names across all ancestor paths (including parent
-// departments and sub-departments). Hub-internal only.
+// display names across all ancestor paths (including parent departments and
+// sub-departments), plus the directory observation timestamp. Hub-internal only.
 type LarkUserDepartments struct {
 	UserID          string   `json:"user_id,omitempty"`
 	DepartmentIDs   []string `json:"department_ids,omitempty"`
 	DepartmentNames []string `json:"department_names,omitempty"`
+	ObservedAt      int64    `json:"observed_at,omitempty"`
 }
 
 // LarkUserProfile is the read-only card projection. Values are transient.

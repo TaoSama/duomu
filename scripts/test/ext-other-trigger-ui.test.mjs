@@ -70,7 +70,7 @@ test("directed trigger settings work in desktop light/dark and mobile Chromium",
         assert.equal(await other.getAttribute("placeholder"), "/aiq");
         await other.fill("/wt");
         await enabled.check();
-        await depts.fill("od-dept-root, 示例大部门");
+        await depts.fill("od-dept-root, 7001");
         await save();
         await page.evaluate(() => { location.hash = "#/auto"; });
         const replyLink = page.locator('a[href="#/auto/hooks/reply"]');
@@ -79,7 +79,7 @@ test("directed trigger settings work in desktop light/dark and mobile Chromium",
         await form.waitFor();
         assert.equal(await enabled.isChecked(), true);
         assert.equal(await other.inputValue(), "/wt");
-        assert.equal(await depts.inputValue(), "od-dept-root, 示例大部门");
+        assert.equal(await depts.inputValue(), "od-dept-root, 7001");
         const layout = await page.evaluate(() => {
           const form = document.querySelector("#ext-settings-form");
           const controls = [...form.querySelectorAll("input, button:not(.emoji-choice)")].map((el) => {

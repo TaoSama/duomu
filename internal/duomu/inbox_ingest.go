@@ -144,6 +144,10 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		larkReq = newLarkRequest(c, in)
 		if c.Ext == larkxID {
 			larkReq.OtherTrigger = otherWake
+			if otherWake {
+				_, otherWord := sp.st.Settings.triggerWords()
+				larkReq.TriggerWord = otherWord
+			}
 		}
 		if c.Ext == larkBotID {
 			larkReq.Sender = in.Sender

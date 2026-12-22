@@ -110,7 +110,7 @@ func cliExtDo(args []string) error {
 	fs.Var(&kv, "arg", "a param, key=value (repeatable)")
 	raw := fs.String("json", "", "params as a JSON object")
 	asJSON := fs.Bool("raw", false, "print the whole result as JSON")
-	re := fs.String("re", "", "original request event for draft_message")
+	re := fs.String("re", "", "original request event for draft_message or approve_ticket")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}

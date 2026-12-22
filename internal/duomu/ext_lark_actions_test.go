@@ -16,13 +16,13 @@ func TestLarkActionManifestContract(t *testing.T) {
 	_, h, _ := newExtTestHub(t)
 	m := loadBuiltinLarkxManifest(t, h)
 	actions := m.Contributes.Connector.Actions
-	if len(actions) != 30 {
-		t.Fatalf("larkx action count = %d, want 30", len(actions))
+	if len(actions) != 31 {
+		t.Fatalf("larkx action count = %d, want 31", len(actions))
 	}
 	openWorld := map[string]bool{
 		"send_message": true, "send_images": true, "send_files": true, "edit_message": true, "recall_message": true,
 		"react_message": true, "forward_message": true, "forward_topic": true, "card_action": true,
-		"calendar_rsvp": true, "reply_doc_comment": true, "set_doc_comment_status": true,
+		"approve_ticket": true, "calendar_rsvp": true, "reply_doc_comment": true, "set_doc_comment_status": true,
 	}
 	slow := map[string]bool{"draft_message": true, "send_images": true, "send_files": true, "draft_doc_reply": true}
 	seen := map[string]bool{}
@@ -50,7 +50,7 @@ func TestLarkActionManifestContract(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"send_message", "send_images", "send_files", "download_media", "edit_message", "recall_message", "react_message",
-		"forward_message", "forward_topic", "subscribe_topic", "mark_read", "card_action", "calendar_rsvp",
+		"forward_message", "forward_topic", "subscribe_topic", "mark_read", "card_action", "approve_ticket", "calendar_rsvp",
 		"reply_doc_comment", "set_doc_comment_status", "mark_doc_read"} {
 		if a := m.action(name); a == nil || a.Readonly {
 			t.Errorf("%s must be a write action", name)

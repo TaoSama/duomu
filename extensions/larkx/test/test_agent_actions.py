@@ -19,7 +19,7 @@ FOOTER = "AI 代发（Duomu）"
 ALL_NAMES = {"get_chat", "read_messages", "read_message", "read_topic", "download_media",
              "send_message", "send_images", "send_files", "edit_message", "recall_message", "react_message",
              "forward_message", "forward_topic", "subscribe_topic", "mark_read", "message_readers",
-             "list_emojis", "card_action", "calendar_rsvp", "read_doc_comments", "draft_doc_reply",
+             "list_emojis", "card_action", "approve_ticket", "calendar_rsvp", "read_doc_comments", "draft_doc_reply",
              "reply_doc_comment", "set_doc_comment_status", "mark_doc_read"}
 
 
@@ -125,9 +125,9 @@ def execute(ext, name, args=None, rid="r1"):
     return aa.execute(ext, name, args or {}, rid)
 
 class DispatchTests(unittest.TestCase):
-    def test_registry_covers_24_actions(self):
+    def test_registry_covers_25_actions(self):
         self.assertEqual(set(aa.HANDLERS), ALL_NAMES)
-        self.assertEqual(len(aa.HANDLERS), 24)
+        self.assertEqual(len(aa.HANDLERS), 25)
     def test_unknown_action_and_bad_args(self):
         with self.assertRaises(peer.Error) as cm:
             execute(FakeExt(), "nope")
@@ -443,6 +443,7 @@ class SmokeTests(unittest.TestCase):
                 "subscribe_topic": {"chat": "41", "thread_id": "t", "active": True},
                 "mark_read": {"chats": "41"}, "message_readers": {"chat": "41", "message_id": "m"},
                 "list_emojis": {}, "card_action": {"chat": "41", "message_id": "m", "action_id": "a"},
+                "approve_ticket": {"chat": "41", "message_id": "m"},
                 "calendar_rsvp": {"chat": "41", "message_id": "m", "response": "accept"},
                 "read_doc_comments": {"token": "T", "feed_id": "1"},
                 "draft_doc_reply": {"token": "T", "feed_id": "1"},
@@ -450,6 +451,7 @@ class SmokeTests(unittest.TestCase):
                 "set_doc_comment_status": {"token": "T", "feed_id": "1", "comment": "c", "solved": True},
                 "mark_doc_read": {"token": "T", "feed_id": "1", "notices": "1"}}
             with patch.object(aa.lark_edit, "edit"), patch.object(aa.actions, "_pull_message", return_value={}), \
+                    patch.object(aa.ticket_approve, "approve_ticket", return_value={"status": "approved", "ticket_id": "TK-1"}), \
                     patch.object(backend.history, "render_rows", create=True, return_value=[{"id": "m", "text": "x"}]):
                 for name, arg in args.items():
                     with self.subTest(name=name):

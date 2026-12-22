@@ -346,7 +346,7 @@ func (sp *Super) prepareDeliveryWithApproval(target, pane string, list []*Trigge
 		if lark.ticketApproval {
 			log.Printf("%s guard policy=%s submit trigger=%s thread=%q target=%q actor=%s mode=%s grant=%d ticket_approve=dept dept=%q",
 				t.Source, larkPolicyVersion, t.ID, t.Thread, target, lark.actor, lark.mode, lark.grant, lark.ticketApprovalDept)
-			auditLog = larkTicketApprovalAuditLog(policy, approval.sender, lark.ticketApprovalDept, sp.now())
+			auditLog = larkTicketAuthAuditLog(policy, approval.sender, lark.ticketApprovalDept, sp.now())
 		} else {
 			log.Printf("%s guard policy=%s submit trigger=%s thread=%q target=%q actor=%s mode=%s grant=%d",
 				t.Source, larkPolicyVersion, t.ID, t.Thread, target, lark.actor, lark.mode, lark.grant)
@@ -474,7 +474,10 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 		}
 		if auditLog != nil {
 			if err := sp.recordActivityLog(*auditLog); err != nil {
-				log.Printf("record lark ticket approval audit: %v", err)
+				log.Printf("record lark ticket auth audit failed (revoking approval grant): %v", err)
+				// Fail closed: never deliver an unaudited ticket approval grant.
+				lark.ticketApproval = false
+				lark.ticketApprovalDept = ""
 			}
 		}
 		nonce := ""

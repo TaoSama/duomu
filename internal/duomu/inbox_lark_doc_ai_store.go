@@ -153,6 +153,9 @@ func (h *extHost) fileDocSnapshotAt(c InboxConv, result extproto.LarkDocResult, 
 		t, th := sp.prepareTriggerLocked(larkSource, c.thread(), from, x.prompt, "", target, reply)
 		t.LarkRequest = newLarkRequest(c, incomingMsg{Sender: x.reply.AuthorID, Owner: x.owner})
 		t.LarkRequest.OtherTrigger = x.otherTrigger
+		if x.otherTrigger {
+			t.LarkRequest.TriggerWord = x.triggerWord
+		}
 		t.LarkRequest.Doc = &larkDocReplyRoute{Source: *c.Doc, Watch: watch, Comment: comment, Reply: reply}
 		t.LarkText, t.Alias = x.request, x.alias
 		h.prepareConvDeliveryLocked(c, "", t, dedicated)

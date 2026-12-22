@@ -277,10 +277,10 @@ func (st *extStore) nextDocWatch(account string, now time.Time, schedule func(In
 }
 
 type docCandidate struct {
-	comment                extproto.LarkDocComment
-	reply                  extproto.LarkDocReply
-	prompt, request, alias string
-	owner, otherTrigger    bool
+	comment                             extproto.LarkDocComment
+	reply                               extproto.LarkDocReply
+	prompt, request, alias, triggerWord string
+	owner, otherTrigger                 bool
 }
 
 func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, unseen map[docFloorKey]struct{}, cutoff time.Time, hint string) ([]docCandidate, error) {
@@ -364,7 +364,11 @@ func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, unse
 					request = rest
 				}
 			}
-			candidates = append(candidates, docCandidate{comment, reply, docPrompt(c, target, comment, reply, request), request, alias, owner, otherTrigger})
+			matchedTriggerWord := ""
+			if otherTrigger {
+				matchedTriggerWord = other
+			}
+			candidates = append(candidates, docCandidate{comment, reply, docPrompt(c, target, comment, reply, request), request, alias, matchedTriggerWord, owner, otherTrigger})
 		}
 	}
 	sort.SliceStable(candidates, func(i, j int) bool {
