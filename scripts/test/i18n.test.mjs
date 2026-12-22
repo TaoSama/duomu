@@ -296,6 +296,11 @@ test("server localizers preserve zh and translate quota, event and server string
 
   I.setLang("en");
   assert.equal(I.localizeQuotaText("订阅用量"), "Subscription usage");
+  assert.equal(I.localizeQuotaText("可用"), "Available");
+  assert.equal(I.localizeQuotaText("受限"), "Limited");
+  assert.equal(I.localizeQuotaText("耗尽"), "Exhausted");
+  assert.equal(I.localizeQuotaText("剩 99% ($2.43 / $483.87)"), "99% left ($2.43 / $483.87)");
+  assert.equal(I.localizeQuotaText("用 1% ($2.43 / $483.87)"), "1% used ($2.43 / $483.87)");
   assert.equal(I.localizeQuotaText("已扫描 3 台在线电脑"), "Scanned 3 online computers");
   assert.equal(I.localizeQuotaText("剩余 82%（已用 18%）"), "82% left (18% used)");
   assert.equal(I.localizeQuotaText("读 1.2M / 写 340K"), "Read 1.2M / Write 340K");

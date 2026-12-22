@@ -28,6 +28,8 @@
     "全部": "All",
     "顶栏同时展示全部订阅": "Show all subscriptions in header",
     "可用": "Available",
+    "受限": "Limited",
+    "耗尽": "Exhausted",
     "缓存": "Cached",
     "部分缓存": "Partial cache",
     "已重置": "Reset",
@@ -103,8 +105,9 @@
     s = s.replace(/(\d+)\/(\d+)\s*可用/g, "$1/$2 available");
     s = s.replace(/：\s*剩余\s+(\d+%)\s*（已用\s*(\d+%)）/g, ": $1 left ($2 used)");
     s = s.replace(/剩余\s+(\d+%)\s*（已用\s*(\d+%)）/g, "$1 left ($2 used)");
-    s = s.replace(/^剩\s*(\d+%)$/, "$1 left");
-    s = s.replace(/^用\s*(\d+%)$/, "$1 used");
+    s = s.replace(/(^|\s)剩\s*(\d+%)(?=$|\s)/g, "$1$2 left");
+    s = s.replace(/(^|\s)用\s*(\d+%)(?=$|\s)/g, "$1$2 used");
+    s = s.replace(/（已用\s*(\d+%)）/g, " ($1 used)");
     s = s.replace(/^剩余\s+(.+)$/, "$1 left");
     s = s.replace(/预计\s+(.+?)\s+恢复/g, "Expected reset $1");
     s = s.replace(/即将重置（([^）]+)）/g, "Resetting soon ($1)");

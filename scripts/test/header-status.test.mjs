@@ -303,3 +303,85 @@ test("provider load folds use their stable key and keep an explicit collapsed ch
   assert.match(closed, /data-hs-fold-row="usage:订阅额度:ext:sample:models" aria-expanded="false"/);
   assert.doesNotMatch(closed, /1\.7x/);
 });
+
+test("in-card fold renders inside the provider card without nesting buttons inside role=button", () => {
+  const key = "usage:订阅额度:ext:sample:models";
+  const slots = [{ id: "usage", state: "ok", status: { sections: [{
+    title: "订阅额度",
+    rows: [{
+      label: "Team Plan",
+      key: "ext:sample",
+      icon: "provider",
+      icon_url: "/api/ext/sample/icon?v=abc123",
+      value: "19:14",
+      tone: "muted",
+      badges: [
+        { text: "Enterprise Team Plan", tone: "" },
+        { text: "可用", tone: "ok" },
+      ],
+      action: { name: "set_header_focus", args: { focus: "ext:sample" }, label: "点击在顶栏固定显示 Team Plan" },
+      meters: [
+        { label: "当期额度 (月额 $1500)", value: "剩 99% ($2.43 / $483.87)", percent: 99.5, tone: "ok", sub: "9d4h 后（01-01 00:00）" },
+        { label: "5H", value: "剩 97%", percent: 97, tone: "ok", sub: "4h43m 后（12-23 00:00）" },
+      ],
+      fold: {
+        label: "模型负载",
+        key: "ext:sample:models",
+        expanded: false,
+        folded_rows: [
+          { label: "Model Pro", value: "1.7x", badges: [{ text: "中负载", tone: "warn" }] },
+        ],
+      },
+    }],
+  }] } }];
+
+  const collapsed = hs.render(slots, {
+    openId: "usage",
+    icons: { provider: '<svg data-ico="provider"></svg>' },
+  });
+  // Icon URL renders inside .hs-row-ico as .src-logo; fallback icon not used when icon_url is valid
+  assert.match(collapsed, /<span class="hs-row-ico"[^>]*><img class="src-logo" src="\/api\/ext\/sample\/icon\?v=abc123" alt=""><\/span>/);
+  // Card has .has-fold, and the clickable action region is .hs-row-main (sibling of .hs-card-fold, no nested button in role="button")
+  assert.match(collapsed, /class="hs-row is-action has-fold"/);
+  assert.match(collapsed, /<div class="hs-row-main is-action" role="button" tabindex="0"[^>]*data-hs-action="set_header_focus"/);
+  assert.match(collapsed, /<div class="hs-card-fold" data-hs-key="usage:订阅额度:ext:sample:models">/);
+  assert.match(collapsed, /class="hs-fold-row hs-card-fold-btn" data-hs-fold-row="usage:订阅额度:ext:sample:models" aria-expanded="false"/);
+  assert.doesNotMatch(collapsed, /hs-card-fold[^>]*>.*hs-healthy-dot/);
+  assert.doesNotMatch(collapsed, /Model Pro/);
+  // Wide meter gets is-wide + is-wide-desktop and splits parenthesized amount into .hs-val-detail; compact meter stays plain
+  assert.match(collapsed, /class="hs-item hs-ok is-wide is-wide-desktop"[^>]*>.*当期额度/);
+  assert.match(collapsed, /class="hs-val">剩 99% <span class="hs-val-detail">\(\$2\.43 \/ \$483\.87\)<\/span><\/span>/);
+  assert.match(collapsed, /class="hs-item hs-ok"[^>]*>.*>5H</);
+  // Long badge has title attribute for truncated labels; short status badge stays clean
+  assert.match(collapsed, /class="hs-badge" title="Enterprise Team Plan">Enterprise Team Plan<\/span>/);
+  assert.match(collapsed, /class="hs-badge hs-ok">可用<\/span>/);
+
+  // Expanded in-card fold reveals children inside .hs-card-fold
+  const expanded = hs.render(slots, {
+    openId: "usage",
+    expandedFolds: { [key]: true },
+  });
+  assert.match(expanded, /aria-expanded="true"/);
+  assert.match(expanded, /Model Pro/);
+  assert.match(expanded, />收起</);
+});
+
+test("row icon_url rejects unsafe URLs and falls back to built-in icon", () => {
+  const html = hs.render([{
+    id: "usage",
+    state: "ok",
+    status: {
+      sections: [{
+        title: "订阅额度",
+        rows: [
+          { label: "BadScheme", icon: "provider", icon_url: "javascript:alert(1)" },
+          { label: "BadHost", icon: "provider", icon_url: "https://evil.example/a.svg" },
+          { label: "NoURL", icon: "provider" },
+        ],
+      }],
+    },
+  }], { openId: "usage", icons: { provider: '<svg data-ico="provider"></svg>' } });
+  assert.doesNotMatch(html, /javascript:/);
+  assert.doesNotMatch(html, /evil\.example/);
+  assert.equal((html.match(/data-ico="provider"/g) || []).length, 3);
+});

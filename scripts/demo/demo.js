@@ -1235,6 +1235,126 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     { id: "sm_demo_fast", name: "轻量网关", protocol: "openai_chat", base_url: "https://api.example.invalid/v1", models: ["gpt-luna-mini", "gpt-fast-nano"], default_model: "gpt-luna-mini", has_api_key: true, updated_at: now - 3600e3 },
     { id: "sm_demo_alt", name: "备用推理网关", protocol: "anthropic_messages", base_url: "https://messages.example.invalid/v1", models: ["claude-haiku-fast"], default_model: "claude-haiku-fast", has_api_key: true, updated_at: now - 7200e3 },
   ];
+  let demoUsageFocus = "auto";
+  const demoHeaderStatusSlot = () => {
+    const isAll = demoUsageFocus === "all";
+    const isAuto = !isAll && (demoUsageFocus === "" || demoUsageFocus === "auto");
+    const pinGemini = demoUsageFocus === "antigravity";
+    const pinExt = demoUsageFocus === "ext:team-quota";
+    const geminiItem = { label: "Gemini", icon: "agy", accent: "gemini", tone: "ok" };
+    const extItem = { label: "Team Quota", value: "剩 99% ($2.43 / $483.87)", percent: 99.5, tone: "ok", icon: "provider" };
+    let items, compact;
+    if (isAll) {
+      items = [
+        { label: "Gemini 5H", value: "97%", percent: 97, tone: "ok", icon: "agy", accent: "gemini" },
+        extItem,
+      ];
+      compact = "Gemini 剩97% · Team Quota 剩 99% ($2.43 / $483.87)";
+    } else if (pinExt) {
+      items = [extItem];
+      compact = "Team Quota 剩 99% ($2.43 / $483.87)";
+    } else {
+      items = [
+        geminiItem,
+        { label: "5H", value: "97%", percent: 97, tone: "ok" },
+        { label: "7D", value: "60%", percent: 60, tone: "ok" },
+      ];
+      compact = "Gemini · 5H 97% · 7D 60%";
+    }
+    return {
+      id: "usage",
+      name: "订阅用量",
+      label: "用量",
+      icon_url: "ext-icons/usage.svg",
+      state: "ok",
+      live_only: true,
+      status: {
+        title: "订阅用量",
+        compact,
+        updated_at: new Date(now - 60e3).toISOString(),
+        items,
+        sections: [
+          {
+            title: "订阅额度",
+            meta: "点击卡片切换顶栏显示",
+            chips: [
+              { label: "跟随模型", selected: isAuto, action: { name: "set_header_focus", args: { focus: "auto" }, label: "顶栏自动跟随当前会话模型" } },
+              { label: "全部", selected: isAll, action: { name: "set_header_focus", args: { focus: "all" }, label: "顶栏同时展示全部订阅" } },
+            ],
+            rows: [
+              {
+                label: "Gemini",
+                icon: "agy",
+                accent: "gemini",
+                current: !isAll && !pinExt,
+                selected: pinGemini,
+                badges: [
+                  { text: "G1 Ultra", tone: "info" },
+                  { text: "可用", tone: "ok" },
+                ],
+                action: {
+                  name: "set_header_focus",
+                  args: { focus: pinGemini ? "auto" : "antigravity" },
+                  label: pinGemini ? "点击取消固定 Gemini，恢复跟随当前会话模型" : "点击在顶栏固定显示 Gemini",
+                },
+                meters: [
+                  { label: "5H", value: "剩 97%", sub: "4h43m 后（12-23 00:00）", percent: 97, tone: "ok" },
+                  { label: "7D", value: "剩 60%", sub: "4d10h 后（12-27 05:47）", percent: 60, tone: "ok" },
+                  { label: "Partner 5H", value: "剩 46%", sub: "51m 后（20:08）", percent: 46, tone: "warn" },
+                  { label: "Partner 7D", value: "剩 73%", sub: "6d19h 后（12-29 15:08）", percent: 73, tone: "ok" },
+                ],
+              },
+              {
+                label: "Team Quota",
+                key: "ext:team-quota",
+                icon: "provider",
+                current: pinExt,
+                selected: pinExt,
+                value: "19:14",
+                tone: "muted",
+                badges: [
+                  { text: "Team · Standard", tone: "" },
+                  { text: "可用", tone: "ok" },
+                ],
+                action: {
+                  name: "set_header_focus",
+                  args: { focus: pinExt ? "auto" : "ext:team-quota" },
+                  label: pinExt ? "点击取消固定 Team Quota，恢复跟随当前会话模型" : "点击在顶栏固定显示 Team Quota",
+                },
+                meters: [
+                  { label: "当期额度 (月额 $1500)", value: "剩 99% ($2.43 / $483.87)", sub: "9d4h 后（01-01 00:00）", percent: 99.5, tone: "ok" },
+                  { label: "周额度", value: "剩 74%", sub: "2d5h 后（12-25 00:00）", percent: 74, tone: "ok" },
+                ],
+                fold: {
+                  label: "模型负载",
+                  key: "ext:team-quota:models",
+                  folded_rows: [
+                    { label: "Model Fast", badges: [{ text: "低负载", tone: "ok" }], value: "1x" },
+                    { label: "Model Pro", badges: [{ text: "中负载", tone: "warn" }], value: "1.7x", sublabel: "19:14" },
+                    { label: "Model Ultra", badges: [{ text: "高负载", tone: "danger" }], value: "2.3x" },
+                  ],
+                },
+              },
+            ],
+          },
+          {
+            title: "今日用量",
+            meta: "3 台在线电脑",
+            link: { label: "查看明细", href: "#/devices/stats" },
+            rows: [
+              {
+                label: "今日",
+                badges: [{ text: "缓存 96.4%", tone: "ok" }, { text: "与平时持平", tone: "muted" }],
+                value: "428.5M tok",
+                tone: "info",
+                detail: "预计全天 ≈ 580M · 平时全天 575M · 1,420 次请求 · 读 410M",
+              },
+            ],
+          },
+        ],
+      },
+    };
+  };
   const demoSmallModelDefaultMachine = () => {
     for (const id of ["larkx", "lark-bot"]) {
       const setting = extData.extensions.find((x) => x.manifest.id === id)?.setting;
@@ -2116,7 +2236,11 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       [larkThread]: { name: "产品周会", topic: larkThreadMessages[0].text, is_topic: true, from: "你", at: larkThreadMessages[1].at },
     } });
     if (p === "/api/inbox/lark-thread") return json({ messages: larkThreadMessages });
-    if (p === "/api/ext/header-status") return json({ slots: [] });
+    if (p === "/api/ext/usage/do" && method === "POST") {
+      if (body?.action === "set_header_focus") demoUsageFocus = String(body.args?.focus || "auto");
+      return json({ text: "ok" });
+    }
+    if (p === "/api/ext/header-status") return json({ slots: [demoHeaderStatusSlot()] });
     if (p === "/api/ext/settings") { Object.assign(extData, { trigger: body.trigger ?? extData.trigger, other_trigger_enabled: body.other_trigger_enabled ?? extData.other_trigger_enabled, other_trigger: body.other_trigger ?? extData.other_trigger, footer: body.footer ?? extData.footer, working_reaction: body.working_reaction ?? extData.working_reaction }); return json({ trigger: extData.trigger, other_trigger_enabled: extData.other_trigger_enabled, other_trigger: extData.other_trigger, footer: extData.footer, working_reaction: extData.working_reaction, default_working_reaction: extData.default_working_reaction }); }
     if (p === "/api/ext") return json(extData);
     if (p === "/api/ext-markets") return json(marketBundle());

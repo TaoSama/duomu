@@ -30,17 +30,19 @@ const builtin = {
   },
 };
 const extensionRows = [
-  { label: "Example Usage", key: "ext:example", badges: [{ text: "Team", tone: "muted" }, { text: "Available", tone: "muted" }],
+  { label: "Example Usage", key: "ext:example", icon: "provider", value: "19:14", tone: "muted",
+    badges: [{ text: "Team", tone: "" }, { text: "可用", tone: "ok" }],
+    action: { name: "set_header_focus", args: { focus: "ext:example" }, label: "点击在顶栏固定显示 Example Usage" },
     meters: [
-      { label: "Monthly budget", value: "$7.5 / $1,500", percent: 99.5, tone: "ok", sub: "12/31 16:00 重置" },
-      { label: "Weekly", value: "剩 74%", percent: 74, tone: "ok" },
-    ] },
-  { label: "模型负载", key: "ext:example:models", folded_rows: [
-    { label: "Example fast model", badges: [{ text: "低负载", tone: "ok" }] },
-    { label: "Example reasoning model", badges: [{ text: "中负载", tone: "warn" }], value: "1.7x", sublabel: "16:15" },
-    { label: "Example large model", badges: [{ text: "高负载", tone: "danger" }], value: "2.3x" },
-    { label: "Example preview", badges: [{ text: "未知", tone: "muted" }] },
-  ] },
+      { label: "Monthly budget", value: "剩 99% ($7.5 / $1,500)", percent: 99.5, tone: "ok", sub: "9d4h 后（12-31 16:00）" },
+      { label: "Weekly", value: "剩 74%", percent: 74, tone: "ok", sub: "2d5h 后（12-25 00:00）" },
+    ],
+    fold: { label: "模型负载", key: "ext:example:models", folded_rows: [
+      { label: "Example fast model", badges: [{ text: "低负载", tone: "ok" }] },
+      { label: "Example reasoning model", badges: [{ text: "中负载", tone: "warn" }], value: "1.7x", sublabel: "16:15" },
+      { label: "Example large model", badges: [{ text: "高负载", tone: "danger" }], value: "2.3x" },
+      { label: "Example preview", badges: [{ text: "未知", tone: "muted" }] },
+    ] } },
 ];
 const composed = { ...builtin, live_only: true, status: { ...builtin.status, sections: [{
   ...builtin.status.sections[0], rows: [...builtin.status.sections[0].rows, ...extensionRows],
@@ -93,18 +95,19 @@ for (const width of [1440, 960, 390]) {
         await page.goto("http://collie-test.local/#/collie", { waitUntil: "domcontentloaded" });
         await page.locator('[data-hs-toggle="usage"]:visible').click();
         const panel = page.locator(".hs-panel:visible");
-        const fold = panel.locator("[data-hs-fold-row]");
+        const fold = panel.locator(".hs-row.has-fold .hs-card-fold [data-hs-fold-row]");
         await fold.waitFor();
         assert.equal(await fold.getAttribute("aria-expanded"), "false");
-        await panel.getByText("$7.5 / $1,500", { exact: true }).waitFor();
+        await panel.locator('.hs-row.has-fold .hs-badge.hs-ok', { hasText: "可用" }).waitFor();
+        await panel.getByText("剩 99% ($7.5 / $1,500)", { exact: true }).waitFor();
         await fold.click();
         await panel.getByText("1.7x", { exact: true }).waitFor();
         for (const tone of ["ok", "warn", "danger", "muted"]) {
-          assert.equal(await panel.locator(`.hs-fold-children .hs-badge.hs-${tone}`).count(), 1);
+          assert.equal(await panel.locator(`.hs-card-fold .hs-fold-children .hs-badge.hs-${tone}`).count(), 1);
         }
         assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
         assert.equal(await page.evaluate(() => devicePixelRatio), 2);
-        const overflow = await panel.evaluate(el => [el, el.querySelector(".hs-body"), ...el.querySelectorAll(".hs-row, .hs-fold-group")]
+        const overflow = await panel.evaluate(el => [el, el.querySelector(".hs-body"), ...el.querySelectorAll(".hs-row, .hs-fold-group, .hs-card-fold")]
           .filter(node => node.scrollWidth > node.clientWidth + 1)
           .map(node => node.className));
         assert.deepEqual(overflow, []);
@@ -120,7 +123,7 @@ for (const width of [1440, 960, 390]) {
         assert.equal(await page.evaluate(() => Object.values(localStorage).some(value => value.includes("Example Usage"))), false);
         await page.evaluate(() => { window.extUsageAvailable = false; });
         await panel.locator("[data-hs-refresh]").click();
-        await panel.getByText("$7.5 / $1,500", { exact: true }).waitFor({ state: "detached" });
+        await panel.getByText("剩 99% ($7.5 / $1,500)", { exact: true }).waitFor({ state: "detached" });
         await panel.getByText("Claude", { exact: true }).waitFor();
         assert.deepEqual(errors, []);
       } finally {

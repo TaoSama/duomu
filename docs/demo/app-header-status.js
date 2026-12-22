@@ -123,6 +123,7 @@ duomuApp.register(function* (shared) {
     antigravity: shared.GLYPHS.agy,
     gemini: '<svg viewBox="0 0 24 24"><path fill="#4E86F7" stroke="none" d="M12 2c.6 5.2 4.8 9.4 10 10-5.2.6-9.4 4.8-10 10-.6-5.2-4.8-9.4-10-10 5.2-.6 9.4-4.8 10-10z"/></svg>',
     machine: (0, shared.ico)("monitor"),
+    provider: (0, shared.ico)("gauge"),
   };
   const canHoverHeaderStatus = () => matchMedia("(hover: hover) and (pointer: fine)").matches && !(0, shared.narrow)();
   function clearHeaderStatusTimers() {
@@ -502,7 +503,7 @@ duomuApp.register(function* (shared) {
     }
     if ((e.key === "Enter" || e.key === " ") && !(0, shared.composing)(e)) {
       const actEl = document.activeElement?.closest?.("[data-hs-action]");
-      if (actEl && actEl.tagName !== "BUTTON") {
+      if (actEl && actEl.tagName !== "BUTTON" && document.activeElement === actEl) {
         e.preventDefault();
         runHeaderStatusAction(actEl);
         return;

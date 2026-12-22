@@ -241,7 +241,7 @@ DUOMU_HOME/ext/<id>/
 ```
 
 - `name` 和 `primary` 必填。额度需要 `label`，以及 0–100 的 `used_percent` 或成对的 `used`（非负）与 `total`（正数），数值上限为 10¹⁵。两种表示可同时填写。`unit` 置于数字前，`resets_at` 用 RFC 3339。最多三条 `supplemental`。
-- `plan`、`status`、`updated_at` 和 `models` 可选。最多二十条模型，每条有 `name`、`load`（`low`、`medium`、`high` 或 `unknown`），可带正数 `multiplier`（上限 10⁶）及 RFC 3339 的 `updated_at`。`models_expanded: true` 设置初始展开。
+- `plan`、`status`、`updated_at` 和 `models` 可选。`status` 按枚举映射为与原生一致的状态徽标与中英文文案（`available`/`ok`、`limited`、`exhausted`、`expired`、`unavailable`、`error`，其余未知值统一显示为「未知」）。最多二十条模型，每条有 `name`、`load`（`low`、`medium`、`high` 或 `unknown`），可带正数 `multiplier`（上限 10⁶）及 RFC 3339 的 `updated_at`。`models_expanded: true` 设置初始展开。
 - `ttl_s` 默认 900 秒，可指定 60–3600 秒，从宿主收到上报时起算。扩展应在过期前刷新。连接断开、停用、换机、重启或卸载会清除快照，重新连上后以下一次上报为准。主动清除发 `{"clear":true}`。
 - 字段只参与文本或数值渲染。名称最多 80 个字符，套餐、状态和额度标签最多 48 个字符，单位最多 8 个字符。
 

@@ -24,15 +24,16 @@ duomuApp.register(function* (shared) {
   const hsValidAction = (a) => hsIsObj(a) && hsOptStr(a.name) && hsOptStr(a.label) && (a.args == null || hsIsObj(a.args));
   const hsValidBadge = (b) => hsIsObj(b) && hsOptStr(b.text) && hsOptStr(b.tone);
   const hsValidItem = (it) => hsIsObj(it) && hsOptStr(it.label) && hsOptStr(it.value) && hsOptStr(it.sub)
-    && hsOptStr(it.icon) && hsOptStr(it.accent) && hsOptStr(it.tone) && hsOptStr(it.tooltip) && hsOptNum(it.percent);
+    && hsOptStr(it.icon) && hsOptStr(it.icon_url) && hsOptStr(it.accent) && hsOptStr(it.tone) && hsOptStr(it.tooltip) && hsOptNum(it.percent);
   const hsValidChip = (c) => hsIsObj(c) && hsOptStr(c.label) && hsOptStr(c.tone) && hsOptBool(c.selected)
     && (c.action == null || hsValidAction(c.action));
   const hsValidRow = (r, depth = 0) => depth <= HS_MAX_FOLD_DEPTH && hsIsObj(r)
     && hsOptStr(r.label) && hsOptStr(r.sublabel) && hsOptStr(r.value) && hsOptStr(r.detail)
-    && hsOptStr(r.badge) && hsOptStr(r.icon) && hsOptStr(r.accent) && hsOptStr(r.tone)
+    && hsOptStr(r.badge) && hsOptStr(r.icon) && hsOptStr(r.icon_url) && hsOptStr(r.accent) && hsOptStr(r.tone)
     && hsOptBool(r.current) && hsOptBool(r.selected) && hsOptStr(r.key) && hsOptBool(r.expanded)
     && hsArrOf(r.badges, hsValidBadge) && hsArrOf(r.meters, hsValidItem)
     && (r.metric == null || hsValidItem(r.metric)) && (r.action == null || hsValidAction(r.action))
+    && (r.fold == null || hsValidRow(r.fold, depth + 1))
     && (r.folded_rows === undefined || (Array.isArray(r.folded_rows) && r.folded_rows.every((f) => hsValidRow(f, depth + 1))));
   const hsValidSection = (sec) => hsIsObj(sec) && hsOptStr(sec.title) && hsOptStr(sec.meta)
     && hsOptStr(sec.icon) && hsOptStr(sec.accent) && hsOptBool(sec.collapsible) && hsOptBool(sec.collapsed)
@@ -191,6 +192,7 @@ duomuApp.register(function* (shared) {
   function hsRowHasSublabel(r) {
     if (!hsIsObj(r)) return false;
     if (Object.prototype.hasOwnProperty.call(r, "sublabel") && r.sublabel !== undefined) return true;
+    if (r.fold && hsRowHasSublabel(r.fold)) return true;
     return Array.isArray(r.folded_rows) && r.folded_rows.some(hsRowHasSublabel);
   }
 
@@ -203,6 +205,7 @@ duomuApp.register(function* (shared) {
     if (!hsIsObj(r)) return r;
     const out = { ...r };
     delete out.sublabel;
+    if (r.fold) out.fold = hsSanitizeRowForCache(r.fold);
     if (Array.isArray(r.folded_rows)) out.folded_rows = r.folded_rows.map(hsSanitizeRowForCache);
     return out;
   }

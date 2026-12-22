@@ -21,6 +21,7 @@ const (
 
 type usageProviderSnapshot struct {
 	id      string
+	iconURL string
 	data    extproto.UsageProvider
 	expires time.Time
 }
@@ -97,7 +98,11 @@ func (r *extRun) publishUsage(params json.RawMessage, now time.Time) (any, error
 	if p.Clear {
 		r.usageProvider = nil
 	} else {
-		r.usageProvider = &usageProviderSnapshot{"ext:" + r.man.ID, p, now.Add(time.Duration(p.TTLSecs) * time.Second)}
+		iconURL := r.man.IconURL
+		if m := h.cat[r.man.ID]; m != nil && m.IconURL != "" {
+			iconURL = m.IconURL
+		}
+		r.usageProvider = &usageProviderSnapshot{"ext:" + r.man.ID, iconURL, p, now.Add(time.Duration(p.TTLSecs) * time.Second)}
 	}
 	return struct{}{}, nil
 }
@@ -139,24 +144,28 @@ func formatUsageAmount(v float64) string {
 
 func providerMeter(q extproto.UsageQuota, usedMode bool, now time.Time) extproto.HeaderStatusItem {
 	m := extproto.HeaderStatusItem{Label: q.Label}
-	used := q.UsedPercent
+	var used float64
+	amount := ""
 	if q.Used != nil {
-		m.Value = q.Unit + formatUsageAmount(*q.Used) + " / " + q.Unit + formatUsageAmount(*q.Total)
-		if used == nil {
-			used = subPtrFloat(min(*q.Used, *q.Total) / *q.Total * 100)
-		}
+		amount = q.Unit + formatUsageAmount(*q.Used) + " / " + q.Unit + formatUsageAmount(*q.Total)
+		used = min(*q.Used, *q.Total) / *q.Total * 100
+	} else {
+		used = *q.UsedPercent
 	}
-	pct := *used
+	pct := used
 	if !usedMode {
 		pct = 100 - pct
 	}
-	m.Percent, m.Tone = subPtrFloat(pct), subToneForUsed(*used)
-	if m.Value == "" {
-		if usedMode {
-			m.Value = fmt.Sprintf("用 %d%%", subPctWhole(pct))
-		} else {
-			m.Value = fmt.Sprintf("剩 %d%%", subPctWhole(pct))
-		}
+	m.Percent, m.Tone = subPtrFloat(pct), subToneForUsed(used)
+	pctText := fmt.Sprintf("剩 %d%%", subPctWhole(pct))
+	if usedMode {
+		pctText = fmt.Sprintf("用 %d%%", subPctWhole(pct))
+	}
+	if amount != "" {
+		m.Value = fmt.Sprintf("%s (%s)", pctText, amount)
+		m.Tooltip = fmt.Sprintf("%s：%s（已用 %d%%）", q.Label, m.Value, subPctWhole(used))
+	} else {
+		m.Value = pctText
 	}
 	if q.ResetsAt != nil {
 		m.Sub = subFormatResetDetail(*q.ResetsAt, now)
@@ -164,8 +173,32 @@ func providerMeter(q extproto.UsageQuota, usedMode bool, now time.Time) extproto
 	return m
 }
 
-func providerFocusAction(focus string) *extproto.HeaderStatusAction {
-	return &extproto.HeaderStatusAction{Name: "set_header_focus", Args: map[string]any{"focus": focus}}
+func providerStatusBadge(raw string) (extproto.HeaderStatusBadge, bool) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return extproto.HeaderStatusBadge{}, false
+	}
+	s = strings.NewReplacer("-", "_", " ", "_").Replace(s)
+	switch s {
+	case "ok", "available", "active", "normal", "healthy", "ready", "enabled", "可用", "正常":
+		return extproto.HeaderStatusBadge{Text: "可用", Tone: "ok"}, true
+	case "limited", "rate_limited", "throttled", "restricted", "degraded", "warning", "warn", "受限", "已限流", "限流":
+		return extproto.HeaderStatusBadge{Text: "受限", Tone: "warn"}, true
+	case "exhausted", "depleted", "exceeded", "quota_exceeded", "out_of_quota", "empty", "耗尽", "已耗尽", "用尽", "已用尽":
+		return extproto.HeaderStatusBadge{Text: "耗尽", Tone: "danger"}, true
+	case "expired", "refresh_needed", "stale", "已过期", "过期", "等待刷新":
+		return extproto.HeaderStatusBadge{Text: "等待刷新", Tone: "danger"}, true
+	case "error", "failed", "读取失败", "异常", "错误":
+		return extproto.HeaderStatusBadge{Text: "读取失败", Tone: "danger"}, true
+	case "unavailable", "offline", "disabled", "inactive", "unactivated", "pending", "suspended", "blocked", "暂不可用", "不可用", "停用", "已停用", "未激活", "待生效":
+		return extproto.HeaderStatusBadge{Text: "暂不可用", Tone: "danger"}, true
+	default:
+		return extproto.HeaderStatusBadge{Text: "未知", Tone: "muted"}, true
+	}
+}
+
+func providerFocusAction(focus, label string) *extproto.HeaderStatusAction {
+	return &extproto.HeaderStatusAction{Name: "set_header_focus", Args: map[string]any{"focus": focus}, Label: label}
 }
 
 func providerModelRow(m extproto.ModelLoad, now time.Time) extproto.HeaderStatusRow {
@@ -194,10 +227,13 @@ func mergeUsageProviders(hs *extproto.HeaderStatus, cfg subUsageConfig, provider
 	}
 	if len(hs.Sections) == 0 || hs.Sections[0].Title != usageSectionTitle {
 		section := extproto.HeaderStatusSection{Title: usageSectionTitle, Meta: "点击卡片切换顶栏显示"}
-		for _, chip := range []struct{ focus, label string }{{"auto", "跟随模型"}, {"all", "全部"}} {
+		for _, chip := range []struct{ focus, label, tip string }{
+			{"auto", "跟随模型", "顶栏自动跟随当前会话模型"},
+			{"all", "全部", "顶栏同时展示全部订阅"},
+		} {
 			selected := cfg.FocusOverride == chip.focus || (chip.focus == "auto" && cfg.FocusOverride == "")
 			section.Chips = append(section.Chips, extproto.HeaderStatusChip{
-				Label: chip.label, Selected: selected, Action: providerFocusAction(chip.focus),
+				Label: chip.label, Selected: selected, Action: providerFocusAction(chip.focus, chip.tip),
 			})
 		}
 		hs.Sections = append([]extproto.HeaderStatusSection{section}, hs.Sections...)
@@ -207,39 +243,49 @@ func mergeUsageProviders(hs *extproto.HeaderStatus, cfg subUsageConfig, provider
 		data := p.data
 		primary := providerMeter(*data.Primary, cfg.PercentMode == "used", now)
 		pinned := cfg.FocusOverride == p.id
-		action := providerFocusAction(p.id)
+		isCurrent := pinned || (noBuiltin && i == 0 && cfg.FocusOverride != "all")
+		action := providerFocusAction(p.id, fmt.Sprintf("点击在顶栏固定显示 %s", data.Name))
 		if pinned {
-			action = providerFocusAction("auto")
+			action = providerFocusAction("auto", fmt.Sprintf("点击取消固定 %s，恢复跟随当前会话模型", data.Name))
 		}
 		row := extproto.HeaderStatusRow{
-			Label: data.Name, Key: p.id, Selected: pinned, Action: action, Meters: []extproto.HeaderStatusItem{primary},
+			Label:    data.Name,
+			Key:      p.id,
+			Icon:     "provider",
+			IconURL:  p.iconURL,
+			Current:  isCurrent,
+			Selected: pinned,
+			Action:   action,
+			Meters:   []extproto.HeaderStatusItem{primary},
 		}
-		for _, badge := range []string{data.Plan, data.Status} {
-			if badge != "" {
-				row.Badges = append(row.Badges, extproto.HeaderStatusBadge{Text: badge, Tone: "muted"})
-			}
+		if data.Plan != "" {
+			row.Badges = append(row.Badges, extproto.HeaderStatusBadge{Text: data.Plan, Tone: subTierBadgeTone(data.Plan)})
+		}
+		if badge, ok := providerStatusBadge(data.Status); ok {
+			row.Badges = append(row.Badges, badge)
 		}
 		if data.UpdatedAt != nil {
-			row.Sublabel = subFormatClock(*data.UpdatedAt, now)
+			row.Value = subFormatClock(*data.UpdatedAt, now)
+			row.Tone = "muted"
 		}
 		for _, q := range data.Supplemental {
 			row.Meters = append(row.Meters, providerMeter(q, cfg.PercentMode == "used", now))
 		}
-		sec.Rows = append(sec.Rows, row)
 		if len(data.Models) > 0 {
-			fold := extproto.HeaderStatusRow{
+			fold := &extproto.HeaderStatusRow{
 				Label: "模型负载", Key: p.id + ":models", Expanded: data.ModelsExpanded,
 			}
 			for _, model := range data.Models {
 				fold.FoldedRows = append(fold.FoldedRows, providerModelRow(model, now))
 			}
-			sec.Rows = append(sec.Rows, fold)
+			row.Fold = fold
 		}
+		sec.Rows = append(sec.Rows, row)
 		if cfg.FocusOverride == "all" || pinned || (noBuiltin && i == 0) {
 			if pinned || (noBuiltin && i == 0) {
 				hs.Items, hs.Compact, hs.Error, hs.Tone = nil, "", "", primary.Tone
 			}
-			primary.Label, primary.Sub = data.Name, ""
+			primary.Label, primary.Sub, primary.Icon, primary.IconURL = data.Name, "", "provider", p.iconURL
 			hs.Items = append(hs.Items, primary)
 			if hs.Compact != "" {
 				hs.Compact += " · "

@@ -519,10 +519,11 @@ type HeaderStatusItem struct {
 	Label   string   `json:"label,omitempty"`
 	Value   string   `json:"value,omitempty"`
 	Sub     string   `json:"sub,omitempty"`
-	Icon    string   `json:"icon,omitempty"`    // optional built-in icon key (claude, codex, agy, gemini)
-	Accent  string   `json:"accent,omitempty"`  // optional brand accent (claude, codex, agy, gemini)
-	Percent *float64 `json:"percent,omitempty"` // 0..100 when a mini bar should be drawn
-	Tone    string   `json:"tone,omitempty"`    // "" | ok | info | warn | hot | danger | muted
+	Icon    string   `json:"icon,omitempty"`     // optional built-in icon key (claude, codex, agy, gemini, provider)
+	IconURL string   `json:"icon_url,omitempty"` // optional extension icon URL (/api/ext/<id>/icon?v=...)
+	Accent  string   `json:"accent,omitempty"`   // optional brand accent (claude, codex, agy, gemini)
+	Percent *float64 `json:"percent,omitempty"`  // 0..100 when a mini bar should be drawn
+	Tone    string   `json:"tone,omitempty"`     // "" | ok | info | warn | hot | danger | muted
 	Tooltip string   `json:"tooltip,omitempty"`
 }
 
@@ -572,6 +573,7 @@ type HeaderStatusRow struct {
 	Label      string              `json:"label"`
 	Sublabel   string              `json:"sublabel,omitempty"`
 	Icon       string              `json:"icon,omitempty"`
+	IconURL    string              `json:"icon_url,omitempty"`
 	Accent     string              `json:"accent,omitempty"`
 	Badge      string              `json:"badge,omitempty"`
 	Badges     []HeaderStatusBadge `json:"badges,omitempty"`
@@ -586,6 +588,7 @@ type HeaderStatusRow struct {
 	Key        string              `json:"key,omitempty"`      // stable fold identity within a section
 	Expanded   bool                `json:"expanded,omitempty"` // default for a folded row
 	FoldedRows []HeaderStatusRow   `json:"folded_rows,omitempty"`
+	Fold       *HeaderStatusRow    `json:"fold,omitempty"` // optional collapsible sub-group rendered inside this card
 }
 
 // MChannelWorking marks a message Collie took as a request: the chat app
