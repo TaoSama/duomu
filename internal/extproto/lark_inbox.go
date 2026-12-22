@@ -59,6 +59,8 @@ type LarkMessage struct {
 	CommentBoundary *InboxReadBoundary `json:"comment_boundary,omitempty"`
 	UnreadComments  bool               `json:"unread_comments,omitempty"`
 	CanRecall       bool               `json:"can_recall,omitempty"`
+	CanUrgent       bool               `json:"can_urgent,omitempty"`
+	AtUserIDs       []string           `json:"at_user_ids,omitempty"`
 	Reactions       []LarkReaction     `json:"reactions,omitempty"`
 	ThreadID        string             `json:"thread_id,omitempty"`
 	RootID          string             `json:"root_id,omitempty"`
@@ -74,9 +76,45 @@ type InboxLarkActionRequest struct {
 	MessageID string   `json:"message_id,omitempty"`
 	CommentID string   `json:"comment_id,omitempty"`
 	ThreadID  string   `json:"thread_id,omitempty"`
-	Key       string   `json:"key,omitempty"`
-	Active    *bool    `json:"active,omitempty"`
-	Target    string   `json:"target,omitempty"`
+	Key        string   `json:"key,omitempty"`
+	Active     *bool    `json:"active,omitempty"`
+	Target     string   `json:"target,omitempty"`
+	UrgentType string   `json:"urgent_type,omitempty"`
+	UserIDs    []string `json:"user_ids,omitempty"`
+	Query      string   `json:"query,omitempty"`
+	Limit      int      `json:"limit,omitempty"`
+}
+
+type LarkChatMember struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Nickname       string `json:"nickname,omitempty"`
+	Pinyin         string `json:"pinyin,omitempty"`
+	Avatar         string `json:"avatar,omitempty"`
+	Role           string `json:"role,omitempty"`
+	Recent         bool   `json:"recent,omitempty"`
+	Bot            bool   `json:"bot,omitempty"`
+	SMSPhone       bool   `json:"sms_phone"`
+	SMSPhoneReason string `json:"sms_phone_reason,omitempty"`
+	Mentioned      bool   `json:"mentioned,omitempty"`
+	Unread         bool   `json:"unread,omitempty"`
+}
+
+type LarkUrgentTargets struct {
+	Kind      string           `json:"kind"` // group or dm
+	CanUrgent bool             `json:"can_urgent"`
+	Peer      *LarkChatMember  `json:"peer,omitempty"`
+	Members   []LarkChatMember `json:"members,omitempty"`
+	AtUserIDs []string         `json:"at_user_ids,omitempty"`
+	UnreadIDs []string         `json:"unread_ids,omitempty"`
+	ReadIDs   []string         `json:"read_ids,omitempty"`
+}
+
+type LarkUrgentResult struct {
+	Status     string   `json:"status"` // ok or partial
+	Type       string   `json:"type"`
+	ChatterIDs []string `json:"chatter_ids,omitempty"`
+	SkippedIDs []string `json:"skipped_ids,omitempty"`
 }
 
 type LarkGroupRead struct {
@@ -95,9 +133,14 @@ type LarkGroupReaders struct {
 }
 
 type InboxLarkActionResult struct {
-	Profile      *LarkUserProfile  `json:"profile,omitempty"`
-	Messages     []Message         `json:"messages,omitempty"`
-	GroupReaders *LarkGroupReaders `json:"group_readers,omitempty"`
+	Profile       *LarkUserProfile   `json:"profile,omitempty"`
+	Messages      []Message          `json:"messages,omitempty"`
+	GroupReaders  *LarkGroupReaders  `json:"group_readers,omitempty"`
+	UrgentTargets *LarkUrgentTargets `json:"urgent_targets,omitempty"`
+	Urgent        *LarkUrgentResult  `json:"urgent,omitempty"`
+	Members       []LarkChatMember   `json:"members,omitempty"`
+	CanAtAll      bool               `json:"can_at_all,omitempty"`
+	Total         int                `json:"total,omitempty"`
 }
 
 // LarkUserProfile is the read-only card projection. Values are transient.

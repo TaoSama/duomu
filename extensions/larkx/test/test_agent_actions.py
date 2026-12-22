@@ -19,6 +19,7 @@ FOOTER = "AI 代发（Duomu）"
 ALL_NAMES = {"get_chat", "read_messages", "read_message", "read_topic", "download_media",
              "send_message", "send_images", "send_files", "edit_message", "recall_message", "react_message",
              "forward_message", "forward_topic", "subscribe_topic", "mark_read", "message_readers",
+             "list_chat_members", "urgent_message",
              "list_emojis", "card_action", "calendar_rsvp", "read_doc_comments", "draft_doc_reply",
              "reply_doc_comment", "set_doc_comment_status", "mark_doc_read"}
 
@@ -125,9 +126,9 @@ def execute(ext, name, args=None, rid="r1"):
     return aa.execute(ext, name, args or {}, rid)
 
 class DispatchTests(unittest.TestCase):
-    def test_registry_covers_24_actions(self):
+    def test_registry_covers_26_actions(self):
         self.assertEqual(set(aa.HANDLERS), ALL_NAMES)
-        self.assertEqual(len(aa.HANDLERS), 24)
+        self.assertEqual(len(aa.HANDLERS), 26)
     def test_unknown_action_and_bad_args(self):
         with self.assertRaises(peer.Error) as cm:
             execute(FakeExt(), "nope")
@@ -421,6 +422,41 @@ class ActionMappingTests(unittest.TestCase):
         with self.assertRaises(peer.Error):
             execute(self.ext, "calendar_rsvp", {"chat": "41", "message_id": "m1", "response": "maybe"})
 
+    def test_list_chat_members_and_urgent_message(self):
+        self.backend.native_inbox.result = {
+            "members": [{"id": "u2", "name": "林溪", "sms_phone": True}],
+            "can_at_all": True,
+        }
+        out = execute(self.ext, "list_chat_members", {"chat": "41", "query": "林", "limit": 20})
+        self.assertEqual(self.backend.native_inbox.calls[-1],
+                         {"action": "members", "chat_id": "41", "query": "林", "limit": 20})
+        self.assertIn("林溪(u2)", out["text"])
+        self.assertIn("支持 @所有人", out["text"])
+
+        with self.assertRaises(peer.Error) as cm:
+            execute(self.ext, "urgent_message", {"chat": "41", "message_id": "m1", "type": "sms"})
+        self.assertEqual(cm.exception.code, "invalid_params")
+        self.assertIn("confirm_disturb", cm.exception.message)
+
+        self.backend.native_inbox.result = {
+            "urgent": {"type": "app", "status": "ok", "chatter_ids": ["u2"], "skipped_ids": []}
+        }
+        out2 = execute(self.ext, "urgent_message", {"chat": "41", "message_id": "m1", "users": "u2"})
+        self.assertEqual(self.backend.native_inbox.calls[-1], {
+            "action": "urgent", "chat_id": "41", "message_id": "m1",
+            "urgent_type": "app", "user_ids": ["u2"],
+        })
+        self.assertIn("应用内加急（1 人）", out2["text"])
+
+        self.backend.native_inbox.result = {
+            "urgent": {"type": "phone", "status": "partial", "chatter_ids": ["u2"], "skipped_ids": ["u3"]}
+        }
+        out3 = execute(self.ext, "urgent_message", {
+            "chat": "41", "message_id": "m1", "users": "u2,u3", "type": "phone", "confirm_disturb": True,
+        })
+        self.assertEqual(self.backend.native_inbox.calls[-1]["urgent_type"], "phone")
+        self.assertIn("部分跳过 1 人", out3["text"])
+
 class SmokeTests(unittest.TestCase):
     def test_every_action_runs_and_is_json_safe(self):
         with tempfile.TemporaryDirectory() as data:
@@ -442,6 +478,8 @@ class SmokeTests(unittest.TestCase):
                 "forward_topic": {"chat": "41", "thread_id": "t", "target": "7"},
                 "subscribe_topic": {"chat": "41", "thread_id": "t", "active": True},
                 "mark_read": {"chats": "41"}, "message_readers": {"chat": "41", "message_id": "m"},
+                "list_chat_members": {"chat": "41"},
+                "urgent_message": {"chat": "41", "message_id": "m", "users": "u2"},
                 "list_emojis": {}, "card_action": {"chat": "41", "message_id": "m", "action_id": "a"},
                 "calendar_rsvp": {"chat": "41", "message_id": "m", "response": "accept"},
                 "read_doc_comments": {"token": "T", "feed_id": "1"},

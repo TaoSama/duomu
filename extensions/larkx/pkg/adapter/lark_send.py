@@ -69,7 +69,8 @@ class FeishuSending:
         req.content.richText.CopyFrom(rich)
         at_property = U.L.entities.RichTextElement.AtProperty
         req.atUserIdList.extend(dict.fromkeys(
-            int(at_property.FromString(rich.elements.dictionary[eid].property).userId) for eid in rich.atIds
+            int(uid) for eid in rich.atIds
+            if (uid := at_property.FromString(rich.elements.dictionary[eid].property).userId).isdecimal()
         ))
         self._record_own_cid(req.cid)
         try:

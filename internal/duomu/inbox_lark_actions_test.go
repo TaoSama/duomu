@@ -76,6 +76,57 @@ func testLarkInboxActions(t *testing.T, s *Server) {
 	if !find(g, "9002").CanRecall || find(g, "9001").CanRecall {
 		t.Fatal("only the read-back own message should be recallable")
 	}
+	if !find(g, "9002").CanUrgent || find(g, "9001").CanUrgent {
+		t.Fatal("only the read-back own message should be urgentable")
+	}
+	// Group member list (for @ mentions & CLI)
+	membersResp := action(`{"id":"larkx:c_group","action":"members"}`, 200)
+	var membersRes extproto.InboxLarkActionResult
+	if err := json.Unmarshal(membersResp.Body.Bytes(), &membersRes); err != nil || !membersRes.CanAtAll || len(membersRes.Members) != 3 {
+		t.Fatalf("group members: %s (%v)", membersResp.Body, err)
+	}
+	if membersRes.Members[1].Avatar != "" {
+		t.Fatalf("non-HTTPS member avatar should be omitted: %q", membersRes.Members[1].Avatar)
+	}
+	mpic, err := url.Parse(membersRes.Members[0].Avatar)
+	if err != nil || mpic.Path != "/api/inbox/avatar" || mpic.Query().Get("id") != group ||
+		mpic.Query().Get("sig") != s.senderAvatarSig(group, mpic.Query().Get("u")) {
+		t.Fatalf("invalid signed member avatar: %v (%v)", mpic, err)
+	}
+	action(`{"id":"larkx:c_dm","action":"members"}`, 400)
+	action(`{"id":"larkx:c_group","action":"members","limit":201}`, 400)
+
+	// Urgent targets & send (group + DM + uncertain)
+	targetsResp := action(`{"id":"larkx:c_group","action":"urgent_targets","message_id":"9002"}`, 200)
+	var targetsRes extproto.InboxLarkActionResult
+	if err := json.Unmarshal(targetsResp.Body.Bytes(), &targetsRes); err != nil || targetsRes.UrgentTargets == nil {
+		t.Fatalf("urgent targets missing: %s (%v)", targetsResp.Body, err)
+	}
+	if targetsRes.UrgentTargets.Kind != "group" || len(targetsRes.UrgentTargets.Members) != 3 ||
+		!targetsRes.UrgentTargets.Members[0].Mentioned || !targetsRes.UrgentTargets.Members[0].Unread ||
+		targetsRes.UrgentTargets.Members[1].Unread || targetsRes.UrgentTargets.Members[2].SMSPhone {
+		t.Fatalf("unexpected urgent targets: %+v", targetsRes.UrgentTargets)
+	}
+	if targetsRes.UrgentTargets.Members[1].Avatar != "" {
+		t.Fatalf("non-HTTPS urgent member avatar should be omitted: %q", targetsRes.UrgentTargets.Members[1].Avatar)
+	}
+	action(`{"id":"larkx:c_group","action":"urgent","message_id":"9002","urgent_type":"app"}`, 400)
+	action(`{"id":"larkx:c_group","action":"urgent","message_id":"9002","urgent_type":"fax","user_ids":["700101"]}`, 400)
+	action(`{"id":"larkx:c_group","action":"urgent","message_id":"9002","urgent_type":"app","user_ids":["bad"]}`, 400)
+	action(`{"id":"larkx:c_group","action":"urgent","message_id":"9002","urgent_type":"app","user_ids":["700101"]}`, 200)
+	urgentUncertain := action(`{"id":"larkx:c_group","action":"urgent","message_id":"9002","urgent_type":"sms","user_ids":["700999"]}`, 502)
+	var ufail struct{ Code, Error string }
+	if err := json.Unmarshal(urgentUncertain.Body.Bytes(), &ufail); err != nil ||
+		ufail.Code != extproto.ErrUncertain || ufail.Error != larkUrgentUncertain {
+		t.Fatalf("ambiguous urgent lost its status: %s (%v)", urgentUncertain.Body, err)
+	}
+	dmTargets := action(`{"id":"larkx:c_dm","action":"urgent_targets","message_id":"9202"}`, 200)
+	var dmRes extproto.InboxLarkActionResult
+	if err := json.Unmarshal(dmTargets.Body.Bytes(), &dmRes); err != nil || dmRes.UrgentTargets == nil ||
+		dmRes.UrgentTargets.Kind != "dm" || dmRes.UrgentTargets.Peer == nil || dmRes.UrgentTargets.Peer.ID != "700201" {
+		t.Fatalf("dm urgent targets: %s (%v)", dmTargets.Body, err)
+	}
+	action(`{"id":"larkx:c_dm","action":"urgent","message_id":"9202","urgent_type":"app"}`, 200)
 	if g.History == nil {
 		t.Fatal("group receipt history missing")
 	}

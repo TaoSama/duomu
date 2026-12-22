@@ -1714,17 +1714,17 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     { id: "r14", conv: "larkx:oc_5", at: ago(35), sender_name: "林悦", avatar: face("#be123c", "林"), text: "我测了下线上老版本也是这么算的，不影响现有下单和结算主链路。" },
     { id: "r15", conv: "larkx:oc_5", at: ago(28), sender_name: "周涛", avatar: face("#0369a1", "周"), text: "同意，先把复合索引和分页稳定性灰上去，total_count 改动单独走一个 PR。" },
     { id: "r16", conv: "larkx:oc_5", at: ago(22), sender_name: "孙凯", avatar: face("#047857", "孙"), text: "华东一区和华南一区两个 k8s 集群的副本数都确认好了，灰度开关已就绪。" },
-    { id: "receipt-full", conv: "larkx:oc_5", at: ago(21), mine: true, human: true, text: "回滚预案已确认，我会在这里同步灰度结果。" },
-    { id: "receipt-part", conv: "larkx:oc_5", at: ago(18), mine: true, human: true, text: "10% 灰度已开启，先观察 15 分钟。" },
+    { id: "receipt-full", conv: "larkx:oc_5", at: ago(21), mine: true, human: true, can_urgent: true, text: "回滚预案已确认，我会在这里同步灰度结果。" },
+    { id: "receipt-part", conv: "larkx:oc_5", at: ago(18), mine: true, human: true, can_urgent: true, can_recall: true, at_user_ids: ["u_sun", "u_xu", "u_lin"], text: "10% 灰度已开启，先观察 15 分钟。" },
     { id: "r17", conv: "larkx:oc_5", at: ago(15), sender_name: "赵六", avatar: face("#b45309", "赵"), text: "对，那个先不动，等这波稳定后放 v1.4.1。确认下 @你 今晚 20:00 方便一起看下吗？" },
     { id: "r18", conv: "larkx:oc_5", at: ago(7), sender_name: "陈敏", avatar: face("#7c3aed", "陈"), text: "灰度工单审批刚过，我把 10% 流量规则和回滚按钮都贴在值班群置顶了。" },
     { id: "r19", conv: "larkx:oc_5", at: ago(2), sender_name: "陈敏", avatar: face("#7c3aed", "陈"), text: "好的，我先切 10% 流量看看报错率，大家准备好了群里吱一声。" },
-    { id: "receipt-none", conv: "larkx:oc_5", at: ago(1), mine: true, human: true, text: "我把发布记录也补到值班文档了。" },
+    { id: "receipt-none", conv: "larkx:oc_5", at: ago(1), mine: true, human: true, can_urgent: true, can_recall: true, text: "我把发布记录也补到值班文档了。" },
   ];
   inboxMsgs["larkx:oc_2"] = [
-    { id: "l-old-1", conv: "larkx:oc_2", at: ago(25 * 60), mine: true, text: "方案文档补了验收标准，评审前可以先看最后一节。" },
+    { id: "l-old-1", conv: "larkx:oc_2", at: ago(25 * 60), mine: true, can_urgent: true, text: "方案文档补了验收标准，评审前可以先看最后一节。" },
     { id: "l-old-2", conv: "larkx:oc_2", at: ago(25 * 60 - 12), sender_name: "李四", avatar: face("#0f766e", "李"), text: "好，我也把接口测试的结果整理出来。" },
-    { id: "l-old-3", conv: "larkx:oc_2", at: ago(25 * 60 - 20), mine: true, text: "多谢，我会放到评审材料里。" },
+    { id: "l-old-3", conv: "larkx:oc_2", at: ago(25 * 60 - 20), mine: true, can_urgent: true, can_recall: true, text: "多谢，我会放到评审材料里。" },
     { id: "l1", conv: "larkx:oc_2", at: ago(180), sender_name: "李四", avatar: face("#0f766e", "李"), text: "明天的方案评审原定上午 10 点，会议室还没约到。" },
     { id: "l2", conv: "larkx:oc_2", at: ago(1), sender_name: "李四", avatar: face("#0f766e", "李"), text: "明天的评审改到下午了吗" },
   ];
@@ -2732,7 +2732,15 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       if (q.get("preview") === "1") return json({ conv, msgs: c.on ? msgs.slice(-8).map(({ text }) => ({ text: text.slice(0, 320) })) : [], local_preview: true });
       const history = c.id === "larkx:oc_5" ? { group_reads: groupReads }
         : c.id === "larkx:oc_2" ? { peer_reads: { "l-old-1": true, "l-old-3": false } } : undefined;
-      return json({ conv, msgs, outbox: {}, history });
+      const lark = c.ext === "larkx" ? {
+        emoji: [
+          { key: "THUMBSUP", label: "赞" }, { key: "HEART", label: "爱心" },
+          { key: "LAUGH", label: "大笑" }, { key: "THANKS", label: "感谢" },
+          { key: "EYES", label: "在看" }, { key: "PARTY", label: "庆祝" },
+        ],
+        recent_emoji: ["THUMBSUP", "HEART", "EYES", "PARTY"],
+      } : undefined;
+      return json({ conv, msgs, outbox: {}, history, ...(lark && { lark }) });
     }
     if (p === "/api/inbox/lark-action" && method === "POST" && body.action === "get_user_profile") {
       const english = body.lang === "en";
@@ -2751,6 +2759,53 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if (p === "/api/inbox/lark-action" && method === "POST" && body.action === "readers") {
       const counts = body.id === "larkx:oc_5" && Object.hasOwn(groupReads, body.message_id) && groupReads[body.message_id];
       return json(counts ? { group_readers: { read: groupReaders.slice(0, counts.read), unread: groupReaders.slice(counts.read) } } : {});
+    }
+    if (p === "/api/inbox/lark-action" && method === "POST" && body.action === "members") {
+      const c = inboxConvs.find((row) => row.id === body.id && row.ext === "larkx" && row.kind === "group");
+      if (!c) return json({ error: "仅支持飞书群聊查询成员" }, 400);
+      const roster = [
+        { id: "u_sun", name: "孙凯", pinyin: "sunkai sk", recent: true, sms_phone: true },
+        { id: "u_xu", name: "许宁", pinyin: "xuning xn", recent: true, sms_phone: false },
+        { id: "u_lin", name: "林悦", pinyin: "linyue ly", recent: true, sms_phone: true },
+        { id: "u_chen", name: "陈敏", pinyin: "chenmin cm", recent: true, sms_phone: true },
+        { id: "u_zhou", name: "周涛", pinyin: "zhoutao zt", sms_phone: false },
+        { id: "u_zhao", name: "赵六", pinyin: "zhaoliu zl", sms_phone: true },
+        { id: "u_he", name: "何晴", pinyin: "heqing hq", sms_phone: true },
+        { id: "u_long", name: "欧阳明日·发布保障值班工程师", pinyin: "ouyangmingri oymr", sms_phone: true },
+      ];
+      const qStr = String(body.query || "").trim().toLowerCase();
+      const filtered = qStr ? roster.filter((m) => `${m.name} ${m.pinyin} ${m.id}`.toLowerCase().includes(qStr)) : roster;
+      return json({ members: filtered, total: roster.length, can_at_all: true });
+    }
+    if (p === "/api/inbox/lark-action" && method === "POST" && body.action === "urgent_targets") {
+      const c = inboxConvs.find((row) => row.id === body.id && row.ext === "larkx");
+      if (!c) return json({ error: "找不到这个飞书会话" }, 404);
+      if (c.kind === "dm") {
+        return json({ urgent_targets: { kind: "dm", can_urgent: true, peer: { id: "u_peer_" + c.chat, name: c.name || c.chat, unread: true, sms_phone: true } } });
+      }
+      const isAtMsg = body.message_id === "receipt-part";
+      const members = [
+        { id: "u_sun", name: "孙凯", pinyin: "sunkai sk", mentioned: isAtMsg, unread: true, sms_phone: true },
+        { id: "u_xu", name: "许宁", pinyin: "xuning xn", mentioned: isAtMsg, unread: true, sms_phone: false, sms_phone_reason: "setting_off" },
+        { id: "u_lin", name: "林悦", pinyin: "linyue ly", mentioned: isAtMsg, unread: false, sms_phone: true },
+        { id: "u_chen", name: "陈敏", pinyin: "chenmin cm", mentioned: false, unread: true, sms_phone: true },
+        { id: "u_zhou", name: "周涛", pinyin: "zhoutao zt", mentioned: false, unread: true, sms_phone: false, sms_phone_reason: "setting_off" },
+        { id: "u_long", name: "欧阳明日·发布保障值班工程师", pinyin: "ouyangmingri oymr", mentioned: false, unread: true, sms_phone: true },
+        { id: "u_zhao", name: "赵六", pinyin: "zhaoliu zl", mentioned: false, unread: false, sms_phone: true },
+        { id: "u_he", name: "何晴", pinyin: "heqing hq", mentioned: false, unread: false, sms_phone: true },
+      ];
+      return json({
+        urgent_targets: {
+          kind: "group", can_urgent: true, members,
+          at_user_ids: isAtMsg ? ["u_sun", "u_xu", "u_lin"] : [],
+          unread_ids: members.filter((m) => m.unread).map((m) => m.id),
+          read_ids: members.filter((m) => !m.unread).map((m) => m.id),
+        },
+      });
+    }
+    if (p === "/api/inbox/lark-action" && method === "POST" && body.action === "urgent") {
+      const uids = Array.isArray(body.user_ids) ? body.user_ids : [];
+      return json({ urgent: { status: "ok", type: body.urgent_type || "app", chatter_ids: uids, skipped_ids: [] } });
     }
     if (p === "/api/inbox/reply" && method === "POST") {
       const c = inboxConvs.find((x) => x.id === body.id);

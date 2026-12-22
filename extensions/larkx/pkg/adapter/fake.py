@@ -48,14 +48,16 @@ class Fake:
                           owner=True, sender=ME, sender_name=ACCOUNT, at=lark.history.message_at({"create_time": now - 120}),
                           reply_quote={"message_id": "m1", "sender_name": DM_NAME, "summary": DM_QUESTION}),
             self._message(DM, "9202", "会议链接稍后发给你。", chat_kind="dm",
-                          owner=True, sender=ME, sender_name=ACCOUNT, at=lark.history.message_at({"create_time": now - 60})),
+                          owner=True, sender=ME, sender_name=ACCOUNT, can_urgent=True,
+                          at=lark.history.message_at({"create_time": now - 60})),
 
             self._message("c_group", "m2", "@示例账号 大家好"),
             self._message("c_group", "9001", "今天优先回归弱网切换、识别纠错和蓝牙连接。请把复测结果补到同一条记录里。",
                           reactions=[{"key": "THUMBSUP", "count": 2, "names": ["林同学", "陈同学"], "mine": False},
                                      {"key": "HEART", "count": 3, "mine": False}]),
             self._message("c_group", "9002", "测试：请撤回这条消息",
-                          owner=True, sender=ME, sender_name=ACCOUNT, can_recall=True),
+                          owner=True, sender=ME, sender_name=ACCOUNT, can_recall=True, can_urgent=True,
+                          at_user_ids=["700101", "700102"]),
             self._message(TOPICS, "9101", "已汇总本轮联测问题。弱网切换和蓝牙连接优先复测。",
                           view={"kind": "post", "title": "周末联测进展", "nodes": [{"kind": "text", "text": "已汇总本轮联测问题。弱网切换和蓝牙连接优先复测。"}]},
                           thread_id="9101", root_id="9101", reply_count=1, subscribed=False,
@@ -153,6 +155,54 @@ class Fake:
             if root is not None and (root.get("thread_id") != thread or
                                      (msg is not None and msg.get("thread_id") != thread)):
                 raise lark.NotSent("话题和消息不匹配")
+            if action == "members":
+                if chat not in (GROUP, TOPICS):
+                    raise lark.NotSent("私聊不支持群成员列表")
+                roster = [
+                    {"id": "700101", "name": "林同学", "pinyin": "lintongxue ltx", "avatar": "https://s1-imfile.feishucdn.com/example.png", "recent": True, "sms_phone": True},
+                    {"id": "700102", "name": "陈同学", "pinyin": "chentongxue ctx", "avatar": "http://example.invalid/avatar.png", "recent": True, "sms_phone": True},
+                    {"id": "700103", "name": "周同学", "pinyin": "zhoutongxue ztx", "sms_phone": False, "sms_phone_reason": "setting_off"},
+                ]
+                q = str(params.get("query") or "").strip().lower()
+                if q:
+                    roster = [m for m in roster if q in m["name"].lower() or q in m.get("pinyin", "").lower() or q in m["id"]]
+                limit = int(params.get("limit") or 0)
+                total = len(roster)
+                if limit > 0:
+                    roster = roster[:limit]
+                return {"members": roster, "can_at_all": True, "total": total}
+            if action == "urgent_targets":
+                if not msg or not msg["owner"] or not msg.get("can_urgent"):
+                    raise lark.NotSent("这条飞书消息暂不可加急")
+                if chat == DM:
+                    return {"urgent_targets": {
+                        "kind": "dm", "can_urgent": True,
+                        "peer": {"id": "700201", "name": DM_NAME, "avatar": "https://s1-imfile.feishucdn.com/example.png", "sms_phone": True},
+                        "members": [], "at_user_ids": [], "unread_ids": [], "read_ids": [],
+                    }}
+                return {"urgent_targets": {
+                    "kind": "group", "can_urgent": True,
+                    "members": [
+                        {"id": "700101", "name": "林同学", "pinyin": "lintongxue ltx", "avatar": "https://s1-imfile.feishucdn.com/example.png", "mentioned": True, "unread": True, "sms_phone": True},
+                        {"id": "700102", "name": "陈同学", "pinyin": "chentongxue ctx", "avatar": "http://example.invalid/avatar.png", "mentioned": True, "unread": False, "sms_phone": True},
+                        {"id": "700103", "name": "周同学", "pinyin": "zhoutongxue ztx", "mentioned": False, "unread": True, "sms_phone": False, "sms_phone_reason": "setting_off"},
+                    ],
+                    "at_user_ids": ["700101", "700102"], "unread_ids": ["700101", "700103"], "read_ids": ["700102"],
+                }}
+            if action == "urgent":
+                if not msg or not msg["owner"] or not msg.get("can_urgent"):
+                    raise lark.NotSent("这条飞书消息暂不可加急")
+                utype = str(params.get("urgent_type") or "app").lower()
+                if utype not in ("app", "sms", "phone"):
+                    raise lark.NotSent("无效的加急方式")
+                uids = [str(u) for u in (params.get("user_ids") or ()) if str(u)]
+                if chat == DM and not uids:
+                    uids = ["700201"]
+                if not uids:
+                    raise lark.NotSent("请至少选择一位加急对象")
+                if "700999" in uids:
+                    raise peer.Error("uncertain", "未收到加急回执，可能已发送，请到飞书确认")
+                return {"urgent": {"status": "ok", "type": utype, "chatter_ids": uids}}
             if action == "readers":
                 if chat != GROUP or mid != "9002" or not msg["owner"] or (msg.get("view") or {}).get("kind") == "recalled":
                     raise lark.NotSent("这条飞书消息无法查看阅读状态")
@@ -185,6 +235,7 @@ class Fake:
                 text = "撤回了一条消息"
                 msg.update(text=text, preview=text, view={"kind": "recalled", "nodes": [{"kind": "text", "text": text}]})
                 msg.pop("can_recall", None)
+                msg.pop("can_urgent", None)
                 msg.pop("reactions", None)
             elif action == "forward":
                 target = params["target"]

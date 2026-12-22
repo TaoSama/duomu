@@ -14,7 +14,9 @@ from requests import HTTPError, RequestException, Timeout
 
 import actions
 from inbox_receipts import Receipts
-from lark_inbox import INBOX_LOCALES, READ_POOL, TOPIC_PREVIEW_REPLIES, raw_id, recallable, require_client
+from lark_inbox import (
+    INBOX_LOCALES, READ_POOL, TOPIC_PREVIEW_REPLIES, message_at_ids, raw_id, recallable, require_client, urgentable,
+)
 import message_view
 import reply_view
 from peer import Error
@@ -520,6 +522,11 @@ class History:
                 entry["comment_boundary"] = raw["_comment_boundary"]
             if entry["owner"] and recallable(adapter, raw, adapter.me):
                 entry["can_recall"] = True
+            if entry["owner"] and urgentable(adapter, raw, adapter.me):
+                entry["can_urgent"] = True
+                at_ids = message_at_ids(adapter, raw, msg["content_data"])
+                if at_ids:
+                    entry["at_user_ids"] = at_ids
             if sender and not is_system:
                 authors.append((entry, raw.get("fromType"), recalled))
             M = adapter.U.L.entities.Message

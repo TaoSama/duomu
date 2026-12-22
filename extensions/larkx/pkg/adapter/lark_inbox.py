@@ -11,6 +11,7 @@ import unicodedata
 
 import message_view
 import peer
+import richtext
 import user_profile
 
 log = logging.getLogger("larkx")
@@ -25,6 +26,13 @@ TOPIC_PREVIEW_REPLIES = 3
 UNCERTAIN_RECALL = "撤回结果不确定，请到飞书确认"
 RECALL_READBACK_WAITS = (0, 0.25, 0.5)
 UNCERTAIN_FORWARD = "没有收到转发回执，消息可能已经转发，请到飞书确认"
+UNCERTAIN_URGENT = "未收到加急回执，可能已发送，请到飞书确认"
+URGENT_TYPES = {"app": 1, "sms": 2, "phone": 3}  # entities.Urgent.Type
+URGENT_SELECT_SOME = 1  # urgent.PutUrgentRequest.SelectType.SELECT_SOME_CHATTER
+PULL_URGENT_SELECT_ALL = 1  # urgent.PullSelectUrgentChattersRequest.SelectType.SELECT_ALL_CHATTER
+CHAT_MEMBERS_MAX_PAGES = 10
+CHAT_MEMBERS_PAGE_LIMIT = 100
+CHAT_MEMBERS_MAX_RETURN = 200
 EMOJI_KEY_MAX = 256
 READ_POOL = ThreadPoolExecutor(max_workers=8)
 INBOX_LOCALES = {"zh": "zh_CN", "en": "en_US"}
@@ -147,6 +155,75 @@ def recallable(adapter, raw, owner):
         return not entities.PostContent.FromString(content).isGroupAnnouncement
     except (DecodeError, TypeError):
         return False
+
+
+def urgentable(adapter, raw, owner):
+    entities = adapter.U.L.entities
+    message = entities.Message
+    system_type = getattr(message, "SYSTEM", 6)
+    if (not owner or str(raw.get("fromId") or "") != owner or raw.get("fromType") == message.BOT
+            or raw.get("type") in (None, system_type)
+            or raw.get("status", message.NORMAL) not in (message.NORMAL, message.MODIFIED)
+            or not raw_id(raw.get("id")) or raw.get("isRemoved") or raw.get("isNoTraceRemoved")):
+        return False
+    disabled = getattr(message, "DisabledAction", None)
+    actions = (raw.get("disabledAction") or {}).get("actions") or {}
+    if disabled and actions:
+        for key, action in actions.items():
+            if (str(key) in (str(disabled.ALL_ACTION), str(disabled.SEND_URGENT))
+                    and action.get("displayMode") in (disabled.DISABLE, disabled.INVISIBLE)):
+                return False
+    return True
+
+
+def message_at_ids(adapter, raw, content_data=None):
+    owner = str(raw.get("fromId") or "")
+    seen = []
+    for uid in raw.get("atUserIdList") or ():
+        s = raw_id(uid)
+        if s and s != owner and s not in seen:
+            seen.append(s)
+    rich = (content_data or {}).get("richText") if isinstance(content_data, dict) else None
+    if rich is None and raw.get("content"):
+        try:
+            decoded = message_view.decode(adapter.U, raw, str(raw.get("chatId") or ""))
+            rich = (decoded.get("content_data") or {}).get("richText")
+        except Exception:
+            rich = None
+    if isinstance(rich, dict):
+        for uid in richtext.at_users(adapter.U.L, rich) or ():
+            s = raw_id(uid)
+            if s and s != owner and s not in seen:
+                seen.append(s)
+    return seen
+
+
+def _avatar_url(image):
+    if not isinstance(image, dict):
+        return ""
+    for part in ("thumbnail", "origin"):
+        for url in (image.get(part) or {}).get("urls") or ():
+            if str(url).startswith("https://"):
+                return str(url)
+    return ""
+
+
+def _can_manage_chat(info, owner):
+    return bool(owner) and (str(info.get("ownerId") or "") == owner or bool(info.get("isAdmin")))
+
+
+def _can_at_all(info, owner, chat_entity):
+    if not info or info.get("type") == chat_entity.P2P:
+        return False
+    setting = (info.get("chatEntitySetting") or {}).get("atAllPermissionSetting")
+    only_owner = chat_entity.ChatEntitySetting.AtAllPermissionSetting.ONLY_OWNER if hasattr(chat_entity, "ChatEntitySetting") else 2
+    return setting != only_owner or _can_manage_chat(info, owner)
+
+
+def _can_create_urgent(info, owner):
+    setting = (info.get("chatEntitySetting") or {}).get("createUrgentSetting")
+    # entities.ChatEntitySetting.CreateUrgentSetting.ONLY_MANAGER == 2
+    return setting != 2 or _can_manage_chat(info, owner)
 
 
 class Inbox:
@@ -370,6 +447,12 @@ class Inbox:
             return self.profile_action.read(chat, mid, params.get("leaders", []), params.get("lang", ""))
         if action == "readers":
             return self.adapter.history.receipts.readers(chat, mid)
+        if action == "members":
+            return self.chat_members(chat, query=params.get("query") or "", limit=params.get("limit") or 0)
+        if action == "urgent_targets":
+            return self.urgent_targets(chat, mid)
+        if action == "urgent":
+            return self.urgent(chat, mid, params.get("user_ids") or [], params.get("urgent_type") or "app")
         if action == "read_message":
             history = self.adapter.history
             locale = inbox_locale(params.get("lang"))
@@ -600,3 +683,321 @@ class Inbox:
                     and raw_id(thread.get("id")) and raw_id(thread.get("rootMessageId"))):
                 return
         raise peer.Error("uncertain", UNCERTAIN_FORWARD)
+
+    def _pull_chat_members(self, chat, client):
+        adapter = self.adapter
+        wanted_order = []
+        wanted_map = {}
+        try:
+            wanted = client.api("chatters.PullWantedAtChatterRequest", {"chatIds": [chat]}) or {}
+            ids_entry = (wanted.get("wantedChatterIds") or {}).get(chat) or {}
+            for uid in ids_entry.get("chatterIds") or ():
+                sid = raw_id(uid)
+                if sid and sid not in wanted_order:
+                    wanted_order.append(sid)
+            chatters_entry = (wanted.get("wantedChatters") or {}).get(chat) or {}
+            for person in chatters_entry.get("chatters") or ():
+                sid = raw_id(person.get("id"))
+                if sid:
+                    wanted_map[sid] = person
+                    if sid not in wanted_order:
+                        wanted_order.append(sid)
+        except Exception as exc:
+            log.debug("wanted @ chatters in %s: %s", chat, exc)
+
+        people = {}
+        nicknames = {}
+        weights = {}
+        cursor = 0
+        offset = ""
+        order_cursor = 0
+        for _ in range(CHAT_MEMBERS_MAX_PAGES):
+            req = {"chatId": chat, "needChatters": True, "limit": CHAT_MEMBERS_PAGE_LIMIT}
+            if cursor:
+                req["cursor"] = cursor
+            if offset:
+                req["offset"] = offset
+            if order_cursor:
+                req["orderCursor"] = order_cursor
+            reply = client.api("chats.PullChatChattersRequest", req) or {}
+            batch = reply.get("chatters") or {}
+            added = 0
+            for uid, person in batch.items():
+                sid = raw_id(uid)
+                if sid and sid not in people:
+                    people[sid] = person
+                    added += 1
+            for uid, nick in (reply.get("groupNicknames") or {}).items():
+                sid = raw_id(uid)
+                if sid and nick:
+                    nicknames[sid] = str(nick)
+            for uid, weight in (reply.get("orderedWeight") or {}).items():
+                sid = raw_id(uid)
+                if sid:
+                    weights[sid] = _count(weight)
+            next_cursor = _count(reply.get("nextCursor"))
+            next_offset = str(reply.get("nextOffset") or "")
+            next_order = _count(reply.get("nextOrderCursor"))
+            if not added or (not next_cursor and not next_offset and not next_order):
+                break
+            if next_cursor == cursor and next_offset == offset and next_order == order_cursor:
+                break
+            cursor, offset, order_cursor = next_cursor, next_offset, next_order
+
+        for sid, person in wanted_map.items():
+            people.setdefault(sid, person)
+
+        wanted_rank = {uid: idx for idx, uid in enumerate(wanted_order)}
+        chatter_bot = 2
+        rows = []
+        for sid, person in people.items():
+            name = str(person.get("localizedName") or person.get("name") or "").strip()
+            nick = nicknames.get(sid, "")
+            display = nick or name or "飞书用户"
+            pinyin = " ".join(filter(None, (
+                str(person.get("namePinyin") or "").strip(),
+                str(person.get("namePy") or "").strip(),
+                str(person.get("enUsName") or "").strip(),
+                name if nick and name != nick else "",
+            )))
+            accept_sms = person.get("acceptSmsPhoneUrgent")
+            rows.append({
+                "id": sid,
+                "name": display,
+                **({"nickname": nick} if nick and nick != name else {}),
+                **({"pinyin": pinyin} if pinyin else {}),
+                **({"avatar": url} if (url := _avatar_url(person.get("avatar") or person.get("avatarImage"))) else {}),
+                **({"recent": True} if sid in wanted_rank else {}),
+                **({"bot": True} if person.get("type") == chatter_bot else {}),
+                "sms_phone": True if accept_sms is None else bool(accept_sms),
+                "_sort": (0 if sid in wanted_rank else 1, wanted_rank.get(sid, 0), -weights.get(sid, 0), display.lower(), sid),
+            })
+        rows.sort(key=lambda item: item["_sort"])
+        for item in rows:
+            item.pop("_sort", None)
+        return rows
+
+    def chat_members(self, chat, query="", limit=0):
+        if not raw_id(chat):
+            raise ValueError("无效的飞书会话")
+        adapter = self.adapter
+        client = require_client(adapter)
+        owner = str(client.auth.user_id or adapter.me or "")
+        info = (adapter.chats_now([chat]) or {}).get(chat) or {}
+        if not info:
+            raise ValueError("飞书里没有这个会话或当前账号无权查看")
+        chat_entity = adapter.U.L.entities.Chat
+        if info.get("type") == chat_entity.P2P:
+            raise ValueError("私聊不支持群成员列表")
+        rows = self._cached(("members", chat), lambda: self._pull_chat_members(chat, client))
+        members = [dict(row) for row in rows if row["id"] != owner]
+        total = len(members)
+        q = str(query or "").strip().lower()
+        if q:
+            members = [m for m in members if (
+                q in m["name"].lower()
+                or q in (m.get("nickname") or "").lower()
+                or q in (m.get("pinyin") or "").lower()
+                or q in m["id"]
+            )]
+        cap = min(max(0, int(limit or 0)), CHAT_MEMBERS_MAX_RETURN)
+        if cap:
+            members = members[:cap]
+        return {"members": members, "can_at_all": _can_at_all(info, owner, chat_entity), "total": total}
+
+    def _pull_urgent_restrictions(self, chat, mid, owner, client):
+        reasons = {}
+        cursor = 0
+        page_token = ""
+        for _ in range(CHAT_MEMBERS_MAX_PAGES):
+            req = {
+                "userId": owner,
+                "messageId": mid,
+                "selectType": PULL_URGENT_SELECT_ALL,
+                "chatId": chat,
+            }
+            if cursor:
+                req["cursor"] = cursor
+            if page_token:
+                req["pageToken"] = page_token
+            reply = _request(self.adapter, "urgent.PullSelectUrgentChattersRequest", req, client=client) or {}
+            for field, reason in (
+                ("emptyPhoneChatterIds", "empty_phone"),
+                ("userSettingNotSmsPhoneChatterIds", "setting_off"),
+                ("crossChatterIds", "cross_tenant"),
+                ("externalNotFriendChatterIds", "external"),
+            ):
+                for uid in reply.get(field) or ():
+                    sid = raw_id(uid)
+                    if sid:
+                        reasons[sid] = reason
+            if not reply.get("hasMore"):
+                break
+            next_cursor = _count(reply.get("nextCursor"))
+            next_token = str(reply.get("pageToken") or "")
+            if next_cursor == cursor and next_token == page_token:
+                break
+            cursor, page_token = next_cursor, next_token
+        return reasons
+
+    def urgent_targets(self, chat, mid):
+        if not raw_id(chat) or not raw_id(mid):
+            raise ValueError("消息尚未从飞书回读，暂时无法加急")
+        adapter = self.adapter
+        client = require_client(adapter)
+        owner = str(client.auth.user_id or adapter.me or "")
+        raw = pull_message(adapter, client, chat, mid)
+        if not owner or str(raw.get("fromId") or "") != owner:
+            raise ValueError("只能加急本人发送的飞书消息")
+        if not urgentable(adapter, raw, owner):
+            raise ValueError("这条飞书消息暂不可加急")
+        info = (adapter.chats_now([chat]) or {}).get(chat) or {}
+        if not _can_create_urgent(info, owner):
+            raise ValueError("当前群设置仅群主和管理员可发起加急")
+
+        chat_entity = adapter.U.L.entities.Chat
+        reasons = {}
+        try:
+            reasons = self._pull_urgent_restrictions(chat, mid, owner, client)
+        except Exception as exc:
+            log.debug("urgent restrictions for %s/%s: %s", chat, mid, exc)
+
+        if info.get("type") == chat_entity.P2P:
+            rows = self._pull_chat_members(chat, client)
+            peer_row = next((r for r in rows if r["id"] != owner), None) or next((r for r in rows if r["id"] == owner), None)
+            if peer_row is None:
+                people = adapter.chatters(chat)
+                pid = next((uid for uid in people if uid != owner), None) or (owner if owner in people else "")
+                if not pid:
+                    raise ValueError("暂时无法识别私聊接收人")
+                pname, ppic, _ = people[pid]
+                peer_row = {"id": pid, "name": pname or "飞书用户", **({"avatar": ppic} if ppic else {}), "sms_phone": True}
+            else:
+                peer_row = dict(peer_row)
+            if peer_row["id"] in reasons:
+                peer_row["sms_phone"] = False
+                peer_row["sms_phone_reason"] = reasons[peer_row["id"]]
+            return {"urgent_targets": {
+                "kind": "dm",
+                "can_urgent": True,
+                "peer": peer_row,
+                "members": [],
+                "at_user_ids": [],
+                "unread_ids": [],
+                "read_ids": [],
+            }}
+
+        at_ids = message_at_ids(adapter, raw)
+        at_set = set(at_ids)
+        read_ids, unread_ids = [], []
+        try:
+            state = (adapter.history.receipts._states(chat, [mid], client) or {}).get(mid) or {}
+            read_ids = [uid for uid in (state.get("readUserIds") or []) if raw_id(uid) and str(uid) != owner]
+            unread_ids = [uid for uid in (state.get("unreadUserIds") or []) if raw_id(uid) and str(uid) != owner]
+        except Exception as exc:
+            log.debug("urgent read state for %s/%s: %s", chat, mid, exc)
+        unread_set = set(unread_ids)
+        read_set = set(read_ids)
+
+        rows = self._cached(("members", chat), lambda: self._pull_chat_members(chat, client))
+        members = []
+        known_ids = set()
+        for row in rows:
+            uid = row["id"]
+            if uid == owner or row.get("bot"):
+                continue
+            item = dict(row)
+            item["mentioned"] = uid in at_set
+            item["unread"] = uid in unread_set if (unread_set or read_set) else True
+            if uid in reasons:
+                item["sms_phone"] = False
+                item["sms_phone_reason"] = reasons[uid]
+            members.append(item)
+            known_ids.add(uid)
+
+        # Include any mentioned or unread IDs missing from the paginated roster.
+        extra_ids = [uid for uid in dict.fromkeys((*at_ids, *unread_ids, *read_ids)) if uid not in known_ids and uid != owner]
+        if extra_ids:
+            adapter.cache_chat_profiles(chat, extra_ids)
+            for uid in extra_ids:
+                item = {
+                    "id": uid,
+                    "name": adapter.names.peek("user:" + uid) or "飞书用户",
+                    **({"avatar": url} if (url := adapter.names.peek("pic:" + uid) or "") else {}),
+                    "mentioned": uid in at_set,
+                    "unread": uid in unread_set if (unread_set or read_set) else True,
+                    "sms_phone": uid not in reasons,
+                    **({"sms_phone_reason": reasons[uid]} if uid in reasons else {}),
+                }
+                members.append(item)
+
+        return {"urgent_targets": {
+            "kind": "group",
+            "can_urgent": True,
+            "members": members,
+            "at_user_ids": at_ids,
+            "unread_ids": unread_ids,
+            "read_ids": read_ids,
+        }}
+
+    def urgent(self, chat, mid, user_ids, urgent_type="app"):
+        if not raw_id(chat) or not raw_id(mid):
+            raise ValueError("消息尚未从飞书回读，暂时无法加急")
+        utype = str(urgent_type or "app").strip().lower()
+        if utype not in URGENT_TYPES:
+            raise ValueError("加急方式必须是 app、sms 或 phone")
+        adapter = self.adapter
+        client = require_client(adapter)
+        owner = str(client.auth.user_id or adapter.me or "")
+        raw = pull_message(adapter, client, chat, mid)
+        if not owner or str(raw.get("fromId") or "") != owner:
+            raise ValueError("只能加急本人发送的飞书消息")
+        if not urgentable(adapter, raw, owner):
+            raise ValueError("这条飞书消息暂不可加急")
+        info = (adapter.chats_now([chat]) or {}).get(chat) or {}
+        if not _can_create_urgent(info, owner):
+            raise ValueError("当前群设置仅群主和管理员可发起加急")
+
+        chat_entity = adapter.U.L.entities.Chat
+        is_dm = info.get("type") == chat_entity.P2P
+        targets = []
+        for uid in user_ids or ():
+            sid = raw_id(uid)
+            if not sid:
+                raise ValueError("无效的加急接收人 ID：%s" % uid)
+            if sid not in targets:
+                targets.append(sid)
+        if is_dm and not targets:
+            people = adapter.chatters(chat)
+            pid = next((uid for uid in people if uid != owner), None) or (owner if owner in people else "")
+            if not pid:
+                rows = self._pull_chat_members(chat, client)
+                pid = next((r["id"] for r in rows if r["id"] != owner), "") or (owner if rows else "")
+            if not pid:
+                raise ValueError("暂时无法识别私聊接收人")
+            targets = [pid]
+        if not targets:
+            raise ValueError("请至少选择一位加急对象")
+
+        if adapter.client is not client:
+            raise peer.Error("not_signed_in", "飞书登录会话已变更，请重新打开消息")
+        reply = _request(adapter, "urgent.PutUrgentRequest", {
+            "messageId": mid,
+            "chatId": chat,
+            "chatterIds": targets,
+            "urgentType": URGENT_TYPES[utype],
+            "selectType": URGENT_SELECT_SOME,
+        }, uncertain_message=UNCERTAIN_URGENT, client=client, require_payload=True)
+
+        confirmed = [str(uid) for uid in (reply.get("chatterIds") or ()) if str(uid)]
+        invisible = [str(uid) for uid in (reply.get("invisibleChatterIds") or ()) if str(uid)]
+        if not reply.get("urgent") and not confirmed:
+            raise peer.Error("uncertain", UNCERTAIN_URGENT)
+        status = "partial" if invisible or (confirmed and len(confirmed) < len(targets)) else "ok"
+        self.invalidate(chat)
+        return {"urgent": {
+            "status": status,
+            "type": utype,
+            "chatter_ids": confirmed or targets,
+            **({"skipped_ids": invisible} if invisible else {}),
+        }}

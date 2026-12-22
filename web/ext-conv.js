@@ -184,6 +184,8 @@
       const attachLabel = esc(tx("common.attach", null, "添加图片或文件"));
       const attachBtn = `<button type="button" class="icon-btn attach" aria-label="${attachLabel}" data-tip="${attachLabel}" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>`;
       const emojiBtn = c.ext === "larkx" ? window.duomuInboxEmoji.button(lark) : "";
+      const mentionBtn = (key, disabled = false) => c.ext === "larkx" ? (globalThis.duomuInboxMention?.button(c, key, disabled) || "") : "";
+      const mentionPills = (key) => c.ext === "larkx" ? (globalThis.duomuInboxMention?.pillsHTML(c, key) || "") : "";
       const modeTabs = `<div class="conv-modes${hasAI ? "" : " two"}" role="tablist" aria-label="${esc(tx("inbox.modeAria", null, "回复或处理方式"))}">
         <button type="button" role="tab" class="conv-mode${mode === "reply" ? " on" : ""}" aria-selected="${mode === "reply"}" data-conv-mode="reply" ${canSend ? "" : `disabled title="${esc(tx("inbox.modeNoSend", null, "该扩展不支持直接发送"))}"`}>${ico("send")}<span>${esc(replyTabLabel)}</span></button>
         ${hasAI ? `<button type="button" role="tab" class="conv-mode${mode === "ai" ? " on" : ""}" aria-selected="${mode === "ai"}" data-conv-mode="ai">${ico("sparkles")}<span>${esc(tx("inbox.modeAi", null, "AI 帮回"))}</span></button>` : ""}
@@ -222,8 +224,9 @@
         dockBody = `<div class="conv-dock-hint">${logo(c.ext)}<span>${esc(replyHint)}</span></div>
           <div class="cbox conv-cbox" data-send-media="${esc(sendMedia)}"><div class="files" hidden></div><div class="conv-media-warn" data-conv-media-warn hidden></div>
             ${larkReply ? duomuInboxLark.quoteHTML(larkReply, lark) : ""}
+            ${mentionPills("reply")}
             <textarea class="conv-input" rows="1" data-conv-input placeholder="${esc(inputHint)}">${esc(inputText)}</textarea>
-            ${composerBar(attachBtn + emojiBtn, topicCancel + sendReply + sendPersonal, sendLabel)}
+            ${composerBar(attachBtn + emojiBtn + mentionBtn("reply"), topicCancel + sendReply + sendPersonal, sendLabel)}
             <input type="file" multiple hidden></div>`;
       } else if (mode === "ai") {
         if (draft && draft.loading && !draft.text) {
@@ -241,8 +244,9 @@
           dockBody = `<div class="conv-draft"><div class="conv-draft-head"><span class="conv-draft-status">${draft.loading ? draftProgress(tx("inbox.rewriting", null, "改写中…")) : `<span class="conv-draft-title">${ico("sparkles")}<b>${esc(title)}</b></span>`}<span class="muted conv-draft-context"${reminder ? ` data-conv-draft-context data-self-context="${esc(selfContext)}" data-footer-context="${esc(footerContext)}"` : ""}>${esc(context)}</span></span>
               <div class="conv-draft-tools"><button type="button" class="conv-chip-btn" data-conv-draft-refine="shorter" ${draft.loading ? "disabled" : ""}>${esc(draft.loading ? tx("inbox.rewriting", null, "改写中…") : tx("inbox.refineShorter", null, "更简短"))}</button><button type="button" class="conv-chip-btn" data-conv-draft-refine="formal" ${draft.loading ? "disabled" : ""}>${esc(tx("inbox.refineFormal", null, "更正式"))}</button>${regenerate}<button type="button" class="icon-btn" data-conv-draft-cancel aria-label="${esc(tx("inbox.cancelDraft", null, "取消草稿"))}" data-tip="${esc(tx("inbox.discardDraft", null, "放弃草稿"))}">${ico("x")}</button></div></div>
               <div class="cbox conv-cbox" data-send-media="${sendMedia === "none" ? "draft" : esc(sendMedia)}"><div class="files" hidden></div><div class="conv-media-warn" data-conv-media-warn hidden></div>
+                ${mentionPills("aiDraft")}
                 <textarea class="conv-draft-text" rows="3" data-conv-draft-text aria-label="${esc(tx("inbox.editAiDraftAria", null, "编辑 AI 起草的回复"))}" ${draft.loading ? "disabled" : ""}>${esc(draft.text)}</textarea>
-                ${workbench ? composerBar(attachBtn + emojiBtn + footer, discard + confirm, sendLabel, " conv-draft-foot") : `<div class="cbar conv-cbar conv-draft-foot">${attachBtn}${emojiBtn}${footer}<span class="spacer"></span><div class="conv-draft-acts">${shortcutHint(sendLabel)}${discard}${confirm}</div></div>`}
+                ${workbench ? composerBar(attachBtn + emojiBtn + mentionBtn("aiDraft", !!draft.loading) + footer, discard + confirm, sendLabel, " conv-draft-foot") : `<div class="cbar conv-cbar conv-draft-foot">${attachBtn}${emojiBtn}${mentionBtn("aiDraft", !!draft.loading)}${footer}<span class="spacer"></span><div class="conv-draft-acts">${shortcutHint(sendLabel)}${discard}${confirm}</div></div>`}
                 <input type="file" multiple hidden></div></div>`;
         } else {
           const generate = `<button type="button" class="btn primary small conv-act-btn" data-conv-draft-gen ${draft?.loading ? "disabled" : ""}>${ico("sparkles")}<span>${esc(draft?.loading ? tx("inbox.genDrafting", null, "起草中…") : tx("inbox.genDraft", null, "生成草稿"))}</span></button>`;

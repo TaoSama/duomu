@@ -37,7 +37,7 @@ _BULLET = re.compile(r"^(\s*)[-*+]\s+(\[[ xX]\]\s+)?")
 _RULE = re.compile(r"^\s{0,3}([-*_])(\s*\1){2,}\s*$")
 _INDENTED_CODE = re.compile(r"^(?: {4}| {0,3}\t)")
 _AT_TAG = (
-    r"""(?<!\\)<at user_id=(?P<at_quote>["'])(?P<at_id>[1-9][0-9]{0,18})(?P=at_quote)>"""
+    r"""(?<!\\)<at user_id=(?P<at_quote>["'])(?P<at_id>all|[1-9][0-9]{0,18})(?P=at_quote)>"""
     r"(?P<at_name>[^\s<>@][^<>\r\n]*)</at>"
 )
 # Find code before emphasis processing can split a code span at markup inside it.
@@ -58,7 +58,8 @@ def inline(text, style=None, *, mentions=True):
     """A line's pieces: ("text", s, style), ("a", s, href), ("code", s) or ("at", label, user_id)."""
     out = []
     at_starts = {
-        m.start() for m in _AT_OUTSIDE_CODE.finditer(text) if m["at_id"] and int(m["at_id"]) < 1 << 63
+        m.start() for m in _AT_OUTSIDE_CODE.finditer(text)
+        if m["at_id"] and (m["at_id"] == "all" or int(m["at_id"]) < 1 << 63)
     } if mentions and "<at " in text else set()
     pattern = _INLINE_WITH_AT if at_starts else _INLINE
 

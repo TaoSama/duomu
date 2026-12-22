@@ -316,6 +316,70 @@ def _message_readers(ext, args, rid):
     return _result("消息 %s 已读 %d 人、未读 %d 人" % (
         mid, len(readers.get("read") or []), len(readers.get("unread") or [])), items=[payload])
 
+def _urgent_message(ext, args, rid):
+    b = ext._backend()
+    chat, mid = _require(args, "chat"), _require(args, "message_id")
+    utype = (_text(args, "type") or "app").lower()
+    if utype not in ("app", "sms", "phone"):
+        raise ValueError("type 必须是 app、sms 或 phone")
+    if utype in ("sms", "phone") and not _bool(args, "confirm_disturb", default=False):
+        raise ValueError("短信或电话加急会强打扰对方并消耗企业加急额度，确认发送请显式传 confirm_disturb=true")
+    raw_users = _text(args, "users")
+    uids = []
+    if raw_users:
+        lower = raw_users.lower()
+        if lower in ("at", "unread"):
+            targets_res = b.inbox_lark_action({"action": "urgent_targets", "chat_id": chat, "message_id": mid}) or {}
+            info = targets_res.get("urgent_targets") or {}
+            if info.get("kind") == "dm":
+                peer_obj = info.get("peer") or {}
+                if peer_obj.get("id"):
+                    if utype in ("sms", "phone") and not peer_obj.get("sms_phone", True):
+                        raise ValueError("私聊对方当前不支持%s加急" % ("短信" if utype == "sms" else "电话"))
+                    uids = [str(peer_obj["id"])]
+            else:
+                members = info.get("members") or []
+                picked = [m for m in members if (m.get("mentioned") if lower == "at" else m.get("unread"))]
+                if utype in ("sms", "phone"):
+                    picked = [m for m in picked if m.get("sms_phone", True)]
+                uids = [str(m["id"]) for m in picked if m.get("id")]
+            if not uids:
+                label = "被 @" if lower == "at" else "未读"
+                raise ValueError("没有符合条件的%s可加急成员" % label)
+        else:
+            uids = _split_tokens(raw_users)
+    payload = b.inbox_lark_action({
+        "action": "urgent", "chat_id": chat, "message_id": mid,
+        "urgent_type": utype, "user_ids": uids,
+    }) or {}
+    urgent = payload.get("urgent") or {}
+    confirmed = urgent.get("chatter_ids") or []
+    skipped = urgent.get("skipped_ids") or []
+    noun = {"app": "应用内", "sms": "短信", "phone": "电话"}[utype]
+    text = "已对消息 %s 发起%s加急（%d 人）" % (mid, noun, len(confirmed))
+    if urgent.get("status") == "partial" or skipped:
+        text += "；部分跳过 %d 人" % len(skipped)
+    return _result(text, items=[payload])
+
+def _list_chat_members(ext, args, rid):
+    b = ext._backend()
+    chat = _require(args, "chat")
+    query = _text(args, "query")
+    raw_limit = args.get("limit")
+    limit = 50 if raw_limit in (None, "") else _nonneg_int(raw_limit, "limit")
+    if limit == 0 or limit > 200:
+        limit = min(max(limit, 50), 200)
+    payload = b.inbox_lark_action({"action": "members", "chat_id": chat, "query": query, "limit": limit}) or {}
+    members = payload.get("members") or []
+    total = payload.get("total", len(members))
+    can_at_all = bool(payload.get("can_at_all"))
+    text = "群 %s 返回 %d 名成员（共 %d 人%s）" % (
+        chat, len(members), total, "，支持 @所有人" if can_at_all else "")
+    preview = "、".join("%s(%s)" % (m.get("name") or "", m.get("id") or "") for m in members[:5] if m.get("id"))
+    if preview:
+        text += "：" + preview + (" 等" if len(members) > 5 else "")
+    return _result(text, items=[payload])
+
 def _list_emojis(ext, args, rid):
     catalog = ext._backend().emoji_picker() or {}
     emojis = catalog.get("emoji") or []
@@ -469,6 +533,7 @@ HANDLERS = {
     "edit_message": _edit_message, "recall_message": _recall_message, "react_message": _react_message,
     "forward_message": _forward_message, "forward_topic": _forward_topic,
     "subscribe_topic": _subscribe_topic, "mark_read": _mark_read,
+    "urgent_message": _urgent_message, "list_chat_members": _list_chat_members,
     "message_readers": _message_readers, "list_emojis": _list_emojis,
     "card_action": _card_action, "calendar_rsvp": _calendar_rsvp,
     "read_doc_comments": _read_doc_comments, "draft_doc_reply": _draft_doc_reply,

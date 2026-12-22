@@ -3,7 +3,7 @@
   const { svg: ico } = window.duomuIcons;
   const R = window.duomuInboxLarkRender;
   const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
-  const { LIKE, rawID, availableMessage, canRecall, summary, emojiCatalog, emojiLabel, emojiIcon, button, isRoot, commentsIn } = R;
+  const { LIKE, rawID, availableMessage, canRecall, canUrgent, summary, emojiCatalog, emojiLabel, emojiIcon, button, isRoot, commentsIn } = R;
   const HOLD_MS = 470;
   const HOLD_SLOP = 10;
   let esc;
@@ -41,11 +41,33 @@
 
     let convID = "", target = null, trigger = null, down = null, heldTouch = false, ignoreClick = 0;
     let topic = null, filter = "all", reply = null, publish = false, topicRequest = null;
-    let menu = null, menuClosing = null;
+    let menu = null, menuClosing = null, urgentState = null, urgentReqSeq = 0;
     let groupReceipts;
     const pending = new Set();
-    // History can restore a forward form only until its submission is settled.
+    // History can restore a forward/urgent form only until its submission is settled.
     const forwardForms = new Set();
+    const urgentForms = new Set();
+    const URGENT_AVATAR_COLORS = ["#0f766e", "#7957a8", "#26769a", "#a66c38", "#566f9d", "#a35872"];
+    const urgentAvatarColor = (seed) => {
+      let h = 0;
+      const s = String(seed || "");
+      for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+      return URGENT_AVATAR_COLORS[h % URGENT_AVATAR_COLORS.length];
+    };
+    const urgentAvailable = (m, ch) => ch === "app" ? true : m?.sms_phone !== false;
+    const urgentIsUnread = (m) => m?.unread !== undefined ? !!m.unread : !m?.read;
+    const urgentPeer = (targets) => targets?.peer || targets?.members?.[0] || null;
+    const urgentSubmitText = (ch, isGroup, count) => {
+      if (!isGroup) {
+        return ch === "sms" ? tx("lark.urgentSendSms", "发送短信加急")
+          : ch === "phone" ? tx("lark.urgentSendPhone", "发送电话加急")
+          : tx("lark.urgentConfirm", "确认加急");
+      }
+      const base = ch === "sms" ? tx("lark.urgentSendSms", "发送短信加急")
+        : ch === "phone" ? tx("lark.urgentSendPhone", "发送电话加急")
+        : tx("lark.urgentSend", "发送加急");
+      return count > 0 ? `${base} (${count})` : base;
+    };
     const getDetail = () => hooks.detail();
     const isCurrent = () => !!convID && getDetail()?.conv?.id === convID;
     const allMessages = () => [...(topic?.msgs || []), ...(getDetail()?.msgs || [])];
@@ -66,7 +88,11 @@
       down = null;
     };
     const close = () => {
-      menu = menuClosing = null;
+      menu = menuClosing = urgentState = null;
+      urgentReqSeq++;
+      heldTouch = false;
+      dialog.classList.toggle("lark-urgent-dialog", false);
+      dialog.classList.toggle("dm", false);
       if (dialog.open) dialog.close();
       groupReceipts?.close();
     };
@@ -80,11 +106,210 @@
     function reset(id = "") {
       close();
       clearHold();
+      globalThis.duomuInboxMention?.close?.();
       convID = id;
       topic = reply = topicRequest = null;
       filter = "all";
       publish = false;
       ignoreClick = 0;
+    }
+    function urgentRowHTML(m, ch, selected) {
+      const avail = urgentAvailable(m, ch);
+      const checked = avail && selected.has(m.id);
+      const ava = `<span class="u-ava" style="background:${urgentAvatarColor(m.id)}" aria-hidden="true">${esc((m.name || "?").slice(0, 1))}${m.avatar ? `<img class="inbox-pic" src="${esc(m.avatar)}" alt="" loading="lazy" decoding="async">` : ""}</span>`;
+      const badges = [];
+      if (!avail) {
+        badges.push(`<span class="u-badge unavail">${esc(ch === "phone" ? tx("lark.urgentNoPhone", "不支持电话") : tx("lark.urgentNoSms", "不支持短信"))}</span>`);
+      } else {
+        if (m.mentioned) badges.push(`<span class="u-badge at">@</span>`);
+        badges.push(urgentIsUnread(m)
+          ? `<span class="u-badge unread">${esc(tx("lark.unread", "未读"))}</span>`
+          : `<span class="u-badge read">${esc(tx("lark.read", "已读"))}</span>`);
+      }
+      return `<label class="urgent-row${checked ? " checked" : ""}${avail ? "" : " disabled"}" data-urgent-row="${esc(m.id)}">
+        <input type="checkbox" data-urgent-uid="${esc(m.id)}" ${checked ? "checked" : ""} ${avail ? "" : "disabled"}>
+        ${ava}<span class="u-name" title="${esc(m.name)}">${esc(m.name)}</span>
+        <span class="u-badges">${badges.join("")}</span></label>`;
+    }
+    function renderUrgentBody() {
+      if (!urgentState || menu?.kind !== "urgent") return;
+      const st = urgentState, ch = st.channel;
+      const warnEl = dialog.querySelector("[data-urgent-warn]");
+      if (warnEl) {
+        const warnText = ch === "sms" ? tx("lark.urgentSmsWarn", "将发送手机短信强提醒，消耗企业加急额度。")
+          : ch === "phone" ? tx("lark.urgentPhoneWarn", "将外呼接收人手机电话，消耗企业加急额度。") : "";
+        warnEl.hidden = !warnText;
+        warnEl.innerHTML = warnText ? `${ico("triangle-alert")}<span>${esc(warnText)}</span>` : "";
+      }
+      const listEl = dialog.querySelector("[data-urgent-list]");
+      const quickEl = dialog.querySelector("[data-urgent-quick]");
+      if (!listEl) return;
+      if (st.loading) {
+        if (quickEl) { quickEl.hidden = true; quickEl.innerHTML = ""; }
+        listEl.innerHTML = `<p class="lark-urgent-empty">${esc(tx("lark.urgentLoading", "正在读取成员…"))}</p>`;
+        return;
+      }
+      if (st.error) {
+        if (quickEl) { quickEl.hidden = true; quickEl.innerHTML = ""; }
+        listEl.innerHTML = `<p class="lark-urgent-empty">${esc(st.error)}</p>`;
+        return;
+      }
+      const members = st.targets?.members || [];
+      if (!st.isGroup) {
+        if (quickEl) { quickEl.hidden = true; quickEl.innerHTML = ""; }
+        const peer = urgentPeer(st.targets);
+        if (!peer) {
+          listEl.innerHTML = `<p class="lark-urgent-empty">${esc(tx("lark.urgentEmpty", "没有匹配的群成员"))}</p>`;
+          return;
+        }
+        const avail = urgentAvailable(peer, ch);
+        const ava = `<span class="u-ava" style="background:${urgentAvatarColor(peer.id)}" aria-hidden="true">${esc((peer.name || "?").slice(0, 1))}${peer.avatar ? `<img class="inbox-pic" src="${esc(peer.avatar)}" alt="" loading="lazy" decoding="async">` : ""}</span>`;
+        const badge = !avail
+          ? `<span class="u-badge unavail">${esc(ch === "phone" ? tx("lark.urgentNoPhone", "不支持电话") : tx("lark.urgentNoSms", "不支持短信"))}</span>`
+          : urgentIsUnread(peer)
+            ? `<span class="u-badge unread">${esc(tx("lark.unread", "未读"))}</span>`
+            : `<span class="u-badge read">${esc(tx("lark.read", "已读"))}</span>`;
+        listEl.innerHTML = `<div class="urgent-dm-peer${avail ? "" : " disabled"}">${ava}<span class="u-name" title="${esc(peer.name)}">${esc(peer.name)}</span><span class="u-badges">${badge}</span></div>`;
+        return;
+      }
+      if (quickEl) {
+        const atSelectable = members.filter((m) => m.mentioned && urgentAvailable(m, ch));
+        const unreadSelectable = members.filter((m) => urgentIsUnread(m) && urgentAvailable(m, ch));
+        const btns = [];
+        if (atSelectable.length) {
+          btns.push(`<button type="button" class="conv-chip-btn" data-urgent-quick-at aria-pressed="false">${esc(tx("lark.urgentQuickAt", "被 @ 的人 ({n})", { n: atSelectable.length }))}</button>`);
+        }
+        if (unreadSelectable.length) {
+          btns.push(`<button type="button" class="conv-chip-btn" data-urgent-quick-unread aria-pressed="false">${esc(tx("lark.urgentQuickUnread", "全选未读 ({n})", { n: unreadSelectable.length }))}</button>`);
+        }
+        quickEl.hidden = !btns.length;
+        quickEl.innerHTML = btns.join("");
+      }
+      const q = st.query.trim().toLowerCase();
+      const filtered = q ? members.filter((m) => `${m.name || ""} ${m.nickname || ""} ${m.pinyin || ""} ${m.id || ""}`.toLowerCase().includes(q)) : members;
+      if (!filtered.length) {
+        listEl.innerHTML = `<p class="lark-urgent-empty">${esc(tx("lark.urgentEmpty", "没有匹配的群成员"))}</p>`;
+        return;
+      }
+      const atGroup = filtered.filter((m) => m.mentioned);
+      const unreadOther = filtered.filter((m) => !m.mentioned && urgentIsUnread(m));
+      const readOther = filtered.filter((m) => !m.mentioned && !urgentIsUnread(m));
+      const parts = [];
+      if (atGroup.length) {
+        parts.push(`<div class="urgent-sec-title">${esc(tx("lark.urgentGroupAt", "消息中被 @"))}</div>`);
+        parts.push(atGroup.map((m) => urgentRowHTML(m, ch, st.selected)).join(""));
+      }
+      if (unreadOther.length) {
+        parts.push(`<div class="urgent-sec-title">${esc(tx("lark.urgentGroupUnread", "其他未读"))}</div>`);
+        parts.push(unreadOther.map((m) => urgentRowHTML(m, ch, st.selected)).join(""));
+      }
+      if (readOther.length) {
+        const openAttr = st.readOpen || !!q ? " open" : "";
+        parts.push(`<details class="urgent-read-group"${openAttr}><summary class="lark-urgent-read-summary">${ico("chevron-right")}<span>${esc(tx("lark.urgentGroupRead", "已读成员 ({n})", { n: readOther.length }))}</span></summary><div class="urgent-read-rows">${readOther.map((m) => urgentRowHTML(m, ch, st.selected)).join("")}</div></details>`);
+      }
+      listEl.innerHTML = parts.join("");
+    }
+    // Sync checkboxes, quick toggles, count and submit in-place without rebuilding DOM (preserves keyboard focus).
+    function syncUrgentSelectionUI() {
+      if (!urgentState || menu?.kind !== "urgent") return;
+      const st = urgentState, ch = st.channel;
+      const members = st.targets?.members || [];
+      for (const btn of (dialog.querySelectorAll?.("[data-urgent-type]") || [])) {
+        const on = btn.dataset.urgentType === ch;
+        btn.classList.toggle("on", on);
+        btn.setAttribute("aria-checked", String(on));
+      }
+      for (const cb of (dialog.querySelectorAll?.("input[data-urgent-uid]") || [])) {
+        const uid = cb.dataset.urgentUid;
+        const checked = !cb.disabled && st.selected.has(uid);
+        if (cb.checked !== checked) cb.checked = checked;
+        cb.closest(".urgent-row")?.classList.toggle("checked", checked);
+      }
+      const atBtn = dialog.querySelector("[data-urgent-quick-at]");
+      if (atBtn) {
+        const atIds = members.filter((m) => m.mentioned && urgentAvailable(m, ch)).map((m) => m.id);
+        const allAt = atIds.length > 0 && atIds.every((id) => st.selected.has(id));
+        atBtn.classList.toggle("on", allAt);
+        atBtn.setAttribute("aria-pressed", String(allAt));
+      }
+      const unreadBtn = dialog.querySelector("[data-urgent-quick-unread]");
+      if (unreadBtn) {
+        const unreadIds = members.filter((m) => urgentIsUnread(m) && urgentAvailable(m, ch)).map((m) => m.id);
+        const allUnread = unreadIds.length > 0 && unreadIds.every((id) => st.selected.has(id));
+        unreadBtn.classList.toggle("on", allUnread);
+        unreadBtn.setAttribute("aria-pressed", String(allUnread));
+      }
+      const countEl = dialog.querySelector("[data-urgent-count]");
+      if (countEl) {
+        countEl.textContent = st.isGroup ? tx("lark.urgentSelectedCount", "已选 {n} 人", { n: st.selected.size }) : "";
+      }
+      const submitBtn = dialog.querySelector("[data-lark-urgent-confirm]");
+      if (submitBtn) {
+        submitBtn.disabled = st.loading || !!st.error || st.selected.size === 0;
+        submitBtn.textContent = urgentSubmitText(ch, st.isGroup, st.selected.size);
+      }
+    }
+    function mountUrgentDialog() {
+      if (!urgentState || !target) return;
+      const st = urgentState;
+      const closeLabel = esc(tx("common.close", "关闭"));
+      const clearLabel = esc(tx("common.clear", "清空"));
+      const excerpt = [...summary(target)];
+      const preview = excerpt.slice(0, 80).join("") + (excerpt.length > 80 ? "…" : "");
+      const types = [
+        ["app", "bell", tx("lark.urgentApp", "应用内")],
+        ["sms", "message-square-text", tx("lark.urgentSms", "短信")],
+        ["phone", "phone", tx("lark.urgentPhone", "电话")],
+      ].map(([v, icon, text]) => `<button type="button" role="radio" data-urgent-type="${v}" class="${st.channel === v ? "on" : ""}" aria-checked="${st.channel === v}">${ico(icon)}<span>${esc(text)}</span></button>`).join("");
+      dialog.setAttribute("aria-label", st.isGroup ? tx("lark.urgentPickAria", "选择加急对象") : tx("lark.urgentTitle", "消息加急"));
+      dialog.innerHTML = `<div class="lark-menu-head"><b>${esc(tx("lark.urgentTitle", "消息加急"))}</b><button type="button" class="icon-btn" data-lark-menu-close aria-label="${closeLabel}" data-tip="${closeLabel}">${ico("x")}</button></div>
+        <div class="lark-urgent-body">
+          ${preview ? `<p class="lark-urgent-preview" title="${esc(preview)}">${esc(preview)}</p>` : ""}
+          <div class="seg lark-urgent-type" role="radiogroup" aria-label="${esc(tx("lark.urgentTypeAria", "加急方式"))}">${types}</div>
+          <div class="lark-urgent-warn" data-urgent-warn hidden></div>
+          ${st.isGroup ? `<div class="input-group lark-urgent-search"><span class="ico-lead" aria-hidden="true">${ico("search")}</span><input type="search" data-urgent-search value="${esc(st.query)}" aria-label="${esc(tx("lark.urgentSearchAria", "搜索群成员（姓名、拼音或群昵称）"))}" placeholder="${esc(tx("lark.urgentSearchPh", "搜索群成员（姓名 / 拼音）…"))}" autocomplete="off"><button type="button" class="icon-btn" data-urgent-search-clear aria-label="${clearLabel}"${st.query ? "" : " hidden"}>${ico("x")}</button></div>
+            <div class="lark-urgent-quick" data-urgent-quick hidden></div>` : ""}
+          <div class="lark-urgent-list" data-urgent-list></div>
+          <p class="form-error" role="alert" data-lark-urgent-error></p>
+        </div>
+        <div class="lark-forward-acts lark-urgent-foot">
+          ${st.isGroup ? `<span class="lark-urgent-count" data-urgent-count></span>` : ""}
+          <button type="button" class="btn ghost" data-lark-menu-close>${esc(tx("common.cancel", "取消"))}</button>
+          <button type="button" class="btn primary" data-lark-urgent-confirm disabled>${esc(urgentSubmitText(st.channel, st.isGroup, st.selected.size))}</button>
+        </div>`;
+      renderUrgentBody();
+      syncUrgentSelectionUI();
+    }
+    async function loadUrgentTargets(st) {
+      const seq = ++urgentReqSeq;
+      try {
+        const res = await hooks.action({ id: st.convID, action: "urgent_targets", message_id: rawID(target) });
+        if (urgentState !== st || urgentReqSeq !== seq || !isCurrent()) return;
+        const targets = res?.urgent_targets || { kind: st.isGroup ? "group" : "dm", members: [] };
+        st.targets = targets;
+        st.isGroup = targets.kind === "group";
+        dialog.classList.toggle("dm", !st.isGroup);
+        st.loading = false;
+        st.error = "";
+        st.selected.clear();
+        const members = targets.members || [];
+        if (st.isGroup) {
+          for (const m of members) {
+            if (m.mentioned && urgentIsUnread(m) && urgentAvailable(m, st.channel)) st.selected.add(m.id);
+          }
+        } else {
+          const peer = urgentPeer(targets);
+          if (peer && urgentAvailable(peer, st.channel)) st.selected.add(peer.id);
+        }
+        renderUrgentBody();
+        syncUrgentSelectionUI();
+      } catch (err) {
+        if (urgentState !== st || urgentReqSeq !== seq || !isCurrent()) return;
+        st.loading = false;
+        st.error = err?.message || tx("lark.urgentLoadFail", "暂时无法读取加急成员列表");
+        renderUrgentBody();
+        syncUrgentSelectionUI();
+      }
     }
     function show(kind, el = trigger, snapshot) {
       if (menuClosing || !target || !el || !isCurrent()) return;
@@ -93,6 +318,9 @@
         if (kind === "forward") {
           menu.form = crypto.getRandomValues(new Uint32Array(4)).join("-");
           forwardForms.add(menu.form);
+        } else if (kind === "urgent") {
+          menu.form = crypto.getRandomValues(new Uint32Array(4)).join("-");
+          urgentForms.add(menu.form);
         }
         hooks.menuStep(menu, dialog.open);
       }
@@ -100,11 +328,35 @@
       dialog.classList.toggle("im-forward-dialog", detail);
       if (detail) {
         dialog.classList.toggle("forward", false);
+        dialog.classList.toggle("lark-urgent-dialog", false);
+        dialog.classList.toggle("dm", false);
         openForwardDialog(dialog, target.view, getDetail().lark);
         trigger = el;
         return;
       }
-      const d = getDetail(), emojis = emojiCatalog(d.lark);
+      const d = getDetail();
+      if (kind === "urgent") {
+        const isGroup = d.conv.kind === "group";
+        dialog.classList.toggle("forward", true);
+        dialog.classList.toggle("lark-urgent-dialog", true);
+        dialog.classList.toggle("dm", !isGroup);
+        urgentState = {
+          convID, msgID: target.id, form: menu.form, isGroup,
+          channel: "app", query: "", loading: true, error: "",
+          targets: null, selected: new Set(), readOpen: false,
+        };
+        mountUrgentDialog();
+        trigger = el;
+        if (!dialog.open) dialog.showModal();
+        dialog.querySelector(".lark-urgent-type button.on")?.focus({ preventScroll: true });
+        void loadUrgentTargets(urgentState);
+        return;
+      }
+      urgentState = null;
+      urgentReqSeq++;
+      dialog.classList.toggle("lark-urgent-dialog", false);
+      dialog.classList.toggle("dm", false);
+      const emojis = emojiCatalog(d.lark);
       const quick = [...new Set([...(d.lark.recent_emoji || []), ...emojis.keys()])].filter((key) => emojis.has(key)).slice(0, 6);
       const pick = (key) => {
         const label = esc(emojiLabel(emojis.get(key), key));
@@ -121,6 +373,7 @@
         const actions = [
           ["quote", "message-square-reply", tx("inbox.replyTitle", "回复")],
           ["forward", "forward", tx("lark.forward", "转发")],
+          ...(canUrgent(target) ? [["urgent", "zap", tx("lark.urgent", "加急")]] : []),
           ["create_topic", "file-text", tx("lark.createTopic", "创建话题")],
           ["copy", "copy", tx("common.copy", "复制")],
           ...(target.inbox_position?.proof ? [["read_through", "check-check", tx("lark.readThrough", "读到这里")]] : []),
@@ -161,7 +414,8 @@
       fixed(dialog, el.getBoundingClientRect());
       dialog.querySelector("button:not([disabled])")?.focus({ preventScroll: true });
     }
-    const consumedForward = (snapshot) => snapshot?.kind === "forward" && !forwardForms.has(snapshot.form);
+    const consumedForward = (snapshot) => (snapshot?.kind === "forward" && !forwardForms.has(snapshot.form)) ||
+      (snapshot?.kind === "urgent" && !urgentForms.has(snapshot.form));
     function syncMenu(next) {
       if (!next || next.conv !== convID || !isCurrent() || consumedForward(next)) {
         if (dialog.open || menuClosing) close();
@@ -175,7 +429,8 @@
         : next.forwardThread ? "[data-lark-topic-forward]" : "[data-lark-message]";
       const el = row?.querySelector(selector);
       if (!availableMessage(msg) || !el || (next.kind === "forward-detail" && !msg.view?.forward) ||
-          (next.kind === "recall" && !canRecall(msg))) return;
+          (next.kind === "recall" && !canRecall(msg)) ||
+          (next.kind === "urgent" && !canUrgent(msg))) return;
       target = next.forwardThread ? { ...msg, forwardThread: next.forwardThread } : msg;
       show(next.kind, el, next);
     }
@@ -257,7 +512,21 @@
       ignoreClick = performance.now() + 350;
     }, { capture: true, passive: false });
     document.addEventListener("touchcancel", () => { heldTouch = false; }, { capture: true, passive: true });
-    dialog.addEventListener("pointerdown", () => { if (!heldTouch) ignoreClick = 0; });
+    // Any fresh pointerdown inside the already-open dialog is a new gesture, never the releasing long-press finger.
+    dialog.addEventListener("pointerdown", () => { heldTouch = false; ignoreClick = 0; });
+    dialog.addEventListener("input", (e) => {
+      if (!urgentState || !e.target.hasAttribute("data-urgent-search")) return;
+      urgentState.query = e.target.value;
+      const clr = dialog.querySelector("[data-urgent-search-clear]");
+      if (clr) clr.hidden = !urgentState.query;
+      renderUrgentBody();
+      syncUrgentSelectionUI();
+    });
+    dialog.addEventListener("toggle", (e) => {
+      if (urgentState && e.target.matches?.("details.urgent-read-group")) {
+        urgentState.readOpen = e.target.open;
+      }
+    }, true);
     dialog.addEventListener("click", (e) => {
       if (menuClosing || heldTouch || performance.now() < ignoreClick) { e.preventDefault(); return; }
       if (e.target === dialog) { dismissMenu(); return; }
@@ -266,6 +535,60 @@
       if (b.hasAttribute("data-lark-menu-close") || b.hasAttribute("data-lark-forward-close")) { dismissMenu(); return; }
       if (b.hasAttribute("data-lark-more")) { show("emoji"); return; }
       if (b.dataset.larkEmoji) { react(b, target, b.dataset.larkEmoji); return; }
+      if (b.dataset.urgentType && urgentState) {
+        const nextCh = b.dataset.urgentType;
+        if (urgentState.channel !== nextCh) {
+          urgentState.channel = nextCh;
+          const members = urgentState.targets?.members || [];
+          const byId = new Map(members.map((m) => [m.id, m]));
+          for (const uid of [...urgentState.selected]) {
+            if (!urgentAvailable(byId.get(uid), nextCh)) urgentState.selected.delete(uid);
+          }
+          if (!urgentState.isGroup) {
+            const peer = urgentPeer(urgentState.targets);
+            if (peer && urgentAvailable(peer, nextCh)) urgentState.selected.add(peer.id);
+            else urgentState.selected.clear();
+          }
+          const errEl = dialog.querySelector("[data-lark-urgent-error]");
+          if (errEl) errEl.textContent = "";
+          renderUrgentBody();
+          syncUrgentSelectionUI();
+        }
+        return;
+      }
+      if (b.hasAttribute("data-urgent-search-clear") && urgentState) {
+        const inp = dialog.querySelector("[data-urgent-search]");
+        urgentState.query = "";
+        if (inp) { inp.value = ""; inp.focus({ preventScroll: true }); }
+        b.hidden = true;
+        renderUrgentBody();
+        syncUrgentSelectionUI();
+        return;
+      }
+      if (b.hasAttribute("data-urgent-quick-at") && urgentState) {
+        const ids = (urgentState.targets?.members || [])
+          .filter((m) => m.mentioned && urgentAvailable(m, urgentState.channel)).map((m) => m.id);
+        const allOn = ids.length > 0 && ids.every((id) => urgentState.selected.has(id));
+        for (const id of ids) { if (allOn) urgentState.selected.delete(id); else urgentState.selected.add(id); }
+        syncUrgentSelectionUI();
+        return;
+      }
+      if (b.hasAttribute("data-urgent-quick-unread") && urgentState) {
+        const ids = (urgentState.targets?.members || [])
+          .filter((m) => urgentIsUnread(m) && urgentAvailable(m, urgentState.channel)).map((m) => m.id);
+        const allOn = ids.length > 0 && ids.every((id) => urgentState.selected.has(id));
+        for (const id of ids) { if (allOn) urgentState.selected.delete(id); else urgentState.selected.add(id); }
+        syncUrgentSelectionUI();
+        return;
+      }
+      if (b.hasAttribute("data-lark-urgent-confirm") && urgentState) {
+        const msg = getMessage(target?.id);
+        const ids = [...urgentState.selected];
+        if (canUrgent(msg) && rawID(msg) === rawID(target) && ids.length) {
+          write(b, msg, { action: "urgent", message_id: rawID(msg), urgent_type: urgentState.channel, user_ids: ids });
+        }
+        return;
+      }
       if (b.hasAttribute("data-lark-forward-confirm")) {
         const dest = dialog.querySelector("[data-lark-forward-target]")?.value;
         if (dest) write(b, target, { action: "forward", target: dest, thread_id: target.forwardThread || undefined });
@@ -288,6 +611,13 @@
       if (e.target.hasAttribute("data-lark-forward-target")) {
         dialog.querySelector("[data-lark-forward-confirm]").disabled = !e.target.value;
         dialog.querySelector("[data-lark-forward-error]").textContent = "";
+      } else if (e.target.hasAttribute("data-urgent-uid") && urgentState) {
+        const uid = e.target.dataset.urgentUid;
+        if (e.target.checked) urgentState.selected.add(uid);
+        else urgentState.selected.delete(uid);
+        const errEl = dialog.querySelector("[data-lark-urgent-error]");
+        if (errEl) errEl.textContent = "";
+        syncUrgentSelectionUI();
       }
     });
     dialog.addEventListener("close", () => {
@@ -298,9 +628,25 @@
     document.addEventListener("error", (e) => {
       if (e.target.matches?.(".lark-inbox-emoji > img")) e.target.classList.add("failed");
     }, true);
+    globalThis.DuomuI18n?.onChange?.(() => {
+      if (!dialog.isConnected || !dialog.open || !menu || !isCurrent()) return;
+      if (menu.kind === "urgent" && urgentState) {
+        const focused = document.activeElement;
+        const focusSearch = focused?.hasAttribute?.("data-urgent-search");
+        const selStart = focusSearch ? focused.selectionStart : null;
+        mountUrgentDialog();
+        if (focusSearch) {
+          const inp = dialog.querySelector("[data-urgent-search]");
+          if (inp) { inp.focus({ preventScroll: true }); if (selStart != null) inp.setSelectionRange(selStart, selStart); }
+        }
+      } else if (["menu", "emoji", "forward", "recall"].includes(menu.kind)) {
+        show(menu.kind, trigger, menu);
+      }
+    });
     async function dispatchMenu(action) {
       if (!action || !target || !isCurrent()) return;
       if (action === "forward") { show("forward"); return; }
+      if (action === "urgent") { if (canUrgent(target)) show("urgent"); return; }
       if (action === "recall") { if (canRecall(target)) show("recall"); return; }
       const msg = target, id = convID, back = dismissMenu();
       if (action === "copy") {
@@ -392,19 +738,32 @@
       if (pending.has(key)) return;
       pending.add(key);
       const inMenu = dialog.open && dialog.contains(b);
-      const recall = body.action === "recall", forward = body.action === "forward";
-      const form = forward ? menu.form : undefined;
-      const formOpen = () => dialog.open && (forward ? menu?.form === form : inMenu && dialog.contains(b));
-      const formError = inMenu && (recall || forward) ? dialog.querySelector(`[data-lark-${body.action}-error]`) : null;
+      const recall = body.action === "recall", forward = body.action === "forward", urgent = body.action === "urgent";
+      const form = (forward || urgent) ? menu?.form : undefined;
+      const formOpen = () => dialog.open && ((forward || urgent) ? menu?.form === form : inMenu && dialog.contains(b));
+      const formError = inMenu && (recall || forward || urgent) ? dialog.querySelector(`[data-lark-${body.action}-error]`) : null;
       if (formError) formError.textContent = "";
       hooks.busy(b);
       let sent = false;
       try {
-        await hooks.action({ id, message_id: msg.id, ...body });
+        const res = await hooks.action({ id, message_id: msg.id, ...body });
         sent = true;
         if (forward) {
           forwardForms.delete(form);
           hooks.toast(tx("lark.forwarded", "已转发"));
+        } else if (urgent) {
+          urgentForms.delete(form);
+          const ur = res?.urgent;
+          const skipped = ur?.skipped_ids?.length || 0;
+          const okCount = ur?.chatter_ids?.length || body.user_ids?.length || 0;
+          if (ur?.status === "partial" || skipped > 0) {
+            hooks.toast(tx("lark.urgentSentPartial", "已加急 {ok} 人（{skipped} 人未送达）", { ok: okCount, skipped }), "attn");
+          } else {
+            const ch = body.urgent_type;
+            hooks.toast(ch === "sms" ? tx("lark.urgentSentSms", "已发送短信加急")
+              : ch === "phone" ? tx("lark.urgentSentPhone", "已发送电话加急")
+              : tx("lark.urgentSentApp", "已发送应用内加急"));
+          }
         }
         if (convID === id && isCurrent()) {
           if (formOpen()) await dismissMenu();
@@ -414,16 +773,19 @@
         }
       } catch (err) {
         const transportFailure = err instanceof TypeError && err.status == null;
-        const uncertain = !sent && (forward || recall) && (err.code === "uncertain" || transportFailure);
+        const uncertain = !sent && (forward || recall || urgent) && (err.code === "uncertain" || transportFailure);
         if (uncertain && forward) forwardForms.delete(form);
+        if (uncertain && urgent) urgentForms.delete(form);
         if (uncertain && formOpen()) dismissMenu();
         const fallback = recall
           ? tx("lark.recallUncertain", "撤回结果不确定，请到飞书确认")
-          : tx("lark.forwardUncertain", "没有收到转发回执，消息可能已经转发，请到飞书确认");
+          : urgent
+            ? tx("lark.urgentUncertain", "未收到加急回执，可能已发送，请到飞书确认")
+            : tx("lark.forwardUncertain", "没有收到转发回执，消息可能已经转发，请到飞书确认");
         const message = uncertain && transportFailure ? fallback : err.message;
         if (!sent && !uncertain && formError && dialog.open && dialog.contains(b)) {
           formError.textContent = message;
-          if (trigger?.isConnected) fixed(dialog, trigger.getBoundingClientRect());
+          if (!urgent && trigger?.isConnected) fixed(dialog, trigger.getBoundingClientRect());
         } else {
           hooks.toast(message, "attn");
         }
@@ -518,7 +880,7 @@
       topicRequest = null;
     }
     const opts = () => isCurrent() ? { topicRoot: rootFor(), topicMsgs: topic?.msgs, topicFilter: filter, larkReply: reply, larkPublish: publish } : {};
-    return { reset, close, refreshTopic, click, sendOpts, sent, opts, syncTopic, syncMenu, consumedForward, openLinkedTopic, interacting: () => dialog.open || !!root.querySelector(".inline-emoji-picker:popover-open") || !!down || groupReceipts?.interacting() };
+    return { reset, close, refreshTopic, click, sendOpts, sent, opts, syncTopic, syncMenu, consumedForward, openLinkedTopic, interacting: () => dialog.open || !!root.querySelector(".inline-emoji-picker:popover-open") || !!down || groupReceipts?.interacting() || !!globalThis.duomuInboxMention?.interacting?.() };
   }
 
   window.duomuInboxLark = {

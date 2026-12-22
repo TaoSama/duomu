@@ -270,10 +270,11 @@ class Post(unittest.TestCase):
         f = self.feishu(answer("7001"))
         tag = '<at user_id="123">示例成员</at>'
         other = "<at user_id='456'>演示同事</at>"
-        plain = ('@人 user@example.test @property <at user_id="all">所有人</at> '
+        at_all = '<at user_id="all">所有人</at>'
+        plain = ('@人 user@example.test @property <at user_id="abc">非数字</at> '
                  '<at user_id="9223372036854775808">无效 ID</at>')
         escaped = "\\" + tag
-        body = f"请 {tag} 和 **{other}** 核对\n{plain}\n{escaped}\n`{tag}`\n```html\n{tag}\n```"
+        body = f"请 {tag}、{at_all} 和 **{other}** 核对\n{plain}\n{escaped}\n`{tag}`\n```html\n{tag}\n```"
 
         with tempfile.TemporaryDirectory() as folder:
             ext = Extension()
@@ -287,17 +288,17 @@ class Post(unittest.TestCase):
         rt = req.content.richText
         self.assertTrue(req.isNotified)
         self.assertEqual(list(req.atUserIdList), [123, 456])
-        self.assertEqual(rt.innerText, f"请 @示例成员 和 @演示同事 核对\n{plain}\n{escaped}\n{tag}\n{tag}")
-        self.assertEqual(len(rt.atIds), 2)
+        self.assertEqual(rt.innerText, f"请 @示例成员、@所有人 和 @演示同事 核对\n{plain}\n{escaped}\n{tag}\n{tag}")
+        self.assertEqual(len(rt.atIds), 3)
         props = []
         for element_id in rt.atIds:
             node = rt.elements.dictionary[element_id]
             self.assertEqual(node.tag, richtext.TAG_AT)
             at = E.AtProperty.FromString(node.property)
             props.append((at.userId, at.content))
-        self.assertEqual(props, [("123", "@示例成员"), ("456", "@演示同事")])
+        self.assertEqual(props, [("123", "@示例成员"), ("all", "@所有人"), ("456", "@演示同事")])
         decoded = protobuf_to_dict(rt)
-        self.assertEqual(richtext.at_users(U.L, decoded), {"123", "456"})
+        self.assertEqual(richtext.at_users(U.L, decoded), {"123", "all", "456"})
         text, spans = richtext.to_text_with_mentions(U.L, decoded)
         self.assertEqual([(m["user_id"], text[m["start"]:m["end"]]) for m in spans], props)
 

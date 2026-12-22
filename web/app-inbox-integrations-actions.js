@@ -170,7 +170,10 @@ duomuApp.register(function* (shared) {
     const reminder = confirmDraft ? draft?.reminderId || linkedReminder : linkedReminder;
     const ta = (0, shared.$)(confirmDraft ? "#inbox-detail [data-conv-draft-text]" : "#inbox-detail [data-conv-input]");
     const raw = ta?.value ?? (confirmDraft ? draft?.text || "" : input);
-    const text = raw.trim();
+    const mentionKey = confirmDraft ? "aiDraft" : "reply";
+    const text = conv?.ext === "larkx" && conv?.kind === "group" && globalThis.duomuInboxMention?.serialize
+      ? globalThis.duomuInboxMention.serialize(id, mentionKey, raw)
+      : raw.trim();
     const fileDraft = (0, shared.selectInboxFiles)(), files = [...fileDraft.files], fileBox = shared.inboxFileBox;
     if (personal && files.length) {
       (0, shared.toast)((globalThis.DuomuI18n?.t("inbox.personalNoFiles") ?? "以本人身份只发文字。请移除附件，或选择「以机器人发送」。"), "attn");
@@ -206,6 +209,7 @@ duomuApp.register(function* (shared) {
       }
       const upFiles = sendFiles.map((f) => ({ path: f.path, name: f.name, mime: f.file?.type || "" }));
       const res = await (0, shared.api)("/api/inbox/reply", { body: { id, text, ai_footer: withFooter, files: upFiles, ...larkReply, ...(personal ? { personal: true } : {}), ...(reminder ? { reminder_entry_id: reminder } : {}) } });
+      globalThis.duomuInboxMention?.clear(id, mentionKey);
       if (reminder) (0, shared.markInboxReminderUsed)(reminder);
       shared.inboxDetails.delete(id);
       fileDraft.files = fileDraft.files.filter((f) => {

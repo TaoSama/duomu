@@ -1,0 +1,299 @@
+import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+
+const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
+if (!playwright) throw new Error("Run sh scripts/check.sh --component frontend or set COLLIE_TEST_PLAYWRIGHT.");
+const evidence = process.env.DUOMU_URGENT_EVIDENCE;
+
+let browser;
+before(async () => {
+  if (evidence) await mkdir(evidence, { recursive: true });
+  browser = await createRequire(import.meta.url)(playwright).chromium.launch();
+});
+after(async () => { await browser?.close(); });
+
+async function openApp(t, { width, height, theme = "light", lang = "zh", touch = false }) {
+  const context = await browser.newContext({
+    viewport: { width, height },
+    deviceScaleFactor: 2,
+    serviceWorkers: "block",
+    hasTouch: touch,
+    isMobile: touch,
+    locale: lang === "en" ? "en-US" : "zh-CN",
+    reducedMotion: "reduce",
+  });
+  t.after(() => context.close());
+  await context.addInitScript(({ theme, lang }) => {
+    localStorage.setItem("duomu.theme", JSON.stringify(theme));
+    localStorage.setItem("duomu.lang", JSON.stringify(lang));
+  }, { theme, lang });
+  await installDemoRoute(context);
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+  await page.goto("http://collie-test.local/#/auto/inbox");
+  await page.locator('.inbox-row[data-conv="larkx:oc_5"]').waitFor({ state: "visible" });
+  return { page, errors };
+}
+
+async function shot(page, name) {
+  if (!evidence) return;
+  await page.screenshot({ path: join(evidence, name), animations: "disabled" });
+}
+
+test("desktop 1440: context menu, urgent picker, keyboard focus, search, SMS, live zh/en, DM, and @ mention (reply + AI draft)", async (t) => {
+  const { page, errors } = await openApp(t, { width: 1440, height: 900, theme: "light", lang: "zh" });
+  await page.locator('.inbox-row[data-conv="larkx:oc_5"]').click();
+  const msgBubble = page.locator('[data-msg-id="receipt-part"] [data-lark-message]');
+  await msgBubble.waitFor({ state: "visible" });
+
+  // 1. Context menu order & 4-col grid
+  await msgBubble.click({ button: "right" });
+  const menu = page.locator("dialog.lark-inbox-menu[open]");
+  await menu.waitFor({ state: "visible" });
+  const actions = await menu.locator("[data-lark-menu-action]").evaluateAll((els) => els.map((el) => el.dataset.larkMenuAction));
+  assert.equal(actions[0], "quote");
+  assert.equal(actions[1], "forward");
+  assert.equal(actions[2], "urgent");
+  assert.ok(actions.includes("recall"));
+  const cols = await menu.locator(".lark-menu-actions").evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(" ").length);
+  assert.equal(cols, 4, "menu with urgent must use 4 columns");
+  await shot(page, "e2e-1440-light-menu.png");
+
+  // 2. Open group urgent modal -> initial focus, @ pinned & pre-selected, desktop heights
+  await menu.locator('[data-lark-menu-action="urgent"]').click();
+  const urgentDialog = page.locator("dialog.lark-urgent-dialog[open]");
+  await urgentDialog.waitFor({ state: "visible" });
+  await urgentDialog.locator('input[data-urgent-uid="u_sun"]').waitFor({ state: "visible" });
+
+  const initialFocus = await page.evaluate(() => document.activeElement?.dataset?.urgentType || "");
+  assert.equal(initialFocus, "app", "initial focus should land on active channel button");
+  assert.equal(await urgentDialog.locator('input[data-urgent-uid="u_sun"]').isChecked(), true);
+  assert.equal(await urgentDialog.locator('input[data-urgent-uid="u_xu"]').isChecked(), true);
+  assert.equal(await urgentDialog.locator('input[data-urgent-uid="u_lin"]').isChecked(), false, "read @ member unchecked by default");
+  assert.equal(await urgentDialog.locator("details.urgent-read-group").evaluate((el) => el.open), false, "read section collapsed by default");
+  assert.equal(await urgentDialog.locator("[data-urgent-count]").textContent(), "已选 2 人");
+
+  // Verify desktop control heights (32-34px range, NOT 44px)
+  const heights = await urgentDialog.evaluate((d) => ({
+    segBtn: Math.round(d.querySelector(".lark-urgent-type button").getBoundingClientRect().height),
+    search: Math.round(d.querySelector(".lark-urgent-search").getBoundingClientRect().height),
+    submit: Math.round(d.querySelector("[data-lark-urgent-confirm]").getBoundingClientRect().height),
+  }));
+  assert.ok(heights.segBtn >= 30 && heights.segBtn <= 36, `desktop seg button height=${heights.segBtn}`);
+  assert.ok(heights.search >= 32 && heights.search <= 38, `desktop search height=${heights.search}`);
+  assert.ok(heights.submit >= 30 && heights.submit <= 38, `desktop submit height=${heights.submit}`);
+
+  // 3. R2 edge case #2: Space toggling checkbox keeps focus on the checkbox (not lost to BODY)
+  const sunCb = urgentDialog.locator('input[data-urgent-uid="u_sun"]');
+  await sunCb.focus();
+  await page.keyboard.press("Space");
+  assert.equal(await sunCb.isChecked(), false);
+  assert.equal(await urgentDialog.locator("[data-urgent-count]").textContent(), "已选 1 人");
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset?.urgentUid), "u_sun", "Space toggle must retain focus on checkbox");
+  await page.keyboard.press("Space");
+  assert.equal(await sunCb.isChecked(), true);
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset?.urgentUid), "u_sun");
+
+  // 4. R1 P1-3: Multi-char search keeps focus and handles long names with zero overflow
+  const searchInput = urgentDialog.locator("[data-urgent-search]");
+  await searchInput.focus();
+  await page.keyboard.type("欧阳明日");
+  assert.equal(await searchInput.inputValue(), "欧阳明日");
+  assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute?.("data-urgent-search")), true);
+  const longRowOverflow = await urgentDialog.locator('[data-urgent-row="u_long"]').evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+  assert.equal(longRowOverflow, false, "long member name must truncate without horizontal overflow");
+  await urgentDialog.locator("[data-urgent-search-clear]").click();
+  assert.equal(await searchInput.inputValue(), "");
+
+  // 5. Switch to SMS -> warning visible, sms_phone=false disabled & removed from count
+  await urgentDialog.locator('[data-urgent-type="sms"]').click();
+  await urgentDialog.locator("[data-urgent-warn]").waitFor({ state: "visible" });
+  assert.equal(await urgentDialog.locator('input[data-urgent-uid="u_xu"]').isDisabled(), true);
+  assert.equal(await urgentDialog.locator("[data-urgent-count]").textContent(), "已选 1 人");
+  await shot(page, "e2e-1440-light-urgent-sms.png");
+
+  // 6. Live switch zh -> en while urgent dialog is open
+  await page.evaluate(() => window.DuomuI18n.setLang("en"));
+  assert.equal(await urgentDialog.locator("[data-urgent-count]").textContent(), "1 selected");
+  assert.match(await urgentDialog.locator("[data-urgent-warn]").textContent(), /SMS alert/);
+  assert.match(await urgentDialog.locator("[data-lark-urgent-confirm]").textContent(), /Send SMS urgent \(1\)/);
+  await shot(page, "e2e-1440-light-urgent-en.png");
+  await page.evaluate(() => window.DuomuI18n.setLang("zh"));
+
+  // 7. Submit SMS urgent
+  await urgentDialog.locator("[data-lark-urgent-confirm]").click();
+  await urgentDialog.waitFor({ state: "hidden" });
+
+  // 8. DM urgent modal
+  await page.locator('.inbox-row[data-conv="larkx:oc_2"]').click();
+  const dmBubble = page.locator('[data-msg-id="l-old-3"] [data-lark-message]');
+  await dmBubble.waitFor({ state: "visible" });
+  await dmBubble.click({ button: "right" });
+  await page.locator('dialog.lark-inbox-menu[open] [data-lark-menu-action="urgent"]').click();
+  await page.locator("dialog.lark-urgent-dialog.dm[open]").waitFor({ state: "visible" });
+  await page.locator(".urgent-dm-peer").waitFor({ state: "visible" });
+  await shot(page, "e2e-1440-light-urgent-dm.png");
+  await page.keyboard.press("Escape");
+  await page.locator("dialog.lark-urgent-dialog[open]").waitFor({ state: "hidden" });
+
+  // 9. Composer @ mention in group (reply + @所有人 + empty-enter guard + duplicate-name deletion + AI draft)
+  await page.locator('.inbox-row[data-conv="larkx:oc_5"]').click();
+  const ta = page.locator("#inbox-detail [data-conv-input]");
+  await ta.waitFor({ state: "visible" });
+  await page.locator('[data-inline-mention="reply"]').click();
+  const picker = page.locator(".lark-mention-picker:popover-open");
+  await picker.waitFor({ state: "visible" });
+  const firstPickId = await picker.locator("[data-pick-mention]").first().getAttribute("data-pick-mention");
+  assert.equal(firstPickId, "all", "@所有人 must be first option when allowed");
+  await shot(page, "e2e-1440-light-mention.png");
+
+  // Pick @所有人 then @林悦
+  await picker.locator('[data-pick-mention="all"]').click();
+  await page.keyboard.type("@林悦");
+  await picker.waitFor({ state: "visible" });
+  await page.keyboard.press("Enter");
+  const serializedBoth = await page.evaluate(() => {
+    const el = document.querySelector("#inbox-detail [data-conv-input]");
+    return window.duomuInboxMention.serialize("larkx:oc_5", "reply", el.value);
+  });
+  assert.match(serializedBoth, /<at user_id="all">所有人<\/at>/);
+  assert.match(serializedBoth, /<at user_id="u_lin">林悦<\/at>/);
+
+  // R1 P1-4: Enter on empty candidates must NOT send the message
+  const msgCountBefore = await page.locator(".conv-msgs > li.conv-msg").count();
+  await page.keyboard.type("@不存在的成员xyz");
+  await picker.locator(".lark-mention-empty").waitFor({ state: "visible" });
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator(".conv-msgs > li.conv-msg").count(), msgCountBefore, "Enter on empty @ list must not send");
+  await page.keyboard.press("Escape");
+  await picker.waitFor({ state: "hidden" });
+
+  // R2 edge case #3: Deleting bound @林悦 before manually typed @林悦 must NOT transfer binding
+  await ta.fill("");
+  await page.evaluate(() => window.duomuInboxMention.clear("larkx:oc_5", "reply"));
+  await page.locator('[data-inline-mention="reply"]').click();
+  await picker.locator('[data-pick-mention="u_lin"]').click();
+  await page.keyboard.type("@林悦 测试");
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => {
+    const el = document.querySelector("#inbox-detail [data-conv-input]");
+    el.focus();
+    el.setSelectionRange(0, 4);
+  });
+  await page.keyboard.press("Backspace");
+  const afterDel = await page.evaluate(() => {
+    const el = document.querySelector("#inbox-detail [data-conv-input]");
+    return { val: el.value, wire: window.duomuInboxMention.serialize("larkx:oc_5", "reply", el.value) };
+  });
+  assert.equal(afterDel.val, "@林悦 测试");
+  assert.equal(afterDel.wire, "@林悦 测试", "manual @林悦 must remain plain text after deleting bound copy");
+
+  // AI draft @ mention support
+  await page.locator('[data-conv-mode="ai"]').click();
+  await page.locator("[data-conv-draft-gen]").click();
+  const draftTa = page.locator("#inbox-detail [data-conv-draft-text]");
+  await draftTa.waitFor({ state: "visible" });
+  await page.locator('[data-inline-mention="aiDraft"]').click();
+  await picker.locator('[data-pick-mention="u_sun"]').click();
+  const draftWire = await page.evaluate(() => {
+    const el = document.querySelector("#inbox-detail [data-conv-draft-text]");
+    return window.duomuInboxMention.serialize("larkx:oc_5", "aiDraft", el.value);
+  });
+  assert.match(draftWire, /<at user_id="u_sun">孙凯<\/at>/);
+
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+  assert.equal(overflow, false, "desktop 1440 must have zero horizontal overflow");
+  assert.deepEqual(errors, []);
+});
+
+test("desktop 1440 dark + tablet 960 en: screenshots and zero overflow", async (t) => {
+  const dark = await openApp(t, { width: 1440, height: 900, theme: "dark", lang: "zh" });
+  await dark.page.locator('.inbox-row[data-conv="larkx:oc_5"]').click();
+  const bubble = dark.page.locator('[data-msg-id="receipt-part"] [data-lark-message]');
+  await bubble.waitFor({ state: "visible" });
+  await bubble.click({ button: "right" });
+  await dark.page.locator('dialog.lark-inbox-menu[open] [data-lark-menu-action="urgent"]').click();
+  await dark.page.locator('dialog.lark-urgent-dialog[open] [data-urgent-type="sms"]').click();
+  await dark.page.locator("[data-urgent-warn]").waitFor({ state: "visible" });
+  await shot(dark.page, "e2e-1440-dark-urgent-sms.png");
+  await dark.page.keyboard.press("Escape");
+  await dark.page.locator('[data-inline-mention="reply"]').click();
+  await dark.page.locator(".lark-mention-picker:popover-open").waitFor({ state: "visible" });
+  await shot(dark.page, "e2e-1440-dark-mention.png");
+  assert.deepEqual(dark.errors, []);
+
+  const tab = await openApp(t, { width: 960, height: 900, theme: "light", lang: "en" });
+  await tab.page.locator('.inbox-row[data-conv="larkx:oc_5"]').click();
+  const tb = tab.page.locator('[data-msg-id="receipt-part"] [data-lark-message]');
+  await tb.waitFor({ state: "visible" });
+  await tb.click({ button: "right" });
+  await tab.page.locator('dialog.lark-inbox-menu[open] [data-lark-menu-action="urgent"]').click();
+  await tab.page.locator('dialog.lark-urgent-dialog[open] input[data-urgent-uid="u_sun"]').waitFor({ state: "visible" });
+  await shot(tab.page, "e2e-960-light-urgent-en.png");
+  const tabOverflow = await tab.page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+  assert.equal(tabOverflow, false);
+  assert.deepEqual(tab.errors, []);
+});
+
+test("mobile 390 touch: long-press first tap opens urgent sheet immediately, >=44px targets, zero overflow", async (t) => {
+  const { page, errors } = await openApp(t, { width: 390, height: 844, theme: "dark", lang: "zh", touch: true });
+  await page.locator('.inbox-row[data-conv="larkx:oc_5"]').click();
+  const bubble = page.locator('[data-msg-id="receipt-part"] [data-lark-message]');
+  await bubble.waitFor({ state: "visible" });
+  await bubble.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(150);
+
+  // Simulate touch long-press WITHOUT dispatching touchend (R2 edge case #1)
+  await bubble.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    el.dispatchEvent(new PointerEvent("pointerdown", {
+      bubbles: true, cancelable: true, isPrimary: true, pointerType: "touch",
+      clientX: r.left + r.width / 2, clientY: r.top + r.height / 2,
+    }));
+  });
+  const menu = page.locator("dialog.lark-inbox-menu[open]");
+  await menu.waitFor({ state: "visible" });
+  await shot(page, "e2e-390-dark-menu.png");
+
+  // VERY FIRST tap on urgent inside dialog must immediately open urgent bottom sheet!
+  await menu.locator('[data-lark-menu-action="urgent"]').tap();
+  const sheet = page.locator("dialog.lark-urgent-dialog[open]");
+  await sheet.waitFor({ state: "visible" });
+  await sheet.locator('input[data-urgent-uid="u_sun"]').waitFor({ state: "visible" });
+  await shot(page, "e2e-390-dark-urgent.png");
+
+  // Verify mobile >=44px touch targets
+  const touchHeights = await sheet.evaluate((d) => ({
+    segBtn: Math.round(d.querySelector(".lark-urgent-type button").getBoundingClientRect().height),
+    search: Math.round(d.querySelector(".lark-urgent-search").getBoundingClientRect().height),
+    row: Math.round(d.querySelector("label.urgent-row").getBoundingClientRect().height),
+    submit: Math.round(d.querySelector("[data-lark-urgent-confirm]").getBoundingClientRect().height),
+  }));
+  assert.ok(touchHeights.segBtn >= 44, `mobile seg height=${touchHeights.segBtn}`);
+  assert.ok(touchHeights.search >= 44, `mobile search height=${touchHeights.search}`);
+  assert.ok(touchHeights.row >= 44, `mobile row height=${touchHeights.row}`);
+  assert.ok(touchHeights.submit >= 44, `mobile submit height=${touchHeights.submit}`);
+
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+  assert.equal(overflow, false, "mobile 390 must have zero horizontal overflow");
+  assert.deepEqual(errors, []);
+
+  // Light mobile mention picker screenshot
+  const lightMob = await openApp(t, { width: 390, height: 844, theme: "light", lang: "zh", touch: true });
+  await lightMob.page.locator('.inbox-row[data-conv="larkx:oc_5"]').click();
+  await lightMob.page.locator('[data-inline-mention="reply"]').waitFor({ state: "visible" });
+  await lightMob.page.locator('[data-inline-mention="reply"]').tap();
+  await lightMob.page.locator(".lark-mention-picker:popover-open").waitFor({ state: "visible" });
+  const mentionItemH = await lightMob.page.locator(".lark-mention-item").first().evaluate((el) => Math.round(el.getBoundingClientRect().height));
+  assert.ok(mentionItemH >= 44, `mobile mention item height=${mentionItemH}`);
+  await shot(lightMob.page, "e2e-390-light-mention.png");
+  assert.deepEqual(lightMob.errors, []);
+});

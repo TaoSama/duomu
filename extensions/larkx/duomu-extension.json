@@ -301,7 +301,7 @@
             },
             "text": {
               "type": "string",
-              "title": "消息正文，原生 @ 用 <at user_id=\"123\">显示名</at>"
+              "title": "消息正文，原生 @ 用 <at user_id=\"123\">显示名</at> 或 <at user_id=\"all\">所有人</at>"
             },
             "reply_to": {
               "type": "string",
@@ -605,6 +605,68 @@
           },
           "required": [
             "chats"
+          ]
+        },
+        {
+          "name": "urgent_message",
+          "description": "对本人发送的飞书消息发起应用内、短信或电话加急；短信/电话会强打扰并消耗企业额度，需显式 confirm_disturb=true。",
+          "readonly": false,
+          "destructive": false,
+          "open_world": true,
+          "timeout_s": 45,
+          "params": {
+            "chat": {
+              "type": "string",
+              "title": "飞书会话 ID"
+            },
+            "message_id": {
+              "type": "string",
+              "title": "本人发送的飞书消息 ID"
+            },
+            "users": {
+              "type": "string",
+              "title": "加急对象：私聊可省，群聊必填，填逗号/换行分隔的数字 user_id，或快捷词 at / unread"
+            },
+            "type": {
+              "type": "string",
+              "title": "加急方式（默认 app；sms/phone 需显式 confirm_disturb=true）",
+              "enum": [
+                "app",
+                "sms",
+                "phone"
+              ]
+            },
+            "confirm_disturb": {
+              "type": "boolean",
+              "title": "确认短信/电话加急会强打扰对方并消耗企业加急额度（type 为 sms 或 phone 时必填 true）"
+            }
+          },
+          "required": [
+            "chat",
+            "message_id"
+          ]
+        },
+        {
+          "name": "list_chat_members",
+          "description": "读取飞书群聊成员列表（含数字 user_id、姓名、群昵称及是否允许 @所有人），便于 @ 提及或定向加急。",
+          "readonly": true,
+          "untrusted": true,
+          "params": {
+            "chat": {
+              "type": "string",
+              "title": "飞书群会话 ID"
+            },
+            "query": {
+              "type": "string",
+              "title": "按姓名、拼音、群昵称或 user_id 过滤（可选）"
+            },
+            "limit": {
+              "type": "integer",
+              "title": "最多返回人数（默认 50，最大 200）"
+            }
+          },
+          "required": [
+            "chat"
           ]
         },
         {

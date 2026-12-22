@@ -11,6 +11,7 @@
   const rawID = (m) => m.source_id || m.id;
   const availableMessage = (m) => m?.id && (!m.id.startsWith("out:") || m.source_id) && !["system", "recalled"].includes(m.view?.kind);
   const canRecall = (m) => availableMessage(m) && m.mine && m.can_recall;
+  const canUrgent = (m) => availableMessage(m) && m.mine && !!m.can_urgent;
   const summary = (m) => duomuInboxMessage.legacyPreview(m?.text).replace(/\s+/g, " ").trim();
   const title = (m) => m?.view?.title || (m?.view?.forward ? m.view.subtitle : [...summary(m)].slice(0, 48).join("")) || tx("lark.topicFallback", "话题");
   const emojiCatalog = (lark) => new Map((lark?.emoji || []).map((e) => [e.key, e]));
@@ -164,7 +165,7 @@
 
   window.duomuInboxLarkRender = {
     init: (escape) => { esc = escape; },
-    LIKE, rawID, availableMessage, canRecall, summary, title, emojiCatalog, emojiLabel, emojiIcon,
+    LIKE, rawID, availableMessage, canRecall, canUrgent, summary, title, emojiCatalog, emojiLabel, emojiIcon,
     reactionRenderer, messageAttrs, button, openButton, subscribeButton, isRoot, isComment, commentsIn, commentSummaries,
     topicCard, topicFeed, topicDetail, messageIndex, messageQuote, messageReceipt, quoteHTML,
   };
