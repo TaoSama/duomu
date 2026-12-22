@@ -190,11 +190,11 @@ func evalAgySimpleAlias(a *LauncherAlias, serverHome, cwd string) agySimpleAlias
 		}
 		w := step.args[0]
 		k, v, hasEq := strings.Cut(w.text, "=")
-		if !hasEq || k != "HOME" || w.quotedBeforeEq || w.literalShell || w.expandShell || w.unquotedRedir {
+		if !hasEq || k != "HOME" || w.literalShell || w.expandShell || w.unquotedRedir {
 			sa.complex = true
 			return sa
 		}
-		h, ok := resolveSimpleHomeLiteral(v, w.valQuotedLead, serverHome)
+		h, ok := resolveSimpleHomeLiteral(v, w.valQuotedLead || w.quotedBeforeEq, serverHome)
 		if !ok {
 			sa.complex = true
 			return sa

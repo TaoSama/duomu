@@ -231,8 +231,14 @@ func commandAtWords(seg []shWord) (cmdIdx int, ops []aliasPrefixOp, assigns []st
 			ops = append(ops, envOps...)
 			assigns = append(assigns, envAssigns...)
 		case slices.Contains(aliasWrappers, w.text):
-			seenWrapper = true
 			wrapper := w.text
+			// In zsh, unquoted `nocorrect` is a precommand modifier that
+			// preserves assignment position; `command`, `exec`, `noglob`,
+			// `builtin`, `nohup`, and quoted `nocorrect` end assignment
+			// position so a following K=V word is not a shell assignment.
+			if wrapper != "nocorrect" || w.quotedBeforeEq {
+				seenWrapper = true
+			}
 			i++
 			for i < len(seg) && strings.HasPrefix(seg[i].text, "-") { // command -p, exec -c
 				usedWrapperFlag = true
