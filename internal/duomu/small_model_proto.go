@@ -327,9 +327,27 @@ func (sm *smallModelHost) callProtocol(ctx context.Context, call smallModelCall)
 // and delivers text deltas incrementally via onDelta. If onDelta returns a
 // non-nil error (e.g. downstream SSE client disconnected) or ctx is cancelled,
 // reading stops immediately.
-func (sm *smallModelHost) callProtocolStream(ctx context.Context, call smallModelCall, onDelta func(string) error) (string, error) {
+func (sm *smallModelHost) callProtocolStream(ctx context.Context, call smallModelCall, onDelta func(string) error) (reply string, retErr error) {
 	proto, baseURL, proxyURL, machine := call.proto, call.baseURL, call.proxyURL, call.machine
 	apiKey, model, sysPrompt, userPrompt, maxTokens := call.apiKey, call.model, call.sysPrompt, call.userPrompt, call.maxTokens
+	defer func() {
+		if retErr == nil || errors.Is(retErr, context.Canceled) || errors.Is(retErr, context.DeadlineExceeded) {
+			return
+		}
+		var callErr *smallModelCallError
+		if errors.As(retErr, &callErr) {
+			cp := *callErr
+			cp.message = scrubSmallModelSecrets(cp.message, apiKey, proxyURL)
+			retErr = &cp
+			return
+		}
+		if errors.Is(retErr, errSmallModelTruncated) {
+			msg := strings.TrimPrefix(retErr.Error(), errSmallModelTruncated.Error()+": ")
+			retErr = fmt.Errorf("%w: %s", errSmallModelTruncated, scrubSmallModelSecrets(msg, apiKey, proxyURL))
+			return
+		}
+		retErr = errors.New(scrubSmallModelSecrets(retErr.Error(), apiKey, proxyURL))
+	}()
 	endpoint, err := smallModelEndpointURL(baseURL, proto)
 	if err != nil {
 		return "", err
@@ -541,13 +559,16 @@ type smallModelStreamState struct {
 }
 
 func smallModelTruncationErr(reason string) error {
-	switch reason {
+	r := strings.ToLower(strings.TrimSpace(reason))
+	switch r {
 	case "length", "max_tokens", "max_output_tokens", "model_context_window_exceeded":
 		return fmt.Errorf("%w: 生成未完成（达到长度上限被截断），请重试或缩短输入后继续", errSmallModelTruncated)
 	case "content_filter", "refusal":
 		return fmt.Errorf("%w: 生成未完成（内容触发安全策略被截断）", errSmallModelTruncated)
+	case "incomplete", "cancelled", "canceled", "failed", "pause_turn", "tool_calls", "tool_use", "function_call":
+		return fmt.Errorf("%w: 生成未完成（模型异常中止：%s）", errSmallModelTruncated, r)
 	default:
-		return fmt.Errorf("%w: 生成未完成（模型异常中止：%s）", errSmallModelTruncated, reason)
+		return fmt.Errorf("%w: 生成未完成（模型异常中止）", errSmallModelTruncated)
 	}
 }
 

@@ -99,6 +99,7 @@ DuomuI18n.add({
   "pb.previewAutoProvider": ["自动选择首个可用提供方", "First available provider"],
   "pb.previewModelLabel": ["指定模型", "Model"],
   "pb.previewAutoModel": ["使用提供方默认模型", "Provider default model"],
+  "pb.previewModelStaleFallback": ["原选模型「{saved}」已不在提供方列表中，当前将回退使用 {effective}。", "Saved model \"{saved}\" is no longer in this provider's list; falling back to {effective}."],
   "pb.previewFallbackDisabled": ["小模型扩展未开启，预览时将自动回退调度模型。", "Small Model extension is off — previews will fall back to Router."],
   "pb.previewFallbackUnconfigured": ["尚未配置可用小模型（需填写密钥与模型），预览时将自动回退调度模型。", "No Small Model is ready (API key and model required) — previews will fall back to Router."],
   "pb.previewGoSmallModel": ["前往配置小模型", "Configure Small Model"],

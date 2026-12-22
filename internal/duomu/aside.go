@@ -251,6 +251,11 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 	} else if bin == "claude" {
 		maps.Copy(aliasEnv, claudeSettingsSafeEnv(s.home))
 	}
+	if bin == "codex" {
+		if explicitProfile, hasExplicit := explicitCodexProfile(keep); hasExplicit && (explicitProfile == "" || !routerProbeConfigKey.MatchString(explicitProfile)) {
+			return "", fmt.Errorf("Codex profile 名称 %q 无效", explicitProfile)
+		}
+	}
 	_, pinnedEffort := launchFlags(bin, keep)
 	_, variantEffort := agySplit(model)
 	selected := cmp.Or(pinnedEffort, run.Effort)
@@ -393,9 +398,7 @@ func asideAliasArgs(bin string, raw []string, home string) []string {
 				continue
 			}
 			if strings.HasPrefix(flag, "-p") {
-				if p := flag[2:]; routerProbeConfigKey.MatchString(p) {
-					out = append(out, "-p", p)
-				}
+				out = append(out, "-p", flag[2:])
 				continue
 			}
 		}
@@ -407,6 +410,9 @@ func asideAliasArgs(bin string, raw []string, home string) []string {
 		}
 		if !inline {
 			if i+1 >= len(raw) {
+				if bin == "codex" && (flag == "-p" || flag == "--profile") {
+					out = append(out, flag, "")
+				}
 				break
 			}
 			i++
@@ -415,12 +421,36 @@ func asideAliasArgs(bin string, raw []string, home string) []string {
 		if (flag == "-c" || flag == "--config") && !strings.HasPrefix(val, "model") {
 			continue
 		}
-		if (flag == "-p" || flag == "--profile") && !routerProbeConfigKey.MatchString(val) {
+		if bin == "codex" && (flag == "-p" || flag == "--profile") {
+			out = append(out, flag, val)
 			continue
 		}
 		out = append(out, flag, expandTilde(val, home))
 	}
 	return out
+}
+
+func explicitCodexProfile(args []string) (name string, explicit bool) {
+	for i := 0; i < len(args); i++ {
+		w := args[i]
+		if f, v, ok := strings.Cut(w, "="); ok && (f == "-p" || f == "--profile") {
+			name, explicit = v, true
+			continue
+		}
+		if w == "-p" || w == "--profile" {
+			if i+1 < len(args) {
+				name, explicit = args[i+1], true
+				i++
+			} else {
+				name, explicit = "", true
+			}
+			continue
+		}
+		if strings.HasPrefix(w, "-p") && len(w) > 2 {
+			name, explicit = w[2:], true
+		}
+	}
+	return name, explicit
 }
 
 // claudeAsideReply reads the answer from claude's JSON result: the last line

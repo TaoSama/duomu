@@ -1369,4 +1369,52 @@ test("R5 P1-3 & P2-1: 390px auto-select status fits inside card and obeys backen
     assert.equal(savedExplicit.pillText, "小模型可用", `R6 P2 FAIL: pill must report ready, not fallback: ${JSON.stringify(savedExplicit)}`);
     assert.equal(savedExplicit.hasGoLink, false, `R6 P2 FAIL: must not show fallback config link when backend active_engine=small-model: ${JSON.stringify(savedExplicit)}`);
     assert.equal(/尚未配置/.test(savedExplicit.text), false, `R6 P2 FAIL: falsely reported unconfigured: ${JSON.stringify(savedExplicit)}`);
+
+    // Case D (R7 P2): Provider model list updated to non-empty [replacement-model] and no longer contains saved-model.
+    // Backend picks replacement-model; UI MUST NOT append stale saved-model as selected and must reflect replacement-model / fallback.
+    await page.evaluate(() => {
+      const orig = window.fetch.bind(window);
+      let mode = "";
+      window.fetch = async (input, init) => {
+        if (input === "/api/prompt-buttons") {
+          const res = await orig(input, init);
+          const data = await res.json();
+          if (init?.method === "POST" && init?.body) {
+            const b = JSON.parse(init.body);
+            if (b.action === "set_prefs" && typeof b.preview_engine === "string") mode = b.preview_engine;
+          }
+          data.preview_engine = mode;
+          data.preview_provider_id = "p-replaced";
+          data.preview_model = "saved-model";
+          data.preview_status = {
+            small_model_enabled: true,
+            active_engine: mode === "auto" || mode === "small-model" ? "small-model" : "router",
+            fallback_reason: "",
+            providers: [{ id: "p-replaced", name: "ReplacedProvider", default_model: "replacement-model", models: ["replacement-model"], has_api_key: true }],
+          };
+          return new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        return orig(input, init);
+      };
+    });
+    await page.locator('[data-pb-engine="small-model"]').click();
+    await page.locator('[data-pb-engine="small-model"].on').waitFor();
+    const staleModelView = await page.evaluate(() => {
+      const card = document.querySelector("[data-pb-prefs-card]");
+      const sub = card.querySelector(".pb-pref-sub");
+      const cr = card.getBoundingClientRect();
+      const sel = sub?.querySelector('select[data-pb-pref="preview_model"]');
+      const options = sel ? [...sel.options].map((o) => o.value) : [];
+      const note = sub?.querySelector(".pb-pref-note")?.textContent?.trim() || "";
+      return {
+        selectedValue: sel ? sel.value : null,
+        options,
+        note,
+        maxOverflow: Math.max(0, ...[...(sub?.children || [])].map((el) => Math.round(el.getBoundingClientRect().right - cr.right))),
+      };
+    });
+    assert.equal(staleModelView.options.includes("saved-model"), false, `R7 P2 FAIL: stale removed model must not appear as selectable option: ${JSON.stringify(staleModelView)}`);
+    assert.equal(staleModelView.selectedValue, "replacement-model", `R7 P2 FAIL: UI must select effective replacement-model: ${JSON.stringify(staleModelView)}`);
+    assert.ok(staleModelView.note.includes("saved-model") && staleModelView.note.includes("replacement-model"), `R7 P2 FAIL: expected fallback explanation note: ${JSON.stringify(staleModelView)}`);
+    assert.ok(staleModelView.maxOverflow <= 1, `R7 P2 FAIL: stale model note clipped at 390px: ${JSON.stringify(staleModelView)}`);
   }));

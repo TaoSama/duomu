@@ -2529,6 +2529,188 @@ model = "gpt-5.4"
 	})
 }
 
+func TestPromptButtonsR8TruncationRedactionAndInvalidProfile(t *testing.T) {
+	t.Run("p0_truncation_sse_never_leaks_auth_header_to_sse_or_hub_log", func(t *testing.T) {
+		const secretToken = "r8-synth-trunc-header-9f8e7d6c5b"
+		t.Setenv("PB_R8_CUSTOM_HDR", "Bearer "+secretToken)
+
+		cases := []struct {
+			name    string
+			wireAPI string
+			writeEv func(w http.ResponseWriter, gotHdr string)
+		}{
+			{
+				name:    "responses_incomplete_reason",
+				wireAPI: "responses",
+				writeEv: func(w http.ResponseWriter, gotHdr string) {
+					_, _ = fmt.Fprintf(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"半截输出\"}\n\n")
+					_, _ = fmt.Fprintf(w, "event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"rejected_header_%s\"}}}\n\n", gotHdr)
+				},
+			},
+			{
+				name:    "responses_completed_non_completed_status",
+				wireAPI: "responses",
+				writeEv: func(w http.ResponseWriter, gotHdr string) {
+					_, _ = fmt.Fprintf(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"半截输出\"}\n\n")
+					_, _ = fmt.Fprintf(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"aborted_%s\"}}\n\n", gotHdr)
+				},
+			},
+			{
+				name:    "chat_finish_reason",
+				wireAPI: "chat",
+				writeEv: func(w http.ResponseWriter, gotHdr string) {
+					_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"半截输出\"},\"finish_reason\":null}]}\n\n")
+					_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"policy_%s\"}]}\n\n", gotHdr)
+					_, _ = fmt.Fprintf(w, "data: [DONE]\n\n")
+				},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					_, _ = io.ReadAll(r.Body)
+					w.Header().Set("Content-Type", "text/event-stream")
+					tc.writeEv(w, r.Header.Get("X-Custom-Auth"))
+				}))
+				defer provider.Close()
+
+				codexHome := t.TempDir()
+				cfgToml := fmt.Sprintf(`model = "gpt-5.4"
+model_provider = "r8trunc"
+
+[model_providers.r8trunc]
+name = "r8trunc"
+base_url = %q
+wire_api = %q
+requires_openai_auth = false
+
+[model_providers.r8trunc.env_http_headers]
+X-Custom-Auth = "PB_R8_CUSTOM_HDR"
+`, provider.URL+"/v1", tc.wireAPI)
+				if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(cfgToml), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("CODEX_HOME", codexHome)
+
+				hubSrv, _ := newHandoverTestEnv(t)
+				hubSrv.ext = newExtHost(hubSrv, hubSrv.sup, hubSrv.home)
+				fakeAgentBin(t, "codex", "exit 99")
+				hubSrv.sup.mu.Lock()
+				hubSrv.sup.st.Settings.RouterKind = "codex"
+				hubSrv.sup.st.Settings.RouterModel = "gpt-5.4"
+				hubSrv.sup.mu.Unlock()
+
+				var logBuf bytes.Buffer
+				origOut := log.Writer()
+				log.SetOutput(&logBuf)
+				defer log.SetOutput(origOut)
+
+				rec := httptest.NewRecorder()
+				hubSrv.superPromptPreview(rec, httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"大白话","stream":true}`)))
+				sse := rec.Body.String()
+				logged := logBuf.String()
+				if strings.Contains(sse, "event: done") {
+					t.Fatalf("expected truncated error without done, got:\n%s", sse)
+				}
+				if !strings.Contains(sse, `"code":"truncated"`) || !strings.Contains(sse, `"truncated":true`) {
+					t.Fatalf("expected truncated classification preserved, got:\n%s", sse)
+				}
+				if strings.Contains(sse, secretToken) {
+					t.Fatalf("P0 FAIL: truncation SSE leaked auth header value:\n%s", sse)
+				}
+				if strings.Contains(logged, secretToken) {
+					t.Fatalf("P0 FAIL: truncation Hub log leaked auth header value:\n%s", logged)
+				}
+			})
+		}
+	})
+
+	t.Run("p1_invalid_alias_profile_blocks_request_with_zero_upstream_hits", func(t *testing.T) {
+		var defaultHits, profileHits atomic.Int32
+		mkSrv := func(hits *atomic.Int32, reply string) *httptest.Server {
+			return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.ReadAll(r.Body)
+				hits.Add(1)
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprintf(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":%q}\n\n", reply)
+				_, _ = fmt.Fprintf(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\"}}\n\n")
+			}))
+		}
+		defaultSrv := mkSrv(&defaultHits, "from-default")
+		defer defaultSrv.Close()
+		profileSrv := mkSrv(&profileHits, "from-profile")
+		defer profileSrv.Close()
+
+		codexHome := t.TempDir()
+		cfgToml := fmt.Sprintf(`model = "gpt-5.4"
+model_provider = "defp"
+
+[model_providers.defp]
+name = "defp"
+base_url = %q
+wire_api = "responses"
+requires_openai_auth = false
+
+[model_providers.fastp]
+name = "fastp"
+base_url = %q
+wire_api = "responses"
+requires_openai_auth = false
+
+[profiles.fast]
+model_provider = "fastp"
+model = "gpt-5.4"
+`, defaultSrv.URL+"/v1", profileSrv.URL+"/v1")
+		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(cfgToml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CODEX_HOME", codexHome)
+
+		invalidArgs := []struct {
+			name string
+			raw  []string
+		}{
+			{name: "long_flag_dot", raw: []string{"--profile", "preview.v2"}},
+			{name: "long_inline_dot", raw: []string{"--profile=preview.v2"}},
+			{name: "short_flag_dot", raw: []string{"-p", "preview.v2"}},
+			{name: "short_attached_dot", raw: []string{"-ppreview.v2"}},
+			{name: "inline_empty", raw: []string{"--profile="}},
+			{name: "dangling_flag", raw: []string{"--profile"}},
+			{name: "nonexistent_profile", raw: []string{"--profile", "missing_profile"}},
+		}
+
+		for _, tc := range invalidArgs {
+			t.Run(tc.name, func(t *testing.T) {
+				defaultHits.Store(0)
+				profileHits.Store(0)
+
+				hubSrv, _ := newHandoverTestEnv(t)
+				hubSrv.ext = newExtHost(hubSrv, hubSrv.sup, hubSrv.home)
+				fakeAgentBin(t, "codex", "exit 99")
+				hubSrv.aliases.put("", aliasReport{Aliases: []LauncherAlias{
+					{Name: "cx-bad", Kind: "codex", raw: tc.raw},
+				}}, nil)
+				hubSrv.sup.mu.Lock()
+				hubSrv.sup.st.Settings.RouterKind = "codex"
+				hubSrv.sup.st.Settings.RouterAlias = "cx-bad"
+				hubSrv.sup.st.Settings.RouterModel = "gpt-5.4"
+				hubSrv.sup.mu.Unlock()
+
+				rec := httptest.NewRecorder()
+				hubSrv.superPromptPreview(rec, httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"大白话","stream":true}`)))
+				sse := rec.Body.String()
+				if strings.Contains(sse, "event: done") || !strings.Contains(sse, "event: error") {
+					t.Fatalf("P1 FAIL (%s): expected error event without done, got:\n%s", tc.name, sse)
+				}
+				if defaultHits.Load() != 0 || profileHits.Load() != 0 {
+					t.Fatalf("P1 FAIL (%s): invalid profile must send zero requests, got defaultHits=%d profileHits=%d", tc.name, defaultHits.Load(), profileHits.Load())
+				}
+			})
+		}
+	})
+}
+
 func TestPromptButtonsR6AgyIsolatedHomeNoRace(t *testing.T) {
 	s, _ := newHandoverTestEnv(t)
 	srcAppDir := filepath.Join(s.home, ".gemini", "antigravity-cli")

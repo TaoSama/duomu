@@ -667,14 +667,22 @@ func (s *Server) resolveCodexDirectProvider(ctx context.Context, model, effort s
 	if _, err := readRouterProbeCodexConfig(filepath.Join(chome, "config.toml"), &cfg); err != nil {
 		return codexDirectProvider{}, fmt.Errorf("无法读取 Codex 配置：%w", err)
 	}
-	if name := cmp.Or(flagValue(keep, "-p", "--profile"), cfg.Profile); name != "" {
-		if !routerProbeConfigKey.MatchString(name) {
-			return codexDirectProvider{}, errors.New("Codex profile 名称无效")
+	explicitProfile, hasExplicitProfile := explicitCodexProfile(keep)
+	profileName := cfg.Profile
+	if hasExplicitProfile {
+		profileName = explicitProfile
+		if profileName == "" || !routerProbeConfigKey.MatchString(profileName) {
+			return codexDirectProvider{}, fmt.Errorf("Codex profile 名称 %q 无效", profileName)
 		}
-		profile, inline := cfg.Profiles[name]
-		found, err := readRouterProbeCodexConfig(filepath.Join(chome, name+".config.toml"), &profile)
+	}
+	if profileName != "" {
+		if !routerProbeConfigKey.MatchString(profileName) {
+			return codexDirectProvider{}, fmt.Errorf("Codex profile 名称 %q 无效", profileName)
+		}
+		profile, inline := cfg.Profiles[profileName]
+		found, err := readRouterProbeCodexConfig(filepath.Join(chome, profileName+".config.toml"), &profile)
 		if err != nil || (!found && !inline) {
-			return codexDirectProvider{}, fmt.Errorf("无法读取 Codex profile %q", name)
+			return codexDirectProvider{}, fmt.Errorf("无法读取 Codex profile %q", profileName)
 		}
 		cfg.merge(profile)
 	}
@@ -1073,7 +1081,28 @@ func codexTransportError(err error, target codexDirectProvider) error {
 	return errors.New(scrubCodexSecrets(wrapped.Error(), target.apiKey, target.proxySecrets, target.secrets))
 }
 
-func streamCodexDirectHTTP(ctx context.Context, target codexDirectProvider, sysPrompt, userPrompt string, onDelta func(string) error) (string, error) {
+func scrubCodexError(err error, target codexDirectProvider) error {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	var callErr *smallModelCallError
+	if errors.As(err, &callErr) {
+		cp := *callErr
+		cp.message = scrubCodexSecrets(cp.message, target.apiKey, target.proxySecrets, target.secrets)
+		return &cp
+	}
+	if errors.Is(err, errSmallModelTruncated) {
+		msg := strings.TrimPrefix(err.Error(), errSmallModelTruncated.Error()+": ")
+		msg = scrubCodexSecrets(msg, target.apiKey, target.proxySecrets, target.secrets)
+		return fmt.Errorf("%w: %s", errSmallModelTruncated, msg)
+	}
+	return errors.New(scrubCodexSecrets(err.Error(), target.apiKey, target.proxySecrets, target.secrets))
+}
+
+func streamCodexDirectHTTP(ctx context.Context, target codexDirectProvider, sysPrompt, userPrompt string, onDelta func(string) error) (reply string, retErr error) {
+	defer func() {
+		retErr = scrubCodexError(retErr, target)
+	}()
 	proto := smallModelProtoOpenAIResponses
 	if target.wireAPI == "chat" {
 		proto = smallModelProtoOpenAIChat
@@ -1225,11 +1254,7 @@ func streamCodexDirectHTTP(ctx context.Context, target codexDirectProvider, sysP
 			}
 		}
 		if perr != nil {
-			if errors.Is(perr, errSmallModelTruncated) {
-				streamErr = perr
-			} else {
-				streamErr = errors.New(scrubCodexSecrets(perr.Error(), target.apiKey, target.proxySecrets, target.secrets))
-			}
+			streamErr = scrubCodexError(perr, target)
 			return streamErr
 		}
 		if done {
