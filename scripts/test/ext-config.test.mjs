@@ -132,6 +132,8 @@ test("instructions renders as multiline textarea with placeholder and saves empt
 
   const emptyHTML = render({});
   assert.match(emptyHTML, /附加规则/);
+  assert.match(emptyHTML, /随飞书请求送入目标助手及对应会话记录/);
+  assert.doesNotMatch(emptyHTML, /只保存在本地/);
   assert.match(emptyHTML, /<textarea data-ext-config="instructions" rows="3" placeholder="例如：允许自动处理的范围、答复约定…"><\/textarea>/);
 
   const filledHTML = render({ instructions: "第一条\n第二条 <tag>" });

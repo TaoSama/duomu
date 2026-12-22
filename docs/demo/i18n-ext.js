@@ -373,7 +373,7 @@
       props: {
         region: { title: "Region", description: "Changing region requires scanning again; sessions are region-specific.", labels: ["Feishu", "Lark (International)"] },
         personal_tone: { title: "Personal tone", description: "Style reference used when drafting Feishu replies for you. Leave blank for no extra tone constraint.", placeholder: "e.g., Brief and direct, avoid exclamation marks, casual with teammates…" },
-        instructions: { title: "Additional rules", description: "Extra rules attached to Feishu requests for the agent. Stored locally; leave blank for none.", placeholder: "e.g., Allowed scope for requests, reply conventions…" },
+        instructions: { title: "Additional rules", description: "Sent with Feishu requests to the target agent and its session logs (avoid secrets). Leave blank for none.", placeholder: "e.g., Allowed scope for requests, reply conventions…" },
         self_mention: { title: "Trigger on @self", description: "Mentioning yourself in a message also triggers the agent." },
         group_topics: { title: "Separate thread per group topic", description: "Give each topic in a group its own conversation context." },
         read_back: { title: "Sync read status to Feishu", description: "Syncs scroll progress, \"Read up to here\", swipe-to-read, and \"Mark all read\" back to Feishu (topic groups stay local to Duomu)." },

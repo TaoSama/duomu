@@ -246,11 +246,9 @@ func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if raw, ok := body.Config[larkInstructionsKey]; ok {
-			if _, ok := raw.(string); ok {
-				if _, err := validateLarkInstructions(raw); err != nil {
-					writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-					return
-				}
+			if _, err := validateLarkInstructions(raw); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
 			}
 		}
 	}

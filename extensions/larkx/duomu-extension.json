@@ -917,7 +917,7 @@
       "instructions": {
         "type": "string",
         "title": "附加规则",
-        "description": "随飞书请求附带给助手的额外规则，只保存在本地，留空不生效。",
+        "description": "随飞书请求送入目标助手及对应会话记录，勿填密钥；留空不生效。",
         "default": "",
         "x-multiline": true,
         "x-collie-only": true,
