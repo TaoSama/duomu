@@ -511,6 +511,131 @@ test("inbox filter overflow arrows and workbench search rebuild stay clean", asy
   }
 });
 
+test("R3 leftovers: composer/shell icons, rich-content title boundary, and native top-layer visibility", async (t) => {
+  const { page, errors } = await openPage(t, { width: 1440, height: 900, theme: "light" });
+  const tinyPng = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAG0lEQVR4nGP4z8BAEmIY1TCqYVRDi28YGAAAj9QBAf4zL2MAAAAASUVORK5CYII=",
+    "base64",
+  );
+  await page.route("**/api/inbox/avatar?*", (route) => route.fulfill({ contentType: "image/png", body: tinyPng }));
+  await page.evaluate(() => { document.querySelector(".demo-badge")?.remove(); });
+
+  // 1. P1-1: Main composer cancel-quote, attach, send, plus sidebar new/settings icons.
+  const asst = page.locator('#super-thread .msg[data-id="e2"]');
+  await asst.waitFor();
+  await asst.hover();
+  await asst.locator(".msg-acts [data-re]").click();
+  const cancelQuote = page.locator("#re-draft button");
+  await cancelQuote.waitFor();
+  assert.equal(await cancelQuote.getAttribute("title"), null);
+  await cancelQuote.hover();
+  await assertTipInsideViewport(await inspectTip(page), "取消引用");
+  await capture(page, "r3-composer-cancel-quote-1440-light");
+  await cancelQuote.click();
+  await page.locator("#re-draft").waitFor({ state: "hidden" });
+
+  for (const [sel, expected] of [
+    ["#super-composer .icon-btn.attach", "添加图片或文件"],
+    ["#super-composer button.send", "发送 (Enter)"],
+    ["#new-btn", "新建 Agent"],
+    ["#nav-prefs", "设置"],
+  ]) {
+    const el = page.locator(sel);
+    assert.equal(await el.getAttribute("title"), null, `${sel} must not carry native title`);
+    await el.hover();
+    await assertTipInsideViewport(await inspectTip(page), expected);
+  }
+
+  // 2. P1-2 (rich-content SVG card): no ancestor message timestamp title leakage on toolbar icons.
+  await page.evaluate(() => {
+    const msg = document.querySelector('#super-thread .msg[data-id="e2"]');
+    const html = window.duomuRichContent.fence(
+      "svg Demo",
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 40"><rect width="80" height="40" rx="6" fill="#2563eb"/></svg>',
+      true,
+    );
+    msg.querySelector(".msg-acts").insertAdjacentHTML("beforebegin", html);
+    const card = msg.querySelector('[data-rich-card="svg"]');
+    card.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+  });
+  const expandBtn = page.locator('#super-thread .msg[data-id="e2"] [data-rich-expand]').first();
+  await expandBtn.waitFor();
+  const expandTitleChain = await expandBtn.evaluate((el) => {
+    for (let cur = el; cur; cur = cur.parentElement) {
+      if (cur.hasAttribute("title")) return cur.getAttribute("title");
+    }
+    return null;
+  });
+  assert.equal(expandTitleChain, "", "rich-content pure-icon button must stop parent message timestamp title inheritance");
+  await expandBtn.hover();
+  await assertTipInsideViewport(await inspectTip(page), "放大矢量图");
+
+  // 3. P1-3 (native modal <dialog>): tooltip paints in top layer above dialog, verified by pixel diff!
+  await asst.hover();
+  await asst.locator('[data-prompt-button="plain"]').click();
+  const previewClose = page.locator('dialog.prompt-result-sheet[open] [data-preview-action="close"]');
+  await previewClose.waitFor();
+  await previewClose.hover();
+  const modalTip = await inspectTip(page);
+  await assertTipInsideViewport(modalTip, "关闭");
+  assert.equal(await page.locator("#icon-hover-tip").evaluate((el) => el.matches(":popover-open")), true);
+  const modalClip = {
+    x: Math.max(0, Math.floor(modalTip.left)),
+    y: Math.max(0, Math.floor(modalTip.top)),
+    width: Math.ceil(modalTip.width),
+    height: Math.ceil(modalTip.height),
+  };
+  await capture(page, "r3-modal-dialog-top-layer-1440-light");
+  const modalVisiblePng = await page.screenshot({ clip: modalClip });
+  await page.mouse.move(10, 10);
+  assert.equal((await inspectTip(page)).visible, false);
+  const modalHiddenPng = await page.screenshot({ clip: modalClip });
+  assert.equal(Buffer.compare(modalVisiblePng, modalHiddenPng) !== 0, true, "tooltip above native modal dialog must visibly change pixels");
+  await previewClose.click();
+
+  // 4. P1-2 + P1-3 (Feishu emoji popover): child img omits native title, and tooltip paints visibly above popover!
+  await page.evaluate(() => { location.hash = "#/auto/inbox"; });
+  await page.locator('[data-inbox-channel="larkx"]:visible').first().click();
+  await page.locator(".inbox-row.unread:visible").first().locator(".inbox-open").click();
+  await page.locator(".conv-card [data-inline-emoji]").waitFor();
+  await page.evaluate(() => {
+    const trigger = document.querySelector(".conv-card [data-inline-emoji]");
+    const input = document.querySelector(".conv-card textarea");
+    trigger.disabled = false;
+    const lark = {
+      emoji: Array.from({ length: 12 }, (_, i) => ({
+        key: `TEST_${i + 1}`,
+        label: `测试表情${i + 1}`,
+        url: `/api/inbox/avatar?emoji=${i + 1}`,
+      })),
+      recent_emoji: ["TEST_1", "TEST_7"],
+    };
+    window.duomuInboxEmoji.click(trigger, lark, input, { preventDefault() {} });
+  });
+  const emojiBtn = page.locator('.inline-emoji-picker:popover-open button[data-emoji-label="测试表情7"]').last();
+  await emojiBtn.waitFor();
+  assert.equal(await emojiBtn.getAttribute("title"), null);
+  assert.equal(await emojiBtn.locator("img").getAttribute("title"), null, "picker emoji img must omit native title to prevent double bubble");
+  await emojiBtn.hover();
+  const popTip = await inspectTip(page);
+  await assertTipInsideViewport(popTip, "测试表情7");
+  assert.equal(await page.locator("#icon-hover-tip").evaluate((el) => el.matches(":popover-open")), true);
+  const popClip = {
+    x: Math.max(0, Math.floor(popTip.left)),
+    y: Math.max(0, Math.floor(popTip.top)),
+    width: Math.ceil(popTip.width),
+    height: Math.ceil(popTip.height),
+  };
+  await capture(page, "r3-emoji-popover-top-layer-1440-light");
+  const popVisiblePng = await page.screenshot({ clip: popClip });
+  await page.mouse.move(10, 10);
+  assert.equal((await inspectTip(page)).visible, false);
+  const popHiddenPng = await page.screenshot({ clip: popClip });
+  assert.equal(Buffer.compare(popVisiblePng, popHiddenPng) !== 0, true, "tooltip above native emoji popover must visibly change pixels");
+
+  assert.deepEqual(errors, []);
+});
+
 for (const cfg of [
   { name: "mobile-390-light", width: 390, height: 844, theme: "light", mobile: true },
   { name: "mobile-390-dark", width: 390, height: 844, theme: "dark", mobile: true },

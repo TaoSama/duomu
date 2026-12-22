@@ -67,6 +67,22 @@
     dismissedAtPoint = null;
   }
 
+  function openPopover(tip, promote = false) {
+    if (typeof tip?.showPopover !== "function") return;
+    try {
+      const isOpen = !!tip.matches?.(":popover-open");
+      if (isOpen && promote) tip.hidePopover();
+      if (!isOpen || promote) tip.showPopover();
+    } catch {}
+  }
+
+  function closePopover(tip) {
+    if (typeof tip?.hidePopover !== "function") return;
+    try {
+      if (tip.matches?.(":popover-open")) tip.hidePopover();
+    } catch {}
+  }
+
   function ensureTip() {
     if (tipEl && tipEl.isConnected) return tipEl;
     if (typeof document === "undefined" || !document.body) return null;
@@ -76,11 +92,15 @@
       tipEl.id = "icon-hover-tip";
       tipEl.className = "nav-badge-tip icon-hover-tip";
       tipEl.setAttribute("role", "tooltip");
+      if (typeof tipEl.showPopover === "function") tipEl.setAttribute("popover", "manual");
       tipEl.hidden = true;
       strongEl = document.createElement("strong");
       tipEl.append(strongEl);
       document.body.append(tipEl);
     } else {
+      if (typeof tipEl.showPopover === "function" && !tipEl.hasAttribute?.("popover")) {
+        tipEl.setAttribute("popover", "manual");
+      }
       strongEl = tipEl.querySelector("strong") || tipEl.appendChild(document.createElement("strong"));
     }
     return tipEl;
@@ -94,12 +114,13 @@
     activeAnchor = null;
     activeSource = "";
     if (tipEl) {
+      closePopover(tipEl);
       tipEl.hidden = true;
       tipEl.removeAttribute("data-placement");
     }
   }
 
-  function positionFor(anchor) {
+  function positionFor(anchor, promote = false) {
     const tip = ensureTip();
     if (!tip || !anchor || !anchor.isConnected) return hide();
     const text = tipText(anchor);
@@ -110,6 +131,7 @@
     tip.style.left = "0px";
     tip.style.top = "0px";
     tip.hidden = false;
+    openPopover(tip, promote);
     const tipRect = tip.getBoundingClientRect();
     const vw = document.documentElement?.clientWidth || window.innerWidth || 0;
     const vh = document.documentElement?.clientHeight || window.innerHeight || 0;
@@ -140,7 +162,7 @@
     const changed = activeAnchor !== anchor;
     activeAnchor = anchor;
     activeSource = source;
-    positionFor(anchor);
+    positionFor(anchor, changed);
     if (activeAnchor === anchor && changed) watchAnchor(anchor);
   }
 
@@ -267,6 +289,16 @@
         hide();
       }
     }, { capture: true, passive: true });
+
+    document.addEventListener("close", (ev) => {
+      if (!activeAnchor || ev.target === tipEl) return;
+      if (!activeAnchor.isConnected || ev.target?.contains?.(activeAnchor)) hide();
+    }, true);
+
+    document.addEventListener("toggle", (ev) => {
+      if (!activeAnchor || ev.target === tipEl) return;
+      if (ev.newState === "closed" && (!activeAnchor.isConnected || ev.target?.contains?.(activeAnchor))) hide();
+    }, true);
 
     document.addEventListener("visibilitychange", () => {
       if (document.hidden && activeAnchor) hide();

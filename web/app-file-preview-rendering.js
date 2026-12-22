@@ -218,7 +218,9 @@ duomuApp.register(function* (shared) {
     if (dlBtn) dlBtn.hidden = !downloadable;
     if (cWrap) cWrap.hidden = !copyable;
     if (cBtn) {
-      cBtn.title = copyTitle;
+      if (cBtn.dataset) cBtn.dataset.tip = copyTitle;
+      else cBtn.setAttribute?.("data-tip", copyTitle);
+      cBtn.removeAttribute?.("title");
       cBtn.setAttribute("aria-label", copyTitle);
       cBtn.removeAttribute("data-copied");
       cBtn.removeAttribute("data-failed");
@@ -228,7 +230,9 @@ duomuApp.register(function* (shared) {
       wideBtn.hidden = !wideHref;
       if (wideHref) {
         wideBtn.href = wideHref;
-        wideBtn.title = wideTitle;
+        if (wideBtn.dataset) wideBtn.dataset.tip = wideTitle;
+        else wideBtn.setAttribute?.("data-tip", wideTitle);
+        wideBtn.removeAttribute?.("title");
         wideBtn.setAttribute("aria-label", wideTitle);
       }
     }

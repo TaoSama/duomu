@@ -418,10 +418,15 @@ duomuApp.register(function* (shared) {
     const draw = () => {
       const files = visibleFiles();
       box.hidden = !files.length;
-      box.innerHTML = files.map((f, i) => `<span class="file ${f.err ? "err" : f.path ? "" : "busy"}" title="${(0, shared.esc)(f.err || f.path || (globalThis.DuomuI18n?.t("pane.uploading") ?? "上传中…"))}">
-        ${f.thumb ? `<button type="button" class="fthumb" data-view="${i}" aria-label="${(0, shared.esc)(globalThis.DuomuI18n?.t("pane.previewName", { name: f.name }) ?? ("预览 " + f.name))}" title="${(0, shared.esc)(globalThis.DuomuI18n?.t("pane.preview") ?? "预览")}"><img src="${f.thumb}" alt=""></button>` : `<svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>`}
+      box.innerHTML = files.map((f, i) => {
+        const previewLbl = (0, shared.esc)(globalThis.DuomuI18n?.t("pane.preview") ?? "预览");
+        const retryLbl = (0, shared.esc)(globalThis.DuomuI18n?.t("pane.reupload") ?? "重新上传");
+        const rmLbl = (0, shared.esc)(globalThis.DuomuI18n?.t("pane.remove") ?? "移除");
+        return `<span class="file ${f.err ? "err" : f.path ? "" : "busy"}" title="${(0, shared.esc)(f.err || f.path || (globalThis.DuomuI18n?.t("pane.uploading") ?? "上传中…"))}">
+        ${f.thumb ? `<button type="button" class="fthumb" data-view="${i}" aria-label="${(0, shared.esc)(globalThis.DuomuI18n?.t("pane.previewName", { name: f.name }) ?? ("预览 " + f.name))}" data-tip="${previewLbl}" title=""><img src="${f.thumb}" alt=""></button>` : `<svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>`}
         <span class="fn">${(0, shared.esc)(f.name)}</span><span class="fs">${(0, shared.esc)(f.err ? (globalThis.DuomuI18n?.t("chat.wstate.failed") ?? "失败") : f.path ? fmtSize(f.size) : (globalThis.DuomuI18n?.t("pane.uploadingShort") ?? "上传中"))}</span>
-        ${f.err ? `<button type="button" data-retry="${i}" title="${(0, shared.esc)(globalThis.DuomuI18n?.t("pane.reupload") ?? "重新上传")}">${RETRY_SVG}</button>` : ""}<button type="button" data-rm="${i}" title="${(0, shared.esc)(globalThis.DuomuI18n?.t("pane.remove") ?? "移除")}">×</button></span>`).join("");
+        ${f.err ? `<button type="button" data-retry="${i}" aria-label="${retryLbl}" data-tip="${retryLbl}" title="">${RETRY_SVG}</button>` : ""}<button type="button" data-rm="${i}" aria-label="${rmLbl}" data-tip="${rmLbl}" title="">×</button></span>`;
+      }).join("");
       onDraw?.(files);
     };
     const cancelUpload = (f) => {

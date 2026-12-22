@@ -192,7 +192,8 @@ test("markup, icon and i18n wiring exist in the shipped sources", () => {
     assert.ok(m, `${id} button must exist`);
     assert.match(m[0], /aria-pressed="false"/);
     assert.match(m[0], /data-i18n-aria="reader\.wrapToggle"/);
-    assert.match(m[0], /data-i18n-title="reader\.wrapToggle"/);
+    assert.match(m[0], /data-i18n-tip="reader\.wrapToggle"/);
+    assert.doesNotMatch(m[0], /\btitle="/);
     assert.match(m[0], /hidden/);
   }
   assert.match(readWeb("icons.js"), /"wrap-text":/);

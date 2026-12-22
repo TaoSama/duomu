@@ -6,7 +6,7 @@
     <form method="dialog">
       <header class="sheet-head">
         <h3 id="shortcuts-title" data-i18n="settings.shortcuts">快捷键</h3>
-        <button class="icon-btn" data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭" aria-label="关闭" autofocus><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+        <button class="icon-btn" data-i18n-tip="common.close" data-i18n-aria="common.close" data-tip="关闭" aria-label="关闭" autofocus><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
       </header>
       <div class="sheet-body"></div>
     </form>
@@ -33,7 +33,7 @@
             </form>
           </dialog>`);
   if (duomuView) duomuView.insertAdjacentHTML("beforeend", `      <form class="composer" id="super-composer">
-        <button type="button" class="super-jump" id="super-jump" data-i18n-title="collie.jumpLatest" data-i18n-aria="collie.jumpLatest" title="跳到最新消息" aria-label="跳到最新消息" hidden><span id="super-unread-count" aria-hidden="true" hidden></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6.5v11M7.25 12.75L12 17.5l4.75-4.75"/></svg><span id="super-jump-label" aria-hidden="true" hidden></span></button>
+        <button type="button" class="super-jump" id="super-jump" data-i18n-tip="collie.jumpLatest" data-i18n-aria="collie.jumpLatest" data-tip="跳到最新消息" aria-label="跳到最新消息" hidden><span id="super-unread-count" aria-hidden="true" hidden></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6.5v11M7.25 12.75L12 17.5l4.75-4.75"/></svg><span id="super-jump-label" aria-hidden="true" hidden></span></button>
         <div class="pending-wrap notify-stash-wrap" id="notify-stash-wrap" hidden>
           <div class="pending-list" id="notify-stash-list" hidden></div>
           <div class="pending-bar" id="notify-stash-bar"></div>
@@ -45,14 +45,14 @@
         <div class="receipt-banner" id="receipt-banner" hidden></div>
         <div class="cbox">
           <div class="topic-draft" id="super-topic-draft" hidden></div>
-          <div class="re-draft" id="re-draft" hidden><span class="re-who">Duomu</span><span class="re-topic" id="re-draft-topic" hidden></span><span class="re-t"></span><button type="button" data-i18n-title="common.cancelQuote" data-i18n-aria="common.cancelQuote" title="取消引用" aria-label="取消引用">×</button></div>
+          <div class="re-draft" id="re-draft" hidden><span class="re-who">Duomu</span><span class="re-topic" id="re-draft-topic" hidden></span><span class="re-t"></span><button type="button" data-i18n-tip="common.cancelQuote" data-i18n-aria="common.cancelQuote" data-tip="取消引用" aria-label="取消引用">×</button></div>
           <div class="opt-link-bar" id="opt-link-bar" hidden>
             <button type="button" class="opt-link-target" id="opt-link-target" data-i18n-title="chat.optLinkJumpTitle" title="定位到正在回复的选项卡片">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>
               <span class="opt-link-label" data-i18n="chat.optLinkLabel">回复选项</span>
               <span class="opt-link-text" id="opt-link-text"></span>
             </button>
-            <button type="button" class="opt-link-close" id="opt-link-close" data-i18n-title="common.collapse" data-i18n-aria="common.collapse" title="收起" aria-label="收起">
+            <button type="button" class="opt-link-close" id="opt-link-close" data-i18n-tip="common.collapse" data-i18n-aria="common.collapse" data-tip="收起" aria-label="收起">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
             </button>
           </div>
@@ -62,7 +62,7 @@
             <textarea id="super-input" rows="1" data-i18n-placeholder="collie.composerPlaceholder" placeholder="告诉 Duomu 你要做什么…"></textarea>
           </div>
           <div class="cbar">
-            <button type="button" class="icon-btn attach" data-i18n-title="common.attach" data-i18n-aria="common.attach" title="添加图片或文件" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+            <button type="button" class="icon-btn attach" data-i18n-tip="common.attach" data-i18n-aria="common.attach" data-tip="添加图片或文件" aria-label="添加图片或文件" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
             <div class="chips">
             <button type="button" class="pick chip" id="t-router" data-router-picker="switch" data-i18n-title="collie.switchMain" data-i18n-aria="collie.switchMain" title="切换 Duomu 的 Agent" aria-label="切换 Duomu 的 Agent"><span class="pv"><span class="pt">Duomu</span></span><svg class="pc" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg></button>
             <span class="cbar-label" data-i18n="collie.dispatch" data-i18n-title="collie.dispatchTitle" title="Duomu 把这条消息里的活派给谁：哪台电脑、哪个 agent、什么模型。Duomu 自己用的模型显示在页面顶部">派活</span>
@@ -71,7 +71,7 @@
             <select id="t-effort" data-pick="chip" data-icon="gauge" data-i18n-pick-title="collie.pickEffort" data-i18n-title="collie.pickEffort" data-title="思考强度" title="思考强度"></select>
             </div>
             <span class="spacer"></span>
-            <button class="send has-circle" type="submit" data-i18n-title="common.send" data-i18n-aria="common.send" title="发送" aria-label="发送"><span class="send-circle" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></span></button>
+            <button class="send has-circle" type="submit" data-i18n-tip="common.send" data-i18n-aria="common.send" data-tip="发送" aria-label="发送"><span class="send-circle" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></span></button>
           </div>
         </div>
         <input type="file" multiple hidden>
@@ -80,7 +80,7 @@
     <div class="sheet-handle" aria-hidden="true"></div>
     <header class="sheet-head">
       <h3 id="clear-pending-title" data-i18n="chat.clearSheetTitle">清除待确认与待回复</h3>
-      <button type="button" class="icon-btn" id="clear-pending-close" data-i18n-aria="common.close" data-i18n-title="common.close" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      <button type="button" class="icon-btn" id="clear-pending-close" data-i18n-aria="common.close" data-i18n-tip="common.close" aria-label="关闭" data-tip="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </header>
     <div class="sheet-body" id="clear-pending-body"></div>
     <div class="sheet-safety" id="clear-pending-safety">
@@ -122,7 +122,7 @@
   <form method="dialog" id="router-picker-form">
     <header class="sheet-head">
       <h3 id="router-picker-title"></h3>
-      <button class="icon-btn" value="cancel" formnovalidate data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      <button class="icon-btn" value="cancel" formnovalidate data-i18n-tip="common.close" data-i18n-aria="common.close" data-tip="关闭" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </header>
     <div class="sheet-body">
       <p class="sheet-note muted" id="router-picker-note"></p>
@@ -140,7 +140,7 @@
   <form method="dialog" id="launch-form">
     <header class="sheet-head">
       <h3 id="launch-title" data-i18n="launch.title">新建</h3>
-      <button class="icon-btn" value="cancel" formnovalidate data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      <button class="icon-btn" value="cancel" formnovalidate data-i18n-tip="common.close" data-i18n-aria="common.close" data-tip="关闭" aria-label="关闭"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </header>
     <div class="sheet-body">
       <p class="sheet-note muted" id="launch-note" data-i18n="launch.note">想让 Duomu 拆解并派活？直接在「和 Duomu 对话」里说就行。这里是手动启动一个独立的 agent，或开一个终端。</p>
@@ -174,7 +174,7 @@
         <label for="l-cwd" data-i18n="launch.cwd">目录</label>
         <div class="dir">
           <input id="l-cwd" class="mono" value="~" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
-          <button type="button" class="icon-btn" id="dir-up" data-i18n-title="launch.dirUp" data-i18n-aria="launch.dirUp" title="上一级"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+          <button type="button" class="icon-btn" id="dir-up" data-i18n-tip="launch.dirUp" data-i18n-aria="launch.dirUp" data-tip="上一级" aria-label="上一级"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
         </div>
         <div class="recent" id="recent"></div>
         <ul class="dirs" id="dirs"></ul>
@@ -300,7 +300,7 @@
   <div class="sh-grab" aria-hidden="true"></div>
   <header class="sheet-head sh-head">
     <h3 id="share-title" data-i18n="share.title">放进会话草稿</h3>
-    <button type="button" class="icon-btn sh-x" data-share="cancel" data-i18n-aria="share.cancel" data-i18n-title="share.cancel" aria-label="取消分享" title="取消分享" autofocus>
+    <button type="button" class="icon-btn sh-x" data-share="cancel" data-i18n-aria="share.cancel" data-i18n-tip="share.cancel" aria-label="取消分享" data-tip="取消分享" autofocus>
       <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
     </button>
   </header>
@@ -328,7 +328,7 @@
   if (ghSet) ghSet.insertAdjacentHTML("afterend", `<dialog class="sheet task-delivery" id="task-delivery" closedby="any" aria-labelledby="task-delivery-title" aria-describedby="task-delivery-name">
   <header class="sheet-head">
     <h3 id="task-delivery-title" data-i18n="collie.deliveryTitle">交付</h3>
-    <button type="button" class="icon-btn" data-delivery-close data-i18n-aria="common.close" aria-label="关闭" autofocus>
+    <button type="button" class="icon-btn" data-delivery-close data-i18n-aria="common.close" data-i18n-tip="common.close" aria-label="关闭" data-tip="关闭" autofocus>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg>
     </button>
   </header>
@@ -338,7 +338,7 @@
 <dialog id="share-card-modal" class="sc-sheet" closedby="any" aria-labelledby="sc-modal-title">
   <header class="sc-head">
     <h2 id="sc-modal-title" data-i18n="shareCard.modalTitle">生成回复分享图</h2>
-    <button type="button" class="icon-btn" id="sc-modal-close" autofocus data-i18n-aria="shareCard.modalCloseAria" data-i18n-title="common.closeEsc" aria-label="关闭分享图弹窗" title="关闭 (Esc)">
+    <button type="button" class="icon-btn" id="sc-modal-close" autofocus data-i18n-aria="shareCard.modalCloseAria" data-i18n-tip="common.closeEsc" aria-label="关闭分享图弹窗" data-tip="关闭 (Esc)">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
     </button>
   </header>

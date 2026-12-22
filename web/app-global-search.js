@@ -48,10 +48,10 @@ duomuApp.register(function* (shared) {
           <input id="super-search-input" type="search" role="combobox" aria-autocomplete="list" aria-expanded="true"
                  aria-controls="super-search-list" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="search" autofocus>
           <span class="ts-meta" id="super-search-meta" aria-live="polite"></span>
-          <button class="ts-clear" type="button" id="super-search-clear" data-i18n-aria="common.clearInput" aria-label="${label("common.clearInput")}" hidden>${ico("x")}</button>
+          <button class="ts-clear" type="button" id="super-search-clear" data-i18n-tip="common.clearInput" data-i18n-aria="common.clearInput" data-tip="${label("common.clearInput")}" aria-label="${label("common.clearInput")}" hidden>${ico("x")}</button>
         </div>
-        <button class="ts-case-btn" type="button" data-search-case data-i18n-title="tsearch.caseSensitive" data-i18n-aria="tsearch.caseSensitive" aria-pressed="false">Aa</button>
-        <button class="icon-btn ts-close" type="button" id="super-search-close" data-i18n-aria="common.close" aria-label="${label("common.close")}">${ico("x")}</button>
+        <button class="ts-case-btn" type="button" data-search-case data-i18n-tip="tsearch.caseSensitive" data-i18n-aria="tsearch.caseSensitive" data-tip="${label("tsearch.caseSensitive")}" aria-pressed="false">Aa</button>
+        <button class="icon-btn ts-close" type="button" id="super-search-close" data-i18n-tip="common.close" data-i18n-aria="common.close" data-tip="${label("common.close")}" aria-label="${label("common.close")}">${ico("x")}</button>
       </div>
       <div class="seg search-scopes" role="group" data-i18n-aria="search.scope">${scopeHTML}</div>
       <div class="ts-filters search-filters" hidden>
@@ -458,10 +458,16 @@ duomuApp.register(function* (shared) {
     dialog.setAttribute("aria-label", t("search.dialog"));
     const key = isMac ? "⌘F" : "Ctrl+F";
     for (const button of $$("[data-current-search]")) {
-      button.title = t("tsearch.openShortcut", { key });
+      const tip = t("tsearch.openShortcut", { key });
+      if (button.dataset) button.dataset.tip = tip;
+      else button.setAttribute?.("data-tip", tip);
+      button.removeAttribute?.("title");
       button.setAttribute("aria-label", t("tsearch.openTitle"));
     }
-    mainBtn.title = t("collie.searchTitleShortcut", { key: isMac ? "⌘K" : "Ctrl+K" });
+    const mainTip = t("collie.searchTitleShortcut", { key: isMac ? "⌘K" : "Ctrl+K" });
+    if (mainBtn.dataset) mainBtn.dataset.tip = mainTip;
+    else mainBtn.setAttribute?.("data-tip", mainTip);
+    mainBtn.removeAttribute?.("title");
     syncUI();
   }
   globalThis.DuomuI18n.onChange(syncLabels);

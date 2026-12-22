@@ -2,6 +2,8 @@
    Reuses .nav-badge-tip visual tokens from app-layout.css. */
 .nav-badge-tip.icon-hover-tip {
   position: fixed;
+  inset: auto;
+  margin: 0;
   left: 0;
   top: 0;
   right: auto;
@@ -14,6 +16,9 @@
   text-overflow: ellipsis;
   pointer-events: none;
   user-select: none;
+}
+.nav-badge-tip.icon-hover-tip::backdrop {
+  display: none;
 }
 .nav-badge-tip.icon-hover-tip[hidden] {
   display: none;

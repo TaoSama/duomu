@@ -25,7 +25,11 @@ duomuApp.register(function* (shared) {
     const title = shared.touchMQ.matches
       ? (globalThis.DuomuI18n?.t("common.send") ?? "发送")
       : (globalThis.DuomuI18n?.t("common.sendWithKey", { key: sendShortcut() }) ?? `发送 (${sendShortcut()})`);
-    (0, shared.$$)(".composer button.send").forEach((button) => { button.title = title; });
+    (0, shared.$$)(".composer button.send").forEach((button) => {
+      if (button.dataset) button.dataset.tip = title;
+      else button.setAttribute?.("data-tip", title);
+      button.removeAttribute?.("title");
+    });
   }
   shared.touchMQ.addEventListener("change", applySendShortcut);
   function isSendKey(e) {
