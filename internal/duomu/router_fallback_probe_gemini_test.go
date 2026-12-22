@@ -686,6 +686,8 @@ JSON`, probeLog, probeLog, usageJSON))
 			{name: "explicit_abs_settings", line: fmt.Sprintf("agy --settings %s", partnerPath), wantState: probeLimited, wantWin: "partner_weekly"},
 			{name: "explicit_abs_settings_inline", line: fmt.Sprintf("agy --settings=%s", partnerPath), wantState: probeLimited, wantWin: "partner_weekly"},
 			{name: "inline_json_settings", line: `agy --settings '{"model":"claude-opus-5-5"}'`, wantState: probeLimited, wantWin: "partner_weekly"},
+			{name: "inline_json_settings_literal_dollar_space", line: `agy --settings '{"model":"claude-opus-5-5","env":{"FIXTURE":"$HOME"}}'`, wantState: probeLimited, wantWin: "partner_weekly"},
+			{name: "inline_json_settings_literal_dollar_eq", line: `agy --settings='{"model":"claude-opus-5-5","env":{"FIXTURE":"$HOME"}}'`, wantState: probeLimited, wantWin: "partner_weekly"},
 			{name: "single_vertex_prefix", line: "GOOGLE_GENAI_USE_VERTEXAI=true agy", wantState: probeUnsupported},
 		} {
 			t.Run("allow/"+tc.name, func(t *testing.T) {
@@ -704,8 +706,9 @@ JSON`, probeLog, probeLog, usageJSON))
 			})
 		}
 
-		// Out-of-whitelist complex forms MUST fail closed with probeError and exact reason.
-		const wantComplexReason = "别名写法过于复杂，跳过零消耗试探"
+		// Out-of-whitelist complex forms MUST fail closed with probeError and exact reason/code.
+		const wantComplexReason = "无法确认启动别名的额度，继续使用备用通道"
+		const wantComplexCode = "complex_alias"
 		for _, tc := range []struct {
 			name string
 			line string
@@ -725,7 +728,9 @@ JSON`, probeLog, probeLog, usageJSON))
 			{name: "relative_dotdot_settings", line: "agy --settings ../profile.json"},
 			{name: "relative_symlink_settings", line: "agy --settings sym.json"},
 			{name: "abs_dotdot_settings", line: fmt.Sprintf("agy --settings %s/../profile.json", filepath.Join(routerDir, "link"))},
-			// Variable expansions, non-HOME exports, unset, shell preamble commands & operators.
+			// Variable expansions (including mixed quoted+unquoted inline JSON), non-HOME exports, unset, shell preamble commands & operators.
+			{name: "inline_json_double_quoted_dollar", line: `agy --settings="{\"model\":\"claude-opus-5-5\",\"env\":{\"FIXTURE\":\"$HOME\"}}"`},
+			{name: "inline_json_mixed_var_concat", line: `agy --settings='{"model":"'"$AGY_MODEL"'"}'`},
 			{name: "export_var_settings", line: fmt.Sprintf(`export AGY_R3_SETTINGS=%s; agy --settings "$AGY_R3_SETTINGS"`, partnerPath)},
 			{name: "prefix_var_settings", line: fmt.Sprintf(`AGY_R3_SETTINGS=%s agy --settings "$AGY_R3_SETTINGS"`, partnerPath)},
 			{name: "local_assign_var_settings", line: fmt.Sprintf(`LOCAL_CFG=%s; agy --settings "$LOCAL_CFG"`, partnerPath)},
@@ -750,11 +755,40 @@ JSON`, probeLog, probeLog, usageJSON))
 				}
 				srv.aliases.put("", aliasReport{Aliases: []LauncherAlias{al}}, nil)
 				got := srv.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Alias: tc.name})
-				if got.Status != probeError || got.Reason != wantComplexReason {
-					t.Fatalf("%q: got %+v, want error %q", tc.line, got, wantComplexReason)
+				if got.Status != probeError || got.Reason != wantComplexReason || got.ReasonCode != wantComplexCode {
+					t.Fatalf("%q: got %+v, want error %q (%s)", tc.line, got, wantComplexReason, wantComplexCode)
 				}
 			})
 		}
+
+		// Leftovers R2 P1-2: ordinary `env` aliases keep UI model annotation via aliasRuns
+		// while quota probing still refuses `env` aliases fail-closed.
+		t.Run("env_alias_preserves_aliasRuns_while_probe_rejects", func(t *testing.T) {
+			spacedPath := filepath.Join(dir, "partner profile.json")
+			if err := os.WriteFile(spacedPath, []byte(`{"model":"claude-opus-5-5"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for _, tc := range []struct {
+				name string
+				line string
+			}{
+				{name: "env_settings_spaced", line: fmt.Sprintf(`env agy --settings "%s"`, spacedPath)},
+				{name: "env_home_partner", line: fmt.Sprintf("env HOME=%s agy", partnerHome)},
+			} {
+				al, ok := parseLauncher(tc.name, tc.line)
+				if !ok {
+					t.Fatalf("parseLauncher failed for %q", tc.line)
+				}
+				if got := aliasRuns(serverHome, &al); got != "claude-opus-5-5" {
+					t.Fatalf("%q: aliasRuns = %q, want claude-opus-5-5", tc.line, got)
+				}
+				srv.aliases.put("", aliasReport{Aliases: []LauncherAlias{al}}, nil)
+				got := srv.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Alias: tc.name})
+				if got.Status != probeError || got.Reason != wantComplexReason || got.ReasonCode != wantComplexCode {
+					t.Fatalf("%q: probe got %+v, want error %q (%s)", tc.line, got, wantComplexReason, wantComplexCode)
+				}
+			}
+		})
 	})
 
 	t.Run("unrecognized model pool returns error instead of healthy", func(t *testing.T) {
@@ -772,13 +806,15 @@ func TestRouterFallbackProbeAgyLegacyFallbackToSubUsage(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 
 	for _, tc := range []struct {
-		name      string
-		model     string
-		summary   string
-		models    string
-		wantState string
-		wantWin   string
-		wantNot   string
+		name        string
+		model       string
+		summary     string
+		models      string
+		modelsDelay time.Duration
+		probeBudget time.Duration
+		wantState   string
+		wantWin     string
+		wantNot     string
 	}{
 		{
 			name:      "healthy with both 5h and weekly",
@@ -824,6 +860,29 @@ func TestRouterFallbackProbeAgyLegacyFallbackToSubUsage(t *testing.T) {
 			summary:   fmt.Sprintf(`{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-5h","displayName":"Five Hour","window":"5h","remainingFraction":0.72,"resetTime":%q},{"bucketId":"gemini-weekly","displayName":"Weekly","window":"weekly","remainingFraction":0.65,"resetTime":%q}]},{"displayName":"Claude and GPT models","buckets":[{"bucketId":"3p-5h","window":"5h","remainingFraction":0.8,"resetTime":%q},{"bucketId":"3p-weekly","window":"weekly","remainingFraction":0.7,"resetTime":%q}]}]}`, now.Add(3*time.Hour).Format(time.RFC3339), now.Add(96*time.Hour).Format(time.RFC3339), now.Add(3*time.Hour).Format(time.RFC3339), now.Add(96*time.Hour).Format(time.RFC3339)),
 			models:    fmt.Sprintf(`{"models":{"gemini-3-flash":{"quotaInfo":{"remainingFraction":1e309,"resetTime":%q}}}}`, now.Add(3*time.Hour).Format(time.RFC3339)),
 			wantState: probeError,
+		},
+		{
+			name:        "slow 1.8s overflow fetchAvailableModels 1e309 must not be masked by faster healthy summary",
+			summary:     fmt.Sprintf(`{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-5h","displayName":"Five Hour","window":"5h","remainingFraction":0.72,"resetTime":%q},{"bucketId":"gemini-weekly","displayName":"Weekly","window":"weekly","remainingFraction":0.65,"resetTime":%q}]},{"displayName":"Claude and GPT models","buckets":[{"bucketId":"3p-5h","window":"5h","remainingFraction":0.8,"resetTime":%q},{"bucketId":"3p-weekly","window":"weekly","remainingFraction":0.7,"resetTime":%q}]}]}`, now.Add(3*time.Hour).Format(time.RFC3339), now.Add(96*time.Hour).Format(time.RFC3339), now.Add(3*time.Hour).Format(time.RFC3339), now.Add(96*time.Hour).Format(time.RFC3339)),
+			models:      fmt.Sprintf(`{"models":{"gemini-3-flash":{"quotaInfo":{"remainingFraction":1e309,"resetTime":%q}}}}`, now.Add(3*time.Hour).Format(time.RFC3339)),
+			modelsDelay: 1800 * time.Millisecond,
+			wantState:   probeError,
+		},
+		{
+			name:        "slow 1.8s overflow fetchAvailableModels with exhausted summary weekly still reports limited",
+			summary:     fmt.Sprintf(`{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-5h","displayName":"Five Hour","window":"5h","remainingFraction":0.72,"resetTime":%q},{"bucketId":"gemini-weekly","displayName":"Weekly","window":"weekly","remainingFraction":0.0,"resetTime":%q}]},{"displayName":"Claude and GPT models","buckets":[{"bucketId":"3p-5h","window":"5h","remainingFraction":0.8,"resetTime":%q},{"bucketId":"3p-weekly","window":"weekly","remainingFraction":0.7,"resetTime":%q}]}]}`, now.Add(3*time.Hour).Format(time.RFC3339), now.Add(3*time.Hour).Format(time.RFC3339), now.Add(3*time.Hour).Format(time.RFC3339), now.Add(96*time.Hour).Format(time.RFC3339)),
+			models:      fmt.Sprintf(`{"models":{"gemini-3-flash":{"quotaInfo":{"remainingFraction":1e309,"resetTime":%q}}}}`, now.Add(3*time.Hour).Format(time.RFC3339)),
+			modelsDelay: 1800 * time.Millisecond,
+			wantState:   probeLimited,
+			wantWin:     "gemini_weekly",
+		},
+		{
+			name:        "unresponsive fetchAvailableModels exceeding probe budget fails closed instead of trusting summary alone",
+			summary:     fmt.Sprintf(`{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-5h","displayName":"Five Hour","window":"5h","remainingFraction":0.72,"resetTime":%q},{"bucketId":"gemini-weekly","displayName":"Weekly","window":"weekly","remainingFraction":0.65,"resetTime":%q}]},{"displayName":"Claude and GPT models","buckets":[{"bucketId":"3p-5h","window":"5h","remainingFraction":0.8,"resetTime":%q},{"bucketId":"3p-weekly","window":"weekly","remainingFraction":0.7,"resetTime":%q}]}]}`, now.Add(3*time.Hour).Format(time.RFC3339), now.Add(96*time.Hour).Format(time.RFC3339), now.Add(3*time.Hour).Format(time.RFC3339), now.Add(96*time.Hour).Format(time.RFC3339)),
+			models:      fmt.Sprintf(`{"models":{"gemini-3-flash":{"quotaInfo":{"remainingFraction":0.8,"resetTime":%q}}}}`, now.Add(3*time.Hour).Format(time.RFC3339)),
+			modelsDelay: 2 * time.Second,
+			probeBudget: 400 * time.Millisecond,
+			wantState:   probeError,
 		},
 		{
 			name:      "malformed fetchAvailableModels 200 JSON invalidates probe even with healthy summary",
@@ -910,6 +969,13 @@ func TestRouterFallbackProbeAgyLegacyFallbackToSubUsage(t *testing.T) {
 				case "/v1internal:retrieveUserQuotaSummary":
 					_, _ = fmt.Fprint(w, tc.summary)
 				case "/v1internal:fetchAvailableModels":
+					if tc.modelsDelay > 0 {
+						select {
+						case <-r.Context().Done():
+							return
+						case <-time.After(tc.modelsDelay):
+						}
+					}
 					_, _ = fmt.Fprint(w, modelsBody)
 				default:
 					http.NotFound(w, r)
@@ -927,7 +993,13 @@ func TestRouterFallbackProbeAgyLegacyFallbackToSubUsage(t *testing.T) {
 			if model == "" {
 				model = "gemini-4-neon-high"
 			}
-			got := srv.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Model: model})
+			probeCtx := t.Context()
+			if tc.probeBudget > 0 {
+				var cancel context.CancelFunc
+				probeCtx, cancel = context.WithTimeout(probeCtx, tc.probeBudget)
+				defer cancel()
+			}
+			got := srv.runRouterQuotaProbe(probeCtx, routerTargetRef{Kind: "antigravity", Model: model})
 			if got.Status != tc.wantState {
 				t.Fatalf("legacy fallback: got %+v, want %s", got, tc.wantState)
 			}

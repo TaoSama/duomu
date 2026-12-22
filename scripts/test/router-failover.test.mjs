@@ -889,3 +889,22 @@ test("adding and removing failover backup slots restores focus to visible picker
   assert.equal(focusLog.at(-1), "add-slot");
   assert.equal(addBtn.disabled, false);
 });
+
+test("complex_alias probe error uses i18n copy instead of raw backend reason", async () => {
+  const toasts = [];
+  const { events } = fixture({
+    sup: { router: { fallback: { phase: "active", switch_gen: 2, primary: { kind: "agy", alias: "complex" } } } },
+    api: async () => ({ status: "error", reason: "raw", reason_code: "complex_alias" }),
+    busy() {},
+    toast(msg, tone) { toasts.push({ msg, tone }); },
+    ask: async () => { throw new Error("complex_alias must not open confirmation"); },
+  });
+  const button = {
+    disabled: false,
+    textContent: "Probe",
+    dataset: { fallbackAction: "probe-primary" },
+    closest(sel) { return sel === "[data-fallback-action]" ? button : null; },
+  };
+  await events.click({ target: button });
+  assert.deepEqual(toasts, [{ msg: "fallback.complexAlias", tone: "attn" }]);
+});

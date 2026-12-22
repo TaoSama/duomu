@@ -37,7 +37,7 @@ func aliasRuns(home string, a *LauncherAlias) string {
 		}
 	case "agy":
 		if model == "" {
-			simple := evalAgySimpleAlias(a, home, "")
+			simple := evalAgyAliasDisplay(a, home)
 			if simple.complex || simple.childHome == "" {
 				return ""
 			}

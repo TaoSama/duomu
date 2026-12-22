@@ -22,9 +22,12 @@ import (
 var routerProbeGeminiModel = regexp.MustCompile(`^gemini-[a-z0-9][a-z0-9.-]*$`)
 
 const (
-	routerGeminiAPI       = "https://generativelanguage.googleapis.com/v1beta/models/"
-	agyComplexAliasReason = "别名写法过于复杂，跳过零消耗试探"
+	routerGeminiAPI           = "https://generativelanguage.googleapis.com/v1beta/models/"
+	agyComplexAliasReason     = "无法确认启动别名的额度，继续使用备用通道"
+	agyComplexAliasReasonCode = "complex_alias"
 )
+
+var errAgyComplexAlias = errors.New(agyComplexAliasReason)
 
 var agyAllowedPrefixEnvKeys = []string{
 	"HOME",
@@ -81,6 +84,28 @@ func (sa agySimpleAlias) envValue(key string, includeOS bool) (value string, fro
 	return "", false
 }
 
+func agyArgWordsSafe(argWords []shWord) bool {
+	for i, w := range argWords {
+		if w.expandShell {
+			return false
+		}
+		if shellOnly(w.text) {
+			isInlineSettingsJSON := false
+			if w.literalShell {
+				if f, v, ok := strings.Cut(w.text, "="); ok && f == "--settings" && strings.HasPrefix(strings.TrimSpace(v), "{") {
+					isInlineSettingsJSON = true
+				} else if i > 0 && argWords[i-1].text == "--settings" && strings.HasPrefix(strings.TrimSpace(w.text), "{") {
+					isInlineSettingsJSON = true
+				}
+			}
+			if !isInlineSettingsJSON {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // evalAgySimpleAlias validates an Antigravity alias against the minimal,
 // provably safe whitelist:
 //   - bare `agy` (or no-flag wrapper such as `command agy` / `exec agy`)
@@ -133,11 +158,9 @@ func evalAgySimpleAlias(a *LauncherAlias, serverHome, cwd string) agySimpleAlias
 		sa.complex = true
 		return sa
 	}
-	for _, w := range ctx.argWords {
-		if shellOnly(w.text) && !(w.literalShell && strings.HasPrefix(strings.TrimSpace(w.text), "{")) {
-			sa.complex = true
-			return sa
-		}
+	if !agyArgWordsSafe(ctx.argWords) {
+		sa.complex = true
+		return sa
 	}
 
 	switch len(ctx.steps) {
@@ -150,7 +173,7 @@ func evalAgySimpleAlias(a *LauncherAlias, serverHome, cwd string) agySimpleAlias
 		}
 		w := step.args[0]
 		k, v, hasEq := strings.Cut(w.text, "=")
-		if !hasEq || k != "HOME" || w.literalShell {
+		if !hasEq || k != "HOME" || w.literalShell || w.expandShell {
 			sa.complex = true
 			return sa
 		}
@@ -171,7 +194,7 @@ func evalAgySimpleAlias(a *LauncherAlias, serverHome, cwd string) agySimpleAlias
 	case 0:
 	case 1:
 		op := ctx.prefixOps[0]
-		if op.kind != aliasPrefixAssign || op.word.literalShell {
+		if op.kind != aliasPrefixAssign || op.word.literalShell || op.word.expandShell {
 			sa.complex = true
 			return sa
 		}
@@ -200,6 +223,89 @@ func evalAgySimpleAlias(a *LauncherAlias, serverHome, cwd string) agySimpleAlias
 		return sa
 	}
 	return sa
+}
+
+// evalAgyAliasDisplay resolves an Antigravity alias for UI model display
+// (aliasRuns) only. It accepts everything evalAgySimpleAlias accepts plus
+// ordinary `env` wrapper aliases with literal assignments (e.g. `env agy
+// --settings ...`, `env HOME=... agy`), while keeping router quota probing on
+// the stricter evalAgySimpleAlias whitelist.
+func evalAgyAliasDisplay(a *LauncherAlias, serverHome string) agySimpleAlias {
+	sa := evalAgySimpleAlias(a, serverHome, "")
+	if !sa.complex || a == nil || a.rawShell == nil {
+		return sa
+	}
+	ctx := a.rawShell
+	if !ctx.usedEnv || ctx.usedWrapperFlag || ctx.nonSemiOp || ctx.hasTrailing || ctx.uncertain {
+		return sa
+	}
+	if !agyArgWordsSafe(ctx.argWords) {
+		return sa
+	}
+	disp := agySimpleAlias{
+		shellHome: serverHome,
+		childHome: serverHome,
+		childEnv:  map[string]string{},
+	}
+	switch len(ctx.steps) {
+	case 0:
+	case 1:
+		step := ctx.steps[0]
+		if step.kind != aliasStepExport || len(step.args) != 1 {
+			return sa
+		}
+		w := step.args[0]
+		k, v, hasEq := strings.Cut(w.text, "=")
+		if !hasEq || k != "HOME" || w.literalShell || w.expandShell {
+			return sa
+		}
+		h, ok := resolveSimpleHomeLiteral(v, w.valQuotedLead, serverHome)
+		if !ok {
+			return sa
+		}
+		disp.shellHome = h
+		disp.childHome = h
+		disp.childEnv["HOME"] = h
+	default:
+		return sa
+	}
+	for _, op := range ctx.prefixOps {
+		switch op.kind {
+		case aliasPrefixEnvClear:
+			disp.childHome = ""
+			delete(disp.childEnv, "HOME")
+		case aliasPrefixEnvUnset:
+			if op.word.text == "HOME" {
+				disp.childHome = ""
+				delete(disp.childEnv, "HOME")
+			}
+		case aliasPrefixAssign:
+			if op.word.expandShell {
+				return sa
+			}
+			k, v, hasEq := strings.Cut(op.word.text, "=")
+			if !hasEq {
+				return sa
+			}
+			if k == "HOME" {
+				if op.word.literalShell {
+					return sa
+				}
+				h, ok := resolveSimpleHomeLiteral(v, op.word.valQuotedLead, disp.shellHome)
+				if !ok {
+					return sa
+				}
+				disp.childHome = h
+				disp.childEnv["HOME"] = h
+			}
+		default:
+			return sa
+		}
+	}
+	if disp.childHome == "" {
+		disp.complex = true
+	}
+	return disp
 }
 
 func agySimpleUnsupported(sa agySimpleAlias, includeOS bool) bool {
@@ -280,7 +386,7 @@ func extractAgySettingsWord(args []string, argWords []shWord) (valWord shWord, i
 		w := args[i]
 		if f, v, ok := strings.Cut(w, "="); ok && f == "--settings" {
 			sw := wordAt(i)
-			valWord = shWord{text: v, quotedLead: sw.valQuotedLead, literalShell: sw.literalShell}
+			valWord = shWord{text: v, quotedLead: sw.valQuotedLead, literalShell: sw.literalShell, expandShell: sw.expandShell}
 			inline, found = true, true
 			count++
 			continue
@@ -300,32 +406,32 @@ func extractAgySettingsWord(args []string, argWords []shWord) (valWord shWord, i
 // `~/...` without `..`, or a simple non-symlink relative path in Router's cwd.
 func resolveAgySimpleSettings(valWord shWord, inline bool, sa agySimpleAlias) (resolved string, isInlineJSON bool, err error) {
 	val := valWord.text
-	if strings.TrimSpace(val) == "" {
-		return "", false, errors.New(agyComplexAliasReason)
+	if strings.TrimSpace(val) == "" || valWord.expandShell {
+		return "", false, errAgyComplexAlias
 	}
 	if shellOnly(val) {
 		if valWord.literalShell && strings.HasPrefix(strings.TrimSpace(val), "{") {
 			return val, true, nil
 		}
-		return "", false, errors.New(agyComplexAliasReason)
+		return "", false, errAgyComplexAlias
 	}
 	if strings.HasPrefix(strings.TrimSpace(val), "{") {
 		return val, true, nil
 	}
 	if val == "~" || strings.HasPrefix(val, "~/") {
 		if inline || valWord.quotedLead || sa.shellHome == "" || hasDotDotSegment(val) {
-			return "", false, errors.New(agyComplexAliasReason)
+			return "", false, errAgyComplexAlias
 		}
 		return expandTilde(val, sa.shellHome), false, nil
 	}
 	if strings.HasPrefix(val, "~") || hasDotDotSegment(val) {
-		return "", false, errors.New(agyComplexAliasReason)
+		return "", false, errAgyComplexAlias
 	}
 	if filepath.IsAbs(val) {
 		return val, false, nil
 	}
 	if sa.cwd == "" {
-		return "", false, errors.New(agyComplexAliasReason)
+		return "", false, errAgyComplexAlias
 	}
 	cur := sa.cwd
 	for _, comp := range strings.Split(filepath.ToSlash(val), "/") {
@@ -334,7 +440,7 @@ func resolveAgySimpleSettings(valWord shWord, inline bool, sa agySimpleAlias) (r
 		}
 		cur = filepath.Join(cur, comp)
 		if fi, statErr := os.Lstat(cur); statErr == nil && fi.Mode()&os.ModeSymlink != 0 {
-			return "", false, errors.New(agyComplexAliasReason)
+			return "", false, errAgyComplexAlias
 		}
 	}
 	return filepath.Join(sa.cwd, val), false, nil
@@ -385,7 +491,7 @@ func readAgySettingsOverlay(childHome, resolvedSettings string, isInlineJSON boo
 
 func (s *Server) resolveAgyLaunchConfig(target routerTargetRef, rawArgs []string, a *LauncherAlias, sa agySimpleAlias) (agyLaunchConfig, error) {
 	if sa.complex || strings.TrimSpace(sa.childHome) == "" {
-		return agyLaunchConfig{}, errors.New(agyComplexAliasReason)
+		return agyLaunchConfig{}, errAgyComplexAlias
 	}
 	var argWords []shWord
 	if a != nil && a.rawShell != nil {
@@ -395,7 +501,7 @@ func (s *Server) resolveAgyLaunchConfig(target routerTargetRef, rawArgs []string
 	var isInlineJSON bool
 	valWord, inline, found, dup := extractAgySettingsWord(rawArgs, argWords)
 	if dup {
-		return agyLaunchConfig{}, errors.New(agyComplexAliasReason)
+		return agyLaunchConfig{}, errAgyComplexAlias
 	}
 	if found {
 		var err error
@@ -412,7 +518,7 @@ func (s *Server) resolveAgyLaunchConfig(target routerTargetRef, rawArgs []string
 	if model == "" {
 		if flagModel, _ := launchFlags("agy", rawArgs); flagModel != "" {
 			if shellOnly(flagModel) {
-				return agyLaunchConfig{}, errors.New(agyComplexAliasReason)
+				return agyLaunchConfig{}, errAgyComplexAlias
 			}
 			model = flagModel
 		}
@@ -439,7 +545,7 @@ func (s *Server) resolveAgyLaunchConfig(target routerTargetRef, rawArgs []string
 func (s *Server) probeRouterGemini(ctx context.Context, bin string, target routerTargetRef, rawArgs []string, a *LauncherAlias, cwd string) routerQuotaProbe {
 	sa := evalAgySimpleAlias(a, s.home, cwd)
 	if sa.complex {
-		return routerQuotaProbe{Status: probeError, Reason: agyComplexAliasReason}
+		return routerQuotaProbe{Status: probeError, Reason: agyComplexAliasReason, ReasonCode: agyComplexAliasReasonCode}
 	}
 	// Vertex AI, Google Cloud Project, and custom Gemini gateways do not expose
 	// an isolated zero-side-effect quota probe; let callers skip probing on restore.
@@ -449,7 +555,11 @@ func (s *Server) probeRouterGemini(ctx context.Context, bin string, target route
 
 	cfg, err := s.resolveAgyLaunchConfig(target, rawArgs, a, sa)
 	if err != nil {
-		return routerQuotaProbe{Status: probeError, Reason: err.Error()}
+		code := ""
+		if errors.Is(err, errAgyComplexAlias) {
+			code = agyComplexAliasReasonCode
+		}
+		return routerQuotaProbe{Status: probeError, Reason: err.Error(), ReasonCode: code}
 	}
 
 	googleKey, googleFromAlias := sa.envValue("GOOGLE_API_KEY", true)

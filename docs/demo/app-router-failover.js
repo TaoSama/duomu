@@ -368,7 +368,10 @@ duomuApp.register(function* (shared) {
   function probeMessage(result) {
     if (result?.status === "healthy") return t("primaryHealthy");
     if (result?.status === "unsupported") return t("primarySkipProbe");
-    if (result?.status === "error") return result.reason || t("checkFailed");
+    if (result?.status === "error") {
+      if (result.reason_code === "complex_alias") return t("complexAlias");
+      return result.reason || t("checkFailed");
+    }
     if (result?.status !== "limited") return "";
     const at = date(result.cooldown_end);
     return at ? t("primaryLimitedUntil", { at }) : t("primaryLimited");
