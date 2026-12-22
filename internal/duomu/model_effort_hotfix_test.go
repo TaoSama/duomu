@@ -120,8 +120,11 @@ printf '%s\n' '{"id":2,"result":{"data":[{"model":"gpt-6.2-sol","defaultReasonin
 		t.Fatal("invalid test alias")
 	}
 	// Let the cold launch discover abilities on the node, without a selector
-	// request priming its catalog.
-	assertCodexAliasEffort(t, s, machine.ID, &alias, nil, "low")
+	// request priming its catalog. Even when the upstream catalog declares
+	// "low" as its default, omitting effort must resolve to "medium" while
+	// still preserving explicit choices.
+	assertCodexAliasEffort(t, s, machine.ID, &alias, nil, "medium")
+	assertCodexAliasEffort(t, s, machine.ID, &alias, []string{"-c", `model_reasoning_effort="low"`}, "low")
 	assertCodexAliasEffort(t, s, machine.ID, &alias, []string{"--profile", "tuned"}, "")
 
 	req := httptest.NewRequest(http.MethodGet, "/api/models?kind=codex&machine="+machine.ID, nil)

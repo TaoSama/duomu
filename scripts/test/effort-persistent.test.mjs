@@ -72,9 +72,15 @@ test("catalog effort labels leave undeclared and cross-model defaults to the age
   const hydrogen = { id: "gemini-4-hydrogen", efforts: ["low", "high", "xhigh"] };
   const agy = { kind: "agy", default: flash.id, default_effort: "medium" };
   assert.equal(getDefault({ kind: "claude" }, opus), "");
+  assert.equal(getDefault({ kind: "claude", default_effort: "max" }, opus), "medium");
+  assert.equal(getDefault({ kind: "claude", default_effort: "max" }, { id: "low-high", efforts: ["low", "high"] }), "high");
   assert.equal(getDefault(agy, hydrogen), "");
   assert.equal(getDefault(agy, undefined), "");
   assert.equal(getDefault(agy, flash), "medium");
   assert.equal(getDefault({ kind: "codex" }, { ...opus, default_effort: "high" }), "high");
+  assert.equal(getDefault({ kind: "codex" }, { ...opus, default_effort: "low" }), "medium");
+  assert.equal(getDefault({ kind: "codex", default: "gpt-6.3-astra", default_effort: "persistent" }, { id: "gpt-6.2-sol", efforts: ["low", "medium", "high", "xhigh", "max", "ultra"], default_effort: "low" }), "medium");
+  assert.equal(getDefault({ kind: "codex", default_effort: "persistent" }, { id: "no-medium", efforts: ["low", "high", "xhigh"], default_effort: "low" }), "high");
+  assert.equal(getDefault({ kind: "codex", default_effort: "persistent" }, { id: "min-low", efforts: ["minimal", "low"] }), "low");
   assert.equal(getDefault({ kind: "codex" }, opus, "persistent"), "medium");
 });

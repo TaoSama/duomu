@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"time"
@@ -89,14 +90,51 @@ func findModel(models []ModelOpt, id string) ModelOpt {
 	return ModelOpt{}
 }
 
-func modelEffortDefault(m ModelOpt) string {
-	if slices.Contains(m.Efforts, m.DefaultEffort) {
-		return m.DefaultEffort
+const defaultModelEffort = "medium"
+
+func effortRank(effort string) int {
+	return slices.Index(effortOrder, effort)
+}
+
+func effortBelowMedium(effort string) bool {
+	if effort == "none" {
+		return true
 	}
-	if slices.Contains(m.Efforts, "medium") {
-		return "medium"
+	rank := effortRank(effort)
+	return rank >= 0 && rank < effortRank(defaultModelEffort)
+}
+
+// modelEffortDefault prefers "medium". When a model does not support "medium",
+// it picks the closest supported level in effortOrder (breaking ties toward the
+// higher tier so fallback does not unnecessarily drop to low/minimal) and
+// returns a human-readable reason for logging.
+func modelEffortDefault(m ModelOpt) (level, reason string) {
+	if len(m.Efforts) == 0 {
+		return "", ""
 	}
-	return m.Efforts[0]
+	if slices.Contains(m.Efforts, defaultModelEffort) {
+		return defaultModelEffort, ""
+	}
+	mediumIdx := effortRank(defaultModelEffort)
+	best, bestIdx, bestDist := "", -1, len(effortOrder)+1
+	for _, e := range m.Efforts {
+		idx := effortRank(e)
+		if idx < 0 {
+			continue
+		}
+		dist := idx - mediumIdx
+		if dist < 0 {
+			dist = -dist
+		}
+		if best == "" || dist < bestDist || (dist == bestDist && idx > bestIdx) {
+			best, bestIdx, bestDist = e, idx, dist
+		}
+	}
+	if best == "" {
+		best = m.Efforts[0]
+	}
+	return best, fmt.Sprintf("model %q does not support %q (supported: %s); using closest %q",
+		m.ID, defaultModelEffort, strings.Join(m.Efforts, ", "), best)
 }
 
 type unsupportedModelEffort struct {
@@ -132,13 +170,36 @@ func resolveModelEffort(info *ModelInfo, model, effort string, strict bool) (str
 		global = ""
 	}
 	compatible := slices.Contains(m.Efforts, global)
-	if effort == "" && (info.Kind == "agy" || global == "" || compatible) {
-		return "", nil
+	if effort == "" {
+		if info.Kind == "agy" || compatible {
+			return "", nil
+		}
+		if global == "" {
+			if info.Kind == "codex" && effortBelowMedium(m.DefaultEffort) {
+				chosen, reason := modelEffortDefault(m)
+				if reason != "" {
+					log.Printf("model effort fallback (kind=%s, catalog_default=%q): %s", info.Kind, m.DefaultEffort, reason)
+				}
+				if chosen != "" && chosen != m.DefaultEffort {
+					return chosen, nil
+				}
+			}
+			return "", nil
+		}
+		chosen, reason := modelEffortDefault(m)
+		if reason != "" {
+			log.Printf("model effort fallback (kind=%s, global=%q): %s", info.Kind, global, reason)
+		}
+		return chosen, nil
 	}
 	if compatible {
 		return global, nil
 	}
-	return modelEffortDefault(m), nil
+	chosen, reason := modelEffortDefault(m)
+	if reason != "" {
+		log.Printf("model effort fallback (kind=%s, requested=%q, global=%q): %s", info.Kind, effort, global, reason)
+	}
+	return chosen, nil
 }
 
 // resolveLaunchEffort runs after alias resolution so it validates against the

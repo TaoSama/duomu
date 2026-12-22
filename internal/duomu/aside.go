@@ -258,9 +258,10 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 	_, pinnedEffort := launchFlags(bin, keep)
 	_, variantEffort := agySplit(model)
 	selected := cmp.Or(pinnedEffort, run.Effort)
-	if (model != "" || selected != "") && (bin != "agy" || (variantEffort == "" && agyTakesEffort(model))) {
+	otherCodexConfig := bin == "codex" && selected == "" && (aliasEnv["CODEX_HOME"] != "" || flagValue(keep, "-p", "--profile") != "")
+	if (model != "" || selected != "") && !otherCodexConfig && (bin != "agy" || (variantEffort == "" && agyTakesEffort(model))) {
 		info := s.modelsOn(ctx, "", bin)
-		if selected != "" || info.DefaultEffort != "" {
+		if selected != "" || info.DefaultEffort != "" || bin == "codex" {
 			effort, err := resolveModelEffort(info, model, selected, false)
 			if err != nil {
 				return "", err
