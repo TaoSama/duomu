@@ -148,6 +148,18 @@ func (sp *Super) commitTriggerReportReceiptLocked(t *Trigger, th *Thread, entry 
 		return err
 	}
 	if entry != nil {
+		if rem := entry.InboxReminder; rem != nil {
+			if rem.WatchBatchID != "" {
+				if err := sp.watchBatchRepliedLocked(tx, rem.WatchBatchID); err != nil {
+					return err
+				}
+			}
+			if rem.WatchDeliveryGroup != "" {
+				if err := sp.watchDeliveryGroupRepliedLocked(tx, rem.WatchDeliveryGroup); err != nil {
+					return err
+				}
+			}
+		}
 		if err := writeEntry(tx, entry); err != nil {
 			return err
 		}

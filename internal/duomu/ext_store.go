@@ -345,6 +345,26 @@ func (st *extStore) conversationLocked(id string) *InboxConv {
 	return c
 }
 
+// syncConvSelfReplyInMemory merges committed self-reply watermarks into the
+// in-memory conversation cache without clobbering concurrent unread/preview edits.
+func (st *extStore) syncConvSelfReplyInMemory(src *InboxConv) {
+	if st == nil || src == nil || src.ID == "" {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	dst := st.conversationLocked(src.ID)
+	if dst == nil {
+		return
+	}
+	if src.LastSelfReplyAt.After(dst.LastSelfReplyAt) {
+		dst.LastSelfReplyAt = src.LastSelfReplyAt
+	}
+	for sc, at := range src.TopicSelfReplyAt {
+		dst.recordSelfReply(sc, at)
+	}
+}
+
 // update changes one conversation under the lock and saves it.
 func (st *extStore) update(id string, fn func(c *InboxConv)) (InboxConv, bool) {
 	c, ok, err := st.changeConv(id, func(c *InboxConv) error {

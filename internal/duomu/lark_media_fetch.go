@@ -72,12 +72,29 @@ type larkMediaRefKey struct {
 	chatID, msgID, key string
 }
 
+type fetchedLarkMedia struct {
+	ref  extproto.MediaRef
+	path string
+}
+
 // fetchLarkMediaRefs pulls inbound Feishu attachments referenced by channel.receive
 // on demand via connector.inbox.media (preferring streamed file paths over an
 // independent HTTP/yamux stream rather than inline base64 over the ext stream).
 // retryRefs holds only refs that failed due to transient connector unavailability
 // or context cancellation so partial progress is never re-downloaded.
 func (h *extHost) fetchLarkMediaRefs(ctx context.Context, refs []extproto.MediaRef) (images, files []string, failures larkMediaFailures, retryRefs []extproto.MediaRef) {
+	fetched, _, failures, retryRefs := h.fetchLarkMediaRefsWithOrigin(ctx, refs)
+	for _, item := range fetched {
+		if item.ref.Kind == "image" {
+			images = append(images, item.path)
+		} else {
+			files = append(files, item.path)
+		}
+	}
+	return images, files, failures, retryRefs
+}
+
+func (h *extHost) fetchLarkMediaRefsWithOrigin(ctx context.Context, refs []extproto.MediaRef) (fetched []fetchedLarkMedia, permFailed []extproto.MediaRef, failures larkMediaFailures, retryRefs []extproto.MediaRef) {
 	if len(refs) == 0 {
 		return nil, nil, failures, nil
 	}
@@ -87,6 +104,8 @@ func (h *extHost) fetchLarkMediaRefs(ctx context.Context, refs []extproto.MediaR
 		failures.permanent = failures.permanent || !retry
 		if retry {
 			retryRefs = append(retryRefs, ref)
+		} else {
+			permFailed = append(permFailed, ref)
 		}
 	}
 
@@ -172,13 +191,9 @@ func (h *extHost) fetchLarkMediaRefs(ctx context.Context, refs []extproto.MediaR
 			continue
 		}
 		remaining -= int(written)
-		if ref.Kind == "image" {
-			images = append(images, saved)
-		} else {
-			files = append(files, saved)
-		}
+		fetched = append(fetched, fetchedLarkMedia{ref: ref, path: saved})
 	}
-	return images, files, failures, retryRefs
+	return fetched, permFailed, failures, retryRefs
 }
 
 func (h *extHost) saveLarkMediaFromPath(ctx context.Context, machine, extPath string, ref extproto.MediaRef, hintMIME string, maxBytes int) (string, int64, bool, error) {
@@ -518,26 +533,65 @@ func (sp *Super) startTriggerMediaFetchOpts(trigID string, checkBackoff bool, no
 		if sp.s != nil {
 			ext = sp.s.ext
 		}
-		newImgs, newFiles, failed, retryRefs := ext.fetchLarkMediaRefs(fetchCtx, refs)
+		fetched, permFailed, _, retryRefs := ext.fetchLarkMediaRefsWithOrigin(fetchCtx, refs)
 		cancel()
 
 		var orphanFiles []string
 		sp.mu.Lock()
 		if cur := sp.triggerInMemoryLocked(trigID); cur != nil && cur.Status == "queued" && len(cur.LarkMediaRefs) > 0 {
 			prevUnavail := cur.LarkMediaUnavailable
-			refsChanged := !slices.Equal(cur.LarkMediaRefs, retryRefs)
-			if len(newImgs) > 0 {
-				cur.LarkImages = append(cur.LarkImages, newImgs...)
+			active := make(map[larkMediaRefKey]bool, len(cur.LarkMediaRefs))
+			for _, r := range cur.LarkMediaRefs {
+				active[larkMediaRefKey{chatID: r.ChatID, msgID: r.MessageID, key: r.Key}] = true
 			}
-			if len(newFiles) > 0 {
-				cur.LarkFiles = append(cur.LarkFiles, newFiles...)
+			attempted := make(map[larkMediaRefKey]bool, len(refs))
+			for _, r := range refs {
+				attempted[larkMediaRefKey{chatID: r.ChatID, msgID: r.MessageID, key: r.Key}] = true
 			}
-			cur.LarkMediaRefs = retryRefs
-			if failed.permanent {
+			var addedImgs, addedFiles int
+			for _, item := range fetched {
+				k := larkMediaRefKey{chatID: item.ref.ChatID, msgID: item.ref.MessageID, key: item.ref.Key}
+				if !active[k] {
+					orphanFiles = append(orphanFiles, item.path)
+					continue
+				}
+				if item.ref.Kind == "image" {
+					cur.LarkImages = append(cur.LarkImages, item.path)
+					addedImgs++
+				} else {
+					cur.LarkFiles = append(cur.LarkFiles, item.path)
+					addedFiles++
+				}
+				recordBatchItemFetchedMedia(cur, item.ref, item.path)
+			}
+			for _, r := range permFailed {
+				k := larkMediaRefKey{chatID: r.ChatID, msgID: r.MessageID, key: r.Key}
+				if !active[k] {
+					continue
+				}
 				cur.LarkMediaUnavailable = true
+				recordBatchItemMediaUnavailable(cur, r)
 			}
-			stateChanged := len(newImgs) > 0 || len(newFiles) > 0 || refsChanged || cur.LarkMediaUnavailable != prevUnavail
-			if len(retryRefs) > 0 && cur.LarkMediaFirstFailureAt.IsZero() {
+			var nextRefs []extproto.MediaRef
+			seenNext := map[larkMediaRefKey]bool{}
+			for _, r := range cur.LarkMediaRefs {
+				k := larkMediaRefKey{chatID: r.ChatID, msgID: r.MessageID, key: r.Key}
+				if !attempted[k] && !seenNext[k] {
+					seenNext[k] = true
+					nextRefs = append(nextRefs, r)
+				}
+			}
+			for _, r := range retryRefs {
+				k := larkMediaRefKey{chatID: r.ChatID, msgID: r.MessageID, key: r.Key}
+				if active[k] && !seenNext[k] {
+					seenNext[k] = true
+					nextRefs = append(nextRefs, r)
+				}
+			}
+			refsChanged := !slices.Equal(cur.LarkMediaRefs, nextRefs)
+			cur.LarkMediaRefs = nextRefs
+			stateChanged := addedImgs > 0 || addedFiles > 0 || refsChanged || cur.LarkMediaUnavailable != prevUnavail
+			if len(nextRefs) > 0 && cur.LarkMediaFirstFailureAt.IsZero() {
 				cur.LarkMediaFirstFailureAt = sp.now()
 				stateChanged = true
 			}
@@ -551,12 +605,13 @@ func (sp *Super) startTriggerMediaFetchOpts(trigID string, checkBackoff bool, no
 				wake = true
 			} else {
 				recordBackoff = true
-				resetFails = len(newImgs) > 0 || len(newFiles) > 0
+				resetFails = addedImgs > 0 || addedFiles > 0
 				backoffNow = sp.now()
 			}
 		} else {
-			orphanFiles = append(orphanFiles, newImgs...)
-			orphanFiles = append(orphanFiles, newFiles...)
+			for _, item := range fetched {
+				orphanFiles = append(orphanFiles, item.path)
+			}
 			clearBackoff = true
 		}
 		sp.mu.Unlock()

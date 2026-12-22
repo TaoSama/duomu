@@ -147,6 +147,11 @@ func sameWatchDeliveryGroup(a, b *Trigger) bool {
 	if a == nil || b == nil {
 		return false
 	}
+	// Never mix triggers that already belong to different persisted delivery
+	// groups (or mix a persisted group with an ungrouped fresh trigger).
+	if (a.WatchDeliveryGroup != "" || b.WatchDeliveryGroup != "") && a.WatchDeliveryGroup != b.WatchDeliveryGroup {
+		return false
+	}
 	return a.Source == watchSource && b.Source == watchSource &&
 		a.Thread == b.Thread &&
 		a.WatchOriginSource == b.WatchOriginSource &&

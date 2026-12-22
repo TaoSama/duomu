@@ -491,6 +491,11 @@ func (sp *Super) replyWithAutoPick(thread, text, reID string, options []string, 
 	}
 	opts := cleanOptions(options)
 	sp.mu.Lock()
+	anchorTrig, selectedTrig, err := sp.resolveWatchDraftReminderLocked(reID, reminder)
+	if err != nil {
+		sp.mu.Unlock()
+		return nil, "", err
+	}
 	if reminder != nil && reminder.WatchBatchID != "" {
 		if err := sp.watchBatchRepliedLocked(sp.db, reminder.WatchBatchID); err != nil {
 			sp.mu.Unlock()
@@ -503,10 +508,11 @@ func (sp *Super) replyWithAutoPick(thread, text, reID string, options []string, 
 			return nil, "", err
 		}
 	}
-	if err := sp.checkDraftSelfRepliedLocked(reID, reminder); err != nil {
+	if err := sp.checkDraftSelfRepliedLocked(reID, anchorTrig, selectedTrig, reminder); err != nil {
 		sp.mu.Unlock()
 		return nil, "", err
 	}
+	prevSeq := sp.st.Seq
 	limit := sp.st.Settings.ReplyChars
 	draftRequest, err := sp.draftReplyAnchorLocked(reID, thread)
 	if err != nil {
@@ -593,11 +599,13 @@ func (sp *Super) replyWithAutoPick(thread, text, reID string, options []string, 
 	}
 	if changes != nil {
 		if err := sp.commitTriggerWithAutoPickLocked(nil, nil, e, nil, changes); err != nil {
+			sp.st.Seq = prevSeq
 			sp.mu.Unlock()
 			return nil, "", err
 		}
-	} else if e.TailSourceTrigger != "" {
+	} else if sp.db != nil && (e.TailSourceTrigger != "" || (reminder != nil && (reminder.WatchBatchID != "" || reminder.WatchDeliveryGroup != ""))) {
 		if err := sp.commitTriggerLocked(nil, nil, e, nil); err != nil {
+			sp.st.Seq = prevSeq
 			sp.mu.Unlock()
 			return nil, "", err
 		}

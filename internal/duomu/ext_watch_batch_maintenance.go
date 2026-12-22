@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -126,15 +127,59 @@ type singleRowQuerier interface {
 	QueryRow(string, ...any) *sql.Row
 }
 
-// watchBatchRepliedLocked refuses a second reply to one merged batch. The
-// reply already given is either a draft entry or an outbox send that has not
-// failed; both are checked under sp.mu in the step that records the new
-// reply, so no separate claim can outlive a crash.
-func (sp *Super) watchBatchRepliedLocked(q singleRowQuerier, batchID string) error {
+type sqlQuerier interface {
+	singleRowQuerier
+	Query(string, ...any) (*sql.Rows, error)
+}
+
+func (sp *Super) watchDeliveryGroupTriggersLocked(q sqlQuerier, groupID string) ([]*Trigger, error) {
+	if q == nil || groupID == "" {
+		return nil, nil
+	}
+	rows, err := q.Query(`SELECT data FROM triggers WHERE json_extract(data, '$.watch_delivery_group') = ?`, groupID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Trigger
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var t Trigger
+		if err := json.Unmarshal([]byte(raw), &t); err != nil {
+			continue
+		}
+		out = append(out, &t)
+	}
+	return out, rows.Err()
+}
+
+// watchBatchRepliedLocked refuses a second reply to one merged batch. Both
+// in-memory entries and persisted SQLite entries/outbox rows are checked under
+// sp.mu (and inside the write transaction) so the one-reply boundary holds even
+// after older drafts age out of the in-memory entry window.
+func (sp *Super) watchBatchRepliedLocked(q sqlQuerier, batchID string) error {
+	if batchID == "" {
+		return nil
+	}
 	for _, e := range sp.st.Entries {
-		if e.InboxReminder != nil && e.InboxReminder.WatchBatchID == batchID {
+		if e != nil && !e.Removed && e.InboxReminder != nil && e.InboxReminder.WatchBatchID == batchID {
 			return errWatchBatchReplied
 		}
+	}
+	if q == nil {
+		return nil
+	}
+	var drafted int
+	if err := q.QueryRow(`SELECT COUNT(*) FROM entries
+		WHERE json_extract(data, '$.inbox_reminder.watch_batch_id') = ?
+		  AND COALESCE(json_extract(data, '$.removed'), 0) = 0`, batchID).Scan(&drafted); err != nil {
+		return err
+	}
+	if drafted > 0 {
+		return errWatchBatchReplied
 	}
 	var sent int
 	if err := q.QueryRow(`SELECT COUNT(*) FROM ext_outbox o JOIN ext_watch_batches b ON b.trigger_id = o.data->>'trigger'
@@ -149,8 +194,10 @@ func (sp *Super) watchBatchRepliedLocked(q singleRowQuerier, batchID string) err
 }
 
 // watchDeliveryGroupRepliedLocked enforces one reply (draft or direct send)
-// across all member triggers of a coalesced Router watch delivery turn.
-func (sp *Super) watchDeliveryGroupRepliedLocked(q singleRowQuerier, groupID string) error {
+// across all member triggers of a coalesced Router watch delivery turn,
+// checking both in-memory state and persisted SQLite entries/triggers/outbox so
+// historical drafts past the 600-entry memory window still block duplicates.
+func (sp *Super) watchDeliveryGroupRepliedLocked(q sqlQuerier, groupID string) error {
 	if groupID == "" {
 		return nil
 	}
@@ -164,8 +211,35 @@ func (sp *Super) watchDeliveryGroupRepliedLocked(q singleRowQuerier, groupID str
 			}
 		}
 	}
+	if q != nil {
+		rows, err := q.Query(`SELECT id, COALESCE(json_extract(data, '$.watch_batch_id'), '') FROM triggers
+			WHERE json_extract(data, '$.watch_delivery_group') = ?`, groupID)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id, bid string
+			if err := rows.Scan(&id, &bid); err != nil {
+				rows.Close()
+				return err
+			}
+			if id != "" {
+				memberIDs[id] = true
+			}
+			if bid != "" {
+				memberBatches[bid] = true
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+	}
 	for _, e := range sp.st.Entries {
-		if e.InboxReminder == nil {
+		if e == nil || e.Removed || e.InboxReminder == nil {
 			continue
 		}
 		if e.InboxReminder.WatchDeliveryGroup == groupID ||
@@ -175,6 +249,29 @@ func (sp *Super) watchDeliveryGroupRepliedLocked(q singleRowQuerier, groupID str
 	}
 	if q == nil {
 		return nil
+	}
+	var drafted int
+	if err := q.QueryRow(`SELECT COUNT(*) FROM entries
+		WHERE json_extract(data, '$.inbox_reminder.watch_delivery_group') = ?
+		  AND COALESCE(json_extract(data, '$.removed'), 0) = 0`, groupID).Scan(&drafted); err != nil {
+		return err
+	}
+	if drafted > 0 {
+		return errWatchBatchReplied
+	}
+	if len(memberBatches) > 0 {
+		bids := make([]any, 0, len(memberBatches))
+		for bid := range memberBatches {
+			bids = append(bids, bid)
+		}
+		if err := q.QueryRow(`SELECT COUNT(*) FROM entries
+			WHERE json_extract(data, '$.inbox_reminder.watch_batch_id') IN (?`+strings.Repeat(",?", len(bids)-1)+`)
+			  AND COALESCE(json_extract(data, '$.removed'), 0) = 0`, bids...).Scan(&drafted); err != nil {
+			return err
+		}
+		if drafted > 0 {
+			return errWatchBatchReplied
+		}
 	}
 	var sent int
 	if err := q.QueryRow(`SELECT COUNT(*) FROM ext_outbox
