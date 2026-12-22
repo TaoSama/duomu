@@ -67,7 +67,7 @@ async function installSendRecorder(page) {
     window.fetch = async (input, init) => {
       const url = new URL(typeof input === "string" ? input : input.url, location.href);
       const method = (init?.method || (typeof input === "object" && input.method) || "GET").toUpperCase();
-      if (method === "POST" && /^\/api\/(super\/say|super\/aside|panes\/[^/]+\/submit|external\/[^/]+\/send|inbox\/reply|wb\/asks)$/.test(url.pathname)) {
+      if (method === "POST" && /^\/api\/(super\/say|super\/aside|panes\/[^/]+\/submit|external\/[^/]+\/send|inbox\/reply|inbox\/channel\/github\/comment|wb\/asks)$/.test(url.pathname)) {
         let body = null;
         try { body = init?.body ? JSON.parse(init.body) : null; } catch {}
         window.__mobileSendTest.sent.push({ path: url.pathname, body, at: performance.now() });
@@ -1054,4 +1054,168 @@ test("mobile R3 P1-2: cancelled pen contact with reused pointerId does not block
   await page.waitForTimeout(100);
   assert.equal(await page.evaluate(() => window.__penProbeHits), 2);
   assert.deepEqual(errors, []);
+});
+
+test("mobile R4 P1: GitHub PR comment and dispatch drafts isolate unconfirmed IME (same-text no false block, diff-text no false clear, poll rebuild keeps guard)", { skip: !playwright }, async (t) => {
+  async function openGitHubPR(page) {
+    const ghChannel = page.locator('[data-inbox-channel="github"]:visible').first();
+    await ghChannel.waitFor();
+    await ghChannel.tap();
+    const prRow = page.locator('[data-gh-item="example/shop-api/pulls/412"]');
+    await prRow.waitFor();
+    await prRow.tap();
+    await page.locator('[data-gh-current="example/shop-api/pulls/412"] [data-gh-input]').waitFor();
+  }
+
+  async function switchGitHubMode(page, mode) {
+    // Blur first if keyboard is open so the viewport settles before tapping the mode tab.
+    await page.evaluate(() => {
+      if (document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur();
+    });
+    const tab = page.locator(`[data-gh-mode="${mode}"]`);
+    await tab.waitFor();
+    await tab.tap();
+    await page.locator(`[data-gh-mode="${mode}"][aria-selected="true"]`).waitFor();
+    const input = page.locator('[data-gh-current="example/shop-api/pulls/412"] [data-gh-input]');
+    await input.waitFor();
+    assert.equal(await input.getAttribute("data-gh-draft"), mode);
+  }
+
+  // Case A (counterexample A): confirmed dispatch "nihao" + unconfirmed IME timeout comment "nihao"
+  // -> switching back to dispatch must send "nihao" on first tap without false block.
+  {
+    const { page, errors } = await openMobile(t, "#/auto/inbox", { jumpOnBlur: true });
+    await openGitHubPR(page);
+
+    const input = page.locator('[data-gh-current="example/shop-api/pulls/412"] [data-gh-input]');
+    const sendBtn = page.locator('[data-gh-current="example/shop-api/pulls/412"] [data-gh="send"]');
+
+    // Leave confirmed "nihao" in dispatch ("发给 Duomu").
+    await switchGitHubMode(page, "collie");
+    await input.fill("nihao");
+
+    // Switch to comment, start IME composition with identical text "nihao", tap send, let IME time out (310ms).
+    await switchGitHubMode(page, "comment");
+    await input.tap();
+    await page.evaluate(() => {
+      const ta = document.querySelector('[data-gh-current="example/shop-api/pulls/412"] [data-gh-input]');
+      ta.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+      ta.value = "nihao";
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await realTouchTap(page, sendBtn);
+    await page.waitForTimeout(310);
+    assert.equal(await page.evaluate(() => window.__mobileSendTest.sent.length), 0, "timed-out unconfirmed comment must not send");
+    assert.equal(await page.locator("dialog[open]").count(), 0, "unconfirmed comment must not open confirm dialog");
+
+    // Switch back to dispatch without editing and tap send: must send immediately via /api/super/say.
+    await switchGitHubMode(page, "collie");
+    await page.waitForTimeout(50);
+    assert.equal(await input.inputValue(), "nihao");
+    await realTouchTap(page, sendBtn);
+    await page.waitForTimeout(300);
+
+    const state = await page.evaluate(() => ({
+      sent: window.__mobileSendTest.sent,
+    }));
+    assert.equal(state.sent.length, 1, `expected legitimate dispatch to send immediately, got ${JSON.stringify(state.sent)}`);
+    assert.equal(state.sent[0].path, "/api/super/say");
+    assert.match(state.sent[0].body.text, /nihao/);
+    assert.deepEqual(errors, []);
+  }
+
+  // Case B (counterexample B): confirmed dispatch "confirmed task" + unconfirmed IME timeout comment "nihao"
+  // -> sending dispatch must NOT clear comment's unconfirmed protection, and poll rebuild keeps guard until edited.
+  {
+    const { page, errors } = await openMobile(t, "#/auto/inbox", { jumpOnBlur: true });
+    await openGitHubPR(page);
+
+    const input = page.locator('[data-gh-current="example/shop-api/pulls/412"] [data-gh-input]');
+    const sendBtn = page.locator('[data-gh-current="example/shop-api/pulls/412"] [data-gh="send"]');
+
+    // Leave confirmed "confirmed task" in dispatch.
+    await switchGitHubMode(page, "collie");
+    await input.fill("confirmed task");
+
+    // Switch to comment, compose unconfirmed "nihao", tap send, wait 310ms for IME timeout.
+    await switchGitHubMode(page, "comment");
+    await input.tap();
+    await page.evaluate(() => {
+      const ta = document.querySelector('[data-gh-current="example/shop-api/pulls/412"] [data-gh-input]');
+      ta.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+      ta.value = "nihao";
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await realTouchTap(page, sendBtn);
+    await page.waitForTimeout(310);
+
+    // Retrying send in comment mode without editing stays blocked (confirm dialog must not open).
+    await realTouchTap(page, sendBtn);
+    await page.waitForTimeout(150);
+    assert.equal(await page.locator("dialog[open]").count(), 0, "unconfirmed comment retry must stay blocked");
+
+    // Switch to dispatch and send "confirmed task".
+    await switchGitHubMode(page, "collie");
+    await page.waitForTimeout(50);
+    assert.equal(await input.inputValue(), "confirmed task");
+    await realTouchTap(page, sendBtn);
+    await page.waitForTimeout(300);
+
+    let sent = await page.evaluate(() => window.__mobileSendTest.sent);
+    assert.equal(sent.length, 1, "dispatch must send confirmed task");
+    assert.equal(sent[0].path, "/api/super/say");
+    assert.match(sent[0].body.text, /confirmed task/);
+
+    // Dismiss toast if any, switch back to comment without editing "nihao".
+    await page.evaluate(() => document.querySelectorAll(".toast").forEach((el) => el.remove()));
+    await switchGitHubMode(page, "comment");
+    await page.waitForTimeout(50);
+    assert.equal(await input.inputValue(), "nihao");
+
+    // Tapping send on unconfirmed comment must STILL be blocked (no confirm dialog, no /comment POST).
+    await realTouchTap(page, sendBtn);
+    await page.waitForTimeout(310);
+    assert.equal(await page.locator("dialog[open]").count(), 0, "sending dispatch must not clear comment unconfirmed IME protection");
+
+    // Trigger a genuine GitHub sync redraw so root.innerHTML rebuilds the comment textarea while keeping "nihao".
+    const rebuilt = await page.evaluate(async () => {
+      const oldTa = document.querySelector('[data-gh-current="example/shop-api/pulls/412"] [data-gh-input]');
+      oldTa?.blur();
+      document.querySelector('[data-gh="sync"]')?.click();
+      for (let i = 0; i < 40; i++) {
+        await new Promise((r) => setTimeout(r, 25));
+        const curTa = document.querySelector('[data-gh-current="example/shop-api/pulls/412"] [data-gh-input]');
+        if (curTa && curTa !== oldTa && !oldTa.isConnected && !document.querySelector(".gh-sync")?.textContent?.includes("正在同步")) {
+          return { replaced: true, value: curTa.value, draftSlot: curTa.dataset.ghDraft || "" };
+        }
+      }
+      const curTa = document.querySelector('[data-gh-current="example/shop-api/pulls/412"] [data-gh-input]');
+      return { replaced: curTa !== oldTa && !oldTa.isConnected, value: curTa?.value || "", draftSlot: curTa?.dataset?.ghDraft || "" };
+    });
+    assert.equal(rebuilt.replaced, true, "real GitHub sync redraw must replace textarea DOM node");
+    assert.equal(rebuilt.value, "nihao");
+    assert.equal(rebuilt.draftSlot, "comment");
+    await page.evaluate(() => document.querySelectorAll(".toast").forEach((el) => el.remove()));
+    await realTouchTap(page, sendBtn);
+    await page.waitForTimeout(300);
+    assert.equal(await page.locator("dialog[open]").count(), 0, "comment unconfirmed guard must survive real DOM rebuild");
+
+    sent = await page.evaluate(() => window.__mobileSendTest.sent);
+    assert.equal(sent.length, 1, "no comment POST should occur while unconfirmed");
+
+    // Confirmed edit in comment clears its guard and opens confirm dialog -> posting sends /comment.
+    await input.tap();
+    await input.fill("你好");
+    await realTouchTap(page, sendBtn);
+    const confirmBtn = page.locator("dialog[open] button.primary").first();
+    await confirmBtn.waitFor();
+    await confirmBtn.tap();
+    await page.waitForTimeout(300);
+
+    sent = await page.evaluate(() => window.__mobileSendTest.sent);
+    assert.equal(sent.length, 2, `expected comment POST after confirmed edit, got ${JSON.stringify(sent)}`);
+    assert.equal(sent[1].path, "/api/inbox/channel/github/comment");
+    assert.equal(sent[1].body.text, "你好");
+    assert.deepEqual(errors, []);
+  }
 });

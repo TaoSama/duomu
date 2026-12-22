@@ -36,12 +36,18 @@ function createHarness() {
 
   function makeNode(tag, opts = {}) {
     const listeners = new Map();
-    const attrs = new Set(opts.attrs || []);
+    const attrs = new Map(
+      Array.isArray(opts.attrs)
+        ? opts.attrs.map((k) => (Array.isArray(k) ? k : [k, ""]))
+        : Object.entries(opts.attrs || {}),
+    );
     const matchesSet = new Set(opts.matches || []);
+    const classes = new Set(opts.classes || []);
     const node = {
       nodeType: 1,
       tagName: tag.toUpperCase(),
       id: opts.id || "",
+      name: opts.name || "",
       type: opts.type || "",
       disabled: !!opts.disabled,
       isConnected: opts.isConnected ?? true,
@@ -49,8 +55,11 @@ function createHarness() {
       parentElement: opts.parent || null,
       form: opts.form || null,
       children: opts.children || [],
+      dataset: opts.dataset ? { ...opts.dataset } : {},
+      classList: { contains: (cls) => classes.has(cls) },
       rect: opts.rect || null,
       hasAttribute: (k) => attrs.has(k),
+      getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
       getBoundingClientRect() {
         if (node.rect) return node.rect;
         return { left: 320, right: 380, top: 430 + vvOffsetTop, bottom: 490 + vvOffsetTop, width: 60, height: 60 };
@@ -726,4 +735,173 @@ test("R3 P1-2: cancelled pen contact with reused pointerId does not swallow the 
   const secondClick = h.dispatchDoc("click", h.makeEvent("click", { pointerType: "pen", pointerId: 2, detail: 1, target: otherBtn, clientX: 80, clientY: 120 }));
   assert.equal(secondClick.defaultPrevented, false, "independent pen contact reusing pointerId must not be swallowed");
   assert.equal(secondClick.immediateStopped, false);
+});
+
+test("R4 P1: GitHub PR comment and dispatch slots isolate unconfirmed IME drafts (same-text no false block, diff-text no false clear, rebuild preserves guard)", () => {
+  const h = createHarness();
+  const sent = [];
+
+  function buildGitHubEditor({ itemId, mode, value, withExplicitAttr = true }) {
+    const card = h.makeNode("div", {
+      matches: ["[data-gh-current]"],
+      dataset: { ghCurrent: itemId },
+    });
+    const activeTab = h.makeNode("button", {
+      type: "button",
+      dataset: { ghMode: mode },
+      attrs: [["data-gh-mode", mode], ["aria-selected", "true"]],
+      classes: ["conv-mode", "on"],
+    });
+    const dock = h.makeNode("div", {
+      parent: card,
+      matches: [".conv-dock"],
+    });
+    activeTab.parentElement = dock;
+    const queryActiveTab = (sel) => (sel.includes("data-gh-mode") ? activeTab : null);
+    dock.querySelector = queryActiveTab;
+    card.querySelector = queryActiveTab;
+
+    const box = h.makeNode("div", {
+      parent: dock,
+      matches: [".conv-cbox"],
+    });
+    const input = h.makeNode("textarea", {
+      value,
+      parent: box,
+      attrs: withExplicitAttr ? [["data-gh-input", ""], ["data-gh-draft", mode]] : [["data-gh-input", ""]],
+      dataset: withExplicitAttr ? { ghDraft: mode } : {},
+    });
+    box.querySelector = (sel) => (sel.includes("[data-gh-input]") ? input : null);
+    const btn = h.makeNode("button", {
+      type: "button",
+      parent: box,
+      matches: ['.conv-cbox [data-gh="send"]'],
+    });
+    btn.click = () => {
+      const ev = h.dispatchDoc("click", h.makeEvent("click", { target: btn, clientX: 330, clientY: 440 }));
+      if (!ev.defaultPrevented) sent.push({ mode, text: input.value });
+    };
+    return { card, dock, box, input, btn };
+  }
+
+  // Case A: same-text draft ("nihao") in comment (unconfirmed IME timeout) must NOT block confirmed dispatch ("nihao").
+  const commentA = buildGitHubEditor({ itemId: "example/shop-api/pulls/412", mode: "comment", value: "" });
+  h.setActive(commentA.input);
+  h.dispatchDoc("compositionstart", h.makeEvent("compositionstart", { target: commentA.input }));
+  commentA.input.value = "nihao";
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 70, target: commentA.btn, clientX: 330, clientY: 440 }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 70, target: commentA.btn, clientX: 330, clientY: 440 }));
+  h.advance(300);
+  assert.deepEqual(sent, [], "timed-out unconfirmed comment must not send");
+
+  // Switch to dispatch ("collie") with identical confirmed draft "nihao" (even without explicit data-gh-draft attr, tab role must separate).
+  commentA.input.isConnected = false;
+  commentA.btn.isConnected = false;
+  const dispatchA = buildGitHubEditor({ itemId: "example/shop-api/pulls/412", mode: "collie", value: "nihao", withExplicitAttr: false });
+  h.setActive(dispatchA.input);
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 71, target: dispatchA.btn, clientX: 330, clientY: 440 }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 71, target: dispatchA.btn, clientX: 330, clientY: 440 }));
+  assert.deepEqual(sent, [{ mode: "collie", text: "nihao" }], "legitimate dispatch with same text must not be blocked by unconfirmed comment");
+
+  // Case B: sending dispatch with different text ("confirmed task") must NOT clear comment's unconfirmed protection.
+  const dispatchB = buildGitHubEditor({ itemId: "example/shop-api/pulls/412", mode: "collie", value: "confirmed task" });
+  h.setActive(dispatchB.input);
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 72, target: dispatchB.btn, clientX: 330, clientY: 440 }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 72, target: dispatchB.btn, clientX: 330, clientY: 440 }));
+  assert.deepEqual(sent, [
+    { mode: "collie", text: "nihao" },
+    { mode: "collie", text: "confirmed task" },
+  ]);
+
+  // Switch back to comment (fresh DOM node, same unconfirmed "nihao"): must STILL be blocked across mode switch and poll rebuild.
+  dispatchB.input.isConnected = false;
+  dispatchB.btn.isConnected = false;
+  const commentRebuilt = buildGitHubEditor({ itemId: "example/shop-api/pulls/412", mode: "comment", value: "nihao" });
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 73, target: commentRebuilt.btn, clientX: 330, clientY: 440 }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 73, target: commentRebuilt.btn, clientX: 330, clientY: 440 }));
+  const nativeClick = h.dispatchDoc("click", h.makeEvent("click", { pointerType: "touch", pointerId: 73, detail: 1, target: commentRebuilt.btn, clientX: 330, clientY: 440 }));
+  assert.equal(nativeClick.defaultPrevented, true, "rebuilt comment slot must preserve unconfirmed IME guard after dispatch send");
+  assert.equal(sent.length, 2, "unconfirmed comment must remain blocked");
+
+  // Confirmed edit in comment slot clears only comment's guard and allows sending.
+  h.setActive(commentRebuilt.input);
+  commentRebuilt.input.value = "你好";
+  commentRebuilt.input.dispatchEvent(h.makeEvent("input", { target: commentRebuilt.input, isComposing: false }));
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 74, target: commentRebuilt.btn, clientX: 330, clientY: 440 }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 74, target: commentRebuilt.btn, clientX: 330, clientY: 440 }));
+  assert.deepEqual(sent, [
+    { mode: "collie", text: "nihao" },
+    { mode: "collie", text: "confirmed task" },
+    { mode: "comment", text: "你好" },
+  ]);
+});
+
+test("R4 P1: document comment card isolates drafts across modes and threads", () => {
+  const h = createHarness();
+  const sent = [];
+
+  function buildDocEditor({ docId, threadId, mode, value }) {
+    const card = h.makeNode("article", {
+      matches: ["[data-doc-card]"],
+      dataset: { docCard: docId },
+    });
+    const dock = h.makeNode("div", {
+      parent: card,
+      matches: [".conv-dock"],
+      dataset: { mode },
+    });
+    const input = h.makeNode("textarea", {
+      value,
+      parent: dock,
+      attrs: [["data-doc-input", ""], ["data-doc-draft", `${threadId}:${mode}`]],
+      dataset: { docDraft: `${threadId}:${mode}` },
+    });
+    dock.querySelector = (sel) => (sel.includes("[data-doc-input]") ? input : null);
+    const btnSel = mode === "collie" ? '.conv-dock [data-doc-action="handoff"]' : '.conv-dock [data-doc-action="review"]';
+    const btn = h.makeNode("button", {
+      type: "button",
+      parent: dock,
+      matches: [btnSel],
+    });
+    btn.click = () => {
+      const ev = h.dispatchDoc("click", h.makeEvent("click", { target: btn, clientX: 330, clientY: 440 }));
+      if (!ev.defaultPrevented) sent.push({ threadId, mode, text: input.value });
+    };
+    return { card, dock, input, btn };
+  }
+
+  // Unconfirmed IME "nihao" in thread-1 direct mode times out.
+  const ed1 = buildDocEditor({ docId: "larkx:doc_1", threadId: "t1", mode: "direct", value: "" });
+  h.setActive(ed1.input);
+  h.dispatchDoc("compositionstart", h.makeEvent("compositionstart", { target: ed1.input }));
+  ed1.input.value = "nihao";
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 80, target: ed1.btn, clientX: 330, clientY: 440 }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 80, target: ed1.btn, clientX: 330, clientY: 440 }));
+  h.advance(300);
+  assert.deepEqual(sent, []);
+
+  // Switching to collie handoff with same text "nihao" must send immediately.
+  const ed2 = buildDocEditor({ docId: "larkx:doc_1", threadId: "t1", mode: "collie", value: "nihao" });
+  h.setActive(ed2.input);
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 81, target: ed2.btn, clientX: 330, clientY: 440 }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 81, target: ed2.btn, clientX: 330, clientY: 440 }));
+  assert.deepEqual(sent, [{ threadId: "t1", mode: "collie", text: "nihao" }]);
+
+  // Switching to another thread t2 direct mode with different text sends without clearing t1 direct guard.
+  const ed3 = buildDocEditor({ docId: "larkx:doc_1", threadId: "t2", mode: "direct", value: "ok" });
+  h.setActive(ed3.input);
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 82, target: ed3.btn, clientX: 330, clientY: 440 }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 82, target: ed3.btn, clientX: 330, clientY: 440 }));
+  assert.deepEqual(sent, [
+    { threadId: "t1", mode: "collie", text: "nihao" },
+    { threadId: "t2", mode: "direct", text: "ok" },
+  ]);
+
+  // Returning to t1 direct mode with "nihao" must STILL block unconfirmed IME draft.
+  const ed1Again = buildDocEditor({ docId: "larkx:doc_1", threadId: "t1", mode: "direct", value: "nihao" });
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 83, target: ed1Again.btn, clientX: 330, clientY: 440 }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 83, target: ed1Again.btn, clientX: 330, clientY: 440 }));
+  const blockedClick = h.dispatchDoc("click", h.makeEvent("click", { pointerType: "touch", pointerId: 83, detail: 1, target: ed1Again.btn, clientX: 330, clientY: 440 }));
+  assert.equal(blockedClick.defaultPrevented, true);
+  assert.equal(sent.length, 2);
 });

@@ -108,11 +108,50 @@ duomuApp.register(function* (shared) {
 
   function inputSlot(input) {
     if (!input) return "";
-    if (input.hasAttribute?.("data-conv-draft-text")) return "conv-draft";
-    if (input.hasAttribute?.("data-conv-input")) return "conv-input";
-    if (input.hasAttribute?.("data-gh-input")) return "gh-input";
-    if (input.hasAttribute?.("data-doc-input")) return "doc-input";
-    return input.id || input.tagName || "";
+    const explicit = input.dataset?.draftSlot || "";
+    if (explicit) return explicit;
+    const suffix = input.id || input.getAttribute?.("name") || input.name || "";
+    if (input.hasAttribute?.("data-conv-draft-text")) return suffix ? `conv-draft:${suffix}` : "conv-draft";
+    if (input.hasAttribute?.("data-conv-input")) return suffix ? `conv-input:${suffix}` : "conv-input";
+    if (input.hasAttribute?.("data-gh-input")) return suffix ? `gh-input:${suffix}` : "gh-input";
+    if (input.hasAttribute?.("data-doc-input")) {
+      const base = input.classList?.contains?.("conv-draft-text") ? "doc-draft" : "doc-input";
+      return suffix ? `${base}:${suffix}` : base;
+    }
+    return suffix || input.tagName || "";
+  }
+
+  function formSlot(input, container) {
+    const form = input.form || (container?.tagName === "FORM" ? container : input.closest?.("form") || container?.closest?.("form"));
+    if (!form) return "";
+    return form.id || form.getAttribute?.("name") || form.name || form.dataset?.draftRole || form.dataset?.mode || "";
+  }
+
+  function ghDraftRole(input, container, ghCard) {
+    const explicit = input.dataset?.ghDraft || input.getAttribute?.("data-gh-draft") || input.dataset?.draftSlot;
+    if (explicit) return explicit;
+    const dock = input.closest?.(".conv-dock") || container?.closest?.(".conv-dock") || ghCard;
+    const activeTab = dock?.querySelector?.('[data-gh-mode][aria-selected="true"], [data-gh-mode].on')
+      || ghCard?.querySelector?.('[data-gh-mode][aria-selected="true"], [data-gh-mode].on');
+    if (activeTab?.dataset?.ghMode) return activeTab.dataset.ghMode;
+    const dockMode = dock?.dataset?.mode || dock?.dataset?.ghMode;
+    if (dockMode) return dockMode;
+    return formSlot(input, container) || input.id || input.getAttribute?.("name") || input.name || "default";
+  }
+
+  function docDraftRole(input, container, docCard) {
+    const explicit = input.dataset?.docDraft || input.getAttribute?.("data-doc-draft") || input.dataset?.draftSlot;
+    if (explicit) return explicit;
+    const dock = input.closest?.(".conv-dock") || container?.closest?.(".conv-dock") || docCard;
+    const activeThread = docCard?.querySelector?.('[data-doc-thread][aria-pressed="true"], [data-doc-thread].on')?.dataset?.docThread;
+    const activeNotice = docCard?.querySelector?.('[data-doc-notice][aria-pressed="true"], [data-doc-notice].on')?.dataset?.docNotice;
+    const target = activeThread ? `thread:${activeThread}` : activeNotice ? `notice:${activeNotice}` : "";
+    const mode = dock?.dataset?.mode
+      || dock?.querySelector?.('[data-doc-mode][aria-pressed="true"], [data-doc-mode].on')?.dataset?.docMode
+      || "";
+    const parts = [target, mode].filter(Boolean);
+    if (parts.length) return parts.join(":");
+    return formSlot(input, container) || input.id || input.getAttribute?.("name") || input.name || "default";
   }
 
   function logicalDraftKey(input, container) {
@@ -124,51 +163,60 @@ duomuApp.register(function* (shared) {
     }
     const ghCard = input.closest?.("[data-gh-current]") || container?.closest?.("[data-gh-current]");
     if (ghCard?.dataset?.ghCurrent) {
-      return `gh:${ghCard.dataset.ghCurrent}:${inputSlot(input)}`;
+      return `gh:${ghCard.dataset.ghCurrent}:${ghDraftRole(input, container, ghCard)}:${inputSlot(input)}`;
     }
     const docCard = input.closest?.("[data-doc-card]") || container?.closest?.("[data-doc-card]");
     if (docCard?.dataset?.docCard) {
-      return `doc:${docCard.dataset.docCard}:${inputSlot(input)}`;
+      return `doc:${docCard.dataset.docCard}:${docDraftRole(input, container, docCard)}:${inputSlot(input)}`;
     }
-    const form = input.form || (container?.tagName === "FORM" ? container : null);
-    if (form?.id) return `form:${form.id}:${inputSlot(input)}`;
     const aside = input.closest?.("dialog.aside-sheet") || container?.closest?.("dialog.aside-sheet");
     if (aside) return `aside:${aside.dataset?.owner || ""}:${inputSlot(input)}`;
+    const form = input.form || (container?.tagName === "FORM" ? container : null);
+    if (form) {
+      const formId = form.id || form.getAttribute?.("name") || form.name || form.closest?.("dialog[id]")?.id || "";
+      if (formId) return `form:${formId}:${inputSlot(input)}`;
+    }
     const inboxDetail = input.closest?.("#inbox-detail") || container?.closest?.("#inbox-detail");
     if (inboxDetail) return `inbox:${shared?.inboxCur || ""}:${shared?.inboxTopicContext || ""}:${inputSlot(input)}`;
     return "";
   }
 
-  function markUnconfirmed(input, container) {
+  function markUnconfirmed(input, container, forcedKey = "") {
     if (!input) return;
     const val = input.value || "";
+    const key = forcedKey || logicalDraftKey(input, container);
     if (!val) {
-      clearUnconfirmed(input, container);
+      clearUnconfirmed(input, container, key);
+      return;
+    }
+    if (key) {
+      unconfirmedDrafts.set(key, val);
+      unconfirmedInputs.delete(input);
       return;
     }
     unconfirmedInputs.set(input, val);
-    const key = logicalDraftKey(input, container);
-    if (key) unconfirmedDrafts.set(key, val);
   }
 
-  function clearUnconfirmed(input, container) {
+  function clearUnconfirmed(input, container, forcedKey = "") {
     if (!input) return;
     unconfirmedInputs.delete(input);
-    const key = logicalDraftKey(input, container);
+    const key = forcedKey || logicalDraftKey(input, container);
     if (key) unconfirmedDrafts.delete(key);
   }
 
   function isUnconfirmedInput(input, container) {
     if (!input) return false;
     const curVal = input.value || "";
-    if (unconfirmedInputs.has(input)) {
-      if (curVal && curVal === unconfirmedInputs.get(input)) return true;
-      unconfirmedInputs.delete(input);
-    }
     const key = logicalDraftKey(input, container);
-    if (!key || !unconfirmedDrafts.has(key)) return false;
-    if (curVal && curVal === unconfirmedDrafts.get(key)) return true;
-    unconfirmedDrafts.delete(key);
+    if (key) {
+      if (!unconfirmedDrafts.has(key)) return false;
+      if (curVal && curVal === unconfirmedDrafts.get(key)) return true;
+      unconfirmedDrafts.delete(key);
+      return false;
+    }
+    if (!unconfirmedInputs.has(input)) return false;
+    if (curVal && curVal === unconfirmedInputs.get(input)) return true;
+    unconfirmedInputs.delete(input);
     return false;
   }
 
@@ -400,7 +448,7 @@ duomuApp.register(function* (shared) {
       done = true;
       cleanup();
       composingInputs.delete(tap.input);
-      markUnconfirmed(tap.input, tap.container);
+      markUnconfirmed(tap.input, tap.container, draftKey);
     };
 
     const onCompositionEnd = () => {
@@ -414,7 +462,7 @@ duomuApp.register(function* (shared) {
         done = true;
         cleanup();
         composingInputs.delete(tap.input);
-        clearUnconfirmed(tap.input, tap.container);
+        clearUnconfirmed(tap.input, tap.container, draftKey);
         if (!tap.btn.isConnected) return;
         if (!sawInput && tap.input.value !== valueBefore) {
           tap.input.dispatchEvent(new Event("input", { bubbles: true }));
