@@ -893,6 +893,11 @@ dialog.sc-sheet::backdrop {
 }
 
 /* Tables */
+.sc-table-bands {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
 .sc-table-wrap {
   border: var(--bw) solid var(--line);
   border-radius: calc(9px * var(--round));
@@ -905,11 +910,16 @@ dialog.sc-sheet::backdrop {
   font-size: var(--fs-meta);
 }
 .sc-table th, .sc-table td {
+  box-sizing: border-box;
+  min-width: 0;
   padding: 6px 9px;
   text-align: left;
   border-bottom: var(--bw) solid var(--line);
   vertical-align: top;
   overflow-wrap: anywhere;
+}
+.sc-table-bands .sc-table th, .sc-table-bands .sc-table td {
+  padding: 6px 6px;
 }
 .sc-table thead th {
   background: var(--bg-2);

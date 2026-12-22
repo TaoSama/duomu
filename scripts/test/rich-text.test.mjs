@@ -454,6 +454,98 @@ test("renderDiagramSVG aborts while awaiting slow scripts without creating an of
   assert.equal(listeners.size, baseListeners, "aborted render must not leak message listeners");
 });
 
+test("R2 P1 #1: renderDiagramSVG disposes offscreen iframe on empty/failed SVG reply and recovers for next render", async () => {
+  const activeFrames = new Set();
+  const messageListeners = new Set();
+  const body = {
+    append(el) {
+      el.isConnected = true;
+      activeFrames.add(el);
+      queueMicrotask(() => el._listeners?.load?.());
+    },
+  };
+  let nextReplySvg = "";
+  const ctx = {
+    window: null,
+    globalThis: null,
+    URL,
+    AbortController,
+    AbortSignal,
+    Error,
+    Promise,
+    Set,
+    Map,
+    WeakMap,
+    WeakSet,
+    setTimeout,
+    clearTimeout,
+    console,
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    HTMLElement: function HTMLElement() {},
+    duomuMarkdown: { esc: (s) => String(s) },
+    duomuIcons: { svg: () => "" },
+    matchMedia: () => ({ matches: false }),
+    getComputedStyle: () => ({ getPropertyValue: () => "" }),
+    IntersectionObserver: class { observe() {} unobserve() {} },
+    ResizeObserver: class { observe() {} unobserve() {} },
+    MutationObserver: class { observe() {} },
+    fetch: async () => ({ ok: true, text: async () => "/* mermaid */" }),
+    addEventListener(type, fn) { if (type === "message") messageListeners.add(fn); },
+    removeEventListener(type, fn) { if (type === "message") messageListeners.delete(fn); },
+    document: {
+      currentScript: { src: "https://duomu.test/rich-text.js" },
+      documentElement: { dataset: { theme: "light" } },
+      body,
+      createElement(tag) {
+        const el = {
+          tagName: tag.toUpperCase(),
+          style: {},
+          isConnected: false,
+          attributes: {},
+          setAttribute(k, v) { this.attributes[k] = v; },
+          addEventListener(type, fn) { this._listeners ||= {}; this._listeners[type] = fn; },
+          removeEventListener(type) { if (this._listeners) delete this._listeners[type]; },
+          remove() { this.isConnected = false; activeFrames.delete(this); },
+          contentWindow: null,
+        };
+        el.contentWindow = {
+          postMessage(msg) {
+            if (msg?.type === "duomu-diagram-render-export") {
+              queueMicrotask(() => {
+                for (const fn of Array.from(messageListeners)) {
+                  fn({ source: el.contentWindow, origin: "null", data: { type: "duomu-diagram-svg", id: msg.id, svg: nextReplySvg } });
+                }
+              });
+            }
+          },
+        };
+        return el;
+      },
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+  };
+  ctx.HTMLElement.prototype = {};
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(read("web/rich-text.js"), ctx);
+  const baseListeners = messageListeners.size;
+
+  // First render fails with empty SVG (invalid Mermaid syntax)
+  nextReplySvg = "";
+  await assert.rejects(ctx.duomuRichText.renderDiagramSVG("flowchart LR\n  A --> -->"), /无法渲染图表/);
+  assert.equal(activeFrames.size, 0, "failed Mermaid render must immediately dispose its offscreen iframe");
+  assert.equal(messageListeners.size, baseListeners, "failed Mermaid render must not leak message listeners");
+
+  // Subsequent valid Mermaid render still succeeds cleanly
+  nextReplySvg = '<svg viewBox="0 0 100 40"></svg>';
+  const svg = await ctx.duomuRichText.renderDiagramSVG("flowchart LR\n  A-->B");
+  assert.equal(svg, '<svg viewBox="0 0 100 40"></svg>');
+  ctx.duomuRichText.disposeDiagramRenderer();
+  assert.equal(activeFrames.size, 0);
+});
+
 // A container reaches the fixture via its host bridge. Keep the browser URL
 // on localhost so its secure-context service worker works over HTTP.
 const endpoint = process.env.COLLIE_TEST_CDP;
