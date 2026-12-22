@@ -168,35 +168,34 @@ duomuApp.register(function* (shared) {
   const ICON_SHARE_CARD = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>`;
   const copyAct = (id) => {
     const label = globalThis.DuomuI18n?.t("common.copy") ?? "复制";
-    return `<button type="button" data-copy="${(0, shared.esc)(id)}" title="${(0, shared.esc)(label)}" aria-label="${(0, shared.esc)(label)}">${ICON_COPY}</button>`;
+    return `<button type="button" data-copy="${(0, shared.esc)(id)}" data-tip="${(0, shared.esc)(label)}" aria-label="${(0, shared.esc)(label)}">${ICON_COPY}</button>`;
   };
   const pinActBtn = (id, pinned) => {
     const label = pinned ? (globalThis.DuomuI18n?.t("msg.unpin") ?? "取消钉住") : (globalThis.DuomuI18n?.t("msg.pin") ?? "钉住");
-    return `<button type="button" class="pin-btn${pinned ? " on" : ""}" data-pin="${(0, shared.esc)(id)}" aria-pressed="${pinned}" title="${label}" aria-label="${label}">${shared.ICON_PIN}</button>`;
+    return `<button type="button" class="pin-btn${pinned ? " on" : ""}" data-pin="${(0, shared.esc)(id)}" aria-pressed="${pinned}" data-tip="${(0, shared.esc)(label)}" aria-label="${(0, shared.esc)(label)}">${shared.ICON_PIN}</button>`;
   };
   const replyAct = (e) => {
     const label = globalThis.DuomuI18n?.t("msg.quoteReply") ?? "引用回复";
-    return `<button type="button" class="re-btn" data-re="${(0, shared.esc)(e.id)}" title="${label}" aria-label="${label}">${ICON_QUOTE}</button>`;
+    return `<button type="button" class="re-btn" data-re="${(0, shared.esc)(e.id)}" data-tip="${(0, shared.esc)(label)}" aria-label="${(0, shared.esc)(label)}">${ICON_QUOTE}</button>`;
   };
   const quoteToMainAct = (id, done = false) => {
     const label = globalThis.DuomuI18n?.t("msg.quoteToMain") ?? "引用到主会话";
-    const sub = globalThis.DuomuI18n?.t("msg.quoteToMainSub") ?? "在 Duomu 输入框里附上这段";
     const icon = done ? shared.ico("check") : ICON_QUOTE;
     const badge = done ? "" : `<span class="re-dest" aria-hidden="true">${shared.ico("arrow-up-right")}</span>`;
-    const tip = `<span class="nav-badge-tip re-dest-tip" role="tooltip"><span class="nav-badge-tip-hover"><strong>${(0, shared.esc)(label)}</strong><span class="tip-sub">${(0, shared.esc)(sub)}</span></span></span>`;
-    return `<button type="button" class="re-btn re-to-main${done ? " done" : ""}" data-quote-main="${(0, shared.esc)(id)}" aria-label="${(0, shared.esc)(label)}">${icon}${badge}<span class="re-dest-label">${(0, shared.esc)(label)}</span>${tip}</button>`;
+    const tipAttr = done ? "" : ` data-tip="${(0, shared.esc)(label)}"`;
+    return `<button type="button" class="re-btn re-to-main${done ? " done" : ""}" data-quote-main="${(0, shared.esc)(id)}"${tipAttr} aria-label="${(0, shared.esc)(label)}">${icon}${badge}<span class="re-dest-label">${(0, shared.esc)(label)}</span></button>`;
   };
   const shareCardAct = (e) => {
     const label = globalThis.DuomuI18n?.t("shareCard.btnTitle", null, "生成分享图");
-    return `<button type="button" class="share-card-btn" data-share-card="${(0, shared.esc)(e.id)}" data-i18n-title="shareCard.btnTitle" data-i18n-aria="shareCard.btnTitle" title="${(0, shared.esc)(label)}" aria-label="${(0, shared.esc)(label)}">${ICON_SHARE_CARD}</button>`;
+    return `<button type="button" class="share-card-btn" data-share-card="${(0, shared.esc)(e.id)}" data-i18n-tip="shareCard.btnTitle" data-i18n-aria="shareCard.btnTitle" data-tip="${(0, shared.esc)(label)}" aria-label="${(0, shared.esc)(label)}">${ICON_SHARE_CARD}</button>`;
   };
   const feedbackAct = (e) => {
     const label = globalThis.DuomuI18n?.t("feedback.title") ?? "反馈问题";
-    return `<button type="button" class="feedback-btn" data-feedback-entry="${(0, shared.esc)(e.id)}" title="${(0, shared.esc)(label)}" aria-label="${(0, shared.esc)(label)}">${shared.ico("message-square-warning")}</button>`;
+    return `<button type="button" class="feedback-btn" data-feedback-entry="${(0, shared.esc)(e.id)}" data-tip="${(0, shared.esc)(label)}" aria-label="${(0, shared.esc)(label)}">${shared.ico("message-square-warning")}</button>`;
   };
   const promptMessageActs = (text) => text?.trim() && window.duomuPromptButtons
     ? window.duomuPromptButtons.buttons(window.duomuPromptButtons.messageActions(text), "message") : "";
-  const msgActs = (e, at, pinned = false) => (e.id ? `<div class="msg-acts">
+  const msgActs = (e, at, pinned = false) => (e.id ? `<div class="msg-acts" title="">
       ${copyAct(e.id)}
       ${replyAct(e)}
       ${pinActBtn(e.id, pinned)}
@@ -209,12 +208,12 @@ duomuApp.register(function* (shared) {
   const sideMsgActs = (id, { user = false, at = 0, done = false, text = "" } = {}) => {
     if (!id) return "";
     const time = at ? `<span class="t">${(0, shared.esc)((0, shared.sepTime)(at))}</span>` : "";
-    if (user) return `<div class="msg-acts">${time}${copyAct(id)}${quoteToMainAct(id, done)}</div>`;
+    if (user) return `<div class="msg-acts" title="">${time}${copyAct(id)}${quoteToMainAct(id, done)}</div>`;
     const ref = { id };
-    return `<div class="msg-acts">${copyAct(id)}${quoteToMainAct(id, done)}${shareCardAct(ref)}${feedbackAct(ref)}${promptMessageActs(text)}${time}</div>`;
+    return `<div class="msg-acts" title="">${copyAct(id)}${quoteToMainAct(id, done)}${shareCardAct(ref)}${feedbackAct(ref)}${promptMessageActs(text)}${time}</div>`;
   };
   // Under your own message, at its right edge.
-  const mineActs = (e, at, pinned = false, selectable = false) => (e.id ? `<div class="msg-acts">${at ? `<span class="t">${(0, shared.esc)((0, shared.sepTime)(at))}</span>` : ""}
+  const mineActs = (e, at, pinned = false, selectable = false) => (e.id ? `<div class="msg-acts" title="">${at ? `<span class="t">${(0, shared.esc)((0, shared.sepTime)(at))}</span>` : ""}
       ${copyAct(e.id)}
       ${selectable ? replyAct(e) : ""}${pinActBtn(e.id, pinned)}${typeof shared.bookmarkActBtn === "function" ? shared.bookmarkActBtn(e.id) : ""}</div>` : "");
   // What a message answers, as a quiet line above it; attr makes it a link.

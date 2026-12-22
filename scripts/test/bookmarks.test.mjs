@@ -214,13 +214,14 @@ test("bookmarks keep the mobile short label and scope 44px to touch breakpoints"
 
 test("bookmark reload toggles both copies of a message action", async () => {
   const makeButton = () => {
-    const attrs = new Map();
+    const attrs = new Map([["aria-label", "存为书签"]]);
     return {
       attrs,
-      title: "存为书签",
-      dataset: { bmEntry: "e1", bmSaved: "false" },
+      dataset: { bmEntry: "e1", bmSaved: "false", tip: "存为书签" },
       classList: { toggle: (name, on) => attrs.set(name, on) },
+      getAttribute: (name) => attrs.get(name) ?? null,
       setAttribute: (name, value) => attrs.set(name, value),
+      removeAttribute: (name) => attrs.delete(name),
     };
   };
   const main = makeButton(), topic = makeButton();
@@ -252,7 +253,9 @@ test("bookmark reload toggles both copies of a message action", async () => {
   for (const button of [main, topic]) {
     assert.equal(button.attrs.get("aria-pressed"), "true");
     assert.equal(button.attrs.get("on"), true);
-    assert.equal(button.title, "已存书签");
+    assert.equal(button.dataset.tip, "已存书签");
+    assert.equal(button.attrs.get("aria-label"), "已存书签");
+    assert.equal(button.title, undefined);
     assert.equal(button.innerHTML, "bookmark-check");
   }
   items = [];
@@ -260,7 +263,9 @@ test("bookmark reload toggles both copies of a message action", async () => {
   for (const button of [main, topic]) {
     assert.equal(button.attrs.get("aria-pressed"), "false");
     assert.equal(button.attrs.get("on"), false);
-    assert.equal(button.title, "存为书签");
+    assert.equal(button.dataset.tip, "存为书签");
+    assert.equal(button.attrs.get("aria-label"), "存为书签");
+    assert.equal(button.title, undefined);
     assert.equal(button.innerHTML, "bookmark");
   }
 });

@@ -1,0 +1,339 @@
+import assert from "node:assert/strict";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { demoDir, installDemoRoute } from "./activity-log-browser-harness.mjs";
+
+const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
+const evidence = process.env.DUOMU_ICON_TOOLTIP_EVIDENCE;
+let browser;
+
+before(async () => {
+  if (!playwright) return;
+  browser = await createRequire(import.meta.url)(playwright).chromium.launch();
+});
+after(async () => { await browser?.close(); });
+
+async function installFixture(context) {
+  await installDemoRoute(context);
+  const demo = await readFile(join(demoDir, "demo.js"), "utf8");
+  await context.route("http://collie-test.local/img/hero-dark.webp", async (route) => {
+    const bytes = await readFile(join(demoDir, "icon.svg"));
+    await route.fulfill({ contentType: "image/svg+xml", body: bytes });
+  });
+  await context.route("http://collie-test.local/demo.js", (route) => route.fulfill({
+    contentType: "application/javascript",
+    body: demo + `
+;(() => {
+  const at = new Date().toISOString();
+  const entries = [
+    { id: "e1", at, role: "user", text: "帮我拆一下这个发布方案，并给一段验证脚本。" },
+    { id: "e2", at, role: "collie", text: "已完成方案梳理，请看下面两步与验证命令：\\n\\n\`\`\`sh\\ngit status --short && echo ok\\n\`\`\`\\n\\n<!-- duomu:plan.ready -->" },
+  ];
+  const patch = (snapshot) => ({
+    ...snapshot,
+    entries,
+    pinned: [],
+    earlier: false,
+    prompt_buttons: true,
+  });
+  const fetchDemo = window.fetch.bind(window);
+  window.fetch = async (input, init) => {
+    const res = await fetchDemo(input, init);
+    return new URL(input, location.href).pathname === "/api/super"
+      ? Response.json(patch(await res.json())) : res;
+  };
+  const emit = EventSource.prototype.emit;
+  EventSource.prototype.emit = function (type, data) {
+    return emit.call(this, type, type === "super" ? patch(data) : data);
+  };
+})();
+`,
+  }));
+}
+
+async function openPage(t, { width = 1440, height = 900, theme = "light", lang = "zh", mobile = false, hash = "#/collie" } = {}) {
+  const context = await browser.newContext({
+    viewport: { width, height },
+    deviceScaleFactor: 2,
+    isMobile: mobile,
+    hasTouch: mobile,
+    locale: lang === "en" ? "en-US" : "zh-CN",
+    serviceWorkers: "block",
+  });
+  t.after(() => context.close());
+  await installFixture(context);
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  const errors = [];
+  page.on("pageerror", (err) => errors.push(err.message));
+  page.on("console", (msg) => { if (msg.type() === "error") errors.push(msg.text()); });
+  await page.addInitScript(({ theme, lang }) => {
+    localStorage.setItem("duomu.theme", JSON.stringify(theme));
+    localStorage.setItem("duomu.lang", JSON.stringify(lang));
+  }, { theme, lang });
+  await page.goto("http://collie-test.local/" + hash);
+  await page.evaluate(() => document.fonts.ready);
+  return { page, errors };
+}
+
+async function inspectTip(page) {
+  return page.evaluate(() => {
+    const el = document.getElementById("icon-hover-tip");
+    if (!el || el.hidden) return { visible: false };
+    const r = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    return {
+      visible: cs.display !== "none" && r.width > 0 && r.height > 0,
+      text: el.textContent.trim(),
+      lines: el.querySelectorAll("*").length,
+      hasSub: !!el.querySelector(".tip-sub"),
+      pointerEvents: cs.pointerEvents,
+      left: r.left,
+      right: r.right,
+      top: r.top,
+      bottom: r.bottom,
+      width: r.width,
+      height: r.height,
+      vw: document.documentElement.clientWidth,
+      vh: document.documentElement.clientHeight,
+      overflowX: document.documentElement.scrollWidth - innerWidth,
+    };
+  });
+}
+
+async function assertTipInsideViewport(tip, expectedText) {
+  assert.equal(tip.visible, true, JSON.stringify(tip));
+  assert.equal(tip.text, expectedText);
+  assert.equal(tip.hasSub, false);
+  assert.equal(tip.pointerEvents, "none");
+  assert.ok(tip.height <= 36, `expected single-line tooltip height <= 36px, got ${tip.height}`);
+  assert.ok(tip.left >= 7 && tip.right <= tip.vw - 7, `horizontal clip: ${JSON.stringify(tip)}`);
+  assert.ok(tip.top >= 7 && tip.bottom <= tip.vh - 7, `vertical clip: ${JSON.stringify(tip)}`);
+  assert.equal(tip.overflowX, 0);
+}
+
+async function capture(page, name) {
+  if (!evidence) return;
+  await mkdir(evidence, { recursive: true });
+  await page.screenshot({
+    path: join(evidence, name + ".png"),
+    animations: "disabled",
+    style: ".demo-badge { visibility: hidden }",
+  });
+}
+
+for (const cfg of [
+  { name: "desktop-1440-light", width: 1440, theme: "light" },
+  { name: "desktop-1440-dark", width: 1440, theme: "dark" },
+  { name: "compact-960-light", width: 960, theme: "light" },
+  { name: "compact-960-dark", width: 960, theme: "dark" },
+]) {
+  test(`icon hover tooltips: ${cfg.name}`, { skip: !playwright }, async (t) => {
+    const { page, errors } = await openPage(t, cfg);
+    const asst = page.locator('#super-thread .msg[data-id="e2"]');
+    await asst.waitFor();
+
+    // 1. Verify zero native title on all pure-icon buttons + ancestor title suppression on containers.
+    const audit = await page.evaluate(() => {
+      const btns = [...document.querySelectorAll(".msg-acts button, [data-prompt-button]")];
+      const withNativeTitle = btns.filter((b) => b.hasAttribute("title")).map((b) => b.outerHTML);
+      const missingAria = btns.filter((b) => !b.getAttribute("aria-label")).map((b) => b.outerHTML);
+      const ancestorTitleLeak = btns.filter((b) => {
+        let cur = b;
+        while (cur && cur !== document.body) {
+          if (cur.hasAttribute("title")) return cur.getAttribute("title") !== "";
+          cur = cur.parentElement;
+        }
+        return false;
+      }).map((b) => b.outerHTML);
+      return { count: btns.length, withNativeTitle, missingAria, ancestorTitleLeak };
+    });
+    assert.ok(audit.count >= 14, JSON.stringify(audit));
+    assert.deepEqual(audit.withNativeTitle, []);
+    assert.deepEqual(audit.missingAria, []);
+    assert.deepEqual(audit.ancestorTitleLeak, []);
+
+    // 2. Composer top-left edge icon ("拆方案"): single-line tooltip, no left clipping.
+    const planBtn = page.locator('#super-composer .prompt-buttons-dock [data-prompt-button="plan"]');
+    await planBtn.hover();
+    await assertTipInsideViewport(await inspectTip(page), "拆方案");
+    if (cfg.name === "desktop-1440-light" || cfg.name === "compact-960-dark") {
+      await capture(page, `${cfg.name}-dock-edge`);
+    }
+
+    // 3. Message action bar: hover left actions & right prompt buttons, including rightmost edge button.
+    await asst.hover();
+    const acts = asst.locator(".msg-acts");
+    for (const [sel, expected] of [
+      ["[data-copy]", "复制"],
+      ["[data-re]", "引用回复"],
+      ["[data-pin]", "钉住"],
+      ["[data-bm-entry]", "存为书签"],
+      ["[data-share-card]", "生成分享图"],
+      ["[data-feedback-entry]", "反馈问题"],
+      ['[data-prompt-button="plain"]', "大白话重讲"],
+      ['[data-prompt-button="translate"]', "翻译"],
+      ['[data-prompt-button="compare"]', "对比方案"],
+      ['[data-prompt-button="review"]', "挑刺复核"],
+      ['[data-prompt-button="start"]', "按此开工"],
+    ]) {
+      await acts.locator(sel).hover();
+      await assertTipInsideViewport(await inspectTip(page), expected);
+    }
+    await capture(page, `${cfg.name}-msg-acts`);
+
+    // 4. Pin state toggle: click hides tooltip immediately, re-hover shows "取消钉住".
+    const pinBtn = acts.locator("[data-pin]");
+    await pinBtn.hover();
+    await assertTipInsideViewport(await inspectTip(page), "钉住");
+    await pinBtn.click();
+    assert.equal((await inspectTip(page)).visible, false, "tooltip must hide immediately after click");
+    await page.mouse.move(10, 10);
+    await asst.hover();
+    await asst.locator(".msg-acts [data-pin]").hover();
+    await assertTipInsideViewport(await inspectTip(page), "取消钉住");
+    if (cfg.name === "desktop-1440-light" || cfg.name === "desktop-1440-dark") {
+      await capture(page, `${cfg.name}-pin-toggled`);
+    }
+
+    // 5. Bookmark state toggle: click saves bookmark -> tooltip updates to "已存书签".
+    const bmBtn = asst.locator(".msg-acts [data-bm-entry]");
+    await bmBtn.hover();
+    await assertTipInsideViewport(await inspectTip(page), "存为书签");
+    await bmBtn.click();
+    assert.equal((await inspectTip(page)).visible, false, "tooltip must hide immediately after bookmark click");
+    await page.waitForFunction(() => document.querySelector('#super-thread .msg[data-id="e2"] .bm-btn')?.dataset.bmSaved === "true");
+    await page.mouse.move(10, 10);
+    await asst.hover();
+    await bmBtn.hover();
+    await assertTipInsideViewport(await inspectTip(page), "已存书签");
+    if (cfg.name === "desktop-1440-light" || cfg.name === "desktop-1440-dark") {
+      await capture(page, `${cfg.name}-bookmark-toggled`);
+    }
+
+    // 6. Code block shortcut button ("查代码与命令风险").
+    const codeBtn = asst.locator('.md-code [data-prompt-button="code"]');
+    await codeBtn.hover();
+    await assertTipInsideViewport(await inspectTip(page), "查代码与命令风险");
+    if (cfg.name === "desktop-1440-light") {
+      await capture(page, `${cfg.name}-code-block`);
+    }
+
+    // 7. Selection floating bar ("解释这段" / "只改这一段").
+    await asst.locator("p").first().evaluate((p) => {
+      const range = document.createRange();
+      range.selectNodeContents(p);
+      const sel = getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    const qbar = page.locator(".chat-quote-bar:not([hidden])");
+    await qbar.waitFor();
+    for (const [id, expected] of [["explain", "解释这段"], ["edit", "只改这一段"]]) {
+      await qbar.locator(`[data-prompt-button="${id}"]`).hover();
+      await assertTipInsideViewport(await inspectTip(page), expected);
+    }
+    if (cfg.name === "desktop-1440-light" || cfg.name === "compact-960-dark") {
+      await capture(page, `${cfg.name}-selection-bar`);
+    }
+    await page.mouse.click(20, 20);
+    assert.equal((await inspectTip(page)).visible, false);
+
+    // 8. Side session (.re-to-main single-line unified tooltip + no .re-dest-tip).
+    await page.evaluate(() => { location.hash = "#/x/x1"; });
+    const sideRow = page.locator("#x-thread .ext-msg-wrap").first();
+    await sideRow.waitFor();
+    await sideRow.hover();
+    const reToMain = sideRow.locator(".re-to-main");
+    assert.equal(await reToMain.locator(".re-dest-tip").count(), 0);
+    await reToMain.hover();
+    await assertTipInsideViewport(await inspectTip(page), "引用到主会话");
+    if (cfg.name === "desktop-1440-light") {
+      await capture(page, `${cfg.name}-side-session`);
+    }
+
+    // 9. Inbox Feishu direct-reply dock ("拟回复草稿") + GitHub dock ("提炼结论待办" / "梳理 PR 阻塞").
+    await page.evaluate(() => { location.hash = "#/auto/inbox"; });
+    await page.locator('[data-inbox-channel="larkx"]:visible').first().click();
+    await page.locator(".inbox-row:visible").first().click();
+    const replyBtn = page.locator('.conv-card [data-prompt-button="reply"]');
+    await replyBtn.waitFor();
+    await replyBtn.hover();
+    await assertTipInsideViewport(await inspectTip(page), "拟回复草稿");
+
+    const backBtn = page.locator(".conv-back:visible");
+    if (await backBtn.count()) await backBtn.first().click();
+    await page.locator('[data-inbox-channel="github"]:visible').first().click();
+    await page.locator('[data-gh-item="example/shop-api/pulls/412"]').click();
+    await page.locator('[data-gh-mode="collie"]').click();
+    for (const [id, expected] of [["tasks", "提炼结论待办"], ["pr", "梳理 PR 阻塞"]]) {
+      await page.locator(`.gh-card [data-prompt-button="${id}"]`).hover();
+      await assertTipInsideViewport(await inspectTip(page), expected);
+    }
+    if (cfg.name === "desktop-1440-light" || cfg.name === "desktop-1440-dark") {
+      await capture(page, `${cfg.name}-github-dock`);
+    }
+
+    // 10. Keyboard focus shows tooltip and Escape / blur dismisses it immediately.
+    await page.mouse.move(10, 10);
+    assert.equal((await inspectTip(page)).visible, false);
+    const prBtn = page.locator('.gh-card [data-prompt-button="pr"]');
+    await prBtn.evaluate((el) => el.focus());
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    await assertTipInsideViewport(await inspectTip(page), "梳理 PR 阻塞");
+    await page.keyboard.press("Escape");
+    assert.equal((await inspectTip(page)).visible, false);
+
+    assert.deepEqual(errors, []);
+  });
+}
+
+test("icon hover tooltips: English locale labels and zero native title", { skip: !playwright }, async (t) => {
+  const { page, errors } = await openPage(t, { width: 1440, theme: "light", lang: "en" });
+  const asst = page.locator('#super-thread .msg[data-id="e2"]');
+  await asst.waitFor();
+  await asst.hover();
+  const acts = asst.locator(".msg-acts");
+  for (const [sel, expected] of [
+    ["[data-copy]", "Copy"],
+    ["[data-re]", "Quote reply"],
+    ["[data-pin]", "Pin"],
+    ["[data-bm-entry]", "Bookmark"],
+    ["[data-share-card]", "Export image"],
+    ["[data-feedback-entry]", "Report a problem"],
+    ['[data-prompt-button="plain"]', "Explain in plain language"],
+    ['[data-prompt-button="start"]', "Start from this plan"],
+  ]) {
+    await acts.locator(sel).hover();
+    await assertTipInsideViewport(await inspectTip(page), expected);
+  }
+  await page.locator('#super-composer .prompt-buttons-dock [data-prompt-button="plan"]').hover();
+  await assertTipInsideViewport(await inspectTip(page), "Break down a plan");
+  assert.deepEqual(errors, []);
+});
+
+for (const cfg of [
+  { name: "mobile-390-light", width: 390, height: 844, theme: "light", mobile: true },
+  { name: "mobile-390-dark", width: 390, height: 844, theme: "dark", mobile: true },
+]) {
+  test(`icon hover tooltips stay hidden on touch: ${cfg.name}`, { skip: !playwright }, async (t) => {
+    const { page, errors } = await openPage(t, cfg);
+    const asst = page.locator('#super-thread .msg[data-id="e2"]');
+    await asst.waitFor();
+    await asst.locator("p").first().tap();
+    const acts = asst.locator(".msg-acts");
+    await acts.waitFor();
+    await acts.locator("[data-pin]").tap();
+    assert.equal((await inspectTip(page)).visible, false);
+    await page.locator('#super-composer .prompt-buttons-dock [data-prompt-button="summary"]').tap();
+    assert.equal((await inspectTip(page)).visible, false);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    assert.equal(overflow, 0);
+    await capture(page, cfg.name);
+    assert.deepEqual(errors, []);
+  });
+}

@@ -141,7 +141,7 @@ duomuApp.register(function* (shared) {
     if (!entryId) return "";
     const saved = bookmarksForEntry(entryId).length > 0;
     const label = saved ? L("saved", null, "已存书签") : L("save", null, "存为书签");
-    return `<button type="button" class="bm-btn${saved ? " on" : ""}" data-bm-entry="${esc(entryId)}" data-bm-saved="${saved}" aria-pressed="${saved}" title="${esc(label)}" aria-label="${esc(label)}">${ico(saved ? "bookmark-check" : "bookmark")}</button>`;
+    return `<button type="button" class="bm-btn${saved ? " on" : ""}" data-bm-entry="${esc(entryId)}" data-bm-saved="${saved}" aria-pressed="${saved}" data-tip="${esc(label)}" aria-label="${esc(label)}">${ico(saved ? "bookmark-check" : "bookmark")}</button>`;
   }
 
   function syncMsgBookmarkButtons() {
@@ -151,12 +151,13 @@ duomuApp.register(function* (shared) {
       const saved = bookmarksForEntry(entryId).length > 0;
       const savedStr = String(saved);
       const label = saved ? L("saved", null, "已存书签") : L("save", null, "存为书签");
-      if (btn.dataset.bmSaved !== savedStr || btn.title !== label) {
+      if (btn.dataset.bmSaved !== savedStr || btn.dataset.tip !== label || btn.getAttribute?.("aria-label") !== label) {
         btn.dataset.bmSaved = savedStr;
         btn.classList.toggle("on", saved);
         btn.setAttribute("aria-pressed", savedStr);
-        btn.title = label;
+        btn.dataset.tip = label;
         btn.setAttribute("aria-label", label);
+        btn.removeAttribute?.("title");
         btn.innerHTML = ico(saved ? "bookmark-check" : "bookmark");
       }
     }

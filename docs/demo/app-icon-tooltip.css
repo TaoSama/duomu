@@ -1,0 +1,31 @@
+/* Unified single-line hover tooltip for pure-icon action buttons.
+   Reuses .nav-badge-tip visual tokens from app-layout.css. */
+.nav-badge-tip.icon-hover-tip {
+  position: fixed;
+  left: 0;
+  top: 0;
+  right: auto;
+  bottom: auto;
+  z-index: 80;
+  padding: 5px 9px;
+  max-width: min(260px, calc(100vw - 16px));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  user-select: none;
+}
+.nav-badge-tip.icon-hover-tip[hidden] {
+  display: none;
+}
+.nav-badge-tip.icon-hover-tip strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (hover: none) and (pointer: coarse) {
+  .nav-badge-tip.icon-hover-tip {
+    display: none !important;
+  }
+}

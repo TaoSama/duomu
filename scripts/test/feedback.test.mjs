@@ -74,11 +74,13 @@ test("side-session action rows reuse copy, quote-to-main, share, feedback and ti
     app.slice(start, end) + '\n({ assistantHTML: sideMsgActs("nm:7", { user: false, at: 1765809480000, done: false }), userHTML: sideMsgActs("nm:6", { user: true, at: 1765809480000, done: true }) })',
     context,
   );
-  const assistantMarkers = ["data-copy=", "data-quote-main=", "re-dest", "nav-badge-tip", "data-share-card=", "data-feedback-entry=", '<span class="t">'];
+  const assistantMarkers = ["data-copy=", "data-quote-main=", "re-dest", "data-share-card=", "data-feedback-entry=", '<span class="t">'];
   const assistantPos = assistantMarkers.map((m) => assistantHTML.indexOf(m));
   assert.ok(assistantPos.every((p) => p >= 0), assistantHTML);
   assert.deepEqual(assistantPos, [...assistantPos].sort((a, b) => a - b));
   assert.doesNotMatch(assistantHTML, /data-pin=/);
+  assert.doesNotMatch(assistantHTML, /re-dest-tip/);
+  assert.match(assistantHTML, /data-quote-main="nm:7" data-tip=/);
   assert.match(assistantHTML, /\[arrow-up-right\]/);
   assert.match(assistantHTML, /\[message-square-warning\]/);
 

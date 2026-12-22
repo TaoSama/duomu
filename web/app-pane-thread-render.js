@@ -275,7 +275,7 @@ duomuApp.register(function* (shared) {
           const dataId = virtualId ? ` data-id="${(0, shared.esc)(virtualId)}"` : "";
           const locAttr = m.loc ? ` data-loc-at="${m.loc.at}" data-loc-part="${m.loc.part || 0}"` : "";
           const shareAction = virtualId && m.kind === "assistant" ? (0, shared.nonMainShare.shareActHTML)(m) : "";
-          html += `<div class="${className}"${dataId}${locAttr}>${body}${shareAction ? `<div class="msg-acts">${shareAction}</div>` : ""}</div>`;
+          html += `<div class="${className}"${dataId}${locAttr}>${body}${shareAction ? `<div class="msg-acts" title="">${shareAction}</div>` : ""}</div>`;
         }
         cut();
         appendReceipt(i);

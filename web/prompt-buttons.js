@@ -133,10 +133,10 @@
     ? quote.split(/\r?\n/).map((line) => "> " + line).join("\n") + "\n\n" + text : text;
 
   function buttons(ids, group) {
-    return `<span class="prompt-buttons prompt-buttons-${group}">${ids.map((id) => {
+    return `<span class="prompt-buttons prompt-buttons-${group}" title="">${ids.map((id) => {
       const { icon, tone } = presets[id];
       const title = label(id);
-      return `<button type="button" data-prompt-button="${id}" data-prompt-tone="${tone}" aria-label="${title}" title="${title}">${window.duomuIcons.svg(icon)}</button>`;
+      return `<button type="button" data-prompt-button="${id}" data-prompt-tone="${tone}" aria-label="${title}" data-tip="${title}">${window.duomuIcons.svg(icon)}</button>`;
     }).join("")}</span>`;
   }
 
