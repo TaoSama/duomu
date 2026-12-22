@@ -104,6 +104,10 @@ func (s *Server) inboxLarkAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.Action == "urgent" && len(req.UserIDs) > larkUrgentUsersMax {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("单次加急最多选择 %d 人，请缩小范围", larkUrgentUsersMax)})
+		return
+	}
 	if !validLarkInboxAction(req) ||
 		(req.Action == "readers" || req.Action == "members") && c.Kind != "group" ||
 		req.Action == "urgent" && c.Kind == "group" && len(req.UserIDs) == 0 {
@@ -176,6 +180,9 @@ func (s *Server) inboxLarkAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Action == "urgent" {
+		if res.Urgent != nil && res.Urgent.ChatterIDs == nil {
+			res.Urgent.ChatterIDs = []string{}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "urgent": res.Urgent})
 		return
 	}

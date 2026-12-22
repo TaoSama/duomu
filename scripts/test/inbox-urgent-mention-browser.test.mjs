@@ -80,14 +80,16 @@ test("desktop 1440: context menu, urgent picker, keyboard focus, search, SMS, li
   assert.equal(await urgentDialog.locator("details.urgent-read-group").evaluate((el) => el.open), false, "read section collapsed by default");
   assert.equal(await urgentDialog.locator("[data-urgent-count]").textContent(), "已选 2 人");
 
-  // Verify desktop control heights (32-34px range, NOT 44px)
+  // Verify desktop control heights & typography (32-34px range, 13px form input)
   const heights = await urgentDialog.evaluate((d) => ({
     segBtn: Math.round(d.querySelector(".lark-urgent-type button").getBoundingClientRect().height),
     search: Math.round(d.querySelector(".lark-urgent-search").getBoundingClientRect().height),
+    searchFont: getComputedStyle(d.querySelector(".lark-urgent-search input")).fontSize,
     submit: Math.round(d.querySelector("[data-lark-urgent-confirm]").getBoundingClientRect().height),
   }));
   assert.ok(heights.segBtn >= 30 && heights.segBtn <= 36, `desktop seg button height=${heights.segBtn}`);
   assert.ok(heights.search >= 32 && heights.search <= 38, `desktop search height=${heights.search}`);
+  assert.equal(heights.searchFont, "13px", `desktop search input fontSize=${heights.searchFont}`);
   assert.ok(heights.submit >= 30 && heights.submit <= 38, `desktop submit height=${heights.submit}`);
 
   // 3. R2 edge case #2: Space toggling checkbox keeps focus on the checkbox (not lost to BODY)
@@ -123,7 +125,7 @@ test("desktop 1440: context menu, urgent picker, keyboard focus, search, SMS, li
   await page.evaluate(() => window.DuomuI18n.setLang("en"));
   assert.equal(await urgentDialog.locator("[data-urgent-count]").textContent(), "1 selected");
   assert.match(await urgentDialog.locator("[data-urgent-warn]").textContent(), /SMS alert/);
-  assert.match(await urgentDialog.locator("[data-lark-urgent-confirm]").textContent(), /Send SMS urgent \(1\)/);
+  assert.equal(await urgentDialog.locator("[data-lark-urgent-confirm]").textContent(), "Send SMS urgent");
   await shot(page, "e2e-1440-light-urgent-en.png");
   await page.evaluate(() => window.DuomuI18n.setLang("zh"));
 
@@ -153,6 +155,22 @@ test("desktop 1440: context menu, urgent picker, keyboard focus, search, SMS, li
   const firstPickId = await picker.locator("[data-pick-mention]").first().getAttribute("data-pick-mention");
   assert.equal(firstPickId, "all", "@所有人 must be first option when allowed");
   await shot(page, "e2e-1440-light-mention.png");
+
+  // P1-4: IME composition (isComposing=true) Enter/ArrowDown/Escape must NOT be intercepted by mention picker
+  const imeRes = await ta.evaluate((el) => {
+    el.focus();
+    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    const results = {};
+    for (const key of ["Enter", "ArrowDown", "Escape"]) {
+      const ev = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, isComposing: true });
+      el.dispatchEvent(ev);
+      results[key] = ev.defaultPrevented;
+    }
+    el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "" }));
+    return { results, val: el.value };
+  });
+  assert.deepEqual(imeRes.results, { Enter: false, ArrowDown: false, Escape: false }, "IME composing keys must not be intercepted");
+  assert.equal(imeRes.val, "@", "IME Enter must not auto-insert @所有人");
 
   // Pick @所有人 then @林悦
   await picker.locator('[data-pick-mention="all"]').click();
@@ -270,23 +288,37 @@ test("mobile 390 touch: long-press first tap opens urgent sheet immediately, >=4
   await sheet.locator('input[data-urgent-uid="u_sun"]').waitFor({ state: "visible" });
   await shot(page, "e2e-390-dark-urgent.png");
 
-  // Verify mobile >=44px touch targets
-  const touchHeights = await sheet.evaluate((d) => ({
-    segBtn: Math.round(d.querySelector(".lark-urgent-type button").getBoundingClientRect().height),
-    search: Math.round(d.querySelector(".lark-urgent-search").getBoundingClientRect().height),
-    row: Math.round(d.querySelector("label.urgent-row").getBoundingClientRect().height),
-    submit: Math.round(d.querySelector("[data-lark-urgent-confirm]").getBoundingClientRect().height),
-  }));
-  assert.ok(touchHeights.segBtn >= 44, `mobile seg height=${touchHeights.segBtn}`);
-  assert.ok(touchHeights.search >= 44, `mobile search height=${touchHeights.search}`);
-  assert.ok(touchHeights.row >= 44, `mobile row height=${touchHeights.row}`);
-  assert.ok(touchHeights.submit >= 44, `mobile submit height=${touchHeights.submit}`);
+  // Verify mobile >=44px touch targets AND outer container alignment (P1-6)
+  const touchMetrics = await sheet.evaluate((d) => {
+    const seg = d.querySelector(".lark-urgent-type").getBoundingClientRect();
+    const segBtn = d.querySelector(".lark-urgent-type button").getBoundingClientRect();
+    const search = d.querySelector(".lark-urgent-search").getBoundingClientRect();
+    const searchInput = d.querySelector(".lark-urgent-search input").getBoundingClientRect();
+    const row = d.querySelector("label.urgent-row").getBoundingClientRect();
+    const submit = d.querySelector("[data-lark-urgent-confirm]").getBoundingClientRect();
+    return {
+      segOuter: Math.round(seg.height),
+      segBtn: Math.round(segBtn.height),
+      segFits: segBtn.bottom <= seg.bottom + 1,
+      search: Math.round(search.height),
+      searchInput: Math.round(searchInput.height),
+      row: Math.round(row.height),
+      submit: Math.round(submit.height),
+    };
+  });
+  assert.ok(touchMetrics.segOuter >= 44, `mobile seg outer height=${touchMetrics.segOuter}`);
+  assert.ok(touchMetrics.segBtn >= 44, `mobile seg button height=${touchMetrics.segBtn}`);
+  assert.equal(touchMetrics.segFits, true, "mobile seg buttons must fit inside outer .seg container");
+  assert.ok(touchMetrics.search >= 44, `mobile search height=${touchMetrics.search}`);
+  assert.ok(touchMetrics.searchInput >= 44, `mobile search input height=${touchMetrics.searchInput}`);
+  assert.ok(touchMetrics.row >= 44, `mobile row height=${touchMetrics.row}`);
+  assert.ok(touchMetrics.submit >= 44, `mobile submit height=${touchMetrics.submit}`);
 
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
   assert.equal(overflow, false, "mobile 390 must have zero horizontal overflow");
   assert.deepEqual(errors, []);
 
-  // Light mobile mention picker screenshot
+  // Light mobile mention picker + pill remove button >=44px hit target (P1-6)
   const lightMob = await openApp(t, { width: 390, height: 844, theme: "light", lang: "zh", touch: true });
   await lightMob.page.locator('.inbox-row[data-conv="larkx:oc_5"]').click();
   await lightMob.page.locator('[data-inline-mention="reply"]').waitFor({ state: "visible" });
@@ -295,5 +327,16 @@ test("mobile 390 touch: long-press first tap opens urgent sheet immediately, >=4
   const mentionItemH = await lightMob.page.locator(".lark-mention-item").first().evaluate((el) => Math.round(el.getBoundingClientRect().height));
   assert.ok(mentionItemH >= 44, `mobile mention item height=${mentionItemH}`);
   await shot(lightMob.page, "e2e-390-light-mention.png");
+  // Pick a member so the pill renders, then verify remove button is >=44x44 and hit-testable
+  await lightMob.page.locator('.lark-mention-picker:popover-open [data-pick-mention="u_sun"]').tap();
+  const remBtn = lightMob.page.locator('[data-remove-mention="reply"]').first();
+  await remBtn.waitFor({ state: "visible" });
+  const remHit = await remBtn.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return { w: Math.round(r.width), h: Math.round(r.height), hitOk: el === hit || el.contains(hit) };
+  });
+  assert.ok(remHit.w >= 44 && remHit.h >= 44, `mobile remove-mention size=${remHit.w}x${remHit.h}`);
+  assert.equal(remHit.hitOk, true, "mobile remove-mention button must pass elementFromPoint hit test");
   assert.deepEqual(lightMob.errors, []);
 });

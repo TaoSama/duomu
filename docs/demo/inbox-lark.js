@@ -47,26 +47,26 @@
     // History can restore a forward/urgent form only until its submission is settled.
     const forwardForms = new Set();
     const urgentForms = new Set();
-    const URGENT_AVATAR_COLORS = ["#0f766e", "#7957a8", "#26769a", "#a66c38", "#566f9d", "#a35872"];
-    const urgentAvatarColor = (seed) => {
-      let h = 0;
-      const s = String(seed || "");
-      for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
-      return URGENT_AVATAR_COLORS[h % URGENT_AVATAR_COLORS.length];
+    const URGENT_USERS_MAX = 200;
+    const urgentAvailable = (m, ch, targets) => ch === "app" ? true : (!targets?.restrictions_unknown && m?.sms_phone !== false);
+    const urgentReadState = (m, targets) => {
+      if (typeof m?.unread === "boolean") return m.unread ? "unread" : "read";
+      if (targets?.read_state_known) {
+        if (targets.read_ids?.includes(m?.id)) return "read";
+        if (targets.unread_ids?.includes(m?.id)) return "unread";
+      }
+      return "unknown";
     };
-    const urgentAvailable = (m, ch) => ch === "app" ? true : m?.sms_phone !== false;
-    const urgentIsUnread = (m) => m?.unread !== undefined ? !!m.unread : !m?.read;
     const urgentPeer = (targets) => targets?.peer || targets?.members?.[0] || null;
-    const urgentSubmitText = (ch, isGroup, count) => {
+    const urgentSubmitText = (ch, isGroup) => {
       if (!isGroup) {
         return ch === "sms" ? tx("lark.urgentSendSms", "发送短信加急")
           : ch === "phone" ? tx("lark.urgentSendPhone", "发送电话加急")
           : tx("lark.urgentConfirm", "确认加急");
       }
-      const base = ch === "sms" ? tx("lark.urgentSendSms", "发送短信加急")
+      return ch === "sms" ? tx("lark.urgentSendSms", "发送短信加急")
         : ch === "phone" ? tx("lark.urgentSendPhone", "发送电话加急")
         : tx("lark.urgentSend", "发送加急");
-      return count > 0 ? `${base} (${count})` : base;
     };
     const getDetail = () => hooks.detail();
     const isCurrent = () => !!convID && getDetail()?.conv?.id === convID;
@@ -113,18 +113,18 @@
       publish = false;
       ignoreClick = 0;
     }
-    function urgentRowHTML(m, ch, selected) {
-      const avail = urgentAvailable(m, ch);
+    function urgentRowHTML(m, ch, selected, targets) {
+      const avail = urgentAvailable(m, ch, targets);
       const checked = avail && selected.has(m.id);
-      const ava = `<span class="u-ava" style="background:${urgentAvatarColor(m.id)}" aria-hidden="true">${esc((m.name || "?").slice(0, 1))}${m.avatar ? `<img class="inbox-pic" src="${esc(m.avatar)}" alt="" loading="lazy" decoding="async">` : ""}</span>`;
+      const rs = urgentReadState(m, targets);
+      const ava = `<span class="conv-ava u-ava" style="--avatar-bg:${R.avatarColor(m.id)}" aria-hidden="true">${esc((m.name || "?").slice(0, 1))}${m.avatar ? `<img class="inbox-pic" src="${esc(m.avatar)}" alt="" loading="lazy" decoding="async">` : ""}</span>`;
       const badges = [];
       if (!avail) {
         badges.push(`<span class="u-badge unavail">${esc(ch === "phone" ? tx("lark.urgentNoPhone", "不支持电话") : tx("lark.urgentNoSms", "不支持短信"))}</span>`);
       } else {
         if (m.mentioned) badges.push(`<span class="u-badge at">@</span>`);
-        badges.push(urgentIsUnread(m)
-          ? `<span class="u-badge unread">${esc(tx("lark.unread", "未读"))}</span>`
-          : `<span class="u-badge read">${esc(tx("lark.read", "已读"))}</span>`);
+        if (rs === "unread") badges.push(`<span class="u-badge unread">${esc(tx("lark.unread", "未读"))}</span>`);
+        else if (rs === "read") badges.push(`<span class="u-badge read">${esc(tx("lark.read", "已读"))}</span>`);
       }
       return `<label class="urgent-row${checked ? " checked" : ""}${avail ? "" : " disabled"}" data-urgent-row="${esc(m.id)}">
         <input type="checkbox" data-urgent-uid="${esc(m.id)}" ${checked ? "checked" : ""} ${avail ? "" : "disabled"}>
@@ -133,10 +133,12 @@
     }
     function renderUrgentBody() {
       if (!urgentState || menu?.kind !== "urgent") return;
-      const st = urgentState, ch = st.channel;
+      const st = urgentState, ch = st.channel, targets = st.targets;
       const warnEl = dialog.querySelector("[data-urgent-warn]");
       if (warnEl) {
-        const warnText = ch === "sms" ? tx("lark.urgentSmsWarn", "将发送手机短信强提醒，消耗企业加急额度。")
+        const warnText = ch !== "app" && targets?.restrictions_unknown
+          ? tx("lark.urgentRestrictionsUnknown", "暂时无法核验短信/电话加急限制，请改用应用内加急或稍后重试。")
+          : ch === "sms" ? tx("lark.urgentSmsWarn", "将发送手机短信强提醒，消耗企业加急额度。")
           : ch === "phone" ? tx("lark.urgentPhoneWarn", "将外呼接收人手机电话，消耗企业加急额度。") : "";
         warnEl.hidden = !warnText;
         warnEl.innerHTML = warnText ? `${ico("triangle-alert")}<span>${esc(warnText)}</span>` : "";
@@ -154,33 +156,41 @@
         listEl.innerHTML = `<p class="lark-urgent-empty">${esc(st.error)}</p>`;
         return;
       }
-      const members = st.targets?.members || [];
+      const members = targets?.members || [];
       if (!st.isGroup) {
         if (quickEl) { quickEl.hidden = true; quickEl.innerHTML = ""; }
-        const peer = urgentPeer(st.targets);
+        const peer = urgentPeer(targets);
         if (!peer) {
           listEl.innerHTML = `<p class="lark-urgent-empty">${esc(tx("lark.urgentEmpty", "没有匹配的群成员"))}</p>`;
           return;
         }
-        const avail = urgentAvailable(peer, ch);
-        const ava = `<span class="u-ava" style="background:${urgentAvatarColor(peer.id)}" aria-hidden="true">${esc((peer.name || "?").slice(0, 1))}${peer.avatar ? `<img class="inbox-pic" src="${esc(peer.avatar)}" alt="" loading="lazy" decoding="async">` : ""}</span>`;
+        const avail = urgentAvailable(peer, ch, targets);
+        const rs = urgentReadState(peer, targets);
+        const ava = `<span class="conv-ava u-ava" style="--avatar-bg:${R.avatarColor(peer.id)}" aria-hidden="true">${esc((peer.name || "?").slice(0, 1))}${peer.avatar ? `<img class="inbox-pic" src="${esc(peer.avatar)}" alt="" loading="lazy" decoding="async">` : ""}</span>`;
         const badge = !avail
           ? `<span class="u-badge unavail">${esc(ch === "phone" ? tx("lark.urgentNoPhone", "不支持电话") : tx("lark.urgentNoSms", "不支持短信"))}</span>`
-          : urgentIsUnread(peer)
+          : rs === "unread"
             ? `<span class="u-badge unread">${esc(tx("lark.unread", "未读"))}</span>`
-            : `<span class="u-badge read">${esc(tx("lark.read", "已读"))}</span>`;
-        listEl.innerHTML = `<div class="urgent-dm-peer${avail ? "" : " disabled"}">${ava}<span class="u-name" title="${esc(peer.name)}">${esc(peer.name)}</span><span class="u-badges">${badge}</span></div>`;
+            : rs === "read"
+              ? `<span class="u-badge read">${esc(tx("lark.read", "已读"))}</span>`
+              : "";
+        listEl.innerHTML = `<div class="urgent-dm-peer${avail ? "" : " disabled"}">${ava}<span class="u-name" title="${esc(peer.name)}">${esc(peer.name)}</span>${badge ? `<span class="u-badges">${badge}</span>` : ""}</div>`;
         return;
       }
+      const readKnown = targets?.read_state_known === true;
       if (quickEl) {
-        const atSelectable = members.filter((m) => m.mentioned && urgentAvailable(m, ch));
-        const unreadSelectable = members.filter((m) => urgentIsUnread(m) && urgentAvailable(m, ch));
+        const atSelectable = members.filter((m) => m.mentioned && urgentAvailable(m, ch, targets));
+        const unreadSelectable = readKnown ? members.filter((m) => urgentReadState(m, targets) === "unread" && urgentAvailable(m, ch, targets)) : [];
         const btns = [];
         if (atSelectable.length) {
           btns.push(`<button type="button" class="conv-chip-btn" data-urgent-quick-at aria-pressed="false">${esc(tx("lark.urgentQuickAt", "被 @ 的人 ({n})", { n: atSelectable.length }))}</button>`);
         }
-        if (unreadSelectable.length) {
-          btns.push(`<button type="button" class="conv-chip-btn" data-urgent-quick-unread aria-pressed="false">${esc(tx("lark.urgentQuickUnread", "全选未读 ({n})", { n: unreadSelectable.length }))}</button>`);
+        if (readKnown) {
+          if (unreadSelectable.length) {
+            btns.push(`<button type="button" class="conv-chip-btn" data-urgent-quick-unread aria-pressed="false">${esc(tx("lark.urgentQuickUnread", "全选未读 ({n})", { n: unreadSelectable.length }))}</button>`);
+          }
+        } else {
+          btns.push(`<button type="button" class="conv-chip-btn" data-urgent-quick-unread disabled>${esc(tx("lark.urgentQuickUnreadUnknown", "未读状态未知"))}</button>`);
         }
         quickEl.hidden = !btns.length;
         quickEl.innerHTML = btns.join("");
@@ -192,28 +202,33 @@
         return;
       }
       const atGroup = filtered.filter((m) => m.mentioned);
-      const unreadOther = filtered.filter((m) => !m.mentioned && urgentIsUnread(m));
-      const readOther = filtered.filter((m) => !m.mentioned && !urgentIsUnread(m));
+      const unreadOther = readKnown ? filtered.filter((m) => !m.mentioned && urgentReadState(m, targets) === "unread") : [];
+      const unknownOther = filtered.filter((m) => !m.mentioned && urgentReadState(m, targets) === "unknown");
+      const readOther = filtered.filter((m) => !m.mentioned && urgentReadState(m, targets) === "read");
       const parts = [];
       if (atGroup.length) {
         parts.push(`<div class="urgent-sec-title">${esc(tx("lark.urgentGroupAt", "消息中被 @"))}</div>`);
-        parts.push(atGroup.map((m) => urgentRowHTML(m, ch, st.selected)).join(""));
+        parts.push(atGroup.map((m) => urgentRowHTML(m, ch, st.selected, targets)).join(""));
       }
       if (unreadOther.length) {
         parts.push(`<div class="urgent-sec-title">${esc(tx("lark.urgentGroupUnread", "其他未读"))}</div>`);
-        parts.push(unreadOther.map((m) => urgentRowHTML(m, ch, st.selected)).join(""));
+        parts.push(unreadOther.map((m) => urgentRowHTML(m, ch, st.selected, targets)).join(""));
+      }
+      if (unknownOther.length) {
+        parts.push(`<div class="urgent-sec-title">${esc(tx("lark.urgentGroupOthers", "其他成员"))}</div>`);
+        parts.push(unknownOther.map((m) => urgentRowHTML(m, ch, st.selected, targets)).join(""));
       }
       if (readOther.length) {
         const openAttr = st.readOpen || !!q ? " open" : "";
-        parts.push(`<details class="urgent-read-group"${openAttr}><summary class="lark-urgent-read-summary">${ico("chevron-right")}<span>${esc(tx("lark.urgentGroupRead", "已读成员 ({n})", { n: readOther.length }))}</span></summary><div class="urgent-read-rows">${readOther.map((m) => urgentRowHTML(m, ch, st.selected)).join("")}</div></details>`);
+        parts.push(`<details class="urgent-read-group"${openAttr}><summary class="lark-urgent-read-summary">${ico("chevron-right")}<span>${esc(tx("lark.urgentGroupRead", "已读成员 ({n})", { n: readOther.length }))}</span></summary><div class="urgent-read-rows">${readOther.map((m) => urgentRowHTML(m, ch, st.selected, targets)).join("")}</div></details>`);
       }
       listEl.innerHTML = parts.join("");
     }
     // Sync checkboxes, quick toggles, count and submit in-place without rebuilding DOM (preserves keyboard focus).
     function syncUrgentSelectionUI() {
       if (!urgentState || menu?.kind !== "urgent") return;
-      const st = urgentState, ch = st.channel;
-      const members = st.targets?.members || [];
+      const st = urgentState, ch = st.channel, targets = st.targets;
+      const members = targets?.members || [];
       for (const btn of (dialog.querySelectorAll?.("[data-urgent-type]") || [])) {
         const on = btn.dataset.urgentType === ch;
         btn.classList.toggle("on", on);
@@ -227,26 +242,29 @@
       }
       const atBtn = dialog.querySelector("[data-urgent-quick-at]");
       if (atBtn) {
-        const atIds = members.filter((m) => m.mentioned && urgentAvailable(m, ch)).map((m) => m.id);
+        const atIds = members.filter((m) => m.mentioned && urgentAvailable(m, ch, targets)).map((m) => m.id);
         const allAt = atIds.length > 0 && atIds.every((id) => st.selected.has(id));
         atBtn.classList.toggle("on", allAt);
         atBtn.setAttribute("aria-pressed", String(allAt));
       }
       const unreadBtn = dialog.querySelector("[data-urgent-quick-unread]");
-      if (unreadBtn) {
-        const unreadIds = members.filter((m) => urgentIsUnread(m) && urgentAvailable(m, ch)).map((m) => m.id);
+      if (unreadBtn && !unreadBtn.disabled) {
+        const unreadIds = members.filter((m) => urgentReadState(m, targets) === "unread" && urgentAvailable(m, ch, targets)).map((m) => m.id);
         const allUnread = unreadIds.length > 0 && unreadIds.every((id) => st.selected.has(id));
         unreadBtn.classList.toggle("on", allUnread);
         unreadBtn.setAttribute("aria-pressed", String(allUnread));
       }
       const countEl = dialog.querySelector("[data-urgent-count]");
       if (countEl) {
-        countEl.textContent = st.isGroup ? tx("lark.urgentSelectedCount", "已选 {n} 人", { n: st.selected.size }) : "";
+        countEl.textContent = !st.isGroup ? ""
+          : st.selected.size >= URGENT_USERS_MAX
+            ? tx("lark.urgentSelectedMax", "已选 {n} / {max} 人", { n: st.selected.size, max: URGENT_USERS_MAX })
+            : tx("lark.urgentSelectedCount", "已选 {n} 人", { n: st.selected.size });
       }
       const submitBtn = dialog.querySelector("[data-lark-urgent-confirm]");
       if (submitBtn) {
-        submitBtn.disabled = st.loading || !!st.error || st.selected.size === 0;
-        submitBtn.textContent = urgentSubmitText(ch, st.isGroup, st.selected.size);
+        submitBtn.disabled = st.loading || !!st.error || st.selected.size === 0 || st.selected.size > URGENT_USERS_MAX;
+        submitBtn.textContent = urgentSubmitText(ch, st.isGroup);
       }
     }
     function mountUrgentDialog() {
@@ -275,7 +293,7 @@
         <div class="lark-forward-acts lark-urgent-foot">
           ${st.isGroup ? `<span class="lark-urgent-count" data-urgent-count></span>` : ""}
           <button type="button" class="btn ghost" data-lark-menu-close>${esc(tx("common.cancel", "取消"))}</button>
-          <button type="button" class="btn primary" data-lark-urgent-confirm disabled>${esc(urgentSubmitText(st.channel, st.isGroup, st.selected.size))}</button>
+          <button type="button" class="btn primary" data-lark-urgent-confirm disabled>${esc(urgentSubmitText(st.channel, st.isGroup))}</button>
         </div>`;
       renderUrgentBody();
       syncUrgentSelectionUI();
@@ -294,12 +312,17 @@
         st.selected.clear();
         const members = targets.members || [];
         if (st.isGroup) {
-          for (const m of members) {
-            if (m.mentioned && urgentIsUnread(m) && urgentAvailable(m, st.channel)) st.selected.add(m.id);
+          if (targets.read_state_known === true) {
+            for (const m of members) {
+              if (st.selected.size >= URGENT_USERS_MAX) break;
+              if (m.mentioned && urgentReadState(m, targets) === "unread" && urgentAvailable(m, st.channel, targets)) {
+                st.selected.add(m.id);
+              }
+            }
           }
         } else {
           const peer = urgentPeer(targets);
-          if (peer && urgentAvailable(peer, st.channel)) st.selected.add(peer.id);
+          if (peer && urgentAvailable(peer, st.channel, targets)) st.selected.add(peer.id);
         }
         renderUrgentBody();
         syncUrgentSelectionUI();
@@ -542,11 +565,11 @@
           const members = urgentState.targets?.members || [];
           const byId = new Map(members.map((m) => [m.id, m]));
           for (const uid of [...urgentState.selected]) {
-            if (!urgentAvailable(byId.get(uid), nextCh)) urgentState.selected.delete(uid);
+            if (!urgentAvailable(byId.get(uid), nextCh, urgentState.targets)) urgentState.selected.delete(uid);
           }
           if (!urgentState.isGroup) {
             const peer = urgentPeer(urgentState.targets);
-            if (peer && urgentAvailable(peer, nextCh)) urgentState.selected.add(peer.id);
+            if (peer && urgentAvailable(peer, nextCh, urgentState.targets)) urgentState.selected.add(peer.id);
             else urgentState.selected.clear();
           }
           const errEl = dialog.querySelector("[data-lark-urgent-error]");
@@ -567,17 +590,36 @@
       }
       if (b.hasAttribute("data-urgent-quick-at") && urgentState) {
         const ids = (urgentState.targets?.members || [])
-          .filter((m) => m.mentioned && urgentAvailable(m, urgentState.channel)).map((m) => m.id);
+          .filter((m) => m.mentioned && urgentAvailable(m, urgentState.channel, urgentState.targets)).map((m) => m.id);
         const allOn = ids.length > 0 && ids.every((id) => urgentState.selected.has(id));
-        for (const id of ids) { if (allOn) urgentState.selected.delete(id); else urgentState.selected.add(id); }
+        let capped = false;
+        for (const id of ids) {
+          if (allOn) urgentState.selected.delete(id);
+          else if (!urgentState.selected.has(id)) {
+            if (urgentState.selected.size >= URGENT_USERS_MAX) { capped = true; break; }
+            urgentState.selected.add(id);
+          }
+        }
+        const errEl = dialog.querySelector("[data-lark-urgent-error]");
+        if (errEl) errEl.textContent = capped ? tx("lark.urgentMaxCapped", "单次加急最多选择 {max} 人，已为你选中前 {max} 人", { max: URGENT_USERS_MAX }) : "";
         syncUrgentSelectionUI();
         return;
       }
       if (b.hasAttribute("data-urgent-quick-unread") && urgentState) {
+        if (urgentState.targets?.read_state_known !== true) return;
         const ids = (urgentState.targets?.members || [])
-          .filter((m) => urgentIsUnread(m) && urgentAvailable(m, urgentState.channel)).map((m) => m.id);
+          .filter((m) => urgentReadState(m, urgentState.targets) === "unread" && urgentAvailable(m, urgentState.channel, urgentState.targets)).map((m) => m.id);
         const allOn = ids.length > 0 && ids.every((id) => urgentState.selected.has(id));
-        for (const id of ids) { if (allOn) urgentState.selected.delete(id); else urgentState.selected.add(id); }
+        let capped = false;
+        for (const id of ids) {
+          if (allOn) urgentState.selected.delete(id);
+          else if (!urgentState.selected.has(id)) {
+            if (urgentState.selected.size >= URGENT_USERS_MAX) { capped = true; break; }
+            urgentState.selected.add(id);
+          }
+        }
+        const errEl = dialog.querySelector("[data-lark-urgent-error]");
+        if (errEl) errEl.textContent = capped ? tx("lark.urgentMaxCapped", "单次加急最多选择 {max} 人，已为你选中前 {max} 人", { max: URGENT_USERS_MAX }) : "";
         syncUrgentSelectionUI();
         return;
       }
@@ -613,9 +655,18 @@
         dialog.querySelector("[data-lark-forward-error]").textContent = "";
       } else if (e.target.hasAttribute("data-urgent-uid") && urgentState) {
         const uid = e.target.dataset.urgentUid;
-        if (e.target.checked) urgentState.selected.add(uid);
-        else urgentState.selected.delete(uid);
         const errEl = dialog.querySelector("[data-lark-urgent-error]");
+        if (e.target.checked) {
+          if (!urgentState.selected.has(uid) && urgentState.selected.size >= URGENT_USERS_MAX) {
+            e.target.checked = false;
+            if (errEl) errEl.textContent = tx("lark.urgentMaxLimit", "单次加急最多选择 {max} 人", { max: URGENT_USERS_MAX });
+            syncUrgentSelectionUI();
+            return;
+          }
+          urgentState.selected.add(uid);
+        } else {
+          urgentState.selected.delete(uid);
+        }
         if (errEl) errEl.textContent = "";
         syncUrgentSelectionUI();
       }
@@ -754,10 +805,17 @@
         } else if (urgent) {
           urgentForms.delete(form);
           const ur = res?.urgent;
+          const okCount = Array.isArray(ur?.chatter_ids) ? ur.chatter_ids.length : 0;
           const skipped = ur?.skipped_ids?.length || 0;
-          const okCount = ur?.chatter_ids?.length || body.user_ids?.length || 0;
-          if (ur?.status === "partial" || skipped > 0) {
-            hooks.toast(tx("lark.urgentSentPartial", "已加急 {ok} 人（{skipped} 人未送达）", { ok: okCount, skipped }), "attn");
+          const unconfirmed = ur?.unconfirmed_ids?.length || 0;
+          if (ur?.status === "partial" || skipped > 0 || unconfirmed > 0) {
+            if (skipped > 0 && unconfirmed > 0) {
+              hooks.toast(tx("lark.urgentSentMixed", "已加急 {ok} 人（{skipped} 人未送达，{unconfirmed} 人未确认）", { ok: okCount, skipped, unconfirmed }), "attn");
+            } else if (skipped > 0) {
+              hooks.toast(tx("lark.urgentSentPartial", "已加急 {ok} 人（{skipped} 人未送达）", { ok: okCount, skipped }), "attn");
+            } else {
+              hooks.toast(tx("lark.urgentSentUnconfirmed", "已加急 {ok} 人（{unconfirmed} 人未确认）", { ok: okCount, unconfirmed }), "attn");
+            }
           } else {
             const ch = body.urgent_type;
             hooks.toast(ch === "sms" ? tx("lark.urgentSentSms", "已发送短信加急")

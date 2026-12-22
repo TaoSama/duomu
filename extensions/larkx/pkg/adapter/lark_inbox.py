@@ -33,6 +33,7 @@ PULL_URGENT_SELECT_ALL = 1  # urgent.PullSelectUrgentChattersRequest.SelectType.
 CHAT_MEMBERS_MAX_PAGES = 10
 CHAT_MEMBERS_PAGE_LIMIT = 100
 CHAT_MEMBERS_MAX_RETURN = 200
+URGENT_USERS_MAX = 200
 EMOJI_KEY_MAX = 256
 READ_POOL = ThreadPoolExecutor(max_workers=8)
 INBOX_LOCALES = {"zh": "zh_CN", "en": "en_US"}
@@ -720,6 +721,8 @@ class Inbox:
             if order_cursor:
                 req["orderCursor"] = order_cursor
             reply = client.api("chats.PullChatChattersRequest", req) or {}
+            if reply.get("status"):
+                raise ValueError("gateway status %s" % reply["status"])
             batch = reply.get("chatters") or {}
             added = 0
             for uid, person in batch.items():
@@ -789,7 +792,9 @@ class Inbox:
         chat_entity = adapter.U.L.entities.Chat
         if info.get("type") == chat_entity.P2P:
             raise ValueError("私聊不支持群成员列表")
-        rows = self._cached(("members", chat), lambda: self._pull_chat_members(chat, client))
+        rows = self._cached(("members", chat, owner, id(client)), lambda: self._pull_chat_members(chat, client))
+        if adapter.client is not client:
+            raise peer.Error("not_signed_in", "飞书登录会话已变更，请重新打开会话")
         members = [dict(row) for row in rows if row["id"] != owner]
         total = len(members)
         q = str(query or "").strip().lower()
@@ -807,6 +812,7 @@ class Inbox:
 
     def _pull_urgent_restrictions(self, chat, mid, owner, client):
         reasons = {}
+        allowed_ids = set()
         cursor = 0
         page_token = ""
         for _ in range(CHAT_MEMBERS_MAX_PAGES):
@@ -821,6 +827,10 @@ class Inbox:
             if page_token:
                 req["pageToken"] = page_token
             reply = _request(self.adapter, "urgent.PullSelectUrgentChattersRequest", req, client=client) or {}
+            for uid in reply.get("successChatterIds") or ():
+                sid = raw_id(uid)
+                if sid:
+                    allowed_ids.add(sid)
             for field, reason in (
                 ("emptyPhoneChatterIds", "empty_phone"),
                 ("userSettingNotSmsPhoneChatterIds", "setting_off"),
@@ -831,6 +841,7 @@ class Inbox:
                     sid = raw_id(uid)
                     if sid:
                         reasons[sid] = reason
+                        allowed_ids.add(sid)
             if not reply.get("hasMore"):
                 break
             next_cursor = _count(reply.get("nextCursor"))
@@ -838,11 +849,24 @@ class Inbox:
             if next_cursor == cursor and next_token == page_token:
                 break
             cursor, page_token = next_cursor, next_token
-        return reasons
+        return reasons, allowed_ids
+
+    def _resolve_dm_peer(self, chat, owner, client):
+        rows = self._pull_chat_members(chat, client)
+        peer_row = next((r for r in rows if r["id"] != owner), None) or next((r for r in rows if r["id"] == owner), None)
+        if peer_row is not None:
+            return dict(peer_row)
+        people = self.adapter.chatters(chat)
+        pid = next((uid for uid in people if uid != owner), None) or (owner if owner in people else "")
+        if not pid:
+            raise ValueError("暂时无法识别私聊接收人")
+        pname, ppic, _ = people[pid]
+        return {"id": pid, "name": pname or "飞书用户", **({"avatar": ppic} if ppic else {}), "sms_phone": True}
 
     def urgent_targets(self, chat, mid):
         if not raw_id(chat) or not raw_id(mid):
             raise ValueError("消息尚未从飞书回读，暂时无法加急")
+        import inbox_receipts
         adapter = self.adapter
         client = require_client(adapter)
         owner = str(client.auth.user_id or adapter.me or "")
@@ -852,54 +876,75 @@ class Inbox:
         if not urgentable(adapter, raw, owner):
             raise ValueError("这条飞书消息暂不可加急")
         info = (adapter.chats_now([chat]) or {}).get(chat) or {}
+        if not info:
+            raise ValueError("飞书里没有这个会话或当前账号无权查看")
         if not _can_create_urgent(info, owner):
             raise ValueError("当前群设置仅群主和管理员可发起加急")
 
         chat_entity = adapter.U.L.entities.Chat
         reasons = {}
+        restrictions_unknown = False
         try:
-            reasons = self._pull_urgent_restrictions(chat, mid, owner, client)
+            reasons, _ = self._pull_urgent_restrictions(chat, mid, owner, client)
         except Exception as exc:
-            log.debug("urgent restrictions for %s/%s: %s", chat, mid, exc)
-
-        if info.get("type") == chat_entity.P2P:
-            rows = self._pull_chat_members(chat, client)
-            peer_row = next((r for r in rows if r["id"] != owner), None) or next((r for r in rows if r["id"] == owner), None)
-            if peer_row is None:
-                people = adapter.chatters(chat)
-                pid = next((uid for uid in people if uid != owner), None) or (owner if owner in people else "")
-                if not pid:
-                    raise ValueError("暂时无法识别私聊接收人")
-                pname, ppic, _ = people[pid]
-                peer_row = {"id": pid, "name": pname or "飞书用户", **({"avatar": ppic} if ppic else {}), "sms_phone": True}
-            else:
-                peer_row = dict(peer_row)
-            if peer_row["id"] in reasons:
-                peer_row["sms_phone"] = False
-                peer_row["sms_phone_reason"] = reasons[peer_row["id"]]
-            return {"urgent_targets": {
-                "kind": "dm",
-                "can_urgent": True,
-                "peer": peer_row,
-                "members": [],
-                "at_user_ids": [],
-                "unread_ids": [],
-                "read_ids": [],
-            }}
+            restrictions_unknown = True
+            log.warning("urgent restrictions unavailable for %s/%s: %s", chat, mid, exc)
 
         at_ids = message_at_ids(adapter, raw)
         at_set = set(at_ids)
+
+        if info.get("type") == chat_entity.P2P:
+            peer_row = self._resolve_dm_peer(chat, owner, client)
+            peer_id = peer_row["id"]
+            peer_row["mentioned"] = peer_id in at_set
+            read_state_known = False
+            read_ids, unread_ids = [], []
+            try:
+                state = (adapter.history.receipts._states(chat, [mid], client) or {}).get(mid) or {}
+                pstate = inbox_receipts.peer_state(state, peer_id)
+                if pstate is not None:
+                    read_state_known = True
+                    peer_row["unread"] = not pstate
+                    if pstate:
+                        read_ids = [peer_id]
+                    else:
+                        unread_ids = [peer_id]
+            except Exception as exc:
+                log.debug("urgent dm read state for %s/%s: %s", chat, mid, exc)
+            if restrictions_unknown:
+                peer_row["sms_phone"] = False
+                peer_row["sms_phone_reason"] = "restriction_unknown"
+            elif peer_id in reasons:
+                peer_row["sms_phone"] = False
+                peer_row["sms_phone_reason"] = reasons[peer_id]
+            if adapter.client is not client:
+                raise peer.Error("not_signed_in", "飞书登录会话已变更，请重新打开消息")
+            return {"urgent_targets": {
+                "kind": "dm",
+                "can_urgent": True,
+                "read_state_known": read_state_known,
+                **({"restrictions_unknown": True} if restrictions_unknown else {}),
+                "peer": peer_row,
+                "members": [],
+                "at_user_ids": at_ids,
+                "unread_ids": unread_ids,
+                "read_ids": read_ids,
+            }}
+
+        read_state_known = False
         read_ids, unread_ids = [], []
         try:
             state = (adapter.history.receipts._states(chat, [mid], client) or {}).get(mid) or {}
-            read_ids = [uid for uid in (state.get("readUserIds") or []) if raw_id(uid) and str(uid) != owner]
-            unread_ids = [uid for uid in (state.get("unreadUserIds") or []) if raw_id(uid) and str(uid) != owner]
+            parsed = inbox_receipts.group_members(state, owner)
+            if parsed is not None:
+                read_ids, unread_ids = parsed
+                read_state_known = True
         except Exception as exc:
             log.debug("urgent read state for %s/%s: %s", chat, mid, exc)
         unread_set = set(unread_ids)
         read_set = set(read_ids)
 
-        rows = self._cached(("members", chat), lambda: self._pull_chat_members(chat, client))
+        rows = self._cached(("members", chat, owner, id(client)), lambda: self._pull_chat_members(chat, client))
         members = []
         known_ids = set()
         for row in rows:
@@ -908,14 +953,21 @@ class Inbox:
                 continue
             item = dict(row)
             item["mentioned"] = uid in at_set
-            item["unread"] = uid in unread_set if (unread_set or read_set) else True
-            if uid in reasons:
+            if read_state_known:
+                if uid in unread_set:
+                    item["unread"] = True
+                elif uid in read_set:
+                    item["unread"] = False
+            if restrictions_unknown:
+                item["sms_phone"] = False
+                item["sms_phone_reason"] = "restriction_unknown"
+            elif uid in reasons:
                 item["sms_phone"] = False
                 item["sms_phone_reason"] = reasons[uid]
             members.append(item)
             known_ids.add(uid)
 
-        # Include any mentioned or unread IDs missing from the paginated roster.
+        # Include any mentioned or receipt IDs missing from the paginated roster.
         extra_ids = [uid for uid in dict.fromkeys((*at_ids, *unread_ids, *read_ids)) if uid not in known_ids and uid != owner]
         if extra_ids:
             adapter.cache_chat_profiles(chat, extra_ids)
@@ -925,15 +977,24 @@ class Inbox:
                     "name": adapter.names.peek("user:" + uid) or "飞书用户",
                     **({"avatar": url} if (url := adapter.names.peek("pic:" + uid) or "") else {}),
                     "mentioned": uid in at_set,
-                    "unread": uid in unread_set if (unread_set or read_set) else True,
-                    "sms_phone": uid not in reasons,
-                    **({"sms_phone_reason": reasons[uid]} if uid in reasons else {}),
+                    "sms_phone": False if restrictions_unknown else (uid not in reasons),
+                    **({"sms_phone_reason": "restriction_unknown"} if restrictions_unknown
+                       else ({"sms_phone_reason": reasons[uid]} if uid in reasons else {})),
                 }
+                if read_state_known:
+                    if uid in unread_set:
+                        item["unread"] = True
+                    elif uid in read_set:
+                        item["unread"] = False
                 members.append(item)
 
+        if adapter.client is not client:
+            raise peer.Error("not_signed_in", "飞书登录会话已变更，请重新打开消息")
         return {"urgent_targets": {
             "kind": "group",
             "can_urgent": True,
+            "read_state_known": read_state_known,
+            **({"restrictions_unknown": True} if restrictions_unknown else {}),
             "members": members,
             "at_user_ids": at_ids,
             "unread_ids": unread_ids,
@@ -955,6 +1016,8 @@ class Inbox:
         if not urgentable(adapter, raw, owner):
             raise ValueError("这条飞书消息暂不可加急")
         info = (adapter.chats_now([chat]) or {}).get(chat) or {}
+        if not info:
+            raise ValueError("飞书里没有这个会话或当前账号无权查看")
         if not _can_create_urgent(info, owner):
             raise ValueError("当前群设置仅群主和管理员可发起加急")
 
@@ -967,19 +1030,52 @@ class Inbox:
                 raise ValueError("无效的加急接收人 ID：%s" % uid)
             if sid not in targets:
                 targets.append(sid)
-        if is_dm and not targets:
-            people = adapter.chatters(chat)
-            pid = next((uid for uid in people if uid != owner), None) or (owner if owner in people else "")
-            if not pid:
-                rows = self._pull_chat_members(chat, client)
-                pid = next((r["id"] for r in rows if r["id"] != owner), "") or (owner if rows else "")
-            if not pid:
-                raise ValueError("暂时无法识别私聊接收人")
-            targets = [pid]
-        if not targets:
-            raise ValueError("请至少选择一位加急对象")
 
-        if adapter.client is not client:
+        if len(targets) > URGENT_USERS_MAX:
+            raise ValueError("单次加急最多选择 %d 人，当前已选 %d 人，请缩小范围" % (URGENT_USERS_MAX, len(targets)))
+
+        reasons, allowed_ids = {}, set()
+        restrictions_error = None
+        try:
+            reasons, allowed_ids = self._pull_urgent_restrictions(chat, mid, owner, client)
+        except Exception as exc:
+            restrictions_error = exc
+            if utype in ("sms", "phone"):
+                raise peer.Error("restrictions_unavailable", "暂时无法校验短信/电话加急限制，已阻止发送强打扰") from exc
+            log.warning("urgent restrictions check failed for app urgent %s/%s: %s", chat, mid, exc)
+
+        if is_dm:
+            peer_row = self._resolve_dm_peer(chat, owner, client)
+            peer_id = peer_row["id"]
+            if not targets:
+                targets = [peer_id]
+            elif targets != [peer_id]:
+                raise ValueError("接收人不是当前私聊对方")
+            if utype in ("sms", "phone") and (peer_id in reasons or peer_row.get("sms_phone") is False):
+                noun = "短信" if utype == "sms" else "电话"
+                raise ValueError("私聊对方当前不支持%s加急" % noun)
+        else:
+            if not targets:
+                raise ValueError("请至少选择一位加急对象")
+            if owner in targets:
+                raise ValueError("不能对自己发起群加急")
+            rows = self._cached(("members", chat, owner, id(client)), lambda: self._pull_chat_members(chat, client))
+            roster_by_id = {r["id"]: r for r in rows}
+            eligible_ids = ({r["id"] for r in rows if r["id"] != owner and not r.get("bot")}
+                            | (allowed_ids - {owner}))
+            bot_ids = {r["id"] for r in rows if r.get("bot")}
+            eligible_ids -= bot_ids
+            invalid = [uid for uid in targets if uid not in eligible_ids]
+            if invalid:
+                raise ValueError("接收人不在当前群的可加急成员列表中：%s" % ", ".join(invalid[:5]))
+            if utype in ("sms", "phone"):
+                blocked = [uid for uid in targets
+                           if uid in reasons or (uid in roster_by_id and roster_by_id[uid].get("sms_phone") is False)]
+                if blocked:
+                    noun = "短信" if utype == "sms" else "电话"
+                    raise ValueError("所选成员不支持%s加急：%s" % (noun, ", ".join(blocked[:5])))
+
+        if adapter.client is not client or str(client.auth.user_id or adapter.me or "") != owner:
             raise peer.Error("not_signed_in", "飞书登录会话已变更，请重新打开消息")
         reply = _request(adapter, "urgent.PutUrgentRequest", {
             "messageId": mid,
@@ -989,15 +1085,21 @@ class Inbox:
             "selectType": URGENT_SELECT_SOME,
         }, uncertain_message=UNCERTAIN_URGENT, client=client, require_payload=True)
 
-        confirmed = [str(uid) for uid in (reply.get("chatterIds") or ()) if str(uid)]
-        invisible = [str(uid) for uid in (reply.get("invisibleChatterIds") or ()) if str(uid)]
-        if not reply.get("urgent") and not confirmed:
+        confirmed = list(dict.fromkeys(str(uid) for uid in (reply.get("chatterIds") or ()) if str(uid)))
+        invisible = list(dict.fromkeys(str(uid) for uid in (reply.get("invisibleChatterIds") or ()) if str(uid)))
+        if not reply.get("urgent") and not confirmed and not invisible:
             raise peer.Error("uncertain", UNCERTAIN_URGENT)
-        status = "partial" if invisible or (confirmed and len(confirmed) < len(targets)) else "ok"
+        confirmed_set = set(confirmed)
+        invisible_set = set(invisible)
+        unconfirmed = [uid for uid in targets if uid not in confirmed_set and uid not in invisible_set]
+        if not confirmed and not invisible:
+            raise peer.Error("uncertain", UNCERTAIN_URGENT)
+        status = "partial" if (invisible or unconfirmed) else "ok"
         self.invalidate(chat)
         return {"urgent": {
             "status": status,
             "type": utype,
-            "chatter_ids": confirmed or targets,
+            "chatter_ids": confirmed,
             **({"skipped_ids": invisible} if invisible else {}),
+            **({"unconfirmed_ids": unconfirmed} if unconfirmed else {}),
         }}

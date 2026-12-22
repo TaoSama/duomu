@@ -73,7 +73,9 @@ duomu ext do larkx edit_message --arg chat=123 --arg message_id=456 --arg 'text=
 
 ## 收件箱的飞书操作
 
-- 点消息下的表情可以加上或撤销自己的回应。手机长按或电脑右键打开常用表情、回复、转发、创建话题和复制。展开可看到当前账号可用的表情。表情和回应者由当前扫码账号从飞书读取，名单不齐时显示人数。
+- 点消息下的表情可以加上或撤销自己的回应。手机长按或电脑右键打开常用表情、回复、转发、加急（仅本人可加急消息）、创建话题、复制和撤回。展开可看到当前账号可用的表情。表情和回应者由当前扫码账号从飞书读取，名单不齐时显示人数。
+- 群聊回复与 AI 草稿输入框支持输入 `@` 或点工具栏 `@` 选择群成员与 `@所有人`（按群权限）；发送时仅将选人绑定的片段序列化为 `<at user_id="...">`（支持 `user_id="all"`）。
+- CLI 扩展命令新增 `list_chat_members`（只读查群成员及 `@所有人` 权限）与 `urgent_message`（对本人消息发起应用内/短信/电话加急）：私聊可省略 `users` 直接加急对方；群聊可传逗号/换行分隔的成员 ID，或快捷词 `at`（消息中被 @ 成员）/ `unread`（已读回执完整时的未读成员），单次最多 200 人；`type=sms` 或 `phone` 会强打扰并消耗企业加急额度，必须显式传 `confirm_disturb=true`，超时或回执不明时不自动重试。
 - 话题群按话题展示。可以点赞、评论、转发、订阅或发布话题，也可以查看当前列表中已订阅的话题。话题列表查询最近 12 个位置，打开话题后查询最近 50 个评论位置。
 - 消息和话题在操作前会核对所属会话。转发只有收到飞书消息回执才显示成功，超时或缺少回执时提示先去目标会话核对。公开飞书接口的 token 不参与这些操作。
 
@@ -103,7 +105,7 @@ duomu ext do larkx edit_message --arg chat=123 --arg message_id=456 --arg 'text=
 # 适配层：需要锁定 commit 的上游 larkx/（LARKX_UPSTREAM 指向它的上一级）和装好依赖的 Python
 LARKX_UPSTREAM=/path/to/upstream python -m unittest discover extensions/larkx/test
 # Duomu 侧完整流程：安装（下载 + 自带文件）、握手、扫码、收消息、发送和尾标
-DUOMU_LARKX_UPSTREAM=/path/to/upstream DUOMU_LARKX_DEPS=/path/to/deps go test ./internal/duomu -run TestLarkxFake -count=1
+COLLIE_LARKX_UPSTREAM=/path/to/upstream COLLIE_LARKX_DEPS=/path/to/deps go test ./internal/duomu -run TestLarkxFake -count=1
 ```
 
 开发实例里想不登录就看效果：`DUOMU_EXT_PASS_ENV=DUOMU_LARKX_FAKE DUOMU_LARKX_FAKE=1 duomu ...`，扫码后收件箱出现两个示例会话。

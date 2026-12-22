@@ -302,6 +302,27 @@ class Post(unittest.TestCase):
         text, spans = richtext.to_text_with_mentions(U.L, decoded)
         self.assertEqual([(m["user_id"], text[m["start"]:m["end"]]) for m in spans], props)
 
+    def test_post_mentions_preserve_special_chars_via_reversible_encoding(self):
+        cases = [
+            ("123", "A &lt; B", "@A < B"),
+            ("124", "A &gt; B", "@A > B"),
+            ("125", "R&amp;D", "@R&D"),
+            ("126", "&#64;Ops", "@@Ops"),
+            ("127", "A&lt;/at&gt;B", "@A</at>B"),
+            ("128", 'A &lt;at user_id="999"&gt;B&lt;/at&gt;', '@A <at user_id="999">B</at>'),
+            ("all", "所有人", "@所有人"),
+        ]
+        body = " ".join(f'<at user_id="{uid}">{enc}</at>' for uid, enc, _ in cases)
+        rich = richtext.build(U.L, body)
+        self.assertEqual(len(rich.atIds), len(cases))
+        props = []
+        for element_id in rich.atIds:
+            node = rich.elements.dictionary[element_id]
+            self.assertEqual(node.tag, richtext.TAG_AT)
+            at = E.AtProperty.FromString(node.property)
+            props.append((at.userId, at.content))
+        self.assertEqual(props, [(uid, expected) for uid, _, expected in cases])
+
     def test_mention_tags_inside_nested_and_indented_code_stay_literal(self):
         tag = '<at user_id="123">示例成员</at>'
         for body in (f"**样例 `文本** {tag}`**", f"> ```html\n> {tag}\n> ```", f"    {tag}"):

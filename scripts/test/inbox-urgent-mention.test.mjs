@@ -277,6 +277,7 @@ test("group urgent modal pre-selects unread @ mentions, filters sms_phone on sms
   const targets = {
     kind: "group",
     can_urgent: true,
+    read_state_known: true,
     members: [
       { id: "u_sun", name: "孙凯", mentioned: true, unread: true, sms_phone: true },
       { id: "u_xu", name: "许宁", mentioned: true, unread: true, sms_phone: false },
@@ -284,6 +285,8 @@ test("group urgent modal pre-selects unread @ mentions, filters sms_phone on sms
       { id: "u_chen", name: "陈敏", mentioned: false, unread: true, sms_phone: true },
       { id: "u_zhao", name: "赵六", mentioned: false, unread: false, sms_phone: true },
     ],
+    unread_ids: ["u_sun", "u_xu", "u_chen"],
+    read_ids: ["u_lin", "u_zhao"],
   };
   const f = createLarkFixture({ message: msg, targets });
   f.root.dispatch("contextmenu", { target: f.msgEl });
@@ -395,4 +398,137 @@ test("CSS keeps 4-column override scoped to urgent and restricts 44px touch size
   assert.ok(start > 0 && coarse > start);
   const desktopSection = css.slice(start, coarse);
   assert.doesNotMatch(desktopSection, /\b44px\b/, "desktop urgent/mention styles must not use 44px touch sizing");
+  // P2-1: zero duplicated avatar hex palette or #fff in urgent/mention code
+  assert.doesNotMatch(source("inbox-lark.js"), /#0f766e/, "inbox-lark.js must reuse R.avatarColor");
+  assert.doesNotMatch(source("inbox-mention.js"), /#0f766e/, "inbox-mention.js must reuse duomuInboxLarkRender.avatarColor");
+  assert.doesNotMatch(desktopSection, /color:\s*#fff/i, "avatar text must use var(--lark-on-avatar)");
+});
+
+test("P1-1/P1-2/P1-3: tri-state read/unread/unknown, unknown read state disables unread quick-select, and restrictions_unknown blocks SMS/phone", async () => {
+  // Unknown read state (read_state_known=false, unread omitted) must NOT pre-select @ members and must disable unread quick-select
+  const fUnk = createLarkFixture({
+    message: { id: "m20", mine: true, can_urgent: true, text: "@孙凯 请看" },
+    targets: {
+      kind: "group", can_urgent: true, read_state_known: false, restrictions_unknown: true,
+      members: [
+        { id: "u_sun", name: "孙凯", mentioned: true, sms_phone: false, sms_phone_reason: "restriction_unknown" },
+        { id: "u_chen", name: "陈敏", mentioned: false, sms_phone: false, sms_phone_reason: "restriction_unknown" },
+      ],
+    },
+  });
+  fUnk.root.dispatch("contextmenu", { target: fUnk.msgEl });
+  fUnk.click(fUnk.btn({ larkMenuAction: "urgent" }));
+  await nextTick();
+  assert.equal(fUnk.children.get("[data-urgent-count]").textContent, "已选 0 人", "unknown read state must not auto-preselect");
+  assert.match(fUnk.children.get("[data-urgent-quick]").innerHTML, /data-urgent-quick-unread disabled/);
+  assert.match(fUnk.children.get("[data-urgent-list]").innerHTML, /其他成员/);
+  assert.doesNotMatch(fUnk.children.get("[data-urgent-list]").innerHTML, /其他未读/);
+  // Switching to SMS when restrictions_unknown=true shows restriction warning and disables submit
+  fUnk.click(fUnk.btn({ urgentType: "sms" }));
+  assert.match(fUnk.children.get("[data-urgent-warn]").innerHTML, /暂时无法核验短信\/电话加急限制/);
+  assert.equal(fUnk.children.get("[data-lark-urgent-confirm]").disabled, true);
+});
+
+test("P1-7: partial urgent receipts distinguish confirmed, skipped and unconfirmed without ever backfilling 0 confirmed", async () => {
+  const cases = [
+    [{ status: "partial", type: "app", chatter_ids: ["u1"], unconfirmed_ids: ["u2"] }, "已加急 1 人（1 人未确认）"],
+    [{ status: "partial", type: "app", chatter_ids: [], skipped_ids: ["u1", "u2"] }, "已加急 0 人（2 人未送达）"],
+    [{ status: "partial", type: "app", chatter_ids: ["u1"], skipped_ids: ["u2"], unconfirmed_ids: ["u3"] }, "已加急 1 人（1 人未送达，1 人未确认）"],
+  ];
+  for (const [urgentRes, expectedToast] of cases) {
+    const f = createLarkFixture({
+      message: { id: "m30", mine: true, can_urgent: true, text: "通知" },
+      targets: {
+        kind: "group", can_urgent: true, read_state_known: true,
+        members: [
+          { id: "u1", name: "甲", mentioned: true, unread: true, sms_phone: true },
+          { id: "u2", name: "乙", mentioned: true, unread: true, sms_phone: true },
+        ],
+      },
+      urgentResponse: { urgent: urgentRes },
+    });
+    f.root.dispatch("contextmenu", { target: f.msgEl });
+    f.click(f.btn({ larkMenuAction: "urgent" }));
+    await nextTick();
+    f.click(f.btn({}, ["data-lark-urgent-confirm"]));
+    await nextTick();
+    assert.equal(f.toasts[0][0], expectedToast);
+  }
+});
+
+test("P1-8: urgent modal caps selection at 200 recipients and reports limit on 201st", async () => {
+  const members = Array.from({ length: 205 }, (_, i) => ({
+    id: String(1000 + i), name: `成员${i}`, mentioned: false, unread: true, sms_phone: true,
+  }));
+  const f = createLarkFixture({
+    message: { id: "m40", mine: true, can_urgent: true, text: "全员" },
+    targets: { kind: "group", can_urgent: true, read_state_known: true, members },
+  });
+  f.root.dispatch("contextmenu", { target: f.msgEl });
+  f.click(f.btn({ larkMenuAction: "urgent" }));
+  await nextTick();
+  // Quick-select unread caps at 200 and surfaces explicit message
+  f.click(f.btn({}, ["data-urgent-quick-unread"]));
+  assert.equal(f.children.get("[data-urgent-count]").textContent, "已选 200 / 200 人");
+  assert.match(f.children.get("[data-lark-urgent-error]").textContent, /200/);
+  // Checking 201st member is blocked
+  const cb201 = { hasAttribute: (a) => a === "data-urgent-uid", dataset: { urgentUid: "1204" }, checked: true };
+  f.dialog.dispatch("change", { target: cb201 });
+  assert.equal(cb201.checked, false);
+  assert.match(f.children.get("[data-lark-urgent-error]").textContent, /200/);
+});
+
+test("P1-5: mention serialize reversibly encodes special characters in display names", async () => {
+  const names = [
+    ["123", "A < B", '<at user_id="123">A &lt; B</at>'],
+    ["124", "A > B", '<at user_id="124">A &gt; B</at>'],
+    ["125", "R&D", '<at user_id="125">R&amp;D</at>'],
+    ["126", "@Ops", '<at user_id="126">&#64;Ops</at>'],
+  ];
+  for (const [id, name, expected] of names) {
+    const rootHandlers = new Map();
+    const root = { addEventListener: (ev, fn) => rootHandlers.set(ev, fn) };
+    let pickerClick;
+    const pickerEl = {
+      isConnected: true, innerHTML: "", style: {},
+      setAttribute() {},
+      matches: () => true,
+      showPopover() {},
+      hidePopover() {},
+      querySelector: () => null,
+      addEventListener(ev, fn) { if (ev === "click") pickerClick = fn; },
+    };
+    const ctx = {
+      window: {
+        duomuIcons: { svg: () => "" },
+        duomuMarkdown: { esc: (s) => String(s ?? "") },
+        addEventListener() {},
+        innerWidth: 1280, innerHeight: 800,
+      },
+      globalThis: null,
+      document: { body: { append() {} }, createElement: () => pickerEl },
+      DuomuI18n: { t: (_k, _v, zh) => zh, onChange: () => {} },
+      Event: class { constructor(type) { this.type = type; } },
+    };
+    ctx.globalThis = ctx;
+    vm.runInNewContext(source("inbox-mention.js"), ctx);
+    const mod = ctx.duomuInboxMention;
+    const ta = {
+      isConnected: true, disabled: false, value: "@", selectionStart: 1, selectionEnd: 1,
+      matches: (s) => s.includes("data-conv-input"),
+      hasAttribute: () => false,
+      closest: () => ({ getBoundingClientRect: () => ({ left: 0, top: 300, bottom: 340 }), querySelector: () => null, isConnected: true }),
+      setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; },
+      focus() {},
+      dispatchEvent() {},
+    };
+    mod.attach(root, {
+      detail: () => ({ conv: { id: "larkx:g_spec", ext: "larkx", kind: "group" } }),
+      action: async () => ({ members: [{ id, name }], can_at_all: false }),
+    });
+    rootHandlers.get("input")({ target: ta });
+    await nextTick();
+    pickerClick({ target: { closest: () => ({ dataset: { pickMention: id } }) } });
+    assert.equal(mod.serialize("larkx:g_spec", "reply", ta.value), expected);
+  }
 });

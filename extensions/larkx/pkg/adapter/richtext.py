@@ -4,6 +4,7 @@ Blocks become paragraphs, quotes and code blocks; inside a line, `code`,
 **bold**, *italic*, ~~strikethrough~~ and [links](https://…) keep their look.
 Explicit <at user_id="…">name</at> tags become native mentions.
 """
+import html
 import re
 
 # RichTextElement.Tag
@@ -38,7 +39,7 @@ _RULE = re.compile(r"^\s{0,3}([-*_])(\s*\1){2,}\s*$")
 _INDENTED_CODE = re.compile(r"^(?: {4}| {0,3}\t)")
 _AT_TAG = (
     r"""(?<!\\)<at user_id=(?P<at_quote>["'])(?P<at_id>all|[1-9][0-9]{0,18})(?P=at_quote)>"""
-    r"(?P<at_name>[^\s<>@][^<>\r\n]*)</at>"
+    r"(?P<at_name>(?:(?!</at>|<at\s)[^\s\r\n@])(?:(?!</at>|<at\s)[^\r\n])*)</at>"
 )
 # Find code before emphasis processing can split a code span at markup inside it.
 _AT_OUTSIDE_CODE = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)|" + _AT_TAG)
@@ -89,7 +90,11 @@ def inline(text, style=None, *, mentions=True):
             elif m[10] is not None:
                 out.append(("a", m[10], m[10]))
             elif offset + m.start() in at_starts:
-                out.append(("at", "@" + m["at_name"].rstrip(), m["at_id"]))
+                decoded = html.unescape(m["at_name"]).rstrip()
+                if decoded:
+                    out.append(("at", "@" + decoded, m["at_id"]))
+                else:
+                    plain(m[0])
             else:
                 plain(m[0])
         plain(line[start:])

@@ -97,24 +97,27 @@ type LarkChatMember struct {
 	SMSPhone       bool   `json:"sms_phone"`
 	SMSPhoneReason string `json:"sms_phone_reason,omitempty"`
 	Mentioned      bool   `json:"mentioned,omitempty"`
-	Unread         bool   `json:"unread,omitempty"`
+	Unread         *bool  `json:"unread,omitempty"`
 }
 
 type LarkUrgentTargets struct {
-	Kind      string           `json:"kind"` // group or dm
-	CanUrgent bool             `json:"can_urgent"`
-	Peer      *LarkChatMember  `json:"peer,omitempty"`
-	Members   []LarkChatMember `json:"members,omitempty"`
-	AtUserIDs []string         `json:"at_user_ids,omitempty"`
-	UnreadIDs []string         `json:"unread_ids,omitempty"`
-	ReadIDs   []string         `json:"read_ids,omitempty"`
+	Kind                string           `json:"kind"` // group or dm
+	CanUrgent           bool             `json:"can_urgent"`
+	ReadStateKnown      bool             `json:"read_state_known"`
+	RestrictionsUnknown bool             `json:"restrictions_unknown,omitempty"`
+	Peer                *LarkChatMember  `json:"peer,omitempty"`
+	Members             []LarkChatMember `json:"members,omitempty"`
+	AtUserIDs           []string         `json:"at_user_ids,omitempty"`
+	UnreadIDs           []string         `json:"unread_ids,omitempty"`
+	ReadIDs             []string         `json:"read_ids,omitempty"`
 }
 
 type LarkUrgentResult struct {
-	Status     string   `json:"status"` // ok or partial
-	Type       string   `json:"type"`
-	ChatterIDs []string `json:"chatter_ids,omitempty"`
-	SkippedIDs []string `json:"skipped_ids,omitempty"`
+	Status         string   `json:"status"` // ok or partial
+	Type           string   `json:"type"`
+	ChatterIDs     []string `json:"chatter_ids"`
+	SkippedIDs     []string `json:"skipped_ids,omitempty"`
+	UnconfirmedIDs []string `json:"unconfirmed_ids,omitempty"`
 }
 
 type LarkGroupRead struct {

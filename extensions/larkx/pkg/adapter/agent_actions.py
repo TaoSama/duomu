@@ -331,15 +331,24 @@ def _urgent_message(ext, args, rid):
         if lower in ("at", "unread"):
             targets_res = b.inbox_lark_action({"action": "urgent_targets", "chat_id": chat, "message_id": mid}) or {}
             info = targets_res.get("urgent_targets") or {}
+            if lower == "unread" and not info.get("read_state_known"):
+                raise ValueError("暂时无法获取该消息的已读回执，请明确指定加急接收人 ID")
+            if utype in ("sms", "phone") and info.get("restrictions_unknown"):
+                raise peer.Error("restrictions_unavailable", "暂时无法校验短信/电话加急限制，已阻止发送强打扰")
             if info.get("kind") == "dm":
                 peer_obj = info.get("peer") or {}
-                if peer_obj.get("id"):
-                    if utype in ("sms", "phone") and not peer_obj.get("sms_phone", True):
-                        raise ValueError("私聊对方当前不支持%s加急" % ("短信" if utype == "sms" else "电话"))
-                    uids = [str(peer_obj["id"])]
+                if not peer_obj.get("id"):
+                    raise ValueError("暂时无法识别私聊接收人")
+                if lower == "at" and not peer_obj.get("mentioned"):
+                    raise ValueError("私聊消息未 @ 对方，请省略 users 直接加急私聊对方")
+                if lower == "unread" and peer_obj.get("unread") is not True:
+                    raise ValueError("私聊对方已读该消息，没有未读可加急成员")
+                if utype in ("sms", "phone") and not peer_obj.get("sms_phone", True):
+                    raise ValueError("私聊对方当前不支持%s加急" % ("短信" if utype == "sms" else "电话"))
+                uids = [str(peer_obj["id"])]
             else:
                 members = info.get("members") or []
-                picked = [m for m in members if (m.get("mentioned") if lower == "at" else m.get("unread"))]
+                picked = [m for m in members if (m.get("mentioned") if lower == "at" else m.get("unread") is True)]
                 if utype in ("sms", "phone"):
                     picked = [m for m in picked if m.get("sms_phone", True)]
                 uids = [str(m["id"]) for m in picked if m.get("id")]
@@ -348,6 +357,8 @@ def _urgent_message(ext, args, rid):
                 raise ValueError("没有符合条件的%s可加急成员" % label)
         else:
             uids = _split_tokens(raw_users)
+    if len(uids) > 200:
+        raise ValueError("单次加急最多选择 200 人，当前已选 %d 人，请缩小范围" % len(uids))
     payload = b.inbox_lark_action({
         "action": "urgent", "chat_id": chat, "message_id": mid,
         "urgent_type": utype, "user_ids": uids,
@@ -355,10 +366,13 @@ def _urgent_message(ext, args, rid):
     urgent = payload.get("urgent") or {}
     confirmed = urgent.get("chatter_ids") or []
     skipped = urgent.get("skipped_ids") or []
+    unconfirmed = urgent.get("unconfirmed_ids") or []
     noun = {"app": "应用内", "sms": "短信", "phone": "电话"}[utype]
-    text = "已对消息 %s 发起%s加急（%d 人）" % (mid, noun, len(confirmed))
-    if urgent.get("status") == "partial" or skipped:
-        text += "；部分跳过 %d 人" % len(skipped)
+    text = "已对消息 %s 发起%s加急（确认 %d 人）" % (mid, noun, len(confirmed))
+    if skipped:
+        text += "；跳过 %d 人" % len(skipped)
+    if unconfirmed:
+        text += "；未确认 %d 人" % len(unconfirmed)
     return _result(text, items=[payload])
 
 def _list_chat_members(ext, args, rid):

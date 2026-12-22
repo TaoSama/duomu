@@ -713,7 +713,7 @@ button.lark-message-quote:hover { text-decoration: underline; }
 }
 .lark-urgent-type {
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%;
-  min-height: var(--seg-h, 32px);
+  height: auto; min-height: var(--seg-h, 32px);
 }
 .lark-urgent-type button {
   display: inline-flex; align-items: center; justify-content: center; gap: 5px;
@@ -739,8 +739,8 @@ button.lark-message-quote:hover { text-decoration: underline; }
 .lark-urgent-search .ico-lead { display: inline-flex; color: var(--t-icon); flex: none; }
 .lark-urgent-search .ico-lead .ico { width: 15px; height: 15px; }
 .lark-urgent-search input {
-  flex: 1 1 auto; min-width: 0; height: 32px; border: 0; padding: 0;
-  background: transparent; color: var(--fg); font: inherit; font-size: var(--fs-body); outline: none;
+  flex: 1 1 auto; min-width: 0; height: 100%; min-height: 30px; border: 0; padding: 0;
+  background: transparent; color: var(--fg); font: inherit; font-size: var(--fs-meta); outline: none;
 }
 .lark-urgent-search .icon-btn { flex: none; }
 .lark-urgent-quick { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -779,7 +779,8 @@ button.lark-message-quote:hover { text-decoration: underline; }
 .u-ava, .m-ava {
   position: relative; flex: none; display: grid; place-items: center;
   width: 26px; height: 26px; border-radius: 50%; overflow: hidden;
-  color: #fff; font-size: var(--fs-small); font-weight: var(--fw-medium);
+  background: var(--avatar-bg); color: var(--lark-on-avatar);
+  font-size: var(--fs-small); font-weight: var(--fw-medium);
 }
 .u-ava > img, .m-ava > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .m-ava.all { background: color-mix(in srgb, var(--info) 16%, var(--bg)); color: var(--info); }
@@ -861,9 +862,13 @@ button.lark-message-quote:hover { text-decoration: underline; }
   .lark-inbox-reaction, .lark-topic-acts button, .lark-topic-tabs button { min-height: 44px; }
   .lark-inbox-reaction::before { inset-block: 6px; }
   .im-forward-head .icon-btn { min-width: 44px; min-height: 44px; }
-  .lark-urgent-type button, .lark-urgent-search, .lark-urgent-quick button,
-  .lark-urgent-dialog label.urgent-row, .lark-urgent-read-summary,
-  .lark-urgent-foot .btn, .lark-mention-item { min-height: 44px; }
+  .lark-urgent-type { height: auto; min-height: 44px; }
+  .lark-urgent-type button, .lark-urgent-search, .lark-urgent-search input,
+  .lark-urgent-quick button, .lark-urgent-dialog label.urgent-row,
+  .lark-urgent-read-summary, .lark-urgent-foot .btn, .lark-mention-item { min-height: 44px; }
+  .lark-urgent-search input { height: 44px; }
+  .conv-mention-pill { min-height: 44px; padding: 0 0 0 12px; }
+  .conv-mention-pill > button { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
   .lark-urgent-dialog > .lark-menu-head .icon-btn,
   .lark-urgent-search .icon-btn { min-width: 44px; min-height: 44px; }
 }
@@ -894,9 +899,13 @@ button.lark-message-quote:hover { text-decoration: underline; }
   }
   .lark-urgent-dialog::before { display: none; }
   .lark-urgent-foot { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
-  .lark-urgent-type button, .lark-urgent-search, .lark-urgent-quick button,
-  .lark-urgent-dialog label.urgent-row, .lark-urgent-read-summary,
-  .lark-urgent-foot .btn, .lark-mention-item { min-height: 44px; }
+  .lark-urgent-type { height: auto; min-height: 44px; }
+  .lark-urgent-type button, .lark-urgent-search, .lark-urgent-search input,
+  .lark-urgent-quick button, .lark-urgent-dialog label.urgent-row,
+  .lark-urgent-read-summary, .lark-urgent-foot .btn, .lark-mention-item { min-height: 44px; }
+  .lark-urgent-search input { height: 44px; }
+  .conv-mention-pill { min-height: 44px; padding: 0 0 0 12px; }
+  .conv-mention-pill > button { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
   .lark-urgent-dialog > .lark-menu-head .icon-btn,
   .lark-urgent-search .icon-btn { min-width: 44px; min-height: 44px; }
   .lark-inbox-menu::backdrop { background: var(--scrim); }

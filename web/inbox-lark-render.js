@@ -7,6 +7,13 @@
     THUMBSUP: "👍", HEART: "❤️", LAUGH: "😂", THANKS: "🙏", EYES: "👀", PARTY: "🎉",
     OK: "👌", SMILE: "🙂", OnIt: "👀", SOB: "😭", CLAP: "👏", FIRE: "🔥",
   };
+  const AVATAR_COLORS = ["#0f766e", "#7957a8", "#26769a", "#566f9d", "#a35872", "#a66c38"];
+  const avatarColor = (seed) => {
+    let h = 0;
+    const s = String(seed || "");
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+    return AVATAR_COLORS[h % AVATAR_COLORS.length];
+  };
   let esc;
   const rawID = (m) => m.source_id || m.id;
   const availableMessage = (m) => m?.id && (!m.id.startsWith("out:") || m.source_id) && !["system", "recalled"].includes(m.view?.kind);
@@ -165,7 +172,7 @@
 
   window.duomuInboxLarkRender = {
     init: (escape) => { esc = escape; },
-    LIKE, rawID, availableMessage, canRecall, canUrgent, summary, title, emojiCatalog, emojiLabel, emojiIcon,
+    LIKE, rawID, availableMessage, canRecall, canUrgent, avatarColor, summary, title, emojiCatalog, emojiLabel, emojiIcon,
     reactionRenderer, messageAttrs, button, openButton, subscribeButton, isRoot, isComment, commentsIn, commentSummaries,
     topicCard, topicFeed, topicDetail, messageIndex, messageQuote, messageReceipt, quoteHTML,
   };

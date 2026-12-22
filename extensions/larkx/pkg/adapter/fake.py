@@ -176,12 +176,12 @@ class Fake:
                     raise lark.NotSent("这条飞书消息暂不可加急")
                 if chat == DM:
                     return {"urgent_targets": {
-                        "kind": "dm", "can_urgent": True,
-                        "peer": {"id": "700201", "name": DM_NAME, "avatar": "https://s1-imfile.feishucdn.com/example.png", "sms_phone": True},
-                        "members": [], "at_user_ids": [], "unread_ids": [], "read_ids": [],
+                        "kind": "dm", "can_urgent": True, "read_state_known": True,
+                        "peer": {"id": "700201", "name": DM_NAME, "avatar": "https://s1-imfile.feishucdn.com/example.png", "unread": True, "sms_phone": True},
+                        "members": [], "at_user_ids": [], "unread_ids": ["700201"], "read_ids": [],
                     }}
                 return {"urgent_targets": {
-                    "kind": "group", "can_urgent": True,
+                    "kind": "group", "can_urgent": True, "read_state_known": True,
                     "members": [
                         {"id": "700101", "name": "林同学", "pinyin": "lintongxue ltx", "avatar": "https://s1-imfile.feishucdn.com/example.png", "mentioned": True, "unread": True, "sms_phone": True},
                         {"id": "700102", "name": "陈同学", "pinyin": "chentongxue ctx", "avatar": "http://example.invalid/avatar.png", "mentioned": True, "unread": False, "sms_phone": True},

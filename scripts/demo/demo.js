@@ -2781,7 +2781,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const c = inboxConvs.find((row) => row.id === body.id && row.ext === "larkx");
       if (!c) return json({ error: "找不到这个飞书会话" }, 404);
       if (c.kind === "dm") {
-        return json({ urgent_targets: { kind: "dm", can_urgent: true, peer: { id: "u_peer_" + c.chat, name: c.name || c.chat, unread: true, sms_phone: true } } });
+        return json({ urgent_targets: { kind: "dm", can_urgent: true, read_state_known: true, peer: { id: "u_peer_" + c.chat, name: c.name || c.chat, unread: true, sms_phone: true }, unread_ids: ["u_peer_" + c.chat], read_ids: [] } });
       }
       const isAtMsg = body.message_id === "receipt-part";
       const members = [
@@ -2796,7 +2796,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       ];
       return json({
         urgent_targets: {
-          kind: "group", can_urgent: true, members,
+          kind: "group", can_urgent: true, read_state_known: true, members,
           at_user_ids: isAtMsg ? ["u_sun", "u_xu", "u_lin"] : [],
           unread_ids: members.filter((m) => m.unread).map((m) => m.id),
           read_ids: members.filter((m) => !m.unread).map((m) => m.id),

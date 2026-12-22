@@ -446,16 +446,24 @@ class ActionMappingTests(unittest.TestCase):
             "action": "urgent", "chat_id": "41", "message_id": "m1",
             "urgent_type": "app", "user_ids": ["u2"],
         })
-        self.assertIn("应用内加急（1 人）", out2["text"])
+        self.assertIn("应用内加急（确认 1 人）", out2["text"])
 
         self.backend.native_inbox.result = {
-            "urgent": {"type": "phone", "status": "partial", "chatter_ids": ["u2"], "skipped_ids": ["u3"]}
+            "urgent": {"type": "phone", "status": "partial", "chatter_ids": [], "skipped_ids": ["u2"], "unconfirmed_ids": ["u3"]}
         }
         out3 = execute(self.ext, "urgent_message", {
             "chat": "41", "message_id": "m1", "users": "u2,u3", "type": "phone", "confirm_disturb": True,
         })
         self.assertEqual(self.backend.native_inbox.calls[-1]["urgent_type"], "phone")
-        self.assertIn("部分跳过 1 人", out3["text"])
+        self.assertIn("确认 0 人", out3["text"])
+        self.assertIn("跳过 1 人", out3["text"])
+        self.assertIn("未确认 1 人", out3["text"])
+
+        with self.assertRaisesRegex(peer.Error, "200"):
+            execute(self.ext, "urgent_message", {
+                "chat": "41", "message_id": "m1",
+                "users": ",".join(str(100 + i) for i in range(201)),
+            })
 
 class SmokeTests(unittest.TestCase):
     def test_every_action_runs_and_is_json_safe(self):

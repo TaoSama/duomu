@@ -6,13 +6,13 @@
   const BOUNDARY_RE = /^[\s，。！？、；：,.;:!?)\]）】"'\n\r]?$/;
   const TRIGGER_RE = /(?:^|[\s，。！？、；：([{"'（【])@([^\s@]{0,24})$/;
   const MEMBERS_TTL_MS = 60_000;
-  const AVATAR_COLORS = ["#0f766e", "#7957a8", "#26769a", "#a66c38", "#566f9d", "#a35872"];
 
   const memberCache = new Map(); // convID -> { at, members, canAtAll, inflight }
   const editorStates = new Map(); // `${convID}:${editorKey}` -> { value, selStart, selEnd, spans }
 
   let picker = null;
   let active = null; // { convID, editorKey, input, trigger, atIndex, query, activeIdx, list, loading, error, actionFn }
+  let composing = false;
 
   function stateKey(convID, editorKey) {
     return `${convID || ""}:${editorKey || "reply"}`;
@@ -29,10 +29,16 @@
   }
 
   function avatarColor(seed) {
-    let h = 0;
-    const s = String(seed || "");
-    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
-    return AVATAR_COLORS[h % AVATAR_COLORS.length];
+    return globalThis.duomuInboxLarkRender?.avatarColor?.(seed) || "var(--bg-3)";
+  }
+
+  function escapeAtName(name) {
+    return String(name ?? "")
+      .replace(/[\r\n]+/g, " ")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/@/g, "&#64;");
   }
 
   // Exact edit-range span reconciliation (fixes R2 P1-4 duplicate-name deletion bug).
@@ -115,7 +121,7 @@
     let wire = trimmed;
     for (const s of valid) {
       if (wire.slice(s.start, s.end) === "@" + s.name) {
-        wire = wire.slice(0, s.start) + `<at user_id="${s.id}">${s.name}</at>` + wire.slice(s.end);
+        wire = wire.slice(0, s.start) + `<at user_id="${s.id}">${escapeAtName(s.name)}</at>` + wire.slice(s.end);
       }
     }
     return wire;
@@ -268,8 +274,8 @@
       bodyHTML = active.list.map((item, idx) => {
         const on = idx === active.activeIdx;
         const ava = item.isAll
-          ? `<span class="m-ava all" aria-hidden="true">${ico("users")}</span>`
-          : `<span class="m-ava" style="background:${avatarColor(item.id)}" aria-hidden="true">${esc((item.name || "?").slice(0, 1))}${item.avatar ? `<img class="inbox-pic" src="${esc(item.avatar)}" alt="" loading="lazy" decoding="async">` : ""}</span>`;
+          ? `<span class="conv-ava m-ava all" aria-hidden="true">${ico("users")}</span>`
+          : `<span class="conv-ava m-ava" style="--avatar-bg:${avatarColor(item.id)}" aria-hidden="true">${esc((item.name || "?").slice(0, 1))}${item.avatar ? `<img class="inbox-pic" src="${esc(item.avatar)}" alt="" loading="lazy" decoding="async">` : ""}</span>`;
         return `<li><button type="button" class="lark-mention-item${on ? " active" : ""}" role="option" aria-selected="${on}" data-pick-mention="${esc(item.id)}">
           ${ava}<span class="m-name" title="${esc(item.name)}">${esc(item.name)}</span>
           ${item.meta ? `<span class="m-meta">${esc(item.meta)}</span>` : ""}
@@ -407,9 +413,32 @@
       root.addEventListener(ev, recordSelection, true);
     }
 
+    root.addEventListener("compositionstart", (e) => {
+      if (resolve(e.target)) composing = true;
+    }, true);
+
+    root.addEventListener("compositionend", (e) => {
+      composing = false;
+      const ctx = resolve(e.target);
+      if (!ctx) return;
+      const st = getEditorState(ctx.conv.id, ctx.editorKey, "");
+      const prevVal = st.value;
+      const nextVal = ctx.ta.value;
+      const nextSel = ctx.ta.selectionStart ?? nextVal.length;
+      if (prevVal !== nextVal) {
+        st.spans = reconcileSpans(st.spans, prevVal, nextVal, st.selStart, st.selEnd, nextSel);
+        st.value = nextVal;
+      }
+      st.selStart = nextSel;
+      st.selEnd = ctx.ta.selectionEnd ?? nextSel;
+      syncPills(ctx.ta, ctx.conv.id, ctx.editorKey);
+      detectTrigger(ctx.conv, ctx.editorKey, ctx.ta, hooks.action);
+    }, true);
+
     // Capture phase keydown so Enter/Esc/Arrows are handled BEFORE app-inbox-search-settings.js send key.
     root.addEventListener("keydown", (e) => {
       if (!active || e.target !== active.input) return;
+      if (composing || e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -445,6 +474,7 @@
     root.addEventListener("input", (e) => {
       const ctx = resolve(e.target);
       if (!ctx) return;
+      if (composing || e.isComposing) return;
       const st = getEditorState(ctx.conv.id, ctx.editorKey, "");
       const prevVal = st.value;
       const nextVal = ctx.ta.value;
