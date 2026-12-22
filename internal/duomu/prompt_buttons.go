@@ -31,10 +31,24 @@ const (
 	maxPromptButtonImportBytes  = 1 << 20 // 1 MiB
 	promptPreviewEngineRouter   = ""
 	promptPreviewEngineForceRtr = "router"
+	promptPreviewEngineAuto     = "auto"
 	promptPreviewEngineSmall    = "small-model"
 	promptPreviewMaxTokens      = 2048
 	promptPreviewSmallModelTO   = 45 * time.Second
 )
+
+func normalizePreviewEngine(v string) (string, bool) {
+	switch strings.TrimSpace(v) {
+	case promptPreviewEngineRouter, promptPreviewEngineForceRtr:
+		return promptPreviewEngineRouter, true
+	case promptPreviewEngineAuto:
+		return promptPreviewEngineAuto, true
+	case promptPreviewEngineSmall:
+		return promptPreviewEngineSmall, true
+	default:
+		return "", false
+	}
+}
 
 var (
 	promptButtonIconRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
@@ -1000,6 +1014,11 @@ func (s *Server) promptButtonsPreviewPrefs() promptButtonsPreviewPrefs {
 	s.promptButtonsMu.Lock()
 	defer s.promptButtonsMu.Unlock()
 	cfg := &s.ensurePromptButtonsLoadedLocked().cfg
+	if norm, ok := normalizePreviewEngine(cfg.PreviewEngine); ok {
+		cfg.PreviewEngine = norm
+	} else {
+		cfg.PreviewEngine = promptPreviewEngineRouter
+	}
 	return promptButtonsPreviewPrefs{
 		PreviewEngine:     cfg.PreviewEngine,
 		PreviewProviderID: cfg.PreviewProviderID,
@@ -1087,7 +1106,7 @@ func (s *Server) buildPreviewStatus(prefs promptButtonsPreviewPrefs) PromptPrevi
 			})
 		}
 	}
-	if prefs.PreviewEngine == promptPreviewEngineSmall {
+	if prefs.PreviewEngine == promptPreviewEngineSmall || prefs.PreviewEngine == promptPreviewEngineAuto {
 		if _, _, _, ok := s.resolveSmallModelPreviewTarget(prefs); ok {
 			status.ActiveEngine = "small-model"
 		} else if !status.SmallModelEnabled {
@@ -1120,11 +1139,12 @@ func (s *Server) buildPromptButtonsViewLocked(cfg PromptButtonsConfig) PromptBut
 	if s.promptButtonsCache != nil {
 		loadErr = s.promptButtonsCache.loadErr
 	}
+	engine, _ := normalizePreviewEngine(cfg.PreviewEngine)
 	return PromptButtonsView{
 		Version:           promptButtonsConfigVersion,
 		Revision:          cfg.Revision,
 		Enabled:           enabled,
-		PreviewEngine:     cfg.PreviewEngine,
+		PreviewEngine:     engine,
 		PreviewProviderID: cfg.PreviewProviderID,
 		PreviewModel:      cfg.PreviewModel,
 		DefaultsEnabled:   defaultsOn,
@@ -1133,7 +1153,7 @@ func (s *Server) buildPromptButtonsViewLocked(cfg PromptButtonsConfig) PromptBut
 		Defaults:          defaults,
 		Starters:          starters,
 		PreviewStatus: s.buildPreviewStatus(promptButtonsPreviewPrefs{
-			PreviewEngine:     cfg.PreviewEngine,
+			PreviewEngine:     engine,
 			PreviewProviderID: cfg.PreviewProviderID,
 			PreviewModel:      cfg.PreviewModel,
 		}),
@@ -1597,9 +1617,9 @@ func (s *Server) superPromptButtonsPost(w http.ResponseWriter, r *http.Request) 
 
 	case "set_prefs":
 		if req.PreviewEngine != nil {
-			engine := strings.TrimSpace(*req.PreviewEngine)
-			if engine != promptPreviewEngineRouter && engine != promptPreviewEngineForceRtr && engine != promptPreviewEngineSmall {
-				mutErr = fmt.Errorf("不支持的预览引擎 %q", engine)
+			engine, ok := normalizePreviewEngine(*req.PreviewEngine)
+			if !ok {
+				mutErr = fmt.Errorf("不支持的预览引擎 %q", strings.TrimSpace(*req.PreviewEngine))
 				break
 			}
 			cfg.PreviewEngine = engine
@@ -1633,10 +1653,12 @@ func (s *Server) superPromptButtonsPost(w http.ResponseWriter, r *http.Request) 
 			mutErr = errors.New("导入配置缺少 items 数组")
 			break
 		}
-		if inCfg.PreviewEngine != "" && inCfg.PreviewEngine != promptPreviewEngineForceRtr && inCfg.PreviewEngine != promptPreviewEngineSmall {
+		normEngine, okEngine := normalizePreviewEngine(inCfg.PreviewEngine)
+		if !okEngine {
 			mutErr = fmt.Errorf("不支持的预览引擎 %q", inCfg.PreviewEngine)
 			break
 		}
+		inCfg.PreviewEngine = normEngine
 		nextItems := make([]PromptButtonConfig, 0, len(*inCfg.Items))
 		customN := 0
 		seenBuiltin := map[string]bool{}
@@ -1960,25 +1982,28 @@ func (s *Server) streamPromptPreview(ctx context.Context, w http.ResponseWriter,
 
 	prefs := s.promptButtonsPreviewPrefs()
 	fallback := false
-	trySmall := prefs.PreviewEngine == promptPreviewEngineSmall
-	autoSmall := false
-	if prefs.PreviewEngine == promptPreviewEngineRouter {
-		if _, _, _, ready := s.resolveSmallModelPreviewTarget(prefs); ready {
-			trySmall = true
-			autoSmall = true
-		}
-	}
+	trySmall := prefs.PreviewEngine == promptPreviewEngineSmall || prefs.PreviewEngine == promptPreviewEngineAuto
+	autoSmall := prefs.PreviewEngine == promptPreviewEngineAuto
 	if trySmall {
 		var writeErr error
+		metaSent := false
+		sentModel := ""
 		if _, _, chosenModel, ready := s.resolveSmallModelPreviewTarget(prefs); ready {
 			writeErr = writeEvent("meta", map[string]any{"model": chosenModel, "engine": promptPreviewEngineSmall, "fallback": false})
 			if writeErr != nil || ctx.Err() != nil {
 				return
 			}
+			metaSent = true
+			sentModel = chosenModel
 		}
 		smReply, smModel, tried, emitted, smErr := s.runSmallModelPreviewStream(
 			ctx, a.Quote, a.Question, prefs,
 			func(model string) error {
+				if metaSent && model == sentModel {
+					return nil
+				}
+				metaSent = true
+				sentModel = model
 				writeErr = writeEvent("meta", map[string]any{"model": model, "engine": promptPreviewEngineSmall, "fallback": false})
 				return writeErr
 			},
@@ -2031,18 +2056,28 @@ func (s *Server) streamPromptPreview(ctx context.Context, w http.ResponseWriter,
 		return
 	}
 	if errMsg != "" {
-		_ = writeEvent("error", map[string]string{"error": errMsg, "code": errCode})
+		payload := map[string]any{"error": errMsg, "code": errCode}
+		if errCode == "truncated" {
+			payload["truncated"] = true
+		}
+		_ = writeEvent("error", payload)
 		return
 	}
 	_ = writeEvent("done", map[string]any{"reply": rReply, "model": rModel, "engine": "router", "fallback": fallback})
 }
 
-// fastPreviewEffort caps Router preview reasoning effort to "low" on Codex and
-// Claude so one-shot previews stream their first token in seconds instead of
-// spending 15-30s on deep reasoning before emitting output.
+// fastPreviewEffort caps Router preview reasoning effort to "low" on Codex,
+// Claude, and effort-capable Antigravity models so one-shot previews stream
+// their first token quickly instead of spending 10-30s on deep reasoning.
 func fastPreviewEffort(router routerView) string {
 	bin := kinds[router.Kind]
-	if bin != "codex" && bin != "claude" {
+	switch bin {
+	case "codex", "claude":
+	case "agy":
+		if _, lvl := agySplit(router.Model); lvl != "" || !agyTakesEffort(router.Model) {
+			return router.Effort
+		}
+	default:
 		return router.Effort
 	}
 	switch strings.ToLower(strings.TrimSpace(router.Effort)) {
@@ -2054,6 +2089,9 @@ func fastPreviewEffort(router routerView) string {
 }
 
 func previewRouterErrorMessage(err error, emitted bool) string {
+	if errors.Is(err, errSmallModelTruncated) {
+		return strings.TrimPrefix(err.Error(), errSmallModelTruncated.Error()+": ")
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "预览生成超时，请点击重试，或在「接入 → 快捷按钮」切换更快的轻量小模型"
 	}
@@ -2095,7 +2133,7 @@ func (s *Server) runRouterPreviewStream(ctx context.Context, prompt string, onSt
 	if err := ensureStarted(); err != nil {
 		return "", router.Model, false, http.StatusOK, "", ""
 	}
-	run := asideRun{Kind: router.Kind, Alias: router.Alias, Model: router.Model, Effort: fastPreviewEffort(router), Prompt: prompt}
+	run := asideRun{Kind: router.Kind, Alias: router.Alias, Model: router.Model, Effort: fastPreviewEffort(router), Prompt: prompt, Preview: true}
 	rReply, err := s.asideStreamOn(ctx, router.Machine, run, func(delta string) error {
 		if delta == "" {
 			return nil
@@ -2111,7 +2149,11 @@ func (s *Server) runRouterPreviewStream(ctx context.Context, prompt string, onSt
 	})
 	if err != nil || strings.TrimSpace(rReply) == "" {
 		log.Printf("aside stream on %q: %v", router.Machine, err)
-		return strings.TrimSpace(rReply), router.Model, emitted, http.StatusBadGateway, "", previewRouterErrorMessage(err, emitted)
+		errCode := ""
+		if errors.Is(err, errSmallModelTruncated) {
+			errCode = "truncated"
+		}
+		return strings.TrimSpace(rReply), router.Model, emitted, http.StatusBadGateway, errCode, previewRouterErrorMessage(err, emitted)
 	}
 	return strings.TrimSpace(rReply), router.Model, emitted, http.StatusOK, "", ""
 }
@@ -2127,7 +2169,7 @@ func (s *Server) runRouterPreview(ctx context.Context, prompt string) (reply, mo
 	default:
 		return "", "", http.StatusTooManyRequests, "", "侧边聊天正在忙，请稍后重试"
 	}
-	run := asideRun{Kind: router.Kind, Alias: router.Alias, Model: router.Model, Effort: fastPreviewEffort(router), Prompt: prompt}
+	run := asideRun{Kind: router.Kind, Alias: router.Alias, Model: router.Model, Effort: fastPreviewEffort(router), Prompt: prompt, Preview: true}
 	rReply, err := s.asideOn(ctx, router.Machine, run)
 	if err != nil || strings.TrimSpace(rReply) == "" {
 		log.Printf("aside on %q: %v", router.Machine, err)
@@ -2141,14 +2183,8 @@ func (s *Server) executePromptPreview(ctx context.Context, a asideRequest, promp
 	defer cancel()
 
 	prefs := s.promptButtonsPreviewPrefs()
-	trySmall := prefs.PreviewEngine == promptPreviewEngineSmall
-	autoSmall := false
-	if prefs.PreviewEngine == promptPreviewEngineRouter {
-		if _, _, _, ready := s.resolveSmallModelPreviewTarget(prefs); ready {
-			trySmall = true
-			autoSmall = true
-		}
-	}
+	trySmall := prefs.PreviewEngine == promptPreviewEngineSmall || prefs.PreviewEngine == promptPreviewEngineAuto
+	autoSmall := prefs.PreviewEngine == promptPreviewEngineAuto
 	if trySmall {
 		smReply, smModel, tried, smErr := s.runSmallModelPreview(ctx, a.Quote, a.Question, prefs)
 		if tried && smErr == nil && smReply != "" {

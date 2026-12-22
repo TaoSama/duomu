@@ -200,7 +200,8 @@
       }).join("")}</div>
     </div>`).join("");
 
-    const previewEngine = data.preview_engine === "small-model" ? "small-model" : "";
+    const rawEngine = String(data.preview_engine || "").trim();
+    const previewEngine = rawEngine === "small-model" ? "small-model" : (rawEngine === "auto" ? "auto" : "");
     const ps = data.preview_status || { small_model_enabled: false, providers: [] };
     const readyProviders = (ps.providers || []).filter((p) => p.has_api_key);
     const chosenProvider = readyProviders.find((p) => p.id === data.preview_provider_id) || null;
@@ -228,7 +229,14 @@
               : tx("pb.previewFallbackDisabled", null, "小模型扩展未开启，预览时将自动回退调度模型。"))}</span>
             <a class="btn small ghost" href="#/auto/hooks/ext/small-model">${esc(tx("pb.previewGoSmallModel", null, "前往配置小模型"))}</a>
           </div>`)
-      : "";
+      : (previewEngine === "auto"
+        ? `<div class="pb-pref-sub">
+            <span class="pill ${ps.small_model_enabled && readyProviders.length ? "ok" : "plain"}">${esc(ps.small_model_enabled && readyProviders.length
+              ? tx("pb.previewAutoReady", null, "当前已检测到可用小模型，预览将优先使用小模型加速，失败时自动回退调度模型。")
+              : tx("pb.previewAutoFallback", null, "当前未启用可用小模型，预览将自动使用调度模型。"))}</span>
+            ${!(ps.small_model_enabled && readyProviders.length) ? `<a class="btn small ghost" href="#/auto/hooks/ext/small-model">${esc(tx("pb.previewGoSmallModel", null, "前往配置小模型"))}</a>` : ""}
+          </div>`
+        : "");
 
     const loadBanner = data.load_error
       ? `<div class="card"><div class="form"><p class="ext-warn bad">${esc(data.load_error)}</p>
@@ -297,11 +305,12 @@
         <div class="pb-pref-row">
           <div class="pb-pref-label">
             <b>${esc(tx("pb.previewEngineLabel", null, "预览所用模型"))}</b>
-            <small>${esc(tx("pb.previewDataHint", null, "预览仅发送当前选中或指定内容；默认优先使用已配好的小模型加速，否则以轻量推理档位走调度模型流式输出。"))}</small>
+            <small>${esc(tx("pb.previewDataHint", null, "预览仅发送当前选中或指定内容，按所选模式路由；仅在明确选择「自动优选」或「小模型扩展」时使用小模型，不可用时安全回退调度模型。"))}</small>
           </div>
           <div class="pb-pref-ctrl">
             <div class="seg" role="group" aria-label="${esc(tx("pb.previewEngineLabel", null, "预览所用模型"))}">
               <button type="button" class="${previewEngine === "" ? "on" : ""}" data-pb-engine="">${esc(tx("pb.previewEngineRouter", null, "跟随调度模型"))}</button>
+              <button type="button" class="${previewEngine === "auto" ? "on" : ""}" data-pb-engine="auto">${esc(tx("pb.previewEngineAuto", null, "自动优选"))}</button>
               <button type="button" class="${previewEngine === "small-model" ? "on" : ""}" data-pb-engine="small-model">${esc(tx("pb.previewEngineSmall", null, "小模型扩展"))}</button>
             </div>
           </div>
@@ -1366,7 +1375,9 @@
           }
           if (btn.hasAttribute("data-pb-engine")) {
             const engine = btn.dataset.pbEngine;
-            if ((state.data?.preview_engine || "") === engine) return;
+            const curRaw = String(state.data?.preview_engine || "").trim();
+            const curNorm = curRaw === "router" ? "" : curRaw;
+            if (curNorm === engine) return;
             try {
               await mutate({ action: "set_prefs", preview_engine: engine }, btn);
               deps.toast(tx("pb.previewSaved", null, "预览设置已保存"));

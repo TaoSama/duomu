@@ -1596,15 +1596,22 @@ wire_api = "responses"
 		}
 	})
 
-	t.Run("default_engine_auto_prefers_ready_small_model", func(t *testing.T) {
+	t.Run("legacy_empty_engine_stays_on_router_and_explicit_auto_uses_small_model", func(t *testing.T) {
+		smallCalled := 0
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			smallCalled++
 			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"小模型自动加速首段\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"小模型自动加速\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"第二段\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 		}))
 		defer srv.Close()
 
 		s, _ := newHandoverTestEnv(t)
 		s.ext = newExtHost(s, s.sup, s.home)
+		fakeAgentBin(t, "claude", `printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"调度模型回复"}}}'
+printf '%s\n' '{"type":"result","is_error":false,"result":"调度模型回复"}'`)
+		s.sup.mu.Lock()
+		s.sup.st.Settings.RouterKind = "claude"
+		s.sup.mu.Unlock()
 		if _, err := s.ext.configure(featureSmallModel, func(st *ExtSetting) { st.Enabled = true }); err != nil {
 			t.Fatal(err)
 		}
@@ -1613,12 +1620,45 @@ wire_api = "responses"
 		}); err != nil {
 			t.Fatal(err)
 		}
-		// Leave preview_engine at default "" -> must auto-use small-model!
+		// 1. Legacy "" ("跟随调度模型") MUST NOT silently send to small-model (stream + sync).
 		rec := httptest.NewRecorder()
 		s.superPromptPreview(rec, httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"大白话","stream":true}`)))
 		out := rec.Body.String()
-		if !strings.Contains(out, `"engine":"small-model"`) || !strings.Contains(out, "小模型自动加速首段") || !strings.Contains(out, "event: done") {
-			t.Fatalf("default engine did not auto-prefer ready small-model: %s", out)
+		if smallCalled != 0 || !strings.Contains(out, `"engine":"router"`) || !strings.Contains(out, "调度模型回复") {
+			t.Fatalf("legacy empty preview_engine must stay on router; smallCalled=%d out=%s", smallCalled, out)
+		}
+		recSync := httptest.NewRecorder()
+		s.superPromptPreview(recSync, httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"大白话","stream":false}`)))
+		if smallCalled != 0 || !strings.Contains(recSync.Body.String(), `"engine":"router"`) {
+			t.Fatalf("legacy empty preview_engine sync must stay on router; smallCalled=%d out=%s", smallCalled, recSync.Body.String())
+		}
+
+		// 2. Explicit "auto" uses ready small-model and emits event: meta EXACTLY ONCE (P2).
+		recSet := httptest.NewRecorder()
+		s.superPromptButtonsPost(recSet, httptest.NewRequest("POST", "/api/prompt-buttons", strings.NewReader(`{"action":"set_prefs","preview_engine":"auto"}`)))
+		if recSet.Code != http.StatusOK {
+			t.Fatalf("set_prefs auto failed: %d %s", recSet.Code, recSet.Body.String())
+		}
+		recAuto := httptest.NewRecorder()
+		s.superPromptPreview(recAuto, httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"大白话","stream":true}`)))
+		autoOut := recAuto.Body.String()
+		if smallCalled != 1 || !strings.Contains(autoOut, `"engine":"small-model"`) || !strings.Contains(autoOut, "小模型自动加速") || !strings.Contains(autoOut, "event: done") {
+			t.Fatalf("explicit auto did not use small-model: smallCalled=%d out=%s", smallCalled, autoOut)
+		}
+		if gotMeta := strings.Count(autoOut, "event: meta"); gotMeta != 1 {
+			t.Fatalf("P2: expected exactly 1 meta event on small-model stream, got %d:\n%s", gotMeta, autoOut)
+		}
+
+		// 3. Explicit "router" normalizes to Follow Router and routes back to Router.
+		recRtr := httptest.NewRecorder()
+		s.superPromptButtonsPost(recRtr, httptest.NewRequest("POST", "/api/prompt-buttons", strings.NewReader(`{"action":"set_prefs","preview_engine":"router"}`)))
+		if recRtr.Code != http.StatusOK {
+			t.Fatalf("set_prefs router failed: %d %s", recRtr.Code, recRtr.Body.String())
+		}
+		recAfter := httptest.NewRecorder()
+		s.superPromptPreview(recAfter, httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"大白话","stream":true}`)))
+		if smallCalled != 1 || !strings.Contains(recAfter.Body.String(), `"engine":"router"`) {
+			t.Fatalf("router engine must stay on router; smallCalled=%d out=%s", smallCalled, recAfter.Body.String())
 		}
 	})
 
@@ -1632,9 +1672,384 @@ wire_api = "responses"
 		if got := fastPreviewEffort(routerView{Kind: "claude", Effort: ""}); got != "low" {
 			t.Fatalf("claude empty -> %q, want low", got)
 		}
+		if got := fastPreviewEffort(routerView{Kind: "agy", Model: "claude-opus-5-5", Effort: "high"}); got != "low" {
+			t.Fatalf("agy claude-opus-5-5 high -> %q, want low", got)
+		}
 		msg := previewRouterErrorMessage(context.DeadlineExceeded, false)
 		if !strings.Contains(msg, "超时") {
 			t.Fatalf("expected timeout hint, got %q", msg)
 		}
 	})
+}
+
+// R4 P1-2: Antigravity step_update incremental streaming + fast low effort override on preview.
+func TestPromptButtonsR4AgyIncrementalStreaming(t *testing.T) {
+	t.Run("parse_step_update_text_delta_and_error", func(t *testing.T) {
+		delta, snap, done, err := parseAgyStreamLine([]byte(`{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"第一段大白话"}}`))
+		if err != nil || delta != "第一段大白话" || snap != "" || done {
+			t.Fatalf("unexpected step_update parse: delta=%q snap=%q done=%v err=%v", delta, snap, done, err)
+		}
+		_, _, _, err = parseAgyStreamLine([]byte(`{"event":"step_update","step_update":{"step_index":1,"state":"ERROR","step_type":"agent_response","error":"quota exceeded"}}`))
+		if err == nil || !strings.Contains(err.Error(), "quota exceeded") {
+			t.Fatalf("expected step_update error, got %v", err)
+		}
+	})
+
+	t.Run("agy_node_streams_step_update_chunks_before_completion_and_uses_low_effort", func(t *testing.T) {
+		gateFile := filepath.Join(t.TempDir(), "release")
+		argsFile := filepath.Join(t.TempDir(), "args.txt")
+		binDir := t.TempDir()
+		fakeAgy := filepath.Join(binDir, "agy")
+		script := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "models" ]; then
+  printf 'claude-opus-5-5-low\tClaude Opus 5.5 (Low)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\n'
+  exit 0
+fi
+printf '%%s\n' "$@" > %q
+read _line
+printf '{"event":"init","conversation_id":"c1"}\n'
+printf '{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"首段大白话"}}\n'
+i=0
+while [ ! -f %q ] && [ "$i" -lt 100 ]; do
+  sleep 0.02
+  i=$((i+1))
+done
+printf '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"，第二段补充"}}\n'
+printf '{"event":"result","result":{"status":"SUCCESS","response":"首段大白话，第二段补充"}}\n'
+`, argsFile, gateFile)
+		if err := os.WriteFile(fakeAgy, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		prevAgy, hadAgy := binCache.Load("agy")
+		binCache.Store("agy", fakeAgy)
+		t.Cleanup(func() {
+			if hadAgy {
+				binCache.Store("agy", prevAgy)
+			} else {
+				binCache.Delete("agy")
+			}
+		})
+
+		nodeSrv, _ := newHandoverTestEnv(t)
+		hub, machine := remoteNode(t, newFakeHerdr(t), nodeSrv.NodeRoutes(), true)
+		hubSrv, _ := newHandoverTestEnv(t)
+		hubSrv.herdr = hub
+		hubSrv.ext = newExtHost(hubSrv, hubSrv.sup, hubSrv.home)
+		hubSrv.sup.mu.Lock()
+		hubSrv.sup.st.Settings.RouterMachine = machine.ID
+		hubSrv.sup.st.Settings.RouterKind = "agy"
+		hubSrv.sup.st.Settings.RouterModel = "claude-opus-5-5"
+		hubSrv.sup.st.Settings.RouterEffort = "high"
+		hubSrv.sup.mu.Unlock()
+
+		firstArrived := make(chan struct{}, 1)
+		rec := &blockingStreamRecorder{
+			onWrite: func(chunk string) error {
+				if strings.Contains(chunk, "首段大白话") {
+					select {
+					case firstArrived <- struct{}{}:
+					default:
+					}
+				}
+				return nil
+			},
+		}
+		doneCh := make(chan struct{})
+		go func() {
+			defer close(doneCh)
+			req := httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"备份方案原文","question":"大白话","stream":true}`))
+			hubSrv.superPromptPreview(rec, req)
+		}()
+
+		select {
+		case <-firstArrived:
+		case <-time.After(5 * time.Second):
+			_ = os.WriteFile(gateFile, []byte("go"), 0o600)
+			<-doneCh
+			rec.mu.Lock()
+			got := rec.buf.String()
+			rec.mu.Unlock()
+			t.Fatalf("agy NodeRoutes chunk 1 did not stream before release; got: %s", got)
+		}
+		rec.mu.Lock()
+		beforeRelease := rec.buf.String()
+		rec.mu.Unlock()
+		if strings.Contains(beforeRelease, "第二段补充") || strings.Contains(beforeRelease, "event: done") {
+			_ = os.WriteFile(gateFile, []byte("go"), 0o600)
+			<-doneCh
+			t.Fatalf("agy NodeRoutes chunk 2/done arrived prematurely: %s", beforeRelease)
+		}
+		_ = os.WriteFile(gateFile, []byte("go"), 0o600)
+		<-doneCh
+		rec.mu.Lock()
+		finalSSE := rec.buf.String()
+		rec.mu.Unlock()
+		if !strings.Contains(finalSSE, "第二段补充") || !strings.Contains(finalSSE, "event: done") {
+			t.Fatalf("agy NodeRoutes final SSE missing completion: %s", finalSSE)
+		}
+		gotArgs, _ := os.ReadFile(argsFile)
+		if !strings.Contains(string(gotArgs), "--effort\nlow\n") {
+			t.Fatalf("expected agy preview to downgrade high -> low effort, got args:\n%s", string(gotArgs))
+		}
+	})
+
+	t.Run("live_agy_three_buttons", func(t *testing.T) {
+		if os.Getenv("DUOMU_LIVE_AGY_VERIFY") != "1" {
+			t.Skip("set DUOMU_LIVE_AGY_VERIFY=1 to run live agy 3-button streaming probe")
+		}
+		realAgy, err := exec.LookPath("agy")
+		if err != nil {
+			t.Skip("agy binary not installed")
+		}
+		prevAgy, hadAgy := binCache.Load("agy")
+		binCache.Store("agy", realAgy)
+		t.Cleanup(func() {
+			if hadAgy {
+				binCache.Store("agy", prevAgy)
+			} else {
+				binCache.Delete("agy")
+			}
+		})
+
+		s, _ := newHandoverTestEnv(t)
+		s.home, _ = os.UserHomeDir()
+		s.ext = newExtHost(s, s.sup, s.home)
+		s.sup.mu.Lock()
+		s.sup.st.Settings.RouterKind = "agy"
+		s.sup.st.Settings.RouterAlias = "agyo"
+		s.sup.st.Settings.RouterModel = "claude-opus-5-5"
+		s.sup.st.Settings.RouterEffort = "high"
+		s.sup.mu.Unlock()
+
+		const quote = "目前有两个备份方案：方案 A 每天凌晨全量备份到对象存储，恢复简单但成本较高；方案 B 每周全量加每日增量备份，存储成本低 60% 但恢复链路更长，需要额外做每周恢复演练。"
+		cases := []struct {
+			id       string
+			title    string
+			question string
+		}{
+			{"plain", "大白话重讲", "请把这条回复用好懂、直接的大白话重新讲一遍：1. 先用 1–2 句话说清核心结论和对我的直接影响；2. 去掉官腔套话分条讲清；3. 保留关键数字与限制条件，控制在 250 字以内。"},
+			{"translate", "翻译", "请直接翻译这段内容（原文以中文为主则译为自然地道的英文），只输出译文正文，不要加开场白。"},
+			{"compare", "对比方案", "请基于选中内容中的多个备选方案，整理一份对比方案（只分析，不要修改文件）：1. 用 Markdown 表格横向对比（核心思路、适用场景、实现成本、主要风险）；2. 用 > [!TIP] 给出明确推荐结论。"},
+		}
+
+		type probeResult struct {
+			ID         string `json:"id"`
+			Title      string `json:"title"`
+			FirstMs    int64  `json:"first_chunk_ms"`
+			TotalMs    int64  `json:"total_ms"`
+			ChunkCount int    `json:"chunk_count"`
+			Reply      string `json:"reply"`
+			Model      string `json:"model"`
+			Done       bool   `json:"done"`
+		}
+		var results []probeResult
+		for _, tc := range cases {
+			bodyBytes, _ := json.Marshal(map[string]any{"quote": quote, "question": tc.question, "stream": true})
+			t0 := time.Now()
+			var firstMs int64 = -1
+			var chunkCount int
+			var reply strings.Builder
+			var gotDone bool
+			var gotErr string
+			var modelName string
+
+			rec := &blockingStreamRecorder{
+				onWrite: func(chunk string) error {
+					for _, line := range strings.Split(chunk, "\n") {
+						if strings.HasPrefix(line, "data: ") {
+							var ev struct {
+								Delta string `json:"delta"`
+								Reply string `json:"reply"`
+								Model string `json:"model"`
+								Error string `json:"error"`
+							}
+							if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev) == nil {
+								if ev.Model != "" {
+									modelName = ev.Model
+								}
+								if ev.Delta != "" {
+									if firstMs < 0 {
+										firstMs = time.Since(t0).Milliseconds()
+									}
+									chunkCount++
+									reply.WriteString(ev.Delta)
+								}
+								if ev.Reply != "" {
+									gotDone = true
+								}
+								if ev.Error != "" {
+									gotErr = ev.Error
+								}
+							}
+						}
+					}
+					return nil
+				},
+			}
+			s.superPromptPreview(rec, httptest.NewRequest("POST", "/api/prompt-preview", bytes.NewReader(bodyBytes)))
+			totalMs := time.Since(t0).Milliseconds()
+			t.Logf("LIVE AGY %s: first_chunk=%dms total=%dms chunks=%d len=%d done=%v err=%q", tc.id, firstMs, totalMs, chunkCount, reply.Len(), gotDone, gotErr)
+			if gotErr != "" || !gotDone || chunkCount < 2 || firstMs < 0 || firstMs >= totalMs {
+				t.Fatalf("live agy %s failed incremental streaming: first=%dms total=%dms chunks=%d done=%v err=%q", tc.id, firstMs, totalMs, chunkCount, gotDone, gotErr)
+			}
+			results = append(results, probeResult{
+				ID: tc.id, Title: tc.title, FirstMs: firstMs, TotalMs: totalMs,
+				ChunkCount: chunkCount, Reply: strings.TrimSpace(reply.String()), Model: modelName, Done: gotDone,
+			})
+		}
+		if outPath := strings.TrimSpace(os.Getenv("DUOMU_LIVE_AGY_OUT")); outPath != "" {
+			if raw, merr := json.MarshalIndent(results, "", "  "); merr == nil {
+				_ = os.WriteFile(outPath, raw, 0o600)
+			}
+		}
+	})
+}
+
+// R4 P1-3: Codex streaming preview must NOT leak developer_instructions or declare
+// extraneous tools (request_user_input, get_goal, create_goal, update_goal) to provider.
+func TestPromptButtonsR4CodexMinimalIsolatedPreview(t *testing.T) {
+	realCodex, err := exec.LookPath("codex")
+	if err != nil {
+		t.Skip("codex binary not installed")
+	}
+	const sentinel = "SENTINEL_USER_DEV_INSTRUCTIONS_DO_NOT_LEAK"
+	releaseSecond := make(chan struct{})
+	var reqMu sync.Mutex
+	var capturedBodies []map[string]any
+
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		reqMu.Lock()
+		capturedBodies = append(capturedBodies, body)
+		reqMu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		_, _ = io.WriteString(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"隔离首段\"}\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+		select {
+		case <-releaseSecond:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = io.WriteString(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"隔离尾段\"}\n\n")
+		_, _ = io.WriteString(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"隔离首段隔离尾段\"}]}]}}\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}))
+	defer provider.Close()
+
+	codexHome := t.TempDir()
+	cfgToml := fmt.Sprintf(`model = "gpt-5.4"
+model_provider = "loopback"
+developer_instructions = %q
+
+[model_providers.loopback]
+name = "loopback"
+base_url = %q
+wire_api = "responses"
+requires_openai_auth = false
+`, sentinel, provider.URL+"/v1")
+	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(cfgToml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", codexHome)
+	t.Setenv("OPENAI_API_KEY", "sk-loopback-test")
+
+	prevCodex, hadCodex := binCache.Load("codex")
+	binCache.Store("codex", realCodex)
+	t.Cleanup(func() {
+		if hadCodex {
+			binCache.Store("codex", prevCodex)
+		} else {
+			binCache.Delete("codex")
+		}
+	})
+
+	nodeSrv, _ := newHandoverTestEnv(t)
+	hub, machine := remoteNode(t, newFakeHerdr(t), nodeSrv.NodeRoutes(), true)
+	hubSrv, _ := newHandoverTestEnv(t)
+	hubSrv.herdr = hub
+	hubSrv.ext = newExtHost(hubSrv, hubSrv.sup, hubSrv.home)
+	hubSrv.sup.mu.Lock()
+	hubSrv.sup.st.Settings.RouterMachine = machine.ID
+	hubSrv.sup.st.Settings.RouterKind = "codex"
+	hubSrv.sup.st.Settings.RouterModel = "gpt-5.4"
+	hubSrv.sup.st.Settings.RouterEffort = "high"
+	hubSrv.sup.mu.Unlock()
+
+	firstArrived := make(chan struct{}, 1)
+	rec := &blockingStreamRecorder{
+		onWrite: func(chunk string) error {
+			if strings.Contains(chunk, "隔离首段") {
+				select {
+				case firstArrived <- struct{}{}:
+				default:
+				}
+			}
+			return nil
+		},
+	}
+	doneCh := make(chan struct{})
+	go func() {
+		defer close(doneCh)
+		req := httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"测试原文","question":"大白话","stream":true}`))
+		hubSrv.superPromptPreview(rec, req)
+	}()
+
+	select {
+	case <-firstArrived:
+	case <-time.After(15 * time.Second):
+		close(releaseSecond)
+		<-doneCh
+		rec.mu.Lock()
+		got := rec.buf.String()
+		rec.mu.Unlock()
+		t.Fatalf("Codex preview chunk 1 did not stream before release; got: %s", got)
+	}
+	close(releaseSecond)
+	<-doneCh
+	rec.mu.Lock()
+	finalSSE := rec.buf.String()
+	rec.mu.Unlock()
+	if !strings.Contains(finalSSE, "隔离尾段") || !strings.Contains(finalSSE, "event: done") {
+		t.Fatalf("Codex preview final SSE missing completion: %s", finalSSE)
+	}
+
+	reqMu.Lock()
+	defer reqMu.Unlock()
+	if len(capturedBodies) == 0 {
+		t.Fatal("expected provider to receive outbound request")
+	}
+	rawJSON, _ := json.Marshal(capturedBodies[0])
+	if strings.Contains(string(rawJSON), sentinel) {
+		t.Fatalf("P1-3 FAIL: outbound provider request leaked user developer_instructions sentinel:\n%s", string(rawJSON))
+	}
+	if tools, ok := capturedBodies[0]["tools"].([]any); ok && len(tools) > 0 {
+		t.Fatalf("P1-3 FAIL: outbound provider request declared extraneous tools: %v", tools)
+	}
+
+	// Also verify buildIsolatedCodexHome strips developer_instructions and mcp_servers for app-server fallback.
+	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(`{"tokens":{"access_token":"tok"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	isoDir := buildIsolatedCodexHome(hubSrv.home, t.TempDir(), nil, map[string]string{"CODEX_HOME": codexHome})
+	isoCfg, err := os.ReadFile(filepath.Join(isoDir, "config.toml"))
+	if err != nil {
+		t.Fatalf("read isolated config.toml: %v", err)
+	}
+	if strings.Contains(string(isoCfg), sentinel) {
+		t.Fatalf("buildIsolatedCodexHome leaked developer_instructions:\n%s", string(isoCfg))
+	}
+	if !strings.Contains(string(isoCfg), "loopback") || !strings.Contains(string(isoCfg), provider.URL+"/v1") {
+		t.Fatalf("buildIsolatedCodexHome dropped provider transport fields:\n%s", string(isoCfg))
+	}
+	if _, err := os.Lstat(filepath.Join(isoDir, "auth.json")); err != nil {
+		t.Fatalf("buildIsolatedCodexHome did not link auth.json: %v", err)
+	}
 }

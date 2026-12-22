@@ -41,11 +41,12 @@ const nodeAsidePath = "/api/aside"
 // asideRun is one question for the Router's CLI, launched the way the Router
 // was: through its alias when it has one.
 type asideRun struct {
-	Kind   string `json:"kind"`
-	Alias  string `json:"alias,omitempty"`
-	Model  string `json:"model,omitempty"`
-	Effort string `json:"effort,omitempty"`
-	Prompt string `json:"prompt"`
+	Kind    string `json:"kind"`
+	Alias   string `json:"alias,omitempty"`
+	Model   string `json:"model,omitempty"`
+	Effort  string `json:"effort,omitempty"`
+	Prompt  string `json:"prompt"`
+	Preview bool   `json:"preview,omitempty"`
 }
 
 type asideRequest struct {
@@ -139,6 +140,7 @@ var asideCodexOff = []string{
 	"shell_tool", "unified_exec", "unified_exec_tty", "view_image", "image_generation",
 	"multi_agent", "multi_agent_v2", "apps", "hooks", "plugins", "skill_search", "skill_mcp_dependency_install",
 	"browser_use", "browser_use_external", "in_app_browser", "computer_use", "tool_suggest", "sleep_tool", "code_mode_host",
+	"goals", "collaboration_modes", "default_mode_request_user_input", "guardian_approval",
 }
 
 func asideSupports(bin string) bool {
