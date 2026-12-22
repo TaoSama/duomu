@@ -239,7 +239,7 @@ duomuApp.register(function* (shared) {
   // Open, it is a step in history of its own, as a run is (layerStep).
   function showFilePane(path, fromHistory = false, { machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, inboxFile = null, imageURL, alt, line, directory, directoryRoot, cite = null, offline = false, unresolved = false, newStep = false, lark = false } = {}) {
     clearTimeout(paneTimer);
-    if (typeof shared.closeTranscriptReader === "function") (0, shared.closeTranscriptReader)(true);
+    if (typeof shared.closeGlobalSearch === "function") (0, shared.closeGlobalSearch)();
     if (!lark && typeof shared.releaseLarkPane === "function") (0, shared.releaseLarkPane)(false);
     (0, shared.clearDirectoryView)();
     if (!fromHistory && (deliveryTask || lark)) fileSource = null;

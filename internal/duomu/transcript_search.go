@@ -28,6 +28,7 @@ const (
 )
 
 type transcriptSearchRequest struct {
+	Browse        bool           `json:"browse,omitempty"`
 	Generation    string         `json:"generation,omitempty"`
 	Query         string         `json:"query,omitempty"`
 	Roles         []string       `json:"roles,omitempty"` // user | assistant | tool
@@ -269,12 +270,18 @@ func searchTranscriptFile(ctx context.Context, path, format string, ordinary boo
 		Query: q,
 		Hits:  []transcriptSearchHit{},
 	}
-	if q == "" {
+	if q == "" && !req.Browse {
 		return resp, nil
 	}
 	terms := splitTranscriptTerms(q, req.CaseSensitive)
-	if len(terms) == 0 {
+	if len(terms) == 0 && q != "" {
 		return resp, nil
+	}
+	match := func(text string) (int, bool) {
+		if q == "" {
+			return 0, strings.TrimSpace(text) != ""
+		}
+		return matchTranscriptTerms(text, terms, req.CaseSensitive)
 	}
 	roles := normalizeTranscriptRoles(req.Roles)
 	includeTools := roles["tool"]
@@ -338,11 +345,11 @@ func searchTranscriptFile(ctx context.Context, path, format string, ordinary boo
 			if m.Kind == "ask" && m.Input != "" {
 				text = strings.TrimSpace(text + "\n" + m.Input)
 			}
-			idx, ok := matchTranscriptTerms(text, terms, req.CaseSensitive)
+			idx, ok := match(text)
 			if !ok {
 				return true
 			}
-			flatIdx, _ := matchTranscriptTerms(oneLine(text), terms, req.CaseSensitive)
+			flatIdx, _ := match(oneLine(text))
 			if flatIdx >= 0 {
 				idx = flatIdx
 			}
@@ -358,26 +365,26 @@ func searchTranscriptFile(ctx context.Context, path, format string, ordinary boo
 			var idx int
 			var matched bool
 			if wm.ToolOutput != "" {
-				if i, ok := matchTranscriptTerms(wm.ToolOutput, terms, req.CaseSensitive); ok {
+				if i, ok := match(wm.ToolOutput); ok {
 					slot, snippetSrc, idx, matched = "tool_out", wm.ToolOutput, i, true
 				}
 			}
 			if !matched {
 				inText := strings.TrimSpace(m.Name + " " + m.Input)
-				if i, ok := matchTranscriptTerms(inText, terms, req.CaseSensitive); ok {
+				if i, ok := match(inText); ok {
 					slot, snippetSrc, idx, matched = "tool_in", inText, i, true
 				}
 			}
 			if !matched && wm.ToolOutput != "" {
 				combined := strings.TrimSpace(m.Name+" "+m.Input) + "\n" + wm.ToolOutput
-				if i, ok := matchTranscriptTerms(combined, terms, req.CaseSensitive); ok {
+				if i, ok := match(combined); ok {
 					slot, snippetSrc, idx, matched = "tool_out", combined, i, true
 				}
 			}
 			if !matched {
 				return true
 			}
-			flatIdx, _ := matchTranscriptTerms(oneLine(snippetSrc), terms, req.CaseSensitive)
+			flatIdx, _ := match(oneLine(snippetSrc))
 			if flatIdx >= 0 {
 				idx = flatIdx
 			}

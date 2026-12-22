@@ -193,7 +193,7 @@ duomuApp.register(function* (shared) {
     }
     ((0, shared.$)(".po.on:not([disabled])", pickPop) || (0, shared.$)(".po:not([disabled]):not([data-back])", pickPop) || (0, shared.$)(".po", pickPop))?.focus({ preventScroll: true });
     (0, shared.$)(".po.on", pickPop)?.scrollIntoView({ block: "nearest" });
-    (0, shared.trackOverlay)(pickPop, () => openPick(sel, sel._group), closePick);
+    if (!sel.closest("[data-pick-local]")) (0, shared.trackOverlay)(pickPop, () => openPick(sel, sel._group), closePick);
   }
   function closePick(refocus) {
     if (!pickOpen) return;
@@ -261,7 +261,7 @@ duomuApp.register(function* (shared) {
   });
   addEventListener("resize", () => closePick());
   document.addEventListener("scroll", (e) => {
-    if (pickOpen && !pickPop.classList.contains("sheet") && !pickPop.contains(e.target)) closePick();
+    if (pickOpen && !pickOpen.closest("[data-pick-local]") && !pickPop.classList.contains("sheet") && !pickPop.contains(e.target)) closePick();
   }, true);
   document.addEventListener("change", (e) => { if (e.target.tagName === "SELECT") syncPick(e.target); });
   new MutationObserver((ms) => {

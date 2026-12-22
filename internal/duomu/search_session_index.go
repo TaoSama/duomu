@@ -90,11 +90,12 @@ type sessionSearchRoute struct {
 }
 
 type sessionSearchRequest struct {
+	Browse        bool   `json:"browse,omitempty"`
 	Query         string `json:"query"`
-	Engine        string `json:"engine,omitempty"`        // "" | claude | codex | agy
-	Role          string `json:"role,omitempty"`          // "" | user | assistant | tool
-	Since         string `json:"since,omitempty"`         // "" | all | today | 7d | 30d
-	Session       string `json:"session,omitempty"`       // optional session_key filter
+	Engine        string `json:"engine,omitempty"`  // "" | claude | codex | agy
+	Role          string `json:"role,omitempty"`    // "" | user | assistant | tool
+	Since         string `json:"since,omitempty"`   // "" | all | today | 7d | 30d
+	Session       string `json:"session,omitempty"` // optional session_key filter
 	CaseSensitive bool   `json:"case_sensitive,omitempty"`
 	Limit         int    `json:"limit,omitempty"`
 	Cursor        string `json:"cursor,omitempty"`
@@ -2200,7 +2201,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 	}
 	resp.Sessions = sessions
 	resp.Coverage = s.sessionSearchCoverageInfo(indexedCount, 0, cachedMachines)
-	if q == "" {
+	if q == "" && !req.Browse {
 		return resp, nil
 	}
 
@@ -2266,7 +2267,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 
 	match, groups := buildFTSQuery(q)
 	subTerms := substringSearchTerms(q)
-	if match == "" && len(subTerms) == 0 {
+	if q != "" && match == "" && len(subTerms) == 0 {
 		return resp, nil
 	}
 	terms := splitTranscriptTerms(q, req.CaseSensitive)
@@ -2345,6 +2346,16 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		return false, nil
 	}
 
+	if q == "" {
+		if _, err := tryPlan(searchQueryPlan{
+			fromWhere: "FROM search_docs d WHERE 1=1" + whereSQL,
+			args:      filterArgs,
+			rankExpr:  "0.0",
+			orderSQL:  "d.ts DESC, d.id DESC",
+		}); err != nil {
+			return resp, err
+		}
+	}
 	if match != "" {
 		if _, err := tryPlan(makeFTSPlan(match, false)); err != nil {
 			return resp, err

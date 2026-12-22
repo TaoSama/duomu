@@ -5,7 +5,7 @@ import vm from "node:vm";
 import { withMainChatStubs } from "./main-chat-stubs.mjs";
 
 const optComposeSrc = readFileSync(new URL("../../web/app-opt-compose.js", import.meta.url), "utf8");
-const searchSrc = readFileSync(new URL("../../web/app-main-chat-search.js", import.meta.url), "utf8");
+const searchSrc = readFileSync(new URL("../../web/app-global-search.js", import.meta.url), "utf8");
 
 function makeClassList(initial = []) {
   const set = new Set(initial);
@@ -428,7 +428,7 @@ test("r3 P1 search mutual exclusion: linking suspends and restores search, and o
     "unlink captures an anchored snapshot through the controller");
 
   // Direction 2: Linked -> search opened (real app-main-chat-search.js check).
-  assert.match(searchSrc, /if \(typeof shared\.optCompose !== "undefined" && shared\.optCompose\?\.isLinked\?\.\("main"\)\)\s*\{\s*shared\.optCompose\.unlink\("search",\s*\{\s*restoreSearch:\s*false\s*\}\);/);
+  assert.match(searchSrc, /if \(scopeToOpen === "main" && shared\.optCompose\?\.isLinked\?\.\("main"\)\)\s*\{\s*shared\.optCompose\.unlink\("search",\s*\{\s*restoreSearch:\s*false\s*\}\);/);
   h.optCompose.link("e1", "main");
   h.input.value = "切搜索前草稿";
   h.input.dispatch("input");

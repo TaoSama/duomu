@@ -115,30 +115,23 @@ test("sidebar tooltips leave the toolbar and session list fixed when swept or fo
       }
 
       await buttons[0].click();
-      await page.locator("#duomu-tsearch").waitFor({ state: "visible" });
-      const searchTip = tooltips[0];
-      await searchTip.waitFor({ state: "visible" });
-      assert.equal(await searchTip.evaluate((el) => {
-        const style = getComputedStyle(el);
-        const verticalInsets = ["paddingTop", "paddingBottom", "borderTopWidth", "borderBottomWidth"];
-        const singleLineHeight = verticalInsets.reduce((sum, name) => sum + parseFloat(style[name]), parseFloat(style.lineHeight));
-        return el.getBoundingClientRect().height <= singleLineHeight;
-      }), true, `${width} ${locale}: expanded search tooltip fits on one line`);
-      assert.deepEqual(await layout(), start, `${width} ${locale}: expanded search tooltip`);
+      await page.locator("#super-search").waitFor({ state: "visible" });
+      assert.equal(await buttons[0].getAttribute("aria-expanded"), "true");
+      assert.deepEqual(await layout(), start, `${width} ${locale}: search keeps sidebar layout`);
     }, { viewport: { width, height: 900 }, locale });
   }
 });
 
-test("full-text search toggles by mouse and keyboard and restores focus", { skip: !executablePath }, async () => {
+test("full-text search opens by mouse and keyboard and restores focus on dismiss", { skip: !executablePath }, async () => {
   await withSidebar(async (page) => {
     const button = page.locator("#side-search-fulltext");
-    const search = page.locator("#duomu-tsearch");
+    const search = page.locator("#super-search");
     const input = search.locator('input[type="search"]');
     await button.click();
     await search.waitFor({ state: "visible" });
     assert.equal(await input.evaluate((el) => el === document.activeElement), true);
-    await button.click();
-    assert.equal(await search.isVisible(), false, "second click closes search");
+    await search.locator("#super-search-close").click();
+    assert.equal(await search.isVisible(), false);
     assert.equal(await button.getAttribute("aria-expanded"), "false");
     assert.equal(await button.getAttribute("aria-pressed"), "false");
     assert.equal(await button.evaluate((el) => el === document.activeElement), true);
@@ -147,8 +140,8 @@ test("full-text search toggles by mouse and keyboard and restores focus", { skip
     await search.waitFor({ state: "visible" });
     assert.equal(await button.getAttribute("aria-expanded"), "true");
     assert.equal(await button.getAttribute("aria-pressed"), "true");
-    await button.press("Space");
-    assert.equal(await search.isVisible(), false, "Space closes search from the same button");
+    await page.keyboard.press("Escape");
+    assert.equal(await search.isVisible(), false);
     assert.equal(await button.evaluate((el) => el === document.activeElement), true);
 
     await page.keyboard.press("Control+Shift+F");
@@ -160,15 +153,14 @@ test("full-text search toggles by mouse and keyboard and restores focus", { skip
   });
 });
 
-test("the sidebar icon also toggles full-text search on a narrow touch screen", { skip: !executablePath }, async () => {
+test("the sidebar icon opens full-text search on a narrow touch screen", { skip: !executablePath }, async () => {
   await withSidebar(async (page) => {
     const button = page.locator("#side-search-fulltext");
-    const search = page.locator("#duomu-tsearch");
+    const search = page.locator("#super-search");
     await button.tap();
     await search.waitFor({ state: "visible" });
-    assert.equal(await button.isVisible(), true, "the same icon stays available while search is open");
     assert.equal(await button.getAttribute("aria-expanded"), "true");
-    await button.tap();
+    await search.locator("#super-search-close").tap();
     assert.equal(await search.isVisible(), false);
     assert.equal(await button.getAttribute("aria-expanded"), "false");
     assert.equal(await button.evaluate((el) => el === document.activeElement), true);

@@ -225,7 +225,7 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
       await page.waitForFunction(() => history.state.duomuIdx === 0 && location.hash === "#/collie");
       await page.locator("#super-search").waitFor({ state: "hidden" });
       assert.equal(await page.locator("#super-search-input").inputValue(), "");
-      assert.equal(await page.locator("#super-search-panel").isHidden(), true);
+      assert.equal(await page.locator(".search-results").isHidden(), true);
       assert.equal(await page.evaluate(() => history.state.quickSource), undefined);
       assert.deepEqual(errors, []);
     } finally { await context.close(); }
@@ -246,7 +246,7 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
       await page.waitForFunction(() => history.state?.duomuIdx === 0 && location.hash === "#/collie");
       await page.locator("#super-search").waitFor({ state: "hidden" });
       assert.equal(await page.locator("#super-search-input").inputValue(), "");
-      assert.equal(await page.locator("#super-search-panel").isHidden(), true);
+      assert.equal(await page.locator(".search-results").isHidden(), true);
       assert.equal(await page.evaluate(() => history.state.quickSource), undefined);
       assert.deepEqual(errors, []);
     } finally { await context.close(); }
@@ -263,7 +263,7 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
       await page.locator("#super-search-btn").click();
       await page.locator("#super-search-input").fill("发布");
       await page.waitForTimeout(450);
-      const panelWasOpen = await page.locator("#super-search-panel").isVisible();
+      const panelWasOpen = await page.locator(".search-results").isVisible();
 
       await page.evaluate(() => history.forward());
       await page.locator("#quickview-dialog[open]").waitFor();
@@ -276,7 +276,7 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
       assert.equal(await page.locator("#side-search-input").inputValue(), "shop-api");
       assert.equal(await page.locator("#super-search").isVisible(), true);
       assert.equal(await page.locator("#super-search-input").inputValue(), "发布");
-      assert.equal(await page.locator("#super-search-panel").isVisible(), panelWasOpen);
+      assert.equal(await page.locator(".search-results").isVisible(), panelWasOpen);
       assert.deepEqual(errors, []);
     } finally { await context.close(); }
   });

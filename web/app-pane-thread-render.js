@@ -224,7 +224,8 @@ duomuApp.register(function* (shared) {
           const opts = (m.options || []).map((o) => box && open
             ? `<button type="button" class="btn small" data-act="ask-reply" data-text="${(0, shared.esc)(o)}">${(0, shared.esc)(o)}</button>`
             : `<span class="opt">${(0, shared.esc)(o)}</span>`).join("");
-          html += `<div class="ask-card ${open ? "open" : ""}">`
+          const loc = m.loc ? ` data-loc-at="${m.loc.at}" data-loc-part="${m.loc.part || 0}"` : "";
+          html += `<div class="ask-card ${open ? "open" : ""}"${loc}>`
             + (m.input ? `<div class="recap">${(0, shared.esc)(m.input)}</div>` : "")
             + `<div class="q"><span class="dot ${open ? "blocked" : "unknown"}"></span>${(0, shared.esc)(m.text)}</div>`
             + (opts ? `<div class="opts">${opts}</div>` : "")

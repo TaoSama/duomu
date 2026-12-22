@@ -95,6 +95,31 @@ func TestSessionSearchIndexBuildIncrementalAndFilters(t *testing.T) {
 		t.Fatalf("index c2: want 2 docs, got n=%d err=%v", n2, err)
 	}
 
+	metadata, err := srv.SearchSessions(context.Background(), sessionSearchRequest{})
+	if err != nil || len(metadata.Sessions) != 2 || len(metadata.Results) != 0 {
+		t.Fatalf("empty search without browse should return metadata only: %+v, %v", metadata, err)
+	}
+	filter := sessionSearchRequest{Browse: true, Since: "today", Limit: 2}
+	first, err := srv.SearchSessions(context.Background(), filter)
+	if err != nil || first.Total != 3 || len(first.Results) != 2 || !first.HasMore || first.NextCursor == "" {
+		t.Fatalf("first browse page: %+v, %v", first, err)
+	}
+	filter.Cursor = first.NextCursor
+	second, err := srv.SearchSessions(context.Background(), filter)
+	if err != nil || second.Total != 3 || len(second.Results) != 1 || second.HasMore {
+		t.Fatalf("second browse page: %+v, %v", second, err)
+	}
+	for _, hit := range first.Results {
+		if hit.DocID == second.Results[0].DocID {
+			t.Fatalf("browse pages repeated %s", hit.DocID)
+		}
+	}
+	filter.Role, filter.Cursor = "tool", ""
+	tools, err := srv.SearchSessions(context.Background(), filter)
+	if err != nil || tools.Total != 1 || len(tools.Results) != 1 || tools.Results[0].Role != "tool" {
+		t.Fatalf("role-filtered browse: %+v, %v", tools, err)
+	}
+
 	// Re-indexing unchanged file is a fast no-op.
 	again, err := idx.indexSessionCandidate(context.Background(), sp.db, c1, 0, false)
 	if err != nil || again != 0 {
@@ -200,7 +225,7 @@ func TestSessionSearchLargeFileIncrementalAppendAndOversizedToolOutput(t *testin
 	p := filepath.Join(t.TempDir(), "large.jsonl")
 	var buf bytes.Buffer
 	filler := strings.Repeat("alpha beta gamma delta epsilon ", 200) // ~6 KiB per line
-	for i := 0; i < 360; i++ {                                        // ~2.2 MiB total
+	for i := 0; i < 360; i++ {                                       // ~2.2 MiB total
 		line, _ := json.Marshal(map[string]any{
 			"type":      "assistant",
 			"timestamp": now,

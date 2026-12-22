@@ -201,6 +201,7 @@ duomuApp.register(function* (shared) {
         if (typeof shared.recaptureQuickviewSource === "function") shared.recaptureQuickviewSource();
         reopenNeedsRefresh = false;
       }
+      shared.closeGlobalSearch?.();
       dialog.showModal();
       render();
       refreshData();
@@ -221,7 +222,7 @@ duomuApp.register(function* (shared) {
     (0, shared.restoreQuickviewReturn)();
     if (openSearch) requestAnimationFrame(() => {
       const panel = (0, shared.$)("#super-search");
-      if (panel && panel.hidden) (0, shared.$)("#super-search-btn")?.click();
+      if (panel && !panel.open) (0, shared.$)("#super-search-btn")?.click();
     });
   }
 

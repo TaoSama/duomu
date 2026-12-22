@@ -67,6 +67,14 @@ func TestSearchTranscriptClaudeMultiPartAndTools(t *testing.T) {
 		t.Fatalf("want 1 tool_out hit, got %+v", toolOnly.Hits)
 	}
 
+	browsed, err := searchTranscriptFile(context.Background(), p, "claude", true, transcriptSearchRequest{
+		Browse: true,
+		Roles:  []string{"tool"},
+	})
+	if err != nil || browsed.Total != 1 || len(browsed.Hits) != 1 || browsed.Hits[0].Loc != toolOnly.Hits[0].Loc {
+		t.Fatalf("empty tool browse should select tool output: %+v, %v", browsed, err)
+	}
+
 	// 3. Case-sensitive search.
 	csMiss, err := searchTranscriptFile(context.Background(), p, "claude", true, transcriptSearchRequest{
 		Query:         "retry-after",

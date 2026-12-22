@@ -4,8 +4,7 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 
 const optComposeSrc = readFileSync(new URL("../../web/app-opt-compose.js", import.meta.url), "utf8");
-const searchSrc = readFileSync(new URL("../../web/app-main-chat-search.js", import.meta.url), "utf8");
-const taskQuerySrc = readFileSync(new URL("../../web/search-task-query.js", import.meta.url), "utf8");
+const searchSrc = readFileSync(new URL("../../web/app-global-search.js", import.meta.url), "utf8");
 const historySrc = readFileSync(new URL("../../web/app-main-chat-history.js", import.meta.url), "utf8");
 const paneInputSrc = readFileSync(new URL("../../web/app-pane-input.js", import.meta.url), "utf8");
 
@@ -197,110 +196,32 @@ test("P0: optCompose.submit preserves draft in sessionStorage on unknown receipt
   assert.equal(storage.has("duomu.optComposeDrafts.v1"), false);
 });
 
-test("P1-1: real mousedown -> click on #super-thread [data-opt-write] preserves empty search bar AND open results panel across suspend/restore", async () => {
-  const btn = makeEl("super-search-btn");
-  const input = makeEl("super-search-input");
-  const clearBtn = makeEl("super-search-clear", { hidden: true });
-  const closeBtn = makeEl("super-search-close");
-  const metaEl = makeEl("super-search-meta", { hidden: true });
-  const panel = makeEl("super-search-panel", { hidden: true });
-  const headEl = makeEl("super-search-head", { hidden: true });
-  const listEl = makeEl("super-search-list");
-  const wrap = makeEl("super-search", { hidden: true, _children: [input, clearBtn, closeBtn, metaEl, panel, headEl, listEl] });
-  const bySel = {
-    "#super-search-btn": btn, "#super-search": wrap, "#super-search-input": input,
-    "#super-search-clear": clearBtn, "#super-search-close": closeBtn,
-    "#super-search-meta": metaEl, "#super-search-panel": panel,
-    "#super-search-head": headEl, "#super-search-list": listEl,
-  };
-  const docListeners = new Map();
-  const document = {
-    activeElement: null,
-    addEventListener(t, fn) { if (!docListeners.has(t)) docListeners.set(t, []); docListeners.get(t).push(fn); },
-    dispatch(t, ev = {}) { for (const fn of docListeners.get(t) || []) fn(ev); },
-    querySelector: () => null,
-  };
-  const shared = {
-    $: (s) => bySel[s] || null,
-    $$: () => [],
-    view: "collie",
-    sup: { workers: [] },
-    state: { agents: [] },
-    esc: (s) => String(s),
-    reEsc: (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
-    composing: () => false,
-    narrow: () => false,
-    noteBuild() {},
-    showLogin() {},
-    jumpToEntry() {},
-    fullTime: () => "",
-    sepTime: () => "",
-  };
-  const windowObj = {};
-  const ctx = vm.createContext({
-    document,
-    window: windowObj,
-    navigator: { platform: "Linux" },
-    matchMedia: () => ({ matches: false }),
-    AbortController,
-    setTimeout,
-    clearTimeout,
-    Date,
-    fetch: async () => ({
-      ok: true,
-      status: 200,
-      headers: { get: () => "" },
-      json: async () => ({ results: [{ id: "e1", role: "collie", snippet: "Failure details", at: new Date().toISOString() }], total: 1, has_more: false, workers: [] }),
-    }),
-    globalThis: {},
-    duomuApp: {
-      register(gen) {
-        const it = gen(shared);
-        Object.defineProperties(shared, Object.getOwnPropertyDescriptors(it.next().value || {}));
-        it.next();
-      },
+test("P1-1: suspending the main search dialog restores the query and reruns the search", () => {
+  const openCalls = [];
+  const dialog = { open: true };
+  const input = { value: "Failure" };
+  const mainBtn = {};
+  let scope = "main";
+  const start = searchSrc.indexOf("  function captureGlobalSearch()");
+  const end = searchSrc.indexOf("  function refreshSuperSearch()", start);
+  assert.ok(start >= 0 && end > start);
+  const bindings = vm.runInNewContext(searchSrc.slice(start, end) + "\n({ suspendSuperSearch, restoreGlobalSearch })", {
+    get scope() { return scope; }, dialog, input, mainBtn, lastQuery: { main: "" }, shared: { view: "collie" },
+    closeGlobalSearch() { dialog.open = false; },
+    open(nextScope, { text, trigger }) {
+      assert.equal(trigger, mainBtn);
+      dialog.open = true;
+      openCalls.push([nextScope, text]);
     },
   });
-  vm.runInContext(taskQuerySrc, ctx);
-  vm.runInContext(searchSrc, ctx);
-
-  const writeBtnTarget = { closest: (sel) => (sel === "#super-thread [data-opt-write]" ? {} : null) };
-  const plainOutside = { closest: () => null };
-
-  // Case 1: Empty search bar open -> mousedown on [data-opt-write] must NOT close it -> suspend captures wasOpen=true -> restore reopens it.
-  btn.dispatch("click");
-  assert.equal(wrap.hidden, false);
-  document.dispatch("mousedown", { target: writeBtnTarget });
-  assert.equal(wrap.hidden, false);
-  const emptySnap = shared.suspendSuperSearch();
-  assert.equal(emptySnap?.wasOpen, true);
-  assert.equal(emptySnap?.panelWasOpen, false);
-  assert.equal(wrap.hidden, true);
-  shared.restoreSuperSearch(emptySnap);
-  assert.equal(wrap.hidden, false);
-  assert.equal(btn.classList.contains("on"), true);
-
-  // Ordinary outside mousedown STILL closes empty search bar.
-  document.dispatch("mousedown", { target: plainOutside });
-  assert.equal(wrap.hidden, true);
-
-  // Case 2: Query "Failure" with open results panel -> mousedown on [data-opt-write] must NOT hide panel -> suspend captures panelWasOpen=true -> restore reopens BOTH bar and panel.
-  btn.dispatch("click");
-  input.value = "Failure";
-  input.dispatch("keydown", { key: "Enter" });
-  await new Promise((r) => setTimeout(r, 20));
-  assert.equal(panel.hidden, false);
-  document.dispatch("mousedown", { target: writeBtnTarget });
-  assert.equal(panel.hidden, false);
-  const panelSnap = shared.suspendSuperSearch();
-  assert.equal(panelSnap?.wasOpen, true);
-  assert.equal(panelSnap?.panelWasOpen, true);
-  assert.equal(wrap.hidden, true);
-  assert.equal(panel.hidden, true);
-  shared.restoreSuperSearch(panelSnap);
-  assert.equal(wrap.hidden, false);
-  assert.equal(panel.hidden, false);
-  assert.equal(input.value, "Failure");
+  const suspended = bindings.suspendSuperSearch();
+  assert.equal(dialog.open, false);
+  bindings.restoreGlobalSearch(suspended);
+  assert.equal(dialog.open, true);
+  assert.deepEqual(openCalls, [["main", "Failure"]]);
+  scope = "all";
+  assert.equal(bindings.suspendSuperSearch(), null);
+  assert.equal(dialog.open, true);
 });
 
 test("P1-2: linked composer supports file drop and file paste via active draft while preserving text paste and normal-mode uploads", () => {

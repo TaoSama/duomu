@@ -4,6 +4,20 @@
   const I = globalThis.DuomuI18n;
   if (!I) return;
   I.add({
+    "search.dialog": ["搜索", "Search"],
+    "search.scope": ["范围", "Scope"],
+    "search.role": ["内容类型", "Content type"],
+    "search.engine": ["引擎", "Engine"],
+    "search.date": ["时间", "Date"],
+    "search.bookmarks": ["书签", "Bookmarks"],
+    "search.bookmarksPlaceholder": ["搜索书签…", "Search bookmarks…"],
+    "search.mainPlaceholder": ["搜索主对话、任务或书签…", "Search main chat, tasks, or bookmarks…"],
+    "search.noResults": ["没有匹配结果", "No matching results"],
+    "search.contextEmpty": ["没有可预览的正文", "No text to preview"],
+    "search.quote": ["引用", "Quote"],
+    "search.stale": ["会话记录已更新", "Session log updated"],
+    "search.locateFailed": ["未能在会话中定位命中", "Could not locate the match in the session"],
+    "search.matchedSessions": ["{n} 个会话", "{n} sessions"],
     "tsearch.openTitle": ["全文搜索会话内容", "Search session full text"],
     "tsearch.openShortcut": ["全文搜索会话内容 ({key})", "Search session full text ({key})"],
     "tsearch.sideFulltext": ["搜全文", "Full text"],

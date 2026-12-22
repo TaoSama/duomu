@@ -722,6 +722,8 @@
     out.push(cur);
     return out;
   }).join("\n");
+  const searchLoc = (index, kind) => ({ at: (index + 1) * 100, part: 0, slot: kind === "tool" ? "tool_out" : "" });
+  const withSearchLocs = (messages = []) => messages.map((message, index) => ({ ...message, loc: searchLoc(index, message.kind) }));
   const screenOf = (id) => screens[id] || wrapCols((chats[id] || []).filter((m) => m.kind !== "tool").map((m) => (m.kind === "user" ? "> " : "● ") + m.text).join("\n\n"));
 
   const external = [
@@ -976,8 +978,8 @@
       const id = decodeURIComponent(m[2]);
       const prior = railHistory[id] ? { earlier: railHistory[id].length * 1024, generation: `demo-rail-${id}` } : {};
       if (delegatedDemo(id) && m[3] === "chat") this.emit("live", { ...liveOf(id), delegated_sig: "demo-delegated" });
-      if (m[1] === "external") { const item = external.find((row) => row.id === id); this.emit("patch", { base: 0, from: 0, msgs: extChats[id] || [], source_updated: item?.updated || "", ...prior }); return; }
-      if (m[3] === "chat") { this.emit("patch", { base: 0, from: 0, msgs: chats[id] || [], ...prior }); this.emit("live", liveOf(id)); return; }
+      if (m[1] === "external") { const item = external.find((row) => row.id === id); this.emit("patch", { base: 0, from: 0, msgs: withSearchLocs(extChats[id]), source_updated: item?.updated || "", ...prior }); return; }
+      if (m[3] === "chat") { this.emit("patch", { base: 0, from: 0, msgs: withSearchLocs(chats[id]), ...prior }); this.emit("live", liveOf(id)); return; }
       const text = screenOf(id); // the cursor marked (ESC 7) as the hub does
       this.emit("frame", { cols: 96, rows: 30, text, cursor: text.includes("\x1b7") });
     }
@@ -993,9 +995,9 @@
     for (const s of streams) {
       if (s.path === "/api/events") { s.emit("state", state()); s.emit("super", sup()); }
       const m = /^\/api\/panes\/([^/]+)\/chat$/.exec(s.path);
-      if (m) { const id = decodeURIComponent(m[1]), prior = railHistory[id] ? { earlier: railHistory[id].length * 1024, generation: `demo-rail-${id}` } : {}; s.emit("patch", { base: 0, from: 0, msgs: chats[id] || [], ...prior }); s.emit("live", liveOf(id)); }
+      if (m) { const id = decodeURIComponent(m[1]), prior = railHistory[id] ? { earlier: railHistory[id].length * 1024, generation: `demo-rail-${id}` } : {}; s.emit("patch", { base: 0, from: 0, msgs: withSearchLocs(chats[id]), ...prior }); s.emit("live", liveOf(id)); }
       const x = /^\/api\/external\/([^/]+)\/chat$/.exec(s.path);
-      if (x) { const id = decodeURIComponent(x[1]), item = external.find((row) => row.id === id), prior = railHistory[id] ? { earlier: railHistory[id].length * 1024, generation: `demo-rail-${id}` } : {}; s.emit("patch", { base: 0, from: 0, msgs: extChats[id] || [], source_updated: item?.updated || "", ...prior }); }
+      if (x) { const id = decodeURIComponent(x[1]), item = external.find((row) => row.id === id), prior = railHistory[id] ? { earlier: railHistory[id].length * 1024, generation: `demo-rail-${id}` } : {}; s.emit("patch", { base: 0, from: 0, msgs: withSearchLocs(extChats[id]), source_updated: item?.updated || "", ...prior }); }
     }
   };
   window.demoExternalComplete = (resultDelay = 0) => {
@@ -2010,6 +2012,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const taskQ = (q.has("task_q") ? q.get("task_q") : rawQ).trim();
       const recentOnly = !rawQ && !q.has("task_q");
       const lim = Math.min(50, Math.max(1, parseInt(q.get("limit") || "30", 10) || 30));
+      const offset = Number(q.get("cursor")) || 0;
       if (!rawQ && !withWorkers) return json({ query: "", results: [], total: 0, has_more: false });
       const terms = [...new Set(rawQ.toLowerCase().split(/\s+/).filter(Boolean))];
       const taskTerms = [...new Set(taskQ.toLowerCase().split(/\s+/).filter(Boolean))];
@@ -2045,7 +2048,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         const snippet = snipOf(brief, taskTerms.filter((term) => brief.toLowerCase().includes(term))) || brief.slice(0, 140);
         return [{ name: w.name, title, snippet, at: recentOnly ? ended.ended : w.created_at, pane_id: live?.pane_id, history_id: ended?.id }];
       });
-      return json({ query: rawQ, results: hits.slice(0, lim), total: hits.length, has_more: hits.length > lim, workers: tasks });
+      return json({ query: rawQ, results: hits.slice(offset, offset + lim), total: hits.length, has_more: hits.length > offset + lim, next_cursor: String(offset + lim), workers: tasks });
     }
     if (p === "/api/super/lark") return json({ ready: true, who: "Alex" });
     if (p === "/api/super/threads/delete" && method === "POST") {
@@ -2707,7 +2710,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if (p === "/api/external") return json({ sessions: external });
     if (p === "/api/history") return json({ sessions: history });
     if (p === "/api/transcript" && workerPreview && q.get("session") === endedWorker.session) {
-      return json({ messages: extChats["h:h1"], earlier: 0 });
+      return json({ messages: withSearchLocs(extChats["h:h1"]), earlier: 0 });
     }
     if (p === "/api/search/sessions" || p === "/api/transcript/search" || /^\/api\/(panes|external)\/[^/]+\/transcript\/search$/.test(p)) {
       const demoAllSessions = () => {
@@ -2780,15 +2783,19 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         }));
         const results = [];
         const matchedKeys = new Set();
-        if (qStr) {
+        if (qStr || body.browse) {
+          const today = new Date().setHours(0, 0, 0, 0);
+          const since = body.since === "today" ? today : body.since === "7d" ? today - 6 * 86400000 : body.since === "30d" ? today - 29 * 86400000 : 0;
           for (const s of all) {
             if (body.engine && s.kind !== body.engine) continue;
             if (body.session && s.session_key !== body.session) continue;
             s.msgs.forEach((msg, idx) => {
               const role = msg.kind === "ask" ? "assistant" : msg.kind;
-              if (body.role && role !== body.role) return;
+              if (!["user", "assistant", "tool"].includes(role) || (body.role && role !== body.role)) return;
+              const at = Number(new Date(msg.at || msg.tool_at || Date.now() - (s.msgs.length - idx) * 60000));
+              if (at < since) return;
               const txt = role === "tool" ? `${msg.name || ""} ${msg.input || ""}\n${msg.output || ""}` : (msg.text || "");
-              if (!matchText(txt, qStr, cs)) return;
+              if (qStr ? !matchText(txt, qStr, cs) : !txt.trim()) return;
               matchedKeys.add(s.session_key);
               results.push({
                 doc_id: `st:${s.session_key}:${idx + 1}:0`,
@@ -2796,15 +2803,17 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
                 pane_id: s.pane_id, ext_id: s.ext_id, history_id: s.history_id,
                 machine: s.machine, kind: s.kind, session: s.session, cwd: s.cwd, title: s.title,
                 role, tool_name: role === "tool" ? (msg.name || "") : "", turn: idx + 1,
-                at: Date.now() - (s.msgs.length - idx) * 60000,
-                loc: { at: (idx + 1) * 100, part: 0, slot: role === "tool" ? "tool_out" : "" },
+                at, tool_error: !!msg.error, loc: searchLoc(idx, role),
                 snippet: makeSnip(txt),
               });
             });
           }
         }
+        const offset = Number(body.cursor) || 0, limit = Number(body.limit) || 40;
+        const next = offset + limit;
         return json({
-          query: qStr, total: results.length, has_more: false, results: results.reverse(), sessions,
+          query: qStr, total: results.length, has_more: next < results.length, next_cursor: String(next),
+          results: results.sort((a, b) => b.at - a.at).slice(offset, next), sessions,
           coverage: { indexed_sessions: sessions.length, matched_sessions: matchedKeys.size, offline_machines: 0 },
         });
       }
@@ -2825,7 +2834,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
             if (idx >= 0) matchLine = idx + 1;
           }
           items.push({
-            loc: { at: (i + 1) * 100, part: 0, slot: msg.kind === "tool" ? "tool_out" : "" },
+            loc: searchLoc(i, msg.kind),
             role: msg.kind === "ask" ? "assistant" : msg.kind,
             turn: i + 1, at: Date.now() - (msgs.length - i) * 60000,
             target: isT, text: msg.text || "", tool_name: msg.name || "",
@@ -2840,16 +2849,17 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const hits = [];
       msgs.forEach((msg, idx) => {
         const role = msg.kind === "ask" ? "assistant" : msg.kind;
-        if (!roleSet.has(role)) return;
+        if (!roleSet.has(role) || (body.before && searchLoc(idx, role).at >= body.before.at)) return;
         const txt = role === "tool" ? `${msg.name || ""} ${msg.input || ""}\n${msg.output || ""}` : (msg.text || "");
-        if (!matchText(txt, qStr, cs)) return;
+        if (qStr ? !matchText(txt, qStr, cs) : !body.browse || !txt.trim()) return;
         hits.push({
-          loc: { at: (idx + 1) * 100, part: 0, slot: role === "tool" ? "tool_out" : "" },
+          loc: searchLoc(idx, role),
           role, tool_name: role === "tool" ? (msg.name || "") : "", tool_error: !!msg.error,
           turn: idx + 1, at: Date.now() - (msgs.length - idx) * 60000, snippet: makeSnip(txt),
         });
       });
-      return json({ query: qStr, generation: "demo-gen", hits: hits.reverse(), total: hits.length, has_more: false });
+      const limit = Number(body.limit) || 40;
+      return json({ query: qStr, generation: "demo-gen", hits: hits.reverse().slice(0, limit), total: hits.length, has_more: limit < hits.length });
     }
     if (p === "/api/marks") {
       if (method === "POST") {
