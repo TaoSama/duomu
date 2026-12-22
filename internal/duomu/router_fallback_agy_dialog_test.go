@@ -201,6 +201,49 @@ You've reached your Claude Opus 5.5 quota limit.
 ↑/↓ Navigate · Enter Confirm · Esc Cancel
 `,
 		},
+		{
+			name: "localized chinese headless menu with mid-word CJK wrap in last option",
+			screen: `
+  4. 继续使用其他可用模型 (/model)
+  5. 暂不
+❯ 6. 等待配
+     额明天 1:08 重置
+
+Esc 取消
+`,
+			wantReset: "明天 1:08",
+		},
+		{
+			name: "localized chinese headless menu with mid-word CJK wrap across multiple options and Chinese footer",
+			screen: `
+  4. 继续使用其他可
+     用模型 (/model)
+  5. 暂
+     不
+❯ 6. 等待配
+     额明天 1:08
+     重置
+  auto · Opus 5.5 · 思考 高
+
+Esc 取消
+`,
+			wantReset: "明天 1:08",
+		},
+		{
+			name: "localized chinese wrapped header and AI credits choice",
+			screen: `
+AI 积
+分不足
+
+❯ 1. 购买 AI 积
+     分
+  2. 切换其他
+     模型（/model）
+  3. 暂不
+
+Esc 取消
+`,
+		},
 	}
 
 	for _, tc := range positive {
@@ -377,6 +420,35 @@ Esc 取消
 ❯ 1. 立即更新
   2. 跳过此版本
   3. 暂不
+
+Esc 取消
+`,
+		},
+		{
+			name: "wrapped chinese folder trust prompt under quota text",
+			screen: `
+模型配额已用尽
+
+❯ 1. 信任
+     此目录
+  2. 暂不
+
+Esc 取消
+`,
+		},
+		{
+			name: "wrapped chinese update prompt under stale quota text",
+			screen: `
+模型配额已用尽
+
+发现新版本 v2.2.0
+
+❯ 1. 立即
+     更新
+  2. 跳过此
+     版本
+  3. 暂不
+  auto · Opus 5.5 · 思考 高
 
 Esc 取消
 `,
@@ -869,6 +941,157 @@ Allow calling this tool?
 		if len(keys) != 0 {
 			t.Fatalf("already-submitted dialog must not receive duplicate Esc, got keys=%v", keys)
 		}
+	})
+
+	t.Run("manual dialog submission in flight or waiting for redraw blocks failover persistence", func(t *testing.T) {
+		newQuotaPane := func(t *testing.T) (*fakeHerdr, *Super, string, string) {
+			t.Helper()
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			sp.st.Settings.RouterKind = "antigravity"
+			sp.st.Settings.RouterFailover = defaultRouterFailoverPolicy()
+			sp.st.Settings.RouterFailover.Enabled = true
+			sp.st.Settings.RouterFailover.Chain = []RouterFallbackTarget{
+				{ID: "backup", Enabled: true, Kind: "codex", AccountMode: RouterAccountSingle},
+			}
+			pane := f.add("ws", routerLabel, routerName, "agy", sp.routerCwd(""))
+			f.mu.Lock()
+			f.panes[pane].status = "blocked"
+			f.panes[pane].screen = agyScreenshotTruncatedQuotaDialog
+			f.mu.Unlock()
+			dlg, ok := visibleApproval(agyScreenshotTruncatedQuotaDialog)
+			if !ok {
+				t.Fatal("fixture did not parse")
+			}
+			return f, sp, pane, askSig(dlg)
+		}
+
+		t.Run("manual submission in flight", func(t *testing.T) {
+			f, sp, pane, _ := newQuotaPane(t)
+			sp.s.dialogs.mu.Lock()
+			sp.s.dialogs.panes = map[string]dialogSubmission{pane: {busy: true}}
+			sp.s.dialogs.mu.Unlock()
+
+			handled := sp.checkRouterQuotaDialog(t.Context(), liveAgent{Pane: pane, Kind: "agy", Status: "blocked"})
+			if handled {
+				t.Fatalf("expected checkRouterQuotaDialog=false while manual submission is in flight")
+			}
+			if sp.routerFallback.Phase != "" || sp.routerFallback.Intent != nil {
+				t.Fatalf("manual submission in flight must not persist failover intent: %+v", sp.routerFallback)
+			}
+			f.mu.Lock()
+			keys := append([]string(nil), f.panes[pane].sentKeys...)
+			f.mu.Unlock()
+			if len(keys) != 0 {
+				t.Fatalf("manual submission in flight must not send keys, got %v", keys)
+			}
+			sp.s.dialogs.mu.Lock()
+			stillBusy := sp.s.dialogs.panes[pane].busy
+			sp.s.dialogs.mu.Unlock()
+			if !stillBusy {
+				t.Fatalf("expected in-flight busy flag to remain intact")
+			}
+		})
+
+		t.Run("manual submission waiting for redraw", func(t *testing.T) {
+			f, sp, pane, sig := newQuotaPane(t)
+			submittedAt := time.Now()
+			sp.s.dialogs.mu.Lock()
+			sp.s.dialogs.panes = map[string]dialogSubmission{pane: {sig: sig, at: submittedAt}}
+			sp.s.dialogs.mu.Unlock()
+
+			handled := sp.checkRouterQuotaDialog(t.Context(), liveAgent{Pane: pane, Kind: "agy", Status: "blocked"})
+			if handled {
+				t.Fatalf("expected checkRouterQuotaDialog=false while waiting for manual submission redraw")
+			}
+			if sp.routerFallback.Phase != "" || sp.routerFallback.Intent != nil {
+				t.Fatalf("redraw window must not persist failover intent: %+v", sp.routerFallback)
+			}
+			f.mu.Lock()
+			keys := append([]string(nil), f.panes[pane].sentKeys...)
+			f.mu.Unlock()
+			if len(keys) != 0 {
+				t.Fatalf("redraw window must not send keys, got %v", keys)
+			}
+			sp.s.dialogs.mu.Lock()
+			got := sp.s.dialogs.panes[pane]
+			sp.s.dialogs.mu.Unlock()
+			if got.busy || got.sig != sig || !got.at.Equal(submittedAt) {
+				t.Fatalf("expected redraw guard preserved, got %+v", got)
+			}
+		})
+
+		t.Run("expired manual submission redraw allows failover", func(t *testing.T) {
+			f, sp, pane, sig := newQuotaPane(t)
+			sp.s.dialogs.mu.Lock()
+			sp.s.dialogs.panes = map[string]dialogSubmission{
+				pane: {sig: sig, at: time.Now().Add(-dialogRedraw - time.Second)},
+			}
+			sp.s.dialogs.mu.Unlock()
+
+			handled := sp.checkRouterQuotaDialog(t.Context(), liveAgent{Pane: pane, Kind: "agy", Status: "blocked"})
+			if !handled {
+				t.Fatalf("expected failover to proceed once redraw window expired")
+			}
+			if sp.routerFallback.Phase != fallbackSwitching || sp.routerFallback.Intent == nil || sp.routerFallback.Intent.State != coldSwitchPlanned {
+				t.Fatalf("expected planned failover intent after redraw expiry, got %+v", sp.routerFallback)
+			}
+			f.mu.Lock()
+			keys := append([]string(nil), f.panes[pane].sentKeys...)
+			f.mu.Unlock()
+			if len(keys) == 0 || keys[len(keys)-1] != "esc" {
+				t.Fatalf("expected Esc after failover persistence, got %v", keys)
+			}
+		})
+
+		t.Run("deterministic human submitDialog racing with checkRouterQuotaDialog", func(t *testing.T) {
+			f, sp, pane, sig := newQuotaPane(t)
+			entered := make(chan struct{})
+			proceed := make(chan struct{})
+			done := make(chan error, 1)
+			go func() {
+				_, err := sp.s.submitDialog(t.Context(), pane, dialogSelection{
+					Sig:      sig,
+					Choice:   "Continue with another available model (/model)",
+					NoUnfold: true,
+					beforeSend: func() error {
+						close(entered)
+						<-proceed
+						return nil
+					},
+				}, false)
+				done <- err
+			}()
+
+			<-entered
+			if handled := sp.checkRouterQuotaDialog(t.Context(), liveAgent{Pane: pane, Kind: "agy", Status: "blocked"}); handled {
+				t.Fatalf("checkRouterQuotaDialog must back off while submitDialog is in flight")
+			}
+			if sp.routerFallback.Phase != "" || sp.routerFallback.Intent != nil {
+				t.Fatalf("in-flight submitDialog must block failover persistence: %+v", sp.routerFallback)
+			}
+			close(proceed)
+			if err := <-done; err != nil {
+				t.Fatalf("submitDialog failed: %v", err)
+			}
+
+			// Immediately after submitDialog finishes, screen still displays the old menu
+			// pending terminal redraw: checkRouterQuotaDialog must still back off.
+			if handled := sp.checkRouterQuotaDialog(t.Context(), liveAgent{Pane: pane, Kind: "agy", Status: "blocked"}); handled {
+				t.Fatalf("checkRouterQuotaDialog must back off during submitDialog redraw window")
+			}
+			if sp.routerFallback.Phase != "" || sp.routerFallback.Intent != nil {
+				t.Fatalf("redraw window after submitDialog must block failover persistence: %+v", sp.routerFallback)
+			}
+			f.mu.Lock()
+			keys := append([]string(nil), f.panes[pane].sentKeys...)
+			f.mu.Unlock()
+			for _, k := range keys {
+				if k == "esc" {
+					t.Fatalf("manual submission path must never receive auto Esc, got keys=%v", keys)
+				}
+			}
+		})
 	})
 
 	t.Run("dialog push suppression boundaries", func(t *testing.T) {
