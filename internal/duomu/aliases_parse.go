@@ -48,6 +48,7 @@ func parseLauncher(name, value string) (LauncherAlias, bool) {
 	}
 	env := map[string]string{}
 	var envNames []string
+	shellHomeRaw := ""
 	setEnv := func(w string) {
 		k, v, _ := strings.Cut(w, "=")
 		if _, seen := env[k]; !seen {
@@ -55,11 +56,18 @@ func parseLauncher(name, value string) (LauncherAlias, bool) {
 		}
 		env[k] = v
 	}
-	for _, seg := range segments(words) {
+	for _, segWords := range segmentsWords(words) {
+		seg := make([]string, len(segWords))
+		for idx, w := range segWords {
+			seg[idx] = w.text
+		}
 		if seg[0] == "export" {
 			for _, w := range seg[1:] {
 				if assignRe.MatchString(w) {
 					setEnv(w)
+					if k, v, _ := strings.Cut(w, "="); k == "HOME" {
+						shellHomeRaw = v
+					}
 				}
 			}
 			continue
@@ -71,6 +79,10 @@ func parseLauncher(name, value string) (LauncherAlias, bool) {
 		kind := path.Base(seg[i])
 		a := LauncherAlias{Name: name, Kind: kind, Env: envNames}
 		args := seg[i+1:]
+		rawQuoted := make([]bool, len(args))
+		for idx, w := range segWords[i+1:] {
+			rawQuoted[idx] = w.quotedLead
+		}
 		a.Model, a.Effort = launchModel(kind, args)
 		if kind == "claude" {
 			a.Model = cmp.Or(a.Model, env[envAnthropicModel])
@@ -86,7 +98,7 @@ func parseLauncher(name, value string) (LauncherAlias, bool) {
 		if !modelNameRe.MatchString(a.Effort) {
 			a.Effort = ""
 		}
-		a.raw, a.rawEnv = args, env
+		a.raw, a.rawQuoted, a.rawEnv, a.shellHomeRaw = args, rawQuoted, env, shellHomeRaw
 		a.Args = redactArgs(args)
 		a.Command = redactCommand(words)
 		return a, true
@@ -114,6 +126,26 @@ func commandAt(seg []string, setEnv func(string)) int {
 		}
 	}
 	return -1
+}
+
+// segmentsWords splits words at control operators while preserving word metadata.
+func segmentsWords(words []shWord) [][]shWord {
+	var out [][]shWord
+	var cur []shWord
+	for _, w := range words {
+		if w.op {
+			if len(cur) > 0 {
+				out = append(out, cur)
+			}
+			cur = nil
+			continue
+		}
+		cur = append(cur, w)
+	}
+	if len(cur) > 0 {
+		out = append(out, cur)
+	}
+	return out
 }
 
 // segments splits words at control operators, dropping empty commands.

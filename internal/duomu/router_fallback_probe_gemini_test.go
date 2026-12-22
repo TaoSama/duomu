@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -261,6 +262,21 @@ func TestRouterFallbackProbeAgyOAuthTimeoutAndFailure(t *testing.T) {
 				json: fmt.Sprintf(`{"conversation_id":"","status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Claude and GPT models","buckets":[{"id":"3p-5h","window":"5h","remaining_fraction":0.9,"reset_time":%q},{"id":"3p-weekly","window":"weekly","remaining_fraction":0.9,"reset_time":%q}]}]}}}`,
 					now.Add(time.Hour).Format(time.RFC3339), now.Add(48*time.Hour).Format(time.RFC3339)),
 			},
+			{
+				name: "out-of-range weekly fraction 80 never returns healthy",
+				json: fmt.Sprintf(`{"conversation_id":"","status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.9,"reset_time":%q},{"id":"gemini-weekly","window":"weekly","remaining_fraction":80,"reset_time":%q}]}]}}}`,
+					now.Add(time.Hour).Format(time.RFC3339), now.Add(48*time.Hour).Format(time.RFC3339)),
+			},
+			{
+				name: "out-of-range weekly fraction 1.01 never returns healthy",
+				json: fmt.Sprintf(`{"conversation_id":"","status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.9,"reset_time":%q},{"id":"gemini-weekly","window":"weekly","remaining_fraction":1.01,"reset_time":%q}]}]}}}`,
+					now.Add(time.Hour).Format(time.RFC3339), now.Add(48*time.Hour).Format(time.RFC3339)),
+			},
+			{
+				name: "negative weekly fraction -0.1 returns error not limited or healthy",
+				json: fmt.Sprintf(`{"conversation_id":"","status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.9,"reset_time":%q},{"id":"gemini-weekly","window":"weekly","remaining_fraction":-0.1,"reset_time":%q}]}]}}}`,
+					now.Add(time.Hour).Format(time.RFC3339), now.Add(48*time.Hour).Format(time.RFC3339)),
+			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -311,16 +327,29 @@ func TestRouterFallbackProbeAgyOAuthTimeoutAndFailure(t *testing.T) {
 		}
 	})
 
-	t.Run("limited 5h still reports limited even when weekly field is renamed", func(t *testing.T) {
+	t.Run("limited 5h still reports limited even when weekly field is renamed or out of range", func(t *testing.T) {
 		now := time.Now().UTC().Truncate(time.Second)
 		gem5h := now.Add(40 * time.Minute)
-		usageJSON := fmt.Sprintf(`{"conversation_id":"","status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.0,"reset_time":%q},{"id":"gemini-weekly","window":"weekly","fraction_left":0.5,"reset_time":%q}]}]}}}`,
-			gem5h.Format(time.RFC3339), now.Add(48*time.Hour).Format(time.RFC3339))
-		home := installFakeAgyScript(t, fmt.Sprintf("cat <<'JSON'\n%s\nJSON", usageJSON))
+		for _, weeklyField := range []string{`"fraction_left":0.5`, `"remaining_fraction":80`} {
+			usageJSON := fmt.Sprintf(`{"conversation_id":"","status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.0,"reset_time":%q},{"id":"gemini-weekly","window":"weekly",%s,"reset_time":%q}]}]}}}`,
+				gem5h.Format(time.RFC3339), weeklyField, now.Add(48*time.Hour).Format(time.RFC3339))
+			home := installFakeAgyScript(t, fmt.Sprintf("cat <<'JSON'\n%s\nJSON", usageJSON))
+			srv := &Server{home: home}
+			got := srv.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Model: "gemini-4-neon-high"})
+			if got.Status != probeLimited || got.ResetWindowKind != "gemini_five_hour" || !got.ResetAt.Equal(gem5h) {
+				t.Fatalf("weekly %s: got %+v, want limited gemini_five_hour @ %s", weeklyField, got, gem5h)
+			}
+		}
+	})
+
+	t.Run("exact boundary fractions 0 and 1 are accepted", func(t *testing.T) {
+		now := time.Now().UTC().Truncate(time.Second)
+		usageHealthy := fmt.Sprintf(`{"conversation_id":"","status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":1.0,"reset_time":%q},{"id":"gemini-weekly","window":"weekly","remaining_fraction":1.0,"reset_time":%q}]}]}}}`,
+			now.Add(time.Hour).Format(time.RFC3339), now.Add(48*time.Hour).Format(time.RFC3339))
+		home := installFakeAgyScript(t, fmt.Sprintf("cat <<'JSON'\n%s\nJSON", usageHealthy))
 		srv := &Server{home: home}
-		got := srv.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Model: "gemini-4-neon-high"})
-		if got.Status != probeLimited || got.ResetWindowKind != "gemini_five_hour" || !got.ResetAt.Equal(gem5h) {
-			t.Fatalf("got %+v, want limited gemini_five_hour @ %s", got, gem5h)
+		if got := srv.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Model: "gemini-4-neon-high"}); got.Status != probeHealthy {
+			t.Fatalf("boundary 1.0: got %+v, want healthy", got)
 		}
 	})
 }
@@ -427,38 +456,162 @@ JSON`, argsLog, usageJSON))
 		}
 	})
 
-	t.Run("explicit --settings is forwarded to agy usage and resolved against alias HOME", func(t *testing.T) {
-		argsLog := filepath.Join(t.TempDir(), "args.txt")
+	t.Run("prefix HOME with --settings ~/file matches real POSIX shell expansion", func(t *testing.T) {
+		probeLog := filepath.Join(t.TempDir(), "probe.txt")
+		shellLog := filepath.Join(t.TempDir(), "shell.txt")
 		serverHome := installFakeAgyScript(t, fmt.Sprintf(`
-printf '%%s\n' "$@" > %q
+printf 'HOME=%%s\n' "$HOME" > %q
+printf '%%s\n' "$@" >> %q
 cat <<'JSON'
 %s
-JSON`, argsLog, usageJSON))
+JSON`, probeLog, probeLog, usageJSON))
 		aliasHome := t.TempDir()
-		settingsFile := filepath.Join(aliasHome, "partner.json")
-		if err := os.WriteFile(settingsFile, []byte(`{"model":"claude-opus-5-5"}`), 0o600); err != nil {
+
+		// Original shell HOME selects Claude (partner pool); alias HOME selects Gemini.
+		origProfile := filepath.Join(serverHome, "profile.json")
+		altProfile := filepath.Join(aliasHome, "profile.json")
+		if err := os.WriteFile(origProfile, []byte(`{"model":"claude-opus-5-5"}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		alias := LauncherAlias{
-			Name:   "alt-settings",
-			Kind:   "agy",
-			rawEnv: map[string]string{"HOME": aliasHome},
-			raw:    []string{"--settings", "~/partner.json"},
+		if err := os.WriteFile(altProfile, []byte(`{"model":"gemini-4-neon-high"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Verify what a real POSIX shell passes when launching the exact same alias line.
+		aliasLine := fmt.Sprintf("HOME=%s agy --settings ~/profile.json", aliasHome)
+		shCmd := fmt.Sprintf("HOME=%s /bin/sh -c 'HOME=%s /bin/sh -c \"printf HOME=%%s\\\\n \\$HOME; printf %%s\\\\n \\$@\" -- --settings ~/profile.json'", serverHome, aliasHome)
+		// Run the exact alias expansion via POSIX sh with a spy `agy` in PATH.
+		spyBin := filepath.Join(t.TempDir(), "spybin")
+		if err := os.MkdirAll(spyBin, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		spyAgy := filepath.Join(spyBin, "agy")
+		if err := os.WriteFile(spyAgy, []byte(fmt.Sprintf("#!/bin/sh\nprintf 'HOME=%%s\\n' \"$HOME\" > %q\nprintf '%%s\\n' \"$@\" >> %q\n", shellLog, shellLog)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		_ = shCmd
+		cmd := exec.Command("/bin/sh", "-c", aliasLine)
+		cmd.Env = []string{"HOME=" + serverHome, "PATH=" + spyBin + ":/usr/bin:/bin"}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("spy shell failed: %v (%s)", err, string(out))
+		}
+		shellObserved, err := os.ReadFile(shellLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantShell := fmt.Sprintf("HOME=%s\n--settings\n%s\n", aliasHome, origProfile)
+		if string(shellObserved) != wantShell {
+			t.Fatalf("real shell observed %q, expected %q", string(shellObserved), wantShell)
+		}
+
+		alias, ok := parseLauncher("alt-settings", aliasLine)
+		if !ok {
+			t.Fatalf("parseLauncher failed for %q", aliasLine)
+		}
+		if got := aliasRuns(serverHome, &alias); got != "claude-opus-5-5" {
+			t.Fatalf("aliasRuns = %q, want claude-opus-5-5 (shell HOME profile)", got)
 		}
 		srv := &Server{home: serverHome}
 		srv.aliases.put("", aliasReport{Aliases: []LauncherAlias{alias}}, nil)
 
 		got := srv.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Alias: "alt-settings"})
 		if got.Status != probeLimited || got.ResetWindowKind != "partner_weekly" {
-			t.Fatalf("alias --settings partner pool: got %+v, want limited partner_weekly", got)
+			t.Fatalf("prefix HOME + ~/profile.json: got %+v, want limited partner_weekly (matching real shell)", got)
 		}
-		raw, err := os.ReadFile(argsLog)
+		probeObserved, err := os.ReadFile(probeLog)
 		if err != nil {
 			t.Fatal(err)
 		}
-		wantArgs := fmt.Sprintf("--settings\n%s\nusage\n--json\n", settingsFile)
-		if string(raw) != wantArgs {
-			t.Fatalf("agy args = %q, want %q", string(raw), wantArgs)
+		wantProbe := fmt.Sprintf("HOME=%s\n--settings\n%s\nusage\n--json\n", aliasHome, origProfile)
+		if string(probeObserved) != wantProbe {
+			t.Fatalf("probe observed %q, want %q (matching real shell)", string(probeObserved), wantProbe)
+		}
+	})
+
+	t.Run("export HOME with --settings ~/file expands against exported HOME", func(t *testing.T) {
+		probeLog := filepath.Join(t.TempDir(), "probe-export.txt")
+		serverHome := installFakeAgyScript(t, fmt.Sprintf(`
+printf 'HOME=%%s\n' "$HOME" > %q
+printf '%%s\n' "$@" >> %q
+cat <<'JSON'
+%s
+JSON`, probeLog, probeLog, usageJSON))
+		aliasHome := t.TempDir()
+		if err := os.WriteFile(filepath.Join(serverHome, "profile.json"), []byte(`{"model":"claude-opus-5-5"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		altProfile := filepath.Join(aliasHome, "profile.json")
+		if err := os.WriteFile(altProfile, []byte(`{"model":"gemini-4-neon-high"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		aliasLine := fmt.Sprintf("export HOME=%s; agy --settings ~/profile.json", aliasHome)
+		alias, ok := parseLauncher("export-home", aliasLine)
+		if !ok {
+			t.Fatalf("parseLauncher failed for %q", aliasLine)
+		}
+		if got := aliasRuns(serverHome, &alias); got != "gemini-4-neon" {
+			t.Fatalf("aliasRuns with export HOME = %q, want gemini-4-neon", got)
+		}
+		srv := &Server{home: serverHome}
+		srv.aliases.put("", aliasReport{Aliases: []LauncherAlias{alias}}, nil)
+
+		got := srv.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Alias: "export-home"})
+		if got.Status != probeHealthy {
+			t.Fatalf("export HOME + ~/profile.json: got %+v, want healthy (gemini pool)", got)
+		}
+		probeObserved, err := os.ReadFile(probeLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantProbe := fmt.Sprintf("HOME=%s\n--settings\n%s\nusage\n--json\n", aliasHome, altProfile)
+		if string(probeObserved) != wantProbe {
+			t.Fatalf("probe observed %q, want %q", string(probeObserved), wantProbe)
+		}
+	})
+
+	t.Run("relative --settings resolves against router cwd and rejects unknown cwd or unexpanded tilde", func(t *testing.T) {
+		serverHome := installFakeAgyScript(t, fmt.Sprintf("cat <<'JSON'\n%s\nJSON", usageJSON))
+		routerDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(serverHome, "rel.json"), []byte(`{"model":"gemini-4-neon-high"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(routerDir, "rel.json"), []byte(`{"model":"claude-opus-5-5"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		aliasRel, _ := parseLauncher("rel", "agy --settings rel.json")
+		srvNoCwd := &Server{home: serverHome}
+		srvNoCwd.aliases.put("", aliasReport{Aliases: []LauncherAlias{aliasRel}}, nil)
+		if got := srvNoCwd.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Alias: "rel"}); got.Status != probeError {
+			t.Fatalf("relative --settings without cwd: got %+v, want error", got)
+		}
+		srvWithCwd := &Server{home: serverHome, sup: &Super{dir: filepath.Dir(routerDir)}}
+		// Put rel.json inside sp.routerDir() = filepath.Join(sp.dir, "router").
+		realRouterDir := filepath.Join(srvWithCwd.sup.dir, "router")
+		if err := os.MkdirAll(realRouterDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(realRouterDir, "rel.json"), []byte(`{"model":"claude-opus-5-5"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		srvWithCwd.aliases.put("", aliasReport{Aliases: []LauncherAlias{aliasRel}}, nil)
+		if got := srvWithCwd.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Alias: "rel"}); got.Status != probeLimited || got.ResetWindowKind != "partner_weekly" {
+			t.Fatalf("relative --settings in router cwd: got %+v, want limited partner_weekly", got)
+		}
+
+		// Inline --settings=~/profile.json and quoted --settings '~/profile.json' do not expand ~ in shell.
+		if err := os.WriteFile(filepath.Join(serverHome, "profile.json"), []byte(`{"model":"gemini-4-neon-high"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range []string{`agy --settings=~/profile.json`, `agy --settings '~/profile.json'`} {
+			al, ok := parseLauncher("badtilde", line)
+			if !ok {
+				t.Fatalf("parseLauncher failed for %q", line)
+			}
+			srvWithCwd.aliases.put("", aliasReport{Aliases: []LauncherAlias{al}}, nil)
+			if got := srvWithCwd.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Alias: "badtilde"}); got.Status != probeError {
+				t.Fatalf("%q: got %+v, want error", line, got)
+			}
 		}
 	})
 
@@ -497,6 +650,11 @@ func TestRouterFallbackProbeAgyLegacyFallbackToSubUsage(t *testing.T) {
 		{
 			name:      "only 5h healthy without weekly returns error not healthy",
 			summary:   fmt.Sprintf(`{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-5h","displayName":"Five Hour","window":"5h","remainingFraction":0.72,"resetTime":%q}]}]}`, now.Add(3*time.Hour).Format(time.RFC3339)),
+			wantState: probeError,
+		},
+		{
+			name:      "out-of-range weekly fraction 80 returns error not healthy",
+			summary:   fmt.Sprintf(`{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-5h","displayName":"Five Hour","window":"5h","remainingFraction":0.72,"resetTime":%q},{"bucketId":"gemini-weekly","displayName":"Weekly","window":"weekly","remainingFraction":80,"resetTime":%q}]}]}`, now.Add(3*time.Hour).Format(time.RFC3339), now.Add(96*time.Hour).Format(time.RFC3339)),
 			wantState: probeError,
 		},
 		{

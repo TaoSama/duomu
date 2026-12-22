@@ -37,19 +37,28 @@ func aliasRuns(home string, a *LauncherAlias) string {
 		}
 	case "agy":
 		if model == "" {
-			agyHome := home
+			childHome := home
 			if rawHome, ok := a.rawEnv["HOME"]; ok && rawHome != "" {
-				agyHome = env("HOME")
-				if agyHome == "" {
+				childHome = env("HOME")
+				if childHome == "" {
 					return ""
 				}
 			}
+			shellHome := home
+			if a.shellHomeRaw != "" {
+				if strings.HasPrefix(a.shellHomeRaw, "$") {
+					return ""
+				}
+				shellHome = expandIn(home, a.shellHomeRaw)
+			}
 			// The list as last asked: asking takes longer than the hub waits.
 			list, id := agyKnownVariants(), ""
-			if v := flagValue(a.launchArgs(), "--settings"); v != "" {
-				id = agySettingsModel(agyHome, v, list)
+			if val, inline, leadQuoted, found := extractAgySettingsFlag(a.launchArgs(), a.rawQuoted); found {
+				if resolved, _, err := resolveAgySettingsPath(val, inline, leadQuoted, shellHome, ""); err == nil {
+					id = agySettingsModel(shellHome, resolved, list)
+				}
 			}
-			model, _ = agySplit(cmp.Or(id, agyDefault(agyHome, list)))
+			model, _ = agySplit(cmp.Or(id, agyDefault(childHome, list)))
 		}
 	case "codex":
 		if model == "" {

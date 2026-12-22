@@ -39,11 +39,16 @@ type routerQuotaProbe struct {
 	Source          string    `json:"source,omitempty"`
 }
 
-func (s *Server) routerQuotaProbeOn(ctx context.Context, target routerTargetRef) routerQuotaProbe {
+type nodeRouterProbeReq struct {
+	routerTargetRef
+	Cwd string `json:"cwd,omitempty"`
+}
+
+func (s *Server) routerQuotaProbeOn(ctx context.Context, target routerTargetRef, cwd string) routerQuotaProbe {
 	ctx, cancel := context.WithTimeout(ctx, routerProbeTimeout)
 	defer cancel()
 	if target.Machine == "" {
-		return s.runRouterQuotaProbe(ctx, target)
+		return s.runRouterQuotaProbeInCwd(ctx, target, cwd)
 	}
 	client, err := s.herdr.Client(target.Machine)
 	if err != nil {
@@ -54,7 +59,8 @@ func (s *Server) routerQuotaProbeOn(ctx context.Context, target routerTargetRef)
 	copy := target
 	copy.Machine = ""
 	var result routerQuotaProbe
-	if err := nodeJSON(ctx, client, http.MethodPost, nodeRouterProbePath, copy, &result); err != nil {
+	req := nodeRouterProbeReq{routerTargetRef: copy, Cwd: cwd}
+	if err := nodeJSON(ctx, client, http.MethodPost, nodeRouterProbePath, req, &result); err != nil {
 		var status *nodeStatusError
 		if errors.As(err, &status) && status.Code == http.StatusNotFound {
 			return routerQuotaProbe{Status: probeError, Reason: "目标电脑的 Duomu 版本不支持额度试探"}
@@ -65,16 +71,23 @@ func (s *Server) routerQuotaProbeOn(ctx context.Context, target routerTargetRef)
 }
 
 func (s *Server) nodeRouterQuotaProbe(w http.ResponseWriter, r *http.Request) {
-	var target routerTargetRef
-	if !decode(w, r, &target) {
+	var req nodeRouterProbeReq
+	if !decode(w, r, &req) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), routerProbeTimeout)
 	defer cancel()
-	writeJSON(w, http.StatusOK, s.runRouterQuotaProbe(ctx, target))
+	writeJSON(w, http.StatusOK, s.runRouterQuotaProbeInCwd(ctx, req.routerTargetRef, req.Cwd))
 }
 
 func (s *Server) runRouterQuotaProbe(ctx context.Context, target routerTargetRef) routerQuotaProbe {
+	return s.runRouterQuotaProbeInCwd(ctx, target, "")
+}
+
+func (s *Server) runRouterQuotaProbeInCwd(ctx context.Context, target routerTargetRef, cwd string) routerQuotaProbe {
+	if cwd == "" && s.sup != nil && s.sup.dir != "" {
+		cwd = s.sup.routerDir()
+	}
 	fail := func(reason string) routerQuotaProbe {
 		return routerQuotaProbe{Status: probeError, Reason: reason}
 	}
@@ -117,7 +130,7 @@ func (s *Server) runRouterQuotaProbe(ctx context.Context, target routerTargetRef
 		return fail("目标电脑尚未安装该 Agent")
 	}
 	if kind == "agy" {
-		return s.probeRouterGemini(ctx, bin, target, rawArgs, alias)
+		return s.probeRouterGemini(ctx, bin, target, rawArgs, alias, cwd)
 	}
 	if kind == "codex" {
 		var aliasEnv map[string]string

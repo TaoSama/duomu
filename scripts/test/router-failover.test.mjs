@@ -182,6 +182,7 @@ test("unsupported primary probe prompts to skip probe and restore directly witho
         calls.push("confirm");
         assert.equal(opts.title, "fallback.skipProbeRestoreAsk");
         assert.equal(opts.ok, "fallback.skipProbeRestore");
+        assert.equal(opts.compact, true);
         return confirm;
       },
     });
