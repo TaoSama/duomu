@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -14,20 +15,251 @@ import (
 )
 
 const (
-	capLarkUserDepts           = "lark_user_departments"
-	capLarkTicketApprove       = "lark_ticket_approve"
-	larkActionApproveTicket    = "approve_ticket"
-	larkDeptCacheTTL           = 10 * time.Minute
-	larkDeptClockSkewMax       = time.Minute
-	larkDeptCacheMax           = 512
-	larkDeptLookupWait         = 5 * time.Second
-	otherApproveDeptMaxEntries = 64
+	capLarkUserDepts            = "lark_user_departments"
+	capLarkTicketApprove        = "lark_ticket_approve"
+	larkActionApproveTicket     = "approve_ticket"
+	larkTicketSystemFeishu      = "feishu_approval"
+	larkTicketTargetResolved    = "resolved"
+	larkTicketTargetAmbiguous   = "ambiguous"
+	larkTicketTargetNone        = "none"
+	larkTicketTargetNonApprove  = "non_approve"
+	larkTicketTargetBatchDenied = "batch_denied"
+	larkDeptCacheTTL            = 10 * time.Minute
+	larkDeptClockSkewMax        = time.Minute
+	larkDeptCacheMax            = 512
+	larkDeptLookupWait          = 5 * time.Second
+	otherApproveDeptMaxEntries  = 64
 )
 
 var (
-	larkDeptIDRe       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
-	larkSafeTicketIDRe = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
+	larkDeptIDRe          = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+	larkSafeTicketIDRe    = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
+	larkHTTPSURLRe        = regexp.MustCompile(`https://[^\s<>"'）)】\]}，。；！？]+`)
+	larkApprovalPathIDRe  = regexp.MustCompile(`^/approval/(?:(?:admin|app|web|mobile)/)?(?:instance|instances|detail|approvalDetail)/([A-Za-z0-9_.:-]{1,64})(?:/|$)`)
+	larkApproveIntentEnRe = regexp.MustCompile(`\b(?:approve|pass|agree|lgtm)\b`)
+	larkRejectIntentEnRe  = regexp.MustCompile(`\b(?:reject|refuse|deny|decline|withdraw|revoke|cancel|transfer|delegate)\b`)
+	larkBatchIntentEnRe   = regexp.MustCompile(`\b(?:approve\s+all|all\s+pending|batch\s+approve|all\s+tickets)\b`)
 )
+
+// larkTicketTarget binds one /aiq request at ingress to a single explicit
+// Feishu Approval target. It is immutable after ingress and verified at both
+// delivery and execution time so an /aiq event cannot target unrelated tickets
+// or batch-approve multiple tickets.
+type larkTicketTarget struct {
+	TicketSystem string `json:"ticket_system,omitempty"`
+	InstanceID   string `json:"instance_id,omitempty"`
+	TaskID       string `json:"task_id,omitempty"`
+	ChatID       string `json:"chat_id,omitempty"`
+	MessageID    string `json:"message_id,omitempty"`
+	Action       string `json:"action,omitempty"`
+	Status       string `json:"status,omitempty"`
+}
+
+func (t *larkTicketTarget) promptArgHint() string {
+	if t == nil {
+		return "--arg instance_id=<审批实例ID>"
+	}
+	if t.InstanceID != "" {
+		if t.TaskID != "" {
+			return fmt.Sprintf("--arg instance_id=%s --arg task_id=%s", shellQuote(t.InstanceID), shellQuote(t.TaskID))
+		}
+		return fmt.Sprintf("--arg instance_id=%s", shellQuote(t.InstanceID))
+	}
+	if t.ChatID != "" && t.MessageID != "" {
+		return fmt.Sprintf("--arg chat=%s --arg message_id=%s", shellQuote(t.ChatID), shellQuote(t.MessageID))
+	}
+	return "--arg instance_id=<审批实例ID>"
+}
+
+func isOfficialFeishuApprovalHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	for _, dom := range []string{"feishu.cn", "larkoffice.com", "larksuite.com"} {
+		if h == dom || strings.HasSuffix(h, "."+dom) {
+			return true
+		}
+	}
+	return false
+}
+
+func isOfficialFeishuApplinkHost(host string) bool {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "applink.feishu.cn", "applink.larkoffice.com", "applink.larksuite.com":
+		return true
+	default:
+		return false
+	}
+}
+
+func parseOfficialApprovalURL(raw string) (instanceID, taskID string, ok bool) {
+	raw = strings.TrimSpace(strings.TrimRight(raw, ".,;:!?)]}）)】"))
+	if raw == "" || strings.Contains(raw, `\`) {
+		return "", "", false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil {
+		return "", "", false
+	}
+	host := strings.ToLower(u.Hostname())
+	if !isOfficialFeishuApprovalHost(host) {
+		return "", "", false
+	}
+	q := u.Query()
+	firstID := func(keys ...string) string {
+		for _, k := range keys {
+			v := strings.TrimSpace(q.Get(k))
+			if v != "" && larkSafeTicketIDRe.MatchString(v) {
+				return v
+			}
+		}
+		return ""
+	}
+	if strings.HasPrefix(u.Path, "/approval/") {
+		inst := firstID("instanceId", "instance_id", "instanceCode", "instance_code")
+		if inst == "" {
+			if m := larkApprovalPathIDRe.FindStringSubmatch(u.Path); len(m) == 2 && larkSafeTicketIDRe.MatchString(m[1]) {
+				inst = m[1]
+			}
+		}
+		if inst == "" {
+			return "", "", false
+		}
+		return inst, firstID("taskId", "task_id"), true
+	}
+	if isOfficialFeishuApplinkHost(host) && strings.Contains(strings.ToLower(u.Path+"?"+u.RawQuery), "approval") {
+		inst := firstID("instanceId", "instance_id", "instanceCode", "instance_code")
+		if inst == "" {
+			return "", "", false
+		}
+		return inst, firstID("taskId", "task_id"), true
+	}
+	return "", "", false
+}
+
+func collectViewURLs(nodes []extproto.MessageNode, out *[]string) {
+	for _, n := range nodes {
+		if strings.HasPrefix(n.URL, "https://") {
+			*out = append(*out, n.URL)
+		}
+		if len(n.Children) > 0 {
+			collectViewURLs(n.Children, out)
+		}
+	}
+}
+
+func hasRejectIntent(text string) bool {
+	lower := strings.ToLower(text)
+	for _, kw := range []string{"拒绝", "驳回", "不同意", "不通过", "退回", "打回", "撤回", "撤销", "取消", "作废", "转交", "转审", "加签", "退签"} {
+		if strings.Contains(text, kw) {
+			return true
+		}
+	}
+	return larkRejectIntentEnRe.MatchString(lower)
+}
+
+func hasBatchIntent(text string) bool {
+	lower := strings.ToLower(text)
+	for _, kw := range []string{"全部", "所有", "批量", "全都", "一并", "都批", "都通过", "顺便批", "顺便通过"} {
+		if strings.Contains(text, kw) {
+			return true
+		}
+	}
+	return larkBatchIntentEnRe.MatchString(lower)
+}
+
+func hasApproveIntent(text string) bool {
+	lower := strings.ToLower(text)
+	for _, kw := range []string{"批一下", "批下", "批了", "批个", "帮忙批", "帮批", "帮我批", "批准", "审批", "同意", "通过", "过一下", "过下"} {
+		if strings.Contains(text, kw) {
+			return true
+		}
+	}
+	return larkApproveIntentEnRe.MatchString(lower)
+}
+
+// extractLarkTicketTarget parses an incoming /aiq request into an explicit,
+// single-ticket approval target. Requests with non-approve intent, batch scope,
+// multiple distinct approval links, or no concrete approval reference fail
+// closed and require clarification instead of authorizing arbitrary tickets.
+func extractLarkTicketTarget(chatID, requestText, replyQuoteMsgID string, view *extproto.MessageView) *larkTicketTarget {
+	if hasRejectIntent(requestText) {
+		return &larkTicketTarget{Status: larkTicketTargetNonApprove}
+	}
+	if hasBatchIntent(requestText) {
+		return &larkTicketTarget{Status: larkTicketTargetBatchDenied}
+	}
+	var rawURLs []string
+	rawURLs = append(rawURLs, larkHTTPSURLRe.FindAllString(requestText, -1)...)
+	if view != nil {
+		if strings.HasPrefix(view.URL, "https://") {
+			rawURLs = append(rawURLs, view.URL)
+		}
+		collectViewURLs(view.Nodes, &rawURLs)
+	}
+	type pair struct{ inst, task string }
+	var pairs []pair
+	seenInst := map[string]struct{}{}
+	seenTasks := map[string]struct{}{}
+	for _, raw := range rawURLs {
+		inst, task, ok := parseOfficialApprovalURL(raw)
+		if !ok {
+			continue
+		}
+		seenInst[inst] = struct{}{}
+		if task != "" {
+			seenTasks[task] = struct{}{}
+		}
+		p := pair{inst, task}
+		if !slices.Contains(pairs, p) {
+			pairs = append(pairs, p)
+		}
+	}
+	quoteID := strings.TrimSpace(replyQuoteMsgID)
+	if !larkSafeTicketIDRe.MatchString(quoteID) {
+		quoteID = ""
+	}
+	safeChat := strings.TrimSpace(chatID)
+	if !larkSafeTicketIDRe.MatchString(safeChat) {
+		safeChat = ""
+	}
+
+	if !hasApproveIntent(requestText) {
+		return &larkTicketTarget{Status: larkTicketTargetNone}
+	}
+	if len(seenInst) > 1 || len(seenTasks) > 1 {
+		return &larkTicketTarget{Status: larkTicketTargetAmbiguous}
+	}
+	if len(seenInst) == 1 {
+		var inst, task string
+		for k := range seenInst {
+			inst = k
+		}
+		for k := range seenTasks {
+			task = k
+		}
+		target := &larkTicketTarget{
+			TicketSystem: larkTicketSystemFeishu,
+			InstanceID:   inst,
+			TaskID:       task,
+			Action:       "approve",
+			Status:       larkTicketTargetResolved,
+		}
+		if safeChat != "" && quoteID != "" {
+			target.ChatID = safeChat
+			target.MessageID = quoteID
+		}
+		return target
+	}
+	if safeChat != "" && quoteID != "" {
+		return &larkTicketTarget{
+			TicketSystem: larkTicketSystemFeishu,
+			ChatID:       safeChat,
+			MessageID:    quoteID,
+			Action:       "approve",
+			Status:       larkTicketTargetResolved,
+		}
+	}
+	return &larkTicketTarget{Status: larkTicketTargetAmbiguous}
+}
 
 func normalizeOtherApproveDepts(raw []string) ([]string, error) {
 	if len(raw) == 0 {
@@ -129,6 +361,24 @@ func (h *extHost) lookupLarkUserDepartments(ctx context.Context, userID string) 
 	if state != extproto.StateOK || account == "" {
 		return nil, errors.New("larkx account not signed in")
 	}
+	return h.lookupLarkUserDepartmentsPinned(ctx, run, runID, sessionGen, account, userID)
+}
+
+func (h *extHost) lookupLarkUserDepartmentsPinned(ctx context.Context, run *extRun, runID, sessionGen uint64, account, userID string) (*extproto.LarkUserDepartments, error) {
+	if h == nil || run == nil || !larkInboxNumericID.MatchString(userID) || account == "" {
+		return nil, errors.New("invalid Feishu user department lookup")
+	}
+	if h.run(larkxID) != run || !run.running() || !run.man.has(capLarkUserDepts) {
+		return nil, errors.New("larkx department lookup unavailable")
+	}
+	run.mu.Lock()
+	pinnedPeer := run.peer
+	validNow := run.runID == runID && run.sessionGen == sessionGen &&
+		run.status.State == extproto.StateOK && run.status.AccountID == account && pinnedPeer != nil
+	run.mu.Unlock()
+	if !validNow {
+		return nil, errors.New("larkx session changed before lookup")
+	}
 
 	key := larkDeptKey{runID: runID, sessionGen: sessionGen, account: account, userID: userID}
 	c := &h.deptCache
@@ -165,7 +415,7 @@ func (h *extHost) lookupLarkUserDepartments(ctx context.Context, userID string) 
 
 	callCtx, cancel := context.WithTimeout(ctx, larkDeptLookupWait)
 	var res extproto.InboxLarkActionResult
-	err := run.call(callCtx, extproto.MInboxLarkAction, extproto.InboxLarkActionRequest{
+	err := run.callPinned(callCtx, runID, sessionGen, account, pinnedPeer, extproto.MInboxLarkAction, extproto.InboxLarkActionRequest{
 		Action: "get_user_departments",
 		UserID: userID,
 	}, &res)
@@ -304,6 +554,24 @@ func (sp *Super) isAIQDeptApprovalEligibleLocked(policy *Trigger) (sender string
 	if req.Sender == "" {
 		return "", nil, "empty-sender", false
 	}
+	if req.TicketTarget == nil {
+		return "", nil, "no-bound-target", false
+	}
+	switch req.TicketTarget.Status {
+	case larkTicketTargetResolved:
+		if req.TicketTarget.Action != "approve" ||
+			(req.TicketTarget.InstanceID == "" && (req.TicketTarget.ChatID == "" || req.TicketTarget.MessageID == "")) {
+			return "", nil, "invalid-bound-target", false
+		}
+	case larkTicketTargetBatchDenied:
+		return "", nil, "batch-not-allowed", false
+	case larkTicketTargetNonApprove:
+		return "", nil, "non-approve-intent", false
+	case larkTicketTargetAmbiguous:
+		return "", nil, "ambiguous-target", false
+	default:
+		return "", nil, "no-bound-target", false
+	}
 	return req.Sender, allowedDepts, "", true
 }
 
@@ -365,6 +633,7 @@ func (sp *Super) applyLarkTicketApprovalLocked(policy *Trigger, d *larkDelivery,
 	d.grant = 0
 	d.ticketApproval = true
 	d.ticketApprovalDept = approval.dept
+	d.ticketTarget = policy.LarkRequest.TicketTarget
 	return approval.reason, true
 }
 

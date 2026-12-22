@@ -72,9 +72,12 @@ func (s *Server) extDo(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	who, external := s.paneCaller(r, r.URL.Query().Get("pane"), true)
+	paneParam := r.URL.Query().Get("pane")
 	if r.PathValue("id") == larkxID && body.Action == larkActionApproveTicket {
-		res, err := s.ext.doLarkApproveTicket(r.Context(), who, external, body.Re, body.Args)
+		resolveCaller := func() approveTicketCaller {
+			return s.resolveApproveTicketCaller(r, paneParam)
+		}
+		res, err := s.ext.doLarkApproveTicket(r.Context(), resolveCaller, body.Re, body.Args)
 		if err != nil {
 			code := 502
 			if e, ok := err.(*extproto.Error); ok && (e.Code == extproto.ErrInvalidParams || e.Code == errRefused) {
@@ -86,6 +89,7 @@ func (s *Server) extDo(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, res)
 		return
 	}
+	who, external := s.paneCaller(r, paneParam, true)
 	var continuation *draftContinuation
 	if r.PathValue("id") == larkxID && body.Action == larkActionDraftMessage {
 		var err error

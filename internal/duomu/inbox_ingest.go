@@ -147,6 +147,13 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 			if otherWake {
 				_, otherWord := sp.st.Settings.triggerWords()
 				larkReq.TriggerWord = otherWord
+				if strings.EqualFold(otherWord, defaultOtherTrigger) {
+					replyQuoteID := ""
+					if in.LarkMessage.ReplyQuote != nil {
+						replyQuoteID = in.LarkMessage.ReplyQuote.MessageID
+					}
+					larkReq.TicketTarget = extractLarkTicketTarget(in.Chat, request, replyQuoteID, in.View)
+				}
 			}
 		}
 		if c.Ext == larkBotID {

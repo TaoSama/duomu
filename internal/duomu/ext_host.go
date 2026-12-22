@@ -663,6 +663,27 @@ func (r *extRun) call(ctx context.Context, method string, params, out any) error
 	return peer.Call(ctx, method, params, out)
 }
 
+func (r *extRun) callPinned(ctx context.Context, expectedRunID, expectedSessionGen uint64, expectedAccount string, expectedPeer *extproto.Peer, method string, params, out any) error {
+	r.mu.Lock()
+	peer := r.peer
+	valid := r.proc.State == extRunning &&
+		r.runID == expectedRunID &&
+		r.sessionGen == expectedSessionGen &&
+		r.status.State == extproto.StateOK &&
+		r.status.AccountID == expectedAccount &&
+		peer != nil && peer == expectedPeer
+	r.mu.Unlock()
+	if !valid {
+		return extproto.Errorf(errRefused, "飞书连接或账号状态已变更，已按安全策略拒绝执行")
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, extCallWait)
+		defer cancel()
+	}
+	return peer.Call(ctx, method, params, out)
+}
+
 func (r *extRun) contribution() extproto.Contribution {
 	return extproto.Contribution{Contribution: r.man.Contributes.Connector.ID}
 }
@@ -696,7 +717,7 @@ func (r *extRun) rememberStatus(st extproto.Status, at time.Time) extproto.Statu
 		case st.State == extproto.StateNotSignedIn && r.status.State != extproto.StateNotSignedIn:
 			r.h.store.purgeLarkDocSearch("", true)
 		}
-		if st.AccountID != previousAccount || st.State != previousState && st.State != extproto.StateOK {
+		if st.AccountID != previousAccount || st.State != previousState {
 			r.sessionGen++
 			invalidateDepts = true
 		}

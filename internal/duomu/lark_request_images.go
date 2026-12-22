@@ -53,10 +53,26 @@ func (sp *Super) larkRequestImages(ctx context.Context, machine string, paths []
 // A remote upload may outlast a conversation permission change. Retry the
 // journaled request through the regular gate if its authorized mode changed.
 func (sp *Super) larkImageDeliveryCurrent(target string, t *Trigger, sent larkDelivery) bool {
+	return sp.larkImageDeliveryCurrentWithApproval(target, t, sent, larkTicketApprovalDecision{})
+}
+
+func (sp *Super) larkImageDeliveryCurrentWithApproval(target string, t *Trigger, sent larkDelivery, approval larkTicketApprovalDecision) bool {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	current, allowed := sp.larkDeliveryLocked(t)
-	if t.Status == "queued" && allowed && current.mode == sent.mode {
+	policy, err := sp.draftPolicyTriggerLocked(t)
+	if err != nil || policy == nil {
+		sp.finishDeliveryLocked(target, []*Trigger{t}, true, "")
+		return false
+	}
+	current, allowed := sp.larkDeliveryLockedWithSnapshot(policy, nil)
+	if allowed && sent.ticketApproval {
+		if _, ok := sp.applyLarkTicketApprovalLocked(policy, &current, approval); !ok {
+			allowed = false
+		}
+	}
+	if t.Status == "queued" && allowed && current.mode == sent.mode &&
+		current.ticketApproval == sent.ticketApproval &&
+		current.ticketApprovalDept == sent.ticketApprovalDept {
 		return true
 	}
 	sp.finishDeliveryLocked(target, []*Trigger{t}, true, "")

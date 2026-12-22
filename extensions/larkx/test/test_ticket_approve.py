@@ -1,7 +1,9 @@
 """Offline tests for adapter/ticket_approve.py; no network or live account."""
 import json
 import os
+import stat
 import sys
+import tempfile
 import types
 import unittest
 from unittest import mock
@@ -14,83 +16,122 @@ import peer  # noqa: E402
 import ticket_approve as ta  # noqa: E402
 
 
-def _make_card_wire(mid, chat, *, title="工单审批待办", body="申请人：同事甲\n工单号：TK-20261222-01\n当前审批人：本人",
-                    buttons=None, sender="bot_approval", chat_type=1, status=0, card_id="card_001",
-                    action_params=None, extra_elements=None):
-    if buttons is None:
-        buttons = [("同意", "act_approve", "primary"), ("拒绝", "act_reject", "danger")]
-    elements = [{"tag": "div", "text": {"tag": "lark_md", "content": body}}]
-    if extra_elements:
-        elements.extend(extra_elements)
-    if buttons:
-        action_btns = []
-        for label, aid, btype in buttons:
-            btn = {
-                "tag": "button",
-                "text": {"tag": "plain_text", "content": label},
-                "type": btype,
-                "behaviors": [{"type": "callback", "action_id": aid}],
-            }
-            action_btns.append(btn)
-        elements.append({"tag": "action", "actions": action_btns})
+def _make_approval_instance(
+    instance_id="73001001",
+    *,
+    ticket_system="feishu_approval",
+    approval_code="APP-IT-001",
+    category="it_ticket",
+    is_financial=False,
+    has_amount=False,
+    has_payment=False,
+    has_budget=False,
+    amount=None,
+    form_field_types=None,
+    instance_status="PENDING",
+    tasks=None,
+):
+    if tasks is None:
+        tasks = [{
+            "task_id": "T-9001",
+            "approver_id": "u_me",
+            "role": "APPROVER",
+            "status": "PENDING",
+            "version": "ver-1",
+            "allowed_actions": ["APPROVE", "REJECT"],
+        }]
+    out = {
+        "ticket_system": ticket_system,
+        "instance_id": instance_id,
+        "approval_code": approval_code,
+        "category": category,
+        "is_financial": is_financial,
+        "has_amount": has_amount,
+        "has_payment": has_payment,
+        "has_budget": has_budget,
+        "instance_status": instance_status,
+        "tasks": tasks,
+    }
+    if amount is not None:
+        out["amount"] = amount
+    if form_field_types is not None:
+        out["form_field_types"] = form_field_types
+    return out
+
+
+def _make_card_wire(mid, chat, *, card_url="", title="工单审批待办", body="待审批", sender="bot_approval", status=0):
     card_json = {
         "header": {"title": {"tag": "plain_text", "content": title}},
-        "elements": elements,
+        "elements": [{"tag": "div", "text": {"tag": "lark_md", "content": body}}],
     }
-    actions_map = {}
-    for _label, aid, _btype in buttons:
-        params = dict((action_params or {}).get(aid) or {"action_id": aid})
-        actions_map[aid] = {
-            "url": "https://cards.example.feishu.cn/lark/card/api/actionv2",
-            "method": 2,
-            "requiredParameters": {"needUserId": True, "needMessageId": True},
-            "parameters": {"parameters": params},
-        }
+    if card_url:
+        card_json["card_link"] = {"url": card_url}
     return {
         "id": mid,
         "chatId": chat,
-        "chatType": chat_type,
+        "chatType": 1,
         "type": 14,
         "fromId": sender,
         "status": status,
-        "content": b"raw-before",
+        "content": b"raw-card",
         "content_data": {
-            "cardId": card_id,
+            "cardId": "card_001",
             "jsonCard": json.dumps(card_json, ensure_ascii=False),
-            "actions": actions_map,
+            "actions": {
+                "act_generic": {
+                    "url": "https://cards.example.feishu.cn/lark/card/api/actionv2",
+                    "method": 2,
+                    "parameters": {"parameters": {"action_id": "act_generic"}},
+                },
+            },
         },
     }
 
 
+class FakeHTTPResponse:
+    def __init__(self, status_code=200, payload=None, raw_text=None):
+        self.status_code = status_code
+        self._payload = payload
+        self._raw_text = raw_text
+        self.headers = {}
+
+    def json(self):
+        if self._raw_text is not None:
+            return json.loads(self._raw_text)
+        if self._payload is None:
+            raise ValueError("empty body")
+        return self._payload
+
+
 class FakeApprovalAdapter:
-    def __init__(self, messages, chats=None, me="u_me", owner_name="本人"):
+    def __init__(self, messages=None, me="u_me", domain="feishu.cn", region_name="feishu"):
         self.me = me
+        self.region = region_name
         self.emojis = {}
-        self.messages = dict(messages)
-        self.chats = dict(chats or {})
+        self.messages = dict(messages or {})
         self.pulled = []
-        self.invalidated = []
-        self.history = types.SimpleNamespace(
-            invalidate=lambda cid: self.invalidated.append(cid),
-            message_at=lambda _msg: "2026-12-22T14:00:00Z",
-        )
         self.U = types.SimpleNamespace(
             L=types.SimpleNamespace(
                 entities=types.SimpleNamespace(
-                    Message=types.SimpleNamespace(
-                        DELETED=2, TEXT=4, POST=2, CARD=14, P2P=1, GROUP=2,
-                    ),
+                    Message=types.SimpleNamespace(DELETED=2, TEXT=4, POST=2, CARD=14, P2P=1, GROUP=2),
                     RichTextElement=types.SimpleNamespace(),
                 ),
             ),
         )
-        self.client = types.SimpleNamespace(
+        self.client = self._make_client(me, domain, region_name)
+
+    def _make_client(self, me, domain, region_name):
+        return types.SimpleNamespace(
             auth=types.SimpleNamespace(
                 user_id=me,
-                name=owner_name,
-                cookies={"session": "s"},
-                csrf_token="csrf1",
-                region=types.SimpleNamespace(locale="zh_CN", web_origin="https://open.feishu.cn"),
+                cookies={"session": "sess-" + me, "swp_csrf_token": "csrf-" + me},
+                csrf_token="csrf-" + me,
+                region=types.SimpleNamespace(
+                    name=region_name,
+                    domain=domain,
+                    locale="zh_CN",
+                    web_origin="https://open." + domain,
+                ),
             ),
             api=self._api,
         )
@@ -105,14 +146,8 @@ class FakeApprovalAdapter:
             return {"messages": {mid: msg} if msg else {}}
         return {}
 
-    def chats_now(self, ids):
-        return {cid: self.chats[cid] for cid in ids if cid in self.chats}
-
-    def user_name(self, uid, _chat):
-        return "审批助手" if uid != self.me else "本人"
-
     def personal_account(self):
-        return "feishu:" + self.me
+        return f"{self.region}:{self.me}" if self.me else ""
 
 
 def _fake_decode(_u, raw, chat_id):
@@ -129,149 +164,376 @@ def _fake_decode(_u, raw, chat_id):
 
 class TicketApproveTests(unittest.TestCase):
     def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
         ta._reset_state_for_tests()
 
-    def _run_with_post(self, adapter, post_fn, **kwargs):
-        with mock.patch.object(ta.message_view, "decode", side_effect=_fake_decode), \
-                mock.patch.object(ta.actions.message_view, "decode", side_effect=_fake_decode), \
-                mock.patch.object(ta.actions, "CARD_REFRESH_WAITS", (0,)), \
-                mock.patch("requests.post", side_effect=post_fn):
+    def _run(self, adapter, request_fn, **kwargs):
+        kwargs.setdefault("data_dir", self.tmp.name)
+        kwargs.setdefault("request_fn", request_fn)
+        with mock.patch.object(ta.message_view, "decode", side_effect=_fake_decode):
             return ta.approve_ticket(adapter, **kwargs)
 
-    def test_approves_pending_non_financial_ticket_in_dm(self):
-        before = _make_card_wire("9001", "c_bot")
-        after = _make_card_wire("9001", "c_bot", body="审批已通过\n工单号：TK-20261222-01", buttons=[])
-        after["content"] = b"raw-after"
-        pulls = {"n": 0}
+    # P1-1 + P1-2 + P1-7 + P1-8: Happy path via official structured approval API
+    def test_approves_structured_non_financial_task_and_projects_strict_fields(self):
+        inst = _make_approval_instance("73001001")
+        calls = []
 
-        def next_msg():
-            pulls["n"] += 1
-            return before if pulls["n"] <= 2 else after
+        def fake_req(method, url, **kw):
+            calls.append((method, url, kw))
+            if method == "GET":
+                self.assertIn("/approval/api/v1/instances/73001001", url)
+                return FakeHTTPResponse(200, {"code": 0, "data": inst})
+            if method == "POST":
+                self.assertIn("/approval/api/v1/tasks/approve", url)
+                self.assertFalse(kw.get("allow_redirects", True))
+                body = kw["json"]
+                self.assertEqual(body["instance_id"], "73001001")
+                self.assertEqual(body["task_id"], "T-9001")
+                self.assertEqual(body["approver_id"], "u_me")
+                self.assertEqual(body["action"], "APPROVE")
+                self.assertEqual(body["expected_version"], "ver-1")
+                self.assertTrue(body["idempotency_key"])
+                self.assertEqual(kw["headers"]["Idempotency-Key"], body["idempotency_key"])
+                return FakeHTTPResponse(200, {
+                    "code": 0,
+                    "toast": {"content": "SECRET_TOAST_SHOULD_NOT_LEAK"},
+                    "data": {
+                        "instance_id": "73001001",
+                        "task_id": "T-9001",
+                        "approver_id": "u_me",
+                        "status": "APPROVED",
+                        "approved_at": "2026-12-22T14:05:00Z",
+                        "display_title": "SECRET_DISPLAY_TITLE",
+                    },
+                })
+            raise AssertionError(method)
 
-        adapter = FakeApprovalAdapter({"9001": next_msg}, chats={"c_bot": {"id": "c_bot", "type": 1}})
-        posted = []
-
-        class OKResp:
-            status_code = 200
-            def raise_for_status(self): pass
-            def json(self): return {"code": 0, "toast": {"content": "已同意"}}
-
-        def fake_post(url, **kw):
-            posted.append((url, kw["json"]))
-            return OKResp()
-
-        res = self._run_with_post(adapter, fake_post, chat_id="c_bot", message_id="9001")
-        self.assertEqual(len(posted), 1)
-        self.assertEqual(posted[0][1]["action"]["action_id"], "act_approve")
+        adapter = FakeApprovalAdapter()
+        res = self._run(adapter, fake_req, instance_id="73001001")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(set(res.keys()), {
+            "verified", "status", "ticket_system", "instance_id",
+            "task_id", "approver_id", "action", "executed_at",
+        })
+        self.assertTrue(res["verified"])
         self.assertEqual(res["status"], "approved")
-        self.assertEqual(res["approver_id"], "u_me")
-        self.assertEqual(res["ticket_id"], "TK-20261222-01")
-        self.assertEqual(res["action_id"], "act_approve")
         self.assertEqual(res["ticket_system"], "feishu_approval")
-        self.assertTrue(res["executed_at"])
+        self.assertEqual(res["instance_id"], "73001001")
+        self.assertEqual(res["task_id"], "T-9001")
+        self.assertEqual(res["approver_id"], "u_me")
+        self.assertEqual(res["action"], "approve")
+        self.assertEqual(res["executed_at"], "2026-12-22T14:05:00Z")
+        self.assertNotIn("SECRET_TOAST", json.dumps(res))
+        self.assertNotIn("SECRET_DISPLAY_TITLE", json.dumps(res))
 
-    def test_idempotent_already_approved_does_not_post(self):
-        done = _make_card_wire("9002", "c_bot", body="工单号：TK-9002\n状态：已通过", buttons=[])
-        adapter = FakeApprovalAdapter({"9002": done}, chats={"c_bot": {"id": "c_bot", "type": 1}})
-        posted = []
-        res = self._run_with_post(adapter, lambda *a, **k: posted.append(a), chat_id="c_bot", message_id="9002")
-        self.assertEqual(posted, [])
-        self.assertEqual(res["status"], "already_approved")
-        self.assertEqual(res["ticket_id"], "TK-9002")
-
-    def test_refuses_reject_withdraw_transfer_add_approver_even_when_requested(self):
-        wire = _make_card_wire("9003", "c_bot", buttons=[
-            ("同意", "act_approve", "primary"),
-            ("拒绝", "act_reject", "danger"),
-            ("转交", "act_transfer", "default"),
-            ("加签", "act_add", "default"),
-            ("撤回", "act_withdraw", "default"),
-        ])
-        adapter = FakeApprovalAdapter({"9003": wire}, chats={"c_bot": {"id": "c_bot", "type": 1}})
-        posted = []
-        for bad_aid in ("act_reject", "act_transfer", "act_add", "act_withdraw", "act_unknown"):
-            with self.subTest(action_id=bad_aid):
+    # P1-1: Card resolution ONLY accepts official region-bound Feishu Approval links, NEVER generic cards
+    def test_refuses_generic_card_without_official_approval_url(self):
+        generic = _make_card_wire("m1", "c1", card_url="https://evil.example.com/approval?instanceId=73001")
+        no_url = _make_card_wire("m2", "c1", card_url="")
+        adapter = FakeApprovalAdapter(messages={"m1": generic, "m2": no_url})
+        http_calls = []
+        for mid in ("m1", "m2"):
+            with self.subTest(mid=mid):
                 with self.assertRaises(peer.Error) as cm:
-                    self._run_with_post(adapter, lambda *a, **k: posted.append(a),
-                                        chat_id="c_bot", message_id="9003", action_id=bad_aid)
+                    self._run(adapter, lambda *a, **k: http_calls.append(a), chat_id="c1", message_id=mid)
                 self.assertEqual(cm.exception.code, "refused")
-        self.assertEqual(posted, [])
+        self.assertEqual(http_calls, [])
 
-    def test_refuses_financial_and_reimbursement_tickets(self):
-        cases = [
-            ("费用报销审批", "申请人：同事甲\n报销金额：¥12,800"),
-            ("付款审批单", "申请人：同事甲\n对公付款申请"),
-            ("预算调整审批", "申请人：同事甲\nQ4 预算申请"),
-            ("Expense Reimbursement", "Amount: $500 USD"),
-            ("采购申请审批", "申请人：同事甲\n采购合同付款"),
+    def test_card_with_official_approval_url_resolves_to_structured_api_once(self):
+        card = _make_card_wire(
+            "m10", "c10",
+            card_url="https://www.feishu.cn/approval/admin/approvalDetail?instanceId=73002002&taskId=T-2002",
+        )
+        inst = _make_approval_instance(
+            "73002002",
+            tasks=[{
+                "task_id": "T-2002",
+                "approver_id": "u_me",
+                "role": "APPROVER",
+                "status": "PENDING",
+                "version": "ver-2",
+                "allowed_actions": ["APPROVE"],
+            }],
+        )
+        adapter = FakeApprovalAdapter(messages={"m10": card})
+
+        def fake_req(method, url, **kw):
+            if method == "GET":
+                return FakeHTTPResponse(200, {"code": 0, "data": inst})
+            return FakeHTTPResponse(200, {
+                "code": 0,
+                "data": {
+                    "instance_id": "73002002",
+                    "task_id": "T-2002",
+                    "approver_id": "u_me",
+                    "status": "APPROVED",
+                    "approved_at": "2026-12-22T14:06:00Z",
+                },
+            })
+
+        res = self._run(adapter, fake_req, chat_id="c10", message_id="m10")
+        # P1-2: Card pulled ONCE (never re-pulled by generic actions._trigger_card)
+        self.assertEqual(adapter.pulled, ["m10"])
+        self.assertEqual(res["instance_id"], "73002002")
+        self.assertEqual(res["task_id"], "T-2002")
+
+    # P1-1: Refuse missing/unknown category, financial flags, financial form fields, non-approver/CC/wrong approver
+    def test_refuses_missing_unknown_or_financial_structured_fields(self):
+        bad_instances = [
+            ("unknown-category", _make_approval_instance(category="custom_unknown")),
+            ("empty-category", _make_approval_instance(category="")),
+            ("financial-category", _make_approval_instance(category="reimbursement")),
+            ("is-financial-true", _make_approval_instance(is_financial=True)),
+            ("is-financial-missing", {k: v for k, v in _make_approval_instance().items() if k != "is_financial"}),
+            ("has-amount-true", _make_approval_instance(has_amount=True)),
+            ("has-payment-true", _make_approval_instance(has_payment=True)),
+            ("has-budget-true", _make_approval_instance(has_budget=True)),
+            ("nonzero-amount", _make_approval_instance(amount="100.00")),
+            ("financial-widget", _make_approval_instance(form_field_types=["text", "money"])),
+            ("cc-role", _make_approval_instance(tasks=[{
+                "task_id": "T-1", "approver_id": "u_me", "role": "CC",
+                "status": "PENDING", "version": "v1", "allowed_actions": ["APPROVE"],
+            }])),
+            ("missing-role", _make_approval_instance(tasks=[{
+                "task_id": "T-1", "approver_id": "u_me",
+                "status": "PENDING", "version": "v1", "allowed_actions": ["APPROVE"],
+            }])),
+            ("other-approver", _make_approval_instance(tasks=[{
+                "task_id": "T-1", "approver_id": "u_other", "role": "APPROVER",
+                "status": "PENDING", "version": "v1", "allowed_actions": ["APPROVE"],
+            }])),
+            ("approve-not-allowed", _make_approval_instance(tasks=[{
+                "task_id": "T-1", "approver_id": "u_me", "role": "APPROVER",
+                "status": "PENDING", "version": "v1", "allowed_actions": ["REJECT"],
+            }])),
+            ("missing-version", _make_approval_instance(tasks=[{
+                "task_id": "T-1", "approver_id": "u_me", "role": "APPROVER",
+                "status": "PENDING", "version": "", "allowed_actions": ["APPROVE"],
+            }])),
+            ("unknown-system", _make_approval_instance(ticket_system="unknown_bpm")),
         ]
-        posted = []
-        for idx, (title, body) in enumerate(cases, start=1):
-            with self.subTest(title=title):
-                mid = str(9100 + idx)
-                wire = _make_card_wire(mid, "c_bot", title=title, body=body)
-                adapter = FakeApprovalAdapter({mid: wire}, chats={"c_bot": {"id": "c_bot", "type": 1}})
+        for label, inst in bad_instances:
+            with self.subTest(case=label):
+                posts = []
+
+                def fake_req(method, url, **kw):
+                    if method == "GET":
+                        return FakeHTTPResponse(200, {"code": 0, "data": inst})
+                    posts.append(url)
+                    return FakeHTTPResponse(200, {"code": 0, "data": {}})
+
+                adapter = FakeApprovalAdapter()
                 with self.assertRaises(peer.Error) as cm:
-                    self._run_with_post(adapter, lambda *a, **k: posted.append(a),
-                                        chat_id="c_bot", message_id=mid)
+                    self._run(adapter, fake_req, instance_id="73001001")
                 self.assertEqual(cm.exception.code, "refused")
-                self.assertIn("资金", cm.exception.message)
-        self.assertEqual(posted, [])
+                self.assertEqual(posts, [])
 
-    def test_refuses_when_owner_is_not_current_approver_or_cc_or_untargeted_group(self):
-        posted = []
-        # 1. CC notice
-        cc_wire = _make_card_wire("9201", "c_bot", title="工单审批抄送", body="抄送给你\n工单号：TK-9201")
-        # 2. Explicit other approver
-        other_wire = _make_card_wire("9202", "c_bot", body="当前审批人：张三\n工单号：TK-9202",
-                                     extra_elements=[{"tag": "at", "user_id": "u_other", "content": "@张三"}])
-        # 3. Group chat card without explicit self approver mention
-        grp_wire = _make_card_wire("9203", "c_grp", chat_type=2, body="申请人：同事甲\n工单号：TK-9203")
-        for mid, wire, chat, ctype in (
-            ("9201", cc_wire, "c_bot", 1),
-            ("9202", other_wire, "c_bot", 1),
-            ("9203", grp_wire, "c_grp", 2),
-        ):
-            with self.subTest(mid=mid):
-                adapter = FakeApprovalAdapter({mid: wire}, chats={chat: {"id": chat, "type": ctype}})
+    # P1-7: Already-approved check runs AFTER identity and financial category checks!
+    def test_already_approved_financial_or_non_approver_is_refused(self):
+        fin_done = _make_approval_instance(
+            is_financial=True,
+            instance_status="APPROVED",
+            tasks=[{
+                "task_id": "T-1", "approver_id": "u_me", "role": "APPROVER",
+                "status": "APPROVED", "version": "v2", "allowed_actions": [],
+            }],
+        )
+        other_done = _make_approval_instance(
+            instance_status="APPROVED",
+            tasks=[{
+                "task_id": "T-1", "approver_id": "u_other", "role": "APPROVER",
+                "status": "APPROVED", "version": "v2", "allowed_actions": [],
+            }],
+        )
+        for label, inst in (("financial-done", fin_done), ("other-approver-done", other_done)):
+            with self.subTest(case=label):
+                adapter = FakeApprovalAdapter()
                 with self.assertRaises(peer.Error) as cm:
-                    self._run_with_post(adapter, lambda *a, **k: posted.append(a),
-                                        chat_id=chat, message_id=mid)
+                    self._run(adapter, lambda m, u, **k: FakeHTTPResponse(200, {"code": 0, "data": inst}),
+                              instance_id="73001001")
                 self.assertEqual(cm.exception.code, "refused")
-        self.assertEqual(posted, [])
 
-    def test_refuses_non_approval_cards_and_terminal_rejected_cards(self):
-        posted = []
-        non_approval = _make_card_wire("9301", "c_bot", title="部署发布确认", body="是否发布生产环境？",
-                                       buttons=[("确认", "act_go", "primary")])
-        rejected = _make_card_wire("9302", "c_bot", title="工单审批", body="状态：已拒绝\n工单号：TK-9302", buttons=[])
-        for mid, wire in (("9301", non_approval), ("9302", rejected)):
-            with self.subTest(mid=mid):
-                adapter = FakeApprovalAdapter({mid: wire}, chats={"c_bot": {"id": "c_bot", "type": 1}})
-                with self.assertRaises(peer.Error) as cm:
-                    self._run_with_post(adapter, lambda *a, **k: posted.append(a),
-                                        chat_id="c_bot", message_id=mid)
-                self.assertEqual(cm.exception.code, "refused")
-        self.assertEqual(posted, [])
+    # P1-2: Client/account change between read and write MUST refuse with 0 POSTs
+    def test_refuses_when_account_or_client_changes_before_write(self):
+        inst = _make_approval_instance("73003003")
+        adapter = FakeApprovalAdapter()
+        posts = []
 
-    def test_uncertain_network_error_blocks_blind_retry(self):
-        wire = _make_card_wire("9401", "c_bot")
-        adapter = FakeApprovalAdapter({"9401": wire}, chats={"c_bot": {"id": "c_bot", "type": 1}})
-        calls = {"n": 0}
-
-        def fail_post(*_a, **_k):
-            calls["n"] += 1
-            raise OSError("connection reset after write")
+        def fake_req(method, url, **kw):
+            if method == "GET":
+                # Account switches mid-flight right after GET!
+                adapter.me = "u_other_account"
+                adapter.client = adapter._make_client("u_other_account", "feishu.cn", "feishu")
+                return FakeHTTPResponse(200, {"code": 0, "data": inst})
+            posts.append(url)
+            return FakeHTTPResponse(200, {"code": 0, "data": {}})
 
         with self.assertRaises(peer.Error) as cm:
-            self._run_with_post(adapter, fail_post, chat_id="c_bot", message_id="9401")
-        self.assertEqual(cm.exception.code, "uncertain")
-        self.assertEqual(calls["n"], 1)
+            self._run(adapter, fake_req, instance_id="73003003")
+        self.assertEqual(cm.exception.code, "refused")
+        self.assertEqual(posts, [])
 
+    # P1-2: Conditional version conflict (HTTP 409) refuses cleanly
+    def test_version_conflict_409_refuses(self):
+        inst = _make_approval_instance("73003004")
+        adapter = FakeApprovalAdapter()
+
+        def fake_req(method, url, **kw):
+            if method == "GET":
+                return FakeHTTPResponse(200, {"code": 0, "data": inst})
+            return FakeHTTPResponse(409, {"code": 409001, "msg": "version conflict"})
+
+        with self.assertRaises(peer.Error) as cm:
+            self._run(adapter, fake_req, instance_id="73003004")
+        self.assertEqual(cm.exception.code, "refused")
+
+    # P1-5: Durable SQLite idempotency survives restart (both approved lag & uncertain read-back reconciliation)
+    def test_durable_sqlite_prevents_double_post_across_restart_even_if_read_lags(self):
+        inst = _make_approval_instance("73005001")
+        posts = []
+
+        def fake_req(method, url, **kw):
+            if method == "GET":
+                # Upstream read still lags and shows PENDING!
+                return FakeHTTPResponse(200, {"code": 0, "data": inst})
+            posts.append(kw["json"]["idempotency_key"])
+            return FakeHTTPResponse(200, {
+                "code": 0,
+                "data": {
+                    "instance_id": "73005001",
+                    "task_id": "T-9001",
+                    "approver_id": "u_me",
+                    "status": "APPROVED",
+                    "approved_at": "2026-12-22T14:10:00Z",
+                },
+            })
+
+        adapter = FakeApprovalAdapter()
+        res1 = self._run(adapter, fake_req, instance_id="73005001")
+        self.assertEqual(res1["status"], "approved")
+        self.assertEqual(len(posts), 1)
+
+        # Verify SQLite file exists with 0600 permissions.
+        db_path = os.path.join(self.tmp.name, "ticket_approvals.sqlite3")
+        self.assertTrue(os.path.exists(db_path))
+        self.assertEqual(stat.S_IMODE(os.stat(db_path).st_mode), 0o600)
+
+        # Simulate extension restart (clear all in-process memory state!).
+        ta._reset_state_for_tests()
+        res2 = self._run(adapter, fake_req, instance_id="73005001")
+        self.assertEqual(res2["status"], "already_approved")
+        self.assertEqual(len(posts), 1)  # Zero second POST!
+
+    def test_durable_uncertain_survives_restart_and_reconciles_via_live_readback(self):
+        inst_pending = _make_approval_instance("73005002")
+        inst_approved = _make_approval_instance(
+            "73005002",
+            instance_status="APPROVED",
+            tasks=[{
+                "task_id": "T-9001", "approver_id": "u_me", "role": "APPROVER",
+                "status": "APPROVED", "version": "ver-2", "allowed_actions": [],
+                "approved_at": "2026-12-22T14:11:00Z",
+            }],
+        )
+        phase = {"state": "drop_post", "posts": 0}
+
+        def fake_req(method, url, **kw):
+            if method == "GET":
+                return FakeHTTPResponse(200, {"code": 0, "data": inst_approved if phase["state"] == "now_approved" else inst_pending})
+            phase["posts"] += 1
+            raise OSError("connection reset after write")
+
+        adapter = FakeApprovalAdapter()
+        with self.assertRaises(peer.Error) as cm:
+            self._run(adapter, fake_req, instance_id="73005002")
+        self.assertEqual(cm.exception.code, "uncertain")
+        self.assertEqual(phase["posts"], 1)
+
+        # Simulate process restart! Live task is still PENDING -> MUST stay uncertain with 0 new POSTs!
+        ta._reset_state_for_tests()
         with self.assertRaises(peer.Error) as cm2:
-            self._run_with_post(adapter, fail_post, chat_id="c_bot", message_id="9401")
+            self._run(adapter, fake_req, instance_id="73005002")
         self.assertEqual(cm2.exception.code, "uncertain")
-        self.assertEqual(calls["n"], 1)
+        self.assertEqual(phase["posts"], 1)
+
+        # Now upstream reflects APPROVED -> restart read-back reconciles cleanly to already_approved with 0 new POSTs!
+        ta._reset_state_for_tests()
+        phase["state"] = "now_approved"
+        res = self._run(adapter, fake_req, instance_id="73005002")
+        self.assertEqual(res["status"], "already_approved")
+        self.assertEqual(phase["posts"], 1)
+
+    # P1-7: Empty / missing code / non-zero code / unchanged read-back NEVER treated as approved!
+    def test_post_write_requires_verifiable_transition_or_receipt(self):
+        inst_pending = _make_approval_instance("73007001")
+        inst_approved = _make_approval_instance(
+            "73007001",
+            instance_status="APPROVED",
+            tasks=[{
+                "task_id": "T-9001", "approver_id": "u_me", "role": "APPROVER",
+                "status": "APPROVED", "version": "ver-2", "allowed_actions": [],
+                "approved_at": "2026-12-22T14:12:00Z",
+            }],
+        )
+
+        # Case 1: HTTP 200 with code=0 and empty data, read-back STILL PENDING -> uncertain (NOT approved!)
+        with self.subTest("empty-data-and-unchanged-readback"):
+            tmp1 = tempfile.TemporaryDirectory()
+            self.addCleanup(tmp1.cleanup)
+
+            def req_unchanged(method, url, **kw):
+                if method == "GET":
+                    return FakeHTTPResponse(200, {"code": 0, "data": inst_pending})
+                return FakeHTTPResponse(200, {"code": 0, "data": {}})
+
+            with self.assertRaises(peer.Error) as cm:
+                self._run(FakeApprovalAdapter(), req_unchanged, instance_id="73007001", data_dir=tmp1.name)
+            self.assertEqual(cm.exception.code, "uncertain")
+
+        # Case 2: HTTP 200 with code=0 and empty data, read-back CONFIRMS APPROVED -> approved!
+        with self.subTest("empty-data-but-readback-confirms-approved"):
+            tmp2 = tempfile.TemporaryDirectory()
+            self.addCleanup(tmp2.cleanup)
+            gets = {"n": 0}
+
+            def req_confirmed(method, url, **kw):
+                if method == "GET":
+                    gets["n"] += 1
+                    return FakeHTTPResponse(200, {"code": 0, "data": inst_pending if gets["n"] == 1 else inst_approved})
+                return FakeHTTPResponse(200, {"code": 0, "data": {}})
+
+            res = self._run(FakeApprovalAdapter(), req_confirmed, instance_id="73007001", data_dir=tmp2.name)
+            self.assertEqual(res["status"], "approved")
+            self.assertEqual(gets["n"], 2)
+
+        # Case 3: HTTP 200 with non-zero code (business rejection even with toast) -> refused!
+        with self.subTest("nonzero-code-with-toast-refused"):
+            tmp3 = tempfile.TemporaryDirectory()
+            self.addCleanup(tmp3.cleanup)
+
+            def req_biz_reject(method, url, **kw):
+                if method == "GET":
+                    return FakeHTTPResponse(200, {"code": 0, "data": inst_pending})
+                return FakeHTTPResponse(200, {"code": 50012, "toast": {"content": "无权限"}})
+
+            with self.assertRaises(peer.Error) as cm:
+                self._run(FakeApprovalAdapter(), req_biz_reject, instance_id="73007001", data_dir=tmp3.name)
+            self.assertEqual(cm.exception.code, "refused")
+
+        # Case 4: HTTP 200 missing code -> uncertain!
+        with self.subTest("missing-code-uncertain"):
+            tmp4 = tempfile.TemporaryDirectory()
+            self.addCleanup(tmp4.cleanup)
+
+            def req_no_code(method, url, **kw):
+                if method == "GET":
+                    return FakeHTTPResponse(200, {"code": 0, "data": inst_pending})
+                return FakeHTTPResponse(200, {"data": {}})
+
+            with self.assertRaises(peer.Error) as cm:
+                self._run(FakeApprovalAdapter(), req_no_code, instance_id="73007001", data_dir=tmp4.name)
+            self.assertEqual(cm.exception.code, "uncertain")
 
     def test_agent_action_wired_as_approve_ticket(self):
         self.assertIn("approve_ticket", aa.HANDLERS)

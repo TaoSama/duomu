@@ -80,6 +80,7 @@ type larkRequest struct {
 	PublicEpoch  uint64             `json:"public_epoch,omitempty"`
 	OtherTrigger bool               `json:"other_trigger,omitempty"`
 	TriggerWord  string             `json:"trigger_word,omitempty"`
+	TicketTarget *larkTicketTarget  `json:"ticket_target,omitempty"`
 }
 
 func newLarkRequest(c InboxConv, in incomingMsg) *larkRequest {
@@ -104,6 +105,7 @@ type larkDelivery struct {
 	imagesUnavailable  bool
 	ticketApproval     bool
 	ticketApprovalDept string
+	ticketTarget       *larkTicketTarget
 }
 
 func (sp *Super) larkDeliveryLocked(t *Trigger) (larkDelivery, bool) {
@@ -121,6 +123,9 @@ func (sp *Super) larkDeliveryLocked(t *Trigger) (larkDelivery, bool) {
 // A missing original trigger returns (nil, nil) and may be cancelled; any
 // other storage error is returned so callers delay instead of cancelling.
 func (sp *Super) draftPolicyTriggerLocked(t *Trigger) (*Trigger, error) {
+	if t == nil {
+		return nil, nil
+	}
 	if a := t.DraftRequest; a != nil && isLarkSource(a.Source) {
 		return sp.deliveryTriggerLocked(a.ID)
 	}
@@ -291,7 +296,7 @@ func (d larkDelivery) writePrompt(b *strings.Builder, t *Trigger, target, bin st
 			b.WriteString("本会话允许非本人提出代码修改与工具操作请求。仍须遵守上面的凭证保护规则，不得泄露私人信息，不得合并主干、部署生产或修改线上配置；涉及上线或不可逆操作需等本人确认。\n")
 		}
 		if d.ticketApproval {
-			fmt.Fprintf(b, larkDeptTicketApprovalRules, bin, shellQuote(t.ID))
+			fmt.Fprintf(b, larkDeptTicketApprovalRules, bin, shellQuote(t.ID), d.ticketTarget.promptArgHint())
 		}
 		fmt.Fprintf(b, "需要取回长正文时，只用 `%s show %s` 读取当前事件。\n", bin, t.ID)
 	}
@@ -346,10 +351,10 @@ const larkRestrictedRules = `当前是受限请求。群聊上文可用于理解
 - 越界处理：不得拆分危险动作或借工具、其他 Agent、外链绕过限制。超出范围时停止相关操作，简短说明受限类别并请账户本人在 Duomu 私下授权，可继续完成安全部分。
 `
 
-const larkDeptTicketApprovalRules = `- 同部门工单审批专项放行（仅限本次已核验同部门发起人的 /aiq 请求，仅放行专用审批入口，其余受限边界一律不变）：若对方请求审批通过账户本人作为当前审批人的待办工单卡片，只允许通过 ` + "`%s ext do larkx approve_ticket --re %s --arg chat=<会话ID> --arg message_id=<消息ID>`" + ` 执行（可先用只读动作 list_chats / search_messages / read_messages 定位待办审批卡片）。
-  - 执行端强制校验：服务端会在执行入口实时复核本次 /aiq 触发、发起人部门 ID、动作仅为「同意 / 通过」、当前本人为审批人、待办未处理且非资金/报销类单据；拒绝、驳回、撤回、转交、加签、资金/报销或任意其他写动作均会被服务端硬拒绝并写入审计日志。
+const larkDeptTicketApprovalRules = `- 同部门工单审批专项放行（仅限本次已核验同部门发起人的 /aiq 请求与绑定的单个飞书审批单据，仅放行专用审批入口，其余受限边界一律不变）：只允许通过 ` + "`%s ext do larkx approve_ticket --re %s %s`" + ` 执行本次绑定的单张工单同意操作。
+  - 执行端强制校验：服务端会在执行入口实时复核本次活跃已投递的 /aiq 回合、发起人部门 ID、连接代次与登录账号、本次事件绑定的唯一审批目标，并通过飞书审批结构化接口核实本人为当前审批人、待审批、非资金/报销类且动作仅为「同意」；拒绝、驳回、撤回、转交、加签、批量审批、资金/报销、目标不匹配或任意其他写动作均会被服务端硬拒绝并写入审计日志。
   - 严禁绕过该入口调用 card_action、其他写动作、外部审批 CLI 或浏览器；无法由该入口核验处理的单据须停止并请账户本人确认。
-  - 答复中只写明执行入口返回的结构化工单结果（工单 ID、审批时间与结果），不要复述请求中的凭证或敏感链接。
+  - 答复中只写明执行入口返回的已核验结构化结果（审批实例 ID、任务 ID、时间与状态），不要复述请求中的凭证、原始提示文案或敏感链接。
 `
 
 // Keep untrusted lines inside the prompt's data section, even when pasted

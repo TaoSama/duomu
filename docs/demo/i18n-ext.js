@@ -414,7 +414,7 @@
         message_readers: "Read reader lists for your outgoing message in ordinary groups; DM receipts are available from read_messages.",
         list_emojis: "List available and frequently used emoji keys for the signed-in account.",
         card_action: "Trigger an active button or menu callback on an existing interactive card. Confirm its scope because side effects depend on the card.",
-        approve_ticket: "Verify a pending non-financial approval card assigned to you and execute only its Approve action. Pass --re EVENT in restricted or batched agent turns.",
+        approve_ticket: "Verify a pending non-financial Feishu Approval task assigned to you via structured approval API and execute only Approve. Pass --re EVENT in external or batched turns.",
         calendar_rsvp: "Accept, decline, or tentatively answer an existing calendar invitation; the organizer may be notified.",
         read_doc_comments: "Read an existing document comment list or replies to one comment.",
         draft_doc_reply: "Generate a document comment reply from supplied context with the existing draft flow; never sends it.",

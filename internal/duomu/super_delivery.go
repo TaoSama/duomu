@@ -498,7 +498,7 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 				var copyUnavailable bool
 				lark.imagePaths, copyUnavailable = sp.larkRequestImages(ctx, machine, attachments)
 				lark.imagesUnavailable = fetchUnavailable || copyUnavailable
-				if machine != "" && !sp.larkImageDeliveryCurrent(target, list[0], lark) {
+				if machine != "" && !sp.larkImageDeliveryCurrentWithApproval(target, list[0], lark, approval) {
 					return
 				}
 			}

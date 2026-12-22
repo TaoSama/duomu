@@ -155,6 +155,9 @@ func (h *extHost) fileDocSnapshotAt(c InboxConv, result extproto.LarkDocResult, 
 		t.LarkRequest.OtherTrigger = x.otherTrigger
 		if x.otherTrigger {
 			t.LarkRequest.TriggerWord = x.triggerWord
+			if strings.EqualFold(x.triggerWord, defaultOtherTrigger) {
+				t.LarkRequest.TicketTarget = extractLarkTicketTarget("", x.request, "", nil)
+			}
 		}
 		t.LarkRequest.Doc = &larkDocReplyRoute{Source: *c.Doc, Watch: watch, Comment: comment, Reply: reply}
 		t.LarkText, t.Alias = x.request, x.alias

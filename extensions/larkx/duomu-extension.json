@@ -671,29 +671,29 @@
         },
         {
           "name": "approve_ticket",
-          "description": "核实待办工单审批卡片（当前本人为审批人、处于待处理状态、非资金/报销类）并仅执行「同意 / 通过」操作；受限或批量 Agent 回合用 --re EVENT 指定原触发事件。",
+          "description": "通过飞书审批结构化接口核实待办任务（本人为当前审批人、待审批、非资金/报销类）并仅执行同意操作；外部或批量回合必须用 --re EVENT 绑定原 /aiq 触发事件。",
           "readonly": false,
           "destructive": false,
           "open_world": true,
           "timeout_s": 60,
           "params": {
+            "instance_id": {
+              "type": "string",
+              "title": "飞书审批实例 ID（与 chat/message_id 至少提供其一）"
+            },
+            "task_id": {
+              "type": "string",
+              "title": "可选：飞书审批任务 ID"
+            },
             "chat": {
               "type": "string",
-              "title": "待办审批卡片所在的飞书会话 ID"
+              "title": "可选：审批卡片所在飞书会话 ID（需与 message_id 同时提供，用于解析实例 ID）"
             },
             "message_id": {
               "type": "string",
-              "title": "待办审批卡片的飞书消息 ID"
-            },
-            "action_id": {
-              "type": "string",
-              "title": "可选：指定卡片中的「同意 / 通过」按钮 action_id（服务端仍会强校验该按钮确为同意操作）"
+              "title": "可选：审批卡片的飞书消息 ID（需与 chat 同时提供，用于解析实例 ID）"
             }
-          },
-          "required": [
-            "chat",
-            "message_id"
-          ]
+          }
         },
         {
           "name": "calendar_rsvp",

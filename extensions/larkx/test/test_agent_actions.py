@@ -443,7 +443,7 @@ class SmokeTests(unittest.TestCase):
                 "subscribe_topic": {"chat": "41", "thread_id": "t", "active": True},
                 "mark_read": {"chats": "41"}, "message_readers": {"chat": "41", "message_id": "m"},
                 "list_emojis": {}, "card_action": {"chat": "41", "message_id": "m", "action_id": "a"},
-                "approve_ticket": {"chat": "41", "message_id": "m"},
+                "approve_ticket": {"instance_id": "73001"},
                 "calendar_rsvp": {"chat": "41", "message_id": "m", "response": "accept"},
                 "read_doc_comments": {"token": "T", "feed_id": "1"},
                 "draft_doc_reply": {"token": "T", "feed_id": "1"},
@@ -451,7 +451,11 @@ class SmokeTests(unittest.TestCase):
                 "set_doc_comment_status": {"token": "T", "feed_id": "1", "comment": "c", "solved": True},
                 "mark_doc_read": {"token": "T", "feed_id": "1", "notices": "1"}}
             with patch.object(aa.lark_edit, "edit"), patch.object(aa.actions, "_pull_message", return_value={}), \
-                    patch.object(aa.ticket_approve, "approve_ticket", return_value={"status": "approved", "ticket_id": "TK-1"}), \
+                    patch.object(aa.ticket_approve, "approve_ticket", return_value={
+                        "verified": True, "status": "approved", "ticket_system": "feishu_approval",
+                        "instance_id": "73001", "task_id": "T-1", "approver_id": "u1",
+                        "action": "approve", "executed_at": "2026-12-22T14:00:00Z",
+                    }), \
                     patch.object(backend.history, "render_rows", create=True, return_value=[{"id": "m", "text": "x"}]):
                 for name, arg in args.items():
                     with self.subTest(name=name):

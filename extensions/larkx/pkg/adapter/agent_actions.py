@@ -342,15 +342,30 @@ def _card_action(ext, args, rid):
 
 def _approve_ticket(ext, args, rid):
     b = ext._backend()
-    chat, mid = _require(args, "chat"), _require(args, "message_id")
-    aid = _text(args, "action_id")
-    payload = ticket_approve.approve_ticket(b, chat, mid, aid)
-    status = payload.get("status") or "approved"
-    tid = payload.get("ticket_id") or mid
+    chat = _text(args, "chat")
+    mid = _text(args, "message_id")
+    inst_id = _text(args, "instance_id")
+    task_id = _text(args, "task_id")
+    payload = ticket_approve.approve_ticket(
+        b,
+        chat_id=chat,
+        message_id=mid,
+        instance_id=inst_id,
+        task_id=task_id,
+        expected_account=_text(args, "_expected_account"),
+        expected_approver_id=_text(args, "_expected_approver_id"),
+        expected_instance_id=_text(args, "_expected_instance_id"),
+        expected_task_id=_text(args, "_expected_task_id"),
+        data_dir=ext.data or "",
+    )
+    status = payload.get("status")
+    if payload.get("verified") is not True or status not in ("approved", "already_approved"):
+        raise peer.Error("uncertain", "审批回执缺少可核实的状态证明")
+    tid = payload.get("instance_id") or ""
     if status == "already_approved":
-        text = "工单 %s 此前已审批通过（无需重复操作）" % tid
+        text = "审批单 %s 此前已审批通过（无需重复操作）" % tid
     else:
-        text = "已审批通过工单 %s" % tid
+        text = "已审批通过审批单 %s" % tid
     return _result(text, items=[payload])
 
 def _calendar_rsvp(ext, args, rid):
