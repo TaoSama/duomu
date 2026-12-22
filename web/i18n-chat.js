@@ -40,6 +40,7 @@
     "fallback.primaryLimitedUntil": ["主通道仍受限，冷却至 {at}", "Primary still limited until {at}"],
     "fallback.primaryLimited": ["主通道仍受限", "Primary still limited"],
     "fallback.checkFailed": ["检测失败", "Check failed"],
+    "fallback.complexAlias": ["无法确认启动别名的额度，继续使用备用通道", "Cannot verify launch alias quota; keeping backup channel"],
     "fallback.switchRequested": ["已请求切换", "Switch requested"],
     "fallback.restoreRequested": ["已请求切回主通道", "Primary restore requested"],
     "fallback.exhaustedShort": ["已耗尽", "Quota exhausted"],

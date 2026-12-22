@@ -32,6 +32,7 @@ type routerQuotaProbe struct {
 	CooldownEnd     time.Time `json:"cooldown_end,omitzero"`
 	ResetWindowKind string    `json:"reset_window_kind,omitempty"`
 	Reason          string    `json:"reason,omitempty"`
+	ReasonCode      string    `json:"reason_code,omitempty"`
 	SuggestPool     bool      `json:"suggest_pool,omitempty"`
 	Handover        bool      `json:"handover,omitempty"`
 	Waiting         bool      `json:"waiting,omitempty"`

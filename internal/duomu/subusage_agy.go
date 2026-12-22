@@ -254,7 +254,7 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 					sr, sumInvalid := sw.toSummaryAndInvalid()
 					sumWins = parseAgyQuotaSummary(sr, checkedAt)
 					invalidPools = mergeInvalidPools(invalidPools, sumInvalid)
-					if !gotMod && agySummaryHasQuota(sumWins) {
+					if !gotMod && !c.agyStrictModels && agySummaryHasQuota(sumWins) {
 						// Check non-blockingly if models already finished so we merge
 						// reset times for free when fast, without stalling on slow models.
 						select {
@@ -274,11 +274,8 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 						default:
 						}
 					}
-					if !gotMod && agySummaryHasQuota(sumWins) {
+					if !gotMod && !c.agyStrictModels && agySummaryHasQuota(sumWins) {
 						wait := agyOptionalBackfillWait(fetchCtx, sumWins)
-						if wait <= 0 && c.agyStrictModels {
-							wait = agyResetBackfillWait
-						}
 						if wait <= 0 {
 							modCancel()
 							gotMod = true
@@ -312,6 +309,13 @@ func (c *subUsageCollector) probeAntigravity(ctx context.Context, now time.Time,
 			modCancel()
 			drainAgyCalls(ctx, &sumRes, &modRes, &gotSum, &gotMod, sumCh, modCh)
 		}
+	}
+
+	// Strict router probes must observe both quota endpoints before trusting a
+	// healthy verdict; a slow, errored, or timed-out endpoint cannot be masked
+	// by the other endpoint returning healthy first.
+	if c.agyStrictModels && (!sumOK || !modOK) {
+		invalidPools = mergeInvalidPools(invalidPools, map[string]bool{"*": true})
 	}
 
 	wins, limited, availAt := mergeAgyWindows(sumWins, modWins, now)
