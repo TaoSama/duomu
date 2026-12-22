@@ -202,13 +202,16 @@
 
     const rawEngine = String(data.preview_engine || "").trim();
     const previewEngine = rawEngine === "small-model" ? "small-model" : (rawEngine === "auto" ? "auto" : "");
-    const ps = data.preview_status || { small_model_enabled: false, providers: [] };
-    const readyProviders = (ps.providers || []).filter((p) => p.has_api_key);
+    const ps = data.preview_status || { small_model_enabled: false, active_engine: "router", fallback_reason: "", providers: [] };
+    const readyProviders = (ps.providers || []).filter((p) =>
+      p.has_api_key && (String(p.default_model || "").trim() !== "" || (Array.isArray(p.models) && p.models.length > 0)));
+    const smallModelActive = ps.active_engine === "small-model" && ps.small_model_enabled && readyProviders.length > 0;
     const chosenProvider = readyProviders.find((p) => p.id === data.preview_provider_id) || null;
     const modelOptions = chosenProvider?.models || [];
+    const fallbackDisabled = ps.fallback_reason === "small_model_disabled" || !ps.small_model_enabled;
 
     const smallModelDetail = previewEngine === "small-model"
-      ? (ps.small_model_enabled && readyProviders.length
+      ? (smallModelActive
         ? `<div class="pb-pref-sub">
             <label><span>${esc(tx("pb.previewProviderLabel", null, "指定提供方"))}</span>
               <select data-pb-pref="preview_provider_id">
@@ -224,17 +227,23 @@
             </label>` : ""}
           </div>`
         : `<div class="pb-pref-sub">
-            <span class="pill attn">${esc(ps.small_model_enabled
-              ? tx("pb.previewFallbackUnconfigured", null, "尚未配置可用小模型密钥，预览时将自动回退调度模型。")
-              : tx("pb.previewFallbackDisabled", null, "小模型扩展未开启，预览时将自动回退调度模型。"))}</span>
+            <span class="pill attn">${esc(tx("pb.previewStatusFallback", null, "回退调度模型"))}</span>
+            <p class="pb-pref-note">${esc(fallbackDisabled
+              ? tx("pb.previewFallbackDisabled", null, "小模型扩展未开启，预览时将自动回退调度模型。")
+              : tx("pb.previewFallbackUnconfigured", null, "尚未配置可用小模型（需填写密钥与模型），预览时将自动回退调度模型。"))}</p>
             <a class="btn small ghost" href="#/auto/hooks/ext/small-model">${esc(tx("pb.previewGoSmallModel", null, "前往配置小模型"))}</a>
           </div>`)
       : (previewEngine === "auto"
         ? `<div class="pb-pref-sub">
-            <span class="pill ${ps.small_model_enabled && readyProviders.length ? "ok" : "plain"}">${esc(ps.small_model_enabled && readyProviders.length
-              ? tx("pb.previewAutoReady", null, "当前已检测到可用小模型，预览将优先使用小模型加速，失败时自动回退调度模型。")
-              : tx("pb.previewAutoFallback", null, "当前未启用可用小模型，预览将自动使用调度模型。"))}</span>
-            ${!(ps.small_model_enabled && readyProviders.length) ? `<a class="btn small ghost" href="#/auto/hooks/ext/small-model">${esc(tx("pb.previewGoSmallModel", null, "前往配置小模型"))}</a>` : ""}
+            <span class="pill ${smallModelActive ? "ok" : "plain"}">${esc(smallModelActive
+              ? tx("pb.previewStatusSmallReady", null, "小模型可用")
+              : tx("pb.previewStatusFallback", null, "回退调度模型"))}</span>
+            <p class="pb-pref-note">${esc(smallModelActive
+              ? tx("pb.previewAutoReady", null, "预览将优先使用小模型加速，失败时自动回退调度模型。")
+              : (fallbackDisabled
+                ? tx("pb.previewAutoFallbackDisabled", null, "小模型扩展未开启，预览将自动使用调度模型。")
+                : tx("pb.previewAutoFallback", null, "尚未配置可用小模型（需填写密钥与模型），预览将自动使用调度模型。")))}</p>
+            ${!smallModelActive ? `<a class="btn small ghost" href="#/auto/hooks/ext/small-model">${esc(tx("pb.previewGoSmallModel", null, "前往配置小模型"))}</a>` : ""}
           </div>`
         : "");
 

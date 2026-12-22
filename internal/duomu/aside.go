@@ -269,59 +269,69 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 			}
 		}
 	}
-	dir, err := os.MkdirTemp("", "duomu-aside-*")
-	if err != nil {
-		return "", err
-	}
-	defer func() {
-		if err := os.RemoveAll(dir); err != nil {
-			log.Printf("aside cleanup: %v", err)
-		}
-	}()
-	out := filepath.Join(dir, "reply.txt")
-	args := asideArgs(routerView{Kind: run.Kind, Model: run.Model, Effort: run.Effort}, out)
-	if bin == "codex" {
-		args = append(append([]string{args[0]}, keep...), args[1:]...) // after `exec`
-	} else {
-		args = append(keep, args...)
-	}
-	cmd, err := s.asideCommand(ctx, path, args, aliasEnv, via)
-	if err != nil {
-		return "", err
-	}
-	cmd.Dir = dir
-	prompt := asidePreamble + run.Prompt
-	cmd.Stdin = strings.NewReader(prompt)
-	if bin == "agy" {
-		cmd.Stdin, err = agyAsideInput(prompt)
+	execOnce := func() (string, error) {
+		dir, err := os.MkdirTemp("", "duomu-aside-*")
 		if err != nil {
 			return "", err
 		}
-		cmd.Env = setEnvKV(cmd.Env, "AGY_CLI_DISABLE_AUTO_UPDATE", "1")
-	}
-	// A session of its own: an interactive shell holding no terminal can't
-	// be stopped by job control, and the group dies together on cancel.
-	cmd.SysProcAttr = extSysProcAttr()
-	cmd.SysProcAttr.Setpgid, cmd.SysProcAttr.Setsid = false, true
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = asideKillGrace
-	var stderr cappedBuf
-	cmd.Stderr = &stderr
-	data, err := cmd.Output()
-	if bin == "agy" {
-		return agyAsideOutput(ctx, data, stderr.String(), err)
-	}
-	if err != nil {
-		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return "", fmt.Errorf("%w: %s", err, clip(oneLine(msg), 240))
+		defer func() {
+			if err := os.RemoveAll(dir); err != nil {
+				log.Printf("aside cleanup: %v", err)
+			}
+		}()
+		out := filepath.Join(dir, "reply.txt")
+		args := asideArgs(routerView{Kind: run.Kind, Model: run.Model, Effort: run.Effort}, out)
+		if bin == "codex" {
+			args = append(append([]string{args[0]}, keep...), args[1:]...) // after `exec`
+		} else {
+			args = append(keep, args...)
 		}
-		return "", err
+		cmd, err := s.asideCommand(ctx, path, args, aliasEnv, via)
+		if err != nil {
+			return "", err
+		}
+		cmd.Dir = dir
+		prompt := asidePreamble + run.Prompt
+		cmd.Stdin = strings.NewReader(prompt)
+		if bin == "agy" {
+			cmd.Stdin, err = agyAsideInput(prompt)
+			if err != nil {
+				return "", err
+			}
+			cmd.Env = setEnvKV(cmd.Env, "AGY_CLI_DISABLE_AUTO_UPDATE", "1")
+			if isoHome, ierr := prepareIsolatedAgyHome(s.home, dir); ierr == nil {
+				applyIsolatedAgyHome(cmd, isoHome)
+			}
+		}
+		// A session of its own: an interactive shell holding no terminal can't
+		// be stopped by job control, and the group dies together on cancel.
+		cmd.SysProcAttr = extSysProcAttr()
+		cmd.SysProcAttr.Setpgid, cmd.SysProcAttr.Setsid = false, true
+		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+		cmd.WaitDelay = asideKillGrace
+		var stderr cappedBuf
+		cmd.Stderr = &stderr
+		data, err := cmd.Output()
+		if bin == "agy" {
+			return agyAsideOutput(ctx, data, stderr.String(), err)
+		}
+		if err != nil {
+			if msg := strings.TrimSpace(stderr.String()); msg != "" {
+				return "", fmt.Errorf("%w: %s", err, clip(oneLine(msg), 240))
+			}
+			return "", err
+		}
+		if bin == "codex" {
+			data, err = os.ReadFile(out)
+			return string(data), err
+		}
+		return claudeAsideReply(data)
 	}
-	if bin == "codex" {
-		data, err = os.ReadFile(out)
-		return string(data), err
+	reply, err := execOnce()
+	if bin == "agy" && err != nil && ctx.Err() == nil && isAgyConversationStartRace(err) {
+		return execOnce()
 	}
-	return claudeAsideReply(data)
+	return reply, err
 }
 
 // asideCommand runs path with args and the alias's variables. A value that

@@ -7,15 +7,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 )
 
 func agyAsideArgs(router routerView) []string {
-	// Keep the normal HOME for OAuth. agy saves a print conversation there even
-	// with a temporary working directory and an embedded server. Duomu filters
-	// print conversations from its external session list. The terminal sandbox
-	// and disabled slash expansion complement the no-tools instruction in the
-	// preamble, but agy does not offer a flag that disables every tool.
+	// agy runs with an isolated temporary HOME per invocation (see
+	// prepareIsolatedAgyHome) carrying only OAuth credentials and settings so
+	// --no-server never contends with interactive agy or Antigravity Desktop
+	// language_server over ~/.gemini/antigravity-cli/conversations/.
 	args := []string{"--no-server", "--sandbox", "--disable-slash-commands",
 		"--input-format", "stream-json", "--output-format", "stream-json",
 		"--print-timeout", asideTimeout.String()}
@@ -23,6 +26,122 @@ func agyAsideArgs(router routerView) []string {
 	// stdin, keeping selected text out of argv and within the same size limit
 	// as the other engines.
 	return append(append(args, modelArgs(router.Kind, router.Model, router.Effort)...), "-p=")
+}
+
+// prepareIsolatedAgyHome builds a per-invocation temporary HOME for `agy --no-server`
+// so its embedded language_server writes conversations/ and conversation_summaries.db
+// into an isolated directory instead of racing with concurrent agy instances or
+// Antigravity Desktop over ~/.gemini/antigravity-cli/ ("its database was initialized
+// by another opener" -> "backend returned an empty conversation id").
+// OAuth tokens, installation_id, settings.json, gcloud ADC config, and (on macOS)
+// Keychains/Preferences symlinks are carried into the isolated HOME.
+func prepareIsolatedAgyHome(realHome, dir string) (string, error) {
+	isoHome := filepath.Join(dir, "agy-home")
+	isoAppDir := filepath.Join(isoHome, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(isoAppDir, 0o700); err != nil {
+		return "", err
+	}
+	srcHome := cmp.Or(strings.TrimSpace(realHome), strings.TrimSpace(os.Getenv("HOME")))
+	if srcHome == "" {
+		return isoHome, nil
+	}
+
+	srcAppDir := filepath.Join(srcHome, ".gemini", "antigravity-cli")
+	allowExact := map[string]bool{
+		"antigravity-oauth-token":         true,
+		"antigravity-oauth-token-unified": true,
+		"auth-tokens.json":                true,
+		"auth-tokens-v2.json":             true,
+		"auth-state.json":                 true,
+		"installation_id":                 true,
+		"settings.json":                   true,
+	}
+	if entries, err := os.ReadDir(srcAppDir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			name := e.Name()
+			lower := strings.ToLower(name)
+			if !allowExact[name] {
+				if (!strings.Contains(lower, "oauth") && !strings.Contains(lower, "token")) ||
+					strings.HasSuffix(lower, ".db") || strings.HasSuffix(lower, ".db-wal") ||
+					strings.HasSuffix(lower, ".db-shm") || strings.HasSuffix(lower, ".log") ||
+					strings.HasSuffix(lower, ".pb") {
+					continue
+				}
+			}
+			srcPath := filepath.Join(srcAppDir, name)
+			info, err := os.Stat(srcPath)
+			if err != nil || !info.Mode().IsRegular() || info.Size() > 2*1024*1024 {
+				continue
+			}
+			raw, err := os.ReadFile(srcPath)
+			if err != nil {
+				continue
+			}
+			_ = os.WriteFile(filepath.Join(isoAppDir, name), raw, 0o600)
+		}
+	}
+
+	if gcloudSrc := filepath.Join(srcHome, ".config", "gcloud"); dirExists(gcloudSrc) {
+		if os.MkdirAll(filepath.Join(isoHome, ".config"), 0o700) == nil {
+			_ = os.Symlink(gcloudSrc, filepath.Join(isoHome, ".config", "gcloud"))
+		}
+	}
+
+	if runtime.GOOS == "darwin" {
+		linkMacKeychainDirs(srcHome, isoHome)
+	}
+	return isoHome, nil
+}
+
+func linkMacKeychainDirs(srcHome, isoHome string) {
+	libDst := filepath.Join(isoHome, "Library")
+	if os.MkdirAll(libDst, 0o700) != nil {
+		return
+	}
+	for _, sub := range []string{"Keychains", "Preferences"} {
+		src := filepath.Join(srcHome, "Library", sub)
+		if dirExists(src) {
+			_ = os.Symlink(src, filepath.Join(libDst, sub))
+		}
+	}
+	if gcloudApp := filepath.Join(srcHome, "Library", "Application Support", "gcloud"); dirExists(gcloudApp) {
+		appSup := filepath.Join(libDst, "Application Support")
+		if os.MkdirAll(appSup, 0o700) == nil {
+			_ = os.Symlink(gcloudApp, filepath.Join(appSup, "gcloud"))
+		}
+	}
+}
+
+func dirExists(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.IsDir()
+}
+
+// applyIsolatedAgyHome sets HOME=isoHome on the agy process without breaking
+// interactive shell startup (~/.zshrc) when asideCommand had to wrap an alias
+// referencing shell variables via `shell -ic ...`.
+func applyIsolatedAgyHome(cmd *exec.Cmd, isoHome string) {
+	if cmd == nil || isoHome == "" {
+		return
+	}
+	if len(cmd.Args) == 3 && cmd.Args[1] == "-ic" {
+		cmd.Args[2] = "HOME=" + shellQuote(isoHome) + " " + cmd.Args[2]
+		return
+	}
+	cmd.Env = setEnvKV(cmd.Env, "HOME", isoHome)
+}
+
+func isAgyConversationStartRace(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "empty conversation id") ||
+		strings.Contains(msg, "initialized by another opener") ||
+		strings.Contains(msg, "failed to start conversation")
 }
 
 func agyAsideInput(prompt string) (*bytes.Buffer, error) {

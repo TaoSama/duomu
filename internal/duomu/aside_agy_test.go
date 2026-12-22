@@ -115,20 +115,32 @@ func TestRunAsideAgyAliasAndModel(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+			var gotHome string
+			var filtered []string
+			for _, line := range got {
+				if v, ok := strings.CutPrefix(line, "HOME="); ok {
+					gotHome = v
+					continue
+				}
+				filtered = append(filtered, line)
+			}
+			if gotHome == "" || gotHome == os.Getenv("HOME") || !strings.HasSuffix(gotHome, filepath.Join("", "agy-home")) {
+				t.Fatalf("expected isolated per-call agy HOME, got %q (real HOME=%q)", gotHome, os.Getenv("HOME"))
+			}
 			want := []string{"--no-server", "--sandbox", "--disable-slash-commands", "--input-format", "stream-json",
 				"--output-format", "stream-json", "--print-timeout", asideTimeout.String(), "-p=",
-				"HOME=" + os.Getenv("HOME"), "UPDATE=1", "GATEWAY=" + tc.gateway, "--model", tc.model}
+				"UPDATE=1", "GATEWAY=" + tc.gateway, "--model", tc.model}
 			if tc.effort != "" {
 				want = append(want, "--effort", tc.effort)
 			}
 			// Check model and effort pairs as well as the absence of extra flags.
-			if m, e := launchFlags("agy", got); m != tc.model || e != tc.effort {
-				t.Fatalf("model/effort = %q/%q, args = %q", m, e, got)
+			if m, e := launchFlags("agy", filtered); m != tc.model || e != tc.effort {
+				t.Fatalf("model/effort = %q/%q, args = %q", m, e, filtered)
 			}
-			slices.Sort(got)
+			slices.Sort(filtered)
 			slices.Sort(want)
-			if !slices.Equal(got, want) {
-				t.Fatalf("args=%q want=%q", got, want)
+			if !slices.Equal(filtered, want) {
+				t.Fatalf("args=%q want=%q", filtered, want)
 			}
 		})
 	}

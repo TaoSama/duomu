@@ -11,7 +11,9 @@ import (
 	"io"
 	"log"
 	"maps"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -19,76 +21,23 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"github.com/pelletier/go-toml/v2"
 )
 
 // nodeAsideStreamPath streams one preview/side-chat question from a node over SSE.
 const nodeAsideStreamPath = "/api/aside/stream"
 
 // asideStreamArgs builds an isolated one-shot CLI invocation configured for
-// incremental JSON line streaming where supported.
+// incremental JSON line streaming where supported (Claude and Antigravity).
+// Codex streaming previews always run over minimal direct HTTP without CLI context/tools.
 func asideStreamArgs(router routerView, out string) []string {
-	switch kinds[router.Kind] {
-	case "agy":
+	if kinds[router.Kind] == "agy" {
 		return agyAsideArgs(router)
-	case "codex":
-		return codexAppServerStreamArgs(router, nil)
 	}
 	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
 		"--no-session-persistence", "--setting-sources", "",
 		"--settings", `{"disableAllHooks":true}`, "--tools", "", "--strict-mcp-config",
 		"--mcp-config", `{"mcpServers":{}}`, "--disable-slash-commands"}
 	return append(args, modelArgs(router.Kind, router.Model, router.Effort)...)
-}
-
-// codexAppServerStreamArgs builds isolated `codex app-server --stdio` arguments
-// that expose real-time `item/agentMessage/delta` notifications instead of
-// `codex exec --json`'s message-buffered output.
-func codexAppServerStreamArgs(router routerView, keep []string) []string {
-	args := []string{"app-server", "--stdio"}
-	for _, f := range asideCodexOff {
-		args = append(args, "-c", "features."+f+"=false")
-	}
-	args = append(args, "-c", `web_search="disabled"`, "-c", "mcp_servers={}")
-	for i := 0; i < len(keep); i++ {
-		flag, val, inline := strings.Cut(keep[i], "=")
-		switch flag {
-		case "-c", "--config":
-			if !inline {
-				if i+1 >= len(keep) {
-					continue
-				}
-				i++
-				val = keep[i]
-			}
-			args = append(args, "-c", val)
-		case "-m", "--model":
-			if !inline {
-				if i+1 >= len(keep) {
-					continue
-				}
-				i++
-				val = keep[i]
-			}
-			if val != "" && router.Model == "" {
-				router.Model = val
-			}
-		default:
-			if strings.HasPrefix(flag, "-m") && !strings.HasPrefix(flag, "--") && len(flag) > 2 && !inline {
-				if router.Model == "" {
-					router.Model = flag[2:]
-				}
-			}
-		}
-	}
-	if router.Model != "" {
-		args = append(args, "-c", fmt.Sprintf("model=%q", router.Model))
-	}
-	if router.Effort != "" {
-		args = append(args, "-c", fmt.Sprintf("model_reasoning_effort=%q", router.Effort))
-	}
-	return args
 }
 
 // asideStreamOn streams a one-shot Router preview on machine ("" for local hub,
@@ -346,220 +295,199 @@ func (s *Server) runAsideStream(ctx context.Context, run asideRun, onDelta func(
 		}
 	}
 
-	dir, err := os.MkdirTemp("", "duomu-aside-*")
-	if err != nil {
-		return "", err
-	}
-	defer func() {
-		if err := os.RemoveAll(dir); err != nil {
-			log.Printf("aside cleanup: %v", err)
-		}
-	}()
-
 	if bin == "codex" {
-		if target, ok := resolveCodexDirectProvider(s.home, model, run.Effort, keep, aliasEnv); ok {
-			return streamCodexDirectHTTP(ctx, target, asidePreamble, run.Prompt, onDelta)
-		}
-		return s.runCodexAppServerStream(ctx, path, dir, routerView{Kind: run.Kind, Model: model, Effort: run.Effort}, keep, aliasEnv, via, asidePreamble+run.Prompt, onDelta)
-	}
-
-	out := filepath.Join(dir, "reply.txt")
-	args := asideStreamArgs(routerView{Kind: run.Kind, Model: run.Model, Effort: run.Effort}, out)
-	args = append(keep, args...)
-
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	cmd, err := s.asideCommand(runCtx, path, args, aliasEnv, via)
-	if err != nil {
-		return "", err
-	}
-	if isoHome := buildIsolatedCodexHome(s.home, dir, keep, aliasEnv); isoHome != "" {
-		cmd.Env = setEnvKV(cmd.Env, "CODEX_HOME", isoHome)
-	}
-	cmd.Dir = dir
-	prompt := asidePreamble + run.Prompt
-	cmd.Stdin = strings.NewReader(prompt)
-	if bin == "agy" {
-		cmd.Stdin, err = agyAsideInput(prompt)
+		target, err := s.resolveCodexDirectProvider(ctx, model, run.Effort, keep, aliasEnv)
 		if err != nil {
 			return "", err
 		}
-		cmd.Env = setEnvKV(cmd.Env, "AGY_CLI_DISABLE_AUTO_UPDATE", "1")
-	}
-	cmd.SysProcAttr = extSysProcAttr()
-	cmd.SysProcAttr.Setpgid, cmd.SysProcAttr.Setsid = false, true
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = asideKillGrace
-	var stderr cappedBuf
-	cmd.Stderr = &stderr
-
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return "", err
-	}
-	if err := cmd.Start(); err != nil {
-		return "", err
+		return streamCodexDirectHTTP(ctx, target, asidePreamble, run.Prompt, onDelta)
 	}
 
-	var full strings.Builder
-	emit := func(delta string) error {
-		if delta == "" {
+	execOnce := func() (string, bool, error) {
+		dir, err := os.MkdirTemp("", "duomu-aside-*")
+		if err != nil {
+			return "", false, err
+		}
+		defer func() {
+			if err := os.RemoveAll(dir); err != nil {
+				log.Printf("aside cleanup: %v", err)
+			}
+		}()
+
+		out := filepath.Join(dir, "reply.txt")
+		args := asideStreamArgs(routerView{Kind: run.Kind, Model: run.Model, Effort: run.Effort}, out)
+		args = append(keep, args...)
+
+		runCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+
+		cmd, err := s.asideCommand(runCtx, path, args, aliasEnv, via)
+		if err != nil {
+			return "", false, err
+		}
+		cmd.Dir = dir
+		prompt := asidePreamble + run.Prompt
+		cmd.Stdin = strings.NewReader(prompt)
+		if bin == "agy" {
+			cmd.Stdin, err = agyAsideInput(prompt)
+			if err != nil {
+				return "", false, err
+			}
+			cmd.Env = setEnvKV(cmd.Env, "AGY_CLI_DISABLE_AUTO_UPDATE", "1")
+			if isoHome, ierr := prepareIsolatedAgyHome(s.home, dir); ierr == nil {
+				applyIsolatedAgyHome(cmd, isoHome)
+			}
+		}
+		cmd.SysProcAttr = extSysProcAttr()
+		cmd.SysProcAttr.Setpgid, cmd.SysProcAttr.Setsid = false, true
+		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+		cmd.WaitDelay = asideKillGrace
+		var stderr cappedBuf
+		cmd.Stderr = &stderr
+
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			return "", false, err
+		}
+		if err := cmd.Start(); err != nil {
+			return "", false, err
+		}
+
+		var full strings.Builder
+		var emittedAny bool
+		emit := func(delta string) error {
+			if delta == "" {
+				return nil
+			}
+			emittedAny = true
+			full.WriteString(delta)
+			if onDelta != nil {
+				return onDelta(delta)
+			}
 			return nil
 		}
-		full.WriteString(delta)
-		if onDelta != nil {
-			return onDelta(delta)
-		}
-		return nil
-	}
-	emitSnapshot := func(snapshot string) error {
-		if snapshot == "" {
+		emitSnapshot := func(snapshot string) error {
+			if snapshot == "" {
+				return nil
+			}
+			cur := full.String()
+			if cur == "" {
+				return emit(snapshot)
+			}
+			if strings.HasPrefix(snapshot, cur) {
+				return emit(snapshot[len(cur):])
+			}
 			return nil
 		}
-		cur := full.String()
-		if cur == "" {
-			return emit(snapshot)
-		}
-		if strings.HasPrefix(snapshot, cur) {
-			return emit(snapshot[len(cur):])
-		}
-		return nil
-	}
 
-	var completed bool
-	var parseErr error
-	var writeErr error
-	var rawOut bytes.Buffer
+		var completed bool
+		var parseErr error
+		var writeErr error
+		var rawOut bytes.Buffer
 
-	reader := bufio.NewReaderSize(stdout, 16*1024)
-	for {
-		lineBytes, rerr := reader.ReadBytes('\n')
-		if len(lineBytes) > 0 {
-			if rawOut.Len() < 512*1024 {
-				rawOut.Write(lineBytes)
-			}
-			trimmed := bytes.TrimSpace(lineBytes)
-			if len(trimmed) > 0 && trimmed[0] == '{' {
-				switch bin {
-				case "claude":
-					delta, snap, done, perr := parseClaudeStreamLine(trimmed)
-					if perr != nil {
-						parseErr = perr
-					} else {
-						if delta != "" {
-							writeErr = emit(delta)
-						} else if snap != "" {
-							writeErr = emitSnapshot(snap)
+		reader := bufio.NewReaderSize(stdout, 16*1024)
+		for {
+			lineBytes, rerr := reader.ReadBytes('\n')
+			if len(lineBytes) > 0 {
+				if rawOut.Len() < 512*1024 {
+					rawOut.Write(lineBytes)
+				}
+				trimmed := bytes.TrimSpace(lineBytes)
+				if len(trimmed) > 0 && trimmed[0] == '{' {
+					switch bin {
+					case "claude":
+						delta, snap, done, perr := parseClaudeStreamLine(trimmed)
+						if perr != nil {
+							parseErr = perr
+						} else {
+							if delta != "" {
+								writeErr = emit(delta)
+							} else if snap != "" {
+								writeErr = emitSnapshot(snap)
+							}
+							if done {
+								completed = true
+							}
 						}
-						if done {
-							completed = true
+					case "agy":
+						delta, snap, done, perr := parseAgyStreamLine(trimmed)
+						if perr != nil {
+							parseErr = perr
+						} else {
+							if delta != "" {
+								writeErr = emit(delta)
+							} else if snap != "" {
+								writeErr = emitSnapshot(snap)
+							}
+							if done {
+								completed = true
+							}
 						}
 					}
-				case "codex":
-					delta, snap, done, perr := parseCodexStreamLine(trimmed)
-					if perr != nil {
-						parseErr = perr
-					} else {
-						if delta != "" {
-							writeErr = emit(delta)
-						} else if snap != "" {
-							writeErr = emitSnapshot(snap)
-						}
-						if done {
-							completed = true
-						}
-					}
-				case "agy":
-					delta, snap, done, perr := parseAgyStreamLine(trimmed)
-					if perr != nil {
-						parseErr = perr
-					} else {
-						if delta != "" {
-							writeErr = emit(delta)
-						} else if snap != "" {
-							writeErr = emitSnapshot(snap)
-						}
-						if done {
-							completed = true
-						}
+					if writeErr != nil {
+						cancel()
+						break
 					}
 				}
-				if writeErr != nil {
-					cancel()
-					break
+			}
+			if rerr != nil {
+				if !errors.Is(rerr, io.EOF) && parseErr == nil {
+					parseErr = rerr
 				}
+				break
 			}
 		}
-		if rerr != nil {
-			if !errors.Is(rerr, io.EOF) && parseErr == nil {
-				parseErr = rerr
-			}
-			break
-		}
-	}
 
-	waitErr := cmd.Wait()
-	if writeErr != nil {
-		return full.String(), writeErr
-	}
-	if ctx.Err() != nil {
-		return full.String(), ctx.Err()
-	}
-	if parseErr != nil {
-		return full.String(), parseErr
-	}
-
-	if bin == "agy" {
-		if waitErr != nil || !completed {
-			reply, aerr := agyAsideOutput(ctx, rawOut.Bytes(), stderr.String(), waitErr)
-			if aerr != nil {
-				return full.String(), aerr
-			}
-			if err := emitSnapshot(reply); err != nil {
-				return full.String(), err
-			}
-			return strings.TrimSpace(full.String()), nil
+		waitErr := cmd.Wait()
+		if writeErr != nil {
+			return full.String(), emittedAny, writeErr
 		}
-		if strings.TrimSpace(full.String()) == "" {
-			return "", errAgyAsideNoResult
+		if ctx.Err() != nil {
+			return full.String(), emittedAny, ctx.Err()
 		}
-		return strings.TrimSpace(full.String()), nil
-	}
-
-	if waitErr != nil {
-		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return full.String(), fmt.Errorf("%w: %s", waitErr, clip(oneLine(msg), 240))
+		if parseErr != nil {
+			return full.String(), emittedAny, parseErr
 		}
-		return full.String(), waitErr
-	}
 
-	if bin == "codex" {
-		if full.Len() == 0 {
-			if fileBytes, ferr := os.ReadFile(out); ferr == nil && strings.TrimSpace(string(fileBytes)) != "" {
-				if err := emit(string(fileBytes)); err != nil {
-					return full.String(), err
+		if bin == "agy" {
+			if waitErr != nil || !completed {
+				reply, aerr := agyAsideOutput(ctx, rawOut.Bytes(), stderr.String(), waitErr)
+				if aerr != nil {
+					return full.String(), emittedAny, aerr
 				}
-				completed = true
+				if err := emitSnapshot(reply); err != nil {
+					return full.String(), emittedAny, err
+				}
+				return strings.TrimSpace(full.String()), emittedAny, nil
 			}
+			if strings.TrimSpace(full.String()) == "" {
+				return "", emittedAny, errAgyAsideNoResult
+			}
+			return strings.TrimSpace(full.String()), emittedAny, nil
 		}
+
+		if waitErr != nil {
+			if msg := strings.TrimSpace(stderr.String()); msg != "" {
+				return full.String(), emittedAny, fmt.Errorf("%w: %s", waitErr, clip(oneLine(msg), 240))
+			}
+			return full.String(), emittedAny, waitErr
+		}
+
+		// Claude: require a structured result event (prevents silent truncation on crash/EOF).
 		if !completed {
-			return full.String(), errors.New("codex 流式输出未收到结束信号")
+			return full.String(), emittedAny, errors.New("claude 流式输出未收到结束信号")
 		}
 		if strings.TrimSpace(full.String()) == "" {
-			return "", errors.New("codex gave no result")
+			return "", emittedAny, errors.New("claude gave no result")
 		}
-		return strings.TrimSpace(full.String()), nil
+		return strings.TrimSpace(full.String()), emittedAny, nil
 	}
 
-	// Claude: require a structured result event (prevents silent truncation on crash/EOF).
-	if !completed {
-		return full.String(), errors.New("claude 流式输出未收到结束信号")
+	reply, emitted, err := execOnce()
+	if bin == "agy" && err != nil && !emitted && ctx.Err() == nil && isAgyConversationStartRace(err) {
+		reply, _, err = execOnce()
 	}
-	if strings.TrimSpace(full.String()) == "" {
-		return "", errors.New("claude gave no result")
-	}
-	return strings.TrimSpace(full.String()), nil
+	return reply, err
 }
 
 func parseClaudeStreamLine(raw []byte) (delta, snapshot string, done bool, err error) {
@@ -630,54 +558,6 @@ func parseClaudeStreamLine(raw []byte) (delta, snapshot string, done bool, err e
 	return "", "", false, nil
 }
 
-func parseCodexStreamLine(raw []byte) (delta, snapshot string, done bool, err error) {
-	var ev struct {
-		Type    string `json:"type"`
-		Delta   string `json:"delta"`
-		Message string `json:"message"`
-		Error   *struct {
-			Message string `json:"message"`
-		} `json:"error"`
-		Item *struct {
-			Type    string `json:"type"`
-			Text    string `json:"text"`
-			Content []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"content"`
-		} `json:"item"`
-	}
-	if json.Unmarshal(raw, &ev) != nil {
-		return "", "", false, nil
-	}
-	switch ev.Type {
-	case "agent_message_delta", "response.output_text.delta", "item.agent_message.delta":
-		return ev.Delta, "", false, nil
-	case "item.updated", "item.completed":
-		if ev.Item != nil && (ev.Item.Type == "agent_message" || ev.Item.Type == "message") {
-			if ev.Item.Text != "" {
-				return "", ev.Item.Text, false, nil
-			}
-			var b strings.Builder
-			for _, c := range ev.Item.Content {
-				if c.Text != "" {
-					b.WriteString(c.Text)
-				}
-			}
-			return "", b.String(), false, nil
-		}
-	case "turn.completed", "response.completed":
-		return "", "", true, nil
-	case "turn.failed", "error", "response.failed":
-		msg := ev.Message
-		if ev.Error != nil && ev.Error.Message != "" {
-			msg = ev.Error.Message
-		}
-		return "", "", false, fmt.Errorf("codex: %s", clip(oneLine(cmp.Or(msg, ev.Type)), 240))
-	}
-	return "", "", false, nil
-}
-
 func parseAgyStreamLine(raw []byte) (delta, snapshot string, done bool, err error) {
 	var frame struct {
 		Event      string         `json:"event"`
@@ -727,14 +607,16 @@ func parseAgyStreamLine(raw []byte) (delta, snapshot string, done bool, err erro
 }
 
 type codexDirectProvider struct {
-	model       string
-	effort      string
-	baseURL     string
-	wireAPI     string
-	apiKey      string
-	headers     map[string]string
-	queryParams map[string]string
-	proxyURL    string
+	model        string
+	effort       string
+	baseURL      string
+	wireAPI      string
+	apiKey       string
+	storeFalse   bool
+	headers      map[string]string
+	queryParams  map[string]string
+	proxyFn      func(*http.Request) (*url.URL, error)
+	proxySecrets []string
 }
 
 func codexEffectiveHome(home string, aliasEnv map[string]string) string {
@@ -749,222 +631,360 @@ func codexLookupEnv(key string, aliasEnv map[string]string) string {
 		return ""
 	}
 	if aliasEnv != nil {
-		if v := strings.TrimSpace(aliasEnv[key]); v != "" {
-			return v
+		if v, ok := aliasEnv[key]; ok {
+			return strings.TrimSpace(v)
 		}
 	}
 	return strings.TrimSpace(os.Getenv(key))
 }
 
-func codexAuthJSONAPIKey(codexHome string) string {
-	raw, err := os.ReadFile(filepath.Join(codexHome, "auth.json"))
-	if err != nil || len(raw) == 0 {
-		return ""
+func hasHeaderCaseInsensitive(headers map[string]string, name string) bool {
+	for k := range headers {
+		if strings.EqualFold(strings.TrimSpace(k), name) {
+			return true
+		}
 	}
-	var doc map[string]any
-	if json.Unmarshal(raw, &doc) != nil {
-		return ""
-	}
-	if k, ok := doc["OPENAI_API_KEY"].(string); ok {
-		return strings.TrimSpace(k)
-	}
-	return ""
+	return false
 }
 
-func parseCodexConfigOverrides(keep []string) (modelOverride, providerOverride, effortOverride string, providerFields map[string]map[string]string) {
-	providerFields = map[string]map[string]string{}
-	unquote := func(v string) string {
-		v = strings.TrimSpace(v)
-		if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
-			return v[1 : len(v)-1]
+// resolveCodexDirectProvider inspects ONLY Codex model, provider, profile, and
+// transport fields (never developer_instructions, instructions, skills, or MCP
+// servers) and follows native Codex authentication semantics:
+//   - Custom providers default requires_openai_auth to false and NEVER receive
+//     global OPENAI_API_KEY or auth.json credentials unless requires_openai_auth=true.
+//   - When env_key is configured and unset/empty, return an explicit error
+//     without falling back to global OpenAI keys.
+//   - When a configuration cannot be served via minimal HTTP (missing model,
+//     external auth command, unsupported wire_api), return a clear error rather
+//     than launching `codex app-server` (which injects local skills/environment
+//     context and tools such as request_user_input).
+func (s *Server) resolveCodexDirectProvider(ctx context.Context, model, effort string, keep []string, aliasEnv map[string]string) (codexDirectProvider, error) {
+	chome := codexEffectiveHome(s.home, aliasEnv)
+	var cfg routerProbeCodexConfig
+	if _, err := readRouterProbeCodexConfig(filepath.Join(chome, "config.toml"), &cfg); err != nil {
+		return codexDirectProvider{}, fmt.Errorf("无法读取 Codex 配置：%w", err)
+	}
+	if name := cmp.Or(flagValue(keep, "-p", "--profile"), cfg.Profile); name != "" {
+		if !routerProbeConfigKey.MatchString(name) {
+			return codexDirectProvider{}, errors.New("Codex profile 名称无效")
 		}
-		return v
-	}
-	for i := 0; i < len(keep); i++ {
-		flag, val, inline := strings.Cut(keep[i], "=")
-		switch flag {
-		case "-m", "--model":
-			if !inline {
-				if i+1 >= len(keep) {
-					continue
-				}
-				i++
-				val = keep[i]
-			}
-			if u := unquote(val); u != "" {
-				modelOverride = u
-			}
-		case "-c", "--config":
-			if !inline {
-				if i+1 >= len(keep) {
-					continue
-				}
-				i++
-				val = keep[i]
-			}
-			k, v, ok := strings.Cut(val, "=")
-			if !ok {
-				continue
-			}
-			k = strings.TrimSpace(k)
-			u := unquote(v)
-			switch {
-			case k == "model":
-				modelOverride = u
-			case k == "model_provider":
-				providerOverride = u
-			case k == "model_reasoning_effort":
-				effortOverride = u
-			case strings.HasPrefix(k, "model_providers."):
-				rest := strings.TrimPrefix(k, "model_providers.")
-				pname, field, ok := strings.Cut(rest, ".")
-				if ok && pname != "" && field != "" {
-					if providerFields[pname] == nil {
-						providerFields[pname] = map[string]string{}
-					}
-					providerFields[pname][field] = u
-				}
-			}
-		default:
-			if strings.HasPrefix(flag, "-m") && !strings.HasPrefix(flag, "--") && len(flag) > 2 && !inline {
-				modelOverride = flag[2:]
-			}
+		profile, inline := cfg.Profiles[name]
+		found, err := readRouterProbeCodexConfig(filepath.Join(chome, name+".config.toml"), &profile)
+		if err != nil || (!found && !inline) {
+			return codexDirectProvider{}, fmt.Errorf("无法读取 Codex profile %q", name)
 		}
+		cfg.merge(profile)
 	}
-	return
-}
-
-// resolveCodexDirectProvider inspects ONLY Codex model, provider, and transport
-// fields (never developer_instructions, instructions, skills, or MCP servers).
-// When the active Codex provider targets an HTTP Responses or Chat endpoint
-// with direct API auth (or requires_openai_auth=false), previews stream directly
-// over HTTP with zero tools and minimal prompt context.
-func resolveCodexDirectProvider(home, model, effort string, keep []string, aliasEnv map[string]string) (codexDirectProvider, bool) {
-	chome := codexEffectiveHome(home, aliasEnv)
-	cfgPath := filepath.Join(chome, "config.toml")
-	var cfg map[string]any
-	if raw, err := os.ReadFile(cfgPath); err == nil && len(raw) > 0 {
-		_ = toml.Unmarshal(raw, &cfg)
-	}
-	mOv, pOv, eOv, pFields := parseCodexConfigOverrides(keep)
-	model = cmp.Or(model, mOv)
-	if model == "" && cfg != nil {
-		if s, ok := cfg["model"].(string); ok {
-			model = strings.TrimSpace(s)
-		}
-	}
-	effort = cmp.Or(effort, eOv)
-	provider := pOv
-	if provider == "" && cfg != nil {
-		if s, ok := cfg["model_provider"].(string); ok {
-			provider = strings.TrimSpace(s)
-		}
-	}
-	if provider == "" || provider == "openai" || model == "" {
-		return codexDirectProvider{}, false
+	if err := applyRouterProbeCodexOverrides(keep, &cfg); err != nil {
+		return codexDirectProvider{}, fmt.Errorf("无法解析 Codex 启动覆盖参数：%w", err)
 	}
 
-	var pdef map[string]any
-	if cfg != nil {
-		if providers, ok := cfg["model_providers"].(map[string]any); ok {
-			pdef, _ = providers[provider].(map[string]any)
+	flagModel, flagEffort := launchFlags("codex", keep)
+	model = strings.TrimSpace(cmp.Or(flagModel, model, cfg.Model))
+	if model == "" {
+		if info := s.modelsOn(ctx, "", "codex"); info != nil && strings.TrimSpace(info.Default) != "" {
+			model = strings.TrimSpace(info.Default)
 		}
 	}
-	strField := func(name string) string {
-		if ov, ok := pFields[provider][name]; ok {
-			return strings.TrimSpace(ov)
-		}
-		if pdef != nil {
-			if s, ok := pdef[name].(string); ok {
-				return strings.TrimSpace(s)
-			}
-		}
-		return ""
+	if model == "" {
+		return codexDirectProvider{}, errors.New("Codex 未配置默认模型，无法发起最小上下文流式预览")
+	}
+	effort = strings.TrimSpace(cmp.Or(flagEffort, effort, cfg.Effort))
+
+	provider := strings.TrimSpace(cmp.Or(cfg.Provider, "openai"))
+	prov, custom := cfg.Providers[provider]
+	if len(prov.AuthCommand) > 0 {
+		return codexDirectProvider{}, fmt.Errorf("Codex 提供方 %q 使用外部认证命令，不支持最小上下文流式预览", provider)
+	}
+	if provider != "openai" && !custom {
+		return codexDirectProvider{}, fmt.Errorf("找不到 Codex 提供方 %q 的配置", provider)
 	}
 
-	baseURL := strField("base_url")
-	if baseURL == "" {
-		return codexDirectProvider{}, false
-	}
-	wireAPI := strings.ToLower(strField("wire_api"))
-	if wireAPI == "" {
+	wireAPI := strings.ToLower(strings.TrimSpace(prov.WireAPI))
+	switch wireAPI {
+	case "", "responses":
 		wireAPI = "responses"
-	}
-	if wireAPI != "responses" && wireAPI != "chat" {
-		return codexDirectProvider{}, false
-	}
-
-	requiresAuth := true
-	if ov, ok := pFields[provider]["requires_openai_auth"]; ok {
-		requiresAuth = !strings.EqualFold(strings.TrimSpace(ov), "false")
-	} else if pdef != nil {
-		if b, ok := pdef["requires_openai_auth"].(bool); ok {
-			requiresAuth = b
-		}
+	case "chat", "chat_completions":
+		wireAPI = "chat"
+	default:
+		return codexDirectProvider{}, fmt.Errorf("Codex 提供方 %q 的协议 %q 不支持最小上下文流式预览", provider, prov.WireAPI)
 	}
 
 	headers := map[string]string{}
-	if pdef != nil {
-		if hh, ok := pdef["http_headers"].(map[string]any); ok {
-			for k, v := range hh {
-				if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
-					headers[k] = s
-				}
-			}
+	for k, v := range prov.Headers {
+		if strings.TrimSpace(v) != "" {
+			headers[k] = v
 		}
-		if eh, ok := pdef["env_http_headers"].(map[string]any); ok {
-			for k, v := range eh {
-				if envName, ok := v.(string); ok {
-					if val := codexLookupEnv(strings.TrimSpace(envName), aliasEnv); val != "" {
-						headers[k] = val
-					}
-				}
-			}
+	}
+	for k, envName := range prov.EnvHeaders {
+		envName = strings.TrimSpace(envName)
+		if envName == "" || !routerProbeEnvName.MatchString(envName) {
+			continue
+		}
+		if val := codexLookupEnv(envName, aliasEnv); val != "" {
+			headers[k] = val
 		}
 	}
 	queryParams := map[string]string{}
-	if pdef != nil {
-		if qp, ok := pdef["query_params"].(map[string]any); ok {
-			for k, v := range qp {
-				if s, ok := v.(string); ok {
-					queryParams[k] = s
+	for k, v := range prov.QueryParams {
+		queryParams[k] = v
+	}
+
+	readAuthFile := func() *codexAuthFile {
+		if cfg.AuthStore == "keyring" {
+			return nil
+		}
+		return readRouterProbeCodexAuth(chome)
+	}
+	readOpenAIAPIKey := func() string {
+		if auth := readAuthFile(); auth != nil && strings.TrimSpace(auth.APIKey) != "" {
+			return strings.TrimSpace(auth.APIKey)
+		}
+		if k := codexLookupEnv("OPENAI_API_KEY", aliasEnv); k != "" {
+			return k
+		}
+		if cfg.AuthStore != "file" && chome == codexRoot(s.home) {
+			if found, _, ok := readCodexLocalAuth(ctx, s.home); ok && strings.TrimSpace(found.APIKey) != "" {
+				return strings.TrimSpace(found.APIKey)
+			}
+		}
+		return ""
+	}
+
+	baseURL := strings.TrimSpace(prov.BaseURL)
+	apiKey := strings.TrimSpace(prov.BearerToken)
+	storeFalse := false
+
+	if apiKey == "" && strings.TrimSpace(prov.KeyEnv) != "" {
+		envName := strings.TrimSpace(prov.KeyEnv)
+		if !routerProbeEnvName.MatchString(envName) {
+			return codexDirectProvider{}, fmt.Errorf("Codex 提供方 %q 的 env_key %q 无效", provider, envName)
+		}
+		apiKey = codexLookupEnv(envName, aliasEnv)
+		if apiKey == "" {
+			return codexDirectProvider{}, fmt.Errorf("Codex 提供方 %q 缺少环境变量 %s", provider, envName)
+		}
+	} else if provider == "openai" && baseURL == "" {
+		baseURL = cmp.Or(codexLookupEnv("OPENAI_BASE_URL", aliasEnv), strings.TrimSpace(cfg.BaseURL))
+		if apiKey == "" {
+			auth := readAuthFile()
+			if auth != nil && strings.TrimSpace(auth.APIKey) != "" {
+				apiKey = strings.TrimSpace(auth.APIKey)
+			}
+			if apiKey == "" {
+				apiKey = codexLookupEnv("OPENAI_API_KEY", aliasEnv)
+			}
+			if baseURL == "" && apiKey == "" {
+				if (auth == nil || auth.Tokens == nil) && cfg.AuthStore != "file" && chome == codexRoot(s.home) {
+					if found, _, ok := readCodexLocalAuth(ctx, s.home); ok {
+						auth = &found
+					}
 				}
+				if auth != nil && strings.TrimSpace(auth.APIKey) != "" {
+					apiKey = strings.TrimSpace(auth.APIKey)
+				} else if auth != nil && auth.Tokens != nil && strings.TrimSpace(auth.Tokens.AccessToken) != "" {
+					expires, _, account := parseCodexAccessTokenClaims(auth.Tokens.AccessToken)
+					if !expires.IsZero() && !expires.After(time.Now()) {
+						return codexDirectProvider{}, errors.New("Codex 登录已过期，请重新登录")
+					}
+					apiKey = strings.TrimSpace(auth.Tokens.AccessToken)
+					baseURL = routerCodexAPI
+					storeFalse = true
+					if acct := cmp.Or(strings.TrimSpace(auth.Tokens.AccountID), account); acct != "" {
+						headers["ChatGPT-Account-ID"] = acct
+					}
+					headers["originator"] = "codex_cli_rs"
+				}
+			}
+		}
+		baseURL = cmp.Or(baseURL, routerOpenAIAPI)
+		if apiKey == "" && !hasHeaderCaseInsensitive(headers, "authorization") {
+			return codexDirectProvider{}, errors.New("找不到 Codex OpenAI 凭据，无法发起流式预览")
+		}
+	} else {
+		if baseURL == "" {
+			return codexDirectProvider{}, fmt.Errorf("Codex 提供方 %q 未配置 base_url", provider)
+		}
+		if prov.RequiresOpenAIAuth && apiKey == "" && !hasHeaderCaseInsensitive(headers, "authorization") {
+			// A provider-defined endpoint must never receive a separate ChatGPT
+			// subscription OAuth token; only an OpenAI API key is eligible.
+			apiKey = readOpenAIAPIKey()
+			if apiKey == "" {
+				return codexDirectProvider{}, fmt.Errorf("Codex 提供方 %q 需要 OpenAI API Key 凭据", provider)
 			}
 		}
 	}
 
-	apiKey := strField("experimental_bearer_token")
-	if apiKey == "" {
-		if envKey := strField("env_key"); envKey != "" {
-			apiKey = codexLookupEnv(envKey, aliasEnv)
+	proxyFn, proxySecrets := codexProxySelector(aliasEnv)
+	return codexDirectProvider{
+		model:        model,
+		effort:       effort,
+		baseURL:      baseURL,
+		wireAPI:      wireAPI,
+		apiKey:       apiKey,
+		storeFalse:   storeFalse,
+		headers:      headers,
+		queryParams:  queryParams,
+		proxyFn:      proxyFn,
+		proxySecrets: proxySecrets,
+	}, nil
+}
+
+// codexProxySelector builds a standard HTTP_PROXY / HTTPS_PROXY / NO_PROXY
+// proxy selector that honors both node environment variables and alias overrides,
+// merging node-level and alias-level NO_PROXY rules.
+func codexProxySelector(aliasEnv map[string]string) (func(*http.Request) (*url.URL, error), []string) {
+	pick := func(upper, lower string) string {
+		if aliasEnv != nil {
+			if v, ok := aliasEnv[upper]; ok {
+				return strings.TrimSpace(v)
+			}
+			if v, ok := aliasEnv[lower]; ok {
+				return strings.TrimSpace(v)
+			}
+		}
+		if v, ok := os.LookupEnv(upper); ok {
+			return strings.TrimSpace(v)
+		}
+		return strings.TrimSpace(os.Getenv(lower))
+	}
+	httpProxy := pick("HTTP_PROXY", "http_proxy")
+	httpsProxy := pick("HTTPS_PROXY", "https_proxy")
+
+	var noProxyParts []string
+	appendNoProxy := func(raw string) {
+		for _, part := range strings.Split(raw, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				noProxyParts = append(noProxyParts, p)
+			}
 		}
 	}
-	if apiKey == "" {
-		apiKey = cmp.Or(codexLookupEnv("OPENAI_API_KEY", aliasEnv), codexAuthJSONAPIKey(chome))
+	appendNoProxy(cmp.Or(os.Getenv("NO_PROXY"), os.Getenv("no_proxy")))
+	if aliasEnv != nil {
+		appendNoProxy(cmp.Or(aliasEnv["NO_PROXY"], aliasEnv["no_proxy"]))
 	}
-	hasAuthHeader := false
-	for k := range headers {
-		lk := strings.ToLower(strings.TrimSpace(k))
-		if lk == "authorization" || lk == "api-key" || lk == "x-api-key" {
-			hasAuthHeader = true
-			break
+	noProxy := strings.Join(noProxyParts, ",")
+
+	parseProxy := func(raw string) (*url.URL, error) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return nil, nil
 		}
-	}
-	if requiresAuth && apiKey == "" && !hasAuthHeader {
-		return codexDirectProvider{}, false
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme == "" || u.Host == "" {
+			if u2, err2 := url.Parse("http://" + raw); err2 == nil && u2.Host != "" {
+				return u2, nil
+			}
+			return nil, err
+		}
+		return u, nil
 	}
 
-	proxyURL := cmp.Or(codexLookupEnv("HTTPS_PROXY", aliasEnv), codexLookupEnv("https_proxy", aliasEnv), codexLookupEnv("HTTP_PROXY", aliasEnv), codexLookupEnv("http_proxy", aliasEnv))
-	return codexDirectProvider{
-		model:       model,
-		effort:      effort,
-		baseURL:     baseURL,
-		wireAPI:     wireAPI,
-		apiKey:      apiKey,
-		headers:     headers,
-		queryParams: queryParams,
-		proxyURL:    proxyURL,
-	}, true
+	var secrets []string
+	if httpProxy != "" {
+		secrets = append(secrets, httpProxy)
+	}
+	if httpsProxy != "" && httpsProxy != httpProxy {
+		secrets = append(secrets, httpsProxy)
+	}
+
+	fn := func(r *http.Request) (*url.URL, error) {
+		if r == nil || r.URL == nil {
+			return nil, nil
+		}
+		host := strings.ToLower(strings.TrimSpace(r.URL.Hostname()))
+		if isLoopbackHost(host) {
+			return nil, nil
+		}
+		port := r.URL.Port()
+		if port == "" {
+			if strings.EqualFold(r.URL.Scheme, "https") {
+				port = "443"
+			} else if strings.EqualFold(r.URL.Scheme, "http") {
+				port = "80"
+			}
+		}
+		if codexNoProxyMatch(noProxy, host, port) {
+			return nil, nil
+		}
+		switch strings.ToLower(r.URL.Scheme) {
+		case "https":
+			return parseProxy(httpsProxy)
+		case "http":
+			return parseProxy(httpProxy)
+		default:
+			return nil, nil
+		}
+	}
+	return fn, secrets
+}
+
+func codexNoProxyMatch(noProxy, host, port string) bool {
+	if noProxy == "" || host == "" {
+		return false
+	}
+	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	addr, addrErr := netip.ParseAddr(host)
+	isIP := addrErr == nil
+	for _, raw := range strings.Split(noProxy, ",") {
+		entry := strings.ToLower(strings.TrimSpace(raw))
+		if entry == "" {
+			continue
+		}
+		if entry == "*" {
+			return true
+		}
+		if strings.Contains(entry, "/") {
+			if isIP {
+				if pfx, err := netip.ParsePrefix(entry); err == nil && pfx.Contains(addr) {
+					return true
+				}
+			}
+			continue
+		}
+		entryHost, entryPort := entry, ""
+		if h, p, err := net.SplitHostPort(entry); err == nil {
+			entryHost, entryPort = h, p
+		} else if strings.HasPrefix(entry, "[") && strings.HasSuffix(entry, "]") {
+			entryHost = entry[1 : len(entry)-1]
+		}
+		if entryPort != "" && entryPort != port {
+			continue
+		}
+		if entryAddr, err := netip.ParseAddr(entryHost); err == nil {
+			if isIP && entryAddr == addr {
+				return true
+			}
+			continue
+		}
+		dom := strings.TrimSuffix(strings.TrimPrefix(entryHost, "."), ".")
+		if dom == "" {
+			continue
+		}
+		if host == dom || strings.HasSuffix(host, "."+dom) {
+			return true
+		}
+	}
+	return false
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "localhost" || h == "127.0.0.1" || h == "::1" {
+		return true
+	}
+	if addr, err := netip.ParseAddr(h); err == nil && addr.IsLoopback() {
+		return true
+	}
+	return false
+}
+
+func scrubCodexSecrets(msg, apiKey string, proxySecrets []string) string {
+	out := scrubSmallModelSecrets(msg, apiKey, "")
+	for _, p := range proxySecrets {
+		out = scrubSmallModelSecrets(out, "", p)
+	}
+	return out
 }
 
 func streamCodexDirectHTTP(ctx context.Context, target codexDirectProvider, sysPrompt, userPrompt string, onDelta func(string) error) (string, error) {
@@ -999,6 +1019,9 @@ func streamCodexDirectHTTP(ctx context.Context, target codexDirectProvider, sysP
 			},
 			"stream": true,
 		}
+		if target.storeFalse {
+			payload["store"] = false
+		}
 		if target.effort != "" {
 			payload["reasoning"] = map[string]string{"effort": target.effort}
 		}
@@ -1019,7 +1042,7 @@ func streamCodexDirectHTTP(ctx context.Context, target codexDirectProvider, sysP
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return "", errors.New(scrubSmallModelSecrets(err.Error(), target.apiKey, target.proxyURL))
+		return "", errors.New(scrubCodexSecrets(err.Error(), target.apiKey, target.proxySecrets))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
@@ -1035,27 +1058,24 @@ func streamCodexDirectHTTP(ctx context.Context, target codexDirectProvider, sysP
 	}
 
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	if target.proxyURL != "" {
-		if pu, perr := url.Parse(target.proxyURL); perr == nil {
-			transport.Proxy = func(r *http.Request) (*url.URL, error) {
-				if isLoopbackHost(r.URL.Hostname()) {
-					return nil, nil
-				}
-				return pu, nil
-			}
-		}
+	if target.proxyFn != nil {
+		transport.Proxy = target.proxyFn
+	}
+	firstProxy := ""
+	if len(target.proxySecrets) > 0 {
+		firstProxy = target.proxySecrets[0]
 	}
 	client := &http.Client{Transport: transport, Timeout: asideTimeout + 5*time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", smallModelTransportError(err, target.apiKey, target.proxyURL)
+		return "", smallModelTransportError(err, target.apiKey, firstProxy)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, smallModelMaxRespBytes))
 		msg := fmt.Sprintf("codex provider HTTP %d", resp.StatusCode)
-		if snippet := strings.TrimSpace(clip(scrubSmallModelSecrets(string(raw), target.apiKey, target.proxyURL), 240)); snippet != "" {
+		if snippet := strings.TrimSpace(clip(scrubCodexSecrets(string(raw), target.apiKey, target.proxySecrets), 240)); snippet != "" {
 			msg += ": " + snippet
 		}
 		return "", errors.New(msg)
@@ -1065,11 +1085,11 @@ func streamCodexDirectHTTP(ctx context.Context, target codexDirectProvider, sysP
 	if !strings.Contains(ct, "text/event-stream") {
 		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, smallModelMaxRespBytes))
 		if rerr != nil {
-			return "", smallModelTransportError(rerr, target.apiKey, target.proxyURL)
+			return "", smallModelTransportError(rerr, target.apiKey, firstProxy)
 		}
 		text, perr := parseSmallModelReply(proto, raw, nil)
 		if perr != nil {
-			return "", errors.New(scrubSmallModelSecrets(perr.Error(), target.apiKey, target.proxyURL))
+			return "", errors.New(scrubCodexSecrets(perr.Error(), target.apiKey, target.proxySecrets))
 		}
 		if text != "" && onDelta != nil {
 			if werr := onDelta(text); werr != nil {
@@ -1122,7 +1142,7 @@ func streamCodexDirectHTTP(ctx context.Context, target codexDirectProvider, sysP
 			if errors.Is(perr, errSmallModelTruncated) {
 				streamErr = perr
 			} else {
-				streamErr = errors.New(scrubSmallModelSecrets(perr.Error(), target.apiKey, target.proxyURL))
+				streamErr = errors.New(scrubCodexSecrets(perr.Error(), target.apiKey, target.proxySecrets))
 			}
 			return streamErr
 		}
@@ -1159,7 +1179,7 @@ func streamCodexDirectHTTP(ctx context.Context, target codexDirectProvider, sysP
 				}
 				break
 			}
-			return full.String(), smallModelTransportError(rerr, target.apiKey, target.proxyURL)
+			return full.String(), smallModelTransportError(rerr, target.apiKey, firstProxy)
 		}
 	}
 	if streamErr != nil {
@@ -1176,426 +1196,4 @@ func streamCodexDirectHTTP(ctx context.Context, target codexDirectProvider, sysP
 		return "", errors.New("codex gave no result")
 	}
 	return text, nil
-}
-
-// buildIsolatedCodexHome creates a minimal CODEX_HOME carrying ONLY auth.json
-// and model/provider transport fields from config.toml (stripping user
-// developer_instructions, instructions, MCP servers, skills, and AGENTS.md).
-func buildIsolatedCodexHome(home, dir string, keep []string, aliasEnv map[string]string) string {
-	srcHome := codexEffectiveHome(home, aliasEnv)
-	isoHome := filepath.Join(dir, "codex-home")
-	if err := os.MkdirAll(isoHome, 0o700); err != nil {
-		return ""
-	}
-	if srcAuth := filepath.Join(srcHome, "auth.json"); func() bool { _, serr := os.Stat(srcAuth); return serr == nil }() {
-		_ = os.Symlink(srcAuth, filepath.Join(isoHome, "auth.json"))
-	}
-	raw, err := os.ReadFile(filepath.Join(srcHome, "config.toml"))
-	if err != nil || len(raw) == 0 {
-		return isoHome
-	}
-	var cfg map[string]any
-	if toml.Unmarshal(raw, &cfg) != nil {
-		return isoHome
-	}
-	_, pOv, _, _ := parseCodexConfigOverrides(keep)
-	minimal := map[string]any{}
-	if m, ok := cfg["model"].(string); ok && strings.TrimSpace(m) != "" {
-		minimal["model"] = strings.TrimSpace(m)
-	}
-	if cat, ok := cfg["model_catalog_json"].(string); ok && strings.TrimSpace(cat) != "" {
-		minimal["model_catalog_json"] = strings.TrimSpace(cat)
-	}
-	provider := pOv
-	if provider == "" {
-		if p, ok := cfg["model_provider"].(string); ok {
-			provider = strings.TrimSpace(p)
-		}
-	}
-	if provider != "" {
-		minimal["model_provider"] = provider
-		if providers, ok := cfg["model_providers"].(map[string]any); ok {
-			if pdef, ok := providers[provider].(map[string]any); ok {
-				allowedFields := []string{
-					"name", "base_url", "wire_api", "env_key", "env_key_instructions",
-					"experimental_bearer_token", "http_headers", "env_http_headers",
-					"query_params", "requires_openai_auth", "request_max_retries",
-					"stream_max_retries", "stream_idle_timeout_ms",
-				}
-				cleanDef := map[string]any{}
-				for _, k := range allowedFields {
-					if v, exists := pdef[k]; exists {
-						cleanDef[k] = v
-					}
-				}
-				if len(cleanDef) > 0 {
-					minimal["model_providers"] = map[string]any{provider: cleanDef}
-				}
-			}
-		}
-	}
-	if len(minimal) > 0 {
-		if out, merr := toml.Marshal(minimal); merr == nil {
-			_ = os.WriteFile(filepath.Join(isoHome, "config.toml"), out, 0o600)
-		}
-	}
-	return isoHome
-}
-
-func isLoopbackHost(host string) bool {
-	h := strings.ToLower(strings.TrimSpace(host))
-	return h == "localhost" || h == "127.0.0.1" || h == "::1"
-}
-
-// runCodexAppServerStream runs an isolated ephemeral turn over `codex app-server --stdio`
-// so `item/agentMessage/delta` notifications stream incrementally in real time.
-func (s *Server) runCodexAppServerStream(
-	ctx context.Context,
-	path, dir string,
-	router routerView,
-	keep []string,
-	aliasEnv map[string]string,
-	via, prompt string,
-	onDelta func(string) error,
-) (string, error) {
-	args := codexAppServerStreamArgs(router, keep)
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	cmd, err := s.asideCommand(runCtx, path, args, aliasEnv, via)
-	if err != nil {
-		return "", err
-	}
-	if isoHome := buildIsolatedCodexHome(s.home, dir, keep, aliasEnv); isoHome != "" {
-		cmd.Env = setEnvKV(cmd.Env, "CODEX_HOME", isoHome)
-	}
-	cmd.Dir = dir
-	cmd.SysProcAttr = extSysProcAttr()
-	cmd.SysProcAttr.Setpgid, cmd.SysProcAttr.Setsid = false, true
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = asideKillGrace
-	var stderr cappedBuf
-	cmd.Stderr = &stderr
-
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return "", err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return "", err
-	}
-	if err := cmd.Start(); err != nil {
-		return "", err
-	}
-
-	cleanup := func() {
-		_ = stdin.Close()
-		cancel()
-	}
-
-	send := func(v any) error {
-		raw, merr := json.Marshal(v)
-		if merr != nil {
-			return merr
-		}
-		raw = append(raw, '\n')
-		_, werr := stdin.Write(raw)
-		return werr
-	}
-
-	reader := bufio.NewReaderSize(stdout, 16*1024)
-	readMsg := func() ([]byte, error) {
-		for {
-			line, rerr := reader.ReadBytes('\n')
-			trimmed := bytes.TrimSpace(line)
-			if len(trimmed) > 0 && trimmed[0] == '{' {
-				return trimmed, nil
-			}
-			if rerr != nil {
-				return nil, rerr
-			}
-		}
-	}
-
-	type rpcMsg struct {
-		ID     json.RawMessage `json:"id"`
-		Method string          `json:"method"`
-		Params json.RawMessage `json:"params"`
-		Result json.RawMessage `json:"result"`
-		Error  *struct {
-			Code    int    `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-
-	waitResp := func(wantID string) (json.RawMessage, error) {
-		for {
-			raw, rerr := readMsg()
-			if rerr != nil {
-				return nil, rerr
-			}
-			var m rpcMsg
-			if json.Unmarshal(raw, &m) != nil {
-				continue
-			}
-			if len(m.ID) > 0 && m.Method != "" {
-				// Decline any unexpected server request during handshake.
-				_ = send(map[string]any{"id": json.RawMessage(m.ID), "error": map[string]any{"code": -32601, "message": "tools disabled in preview"}})
-				continue
-			}
-			if strings.TrimSpace(string(m.ID)) == wantID && m.Method == "" {
-				if m.Error != nil {
-					return nil, fmt.Errorf("codex: %s (%d)", clip(oneLine(m.Error.Message), 240), m.Error.Code)
-				}
-				return m.Result, nil
-			}
-		}
-	}
-
-	if err := send(map[string]any{
-		"id":     1,
-		"method": "initialize",
-		"params": map[string]any{
-			"clientInfo":   map[string]any{"name": "duomu", "version": "1"},
-			"capabilities": map[string]any{"experimentalApi": true},
-		},
-	}); err != nil {
-		cleanup()
-		_ = cmd.Wait()
-		return "", err
-	}
-	if _, err := waitResp("1"); err != nil {
-		cleanup()
-		_ = cmd.Wait()
-		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return "", fmt.Errorf("%w: %s", err, clip(oneLine(msg), 240))
-		}
-		return "", err
-	}
-	if err := send(map[string]any{"method": "initialized", "params": map[string]any{}}); err != nil {
-		cleanup()
-		_ = cmd.Wait()
-		return "", err
-	}
-
-	threadParams := map[string]any{
-		"ephemeral":        true,
-		"cwd":              dir,
-		"approvalPolicy":   "never",
-		"sandbox":          "read-only",
-		"baseInstructions": asidePreamble,
-	}
-	if router.Model != "" {
-		threadParams["model"] = router.Model
-	}
-	if err := send(map[string]any{"id": 2, "method": "thread/start", "params": threadParams}); err != nil {
-		cleanup()
-		_ = cmd.Wait()
-		return "", err
-	}
-	threadRaw, err := waitResp("2")
-	if err != nil {
-		cleanup()
-		_ = cmd.Wait()
-		return "", err
-	}
-	var threadRes struct {
-		Thread struct {
-			ID string `json:"id"`
-		} `json:"thread"`
-	}
-	if json.Unmarshal(threadRaw, &threadRes) != nil || threadRes.Thread.ID == "" {
-		cleanup()
-		_ = cmd.Wait()
-		return "", errors.New("codex app-server returned empty thread id")
-	}
-
-	turnParams := map[string]any{
-		"threadId": threadRes.Thread.ID,
-		"input":    []map[string]any{{"type": "text", "text": prompt}},
-	}
-	if router.Effort != "" {
-		turnParams["effort"] = router.Effort
-	}
-	if err := send(map[string]any{"id": 3, "method": "turn/start", "params": turnParams}); err != nil {
-		cleanup()
-		_ = cmd.Wait()
-		return "", err
-	}
-
-	var full strings.Builder
-	emit := func(delta string) error {
-		if delta == "" {
-			return nil
-		}
-		full.WriteString(delta)
-		if onDelta != nil {
-			return onDelta(delta)
-		}
-		return nil
-	}
-	emitSnapshot := func(snapshot string) error {
-		if snapshot == "" {
-			return nil
-		}
-		cur := full.String()
-		if cur == "" {
-			return emit(snapshot)
-		}
-		if strings.HasPrefix(snapshot, cur) {
-			return emit(snapshot[len(cur):])
-		}
-		return nil
-	}
-
-	var completed bool
-	var parseErr error
-	var writeErr error
-
-	for {
-		raw, rerr := readMsg()
-		if rerr != nil {
-			if !errors.Is(rerr, io.EOF) && parseErr == nil {
-				parseErr = rerr
-			}
-			break
-		}
-		var m rpcMsg
-		if json.Unmarshal(raw, &m) != nil {
-			continue
-		}
-		if len(m.ID) > 0 && m.Method != "" {
-			_ = send(map[string]any{"id": json.RawMessage(m.ID), "error": map[string]any{"code": -32601, "message": "tools disabled in preview"}})
-			continue
-		}
-		if strings.TrimSpace(string(m.ID)) == "3" && m.Method == "" {
-			if m.Error != nil {
-				parseErr = fmt.Errorf("codex: %s (%d)", clip(oneLine(m.Error.Message), 240), m.Error.Code)
-				break
-			}
-			continue
-		}
-		switch m.Method {
-		case "item/agentMessage/delta":
-			var p struct {
-				Delta string `json:"delta"`
-			}
-			if json.Unmarshal(m.Params, &p) == nil && p.Delta != "" {
-				writeErr = emit(p.Delta)
-			}
-		case "item/completed":
-			var p struct {
-				Item *struct {
-					Type    string `json:"type"`
-					Text    string `json:"text"`
-					Content []struct {
-						Text string `json:"text"`
-					} `json:"content"`
-				} `json:"item"`
-			}
-			if json.Unmarshal(m.Params, &p) == nil && p.Item != nil && (p.Item.Type == "agentMessage" || p.Item.Type == "agent_message" || p.Item.Type == "message") {
-				txt := p.Item.Text
-				if txt == "" {
-					var b strings.Builder
-					for _, c := range p.Item.Content {
-						b.WriteString(c.Text)
-					}
-					txt = b.String()
-				}
-				if txt != "" {
-					writeErr = emitSnapshot(txt)
-				}
-			}
-		case "error":
-			var p struct {
-				WillRetry bool   `json:"willRetry"`
-				Message   string `json:"message"`
-				Error     *struct {
-					Message string `json:"message"`
-				} `json:"error"`
-			}
-			if json.Unmarshal(m.Params, &p) == nil && !p.WillRetry {
-				msg := p.Message
-				if p.Error != nil && strings.TrimSpace(p.Error.Message) != "" {
-					msg = p.Error.Message
-				}
-				parseErr = fmt.Errorf("codex: %s", clip(oneLine(cmp.Or(msg, "error")), 240))
-			}
-		case "turn/completed":
-			var p struct {
-				Turn *struct {
-					Status string `json:"status"`
-					Error  *struct {
-						Message string `json:"message"`
-					} `json:"error"`
-					Items []struct {
-						Type    string `json:"type"`
-						Text    string `json:"text"`
-						Content []struct {
-							Text string `json:"text"`
-						} `json:"content"`
-					} `json:"items"`
-				} `json:"turn"`
-			}
-			if json.Unmarshal(m.Params, &p) == nil && p.Turn != nil {
-				if p.Turn.Error != nil && strings.TrimSpace(p.Turn.Error.Message) != "" {
-					parseErr = fmt.Errorf("codex: %s", clip(oneLine(p.Turn.Error.Message), 240))
-					break
-				}
-				if p.Turn.Status != "" && p.Turn.Status != "completed" {
-					parseErr = fmt.Errorf("codex: turn %s", clip(oneLine(p.Turn.Status), 120))
-					break
-				}
-				if full.Len() == 0 {
-					for _, it := range p.Turn.Items {
-						if it.Type == "agentMessage" || it.Type == "agent_message" || it.Type == "message" {
-							txt := it.Text
-							if txt == "" {
-								var b strings.Builder
-								for _, c := range it.Content {
-									b.WriteString(c.Text)
-								}
-								txt = b.String()
-							}
-							if txt != "" {
-								writeErr = emitSnapshot(txt)
-							}
-						}
-					}
-				}
-				completed = true
-			} else {
-				completed = true
-			}
-		}
-		if writeErr != nil || parseErr != nil || completed {
-			break
-		}
-	}
-
-	cleanup()
-	waitErr := cmd.Wait()
-	if writeErr != nil {
-		return full.String(), writeErr
-	}
-	if ctx.Err() != nil {
-		return full.String(), ctx.Err()
-	}
-	if parseErr != nil {
-		return full.String(), parseErr
-	}
-	if !completed {
-		if waitErr != nil {
-			if msg := strings.TrimSpace(stderr.String()); msg != "" {
-				return full.String(), fmt.Errorf("%w: %s", waitErr, clip(oneLine(msg), 240))
-			}
-			return full.String(), waitErr
-		}
-		return full.String(), errors.New("codex 流式输出未收到结束信号")
-	}
-	if strings.TrimSpace(full.String()) == "" {
-		return "", errors.New("codex gave no result")
-	}
-	return strings.TrimSpace(full.String()), nil
 }
