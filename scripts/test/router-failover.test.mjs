@@ -914,6 +914,50 @@ test("complex_alias probe error distinguishes active backup from exhausted and s
   assert.deepEqual(await runBar("primary_ready", "restore"), [{ msg: "fallback.complexAliasKeepBackup", tone: "attn" }]);
   assert.deepEqual(await runBar("exhausted", "probe-primary"), [{ msg: "fallback.complexAlias", tone: "attn" }]);
 
+  // In-flight probe when SSE clears router.fallback or transitions to exhausted before response/error arrives.
+  const runInFlightTransition = async ({ nextFallback, reject = false }) => {
+    const toasts = [];
+    const sup = { router: { fallback: { phase: "active", switch_gen: 2, primary: { kind: "agy", alias: "complex" } } } };
+    let settle;
+    const { events } = fixture({
+      sup,
+      api: () => new Promise((resolve, rejectFn) => { settle = { resolve, rejectFn }; }),
+      busy() {},
+      toast(msg, tone) { toasts.push({ msg, tone }); },
+      ask: async () => { throw new Error("complex_alias must not open confirmation"); },
+    });
+    const button = {
+      disabled: false,
+      textContent: "Probe",
+      dataset: { fallbackAction: "probe-primary" },
+      closest(sel) { return sel === "[data-fallback-action]" ? button : null; },
+    };
+    const clickPromise = events.click({ target: button });
+    if (nextFallback === undefined) delete sup.router.fallback;
+    else sup.router.fallback = nextFallback;
+    if (reject) {
+      const err = new Error("failed");
+      err.data = { status: "error", reason: "raw", reason_code: "complex_alias" };
+      settle.rejectFn(err);
+    } else {
+      settle.resolve({ status: "error", reason: "raw", reason_code: "complex_alias" });
+    }
+    await clickPromise;
+    return toasts;
+  };
+
+  assert.deepEqual(await runInFlightTransition({ nextFallback: undefined }), [{ msg: "fallback.complexAlias", tone: "attn" }]);
+  assert.deepEqual(await runInFlightTransition({ nextFallback: null }), [{ msg: "fallback.complexAlias", tone: "attn" }]);
+  assert.deepEqual(
+    await runInFlightTransition({ nextFallback: { phase: "exhausted", switch_gen: 3, primary: { kind: "agy", alias: "complex" } } }),
+    [{ msg: "fallback.complexAlias", tone: "attn" }],
+  );
+  assert.deepEqual(await runInFlightTransition({ nextFallback: undefined, reject: true }), [{ msg: "fallback.complexAlias", tone: "attn" }]);
+  assert.deepEqual(
+    await runInFlightTransition({ nextFallback: { phase: "active", switch_gen: 2, primary: { kind: "agy", alias: "complex" } }, reject: true }),
+    [{ msg: "fallback.complexAliasKeepBackup", tone: "attn" }],
+  );
+
   // Settings draft check must also use the neutral copy even if fallback is active or normal.
   let clickHandler;
   const toasts = [];
