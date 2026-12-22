@@ -167,6 +167,7 @@ function createHarness() {
     },
     WeakSet,
     Set,
+    Map,
     Math,
     performance: { now: () => now },
     queueMicrotask: (fn) => { microtasks.push(fn); },
@@ -501,4 +502,134 @@ test("P2-1: mobileSendTapActive is scoped to target container and clears on wind
   assert.equal(h.exports.mobileSendTapActive(inboxDetail), true);
   btn.isConnected = false;
   assert.equal(h.exports.mobileSendTapActive(inboxDetail), false, "disconnected button must release lock");
+});
+
+test("R2 P1-1: pending IME coalesces duplicate touch and keyboard Enter/submit, and timeout keeps unconfirmed guard until edit or compositionend", () => {
+  const h = createHarness();
+  const sent = [];
+  const input = h.makeNode("textarea", { value: "" });
+  const form = h.makeNode("form", {
+    id: "super-composer",
+    queryMap: { ".composer-editor textarea": input },
+  });
+  form.requestSubmit = () => { sent.push(input.value); input.value = ""; };
+  const btn = h.makeNode("button", { type: "submit", form, parent: form, matches: ["form.composer button.send"] });
+  input.parentElement = form;
+
+  // 1. Pending IME: duplicate touch tap on same button coalesces without sending spelling.
+  h.setActive(input);
+  h.dispatchDoc("compositionstart", h.makeEvent("compositionstart", { target: input }));
+  input.value = "nihao";
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 40, target: btn, clientX: 350, clientY: 460 }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 40, target: btn, clientX: 350, clientY: 460 }));
+  h.advance(60);
+
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 41, target: btn, clientX: 350, clientY: 460 }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 41, target: btn, clientX: 350, clientY: 460 }));
+  const dupClick = h.dispatchDoc("click", h.makeEvent("click", { pointerType: "touch", pointerId: 41, detail: 1, target: btn, clientX: 350, clientY: 460 }));
+  assert.equal(dupClick.defaultPrevented, true, "coalesced tap follow-up click must be suppressed");
+  assert.deepEqual(sent, [], "duplicate touch during pending IME must not send raw spelling");
+
+  // Keyboard Enter click and form submit during pending IME must also be blocked & merged.
+  h.dispatchDoc("keydown", h.makeEvent("keydown", { key: "Enter", target: btn }));
+  const kbClick = h.dispatchDoc("click", h.makeEvent("click", { pointerId: -1, pointerType: "", detail: 0, target: btn, clientX: 0, clientY: 0 }));
+  assert.equal(kbClick.defaultPrevented, true, "keyboard Enter click during pending IME must be blocked");
+  const subEv = h.dispatchDoc("submit", h.makeEvent("submit", { target: form }));
+  assert.equal(subEv.defaultPrevented, true, "form submit during pending IME must be blocked");
+  assert.deepEqual(sent, []);
+
+  // Final compositionend sends committed text exactly once.
+  input.value = "你好";
+  input.dispatchEvent(h.makeEvent("input", { target: input }));
+  input.dispatchEvent(h.makeEvent("compositionend", { target: input, data: "你好" }));
+  h.flushMicrotasks();
+  assert.deepEqual(sent, ["你好"], "pending IME must send committed text exactly once");
+
+  // 2. Unconfirmed IME timeout keeps unconfirmed guard across 280ms retry until real edit or compositionend.
+  h.setActive(input);
+  h.dispatchDoc("compositionstart", h.makeEvent("compositionstart", { target: input }));
+  input.value = "pinyin";
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 42, target: btn, clientX: 350, clientY: 460 }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 42, target: btn, clientX: 350, clientY: 460 }));
+  h.advance(280);
+  assert.deepEqual(sent, ["你好"]);
+
+  // Retrying tap at 280ms (within RECENT_BLUR_MS) without edit/compositionend must NOT send raw spelling.
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 43, target: btn, clientX: 350, clientY: 460 }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 43, target: btn, clientX: 350, clientY: 460 }));
+  assert.deepEqual(sent, ["你好"], "retry after unconfirmed IME timeout must not send raw spelling");
+  const retryKb = h.dispatchDoc("click", h.makeEvent("click", { pointerId: -1, pointerType: "", detail: 0, target: btn, clientX: 0, clientY: 0 }));
+  assert.equal(retryKb.defaultPrevented, true, "keyboard activation while unconfirmed must stay blocked");
+
+  // New non-composing input confirms the text and re-enables sending.
+  h.setActive(input);
+  input.value = "拼音";
+  input.dispatchEvent(h.makeEvent("input", { target: input, isComposing: false }));
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 44, target: btn, clientX: 350, clientY: 460 }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 44, target: btn, clientX: 350, clientY: 460 }));
+  assert.deepEqual(sent, ["你好", "拼音"], "confirmed edit must allow sending");
+});
+
+test("R2 P1-2: cancelled gesture suppresses tail touch/click across mouse interleave, window blur, contextmenu, and nearby legacy clicks", () => {
+  const h = createHarness();
+  let submits = 0;
+  const input = h.makeNode("textarea", { value: "draft" });
+  const form = h.makeNode("form", {
+    id: "super-composer",
+    queryMap: { ".composer-editor textarea": input },
+  });
+  form.requestSubmit = () => { submits++; };
+  const btn = h.makeNode("button", { type: "submit", form, parent: form, matches: ["form.composer button.send"] });
+  const otherCtrl = h.makeNode("button", { id: "foot-more", type: "button" });
+  input.parentElement = form;
+
+  // 1. Touch hold + interleaved mouse click + touch release after 500ms: lock clears on mouse down,
+  //    tail touchend and redirected click(pointerId=50, target=#foot-more) are both suppressed.
+  h.setActive(input);
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 50, target: btn, clientX: 350, clientY: 460 }));
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "mouse", pointerId: 1, target: otherCtrl, clientX: 30, clientY: 35 }));
+  assert.equal(h.exports.mobileSendTapActive(), false, "mouse interleave releases lock immediately");
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "mouse", pointerId: 1, target: otherCtrl, clientX: 30, clientY: 35 }));
+  h.advance(550);
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 50, target: btn, clientX: 350, clientY: 460 }));
+  const te1 = h.dispatchDoc("touchend", h.makeEvent("touchend", { target: btn }));
+  assert.equal(te1.defaultPrevented, true, "tail touchend of mouse-cancelled touch must be prevented");
+  const redirectedClick = h.dispatchDoc("click", h.makeEvent("click", { pointerType: "touch", pointerId: 50, detail: 1, target: otherCtrl, clientX: 30, clientY: 35 }));
+  assert.equal(redirectedClick.defaultPrevented, true, "tail click of cancelled pointerId on another control must be suppressed");
+  assert.equal(submits, 0);
+
+  // 2. Touch down + window blur + real pointerup 540ms later: tail touchend and click(pointerId=51) are suppressed.
+  h.setActive(input);
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 51, target: btn, clientX: 350, clientY: 460 }));
+  h.dispatchWin("blur", h.makeEvent("blur"));
+  assert.equal(h.exports.mobileSendTapActive(), false, "window blur releases lock immediately");
+  h.advance(540);
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 51, target: btn, clientX: 350, clientY: 460 }));
+  const te2 = h.dispatchDoc("touchend", h.makeEvent("touchend", { target: btn }));
+  assert.equal(te2.defaultPrevented, true, "tail touchend after window blur must be prevented");
+  const blurClick = h.dispatchDoc("click", h.makeEvent("click", { pointerType: "touch", pointerId: 51, detail: 1, target: btn, clientX: 350, clientY: 460 }));
+  assert.equal(blurClick.defaultPrevented, true, "tail click after window blur must be suppressed");
+  assert.equal(submits, 0);
+
+  // 3. contextmenu -> pointerup -> legacy MouseEvent(click) without pointerId must stay suppressed.
+  h.setActive(input);
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 52, target: btn, clientX: 350, clientY: 460 }));
+  h.dispatchDoc("contextmenu", h.makeEvent("contextmenu", { target: btn }));
+  assert.equal(h.exports.mobileSendTapActive(), false);
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 52, target: btn, clientX: 350, clientY: 460 }));
+  const ctxLegacyClick = h.dispatchDoc("click", h.makeEvent("click", { target: btn, detail: 1, clientX: 350, clientY: 460 }));
+  assert.equal(ctxLegacyClick.defaultPrevented, true, "legacy click after contextmenu+pointerup must be suppressed");
+  assert.equal(submits, 0);
+
+  // 4. Completed gesture + nearby touch pointerup + delayed legacy MouseEvent(click) must stay suppressed.
+  h.setActive(input);
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 53, target: btn, clientX: 350, clientY: 460 }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 53, target: btn, clientX: 350, clientY: 460 }));
+  assert.equal(submits, 1);
+  h.advance(30);
+  const underneath = h.makeNode("div");
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 54, target: underneath, clientX: 354, clientY: 462 }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 54, target: underneath, clientX: 354, clientY: 462 }));
+  const nearbyLegacyGhost = h.dispatchDoc("click", h.makeEvent("click", { target: underneath, detail: 0, clientX: 350, clientY: 460 }));
+  assert.equal(nearbyLegacyGhost.defaultPrevented, true, "delayed legacy ghost click must not be bypassed by nearby touch pointerup");
 });
