@@ -264,6 +264,7 @@ type shWord struct {
 	valQuotedLead bool // for K=V words: whether the char immediately after first '=' was quoted/escaped
 	literalShell  bool // whether any '$' or '`' appeared single-quoted or escaped (must not be var-expanded)
 	expandShell   bool // whether any unescaped '$' or '`' appeared outside single quotes (shell-expanded)
+	unquotedRedir bool // whether any unquoted '<' or '>' appeared (redirection or process substitution)
 }
 
 // shellSplit splits a command line the way a POSIX shell does, without
@@ -278,6 +279,7 @@ func shellSplit(s string) ([]shWord, error) {
 	valQuotedLead := false
 	literalShell := false
 	expandShell := false
+	unquotedRedir := false
 	flush := func() {
 		if inWord {
 			out = append(out, shWord{
@@ -286,6 +288,7 @@ func shellSplit(s string) ([]shWord, error) {
 				valQuotedLead: valQuotedLead,
 				literalShell:  literalShell,
 				expandShell:   expandShell,
+				unquotedRedir: unquotedRedir,
 			})
 			cur.Reset()
 			inWord = false
@@ -295,6 +298,7 @@ func shellSplit(s string) ([]shWord, error) {
 			valQuotedLead = false
 			literalShell = false
 			expandShell = false
+			unquotedRedir = false
 		}
 	}
 	markQuoted := func() {
@@ -393,6 +397,9 @@ func shellSplit(s string) ([]shWord, error) {
 			}
 			if c == '$' || c == '`' {
 				expandShell = true
+			}
+			if c == '<' || c == '>' {
+				unquotedRedir = true
 			}
 			cur.WriteByte(c)
 		}

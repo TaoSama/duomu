@@ -39,6 +39,53 @@ var agyAllowedPrefixEnvKeys = []string{
 	"GOOGLE_GENAI_BASE_URL",
 }
 
+// agyHarmlessPrefixEnvKey reports whether a non-modeled prefix env key k is
+// provably unrelated to authentication, credentials, config/state/cache paths,
+// proxy/network/endpoint routing, TLS/CA trust, model/provider selection, or
+// executable/library/shell resolution. Any key outside this safe set fails
+// closed as a complex alias.
+func agyHarmlessPrefixEnvKey(k string) bool {
+	if k == "" {
+		return false
+	}
+	u := strings.ToUpper(k)
+	switch u {
+	case "PATH", "HOME", "USER", "LOGNAME", "SHELL", "ENV", "ZDOTDIR",
+		"CDPATH", "IFS", "FPATH", "MANPATH", "PWD", "OLDPWD",
+		"TMPDIR", "TEMP", "TMP", "GODEBUG", "GOCACHE", "GOPATH", "GOROOT":
+		return false
+	}
+	for _, prefix := range []string{
+		"GOOGLE_", "GEMINI_", "CLOUDSDK_", "GCLOUD_", "VERTEX_", "ANTIGRAVITY_",
+		"XDG_", "SSL_", "TLS_", "NODE_", "GRPC_", "CURL_", "REQUESTS_",
+		"LD_", "DYLD_", "BASH_", "ZSH_", "PYTHON", "RUBY", "PERL",
+		"DUOMU_", "COLLIE_", "HERDR_",
+		"HTTP_", "HTTPS_", "FTP_", "SOCKS_", "ALL_",
+	} {
+		if strings.HasPrefix(u, prefix) {
+			return false
+		}
+	}
+	for _, sub := range []string{
+		"PROXY", "AUTH", "TOKEN", "CREDENTIAL", "CRED", "API_KEY", "APIKEY",
+		"SECRET", "OAUTH", "COOKIE", "KEYCHAIN", "NETRC",
+		"ENDPOINT", "BASE_URL", "URL", "HOST", "PORT",
+		"CERT", "CA_BUNDLE", "CA_FILE", "TLS", "SSL",
+		"HOME", "CONFIG", "SETTINGS", "PROFILE", "ACCOUNT", "PROJECT",
+		"MODEL", "PROVIDER", "REGION", "LOCATION", "ZONE", "TIER",
+		"DIR", "PATH", "BIN", "EXEC", "LIB",
+	} {
+		if strings.Contains(u, sub) {
+			return false
+		}
+	}
+	return true
+}
+
+func agyPrefixEnvKeyAllowed(k string) bool {
+	return slices.Contains(agyAllowedPrefixEnvKeys, k) || agyHarmlessPrefixEnvKey(k)
+}
+
 func hasDotDotSegment(p string) bool {
 	return slices.Contains(strings.Split(filepath.ToSlash(p), "/"), "..")
 }
@@ -86,7 +133,7 @@ func (sa agySimpleAlias) envValue(key string, includeOS bool) (value string, fro
 
 func agyArgWordsSafe(argWords []shWord) bool {
 	for i, w := range argWords {
-		if w.expandShell {
+		if w.expandShell || w.unquotedRedir {
 			return false
 		}
 		if shellOnly(w.text) {
@@ -110,9 +157,11 @@ func agyArgWordsSafe(argWords []shWord) bool {
 // provably safe whitelist:
 //   - bare `agy` (or no-flag wrapper such as `command agy` / `exec agy`)
 //   - optional single `export HOME=<literal>; agy ...` OR optional single
-//     command-prefix assignment `KEY=<literal> agy ...` for a whitelisted key
-//   - literal arguments only (no variable/command expansion, no `cd`, no `env`,
-//     no multi-prefix chains, no `..`, no symlink relative paths)
+//     command-prefix assignment `KEY=<literal> agy ...` where KEY is either an
+//     explicitly modeled Antigravity/Google key or a harmless CLI-tuning key
+//     unrelated to auth/credentials/config paths/proxy/TLS/endpoints/loaders
+//   - literal arguments only (no variable/command expansion, no redirections,
+//     no `cd`, no `env`, no multi-prefix chains, no `..`, no symlink relative paths)
 func evalAgySimpleAlias(a *LauncherAlias, serverHome, cwd string) agySimpleAlias {
 	sa := agySimpleAlias{
 		shellHome: serverHome,
@@ -130,7 +179,7 @@ func evalAgySimpleAlias(a *LauncherAlias, serverHome, cwd string) agySimpleAlias
 			return sa
 		}
 		for k, v := range a.rawEnv {
-			if !slices.Contains(agyAllowedPrefixEnvKeys, k) || shellOnly(v) {
+			if !agyPrefixEnvKeyAllowed(k) || shellOnly(v) {
 				sa.complex = true
 				return sa
 			}
@@ -173,7 +222,7 @@ func evalAgySimpleAlias(a *LauncherAlias, serverHome, cwd string) agySimpleAlias
 		}
 		w := step.args[0]
 		k, v, hasEq := strings.Cut(w.text, "=")
-		if !hasEq || k != "HOME" || w.literalShell || w.expandShell {
+		if !hasEq || k != "HOME" || w.literalShell || w.expandShell || w.unquotedRedir {
 			sa.complex = true
 			return sa
 		}
@@ -194,12 +243,12 @@ func evalAgySimpleAlias(a *LauncherAlias, serverHome, cwd string) agySimpleAlias
 	case 0:
 	case 1:
 		op := ctx.prefixOps[0]
-		if op.kind != aliasPrefixAssign || op.word.literalShell || op.word.expandShell {
+		if op.kind != aliasPrefixAssign || op.word.literalShell || op.word.expandShell || op.word.unquotedRedir {
 			sa.complex = true
 			return sa
 		}
 		k, v, hasEq := strings.Cut(op.word.text, "=")
-		if !hasEq || !slices.Contains(agyAllowedPrefixEnvKeys, k) || shellOnly(v) {
+		if !hasEq || !agyPrefixEnvKeyAllowed(k) || shellOnly(v) {
 			sa.complex = true
 			return sa
 		}
