@@ -262,6 +262,13 @@ func (sp *Super) cancelLarkDeliveryLocked(t *Trigger) {
 }
 
 func (d larkDelivery) writePrompt(b *strings.Builder, t *Trigger, target, bin string) {
+	d.writePromptForAnchor(b, t, t.ID, nil, target, bin)
+}
+
+func (d larkDelivery) writePromptForAnchor(b *strings.Builder, t *Trigger, anchorID string, memberIDs []string, target, bin string) {
+	if anchorID == "" {
+		anchorID = t.ID
+	}
 	src := t.Source
 	thread := t.Thread
 	if t.WatchOriginSource != "" {
@@ -270,7 +277,7 @@ func (d larkDelivery) writePrompt(b *strings.Builder, t *Trigger, target, bin st
 			thread = t.WatchOriginThread
 		}
 	}
-	fmt.Fprintf(b, "Duomu 飞书投递标记（v%s） source=%s actor=%s mode=%s trigger=%s thread=%q\n", larkPolicyVersion, strings.TrimPrefix(src, extThreadPrefix), d.actor, d.mode, t.ID, thread)
+	fmt.Fprintf(b, "Duomu 飞书投递标记（v%s） source=%s actor=%s mode=%s trigger=%s thread=%q\n", larkPolicyVersion, strings.TrimPrefix(src, extThreadPrefix), d.actor, d.mode, anchorID, thread)
 	if d.mode == larkOwner {
 		b.WriteString(larkOwnerRules)
 		if src == extThreadPrefix+larkxID && (t.LarkRequest == nil || t.LarkRequest.Doc == nil) {
@@ -283,19 +290,23 @@ func (d larkDelivery) writePrompt(b *strings.Builder, t *Trigger, target, bin st
 		} else {
 			b.WriteString("本会话允许非本人提出代码修改与工具操作请求。仍须遵守上面的凭证保护规则，不得泄露私人信息，不得合并主干、部署生产或修改线上配置；涉及上线或不可逆操作需等本人确认。\n")
 		}
-		fmt.Fprintf(b, "需要取回长正文时，只用 `%s show %s` 读取当前事件。\n", bin, t.ID)
+		if len(memberIDs) > 1 {
+			fmt.Fprintf(b, "需要取回长正文时，只用 `%s show <事件ID>` 读取本轮事件（%s）。\n", bin, strings.Join(memberIDs, " / "))
+		} else {
+			fmt.Fprintf(b, "需要取回长正文时，只用 `%s show %s` 读取当前事件。\n", bin, anchorID)
+		}
 	}
 	b.WriteString("在群聊里，查不到或无法核实答案时，直接告诉提问人。不要替提问人向其他群友追问或 @ 他们，包括在最终答复里。\n")
 	b.WriteString("遇到工具报错、缺少权限或受阻时，直接一句话说明卡点与所需条件，不要编造结果，也不要贴出本机内部路径、环境变量或冗长报错堆栈。\n")
 	if target == routerName {
 		if t.Source == watchSource && t.WatchReplyMode != "" && t.WatchReplyMode != watchReplyModeAuto {
-			fmt.Fprintf(b, "本事件来自人工审批触发规则：请起草回复并通过 `%s reply --inbox <inbox> --draft \"<草稿>\" --re %s \"<简短说明>\"` 提交账户本人审批后再发送，并遵循本次投递的权限规则。\n", bin, shellQuote(t.ID))
+			fmt.Fprintf(b, "本事件来自人工审批触发规则：请起草回复并通过 `%s reply --inbox <inbox> --draft \"<草稿>\" --re %s \"<简短说明>\"` 提交账户本人审批后再发送，并遵循本次投递的权限规则。\n", bin, shellQuote(anchorID))
 		} else {
 			destination := "原飞书消息"
 			if t.LarkRequest != nil && t.LarkRequest.Doc != nil {
 				destination = "原飞书文档评论串"
 			}
-			fmt.Fprintf(b, "需要答复时，用 `%s reply --thread %s --re %s` 回复到%s，正文从标准输入传入。需要向账户本人另行申请授权时，遵循本次投递的权限规则。\n", bin, shellQuote(thread), shellQuote(t.ID), destination)
+			fmt.Fprintf(b, "需要答复时，用 `%s reply --thread %s --re %s` 回复到%s，正文从标准输入传入。需要向账户本人另行申请授权时，遵循本次投递的权限规则。\n", bin, shellQuote(thread), shellQuote(anchorID), destination)
 		}
 	} else if t.WaitForConvWorker {
 		if t.LarkRequest != nil && t.LarkRequest.Doc != nil {

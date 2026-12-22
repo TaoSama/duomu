@@ -131,7 +131,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	ours := false
 	if in.Mine && (keep || sp.hasIncludeSelfWatchLocked(now)) {
 		var err error
-		ours, err = h.ours(id, in.ID, in.Text, h.footerLocked())
+		ours, err = h.oursAt(id, in.ID, in.Text, h.footerLocked(), in.At)
 		if err != nil {
 			return InboxConv{}, nil, fmt.Errorf("check sent messages: %w", err)
 		}
@@ -145,7 +145,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		selfEcho := ours
 		if !checkedOurs {
 			var err error
-			selfEcho, err = h.ours(id, in.ID, in.Text, h.footerLocked())
+			selfEcho, err = h.oursAt(id, in.ID, in.Text, h.footerLocked(), in.At)
 			if err != nil {
 				return InboxConv{}, nil, fmt.Errorf("check sent messages: %w", err)
 			}
@@ -239,8 +239,11 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	ev := buildIngressEvent(c, in, topic, ours, botAllowed, botDedicated, larkReq)
 	var selfCancel *selfReplyCancelResult
 	if manualSelfReply {
-		c.recordSelfReply(topic, in.At)
-		selfCancel, err = sp.cancelStaleWatchesForSelfReplyTx(tx, ev, now)
+		selfScopes := selfReplyScopesForIngress(tx, c, in)
+		for _, sc := range selfScopes {
+			c.recordSelfReply(sc, in.At)
+		}
+		selfCancel, err = sp.cancelStaleWatchesForSelfReplyTx(tx, ev, selfScopes, now)
 		if err != nil {
 			return InboxConv{}, nil, fmt.Errorf("cancel stale watches after self reply: %w", err)
 		}

@@ -355,14 +355,37 @@ func (sp *Super) flushWatchBatchTx(tx *sql.Tx, res *ingressEvalResult, staged ma
 		keys[i] = item.MsgKey
 	}
 	rule := b.Rule
-	if !rule.IncludeSelf && sp.selfRepliedAfterLocked(tx, b.ConvID, latest.Topic, latest.At) {
-		if err := markWatchHitsSelfRepliedTx(tx, rule.ID, keys...); err != nil {
-			return err
+	if !rule.IncludeSelf {
+		var kept []watchBatchItem
+		var staleKeys []string
+		for _, item := range items {
+			if sp.isIngressEventSelfRepliedLocked(tx, item.Event) {
+				staleKeys = append(staleKeys, item.MsgKey)
+				continue
+			}
+			kept = append(kept, item)
 		}
-		if err := finishWatchBatchTx(tx, b.ID, watchBatchStatusCancelled, "", watchBatchCancelSelfReplied, now); err != nil {
-			return err
+		if len(staleKeys) > 0 {
+			if err := markWatchHitsSelfRepliedTx(tx, rule.ID, staleKeys...); err != nil {
+				return err
+			}
+			if len(kept) == 0 {
+				if err := finishWatchBatchTx(tx, b.ID, watchBatchStatusCancelled, "", watchBatchCancelSelfReplied, now); err != nil {
+					return err
+				}
+				return clearWatchBatchItemContentTx(tx, b.ID)
+			}
+			if err := deleteWatchBatchItemsTx(tx, b.ID, staleKeys...); err != nil {
+				return err
+			}
+			items = kept
+			latestItem = items[len(items)-1]
+			latest = latestItem.Event
+			keys = make([]string, len(items))
+			for i, item := range items {
+				keys[i] = item.MsgKey
+			}
 		}
-		return clearWatchBatchItemContentTx(tx, b.ID)
 	}
 	note, err := watchQuotaExceededTx(tx, current, now)
 	if err != nil {
@@ -441,9 +464,10 @@ func (sp *Super) flushWatchBatchTriggerTx(tx *sql.Tx, staged map[string]*Thread,
 	trig.WatchBatchID = b.ID
 	for _, item := range items {
 		trig.WatchBatchMsgs = append(trig.WatchBatchMsgs, WatchBatchMsgRef{
-			MsgKey: item.Event.MsgKey, MsgID: item.Event.MsgID, Sender: item.Event.Sender,
-			SenderName: item.Event.SenderName, Thread: item.Event.Thread,
-			InboxHref: item.Event.InboxHref, At: item.Event.At,
+			MsgKey: item.Event.MsgKey, MsgID: item.Event.MsgID,
+			RootID: item.Event.RootID, Topic: item.Event.Topic,
+			Sender: item.Event.Sender, SenderName: item.Event.SenderName,
+			Thread: item.Event.Thread, InboxHref: item.Event.InboxHref, At: item.Event.At,
 		})
 	}
 	sp.stageTriggerThreadLocked(staged, trig, th)

@@ -113,6 +113,13 @@ CREATE TABLE IF NOT EXISTS ext_watch_reply_counts (
     rule_id TEXT PRIMARY KEY,
     n INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ext_self_replies (
+    conv_id TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (conv_id, scope)
+);
+CREATE INDEX IF NOT EXISTS ext_self_replies_at ON ext_self_replies(at);
 `
 
 // WatchFilter defines deterministic, zero-token matching criteria for an
@@ -1548,6 +1555,9 @@ func attachWatchOrigin(trig *Trigger, ev IngressEvent) {
 		trig.WatchOriginThread = ev.Thread
 		trig.WatchOriginChatKind = ev.ChatKind
 		trig.WatchOriginMsgID = ev.MsgID
+		trig.WatchOriginRootID = ev.RootID
+		trig.WatchOriginTopic = ev.Topic
+		trig.WatchOriginAt = ev.At
 		if strings.TrimSpace(ev.SenderName) != "" {
 			trig.WatchOriginSender = ev.SenderName
 		} else {
@@ -2721,7 +2731,7 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 		return
 	}
 	if verdict == watchActionWake && v7Rule {
-		if !cfg.isReaction() && !cur.IncludeSelf && sp.selfRepliedAfterLocked(tx, ev.ConvID, ev.Topic, ev.At) {
+		if !cfg.isReaction() && !cur.IncludeSelf && sp.isIngressEventSelfRepliedLocked(tx, ev) {
 			if err := updateWatchHitMetadataTx(tx, cur.ID, ev.MsgKey, result.LatencyMs, watchSelfRepliedReason, ev, now); err != nil {
 				log.Printf("watch %s self-replied hit metadata: %v", ruleID, err)
 				rollback()

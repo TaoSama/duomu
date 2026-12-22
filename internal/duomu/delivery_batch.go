@@ -157,15 +157,49 @@ func sameWatchDeliveryGroup(a, b *Trigger) bool {
 		sameLarkActor(a, b)
 }
 
+func isCoalescedWatchList(list []*Trigger) bool {
+	if len(list) <= 1 {
+		return false
+	}
+	for i := 1; i < len(list); i++ {
+		if !sameWatchDeliveryGroup(list[0], list[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func sortCoalescedWatchList(list []*Trigger) {
+	slices.SortStableFunc(list, func(a, b *Trigger) int {
+		atA, atB := a.watchLatestMsgAt(), b.watchLatestMsgAt()
+		if !atA.Equal(atB) {
+			return atA.Compare(atB)
+		}
+		if !a.At.Equal(b.At) {
+			return a.At.Compare(b.At)
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+}
+
 func coalesceWatchBatch(list []*Trigger, start int) []*Trigger {
 	anchor := list[start]
+	anchorPendingMedia := len(anchor.LarkMediaRefs) > 0
 	batch := make([]*Trigger, 0, min(len(list)-start, maxDeliveryBatch))
 	for i := start; i < len(list) && len(batch) < maxDeliveryBatch; i++ {
 		t := list[i]
 		if !watchCoalesceable(t, routerName) || !sameWatchDeliveryGroup(anchor, t) {
 			continue
 		}
+		// Never pull a trigger with pending media downloads into a ready batch
+		// (that would stall an already deliverable turn behind a slow fetch).
+		if i != start && !anchorPendingMedia && len(t.LarkMediaRefs) > 0 {
+			continue
+		}
 		batch = append(batch, t)
+	}
+	if len(batch) > 1 {
+		sortCoalescedWatchList(batch)
 	}
 	return batch
 }
@@ -219,52 +253,71 @@ func (sp *Super) routerDeliveryBatchLocked(list []*Trigger, retrying bool) ([]*T
 		return batch, tracked
 	}
 
-	// Find the first eligible ordinary background trigger (stopping before any
-	// legacy chat or non-external isolated boundary) and the highest-priority
-	// external trigger by effective wait age (FIFO on ties).
+	// Scan up to the first hard scheduling boundary (legacy untracked chat,
+	// non-external isolated delivery, or receipt-tracked item). Neither
+	// ordinary nor external candidates may cross that boundary.
 	now := sp.now()
+	boundary := len(list)
 	ordIdx := -1
-	ordBlocked := false
-	bestExtIdx := -1
-	var bestExtWait, bestExtEff time.Duration
-	bestExtDMApproval := false
+	bestReadyExtIdx := -1
+	var bestReadyWait, bestReadyEff time.Duration
+	bestReadyDM := false
+	bestPendingExtIdx := -1
+	var bestPendingEff time.Duration
 	for i, t := range list {
 		if t.HoldForHuman {
 			continue
 		}
+		if t.Source == "chat" || tracksDelivery(t, routerName) || (!externalDelivery(t) && isolatedDelivery(t, routerName)) {
+			boundary = i
+			break
+		}
 		if externalDelivery(t) {
 			wait, eff, dmApproval := sp.externalEffectiveAgeLocked(t, now)
-			if bestExtIdx < 0 || eff > bestExtEff {
-				bestExtIdx = i
-				bestExtWait = wait
-				bestExtEff = eff
-				bestExtDMApproval = dmApproval
+			if len(t.LarkMediaRefs) > 0 {
+				if bestPendingExtIdx < 0 || eff > bestPendingEff {
+					bestPendingExtIdx = i
+					bestPendingEff = eff
+				}
+				continue
+			}
+			if bestReadyExtIdx < 0 || eff > bestReadyEff {
+				bestReadyExtIdx = i
+				bestReadyWait = wait
+				bestReadyEff = eff
+				bestReadyDM = dmApproval
 			}
 			continue
 		}
-		if !ordBlocked && ordIdx < 0 {
-			if t.Source != "chat" && !isolatedDelivery(t, routerName) {
-				ordIdx = i
-			} else {
-				ordBlocked = true
-			}
+		if ordIdx < 0 {
+			ordIdx = i
 		}
 	}
+	eligible := list[:boundary]
 
 	pickExternal := func(idx int) ([]*Trigger, bool) {
-		t := list[idx]
+		t := eligible[idx]
 		if watchCoalesceable(t, routerName) {
-			return coalesceWatchBatch(list, idx), tracksDelivery(t, routerName)
+			return coalesceWatchBatch(eligible, idx), tracksDelivery(t, routerName)
 		}
-		return list[idx : idx+1 : idx+1], tracksDelivery(t, routerName)
+		return eligible[idx : idx+1 : idx+1], tracksDelivery(t, routerName)
 	}
 
-	if bestExtIdx < 0 {
+	// If no external candidate is immediately deliverable (only pending-media
+	// watches exist), let ready ordinary work run instead of stalling behind
+	// an attachment download.
+	if bestReadyExtIdx < 0 {
+		if ordIdx >= 0 {
+			return selectDeliveryBatch(list[ordIdx:], routerName, ordIdx > 0)
+		}
+		if bestPendingExtIdx >= 0 {
+			return pickExternal(bestPendingExtIdx)
+		}
 		return batch, tracked
 	}
 	if ordIdx < 0 {
 		if externalDelivery(first) {
-			return pickExternal(bestExtIdx)
+			return pickExternal(bestReadyExtIdx)
 		}
 		return batch, tracked
 	}
@@ -275,16 +328,16 @@ func (sp *Super) routerDeliveryBatchLocked(list []*Trigger, retrying bool) ([]*T
 		return selectDeliveryBatch(list[ordIdx:], routerName, ordIdx > 0)
 	}
 
-	ordWait := triggerWaitAge(now, list[ordIdx].At)
-	urgentExternal := (bestExtDMApproval || bestExtWait >= routerExternalAgingSLA) && bestExtEff > ordWait
+	ordWait := triggerWaitAge(now, eligible[ordIdx].At)
+	urgentExternal := (bestReadyDM || bestReadyWait >= routerExternalAgingSLA) && bestReadyEff > ordWait
 	if sp.routerConsecutiveExternal > 0 {
 		if urgentExternal {
-			return pickExternal(bestExtIdx)
+			return pickExternal(bestReadyExtIdx)
 		}
 		return selectDeliveryBatch(list[ordIdx:], routerName, ordIdx > 0)
 	}
-	if bestExtIdx < ordIdx || urgentExternal {
-		return pickExternal(bestExtIdx)
+	if bestReadyExtIdx < ordIdx || urgentExternal {
+		return pickExternal(bestReadyExtIdx)
 	}
 	return selectDeliveryBatch(list[ordIdx:], routerName, ordIdx > 0)
 }

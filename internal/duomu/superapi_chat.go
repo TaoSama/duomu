@@ -481,24 +481,38 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if t != nil && t.WatchRuleID != "" && t.WatchMsgKey != "" {
-				if watchMsgKey != "" && !t.watchBatchHasMsgKey(watchMsgKey) {
-					batchError = "msg-key 不属于该批次事件"
+				selectedTrig := t
+				if watchMsgKey != "" && !t.watchBatchHasMsgKey(watchMsgKey) && t.WatchMsgKey != watchMsgKey {
+					foundInGroup := false
+					if t.WatchDeliveryGroup != "" {
+						for _, m := range s.sup.st.Triggers {
+							if m != nil && m.WatchDeliveryGroup == t.WatchDeliveryGroup && (m.watchBatchHasMsgKey(watchMsgKey) || m.WatchMsgKey == watchMsgKey) {
+								selectedTrig = m
+								foundInGroup = true
+								break
+							}
+						}
+					}
+					if !foundInGroup {
+						batchError = "msg-key 不属于该批次事件"
+					}
 				}
-				if batchError == "" && t.WatchBatchID != "" {
+				if batchError == "" && selectedTrig.WatchBatchID != "" {
 					anchorKey := watchMsgKey
 					if anchorKey == "" {
-						anchorKey = t.WatchMsgKey
+						anchorKey = selectedTrig.WatchMsgKey
 					}
-					anchor, ok := t.watchBatchMessage(anchorKey)
+					anchor, ok := selectedTrig.watchBatchMessage(anchorKey)
 					if !ok || !sameInboxTarget(anchor.InboxHref, body.Inbox) {
 						batchError = "inbox 与所选批量消息的来源不匹配"
 					}
 				}
 				if batchError == "" {
-					reminder.WatchRuleID = t.WatchRuleID
-					reminder.WatchMsgKey = t.WatchMsgKey
-					reminder.WatchNoAIFooter = t.WatchNoAIFooter
-					reminder.WatchBatchID = t.WatchBatchID
+					reminder.WatchRuleID = selectedTrig.WatchRuleID
+					reminder.WatchMsgKey = selectedTrig.WatchMsgKey
+					reminder.WatchNoAIFooter = selectedTrig.WatchNoAIFooter
+					reminder.WatchBatchID = selectedTrig.WatchBatchID
+					reminder.WatchDeliveryGroup = t.WatchDeliveryGroup
 					if watchMsgKey != "" {
 						reminder.WatchMsgKey = watchMsgKey
 					}

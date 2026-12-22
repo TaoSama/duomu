@@ -147,7 +147,11 @@ func (h *extHost) sendInboxReplyWithWatch(c InboxConv, text string, aiFooter boo
 	if err != nil {
 		return nil, err
 	}
-	o := &OutboxItem{Ref: ref, Conv: c.ID, Kind: extproto.KindAnswer, State: outPending, At: time.Now(), ReplyTo: replyTo, ReplyMode: replyMode, Personal: personal}
+	now := time.Now()
+	if h.sp != nil {
+		now = h.sp.now()
+	}
+	o := &OutboxItem{Ref: ref, Conv: c.ID, Kind: extproto.KindAnswer, State: outPending, At: now, ReplyTo: replyTo, ReplyMode: replyMode, Personal: personal}
 	if watchRuleID != "" && watchMsgKey != "" && strings.HasPrefix(watchMsgKey, c.ID+":") {
 		o.WatchRuleID = watchRuleID
 		o.WatchMsgKey = watchMsgKey
@@ -213,6 +217,9 @@ func (h *extHost) sendInboxReplyWithWatch(c InboxConv, text string, aiFooter boo
 	}
 	o.Text, o.Footer = full, footer
 	human := !aiFooter && (!c.sendsAsBot() || personal != nil)
+	if human && watchRuleID == "" {
+		o.ManualHuman = true
+	}
 	display := full
 	if len(files) > 0 {
 		sum := inboxFilesSummary(files)
@@ -243,9 +250,6 @@ func (h *extHost) sendInboxReplyWithWatch(c InboxConv, text string, aiFooter boo
 	h.trySend(r, o)
 	if cur, err := h.store.readOut(o.Ref); err == nil && cur != nil {
 		o = cur
-	}
-	if human && watchRuleID == "" && o.State != extproto.DeliveryFailed && o.State != extproto.DeliveryExpired {
-		h.sp.cancelStaleWatchesForInboxSend(c, h.sp.now())
 	}
 	return o, nil
 }

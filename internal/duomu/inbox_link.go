@@ -26,6 +26,9 @@ type inboxReminder struct {
 	// WatchBatchID marks a draft that answers a merged batch; a batch takes
 	// one reply in total, draft or direct send.
 	WatchBatchID string `json:"watch_batch_id,omitempty"`
+	// WatchDeliveryGroup links a draft to a coalesced Router watch turn so all
+	// member triggers share one reply boundary.
+	WatchDeliveryGroup string `json:"watch_delivery_group,omitempty"`
 }
 
 func sameInboxTarget(left, right string) bool {
