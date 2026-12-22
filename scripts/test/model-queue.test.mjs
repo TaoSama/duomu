@@ -330,13 +330,19 @@ test("a model switch adapts to medium instead of a low catalog default", async (
   assert.match(options, /value="medium"/);
 });
 
-test("existing session with unobserved effort does not display new launch medium policy", async () => {
+test("existing session with unobserved effort does not display new launch medium policy or mutated machine config", async () => {
   const pane = { pane_id: "w1:p3", name: "codex-old", kind: "codex", status: "idle", is_agent: true, machine: "", run: ["gpt-6.1-sol", ""] };
   const { shared, els } = bootPaneChips(pane);
+  let machineDefault = "";
   shared.modelsFor = async () => ({
-    kind: "codex", default: "gpt-6.1-sol", default_effort: "",
+    kind: "codex", default: "gpt-6.1-sol", default_effort: machineDefault,
     models: [{ id: "gpt-6.1-sol", efforts: ["low", "medium", "high"], default_effort: "low" }],
   });
   await shared.renderSessionChips(pane);
+  assert.equal(els.get("#p-effort").value, "");
+
+  // Changing machine config default_effort to high must not relabel the historical pane.
+  machineDefault = "high";
+  await shared.renderSessionChips(pane, true);
   assert.equal(els.get("#p-effort").value, "");
 });

@@ -43,7 +43,8 @@ func isResumeLaunch(kind string, args []string) bool {
 			}
 		}
 	case "codex":
-		return args[0] == "resume" || args[0] == "fork"
+		sub := codexSubcommand(args)
+		return sub == "resume" || sub == "fork"
 	case "agy":
 		for _, a := range args {
 			if a == "--conversation" || strings.HasPrefix(a, "--conversation=") {
@@ -52,6 +53,30 @@ func isResumeLaunch(kind string, args []string) bool {
 		}
 	}
 	return false
+}
+
+// codexSubcommand returns the first positional subcommand in Codex CLI args,
+// skipping top-level flags and their values. Anything after "--" is a prompt.
+func codexSubcommand(args []string) string {
+	for i := 0; i < len(args); i++ {
+		w := args[i]
+		if w == "--" {
+			return ""
+		}
+		if !strings.HasPrefix(w, "-") {
+			return w
+		}
+		if strings.Contains(w, "=") {
+			continue
+		}
+		switch w {
+		case "-c", "--config", "--enable", "--disable", "--remote", "--remote-auth-token-env",
+			"-i", "--image", "-m", "--model", "--local-provider", "-p", "--profile",
+			"-s", "--sandbox", "-C", "--cd", "--add-dir", "-a", "--ask-for-approval":
+			i++
+		}
+	}
+	return ""
 }
 
 var kinds = map[string]string{

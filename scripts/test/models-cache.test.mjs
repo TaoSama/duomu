@@ -94,7 +94,7 @@ test("session model retry updates both picker buttons when their lock states sta
     SWITCH_OK: new Set(["idle"]),
   });
   const model = nodes["#p-model"], effort = nodes["#p-effort"];
-  await render({ pane_id: "pane", kind: "codex", is_agent: true });
+  await render({ pane_id: "pane", kind: "codex", is_agent: true, run: ["", "high"] });
   assert.equal(model.button.value, "old-model");
   assert.equal(effort.button.hidden, true);
   const titles = [model.title, effort.title];

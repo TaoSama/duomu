@@ -444,6 +444,12 @@ func (s *Server) superStateSnapshotCtx(ctx context.Context, startup, allWorkers 
 		if sp.routerFallbackBlocksLaunchLocked() || sp.routerFallback.CascadeProbe {
 			v.Router.Pending = false
 		}
+		if v.Router.PaneID != "" && s.herdr != nil {
+			if actual, ok := s.herdr.Run(v.Router.PaneID); ok {
+				v.Router.Model = cmp.Or(actual[0], v.Router.Model)
+				v.Router.Effort = cmp.Or(actual[1], v.Router.Effort)
+			}
+		}
 		// What its latest reply used, when it says: an alias or the agent's
 		// own default may pick what the settings leave open.
 		if u.Model != "" {

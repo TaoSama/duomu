@@ -27,16 +27,18 @@ type ModelOpt struct {
 	Note          string   `json:"note,omitempty"`
 	DefaultEffort string   `json:"default_effort,omitempty"`
 	Efforts       []string `json:"efforts"` // nil: the kind's efforts; empty: none
+	synthetic     bool
 }
 
 type ModelInfo struct {
-	Kind          string     `json:"kind"`
-	Models        []ModelOpt `json:"models"`
-	Efforts       []string   `json:"efforts"`
-	Default       string     `json:"default,omitempty"` // what the agent uses when nothing is chosen
-	DefaultEffort string     `json:"default_effort,omitempty"`
-	Stale         bool       `json:"stale,omitempty"`
-	Cached        bool       `json:"cached,omitempty"` // serving a prior successful catalog after a failed probe
+	Kind           string     `json:"kind"`
+	Models         []ModelOpt `json:"models"`
+	Efforts        []string   `json:"efforts"`
+	Default        string     `json:"default,omitempty"` // what the agent uses when nothing is chosen
+	DefaultEffort  string     `json:"default_effort,omitempty"`
+	Stale          bool       `json:"stale,omitempty"`
+	Cached         bool       `json:"cached,omitempty"` // serving a prior successful catalog after a failed probe
+	catalogDefault string
 }
 
 var allEfforts = []string{"low", "medium", "high", "xhigh", "max"}
@@ -268,7 +270,10 @@ func (c claudeSettings) env(k string) string {
 }
 
 func (s *Server) claudeModels(info *ModelInfo) {
-	cfg := s.readClaudeSettings()
+	claudeModelsFrom(s.readClaudeSettings(), info)
+}
+
+func claudeModelsFrom(cfg claudeSettings, info *ModelInfo) {
 	info.Default, info.DefaultEffort = cfg.Model, cfg.Effort
 	seen := map[string]bool{}
 	add := func(o ModelOpt) {
@@ -339,17 +344,19 @@ func (s *Server) codexModels(ctx context.Context, info *ModelInfo) bool {
 	}
 	if len(info.Models) == 0 {
 		info.Models = disk
+		info.catalogDefault = diskDefault
 		if info.Default == "" {
 			info.Default = diskDefault
 		}
 		discovered := finishCodexModels(info)
 		return discovered && !codexCatalogHasMissingEfforts(disk)
 	}
+	info.catalogDefault = probedDefault
 	if info.Default == "" {
 		info.Default = cmp.Or(probedDefault, diskDefault)
 	}
 	for i, m := range info.Models {
-		if m.DefaultEffort == "" {
+		if m.DefaultEffort == "" && len(m.Efforts) > 0 {
 			info.Models[i].DefaultEffort = findModel(disk, m.ID).DefaultEffort
 		}
 	}
@@ -359,7 +366,7 @@ func (s *Server) codexModels(ctx context.Context, info *ModelInfo) bool {
 func finishCodexModels(info *ModelInfo) bool {
 	discovered := len(info.Models) > 0
 	if info.Default != "" && findModel(info.Models, info.Default).ID == "" {
-		info.Models = append([]ModelOpt{{ID: info.Default, Note: "当前默认"}}, info.Models...)
+		info.Models = append([]ModelOpt{{ID: info.Default, Note: "当前默认", synthetic: true}}, info.Models...)
 	}
 	codexEfforts(info)
 	return discovered
@@ -450,9 +457,12 @@ func parseCodexModelListWithDefault(raw []byte) ([]ModelOpt, string) {
 			defaultModel = id
 		}
 		o := ModelOpt{ID: id, Label: d.Display, Note: d.Desc, DefaultEffort: d.DefaultEffort}
-		for _, e := range d.Efforts {
-			if e.Effort != "" {
-				o.Efforts = append(o.Efforts, e.Effort)
+		if d.Efforts != nil {
+			o.Efforts = make([]string, 0, len(d.Efforts))
+			for _, e := range d.Efforts {
+				if e.Effort != "" {
+					o.Efforts = append(o.Efforts, e.Effort)
+				}
 			}
 		}
 		list = append(list, o)

@@ -502,4 +502,159 @@ func TestRouterRemembersResolvedModelEffort(t *testing.T) {
 	if got := sp.routerRunLocked(); got == nil || *got != [2]string{"gpt-6.2-sol", "persistent"} {
 		t.Fatalf("configured router launch identity = %v; want the requested model and effort", got)
 	}
+	view := sp.s.superState(t.Context()).Router
+	if !view.Alive || view.Effort != "medium" || view.LaunchEffort != "persistent" {
+		t.Fatalf("router view = %+v; want alive with actual effort medium and launch effort persistent", view)
+	}
+}
+
+func TestRunAsideCodexCatalogDefaultAndIgnoreUserConfig(t *testing.T) {
+	t.Run("catalog default model without config model emits medium", func(t *testing.T) {
+		s, _ := newHandoverTestEnv(t)
+		root := filepath.Join(s.home, ".codex")
+		t.Setenv("CODEX_HOME", root)
+		writeFiles(t, root, map[string]string{
+			"config.toml":       "",
+			"models_cache.json": `{"default_model":"gpt-6.2-sol","models":[{"slug":"gpt-6.2-sol","is_default":true,"default_reasoning_level":"low","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"}]}]}`,
+		})
+		argLog := filepath.Join(t.TempDir(), "args")
+		fakeAgentBin(t, "codex", `[ "$1" = app-server ] && exit 1; for a in "$@"; do printf '%s\n' "$a"; done > `+argLog+`; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done; cat >/dev/null; echo ok > "$out"`)
+		reply, err := s.runAside(t.Context(), asideRun{Kind: "codex", Prompt: "ping"})
+		if err != nil || strings.TrimSpace(reply) != "ok" {
+			t.Fatalf("reply = %q err=%v", reply, err)
+		}
+		data, err := os.ReadFile(argLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), `model_reasoning_effort="medium"`) {
+			t.Fatalf("aside codex args missing medium effort for catalog default:\n%s", data)
+		}
+	})
+
+	t.Run("ignore-user-config does not assume compatible config effort is inherited", func(t *testing.T) {
+		s, _ := newHandoverTestEnv(t)
+		writeCodexEffortFixture(t, s.home, "high")
+		writeFiles(t, s.codexHome(), map[string]string{
+			"config.toml":       "model = \"gpt-6.2-sol\"\nmodel_reasoning_effort = \"high\"\n",
+			"models_cache.json": `{"models":[{"slug":"gpt-6.2-sol","default_reasoning_level":"low","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"}]}]}`,
+		})
+		argLog := filepath.Join(t.TempDir(), "args")
+		fakeAgentBin(t, "codex", `[ "$1" = app-server ] && exit 1; for a in "$@"; do printf '%s\n' "$a"; done > `+argLog+`; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done; cat >/dev/null; echo ok > "$out"`)
+		reply, err := s.runAside(t.Context(), asideRun{Kind: "codex", Prompt: "ping"})
+		if err != nil || strings.TrimSpace(reply) != "ok" {
+			t.Fatalf("reply = %q err=%v", reply, err)
+		}
+		data, err := os.ReadFile(argLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), `model_reasoning_effort="medium"`) {
+			t.Fatalf("aside --ignore-user-config omitted explicit effort:\n%s", data)
+		}
+	})
+}
+
+func TestAliasOwnConfigPreservesClaudeAndAgyLowEffort(t *testing.T) {
+	t.Run("Claude alias CLAUDE_CONFIG_DIR low effort is not overridden by machine capabilities", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+		writeFiles(t, home, map[string]string{
+			".claude/settings.json":   `{"env":{"CLAUDE_CODE_MODEL_CAPABILITIES":"fixture=effort"}}`,
+			"alternate/settings.json": `{"model":"fixture","effortLevel":"low"}`,
+		})
+		alias, ok := parseLauncher("ccalt", "CLAUDE_CONFIG_DIR=~/alternate claude")
+		if !ok {
+			t.Fatal("invalid claude alias")
+		}
+		alias.Runs = aliasRuns(home, &alias)
+		got, run, err := (&Server{home: home}).resolveLaunchEffort(t.Context(), "", "claude", &alias, nil, false)
+		if err != nil || len(got) != 0 || run != [2]string{"fixture", ""} {
+			t.Fatalf("claude alias with own CLAUDE_CONFIG_DIR = %q run=%v err=%v; want inherited low (no --effort medium)", got, run, err)
+		}
+	})
+
+	t.Run("AGY alias --settings low variant is not overridden with medium", func(t *testing.T) {
+		home := agyHome(t)
+		agyListCache.Lock()
+		prev := agyListCache.list
+		agyListCache.list = append(slices.Clone(prev),
+			ModelOpt{ID: "gemini-fixture-low", Label: "Gemini Fixture (Low)"},
+			ModelOpt{ID: "gemini-fixture-medium", Label: "Gemini Fixture (Medium)"},
+			ModelOpt{ID: "gemini-fixture-high", Label: "Gemini Fixture (High)"},
+		)
+		agyListCache.Unlock()
+		t.Cleanup(func() {
+			agyListCache.Lock()
+			agyListCache.list = prev
+			agyListCache.Unlock()
+		})
+		s := &Server{home: home}
+		_, err := s.models.get(t.Context(), "agy", false, func(_ context.Context) (*ModelInfo, bool) {
+			info := &ModelInfo{Kind: "agy"}
+			s.fillAgyModels(info, agyKnownVariants())
+			return info, true
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		alias, ok := parseLauncher("aglow", `agy --settings '{"model":"Gemini Fixture (Low)"}'`)
+		if !ok {
+			t.Fatal("invalid agy alias")
+		}
+		alias.Runs = aliasRuns(home, &alias)
+		got, run, err := s.resolveLaunchEffort(t.Context(), "", "agy", &alias, nil, false)
+		if err != nil || len(got) != 0 || run != [2]string{"gemini-fixture", "low"} {
+			t.Fatalf("agy alias with --settings low variant = %q run=%v err=%v; want unchanged args and low run", got, run, err)
+		}
+	})
+}
+
+func TestCodexResumeWithLeadingOptionsPreservesOriginalEffort(t *testing.T) {
+	s := &Server{home: t.TempDir()}
+	writeCodexEffortFixture(t, s.home, "")
+	writeFiles(t, s.codexHome(), map[string]string{
+		"config.toml":       "model = \"gpt-6.2-sol\"\n",
+		"models_cache.json": `{"models":[{"slug":"gpt-6.2-sol","default_reasoning_level":"low","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"}]}]}`,
+	})
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		strict   bool
+		wantArgs []string
+		wantRun  [2]string
+	}{
+		{
+			name:     "model flag before resume preserves effort",
+			args:     []string{"-m", "gpt-6.2-sol", "resume", "saved-session"},
+			wantArgs: []string{"-m", "gpt-6.2-sol", "resume", "saved-session"},
+			wantRun:  [2]string{"gpt-6.2-sol", ""},
+		},
+		{
+			name:     "boolean flag before fork preserves effort",
+			args:     []string{"--no-alt-screen", "fork", "saved-session"},
+			wantArgs: []string{"--no-alt-screen", "fork", "saved-session"},
+			wantRun:  [2]string{"", ""},
+		},
+		{
+			name:     "model flag before resume with explicit effort keeps explicit",
+			args:     []string{"-m", "gpt-6.2-sol", "resume", "saved-session", "-c", `model_reasoning_effort="high"`},
+			strict:   true,
+			wantArgs: []string{"-m", "gpt-6.2-sol", "resume", "saved-session", "-c", `model_reasoning_effort="high"`},
+			wantRun:  [2]string{"gpt-6.2-sol", "high"},
+		},
+		{
+			name:     "ordinary new launch with model flag still defaults to medium",
+			args:     []string{"-m", "gpt-6.2-sol", "hello"},
+			wantArgs: []string{"-m", "gpt-6.2-sol", "hello", "-c", `model_reasoning_effort="medium"`},
+			wantRun:  [2]string{"gpt-6.2-sol", "medium"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, run, err := s.resolveLaunchEffort(t.Context(), "", "codex", nil, tc.args, tc.strict)
+			if err != nil || !slices.Equal(got, tc.wantArgs) || run != tc.wantRun {
+				t.Fatalf("args=%q run=%v err=%v; want args=%q run=%v", got, run, err, tc.wantArgs, tc.wantRun)
+			}
+		})
+	}
 }

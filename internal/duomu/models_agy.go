@@ -23,7 +23,7 @@ var (
 	agyModelRe   = regexp.MustCompile(`^([[:alnum:]][[:alnum:]._-]*)(?:[ ]*\t[ \t]*| {2,})(\S.*)$`)
 	agyModelANSI = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
 	agyLevelRe   = regexp.MustCompile(`^(.+)-(` + strings.Join(effortOrder, "|") + `)$`)
-	agyNameRe    = regexp.MustCompile(`^(.+) \((?i:` + strings.Join(effortOrder, "|") + `)\)$`)
+	agyNameRe    = regexp.MustCompile(`^(.+) \((?i:(` + strings.Join(effortOrder, "|") + `))\)$`)
 )
 
 // agySplit: the model and level an Antigravity model id names ("" when it
@@ -31,6 +31,18 @@ var (
 func agySplit(id string) (model, effort string) {
 	if m := agyLevelRe.FindStringSubmatch(id); m != nil {
 		return m[1], m[2]
+	}
+	return id, ""
+}
+
+// agySplitOrName extracts the level from either an Antigravity variant id
+// ("gemini-fixture-low") or display name ("Gemini Fixture (Low)").
+func agySplitOrName(id string) (model, effort string) {
+	if model, effort = agySplit(id); effort != "" {
+		return model, effort
+	}
+	if m := agyNameRe.FindStringSubmatch(id); m != nil {
+		return m[1], strings.ToLower(m[2])
 	}
 	return id, ""
 }

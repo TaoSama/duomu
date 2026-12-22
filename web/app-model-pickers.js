@@ -139,20 +139,34 @@ duomuApp.register(function* (shared) {
     }
     return "";
   }
+  function aliasHasFlag(a, ...names) {
+    const args = a?.args || [];
+    for (const w of args) {
+      if (names.includes(w)) return true;
+      for (const n of names) if (w.startsWith(n + "=")) return true;
+    }
+    return false;
+  }
   function aliasUsesOtherCodexConfig(a) {
     if (!a || (a.kind && a.kind !== "codex")) return false;
     return !!aliasCodexProfile(a) || (a.env || []).includes("CODEX_HOME");
   }
-  function observedEffortOf(info, m) {
-    const global = info.kind === "agy" && m?.id !== info.default ? "" : info.default_effort || "";
-    const effs = m?.efforts;
-    if (!effs) return global || (info.kind === "claude" ? m?.default_effort || "" : "");
-    if (!effs.length) return "";
-    const candidates = info.kind === "claude" ? [m?.default_effort, global] : [global];
-    return candidates.find((e) => e && effs.includes(e)) || "";
+  function aliasUsesOtherConfig(a) {
+    if (!a) return false;
+    if (aliasUsesOtherCodexConfig(a)) return true;
+    if (a.kind === "claude") {
+      return (a.env || []).includes("CLAUDE_CONFIG_DIR") || (a.env || []).includes("CLAUDE_CODE_EFFORT_LEVEL") || aliasHasFlag(a, "--settings");
+    }
+    if (a.kind === "agy" || a.kind === "antigravity") {
+      return aliasHasFlag(a, "--settings");
+    }
+    return false;
+  }
+  function observedEffortOf(recorded) {
+    return typeof recorded === "string" ? recorded : "";
   }
   function defaultEffortOf(info, m, preferred = "", alias = null) {
-    if (!preferred && aliasUsesOtherCodexConfig(alias)) return "";
+    if (!preferred && aliasUsesOtherConfig(alias)) return "";
     const global = info.kind === "agy" && m?.id !== info.default ? "" : info.default_effort || "";
     const effs = m?.efforts;
     if (!effs) return preferred || global || (info.kind === "claude" ? m?.default_effort || "" : "");

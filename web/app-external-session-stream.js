@@ -65,7 +65,7 @@ duomuApp.register(function* (shared) {
     if (seq !== extChipSeq) return;
     const model = e.model || info.default || "";
     const option = (0, shared.modelOption)(info, model);
-    const curEffort = e.effort || (0, shared.observedEffortOf)(info, option);
+    const curEffort = (0, shared.observedEffortOf)(e.effort);
     const effs = (0, shared.effortsOf)(info, option);
     mSel.hidden = !model;
     if (model) {
