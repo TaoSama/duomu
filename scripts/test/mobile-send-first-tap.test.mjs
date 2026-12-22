@@ -8,9 +8,14 @@ const source = readFileSync(new URL("../../web/app-mobile-send-tap.js", import.m
 function createHarness() {
   let now = 1000;
   const docListeners = new Map();
+  const winListeners = new Map();
   let kbOpen = false;
   let activeElement = null;
   let vvOffsetTop = 0;
+  let visibilityState = "visible";
+  let nextTimerId = 1;
+  const timers = new Map();
+  const microtasks = [];
 
   function makeEvent(type, props = {}) {
     return {
@@ -19,6 +24,7 @@ function createHarness() {
       immediateStopped: false,
       cancelable: true,
       isPrimary: true,
+      button: 0,
       detail: 1,
       clientX: 0,
       clientY: 0,
@@ -43,7 +49,12 @@ function createHarness() {
       parentElement: opts.parent || null,
       form: opts.form || null,
       children: opts.children || [],
+      rect: opts.rect || null,
       hasAttribute: (k) => attrs.has(k),
+      getBoundingClientRect() {
+        if (node.rect) return node.rect;
+        return { left: 320, right: 380, top: 430 + vvOffsetTop, bottom: 490 + vvOffsetTop, width: 60, height: 60 };
+      },
       contains(target) {
         for (let cur = target; cur; cur = cur.parentElement) {
           if (cur === node) return true;
@@ -82,6 +93,12 @@ function createHarness() {
           entry.fn(event);
         }
       },
+      dispatchEvent(event) {
+        event.target = event.target || node;
+        node.dispatch(event.type, event);
+        dispatchDoc(event.type, event);
+        return !event.defaultPrevented;
+      },
       _matchesSet: matchesSet,
     };
     return node;
@@ -95,6 +112,50 @@ function createHarness() {
     return event;
   }
 
+  function dispatchWin(type, event) {
+    event.target = event.target || windowObj;
+    for (const fn of [...(winListeners.get(type) || [])]) {
+      fn(event);
+      if (event.immediateStopped) break;
+    }
+    return event;
+  }
+
+  function flushMicrotasks() {
+    while (microtasks.length) {
+      const fn = microtasks.shift();
+      fn();
+    }
+  }
+
+  function runTimersUpTo(targetNow) {
+    while (true) {
+      let nextId = null;
+      let nextEntry = null;
+      for (const [id, entry] of timers.entries()) {
+        if (entry.at <= targetNow && (!nextEntry || entry.at < nextEntry.at)) {
+          nextId = id;
+          nextEntry = entry;
+        }
+      }
+      if (!nextEntry) break;
+      timers.delete(nextId);
+      now = Math.max(now, nextEntry.at);
+      nextEntry.fn();
+      flushMicrotasks();
+    }
+    now = Math.max(now, targetNow);
+  }
+
+  const windowObj = {
+    get visualViewport() { return { offsetLeft: 0, offsetTop: vvOffsetTop }; },
+    addEventListener(type, fn) {
+      const list = winListeners.get(type) || [];
+      list.push(fn);
+      winListeners.set(type, list);
+    },
+  };
+
   let exports = {};
   const context = {
     Event: class FakeEvent {
@@ -105,14 +166,20 @@ function createHarness() {
       }
     },
     WeakSet,
+    Set,
     Math,
     performance: { now: () => now },
-    setTimeout: (fn) => { fn(); return 1; },
-    window: {
-      get visualViewport() { return { offsetLeft: 0, offsetTop: vvOffsetTop }; },
+    queueMicrotask: (fn) => { microtasks.push(fn); },
+    setTimeout: (fn, ms = 0) => {
+      const id = nextTimerId++;
+      timers.set(id, { fn, at: now + Math.max(0, ms) });
+      return id;
     },
+    clearTimeout: (id) => { timers.delete(id); },
+    window: windowObj,
     document: {
       get activeElement() { return activeElement; },
+      get visibilityState() { return visibilityState; },
       documentElement: { classList: { contains: (cls) => cls === "kb-open" && kbOpen } },
       addEventListener(type, fn) {
         const list = docListeners.get(type) || [];
@@ -135,11 +202,14 @@ function createHarness() {
     makeNode,
     makeEvent,
     dispatchDoc,
+    dispatchWin,
+    flushMicrotasks,
     setActive(el) { activeElement = el; },
     getActive() { return activeElement; },
     setKbOpen(v) { kbOpen = v; },
     setVVOffsetTop(v) { vvOffsetTop = v; },
-    advance(ms) { now += ms; },
+    setVisibility(v) { visibilityState = v; },
+    advance(ms) { runTimersUpTo(now + ms); },
   };
 }
 
@@ -257,4 +327,178 @@ test("desktop mouse pointerdown is ignored and disabled button never sends", () 
   h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 2, target: btn, clientX: 350, clientY: 460 }));
   h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 2, target: btn, clientX: 350, clientY: 460 }));
   assert.equal(submits, 0, "disabled button must not send");
+});
+
+test("P1-1: second finger, pen secondary button, release outside button, and long press cancel send and suppress native follow-up click", () => {
+  const h = createHarness();
+  let submits = 0;
+  const input = h.makeNode("textarea", { value: "draft" });
+  const form = h.makeNode("form", {
+    id: "super-composer",
+    queryMap: { ".composer-editor textarea": input },
+  });
+  form.requestSubmit = () => { submits++; };
+  const btn = h.makeNode("button", {
+    type: "submit",
+    form,
+    parent: form,
+    rect: { left: 320, right: 380, top: 430, bottom: 490, width: 60, height: 60 },
+    matches: ["form.composer button.send"],
+  });
+  input.parentElement = form;
+  h.setActive(input);
+
+  // 1. Second finger cancels active tap.
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 1, isPrimary: true, button: 0, target: btn, clientX: 350, clientY: 460 }));
+  assert.equal(h.exports.mobileSendTapActive(), true);
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 2, isPrimary: false, button: 0, target: h.makeNode("div"), clientX: 50, clientY: 100 }));
+  assert.equal(h.exports.mobileSendTapActive(), false);
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 1, isPrimary: true, target: btn, clientX: 350, clientY: 460 }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 2, isPrimary: false, target: h.makeNode("div"), clientX: 50, clientY: 100 }));
+  assert.equal(submits, 0, "second finger must cancel send");
+
+  // 2. Pen secondary button (button: 2) must not send.
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "pen", pointerId: 3, isPrimary: true, button: 2, target: btn, clientX: 350, clientY: 460 }));
+  assert.equal(h.exports.mobileSendTapActive(), false);
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "pen", pointerId: 3, isPrimary: true, button: 2, target: btn, clientX: 350, clientY: 460 }));
+  assert.equal(submits, 0, "pen secondary button must not send");
+
+  // 3. Short drag releasing 4px outside button (8px total move, < 14px slop) cancels and suppresses native click.
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 4, isPrimary: true, button: 0, target: btn, clientX: 324, clientY: 460 }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 4, isPrimary: true, target: btn, clientX: 316, clientY: 460 }));
+  assert.equal(submits, 0, "release outside button rect must not send");
+  const dragClick = h.dispatchDoc("click", h.makeEvent("click", { pointerType: "touch", pointerId: 4, detail: 1, target: btn, clientX: 316, clientY: 460 }));
+  assert.equal(dragClick.defaultPrevented, true, "native click after cancelled drag-off must be suppressed");
+
+  // 4. Long press (>= 500ms) cancels and suppresses native click.
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 5, isPrimary: true, button: 0, target: btn, clientX: 350, clientY: 460 }));
+  h.advance(600);
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 5, isPrimary: true, target: btn, clientX: 350, clientY: 460 }));
+  assert.equal(submits, 0, "long press must not send");
+  const holdClick = h.dispatchDoc("click", h.makeEvent("click", { pointerType: "touch", pointerId: 5, detail: 1, target: btn, clientX: 350, clientY: 460 }));
+  assert.equal(holdClick.defaultPrevented, true, "native click after cancelled long press must be suppressed");
+});
+
+test("P1-2: delayed IME compositionend waits for final text; unconfirmed IME times out without sending spelling", () => {
+  const h = createHarness();
+  const sent = [];
+  const input = h.makeNode("textarea", { value: "" });
+  const form = h.makeNode("form", {
+    id: "super-composer",
+    queryMap: { ".composer-editor textarea": input },
+  });
+  form.requestSubmit = () => { sent.push(input.value); input.value = ""; };
+  const btn = h.makeNode("button", { type: "submit", form, parent: form, matches: ["form.composer button.send"] });
+  input.parentElement = form;
+
+  // 1. Delayed compositionend (45ms after blur): waits and sends final text "你好", never "nihao".
+  h.setActive(input);
+  h.dispatchDoc("compositionstart", h.makeEvent("compositionstart", { target: input }));
+  input.value = "nihao";
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 10, target: btn, clientX: 350, clientY: 460 }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 10, target: btn, clientX: 350, clientY: 460 }));
+  h.advance(20);
+  assert.deepEqual(sent, [], "must not send raw spelling before compositionend");
+  assert.equal(h.exports.mobileSendTapActive(form), true, "lock remains active while waiting for IME commit");
+
+  input.value = "你好";
+  input.dispatchEvent(h.makeEvent("input", { target: input }));
+  input.dispatchEvent(h.makeEvent("compositionend", { target: input, data: "你好" }));
+  h.flushMicrotasks();
+  assert.deepEqual(sent, ["你好"], "must send final committed text once");
+  assert.equal(h.exports.mobileSendTapActive(form), false, "lock releases after IME commit");
+
+  // 2. Unconfirmed IME (compositionend never arrives): timeout cancels without sending "pinyin".
+  h.setActive(input);
+  h.dispatchDoc("compositionstart", h.makeEvent("compositionstart", { target: input }));
+  input.value = "pinyin";
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 11, target: btn, clientX: 350, clientY: 460 }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 11, target: btn, clientX: 350, clientY: 460 }));
+  h.advance(300);
+  assert.deepEqual(sent, ["你好"], "unconfirmed IME must not send raw spelling on timeout");
+  assert.equal(input.value, "pinyin", "draft preserved for retry");
+  assert.equal(h.exports.mobileSendTapActive(form), false, "lock released after timeout");
+
+  // Stale compositionend after timeout must not send.
+  input.dispatchEvent(h.makeEvent("compositionend", { target: input, data: "拼音" }));
+  h.flushMicrotasks();
+  assert.deepEqual(sent, ["你好"], "stale compositionend after timeout must not trigger send");
+});
+
+test("P1-3: keyboard Enter click is never swallowed after touch, and unrelated pointerdown keeps old ghost-click guard alive", () => {
+  const h = createHarness();
+  let submits = 0;
+  const input = h.makeNode("textarea", { value: "first" });
+  const form = h.makeNode("form", {
+    id: "super-composer",
+    queryMap: { ".composer-editor textarea": input },
+  });
+  form.requestSubmit = () => { submits++; };
+  const btn = h.makeNode("button", { type: "submit", form, parent: form, matches: ["form.composer button.send"] });
+  input.parentElement = form;
+
+  h.setActive(input);
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 20, target: btn, clientX: 350, clientY: 460 }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", { pointerType: "touch", pointerId: 20, target: btn, clientX: 350, clientY: 460 }));
+  assert.equal(submits, 1);
+
+  // Keyboard Enter click on same button within 700ms window must NOT be swallowed.
+  h.dispatchDoc("keydown", h.makeEvent("keydown", { key: "Enter", target: btn }));
+  const kbClick = h.dispatchDoc("click", h.makeEvent("click", {
+    target: btn, detail: 0, pointerId: -1, pointerType: "", clientX: 0, clientY: 0,
+  }));
+  assert.equal(kbClick.defaultPrevented, false, "keyboard Enter click must not be prevented");
+  assert.equal(kbClick.immediateStopped, false, "keyboard Enter click must not be stopped");
+
+  // Unrelated pointerdown elsewhere must NOT wipe previous gesture's delayed ghost-click suppression.
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", {
+    pointerType: "touch", pointerId: 21, target: h.makeNode("div"), clientX: 40, clientY: 40,
+  }));
+  h.dispatchDoc("pointerup", h.makeEvent("pointerup", {
+    pointerType: "touch", pointerId: 21, target: h.makeNode("div"), clientX: 40, clientY: 40,
+  }));
+  const delayedGhost = h.dispatchDoc("click", h.makeEvent("click", {
+    target: h.makeNode("div"), detail: 0, clientX: 350, clientY: 460,
+  }));
+  assert.equal(delayedGhost.defaultPrevented, true, "delayed ghost click at old coords must still be suppressed");
+});
+
+test("P2-1: mobileSendTapActive is scoped to target container and clears on window blur, visibilitychange, or disconnect", () => {
+  const h = createHarness();
+  const input = h.makeNode("textarea", { value: "inbox" });
+  const inboxDetail = h.makeNode("div", { id: "inbox-detail" });
+  const otherPanel = h.makeNode("div", { id: "other-panel" });
+  const box = h.makeNode("div", {
+    parent: inboxDetail,
+    matches: [".conv-cbox"],
+    queryMap: { "[data-conv-input], [data-conv-draft-text], [data-gh-input], [data-doc-input], textarea": input },
+  });
+  const btn = h.makeNode("button", { type: "button", parent: box, matches: [".conv-cbox [data-conv-send-reply]"] });
+  input.parentElement = box;
+
+  h.setActive(input);
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 30, target: btn, clientX: 350, clientY: 460 }));
+  assert.equal(h.exports.mobileSendTapActive(inboxDetail), true, "active inside inboxDetail");
+  assert.equal(h.exports.mobileSendTapActive(otherPanel), false, "not active for unrelated scope");
+  assert.equal(h.exports.mobileSendTapActive(null), false, "explicit null scope must not lock");
+
+  // Window blur clears active lock even without pointerup/pointercancel.
+  h.dispatchWin("blur", h.makeEvent("blur"));
+  assert.equal(h.exports.mobileSendTapActive(inboxDetail), false, "window blur must release lock");
+
+  // Visibility hidden also releases lock.
+  h.setActive(input);
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 31, target: btn, clientX: 350, clientY: 460 }));
+  assert.equal(h.exports.mobileSendTapActive(inboxDetail), true);
+  h.setVisibility("hidden");
+  h.dispatchDoc("visibilitychange", h.makeEvent("visibilitychange"));
+  assert.equal(h.exports.mobileSendTapActive(inboxDetail), false, "visibility hidden must release lock");
+
+  // Disconnecting button/container also releases lock.
+  h.setVisibility("visible");
+  h.setActive(input);
+  h.dispatchDoc("pointerdown", h.makeEvent("pointerdown", { pointerType: "touch", pointerId: 32, target: btn, clientX: 350, clientY: 460 }));
+  assert.equal(h.exports.mobileSendTapActive(inboxDetail), true);
+  btn.isConnected = false;
+  assert.equal(h.exports.mobileSendTapActive(inboxDetail), false, "disconnected button must release lock");
 });

@@ -477,3 +477,271 @@ test("desktop mouse click, Enter, and IME Enter do not regress", { skip: !playwr
   assert.equal(await page.evaluate(() => window.__mobileSendTest.sent.length), 2);
   assert.deepEqual(errors, []);
 });
+
+test("mobile P1-1: multi-touch second finger, pen secondary button, short drag-off, and long-press never send", { skip: !playwright }, async (t) => {
+  const { page, errors } = await openMobile(t, "#/collie", { jumpOnBlur: true });
+  const input = page.locator("#super-input");
+  const sendBtn = page.locator("#super-composer .send");
+  await input.waitFor();
+
+  // 1. Two-finger gesture: finger 1 presses send, finger 2 lands elsewhere, both lift -> 0 sends.
+  await input.tap();
+  await input.fill("draft");
+  const box1 = await sendBtn.boundingBox();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x: box1.x + box1.width / 2, y: box1.y + box1.height / 2, id: 1 }],
+  });
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [
+      { x: box1.x + box1.width / 2, y: box1.y + box1.height / 2, id: 1 },
+      { x: 60, y: 200, id: 2 },
+    ],
+  });
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [{ x: 60, y: 200, id: 2 }],
+  });
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+  await page.waitForTimeout(200);
+  assert.equal(await page.evaluate(() => window.__mobileSendTest.sent.length), 0, "multi-touch must cancel send");
+  assert.equal(await input.inputValue(), "draft");
+
+  // 2. Stylus pen secondary button (button: right) must never send.
+  await input.tap();
+  const box2 = await sendBtn.boundingBox();
+  await cdp.send("Input.dispatchMouseEvent", {
+    type: "mousePressed",
+    pointerType: "pen",
+    button: "right",
+    buttons: 2,
+    x: box2.x + box2.width / 2,
+    y: box2.y + box2.height / 2,
+    clickCount: 1,
+  });
+  await cdp.send("Input.dispatchMouseEvent", {
+    type: "mouseReleased",
+    pointerType: "pen",
+    button: "right",
+    buttons: 0,
+    x: box2.x + box2.width / 2,
+    y: box2.y + box2.height / 2,
+    clickCount: 1,
+  });
+  await page.waitForTimeout(200);
+  assert.equal(await page.evaluate(() => window.__mobileSendTest.sent.length), 0, "pen secondary button must not send");
+  assert.equal(await input.inputValue(), "draft");
+
+  // 3. Short drag releasing 4px outside the left edge of the button (8px total move, < 14px slop) must not send.
+  await input.tap();
+  const box3 = await sendBtn.boundingBox();
+  await cdpTouchGesture(page, box3.x + 4, box3.y + box3.height / 2, box3.x - 4, box3.y + box3.height / 2, { steps: 2 });
+  await page.waitForTimeout(200);
+  assert.equal(await page.evaluate(() => window.__mobileSendTest.sent.length), 0, "releasing outside button must not send");
+  assert.equal(await input.inputValue(), "draft");
+
+  // 4. Long press (~650ms hold) must not send on release.
+  await input.tap();
+  const box4 = await sendBtn.boundingBox();
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x: box4.x + box4.width / 2, y: box4.y + box4.height / 2, id: 3 }],
+  });
+  await page.waitForTimeout(650);
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+  await cdp.detach();
+  await page.waitForTimeout(200);
+  assert.equal(await page.evaluate(() => window.__mobileSendTest.sent.length), 0, "long press must not send");
+  assert.equal(await input.inputValue(), "draft");
+  assert.deepEqual(errors, []);
+});
+
+test("mobile P1-2: delayed IME compositionend waits for final text; unconfirmed IME preserves draft without sending spelling", { skip: !playwright }, async (t) => {
+  const { page, errors } = await openMobile(t, "#/collie", { jumpOnBlur: true });
+  const input = page.locator("#super-input");
+  const sendBtn = page.locator("#super-composer .send");
+  await input.waitFor();
+
+  // 1. Delayed IME commit (45ms after blur): must wait and send "你好", never "nihao".
+  await input.tap();
+  await page.evaluate(() => {
+    const ta = document.querySelector("#super-input");
+    ta.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+    ta.value = "nihao";
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    ta.addEventListener("blur", () => {
+      setTimeout(() => {
+        ta.value = "你好";
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+        ta.dispatchEvent(new CompositionEvent("compositionend", { data: "你好" }));
+      }, 45);
+    }, { once: true });
+  });
+  await realTouchTap(page, sendBtn);
+  await page.waitForTimeout(350);
+  let state = await page.evaluate(() => ({
+    sent: window.__mobileSendTest.sent,
+    value: document.querySelector("#super-input")?.value || "",
+    activeId: document.activeElement?.id || "",
+  }));
+  assert.equal(state.sent.length, 1, `expected 1 send for delayed IME, got ${state.sent.length}`);
+  assert.equal(state.sent[0].body.text, "你好", "must send committed final text, not raw spelling");
+  assert.equal(state.value, "", "draft must be cleared after committed IME send");
+  assert.notEqual(state.activeId, "super-input");
+
+  // 2. Unconfirmed IME (blur never fires compositionend): must NOT send raw spelling; draft remains retryable.
+  await input.tap();
+  await page.evaluate(() => {
+    const ta = document.querySelector("#super-input");
+    ta.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+    ta.value = "pinyin";
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await realTouchTap(page, sendBtn);
+  await page.waitForTimeout(400);
+  state = await page.evaluate(() => ({
+    sent: window.__mobileSendTest.sent,
+    value: document.querySelector("#super-input")?.value || "",
+  }));
+  assert.equal(state.sent.length, 1, "unconfirmed IME must not send raw spelling");
+  assert.equal(state.value, "pinyin", "draft must be preserved for retry");
+
+  // User can immediately retry with a normal tap once composition state is cleared.
+  await input.tap();
+  await realTouchTap(page, sendBtn);
+  await page.waitForTimeout(300);
+  state = await page.evaluate(() => ({
+    sent: window.__mobileSendTest.sent,
+    value: document.querySelector("#super-input")?.value || "",
+  }));
+  assert.equal(state.sent.length, 2, "retry tap after unconfirmed IME timeout must succeed");
+  assert.equal(state.sent[1].body.text, "pinyin");
+  assert.equal(state.value, "");
+  assert.deepEqual(errors, []);
+});
+
+test("mobile P1-3: keyboard Enter after touch send is never swallowed, and unrelated pointerdown keeps old ghost-click guard alive", { skip: !playwright }, async (t) => {
+  const { page, errors } = await openMobile(t, "#/collie", { jumpOnBlur: true });
+  const input = page.locator("#super-input");
+  const sendBtn = page.locator("#super-composer .send");
+  await input.waitFor();
+
+  // 1. Touch tap sends "first", then immediately fill "second" and activate send button via keyboard Enter.
+  await input.tap();
+  await input.fill("first");
+  const tapPoint = await realTouchTap(page, sendBtn);
+  await page.waitForTimeout(80);
+  assert.equal(await page.evaluate(() => window.__mobileSendTest.sent.length), 1);
+
+  await input.fill("second");
+  await sendBtn.focus();
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(250);
+  let state = await page.evaluate(() => ({
+    sent: window.__mobileSendTest.sent,
+    value: document.querySelector("#super-input")?.value || "",
+  }));
+  assert.equal(state.sent.length, 2, `keyboard Enter after touch must not be swallowed, got ${state.sent.length}`);
+  assert.equal(state.sent[1].body.text, "second");
+  assert.equal(state.value, "");
+
+  // 2. Unrelated pointerdown elsewhere must NOT wipe old gesture's delayed ghost-click suppression.
+  await page.evaluate(() => {
+    window.__mobileSendTest.ghostClicks = 0;
+    document.querySelector("#super-thread")?.addEventListener("click", () => {
+      window.__mobileSendTest.ghostClicks++;
+    }, true);
+  });
+  await input.tap();
+  await input.fill("third");
+  const tap2 = await realTouchTap(page, sendBtn);
+  await page.waitForTimeout(40);
+  // Another unrelated pointer presses down near top-left of screen.
+  await page.evaluate(() => {
+    document.body.dispatchEvent(new PointerEvent("pointerdown", {
+      bubbles: true, cancelable: true, pointerId: 99, pointerType: "touch", isPrimary: true, button: 0, clientX: 20, clientY: 20,
+    }));
+    document.body.dispatchEvent(new PointerEvent("pointerup", {
+      bubbles: true, cancelable: true, pointerId: 99, pointerType: "touch", isPrimary: true, button: 0, clientX: 20, clientY: 20,
+    }));
+  });
+  // Delayed compatibility click from the earlier send tap lands at the old coordinates on #super-thread.
+  await page.evaluate(({ x, y }) => {
+    const target = document.elementFromPoint(x, y) || document.querySelector("#super-thread");
+    target.dispatchEvent(new MouseEvent("click", {
+      bubbles: true, cancelable: true, clientX: x, clientY: y,
+    }));
+  }, tap2);
+  await page.waitForTimeout(100);
+  assert.equal(await page.evaluate(() => window.__mobileSendTest.ghostClicks), 0, "delayed ghost click at old tap coords must remain suppressed");
+  assert.ok(tapPoint.x > 0);
+  assert.deepEqual(errors, []);
+});
+
+test("mobile P2-1: inbox delayed IME keeps dock locked across blur/rAF redraw, and window blur clears stale lock", { skip: !playwright }, async (t) => {
+  const { page, errors } = await openMobile(t, "#/auto", { jumpOnBlur: true });
+  const convRow = page.locator('[data-conv="larkx:oc_2"]').first();
+  await convRow.waitFor();
+  await convRow.tap();
+  const input = page.locator("#inbox-detail [data-conv-input]");
+  const sendBtn = page.locator("#inbox-detail [data-conv-send-reply]").first();
+  await input.waitFor();
+
+  // 1. Window blur mid-tap (lost pointerup) must clear activePointers and activeTap so inbox is never stuck.
+  await input.tap();
+  await input.fill("丢指针恢复");
+  await page.evaluate(() => {
+    const btn = document.querySelector("#inbox-detail [data-conv-send-reply]");
+    const r = btn.getBoundingClientRect();
+    btn.dispatchEvent(new PointerEvent("pointerdown", {
+      bubbles: true, cancelable: true, pointerId: 77, pointerType: "touch", isPrimary: true, button: 0,
+      clientX: r.left + r.width / 2, clientY: r.top + r.height / 2,
+    }));
+    window.dispatchEvent(new Event("blur"));
+  });
+  await realTouchTap(page, sendBtn);
+  await page.waitForTimeout(300);
+  let state = await page.evaluate(() => ({
+    sent: window.__mobileSendTest.sent,
+  }));
+  assert.equal(state.sent.length, 1, "inbox send must recover cleanly after window blur");
+  assert.equal(state.sent[0].body.text, "丢指针恢复");
+
+  // Dismiss any bottom toast before tapping the send button again.
+  await page.evaluate(() => document.querySelectorAll(".toast").forEach((el) => el.remove()));
+
+  // 2. Delayed IME in inbox: focusout triggers rAF drawAuto(..., true) before compositionend lands at 45ms.
+  // Lock must keep #inbox-detail intact so the reply still sends once with final text.
+  await input.tap();
+  await page.evaluate(() => {
+    const ta = document.querySelector("#inbox-detail [data-conv-input]");
+    ta.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+    ta.value = "shouxin";
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    ta.addEventListener("blur", () => {
+      setTimeout(() => {
+        ta.value = "收件箱延迟落词";
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+        ta.dispatchEvent(new CompositionEvent("compositionend", { data: "收件箱延迟落词" }));
+      }, 45);
+    }, { once: true });
+  });
+  await realTouchTap(page, sendBtn);
+  await page.waitForTimeout(350);
+  state = await page.evaluate(() => ({
+    sent: window.__mobileSendTest.sent,
+    activeTag: document.activeElement?.tagName || "",
+  }));
+  assert.equal(state.sent.length, 2, `expected 2 total inbox replies including delayed IME, got ${state.sent.length}`);
+  assert.equal(state.sent[1].path, "/api/inbox/reply");
+  assert.equal(state.sent[1].body.text, "收件箱延迟落词");
+  assert.deepEqual(errors, []);
+});
