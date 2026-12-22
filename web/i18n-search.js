@@ -17,6 +17,7 @@
     "search.quote": ["引用", "Quote"],
     "search.stale": ["会话记录已更新", "Session log updated"],
     "search.locateFailed": ["未能在会话中定位命中", "Could not locate the match in the session"],
+    "search.matchedOneSession": ["1 个会话", "1 session"],
     "search.matchedSessions": ["{n} 个会话", "{n} sessions"],
     "tsearch.openTitle": ["全文搜索会话内容", "Search session full text"],
     "tsearch.openShortcut": ["全文搜索会话内容 ({key})", "Search session full text ({key})"],

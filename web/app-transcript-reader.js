@@ -22,15 +22,15 @@ duomuApp.register(function* (shared) {
   readerEl.innerHTML = `
       <div class="tr-inner">
         <header class="tr-head">
-          <button type="button" class="icon-btn fv-back" id="tr-back" aria-label="${esc(tx("tsearch.readerBack", "返回结果"))}" title="${esc(tx("tsearch.readerBack", "返回结果"))}">${ico("chevron-left")}</button>
+          <button type="button" class="icon-btn fv-back" id="tr-back" data-i18n-aria="tsearch.readerBack" data-i18n-title="tsearch.readerBack" aria-label="${esc(tx("tsearch.readerBack", "返回结果"))}" title="${esc(tx("tsearch.readerBack", "返回结果"))}">${ico("chevron-left")}</button>
           <div class="tr-head-title">
             <div class="tr-head-name"><h3 id="tr-title" tabindex="-1"></h3><span class="fv-lang" id="tr-engine" hidden></span></div>
             <div class="tr-head-meta mono" id="tr-meta"></div>
           </div>
           <div class="tr-step" id="tr-step" hidden>
-            <button type="button" class="icon-btn fv-act-btn" id="tr-prev" aria-label="${esc(tx("tsearch.readerPrev", "上一条命中"))}" title="${esc(tx("tsearch.readerPrev", "上一条命中"))}">${ico("chevron-up")}</button>
+            <button type="button" class="icon-btn fv-act-btn" id="tr-prev" data-i18n-aria="tsearch.readerPrev" data-i18n-title="tsearch.readerPrev" aria-label="${esc(tx("tsearch.readerPrev", "上一条命中"))}" title="${esc(tx("tsearch.readerPrev", "上一条命中"))}">${ico("chevron-up")}</button>
             <span class="tr-step-pos" id="tr-step-pos"></span>
-            <button type="button" class="icon-btn fv-act-btn" id="tr-next" aria-label="${esc(tx("tsearch.readerNext", "下一条命中"))}" title="${esc(tx("tsearch.readerNext", "下一条命中"))}">${ico("chevron-down")}</button>
+            <button type="button" class="icon-btn fv-act-btn" id="tr-next" data-i18n-aria="tsearch.readerNext" data-i18n-title="tsearch.readerNext" aria-label="${esc(tx("tsearch.readerNext", "下一条命中"))}" title="${esc(tx("tsearch.readerNext", "下一条命中"))}">${ico("chevron-down")}</button>
           </div>
         </header>
         <div class="tr-subbar" id="tr-subbar">
@@ -41,8 +41,8 @@ duomuApp.register(function* (shared) {
         <footer class="tr-foot">
           <span class="search-copy-status" role="status"></span>
           <div class="tr-foot-acts">
-            <button type="button" class="btn small" id="tr-copy-btn">${esc(tx("tsearch.copyExcerpt", "复制摘录"))}</button>
-            <button type="button" class="btn small ghost" id="tr-quote-btn">${esc(tx("search.quote", "引用"))}</button>
+            <button type="button" class="btn small" id="tr-copy-btn" data-i18n="tsearch.copyExcerpt">${esc(tx("tsearch.copyExcerpt", "复制摘录"))}</button>
+            <button type="button" class="btn small ghost" id="tr-quote-btn" data-i18n="search.quote">${esc(tx("search.quote", "引用"))}</button>
             <button type="button" class="btn small primary" id="tr-locate-btn">${esc(tx("tsearch.locateInSession", "在原会话定位"))}</button>
           </div>
         </footer>
@@ -131,7 +131,19 @@ duomuApp.register(function* (shared) {
 
   }
 
-  function renderContextReader() {
+  function syncReaderActions(target) {
+    trRawToggle.setAttribute("aria-pressed", String(readerState.rawMode));
+    trRawToggle.textContent = readerState.rawMode
+      ? tx("tsearch.viewFormatted", "查看排版")
+      : tx("tsearch.viewRaw", "查看原文");
+
+    const sameSession = shared.viewingSearchSession(target);
+    trLocateBtn.textContent = sameSession || !target.sessionRef
+      ? tx("tsearch.locateInSession", "在原会话定位")
+      : tx("tsearch.openSession", "打开该会话");
+  }
+
+  function renderContextReader({ preserveScroll = false } = {}) {
     readerEl.classList.toggle("has-hit", !!readerState.hitMeta);
     if (!readerState.hitMeta) return;
     const target = readerState.target || {};
@@ -147,15 +159,7 @@ duomuApp.register(function* (shared) {
 
     syncStep();
 
-    trRawToggle.setAttribute("aria-pressed", String(readerState.rawMode));
-    trRawToggle.textContent = readerState.rawMode
-      ? tx("tsearch.viewFormatted", "查看排版")
-      : tx("tsearch.viewRaw", "查看原文");
-
-    const sameSession = shared.viewingSearchSession(target);
-    trLocateBtn.textContent = sameSession || !target.sessionRef
-      ? tx("tsearch.locateInSession", "在原会话定位")
-      : tx("tsearch.openSession", "打开该会话");
+    syncReaderActions(target);
     trLocateBtn.disabled = !!target.sessionRef && !readerState.loc;
     trQuoteBtn.disabled = true;
     trRawToggle.disabled = !readerState.response?.items?.length;
@@ -248,11 +252,16 @@ duomuApp.register(function* (shared) {
       parts.push(`<button type="button" class="btn small tr-edge-btn is-after" data-tr-more="after">${esc(tx("tsearch.loadAfter", "继续阅读"))}</button>`);
     }
 
+    const previousTop = trBody.scrollTop;
     trBody.innerHTML = parts.join("");
     for (const mdNode of $$("[data-tr-md]", trBody)) {
       highlightRenderedNode(mdNode, readerState.query, readerState.caseSensitive);
     }
 
+    if (preserveScroll) {
+      trBody.scrollTop = previousTop;
+      return;
+    }
     // Scroll target turn (or exact matched tool output line) into comfortable view.
     requestAnimationFrame(() => {
       if (readerState.response !== data || !readerEl.offsetWidth) return;
@@ -286,6 +295,7 @@ duomuApp.register(function* (shared) {
     if (readerState.chunkStart != null) body.start = readerState.chunkStart;
 
     try {
+      if (!readerState.load && !endpoint) throw new Error(tx("tsearch.contextFailed", "读取原文上下文失败"));
       const data = readerState.load
         ? await readerState.load(readerState.contextBefore, readerState.contextAfter, ctrl.signal)
         : await (0, shared.api)(endpoint, { body, signal: ctrl.signal });
@@ -320,7 +330,7 @@ duomuApp.register(function* (shared) {
             if (relocated?.loc && refreshed?.generation) {
               readerState.target.generation = refreshed.generation;
               readerState.loc = { ...relocated.loc };
-              readerState.hitMeta = { ...relocated };
+              readerState.hitMeta = { ...relocated, key: readerState.hitMeta.key };
               return fetchContext({ ...opts, reconfirmedGen: true });
             }
           } catch {
@@ -331,7 +341,7 @@ duomuApp.register(function* (shared) {
         trSubMeta.textContent = "";
         trQuoteBtn.disabled = true;
         trCopyBtn.disabled = true;
-        trBody.innerHTML = `<div class="ts-empty">${ico("triangle-alert")}<p class="ts-empty-title">${esc(staleMsg)}</p><div class="ts-empty-acts"><button type="button" class="btn small" data-tr-recheck>${esc(tx("tsearch.refresh", "刷新"))}</button></div></div>`;
+        trBody.innerHTML = `<div class="ts-empty">${ico("triangle-alert")}<p class="ts-empty-title" data-i18n="tsearch.contextStale">${esc(staleMsg)}</p><div class="ts-empty-acts"><button type="button" class="btn small" data-tr-recheck data-i18n="tsearch.refresh">${esc(tx("tsearch.refresh", "刷新"))}</button></div></div>`;
         return;
       }
       const msg = err?.status === 503
@@ -373,6 +383,12 @@ duomuApp.register(function* (shared) {
     readerState.controller = context.controller || null;
     void fetchContext();
   }
+
+  globalThis.DuomuI18n?.onChange(() => {
+    if (!readerState.hitMeta) return;
+    if ($(".ts-empty-title", trBody)) syncReaderActions(readerState.target);
+    else renderContextReader({ preserveScroll: true });
+  });
 
   $("#tr-back").addEventListener("click", () => shared.backSearchPreview());
   trPrev.addEventListener("click", () => shared.stepSearchHit(-1));

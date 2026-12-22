@@ -19,6 +19,7 @@ INTERNAL_DUOMU = MODULE + "/internal/duomu"
 SHARD_COUNT = 4
 COMPONENTS = ("all", "build", "internal", "other", "frontend")
 BROWSER_TESTS = (
+    "scripts/test/global-search-browser.test.mjs",
     "scripts/test/message-toolbar-browser.test.mjs",
     "scripts/test/side-message-toolbar-browser.test.mjs",
     "scripts/test/inbox-message-hotspots-browser.test.mjs",
