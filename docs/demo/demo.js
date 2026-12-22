@@ -2152,9 +2152,10 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const browse = q.get("browse") === "1";
       const taskQ = (q.has("task_q") ? q.get("task_q") : rawQ).trim();
       const browseTasks = browse && !rawQ && !q.has("task_q");
+      const legacyOnly = !browse && !rawQ && !q.has("task_q");
       const lim = Math.min(50, Math.max(1, parseInt(q.get("limit") || "30", 10) || 30));
       const offset = Number(q.get("cursor")) || 0;
-      if (!rawQ && !browse && !q.has("task_q")) return json({ query: "", results: [], total: 0, has_more: false, workers: [] });
+      if (!rawQ && !browse && !withWorkers) return json({ query: "", results: [], total: 0, has_more: false });
       const terms = [...new Set(rawQ.toLowerCase().split(/\s+/).filter(Boolean))];
       const taskTerms = [...new Set(taskQ.toLowerCase().split(/\s+/).filter(Boolean))];
       const all = [...earlierEntries, ...entries].filter((e) => e.role === "user" || e.role === "collie");
@@ -2179,8 +2180,9 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         if (sn !== null) hits.push({ id: e.id, role: e.role, at: e.at, snippet: sn });
       }
       hits.sort((a, b) => new Date(b.at) - new Date(a.at));
-      const tasks = !withWorkers || (!rawQ && !q.has("task_q") && !browse) ? [] : workers.flatMap((w) => {
+      const rawTasks = !withWorkers ? [] : workers.flatMap((w) => {
         if (w.conv || (w.thread && w.thread !== "chat:main")) return [];
+        if (legacyOnly && !w.ended) return [];
         const live = !w.ended && agents.find((a) => a.pane_id === w.pane_id);
         const ended = w.ended && history.find((h) => h.name === w.name && h.session === w.session);
         if (!live && !ended) return [];
@@ -2188,11 +2190,13 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         const brief = [w.name !== title ? w.name : "", w.task].filter(Boolean).join(" · ");
         if (snipOf([title, brief].join(" · "), taskTerms) === null) return [];
         const snippet = snipOf(brief, taskTerms.filter((term) => brief.toLowerCase().includes(term))) || brief.slice(0, 140);
-        return [{ name: w.name, title, snippet, at: browseTasks && ended ? ended.ended : w.created_at, pane_id: live?.pane_id, history_id: ended?.id }];
-      }).sort((a, b) => {
-        if (browseTasks && !!a.history_id !== !!b.history_id) return a.history_id ? 1 : -1;
-        return new Date(b.at) - new Date(a.at) || a.name.localeCompare(b.name);
+        return [{ name: w.name, title, snippet, at: (browseTasks || legacyOnly) && ended ? ended.ended : w.created_at, pane_id: live?.pane_id, history_id: ended?.id }];
       });
+      const byRecency = (a, b) => new Date(b.at) - new Date(a.at) || a.name.localeCompare(b.name);
+      const tasks = browseTasks
+        ? [...rawTasks.filter((t) => !t.history_id).sort(byRecency).slice(0, 25),
+           ...rawTasks.filter((t) => !!t.history_id).sort(byRecency).slice(0, 25)]
+        : rawTasks.sort(byRecency).slice(0, 50);
       return json({ query: rawQ, results: hits.slice(offset, offset + lim), total: hits.length, has_more: hits.length > offset + lim, next_cursor: String(offset + lim), workers: tasks });
     }
     if (p === "/api/super/lark") return json({ ready: true, who: "Alex" });

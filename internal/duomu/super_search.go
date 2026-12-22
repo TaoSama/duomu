@@ -1,14 +1,17 @@
 package duomu
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -284,8 +287,48 @@ type searchQueryPlan struct {
 	loose     bool
 }
 
+const browseEntriesThreadSQL = `SELECT data, n FROM entries WHERE thread = ? AND n < ? ORDER BY n DESC LIMIT ?`
+
+func encodeBrowseCursor(beforeN int64) string {
+	if beforeN <= 0 {
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString([]byte("n:" + strconv.FormatInt(beforeN, 10)))
+}
+
+func decodeBrowseCursor(raw string) int64 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return math.MaxInt64
+	}
+	if b, err := base64.RawURLEncoding.DecodeString(raw); err == nil {
+		if s := strings.TrimPrefix(string(b), "n:"); s != string(b) {
+			if n, err := strconv.ParseInt(s, 10, 64); err == nil && n > 0 {
+				return n
+			}
+		}
+	}
+	if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
+		return n
+	}
+	return math.MaxInt64
+}
+
+type browseEntryItem struct {
+	entry *Entry
+	n     int64
+}
+
+func browseThreadMatch(entryThread, wantThread string) bool {
+	if wantThread == mainThread {
+		return entryThread == mainThread || entryThread == ""
+	}
+	return entryThread == wantThread
+}
+
 // BrowseChat returns recent indexable messages in one conversation thread,
-// newest first, for empty-query browse mode.
+// newest first, via reverse index seeks on entries_thread(thread, n) merged
+// with in-memory entries (no full-table scan, temp B-tree, or COUNT(*)).
 func (sp *Super) BrowseChat(thread string, limit int, cursor string) (SearchResult, error) {
 	rawThread := strings.TrimSpace(thread)
 	if rawThread == "" {
@@ -300,79 +343,149 @@ func (sp *Super) BrowseChat(thread string, limit int, cursor string) (SearchResu
 	if sp == nil || sp.db == nil {
 		return out, nil
 	}
-	sp.waitForSearchBackfillMax(100 * time.Millisecond)
-	sp.syncPendingSearchDocs()
-
-	where := []string{
-		"d.kind = 'entry'",
-		"json_extract(d.route_json,'$.role') IN ('user','collie')",
-	}
-	var args []any
-	if rawThread == mainThread {
-		where = append(where, "(COALESCE(json_extract(d.route_json,'$.thread'),'') = ? OR COALESCE(json_extract(d.route_json,'$.thread'),'') = '')")
-		args = append(args, mainThread)
-	} else {
-		where = append(where, "COALESCE(json_extract(d.route_json,'$.thread'),'') = ?")
-		args = append(args, rawThread)
-	}
-	fromWhere := `FROM search_docs d WHERE ` + strings.Join(where, ` AND `)
-	count, err := sp.searchCount(`SELECT COUNT(*) `+fromWhere, args)
-	if err != nil {
-		return out, fmt.Errorf("browse count: %w", err)
-	}
-	if count == 0 {
-		return out, nil
-	}
-	offset := decodeSearchCursor(cursor)
-	orderSQL := "d.ts DESC, CAST(COALESCE(json_extract(d.route_json,'$.n'), 0) AS INTEGER) DESC, d.id DESC"
-	pageSQL := `SELECT d.doc_id,d.kind,d.title,d.body,d.meta,d.route_json,d.ts,d.boost,0.0 AS rank ` +
-		fromWhere + ` ORDER BY ` + orderSQL + ` LIMIT ? OFFSET ?`
-
+	beforeN := decodeBrowseCursor(cursor)
 	memByID := sp.searchMemEntries()
-	var hits []SearchHit
-	var hitOffsets []int
-	cur := offset
-	target := limit + 1
-	fetchSize := max(limit+1, 8)
-	for len(hits) < target && cur < count {
-		pageArgs := append(append([]any{}, args...), fetchSize, cur)
-		rows, err := sp.searchRows(pageSQL, pageArgs)
+	memItems := make([]browseEntryItem, 0, len(memByID))
+	for _, e := range memByID {
+		if e == nil || e.ID == "" || !browseThreadMatch(e.Thread, rawThread) {
+			continue
+		}
+		n := idNum(e.ID)
+		if n <= 0 || n >= beforeN {
+			continue
+		}
+		memItems = append(memItems, browseEntryItem{entry: e, n: n})
+	}
+	slices.SortFunc(memItems, func(a, b browseEntryItem) int {
+		if order := cmp.Compare(b.n, a.n); order != 0 {
+			return order
+		}
+		return cmp.Compare(b.entry.ID, a.entry.ID)
+	})
+	memIdx := 0
+
+	type dbArm struct {
+		thread string
+		before int64
+		buf    []browseEntryItem
+		idx    int
+		done   bool
+	}
+	armThreads := []string{rawThread}
+	if rawThread == mainThread {
+		armThreads = append(armThreads, "")
+	}
+	arms := make([]dbArm, len(armThreads))
+	for i, th := range armThreads {
+		arms[i] = dbArm{thread: th, before: beforeN}
+	}
+	batchSize := max(limit*2, 16)
+	refill := func(arm *dbArm) error {
+		if arm.done || arm.idx < len(arm.buf) {
+			return nil
+		}
+		rows, err := sp.db.Query(browseEntriesThreadSQL, arm.thread, arm.before, batchSize)
 		if err != nil {
-			return out, fmt.Errorf("browse rows: %w", err)
+			return err
 		}
-		if len(rows) == 0 {
-			break
-		}
-		batch, srcRows := sp.hydrateSearchRows(rows, nil, memByID, nil)
-		for i, h := range batch {
-			hits = append(hits, h)
-			hitOffsets = append(hitOffsets, cur+srcRows[i])
-			if len(hits) >= target {
-				break
+		defer rows.Close()
+		arm.buf = arm.buf[:0]
+		arm.idx = 0
+		var lastN int64
+		count := 0
+		for rows.Next() {
+			var raw string
+			var n int64
+			if err := rows.Scan(&raw, &n); err != nil {
+				return err
+			}
+			count++
+			lastN = n
+			var e Entry
+			if json.Unmarshal([]byte(raw), &e) == nil && e.ID != "" {
+				arm.buf = append(arm.buf, browseEntryItem{entry: &e, n: n})
 			}
 		}
-		cur += len(rows)
-		if len(rows) < fetchSize {
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if count < batchSize || lastN <= 1 {
+			arm.done = true
+		} else {
+			arm.before = lastN
+		}
+		return nil
+	}
+
+	seen := make(map[string]bool, limit+1)
+	collected := make([]browseEntryItem, 0, limit+1)
+	target := limit + 1
+	for len(collected) < target {
+		bestSource := -1 // -2 = mem, >=0 = db arm index
+		var best browseEntryItem
+		if memIdx < len(memItems) {
+			bestSource = -2
+			best = memItems[memIdx]
+		}
+		for i := range arms {
+			if err := refill(&arms[i]); err != nil {
+				return out, fmt.Errorf("browse entries: %w", err)
+			}
+			if arms[i].idx >= len(arms[i].buf) {
+				continue
+			}
+			cand := arms[i].buf[arms[i].idx]
+			if bestSource == -1 || cand.n > best.n || (cand.n == best.n && cand.entry.ID > best.entry.ID) {
+				bestSource = i
+				best = cand
+			}
+		}
+		if bestSource == -1 {
 			break
 		}
+		if bestSource == -2 {
+			memIdx++
+		} else {
+			arms[bestSource].idx++
+		}
+		if seen[best.entry.ID] {
+			continue
+		}
+		seen[best.entry.ID] = true
+		e := best.entry
+		if mem := memByID[e.ID]; mem != nil {
+			e = mem
+		}
+		if !searchEntryIndexable(e) || !browseThreadMatch(e.Thread, rawThread) {
+			continue
+		}
+		collected = append(collected, browseEntryItem{entry: e, n: best.n})
 	}
 
 	hasMore := false
-	nextOffset := cur
-	if len(hits) > limit {
+	if len(collected) > limit {
 		hasMore = true
-		nextOffset = hitOffsets[limit-1] + 1
-		hits = hits[:limit]
+		collected = collected[:limit]
 	}
-	total := count
-	if offset == 0 && !hasMore {
-		total = len(hits)
+	hits := make([]SearchHit, 0, len(collected))
+	for _, item := range collected {
+		e := item.entry
+		hits = append(hits, SearchHit{
+			ID:      e.ID,
+			Role:    e.Role,
+			At:      e.At,
+			Snippet: entrySearchSnippet(e, nil),
+			Topic:   strings.TrimSpace(e.Topic),
+			Kind:    searchKindEntry,
+			Title:   strings.TrimSpace(e.Topic),
+			Thread:  e.Thread,
+		})
 	}
 	out.Results = hits
-	out.Total = total
+	out.Total = len(hits)
 	out.HasMore = hasMore
-	if hasMore {
-		out.NextCursor = encodeSearchCursor(nextOffset)
+	if hasMore && len(collected) > 0 {
+		out.NextCursor = encodeBrowseCursor(collected[len(collected)-1].n)
 	}
 	return out, nil
 }

@@ -72,7 +72,15 @@ func (s *Server) lookupWorkerLifecycle(keys []string) map[string]workerLifecycle
 	return out
 }
 
-func (s *Server) searchWorkerTasks(q string, browse bool) []WorkerSearchHit {
+type workerSearchMode int
+
+const (
+	workerSearchQuery      workerSearchMode = iota // explicit query or task_q filter
+	workerSearchBrowse                             // browse=1: active + archived with per-group caps
+	workerSearchLegacyOnly                         // legacy q=""&workers=1 without browse=1: ended tasks only
+)
+
+func (s *Server) searchWorkerTasks(q string, mode workerSearchMode) []WorkerSearchHit {
 	s.sup.mu.Lock()
 	var candidates []Worker
 	for _, worker := range s.sup.st.Workers {
@@ -123,14 +131,18 @@ func (s *Server) searchWorkerTasks(q string, browse bool) []WorkerSearchHit {
 	for _, term := range strings.Fields(q) {
 		terms = append(terms, toLowerRunes(term))
 	}
+	useEndedTime := mode == workerSearchBrowse || mode == workerSearchLegacyOnly
 	hits := make([]WorkerSearchHit, 0)
 	for _, w := range candidates {
+		if mode == workerSearchLegacyOnly && !w.Ended {
+			continue
+		}
 		hit := WorkerSearchHit{Name: w.Name, Title: w.Name, At: w.CreatedAt, Session: w.Session}
 		switch {
 		case w.Ended:
 			if h := bySession[workerSessionKey{w.Machine, kinds[w.Kind], w.Session}]; h != nil && !h.Ended.Before(w.CreatedAt) {
 				hit.Title, hit.HistoryID = cmp.Or(h.Title, w.Name), h.ID
-				if browse && !h.Ended.IsZero() {
+				if useEndedTime && !h.Ended.IsZero() {
 					hit.At = h.Ended
 				}
 			} else {
@@ -143,7 +155,7 @@ func (s *Server) searchWorkerTasks(q string, browse bool) []WorkerSearchHit {
 					continue
 				}
 				hit.Title, hit.HistoryID, hit.Archived = cmp.Or(lc.title, w.Name), lc.id, lc.archived
-				if browse && !lc.ended.IsZero() {
+				if useEndedTime && !lc.ended.IsZero() {
 					hit.At = lc.ended
 				}
 			}
@@ -157,21 +169,31 @@ func (s *Server) searchWorkerTasks(q string, browse bool) []WorkerSearchHit {
 			hits = append(hits, hit)
 		}
 	}
-	slices.SortFunc(hits, func(a, b WorkerSearchHit) int {
-		if browse {
-			aEnded, bEnded := a.HistoryID != "", b.HistoryID != ""
-			if aEnded != bEnded {
-				if aEnded {
-					return 1
-				}
-				return -1
+	sortByRecency := func(list []WorkerSearchHit) {
+		slices.SortFunc(list, func(a, b WorkerSearchHit) int {
+			if order := b.At.Compare(a.At); order != 0 {
+				return order
+			}
+			return cmp.Compare(a.Name, b.Name)
+		})
+	}
+	if mode == workerSearchBrowse {
+		var live, archived []WorkerSearchHit
+		for _, h := range hits {
+			if h.HistoryID != "" {
+				archived = append(archived, h)
+			} else {
+				live = append(live, h)
 			}
 		}
-		if order := b.At.Compare(a.At); order != 0 {
-			return order
-		}
-		return cmp.Compare(a.Name, b.Name)
-	})
+		sortByRecency(live)
+		sortByRecency(archived)
+		perGroup := maxSearchLimit / 2
+		live = live[:min(len(live), perGroup)]
+		archived = archived[:min(len(archived), perGroup)]
+		return append(live, archived...)
+	}
+	sortByRecency(hits)
 	return hits[:min(len(hits), maxSearchLimit)]
 }
 
