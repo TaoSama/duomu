@@ -3,6 +3,7 @@ package duomu
 import (
 	"cmp"
 	"encoding/json"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -11,6 +12,45 @@ import (
 // The model an alias actually runs, for showing it: what it pins, else what
 // the configuration it points the agent at says, with Claude's family
 // aliases ("sonnet") followed to what the alias remaps them to.
+
+func mergeClaudeSettings(base, overlay claudeSettings) claudeSettings {
+	base.Model = cmp.Or(overlay.Model, base.Model)
+	base.Effort = cmp.Or(overlay.Effort, base.Effort)
+	if len(overlay.Env) > 0 {
+		envCopy := maps.Clone(base.Env)
+		if envCopy == nil {
+			envCopy = make(map[string]string, len(overlay.Env))
+		}
+		maps.Copy(envCopy, overlay.Env)
+		base.Env = envCopy
+	}
+	if len(overlay.ModelSettings) > 0 {
+		msCopy := maps.Clone(base.ModelSettings)
+		if msCopy == nil {
+			msCopy = make(map[string]struct {
+				AutoCompactWindow json.RawMessage `json:"autoCompactWindow"`
+				Effort            string          `json:"effortLevel"`
+			}, len(overlay.ModelSettings))
+		}
+		maps.Copy(msCopy, overlay.ModelSettings)
+		base.ModelSettings = msCopy
+	}
+	return base
+}
+
+func remapClaudeBareAlias(model string, envA, envB map[string]string) string {
+	base, oneM := strings.CutSuffix(model, "[1m]")
+	if bareAlias.MatchString(base) {
+		k := "ANTHROPIC_DEFAULT_" + strings.ToUpper(base) + "_MODEL"
+		if to := cmp.Or(envA[k], envB[k]); to != "" && !strings.HasPrefix(to, "$") {
+			model = to
+			if oneM && !strings.HasSuffix(to, "[1m]") {
+				model += "[1m]"
+			}
+		}
+	}
+	return model
+}
 
 // aliasRuns is that model, or "" when only the agent's own default is known.
 func aliasRuns(home string, a *LauncherAlias) string {
@@ -24,17 +64,13 @@ func aliasRuns(home string, a *LauncherAlias) string {
 	switch a.Kind {
 	case "claude":
 		cfg := claudeSettingsAt(cmp.Or(env("CLAUDE_CONFIG_DIR"), claudeRoot(home)))
-		model = cmp.Or(model, cfg.Model)
-		base, oneM := strings.CutSuffix(model, "[1m]")
-		if bareAlias.MatchString(base) {
-			k := "ANTHROPIC_DEFAULT_" + strings.ToUpper(base) + "_MODEL"
-			if to := cmp.Or(a.rawEnv[k], cfg.Env[k]); to != "" && !strings.HasPrefix(to, "$") {
-				model = to
-				if oneM && !strings.HasSuffix(to, "[1m]") {
-					model += "[1m]"
-				}
+		if sArg := flagValue(a.launchArgs(), "--settings"); sArg != "" {
+			if overlay, ok := readClaudeSettingsArg(home, sArg); ok {
+				cfg = mergeClaudeSettings(cfg, overlay)
 			}
 		}
+		model = cmp.Or(model, cfg.Model)
+		model = remapClaudeBareAlias(model, a.rawEnv, cfg.Env)
 	case "agy":
 		if model == "" {
 			simple := evalAgyAliasDisplay(a, home)

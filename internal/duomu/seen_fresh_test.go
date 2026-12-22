@@ -204,6 +204,13 @@ func TestIsResumeLaunch(t *testing.T) {
 		{"codex", []string{"-m", "gpt-6.2-sol", "hello"}, false},
 		{"codex", []string{"--", "resume", "abc"}, false},
 		{"agy", []string{"--conversation", "abc"}, true},
+		{"agy", []string{"--resume", "abc"}, true},
+		{"agy", []string{"--resume=abc"}, true},
+		{"agy", []string{"-r", "abc"}, true},
+		{"agy", []string{"-r=abc"}, true},
+		{"agy", []string{"--continue"}, true},
+		{"agy", []string{"-c"}, true},
+		{"agy", []string{"--", "--resume", "abc"}, false},
 		{"antigravity", []string{"--conversation=abc"}, true},
 		{"antigravity", []string{"--model", "pro"}, false},
 	}

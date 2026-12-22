@@ -81,13 +81,13 @@ duomuApp.register(function* (shared) {
     if (el._key === key) return;
     el._key = key;
     let model = r.model, effort = r.effort;
-    if (!model || !effort) {
+    if (!model || (!r.alive && !effort)) {
       if (r.alias) {
         const alias = await (0, shared.aliasNamed)(r.machine, r.alias);
         const pinned = (0, shared.aliasRuns)(alias);
         model ||= pinned;
-        if (model === pinned) effort ||= alias.effort;
-      } else if (r.kind && (!r.alive || !model)) {
+        if (!r.alive && model === pinned) effort ||= alias.effort;
+      } else if (r.kind) {
         const info = await (0, shared.modelsFor)((0, shared.shortKind)(r.kind), r.machine || "");
         model ||= info.default;
         if (!r.alive) effort ||= (0, shared.defaultEffortOf)(info, (0, shared.modelOption)(info, model));

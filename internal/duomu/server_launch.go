@@ -37,8 +37,12 @@ func isResumeLaunch(kind string, args []string) bool {
 	switch kinds[kind] {
 	case "claude":
 		for _, a := range args {
+			if a == "--" {
+				break
+			}
 			if a == "--resume" || a == "-r" || a == "--continue" || a == "-c" ||
-				strings.HasPrefix(a, "--resume=") {
+				strings.HasPrefix(a, "--resume=") || strings.HasPrefix(a, "-r=") ||
+				strings.HasPrefix(a, "--continue=") || strings.HasPrefix(a, "-c=") {
 				return true
 			}
 		}
@@ -47,7 +51,14 @@ func isResumeLaunch(kind string, args []string) bool {
 		return sub == "resume" || sub == "fork"
 	case "agy":
 		for _, a := range args {
-			if a == "--conversation" || strings.HasPrefix(a, "--conversation=") {
+			if a == "--" {
+				break
+			}
+			if a == "--conversation" || strings.HasPrefix(a, "--conversation=") ||
+				a == "--resume" || strings.HasPrefix(a, "--resume=") ||
+				a == "-r" || strings.HasPrefix(a, "-r=") ||
+				a == "--continue" || strings.HasPrefix(a, "--continue=") ||
+				a == "-c" || strings.HasPrefix(a, "-c=") {
 				return true
 			}
 		}

@@ -27,6 +27,7 @@ type ModelOpt struct {
 	Note          string   `json:"note,omitempty"`
 	DefaultEffort string   `json:"default_effort,omitempty"`
 	Efforts       []string `json:"efforts"` // nil: the kind's efforts; empty: none
+	Unconfirmed   bool     `json:"unconfirmed,omitempty"`
 	synthetic     bool
 }
 

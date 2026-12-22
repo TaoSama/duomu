@@ -1,7 +1,6 @@
 package duomu
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -446,14 +445,30 @@ func (s *Server) superStateSnapshotCtx(ctx context.Context, startup, allWorkers 
 		}
 		if v.Router.PaneID != "" && s.herdr != nil {
 			if actual, ok := s.herdr.Run(v.Router.PaneID); ok {
-				v.Router.Model = cmp.Or(actual[0], v.Router.Model)
-				v.Router.Effort = cmp.Or(actual[1], v.Router.Effort)
+				if actual[0] != "" {
+					if !sameRouterModel(actual[0], v.Router.Model) {
+						v.Router.Effort = ""
+					}
+					v.Router.Model = actual[0]
+				}
+				if actual[1] != "" {
+					v.Router.Effort = actual[1]
+				}
 			}
 		}
 		// What its latest reply used, when it says: an alias or the agent's
-		// own default may pick what the settings leave open.
+		// own default may pick what the settings leave open. Keep the launch
+		// effort only when the observed model still matches the snapshot.
 		if u.Model != "" {
-			v.Router.Model, v.Router.Effort = u.Model, cmp.Or(u.Effort, v.Router.Effort)
+			prevModel, prevEffort := v.Router.Model, v.Router.Effort
+			v.Router.Model = u.Model
+			if u.Effort != "" {
+				v.Router.Effort = u.Effort
+			} else if prevModel == "" || sameRouterModel(prevModel, u.Model) {
+				v.Router.Effort = prevEffort
+			} else {
+				v.Router.Effort = ""
+			}
 		}
 	}
 	if sp.dream != nil {
@@ -667,6 +682,10 @@ func startupChatStart(entries []*Entry) int {
 		}
 	}
 	return first
+}
+
+func sameRouterModel(a, b string) bool {
+	return strings.TrimSuffix(strings.ToLower(a), "[1m]") == strings.TrimSuffix(strings.ToLower(b), "[1m]")
 }
 
 func (s *Server) superSnapshot(w http.ResponseWriter, r *http.Request) {
