@@ -466,10 +466,46 @@
   let enhanceQueued = false;
   const enhancedAnchors = new WeakSet();
   const INLINE_READ_LABEL = "deliv.larkRead";
+  const LARK_DOMAIN_SUFFIX_RE = /\.(feishu\.cn|larkoffice\.com|larksuite\.com)$/i;
 
   function readableLarkHref(href) {
     if (!C.larkDocRef(href)) return "";
     try { return new URL(href).href; } catch { return ""; }
+  }
+
+  // Canonical document identity within a message: ignores query/hash and
+  // normalizes Feishu/Lark tenant domain aliases so inline links match cards.
+  function larkDocIdentity(href) {
+    const ref = C.larkDocRef(href);
+    if (!ref) return "";
+    try {
+      const u = new URL(ref.canonical);
+      return u.hostname.toLowerCase().replace(LARK_DOMAIN_SUFFIX_RE, ".feishu") + u.pathname;
+    } catch { return ref.canonical; }
+  }
+
+  // Inline target key preserves explicit sheet/range/block anchors so distinct
+  // targets in a cardless message each keep a reader entry.
+  function larkInlineTargetKey(docId, href) {
+    const a = C.anchorFromShareURL?.(href);
+    if (!a) return docId;
+    const target = [a.sheet, a.range, a.blockId].filter(Boolean).join("|");
+    return target ? `${docId}#${target}` : docId;
+  }
+
+  function messageContainer(a) {
+    return a.closest?.(".im-forward-entry")
+      || a.closest?.("[data-msg-id]")
+      || a.closest?.(".kb-document-card")
+      || a.closest?.(".im-content")
+      || null;
+  }
+
+  function removeAdjacentInlineRead(a) {
+    const next = a.nextElementSibling;
+    if (next?.matches?.(".lk-read-inline")) next.remove();
+    if (a.dataset?.larkEnhanced) delete a.dataset.larkEnhanced;
+    enhancedAnchors.delete(a);
   }
 
   function enhanceInline(root) {
@@ -480,20 +516,36 @@
     ];
     const anchors = scopes.flatMap((scope) =>
       Array.from(scope?.querySelectorAll("a.im-rich-link[href], a.im-link-card[href], a.url[href], .im-content a[href]") || []));
-    anchors.forEach((a) => {
-      if (enhancedAnchors.has(a) || a.dataset.larkEnhanced === "1") return;
-      const conv = a.closest(".conv-card") || a.closest("[data-conv-id]");
-      if (!conv?.getAttribute("data-conv-id")?.startsWith("larkx:")) return;
-      const href = readableLarkHref(a.href || a.getAttribute("href"));
-      if (!href) return;
-      enhancedAnchors.add(a);
-      a.dataset.larkEnhanced = "1";
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.dataset.larkRead = "1";
-      btn.dataset.larkUrl = href;
-      const label = tx(INLINE_READ_LABEL, "阅读正文");
-      if (a.matches?.(".im-link-card")) {
+    const cardDocs = new Map();
+    const inlineTargets = new Map();
+    const candidates = [];
+
+    for (const a of anchors) {
+      const conv = a.closest?.(".conv-card") || a.closest?.("[data-conv-id]");
+      if (!conv?.getAttribute?.("data-conv-id")?.startsWith("larkx:")) continue;
+      const href = readableLarkHref(a.href || a.getAttribute?.("href"));
+      if (!href) continue;
+      const docId = larkDocIdentity(href);
+      const isCard = !!a.matches?.(".im-link-card");
+      const container = messageContainer(a);
+      if (isCard && container && docId) {
+        let docs = cardDocs.get(container);
+        if (!docs) { docs = new Set(); cardDocs.set(container, docs); }
+        docs.add(docId);
+      }
+      candidates.push({ a, href, docId, isCard, container });
+    }
+
+    for (const { a, href, docId, isCard, container } of candidates) {
+      if (isCard) {
+        if (enhancedAnchors.has(a) || a.dataset.larkEnhanced === "1") continue;
+        enhancedAnchors.add(a);
+        a.dataset.larkEnhanced = "1";
+        const label = tx(INLINE_READ_LABEL, "阅读正文");
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.dataset.larkRead = "1";
+        btn.dataset.larkUrl = href;
         const card = document.createElement("span");
         card.className = "lk-read-card";
         btn.className = "lk-read-card-button";
@@ -504,13 +556,43 @@
         btn.innerHTML = svg("book-open");
         a.replaceWith(card);
         card.append(a, btn);
-      } else {
-        btn.className = "lk-read-inline";
-        btn.setAttribute("data-i18n", INLINE_READ_LABEL);
-        btn.textContent = label;
-        a.insertAdjacentElement("afterend", btn);
+        continue;
       }
-    });
+
+      if (a.closest?.("button")?.tagName === "BUTTON") {
+        removeAdjacentInlineRead(a);
+        continue;
+      }
+
+      const coveredByCard = !!(container && docId && cardDocs.get(container)?.has(docId));
+      const targetKey = docId ? larkInlineTargetKey(docId, href) : "";
+      const seenTargets = container ? inlineTargets.get(container) : null;
+      const alreadyHasInline = !!(seenTargets && targetKey && seenTargets.has(targetKey));
+
+      if (coveredByCard || alreadyHasInline) {
+        removeAdjacentInlineRead(a);
+        continue;
+      }
+
+      if (container && targetKey) {
+        let targets = inlineTargets.get(container);
+        if (!targets) { targets = new Set(); inlineTargets.set(container, targets); }
+        targets.add(targetKey);
+      }
+
+      if (enhancedAnchors.has(a) || a.dataset.larkEnhanced === "1") continue;
+      enhancedAnchors.add(a);
+      a.dataset.larkEnhanced = "1";
+      const label = tx(INLINE_READ_LABEL, "阅读正文");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "lk-read-inline";
+      btn.dataset.larkRead = "1";
+      btn.dataset.larkUrl = href;
+      btn.setAttribute("data-i18n", INLINE_READ_LABEL);
+      btn.textContent = label;
+      a.insertAdjacentElement("afterend", btn);
+    }
   }
   function scheduleEnhance() {
     if (enhanceQueued) return;

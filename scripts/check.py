@@ -27,6 +27,7 @@ BROWSER_TESTS = (
     "scripts/test/icon-tooltip-browser.test.mjs",
     "scripts/test/router-failover-banner-browser.test.mjs",
     "scripts/test/mobile-send-first-tap-browser.test.mjs",
+    "scripts/test/lark-read-body-dedup-browser.test.mjs",
 )
 
 
