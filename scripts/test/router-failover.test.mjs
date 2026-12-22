@@ -890,21 +890,86 @@ test("adding and removing failover backup slots restores focus to visible picker
   assert.equal(addBtn.disabled, false);
 });
 
-test("complex_alias probe error uses i18n copy instead of raw backend reason", async () => {
-  const toasts = [];
-  const { events } = fixture({
-    sup: { router: { fallback: { phase: "active", switch_gen: 2, primary: { kind: "agy", alias: "complex" } } } },
-    api: async () => ({ status: "error", reason: "raw", reason_code: "complex_alias" }),
-    busy() {},
-    toast(msg, tone) { toasts.push({ msg, tone }); },
-    ask: async () => { throw new Error("complex_alias must not open confirmation"); },
-  });
-  const button = {
-    disabled: false,
-    textContent: "Probe",
-    dataset: { fallbackAction: "probe-primary" },
-    closest(sel) { return sel === "[data-fallback-action]" ? button : null; },
+test("complex_alias probe error distinguishes active backup from exhausted and settings check in zh/en", async () => {
+  const runBar = async (phase, action = "probe-primary") => {
+    const toasts = [];
+    const { events } = fixture({
+      sup: { router: { fallback: { phase, switch_gen: 2, primary: { kind: "agy", alias: "complex" } } } },
+      api: async () => ({ status: "error", reason: "raw", reason_code: "complex_alias" }),
+      busy() {},
+      toast(msg, tone) { toasts.push({ msg, tone }); },
+      ask: async () => { throw new Error("complex_alias must not open confirmation"); },
+    });
+    const button = {
+      disabled: false,
+      textContent: "Probe",
+      dataset: { fallbackAction: action },
+      closest(sel) { return sel === "[data-fallback-action]" ? button : null; },
+    };
+    await events.click({ target: button });
+    return toasts;
   };
-  await events.click({ target: button });
+
+  assert.deepEqual(await runBar("active", "probe-primary"), [{ msg: "fallback.complexAliasKeepBackup", tone: "attn" }]);
+  assert.deepEqual(await runBar("primary_ready", "restore"), [{ msg: "fallback.complexAliasKeepBackup", tone: "attn" }]);
+  assert.deepEqual(await runBar("exhausted", "probe-primary"), [{ msg: "fallback.complexAlias", tone: "attn" }]);
+
+  // Settings draft check must also use the neutral copy even if fallback is active or normal.
+  let clickHandler;
+  const toasts = [];
+  const section = {
+    querySelector(sel) {
+      if (sel === ".fb-chain") return { addEventListener() {}, querySelectorAll: () => [] };
+      if (sel === ".fb-empty") return { hidden: true };
+      if (sel === ".fb-list-head") return { hidden: true };
+      if (sel === '[data-slot-action="add"]') return { disabled: false };
+      if (sel === "[data-fallback-cooldown]") return { hidden: true, dataset: {}, innerHTML: "" };
+      return null;
+    },
+    querySelectorAll: () => [],
+    addEventListener(type, fn) { if (type === "click") clickHandler = fn; },
+  };
+  const form = {
+    isConnected: true,
+    reportValidity: () => true,
+    router_kind: { value: "antigravity" },
+    router_alias: { value: "complex" },
+    router_machine: { value: "" },
+    failover_enabled: { checked: true },
+    failover_primary_mode: { value: "single", addEventListener() {} },
+    failover_primary_retry: { value: "0", dataset: {} },
+    addEventListener() {},
+    querySelector(sel) {
+      if (sel === "#router-failover-settings") return section;
+      if (sel === "[data-fallback-primary-hint]") return { hidden: true };
+      return null;
+    },
+  };
+  const { exports } = fixture({
+    AGENT_KINDS: [["claude", "Claude"], ["codex", "Codex"], ["agy", "Antigravity"]],
+    aliasKind: (k) => k === "agy" ? "antigravity" : k,
+    aliasesOn: async () => [],
+    sup: { router: { fallback: { phase: "exhausted" } } },
+    $: (sel) => sel === "#router-failover-settings" ? section : null,
+    busy() {},
+    toast: (msg, tone) => toasts.push({ msg, tone }),
+    api: async () => ({ primary: { status: "error", reason: "raw", reason_code: "complex_alias" }, chain: [] }),
+  });
+  exports.bindRouterFailoverSettings(form, () => ({ router_kind: "antigravity" }));
+  const checkBtn = { dataset: { slotAction: "check" }, disabled: false, getAttribute: () => null };
+  await clickHandler({ target: { closest: (s) => s === "[data-slot-action]" ? checkBtn : null } });
   assert.deepEqual(toasts, [{ msg: "fallback.complexAlias", tone: "attn" }]);
+
+  // Verify actual zh/en i18n strings: neutral copy never claims backup is running.
+  const dict = {};
+  const i18nSrc = readFileSync(new URL("../../web/i18n-chat.js", import.meta.url), "utf8");
+  vm.runInNewContext(i18nSrc, { globalThis: { DuomuI18n: { add(entries) { Object.assign(dict, entries); } } } });
+  const [zhNeutral, enNeutral] = dict["fallback.complexAlias"] || [];
+  const [zhKeep, enKeep] = dict["fallback.complexAliasKeepBackup"] || [];
+  assert.ok(zhNeutral && enNeutral, "neutral fallback.complexAlias must exist in zh and en");
+  assert.doesNotMatch(zhNeutral, /备用/);
+  assert.doesNotMatch(enNeutral, /backup/i);
+  assert.ok(zhKeep && enKeep, "fallback.complexAliasKeepBackup must exist in zh and en");
+  assert.match(zhKeep, /备用/);
+  assert.match(enKeep, /backup/i);
 });

@@ -23,7 +23,7 @@ var routerProbeGeminiModel = regexp.MustCompile(`^gemini-[a-z0-9][a-z0-9.-]*$`)
 
 const (
 	routerGeminiAPI           = "https://generativelanguage.googleapis.com/v1beta/models/"
-	agyComplexAliasReason     = "无法确认启动别名的额度，继续使用备用通道"
+	agyComplexAliasReason     = "无法确认启动别名的额度"
 	agyComplexAliasReasonCode = "complex_alias"
 )
 

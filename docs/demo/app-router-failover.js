@@ -365,11 +365,11 @@ duomuApp.register(function* (shared) {
     } : null, true);
   }
 
-  function probeMessage(result) {
+  function probeMessage(result, { keepBackup = false } = {}) {
     if (result?.status === "healthy") return t("primaryHealthy");
     if (result?.status === "unsupported") return t("primarySkipProbe");
     if (result?.status === "error") {
-      if (result.reason_code === "complex_alias") return t("complexAlias");
+      if (result.reason_code === "complex_alias") return t(keepBackup ? "complexAliasKeepBackup" : "complexAlias");
       return result.reason || t("checkFailed");
     }
     if (result?.status !== "limited") return "";
@@ -427,12 +427,14 @@ duomuApp.register(function* (shared) {
           return;
         }
       }
+      const keepBackup = () => ["active", "primary_ready"].includes(current()?.phase ?? phase);
       const restored = action === "restore" && (result.status === "healthy" || (result.status === "unsupported" && skipProbe));
       const message = action === "recover" ? t("switchRequested")
-        : restored ? t("restoreRequested") : probeMessage(result);
+        : restored ? t("restoreRequested") : probeMessage(result, { keepBackup: keepBackup() });
       if (message) shared.toast(message, ["limited", "error"].includes(result.status) ? "attn" : "");
     } catch (err) {
-      shared.toast(probeMessage(err.data) || err.message, "attn");
+      const keepBackup = ["active", "primary_ready"].includes(current()?.phase ?? phase);
+      shared.toast(probeMessage(err.data, { keepBackup }) || err.message, "attn");
     } finally {
       shared.busy(button, false, probing ? label : undefined);
       actionInFlight = false;
