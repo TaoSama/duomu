@@ -774,6 +774,7 @@ duomuApp.register(function* (shared) {
       (0, shared.advanceReadByScroll)(sc);
     });
     addEventListener("resize", shared.updateSuperJump);
+    globalThis.DuomuI18n?.onChange?.(shared.updateSuperJump);
     (0, shared.$)("#super-jump")?.addEventListener("click", async () => {
       if (typeof shared.optCompose !== "undefined") shared.optCompose?.resetCollapsePad?.();
       if (!sc || shared.mainChatScroll.navigating) return;

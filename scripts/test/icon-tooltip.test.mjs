@@ -520,3 +520,190 @@ test("i18n applyDOM updates data-i18n-tip without setting native title", () => {
   assert.equal(el.attrs.get("aria-label"), "Export image");
   assert.equal(el.title, undefined);
 });
+
+test("leftovers R1 P1-1: #super-jump updates data-tip across stages and locales without writing native title", () => {
+  const src = readWeb("app-main-chat-history.js");
+  const start = src.indexOf("  function superJumpStage(");
+  const end = src.indexOf("  function superAtBottom(", start);
+  assert.ok(start > 0 && end > start, "missing updateSuperJump block");
+
+  let lang = "zh";
+  const dict = {
+    "collie.jumpLatest": { zh: "跳到最新消息", en: "Jump to latest" },
+    "collie.jumpReturn": { zh: "返回上次阅读位置", en: "Back to where you were" },
+    "collie.jumpUnread": { zh: "跳到未读起点", en: "Jump to unread" },
+    "collie.jumpUnreadReturn": { zh: "回到未读（{n} 条）", en: "Back to unread ({n})" },
+    "collie.jumpUnreadAria": { zh: "{label}，{n} 条未读", en: "{label}, {n} unread" },
+  };
+  const i18n = {
+    t(key, vars = {}) {
+      let s = dict[key]?.[lang] || key;
+      for (const [k, v] of Object.entries(vars)) s = s.replace(`{${k}}`, String(v));
+      return s;
+    },
+  };
+  let stage = "bottom";
+  let unreadCount = 0;
+  const attrs = new Map([["title", "跳到最新消息"]]);
+  const classes = new Set();
+  const btn = {
+    dataset: { tip: "跳到最新消息" },
+    hidden: false,
+    classList: {
+      contains: (c) => classes.has(c),
+      toggle: (c, on) => { on ? classes.add(c) : classes.delete(c); },
+    },
+    hasAttribute: (k) => attrs.has(k),
+    getAttribute: (k) => attrs.get(k) ?? null,
+    setAttribute: (k, v) => { attrs.set(k, String(v)); },
+    removeAttribute: (k) => { attrs.delete(k); },
+    get title() { return attrs.get("title") ?? ""; },
+    set title(v) { attrs.set("title", String(v)); },
+  };
+  const badge = { hidden: true, textContent: "" };
+  const text = { hidden: true, textContent: "" };
+  const sc = { scrollHeight: 3000, clientHeight: 600, scrollTop: 400, getBoundingClientRect: () => ({ top: 0 }) };
+  const shared = {
+    $: (sel) => ({ "#super-jump": btn, "#super-thread": { parentElement: sc }, "#super-unread-count": badge, "#super-jump-label": text })[sel],
+    view: "collie",
+    readingHistory: false,
+    superRead: {
+      stage: () => (stage === "unread" || stage === "unread-return" ? stage : "bottom"),
+      get unread() { return unreadCount; },
+      waterline: () => ({ firstUnread: "e1", unread: unreadCount }),
+    },
+    chatEntries: () => [],
+  };
+  const ctx = {
+    shared,
+    globalThis: { DuomuI18n: i18n },
+    document: { activeElement: null },
+    pendingOpen: false,
+    SUPER_JUMP_DIST: 160,
+    superJumping: null,
+    superJumpBack: null,
+    superJumpBackTop: () => (stage === "return" ? 200 : null),
+    superAtBottom: () => stage === "return",
+  };
+  vm.runInNewContext(src.slice(start, end) + "\nthis.updateSuperJump = updateSuperJump;", ctx);
+
+  // Stage 1: bottom -> clears any stale native title, sets data-tip & aria-label
+  ctx.updateSuperJump();
+  assert.equal(btn.dataset.tip, "跳到最新消息");
+  assert.equal(btn.getAttribute("aria-label"), "跳到最新消息");
+  assert.equal(btn.hasAttribute("title"), false);
+
+  // Stage 2: return -> updates data-tip to return label, never writes native title
+  stage = "return";
+  sc.scrollTop = 2400;
+  ctx.superJumpBack = { anchorId: "e2", scrollTop: 200 };
+  ctx.updateSuperJump();
+  assert.equal(btn.dataset.stage, "return");
+  assert.equal(btn.dataset.tip, "返回上次阅读位置");
+  assert.equal(btn.getAttribute("aria-label"), "返回上次阅读位置");
+  assert.equal(btn.hasAttribute("title"), false);
+
+  // Locale change while in return stage updates data-tip and aria-label
+  lang = "en";
+  ctx.updateSuperJump();
+  assert.equal(btn.dataset.tip, "Back to where you were");
+  assert.equal(btn.getAttribute("aria-label"), "Back to where you were");
+  assert.equal(btn.hasAttribute("title"), false);
+
+  // Unread stage preserves unread count in aria-label and concise label in data-tip
+  lang = "zh";
+  stage = "unread";
+  unreadCount = 5;
+  sc.scrollTop = 400;
+  ctx.updateSuperJump();
+  assert.equal(btn.dataset.tip, "跳到未读起点");
+  assert.equal(btn.getAttribute("aria-label"), "跳到未读起点，5 条未读");
+  assert.equal(btn.hasAttribute("title"), false);
+
+  // Verify app-main-chat-render.js re-syncs #super-jump on i18n change
+  const renderSrc = readWeb("app-main-chat-render.js");
+  assert.match(renderSrc, /DuomuI18n\?\.onChange\?\.\(shared\.updateSuperJump\)/);
+});
+
+test("leftovers R1 P1-2: modal dialog tooltip mounts inside dialog when Popover API is missing or throws", () => {
+  for (const mode of ["missing", "throws"]) {
+    const docListeners = new Map();
+    const makeContainer = (name) => {
+      const node = {
+        name,
+        children: [],
+        append(child) {
+          if (child.parentNode && child.parentNode !== node) {
+            child.parentNode.children = child.parentNode.children.filter((c) => c !== child);
+          }
+          if (!node.children.includes(child)) node.children.push(child);
+          child.parentNode = node;
+        },
+        contains(target) {
+          return target === node || node.children.includes(target) || target === btn;
+        },
+      };
+      return node;
+    };
+    const body = makeContainer("body");
+    const modal = makeContainer("dialog");
+    const tipNode = {
+      id: "icon-hover-tip",
+      className: "",
+      hidden: true,
+      isConnected: true,
+      parentNode: null,
+      style: {},
+      dataset: {},
+      attrs: new Map(),
+      strong: { textContent: "" },
+      hasAttribute(k) { return this.attrs.has(k); },
+      setAttribute(k, v) { this.attrs.set(k, v); },
+      removeAttribute(k) { this.attrs.delete(k); },
+      append(child) { this.strong = child; },
+      querySelector() { return this.strong; },
+      matches: () => false,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 64, height: 28 }),
+    };
+    if (mode === "throws") {
+      tipNode.showPopover = () => { throw new Error("Popover unsupported"); };
+      tipNode.hidePopover = () => {};
+    }
+    const btn = {
+      dataset: { tip: "关闭" },
+      isConnected: true,
+      disabled: false,
+      classList: { contains: () => false },
+      getAttribute: (k) => (k === "aria-label" ? "关闭" : null),
+      hasAttribute: () => false,
+      closest: (sel) => {
+        if (sel === "[data-tip]") return btn;
+        if (sel === "dialog:modal" || sel === "dialog[open]") return modal;
+        return null;
+      },
+      contains: (node) => node === btn,
+      getBoundingClientRect: () => ({ left: 900, top: 120, right: 932, bottom: 152, width: 32, height: 32 }),
+    };
+    const outside = { closest: () => null };
+    const document = {
+      body,
+      documentElement: { clientWidth: 1440, clientHeight: 900 },
+      getElementById: () => null,
+      createElement: (tag) => (tag === "div" ? tipNode : { textContent: "" }),
+      addEventListener(type, fn) { (docListeners.get(type) || docListeners.set(type, []).get(type)).push(fn); },
+    };
+    const window = { innerWidth: 1440, innerHeight: 900, addEventListener() {} };
+    const emit = (type, ev) => { for (const fn of docListeners.get(type) || []) fn(ev); };
+    vm.runInNewContext(readWeb("app-icon-tooltip.js"), { window, document, matchMedia: () => ({ matches: false }) });
+
+    emit("pointerover", { pointerType: "mouse", clientX: 916, clientY: 136, target: btn, relatedTarget: outside });
+    assert.equal(tipNode.hidden, false, `${mode}: tooltip must be visible`);
+    assert.equal(tipNode.parentNode, modal, `${mode}: tooltip must mount inside open modal dialog`);
+    assert.equal(tipNode.strong.textContent, "关闭");
+
+    // Closing the modal dialog hides tooltip and returns it to document.body.
+    emit("close", { target: modal });
+    assert.equal(tipNode.hidden, true, `${mode}: tooltip must hide on dialog close`);
+    assert.equal(tipNode.parentNode, body, `${mode}: tooltip must return to document.body after hide`);
+  }
+});

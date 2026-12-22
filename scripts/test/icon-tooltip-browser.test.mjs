@@ -570,27 +570,44 @@ test("R3 leftovers: composer/shell icons, rich-content title boundary, and nativ
   await expandBtn.hover();
   await assertTipInsideViewport(await inspectTip(page), "放大矢量图");
 
-  // 3. P1-3 (native modal <dialog>): tooltip paints in top layer above dialog, verified by pixel diff!
+  // 3. P1-3 (native modal <dialog>): tooltip paints in top layer above dialog, verified by stable pixel diff!
   await asst.hover();
   await asst.locator('[data-prompt-button="plain"]').click();
-  const previewClose = page.locator('dialog.prompt-result-sheet[open] [data-preview-action="close"]');
+  const previewDialog = page.locator("dialog.prompt-result-sheet[open]");
+  const previewClose = previewDialog.locator('[data-preview-action="close"]');
   await previewClose.waitFor();
+  // Wait for preview body content & fonts to settle so centered dialog height does not shift during sampling (P2-1).
+  await page.waitForFunction(() => {
+    const body = document.querySelector("dialog.prompt-result-sheet[open] .sheet-body");
+    return Boolean(body && body.textContent.trim().length > 20);
+  });
+  await page.evaluate(() => document.fonts?.ready?.then?.(() => {}) || Promise.resolve());
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+
   await previewClose.hover();
   const modalTip = await inspectTip(page);
   await assertTipInsideViewport(modalTip, "关闭");
   assert.equal(await page.locator("#icon-hover-tip").evaluate((el) => el.matches(":popover-open")), true);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   const modalClip = {
     x: Math.max(0, Math.floor(modalTip.left)),
     y: Math.max(0, Math.floor(modalTip.top)),
     width: Math.ceil(modalTip.width),
     height: Math.ceil(modalTip.height),
   };
-  await capture(page, "r3-modal-dialog-top-layer-1440-light");
+  // Decouple pixel-diff sampling from optional evidence capture so DUOMU_ICON_TOOLTIP_EVIDENCE never perturbs frames.
+  assert.equal((await inspectTip(page)).visible, true);
   const modalVisiblePng = await page.screenshot({ clip: modalClip });
   await page.mouse.move(10, 10);
   assert.equal((await inspectTip(page)).visible, false);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   const modalHiddenPng = await page.screenshot({ clip: modalClip });
   assert.equal(Buffer.compare(modalVisiblePng, modalHiddenPng) !== 0, true, "tooltip above native modal dialog must visibly change pixels");
+  if (evidence) {
+    await previewClose.hover();
+    assert.equal((await inspectTip(page)).visible, true);
+    await capture(page, "r3-modal-dialog-top-layer-1440-light");
+  }
   await previewClose.click();
 
   // 4. P1-2 + P1-3 (Feishu emoji popover): child img omits native title, and tooltip paints visibly above popover!
@@ -620,18 +637,201 @@ test("R3 leftovers: composer/shell icons, rich-content title boundary, and nativ
   const popTip = await inspectTip(page);
   await assertTipInsideViewport(popTip, "测试表情7");
   assert.equal(await page.locator("#icon-hover-tip").evaluate((el) => el.matches(":popover-open")), true);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   const popClip = {
     x: Math.max(0, Math.floor(popTip.left)),
     y: Math.max(0, Math.floor(popTip.top)),
     width: Math.ceil(popTip.width),
     height: Math.ceil(popTip.height),
   };
-  await capture(page, "r3-emoji-popover-top-layer-1440-light");
+  assert.equal((await inspectTip(page)).visible, true);
   const popVisiblePng = await page.screenshot({ clip: popClip });
   await page.mouse.move(10, 10);
   assert.equal((await inspectTip(page)).visible, false);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   const popHiddenPng = await page.screenshot({ clip: popClip });
   assert.equal(Buffer.compare(popVisiblePng, popHiddenPng) !== 0, true, "tooltip above native emoji popover must visibly change pixels");
+  if (evidence) {
+    await emojiBtn.hover();
+    assert.equal((await inspectTip(page)).visible, true);
+    await capture(page, "r3-emoji-popover-top-layer-1440-light");
+  }
+
+  assert.deepEqual(errors, []);
+});
+
+test("leftovers R1: #super-jump stage tooltip sync and non-popover modal dialog fallback", async (t) => {
+  const { page, errors } = await openPage(t, { width: 1440, theme: "light" });
+  await page.evaluate(() => document.querySelector(".demo-badge")?.remove());
+  const asst = page.locator('#super-thread .msg[data-id="e2"]');
+  await asst.waitFor();
+
+  // 1. P1-1: #super-jump transitions bottom -> return -> locale switch -> click returns to reading spot.
+  // Ensure main thread is tall enough to scroll well above the bottom threshold.
+  await page.evaluate(() => {
+    const thread = document.getElementById("super-thread");
+    for (let i = 0; i < 18; i++) {
+      const m = document.createElement("div");
+      m.className = "msg say";
+      m.dataset.id = `pad-${i}`;
+      m.innerHTML = `<div class="body"><p>Padding message ${i} to create scrollback for jump button verification.</p></div>`;
+      thread.appendChild(m);
+    }
+    const sc = thread.parentElement;
+    sc.scrollTop = sc.scrollHeight;
+    sc.dispatchEvent(new Event("scroll"));
+  });
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  await page.evaluate(() => {
+    const sc = document.getElementById("super-thread").parentElement;
+    sc.scrollTop = 120;
+    sc.dispatchEvent(new Event("scroll"));
+  });
+  const jumpBtn = page.locator("#super-jump");
+  await jumpBtn.waitFor({ state: "visible" });
+  const initialScroll = await page.evaluate(() => document.getElementById("super-thread").parentElement.scrollTop);
+  assert.equal(await jumpBtn.getAttribute("title"), null, "#super-jump must not have native title in bottom stage");
+  assert.equal(await jumpBtn.getAttribute("data-stage"), "bottom");
+  await jumpBtn.hover();
+  await assertTipInsideViewport(await inspectTip(page), "跳到最新消息");
+
+  // Click to jump to bottom -> stage flips to "return"
+  await jumpBtn.click();
+  await page.waitForFunction(() => document.getElementById("super-jump")?.dataset.stage === "return");
+  await page.mouse.move(10, 10);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
+  const effectiveJumpTitle = await jumpBtn.evaluate((el) => {
+    for (let cur = el; cur; cur = cur.parentElement) {
+      if (cur.hasAttribute("title")) return cur.getAttribute("title");
+    }
+    return null;
+  });
+  assert.equal(await jumpBtn.getAttribute("title"), null, "#super-jump must never write back native title in return stage");
+  assert.ok(!effectiveJumpTitle, `effective native title must be empty, got ${effectiveJumpTitle}`);
+  assert.equal(await jumpBtn.getAttribute("aria-label"), "返回上次阅读位置");
+  await jumpBtn.hover();
+  await assertTipInsideViewport(await inspectTip(page), "返回上次阅读位置");
+
+  // Locale switch while in return stage updates both data-tip and visible tooltip
+  await page.evaluate(() => window.DuomuI18n.setLang("en"));
+  const enReturnLabel = await page.evaluate(() => window.DuomuI18n.t("collie.jumpReturn"));
+  assert.equal(await jumpBtn.getAttribute("title"), null, "#super-jump must stay free of native title after locale switch");
+  assert.equal(await jumpBtn.getAttribute("data-tip"), enReturnLabel);
+  await assertTipInsideViewport(await inspectTip(page), enReturnLabel);
+  await page.evaluate(() => window.DuomuI18n.setLang("zh"));
+  assert.equal(await jumpBtn.getAttribute("data-tip"), "返回上次阅读位置");
+
+  // Clicking in return stage actually scrolls back toward the previous reading position
+  const bottomScroll = await page.evaluate(() => document.getElementById("super-thread").parentElement.scrollTop);
+  assert.ok(bottomScroll > initialScroll + 200, `expected bottom scroll (${bottomScroll}) > initial (${initialScroll})`);
+  await jumpBtn.click();
+  await page.waitForFunction((target) => {
+    const top = document.getElementById("super-thread").parentElement.scrollTop;
+    return Math.abs(top - target) < 80;
+  }, initialScroll, { timeout: 5000 });
+
+  // 2. P1-2: Non-Popover API fallback inside modal #feedback-dialog (missing API & throwing API).
+  await page.mouse.move(10, 10);
+  await page.evaluate(() => {
+    delete HTMLElement.prototype.showPopover;
+    delete HTMLElement.prototype.hidePopover;
+    document.getElementById("icon-hover-tip")?.remove();
+  });
+  await asst.scrollIntoViewIfNeeded();
+  await asst.hover();
+  await asst.locator(".msg-acts .feedback-btn").click();
+  const fbDialog = page.locator("dialog#feedback-dialog[open]");
+  const fbClose = fbDialog.locator("#feedback-close");
+  await fbClose.waitFor();
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+  assert.equal(await fbClose.getAttribute("title"), null, "#feedback-close must not carry native title");
+  assert.equal(await fbClose.getAttribute("aria-label"), "关闭");
+  await fbClose.hover();
+  const fbTip = await inspectTip(page);
+  await assertTipInsideViewport(fbTip, "关闭");
+  assert.equal(
+    await page.locator("#icon-hover-tip").evaluate((el) => el.parentElement?.id === "feedback-dialog"),
+    true,
+    "without Popover API, tooltip must mount inside the open modal dialog",
+  );
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  // Verify BOTH upper and lower halves of tooltip visibly change pixels (not clipped by dialog or occluded by backdrop).
+  const halfH = Math.max(4, Math.floor(fbTip.height / 2));
+  const upperClip = { x: Math.max(0, Math.floor(fbTip.left)), y: Math.max(0, Math.floor(fbTip.top)), width: Math.ceil(fbTip.width), height: halfH };
+  const lowerClip = { x: Math.max(0, Math.floor(fbTip.left)), y: Math.max(0, Math.floor(fbTip.top) + halfH), width: Math.ceil(fbTip.width), height: Math.max(4, Math.ceil(fbTip.height) - halfH) };
+  const upperVis = await page.screenshot({ clip: upperClip });
+  const lowerVis = await page.screenshot({ clip: lowerClip });
+  await page.mouse.move(10, 10);
+  assert.equal((await inspectTip(page)).visible, false);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const upperHid = await page.screenshot({ clip: upperClip });
+  const lowerHid = await page.screenshot({ clip: lowerClip });
+  assert.equal(Buffer.compare(upperVis, upperHid) !== 0, true, "upper half of fallback modal tooltip must visibly render");
+  assert.equal(Buffer.compare(lowerVis, lowerHid) !== 0, true, "lower half of fallback modal tooltip must not be clipped by dialog");
+
+  if (evidence) {
+    await fbClose.hover();
+    assert.equal((await inspectTip(page)).visible, true);
+    await capture(page, "r3-leftovers-no-popover-feedback-dialog-1440-light");
+    await page.mouse.move(10, 10);
+  }
+
+  // Keyboard focus inside #feedback-dialog shows fallback tooltip on #feedback-close and hides when focus leaves.
+  await page.locator("#feedback-description").focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "feedback-close");
+  await assertTipInsideViewport(await inspectTip(page), "关闭");
+  assert.equal(await page.locator("#icon-hover-tip").evaluate((el) => el.parentElement?.id === "feedback-dialog"), true);
+  await page.locator("#feedback-description").focus();
+  assert.equal((await inspectTip(page)).visible, false, "focusing textarea must hide modal fallback tooltip");
+  assert.equal(await page.locator("#icon-hover-tip").evaluate((el) => el.parentElement === document.body), true);
+
+  // Pressing Escape closes the modal dialog cleanly without leaving any tooltip open or stranded inside dialog.
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Shift+Tab");
+  await assertTipInsideViewport(await inspectTip(page), "关闭");
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.getElementById("feedback-dialog")?.open);
+  assert.deepEqual(
+    await page.locator("#icon-hover-tip").evaluate((el) => ({
+      parentTag: el.parentElement?.tagName,
+      parentId: el.parentElement?.id || "",
+      hidden: el.hidden,
+    })),
+    { parentTag: "BODY", parentId: "", hidden: true },
+    "Escape closing modal dialog must hide tooltip and return tip element to document.body",
+  );
+
+  // Also verify throwing showPopover() triggers the same modal fallback cleanly.
+  await page.evaluate(() => {
+    HTMLElement.prototype.showPopover = () => { throw new Error("simulated showPopover failure"); };
+    HTMLElement.prototype.hidePopover = () => {};
+    if (!document.getElementById("feedback-dialog")?.open) {
+      document.getElementById("feedback-dialog")?.showModal();
+    }
+  });
+  await fbClose.waitFor();
+  await fbClose.hover();
+  await assertTipInsideViewport(await inspectTip(page), "关闭");
+  assert.equal(
+    await page.locator("#icon-hover-tip").evaluate((el) => el.parentElement?.id === "feedback-dialog"),
+    true,
+    "throwing showPopover() must also fall back to mounting inside the open modal dialog",
+  );
+  await fbClose.click();
+  await page.waitForFunction(() => !document.getElementById("feedback-dialog")?.open);
+  assert.deepEqual(
+    await page.locator("#icon-hover-tip").evaluate((el) => ({
+      parentTag: el.parentElement?.tagName,
+      parentId: el.parentElement?.id || "",
+      hidden: el.hidden,
+      text: el.textContent,
+    })),
+    { parentTag: "BODY", parentId: "", hidden: true, text: "关闭" },
+    "closing modal dialog must hide tooltip and move it back to document.body",
+  );
 
   assert.deepEqual(errors, []);
 });
