@@ -212,9 +212,21 @@
       ));
     const smallModelActive = ps.active_engine === "small-model" && !ps.fallback_reason;
     const chosenProvider = readyProviders.find((p) => p.id === data.preview_provider_id) || null;
-    const modelOptions = chosenProvider
-      ? [...(chosenProvider.models || []), ...(savedModel && !(chosenProvider.models || []).includes(savedModel) ? [savedModel] : [])]
+    const providerModels = chosenProvider && Array.isArray(chosenProvider.models)
+      ? chosenProvider.models.map((m) => String(m || "").trim()).filter(Boolean)
       : [];
+    const savedModelStale = !!(chosenProvider && savedModel && providerModels.length > 0 && !providerModels.includes(savedModel));
+    const effectiveModel = chosenProvider
+      ? (savedModelStale
+        ? (String(chosenProvider.default_model || "").trim() || providerModels[0] || "")
+        : savedModel)
+      : "";
+    const modelOptions = chosenProvider
+      ? (providerModels.length > 0 ? providerModels : (savedModel ? [savedModel] : []))
+      : [];
+    const selectedModel = savedModelStale
+      ? (modelOptions.includes(effectiveModel) ? effectiveModel : "")
+      : savedModel;
     const fallbackDisabled = ps.fallback_reason === "small_model_disabled" || !ps.small_model_enabled;
 
     const smallModelDetail = previewEngine === "small-model"
@@ -229,9 +241,12 @@
             ${chosenProvider && modelOptions.length ? `<label><span>${esc(tx("pb.previewModelLabel", null, "指定模型"))}</span>
               <select data-pb-pref="preview_model">
                 <option value="">${esc(tx("pb.previewAutoModel", null, "使用提供方默认模型"))}</option>
-                ${modelOptions.map((m) => `<option value="${esc(m)}"${m === data.preview_model ? " selected" : ""}>${esc(m)}</option>`).join("")}
+                ${modelOptions.map((m) => `<option value="${esc(m)}"${m === selectedModel ? " selected" : ""}>${esc(m)}</option>`).join("")}
               </select>
             </label>` : ""}
+            ${savedModelStale && effectiveModel
+              ? `<p class="pb-pref-note full">${esc(tx("pb.previewModelStaleFallback", { saved: savedModel, effective: effectiveModel }, `原选模型「${savedModel}」已不在提供方列表中，当前将回退使用 ${effectiveModel}。`))}</p>`
+              : ""}
           </div>`
         : `<div class="pb-pref-sub">
             <span class="pill attn">${esc(tx("pb.previewStatusFallback", null, "回退调度模型"))}</span>

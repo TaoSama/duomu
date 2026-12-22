@@ -90,6 +90,7 @@
   color: var(--t-meta);
   overflow-wrap: anywhere;
 }
+.pb-pref-note.full { flex: 1 0 100%; }
 .pb-pref-sub label { display: flex; flex-direction: column; gap: 4px; min-width: 180px; flex: 1 1 180px; font-size: var(--fs-small); color: var(--t-secondary); }
 .pb-pref-sub select { height: var(--input-h); }
 .pb-kbd {
