@@ -77,7 +77,7 @@ duomuApp.register(function* (shared) {
     const apply = (0, shared.$)("#router-apply");
     apply.hidden = !r.pending;
     apply.disabled = !!(r.switch_to || r.handover);
-    const key = [r.kind, r.model, r.effort, r.machine, r.alias, shared.modelGen, globalThis.DuomuI18n?.getLang?.() || "zh"].join("|");
+    const key = [r.alive ? 1 : 0, r.kind, r.model, r.effort, r.machine, r.alias, shared.modelGen, globalThis.DuomuI18n?.getLang?.() || "zh"].join("|");
     if (el._key === key) return;
     el._key = key;
     let model = r.model, effort = r.effort;
@@ -87,10 +87,10 @@ duomuApp.register(function* (shared) {
         const pinned = (0, shared.aliasRuns)(alias);
         model ||= pinned;
         if (model === pinned) effort ||= alias.effort;
-      } else if (r.kind) {
+      } else if (r.kind && (!r.alive || !model)) {
         const info = await (0, shared.modelsFor)((0, shared.shortKind)(r.kind), r.machine || "");
         model ||= info.default;
-        effort ||= (0, shared.defaultEffortOf)(info, (0, shared.modelOption)(info, model));
+        if (!r.alive) effort ||= (0, shared.defaultEffortOf)(info, (0, shared.modelOption)(info, model));
       }
     }
     if (el._key !== key) return;

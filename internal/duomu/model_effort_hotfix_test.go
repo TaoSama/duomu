@@ -269,3 +269,102 @@ func assertCodexAliasEffort(t *testing.T, s *Server, machine string, alias *Laun
 		t.Fatalf("alias args = %q, run = %q, err = %v; want args %q, effort %q", got, run, err, wantArgs, want)
 	}
 }
+
+func TestCodexColdStartTimeoutDoesNotInjectUnconfirmedDiskMedium(t *testing.T) {
+	node := &Server{home: t.TempDir()}
+	writeCodexEffortFixture(t, node.home, "")
+	writeFiles(t, node.codexHome(), map[string]string{
+		"models_cache.json": `{"models":[{"slug":"gpt-6.2-sol","default_reasoning_level":"low","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"}]}]}`,
+	})
+	fakeAgentBin(t, "codex", `read -r first
+printf '%s\n' '{"id":1,"result":{}}'
+read -r initialized
+read -r request
+sleep 0.6
+printf '%s\n' '{"id":2,"result":{"data":[{"model":"gpt-6.2-sol","defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]}]}}'`)
+
+	coldArgs, coldRun, err := node.resolveLaunchEffort(t.Context(), "", "codex", nil, []string{"-m", "gpt-6.2-sol"}, false)
+	if err != nil || !slices.Equal(coldArgs, []string{"-m", "gpt-6.2-sol"}) || coldRun != [2]string{"gpt-6.2-sol", ""} {
+		t.Fatalf("cold timeout launch = %q run=%v err=%v; must not inject unconfirmed disk medium", coldArgs, coldRun, err)
+	}
+
+	rec := httptest.NewRecorder()
+	node.listModels(rec, httptest.NewRequest(http.MethodGet, "/api/models?kind=codex", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/models returned %d %s", rec.Code, rec.Body)
+	}
+	var picker ModelInfo
+	if err := json.Unmarshal(rec.Body.Bytes(), &picker); err != nil {
+		t.Fatal(err)
+	}
+	if got := findModel(picker.Models, "gpt-6.2-sol").Efforts; !slices.Equal(got, []string{"low", "high"}) {
+		t.Fatalf("picker efforts = %v; want [low high]", got)
+	}
+
+	warmArgs, warmRun, err := node.resolveLaunchEffort(t.Context(), "", "codex", nil, []string{"-m", "gpt-6.2-sol"}, false)
+	wantWarm := []string{"-m", "gpt-6.2-sol", "-c", `model_reasoning_effort="high"`}
+	if err != nil || !slices.Equal(warmArgs, wantWarm) || warmRun != [2]string{"gpt-6.2-sol", "high"} {
+		t.Fatalf("warm launch = %q run=%v err=%v; want high", warmArgs, warmRun, err)
+	}
+}
+
+func TestCodexExplicitEmptyAppServerEffortsOverridesDisk(t *testing.T) {
+	node := &Server{home: t.TempDir()}
+	writeCodexEffortFixture(t, node.home, "")
+	writeFiles(t, node.codexHome(), map[string]string{
+		"models_cache.json": `{"models":[{"slug":"gpt-6.2-sol","default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"}]}]}`,
+	})
+	fakeAgentBin(t, "codex", `read -r first
+printf '%s\n' '{"id":1,"result":{}}'
+read -r initialized
+read -r request
+printf '%s\n' '{"id":2,"result":{"data":[{"model":"gpt-6.2-sol","supportedReasoningEfforts":[]}]}}'`)
+
+	rec := httptest.NewRecorder()
+	node.listModels(rec, httptest.NewRequest(http.MethodGet, "/api/models?kind=codex", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/models returned %d %s", rec.Code, rec.Body)
+	}
+	var picker ModelInfo
+	if err := json.Unmarshal(rec.Body.Bytes(), &picker); err != nil {
+		t.Fatal(err)
+	}
+	if got := findModel(picker.Models, "gpt-6.2-sol").Efforts; got == nil || len(got) != 0 {
+		t.Fatalf("picker efforts = %#v; want non-nil empty []", got)
+	}
+
+	got, run, err := node.resolveLaunchEffort(t.Context(), "", "codex", nil, []string{"-m", "gpt-6.2-sol"}, false)
+	if err != nil || !slices.Equal(got, []string{"-m", "gpt-6.2-sol"}) || run != [2]string{"gpt-6.2-sol", ""} {
+		t.Fatalf("launch with explicit empty app-server enum = %q run=%v err=%v; must not inject disk medium", got, run, err)
+	}
+}
+
+func TestCodexRemovingConfigModelUsesCatalogDefaultNotStaleConfig(t *testing.T) {
+	node := &Server{home: t.TempDir()}
+	writeCodexEffortFixture(t, node.home, "")
+	writeFiles(t, node.codexHome(), map[string]string{
+		"config.toml":       "model = \"prior-model\"\n",
+		"models_cache.json": `{"models":[]}`,
+	})
+	fakeAgentBin(t, "codex", `read -r first
+printf '%s\n' '{"id":1,"result":{}}'
+read -r initialized
+read -r request
+printf '%s\n' '{"id":2,"result":{"data":[{"model":"prior-model","supportedReasoningEfforts":[{"reasoningEffort":"medium"}]},{"model":"agent-default","isDefault":true,"supportedReasoningEfforts":[{"reasoningEffort":"high"}]}]}}'`)
+
+	rec := httptest.NewRecorder()
+	node.listModels(rec, httptest.NewRequest(http.MethodGet, "/api/models?kind=codex", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/models returned %d %s", rec.Code, rec.Body)
+	}
+
+	// Remove model from config.toml after cache is primed.
+	writeFiles(t, node.codexHome(), map[string]string{
+		"config.toml": "",
+	})
+	got, run, err := node.resolveLaunchEffort(t.Context(), "", "codex", nil, nil, false)
+	want := []string{"-c", `model_reasoning_effort="high"`}
+	if err != nil || !slices.Equal(got, want) || run != [2]string{"", "high"} {
+		t.Fatalf("launch after removing config model = %q run=%v err=%v; want high for agent-default", got, run, err)
+	}
+}

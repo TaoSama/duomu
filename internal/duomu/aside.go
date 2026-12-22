@@ -226,9 +226,30 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 	_, pinnedEffort := launchFlags(bin, keep)
 	_, variantEffort := agySplit(model)
 	selected := cmp.Or(pinnedEffort, run.Effort)
-	otherCodexConfig := bin == "codex" && selected == "" && aliasEnv["CODEX_HOME"] != ""
-	if (model != "" || selected != "") && !otherCodexConfig && (bin != "agy" || (variantEffort == "" && agyTakesEffort(model))) {
+	otherConfig := selected == "" && ((bin == "codex" && aliasEnv["CODEX_HOME"] != "") ||
+		(bin == "claude" && (aliasEnv["CLAUDE_CONFIG_DIR"] != "" || aliasEnv["CLAUDE_CODE_EFFORT_LEVEL"] != "")))
+	resolveAside := !otherConfig && ((bin == "codex") ||
+		(bin == "claude" && (model != "" || selected != "")) ||
+		(bin == "agy" && (model != "" || selected != "") && variantEffort == "" && agyTakesEffort(model)))
+	if resolveAside {
 		info := s.modelsOn(ctx, "", bin)
+		if info != nil && (bin == "codex" || bin == "claude") {
+			// Isolated codex (--ignore-user-config) and claude (--setting-sources "")
+			// do not inherit user config defaults; resolve against what the command
+			// will actually run.
+			cp := *info
+			cp.DefaultEffort = ""
+			if bin == "codex" {
+				cp.Default = info.catalogDefault
+			} else {
+				cp.Default = ""
+				cp.Models = slices.Clone(info.Models)
+				for i := range cp.Models {
+					cp.Models[i].DefaultEffort = ""
+				}
+			}
+			info = &cp
+		}
 		effort, err := resolveModelEffort(info, model, selected, false)
 		if err != nil {
 			return "", err

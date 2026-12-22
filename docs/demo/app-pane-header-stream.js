@@ -220,11 +220,10 @@ duomuApp.register(function* (shared) {
     if (seq !== sessSeq) return;
     (0, shared.setModelRetry)(mSel, info, () => renderSessionChips(v, true));
     const own = !run[0], model = run[0] || info.default || "";
-    const currentModel = (0, shared.modelOption)(info, model);
-    const effort = run[1] || (0, shared.observedEffortOf)(info, currentModel);
+    const effort = (0, shared.observedEffortOf)(run[1]);
     const targetModel = ps?.model || model;
     const target = (0, shared.modelOption)(info, targetModel);
-    const targetEffort = ps ? ps.effort || (target?.efforts?.includes(effort) ? effort : (0, shared.observedEffortOf)(info, target)) : effort;
+    const targetEffort = ps ? ps.effort || (target?.efforts?.includes(effort) ? effort : "") : effort;
     const list = [...(info.models || [])];
     if (model && !list.some((m) => m.id === model)) list.unshift({ id: model });
     if (targetModel && !list.some((m) => m.id === targetModel)) list.push({ id: targetModel });

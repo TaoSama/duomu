@@ -3,8 +3,11 @@ package duomu
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -144,6 +147,9 @@ func (e *unsupportedModelEffort) Error() string {
 // supported level). Automatic callers may adapt a saved or carried-over choice;
 // UI/API choices are validated against the target model.
 func resolveModelEffort(info *ModelInfo, model, effort string, strict bool) (string, error) {
+	if info == nil || (info.Stale && !info.Cached) {
+		return effort, nil
+	}
 	model = cmp.Or(model, info.Default)
 	m := findModel(info.Models, model)
 	if len(m.Efforts) == 0 {
@@ -200,6 +206,104 @@ func resolveModelEffort(info *ModelInfo, model, effort string, strict bool) (str
 	return chosen, nil
 }
 
+func claudeLaunchUsesOtherConfig(alias *LauncherAlias, args []string) bool {
+	return flagValue(args, "--settings") != "" ||
+		alias != nil && (slices.Contains(alias.Env, "CLAUDE_CONFIG_DIR") ||
+			slices.Contains(alias.Env, "CLAUDE_CODE_EFFORT_LEVEL") ||
+			flagValue(alias.launchArgs(), "--settings") != "")
+}
+
+func readClaudeSettingsArg(home, raw string) (claudeSettings, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.HasPrefix(raw, "$") {
+		return claudeSettings{}, false
+	}
+	b := []byte(raw)
+	if !strings.HasPrefix(raw, "{") {
+		var err error
+		b, err = os.ReadFile(expandIn(home, raw))
+		if err != nil {
+			return claudeSettings{}, false
+		}
+	}
+	var c claudeSettings
+	if json.Unmarshal(b, &c) != nil {
+		return claudeSettings{}, false
+	}
+	return c, true
+}
+
+func (s *Server) claudeModelsForLaunch(ctx context.Context, machine string, alias *LauncherAlias, passed []string) (*ModelInfo, bool) {
+	if !claudeLaunchUsesOtherConfig(alias, passed) {
+		return s.modelsOn(ctx, machine, "claude"), true
+	}
+	if machine != "" {
+		return nil, false
+	}
+	dir := claudeRoot(s.home)
+	if alias != nil && slices.Contains(alias.Env, "CLAUDE_CONFIG_DIR") {
+		rawDir := alias.rawEnv["CLAUDE_CONFIG_DIR"]
+		if rawDir == "" || strings.HasPrefix(rawDir, "$") {
+			return nil, false
+		}
+		dir = expandIn(s.home, rawDir)
+	}
+	cfg := claudeSettingsAt(dir)
+	sArg := flagValue(passed, "--settings")
+	if sArg == "" && alias != nil {
+		sArg = flagValue(alias.launchArgs(), "--settings")
+	}
+	if sArg != "" {
+		overlay, ok := readClaudeSettingsArg(s.home, sArg)
+		if !ok {
+			return nil, false
+		}
+		cfg.Model = cmp.Or(overlay.Model, cfg.Model)
+		cfg.Effort = cmp.Or(overlay.Effort, cfg.Effort)
+		if len(overlay.Env) > 0 {
+			envCopy := maps.Clone(cfg.Env)
+			if envCopy == nil {
+				envCopy = make(map[string]string, len(overlay.Env))
+			}
+			maps.Copy(envCopy, overlay.Env)
+			cfg.Env = envCopy
+		}
+		if len(overlay.ModelSettings) > 0 {
+			msCopy := maps.Clone(cfg.ModelSettings)
+			if msCopy == nil {
+				msCopy = make(map[string]struct {
+					AutoCompactWindow json.RawMessage `json:"autoCompactWindow"`
+					Effort            string          `json:"effortLevel"`
+				}, len(overlay.ModelSettings))
+			}
+			maps.Copy(msCopy, overlay.ModelSettings)
+			cfg.ModelSettings = msCopy
+		}
+	}
+	if alias != nil && len(alias.rawEnv) > 0 {
+		envCopy := maps.Clone(cfg.Env)
+		if envCopy == nil {
+			envCopy = make(map[string]string, len(alias.rawEnv))
+		}
+		for k, v := range alias.rawEnv {
+			if v != "" && !strings.HasPrefix(v, "$") {
+				envCopy[k] = v
+			}
+		}
+		cfg.Env = envCopy
+	}
+	if alias != nil && slices.Contains(alias.Env, "CLAUDE_CODE_EFFORT_LEVEL") {
+		rawEff := alias.rawEnv["CLAUDE_CODE_EFFORT_LEVEL"]
+		if rawEff == "" || strings.HasPrefix(rawEff, "$") {
+			return nil, false
+		}
+		cfg.Effort = rawEff
+	}
+	info := &ModelInfo{Kind: "claude", Efforts: allEfforts}
+	claudeModelsFrom(cfg, info)
+	return info, true
+}
+
 // resolveLaunchEffort runs after alias resolution so it validates against the
 // model the command will actually use. The returned run describes the flags
 // applied to the process, including a default Duomu had to make explicit.
@@ -208,32 +312,80 @@ func (s *Server) resolveLaunchEffort(ctx context.Context, machine, kind string, 
 	if alias != nil {
 		passed = aliasArgs(alias, args)
 	}
-	model, effort := launchFlags(kind, passed)
-	model = aliasModel(alias, model)
+	explicitModel, effort := launchFlags(kind, passed)
+	model := aliasModel(alias, explicitModel)
 	if alias != nil && effort == "" {
 		effort = alias.Effort
-	}
-	if kind == "agy" {
-		pinned := model
-		if alias != nil {
-			pinned = cmp.Or(alias.Model, model)
-		}
-		if _, level := agySplit(pinned); level != "" {
-			return args, [2]string{model, level}, nil
-		}
 	}
 	run := [2]string{model, effort}
 	// Resuming an existing conversation preserves its original effort unless
 	// the caller explicitly asks for an override.
-	if effort == "" && isResumeLaunch(kind, args) {
+	if effort == "" && (isResumeLaunch(kind, args) || isResumeLaunch(kind, passed) || (alias != nil && isResumeLaunch(kind, alias.launchArgs()))) {
 		return args, run, nil
 	}
-	// The machine catalog describes its default configuration. An explicit
-	// Codex profile or alias-specific home may supply a different effort.
-	if kind == "codex" && effort == "" && codexLaunchUsesOtherConfig(alias, passed) {
-		return args, run, nil
+	var info *ModelInfo
+	switch kind {
+	case "agy":
+		pinned := explicitModel
+		if alias != nil {
+			pinned = cmp.Or(alias.Model, explicitModel)
+		}
+		if _, level := agySplit(pinned); level != "" {
+			return args, [2]string{model, level}, nil
+		}
+		var settings string
+		if alias != nil {
+			settings = flagValue(alias.launchArgs(), "--settings")
+		}
+		if settings == "" {
+			settings = flagValue(passed, "--settings")
+		}
+		if pinned == "" && settings != "" {
+			if machine != "" {
+				if effort == "" {
+					return args, run, nil
+				}
+				info = s.modelsOn(ctx, machine, kind)
+				break
+			}
+			info = s.modelsOn(ctx, machine, kind)
+			id := agySettingsModel(s.home, settings, agyKnownVariants())
+			if id == "" {
+				if effort == "" {
+					return args, run, nil
+				}
+				break
+			}
+			base, level := agySplitOrName(id)
+			if level != "" {
+				if effort == "" {
+					return args, [2]string{cmp.Or(model, base), level}, nil
+				}
+				model = cmp.Or(model, base)
+			} else {
+				cp := *info
+				cp.Default, cp.DefaultEffort = base, ""
+				info = &cp
+				model = cmp.Or(model, base)
+			}
+		}
+	case "codex":
+		// The machine catalog describes its default configuration. An explicit
+		// Codex profile or alias-specific home may supply a different effort.
+		if effort == "" && codexLaunchUsesOtherConfig(alias, passed) {
+			return args, run, nil
+		}
+	case "claude":
+		var known bool
+		info, known = s.claudeModelsForLaunch(ctx, machine, alias, passed)
+		if !known {
+			return args, run, nil
+		}
 	}
-	resolved, err := resolveModelEffort(s.modelsOn(ctx, machine, kind), model, effort, strict)
+	if info == nil {
+		info = s.modelsOn(ctx, machine, kind)
+	}
+	resolved, err := resolveModelEffort(info, model, effort, strict)
 	if err != nil || resolved == effort {
 		return args, run, err
 	}

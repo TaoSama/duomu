@@ -104,7 +104,11 @@ test("catalog effort labels align with launch default policy and preserve existi
   assert.equal(getDefault({ kind: "codex" }, { ...opus, default_effort: "low" }, "", { kind: "codex", args: ["-p", "tuned"] }), "");
   assert.equal(getDefault({ kind: "codex" }, { ...opus, default_effort: "low" }, "", { kind: "codex", env: ["CODEX_HOME"] }), "");
   assert.equal(typeof ctx.observedEffortOf, "function");
+  assert.equal(ctx.observedEffortOf(""), "");
+  assert.equal(ctx.observedEffortOf("high"), "high");
+  assert.equal(ctx.observedEffortOf({ kind: "codex", default_effort: "high" }, opus), "");
   assert.equal(ctx.observedEffortOf({ kind: "codex", default_effort: "" }, { ...opus, default_effort: "low" }), "");
   assert.equal(ctx.observedEffortOf({ kind: "codex", default_effort: "persistent" }, { ...opus, default_effort: "low" }), "");
-  assert.equal(ctx.observedEffortOf({ kind: "codex", default_effort: "high" }, opus), "high");
+  assert.equal(getDefault({ kind: "claude" }, opus, "", { kind: "claude", env: ["CLAUDE_CONFIG_DIR"] }), "");
+  assert.equal(getDefault(agy, hydrogen, "", { kind: "agy", args: ["--settings", '{"model":"Gemini Fixture (Low)"}'] }), "");
 });

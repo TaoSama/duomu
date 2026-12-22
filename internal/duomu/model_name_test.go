@@ -107,3 +107,32 @@ async function check() {
 check().catch((err) => { console.error(err); process.exitCode = 1; });
 `, "ROUTER_MODEL_OK")
 }
+
+func TestWebRunningRouterDoesNotFabricateDefaultEffort(t *testing.T) {
+	runAppJS(t, `
+async function check() {
+  const { renderRouterModel, ctx } = loadApp("renderRouterModel", {
+    fetch: async () => ({
+      ok: true,
+      headers: { get: () => null },
+      json: async () => ({
+        kind: "codex",
+        default: "fixture",
+        default_effort: "high",
+        models: [{ id: "fixture", default_effort: "high", efforts: ["low", "medium", "high"] }],
+      }),
+    }),
+  });
+  const label = {}, apply = {};
+  ctx.document.querySelector = (sel) => ({ "#router-model": label, "#router-apply": apply })[sel];
+  await renderRouterModel({ kind: "codex", alive: true, model: "fixture", effort: "" });
+  assert.equal(label.innerHTML, "Fixture");
+  await renderRouterModel({ kind: "codex", alive: true, model: "fixture", effort: "low" });
+  assert.equal(label.innerHTML, "Fixture · 思考 低");
+  await renderRouterModel({ kind: "codex", alive: false, model: "fixture", effort: "" });
+  assert.equal(label.innerHTML, "Fixture · 思考 高（默认）");
+  console.log("RUNNING_ROUTER_OK");
+}
+check().catch((err) => { console.error(err); process.exitCode = 1; });
+`, "RUNNING_ROUTER_OK")
+}

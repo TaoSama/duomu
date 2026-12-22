@@ -74,9 +74,12 @@ func parseCodexEffortCatalogWithDefault(data []byte) codexDiskCatalog {
 		if levels == nil {
 			levels = m.Efforts
 		}
-		for _, e := range levels {
-			if e.Effort != "" {
-				model.Efforts = append(model.Efforts, e.Effort)
+		if levels != nil {
+			model.Efforts = make([]string, 0, len(levels))
+			for _, e := range levels {
+				if e.Effort != "" {
+					model.Efforts = append(model.Efforts, e.Effort)
+				}
 			}
 		}
 		models = append(models, model)
@@ -85,7 +88,7 @@ func parseCodexEffortCatalogWithDefault(data []byte) codexDiskCatalog {
 }
 
 func codexCatalogHasMissingEfforts(models []ModelOpt) bool {
-	return slices.ContainsFunc(models, func(m ModelOpt) bool { return len(m.Efforts) == 0 })
+	return slices.ContainsFunc(models, func(m ModelOpt) bool { return m.Efforts == nil })
 }
 
 // Launch shares the same cached app-server probe as the model picker so UI
@@ -104,13 +107,13 @@ func (s *Server) codexModelsForLaunch(ctx context.Context, disk *ModelInfo) *Mod
 	}
 	if probed != nil {
 		disk.Models = mergeCodexLaunchModels(disk.Models, probed.Models)
-		if disk.Default == "" {
-			disk.Default = probed.Default
-		}
-		disk.Cached = probed.Cached
+		disk.catalogDefault = cmp.Or(probed.catalogDefault, diskDefault)
+		disk.Cached = probed.Cached || (err != nil && !probed.Stale && len(probed.Models) > 0)
+	} else {
+		disk.catalogDefault = diskDefault
 	}
 	if disk.Default == "" {
-		disk.Default = diskDefault
+		disk.Default = disk.catalogDefault
 	}
 	discovered := finishCodexModels(disk)
 	disk.Stale = !discovered || err != nil || (probed != nil && probed.Stale)
@@ -120,12 +123,19 @@ func (s *Server) codexModelsForLaunch(ctx context.Context, disk *ModelInfo) *Mod
 func mergeCodexLaunchModels(disk, probed []ModelOpt) []ModelOpt {
 	models := slices.Clone(disk)
 	for _, p := range probed {
+		if p.synthetic {
+			continue
+		}
 		i := slices.IndexFunc(models, func(m ModelOpt) bool { return m.ID == p.ID })
 		if i < 0 {
 			models = append(models, p)
-		} else if len(p.Efforts) > 0 {
+		} else {
 			models[i].Efforts = p.Efforts
-			models[i].DefaultEffort = cmp.Or(p.DefaultEffort, models[i].DefaultEffort)
+			if len(p.Efforts) > 0 {
+				models[i].DefaultEffort = cmp.Or(p.DefaultEffort, models[i].DefaultEffort)
+			} else {
+				models[i].DefaultEffort = ""
+			}
 		}
 	}
 	return models
