@@ -97,7 +97,7 @@ duomuApp.register(function* (shared) {
   let loading = false, stale = false, slow = false;
   const lastQuery = { main: "", current: "", all: "", bookmarks: "" };
   const onAgentScope = () => scope === "all" || scope === "current";
-  const rows = () => Array.from(list.children);
+  const rows = () => Array.from(list.querySelectorAll('[role="option"]'));
   const query = () => input.value.trim();
   const narrow = () => (0, shared.narrow)();
   const hasFilters = () => criteria.role || criteria.engine || criteria.since !== "all" || criteria.session || criteria.caseSensitive;
@@ -154,7 +154,10 @@ duomuApp.register(function* (shared) {
     (0, shared.syncPick)(sessionSelect);
   }
   function renderSessionHits() {
-    return result.hits.map((h, i) => {
+    if (!result.hits.length) return "";
+    const heading = !query() && !hasFilters()
+      ? `<div class="search-group-h" role="presentation">${label("search.groupRecent")}</div>` : "";
+    return heading + result.hits.map((h, i) => {
       const title = h.title || currentTarget?.title || model.engineDisplayName(h.kind);
       const when = shared.searchTurnTime(h.at);
       const role = shared.searchRoleLabel(h.role, h.tool_name);
@@ -171,20 +174,33 @@ duomuApp.register(function* (shared) {
     const rowWithFocus = document.activeElement?.closest('[role="option"]');
     const restoreRow = rowWithFocus && list.contains(rowWithFocus);
     const hadMoreFocus = document.activeElement === more;
+    const isBrowse = !query() && !hasFilters();
     list.innerHTML = onAgentScope() ? renderSessionHits() : shared.renderMainSearchHits(result.hits, query());
     more.hidden = !result.hasMore;
     more.setAttribute("aria-disabled", String(loading));
+    const moreKey = !query() ? "search.loadMoreRecent" : "tsearch.loadMore";
+    more.dataset.i18n = moreKey;
+    more.textContent = t(moreKey);
     coverage.textContent = result.coverage
       ? model.formatCoverageSummary(result.coverage, result.total, shared.tx, { omitTotal: true }) : "";
     coverage.hidden = !coverage.textContent;
     const total = result.totalCapped ? `${result.total}+` : result.total;
-    $("#super-search-meta").textContent = result.total == null || result.error ? "" : result.hasMore
+    $("#super-search-meta").textContent = isBrowse || result.total == null || result.error ? "" : result.hasMore
       ? t("tsearch.countMore", { shown: result.hits.length, total })
       : t("tsearch.count", { n: total });
+    const emptyKey = isBrowse
+      ? (scope === "bookmarks" ? "search.noBookmarks"
+        : scope === "all" ? "search.emptyRecentSessions"
+        : scope === "current" ? "search.emptyRecentCurrent"
+        : "search.emptyRecentMain")
+      : "search.noResults";
     const message = loading ? (onAgentScope() ? "tsearch.loading" : "search.loading")
-      : result.error || (!stale && !result.hits.length ? "search.noResults" : "");
+      : result.error || (!stale && !result.hits.length ? emptyKey : "");
+    const isBlank = !loading && !result.error && !!message;
     empty.hidden = !message;
-    empty.innerHTML = message ? `<span>${label(message)}</span>
+    empty.classList.toggle("is-blank", isBlank);
+    const blankIcon = isBlank ? ico(scope === "bookmarks" ? "bookmark" : "search") : "";
+    empty.innerHTML = message ? `${blankIcon}<span>${label(message)}</span>
       ${slow && loading ? `<button type="button" class="btn small ghost" data-search-cancel>${label("tsearch.cancelSearch")}</button>` : ""}
       ${result.error && !loading ? `<button type="button" class="btn small" data-search-refresh>${label("tsearch.refresh")}</button>` : ""}
       ${!loading && !result.error && hasFilters() ? `<button type="button" class="btn small" data-search-reset>${label("tsearch.clearFilters")}</button>` : ""}` : "";
@@ -217,8 +233,13 @@ duomuApp.register(function* (shared) {
     if (narrow() && !previewing) { shared.closeTranscriptReader(); return; }
     const hit = result.hits[active];
     const target = hit && (onAgentScope() ? hitTarget(hit) : shared.mainSearchPreviewTarget(hit));
+    const previewQuery = hit?.bookmark
+      ? shared.parseBookmarkSearchQuery(query()).cleanQ
+      : hit?.href && globalThis.duomuSearchTaskQuery
+        ? globalThis.duomuSearchTaskQuery.parse(query()).textQuery
+        : query();
     shared.openContextHit(hit, target, {
-      query: hit?.bookmark ? shared.parseBookmarkSearchQuery(query()).cleanQ : query(),
+      query: previewQuery,
       caseSensitive: criteria.caseSensitive, hits: result.hits, hitIdx: active,
       load: hit && !onAgentScope() ? (before, after, signal) => shared.loadMainSearchPreview(hit, before, after, signal) : null,
       controller: { refreshSearch: refresh, markStaleGeneration: () => { stale = true; syncUI(); } },
@@ -469,6 +490,7 @@ duomuApp.register(function* (shared) {
     else mainBtn.setAttribute?.("data-tip", mainTip);
     mainBtn.removeAttribute?.("title");
     syncUI();
+    if (dialog.open) renderResults();
   }
   globalThis.DuomuI18n.onChange(syncLabels);
   syncLabels();

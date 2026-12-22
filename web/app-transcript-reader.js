@@ -191,6 +191,7 @@ duomuApp.register(function* (shared) {
       parts.push(`<button type="button" class="btn small tr-edge-btn" data-tr-more="before">${esc(tx("tsearch.loadBefore", "阅读前文"))}</button>`);
     }
 
+    const hasQuery = !!String(readerState.query || "").trim();
     for (const item of data.items) {
       const isTarget = !!item.target;
       const who = item.who || (item.role === "user"
@@ -201,7 +202,7 @@ duomuApp.register(function* (shared) {
       const tLabel = item.turn ? tx("tsearch.turnLabel", "第 {n} 轮", { n: item.turn }) : "";
       const timeStr = formatTurnTime(item.at);
       const metaLine = [tLabel, timeStr].filter(Boolean).join(" · ");
-      const hitBadge = isTarget ? `<span class="tr-turn-hit-pill">${esc(tx("tsearch.hitBadge", "命中原文"))}</span>` : "";
+      const hitBadge = isTarget && hasQuery ? `<span class="tr-turn-hit-pill">${esc(tx("tsearch.hitBadge", "命中原文"))}</span>` : "";
 
       let bodyHTML = "";
       if (item.role === "tool") {

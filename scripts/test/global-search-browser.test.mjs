@@ -80,13 +80,85 @@ test("cross-session history hit loads the archived transcript preview", () => wi
   assert.equal(await input(page).inputValue(), archivedQuery);
 }));
 
+test("empty search across all scopes shows recent content or tailored empty state without hit badges", () => withSearch({ worker: true }, async page => {
+  await page.keyboard.press("Control+k");
+  await hits(page).first().waitFor();
+
+  // Main tab ("对话与任务"): active tasks first, then recent main-chat messages, then archived tasks;
+  // group headers present, meta count empty, no "命中原文" badge in preview.
+  const groups = page.locator("#super-search-list .search-group-h");
+  await groups.first().waitFor();
+  assert.deepEqual(await groups.allInnerTexts(), ["进行中任务", "最近对话", "已归档任务"]);
+  assert.equal(await page.locator("#super-search-meta").textContent(), "");
+  await preview(page).waitFor();
+  assert.equal(await preview(page).locator(".tr-turn-hit-pill").count(), 0);
+  const firstOption = hits(page).first();
+  assert.match(await firstOption.innerText(), /任务/);
+  assert.doesNotMatch(await firstOption.innerText(), /已归档/);
+  assert.equal(await hits(page).filter({ hasText: "larkx-" }).count(), 0, "external/Feishu workers stay out of main-chat recent tasks");
+  assert.ok(await hits(page).filter({ hasText: "会话" }).count() >= 3, "recent main chat messages are visible");
+  const archived = hits(page).filter({ hasText: "任务" }).filter({ hasText: "已归档" });
+  assert.equal(await archived.count(), 1);
+  const kinds = await hits(page).evaluateAll((els) => els.map((el) =>
+    el.classList.contains("is-chat") ? "chat"
+      : el.querySelector(".ss-when")?.textContent?.trim() === "已归档" ? "archived" : "active"));
+  const firstChatIdx = kinds.indexOf("chat");
+  const archivedIdx = kinds.indexOf("archived");
+  assert.ok(kinds[0] === "active" && firstChatIdx > 0 && archivedIdx > firstChatIdx,
+    `order is active tasks -> recent chat -> archived tasks: ${JSON.stringify(kinds)}`);
+
+  // Typing a query restores match count and "命中原文" badge and removes browse group headers.
+  await input(page).fill("分页");
+  await page.waitForFunction(() => (document.querySelector("#super-search-meta")?.textContent || "").includes("条"));
+  assert.equal(await groups.count(), 0);
+  await preview(page).locator(".tr-turn-hit-pill").waitFor();
+
+  // Clear back to empty and switch to Agent sessions ("Agent 会话").
+  await page.locator("#super-search-clear").click();
+  await groups.first().waitFor();
+  await page.locator('[data-search-scope="all"]').click();
+  await hits(page).first().waitFor();
+  assert.deepEqual(await groups.allInnerTexts(), ["最近"]);
+  assert.equal(await page.locator("#super-search-meta").textContent(), "");
+  await preview(page).waitFor();
+  assert.equal(await preview(page).locator(".tr-turn-hit-pill").count(), 0);
+  const moreBtn = page.locator("[data-search-more]");
+  if (await moreBtn.isVisible()) {
+    assert.equal(await moreBtn.textContent(), "加载更早的记录");
+  }
+
+  // Switch to Bookmarks ("书签") when no bookmarks exist: tailored empty state, no "没有匹配结果" or "0 条".
+  await page.locator('[data-search-scope="bookmarks"]').click();
+  await page.locator(".search-empty").getByText("还没有书签").waitFor();
+  assert.equal(await page.locator("#super-search-meta").textContent(), "");
+  assert.equal(await page.locator(".search-empty").getByText("没有匹配结果").count(), 0);
+
+  // Close, save a bookmark from main chat, reopen Bookmarks tab: shows "全部书签" group without hit badge.
+  await page.keyboard.press("Escape");
+  const lastMsg = page.locator("#super-thread .msg:has(.msg-acts [data-bm-entry])").last();
+  await lastMsg.hover();
+  await lastMsg.locator(".msg-acts [data-bm-entry]").click();
+  await page.keyboard.press("Control+k");
+  await page.locator('[data-search-scope="bookmarks"]').click();
+  await hits(page).first().waitFor();
+  assert.deepEqual(await groups.allInnerTexts(), ["全部书签"]);
+  assert.equal(await page.locator("#super-search-meta").textContent(), "");
+  await preview(page).waitFor();
+  assert.equal(await preview(page).locator(".tr-turn-hit-pill").count(), 0);
+}));
+
 test("current-session empty search browses all roles before and after filtering", () => withSearch({ hash: paneHash }, async page => {
   await page.keyboard.press("Control+f");
   assert.equal(await input(page).inputValue(), "");
   await hits(page).filter({ hasText: "migrations/" }).first().waitFor();
+  assert.equal(await page.locator("#super-search-meta").textContent(), "");
+  await preview(page).waitFor();
+  assert.equal(await preview(page).locator(".tr-turn-hit-pill").count(), 0);
   const all = await hits(page).count();
   await page.locator("[data-search-role=tool]").click();
   await hits(page).filter({ hasText: "工具 · Bash" }).first().waitFor();
+  assert.match(await page.locator("#super-search-meta").textContent(), /条/);
+  assert.equal(await preview(page).locator(".tr-turn-hit-pill").count(), 0);
   const tools = await hits(page).count();
   assert.ok(tools > 0 && tools < all);
   await page.locator('[data-search-role=""]').click();

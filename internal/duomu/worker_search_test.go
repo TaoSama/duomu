@@ -81,9 +81,15 @@ func TestSuperSearchWorkerTasks(t *testing.T) {
 		!strings.Contains(hits[0].Snippet, "极限页码") {
 		t.Fatalf("title and late task match: %+v", hits)
 	}
-	if recent := read("", "&workers=1"); recent.Total != 0 || len(recent.Results) != 0 || len(recent.Workers) != 1 ||
-		recent.Workers[0].HistoryID != "correct-history" {
-		t.Fatalf("empty query should return only recent openable ended tasks: %+v", recent)
+	if empty := read("", "&workers=1"); empty.Total != 0 || len(empty.Results) != 0 || len(empty.Workers) != 0 {
+		t.Fatalf("empty query without browse=1 should return no messages or tasks: %+v", empty)
+	}
+	browse := read("", "&workers=1&browse=1")
+	if browse.Total != 1 || len(browse.Results) != 1 || browse.Results[0].ID != "e1" {
+		t.Fatalf("browse=1 should return recent main chat messages: %+v", browse)
+	}
+	if len(browse.Workers) != 2 || browse.Workers[0].PaneID != "pane" || browse.Workers[1].HistoryID != "correct-history" {
+		t.Fatalf("browse=1 should list active tasks before archived tasks: %+v", browse.Workers)
 	}
 	if all := read("进行中", "&workers=1&task_q="); len(all.Workers) != 2 ||
 		len([]rune(all.Workers[0].Snippet)) > searchSnippetRunes || all.Workers[0].PaneID != "pane" {
@@ -103,5 +109,73 @@ func TestWorkerSearchSnippetWithEmptyBrief(t *testing.T) {
 	terms := [][]rune{toLowerRunes("分页")}
 	if snippet, ok := workerSearchSnippet("分页检查", "verify-orders", "  ", terms); !ok || snippet != "verify-orders" {
 		t.Fatalf("empty task should show its worker name: %q, %v", snippet, ok)
+	}
+}
+
+func TestSuperSearchBrowseOrdersActiveBeforeNewerEndedAndPagesMessages(t *testing.T) {
+	sp, _, call := newPendingTestEnv(t)
+	now := time.Now()
+	history.Lock()
+	oldList, oldLoaded := history.list, history.loaded
+	history.loaded = true
+	history.list = []*Ended{
+		{ID: "h-newer", Name: "done-just-now", Title: "刚归档任务", Session: "s-done", Kind: "claude", Ended: now},
+	}
+	history.Unlock()
+	t.Cleanup(func() {
+		history.Lock()
+		history.list, history.loaded = oldList, oldLoaded
+		history.Unlock()
+	})
+	titles.Lock()
+	oldTitles := titles.by[""]
+	titles.by[""] = &titleCache{m: map[string]paneSession{"pane-live": {Title: "长跑进行中任务", Session: "s-live"}}}
+	titles.Unlock()
+	t.Cleanup(func() {
+		titles.Lock()
+		titles.by[""] = oldTitles
+		titles.Unlock()
+	})
+
+	sp.mu.Lock()
+	sp.st.Workers = map[string]*Worker{
+		"long-running":  {Name: "long-running", Task: "持续进行中的重构任务", PaneID: "pane-live", Session: "s-live", Kind: "codex", CreatedAt: now.Add(-3 * time.Hour), Thread: mainThread},
+		"done-just-now": {Name: "done-just-now", Task: "刚结束的巡检", Session: "s-done", Kind: "claude", Ended: true, CreatedAt: now.Add(-10 * time.Minute), Thread: mainThread},
+	}
+	sp.st.Entries = []*Entry{
+		{ID: "e1", Role: "user", Thread: mainThread, Text: "第一条主对话", At: now.Add(-3 * time.Minute)},
+		{ID: "e2", Role: "event", Thread: mainThread, Text: "系统事件不应出现", At: now.Add(-2 * time.Minute)},
+		{ID: "e3", Role: "collie", Thread: "ext:other", Text: "外部线程不应出现", At: now.Add(-90 * time.Second)},
+		{ID: "e4", Role: "collie", Thread: mainThread, Text: "**最新回复** 内容", At: now.Add(-1 * time.Minute)},
+	}
+	sp.mu.Unlock()
+
+	get := func(raw string) SearchResult {
+		t.Helper()
+		r := call(http.MethodGet, "/api/super/search?"+raw, nil)
+		if r.Code != http.StatusOK {
+			t.Fatalf("GET /api/super/search?%s = %d: %s", raw, r.Code, r.Body.String())
+		}
+		var out SearchResult
+		if err := json.Unmarshal(r.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	page1 := get("q=&workers=1&browse=1&limit=1")
+	if page1.Total != 2 || len(page1.Results) != 1 || page1.Results[0].ID != "e4" || !page1.HasMore || page1.NextCursor == "" {
+		t.Fatalf("browse page1 = %+v, want e4 with total=2 and hasMore", page1)
+	}
+	if strings.Contains(page1.Results[0].Snippet, "**") || !strings.Contains(page1.Results[0].Snippet, "最新回复") {
+		t.Fatalf("browse snippet should be cleaned plain text: %q", page1.Results[0].Snippet)
+	}
+	if len(page1.Workers) != 2 || page1.Workers[0].PaneID != "pane-live" || page1.Workers[1].HistoryID != "h-newer" {
+		t.Fatalf("browse must order live workers before newer archived workers: %+v", page1.Workers)
+	}
+
+	page2 := get("q=&workers=1&browse=1&limit=1&cursor=" + url.QueryEscape(page1.NextCursor))
+	if len(page2.Results) != 1 || page2.Results[0].ID != "e1" || page2.HasMore {
+		t.Fatalf("browse page2 = %+v, want e1 with hasMore=false", page2)
 	}
 }

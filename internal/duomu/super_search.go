@@ -284,6 +284,99 @@ type searchQueryPlan struct {
 	loose     bool
 }
 
+// BrowseChat returns recent indexable messages in one conversation thread,
+// newest first, for empty-query browse mode.
+func (sp *Super) BrowseChat(thread string, limit int, cursor string) (SearchResult, error) {
+	rawThread := strings.TrimSpace(thread)
+	if rawThread == "" {
+		rawThread = mainThread
+	}
+	if limit <= 0 {
+		limit = defaultSearchLimit
+	} else if limit > maxSearchLimit {
+		limit = maxSearchLimit
+	}
+	out := SearchResult{Results: []SearchHit{}, Scope: searchScopeChat}
+	if sp == nil || sp.db == nil {
+		return out, nil
+	}
+	sp.waitForSearchBackfillMax(100 * time.Millisecond)
+	sp.syncPendingSearchDocs()
+
+	where := []string{
+		"d.kind = 'entry'",
+		"json_extract(d.route_json,'$.role') IN ('user','collie')",
+	}
+	var args []any
+	if rawThread == mainThread {
+		where = append(where, "(COALESCE(json_extract(d.route_json,'$.thread'),'') = ? OR COALESCE(json_extract(d.route_json,'$.thread'),'') = '')")
+		args = append(args, mainThread)
+	} else {
+		where = append(where, "COALESCE(json_extract(d.route_json,'$.thread'),'') = ?")
+		args = append(args, rawThread)
+	}
+	fromWhere := `FROM search_docs d WHERE ` + strings.Join(where, ` AND `)
+	count, err := sp.searchCount(`SELECT COUNT(*) `+fromWhere, args)
+	if err != nil {
+		return out, fmt.Errorf("browse count: %w", err)
+	}
+	if count == 0 {
+		return out, nil
+	}
+	offset := decodeSearchCursor(cursor)
+	orderSQL := "d.ts DESC, CAST(COALESCE(json_extract(d.route_json,'$.n'), 0) AS INTEGER) DESC, d.id DESC"
+	pageSQL := `SELECT d.doc_id,d.kind,d.title,d.body,d.meta,d.route_json,d.ts,d.boost,0.0 AS rank ` +
+		fromWhere + ` ORDER BY ` + orderSQL + ` LIMIT ? OFFSET ?`
+
+	memByID := sp.searchMemEntries()
+	var hits []SearchHit
+	var hitOffsets []int
+	cur := offset
+	target := limit + 1
+	fetchSize := max(limit+1, 8)
+	for len(hits) < target && cur < count {
+		pageArgs := append(append([]any{}, args...), fetchSize, cur)
+		rows, err := sp.searchRows(pageSQL, pageArgs)
+		if err != nil {
+			return out, fmt.Errorf("browse rows: %w", err)
+		}
+		if len(rows) == 0 {
+			break
+		}
+		batch, srcRows := sp.hydrateSearchRows(rows, nil, memByID, nil)
+		for i, h := range batch {
+			hits = append(hits, h)
+			hitOffsets = append(hitOffsets, cur+srcRows[i])
+			if len(hits) >= target {
+				break
+			}
+		}
+		cur += len(rows)
+		if len(rows) < fetchSize {
+			break
+		}
+	}
+
+	hasMore := false
+	nextOffset := cur
+	if len(hits) > limit {
+		hasMore = true
+		nextOffset = hitOffsets[limit-1] + 1
+		hits = hits[:limit]
+	}
+	total := count
+	if offset == 0 && !hasMore {
+		total = len(hits)
+	}
+	out.Results = hits
+	out.Total = total
+	out.HasMore = hasMore
+	if hasMore {
+		out.NextCursor = encodeSearchCursor(nextOffset)
+	}
+	return out, nil
+}
+
 // SearchScoped runs one FTS5 query over search_docs. scope=chat (or empty)
 // queries one conversation thread newest-first; scope=all/worker/topic/memory/file
 // rank by BM25 + recency + boost. An explicit non-empty thread under scope=all
@@ -806,6 +899,9 @@ func (sp *Super) searchLoadEntry(id string, mem map[string]*Entry) *Entry {
 
 func entrySearchSnippet(e *Entry, terms [][]rune) string {
 	clean := cleanSearchText(e, false)
+	if len(terms) == 0 {
+		return clipSearchRunes(oneLine(clean), searchSnippetRunes)
+	}
 	if snip, ok := matchTermsSnippet(clean, terms); ok {
 		return snip
 	}
@@ -899,6 +995,9 @@ func termsBigramMatch(text string, terms [][]rune) bool {
 
 func bodySearchSnippet(body string, terms [][]rune) string {
 	clean := oneLine(body)
+	if len(terms) == 0 {
+		return clipSearchRunes(clean, searchSnippetRunes)
+	}
 	if snip, ok := matchTermsSnippet(clean, terms); ok {
 		return snip
 	}
