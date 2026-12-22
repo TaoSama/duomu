@@ -136,7 +136,9 @@ func (sp *Super) watchDeliveryGroupTriggersLocked(q sqlQuerier, groupID string) 
 	if q == nil || groupID == "" {
 		return nil, nil
 	}
-	rows, err := q.Query(`SELECT data FROM triggers WHERE json_extract(data, '$.watch_delivery_group') = ?`, groupID)
+	rows, err := q.Query(`SELECT data FROM triggers
+		WHERE json_valid(data)
+		  AND CASE WHEN json_valid(data) THEN json_extract(data, '$.watch_delivery_group') END = ?`, groupID)
 	if err != nil {
 		return nil, err
 	}
@@ -174,7 +176,8 @@ func (sp *Super) watchBatchRepliedLocked(q sqlQuerier, batchID string) error {
 	}
 	var drafted int
 	if err := q.QueryRow(`SELECT COUNT(*) FROM entries
-		WHERE json_extract(data, '$.inbox_reminder.watch_batch_id') = ?
+		WHERE json_valid(data)
+		  AND CASE WHEN json_valid(data) THEN json_extract(data, '$.inbox_reminder.watch_batch_id') END = ?
 		  AND COALESCE(json_extract(data, '$.removed'), 0) = 0`, batchID).Scan(&drafted); err != nil {
 		return err
 	}
@@ -213,7 +216,8 @@ func (sp *Super) watchDeliveryGroupRepliedLocked(q sqlQuerier, groupID string) e
 	}
 	if q != nil {
 		rows, err := q.Query(`SELECT id, COALESCE(json_extract(data, '$.watch_batch_id'), '') FROM triggers
-			WHERE json_extract(data, '$.watch_delivery_group') = ?`, groupID)
+			WHERE json_valid(data)
+			  AND CASE WHEN json_valid(data) THEN json_extract(data, '$.watch_delivery_group') END = ?`, groupID)
 		if err != nil {
 			return err
 		}
@@ -252,7 +256,8 @@ func (sp *Super) watchDeliveryGroupRepliedLocked(q sqlQuerier, groupID string) e
 	}
 	var drafted int
 	if err := q.QueryRow(`SELECT COUNT(*) FROM entries
-		WHERE json_extract(data, '$.inbox_reminder.watch_delivery_group') = ?
+		WHERE json_valid(data)
+		  AND CASE WHEN json_valid(data) THEN json_extract(data, '$.inbox_reminder.watch_delivery_group') END = ?
 		  AND COALESCE(json_extract(data, '$.removed'), 0) = 0`, groupID).Scan(&drafted); err != nil {
 		return err
 	}
@@ -265,7 +270,8 @@ func (sp *Super) watchDeliveryGroupRepliedLocked(q sqlQuerier, groupID string) e
 			bids = append(bids, bid)
 		}
 		if err := q.QueryRow(`SELECT COUNT(*) FROM entries
-			WHERE json_extract(data, '$.inbox_reminder.watch_batch_id') IN (?`+strings.Repeat(",?", len(bids)-1)+`)
+			WHERE json_valid(data)
+			  AND CASE WHEN json_valid(data) THEN json_extract(data, '$.inbox_reminder.watch_batch_id') END IN (?`+strings.Repeat(",?", len(bids)-1)+`)
 			  AND COALESCE(json_extract(data, '$.removed'), 0) = 0`, bids...).Scan(&drafted); err != nil {
 			return err
 		}
