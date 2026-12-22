@@ -173,8 +173,14 @@ func (sp *Super) tick(parent context.Context) {
 	sp.mu.Lock()
 	paused := sp.st.Settings.Paused
 	sp.mu.Unlock()
-	if routerIdle && !paused {
-		sp.routerSettled(ctx, router.Pane, router.Session)
+	routerQuotaHandled := false
+	if !paused {
+		switch {
+		case routerIdle:
+			sp.routerSettled(ctx, router.Pane, router.Session)
+		case router.Status == "blocked" && router.Pane != "":
+			routerQuotaHandled = sp.checkRouterQuotaDialog(ctx, router)
+		}
 	}
 
 	deliveries := map[string][]*Trigger{}
@@ -511,7 +517,7 @@ func (sp *Super) tick(parent context.Context) {
 		}()
 	}
 	sp.joinFastWorkerCompactProbes(parent, probing, &sending)
-	if r, alive := live[routerName]; !routerDialogChecked && alive && r.Pane != "" && r.Status == "blocked" {
+	if r, alive := live[routerName]; !routerDialogChecked && !routerQuotaHandled && !sp.routerFallbackBlocksDelivery() && alive && r.Pane != "" && r.Status == "blocked" {
 		sending.Go(func() { sp.autoSkipRouterUpdate(ctx, r.Pane) })
 	}
 	sending.Wait()

@@ -22,7 +22,7 @@ var (
 	resetClauseSplitRe   = regexp.MustCompile(`(?i)^(?:(resets?(?:\s+(?:at|on))?|try again (?:at|in)|continuing automatically at)\s*[:：]?\s+|(可于)\s*[:：]?\s*)(.+)$`)
 	resetTailPrefixRe    = regexp.MustCompile(`(?i)(resets?(?:\s+(?:at|on))?|try again (?:at|in)|continuing automatically at|可于)\s*[:：]?$`)
 	resetPrefixOnlyRe    = regexp.MustCompile(`(?i)^(?:resets?(?:\s+(?:at|on))?|try again (?:at|in)|continuing automatically at|可于)\s*[:：]?$`)
-	resetAtValueFullRe   = regexp.MustCompile(`(?i)^(?:(?:(?:sun|mon|tue|wed|thu|fri|sat)[a-z]*\.?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?|\d{1,2}(?:st|nd|rd|th)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:,?\s+\d{4})?)(?:,|\s+at|\s+on)?\s+)?(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\d{1,2}:\d{2}\b)(?:\s*` + resetZoneAtom + `)?(?:\s*[(（]\s*in\s+` + resetDurListAtom + `+\s*[)）])?(?:\s*后重试)?[.。!?]?$`)
+	resetAtValueFullRe   = regexp.MustCompile(`(?i)^(?:(?:today|tomorrow|(?:(?:sun|mon|tue|wed|thu|fri|sat)[a-z]*\.?,?\s+)?(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?|\d{1,2}(?:st|nd|rd|th)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:,?\s+\d{4})?)|(?:sun|mon|tue|wed|thu|fri|sat)[a-z]*\.?)(?:,|\s+at|\s+on)?\s+)?(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\d{1,2}:\d{2}\b)(?:\s*` + resetZoneAtom + `)?(?:\s*[(（]\s*in\s+` + resetDurListAtom + `+\s*[)）])?(?:\s*后重试)?[.。!?]?$`)
 	resetZoneSuffixRe    = regexp.MustCompile(`(?i)^` + resetZoneAtom + `(?:\s*(?:后重试|[(（]\s*in\s+` + resetDurListAtom + `+\s*[)）]))?[.。!?]?$`)
 	resetDurSuffixRe     = regexp.MustCompile(`(?i)^` + resetDurListAtom + `+[.。!?]?$`)
 	resetParenInRe       = regexp.MustCompile(`(?i)^[(（]\s*in\s+` + resetDurListAtom + `+\s*[)）][.。!?]?$`)
@@ -33,6 +33,7 @@ var (
 	resetMDRe            = regexp.MustCompile(`(?i)\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4})\b)?`)
 	resetDMRe            = regexp.MustCompile(`(?i)\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:,?\s+(\d{4})\b)?`)
 	resetDayRe           = regexp.MustCompile(`(?i)\b(sun|mon|tue|wed|thu|fri|sat)[a-z]*\b`)
+	resetRelDayRe        = regexp.MustCompile(`(?i)\b(today|tomorrow)\b`)
 )
 
 var resetMonths = []string{"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"}
@@ -140,6 +141,9 @@ func parseResetAt(line string, minAt, maxAt time.Time, relDur time.Duration) (ti
 	hour, _ := strconv.Atoi(hh)
 	minute, _ := strconv.Atoi(mm)
 	if ampm != "" {
+		if hour < 1 || hour > 12 {
+			return time.Time{}, false
+		}
 		hour %= 12
 		if ampm == "pm" {
 			hour += 12
@@ -164,6 +168,11 @@ func parseResetAt(line string, minAt, maxAt time.Time, relDur time.Duration) (ti
 	case explicit:
 		if !hasYear && t.Before(maxAt.Add(-24*time.Hour)) {
 			t = t.AddDate(1, 0, 0) // "Jan 2" read on Dec 31
+		}
+		return t, true
+	case resetRelDayRe.MatchString(date):
+		if strings.EqualFold(resetRelDayRe.FindStringSubmatch(date)[1], "tomorrow") {
+			t = t.AddDate(0, 0, 1)
 		}
 		return t, true
 	case resetDayRe.MatchString(date): // "Mon 12:00am": straddling pair (prev <= maxAt < next)
