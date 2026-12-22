@@ -707,7 +707,7 @@ JSON`, probeLog, probeLog, usageJSON))
 		}
 
 		// Out-of-whitelist complex forms MUST fail closed with probeError and exact reason/code.
-		const wantComplexReason = "无法确认启动别名的额度，继续使用备用通道"
+		const wantComplexReason = "无法确认启动别名的额度"
 		const wantComplexCode = "complex_alias"
 		for _, tc := range []struct {
 			name string
