@@ -321,3 +321,239 @@ func TestUsageProviderClearsOnDisconnect(t *testing.T) {
 		t.Fatalf("disconnected extension still has a visible snapshot: %+v", providers)
 	}
 }
+
+func TestUsageProviderReadAuthorizationFilteringAndExpiry(t *testing.T) {
+	h, providerA := usageProviderTestHost()
+	providerA.man.IconURL = "/api/ext/provider/icon"
+
+	manB := fakeManifest("provider-b", "status")
+	manB.IconURL = "/api/ext/provider-b/icon"
+	manB.Contributes.Connector.Capabilities = append(manB.Contributes.Connector.Capabilities, extproto.CapUsageProvider)
+	providerB := &extRun{h: h, man: manB}
+	h.sets[manB.ID] = ExtSetting{ID: manB.ID, Enabled: true}
+	h.cat[manB.ID] = manB
+	h.runs[manB.ID] = providerB
+
+	readerMan := fakeManifest("reader", "status")
+	readerMan.Contributes.Connector.Capabilities = append(readerMan.Contributes.Connector.Capabilities,
+		extproto.CapUsageProvider, extproto.CapUsageProviderRead)
+	reader := &extRun{h: h, man: readerMan}
+	h.sets[readerMan.ID] = ExtSetting{ID: readerMan.ID, Enabled: true}
+	h.cat[readerMan.ID] = readerMan
+	h.runs[readerMan.ID] = reader
+
+	// Host capabilities negotiation.
+	if got := readerMan.hostCapabilities(); !reflect.DeepEqual(got, []string{extproto.CapUsageProvider, extproto.CapUsageProviderRead}) {
+		t.Fatalf("reader hostCapabilities = %v", got)
+	}
+	if got := providerA.man.hostCapabilities(); !reflect.DeepEqual(got, []string{extproto.CapUsageProvider}) {
+		t.Fatalf("provider hostCapabilities = %v", got)
+	}
+
+	// Undeclared extension cannot list usage providers.
+	if _, err := providerA.handle(t.Context(), extproto.MUsageProviderList, nil); !extproto.IsCode(err, extproto.ErrNoContribution) {
+		t.Fatalf("undeclared reader: %v", err)
+	}
+
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	if _, err := providerA.publishUsage(json.RawMessage(providerTestSnapshot), now); err != nil {
+		t.Fatal(err)
+	}
+	snapB := strings.Replace(providerTestSnapshot, "Example Usage", "Second Provider", 1)
+	snapB = strings.Replace(snapB, `"ttl_s":60`, `"ttl_s":120`, 1)
+	if _, err := providerB.publishUsage(json.RawMessage(snapB), now); err != nil {
+		t.Fatal(err)
+	}
+	snapSelf := strings.Replace(providerTestSnapshot, "Example Usage", "Self Provider", 1)
+	if _, err := reader.publishUsage(json.RawMessage(snapSelf), now); err != nil {
+		t.Fatal(err)
+	}
+
+	// Empty, null, and {} params return all other active providers sorted by ID, excluding self.
+	for _, raw := range []json.RawMessage{nil, json.RawMessage(`null`), json.RawMessage(`{}`)} {
+		out, err := reader.listUsageProviders(raw, now)
+		if err != nil {
+			t.Fatalf("list(%q): %v", string(raw), err)
+		}
+		res, ok := out.(extproto.UsageProviderListResult)
+		if !ok {
+			t.Fatalf("unexpected result type %T", out)
+		}
+		if len(res.Providers) != 2 || res.Providers[0].ID != "provider" || res.Providers[1].ID != "provider-b" {
+			t.Fatalf("unexpected providers: %+v", res.Providers)
+		}
+		if res.Providers[0].IconURL != "/api/ext/provider/icon" || res.Providers[0].Data.Name != "Example Usage" {
+			t.Fatalf("unexpected provider[0]: %+v", res.Providers[0])
+		}
+		if res.Providers[1].Data.Name != "Second Provider" {
+			t.Fatalf("unexpected provider[1]: %+v", res.Providers[1])
+		}
+	}
+
+	// Optional IDs filter narrows results and still excludes self.
+	out, err := reader.listUsageProviders(json.RawMessage(`{"ids":["provider-b","reader"]}`), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := out.(extproto.UsageProviderListResult)
+	if len(res.Providers) != 1 || res.Providers[0].ID != "provider-b" {
+		t.Fatalf("filtered providers: %+v", res.Providers)
+	}
+
+	// Invalid params are rejected.
+	tooManyIDs := make([]string, 65)
+	for i := range tooManyIDs {
+		tooManyIDs[i] = "p"
+	}
+	tooManyRaw, _ := json.Marshal(extproto.UsageProviderListParams{IDs: tooManyIDs})
+	for _, bad := range []json.RawMessage{
+		json.RawMessage(`[]`),
+		json.RawMessage(`"bad"`),
+		json.RawMessage(`{broken`),
+		tooManyRaw,
+		json.RawMessage(strings.Repeat(" ", usagePayloadLimit+1) + `{}`),
+	} {
+		if _, err := reader.listUsageProviders(bad, now); !extproto.IsCode(err, extproto.ErrInvalidParams) {
+			t.Fatalf("invalid list params %q accepted: %v", string(bad[:min(len(bad), 24)]), err)
+		}
+	}
+
+	// Expiry removes providerA (60s TTL) while providerB (120s TTL) remains.
+	out, err = reader.listUsageProviders(nil, now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res = out.(extproto.UsageProviderListResult)
+	if len(res.Providers) != 1 || res.Providers[0].ID != "provider-b" || providerA.usageProvider != nil {
+		t.Fatalf("post-expiry providers: %+v", res.Providers)
+	}
+
+	// Disabling providerB hides it immediately and returns non-nil empty slice.
+	h.sets[manB.ID] = ExtSetting{ID: manB.ID, Enabled: false}
+	out, err = reader.listUsageProviders(nil, now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res = out.(extproto.UsageProviderListResult)
+	if res.Providers == nil || len(res.Providers) != 0 {
+		t.Fatalf("expected non-nil empty slice, got %#v", res.Providers)
+	}
+
+	// Cancelled context fails fast in handle().
+	cctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := reader.handle(cctx, extproto.MUsageProviderList, nil); err == nil {
+		t.Fatal("expected error for cancelled context")
+	}
+
+	// Disabled or superseded reader gets ErrNotRunning.
+	h.sets[readerMan.ID] = ExtSetting{ID: readerMan.ID, Enabled: false}
+	if _, err := reader.listUsageProviders(nil, now); !extproto.IsCode(err, extproto.ErrNotRunning) {
+		t.Fatalf("disabled reader: %v", err)
+	}
+	h.sets[readerMan.ID] = ExtSetting{ID: readerMan.ID, Enabled: true}
+	h.runs[readerMan.ID] = &extRun{h: h, man: readerMan}
+	if _, err := reader.listUsageProviders(nil, now); !extproto.IsCode(err, extproto.ErrNotRunning) {
+		t.Fatalf("superseded reader: %v", err)
+	}
+}
+
+func TestUsageProviderReadConcurrentRace(t *testing.T) {
+	h, provider := usageProviderTestHost()
+	readerMan := fakeManifest("reader", "status")
+	readerMan.Contributes.Connector.Capabilities = append(readerMan.Contributes.Connector.Capabilities, extproto.CapUsageProviderRead)
+	reader := &extRun{h: h, man: readerMan}
+	h.sets[readerMan.ID] = ExtSetting{ID: readerMan.ID, Enabled: true}
+	h.cat[readerMan.ID] = readerMan
+	h.runs[readerMan.ID] = reader
+
+	now := time.Now()
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for range 50 {
+			if _, err := provider.publishUsage(json.RawMessage(providerTestSnapshot), now); err != nil {
+				t.Error(err)
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 50 {
+			if _, err := reader.listUsageProviders(nil, now); err != nil {
+				t.Error(err)
+			}
+		}
+	}()
+	wg.Wait()
+}
+
+func TestUsageProviderReadOverWire(t *testing.T) {
+	h, provider := usageProviderTestHost()
+	h.home = t.TempDir()
+	h.s = &Server{herdr: newHerdr("", "hub", h.home)}
+	provider.man.IconURL = "/api/ext/provider/icon"
+	if _, err := provider.publishUsage(json.RawMessage(providerTestSnapshot), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	readerMan := fakeManifest("reader", "status")
+	readerMan.Contributes.Connector.Capabilities = append(readerMan.Contributes.Connector.Capabilities, extproto.CapUsageProviderRead)
+	reader := &extRun{h: h, man: readerMan, set: ExtSetting{ID: readerMan.ID, Enabled: true, Machine: "node"}, wake: make(chan struct{}, 1)}
+	h.sets[readerMan.ID] = reader.set
+	h.cat[readerMan.ID] = readerMan
+	h.runs[readerMan.ID] = reader
+
+	hostConn, remoteConn := net.Pipe()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	h.s.herdr.attach(&Machine{ID: reader.set.Machine, Online: true, ext: func(context.Context) (net.Conn, error) {
+		if hostConn != nil {
+			conn := hostConn
+			hostConn = nil
+			return conn, nil
+		}
+		return nil, io.EOF
+	}})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		reader.loop(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		_ = remoteConn.Close()
+		<-done
+	})
+	deadline, _ := ctx.Deadline()
+	if err := remoteConn.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	decoder := json.NewDecoder(remoteConn)
+	var header extStartHeader
+	if err := decoder.Decode(&header); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(header.HostCapabilities, []string{extproto.CapUsageProviderRead}) {
+		t.Fatalf("header.HostCapabilities = %v", header.HostCapabilities)
+	}
+	if err := json.NewEncoder(remoteConn).Encode(extproto.Frame{
+		ID: "list-1", Method: extproto.MUsageProviderList, Params: json.RawMessage(`{}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var reply extproto.Frame
+	if err := decoder.Decode(&reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.ID != "list-1" || reply.Error != nil {
+		t.Fatalf("unexpected reply: %+v", reply)
+	}
+	var res extproto.UsageProviderListResult
+	if err := json.Unmarshal(reply.Result, &res); err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Providers) != 1 || res.Providers[0].ID != "provider" || res.Providers[0].IconURL != "/api/ext/provider/icon" || res.Providers[0].Data.Name != "Example Usage" {
+		t.Fatalf("wire list result: %+v", res)
+	}
+}

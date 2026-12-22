@@ -4,8 +4,28 @@ import "time"
 
 const (
 	CapUsageProvider      = "usage_provider"
+	CapUsageProviderRead  = "usage_provider_read"
 	MUsageProviderPublish = "connector.usage_provider.publish"
+	MUsageProviderList    = "connector.usage_provider.list"
 )
+
+// UsageProviderListParams optionally filters connector.usage_provider.list to
+// specific extension IDs. Empty IDs returns all active external providers.
+type UsageProviderListParams struct {
+	IDs []string `json:"ids,omitempty"`
+}
+
+// UsageProviderEntry is one active extension's published usage snapshot.
+type UsageProviderEntry struct {
+	ID      string        `json:"id"`
+	IconURL string        `json:"icon_url,omitempty"`
+	Data    UsageProvider `json:"data"`
+}
+
+// UsageProviderListResult is connector.usage_provider.list's answer.
+type UsageProviderListResult struct {
+	Providers []UsageProviderEntry `json:"providers"`
+}
 
 // UsageProvider is one complete snapshot, attributed to the calling extension
 // by the host. Clear removes its snapshot. TTLSecs starts at host receipt.

@@ -245,6 +245,9 @@ func (m *ExtManifest) hostCapabilities() []string {
 	if m.has(extproto.CapUsageProvider) {
 		caps = append(caps, extproto.CapUsageProvider)
 	}
+	if m.has(extproto.CapUsageProviderRead) {
+		caps = append(caps, extproto.CapUsageProviderRead)
+	}
 	if m.hasManagedWebhook() {
 		return append(caps, extproto.CapManagedWebhook)
 	}

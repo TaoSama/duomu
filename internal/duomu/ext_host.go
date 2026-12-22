@@ -826,6 +826,11 @@ func (r *extRun) handle(ctx context.Context, method string, params json.RawMessa
 			return nil, err
 		}
 		return r.publishUsage(params, time.Now())
+	case extproto.MUsageProviderList:
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return r.listUsageProviders(params, time.Now())
 	case extproto.MChannelDelivery:
 		var d extproto.Delivery
 		if err := json.Unmarshal(params, &d); err != nil {

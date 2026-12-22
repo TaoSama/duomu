@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -16,6 +17,7 @@ import (
 const (
 	defaultUsageProviderTTL = 900
 	usagePayloadLimit       = 16 << 10
+	usageListMaxIDs         = 64
 	usageSectionTitle       = "订阅额度"
 )
 
@@ -113,6 +115,79 @@ func (r *extRun) clearUsageProvider() {
 		r.usageProvider = nil
 		r.h.mu.Unlock()
 	}
+}
+
+func decodeUsageProviderListParams(params json.RawMessage) (map[string]bool, error) {
+	if len(params) > usagePayloadLimit {
+		return nil, fmt.Errorf("invalid usage list params")
+	}
+	trimmed := bytes.TrimSpace(params)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	var in extproto.UsageProviderListParams
+	if err := json.Unmarshal(trimmed, &in); err != nil {
+		return nil, fmt.Errorf("invalid usage list params")
+	}
+	if len(in.IDs) > usageListMaxIDs {
+		return nil, fmt.Errorf("too many provider ids")
+	}
+	if len(in.IDs) == 0 {
+		return nil, nil
+	}
+	filter := make(map[string]bool, len(in.IDs))
+	for _, raw := range in.IDs {
+		id := strings.TrimSpace(raw)
+		if id == "" || !usageTextOK(id, 80, true) {
+			return nil, fmt.Errorf("invalid provider id")
+		}
+		filter[id] = true
+	}
+	return filter, nil
+}
+
+func (r *extRun) listUsageProviders(params json.RawMessage, now time.Time) (any, error) {
+	if !r.man.has(extproto.CapUsageProviderRead) {
+		return nil, extproto.Errorf(extproto.ErrNoContribution, "usage_provider_read is not declared")
+	}
+	filter, err := decodeUsageProviderListParams(params)
+	if err != nil {
+		return nil, extproto.Errorf(extproto.ErrInvalidParams, "%v", err)
+	}
+	h := r.h
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.runs[r.man.ID] != r || !h.settingLocked(r.man.ID).Enabled {
+		return nil, extproto.Errorf(extproto.ErrNotRunning, "extension is no longer enabled")
+	}
+	entries := make([]extproto.UsageProviderEntry, 0)
+	for id, run := range h.runs {
+		p := run.usageProvider
+		if p == nil {
+			continue
+		}
+		if !p.expires.After(now) || !h.settingLocked(id).Enabled {
+			run.usageProvider = nil
+			continue
+		}
+		if id == r.man.ID {
+			continue
+		}
+		if filter != nil && !filter[id] {
+			continue
+		}
+		iconURL := ""
+		if m := h.cat[id]; m != nil {
+			iconURL = m.IconURL
+		}
+		entries = append(entries, extproto.UsageProviderEntry{
+			ID:      id,
+			IconURL: iconURL,
+			Data:    p.data,
+		})
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].ID < entries[j].ID })
+	return extproto.UsageProviderListResult{Providers: entries}, nil
 }
 
 func (h *extHost) usageProviders(now time.Time) []usageProviderSnapshot {
