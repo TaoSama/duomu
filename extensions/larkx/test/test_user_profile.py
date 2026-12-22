@@ -334,3 +334,58 @@ class ProfileLayoutTest(unittest.TestCase):
         self.assertEqual(english["leader"]["name"], "Example Manager")
         self.assertEqual([link["label"] for link in chinese["links"]], ["随时反馈", "人事信息"])
         self.assertEqual([link["label"] for link in english["links"]], ["Feedback", "People Profile"])
+        self.assertNotIn("_department_paths", chinese)
+
+    def test_read_departments_extracts_all_paths_and_ids_fail_closed(self):
+        def names(zh, en):
+            return {"default_val": en, "i18n_vals": {"zh_cn": zh, "en_us": en}}
+
+        reply = {
+            "chatter": {"id": "41", "name": "示例甲"},
+            "profile": {
+                "fields": [{
+                    "key": "Department",
+                    "visible": True,
+                    "fieldValueType": 100,
+                    "strFieldVal": json.dumps({
+                        "department_paths": [
+                            {"department_nodes": [
+                                {"department_id": "od-company", "department_name": names("示例公司", "Example Corp")},
+                                {"open_department_id": "od-dept-root", "department_name": names("示例大部门", "Example Division")},
+                                {"id": "7001", "name": "示例子团队"},
+                            ]},
+                            {"department_nodes": [
+                                {"departmentId": "od-matrix", "departmentName": "矩阵组"},
+                            ]},
+                        ],
+                    }),
+                }],
+            },
+        }
+        client = SimpleNamespace(auth=SimpleNamespace(user_id="11", region=SimpleNamespace(locale="zh_CN")))
+        adapter = SimpleNamespace(client=client)
+        inbox = lark_inbox.Inbox(adapter)
+        adapter.native_inbox = inbox
+        calls = []
+
+        def request(_adapter, method, data, **_kwargs):
+            self.assertEqual(method, LARK_PROFILE)
+            calls.append(data["userId"])
+            if data["userId"] == "41":
+                return reply
+            raise ValueError("directory error")
+
+        with patch.object(lark_inbox, "_request", side_effect=request):
+            res = inbox.action({"action": "get_user_departments", "user_id": "41"})
+            self.assertEqual(res["departments"]["user_id"], "41")
+            self.assertEqual(res["departments"]["department_ids"], ["od-company", "od-dept-root", "7001", "od-matrix"])
+            for expected_name in ("示例公司", "Example Corp", "示例大部门", "Example Division", "示例子团队", "矩阵组"):
+                self.assertIn(expected_name, res["departments"]["department_names"])
+            # Second read hits ProfileCards cache.
+            self.assertEqual(inbox.action({"action": "get_user_departments", "user_id": "41"}), res)
+            self.assertEqual(calls, ["41"])
+            # Invalid or failed lookups raise (fail-closed).
+            for bad in ("", "not-a-num", "0", "99"):
+                with self.assertRaises(ValueError):
+                    inbox.action({"action": "get_user_departments", "user_id": bad})
+

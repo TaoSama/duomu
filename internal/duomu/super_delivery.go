@@ -247,6 +247,11 @@ func (sp *Super) prepareDelivery(target, pane string, list []*Trigger, baseline 
 }
 
 func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, tail *coldDeliveryTail, baseline ...*deliveryBaseline) (larkDelivery, bool, int, bool) {
+	lark, fresh, words, _, ok := sp.prepareDeliveryWithApproval(target, pane, list, tail, larkTicketApprovalDecision{}, baseline...)
+	return lark, fresh, words, ok
+}
+
+func (sp *Super) prepareDeliveryWithApproval(target, pane string, list []*Trigger, tail *coldDeliveryTail, approval larkTicketApprovalDecision, baseline ...*deliveryBaseline) (larkDelivery, bool, int, *ActivityLogInput, bool) {
 	first := list[0]
 	var docAccount string
 	if first.DraftRequest != nil || first.LarkRequest != nil && first.LarkRequest.Doc != nil {
@@ -258,36 +263,40 @@ func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, t
 	defer sp.mu.Unlock()
 	for _, t := range list {
 		if t.Status != "queued" || t.Source == wbAskSource || !sp.taskTriggerCurrentLocked(t) || sp.taskTriggerDeferredLocked(t) {
-			return larkDelivery{}, false, 0, false
+			return larkDelivery{}, false, 0, nil, false
 		}
 	}
 	policy, policyErr := sp.draftPolicyTriggerLocked(first)
 	if policyErr != nil {
 		// Keep the continuation queued: a read failure is not a revoked grant.
 		log.Printf("read draft policy for trigger %s, delay delivery: %v", first.ID, policyErr)
-		return larkDelivery{}, false, 0, false
+		return larkDelivery{}, false, 0, nil, false
 	}
 	if policy == nil {
 		sp.cancelLarkDeliveryLocked(first)
-		return larkDelivery{}, false, 0, false
+		return larkDelivery{}, false, 0, nil, false
 	}
 	if req := policy.LarkRequest; req != nil && req.Doc != nil && docAccount != req.Doc.Source.Account {
-		return larkDelivery{}, false, 0, false
+		return larkDelivery{}, false, 0, nil, false
 	}
 	lark, ok := sp.larkDeliveryLockedWithSnapshot(policy, nil) // a Feishu batch contains only its own event
 	if !ok {
 		sp.cancelLarkDeliveryLocked(first)
-		return larkDelivery{}, false, 0, false
+		return larkDelivery{}, false, 0, nil, false
+	}
+	deptReason := approval.reason
+	if approval.checked {
+		deptReason, _ = sp.applyLarkTicketApprovalLocked(policy, &lark, approval)
 	}
 	if policy.Source == larkSource && target != routerName {
 		w := sp.st.Workers[target]
 		if w != nil && w.Restricted {
-			return larkDelivery{}, false, 0, false
+			return larkDelivery{}, false, 0, nil, false
 		}
 		if req := policy.LarkRequest; req != nil && (req.Doc != nil || req.OtherTrigger) {
 			if w == nil || w.Ended || w.Conv != strings.TrimPrefix(list[0].Thread, extThreadPrefix) ||
 				w.PaneID != pane {
-				return larkDelivery{}, false, 0, false
+				return larkDelivery{}, false, 0, nil, false
 			}
 		}
 	}
@@ -299,7 +308,7 @@ func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, t
 		profile, accepted := sp.larkBotTargetProfileForThreadLocked(t, botThread, target)
 		if !accepted || sp.s.ext.larkBindingForThread(botThread) == nil ||
 			(t.WaitForConvWorker && sp.st.Workers[target].PaneID != pane) {
-			return larkDelivery{}, false, 0, false
+			return larkDelivery{}, false, 0, nil, false
 		}
 		if profile.Enabled {
 			lark.instructions = profile.Instructions
@@ -316,23 +325,34 @@ func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, t
 			text, err := sp.coldSwitchTranscriptTailLocked(pending, list)
 			if err != nil {
 				log.Printf("read Router handoff excerpt: %v", err)
-				return larkDelivery{}, false, 0, false
+				return larkDelivery{}, false, 0, nil, false
 			}
 			selected = coldDeliveryTail{gen: pending.Gen, text: text}
 		}
 	}
 	if !sp.beginDeliveryWithTailLocked(target, pane, list, fresh, selected.gen, baseline...) {
-		return larkDelivery{}, false, 0, false
+		return larkDelivery{}, false, 0, nil, false
 	}
 	if tail != nil {
 		*tail = selected
 	}
+	var auditLog *ActivityLogInput
 	if lark.mode != "" {
 		t := list[0]
-		log.Printf("%s guard policy=%s submit trigger=%s thread=%q target=%q actor=%s mode=%s grant=%d",
-			t.Source, larkPolicyVersion, t.ID, t.Thread, target, lark.actor, lark.mode, lark.grant)
+		if approval.checked {
+			log.Printf("%s guard policy=%s dept-check trigger=%s thread=%q sender=%s allowed=%t dept=%q reason=%s",
+				t.Source, larkPolicyVersion, t.ID, t.Thread, approval.sender, lark.ticketApproval, lark.ticketApprovalDept, deptReason)
+		}
+		if lark.ticketApproval {
+			log.Printf("%s guard policy=%s submit trigger=%s thread=%q target=%q actor=%s mode=%s grant=%d ticket_approve=dept dept=%q",
+				t.Source, larkPolicyVersion, t.ID, t.Thread, target, lark.actor, lark.mode, lark.grant, lark.ticketApprovalDept)
+			auditLog = larkTicketApprovalAuditLog(policy, approval.sender, lark.ticketApprovalDept, sp.now())
+		} else {
+			log.Printf("%s guard policy=%s submit trigger=%s thread=%q target=%q actor=%s mode=%s grant=%d",
+				t.Source, larkPolicyVersion, t.ID, t.Thread, target, lark.actor, lark.mode, lark.grant)
+		}
 	}
-	return lark, fresh, sp.st.Settings.ReplyChars, true
+	return lark, fresh, sp.st.Settings.ReplyChars, auditLog, true
 }
 
 // deliver submits a pending batch for one session as a single prompt.
@@ -447,9 +467,15 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 		}
 	} else {
 		var tail coldDeliveryTail
-		lark, fresh, words, ok := sp.prepareDeliveryWithTail(target, pane, list, &tail, baselines...)
+		approval := sp.resolveLarkTicketApproval(ctx, list[0])
+		lark, fresh, words, auditLog, ok := sp.prepareDeliveryWithApproval(target, pane, list, &tail, approval, baselines...)
 		if !ok {
 			return
+		}
+		if auditLog != nil {
+			if err := sp.recordActivityLog(*auditLog); err != nil {
+				log.Printf("record lark ticket approval audit: %v", err)
+			}
 		}
 		nonce := ""
 		if rejectedRetry && baseline != nil {

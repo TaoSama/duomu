@@ -368,6 +368,8 @@ class Inbox:
         action = params.get("action")
         if action == "get_user_profile":
             return self.profile_action.read(chat, mid, params.get("leaders", []), params.get("lang", ""))
+        if action == "get_user_departments":
+            return self.profile_action.read_departments(params.get("user_id") or "")
         if action == "readers":
             return self.adapter.history.receipts.readers(chat, mid)
         if action == "read_message":

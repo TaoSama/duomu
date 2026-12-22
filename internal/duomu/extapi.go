@@ -119,8 +119,9 @@ func (s *Server) extList(w http.ResponseWriter, r *http.Request) {
 		"webhook_cleanup": s.ext.gitHubWebhookFailures(""),
 		"trigger":         set.ExtTrigger, "footer": set.ExtFooter,
 		"other_trigger_enabled": set.ExtOtherTriggerEnabled, "other_trigger": set.ExtOtherTrigger,
-		"working_reaction": set.ExtWorkingReaction,
-		"default_trigger":  defaultTrigger, "default_other_trigger": defaultOtherTrigger,
+		"other_approve_depts": nonNilStrings(set.ExtOtherApproveDepts),
+		"working_reaction":    set.ExtWorkingReaction,
+		"default_trigger":     defaultTrigger, "default_other_trigger": defaultOtherTrigger,
 		"default_working_reaction": defaultWorkingReaction, "default_footer": defaultFooter,
 	})
 }
@@ -139,11 +140,12 @@ func (s *Server) extHeaderStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) extSaveSettings(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Trigger             *string `json:"trigger"`
-		OtherTriggerEnabled *bool   `json:"other_trigger_enabled"`
-		OtherTrigger        *string `json:"other_trigger"`
-		WorkingReaction     *string `json:"working_reaction"`
-		Footer              *string `json:"footer"`
+		Trigger             *string   `json:"trigger"`
+		OtherTriggerEnabled *bool     `json:"other_trigger_enabled"`
+		OtherTrigger        *string   `json:"other_trigger"`
+		OtherApproveDepts   *[]string `json:"other_approve_depts"`
+		WorkingReaction     *string   `json:"working_reaction"`
+		Footer              *string   `json:"footer"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -172,6 +174,15 @@ func (s *Server) extSaveSettings(w http.ResponseWriter, r *http.Request) {
 	if body.OtherTriggerEnabled != nil {
 		next.ExtOtherTriggerEnabled = *body.OtherTriggerEnabled
 	}
+	if body.OtherApproveDepts != nil {
+		depts, err := normalizeOtherApproveDepts(*body.OtherApproveDepts)
+		if err != nil {
+			sp.mu.Unlock()
+			writeJSON(w, 400, map[string]any{"error": err.Error()})
+			return
+		}
+		next.ExtOtherApproveDepts = depts
+	}
 	if body.WorkingReaction != nil {
 		r := strings.TrimSpace(*body.WorkingReaction)
 		if r != "" && !validWorkingReaction(r) {
@@ -196,7 +207,11 @@ func (s *Server) extSaveSettings(w http.ResponseWriter, r *http.Request) {
 	if body.Trigger != nil || body.OtherTriggerEnabled != nil || body.OtherTrigger != nil || body.WorkingReaction != nil {
 		s.ext.pushSettings()
 	}
-	writeJSON(w, 200, map[string]any{"trigger": set.ExtTrigger, "other_trigger_enabled": set.ExtOtherTriggerEnabled, "other_trigger": set.ExtOtherTrigger, "working_reaction": set.ExtWorkingReaction, "footer": set.ExtFooter})
+	writeJSON(w, 200, map[string]any{
+		"trigger": set.ExtTrigger, "other_trigger_enabled": set.ExtOtherTriggerEnabled,
+		"other_trigger": set.ExtOtherTrigger, "other_approve_depts": nonNilStrings(set.ExtOtherApproveDepts),
+		"working_reaction": set.ExtWorkingReaction, "footer": set.ExtFooter,
+	})
 }
 
 func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {

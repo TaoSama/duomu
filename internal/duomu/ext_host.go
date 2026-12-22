@@ -89,6 +89,7 @@ type extHost struct {
 	inboxOutages     map[string]*channelOutage
 	inboxItems       map[string]*inboxItemSnapshot // guarded by mu
 	inboxList        inboxListCache
+	deptCache        larkDeptCache
 
 	avatarBytes []byte
 	avatarType  string

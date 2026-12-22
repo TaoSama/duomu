@@ -520,7 +520,9 @@ duomuApp.register(function* (shared) {
         }
       } else if (f.id === "ext-settings-form") {
         const reaction = f.querySelector('input[name="working_reaction"]');
-        await (0, shared.api)("/api/ext/settings", { body: { trigger: f.trigger.value, other_trigger_enabled: f.other_trigger_enabled.checked, other_trigger: f.other_trigger.value, footer: f.footer.value, ...(reaction ? { working_reaction: reaction.value } : {}) } });
+        const approveDeptsRaw = f.other_approve_depts ? f.other_approve_depts.value : "";
+        const other_approve_depts = approveDeptsRaw.split(/[,，\r\n]+/).map((s) => s.trim()).filter(Boolean);
+        await (0, shared.api)("/api/ext/settings", { body: { trigger: f.trigger.value, other_trigger_enabled: f.other_trigger_enabled.checked, other_trigger: f.other_trigger.value, other_approve_depts, footer: f.footer.value, ...(reaction ? { working_reaction: reaction.value } : {}) } });
         if (f.self_mention) {
           const ok = await (0, shared.extConfigure)("larkx", { config: { self_mention: f.self_mention.checked }, merge_config: true });
           if (!ok) return;

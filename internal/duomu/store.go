@@ -294,6 +294,10 @@ type Settings struct {
 	// mentions and their own trigger word ("" for /aiq).
 	ExtOtherTriggerEnabled bool   `json:"ext_other_trigger_enabled,omitempty"`
 	ExtOtherTrigger        string `json:"ext_other_trigger,omitempty"`
+	// ExtOtherApproveDepts holds Feishu department IDs (or exact department
+	// node names) whose members may use the directed other-trigger word to
+	// approve pending tickets where the account owner is an approver.
+	ExtOtherApproveDepts []string `json:"ext_other_approve_depts,omitempty"`
 	// ExtWorkingReaction is the Feishu reaction added when Collie starts on a
 	// request; "" uses defaultWorkingReaction.
 	ExtWorkingReaction string `json:"ext_working_reaction,omitempty"`

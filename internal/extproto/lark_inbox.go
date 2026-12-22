@@ -69,6 +69,7 @@ type LarkMessage struct {
 type InboxLarkActionRequest struct {
 	Lang      string   `json:"lang,omitempty"`    // Duomu UI language for read projections (zh or en).
 	Leaders   []string `json:"leaders,omitempty"` // Path from a verified avatar to the requested manager.
+	UserID    string   `json:"user_id,omitempty"` // Hub-internal target user ID for directory checks.
 	ChatID    string   `json:"chat_id"`
 	Action    string   `json:"action"`
 	MessageID string   `json:"message_id,omitempty"`
@@ -95,9 +96,19 @@ type LarkGroupReaders struct {
 }
 
 type InboxLarkActionResult struct {
-	Profile      *LarkUserProfile  `json:"profile,omitempty"`
-	Messages     []Message         `json:"messages,omitempty"`
-	GroupReaders *LarkGroupReaders `json:"group_readers,omitempty"`
+	Profile      *LarkUserProfile     `json:"profile,omitempty"`
+	Departments  *LarkUserDepartments `json:"departments,omitempty"`
+	Messages     []Message            `json:"messages,omitempty"`
+	GroupReaders *LarkGroupReaders    `json:"group_readers,omitempty"`
+}
+
+// LarkUserDepartments reports a user's Feishu directory department IDs and
+// exact department node names across all ancestor paths (including parent
+// departments and sub-departments). Hub-internal only.
+type LarkUserDepartments struct {
+	UserID          string   `json:"user_id,omitempty"`
+	DepartmentIDs   []string `json:"department_ids,omitempty"`
+	DepartmentNames []string `json:"department_names,omitempty"`
 }
 
 // LarkUserProfile is the read-only card projection. Values are transient.

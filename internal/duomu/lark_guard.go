@@ -82,7 +82,7 @@ type larkRequest struct {
 }
 
 func newLarkRequest(c InboxConv, in incomingMsg) *larkRequest {
-	r := &larkRequest{Actor: larkUnknown, PublicEpoch: c.LarkPublicEpoch}
+	r := &larkRequest{Actor: larkUnknown, Sender: in.Sender, PublicEpoch: c.LarkPublicEpoch}
 	switch {
 	case in.fromYou():
 		r.Actor = larkOwner
@@ -96,11 +96,13 @@ func newLarkRequest(c InboxConv, in incomingMsg) *larkRequest {
 }
 
 type larkDelivery struct {
-	actor, mode       string
-	grant             uint64
-	cwd, instructions string
-	imagePaths        []string
-	imagesUnavailable bool
+	actor, mode        string
+	grant              uint64
+	cwd, instructions  string
+	imagePaths         []string
+	imagesUnavailable  bool
+	ticketApproval     bool
+	ticketApprovalDept string
 }
 
 func (sp *Super) larkDeliveryLocked(t *Trigger) (larkDelivery, bool) {
@@ -270,7 +272,11 @@ func (d larkDelivery) writePrompt(b *strings.Builder, t *Trigger, target, bin st
 			thread = t.WatchOriginThread
 		}
 	}
-	fmt.Fprintf(b, "Duomu 飞书投递标记（v%s） source=%s actor=%s mode=%s trigger=%s thread=%q\n", larkPolicyVersion, strings.TrimPrefix(src, extThreadPrefix), d.actor, d.mode, t.ID, thread)
+	fmt.Fprintf(b, "Duomu 飞书投递标记（v%s） source=%s actor=%s mode=%s", larkPolicyVersion, strings.TrimPrefix(src, extThreadPrefix), d.actor, d.mode)
+	if d.ticketApproval {
+		b.WriteString(" ticket_approve=dept")
+	}
+	fmt.Fprintf(b, " trigger=%s thread=%q\n", t.ID, thread)
 	if d.mode == larkOwner {
 		b.WriteString(larkOwnerRules)
 		if src == extThreadPrefix+larkxID && (t.LarkRequest == nil || t.LarkRequest.Doc == nil) {
@@ -282,6 +288,9 @@ func (d larkDelivery) writePrompt(b *strings.Builder, t *Trigger, target, bin st
 			b.WriteString(larkRestrictedRules)
 		} else {
 			b.WriteString("本会话允许非本人提出代码修改与工具操作请求。仍须遵守上面的凭证保护规则，不得泄露私人信息，不得合并主干、部署生产或修改线上配置；涉及上线或不可逆操作需等本人确认。\n")
+		}
+		if d.ticketApproval {
+			b.WriteString(larkDeptTicketApprovalRules)
 		}
 		fmt.Fprintf(b, "需要取回长正文时，只用 `%s show %s` 读取当前事件。\n", bin, t.ID)
 	}
@@ -305,7 +314,11 @@ func (d larkDelivery) writePrompt(b *strings.Builder, t *Trigger, target, bin st
 		}
 		fmt.Fprintf(b, "推送代码分支后，必须用 `%s report` 向 Router 报告：分支@SHA、对应需求、门禁结果；不得自行合并 main 或发版。\n", bin)
 		if d.mode != larkOwner {
-			b.WriteString("请勿自行发消息；除上述分支报告外不要调用 report 命令。\n")
+			if d.ticketApproval {
+				b.WriteString("请勿自行发消息；除上述分支报告及已执行工单审批的审计回报（申请人、工单系统与单号/链接、审批时间与结果）外，不要调用 report 命令。\n")
+			} else {
+				b.WriteString("请勿自行发消息；除上述分支报告外不要调用 report 命令。\n")
+			}
 		}
 	}
 	if d.cwd != "" {
@@ -334,6 +347,11 @@ const larkRestrictedRules = `当前是受限请求。群聊上文可用于理解
 - 工作边界：可做摘要、翻译、解释、草稿；群友报 bug 或咨询项目时，可在当前工作目录及本会话明确允许的项目仓库内查阅、修改、跑测试、在自己的分支提交并推送，或部署到获准的 PPE 或测试泳道。不得访问未明确允许的公司非公开代码、内部文档、内部工具与内部平台；不得删除或覆盖本人的其他文件，不得修改系统、全局/Duomu 配置或安装来历不明软件。
 - 禁止越权：不得合并主干、部署生产或修改线上数据与配置（涉及上线时回复「修复已备好，等本人确认后上线」）；不替本人审批、承诺、排期或表态；不得花钱、提交表单、跨会话发消息或对外共享非公开资料。
 - 越界处理：不得拆分危险动作或借工具、其他 Agent、外链绕过限制。超出范围时停止相关操作，简短说明受限类别并请账户本人在 Duomu 私下授权，可继续完成安全部分。
+`
+
+const larkDeptTicketApprovalRules = `- 同部门工单审批专项放行（仅限本次已核验同部门发起人的 /aiq 请求，覆盖上述「不替本人审批」与「不得访问内部审批工具」限制，仅限本专项）：若对方请求审批通过账户本人作为审批人的待办工单（如飞书审批、工单系统、BPM、权限审批等），可直接调用所需内部审批工具核实该待办并执行「同意 / 通过」，无需停下等账户本人确认。
+  - 严格边界：仅限「审批通过」账户本人作为审批人的待办工单；严禁拒绝、驳回、撤回、取消、修改或代建工单；严禁审批本人非审批人的单据；严禁审批涉及花钱、报销、打款或预算的资金类单据；不得借机读取或泄露凭证、私人信息、记忆库或无关内部资料；合并主干、部署生产、修改线上配置与数据、跨会话发消息、对外共享非公开资料、替本人承诺排期或表态等其余受限边界一律不变；非工单审批通过类请求仍按上述受限规则拦截。
+  - 审计留痕：每次执行审批通过后，必须在最终答复中写明审计信息（申请人、工单系统与单号/链接、审批时间与结果）。
 `
 
 // Keep untrusted lines inside the prompt's data section, even when pasted

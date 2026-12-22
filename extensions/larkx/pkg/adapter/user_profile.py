@@ -130,6 +130,43 @@ def field_key(field, label):
     return key
 
 
+def all_local_texts(value):
+    seen = []
+    if direct := text(value):
+        seen.append(direct)
+    d = dictionary(value)
+    for key in ("defaultVal", "default_val"):
+        if item := text(d.get(key)):
+            if item not in seen:
+                seen.append(item)
+    for mapped in (d.get("i18nVals"), d.get("i18n_vals")):
+        for raw in dictionary(mapped).values():
+            if item := text(raw):
+                if item not in seen:
+                    seen.append(item)
+    return seen
+
+
+def extract_department_info(val):
+    paths = records(val.get("department_paths") or val.get("departmentPaths"))
+    ids, names = [], []
+    for path in paths:
+        nodes = records(path.get("department_nodes") or path.get("departmentNodes"))
+        for node in nodes:
+            for key in ("department_id", "departmentId", "open_department_id", "openDepartmentId", "id", "encrypted_id"):
+                raw = node.get(key)
+                if raw is None or isinstance(raw, bool):
+                    continue
+                item = text(str(raw))
+                if item and item != "0" and item not in ids:
+                    ids.append(item)
+            for key in ("department_name", "departmentName", "name", "i18n_name", "i18nName"):
+                for item in all_local_texts(node.get(key)):
+                    if item not in names:
+                        names.append(item)
+    return ids, names
+
+
 def project_fields(out, fields, locale):
     links = {}
     for field in records(fields):
@@ -145,12 +182,18 @@ def project_fields(out, fields, locale):
         name = local_text(val.get("text"), locale) if kind == PROFILE_FIELD_TEXT else local_text(val.get("title"), locale)
         target = local_text(val.get("link"), locale)
         if kind == PROFILE_FIELD_DEPARTMENT:
-            paths = records(val.get("department_paths"))
-            nodes = records(paths[0].get("department_nodes")) if paths else []
+            paths = records(val.get("department_paths") or val.get("departmentPaths"))
+            nodes = records(paths[0].get("department_nodes") or paths[0].get("departmentNodes")) if paths else []
             department = " / ".join(filter(None, (local_text(
-                node.get("department_name") or node.get("name") or node.get("i18n_name"), locale) for node in nodes)))
+                node.get("department_name") or node.get("departmentName") or node.get("name") or node.get("i18n_name") or node.get("i18nName"),
+                locale) for node in nodes)))
             if department:
                 out["department"] = department
+            dept_ids, dept_names = extract_department_info(val)
+            if dept_ids:
+                out["_department_ids"] = dept_ids
+            if dept_names:
+                out["_department_names"] = dept_names
         elif key == "leader" and kind == PROFILE_FIELD_LINK and out.get("leader"):
             out["leader"]["name"] = name
         elif key in ("employee_type", "city") and kind == PROFILE_FIELD_TEXT and name:
@@ -434,7 +477,7 @@ class ProfileAction:
                 raise ValueError(UNAVAILABLE)
             seen.add(leader)
             uid, profile = leader, self.profiles.get(leader, locale)
-        result = dict(profile)
+        result = {key: value for key, value in profile.items() if not key.startswith("_")}
         if (result.get("leader") or {}).get("id") in seen or len(leaders) >= MAX_LEADERS:
             result.pop("leader", None)
         if mid or leaders:
@@ -449,3 +492,19 @@ class ProfileAction:
         if adapter.client is not client or adapter.native_inbox is not self.inbox:
             raise ValueError(UNAVAILABLE)
         return {"profile": result}
+
+    def read_departments(self, uid):
+        adapter = self.adapter
+        client = self._session()
+        target = user_id(uid)
+        if not target:
+            raise ValueError(UNAVAILABLE)
+        locale = locale_key(client.auth.region.locale)
+        profile = self.profiles.get(target, locale)
+        if adapter.client is not client or adapter.native_inbox is not self.inbox:
+            raise ValueError(UNAVAILABLE)
+        return {"departments": {
+            "user_id": target,
+            "department_ids": list(profile.get("_department_ids") or ()),
+            "department_names": list(profile.get("_department_names") or ()),
+        }}

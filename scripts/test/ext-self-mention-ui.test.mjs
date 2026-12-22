@@ -79,6 +79,7 @@ test("reply page hosts the @自己唤起 switch with the manifest wording and de
   assert.match(onPage, /name="self_mention"[^>]*checked/);
   // The shared trigger/footer form still holds the other fields.
   assert.match(onPage, /name="other_trigger_enabled"/);
+  assert.match(onPage, /name="other_approve_depts"/);
   assert.match(onPage, /name="trigger"/);
 
   // No explicit stored value means the manifest default (on) applies.

@@ -444,6 +444,7 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		// human approval flow. A generic settings POST — even one carrying a
 		// command_families field — can neither add nor remove grants.
 		ns.CommandFamilies = slices.Clone(prev.CommandFamilies)
+		ns.ExtOtherApproveDepts = slices.Clone(prev.ExtOtherApproveDepts)
 		resetFallback := !primaryRouterTarget(prev).sameLaunch(primaryRouterTarget(ns)) ||
 			(prev.RouterFailover.Enabled && !ns.RouterFailover.Enabled)
 		rt := sp.routerFallback
