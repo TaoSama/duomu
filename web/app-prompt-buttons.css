@@ -13,6 +13,11 @@
   margin-inline: 3px;
 }
 .prompt-buttons-dock { padding: 2px 8px 0; }
+.prompt-buttons-tools { margin-inline-start: 2px; }
+.prompt-buttons-tools::before { display: none; }
+.prompt-buttons-left::before, .prompt-buttons-right::before { display: none; }
+.pb-input-side-wrap { display: flex; align-items: flex-end; gap: 4px; width: 100%; }
+.pb-input-side-wrap > textarea { flex: 1; min-width: 0; }
 .composer > .cbox:has(> :is(.re-draft, .opt-link-bar, .qd):not([hidden])) > .prompt-buttons-dock {
   display: none;
 }
@@ -33,6 +38,26 @@
   background: transparent;
   color: var(--prompt-color);
   cursor: pointer;
+}
+.prompt-buttons [data-prompt-button].has-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: auto;
+  padding: 0 8px;
+  font-size: var(--fs-small);
+  font-weight: var(--fw-medium);
+}
+.prompt-buttons [data-prompt-button] .pb-btn-lab {
+  white-space: nowrap;
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.prompt-btn-ctx-menu {
+  position: fixed;
+  z-index: 90;
+  min-width: 152px;
 }
 .prompt-buttons-dock [data-prompt-button][data-prompt-tip]::after {
   content: attr(data-prompt-tip);

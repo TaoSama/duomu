@@ -1,13 +1,18 @@
 package duomu
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestPromptButtonsEnablementAndAsideIsolation(t *testing.T) {
@@ -207,9 +212,12 @@ func TestPromptButtonsConfigCRUDPersistenceAndRevSync(t *testing.T) {
 	if expRec.Code != http.StatusOK {
 		t.Fatalf("export status = %d", expRec.Code)
 	}
-	var exported PromptButtonsConfig
+	var exported map[string]any
 	if err := json.Unmarshal(expRec.Body.Bytes(), &exported); err != nil {
 		t.Fatalf("decode export: %v", err)
+	}
+	if exported["format"] != promptButtonsExportFormat || exported["version"] != float64(promptButtonsConfigVersion) {
+		t.Fatalf("unexpected export header: %+v", exported)
 	}
 	// Reset all defaults then re-import.
 	post(`{"action":"reset"}`, http.StatusOK)
@@ -347,5 +355,339 @@ func TestWorkerReportSetsAndClearsLastTurnOutcome(t *testing.T) {
 	sendReport(`{"worker":"w-outcome","text":"done with warning","outcome":"error"}`)
 	if got := s.sup.st.Workers["w-outcome"].LastTurnOutcome; got != "error" {
 		t.Fatalf("explicit outcome = %q, want error", got)
+	}
+}
+
+func TestPromptButtonsImportValidationAndFreshEmptyExport(t *testing.T) {
+	s, _ := newHandoverTestEnv(t)
+	s.ext = newExtHost(s, s.sup, s.home)
+
+	post := func(payload string, wantCode int) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		s.superPromptButtonsPost(rec, httptest.NewRequest("POST", "/api/prompt-buttons", strings.NewReader(payload)))
+		if rec.Code != wantCode {
+			t.Fatalf("POST /api/prompt-buttons = %d, want %d: %s", rec.Code, wantCode, rec.Body)
+		}
+		return rec
+	}
+
+	// Fresh export must serialize items as [] (never null) and roundtrip cleanly.
+	freshExp := httptest.NewRecorder()
+	s.superPromptButtonsGet(freshExp, httptest.NewRequest("GET", "/api/prompt-buttons?export=1", nil))
+	if freshExp.Code != http.StatusOK {
+		t.Fatalf("fresh export status = %d", freshExp.Code)
+	}
+	if strings.Contains(freshExp.Body.String(), `"items":null`) {
+		t.Fatalf("fresh export must not emit items:null: %s", freshExp.Body.String())
+	}
+	var freshObj map[string]any
+	if err := json.Unmarshal(freshExp.Body.Bytes(), &freshObj); err != nil {
+		t.Fatalf("decode fresh export: %v", err)
+	}
+	if arr, ok := freshObj["items"].([]any); !ok || len(arr) != 0 {
+		t.Fatalf("fresh export items = %#v, want empty array", freshObj["items"])
+	}
+	freshImportBody, _ := json.Marshal(map[string]any{"action": "import", "config": freshObj})
+	post(string(freshImportBody), http.StatusOK)
+
+	// Save one custom button so we can prove failed imports NEVER mutate existing config.
+	post(`{"action":"save","item":{"enabled":true,"label":"保留按钮","prompt":"不要被误清空","icon":"zap","tone":"analysis","mode":"draft","mounts":{"dock":"top"}}}`, http.StatusOK)
+	revBefore := s.promptButtonsRevision()
+
+	badImports := []struct {
+		name string
+		body string
+	}{
+		{"wrong_format", `{"action":"import","config":{"format":"other-app","version":1,"items":[]}}`},
+		{"missing_format", `{"action":"import","config":{"version":1,"items":[]}}`},
+		{"wrong_version", `{"action":"import","config":{"format":"duomu-prompt-buttons","version":999,"items":[]}}`},
+		{"missing_items", `{"action":"import","config":{"format":"duomu-prompt-buttons","version":1}}`},
+		{"unknown_builtin", `{"action":"import","config":{"format":"duomu-prompt-buttons","version":1,"items":[{"builtin_id":"nonexistent","enabled":true,"label":"X","prompt":"Y","icon":"zap","tone":"analysis","mode":"draft","mounts":{"dock":"top"}}]}}`},
+		{"reserved_custom_id", `{"action":"import","config":{"format":"duomu-prompt-buttons","version":1,"items":[{"id":"plan","enabled":true,"label":"X","prompt":"Y","icon":"zap","tone":"analysis","mode":"draft","mounts":{"dock":"top"}}]}}`},
+		{"duplicate_custom_id", `{"action":"import","config":{"format":"duomu-prompt-buttons","version":1,"items":[{"id":"dup1","enabled":true,"label":"A","prompt":"PA","icon":"zap","tone":"analysis","mode":"draft","mounts":{"dock":"top"}},{"id":"dup1","enabled":true,"label":"B","prompt":"PB","icon":"zap","tone":"analysis","mode":"draft","mounts":{"dock":"top"}}]}}`},
+	}
+	for _, tc := range badImports {
+		t.Run(tc.name, func(t *testing.T) {
+			post(tc.body, http.StatusBadRequest)
+			if got := s.promptButtonsRevision(); got != revBefore {
+				t.Fatalf("revision mutated on failed import: got %d, want %d", got, revBefore)
+			}
+			rec := httptest.NewRecorder()
+			s.superPromptButtonsGet(rec, httptest.NewRequest("GET", "/api/prompt-buttons", nil))
+			var v PromptButtonsView
+			_ = json.Unmarshal(rec.Body.Bytes(), &v)
+			if v.CustomCount != 1 {
+				t.Fatalf("existing custom button lost after failed import %s: custom_count=%d", tc.name, v.CustomCount)
+			}
+		})
+	}
+
+	// Corrupt disk file surfaces load_error and blocks silent overwrite until reset/import.
+	if err := os.WriteFile(filepath.Join(s.home, promptButtonsConfigFilename), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.promptButtonsCache = nil
+	rec := httptest.NewRecorder()
+	s.superPromptButtonsGet(rec, httptest.NewRequest("GET", "/api/prompt-buttons", nil))
+	var vCorrupt PromptButtonsView
+	_ = json.Unmarshal(rec.Body.Bytes(), &vCorrupt)
+	if vCorrupt.LoadError == "" {
+		t.Fatal("expected load_error for corrupt config file")
+	}
+	post(`{"action":"toggle","id":"plan","enabled":false}`, http.StatusConflict)
+	post(`{"action":"reset"}`, http.StatusOK)
+}
+
+type blockingStreamRecorder struct {
+	mu      sync.Mutex
+	headers http.Header
+	code    int
+	buf     bytes.Buffer
+	onWrite func(chunk string) error
+}
+
+func (r *blockingStreamRecorder) Header() http.Header {
+	if r.headers == nil {
+		r.headers = make(http.Header)
+	}
+	return r.headers
+}
+func (r *blockingStreamRecorder) WriteHeader(code int) {
+	r.mu.Lock()
+	r.code = code
+	r.mu.Unlock()
+}
+func (r *blockingStreamRecorder) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	s := string(p)
+	r.buf.Write(p)
+	cb := r.onWrite
+	r.mu.Unlock()
+	if cb != nil {
+		if err := cb(s); err != nil {
+			return 0, err
+		}
+	}
+	return len(p), nil
+}
+func (r *blockingStreamRecorder) Flush() {}
+
+func TestPromptButtonsStreamingPreviewIncrementalAndWriteAbort(t *testing.T) {
+	s, _ := newHandoverTestEnv(t)
+	s.ext = newExtHost(s, s.sup, s.home)
+
+	releaseSecond := make(chan struct{})
+	firstObserved := make(chan struct{})
+	var closeOnce sync.Once
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"第一段增量 \"}}]}\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+		select {
+		case <-releaseSecond:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"第二段收尾\"}}]}\n\n")
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}))
+	defer srv.Close()
+
+	if _, err := s.ext.configure(featureSmallModel, func(st *ExtSetting) { st.Enabled = true }); err != nil {
+		t.Fatalf("enable small-model: %v", err)
+	}
+	p, err := s.ext.smallModel.upsertProvider(SmallModelUpsert{
+		Name:         "StreamFast",
+		Protocol:     smallModelProtoOpenAIChat,
+		BaseURL:      srv.URL + "/v1",
+		Models:       []string{"stream-mini"},
+		DefaultModel: "stream-mini",
+		APIKey:       "test-stream-key",
+	})
+	if err != nil {
+		t.Fatalf("upsert provider: %v", err)
+	}
+	prefBody, _ := json.Marshal(map[string]any{
+		"action":              "set_prefs",
+		"preview_engine":      "small-model",
+		"preview_provider_id": p.ID,
+		"preview_model":       "stream-mini",
+	})
+	recPref := httptest.NewRecorder()
+	s.superPromptButtonsPost(recPref, httptest.NewRequest("POST", "/api/prompt-buttons", strings.NewReader(string(prefBody))))
+	if recPref.Code != http.StatusOK {
+		t.Fatalf("set_prefs failed: %d %s", recPref.Code, recPref.Body)
+	}
+
+	// Prove first chunk is written & flushed BEFORE upstream releases second chunk.
+	rec := &blockingStreamRecorder{
+		onWrite: func(chunk string) error {
+			if strings.Contains(chunk, "第一段增量") {
+				closeOnce.Do(func() { close(firstObserved) })
+			}
+			return nil
+		},
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		req := httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"润色","stream":true}`))
+		s.superPromptPreview(rec, req)
+	}()
+
+	select {
+	case <-firstObserved:
+		// First chunk arrived while second chunk is still blocked!
+	case <-time.After(3 * time.Second):
+		close(releaseSecond)
+		t.Fatal("first chunk did not stream before upstream finished")
+	}
+	close(releaseSecond)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("stream handler did not finish")
+	}
+	body := rec.buf.String()
+	if !strings.Contains(body, "event: meta") || !strings.Contains(body, "第一段增量") || !strings.Contains(body, "第二段收尾") || !strings.Contains(body, "event: done") {
+		t.Fatalf("incomplete SSE stream body: %s", body)
+	}
+
+	// Write failure aborts stream immediately without emitting done.
+	failRec := &blockingStreamRecorder{
+		onWrite: func(chunk string) error {
+			if strings.Contains(chunk, "event: chunk") {
+				return errors.New("client disconnected")
+			}
+			return nil
+		},
+	}
+	s.superPromptPreview(failRec, httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"润色","stream":true}`)))
+	if strings.Contains(failRec.buf.String(), "event: done") {
+		t.Fatalf("stream should abort on write error, got: %s", failRec.buf.String())
+	}
+}
+
+func TestPromptButtonsMountModeFieldValidationAndStarters(t *testing.T) {
+	s, _ := newHandoverTestEnv(t)
+	s.ext = newExtHost(s, s.sup, s.home)
+
+	post := func(payload string, wantCode int) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		s.superPromptButtonsPost(rec, httptest.NewRequest("POST", "/api/prompt-buttons", strings.NewReader(payload)))
+		if rec.Code != wantCode {
+			t.Fatalf("POST = %d, want %d: %s", rec.Code, wantCode, rec.Body)
+		}
+		return rec
+	}
+
+	// Invalid mount/mode combinations rejected with 400.
+	post(`{"action":"save","item":{"enabled":true,"label":"空挂载","prompt":"x","icon":"zap","tone":"analysis","mode":"draft","mounts":{"dock":"none"}}}`, http.StatusBadRequest)
+	post(`{"action":"save","item":{"enabled":true,"label":"选词直发","prompt":"x","icon":"zap","tone":"analysis","mode":"send","mounts":{"dock":"none","selection":true,"selection_in":["chat"]}}}`, http.StatusBadRequest)
+	post(`{"action":"save","item":{"enabled":true,"label":"收件箱直发","prompt":"x","icon":"zap","tone":"analysis","mode":"send","mounts":{"dock":"none","inbox":"duomu"}}}`, http.StatusBadRequest)
+	post(`{"action":"save","item":{"enabled":true,"label":"输入框预览无源","prompt":"x","icon":"zap","tone":"analysis","mode":"preview","mounts":{"dock":"top"}}}`, http.StatusBadRequest)
+	post(`{"action":"save","item":{"enabled":true,"label":"非法默认值","prompt":"{{?语气}}","icon":"zap","tone":"analysis","mode":"fill","mounts":{"dock":"top"},"fields":[{"name":"语气","type":"select","options":["简明","正式"],"default":"不存在"}]}}`, http.StatusBadRequest)
+
+	// Valid dock preview with input_source=draft AND non-first select default succeed and persist.
+	okRec := post(`{"action":"save","item":{"enabled":true,"label":"润色草稿","prompt":"以{{?语气}}润色","icon":"pencil","tone":"language","mode":"preview","input_source":"draft","mounts":{"dock":"tools"},"fields":[{"name":"语气","type":"select","options":["简明","正式","委婉"],"default":"正式"}]}}`, http.StatusOK)
+	var vOK PromptButtonsView
+	_ = json.Unmarshal(okRec.Body.Bytes(), &vOK)
+	foundDefault := false
+	for _, it := range vOK.Items {
+		if it.Label == "润色草稿" && it.Mounts.Dock == "tools" && it.InputSource == "draft" && len(it.Fields) == 1 && it.Fields[0].Default == "正式" {
+			foundDefault = true
+		}
+	}
+	if !foundDefault {
+		t.Fatal("non-first select default or dock=tools/input_source=draft did not persist")
+	}
+
+	// Starter add paused, duplicate add rejected with 409, and starter_id preserved across edits.
+	if len(vOK.Starters) != 13 {
+		t.Fatalf("expected 13 Pro starters, got %d", len(vOK.Starters))
+	}
+	post(`{"action":"add_starter","starter_id":"pro-gif-intro","enabled":false}`, http.StatusOK)
+	post(`{"action":"add_starter","starter_id":"pro-gif-intro","enabled":true}`, http.StatusConflict)
+	recView := httptest.NewRecorder()
+	s.superPromptButtonsGet(recView, httptest.NewRequest("GET", "/api/prompt-buttons", nil))
+	var vSt PromptButtonsView
+	_ = json.Unmarshal(recView.Body.Bytes(), &vSt)
+	var gifBtn PromptButtonConfig
+	for _, it := range vSt.Items {
+		if it.StarterID == "pro-gif-intro" {
+			gifBtn = it
+		}
+	}
+	if gifBtn.ID == "" || gifBtn.Enabled {
+		t.Fatalf("expected paused pro-gif-intro item, got %+v", gifBtn)
+	}
+	// Edit without passing starter_id should still preserve starter_id.
+	gifBtn.Label = "四幕动图定制"
+	gifBtn.StarterID = ""
+	saveBody, _ := json.Marshal(map[string]any{"action": "save", "item": gifBtn})
+	post(string(saveBody), http.StatusOK)
+	recView2 := httptest.NewRecorder()
+	s.superPromptButtonsGet(recView2, httptest.NewRequest("GET", "/api/prompt-buttons", nil))
+	var vSt2 PromptButtonsView
+	_ = json.Unmarshal(recView2.Body.Bytes(), &vSt2)
+	stillAdded := false
+	for _, st := range vSt2.Starters {
+		if st.ID == "pro-gif-intro" && st.Added {
+			stillAdded = true
+		}
+	}
+	if !stillAdded {
+		t.Fatal("editing starter-derived custom button lost starter_id")
+	}
+
+	// Describe-to-configure local suggestion works without mutating revision.
+	revNow := s.promptButtonsRevision()
+	sugRec := post(`{"action":"suggest","description":"在代码块顶栏加一个预览按钮检查 SQL 性能","use_ai":false}`, http.StatusOK)
+	if s.promptButtonsRevision() != revNow {
+		t.Fatal("suggest should not mutate revision")
+	}
+	if !strings.Contains(sugRec.Body.String(), `"code":true`) {
+		t.Fatalf("unexpected suggestion: %s", sugRec.Body.String())
+	}
+
+	// Batch toggle custom buttons.
+	post(`{"action":"batch_toggle","scope":"custom","enabled":false}`, http.StatusOK)
+}
+
+func TestWorkerTranscriptToolErrorSetsLastTurnOutcome(t *testing.T) {
+	dir := t.TempDir()
+	failLog := filepath.Join(dir, "claude-fail.jsonl")
+	failLines := strings.Join([]string{
+		`{"type":"user","message":{"content":"run tests"}}`,
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"go test ./..."}}]}}`,
+		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"FAIL","is_error":true}]}}`,
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"tests failed"}]}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(failLog, []byte(failLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !detectTranscriptLastTurnError(failLog, "claude") {
+		t.Fatal("expected failed Claude tool_result to be detected")
+	}
+
+	passLog := filepath.Join(dir, "claude-pass.jsonl")
+	passLines := failLines + strings.Join([]string{
+		`{"type":"user","message":{"content":"fix and re-run"}}`,
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"go test ./..."}}]}}`,
+		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"PASS","is_error":false}]}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(passLog, []byte(passLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if detectTranscriptLastTurnError(passLog, "claude") {
+		t.Fatal("passing follow-up turn must not be marked failed")
 	}
 }

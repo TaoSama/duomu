@@ -147,7 +147,7 @@
     function md(src, { session = false, rich = false, copyCode = session, shareBlocks = false, sourceLines = false, relativeFiles = false, fileImage = null, cwd = "", workers = [], stream = "", streamId = "" } = {}) {
       rich = rich && !externalContent ? window.duomuRichContent : null;
       const source = String(src || "");
-      const text = shareBlocks ? (window.duomuPromptButtons?.stripPlanMarker(source) ?? source) : source;
+      const text = shareBlocks ? (window.duomuPromptButtons?.stripAllMarkers?.(source) ?? window.duomuPromptButtons?.stripPlanMarker?.(source) ?? source) : source;
       if ((sourceLines || fileImage) && !session) return mdRender(text, { rich, relativeFiles, sourceLines, fileImage, copyCode, shareBlocks });
       const opts = { session, rich, relativeFiles, copyCode, shareBlocks, cwd, workers };
       const lang = globalThis.DuomuI18n?.getLang?.() || "zh";

@@ -389,6 +389,7 @@ func (sp *Super) tick(parent context.Context) {
 			sp.finishDraftTurn(ctx, f.w, f.draft, f.interrupted)
 		default:
 			sp.workerSettled(ctx, f.w, false)
+			dialogs.Go(func() { sp.inspectWorkerTurnOutcome(ctx, f.w) })
 		}
 	}
 	dialogs.Wait()

@@ -10,6 +10,7 @@ duomuApp.register(function* (shared) {
     get syncAsidePromptButtons() { return syncAside; },
     get refreshPromptButtonsConfig() { return refreshConfig; },
     get applyPromptButtonsConfig() { return applyRemoteConfig; },
+    get subscribePromptButtons() { return subscribeConfig; },
     get promptButtonsRevSeen() { return revSeen; },
     get openPromptButtonFinder() { return openFinder; },
   };
@@ -25,8 +26,12 @@ duomuApp.register(function* (shared) {
   const failedPaneSend = new Map(); // paneId -> stable worker key ("name:created_at")
   let enabledOverride;
   let loadedAuth = -1;
-  let loadedRev = -1;
+  let appliedRev = -1;
+  let requestSeq = 0;
   let configInFlight = null;
+  let lastConfigError = "";
+  let pendingRefresh = false;
+  const subscribers = new Set();
   let activeAsideForm = null;
   let activeAsideError = false;
   const enabled = () => enabledOverride ?? (shared.sup?.prompt_buttons !== false);
@@ -35,6 +40,19 @@ duomuApp.register(function* (shared) {
   const formOf = (kind) => document.querySelector(forms[kind]);
   const workerKey = (worker) => worker ? `${worker.name || ""}:${worker.created_at || ""}` : "";
 
+  function subscribeConfig(fn) {
+    if (typeof fn !== "function") return () => {};
+    subscribers.add(fn);
+    return () => subscribers.delete(fn);
+  }
+
+  function notifySubscribers(cfg, err = "") {
+    for (const fn of subscribers) {
+      try { fn(cfg, err); } catch {}
+    }
+  }
+
+  // ───────────────────────────── Preview result sheet (streaming SSE)
   const dialog = document.createElement("dialog");
   dialog.className = "sheet prompt-result-sheet";
   dialog.setAttribute("aria-labelledby", "prompt-result-sheet-title");
@@ -61,7 +79,7 @@ duomuApp.register(function* (shared) {
   });
   dialog.addEventListener("cancel", (event) => { event.preventDefault(); close(); });
 
-  // Ctrl+. / Cmd+. quick prompt button finder dialog.
+  // ───────────────────────────── Ctrl+. / Cmd+. quick prompt button finder
   const finder = document.createElement("dialog");
   finder.className = "sheet prompt-finder-sheet";
   finder.setAttribute("aria-labelledby", "prompt-finder-title");
@@ -85,6 +103,31 @@ duomuApp.register(function* (shared) {
   finder.addEventListener("close", () => shared.untrackOverlay?.(finder));
   finder.addEventListener("cancel", (event) => { event.preventDefault(); closeFinder(); });
 
+  function latestAssistantMessageText(kind) {
+    if (kind === "super" || kind === "topic") {
+      const entries = kind === "topic" ? (shared.topicReaderEntries || []) : (shared.chatEntries?.() || []);
+      const last = entries.findLast((e) => !e.removed && (e.role === "collie" || e.role === "assistant") && e.text?.trim());
+      return last ? model.stripAllMarkers(last.text) : "";
+    }
+    const threadId = kind === "pane" ? "thread" : kind === "ext" ? "x-thread" : "";
+    const thread = threadId && document.getElementById(threadId);
+    if (!thread) return "";
+    const msgs = shared.threadMsgs?.(thread) || [];
+    const last = msgs.findLast((m) => m.kind === "assistant" && m.text?.trim());
+    return last ? model.stripAllMarkers(last.text) : "";
+  }
+
+  function resolveFinderQuote(it, kind) {
+    const sel = String(getSelection?.()?.toString() || "").trim();
+    if (sel) return sel;
+    if (it.input_source === "draft") {
+      return (formOf(kind)?.querySelector("textarea")?.value || "").trim();
+    }
+    const latest = latestAssistantMessageText(kind);
+    if (latest) return latest;
+    return (formOf(kind)?.querySelector("textarea")?.value || "").trim();
+  }
+
   function renderFinder() {
     const q = (finderInput.value || "").trim().toLowerCase();
     const all = model.listItems().filter((it) => it.enabled);
@@ -102,7 +145,10 @@ duomuApp.register(function* (shared) {
       finderList.innerHTML = `<div class="empty-row">${esc(tx("没有匹配的快捷按钮", "No matching prompt buttons"))}</div>`;
     } else {
       finderList.innerHTML = finderItems.map((it, i) => {
-        const modeText = it.mode === "preview" ? tx("预览", "Preview") : it.mode === "fill" ? tx("填空", "Fill") : tx("草稿", "Draft");
+        const modeText = it.mode === "preview" ? tx("预览", "Preview")
+          : it.mode === "fill" ? tx("填空", "Fill")
+          : it.mode === "send" ? tx("直发", "Send")
+          : tx("草稿", "Draft");
         return `<button type="button" role="option" aria-selected="${i === finderIdx}" class="prompt-finder-row${i === finderIdx ? " on" : ""}" data-finder-run="${esc(it.id)}">
           <span class="prompt-finder-ico" data-prompt-tone="${esc(it.tone || "analysis")}">${window.duomuIcons?.svg(it.icon || "sparkles") || ""}</span>
           <span class="prompt-finder-main"><span class="prompt-finder-name">${esc(model.label(it.id))}</span><span class="prompt-finder-snippet">${esc((it.prompt || "").split("\n")[0])}</span></span>
@@ -126,10 +172,16 @@ duomuApp.register(function* (shared) {
   }
 
   function runFinderItem(id) {
-    closeFinder();
-    const sel = String(getSelection?.()?.toString() || "").trim();
+    const it = model.item(id);
+    if (!it) return closeFinder();
     const kind = shared.topicReaderName ? "topic" : viewKind[shared.view] || "super";
-    void act(id, sel, kind).catch((err) => shared.toast(err.message, "attn"));
+    const quote = it.mode === "preview" ? resolveFinderQuote(it, kind) : String(getSelection?.()?.toString() || "").trim();
+    closeFinder();
+    if (it.mode === "preview" && !quote) {
+      shared.toast(tx("请先选中一段文字，或在有消息/草稿的会话中使用预览按钮", "Select text or open a conversation with content before running a preview button"), "attn");
+      return;
+    }
+    void act(id, quote, kind).catch((err) => shared.toast(err.message, "attn"));
   }
 
   finderInput.addEventListener("input", () => { finderIdx = 0; renderFinder(); });
@@ -161,26 +213,166 @@ duomuApp.register(function* (shared) {
     }
   });
 
+  // ───────────────────────────── Right-click quick management menu + Undo
+  const ctxMenu = document.createElement("div");
+  ctxMenu.className = "menu prompt-btn-ctx-menu";
+  ctxMenu.setAttribute("role", "menu");
+  ctxMenu.hidden = true;
+  document.body.append(ctxMenu);
+  let ctxTargetId = "";
+
+  function closeCtxMenu() {
+    ctxMenu.hidden = true;
+    ctxTargetId = "";
+  }
+
+  function openCtxMenu(id, x, y) {
+    const it = model.item(id);
+    if (!it) return;
+    ctxTargetId = id;
+    const isDock = model.isComposerDock(it.mounts?.dock);
+    ctxMenu.innerHTML = `
+      <button type="button" class="menu-item" role="menuitem" data-pb-ctx="edit">${shared.ico("pencil")}<span>${esc(tx("编辑按钮", "Edit button"))}</span></button>
+      ${isDock ? `<button type="button" class="menu-item" role="menuitem" data-pb-ctx="toggle-label">${shared.ico("type")}<span>${esc(it.show_label ? tx("仅显示图标", "Icon only") : tx("显示按钮名称", "Show label"))}</span></button>` : ""}
+      <button type="button" class="menu-item" role="menuitem" data-pb-ctx="pause">${shared.ico("pause")}<span>${esc(tx("暂停此按钮", "Pause button"))}</span></button>`;
+    ctxMenu.hidden = false;
+    const vw = window.innerWidth, vh = window.innerHeight;
+    const rect = ctxMenu.getBoundingClientRect();
+    const left = Math.min(Math.max(8, x), Math.max(8, vw - rect.width - 8));
+    const top = Math.min(Math.max(8, y), Math.max(8, vh - rect.height - 8));
+    ctxMenu.style.left = `${left}px`;
+    ctxMenu.style.top = `${top}px`;
+  }
+
+  document.addEventListener("contextmenu", (event) => {
+    const btn = event.target.closest("[data-prompt-button]");
+    if (!btn || btn.closest(".qbar") || !enabled()) return;
+    const id = btn.dataset.promptButton;
+    if (!model.item(id)) return;
+    event.preventDefault();
+    openCtxMenu(id, event.clientX, event.clientY);
+  });
+  document.addEventListener("click", (event) => {
+    if (!ctxMenu.hidden && !event.target.closest(".prompt-btn-ctx-menu")) closeCtxMenu();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !ctxMenu.hidden) closeCtxMenu();
+  });
+
+  async function postPromptButtons(body) {
+    const payload = appliedRev >= 0 ? { expected_revision: appliedRev, ...body } : body;
+    const cfg = await (0, shared.api)("/api/prompt-buttons", { body: payload, hub: false });
+    applyRemoteConfig(cfg);
+    return cfg;
+  }
+
+  ctxMenu.addEventListener("click", async (event) => {
+    const actBtn = event.target.closest("[data-pb-ctx]");
+    if (!actBtn || !ctxTargetId) return;
+    const id = ctxTargetId;
+    const action = actBtn.dataset.pbCtx;
+    closeCtxMenu();
+    const it = model.item(id);
+    if (!it) return;
+    if (action === "edit") {
+      if (location.hash !== "#/auto/hooks/ext/prompt-buttons") {
+        location.hash = "#/auto/hooks/ext/prompt-buttons";
+        shared.route?.();
+      }
+      setTimeout(() => shared.openPromptButtonEditor?.(id), 80);
+      return;
+    }
+    if (action === "toggle-label") {
+      const nextShow = !it.show_label;
+      try {
+        await postPromptButtons({ action: "save", item: { ...it, show_label: nextShow } });
+        shared.toast(nextShow ? tx("已显示按钮名称", "Button label shown") : tx("已切换为仅显示图标", "Switched to icon only"));
+      } catch (err) {
+        shared.toast(err.message, "attn");
+      }
+      return;
+    }
+    if (action === "pause") {
+      const name = model.label(id);
+      try {
+        await postPromptButtons({ action: "toggle", id, enabled: false });
+        shared.toast(
+          tx(`已暂停「${name}」`, `Paused "${name}"`),
+          "",
+          {
+            ms: 5000,
+            action: {
+              label: tx("撤销", "Undo"),
+              onClick: async () => {
+                try {
+                  await postPromptButtons({ action: "toggle", id, enabled: true });
+                  shared.toast(tx(`已恢复「${name}」`, `Restored "${name}"`));
+                } catch (err) {
+                  shared.toast(err.message, "attn");
+                }
+              },
+            },
+          },
+        );
+      } catch (err) {
+        shared.toast(err.message, "attn");
+      }
+    }
+  });
+
+  // ───────────────────────────── Monotonic revision config store (P1-8 & P1-9)
   function applyRemoteConfig(cfg) {
-    if (!cfg || !Array.isArray(cfg.items)) return;
+    if (!cfg || !Array.isArray(cfg.items)) return false;
+    const auth = shared.signOutVersion ?? 0;
+    const nextRev = typeof cfg.revision === "number" ? cfg.revision : -1;
+    if (loadedAuth === auth && appliedRev >= 0 && nextRev >= 0 && nextRev < appliedRev) {
+      return false; // Reject stale out-of-order response
+    }
     model.applyConfig(cfg);
-    if (typeof cfg.revision === "number") loadedRev = cfg.revision;
-    loadedAuth = shared.signOutVersion ?? 0;
+    if (nextRev >= 0) appliedRev = nextRev;
+    loadedAuth = auth;
+    lastConfigError = "";
     sync(true);
+    notifySubscribers(cfg, "");
+    return true;
   }
 
   async function refreshConfig(force = false) {
     const auth = shared.signOutVersion ?? 0;
-    if (!force && loadedAuth === auth && configInFlight) return configInFlight;
-    if (!force && loadedAuth === auth && loadedRev >= 0) return model.getConfig();
-    const req = (0, shared.api)("/api/prompt-buttons")
+    if (loadedAuth !== auth) {
+      appliedRev = -1;
+      lastConfigError = "";
+    }
+    if (configInFlight) {
+      if (force) pendingRefresh = true;
+      return configInFlight;
+    }
+    if (!force && loadedAuth === auth && appliedRev >= 0 && !lastConfigError) {
+      return model.getConfig();
+    }
+    const seq = ++requestSeq;
+    const req = (0, shared.api)("/api/prompt-buttons", { hub: false })
       .then((cfg) => {
-        if ((shared.signOutVersion ?? 0) !== auth) return null;
+        if ((shared.signOutVersion ?? 0) !== auth || seq < requestSeq) return model.getConfig();
         applyRemoteConfig(cfg);
         return cfg;
       })
-      .catch(() => null)
-      .finally(() => { if (configInFlight === req) configInFlight = null; });
+      .catch((err) => {
+        if ((shared.signOutVersion ?? 0) === auth) {
+          lastConfigError = err?.message || String(err || "load failed");
+          notifySubscribers(null, lastConfigError);
+        }
+        throw err;
+      })
+      .finally(() => {
+        if (configInFlight === req) {
+          configInFlight = null;
+          if (pendingRefresh) {
+            pendingRefresh = false;
+            void refreshConfig(true).catch(() => {});
+          }
+        }
+      });
     configInFlight = req;
     return req;
   }
@@ -188,14 +380,14 @@ duomuApp.register(function* (shared) {
   function revSeen(rev) {
     const next = Number(rev) || 0;
     const auth = shared.signOutVersion ?? 0;
-    if (loadedAuth !== auth || loadedRev < 0 || next !== loadedRev) {
-      void refreshConfig(true);
+    if (loadedAuth !== auth || appliedRev < 0 || next > appliedRev) {
+      void refreshConfig(true).catch(() => {});
     }
   }
 
   function setEnabled(value) {
     enabledOverride = value;
-    sync();
+    sync(true);
   }
 
   function externalEvent(event, detail) {
@@ -210,9 +402,60 @@ duomuApp.register(function* (shared) {
     }
     const pane = shared.find(id);
     const worker = pane && shared.workerAtPane(id, pane);
-    if (worker && model.failed("pane", { status: shared.workerStatus(worker, pane), outcome: worker.last_turn_outcome })) {
+    const msgs = shared.threadMsgs?.(document.getElementById("thread")) || null;
+    if (worker && model.failed("pane", { status: shared.workerStatus(worker, pane), outcome: worker.last_turn_outcome, msgs })) {
       failedPaneSend.set(id, workerKey(worker));
       sync();
+    }
+  }
+
+  function renderDockSlots(form, actionsByDock, configChanged) {
+    if (!form) return;
+    const sig = ["top", "tools", "left", "right"].map((d) =>
+      `${d}:${(actionsByDock[d] || []).map((id) => {
+        const it = model.item(id);
+        return `${id}:${model.label(id)}:${it?.icon || ""}:${it?.tone || ""}:${it?.show_label ? 1 : 0}`;
+      }).join(",")}`
+    ).join("|");
+    if (!configChanged && form.dataset.promptButtons === sig) return;
+    form.dataset.promptButtons = sig;
+
+    form.querySelector(".prompt-buttons-dock")?.remove();
+    form.querySelector(".prompt-buttons-tools")?.remove();
+    form.querySelector(".prompt-buttons-left")?.remove();
+    form.querySelector(".prompt-buttons-right")?.remove();
+
+    const cbox = form.querySelector(".cbox");
+    if (!cbox) return;
+    if (actionsByDock.top?.length) {
+      cbox.insertAdjacentHTML("afterbegin", model.buttons(actionsByDock.top, "dock"));
+    }
+    if (actionsByDock.tools?.length) {
+      const cbar = cbox.querySelector(".cbar");
+      if (cbar) {
+        const spacer = cbar.querySelector(".spacer");
+        const html = model.buttons(actionsByDock.tools, "tools");
+        if (spacer) spacer.insertAdjacentHTML("beforebegin", html);
+        else cbar.insertAdjacentHTML("beforeend", html);
+      }
+    }
+    const ta = cbox.querySelector("textarea");
+    if (ta && (actionsByDock.left?.length || actionsByDock.right?.length)) {
+      let row = cbox.querySelector(".pb-input-side-wrap");
+      if (!row) {
+        row = document.createElement("div");
+        row.className = "pb-input-side-wrap";
+        ta.parentNode.insertBefore(row, ta);
+        row.appendChild(ta);
+      }
+      if (actionsByDock.left?.length) row.insertAdjacentHTML("afterbegin", model.buttons(actionsByDock.left, "left"));
+      if (actionsByDock.right?.length) row.insertAdjacentHTML("beforeend", model.buttons(actionsByDock.right, "right"));
+    } else {
+      const row = cbox.querySelector(".pb-input-side-wrap");
+      if (row && ta && row.contains(ta)) {
+        row.parentNode.insertBefore(ta, row);
+        row.remove();
+      }
     }
   }
 
@@ -221,50 +464,83 @@ duomuApp.register(function* (shared) {
     activeAsideError = Boolean(hasError);
     if (!form || !form.isConnected) return;
     const on = enabled();
-    const actions = on ? model.composerActions("aside", model.failed("aside", { error: activeAsideError }), false) : [];
-    const signature = actions.map((id) => `${id}:${model.label(id)}`).join("|");
-    if (form.dataset.promptButtons === signature) return;
-    form.dataset.promptButtons = signature;
-    form.querySelector(".prompt-buttons-dock")?.remove();
-    const cbox = form.querySelector(".cbox");
-    if (actions.length && cbox) cbox.insertAdjacentHTML("afterbegin", model.buttons(actions, "dock"));
+    const isErr = model.failed("aside", { error: activeAsideError });
+    const byDock = {
+      top: on ? model.composerActions("aside", isErr, false, { dock: "top" }) : [],
+      tools: on ? model.composerActions("aside", isErr, false, { dock: "tools" }) : [],
+      left: on ? model.composerActions("aside", isErr, false, { dock: "left" }) : [],
+      right: on ? model.composerActions("aside", isErr, false, { dock: "right" }) : [],
+    };
+    renderDockSlots(form, byDock, false);
   }
 
-  function dockActions(kind) {
+  function composerState(kind) {
     switch (kind) {
       case "super": {
         const entries = shared.chatEntries().filter((e) => !e.topic);
-        return model.composerActions(kind, model.failed(kind, { entries, router: shared.sup?.router }));
+        const st = shared.sup?.router?.status || "";
+        const runState = st === "working" ? "working" : (entries.length ? "done" : "");
+        return { error: model.failed(kind, { entries, router: shared.sup?.router }), dev: false, runState };
       }
-      case "topic":
-        return shared.topicReaderName
-          ? model.composerActions(kind, model.failed(kind, { entries: shared.topicReaderEntries })) : [];
+      case "topic": {
+        if (!shared.topicReaderName) return null;
+        const entries = shared.topicReaderEntries || [];
+        return { error: model.failed(kind, { entries }), dev: false, runState: entries.length ? "done" : "" };
+      }
       case "ext": {
         const ext = shared.ext.find((e) => e.id === shared.extCur);
-        if (!ext?.can_send) return [];
-        return model.composerActions(kind, externalFailed, devKinds.has(shared.shortKind(ext.kind)));
+        if (!ext?.can_send) return null;
+        const msgs = shared.threadMsgs?.(document.getElementById("x-thread")) || null;
+        const runState = ext.status === "working" ? "working" : (msgs?.length ? "done" : "");
+        return { error: model.failed(kind, { external: externalFailed, msgs }), dev: devKinds.has(shared.shortKind(ext.kind)), runState };
       }
       case "pane": {
         const pane = shared.find(shared.current);
-        if (!pane?.is_agent || pane.can_send === false) return [];
+        if (!pane?.is_agent || pane.can_send === false) return null;
         const worker = shared.workerAtPane(shared.current, pane);
         const status = worker && shared.workerStatus(worker, pane);
-        const error = model.failed(kind, { status, outcome: worker?.last_turn_outcome });
+        const msgs = shared.threadMsgs?.(document.getElementById("thread")) || null;
+        const error = model.failed(kind, { status, outcome: worker?.last_turn_outcome, msgs });
         const key = workerKey(worker);
         const suppressed = failedPaneSend.get(shared.current);
         if (suppressed && (key !== suppressed || !error)) failedPaneSend.delete(shared.current);
-        return model.composerActions(kind, error && !(suppressed && key === suppressed));
+        const runState = status === "working" ? "working" : (status === "done" || status === "idle" ? "done" : "");
+        return { error: error && !(suppressed && key === suppressed), dev: true, runState };
       }
-      default: return [];
+      default: return null;
     }
+  }
+
+  function dockActionsBySlot(kind) {
+    const st = composerState(kind);
+    if (!st) return { top: [], tools: [], left: [], right: [] };
+    return {
+      top: model.composerActions(kind, st.error, st.dev, { dock: "top", runState: st.runState }),
+      tools: model.composerActions(kind, st.error, st.dev, { dock: "tools", runState: st.runState }),
+      left: model.composerActions(kind, st.error, st.dev, { dock: "left", runState: st.runState }),
+      right: model.composerActions(kind, st.error, st.dev, { dock: "right", runState: st.runState }),
+    };
+  }
+
+  function renderInboxQuickRowHTML(mode) {
+    const chips = model.inboxChips(mode, enabled());
+    return chips.map((chip) => chip.promptId
+      ? `<button type="button" class="conv-chip-btn" data-prompt-button="${esc(chip.promptId)}" data-prompt-surface="inbox" data-prompt-tone="${esc(chip.tone || (mode === "ai" ? "language" : "analysis"))}">${esc(chip.label)}</button>`
+      : `<button type="button" class="conv-chip-btn" ${chip.attr}="${esc(chip.value)}">${esc(chip.label)}</button>`).join("");
   }
 
   function resyncMountedBars() {
     shared.syncChatQuoteBar?.();
-    const codeHtml = model.buttons(model.codeActions(), "code");
+    const codeHtml = enabled() ? model.buttons(model.codeActions(), "code") : "";
     for (const bar of document.querySelectorAll(".md-code-acts")) {
       bar.querySelector(".prompt-buttons-code")?.remove();
       if (codeHtml) bar.insertAdjacentHTML("beforeend", codeHtml);
+    }
+    for (const row of document.querySelectorAll(".conv-quick-row[data-conv-quick-mode]")) {
+      const mode = row.dataset.convQuickMode;
+      if (mode === "ai" || mode === "duomu") {
+        row.innerHTML = renderInboxQuickRowHTML(mode);
+      }
     }
     for (const threadId of ["super-thread", "run-thread", "thread", "x-thread"]) {
       const thread = document.getElementById(threadId);
@@ -276,8 +552,10 @@ duomuApp.register(function* (shared) {
         const holder = acts.querySelector(".prompt-buttons-message");
         const isAssistant = acts.closest(".msg.assistant") || acts.closest(".ext-msg-wrap")?.querySelector(".msg.assistant");
         if (!isAssistant) continue;
-        const src = messageSource(acts, thread, kind);
-        const nextHtml = src.trim() ? model.buttons(model.messageActions(src), "message") : "";
+        // CRITICAL (P1-4): evaluate messageActions against RAW unstripped text so
+        // trailing markers like <!-- duomu:plan.ready --> survive hot re-renders!
+        const raw = messageRawSource(acts, thread, kind);
+        const nextHtml = enabled() && raw.trim() ? model.buttons(model.messageActions(raw), "message") : "";
         if (holder) {
           if (nextHtml) holder.outerHTML = nextHtml;
           else holder.remove();
@@ -298,13 +576,8 @@ duomuApp.register(function* (shared) {
     for (const kind of kinds) {
       const form = formOf(kind);
       if (!form) continue;
-      const actions = on ? dockActions(kind) : [];
-      const signature = actions.map((id) => `${id}:${model.label(id)}:${model.item(id)?.icon || ""}:${model.item(id)?.tone || ""}`).join("|");
-      if (!configChanged && form.dataset.promptButtons === signature) continue;
-      form.dataset.promptButtons = signature;
-      form.querySelector(".prompt-buttons-dock")?.remove();
-      const cbox = form.querySelector(".cbox");
-      if (actions.length && cbox) cbox.insertAdjacentHTML("afterbegin", model.buttons(actions, "dock"));
+      const byDock = on ? dockActionsBySlot(kind) : { top: [], tools: [], left: [], right: [] };
+      renderDockSlots(form, byDock, configChanged);
     }
     if (activeAsideForm?.isConnected) syncAside(activeAsideForm, activeAsideError);
     if (configChanged) resyncMountedBars();
@@ -341,7 +614,7 @@ duomuApp.register(function* (shared) {
   const viewFor = (kind) => kind === "super" ? "collie" : kind;
 
   const draftOwner = (form) => form?._optDraft?.() || form?._selectDraft?.();
-  async function writeDraft(target, text, { fill, quote, title, dock, fields } = {}) {
+  async function writeDraft(target, text, { fill, quote, title, dock, fields, onConfirm, confirmLabel } = {}) {
     if (target.fallback) {
       if (shared.topicReaderName) shared.dismissRun();
       if (shared.view !== "collie") {
@@ -365,7 +638,7 @@ duomuApp.register(function* (shared) {
       const fillDialog = shared.openBuiltinPromptFill(
         { form, input, owner },
         text,
-        { title, quote, optionalLast: !fields?.length && title === model.label("plan"), fields },
+        { title, quote, optionalLast: !fields?.length && title === model.label("plan"), fields, onConfirm, confirmLabel },
       );
       if (dock && fillDialog) {
         const cbox = dock.parentElement;
@@ -390,7 +663,7 @@ duomuApp.register(function* (shared) {
   async function launchPreview(context, id, quote, question) {
     if (!quote.trim()) return;
     close();
-    preview = { context, quote, question, id, reply: "", engine: "", modelName: "", fallback: false };
+    preview = { context, quote, question, id, reply: "", engine: "", modelName: "", fallback: false, streaming: true };
     heading.textContent = model.label(id);
     metaBadge.hidden = true;
     metaBadge.textContent = "";
@@ -408,13 +681,17 @@ duomuApp.register(function* (shared) {
     if (!it) return;
     const context = { ...contextOf(kind), auth: shared.signOutVersion, inbox, asideForm };
     const question = model.instruction(id, context.kind);
-    const mode = model.modeOf(id);
+    const surface = opts.surface || (inbox ? "inbox" : "");
+    const mode = model.modeForSurface(id, surface);
     const fields = model.fieldsOf(id);
     const hasFields = duomuPromptLibrary.fields(question).length > 0;
 
     if (mode === "preview") {
-      if (!quote.trim()) return;
-      if (hasFields && fields.length && typeof shared.openBuiltinPromptFill === "function") {
+      if (!quote.trim()) {
+        shared.toast(tx("没有可供预览的内容，请先选中文字或输入草稿", "No content to preview — select text or enter a draft first"), "attn");
+        return;
+      }
+      if (hasFields && typeof shared.openBuiltinPromptFill === "function") {
         shared.openBuiltinPromptFill(
           { form: formOf(context.kind) || document.body, input: document.createElement("textarea") },
           question,
@@ -434,7 +711,8 @@ duomuApp.register(function* (shared) {
     }
     const target = destination(context);
     if (!target) return;
-    if (mode === "send" && !hasFields && !opts.forceDraft && target.form?._sendText && !target.fallback && !target.inbox) {
+    const canDirectSend = mode === "send" && !opts.forceDraft && target.form?._sendText && !target.fallback && !target.inbox;
+    if (canDirectSend && !hasFields) {
       const value = model.quoteDraft(question, quote);
       try {
         await target.form._sendText(value, { includeReply: false });
@@ -449,11 +727,18 @@ duomuApp.register(function* (shared) {
       title: model.label(id),
       dock,
       fields,
+      confirmLabel: canDirectSend ? tx("直接发送", "Send") : undefined,
+      onConfirm: canDirectSend ? async (resolved) => {
+        try {
+          await target.form._sendText(model.quoteDraft(resolved, quote), { includeReply: false });
+        } catch (err) {
+          shared.toast(err.message, "attn");
+        }
+      } : undefined,
     });
   }
 
-  function renderReady(run) {
-    window.duomuRichText.replaceThread(body, shared.md(run.reply, { rich: true, session: true }));
+  function updatePreviewMeta(run) {
     if (run.engine === "small-model" && run.modelName) {
       metaBadge.textContent = `${tx("小模型", "Small model")} · ${run.modelName}`;
       metaBadge.hidden = false;
@@ -463,6 +748,11 @@ duomuApp.register(function* (shared) {
     } else {
       metaBadge.hidden = true;
     }
+  }
+
+  function renderReady(run) {
+    window.duomuRichText.replaceThread(body, shared.md(run.reply, { rich: true, session: true }));
+    updatePreviewMeta(run);
     const target = destination(run.context);
     const btn = (id, label, cls = "") => `<button type="button" class="btn small ${cls}" data-preview-action="${id}">${label}</button>`;
     footer.innerHTML = btn("copy", tx("复制", "Copy"))
@@ -473,21 +763,108 @@ duomuApp.register(function* (shared) {
   async function requestPreview(run) {
     const request = new AbortController();
     run.request = request;
+    run.reply = "";
+    run.streaming = true;
     const deadline = setTimeout(() => request.abort(), 130_000);
-    footer.replaceChildren();
+    footer.innerHTML = `<button type="button" class="btn small ghost" data-preview-action="close">${tx("取消", "Cancel")}</button>`;
     body.textContent = tx("正在生成…", "Generating…");
     body.setAttribute("aria-busy", "true");
     try {
-      const payload = shared.asideRequestBody({ quote: run.quote, history: [] }, run.question);
-      const res = await shared.api("/api/super/aside", { body: { ...payload, preview: true }, signal: request.signal, hub: false });
+      const res = await fetch("/api/prompt-preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+        body: JSON.stringify({ quote: run.quote, question: run.question, stream: true }),
+        signal: request.signal,
+        credentials: "same-origin",
+      });
       if (preview !== run || !dialog.open || !isCurrent(run.context)) return;
-      run.reply = res.reply;
-      run.engine = res.engine || "";
-      run.modelName = res.model || "";
-      run.fallback = !!res.fallback;
+      const ct = (res.headers.get("Content-Type") || "").toLowerCase();
+      if (!res.ok) {
+        let data = {};
+        try { data = await res.json(); } catch {}
+        throw Object.assign(new Error(data.error || res.statusText || `HTTP ${res.status}`), { status: res.status, code: data.code });
+      }
+      if (ct.includes("text/event-stream") && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let eventName = "";
+        let dataLines = [];
+        let gotDone = false;
+
+        const dispatchEvent = (name, rawData) => {
+          if (!rawData) return;
+          let parsed = null;
+          try { parsed = JSON.parse(rawData); } catch { return; }
+          if (name === "meta") {
+            run.engine = parsed.engine || "";
+            run.modelName = parsed.model || "";
+            run.fallback = !!parsed.fallback;
+            updatePreviewMeta(run);
+          } else if (name === "chunk") {
+            if (typeof parsed.delta === "string" && parsed.delta) {
+              run.reply += parsed.delta;
+              window.duomuRichText.replaceThread(body, shared.md(run.reply, { rich: true, session: true }));
+            }
+          } else if (name === "done") {
+            gotDone = true;
+            if (typeof parsed.reply === "string" && parsed.reply) run.reply = parsed.reply;
+            if (parsed.engine) run.engine = parsed.engine;
+            if (parsed.model) run.modelName = parsed.model;
+            if (typeof parsed.fallback === "boolean") run.fallback = parsed.fallback;
+          } else if (name === "error") {
+            throw Object.assign(new Error(parsed.error || tx("预览生成失败", "Preview failed")), { code: parsed.code });
+          }
+        };
+
+        try {
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (value) buffer += decoder.decode(value, { stream: !done });
+            const lines = buffer.split(/\r?\n/);
+            buffer = done ? "" : lines.pop();
+            for (const line of lines) {
+              if (line === "") {
+                if (dataLines.length) {
+                  dispatchEvent(eventName || "message", dataLines.join("\n"));
+                  eventName = "";
+                  dataLines = [];
+                }
+              } else if (line.startsWith("event:")) {
+                eventName = line.slice(6).trim();
+              } else if (line.startsWith("data:")) {
+                dataLines.push(line.slice(5).trimStart());
+              }
+            }
+            if (done) {
+              if (dataLines.length) dispatchEvent(eventName || "message", dataLines.join("\n"));
+              break;
+            }
+          }
+        } finally {
+          reader.releaseLock();
+        }
+        if (preview !== run || !dialog.open || !isCurrent(run.context)) return;
+        if (!gotDone && !run.reply.trim()) {
+          throw new Error(tx("预览连接中断，请重试", "Preview stream interrupted"));
+        }
+        run.streaming = false;
+        renderReady(run);
+        return;
+      }
+
+      // JSON response fallback (e.g. non-streaming servers or test stubs)
+      const data = await res.json();
+      if (preview !== run || !dialog.open || !isCurrent(run.context)) return;
+      run.reply = data.reply || "";
+      run.engine = data.engine || "";
+      run.modelName = data.model || "";
+      run.fallback = !!data.fallback;
+      run.streaming = false;
       renderReady(run);
     } catch (err) {
       if (preview !== run || !dialog.open) return;
+      run.streaming = false;
       body.textContent = request.signal.aborted ? tx("生成超时", "Preview timed out") : shared.asideErrorMessage(err);
       footer.innerHTML = `<button type="button" class="btn small" data-preview-action="retry">${tx("重试", "Retry")}</button>`;
     } finally {
@@ -520,24 +897,28 @@ duomuApp.register(function* (shared) {
     }
   });
 
-  function messageSource(node, thread, kind) {
+  function messageRawSource(node, thread, kind) {
     if (kind === "super" || kind === "topic") {
       const id = node.closest("[data-id]")?.dataset.id;
       const entries = kind === "topic" ? shared.topicReaderEntries : shared.chatEntries();
-      return model.stripPlanMarker(entries.find((e) => e.id === id)?.text || "");
+      return entries.find((e) => e.id === id)?.text || "";
     }
     const msg = node.closest(".ext-msg-wrap")?.querySelector(".msg");
     if (!msg) return "";
     const id = msg.dataset.id;
-    const text = shared.threadMsgs(thread).find((m) => shared.nonMainShare.virtualId(m) === id)?.text || "";
-    return model.stripPlanMarker(text);
+    return shared.threadMsgs(thread).find((m) => shared.nonMainShare.virtualId(m) === id)?.text || "";
+  }
+
+  function messageSource(node, thread, kind) {
+    return model.stripAllMarkers(messageRawSource(node, thread, kind));
   }
 
   document.addEventListener("click", (event) => {
     const button = event.target.closest("[data-prompt-button]");
     if (!button || button.closest(".qbar")) return;
     const id = button.dataset.promptButton;
-    if (!model.item(id)) return;
+    const it = model.item(id);
+    if (!it) return;
     const form = button.closest("form");
     const asideForm = form?.closest(".aside-sheet") ? form : null;
     const thread = button.closest("#super-thread, #run-thread, #thread, #x-thread");
@@ -547,16 +928,25 @@ duomuApp.register(function* (shared) {
       || ({ "super-thread": "super", "run-thread": runKind, thread: "pane", "x-thread": "ext" })[thread?.id];
     const inbox = button.closest(".conv-cbox")?.querySelector("[data-conv-input], [data-gh-input]")
       || button.closest(".conv-dock-body")?.querySelector("[data-conv-input], [data-gh-input]");
+    const surface = button.dataset.promptSurface || (inbox ? "inbox" : "");
+    const effectiveMode = model.modeForSurface(id, surface);
     let quote = "";
-    if (model.modeOf(id) === "preview") {
+    if (effectiveMode === "preview") {
       const code = button.closest(".md-code")?.querySelector("code");
       const inboxCard = (inbox || button)?.closest(".conv-card");
       if (code) quote = code.textContent;
       else if (thread) quote = messageSource(button, thread, kind);
       else if (inboxCard) quote = [...inboxCard.querySelectorAll(".conv-bubble, .gh-body .msg, .gh-tl-body")]
         .slice(-12).map((node) => node.textContent.trim()).filter(Boolean).join("\n\n");
+      else if (form) {
+        if (it.input_source === "latest") quote = latestAssistantMessageText(kind || "super");
+        else quote = (form.querySelector("textarea")?.value || "").trim();
+      }
     }
-    void act(id, quote, kind, inbox, button.closest(".prompt-buttons-dock"), asideForm, { forceDraft: event.metaKey || event.ctrlKey }).catch((err) => shared.toast(err.message, "attn"));
+    void act(id, quote, kind, inbox, button.closest(".prompt-buttons-dock"), asideForm, {
+      forceDraft: event.metaKey || event.ctrlKey,
+      surface,
+    }).catch((err) => shared.toast(err.message, "attn"));
   });
 
   window.DuomuI18n?.onChange?.(() => sync(true));

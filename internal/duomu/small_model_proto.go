@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -319,6 +320,185 @@ func (sm *smallModelHost) callProtocol(ctx context.Context, call smallModelCall)
 		return "", &smallModelCallError{message: scrubSmallModelSecrets(err.Error(), apiKey, proxyURL), failure: failure}
 	}
 	return text, nil
+}
+
+// callProtocolStream invokes the small-model upstream with streaming enabled
+// and delivers text deltas incrementally via onDelta. If onDelta returns a
+// non-nil error (e.g. downstream SSE client disconnected) or ctx is cancelled,
+// reading stops immediately.
+func (sm *smallModelHost) callProtocolStream(ctx context.Context, call smallModelCall, onDelta func(string) error) (string, error) {
+	proto, baseURL, proxyURL, machine := call.proto, call.baseURL, call.proxyURL, call.machine
+	apiKey, model, sysPrompt, userPrompt, maxTokens := call.apiKey, call.model, call.sysPrompt, call.userPrompt, call.maxTokens
+	endpoint, err := smallModelEndpointURL(baseURL, proto)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(model) == "" {
+		return "", errors.New("模型名称不能为空")
+	}
+	if maxTokens <= 0 {
+		maxTokens = 160
+	}
+
+	var payload map[string]any
+	switch proto {
+	case smallModelProtoOpenAIChat:
+		payload = map[string]any{
+			"model": model,
+			"messages": []map[string]string{
+				{"role": "system", "content": sysPrompt},
+				{"role": "user", "content": userPrompt},
+			},
+			"max_tokens": maxTokens,
+			"stream":     true,
+		}
+	case smallModelProtoOpenAIResponses:
+		payload = map[string]any{
+			"model":             model,
+			"instructions":      sysPrompt,
+			"input":             userPrompt,
+			"max_output_tokens": maxTokens,
+			"stream":            true,
+		}
+	case smallModelProtoAnthropicMessages:
+		payload = map[string]any{
+			"model":      model,
+			"system":     sysPrompt,
+			"messages":   []map[string]string{{"role": "user", "content": userPrompt}},
+			"max_tokens": maxTokens,
+			"stream":     true,
+		}
+	default:
+		return "", fmt.Errorf("不支持的协议类型 %q", proto)
+	}
+
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return "", errors.New(scrubSmallModelSecrets(err.Error(), apiKey, proxyURL))
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	if proto == smallModelProtoAnthropicMessages {
+		req.Header.Set("anthropic-version", "2023-06-01")
+		if apiKey != "" {
+			req.Header.Set("x-api-key", apiKey)
+		}
+	} else if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+
+	resp, err := sm.doHTTP(req, proxyURL, machine)
+	if err != nil {
+		return "", smallModelTransportError(err, apiKey, proxyURL)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, smallModelMaxRespBytes))
+		upstream := &smallModelCallError{
+			message: fmt.Sprintf("上游返回 HTTP %d", resp.StatusCode), httpStatus: resp.StatusCode,
+		}
+		snippet := strings.TrimSpace(clip(scrubSmallModelSecrets(string(raw), apiKey, proxyURL), 240))
+		if snippet != "" {
+			upstream.message += ": " + snippet
+		}
+		return "", upstream
+	}
+
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if !strings.Contains(ct, "text/event-stream") {
+		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, smallModelMaxRespBytes))
+		if rerr != nil {
+			return "", smallModelTransportError(rerr, apiKey, proxyURL)
+		}
+		text, perr := parseSmallModelReply(proto, raw, call.responseDetails)
+		if perr != nil {
+			return "", &smallModelCallError{message: scrubSmallModelSecrets(perr.Error(), apiKey, proxyURL), failure: smallModelCallInvalidReply}
+		}
+		if text != "" && onDelta != nil {
+			if werr := onDelta(text); werr != nil {
+				return text, werr
+			}
+		}
+		return text, nil
+	}
+
+	reader := bufio.NewReaderSize(io.LimitReader(resp.Body, smallModelMaxRespBytes), 16*1024)
+	var full strings.Builder
+	for {
+		if ctx.Err() != nil {
+			return full.String(), ctx.Err()
+		}
+		line, rerr := reader.ReadString('\n')
+		if len(line) > 0 {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "data:") {
+				data := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
+				if data == "[DONE]" {
+					break
+				}
+				if delta := extractSmallModelStreamDelta(proto, []byte(data)); delta != "" {
+					full.WriteString(delta)
+					if onDelta != nil {
+						if werr := onDelta(delta); werr != nil {
+							return full.String(), werr
+						}
+					}
+				}
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			return full.String(), smallModelTransportError(rerr, apiKey, proxyURL)
+		}
+	}
+	text := strings.TrimSpace(full.String())
+	if text == "" {
+		return "", &smallModelCallError{message: "流式响应未返回有效文本", failure: smallModelCallInvalidReply}
+	}
+	return text, nil
+}
+
+func extractSmallModelStreamDelta(proto string, raw []byte) string {
+	switch proto {
+	case smallModelProtoOpenAIChat:
+		var ev struct {
+			Choices []struct {
+				Delta struct {
+					Content string `json:"content"`
+				} `json:"delta"`
+			} `json:"choices"`
+		}
+		if json.Unmarshal(raw, &ev) == nil && len(ev.Choices) > 0 {
+			return ev.Choices[0].Delta.Content
+		}
+	case smallModelProtoOpenAIResponses:
+		var ev struct {
+			Type  string `json:"type"`
+			Delta string `json:"delta"`
+		}
+		if json.Unmarshal(raw, &ev) == nil && ev.Type == "response.output_text.delta" {
+			return ev.Delta
+		}
+	case smallModelProtoAnthropicMessages:
+		var ev struct {
+			Type  string `json:"type"`
+			Delta struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"delta"`
+		}
+		if json.Unmarshal(raw, &ev) == nil && ev.Type == "content_block_delta" && ev.Delta.Type == "text_delta" {
+			return ev.Delta.Text
+		}
+	}
+	return ""
 }
 
 func parseSmallModelReply(proto string, raw []byte, details *smallModelResponseDetails) (string, error) {
