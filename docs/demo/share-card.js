@@ -757,18 +757,138 @@
 
   const ASCII_PUNCT = /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/;
 
-  function findMatchingTicksInParagraph(lines, startLine, startCol, tickLen) {
+  function isParagraphInterruptLine(lines, li) {
+    const s = lines[li];
+    if (!s || !s.trim()) return true;
+    if (matchFenceOpen(s)) return true;
+    if (horizontalRule.test(s)) return true;
+    if (listMarker.test(s)) return true;
+    if (/^ {0,3}#{1,6}(?:[ \t]+|$)/.test(s)) return true;
+    if (/^\s*>/.test(s)) return true;
+    if (/^\s*(?:\$\$|\\\[)/.test(s)) return true;
+    if (/^\s*(?:\[image:[^\]]+\]\s*)+$/.test(s)) return true;
+    if (/^ {0,3}<(?:details|summary)(?:\s+[^>]*)?>/i.test(s) || /^ {0,3}<\/summary>/i.test(s)) return true;
+    if (s.includes("|") && li + 1 < lines.length && isTableSepLine(lines[li + 1])) return true;
+    return false;
+  }
+
+  function maskSameLineDetailsCode(str, startCol = 0) {
+    let masked = startCol > 0 ? " ".repeat(startCol) : "";
+    let i = startCol;
+    while (i < str.length) {
+      if (str[i] === "\\" && i + 1 < str.length && ASCII_PUNCT.test(str[i + 1])) {
+        masked += "  ";
+        i += 2;
+        continue;
+      }
+      if (str[i] === "`") {
+        let endTicks = i;
+        while (endTicks < str.length && str[endTicks] === "`") endTicks++;
+        const tickLen = endTicks - i;
+        let k = endTicks;
+        let found = -1;
+        while (k < str.length) {
+          if (str[k] === "`") {
+            let m = k;
+            while (m < str.length && str[m] === "`") m++;
+            if (m - k === tickLen) { found = m; break; }
+            k = m;
+          } else {
+            k++;
+          }
+        }
+        if (found !== -1) {
+          masked += " ".repeat(found - i);
+          i = found;
+          continue;
+        }
+        masked += str.slice(i, endTicks);
+        i = endTicks;
+        continue;
+      }
+      masked += str[i++];
+    }
+    return masked;
+  }
+
+  function hasRemainingCloseForDepth(lines, fromLine, fromCol, neededDepth) {
+    let depth = neededDepth;
+    let fenceClose = null;
+    const tagRe = /<details(?:\s+[^>]*)?>|<\/details>/gi;
+    const closeTagRe = /<\/details>/gi;
+    for (let li = fromLine; li < lines.length; li++) {
+      const s = lines[li];
+      if (fenceClose) {
+        if (fenceClose.test(s)) fenceClose = null;
+        continue;
+      }
+      const startCol = li === fromLine ? fromCol : 0;
+      if (startCol === 0) {
+        const fmInner = matchFenceOpen(s);
+        if (fmInner) {
+          fenceClose = new RegExp(`^ {0,3}${fmInner[2][0]}{${fmInner[2].length},}[ \\t]*$`);
+          continue;
+        }
+        if (/^\s*>/.test(s)) continue;
+      }
+      const masked = maskSameLineDetailsCode(s, startCol);
+      if (startCol === 0 && /^ {0,3}<details(?:\s+[^>]*)?>/i.test(masked)) {
+        tagRe.lastIndex = 0;
+        let m;
+        while ((m = tagRe.exec(masked)) !== null) {
+          if (m[0][1] === "/") {
+            depth = Math.max(0, depth - 1);
+            if (depth === 0) return true;
+          } else {
+            depth++;
+          }
+        }
+        continue;
+      }
+      let leadEnd = 0;
+      const leadClose = masked.match(/^\s*(?:<\/details>\s*)+/i);
+      if (leadClose) {
+        leadEnd = leadClose[0].length;
+        closeTagRe.lastIndex = 0;
+        while (closeTagRe.exec(leadClose[0]) !== null) {
+          depth = Math.max(0, depth - 1);
+          if (depth === 0) return true;
+        }
+      }
+      const trailClose = masked.slice(leadEnd).match(/(?:<\/details>\s*)+$/i);
+      if (trailClose) {
+        closeTagRe.lastIndex = 0;
+        while (closeTagRe.exec(trailClose[0]) !== null) {
+          depth = Math.max(0, depth - 1);
+          if (depth === 0) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function findMatchingTicksInParagraph(lines, startLine, startCol, tickLen, currentDepth = 1) {
+    let crossedClose = false;
     for (let li = startLine; li < lines.length; li++) {
       const s = lines[li];
       if (li > startLine) {
-        if (!s.trim() || matchFenceOpen(s)) return null;
+        if (isParagraphInterruptLine(lines, li)) return null;
+        const lineMasked = maskSameLineDetailsCode(s, 0);
+        if (/^\s*<\/details>/i.test(lineMasked) || /<\/details>\s*$/i.test(lineMasked)) {
+          crossedClose = true;
+        }
       }
       let k = li === startLine ? startCol : 0;
       while (k < s.length) {
         if (s[k] === "`") {
           let m = k;
           while (m < s.length && s[m] === "`") m++;
-          if (m - k === tickLen) return { line: li, endCol: m };
+          if (m - k === tickLen) {
+            if (crossedClose && !hasRemainingCloseForDepth(lines, li, m, Math.max(1, currentDepth))) {
+              return null;
+            }
+            return { line: li, endCol: m };
+          }
           k = m;
         } else {
           k++;
@@ -819,7 +939,7 @@
           let endTicks = i;
           while (endTicks < str.length && str[endTicks] === "`") endTicks++;
           const tickLen = endTicks - i;
-          const match = findMatchingTicksInParagraph(lines, j, endTicks, tickLen);
+          const match = findMatchingTicksInParagraph(lines, j, endTicks, tickLen, Math.max(1, tagDepth));
           if (match) {
             if (match.line === j) {
               masked += " ".repeat(match.endCol - i);

@@ -1740,3 +1740,86 @@ test("R2 P1 #3: escaped closing tag, multi-line inline code span, and nested clo
   assert.equal(outerChildren.some((b) => b.type === "table"), true, "table after nested </details> + trailing text must remain in outer details");
   assert.equal(outerChildren.some((b) => b.type === "paragraph" && /同一行后续说明/.test(b.text)), true, "trailing prose after inner </details> must remain in outer details");
 });
+
+test("R3 P1: unpaired backtick inside details does not swallow adjacent details, following heading, or external paragraph", () => {
+  const { T } = loadShareCard({ lang: "zh", skin: "default", theme: "light" });
+
+  // Case 1: adjacent <details> with no blank line, each containing an unpaired backtick, second block has a table
+  const adjacentEntry = {
+    id: "e-r3-adj",
+    role: "collie",
+    at: "2026-12-23T00:55:00Z",
+    text: [
+      "<details>",
+      "<summary>第一块</summary>",
+      "正文一含未配对反引号 `",
+      "</details>",
+      "<details>",
+      "<summary>第二块</summary>",
+      "正文二含未配对反引号 `",
+      "",
+      "| 列A | 列B |",
+      "| --- | --- |",
+      "| 1 | 2 |",
+      "",
+      "</details>",
+    ].join("\n"),
+  };
+  const adjBlocks = T.parseMessageBlocks(adjacentEntry, "m-adj");
+  assert.equal(adjBlocks.length, 2, "two adjacent details blocks must remain two sibling top-level blocks");
+  assert.equal(adjBlocks[0].type, "details");
+  assert.equal(adjBlocks[1].type, "details");
+  assert.equal(adjBlocks[0].blocks.some((b) => b.type === "table"), false, "first details must not swallow second block's table");
+  assert.equal(adjBlocks[0].blocks.some((b) => b.type === "details"), false, "first details must not swallow second details");
+  assert.equal(adjBlocks[1].blocks.some((b) => b.type === "table"), true, "second details must retain its table");
+
+  // Trimming first details leaves second details and its table intact
+  const adjBundle = T.resolveContextBundle({ target: adjacentEntry, entries: [adjacentEntry], topic: "相邻折叠" });
+  const baseAdj = T.buildRenderModel(adjBundle, { contextMode: "reply-only", sanitize: false });
+  const firstRid = baseAdj.messages[0].blocks[0].rid;
+  const trimmedAdj = T.buildRenderModel(adjBundle, { contextMode: "reply-only", deletedIds: new Set([firstRid]), sanitize: false });
+  assert.equal(trimmedAdj.messages[0].blocks.length, 1, "trimming first details must keep second details");
+  assert.equal(trimmedAdj.messages[0].blocks[0].title, "第二块");
+  assert.equal(trimmedAdj.messages[0].blocks[0].blocks.some((b) => b.type === "table"), true);
+
+  // Case 2: details with unpaired backtick immediately followed by a heading with inline code
+  const headingAfterEntry = {
+    id: "e-r3-head",
+    role: "collie",
+    at: "2026-12-23T00:55:00Z",
+    text: [
+      "<details>",
+      "<summary>折叠块</summary>",
+      "正文含未配对反引号 `",
+      "</details>",
+      "### 紧接标题 `code`",
+      "后续普通正文。",
+    ].join("\n"),
+  };
+  const headBlocks = T.parseMessageBlocks(headingAfterEntry, "m-head");
+  assert.equal(headBlocks.length, 3, "heading and prose after </details> must not be swallowed into details");
+  assert.equal(headBlocks[0].type, "details");
+  assert.equal(headBlocks[1].type, "heading");
+  assert.match(headBlocks[1].text, /紧接标题/);
+  assert.equal(headBlocks[2].type, "paragraph");
+  assert.match(headBlocks[2].text, /后续普通正文/);
+
+  // Case 3: details with unpaired backtick immediately followed by ordinary external paragraph with inline code
+  const paraAfterEntry = {
+    id: "e-r3-para",
+    role: "collie",
+    at: "2026-12-23T00:55:00Z",
+    text: [
+      "<details>",
+      "<summary>折叠块</summary>",
+      "正文含未配对反引号 `",
+      "</details>",
+      "外部紧接段落含 `code`。",
+    ].join("\n"),
+  };
+  const paraBlocks = T.parseMessageBlocks(paraAfterEntry, "m-para");
+  assert.equal(paraBlocks.length, 2, "external paragraph after </details> must not be swallowed into details");
+  assert.equal(paraBlocks[0].type, "details");
+  assert.equal(paraBlocks[1].type, "paragraph");
+  assert.match(paraBlocks[1].text, /外部紧接段落/);
+});
