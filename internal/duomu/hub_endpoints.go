@@ -389,6 +389,7 @@ func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
 		nativeArchives:   getDualHeader(r.Header, nodeNativeArchivesHeader) == "1",
 		autoArchiveCheck: getDualHeader(r.Header, autoArchiveCheckHeader) == "1",
 		sessionSearch:    getDualHeader(r.Header, nodeSessionSearchHeader) == "1",
+		sessionSearchErr: strings.TrimSpace(getDualHeader(r.Header, nodeSessionSearchErrorHeader)),
 		client: &http.Client{Transport: &http.Transport{
 			DialContext:         func(ctx context.Context, _, _ string) (net.Conn, error) { return httpDial(ctx) },
 			MaxIdleConnsPerHost: 8, IdleConnTimeout: 60 * time.Second, ResponseHeaderTimeout: 0,
@@ -408,6 +409,9 @@ func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
 	s.herdr.attach(m)
 	s.sup.nodeConnected(m.ID, m.Name, m.epoch, time.Now())
 	s.ext.wakeMachine(m.ID)
+	if m.sessionSearch {
+		go s.drainNodeSearchDeleteOutbox(m.ID)
+	}
 	watchCtx, stopWatch := context.WithCancel(context.Background())
 	go s.herdr.watch(watchCtx, m)
 	log.Printf("node %s (%s) connected from %s", m.ID, m.Name, m.ip)

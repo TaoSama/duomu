@@ -29,8 +29,9 @@ type Machine struct {
 	diskScan         bool
 	nativeArchives   bool
 	autoArchiveCheck bool
-	sessionSearch    bool // node maintains local FTS5 session index and serves /api/node/search/sessions
-	wbPrivate        bool // node can filter private Router questions from its structured transcript responses
+	sessionSearch    bool   // node maintains local FTS5 session index and serves /api/node/search/sessions
+	sessionSearchErr string // node reported local session search index initialization failure
+	wbPrivate        bool   // node can filter private Router questions from its structured transcript responses
 	// Agents it has installed (herdr kinds); nil when not known.
 	Agents []string `json:"agents"`
 	Home   string   `json:"home,omitempty"`

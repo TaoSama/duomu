@@ -892,7 +892,15 @@ func (s *Server) findTranscript(kind, sessKind, value, pane, cwd string) (path, 
 	}
 	switch kind {
 	case "claude":
-		return claudeSessionLog(claudeRoot(s.home), value), format
+		if p := claudeSessionLog(claudeRoot(s.home), value); p != "" {
+			return p, format
+		}
+		for _, root := range s.claudeAliasRoots() {
+			if p := claudeSessionLog(root, value); p != "" {
+				return p, format
+			}
+		}
+		return "", format
 	case "codex":
 		return codexSessionLogInRoots(s.codexRoots(), value), format
 	case "agy":

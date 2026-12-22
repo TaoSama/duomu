@@ -120,6 +120,7 @@ func runNode(args []string) {
 	srv.herdr.logged = srv.promptLogged
 	srv.kbRuntimeNode = &kbOwnerRuntime{root: kbPairedRuntimeRoot(collieDir(), cfg), sources: &kbRemoteSources{node: cfg}}
 	if searchDB, err := openNodeSearchDB(filepath.Join(dir, nodeSessionSearchDBFilename)); err != nil {
+		srv.sessionSearchInitErr = sanitizeSingleLineHeader(err.Error(), 200)
 		log.Printf("search: open local node index: %v", err)
 	} else {
 		srv.sessionSearchDB = searchDB
@@ -168,7 +169,7 @@ func runNode(args []string) {
 			backoff = time.Second
 		}
 		start := time.Now()
-		err := nodeSessionWithConnect(ctx, cfg, *name, home, bin, *sock, api, connected)
+		err := nodeSessionForServer(ctx, cfg, *name, home, bin, *sock, srv, api, connected)
 		srv.kbRuntimeNode.pause()
 		if errors.Is(err, errRevoked) {
 			publishNodeUI("", "")
@@ -296,10 +297,14 @@ func dialHub(ctx context.Context, d *net.Dialer, hub *url.URL, addr string) (net
 }
 
 func nodeSession(ctx context.Context, cfg nodeConfig, name, home, bin, sock string, api http.Handler) error {
-	return nodeSessionWithConnect(ctx, cfg, name, home, bin, sock, api, nil)
+	return nodeSessionForServer(ctx, cfg, name, home, bin, sock, nil, api, nil)
 }
 
 func nodeSessionWithConnect(ctx context.Context, cfg nodeConfig, name, home, bin, sock string, api http.Handler, onConnect func()) error {
+	return nodeSessionForServer(ctx, cfg, name, home, bin, sock, nil, api, onConnect)
+}
+
+func nodeSessionForServer(ctx context.Context, cfg nodeConfig, name, home, bin, sock string, srv *Server, api http.Handler, onConnect func()) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(cfg.Hub, "/")+nodeConnectPath, nil)
 	if err != nil {
 		return err
@@ -326,7 +331,11 @@ func nodeSessionWithConnect(ctx context.Context, cfg nodeConfig, name, home, bin
 	setDualHeader(req.Header, nodeWBPrivateHeader, "1")
 	setDualHeader(req.Header, nodeNativeArchivesHeader, "1")
 	setDualHeader(req.Header, autoArchiveCheckHeader, "1")
-	setDualHeader(req.Header, nodeSessionSearchHeader, "1")
+	if srv != nil && srv.sessionSearchDB != nil {
+		setDualHeader(req.Header, nodeSessionSearchHeader, "1")
+	} else if srv != nil && srv.sessionSearchInitErr != "" {
+		setDualHeader(req.Header, nodeSessionSearchErrorHeader, sanitizeSingleLineHeader(srv.sessionSearchInitErr, 200))
+	}
 	setDualHeader(req.Header, "X-Duomu-Agents", agentsHeader(localAgents(home, true)))
 	if nodeUI != "" {
 		setDualHeader(req.Header, "X-Duomu-UI", nodeUI)

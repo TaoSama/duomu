@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"log"
 	"net/http"
@@ -22,12 +23,15 @@ const (
 	nodeSessionSearchPath        = "/api/node/search/sessions"
 	nodeSessionSearchDeletePath  = "/api/node/search/sessions/delete"
 	nodeSessionSearchHeader      = "X-Duomu-Session-Search"
+	nodeSessionSearchErrorHeader = "X-Duomu-Session-Search-Error"
 	nodeSessionSearchDBFilename  = "session_search.db"
 	searchSessionDiskCacheTTL    = 60 * time.Second
 	searchSessionDiskMetaMaxRead = 256 << 10
 	searchSessionBgPacingDelay   = 5 * time.Millisecond
 	searchSessionBgCatchupDelay  = 250 * time.Millisecond
 	searchSessionBgCatchupBatch  = 25
+	searchSessionColdReadPaceN   = 16
+	searchSessionColdReadDelay   = 2 * time.Millisecond
 )
 
 var (
@@ -37,12 +41,26 @@ var (
 
 type nodeSessionSearchRequest struct {
 	sessionSearchRequest
-	ExcludeKeys []string `json:"exclude_keys,omitempty"`
+	ExcludeKeys     []string           `json:"exclude_keys,omitempty"`
+	NowMS           int64              `json:"now_ms,omitempty"`
+	After           *searchKeysetBound `json:"after,omitempty"`
+	IncludeMeta     bool               `json:"include_meta,omitempty"`
+	KeysOnly        bool               `json:"keys_only,omitempty"`
+	SessionsFilter  []string           `json:"sessions_filter,omitempty"`
+	ExcludeSessions []string           `json:"exclude_sessions,omitempty"`
 }
 
 type nodeSessionSearchDeleteRequest struct {
 	Kind    string `json:"kind"`
 	Session string `json:"session"`
+}
+
+func sanitizeSingleLineHeader(s string, maxLen int) string {
+	s = strings.NewReplacer("\r", " ", "\n", " ", "\t", " ").Replace(strings.TrimSpace(s))
+	if maxLen > 0 && len(s) > maxLen {
+		s = s[:maxLen]
+	}
+	return s
 }
 
 // openNodeSearchDB opens a standalone lightweight SQLite FTS5 database on a
@@ -115,15 +133,18 @@ func (s *Server) stopSessionSearchIndexer() {
 	idx.waitStop()
 }
 
-func (s *Server) deleteLocalSessionSearchIndex(kind, session string) {
+// deleteLocalSessionSearchIndex persistently tombstones a session and removes
+// its local FTS5 docs and state inside one atomic SQLite transaction so it
+// cannot resurrect on restart or background backfill even if raw files remain.
+func (s *Server) deleteLocalSessionSearchIndex(kind, session string) error {
 	if s == nil || session == "" {
-		return
+		return nil
 	}
 	if k := externalKinds[kind]; k != "" {
 		kind = k
 	}
 	if kind == "" {
-		return
+		return nil
 	}
 	key := sessionKey("", kind, session)
 	s.markSessionSearchDeleted(key)
@@ -136,31 +157,156 @@ func (s *Server) deleteLocalSessionSearchIndex(kind, session string) {
 	idx.diskCacheMu.Unlock()
 	db := s.sessionSearchIndexDB()
 	if db == nil {
-		return
+		if s.node && s.sessionSearchInitErr != "" {
+			return errSessionSearchUnavailable
+		}
+		return nil
 	}
-	if err := deleteSessionSearchDocs(db, key); err != nil {
-		log.Printf("search: delete local session index %s: %v", key, err)
+	ctx := context.Background()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO search_session_deleted(session_key, deleted_at) VALUES (?, ?)`, key, time.Now().UnixMilli()); err != nil {
+		return err
+	}
+	if err := deleteSessionSearchStateTx(ctx, tx, key); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	idx.invalidateStatsCache()
+	return nil
 }
 
-func (s *Server) notifyNodeDeleteSessionSearch(machine, kind, session string) {
+// recordAndDeleteSessionSearch durably records a Hub-initiated history/session
+// deletion (tombstone + local cleanup + remote outbox) and attempts immediate
+// synchronous delivery to the owning node, retaining the outbox entry for retry
+// on reconnect if the node is offline or fails to confirm.
+func (s *Server) recordAndDeleteSessionSearch(ctx context.Context, machine, kind, session string) error {
+	if s == nil || session == "" {
+		return nil
+	}
+	if k := externalKinds[kind]; k != "" {
+		kind = k
+	}
+	if kind == "" {
+		return nil
+	}
+	key := sessionKey(machine, kind, session)
+	s.markSessionSearchDeleted(key)
+	idx := s.getSessionIndexer()
+	idx.candCacheMu.Lock()
+	idx.candCacheAt = time.Time{}
+	idx.candCacheMu.Unlock()
+	idx.diskCacheMu.Lock()
+	idx.diskCacheAt = time.Time{}
+	idx.diskCacheMu.Unlock()
+
+	if s.sup == nil || s.sup.db == nil {
+		return nil
+	}
+	nowMS := time.Now().UnixMilli()
+	tx, err := s.sup.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO search_session_deleted(session_key, deleted_at) VALUES (?, ?)`, key, nowMS); err != nil {
+		return err
+	}
+	if err := deleteSessionSearchStateTx(ctx, tx, key); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM search_session_refs WHERE session_key = ?`, key); err != nil {
+		return err
+	}
+	if machine != "" {
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO search_session_delete_outbox(session_key, machine, kind, session, created_at) VALUES (?, ?, ?, ?, ?)`,
+			key, machine, kind, session, nowMS); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	idx.invalidateStatsCache()
+
+	if machine != "" {
+		rpcCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		if err := s.deliverNodeDeleteSessionSearch(rpcCtx, machine, kind, session); err == nil {
+			_, _ = s.sup.db.Exec(`DELETE FROM search_session_delete_outbox WHERE session_key = ?`, key)
+		} else {
+			log.Printf("search: remote delete queued in outbox for %s (%s): %v", machine, key, err)
+		}
+	}
+	return nil
+}
+
+func (s *Server) deliverNodeDeleteSessionSearch(ctx context.Context, machine, kind, session string) error {
 	if s == nil || s.herdr == nil || machine == "" || session == "" {
-		return
+		return errors.New("node unavailable")
 	}
 	m, err := s.herdr.machine(machine)
-	if err != nil || m == nil || !m.sessionSearch || m.client == nil {
-		return
+	if err != nil || m == nil || !m.Online || !m.sessionSearch || m.client == nil {
+		return errors.New("node offline or unsupported")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	_ = nodeJSON(ctx, m.client, http.MethodPost, nodeSessionSearchDeletePath, nodeSessionSearchDeleteRequest{
+	return nodeJSON(ctx, m.client, http.MethodPost, nodeSessionSearchDeletePath, nodeSessionSearchDeleteRequest{
 		Kind:    kind,
 		Session: session,
 	}, nil)
 }
 
+// drainNodeSearchDeleteOutbox delivers any durable remote session search
+// deletions queued while machine was offline or unreachable, clearing each
+// outbox row only after the node confirms HTTP 200.
+func (s *Server) drainNodeSearchDeleteOutbox(machine string) {
+	if s == nil || s.node || s.sup == nil || s.sup.db == nil || machine == "" {
+		return
+	}
+	type pendingDel struct {
+		key, kind, session string
+	}
+	rows, err := s.sup.db.Query(`SELECT session_key, kind, session FROM search_session_delete_outbox WHERE machine = ?`, machine)
+	if err != nil {
+		return
+	}
+	var list []pendingDel
+	for rows.Next() {
+		var d pendingDel
+		if rows.Scan(&d.key, &d.kind, &d.session) == nil && d.key != "" {
+			list = append(list, d)
+		}
+	}
+	rows.Close()
+	for _, d := range list {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		err := s.deliverNodeDeleteSessionSearch(ctx, machine, d.kind, d.session)
+		cancel()
+		if err != nil {
+			log.Printf("search: outbox retry %s on %s failed: %v", d.key, machine, err)
+			continue
+		}
+		_, _ = s.sup.db.Exec(`DELETE FROM search_session_delete_outbox WHERE session_key = ?`, d.key)
+	}
+}
+
 func (s *Server) nodeSearchSessions(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if s.sessionSearchIndexDB() == nil {
+		msg := "本地搜索索引未初始化"
+		if s.sessionSearchInitErr != "" {
+			msg = s.sessionSearchInitErr
+		}
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"error": msg,
+			"code":  "session_search_unavailable",
+		})
+		return
+	}
 	var req nodeSessionSearchRequest
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10))
 	if err := dec.Decode(&req); err != nil {
@@ -176,9 +322,25 @@ func (s *Server) nodeSearchSessions(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	resp, err := s.searchLocalSessionIndex(r.Context(), req.sessionSearchRequest, extraBlocked, nil, true)
+	resp, err := s.searchLocalSessionIndex(r.Context(), req.sessionSearchRequest, localSearchOptions{
+		ExtraBlocked:    extraBlocked,
+		TriggerRefresh:  !req.KeysOnly,
+		NowMS:           req.NowMS,
+		After:           req.After,
+		IncludeMeta:     req.IncludeMeta,
+		KeysOnly:        req.KeysOnly,
+		SessionsFilter:  req.SessionsFilter,
+		ExcludeSessions: req.ExcludeSessions,
+	})
 	if err != nil {
 		if errors.Is(err, context.Canceled) || r.Context().Err() != nil {
+			return
+		}
+		if errors.Is(err, errSessionSearchUnavailable) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+				"error": "本地搜索索引不可用",
+				"code":  "session_search_unavailable",
+			})
 			return
 		}
 		log.Printf("node search sessions: %v", err)
@@ -189,11 +351,26 @@ func (s *Server) nodeSearchSessions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) nodeSearchSessionsDelete(w http.ResponseWriter, r *http.Request) {
+	if s.sessionSearchIndexDB() == nil {
+		msg := "本地搜索索引未初始化"
+		if s.sessionSearchInitErr != "" {
+			msg = s.sessionSearchInitErr
+		}
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"error": msg,
+			"code":  "session_search_unavailable",
+		})
+		return
+	}
 	var req nodeSessionSearchDeleteRequest
 	if !decode(w, r, &req) {
 		return
 	}
-	s.deleteLocalSessionSearchIndex(req.Kind, req.Session)
+	if err := s.deleteLocalSessionSearchIndex(req.Kind, req.Session); err != nil {
+		log.Printf("node delete session search index %s/%s: %v", req.Kind, req.Session, err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "删除本地搜索索引失败"})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -218,6 +395,73 @@ func (s *Server) isRouterSessionDir(cwd string) bool {
 	return false
 }
 
+func (s *Server) claudeAliasRoots() []string {
+	if s == nil {
+		return nil
+	}
+	primary := filepath.Clean(claudeRoot(s.home))
+	seen := map[string]bool{primary: true}
+	var extra []string
+	if snap, ok := s.aliases.get(""); ok {
+		for _, a := range snap.rep.Aliases {
+			if a.Kind != "claude" {
+				continue
+			}
+			if raw := a.rawEnv["CLAUDE_CONFIG_DIR"]; raw != "" && !shellOnly(raw) {
+				dir := filepath.Clean(expandTilde(raw, s.home))
+				if !seen[dir] {
+					seen[dir] = true
+					extra = append(extra, dir)
+				}
+			}
+		}
+	}
+	return extra
+}
+
+// findTranscriptFresh checks disk directly (bypassing the 10s negative/positive
+// sessionLogCache) so reconciliation never misclassifies a recently deleted or
+// moved transcript file.
+func (s *Server) findTranscriptFresh(kind, session, cwd string) string {
+	if s == nil || session == "" {
+		return ""
+	}
+	if k := externalKinds[kind]; k != "" {
+		kind = k
+	}
+	switch kind {
+	case "claude":
+		if !validSessionLogID(session) {
+			return ""
+		}
+		roots := append([]string{filepath.Clean(claudeRoot(s.home))}, s.claudeAliasRoots()...)
+		for _, root := range roots {
+			if paths, _ := filepath.Glob(filepath.Join(root, "projects", "*", session+".jsonl")); len(paths) > 0 {
+				if isFile(paths[0]) {
+					return paths[0]
+				}
+			}
+		}
+		return ""
+	case "codex":
+		if !validSessionLogID(session) {
+			return ""
+		}
+		for _, root := range s.codexRoots() {
+			if p := findCodexSessionLog(root, session, time.Time{}); p != "" && isFile(p) {
+				return p
+			}
+		}
+		return ""
+	case "agy":
+		if p := s.agyLog(session); p != "" && isFile(p) {
+			return p
+		}
+		return ""
+	}
+	return ""
+}
+
 // ---------------------------------------------------------------- local disk transcript discovery
 
 type claudeDiskMeta struct {
@@ -234,29 +478,29 @@ var claudeDiskMetaCache = struct {
 	m map[string]claudeDiskMeta
 }{m: map[string]claudeDiskMeta{}}
 
-func readClaudeDiskSessionMeta(path string, mod time.Time, size int64) claudeDiskMeta {
+func readClaudeDiskSessionMeta(path string, mod time.Time, size int64) (claudeDiskMeta, bool) {
 	claudeDiskMetaCache.Lock()
 	if m, ok := claudeDiskMetaCache.m[path]; ok && m.mod.Equal(mod) && m.size == size {
 		claudeDiskMetaCache.Unlock()
-		return m
+		return m, false
 	}
 	claudeDiskMetaCache.Unlock()
 
 	m := claudeDiskMeta{mod: mod, size: size}
 	f, err := os.Open(path)
 	if err != nil {
-		return m
+		return m, true
 	}
 	defer f.Close()
 	tr := newTranscript(path, "claude")
-	r := bufio.NewReaderSize(f, 64<<10)
-	read := 0
-	for read < searchSessionDiskMetaMaxRead && !m.nonInteractive && (m.cwd == "" || m.title == "") {
+	// LimitReader caps single-line allocation even on huge JSONL records.
+	lr := io.LimitReader(f, searchSessionDiskMetaMaxRead)
+	r := bufio.NewReaderSize(lr, 64<<10)
+	for !m.nonInteractive && (m.cwd == "" || m.title == "") {
 		line, err := r.ReadBytes('\n')
 		if err != nil && len(line) == 0 {
 			break
 		}
-		read += len(line)
 		if m.cwd == "" || m.created.IsZero() {
 			var h struct {
 				Cwd       string `json:"cwd"`
@@ -301,7 +545,7 @@ func readClaudeDiskSessionMeta(path string, mod time.Time, size int64) claudeDis
 	}
 	claudeDiskMetaCache.m[path] = m
 	claudeDiskMetaCache.Unlock()
-	return m
+	return m, true
 }
 
 type codexDiskMeta struct {
@@ -316,32 +560,31 @@ var codexDiskMetaCache = struct {
 	m map[string]codexDiskMeta
 }{m: map[string]codexDiskMeta{}}
 
-func readCodexDiskSessionMeta(path string, mod time.Time, size int64) codexDiskMeta {
+func readCodexDiskSessionMeta(path string, mod time.Time, size int64) (codexDiskMeta, bool) {
 	if compressedCodex(path, "codex") {
-		return codexDiskMeta{mod: mod, size: size}
+		return codexDiskMeta{mod: mod, size: size}, false
 	}
 	codexDiskMetaCache.Lock()
 	if m, ok := codexDiskMetaCache.m[path]; ok && m.mod.Equal(mod) && m.size == size {
 		codexDiskMetaCache.Unlock()
-		return m
+		return m, false
 	}
 	codexDiskMetaCache.Unlock()
 
 	m := codexDiskMeta{mod: mod, size: size}
 	f, err := os.Open(path)
 	if err != nil {
-		return m
+		return m, true
 	}
 	defer f.Close()
 	tr := newTranscript(path, "codex")
-	r := bufio.NewReaderSize(f, 64<<10)
-	read := 0
-	for read < 64<<10 && (m.cwd == "" || m.title == "") {
+	lr := io.LimitReader(f, 64<<10)
+	r := bufio.NewReaderSize(lr, 64<<10)
+	for m.cwd == "" || m.title == "" {
 		line, err := r.ReadBytes('\n')
 		if err != nil && len(line) == 0 {
 			break
 		}
-		read += len(line)
 		if m.cwd == "" {
 			var h struct {
 				Type    string `json:"type"`
@@ -374,48 +617,92 @@ func readCodexDiskSessionMeta(path string, mod time.Time, size int64) codexDiskM
 	}
 	codexDiskMetaCache.m[path] = m
 	codexDiskMetaCache.Unlock()
-	return m
+	return m, true
 }
 
-func (s *Server) collectLocalDiskSessionCandidatesCached(ctx context.Context) []sessionIndexCandidate {
+func (s *Server) paceColdDiskRead(ctx context.Context, coldReads *int) {
+	*coldReads++
+	if *coldReads%searchSessionColdReadPaceN != 0 {
+		return
+	}
+	delay := searchSessionColdReadDelay
+	if s != nil && s.sessionIndexer != nil && s.sessionIndexer.fgBusy() {
+		delay = 10 * time.Millisecond
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(delay):
+	}
+}
+
+func (s *Server) collectLocalDiskSessionCandidatesCached(ctx context.Context) ([]sessionIndexCandidate, map[string]bool) {
 	idx := s.getSessionIndexer()
 	now := time.Now()
 	idx.diskCacheMu.Lock()
 	if idx.diskCache != nil && now.Sub(idx.diskCacheAt) < searchSessionDiskCacheTTL {
 		cached := append([]sessionIndexCandidate(nil), idx.diskCache...)
+		inc := make(map[string]bool, len(idx.diskIncomplete))
+		for k, v := range idx.diskIncomplete {
+			inc[k] = v
+		}
 		idx.diskCacheMu.Unlock()
-		return cached
+		return cached, inc
 	}
 	idx.diskCacheMu.Unlock()
 
-	cands := s.collectLocalDiskSessionCandidates(ctx)
+	cands, inc := s.collectLocalDiskSessionCandidates(ctx)
 	if ctx.Err() == nil {
 		idx.diskCacheMu.Lock()
 		idx.diskCache = append([]sessionIndexCandidate(nil), cands...)
+		idx.diskIncomplete = make(map[string]bool, len(inc))
+		for k, v := range inc {
+			idx.diskIncomplete[k] = v
+		}
 		idx.diskCacheAt = time.Now()
 		idx.diskCacheMu.Unlock()
 	}
-	return cands
+	return cands, inc
 }
 
 // collectLocalDiskSessionCandidates enumerates all historical and archived
 // transcripts on this computer across Claude Code, Codex, and Antigravity
-// without 40-item or 30-day caps.
-func (s *Server) collectLocalDiskSessionCandidates(ctx context.Context) []sessionIndexCandidate {
+// without 40-item or 30-day caps. incompleteKinds records any engine whose
+// scan encountered read errors or cancellation so reconciliation skips it.
+func (s *Server) collectLocalDiskSessionCandidates(ctx context.Context) ([]sessionIndexCandidate, map[string]bool) {
+	incomplete := map[string]bool{}
 	var out []sessionIndexCandidate
 	if ctx.Err() == nil {
-		out = append(out, s.discoverClaudeDiskCandidates(ctx)...)
+		c, ok := s.discoverClaudeDiskCandidates(ctx)
+		out = append(out, c...)
+		if !ok {
+			incomplete["claude"] = true
+		}
+	} else {
+		incomplete["claude"] = true
 	}
 	if ctx.Err() == nil {
-		out = append(out, s.discoverCodexDiskCandidates(ctx)...)
+		c, ok := s.discoverCodexDiskCandidates(ctx)
+		out = append(out, c...)
+		if !ok {
+			incomplete["codex"] = true
+		}
+	} else {
+		incomplete["codex"] = true
 	}
 	if ctx.Err() == nil {
-		out = append(out, s.discoverAgyDiskCandidates(ctx)...)
+		c, ok := s.discoverAgyDiskCandidates(ctx)
+		out = append(out, c...)
+		if !ok {
+			incomplete["agy"] = true
+		}
+	} else {
+		incomplete["agy"] = true
 	}
-	return out
+	return out, incomplete
 }
 
-func (s *Server) discoverClaudeDiskCandidates(ctx context.Context) []sessionIndexCandidate {
+func (s *Server) discoverClaudeDiskCandidates(ctx context.Context) ([]sessionIndexCandidate, bool) {
+	complete := true
 	type desktopMeta struct {
 		title    string
 		cwd      string
@@ -427,7 +714,7 @@ func (s *Server) discoverClaudeDiskCandidates(ctx context.Context) []sessionInde
 		files, _ := filepath.Glob(filepath.Join(dir, "claude-code-sessions", "*", "*", "local_*.json"))
 		for _, f := range files {
 			if ctx.Err() != nil {
-				return nil
+				return nil, false
 			}
 			b, err := os.ReadFile(f)
 			if err != nil {
@@ -446,78 +733,101 @@ func (s *Server) discoverClaudeDiskCandidates(ctx context.Context) []sessionInde
 		}
 	}
 
-	roots := []string{filepath.Clean(claudeRoot(s.home))}
-	seenDir := map[string]bool{roots[0]: true}
-	if snap, ok := s.aliases.get(""); ok {
-		for _, a := range snap.rep.Aliases {
-			if a.Kind != "claude" {
-				continue
-			}
-			if raw := a.rawEnv["CLAUDE_CONFIG_DIR"]; raw != "" && !shellOnly(raw) {
-				dir := filepath.Clean(expandTilde(raw, s.home))
-				if !seenDir[dir] {
-					seenDir[dir] = true
-					roots = append(roots, dir)
-				}
-			}
-		}
-	}
-
+	roots := append([]string{filepath.Clean(claudeRoot(s.home))}, s.claudeAliasRoots()...)
 	seen := map[string]bool{}
 	var out []sessionIndexCandidate
+	coldReads := 0
 	for _, root := range roots {
-		files, _ := filepath.Glob(filepath.Join(root, "projects", "*", "*.jsonl"))
-		for _, f := range files {
+		projectsDir := filepath.Join(root, "projects")
+		projDirs, err := os.ReadDir(projectsDir)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				complete = false
+			}
+			continue
+		}
+		for _, pd := range projDirs {
 			if ctx.Err() != nil {
-				return out
+				return out, false
 			}
-			id := strings.TrimSuffix(filepath.Base(f), ".jsonl")
-			if !conversationRe.MatchString(id) || seen[id] {
+			if !pd.IsDir() && pd.Type()&os.ModeSymlink == 0 {
 				continue
 			}
-			fi, err := os.Stat(f)
-			if err != nil || fi.IsDir() || fi.Size() == 0 {
+			subDir := filepath.Join(projectsDir, pd.Name())
+			entries, err := os.ReadDir(subDir)
+			if err != nil {
+				if !errors.Is(err, os.ErrNotExist) {
+					complete = false
+				}
 				continue
 			}
-			meta := readClaudeDiskSessionMeta(f, fi.ModTime(), fi.Size())
-			if meta.nonInteractive {
-				continue
+			for _, ent := range entries {
+				if ctx.Err() != nil {
+					return out, false
+				}
+				name := ent.Name()
+				if !strings.HasSuffix(name, ".jsonl") {
+					continue
+				}
+				id := strings.TrimSuffix(name, ".jsonl")
+				if !conversationRe.MatchString(id) || seen[id] {
+					continue
+				}
+				f := filepath.Join(subDir, name)
+				fi, err := os.Stat(f)
+				if err != nil {
+					if !errors.Is(err, os.ErrNotExist) {
+						complete = false
+					}
+					continue
+				}
+				if fi.IsDir() || fi.Size() == 0 {
+					continue
+				}
+				meta, cold := readClaudeDiskSessionMeta(f, fi.ModTime(), fi.Size())
+				if cold {
+					s.paceColdDiskRead(ctx, &coldReads)
+				}
+				if meta.nonInteractive {
+					continue
+				}
+				dm := deskBySession[id]
+				cwd := firstNonEmpty(meta.cwd, dm.cwd)
+				title := firstNonEmpty(dm.title, meta.title)
+				if s.isRouterSessionDir(cwd) || isWBAskPrompt(title) {
+					continue
+				}
+				if s.workerBlockedForSessionIndex("", "", id) {
+					continue
+				}
+				seen[id] = true
+				lastAt := fi.ModTime().UnixMilli()
+				if dm.activity > lastAt {
+					lastAt = dm.activity
+				}
+				key := sessionKey("", "claude", id)
+				out = append(out, sessionIndexCandidate{
+					SessionKey: key,
+					Kind:       "claude",
+					SessionID:  id,
+					SourceType: "history",
+					HistoryID:  lifecycleID(key),
+					Title:      title,
+					Cwd:        cwd,
+					Path:       f,
+					Format:     "claude",
+					Ordinary:   true,
+					Archived:   dm.archived,
+					LastAt:     lastAt,
+				})
 			}
-			dm := deskBySession[id]
-			cwd := firstNonEmpty(meta.cwd, dm.cwd)
-			title := firstNonEmpty(dm.title, meta.title)
-			if s.isRouterSessionDir(cwd) || isWBAskPrompt(title) {
-				continue
-			}
-			if s.workerBlockedForSessionIndex("", "", id) {
-				continue
-			}
-			seen[id] = true
-			lastAt := fi.ModTime().UnixMilli()
-			if dm.activity > lastAt {
-				lastAt = dm.activity
-			}
-			key := sessionKey("", "claude", id)
-			out = append(out, sessionIndexCandidate{
-				SessionKey: key,
-				Kind:       "claude",
-				SessionID:  id,
-				SourceType: "history",
-				HistoryID:  lifecycleID(key),
-				Title:      title,
-				Cwd:        cwd,
-				Path:       f,
-				Format:     "claude",
-				Ordinary:   true,
-				Archived:   dm.archived,
-				LastAt:     lastAt,
-			})
 		}
 	}
-	return out
+	return out, complete && ctx.Err() == nil
 }
 
-func (s *Server) discoverCodexDiskCandidates(ctx context.Context) []sessionIndexCandidate {
+func (s *Server) discoverCodexDiskCandidates(ctx context.Context) ([]sessionIndexCandidate, bool) {
+	complete := true
 	type threadRow struct {
 		title    string
 		cwd      string
@@ -585,6 +895,7 @@ func (s *Server) discoverCodexDiskCandidates(ctx context.Context) []sessionIndex
 
 	seen := map[string]bool{}
 	var out []sessionIndexCandidate
+	coldReads := 0
 	addRollout := func(id, path string, mod time.Time, size int64, fromArchiveDir bool) {
 		if id == "" || seen[id] || !validLifecycleSession(id) {
 			return
@@ -597,7 +908,10 @@ func (s *Server) discoverCodexDiskCandidates(ctx context.Context) []sessionIndex
 		title := tr.title
 		archived := tr.archived || fromArchiveDir
 		if (!hasDB || cwd == "" || title == "") && !compressedCodex(path, "codex") {
-			meta := readCodexDiskSessionMeta(path, mod, size)
+			meta, cold := readCodexDiskSessionMeta(path, mod, size)
+			if cold {
+				s.paceColdDiskRead(ctx, &coldReads)
+			}
 			cwd = firstNonEmpty(cwd, meta.cwd)
 			title = firstNonEmpty(title, meta.title)
 		}
@@ -629,9 +943,13 @@ func (s *Server) discoverCodexDiskCandidates(ctx context.Context) []sessionIndex
 	// 1. Walk active sessions trees newest-first across all codex roots.
 	for _, root := range s.codexRoots() {
 		if ctx.Err() != nil {
-			return out
+			return out, false
 		}
-		walkCodexDatedLogs(filepath.Join(root, "sessions"), time.Time{}, func(path string, entry os.DirEntry) bool {
+		sessDir := filepath.Join(root, "sessions")
+		if _, err := os.ReadDir(sessDir); err != nil && !errors.Is(err, os.ErrNotExist) {
+			complete = false
+		}
+		walkCodexDatedLogs(sessDir, time.Time{}, func(path string, entry os.DirEntry) bool {
 			if ctx.Err() != nil {
 				return false
 			}
@@ -640,7 +958,13 @@ func (s *Server) discoverCodexDiskCandidates(ctx context.Context) []sessionIndex
 				return true
 			}
 			fi, err := entry.Info()
-			if err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 {
+			if err != nil {
+				if !errors.Is(err, os.ErrNotExist) {
+					complete = false
+				}
+				return true
+			}
+			if !fi.Mode().IsRegular() || fi.Size() == 0 {
 				return true
 			}
 			addRollout(m[1], path, fi.ModTime(), fi.Size(), false)
@@ -650,8 +974,14 @@ func (s *Server) discoverCodexDiskCandidates(ctx context.Context) []sessionIndex
 		// 2. Walk archived_sessions trees across all codex roots.
 		archiveRoot := filepath.Join(root, "archived_sessions")
 		_ = filepath.WalkDir(archiveRoot, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || ctx.Err() != nil {
+			if err != nil {
+				if !errors.Is(err, os.ErrNotExist) {
+					complete = false
+				}
 				return nil
+			}
+			if ctx.Err() != nil {
+				return filepath.SkipAll
 			}
 			if d.IsDir() {
 				return nil
@@ -661,7 +991,13 @@ func (s *Server) discoverCodexDiskCandidates(ctx context.Context) []sessionIndex
 				return nil
 			}
 			fi, ierr := d.Info()
-			if ierr != nil || !fi.Mode().IsRegular() || fi.Size() == 0 {
+			if ierr != nil {
+				if !errors.Is(ierr, os.ErrNotExist) {
+					complete = false
+				}
+				return nil
+			}
+			if !fi.Mode().IsRegular() || fi.Size() == 0 {
 				return nil
 			}
 			addRollout(m[1], path, fi.ModTime(), fi.Size(), true)
@@ -672,7 +1008,7 @@ func (s *Server) discoverCodexDiskCandidates(ctx context.Context) []sessionIndex
 	// 3. Include any threads listed in state_*.sqlite whose rollout lives elsewhere.
 	for id, tr := range byID {
 		if ctx.Err() != nil {
-			break
+			return out, false
 		}
 		if seen[id] || tr.rollout == "" {
 			continue
@@ -687,10 +1023,11 @@ func (s *Server) discoverCodexDiskCandidates(ctx context.Context) []sessionIndex
 		}
 		addRollout(id, p, fi.ModTime(), fi.Size(), tr.archived)
 	}
-	return out
+	return out, complete && ctx.Err() == nil
 }
 
-func (s *Server) discoverAgyDiskCandidates(ctx context.Context) []sessionIndexCandidate {
+func (s *Server) discoverAgyDiskCandidates(ctx context.Context) ([]sessionIndexCandidate, bool) {
+	complete := true
 	type agyMeta struct {
 		title   string
 		cwd     string
@@ -701,7 +1038,7 @@ func (s *Server) discoverAgyDiskCandidates(ctx context.Context) []sessionIndexCa
 	roots := slices.Compact([]string{filepath.Join(s.home, ".gemini", "antigravity"), s.agyCLIHome()})
 	for _, root := range roots {
 		if ctx.Err() != nil {
-			return nil
+			return nil, false
 		}
 		dbPath := filepath.Join(root, "conversation_summaries.db")
 		if !isFile(dbPath) {
@@ -773,21 +1110,39 @@ func (s *Server) discoverAgyDiskCandidates(ctx context.Context) []sessionIndexCa
 	archivedSet := s.archivedIDs()
 	seen := map[string]bool{}
 	var out []sessionIndexCandidate
+	coldReads := 0
 	for _, root := range roots {
 		if ctx.Err() != nil {
-			return out
+			return out, false
 		}
-		files, _ := filepath.Glob(filepath.Join(root, "brain", "*", agyTranscriptRelPath))
-		for _, f := range files {
-			if ctx.Err() != nil {
-				return out
+		brainDir := filepath.Join(root, "brain")
+		convDirs, err := os.ReadDir(brainDir)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				complete = false
 			}
+			continue
+		}
+		for _, cd := range convDirs {
+			if ctx.Err() != nil {
+				return out, false
+			}
+			if !cd.IsDir() && cd.Type()&os.ModeSymlink == 0 {
+				continue
+			}
+			f := filepath.Join(brainDir, cd.Name(), agyTranscriptRelPath)
 			id := agyLogID(f)
 			if !agyValidLogID(id) || seen[id] {
 				continue
 			}
 			fi, err := os.Stat(f)
-			if err != nil || fi.IsDir() || fi.Size() == 0 {
+			if err != nil {
+				if !errors.Is(err, os.ErrNotExist) {
+					complete = false
+				}
+				continue
+			}
+			if fi.IsDir() || fi.Size() == 0 {
 				continue
 			}
 			meta := metaByID[id]
@@ -797,6 +1152,7 @@ func (s *Server) discoverAgyDiskCandidates(ctx context.Context) []sessionIndexCa
 			title := meta.title
 			if title == "" {
 				title = firstUserLine(f, "agy")
+				s.paceColdDiskRead(ctx, &coldReads)
 			}
 			if s.isRouterSessionDir(meta.cwd) || isWBAskPrompt(title) {
 				continue
@@ -827,5 +1183,5 @@ func (s *Server) discoverAgyDiskCandidates(ctx context.Context) []sessionIndexCa
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].LastAt > out[j].LastAt })
-	return out
+	return out, complete && ctx.Err() == nil
 }

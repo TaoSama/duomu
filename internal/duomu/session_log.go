@@ -194,25 +194,29 @@ func findCodexSessionLog(root, session string, since time.Time) string {
 		return plain
 	}
 
-	files, err := os.ReadDir(filepath.Join(root, "archived_sessions"))
-	if err == nil {
-		reverseDirNames(files)
-		for _, file := range files {
-			if file.IsDir() || !strings.HasPrefix(file.Name(), "rollout-") {
-				continue
+	archiveRoot := filepath.Join(root, "archived_sessions")
+	_ = filepath.WalkDir(archiveRoot, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		name := d.Name()
+		if !strings.HasPrefix(name, "rollout-") {
+			return nil
+		}
+		switch {
+		case strings.HasSuffix(name, compressedSuffix):
+			if compressed == "" {
+				compressed = codexRollout(strings.TrimSuffix(path, codexZstSuffix))
 			}
-			path := filepath.Join(root, "archived_sessions", file.Name())
-			switch {
-			case strings.HasSuffix(file.Name(), compressedSuffix):
-				if compressed == "" {
-					compressed = codexRollout(strings.TrimSuffix(path, codexZstSuffix))
-				}
-			case strings.HasSuffix(file.Name(), plainSuffix):
-				if plain = codexRollout(path); plain != "" {
-					return plain
-				}
+		case strings.HasSuffix(name, plainSuffix):
+			if plain = codexRollout(path); plain != "" {
+				return filepath.SkipAll
 			}
 		}
+		return nil
+	})
+	if plain != "" {
+		return plain
 	}
 	// One scan retains the first compressed hit while preferring any plain log.
 	return compressed

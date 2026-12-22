@@ -62,20 +62,31 @@ type desktopRow struct {
 	pinned              bool // pinned in the app's own sidebar
 }
 
-var desktopCache struct {
-	sync.Mutex
-	home string
+type desktopCacheEntry struct {
 	at   time.Time
 	rows []desktopRow
-	app  bool // the Codex App is up
+	app  bool
+}
+
+var desktopCache struct {
+	sync.Mutex
+	// Legacy/direct test-seeding fields (never written by desktopRows itself so
+	// earlier tests never pollute a later test that seeds desktopCache.rows).
+	at     time.Time
+	rows   []desktopRow
+	app    bool // the Codex App is up
+	byHome map[string]desktopCacheEntry
 }
 
 // desktopRows reads the apps' indexes, at most every 5 seconds.
 func (s *Server) desktopRows() ([]desktopRow, bool) {
 	desktopCache.Lock()
 	defer desktopCache.Unlock()
-	if (desktopCache.home == "" || desktopCache.home == s.home) && time.Since(desktopCache.at) < 5*time.Second && desktopCache.rows != nil {
+	if time.Since(desktopCache.at) < 5*time.Second && desktopCache.rows != nil {
 		return desktopCache.rows, desktopCache.app
+	}
+	if ent, ok := desktopCache.byHome[s.home]; ok && time.Since(ent.at) < 5*time.Second && ent.rows != nil {
+		return ent.rows, ent.app
 	}
 	var rows []desktopRow
 	claudeDesk := s.claudeDesktopRows(s.claudeDesktopDirs())
@@ -83,14 +94,19 @@ func (s *Server) desktopRows() ([]desktopRow, bool) {
 	rows = append(rows, s.claudeCLIRows(claudeDesk)...)
 	rows = append(rows, s.codexAppRows()...)
 	rows = append(rows, s.agyDesktopRows()...)
-	desktopCache.home, desktopCache.at, desktopCache.rows, desktopCache.app = s.home, time.Now(), rows, s.codexAppUp()
-	return rows, desktopCache.app
+	appUp := s.codexAppUp()
+	if desktopCache.byHome == nil {
+		desktopCache.byHome = map[string]desktopCacheEntry{}
+	}
+	desktopCache.byHome[s.home] = desktopCacheEntry{at: time.Now(), rows: rows, app: appUp}
+	return rows, appUp
 }
 
 func forgetDesktopRows() {
 	desktopCache.Lock()
-	desktopCache.home = ""
 	desktopCache.at = time.Time{}
+	desktopCache.rows = nil
+	clear(desktopCache.byHome)
 	desktopCache.Unlock()
 }
 

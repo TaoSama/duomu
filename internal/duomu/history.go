@@ -362,13 +362,8 @@ func (s *Server) deleteHistory(w http.ResponseWriter, r *http.Request) {
 			s.deleteTerminalTail(key)
 		}
 		if s.sup != nil && removed.Session != "" {
-			key := sessionKey(removed.Machine, removed.Kind, removed.Session)
-			s.markSessionSearchDeleted(key)
-			if err := deleteSessionSearchDocs(s.sup.db, key); err != nil {
+			if err := s.recordAndDeleteSessionSearch(r.Context(), removed.Machine, removed.Kind, removed.Session); err != nil {
 				log.Printf("delete history session search docs: %v", err)
-			}
-			if removed.Machine != "" {
-				go s.notifyNodeDeleteSessionSearch(removed.Machine, removed.Kind, removed.Session)
 			}
 			s.lifecycleVersion.Add(1)
 		}

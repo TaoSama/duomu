@@ -127,6 +127,27 @@ CREATE TABLE IF NOT EXISTS terminal_tails (
     reason      TEXT NOT NULL DEFAULT '',
     lines       INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS search_session_refs (
+    id          TEXT PRIMARY KEY,
+    session_key TEXT NOT NULL,
+    machine     TEXT NOT NULL DEFAULT '',
+    kind        TEXT NOT NULL DEFAULT '',
+    session     TEXT NOT NULL DEFAULT '',
+    title       TEXT NOT NULL DEFAULT '',
+    cwd         TEXT NOT NULL DEFAULT '',
+    archived    INTEGER NOT NULL DEFAULT 0,
+    last_msg_at INTEGER NOT NULL DEFAULT 0,
+    updated_at  INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS search_session_refs_key ON search_session_refs(session_key);
+CREATE TABLE IF NOT EXISTS search_session_delete_outbox (
+    session_key TEXT PRIMARY KEY,
+    machine     TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    session     TEXT NOT NULL,
+    created_at  INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS search_session_delete_outbox_machine ON search_session_delete_outbox(machine);
 CREATE TABLE IF NOT EXISTS lark_perm_requests (
     canonical  TEXT PRIMARY KEY,
     perm       TEXT NOT NULL,
@@ -174,6 +195,10 @@ CREATE TABLE IF NOT EXISTS search_session_state (
     archived       INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS search_session_state_updated ON search_session_state(updated_at);
+CREATE TABLE IF NOT EXISTS search_session_deleted (
+    session_key TEXT PRIMARY KEY,
+    deleted_at  INTEGER NOT NULL DEFAULT 0
+);
 CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
     doc_id UNINDEXED,
     kind UNINDEXED,
@@ -231,6 +256,10 @@ func openDB(path string) (*sql.DB, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := migratePurgeRemoteSessionSearchDocs(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if err := migrateExtWatchHits(db); err != nil {
 		db.Close()
 		return nil, err
@@ -278,6 +307,32 @@ func migrateSearchSessionState(db *sql.DB) error {
 		}
 	}
 	return nil
+}
+
+// migratePurgeRemoteSessionSearchDocs removes any pre-existing remote-machine
+// transcript bodies and FTS5 entries from the Hub's herd.db so transcript text
+// stays strictly on the machine that owns the session (data-stays-local).
+func migratePurgeRemoteSessionSearchDocs(db *sql.DB) error {
+	var hasRemote int
+	if err := db.QueryRow(`SELECT EXISTS(
+		SELECT 1 FROM search_session_state WHERE machine != ''
+		UNION ALL
+		SELECT 1 FROM search_docs WHERE kind = 'session_turn' AND COALESCE(json_extract(route_json, '$.machine'), '') != ''
+	)`).Scan(&hasRemote); err != nil {
+		return err
+	}
+	if hasRemote == 0 {
+		return nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := deleteRemoteSessionSearchDocsTx(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func migratePaneSeen(db *sql.DB) error {
