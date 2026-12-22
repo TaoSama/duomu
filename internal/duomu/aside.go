@@ -18,8 +18,8 @@ import (
 	"unicode"
 )
 
-// Side chat about a selected passage: one read-only, tool-less question to the
-// Router's own model CLI. The hub keeps no session; the browser owns history.
+// Side chat about a selected passage: one question to the Router's model CLI.
+// The hub keeps no session; the browser owns history.
 const (
 	asideMaxHistory = 12
 	asideMaxBytes   = 128 * 1024
@@ -87,8 +87,11 @@ func (s *Server) superAside(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	// Match the running Router, including a model switch pending a restart.
 	router := s.superState(ctx).Router
-	if bin := kinds[router.Kind]; bin != "codex" && bin != "claude" {
-		fail(http.StatusConflict, "侧边聊天只支持 Codex 或 Claude 调度")
+	if !asideSupports(kinds[router.Kind]) {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error": "侧边聊天只支持 Codex、Claude 或 Antigravity 调度",
+			"code":  "aside_unsupported_engine",
+		})
 		return
 	}
 	select {
@@ -118,11 +121,17 @@ var asideCodexOff = []string{
 	"browser_use", "browser_use_external", "in_app_browser", "computer_use", "tool_suggest", "sleep_tool", "code_mode_host",
 }
 
-// asideArgs builds a one-shot, read-only invocation without tools, hooks,
-// plugins, user settings, MCP servers or a saved session. Codex writes its
-// answer to out.
+func asideSupports(bin string) bool {
+	return bin == "codex" || bin == "claude" || bin == "agy"
+}
+
+// asideArgs builds a one-shot invocation using each CLI's isolation options.
+// Codex writes its answer to out.
 func asideArgs(router routerView, out string) []string {
-	if kinds[router.Kind] == "codex" {
+	switch kinds[router.Kind] {
+	case "agy":
+		return agyAsideArgs(router)
+	case "codex":
 		args := []string{"exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "-s", "read-only"}
 		for _, f := range asideCodexOff {
 			args = append(args, "-c", "features."+f+"=false")
@@ -179,7 +188,7 @@ func (s *Server) nodeAside(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 	bin := kinds[run.Kind]
-	if bin != "codex" && bin != "claude" {
+	if !asideSupports(bin) {
 		return "", fmt.Errorf("aside does not run %q", run.Kind)
 	}
 	path := findBin(bin, s.home)
@@ -204,7 +213,7 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 		if m != "" {
 			run.Model = ""
 		}
-		if e != "" {
+		if e != "" || (bin == "agy" && !agyTakesEffort(m)) {
 			run.Effort = ""
 		}
 	} else if bin == "codex" && run.Model == "" {
@@ -216,7 +225,11 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer os.RemoveAll(dir)
+	defer func() {
+		if err := os.RemoveAll(dir); err != nil {
+			log.Printf("aside cleanup: %v", err)
+		}
+	}()
 	out := filepath.Join(dir, "reply.txt")
 	args := asideArgs(routerView{Kind: run.Kind, Model: run.Model, Effort: run.Effort}, out)
 	if bin == "codex" {
@@ -229,7 +242,15 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 		return "", err
 	}
 	cmd.Dir = dir
-	cmd.Stdin = strings.NewReader(asidePreamble + run.Prompt)
+	prompt := asidePreamble + run.Prompt
+	cmd.Stdin = strings.NewReader(prompt)
+	if bin == "agy" {
+		cmd.Stdin, err = agyAsideInput(prompt)
+		if err != nil {
+			return "", err
+		}
+		cmd.Env = setEnvKV(cmd.Env, "AGY_CLI_DISABLE_AUTO_UPDATE", "1")
+	}
 	// A session of its own: an interactive shell holding no terminal can't
 	// be stopped by job control, and the group dies together on cancel.
 	cmd.SysProcAttr = extSysProcAttr()
@@ -239,6 +260,9 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 	var stderr cappedBuf
 	cmd.Stderr = &stderr
 	data, err := cmd.Output()
+	if bin == "agy" {
+		return agyAsideOutput(ctx, data, stderr.String(), err)
+	}
 	if err != nil {
 		if msg := strings.TrimSpace(stderr.String()); msg != "" {
 			return "", fmt.Errorf("%w: %s", err, clip(oneLine(msg), 240))
@@ -294,7 +318,10 @@ func (s *Server) asideCommand(ctx context.Context, path string, args []string, a
 // chat's isolation, so it goes, together with any words that follow it.
 func asideAliasArgs(bin string, raw []string, home string) []string {
 	keepFlags := []string{"--model", "--effort", "--fallback-model"}
-	if bin == "codex" {
+	switch bin {
+	case "agy":
+		keepFlags = []string{"--model", "--effort"}
+	case "codex":
 		keepFlags = []string{"-m", "--model", "-c", "--config"}
 	}
 	var out []string

@@ -224,7 +224,7 @@ duomuApp.register(function* (shared) {
       renderReady(run);
     } catch (err) {
       if (preview !== run || !dialog.open) return;
-      body.textContent = request.signal.aborted ? tx("生成超时", "Preview timed out") : err.message;
+      body.textContent = request.signal.aborted ? tx("生成超时", "Preview timed out") : shared.asideErrorMessage(err);
       footer.innerHTML = `<button type="button" class="btn small" data-preview-action="retry">${tx("重试", "Retry")}</button>`;
     } finally {
       clearTimeout(deadline);

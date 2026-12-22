@@ -10,6 +10,7 @@ duomuApp.register(function* (shared) {
     get openAside() { return openAside; },
     get asideOwner() { return asideOwner; },
     get asideRequestBody() { return asideRequestBody; },
+    get asideErrorMessage() { return asideErrorMessage; },
     get asideCarryTarget() { return carryTarget; },
     get syncAsideEntries() { return syncEntries; },
   };
@@ -33,6 +34,12 @@ duomuApp.register(function* (shared) {
 
   function asideRequestBody(chat, question) {
     return { quote: chat.quote, history: chat.history.slice(-MAX_HISTORY), question };
+  }
+
+  function asideErrorMessage(err) {
+    return err.code === "aside_unsupported_engine"
+      ? tx("aside.unsupportedEngine", "侧边聊天只支持 Codex、Claude 或 Antigravity 调度")
+      : err.message;
   }
 
   const load = (owner) => {
@@ -236,7 +243,7 @@ duomuApp.register(function* (shared) {
         chat.question = "";
       } catch (err) {
         if (chat.request !== ctl) return;
-        chat.error = err.message;
+        chat.error = asideErrorMessage(err);
         input.value = question;
         chat.draft = question;
       } finally {

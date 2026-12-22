@@ -273,6 +273,7 @@
     "aside.close": ["收起", "Fold away"],
     "aside.resume": ["继续侧边聊天", "Continue side chat"],
     "aside.meta": ["{model} · 只读，不写入会话", "{model} · read-only, not added to the session"],
+    "aside.unsupportedEngine": ["侧边聊天只支持 Codex、Claude 或 Antigravity 调度", "Side chat requires a Codex, Claude, or Antigravity router."],
     "aside.router": ["调度模型", "Router model"],
     "aside.quoteFrom": ["选自 {name} 的回复", "Selected from {name}'s reply"],
     "aside.expandQuote": ["点击展开或收起原文", "Click to expand or collapse the passage"],
