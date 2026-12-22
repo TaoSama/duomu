@@ -114,6 +114,37 @@ test("default-on shortcuts can be disabled and restored independently of colon p
     }
   }));
 
+for (const width of [1440, 960]) {
+  test(`Chromium ${width}px: the whole message toolbar responds to hover`, { skip: !playwright }, () =>
+    withPage({ width }, async (page) => {
+      const row = page.locator("#super-thread .say:has(.prompt-buttons)").last();
+      await row.evaluate((el) => el.scrollIntoView({ block: "center" }));
+      const toolbar = row.locator(".msg-acts");
+      assert.ok(await toolbar.evaluate((bar) => bar.getBoundingClientRect().bottom <= bar.closest(".say").nextElementSibling.getBoundingClientRect().top));
+      const handle = await toolbar.elementHandle();
+      const points = await toolbar.evaluate((bar) => {
+        const rect = bar.getBoundingClientRect();
+        const [first, second] = bar.querySelectorAll("button");
+        const shortcuts = bar.querySelector(".prompt-buttons").getBoundingClientRect();
+        const time = bar.querySelector(".t").getBoundingClientRect();
+        return [
+          [time.right + 16, rect.bottom - 2],
+          [(first.getBoundingClientRect().right + second.getBoundingClientRect().left) / 2, first.getBoundingClientRect().y + 8],
+          [shortcuts.left + 4, shortcuts.y + shortcuts.height / 2],
+          [time.x + time.width / 2, time.y + time.height / 2],
+        ];
+      });
+      for (const [x, y] of points) {
+        await page.mouse.move(x, y);
+        await page.waitForFunction((bar) => getComputedStyle(bar).opacity === "1", handle);
+        assert.equal(await page.evaluate(([a, b]) => !!document.elementFromPoint(a, b)?.closest(".msg-acts"), [x, y]), true);
+      }
+      await capture(page, `toolbar-${width}`);
+      await page.mouse.move(0, 0);
+      await page.waitForFunction((bar) => getComputedStyle(bar).opacity === "0", handle);
+    }));
+}
+
 test("message and selection compare open isolated RichText previews", { skip: !playwright }, () =>
   withPage({}, async (page) => {
     const msg = page.locator("#super-thread .msg.assistant:has(.chat-quote-body p)").last();
