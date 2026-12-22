@@ -30,6 +30,7 @@ const (
 	maxPromptButtonFieldOptions = 20
 	maxPromptButtonImportBytes  = 1 << 20 // 1 MiB
 	promptPreviewEngineRouter   = ""
+	promptPreviewEngineForceRtr = "router"
 	promptPreviewEngineSmall    = "small-model"
 	promptPreviewMaxTokens      = 2048
 	promptPreviewSmallModelTO   = 45 * time.Second
@@ -1597,7 +1598,7 @@ func (s *Server) superPromptButtonsPost(w http.ResponseWriter, r *http.Request) 
 	case "set_prefs":
 		if req.PreviewEngine != nil {
 			engine := strings.TrimSpace(*req.PreviewEngine)
-			if engine != promptPreviewEngineRouter && engine != promptPreviewEngineSmall {
+			if engine != promptPreviewEngineRouter && engine != promptPreviewEngineForceRtr && engine != promptPreviewEngineSmall {
 				mutErr = fmt.Errorf("不支持的预览引擎 %q", engine)
 				break
 			}
@@ -1632,7 +1633,7 @@ func (s *Server) superPromptButtonsPost(w http.ResponseWriter, r *http.Request) 
 			mutErr = errors.New("导入配置缺少 items 数组")
 			break
 		}
-		if inCfg.PreviewEngine != "" && inCfg.PreviewEngine != promptPreviewEngineSmall {
+		if inCfg.PreviewEngine != "" && inCfg.PreviewEngine != promptPreviewEngineForceRtr && inCfg.PreviewEngine != promptPreviewEngineSmall {
 			mutErr = fmt.Errorf("不支持的预览引擎 %q", inCfg.PreviewEngine)
 			break
 		}
@@ -1959,8 +1960,22 @@ func (s *Server) streamPromptPreview(ctx context.Context, w http.ResponseWriter,
 
 	prefs := s.promptButtonsPreviewPrefs()
 	fallback := false
-	if prefs.PreviewEngine == promptPreviewEngineSmall {
+	trySmall := prefs.PreviewEngine == promptPreviewEngineSmall
+	autoSmall := false
+	if prefs.PreviewEngine == promptPreviewEngineRouter {
+		if _, _, _, ready := s.resolveSmallModelPreviewTarget(prefs); ready {
+			trySmall = true
+			autoSmall = true
+		}
+	}
+	if trySmall {
 		var writeErr error
+		if _, _, chosenModel, ready := s.resolveSmallModelPreviewTarget(prefs); ready {
+			writeErr = writeEvent("meta", map[string]any{"model": chosenModel, "engine": promptPreviewEngineSmall, "fallback": false})
+			if writeErr != nil || ctx.Err() != nil {
+				return
+			}
+		}
 		smReply, smModel, tried, emitted, smErr := s.runSmallModelPreviewStream(
 			ctx, a.Quote, a.Question, prefs,
 			func(model string) error {
@@ -1979,19 +1994,29 @@ func (s *Server) streamPromptPreview(ctx context.Context, w http.ResponseWriter,
 			_ = writeEvent("done", map[string]any{"reply": smReply, "model": smModel, "engine": promptPreviewEngineSmall, "fallback": false})
 			return
 		}
+		if errors.Is(smErr, errSmallModelTruncated) {
+			_ = writeEvent("error", map[string]any{"error": smErr.Error(), "code": "truncated", "truncated": true})
+			return
+		}
 		if emitted {
 			// Stream already emitted partial small-model chunks; report stream interruption rather than mixing engines.
-			_ = writeEvent("error", map[string]string{"error": "流式预览中断，请重试"})
+			msg := "流式预览中断，请重试"
+			if smErr != nil && strings.TrimSpace(smErr.Error()) != "" {
+				msg = smErr.Error()
+			}
+			_ = writeEvent("error", map[string]string{"error": msg})
 			return
 		}
 		if tried && smErr != nil {
 			log.Printf("prompt-preview stream: small-model failed (%v), falling back to router", smErr)
 		}
-		fallback = true
+		if !autoSmall || tried {
+			fallback = true
+		}
 	}
 
 	var rWriteErr error
-	rReply, rModel, rEmitted, _, errCode, errMsg := s.runRouterPreviewStream(
+	rReply, rModel, _, _, errCode, errMsg := s.runRouterPreviewStream(
 		ctx, prompt,
 		func(model string) error {
 			rWriteErr = writeEvent("meta", map[string]any{"model": model, "engine": "router", "fallback": fallback})
@@ -2006,14 +2031,42 @@ func (s *Server) streamPromptPreview(ctx context.Context, w http.ResponseWriter,
 		return
 	}
 	if errMsg != "" {
-		if rEmitted {
-			_ = writeEvent("error", map[string]string{"error": "调度模型流式预览中断，请重试", "code": errCode})
-		} else {
-			_ = writeEvent("error", map[string]string{"error": errMsg, "code": errCode})
-		}
+		_ = writeEvent("error", map[string]string{"error": errMsg, "code": errCode})
 		return
 	}
 	_ = writeEvent("done", map[string]any{"reply": rReply, "model": rModel, "engine": "router", "fallback": fallback})
+}
+
+// fastPreviewEffort caps Router preview reasoning effort to "low" on Codex and
+// Claude so one-shot previews stream their first token in seconds instead of
+// spending 15-30s on deep reasoning before emitting output.
+func fastPreviewEffort(router routerView) string {
+	bin := kinds[router.Kind]
+	if bin != "codex" && bin != "claude" {
+		return router.Effort
+	}
+	switch strings.ToLower(strings.TrimSpace(router.Effort)) {
+	case "", "medium", "high", "xhigh", "max":
+		return "low"
+	default:
+		return router.Effort
+	}
+}
+
+func previewRouterErrorMessage(err error, emitted bool) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "预览生成超时，请点击重试，或在「接入 → 快捷按钮」切换更快的轻量小模型"
+	}
+	if emitted {
+		if err != nil && strings.TrimSpace(err.Error()) != "" {
+			return "流式预览未完成：" + clip(oneLine(err.Error()), 140)
+		}
+		return "调度模型流式预览中断，请重试"
+	}
+	if err != nil && strings.TrimSpace(err.Error()) != "" {
+		return "调度模型返回异常：" + clip(oneLine(err.Error()), 140)
+	}
+	return "调度模型没有回答，请稍后重试"
 }
 
 func (s *Server) runRouterPreviewStream(ctx context.Context, prompt string, onStart func(model string) error, onDelta func(string) error) (reply, model string, emitted bool, status int, code, errMsg string) {
@@ -2038,7 +2091,11 @@ func (s *Server) runRouterPreviewStream(ctx context.Context, prompt string, onSt
 		}
 		return nil
 	}
-	run := asideRun{Kind: router.Kind, Alias: router.Alias, Model: router.Model, Effort: router.Effort, Prompt: prompt}
+	// Emit meta immediately so the browser shows which model is generating right away.
+	if err := ensureStarted(); err != nil {
+		return "", router.Model, false, http.StatusOK, "", ""
+	}
+	run := asideRun{Kind: router.Kind, Alias: router.Alias, Model: router.Model, Effort: fastPreviewEffort(router), Prompt: prompt}
 	rReply, err := s.asideStreamOn(ctx, router.Machine, run, func(delta string) error {
 		if delta == "" {
 			return nil
@@ -2054,10 +2111,7 @@ func (s *Server) runRouterPreviewStream(ctx context.Context, prompt string, onSt
 	})
 	if err != nil || strings.TrimSpace(rReply) == "" {
 		log.Printf("aside stream on %q: %v", router.Machine, err)
-		return strings.TrimSpace(rReply), router.Model, emitted, http.StatusBadGateway, "", "调度模型没有回答，请稍后重试"
-	}
-	if err := ensureStarted(); err != nil {
-		return strings.TrimSpace(rReply), router.Model, emitted, http.StatusOK, "", ""
+		return strings.TrimSpace(rReply), router.Model, emitted, http.StatusBadGateway, "", previewRouterErrorMessage(err, emitted)
 	}
 	return strings.TrimSpace(rReply), router.Model, emitted, http.StatusOK, "", ""
 }
@@ -2073,11 +2127,11 @@ func (s *Server) runRouterPreview(ctx context.Context, prompt string) (reply, mo
 	default:
 		return "", "", http.StatusTooManyRequests, "", "侧边聊天正在忙，请稍后重试"
 	}
-	run := asideRun{Kind: router.Kind, Alias: router.Alias, Model: router.Model, Effort: router.Effort, Prompt: prompt}
+	run := asideRun{Kind: router.Kind, Alias: router.Alias, Model: router.Model, Effort: fastPreviewEffort(router), Prompt: prompt}
 	rReply, err := s.asideOn(ctx, router.Machine, run)
 	if err != nil || strings.TrimSpace(rReply) == "" {
 		log.Printf("aside on %q: %v", router.Machine, err)
-		return "", "", http.StatusBadGateway, "", "调度模型没有回答，请稍后重试"
+		return "", "", http.StatusBadGateway, "", previewRouterErrorMessage(err, false)
 	}
 	return strings.TrimSpace(rReply), router.Model, http.StatusOK, "", ""
 }
@@ -2087,7 +2141,15 @@ func (s *Server) executePromptPreview(ctx context.Context, a asideRequest, promp
 	defer cancel()
 
 	prefs := s.promptButtonsPreviewPrefs()
-	if prefs.PreviewEngine == promptPreviewEngineSmall {
+	trySmall := prefs.PreviewEngine == promptPreviewEngineSmall
+	autoSmall := false
+	if prefs.PreviewEngine == promptPreviewEngineRouter {
+		if _, _, _, ready := s.resolveSmallModelPreviewTarget(prefs); ready {
+			trySmall = true
+			autoSmall = true
+		}
+	}
+	if trySmall {
 		smReply, smModel, tried, smErr := s.runSmallModelPreview(ctx, a.Quote, a.Question, prefs)
 		if tried && smErr == nil && smReply != "" {
 			return smReply, smModel, promptPreviewEngineSmall, false, http.StatusOK, "", ""
@@ -2095,7 +2157,9 @@ func (s *Server) executePromptPreview(ctx context.Context, a asideRequest, promp
 		if tried && smErr != nil {
 			log.Printf("prompt-preview: small-model failed (%v), falling back to router", smErr)
 		}
-		fallback = true
+		if !autoSmall || tried {
+			fallback = true
+		}
 	}
 
 	rReply, rModel, st, errCode, errMsg := s.runRouterPreview(ctx, prompt)
@@ -2147,10 +2211,10 @@ func detectTranscriptLastTurnError(logPath, kind string) bool {
 	return transcriptLastTurnToolError(tr.view())
 }
 
-func (sp *Super) workerRemoteTurnToolError(ctx context.Context, machine, pane, session string) bool {
+func (sp *Super) workerRemoteTurnToolError(ctx context.Context, machine, pane, session string) (bool, string) {
 	c, err := sp.s.herdr.Client(machine)
 	if err != nil {
-		return false
+		return false, ""
 	}
 	q := url.Values{}
 	q.Set("screen", "0")
@@ -2161,55 +2225,77 @@ func (sp *Super) workerRemoteTurnToolError(ctx context.Context, machine, pane, s
 	u := "http://node/api/panes/" + url.PathEscape(pane) + "/last?" + q.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return false
+		return false, ""
 	}
 	resp, err := c.Do(req)
 	if err != nil {
-		return false
+		return false, ""
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return false
+		return false, ""
 	}
 	var out struct {
-		LastTurnToolError bool `json:"last_turn_tool_error"`
+		LastTurnToolError bool   `json:"last_turn_tool_error"`
+		Session           string `json:"session"`
+		Pane              string `json:"pane"`
 	}
 	if json.NewDecoder(resp.Body).Decode(&out) != nil {
-		return false
+		return false, ""
 	}
-	return out.LastTurnToolError
+	usedSession := strings.TrimSpace(out.Session)
+	if session != "" && usedSession != session {
+		return false, ""
+	}
+	if out.Pane != "" && out.Pane != pane {
+		return false, ""
+	}
+	return out.LastTurnToolError, usedSession
 }
 
-func (sp *Super) workerLocalTurnToolError(ctx context.Context, kind, paneID, cwd, session string) bool {
+func (sp *Super) workerLocalTurnToolError(ctx context.Context, kind, paneID, cwd, session string) (bool, string) {
 	normKind := kinds[kind]
 	if normKind == "" {
 		normKind = kind
 	}
+	var info struct {
+		Agent agentDetail `json:"agent"`
+	}
+	hasAgent := false
+	actualSession := ""
+	if paneID != "" && sp.s.herdr != nil && sp.s.herdr.Call(ctx, "agent.get", map[string]any{"target": paneID}, &info) == nil {
+		hasAgent = true
+		if info.Agent.Session != nil {
+			actualSession = strings.TrimSpace(info.Agent.Session.Value)
+		}
+		if session != "" && actualSession != "" && actualSession != session {
+			return false, ""
+		}
+	}
+	usedSession := actualSession
 	var tr *transcript
 	if session != "" {
+		usedSession = session
 		if path, format := sp.s.findTranscript(normKind, "id", session, paneID, cwd); path != "" {
 			tr = newTranscript(path, format)
 		}
-	}
-	if tr == nil && paneID != "" {
-		var info struct {
-			Agent agentDetail `json:"agent"`
-		}
-		if sp.s.herdr != nil && sp.s.herdr.Call(ctx, "agent.get", map[string]any{"target": paneID}, &info) == nil {
-			if info.Agent.Session == nil && session != "" {
+		if tr == nil && hasAgent {
+			if info.Agent.Session == nil {
 				info.Agent.Session = &agentSession{Kind: "id", Value: session}
 			}
 			tr = sp.s.transcriptFor("outcome:"+paneID, paneID, info.Agent, map[string]*transcript{})
 		}
+	} else if hasAgent {
+		tr = sp.s.transcriptFor("outcome:"+paneID, paneID, info.Agent, map[string]*transcript{})
 	}
 	if tr == nil {
-		return false
+		return false, ""
 	}
 	if err := tr.load(ctx, nil, false); err != nil {
-		return false
+		return false, ""
 	}
 	page, _ := tr.publicPage()
-	return transcriptLastTurnToolError(page.Messages)
+	return transcriptLastTurnToolError(page.Messages), usedSession
 }
 
 func (sp *Super) inspectWorkerTurnOutcome(ctx context.Context, w *Worker) {
@@ -2230,19 +2316,25 @@ func (sp *Super) inspectWorkerTurnOutcome(ctx context.Context, w *Worker) {
 		return
 	}
 	var failed bool
+	var usedSession string
 	if pane, machine := split(paneID); machine != "" {
-		failed = sp.workerRemoteTurnToolError(ctx, machine, pane, session)
+		failed, usedSession = sp.workerRemoteTurnToolError(ctx, machine, pane, session)
 	} else {
-		failed = sp.workerLocalTurnToolError(ctx, kind, paneID, cwd, session)
+		failed, usedSession = sp.workerLocalTurnToolError(ctx, kind, paneID, cwd, session)
 	}
 	if !failed {
+		return
+	}
+	if session != "" && usedSession != "" && usedSession != session {
 		return
 	}
 
 	sp.mu.Lock()
 	cur = sp.st.Workers[w.Name]
-	if cur != nil && workerGeneration(cur) == gen && cur.Status != "working" &&
-		cur.LastTurnOutcome == "" && cur.CompletionSeq == compSeq && cur.TurnAt.Equal(turnAt) {
+	if cur != nil && workerGeneration(cur) == gen && cur.PaneID == paneID && cur.Status != "working" &&
+		cur.LastTurnOutcome == "" && cur.CompletionSeq == compSeq && cur.TurnAt.Equal(turnAt) &&
+		(session == "" || cur.Session == session) &&
+		(usedSession == "" || cur.Session == "" || cur.Session == usedSession) {
 		cur.LastTurnOutcome = "error"
 		sp.changed()
 	}

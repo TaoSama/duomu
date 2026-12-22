@@ -2,15 +2,26 @@ package duomu
 
 import (
 	"bytes"
+	"compress/gzip"
+	_ "embed"
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
 	"image/gif"
 	"net/http"
 	"os"
 	"regexp"
 	"strings"
+	"sync"
+	"unicode"
+
+	"golang.org/x/image/font"
+	"golang.org/x/image/font/opentype"
+	"golang.org/x/image/font/sfnt"
+	"golang.org/x/image/math/fixed"
 )
 
 const (
@@ -19,28 +30,44 @@ const (
 	promptGifDelay  = 180 // 1.8s per scene (in 100ths of a second)
 )
 
+//go:embed assets/cjk14.bin.gz
+var embeddedCJK14GZ []byte
+
 var gifSceneHeadingRe = regexp.MustCompile(`(?m)^(?:\s*(?:[-*+]\s+)?(?:#{1,4}\s*)?(?:第\s*[1-4一二三四]\s*幕|[1-4][.、:：)\]]|Scene\s*[1-4]))`)
+var gifInlineSplitRe = regexp.MustCompile(`\s*(?:→|->|；|;|、)\s*`)
 
 // parsePromptGifScenes extracts up to 4 concise scene labels from storyboard text.
 func parsePromptGifScenes(title, text string) [4]string {
 	defaults := [4]string{
-		"Scene 1: Background",
-		"Scene 2: Solution",
-		"Scene 3: Impact",
-		"Scene 4: Next Step",
+		"第 1 幕：背景",
+		"第 2 幕：方案",
+		"第 3 幕：成效",
+		"第 4 幕：下一步",
 	}
 	rawLines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	var picked []string
+	addPicked := func(s string) {
+		clean := strings.TrimSpace(strings.TrimLeft(s, "#-*+• \t"))
+		if clean == "" {
+			return
+		}
+		for _, p := range picked {
+			if p == clean {
+				return
+			}
+		}
+		if len(picked) < 4 {
+			picked = append(picked, clean)
+		}
+	}
+
 	for _, line := range rawLines {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
 			continue
 		}
 		if gifSceneHeadingRe.MatchString(trimmed) {
-			clean := strings.TrimSpace(strings.TrimLeft(trimmed, "#-*+• \t"))
-			if clean != "" {
-				picked = append(picked, clean)
-			}
+			addPicked(trimmed)
 		}
 		if len(picked) == 4 {
 			break
@@ -49,24 +76,37 @@ func parsePromptGifScenes(title, text string) [4]string {
 	if len(picked) < 4 {
 		for _, line := range rawLines {
 			trimmed := strings.TrimSpace(strings.TrimLeft(line, "#-*+• \t"))
-			if len([]rune(trimmed)) < 4 {
+			if len([]rune(trimmed)) < 2 {
 				continue
 			}
-			dup := false
-			for _, p := range picked {
-				if p == trimmed {
-					dup = true
-					break
+			// Support inline 4-step lists such as "整理订单、同步审批、上线接入、培训同事".
+			if len(picked) == 0 {
+				parts := gifInlineSplitRe.Split(trimmed, -1)
+				if len(parts) >= 2 && len(parts) <= 6 {
+					nonEmpty := 0
+					for _, p := range parts {
+						if strings.TrimSpace(p) != "" {
+							nonEmpty++
+						}
+					}
+					if nonEmpty >= 2 {
+						for _, p := range parts {
+							addPicked(p)
+						}
+						if len(picked) == 4 {
+							break
+						}
+						continue
+					}
 				}
 			}
-			if !dup {
-				picked = append(picked, trimmed)
-			}
+			addPicked(trimmed)
 			if len(picked) == 4 {
 				break
 			}
 		}
 	}
+
 	var out [4]string
 	for i := 0; i < 4; i++ {
 		if i < len(picked) {
@@ -80,84 +120,146 @@ func parsePromptGifScenes(title, text string) [4]string {
 	return out
 }
 
-// buildFourSceneIntroGIF renders a real 4-frame Morandi-styled GIF89a animation
-// using only Go's standard library image/gif encoder.
-func buildFourSceneIntroGIF(title string, scenes [4]string) ([]byte, error) {
-	// Shared 16-color Morandi light palette (indices 0..15).
-	palette := color.Palette{
-		color.RGBA{0xF7, 0xF7, 0xF5, 0xFF}, // 0: paper bg
-		color.RGBA{0xFF, 0xFF, 0xFF, 0xFF}, // 1: card surface
-		color.RGBA{0xE6, 0xE6, 0xE2, 0xFF}, // 2: hairline border
-		color.RGBA{0x1F, 0x23, 0x28, 0xFF}, // 3: primary ink
-		color.RGBA{0x6E, 0x76, 0x81, 0xFF}, // 4: muted ink
-		color.RGBA{0x4F, 0x67, 0x99, 0xFF}, // 5: Morandi mist-indigo (Scene 1)
-		color.RGBA{0x3F, 0x7A, 0x67, 0xFF}, // 6: Morandi sage-green (Scene 2)
-		color.RGBA{0x9A, 0x6B, 0x3B, 0xFF}, // 7: Morandi amber-brown (Scene 3)
-		color.RGBA{0xB0, 0x4E, 0x52, 0xFF}, // 8: Morandi coral-red (Scene 4)
-		color.RGBA{0xEC, 0xF0, 0xF7, 0xFF}, // 9: indigo tint
-		color.RGBA{0xEB, 0xF4, 0xF0, 0xFF}, // 10: sage tint
-		color.RGBA{0xF7, 0xF1, 0xE8, 0xFF}, // 11: amber tint
-		color.RGBA{0xF8, 0xEC, 0xED, 0xFF}, // 12: coral tint
-		color.RGBA{0xD0, 0xD5, 0xDD, 0xFF}, // 13: inactive dot
+type gifPaletteColors struct {
+	paper   color.RGBA
+	card    color.RGBA
+	border  color.RGBA
+	ink     color.RGBA
+	muted   color.RGBA
+	dotOff  color.RGBA
+	accents [4]color.RGBA
+	tints   [4]color.RGBA
+}
+
+var morandiGifColors = gifPaletteColors{
+	paper:  color.RGBA{0xF7, 0xF7, 0xF5, 0xFF},
+	card:   color.RGBA{0xFF, 0xFF, 0xFF, 0xFF},
+	border: color.RGBA{0xE6, 0xE6, 0xE2, 0xFF},
+	ink:    color.RGBA{0x1F, 0x23, 0x28, 0xFF},
+	muted:  color.RGBA{0x66, 0x6D, 0x77, 0xFF},
+	dotOff: color.RGBA{0xD0, 0xD5, 0xDD, 0xFF},
+	accents: [4]color.RGBA{
+		{0x4F, 0x67, 0x99, 0xFF}, // Morandi mist-indigo
+		{0x3F, 0x7A, 0x67, 0xFF}, // Morandi sage-green
+		{0x9A, 0x6B, 0x3B, 0xFF}, // Morandi amber-brown
+		{0xB0, 0x4E, 0x52, 0xFF}, // Morandi coral-red
+	},
+	tints: [4]color.RGBA{
+		{0xEC, 0xF0, 0xF7, 0xFF},
+		{0xEB, 0xF4, 0xF0, 0xFF},
+		{0xF7, 0xF1, 0xE8, 0xFF},
+		{0xF8, 0xEC, 0xED, 0xFF},
+	},
+}
+
+func buildFramePalette(sceneIdx int) color.Palette {
+	c := morandiGifColors
+	accent := c.accents[sceneIdx%4]
+	tint := c.tints[sceneIdx%4]
+
+	p := color.Palette{
+		c.paper, c.card, c.border, c.ink, c.muted, c.dotOff, accent, tint,
 	}
+	addRamp := func(bg, fg color.RGBA, steps int) {
+		for s := 1; s < steps; s++ {
+			t := float64(s) / float64(steps)
+			p = append(p, color.RGBA{
+				R: uint8(float64(bg.R)*(1-t) + float64(fg.R)*t + 0.5),
+				G: uint8(float64(bg.G)*(1-t) + float64(fg.G)*t + 0.5),
+				B: uint8(float64(bg.B)*(1-t) + float64(fg.B)*t + 0.5),
+				A: 0xFF,
+			})
+		}
+	}
+	// Anti-aliasing blend ramps for crisp CJK strokes on card & tint surfaces.
+	addRamp(c.card, c.muted, 8)
+	addRamp(c.card, c.ink, 8)
+	addRamp(tint, accent, 8)
+	addRamp(tint, c.ink, 10)
+	return p
+}
+
+// buildFourSceneIntroGIF renders a real 4-frame Morandi-styled GIF89a animation
+// with full Chinese + Latin typography using OpenType system CJK fonts when
+// available and an embedded SIL OFL 1.1 CJK bitmap font fallback otherwise.
+func buildFourSceneIntroGIF(title string, scenes [4]string) ([]byte, error) {
+	c := morandiGifColors
+	headerTitle := strings.TrimSpace(oneLine(title))
+	if headerTitle == "" {
+		headerTitle = "四幕介绍"
+	}
+
+	renderer := acquireGifTextRenderer()
+	defer renderer.close()
 
 	anim := &gif.GIF{
 		LoopCount: 0,
 		Config: image.Config{
-			ColorModel: palette,
+			ColorModel: buildFramePalette(0),
 			Width:      promptGifWidth,
 			Height:     promptGifHeight,
 		},
 	}
 
-	accentIdx := [4]uint8{5, 6, 7, 8}
-	tintIdx := [4]uint8{9, 10, 11, 12}
-
 	for i := 0; i < 4; i++ {
-		img := image.NewPaletted(image.Rect(0, 0, promptGifWidth, promptGifHeight), palette)
-		fillRect(img, 0, 0, promptGifWidth, promptGifHeight, 0)
+		rgba := image.NewRGBA(image.Rect(0, 0, promptGifWidth, promptGifHeight))
+		accent := c.accents[i]
+		tint := c.tints[i]
+
+		// Paper backdrop
+		fillRGBA(rgba, 0, 0, promptGifWidth, promptGifHeight, c.paper)
 
 		// Card container
-		fillRect(img, 36, 32, promptGifWidth-36, promptGifHeight-32, 1)
-		strokeRect(img, 36, 32, promptGifWidth-36, promptGifHeight-32, 2, 2)
+		fillRGBA(rgba, 28, 24, promptGifWidth-28, promptGifHeight-24, c.card)
+		strokeRGBA(rgba, 28, 24, promptGifWidth-28, promptGifHeight-24, c.border, 2)
 
 		// Top Morandi accent strip
-		fillRect(img, 36, 32, promptGifWidth-36, 44, accentIdx[i])
+		fillRGBA(rgba, 28, 24, promptGifWidth-28, 34, accent)
 
-		// Scene badge pill (top-left inside card)
-		fillRect(img, 64, 68, 224, 104, tintIdx[i])
-		drawBitmapText(img, 78, 79, fmt.Sprintf("SCENE %d / 4", i+1), accentIdx[i], 2)
+		// Header row: scene pill + title (single line with ellipsis clipping)
+		fillRGBA(rgba, 52, 54, 174, 88, tint)
+		strokeRGBA(rgba, 52, 54, 174, 88, accent, 1)
+		renderer.drawSingleLine(rgba, 64, 77, 102, fmt.Sprintf("第 %d / 4 幕", i+1), accent, 15)
+		renderer.drawSingleLine(rgba, 190, 77, promptGifWidth-242, headerTitle, c.muted, 17)
 
-		// Title bar
-		header := asciiSummary(title, "DUOMU BRIEF")
-		drawBitmapText(img, 244, 79, header, 4, 2)
+		// Main scene focal card
+		fillRGBA(rgba, 52, 106, promptGifWidth-52, 260, tint)
+		strokeRGBA(rgba, 52, 106, promptGifWidth-52, 260, accent, 1)
 
-		// Main visual focal panel (distinct rhythmic bar composition per scene)
-		fillRect(img, 64, 126, promptGifWidth-64, 246, tintIdx[i])
-		strokeRect(img, 64, 126, promptGifWidth-64, 246, accentIdx[i], 1)
-		sceneASCII := asciiSummary(scenes[i], fmt.Sprintf("STEP %d", i+1))
-		drawBitmapText(img, 84, 152, sceneASCII, 3, 2)
+		sceneText := strings.TrimSpace(scenes[i])
+		if sceneText == "" {
+			sceneText = fmt.Sprintf("第 %d 幕", i+1)
+		}
+		textSize := 24.0
+		if len([]rune(sceneText)) > 26 {
+			textSize = 20.0
+		}
+		renderer.drawWrapped(rgba, 74, 148, promptGifWidth-148, 3, sceneText, c.ink, textSize)
 
-		// Animated progress bar representing scene progression
-		barLeft, barRight := 84, promptGifWidth-84
-		fillRect(img, barLeft, 206, barRight, 220, 1)
+		// Animated progress bar
+		barLeft, barRight := 52, promptGifWidth-52
+		fillRGBA(rgba, barLeft, 278, barRight, 288, c.border)
 		progW := (barRight - barLeft) * (i + 1) / 4
-		fillRect(img, barLeft, 206, barLeft+progW, 220, accentIdx[i])
+		fillRGBA(rgba, barLeft, 278, barLeft+progW, 288, accent)
 
 		// Bottom step indicator dots (4 scenes)
 		dotStartX := promptGifWidth/2 - 54
 		for d := 0; d < 4; d++ {
-			c := uint8(13)
+			col := c.dotOff
 			w := 16
 			if d == i {
-				c = accentIdx[i]
+				col = accent
 				w = 32
 			}
-			fillRect(img, dotStartX, 278, dotStartX+w, 288, c)
+			fillRGBA(rgba, dotStartX, 304, dotStartX+w, 312, col)
 			dotStartX += w + 10
 		}
 
-		anim.Image = append(anim.Image, img)
+		pal := buildFramePalette(i)
+		paletted := image.NewPaletted(rgba.Bounds(), pal)
+		draw.Draw(paletted, paletted.Bounds(), rgba, image.Point{}, draw.Src)
+
+		anim.Image = append(anim.Image, paletted)
 		anim.Delay = append(anim.Delay, promptGifDelay)
 		anim.Disposal = append(anim.Disposal, gif.DisposalNone)
 	}
@@ -169,118 +271,349 @@ func buildFourSceneIntroGIF(title string, scenes [4]string) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func fillRect(img *image.Paletted, x0, y0, x1, y1 int, ci uint8) {
-	b := img.Bounds()
-	if x0 < b.Min.X {
-		x0 = b.Min.X
+func fillRGBA(img *image.RGBA, x0, y0, x1, y1 int, col color.RGBA) {
+	r := image.Rect(x0, y0, x1, y1).Intersect(img.Bounds())
+	draw.Draw(img, r, &image.Uniform{C: col}, image.Point{}, draw.Src)
+}
+
+func strokeRGBA(img *image.RGBA, x0, y0, x1, y1 int, col color.RGBA, t int) {
+	fillRGBA(img, x0, y0, x1, y0+t, col)
+	fillRGBA(img, x0, y1-t, x1, y1, col)
+	fillRGBA(img, x0, y0, x0+t, y1, col)
+	fillRGBA(img, x1-t, y0, x1, y1, col)
+}
+
+// --- OpenType CJK system font discovery + embedded CJK14 bitmap fallback ---
+
+var (
+	gifSystemFontOnce sync.Once
+	gifSystemFont     *opentype.Font
+
+	cjk14Once   sync.Once
+	cjk14Glyphs map[rune]cjk14Glyph
+)
+
+type cjk14Glyph struct {
+	width uint8
+	bits  [25]byte
+}
+
+func loadSystemCJKFont() *opentype.Font {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("DUOMU_GIF_FONT")), "embedded") {
+		return nil
 	}
-	if y0 < b.Min.Y {
-		y0 = b.Min.Y
-	}
-	if x1 > b.Max.X {
-		x1 = b.Max.X
-	}
-	if y1 > b.Max.Y {
-		y1 = b.Max.Y
-	}
-	for y := y0; y < y1; y++ {
-		for x := x0; x < x1; x++ {
-			img.SetColorIndex(x, y, ci)
+	if custom := strings.TrimSpace(os.Getenv("DUOMU_GIF_FONT")); custom != "" {
+		if f := parseCJKFontFile(custom); f != nil {
+			return f
 		}
 	}
-}
-
-func strokeRect(img *image.Paletted, x0, y0, x1, y1 int, ci uint8, t int) {
-	fillRect(img, x0, y0, x1, y0+t, ci)
-	fillRect(img, x0, y1-t, x1, y1, ci)
-	fillRect(img, x0, y0, x0+t, y1, ci)
-	fillRect(img, x1-t, y0, x1, y1, ci)
-}
-
-func asciiSummary(s, fallback string) string {
-	var b strings.Builder
-	for _, r := range strings.ToUpper(strings.TrimSpace(s)) {
-		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || strings.ContainsRune(" :-/._+#", r) {
-			b.WriteRune(r)
-			if b.Len() >= 28 {
-				break
+	gifSystemFontOnce.Do(func() {
+		candidates := []string{
+			// Linux (Debian/Ubuntu/Fedora/Alpine)
+			"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+			"/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+			"/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+			"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+			"/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+			"/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+			"/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+			"/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+			"/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+			// macOS
+			"/System/Library/Fonts/PingFang.ttc",
+			"/System/Library/Fonts/Hiragino Sans GB.ttc",
+			"/System/Library/Fonts/STHeiti Medium.ttc",
+			"/System/Library/Fonts/STHeiti Light.ttc",
+			"/Library/Fonts/Arial Unicode.ttf",
+			// Windows
+			`C:\Windows\Fonts\msyh.ttc`,
+			`C:\Windows\Fonts\simhei.ttf`,
+			`C:\Windows\Fonts\simsun.ttc`,
+		}
+		for _, p := range candidates {
+			if f := parseCJKFontFile(p); f != nil {
+				gifSystemFont = f
+				return
 			}
 		}
+	})
+	return gifSystemFont
+}
+
+func parseCJKFontFile(path string) *opentype.Font {
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) == 0 {
+		return nil
 	}
-	out := strings.TrimSpace(b.String())
-	if out == "" {
+	if col, err := opentype.ParseCollection(raw); err == nil {
+		var fallback *opentype.Font
+		var buf sfnt.Buffer
+		for i := 0; i < col.NumFonts(); i++ {
+			f, ferr := col.Font(i)
+			if ferr != nil {
+				continue
+			}
+			idx, gerr := f.GlyphIndex(&buf, '中')
+			if gerr != nil || idx == 0 {
+				continue
+			}
+			name, _ := f.Name(&buf, sfnt.NameIDFull)
+			if strings.Contains(name, "SC") || strings.Contains(name, "PingFang SC") || strings.Contains(name, "GB") {
+				return f
+			}
+			if fallback == nil {
+				fallback = f
+			}
+		}
 		return fallback
 	}
-	return out
-}
-
-// Compact 5x7 uppercase ASCII glyph bitmaps for GIF scene overlays.
-var miniGlyphs = map[rune][7]uint8{
-	'0': {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E},
-	'1': {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E},
-	'2': {0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F},
-	'3': {0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E},
-	'4': {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02},
-	'5': {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E},
-	'6': {0x0E, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x0E},
-	'7': {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08},
-	'8': {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E},
-	'9': {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C},
-	'A': {0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11},
-	'B': {0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E},
-	'C': {0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E},
-	'D': {0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C},
-	'E': {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F},
-	'F': {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10},
-	'G': {0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F},
-	'H': {0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11},
-	'I': {0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E},
-	'J': {0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C},
-	'K': {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11},
-	'L': {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F},
-	'M': {0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11},
-	'N': {0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11},
-	'O': {0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E},
-	'P': {0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10},
-	'Q': {0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D},
-	'R': {0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11},
-	'S': {0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E},
-	'T': {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04},
-	'U': {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E},
-	'V': {0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04},
-	'W': {0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11},
-	'X': {0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11},
-	'Y': {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04},
-	'Z': {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F},
-	'/': {0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10},
-	'-': {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00},
-	':': {0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00},
-	'.': {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C},
-	' ': {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
-}
-
-func drawBitmapText(img *image.Paletted, x, y int, text string, ci uint8, scale int) {
-	if scale < 1 {
-		scale = 1
-	}
-	cx := x
-	for _, r := range text {
-		g, ok := miniGlyphs[r]
-		if !ok {
-			g = miniGlyphs[' ']
+	if f, err := opentype.Parse(raw); err == nil {
+		var buf sfnt.Buffer
+		if idx, gerr := f.GlyphIndex(&buf, '中'); gerr == nil && idx != 0 {
+			return f
 		}
-		for row := 0; row < 7; row++ {
-			bits := g[row]
-			for col := 0; col < 5; col++ {
-				if (bits>>(4-col))&1 == 1 {
-					fillRect(img, cx+col*scale, y+row*scale, cx+(col+1)*scale, y+(row+1)*scale, ci)
+	}
+	return nil
+}
+
+func loadEmbeddedCJK14() map[rune]cjk14Glyph {
+	cjk14Once.Do(func() {
+		m := make(map[rune]cjk14Glyph, 7100)
+		gz, err := gzip.NewReader(bytes.NewReader(embeddedCJK14GZ))
+		if err != nil {
+			cjk14Glyphs = m
+			return
+		}
+		defer gz.Close()
+		var hdr [8]byte
+		if _, err := gz.Read(hdr[:]); err != nil || string(hdr[:4]) != "CK14" {
+			cjk14Glyphs = m
+			return
+		}
+		count := binary.BigEndian.Uint32(hdr[4:8])
+		var rec [30]byte
+		for i := uint32(0); i < count; i++ {
+			n := 0
+			for n < len(rec) {
+				k, rerr := gz.Read(rec[n:])
+				n += k
+				if rerr != nil {
+					break
+				}
+			}
+			if n < len(rec) {
+				break
+			}
+			r := rune(binary.BigEndian.Uint32(rec[0:4]))
+			var g cjk14Glyph
+			g.width = rec[4]
+			copy(g.bits[:], rec[5:30])
+			m[r] = g
+		}
+		cjk14Glyphs = m
+	})
+	return cjk14Glyphs
+}
+
+type gifTextRenderer struct {
+	otFont *opentype.Font
+	faces  map[int]font.Face
+	cjk14  map[rune]cjk14Glyph
+}
+
+func acquireGifTextRenderer() *gifTextRenderer {
+	r := &gifTextRenderer{
+		otFont: loadSystemCJKFont(),
+		faces:  make(map[int]font.Face),
+	}
+	if r.otFont == nil {
+		r.cjk14 = loadEmbeddedCJK14()
+	}
+	return r
+}
+
+func (r *gifTextRenderer) close() {
+	for _, f := range r.faces {
+		_ = f.Close()
+	}
+}
+
+func (r *gifTextRenderer) faceFor(size float64) font.Face {
+	if r.otFont == nil {
+		return nil
+	}
+	key := int(size * 10)
+	if f, ok := r.faces[key]; ok {
+		return f
+	}
+	f, err := opentype.NewFace(r.otFont, &opentype.FaceOptions{
+		Size:    size,
+		DPI:     72,
+		Hinting: font.HintingFull,
+	})
+	if err != nil {
+		return nil
+	}
+	r.faces[key] = f
+	return f
+}
+
+func (r *gifTextRenderer) measure(text string, size float64) int {
+	if f := r.faceFor(size); f != nil {
+		return font.MeasureString(f, text).Ceil()
+	}
+	scale := 1
+	if size >= 22 {
+		scale = 2
+	}
+	if r.cjk14 == nil {
+		r.cjk14 = loadEmbeddedCJK14()
+	}
+	total := 0
+	for _, ch := range text {
+		if g, ok := r.cjk14[ch]; ok {
+			total += int(g.width)*scale + scale
+		} else if ch < 128 {
+			total += 7 * scale
+		} else {
+			total += 14 * scale
+		}
+	}
+	return total
+}
+
+func (r *gifTextRenderer) clipToWidth(text string, maxW int, size float64) string {
+	if r.measure(text, size) <= maxW {
+		return text
+	}
+	runes := []rune(text)
+	for len(runes) > 1 {
+		runes = runes[:len(runes)-1]
+		cand := strings.TrimSpace(string(runes)) + "…"
+		if r.measure(cand, size) <= maxW {
+			return cand
+		}
+	}
+	return "…"
+}
+
+func (r *gifTextRenderer) drawString(dst *image.RGBA, x, baselineY int, text string, col color.RGBA, size float64) {
+	if f := r.faceFor(size); f != nil {
+		d := &font.Drawer{
+			Dst:  dst,
+			Src:  &image.Uniform{C: col},
+			Face: f,
+			Dot:  fixed.P(x, baselineY),
+		}
+		d.DrawString(text)
+		return
+	}
+	// Embedded 14x14 CJK bitmap fallback (works with zero system fonts).
+	if r.cjk14 == nil {
+		r.cjk14 = loadEmbeddedCJK14()
+	}
+	scale := 1
+	if size >= 22 {
+		scale = 2
+	}
+	topY := baselineY - 12*scale
+	cx := x
+	for _, ch := range text {
+		g, ok := r.cjk14[ch]
+		if !ok {
+			// Deterministic distinct fallback glyph for out-of-GB2312 runes so
+			// two different rare runes never collapse to identical pixels.
+			h := uint32(ch) * 2654435761
+			strokeRGBA(dst, cx+scale, topY+scale, cx+12*scale, topY+12*scale, col, scale)
+			for bit := 0; bit < 9; bit++ {
+				if (h>>(bit+16))&1 == 1 {
+					bx := cx + (3+(bit%3)*3)*scale
+					by := topY + (3+(bit/3)*3)*scale
+					fillRGBA(dst, bx, by, bx+2*scale, by+2*scale, col)
+				}
+			}
+			cx += 14 * scale
+			continue
+		}
+		for row := 0; row < 14; row++ {
+			for c := 0; c < 14; c++ {
+				idx := row*14 + c
+				if (g.bits[idx/8]>>uint(7-idx%8))&1 == 1 {
+					fillRGBA(dst, cx+c*scale, topY+row*scale, cx+(c+1)*scale, topY+(row+1)*scale, col)
 				}
 			}
 		}
-		cx += 6 * scale
-		if cx >= img.Bounds().Max.X-24 {
+		cx += int(g.width)*scale + scale
+	}
+}
+
+func (r *gifTextRenderer) drawSingleLine(dst *image.RGBA, x, baselineY, maxW int, text string, col color.RGBA, size float64) {
+	clipped := r.clipToWidth(text, maxW, size)
+	r.drawString(dst, x, baselineY, clipped, col, size)
+}
+
+func (r *gifTextRenderer) wrapLines(text string, maxW, maxLines int, size float64) []string {
+	runes := []rune(strings.TrimSpace(text))
+	if len(runes) == 0 {
+		return nil
+	}
+	var lines []string
+	start := 0
+	for start < len(runes) && len(lines) < maxLines {
+		// Skip leading spaces on wrapped lines
+		for start < len(runes) && unicode.IsSpace(runes[start]) {
+			start++
+		}
+		if start >= len(runes) {
 			break
 		}
+		end := start
+		lastBreak := -1
+		for end < len(runes) {
+			cand := string(runes[start : end+1])
+			if r.measure(cand, size) > maxW {
+				break
+			}
+			if unicode.IsSpace(runes[end]) || strings.ContainsRune("，。、；：！？,.;:/- ", runes[end]) {
+				lastBreak = end + 1
+			}
+			end++
+		}
+		if end == start {
+			end = start + 1
+		}
+		if end < len(runes) {
+			// On the last allowed line, clip with ellipsis.
+			if len(lines) == maxLines-1 {
+				lines = append(lines, r.clipToWidth(string(runes[start:]), maxW, size))
+				return lines
+			}
+			// Prefer clean word/punctuation break for ASCII words.
+			if lastBreak > start && runes[end-1] < 128 && runes[end] < 128 {
+				end = lastBreak
+			}
+		}
+		lines = append(lines, strings.TrimSpace(string(runes[start:end])))
+		start = end
+	}
+	return lines
+}
+
+func (r *gifTextRenderer) drawWrapped(dst *image.RGBA, x, firstBaselineY, maxW, maxLines int, text string, col color.RGBA, size float64) {
+	lines := r.wrapLines(text, maxW, maxLines, size)
+	lineHeight := int(size * 1.48)
+	if lineHeight < 22 {
+		lineHeight = 22
+	}
+	// Vertically center 1-line and 2-line captions inside the focal card
+	startY := firstBaselineY
+	if len(lines) == 1 {
+		startY += lineHeight / 2
+	} else if len(lines) == 2 {
+		startY += lineHeight / 4
+	}
+	for i, line := range lines {
+		r.drawString(dst, x, startY+i*lineHeight, line, col, size)
 	}
 }
 

@@ -1711,15 +1711,33 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 		Agent agentDetail `json:"agent"`
 	}
 	trigger := r.URL.Query().Get("trigger")
+	wantOutcome := r.URL.Query().Get("outcome") == "1"
+	reqSession := strings.TrimSpace(r.URL.Query().Get("session"))
 	screen := trigger == "" && r.URL.Query().Get("screen") != "0" && !s.privateWorkbenchPane(id)
 	var cwd string
 	knownPublic := false
 	if s.herdr.Call(r.Context(), "agent.get", map[string]any{"target": id}, &info) == nil {
 		cwd = deref(info.Agent.Cwd)
-		if info.Agent.Session == nil {
-			if sess := strings.TrimSpace(r.URL.Query().Get("session")); sess != "" {
-				info.Agent.Session = &agentSession{Kind: "id", Value: sess}
+		actualSession := ""
+		if info.Agent.Session != nil {
+			actualSession = strings.TrimSpace(info.Agent.Session.Value)
+		}
+		if wantOutcome && reqSession != "" {
+			if actualSession != "" && actualSession != reqSession {
+				writeJSON(w, http.StatusConflict, map[string]any{
+					"error":   "session_mismatch",
+					"pane":    id,
+					"session": actualSession,
+				})
+				return
 			}
+			if info.Agent.Session == nil {
+				info.Agent.Session = &agentSession{Kind: "id", Value: reqSession}
+				actualSession = reqSession
+			}
+		} else if info.Agent.Session == nil && reqSession != "" {
+			info.Agent.Session = &agentSession{Kind: "id", Value: reqSession}
+			actualSession = reqSession
 		}
 		if tr := s.transcriptFor("last:"+id, id, info.Agent, map[string]*transcript{}); tr != nil {
 			loadErr := tr.load(r.Context(), nil, false)
@@ -1734,7 +1752,6 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 			}
 			text, noReply := "", false
 			toolErr := false
-			wantOutcome := r.URL.Query().Get("outcome") == "1"
 			if trigger != "" {
 				text, noReply = tr.replyStateForTrigger(trigger)
 			} else {
@@ -1752,14 +1769,25 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 				if toolErr {
 					out["last_turn_tool_error"] = true
 				}
+				if wantOutcome {
+					out["pane"] = id
+					if actualSession != "" {
+						out["session"] = actualSession
+					}
+				}
 				writeJSON(w, 200, out)
 				return
 			}
 			if wantOutcome && loadErr == nil {
-				writeJSON(w, 200, map[string]any{
+				out := map[string]any{
 					"has_transcript":       true,
 					"last_turn_tool_error": toolErr,
-				})
+					"pane":                 id,
+				}
+				if actualSession != "" {
+					out["session"] = actualSession
+				}
+				writeJSON(w, 200, out)
 				return
 			}
 			if noReply && loadErr == nil {

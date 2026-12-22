@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -27,18 +28,62 @@ func asideStreamArgs(router routerView, out string) []string {
 	case "agy":
 		return agyAsideArgs(router)
 	case "codex":
-		args := []string{"exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "-s", "read-only"}
-		for _, f := range asideCodexOff {
-			args = append(args, "-c", "features."+f+"=false")
-		}
-		args = append(args, "-c", `web_search="disabled"`, "-o", out)
-		return append(append(args, modelArgs(router.Kind, router.Model, router.Effort)...), "-")
+		return codexAppServerStreamArgs(router, nil)
 	}
 	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
 		"--no-session-persistence", "--setting-sources", "",
 		"--settings", `{"disableAllHooks":true}`, "--tools", "", "--strict-mcp-config",
 		"--mcp-config", `{"mcpServers":{}}`, "--disable-slash-commands"}
 	return append(args, modelArgs(router.Kind, router.Model, router.Effort)...)
+}
+
+// codexAppServerStreamArgs builds isolated `codex app-server --stdio` arguments
+// that expose real-time `item/agentMessage/delta` notifications instead of
+// `codex exec --json`'s message-buffered output.
+func codexAppServerStreamArgs(router routerView, keep []string) []string {
+	args := []string{"app-server", "--stdio"}
+	for _, f := range asideCodexOff {
+		args = append(args, "-c", "features."+f+"=false")
+	}
+	args = append(args, "-c", `web_search="disabled"`, "-c", "mcp_servers={}")
+	for i := 0; i < len(keep); i++ {
+		flag, val, inline := strings.Cut(keep[i], "=")
+		switch flag {
+		case "-c", "--config":
+			if !inline {
+				if i+1 >= len(keep) {
+					continue
+				}
+				i++
+				val = keep[i]
+			}
+			args = append(args, "-c", val)
+		case "-m", "--model":
+			if !inline {
+				if i+1 >= len(keep) {
+					continue
+				}
+				i++
+				val = keep[i]
+			}
+			if val != "" && router.Model == "" {
+				router.Model = val
+			}
+		default:
+			if strings.HasPrefix(flag, "-m") && !strings.HasPrefix(flag, "--") && len(flag) > 2 && !inline {
+				if router.Model == "" {
+					router.Model = flag[2:]
+				}
+			}
+		}
+	}
+	if router.Model != "" {
+		args = append(args, "-c", fmt.Sprintf("model=%q", router.Model))
+	}
+	if router.Effort != "" {
+		args = append(args, "-c", fmt.Sprintf("model_reasoning_effort=%q", router.Effort))
+	}
+	return args
 }
 
 // asideStreamOn streams a one-shot Router preview on machine ("" for local hub,
@@ -260,6 +305,8 @@ func (s *Server) runAsideStream(ctx context.Context, run asideRun, onDelta func(
 		file := filepath.Join(cmp.Or(os.Getenv("CODEX_HOME"), codexRoot(s.home)), "config.toml")
 		run.Model = codexConfigModel(file, readCodexConfig(file).value("", "profile"))
 		model = run.Model
+	} else if bin == "claude" {
+		maps.Copy(aliasEnv, claudeSettingsSafeEnv(s.home))
 	}
 	_, pinnedEffort := launchFlags(bin, keep)
 	_, variantEffort := agySplit(model)
@@ -290,13 +337,13 @@ func (s *Server) runAsideStream(ctx context.Context, run asideRun, onDelta func(
 		}
 	}()
 
+	if bin == "codex" {
+		return s.runCodexAppServerStream(ctx, path, dir, routerView{Kind: run.Kind, Model: model, Effort: run.Effort}, keep, aliasEnv, via, asidePreamble+run.Prompt, onDelta)
+	}
+
 	out := filepath.Join(dir, "reply.txt")
 	args := asideStreamArgs(routerView{Kind: run.Kind, Model: run.Model, Effort: run.Effort}, out)
-	if bin == "codex" {
-		args = append(append([]string{args[0]}, keep...), args[1:]...)
-	} else {
-		args = append(keep, args...)
-	}
+	args = append(keep, args...)
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -629,4 +676,353 @@ func parseAgyStreamLine(raw []byte) (delta, snapshot string, done bool, err erro
 		return "", frame.Result.Response, true, nil
 	}
 	return "", "", false, nil
+}
+
+// runCodexAppServerStream runs an isolated ephemeral turn over `codex app-server --stdio`
+// so `item/agentMessage/delta` notifications stream incrementally in real time.
+func (s *Server) runCodexAppServerStream(
+	ctx context.Context,
+	path, dir string,
+	router routerView,
+	keep []string,
+	aliasEnv map[string]string,
+	via, prompt string,
+	onDelta func(string) error,
+) (string, error) {
+	args := codexAppServerStreamArgs(router, keep)
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	cmd, err := s.asideCommand(runCtx, path, args, aliasEnv, via)
+	if err != nil {
+		return "", err
+	}
+	cmd.Dir = dir
+	cmd.SysProcAttr = extSysProcAttr()
+	cmd.SysProcAttr.Setpgid, cmd.SysProcAttr.Setsid = false, true
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = asideKillGrace
+	var stderr cappedBuf
+	cmd.Stderr = &stderr
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return "", err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", err
+	}
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+
+	cleanup := func() {
+		_ = stdin.Close()
+		cancel()
+	}
+
+	send := func(v any) error {
+		raw, merr := json.Marshal(v)
+		if merr != nil {
+			return merr
+		}
+		raw = append(raw, '\n')
+		_, werr := stdin.Write(raw)
+		return werr
+	}
+
+	reader := bufio.NewReaderSize(stdout, 16*1024)
+	readMsg := func() ([]byte, error) {
+		for {
+			line, rerr := reader.ReadBytes('\n')
+			trimmed := bytes.TrimSpace(line)
+			if len(trimmed) > 0 && trimmed[0] == '{' {
+				return trimmed, nil
+			}
+			if rerr != nil {
+				return nil, rerr
+			}
+		}
+	}
+
+	type rpcMsg struct {
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
+		Params json.RawMessage `json:"params"`
+		Result json.RawMessage `json:"result"`
+		Error  *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+
+	waitResp := func(wantID string) (json.RawMessage, error) {
+		for {
+			raw, rerr := readMsg()
+			if rerr != nil {
+				return nil, rerr
+			}
+			var m rpcMsg
+			if json.Unmarshal(raw, &m) != nil {
+				continue
+			}
+			if len(m.ID) > 0 && m.Method != "" {
+				// Decline any unexpected server request during handshake.
+				_ = send(map[string]any{"id": json.RawMessage(m.ID), "error": map[string]any{"code": -32601, "message": "tools disabled in preview"}})
+				continue
+			}
+			if strings.TrimSpace(string(m.ID)) == wantID && m.Method == "" {
+				if m.Error != nil {
+					return nil, fmt.Errorf("codex: %s (%d)", clip(oneLine(m.Error.Message), 240), m.Error.Code)
+				}
+				return m.Result, nil
+			}
+		}
+	}
+
+	if err := send(map[string]any{
+		"id":     1,
+		"method": "initialize",
+		"params": map[string]any{
+			"clientInfo":   map[string]any{"name": "duomu", "version": "1"},
+			"capabilities": map[string]any{"experimentalApi": true},
+		},
+	}); err != nil {
+		cleanup()
+		_ = cmd.Wait()
+		return "", err
+	}
+	if _, err := waitResp("1"); err != nil {
+		cleanup()
+		_ = cmd.Wait()
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return "", fmt.Errorf("%w: %s", err, clip(oneLine(msg), 240))
+		}
+		return "", err
+	}
+	if err := send(map[string]any{"method": "initialized", "params": map[string]any{}}); err != nil {
+		cleanup()
+		_ = cmd.Wait()
+		return "", err
+	}
+
+	threadParams := map[string]any{
+		"ephemeral":      true,
+		"cwd":            dir,
+		"approvalPolicy": "never",
+		"sandbox":        "read-only",
+	}
+	if router.Model != "" {
+		threadParams["model"] = router.Model
+	}
+	if err := send(map[string]any{"id": 2, "method": "thread/start", "params": threadParams}); err != nil {
+		cleanup()
+		_ = cmd.Wait()
+		return "", err
+	}
+	threadRaw, err := waitResp("2")
+	if err != nil {
+		cleanup()
+		_ = cmd.Wait()
+		return "", err
+	}
+	var threadRes struct {
+		Thread struct {
+			ID string `json:"id"`
+		} `json:"thread"`
+	}
+	if json.Unmarshal(threadRaw, &threadRes) != nil || threadRes.Thread.ID == "" {
+		cleanup()
+		_ = cmd.Wait()
+		return "", errors.New("codex app-server returned empty thread id")
+	}
+
+	turnParams := map[string]any{
+		"threadId": threadRes.Thread.ID,
+		"input":    []map[string]any{{"type": "text", "text": prompt}},
+	}
+	if router.Effort != "" {
+		turnParams["effort"] = router.Effort
+	}
+	if err := send(map[string]any{"id": 3, "method": "turn/start", "params": turnParams}); err != nil {
+		cleanup()
+		_ = cmd.Wait()
+		return "", err
+	}
+
+	var full strings.Builder
+	emit := func(delta string) error {
+		if delta == "" {
+			return nil
+		}
+		full.WriteString(delta)
+		if onDelta != nil {
+			return onDelta(delta)
+		}
+		return nil
+	}
+	emitSnapshot := func(snapshot string) error {
+		if snapshot == "" {
+			return nil
+		}
+		cur := full.String()
+		if cur == "" {
+			return emit(snapshot)
+		}
+		if strings.HasPrefix(snapshot, cur) {
+			return emit(snapshot[len(cur):])
+		}
+		return nil
+	}
+
+	var completed bool
+	var parseErr error
+	var writeErr error
+
+	for {
+		raw, rerr := readMsg()
+		if rerr != nil {
+			if !errors.Is(rerr, io.EOF) && parseErr == nil {
+				parseErr = rerr
+			}
+			break
+		}
+		var m rpcMsg
+		if json.Unmarshal(raw, &m) != nil {
+			continue
+		}
+		if len(m.ID) > 0 && m.Method != "" {
+			_ = send(map[string]any{"id": json.RawMessage(m.ID), "error": map[string]any{"code": -32601, "message": "tools disabled in preview"}})
+			continue
+		}
+		if strings.TrimSpace(string(m.ID)) == "3" && m.Method == "" {
+			if m.Error != nil {
+				parseErr = fmt.Errorf("codex: %s (%d)", clip(oneLine(m.Error.Message), 240), m.Error.Code)
+				break
+			}
+			continue
+		}
+		switch m.Method {
+		case "item/agentMessage/delta":
+			var p struct {
+				Delta string `json:"delta"`
+			}
+			if json.Unmarshal(m.Params, &p) == nil && p.Delta != "" {
+				writeErr = emit(p.Delta)
+			}
+		case "item/completed":
+			var p struct {
+				Item *struct {
+					Type    string `json:"type"`
+					Text    string `json:"text"`
+					Content []struct {
+						Text string `json:"text"`
+					} `json:"content"`
+				} `json:"item"`
+			}
+			if json.Unmarshal(m.Params, &p) == nil && p.Item != nil && (p.Item.Type == "agentMessage" || p.Item.Type == "agent_message" || p.Item.Type == "message") {
+				txt := p.Item.Text
+				if txt == "" {
+					var b strings.Builder
+					for _, c := range p.Item.Content {
+						b.WriteString(c.Text)
+					}
+					txt = b.String()
+				}
+				if txt != "" {
+					writeErr = emitSnapshot(txt)
+				}
+			}
+		case "error":
+			var p struct {
+				WillRetry bool   `json:"willRetry"`
+				Message   string `json:"message"`
+				Error     *struct {
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if json.Unmarshal(m.Params, &p) == nil && !p.WillRetry {
+				msg := p.Message
+				if p.Error != nil && strings.TrimSpace(p.Error.Message) != "" {
+					msg = p.Error.Message
+				}
+				parseErr = fmt.Errorf("codex: %s", clip(oneLine(cmp.Or(msg, "error")), 240))
+			}
+		case "turn/completed":
+			var p struct {
+				Turn *struct {
+					Status string `json:"status"`
+					Error  *struct {
+						Message string `json:"message"`
+					} `json:"error"`
+					Items []struct {
+						Type    string `json:"type"`
+						Text    string `json:"text"`
+						Content []struct {
+							Text string `json:"text"`
+						} `json:"content"`
+					} `json:"items"`
+				} `json:"turn"`
+			}
+			if json.Unmarshal(m.Params, &p) == nil && p.Turn != nil {
+				if p.Turn.Error != nil && strings.TrimSpace(p.Turn.Error.Message) != "" {
+					parseErr = fmt.Errorf("codex: %s", clip(oneLine(p.Turn.Error.Message), 240))
+					break
+				}
+				if p.Turn.Status != "" && p.Turn.Status != "completed" {
+					parseErr = fmt.Errorf("codex: turn %s", clip(oneLine(p.Turn.Status), 120))
+					break
+				}
+				if full.Len() == 0 {
+					for _, it := range p.Turn.Items {
+						if it.Type == "agentMessage" || it.Type == "agent_message" || it.Type == "message" {
+							txt := it.Text
+							if txt == "" {
+								var b strings.Builder
+								for _, c := range it.Content {
+									b.WriteString(c.Text)
+								}
+								txt = b.String()
+							}
+							if txt != "" {
+								writeErr = emitSnapshot(txt)
+							}
+						}
+					}
+				}
+				completed = true
+			} else {
+				completed = true
+			}
+		}
+		if writeErr != nil || parseErr != nil || completed {
+			break
+		}
+	}
+
+	cleanup()
+	waitErr := cmd.Wait()
+	if writeErr != nil {
+		return full.String(), writeErr
+	}
+	if ctx.Err() != nil {
+		return full.String(), ctx.Err()
+	}
+	if parseErr != nil {
+		return full.String(), parseErr
+	}
+	if !completed {
+		if waitErr != nil {
+			if msg := strings.TrimSpace(stderr.String()); msg != "" {
+				return full.String(), fmt.Errorf("%w: %s", waitErr, clip(oneLine(msg), 240))
+			}
+			return full.String(), waitErr
+		}
+		return full.String(), errors.New("codex 流式输出未收到结束信号")
+	}
+	if strings.TrimSpace(full.String()) == "" {
+		return "", errors.New("codex gave no result")
+	}
+	return strings.TrimSpace(full.String()), nil
 }

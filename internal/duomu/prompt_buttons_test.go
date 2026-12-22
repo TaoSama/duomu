@@ -6,12 +6,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image/gif"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -777,11 +779,41 @@ func TestPromptButtonsRouterStreamIncrementalLocalAndNode(t *testing.T) {
 		s, _ := newHandoverTestEnv(t)
 		s.ext = newExtHost(s, s.sup, s.home)
 		release := filepath.Join(t.TempDir(), "release-codex")
-		installFakeStreamingCLI(t, "codex", release,
-			`{"type":"agent_message_delta","delta":"Codex首段"}`,
-			`{"type":"agent_message_delta","delta":"Codex末段"}`,
-			`{"type":"turn.completed"}`,
-		)
+		dir := t.TempDir()
+		script := filepath.Join(dir, "fake-codex-app-server.sh")
+		body := fmt.Sprintf(`#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%%s\n' '{"id":1,"result":{"userAgent":"fake-codex"}}'
+      ;;
+    *'"method":"thread/start"'*)
+      printf '%%s\n' '{"id":2,"result":{"thread":{"id":"thr-fake-1"}}}'
+      ;;
+    *'"method":"turn/start"'*)
+      printf '%%s\n' '{"id":3,"result":{"turn":{"id":"turn-fake-1","status":"inProgress"}}}'
+      printf '%%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"thr-fake-1","turnId":"turn-fake-1","itemId":"m1","delta":"Codex首段"}}'
+      while [ ! -f %q ]; do sleep 0.02; done
+      printf '%%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"thr-fake-1","turnId":"turn-fake-1","itemId":"m1","delta":"Codex末段"}}'
+      printf '%%s\n' '{"method":"turn/completed","params":{"threadId":"thr-fake-1","turn":{"id":"turn-fake-1","status":"completed"}}}'
+      exit 0
+      ;;
+  esac
+done
+`, release)
+		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		prev, had := binCache.Load("codex")
+		binCache.Store("codex", script)
+		t.Cleanup(func() {
+			if had {
+				binCache.Store("codex", prev)
+			} else {
+				binCache.Delete("codex")
+			}
+		})
+
 		s.sup.mu.Lock()
 		s.sup.st.Settings.RouterKind = "codex"
 		s.sup.st.Settings.RouterMachine = ""
@@ -809,7 +841,16 @@ func TestPromptButtonsRouterStreamIncrementalLocalAndNode(t *testing.T) {
 		select {
 		case <-firstArrived:
 		case <-time.After(5 * time.Second):
-			t.Fatal("codex chunk 1 did not stream before release")
+			rec.mu.Lock()
+			got := rec.buf.String()
+			rec.mu.Unlock()
+			t.Fatalf("codex chunk 1 did not stream before release; got: %s", got)
+		}
+		rec.mu.Lock()
+		beforeRelease := rec.buf.String()
+		rec.mu.Unlock()
+		if strings.Contains(beforeRelease, "Codex末段") || strings.Contains(beforeRelease, "event: done") {
+			t.Fatalf("codex chunk 2/done arrived prematurely: %s", beforeRelease)
 		}
 		if err := os.WriteFile(release, []byte("go"), 0o600); err != nil {
 			t.Fatal(err)
@@ -820,6 +861,140 @@ func TestPromptButtonsRouterStreamIncrementalLocalAndNode(t *testing.T) {
 		rec.mu.Unlock()
 		if !strings.Contains(finalSSE, "Codex末段") || !strings.Contains(finalSSE, "event: done") {
 			t.Fatalf("codex final SSE missing completion: %s", finalSSE)
+		}
+	})
+
+	t.Run("real_codex_node_stream", func(t *testing.T) {
+		realCodex, err := exec.LookPath("codex")
+		if err != nil {
+			t.Skip("codex binary not installed in PATH")
+		}
+		releaseChunk2 := make(chan struct{})
+		var modeMu sync.Mutex
+		upstreamMode := "stream"
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.ReadAll(r.Body)
+			w.Header().Set("Content-Type", "text/event-stream")
+			fl, _ := w.(http.Flusher)
+			sendEv := func(name string, payload any) {
+				b, _ := json.Marshal(payload)
+				_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, b)
+				if fl != nil {
+					fl.Flush()
+				}
+			}
+			modeMu.Lock()
+			mode := upstreamMode
+			modeMu.Unlock()
+
+			sendEv("response.created", map[string]any{"type": "response.created", "response": map[string]any{"id": "resp_1", "status": "in_progress"}})
+			sendEv("response.output_item.added", map[string]any{"type": "response.output_item.added", "output_index": 0, "item": map[string]any{"id": "msg_1", "type": "message", "role": "assistant", "status": "in_progress", "content": []any{}}})
+			sendEv("response.content_part.added", map[string]any{"type": "response.content_part.added", "item_id": "msg_1", "output_index": 0, "content_index": 0, "part": map[string]any{"type": "output_text", "text": ""}})
+			sendEv("response.output_text.delta", map[string]any{"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "真实Codex节点首段"})
+			if mode == "incomplete" {
+				sendEv("response.incomplete", map[string]any{"type": "response.incomplete", "response": map[string]any{"id": "resp_1", "status": "incomplete", "incomplete_details": map[string]any{"reason": "max_output_tokens"}}})
+				return
+			}
+			select {
+			case <-releaseChunk2:
+			case <-r.Context().Done():
+				return
+			}
+			sendEv("response.output_text.delta", map[string]any{"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "真实Codex节点尾段"})
+			sendEv("response.output_text.done", map[string]any{"type": "response.output_text.done", "item_id": "msg_1", "output_index": 0, "content_index": 0, "text": "真实Codex节点首段真实Codex节点尾段"})
+			sendEv("response.output_item.done", map[string]any{"type": "response.output_item.done", "output_index": 0, "item": map[string]any{"id": "msg_1", "type": "message", "role": "assistant", "status": "completed", "content": []map[string]any{{"type": "output_text", "text": "真实Codex节点首段真实Codex节点尾段"}}}})
+			sendEv("response.completed", map[string]any{"type": "response.completed", "response": map[string]any{"id": "resp_1", "status": "completed", "output": []map[string]any{{"id": "msg_1", "type": "message", "role": "assistant", "status": "completed", "content": []map[string]any{{"type": "output_text", "text": "真实Codex节点首段真实Codex节点尾段"}}}}}})
+		}))
+		defer upstream.Close()
+
+		codexHome := t.TempDir()
+		if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(`{"OPENAI_API_KEY":"sk-test"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg := fmt.Sprintf("model = \"gpt-5.4\"\nmodel_provider = \"mock\"\n\n[model_providers.mock]\nname = \"mock\"\nbase_url = %q\nwire_api = \"responses\"\nenv_key = \"OPENAI_API_KEY\"\n", upstream.URL+"/v1")
+		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(cfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CODEX_HOME", codexHome)
+		t.Setenv("OPENAI_API_KEY", "sk-test")
+
+		nodeSrv, _ := newHandoverTestEnv(t)
+		hub, machine := remoteNode(t, newFakeHerdr(t), nodeSrv.NodeRoutes(), true)
+		s, _ := newHandoverTestEnv(t)
+		s.herdr = hub
+		s.ext = newExtHost(s, s.sup, s.home)
+
+		prev, had := binCache.Load("codex")
+		binCache.Store("codex", realCodex)
+		t.Cleanup(func() {
+			if had {
+				binCache.Store("codex", prev)
+			} else {
+				binCache.Delete("codex")
+			}
+		})
+
+		s.sup.mu.Lock()
+		s.sup.st.Settings.RouterKind = "codex"
+		s.sup.st.Settings.RouterModel = "gpt-5.4"
+		s.sup.st.Settings.RouterMachine = machine.ID
+		s.sup.mu.Unlock()
+
+		firstArrived := make(chan struct{}, 1)
+		rec := &blockingStreamRecorder{
+			onWrite: func(chunk string) error {
+				if strings.Contains(chunk, "真实Codex节点首段") {
+					select {
+					case firstArrived <- struct{}{}:
+					default:
+					}
+				}
+				return nil
+			},
+		}
+		doneCh := make(chan struct{})
+		go func() {
+			defer close(doneCh)
+			req := httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"润色","stream":true}`))
+			s.superPromptPreview(rec, req)
+		}()
+
+		select {
+		case <-firstArrived:
+		case <-time.After(15 * time.Second):
+			close(releaseChunk2)
+			<-doneCh
+			rec.mu.Lock()
+			got := rec.buf.String()
+			rec.mu.Unlock()
+			t.Fatalf("real Codex NodeRoutes chunk 1 did not stream before release; got: %s", got)
+		}
+		rec.mu.Lock()
+		beforeRelease := rec.buf.String()
+		rec.mu.Unlock()
+		if strings.Contains(beforeRelease, "真实Codex节点尾段") || strings.Contains(beforeRelease, "event: done") {
+			close(releaseChunk2)
+			<-doneCh
+			t.Fatalf("real Codex NodeRoutes chunk 2/done arrived prematurely: %s", beforeRelease)
+		}
+		close(releaseChunk2)
+		<-doneCh
+		rec.mu.Lock()
+		finalSSE := rec.buf.String()
+		rec.mu.Unlock()
+		if !strings.Contains(finalSSE, "真实Codex节点尾段") || !strings.Contains(finalSSE, "event: done") {
+			t.Fatalf("real Codex NodeRoutes final SSE missing completion: %s", finalSSE)
+		}
+
+		// Also verify real Codex incomplete response emits event: error and ZERO event: done.
+		modeMu.Lock()
+		upstreamMode = "incomplete"
+		modeMu.Unlock()
+		recInc := httptest.NewRecorder()
+		s.superPromptPreview(recInc, httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"润色","stream":true}`)))
+		incSSE := recInc.Body.String()
+		if strings.Contains(incSSE, "event: done") || !strings.Contains(incSSE, "event: error") {
+			t.Fatalf("real Codex incomplete stream must emit event: error and never event: done; got: %s", incSSE)
 		}
 	})
 
@@ -898,13 +1073,31 @@ func TestPromptButtonsStreamTruncationAndUpstreamErrors(t *testing.T) {
 		{
 			name:     "openai_chat_done",
 			proto:    smallModelProtoOpenAIChat,
-			body:     "data: {\"choices\":[{\"delta\":{\"content\":\"完整文本\"}}]}\n\ndata: [DONE]\n\n",
+			body:     "data: {\"choices\":[{\"delta\":{\"content\":\"完整文本\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
 			wantDone: true,
+		},
+		{
+			name:     "openai_chat_finish_reason_length",
+			proto:    smallModelProtoOpenAIChat,
+			body:     "data: {\"choices\":[{\"delta\":{\"content\":\"半截长度截断\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n",
+			wantDone: false,
+		},
+		{
+			name:     "openai_chat_finish_reason_content_filter",
+			proto:    smallModelProtoOpenAIChat,
+			body:     "data: {\"choices\":[{\"delta\":{\"content\":\"半截过滤截断\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"content_filter\"}]}\n\ndata: [DONE]\n\n",
+			wantDone: false,
 		},
 		{
 			name:     "openai_responses_truncated_eof",
 			proto:    smallModelProtoOpenAIResponses,
 			body:     "data: {\"type\":\"response.output_text.delta\",\"delta\":\"半截\"}\n\n",
+			wantDone: false,
+		},
+		{
+			name:     "openai_responses_incomplete_max_tokens",
+			proto:    smallModelProtoOpenAIResponses,
+			body:     "data: {\"type\":\"response.output_text.delta\",\"delta\":\"半截长度\"}\n\ndata: {\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n",
 			wantDone: false,
 		},
 		{
@@ -916,7 +1109,7 @@ func TestPromptButtonsStreamTruncationAndUpstreamErrors(t *testing.T) {
 		{
 			name:     "openai_responses_completed",
 			proto:    smallModelProtoOpenAIResponses,
-			body:     "data: {\"type\":\"response.output_text.delta\",\"delta\":\"完整\"}\n\ndata: {\"type\":\"response.completed\"}\n\n",
+			body:     "data: {\"type\":\"response.output_text.delta\",\"delta\":\"完整\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n",
 			wantDone: true,
 		},
 		{
@@ -926,15 +1119,27 @@ func TestPromptButtonsStreamTruncationAndUpstreamErrors(t *testing.T) {
 			wantDone: false,
 		},
 		{
+			name:     "anthropic_stop_reason_max_tokens",
+			proto:    smallModelProtoAnthropicMessages,
+			body:     "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"半截上限\"}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n",
+			wantDone: false,
+		},
+		{
+			name:     "anthropic_stop_reason_refusal",
+			proto:    smallModelProtoAnthropicMessages,
+			body:     "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"半截拒绝\"}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n",
+			wantDone: false,
+		},
+		{
 			name:     "anthropic_error_event",
 			proto:    smallModelProtoAnthropicMessages,
 			body:     "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"半截\"}}\n\ndata: {\"type\":\"error\",\"error\":{\"message\":\"overloaded\"}}\n\n",
 			wantDone: false,
 		},
 		{
-			name:     "anthropic_message_stop",
+			name:     "anthropic_message_stop_end_turn",
 			proto:    smallModelProtoAnthropicMessages,
-			body:     "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"完整\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n",
+			body:     "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"完整\"}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n",
 			wantDone: true,
 		},
 	}
@@ -1140,6 +1345,8 @@ func TestWorkerOutcomeInspectorStandardConfigDirRemoteNodeAndTurnRace(t *testing
 			writeJSON(w, http.StatusOK, map[string]any{
 				"has_transcript":       true,
 				"last_turn_tool_error": true,
+				"pane":                 r.PathValue("id"),
+				"session":              r.URL.Query().Get("session"),
 			})
 		})
 		hub, machine := remoteNode(t, newFakeHerdr(t), mux, true)
@@ -1185,6 +1392,249 @@ func TestWorkerOutcomeInspectorStandardConfigDirRemoteNodeAndTurnRace(t *testing
 		s.sup.mu.Unlock()
 		if gotB != "" {
 			t.Fatalf("stale turn error leaked onto newer turn: LastTurnOutcome = %q", gotB)
+		}
+	})
+
+	t.Run("real_node_routes_session_mismatch_rejected", func(t *testing.T) {
+		nodeSrv, nodeHerdr := newHandoverTestEnv(t)
+		projDir := t.TempDir()
+		logDir := filepath.Join(claudeRoot(nodeSrv.home), "projects", "encoded-mismatch")
+		if err := os.MkdirAll(logDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// Session A succeeded cleanly; Session B failed a tool call.
+		okLog := strings.Join([]string{
+			`{"type":"user","message":{"content":"task A"}}`,
+			`{"type":"assistant","message":{"content":[{"type":"text","text":"session A done"}]}}`,
+		}, "\n") + "\n"
+		failLog := strings.Join([]string{
+			`{"type":"user","message":{"content":"task B"}}`,
+			`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tb1","name":"Bash","input":{"command":"false"}}]}}`,
+			`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tb1","content":"exit 1","is_error":true}]}}`,
+			`{"type":"assistant","message":{"content":[{"type":"text","text":"session B failed"}]}}`,
+		}, "\n") + "\n"
+		if err := os.WriteFile(filepath.Join(logDir, "sess-A.jsonl"), []byte(okLog), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(logDir, "sess-B.jsonl"), []byte(failLog), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		nodeHerdr.mu.Lock()
+		nodeHerdr.panes["p1"] = &fakePane{ws: "w1", name: "w-pane", kind: "claude", cwd: projDir, session: "sess-B"}
+		nodeHerdr.mu.Unlock()
+
+		hub, machine := remoteNode(t, newFakeHerdr(t), nodeSrv.NodeRoutes(), true)
+		s, _ := newHandoverTestEnv(t)
+		s.herdr = hub
+
+		// Direct node /last?outcome=1&session=sess-A must reject with 409 session_mismatch.
+		client, err := hub.Client(machine.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Get("http://node/api/panes/p1/last?screen=0&outcome=1&session=sess-A")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusConflict {
+			t.Fatalf("GET /api/panes/p1/last?outcome=1&session=sess-A status = %d, want 409", resp.StatusCode)
+		}
+
+		// Hub worker recording sess-A must NOT inherit sess-B's failure.
+		w := &Worker{
+			Name: "w-sess-a", Kind: "claude", PaneID: join("p1", machine.ID),
+			Session: "sess-A", Status: "done", CompletionSeq: 2, CreatedAt: time.Now(),
+		}
+		s.sup.mu.Lock()
+		s.sup.st.Workers[w.Name] = w
+		s.sup.mu.Unlock()
+		s.sup.inspectWorkerTurnOutcome(t.Context(), w)
+		s.sup.mu.Lock()
+		got := w.LastTurnOutcome
+		s.sup.mu.Unlock()
+		if got != "" {
+			t.Fatalf("cross-session failure leaked from sess-B into sess-A: LastTurnOutcome = %q", got)
+		}
+
+		// Local mismatch guard: pane switched to sess-B (failed), worker still on sess-A -> must NOT mark error!
+		localW := &Worker{
+			Name: "w-local-a", Kind: "claude", PaneID: "p1", Cwd: projDir,
+			Session: "sess-A", Status: "done", CompletionSeq: 2, CreatedAt: time.Now(),
+		}
+		nodeSrv.sup.mu.Lock()
+		nodeSrv.sup.st.Workers[localW.Name] = localW
+		nodeSrv.sup.mu.Unlock()
+		nodeSrv.sup.inspectWorkerTurnOutcome(t.Context(), localW)
+		nodeSrv.sup.mu.Lock()
+		gotLocal := localW.LastTurnOutcome
+		nodeSrv.sup.mu.Unlock()
+		if gotLocal != "" {
+			t.Fatalf("local cross-session failure leaked from sess-B into sess-A: LastTurnOutcome = %q", gotLocal)
+		}
+	})
+}
+
+// R3 P1-5: Chinese 4-scene GIFs render actual Chinese titles and scene captions
+// so distinct Chinese storyboards produce distinct frame pixels (both OpenType
+// system CJK font and embedded OFL CJK14 fallback).
+func TestPromptButtonsGifChineseContentDistinctPixels(t *testing.T) {
+	compareFrames := func(t *testing.T, label string, gifA, gifB []byte) {
+		t.Helper()
+		decA, err := gif.DecodeAll(bytes.NewReader(gifA))
+		if err != nil || len(decA.Image) != 4 {
+			t.Fatalf("%s decode A failed: err=%v frames=%d", label, err, len(decA.Image))
+		}
+		decB, err := gif.DecodeAll(bytes.NewReader(gifB))
+		if err != nil || len(decB.Image) != 4 {
+			t.Fatalf("%s decode B failed: err=%v frames=%d", label, err, len(decB.Image))
+		}
+		if bytes.Equal(gifA, gifB) {
+			t.Fatalf("%s: two distinct Chinese storyboards produced byte-identical GIFs (%d bytes)", label, len(gifA))
+		}
+		for f := 0; f < 4; f++ {
+			imgA, imgB := decA.Image[f], decB.Image[f]
+			diff := 0
+			b := imgA.Bounds()
+			for y := b.Min.Y; y < b.Max.Y; y++ {
+				for x := b.Min.X; x < b.Max.X; x++ {
+					r1, g1, b1, a1 := imgA.At(x, y).RGBA()
+					r2, g2, b2, a2 := imgB.At(x, y).RGBA()
+					if r1 != r2 || g1 != g2 || b1 != b2 || a1 != a2 {
+						diff++
+					}
+				}
+			}
+			if diff < 100 {
+				t.Fatalf("%s frame %d has only %d differing pixels between distinct Chinese inputs", label, f, diff)
+			}
+		}
+	}
+
+	scenesA := parsePromptGifScenes("团队发布流程", "整理订单、同步审批、上线接入、培训同事")
+	scenesB := parsePromptGifScenes("晚餐烹饪步骤", "出门买菜、准备调味、小火慢煮、晚餐开饭")
+	if scenesA[0] != "整理订单" || scenesA[3] != "培训同事" || scenesB[0] != "出门买菜" || scenesB[3] != "晚餐开饭" {
+		t.Fatalf("unexpected parsed Chinese scenes: A=%v B=%v", scenesA, scenesB)
+	}
+
+	t.Run("system_opentype_cjk", func(t *testing.T) {
+		gifA, err := buildFourSceneIntroGIF("团队发布流程", scenesA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gifB, err := buildFourSceneIntroGIF("晚餐烹饪步骤", scenesB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		compareFrames(t, "system", gifA, gifB)
+	})
+
+	t.Run("embedded_cjk14_fallback", func(t *testing.T) {
+		t.Setenv("DUOMU_GIF_FONT", "embedded")
+		gifA, err := buildFourSceneIntroGIF("团队发布流程", scenesA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gifB, err := buildFourSceneIntroGIF("晚餐烹饪步骤", scenesB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		compareFrames(t, "embedded", gifA, gifB)
+	})
+}
+
+// User #t75265: Verify Codex custom provider carry, Claude safe env carry,
+// default auto-small-model fast path, and low-effort Router preview.
+func TestPromptButtonsUserFeedbackT75265FastDefaultAndProviderCarry(t *testing.T) {
+	t.Run("codex_custom_provider_carried_in_sync_aside", func(t *testing.T) {
+		cfgPath := filepath.Join(t.TempDir(), "config.toml")
+		tomlCfg := `model = "gpt-5.4"
+model_provider = "openai_http"
+model_catalog_json = "/tmp/catalog.json"
+
+[model_providers.openai_http]
+name = "openai_http"
+base_url = "http://127.0.0.1:9999/v1"
+wire_api = "responses"
+`
+		if err := os.WriteFile(cfgPath, []byte(tomlCfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Join(codexConfigProviderArgs(cfgPath), " ")
+		for _, want := range []string{
+			`model_provider="openai_http"`,
+			`model_catalog_json="/tmp/catalog.json"`,
+			`model_providers.openai_http.base_url="http://127.0.0.1:9999/v1"`,
+			`model_providers.openai_http.wire_api="responses"`,
+		} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("codexConfigProviderArgs missing %q in %q", want, got)
+			}
+		}
+	})
+
+	t.Run("claude_safe_env_carried_without_hooks_or_unrelated_vars", func(t *testing.T) {
+		home := t.TempDir()
+		cdir := claudeRoot(home)
+		if err := os.MkdirAll(cdir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		settings := `{"env":{"ANTHROPIC_BASE_URL":"https://relay.example","ANTHROPIC_MODEL":"sonnet-fast","UNRELATED_SECRET":"nope"},"hooks":{"PreToolUse":[{"cmd":"echo bad"}]}}`
+		if err := os.WriteFile(filepath.Join(cdir, "settings.json"), []byte(settings), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("ANTHROPIC_BASE_URL", "")
+		os.Unsetenv("ANTHROPIC_BASE_URL")
+		os.Unsetenv("ANTHROPIC_MODEL")
+		got := claudeSettingsSafeEnv(home)
+		if got["ANTHROPIC_BASE_URL"] != "https://relay.example" || got["ANTHROPIC_MODEL"] != "sonnet-fast" {
+			t.Fatalf("expected safe ANTHROPIC_* env, got %+v", got)
+		}
+		if _, leaked := got["UNRELATED_SECRET"]; leaked {
+			t.Fatalf("unrelated env leaked: %+v", got)
+		}
+	})
+
+	t.Run("default_engine_auto_prefers_ready_small_model", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"小模型自动加速首段\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+		}))
+		defer srv.Close()
+
+		s, _ := newHandoverTestEnv(t)
+		s.ext = newExtHost(s, s.sup, s.home)
+		if _, err := s.ext.configure(featureSmallModel, func(st *ExtSetting) { st.Enabled = true }); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.ext.smallModel.upsertProvider(SmallModelUpsert{
+			Name: "fast", Protocol: smallModelProtoOpenAIChat, BaseURL: srv.URL, Models: []string{"mini-fast"}, DefaultModel: "mini-fast", APIKey: "sk-test",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Leave preview_engine at default "" -> must auto-use small-model!
+		rec := httptest.NewRecorder()
+		s.superPromptPreview(rec, httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"大白话","stream":true}`)))
+		out := rec.Body.String()
+		if !strings.Contains(out, `"engine":"small-model"`) || !strings.Contains(out, "小模型自动加速首段") || !strings.Contains(out, "event: done") {
+			t.Fatalf("default engine did not auto-prefer ready small-model: %s", out)
+		}
+	})
+
+	t.Run("router_preview_caps_effort_to_low_and_formats_timeout", func(t *testing.T) {
+		if got := fastPreviewEffort(routerView{Kind: "codex", Effort: "xhigh"}); got != "low" {
+			t.Fatalf("codex xhigh -> %q, want low", got)
+		}
+		if got := fastPreviewEffort(routerView{Kind: "claude", Effort: "high"}); got != "low" {
+			t.Fatalf("claude high -> %q, want low", got)
+		}
+		if got := fastPreviewEffort(routerView{Kind: "claude", Effort: ""}); got != "low" {
+			t.Fatalf("claude empty -> %q, want low", got)
+		}
+		msg := previewRouterErrorMessage(context.DeadlineExceeded, false)
+		if !strings.Contains(msg, "超时") {
+			t.Fatalf("expected timeout hint, got %q", msg)
 		}
 	})
 }

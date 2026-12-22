@@ -271,17 +271,25 @@ test("R1: closing or replacing a topic clears its shortcuts from the reply compo
     assert.equal(await dock.count(), 0);
   }));
 
-test("R1: plan and review drafts omit the source message and its protocol marker", { skip: !playwright }, () =>
+test("R1: plan and review drafts attach native quote without leaking protocol marker into textarea", { skip: !playwright }, () =>
   withPage({}, async (page) => {
     const marker = "<!-- duomu:plan.ready -->";
     const plan = await addAssistantEntry(page, "测试方案正文。\n\n" + marker);
     await plan.hover();
     for (const [label, id] of [["按此开工", "start"], ["挑刺复核", "review"]]) {
       await page.fill("#super-input", "已有草稿");
+      await plan.hover();
       await plan.getByRole("button", { name: label }).click();
       const expected = await page.evaluate((id) => window.duomuPromptButtons.instruction(id, "super"), id);
       assert.equal(await page.inputValue("#super-input"), "已有草稿\n\n" + expected);
+      // Native composer reply quote banner (#re-draft) cites the clicked message cleanly without protocol marker!
+      await page.locator("#re-draft:not([hidden])").waitFor();
+      const quoted = await page.locator("#re-draft").innerText();
+      assert.ok(quoted.includes("测试方案正文。"), `expected #re-draft to quote clicked message, got: ${quoted}`);
+      assert.equal(quoted.includes(marker), false, `protocol marker leaked into #re-draft: ${quoted}`);
+      await page.locator("#re-draft button").click();
     }
+    await plan.hover();
     await plan.getByRole("button", { name: "对比方案" }).click();
     await page.locator("dialog.prompt-result-sheet .rich-table").waitFor();
     const source = await page.evaluate(() => window.promptTestRequests.find((r) => r.path === "/api/prompt-preview").body.quote);
@@ -608,7 +616,8 @@ test("R1 fixes: streaming SSE preview, Finder fallback, right-click pause+undo, 
     await dlg.locator(".sheet-body", { hasText: "第二段完成" }).waitFor();
     await dlg.getByRole("button", { name: "关闭" }).click();
 
-    // P1-3: Finder preview without selection falls back to latest assistant message instead of closing silently.
+    // P1-3: Finder preview without selection falls back to latest untagged main-chat assistant message.
+    await addAssistantEntry(page, "主会话用于 Finder 回退的最新回复");
     await page.keyboard.press("Control+.");
     const finder = page.locator("dialog.prompt-finder-sheet");
     await finder.waitFor();
@@ -839,7 +848,7 @@ test("R2 P1-3: composer buttons support direct drag re-docking, invalid drop no-
     await topBtn.waitFor();
   }));
 
-test("R2 P1-4: Pro Feishu brief and 4-scene GIF previews require recipient confirmation and attach real GIF", { skip: !playwright }, () =>
+test("R2 P1-4 + R3 P1-3/P1-4: Pro Feishu brief/GIF enforce zero pre-selection, media filtering, identity confirm, and uncertain status", { skip: !playwright }, () =>
   withPage({ width: 1440, height: 900, hash: "#/collie" }, async (page) => {
     await page.evaluate(async () => {
       await fetch("/api/prompt-buttons", { method: "POST", body: JSON.stringify({ action: "add_starter", starter_id: "pro-team-brief", enabled: true }) });
@@ -854,33 +863,116 @@ test("R2 P1-4: Pro Feishu brief and 4-scene GIF previews require recipient confi
     const dlg = page.locator("dialog.prompt-result-sheet");
     await dlg.locator(".pb-lark-panel [data-pb-lark-target]").waitFor({ state: "attached" });
     assert.equal(await dlg.locator('[data-preview-action="send"]').count(), 0);
-    await dlg.locator('[data-preview-action="lark-confirm"]').waitFor();
-    // Cancel confirmation -> ZERO /api/inbox/reply requests!
+
+    // R3 P1-3: zero pre-selection + send disabled until user explicitly selects a recipient + 12px field label.
+    const initState = await page.evaluate(() => {
+      const sel = document.querySelector("dialog.prompt-result-sheet [data-pb-lark-target]");
+      const btn = document.querySelector('dialog.prompt-result-sheet [data-preview-action="lark-confirm"]');
+      const lab = document.querySelector("dialog.prompt-result-sheet .pb-lark-lab");
+      return {
+        value: sel?.value,
+        disabled: btn?.disabled,
+        options: [...(sel?.options || [])].map((o) => ({ value: o.value, text: o.textContent.trim() })),
+        labFontSize: lab ? parseFloat(getComputedStyle(lab).fontSize) : 0,
+      };
+    });
+    assert.equal(initState.value, "", `expected empty initial recipient, got ${JSON.stringify(initState)}`);
+    assert.equal(initState.disabled, true, "send button must be disabled before selecting recipient");
+    assert.ok(initState.labFontSize >= 11.5 && initState.labFontSize <= 12.5, `expected .pb-lark-lab 12-12.5px, got ${initState.labFontSize}`);
+    assert.ok(initState.options.length >= 3, `expected placeholder + >=2 Feishu options, got ${JSON.stringify(initState.options)}`);
+
+    // Explicitly pick the 2nd real recipient via the custom .pick dropdown.
+    const secondOpt = initState.options[2];
+    await dlg.locator(".pb-lark-row .pick").click();
+    await page.locator('.pick-pop [role="option"]', { hasText: secondOpt.text }).click();
+    assert.equal(await dlg.locator('[data-preview-action="lark-confirm"]').isDisabled(), false);
+
+    // Cancel confirmation -> verify confirmation shows recipient + sender identity, ZERO /api/inbox/reply requests!
     await dlg.locator('[data-preview-action="lark-confirm"]').click();
+    const askDlg = page.locator("dialog[open]:has(#ask-ok)");
+    await askDlg.waitFor();
+    const askText = await askDlg.innerText();
+    assert.ok(askText.includes(secondOpt.text.split(" (")[0]), `confirm missing recipient: ${askText}`);
+    assert.match(askText, /机器人身份|你本人身份/, `confirm missing sender identity: ${askText}`);
     await page.locator("[data-ask-cancel]").click();
     const repliesAfterCancel = await page.evaluate(() =>
       window.promptTestRequests.filter((r) => r.path === "/api/inbox/reply").length);
     assert.equal(repliesAfterCancel, 0);
-    // Confirm send -> POST /api/inbox/reply with selected Feishu conv ID!
+
+    // Confirm send -> POST /api/inbox/reply targets the EXPLICITLY SELECTED 2nd recipient!
     await dlg.locator('[data-preview-action="lark-confirm"]').click();
     await page.locator("#ask-ok").click();
     await dlg.waitFor({ state: "hidden" });
     const briefSent = await page.evaluate(() =>
       window.promptTestRequests.find((r) => r.path === "/api/inbox/reply")?.body);
-    assert.ok(briefSent && briefSent.id.startsWith("lark"), JSON.stringify(briefSent));
+    assert.equal(briefSent?.id, secondOpt.value, JSON.stringify(briefSent));
 
-    // Now test 4-scene GIF starter: generates GIF artifact + preview img + confirmed attachment send!
+    // R3 P1-3 GIF media filtering + zero pre-selection + confirmed attachment send!
     await msg.hover();
     await msg.getByRole("button", { name: "制作四幕介绍动图发飞书" }).click();
     await page.locator('dialog[open] [data-action="insert"]').click();
     await dlg.locator(".pb-gif-preview").waitFor();
-    await capture(page, "r3-lark-gif-preview-1440");
+    const gifInit = await page.evaluate(() => {
+      const sel = document.querySelector("dialog.prompt-result-sheet [data-pb-lark-target]");
+      const btn = document.querySelector('dialog.prompt-result-sheet [data-preview-action="lark-confirm"]');
+      return {
+        value: sel?.value,
+        disabled: btn?.disabled,
+        options: [...(sel?.options || [])].map((o) => ({ value: o.value, text: o.textContent.trim() })),
+      };
+    });
+    assert.equal(gifInit.value, "", "GIF recipient must start unselected");
+    assert.equal(gifInit.disabled, true, "GIF send must stay disabled until recipient is chosen");
+    // Text-only Feishu chat ("日常同步" has send_media="none" in demo.js) appears for text brief, MUST be excluded for GIF!
+    assert.equal(initState.options.some((o) => /日常同步/.test(o.text)), true, "expected text-only chat 日常同步 in text brief options");
+    assert.equal(gifInit.options.some((o) => /日常同步/.test(o.text)), false, `text-only chat leaked into GIF targets: ${JSON.stringify(gifInit.options)}`);
+    await capture(page, "r4-lark-gif-unselected-1440");
+
+    // Pick the 2nd media-capable Feishu chat explicitly and confirm!
+    const gifSecond = gifInit.options[2];
+    await dlg.locator(".pb-lark-row .pick").click();
+    await page.locator('.pick-pop [role="option"]', { hasText: gifSecond.text }).click();
     await dlg.locator('[data-preview-action="lark-confirm"]').click();
     await page.locator("#ask-ok").click();
     await dlg.waitFor({ state: "hidden" });
     const gifSent = await page.evaluate(() =>
       window.promptTestRequests.filter((r) => r.path === "/api/inbox/reply").at(-1)?.body);
+    assert.equal(gifSent?.id, gifSecond.value, JSON.stringify(gifSent));
     assert.ok(gifSent?.files?.length === 1 && gifSent.files[0].mime === "image/gif", JSON.stringify(gifSent));
+
+    // R3 P1-4: state="uncertain" must NEVER report "已发送" and must lock against re-submit.
+    await page.evaluate(() => {
+      const orig = window.fetch.bind(window);
+      window.__uncertainCalls = 0;
+      window.fetch = (input, init) => {
+        if (input === "/api/inbox/reply") {
+          window.__uncertainCalls++;
+          return Promise.resolve(new Response(JSON.stringify({
+            ok: true, ref: "out-uncertain-1", state: "uncertain", reason: "飞书回执超时，结果待确认",
+          }), { status: 200, headers: { "Content-Type": "application/json" } }));
+        }
+        return orig(input, init);
+      };
+    });
+    await msg.hover();
+    await msg.getByRole("button", { name: "转团队简报发飞书" }).click();
+    await page.locator('dialog[open] [data-action="insert"]').click();
+    await dlg.locator(".pb-lark-row .pick").click();
+    await page.locator('.pick-pop [role="option"]', { hasText: secondOpt.text }).click();
+    await dlg.locator('[data-preview-action="lark-confirm"]').click();
+    await page.locator("#ask-ok").click();
+    await dlg.locator('[data-pb-lark-uncertain="1"]').waitFor();
+    const uncertainState = await page.evaluate(() => ({
+      warn: document.querySelector('[data-pb-lark-uncertain="1"]')?.textContent || "",
+      toast: document.querySelector("#toast")?.textContent || "",
+      sendDisabled: document.querySelector('dialog.prompt-result-sheet [data-preview-action="lark-confirm"]')?.disabled,
+      calls: window.__uncertainCalls,
+    }));
+    assert.match(uncertainState.warn, /飞书回执超时|未确认/);
+    assert.equal(/已发送|已以机器人身份发送/.test(uncertainState.toast), false, `uncertain must never claim sent: ${uncertainState.toast}`);
+    assert.equal(uncertainState.sendDisabled, true, "send button must remain locked after uncertain delivery");
+    assert.equal(uncertainState.calls, 1);
+    await dlg.locator('[data-preview-action="close"]').click();
   }));
 
 test("R2 P1-6: GitHub issue dock hot-syncs on revision push while preserving draft and focus", { skip: !playwright }, () =>
@@ -911,7 +1003,7 @@ test("R2 P1-6: GitHub issue dock hot-syncs on revision push while preserving dra
     assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute("data-gh-input")), true);
   }));
 
-test("R2 P1-7: main-session latest-reply preview isolates from newer topic replies", { skip: !playwright }, () =>
+test("R2 P1-7 + R3 P1-7: main-session latest-reply and Finder strictly isolate from other topics even when main has zero replies", { skip: !playwright }, () =>
   withPage({ width: 1440, height: 900, hash: "#/collie" }, async (page) => {
     await page.evaluate(async () => {
       const res = await fetch("/api/prompt-buttons", {
@@ -931,24 +1023,52 @@ test("R2 P1-7: main-session latest-reply preview isolates from newer topic repli
     await page.locator("#pb-panel-mount").waitFor();
     await page.evaluate(() => { location.hash = "#/collie"; });
 
+    // Case 1 (R3 P1-7): Main timeline has ONLY topic-tagged entries and ZERO untagged main-session replies.
+    await page.evaluate(async () => {
+      const sse = window.promptTestStreams.find((s) => s.path === "/api/events" && s.readyState === 1);
+      const snap = await (await fetch("/api/super")).json();
+      snap.entries = [{
+        id: "e-only-topic-1", role: "collie", kind: "reply", topic: "isolated-topic-x",
+        at: new Date().toISOString(), text: "绝不可泄漏的其它话题正文",
+      }];
+      sse.emit("message", JSON.stringify({ type: "super", ...snap }));
+    });
+    await page.waitForTimeout(120);
+    const prevBefore = await page.evaluate(() =>
+      window.promptTestRequests.filter((r) => r.path === "/api/prompt-preview").length);
+    const btn = action(page, "#super-composer", "复核主会话最新");
+    await btn.waitFor();
+    await btn.click();
+    await page.waitForTimeout(120);
+    assert.equal(await page.evaluate(() =>
+      window.promptTestRequests.filter((r) => r.path === "/api/prompt-preview").length), prevBefore,
+      "main-session latest button must NOT leak topic-tagged reply when main has zero untagged replies");
+
+    // Finder on empty main session must also refuse to leak the topic-tagged reply!
+    await page.keyboard.press("Control+.");
+    const finder = page.locator("dialog.prompt-finder-sheet");
+    await finder.waitFor();
+    await finder.locator('[data-finder-run="plain"]').click();
+    await page.waitForTimeout(120);
+    assert.equal(await page.evaluate(() =>
+      window.promptTestRequests.filter((r) => r.path === "/api/prompt-preview").length), prevBefore,
+      "Finder must NOT leak topic-tagged reply when main has zero untagged replies");
+
+    // Case 2: Once main session has its own untagged reply, even a newer topic reply cannot shadow it.
     await addAssistantEntry(page, "主会话最新回复正文");
     await page.evaluate(() => {
       const state = window.promptTestStreams.find((s) => s.path === "/api/events" && s.readyState === 1);
       if (!state) throw new Error("missing /api/events stream");
-      // Inject a newer assistant entry belonging to another topic!
       const topicEntry = {
         id: "e-topic-newer-999", role: "collie", kind: "reply", topic: "other-topic",
         at: new Date(Date.now() + 5000).toISOString(), text: "其他话题更晚回复正文",
       };
-      // Read existing demo entries via snapshot and append topicEntry
       fetch("/api/super").then((r) => r.json()).then((snap) => {
         snap.entries = [...(snap.entries || []), topicEntry];
         state.emit("message", JSON.stringify({ type: "super", ...snap }));
       });
     });
     await page.waitForTimeout(150);
-    const btn = action(page, "#super-composer", "复核主会话最新");
-    await btn.waitFor();
     await btn.click();
     await page.locator("dialog.prompt-result-sheet [data-preview-action=copy]").waitFor();
     const quote = await page.evaluate(() =>
@@ -1029,3 +1149,97 @@ test("R2 P1-8: 7 labelled left/right side-dock buttons preserve editable textare
     });
   }
 });
+
+test("User #t75265: review quotes earlier message natively, waiting UX streams with cancel, and msg-acts UI matches native icons", { skip: !playwright }, () =>
+  withPage({ width: 1440, height: 900, hash: "#/collie" }, async (page) => {
+    await page.locator("#super-thread .msg.assistant").first().waitFor();
+    await page.evaluate(async () => {
+      const snapshot = await (await fetch("/api/super")).json();
+      const source = window.promptTestStreams.find((stream) => stream.path === "/api/events" && stream.readyState === 1);
+      const now = Date.now();
+      source.emit("super", {
+        ...snapshot,
+        pending: [],
+        entries: [
+          ...snapshot.entries,
+          { id: "e90011", role: "collie", at: new Date(now).toISOString(), text: "第一条待挑刺的历史结论" },
+          { id: "e90012", role: "collie", at: new Date(now + 1000).toISOString(), text: "第二条较新的无关结论" },
+        ],
+      });
+    });
+    const earlier = page.locator('#super-thread .msg[data-id="e90011"]');
+    await earlier.waitFor();
+
+    // 1. Clicking "挑刺复核" on an earlier message natively quotes THAT exact earlier message in #re-draft.
+    await earlier.hover();
+    const reviewBtn = earlier.locator('[data-prompt-button="review"]');
+    await reviewBtn.waitFor();
+    await reviewBtn.hover();
+
+    // 2. UI consistency: identical footprint, neutral --bg-2 hover backdrop, data-tip without native title, surface tooltip.
+    const uiMetrics = await page.evaluate(() => {
+      const say = [...document.querySelectorAll("#super-thread .say")].at(-2);
+      const nativeBtn = say.querySelector(".msg-acts > button");
+      const pbBtn = say.querySelector('.msg-acts [data-prompt-button="review"]');
+      const nr = nativeBtn.getBoundingClientRect();
+      const pr = pbBtn.getBoundingClientRect();
+      const afterBg = getComputedStyle(pbBtn, "::after").backgroundColor;
+      return {
+        nw: Math.round(nr.width), nh: Math.round(nr.height),
+        pw: Math.round(pr.width), ph: Math.round(pr.height),
+        pbHasTitle: pbBtn.hasAttribute("title"),
+        pbDataTip: pbBtn.getAttribute("data-tip"),
+        afterBg,
+      };
+    });
+    assert.equal(uiMetrics.pw, uiMetrics.nw, JSON.stringify(uiMetrics));
+    assert.equal(uiMetrics.ph, uiMetrics.nh, JSON.stringify(uiMetrics));
+    assert.equal(uiMetrics.pbHasTitle, false, `must not set native title when data-tip is used: ${JSON.stringify(uiMetrics)}`);
+    assert.equal(uiMetrics.pbDataTip, "挑刺复核");
+    assert.notEqual(uiMetrics.afterBg, "rgb(17, 17, 17)", `tooltip must use surface style, not black: ${JSON.stringify(uiMetrics)}`);
+
+    await reviewBtn.click();
+    await page.locator("#re-draft:not([hidden])").waitFor();
+    const reDraftText = await page.locator("#re-draft").innerText();
+    assert.ok(reDraftText.includes("第一条待挑刺的历史结论"), `expected earlier message quoted, got: ${reDraftText}`);
+    assert.equal(reDraftText.includes("第二条较新的无关结论"), false, `quoted wrong message: ${reDraftText}`);
+    await page.locator("#re-draft button").click();
+
+    // 3. Waiting UX: immediate spinner + elapsed timer + model meta + cancelable before first chunk, then live streaming status.
+    await page.evaluate(() => {
+      const orig = window.fetch.bind(window);
+      window.__releaseFirst = null;
+      window.__releaseEnd = null;
+      window.fetch = (input, init) => {
+        if (input !== "/api/prompt-preview") return orig(input, init);
+        const enc = new TextEncoder();
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(enc.encode(`event: meta\ndata: {"engine":"small-model","model":"mini-fast","fallback":false}\n\n`));
+            window.__releaseFirst = () => {
+              controller.enqueue(enc.encode(`event: chunk\ndata: {"delta":"首字立即到达"}\n\n`));
+            };
+            window.__releaseEnd = () => {
+              controller.enqueue(enc.encode(`event: done\ndata: {"reply":"首字立即到达","engine":"small-model","model":"mini-fast","fallback":false}\n\n`));
+              controller.close();
+            };
+          },
+        });
+        return Promise.resolve(new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } }));
+      };
+    });
+    await earlier.hover();
+    await earlier.locator('[data-prompt-button="plain"]').click();
+    const dlg = page.locator("dialog.prompt-result-sheet[open]");
+    await dlg.locator(".pb-preview-loading .pb-spin").waitFor();
+    await dlg.locator(".prompt-result-meta", { hasText: "mini-fast" }).waitFor();
+    const cancelBtnH = await dlg.locator('[data-preview-action="close"]').last().evaluate((el) => Math.round(el.getBoundingClientRect().height));
+    assert.ok(cancelBtnH >= 32 && cancelBtnH <= 36, `expected standard sheet .btn height ~34px, got ${cancelBtnH}`);
+
+    await page.evaluate(() => window.__releaseFirst());
+    await dlg.locator(".pb-stream-status").waitFor();
+    await dlg.locator(".sheet-body", { hasText: "首字立即到达" }).waitFor();
+    await page.evaluate(() => window.__releaseEnd());
+    await dlg.locator('[data-preview-action="copy"]').waitFor();
+    await dlg.locator('[data-preview-action="close"]').first().click();
+  }));

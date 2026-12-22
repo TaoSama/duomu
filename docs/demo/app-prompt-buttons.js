@@ -69,7 +69,14 @@ duomuApp.register(function* (shared) {
   const larkPanel = dialog.querySelector(".pb-lark-panel");
   const footer = dialog.querySelector(".sheet-foot");
   let preview;
+  const clearWaitTimer = (run) => {
+    if (run?.waitTimer) {
+      clearInterval(run.waitTimer);
+      run.waitTimer = null;
+    }
+  };
   const close = () => {
+    clearWaitTimer(preview);
     preview?.request?.abort();
     preview = null;
     larkPanel.hidden = true;
@@ -115,15 +122,10 @@ duomuApp.register(function* (shared) {
         const hit = all.findLast((e) => e.topic === activeFilter);
         return hit ? model.stripAllMarkers(hit.text) : "";
       }
-      // Prefer main-chat (non-topic) entries so newer replies in other topics
-      // never leak into a main-session "latest reply" preview (P1-7).
+      // Main session without a topic filter: strictly match untagged main-chat entries only.
+      // Never fall back to topic-tagged entries rendered in the timeline (R3 P1-7).
       const untagged = all.findLast((e) => !e.topic);
-      if (untagged) return model.stripAllMarkers(untagged.text);
-      // Fallback only when the main timeline has zero untagged assistant messages:
-      // read the last assistant message actually rendered in #super-thread.
-      const lastDomId = [...document.querySelectorAll("#super-thread .msg.assistant")].at(-1)?.closest("[data-id]")?.dataset.id;
-      const domEntry = lastDomId && all.find((e) => e.id === lastDomId);
-      return domEntry ? model.stripAllMarkers(domEntry.text) : "";
+      return untagged ? model.stripAllMarkers(untagged.text) : "";
     }
     if (kind === "topic") {
       const topicName = shared.topicReaderName || "";
@@ -969,7 +971,26 @@ duomuApp.register(function* (shared) {
   const viewFor = (kind) => kind === "super" ? "collie" : kind;
 
   const draftOwner = (form) => form?._optDraft?.() || form?._selectDraft?.();
-  async function writeDraft(target, text, { fill, quote, title, dock, fields, onConfirm, confirmLabel } = {}) {
+  function applyMessageQuote(sourceMsg, target) {
+    if (!sourceMsg?.text) return;
+    if (target?.fallback) {
+      shared.setReply?.({ who: sourceMsg.who || "Agent", text: sourceMsg.text }, { focus: false });
+      return;
+    }
+    if (sourceMsg.el) {
+      const info = shared.threadQuoteInfo?.(sourceMsg.el, sourceMsg.text);
+      if (info?.apply) {
+        info.apply();
+        return;
+      }
+    }
+    if (sourceMsg.kind === "super") {
+      shared.setReply?.({ id: sourceMsg.id || "", who: sourceMsg.who || "Duomu", text: sourceMsg.text }, { focus: false });
+    } else if (sourceMsg.kind === "pane" || sourceMsg.kind === "ext") {
+      shared.quoteIntoSession?.(sourceMsg.kind, { who: sourceMsg.who || "Agent", text: sourceMsg.text });
+    }
+  }
+  async function writeDraft(target, text, { fill, quote, title, dock, fields, onConfirm, confirmLabel, sourceMsg } = {}) {
     if (target.fallback) {
       if (shared.topicReaderName) shared.dismissRun();
       if (shared.view !== "collie") {
@@ -987,6 +1008,7 @@ duomuApp.register(function* (shared) {
     const owner = draftOwner(form);
     await owner?.loading;
     if (input.disabled || input.readOnly || form.closest("[hidden]") || (owner && draftOwner(form) !== owner)) return false;
+    if (sourceMsg) applyMessageQuote(sourceMsg, target);
     const value = model.quoteDraft(text, quote);
     if (fill && duomuPromptLibrary.fields(text).length) {
       if (dock && !dock.getClientRects().length) return false;
@@ -1023,8 +1045,10 @@ duomuApp.register(function* (shared) {
     metaBadge.hidden = true;
     metaBadge.textContent = "";
     const x = dialog.querySelector("[data-preview-action=close]");
-    x.title = tx("关闭", "Close");
-    x.setAttribute("aria-label", x.title);
+    const closeLabel = tx("关闭", "Close");
+    x.dataset.tip = closeLabel;
+    x.removeAttribute("title");
+    x.setAttribute("aria-label", closeLabel);
     dialog.showModal();
     shared.trackOverlay(dialog, null, close);
     await requestPreview(preview);
@@ -1075,9 +1099,10 @@ duomuApp.register(function* (shared) {
     if (!target) return;
     const canDirectSend = mode === "send" && !opts.forceDraft && target.form?._sendText && !target.fallback && !target.inbox;
     if (canDirectSend && !hasFields) {
+      if (opts.sourceMsg) applyMessageQuote(opts.sourceMsg, target);
       const value = model.quoteDraft(question, quote);
       try {
-        await target.form._sendText(value, { includeReply: false });
+        await target.form._sendText(value, { includeReply: !!opts.sourceMsg });
       } catch (err) {
         shared.toast(err.message, "attn");
       }
@@ -1089,10 +1114,11 @@ duomuApp.register(function* (shared) {
       title: model.label(id),
       dock,
       fields,
+      sourceMsg: opts.sourceMsg,
       confirmLabel: canDirectSend ? tx("直接发送", "Send") : undefined,
       onConfirm: canDirectSend ? async (resolved) => {
         try {
-          await target.form._sendText(model.quoteDraft(resolved, quote), { includeReply: false });
+          await target.form._sendText(model.quoteDraft(resolved, quote), { includeReply: !!opts.sourceMsg });
         } catch (err) {
           shared.toast(err.message, "attn");
         }
@@ -1105,7 +1131,12 @@ duomuApp.register(function* (shared) {
       metaBadge.textContent = `${tx("小模型", "Small model")} · ${run.modelName}`;
       metaBadge.hidden = false;
     } else if (run.fallback) {
-      metaBadge.textContent = tx("已回退调度模型", "Fallback to router");
+      metaBadge.textContent = run.modelName
+        ? `${tx("已回退调度模型", "Fallback to router")} · ${run.modelName}`
+        : tx("已回退调度模型", "Fallback to router");
+      metaBadge.hidden = false;
+    } else if (run.engine === "router" && run.modelName) {
+      metaBadge.textContent = `${tx("调度模型", "Router")} · ${run.modelName}`;
       metaBadge.hidden = false;
     } else {
       metaBadge.hidden = true;
@@ -1120,18 +1151,41 @@ duomuApp.register(function* (shared) {
     return "";
   }
 
+  function larkConvSupportsGif(c) {
+    return c && (c.send_media === "images" || c.send_media === "all");
+  }
+
+  function larkSenderIdentity(c) {
+    return (c?.send_as === "bot" || c?.owner)
+      ? tx("机器人身份", "Bot identity")
+      : tx("你本人身份", "Your own identity");
+  }
+
+  function syncLarkSendButton(run, targetKind) {
+    const sendBtn = footer.querySelector('[data-preview-action="lark-confirm"]');
+    if (!sendBtn) return;
+    const conv = (run.larkConvs || []).find((c) => c.id === run.larkConvId);
+    const mediaOk = targetKind !== "lark-gif" || (!!run.gifArtifact && larkConvSupportsGif(conv));
+    sendBtn.disabled = !!run.larkSending || !!run.larkUncertain || !conv || !mediaOk;
+  }
+
   async function loadLarkPreviewTargets(run, targetKind) {
     larkPanel.hidden = false;
     larkPanel.innerHTML = `<div class="muted">${esc(tx("正在加载飞书接收列表…", "Loading Feishu recipients…"))}</div>`;
     let convs = [];
     try {
       const data = await (0, shared.api)("/api/inbox", { hub: false });
-      convs = (data?.convs || []).filter((c) => (c.ext === "larkx" || c.ext === "lark-bot") && c.send_as !== "none" && c.kind !== "doc");
+      convs = (data?.convs || []).filter((c) => {
+        if ((c.ext !== "larkx" && c.ext !== "lark-bot") || !c.send_as || c.send_as === "none" || c.kind === "doc") return false;
+        if (targetKind === "lark-gif" && !larkConvSupportsGif(c)) return false;
+        return true;
+      });
     } catch (err) {
       run.larkError = err?.message || tx("读取飞书会话失败", "Failed to load Feishu chats");
     }
     if (preview !== run || !dialog.open) return;
     run.larkConvs = convs;
+    if (!convs.some((c) => c.id === run.larkConvId)) run.larkConvId = "";
 
     if (targetKind === "lark-gif" && !run.gifArtifact) {
       try {
@@ -1149,7 +1203,8 @@ duomuApp.register(function* (shared) {
 
   function renderLarkPanel(run, targetKind) {
     const convs = run.larkConvs || [];
-    const selectedId = run.larkConvId || convs[0]?.id || "";
+    // Never pre-select a recipient automatically: require explicit user choice (R3 P1-3).
+    const selectedId = convs.some((c) => c.id === run.larkConvId) ? run.larkConvId : "";
     run.larkConvId = selectedId;
 
     let gifHtml = "";
@@ -1170,10 +1225,15 @@ duomuApp.register(function* (shared) {
       }
     }
 
+    const emptyMsg = run.larkError || (targetKind === "lark-gif"
+      ? tx("暂无支持发送动图/图片的飞书会话", "No Feishu chats supporting image/GIF attachments")
+      : tx("暂无可发送的飞书会话，请先在「接入」启用并登录飞书扩展", "No writable Feishu chats available — enable Feishu in Extensions first"));
+
     const selectHtml = convs.length
       ? `<div class="pb-lark-row">
           <label class="pb-lark-lab" for="pb-lark-target-sel">${esc(tx("飞书接收对象", "Feishu recipient"))}</label>
           <select id="pb-lark-target-sel" data-pb-lark-target aria-label="${esc(tx("飞书接收对象", "Feishu recipient"))}">
+            <option value=""${selectedId === "" ? " selected" : ""}>${esc(tx("请选择飞书接收对象…", "Select a Feishu recipient…"))}</option>
             ${convs.map((c) => {
               const kindTag = c.kind === "dm" ? tx("私聊", "DM") : tx("群聊", "Group");
               const label = `${c.name || c.chat || c.id} (${kindTag})`;
@@ -1181,29 +1241,32 @@ duomuApp.register(function* (shared) {
             }).join("")}
           </select>
         </div>`
-      : `<div class="muted">${esc(run.larkError || tx("暂无可发送的飞书会话，请先在「接入」启用并登录飞书扩展", "No writable Feishu chats available — enable Feishu in Extensions first"))}</div>`;
+      : `<div class="muted">${esc(emptyMsg)}</div>`;
+
+    const statusHtml = run.larkUncertain
+      ? `<div class="pb-preview-warn" role="alert" data-pb-lark-uncertain="1">${esc(run.larkUncertain)}</div>`
+      : "";
 
     larkPanel.hidden = false;
-    larkPanel.innerHTML = gifHtml + selectHtml;
+    larkPanel.innerHTML = gifHtml + selectHtml + statusHtml;
     const sel = larkPanel.querySelector("[data-pb-lark-target]");
     if (sel) {
       shared.enhance?.(sel);
       sel.addEventListener("change", () => {
-        run.larkConvId = sel.value;
+        run.larkConvId = convs.some((c) => c.id === sel.value) ? sel.value : "";
+        syncLarkSendButton(run, targetKind);
       });
     }
-    const sendBtn = footer.querySelector('[data-preview-action="lark-confirm"]');
-    if (sendBtn) {
-      sendBtn.disabled = !convs.length || (targetKind === "lark-gif" && !run.gifArtifact);
-    }
+    syncLarkSendButton(run, targetKind);
   }
 
   function renderReady(run) {
+    clearWaitTimer(run);
     window.duomuRichText.replaceThread(body, shared.md(run.reply, { rich: true, session: true }));
     updatePreviewMeta(run);
     const target = destination(run.context);
     const larkKind = larkTargetKind(run.id);
-    const btn = (id, label, cls = "", extra = "") => `<button type="button" class="btn small ${cls}" data-preview-action="${id}"${extra}>${label}</button>`;
+    const btn = (id, label, cls = "", extra = "") => `<button type="button" class="btn ${cls}" data-preview-action="${id}"${extra}>${label}</button>`;
     if (larkKind) {
       footer.innerHTML = btn("copy", tx("复制", "Copy"))
         + (target ? btn("draft", target.fallback ? tx("塞回主会话", "Add to main chat") : tx("塞回输入框", "Add to composer")) : "")
@@ -1219,19 +1282,46 @@ duomuApp.register(function* (shared) {
   }
 
   async function requestPreview(run) {
+    clearWaitTimer(run);
     const request = new AbortController();
     run.request = request;
     run.reply = "";
     run.gifArtifact = null;
     run.gifError = "";
     run.larkError = "";
+    run.larkConvId = "";
+    run.larkSending = false;
+    run.larkUncertain = "";
     run.streaming = true;
+    let firstChunkShown = false;
+    const startedAt = Date.now();
     larkPanel.hidden = true;
     larkPanel.innerHTML = "";
     const deadline = setTimeout(() => request.abort(), 130_000);
-    footer.innerHTML = `<button type="button" class="btn small ghost" data-preview-action="close">${tx("取消", "Cancel")}</button>`;
-    body.textContent = tx("正在生成…", "Generating…");
+    footer.innerHTML = `<button type="button" class="btn" data-preview-action="close">${esc(tx("取消", "Cancel"))}</button>`;
+    body.innerHTML = `<div class="pb-preview-loading" role="status" aria-live="polite">
+      <span class="pb-spin" aria-hidden="true"></span>
+      <div class="pb-preview-loading-text">
+        <span class="pb-preview-stage" data-pb-stage>${esc(tx("正在连接预览模型…", "Connecting to preview model…"))}</span>
+        <span class="muted" data-pb-elapsed>${esc(tx("已等待 0s", "Elapsed 0s"))}</span>
+      </div>
+    </div>`;
     body.setAttribute("aria-busy", "true");
+    run.waitTimer = setInterval(() => {
+      if (preview !== run || !dialog.open || firstChunkShown) {
+        clearWaitTimer(run);
+        return;
+      }
+      const secs = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+      const stageEl = body.querySelector("[data-pb-stage]");
+      const elapsedEl = body.querySelector("[data-pb-elapsed]");
+      if (stageEl && secs >= 3) {
+        stageEl.textContent = tx("模型思考中，首字到达后将实时显示…", "Thinking — text will stream as soon as the first token arrives…");
+      }
+      if (elapsedEl) {
+        elapsedEl.textContent = tx(`已等待 ${secs}s`, `Elapsed ${secs}s`);
+      }
+    }, 1000);
     try {
       const res = await fetch("/api/prompt-preview", {
         method: "POST",
@@ -1266,6 +1356,11 @@ duomuApp.register(function* (shared) {
             updatePreviewMeta(run);
           } else if (name === "chunk") {
             if (typeof parsed.delta === "string" && parsed.delta) {
+              if (!firstChunkShown) {
+                firstChunkShown = true;
+                clearWaitTimer(run);
+                footer.innerHTML = `<span class="pb-stream-status"><span class="pb-spin" aria-hidden="true"></span>${esc(tx("正在流式输出…", "Streaming…"))}</span><button type="button" class="btn" data-preview-action="close">${esc(tx("取消", "Cancel"))}</button>`;
+              }
               run.reply += parsed.delta;
               window.duomuRichText.replaceThread(body, shared.md(run.reply, { rich: true, session: true }));
             }
@@ -1276,7 +1371,7 @@ duomuApp.register(function* (shared) {
             if (parsed.model) run.modelName = parsed.model;
             if (typeof parsed.fallback === "boolean") run.fallback = parsed.fallback;
           } else if (name === "error") {
-            throw Object.assign(new Error(parsed.error || tx("预览生成失败", "Preview failed")), { code: parsed.code });
+            throw Object.assign(new Error(parsed.error || tx("预览生成失败", "Preview failed")), { code: parsed.code, truncated: !!parsed.truncated });
           }
         };
 
@@ -1330,6 +1425,7 @@ duomuApp.register(function* (shared) {
       run.streaming = false;
       renderReady(run);
     } catch (err) {
+      clearWaitTimer(run);
       if (preview !== run || !dialog.open) return;
       run.streaming = false;
       larkPanel.hidden = true;
@@ -1339,10 +1435,11 @@ duomuApp.register(function* (shared) {
         window.duomuRichText.replaceThread(body, shared.md(run.reply, { rich: true, session: true }));
         body.insertAdjacentHTML("beforeend", `<div class="pb-preview-warn" role="alert">${esc(errMsg)}</div>`);
       } else {
-        body.textContent = errMsg;
+        body.innerHTML = `<div class="pb-preview-warn pb-preview-error" role="alert">${esc(errMsg)}</div>`;
       }
-      footer.innerHTML = `<button type="button" class="btn small ghost" data-preview-action="close">${tx("关闭", "Close")}</button><button type="button" class="btn small primary" data-preview-action="retry">${tx("重试", "Retry")}</button>`;
+      footer.innerHTML = `<button type="button" class="btn" data-preview-action="close">${esc(tx("关闭", "Close"))}</button><button type="button" class="btn primary" data-preview-action="retry">${esc(tx("重试", "Retry"))}</button>`;
     } finally {
+      clearWaitTimer(run);
       clearTimeout(deadline);
       if (preview === run) {
         run.request = null;
@@ -1364,37 +1461,69 @@ duomuApp.register(function* (shared) {
       return;
     }
     if (action === "lark-confirm") {
+      if (run.larkSending || run.larkUncertain) return;
       const conv = (run.larkConvs || []).find((c) => c.id === run.larkConvId);
       if (!conv) {
         shared.toast(tx("请先选择一个飞书接收对象", "Select a Feishu recipient first"), "attn");
         return;
       }
       const larkKind = larkTargetKind(run.id);
-      if (larkKind === "lark-gif" && !run.gifArtifact) {
-        shared.toast(tx("请先生成 GIF 文件", "Generate the GIF artifact first"), "attn");
+      if (larkKind === "lark-gif" && (!run.gifArtifact || !larkConvSupportsGif(conv))) {
+        shared.toast(tx("当前会话不支持发送动图，请重新选择接收对象", "This chat does not support GIF attachments — choose another recipient"), "attn");
+        syncLarkSendButton(run, larkKind);
         return;
       }
       const recipientName = conv.name || conv.chat || conv.id;
+      const chatKind = conv.kind === "dm" ? tx("私聊", "DM") : tx("群聊", "Group");
+      const senderId = larkSenderIdentity(conv);
       const excerpt = run.reply.trim().slice(0, 120) + (run.reply.trim().length > 120 ? "…" : "");
       const bodyMsg = run.gifArtifact
-        ? tx(`将向飞书「${recipientName}」发送动图附件（${run.gifArtifact.name}）及说明：\n\n${excerpt}`, `Send GIF attachment (${run.gifArtifact.name}) and caption to Feishu "${recipientName}":\n\n${excerpt}`)
-        : tx(`将向飞书「${recipientName}」发送以下简报：\n\n${excerpt}`, `Send this brief to Feishu "${recipientName}":\n\n${excerpt}`);
+        ? tx(`接收对象：${recipientName}（${chatKind}）\n发送身份：${senderId}\n附件：${run.gifArtifact.name}\n\n${excerpt}`, `Recipient: ${recipientName} (${chatKind})\nSender: ${senderId}\nAttachment: ${run.gifArtifact.name}\n\n${excerpt}`)
+        : tx(`接收对象：${recipientName}（${chatKind}）\n发送身份：${senderId}\n\n${excerpt}`, `Recipient: ${recipientName} (${chatKind})\nSender: ${senderId}\n\n${excerpt}`);
       const ok = await shared.ask({
         title: tx("确认发往飞书", "Confirm send to Feishu"),
         text: bodyMsg,
         ok: tx("确认发送", "Send now"),
       });
-      if (!ok) return;
+      if (!ok || preview !== run || !dialog.open || run.larkSending || run.larkUncertain) return;
+      run.larkSending = true;
+      const sendBtn = footer.querySelector('[data-preview-action="lark-confirm"]');
+      if (sendBtn) {
+        sendBtn.disabled = true;
+        shared.busy?.(sendBtn, true);
+      }
       const payload = { id: conv.id, text: run.reply };
       if (run.gifArtifact) {
         payload.files = [{ path: run.gifArtifact.path, name: run.gifArtifact.name, mime: run.gifArtifact.mime || "image/gif" }];
       }
       try {
-        await (0, shared.api)("/api/inbox/reply", { body: payload, hub: false });
-        shared.toast(tx(`已发送到飞书「${recipientName}」`, `Sent to Feishu "${recipientName}"`));
-        close();
+        const res = await (0, shared.api)("/api/inbox/reply", { body: payload, hub: false });
+        if (preview !== run) return;
+        const state = String(res?.state || "").toLowerCase();
+        const reason = String(res?.reason || "").trim();
+        if (state === "sent") {
+          const sentMsg = (conv.send_as === "bot" || conv.owner)
+            ? tx(`已以机器人身份发送到飞书「${recipientName}」`, `Sent as bot to Feishu "${recipientName}"`)
+            : tx(`已发送到飞书「${recipientName}」`, `Sent to Feishu "${recipientName}"`);
+          shared.toast(sentMsg);
+          close();
+        } else if (state === "deferred" || state === "pending") {
+          shared.toast(reason || tx("已提交，稍后送达", "Submitted — will be delivered shortly"), "attn");
+          close();
+        } else {
+          const uncertainMsg = reason
+            ? (reason.includes("未确认") || /unconfirm|uncertain/i.test(reason) ? reason : tx(`投递结果未确认：${reason}（请先在飞书核对，切勿重复发送）`, `Delivery unconfirmed: ${reason} (check Feishu before resending)`))
+            : tx("投递结果未确认，请先在飞书核对，切勿重复发送", "Delivery unconfirmed — check Feishu before resending");
+          run.larkUncertain = uncertainMsg;
+          shared.toast(uncertainMsg, "attn");
+          if (dialog.open) renderLarkPanel(run, larkKind);
+        }
       } catch (err) {
         shared.toast(err.message, "attn");
+      } finally {
+        run.larkSending = false;
+        if (sendBtn) shared.busy?.(sendBtn, false);
+        if (preview === run && dialog.open) syncLarkSendButton(run, larkKind);
       }
       return;
     }
@@ -1451,11 +1580,22 @@ duomuApp.register(function* (shared) {
     const surface = button.dataset.promptSurface || (inbox ? "inbox" : "");
     const effectiveMode = model.modeForSurface(id, surface);
     let quote = "";
+    let sourceMsg = null;
+    if (thread && button.closest(".msg-acts")) {
+      const cleanText = messageSource(button, thread, kind);
+      const msgEl = (kind === "super" || kind === "topic")
+        ? button.closest("[data-id]")
+        : button.closest(".ext-msg-wrap")?.querySelector(".msg");
+      if (cleanText) {
+        const who = (kind === "super" || kind === "topic") ? "Duomu" : "Agent";
+        sourceMsg = { el: msgEl, id: msgEl?.dataset?.id || "", kind, who, text: cleanText };
+      }
+    }
     if (effectiveMode === "preview") {
       const code = button.closest(".md-code")?.querySelector("code");
       const inboxCard = (inbox || button)?.closest(".conv-card");
       if (code) quote = code.textContent;
-      else if (thread) quote = messageSource(button, thread, kind);
+      else if (thread) quote = sourceMsg?.text || messageSource(button, thread, kind);
       else if (inboxCard) quote = [...inboxCard.querySelectorAll(".conv-bubble, .gh-body .msg, .gh-tl-body")]
         .slice(-12).map((node) => node.textContent.trim()).filter(Boolean).join("\n\n");
       else if (form) {
@@ -1466,6 +1606,7 @@ duomuApp.register(function* (shared) {
     void act(id, quote, kind, inbox, button.closest(".prompt-buttons-dock"), asideForm, {
       forceDraft: event.metaKey || event.ctrlKey,
       surface,
+      sourceMsg: effectiveMode === "preview" ? null : sourceMsg,
     }).catch((err) => shared.toast(err.message, "attn"));
   });
 

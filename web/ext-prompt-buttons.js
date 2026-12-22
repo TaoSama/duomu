@@ -297,7 +297,7 @@
         <div class="pb-pref-row">
           <div class="pb-pref-label">
             <b>${esc(tx("pb.previewEngineLabel", null, "预览所用模型"))}</b>
-            <small>${esc(tx("pb.previewDataHint", null, "预览仅发送当前选中或指定内容，按所选模型路由；小模型不可用时自动回退调度模型。"))}</small>
+            <small>${esc(tx("pb.previewDataHint", null, "预览仅发送当前选中或指定内容；默认优先使用已配好的小模型加速，否则以轻量推理档位走调度模型流式输出。"))}</small>
           </div>
           <div class="pb-pref-ctrl">
             <div class="seg" role="group" aria-label="${esc(tx("pb.previewEngineLabel", null, "预览所用模型"))}">
