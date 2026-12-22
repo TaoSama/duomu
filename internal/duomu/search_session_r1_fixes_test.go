@@ -180,6 +180,7 @@ func TestSearchR1P1_1_TieBreakNoDuplicatesAndDeepPaginationOver1000(t *testing.T
 		}
 	})
 	defer stopNode()
+	waitMachineSearchReady(t, hubSrv, "m-p11")
 
 	// (a) Paginate 3 tied hits with limit=1: must see 3 distinct offsets, 0 duplicates.
 	seenTie := map[int64]bool{}
@@ -349,6 +350,8 @@ func TestSearchR1P1_2_CrossNodeDuplicateSessionDedupAndCounts(t *testing.T) {
 		seedReplica(ns, turnsB)
 	})
 	defer stopB()
+	waitMachineSearchReady(t, hubSrv, "m-dup-a")
+	waitMachineSearchReady(t, hubSrv, "m-dup-b")
 
 	seenLocs := map[int64]bool{}
 	cursor := ""
@@ -422,6 +425,7 @@ func TestSearchR1P1_3_ArchivedDiskBackfillResolvesLifecycleAndOpensTranscript(t 
 		}
 	})
 	defer stopNode()
+	waitMachineSearchReady(t, hubSrv, "m-arch")
 
 	res, err := hubSrv.SearchSessions(context.Background(), sessionSearchRequest{Query: token})
 	if err != nil {
@@ -578,6 +582,7 @@ func TestSearchR1P1_4_DeleteTombstoneSurvivesRestartAndSourceReconciliation(t *t
 	// Now connect the node: Hub drains outbox automatically on reconnect!
 	outNode, stopOut := startRealSearchNode(t, hubHTTP.URL, "m-outbox", "node-outbox", tokOut, outHome, nil)
 	defer stopOut()
+	waitMachineSearchReady(t, hubSrv, "m-outbox")
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		_ = sp.db.QueryRow(`SELECT COUNT(*) FROM search_session_delete_outbox WHERE machine='m-outbox'`).Scan(&outboxCnt)
@@ -628,6 +633,7 @@ func TestSearchR1P1_5_EmptyQueryBrowseOverFanout(t *testing.T) {
 		}
 	})
 	defer stopNode()
+	waitMachineSearchReady(t, hubSrv, "m-browse")
 
 	// 1. Metadata-only empty query (browse=false) returns sessions & coverage, 0 hits.
 	metaRes, err := hubSrv.SearchSessions(context.Background(), sessionSearchRequest{Query: "", Browse: false, Limit: 20})

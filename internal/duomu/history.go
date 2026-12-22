@@ -345,28 +345,75 @@ func (s *Server) deleteHistory(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	history.Lock()
 	s.loadHistory()
-	kept := history.list[:0]
+	next := make([]*Ended, 0, len(history.list))
 	var removed *Ended
 	for _, x := range history.list {
 		if x.ID != id {
-			kept = append(kept, x)
+			next = append(next, x)
 		} else {
 			removed = x
 		}
 	}
-	history.list = kept
-	s.saveHistory()
+	if removed == nil {
+		history.Unlock()
+		writeJSON(w, 200, map[string]any{"ok": true})
+		return
+	}
+	if s.sup == nil || s.sup.db == nil {
+		history.list = next
+		history.Unlock()
+		writeJSON(w, 200, map[string]any{"ok": true})
+		return
+	}
+	raw, err := json.Marshal(next)
+	if err != nil {
+		history.Unlock()
+		log.Printf("marshal ended sessions: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "删除历史记录失败，请重试"})
+		return
+	}
+	tx, err := s.sup.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		history.Unlock()
+		log.Printf("delete history begin tx: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "删除历史记录失败，请重试"})
+		return
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(r.Context(), `INSERT INTO kv(k,v) VALUES('ended_sessions',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(raw)); err != nil {
+		history.Unlock()
+		log.Printf("delete history save ended sessions: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "删除历史记录失败，请重试"})
+		return
+	}
+	if tailKey, ok := terminalTailKey(removed.Machine, removed.Kind, removed.Session); ok {
+		if _, err := tx.ExecContext(r.Context(), `DELETE FROM terminal_tails WHERE session_key=?`, tailKey); err != nil {
+			history.Unlock()
+			log.Printf("delete history terminal tail: %v", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "删除历史记录失败，请重试"})
+			return
+		}
+	}
+	var delKey string
+	if removed.Session != "" {
+		delKey, err = recordSessionSearchDeleteTx(r.Context(), tx, removed.Machine, removed.Kind, removed.Session, time.Now().UnixMilli())
+		if err != nil {
+			history.Unlock()
+			log.Printf("delete history session search docs: %v", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "删除历史记录失败，请重试"})
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		history.Unlock()
+		log.Printf("delete history commit: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "删除历史记录失败，请重试"})
+		return
+	}
+	history.list = next
 	history.Unlock()
-	if removed != nil {
-		if key, ok := terminalTailKey(removed.Machine, removed.Kind, removed.Session); ok {
-			s.deleteTerminalTail(key)
-		}
-		if s.sup != nil && removed.Session != "" {
-			if err := s.recordAndDeleteSessionSearch(r.Context(), removed.Machine, removed.Kind, removed.Session); err != nil {
-				log.Printf("delete history session search docs: %v", err)
-			}
-			s.lifecycleVersion.Add(1)
-		}
+	if delKey != "" {
+		s.afterSessionSearchDeleteCommitted(r.Context(), removed.Machine, removed.Kind, removed.Session, delKey)
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }

@@ -360,6 +360,7 @@ func (s *Server) removeArchiveMetadata(ctx context.Context, entry sessionLifecyc
 		return err
 	}
 	s.marks.m, history.list = marks, next
+	s.getSessionIndexer().invalidateStatsCache()
 	return nil
 }
 

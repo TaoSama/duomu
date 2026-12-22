@@ -205,6 +205,17 @@ func startRealSearchNode(
 	seedFn func(nodeSrv *Server),
 ) (*Server, func()) {
 	t.Helper()
+	return startRealSearchNodeWithMiddleware(t, hubURL, machineID, machineName, token, nodeHome, seedFn, nil)
+}
+
+func startRealSearchNodeWithMiddleware(
+	t *testing.T,
+	hubURL string,
+	machineID, machineName, token, nodeHome string,
+	seedFn func(nodeSrv *Server),
+	wrap func(http.Handler) http.Handler,
+) (*Server, func()) {
+	t.Helper()
 	socket := filepath.Join(nodeHome, "test-herdr.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
@@ -237,12 +248,16 @@ func startRealSearchNode(
 	}
 	nodeSrv.runSessionSearchIndexPass(2*time.Second, false)
 
+	handler := nodeSrv.NodeRoutes()
+	if wrap != nil {
+		handler = wrap(handler)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	connected := make(chan struct{})
 	done := make(chan error, 1)
 	cfg := nodeConfig{Hub: hubURL, ID: machineID, Name: machineName, Token: token}
 	go func() {
-		done <- nodeSessionForServer(ctx, cfg, machineName, nodeHome, os.Args[0], socket, nodeSrv, nodeSrv.NodeRoutes(), func() {
+		done <- nodeSessionForServer(ctx, cfg, machineName, nodeHome, os.Args[0], socket, nodeSrv, handler, func() {
 			select {
 			case <-connected:
 			default:
@@ -278,6 +293,22 @@ func startRealSearchNode(
 		_ = db.Close()
 	}
 	return nodeSrv, cleanup
+}
+
+// waitMachineSearchReady polls until Hub has attached the node machine with an
+// active FTS5 search client (avoiding the post-101 handshake attach race).
+func waitMachineSearchReady(t *testing.T, hubSrv *Server, machineID string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if hubSrv != nil && hubSrv.herdr != nil {
+			if m, err := hubSrv.herdr.machine(machineID); err == nil && m != nil && m.Online && m.sessionSearch && m.client != nil {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("machine %s did not register sessionSearch on Hub within timeout", machineID)
 }
 
 func TestSearchSessionsMultiNodeRealTunnelFanoutDegradationAndRace(t *testing.T) {
