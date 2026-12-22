@@ -325,7 +325,16 @@ duomuApp.register(function* (shared) {
     const wantPointsUp = !!(superJumping?.pointsUp ?? superJumpPointsUp(sc, stage));
     if (btn.dataset.stage !== stage) btn.dataset.stage = stage;
     if (typeof btn.classList?.contains !== "function" || btn.classList.contains("points-up") !== wantPointsUp) btn.classList.toggle("points-up", wantPointsUp);
-    if (btn.title !== label) btn.title = label;
+    if (btn.dataset) {
+      if (btn.dataset.tip !== label) btn.dataset.tip = label;
+    } else if (typeof btn.getAttribute !== "function" || btn.getAttribute("data-tip") !== label) {
+      btn.setAttribute?.("data-tip", label);
+    }
+    if (typeof btn.removeAttribute === "function") {
+      if (!btn.hasAttribute || btn.hasAttribute("title")) btn.removeAttribute("title");
+    } else if (btn.title) {
+      btn.title = "";
+    }
     if (typeof btn.getAttribute !== "function" || btn.getAttribute("aria-label") !== wantAria) btn.setAttribute("aria-label", wantAria);
     const badge = (0, shared.$)("#super-unread-count");
     if (badge) {
