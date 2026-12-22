@@ -119,7 +119,7 @@ duomuApp.register(function* (shared) {
     const id = virtualId(msg);
     if (typeof shared.shareCardAct === "function") return (0, shared.shareCardAct)({ id });
     const label = globalThis.DuomuI18n?.t("shareCard.btnTitle") ?? "生成分享图";
-    return `<button type="button" class="share-card-btn" data-share-card="${id}" title="${label}" aria-label="${label}">${ICON_SHARE_CARD}</button>`;
+    return `<button type="button" class="share-card-btn" data-share-card="${id}" data-tip="${label}" aria-label="${label}">${ICON_SHARE_CARD}</button>`;
   }
 
   function sessionSourceLabels(rawName) {

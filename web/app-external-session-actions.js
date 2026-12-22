@@ -35,7 +35,7 @@ duomuApp.register(function* (shared) {
         actions = (0, shared.sideMsgActs)(virtualId, { user, at, text: msg.text, done: isQuotedToMain(virtualId) });
       } else if (!user && typeof shared.nonMainShare?.shareActHTML === "function") {
         const share = (0, shared.nonMainShare.shareActHTML)(msg);
-        if (share) actions = `<div class="msg-acts">${share}</div>`;
+        if (share) actions = `<div class="msg-acts" title="">${share}</div>`;
       }
     }
     const dataId = virtualId ? ` data-id="${(0, shared.esc)(virtualId)}"` : "";
@@ -120,6 +120,11 @@ duomuApp.register(function* (shared) {
   function setQuoteDoneVisual(button, done) {
     if (!button) return;
     button.classList.toggle("done", done);
+    if (done) {
+      button.removeAttribute?.("data-tip");
+    } else if (button.dataset) {
+      button.dataset.tip = button.getAttribute?.("aria-label") || tx("msg.quoteToMain", null, "引用到主会话");
+    }
     const svg = button.querySelector(":scope > svg");
     if (done) {
       if (svg) svg.outerHTML = (0, shared.ico)("check");
@@ -132,19 +137,6 @@ duomuApp.register(function* (shared) {
       }
     }
   }
-  // Keep the quote destination tooltip below the action row unless the bottom
-  // viewport edge leaves too little room, in which case place it beside the
-  // button so it never obscures the message body.
-  function positionQuoteTip(event) {
-    const btn = event.target?.closest?.(".re-to-main");
-    if (!btn || btn.classList.contains("done")) return;
-    const scroller = btn.closest("#thread") || btn.closest(".viewer");
-    const limit = scroller ? Math.min(window.innerHeight || Infinity, scroller.getBoundingClientRect().bottom) : (window.innerHeight || Infinity);
-    const spaceBelow = limit - btn.getBoundingClientRect().bottom;
-    btn.classList.toggle("tip-side", spaceBelow < 72);
-  }
-  document.addEventListener("pointerover", positionQuoteTip);
-  document.addEventListener("focusin", positionQuoteTip);
   // Action-bar quote on a non-main message: stage it in the main Duomu
   // composer without leaving the current session, flip the button to a check,
   // and offer a toast jump.

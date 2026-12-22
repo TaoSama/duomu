@@ -204,6 +204,11 @@
       const v = k ? tr(k) : null;
       if (v !== null) el.title = v;
     });
+    doc.querySelectorAll("[data-i18n-tip]").forEach((el) => {
+      const k = el.getAttribute("data-i18n-tip");
+      const v = k ? tr(k) : null;
+      if (v !== null) el.dataset.tip = v;
+    });
     doc.querySelectorAll("[data-i18n-aria]").forEach((el) => {
       const k = el.getAttribute("data-i18n-aria");
       const v = k ? tr(k) : null;

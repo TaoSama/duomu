@@ -17,11 +17,6 @@
 .msg-acts .re-dest svg { width: 8px; height: 8px; stroke-width: calc(2.4 * var(--stroke)); }
 .msg-acts .re-to-main:is(:hover, :focus-visible) .re-dest { background: var(--bg-2); box-shadow: 0 0 0 1px var(--bg-2); }
 .msg-acts .re-dest-label { display: none; }
-.msg-acts .re-dest-tip { display: none; left: -6px; right: auto; top: calc(100% + 6px); bottom: auto; }
-.ext-msg-wrap.is-user .msg-acts .re-dest-tip { left: auto; right: -6px; }
-.msg-acts .re-to-main.tip-side .re-dest-tip { top: 50%; bottom: auto; left: calc(100% + 8px); right: auto; transform: translateY(-50%); }
-.ext-msg-wrap.is-user .msg-acts .re-to-main.tip-side .re-dest-tip { left: auto; right: calc(100% + 8px); }
-.msg-acts .re-to-main:not(.done):is(:hover, :focus-visible) .re-dest-tip { display: flex; }
 #x-thread .msg.flash { border-radius: calc(8px * var(--round)); animation: flash-collie 1.6s ease-out; }
 @media (hover: hover) {
   /* The previous row already reserves its actions, leaving a quiet gap between rows. */
@@ -46,7 +41,6 @@
   .msg-acts .re-to-main:not(.done) .re-dest { display: none; }
   .msg-acts .re-to-main:not(.done) .re-dest-label { display: inline; }
   .msg-acts .re-to-main.done:hover { background: none; color: var(--ok); }
-  .msg-acts .re-dest-tip { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   #x-thread .msg.flash { animation-duration: .8s; }
