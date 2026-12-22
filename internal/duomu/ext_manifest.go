@@ -369,8 +369,8 @@ func (m *ExtManifest) validate() error {
 		return fmt.Errorf("contributes.connector.id is required")
 	case !m.has(capStatus):
 		return fmt.Errorf("the connector must have the status capability")
-	case !m.has(capArchive) && !m.has(capReceive) && len(m.Contributes.Connector.Actions) == 0 && !m.has(capHeaderStatus) && !m.has(capInboxItems) && len(m.workbenchDeclarations()) == 0:
-		return fmt.Errorf("the connector needs archive, receive, actions, header_status, inbox_items, or workbench views")
+	case !m.has(capArchive) && !m.has(capReceive) && len(m.Contributes.Connector.Actions) == 0 && !m.has(capHeaderStatus) && !m.has(extproto.CapUsageProvider) && !m.has(capInboxItems) && len(m.workbenchDeclarations()) == 0:
+		return fmt.Errorf("the connector needs archive, receive, actions, header_status, usage_provider, inbox_items, or workbench views")
 	case (m.has(capArchive) || m.has(capReceive)) && !m.has(capActions) && !m.has(capSend):
 		return fmt.Errorf("a connector that receives needs actions or send to answer")
 	case (m.has(capArchive) || m.has(capReceive)) && !m.has(capSend) && m.Contributes.Connector.SendAction == "":

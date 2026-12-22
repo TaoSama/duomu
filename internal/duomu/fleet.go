@@ -43,15 +43,16 @@ type Machine struct {
 	MigrationError string    `json:"migration_error,omitempty"`
 	Since          time.Time `json:"since,omitempty"`
 
-	conn   *herdrConn
-	socket string                                      // local only: herdr API socket path
-	ext    func(ctx context.Context) (net.Conn, error) // remote only: an extension's stream (ext_proc.go)
-	client *http.Client                                // remote only: the node's own API, through the tunnel
-	snap   *listSnap                                   // cached watch lists & per-machine pane.list ordering (node_watch.go)
-	epoch  uint64                                      // attachment generation for cross-reconnect ordering
-	ip     string                                      // remote only: where it connects from
-	ui     string                                      // remote only: its local web UI (http://127.0.0.1:port), if any
-	close  func()
+	conn      *herdrConn
+	socket    string                                      // local only: herdr API socket path
+	ext       func(ctx context.Context) (net.Conn, error) // remote only: an extension's stream (ext_proc.go)
+	marketGit func(ctx context.Context) (net.Conn, error) // remote Git marketplace reads
+	client    *http.Client                                // remote only: the node's own API, through the tunnel
+	snap      *listSnap                                   // cached watch lists & per-machine pane.list ordering (node_watch.go)
+	epoch     uint64                                      // attachment generation for cross-reconnect ordering
+	ip        string                                      // remote only: where it connects from
+	ui        string                                      // remote only: its local web UI (http://127.0.0.1:port), if any
+	close     func()
 }
 
 // Herdr is the herdr API across every connected machine. It speaks herdr's
@@ -118,14 +119,14 @@ func (h *Herdr) now() time.Time {
 func newHerdr(socket, hostname, home string) *Herdr {
 	ms := currentMigrationStatus()
 	h := &Herdr{
-		local:    &Machine{ID: "", Name: hostname, OS: runtime.GOOS + "/" + runtime.GOARCH, Cores: runtime.NumCPU(), Home: home, RealHome: resolveRealHome(home), Local: true, Version: version, Migrated: ms.Migrated, MigrationError: ms.Error, socket: socket, conn: &herdrConn{}, snap: &listSnap{}, epoch: machineEpoch.Add(1)},
-		remote:   map[string]*Machine{},
-		names:    map[string]string{},
+		local:         &Machine{ID: "", Name: hostname, OS: runtime.GOOS + "/" + runtime.GOARCH, Cores: runtime.NumCPU(), Home: home, RealHome: resolveRealHome(home), Local: true, Version: version, Migrated: ms.Migrated, MigrationError: ms.Error, socket: socket, conn: &herdrConn{}, snap: &listSnap{}, epoch: machineEpoch.Add(1)},
+		remote:        map[string]*Machine{},
+		names:         map[string]string{},
 		named:         map[string]string{},
 		runs:          map[string][2]string{},
 		runSwitchedAt: map[string][2]time.Time{},
 		asks:          map[string]askCheck{},
-		unfolded: map[string]time.Time{},
+		unfolded:      map[string]time.Time{},
 	}
 	h.local.conn.dial = h.localReconnectDialer(unixDialer(socket))
 	return h

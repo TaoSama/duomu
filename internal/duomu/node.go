@@ -311,6 +311,7 @@ func nodeSessionWithConnect(ctx context.Context, cfg nodeConfig, name, home, bin
 		req.Header.Set("X-Duomu-Migration-Error", ms.Error)
 	}
 	setDualHeader(req.Header, nodeDiagnosticsHeader, "1")
+	setDualHeader(req.Header, nodeMarketGitHeader, "1")
 	setDualHeader(req.Header, nodeDiskScanHeader, "1")
 	setDualHeader(req.Header, nodeWBPrivateHeader, "1")
 	setDualHeader(req.Header, nodeNativeArchivesHeader, "1")
@@ -375,6 +376,8 @@ func nodeSessionWithConnect(ctx context.Context, cfg nodeConfig, name, home, bin
 				}
 			case nodeStreamExt:
 				localExtProcs.serve(st, collieDir())
+			case nodeStreamMarketGit:
+				serveMarketGit(ctx, st)
 			default:
 				st.Close()
 			}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +34,7 @@ func fakeExtMain(args []string) int {
 		mode        string
 		secret      string
 		signedIn    bool
+		usage       bool
 		peer        *extproto.Peer
 		seen        = map[string]bool{}
 		pending     []fakeMsg
@@ -176,6 +178,7 @@ func fakeExtMain(args []string) int {
 			mode, _ = p.Config["mode"].(string)
 			secret, _ = p.Config["key"].(string)
 			mu.Lock()
+			usage = slices.Contains(p.Host.Capabilities, extproto.CapUsageProvider)
 			pending = loadPending()
 			for _, m := range pending {
 				seen[m.ID] = true
@@ -196,8 +199,14 @@ func fakeExtMain(args []string) int {
 		case extproto.MStatus:
 			wakePending()
 			mu.Lock()
-			defer mu.Unlock()
-			if signedIn {
+			reportUsage, signed := usage, signedIn
+			mu.Unlock()
+			if reportUsage {
+				if err := peer.Call(ctx, extproto.MUsageProviderPublish, json.RawMessage(providerTestSnapshot), nil); err != nil {
+					return nil, err
+				}
+			}
+			if signed {
 				return extproto.Status{State: extproto.StateOK, Account: "tester"}, nil
 			}
 			return extproto.Status{State: extproto.StateNotSignedIn}, nil

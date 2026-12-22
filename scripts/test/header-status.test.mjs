@@ -284,3 +284,22 @@ test("Router header prioritizes paused delivery, its queue, and active workers",
   assert.equal(summary({ queued_router: 0, workers: [idle, idle, ended] }), "派出 2 个 Agent");
   assert.equal(summary({ queued_router: 0, workers: [ended] }), "");
 });
+
+test("provider load folds use their stable key and keep an explicit collapsed choice", () => {
+  const key = "usage:订阅额度:ext:sample:models";
+  const slots = [{ id: "usage", state: "ok", status: { sections: [{
+    title: "订阅额度",
+    rows: [{ label: "模型负载", key: "ext:sample:models", expanded: true, folded_rows: [{
+      label: "<Example>", value: "1.7x", badges: [{ text: "中负载", tone: "warn" }],
+    }] }],
+  }] } }];
+  const open = hs.render(slots, { openId: "usage" });
+  assert.match(open, /data-hs-fold-row="usage:订阅额度:ext:sample:models" aria-expanded="true"/);
+  assert.match(open, /&lt;Example&gt;/);
+  assert.match(open, /hs-badge hs-warn/);
+  assert.match(open, /1\.7x/);
+  slots[0].status.sections[0].rows.unshift({ label: "Claude" });
+  const closed = hs.render(slots, { openId: "usage", expandedFolds: { [key]: false } });
+  assert.match(closed, /data-hs-fold-row="usage:订阅额度:ext:sample:models" aria-expanded="false"/);
+  assert.doesNotMatch(closed, /1\.7x/);
+});

@@ -66,7 +66,8 @@
   function renderRow(r, slotId, foldKey, opts) {
     const folded = Array.isArray(r.folded_rows) && r.folded_rows.length ? r.folded_rows : null;
     if (folded) {
-      const expanded = !!(opts.expandedFolds && opts.expandedFolds[foldKey]);
+      const expanded = Object.prototype.hasOwnProperty.call(opts.expandedFolds || {}, foldKey)
+        ? !!opts.expandedFolds[foldKey] : !!r.expanded;
       const head = `<button type="button" class="hs-fold-row${expanded ? " is-expanded" : ""}" data-hs-fold-row="${esc(foldKey)}" aria-expanded="${expanded}">`
         + `<span class="hs-fold-row-l">${CHEV_SVG}<span class="hs-healthy-dot" aria-hidden="true"></span><span class="hs-fold-row-t">${esc(lq(r.label))}</span>${r.detail ? `<span class="hs-fold-row-d">${esc(lq(r.detail))}</span>` : ""}</span>`
         + `<span class="hs-fold-row-a">${expanded ? tx("common.collapse", "收起") : tx("common.expand", "展开")}</span>`
@@ -140,7 +141,7 @@
     }
     const rows = collapsed
       ? ""
-      : `<div class="hs-rows">${(sec.rows || []).map((r, rIdx) => renderRow(r, slotId, `${secKey}:${rIdx}`, opts)).join("")}</div>`;
+      : `<div class="hs-rows">${(sec.rows || []).map((r, rIdx) => renderRow(r, slotId, `${secKey}:${r.key || rIdx}`, opts)).join("")}</div>`;
     return `<div class="hs-sec${collapsed ? " is-collapsed" : ""}" data-hs-sec-box="${esc(secKey)}">${head}${rows}</div>`;
   }
 

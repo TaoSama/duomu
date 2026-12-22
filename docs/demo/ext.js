@@ -590,6 +590,7 @@
 
   function marketsHTML(mr, state = {}) {
     const ms = mr?.markets || [];
+    const fetchMachines = mr?.fetch_machines || [];
     const model = marketModel(mr, state.phaseOverlay);
     const offIds = autoOffIds(state.ext);
     const hasBatch = model.count >= 2;
@@ -627,7 +628,7 @@
       return `<li class="row market-entry">${entryTile(e, have)}<div><div class="meta"><b>${esc(loc.name || e.id)}</b>${verMeta}${paused ? `<span class="entry-auto-off">· ${esc(tx("ext.upPausedHint", null, "已暂停自动更新"))}</span>` : ""}</div><div class="text">${esc(loc.description || "")}</div>${errLine}</div><span class="right market-act">${pill}${act}</span></li>`;
     };
     const market = (m) => `<div class="card market" data-market="${esc(m.repo)}">
-        <div class="card-h market-h">${symTile("folder-git-2")}<div class="market-t"><b>${esc(m.name || m.repo)}</b><span class="muted mono">${esc(m.repo)}${m.ref ? "@" + esc(m.ref) : ""}${m.commit ? " · " + esc(m.commit.slice(0, 7)) : ""}</span></div>
+        <div class="card-h market-h">${symTile("folder-git-2")}<div class="market-t"><b>${esc(m.name || m.repo)}</b><span class="muted mono" title="${esc(m.repo)}">${esc(m.repo)}${m.ref ? "@" + esc(m.ref) : ""}${m.commit ? " · " + esc(m.commit.slice(0, 7)) : ""}</span>${/[:@]/.test(m.repo) ? `<span class="muted">${esc(tx("ext.marketFetchedOn", { machine: machineName(fetchMachines, m.fetch_machine) }, "拉取电脑 " + machineName(fetchMachines, m.fetch_machine)))}</span>` : ""}</div>
           ${m.disabled ? `<span class="pill off">${esc(tx("ext.marketDisabled", null, "已停用"))}</span>` : m.error ? `<span class="pill bad">${esc(tx("ext.stError", null, "出错"))}</span>` : `<span class="pill ok">${esc(tx("ext.marketAvail", null, "可用"))}</span>`}${m.has_token ? `<span class="pill plain off">${esc(tx("ext.marketHasToken", null, "有 token"))}</span>` : ""}
           <button class="btn small" data-market-disable="${!m.disabled}">${esc(m.disabled ? tx("ext.marketEnable", null, "启用") : tx("ext.marketDisable", null, "停用"))}</button>
           <button class="btn small danger" data-market-remove>${esc(tx("common.remove", null, "移除"))}</button></div>
@@ -653,9 +654,11 @@
       ${body}
       <div class="card"><div class="card-h">${cardTitle("plus", tx("ext.marketAddTitle", null, "添加市场"))}</div>
         <form class="form" id="market-form"><div class="set-grid">
+          <label>${esc(tx("ext.marketKind", null, "来源"))}<select name="source_kind"><option value="github">GitHub</option><option value="git">${esc(tx("ext.marketGit", null, "自定义 Git"))}</option></select></label>
           <label>${esc(tx("ext.marketRepo", null, "仓库"))}<input name="repo" placeholder="owner/name" autocorrect="off" autocapitalize="off" spellcheck="false" required></label>
           <label>${esc(tx("ext.marketRef", null, "分支或标签"))}<input name="ref" placeholder="${esc(tx("ext.marketRefPh", null, "默认分支"))}" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
-          <label class="span2">${esc(tx("ext.marketToken", null, "Token（私有仓库需要）"))}<input name="token" type="password" autocomplete="off" placeholder="${esc(tx("ext.marketTokenPh", null, "留空不改"))}"><small>${esc(tx("ext.marketTokenHint", null, "只存在 hub 上，填完不再显示。填已有市场的仓库就是更新它的分支或 token。"))}</small></label>
+          <label data-market-fetch-field hidden>${esc(tx("ext.marketFetch", null, "拉取电脑"))}<select name="fetch_machine"><option value="">hub</option>${fetchMachines.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("")}</select><small>${esc(tx("ext.marketFetchHint", null, "使用这台电脑上的 Git 认证。安装后可另选运行电脑。"))}</small></label>
+          <label data-market-token-field class="span2">${esc(tx("ext.marketToken", null, "Token（私有仓库需要）"))}<input name="token" type="password" autocomplete="off" placeholder="${esc(tx("ext.marketTokenPh", null, "留空不改"))}"><small>${esc(tx("ext.marketTokenHint", null, "只存在 hub 上，填完不再显示。填已有市场的仓库就是更新它的分支或 token。"))}</small></label>
         </div><div class="form-actions"><button class="btn primary small">${esc(tx("ext.marketAddBtn", null, "添加或更新"))}</button></div></form></div>`;
   }
 

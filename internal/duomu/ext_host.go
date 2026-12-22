@@ -106,11 +106,12 @@ type extHost struct {
 
 // extRun is one enabled extension's connection.
 type extRun struct {
-	h      *extHost
-	man    *ExtManifest
-	set    ExtSetting
-	cancel context.CancelFunc
-	wake   chan struct{}
+	h             *extHost
+	man           *ExtManifest
+	set           ExtSetting
+	usageProvider *usageProviderSnapshot // guarded by h.mu
+	cancel        context.CancelFunc
+	wake          chan struct{}
 
 	mu                sync.Mutex
 	peer              *extproto.Peer
@@ -776,6 +777,11 @@ func (r *extRun) event(name string, params json.RawMessage) {
 		reattached := r.statusAt.Before(r.channelAttachedAt)
 		r.proc = st
 		r.mu.Unlock()
+		if r.man.has(extproto.CapUsageProvider) && st.State != extRunning {
+			r.h.mu.Lock()
+			r.usageProvider = nil
+			r.h.mu.Unlock()
+		}
 		if st.State == extRunning && was != extRunning {
 			go func() {
 				r.refreshStatus(context.Background())
@@ -816,6 +822,11 @@ func (r *extRun) event(name string, params json.RawMessage) {
 // process side keeps them on its computer).
 func (r *extRun) handle(ctx context.Context, method string, params json.RawMessage) (any, error) {
 	switch method {
+	case extproto.MUsageProviderPublish:
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return r.publishUsage(params, time.Now())
 	case extproto.MChannelDelivery:
 		var d extproto.Delivery
 		if err := json.Unmarshal(params, &d); err != nil {
@@ -1027,13 +1038,14 @@ const extHeaderStatusWait = 30 * time.Second
 // headerStatusSlot is one enabled header_status extension's current reading
 // for the session header bar.
 type headerStatusSlot struct {
-	ID      string                 `json:"id"`
-	Name    string                 `json:"name"`
-	Label   string                 `json:"label,omitempty"`
-	IconURL string                 `json:"icon_url,omitempty"`
-	State   string                 `json:"state"` // ok | starting | error
-	Error   string                 `json:"error,omitempty"`
-	Status  *extproto.HeaderStatus `json:"status,omitempty"`
+	ID       string                 `json:"id"`
+	Name     string                 `json:"name"`
+	Label    string                 `json:"label,omitempty"`
+	IconURL  string                 `json:"icon_url,omitempty"`
+	State    string                 `json:"state"` // ok | starting | error
+	Error    string                 `json:"error,omitempty"`
+	Status   *extproto.HeaderStatus `json:"status,omitempty"`
+	LiveOnly bool                   `json:"live_only,omitempty"`
 }
 
 func (h *extHost) headerStatuses(ctx context.Context, model string, fresh bool) []headerStatusSlot {

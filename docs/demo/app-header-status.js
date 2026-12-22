@@ -31,6 +31,10 @@ duomuApp.register(function* (shared) {
     const persistIds = new Set();
     const merged = next.map((slot) => {
       if (!slot || !slot.id) return slot;
+      if (slot.live_only) {
+        hdrStatus.slotSavedAt.delete(slot.id);
+        return slot;
+      }
       const prev = prevById.get(slot.id);
       const prevSavedAt = hdrStatus.slotSavedAt.get(slot.id);
       if (shared.hsCache.hasReadableStatus(slot)) {
@@ -458,7 +462,7 @@ duomuApp.register(function* (shared) {
     if (foldRowBtn) {
       e.stopPropagation();
       const key = foldRowBtn.dataset.hsFoldRow;
-      hdrStatus.expandedFolds[key] = !hdrStatus.expandedFolds[key];
+      hdrStatus.expandedFolds[key] = foldRowBtn.getAttribute("aria-expanded") !== "true";
       renderHeaderStatus({ anchorSelector: `[data-hs-fold-row="${CSS.escape(key)}"]` });
       return;
     }

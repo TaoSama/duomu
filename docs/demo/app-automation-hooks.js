@@ -534,6 +534,13 @@ duomuApp.register(function* (shared) {
         : sub === "markets" ? duomuExt.marketsHTML(shared.autoData.markets, { loading: hState.marketsLoading, error: hState.marketsErr, ext, checking: hState.marketChecking, updatingAll: hState.marketUpdatingAll, phaseOverlay: hState.phaseOverlay })
         : sub === "webhooks" ? duomuExt.pageHead(globalThis.DuomuI18n?.t("auto.webhooksTitle") ?? "Webhook 与来源策略") + (r ? (0, shared.hooksHTML)(r) : hState.settingsErr ? `<div class="card"><div class="skel-err"><p class="ext-warn bad">${(0, shared.esc)(hState.settingsErr)}</p><button type="button" class="btn small" data-auto-retry="settings">${globalThis.DuomuI18n?.t("auto.retry") ?? "重试"}</button></div></div>` : `<div class="card" aria-busy="true"><div class="skel-status" role="status"><span class="spinner small" aria-hidden="true"></span><span>${globalThis.DuomuI18n?.t("auto.loading") ?? "正在读取…"}</span></div></div>`)
         : duomuExt.hooksList(ext, shared.autoData.inbox, shared.autoData.markets, hState);
+      const marketForm = body.querySelector("#market-form");
+      marketForm?.source_kind.addEventListener("change", () => {
+        const isGit = marketForm.source_kind.value === "git";
+        marketForm.repo.placeholder = isGit ? "git@git.example.com:team/repo.git" : "owner/name";
+        marketForm.querySelector("[data-market-fetch-field]").hidden = !isGit;
+        marketForm.querySelector("[data-market-token-field]").hidden = isGit;
+      });
       if (reconcileFolds) body.querySelectorAll("[data-bot-section]").forEach((d) => { d.open = folds.has(d.dataset.botSection); });
       const logFold = body.querySelector("details[data-update-log-fold]");
       if (logFold && logFoldOpen) logFold.open = true;

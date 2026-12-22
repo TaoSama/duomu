@@ -39,7 +39,16 @@ func (s *Server) marketViews(ms []ExtMarket) []marketView {
 }
 
 func (s *Server) marketPayload(ms []ExtMarket) map[string]any {
+	fetchMachines := []Machine{}
+	if s.herdr != nil {
+		for _, m := range s.herdr.Machines() {
+			if m.Online && m.marketGit != nil {
+				fetchMachines = append(fetchMachines, m)
+			}
+		}
+	}
 	return map[string]any{
+		"fetch_machines": fetchMachines,
 		"markets":        s.marketViews(ms),
 		"auto_update":    s.ext.autoUpdateSettings(),
 		"active_jobs":    s.ext.activeUpdateJobs(),
@@ -79,14 +88,15 @@ func (s *Server) extCheckMarkets(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) extAddMarket(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Repo  string `json:"repo"`
-		Ref   string `json:"ref"`
-		Token string `json:"token"` // kept on the hub only, never sent back
+		Repo         string `json:"repo"`
+		Ref          string `json:"ref"`
+		Token        string `json:"token"` // kept on the hub only, never sent back
+		FetchMachine string `json:"fetch_machine"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	if _, err := s.ext.addMarket(r.Context(), strings.TrimSpace(body.Repo), strings.TrimSpace(body.Ref), strings.TrimSpace(body.Token)); err != nil {
+	if _, err := s.ext.addMarket(r.Context(), strings.TrimSpace(body.Repo), strings.TrimSpace(body.Ref), strings.TrimSpace(body.Token), strings.TrimSpace(body.FetchMachine)); err != nil {
 		payload := s.currentMarketPayload()
 		payload["error"] = err.Error()
 		writeJSON(w, 400, payload)

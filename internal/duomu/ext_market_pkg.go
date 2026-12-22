@@ -16,15 +16,14 @@ import (
 )
 
 // Getting a marketplace package's files onto the hub: either a directory of
-// the repository at the pinned commit (path), or a built archive attached to
-// one of its GitHub releases (package), checked against the sha256 and size
-// the index gives. Both unpack the same careful way: no links, nothing
-// outside the package directory, nothing larger than the limits.
+// the repository at the pinned commit (path), or a built archive (package)
+// checked against the index's SHA-256 and size. Extraction rejects links,
+// paths outside the package directory, and files above the size limits.
 
 const marketReleaseScheme = "release:" // package.url: release:<tag>/<file>
 
-// MarketPackage is a built archive (.tar.gz, files at its root) attached to
-// a release of the marketplace repository.
+// MarketPackage is a built archive (.tar.gz with files at its root) from
+// a GitHub release or a Git blob at the indexed commit.
 type MarketPackage struct {
 	URL    string `json:"url"`
 	SHA256 string `json:"sha256"`
@@ -44,8 +43,15 @@ func (p *MarketPackage) release() (tag, file string, ok bool) {
 	return tag, file, true
 }
 
+func (p *MarketPackage) isGit() bool {
+	return p != nil && strings.HasPrefix(p.URL, marketGitScheme)
+}
+
 func (p *MarketPackage) valid() bool {
 	_, _, ok := p.release()
+	if p.isGit() {
+		ok = cleanMarketGitPath(strings.TrimPrefix(p.URL, marketGitScheme))
+	}
 	_, err := hex.DecodeString(p.SHA256)
 	return ok && err == nil && len(p.SHA256) == 64 && p.Size > 0 && p.Size <= marketTarMost
 }
@@ -62,7 +68,11 @@ func validEntry(e MarketEntry) bool {
 }
 
 // fetchEntry writes the files of e into dst.
-func (h *extHost) fetchEntry(ctx context.Context, repo, commit string, e *MarketEntry, dst string) error {
+func (h *extHost) fetchEntry(ctx context.Context, mk ExtMarket, e *MarketEntry, dst string) error {
+	if validMarketGitURL(mk.Repo) {
+		return h.fetchGitEntry(ctx, mk, e, dst)
+	}
+	repo, commit := mk.Repo, mk.Commit
 	toks, err := h.marketTokens()
 	if err != nil {
 		return err
@@ -80,10 +90,7 @@ func (h *extHost) fetchEntry(ctx context.Context, repo, commit string, e *Market
 	if err != nil {
 		return fmt.Errorf("下载 %s：%v", e.Package.URL, err)
 	}
-	return extractTar(b, dst, marketTarMost, func(name string) (string, bool) {
-		rel := strings.TrimPrefix(name, "./")
-		return rel, rel != "" && rel != "."
-	})
+	return extractMarketArchive(b, dst)
 }
 
 // downloadMarketRelease checks the size and sha256 of the public or private asset.

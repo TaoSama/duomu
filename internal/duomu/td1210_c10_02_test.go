@@ -433,7 +433,7 @@ func TestC1002ExtInstallUsesHostContextNotRequest(t *testing.T) {
 	old := marketAPI
 	marketAPI = srv.URL
 	t.Cleanup(func() { marketAPI = old })
-	if _, err := h.addMarket(context.Background(), "owner/repo", "", "tok"); err != nil {
+	if _, err := h.addMarket(context.Background(), "owner/repo", "", "tok", ""); err != nil {
 		t.Fatal(err)
 	}
 

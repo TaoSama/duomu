@@ -315,6 +315,16 @@ func (h *extHost) usageHeaderStatus(ctx context.Context, model string, fresh boo
 	if h.s != nil && h.s.usage != nil {
 		pace = h.s.usage.TodayPace(ctx, now)
 	}
+	providers := h.usageProviders(now)
+	if strings.HasPrefix(cfg.FocusOverride, "ext:") {
+		active := false
+		for _, p := range providers {
+			active = active || p.id == cfg.FocusOverride
+		}
+		if !active {
+			cfg.FocusOverride = "auto"
+		}
+	}
 	hs := buildSubUsageHeaderStatusWithPace(snap, cfg, model, now, pace)
 	if snap.TransientEmpty && (len(aggregateSubSnapshotAccounts(snap, cfg.DedupeAccounts, now)) == 0 || hs.Compact == "用量 · 未检测到订阅") {
 		slot.State = "error"
@@ -323,6 +333,14 @@ func (h *extHost) usageHeaderStatus(ctx context.Context, model string, fresh boo
 		hs.Error = "暂不可达，稍后自动重试"
 		hs.Items = []extproto.HeaderStatusItem{
 			{Label: "订阅用量", Value: "暂不可用", Tone: "warn"},
+		}
+	}
+	if len(providers) > 0 {
+		slot.LiveOnly = true
+		noBuiltin := len(aggregateSubSnapshotAccounts(snap, cfg.DedupeAccounts, now)) == 0
+		mergeUsageProviders(&hs, cfg, providers, noBuiltin, now)
+		if noBuiltin {
+			slot.State, slot.Error = "ok", ""
 		}
 	}
 	slot.Status = &hs
@@ -356,10 +374,19 @@ func (h *extHost) doUsageAction(ctx context.Context, name string, args map[strin
 	case "set_header_focus":
 		focus, _ := args["focus"].(string)
 		focus = strings.ToLower(strings.TrimSpace(focus))
+		var providerName string
 		switch focus {
 		case "", "auto", "all", "claude", "codex", "antigravity":
 		default:
-			return nil, extproto.Errorf(extproto.ErrInvalidParams, "unsupported focus %q", focus)
+			for _, p := range h.usageProviders(time.Now()) {
+				if p.id == focus {
+					providerName = p.data.Name
+					break
+				}
+			}
+			if providerName == "" {
+				return nil, extproto.Errorf(extproto.ErrInvalidParams, "unsupported focus %q", focus)
+			}
 		}
 		if err := h.store.writeKV(usageFocusKVKey, focus); err != nil {
 			return nil, extproto.Errorf(extproto.ErrInternal, "保存展示偏好失败：%v", err)
@@ -371,7 +398,10 @@ func (h *extHost) doUsageAction(ctx context.Context, name string, args map[strin
 		case "all":
 			label = "展示全部订阅"
 		default:
-			label = "顶栏固定显示 " + subProviderGroupTitle(focus)
+			if providerName == "" {
+				providerName = subProviderGroupTitle(focus)
+			}
+			label = "顶栏固定显示 " + providerName
 		}
 		return &actionOut{ActionResult: extproto.ActionResult{Text: label}}, nil
 	default:
