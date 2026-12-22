@@ -1,10 +1,12 @@
 package duomu
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,8 +20,12 @@ func writeCodexEffortFixture(t *testing.T, home, effort string) {
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	config := "model = \"gpt-6.3-astra\"\n"
+	if effort != "" {
+		config += "model_reasoning_effort = \"" + effort + "\"\n"
+	}
 	files := map[string]string{
-		"config.toml":       "model = \"gpt-6.3-astra\"\nmodel_reasoning_effort = \"" + effort + "\"\n",
+		"config.toml":       config,
 		"models_cache.json": `{"models":[{"slug":"gpt-6.2-sol","default_reasoning_effort":"medium","supported_reasoning_efforts":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"}]}]}`,
 	}
 	for name, contents := range files {
@@ -48,12 +54,14 @@ func TestModelEffortLaunchRejectsExplicitUnsupportedAliasEffort(t *testing.T) {
 
 func TestModelEffortResolution(t *testing.T) {
 	cases := []struct {
-		name, model, global, declared, explicit, want string
-		strict, invalid                               bool
+		name, kind, model, global, declared, explicit, want string
+		strict, invalid                                     bool
 	}{
 		{name: "model default", model: "gpt-6.2-sol", global: "persistent", declared: "high", want: "high"},
 		{name: "compatible config", model: "gpt-6.2-sol", global: "high", declared: "low"},
-		{name: "unset config uses the declared default", model: "gpt-6.2-sol", declared: "high", want: "high"},
+		{name: "Codex without a global effort inherits its profile", kind: "codex", model: "gpt-6.2-sol", declared: "high"},
+		{name: "Claude gateway without effortLevel uses the CLI default", kind: "claude", model: "opus"},
+		{name: "AGY variant does not set a cross-model effort", kind: "agy", model: "gemini-4-hydrogen", global: "medium"},
 		{name: "invalid declared default falls back to medium", model: "gpt-6.2-sol", global: "persistent", declared: "persistent", want: "medium"},
 		{name: "first supported without medium", model: "low-only", global: "persistent", want: "low"},
 		{name: "invalid explicit", model: "gpt-6.2-sol", global: "persistent", explicit: "persistent", strict: true, invalid: true},
@@ -64,10 +72,12 @@ func TestModelEffortResolution(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			info := &ModelInfo{DefaultEffort: tc.global, Models: []ModelOpt{
+			info := &ModelInfo{Kind: tc.kind, Default: "gemini-3.8-flash", DefaultEffort: tc.global, Models: []ModelOpt{
 				{ID: "gpt-6.2-sol", Efforts: []string{"low", "medium", "high", "xhigh", "max"}, DefaultEffort: tc.declared},
 				{ID: "gpt-6.3-astra"},
 				{ID: "low-only", Efforts: []string{"low"}},
+				{ID: "opus", Efforts: []string{"low", "medium", "high", "max"}},
+				{ID: "gemini-4-hydrogen", Efforts: []string{"low", "high", "xhigh"}},
 			}}
 			got, err := resolveModelEffort(info, tc.model, tc.explicit, tc.strict)
 			if got != tc.want || (err != nil) != tc.invalid {
@@ -177,22 +187,34 @@ func TestQueuedModelSwitchValidatesAndResolvesEffort(t *testing.T) {
 	writeCodexEffortFixture(t, s.home, "persistent")
 	t.Cleanup(func() { s.clearPendingSwitch(pane) })
 
-	postModel := func(effort string) *httptest.ResponseRecorder {
+	postModel := func(effort, from string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(
-			`{"kind":"codex","model":"gpt-6.2-sol","effort":"`+effort+`","from":["gpt-6.3-astra","persistent"],"queue":true}`))
+			`{"kind":"codex","model":"gpt-6.2-sol","effort":"`+effort+`","from":["gpt-6.3-astra","`+from+`"],"queue":true}`))
 		req.SetPathValue("id", pane)
 		rec := httptest.NewRecorder()
 		s.switchModel(rec, req)
 		return rec
 	}
-	if rec := postModel(""); rec.Code != http.StatusOK {
+	if rec := postModel("", "persistent"); rec.Code != http.StatusOK {
 		t.Fatalf("implicit effort returned %d %s", rec.Code, rec.Body)
 	}
-	if rec := postModel("persistent"); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "low, medium, high, xhigh, max") {
+	if rec := postModel("persistent", "persistent"); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "low, medium, high, xhigh, max") {
 		t.Fatalf("invalid explicit effort returned %d %s", rec.Code, rec.Body)
 	}
-	if pending := s.pendingSwitch(pane); pending == nil || pending.Model != "gpt-6.2-sol" || pending.Effort != "medium" {
-		t.Fatalf("queued model/effort = %+v; want gpt-6.2-sol medium", pending)
+	assertEffort := func(want string) {
+		t.Helper()
+		if pending := s.pendingSwitch(pane); pending == nil || pending.Model != "gpt-6.2-sol" || pending.Effort != want {
+			t.Fatalf("queued model/effort = %+v; want gpt-6.2-sol %q", pending, want)
+		}
+	}
+	assertEffort("medium")
+
+	writeCodexEffortFixture(t, s.home, "")
+	for _, tc := range []struct{ from, want string }{{"persistent", "medium"}, {"high", ""}, {"", ""}} {
+		if rec := postModel("", tc.from); rec.Code != http.StatusOK {
+			t.Fatalf("switch from %q returned %d %s", tc.from, rec.Code, rec.Body)
+		}
+		assertEffort(tc.want)
 	}
 }
 
@@ -200,5 +222,88 @@ func TestCodexModelListParsesDefaultEffort(t *testing.T) {
 	models := parseCodexModelList([]byte(`{"data":[{"model":"gpt-6.2-sol","defaultReasoningEffort":"high","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]}]}`))
 	if len(models) != 1 || models[0].ID != "gpt-6.2-sol" || models[0].DefaultEffort != "high" || strings.Join(models[0].Efforts, ",") != "low,high" {
 		t.Fatalf("Codex catalog: %+v", models)
+	}
+}
+
+func TestModelEffortLaunchPreservesAgentDefaults(t *testing.T) {
+	t.Run("Claude gateway without effortLevel", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+		writeFiles(t, home, map[string]string{
+			".claude/settings.json": `{"env":{"ANTHROPIC_DEFAULT_OPUS_MODEL":"gateway-opus","CLAUDE_CODE_MODEL_CAPABILITIES":"gateway-opus=effort,xhigh_effort"}}`,
+		})
+		assertUnchangedModelArgs(t, &Server{home: home}, "claude", "opus", []string{"--model", "opus"})
+	})
+	t.Run("AGY cross-model launch", func(t *testing.T) {
+		s := &Server{home: agyHome(t)}
+		_, err := s.models.get(t.Context(), "agy", false, func(_ context.Context) (*ModelInfo, bool) {
+			info := &ModelInfo{Kind: "agy"}
+			s.fillAgyModels(info, agyKnownVariants())
+			return info, true
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertUnchangedModelArgs(t, s, "agy", "gemini-4-hydrogen", []string{"--model", "gemini-4-hydrogen"})
+	})
+	t.Run("Codex explicit profile", func(t *testing.T) {
+		s := &Server{home: t.TempDir()}
+		writeCodexEffortFixture(t, s.home, "")
+		writeFiles(t, s.codexHome(), map[string]string{"config.toml": "[profiles.fast]\nmodel_reasoning_effort = \"high\"\n"})
+		assertUnchangedModelArgs(t, s, "codex", "gpt-6.2-sol", []string{"-p", "fast", "-m", "gpt-6.2-sol"})
+	})
+}
+
+func assertUnchangedModelArgs(t *testing.T, s *Server, kind, model string, args []string) {
+	t.Helper()
+	got, run, err := s.resolveLaunchEffort(t.Context(), "", kind, nil, args, true)
+	if err != nil || !slices.Equal(got, args) || run != [2]string{model, ""} {
+		t.Fatalf("launch args = %q, run = %q, err = %v; want %q with inherited effort", got, run, err, args)
+	}
+}
+
+func TestRemoteModelRefreshInvalidatesLaunchCache(t *testing.T) {
+	var calls atomic.Int32
+	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		effort := "persistent"
+		if calls.Load() > 1 {
+			effort = "medium"
+		}
+		writeJSON(w, http.StatusOK, ModelInfo{Kind: "codex", DefaultEffort: effort, Models: []ModelOpt{{ID: "gpt-6.2-sol", Efforts: []string{"medium"}}}})
+	})
+	h, machine := remoteNode(t, newFakeHerdr(t), api, true)
+	s := &Server{herdr: h}
+	if got := s.modelsOn(t.Context(), machine.ID, "codex").DefaultEffort; got != "persistent" {
+		t.Fatalf("initial effort = %q", got)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/models?kind=codex&machine="+machine.ID+"&refresh=1", nil)
+	rec := httptest.NewRecorder()
+	s.routed(s.listModels)(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("refresh returned %d %s", rec.Code, rec.Body)
+	}
+	if got := s.modelsOn(t.Context(), machine.ID, "codex").DefaultEffort; got != "medium" || calls.Load() != 3 {
+		t.Fatalf("effort after refresh = %q, requests = %d; want medium and 3 requests", got, calls.Load())
+	}
+}
+
+func TestRouterRemembersResolvedModelEffort(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	fakeAgentBin(t, "codex", "exit 1")
+	writeCodexEffortFixture(t, sp.s.home, "persistent")
+	sp.st.Settings.RouterKind = "codex"
+	sp.st.Settings.RouterModel = "gpt-6.2-sol"
+	sp.st.Settings.RouterEffort = "persistent"
+
+	launchRouter(t, sp)
+	pane := sp.s.herdr.paneOfName(t.Context(), routerName)
+	run, ok := sp.s.herdr.Run(pane)
+	if !ok || *run != [2]string{"gpt-6.2-sol", "medium"} {
+		t.Fatalf("router pane %q run = %v; want gpt-6.2-sol medium", pane, run)
+	}
+	if got := sp.routerRunLocked(); got == nil || *got != [2]string{"gpt-6.2-sol", "persistent"} {
+		t.Fatalf("configured router launch identity = %v; want the requested model and effort", got)
 	}
 }

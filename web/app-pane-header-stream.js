@@ -353,7 +353,7 @@ duomuApp.register(function* (shared) {
       const info = await (0, shared.modelsFor)(s.kind, s.machine);
       const target = (0, shared.modelOption)(info, to.model);
       if (target?.efforts?.length && !target.efforts.includes(to.effort)) {
-        to.effort = (0, shared.defaultEffortOf)(info, target);
+        to.effort = (0, shared.defaultEffortOf)(info, target, to.effort);
         const effLabel = shared.EFFORT_LABEL[to.effort] || to.effort;
         adaptedNote = txPane("pane.queueAdaptedNote", "（思考强度已自动适配为 {effort}）", { effort: effLabel });
       }

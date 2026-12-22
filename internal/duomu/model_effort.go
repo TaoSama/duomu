@@ -15,6 +15,10 @@ const (
 	modelLookupBackoff    = 15 * time.Second
 )
 
+func nodeModelKey(machine, kind string) string {
+	return machine + "\x00" + kinds[kind]
+}
+
 // modelsOn reads the target computer's catalog. A slow or older node leaves
 // launch and switching usable, and misses are briefly cached.
 func (s *Server) modelsOn(ctx context.Context, machine, kind string) *ModelInfo {
@@ -25,7 +29,7 @@ func (s *Server) modelsOn(ctx context.Context, machine, kind string) *ModelInfo 
 	if machine == "" {
 		return s.localModelsForLaunch(ctx, kind)
 	}
-	key := machine + "\x00" + kind
+	key := nodeModelKey(machine, kind)
 	ctx, cancel := context.WithTimeout(ctx, remoteModelLookupWait)
 	defer cancel()
 	info, err := s.models.getWithBackoff(ctx, key, false, modelLookupBackoff, func(ctx context.Context) (*ModelInfo, bool) {
@@ -124,11 +128,18 @@ func resolveModelEffort(info *ModelInfo, model, effort string, strict bool) (str
 			return "", &unsupportedModelEffort{model: model, effort: effort, supported: m.Efforts}
 		}
 	}
-	if slices.Contains(m.Efforts, info.DefaultEffort) {
-		if effort == "" {
-			return "", nil
-		}
-		return info.DefaultEffort, nil
+	// AGY settings name a variant of the default model, so that level
+	// does not carry over to another model.
+	global := info.DefaultEffort
+	if info.Kind == "agy" && model != info.Default {
+		global = ""
+	}
+	compatible := slices.Contains(m.Efforts, global)
+	if effort == "" && (info.Kind == "agy" || global == "" || compatible) {
+		return "", nil
+	}
+	if compatible {
+		return global, nil
 	}
 	return modelEffortDefault(m), nil
 }

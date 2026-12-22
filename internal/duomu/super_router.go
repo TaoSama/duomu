@@ -121,16 +121,21 @@ func (sp *Super) ensureRouterLocked(explicit, sourceOffline bool) {
 			}
 			if err == nil {
 				var pane, ws string
-				pane, ws, err = sp.s.startAgentAs(lctx, machine, kinds[kind], routerName, sp.routerCwd(machine), label, alias, args)
+				resolved, actualRun, resolveErr := sp.s.resolveLaunchEffort(lctx, machine, kinds[kind], alias, args, false)
+				if resolveErr != nil {
+					err = resolveErr
+				} else {
+					pane, ws, err = sp.s.startPreparedAgent(lctx, machine, kinds[kind], routerName, sp.routerCwd(machine), label, alias, resolved, nil)
+				}
 				switch {
 				case nameTaken(err) && pane != "":
-					name, kept, err = sp.settleNameTaken(lctx, machine, pane, ws, kinds[kind], alias, args)
+					name, kept, err = sp.settleNameTaken(lctx, machine, pane, ws, kinds[kind], alias, resolved)
 				case pane != "":
 					name = routerName
 				}
 				var he *HerdrError
 				if !kept && pane != "" && (err == nil || errors.As(err, &he) && he.Code == "agent_not_ready") {
-					sp.s.herdr.RememberRun(pane, aliasModel(alias, model), effort)
+					sp.s.herdr.RememberRun(pane, actualRun[0], actualRun[1])
 				}
 			}
 		} else {

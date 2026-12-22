@@ -166,6 +166,12 @@ func (c *modelCache) getWithBackoff(ctx context.Context, key string, refresh boo
 	}
 }
 
+func (c *modelCache) invalidate(key string) {
+	c.Lock()
+	defer c.Unlock()
+	delete(c.entries, key)
+}
+
 func (c *modelCache) last(key string) *ModelInfo {
 	c.Lock()
 	defer c.Unlock()

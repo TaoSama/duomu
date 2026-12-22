@@ -111,10 +111,12 @@ duomuApp.register(function* (shared) {
   const effortsOf = (info, m) => m?.efforts || info.efforts || [];
   const modelOption = (info, id) => (info.models || []).find((m) => m.id === (id || info.default));
   function defaultEffortOf(info, m, preferred = "") {
-    const global = info.default_effort || "";
+    const global = info.kind === "agy" && m?.id !== info.default ? "" : info.default_effort || "";
     const effs = m?.efforts;
     if (!effs) return preferred || global || m?.default_effort || "";
-    return [preferred, global, m.default_effort, "medium"].find((e) => e && effs.includes(e)) || effs[0] || "";
+    const declared = [preferred, global, m.default_effort].find((e) => e && effs.includes(e));
+    if (declared || !(preferred || global)) return declared || "";
+    return effs.includes("medium") ? "medium" : effs[0] || "";
   }
   // Launcher aliases from each computer's shell rc file, as the hub last read them.
   let aliasInfo = null;

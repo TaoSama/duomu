@@ -179,6 +179,12 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
+			if path == "/api/models" && r.Method == http.MethodGet && resp.StatusCode == http.StatusOK {
+				q := r.URL.Query()
+				if q.Get("refresh") != "" {
+					s.models.invalidate(nodeModelKey(machine, q.Get("kind")))
+				}
+			}
 			if r.Pattern == paneChatRoute && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 				resp.Body = s.filterNodeChatScrollback(r.Context(), resp.Body, r.PathValue("id"))
 				resp.Body = s.tapRemoteChatSearchIndex(r.Context(), resp.Body, r, machine)
