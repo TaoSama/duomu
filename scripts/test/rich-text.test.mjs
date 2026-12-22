@@ -247,6 +247,80 @@ test("a Mermaid export exception sends an immediate empty reply", async () => {
   assert.deepEqual(messages, [["duomu-diagram-svg", ""]]);
 });
 
+test("Mermaid export waits for an in-flight render and supports on-demand render-export", async () => {
+  let handler, releaseRender;
+  const messages = [];
+  const parent = { postMessage: (msg) => messages.push(msg) };
+  let renderedSvg = null;
+  const fakeSvg = {
+    cloneNode() { return { attributes: [], style: { setProperty() {} }, setAttribute() {}, querySelectorAll: () => [] }; },
+    querySelectorAll: () => [],
+    closest: () => null,
+    matches: () => false,
+    viewBox: { baseVal: { width: 320, height: 80 } },
+    getBoundingClientRect: () => ({ width: 320, height: 80 }),
+  };
+  const host = {
+    set innerHTML(val) { renderedSvg = val ? fakeSvg : null; },
+    querySelector: (sel) => (sel === "svg" ? renderedSvg : null),
+    querySelectorAll: () => [],
+  };
+  const applied = new Map();
+  vm.runInNewContext(read("web/rich-diagram.js"), {
+    document: {
+      querySelector: (sel) => (sel === "#diagram" ? host : { textContent: "" }),
+      body: { getBoundingClientRect: () => ({ height: 90 }) },
+      documentElement: { style: { setProperty: (k, v) => applied.set(k, v) } },
+      getElementById: () => null,
+    },
+    getComputedStyle: () => ({ getPropertyValue: () => "" }),
+    XMLSerializer: class { serializeToString() { return '<svg width="320" height="80"></svg>'; } },
+    parent, window: { addEventListener: (_, fn) => { handler = fn; } },
+    ResizeObserver: class { observe() {} }, console: { warn() {} },
+    mermaid: {
+      initialize() {},
+      render: () => new Promise((resolve) => {
+        releaseRender = () => resolve({ svg: "<svg></svg>" });
+      }),
+    },
+  });
+
+  const renderTask = handler({ source: parent, data: { type: "duomu-diagram-render", source: "flowchart LR\nA-->B", palette: { "--bg": "#fff" } } });
+  const exportTask = handler({ source: parent, data: { type: "duomu-diagram-export" } });
+  assert.equal(messages.some((m) => m.type === "duomu-diagram-svg"), false, "export must wait for in-flight render");
+  releaseRender();
+  await Promise.all([renderTask, exportTask]);
+  const svgMsg = messages.find((m) => m.type === "duomu-diagram-svg");
+  assert.equal(svgMsg?.svg, '<svg width="320" height="80"></svg>');
+
+  // On-demand render-export updates palette and echoes request id
+  messages.length = 0;
+  const onDemand = handler({
+    source: parent,
+    data: { type: "duomu-diagram-render-export", id: "req-42", source: "flowchart LR\nA-->B", palette: { "--bg": "#0b0b0c", "--fg": "#ececee" }, narrow: false },
+  });
+  releaseRender();
+  await onDemand;
+  assert.equal(applied.get("--bg"), "#0b0b0c");
+  assert.equal(applied.get("--fg"), "#ececee");
+  assert.deepEqual(JSON.parse(JSON.stringify(messages)), [{ type: "duomu-diagram-svg", id: "req-42", svg: '<svg width="320" height="80"></svg>' }]);
+});
+
+test("tables inside details omit nested share-block buttons while rendering full table markup", () => {
+  const source = [
+    "<details>",
+    "<summary>额度参考</summary>",
+    "",
+    "| 功能 | 额度 |",
+    "| --- | --- |",
+    "| 语音 | 60 分钟 |",
+    "</details>",
+  ].join("\n");
+  const html = md(source, { rich: true, shareBlocks: true });
+  assert.match(html, /<details class="rich-details">[\s\S]*<table>[\s\S]*<td>60 分钟<\/td>/);
+  assert.doesNotMatch(html, /data-share-block="table"/);
+});
+
 test("shared frameSVG export validates source and opaque origin", async () => {
   const listeners = new Map();
   const ctx = {

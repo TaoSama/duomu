@@ -1241,3 +1241,160 @@ test("theme SVG capture receives the export palette and paints the loaded image"
   T.renderShareCanvas(model, pal, { mediaMap: T.state.mediaCache, createCanvas: () => canvas });
   assert.ok(canvas._ops.some(([op]) => op === "drawImage"));
 });
+
+test("details blocks parse and render full nested Markdown tables, lists and nested details without truncation", () => {
+  const { T } = loadShareCard({ lang: "zh", skin: "default", theme: "light" });
+  const entry = {
+    id: "e-details-table",
+    role: "collie",
+    at: "2026-12-22T14:48:00Z",
+    text: [
+      "<details>",
+      "<summary>各功能现有日免费额度参考（每日 00:00 重置）</summary>",
+      "",
+      "| 功能 | 日免费额度 |",
+      "| --- | --- |",
+      "| 语音通话 / 视频通话 | 60 分钟/天 / 30 分钟/天 |",
+      "| 生图 / 生视频 | App 60 张/天（PC 100 张） / 100 秒/天 |",
+      "| AI 演示文稿 | 3 轮/天（每轮含完整大纲与排版） |",
+      "| 录音纪要转写 | 120 分钟/天（含发言人区分） |",
+      "| 文档智能总结 | 20 篇/天（单篇上限 200 页） |",
+      "",
+      "- **补充说明**：超额后自动切入共享池",
+      "",
+      "<details><summary>嵌套说明</summary>",
+      "内部密码：token=nested-secret-999",
+      "</details>",
+      "",
+      "</details>",
+    ].join("\n"),
+  };
+  const blocks = T.parseMessageBlocks(entry, "m-det");
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].type, "details");
+  assert.ok(Array.isArray(blocks[0].blocks), "details must expose parsed child blocks");
+  assert.equal(blocks[0].blocks.some((b) => b.type === "table"), true);
+  const table = blocks[0].blocks.find((b) => b.type === "table");
+  assert.equal(table.rows.length, 5);
+
+  const bundle = T.resolveContextBundle({ target: entry, entries: [entry], topic: "额度参考" });
+  const model = T.buildRenderModel(bundle, { contextMode: "reply-only", sanitize: true, redactedIds: new Set() });
+  const pal = T.resolvePalette({ skin: "default", theme: "light", isDark: false });
+
+  const html = T.buildDomCardHtml(model, pal);
+  assert.match(html, /<table class="sc-table">/);
+  assert.doesNotMatch(html, /\|\s*---\s*\|/, "DOM must not expose raw markdown table separator");
+  assert.match(html, /文档智能总结/);
+  assert.match(html, /20 篇\/天（单篇上限 200 页）/);
+  assert.match(html, /<strong>补充说明<\/strong>/);
+  assert.doesNotMatch(html, /nested-secret-999/, "nested details must stay sanitized");
+
+  const canvas = createMockCanvas();
+  const layout = T.layoutCardCanvas(canvas.getContext(), model, pal);
+  const detailsOp = layout.ops.find((op) => op.kind === "details");
+  assert.ok(detailsOp && Array.isArray(detailsOp.childOps), "Canvas details op must contain structured childOps");
+  assert.equal(detailsOp.childOps.some((op) => op.kind === "table"), true);
+
+  T.renderShareCanvas(model, pal, { createCanvas: () => canvas });
+  const drawn = canvas._ops.filter((op) => op[0] === "fillText").map((op) => op[1]).join("");
+  assert.doesNotMatch(drawn, /\|\s*---\s*\|/, "Canvas must not draw raw markdown pipes");
+  assert.match(drawn, /语音通话/);
+  assert.match(drawn, /AI 演示文稿/);
+  assert.match(drawn, /录音纪要转写/);
+  assert.match(drawn, /文档智能总结/);
+  assert.match(drawn, /20 篇\/天/);
+  assert.match(drawn, /▾ 嵌套说明/);
+  assert.doesNotMatch(drawn, /nested-secret-999/);
+});
+
+test("Mermaid capture falls back to on-demand theme-aware renderer and preserves benign text with equals", async () => {
+  const { T, ctx } = loadShareCard({ lang: "zh", skin: "default", theme: "light" });
+  const entry = {
+    id: "e-mermaid-ondemand",
+    role: "collie",
+    at: "2026-12-22T14:48:00Z",
+    text: [
+      "```mermaid",
+      "flowchart LR",
+      "  A[1. 日免费额度] --> B[2. 共享免费池]",
+      "```",
+    ].join("\n"),
+  };
+  const bundle = T.resolveContextBundle({ target: entry, entries: [entry], msgEl: null });
+  T.state.bundle = bundle;
+  T.state.mediaCache.clear();
+
+  const renderCalls = [];
+  ctx.duomuRichText = {
+    async renderDiagramSVG(source, opts) {
+      renderCalls.push({ source, opts });
+      return '<svg xmlns="http://www.w3.org/2000/svg" width="520" height="80" viewBox="0 0 520 80"><text>online=1 日免费额度</text></svg>';
+    },
+  };
+  ctx.Image = class {
+    set src(value) {
+      this._src = value;
+      this.naturalWidth = 1040;
+      this.naturalHeight = 160;
+      queueMicrotask(() => this.onload?.());
+    }
+    get src() { return this._src; }
+  };
+
+  assert.equal(T.isSafeSvgMarkup('<svg viewBox="0 0 100 40"><text>online=1 only=true</text></svg>'), true);
+  assert.equal(T.isSafeSvgMarkup('<svg onload="alert(1)"><text>bad</text></svg>'), false);
+
+  const model = T.buildRenderModel(bundle, { contextMode: "reply-only", sanitize: true, redactedIds: new Set() });
+  const darkPal = T.resolvePalette(T.getActiveAppearance(), { tone: "dark", layout: "frame", frameSurface: "mist" });
+  await T.captureMediaForModel(model, darkPal);
+
+  assert.equal(renderCalls.length, 1);
+  assert.equal(renderCalls[0].opts.palette["--bg"], darkPal.bg);
+  assert.equal(renderCalls[0].opts.palette["--fg"], darkPal.fg);
+  assert.equal(renderCalls[0].opts.palette["--diagram-scheme"], "dark");
+  const cap = T.state.mediaCache.get("e-mermaid-ondemand:mermaid:0:san=1");
+  assert.ok(cap, "on-demand Mermaid capture must populate mediaCache even without chat iframe");
+  assert.equal(cap.width, 520);
+  assert.equal(cap.height, 80);
+
+  const canvas = createMockCanvas();
+  T.renderShareCanvas(model, darkPal, { mediaMap: T.state.mediaCache, createCanvas: () => canvas });
+  assert.ok(canvas._ops.some(([op]) => op === "drawImage"), "Mermaid bitmap must be drawn to Canvas");
+  const drawn = canvas._ops.filter((op) => op[0] === "fillText").map((op) => op[1]).join("\n");
+  assert.doesNotMatch(drawn, /已稳定占位/);
+});
+
+test("callout supports nested Markdown tables and lists and KPI notes do not truncate 3rd line", () => {
+  const { T } = loadShareCard({ lang: "zh", skin: "default", theme: "light" });
+  const entry = {
+    id: "e-rich-audit",
+    role: "collie",
+    at: "2026-12-22T14:48:00Z",
+    text: [
+      "```kpi",
+      "语音日免费 | 60 分钟 | 视频通话 30 分钟/天",
+      "7 天共享窗 | 月池×7/30 | 所有高级功能共享",
+      "5 小时共享窗 | 7 天窗 × 35% | 付费用户日免费用完后触发，滚动 5 小时重置并继续生效",
+      "月度套餐池 | ×5 / ×20 | 当月清零不结转",
+      "```",
+      "",
+      "> [!TIP] 核对清单",
+      "> - 第一项检查",
+      "> - 第二项检查",
+      ">",
+      "> | 项 | 状态 |",
+      "> | --- | --- |",
+      "> | 浅色 | 正常 |",
+    ].join("\n"),
+  };
+  const bundle = T.resolveContextBundle({ target: entry, entries: [entry], topic: "富文本核查" });
+  const model = T.buildRenderModel(bundle, { contextMode: "reply-only", sanitize: false, redactedIds: new Set() });
+  const pal = T.resolvePalette();
+  const canvas = createMockCanvas();
+  T.renderShareCanvas(model, pal, { createCanvas: () => canvas });
+  const drawn = canvas._ops.filter((op) => op[0] === "fillText").map((op) => op[1]).join("");
+  assert.match(drawn, /并继续生效/, "KPI multi-line note must not be clipped at 2 lines");
+  assert.doesNotMatch(drawn, /\|\s*---\s*\|/, "Callout nested table must render structurally");
+  assert.match(drawn, /第一项检查/);
+  assert.match(drawn, /浅色/);
+});

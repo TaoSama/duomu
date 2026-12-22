@@ -826,6 +826,9 @@ dialog.sc-sheet::backdrop {
 .sc-callout-body {
   font-size: var(--fs-meta);
   color: var(--fg);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
 }
 .sc-quote {
   margin: 0;
@@ -980,7 +983,7 @@ dialog.sc-sheet::backdrop {
   font: var(--fs-meta)/1.5 var(--mono);
 }
 .sc-details {
-  padding: 8px 12px;
+  padding: 10px 12px 12px;
   border-radius: calc(9px * var(--round));
   border: var(--bw) solid var(--line);
   background: var(--bg-2);
@@ -988,11 +991,17 @@ dialog.sc-sheet::backdrop {
 .sc-details-title {
   font-size: var(--fs-meta);
   font-weight: var(--fw-strong);
-  margin-bottom: 4px;
+  margin-bottom: 6px;
 }
 .sc-details-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   font-size: var(--fs-small);
   color: var(--t-secondary);
+}
+.sc-details-body .sc-table-wrap {
+  background: var(--bg);
 }
 .sc-media-card {
   padding: 10px 12px;
@@ -1023,11 +1032,16 @@ dialog.sc-sheet::backdrop {
 .sc-media-preview {
   display: block;
   max-width: 100%;
-  max-height: 220px;
+  max-height: 460px;
   object-fit: contain;
   border-radius: calc(6px * var(--round));
   background: var(--bg);
   border: var(--bw) solid var(--line);
+}
+.sc-media-preview.sc-mermaid-preview {
+  background: var(--bg-2);
+  border: 0;
+  margin-inline: auto;
 }
 .sc-media-preview.sc-svg-preview {
   margin-inline: auto;
