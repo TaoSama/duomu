@@ -40,7 +40,7 @@ async function open(t, { width, height, mobile, lang = "zh", theme = "light" }, 
   const page = await context.newPage();
   page.setDefaultTimeout(5000);
   page.on("pageerror", (err) => errors.push(err.message));
-  await page.goto(demo + path);
+  await page.goto(demo + path, { waitUntil: "networkidle" });
   t.after(() => assert.deepEqual(errors, [], "page errors"));
   return page;
 }
@@ -67,6 +67,7 @@ async function assertBannerButtons(page, barSelector, btnSelector, { label, expe
         w: r.width,
         h: r.height,
         top: r.top,
+        bottom: r.bottom,
         left: r.left,
         right: r.right,
         isDanger: b.classList.contains("danger"),
@@ -149,39 +150,83 @@ for (const vp of viewports) {
   });
 }
 
-test("sibling top status banners (market, ext-update, offline monitor) hit >=44px outer edges at 390px", async (t) => {
-  const mobile = { width: 390, height: 844, mobile: true, lang: "en", theme: "dark" };
+for (const vp of [viewports[1], viewports[2], viewports[3]]) {
+  test(`sibling top status banners (market, ext-update, offline monitor) hit >=44px outer edges at ${vp.name}`, async (t) => {
+    const opts = { ...vp, lang: "en", theme: "dark" };
 
-  // 1. Extension market top bar
-  const marketPage = await open(t, mobile, "#/auto/hooks/markets");
-  await assertBannerButtons(marketPage, ".market-bar", ".market-bar-acts .btn", {
-    label: "390/market-bar",
-    expectBtnH: 30,
-    edgeOffset: 6.5,
-  });
+    // 1. Extension market top bar
+    const marketPage = await open(t, opts, "#/auto/hooks/markets");
+    await assertBannerButtons(marketPage, ".market-bar", ".market-bar-acts .btn", {
+      label: `${vp.name}/market-bar`,
+      expectBtnH: vp.expectBtnH,
+      edgeOffset: vp.edgeOffset,
+    });
 
-  // 2. Extension update top bar
-  const extPage = await open(t, mobile, "#/auto/hooks/ext/github");
-  await assertBannerButtons(extPage, ".ext-update-bar", ".btn", {
-    label: "390/ext-update-bar",
-    expectBtnH: 30,
-    edgeOffset: 6.5,
-  });
+    // 2. Extension update top bar
+    const extPage = await open(t, opts, "#/auto/hooks/ext/github");
+    await assertBannerButtons(extPage, ".ext-update-bar", ".btn", {
+      label: `${vp.name}/ext-update-bar`,
+      expectBtnH: vp.expectBtnH,
+      edgeOffset: vp.edgeOffset,
+    });
 
-  // 3. Offline machine monitor banner (1h window shows "View pre-offline 24h" action)
-  const devPage = await open(t, mobile, "#/devices/machines");
-  const openMon = devPage.locator('[data-machine-detail="studio"][data-machine-open-tab="monitor"]').first();
-  await openMon.waitFor({ state: "visible" });
-  await openMon.click();
-  await devPage.locator(".mon-banner").waitFor({ state: "visible" });
-  const range1h = devPage.locator('.mon-bar [data-mon-range="1h"]');
-  if (await range1h.isVisible()) await range1h.click();
-  await devPage.locator(".mon-banner-acts .btn").waitFor({ state: "visible" });
-  await assertBannerButtons(devPage, ".mon-banner", ".mon-banner-acts .btn", {
-    label: "390/mon-banner",
-    expectBtnH: 30,
-    edgeOffset: 6.5,
+    // 3. Offline machine monitor banner (1h window shows "View pre-offline 24h" action)
+    const devPage = await open(t, opts, "#/devices/machines");
+    const openMon = devPage.locator('[data-machine-detail="studio"][data-machine-open-tab="monitor"]').first();
+    await openMon.waitFor({ state: "visible" });
+    await openMon.click();
+    await devPage.locator(".mon-banner").waitFor({ state: "visible" });
+    const range1h = devPage.locator('.mon-bar [data-mon-range="1h"]');
+    if (await range1h.isVisible()) await range1h.click();
+    await devPage.locator(".mon-banner-acts .btn").waitFor({ state: "visible" });
+    await assertBannerButtons(devPage, ".mon-banner", ".mon-banner-acts .btn", {
+      label: `${vp.name}/mon-banner`,
+      expectBtnH: vp.expectBtnH,
+      edgeOffset: vp.edgeOffset,
+    });
   });
+}
+
+test("real touchscreen.tap on outer top and bottom 6.5px edges triggers actions at 390px and 720px", async (t) => {
+  // 1. 390x844 zh exhausted "备用设置" opens #/settings/duomu on both top -6.5px and bottom +6.5px taps
+  for (const edge of ["top", "bottom"]) {
+    const page = await open(t, { width: 390, height: 844, mobile: true, lang: "zh", theme: "light" }, "?failover=exhausted#/collie");
+    const btn = page.locator("#router-failover-bar [data-fallback-settings-link]");
+    await btn.waitFor({ state: "visible" });
+    await page.locator("#duomu-hdr-slots:not([hidden])").waitFor({ state: "visible", timeout: 3000 }).catch(() => {});
+    const box = await btn.boundingBox();
+    const x = box.x + box.width / 2;
+    const y = edge === "top" ? box.y - 6.5 : box.y + box.height + 6.5;
+    await page.touchscreen.tap(x, y);
+    await page.waitForFunction(() => location.hash === "#/settings/duomu", null, { timeout: 3000 });
+  }
+
+  // 2. 390x844, 720x900 (6.5px) and 960x900 coarse (5.5px) zh market "检查更新" triggers /api/ext-markets/check on both top and bottom edge taps
+  for (const vp of [
+    { width: 390, height: 844, offset: 6.5 },
+    { width: 720, height: 900, offset: 6.5 },
+    { width: 960, height: 900, offset: 5.5 },
+  ]) {
+    for (const edge of ["top", "bottom"]) {
+      const page = await open(t, { width: vp.width, height: vp.height, mobile: true, lang: "zh", theme: "light" }, "#/auto/hooks/markets");
+      const btn = page.locator(".market-bar-acts [data-market-check]");
+      await btn.waitFor({ state: "visible" });
+      await page.evaluate(() => {
+        window.__marketChecks = 0;
+        const orig = window.fetch.bind(window);
+        window.fetch = (input, init) => {
+          const url = typeof input === "string" ? input : input?.url || "";
+          if (url.includes("/api/ext-markets/check")) window.__marketChecks++;
+          return orig(input, init);
+        };
+      });
+      const box = await btn.boundingBox();
+      const x = box.x + box.width / 2;
+      const y = edge === "top" ? box.y - vp.offset : box.y + box.height + vp.offset;
+      await page.touchscreen.tap(x, y);
+      await page.waitForFunction(() => window.__marketChecks >= 1, null, { timeout: 3000 });
+    }
+  }
 });
 
 test("English failover labels stay single-row without overflow at 390px and 720px", async (t) => {
