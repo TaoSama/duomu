@@ -298,7 +298,7 @@
   .mon-banner-acts .btn {
     flex: 0 0 auto; position: relative; height: 30px; min-height: 30px; padding: 0 10px; font-size: var(--fs-small);
   }
-  .mon-banner-acts .btn::after { content: ""; position: absolute; inset: -7px 0; }
+  .mon-banner-acts .btn::after { content: ""; position: absolute; inset: calc(-7px - var(--bw)) 0; }
   .mon-bar { padding: 10px 12px; gap: 8px; }
   .mon-bar-right { width: 100%; flex-direction: column; align-items: stretch; }
   .mon-bar .seg { width: 100%; height: 48px; padding: 2px; }

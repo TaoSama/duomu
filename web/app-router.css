@@ -31,7 +31,7 @@
 .quota-switch-card .reply-opt { text-align: start; min-height: var(--seg-h); }
 @media (pointer: coarse) {
   :is(.router-failover-bar, .fb-cooldown) .fb-bar-actions .btn { position: relative; height: 32px; min-height: 32px; }
-  :is(.router-failover-bar, .fb-cooldown) .fb-bar-actions .btn::after { content: ""; position: absolute; inset: -6px 0; }
+  :is(.router-failover-bar, .fb-cooldown) .fb-bar-actions .btn::after { content: ""; position: absolute; inset: calc(-6px - var(--bw)) 0; }
   :is(.router-failover-bar, .fb-cooldown) .fb-bar-actions .icon-btn { position: relative; width: 32px; height: 32px; min-width: 32px; min-height: 32px; }
   :is(.router-failover-bar, .fb-cooldown) .fb-bar-actions .icon-btn::after { content: ""; position: absolute; inset: -6px; }
 }
@@ -41,7 +41,7 @@
   :is(.router-failover-bar, .fb-cooldown) .fb-bar-actions .btn {
     flex: 0 0 auto; position: relative; height: 30px; min-height: 30px; padding: 0 10px; font-size: var(--fs-small);
   }
-  :is(.router-failover-bar, .fb-cooldown) .fb-bar-actions .btn::after { content: ""; position: absolute; inset: -7px 0; }
+  :is(.router-failover-bar, .fb-cooldown) .fb-bar-actions .btn::after { content: ""; position: absolute; inset: calc(-7px - var(--bw)) 0; }
   :is(.router-failover-bar, .fb-cooldown) .fb-bar-actions .icon-btn { position: relative; width: 30px; height: 30px; min-width: 30px; min-height: 30px; }
   :is(.router-failover-bar, .fb-cooldown) .fb-bar-actions .icon-btn::after { content: ""; position: absolute; inset: -7px; }
   .quota-switch-card .reply-opt { height: auto; min-height: 44px; }

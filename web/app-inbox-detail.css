@@ -278,7 +278,7 @@
   .market-bar-acts .btn, .ext-update-bar .btn {
     flex: 0 0 auto; position: relative; height: 30px; min-height: 30px; padding: 0 10px; font-size: var(--fs-small);
   }
-  .market-bar-acts .btn::after, .ext-update-bar .btn::after { content: ""; position: absolute; inset: -7px 0; }
+  .market-bar-acts .btn::after, .ext-update-bar .btn::after { content: ""; position: absolute; inset: calc(-7px - var(--bw)) 0; }
   .market-h .btn, .market-entry .btn { min-height: 44px; }
   .ext-update-bar { padding: 8px var(--card-px); gap: 6px 10px; }
   .update-log-item { flex-direction: column; gap: 2px; }

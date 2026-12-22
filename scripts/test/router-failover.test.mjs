@@ -400,7 +400,8 @@ test("failover and sibling status banners keep compact content-width buttons wit
   assert.doesNotMatch(routerCss, /\.fb-bar-actions\s+\.btn\s*\{[^}]*flex:\s*1/, "failover actions must not stretch to 50%/100% width");
   assert.doesNotMatch(routerCss, /\.router-failover-bar\s*\{[^}]*flex-direction:\s*column/, "failover bar should flex-wrap so foldable/half-screen stays single-row");
   assert.match(routerCss, /:is\(\.router-failover-bar,\s*\.fb-cooldown\)\s+\.fb-bar-actions\s+\.btn\s*\{[^}]*flex:\s*0\s+0\s+auto[^}]*height:\s*30px/);
-  assert.match(routerCss, /:is\(\.router-failover-bar,\s*\.fb-cooldown\)\s+\.fb-bar-actions\s+\.btn::after\s*\{[^}]*inset:\s*-7px\s+0/);
+  assert.match(routerCss, /:is\(\.router-failover-bar,\s*\.fb-cooldown\)\s+\.fb-bar-actions\s+\.btn::after\s*\{[^}]*inset:\s*calc\(-6px\s*-\s*var\(--bw\)\)\s+0/);
+  assert.match(routerCss, /:is\(\.router-failover-bar,\s*\.fb-cooldown\)\s+\.fb-bar-actions\s+\.btn::after\s*\{[^}]*inset:\s*calc\(-7px\s*-\s*var\(--bw\)\)\s+0/);
   assert.match(routerCss, /:is\(\.router-failover-bar,\s*\.fb-cooldown\)\s+\.fb-bar-actions\s+\.icon-btn::after\s*\{[^}]*inset:\s*-7px/);
 
   // Settings cooldown banner inherits compact wrapping without 100% stretched action bar.
@@ -411,11 +412,11 @@ test("failover and sibling status banners keep compact content-width buttons wit
   assert.doesNotMatch(inboxDetailCss, /\.market-bar-acts\s+\.btn\s*\{[^}]*flex:\s*1/);
   assert.doesNotMatch(inboxDetailCss, /\.ext-update-bar\s*\{[^}]*flex-direction:\s*column/);
   assert.match(inboxDetailCss, /\.market-bar-acts\s+\.btn,\s*\.ext-update-bar\s+\.btn\s*\{[^}]*flex:\s*0\s+0\s+auto[^}]*height:\s*30px/);
-  assert.match(inboxDetailCss, /\.market-bar-acts\s+\.btn::after,\s*\.ext-update-bar\s+\.btn::after\s*\{[^}]*inset:\s*-7px\s+0/);
+  assert.match(inboxDetailCss, /\.market-bar-acts\s+\.btn::after,\s*\.ext-update-bar\s+\.btn::after\s*\{[^}]*inset:\s*calc\(-7px\s*-\s*var\(--bw\)\)\s+0/);
 
   assert.doesNotMatch(monitorCss, /\.mon-banner-acts\s+\.btn\s*\{[^}]*flex:\s*1\b/);
   assert.match(monitorCss, /\.mon-banner-acts\s+\.btn\s*\{[^}]*flex:\s*0\s+0\s+auto[^}]*height:\s*30px/);
-  assert.match(monitorCss, /\.mon-banner-acts\s+\.btn::after\s*\{[^}]*inset:\s*-7px\s+0/);
+  assert.match(monitorCss, /\.mon-banner-acts\s+\.btn::after\s*\{[^}]*inset:\s*calc\(-7px\s*-\s*var\(--bw\)\)\s+0/);
 });
 
 function makePickerHarness({ isEn = false } = {}) {
