@@ -32,11 +32,12 @@
   }
   .msg-acts .re-to-main:not(.done) {
     display: inline-flex; align-items: center; justify-content: center; gap: 4px;
-    width: auto; padding-inline: var(--btn-small-px);
-    border: var(--bw) solid var(--line-2); border-radius: calc(8px * var(--round));
-    background: var(--bg); color: var(--t-secondary);
+    width: auto; padding-inline: 8px;
+    border: 0; border-radius: var(--btn-radius);
+    background: none; color: var(--t-secondary);
     font-size: var(--fs-meta); font-weight: var(--fw-medium); white-space: nowrap;
   }
+  .msg-acts .re-to-main:not(.done):active { background: var(--bg-3); color: var(--fg); }
   .msg-acts .re-to-main:not(.done) > svg { width: 13px; height: 13px; flex: none; }
   .msg-acts .re-to-main:not(.done) .re-dest { display: none; }
   .msg-acts .re-to-main:not(.done) .re-dest-label { display: inline; }

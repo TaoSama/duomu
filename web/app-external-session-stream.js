@@ -13,10 +13,14 @@ duomuApp.register(function* (shared) {
     extSoonN++;
     extSoonT = setTimeout(() => { extSoonT = null; if (shared.view === "ext") (0, shared.loadExternal)(); }, 1500);
   }
-  function extWorking(gone) {
+  function extWorking(gone, { redraw = true } = {}) {
     const box = (0, shared.$)("#x-working");
+    const th = (0, shared.$)("#x-thread");
     const e = !gone && !shared.extCur?.startsWith("h:") && shared.ext.find((x) => x.id === shared.extCur);
     const st = e && e.live ? e.status : "";
+    const prevSt = th?._extStatus || "";
+    if (th) th._extStatus = st;
+    if (redraw && th && st !== prevSt && th._renderedMsgs) th._redraw?.();
     const text = {
       working: e && e.send_via === "headless" ? (globalThis.DuomuI18n?.t("ext.workingHeadless") ?? "正在原地运行…") : (globalThis.DuomuI18n?.t("ext.workingIn", { app: (e && e.app ? (globalThis.DuomuI18n?.localizeServerText?.(e.app) ?? e.app) : "") || (globalThis.DuomuI18n?.t("ext.workingThere") ?? "那边") }) ?? `${e && e.app || "那边"}里还在跑…`),
       blocked: globalThis.DuomuI18n?.t("ext.workingBlocked") ?? "在等你在电脑上确认",
@@ -24,11 +28,11 @@ duomuApp.register(function* (shared) {
     const prev = box.hidden ? "" : box.textContent;
     if (!text) { box.hidden = true; return; }
     if (text === prev) return;
-    const was = (0, shared.nearBottom)((0, shared.$)("#x-thread"));
+    const was = (0, shared.nearBottom)(th);
     box.className = "working-row " + st;
     box.innerHTML = `<span class="dot ${st}"></span>${(0, shared.esc)(text)}`;
     box.hidden = false;
-    (0, shared.stick)((0, shared.$)("#x-thread"), was);
+    (0, shared.stick)(th, was);
   }
   function extSendHint(e) {
     if (e.send_via === "headless") return globalThis.DuomuI18n?.t("ext.hintHeadless") ?? "原地继续此会话（不迁入 herdr）";

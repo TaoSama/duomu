@@ -182,7 +182,7 @@ duomuApp.register(function* (shared) {
         if (!received && unstructured) fallback("");
         if (th._drawnWorkerStatus !== th._workerStatus) {
           th._drawnWorkerStatus = th._workerStatus;
-          if (received && worker()) th._redraw?.();
+          if (received) th._redraw?.();
         }
         const changedQueue = JSON.stringify(th._workerLive?.queued || []) !== JSON.stringify(l.queued || []);
         (0, shared.drawLive)(l);

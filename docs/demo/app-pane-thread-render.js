@@ -75,7 +75,42 @@ duomuApp.register(function* (shared) {
     const shift = el._renderedMsgs ? messageShift(el._renderedMsgs, msgs) : 0;
     const open = new Set((0, shared.$$)("details[data-i][open]", el).map((d) =>
       shift ? d.dataset.i.replace(/\d+$/, (i) => +i + shift) : d.dataset.i));
-    const status = el._historyWorker ? "done" : el._workerStatus || (w && ((0, shared.find)(shared.current)?.status || w.status));
+    const extItem = el.id === "x-thread" && !el._historyWorker
+      && typeof shared.extCur === "string" && !shared.extCur.startsWith("h:")
+      && typeof shared.ext !== "undefined" && Array.isArray(shared.ext)
+      ? shared.ext.find((x) => x.id === shared.extCur) : null;
+    const paneStatus = el.id === "thread"
+      ? (el._workerStatus || (typeof shared.find === "function" ? (0, shared.find)(shared.current)?.status : "") || (w && w.status) || "")
+      : "";
+    const extStatus = extItem ? (extItem.live ? extItem.status || "" : "") : (el._extStatus || "");
+    const status = el._historyWorker ? "done" : (el.id === "x-thread" ? extStatus : paneStatus);
+    const sessionActive = status === "working" || status === "waiting" || status === "compacting" || status === "starting" || status === "blocked";
+    const toolPending = worker?.pending || ((t) => !!t.tool_running || (!t.tool_done && !t.error && !t.output));
+    const assistantActionable = (idx, isTop) => {
+      const item = msgs[idx];
+      if (!isTop) return false;
+      if (item.phase === "commentary") return false;
+      if (item.turn_done || item.turn_ms) return true;
+      let turnClosed = false;
+      for (let k = idx + 1; k < msgs.length; k++) {
+        const next = msgs[k];
+        if (isRealUserTurn(next) || next.kind === "ask") {
+          turnClosed = true;
+          break;
+        }
+        if (next.kind === "tool" || next.kind === "compaction" || next.kind === "retry" || next.kind === "assistant") {
+          return false;
+        }
+      }
+      if (turnClosed) return true;
+      if (sessionActive) return false;
+      for (let k = idx - 1; k >= 0; k--) {
+        const prev = msgs[k];
+        if (isRealUserTurn(prev) || prev.turn_done || prev.turn_ms) break;
+        if (prev.kind === "tool" && toolPending(prev)) return false;
+      }
+      return true;
+    };
     const plan = worker ? worker.plan(msgs, status) : null;
     if (worker) worker.bind(el, msgs, plan.receipts);
     if (el.id === "thread" || el.id === "x-thread") drawWorkerPlan(el);
@@ -262,7 +297,8 @@ duomuApp.register(function* (shared) {
           ? `msg user${m.sending ? " sending" : ""}`
           : `msg assistant${top ? " session-markdown" : ""}${top && worker && (m.turn_ms || m.turn_done || plan.receipts.has(i)) ? " worker-turn-answer" : ""}`;
         const hasNonMain = typeof shared.nonMainShare === "object" && shared.nonMainShare !== null;
-        const actionable = hasNonMain && !m.sending && (m.kind === "user" || m.kind === "assistant") && String(m.text || "").trim().length > 0;
+        const actionable = hasNonMain && !m.sending && String(m.text || "").trim().length > 0
+          && (m.kind === "user" || (m.kind === "assistant" && assistantActionable(i, top)));
         const virtualId = actionable ? (0, shared.nonMainShare.virtualId)(m) : "";
         const liveMarkdown = el._markdownStream?.message === m
           ? { stream: el.id, streamId: el._markdownStream.id } : null;

@@ -141,6 +141,32 @@ func TestCodexTurnDone(t *testing.T) {
 	}
 }
 
+func TestCodexMessagePhase(t *testing.T) {
+	msgs := parse(t, "codex", `{"type":"response_item","payload":{"type":"message","role":"user","phase":"commentary","content":[{"type":"input_text","text":"check status"}]}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"Checking logs first."}]}}
+{"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{\"cmd\":\"ls\"}","call_id":"c1"}}
+{"type":"response_item","payload":{"type":"function_call_output","call_id":"c1","output":"ok"}}
+{"type":"response_item","metadata":{"compaction_output":true},"payload":{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"compacted summary"}]}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"All clear."}]}}
+{"type":"event_msg","payload":{"type":"task_complete","duration_ms":5000}}
+`)
+	if len(msgs) != 5 {
+		t.Fatalf("len(msgs) = %d, want 5: %+v", len(msgs), msgs)
+	}
+	if msgs[0].Phase != "" {
+		t.Errorf("user msg should not carry phase, got %q", msgs[0].Phase)
+	}
+	if msgs[1].Phase != "commentary" {
+		t.Errorf("commentary msg phase = %q, want %q", msgs[1].Phase, "commentary")
+	}
+	if msgs[3].Kind != "compaction" || msgs[3].Phase != "" {
+		t.Errorf("compaction msg should not carry phase, got %+v", msgs[3])
+	}
+	if msgs[4].Phase != "final_answer" || !msgs[4].TurnDone {
+		t.Errorf("final answer = %+v, want phase=final_answer and TurnDone=true", msgs[4])
+	}
+}
+
 func TestAgyTurnDone(t *testing.T) {
 	msgs := parse(t, "agy", `{"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2026-11-25T08:10:00Z","content":"<USER_REQUEST>\nlist files\n</USER_REQUEST>"}
 {"type":"PLANNER_RESPONSE","source":"MODEL","created_at":"2026-11-25T08:10:05Z","content":"Looking.","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"ls\""}}]}
