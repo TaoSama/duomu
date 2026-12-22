@@ -414,7 +414,7 @@ duomuApp.register(function* (shared) {
           result = await shared.api("/api/super/router/fallback/restore", { body: {} });
         }
       } else if ((action === "probe-primary" || (action === "restore" && !skipProbe)) && result.status === "unsupported" && sameState()) {
-        if (await shared.ask({ title: t("skipProbeRestoreAsk"), ok: t("skipProbeRestore") }) && sameState()) {
+        if (await shared.ask({ title: t("skipProbeRestoreAsk"), ok: t("skipProbeRestore"), compact: true }) && sameState()) {
           action = "restore";
           skipProbe = true;
           result = await shared.api("/api/super/router/fallback/restore", {

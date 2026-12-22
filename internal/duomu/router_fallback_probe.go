@@ -262,7 +262,7 @@ func (sp *Super) probeRouterTarget(ctx context.Context, target routerTargetRef, 
 			Status: probeLimited, Reason: "该通道仍受额度限制", ResetAt: reset, ResetWindowKind: kind, Source: source,
 		}
 	}
-	result := sp.s.routerQuotaProbeOn(ctx, target)
+	result := sp.s.routerQuotaProbeOn(ctx, target, sp.routerCwd(target.Machine))
 	if result.Status == probeLimited {
 		prevReset, prevKind, prevSource := result.ResetAt, result.ResetWindowKind, result.Source
 		reset, kind, source := computeBlockingResetAt(sp.now(), prevReset, account, model)

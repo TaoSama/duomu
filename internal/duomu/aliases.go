@@ -44,8 +44,10 @@ type LauncherAlias struct {
 	// opens (bash at login, aliases only in ~/.zshrc).
 	Via string `json:"via,omitempty"`
 
-	raw    []string          // Args before redaction: only for use on this computer
-	rawEnv map[string]string // what it sets, as written: likewise
+	raw          []string          // Args before redaction: only for use on this computer
+	rawQuoted    []bool            // parallel to raw: whether the arg word began quoted/escaped
+	rawEnv       map[string]string // what it sets, as written: likewise
+	shellHomeRaw string            // HOME set via preceding `export` (affects shell ~ expansion)
 }
 
 // aliasReport is what one computer has: its shell, the rc file and the aliases.
@@ -257,8 +259,9 @@ func aliasDefs(shell string, out []byte) ([][2]string, error) {
 // shWord is one word of a command line; op marks an unquoted control
 // operator (; & && | || or a newline).
 type shWord struct {
-	text string
-	op   bool
+	text       string
+	op         bool
+	quotedLead bool
 }
 
 // shellSplit splits a command line the way a POSIX shell does, without
@@ -267,11 +270,13 @@ func shellSplit(s string) ([]shWord, error) {
 	var out []shWord
 	var cur strings.Builder
 	inWord := false
+	quotedLead := false
 	flush := func() {
 		if inWord {
-			out = append(out, shWord{text: cur.String()})
+			out = append(out, shWord{text: cur.String(), quotedLead: quotedLead})
 			cur.Reset()
 			inWord = false
+			quotedLead = false
 		}
 	}
 	for i := 0; i < len(s); i++ {
@@ -293,6 +298,9 @@ func shellSplit(s string) ([]shWord, error) {
 			}
 			i--
 		case c == '\\':
+			if !inWord {
+				quotedLead = true
+			}
 			inWord = true
 			if i+1 < len(s) {
 				i++
@@ -301,6 +309,9 @@ func shellSplit(s string) ([]shWord, error) {
 				}
 			}
 		case c == '\'':
+			if !inWord {
+				quotedLead = true
+			}
 			inWord = true
 			j := strings.IndexByte(s[i+1:], '\'')
 			if j < 0 {
@@ -309,6 +320,9 @@ func shellSplit(s string) ([]shWord, error) {
 			cur.WriteString(s[i+1 : i+1+j])
 			i += j + 1
 		case c == '$' && i+1 < len(s) && s[i+1] == '\'':
+			if !inWord {
+				quotedLead = true
+			}
 			inWord = true
 			j, err := ansiQuoted(s, i+2, &cur, false)
 			if err != nil {
@@ -316,6 +330,9 @@ func shellSplit(s string) ([]shWord, error) {
 			}
 			i = j
 		case c == '"':
+			if !inWord {
+				quotedLead = true
+			}
 			inWord = true
 			j := i + 1
 			for ; j < len(s) && s[j] != '"'; j++ {

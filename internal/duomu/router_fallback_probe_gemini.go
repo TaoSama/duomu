@@ -123,24 +123,70 @@ func readAgySettingsFile(path string) (model, provider string, found bool, err e
 	return strings.TrimSpace(cfg.Model), strings.TrimSpace(cfg.ModelProvider), true, nil
 }
 
-func readAgySettingsOverlay(home, settings string, variants []ModelOpt) (model, provider, settingsArg string, err error) {
-	basePath := filepath.Join(agyRoot(home), "settings.json")
+func extractAgySettingsFlag(args []string, quoted []bool) (val string, inline, leadQuoted, found bool) {
+	for i := 0; i < len(args); i++ {
+		w := args[i]
+		if f, v, ok := strings.Cut(w, "="); ok && f == "--settings" {
+			val, inline, leadQuoted, found = v, true, false, true
+			continue
+		}
+		if w == "--settings" && i+1 < len(args) {
+			q := i+1 < len(quoted) && quoted[i+1]
+			val, inline, leadQuoted, found = args[i+1], false, q, true
+			i++
+		}
+	}
+	return val, inline, leadQuoted, found
+}
+
+// resolveAgySettingsPath resolves an Antigravity --settings argument the same
+// way a POSIX shell + agy process does: unquoted separate-word ~/... expands
+// against the shell's HOME (before prefix HOME= assignments), relative paths
+// resolve against the Router's working directory, and ambiguous forms (quoted
+// tilde, inline =~/, ~user, shell expressions, or relative path without cwd)
+// fail closed.
+func resolveAgySettingsPath(val string, inline, leadQuoted bool, shellHome, cwd string) (resolved string, isInlineJSON bool, err error) {
+	if strings.HasPrefix(strings.TrimSpace(val), "{") {
+		return val, true, nil
+	}
+	if shellOnly(val) {
+		return "", false, errors.New("无法确认启动别名的额度试探配置")
+	}
+	if val == "~" || strings.HasPrefix(val, "~/") {
+		if inline || leadQuoted || shellHome == "" {
+			return "", false, errors.New("无法确认启动别名的额度试探配置")
+		}
+		return expandTilde(val, shellHome), false, nil
+	}
+	if strings.HasPrefix(val, "~") {
+		return "", false, errors.New("无法确认启动别名的额度试探配置")
+	}
+	if filepath.IsAbs(val) {
+		return filepath.Clean(val), false, nil
+	}
+	if cwd == "" {
+		return "", false, errors.New("无法确认启动别名的额度试探配置")
+	}
+	return filepath.Join(cwd, val), false, nil
+}
+
+func readAgySettingsOverlay(childHome, resolvedSettings string, isInlineJSON bool, variants []ModelOpt) (model, provider, settingsArg string, err error) {
+	basePath := filepath.Join(agyRoot(childHome), "settings.json")
 	model, provider, _, err = readAgySettingsFile(basePath)
 	if err != nil {
 		return "", "", "", errors.New("无法读取 Antigravity 启动设置")
 	}
-	if settings != "" {
+	if resolvedSettings != "" {
 		var b []byte
-		if strings.HasPrefix(strings.TrimSpace(settings), "{") {
-			b = []byte(settings)
-			settingsArg = settings
+		if isInlineJSON {
+			b = []byte(resolvedSettings)
+			settingsArg = resolvedSettings
 		} else {
-			resolved := expandIn(home, settings)
-			b, err = os.ReadFile(resolved)
+			b, err = os.ReadFile(resolvedSettings)
 			if err != nil {
 				return "", "", "", errors.New("无法读取 Antigravity 启动设置")
 			}
-			settingsArg = resolved
+			settingsArg = resolvedSettings
 		}
 		var ov struct {
 			Model         string `json:"model"`
@@ -167,28 +213,46 @@ func readAgySettingsOverlay(home, settings string, variants []ModelOpt) (model, 
 	return model, provider, settingsArg, nil
 }
 
-func (s *Server) resolveAgyLaunchConfig(target routerTargetRef, rawArgs []string, a *LauncherAlias) (agyLaunchConfig, error) {
+func (s *Server) resolveAgyLaunchConfig(target routerTargetRef, rawArgs []string, a *LauncherAlias, cwd string) (agyLaunchConfig, error) {
 	var aliasEnv map[string]string
-	home := s.home
+	var rawQuoted []bool
+	childHome := s.home
+	shellHome := s.home
 	if a != nil {
 		aliasEnv = a.rawEnv
+		rawQuoted = a.rawQuoted
+		if a.shellHomeRaw != "" {
+			expanded, ok := routerProbeLauncherValue(a.shellHomeRaw, a.rawEnv)
+			if !ok || strings.TrimSpace(expanded) == "" {
+				return agyLaunchConfig{}, errors.New("无法确认启动别名的额度试探配置")
+			}
+			shellHome = expandTilde(expanded, s.home)
+		}
 		if rawHome, configured := a.rawEnv["HOME"]; configured {
 			expanded, ok := routerProbeLauncherValue(rawHome, a.rawEnv)
 			if !ok || strings.TrimSpace(expanded) == "" {
 				return agyLaunchConfig{}, errors.New("无法确认启动别名的额度试探配置")
 			}
-			home = expandTilde(expanded, s.home)
+			childHome = expandTilde(expanded, s.home)
 		}
 	}
-	rawSettings := flagValue(rawArgs, "--settings")
-	if rawSettings != "" && shellOnly(rawSettings) {
-		expanded, ok := routerProbeLauncherValue(rawSettings, aliasEnv)
-		if !ok || strings.TrimSpace(expanded) == "" {
-			return agyLaunchConfig{}, errors.New("无法确认启动别名的额度试探配置")
+	var resolvedSettings string
+	var isInlineJSON bool
+	if val, inline, leadQuoted, found := extractAgySettingsFlag(rawArgs, rawQuoted); found {
+		if shellOnly(val) {
+			expanded, ok := routerProbeLauncherValue(val, nil)
+			if !ok || strings.TrimSpace(expanded) == "" {
+				return agyLaunchConfig{}, errors.New("无法确认启动别名的额度试探配置")
+			}
+			val = expanded
 		}
-		rawSettings = expanded
+		var err error
+		resolvedSettings, isInlineJSON, err = resolveAgySettingsPath(val, inline, leadQuoted, shellHome, cwd)
+		if err != nil {
+			return agyLaunchConfig{}, err
+		}
 	}
-	settingsModel, provider, settingsArg, err := readAgySettingsOverlay(home, rawSettings, agyKnownVariants())
+	settingsModel, provider, settingsArg, err := readAgySettingsOverlay(childHome, resolvedSettings, isInlineJSON, agyKnownVariants())
 	if err != nil {
 		return agyLaunchConfig{}, err
 	}
@@ -214,7 +278,7 @@ func (s *Server) resolveAgyLaunchConfig(target routerTargetRef, rawArgs []string
 		pool = agyModelPool(model)
 	}
 	return agyLaunchConfig{
-		home:        home,
+		home:        childHome,
 		settingsArg: settingsArg,
 		model:       model,
 		provider:    provider,
@@ -222,7 +286,7 @@ func (s *Server) resolveAgyLaunchConfig(target routerTargetRef, rawArgs []string
 	}, nil
 }
 
-func (s *Server) probeRouterGemini(ctx context.Context, bin string, target routerTargetRef, rawArgs []string, a *LauncherAlias) routerQuotaProbe {
+func (s *Server) probeRouterGemini(ctx context.Context, bin string, target routerTargetRef, rawArgs []string, a *LauncherAlias, cwd string) routerQuotaProbe {
 	if agyEnvHasUnresolvable(a, "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_CLOUD_PROJECT", "GOOGLE_GEMINI_BASE_URL", "GOOGLE_GENAI_BASE_URL") {
 		return routerQuotaProbe{Status: probeError, Reason: "无法确认启动别名的额度试探配置"}
 	}
@@ -232,7 +296,7 @@ func (s *Server) probeRouterGemini(ctx context.Context, bin string, target route
 		return routerQuotaProbe{Status: probeUnsupported}
 	}
 
-	cfg, err := s.resolveAgyLaunchConfig(target, rawArgs, a)
+	cfg, err := s.resolveAgyLaunchConfig(target, rawArgs, a, cwd)
 	if err != nil {
 		return routerQuotaProbe{Status: probeError, Reason: err.Error()}
 	}
@@ -349,6 +413,9 @@ func agyUsageEnvelopeToSummary(env *agyUsageCLIEnvelope) agyQuotaSummaryResp {
 			if rem == nil {
 				rem = b.RemainingCamel
 			}
+			if !validAgyFraction(rem) {
+				rem = nil
+			}
 			sg.Buckets = append(sg.Buckets, struct {
 				BucketID          string   `json:"bucketId"`
 				DisplayName       string   `json:"displayName"`
@@ -402,7 +469,11 @@ func inspectAgyUsagePoolIncomplete(env *agyUsageCLIEnvelope, pool string) bool {
 			if scopedModel != "" && scopedModel != pool {
 				continue
 			}
-			if b.RemainingFraction == nil && b.RemainingCamel == nil {
+			rem := b.RemainingFraction
+			if rem == nil {
+				rem = b.RemainingCamel
+			}
+			if !validAgyFraction(rem) {
 				return true
 			}
 			wStr := strings.ToLower(strings.TrimSpace(b.Window))

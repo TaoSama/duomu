@@ -2,9 +2,14 @@ package duomu
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 	"time"
 )
+
+func validAgyFraction(f *float64) bool {
+	return f != nil && !math.IsNaN(*f) && !math.IsInf(*f, 0) && *f >= 0 && *f <= 1
+}
 
 func parseAgyFetchModels(mr agyFetchModelsResp, checkedAt string) []subUsageWindow {
 	type bucket struct {
@@ -29,7 +34,7 @@ func parseAgyFetchModels(mr agyFetchModelsResp, checkedAt string) []subUsageWind
 	}
 
 	for id, m := range mr.Models {
-		if m.QuotaInfo == nil || m.QuotaInfo.RemainingFraction == nil {
+		if m.QuotaInfo == nil || !validAgyFraction(m.QuotaInfo.RemainingFraction) {
 			continue
 		}
 		lid := strings.ToLower(strings.TrimSpace(id))
@@ -137,7 +142,7 @@ func parseAgyQuotaSummary(sr agyQuotaSummaryResp, checkedAt string) []subUsageWi
 	for _, g := range sr.Groups {
 		gText := strings.ToLower(strings.TrimSpace(g.DisplayName + " " + g.Description))
 		for _, b := range g.Buckets {
-			if b.Disabled || b.RemainingFraction == nil {
+			if b.Disabled || !validAgyFraction(b.RemainingFraction) {
 				continue
 			}
 			bid := strings.ToLower(strings.TrimSpace(b.BucketID))
