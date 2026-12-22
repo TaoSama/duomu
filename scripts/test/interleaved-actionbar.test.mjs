@@ -22,6 +22,8 @@ function makeHarness({ threadId = "x-thread", worker = false, historyWorker = fa
     panel: {},
   };
   const listeners = new Map();
+  const openedStreams = [];
+  const noopEl = () => ({ addEventListener() {}, hidden: true, className: "", textContent: "", innerHTML: "", _selectDraft() {}, _slashPrefetch() {} });
   const nodes = {
     "#thread": threadId === "thread" ? el : { querySelector: () => null },
     "#x-thread": threadId === "x-thread" ? el : { querySelector: () => null },
@@ -30,18 +32,30 @@ function makeHarness({ threadId = "x-thread", worker = false, historyWorker = fa
     "#x-plan": el.panel,
     "#live": { addEventListener() {} },
     "#kbd-toggle": { addEventListener() {} },
-    "#x-effort": { addEventListener() {} },
-    "#x-composer": {},
-    "#x-input": {},
+    "#x-effort": { addEventListener() {}, hidden: true },
+    "#x-chips": { hidden: true },
+    "#x-model": { hidden: true },
+    "#x-composer": noopEl(),
+    "#x-input": noopEl(),
+    "#x-tag": noopEl(),
+    "#x-forget": noopEl(),
+    "#x-stop": noopEl(),
+    "#x-takeover": noopEl(),
+    "#x-name": noopEl(),
+    "#x-kind": noopEl(),
+    "#x-status": noopEl(),
+    "#x-note": noopEl(),
+    "#x-hint": noopEl(),
     ".side-scroll": { addEventListener() {} },
   };
 
   const shared = {
     ext,
     extCur,
+    extStream: null,
     view: threadId === "x-thread" ? "ext" : "pane",
     current: "p1",
-    $: (sel) => nodes[sel] || { addEventListener() {}, hidden: true },
+    $: (sel) => nodes[sel] || noopEl(),
     $$: () => el.openDetails,
     find: () => ({ pane_id: "p1", name: "worker-1", status: paneStatus }),
     workerAtPane: () => (worker ? { name: "worker-1", status: paneStatus } : null),
@@ -55,6 +69,11 @@ function makeHarness({ threadId = "x-thread", worker = false, historyWorker = fa
     ICON_PIN: "[pin]",
     prefs: { fold: () => true },
     took: () => "12s",
+    ago: () => "1 分钟前",
+    tilde: (p) => p || "",
+    machineName: (m) => m || "",
+    paneMachine: () => "",
+    hubOf: () => null,
     sepTime: () => "22:19",
     fullTime: (at) => (at ? "2026-12-22 22:19" : ""),
     plainLine: (s) => String(s || "").trim(),
@@ -66,16 +85,53 @@ function makeHarness({ threadId = "x-thread", worker = false, historyWorker = fa
     replayClass() {},
     route() {},
     bindComposer() {},
-    loadExternal() {},
-    renderExtHead() {},
+    loadExternal: async () => {},
+    renderSessionCwd() {},
     renderSessions() {},
     loadVisibleLifecycle() {},
+    resetTailView() {},
+    resetEarlier(target, url) {
+      target._older = null;
+      target._olderEarlier = 0;
+      target._liveEarlier = 0;
+      const earlier = target._earlier = { url, loading: false, failed: false };
+      return earlier;
+    },
+    primeThread() {},
+    keepThread() {},
+    earlierCursor: () => 0,
+    withSending: (_key, msgs) => msgs,
+    threadMsgs: (target) => (target._older || []).concat(target._msgs || []),
+    applyPatch(target, patch) {
+      target._msgs = patch.msgs || [];
+      return shared.threadMsgs(target);
+    },
+    openES(url) {
+      const esListeners = new Map();
+      const es = {
+        url,
+        readyState: 1,
+        closed: false,
+        addEventListener(type, fn) {
+          if (!esListeners.has(type)) esListeners.set(type, []);
+          esListeners.get(type).push(fn);
+        },
+        emit(type, data) {
+          const payload = typeof data === "string" ? data : JSON.stringify(data);
+          for (const fn of esListeners.get(type) || []) fn({ data: payload });
+        },
+        close() { this.closed = true; this.readyState = 2; },
+      };
+      openedStreams.push(es);
+      return es;
+    },
     sideMsgActs: (id, { user = false, at = 0 } = {}) => (
       `<div class="msg-acts" data-for="${id}" data-user="${user ? 1 : 0}">${at ? '<span class="t">22:19</span>' : ""}<button data-copy="${id}"></button><button class="re-btn re-to-main" data-quote-main="${id}"></button></div>`
     ),
   };
 
   const ctx = vm.createContext({
+    EventSource: { CLOSED: 2 },
     window: {
       duomuWorkerTurns: { ...supportWin.duomuWorkerTurns, bind() {} },
       duomuWorkerInstructions: supportWin.duomuWorkerInstructions,
@@ -98,10 +154,10 @@ function makeHarness({ threadId = "x-thread", worker = false, historyWorker = fa
     },
   });
 
-  for (const file of ["app-share-nonmain.js", "app-external-session-actions.js", "app-pane-thread-render.js", "app-external-session-stream.js"]) {
+  for (const file of ["app-share-nonmain.js", "app-external-session-actions.js", "app-pane-thread-render.js", "app-external-session-stream.js", "app-external-session-view.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
-  return { shared, el, draw: (msgs) => shared.drawThread(msgs, el) };
+  return { shared, el, openedStreams, draw: (msgs) => shared.drawThread(msgs, el) };
 }
 
 const tool = (name, opts = {}) => ({ kind: "tool", name, input: "cmd", output: "ok", tool_done: true, ...opts });
@@ -143,8 +199,9 @@ test("running external session suppresses action bars on interleaved commentary 
   assert.equal(byText("第二轮提问")?.hasActs, true);
   assert.equal(byText("我会先查安装位置")?.hasActs, false, "interleaved commentary before tool must not show action bar");
   assert.equal(byText("我已经找到后台和客户端")?.hasActs, false, "interleaved commentary after compaction before tool must not show action bar");
-  assert.doesNotMatch(byText("我会先查安装位置")?.body || "", /\[sb\]/, "intermediate commentary should not enable shareBlocks");
+  assert.match(byText("我会先查安装位置")?.body || "", /\[sb\]/, "intermediate commentary must keep shareBlocks for in-body code actions and marker stripping");
   assert.match(byText("第一轮最终结论")?.body || "", /\[sb\]/, "completed final answer keeps shareBlocks");
+  assert.match(h.el.innerHTML, /<div class="msg assistant session-markdown"[^>]*data-id="nm:\d+"[^>]*>\[sb\]我会先查安装位置<\/div>/, "intermediate commentary keeps data-id for block share resolution while omitting .msg-acts");
 });
 
 test("trailing assistant message hides action bar while session is running and reveals it once idle or turn_done", () => {
@@ -244,4 +301,77 @@ test("quote-to-main button on touch removes box border and solid fill while keep
   assert.match(body, /border\s*:\s*0/, "quote-to-main should explicitly clear border");
   assert.match(body, /background\s*:\s*none/, "quote-to-main should use transparent ghost background");
   assert.match(touchBlock, /\.msg-acts\s+\.re-to-main:not\(\.done\):active\s*\{[^}]*background\s*:\s*var\(--bg-3\)/, "quote-to-main should keep clear active press feedback");
+});
+
+test("external session gone event restores trailing message action bar while still blocking stale SSE writes", async () => {
+  const item = { id: "x3", kind: "codex", status: "working", live: true, title: "排查" };
+  const h = makeHarness({ threadId: "x-thread", ext: [item], extCur: "x3" });
+  await h.shared.openExt("x3");
+  const es = h.openedStreams.at(-1);
+  assert.ok(es, "expected EventSource to open");
+  h.el._older = [{ kind: "user", text: "更早一页问题" }];
+  es.emit("patch", {
+    msgs: [
+      { kind: "user", text: "当前问题" },
+      { kind: "assistant", text: "无 turn_done 的尾条回复" },
+    ],
+  });
+  let rows = wrapMatches(h.el.innerHTML);
+  assert.equal(rows.find((r) => r.body.includes("无 turn_done 的尾条回复"))?.hasActs, false, "hidden while working");
+
+  // External process exits before external list poll switches away from working.
+  es.emit("gone", {});
+  assert.equal(es.closed, true, "gone closes the SSE stream");
+  rows = wrapMatches(h.el.innerHTML);
+  assert.equal(rows.find((r) => r.body.includes("更早一页问题"))?.hasActs, true, "previously loaded earlier page survives gone redraw");
+  assert.equal(rows.find((r) => r.body.includes("无 turn_done 的尾条回复"))?.hasActs, true, "trailing reply recovers action bar immediately on gone");
+
+  // Subsequent external list poll updates status to idle and refreshes header: action bar remains visible.
+  item.status = "idle";
+  h.shared.renderExtHead();
+  rows = wrapMatches(h.el.innerHTML);
+  assert.equal(rows.find((r) => r.body.includes("无 turn_done 的尾条回复"))?.hasActs, true, "trailing reply keeps action bar after poll returns idle");
+
+  // Stale SSE event on the closed stream must never overwrite the thread.
+  es.emit("patch", { msgs: [{ kind: "assistant", text: "旧流脏写入" }] });
+  assert.doesNotMatch(h.el.innerHTML, /旧流脏写入/, "closed stream cannot write back into the thread");
+});
+
+test("standalone compaction preserves prior finalized replies while mid-turn compaction still suppresses intermediate text", () => {
+  const hist = makeHarness({ threadId: "x-thread", ext: [], extCur: "h:h1" });
+  hist.draw([
+    { kind: "user", text: "第一轮问题" },
+    { kind: "assistant", text: "明确 final_answer 的结论", phase: "final_answer" },
+    { kind: "compaction", text: "独立压缩摘要一" },
+    { kind: "user", text: "第二轮问题" },
+    { kind: "assistant", text: "旧格式无标记的最终结论" },
+    { kind: "compaction", text: "独立压缩摘要二" },
+    { kind: "user", text: "第三轮问题" },
+    { kind: "assistant", text: "同回合压缩前中间说明" },
+    { kind: "compaction", text: "同回合自动压缩摘要" },
+    { kind: "assistant", text: "压缩后继续调研" },
+    tool("Read"),
+    { kind: "assistant", text: "第三轮最终回答" },
+    { kind: "compaction", text: "结尾手动压缩摘要" },
+  ]);
+  const rows = wrapMatches(hist.el.innerHTML);
+  const byText = (s) => rows.find((r) => r.body.includes(s));
+  assert.equal(byText("明确 final_answer 的结论")?.hasActs, true, "explicit final_answer before compaction keeps action bar");
+  assert.equal(byText("旧格式无标记的最终结论")?.hasActs, true, "legacy final reply before standalone compaction -> user keeps action bar");
+  assert.equal(byText("同回合压缩前中间说明")?.hasActs, false, "mid-turn commentary before compaction -> assistant/tool hides action bar");
+  assert.equal(byText("压缩后继续调研")?.hasActs, false, "commentary before tool hides action bar");
+  assert.equal(byText("第三轮最终回答")?.hasActs, true, "final reply before trailing standalone compaction in history keeps action bar");
+
+  // While a session is still actively working/compacting, trailing assistant -> compaction stays suppressed.
+  const active = makeHarness({
+    threadId: "x-thread",
+    ext: [{ id: "x3", kind: "claude", status: "working", live: true, title: "运行中" }],
+    extCur: "x3",
+  });
+  active.draw([
+    { kind: "user", text: "长任务" },
+    { kind: "assistant", text: "正在自动压缩准备续跑" },
+    { kind: "compaction", text: "自动压缩中摘要" },
+  ]);
+  assert.equal(wrapMatches(active.el.innerHTML).find((r) => r.body.includes("正在自动压缩准备续跑"))?.hasActs, false);
 });

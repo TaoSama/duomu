@@ -30,7 +30,7 @@ duomuApp.register(function* (shared) {
     const user = msg.kind === "user";
     const at = msg.at ? (+new Date(msg.at) || 0) : 0;
     let actions = "";
-    if (virtualId) {
+    if (virtualId && opts?.actions !== false) {
       if (typeof shared.sideMsgActs === "function") {
         actions = (0, shared.sideMsgActs)(virtualId, { user, at, text: msg.text, done: isQuotedToMain(virtualId) });
       } else if (!user && typeof shared.nonMainShare?.shareActHTML === "function") {
