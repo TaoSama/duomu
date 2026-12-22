@@ -568,7 +568,7 @@
     router: { alive: true, status: routerStatus, human_turn: routerStatus === "working", pane_id: "w1:p1", kind: "claude", context: 23, used: 230000, window: 1000000, effort: "medium", rotate_at: 70, machine: "macbook", alias: "ccl5", ...demoFailoverView() },
     entries, read: readPosition(), pending: computePending(), other_pending: failoverDemo ? [] : computePending(false, false),
     inbox_pending: failoverDemo ? [] : computeInboxPending(), pinned: failoverDemo ? [] : computePinned(),
-    workers: failoverDemo ? [] : workers, topics: failoverDemo ? [] : topicViews(), queued: 0, queued_router: 0, paused: false, earlier: !failoverDemo, worker_title: settings.settings.worker_title, workbench: true, prompt_buttons: promptButtonsExt.setting.enabled,
+    workers: failoverDemo ? [] : workers, topics: failoverDemo ? [] : topicViews(), queued: 0, queued_router: 0, paused: false, earlier: !failoverDemo, worker_title: settings.settings.worker_title, workbench: true, prompt_buttons: promptButtonsExt.setting.enabled, prompt_buttons_rev: demoPromptButtonsState.revision,
     quiet_chat: !!settings.settings.quiet_chat,
     resource_alerts: failoverDemo ? [] : demoResourceAlerts,
     ext_links: { larkx: larkOffline ? "error" : larkPending ? "pending" : "healthy", "lark-bot": larkOffline ? "error" : "healthy" },
@@ -1214,6 +1214,65 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
   const promptButtonsExt = {
     manifest: { manifest_version: 1, id: "prompt-buttons", label: "快捷按钮", name: "快捷按钮", version: "1.0.0", icon_url: "ext-icons/prompt-buttons.svg", description: "预览只将所选内容发送给调度模型。", runtime: { feature: "prompt-buttons" }, defaults: { enabled: true } },
     setting: { id: "prompt-buttons", enabled: true },
+  };
+  const demoPromptButtonsState = {
+    version: 1,
+    revision: 0,
+    preview_engine: "",
+    preview_provider_id: "",
+    preview_model: "",
+    defaults_enabled: true,
+    items: [],
+  };
+  const demoPromptButtonStarters = [
+    { id: "pro-pr-summary", category: "研发收尾与代码", category_en: "Engineering & Code", summary: "按改了什么/为什么/验证结果/遗留风险整理 PR 说明", summary_en: "Summarize changes, rationale, verification, and risks for PRs", template: { starter_id: "pro-pr-summary", enabled: true, label: "生成 PR 说明", label_en: "Generate PR summary", icon: "clipboard-list", tone: "review", mode: "draft", mounts: { dock: "top", session_scope: "dev" }, prompt: "请基于当前分支改动和已跑验证，整理一份可直接粘贴的 PR / 提交说明。" } },
+    { id: "pro-unit-tests", category: "研发收尾与代码", category_en: "Engineering & Code", summary: "针对当前改动或代码块补充缺失的边界单测", summary_en: "Suggest and add missing edge-case unit tests", template: { starter_id: "pro-unit-tests", enabled: true, label: "为代码补单测", label_en: "Add unit tests", icon: "file-code", tone: "review", mode: "draft", mounts: { dock: "top", session_scope: "dev", code: true }, prompt: "请针对当前改动或选中代码梳理最值得补齐的单元测试。" } },
+    { id: "pro-log-analyze", category: "研发收尾与代码", category_en: "Engineering & Code", summary: "独立预览定位长报错栈和日志中的第一故障点", summary_en: "Analyze stack traces and logs in an isolated preview", template: { starter_id: "pro-log-analyze", enabled: true, label: "分析报错日志", label_en: "Analyze error log", icon: "terminal", tone: "error", mode: "preview", mounts: { dock: "none", code: true, selection: true, selection_in: ["chat", "file", "doc"] }, prompt: "请只读分析这段报错日志或堆栈，标出第一条根因错误与排查命令。" } },
+    { id: "pro-repo-scout", category: "研发收尾与代码", category_en: "Engineering & Code", summary: "只读摸底一个项目或模块的目录、入口与数据流", summary_en: "Read-only architecture tour of a repo or module", template: { starter_id: "pro-repo-scout", enabled: true, label: "只读摸底项目", label_en: "Scout codebase", icon: "folder-root", tone: "analysis", mode: "fill", mounts: { dock: "top" }, fields: [{ name: "目标模块或问题", type: "text" }], prompt: "请围绕「{{?目标模块或问题}}」对当前仓库做一次只读摸底。" } },
+    { id: "pro-multi-translate", category: "多语种与写作", category_en: "Languages & Writing", summary: "指定目标语言和语气的划词精翻预览", summary_en: "Translate selection into a chosen language", template: { starter_id: "pro-multi-translate", enabled: true, label: "多语种精翻", label_en: "Multi-language translate", icon: "globe", tone: "language", mode: "preview", mounts: { dock: "none", selection: true, selection_in: ["chat", "doc", "file", "inbox"] }, fields: [{ name: "目标语言", type: "select", options: ["英文", "简体中文", "日文", "韩文"], default: "英文" }], prompt: "请将选中内容翻译为「{{?目标语言}}」，保留代码与专有名词原文。" } },
+    { id: "pro-polish-draft", category: "多语种与写作", category_en: "Languages & Writing", summary: "保留原意把选段或消息润色得更精炼清晰", summary_en: "Polish wording for clarity and conciseness", template: { starter_id: "pro-polish-draft", enabled: true, label: "润色文字", label_en: "Polish wording", icon: "pencil", tone: "language", mode: "preview", mounts: { dock: "none", message: true, selection: true, selection_in: ["chat", "doc", "file", "inbox"] }, prompt: "请润色这段文字，保持原意、事实和专有名词不变。" } },
+    { id: "pro-team-brief", category: "对外汇报与协作", category_en: "Reporting & Collaboration", summary: "把进展总结转成可粘贴发给团队/飞书的简报草稿", summary_en: "Turn a progress update into a shareable team brief", template: { starter_id: "pro-team-brief", enabled: true, label: "转团队简报", label_en: "Team brief", icon: "presentation", tone: "analysis", mode: "preview", mounts: { dock: "none", message: true }, prompt: "请把目标消息改写成适合发给团队/飞书群的简报草稿，不要代发。" } },
+    { id: "pro-meeting-notes", category: "对外汇报与协作", category_en: "Reporting & Collaboration", summary: "整理长讨论/纪要为结论、分歧与带负责人待办", summary_en: "Distill discussions into structured meeting minutes", template: { starter_id: "pro-meeting-notes", enabled: true, label: "整理会议纪要", label_en: "Meeting minutes", icon: "scroll-text", tone: "analysis", mode: "preview", mounts: { dock: "none", message: true, selection: true, selection_in: ["chat", "doc", "inbox"] }, prompt: "请将这段讨论整理成结构化会议纪要，包含结论、分歧与待办表格。" } },
+    { id: "pro-verify-source", category: "决策与核查", category_en: "Decisions & Verification", summary: "核实选段中的论断是否有代码或文档一手出处", summary_en: "Fact-check claims against actual code or docs", template: { starter_id: "pro-verify-source", enabled: true, label: "核实源码出处", label_en: "Verify against source", icon: "text-search", tone: "review", mode: "draft", mounts: { dock: "none", selection: true, selection_in: ["chat", "doc", "file"] }, prompt: "请只读核实引用内容里的技术论断是否与仓库源码一致（附 file:line）。" } },
+    { id: "pro-ask-progress", category: "任务过程跟进", category_en: "Task Follow-up", summary: "不打断当前工作流，快速询问阶段状态与预计收敛点", summary_en: "Check current status and remaining work concisely", template: { starter_id: "pro-ask-progress", enabled: true, label: "询问当前进度", label_en: "Ask status", icon: "clock", tone: "analysis", mode: "draft", mounts: { dock: "top" }, prompt: "请用 3–5 句话简短同步当前进度：已完成、进行中、有无卡点。" } },
+    { id: "pro-check-delivery", category: "任务过程跟进", category_en: "Task Follow-up", summary: "交付前逐项核对需求清单、测试证据与残留清理", summary_en: "Final delivery checklist before shipping", template: { starter_id: "pro-check-delivery", enabled: true, label: "核对交付清单", label_en: "Verify delivery", icon: "circle-check", tone: "review", mode: "draft", mounts: { dock: "top", session_scope: "single" }, prompt: "请按交付验收标准做一次只读自检，核对需求清单、验证命令和清理项。" } },
+  ];
+  const demoPromptButtonsView = () => {
+    const defaults = (window.duomuPromptButtons?.DEFAULT_PRESETS || []).map((d) => JSON.parse(JSON.stringify(d)));
+    const ovMap = new Map(demoPromptButtonsState.items.filter((x) => x.builtin_id).map((x) => [x.builtin_id, x]));
+    const customs = demoPromptButtonsState.items.filter((x) => !x.builtin_id).map((x) => ({ ...JSON.parse(JSON.stringify(x)), builtin: false }));
+    const merged = defaults.map((def) => {
+      const ov = ovMap.get(def.builtin_id);
+      if (!ov) return { ...def, enabled: demoPromptButtonsState.defaults_enabled ? def.enabled : false, modified: false, builtin: true };
+      const next = { ...def, ...JSON.parse(JSON.stringify(ov)), id: def.id, builtin_id: def.builtin_id, builtin: true };
+      const eq = next.enabled === def.enabled && next.rank === def.rank && next.label === def.label && next.prompt === def.prompt && next.icon === def.icon && next.tone === def.tone && next.mode === def.mode && JSON.stringify(next.mounts || {}) === JSON.stringify(def.mounts || {});
+      next.modified = !eq;
+      return next;
+    }).concat(customs).sort((a, b) => (a.rank || 0) - (b.rank || 0) || String(a.id).localeCompare(String(b.id)));
+    const addedSet = new Set(customs.map((c) => c.starter_id).filter(Boolean));
+    const smExt = extData.extensions.find((x) => x.manifest.id === "small-model");
+    const smOn = !!smExt?.setting?.enabled;
+    const smReady = smOn && demoSmallModelProviders.some((p) => p.has_api_key);
+    return {
+      version: 1,
+      revision: demoPromptButtonsState.revision,
+      enabled: !!promptButtonsExt.setting.enabled,
+      preview_engine: demoPromptButtonsState.preview_engine,
+      preview_provider_id: demoPromptButtonsState.preview_provider_id,
+      preview_model: demoPromptButtonsState.preview_model,
+      defaults_enabled: demoPromptButtonsState.defaults_enabled,
+      items: merged,
+      defaults,
+      starters: demoPromptButtonStarters.map((st) => ({ ...st, added: addedSet.has(st.id) })),
+      preview_status: {
+        small_model_enabled: smOn,
+        active_engine: demoPromptButtonsState.preview_engine === "small-model" && smReady ? "small-model" : "router",
+        fallback_reason: demoPromptButtonsState.preview_engine === "small-model" && !smReady ? (smOn ? "small_model_unconfigured" : "small_model_disabled") : "",
+        providers: demoSmallModelProviders.map((p) => ({ id: p.id, name: p.name, default_model: p.default_model, models: [...(p.models || [])], has_api_key: !!p.has_api_key })),
+      },
+      custom_count: customs.length,
+      custom_limit: 32,
+    };
   };
   const extData = { trigger: "", other_trigger_enabled: false, other_trigger: "", default_other_trigger: "/aiq", footer: "", default_trigger: "/ai", working_reaction: "", default_working_reaction: "OnIt", default_footer: "🤖 AI 代答，仅供参考 · {agent} · {model} · {elapsed}",
     machines: [{ id: "", name: "hub", os: "linux/amd64", agents: [], local: true, online: true }, { id: "mini", name: "mac-mini", os: "darwin/arm64", agents: ["claude"], online: true }],
@@ -1907,6 +1966,89 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         }
       }
       return json({ items: [...promptHistory] });
+    }
+    if (p === "/api/prompt-buttons") {
+      if (method === "GET") {
+        if (q.get("export") === "1") {
+          return json({
+            format: "duomu-prompt-buttons",
+            version: 1,
+            exported_at: new Date().toISOString(),
+            preview_engine: demoPromptButtonsState.preview_engine,
+            preview_provider_id: demoPromptButtonsState.preview_provider_id,
+            preview_model: demoPromptButtonsState.preview_model,
+            defaults_enabled: demoPromptButtonsState.defaults_enabled,
+            items: demoPromptButtonsState.items,
+          });
+        }
+        return json(demoPromptButtonsView());
+      }
+      if (method === "POST") {
+        const defs = window.duomuPromptButtons?.DEFAULT_PRESETS || [];
+        const defMap = new Map(defs.map((d) => [d.id, d]));
+        const upsert = (it) => {
+          const idx = demoPromptButtonsState.items.findIndex((x) => it.builtin_id ? x.builtin_id === it.builtin_id : (!x.builtin_id && x.id === it.id));
+          if (idx >= 0) demoPromptButtonsState.items[idx] = it;
+          else demoPromptButtonsState.items.push(it);
+        };
+        if (body.action === "toggle") {
+          const view = demoPromptButtonsView();
+          const cur = view.items.find((x) => x.id === body.id);
+          if (!cur) return json({ error: "未找到该快捷按钮" }, 404);
+          upsert({ ...cur, enabled: !!body.enabled, builtin_id: cur.builtin ? cur.id : "" });
+        } else if (body.action === "save") {
+          const it = { ...(body.item || {}) };
+          if (!String(it.label || "").trim() || !String(it.prompt || "").trim()) return json({ error: "按钮名称和提示词不能为空" }, 400);
+          const isBuiltin = !!defMap.get(it.builtin_id || it.id);
+          if (isBuiltin) {
+            const def = defMap.get(it.builtin_id || it.id);
+            upsert({ ...def, ...it, id: def.id, builtin_id: def.id, builtin: true });
+          } else {
+            if (!it.id) it.id = `pb_demo_${++seq}`;
+            if (!it.rank) it.rank = 1000 + (demoPromptButtonsState.items.length + 1) * 10;
+            upsert({ ...it, builtin_id: "", builtin: false });
+          }
+        } else if (body.action === "delete") {
+          if (defMap.has(body.id)) return json({ error: "内置预设不可删除" }, 400);
+          demoPromptButtonsState.items = demoPromptButtonsState.items.filter((x) => x.id !== body.id);
+        } else if (body.action === "reset") {
+          if (body.id) demoPromptButtonsState.items = demoPromptButtonsState.items.filter((x) => x.builtin_id !== body.id);
+          else { demoPromptButtonsState.items = demoPromptButtonsState.items.filter((x) => !x.builtin_id); demoPromptButtonsState.defaults_enabled = true; }
+        } else if (body.action === "reorder") {
+          const view = demoPromptButtonsView();
+          const byId = new Map(view.items.map((x) => [x.id, x]));
+          let rank = 10;
+          const seen = new Set();
+          for (const id of body.ids || []) {
+            const it = byId.get(id);
+            if (!it || seen.has(id)) continue;
+            seen.add(id);
+            upsert({ ...it, rank, builtin_id: it.builtin ? it.id : "" });
+            rank += 10;
+          }
+        } else if (body.action === "add_starter") {
+          const st = demoPromptButtonStarters.find((x) => x.id === body.starter_id);
+          if (!st) return json({ error: "未找到模板" }, 404);
+          upsert({ ...JSON.parse(JSON.stringify(st.template)), id: `pb_demo_${++seq}`, starter_id: st.id, builtin_id: "", builtin: false, enabled: body.enabled !== false, rank: 1000 + (demoPromptButtonsState.items.length + 1) * 10 });
+        } else if (body.action === "set_prefs") {
+          if (typeof body.preview_engine === "string") demoPromptButtonsState.preview_engine = body.preview_engine;
+          if (typeof body.preview_provider_id === "string") demoPromptButtonsState.preview_provider_id = body.preview_provider_id;
+          if (typeof body.preview_model === "string") demoPromptButtonsState.preview_model = body.preview_model;
+          if (typeof body.defaults_enabled === "boolean") demoPromptButtonsState.defaults_enabled = body.defaults_enabled;
+        } else if (body.action === "import") {
+          const cfg = body.config || {};
+          demoPromptButtonsState.preview_engine = cfg.preview_engine || "";
+          demoPromptButtonsState.preview_provider_id = cfg.preview_provider_id || "";
+          demoPromptButtonsState.preview_model = cfg.preview_model || "";
+          demoPromptButtonsState.defaults_enabled = cfg.defaults_enabled !== false;
+          demoPromptButtonsState.items = (cfg.items || []).map((x) => ({ ...JSON.parse(JSON.stringify(x)), enabled: body.pause_imported && !x.builtin_id ? false : x.enabled !== false }));
+        } else {
+          return json({ error: "unknown action" }, 400);
+        }
+        demoPromptButtonsState.revision++;
+        pushAll();
+        return json(demoPromptButtonsView());
+      }
     }
     if (p === "/api/super/saved-prompts") {
       if (method === "POST") {
@@ -3357,7 +3499,14 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/super/aside" && method === "POST") {
       await wait(900);
-      if (body.preview) return json({ reply: "| 维度 | 方案 A | 方案 B |\n| --- | --- | --- |\n| 实现成本 | 低 | 中 |\n| 适用场景 | 快速验证 | 长期维护 |\n\n> [!TIP]\n> 先用方案 A 验证需求。\n\n<details>\n<summary>假设与权衡明细</summary>\n维护成本待确认。\n</details>" });
+      if (body.preview) {
+        const smOn = demoPromptButtonsState.preview_engine === "small-model" && !!extData.extensions.find((x) => x.manifest.id === "small-model")?.setting?.enabled;
+        return json({
+          reply: "| 维度 | 方案 A | 方案 B |\n| --- | --- | --- |\n| 实现成本 | 低 | 中 |\n| 适用场景 | 快速验证 | 长期维护 |\n\n> [!TIP]\n> 先用方案 A 验证需求。\n\n<details>\n<summary>假设与权衡明细</summary>\n维护成本待确认。\n</details>",
+          engine: smOn ? "small-model" : "router",
+          model: smOn ? (demoPromptButtonsState.preview_model || demoSmallModelProviders[0]?.default_model || "") : "",
+        });
+      }
       return json({ reply: `（演示）关于「${String(body.quote).slice(0, 24)}…」：真实环境里由 Duomu 的调度模型只读回答，不调用工具，也不会写进原会话。`, model: "" });
     }
     if (p === "/api/handover/preview" && method === "POST") {

@@ -47,6 +47,7 @@ type reportRequest struct {
 	Pane             string
 	Text             string
 	Re               string
+	Outcome          string
 }
 
 func (r reportRequest) keyed() bool {

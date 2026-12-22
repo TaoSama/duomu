@@ -299,6 +299,7 @@ func (s *Server) superReport(w http.ResponseWriter, r *http.Request) {
 		Pane      string `json:"pane"`
 		Text      string `json:"text"`
 		Re        string `json:"re"`
+		Outcome   string `json:"outcome"`
 		RequestID string `json:"request_id"`
 	}
 	if !decode(w, r, &body) {
@@ -311,6 +312,7 @@ func (s *Server) superReport(w http.ResponseWriter, r *http.Request) {
 		Worker:    body.Worker,
 		Text:      strings.TrimSpace(body.Text),
 		Re:        body.Re,
+		Outcome:   strings.TrimSpace(body.Outcome),
 	}
 	if req.keyed() {
 		req.Principal = reportPrincipal(master, device)

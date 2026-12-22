@@ -123,6 +123,9 @@ type Server struct {
 	sessionIndexer        *sessionSearchIndexer
 	sessionSearchDB       *sql.DB // node only (or tests): dedicated local FTS5 session search DB
 	sessionSearchInitErr  string  // node only: non-empty when local session_search.db failed to initialize
+
+	promptButtonsMu    sync.Mutex
+	promptButtonsCache *promptButtonsState
 }
 
 func (s *Server) Routes() http.Handler {

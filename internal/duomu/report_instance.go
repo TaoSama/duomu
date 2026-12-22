@@ -142,6 +142,7 @@ func (s *Server) superReportV2(w http.ResponseWriter, r *http.Request) {
 		Worker     string `json:"worker"`
 		Text       string `json:"text"`
 		Re         string `json:"re"`
+		Outcome    string `json:"outcome"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -168,7 +169,7 @@ func (s *Server) superReportV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := reportRequest{Protocol: reportV2Protocol, Principal: body.InstanceID, AuthPrincipal: principal,
-		InstanceID: body.InstanceID, RequestID: body.ReportID, Worker: body.Worker, Text: body.Text, Re: body.Re}
+		InstanceID: body.InstanceID, RequestID: body.ReportID, Worker: body.Worker, Text: body.Text, Re: body.Re, Outcome: strings.TrimSpace(body.Outcome)}
 	receipt, replayed, err := s.sup.submitReport(r.Context(), req)
 	if err != nil {
 		reportV2HTTPError(w, err)

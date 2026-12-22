@@ -359,7 +359,7 @@ duomuApp.register(function* (shared) {
         (s.workers || []).map((w) => w && [
           w.name, w.status, !!w.ended, w.ended_at || "", w.created_at || "", w.pane_id || "", w.session || "",
           w.conv || "", w.conv_name || "", w.title || "", w.kind || "", w.machine || "",
-          w.recovery || "", !!w.quiet_ask, !!w.ask_muted, w.thread || "", w.cwd || "", w.work_dir || "",
+          w.recovery || "", w.last_turn_outcome || "", !!w.quiet_ask, !!w.ask_muted, w.thread || "", w.cwd || "", w.work_dir || "",
           w.project_path || "", !!w.pinned, !!w.archived, w.git || null,
         ]),
         (s.leaders || []).map((l) => l && [
@@ -491,6 +491,7 @@ duomuApp.register(function* (shared) {
       sup = (0, shared.normSup)(JSON.parse(e.data));
       if (typeof sup.prompt_buttons === "boolean") typeof shared.setPromptButtonsEnabled === "function" && shared.setPromptButtonsEnabled(undefined);
       else typeof shared.syncPromptButtons === "function" && shared.syncPromptButtons();
+      typeof shared.promptButtonsRevSeen === "function" && shared.promptButtonsRevSeen(sup.prompt_buttons_rev);
       shared.syncLeaderPins?.(sup);
       const nextRevision = Number(sup.chat_revision) || 0;
       if (nextRevision > previousRevision) {

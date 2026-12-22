@@ -7,7 +7,21 @@ duomuApp.register(function* (shared) {
     get drawAutoHooks() { return drawAutoHooks; },
   };
 
-  let smCtrl = null, mtCtrl = null;
+  let smCtrl = null, mtCtrl = null, pbCtrl = null;
+  function getPbCtrl() {
+    if (!pbCtrl && window.duomuPromptButtonsSettings) {
+      pbCtrl = window.duomuPromptButtonsSettings.createController({
+        api: (...a) => (0, shared.api)(...a),
+        toast: (...a) => (0, shared.toast)(...a),
+        busy: (...a) => (0, shared.busy)(...a),
+        ask: (...a) => (0, shared.ask)(...a),
+        trackOverlay: (...a) => shared.trackOverlay?.(...a),
+        untrackOverlay: (...a) => shared.untrackOverlay?.(...a),
+        onConfig: (cfg) => shared.applyPromptButtonsConfig?.(cfg),
+      });
+    }
+    return pbCtrl;
+  }
   function getSmCtrl() {
     if (!smCtrl && window.duomuSmallModel) {
       smCtrl = window.duomuSmallModel.createController({
@@ -522,6 +536,7 @@ duomuApp.register(function* (shared) {
       const prevKBMount = !newPage && !forceLang ? body.querySelector("#kb-panel-mount") : null;
       const prevSmMount = !newPage && !forceLang ? body.querySelector("#sm-panel-mount") : null;
       const prevMtMount = !newPage && !forceLang ? body.querySelector("#mt-panel-mount") : null;
+      const prevPbMount = !newPage && !forceLang ? body.querySelector("#pb-panel-mount") : null;
       if (body.querySelector("#sm-panel-mount")) getSmCtrl()?.syncDraft();
       if (body.querySelector("#mt-panel-mount")) getMtCtrl()?.syncDraft();
       const folds = match && !newPage ? new Set([...body.querySelectorAll("[data-bot-section][open]")].map((d) => d.dataset.botSection)) : null;
@@ -563,6 +578,11 @@ duomuApp.register(function* (shared) {
         } else {
           getMtCtrl()?.bind(mtMount, mtContext(v, ext, larkGroups), { skipFetch: forceLang });
         }
+      }
+      const pbMount = body.querySelector("#pb-panel-mount");
+      if (pbMount) {
+        if (prevPbMount) pbMount.replaceWith(prevPbMount);
+        else getPbCtrl()?.bind(pbMount, { skipFetch: forceLang });
       }
       body.querySelector(".lark-bot-wizard")?.showModal();
       const agentForm = body.querySelector("[data-bot-agent]");

@@ -503,6 +503,7 @@
       ${kb ? `<div id="kb-panel-mount" data-ext-custom="kb"></div>` : ""}
       ${m.id === "small-model" ? `<div id="sm-panel-mount" data-ext-custom="small-model"></div>` : ""}
       ${m.id === "larkx" ? `<div id="mt-panel-mount" data-ext-custom="larkx"></div>` : ""}
+      ${m.id === "prompt-buttons" ? `<div id="pb-panel-mount" data-ext-custom="prompt-buttons"></div>` : ""}
       <div data-ext="${esc(m.id)}">${actionsHTML(v)}</div>
       ${m.contributes?.connector?.capabilities?.some((c) => c === "archive" || c === "receive") ? `<div class="card"><div class="rows">${extNavRow("#/auto", tx("ext.convsCardTitle", null, "会话"), symTile("inbox"), tx("ext.convsCardSub", { count: convCount }, `${convCount}，在收件箱里打开要处理的`), ' data-auto-tab="inbox"')}</div></div>` : ""}
       ${notes}${logs}${management}`;
