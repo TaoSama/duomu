@@ -10,7 +10,7 @@ const evidence = process.env.DUOMU_ICON_TOOLTIP_EVIDENCE;
 let browser;
 
 before(async () => {
-  if (!playwright) return;
+  assert.ok(playwright, "Run scripts/check.sh to provision Chromium, or set COLLIE_TEST_PLAYWRIGHT");
   browser = await createRequire(import.meta.url)(playwright).chromium.launch();
 });
 after(async () => { await browser?.close(); });
@@ -114,6 +114,35 @@ async function assertTipInsideViewport(tip, expectedText) {
   assert.equal(tip.overflowX, 0);
 }
 
+async function selectParagraph(page, paragraph) {
+  await page.locator('#super-composer .prompt-buttons-dock [data-prompt-button="plan"]').waitFor();
+  const qbar = page.locator(".chat-quote-bar:not([hidden])");
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await paragraph.evaluate((p) => {
+      p.scrollIntoView({ block: "center", behavior: "instant" });
+      const range = document.createRange();
+      const text = p.firstChild;
+      if (text?.nodeType === Node.TEXT_NODE) {
+        range.setStart(text, 0);
+        range.setEnd(text, text.length);
+      } else {
+        range.selectNodeContents(p);
+      }
+      const sel = getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    try {
+      await qbar.waitFor({ timeout: 1500 });
+      return qbar;
+    } catch (err) {
+      if (attempt === 2) throw err;
+    }
+  }
+  return qbar;
+}
+
 async function capture(page, name) {
   if (!evidence) return;
   await mkdir(evidence, { recursive: true });
@@ -130,12 +159,13 @@ for (const cfg of [
   { name: "compact-960-light", width: 960, theme: "light" },
   { name: "compact-960-dark", width: 960, theme: "dark" },
 ]) {
-  test(`icon hover tooltips: ${cfg.name}`, { skip: !playwright }, async (t) => {
+  test(`icon hover tooltips: ${cfg.name}`, async (t) => {
     const { page, errors } = await openPage(t, cfg);
     const asst = page.locator('#super-thread .msg[data-id="e2"]');
     await asst.waitFor();
 
-    // 1. Verify zero native title on all pure-icon buttons + ancestor title suppression on containers.
+    // 1. Verify zero native title on all pure-icon buttons + ancestor title suppression on containers
+    //    + message timestamp .t retains its localized full-time title (P1-3).
     const audit = await page.evaluate(() => {
       const btns = [...document.querySelectorAll(".msg-acts button, [data-prompt-button]")];
       const withNativeTitle = btns.filter((b) => b.hasAttribute("title")).map((b) => b.outerHTML);
@@ -148,20 +178,36 @@ for (const cfg of [
         }
         return false;
       }).map((b) => b.outerHTML);
-      return { count: btns.length, withNativeTitle, missingAria, ancestorTitleLeak };
+      const asstMsg = document.querySelector('#super-thread .msg[data-id="e2"]');
+      const asstTime = asstMsg?.querySelector(".msg-acts .t");
+      const msgTitle = asstMsg?.getAttribute("title") || "";
+      const timeEffectiveTitle = asstTime?.closest("[title]")?.getAttribute("title") || "";
+      return { count: btns.length, withNativeTitle, missingAria, ancestorTitleLeak, msgTitle, timeEffectiveTitle };
     });
     assert.ok(audit.count >= 14, JSON.stringify(audit));
     assert.deepEqual(audit.withNativeTitle, []);
     assert.deepEqual(audit.missingAria, []);
     assert.deepEqual(audit.ancestorTitleLeak, []);
+    assert.ok(audit.msgTitle.length > 0, "message should carry full timestamp title");
+    assert.equal(audit.timeEffectiveTitle, audit.msgTitle, ".msg-acts .t must preserve full timestamp title");
 
     // 2. Composer top-left edge icon ("拆方案"): single-line tooltip, no left clipping.
+    //    Also verify P1-2: Escape suppresses re-open when moving within same button (icon -> padding),
+    //    and re-opens after leaving and re-entering.
     const planBtn = page.locator('#super-composer .prompt-buttons-dock [data-prompt-button="plan"]');
-    await planBtn.hover();
+    const planBox = await planBtn.boundingBox();
+    await page.mouse.move(planBox.x + planBox.width / 2, planBox.y + planBox.height / 2);
     await assertTipInsideViewport(await inspectTip(page), "拆方案");
     if (cfg.name === "desktop-1440-light" || cfg.name === "compact-960-dark") {
       await capture(page, `${cfg.name}-dock-edge`);
     }
+    await page.keyboard.press("Escape");
+    assert.equal((await inspectTip(page)).visible, false, "Escape must hide tooltip");
+    await page.mouse.move(planBox.x + 2, planBox.y + 2);
+    assert.equal((await inspectTip(page)).visible, false, "moving inside same button after Escape must not reopen tooltip");
+    await page.mouse.move(planBox.x + planBox.width + 40, planBox.y + planBox.height / 2);
+    await page.mouse.move(planBox.x + planBox.width / 2, planBox.y + planBox.height / 2);
+    await assertTipInsideViewport(await inspectTip(page), "拆方案");
 
     // 3. Message action bar: hover left actions & right prompt buttons, including rightmost edge button.
     await asst.hover();
@@ -221,17 +267,12 @@ for (const cfg of [
       await capture(page, `${cfg.name}-code-block`);
     }
 
-    // 7. Selection floating bar ("解释这段" / "只改这一段").
-    await asst.locator("p").first().evaluate((p) => {
-      const range = document.createRange();
-      range.selectNodeContents(p);
-      const sel = getSelection();
-      sel.removeAllRanges();
-      sel.addRange(range);
-      document.dispatchEvent(new Event("selectionchange"));
-    });
-    const qbar = page.locator(".chat-quote-bar:not([hidden])");
-    await qbar.waitFor();
+    // 7. Selection floating bar ("解释这段" / "只改这一段") + wide desktop text buttons suppress redundant tooltip.
+    const qbar = await selectParagraph(page, asst.locator("p").first());
+    const qbarNativeTitles = await qbar.locator("button[title]").count();
+    assert.equal(qbarNativeTitles, 0, "selection bar buttons must not carry native title");
+    await qbar.locator("[data-copy-fragment]").hover();
+    assert.equal((await inspectTip(page)).visible, false, "wide selection text button should not show redundant hover tooltip");
     for (const [id, expected] of [["explain", "解释这段"], ["edit", "只改这一段"]]) {
       await qbar.locator(`[data-prompt-button="${id}"]`).hover();
       await assertTipInsideViewport(await inspectTip(page), expected);
@@ -255,18 +296,58 @@ for (const cfg of [
       await capture(page, `${cfg.name}-side-session`);
     }
 
-    // 9. Inbox Feishu direct-reply dock ("拟回复草稿") + GitHub dock ("提炼结论待办" / "梳理 PR 阻塞").
+    // 9. Inbox list row actions (P1-1: Feishu pin/read, GitHub read), conversation chrome (settings/attach/emoji/reply),
+    //    and GitHub dock ("提炼结论待办" / "梳理 PR 阻塞").
     await page.evaluate(() => { location.hash = "#/auto/inbox"; });
     await page.locator('[data-inbox-channel="larkx"]:visible').first().click();
-    await page.locator(".inbox-row:visible").first().click();
+    const unreadRow = page.locator(".inbox-row.unread:visible").first();
+    await unreadRow.waitFor();
+    await unreadRow.hover();
+    const pinAct = unreadRow.locator('[data-inbox-row-act="pin"]');
+    const readAct = unreadRow.locator('[data-inbox-row-act="read"]');
+    assert.equal(await pinAct.getAttribute("title"), null);
+    assert.equal(await readAct.getAttribute("title"), null);
+    await pinAct.hover();
+    await assertTipInsideViewport(await inspectTip(page), await pinAct.getAttribute("aria-label"));
+    await readAct.hover();
+    await assertTipInsideViewport(await inspectTip(page), "标为已读");
+    if (cfg.name === "desktop-1440-light" || cfg.name === "desktop-1440-dark") {
+      await capture(page, `${cfg.name}-inbox-list-acts`);
+    }
+
+    await unreadRow.locator(".inbox-open").click();
     const replyBtn = page.locator('.conv-card [data-prompt-button="reply"]');
     await replyBtn.waitFor();
     await replyBtn.hover();
     await assertTipInsideViewport(await inspectTip(page), "拟回复草稿");
+    const cfgBtn = page.locator(".conv-card .conv-cfg-btn");
+    assert.equal(await cfgBtn.getAttribute("title"), null);
+    await cfgBtn.hover();
+    await assertTipInsideViewport(await inspectTip(page), "会话设置");
+    const attachBtn = page.locator(".conv-card .icon-btn.attach");
+    assert.equal(await attachBtn.getAttribute("title"), null);
+    await attachBtn.hover();
+    await assertTipInsideViewport(await inspectTip(page), "添加图片或文件");
+    const emojiBtn = page.locator(".conv-card [data-inline-emoji]");
+    if (await emojiBtn.count()) {
+      assert.equal(await emojiBtn.first().getAttribute("title"), null);
+      if (await emojiBtn.first().isEnabled()) {
+        await emojiBtn.first().hover();
+        await assertTipInsideViewport(await inspectTip(page), "插入表情");
+      }
+    }
 
     const backBtn = page.locator(".conv-back:visible");
     if (await backBtn.count()) await backBtn.first().click();
     await page.locator('[data-inbox-channel="github"]:visible').first().click();
+    const ghUnreadRow = page.locator(".gh-row.unread:visible").first();
+    if (await ghUnreadRow.count()) {
+      await ghUnreadRow.hover();
+      const ghReadAct = ghUnreadRow.locator('[data-inbox-row-act="read"]');
+      assert.equal(await ghReadAct.getAttribute("title"), null);
+      await ghReadAct.hover();
+      await assertTipInsideViewport(await inspectTip(page), "标为已读");
+    }
     await page.locator('[data-gh-item="example/shop-api/pulls/412"]').click();
     await page.locator('[data-gh-mode="collie"]').click();
     for (const [id, expected] of [["tasks", "提炼结论待办"], ["pr", "梳理 PR 阻塞"]]) {
@@ -292,7 +373,35 @@ for (const cfg of [
   });
 }
 
-test("icon hover tooltips: English locale labels and zero native title", { skip: !playwright }, async (t) => {
+for (const cfg of [
+  { name: "narrow-mouse-650-light", width: 650, height: 900, theme: "light", mobile: false },
+  { name: "narrow-mouse-650-dark", width: 650, height: 900, theme: "dark", mobile: false },
+]) {
+  test(`icon hover tooltips on narrow mouse selection bar: ${cfg.name}`, async (t) => {
+    const { page, errors } = await openPage(t, cfg);
+    const asst = page.locator('#super-thread .msg[data-id="e2"]');
+    await asst.waitFor();
+    const qbar = await selectParagraph(page, asst.locator("p").first());
+    assert.equal(await qbar.locator("button[title]").count(), 0);
+    for (const [sel, expected] of [
+      ["[data-copy-fragment]", "复制"],
+      [".q-main", "引用到输入框"],
+      ["[data-bm-selection]", "存为书签"],
+      ["[data-aside]", "侧边聊天"],
+      ['[data-prompt-button="explain"]', "解释这段"],
+      ['[data-prompt-button="edit"]', "只改这一段"],
+    ]) {
+      await qbar.locator(sel).hover();
+      await assertTipInsideViewport(await inspectTip(page), expected);
+    }
+    await qbar.locator("[data-bm-selection]").hover();
+    await assertTipInsideViewport(await inspectTip(page), "存为书签");
+    await capture(page, `${cfg.name}-selection-bar`);
+    assert.deepEqual(errors, []);
+  });
+}
+
+test("icon hover tooltips: English locale and in-page zh/en switching", async (t) => {
   const { page, errors } = await openPage(t, { width: 1440, theme: "light", lang: "en" });
   const asst = page.locator('#super-thread .msg[data-id="e2"]');
   await asst.waitFor();
@@ -313,6 +422,15 @@ test("icon hover tooltips: English locale labels and zero native title", { skip:
   }
   await page.locator('#super-composer .prompt-buttons-dock [data-prompt-button="plan"]').hover();
   await assertTipInsideViewport(await inspectTip(page), "Break down a plan");
+
+  // In-page language switch en -> zh updates tooltips live.
+  await page.evaluate(() => window.DuomuI18n.setLang("zh"));
+  await page.mouse.move(10, 10);
+  await page.locator('#super-composer .prompt-buttons-dock [data-prompt-button="plan"]').hover();
+  await assertTipInsideViewport(await inspectTip(page), "拆方案");
+  await asst.hover();
+  await acts.locator("[data-share-card]").hover();
+  await assertTipInsideViewport(await inspectTip(page), "生成分享图");
   assert.deepEqual(errors, []);
 });
 
@@ -320,7 +438,7 @@ for (const cfg of [
   { name: "mobile-390-light", width: 390, height: 844, theme: "light", mobile: true },
   { name: "mobile-390-dark", width: 390, height: 844, theme: "dark", mobile: true },
 ]) {
-  test(`icon hover tooltips stay hidden on touch: ${cfg.name}`, { skip: !playwright }, async (t) => {
+  test(`icon hover tooltips stay hidden on touch: ${cfg.name}`, async (t) => {
     const { page, errors } = await openPage(t, cfg);
     const asst = page.locator('#super-thread .msg[data-id="e2"]');
     await asst.waitFor();

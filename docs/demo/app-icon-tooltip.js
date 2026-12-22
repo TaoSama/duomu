@@ -32,6 +32,11 @@
 
   function tipText(el) {
     if (!el || el.disabled || el.getAttribute?.("aria-busy") === "true" || el.classList?.contains?.("done")) return "";
+    if (el.hasAttribute?.("data-tip-icon-only")) {
+      const hasVisibleText = Array.from(el.querySelectorAll?.("span") || [])
+        .some((span) => span.textContent?.trim() && span.getClientRects?.().length > 0);
+      if (hasVisibleText) return "";
+    }
     return String(el.dataset?.tip || el.getAttribute?.("aria-label") || "").trim();
   }
 
@@ -41,6 +46,7 @@
   let strongEl = null;
   let activeAnchor = null;
   let activeSource = "";
+  let dismissedAnchor = null;
   let lastPointerTouch = false;
   let observer = null;
 
@@ -133,27 +139,36 @@
       lastPointerTouch = false;
       const anchor = ev.target?.closest?.("[data-tip]");
       if (!anchor) return;
+      if (anchor === dismissedAnchor) return;
+      const from = ev.relatedTarget?.closest?.("[data-tip]");
       if (anchor === activeAnchor && activeSource === "hover") {
         positionFor(anchor);
         return;
       }
+      if (from === anchor) return;
+      dismissedAnchor = null;
       show(anchor, "hover");
     });
 
     document.addEventListener("pointerout", (ev) => {
-      if (!activeAnchor || activeSource !== "hover") return;
-      const related = ev.relatedTarget;
-      if (related && activeAnchor.contains(related)) return;
       const left = ev.target?.closest?.("[data-tip]");
+      const related = ev.relatedTarget;
+      if (left && left === dismissedAnchor && (!related || !left.contains(related))) {
+        dismissedAnchor = null;
+      }
+      if (!activeAnchor || activeSource !== "hover") return;
+      if (related && activeAnchor.contains(related)) return;
       if (left === activeAnchor || !activeAnchor.isConnected) hide();
     });
 
     document.addEventListener("pointerdown", (ev) => {
       lastPointerTouch = ev.pointerType === "touch";
+      dismissedAnchor = activeAnchor || ev.target?.closest?.("[data-tip]") || dismissedAnchor;
       if (activeAnchor) hide();
     }, true);
 
-    document.addEventListener("click", () => {
+    document.addEventListener("click", (ev) => {
+      dismissedAnchor = activeAnchor || ev.target?.closest?.("[data-tip]") || dismissedAnchor;
       if (activeAnchor) hide();
     }, true);
 
@@ -164,18 +179,29 @@
       let focusVisible = false;
       try { focusVisible = anchor.matches(":focus-visible"); } catch {}
       if (!focusVisible) return;
+      dismissedAnchor = null;
       show(anchor, "focus");
     });
 
     document.addEventListener("focusout", (ev) => {
+      const left = ev.target?.closest?.("[data-tip]");
+      if (left && left === dismissedAnchor && (!ev.relatedTarget || !left.contains(ev.relatedTarget))) {
+        dismissedAnchor = null;
+      }
       if (!activeAnchor || activeSource !== "focus") return;
       if (ev.relatedTarget && activeAnchor.contains(ev.relatedTarget)) return;
       hide();
     });
 
     document.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape") hide();
-      if (ev.key === "Tab") lastPointerTouch = false;
+      if (ev.key === "Escape") {
+        if (activeAnchor) dismissedAnchor = activeAnchor;
+        hide();
+      }
+      if (ev.key === "Tab") {
+        lastPointerTouch = false;
+        dismissedAnchor = null;
+      }
     }, true);
 
     document.addEventListener("scroll", () => {

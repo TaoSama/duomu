@@ -226,8 +226,8 @@
             ${avatar(c, `${chLabel} · ${kind}`)}
             <div class="inbox-main">
               <div class="inbox-l1"><button type="button" class="inbox-name inbox-open"${name !== c.chat ? ` title="${esc(name)}"` : ""}>${hi(name, q)}</button>${c.pinned ? `<span class="inbox-pin" role="img" aria-label="${esc(tx("common.pinned", null, "已置顶"))}" title="${esc(tx("common.pinned", null, "已置顶"))}">${ico("pin")}</span>` : ""}${c.muted ? `<span class="inbox-mute" title="${esc(tx("inbox.mutedTitle", null, "在原应用里设了免打扰"))}">${ico("bell-off")}</span>` : ""}${c.on ? `<span class="pill plain info inbox-on">AI</span>` : ""}<time class="inbox-time" datetime="${esc(c.last_at || "")}" title="${esc(fullTime(c.last_at))}">${esc(shortTime(c.last_at))}</time><span class="inbox-acts">
-                <button type="button" class="row-act pin-act${c.pinned ? " on" : ""}" data-inbox-row-act="pin" aria-label="${esc(pinLabel)}" aria-pressed="${!!c.pinned}" title="${esc(pinLabel)}">${ico("pin")}</button>
-                ${n ? `<button type="button" class="row-act" data-inbox-row-act="read" aria-label="${esc(markReadText)}" title="${esc(markReadText)}">${ico("check")}</button>` : ""}
+                <button type="button" class="row-act pin-act${c.pinned ? " on" : ""}" data-inbox-row-act="pin" aria-label="${esc(pinLabel)}" aria-pressed="${!!c.pinned}" data-tip="${esc(pinLabel)}">${ico("pin")}</button>
+                ${n ? `<button type="button" class="row-act" data-inbox-row-act="read" aria-label="${esc(markReadText)}" data-tip="${esc(markReadText)}">${ico("check")}</button>` : ""}
               </span></div>
               <div class="inbox-l2"><span class="inbox-prev">${mention}${alarm}${hi(preview, q)}</span>${inboxUnreadBadge(n, c.muted)}</div>
               ${c.on ? outLine(c.out) : ""}
@@ -242,12 +242,12 @@
     }
 
     const inboxIntro = (r) => tx("inbox.intro", { trigger: esc(r?.trigger || "/ai") }, `打开的扩展收到的会话都在这里。你本人发的、以触发词 <b>${esc(r?.trigger || "/ai")}</b> 开头的消息，在任何会话都会交给 Duomu 或专属 agent，回复带尾标发回原会话；会话开关只管别人的消息。<br>交给专属 agent 时，/ai 后可加 alias 指定 agent，如 /ai agyn …；不写用默认`);
-    const inboxHelp = (r) => `<div class="inbox-help-bar"><p>${inboxIntro(r)}</p><button type="button" class="icon-btn" data-inbox-help aria-label="${esc(tx("inbox.helpClose", null, "收起说明"))}">${ico("x")}</button></div>`;
+    const inboxHelp = (r) => `<div class="inbox-help-bar"><p>${inboxIntro(r)}</p><button type="button" class="icon-btn" data-inbox-help aria-label="${esc(tx("inbox.helpClose", null, "收起说明"))}" data-tip="${esc(tx("inbox.helpClose", null, "收起说明"))}">${ico("x")}</button></div>`;
     const inboxReadAllHTML = (unreadHere, items = false) => `<button type="button" class="btn small ghost inbox-read-all" ${items ? 'data-gh="read-all"' : "data-inbox-read-all"} aria-label="${esc(tx("inbox.readAll", null, "全部已读"))}" ${unreadHere ? "" : "disabled"} title="${esc(items ? tx("inbox.readAllItemsTitle", null, "把这个列表里的事项都标为已读") : tx("inbox.readAllChatsTitle", null, "把这个列表里的会话都标为已读"))}">${ico("check-check")}<span>${esc(tx("inbox.readAll", null, "全部已读"))}</span></button>`;
     const inboxSearchHTML = (query, count) => `<div class="inbox-search input-group">
         ${ico("search")}
         <input type="search" value="${esc(query)}" placeholder="${esc(tx("inbox.searchPh", null, "搜索会话或消息…"))}" aria-label="${esc(tx("inbox.searchAria", null, "搜索会话"))}" title="${esc(tx("inbox.searchTitle", null, "搜索会话名称、预览和 Duomu 保留的消息正文"))}" data-inbox-search autocomplete="off" spellcheck="false">
-        <span class="inbox-search-meta"${query.trim() ? "" : " hidden"}><span class="inbox-search-cnt">${count}</span><button type="button" class="inbox-search-clr" data-inbox-search-clear aria-label="${esc(tx("inbox.clearSearch", null, "清空搜索"))}" title="${esc(tx("inbox.clearSearch", null, "清空搜索"))}">${ico("x")}</button></span>
+        <span class="inbox-search-meta"${query.trim() ? "" : " hidden"}><span class="inbox-search-cnt">${count}</span><button type="button" class="inbox-search-clr" data-inbox-search-clear aria-label="${esc(tx("inbox.clearSearch", null, "清空搜索"))}" data-tip="${esc(tx("inbox.clearSearch", null, "清空搜索"))}">${ico("x")}</button></span>
       </div>`;
 
     function inboxHTML(r, cur, detail, channel, sub, opts = {}) {
