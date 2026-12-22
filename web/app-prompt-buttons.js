@@ -52,7 +52,7 @@ duomuApp.register(function* (shared) {
     }
   }
 
-  // ───────────────────────────── Preview result sheet (streaming SSE)
+  // ───────────────────────────── Preview result sheet (streaming SSE + Lark confirm)
   const dialog = document.createElement("dialog");
   dialog.className = "sheet prompt-result-sheet";
   dialog.setAttribute("aria-labelledby", "prompt-result-sheet-title");
@@ -60,16 +60,20 @@ duomuApp.register(function* (shared) {
     <header class="sheet-head"><div class="prompt-result-title"><h3 id="prompt-result-sheet-title"></h3><span class="prompt-result-meta muted" hidden></span></div>
       <button type="button" class="icon-btn" data-preview-action="close">${shared.ico("x")}</button></header>
     <div class="sheet-body session-markdown msg" aria-live="polite"></div>
+    <div class="pb-lark-panel" hidden></div>
     <footer class="sheet-foot"></footer>`;
   document.body.append(dialog);
   const heading = dialog.querySelector("h3");
   const metaBadge = dialog.querySelector(".prompt-result-meta");
   const body = dialog.querySelector(".sheet-body");
+  const larkPanel = dialog.querySelector(".pb-lark-panel");
   const footer = dialog.querySelector(".sheet-foot");
   let preview;
   const close = () => {
     preview?.request?.abort();
     preview = null;
+    larkPanel.hidden = true;
+    larkPanel.innerHTML = "";
     if (dialog.open) dialog.close();
   };
   dialog.addEventListener("close", () => {
@@ -104,8 +108,39 @@ duomuApp.register(function* (shared) {
   finder.addEventListener("cancel", (event) => { event.preventDefault(); closeFinder(); });
 
   function latestAssistantMessageText(kind) {
-    if (kind === "super" || kind === "topic") {
-      const entries = kind === "topic" ? (shared.topicReaderEntries || []) : (shared.chatEntries?.() || []);
+    if (kind === "super") {
+      const all = (shared.chatEntries?.() || []).filter((e) => !e.removed && (e.role === "collie" || e.role === "assistant") && e.text?.trim());
+      const activeFilter = typeof shared.topicFilter === "string" ? shared.topicFilter : "";
+      if (activeFilter) {
+        const hit = all.findLast((e) => e.topic === activeFilter);
+        return hit ? model.stripAllMarkers(hit.text) : "";
+      }
+      // Prefer main-chat (non-topic) entries so newer replies in other topics
+      // never leak into a main-session "latest reply" preview (P1-7).
+      const untagged = all.findLast((e) => !e.topic);
+      if (untagged) return model.stripAllMarkers(untagged.text);
+      // Fallback only when the main timeline has zero untagged assistant messages:
+      // read the last assistant message actually rendered in #super-thread.
+      const lastDomId = [...document.querySelectorAll("#super-thread .msg.assistant")].at(-1)?.closest("[data-id]")?.dataset.id;
+      const domEntry = lastDomId && all.find((e) => e.id === lastDomId);
+      return domEntry ? model.stripAllMarkers(domEntry.text) : "";
+    }
+    if (kind === "topic") {
+      const topicName = shared.topicReaderName || "";
+      let entries = [];
+      if (topicName) {
+        const seen = new Set();
+        for (const e of [...(shared.topicReaderEntries || []), ...(shared.chatEntries?.() || [])]) {
+          if (!e || e.topic !== topicName || seen.has(e.id)) continue;
+          seen.add(e.id);
+          entries.push(e);
+        }
+      } else if (shared.runOpen?.root) {
+        const root = shared.runOpen.root;
+        entries = (shared.chatEntries?.() || []).filter((e) => e && (e.id === root || e.re === root));
+      } else {
+        entries = shared.topicReaderEntries || [];
+      }
       const last = entries.findLast((e) => !e.removed && (e.role === "collie" || e.role === "assistant") && e.text?.trim());
       return last ? model.stripAllMarkers(last.text) : "";
     }
@@ -221,19 +256,38 @@ duomuApp.register(function* (shared) {
   document.body.append(ctxMenu);
   let ctxTargetId = "";
 
+  const DOCK_ORDER = ["top", "tools", "left", "right"];
+  const dockLabels = () => ({
+    top: tx("输入框上方", "Above input"),
+    tools: tx("工具栏", "Toolbar"),
+    left: tx("输入左侧", "Left of input"),
+    right: tx("输入右侧", "Right of input"),
+  });
+
   function closeCtxMenu() {
     ctxMenu.hidden = true;
     ctxTargetId = "";
   }
 
-  function openCtxMenu(id, x, y) {
+  function openCtxMenu(id, x, y, focusFirst = false) {
     const it = model.item(id);
     if (!it) return;
     ctxTargetId = id;
-    const isDock = model.isComposerDock(it.mounts?.dock);
+    const curDock = it.mounts?.dock || "none";
+    const isDock = model.isComposerDock(curDock);
+    const labels = dockLabels();
+    const moveItems = isDock
+      ? `<div class="prompt-btn-ctx-sep" role="separator"></div>
+         <div class="prompt-btn-ctx-head">${esc(tx("移动停靠位", "Move dock"))}</div>
+         ${DOCK_ORDER.filter((d) => d !== curDock).map((d) =>
+           `<button type="button" class="menu-item" role="menuitem" data-pb-ctx="move-dock" data-pb-dock="${d}">${shared.ico("arrow-left-right")}<span>${esc(tx(`移到${labels[d]}`, `Move to ${labels[d]}`))}</span></button>`
+         ).join("")}`
+      : "";
     ctxMenu.innerHTML = `
       <button type="button" class="menu-item" role="menuitem" data-pb-ctx="edit">${shared.ico("pencil")}<span>${esc(tx("编辑按钮", "Edit button"))}</span></button>
       ${isDock ? `<button type="button" class="menu-item" role="menuitem" data-pb-ctx="toggle-label">${shared.ico("type")}<span>${esc(it.show_label ? tx("仅显示图标", "Icon only") : tx("显示按钮名称", "Show label"))}</span></button>` : ""}
+      ${moveItems}
+      <div class="prompt-btn-ctx-sep" role="separator"></div>
       <button type="button" class="menu-item" role="menuitem" data-pb-ctx="pause">${shared.ico("pause")}<span>${esc(tx("暂停此按钮", "Pause button"))}</span></button>`;
     ctxMenu.hidden = false;
     const vw = window.innerWidth, vh = window.innerHeight;
@@ -242,7 +296,161 @@ duomuApp.register(function* (shared) {
     const top = Math.min(Math.max(8, y), Math.max(8, vh - rect.height - 8));
     ctxMenu.style.left = `${left}px`;
     ctxMenu.style.top = `${top}px`;
+    if (focusFirst) ctxMenu.querySelector('[role="menuitem"]')?.focus();
   }
+
+  async function moveButtonDock(id, targetDock) {
+    if (!DOCK_ORDER.includes(targetDock)) return false;
+    const it = model.item(id);
+    if (!it) return false;
+    const prevDock = it.mounts?.dock || "none";
+    if (!model.isComposerDock(prevDock) || prevDock === targetDock) return false;
+    const next = { ...it, mounts: { ...(it.mounts || {}), dock: targetDock } };
+    const warn = model.validateButton?.(next);
+    if (warn) {
+      shared.toast(warn, "attn");
+      return false;
+    }
+    const name = model.label(id);
+    const labels = dockLabels();
+    try {
+      await postPromptButtons({ action: "save", item: next });
+      shared.toast(
+        tx(`已将「${name}」移到${labels[targetDock]}`, `Moved "${name}" to ${labels[targetDock]}`),
+        "",
+        {
+          ms: 5000,
+          action: {
+            label: tx("撤销", "Undo"),
+            onClick: async () => {
+              try {
+                const cur = model.item(id);
+                if (!cur) return;
+                await postPromptButtons({ action: "save", item: { ...cur, mounts: { ...(cur.mounts || {}), dock: prevDock } } });
+                shared.toast(tx(`已还原「${name}」到${labels[prevDock]}`, `Restored "${name}" to ${labels[prevDock]}`));
+              } catch (err) {
+                shared.toast(err.message, "attn");
+              }
+            },
+          },
+        },
+      );
+      return true;
+    } catch (err) {
+      shared.toast(err.message, "attn");
+      return false;
+    }
+  }
+
+  // Direct drag-and-drop re-docking on composer prompt buttons (P1-3)
+  let composerDrag = null;
+
+  function clearComposerDropZones() {
+    if (!composerDrag) return;
+    const { cbox, el } = composerDrag;
+    el?.classList.remove("pb-dragging");
+    cbox?.classList.remove("pb-dragging-composer");
+    cbox?.querySelectorAll(".pb-drop-zone").forEach((z) => z.remove());
+    cbox?.querySelectorAll(".pb-drop-over").forEach((z) => z.classList.remove("pb-drop-over"));
+    composerDrag = null;
+  }
+
+  function showComposerDropZones(cbox, sourceDock) {
+    if (!cbox) return;
+    const labels = dockLabels();
+    const makeZone = (dock) => {
+      const z = document.createElement("div");
+      z.className = `pb-drop-zone pb-drop-${dock}`;
+      z.dataset.pbDropDock = dock;
+      z.textContent = tx(`拖到${labels[dock]}`, `Drop: ${labels[dock]}`);
+      return z;
+    };
+    if (sourceDock !== "top" && !cbox.querySelector(".prompt-buttons-dock")) {
+      cbox.prepend(makeZone("top"));
+    }
+    if (sourceDock !== "tools" && !cbox.querySelector(".prompt-buttons-tools")) {
+      const cbar = cbox.querySelector(".cbar");
+      if (cbar) {
+        const spacer = cbar.querySelector(".spacer");
+        const z = makeZone("tools");
+        if (spacer) spacer.before(z);
+        else cbar.append(z);
+      }
+    }
+    const ta = cbox.querySelector("textarea");
+    if (ta && (sourceDock !== "left" || sourceDock !== "right")) {
+      let row = cbox.querySelector(".pb-input-side-wrap");
+      if (!row && window.innerWidth > 760) {
+        row = document.createElement("div");
+        row.className = "pb-input-side-wrap pb-drop-temp-wrap";
+        ta.parentNode.insertBefore(row, ta);
+        row.appendChild(ta);
+      }
+      if (row) {
+        if (sourceDock !== "left" && !row.querySelector(".prompt-buttons-left")) row.prepend(makeZone("left"));
+        if (sourceDock !== "right" && !row.querySelector(".prompt-buttons-right")) row.append(makeZone("right"));
+      }
+    }
+  }
+
+  function unwrapTempSideWrap(cbox) {
+    const row = cbox?.querySelector(".pb-input-side-wrap.pb-drop-temp-wrap");
+    if (!row) return;
+    const ta = row.querySelector("textarea");
+    if (ta) row.parentNode.insertBefore(ta, row);
+    row.remove();
+  }
+
+  document.addEventListener("dragstart", (event) => {
+    const btn = event.target.closest?.('[data-prompt-button][draggable="true"]');
+    if (!btn || !enabled()) return;
+    const cbox = btn.closest(".cbox");
+    const id = btn.dataset.promptButton;
+    const sourceDock = btn.dataset.promptDock || btn.closest("[data-prompt-dock-slot]")?.dataset.promptDockSlot || "";
+    if (!cbox || !id || !DOCK_ORDER.includes(sourceDock)) return;
+    composerDrag = { id, sourceDock, cbox, el: btn };
+    btn.classList.add("pb-dragging");
+    cbox.classList.add("pb-dragging-composer");
+    event.dataTransfer?.setData("text/plain", id);
+    if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+    showComposerDropZones(cbox, sourceDock);
+  });
+
+  document.addEventListener("dragover", (event) => {
+    if (!composerDrag) return;
+    const zone = event.target.closest?.("[data-pb-drop-dock], [data-prompt-dock-slot]");
+    if (!zone || !composerDrag.cbox.contains(zone)) return;
+    const targetDock = zone.dataset.pbDropDock || zone.dataset.promptDockSlot;
+    if (!DOCK_ORDER.includes(targetDock)) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+    composerDrag.cbox.querySelectorAll(".pb-drop-over").forEach((z) => {
+      if (z !== zone) z.classList.remove("pb-drop-over");
+    });
+    zone.classList.add("pb-drop-over");
+  });
+
+  document.addEventListener("drop", (event) => {
+    if (!composerDrag) return;
+    const state = composerDrag;
+    const zone = event.target.closest?.("[data-pb-drop-dock], [data-prompt-dock-slot]");
+    const targetDock = zone && state.cbox.contains(zone)
+      ? (zone.dataset.pbDropDock || zone.dataset.promptDockSlot)
+      : "";
+    const cbox = state.cbox;
+    clearComposerDropZones();
+    unwrapTempSideWrap(cbox);
+    if (!DOCK_ORDER.includes(targetDock) || targetDock === state.sourceDock) return;
+    event.preventDefault();
+    void moveButtonDock(state.id, targetDock);
+  });
+
+  document.addEventListener("dragend", () => {
+    if (!composerDrag) return;
+    const cbox = composerDrag.cbox;
+    clearComposerDropZones();
+    unwrapTempSideWrap(cbox);
+  });
 
   document.addEventListener("contextmenu", (event) => {
     const btn = event.target.closest("[data-prompt-button]");
@@ -250,13 +458,53 @@ duomuApp.register(function* (shared) {
     const id = btn.dataset.promptButton;
     if (!model.item(id)) return;
     event.preventDefault();
-    openCtxMenu(id, event.clientX, event.clientY);
+    openCtxMenu(id, event.clientX, event.clientY, false);
   });
   document.addEventListener("click", (event) => {
     if (!ctxMenu.hidden && !event.target.closest(".prompt-btn-ctx-menu")) closeCtxMenu();
   });
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !ctxMenu.hidden) closeCtxMenu();
+    if (event.key === "Escape") {
+      if (!ctxMenu.hidden) { closeCtxMenu(); return; }
+      if (composerDrag) {
+        const cbox = composerDrag.cbox;
+        clearComposerDropZones();
+        unwrapTempSideWrap(cbox);
+        return;
+      }
+    }
+    if (!ctxMenu.hidden && ctxMenu.contains(document.activeElement)) {
+      const items = [...ctxMenu.querySelectorAll('[role="menuitem"]')];
+      const idx = items.indexOf(document.activeElement);
+      if (event.key === "ArrowDown" && items.length) {
+        event.preventDefault();
+        items[(idx + 1) % items.length]?.focus();
+        return;
+      }
+      if (event.key === "ArrowUp" && items.length) {
+        event.preventDefault();
+        items[(idx - 1 + items.length) % items.length]?.focus();
+        return;
+      }
+    }
+    // Keyboard re-docking (Alt+Arrow) and keyboard context menu (Shift+F10 / ContextMenu)
+    const focusedBtn = document.activeElement?.closest?.('[data-prompt-button][draggable="true"]');
+    if (focusedBtn && enabled()) {
+      const id = focusedBtn.dataset.promptButton;
+      if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+        event.preventDefault();
+        const r = focusedBtn.getBoundingClientRect();
+        openCtxMenu(id, r.left, r.bottom + 4, true);
+        return;
+      }
+      if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+        const keyDock = { ArrowUp: "top", ArrowDown: "tools", ArrowLeft: "left", ArrowRight: "right" }[event.key];
+        if (keyDock) {
+          event.preventDefault();
+          void moveButtonDock(id, keyDock);
+        }
+      }
+    }
   });
 
   async function postPromptButtons(body) {
@@ -290,6 +538,11 @@ duomuApp.register(function* (shared) {
       } catch (err) {
         shared.toast(err.message, "attn");
       }
+      return;
+    }
+    if (action === "move-dock") {
+      const targetDock = actBtn.dataset.pbDock || "";
+      await moveButtonDock(id, targetDock);
       return;
     }
     if (action === "pause") {
@@ -409,9 +662,30 @@ duomuApp.register(function* (shared) {
     }
   }
 
+  const observedCboxes = new WeakSet();
+  const cboxResizeObserver = typeof ResizeObserver === "function"
+    ? new ResizeObserver(() => sync(false))
+    : null;
+
+  function estimateDockBtnWidth(id, narrow) {
+    const it = model.item(id);
+    if (!it?.show_label) return narrow ? 46 : 34;
+    const chars = [...model.label(id)].length;
+    return Math.min(narrow ? 128 : 152, (narrow ? 38 : 34) + chars * (narrow ? 12 : 11)) + 4;
+  }
+
   function renderDockSlots(form, actionsByDock, configChanged) {
     if (!form) return;
-    const sig = ["top", "tools", "left", "right"].map((d) =>
+    const cbox = form.querySelector(".cbox");
+    if (!cbox) return;
+    if (cboxResizeObserver && !observedCboxes.has(cbox)) {
+      observedCboxes.add(cbox);
+      cboxResizeObserver.observe(cbox);
+    }
+    const cboxWidth = Math.round(cbox.getBoundingClientRect().width || cbox.clientWidth || Math.max(320, window.innerWidth - 32));
+    const narrow = window.innerWidth <= 760 || cboxWidth < 500;
+    const widthBucket = narrow ? "narrow" : String(Math.floor(cboxWidth / 40));
+    const sig = widthBucket + "|" + ["top", "tools", "left", "right"].map((d) =>
       `${d}:${(actionsByDock[d] || []).map((id) => {
         const it = model.item(id);
         return `${id}:${model.label(id)}:${it?.icon || ""}:${it?.tone || ""}:${it?.show_label ? 1 : 0}`;
@@ -424,11 +698,60 @@ duomuApp.register(function* (shared) {
     form.querySelector(".prompt-buttons-tools")?.remove();
     form.querySelector(".prompt-buttons-left")?.remove();
     form.querySelector(".prompt-buttons-right")?.remove();
+    form.querySelector(".pb-overflow-btn")?.remove();
 
-    const cbox = form.querySelector(".cbox");
-    if (!cbox) return;
-    if (actionsByDock.top?.length) {
-      cbox.insertAdjacentHTML("afterbegin", model.buttons(actionsByDock.top, "dock"));
+    // P1-8: Responsive side-dock capacity limit so textarea always keeps editable width.
+    const minTextareaWidth = narrow ? 200 : 240;
+    const sideBudget = narrow ? 0 : Math.max(0, cboxWidth - minTextareaWidth - 28);
+    const keepLeft = [];
+    const keepRight = [];
+    const folded = [];
+    const origLeft = [...(actionsByDock.left || [])];
+    const origRight = [...(actionsByDock.right || [])];
+
+    if (sideBudget <= 0) {
+      folded.push(...origLeft, ...origRight);
+    } else {
+      let used = 0;
+      const halfBudget = Math.floor(sideBudget / 2);
+      let usedLeft = 0;
+      let usedRight = 0;
+      for (const id of origLeft) {
+        const w = estimateDockBtnWidth(id, false);
+        if (keepLeft.length < 2 && used + w <= sideBudget && (origRight.length === 0 || usedLeft + w <= halfBudget)) {
+          keepLeft.push(id);
+          used += w;
+          usedLeft += w;
+        } else {
+          folded.push(id);
+        }
+      }
+      for (const id of origRight) {
+        const w = estimateDockBtnWidth(id, false);
+        if (keepRight.length < 2 && used + w <= sideBudget && (origLeft.length === 0 || usedRight + w <= halfBudget)) {
+          keepRight.push(id);
+          used += w;
+          usedRight += w;
+        } else {
+          folded.push(id);
+        }
+      }
+    }
+
+    const combinedTop = [...(actionsByDock.top || []), ...folded];
+    let topVisible = combinedTop;
+    let overflowCount = 0;
+    if (narrow && combinedTop.length > 5) {
+      topVisible = combinedTop.slice(0, 5);
+      overflowCount = combinedTop.length - topVisible.length;
+    }
+
+    if (topVisible.length || overflowCount > 0) {
+      cbox.insertAdjacentHTML("afterbegin", model.buttons(topVisible, "dock") || `<span class="prompt-buttons prompt-buttons-dock" data-prompt-dock-slot="top"></span>`);
+      if (overflowCount > 0) {
+        const dockEl = cbox.querySelector(".prompt-buttons-dock");
+        dockEl?.insertAdjacentHTML("beforeend", `<button type="button" class="pb-overflow-btn" data-pb-overflow-finder aria-label="${esc(tx(`查看其余 ${overflowCount} 个快捷按钮`, `View ${overflowCount} more prompt buttons`))}" title="${esc(tx("更多快捷按钮 (Ctrl+.)", "More prompt buttons (Ctrl+.)"))}">+${overflowCount}</button>`);
+      }
     }
     if (actionsByDock.tools?.length) {
       const cbar = cbox.querySelector(".cbar");
@@ -440,7 +763,7 @@ duomuApp.register(function* (shared) {
       }
     }
     const ta = cbox.querySelector("textarea");
-    if (ta && (actionsByDock.left?.length || actionsByDock.right?.length)) {
+    if (ta && (keepLeft.length || keepRight.length)) {
       let row = cbox.querySelector(".pb-input-side-wrap");
       if (!row) {
         row = document.createElement("div");
@@ -448,8 +771,34 @@ duomuApp.register(function* (shared) {
         ta.parentNode.insertBefore(row, ta);
         row.appendChild(ta);
       }
-      if (actionsByDock.left?.length) row.insertAdjacentHTML("afterbegin", model.buttons(actionsByDock.left, "left"));
-      if (actionsByDock.right?.length) row.insertAdjacentHTML("beforeend", model.buttons(actionsByDock.right, "right"));
+      if (keepLeft.length) row.insertAdjacentHTML("afterbegin", model.buttons(keepLeft, "left"));
+      if (keepRight.length) row.insertAdjacentHTML("beforeend", model.buttons(keepRight, "right"));
+
+      // Post-layout guard: if actual rendered labels still squeeze textarea below minTextareaWidth
+      // or cause horizontal overflow, fold rightmost side buttons into top dock.
+      let guard = 0;
+      while (guard++ < 6 && row.clientWidth > 0 && (row.scrollWidth > row.clientWidth + 1 || ta.getBoundingClientRect().width < minTextareaWidth - 1)) {
+        const rightGroup = row.querySelector(".prompt-buttons-right");
+        const leftGroup = row.querySelector(".prompt-buttons-left");
+        const pickGroup = (rightGroup && (!leftGroup || rightGroup.scrollWidth >= leftGroup.scrollWidth)) ? rightGroup : leftGroup;
+        const btn = pickGroup?.lastElementChild;
+        if (!btn) break;
+        const moveId = btn.dataset.promptButton;
+        btn.remove();
+        if (pickGroup.children.length === 0) pickGroup.remove();
+        if (moveId) {
+          let dockEl = cbox.querySelector(".prompt-buttons-dock");
+          if (!dockEl) {
+            cbox.insertAdjacentHTML("afterbegin", `<span class="prompt-buttons prompt-buttons-dock" data-prompt-dock-slot="top"></span>`);
+            dockEl = cbox.querySelector(".prompt-buttons-dock");
+          }
+          dockEl.insertAdjacentHTML("beforeend", model.buttons([moveId], "dock").replace(/^<span[^>]*>|<\/span>$/g, ""));
+        }
+      }
+      if (!row.querySelector(".prompt-buttons-left") && !row.querySelector(".prompt-buttons-right")) {
+        row.parentNode.insertBefore(ta, row);
+        row.remove();
+      }
     } else {
       const row = cbox.querySelector(".pb-input-side-wrap");
       if (row && ta && row.contains(ta)) {
@@ -541,6 +890,12 @@ duomuApp.register(function* (shared) {
       if (mode === "ai" || mode === "duomu") {
         row.innerHTML = renderInboxQuickRowHTML(mode);
       }
+    }
+    // P1-6: hot-sync mounted GitHub issue/PR prompt dock in place without touching
+    // the textarea draft, focus, selected issue, or read state.
+    const ghHtml = enabled() ? model.buttons(model.inboxActions("github"), "dock", { surface: "github" }) : "";
+    for (const slot of document.querySelectorAll(".pb-gh-dock-slot[data-gh-prompt-slot]")) {
+      slot.innerHTML = ghHtml;
     }
     for (const threadId of ["super-thread", "run-thread", "thread", "x-thread"]) {
       const thread = document.getElementById(threadId);
@@ -680,10 +1035,17 @@ duomuApp.register(function* (shared) {
   async function act(id, quote = "", kind, inbox = null, dock = null, asideForm = null, opts = {}) {
     if (!enabled()) return;
     const it = model.item(id);
-    if (!it) return;
+    if (!it || !it.enabled) return;
+    const surface = opts.surface || (inbox?.hasAttribute?.("data-gh-input") ? "github" : inbox ? "inbox" : "");
+    // P1-6: Execution-time surface eligibility guard in case a stale DOM button is clicked.
+    if (surface === "github" && !model.inboxActions("github").includes(id)) return;
+    if (surface === "inbox" && inbox) {
+      const modeAttr = inbox.closest?.(".conv-dock")?.dataset?.mode;
+      const inboxMode = modeAttr === "ai" ? "ai" : modeAttr === "collie" ? "duomu" : "";
+      if (inboxMode && !model.inboxChips(inboxMode, true).some((c) => c.promptId === id)) return;
+    }
     const context = { ...contextOf(kind), auth: shared.signOutVersion, inbox, asideForm };
     const question = model.instruction(id, context.kind);
-    const surface = opts.surface || (inbox ? "inbox" : "");
     const mode = model.modeForSurface(id, surface);
     const fields = model.fieldsOf(id);
     const hasFields = duomuPromptLibrary.fields(question).length > 0;
@@ -752,11 +1114,107 @@ duomuApp.register(function* (shared) {
     }
   }
 
+  function larkTargetKind(id) {
+    const it = model.item(id);
+    if (!it) return "";
+    if (it.confirm_target === "lark-gif" || it.starter_id === "pro-gif-intro" || it.id === "pro-gif-intro") return "lark-gif";
+    if (it.confirm_target === "lark") return "lark";
+    return "";
+  }
+
+  async function loadLarkPreviewTargets(run, targetKind) {
+    larkPanel.hidden = false;
+    larkPanel.innerHTML = `<div class="muted">${esc(tx("正在加载飞书接收列表…", "Loading Feishu recipients…"))}</div>`;
+    let convs = [];
+    try {
+      const data = await (0, shared.api)("/api/inbox", { hub: false });
+      convs = (data?.convs || []).filter((c) => (c.ext === "larkx" || c.ext === "lark-bot") && c.send_as !== "none" && c.kind !== "doc");
+    } catch (err) {
+      run.larkError = err?.message || tx("读取飞书会话失败", "Failed to load Feishu chats");
+    }
+    if (preview !== run || !dialog.open) return;
+    run.larkConvs = convs;
+
+    if (targetKind === "lark-gif" && !run.gifArtifact) {
+      try {
+        run.gifArtifact = await (0, shared.api)("/api/prompt-buttons/gif", {
+          body: { title: model.label(run.id), text: run.reply },
+          hub: false,
+        });
+      } catch (err) {
+        run.gifError = err?.message || tx("生成动图失败", "GIF generation failed");
+      }
+    }
+    if (preview !== run || !dialog.open) return;
+    renderLarkPanel(run, targetKind);
+  }
+
+  function renderLarkPanel(run, targetKind) {
+    const convs = run.larkConvs || [];
+    const selectedId = run.larkConvId || convs[0]?.id || "";
+    run.larkConvId = selectedId;
+
+    let gifHtml = "";
+    if (targetKind === "lark-gif") {
+      if (run.gifArtifact) {
+        const kb = Math.max(1, Math.round((run.gifArtifact.size || 0) / 1024));
+        gifHtml = `<div class="pb-gif-box" data-pb-gif-ready="1">
+          <img class="pb-gif-preview" src="${esc(run.gifArtifact.data_url)}" alt="${esc(tx("四幕介绍动图预览", "4-scene intro GIF preview"))}">
+          <div class="pb-gif-meta">
+            <span>${esc(`${run.gifArtifact.name} · ${run.gifArtifact.frames || 4} 幕 · ${kb} KB`)}</span>
+            <a class="btn small ghost" href="${esc(run.gifArtifact.data_url)}" download="${esc(run.gifArtifact.name)}">${esc(tx("下载 GIF", "Download GIF"))}</a>
+            <button type="button" class="btn small ghost" data-preview-action="gif-regen">${esc(tx("重新生成", "Regenerate"))}</button>
+          </div>
+        </div>`;
+      } else {
+        gifHtml = `<div class="pb-gif-box"><span class="muted">${esc(run.gifError || tx("尚未生成 GIF 文件", "GIF not generated yet"))}</span>
+          <button type="button" class="btn small" data-preview-action="gif-regen">${esc(tx("生成四幕 GIF", "Generate 4-scene GIF"))}</button></div>`;
+      }
+    }
+
+    const selectHtml = convs.length
+      ? `<div class="pb-lark-row">
+          <label class="pb-lark-lab" for="pb-lark-target-sel">${esc(tx("飞书接收对象", "Feishu recipient"))}</label>
+          <select id="pb-lark-target-sel" data-pb-lark-target aria-label="${esc(tx("飞书接收对象", "Feishu recipient"))}">
+            ${convs.map((c) => {
+              const kindTag = c.kind === "dm" ? tx("私聊", "DM") : tx("群聊", "Group");
+              const label = `${c.name || c.chat || c.id} (${kindTag})`;
+              return `<option value="${esc(c.id)}"${c.id === selectedId ? " selected" : ""}>${esc(label)}</option>`;
+            }).join("")}
+          </select>
+        </div>`
+      : `<div class="muted">${esc(run.larkError || tx("暂无可发送的飞书会话，请先在「接入」启用并登录飞书扩展", "No writable Feishu chats available — enable Feishu in Extensions first"))}</div>`;
+
+    larkPanel.hidden = false;
+    larkPanel.innerHTML = gifHtml + selectHtml;
+    const sel = larkPanel.querySelector("[data-pb-lark-target]");
+    if (sel) {
+      shared.enhance?.(sel);
+      sel.addEventListener("change", () => {
+        run.larkConvId = sel.value;
+      });
+    }
+    const sendBtn = footer.querySelector('[data-preview-action="lark-confirm"]');
+    if (sendBtn) {
+      sendBtn.disabled = !convs.length || (targetKind === "lark-gif" && !run.gifArtifact);
+    }
+  }
+
   function renderReady(run) {
     window.duomuRichText.replaceThread(body, shared.md(run.reply, { rich: true, session: true }));
     updatePreviewMeta(run);
     const target = destination(run.context);
-    const btn = (id, label, cls = "") => `<button type="button" class="btn small ${cls}" data-preview-action="${id}">${label}</button>`;
+    const larkKind = larkTargetKind(run.id);
+    const btn = (id, label, cls = "", extra = "") => `<button type="button" class="btn small ${cls}" data-preview-action="${id}"${extra}>${label}</button>`;
+    if (larkKind) {
+      footer.innerHTML = btn("copy", tx("复制", "Copy"))
+        + (target ? btn("draft", target.fallback ? tx("塞回主会话", "Add to main chat") : tx("塞回输入框", "Add to composer")) : "")
+        + btn("lark-confirm", larkKind === "lark-gif" ? tx("发送动图到飞书…", "Send GIF to Feishu…") : tx("发送到飞书…", "Send to Feishu…"), "primary", " disabled");
+      void loadLarkPreviewTargets(run, larkKind);
+      return;
+    }
+    larkPanel.hidden = true;
+    larkPanel.innerHTML = "";
     footer.innerHTML = btn("copy", tx("复制", "Copy"))
       + (target ? btn("draft", target.fallback ? tx("塞回主会话", "Add to main chat") : tx("塞回输入框", "Add to composer")) : "")
       + (target?.form?._sendText && !target.fallback ? btn("send", tx("直接发送", "Send"), "primary") : "");
@@ -766,7 +1224,12 @@ duomuApp.register(function* (shared) {
     const request = new AbortController();
     run.request = request;
     run.reply = "";
+    run.gifArtifact = null;
+    run.gifError = "";
+    run.larkError = "";
     run.streaming = true;
+    larkPanel.hidden = true;
+    larkPanel.innerHTML = "";
     const deadline = setTimeout(() => request.abort(), 130_000);
     footer.innerHTML = `<button type="button" class="btn small ghost" data-preview-action="close">${tx("取消", "Cancel")}</button>`;
     body.textContent = tx("正在生成…", "Generating…");
@@ -847,8 +1310,12 @@ duomuApp.register(function* (shared) {
           reader.releaseLock();
         }
         if (preview !== run || !dialog.open || !isCurrent(run.context)) return;
-        if (!gotDone && !run.reply.trim()) {
-          throw new Error(tx("预览连接中断，请重试", "Preview stream interrupted"));
+        // P1-2: Never treat a truncated stream (EOF without application-level done) as complete!
+        if (!gotDone) {
+          throw new Error(tx("预览流式中断，内容不完整，请重试", "Preview stream interrupted before completion — please retry"));
+        }
+        if (!run.reply.trim()) {
+          throw new Error(tx("预览未返回有效内容，请重试", "Preview returned empty content — please retry"));
         }
         run.streaming = false;
         renderReady(run);
@@ -867,8 +1334,16 @@ duomuApp.register(function* (shared) {
     } catch (err) {
       if (preview !== run || !dialog.open) return;
       run.streaming = false;
-      body.textContent = request.signal.aborted ? tx("生成超时", "Preview timed out") : shared.asideErrorMessage(err);
-      footer.innerHTML = `<button type="button" class="btn small" data-preview-action="retry">${tx("重试", "Retry")}</button>`;
+      larkPanel.hidden = true;
+      larkPanel.innerHTML = "";
+      const errMsg = request.signal.aborted ? tx("生成超时", "Preview timed out") : shared.asideErrorMessage(err);
+      if (run.reply.trim()) {
+        window.duomuRichText.replaceThread(body, shared.md(run.reply, { rich: true, session: true }));
+        body.insertAdjacentHTML("beforeend", `<div class="pb-preview-warn" role="alert">${esc(errMsg)}</div>`);
+      } else {
+        body.textContent = errMsg;
+      }
+      footer.innerHTML = `<button type="button" class="btn small ghost" data-preview-action="close">${tx("关闭", "Close")}</button><button type="button" class="btn small primary" data-preview-action="retry">${tx("重试", "Retry")}</button>`;
     } finally {
       clearTimeout(deadline);
       if (preview === run) {
@@ -884,6 +1359,47 @@ duomuApp.register(function* (shared) {
     if (event.target === dialog || action === "close") return close();
     if (!run || !action) return;
     if (action === "retry") return requestPreview(run);
+    if (action === "gif-regen") {
+      run.gifArtifact = null;
+      run.gifError = "";
+      await loadLarkPreviewTargets(run, "lark-gif");
+      return;
+    }
+    if (action === "lark-confirm") {
+      const conv = (run.larkConvs || []).find((c) => c.id === run.larkConvId);
+      if (!conv) {
+        shared.toast(tx("请先选择一个飞书接收对象", "Select a Feishu recipient first"), "attn");
+        return;
+      }
+      const larkKind = larkTargetKind(run.id);
+      if (larkKind === "lark-gif" && !run.gifArtifact) {
+        shared.toast(tx("请先生成 GIF 文件", "Generate the GIF artifact first"), "attn");
+        return;
+      }
+      const recipientName = conv.name || conv.chat || conv.id;
+      const excerpt = run.reply.trim().slice(0, 120) + (run.reply.trim().length > 120 ? "…" : "");
+      const bodyMsg = run.gifArtifact
+        ? tx(`将向飞书「${recipientName}」发送动图附件（${run.gifArtifact.name}）及说明：\n\n${excerpt}`, `Send GIF attachment (${run.gifArtifact.name}) and caption to Feishu "${recipientName}":\n\n${excerpt}`)
+        : tx(`将向飞书「${recipientName}」发送以下简报：\n\n${excerpt}`, `Send this brief to Feishu "${recipientName}":\n\n${excerpt}`);
+      const ok = await shared.ask({
+        title: tx("确认发往飞书", "Confirm send to Feishu"),
+        text: bodyMsg,
+        ok: tx("确认发送", "Send now"),
+      });
+      if (!ok) return;
+      const payload = { id: conv.id, text: run.reply };
+      if (run.gifArtifact) {
+        payload.files = [{ path: run.gifArtifact.path, name: run.gifArtifact.name, mime: run.gifArtifact.mime || "image/gif" }];
+      }
+      try {
+        await (0, shared.api)("/api/inbox/reply", { body: payload, hub: false });
+        shared.toast(tx(`已发送到飞书「${recipientName}」`, `Sent to Feishu "${recipientName}"`));
+        close();
+      } catch (err) {
+        shared.toast(err.message, "attn");
+      }
+      return;
+    }
     if (action === "copy") {
       const ok = await shared.copyText(run.reply, dialog);
       shared.toast(ok ? tx("已复制", "Copied") : tx("复制失败", "Copy failed"), ok ? "" : "attn");
@@ -916,11 +1432,15 @@ duomuApp.register(function* (shared) {
   }
 
   document.addEventListener("click", (event) => {
+    if (event.target.closest("[data-pb-overflow-finder]")) {
+      openFinder();
+      return;
+    }
     const button = event.target.closest("[data-prompt-button]");
     if (!button || button.closest(".qbar")) return;
     const id = button.dataset.promptButton;
     const it = model.item(id);
-    if (!it) return;
+    if (!it || !it.enabled) return;
     const form = button.closest("form");
     const asideForm = form?.closest(".aside-sheet") ? form : null;
     const thread = button.closest("#super-thread, #run-thread, #thread, #x-thread");
@@ -953,5 +1473,6 @@ duomuApp.register(function* (shared) {
 
   window.DuomuI18n?.onChange?.(() => sync(true));
   addEventListener("hashchange", () => requestAnimationFrame(() => sync()));
+  addEventListener("resize", () => sync(false));
   sync();
 });

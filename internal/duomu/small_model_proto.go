@@ -3,6 +3,7 @@ package duomu
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -429,34 +430,86 @@ func (sm *smallModelHost) callProtocolStream(ctx context.Context, call smallMode
 
 	reader := bufio.NewReaderSize(io.LimitReader(resp.Body, smallModelMaxRespBytes), 16*1024)
 	var full strings.Builder
+	var eventName string
+	var dataLines []string
+	var completed bool
+	var streamErr error
+
+	dispatch := func() error {
+		if len(dataLines) == 0 {
+			eventName = ""
+			return nil
+		}
+		data := strings.TrimSpace(strings.Join(dataLines, "\n"))
+		evName := eventName
+		eventName = ""
+		dataLines = nil
+		if data == "" {
+			return nil
+		}
+		if data == "[DONE]" {
+			if proto == smallModelProtoOpenAIChat {
+				completed = true
+			}
+			return nil
+		}
+		delta, done, perr := parseSmallModelStreamEvent(proto, evName, []byte(data))
+		if perr != nil {
+			streamErr = &smallModelCallError{
+				message: scrubSmallModelSecrets(perr.Error(), apiKey, proxyURL),
+				failure: smallModelCallInvalidReply,
+			}
+			return streamErr
+		}
+		if delta != "" {
+			full.WriteString(delta)
+			if onDelta != nil {
+				if werr := onDelta(delta); werr != nil {
+					return werr
+				}
+			}
+		}
+		if done {
+			completed = true
+		}
+		return nil
+	}
+
 	for {
 		if ctx.Err() != nil {
 			return full.String(), ctx.Err()
 		}
 		line, rerr := reader.ReadString('\n')
 		if len(line) > 0 {
-			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(trimmed, "data:") {
-				data := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
-				if data == "[DONE]" {
+			trimmed := strings.TrimRight(line, "\r\n")
+			if trimmed == "" {
+				if err := dispatch(); err != nil {
+					return full.String(), err
+				}
+				if completed {
 					break
 				}
-				if delta := extractSmallModelStreamDelta(proto, []byte(data)); delta != "" {
-					full.WriteString(delta)
-					if onDelta != nil {
-						if werr := onDelta(delta); werr != nil {
-							return full.String(), werr
-						}
-					}
-				}
+			} else if strings.HasPrefix(trimmed, "event:") {
+				eventName = strings.TrimSpace(strings.TrimPrefix(trimmed, "event:"))
+			} else if strings.HasPrefix(trimmed, "data:") {
+				dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(trimmed, "data:")))
 			}
 		}
 		if rerr != nil {
 			if errors.Is(rerr, io.EOF) {
+				if err := dispatch(); err != nil {
+					return full.String(), err
+				}
 				break
 			}
 			return full.String(), smallModelTransportError(rerr, apiKey, proxyURL)
 		}
+	}
+	if streamErr != nil {
+		return full.String(), streamErr
+	}
+	if !completed {
+		return full.String(), &smallModelCallError{message: "流式响应未收到结束信号（已中断）", failure: smallModelCallInvalidReply}
 	}
 	text := strings.TrimSpace(full.String())
 	if text == "" {
@@ -465,26 +518,77 @@ func (sm *smallModelHost) callProtocolStream(ctx context.Context, call smallMode
 	return text, nil
 }
 
-func extractSmallModelStreamDelta(proto string, raw []byte) string {
+func parseSmallModelStreamEvent(proto, eventName string, raw []byte) (delta string, done bool, err error) {
 	switch proto {
 	case smallModelProtoOpenAIChat:
 		var ev struct {
+			Error *struct {
+				Message string `json:"message"`
+			} `json:"error"`
 			Choices []struct {
-				Delta struct {
+				FinishReason string `json:"finish_reason"`
+				Delta        struct {
 					Content string `json:"content"`
 				} `json:"delta"`
 			} `json:"choices"`
 		}
-		if json.Unmarshal(raw, &ev) == nil && len(ev.Choices) > 0 {
-			return ev.Choices[0].Delta.Content
+		if json.Unmarshal(raw, &ev) != nil {
+			return "", false, nil
+		}
+		if ev.Error != nil && strings.TrimSpace(ev.Error.Message) != "" {
+			return "", false, errors.New(strings.TrimSpace(ev.Error.Message))
+		}
+		if len(ev.Choices) > 0 {
+			ch := ev.Choices[0]
+			isDone := ch.FinishReason != ""
+			return ch.Delta.Content, isDone, nil
 		}
 	case smallModelProtoOpenAIResponses:
 		var ev struct {
 			Type  string `json:"type"`
 			Delta string `json:"delta"`
+			Error *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+			Response *struct {
+				Status string `json:"status"`
+				Error  *struct {
+					Message string `json:"message"`
+				} `json:"error"`
+				IncompleteDetails *struct {
+					Reason string `json:"reason"`
+				} `json:"incomplete_details"`
+			} `json:"response"`
 		}
-		if json.Unmarshal(raw, &ev) == nil && ev.Type == "response.output_text.delta" {
-			return ev.Delta
+		if json.Unmarshal(raw, &ev) != nil {
+			return "", false, nil
+		}
+		t := cmp.Or(ev.Type, eventName)
+		switch t {
+		case "response.output_text.delta":
+			return ev.Delta, false, nil
+		case "response.completed":
+			return "", true, nil
+		case "response.incomplete":
+			reason := ""
+			if ev.Response != nil && ev.Response.IncompleteDetails != nil {
+				reason = ev.Response.IncompleteDetails.Reason
+			}
+			return "", false, fmt.Errorf("模型流式响应不完整%s", func() string {
+				if reason != "" {
+					return "：" + reason
+				}
+				return ""
+			}())
+		case "response.failed", "error":
+			msg := ""
+			if ev.Error != nil {
+				msg = ev.Error.Message
+			}
+			if msg == "" && ev.Response != nil && ev.Response.Error != nil {
+				msg = ev.Response.Error.Message
+			}
+			return "", false, errors.New(cmp.Or(strings.TrimSpace(msg), "模型流式响应失败"))
 		}
 	case smallModelProtoAnthropicMessages:
 		var ev struct {
@@ -493,12 +597,30 @@ func extractSmallModelStreamDelta(proto string, raw []byte) string {
 				Type string `json:"type"`
 				Text string `json:"text"`
 			} `json:"delta"`
+			Error *struct {
+				Message string `json:"message"`
+			} `json:"error"`
 		}
-		if json.Unmarshal(raw, &ev) == nil && ev.Type == "content_block_delta" && ev.Delta.Type == "text_delta" {
-			return ev.Delta.Text
+		if json.Unmarshal(raw, &ev) != nil {
+			return "", false, nil
+		}
+		t := cmp.Or(ev.Type, eventName)
+		switch t {
+		case "content_block_delta":
+			if ev.Delta.Type == "text_delta" {
+				return ev.Delta.Text, false, nil
+			}
+		case "message_stop":
+			return "", true, nil
+		case "error":
+			msg := ""
+			if ev.Error != nil {
+				msg = ev.Error.Message
+			}
+			return "", false, errors.New(cmp.Or(strings.TrimSpace(msg), "Anthropic 流式响应失败"))
 		}
 	}
-	return ""
+	return "", false, nil
 }
 
 func parseSmallModelReply(proto string, raw []byte, details *smallModelResponseDetails) (string, error) {

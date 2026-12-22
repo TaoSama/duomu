@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -80,7 +81,7 @@ type PromptButtonConfig struct {
 	Mode          string              `json:"mode"`                     // draft | fill | preview | send
 	InputSource   string              `json:"input_source,omitempty"`   // "" | "draft" | "latest" (for dock preview)
 	InboxMode     string              `json:"inbox_mode,omitempty"`     // "" | "draft" | "preview" (per-surface override for inbox)
-	ConfirmTarget string              `json:"confirm_target,omitempty"` // "" | "lark"
+	ConfirmTarget string              `json:"confirm_target,omitempty"` // "" | "lark" | "lark-gif"
 	Mounts        PromptButtonMounts  `json:"mounts"`
 	When          string              `json:"when,omitempty"` // "" | "error" | "hook" | "working" | "done"
 	Match         string              `json:"match,omitempty"`
@@ -580,7 +581,7 @@ func proPromptButtonStarters() []PromptButtonStarter {
 			Summary: "按四幕分镜将核心内容整理为介绍动图脚本，确认目标群/人后再发", SummaryEn: "Draft a 4-scene animated intro storyboard with recipient confirmation",
 			Template: PromptButtonConfig{
 				StarterID: "pro-gif-intro", Enabled: true, Label: "制作四幕介绍动图发飞书", LabelEn: "4-scene intro GIF for Feishu",
-				Icon: "sparkles", Tone: "language", Mode: "preview", ConfirmTarget: "lark",
+				Icon: "sparkles", Tone: "language", Mode: "preview", ConfirmTarget: "lark-gif",
 				Mounts: PromptButtonMounts{Dock: "none", Message: true},
 				Fields: []PromptButtonField{{Name: "目标群或接收人", Type: "text", Optional: true}},
 				Prompt: "请基于目标消息规划一份面向飞书（接收对象：{{?目标群或接收人}}）的四幕介绍动图（GIF）分镜与文案草案：\n1. 第 1 幕「痛点/背景」、第 2 幕「核心解法」、第 3 幕「关键效果/数据」、第 4 幕「下一步/行动呼吁」，每幕给出画面元素与 ≤18 字大标题；\n2. 列出生成 GIF 所需的尺寸、帧率与配色建议；\n3. 仅在预览输出方案，等我选定接收群/人并二次确认后再制作或外发。",
@@ -764,7 +765,7 @@ func normalizePromptButton(in PromptButtonConfig, isBuiltin bool) (PromptButtonC
 		return PromptButtonConfig{}, fmt.Errorf("不支持的收件箱动作模式 %q", out.InboxMode)
 	}
 	switch out.ConfirmTarget {
-	case "", "lark":
+	case "", "lark", "lark-gif":
 	default:
 		return PromptButtonConfig{}, fmt.Errorf("不支持的确认目标 %q", out.ConfirmTarget)
 	}
@@ -1989,18 +1990,76 @@ func (s *Server) streamPromptPreview(ctx context.Context, w http.ResponseWriter,
 		fallback = true
 	}
 
-	rReply, rModel, _, errCode, errMsg := s.runRouterPreview(ctx, prompt)
+	var rWriteErr error
+	rReply, rModel, rEmitted, _, errCode, errMsg := s.runRouterPreviewStream(
+		ctx, prompt,
+		func(model string) error {
+			rWriteErr = writeEvent("meta", map[string]any{"model": model, "engine": "router", "fallback": fallback})
+			return rWriteErr
+		},
+		func(delta string) error {
+			rWriteErr = writeEvent("chunk", map[string]string{"delta": delta})
+			return rWriteErr
+		},
+	)
+	if rWriteErr != nil || ctx.Err() != nil {
+		return
+	}
 	if errMsg != "" {
-		_ = writeEvent("error", map[string]string{"error": errMsg, "code": errCode})
-		return
-	}
-	if err := writeEvent("meta", map[string]any{"model": rModel, "engine": "router", "fallback": fallback}); err != nil {
-		return
-	}
-	if err := writeEvent("chunk", map[string]string{"delta": rReply}); err != nil {
+		if rEmitted {
+			_ = writeEvent("error", map[string]string{"error": "调度模型流式预览中断，请重试", "code": errCode})
+		} else {
+			_ = writeEvent("error", map[string]string{"error": errMsg, "code": errCode})
+		}
 		return
 	}
 	_ = writeEvent("done", map[string]any{"reply": rReply, "model": rModel, "engine": "router", "fallback": fallback})
+}
+
+func (s *Server) runRouterPreviewStream(ctx context.Context, prompt string, onStart func(model string) error, onDelta func(string) error) (reply, model string, emitted bool, status int, code, errMsg string) {
+	router := s.superState(ctx).Router
+	if !asideSupports(kinds[router.Kind]) {
+		return "", "", false, http.StatusConflict, "aside_unsupported_engine", "侧边聊天只支持 Codex、Claude 或 Antigravity 调度"
+	}
+	select {
+	case asideSlots <- struct{}{}:
+		defer func() { <-asideSlots }()
+	default:
+		return "", "", false, http.StatusTooManyRequests, "", "侧边聊天正在忙，请稍后重试"
+	}
+	started := false
+	ensureStarted := func() error {
+		if started {
+			return nil
+		}
+		started = true
+		if onStart != nil {
+			return onStart(router.Model)
+		}
+		return nil
+	}
+	run := asideRun{Kind: router.Kind, Alias: router.Alias, Model: router.Model, Effort: router.Effort, Prompt: prompt}
+	rReply, err := s.asideStreamOn(ctx, router.Machine, run, func(delta string) error {
+		if delta == "" {
+			return nil
+		}
+		if err := ensureStarted(); err != nil {
+			return err
+		}
+		emitted = true
+		if onDelta != nil {
+			return onDelta(delta)
+		}
+		return nil
+	})
+	if err != nil || strings.TrimSpace(rReply) == "" {
+		log.Printf("aside stream on %q: %v", router.Machine, err)
+		return strings.TrimSpace(rReply), router.Model, emitted, http.StatusBadGateway, "", "调度模型没有回答，请稍后重试"
+	}
+	if err := ensureStarted(); err != nil {
+		return strings.TrimSpace(rReply), router.Model, emitted, http.StatusOK, "", ""
+	}
+	return strings.TrimSpace(rReply), router.Model, emitted, http.StatusOK, "", ""
 }
 
 func (s *Server) runRouterPreview(ctx context.Context, prompt string) (reply, model string, status int, code, errMsg string) {
@@ -2046,9 +2105,27 @@ func (s *Server) executePromptPreview(ctx context.Context, a asideRequest, promp
 	return rReply, rModel, "router", fallback, http.StatusOK, "", ""
 }
 
+// transcriptLastTurnToolError reports whether the latest turn in msgs ended
+// with a failed tool call (e.g. non-zero exit code or is_error: true) without
+// a subsequent passing tool call.
+func transcriptLastTurnToolError(msgs []*Message) bool {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		if m == nil {
+			continue
+		}
+		if m.Kind == "user" {
+			break
+		}
+		if m.Kind == "tool" {
+			return m.Error || m.ToolFailure != ""
+		}
+	}
+	return false
+}
+
 // detectTranscriptLastTurnError inspects a local agent JSONL log and reports
-// whether the most recent turn ended with a failed tool call (e.g. non-zero
-// exit code or is_error: true) without a subsequent passing tool call.
+// whether the most recent turn ended with a failed tool call.
 func detectTranscriptLastTurnError(logPath, kind string) bool {
 	if logPath == "" {
 		return false
@@ -2067,17 +2144,72 @@ func detectTranscriptLastTurnError(logPath, kind string) bool {
 	for sc.Scan() {
 		tr.line(sc.Bytes())
 	}
-	msgs := tr.view()
-	for i := len(msgs) - 1; i >= 0; i-- {
-		m := msgs[i]
-		if m.Kind == "user" {
-			break
-		}
-		if m.Kind == "tool" {
-			return m.Error || m.ToolFailure != ""
+	return transcriptLastTurnToolError(tr.view())
+}
+
+func (sp *Super) workerRemoteTurnToolError(ctx context.Context, machine, pane, session string) bool {
+	c, err := sp.s.herdr.Client(machine)
+	if err != nil {
+		return false
+	}
+	q := url.Values{}
+	q.Set("screen", "0")
+	q.Set("outcome", "1")
+	if session != "" {
+		q.Set("session", session)
+	}
+	u := "http://node/api/panes/" + url.PathEscape(pane) + "/last?" + q.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return false
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	var out struct {
+		LastTurnToolError bool `json:"last_turn_tool_error"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&out) != nil {
+		return false
+	}
+	return out.LastTurnToolError
+}
+
+func (sp *Super) workerLocalTurnToolError(ctx context.Context, kind, paneID, cwd, session string) bool {
+	normKind := kinds[kind]
+	if normKind == "" {
+		normKind = kind
+	}
+	var tr *transcript
+	if session != "" {
+		if path, format := sp.s.findTranscript(normKind, "id", session, paneID, cwd); path != "" {
+			tr = newTranscript(path, format)
 		}
 	}
-	return false
+	if tr == nil && paneID != "" {
+		var info struct {
+			Agent agentDetail `json:"agent"`
+		}
+		if sp.s.herdr != nil && sp.s.herdr.Call(ctx, "agent.get", map[string]any{"target": paneID}, &info) == nil {
+			if info.Agent.Session == nil && session != "" {
+				info.Agent.Session = &agentSession{Kind: "id", Value: session}
+			}
+			tr = sp.s.transcriptFor("outcome:"+paneID, paneID, info.Agent, map[string]*transcript{})
+		}
+	}
+	if tr == nil {
+		return false
+	}
+	if err := tr.load(ctx, nil, false); err != nil {
+		return false
+	}
+	page, _ := tr.publicPage()
+	return transcriptLastTurnToolError(page.Messages)
 }
 
 func (sp *Super) inspectWorkerTurnOutcome(ctx context.Context, w *Worker) {
@@ -2086,21 +2218,31 @@ func (sp *Super) inspectWorkerTurnOutcome(ctx context.Context, w *Worker) {
 	}
 	sp.mu.Lock()
 	cur := sp.st.Workers[w.Name]
-	if cur == nil || cur != w || cur.Background != nil || cur.LastTurnOutcome != "" || cur.Session == "" || cur.Status == "working" {
+	if cur == nil || cur != w || cur.Background != nil || cur.LastTurnOutcome != "" || cur.Status == "working" {
 		sp.mu.Unlock()
 		return
 	}
-	kind, dir, session, gen := cur.Kind, cur.Cwd, cur.Session, workerGeneration(cur)
+	kind, cwd, session, paneID := cur.Kind, cur.Cwd, cur.Session, cur.PaneID
+	gen, compSeq, turnAt := workerGeneration(cur), cur.CompletionSeq, cur.TurnAt
 	sp.mu.Unlock()
 
-	logPath := sp.s.sessionLog(kind, dir, session)
-	if !detectTranscriptLastTurnError(logPath, kind) {
+	if session == "" && paneID == "" {
+		return
+	}
+	var failed bool
+	if pane, machine := split(paneID); machine != "" {
+		failed = sp.workerRemoteTurnToolError(ctx, machine, pane, session)
+	} else {
+		failed = sp.workerLocalTurnToolError(ctx, kind, paneID, cwd, session)
+	}
+	if !failed {
 		return
 	}
 
 	sp.mu.Lock()
 	cur = sp.st.Workers[w.Name]
-	if cur != nil && workerGeneration(cur) == gen && cur.Status != "working" && cur.LastTurnOutcome == "" {
+	if cur != nil && workerGeneration(cur) == gen && cur.Status != "working" &&
+		cur.LastTurnOutcome == "" && cur.CompletionSeq == compSeq && cur.TurnAt.Equal(turnAt) {
 		cur.LastTurnOutcome = "error"
 		sp.changed()
 	}

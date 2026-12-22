@@ -249,6 +249,7 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux.HandleFunc("POST "+nodeTaskDeliveryPath, s.nodeTaskDelivery)
 	mux.HandleFunc("POST "+nodeTaskProjectsPath, s.nodeTaskProjects)
 	mux.HandleFunc("POST "+nodeAsidePath, s.nodeAside)
+	mux.HandleFunc("POST "+nodeAsideStreamPath, s.nodeAsideStream)
 	mux.HandleFunc("POST "+nodeRouterProbePath, s.nodeRouterQuotaProbe)
 	mux.HandleFunc("POST "+nodeTaskDeliveryDiffPath, s.nodeTaskDeliveryDiff)
 	mux.HandleFunc("POST "+nodePreviewPath, s.nodeMintPreview)
