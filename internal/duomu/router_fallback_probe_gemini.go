@@ -29,16 +29,42 @@ func agyEnvValue(a *LauncherAlias, key string, includeOS bool) (value string, fr
 			if expanded, ok := routerProbeLauncherValue(raw, a.rawEnv); ok {
 				return expanded, true
 			}
-			if strings.HasPrefix(raw, "$") {
+			if !shellOnly(raw) {
+				return raw, true
+			}
+			if strings.HasPrefix(raw, "$") && !strings.HasPrefix(raw, "$(") {
 				return os.ExpandEnv(raw), true
 			}
-			return raw, true
+			return "", true
 		}
 	}
 	if includeOS {
 		return os.Getenv(key), false
 	}
 	return "", false
+}
+
+func agyEnvHasUnresolvable(a *LauncherAlias, keys ...string) bool {
+	if a == nil {
+		return false
+	}
+	for _, key := range keys {
+		raw, configured := a.rawEnv[key]
+		if !configured || !shellOnly(raw) {
+			continue
+		}
+		if _, ok := routerProbeLauncherValue(raw, a.rawEnv); !ok {
+			if strings.HasPrefix(raw, "$") && !strings.HasPrefix(raw, "$(") {
+				// Plain $VAR reference that is simply unset in environment.
+				ref := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(raw, "$"), "{"), "}")
+				if routerProbeEnvName.MatchString(ref) {
+					continue
+				}
+			}
+			return true
+		}
+	}
+	return false
 }
 
 func agyEnvUnsupported(a *LauncherAlias, includeOS bool) bool {
@@ -52,27 +78,6 @@ func agyEnvUnsupported(a *LauncherAlias, includeOS bool) bool {
 		val("GOOGLE_GENAI_BASE_URL") != ""
 }
 
-func agySettingsProvider(home, settings string) string {
-	path := settings
-	if path == "" {
-		path = filepath.Join(agyRoot(home), "settings.json")
-	}
-	b := []byte(path)
-	if !strings.HasPrefix(strings.TrimSpace(path), "{") {
-		var err error
-		if b, err = os.ReadFile(expandIn(home, path)); err != nil {
-			return ""
-		}
-	}
-	var cfg struct {
-		ModelProvider string `json:"modelProvider"`
-	}
-	if json.Unmarshal(b, &cfg) != nil {
-		return ""
-	}
-	return strings.TrimSpace(cfg.ModelProvider)
-}
-
 func agyModelPool(model string) string {
 	m := strings.ToLower(strings.TrimSpace(model))
 	if m == "" {
@@ -83,40 +88,154 @@ func agyModelPool(model string) string {
 		strings.Contains(m, "helium") || strings.Contains(m, "hydrogen") {
 		return "gemini"
 	}
-	return "partner"
+	if strings.HasPrefix(m, "claude") || strings.HasPrefix(m, "gpt") ||
+		strings.Contains(m, "opus") || strings.Contains(m, "sonnet") ||
+		strings.Contains(m, "haiku") || strings.Contains(m, "3p") ||
+		strings.Contains(m, "partner") {
+		return "partner"
+	}
+	return ""
 }
 
-func (s *Server) routerAgyModel(target routerTargetRef, rawArgs []string, a *LauncherAlias) string {
-	model := target.Model
-	if model == "" && a != nil {
-		model = orStr(a.Runs, a.Model)
+type agyLaunchConfig struct {
+	home        string
+	settingsArg string
+	model       string
+	provider    string
+	pool        string
+}
+
+func readAgySettingsFile(path string) (model, provider string, found bool, err error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", "", false, nil
+		}
+		return "", "", false, err
 	}
+	var cfg struct {
+		Model         string `json:"model"`
+		ModelProvider string `json:"modelProvider"`
+	}
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		return "", "", true, err
+	}
+	return strings.TrimSpace(cfg.Model), strings.TrimSpace(cfg.ModelProvider), true, nil
+}
+
+func readAgySettingsOverlay(home, settings string, variants []ModelOpt) (model, provider, settingsArg string, err error) {
+	basePath := filepath.Join(agyRoot(home), "settings.json")
+	model, provider, _, err = readAgySettingsFile(basePath)
+	if err != nil {
+		return "", "", "", errors.New("无法读取 Antigravity 启动设置")
+	}
+	if settings != "" {
+		var b []byte
+		if strings.HasPrefix(strings.TrimSpace(settings), "{") {
+			b = []byte(settings)
+			settingsArg = settings
+		} else {
+			resolved := expandIn(home, settings)
+			b, err = os.ReadFile(resolved)
+			if err != nil {
+				return "", "", "", errors.New("无法读取 Antigravity 启动设置")
+			}
+			settingsArg = resolved
+		}
+		var ov struct {
+			Model         string `json:"model"`
+			ModelProvider string `json:"modelProvider"`
+		}
+		if err := json.Unmarshal(b, &ov); err != nil {
+			return "", "", "", errors.New("无法读取 Antigravity 启动设置")
+		}
+		if m := strings.TrimSpace(ov.Model); m != "" {
+			model = m
+		}
+		if p := strings.TrimSpace(ov.ModelProvider); p != "" {
+			provider = p
+		}
+	}
+	if model != "" {
+		for _, v := range variants {
+			if v.Label == model || v.ID == model {
+				model = v.ID
+				break
+			}
+		}
+	}
+	return model, provider, settingsArg, nil
+}
+
+func (s *Server) resolveAgyLaunchConfig(target routerTargetRef, rawArgs []string, a *LauncherAlias) (agyLaunchConfig, error) {
+	var aliasEnv map[string]string
+	home := s.home
+	if a != nil {
+		aliasEnv = a.rawEnv
+		if rawHome, configured := a.rawEnv["HOME"]; configured {
+			expanded, ok := routerProbeLauncherValue(rawHome, a.rawEnv)
+			if !ok || strings.TrimSpace(expanded) == "" {
+				return agyLaunchConfig{}, errors.New("无法确认启动别名的额度试探配置")
+			}
+			home = expandTilde(expanded, s.home)
+		}
+	}
+	rawSettings := flagValue(rawArgs, "--settings")
+	if rawSettings != "" && shellOnly(rawSettings) {
+		expanded, ok := routerProbeLauncherValue(rawSettings, aliasEnv)
+		if !ok || strings.TrimSpace(expanded) == "" {
+			return agyLaunchConfig{}, errors.New("无法确认启动别名的额度试探配置")
+		}
+		rawSettings = expanded
+	}
+	settingsModel, provider, settingsArg, err := readAgySettingsOverlay(home, rawSettings, agyKnownVariants())
+	if err != nil {
+		return agyLaunchConfig{}, err
+	}
+	model := target.Model
 	if model == "" {
 		if flagModel, _ := launchFlags("agy", rawArgs); flagModel != "" {
+			if shellOnly(flagModel) {
+				expanded, ok := routerProbeLauncherValue(flagModel, aliasEnv)
+				if !ok || strings.TrimSpace(expanded) == "" {
+					return agyLaunchConfig{}, errors.New("无法确认启动别名的额度试探配置")
+				}
+				flagModel = expanded
+			}
 			model = flagModel
 		}
 	}
 	if model == "" {
-		variants := agyKnownVariants()
-		if settings := flagValue(rawArgs, "--settings"); settings != "" {
-			model = agySettingsModel(s.home, settings, variants)
-		} else {
-			model = agyDefault(s.home, variants)
-		}
+		model = settingsModel
 	}
 	model, _ = agySplit(model)
-	return model
+	pool := "gemini"
+	if model != "" {
+		pool = agyModelPool(model)
+	}
+	return agyLaunchConfig{
+		home:        home,
+		settingsArg: settingsArg,
+		model:       model,
+		provider:    provider,
+		pool:        pool,
+	}, nil
 }
 
 func (s *Server) probeRouterGemini(ctx context.Context, bin string, target routerTargetRef, rawArgs []string, a *LauncherAlias) routerQuotaProbe {
+	if agyEnvHasUnresolvable(a, "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_CLOUD_PROJECT", "GOOGLE_GEMINI_BASE_URL", "GOOGLE_GENAI_BASE_URL") {
+		return routerQuotaProbe{Status: probeError, Reason: "无法确认启动别名的额度试探配置"}
+	}
 	// Vertex AI, Google Cloud Project, and custom Gemini gateways do not expose
 	// an isolated zero-side-effect quota probe; let callers skip probing on restore.
 	if agyEnvUnsupported(a, true) {
 		return routerQuotaProbe{Status: probeUnsupported}
 	}
 
-	model := s.routerAgyModel(target, rawArgs, a)
-	provider := agySettingsProvider(s.home, flagValue(rawArgs, "--settings"))
+	cfg, err := s.resolveAgyLaunchConfig(target, rawArgs, a)
+	if err != nil {
+		return routerQuotaProbe{Status: probeError, Reason: err.Error()}
+	}
 
 	googleKey, googleFromAlias := agyEnvValue(a, "GOOGLE_API_KEY", true)
 	geminiKey, geminiFromAlias := agyEnvValue(a, "GEMINI_API_KEY", true)
@@ -124,17 +243,20 @@ func (s *Server) probeRouterGemini(ctx context.Context, bin string, target route
 	fromAlias := (googleKey != "" && googleFromAlias) || (googleKey == "" && geminiKey != "" && geminiFromAlias)
 
 	switch {
-	case strings.EqualFold(provider, "gemini"):
+	case strings.EqualFold(cfg.provider, "gemini"):
 		if apiKey == "" {
 			return routerQuotaProbe{Status: probeError, Reason: "找不到 Antigravity 所需的 API Key"}
 		}
-		return probeGeminiModel(ctx, model, apiKey)
-	case provider != "":
+		return probeGeminiModel(ctx, cfg.model, apiKey)
+	case cfg.provider != "":
 		return routerQuotaProbe{Status: probeUnsupported}
 	case fromAlias && apiKey != "":
-		return probeGeminiModel(ctx, model, apiKey)
+		return probeGeminiModel(ctx, cfg.model, apiKey)
 	default:
-		return s.probeRouterAgyOAuth(ctx, bin, agyModelPool(model), a)
+		if cfg.pool == "" {
+			return routerQuotaProbe{Status: probeError, Reason: "无法确认当前 Antigravity 模型所属额度池"}
+		}
+		return s.probeRouterAgyOAuth(ctx, bin, cfg, a)
 	}
 }
 
@@ -147,29 +269,33 @@ func probeGeminiModel(ctx context.Context, model, apiKey string) routerQuotaProb
 	return probeGeminiInference(ctx, client, model, apiKey, time.Now())
 }
 
+type agyUsageCLIBucket struct {
+	ID                string   `json:"id"`
+	BucketID          string   `json:"bucketId"`
+	Name              string   `json:"name"`
+	DisplayName       string   `json:"displayName"`
+	Window            string   `json:"window"`
+	RemainingFraction *float64 `json:"remaining_fraction"`
+	RemainingCamel    *float64 `json:"remainingFraction"`
+	ResetTime         string   `json:"reset_time"`
+	ResetCamel        string   `json:"resetTime"`
+	Disabled          bool     `json:"disabled"`
+}
+
+type agyUsageCLIGroup struct {
+	Name        string              `json:"name"`
+	DisplayName string              `json:"displayName"`
+	Description string              `json:"description"`
+	Buckets     []agyUsageCLIBucket `json:"buckets"`
+}
+
 type agyUsageCLIEnvelope struct {
 	Status  string `json:"status"`
 	Error   string `json:"error"`
 	Command *struct {
 		Name string `json:"name"`
 		Data *struct {
-			Groups []struct {
-				Name        string `json:"name"`
-				DisplayName string `json:"displayName"`
-				Description string `json:"description"`
-				Buckets     []struct {
-					ID                string   `json:"id"`
-					BucketID          string   `json:"bucketId"`
-					Name              string   `json:"name"`
-					DisplayName       string   `json:"displayName"`
-					Window            string   `json:"window"`
-					RemainingFraction *float64 `json:"remaining_fraction"`
-					RemainingCamel    *float64 `json:"remainingFraction"`
-					ResetTime         string   `json:"reset_time"`
-					ResetCamel        string   `json:"resetTime"`
-					Disabled          bool     `json:"disabled"`
-				} `json:"buckets"`
-			} `json:"groups"`
+			Groups *[]agyUsageCLIGroup `json:"groups"`
 		} `json:"data"`
 	} `json:"command"`
 }
@@ -199,10 +325,10 @@ func parseAgyUsageOutput(raw []byte) (*agyUsageCLIEnvelope, bool) {
 
 func agyUsageEnvelopeToSummary(env *agyUsageCLIEnvelope) agyQuotaSummaryResp {
 	var sr agyQuotaSummaryResp
-	if env == nil || env.Command == nil || env.Command.Data == nil {
+	if env == nil || env.Command == nil || env.Command.Data == nil || env.Command.Data.Groups == nil {
 		return sr
 	}
-	for _, g := range env.Command.Data.Groups {
+	for _, g := range *env.Command.Data.Groups {
 		sg := struct {
 			DisplayName string `json:"displayName"`
 			Description string `json:"description"`
@@ -244,6 +370,53 @@ func agyUsageEnvelopeToSummary(env *agyUsageCLIEnvelope) agyQuotaSummaryResp {
 	return sr
 }
 
+// inspectAgyUsagePoolIncomplete checks whether the raw `agy usage --json`
+// payload omitted expected structure or contains any non-disabled bucket for
+// the target pool (or an unrecognized pool) whose remaining fraction or window
+// type could not be parsed.
+func inspectAgyUsagePoolIncomplete(env *agyUsageCLIEnvelope, pool string) bool {
+	if env == nil || env.Command == nil || env.Command.Data == nil || env.Command.Data.Groups == nil {
+		return true
+	}
+	if env.Command.Name != "" && !strings.EqualFold(env.Command.Name, "usage") {
+		return true
+	}
+	groups := *env.Command.Data.Groups
+	if len(groups) == 0 {
+		return true
+	}
+	for _, g := range groups {
+		gText := strings.ToLower(strings.TrimSpace(orStr(g.Name, g.DisplayName) + " " + g.Description))
+		for _, b := range g.Buckets {
+			if b.Disabled {
+				continue
+			}
+			bid := strings.ToLower(strings.TrimSpace(orStr(b.ID, b.BucketID)))
+			var scopedModel string
+			switch {
+			case strings.Contains(bid, "gemini") || strings.Contains(gText, "gemini"):
+				scopedModel = "gemini"
+			case strings.Contains(bid, "3p") || strings.Contains(bid, "partner") || strings.Contains(gText, "claude") || strings.Contains(gText, "gpt") || strings.Contains(gText, "partner"):
+				scopedModel = "partner"
+			}
+			if scopedModel != "" && scopedModel != pool {
+				continue
+			}
+			if b.RemainingFraction == nil && b.RemainingCamel == nil {
+				return true
+			}
+			wStr := strings.ToLower(strings.TrimSpace(b.Window))
+			bText := bid + " " + strings.ToLower(strings.TrimSpace(orStr(b.Name, b.DisplayName)))
+			is5h := wStr == "5h" || wStr == "five_hour" || strings.Contains(bText, "5h") || strings.Contains(bText, "five hour")
+			isWeekly := wStr == "weekly" || wStr == "week" || wStr == "7d" || strings.Contains(bText, "weekly") || strings.Contains(bText, "7d")
+			if !is5h && !isWeekly {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func isAgyLegacyUsageError(diagnostics string) bool {
 	lower := strings.ToLower(diagnostics)
 	return strings.Contains(lower, `unexpected argument "usage"`) ||
@@ -266,9 +439,10 @@ func isAgyAuthError(diagnostics string) bool {
 		strings.Contains(lower, "login required")
 }
 
-func evaluateAgyQuotaWindows(wins []subUsageWindow, pool string, now time.Time) routerQuotaProbe {
-	matched := 0
-	var limited bool
+func evaluateAgyQuotaWindows(wins []subUsageWindow, pool string, now time.Time, rawIncomplete bool) routerQuotaProbe {
+	want5h := pool + "_five_hour"
+	wantWeekly := pool + "_weekly"
+	var has5h, hasWeekly, limited bool
 	var latestReset time.Time
 	var latestKind string
 	for _, w := range wins {
@@ -278,7 +452,12 @@ func evaluateAgyQuotaWindows(wins []subUsageWindow, pool string, now time.Time) 
 		if w.Scope != "" && (w.Scope != "model" || (pool != "" && w.ScopedModel != pool)) {
 			continue
 		}
-		matched++
+		switch w.Kind {
+		case want5h:
+			has5h = true
+		case wantWeekly:
+			hasWeekly = true
+		}
 		if w.UsedPercent < 99 {
 			continue
 		}
@@ -293,9 +472,6 @@ func evaluateAgyQuotaWindows(wins []subUsageWindow, pool string, now time.Time) 
 			latestKind = w.Kind
 		}
 	}
-	if matched == 0 {
-		return routerQuotaProbe{Status: probeUnsupported}
-	}
 	if limited {
 		return routerQuotaProbe{
 			Status:          probeLimited,
@@ -305,13 +481,23 @@ func evaluateAgyQuotaWindows(wins []subUsageWindow, pool string, now time.Time) 
 			Source:          "subusage_window",
 		}
 	}
+	if rawIncomplete || !has5h || !hasWeekly {
+		return routerQuotaProbe{
+			Status: probeError,
+			Reason: "无法确认 Antigravity 额度，返回数据不完整",
+		}
+	}
 	return routerQuotaProbe{Status: probeHealthy}
 }
 
-func (s *Server) probeRouterAgyOAuth(ctx context.Context, bin, pool string, a *LauncherAlias) routerQuotaProbe {
+func (s *Server) probeRouterAgyOAuth(ctx context.Context, bin string, cfg agyLaunchConfig, a *LauncherAlias) routerQuotaProbe {
 	now := time.Now()
-	targetHome := s.home
-	cmd := exec.CommandContext(ctx, bin, "usage", "--json")
+	args := make([]string, 0, 4)
+	if cfg.settingsArg != "" {
+		args = append(args, "--settings", cfg.settingsArg)
+	}
+	args = append(args, "usage", "--json")
+	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Env = setEnvKV(asideEnv(os.Environ()), "AGY_CLI_DISABLE_AUTO_UPDATE", "1")
 	if a != nil {
 		for _, k := range slices.Sorted(maps.Keys(a.rawEnv)) {
@@ -319,13 +505,12 @@ func (s *Server) probeRouterAgyOAuth(ctx context.Context, bin, pool string, a *L
 				continue
 			}
 			if v, ok := routerProbeLauncherValue(a.rawEnv[k], a.rawEnv); ok {
-				expanded := expandTilde(v, s.home)
-				cmd.Env = setEnvKV(cmd.Env, k, expanded)
-				if k == "HOME" && expanded != "" {
-					targetHome = expanded
-				}
+				cmd.Env = setEnvKV(cmd.Env, k, expandTilde(v, s.home))
 			}
 		}
+	}
+	if cfg.home != "" && cfg.home != s.home {
+		cmd.Env = setEnvKV(cmd.Env, "HOME", cfg.home)
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
@@ -338,9 +523,13 @@ func (s *Server) probeRouterAgyOAuth(ctx context.Context, bin, pool string, a *L
 	}
 
 	if env, ok := parseAgyUsageOutput([]byte(stdout.String())); ok {
-		if err == nil && (env.Status == "" || strings.EqualFold(env.Status, "SUCCESS")) && env.Command != nil && env.Command.Data != nil {
+		if err == nil && (env.Status == "" || strings.EqualFold(env.Status, "SUCCESS")) {
+			if env.Command == nil || env.Command.Data == nil {
+				return routerQuotaProbe{Status: probeError, Reason: "无法确认 Antigravity 额度，返回数据不完整"}
+			}
+			rawIncomplete := inspectAgyUsagePoolIncomplete(env, cfg.pool)
 			wins := parseAgyQuotaSummary(agyUsageEnvelopeToSummary(env), now.UTC().Format(time.RFC3339))
-			return evaluateAgyQuotaWindows(wins, pool, now)
+			return evaluateAgyQuotaWindows(wins, cfg.pool, now, rawIncomplete)
 		}
 		if env.Error != "" {
 			if isAgyAuthError(env.Error) {
@@ -352,7 +541,7 @@ func (s *Server) probeRouterAgyOAuth(ctx context.Context, bin, pool string, a *L
 
 	diagnostics := stderr.String() + "\n" + stdout.String()
 	if err != nil && isAgyLegacyUsageError(diagnostics) {
-		return s.probeRouterAgySubUsage(ctx, targetHome, pool, now)
+		return s.probeRouterAgySubUsage(ctx, cfg.home, cfg.pool, now)
 	}
 	if isAgyAuthError(diagnostics) {
 		return routerQuotaProbe{Status: probeError, Reason: "该通道的登录或凭据无效"}
@@ -383,16 +572,16 @@ func (s *Server) probeRouterAgySubUsage(ctx context.Context, home, pool string, 
 	if res.RateLimit {
 		return routerQuotaProbe{Status: probeError, Reason: "用量接口请求频率受限，请稍后重试"}
 	}
+	if res.Skip {
+		return routerQuotaProbe{Status: probeError, Reason: "未返回 Antigravity 额度信息，无法确认是否已恢复"}
+	}
 	if res.AuthFailed || res.Account == nil || res.Account.Status == "expired" {
 		return routerQuotaProbe{Status: probeError, Reason: "该通道的登录或凭据无效"}
-	}
-	if res.Skip {
-		return routerQuotaProbe{Status: probeUnsupported}
 	}
 	if res.Account.Status == "error" {
 		return routerQuotaProbe{Status: probeError, Reason: orStr(res.Account.Error, "无法获取 Antigravity 额度，请检查网络或稍后重试")}
 	}
-	return evaluateAgyQuotaWindows(res.Account.Windows, pool, now)
+	return evaluateAgyQuotaWindows(res.Account.Windows, pool, now, false)
 }
 
 func probeGeminiInference(ctx context.Context, client *http.Client, model, apiKey string, now time.Time) routerQuotaProbe {

@@ -55,10 +55,11 @@
     return name ? t("backupChannel", { backup, name }) : backup;
   }
 
-  function actionButton(esc, action, label, classes = "", id = "", entryID = "") {
+  function actionButton(esc, action, label, classes = "", id = "", entryID = "", skipProbe = false) {
     return `<button type="button" class="btn small${classes ? " " + classes : ""}" data-fallback-action="${action}"`
       + (id ? ` data-fallback-id="${esc(id)}"` : "")
       + (entryID ? ` data-fallback-entry="${esc(entryID)}"` : "")
+      + (skipProbe ? ` data-fallback-skip-probe="true"` : "")
       + `>${esc(label)}</button>`;
   }
 
@@ -68,6 +69,7 @@
     const button = (...args) => actionButton(esc, ...args);
     const probe = (style) => button("probe-primary", t("probe"), style);
     const skipProbe = !!fallback.primary_probe_unsupported;
+    const skipRestore = () => button("restore", t("skipProbeRestore"), "primary", "", "", true);
     const at = recoveryDate(fallback.primary_cooldown_end);
     if (phase === "rotating_same_alias" || phase === "same_alias_active") {
       const rotating = phase === "rotating_same_alias";
@@ -86,19 +88,19 @@
     if (phase === "primary_ready" && !recoveryDate(fallback.ready_dismissed_at)) {
       const primary = targetName(fallback.primary, labels);
       return { tone: "ready", dot: "online", text: primary ? t("ready", { primary }) : t("readyNoTarget"),
-        actions: [button("restore", t(skipProbe ? "skipProbeRestore" : "probeRestore"), "primary"), button("dismiss", t("continue"))] };
+        actions: [skipProbe ? skipRestore() : button("restore", t("probeRestore"), "primary"), button("dismiss", t("continue"))] };
     }
     if (phase === "active" || phase === "primary_ready") {
       const backup = backupName(fallback, labels);
       const cooling = phase === "active" && at;
       return { tone: cooling ? "active" : "neutral", dot: cooling ? "quota-cooling" : "idle",
         text: cooling ? t("active", { backup, at }) : t("activeNoDate", { backup }),
-        actions: skipProbe ? [button("restore", t("skipProbeRestore"), "primary")] : [probe(), button("restore", t("restore"), "primary")] };
+        actions: skipProbe ? [skipRestore()] : [probe(), button("restore", t("restore"), "primary")] };
     }
     if (phase === "exhausted") {
       const recoveryAt = recoveryDate(fallback.recent_recovery_at);
       return { tone: "danger", dot: "error", text: recoveryAt ? t("exhaustedUntil", { at: recoveryAt }) : t("exhausted"),
-        actions: [`<button type="button" class="btn small danger" data-router-settings data-fallback-settings-link>${esc(t("settings"))}</button>`, skipProbe ? button("restore", t("skipProbeRestore"), "primary") : probe("primary")] };
+        actions: [`<button type="button" class="btn small danger" data-router-settings data-fallback-settings-link>${esc(t("settings"))}</button>`, skipProbe ? skipRestore() : probe("primary")] };
     }
     return null;
   }

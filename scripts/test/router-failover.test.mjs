@@ -92,16 +92,16 @@ test("router failover renders progress, steady backup, ready and exhausted actio
   assert.equal(display("exhausted").tone, "danger");
   assert.match(display("exhausted").actions.join(""), /data-fallback-settings-link/);
 
-  // Primary without isolated quota probe replaces probe actions with direct skip-probe restore.
+  // Primary without isolated quota probe replaces probe actions with explicit skip-probe restore.
   const activeSkip = display("active", { primary_probe_unsupported: true }).actions.join("");
   assert.doesNotMatch(activeSkip, /data-fallback-action="probe-primary"/);
-  assert.match(activeSkip, /data-fallback-action="restore"[^>]*>fallback\.skipProbeRestore</);
+  assert.match(activeSkip, /data-fallback-action="restore"[^>]*data-fallback-skip-probe="true"[^>]*>fallback\.skipProbeRestore</);
   const readySkip = display("primary_ready", { primary_probe_unsupported: true, ready_dismissed_at: "0001-01-01T00:00:00Z" }).actions.join("");
-  assert.match(readySkip, /data-fallback-action="restore"[^>]*>fallback\.skipProbeRestore</);
+  assert.match(readySkip, /data-fallback-action="restore"[^>]*data-fallback-skip-probe="true"[^>]*>fallback\.skipProbeRestore</);
   assert.match(readySkip, /data-fallback-action="dismiss"/);
   const exhaustedSkip = display("exhausted", { primary_probe_unsupported: true }).actions.join("");
   assert.doesNotMatch(exhaustedSkip, /data-fallback-action="probe-primary"/);
-  assert.match(exhaustedSkip, /data-fallback-action="restore"[^>]*>fallback\.skipProbeRestore</);
+  assert.match(exhaustedSkip, /data-fallback-action="restore"[^>]*data-fallback-skip-probe="true"[^>]*>fallback\.skipProbeRestore</);
 });
 
 test("only the current recovery card offers actions and the chosen option persists in history", () => {
@@ -150,19 +150,32 @@ test("an exhausted primary probe requests restore only after explicit confirmati
 });
 
 test("unsupported primary probe prompts to skip probe and restore directly without error toast", async () => {
-  for (const [phase, confirm, expectedCalls, expectedToasts] of [
-    ["active", true, ["probe-primary", "confirm", "restore"], [["fallback.restoreRequested", ""]]],
-    ["active", false, ["probe-primary", "confirm"], []],
-    ["exhausted", true, ["probe-primary", "confirm", "restore"], [["fallback.restoreRequested", ""]]],
+  const primary = { kind: "antigravity", machine: "mac", model: "gemini-4-neon" };
+  for (const [initialAction, phase, confirm, expectedCalls, expectedToasts] of [
+    ["probe-primary", "active", true, ["probe-primary:{}", "confirm", "restore:skip"], [["fallback.restoreRequested", ""]]],
+    ["probe-primary", "active", false, ["probe-primary:{}", "confirm"], []],
+    ["probe-primary", "exhausted", true, ["probe-primary:{}", "confirm", "restore:skip"], [["fallback.restoreRequested", ""]]],
+    // Unknown capability on "probe and restore" / "restore" must ask before submitting skip_probe.
+    ["restore", "primary_ready", true, ["restore:{}", "confirm", "restore:skip"], [["fallback.restoreRequested", ""]]],
+    ["restore", "primary_ready", false, ["restore:{}", "confirm"], []],
+    ["restore", "active", true, ["restore:{}", "confirm", "restore:skip"], [["fallback.restoreRequested", ""]]],
   ]) {
     const calls = [];
     const toasts = [];
-    const fallback = { phase, switch_gen: 4 };
+    const fallback = { phase, switch_gen: 4, primary };
     const { events } = fixture({
       sup: { router: { fallback } }, busy() {},
       toast: (msg, tone) => toasts.push([msg, tone || ""]),
-      api: async (path) => {
-        calls.push(path.split("/").at(-1));
+      api: async (path, opts) => {
+        const ep = path.split("/").at(-1);
+        const body = opts?.body || {};
+        if (body.skip_probe) {
+          assert.equal(body.switch_gen, 4);
+          assert.deepEqual(body.primary, primary);
+          calls.push(`${ep}:skip`);
+        } else {
+          calls.push(`${ep}:{}`);
+        }
         return { status: "unsupported" };
       },
       ask: async (opts) => {
@@ -172,22 +185,27 @@ test("unsupported primary probe prompts to skip probe and restore directly witho
         return confirm;
       },
     });
-    const button = { dataset: { fallbackAction: "probe-primary" } };
+    const button = { dataset: { fallbackAction: initialAction } };
     await events.click({ target: { closest: (selector) => selector === "[data-fallback-action]" ? button : null } });
     assert.deepEqual(calls, expectedCalls);
     assert.deepEqual(toasts, expectedToasts);
   }
 
-  // Direct restore button when backend skips probe also shows positive toast.
+  // Explicit skip-probe restore button sends skip_probe bound to switch_gen and primary without re-prompting.
+  const directBodies = [];
   const directToasts = [];
   const { events } = fixture({
-    sup: { router: { fallback: { phase: "active", switch_gen: 4, primary_probe_unsupported: true } } }, busy() {},
+    sup: { router: { fallback: { phase: "active", switch_gen: 4, primary, primary_probe_unsupported: true } } }, busy() {},
     toast: (msg, tone) => directToasts.push([msg, tone || ""]),
-    api: async () => ({ status: "unsupported", handover: true }),
-    ask: async () => { throw new Error("direct restore should not re-prompt"); },
+    api: async (_path, opts) => {
+      directBodies.push(opts?.body);
+      return { status: "unsupported", handover: true };
+    },
+    ask: async () => { throw new Error("explicit skip-probe button should not re-prompt"); },
   });
-  const restoreBtn = { dataset: { fallbackAction: "restore" } };
+  const restoreBtn = { dataset: { fallbackAction: "restore", fallbackSkipProbe: "true" } };
   await events.click({ target: { closest: (selector) => selector === "[data-fallback-action]" ? restoreBtn : null } });
+  assert.deepEqual(JSON.parse(JSON.stringify(directBodies)), [{ skip_probe: true, switch_gen: 4, primary }]);
   assert.deepEqual(directToasts, [["fallback.restoreRequested", ""]]);
 });
 
@@ -264,7 +282,7 @@ test("settings check renders unsupported slot as plain pill and swaps cooldown a
     }),
   });
   exports.bindRouterFailoverSettings(form, () => ({ router_kind: "antigravity" }));
-  assert.match(cooldownEl.innerHTML, /data-fallback-action="restore"[^>]*>fallback\.skipProbeRestore</);
+  assert.match(cooldownEl.innerHTML, /data-fallback-action="restore"[^>]*data-fallback-skip-probe="true"[^>]*>fallback\.skipProbeRestore</);
   assert.doesNotMatch(cooldownEl.innerHTML, /data-fallback-action="probe-primary"/);
 
   const checkBtn = { dataset: { slotAction: "check" }, disabled: false, getAttribute: () => null };

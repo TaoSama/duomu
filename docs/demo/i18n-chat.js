@@ -30,7 +30,7 @@
     "fallback.probeRestore": ["试探并切回", "Probe and restore"],
     "fallback.skipProbeRestore": ["跳过试探直接切回", "Skip probe & restore"],
     "fallback.skipProbeRestoreAsk": ["当前通道无法试探额度，跳过试探直接切回主通道？", "Quota probe is unavailable for this channel. Skip probing and restore primary?"],
-    "fallback.primarySkipProbe": ["主通道跳过试探，恢复时直接切回", "Primary skips probing and restores directly"],
+    "fallback.primarySkipProbe": ["无法试探主通道额度", "Primary quota probe unavailable"],
     "fallback.continue": ["继续备用", "Keep backup"],
     "fallback.settings": ["备用设置", "Backup settings"],
     "fallback.probing": ["试探中…", "Probing…"],
