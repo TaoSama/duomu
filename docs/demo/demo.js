@@ -1254,7 +1254,12 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     const addedSet = new Set(customs.map((c) => c.starter_id).filter(Boolean));
     const smExt = extData.extensions.find((x) => x.manifest.id === "small-model");
     const smOn = !!smExt?.setting?.enabled;
-    const smReady = smOn && demoSmallModelProviders.some((p) => p.has_api_key && (String(p.default_model || "").trim() !== "" || (Array.isArray(p.models) && p.models.length > 0)));
+    const savedModel = String(demoPromptButtonsState.preview_model || "").trim();
+    const smReady = smOn && demoSmallModelProviders.some((p) => p.has_api_key && (
+      String(p.default_model || "").trim() !== "" ||
+      (Array.isArray(p.models) && p.models.length > 0) ||
+      (p.id === demoPromptButtonsState.preview_provider_id && savedModel !== "")
+    ));
     return {
       version: 1,
       revision: demoPromptButtonsState.revision,

@@ -203,11 +203,18 @@
     const rawEngine = String(data.preview_engine || "").trim();
     const previewEngine = rawEngine === "small-model" ? "small-model" : (rawEngine === "auto" ? "auto" : "");
     const ps = data.preview_status || { small_model_enabled: false, active_engine: "router", fallback_reason: "", providers: [] };
+    const savedModel = String(data.preview_model || "").trim();
     const readyProviders = (ps.providers || []).filter((p) =>
-      p.has_api_key && (String(p.default_model || "").trim() !== "" || (Array.isArray(p.models) && p.models.length > 0)));
-    const smallModelActive = ps.active_engine === "small-model" && ps.small_model_enabled && readyProviders.length > 0;
+      p.has_api_key && (
+        String(p.default_model || "").trim() !== "" ||
+        (Array.isArray(p.models) && p.models.length > 0) ||
+        (p.id === data.preview_provider_id && savedModel !== "")
+      ));
+    const smallModelActive = ps.active_engine === "small-model" && !ps.fallback_reason;
     const chosenProvider = readyProviders.find((p) => p.id === data.preview_provider_id) || null;
-    const modelOptions = chosenProvider?.models || [];
+    const modelOptions = chosenProvider
+      ? [...(chosenProvider.models || []), ...(savedModel && !(chosenProvider.models || []).includes(savedModel) ? [savedModel] : [])]
+      : [];
     const fallbackDisabled = ps.fallback_reason === "small_model_disabled" || !ps.small_model_enabled;
 
     const smallModelDetail = previewEngine === "small-model"

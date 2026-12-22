@@ -1324,4 +1324,49 @@ test("R5 P1-3 & P2-1: 390px auto-select status fits inside card and obeys backen
     assert.equal(/已检测到可用小模型|小模型可用/.test(unconf.text), false, `P2-1 FAIL: misleading ready copy: ${JSON.stringify(unconf)}`);
     assert.equal(unconf.hasGoLink, true, `P2-1 FAIL: expected link to small-model config: ${JSON.stringify(unconf)}`);
     assert.ok(unconf.maxOverflow <= 1, `P1-3 FAIL: unconfigured auto status clipped at 390px: ${JSON.stringify(unconf)}`);
+
+    // Case C (R6 P2): Provider has key + saved explicit preview_model, empty default_model & models[] ->
+    // backend reports active_engine="small-model", fallback_reason="". UI MUST trust server state, not claim fallback.
+    await page.evaluate(() => {
+      const orig = window.fetch.bind(window);
+      let mode = "";
+      window.fetch = async (input, init) => {
+        if (input === "/api/prompt-buttons") {
+          const res = await orig(input, init);
+          const data = await res.json();
+          if (init?.method === "POST" && init?.body) {
+            const b = JSON.parse(init.body);
+            if (b.action === "set_prefs" && typeof b.preview_engine === "string") mode = b.preview_engine;
+          }
+          data.preview_engine = mode;
+          data.preview_provider_id = "p-saved";
+          data.preview_model = "explicit-saved-model";
+          data.preview_status = {
+            small_model_enabled: true,
+            active_engine: mode === "auto" || mode === "small-model" ? "small-model" : "router",
+            fallback_reason: "",
+            providers: [{ id: "p-saved", name: "SavedProvider", default_model: "", models: [], has_api_key: true }],
+          };
+          return new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        return orig(input, init);
+      };
+    });
+    await page.locator('[data-pb-engine=""]').click();
+    await page.locator('[data-pb-engine=""].on').waitFor();
+    await page.locator('[data-pb-engine="auto"]').click();
+    await page.locator('[data-pb-engine="auto"].on').waitFor();
+    const savedExplicit = await page.evaluate(() => {
+      const sub = document.querySelector("[data-pb-prefs-card] .pb-pref-sub");
+      return {
+        text: sub?.innerText?.trim() || "",
+        pillText: sub?.querySelector(".pill")?.textContent?.trim() || "",
+        hasOkPill: !!sub?.querySelector(".pill.ok"),
+        hasGoLink: !!sub?.querySelector('a[href="#/auto/hooks/ext/small-model"]'),
+      };
+    });
+    assert.equal(savedExplicit.hasOkPill, true, `R6 P2 FAIL: expected ok pill when backend active_engine=small-model: ${JSON.stringify(savedExplicit)}`);
+    assert.equal(savedExplicit.pillText, "小模型可用", `R6 P2 FAIL: pill must report ready, not fallback: ${JSON.stringify(savedExplicit)}`);
+    assert.equal(savedExplicit.hasGoLink, false, `R6 P2 FAIL: must not show fallback config link when backend active_engine=small-model: ${JSON.stringify(savedExplicit)}`);
+    assert.equal(/尚未配置/.test(savedExplicit.text), false, `R6 P2 FAIL: falsely reported unconfigured: ${JSON.stringify(savedExplicit)}`);
   }));

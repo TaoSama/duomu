@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"image/gif"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -2332,6 +2333,197 @@ func TestPromptButtonsR6CodexAuthIsolationAndNoProxy(t *testing.T) {
 			}
 			if got != tc.wantProxy {
 				t.Fatalf("proxy(%s) = %q, want %q", tc.rawURL, got, tc.wantProxy)
+			}
+		}
+	})
+}
+
+func TestPromptButtonsR7SecurityProfileAndWildcardNoProxy(t *testing.T) {
+	t.Run("p0_401_echoed_env_http_header_never_leaks_to_sse_or_hub_log", func(t *testing.T) {
+		const secretToken = "tok-r7-env-header-secret-998877"
+		const querySecret = "qsec-r7-query-secret-445566"
+		provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			got := r.Header.Get("X-Custom-Auth")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = fmt.Fprintf(w, `{"error":"invalid credentials for %s and query %s"}`, got, r.URL.Query().Get("api_key"))
+		}))
+		defer provider.Close()
+
+		codexHome := t.TempDir()
+		cfgToml := fmt.Sprintf(`model = "gpt-5.4"
+model_provider = "hdrp"
+
+[model_providers.hdrp]
+name = "hdrp"
+base_url = %q
+wire_api = "responses"
+requires_openai_auth = false
+
+[model_providers.hdrp.env_http_headers]
+X-Custom-Auth = "R7_CUSTOM_AUTH_ENV"
+
+[model_providers.hdrp.query_params]
+api_key = %q
+`, provider.URL+"/v1", querySecret)
+		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(cfgToml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CODEX_HOME", codexHome)
+		t.Setenv("R7_CUSTOM_AUTH_ENV", secretToken)
+
+		var logBuf bytes.Buffer
+		prevOut := log.Writer()
+		log.SetOutput(&logBuf)
+		t.Cleanup(func() { log.SetOutput(prevOut) })
+
+		hubSrv, _ := newHandoverTestEnv(t)
+		hubSrv.ext = newExtHost(hubSrv, hubSrv.sup, hubSrv.home)
+		fakeAgentBin(t, "codex", "exit 99")
+		hubSrv.sup.mu.Lock()
+		hubSrv.sup.st.Settings.RouterKind = "codex"
+		hubSrv.sup.st.Settings.RouterModel = "gpt-5.4"
+		hubSrv.sup.mu.Unlock()
+
+		rec := httptest.NewRecorder()
+		hubSrv.superPromptPreview(rec, httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"大白话","stream":true}`)))
+		sse := rec.Body.String()
+		logs := logBuf.String()
+
+		if !strings.Contains(sse, "event: error") {
+			t.Fatalf("expected SSE error event on 401, got:\n%s", sse)
+		}
+		if strings.Contains(sse, secretToken) || strings.Contains(sse, querySecret) {
+			t.Fatalf("P0 FAIL: SSE error leaked custom auth credential:\n%s", sse)
+		}
+		if strings.Contains(logs, secretToken) || strings.Contains(logs, querySecret) {
+			t.Fatalf("P0 FAIL: Hub log leaked custom auth credential:\n%s", logs)
+		}
+		if strings.Contains(sse, "invalid credentials") {
+			t.Fatalf("P0 FAIL: 401 error echoed raw upstream body to browser:\n%s", sse)
+		}
+
+		// Also verify non-401 (HTTP 500) echoing env_http_headers value is scrubbed from SSE and Hub log.
+		provider500 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = fmt.Fprintf(w, `upstream failed with header=%s`, r.Header.Get("X-Custom-Auth"))
+		}))
+		defer provider500.Close()
+		cfg500 := strings.ReplaceAll(cfgToml, provider.URL, provider500.URL)
+		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(cfg500), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		logBuf.Reset()
+		rec500 := httptest.NewRecorder()
+		hubSrv.superPromptPreview(rec500, httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"大白话","stream":true}`)))
+		if strings.Contains(rec500.Body.String(), secretToken) || strings.Contains(logBuf.String(), secretToken) {
+			t.Fatalf("P0 FAIL: HTTP 500 leaked env_http_headers secret; sse=%s log=%s", rec500.Body.String(), logBuf.String())
+		}
+	})
+
+	t.Run("p1_1_alias_profile_routes_to_profile_provider", func(t *testing.T) {
+		var defaultHits, profileHits atomic.Int32
+		mkSrv := func(hits *atomic.Int32, reply string) *httptest.Server {
+			return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.ReadAll(r.Body)
+				hits.Add(1)
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprintf(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":%q}\n\n", reply)
+				_, _ = fmt.Fprintf(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":%q}]}]}}\n\n", reply)
+			}))
+		}
+		defaultSrv := mkSrv(&defaultHits, "from-default")
+		defer defaultSrv.Close()
+		profileSrv := mkSrv(&profileHits, "from-fast-profile")
+		defer profileSrv.Close()
+
+		codexHome := t.TempDir()
+		cfgToml := fmt.Sprintf(`model = "gpt-5.4"
+model_provider = "defp"
+
+[model_providers.defp]
+name = "defp"
+base_url = %q
+wire_api = "responses"
+requires_openai_auth = false
+
+[model_providers.fastp]
+name = "fastp"
+base_url = %q
+wire_api = "responses"
+requires_openai_auth = false
+
+[profiles.fast]
+model_provider = "fastp"
+model = "gpt-5.4"
+`, defaultSrv.URL+"/v1", profileSrv.URL+"/v1")
+		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(cfgToml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CODEX_HOME", codexHome)
+
+		hubSrv, _ := newHandoverTestEnv(t)
+		hubSrv.ext = newExtHost(hubSrv, hubSrv.sup, hubSrv.home)
+		fakeAgentBin(t, "codex", "exit 99")
+		hubSrv.aliases.put("", aliasReport{Aliases: []LauncherAlias{
+			{Name: "cx-fast", Kind: "codex", raw: []string{"--profile", "fast"}},
+		}}, nil)
+		hubSrv.sup.mu.Lock()
+		hubSrv.sup.st.Settings.RouterKind = "codex"
+		hubSrv.sup.st.Settings.RouterAlias = "cx-fast"
+		hubSrv.sup.st.Settings.RouterModel = "gpt-5.4"
+		hubSrv.sup.mu.Unlock()
+
+		rec := httptest.NewRecorder()
+		hubSrv.superPromptPreview(rec, httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"大白话","stream":true}`)))
+		sse := rec.Body.String()
+		if !strings.Contains(sse, "from-fast-profile") || !strings.Contains(sse, "event: done") {
+			t.Fatalf("expected profile provider reply, got:\n%s", sse)
+		}
+		if defaultHits.Load() != 0 || profileHits.Load() != 1 {
+			t.Fatalf("P1-1 FAIL: expected defaultHits=0 profileHits=1, got defaultHits=%d profileHits=%d", defaultHits.Load(), profileHits.Load())
+		}
+	})
+
+	t.Run("p1_2_no_proxy_wildcard_subdomain_root_and_port", func(t *testing.T) {
+		t.Setenv("HTTP_PROXY", "http://node-proxy:8080")
+		t.Setenv("HTTPS_PROXY", "http://node-proxy:8080")
+		t.Setenv("NO_PROXY", "*.fixture.invalid,*.portonly.invalid:8443,.dotonly.invalid,bare.invalid")
+		fn, _ := codexProxySelector(map[string]string{
+			"NO_PROXY": "*.aliaswild.invalid",
+		})
+		for _, tc := range []struct {
+			rawURL    string
+			wantProxy string
+		}{
+			// Wildcard *.fixture.invalid matches subdomains, NOT apex root domain, NOT partial suffix
+			{"https://sub.fixture.invalid/v1/responses", ""},
+			{"https://a.b.fixture.invalid/v1/responses", ""},
+			{"https://fixture.invalid/v1/responses", "http://node-proxy:8080"},
+			{"https://notfixture.invalid/v1/responses", "http://node-proxy:8080"},
+			// Port-restricted wildcard *.portonly.invalid:8443
+			{"https://sub.portonly.invalid:8443/v1/responses", ""},
+			{"https://sub.portonly.invalid:443/v1/responses", "http://node-proxy:8080"},
+			{"https://portonly.invalid:8443/v1/responses", "http://node-proxy:8080"},
+			// Leading-dot .dotonly.invalid matches subdomains only (matches Go stdlib httpproxy)
+			{"https://sub.dotonly.invalid/v1/responses", ""},
+			{"https://dotonly.invalid/v1/responses", "http://node-proxy:8080"},
+			// Bare domain bare.invalid matches both root and subdomains
+			{"https://bare.invalid/v1/responses", ""},
+			{"https://sub.bare.invalid/v1/responses", ""},
+			// Alias-merged wildcard *.aliaswild.invalid
+			{"https://api.aliaswild.invalid/v1/responses", ""},
+			{"https://aliaswild.invalid/v1/responses", "http://node-proxy:8080"},
+		} {
+			u, err := fn(httptest.NewRequest("POST", tc.rawURL, nil))
+			if err != nil {
+				t.Fatalf("proxy(%s): %v", tc.rawURL, err)
+			}
+			got := ""
+			if u != nil {
+				got = u.String()
+			}
+			if got != tc.wantProxy {
+				t.Fatalf("P1-2 FAIL: proxy(%s) = %q, want %q", tc.rawURL, got, tc.wantProxy)
 			}
 		}
 	})

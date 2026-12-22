@@ -334,9 +334,11 @@ func (s *Server) runAsideStream(ctx context.Context, run asideRun, onDelta func(
 				return "", false, err
 			}
 			cmd.Env = setEnvKV(cmd.Env, "AGY_CLI_DISABLE_AUTO_UPDATE", "1")
-			if isoHome, ierr := prepareIsolatedAgyHome(s.home, dir); ierr == nil {
-				applyIsolatedAgyHome(cmd, isoHome)
+			isoHome, ierr := prepareIsolatedAgyHome(s.home, dir)
+			if ierr != nil {
+				return "", false, fmt.Errorf("isolate agy home: %w", ierr)
 			}
+			applyIsolatedAgyHome(cmd, isoHome)
 		}
 		cmd.SysProcAttr = extSysProcAttr()
 		cmd.SysProcAttr.Setpgid, cmd.SysProcAttr.Setsid = false, true
@@ -617,6 +619,7 @@ type codexDirectProvider struct {
 	queryParams  map[string]string
 	proxyFn      func(*http.Request) (*url.URL, error)
 	proxySecrets []string
+	secrets      []string
 }
 
 func codexEffectiveHome(home string, aliasEnv map[string]string) string {
@@ -816,6 +819,7 @@ func (s *Server) resolveCodexDirectProvider(ctx context.Context, model, effort s
 	}
 
 	proxyFn, proxySecrets := codexProxySelector(aliasEnv)
+	secrets := collectCodexSecrets(apiKey, headers, queryParams, proxySecrets)
 	return codexDirectProvider{
 		model:        model,
 		effort:       effort,
@@ -827,6 +831,7 @@ func (s *Server) resolveCodexDirectProvider(ctx context.Context, model, effort s
 		queryParams:  queryParams,
 		proxyFn:      proxyFn,
 		proxySecrets: proxySecrets,
+		secrets:      secrets,
 	}, nil
 }
 
@@ -957,11 +962,23 @@ func codexNoProxyMatch(noProxy, host, port string) bool {
 			}
 			continue
 		}
-		dom := strings.TrimSuffix(strings.TrimPrefix(entryHost, "."), ".")
-		if dom == "" {
+		subdomainsOnly := false
+		if strings.HasPrefix(entryHost, "*.") {
+			subdomainsOnly = true
+			entryHost = entryHost[2:]
+		} else if strings.HasPrefix(entryHost, ".") {
+			subdomainsOnly = true
+			entryHost = entryHost[1:]
+		}
+		dom := strings.TrimSuffix(entryHost, ".")
+		if dom == "" || strings.Contains(dom, "*") {
 			continue
 		}
-		if host == dom || strings.HasSuffix(host, "."+dom) {
+		if subdomainsOnly {
+			if strings.HasSuffix(host, "."+dom) {
+				return true
+			}
+		} else if host == dom || strings.HasSuffix(host, "."+dom) {
 			return true
 		}
 	}
@@ -979,12 +996,81 @@ func isLoopbackHost(host string) bool {
 	return false
 }
 
-func scrubCodexSecrets(msg, apiKey string, proxySecrets []string) string {
+// collectCodexSecrets gathers every credential-bearing value attached to a
+// direct Codex HTTP request (API key, all configured http_headers /
+// env_http_headers values, query_params values, and proxy URLs) so neither
+// upstream error bodies nor transport errors can echo them into logs or SSE.
+func collectCodexSecrets(apiKey string, headers, queryParams map[string]string, proxySecrets []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(raw string) {
+		v := strings.TrimSpace(raw)
+		if len(v) < 3 {
+			return
+		}
+		if !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+		if esc := url.QueryEscape(v); len(esc) >= 3 && !seen[esc] {
+			seen[esc] = true
+			out = append(out, esc)
+		}
+		for _, prefix := range []string{"Bearer ", "bearer ", "Token ", "token ", "Basic ", "basic "} {
+			if rest, ok := strings.CutPrefix(v, prefix); ok {
+				rest = strings.TrimSpace(rest)
+				if len(rest) >= 3 && !seen[rest] {
+					seen[rest] = true
+					out = append(out, rest)
+				}
+			}
+		}
+	}
+	add(apiKey)
+	for _, v := range headers {
+		add(v)
+	}
+	for _, v := range queryParams {
+		add(v)
+	}
+	for _, p := range proxySecrets {
+		add(p)
+	}
+	slices.SortFunc(out, func(a, b string) int {
+		if len(a) != len(b) {
+			return len(b) - len(a)
+		}
+		return strings.Compare(a, b)
+	})
+	return out
+}
+
+func scrubCodexSecrets(msg, apiKey string, proxySecrets, secrets []string) string {
 	out := scrubSmallModelSecrets(msg, apiKey, "")
 	for _, p := range proxySecrets {
 		out = scrubSmallModelSecrets(out, "", p)
 	}
+	for _, s := range secrets {
+		if len(s) >= 3 {
+			out = strings.ReplaceAll(out, s, "[REDACTED]")
+		}
+	}
 	return out
+}
+
+func codexTransportError(err error, target codexDirectProvider) error {
+	firstProxy := ""
+	if len(target.proxySecrets) > 0 {
+		firstProxy = target.proxySecrets[0]
+	}
+	wrapped := smallModelTransportError(err, target.apiKey, firstProxy)
+	var callErr *smallModelCallError
+	if errors.As(wrapped, &callErr) {
+		cp := *callErr
+		cp.message = scrubCodexSecrets(cp.message, target.apiKey, target.proxySecrets, target.secrets)
+		return &cp
+	}
+	return errors.New(scrubCodexSecrets(wrapped.Error(), target.apiKey, target.proxySecrets, target.secrets))
 }
 
 func streamCodexDirectHTTP(ctx context.Context, target codexDirectProvider, sysPrompt, userPrompt string, onDelta func(string) error) (string, error) {
@@ -1042,7 +1128,7 @@ func streamCodexDirectHTTP(ctx context.Context, target codexDirectProvider, sysP
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return "", errors.New(scrubCodexSecrets(err.Error(), target.apiKey, target.proxySecrets))
+		return "", errors.New(scrubCodexSecrets(err.Error(), target.apiKey, target.proxySecrets, target.secrets))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
@@ -1061,21 +1147,21 @@ func streamCodexDirectHTTP(ctx context.Context, target codexDirectProvider, sysP
 	if target.proxyFn != nil {
 		transport.Proxy = target.proxyFn
 	}
-	firstProxy := ""
-	if len(target.proxySecrets) > 0 {
-		firstProxy = target.proxySecrets[0]
-	}
 	client := &http.Client{Transport: transport, Timeout: asideTimeout + 5*time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", smallModelTransportError(err, target.apiKey, firstProxy)
+		return "", codexTransportError(err, target)
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusProxyAuthRequired {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, smallModelMaxRespBytes))
+		return "", fmt.Errorf("codex provider HTTP %d: 鉴权失败，请检查提供方凭据配置", resp.StatusCode)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, smallModelMaxRespBytes))
 		msg := fmt.Sprintf("codex provider HTTP %d", resp.StatusCode)
-		if snippet := strings.TrimSpace(clip(scrubCodexSecrets(string(raw), target.apiKey, target.proxySecrets), 240)); snippet != "" {
+		if snippet := strings.TrimSpace(clip(scrubCodexSecrets(string(raw), target.apiKey, target.proxySecrets, target.secrets), 240)); snippet != "" {
 			msg += ": " + snippet
 		}
 		return "", errors.New(msg)
@@ -1085,11 +1171,11 @@ func streamCodexDirectHTTP(ctx context.Context, target codexDirectProvider, sysP
 	if !strings.Contains(ct, "text/event-stream") {
 		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, smallModelMaxRespBytes))
 		if rerr != nil {
-			return "", smallModelTransportError(rerr, target.apiKey, firstProxy)
+			return "", codexTransportError(rerr, target)
 		}
 		text, perr := parseSmallModelReply(proto, raw, nil)
 		if perr != nil {
-			return "", errors.New(scrubCodexSecrets(perr.Error(), target.apiKey, target.proxySecrets))
+			return "", errors.New(scrubCodexSecrets(perr.Error(), target.apiKey, target.proxySecrets, target.secrets))
 		}
 		if text != "" && onDelta != nil {
 			if werr := onDelta(text); werr != nil {
@@ -1142,7 +1228,7 @@ func streamCodexDirectHTTP(ctx context.Context, target codexDirectProvider, sysP
 			if errors.Is(perr, errSmallModelTruncated) {
 				streamErr = perr
 			} else {
-				streamErr = errors.New(scrubCodexSecrets(perr.Error(), target.apiKey, target.proxySecrets))
+				streamErr = errors.New(scrubCodexSecrets(perr.Error(), target.apiKey, target.proxySecrets, target.secrets))
 			}
 			return streamErr
 		}
@@ -1179,7 +1265,7 @@ func streamCodexDirectHTTP(ctx context.Context, target codexDirectProvider, sysP
 				}
 				break
 			}
-			return full.String(), smallModelTransportError(rerr, target.apiKey, firstProxy)
+			return full.String(), codexTransportError(rerr, target)
 		}
 	}
 	if streamErr != nil {
