@@ -278,14 +278,31 @@
   let offscreenDiagramSeq = 0;
   let offscreenDiagramQueue = Promise.resolve();
   let offscreenIdleTimer = 0;
+  const offscreenCancels = new Set();
+
+  function raceAbort(promise, signal) {
+    if (!signal) return promise;
+    if (signal.aborted) return Promise.reject(signal.reason || new Error("Aborted"));
+    return new Promise((resolve, reject) => {
+      const onAbort = () => reject(signal.reason || new Error("Aborted"));
+      signal.addEventListener("abort", onAbort, { once: true });
+      Promise.resolve(promise).then(
+        (value) => { signal.removeEventListener("abort", onAbort); resolve(value); },
+        (error) => { signal.removeEventListener("abort", onAbort); reject(error); },
+      );
+    });
+  }
 
   function disposeDiagramRenderer() {
     if (offscreenIdleTimer) {
       clearTimeout(offscreenIdleTimer);
       offscreenIdleTimer = 0;
     }
-    if (offscreenDiagram?.frame) offscreenDiagram.frame.remove();
+    const active = offscreenDiagram;
     offscreenDiagram = null;
+    if (active?.frame) active.frame.remove();
+    for (const cancel of Array.from(offscreenCancels)) cancel();
+    offscreenCancels.clear();
   }
 
   function scheduleDiagramRendererCleanup() {
@@ -297,13 +314,16 @@
   }
 
   async function ensureOffscreenDiagram(width, signal) {
+    signal?.throwIfAborted?.();
     if (offscreenDiagram?.frame?.isConnected) {
-      offscreenDiagram.frame.style.width = `${Math.max(320, Math.round(width || 600))}px`;
-      await offscreenDiagram.ready;
-      return offscreenDiagram.frame;
+      const existing = offscreenDiagram;
+      existing.frame.style.width = `${Math.max(320, Math.round(width || 600))}px`;
+      await raceAbort(existing.ready, signal);
+      signal?.throwIfAborted?.();
+      if (offscreenDiagram === existing && existing.frame.isConnected) return existing.frame;
     }
     disposeDiagramRenderer();
-    const scripts = await offlineDiagramScripts();
+    const scripts = await raceAbort(offlineDiagramScripts(), signal);
     signal?.throwIfAborted?.();
     if (!document.body) throw new Error(tx("rich.diagramFail", "无法渲染图表"));
     const frame = document.createElement("iframe");
@@ -311,25 +331,45 @@
     frame.setAttribute("aria-hidden", "true");
     frame.style.cssText = `position:fixed;left:-99999px;top:0;width:${Math.max(320, Math.round(width || 600))}px;height:1px;opacity:0;pointer-events:none;border:0;visibility:hidden`;
     const ready = new Promise((resolve, reject) => {
-      const onLoad = () => resolve();
-      const onAbort = () => {
+      let settled = false;
+      const cleanup = () => {
         frame.removeEventListener("load", onLoad);
-        disposeDiagramRenderer();
-        reject(signal.reason || new Error("Aborted"));
+        signal?.removeEventListener?.("abort", onAbort);
+        offscreenCancels.delete(onDispose);
       };
+      const onLoad = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve();
+      };
+      const abortWith = (reason) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (offscreenDiagram?.frame === frame) offscreenDiagram = null;
+        frame.remove();
+        reject(reason);
+      };
+      const onAbort = () => abortWith(signal.reason || new Error("Aborted"));
+      const onDispose = () => abortWith(new Error("Disposed"));
       frame.addEventListener("load", onLoad, { once: true });
       signal?.addEventListener?.("abort", onAbort, { once: true });
+      offscreenCancels.add(onDispose);
     });
     frame.srcdoc = frameHead(bareCSP + "; script-src data:") +
       `<style>${diagramStyle}</style></head><body><div id="diagram"></div><div id="note" role="status"></div>${scripts.map((url) => `<script src="${url}"></script>`).join("")}</body></html>`;
     document.body.append(frame);
     offscreenDiagram = { frame, ready };
     await ready;
+    signal?.throwIfAborted?.();
     return frame;
   }
 
   function renderDiagramSVG(source, { palette: customPalette = null, narrow = false, width = 600, signal = null } = {}) {
-    const task = offscreenDiagramQueue.then(async () => {
+    if (signal?.aborted) return Promise.reject(signal.reason || new Error("Aborted"));
+    const prev = offscreenDiagramQueue;
+    const run = async () => {
       signal?.throwIfAborted?.();
       if (offscreenIdleTimer) {
         clearTimeout(offscreenIdleTimer);
@@ -355,6 +395,7 @@
           settled = true;
           window.removeEventListener("message", receive);
           signal?.removeEventListener?.("abort", onAbort);
+          offscreenCancels.delete(onDispose);
           if (err) reject(err);
           else resolve(value);
         };
@@ -364,18 +405,24 @@
           else finish(new Error(tx("rich.diagramFail", "无法渲染图表")));
         };
         const onAbort = () => {
-          disposeDiagramRenderer();
+          if (offscreenDiagram?.frame === frame) {
+            offscreenDiagram = null;
+            frame.remove();
+          }
           finish(signal.reason || new Error("Aborted"));
         };
+        const onDispose = () => finish(new Error("Disposed"));
         window.addEventListener("message", receive);
         signal?.addEventListener?.("abort", onAbort, { once: true });
+        offscreenCancels.add(onDispose);
         content.postMessage({ type: "duomu-diagram-render-export", id, source, palette: colors, narrow: !!narrow }, "*");
       });
-      scheduleDiagramRendererCleanup();
+      if (!signal?.aborted) scheduleDiagramRendererCleanup();
       return svg;
-    });
-    offscreenDiagramQueue = task.catch(() => {});
-    return task;
+    };
+    const turn = prev.then(() => (signal?.aborted ? Promise.reject(signal.reason || new Error("Aborted")) : run()));
+    offscreenDiagramQueue = turn.catch(() => {});
+    return raceAbort(turn, signal);
   }
 
   // Remember the rendered height per diagram source so a revisited card mounts
