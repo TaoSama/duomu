@@ -169,42 +169,119 @@ func (d dialogSelection) pick(a Approval) (Choice, bool) {
 func (s *Server) submitPaneDialog(ctx context.Context, pane string, selection dialogSelection) (dialogPick, error) {
 	local, machine := split(pane)
 	if machine != "" && selection.beforeSend == nil && !selection.forceHub {
-		client, err := s.herdr.Client(machine)
-		if err != nil {
-			return dialogPick{}, err
-		}
-		var out dialogPick
-		path := "/api/panes/" + url.PathEscape(local) + "/decide"
-		err = nodeJSONWithStatusError(ctx, client, http.MethodPost, path, selection, &out, func(resp *http.Response) error {
-			if resp.StatusCode == http.StatusConflict {
-				var body struct {
-					Choices    []string
-					Applying   bool
-					NeedsHuman bool `json:"needs_human"`
-				}
-				if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-					return err
-				}
-				if body.Applying {
-					return errDialogApplying
-				}
-				if body.NeedsHuman {
-					return errDialogNeedsHuman
-				}
-				if len(body.Choices) != 0 {
-					return noChoiceError{body.Choices}
-				}
-				return errNotAsking
-			}
-			return &nodeStatusError{Code: resp.StatusCode, msg: strings.TrimSpace(nodeErrorBody(resp, 512))}
-		})
-		var status *nodeStatusError
-		if !errors.As(err, &status) || status.Code != http.StatusNotFound {
-			return out, err
-		}
-		return s.submitDialog(ctx, pane, selection, true)
+		return s.submitRemotePaneDialog(ctx, pane, local, machine, selection)
 	}
 	return s.submitDialog(ctx, pane, selection, false)
+}
+
+func (s *Server) submitRemotePaneDialog(ctx context.Context, pane, local, machine string, selection dialogSelection) (dialogPick, error) {
+	client, err := s.herdr.Client(machine)
+	if err != nil {
+		return dialogPick{}, err
+	}
+	g := &s.dialogs
+	g.mu.Lock()
+	for id, d := range g.panes {
+		if !d.busy && time.Since(d.at) >= dialogRedraw {
+			delete(g.panes, id)
+		}
+	}
+	last := g.panes[pane]
+	if last.busy {
+		g.mu.Unlock()
+		return dialogPick{}, errDialogApplying
+	}
+	if selection.Sig != "" && last.sig == selection.Sig {
+		g.mu.Unlock()
+		return dialogPick{}, errNotAsking
+	}
+	if g.panes == nil {
+		g.panes = map[string]dialogSubmission{}
+	}
+	g.panes[pane] = dialogSubmission{busy: true}
+	g.mu.Unlock()
+
+	released := false
+	release := func(next dialogSubmission) {
+		if released {
+			return
+		}
+		released = true
+		g.mu.Lock()
+		if next.sig == "" {
+			delete(g.panes, pane)
+		} else {
+			g.panes[pane] = next
+		}
+		g.mu.Unlock()
+	}
+	defer func() { release(last) }()
+
+	var out dialogPick
+	path := "/api/panes/" + url.PathEscape(local) + "/decide"
+	err = nodeJSONWithStatusError(ctx, client, http.MethodPost, path, selection, &out, func(resp *http.Response) error {
+		if resp.StatusCode == http.StatusConflict {
+			var body struct {
+				Choices    []string
+				Applying   bool
+				NeedsHuman bool `json:"needs_human"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+				return err
+			}
+			if body.Applying {
+				return errDialogApplying
+			}
+			if body.NeedsHuman {
+				return errDialogNeedsHuman
+			}
+			if len(body.Choices) != 0 {
+				return noChoiceError{body.Choices}
+			}
+			return errNotAsking
+		}
+		return &nodeStatusError{Code: resp.StatusCode, msg: strings.TrimSpace(nodeErrorBody(resp, 512))}
+	})
+	var status *nodeStatusError
+	if errors.As(err, &status) && status.Code == http.StatusNotFound {
+		// Older node without /decide: release our hub-side reservation before
+		// falling back to submitDialog, which claims the same pane slot itself.
+		release(last)
+		return s.submitDialog(ctx, pane, selection, true)
+	}
+	if err == nil {
+		sig := out.Sig
+		if sig == "" {
+			sig = selection.Sig
+		}
+		if sig != "" {
+			last = dialogSubmission{sig: sig, at: time.Now()}
+		}
+		return out, nil
+	}
+	// If the remote outcome is uncertain (e.g. transport error or 5xx after the
+	// node may have sent keys), keep the redraw guard for selection.Sig so auto
+	// failover does not immediately fire Esc over an in-progress human choice.
+	if selection.Sig != "" && isUncertainDialogSubmitErr(err) {
+		last = dialogSubmission{sig: selection.Sig, at: time.Now()}
+	}
+	return out, err
+}
+
+func isUncertainDialogSubmitErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var none noChoiceError
+	if errors.Is(err, errDialogApplying) || errors.Is(err, errDialogNeedsHuman) ||
+		errors.Is(err, errNotAsking) || errors.As(err, &none) {
+		return false
+	}
+	var status *nodeStatusError
+	if errors.As(err, &status) && status.Code >= 400 && status.Code < 500 {
+		return false
+	}
+	return true
 }
 
 // paneDecide is only available inside the node's tunnel.
