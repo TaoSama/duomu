@@ -22,6 +22,7 @@ BROWSER_TESTS = (
     "scripts/test/message-toolbar-browser.test.mjs",
     "scripts/test/side-message-toolbar-browser.test.mjs",
     "scripts/test/inbox-message-hotspots-browser.test.mjs",
+    "scripts/test/icon-tooltip-browser.test.mjs",
 )
 
 

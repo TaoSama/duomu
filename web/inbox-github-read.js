@@ -87,7 +87,7 @@
 
     return {
       get swipe() { return `<div class="inbox-swipe read" aria-hidden="true">${ico("check")}<span>${tx("inbox.markRead", "标为已读")}</span></div>`; },
-      get action() { const l = tx("inbox.markRead", "标为已读"); return `<span class="inbox-acts"><button type="button" class="row-act" data-inbox-row-act="read" aria-label="${l}" title="${l}">${ico("check")}</button></span>`; },
+      get action() { const l = tx("inbox.markRead", "标为已读"); return `<span class="inbox-acts"><button type="button" class="row-act" data-inbox-row-act="read" aria-label="${l}" data-tip="${l}">${ico("check")}</button></span>`; },
       get badge() { const l = tx("lark.unread", "未读"); return `<span class="inbox-unread" title="${l}" role="img" aria-label="${l}">1</span>`; },
       visible, opened, all, rowFocus, read: (id) => list.act(id, "read"), tracking: list.tracking,
     };

@@ -146,8 +146,10 @@ duomuApp.register(function* (shared) {
       const backTop = inboxJumpBackTop(msgs);
       const back = animating ? shared.inboxJumping.get(msgs) : distance <= 4 && backTop !== null && backTop < msgs.scrollTop - 4;
       bottom.classList.toggle("points-up", !!back);
-      bottom.title = back ? (globalThis.DuomuI18n?.t("inbox.jumpBack") ?? "返回上次阅读位置") : (globalThis.DuomuI18n?.t("inbox.jumpBottom") ?? "跳到最新消息");
-      bottom.setAttribute("aria-label", bottom.title);
+      const bottomLabel = back ? (globalThis.DuomuI18n?.t("inbox.jumpBack") ?? "返回上次阅读位置") : (globalThis.DuomuI18n?.t("inbox.jumpBottom") ?? "跳到最新消息");
+      if (bottom.dataset) bottom.dataset.tip = bottomLabel;
+      bottom.removeAttribute?.("title");
+      bottom.setAttribute("aria-label", bottomLabel);
       bottom.hidden = !animating && !back && distance <= (backTop !== null ? 4 : 72);
     }
   }

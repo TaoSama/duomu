@@ -195,6 +195,11 @@ duomuApp.register(function* (shared) {
   };
   const promptMessageActs = (text) => text?.trim() && window.duomuPromptButtons
     ? window.duomuPromptButtons.buttons(window.duomuPromptButtons.messageActions(text), "message") : "";
+  const msgTime = (at) => {
+    if (!at) return "";
+    const full = typeof shared.fullTime === "function" ? (0, shared.fullTime)(at) : "";
+    return `<span class="t"${full ? ` title="${(0, shared.esc)(full)}"` : ""}>${(0, shared.esc)((0, shared.sepTime)(at))}</span>`;
+  };
   const msgActs = (e, at, pinned = false) => (e.id ? `<div class="msg-acts" title="">
       ${copyAct(e.id)}
       ${replyAct(e)}
@@ -203,17 +208,17 @@ duomuApp.register(function* (shared) {
       ${shareCardAct(e)}
       ${feedbackAct(e)}
       ${promptMessageActs(e.text)}
-      ${at ? `<span class="t">${(0, shared.esc)((0, shared.sepTime)(at))}</span>` : ""}</div>` : "");
+      ${msgTime(at)}</div>` : "");
   // Side-session messages (worker, external, history) reuse the same buttons without pin.
   const sideMsgActs = (id, { user = false, at = 0, done = false, text = "" } = {}) => {
     if (!id) return "";
-    const time = at ? `<span class="t">${(0, shared.esc)((0, shared.sepTime)(at))}</span>` : "";
+    const time = msgTime(at);
     if (user) return `<div class="msg-acts" title="">${time}${copyAct(id)}${quoteToMainAct(id, done)}</div>`;
     const ref = { id };
     return `<div class="msg-acts" title="">${copyAct(id)}${quoteToMainAct(id, done)}${shareCardAct(ref)}${feedbackAct(ref)}${promptMessageActs(text)}${time}</div>`;
   };
   // Under your own message, at its right edge.
-  const mineActs = (e, at, pinned = false, selectable = false) => (e.id ? `<div class="msg-acts" title="">${at ? `<span class="t">${(0, shared.esc)((0, shared.sepTime)(at))}</span>` : ""}
+  const mineActs = (e, at, pinned = false, selectable = false) => (e.id ? `<div class="msg-acts" title="">${msgTime(at)}
       ${copyAct(e.id)}
       ${selectable ? replyAct(e) : ""}${pinActBtn(e.id, pinned)}${typeof shared.bookmarkActBtn === "function" ? shared.bookmarkActBtn(e.id) : ""}</div>` : "");
   // What a message answers, as a quiet line above it; attr makes it a link.

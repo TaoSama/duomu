@@ -162,7 +162,7 @@
     const sourceTitle = openLink(source, esc(c.name), "doc-source-title") || esc(c.name);
     return `<article class="card conv-card doc-card" data-doc-card="${esc(c.id)}">
       <div class="card-h conv-head">
-        <button type="button" class="icon-btn conv-back" data-conv-close aria-label="${esc(tx("inbox.backList", "返回会话列表"))}">${ico("chevron-left")}</button>
+        <button type="button" class="icon-btn conv-back" data-conv-close aria-label="${esc(tx("inbox.backList", "返回会话列表"))}" data-tip="${esc(tx("inbox.backList", "返回会话列表"))}">${ico("chevron-left")}</button>
         <div class="conv-title"><span class="inbox-ava">${window.duomuLarkDocIcons.svg(doc.result?.target_type || c.doc_type)}</span><div class="conv-title-meta"><div class="conv-title-name" title="${esc(c.name)}">${sourceTitle}</div>
         <div class="conv-title-sub">${tx("doc.subTitle", "飞书 · 文档评论")}</div></div></div>
         <div class="conv-head-acts">${ai.docAIHeader(state)}${openLink(source, ico("external-link") + `<span>${tx("doc.openDoc", "打开文档")}</span>`, "btn small ghost")}</div>

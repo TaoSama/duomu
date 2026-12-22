@@ -21,16 +21,15 @@ duomuApp.register(function* (shared) {
     const qEsc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
     const action = (attrs, icon, key, fallback) => {
       const label = qEsc(globalThis.DuomuI18n?.t(key) ?? fallback);
-      return `<button type="button" ${attrs} aria-label="${label}" title="${label}">${shared.ico(icon)}<span>${label}</span></button>`;
+      return `<button type="button" ${attrs} aria-label="${label}" data-tip="${label}" data-tip-icon-only>${shared.ico(icon)}<span>${label}</span></button>`;
     };
     const toMain = kind && kind !== "super"
       ? action("data-quote-to-collie", "arrow-up-right", "chat.quoteToMain", "引用到 Duomu 主会话") : "";
     // Main chat and topic rows both carry a durable entry ID.
     const bmSave = globalThis.DuomuI18n?.t("bm.save") ?? "存为书签";
     const bmShort = globalThis.DuomuI18n?.t("bm.saveShort") ?? "书签";
-    const bmTitle = globalThis.DuomuI18n?.t("bm.saveSelTitle") ?? "把选中的内容存为书签";
     const bookmark = !kind || kind === "super" || kind === "topic"
-      ? `<button type="button" data-bm-selection title="${qEsc(bmTitle)}" aria-label="${qEsc(bmSave)}">${shared.ico("bookmark-plus")}<span class="bm-sel-long">${qEsc(bmSave)}</span><span class="bm-sel-short">${qEsc(bmShort)}</span></button>`
+      ? `<button type="button" data-bm-selection aria-label="${qEsc(bmSave)}" data-tip="${qEsc(bmSave)}" data-tip-icon-only>${shared.ico("bookmark-plus")}<span class="bm-sel-long">${qEsc(bmSave)}</span><span class="bm-sel-short">${qEsc(bmShort)}</span></button>`
       : "";
     const copy = action("data-copy-fragment", "copy", "common.copy", "复制");
     const quote = action('class="q-main"', "quote", "chat.quoteToInput", "引用到输入框");

@@ -41,6 +41,141 @@ test("tipText resolves data-tip or aria-label and suppresses disabled, busy, or 
   assert.equal(tipText({ disabled: true, dataset: { tip: "复制" } }), "");
   assert.equal(tipText({ dataset: { tip: "生成分享图" }, getAttribute: (k) => (k === "aria-busy" ? "true" : null) }), "");
   assert.equal(tipText({ dataset: { tip: "引用到主会话" }, classList: { contains: (c) => c === "done" } }), "");
+  // data-tip-icon-only suppresses tooltip while a text span is visible, and activates when text is hidden.
+  const wideBtn = {
+    dataset: { tip: "复制" },
+    hasAttribute: (k) => k === "data-tip-icon-only",
+    querySelectorAll: () => [{ textContent: "复制", getClientRects: () => [{ width: 24, height: 16 }] }],
+  };
+  const narrowBtn = {
+    dataset: { tip: "复制" },
+    hasAttribute: (k) => k === "data-tip-icon-only",
+    querySelectorAll: () => [{ textContent: "复制", getClientRects: () => [] }],
+  };
+  assert.equal(tipText(wideBtn), "");
+  assert.equal(tipText(narrowBtn), "复制");
+});
+
+test("Escape suppresses re-opening on internal child-to-button pointerover until pointer leaves", () => {
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const tipNode = {
+    id: "icon-hover-tip",
+    className: "",
+    hidden: true,
+    isConnected: true,
+    style: {},
+    dataset: {},
+    attrs: new Map(),
+    strong: { textContent: "" },
+    setAttribute(k, v) { this.attrs.set(k, v); },
+    removeAttribute(k) { this.attrs.delete(k); },
+    append(child) { this.strong = child; },
+    querySelector() { return this.strong; },
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 64, height: 28 }),
+  };
+  const svg = { closest: (sel) => (sel === "[data-tip]" ? button : null) };
+  const button = {
+    dataset: { tip: "拆方案" },
+    isConnected: true,
+    disabled: false,
+    classList: { contains: () => false },
+    getAttribute: (k) => (k === "aria-label" ? "拆方案" : null),
+    hasAttribute: () => false,
+    closest: (sel) => (sel === "[data-tip]" ? button : null),
+    contains: (node) => node === button || node === svg,
+    getBoundingClientRect: () => ({ left: 20, top: 200, right: 52, bottom: 232, width: 32, height: 32 }),
+  };
+  const outside = { closest: () => null };
+  const document = {
+    body: { append() {} },
+    documentElement: { clientWidth: 1440, clientHeight: 900 },
+    getElementById: () => null,
+    createElement: (tag) => (tag === "div" ? tipNode : { textContent: "" }),
+    addEventListener(type, fn) { (docListeners.get(type) || docListeners.set(type, []).get(type)).push(fn); },
+  };
+  const window = {
+    innerWidth: 1440,
+    innerHeight: 900,
+    addEventListener(type, fn) { (winListeners.get(type) || winListeners.set(type, []).get(type)).push(fn); },
+  };
+  const emit = (type, ev) => {
+    for (const fn of docListeners.get(type) || []) fn(ev);
+  };
+  vm.runInNewContext(readWeb("app-icon-tooltip.js"), { window, document, matchMedia: () => ({ matches: false }) });
+
+  // Hover center svg -> opens.
+  emit("pointerover", { pointerType: "mouse", target: svg, relatedTarget: outside });
+  assert.equal(tipNode.hidden, false);
+  assert.equal(tipNode.strong.textContent, "拆方案");
+
+  // Press Escape -> hides.
+  emit("keydown", { key: "Escape" });
+  assert.equal(tipNode.hidden, true);
+
+  // Move from svg to button padding (still inside same button) -> MUST stay hidden.
+  emit("pointerout", { pointerType: "mouse", target: svg, relatedTarget: button });
+  emit("pointerover", { pointerType: "mouse", target: button, relatedTarget: svg });
+  assert.equal(tipNode.hidden, true);
+
+  // Leave button completely, then re-enter -> re-opens.
+  emit("pointerout", { pointerType: "mouse", target: button, relatedTarget: outside });
+  emit("pointerover", { pointerType: "mouse", target: button, relatedTarget: outside });
+  assert.equal(tipNode.hidden, false);
+  assert.equal(tipNode.strong.textContent, "拆方案");
+});
+
+test("message action timestamps preserve localized full-time title while icon buttons suppress ancestor title", () => {
+  const app = readAppSource();
+  const start = app.indexOf("  const ICON_COPY");
+  const end = app.indexOf("  // What a message answers", start);
+  const context = {
+    esc: String,
+    sepTime: () => "18:03",
+    fullTime: () => "2026/12/22 18:03",
+    ico: (name) => `[${name}]`,
+    ICON_PIN: "[pin]",
+    window: {},
+    DuomuI18n: { t: (_k, _v, fb) => fb || _k },
+  };
+  const { main, mine, sideAsst } = vm.runInNewContext(
+    app.slice(start, end) + `\n({
+      main: msgActs({ id: "e1", text: "正文" }, 1766397780000, false),
+      mine: mineActs({ id: "e2", text: "问" }, 1766397780000, false, true),
+      sideAsst: sideMsgActs("nm:1", { user: false, at: 1766397780000, done: false, text: "答" }),
+    })`,
+    context,
+  );
+  for (const html of [main, mine, sideAsst]) {
+    assert.match(html, /<span class="t" title="2026\/12\/22 18:03">18:03<\/span>/, html);
+  }
+});
+
+test("inbox list, conversation chrome, emoji, and narrow selection bar icons use data-tip without native title", () => {
+  const extInbox = readWeb("ext-inbox.js");
+  assert.match(extInbox, /data-inbox-row-act="pin"[^>]*data-tip="/);
+  assert.doesNotMatch(extInbox, /data-inbox-row-act="pin"[^>]*\btitle="/);
+  assert.match(extInbox, /data-inbox-row-act="read"[^>]*data-tip="/);
+  assert.doesNotMatch(extInbox, /data-inbox-row-act="read"[^>]*\btitle="/);
+
+  const ghRead = readWeb("inbox-github-read.js");
+  assert.match(ghRead, /data-inbox-row-act="read"[^>]*data-tip="/);
+  assert.doesNotMatch(ghRead, /data-inbox-row-act="read"[^>]*\btitle="/);
+
+  const extConv = readWeb("ext-conv.js");
+  assert.match(extConv, /data-conv-cfg[^>]*data-tip="/);
+  assert.doesNotMatch(extConv, /data-conv-cfg[^>]*\btitle="/);
+  assert.match(extConv, /data-conv-jump-bottom[^>]*data-tip="/);
+  assert.doesNotMatch(extConv, /data-conv-jump-bottom[^>]*\btitle="/);
+
+  const emoji = readWeb("inbox-emoji.js");
+  assert.match(emoji, /data-inline-emoji[^>]*data-tip="/);
+  assert.doesNotMatch(emoji, /data-inline-emoji[^>]*\btitle="/);
+
+  const quotes = readWeb("app-chat-quotes.js");
+  assert.match(quotes, /data-tip="\$\{label\}" data-tip-icon-only/);
+  assert.doesNotMatch(quotes, /data-bm-selection[^>]*\btitle="/);
+  assert.match(quotes, /data-bm-selection[^>]*data-tip="\$\{qEsc\(bmSave\)\}" data-tip-icon-only/);
 });
 
 test("all pure-icon message and prompt buttons use data-tip without native title and suppress ancestor title", () => {

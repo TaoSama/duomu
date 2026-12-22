@@ -43,7 +43,7 @@
 
   const button = (lark, disabled = false) => {
     const label = esc(tx("lark.insertEmoji", "插入表情"));
-    return `<button type="button" class="icon-btn" data-inline-emoji aria-label="${label}" title="${label}" aria-haspopup="dialog" aria-expanded="false"${disabled || !lark?.emoji?.length ? " disabled" : ""}>${window.duomuIcons.svg("smile")}</button>`;
+    return `<button type="button" class="icon-btn" data-inline-emoji aria-label="${label}" data-tip="${label}" aria-haspopup="dialog" aria-expanded="false"${disabled || !lark?.emoji?.length ? " disabled" : ""}>${window.duomuIcons.svg("smile")}</button>`;
   };
 
   function panel(lark) {

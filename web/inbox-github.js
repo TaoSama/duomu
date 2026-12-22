@@ -94,7 +94,7 @@
       return `<span class="gh-kind ${tone}">${tx(key, zh)}</span>`;
     };
     const link = (url, body, cls = "") => typeof url === "string" && url.startsWith("https://") ? `<a class="${cls}" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${body}</a>` : "";
-    const button = (action, label, icon, cls = "btn small", iconOnly = false) => `<button type="button" class="${cls}" data-gh="${action}" aria-label="${label}" title="${label}">${ico(icon)}${iconOnly ? "" : `<span>${label}</span>`}</button>`;
+    const button = (action, label, icon, cls = "btn small", iconOnly = false) => `<button type="button" class="${cls}" data-gh="${action}" aria-label="${label}"${iconOnly ? ` data-tip="${label}"` : ` title="${label}"`}>${ico(icon)}${iconOnly ? "" : `<span>${label}</span>`}</button>`;
     const rowsForRepo = () => (data.items || []).filter((it) => !repo || it.repo === repo);
     const matches = () => rowsForRepo().filter((it) => section(it) === sec &&
       `${it.title} ${ref(it)} ${it.actor}`.toLowerCase().includes(query.trim().toLowerCase()));

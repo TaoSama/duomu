@@ -451,7 +451,7 @@
       : (place.ch ? (globalThis.DuomuI18n?.localizeExtLabel?.(place.ch.id, place.ch.label) || place.ch.label) : "");
     const { esc } = format;
     const searchAria = esc(tx("inbox.searchAria", "搜索会话"));
-    const searchButton = `<button type="button" class="icon-btn" data-wb-inbox-search-toggle aria-label="${searchAria}" aria-expanded="${searchOpen}" aria-controls="wb-messages-search-panel" title="${searchAria}">${ico("search")}</button>`;
+    const searchButton = `<button type="button" class="icon-btn" data-wb-inbox-search-toggle aria-label="${searchAria}" aria-expanded="${searchOpen}" aria-controls="wb-messages-search-panel" data-tip="${searchAria}">${ico("search")}</button>`;
     const searchPanel = `<div class="wb-messages-search-panel" id="wb-messages-search-panel" data-wb-inbox-search-panel${searchOpen ? "" : " hidden"}>${search(query, shown.length)}</div>`;
     const toolsTitle = tx("wb.msgToolsTitle", "渠道和消息操作");
     const toolsAria = scopeLabel ? tx("wb.msgToolsScopedAria", "{scope}，渠道和消息操作", { scope: scopeLabel }) : toolsTitle;
@@ -460,7 +460,7 @@
         ${place.github ? "" : rail(scope, chips(tx("wb.msgFilterAria", "筛选消息"), buttons.join("")))}
         ${place.github ? "" : searchButton}
         <div class="menu-wrap wb-messages-tools">
-          <button type="button" class="icon-btn" data-menu="wb-messages-menu" aria-controls="wb-messages-menu" aria-expanded="false" title="${esc(toolsTitle)}" aria-label="${esc(toolsAria)}">${scopeLabel ? `<span>${esc(scopeLabel)}</span>${ico("chevron-down")}` : ico("ellipsis")}</button>
+          <button type="button" class="icon-btn" data-menu="wb-messages-menu" aria-controls="wb-messages-menu" aria-expanded="false" data-tip="${esc(toolsTitle)}" data-tip-icon-only aria-label="${esc(toolsAria)}">${scopeLabel ? `<span>${esc(scopeLabel)}</span>${ico("chevron-down")}` : ico("ellipsis")}</button>
           <div class="menu wb-messages-menu" id="wb-messages-menu" data-escape-menu hidden>${channelMenu(place, r, helpOpen)}${place.github ? "" : readAll(shown.some(unread))}
             <hr>
             <button type="button" data-wb-refresh-messages>${tx("wb.refreshMsgs", "刷新消息")}</button>

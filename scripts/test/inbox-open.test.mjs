@@ -15,7 +15,8 @@ function fixture(ids = ["one", "two"]) {
   let messages = null;
   const makeButton = () => {
     const classes = new Set();
-    return { setAttribute() {}, classList: {
+    const attrs = new Map();
+    return { dataset: {}, attrs, setAttribute(name, value) { attrs.set(name, value); }, removeAttribute(name) { attrs.delete(name); }, classList: {
       toggle: (name, enabled) => enabled ? classes.add(name) : classes.delete(name),
       contains: (name) => classes.has(name),
     } };
@@ -350,7 +351,9 @@ test("jumping to latest stores an anchored return position scoped to the convers
   assert.equal(msgs.scrollTop, 3400);
   assert.equal(f.bottomButton.hidden, false);
   assert.equal(f.bottomButton.classList.contains("points-up"), true);
-  assert.equal(f.bottomButton.title, "返回上次阅读位置");
+  assert.equal(f.bottomButton.dataset.tip, "返回上次阅读位置");
+  assert.equal(f.bottomButton.attrs.get("aria-label"), "返回上次阅读位置");
+  assert.equal(f.bottomButton.title, undefined);
 
   const refreshed = messageList({ top: 3400, anchorTop: 2550 });
   f.showMessages(refreshed);
