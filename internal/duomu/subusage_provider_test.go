@@ -1,7 +1,10 @@
 package duomu
 
 import (
+	"context"
 	"encoding/json"
+	"io"
+	"net"
 	"reflect"
 	"strings"
 	"sync"
@@ -125,5 +128,72 @@ func TestUsageProviderAuthorizationAndLifecycle(t *testing.T) {
 	h.runs[r.man.ID] = &extRun{h: h, man: r.man}
 	if _, err := r.publishUsage(params, now); !extproto.IsCode(err, extproto.ErrNotRunning) {
 		t.Fatalf("old runtime can still publish: %v", err)
+	}
+}
+
+func TestUsageProviderClearsOnDisconnect(t *testing.T) {
+	h, r := usageProviderTestHost()
+	h.home = t.TempDir()
+	h.s = &Server{herdr: newHerdr("", "hub", h.home)}
+	r.set.Machine = "node"
+	r.wake = make(chan struct{}, 1)
+
+	hostConn, remoteConn := net.Pipe()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	dials := make(chan struct{}, 2)
+	h.s.herdr.attach(&Machine{ID: r.set.Machine, Online: true, ext: func(context.Context) (net.Conn, error) {
+		dials <- struct{}{}
+		if hostConn != nil {
+			conn := hostConn
+			hostConn = nil
+			return conn, nil
+		}
+		return nil, io.EOF
+	}})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.loop(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		if err := remoteConn.Close(); err != nil {
+			t.Error(err)
+		}
+		<-done
+	})
+	deadline, _ := ctx.Deadline()
+	if err := remoteConn.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	decoder := json.NewDecoder(remoteConn)
+	var header extStartHeader
+	if err := decoder.Decode(&header); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewEncoder(remoteConn).Encode(extproto.Frame{
+		ID: "usage-1", Method: extproto.MUsageProviderPublish, Params: json.RawMessage(providerTestSnapshot),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var reply extproto.Frame
+	if err := decoder.Decode(&reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.ID != "usage-1" || reply.Error != nil || len(h.usageProviders(time.Now())) != 1 {
+		t.Fatalf("connected extension did not publish a snapshot: %+v", reply)
+	}
+	<-dials
+	if err := remoteConn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r.wake <- struct{}{}
+	select {
+	case <-dials:
+	case <-ctx.Done():
+		t.Fatal("extension loop did not observe the disconnect")
+	}
+	if providers := h.usageProviders(time.Now()); len(providers) != 0 {
+		t.Fatalf("disconnected extension still has a visible snapshot: %+v", providers)
 	}
 }

@@ -102,6 +102,14 @@ func (r *extRun) publishUsage(params json.RawMessage, now time.Time) (any, error
 	return struct{}{}, nil
 }
 
+func (r *extRun) clearUsageProvider() {
+	if r.man.has(extproto.CapUsageProvider) {
+		r.h.mu.Lock()
+		r.usageProvider = nil
+		r.h.mu.Unlock()
+	}
+}
+
 func (h *extHost) usageProviders(now time.Time) []usageProviderSnapshot {
 	h.mu.Lock()
 	defer h.mu.Unlock()

@@ -505,6 +505,7 @@ func (r *extRun) loop(ctx context.Context) {
 			r.dialErr = err.Error()
 		}
 		r.mu.Unlock()
+		r.clearUsageProvider()
 		t := time.NewTimer(extRedialWait)
 		select {
 		case <-ctx.Done():
@@ -777,10 +778,8 @@ func (r *extRun) event(name string, params json.RawMessage) {
 		reattached := r.statusAt.Before(r.channelAttachedAt)
 		r.proc = st
 		r.mu.Unlock()
-		if r.man.has(extproto.CapUsageProvider) && st.State != extRunning {
-			r.h.mu.Lock()
-			r.usageProvider = nil
-			r.h.mu.Unlock()
+		if st.State != extRunning {
+			r.clearUsageProvider()
 		}
 		if st.State == extRunning && was != extRunning {
 			go func() {
