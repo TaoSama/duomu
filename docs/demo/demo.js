@@ -1330,10 +1330,10 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
                   key: "ext:team-quota:models",
                   folded_rows: [
                     { label: "Model Fast", badges: [{ text: "低负载", tone: "ok" }], value: "1x" },
+                    { label: "Model Vision", badges: [{ text: "低负载", tone: "ok" }], value: "1x" },
                     { label: "Model Code", badges: [{ text: "低负载", tone: "ok" }], value: "1.2x" },
                     { label: "Model Pro", badges: [{ text: "中负载", tone: "warn" }], value: "1.7x", sublabel: "19:14" },
                     { label: "Model Reasoning Long", badges: [{ text: "高负载", tone: "danger" }], value: "2.3x" },
-                    { label: "Model Vision", badges: [{ text: "低负载", tone: "ok" }], value: "1x" },
                     { label: "Auto", badges: [{ text: "低负载", tone: "ok" }] },
                   ],
                 },
