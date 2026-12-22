@@ -314,12 +314,12 @@ test("a rejected Claude effort switch shows its reason once and clears the queue
   ]);
 });
 
-test("a model switch adapts to the selected model's declared default effort", async () => {
+test("a model switch adapts to medium instead of a low catalog default", async () => {
   const pane = { pane_id: "w1:p1", name: "codex-1", kind: "codex", status: "working", is_agent: true, machine: "", run: ["gpt-6.3-astra", "persistent"] };
   const { shared, els, calls } = bootPaneChips(pane);
   shared.modelsFor = async () => ({
-    default: "gpt-6.3-astra", default_effort: "persistent", efforts: ["persistent"],
-    models: [{ id: "gpt-6.2-sol", efforts: ["low", "medium", "high"], default_effort: "medium" }],
+    kind: "codex", default: "gpt-6.3-astra", default_effort: "persistent", efforts: ["persistent"],
+    models: [{ id: "gpt-6.2-sol", efforts: ["low", "medium", "high"], default_effort: "low" }],
   });
   await shared.renderSessionChips(pane);
   await shared.switchSession({ model: "gpt-6.2-sol" });

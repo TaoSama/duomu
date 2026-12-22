@@ -1,7 +1,9 @@
 package duomu
 
 import (
+	"bytes"
 	"context"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -57,18 +59,27 @@ func TestModelEffortResolution(t *testing.T) {
 		name, kind, model, global, declared, explicit, want string
 		strict, invalid                                     bool
 	}{
-		{name: "model default", model: "gpt-6.2-sol", global: "persistent", declared: "high", want: "high"},
-		{name: "compatible config", model: "gpt-6.2-sol", global: "high", declared: "low"},
-		{name: "Codex without a global effort inherits its profile", kind: "codex", model: "gpt-6.2-sol", declared: "high"},
+		{name: "incompatible global defaults to medium over declared high", kind: "codex", model: "gpt-6.2-sol", global: "persistent", declared: "high", want: "medium"},
+		{name: "incompatible global defaults to medium over declared low", kind: "codex", model: "gpt-6.2-sol", global: "persistent", declared: "low", want: "medium"},
+		{name: "compatible config", kind: "codex", model: "gpt-6.2-sol", global: "high", declared: "low"},
+		{name: "Codex without a global effort inherits high model default", kind: "codex", model: "gpt-6.2-sol", declared: "high"},
+		{name: "Codex without a global effort upgrades low catalog default to medium", kind: "codex", model: "gpt-6.2-sol", declared: "low", want: "medium"},
+		{name: "Codex without a global effort upgrades minimal catalog default to closest low", kind: "codex", model: "minimal-low", declared: "minimal", want: "low"},
 		{name: "Claude gateway without effortLevel uses the CLI default", kind: "claude", model: "opus"},
+		{name: "Claude incompatible effortLevel falls back to medium", kind: "claude", model: "sonnet", global: "max", want: "medium"},
+		{name: "Claude incompatible effortLevel without medium picks closest high", kind: "claude", model: "low-high", global: "max", want: "high"},
 		{name: "AGY variant does not set a cross-model effort", kind: "agy", model: "gemini-4-hydrogen", global: "medium"},
-		{name: "invalid declared default falls back to medium", model: "gpt-6.2-sol", global: "persistent", declared: "persistent", want: "medium"},
-		{name: "first supported without medium", model: "low-only", global: "persistent", want: "low"},
-		{name: "invalid explicit", model: "gpt-6.2-sol", global: "persistent", explicit: "persistent", strict: true, invalid: true},
-		{name: "valid explicit", model: "gpt-6.2-sol", global: "persistent", explicit: "max", strict: true, want: "max"},
-		{name: "automatic adapts an outdated setting", model: "gpt-6.2-sol", global: "high", explicit: "persistent", want: "high"},
-		{name: "custom model without enum", model: "gpt-6.3-astra", global: "persistent"},
-		{name: "explicit preserved without enum", model: "gpt-6.3-astra", global: "persistent", explicit: "persistent", strict: true, want: "persistent"},
+		{name: "AGY automatic adaptation without medium picks closest high", kind: "agy", model: "gemini-4-hydrogen", explicit: "max", want: "high"},
+		{name: "invalid declared default falls back to medium", kind: "codex", model: "gpt-6.2-sol", global: "persistent", declared: "persistent", want: "medium"},
+		{name: "fallback without medium prefers closest higher tier", kind: "codex", model: "gemini-4-hydrogen", global: "persistent", want: "high"},
+		{name: "fallback without medium picks closest lower tier when only below medium", kind: "codex", model: "minimal-low", global: "persistent", want: "low"},
+		{name: "first supported without medium", kind: "codex", model: "low-only", global: "persistent", want: "low"},
+		{name: "invalid explicit", kind: "codex", model: "gpt-6.2-sol", global: "persistent", explicit: "persistent", strict: true, invalid: true},
+		{name: "valid explicit max", kind: "codex", model: "gpt-6.2-sol", global: "persistent", explicit: "max", strict: true, want: "max"},
+		{name: "valid explicit low preserved", kind: "codex", model: "gpt-6.2-sol", global: "persistent", explicit: "low", strict: true, want: "low"},
+		{name: "automatic adapts an outdated setting", kind: "codex", model: "gpt-6.2-sol", global: "high", explicit: "persistent", want: "high"},
+		{name: "custom model without enum", kind: "codex", model: "gpt-6.3-astra", global: "persistent"},
+		{name: "explicit preserved without enum", kind: "codex", model: "gpt-6.3-astra", global: "persistent", explicit: "persistent", strict: true, want: "persistent"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -76,7 +87,10 @@ func TestModelEffortResolution(t *testing.T) {
 				{ID: "gpt-6.2-sol", Efforts: []string{"low", "medium", "high", "xhigh", "max"}, DefaultEffort: tc.declared},
 				{ID: "gpt-6.3-astra"},
 				{ID: "low-only", Efforts: []string{"low"}},
+				{ID: "minimal-low", Efforts: []string{"minimal", "low"}, DefaultEffort: tc.declared},
+				{ID: "low-high", Efforts: []string{"low", "high"}},
 				{ID: "opus", Efforts: []string{"low", "medium", "high", "max"}},
+				{ID: "sonnet", Efforts: []string{"low", "medium", "high"}},
 				{ID: "gemini-4-hydrogen", Efforts: []string{"low", "high", "xhigh"}},
 			}}
 			got, err := resolveModelEffort(info, tc.model, tc.explicit, tc.strict)
@@ -84,6 +98,80 @@ func TestModelEffortResolution(t *testing.T) {
 				t.Fatalf("resolved effort %q, error %v; want %q, invalid=%t", got, err, tc.want, tc.invalid)
 			}
 		})
+	}
+}
+
+func TestModelEffortFallbackLogsReasonWhenMediumUnsupported(t *testing.T) {
+	var buf bytes.Buffer
+	oldOut, oldFlags := log.Writer(), log.Flags()
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	t.Cleanup(func() {
+		log.SetOutput(oldOut)
+		log.SetFlags(oldFlags)
+	})
+
+	info := &ModelInfo{
+		Kind:          "codex",
+		DefaultEffort: "persistent",
+		Models: []ModelOpt{
+			{ID: "no-medium", Efforts: []string{"low", "high", "xhigh"}, DefaultEffort: "low"},
+			{ID: "low-only-pair", Efforts: []string{"minimal", "low"}, DefaultEffort: "minimal"},
+		},
+	}
+	if got, err := resolveModelEffort(info, "no-medium", "", true); err != nil || got != "high" {
+		t.Fatalf("no-medium resolved %q err=%v; want high", got, err)
+	}
+	if got, err := resolveModelEffort(info, "low-only-pair", "", true); err != nil || got != "low" {
+		t.Fatalf("low-only-pair resolved %q err=%v; want low", got, err)
+	}
+	logs := buf.String()
+	for _, want := range []string{`no-medium`, `"medium"`, `low, high, xhigh`, `"high"`, `low-only-pair`, `minimal, low`, `"low"`} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("fallback log missing %q:\n%s", want, logs)
+		}
+	}
+}
+
+func TestCodexLaunchWithoutGlobalUpgradesLowCatalogDefault(t *testing.T) {
+	s := &Server{home: t.TempDir()}
+	writeCodexEffortFixture(t, s.home, "")
+	writeFiles(t, s.codexHome(), map[string]string{
+		"models_cache.json": `{"models":[{"slug":"gpt-6.2-sol","default_reasoning_level":"low","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"}]}]}`,
+	})
+	alias, ok := parseLauncher("codex62", "codex -m gpt-6.2-sol")
+	if !ok {
+		t.Fatal("invalid test alias")
+	}
+	got, run, err := s.resolveLaunchEffort(t.Context(), "", "codex", &alias, nil, false)
+	if err != nil || run != [2]string{"gpt-6.2-sol", "medium"} || !slices.Equal(got, []string{"-c", `model_reasoning_effort="medium"`}) {
+		t.Fatalf("implicit launch = %q run=%v err=%v; want medium", got, run, err)
+	}
+	explicit := []string{"-c", `model_reasoning_effort="low"`}
+	got, run, err = s.resolveLaunchEffort(t.Context(), "", "codex", &alias, explicit, true)
+	if err != nil || run != [2]string{"gpt-6.2-sol", "low"} || !slices.Equal(got, explicit) {
+		t.Fatalf("explicit low launch = %q run=%v err=%v; want explicit low preserved", got, run, err)
+	}
+}
+
+func TestRunAsideCodexOmittingEffortUpgradesLowCatalogDefault(t *testing.T) {
+	s, _ := newHandoverTestEnv(t)
+	writeCodexEffortFixture(t, s.home, "")
+	writeFiles(t, s.codexHome(), map[string]string{
+		"models_cache.json": `{"models":[{"slug":"gpt-6.2-sol","default_reasoning_level":"low","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"}]}]}`,
+	})
+	argLog := filepath.Join(t.TempDir(), "args")
+	fakeAgentBin(t, "codex", `for a in "$@"; do printf '%s\n' "$a"; done > `+argLog+`; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done; cat >/dev/null; echo ok > "$out"`)
+	reply, err := s.runAside(t.Context(), asideRun{Kind: "codex", Model: "gpt-6.2-sol", Prompt: "ping"})
+	if err != nil || strings.TrimSpace(reply) != "ok" {
+		t.Fatalf("reply = %q err=%v", reply, err)
+	}
+	data, err := os.ReadFile(argLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `model_reasoning_effort="medium"`) {
+		t.Fatalf("aside codex args missing medium effort:\n%s", data)
 	}
 }
 

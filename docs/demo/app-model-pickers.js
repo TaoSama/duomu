@@ -110,13 +110,42 @@ duomuApp.register(function* (shared) {
   // The levels a model offers (none: an empty list), else the agent's.
   const effortsOf = (info, m) => m?.efforts || info.efforts || [];
   const modelOption = (info, id) => (info.models || []).find((m) => m.id === (id || info.default));
+  const EFFORT_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+  const EFFORT_MEDIUM_IDX = EFFORT_ORDER.indexOf("medium");
+  function effortBelowMedium(e) {
+    if (e === "none") return true;
+    const idx = EFFORT_ORDER.indexOf(e);
+    return idx >= 0 && idx < EFFORT_MEDIUM_IDX;
+  }
+  function closestEffortToMedium(effs) {
+    if (!effs?.length) return "";
+    if (effs.includes("medium")) return "medium";
+    let best = "", bestIdx = -1, bestDist = EFFORT_ORDER.length + 1;
+    for (const e of effs) {
+      const idx = EFFORT_ORDER.indexOf(e);
+      if (idx < 0) continue;
+      const dist = Math.abs(idx - EFFORT_MEDIUM_IDX);
+      if (!best || dist < bestDist || (dist === bestDist && idx > bestIdx)) {
+        best = e; bestIdx = idx; bestDist = dist;
+      }
+    }
+    return best || effs[0] || "";
+  }
   function defaultEffortOf(info, m, preferred = "") {
     const global = info.kind === "agy" && m?.id !== info.default ? "" : info.default_effort || "";
     const effs = m?.efforts;
     if (!effs) return preferred || global || m?.default_effort || "";
-    const declared = [preferred, global, m.default_effort].find((e) => e && effs.includes(e));
-    if (declared || !(preferred || global)) return declared || "";
-    return effs.includes("medium") ? "medium" : effs[0] || "";
+    if (!effs.length) return "";
+    const configured = [preferred, global].find((e) => e && effs.includes(e));
+    if (configured) return configured;
+    if (preferred || global) return closestEffortToMedium(effs);
+    if (m.default_effort && effs.includes(m.default_effort)) {
+      if (info.kind === "codex" && effortBelowMedium(m.default_effort)) {
+        return closestEffortToMedium(effs);
+      }
+      return m.default_effort;
+    }
+    return "";
   }
   // Launcher aliases from each computer's shell rc file, as the hub last read them.
   let aliasInfo = null;
