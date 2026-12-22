@@ -155,9 +155,14 @@ func (s *Server) runAgentLaunch(ctx context.Context, body agentLaunchRequest, cw
 		alias = a // it runs its own model: aliasArgs drops --model
 	}
 	args := append(modelArgs(body.Kind, body.Model, body.Effort), body.Args...)
-	paneID, wsID, err := s.startAgentAs(ctx, "", kind, body.Name, cwd, label, alias, args)
+	_, explicitEffort := launchFlags(kind, args)
+	args, run, err := s.resolveLaunchEffort(ctx, "", kind, alias, args, explicitEffort != "")
+	if err != nil {
+		return 400, map[string]any{"error": err.Error()}
+	}
+	paneID, wsID, err := s.startPreparedAgent(ctx, "", kind, body.Name, cwd, label, alias, args, nil)
 	if paneID != "" {
-		s.herdr.RememberRun(paneID, aliasModel(alias, body.Model), body.Effort)
+		s.herdr.RememberRun(paneID, run[0], run[1])
 		s.seen.attachDB(s.supDB())
 		var he *HerdrError
 		launchOK := err == nil || (errors.As(err, &he) && he.Code == "agent_not_ready")
@@ -252,6 +257,14 @@ func (s *Server) startAgentAs(ctx context.Context, machine, herdrKind, name, cwd
 }
 
 func (s *Server) startAgentWithEnv(ctx context.Context, machine, herdrKind, name, cwd, label string, alias *LauncherAlias, args []string, env map[string]string) (paneID, wsID string, err error) {
+	args, _, err = s.resolveLaunchEffort(ctx, machine, herdrKind, alias, args, false)
+	if err != nil {
+		return "", "", err
+	}
+	return s.startPreparedAgent(ctx, machine, herdrKind, name, cwd, label, alias, args, env)
+}
+
+func (s *Server) startPreparedAgent(ctx context.Context, machine, herdrKind, name, cwd, label string, alias *LauncherAlias, args []string, env map[string]string) (paneID, wsID string, err error) {
 	if err := s.agentMissing(machine, herdrKind); err != nil {
 		return "", "", err
 	}

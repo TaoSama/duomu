@@ -60,7 +60,7 @@ duomuApp.register(function* (shared) {
     typing?.beforeSend(isPick);
     // The hub fills its defaults in.
     const t = (0, shared.targetNow)(), p = shared.target || {};
-    const { model, effort } = (0, shared.modelNow)(t);
+    const { model } = (0, shared.modelNow)(t);
     const asAnswer = !!(answer && re?.entry);
     const chatQuoteIds = !re?.topic ? (globalThis.duomuTopics?.chatQuoteEntryIDs?.(text) || []) : [];
     const needEntries = (re?.entry && !re?.topic) || chatQuoteIds.length > 0;
@@ -89,7 +89,7 @@ duomuApp.register(function* (shared) {
       machine: "machine" in p ? (t.machine || "local") : "",
       kind: "kind" in p ? t.kind : "",
       model: "model" in p || "kind" in p ? model : "",
-      effort: "effort" in p || "kind" in p ? effort : "",
+      effort: p.effort || "",
       ...("alias" in p || "kind" in p ? { alias: t.alias || "" } : {}) };
     const curFilter = typeof shared.topicFilter !== "undefined" ? shared.topicFilter : "";
     const crossCleared = !!(clearCrossTopic && curFilter && topic !== curFilter);

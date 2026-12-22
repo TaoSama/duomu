@@ -38,13 +38,16 @@ duomuApp.register(function* (shared) {
       (0, shared.syncPick)(modelSel);
     }
     const fillEffort = (keepCurrent = false) => {
-      const m = list.find((x) => x.id === (a ? (0, shared.aliasRuns)(a) : modelSel.value));
+      const m = (0, shared.modelOption)(info, a ? (0, shared.aliasRuns)(a) : modelSel.value);
       const cur = effSel.dataset.value ?? effSel.value;
       let effs = (0, shared.effortsOf)(info, m);
-      if (form.id === "settings-form" && keepCurrent && cur && !effs.includes(cur)) {
+      if (form.id === "settings-form" && keepCurrent && m?.efforts == null && cur && !effs.includes(cur)) {
         effs = [...effs, cur];
       }
-      effSel.innerHTML = `<option value="" data-sub="${(0, shared.esc)(info.default_effort ? (globalThis.DuomuI18n?.t("set.nowIs", { val: shared.EFFORT_LABEL[info.default_effort] || info.default_effort }) ?? ("现在是 " + (shared.EFFORT_LABEL[info.default_effort] || info.default_effort))) : (globalThis.DuomuI18n?.t("set.useAgentDefault") ?? "用 agent 自己的设置"))}">${globalThis.DuomuI18n?.t("set.default") ?? "默认"}</option>`
+      const def = (0, shared.defaultEffortOf)(info, m, a?.effort);
+      const label = shared.EFFORT_LABEL[def] || def;
+      const sub = def ? (globalThis.DuomuI18n?.t("set.nowIs", { val: label }) ?? ("现在是 " + label)) : (globalThis.DuomuI18n?.t("set.useAgentDefault") ?? "用 agent 自己的设置");
+      effSel.innerHTML = `<option value="" data-sub="${(0, shared.esc)(sub)}">${globalThis.DuomuI18n?.t("set.default") ?? "默认"}</option>`
         + effs.map((e) => `<option value="${(0, shared.esc)(e)}" data-sub="${(0, shared.esc)(e)}" ${e === cur ? "selected" : ""}>${(0, shared.esc)(shared.EFFORT_LABEL[e] || e)}</option>`).join("");
       delete effSel.dataset.value;
       effSel.disabled = effs.length === 0;

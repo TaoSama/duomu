@@ -1,4 +1,4 @@
-import { readAppSource } from "./app-source.cjs";
+import { modelEffortHelpers, readAppSource } from "./app-source.cjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
@@ -68,7 +68,7 @@ test("session model retry updates both picker buttons when their lock states sta
   const sessionStart = app.indexOf("  let sess = null");
   const sessionEnd = app.indexOf("  async function switchSession", sessionStart);
   assert.ok(sessionStart >= 0 && sessionEnd > sessionStart);
-  const render = runInNewContext(app.slice(sessionStart, sessionEnd) + "\nrenderSessionChips", {
+  const render = runInNewContext(modelEffortHelpers(app) + app.slice(sessionStart, sessionEnd) + "\nrenderSessionChips", {
     $: (id) => nodes[id],
     syncPick: (sel) => Object.assign(sel.button, { value: sel.value, hidden: sel.hidden }),
     isWorker: () => false,

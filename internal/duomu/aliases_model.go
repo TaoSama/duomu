@@ -116,7 +116,7 @@ func readCodexConfig(path string) codexConfig {
 			}
 			key = strings.TrimSpace(key)
 			switch key {
-			case codexModelKey, "profile", "model_context_window", "model_auto_compact_token_limit", "model_catalog_json":
+			case codexModelKey, codexEffortKey, "profile", "model_context_window", "model_auto_compact_token_limit", "model_catalog_json":
 				if config[section] == nil {
 					config[section] = make(map[string]string)
 				}

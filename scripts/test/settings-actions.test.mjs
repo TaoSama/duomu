@@ -1,4 +1,4 @@
-import { readAppSource } from "./app-source.cjs";
+import { modelEffortHelpers, readAppSource } from "./app-source.cjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import vm from "node:vm";
@@ -183,7 +183,7 @@ test("repeated actions during confirmation and saving make one request each", as
 
 test("model lists preserve both saved effort values on refresh and clear incompatible manual selections", async () => {
   const loadModels = source.slice(source.indexOf("  async function fillModels("), source.indexOf("  // A model name typed"));
-  const fillModels = vm.runInNewContext(loadModels + "fillModels;", {
+  const fillModels = vm.runInNewContext(modelEffortHelpers(source) + loadModels + "fillModels;", {
     modelsFor: async () => ({ models: [{ id: "first" }, { id: "second", efforts: ["low"] }], efforts: [] }),
     aliasNamed: async () => null,
     setModelRetry() {}, syncPick() {}, followAlias: () => false,

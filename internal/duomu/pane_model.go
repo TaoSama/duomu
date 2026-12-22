@@ -891,6 +891,15 @@ func (s *Server) switchModel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	kind := kinds[body.Kind]
+	if (kind == "codex" && body.Model != "") || (kind == "claude" && body.Effort != "" && body.Model == body.From[0]) {
+		_, machine := split(id)
+		effort, err := resolveModelEffort(s.modelsOn(r.Context(), machine, kind), body.Model, body.Effort, true)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"error": err.Error()})
+			return
+		}
+		body.Effort = effort
+	}
 	to := [2]string{body.Model, body.Effort}
 	if kind == "claude" {
 		if body.Model != body.From[0] || !slices.Contains(allEfforts, body.Effort) {

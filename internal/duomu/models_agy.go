@@ -149,6 +149,7 @@ func (s *Server) fillAgyModels(info *ModelInfo, variants []ModelOpt) {
 	// default model" offers: those of the one settings.json picks.
 	if i, ok := byID[info.Default]; ok {
 		info.Efforts = info.Models[i].Efforts
+		info.Models[i].DefaultEffort = info.DefaultEffort
 	} else if len(info.Models) > 0 {
 		info.Efforts = unionEfforts(info.Models)
 	}

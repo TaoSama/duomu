@@ -56,8 +56,9 @@ duomuApp.register(function* (shared) {
     const info = e.hub ? {} : await (0, shared.modelsFor)(e.kind, e.machine || "");
     if (seq !== extChipSeq) return;
     const model = e.model || info.default || "";
-    const curEffort = e.effort || info.default_effort || "";
-    const effs = (0, shared.effortsOf)(info, (info.models || []).find((m) => m.id === model));
+    const option = (0, shared.modelOption)(info, model);
+    const curEffort = e.effort || (0, shared.defaultEffortOf)(info, option);
+    const effs = (0, shared.effortsOf)(info, option);
     mSel.hidden = !model;
     if (model) {
       mSel.innerHTML = `<span class="pv"><span class="pt">${(0, shared.esc)((0, shared.modelName)(model))}</span></span>`;

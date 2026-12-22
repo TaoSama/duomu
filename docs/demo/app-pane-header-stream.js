@@ -219,9 +219,12 @@ duomuApp.register(function* (shared) {
     const [info, vers] = await Promise.all([remote ? {} : (0, shared.modelsFor)(kind, machine, refresh), kind === "codex" && !remote ? agentVersions(machine) : {}]);
     if (seq !== sessSeq) return;
     (0, shared.setModelRetry)(mSel, info, () => renderSessionChips(v, true));
-    const own = !run[0], model = run[0] || info.default || "", effort = run[1] || info.default_effort || "";
+    const own = !run[0], model = run[0] || info.default || "";
+    const currentModel = (0, shared.modelOption)(info, model);
+    const effort = run[1] || (0, shared.defaultEffortOf)(info, currentModel);
     const targetModel = ps?.model || model;
-    const targetEffort = ps?.effort || effort;
+    const target = (0, shared.modelOption)(info, targetModel);
+    const targetEffort = ps ? ps.effort || (0, shared.defaultEffortOf)(info, target) : effort;
     const list = [...(info.models || [])];
     if (model && !list.some((m) => m.id === model)) list.unshift({ id: model });
     if (targetModel && !list.some((m) => m.id === targetModel)) list.push({ id: targetModel });
@@ -231,13 +234,12 @@ duomuApp.register(function* (shared) {
     const defLbl = globalThis.DuomuI18n?.t("mach.default") ?? "默认";
     mSel.innerHTML = (model ? "" : `<option value="" data-short="${(0, shared.esc)(defModelLbl)}" disabled>${(0, shared.esc)(agentOwnLbl)}</option>`)
       + list.map((m) => `<option value="${(0, shared.esc)(m.id)}" data-short="${(0, shared.esc)((0, shared.modelName)(m.id))}" data-sub="${(0, shared.esc)([(0, shared.modelName)(m.id) !== m.id ? m.id : "", m.id === model && own ? agentOwnLbl : ""].filter(Boolean).join(" · "))}">${(0, shared.esc)((0, shared.modelName)(m.id))}</option>`).join("");
-    const effs = (0, shared.effortsOf)(info, list.find((m) => m.id === targetModel));
+    const effs = (0, shared.effortsOf)(info, target);
     const effOpt = (e, extra = "") => `<option value="${(0, shared.esc)(e)}" data-short="${(0, shared.esc)(shared.EFFORT_LABEL[e] || e || defLbl)}" ${extra}>${(0, shared.esc)(shared.EFFORT_LABEL[e] || e || agentDecidesLbl)}</option>`;
-    const extraEff = (e) => e && !effs.includes(e) ? effOpt(e) : "";
-    eSel.innerHTML = (effs.includes(effort) ? "" : effOpt(effort, effort ? "" : "disabled"))
-      + (targetEffort !== effort ? extraEff(targetEffort) : "")
+    const visibleEffort = target?.efforts && !effs.includes(targetEffort) ? "" : targetEffort;
+    eSel.innerHTML = (effs.includes(visibleEffort) ? "" : effOpt(visibleEffort, "disabled"))
       + effs.map((e) => effOpt(e, `data-sub="${(0, shared.esc)(e)}"`)).join("");
-    mSel.value = targetModel; eSel.value = targetEffort;
+    mSel.value = targetModel; eSel.value = visibleEffort;
     eSel.hidden = !effs.length;
     const tipEffort = run[1] ? ((globalThis.DuomuI18n?.isEn?.() ? ", " : "，") + (globalThis.DuomuI18n?.t("chat.effortPrefix") ?? "思考 ") + (shared.EFFORT_LABEL[run[1]] || run[1])) : "";
     sess = { key, pane: v.pane_id, kind, machine, model, effort: run[1], pending: ps, tip: own ? agentOwnLbl : (0, shared.modelName)(run[0]) + tipEffort,
@@ -347,11 +349,11 @@ duomuApp.register(function* (shared) {
     const to = { model: change.model ?? baseModel, effort: change.effort ?? baseEffort };
     let adaptedNote = "";
     // A new model may not have the old level; its own default then.
-    if (change.model && to.effort) {
+    if (change.model && change.effort == null && to.effort) {
       const info = await (0, shared.modelsFor)(s.kind, s.machine);
-      const effs = (0, shared.effortsOf)(info, (info.models || []).find((m) => m.id === to.model));
-      if (effs.length && !effs.includes(to.effort)) {
-        to.effort = effs.includes(info.default_effort) ? info.default_effort : effs[0];
+      const target = (0, shared.modelOption)(info, to.model);
+      if (target?.efforts?.length && !target.efforts.includes(to.effort)) {
+        to.effort = (0, shared.defaultEffortOf)(info, target);
         const effLabel = shared.EFFORT_LABEL[to.effort] || to.effort;
         adaptedNote = txPane("pane.queueAdaptedNote", "（思考强度已自动适配为 {effort}）", { effort: effLabel });
       }

@@ -6,6 +6,8 @@ duomuApp.register(function* (shared) {
     get setModelRetry() { return setModelRetry; },
     get modelGen() { return modelGen; }, set modelGen(value) { modelGen = value; },
     get effortsOf() { return effortsOf; },
+    get modelOption() { return modelOption; },
+    get defaultEffortOf() { return defaultEffortOf; },
     get loadAliases() { return loadAliases; },
     get aliasesOn() { return aliasesOn; },
     get aliasKind() { return aliasKind; },
@@ -107,6 +109,13 @@ duomuApp.register(function* (shared) {
   }
   // The levels a model offers (none: an empty list), else the agent's.
   const effortsOf = (info, m) => m?.efforts || info.efforts || [];
+  const modelOption = (info, id) => (info.models || []).find((m) => m.id === (id || info.default));
+  function defaultEffortOf(info, m, preferred = "") {
+    const global = info.default_effort || "";
+    const effs = m?.efforts;
+    if (!effs) return preferred || global || m?.default_effort || "";
+    return [preferred, global, m.default_effort, "medium"].find((e) => e && effs.includes(e)) || effs[0] || "";
+  }
   // Launcher aliases from each computer's shell rc file, as the hub last read them.
   let aliasInfo = null;
   function loadAliases(fresh, reload = false) {
@@ -454,7 +463,7 @@ duomuApp.register(function* (shared) {
   }
   // The default model and effort belong to the default kind of agent; any
   // other kind starts from that agent's own settings.
-  const modelDefaults = (t) => t.kind === targetDefault.kind ? { model: targetDefault.model, effort: targetDefault.effort } : { model: "", effort: "" };
+  const modelDefaults = (t) => t.kind === targetDefault.kind && t.alias === targetDefault.alias ? { model: targetDefault.model, effort: targetDefault.effort } : { model: "", effort: "" };
   const modelNow = (t) => { const d = modelDefaults(t); return { model: t.alias ? "" : t.model ?? d.model, effort: t.effort ?? d.effort, d }; };
   // The effort chip follows the model the agent and alias picker settled on.
   let chipSeq = 0;
@@ -464,20 +473,22 @@ duomuApp.register(function* (shared) {
     const [info, a] = await Promise.all([modelsFor(t.kind, t.machine), aliasNamed(t.machine, t.alias)]);
     if (seq !== chipSeq) return;
     const defLbl = globalThis.DuomuI18n?.t("mach.default") ?? "默认";
-    const cur = (info.models || []).find((m) => m.id === (a ? aliasRuns(a) : model));
+    const cur = modelOption(info, a ? aliasRuns(a) : model);
     const effs = effortsOf(info, cur);
     const eff = effs.includes(effort) ? effort : "";
-    const defE = d.effort || info.default_effort || "";
+    if (target?.effort && cur?.efforts && !eff && target.effort === effort) delete target.effort;
+    const preferred = d.effort;
+    const defE = defaultEffortOf(info, cur, preferred || a?.effort);
     const agentDecides = globalThis.DuomuI18n?.t("pane.agentDecides") ?? "agent 自己定";
     const defEShort = EFFORT_LABEL[defE] || defE || defLbl;
     const defEText = globalThis.DuomuI18n?.t("launch.defaultWith", { v: EFFORT_LABEL[defE] || defE || agentDecides }) ?? `默认（${EFFORT_LABEL[defE] || defE || agentDecides}）`;
-    let ehtml = `<option value="" data-short="${(0, shared.esc)(defEShort)}" data-sub="${(0, shared.esc)(d.effort ? (globalThis.DuomuI18n?.t("picker.dispatchDefault") ?? "派活默认") : (globalThis.DuomuI18n?.t("pane.agentOwn") ?? "agent 自己的设置"))}">${(0, shared.esc)(defEText)}</option>`;
+    let ehtml = `<option value="" data-short="${(0, shared.esc)(defEShort)}" data-sub="${(0, shared.esc)(preferred && defE === preferred ? (globalThis.DuomuI18n?.t("picker.dispatchDefault") ?? "派活默认") : (globalThis.DuomuI18n?.t("pane.agentOwn") ?? "agent 自己的设置"))}">${(0, shared.esc)(defEText)}</option>`;
     ehtml += effs.map((e) => `<option value="${(0, shared.esc)(e)}" data-short="${(0, shared.esc)(EFFORT_LABEL[e] || e)}" data-sub="${(0, shared.esc)(e)}" ${e === eff ? "selected" : ""}>${(0, shared.esc)(EFFORT_LABEL[e] || e)}</option>`).join("");
     if (eSel._html !== ehtml) { eSel._html = ehtml; eSel.innerHTML = ehtml; }
-    eSel.value = eff === d.effort ? "" : eff;
+    eSel.value = eff === preferred ? "" : eff;
     eSel.hidden = effs.length === 0;
     (0, shared.syncPick)(eSel);
-    eSel._pick?.classList.toggle("changed", eff !== d.effort && eff !== "");
+    eSel._pick?.classList.toggle("changed", eff !== preferred && eff !== "");
   }
   // More model names known (another list came in): redraw where they show.
   function renamedModels() {
@@ -504,12 +515,13 @@ duomuApp.register(function* (shared) {
     pick({ kind, alias, model: alias ? undefined : model, ...(kind !== t.kind || alias || t.alias ? { effort: a?.effort || undefined } : {}) });
     renderTarget();
   });
-  (0, shared.$)("#t-effort").addEventListener("change", (e) => { pick({ effort: e.target.value || modelDefaults(targetNow()).effort }); renderModelChips(); });
+  (0, shared.$)("#t-effort").addEventListener("change", (e) => { pick({ effort: e.target.value }); renderModelChips(); });
   const targetNow = () => {
     const d = targetDefault || { machine: "", kind: "claude", model: "", effort: "", alias: "" };
     const t = { ...d };
     for (const [k, v] of Object.entries(target || {})) if (v !== undefined) t[k] = v;
     if (target && "kind" in target && t.kind !== d.kind) { t.model = target.model; t.effort = target.effort; t.alias = target.alias ?? ""; }
+    if (target && t.alias !== d.alias) t.effort = target.effort;
     return t;
   };
 

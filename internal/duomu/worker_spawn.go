@@ -550,9 +550,16 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		} else {
 			alias = sp.launchAlias(ctx, m.ID, aliasName, kinds[kind], name)
 		}
+		var actualRun [2]string
+		if err == nil {
+			args, actualRun, err = sp.s.resolveLaunchEffort(ctx, m.ID, kinds[kind], alias, args, spec.Effort != "")
+			if err != nil {
+				err = launchError("configuration", err)
+			}
+		}
 		if err == nil {
 			env := map[string]string{
-				workerInstanceEnv:          w.InstanceID,
+				workerInstanceEnv:           w.InstanceID,
 				"COLLIE_WORKER_INSTANCE_ID": w.InstanceID,
 			}
 			if m.Local {
@@ -568,7 +575,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			}
 			if err == nil {
 				attemptedCreate = true
-				pane, ws, err = sp.s.startAgentWithEnv(ctx, m.ID, kinds[kind], name, dir, name, alias, args, env)
+				pane, ws, err = sp.s.startPreparedAgent(ctx, m.ID, kinds[kind], name, dir, name, alias, args, env)
 			}
 		}
 		if pane == "" {
@@ -580,7 +587,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		var he *HerdrError
 		blocked := err != nil && errors.As(err, &he) && he.Code == "agent_not_ready"
 		if pane != "" && (err == nil || blocked) && sp.workerMatchesGeneration(name, w, createdAt) {
-			sp.s.herdr.RememberRun(pane, aliasModel(alias, model), effort)
+			sp.s.herdr.RememberRun(pane, actualRun[0], actualRun[1])
 			go sp.s.raiseWorkerPaneOOMScoreAdj(context.Background(), pane, name)
 		}
 		var failure *workerLaunchError
@@ -606,7 +613,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 					// give it the same model memory and OOM protection as a
 					// first launch.
 					if pane != "" && (err == nil || blocked) && sp.workerMatchesGeneration(name, w, createdAt) {
-						sp.s.herdr.RememberRun(pane, aliasModel(alias, model), effort)
+						sp.s.herdr.RememberRun(pane, actualRun[0], actualRun[1])
 						go sp.s.raiseWorkerPaneOOMScoreAdj(context.Background(), pane, name)
 					}
 				}
@@ -704,6 +711,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			}
 			return
 		}
+		w.Run = &[2]string{runModel, actualRun[1]}
 		w.Status = "idle"
 		w.BusySince = time.Time{}
 		if blocked {

@@ -196,6 +196,7 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 		return "", fmt.Errorf("%s not found", bin)
 	}
 	var keep []string
+	model := run.Model
 	via, aliasEnv := "", map[string]string{}
 	if run.Alias != "" {
 		a, err := s.aliasOn(ctx, "", run.Alias, bin)
@@ -211,7 +212,7 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 		// The alias's own model and effort win over the Router's settings.
 		m, e := launchFlags(bin, keep)
 		if m != "" {
-			run.Model = ""
+			model, run.Model = m, ""
 		}
 		if e != "" || (bin == "agy" && !agyTakesEffort(m)) {
 			run.Effort = ""
@@ -220,6 +221,25 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 		// The isolated process skips the user config, so carry its default model.
 		file := filepath.Join(cmp.Or(os.Getenv("CODEX_HOME"), codexRoot(s.home)), "config.toml")
 		run.Model = codexConfigModel(file, readCodexConfig(file).value("", "profile"))
+		model = run.Model
+	}
+	_, pinnedEffort := launchFlags(bin, keep)
+	_, variantEffort := agySplit(model)
+	selected := cmp.Or(pinnedEffort, run.Effort)
+	if (model != "" || selected != "") && (bin != "agy" || (variantEffort == "" && agyTakesEffort(model))) {
+		info := s.modelsOn(ctx, "", bin)
+		if selected != "" || info.DefaultEffort != "" {
+			effort, err := resolveModelEffort(info, model, selected, false)
+			if err != nil {
+				return "", err
+			}
+			if pinnedEffort == "" || effort != pinnedEffort {
+				if bin != "codex" && pinnedEffort != "" {
+					keep = withoutEffortFlag(keep)
+				}
+				run.Effort = effort
+			}
+		}
 	}
 	dir, err := os.MkdirTemp("", "duomu-aside-*")
 	if err != nil {

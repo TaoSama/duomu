@@ -30,4 +30,11 @@ function readAppSource() {
   }).join("");
   return '(() => {\n  "use strict";\n\n' + body + '})();\n';
 }
-module.exports = { readAppFiles, readAppSource };
+function modelEffortHelpers(source) {
+  const start = source.indexOf("  const modelOption =");
+  const end = source.indexOf("  // Launcher aliases", start);
+  assert.ok(start >= 0 && end > start);
+  return source.slice(start, end);
+}
+
+module.exports = { readAppFiles, readAppSource, modelEffortHelpers };

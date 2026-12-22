@@ -52,7 +52,7 @@ duomuApp.register(function* (shared) {
       (0, shared.syncPick)(aSel);
       const effort = useAliasEffort ? a?.effort || "" : eSel.value;
       if ((0, shared.followAlias)(mSel, a, info)) {
-        fillLaunchEfforts(info, effort, (0, shared.aliasRuns)(a));
+        fillLaunchEfforts(info, effort, (0, shared.aliasRuns)(a), a?.effort);
         return;
       }
       const model = mSel.value, def = info.default ? (0, shared.modelName)(info.default) : "";
@@ -69,11 +69,11 @@ duomuApp.register(function* (shared) {
     return ready;
   }
   (0, shared.$)("#l-alias").addEventListener("change", () => refreshLaunchModels(true));
-  function fillLaunchEfforts(info, want, model = (0, shared.$)("#l-model").value) {
+  function fillLaunchEfforts(info, want, model = (0, shared.$)("#l-model").value, aliasEffort = "") {
     const eSel = (0, shared.$)("#l-effort");
-    const cur = (info.models || []).find((m) => m.id === model);
+    const cur = (0, shared.modelOption)(info, model);
     const effs = (0, shared.effortsOf)(info, cur);
-    const defE = info.default_effort || "";
+    const defE = (0, shared.defaultEffortOf)(info, cur, aliasEffort);
     const defLbl = globalThis.DuomuI18n?.t("mach.default") ?? "默认";
     const agentDecides = globalThis.DuomuI18n?.t("pane.agentDecides") ?? "agent 自己定";
     const defShort = shared.EFFORT_LABEL[defE] || defE || defLbl;

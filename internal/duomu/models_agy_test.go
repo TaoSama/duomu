@@ -39,7 +39,7 @@ func TestAgyModels(t *testing.T) {
 	s.fillAgyModels(info, agyKnownVariants())
 	want := []ModelOpt{
 		{ID: "gemini-4-hydrogen", Label: "Gemini 4 Hydrogen", Efforts: []string{"low", "high", "xhigh"}},
-		{ID: "gemini-3.8-flash", Label: "Gemini 3.8 Flash", Efforts: []string{"low", "medium"}},
+		{ID: "gemini-3.8-flash", Label: "Gemini 3.8 Flash", DefaultEffort: "medium", Efforts: []string{"low", "medium"}},
 		{ID: "claude-sonnet-4-6", Label: "Claude Sonnet 4.6 (Thinking)", Efforts: []string{}}, // takes no --effort
 		{ID: "gpt-oss-120b", Label: "GPT-OSS 120B", Efforts: []string{"medium"}},
 	}

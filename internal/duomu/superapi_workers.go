@@ -178,7 +178,12 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	snap := cloneWorker(wk)
 	s.sup.mu.Unlock()
 	if startErr != nil {
-		writeJSON(w, 502, launchErrorResponse("worker "+snap.Name+" failed to start: "+startErr.Error(), startErr, snap.PaneID))
+		code := http.StatusBadGateway
+		var invalid *unsupportedModelEffort
+		if errors.As(startErr, &invalid) {
+			code = http.StatusBadRequest
+		}
+		writeJSON(w, code, launchErrorResponse("worker "+snap.Name+" failed to start: "+startErr.Error(), startErr, snap.PaneID))
 		return
 	}
 	s.sup.recordPromiseAction(actionScope, promiseActionSpawn)

@@ -90,7 +90,7 @@ duomuApp.register(function* (shared) {
       } else if (r.kind) {
         const info = await (0, shared.modelsFor)((0, shared.shortKind)(r.kind), r.machine || "");
         model ||= info.default;
-        effort ||= info.default_effort;
+        effort ||= (0, shared.defaultEffortOf)(info, (0, shared.modelOption)(info, model));
       }
     }
     if (el._key !== key) return;

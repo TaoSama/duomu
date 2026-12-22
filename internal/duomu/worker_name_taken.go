@@ -370,6 +370,6 @@ func (sp *Super) reconcileNameTakenLaunch(ctx context.Context, machine, kind, na
 		_ = sp.closeWorkspace(closeCtx, failedWS)
 		cancel()
 	}
-	newPane, newWS, retryErr := sp.s.startAgentAs(ctx, machine, kinds[kind], name, cwd, name, alias, args)
+	newPane, newWS, retryErr := sp.s.startPreparedAgent(ctx, machine, kinds[kind], name, cwd, name, alias, args, nil)
 	return newPane, newWS, true, retryErr
 }
