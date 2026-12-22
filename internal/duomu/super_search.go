@@ -287,7 +287,14 @@ type searchQueryPlan struct {
 	loose     bool
 }
 
-const browseEntriesThreadSQL = `SELECT data, n FROM entries WHERE thread = ? AND n < ? ORDER BY n DESC LIMIT ?`
+const browseEntriesThreadSQL = `SELECT data, n FROM entries
+	WHERE thread = ?
+	  AND n < ?
+	  AND json_valid(data)
+	  AND data->>'role' IN ('user', 'collie')
+	  AND COALESCE(json_extract(data, '$.removed'), 0) = 0
+	ORDER BY n DESC
+	LIMIT ?`
 
 func encodeBrowseCursor(beforeN int64) string {
 	if beforeN <= 0 {
@@ -327,8 +334,9 @@ func browseThreadMatch(entryThread, wantThread string) bool {
 }
 
 // BrowseChat returns recent indexable messages in one conversation thread,
-// newest first, via reverse index seeks on entries_thread(thread, n) merged
-// with in-memory entries (no full-table scan, temp B-tree, or COUNT(*)).
+// newest first, via reverse index seeks on partial index
+// entries_search_thread_n(thread, n) merged with in-memory entries (skipping
+// timeline events and removed rows without full-table scan, temp B-tree, or COUNT(*)).
 func (sp *Super) BrowseChat(thread string, limit int, cursor string) (SearchResult, error) {
 	rawThread := strings.TrimSpace(thread)
 	if rawThread == "" {

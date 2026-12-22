@@ -129,10 +129,31 @@ test("empty search across all scopes shows recent content or tailored empty stat
   const statusParams = await page.evaluate(() => window.__duomuStatusFilterURLs.at(-1));
   assert.ok(statusParams?.includes("q=&") && statusParams?.includes("task_q="), `expected empty q with task_q: ${statusParams}`);
 
-  // Typing a real query restores match count, preview step denominator, and "命中原文" badge, and removes browse group headers.
+  // Mixed status + keyword query ("进行中 分页"): keeps full q for chat/bookmarks and sends task_q=分页 for tasks,
+  // matching only the active task (1 hit) without widening chat hits to e109/e107/e101.
+  await input(page).fill("进行中 分页");
+  await page.waitForFunction(() => (document.querySelector("#super-search-meta")?.textContent || "").includes("1 条"));
+  assert.equal(await hits(page).count(), 1);
+  assert.match(await hits(page).first().innerText(), /修复订单分页/);
+  assert.equal(await page.locator("#super-search-list .ss-item.is-chat").count(), 0);
+  const mixedParams = new URLSearchParams(await page.evaluate(() => window.__duomuStatusFilterURLs.at(-1)));
+  assert.equal(mixedParams.get("q"), "进行中 分页");
+  assert.equal(mixedParams.get("task_q"), "分页");
+  await preview(page).locator(".tr-turn-hit-pill").waitFor();
+  assert.equal(await page.locator("#tr-step-pos").isVisible(), true);
+  assert.equal(await page.locator("#tr-step-pos").textContent(), "1 / 1");
+
+  // Plain keyword query ("分页") restores full 6 hits (3 tasks + e109, e107, e101 in exact order),
+  // match count, preview step denominator, and "命中原文" badge, and removes browse group headers.
   await input(page).fill("分页");
-  await page.waitForFunction(() => (document.querySelector("#super-search-meta")?.textContent || "").includes("条"));
+  await page.waitForFunction(() => (document.querySelector("#super-search-meta")?.textContent || "").includes("6 条"));
   assert.equal(await groups.count(), 0);
+  assert.equal(await hits(page).count(), 6);
+  const plainChatIds = await page.locator("#super-search-list .ss-item.is-chat").evaluateAll((els) => els.map((el) => el.dataset.hitId));
+  assert.deepEqual(plainChatIds, ["e109", "e107", "e101"]);
+  const plainParams = new URLSearchParams(await page.evaluate(() => window.__duomuStatusFilterURLs.at(-1)));
+  assert.equal(plainParams.get("q"), "分页");
+  assert.equal(plainParams.has("task_q"), false);
   await preview(page).locator(".tr-turn-hit-pill").waitFor();
   assert.equal(await page.locator("#tr-step-pos").isVisible(), true);
   assert.match(await page.locator("#tr-step-pos").textContent(), /^\d+ \/ \d+$/);
@@ -164,11 +185,12 @@ test("empty search across all scopes shows recent content or tailored empty stat
   assert.equal(await page.locator("#super-search-meta").textContent(), "");
   assert.equal(await page.locator(".search-empty").getByText("没有匹配结果").count(), 0);
 
-  // Close, save a bookmark from main chat, reopen Bookmarks tab: shows "全部书签" group without counts or hit badge.
+  // Close, save a bookmark on e109 (contains both "在跑" and "分页"), reopen Bookmarks tab:
+  // shows "全部书签" group without counts or hit badge.
   await page.keyboard.press("Escape");
-  const lastMsg = page.locator("#super-thread .msg:has(.msg-acts [data-bm-entry])").last();
-  await lastMsg.hover();
-  await lastMsg.locator(".msg-acts [data-bm-entry]").click();
+  const e109Msg = page.locator('#super-thread .msg:has(.msg-acts [data-bm-entry="e109"])');
+  await e109Msg.hover();
+  await e109Msg.locator('.msg-acts [data-bm-entry="e109"]').click();
   await page.keyboard.press("Control+k");
   await page.locator('[data-search-scope="bookmarks"]').click();
   await hits(page).first().waitFor();
@@ -185,6 +207,18 @@ test("empty search across all scopes shows recent content or tailored empty stat
   assert.equal(await page.locator("#super-search-meta").textContent(), "");
   assert.equal(await page.locator("#tr-step-pos").isVisible(), false);
   assert.equal(await preview(page).locator(".tr-turn-hit-pill").count(), 0);
+
+  // Mixed status + keyword query ("在跑 分页") retains matching bookmarks and AND-matched chat (e109 only),
+  // whereas pure status filter ("在跑") returns only matching tasks (no bookmarks, no chat).
+  await input(page).fill("在跑");
+  await hits(page).first().waitFor();
+  assert.equal(await page.locator("#super-search-list .ss-item.is-bm").count(), 0);
+  assert.equal(await page.locator("#super-search-list .ss-item.is-chat").count(), 0);
+  await input(page).fill("在跑 分页");
+  await page.locator("#super-search-list .ss-item.is-bm").waitFor();
+  assert.equal(await hits(page).filter({ hasText: "修复订单分页" }).count(), 1);
+  const mixedChatIds = await page.locator("#super-search-list .ss-item.is-chat").evaluateAll((els) => els.map((el) => el.dataset.hitId));
+  assert.deepEqual(mixedChatIds, ["e109"]);
 }));
 
 test("live open pane with done status stays out of archived tasks group", () => withSearch({}, async page => {

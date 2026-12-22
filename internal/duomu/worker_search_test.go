@@ -219,8 +219,8 @@ func TestBrowseChatUsesEntriesThreadIndexWithoutTempBTree(t *testing.T) {
 		plans = append(plans, detail)
 	}
 	joined := strings.Join(plans, "\n")
-	if !strings.Contains(joined, "entries_thread") || strings.Contains(joined, "TEMP B-TREE") || strings.Contains(joined, "SCAN ") {
-		t.Fatalf("browse query must use entries_thread index without temp B-tree or scan:\n%s", joined)
+	if !strings.Contains(joined, "entries_search_thread_n") || strings.Contains(joined, "TEMP B-TREE") || strings.Contains(joined, "SCAN ") {
+		t.Fatalf("browse query must use partial index entries_search_thread_n without temp B-tree or scan:\n%s", joined)
 	}
 
 	p1, err := sp.BrowseChat(mainThread, 2, "")
@@ -236,6 +236,63 @@ func TestBrowseChatUsesEntriesThreadIndexWithoutTempBTree(t *testing.T) {
 	}
 	if len(p2.Results) != 1 || p2.Results[0].ID != "e1" || p2.HasMore {
 		t.Fatalf("BrowseChat page2 = %+v, want [e1] with hasMore=false", p2)
+	}
+}
+
+func TestBrowseChatSparseEventHeavyThreadUsesPartialIndex(t *testing.T) {
+	sp, _, _ := newPendingTestEnv(t)
+	now := time.Now().UnixMilli()
+	const eventCount = 100000
+	eventJSON := `{"id":"e0","role":"event","thread":"chat:main","text":"系统事件"}`
+	if _, err := sp.db.Exec(`
+		WITH RECURSIVE cnt(x) AS (
+			SELECT 3
+			UNION ALL
+			SELECT x + 1 FROM cnt WHERE x < ?
+		)
+		INSERT INTO entries(id, n, at, thread, data)
+		SELECT 'e' || x, x, ? + x, ?, ? FROM cnt`,
+		2+eventCount, now, mainThread, eventJSON); err != nil {
+		t.Fatal(err)
+	}
+	var inserted int
+	if err := sp.db.QueryRow(`SELECT COUNT(*) FROM entries WHERE thread = ?`, mainThread).Scan(&inserted); err != nil || inserted != eventCount {
+		t.Fatalf("inserted=%d err=%v, want %d", inserted, err, eventCount)
+	}
+
+	start := time.Now()
+	empty, err := sp.BrowseChat(mainThread, 10, "")
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("BrowseChat on 100k event-only thread failed: %v", err)
+	}
+	if len(empty.Results) != 0 || empty.HasMore {
+		t.Fatalf("BrowseChat on event-only thread = %+v, want empty", empty)
+	}
+	t.Logf("BrowseChat 100k event-only thread: %v", elapsed)
+	if elapsed > 100*time.Millisecond {
+		t.Fatalf("BrowseChat on 100k event-only thread took %v, want < 100ms (partial index should skip event rows)", elapsed)
+	}
+
+	// Add two old chat messages before the 100k events; BrowseChat should still find them in O(log N + K).
+	if _, err := sp.db.Exec(`INSERT INTO entries(id, n, at, thread, data) VALUES
+		('e1', 1, ?, ?, '{"id":"e1","role":"user","thread":"chat:main","text":"最早消息"}'),
+		('e2', 2, ?, ?, '{"id":"e2","role":"collie","thread":"chat:main","text":"第二条消息"}')`,
+		now, mainThread, now+1, mainThread); err != nil {
+		t.Fatal(err)
+	}
+	start = time.Now()
+	found, err := sp.BrowseChat(mainThread, 10, "")
+	elapsed = time.Since(start)
+	if err != nil {
+		t.Fatalf("BrowseChat with buried chat rows failed: %v", err)
+	}
+	if len(found.Results) != 2 || found.Results[0].ID != "e2" || found.Results[1].ID != "e1" || found.HasMore {
+		t.Fatalf("BrowseChat with buried chat rows = %+v, want [e2 e1]", found)
+	}
+	t.Logf("BrowseChat 2 buried chat rows under 100k events: %v", elapsed)
+	if elapsed > 100*time.Millisecond {
+		t.Fatalf("BrowseChat with buried chat rows after 100k events took %v, want < 100ms", elapsed)
 	}
 }
 
