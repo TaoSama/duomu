@@ -148,9 +148,11 @@ func providerMeter(q extproto.UsageQuota, usedMode bool, now time.Time) extproto
 	amount := ""
 	if q.Used != nil {
 		amount = q.Unit + formatUsageAmount(*q.Used) + " / " + q.Unit + formatUsageAmount(*q.Total)
-		used = min(*q.Used, *q.Total) / *q.Total * 100
-	} else {
+	}
+	if q.UsedPercent != nil {
 		used = *q.UsedPercent
+	} else {
+		used = min(*q.Used, *q.Total) / *q.Total * 100
 	}
 	pct := used
 	if !usedMode {
@@ -186,7 +188,11 @@ func providerStatusBadge(raw string) (extproto.HeaderStatusBadge, bool) {
 		return extproto.HeaderStatusBadge{Text: "受限", Tone: "warn"}, true
 	case "exhausted", "depleted", "exceeded", "quota_exceeded", "out_of_quota", "empty", "耗尽", "已耗尽", "用尽", "已用尽":
 		return extproto.HeaderStatusBadge{Text: "耗尽", Tone: "danger"}, true
-	case "expired", "refresh_needed", "stale", "已过期", "过期", "等待刷新":
+	case "stale", "cached", "outdated", "缓存", "数据过期":
+		return extproto.HeaderStatusBadge{Text: "缓存", Tone: "muted"}, true
+	case "partial_stale", "partial_cache", "部分缓存":
+		return extproto.HeaderStatusBadge{Text: "部分缓存", Tone: "muted"}, true
+	case "expired", "refresh_needed", "已过期", "过期", "等待刷新":
 		return extproto.HeaderStatusBadge{Text: "等待刷新", Tone: "danger"}, true
 	case "error", "failed", "读取失败", "异常", "错误":
 		return extproto.HeaderStatusBadge{Text: "读取失败", Tone: "danger"}, true

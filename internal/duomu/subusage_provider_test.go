@@ -99,6 +99,10 @@ func TestUsageProviderStatusPlanUpdatedAtAndIcon(t *testing.T) {
 		{"degraded", "受限", "warn"},
 		{"exhausted", "耗尽", "danger"},
 		{"depleted", "耗尽", "danger"},
+		{"Stale", "缓存", "muted"},
+		{"cached", "缓存", "muted"},
+		{"outdated", "缓存", "muted"},
+		{"partial_stale", "部分缓存", "muted"},
 		{"expired", "等待刷新", "danger"},
 		{"error", "读取失败", "danger"},
 		{"unavailable", "暂不可用", "danger"},
@@ -147,6 +151,18 @@ func TestUsageProviderStatusPlanUpdatedAtAndIcon(t *testing.T) {
 	mFull := providerMeter(extproto.UsageQuota{Label: "Month", Used: subPtrFloat(1200), Total: subPtrFloat(1000), Unit: "$"}, false, now)
 	if mFull.Value != "剩 0% ($1,200 / $1,000)" || mFull.Tone != "danger" {
 		t.Fatalf("unexpected exhausted amount meter: %+v", mFull)
+	}
+	// When both used_percent and used/total are provided, used_percent governs percent and tone
+	// while the parenthesized amount still displays the reported used/total figures.
+	mBoth := providerMeter(extproto.UsageQuota{
+		Label:       "Month",
+		UsedPercent: subPtrFloat(90),
+		Used:        subPtrFloat(25),
+		Total:       subPtrFloat(100),
+		Unit:        "$",
+	}, false, now)
+	if mBoth.Value != "剩 10% ($25 / $100)" || *mBoth.Percent != 10 || mBoth.Tone != "danger" {
+		t.Fatalf("used_percent should take precedence over amount ratio: %+v", mBoth)
 	}
 
 	hs := extproto.HeaderStatus{}

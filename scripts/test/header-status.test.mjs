@@ -366,6 +366,28 @@ test("in-card fold renders inside the provider card without nesting buttons insi
   assert.match(expanded, />收起</);
 });
 
+test("long reset subtext (such as native cache age) gets is-long-sub while short reset stays compact", () => {
+  const html = hs.render([{
+    id: "usage",
+    state: "ok",
+    status: {
+      sections: [{
+        title: "订阅额度",
+        rows: [{
+          label: "Gemini",
+          icon: "agy",
+          meters: [
+            { label: "5H", value: "剩 97%", percent: 97, tone: "ok", sub: "4h43m 后（12-23 00:00）" },
+            { label: "Partner 7D", value: "剩 73%", percent: 73, tone: "ok", sub: "6d19h 后（12-29 15:08） · 缓存 12h 前" },
+          ],
+        }],
+      }],
+    },
+  }], { openId: "usage" });
+  assert.match(html, /class="hs-item hs-ok"[^>]*><span class="hs-lab">5H<\/span>/);
+  assert.match(html, /class="hs-item hs-ok is-long-sub"[^>]*><span class="hs-lab">Partner 7D<\/span>/);
+});
+
 test("row icon_url rejects unsafe URLs and falls back to built-in icon", () => {
   const html = hs.render([{
     id: "usage",

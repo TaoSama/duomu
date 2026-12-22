@@ -98,6 +98,12 @@ for (const width of [1440, 960, 390]) {
         const fold = panel.locator(".hs-row.has-fold .hs-card-fold [data-hs-fold-row]");
         await fold.waitFor();
         assert.equal(await fold.getAttribute("aria-expanded"), "false");
+        const foldBtnBox = await fold.boundingBox();
+        if (mobile) {
+          assert.ok(foldBtnBox.height >= 44, `mobile fold button height ${foldBtnBox.height} < 44`);
+        } else {
+          assert.ok(foldBtnBox.height >= 32 && foldBtnBox.height <= 34, `desktop fold button height ${foldBtnBox.height} not in 32-34`);
+        }
         await panel.locator('.hs-row.has-fold .hs-badge.hs-ok', { hasText: "可用" }).waitFor();
         await panel.getByText("剩 99% ($7.5 / $1,500)", { exact: true }).waitFor();
         await fold.click();
@@ -105,6 +111,30 @@ for (const width of [1440, 960, 390]) {
         for (const tone of ["ok", "warn", "danger", "muted"]) {
           assert.equal(await panel.locator(`.hs-card-fold .hs-fold-children .hs-badge.hs-${tone}`).count(), 1);
         }
+        // Two-column row-major grid on both desktop and mobile, smaller font token than card title,
+        // full name preserved via title attribute on model names.
+        const modelMetrics = await panel.evaluate((el) => {
+          const cardTitleFs = parseFloat(getComputedStyle(el.querySelector(".hs-row.has-fold > .hs-row-main .hs-row-name")).fontSize);
+          const grid = el.querySelector(".hs-card-fold .hs-fold-children");
+          const rows = Array.from(grid.querySelectorAll(":scope > .hs-row"));
+          const rects = rows.map((r) => {
+            const b = r.getBoundingClientRect();
+            const nameEl = r.querySelector(".hs-row-name");
+            return {
+              x: b.x, y: b.y, w: b.width, h: b.height,
+              fs: parseFloat(getComputedStyle(nameEl).fontSize),
+              title: nameEl.getAttribute("title"),
+              text: nameEl.textContent,
+            };
+          });
+          return { cardTitleFs, cols: getComputedStyle(grid).gridTemplateColumns.trim().split(/\s+/).length, rects };
+        });
+        assert.equal(modelMetrics.cols, 2, `expected 2-column model grid at ${width}px, got ${modelMetrics.cols}`);
+        assert.ok(Math.abs(modelMetrics.rects[0].y - modelMetrics.rects[1].y) < 4, `row 0 cols should share row: ${JSON.stringify(modelMetrics.rects)}`);
+        assert.ok(modelMetrics.rects[1].x > modelMetrics.rects[0].x, `row 0 col 2 should be right of col 1`);
+        assert.ok(modelMetrics.rects[2].y > modelMetrics.rects[0].y, `row 1 col 1 should sit below row 0`);
+        assert.ok(modelMetrics.rects[0].fs < modelMetrics.cardTitleFs, `model font ${modelMetrics.rects[0].fs} should be smaller than card title ${modelMetrics.cardTitleFs}`);
+        assert.equal(modelMetrics.rects[1].title, "Example reasoning model");
         assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
         assert.equal(await page.evaluate(() => devicePixelRatio), 2);
         const overflow = await panel.evaluate(el => [el, el.querySelector(".hs-body"), ...el.querySelectorAll(".hs-row, .hs-fold-group, .hs-card-fold")]
@@ -132,6 +162,101 @@ for (const width of [1440, 960, 390]) {
     });
   }
 }
+
+test("usage card handles long plan, pinned header time, extreme amounts, and native cached subtext without clipping", async () => {
+  const edgeSlot = {
+    id: "usage", name: "订阅用量", state: "ok", icon_url: "ext-icons/usage.svg", live_only: true,
+    status: {
+      title: "订阅用量", compact: "Gemini 73%",
+      items: [{ label: "Gemini", value: "73%", percent: 73, tone: "ok", icon: "agy" }],
+      sections: [{
+        title: "订阅额度",
+        rows: [
+          {
+            label: "Gemini", icon: "agy", accent: "gemini",
+            badges: [{ text: "G1 Ultra", tone: "info" }, { text: "可用", tone: "ok" }],
+            meters: [
+              { label: "5H", value: "剩 97%", percent: 97, tone: "ok", sub: "4h43m 后（12-23 00:00）" },
+              { label: "Partner 7D", value: "剩 73%", percent: 73, tone: "ok", sub: "6d19h 后（12-29 15:08） · 缓存 12h 前" },
+            ],
+          },
+          {
+            label: "Team Quota", key: "ext:edge", icon: "provider", current: true, selected: true,
+            value: "19:14", tone: "muted",
+            badges: [
+              { text: "团队专业套餐".repeat(8), tone: "" },
+              { text: "可用", tone: "ok" },
+            ],
+            action: { name: "set_header_focus", args: { focus: "auto" }, label: "取消固定" },
+            meters: [
+              { label: "当期额度", value: "剩 50% ($500,000,000,000,000 / $1,000,000,000,000,000)", percent: 50, tone: "warn", sub: "9d4h 后（01-01 00:00）" },
+              { label: "周额度", value: "剩 74%", percent: 74, tone: "ok", sub: "2d5h 后（12-25 00:00）" },
+            ],
+          },
+        ],
+      }],
+    },
+  };
+  for (const width of [390, 1440]) {
+    const mobile = width === 390;
+    const context = await browser.newContext({
+      viewport: { width, height: mobile ? 844 : 920 },
+      deviceScaleFactor: 2, hasTouch: mobile, isMobile: mobile,
+      colorScheme: "light", reducedMotion: "reduce", locale: "zh-CN", serviceWorkers: "block",
+    });
+    try {
+      await context.addInitScript(() => { localStorage.setItem("duomu.theme", JSON.stringify("light")); });
+      await installDemoRoute(context);
+      await context.route("http://collie-test.local/demo.js", route => route.fulfill({
+        contentType: "application/javascript",
+        body: demo + `
+;(() => {
+  const fetchDemo = window.fetch.bind(window);
+  window.fetch = async (input, init) => {
+    const { pathname } = new URL(input, location.href);
+    if (pathname === "/api/ext/header-status") return Response.json({ slots: [${JSON.stringify(edgeSlot)}] });
+    return fetchDemo(input, init);
+  };
+})();
+`,
+      }));
+      const page = await context.newPage();
+      await page.goto("http://collie-test.local/#/collie", { waitUntil: "domcontentloaded" });
+      await page.locator('[data-hs-toggle="usage"]:visible').click();
+      const panel = page.locator(".hs-panel:visible");
+      await panel.getByText("19:14", { exact: true }).waitFor();
+      const checks = await panel.evaluate((el) => {
+        const overflow = [el, el.querySelector(".hs-body"), ...el.querySelectorAll(".hs-row, .hs-badge, .hs-val, .hs-isub")]
+          .filter((n) => n && n.scrollWidth > n.clientWidth + 1)
+          .map((n) => ({ cls: n.className, sw: n.scrollWidth, cw: n.clientWidth, text: n.textContent }));
+        const extRow = el.querySelector('.hs-row[data-hs-key$=":ext:edge"]');
+        const nameBox = extRow.querySelector(".hs-row-name").getBoundingClientRect();
+        const timeBox = extRow.querySelector(".hs-row-v").getBoundingClientRect();
+        const extSubs = Array.from(extRow.querySelectorAll(".hs-isub")).map((n) => {
+          const b = n.getBoundingClientRect();
+          return { text: n.textContent, w: b.width, sw: n.scrollWidth, cw: n.clientWidth };
+        });
+        const cacheSub = Array.from(el.querySelectorAll(".hs-isub")).find((n) => n.textContent.includes("缓存 12h 前"));
+        const cacheBox = cacheSub.getBoundingClientRect();
+        return {
+          overflow,
+          timeRightOfName: timeBox.x > nameBox.x && Math.abs(timeBox.y - nameBox.y) < 12,
+          nameBox, timeBox, extSubs,
+          cacheVisible: cacheBox.width >= 150 && cacheSub.scrollWidth <= cacheSub.clientWidth + 1,
+          cacheRect: { w: cacheBox.width, h: cacheBox.height, sw: cacheSub.scrollWidth, cw: cacheSub.clientWidth },
+        };
+      });
+      assert.deepEqual(checks.overflow, [], `overflow at ${width}px: ${JSON.stringify(checks.overflow)}`);
+      assert.ok(checks.timeRightOfName, `updated_at dropped below title at ${width}px: name=${JSON.stringify(checks.nameBox)} time=${JSON.stringify(checks.timeBox)}`);
+      for (const s of checks.extSubs) {
+        assert.ok(s.w >= 90 && s.sw <= s.cw + 1, `reset sub squeezed at ${width}px: ${JSON.stringify(s)}`);
+      }
+      assert.ok(checks.cacheVisible, `native cache age clipped at ${width}px: ${JSON.stringify(checks.cacheRect)}`);
+    } finally {
+      await context.close();
+    }
+  }
+});
 
 test("Git market form selects an online fetch node and submits it independently", async () => {
   const context = await browser.newContext({ viewport: { width: 960, height: 900 }, deviceScaleFactor: 2, locale: "zh-CN" });

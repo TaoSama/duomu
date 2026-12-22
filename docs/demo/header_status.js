@@ -30,8 +30,14 @@
   }
 
   function isDesktopWideMeter(it) {
+    const vLen = visualLen(lq(it.value || ""));
+    if (vLen > 24) return true;
     if (!it.sub) return false;
-    return visualLen(lq(it.label || "")) + visualLen(lq(it.value || "")) > 28;
+    return visualLen(lq(it.label || "")) + vLen > 28;
+  }
+
+  function isLongSub(it) {
+    return visualLen(lq(it.sub || "")) > 24;
   }
 
   function renderMeterValue(raw, showSub) {
@@ -66,11 +72,12 @@
     const wide = showSub
       ? (isDesktopWideMeter(it) ? " is-wide is-wide-desktop" : isWideMeter(it) ? " is-wide" : "")
       : "";
+    const longSub = showSub && isLongSub(it) ? " is-long-sub" : "";
     const labText = it.label ? lq(it.label) : "";
     const subText = showSub && it.sub ? lq(it.sub) : "";
     const labTip = showSub && !tip && visualLen(labText) > 12 ? ` title="${esc(labText)}"` : "";
     const subTip = showSub && !tip && visualLen(subText) > 22 ? ` title="${esc(subText)}"` : "";
-    return `<span class="hs-item${toneCls(it.tone)}${accentCls(it.accent)}${wide}"${tip}>`
+    return `<span class="hs-item${toneCls(it.tone)}${accentCls(it.accent)}${wide}${longSub}"${tip}>`
       + ico
       + (labText ? `<span class="hs-lab"${labTip}>${esc(labText)}</span>` : "")
       + bar
@@ -103,35 +110,26 @@
     }).join("");
   }
 
-  function renderCardFold(fold, slotId, secKey, parentKey, opts) {
+  function renderFoldBlock(fold, slotId, foldKey, opts, secKey, isCard) {
     const folded = Array.isArray(fold?.folded_rows) && fold.folded_rows.length ? fold.folded_rows : null;
     if (!folded) return "";
-    const fKey = fold.key ? `${secKey}:${fold.key}` : `${parentKey}:fold`;
-    const expanded = Object.prototype.hasOwnProperty.call(opts.expandedFolds || {}, fKey)
-      ? !!opts.expandedFolds[fKey] : !!fold.expanded;
-    const head = `<button type="button" class="hs-fold-row hs-card-fold-btn${expanded ? " is-expanded" : ""}" data-hs-fold-row="${esc(fKey)}" aria-expanded="${expanded}">`
-      + `<span class="hs-fold-row-l">${CHEV_SVG}<span class="hs-fold-row-t">${esc(lq(fold.label))}</span>${fold.detail ? `<span class="hs-fold-row-d">${esc(lq(fold.detail))}</span>` : ""}</span>`
+    const expanded = Object.prototype.hasOwnProperty.call(opts.expandedFolds || {}, foldKey)
+      ? !!opts.expandedFolds[foldKey] : !!fold.expanded;
+    const btnCls = `hs-fold-row${isCard ? " hs-card-fold-btn" : ""}${expanded ? " is-expanded" : ""}`;
+    const dot = isCard ? "" : `<span class="hs-healthy-dot" aria-hidden="true"></span>`;
+    const head = `<button type="button" class="${btnCls}" data-hs-fold-row="${esc(foldKey)}" aria-expanded="${expanded}">`
+      + `<span class="hs-fold-row-l">${CHEV_SVG}${dot}<span class="hs-fold-row-t">${esc(lq(fold.label))}</span>${fold.detail ? `<span class="hs-fold-row-d">${esc(lq(fold.detail))}</span>` : ""}</span>`
       + `<span class="hs-fold-row-a">${expanded ? tx("common.collapse", "收起") : tx("common.expand", "展开")}</span>`
       + `</button>`;
     const children = expanded
-      ? `<div class="hs-fold-children">${folded.map((c, idx) => renderRow(c, slotId, `${fKey}.${idx}`, opts, secKey)).join("")}</div>`
+      ? `<div class="hs-fold-children">${folded.map((c, idx) => renderRow(c, slotId, `${foldKey}.${idx}`, opts, secKey)).join("")}</div>`
       : "";
-    return `<div class="hs-card-fold" data-hs-key="${esc(fKey)}">${head}${children}</div>`;
+    return `<div class="${isCard ? "hs-card-fold" : "hs-fold-group"}" data-hs-key="${esc(foldKey)}">${head}${children}</div>`;
   }
 
   function renderRow(r, slotId, foldKey, opts, secKey = "") {
-    const folded = Array.isArray(r.folded_rows) && r.folded_rows.length ? r.folded_rows : null;
-    if (folded) {
-      const expanded = Object.prototype.hasOwnProperty.call(opts.expandedFolds || {}, foldKey)
-        ? !!opts.expandedFolds[foldKey] : !!r.expanded;
-      const head = `<button type="button" class="hs-fold-row${expanded ? " is-expanded" : ""}" data-hs-fold-row="${esc(foldKey)}" aria-expanded="${expanded}">`
-        + `<span class="hs-fold-row-l">${CHEV_SVG}<span class="hs-healthy-dot" aria-hidden="true"></span><span class="hs-fold-row-t">${esc(lq(r.label))}</span>${r.detail ? `<span class="hs-fold-row-d">${esc(lq(r.detail))}</span>` : ""}</span>`
-        + `<span class="hs-fold-row-a">${expanded ? tx("common.collapse", "收起") : tx("common.expand", "展开")}</span>`
-        + `</button>`;
-      const children = expanded
-        ? `<div class="hs-fold-children">${folded.map((c, idx) => renderRow(c, slotId, `${foldKey}.${idx}`, opts, secKey)).join("")}</div>`
-        : "";
-      return `<div class="hs-fold-group" data-hs-key="${esc(foldKey)}">${head}${children}</div>`;
+    if (Array.isArray(r.folded_rows) && r.folded_rows.length) {
+      return renderFoldBlock(r, slotId, foldKey, opts, secKey, false);
     }
     const right = r.metric
       ? `<span class="hs-row-metric">${renderItem(r.metric, false, opts)}</span>`
@@ -153,7 +151,8 @@
       ? `<div class="hs-meters">${r.meters.map((m) => renderItem(m, true, opts)).join("")}</div>`
       : "";
     const det = r.detail ? `<div class="hs-row-d${toneCls(r.tone)}">${esc(lq(r.detail))}</div>` : "";
-    const cardFold = renderCardFold(r.fold, slotId, secKey, foldKey, opts);
+    const cardFoldKey = r.fold ? (r.fold.key ? `${secKey}:${r.fold.key}` : `${foldKey}:fold`) : "";
+    const cardFold = r.fold ? renderFoldBlock(r.fold, slotId, cardFoldKey, opts, secKey, true) : "";
     const cls = `hs-row${r.current ? " is-cur" : ""}${r.selected ? " is-selected" : ""}${clickable ? " is-action" : ""}${cardFold ? " has-fold" : ""}${accentCls(r.accent)}`;
     if (cardFold) {
       const mainAttrs = clickable
