@@ -385,7 +385,7 @@ duomuApp.register(function* (shared) {
       const interactingCard = !!(active?.closest?.(".im-card") || shared.pickOpen?.closest?.(".im-card"));
       const attachInInbox = !!(shared.attachOpen && (0, shared.$)("#inbox-detail")?.contains(shared.attachOpen.btn));
       const uploadingInbox = !!(shared.inboxCur && (0, shared.selectInboxFiles)().files.some((f) => !f.path && !f.err));
-      const lockDock = typingDock || interactingCard || attachInInbox || uploadingInbox || shared.inboxLark.interacting();
+      const lockDock = typingDock || interactingCard || attachInInbox || uploadingInbox || shared.inboxLark.interacting() || !!shared.mobileSendTapActive?.();
       const dOpts = (0, shared.inboxDetailOpts)();
       if (lockDock && keepInboxAnchor && body._conv === shared.inboxCur && !dOpts.older?.loading) {
         // Finish the loading indicator while leaving the focused card or composer mounted.
