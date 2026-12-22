@@ -232,16 +232,24 @@ func (sp *Super) persistRouterQuotaProgressLocked(next routerFallbackRuntime, re
 }
 
 func (sp *Super) handleRouterQuotaLocked(pane, session, raw string, rejected []*Trigger) bool {
+	recognized, _ := sp.handleRouterQuotaOutcomeLocked(pane, session, raw, rejected)
+	return recognized
+}
+
+// handleRouterQuotaOutcomeLocked separates quota recognition from durable
+// failover state persistence so callers with terminal side effects (such as
+// dismissing an interactive dialog) only act after the transition commits.
+func (sp *Super) handleRouterQuotaOutcomeLocked(pane, session, raw string, rejected []*Trigger) (recognized, committed bool) {
 	if !sp.st.Settings.RouterFailover.Enabled {
-		return false
+		return false, false
 	}
 	verdict := classifyRouterQuotaError(raw)
 	if verdict == quotaNone {
-		return false
+		return false, false
 	}
 	old := sp.routerFallback
 	if sp.routerFallbackBlocksLaunchLocked() || old.CascadeProbe {
-		return true
+		return true, false
 	}
 	now := sp.now()
 	next := old.clone()
@@ -254,15 +262,17 @@ func (sp *Super) handleRouterQuotaLocked(pane, session, raw string, rejected []*
 	if wait > 0 {
 		if err := sp.commitRouterColdSwitchLocked(next, target, true, now.Add(wait), pane, session, rejected, nil); err != nil {
 			log.Printf("persist Router account rotation: %v", err)
+			return true, false
 		}
-		return true
+		return true, true
 	}
 	sp.setRouterCooldownLocked(&next, target, now, reason, raw, ev)
 	next.clearSameAlias()
 	if err := sp.routeAfterQuotaLocked(next, target, now, pane, session, rejected); err != nil {
 		log.Printf("persist Router quota fallback: %v", err)
+		return true, false
 	}
-	return true
+	return true, true
 }
 
 func (sp *Super) routeAfterQuotaLocked(next routerFallbackRuntime, current routerTargetRef, now time.Time, pane, session string, rejected []*Trigger) error {

@@ -451,7 +451,10 @@ func (sp *Super) dialogNotes(ctx context.Context, panes []string) []pushNote {
 	skip := map[string]bool{}
 	sp.mu.Lock()
 	failoverEnabled := sp.st.Settings.RouterFailover.Enabled
-	failoverBlocking := sp.routerFallbackBlocksLaunchLocked() || sp.routerFallback.CascadeProbe
+	switchingOldPane := ""
+	if failoverEnabled && sp.routerFallback.Intent != nil && sp.routerFallback.Intent.State != coldSwitchAwaitingReceipt {
+		switchingOldPane = sp.routerFallback.Intent.OldPane
+	}
 	for _, pane := range panes {
 		skip[pane] = pane == sp.privateAskPane || sp.workerByPaneLocked(pane) != ""
 	}
@@ -459,7 +462,7 @@ func (sp *Super) dialogNotes(ctx context.Context, panes []string) []pushNote {
 	var out []pushNote
 	for _, pane := range panes {
 		v, ok := views[pane]
-		if !ok || v.Status != "blocked" || skip[pane] || (v.IsRouter && failoverBlocking) {
+		if !ok || v.Status != "blocked" || skip[pane] || (v.IsRouter && switchingOldPane != "" && pane == switchingOldPane) {
 			continue
 		}
 		var choices []string
