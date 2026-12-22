@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -170,5 +171,55 @@ func TestKBRemoteWorkbenchRetriesWithoutReplayingPages(t *testing.T) {
 	}
 	if err := sources.workbenchDocs(t.Context(), consume); err != nil || attempts.Load() != 5 {
 		t.Fatalf("scan during backoff = %v, attempts = %d", err, attempts.Load())
+	}
+}
+
+func TestKBRemoteWorkbenchBacksOffNonCanceledFailures(t *testing.T) {
+	var attempts atomic.Int32
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if attempts.Add(1) == 1 {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		writeJSON(w, http.StatusOK, kbWorkbenchPage{})
+	}))
+	defer hub.Close()
+	grant := "fixture"
+	for _, tc := range []struct {
+		name string
+		ctx  func(context.Context) (context.Context, context.CancelFunc)
+		want error
+	}{
+		{"bad gateway", context.WithCancel, errKBSourceReply},
+		{"deadline", func(ctx context.Context) (context.Context, context.CancelFunc) {
+			return context.WithDeadline(ctx, time.Now().Add(-time.Second))
+		}, context.DeadlineExceeded},
+		{"canceled", func(ctx context.Context) (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(ctx)
+			cancel()
+			return ctx, cancel
+		}, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			attempts.Store(0)
+			sources := &kbRemoteSources{node: nodeConfig{Hub: hub.URL}}
+			sources.grant.Store(&grant)
+			consume := func(kbEvent) error { return nil }
+			ctx, cancel := tc.ctx(t.Context())
+			defer cancel()
+			if err := sources.workbenchDocs(ctx, consume); !errors.Is(err, tc.want) {
+				t.Fatalf("scan error = %v, want %v", err, tc.want)
+			}
+			if tc.want == context.Canceled {
+				if sources.workbenchNext.Load() != 0 {
+					t.Fatal("canceled scan entered backoff")
+				}
+				return
+			}
+			before := attempts.Load()
+			if err := sources.workbenchDocs(t.Context(), consume); err != nil || attempts.Load() != before {
+				t.Fatalf("scan during backoff = %v, requests = %d, want %d", err, attempts.Load(), before)
+			}
+		})
 	}
 }

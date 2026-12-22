@@ -47,11 +47,12 @@ func (sp *Super) convLastReplyDetails(ctx context.Context, w *Worker, trigger st
 }
 
 type workerReplyDetails struct {
-	text           string
-	hasTranscript  bool
-	noReply        bool
-	readErr        string
-	postReportWork bool
+	text             string
+	terminalFallback bool
+	hasTranscript    bool
+	noReply          bool
+	readErr          string
+	postReportWork   bool
 }
 
 func (sp *Super) lastAssistantForSettlement(ctx context.Context, w *Worker, reportAt time.Time) workerReplyDetails {
@@ -122,7 +123,10 @@ func (sp *Super) lastReplyDetails(ctx context.Context, w *Worker, most int, scre
 				}
 				if validReply && out.Text != "" {
 					if trigger == "" {
-						return workerReplyDetails{text: cut(out.Text)}
+						return workerReplyDetails{
+							text:             cut(out.Text),
+							terminalFallback: getDualHeader(resp.Header, nodeTerminalFallbackHeader) == "1",
+						}
 					}
 					if out.Trigger == nil {
 						if isDocWorker(w) {
@@ -177,7 +181,7 @@ func (sp *Super) lastReplyDetails(ctx context.Context, w *Worker, most int, scre
 			return workerReplyDetails{}
 		}
 		if res, err := sp.s.herdr.Read(ctx, w.PaneID, "detection", "text", 0); err == nil {
-			return workerReplyDetails{text: tailLines(res.Text, 14)}
+			return workerReplyDetails{text: tailLines(res.Text, 14), terminalFallback: true}
 		}
 	}
 	if !screen {

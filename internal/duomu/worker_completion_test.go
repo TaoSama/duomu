@@ -4,10 +4,62 @@ import (
 	"bytes"
 	"context"
 	"net"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestWorkerCompletionFailsTimerOnFirstTurnModelError(t *testing.T) {
+	const diagnostic = `{"error":{"message":"unsupported option","type":"invalid_request_error"}}`
+	for _, mode := range []string{"local fallback", "remote fallback", "remote transcript"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFakeHerdr(t)
+			pane := f.add("w1", "one", "job", "codex", t.TempDir())
+			f.panes[pane].screen = "■ " + diagnostic + "\n›"
+			f.panes[pane].detection = f.panes[pane].screen
+			sp := newRouterTestSuper(t, f)
+			if mode != "local fallback" {
+				hub, machine := remoteNode(t, f, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					if mode == "remote fallback" {
+						setDualHeader(w.Header(), nodeTerminalFallbackHeader, "1")
+					}
+					writeJSON(w, http.StatusOK, map[string]string{"text": diagnostic})
+				}), true)
+				sp.s.herdr = hub
+				pane = join(pane, machine.ID)
+			}
+			now := sp.now()
+			w := &Worker{Name: "job", Kind: "codex", Thread: mainThread, PaneID: pane, Status: "done", CreatedAt: now}
+			timer := &Timer{ID: "m1", Spec: "every 1h", Thread: mainThread, Target: w.Name, Text: "check", Enabled: true, NextRun: now}
+			sp.mu.Lock()
+			sp.st.Workers[w.Name] = w
+			sp.st.Threads[mainThread] = &Thread{ID: mainThread}
+			sp.st.Timers = []*Timer{timer}
+			sp.fireTimerLocked(timer, now)
+			sp.st.Triggers[0].Status, sp.st.Triggers[0].Targets = "delivered", nil
+			sp.mu.Unlock()
+
+			sp.workerSettled(t.Context(), w, false)
+
+			history, err := sp.listTimerHistory(t.Context(), timer.ID, "", now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(history.Runs) != 1 {
+				t.Fatalf("timer run count = %d, want 1", len(history.Runs))
+			}
+			run := history.Runs[0]
+			if mode == "remote transcript" {
+				if w.RuntimeError || run.Status != timerRunStatusOK {
+					t.Fatalf("transcript quotation changed settlement: runtime error=%v, run=%+v", w.RuntimeError, run)
+				}
+			} else if !w.RuntimeError || run.Status != timerRunStatusFailed || run.ErrorLine != diagnostic {
+				t.Fatalf("terminal failure not settled: runtime error=%v, run=%+v", w.RuntimeError, run)
+			}
+		})
+	}
+}
 
 func TestWorkerCompletionReadsWithoutSuperLock(t *testing.T) {
 	for _, tc := range []struct {

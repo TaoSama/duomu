@@ -299,7 +299,11 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 	sp.mu.Unlock()
 	reply := sp.lastAssistantForSettlement(ctx, &snapshot, snapshot.ReportAt)
 	summary := reply.text
-	stop, errorScreen, screenReadable := sp.workerAgentErrorAndScreen(ctx, &snapshot, summary)
+	assistantText := summary
+	if reply.terminalFallback {
+		assistantText = ""
+	}
+	stop, errorScreen, screenReadable := sp.workerAgentErrorAndScreen(ctx, &snapshot, assistantText)
 	if !screenReadable {
 		// The terminal cannot be read right now. Settling anyway would publish
 		// a normal "finished a turn" even when the last screen holds a provider

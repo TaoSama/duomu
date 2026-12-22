@@ -228,6 +228,24 @@ func TestWorkerScreenStopToRecoveryDecisions(t *testing.T) {
 	})
 }
 
+func TestWorkerDetectsWrappedJSONError(t *testing.T) {
+	const first = `{"error":{"message":"unsupported`
+	const second = `_option","type":"invalid_request_error"}}`
+	for _, marker := range []string{"■", "∷", "⚠"} {
+		screen := marker + " " + first + "\n  " + second + "\n›"
+		if got := agentStopLine(screen, ""); got != first+second || classifyStop(got) != stopHandOff {
+			t.Errorf("wrapped %s diagnostic = %q, want permanent error %q", marker, got, first+second)
+		}
+		if got := agentStopLine("• Ran command\n  "+screen, ""); got != "" {
+			t.Errorf("indented tool output produced diagnostic %q", got)
+		}
+	}
+	const generic = `{"error":{"message":"provider failed"}}`
+	if got := agentStopLine("■ {\"error\":\n  {\"message\":\"provider failed\"}}\n›", ""); got != generic || classifyStop(got) != stopBlip {
+		t.Errorf("generic provider diagnostic = %q, want transient error %q", got, generic)
+	}
+}
+
 func TestWorkerAgentErrorReadsUnwrappedLong429(t *testing.T) {
 	const prefix = "∷ API Error: Request rejected (429) · "
 	const suffix = "可于 11:02 UTC (in 3h15m)"

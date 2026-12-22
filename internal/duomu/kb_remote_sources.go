@@ -101,10 +101,15 @@ type kbWorkbenchPage struct {
 	Next   string    `json:"next,omitempty"`
 }
 
-func (s *kbRemoteSources) workbenchDocs(ctx context.Context, consume func(kbEvent) error) error {
+func (s *kbRemoteSources) workbenchDocs(ctx context.Context, consume func(kbEvent) error) (scanErr error) {
 	if time.Now().Before(time.Unix(0, s.workbenchNext.Load())) {
 		return nil
 	}
+	defer func() {
+		if scanErr != nil && !errors.Is(scanErr, context.Canceled) {
+			s.workbenchNext.Store(time.Now().Add(kbRemoteWorkbenchBackoff).UnixNano())
+		}
+	}()
 	retried := false
 	for after := ""; ; {
 		var page kbWorkbenchPage
@@ -123,9 +128,6 @@ func (s *kbRemoteSources) workbenchDocs(ctx context.Context, consume func(kbEven
 			err = s.post(ctx, "workbench", input, &page)
 		}
 		if err != nil {
-			if errors.Is(err, errKBSourceNotFound) {
-				s.workbenchNext.Store(time.Now().Add(kbRemoteWorkbenchBackoff).UnixNano())
-			}
 			return err
 		}
 		for _, event := range page.Events {

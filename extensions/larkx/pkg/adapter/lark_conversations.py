@@ -3,6 +3,7 @@ import base64
 import logging
 import threading
 import time
+from http import HTTPStatus
 
 import actions
 import forward_view
@@ -27,6 +28,7 @@ CHAT_STATE_TTL = 120  # seconds: refresh mute/fold/chat-mode state faster than d
 AT_CHATS_TTL = 10.0  # seconds: share account-level unread @ snapshot across batches in one read sync
 READ_BATCH = 100
 CHATTER_BATCH = 50
+CHAT_PROFILE_COOLDOWN = 45  # seconds after the gateway rate-limits a profile batch
 AT_ALL = "all"  # the user id of an @所有人
 # A picture by its key on Feishu's CDN, 180 px: groups give only a key (and a plain-http origin).
 FEISHU_PICTURE = "https://s1-imfile.feishucdn.com/static-resource/v1/%s~?image_size=180x180&cut_type=&quality=&format=image&sticker_format=.webp"
@@ -361,12 +363,12 @@ class FeishuConversations:
         self.cache_chat_profiles(chat, (u for u in uids if names.peek("pic:" + u) is None))
         return {u: names.peek("pic:" + u) or "" for u in uids}
 
-    def cache_chat_profiles(self, chat, uids):
+    def cache_chat_profiles(self, chat, uids, *, required=False):
         with self._mu:
             names, client = self.names, self.client
         if client is None:
             return
-        for batch, people in self.chat_profile_batches(client, chat, uids):
+        for batch, people in self.chat_profile_batches(client, chat, uids, required=required):
             for uid in batch:
                 person = people.get(uid)
                 if not person:
@@ -381,10 +383,12 @@ class FeishuConversations:
                 if name and not names.peek("user:" + uid):
                     names.put("user:" + uid, name)
 
-    @staticmethod
-    def chat_profile_batches(client, chat, uids):
+    def chat_profile_batches(self, client, chat, uids, *, required=False):
         want = sorted({uid for uid in uids if lark_inbox.raw_id(uid)}, key=int)
         for i in range(0, len(want), CHATTER_BATCH):
+            with self._mu:
+                if not required and time.monotonic() < self._chat_profiles_retry_at:
+                    return
             batch = want[i:i + CHATTER_BATCH]
             try:
                 result = client.api("chats.PullChatChattersByIDsRequest",
@@ -393,6 +397,11 @@ class FeishuConversations:
                     raise ValueError("gateway status %s" % result["status"])
             except Exception as e:
                 log.warning("chat profiles in %s: %s", chat, e)
+                if getattr(getattr(e, "response", None), "status_code", None) == HTTPStatus.TOO_MANY_REQUESTS:
+                    with self._mu:
+                        if self.client is client:
+                            self._chat_profiles_retry_at = time.monotonic() + CHAT_PROFILE_COOLDOWN
+                    return
                 continue
             yield batch, {str(uid): person for uid, person in (result.get("chatters") or {}).items()}
 

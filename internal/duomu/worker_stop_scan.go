@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
 	"time"
@@ -67,6 +68,13 @@ func agentStopLine(screen, summary string) string {
 			if inTool || !isClaudeIndentedStop(raw, line) {
 				inTool, sawToolBody = true, true
 				continue
+			}
+		}
+		if topLevel {
+			if joined, consumed := joinWorkerJSONStop(line, lines[i+1:]); consumed > 0 {
+				raw, line = joined, joined
+				i += consumed
+				nonEmpty += consumed
 			}
 		}
 		if !isWorkerStopLine(raw, line) {
@@ -159,7 +167,31 @@ func normalizeStopProse(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-const explicitStopMarkerCutset = "■∷⚠⎿✗✘"
+const (
+	explicitStopMarkerCutset = "■∷⚠⎿✗✘"
+	jsonStopPrefix           = `{"error":`
+)
+
+// Reassemble a soft-wrapped CLI error envelope before looking for its error type.
+func joinWorkerJSONStop(line string, rest []string) (string, int) {
+	const markers = "■∷⚠"
+	head := strings.TrimLeft(line, markers)
+	body := strings.TrimSpace(head)
+	if head == line || !strings.HasPrefix(body, jsonStopPrefix) || json.Valid([]byte(body)) {
+		return line, 0
+	}
+	for i, next := range rest {
+		part := strings.TrimSpace(next)
+		if part == "" || hasExplicitStopMarker(part) || isAssistantOutputLine(part) || isPromptLine(part) {
+			break
+		}
+		body += part
+		if strings.HasSuffix(part, "}") && json.Valid([]byte(body)) {
+			return line[:len(line)-len(head)] + " " + body, i + 1
+		}
+	}
+	return line, 0
+}
 
 func hasExplicitStopMarker(line string) bool {
 	for _, marker := range explicitStopMarkerCutset {
@@ -343,7 +375,10 @@ func isWorkerStopLine(raw, line string) bool {
 		if strings.HasPrefix(line, p) {
 			body := strings.TrimSpace(strings.TrimLeft(line, "■∷⚠ "))
 			_, hasHTTP := extractExplicitHTTPStatus(body)
-			return hasHTTP || isRegionRestrictedError(body) || routerPermanentErrRe.MatchString(body)
+			value, envelope := strings.CutPrefix(body, jsonStopPrefix)
+			jsonError := envelope && strings.HasPrefix(strings.TrimSpace(value), "{") && json.Valid([]byte(body))
+			return hasHTTP || jsonError ||
+				isRegionRestrictedError(body) || routerPermanentErrRe.MatchString(body)
 		}
 	}
 	return false

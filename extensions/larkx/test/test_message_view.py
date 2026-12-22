@@ -8,6 +8,7 @@ from test_adapter import E, U, lark, protobuf_to_dict, richtext
 import inbox_example
 import message_view
 from peer import Error
+from requests import HTTPError, Response
 
 
 class MessageViewTest(unittest.TestCase):
@@ -616,6 +617,36 @@ class MessageViewTest(unittest.TestCase):
         f.history.recent("123")
         self.assertEqual(f.client.calls[-1][1]["chatterIds"], [5], "only the known result is kept an hour")
         self.assertEqual(f.user_pictures("321", {"5"}), {"5": "https://cdn.example/5"})
+
+    def test_chat_profile_rate_limit_stops_batch_and_cools_down(self):
+        response = Response()
+        response.status_code = 429
+        avatar = "https://cdn.example/5"
+        client = SimpleNamespace(api=Mock(side_effect=[
+            {"chatters": {5: {"avatar": {"thumbnail": {"urls": [avatar]}}}}},
+            HTTPError("Too Many Requests", response=response),
+            {"chatters": {101: {"type": 1}}},
+            {"chatters": {102: {"avatar": {"thumbnail": {"urls": [avatar]}}}}},
+        ]))
+        f = lark.Feishu(U, "feishu", lambda _: None)
+        f.client = client
+        ids = [str(uid) for uid in range(1, 103)]
+        with patch("lark_conversations.time.monotonic", return_value=100) as clock:
+            with self.assertLogs("larkx", level="WARNING"):
+                pictures = f.user_pictures("321", ids)
+            self.assertEqual(client.api.call_count, 2)
+            self.assertEqual(pictures["5"], avatar)
+            self.assertEqual(pictures["102"], "")
+
+            clock.return_value = 144
+            self.assertEqual(f.user_pictures("321", ["5", "102"]), {"5": avatar, "102": ""})
+            self.assertEqual(client.api.call_count, 2)
+            f.cache_chat_profiles("321", ["101"], required=True)
+            self.assertEqual(f.names.peek("sender_type:101"), 1)
+
+            clock.return_value = 145
+            self.assertEqual(f.user_pictures("321", ["102"]), {"102": avatar})
+            self.assertEqual(client.api.call_count, 4)
 
     def test_inline_emojis_and_stickers(self):
         """Inline emojis resolve to CDN URLs and Chinese labels; stickers become media image nodes."""

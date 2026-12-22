@@ -226,6 +226,7 @@ class Feishu(FeishuConversations, FeishuSending):
                 self._link_previews.close()
             self.client = client
             self.me = account
+            self._chat_profiles_retry_at = 0
             self._invalidate_at_chats_locked()
             self.names = _Names()
             self._emojis = None  # (expires, {emoji_key: (label, url)})
@@ -681,7 +682,7 @@ class Feishu(FeishuConversations, FeishuSending):
                         and not out.get("other_mention", True) and (directed or is_request(text, self.trigger or "/ai"))):
                     key = "sender_type:" + sender
                     if self.names.peek(key) is None:
-                        self.cache_chat_profiles(chat, [sender])
+                        self.cache_chat_profiles(chat, [sender], required=True)
                     if (sender_type := self.names.peek(key)) is not None:
                         out["human_sender"] = sender_type == CHATTER_USER
             if mention:
