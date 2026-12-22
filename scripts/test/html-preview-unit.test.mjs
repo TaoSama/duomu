@@ -39,6 +39,7 @@ function viewer(options = {}) {
     $(selector) {
       if (!nodes.has(selector)) {
         nodes.set(selector, {
+          dataset: {},
           classList: { remove() {} },
           addEventListener() {}, setAttribute() {}, removeAttribute() {},
           replaceChildren(frame) { this.frame = frame; frame.parentNode = this; },
@@ -112,7 +113,7 @@ test("HTML preview links use the pane and preserve the local machine in the brow
   assert.equal(ctx.wideFileHash(path, undefined), "#/file?path=%7E%2Freport.html");
   await ctx.openFile(path);
   assert.equal(nodes.get("#fv-wide").href, "#/file?path=%7E%2Freport.html&machine=");
-  assert.equal(nodes.get("#fv-wide").title, "在浏览器中打开");
+  assert.equal(nodes.get("#fv-wide").dataset.tip, "在浏览器中打开");
   assert.equal(nodes.get("#fv-copy-wrap").hidden, true);
   assert.equal(nodes.get("#fv-dl").hidden, false);
   assert.equal(nodes.get("#fv-body").frame.src, "https://local.example" + previewPath);

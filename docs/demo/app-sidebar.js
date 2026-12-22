@@ -854,8 +854,11 @@ duomuApp.register(function* (shared) {
   function setSidebarCollapsed(collapsed) {
     appLayout.classList.toggle("sidebar-collapsed", collapsed);
     sidebarToggle.setAttribute("aria-expanded", String(!collapsed));
-    sidebarToggle.title = collapsed ? (globalThis.DuomuI18n?.t("side.expandList") ?? "展开会话列表") : (globalThis.DuomuI18n?.t("side.collapseList") ?? "收起会话列表");
-    sidebarToggle.setAttribute("aria-label", sidebarToggle.title);
+    const label = collapsed ? (globalThis.DuomuI18n?.t("side.expandList") ?? "展开会话列表") : (globalThis.DuomuI18n?.t("side.collapseList") ?? "收起会话列表");
+    if (sidebarToggle.dataset) sidebarToggle.dataset.tip = label;
+    else sidebarToggle.setAttribute?.("data-tip", label);
+    sidebarToggle.removeAttribute?.("title");
+    sidebarToggle.setAttribute("aria-label", label);
   }
   sidebarToggle.innerHTML = (0, shared.ico)("panel-left");
   setSidebarCollapsed(shared.store.get("sidebarCollapsed", false) === true);

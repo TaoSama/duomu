@@ -16,7 +16,7 @@ test("inbox shortcuts use the same send preference and touch rules as the conver
   let preference = "enter", pressed, submits = 0, prevented = 0;
   const touchMQ = { matches: false, addEventListener() {} };
   const button = { click: () => { submits++; } };
-  const sendButton = {};
+  const sendButton = { dataset: {}, removeAttribute() {} };
   const input = { matches: () => true, closest: () => ({ button }) };
   const ctx = vm.createContext({
     touchMQ, navigator: { platform: "Linux" },
@@ -36,12 +36,12 @@ test("inbox shortcuts use the same send preference and touch rules as the conver
     assert.equal(prevented, Number(expected));
   }
   vm.runInContext("applySendShortcut()", ctx);
-  assert.equal(sendButton.title, "发送 (Enter)");
+  assert.equal(sendButton.dataset.tip, "发送 (Enter)");
   press({}, true);
   press({ ctrlKey: true }, false);
   preference = "mod";
   vm.runInContext("applySendShortcut()", ctx);
-  assert.equal(sendButton.title, "发送 (Ctrl Enter)");
+  assert.equal(sendButton.dataset.tip, "发送 (Ctrl Enter)");
   press({}, false);
   press({ ctrlKey: true }, true);
   press({ metaKey: true }, true);
@@ -50,7 +50,7 @@ test("inbox shortcuts use the same send preference and touch rules as the conver
   press({ ctrlKey: true, keyCode: 229 }, false);
   touchMQ.matches = true;
   vm.runInContext("applySendShortcut()", ctx);
-  assert.equal(sendButton.title, "发送");
+  assert.equal(sendButton.dataset.tip, "发送");
   press({}, false);
   press({ ctrlKey: true }, false);
   preference = "enter";

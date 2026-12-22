@@ -304,6 +304,136 @@ test("inbox list, conversation chrome, emoji, and narrow selection bar icons use
   assert.doesNotMatch(richViewer, /data-viewer-source[^>]*\btitle="/);
 });
 
+test("R3 P1-1: composer and shell pure-icon buttons use data-tip without native title", () => {
+  const dialogs = readWeb("shell-dialogs.js");
+  const reDraftTag = dialogs.match(/id="re-draft"[^\n]*<button[^>]*>/)?.[0] || "";
+  assert.match(reDraftTag, /data-i18n-tip="common\.cancelQuote"[^>]*data-tip="取消引用"/);
+  assert.doesNotMatch(reDraftTag, /\btitle="/);
+  assert.match(dialogs, /class="icon-btn attach"[^>]*data-i18n-tip="common\.attach"[^>]*data-tip="添加图片或文件"/);
+  assert.doesNotMatch(dialogs, /class="icon-btn attach"[^>]*\btitle="/);
+  assert.match(dialogs, /class="send has-circle"[^>]*data-i18n-tip="common\.send"[^>]*data-tip="发送"/);
+  assert.doesNotMatch(dialogs, /class="send has-circle"[^>]*\btitle="/);
+
+  const views = readWeb("shell-views.js");
+  for (const id of ["new-btn", "nav-wb", "nav-changelog", "nav-machines", "nav-prefs", "foot-more", "rv-copy", "fv-copy", "fv-wide"]) {
+    const tag = views.match(new RegExp(`<(?:button|a)\\b[^>]*\\bid="${id}"[^>]*>`))?.[0] || "";
+    assert.ok(tag, `missing #${id}`);
+    assert.match(tag, /\bdata-tip="[^"]+"/, `#${id} missing data-tip`);
+    assert.doesNotMatch(tag, /\btitle="/, `#${id} must not carry native title`);
+    assert.doesNotMatch(tag, /\bdata-i18n-title="/, `#${id} must not carry data-i18n-title`);
+  }
+  for (const draftId of ["x-re-draft", "pane-re-draft", "run-re-draft"]) {
+    const re = new RegExp(`id="${draftId}"[^>]*>[\\s\\S]*?<button[^>]*>`);
+    const match = views.match(re)?.[0] || "";
+    assert.match(match, /\bdata-tip="取消引用"/, `#${draftId} cancel button missing data-tip`);
+    assert.doesNotMatch(match, /\btitle="/, `#${draftId} cancel button must not carry native title`);
+  }
+});
+
+test("R3 P1-2: rich-content toolbar stops ancestor title inheritance and emoji picker images omit native title", () => {
+  const rich = readWeb("rich-content.js");
+  assert.match(rich, /<span class="rich-actions" title="">/);
+
+  const emojiWin = {
+    addEventListener() {},
+    duomuMarkdown: { esc: (s) => String(s) },
+    duomuIcons: { svg: (n) => `<svg data-ico="${n}"></svg>` },
+  };
+  let pickerHtml = "";
+  const doc = {
+    querySelector: () => null,
+    addEventListener() {},
+    createElement: () => ({
+      style: {},
+      setAttribute() {},
+      after() {},
+      showPopover() {},
+      addEventListener() {},
+      querySelector: () => null,
+      set innerHTML(v) { pickerHtml = v; },
+      get innerHTML() { return pickerHtml; },
+    }),
+  };
+  vm.runInNewContext(readWeb("inbox-emoji.js"), { window: emojiWin, document: doc });
+  const lark = {
+    emoji: [{ key: "TEST7", label: "测试表情7", url: "/api/inbox/avatar?k=test7" }],
+    recent_emoji: ["TEST7"],
+  };
+  // Inline text emojis still carry readable title on img.
+  const inlineHtml = emojiWin.duomuInboxEmoji.text("收到 [测试表情7]", lark);
+  assert.match(inlineHtml, /<img class="im-emoji"[^>]*title="测试表情7"/);
+  // Picker grid buttons carry data-tip on the button and omit title on the decorative child img.
+  const trigger = { hasAttribute: (k) => k === "data-inline-emoji", after() {}, setAttribute() {}, getBoundingClientRect: () => ({ left: 100, bottom: 500 }) };
+  const input = { disabled: false, getBoundingClientRect: () => ({ top: 480 }) };
+  emojiWin.duomuInboxEmoji.click(trigger, lark, input, { preventDefault() {} });
+  assert.match(pickerHtml, /data-emoji-label="测试表情7"[^>]*data-tip="测试表情7"/);
+  assert.doesNotMatch(pickerHtml, /<img\b[^>]*\btitle=/);
+});
+
+test("R3 P1-3: tooltip uses manual top-layer popover API and closes cleanly with ancestor dialogs/popovers", () => {
+  const css = readWeb("app-icon-tooltip.css");
+  assert.match(css, /\bmargin:\s*0;/);
+  assert.match(css, /\binset:\s*auto;/);
+  assert.match(css, /::backdrop\s*\{\s*display:\s*none;\s*\}/);
+
+  const docListeners = new Map();
+  let popOpen = false;
+  let showCalls = 0;
+  let hideCalls = 0;
+  const tipNode = {
+    id: "icon-hover-tip",
+    className: "",
+    hidden: true,
+    isConnected: true,
+    style: {},
+    dataset: {},
+    attrs: new Map(),
+    strong: { textContent: "" },
+    setAttribute(k, v) { this.attrs.set(k, v); },
+    removeAttribute(k) { this.attrs.delete(k); },
+    append(child) { this.strong = child; },
+    querySelector() { return this.strong; },
+    matches: (sel) => sel === ":popover-open" && popOpen,
+    showPopover() { popOpen = true; showCalls++; },
+    hidePopover() { popOpen = false; hideCalls++; },
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 64, height: 28 }),
+  };
+  const modal = { contains: (node) => node === btn };
+  const btn = {
+    dataset: { tip: "关闭" },
+    isConnected: true,
+    disabled: false,
+    classList: { contains: () => false },
+    getAttribute: (k) => (k === "aria-label" ? "关闭" : null),
+    hasAttribute: () => false,
+    closest: (sel) => (sel === "[data-tip]" ? btn : null),
+    contains: (node) => node === btn,
+    getBoundingClientRect: () => ({ left: 900, top: 120, right: 932, bottom: 152, width: 32, height: 32 }),
+  };
+  const outside = { closest: () => null };
+  const document = {
+    body: { append() {} },
+    documentElement: { clientWidth: 1440, clientHeight: 900 },
+    getElementById: () => null,
+    createElement: (tag) => (tag === "div" ? tipNode : { textContent: "" }),
+    addEventListener(type, fn) { (docListeners.get(type) || docListeners.set(type, []).get(type)).push(fn); },
+  };
+  const window = { innerWidth: 1440, innerHeight: 900, addEventListener() {} };
+  const emit = (type, ev) => { for (const fn of docListeners.get(type) || []) fn(ev); };
+  vm.runInNewContext(readWeb("app-icon-tooltip.js"), { window, document, matchMedia: () => ({ matches: false }) });
+
+  emit("pointerover", { pointerType: "mouse", clientX: 916, clientY: 136, target: btn, relatedTarget: outside });
+  assert.equal(tipNode.attrs.get("popover"), "manual");
+  assert.equal(popOpen, true);
+  assert.equal(showCalls, 1);
+
+  // Closing the containing modal dialog immediately closes the tooltip popover too.
+  emit("close", { target: modal });
+  assert.equal(tipNode.hidden, true);
+  assert.equal(popOpen, false);
+  assert.equal(hideCalls, 1);
+});
+
 test("all pure-icon message and prompt buttons use data-tip without native title and suppress ancestor title", () => {
   const promptWin = { duomuIcons: { svg: (name) => `<svg data-icon="${name}"></svg>` } };
   vm.runInNewContext(readWeb("prompt-buttons.js"), { window: promptWin });

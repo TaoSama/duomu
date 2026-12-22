@@ -16,12 +16,12 @@
     return labels.get(lark);
   }
 
-  function icon(label, url, lark) {
+  function icon(label, url, lark, { decorative = false } = {}) {
     if (lark && !proxyURL(url)) url = byLabel(lark).get(label)?.url;
     const token = esc(`[${label}]`);
     const fallback = `<span class="im-emoji-alt">${token}</span>`;
     return proxyURL(url)
-      ? `<img class="im-emoji" src="${esc(url)}" alt="${token}" title="${esc(label)}" loading="lazy" decoding="async">${fallback}`
+      ? `<img class="im-emoji" src="${esc(url)}" alt="${decorative ? "" : token}"${decorative ? "" : ` title="${esc(label)}"`} loading="lazy" decoding="async">${fallback}`
       : fallback;
   }
 
@@ -51,7 +51,7 @@
     const recent = [...new Set([...(lark.recent_emoji || []), ...keys.keys()])]
       .filter((key) => keys.has(key)).slice(0, 6).map((key) => keys.get(key));
     const group = (title, values) => `<h3>${title}</h3><div class="inline-emoji-grid">${[...values].map(({ label, url }) =>
-      `<button type="button" data-emoji-label="${esc(label)}" aria-label="${esc(label)}" data-tip="${esc(label)}">${icon(label, url)}</button>`).join("")}</div>`;
+      `<button type="button" data-emoji-label="${esc(label)}" aria-label="${esc(label)}" data-tip="${esc(label)}">${icon(label, url, null, { decorative: true })}</button>`).join("")}</div>`;
     return group(tx("lark.recentEmoji", "常用表情"), recent) + group(tx("lark.allEmoji", "全部表情"), items.values());
   }
 

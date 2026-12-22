@@ -62,7 +62,7 @@
       const expandLabel = esc(card === "mermaid" ? tx("rich.expandDiagram", "放大图表") : tx("rich.expandSvg", "放大矢量图"));
       const expandButton = card !== "html" ? `<button type="button" data-rich-expand aria-label="${expandLabel}" data-tip="${expandLabel}" disabled>${icon("maximize-2")}</button>` : "";
       return `<figure class="rich-card" data-rich-card="${card}">
-        <figcaption><span>${esc(heading)}</span><span class="rich-actions">${sourceButton}${shareButton}${expandButton}</span></figcaption>
+        <figcaption><span>${esc(heading)}</span><span class="rich-actions" title="">${sourceButton}${shareButton}${expandButton}</span></figcaption>
         <div class="rich-canvas"></div><pre class="rich-source" hidden>${esc(source)}</pre>
       </figure>`;
     }

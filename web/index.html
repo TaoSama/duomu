@@ -177,23 +177,23 @@
 
   <main class="main">
     <!-- a notification's decision that was settled before you opened it -->
-    <div class="decided" id="decided" role="status" hidden><span class="dot done"></span><span class="t"></span><button type="button" data-i18n-aria="common.close" data-i18n-title="common.close" aria-label="关闭" title="关闭">×</button></div>
+    <div class="decided" id="decided" role="status" hidden><span class="dot done"></span><span class="t"></span><button type="button" data-i18n-aria="common.close" data-i18n-tip="common.close" aria-label="关闭" data-tip="关闭">×</button></div>
 
     <!-- ── Duomu: the super-agent conversation ── -->
     <section class="view" id="v-duomu" hidden>
       <header class="d-head">
-        <button type="button" class="icon-btn sidebar-toggle" aria-controls="session-sidebar" aria-expanded="true" data-i18n-aria="side.collapse" data-i18n-title="side.collapse" aria-label="收起会话列表" title="收起会话列表"></button>
-        <button type="button" class="icon-btn back" data-i18n-aria="common.back" data-i18n-title="common.back" aria-label="返回" title="返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
+        <button type="button" class="icon-btn sidebar-toggle" aria-controls="session-sidebar" aria-expanded="true" data-i18n-aria="side.collapse" data-i18n-tip="side.collapse" aria-label="收起会话列表" data-tip="收起会话列表"></button>
+        <button type="button" class="icon-btn back" data-i18n-aria="common.back" data-i18n-tip="common.back" aria-label="返回" data-tip="返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="d-title">
           <div class="d-name">Duomu <span class="kind" id="router-kind"></span><span class="router-where" id="router-where" hidden></span></div>
           <div class="d-meta"><span class="status" id="router-status"></span><span class="muted" id="router-model"></span><button type="button" id="router-apply" data-act="router-restart-with-handover" data-i18n="collie.applyRestart" data-i18n-title="collie.applyRestartTitle" title="交接记忆后重启 Duomu，应用已保存的启动设置" hidden>重启后生效</button><span class="muted" id="router-queue"></span><span class="muted ctx" id="router-ctx"></span></div>
         </div>
         <div class="hdr-slots" id="duomu-hdr-slots" data-hdr-slots hidden></div>
-        <button type="button" class="icon-btn" id="super-search-btn" data-i18n-aria="collie.searchTitle" data-i18n-title="collie.searchTitle" aria-label="搜索对话或任务" aria-expanded="false" aria-controls="super-search" title="搜索对话或任务">
+        <button type="button" class="icon-btn" id="super-search-btn" data-i18n-aria="collie.searchTitle" data-i18n-tip="collie.searchTitle" aria-label="搜索对话或任务" aria-expanded="false" aria-controls="super-search" data-tip="搜索对话或任务">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.2 4.2"/></svg>
         </button>
         <div class="menu-wrap task-wrap">
-          <button type="button" class="icon-btn" id="task-btn" data-i18n-aria="collie.tasks" data-i18n-title="collie.tasks" aria-label="进行中的任务" aria-expanded="false" aria-controls="task-panel" title="进行中的任务">
+          <button type="button" class="icon-btn" id="task-btn" data-i18n-aria="collie.tasks" data-i18n-tip="collie.tasks" aria-label="进行中的任务" aria-expanded="false" aria-controls="task-panel" data-tip="进行中的任务">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6.5" cy="7.5" r="2"/><circle cx="6.5" cy="16.5" r="2"/><path d="M11.5 7.5h8M11.5 16.5h8"/></svg>
           </button>
           <div id="task-dock-handle" role="separator" aria-orientation="vertical" data-i18n-aria="collie.taskDockResizeAria" data-i18n-title="collie.taskDockResizeTitle" aria-label="调整任务面板宽度" aria-controls="task-panel" aria-valuemin="280" tabindex="0" aria-keyshortcuts="ArrowLeft ArrowRight Home End Enter" title="拖动调整宽度，双击或按 Enter 恢复 314 px" hidden></div>
@@ -201,7 +201,7 @@
           <button type="button" class="btn small" id="task-dock-restore" aria-controls="task-panel" data-i18n-aria="collie.tasksExpand" data-i18n-title="collie.tasksExpand" aria-label="展开任务" title="展开任务" hidden></button>
         </div>
         <div class="menu-wrap">
-          <button class="icon-btn" data-menu="duomu-menu" data-i18n-title="common.more" data-i18n-aria="common.more" title="更多">
+          <button class="icon-btn" data-menu="duomu-menu" data-i18n-tip="common.more" data-i18n-aria="common.more" data-tip="更多" aria-label="更多">
             <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
           </button>
           <div class="menu" id="duomu-menu" hidden>
@@ -238,7 +238,7 @@
         <nav class="wb-side-foot" id="wb-side-foot" data-i18n-aria="wb.settingsAria" aria-label="工作台设置"></nav>
       </aside>
       <header class="d-head wb-head">
-        <a class="icon-btn wb-module-back" href="#/wb/_/modules" data-wb-home data-wb-module-back data-i18n-aria="wb.backModules" data-i18n-title="wb.backModules" aria-label="返回模块" title="返回模块"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></a>
+        <a class="icon-btn wb-module-back" href="#/wb/_/modules" data-wb-home data-wb-module-back data-i18n-aria="wb.backModules" data-i18n-tip="wb.backModules" aria-label="返回模块" data-tip="返回模块"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></a>
         <div class="wb-path"><div id="wb-name" data-i18n="wb.title">工作台</div><div id="wb-meta"></div></div>
         <div class="wb-acts" id="wb-acts"></div>
       </header>
@@ -271,7 +271,7 @@
           <footer class="wb-assistant-foot">
             <div class="wb-assistant-composer">
               <textarea id="wb-assistant-question" rows="1" data-i18n-placeholder="wb.assistantPhMod" data-i18n-aria="wb.assistantQuestionAria" placeholder="问这个模块，或让 Duomu 处理…" aria-label="问题" required></textarea>
-              <button class="icon-btn" id="wb-assistant-send" type="submit" data-i18n-aria="inbox.modeDuomu" data-i18n-title="inbox.modeDuomu" aria-label="发给 Duomu" title="发给 Duomu"></button>
+              <button class="icon-btn" id="wb-assistant-send" type="submit" data-i18n-aria="inbox.modeDuomu" data-i18n-tip="inbox.modeDuomu" aria-label="发给 Duomu" data-tip="发给 Duomu"></button>
             </div>
           </footer>
         </form>
@@ -325,7 +325,7 @@
   <form method="dialog">
     <header class="sheet-head">
       <h3 id="wb-edit-title" data-i18n="wb.addModule">添加模块</h3>
-      <button type="button" class="icon-btn" data-wb-cancel data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭" aria-label="关闭"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      <button type="button" class="icon-btn" data-wb-cancel data-i18n-tip="common.close" data-i18n-aria="common.close" data-tip="关闭" aria-label="关闭"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </header>
     <div class="sheet-body">
       <div class="field" id="wb-web-source-tabs" hidden>
@@ -420,12 +420,12 @@
   <form id="feedback-form">
     <header class="sheet-head">
       <div class="feedback-title"><span data-feedback-icon></span><h3 id="feedback-title" data-i18n="feedback.title">反馈问题</h3><span class="pill plain off mono">TaoSama/duomu</span></div>
-      <button type="button" class="icon-btn" id="feedback-close" data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭" aria-label="关闭"></button>
+      <button type="button" class="icon-btn" id="feedback-close" data-i18n-tip="common.close" data-i18n-aria="common.close" data-tip="关闭" aria-label="关闭"></button>
     </header>
     <div class="sheet-body feedback-body">
       <div class="re-draft" id="feedback-anchor" hidden>
         <span class="re-who" id="feedback-anchor-id"></span><span class="re-t" id="feedback-anchor-text"></span>
-        <button type="button" id="feedback-detach" data-i18n-title="feedback.detach" data-i18n-aria="feedback.detach" title="取消关联" aria-label="取消关联">×</button>
+        <button type="button" id="feedback-detach" data-i18n-tip="feedback.detach" data-i18n-aria="feedback.detach" data-tip="取消关联" aria-label="取消关联">×</button>
       </div>
       <div class="feedback-field">
         <label for="feedback-description"><span data-i18n="feedback.description">问题描述</span><span class="hint" data-i18n="feedback.required">必填 · ⌘/Ctrl + Enter 提交</span></label>
@@ -435,7 +435,7 @@
         <label><span data-i18n="feedback.screenshot">补充截图</span><span class="hint" data-i18n="feedback.screenshotHint">可选 · 支持粘贴、拖入或选择（≤25 MB）</span></label>
         <input type="file" id="feedback-file" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml" hidden>
         <div class="feedback-attach-row">
-          <span class="feedback-attachment" id="feedback-attachment" hidden><img id="feedback-thumb" alt=""><span id="feedback-file-name"></span><button type="button" id="feedback-remove" data-i18n-title="feedback.removeScreenshot" data-i18n-aria="feedback.removeScreenshot" title="移除截图" aria-label="移除截图">×</button></span>
+          <span class="feedback-attachment" id="feedback-attachment" hidden><img id="feedback-thumb" alt=""><span id="feedback-file-name"></span><button type="button" id="feedback-remove" data-i18n-tip="feedback.removeScreenshot" data-i18n-aria="feedback.removeScreenshot" data-tip="移除截图" aria-label="移除截图">×</button></span>
           <button type="button" class="btn small" id="feedback-add" data-i18n="feedback.addScreenshot">添加 / 粘贴截图</button>
         </div>
       </div>
