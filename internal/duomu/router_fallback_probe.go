@@ -41,9 +41,22 @@ type routerProbePurpose uint8
 const (
 	routerProbeOnly routerProbePurpose = iota
 	routerProbeRestore
+	routerProbeRestoreSkip
 	routerProbeAutomatic
 	routerProbeCascade
 )
+
+type routerProbeBinding struct {
+	SwitchGen *uint64
+	Primary   *routerFallbackTargetView
+}
+
+func (b *routerProbeBinding) matchesLocked(rt routerFallbackRuntime) bool {
+	if b == nil || b.SwitchGen == nil || b.Primary == nil {
+		return false
+	}
+	return *b.SwitchGen == rt.SwitchGen && *b.Primary == fallbackTargetView(rt.Primary)
+}
 
 func (sp *Super) invalidateRouterPrimaryProbeLocked() { sp.routerProbeCache = nil }
 
@@ -161,10 +174,18 @@ func (sp *Super) routerPrimaryCachedLocked(target routerTargetRef, snap routerPr
 }
 
 func (sp *Super) runRouterPrimaryProbe(ctx context.Context, purpose routerProbePurpose) (routerQuotaProbe, error) {
+	return sp.runRouterPrimaryProbeWithBinding(ctx, purpose, nil)
+}
+
+func (sp *Super) runRouterPrimaryProbeWithBinding(ctx context.Context, purpose routerProbePurpose, binding *routerProbeBinding) (routerQuotaProbe, error) {
 	sp.mu.Lock()
 	if sp.routerProbeRunning {
 		sp.mu.Unlock()
 		return routerQuotaProbe{}, errRouterProbeBusy
+	}
+	if purpose == routerProbeRestoreSkip && !binding.matchesLocked(sp.routerFallback) {
+		sp.mu.Unlock()
+		return routerQuotaProbe{}, errRouterProbeChanged
 	}
 	if purpose == routerProbeAutomatic {
 		rt, now := sp.routerFallback, sp.now()
@@ -196,6 +217,9 @@ func (sp *Super) runRouterPrimaryProbe(ctx context.Context, purpose routerProbeP
 		err = sp.routerPrimaryProbeAllowedLocked(purpose, agent, now)
 	}
 	rt := sp.routerFallback
+	if err == nil && purpose == routerProbeRestoreSkip && !binding.matchesLocked(rt) {
+		err = errRouterProbeChanged
+	}
 	target := rt.Primary
 	cache := sp.routerPrimaryCachedLocked(target, snap, now)
 	if err == nil && purpose == routerProbeAutomatic && cache == nil &&
@@ -207,7 +231,7 @@ func (sp *Super) runRouterPrimaryProbe(ctx context.Context, purpose routerProbeP
 		return routerQuotaProbe{}, err
 	}
 	if cache != nil {
-		result, err := sp.commitRouterPrimaryProbeLocked(purpose, cache.snap, cache.result, true)
+		result, err := sp.commitRouterPrimaryProbeWithBindingLocked(purpose, snap, cache.result, true, binding)
 		sp.mu.Unlock()
 		return result, err
 	}
@@ -227,7 +251,7 @@ func (sp *Super) runRouterPrimaryProbe(ctx context.Context, purpose routerProbeP
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	return sp.commitRouterPrimaryProbeLocked(purpose, snap, result, false)
+	return sp.commitRouterPrimaryProbeWithBindingLocked(purpose, snap, result, false, binding)
 }
 
 func (sp *Super) probeRouterTarget(ctx context.Context, target routerTargetRef, account *subUsageAccount) routerQuotaProbe {
@@ -286,6 +310,10 @@ func (sp *Super) routerPreviouslyBoundUsageAccount(target routerTargetRef, previ
 }
 
 func (sp *Super) commitRouterPrimaryProbeLocked(purpose routerProbePurpose, snap routerProbeSnapshot, result routerQuotaProbe, cached bool) (routerQuotaProbe, error) {
+	return sp.commitRouterPrimaryProbeWithBindingLocked(purpose, snap, result, cached, nil)
+}
+
+func (sp *Super) commitRouterPrimaryProbeWithBindingLocked(purpose routerProbePurpose, snap routerProbeSnapshot, result routerQuotaProbe, cached bool, binding *routerProbeBinding) (routerQuotaProbe, error) {
 	current, agent, err := sp.routerProbeSnapshotLocked()
 	if err != nil || current != snap {
 		sp.invalidateRouterPrimaryProbeLocked()
@@ -296,6 +324,9 @@ func (sp *Super) commitRouterPrimaryProbeLocked(purpose routerProbePurpose, snap
 		return routerQuotaProbe{}, err
 	}
 	rt := sp.routerFallback
+	if purpose == routerProbeRestoreSkip && !binding.matchesLocked(rt) {
+		return routerQuotaProbe{}, errRouterProbeChanged
+	}
 	target := rt.Primary
 	next := rt.clone()
 	if !cached {
@@ -331,8 +362,11 @@ func (sp *Super) commitRouterPrimaryProbeLocked(purpose routerProbePurpose, snap
 		next.Cooldowns[key] = cd
 	}
 	// A true restore consumes the proof in the same critical section that
-	// selects its destination. Cold restoration keeps the interrupted turn.
-	canRestore := result.Status == probeHealthy || (result.Status == probeUnsupported && purpose != routerProbeOnly)
+	// selects its destination. Plain manual restore does not silently skip
+	// probing when a remote/unknown target turns out unsupported; the caller
+	// must confirm skip-probe bound to the current target and switch generation.
+	canRestore := result.Status == probeHealthy ||
+		(result.Status == probeUnsupported && (purpose == routerProbeRestoreSkip || purpose == routerProbeAutomatic || purpose == routerProbeCascade))
 	needsColdRestore := snap.ActivePane == "" && (rt.PendingTail != nil || sp.hasActiveRouterTurnLocked())
 	if canRestore && purpose != routerProbeOnly &&
 		(snap.Phase == fallbackExhausted || purpose == routerProbeCascade || needsColdRestore) {

@@ -34,7 +34,7 @@
     "fallback.disabled": ["已停用", "Disabled"],
     "fallback.slotLimited": ["冷却至 {at}", "Cooling until {at}"],
     "fallback.slotUnknown": ["未检测", "Unchecked"],
-    "fallback.skipProbe": ["跳过试探", "Skip probe"],
+    "fallback.skipProbe": ["无法试探", "Probe unavailable"],
     "fallback.checked": ["检测完成", "Check complete"],
     "fallback.noSelectedBackup": ["当前备用通道已从配置中停用或移除", "The active backup is disabled or removed in this configuration"],
     "fallback.onBackup": ["当前由{backup}运行", "Currently running on {backup}"],

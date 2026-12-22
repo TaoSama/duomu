@@ -23,15 +23,30 @@ func (s *Server) routerFallbackRoutes(api func(string, http.HandlerFunc)) {
 }
 
 func (s *Server) superProbePrimaryRouter(w http.ResponseWriter, r *http.Request) {
-	s.respondRouterPrimaryProbe(w, r, routerProbeOnly)
+	s.respondRouterPrimaryProbe(w, r, routerProbeOnly, nil)
 }
 
 func (s *Server) superRestorePrimaryRouter(w http.ResponseWriter, r *http.Request) {
-	s.respondRouterPrimaryProbe(w, r, routerProbeRestore)
+	var req struct {
+		SkipProbe bool                      `json:"skip_probe"`
+		SwitchGen *uint64                   `json:"switch_gen"`
+		Primary   *routerFallbackTargetView `json:"primary"`
+	}
+	if r.Body != nil && !decodeOptional(w, r, &req) {
+		return
+	}
+	if req.SkipProbe {
+		s.respondRouterPrimaryProbe(w, r, routerProbeRestoreSkip, &routerProbeBinding{
+			SwitchGen: req.SwitchGen,
+			Primary:   req.Primary,
+		})
+		return
+	}
+	s.respondRouterPrimaryProbe(w, r, routerProbeRestore, nil)
 }
 
-func (s *Server) respondRouterPrimaryProbe(w http.ResponseWriter, r *http.Request, purpose routerProbePurpose) {
-	result, err := s.sup.runRouterPrimaryProbe(r.Context(), purpose)
+func (s *Server) respondRouterPrimaryProbe(w http.ResponseWriter, r *http.Request, purpose routerProbePurpose, binding *routerProbeBinding) {
+	result, err := s.sup.runRouterPrimaryProbeWithBinding(r.Context(), purpose, binding)
 	if err != nil {
 		status := http.StatusConflict
 		if !errors.Is(err, errRouterProbeChanged) && !errors.Is(err, errRouterProbeBusy) {
@@ -41,7 +56,8 @@ func (s *Server) respondRouterPrimaryProbe(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	status := http.StatusOK
-	if purpose == routerProbeRestore && (result.Status == probeHealthy || result.Status == probeUnsupported) {
+	if (purpose == routerProbeRestore && result.Status == probeHealthy) ||
+		(purpose == routerProbeRestoreSkip && (result.Status == probeHealthy || result.Status == probeUnsupported)) {
 		status = http.StatusAccepted
 	}
 	result.ResetAt, result.Source = time.Time{}, ""

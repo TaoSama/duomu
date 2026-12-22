@@ -535,6 +535,7 @@
     readID = entries.findLast(isTalk).id;
   }
 
+  let failoverProbeUnsupported = failoverQuery.get("failoverProbe") === "unsupported";
   function demoFailoverView() {
     if (!failoverDemo) return {};
     const fallback = {
@@ -543,7 +544,7 @@
       current_slot_number: failoverChain.findIndex((slot) => slot.id === currentBackup.id) + 1,
       same_alias_attempts: 1, same_alias_total_rotations: 3, same_alias_max: -1,
       same_alias_banner_dismiss: failoverDismissed, ready_dismissed_at: failoverDismissed ? ago(0) : "",
-      primary_probe_unsupported: failoverQuery.get("failoverProbe") === "unsupported",
+      primary_probe_unsupported: failoverProbeUnsupported,
       primary_cooldown_end: failoverPhase === "primary_ready" ? ago(60) : primaryReset,
       recovery_entry_id: failoverPhase === "exhausted" ? quotaEntry.id : "", recent_recovery_at: soonestReset,
       first_spare: { id: failoverChain[0].id, number: 1 },
@@ -1727,7 +1728,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const action = p.split("/").at(-1);
       const pool = body.settings?.router_alias === failoverPrimary.alias;
       const probeMode = failoverQuery.get("failoverProbe");
-      const unsupported = probeMode === "unsupported";
+      const unsupported = probeMode === "unsupported" || probeMode === "unsupported_late";
       const healthy = probeMode === "healthy" || (!failoverDemo && !unsupported);
       const result = unsupported ? { status: "unsupported" }
         : healthy ? { status: "healthy" } : { status: "limited", cooldown_end: primaryReset };
@@ -1740,10 +1741,20 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
             })),
           });
         case "probe-primary":
+          if (unsupported && !failoverProbeUnsupported) { failoverProbeUnsupported = true; pushAll(); }
           return json(result);
         case "restore":
-          if (healthy || unsupported) { failoverPhase = "normal"; failoverGeneration++; pushAll(); }
-          return json({ ...result, handover: healthy || unsupported });
+          if (unsupported) {
+            if (body.skip_probe) {
+              if (body.switch_gen !== failoverGeneration) return json({ error: "主会话或启动设置已变化，请重新试探" }, 409);
+              failoverPhase = "normal"; failoverGeneration++; pushAll();
+              return json({ ...result, handover: true });
+            }
+            if (!failoverProbeUnsupported) { failoverProbeUnsupported = true; pushAll(); }
+            return json(result);
+          }
+          if (healthy) { failoverPhase = "normal"; failoverGeneration++; pushAll(); }
+          return json({ ...result, handover: healthy });
         case "dismiss":
           failoverDismissed = true;
           pushAll();

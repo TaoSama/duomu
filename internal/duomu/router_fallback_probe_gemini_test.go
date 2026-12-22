@@ -237,12 +237,237 @@ func TestRouterFallbackProbeAgyOAuthTimeoutAndFailure(t *testing.T) {
 		}
 	})
 
-	t.Run("empty usage groups returns unsupported for skip-probe", func(t *testing.T) {
-		home := installFakeAgyScript(t, `echo '{"conversation_id":"","status":"SUCCESS","command":{"name":"usage","data":{"groups":[]}}}'`)
+	t.Run("incomplete or schema-changed usage never restores or marks unsupported", func(t *testing.T) {
+		now := time.Now().UTC().Truncate(time.Second)
+		cases := []struct {
+			name string
+			json string
+		}{
+			{
+				name: "empty groups array",
+				json: `{"conversation_id":"","status":"SUCCESS","command":{"name":"usage","data":{"groups":[]}}}`,
+			},
+			{
+				name: "renamed groups field",
+				json: `{"conversation_id":"","status":"SUCCESS","command":{"name":"usage","data":{"modelQuotaGroups":[]}}}`,
+			},
+			{
+				name: "weekly remaining field renamed while 5h healthy",
+				json: fmt.Sprintf(`{"conversation_id":"","status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.8,"reset_time":%q},{"id":"gemini-weekly","window":"weekly","fraction_left":0.0,"reset_time":%q}]}]}}}`,
+					now.Add(time.Hour).Format(time.RFC3339), now.Add(48*time.Hour).Format(time.RFC3339)),
+			},
+			{
+				name: "only partner pool present for gemini target",
+				json: fmt.Sprintf(`{"conversation_id":"","status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Claude and GPT models","buckets":[{"id":"3p-5h","window":"5h","remaining_fraction":0.9,"reset_time":%q},{"id":"3p-weekly","window":"weekly","remaining_fraction":0.9,"reset_time":%q}]}]}}}`,
+					now.Add(time.Hour).Format(time.RFC3339), now.Add(48*time.Hour).Format(time.RFC3339)),
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				home := installFakeAgyScript(t, fmt.Sprintf("cat <<'JSON'\n%s\nJSON", tc.json))
+				f := newFakeHerdr(t)
+				sp := newRouterTestSuper(t, f)
+				sp.s.home = home
+				sp.nowFn = func() time.Time { return now }
+				st := &sp.st.Settings
+				st.RouterKind, st.RouterModel = "antigravity", "gemini-4-neon-high"
+				st.RouterFailover = defaultRouterFailoverPolicy()
+				st.RouterFailover.Enabled = true
+				st.RouterFailover.AutoRestore = true
+				primary := primaryRouterTarget(*st)
+				sp.routerFallback = routerFallbackRuntime{
+					HubInstanceID: "01234567", SwitchGen: 4, Phase: fallbackReady, Active: true,
+					Primary: primary, Current: routerTargetRef{SlotID: "fb_1", Kind: "claude"}, CurrentSlotID: "fb_1",
+					ActivatedAt: now.Add(-time.Hour),
+					Cooldowns:   map[string]routerCooldownEntry{primary.key(): {Key: primary.key(), CooldownEnd: now.Add(-time.Minute)}},
+				}
+				pane := f.add("w-inc", routerGenLabel("01234567", 4), routerName, "claude", sp.routerCwd(""))
+				f.mu.Lock()
+				f.panes[pane].session = "s-inc"
+				f.mu.Unlock()
+				if err := sp.refreshRouterProbeSource(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+
+				got, err := sp.runRouterPrimaryProbe(t.Context(), routerProbeRestore)
+				if err != nil {
+					t.Fatalf("probe error: %v", err)
+				}
+				if got.Status != probeError {
+					t.Fatalf("got %+v, want error (never healthy or unsupported)", got)
+				}
+				if sp.routerSwitch != nil || sp.routerFallback.Intent != nil {
+					t.Fatal("incomplete usage unexpectedly triggered restore")
+				}
+				// Cascade must also reject incomplete usage and keep cooldown intact.
+				sp.mu.Lock()
+				sp.routerFallback.Phase = fallbackSwitching
+				sp.routerFallback.CascadeProbe = true
+				sp.mu.Unlock()
+				if sp.probePrimaryForCascade(t.Context()) {
+					t.Fatal("cascade unexpectedly restored on incomplete usage")
+				}
+			})
+		}
+	})
+
+	t.Run("limited 5h still reports limited even when weekly field is renamed", func(t *testing.T) {
+		now := time.Now().UTC().Truncate(time.Second)
+		gem5h := now.Add(40 * time.Minute)
+		usageJSON := fmt.Sprintf(`{"conversation_id":"","status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.0,"reset_time":%q},{"id":"gemini-weekly","window":"weekly","fraction_left":0.5,"reset_time":%q}]}]}}}`,
+			gem5h.Format(time.RFC3339), now.Add(48*time.Hour).Format(time.RFC3339))
+		home := installFakeAgyScript(t, fmt.Sprintf("cat <<'JSON'\n%s\nJSON", usageJSON))
 		srv := &Server{home: home}
 		got := srv.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Model: "gemini-4-neon-high"})
+		if got.Status != probeLimited || got.ResetWindowKind != "gemini_five_hour" || !got.ResetAt.Equal(gem5h) {
+			t.Fatalf("got %+v, want limited gemini_five_hour @ %s", got, gem5h)
+		}
+	})
+}
+
+func TestRouterFallbackProbeAgyAliasHomeAndSettingsConsistency(t *testing.T) {
+	clearAgyProbeEnv(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	gem5h := now.Add(time.Hour)
+	gemWeekly := now.Add(72 * time.Hour)
+	partner5h := now.Add(2 * time.Hour)
+	partnerWeekly := now.Add(96 * time.Hour)
+
+	usageJSON := fmt.Sprintf(`{
+		"conversation_id": "",
+		"status": "SUCCESS",
+		"command": {
+			"name": "usage",
+			"data": {
+				"groups": [
+					{
+						"name": "Gemini Models",
+						"buckets": [
+							{"id":"gemini-5h","window":"5h","remaining_fraction":0.9,"reset_time":%q},
+							{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.8,"reset_time":%q}
+						]
+					},
+					{
+						"name": "Claude and GPT models",
+						"buckets": [
+							{"id":"3p-5h","window":"5h","remaining_fraction":0.0,"reset_time":%q},
+							{"id":"3p-weekly","window":"weekly","remaining_fraction":0.0,"reset_time":%q}
+						]
+					}
+				]
+			}
+		}
+	}`, gem5h.Format(time.RFC3339), gemWeekly.Format(time.RFC3339), partner5h.Format(time.RFC3339), partnerWeekly.Format(time.RFC3339))
+
+	t.Run("alias HOME reads model and provider from alias HOME instead of server HOME", func(t *testing.T) {
+		argsLog := filepath.Join(t.TempDir(), "args.txt")
+		serverHome := installFakeAgyScript(t, fmt.Sprintf(`
+printf '%%s\n' "$@" > %q
+cat <<'JSON'
+%s
+JSON`, argsLog, usageJSON))
+		aliasHome := t.TempDir()
+
+		// Server HOME defaults to Gemini; alias HOME defaults to Claude Opus (partner pool).
+		srvCfgDir := filepath.Join(serverHome, ".gemini", "antigravity-cli")
+		aliasCfgDir := filepath.Join(aliasHome, ".gemini", "antigravity-cli")
+		for _, dir := range []string{srvCfgDir, aliasCfgDir} {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(srvCfgDir, "settings.json"), []byte(`{"model":"gemini-4-neon-high"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(aliasCfgDir, "settings.json"), []byte(`{"model":"claude-opus-5-5"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		alias := LauncherAlias{
+			Name:   "alt-home",
+			Kind:   "agy",
+			rawEnv: map[string]string{"HOME": aliasHome},
+		}
+		// aliasRuns must also resolve from alias HOME, not server HOME.
+		if got := aliasRuns(serverHome, &alias); got != "claude-opus-5-5" {
+			t.Fatalf("aliasRuns with HOME override = %q, want claude-opus-5-5", got)
+		}
+		alias.Runs = "gemini-4-neon-high" // even if stale Runs came from serverHome, probe reads aliasHome
+
+		srv := &Server{home: serverHome}
+		srv.aliases.put("", aliasReport{Aliases: []LauncherAlias{alias}}, nil)
+
+		got := srv.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Alias: "alt-home"})
+		if got.Status != probeLimited || got.ResetWindowKind != "partner_weekly" || !got.ResetAt.Equal(partnerWeekly) {
+			t.Fatalf("alias HOME partner pool probe: got %+v, want limited partner_weekly @ %s", got, partnerWeekly)
+		}
+	})
+
+	t.Run("alias HOME modelProvider vertex takes precedence over server HOME OAuth", func(t *testing.T) {
+		serverHome := installFakeAgyScript(t, `exit 99`)
+		aliasHome := t.TempDir()
+		aliasCfgDir := filepath.Join(aliasHome, ".gemini", "antigravity-cli")
+		if err := os.MkdirAll(aliasCfgDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(aliasCfgDir, "settings.json"), []byte(`{"modelProvider":"vertex"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		alias := LauncherAlias{
+			Name:   "alt-vertex",
+			Kind:   "agy",
+			rawEnv: map[string]string{"HOME": aliasHome},
+		}
+		srv := &Server{home: serverHome}
+		srv.aliases.put("", aliasReport{Aliases: []LauncherAlias{alias}}, nil)
+
+		got := srv.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Alias: "alt-vertex"})
 		if got.Status != probeUnsupported {
-			t.Fatalf("empty usage groups: got %+v, want unsupported", got)
+			t.Fatalf("alias HOME vertex provider: got %+v, want unsupported", got)
+		}
+	})
+
+	t.Run("explicit --settings is forwarded to agy usage and resolved against alias HOME", func(t *testing.T) {
+		argsLog := filepath.Join(t.TempDir(), "args.txt")
+		serverHome := installFakeAgyScript(t, fmt.Sprintf(`
+printf '%%s\n' "$@" > %q
+cat <<'JSON'
+%s
+JSON`, argsLog, usageJSON))
+		aliasHome := t.TempDir()
+		settingsFile := filepath.Join(aliasHome, "partner.json")
+		if err := os.WriteFile(settingsFile, []byte(`{"model":"claude-opus-5-5"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		alias := LauncherAlias{
+			Name:   "alt-settings",
+			Kind:   "agy",
+			rawEnv: map[string]string{"HOME": aliasHome},
+			raw:    []string{"--settings", "~/partner.json"},
+		}
+		srv := &Server{home: serverHome}
+		srv.aliases.put("", aliasReport{Aliases: []LauncherAlias{alias}}, nil)
+
+		got := srv.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Alias: "alt-settings"})
+		if got.Status != probeLimited || got.ResetWindowKind != "partner_weekly" {
+			t.Fatalf("alias --settings partner pool: got %+v, want limited partner_weekly", got)
+		}
+		raw, err := os.ReadFile(argsLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantArgs := fmt.Sprintf("--settings\n%s\nusage\n--json\n", settingsFile)
+		if string(raw) != wantArgs {
+			t.Fatalf("agy args = %q, want %q", string(raw), wantArgs)
+		}
+	})
+
+	t.Run("unrecognized model pool returns error instead of healthy", func(t *testing.T) {
+		home := installFakeAgyScript(t, fmt.Sprintf("cat <<'JSON'\n%s\nJSON", usageJSON))
+		srv := &Server{home: home}
+		got := srv.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Model: "mystery-model-1"})
+		if got.Status != probeError {
+			t.Fatalf("unrecognized pool: got %+v, want error", got)
 		}
 	})
 }
@@ -253,12 +478,33 @@ func TestRouterFallbackProbeAgyLegacyFallbackToSubUsage(t *testing.T) {
 
 	for _, tc := range []struct {
 		name      string
-		rem       float64
+		summary   string
 		wantState string
 		wantWin   string
+		wantNot   string
 	}{
-		{name: "healthy", rem: 0.72, wantState: probeHealthy},
-		{name: "limited", rem: 0.0, wantState: probeLimited, wantWin: "gemini_five_hour"},
+		{
+			name:      "healthy with both 5h and weekly",
+			summary:   fmt.Sprintf(`{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-5h","displayName":"Five Hour","window":"5h","remainingFraction":0.72,"resetTime":%q},{"bucketId":"gemini-weekly","displayName":"Weekly","window":"weekly","remainingFraction":0.65,"resetTime":%q}]}]}`, now.Add(3*time.Hour).Format(time.RFC3339), now.Add(96*time.Hour).Format(time.RFC3339)),
+			wantState: probeHealthy,
+		},
+		{
+			name:      "limited",
+			summary:   fmt.Sprintf(`{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-5h","displayName":"Five Hour","window":"5h","remainingFraction":0.0,"resetTime":%q}]}]}`, now.Add(3*time.Hour).Format(time.RFC3339)),
+			wantState: probeLimited,
+			wantWin:   "gemini_five_hour",
+		},
+		{
+			name:      "only 5h healthy without weekly returns error not healthy",
+			summary:   fmt.Sprintf(`{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-5h","displayName":"Five Hour","window":"5h","remainingFraction":0.72,"resetTime":%q}]}]}`, now.Add(3*time.Hour).Format(time.RFC3339)),
+			wantState: probeError,
+		},
+		{
+			name:      "both 200 empty skip does not report invalid credentials or unsupported",
+			summary:   `{"groups":[]}`,
+			wantState: probeError,
+			wantNot:   "凭据无效",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Legacy agy without `usage` subcommand prints unexpected argument "usage" and exits 2.
@@ -279,7 +525,7 @@ func TestRouterFallbackProbeAgyLegacyFallbackToSubUsage(t *testing.T) {
 				case "/v1internal:loadCodeAssist":
 					_, _ = fmt.Fprint(w, `{"currentTier":{"id":"pro","name":"Pro"},"cloudaicompanionProject":"proj-1"}`)
 				case "/v1internal:retrieveUserQuotaSummary":
-					_, _ = fmt.Fprintf(w, `{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-5h","displayName":"Five Hour","window":"5h","remainingFraction":%v,"resetTime":%q}]}]}`, tc.rem, resetAt.Format(time.RFC3339))
+					_, _ = fmt.Fprint(w, tc.summary)
 				case "/v1internal:fetchAvailableModels":
 					_, _ = fmt.Fprint(w, `{"models":{}}`)
 				default:
@@ -301,6 +547,9 @@ func TestRouterFallbackProbeAgyLegacyFallbackToSubUsage(t *testing.T) {
 			if tc.wantWin != "" && (got.ResetWindowKind != tc.wantWin || !got.ResetAt.Equal(resetAt)) {
 				t.Fatalf("legacy fallback reset: got %+v, want %s @ %s", got, tc.wantWin, resetAt)
 			}
+			if tc.wantNot != "" && strings.Contains(got.Reason, tc.wantNot) {
+				t.Fatalf("legacy fallback reason %q unexpectedly contains %q", got.Reason, tc.wantNot)
+			}
 		})
 	}
 }
@@ -310,7 +559,7 @@ func TestRouterFallbackProbeAgyAPIKeyRouting(t *testing.T) {
 		clearAgyProbeEnv(t)
 		now := time.Now().UTC().Truncate(time.Second)
 		t.Setenv("GEMINI_API_KEY", "ambient-key")
-		usageJSON := fmt.Sprintf(`{"conversation_id":"","status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.5,"reset_time":%q}]}]}}}`, now.Add(time.Hour).Format(time.RFC3339))
+		usageJSON := fmt.Sprintf(`{"conversation_id":"","status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.5,"reset_time":%q},{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.7,"reset_time":%q}]}]}}}`, now.Add(time.Hour).Format(time.RFC3339), now.Add(72*time.Hour).Format(time.RFC3339))
 		home := installFakeAgyScript(t, fmt.Sprintf("cat <<'JSON'\n%s\nJSON", usageJSON))
 		srv := &Server{home: home}
 		got := srv.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Model: "gemini-4-neon-high"})
@@ -417,15 +666,38 @@ func TestRouterFallbackProbeAgyVertexAndGatewaySkipProbeRestoreAndAutoRestore(t 
 				t.Fatalf("skip-probe reset backoff prematurely: got %d want 2", got)
 			}
 
-			// 4. Manual restore HTTP endpoint also returns 202 Accepted and restores primary.
+			// 4. Plain manual restore without explicit skip_probe returns 200 unsupported and does NOT silently restore.
 			sp.mu.Lock()
 			sp.routerSwitch = nil
 			sp.mu.Unlock()
+			wPlain := httptest.NewRecorder()
+			sp.s.superRestorePrimaryRouter(wPlain, httptest.NewRequestWithContext(t.Context(), http.MethodPost, routerFallbackAPI+"restore", nil))
+			var plainRes routerQuotaProbe
+			if err := json.Unmarshal(wPlain.Body.Bytes(), &plainRes); err != nil || wPlain.Code != http.StatusOK || plainRes.Status != probeUnsupported || sp.routerSwitch != nil {
+				t.Fatalf("plain restore without skip_probe should not restore: HTTP %d %s (%v) switch=%+v", wPlain.Code, wPlain.Body.String(), err, sp.routerSwitch)
+			}
+
+			// 4b. Skip-probe restore with stale switch_gen or mismatched primary is rejected with 409 Conflict.
+			staleBody := `{"skip_probe":true,"switch_gen":999,"primary":{"kind":"antigravity","model":"gemini-4-neon-high"}}`
+			wStale := httptest.NewRecorder()
+			sp.s.superRestorePrimaryRouter(wStale, httptest.NewRequestWithContext(t.Context(), http.MethodPost, routerFallbackAPI+"restore", strings.NewReader(staleBody)))
+			if wStale.Code != http.StatusConflict || sp.routerSwitch != nil {
+				t.Fatalf("stale switch_gen skip_probe restore: HTTP %d %s switch=%+v", wStale.Code, wStale.Body.String(), sp.routerSwitch)
+			}
+			wrongTargetBody := `{"skip_probe":true,"switch_gen":5,"primary":{"kind":"claude"}}`
+			wWrong := httptest.NewRecorder()
+			sp.s.superRestorePrimaryRouter(wWrong, httptest.NewRequestWithContext(t.Context(), http.MethodPost, routerFallbackAPI+"restore", strings.NewReader(wrongTargetBody)))
+			if wWrong.Code != http.StatusConflict || sp.routerSwitch != nil {
+				t.Fatalf("wrong primary skip_probe restore: HTTP %d %s switch=%+v", wWrong.Code, wWrong.Body.String(), sp.routerSwitch)
+			}
+
+			// 4c. Explicit skip_probe restore bound to current switch_gen & primary returns 202 Accepted and restores.
+			skipBody := `{"skip_probe":true,"switch_gen":5,"primary":{"kind":"antigravity","model":"gemini-4-neon-high"}}`
 			w2 := httptest.NewRecorder()
-			sp.s.superRestorePrimaryRouter(w2, httptest.NewRequestWithContext(t.Context(), http.MethodPost, routerFallbackAPI+"restore", nil))
+			sp.s.superRestorePrimaryRouter(w2, httptest.NewRequestWithContext(t.Context(), http.MethodPost, routerFallbackAPI+"restore", strings.NewReader(skipBody)))
 			var restoreRes routerQuotaProbe
 			if err := json.Unmarshal(w2.Body.Bytes(), &restoreRes); err != nil || w2.Code != http.StatusAccepted || restoreRes.Status != probeUnsupported || sp.routerSwitch == nil {
-				t.Fatalf("manual skip-probe restore: HTTP %d %s (%v) switch=%+v", w2.Code, w2.Body.String(), err, sp.routerSwitch)
+				t.Fatalf("explicit skip-probe restore: HTTP %d %s (%v) switch=%+v", w2.Code, w2.Body.String(), err, sp.routerSwitch)
 			}
 
 			// 5. Cascade probe when backup exhausts and primary cooldown expired also restores primary.
