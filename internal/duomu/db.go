@@ -943,9 +943,11 @@ func externalTriggerEventMeta(t *Trigger, target string, fromReport bool) (event
 			}
 		}
 		if eventAt.IsZero() {
-			for _, ts := range []*time.Time{r.Confirmed, r.Submitted, r.Started, r.Finished, r.Received} {
-				if ts != nil && !ts.IsZero() && ts.After(eventAt) {
+			// Confirmation and settlement can arrive after the session stops.
+			for _, ts := range []*time.Time{r.Submitted, r.Started} {
+				if ts != nil && !ts.IsZero() {
 					eventAt = *ts
+					break
 				}
 			}
 		}
@@ -1005,8 +1007,8 @@ func externalTriggerMatchesWorkerGeneration(t *Trigger, target string, w *Worker
 // resolveHistoricalLifecycleKeyForExternalTrigger attempts to resolve an
 // unambiguous historical owned session in session_lifecycle for an older
 // generation of target whose worker row has been replaced or removed.
-func resolveHistoricalLifecycleKeyForExternalTrigger(db *sql.DB, target string, eventAt time.Time, machine string, hasMachine bool, currentWorker *Worker) string {
-	if db == nil || target == "" || eventAt.IsZero() {
+func resolveHistoricalLifecycleKeyForExternalTrigger(db *sql.DB, history map[string]*Ended, target string, eventAt time.Time, machine string, hasMachine bool, currentWorker *Worker) string {
+	if len(history) == 0 || eventAt.IsZero() {
 		return ""
 	}
 	rows, err := db.Query(`SELECT key, machine, stopped FROM session_lifecycle WHERE owned = 1 AND name = ? AND stopped >= ?`,
@@ -1041,6 +1043,11 @@ func resolveHistoricalLifecycleKeyForExternalTrigger(db *sql.DB, target string, 
 			continue
 		}
 		if currentKeys[key] {
+			continue
+		}
+		// A stop time alone cannot establish that the session existed at delivery.
+		ended := history[key]
+		if ended == nil || ended.Name != target || ended.WorkerCreatedAt.IsZero() || eventAt.Before(ended.WorkerCreatedAt) {
 			continue
 		}
 		if matched != "" && matched != key {
@@ -1145,6 +1152,19 @@ func loadSearchExcludedSessions(db *sql.DB, st *State, kv map[string]string) err
 
 	needBackfill := kv[searchExcludedBackfillKVKey] != "1"
 	if needBackfill {
+		var endedSessions []*Ended
+		if raw := kv["ended_sessions"]; raw != "" {
+			if err := json.Unmarshal([]byte(raw), &endedSessions); err != nil {
+				return fmt.Errorf("read ended sessions for search exclusion backfill: %w", err)
+			}
+		}
+		history := make(map[string]*Ended, len(endedSessions))
+		for _, ended := range endedSessions {
+			if ended != nil {
+				history[sessionKey(ended.Machine, externalKinds[ended.Kind], ended.Session)] = ended
+			}
+		}
+
 		rows, err := db.Query(`SELECT data FROM triggers
 			WHERE thread LIKE 'ext:%'
 			   OR thread LIKE 'draft:%'
@@ -1188,25 +1208,25 @@ func loadSearchExcludedSessions(db *sql.DB, st *State, kv map[string]string) err
 			if !delivered {
 				return
 			}
-			if histKey := resolveHistoricalLifecycleKeyForExternalTrigger(db, target, eventAt, machine, hasMachine, w); histKey != "" {
+			if histKey := resolveHistoricalLifecycleKeyForExternalTrigger(db, history, target, eventAt, machine, hasMachine, w); histKey != "" {
 				recordKey(histKey)
 			}
 		}
 
 		for i := range histTriggers {
 			t := &histTriggers[i]
-			seenTargets := map[string]bool{}
+			targets := map[string]bool{}
 			for _, target := range t.Targets {
-				if target != "" && target != routerName && !seenTargets[target] {
-					seenTargets[target] = true
-					attributeTarget(t, target, false)
-				}
+				targets[target] = true
 			}
 			for target := range t.Deliveries {
-				if target != "" && target != routerName && !seenTargets[target] {
-					seenTargets[target] = true
-					attributeTarget(t, target, false)
-				}
+				targets[target] = true
+			}
+			if r := t.Receipt; r != nil && (r.Submitted != nil || r.Started != nil || r.PaneID != "") {
+				targets[r.Target] = true
+			}
+			for target := range targets {
+				attributeTarget(t, target, false)
 			}
 			if t.Source == "worker" && t.LarkRequestTrigger != "" && t.From != "" && t.From != routerName {
 				attributeTarget(t, t.From, true)

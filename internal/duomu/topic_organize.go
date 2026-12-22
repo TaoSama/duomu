@@ -266,10 +266,11 @@ func (sp *Super) organizeTopics(ctx context.Context, req topicOrganizeRequest) (
 			}
 		}
 	}
-	for name := range plan.workers {
+	for name, change := range plan.workers {
 		if w := sp.st.Workers[name]; w != nil {
 			w.Topic = req.To
-			if workerInherentlySearchExcluded(w) {
+			// Only new rows went through writeWorker, which persists these keys.
+			if !change.inDB && workerInherentlySearchExcluded(w) {
 				sp.publishExcludedSessionKeysLocked(workerSearchSessionKeys(w))
 			}
 		}

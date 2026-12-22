@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -13,8 +14,8 @@ import (
 //     the newer ordinary worker as SearchExcluded or exclude its session.
 //   - A same-generation external worker target (created before the delivery)
 //     must still be marked SearchExcluded and have its session key persisted.
-//   - When an unambiguous historical session_lifecycle row exists for the older
-//     generation of "reused-wk" in [deliveryTime, newerWorker.CreatedAt], its
+//   - When a historical session has a verified creation and stop window for the
+//     older generation of "reused-wk", its
 //     historical session key is written to search_session_excluded without
 //     tainting the newer ordinary worker.
 //   - Reloading and re-running the migration stay idempotent and clean.
@@ -113,6 +114,7 @@ func TestSearchLeftoversR5P1_1_UpgradeBackfillRespectsWorkerGeneration(t *testin
 	oldReusedKey := sessionKey("", "claude", reusedOldUUID)
 	ambigKey1 := sessionKey("", "claude", "aaaa5555-1111-4111-8111-000000000011")
 	ambigKey2 := sessionKey("", "claude", "aaaa5555-1111-4111-8111-000000000012")
+	var history []*Ended
 	for _, row := range []struct {
 		key, id, sess, name string
 		stopped             int64
@@ -125,6 +127,15 @@ func TestSearchLeftoversR5P1_1_UpgradeBackfillRespectsWorkerGeneration(t *testin
 			row.key, row.id, row.sess, row.name, row.stopped); err != nil {
 			t.Fatalf("seed session_lifecycle %s: %v", row.key, err)
 		}
+		history = append(history, &Ended{Name: row.name, Kind: "claude", Session: row.sess,
+			WorkerCreatedAt: oldDeliveryAt.Add(-30 * time.Minute), Ended: time.UnixMilli(row.stopped)})
+	}
+	rawHistory, err := json.Marshal(history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp.db.Exec(`INSERT INTO kv(k,v) VALUES('ended_sessions',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(rawHistory)); err != nil {
+		t.Fatal(err)
 	}
 
 	// Simulate first upgrade from a pre-backfill DB.
@@ -150,6 +161,9 @@ func TestSearchLeftoversR5P1_1_UpgradeBackfillRespectsWorkerGeneration(t *testin
 		}
 		if w := st.Workers["ambig-reused-wk"]; w == nil || w.SearchExcluded {
 			t.Fatalf("%s: newer ambiguous same-name ordinary worker must NOT be SearchExcluded (got %+v)", phase, w)
+		}
+		if st.ExcludedSessions[ambigKey1] || st.ExcludedSessions[ambigKey2] {
+			t.Fatalf("%s: ambiguous historical generations must not be excluded", phase)
 		}
 		if st.ExcludedSessions[ambigNewKey] {
 			t.Fatalf("%s: newer ambiguous same-name ordinary session %q must NOT be excluded", phase, ambigNewKey)
