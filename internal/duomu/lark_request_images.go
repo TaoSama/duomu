@@ -53,14 +53,20 @@ func (sp *Super) larkRequestImages(ctx context.Context, machine string, paths []
 // A remote upload may outlast a conversation permission change. Retry the
 // journaled request through the regular gate if its authorized mode changed.
 func (sp *Super) larkImageDeliveryCurrent(target string, t *Trigger, sent larkDelivery) bool {
+	return sp.larkImageDeliveryCurrentBatch(target, []*Trigger{t}, sent)
+}
+
+func (sp *Super) larkImageDeliveryCurrentBatch(target string, list []*Trigger, sent larkDelivery) bool {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	current, allowed := sp.larkDeliveryLocked(t)
-	if t.Status == "queued" && allowed && current.mode == sent.mode {
-		return true
+	for _, t := range list {
+		current, allowed := sp.larkDeliveryLocked(t)
+		if t.Status != "queued" || !allowed || current.mode != sent.mode {
+			sp.finishDeliveryLocked(target, list, true, "")
+			return false
+		}
 	}
-	sp.finishDeliveryLocked(target, []*Trigger{t}, true, "")
-	return false
+	return true
 }
 
 func copyLarkRequestImage(ctx context.Context, client *http.Client, path string) (string, error) {

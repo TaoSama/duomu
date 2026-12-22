@@ -105,8 +105,9 @@ type Super struct {
 	// including sends spawned outside tick's sending.Wait (detached worker
 	// auto-compact handoffs). recoverDeliveries leaves their ReadBack-less
 	// journal attempts alone until the dispatch settles.
-	delivering             map[string]int
-	routerPreferOrdinary   bool // an external prompt had the last background dispatch
+	delivering                map[string]int
+	routerConsecutiveExternal int                  // consecutive external dispatches since the last ordinary background turn
+	selfReplyAt               map[string]time.Time // latest manual self-reply timestamp per conv[/topic]
 	routerWakeCh           chan struct{}
 	watchBatchWakeCh       chan struct{}
 	routerDebounceTimer    *time.Timer
@@ -495,6 +496,10 @@ func (sp *Super) replyWithAutoPick(thread, text, reID string, options []string, 
 			sp.mu.Unlock()
 			return nil, "", err
 		}
+	}
+	if err := sp.checkDraftSelfRepliedLocked(reID, reminder); err != nil {
+		sp.mu.Unlock()
+		return nil, "", err
 	}
 	limit := sp.st.Settings.ReplyChars
 	draftRequest, err := sp.draftReplyAnchorLocked(reID, thread)

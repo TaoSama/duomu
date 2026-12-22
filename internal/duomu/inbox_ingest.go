@@ -127,6 +127,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	}
 	now := sp.now()
 	keep := c.On || ((in.fromYou() || otherWake) && triggered)
+	checkedOurs := false
 	ours := false
 	if in.Mine && (keep || sp.hasIncludeSelfWatchLocked(now)) {
 		var err error
@@ -134,9 +135,22 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		if err != nil {
 			return InboxConv{}, nil, fmt.Errorf("check sent messages: %w", err)
 		}
+		checkedOurs = true
 		if keep {
 			keep = !ours // Collie's own answer is already shown as sent.
 		}
+	}
+	manualSelfReply := false
+	if in.Live && in.fromYou() && c.Ext != larkBotID && c.Kind != chatSelf && !in.AtMe && !in.Mention && !triggered {
+		selfEcho := ours
+		if !checkedOurs {
+			var err error
+			selfEcho, err = h.ours(id, in.ID, in.Text, h.footerLocked())
+			if err != nil {
+				return InboxConv{}, nil, fmt.Errorf("check sent messages: %w", err)
+			}
+		}
+		manualSelfReply = !selfEcho
 	}
 
 	var larkReq *larkRequest
@@ -223,6 +237,14 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	stagedThreads := map[string]*Thread{}
 	legacyCandidate := text != ""
 	ev := buildIngressEvent(c, in, topic, ours, botAllowed, botDedicated, larkReq)
+	var selfCancel *selfReplyCancelResult
+	if manualSelfReply {
+		c.recordSelfReply(topic, in.At)
+		selfCancel, err = sp.cancelStaleWatchesForSelfReplyTx(tx, ev, now)
+		if err != nil {
+			return InboxConv{}, nil, fmt.Errorf("cancel stale watches after self reply: %w", err)
+		}
+	}
 	watchRes, err := sp.evalIngressInTxLocked(tx, ev, now, legacyCandidate, stagedThreads, semanticGates)
 	if err != nil {
 		return InboxConv{}, nil, fmt.Errorf("evaluate ingress watches: %w", err)
@@ -331,6 +353,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		sp.changed()
 		withTrigger = true
 	}
+	sp.applySelfReplyCancelLocked(selfCancel)
 	watchWake, watchNotify, watchSem = sp.applyIngressEvalLocked(watchRes, stagedThreads)
 	return c, t, nil
 }

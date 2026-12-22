@@ -302,9 +302,9 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 	}
 	if updateFairness {
 		if externalDelivery(first) {
-			sp.routerPreferOrdinary = true
+			sp.routerConsecutiveExternal++
 		} else if !isolatedDelivery(first, target) {
-			sp.routerPreferOrdinary = false
+			sp.routerConsecutiveExternal = 0
 		}
 	}
 	for _, b := range settledBases {

@@ -1,0 +1,610 @@
+package duomu
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestWatchSelfReplyCancelsCollectingBatchAndQueuedTriggers(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	larkM := fakeManifest(larkxID, "archive")
+	base := time.Date(2026, 12, 22, 20, 44, 0, 0, time.Local)
+	now := base
+	sp.nowFn = func() time.Time { return now }
+
+	// Create a closed DM conversation (On=false) like a normal watch-only DM.
+	if _, _, err := h.fileIncoming(larkM, incomingMsg{
+		Chat: "oc_carpool_dm", ChatName: "Alice", ChatKind: watchScopeDM,
+		ID: "m0", Sender: "ou_alice", SenderName: "Alice", Text: "你好", At: base.Add(-time.Minute), Live: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rule, _, err := sp.addWatch(watchCreateSpec{
+		Kind:         watchKindRule,
+		Name:         "周末拼车咨询",
+		Filter:       WatchFilter{Channel: larkxID, Scopes: []string{watchScopeDM}},
+		Action:       watchActionSemantic,
+		TargetThread: mainThread,
+		Semantic: map[string]any{
+			"filter_mode":       watchFilterModeExact,
+			"filter_exact":      "上车点\n行李箱\n酒店",
+			"exec_mode":         watchExecModeLLM,
+			"llm_prompt":        "根据拼车 FAQ 起草回复",
+			"reply_mode":        watchReplyModeApproval,
+			"include_ai_footer": true,
+		},
+		WakePolicy: &WatchWakePolicy{Batch: WatchBatchPolicy{Mode: watchBatchModeQuiet, Quiet: "3s", MaxWait: "10s"}},
+	})
+	if err != nil {
+		t.Fatalf("add watch: %v", err)
+	}
+
+	conv := convID(larkxID, "oc_carpool_dm")
+	dmEv := func(id, text string, at time.Time) IngressEvent {
+		return IngressEvent{
+			Channel: larkxID, ConvID: conv, Chat: "oc_carpool_dm", ChatName: "Alice", ChatKind: watchScopeDM,
+			Thread: extThreadPrefix + conv, MsgID: id, MsgKey: conv + ":" + id,
+			Sender: "ou_alice", SenderName: "Alice", Text: text, Live: true, At: at,
+			InboxHref: "#/inbox/larkx/oc_carpool_dm", LarkReq: &larkRequest{Actor: larkMember},
+		}
+	}
+
+	// First message flushes into a queued trigger before the user replies.
+	finishWatchBatchTestEvent(t, sp, rule.ID, dmEv("m1", "上车点", now))
+	now = base.Add(4 * time.Second)
+	if n, err := sp.flushDueWatchBatches(now); err != nil || n != 1 {
+		t.Fatalf("flush m1: n=%d err=%v", n, err)
+	}
+	queued := watchRuleTriggers(sp, rule.ID)
+	if len(queued) != 1 || queued[0].Status != "queued" {
+		t.Fatalf("expected 1 queued trigger before self reply, got %+v", queued)
+	}
+
+	// Second message enters a collecting batch; user manually replies 2s later in Feishu.
+	now = base.Add(6 * time.Second)
+	finishWatchBatchTestEvent(t, sp, rule.ID, dmEv("m2", "行李箱", now))
+
+	// A Collie-sent echo must NOT invalidate pending batches or triggers.
+	now = base.Add(7 * time.Second)
+	if err := h.store.putOut(&OutboxItem{Ref: "o_echo", Conv: conv, MessageID: "m_echo", Text: "自动确认", At: now}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h.fileIncoming(larkM, incomingMsg{
+		Chat: "oc_carpool_dm", ChatName: "Alice", ChatKind: watchScopeDM,
+		ID: "m_echo", Sender: "ou_me", SenderName: "我", Owner: true, Text: "自动确认", At: now, Live: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if queued[0].Status != "queued" {
+		t.Fatalf("echo cancelled queued trigger: status=%q", queued[0].Status)
+	}
+
+	// Human manually replies in Feishu (Owner=true, not our outbox echo).
+	now = base.Add(8 * time.Second)
+	if _, _, err := h.fileIncoming(larkM, incomingMsg{
+		Chat: "oc_carpool_dm", ChatName: "Alice", ChatKind: watchScopeDM,
+		ID: "m_self", Sender: "ou_me", SenderName: "我", Owner: true, Text: "没问题", At: now, Live: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Collecting batch must be cancelled with reason self_replied.
+	if status, reason := watchBatchRuleStatus(t, sp, rule.ID); status != watchBatchStatusCancelled || reason != watchBatchCancelSelfReplied {
+		t.Fatalf("collecting batch after self reply: status=%q reason=%q, want %q/%q",
+			status, reason, watchBatchStatusCancelled, watchBatchCancelSelfReplied)
+	}
+	// Queued trigger must be marked ignored with self-replied reason.
+	sp.mu.Lock()
+	trigStatus := queued[0].Status
+	trigNote := queued[0].PromptNote
+	sp.mu.Unlock()
+	if trigStatus != "ignored" || !strings.Contains(trigNote, watchSelfRepliedReason) {
+		t.Fatalf("queued trigger after self reply: status=%q note=%q", trigStatus, trigNote)
+	}
+	// Advancing past quiet window must not flush the cancelled collecting batch.
+	now = base.Add(15 * time.Second)
+	if n, err := sp.flushDueWatchBatches(now); err != nil || n != 0 {
+		t.Fatalf("cancelled batch flushed: n=%d err=%v", n, err)
+	}
+	// Hit ledger should record the self-reply cancellation reason.
+	hits := watchBatchHitsByKey(t, sp, rule.ID)
+	for _, key := range []string{conv + ":m1", conv + ":m2"} {
+		hit, ok := hits[key]
+		if !ok || hit.ReplyKind != watchReplyCancelledSelfReplied || !strings.Contains(hit.Summary, watchSelfRepliedReason) {
+			t.Fatalf("hit %s = %+v, want reply_kind=%q and summary containing %q",
+				key, hit, watchReplyCancelledSelfReplied, watchSelfRepliedReason)
+		}
+	}
+
+	// A new incoming message AFTER the human's manual reply must still trigger normally.
+	now = base.Add(20 * time.Second)
+	finishWatchBatchTestEvent(t, sp, rule.ID, dmEv("m3", "酒店", now))
+	now = base.Add(24 * time.Second)
+	if n, err := sp.flushDueWatchBatches(now); err != nil || n != 1 {
+		t.Fatalf("new message after self reply failed to flush: n=%d err=%v", n, err)
+	}
+}
+
+func TestWatchDraftReplyRejectedAfterSelfReply(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	larkM := fakeManifest(larkxID, "archive")
+	base := time.Date(2026, 12, 22, 20, 44, 0, 0, time.Local)
+	now := base
+	sp.nowFn = func() time.Time { return now }
+
+	if _, _, err := h.fileIncoming(larkM, incomingMsg{
+		Chat: "oc_draft_guard", ChatName: "Alice", ChatKind: watchScopeDM,
+		ID: "m0", Sender: "ou_alice", SenderName: "Alice", Text: "你好", At: base.Add(-time.Minute), Live: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rule, _, err := sp.addWatch(watchCreateSpec{
+		Kind:         watchKindRule,
+		Name:         "周末拼车咨询",
+		Filter:       WatchFilter{Channel: larkxID, Scopes: []string{watchScopeDM}},
+		Action:       watchActionSemantic,
+		TargetThread: mainThread,
+		Semantic: map[string]any{
+			"filter_mode":       watchFilterModeExact,
+			"filter_exact":      "上车点",
+			"exec_mode":         watchExecModeLLM,
+			"llm_prompt":        "起草回复",
+			"reply_mode":        watchReplyModeApproval,
+			"include_ai_footer": true,
+		},
+		WakePolicy: &WatchWakePolicy{Batch: WatchBatchPolicy{Mode: watchBatchModeQuiet, Quiet: "3s", MaxWait: "10s"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv := convID(larkxID, "oc_draft_guard")
+	ev := IngressEvent{
+		Channel: larkxID, ConvID: conv, Chat: "oc_draft_guard", ChatName: "Alice", ChatKind: watchScopeDM,
+		Thread: extThreadPrefix + conv, MsgID: "m1", MsgKey: conv + ":m1",
+		Sender: "ou_alice", SenderName: "Alice", Text: "上车点", Live: true, At: now,
+		InboxHref: "#/inbox/larkx/oc_draft_guard", LarkReq: &larkRequest{Actor: larkMember},
+	}
+	finishWatchBatchTestEvent(t, sp, rule.ID, ev)
+	now = base.Add(4 * time.Second)
+	if n, err := sp.flushDueWatchBatches(now); err != nil || n != 1 {
+		t.Fatalf("flush: n=%d err=%v", n, err)
+	}
+	trig := watchRuleTriggers(sp, rule.ID)[0]
+
+	// Simulate trigger already delivered to Router before the human manually replies.
+	sp.mu.Lock()
+	trig.Status = "delivered"
+	sp.mu.Unlock()
+
+	// Human manually replies in Feishu while Router is still drafting.
+	now = base.Add(10 * time.Second)
+	if _, _, err := h.fileIncoming(larkM, incomingMsg{
+		Chat: "oc_draft_guard", ChatName: "Alice", ChatKind: watchScopeDM,
+		ID: "m_self", Sender: "ou_me", SenderName: "我", Owner: true, Text: "都能上车", At: now, Live: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Router now tries to submit --draft; must be rejected with self-replied error.
+	rem := &inboxReminder{
+		Href:            "#/inbox/larkx/oc_draft_guard",
+		Draft:           "都可以上车",
+		WatchRuleID:     trig.WatchRuleID,
+		WatchMsgKey:     trig.WatchMsgKey,
+		WatchNoAIFooter: trig.WatchNoAIFooter,
+		WatchBatchID:    trig.WatchBatchID,
+	}
+	_, _, err = sp.replyWithAutoPick(mainThread, "已起草拼车回复", trig.ID, nil, false, rem, nil, "", "", "", nil)
+	if err == nil || !watchReplyRefused(err) || !strings.Contains(err.Error(), watchSelfRepliedReason) {
+		t.Fatalf("expected refused self-replied draft error, got err=%v", err)
+	}
+}
+
+func TestWatchReplyCrossRuleDedupSpecificBeatsGeneric(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	pid := addTestSmallModelProvider(t, h)
+	larkM := fakeManifest(larkxID, "archive")
+	now := time.Date(2026, 12, 22, 20, 44, 0, 0, time.Local)
+	sp.nowFn = func() time.Time { return now }
+
+	// Generic catch-all rule added FIRST (earlier CreatedAt, broader scope) to ensure
+	// specificity beats insertion order.
+	genericRule, _, err := sp.addWatch(watchCreateSpec{
+		Kind:         watchKindRule,
+		Name:         "找我要东西或问我问题（通用兜底）",
+		Filter:       WatchFilter{Channel: larkxID, Scopes: []string{watchScopeDM, watchScopeAllGroups}},
+		Action:       watchActionSemantic,
+		TargetThread: mainThread,
+		Semantic: map[string]any{
+			"provider_id":   pid,
+			"model":         "gpt-luna-mini",
+			"filter_prompt": "判断对方是否在找我问问题或要东西",
+			"llm_prompt":    "帮我起草回复，我审批后发",
+			"reply_mode":    watchReplyModeApproval,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	specificRule, _, err := sp.addWatch(watchCreateSpec{
+		Kind:         watchKindRule,
+		Name:         "周末拼车咨询",
+		Filter:       WatchFilter{Channel: larkxID, Scopes: []string{watchScopeDM}},
+		Action:       watchActionSemantic,
+		TargetThread: mainThread,
+		Semantic: map[string]any{
+			"provider_id":   pid,
+			"model":         "gpt-luna-mini",
+			"filter_prompt": "判断私聊消息是否是周末拼车行程、上车点、时间或行李咨询",
+			"llm_prompt":    strings.Repeat("拼车行程细节与上车点说明：", 40),
+			"reply_mode":    watchReplyModeApproval,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var genericCalls, specificCalls atomic.Int32
+	sp.mu.Lock()
+	sp.semanticHook = func(ctx context.Context, rule ExtWatchRule, ev IngressEvent) (IngressSemanticResult, error) {
+		if rule.ID == specificRule.ID {
+			specificCalls.Add(1)
+			if strings.Contains(ev.Text, "上车") {
+				return IngressSemanticResult{Verdict: watchActionWake, Summary: "拼车咨询命中"}, nil
+			}
+			return IngressSemanticResult{Verdict: watchActionIgnore, Summary: "非拼车"}, nil
+		}
+		if rule.ID == genericRule.ID {
+			genericCalls.Add(1)
+			return IngressSemanticResult{Verdict: watchActionWake, Summary: "通用提问命中"}, nil
+		}
+		return IngressSemanticResult{Verdict: watchActionIgnore}, nil
+	}
+	sp.mu.Unlock()
+
+	// Message 1 matches BOTH rules: only specificRule should claim it; genericRule should be skipped.
+	if _, _, err := h.fileIncoming(larkM, incomingMsg{
+		Chat: "oc_dedup_dm", ChatName: "Alice", ChatKind: watchScopeDM,
+		ID: "m_carpool", Sender: "ou_alice", SenderName: "Alice", Text: "明天在哪里上车", At: now, Live: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sp.semanticWg.Wait()
+
+	if got := len(watchRuleTriggers(sp, specificRule.ID)); got != 1 {
+		t.Fatalf("specific rule triggers = %d, want 1", got)
+	}
+	if got := len(watchRuleTriggers(sp, genericRule.ID)); got != 0 {
+		t.Fatalf("generic rule triggers = %d, want 0 (deduped by specific rule)", got)
+	}
+	if genericCalls.Load() != 0 {
+		t.Fatalf("generic rule hook ran %d times despite specific rule claiming first", genericCalls.Load())
+	}
+
+	// Message 2 misses specificRule and must fall back to genericRule.
+	if _, _, err := h.fileIncoming(larkM, incomingMsg{
+		Chat: "oc_dedup_dm", ChatName: "Alice", ChatKind: watchScopeDM,
+		ID: "m_general", Sender: "ou_alice", SenderName: "Alice", Text: "方便发一下昨天的会议纪要吗", At: now.Add(time.Second), Live: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sp.semanticWg.Wait()
+
+	if got := len(watchRuleTriggers(sp, genericRule.ID)); got != 1 {
+		t.Fatalf("generic fallback rule triggers = %d, want 1", got)
+	}
+	if specificCalls.Load() != 2 || genericCalls.Load() != 1 {
+		t.Fatalf("calls specific=%d generic=%d, want 2 and 1", specificCalls.Load(), genericCalls.Load())
+	}
+}
+
+func TestWatchBatchPromptKeepsOriginalMessagesAndMsgKeysBeforeTruncation(t *testing.T) {
+	rule := ExtWatchRule{
+		ID:   "w_long",
+		Name: "周末拼车咨询",
+		Semantic: map[string]any{
+			"exec_mode":  watchExecModeLLM,
+			"reply_mode": watchReplyModeApproval,
+			"llm_prompt": strings.Repeat("详细规则说明与FAQ条目，请核对集合时间、费用和上车地点。", 50),
+		},
+	}
+	now := time.Date(2026, 12, 22, 20, 44, 0, 0, time.Local)
+	items := []watchBatchItem{
+		{
+			MsgKey: "larkx:oc_1:m1",
+			Event: IngressEvent{
+				Channel: larkxID, ConvID: "larkx:oc_1", Chat: "oc_1", ChatName: "Alice", ChatKind: watchScopeDM,
+				Thread: "ext:larkx:oc_1", MsgID: "m1", MsgKey: "larkx:oc_1:m1",
+				SenderName: "Alice", Text: "东门和西门都能上车吗", At: now, InboxHref: "#/inbox/larkx/oc_1",
+			},
+		},
+		{
+			MsgKey: "larkx:oc_1:m2",
+			Event: IngressEvent{
+				Channel: larkxID, ConvID: "larkx:oc_1", Chat: "oc_1", ChatName: "Alice", ChatKind: watchScopeDM,
+				Thread: "ext:larkx:oc_1", MsgID: "m2", MsgKey: "larkx:oc_1:m2",
+				SenderName: "Alice", Text: "我可能带个行李箱", At: now.Add(4 * time.Second), InboxHref: "#/inbox/larkx/oc_1",
+			},
+		},
+	}
+	prompt := formatWatchBatchWakePrompt(rule, watchReplyModeApproval, items)
+	var rendered strings.Builder
+	writeDeliveryText(&rendered, &Trigger{ID: "t1", Source: watchSource}, routerName, "duomu", prompt)
+	out := rendered.String()
+
+	for _, want := range []string{"larkx:oc_1:m1", "东门和西门都能上车吗", "larkx:oc_1:m2", "我可能带个行李箱"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("truncated delivery lost %q; rendered:\n%s", want, out)
+		}
+	}
+	if !strings.Contains(prompt, `--draft "<草稿>" --re <当前事件ID> "<简短说明>"`) {
+		t.Fatalf("batch prompt --draft example missing required body argument:\n%s", prompt)
+	}
+}
+
+func TestDeliveryBatchCoalescesSameConversationWatchTriggers(t *testing.T) {
+	now := time.Date(2026, 12, 22, 20, 46, 30, 0, time.Local)
+	mkWatch := func(id, thread, ruleID, mode string, at time.Time) *Trigger {
+		return &Trigger{
+			ID: id, Source: watchSource, Thread: mainThread, At: at, Status: "queued",
+			WatchOriginSource: larkSource, WatchOriginThread: thread, WatchOriginChatKind: watchScopeDM,
+			WatchRuleID: ruleID, WatchReplyMode: mode,
+			LarkRequest: &larkRequest{Actor: larkMember},
+		}
+	}
+	t1 := mkWatch("t1", "ext:larkx:oc_dm_a", "w1", watchReplyModeApproval, now.Add(-120*time.Second))
+	worker := &Trigger{ID: "w_mid", Source: "worker", Thread: mainThread, At: now.Add(-110 * time.Second), Status: "queued"}
+	t2 := mkWatch("t2", "ext:larkx:oc_dm_a", "w1", watchReplyModeApproval, now.Add(-100*time.Second))
+	otherConv := mkWatch("t_other", "ext:larkx:oc_dm_b", "w1", watchReplyModeApproval, now.Add(-90*time.Second))
+	otherRule := mkWatch("t_rule2", "ext:larkx:oc_dm_a", "w2", watchReplyModeApproval, now.Add(-85*time.Second))
+	otherMode := mkWatch("t_auto", "ext:larkx:oc_dm_a", "w1", watchReplyModeAuto, now.Add(-80*time.Second))
+	t3 := mkWatch("t3", "ext:larkx:oc_dm_a", "w1", watchReplyModeApproval, now.Add(-60*time.Second))
+
+	sp := &Super{nowFn: func() time.Time { return now }}
+	queue := []*Trigger{t1, worker, t2, otherConv, otherRule, otherMode, t3}
+	batch, tracked := sp.routerDeliveryBatchLocked(queue, false)
+	if tracked {
+		t.Fatal("watch batch should not be tracked")
+	}
+	if !slices.Equal(batch, []*Trigger{t1, t2, t3}) {
+		t.Fatalf("got batch %v, want [t1 t2 t3] coalesced into one router turn", triggerIDs(batch))
+	}
+}
+
+func TestDeliveryBatchDMApprovalAgingAndWorkerAntiStarvation(t *testing.T) {
+	now := time.Date(2026, 12, 22, 20, 45, 0, 0, time.Local)
+	mkDMApproval := func(id, chat string, at time.Time) *Trigger {
+		return &Trigger{
+			ID: id, Source: watchSource, Thread: mainThread, At: at, Status: "queued",
+			WatchOriginSource: larkSource, WatchOriginThread: "ext:larkx:" + chat, WatchOriginChatKind: watchScopeDM,
+			WatchRuleID: "w1", WatchReplyMode: watchReplyModeApproval,
+			LarkRequest: &larkRequest{Actor: larkMember},
+		}
+	}
+
+	// Case 1: Busy queue led by a fresh worker burst; a DM approval watch behind it must
+	// preempt the worker batch instead of waiting behind an unbounded worker sweep.
+	t.Run("dm approval preempts fresh worker burst", func(t *testing.T) {
+		w1 := &Trigger{ID: "w1", Source: "worker", Thread: mainThread, At: now.Add(-20 * time.Second)}
+		dm := mkDMApproval("dm1", "oc_1", now.Add(-15*time.Second))
+		w2 := &Trigger{ID: "w2", Source: "worker", Thread: mainThread, At: now.Add(-5 * time.Second)}
+		sp := &Super{nowFn: func() time.Time { return now }}
+		batch, _ := sp.routerDeliveryBatchLocked([]*Trigger{w1, dm, w2}, false)
+		if !slices.Equal(batch, []*Trigger{dm}) {
+			t.Fatalf("got %v, want DM approval [dm1] ahead of fresh workers", triggerIDs(batch))
+		}
+	})
+
+	// Case 2: After one external turn, an aged DM approval watch (waiting 40s) must NOT
+	// be jumped by brand-new 2s worker reports (the old routerPreferOrdinary 1:20 starvation bug).
+	t.Run("aged external beats brand-new worker after one external turn", func(t *testing.T) {
+		agedDM := mkDMApproval("dm_aged", "oc_2", now.Add(-40*time.Second))
+		freshWorker := &Trigger{ID: "w_new", Source: "worker", Thread: mainThread, At: now.Add(-2 * time.Second)}
+		sp := &Super{nowFn: func() time.Time { return now }, routerConsecutiveExternal: 1}
+		batch, _ := sp.routerDeliveryBatchLocked([]*Trigger{agedDM, freshWorker}, false)
+		if !slices.Equal(batch, []*Trigger{agedDM}) {
+			t.Fatalf("got %v, want aged DM [dm_aged] ahead of 2s worker", triggerIDs(batch))
+		}
+	})
+
+	// Case 3: Worker anti-starvation — after hitting the consecutive external cap, ordinary
+	// worker reports MUST get a turn even if more DM approval watches keep arriving.
+	t.Run("workers are not starved by continuous external flood", func(t *testing.T) {
+		dm := mkDMApproval("dm_flood", "oc_3", now.Add(-10*time.Second))
+		w1 := &Trigger{ID: "w1", Source: "worker", Thread: mainThread, At: now.Add(-30 * time.Second)}
+		w2 := &Trigger{ID: "w2", Source: "worker", Thread: mainThread, At: now.Add(-25 * time.Second)}
+		sp := &Super{nowFn: func() time.Time { return now }, routerConsecutiveExternal: routerMaxConsecutiveExternal}
+		batch, _ := sp.routerDeliveryBatchLocked([]*Trigger{dm, w1, w2}, false)
+		if !slices.Equal(batch, []*Trigger{w1, w2}) {
+			t.Fatalf("got %v, want worker batch [w1 w2] after consecutive external cap", triggerIDs(batch))
+		}
+	})
+}
+
+func TestWatchSelfReplyCancelsInFlightSemanticDecision(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	larkM := fakeManifest(larkxID, "archive")
+	base := time.Date(2026, 12, 22, 20, 46, 18, 0, time.Local)
+	now := base
+	sp.nowFn = func() time.Time { return now }
+
+	if _, _, err := h.fileIncoming(larkM, incomingMsg{
+		Chat: "oc_inflight", ChatName: "Alice", ChatKind: watchScopeDM,
+		ID: "m0", Sender: "ou_alice", SenderName: "Alice", Text: "在吗", At: base.Add(-time.Minute), Live: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rule, _, err := sp.addWatch(watchCreateSpec{
+		Kind:         watchKindRule,
+		Name:         "周末拼车咨询",
+		Filter:       WatchFilter{Channel: larkxID, Scopes: []string{watchScopeDM}},
+		Action:       watchActionSemantic,
+		TargetThread: mainThread,
+		Semantic: map[string]any{
+			"filter_mode":       watchFilterModeExact,
+			"filter_exact":      "可能有行李箱",
+			"exec_mode":         watchExecModeLLM,
+			"llm_prompt":        "起草回复",
+			"reply_mode":        watchReplyModeApproval,
+			"include_ai_footer": true,
+		},
+		WakePolicy: &WatchWakePolicy{Batch: WatchBatchPolicy{Mode: watchBatchModeQuiet, Quiet: "3s", MaxWait: "10s"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Human replies 2s after Alice's message, before the async classifier finishes.
+	now = base.Add(2 * time.Second)
+	if _, _, err := h.fileIncoming(larkM, incomingMsg{
+		Chat: "oc_inflight", ChatName: "Alice", ChatKind: watchScopeDM,
+		ID: "m_self", Sender: "ou_me", SenderName: "我", Owner: true, Text: "没问题", At: now, Live: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Classifier returns hit 1s later for Alice's earlier message.
+	now = base.Add(3 * time.Second)
+	conv := convID(larkxID, "oc_inflight")
+	ev := IngressEvent{
+		Channel: larkxID, ConvID: conv, Chat: "oc_inflight", ChatName: "Alice", ChatKind: watchScopeDM,
+		Thread: extThreadPrefix + conv, MsgID: "m1", MsgKey: conv + ":m1",
+		Sender: "ou_alice", SenderName: "Alice", Text: "可能有行李箱", Live: true, At: base,
+		InboxHref: "#/inbox/larkx/oc_inflight", LarkReq: &larkRequest{Actor: larkMember},
+	}
+	finishWatchBatchTestEvent(t, sp, rule.ID, ev)
+
+	now = base.Add(10 * time.Second)
+	if n, err := sp.flushDueWatchBatches(now); err != nil || n != 0 {
+		t.Fatalf("stale in-flight semantic hit still flushed: n=%d err=%v", n, err)
+	}
+	if got := len(watchRuleTriggers(sp, rule.ID)); got != 0 {
+		t.Fatalf("stale in-flight semantic hit created %d triggers, want 0", got)
+	}
+	hits := watchBatchHitsByKey(t, sp, rule.ID)
+	if hit := hits[conv+":m1"]; hit.ReplyKind != watchReplyCancelledSelfReplied || !strings.Contains(hit.Summary, watchSelfRepliedReason) {
+		t.Fatalf("in-flight hit = %+v, want cancelled_self_replied", hit)
+	}
+}
+
+func TestWatchReplyCrossRuleConcurrentDBClaimDedup(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	larkM := fakeManifest(larkxID, "archive")
+	now := time.Date(2026, 12, 22, 20, 44, 0, 0, time.Local)
+	sp.nowFn = func() time.Time { return now }
+	if _, _, err := h.fileIncoming(larkM, incomingMsg{
+		Chat: "oc_db_dedup", ChatName: "Alice", ChatKind: watchScopeDM,
+		ID: "m0", Sender: "ou_alice", SenderName: "Alice", Text: "你好", At: now.Add(-time.Minute), Live: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mkRule := func(name string, once bool) *ExtWatchRule {
+		r, _, err := sp.addWatch(watchCreateSpec{
+			Kind:         watchKindRule,
+			Name:         name,
+			Once:         once,
+			Filter:       WatchFilter{Channel: larkxID, Scopes: []string{watchScopeDM}},
+			Action:       watchActionSemantic,
+			TargetThread: mainThread,
+			Semantic: map[string]any{
+				"filter_mode":  watchFilterModeExact,
+				"filter_exact": "上车点",
+				"exec_mode":    watchExecModeLLM,
+				"llm_prompt":   "起草",
+				"reply_mode":   watchReplyModeApproval,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	r1 := mkRule("规则A", false)
+	r2 := mkRule("规则B", true)
+
+	conv := convID(larkxID, "oc_db_dedup")
+	ev := IngressEvent{
+		Channel: larkxID, ConvID: conv, Chat: "oc_db_dedup", ChatName: "Alice", ChatKind: watchScopeDM,
+		Thread: extThreadPrefix + conv, MsgID: "m1", MsgKey: conv + ":m1",
+		Sender: "ou_alice", SenderName: "Alice", Text: "上车点", Live: true, At: now,
+		InboxHref: "#/inbox/larkx/oc_db_dedup", LarkReq: &larkRequest{Actor: larkMember},
+	}
+	finishWatchBatchTestEvent(t, sp, r1.ID, ev)
+	finishWatchBatchTestEvent(t, sp, r2.ID, ev)
+
+	if got := len(watchRuleTriggers(sp, r1.ID)); got != 1 {
+		t.Fatalf("r1 triggers = %d, want 1", got)
+	}
+	if got := len(watchRuleTriggers(sp, r2.ID)); got != 0 {
+		t.Fatalf("r2 triggers = %d, want 0 (DB claim dedup)", got)
+	}
+	sp.mu.Lock()
+	_, curR2 := sp.watchByIDLocked(r2.ID)
+	sp.mu.Unlock()
+	if !curR2.Enabled {
+		t.Fatal("deduped once rule should not have been consumed")
+	}
+}
+
+func TestDeliveryBatchCoalescedWatchEndToEndDelivery(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	pane := f.panes[f.add("router", routerLabel, routerName, "claude", sp.routerDir())]
+	pane.sim = true
+	base := time.Date(2026, 12, 22, 20, 44, 0, 0, time.Local)
+	now := base
+	sp.nowFn = func() time.Time { return now }
+
+	conv := convID(larkxID, "oc_e2e_dm")
+	var trigs []*Trigger
+	for i := 1; i <= 3; i++ {
+		tr := sp.Ingest(watchSource, mainThread, "w1", "消息原文 "+string(rune('0'+i)), "", routerName, "w1")
+		sp.mu.Lock()
+		tr.At = base.Add(time.Duration(i*5) * time.Second)
+		tr.WatchOriginSource = larkSource
+		tr.WatchOriginThread = extThreadPrefix + conv
+		tr.WatchOriginChatKind = watchScopeDM
+		tr.WatchRuleID = "w1"
+		tr.WatchReplyMode = watchReplyModeApproval
+		tr.LarkRequest = &larkRequest{Actor: larkOwner}
+		sp.mu.Unlock()
+		trigs = append(trigs, tr)
+	}
+	now = base.Add(30 * time.Second)
+	sp.deliver(t.Context(), routerName, trigs)
+
+	f.mu.Lock()
+	prompts := slices.Clone(pane.said)
+	f.mu.Unlock()
+	if len(prompts) != 1 {
+		t.Fatalf("sent %d prompts, want 1 coalesced prompt", len(prompts))
+	}
+	prompt := prompts[0]
+	for _, tr := range trigs {
+		if tr.Status != "delivered" {
+			t.Fatalf("trigger %s status = %q, want delivered", tr.ID, tr.Status)
+		}
+		if !strings.Contains(prompt, "#"+tr.ID+" · ") {
+			t.Fatalf("coalesced prompt missing #%s:\n%s", tr.ID, prompt)
+		}
+	}
+	if strings.Count(prompt, "Duomu 飞书投递标记") != 1 {
+		t.Fatalf("expected 1 lark guard header in coalesced watch prompt, got %d", strings.Count(prompt, "Duomu 飞书投递标记"))
+	}
+	if !strings.Contains(prompt, "--re "+trigs[2].ID) {
+		t.Fatalf("coalesced prompt missing latest --re guidance:\n%s", prompt)
+	}
+}
+
+func triggerIDs(list []*Trigger) []string {
+	out := make([]string, len(list))
+	for i, t := range list {
+		out[i] = t.ID
+	}
+	return out
+}

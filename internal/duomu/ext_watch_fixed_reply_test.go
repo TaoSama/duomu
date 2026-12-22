@@ -89,7 +89,7 @@ func TestExtWatchFixedReplyAutoZeroLLMAndFooterToggle(t *testing.T) {
 
 	ruleNoFooter, _, err := sp.addWatch(watchCreateSpec{
 		Kind: watchKindRule, Name: "Fixed Auto Plain", Enabled: boolPtr(true), Action: watchActionSemantic,
-		Filter: WatchFilter{Channel: "fake", Scopes: []string{watchScopeDM}},
+		Filter: WatchFilter{Channel: "fake", Scopes: []string{watchScopeDM}, Senders: []string{"u_alice"}},
 		Semantic: map[string]any{
 			"provider_id": pid, "model": "m1", "filter_prompt": "ask id",
 			"exec_mode": watchExecModeFixed, "fixed_reply": "ID: 100001",
@@ -101,7 +101,7 @@ func TestExtWatchFixedReplyAutoZeroLLMAndFooterToggle(t *testing.T) {
 	}
 	ruleWithFooter, _, err := sp.addWatch(watchCreateSpec{
 		Kind: watchKindRule, Name: "Fixed Auto Footer", Enabled: boolPtr(true), Action: watchActionSemantic,
-		Filter: WatchFilter{Channel: "fake", Scopes: []string{watchScopeDM}},
+		Filter: WatchFilter{Channel: "fake", Scopes: []string{watchScopeDM}, Senders: []string{"u_bob"}},
 		Semantic: map[string]any{
 			"provider_id": pid, "model": "m1", "filter_prompt": "ask id",
 			"exec_mode": watchExecModeFixed, "fixed_reply": "ID: 200002",
@@ -115,6 +115,12 @@ func TestExtWatchFixedReplyAutoZeroLLMAndFooterToggle(t *testing.T) {
 	if _, _, err := h.fileIncoming(fakeM, incomingMsg{
 		Chat: "dm_fixed", ChatName: "Alice", ChatKind: watchScopeDM,
 		ID: "msg_fx_1", Sender: "u_alice", SenderName: "Alice", Text: "what is your id?", At: time.Now(), Live: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h.fileIncoming(fakeM, incomingMsg{
+		Chat: "dm_fixed", ChatName: "Alice", ChatKind: watchScopeDM,
+		ID: "msg_fx_2", Sender: "u_bob", SenderName: "Bob", Text: "what is your id with footer?", At: time.Now(), Live: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +195,7 @@ func TestExtWatchFixedReplyAutoZeroLLMAndFooterToggle(t *testing.T) {
 		}
 	}
 	_, total, err = sp.watchStatsByWindow([]string{ruleNoFooter.ID, ruleWithFooter.ID}, "all")
-	if err != nil || total.Consumed != 4 || total.Matched != 2 || total.AutoReplied != 2 {
+	if err != nil || total.Consumed != 3 || total.Matched != 2 || total.AutoReplied != 2 {
 		t.Fatalf("unexpected stats after miss/error: total=%+v err=%v", total, err)
 	}
 }

@@ -244,6 +244,9 @@ func (h *extHost) sendInboxReplyWithWatch(c InboxConv, text string, aiFooter boo
 	if cur, err := h.store.readOut(o.Ref); err == nil && cur != nil {
 		o = cur
 	}
+	if human && watchRuleID == "" && o.State != extproto.DeliveryFailed && o.State != extproto.DeliveryExpired {
+		h.sp.cancelStaleWatchesForInboxSend(c, h.sp.now())
+	}
 	return o, nil
 }
 

@@ -1546,6 +1546,7 @@ func attachWatchOrigin(trig *Trigger, ev IngressEvent) {
 	if ev.Channel != "" {
 		trig.WatchOriginSource = extThreadPrefix + ev.Channel
 		trig.WatchOriginThread = ev.Thread
+		trig.WatchOriginChatKind = ev.ChatKind
 		trig.WatchOriginMsgID = ev.MsgID
 		if strings.TrimSpace(ev.SenderName) != "" {
 			trig.WatchOriginSender = ev.SenderName
@@ -2218,14 +2219,56 @@ func (sp *Super) dispatchIngressPostUnlock(wake, notify bool, sem []watchSemanti
 		}
 		semCh := sp.semanticSem
 		sp.mu.Unlock()
-		runOne := func(d watchSemanticDispatch) {
-			defer sp.semanticWg.Done()
+		runOne := func(d watchSemanticDispatch) bool {
 			semCh <- struct{}{}
 			defer func() { <-semCh }()
 			ctx, cancel := context.WithTimeout(context.Background(), smallModelClassifyTimeout+5*time.Second)
 			defer cancel()
 			result, err := d.hook(ctx, d.rule, d.event)
-			sp.finishSemanticDecision(d.rule, d.event, result, err)
+			return sp.finishSemanticDecision(d.rule, d.event, result, err)
+		}
+		// Reply/draft semantic rules for the same message evaluate sequentially
+		// in specificity order so specific scenario rules always preempt broad
+		// fallback rules and short-circuit without calling lower-priority models.
+		runBatch := func(items []watchSemanticDispatch) {
+			var replyItems, otherItems []watchSemanticDispatch
+			for _, item := range items {
+				if isWatchReplySemanticRule(&item.rule) {
+					replyItems = append(replyItems, item)
+				} else {
+					otherItems = append(otherItems, item)
+				}
+			}
+			for _, item := range otherItems {
+				go func(d watchSemanticDispatch) {
+					defer sp.semanticWg.Done()
+					runOne(d)
+				}(item)
+			}
+			if len(replyItems) == 0 {
+				return
+			}
+			slices.SortStableFunc(replyItems, func(a, b watchSemanticDispatch) int {
+				return compareWatchReplyRules(&a.rule, &b.rule)
+			})
+			go func(ordered []watchSemanticDispatch) {
+				var winner *ExtWatchRule
+				for _, d := range ordered {
+					if winner != nil {
+						sp.recordWatchSemanticOutcome(d.rule.ID, d.event.MsgKey, watchVerdictSkip,
+							watchReplyDedupSummary(*winner), 0, d.event, sp.now())
+						sp.finishSelfMentionTakeover(d.event.MsgKey, true)
+						sp.semanticWg.Done()
+						continue
+					}
+					claimed := runOne(d)
+					sp.semanticWg.Done()
+					if claimed {
+						w := d.rule
+						winner = &w
+					}
+				}
+			}(replyItems)
 		}
 		needsSemanticMedia := false
 		if sem[0].event.Channel == larkxID && len(sem[0].event.MediaRefs) > 0 {
@@ -2236,28 +2279,25 @@ func (sp *Super) dispatchIngressPostUnlock(wake, notify bool, sem []watchSemanti
 				}
 			}
 		}
+		sp.semanticWg.Add(len(sem))
 		if needsSemanticMedia {
 			// Resolve lazy Feishu attachments once asynchronously off the
 			// channel.receive hot path, then fan out to every matched rule.
-			sp.semanticWg.Add(len(sem))
 			go func(items []watchSemanticDispatch) {
 				shared := items[0].event
 				ctx, cancel := context.WithTimeout(context.Background(), larkMediaFetchTimeout)
 				sp.resolveIngressEventMedia(ctx, &shared)
 				cancel()
-				for _, item := range items {
-					item.event.Images = slices.Clone(shared.Images)
-					item.event.Files = slices.Clone(shared.Files)
-					item.event.Unsupported = slices.Clone(shared.Unsupported)
-					item.event.MediaRefs = nil
-					go runOne(item)
+				for i := range items {
+					items[i].event.Images = slices.Clone(shared.Images)
+					items[i].event.Files = slices.Clone(shared.Files)
+					items[i].event.Unsupported = slices.Clone(shared.Unsupported)
+					items[i].event.MediaRefs = nil
 				}
+				runBatch(items)
 			}(sem)
 		} else {
-			for _, item := range sem {
-				sp.semanticWg.Add(1)
-				go runOne(item)
-			}
+			runBatch(sem)
 		}
 	}
 }
@@ -2498,7 +2538,8 @@ func (sp *Super) recoverHeldSelfMentionTriggers() {
 
 // rule is the snapshot the hook evaluated; a verdict for a rule whose execution
 // policy changed meanwhile is dropped rather than run under the new policy.
-func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, result IngressSemanticResult, hookErr error) {
+// Returns true when a v7 semantic reply/draft rule claimed ev.MsgKey.
+func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, result IngressSemanticResult, hookErr error) (claimedReply bool) {
 	ruleID := rule.ID
 	// Read extension settings and conversation existence before taking sp.mu:
 	// configure paths hold h.mu while writing SQLite and conversation writes
@@ -2663,6 +2704,7 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 		return
 	}
 	rollback := func() {
+		claimedReply = false
 		_ = tx.Rollback()
 		sp.st.Seq = prevSeq
 		sp.mu.Unlock()
@@ -2679,6 +2721,25 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 		return
 	}
 	if verdict == watchActionWake && v7Rule {
+		if !cfg.isReaction() && !cur.IncludeSelf && sp.selfRepliedAfterLocked(tx, ev.ConvID, ev.Topic, ev.At) {
+			if err := updateWatchHitMetadataTx(tx, cur.ID, ev.MsgKey, result.LatencyMs, watchSelfRepliedReason, ev, now); err != nil {
+				log.Printf("watch %s self-replied hit metadata: %v", ruleID, err)
+				rollback()
+				return
+			}
+			if err := markWatchHitsSelfRepliedTx(tx, cur.ID, ev.MsgKey); err != nil {
+				log.Printf("watch %s self-replied hit mark: %v", ruleID, err)
+				rollback()
+				return
+			}
+			if err := tx.Commit(); err != nil {
+				log.Printf("watch %s self-replied commit: %v", ruleID, err)
+				rollback()
+				return
+			}
+			sp.mu.Unlock()
+			return
+		}
 		note, err := watchQuotaExceededTx(tx, cur, now)
 		if err != nil {
 			log.Printf("watch %s semantic quota: %v", ruleID, err)
@@ -2705,6 +2766,36 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 			}
 			sp.mu.Unlock()
 			return
+		}
+		if !cfg.isReaction() {
+			firstReply, err := claimWatchHit(tx, watchReplyClaimPrefix, ev.MsgKey, cur.ID, now)
+			if err != nil {
+				log.Printf("watch %s reply claim: %v", ruleID, err)
+				rollback()
+				return
+			}
+			if !firstReply {
+				if err := updateWatchHitMetadataTx(tx, cur.ID, ev.MsgKey, result.LatencyMs, "已由其他消息回复规则处理", ev, now); err != nil {
+					log.Printf("watch %s reply dedup metadata: %v", ruleID, err)
+					rollback()
+					return
+				}
+				if _, err := tx.Exec(`UPDATE ext_watch_hits SET verdict = ? WHERE rule_id = ? AND msg_key = ?`,
+					watchVerdictSkip, cur.ID, ev.MsgKey); err != nil {
+					log.Printf("watch %s reply dedup verdict: %v", ruleID, err)
+					rollback()
+					return
+				}
+				if err := tx.Commit(); err != nil {
+					log.Printf("watch %s reply dedup commit: %v", ruleID, err)
+					rollback()
+					return
+				}
+				takenOver = true
+				sp.mu.Unlock()
+				return
+			}
+			claimedReply = true
 		}
 	}
 
@@ -2930,6 +3021,7 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 			sp.sendWatchReaction(*reaction)
 		}()
 	}
+	return claimedReply
 }
 
 // fireWatchTimerTimeoutLocked atomically consumes a one-shot wake-on or
