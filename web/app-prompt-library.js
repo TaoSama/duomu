@@ -131,6 +131,7 @@ duomuApp.register(function* (shared) {
       (0, shared.trackOverlay)(dlg, null, () => dlg.close());
     }
     if (!shared.touchMQ.matches) setTimeout(() => (0, shared.$)("#prompt-field-0", dlg)?.focus(), 0);
+    return dlg;
   }
   function showList(nextTab = tab) {
     view = "list"; tab = nextTab; query = ""; current = null;

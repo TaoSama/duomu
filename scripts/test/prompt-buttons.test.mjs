@@ -49,3 +49,11 @@ test("comparison is available on messages and selection, never the composer", ()
   assert.match(instruction("summary", "topic"), /timeline/);
   assert.match(instruction("compare"), /<details>/);
 });
+
+test("idle composers keep their default shortcut order", () => {
+  const { composerActions } = model();
+  assert.deepEqual(Array.from(composerActions("super", false)), ["plan", "summary"]);
+  assert.deepEqual(Array.from(composerActions("topic", false)), ["summary"]);
+  assert.deepEqual(Array.from(composerActions("pane", false)), ["summary", "diff"]);
+  assert.deepEqual(Array.from(composerActions("ext", false)), ["summary"]);
+});

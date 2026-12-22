@@ -141,7 +141,7 @@ duomuApp.register(function* (shared) {
   const viewFor = (kind) => kind === "super" ? "collie" : kind;
 
   const draftOwner = (form) => form._optDraft?.() || form._selectDraft?.();
-  async function writeDraft(target, text, { fill, quote, title } = {}) {
+  async function writeDraft(target, text, { fill, quote, title, dock } = {}) {
     if (target.fallback) {
       if (shared.topicReaderName) shared.dismissRun();
       if (shared.view !== "collie") {
@@ -156,7 +156,17 @@ duomuApp.register(function* (shared) {
     if (input.disabled || input.readOnly || form.closest("[hidden]") || (owner && draftOwner(form) !== owner)) return false;
     const value = model.quoteDraft(text, quote);
     if (fill) {
-      shared.openBuiltinPromptFill({ form, input, owner }, text, { title, quote, optionalLast: title === model.label("plan") });
+      if (dock && !dock.getClientRects().length) return false;
+      const fillDialog = shared.openBuiltinPromptFill({ form, input, owner }, text, { title, quote, optionalLast: title === model.label("plan") });
+      if (dock && fillDialog) {
+        const cbox = dock.parentElement;
+        const observer = new MutationObserver(() => {
+          const currentDock = cbox.querySelector(".prompt-buttons-dock");
+          if (currentDock && getComputedStyle(currentDock).display === "none" && fillDialog.open) fillDialog.close();
+        });
+        observer.observe(cbox, { subtree: true, attributes: true, attributeFilter: ["hidden"] });
+        fillDialog.addEventListener("close", () => observer.disconnect(), { once: true });
+      }
     } else {
       input.value = duomuPromptLibrary.append(input.value, value);
       input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -165,7 +175,7 @@ duomuApp.register(function* (shared) {
     return true;
   }
 
-  async function act(id, quote = "", kind, inbox = null) {
+  async function act(id, quote = "", kind, inbox = null, dock = null) {
     if (!enabled()) return;
     const context = { ...contextOf(kind), auth: shared.signOutVersion, inbox };
     const question = model.instruction(id, context.kind);
@@ -184,7 +194,7 @@ duomuApp.register(function* (shared) {
       return;
     }
     const target = destination(context);
-    if (target) await writeDraft(target, question, { fill: mode === "fill", quote, title: model.label(id) });
+    if (target) await writeDraft(target, question, { fill: mode === "fill", quote, title: model.label(id), dock });
   }
 
   function renderReady(run) {
@@ -275,7 +285,7 @@ duomuApp.register(function* (shared) {
       else if (inboxCard) quote = [...inboxCard.querySelectorAll(".conv-bubble, .gh-body .msg, .gh-tl-body")]
         .slice(-12).map((node) => node.textContent.trim()).filter(Boolean).join("\n\n");
     }
-    void act(id, quote, kind, inbox).catch((err) => shared.toast(err.message, "attn"));
+    void act(id, quote, kind, inbox, button.closest(".prompt-buttons-dock")).catch((err) => shared.toast(err.message, "attn"));
   });
 
   window.DuomuI18n?.onChange?.(sync);
