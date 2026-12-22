@@ -532,6 +532,123 @@ test("R2 P1-2: unreadable non-standard port card never suppresses a valid inline
   assert.ok(mDefaultPort.anchors[1].card);
 });
 
+test("R3 P1-1: repeated query parameter order preserves first-value identity while ignoring different-key order", () => {
+  const h = loadReaderHarness();
+  const reader = h.context.duomuLarkReader;
+  const mCardDiffOrder = buildMessageFixture("larkx:group1", "om_r3_dup_param_card", [
+    { cls: "im-rich-link", href: "https://example.feishu.cn/sheets/SheetOrder1?sheet=First&sheet=Second" },
+    { cls: "im-link-card", href: "https://example.feishu.cn/sheets/SheetOrder1?sheet=Second&sheet=First" },
+  ]);
+  const mInlineDiffOrder = buildMessageFixture("larkx:group1", "om_r3_dup_param_inline", [
+    { cls: "im-rich-link", href: "https://example.feishu.cn/sheets/SheetOrder2?sheet=First&sheet=Second" },
+    { cls: "im-rich-link", href: "https://example.feishu.cn/sheets/SheetOrder2?sheet=Second&sheet=First" },
+    { cls: "im-rich-link", href: "https://example.feishu.cn/sheets/SheetOrder2?range=A1&range=B2" },
+    { cls: "im-rich-link", href: "https://example.feishu.cn/sheets/SheetOrder2?range=B2&range=A1" },
+  ]);
+  const mSameOrderDiffKey = buildMessageFixture("larkx:group1", "om_r3_same_order_diff_key", [
+    { cls: "im-rich-link", href: "https://example.feishu.cn/sheets/SheetOrder3?range=A1&sheet=First&utm_source=x&sheet=Second" },
+    { cls: "im-link-card", href: "https://example.feishu.cn/sheets/SheetOrder3?sheet=First&sheet=Second&range=A1" },
+  ]);
+  reader.setInlineEnabled(true);
+  reader.enhanceInline({
+    querySelectorAll: () => [
+      ...mCardDiffOrder.anchors,
+      ...mInlineDiffOrder.anchors,
+      ...mSameOrderDiffKey.anchors,
+    ],
+  });
+
+  assert.equal(mCardDiffOrder.anchors[0].inserted.filter((b) => b.isConnected).length, 1,
+    "card with ?sheet=Second&sheet=First must not suppress inline ?sheet=First&sheet=Second");
+  assert.ok(mCardDiffOrder.anchors[1].card);
+  assert.deepEqual(
+    mInlineDiffOrder.anchors.map((a) => a.inserted.filter((b) => b.isConnected).length),
+    [1, 1, 1, 1],
+    "cardless repeated sheet/range links in different orders must keep independent read buttons",
+  );
+  assert.equal(mSameOrderDiffKey.anchors[0].inserted.filter((b) => b.isConnected).length, 0,
+    "same value order per key with different key order and tracking param still deduplicates");
+  assert.ok(mSameOrderDiffKey.anchors[1].card);
+});
+
+test("R3 P1-2: unreadable raw query/fragment rejected by Go url.ParseQuery/url.Parse never covers valid inline links", () => {
+  const h = loadReaderHarness();
+  const reader = h.context.duomuLarkReader;
+  const badCards = [
+    ["invalid percent escape in utm_source", "om_r3_bad_pct", "https://example.feishu.cn/docx/DocBadPct", "https://example.feishu.cn/docx/DocBadPct?utm_source=%ZZ"],
+    ["semicolon in utm_source", "om_r3_bad_semi", "https://example.feishu.cn/docx/DocBadSemi", "https://example.feishu.cn/docx/DocBadSemi?utm_source=a;b"],
+    ["invalid percent escape in fragment", "om_r3_bad_frag", "https://example.feishu.cn/docx/DocBadFrag", "https://example.feishu.cn/docx/DocBadFrag#%ZZ"],
+    ["backslash in query", "om_r3_bad_bs", "https://example.feishu.cn/docx/DocBadBs", "https://example.feishu.cn/docx/DocBadBs?from=a\\b"],
+  ];
+  const fixtures = badCards.map(([, msgId, inlineHref, cardHref]) =>
+    buildMessageFixture("larkx:group1", msgId, [
+      { cls: "im-rich-link", href: inlineHref },
+      { cls: "im-link-card", href: cardHref },
+    ]));
+  // Percent-encoded semicolon (%3B) is accepted by Go url.ParseQuery and still deduplicates.
+  const validEncodedSemi = buildMessageFixture("larkx:group1", "om_r3_ok_semi", [
+    { cls: "im-rich-link", href: "https://example.feishu.cn/sheets/SheetOkSemi?sheet=a%3Bb&utm_source=copy" },
+    { cls: "im-link-card", href: "https://example.feishu.cn/sheets/SheetOkSemi?sheet=a%3Bb" },
+  ]);
+  reader.setInlineEnabled(true);
+  reader.enhanceInline({
+    querySelectorAll: () => [
+      ...fixtures.flatMap((m) => m.anchors),
+      ...validEncodedSemi.anchors,
+    ],
+  });
+
+  for (let i = 0; i < badCards.length; i++) {
+    const [label] = badCards[i];
+    const [inlineAnchor, cardAnchor] = fixtures[i].anchors;
+    assert.equal(inlineAnchor.inserted.filter((b) => b.isConnected).length, 1,
+      `${label}: valid inline link must retain 阅读正文`);
+    assert.equal(cardAnchor.card, null,
+      `${label}: unreadable card must not receive a reader button`);
+  }
+  assert.equal(validEncodedSemi.anchors[0].inserted.filter((b) => b.isConnected).length, 0,
+    "valid percent-encoded semicolon %3B is accepted and deduplicates matching inline link");
+  assert.ok(validEncodedSemi.anchors[1].card);
+});
+
+test("R3 P1-3: percent-encoded equivalent fragments deduplicate while staying distinct from query params", () => {
+  const h = loadReaderHarness();
+  const reader = h.context.duomuLarkReader;
+  const mCardFrag = buildMessageFixture("larkx:group1", "om_r3_frag_card", [
+    { cls: "im-rich-link", href: "https://example.feishu.cn/docx/DocFrag1#%41bc" },
+    { cls: "im-link-card", href: "https://example.feishu.cn/docx/DocFrag1#Abc" },
+  ]);
+  const mCardFragRev = buildMessageFixture("larkx:group1", "om_r3_frag_card_rev", [
+    { cls: "im-rich-link", href: "https://example.feishu.cn/docx/DocFrag2#Abc" },
+    { cls: "im-link-card", href: "https://example.feishu.cn/docx/DocFrag2#%41bc" },
+  ]);
+  const mInlineFrag = buildMessageFixture("larkx:group1", "om_r3_frag_inline", [
+    { cls: "im-rich-link", href: "https://example.feishu.cn/sheets/SheetFragCol?sheet=Same" },
+    { cls: "im-rich-link", href: "https://example.feishu.cn/sheets/SheetFragCol#Same" },
+    { cls: "im-rich-link", href: "https://example.feishu.cn/sheets/SheetFragCol#%53ame" },
+  ]);
+  reader.setInlineEnabled(true);
+  reader.enhanceInline({
+    querySelectorAll: () => [
+      ...mCardFrag.anchors,
+      ...mCardFragRev.anchors,
+      ...mInlineFrag.anchors,
+    ],
+  });
+
+  assert.equal(mCardFrag.anchors[0].inserted.filter((b) => b.isConnected).length, 0,
+    "#%41bc inline link deduplicates against #Abc card");
+  assert.ok(mCardFrag.anchors[1].card);
+  assert.equal(mCardFragRev.anchors[0].inserted.filter((b) => b.isConnected).length, 0,
+    "#Abc inline link deduplicates against #%41bc card");
+  assert.ok(mCardFragRev.anchors[1].card);
+  assert.deepEqual(
+    mInlineFrag.anchors.map((a) => a.inserted.filter((b) => b.isConnected).length),
+    [1, 1, 0],
+    "?sheet=Same stays distinct from #Same while #%53ame collapses into #Same",
+  );
+});
+
 test("mixed message keeps inline read button for cardless docs while suppressing card-covered docs", () => {
   const h = loadReaderHarness();
   const reader = h.context.duomuLarkReader;

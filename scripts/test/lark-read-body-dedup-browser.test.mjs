@@ -290,6 +290,122 @@ function fixtureMessages(conv, lang) {
         ],
       },
     },
+    // 9. R3 P1-1: repeated query parameter order (?sheet=First&sheet=Second vs ?sheet=Second&sheet=First)
+    {
+      ...base,
+      id: "msg-r3-param-order",
+      at: at(3),
+      text: "Repeated query param order",
+      view: {
+        kind: "post",
+        nodes: [
+          {
+            kind: "paragraph",
+            children: [
+              { kind: "link", tone: "sheet", name: sheetShort, text: "First then Second", url: "https://example.feishu.cn/sheets/ReviewOrder1?sheet=First&sheet=Second" },
+            ],
+          },
+          {
+            kind: "link-card",
+            tone: "sheet",
+            url: "https://example.feishu.cn/sheets/ReviewOrder1?sheet=Second&sheet=First",
+            text: "Second then First",
+            name: en ? "Spreadsheet" : "电子表格",
+            meta: en ? "Alex Chen" : "成员甲",
+            updated_at: updated,
+          },
+        ],
+      },
+    },
+    // 10. R3 P1-2: unreadable raw query/fragment cards (?utm_source=%ZZ, ?utm_source=a;b, #%ZZ) must not cover valid links
+    {
+      ...base,
+      id: "msg-r3-bad-query-cards",
+      at: at(2),
+      text: "Bad query cards",
+      view: {
+        kind: "post",
+        nodes: [
+          {
+            kind: "paragraph",
+            children: [
+              { kind: "link", tone: "docx", name: docShort, text: "Valid Pct", url: "https://example.feishu.cn/docx/ReviewBadPct" },
+              { kind: "text", text: " · " },
+              { kind: "link", tone: "docx", name: docShort, text: "Valid Semi", url: "https://example.feishu.cn/docx/ReviewBadSemi" },
+              { kind: "text", text: " · " },
+              { kind: "link", tone: "docx", name: docShort, text: "Valid Frag", url: "https://example.feishu.cn/docx/ReviewBadFrag" },
+            ],
+          },
+          {
+            kind: "link-card",
+            tone: "docx",
+            url: "https://example.feishu.cn/docx/ReviewBadPct?utm_source=%ZZ",
+            text: "Bad Pct Card",
+            name: docLabel,
+            meta: en ? "Alex Chen" : "成员甲",
+            updated_at: updated,
+          },
+          {
+            kind: "link-card",
+            tone: "docx",
+            url: "https://example.feishu.cn/docx/ReviewBadSemi?utm_source=a;b",
+            text: "Bad Semi Card",
+            name: docLabel,
+            meta: en ? "Alex Chen" : "成员甲",
+            updated_at: updated,
+          },
+          {
+            kind: "link-card",
+            tone: "docx",
+            url: "https://example.feishu.cn/docx/ReviewBadFrag#%ZZ",
+            text: "Bad Frag Card",
+            name: docLabel,
+            meta: en ? "Alex Chen" : "成员甲",
+            updated_at: updated,
+          },
+        ],
+      },
+    },
+    // 11. R3 P1-3: equivalent percent-encoded fragment (#%41bc vs #Abc) deduplicates while ?sheet=Same stays separate
+    {
+      ...base,
+      id: "msg-r3-encoded-frag",
+      at: at(1),
+      text: "Encoded fragment dedup",
+      view: {
+        kind: "post",
+        nodes: [
+          {
+            kind: "paragraph",
+            children: [
+              { kind: "link", tone: "docx", name: docShort, text: "Encoded Section", url: "https://example.feishu.cn/docx/ReviewFragEq#%41bc" },
+              { kind: "text", text: " · " },
+              { kind: "link", tone: "sheet", name: sheetShort, text: "Query Same", url: "https://example.feishu.cn/sheets/ReviewFragSame?sheet=Same" },
+              { kind: "text", text: " · " },
+              { kind: "link", tone: "sheet", name: sheetShort, text: "Encoded Hash Same", url: "https://example.feishu.cn/sheets/ReviewFragSame#%53ame" },
+            ],
+          },
+          {
+            kind: "link-card",
+            tone: "docx",
+            url: "https://example.feishu.cn/docx/ReviewFragEq#Abc",
+            text: "Decoded Section Card",
+            name: docLabel,
+            meta: en ? "Alex Chen" : "成员甲",
+            updated_at: updated,
+          },
+          {
+            kind: "link-card",
+            tone: "sheet",
+            url: "https://example.feishu.cn/sheets/ReviewFragSame#Same",
+            text: "Hash Same Card",
+            name: en ? "Spreadsheet" : "电子表格",
+            meta: en ? "Alex Chen" : "成员甲",
+            updated_at: updated,
+          },
+        ],
+      },
+    },
   ];
 }
 
@@ -394,6 +510,9 @@ for (const cfg of CASES) {
         sublocationDiff: readMsg("msg-sublocation-diff"),
         wikiTableView: readMsg("msg-wiki-table-view"),
         portUnreadableCard: readMsg("msg-port-unreadable-card"),
+        r3ParamOrder: readMsg("msg-r3-param-order"),
+        r3BadQueryCards: readMsg("msg-r3-bad-query-cards"),
+        r3EncodedFrag: readMsg("msg-r3-encoded-frag"),
         overflow: Math.max(
           (scroller?.scrollWidth || 0) - (scroller?.clientWidth || 0),
           document.documentElement.scrollWidth - innerWidth,
@@ -457,6 +576,33 @@ for (const cfg of CASES) {
     assert.equal(inspect.portUnreadableCard.inlineBtns.length, 1,
       `valid inline link must keep its read button: ${JSON.stringify(inspect.portUnreadableCard)}`);
     assert.equal(inspect.portUnreadableCard.inlineBtns[0].url, "https://example.feishu.cn/docx/ReviewDocPort");
+
+    // 9. R3 P1-1: repeated query parameter order preserves first-value identity
+    assert.equal(inspect.r3ParamOrder.cardBtns.length, 1);
+    assert.equal(inspect.r3ParamOrder.inlineBtns.length, 1,
+      `?sheet=First&sheet=Second must not be suppressed by ?sheet=Second&sheet=First card: ${JSON.stringify(inspect.r3ParamOrder)}`);
+    assert.equal(inspect.r3ParamOrder.inlineBtns[0].url, "https://example.feishu.cn/sheets/ReviewOrder1?sheet=First&sheet=Second");
+
+    // 10. R3 P1-2: invalid raw query/fragment cards (?utm_source=%ZZ, ?utm_source=a;b, #%ZZ) never cover valid links
+    assert.equal(inspect.r3BadQueryCards.cardBtns.length, 0,
+      `unreadable query/fragment cards must not get reader buttons: ${JSON.stringify(inspect.r3BadQueryCards)}`);
+    assert.deepEqual(
+      inspect.r3BadQueryCards.inlineBtns.map((b) => b.url),
+      [
+        "https://example.feishu.cn/docx/ReviewBadPct",
+        "https://example.feishu.cn/docx/ReviewBadSemi",
+        "https://example.feishu.cn/docx/ReviewBadFrag",
+      ],
+      `valid inline links must keep read buttons: ${JSON.stringify(inspect.r3BadQueryCards)}`,
+    );
+
+    // 11. R3 P1-3: #%41bc deduplicates with #Abc and #%53ame deduplicates with #Same while ?sheet=Same stays independent
+    assert.equal(inspect.r3EncodedFrag.cardBtns.length, 2);
+    assert.deepEqual(
+      inspect.r3EncodedFrag.inlineBtns.map((b) => b.url),
+      ["https://example.feishu.cn/sheets/ReviewFragSame?sheet=Same"],
+      `equivalent encoded fragments must deduplicate while ?sheet=Same stays separate: ${JSON.stringify(inspect.r3EncodedFrag)}`,
+    );
 
     // Clicking the bottom card's book-open button still opens the Feishu reader cleanly
     await page.locator('[data-msg-id="msg-post-at-card"] .lk-read-card-button').click();
