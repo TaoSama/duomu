@@ -343,7 +343,7 @@
 
   // Frontend localization for built-in and well-known extension manifests (zero Go API changes).
   const EXT_MANIFEST_EN = {
-    "prompt-buttons": { name: "Shortcut buttons", label: "Shortcut buttons", description: "Previews send only the selected content to the Router model." },
+    "prompt-buttons": { name: "Shortcut buttons", label: "Shortcut buttons", description: "Trigger reusable prompts across surfaces. Previews send only selected or current draft content to the configured Router or Small Model extension (falling back safely to Router)." },
     kb: {
       label: "Knowledge Base",
       name: "Knowledge Base",

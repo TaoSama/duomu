@@ -220,7 +220,7 @@
         const sendReply = `<button type="button" class="btn ${personalSend ? "" : "primary "}small conv-act-btn" data-conv-send-reply>${ico("send")}<span>${esc(sendBtnLabel)}</span></button>`;
         const sendPersonal = personalSend ? `<button type="button" class="btn primary small conv-act-btn" data-conv-send-reply data-conv-send-personal>${ico("send")}<span>${esc(tx("inbox.sendAsSelf", null, "以本人发送"))}</span></button>` : "";
         dockBody = `<div class="conv-dock-hint">${logo(c.ext)}<span>${esc(replyHint)}</span></div>
-          <div class="cbox conv-cbox" data-send-media="${esc(sendMedia)}">${window.duomuPromptButtons?.buttons(window.duomuPromptButtons.inboxActions?.("reply") ?? ["reply"], "dock") || ""}<div class="files" hidden></div><div class="conv-media-warn" data-conv-media-warn hidden></div>
+          <div class="cbox conv-cbox" data-send-media="${esc(sendMedia)}"><div class="files" hidden></div><div class="conv-media-warn" data-conv-media-warn hidden></div>
             ${larkReply ? duomuInboxLark.quoteHTML(larkReply, lark) : ""}
             <textarea class="conv-input" rows="1" data-conv-input placeholder="${esc(inputHint)}">${esc(inputText)}</textarea>
             ${composerBar(attachBtn + emojiBtn, topicCancel + sendReply + sendPersonal, sendLabel)}
@@ -248,13 +248,16 @@
           const generate = `<button type="button" class="btn primary small conv-act-btn" data-conv-draft-gen ${draft?.loading ? "disabled" : ""}>${ico("sparkles")}<span>${esc(draft?.loading ? tx("inbox.genDrafting", null, "起草中…") : tx("inbox.genDraft", null, "生成草稿"))}</span></button>`;
           const direct = `<button type="button" class="btn small conv-act-btn" data-conv-send-reply data-conv-ai-direct ${inputText.trim() ? "" : "hidden"} title="${esc(directBtnTitle)}">${ico("send")}<span>${esc(directBtnLabel)}</span></button>`;
           const draftSc = tx("inbox.shortcutDraft", null, "起草");
-          const aiChips = window.duomuPromptButtons?.inboxChips?.("ai") || [
+          const pbOn = !globalThis.document?.documentElement?.classList?.contains?.("prompt-buttons-off");
+          const aiChips = window.duomuPromptButtons?.inboxChips?.("ai", pbOn) || [
             { attr: "data-conv-ai-quick", value: "先回复收到，告知我会跟进", label: tx("inbox.quickAck", null, "先回收到") },
             { attr: "data-conv-ai-quick", value: "说明正在排查，有进展同步", label: tx("inbox.quickProg", null, "同步进展") },
             { attr: "data-conv-ai-quick", value: "礼貌说明改期到明天下午", label: tx("inbox.quickResched", null, "礼貌改期") },
           ];
           dockBody = `<div class="conv-dock-hint">${ico("sparkles")}<span>${esc(tx("inbox.aiHint", null, "AI 读取最近消息起草回复；若框内已是成品，可直接发送跳过起草"))}</span></div>
-            <div class="conv-quick-row">${aiChips.map((chip) => `<button type="button" class="conv-chip-btn" ${chip.attr}="${esc(chip.value)}">${esc(chip.label)}</button>`).join("")}</div>
+            <div class="conv-quick-row" data-conv-quick-mode="ai">${aiChips.map((chip) => chip.promptId
+              ? `<button type="button" class="conv-chip-btn" data-prompt-button="${esc(chip.promptId)}" data-prompt-surface="inbox" data-prompt-tone="${esc(chip.tone || "language")}">${esc(chip.label)}</button>`
+              : `<button type="button" class="conv-chip-btn" ${chip.attr}="${esc(chip.value)}">${esc(chip.label)}</button>`).join("")}</div>
             <div class="cbox conv-cbox" data-send-media="draft"><div class="files" hidden></div><div class="conv-media-warn" data-conv-media-warn hidden></div>
               <textarea class="conv-input" rows="1" data-conv-input placeholder="${esc(tx("inbox.aiInputPh", null, "输入回复意图（或直接粘贴草稿后点「直接发送」）…"))}">${esc(inputText)}</textarea>
               ${composerBar(attachBtn, direct + generate, draftSc)}
@@ -263,14 +266,15 @@
       } else {
         const askBtn = `<button type="button" class="btn primary small conv-act-btn" data-conv-send-collie${messageAlert ? " data-wb-inbox-watch" : ""}>${ico("bot")}<span>${esc(messageAlert ? tx("inbox.watchAlertBtn", null, "交给 Duomu 盯着") : workbench ? tx("inbox.handoffBtn", null, "交给 Duomu") : tx("inbox.modeDuomu", null, "发给 Duomu"))}</span></button>`;
         const handoffContext = !workbench || ctxN ? tx("inbox.handoffCtx", { name: c.name || c.chat, n: ctxN || 1 }, `附带「${c.name || c.chat}」最近 ${ctxN || 1} 条消息上下文 · `) : "";
-        const duomuChips = window.duomuPromptButtons?.inboxChips?.("duomu") || [
+        const pbOn = !globalThis.document?.documentElement?.classList?.contains?.("prompt-buttons-off");
+        const duomuChips = window.duomuPromptButtons?.inboxChips?.("duomu", pbOn) || [
           { attr: "data-conv-duomu-quick", value: "帮我总结这个会话的重点结论和待办", label: tx("inbox.duomuQuickSum", null, "总结要点") },
           { attr: "data-conv-duomu-quick", value: "根据会话里提到的报错和需求，帮我查一下相关代码", label: tx("inbox.duomuQuickCode", null, "查相关代码") },
           { attr: "data-conv-duomu-quick", value: "把会话里需要我处理的事情列个清单", label: tx("inbox.duomuQuickTodo", null, "提取待办") },
         ];
         const handoffHint = `<div class="conv-dock-hint">${ico("bot")}<span>${esc(handoffContext + tx("inbox.handoffOnly", { ch: chName }, `仅发给 Duomu，不发回${chName}`))}</span></div>
-          <div class="conv-quick-row">${duomuChips.map((chip) => chip.promptId
-            ? `<button type="button" class="conv-chip-btn" data-prompt-button="${esc(chip.promptId)}" data-prompt-tone="${esc(chip.tone || "analysis")}">${esc(chip.label)}</button>`
+          <div class="conv-quick-row" data-conv-quick-mode="duomu">${duomuChips.map((chip) => chip.promptId
+            ? `<button type="button" class="conv-chip-btn" data-prompt-button="${esc(chip.promptId)}" data-prompt-surface="inbox" data-prompt-tone="${esc(chip.tone || "analysis")}">${esc(chip.label)}</button>`
             : `<button type="button" class="conv-chip-btn" ${chip.attr}="${esc(chip.value)}">${esc(chip.label)}</button>`).join("")}</div>`;
         const handoffInput = `<textarea class="conv-input" rows="1" data-conv-input placeholder="${esc(tx("inbox.duomuInputPh", null, "让 Duomu 总结、查代码或派活处理…"))}">${esc(inputText)}</textarea>`;
         dockBody = `${messageAlert ? "" : handoffHint}<div class="cbox conv-cbox" data-send-media="all"><div class="files" hidden></div>

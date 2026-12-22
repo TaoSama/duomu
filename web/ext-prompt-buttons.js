@@ -12,6 +12,7 @@
   }[c]));
   const ico = (name, cls = "") => window.duomuIcons?.svg(name, cls) || "";
   const isEn = () => !!globalThis.DuomuI18n?.isEn?.();
+  const isComposerDock = (d) => d === "top" || d === "tools" || d === "left" || d === "right";
 
   const TONES = [
     { id: "analysis", key: "pb.toneAnalysis", zh: "雾靛蓝 · 分析" },
@@ -41,35 +42,50 @@
     return tx("pb.modeDraft", null, "写入草稿");
   }
 
+  function dockLabelText(dock) {
+    switch (dock) {
+      case "top": return tx("pb.mountDock", null, "输入框");
+      case "tools": return tx("pb.mountDockTools", null, "工具栏");
+      case "left": return tx("pb.mountDockLeft", null, "输入框左");
+      case "right": return tx("pb.mountDockRight", null, "输入框右");
+      case "finder": return tx("pb.mountDockFinder", null, "仅快捷面板");
+      default: return "";
+    }
+  }
+
   function mountSummary(item) {
     const m = item.mounts || {};
     const tags = [];
-    if (m.dock === "top") {
+    if (m.dock && m.dock !== "none") {
+      const dockTxt = dockLabelText(m.dock);
       const scope = m.session_scope === "main" ? tx("pb.mountMain", null, "主会话")
         : m.session_scope === "single" ? tx("pb.mountSingle", null, "单会话")
         : m.session_scope === "dev" ? tx("pb.mountDev", null, "开发会话")
+        : m.session_scope === "aside" ? tx("pb.mountAside", null, "侧边聊天")
         : "";
-      tags.push(scope ? `${tx("pb.mountDock", null, "输入框")} · ${scope}` : tx("pb.mountDock", null, "输入框"));
+      tags.push(scope ? `${dockTxt} · ${scope}` : dockTxt);
     }
     if (m.message) tags.push(tx("pb.mountMessage", null, "AI 消息"));
     if (m.selection) tags.push(tx("pb.mountSelection", null, "划词"));
     if (m.code) tags.push(tx("pb.mountCode", null, "代码块"));
     if (m.inbox) {
       const inboxMap = {
-        reply: tx("pb.mountInbox", null, "收件箱"),
-        duomu: tx("pb.mountInbox", null, "收件箱"),
+        ai: tx("pb.mountInboxAi", null, "AI 帮回"),
+        duomu: tx("pb.mountInboxDuomu", null, "发给 Duomu"),
         github: "GitHub",
       };
       tags.push(inboxMap[m.inbox] || tx("pb.mountInbox", null, "收件箱"));
     }
     if (item.when === "error") tags.push(tx("pb.whenError", null, "仅出错态"));
+    if (item.when === "working") tags.push(tx("pb.whenWorking", null, "仅运行中"));
+    if (item.when === "done") tags.push(tx("pb.whenDone", null, "仅完成后"));
     if (item.when === "hook") tags.push(item.match ? `${tx("pb.whenHook", null, "标记触发")}:${item.match}` : tx("pb.whenHook", null, "标记触发"));
     return tags;
   }
 
   function groupOfBuiltin(item) {
     const m = item.mounts || {};
-    if (m.dock === "top") return "composer";
+    if (isComposerDock(m.dock) || m.dock === "finder") return "composer";
     if (m.message) return "message";
     if (m.inbox) return "inbox";
     return "context";
@@ -80,14 +96,14 @@
     const snippet = String(item.prompt || "").replace(/\s+/g, " ").trim();
     const mounts = mountSummary(item);
     const orderControls = `<span class="pb-order-btns">
-      <button type="button" class="pb-order-btn" data-pb-move="up" data-pb-id="${esc(item.id)}" ${idx === 0 ? "disabled" : ""} aria-label="${esc(tx("pb.moveUp", null, "上移"))}" title="${esc(tx("pb.moveUp", null, "上移"))}">${ico("chevron-up")}</button>
-      <button type="button" class="pb-order-btn" data-pb-move="down" data-pb-id="${esc(item.id)}" ${idx >= total - 1 ? "disabled" : ""} aria-label="${esc(tx("pb.moveDown", null, "下移"))}" title="${esc(tx("pb.moveDown", null, "下移"))}">${ico("chevron-down")}</button>
+      <button type="button" class="icon-btn" data-pb-move="up" data-pb-id="${esc(item.id)}" ${idx === 0 ? "disabled" : ""} aria-label="${esc(tx("pb.moveUp", null, "上移"))}" title="${esc(tx("pb.moveUp", null, "上移"))}">${ico("chevron-up")}</button>
+      <button type="button" class="icon-btn" data-pb-move="down" data-pb-id="${esc(item.id)}" ${idx >= total - 1 ? "disabled" : ""} aria-label="${esc(tx("pb.moveDown", null, "下移"))}" title="${esc(tx("pb.moveDown", null, "下移"))}">${ico("chevron-down")}</button>
     </span>`;
-    return `<div class="pb-row${item.enabled ? "" : " is-off"}" data-pb-item="${esc(item.id)}">
+    return `<div class="pb-row${item.enabled ? "" : " is-off"}" data-pb-item="${esc(item.id)}" draggable="true">
       <span class="pb-ico" data-prompt-tone="${esc(item.tone || "analysis")}">${ico(item.icon || "sparkles")}</span>
       <div class="pb-row-main">
         <div class="pb-row-top">
-          <span class="pb-row-name">${esc(name)}</span>
+          <span class="pb-row-name" title="${esc(name)}">${esc(name)}</span>
           <span class="pill plain">${esc(modePill(item.mode))}</span>
           ${mounts.map((t) => `<span class="pill plain">${esc(t)}</span>`).join("")}
           ${item.builtin && item.modified ? `<span class="pill info">${esc(tx("pb.modified", null, "已修改"))}</span>` : ""}
@@ -118,11 +134,14 @@
     const builtins = items.filter((it) => it.builtin);
     const customs = items.filter((it) => !it.builtin);
     const enabledBuiltins = builtins.filter((it) => it.enabled).length;
-    const anyModified = builtins.some((it) => it.modified || !it.enabled);
+    const defaultsEnabled = data.defaults_enabled !== false;
+    const anyModified = builtins.some((it) => it.modified || !it.enabled) || !defaultsEnabled;
     const customLimit = data.custom_limit || 32;
+    const anyCustomOn = customs.some((it) => it.enabled);
+    const anyCustomOff = customs.some((it) => !it.enabled);
 
     const groups = [
-      { id: "composer", title: tx("pb.groupComposer", null, "输入框顶栏"), list: [] },
+      { id: "composer", title: tx("pb.groupComposer", null, "输入框停靠位"), list: [] },
       { id: "message", title: tx("pb.groupMessage", null, "AI 消息底栏"), list: [] },
       { id: "context", title: tx("pb.groupContext", null, "划词与代码块"), list: [] },
       { id: "inbox", title: tx("pb.groupInbox", null, "外部收件箱"), list: [] },
@@ -160,11 +179,12 @@
         const name = isEn() ? (tpl.label_en || tpl.label) : tpl.label;
         const summary = isEn() ? (st.summary_en || st.summary) : st.summary;
         const mounts = mountSummary(tpl);
+        const capReached = customs.length >= customLimit;
         return `<div class="pb-row" data-pb-starter="${esc(st.id)}">
           <span class="pb-ico" data-prompt-tone="${esc(tpl.tone || "analysis")}">${ico(tpl.icon || "sparkles")}</span>
           <div class="pb-row-main">
             <div class="pb-row-top">
-              <span class="pb-row-name">${esc(name)}</span>
+              <span class="pb-row-name" title="${esc(name)}">${esc(name)}</span>
               <span class="pill plain">${esc(modePill(tpl.mode))}</span>
               ${mounts.map((t) => `<span class="pill plain">${esc(t)}</span>`).join("")}
             </div>
@@ -173,7 +193,8 @@
           <div class="pb-row-acts">
             ${st.added
               ? `<span class="pill ok">${esc(tx("pb.starterAdded", null, "已添加"))}</span>`
-              : `<button type="button" class="btn small" data-pb-add-starter="${esc(st.id)}"${customs.length >= customLimit ? " disabled" : ""}>${esc(tx("pb.starterAdd", null, "添加"))}</button>`}
+              : `<button type="button" class="btn ghost small" data-pb-add-starter-paused="${esc(st.id)}"${capReached ? " disabled" : ""}>${esc(tx("pb.starterAddPaused", null, "先暂停添加"))}</button>
+                 <button type="button" class="btn small" data-pb-add-starter="${esc(st.id)}"${capReached ? " disabled" : ""}>${esc(tx("pb.starterAdd", null, "立即启用"))}</button>`}
           </div>
         </div>`;
       }).join("")}</div>
@@ -209,14 +230,29 @@
           </div>`)
       : "";
 
+    const loadBanner = data.load_error
+      ? `<div class="card"><div class="form"><p class="ext-warn bad">${esc(data.load_error)}</p>
+          <div class="form-actions">
+            <button type="button" class="btn small" data-pb-import-open>${esc(tx("pb.importBtn", null, "导入 JSON"))}</button>
+            <button type="button" class="btn ghost small" data-pb-reset-all>${esc(tx("pb.resetAll", null, "全部还原默认"))}</button>
+          </div></div></div>`
+      : "";
+
+    const errBanner = state.error && state.data
+      ? `<div class="card"><div class="form"><p class="ext-warn bad">${esc(tx("pb.loadError", { err: state.error }, "读取快捷按钮配置失败：" + state.error))}</p>
+          <div class="form-actions"><button type="button" class="btn small" data-pb-retry>${esc(tx("common.retry", null, "重试"))}</button></div></div></div>`
+      : "";
+
     return `<div class="pb-root" data-pb-root>
+      ${loadBanner}${errBanner}
       <section class="card" data-pb-defaults-card>
         <div class="card-h">
           <div class="pb-h-meta">
-            ${window.duomuIcons?.title ? window.duomuIcons.title("layout-list", esc(tx("pb.defaultsTitle", null, "内置默认按钮"))) : esc(tx("pb.defaultsTitle", null, "内置默认按钮"))}
+            <span class="pb-h-title">${esc(tx("pb.defaultsTitle", null, "内置默认按钮"))}</span>
             <span class="pill plain">${esc(tx("pb.enabledCount", { on: enabledBuiltins, total: builtins.length }, `已开启 ${enabledBuiltins}/${builtins.length}`))}</span>
           </div>
           <div class="pb-h-acts">
+            <button type="button" class="btn ghost small" data-pb-defaults-toggle="${defaultsEnabled ? "off" : "on"}">${esc(defaultsEnabled ? tx("pb.hideDefaults", null, "隐藏未改默认") : tx("pb.showDefaults", null, "恢复未改默认"))}</button>
             ${anyModified ? `<button type="button" class="btn ghost small" data-pb-reset-all>${esc(tx("pb.resetAll", null, "全部还原默认"))}</button>` : ""}
             <button type="button" class="btn ghost small" data-pb-export>${esc(tx("pb.exportBtn", null, "导出 JSON"))}</button>
             <button type="button" class="btn ghost small" data-pb-import-open>${esc(tx("pb.importBtn", null, "导入 JSON"))}</button>
@@ -228,10 +264,13 @@
       <section class="card" data-pb-custom-card>
         <div class="card-h">
           <div class="pb-h-meta">
-            ${window.duomuIcons?.title ? window.duomuIcons.title("sparkles", esc(tx("pb.customTitle", null, "自定义快捷按钮"))) : esc(tx("pb.customTitle", null, "自定义快捷按钮"))}
+            <span class="pb-h-title">${esc(tx("pb.customTitle", null, "自定义快捷按钮"))}</span>
             <span class="pill plain">${customs.length} / ${customLimit}</span>
           </div>
           <div class="pb-h-acts">
+            ${anyCustomOff ? `<button type="button" class="btn ghost small" data-pb-batch-custom="on">${esc(tx("pb.batchEnableCustom", null, "全部启用"))}</button>` : ""}
+            ${anyCustomOn ? `<button type="button" class="btn ghost small" data-pb-batch-custom="off">${esc(tx("pb.batchPauseCustom", null, "全部暂停"))}</button>` : ""}
+            <button type="button" class="btn ghost small" data-pb-describe-open${customs.length >= customLimit ? " disabled" : ""}>${esc(tx("pb.describeBtn", null, "按描述生成"))}</button>
             <button type="button" class="btn primary small" data-pb-new${customs.length >= customLimit ? " disabled" : ""}>${ico("plus")}<span>${esc(tx("pb.newBtn", null, "新增按钮"))}</span></button>
           </div>
         </div>
@@ -242,7 +281,7 @@
         <details class="pb-starters-fold" data-pb-starters-fold${state.startersOpen ? " open" : ""}>
           <summary class="card-h">
             <div class="pb-h-meta">
-              ${window.duomuIcons?.title ? window.duomuIcons.title("library", esc(tx("pb.startersTitle", null, "进阶场景模板库"))) : esc(tx("pb.startersTitle", null, "进阶场景模板库"))}
+              <span class="pb-h-title">${esc(tx("pb.startersTitle", null, "进阶场景模板库"))}</span>
               <span class="pill plain">${esc(tx("pb.itemCount", { n: starters.length }, `${starters.length} 项`))}</span>
             </div>
             ${ico("chevron-down", "pb-fold-chev")}
@@ -253,11 +292,12 @@
 
       <section class="card" data-pb-prefs-card>
         <div class="card-h">
-          ${window.duomuIcons?.title ? window.duomuIcons.title("sliders-horizontal", esc(tx("pb.prefsTitle", null, "预览与联动设置"))) : esc(tx("pb.prefsTitle", null, "预览与联动设置"))}
+          <span class="pb-h-title">${esc(tx("pb.prefsTitle", null, "预览与入口"))}</span>
         </div>
         <div class="pb-pref-row">
           <div class="pb-pref-label">
             <b>${esc(tx("pb.previewEngineLabel", null, "预览所用模型"))}</b>
+            <small>${esc(tx("pb.previewDataHint", null, "预览仅发送当前选中或指定内容，按所选模型路由；小模型不可用时自动回退调度模型。"))}</small>
           </div>
           <div class="pb-pref-ctrl">
             <div class="seg" role="group" aria-label="${esc(tx("pb.previewEngineLabel", null, "预览所用模型"))}">
@@ -269,8 +309,11 @@
         ${smallModelDetail}
         <div class="pb-pref-row">
           <div class="pb-pref-label">
-            <b>${esc(tx("pb.quickFinderLabel", null, "快捷键与提示词库"))}</b>
-            <small>${esc(tx("pb.quickFinderHint", null, "按 Ctrl + . 或 ⌘ + . 可随时呼出快捷按钮面板；输入框输入 : 仍可使用常用提示词模板。"))}</small>
+            <b>${esc(tx("pb.quickEntriesLabel", null, "快捷入口"))}</b>
+          </div>
+          <div class="pb-pref-ctrl">
+            <button type="button" class="btn ghost small" data-pb-open-finder>${esc(tx("pb.openFinderBtn", null, "快捷按钮面板"))}<kbd class="pb-kbd">Ctrl+.</kbd></button>
+            <button type="button" class="btn ghost small" data-pb-open-library>${esc(tx("pb.openLibraryBtn", null, "常用提示词库"))}<kbd class="pb-kbd">:</kbd></button>
           </div>
         </div>
       </section>
@@ -297,17 +340,22 @@
       return {
         id: "",
         builtin_id: "",
+        starter_id: "",
         builtin: false,
         modified: false,
         enabled: true,
         rank: 0,
         label: "",
         label_en: "",
+        show_label: false,
         prompt: "",
         prompt_single: "",
         icon: "sparkles",
         tone: "analysis",
         mode: "draft",
+        input_source: "",
+        inbox_mode: "",
+        confirm_target: "",
         mounts: { dock: "top", session_scope: "", message: false, selection: false, selection_in: ["chat", "doc", "file"], code: false, inbox: "" },
         when: "",
         match: "",
@@ -316,28 +364,35 @@
       };
     }
     const m = item.mounts || {};
+    const dock = ["none", "top", "tools", "left", "right", "finder"].includes(m.dock) ? m.dock : "none";
+    const inbox = m.inbox === "reply" ? "ai" : (m.inbox || "");
     return {
       id: item.id || "",
       builtin_id: item.builtin_id || "",
+      starter_id: item.starter_id || "",
       builtin: !!item.builtin,
       modified: !!item.modified,
       enabled: item.enabled !== false,
       rank: item.rank || 0,
       label: item.label || "",
       label_en: item.label_en || "",
+      show_label: !!item.show_label,
       prompt: item.prompt || "",
       prompt_single: item.prompt_single || "",
       icon: item.icon || "sparkles",
       tone: item.tone || "analysis",
       mode: item.mode || "draft",
+      input_source: item.input_source || "",
+      inbox_mode: item.inbox_mode || "",
+      confirm_target: item.confirm_target || "",
       mounts: {
-        dock: m.dock === "top" ? "top" : "none",
+        dock,
         session_scope: m.session_scope || "",
         message: !!m.message,
         selection: !!m.selection,
         selection_in: Array.isArray(m.selection_in) && m.selection_in.length ? [...m.selection_in] : ["chat", "doc", "file"],
         code: !!m.code,
-        inbox: m.inbox || "",
+        inbox,
       },
       when: item.when || "",
       match: item.match || "",
@@ -346,7 +401,7 @@
     };
   }
 
-  function renderEditorHTML(draft, errText) {
+  function renderEditorHTML(draft, errText, knownTokens = []) {
     const isEdit = !!(draft.id || draft.builtin);
     const title = isEdit ? tx("pb.editorEditTitle", null, "编辑快捷按钮") : tx("pb.editorNewTitle", null, "新增快捷按钮");
     const fieldNames = extractFieldNames(draft.prompt);
@@ -355,15 +410,21 @@
       <label>${esc(tx("pb.fieldParamsTitle", null, "填空参数配置"))}</label>
       <div class="pb-params-list">${fieldNames.map((fname, idx) => {
         const spec = specMap.get(fname) || { name: fname, type: "text", options: [], default: "", optional: false };
-        return `<div class="pb-param-row" data-pb-param="${esc(fname)}">
+        const opts = Array.isArray(spec.options) ? spec.options.filter(Boolean) : [];
+        const isSelect = spec.type === "select";
+        const defChoice = isSelect && opts.includes(spec.default) ? spec.default : (opts[0] || "");
+        return `<div class="pb-param-row${isSelect ? " has-def-select" : ""}" data-pb-param="${esc(fname)}">
           <span class="pb-param-name">${esc(fname)}</span>
           <select data-pb-param-type="${idx}">
-            <option value="text"${spec.type !== "textarea" && spec.type !== "select" ? " selected" : ""}>${esc(tx("pb.paramTypeText", null, "单行文本"))}</option>
+            <option value="text"${spec.type !== "textarea" && !isSelect ? " selected" : ""}>${esc(tx("pb.paramTypeText", null, "单行文本"))}</option>
             <option value="textarea"${spec.type === "textarea" ? " selected" : ""}>${esc(tx("pb.paramTypeTextarea", null, "多行文本"))}</option>
-            <option value="select"${spec.type === "select" ? " selected" : ""}>${esc(tx("pb.paramTypeSelect", null, "下拉选项"))}</option>
+            <option value="select"${isSelect ? " selected" : ""}>${esc(tx("pb.paramTypeSelect", null, "下拉选项"))}</option>
           </select>
-          ${spec.type === "select"
-            ? `<input type="text" data-pb-param-opts="${idx}" value="${esc((spec.options || []).join(", "))}" placeholder="${esc(tx("pb.paramOptionsPh", null, "选项用逗号分隔，如：自然简洁,正式礼貌"))}">`
+          ${isSelect
+            ? `<input type="text" data-pb-param-opts="${idx}" value="${esc(opts.join(", "))}" placeholder="${esc(tx("pb.paramOptionsPh", null, "选项用逗号分隔，如：自然简洁,正式礼貌"))}">
+               <select data-pb-param-def="${idx}" aria-label="${esc(tx("pb.paramDefaultOpt", null, "默认选项"))}">
+                 ${opts.length ? opts.map((o) => `<option value="${esc(o)}"${o === defChoice ? " selected" : ""}>${esc(o)}</option>`).join("") : `<option value="">${esc(tx("pb.paramDefaultOpt", null, "默认选项"))}</option>`}
+               </select>`
             : `<input type="text" data-pb-param-def="${idx}" value="${esc(spec.default || "")}" placeholder="${esc(tx("pb.paramDefaultPh", null, "默认值（选填）"))}">`}
           <label class="pb-check-row"><input type="checkbox" data-pb-param-opt="${idx}"${spec.optional ? " checked" : ""}><span>${esc(tx("pb.paramOptional", null, "选填"))}</span></label>
         </div>`;
@@ -371,6 +432,12 @@
     </div>` : "";
 
     const selIn = new Set(draft.mounts.selection_in || []);
+    const dockIsComposer = isComposerDock(draft.mounts.dock);
+    const hasCtxMount = draft.mounts.message || draft.mounts.selection || draft.mounts.code || !!draft.mounts.inbox;
+    const needInputSource = draft.mode === "preview" && dockIsComposer && !hasCtxMount;
+    const sendForbidden = draft.mounts.selection || !!draft.mounts.inbox;
+    const liveWarn = window.duomuPromptButtons?.validateButton?.(draft) || "";
+
     return `<div class="sheet-handle" aria-hidden="true"></div>
       <header class="sheet-head">
         <h3>${esc(title)}</h3>
@@ -388,7 +455,7 @@
               <button type="button" class="${draft.mode === "preview" ? "on" : ""}" data-pb-ed-mode="preview">${esc(tx("pb.modePreview", null, "独立预览"))}</button>
               <button type="button" class="${draft.mode === "draft" ? "on" : ""}" data-pb-ed-mode="draft">${esc(tx("pb.modeDraft", null, "写入草稿"))}</button>
               <button type="button" class="${draft.mode === "fill" ? "on" : ""}" data-pb-ed-mode="fill">${esc(tx("pb.modeFill", null, "填空草稿"))}</button>
-              <button type="button" class="${draft.mode === "send" ? "on" : ""}" data-pb-ed-mode="send">${esc(tx("pb.modeSend", null, "直接发送"))}</button>
+              <button type="button" class="${draft.mode === "send" ? "on" : ""}" data-pb-ed-mode="send"${sendForbidden ? " disabled" : ""}>${esc(tx("pb.modeSend", null, "直接发送"))}</button>
             </div>
           </div>
         </div>
@@ -421,15 +488,38 @@
         <div class="pb-field">
           <label>${esc(tx("pb.fieldMounts", null, "挂载位置"))}</label>
           <div class="pb-mounts-box">
-            <div class="pb-check-row">
-              <label><input type="checkbox" data-pb-ed-mount="dock"${draft.mounts.dock === "top" ? " checked" : ""}><span>${esc(tx("pb.mountDockOpt", null, "输入框顶栏"))}</span></label>
+            <div class="pb-grid-2">
+              <div class="pb-field">
+                <label for="pb-ed-dock">${esc(tx("pb.dockLabel", null, "输入框停靠位"))}</label>
+                <select id="pb-ed-dock" data-pb-ed-dock>
+                  <option value="none"${draft.mounts.dock === "none" ? " selected" : ""}>${esc(tx("pb.dockNone", null, "不挂输入框"))}</option>
+                  <option value="top"${draft.mounts.dock === "top" ? " selected" : ""}>${esc(tx("pb.dockTop", null, "输入框顶栏"))}</option>
+                  <option value="tools"${draft.mounts.dock === "tools" ? " selected" : ""}>${esc(tx("pb.dockTools", null, "输入框工具栏"))}</option>
+                  <option value="left"${draft.mounts.dock === "left" ? " selected" : ""}>${esc(tx("pb.dockLeft", null, "输入框左侧"))}</option>
+                  <option value="right"${draft.mounts.dock === "right" ? " selected" : ""}>${esc(tx("pb.dockRight", null, "输入框右侧"))}</option>
+                  <option value="finder"${draft.mounts.dock === "finder" ? " selected" : ""}>${esc(tx("pb.dockFinder", null, "仅快捷面板 (Ctrl+.)"))}</option>
+                </select>
+              </div>
+              ${dockIsComposer ? `<div class="pb-field">
+                <label for="pb-ed-scope">${esc(tx("pb.scopeLabel", null, "会话范围"))}</label>
+                <select id="pb-ed-scope" data-pb-ed-scope>
+                  <option value=""${!draft.mounts.session_scope ? " selected" : ""}>${esc(tx("pb.scopeAll", null, "全部会话"))}</option>
+                  <option value="main"${draft.mounts.session_scope === "main" ? " selected" : ""}>${esc(tx("pb.scopeMain", null, "仅主会话"))}</option>
+                  <option value="single"${draft.mounts.session_scope === "single" ? " selected" : ""}>${esc(tx("pb.scopeSingle", null, "仅单会话（Agent / 外部 / 话题）"))}</option>
+                  <option value="dev"${draft.mounts.session_scope === "dev" ? " selected" : ""}>${esc(tx("pb.scopeDev", null, "仅开发会话（Agent / 本地代码会话）"))}</option>
+                  <option value="aside"${draft.mounts.session_scope === "aside" ? " selected" : ""}>${esc(tx("pb.scopeAside", null, "仅侧边聊天"))}</option>
+                </select>
+              </div>` : ""}
             </div>
-            ${draft.mounts.dock === "top" ? `<div class="pb-sub-opts">
-              <select data-pb-ed-scope aria-label="${esc(tx("pb.scopeLabel", null, "会话范围"))}">
-                <option value=""${!draft.mounts.session_scope ? " selected" : ""}>${esc(tx("pb.scopeAll", null, "全部会话"))}</option>
-                <option value="main"${draft.mounts.session_scope === "main" ? " selected" : ""}>${esc(tx("pb.scopeMain", null, "仅主会话"))}</option>
-                <option value="single"${draft.mounts.session_scope === "single" ? " selected" : ""}>${esc(tx("pb.scopeSingle", null, "仅单会话（Agent / 外部 / 话题）"))}</option>
-                <option value="dev"${draft.mounts.session_scope === "dev" ? " selected" : ""}>${esc(tx("pb.scopeDev", null, "仅开发会话（Agent / 本地代码会话）"))}</option>
+            ${dockIsComposer ? `<div class="pb-check-row">
+              <label><input type="checkbox" data-pb-ed-show-label${draft.show_label ? " checked" : ""}><span>${esc(tx("pb.showLabelOpt", null, "按钮旁显示名称"))}</span></label>
+            </div>` : ""}
+            ${needInputSource || (draft.mode === "preview" && dockIsComposer) ? `<div class="pb-field">
+              <label for="pb-ed-input-source">${esc(tx("pb.inputSourceLabel", null, "预览输入来源"))}</label>
+              <select id="pb-ed-input-source" data-pb-ed-input-source>
+                <option value=""${!draft.input_source ? " selected" : ""}>${esc(tx("pb.inputSourceNone", null, "请选择来源"))}</option>
+                <option value="draft"${draft.input_source === "draft" ? " selected" : ""}>${esc(tx("pb.inputSourceDraft", null, "当前输入框草稿"))}</option>
+                <option value="latest"${draft.input_source === "latest" ? " selected" : ""}>${esc(tx("pb.inputSourceLatest", null, "当前会话最新回复"))}</option>
               </select>
             </div>` : ""}
             <div class="pb-check-row">
@@ -450,7 +540,7 @@
                 <label for="pb-ed-inbox">${esc(tx("pb.mountInboxOpt", null, "外部收件箱挂载"))}</label>
                 <select id="pb-ed-inbox" data-pb-ed-inbox>
                   <option value=""${!draft.mounts.inbox ? " selected" : ""}>${esc(tx("pb.inboxNone", null, "不挂载"))}</option>
-                  <option value="reply"${draft.mounts.inbox === "reply" ? " selected" : ""}>${esc(tx("pb.inboxReply", null, "飞书 / 微信直接回复栏"))}</option>
+                  <option value="ai"${draft.mounts.inbox === "ai" ? " selected" : ""}>${esc(tx("pb.inboxAi", null, "飞书 / 微信「AI 帮回」芯片"))}</option>
                   <option value="duomu"${draft.mounts.inbox === "duomu" ? " selected" : ""}>${esc(tx("pb.inboxDuomu", null, "飞书 / 微信「发给 Duomu」芯片"))}</option>
                   <option value="github"${draft.mounts.inbox === "github" ? " selected" : ""}>${esc(tx("pb.inboxGithub", null, "GitHub「发给 Duomu」"))}</option>
                 </select>
@@ -460,16 +550,31 @@
                 <select id="pb-ed-when" data-pb-ed-when>
                   <option value=""${!draft.when ? " selected" : ""}>${esc(tx("pb.whenAlways", null, "始终显示"))}</option>
                   <option value="error"${draft.when === "error" ? " selected" : ""}>${esc(tx("pb.whenErrorOpt", null, "仅出错态显示"))}</option>
+                  <option value="working"${draft.when === "working" ? " selected" : ""}>${esc(tx("pb.whenWorkingOpt", null, "仅运行中显示"))}</option>
+                  <option value="done"${draft.when === "done" ? " selected" : ""}>${esc(tx("pb.whenDoneOpt", null, "仅完成后显示"))}</option>
                   <option value="hook"${draft.when === "hook" ? " selected" : ""}>${esc(tx("pb.whenHookOpt", null, "匹配结果标记时显示"))}</option>
                 </select>
               </div>
             </div>
-            ${draft.when === "hook" ? `<div class="pb-field">
-              <input type="text" data-pb-ed-field="match" value="${esc(draft.match)}" placeholder="${esc(tx("pb.fieldMatchPh", null, "结果标记，例如 plan.ready"))}">
+            ${draft.mounts.inbox === "ai" || draft.mounts.inbox === "duomu" ? `<div class="pb-field">
+              <label for="pb-ed-inbox-mode">${esc(tx("pb.inboxModeLabel", null, "收件箱点击动作"))}</label>
+              <select id="pb-ed-inbox-mode" data-pb-ed-inbox-mode>
+                <option value=""${!draft.inbox_mode ? " selected" : ""}>${esc(tx("pb.inboxModeDefault", null, "跟随主动作"))}</option>
+                <option value="draft"${draft.inbox_mode === "draft" ? " selected" : ""}>${esc(tx("pb.modeDraft", null, "写入草稿"))}</option>
+                <option value="preview"${draft.inbox_mode === "preview" ? " selected" : ""}>${esc(tx("pb.modePreview", null, "独立预览"))}</option>
+              </select>
             </div>` : ""}
+            ${draft.when === "hook" ? `<div class="pb-field">
+              <input type="text" list="pb-known-markers" data-pb-ed-field="match" value="${esc(draft.match)}" placeholder="${esc(tx("pb.fieldMatchPh", null, "匹配标记，例如 plan.ready 或 brief.ready"))}">
+              <datalist id="pb-known-markers">${knownTokens.map((tok) => `<option value="${esc(tok)}">`).join("")}</datalist>
+            </div>` : ""}
+            <div class="pb-field">
+              <label for="pb-ed-follow">${esc(tx("pb.fieldFollow", null, "输出联动标记（选填）"))}</label>
+              <input id="pb-ed-follow" type="text" data-pb-ed-field="follow" value="${esc(draft.follow)}" placeholder="${esc(tx("pb.fieldFollowPh", null, "例如 plan.ready 或 custom.done，供下游按钮触发"))}">
+            </div>
           </div>
         </div>
-        ${errText ? `<p class="form-error" role="alert">${esc(errText)}</p>` : ""}
+        ${errText || liveWarn ? `<p class="form-error" role="alert">${esc(errText || liveWarn)}</p>` : ""}
       </div>
       <footer class="sheet-foot pb-sheet-foot">
         <div class="pb-sheet-foot-l">
@@ -478,7 +583,7 @@
         </div>
         <div class="pb-sheet-foot-r">
           <button type="button" class="btn small ghost" data-pb-ed-close>${esc(tx("common.cancel", null, "取消"))}</button>
-          <button type="button" class="btn small primary" data-pb-ed-save>${esc(tx("common.save", null, "保存"))}</button>
+          <button type="button" class="btn small primary" data-pb-ed-save${liveWarn ? " disabled" : ""}>${esc(tx("common.save", null, "保存"))}</button>
         </div>
       </footer>`;
   }
@@ -493,14 +598,30 @@
     let hostEl = null;
     let editorDlg = null;
     let importDlg = null;
+    let describeDlg = null;
     let draft = null;
     let editorErr = "";
+    let describedItem = null;
+    let draggedId = "";
 
-    function applyData(res) {
+    function applyData(res, fromShared = false) {
+      if (!res || !Array.isArray(res.items)) return;
+      if (state.data && typeof state.data.revision === "number" && typeof res.revision === "number" && res.revision < state.data.revision) {
+        return; // Reject stale revision
+      }
       state.data = res;
       state.error = "";
-      deps.onConfig?.(res);
+      if (!fromShared) deps.onConfig?.(res);
       draw();
+    }
+
+    function syncFromShared(cfg, err = "") {
+      if (cfg) {
+        applyData(cfg, true);
+      } else if (err) {
+        state.error = err;
+        draw();
+      }
     }
 
     function draw() {
@@ -542,12 +663,22 @@
         return res;
       } catch (err) {
         if (err.status === 409) {
-          await refresh(true);
+          if (err.data?.view) applyData(err.data.view);
+          else await refresh(true);
         }
         throw err;
       } finally {
         if (btn) deps.busy?.(btn, false);
       }
+    }
+
+    function knownFollowTokens() {
+      const set = new Set(["plan.ready", "brief.ready"]);
+      for (const it of (state.data?.items || [])) {
+        if (it.follow) set.add(it.follow);
+        if (it.match) set.add(it.match);
+      }
+      return [...set];
     }
 
     function ensureEditor() {
@@ -568,18 +699,51 @@
           if (key === "prompt" && extractFieldNames(draft.prompt).join("\0") !== prevFields) {
             syncDraftFieldsFromPrompt();
             renderEditor(true);
+            return;
           }
+          updateEditorValidationState();
+          return;
+        }
+        const optsInput = e.target.closest("[data-pb-param-opts]");
+        if (optsInput) {
+          const idx = optsInput.dataset.pbParamOpts;
+          syncParamsFromDOM();
+          const defSel = editorDlg.querySelector(`[data-pb-param-def="${idx}"]`);
+          const spec = draft.fields[Number(idx)];
+          if (defSel && spec) {
+            const opts = spec.options || [];
+            const chosen = opts.includes(spec.default) ? spec.default : (opts[0] || "");
+            spec.default = chosen;
+            defSel.innerHTML = opts.length
+              ? opts.map((o) => `<option value="${esc(o)}"${o === chosen ? " selected" : ""}>${esc(o)}</option>`).join("")
+              : `<option value="">${esc(tx("pb.paramDefaultOpt", null, "默认选项"))}</option>`;
+            defSel.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+          updateEditorValidationState();
           return;
         }
         syncParamsFromDOM();
+        updateEditorValidationState();
       });
       editorDlg.addEventListener("change", (e) => {
         if (!draft) return;
+        const dockSel = e.target.closest("[data-pb-ed-dock]");
+        if (dockSel) {
+          draft.mounts.dock = dockSel.value;
+          if (!isComposerDock(draft.mounts.dock)) draft.show_label = false;
+          renderEditor();
+          return;
+        }
+        const showLab = e.target.closest("[data-pb-ed-show-label]");
+        if (showLab) { draft.show_label = !!showLab.checked; return; }
+        const inSrc = e.target.closest("[data-pb-ed-input-source]");
+        if (inSrc) { draft.input_source = inSrc.value; renderEditor(); return; }
+        const inboxMode = e.target.closest("[data-pb-ed-inbox-mode]");
+        if (inboxMode) { draft.inbox_mode = inboxMode.value; return; }
         const m = e.target.closest("[data-pb-ed-mount]");
         if (m) {
-          const key = m.dataset.pbEdMount;
-          if (key === "dock") draft.mounts.dock = m.checked ? "top" : "none";
-          else draft.mounts[key] = m.checked;
+          draft.mounts[m.dataset.pbEdMount] = m.checked;
+          if (draft.mode === "send" && (draft.mounts.selection || draft.mounts.inbox)) draft.mode = "draft";
           renderEditor();
           return;
         }
@@ -594,7 +758,12 @@
         const scope = e.target.closest("[data-pb-ed-scope]");
         if (scope) { draft.mounts.session_scope = scope.value; return; }
         const inbox = e.target.closest("[data-pb-ed-inbox]");
-        if (inbox) { draft.mounts.inbox = inbox.value; return; }
+        if (inbox) {
+          draft.mounts.inbox = inbox.value;
+          if (draft.mode === "send" && draft.mounts.inbox) draft.mode = "draft";
+          renderEditor();
+          return;
+        }
         const when = e.target.closest("[data-pb-ed-when]");
         if (when) { draft.when = when.value; renderEditor(); return; }
         if (e.target.closest("[data-pb-param-type]")) {
@@ -603,13 +772,21 @@
           return;
         }
         syncParamsFromDOM();
+        updateEditorValidationState();
       });
       editorDlg.addEventListener("click", async (e) => {
         if (e.target === editorDlg) return editorDlg.close();
         const btn = e.target.closest("button");
         if (!btn || !draft) return;
         if (btn.hasAttribute("data-pb-ed-close")) return editorDlg.close();
-        if (btn.dataset.pbEdMode) { draft.mode = btn.dataset.pbEdMode; renderEditor(); return; }
+        if (btn.dataset.pbEdMode) {
+          draft.mode = btn.dataset.pbEdMode;
+          if (draft.mode === "preview" && isComposerDock(draft.mounts.dock) && !draft.mounts.message && !draft.mounts.selection && !draft.mounts.code && !draft.mounts.inbox && !draft.input_source) {
+            draft.input_source = "draft";
+          }
+          renderEditor();
+          return;
+        }
         if (btn.dataset.pbEdTone) { draft.tone = btn.dataset.pbEdTone; renderEditor(); return; }
         if (btn.dataset.pbEdIcon) { draft.icon = btn.dataset.pbEdIcon; renderEditor(); return; }
         if (btn.hasAttribute("data-pb-ed-insert-field")) {
@@ -659,6 +836,12 @@
         }
         if (btn.hasAttribute("data-pb-ed-save")) {
           syncParamsFromDOM();
+          const warn = window.duomuPromptButtons?.validateButton?.(draft) || "";
+          if (warn) {
+            editorErr = warn;
+            renderEditor();
+            return;
+          }
           try {
             await mutate({ action: "save", item: draft }, btn);
             editorDlg.close();
@@ -670,6 +853,26 @@
         }
       });
       return editorDlg;
+    }
+
+    function updateEditorValidationState() {
+      if (!editorDlg || !draft) return;
+      const warn = window.duomuPromptButtons?.validateButton?.(draft) || "";
+      const saveBtn = editorDlg.querySelector("[data-pb-ed-save]");
+      if (saveBtn) saveBtn.disabled = !!warn;
+      let errNode = editorDlg.querySelector(".pb-editor-body .form-error");
+      const msg = editorErr || warn;
+      if (msg) {
+        if (!errNode) {
+          errNode = document.createElement("p");
+          errNode.className = "form-error";
+          errNode.setAttribute("role", "alert");
+          editorDlg.querySelector(".pb-editor-body")?.append(errNode);
+        }
+        errNode.textContent = msg;
+      } else if (errNode) {
+        errNode.remove();
+      }
     }
 
     function syncDraftFieldsFromPrompt() {
@@ -693,7 +896,10 @@
         const defVal = row.querySelector(`[data-pb-param-def="${idx}"]`)?.value || "";
         const optional = !!row.querySelector(`[data-pb-param-opt="${idx}"]`)?.checked;
         const options = type === "select" ? optsRaw.split(/[,，]/).map((s) => s.trim()).filter(Boolean) : [];
-        return { name, type, options, default: type === "select" ? (options[0] || "") : defVal.trim(), optional };
+        const resolvedDefault = type === "select"
+          ? (options.includes(defVal.trim()) ? defVal.trim() : (options[0] || ""))
+          : defVal.trim();
+        return { name, type, options, default: resolvedDefault, optional };
       });
     }
 
@@ -702,7 +908,7 @@
       const ta = preservePromptFocus ? editorDlg.querySelector("#pb-ed-prompt") : null;
       const selStart = ta?.selectionStart;
       const selEnd = ta?.selectionEnd;
-      editorDlg.innerHTML = renderEditorHTML(draft, editorErr);
+      editorDlg.innerHTML = renderEditorHTML(draft, editorErr, knownFollowTokens());
       if (preservePromptFocus && typeof selStart === "number") {
         const next = editorDlg.querySelector("#pb-ed-prompt");
         if (next) {
@@ -725,6 +931,136 @@
       setTimeout(() => dlg.querySelector("#pb-ed-label")?.focus({ preventScroll: true }), 0);
     }
 
+    // ───────────────────────────── Describe-to-configure dialog (P1-2)
+    function ensureDescribeDialog() {
+      if (describeDlg) return describeDlg;
+      describeDlg = document.createElement("dialog");
+      describeDlg.className = "sheet pb-import-sheet";
+      document.body.append(describeDlg);
+      describeDlg.addEventListener("close", () => deps.untrackOverlay?.(describeDlg));
+      describeDlg.addEventListener("cancel", (e) => { e.preventDefault(); describeDlg.close(); });
+      describeDlg.addEventListener("click", async (e) => {
+        if (e.target === describeDlg) return describeDlg.close();
+        const btn = e.target.closest("button");
+        if (!btn) return;
+        if (btn.hasAttribute("data-pb-desc-close")) return describeDlg.close();
+        const errEl = describeDlg.querySelector("[data-pb-desc-err]");
+        if (btn.hasAttribute("data-pb-desc-local") || btn.hasAttribute("data-pb-desc-ai")) {
+          const text = (describeDlg.querySelector("[data-pb-desc-text]")?.value || "").trim();
+          if (!text) {
+            if (errEl) { errEl.textContent = tx("pb.describePh", null, "请先输入你想配置的快捷按钮描述"); errEl.hidden = false; }
+            return;
+          }
+          if (errEl) errEl.hidden = true;
+          deps.busy?.(btn, true);
+          try {
+            const res = await deps.api("/api/prompt-buttons", {
+              body: { action: "suggest", description: text, use_ai: btn.hasAttribute("data-pb-desc-ai") },
+            });
+            describedItem = res.item || null;
+            renderDescribePreview();
+          } catch (err) {
+            if (errEl) { errEl.textContent = err.message; errEl.hidden = false; }
+          } finally {
+            deps.busy?.(btn, false);
+          }
+          return;
+        }
+        if (btn.hasAttribute("data-pb-desc-edit") && describedItem) {
+          const picked = describedItem;
+          describeDlg.close();
+          openEditor(picked);
+          return;
+        }
+        if (btn.hasAttribute("data-pb-desc-apply") && describedItem) {
+          try {
+            const beforeIds = new Set((state.data?.items || []).map((x) => x.id));
+            const res = await mutate({ action: "save", item: describedItem }, btn);
+            const created = (res.items || []).find((x) => !x.builtin && !beforeIds.has(x.id));
+            const name = describedItem.label;
+            describeDlg.close();
+            deps.toast(
+              tx("pb.describeApplied", { name }, `已根据描述添加「${name}」`),
+              "",
+              created ? {
+                ms: 5000,
+                action: {
+                  label: tx("pb.undo", null, "撤销"),
+                  onClick: async () => {
+                    try {
+                      await mutate({ action: "delete", id: created.id });
+                      deps.toast(tx("pb.undone", null, "已撤销"));
+                    } catch (err) {
+                      deps.toast(err.message, "attn");
+                    }
+                  },
+                },
+              } : undefined,
+            );
+          } catch (err) {
+            if (errEl) { errEl.textContent = err.message; errEl.hidden = false; }
+          }
+        }
+      });
+      return describeDlg;
+    }
+
+    function renderDescribePreview() {
+      if (!describeDlg) return;
+      const box = describeDlg.querySelector("[data-pb-desc-preview]");
+      const foot = describeDlg.querySelector("[data-pb-desc-apply-row]");
+      if (!box || !foot) return;
+      if (!describedItem) {
+        box.hidden = true;
+        foot.hidden = true;
+        return;
+      }
+      const mounts = mountSummary(describedItem);
+      box.innerHTML = `<div class="pb-row-top">
+          <span class="pb-ico" data-prompt-tone="${esc(describedItem.tone || "analysis")}">${ico(describedItem.icon || "sparkles")}</span>
+          <span class="pb-row-name">${esc(describedItem.label)}</span>
+          <span class="pill plain">${esc(modePill(describedItem.mode))}</span>
+          ${mounts.map((t) => `<span class="pill plain">${esc(t)}</span>`).join("")}
+        </div>
+        <pre>${esc(describedItem.prompt)}</pre>`;
+      box.hidden = false;
+      foot.hidden = false;
+    }
+
+    function openDescribe() {
+      const dlg = ensureDescribeDialog();
+      describedItem = null;
+      dlg.innerHTML = `<div class="sheet-handle" aria-hidden="true"></div>
+        <header class="sheet-head">
+          <h3>${esc(tx("pb.describeTitle", null, "按描述生成快捷按钮"))}</h3>
+          <button type="button" class="icon-btn" data-pb-desc-close aria-label="${esc(tx("common.close", null, "关闭"))}">${ico("x")}</button>
+        </header>
+        <div class="sheet-body pb-editor-body">
+          <div class="pb-field">
+            <textarea rows="4" maxlength="600" data-pb-desc-text placeholder="${esc(tx("pb.describePh", null, "例如：在代码块顶栏加一个预览按钮，用来检查 SQL 性能并给出索引建议…"))}"></textarea>
+          </div>
+          <div class="pb-h-acts">
+            <button type="button" class="btn small" data-pb-desc-local>${esc(tx("pb.describeLocal", null, "本地生成"))}</button>
+            <button type="button" class="btn ghost small" data-pb-desc-ai>${esc(tx("pb.describeAI", null, "AI 优化"))}</button>
+          </div>
+          <div class="pb-describe-preview" data-pb-desc-preview hidden></div>
+          <p class="form-error" data-pb-desc-err role="alert" hidden></p>
+        </div>
+        <footer class="sheet-foot">
+          <button type="button" class="btn small ghost" data-pb-desc-close>${esc(tx("common.cancel", null, "取消"))}</button>
+          <span class="pb-h-acts" data-pb-desc-apply-row hidden>
+            <button type="button" class="btn small ghost" data-pb-desc-edit>${esc(tx("pb.describeEdit", null, "打开编辑"))}</button>
+            <button type="button" class="btn small primary" data-pb-desc-apply>${esc(tx("pb.describeApply", null, "直接添加"))}</button>
+          </span>
+        </footer>`;
+      if (!dlg.open) {
+        dlg.showModal();
+        deps.trackOverlay?.(dlg, null, () => dlg.close());
+      }
+      setTimeout(() => dlg.querySelector("[data-pb-desc-text]")?.focus({ preventScroll: true }), 0);
+    }
+
+    // ───────────────────────────── Strict Import Dialog (P0-1)
     function ensureImportDialog() {
       if (importDlg) return importDlg;
       importDlg = document.createElement("dialog");
@@ -759,12 +1095,29 @@
           let parsed;
           try {
             parsed = JSON.parse(raw);
-            if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.items)) throw new Error("bad");
+            if (
+              !parsed || typeof parsed !== "object" ||
+              parsed.format !== "duomu-prompt-buttons" ||
+              parsed.version !== 1 ||
+              !Array.isArray(parsed.items)
+            ) {
+              throw new Error("bad");
+            }
           } catch {
-            if (errEl) { errEl.textContent = tx("pb.importInvalid", null, "JSON 格式不正确或缺少有效配置"); errEl.hidden = false; }
+            if (errEl) { errEl.textContent = tx("pb.importInvalid", null, "JSON 格式不正确：需要有效的 duomu-prompt-buttons v1 导出文件"); errEl.hidden = false; }
             return;
           }
           if (errEl) errEl.hidden = true;
+          const hasExisting = (state.data?.custom_count || 0) > 0 || (state.data?.items || []).some((x) => x.builtin && x.modified);
+          if (hasExisting) {
+            const ok = await deps.ask({
+              title: tx("pb.importConfirmTitle", null, "确认替换当前快捷按钮配置？"),
+              text: tx("pb.importConfirmText", { n: parsed.items.length }, `即将导入 ${parsed.items.length} 条配置记录，并覆盖当前已修改的默认按钮、自定义按钮与预览设置。`),
+              ok: tx("pb.importSubmit", null, "确认导入"),
+              warn: true,
+            });
+            if (!ok) return;
+          }
           try {
             await mutate({ action: "import", config: parsed, pause_imported: pauseImported }, btn);
             importDlg.close();
@@ -793,6 +1146,7 @@
             <textarea rows="8" class="mono" data-pb-import-text placeholder="${esc(tx("pb.importPlaceholder", null, "粘贴导出的 JSON 配置，或点击上方选择文件…"))}"></textarea>
           </div>
           <label class="pb-check-row"><input type="checkbox" data-pb-import-pause checked><span>${esc(tx("pb.importPause", null, "导入的自定义按钮先保持暂停"))}</span></label>
+          <p class="ext-warn">${esc(tx("pb.importReplaceWarn", null, "导入会替换当前全部默认按钮覆盖、自定义按钮与预览设置，且无法撤销。"))}</p>
           <p class="form-error" data-pb-import-err role="alert" hidden></p>
         </div>
         <footer class="sheet-foot">
@@ -838,6 +1192,51 @@
         el.addEventListener("toggle", (e) => {
           if (e.target.matches?.("[data-pb-starters-fold]")) state.startersOpen = !!e.target.open;
         }, true);
+        // Drag-and-drop full-list reordering (P1-2)
+        el.addEventListener("dragstart", (e) => {
+          const row = e.target.closest(".pb-row[data-pb-item]");
+          if (!row) return;
+          draggedId = row.dataset.pbItem;
+          row.classList.add("is-dragging");
+          if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = "move";
+            e.dataTransfer.setData("text/plain", draggedId);
+          }
+        });
+        el.addEventListener("dragover", (e) => {
+          const row = e.target.closest(".pb-row[data-pb-item]");
+          if (!row || !draggedId || row.dataset.pbItem === draggedId) return;
+          e.preventDefault();
+          for (const r of el.querySelectorAll(".pb-row.is-drop-target")) r.classList.remove("is-drop-target");
+          row.classList.add("is-drop-target");
+        });
+        el.addEventListener("dragend", () => {
+          draggedId = "";
+          for (const r of el.querySelectorAll(".pb-row.is-dragging, .pb-row.is-drop-target")) {
+            r.classList.remove("is-dragging", "is-drop-target");
+          }
+        });
+        el.addEventListener("drop", async (e) => {
+          const row = e.target.closest(".pb-row[data-pb-item]");
+          const fromId = draggedId || e.dataTransfer?.getData("text/plain") || "";
+          draggedId = "";
+          for (const r of el.querySelectorAll(".pb-row.is-dragging, .pb-row.is-drop-target")) {
+            r.classList.remove("is-dragging", "is-drop-target");
+          }
+          if (!row || !fromId || row.dataset.pbItem === fromId) return;
+          e.preventDefault();
+          const ids = (state.data?.items || []).map((x) => x.id);
+          const fromIdx = ids.indexOf(fromId);
+          const toIdx = ids.indexOf(row.dataset.pbItem);
+          if (fromIdx < 0 || toIdx < 0) return;
+          ids.splice(fromIdx, 1);
+          ids.splice(toIdx, 0, fromId);
+          try {
+            await mutate({ action: "reorder", ids });
+          } catch (err) {
+            deps.toast(err.message, "attn");
+          }
+        });
         el.addEventListener("change", async (e) => {
           const sw = e.target.closest("[data-pb-toggle]");
           if (sw) {
@@ -876,8 +1275,33 @@
           if (!btn) return;
           if (btn.hasAttribute("data-pb-retry")) return void refresh(true);
           if (btn.hasAttribute("data-pb-new")) return openEditor(null);
+          if (btn.hasAttribute("data-pb-describe-open")) return openDescribe();
           if (btn.hasAttribute("data-pb-export")) return void exportConfig(btn);
           if (btn.hasAttribute("data-pb-import-open")) return openImport();
+          if (btn.hasAttribute("data-pb-open-finder")) return void deps.openFinder?.();
+          if (btn.hasAttribute("data-pb-open-library")) return void deps.openPromptLibrary?.();
+          if (btn.dataset.pbDefaultsToggle) {
+            const enable = btn.dataset.pbDefaultsToggle === "on";
+            try {
+              await mutate({ action: "set_prefs", defaults_enabled: enable }, btn);
+              deps.toast(enable
+                ? tx("pb.defaultsShownToast", null, "已恢复未修改的默认按钮")
+                : tx("pb.defaultsHiddenToast", null, "已隐藏未修改的默认按钮"));
+            } catch (err) {
+              deps.toast(err.message, "attn");
+            }
+            return;
+          }
+          if (btn.dataset.pbBatchCustom) {
+            const enable = btn.dataset.pbBatchCustom === "on";
+            try {
+              await mutate({ action: "batch_toggle", scope: "custom", enabled: enable }, btn);
+              deps.toast(tx("pb.batchDone", null, "已批量更新自定义按钮"));
+            } catch (err) {
+              deps.toast(err.message, "attn");
+            }
+            return;
+          }
           if (btn.dataset.pbEdit) {
             const found = (state.data?.items || []).find((x) => x.id === btn.dataset.pbEdit);
             if (found) openEditor(found);
@@ -925,12 +1349,16 @@
             }
             return;
           }
-          if (btn.dataset.pbAddStarter) {
-            const st = (state.data?.starters || []).find((x) => x.id === btn.dataset.pbAddStarter);
+          if (btn.dataset.pbAddStarter || btn.dataset.pbAddStarterPaused) {
+            const sid = btn.dataset.pbAddStarter || btn.dataset.pbAddStarterPaused;
+            const enabled = !!btn.dataset.pbAddStarter;
+            const st = (state.data?.starters || []).find((x) => x.id === sid);
             try {
-              await mutate({ action: "add_starter", starter_id: btn.dataset.pbAddStarter, enabled: true }, btn);
-              const name = st?.template ? (isEn() ? (st.template.label_en || st.template.label) : st.template.label) : btn.dataset.pbAddStarter;
-              deps.toast(tx("pb.starterAddedToast", { name }, `已添加「${name}」到自定义快捷按钮`));
+              await mutate({ action: "add_starter", starter_id: sid, enabled }, btn);
+              const name = st?.template ? (isEn() ? (st.template.label_en || st.template.label) : st.template.label) : sid;
+              deps.toast(enabled
+                ? tx("pb.starterAddedToast", { name }, `已添加「${name}」到自定义快捷按钮`)
+                : tx("pb.starterAddedPausedToast", { name }, `已添加「${name}」（当前暂停）`));
             } catch (err) {
               deps.toast(err.message, "attn");
             }
@@ -975,7 +1403,7 @@
       if (!opts.skipFetch && (!sameHost || !state.data)) void refresh(!state.data);
     }
 
-    return { bind, refresh, draw, openEditor, state };
+    return { bind, refresh, draw, openEditor, syncFromShared, state };
   }
 
   window.duomuPromptButtonsSettings = { TONES, ICON_CHOICES, renderPanel, createController };

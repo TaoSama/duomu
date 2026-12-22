@@ -303,7 +303,9 @@ func (sp *Super) tickWorkersWithSamplesLocked(now time.Time, paused bool, settle
 					w.ResumeAt, w.ResumeProbe = time.Time{}, "" // it got going again
 				}
 				w.RuntimeError = false
-				w.LastTurnOutcome = ""
+				if prev != "starting" {
+					w.LastTurnOutcome = ""
+				}
 			default:
 				if !(a.Status == "idle" && w.busyPhase == busyPhaseQuietResume && now.Sub(sp.lastAnswer[a.Pane]) < dialogRedraw) {
 					w.BusySince = time.Time{}

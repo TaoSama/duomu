@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -18,23 +19,25 @@ import (
 )
 
 const (
-	promptButtonsConfigVersion   = 1
-	promptButtonsConfigFilename  = "prompt-buttons.json"
-	maxCustomPromptButtons       = 32
-	maxPromptButtonLabelRunes    = 60
-	maxPromptButtonPromptRunes   = 4000
-	maxPromptButtonFields        = 16
-	maxPromptButtonFieldOptions  = 20
-	maxPromptButtonImportBytes   = 1 << 20 // 1 MiB
-	promptPreviewEngineRouter    = ""
-	promptPreviewEngineSmall     = "small-model"
-	promptPreviewMaxTokens       = 2048
-	promptPreviewSmallModelTO    = 45 * time.Second
+	promptButtonsConfigVersion  = 1
+	promptButtonsExportFormat   = "duomu-prompt-buttons"
+	promptButtonsConfigFilename = "prompt-buttons.json"
+	maxCustomPromptButtons      = 32
+	maxPromptButtonLabelRunes   = 60
+	maxPromptButtonPromptRunes  = 4000
+	maxPromptButtonFields       = 16
+	maxPromptButtonFieldOptions = 20
+	maxPromptButtonImportBytes  = 1 << 20 // 1 MiB
+	promptPreviewEngineRouter   = ""
+	promptPreviewEngineSmall    = "small-model"
+	promptPreviewMaxTokens      = 2048
+	promptPreviewSmallModelTO   = 45 * time.Second
 )
 
 var (
-	promptButtonIconRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
-	promptButtonIDRe   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
+	promptButtonIconRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
+	promptButtonIDRe    = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
+	promptButtonTokenRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,39}$`)
 )
 
 // PromptButtonField defines one optional or structured fill-in parameter for a
@@ -49,38 +52,42 @@ type PromptButtonField struct {
 
 // PromptButtonMounts controls every surface where a prompt button appears.
 type PromptButtonMounts struct {
-	Dock         string   `json:"dock,omitempty"`          // "" | "top" | "none"
-	SessionScope string   `json:"session_scope,omitempty"` // "" | "main" | "single" | "dev" | "inbox"
+	Dock         string   `json:"dock,omitempty"`          // "" | "none" | "top" | "tools" | "left" | "right" | "finder"
+	SessionScope string   `json:"session_scope,omitempty"` // "" | "main" | "single" | "dev" | "aside" | "inbox"
 	Message      bool     `json:"message,omitempty"`
 	Selection    bool     `json:"selection,omitempty"`
 	SelectionIn  []string `json:"selection_in,omitempty"` // chat | doc | file | inbox
 	Code         bool     `json:"code,omitempty"`
-	Inbox        string   `json:"inbox,omitempty"` // "" | "reply" | "ai" | "duomu" | "github"
+	Inbox        string   `json:"inbox,omitempty"` // "" | "ai" | "duomu" | "github"
 }
 
 // PromptButtonConfig is one stored or merged shortcut button definition.
 // Built-in overrides carry a non-empty BuiltinID and do not count toward the
 // 32-item custom button cap.
 type PromptButtonConfig struct {
-	ID           string              `json:"id"`
-	BuiltinID    string              `json:"builtin_id,omitempty"`
-	StarterID    string              `json:"starter_id,omitempty"`
-	Enabled      bool                `json:"enabled"`
-	Rank         int                 `json:"rank"`
-	Label        string              `json:"label"`
-	LabelEn      string              `json:"label_en,omitempty"`
-	Prompt       string              `json:"prompt"`
-	PromptSingle string              `json:"prompt_single,omitempty"`
-	Icon         string              `json:"icon"`
-	Tone         string              `json:"tone"` // analysis | language | review | error
-	Mode         string              `json:"mode"` // draft | fill | preview
-	Mounts       PromptButtonMounts  `json:"mounts"`
-	When         string              `json:"when,omitempty"` // "" | "error" | "hook"
-	Match        string              `json:"match,omitempty"`
-	Follow       string              `json:"follow,omitempty"`
-	Fields       []PromptButtonField `json:"fields,omitempty"`
-	Modified     bool                `json:"modified,omitempty"`
-	Builtin      bool                `json:"builtin,omitempty"`
+	ID            string              `json:"id"`
+	BuiltinID     string              `json:"builtin_id,omitempty"`
+	StarterID     string              `json:"starter_id,omitempty"`
+	Enabled       bool                `json:"enabled"`
+	Rank          int                 `json:"rank"`
+	Label         string              `json:"label"`
+	LabelEn       string              `json:"label_en,omitempty"`
+	ShowLabel     bool                `json:"show_label,omitempty"`
+	Prompt        string              `json:"prompt"`
+	PromptSingle  string              `json:"prompt_single,omitempty"`
+	Icon          string              `json:"icon"`
+	Tone          string              `json:"tone"`                     // analysis | language | review | error
+	Mode          string              `json:"mode"`                     // draft | fill | preview | send
+	InputSource   string              `json:"input_source,omitempty"`   // "" | "draft" | "latest" (for dock preview)
+	InboxMode     string              `json:"inbox_mode,omitempty"`     // "" | "draft" | "preview" (per-surface override for inbox)
+	ConfirmTarget string              `json:"confirm_target,omitempty"` // "" | "lark"
+	Mounts        PromptButtonMounts  `json:"mounts"`
+	When          string              `json:"when,omitempty"` // "" | "error" | "hook" | "working" | "done"
+	Match         string              `json:"match,omitempty"`
+	Follow        string              `json:"follow,omitempty"`
+	Fields        []PromptButtonField `json:"fields,omitempty"`
+	Modified      bool                `json:"modified,omitempty"`
+	Builtin       bool                `json:"builtin,omitempty"`
 }
 
 // PromptButtonsConfig is the persisted configuration written atomically to
@@ -95,8 +102,25 @@ type PromptButtonsConfig struct {
 	Items             []PromptButtonConfig `json:"items,omitempty"`
 }
 
+// promptButtonsImportPayload is the strict schema accepted by action="import".
+type promptButtonsImportPayload struct {
+	Format            string                `json:"format"`
+	Version           int                   `json:"version"`
+	PreviewEngine     string                `json:"preview_engine,omitempty"`
+	PreviewProviderID string                `json:"preview_provider_id,omitempty"`
+	PreviewModel      string                `json:"preview_model,omitempty"`
+	DefaultsEnabled   *bool                 `json:"defaults_enabled,omitempty"`
+	Items             *[]PromptButtonConfig `json:"items"`
+}
+
+type promptButtonsPreviewPrefs struct {
+	PreviewEngine     string
+	PreviewProviderID string
+	PreviewModel      string
+}
+
 // PromptButtonStarter describes one second-layer Pro template that users can
-// add on demand without cluttering the out-of-the-box 15 defaults.
+// add on demand without cluttering the out-of-the-box defaults.
 type PromptButtonStarter struct {
 	ID         string             `json:"id"`
 	Category   string             `json:"category"`
@@ -135,6 +159,7 @@ type PromptButtonsView struct {
 	PreviewProviderID string                `json:"preview_provider_id,omitempty"`
 	PreviewModel      string                `json:"preview_model,omitempty"`
 	DefaultsEnabled   bool                  `json:"defaults_enabled"`
+	LoadError         string                `json:"load_error,omitempty"`
 	Items             []PromptButtonConfig  `json:"items"`
 	Defaults          []PromptButtonConfig  `json:"defaults"`
 	Starters          []PromptButtonStarter `json:"starters"`
@@ -144,11 +169,21 @@ type PromptButtonsView struct {
 }
 
 type promptButtonsState struct {
-	loaded bool
-	cfg    PromptButtonsConfig
+	loaded  bool
+	loadErr string
+	cfg     PromptButtonsConfig
 }
 
 const promptPlanMarker = "<!-- duomu:plan.ready -->"
+
+func isComposerDock(dock string) bool {
+	switch dock {
+	case "top", "tools", "left", "right":
+		return true
+	default:
+		return false
+	}
+}
 
 func defaultPromptButtons() []PromptButtonConfig {
 	return []PromptButtonConfig{
@@ -272,6 +307,24 @@ func defaultPromptButtons() []PromptButtonConfig {
 			Builtin: true,
 		},
 		{
+			ID:        "explain",
+			BuiltinID: "explain",
+			Enabled:   true,
+			Rank:      55,
+			Label:     "解释这段",
+			LabelEn:   "Explain selection",
+			Prompt: "请结合技术或业务语境，用清晰直白的语言解释选中的这段内容：\n" +
+				"1. 先说清它核心在表达什么、起什么作用；\n" +
+				"2. 保留并复用准确的产品功能名、代码模块/字段/命令名，对生僻概念顺手用一句话解释；\n" +
+				"3. 举一个贴近实际的简短例子帮助理解。\n" +
+				"只依据选中内容作答，不要延伸改写原文。",
+			Icon:    "book-open",
+			Tone:    "language",
+			Mode:    "preview",
+			Mounts:  PromptButtonMounts{Dock: "none", Selection: true, SelectionIn: []string{"chat", "doc", "file", "inbox"}},
+			Builtin: true,
+		},
+		{
 			ID:        "translate",
 			BuiltinID: "translate",
 			Enabled:   true,
@@ -344,24 +397,6 @@ func defaultPromptButtons() []PromptButtonConfig {
 			Builtin: true,
 		},
 		{
-			ID:        "explain",
-			BuiltinID: "explain",
-			Enabled:   true,
-			Rank:      55,
-			Label:     "解释这段",
-			LabelEn:   "Explain selection",
-			Prompt: "请结合技术或业务语境，用清晰直白的语言解释选中的这段内容：\n" +
-				"1. 先说清它核心在表达什么、起什么作用；\n" +
-				"2. 保留并复用准确的产品功能名、代码模块/字段/命令名，对生僻概念顺手用一句话解释；\n" +
-				"3. 举一个贴近实际的简短例子帮助理解。\n" +
-				"只依据选中内容作答，不要延伸改写原文。",
-			Icon:    "book-open",
-			Tone:    "language",
-			Mode:    "preview",
-			Mounts:  PromptButtonMounts{Dock: "none", Selection: true, SelectionIn: []string{"chat", "doc", "file", "inbox"}},
-			Builtin: true,
-		},
-		{
 			ID:        "edit",
 			BuiltinID: "edit",
 			Enabled:   true,
@@ -414,7 +449,7 @@ func defaultPromptButtons() []PromptButtonConfig {
 			Icon:   "message-square-reply",
 			Tone:   "language",
 			Mode:   "preview",
-			Mounts: PromptButtonMounts{Dock: "none", Selection: true, SelectionIn: []string{"doc", "inbox"}, Inbox: "reply"},
+			Mounts: PromptButtonMounts{Dock: "none", Selection: true, SelectionIn: []string{"doc", "inbox"}, Inbox: "ai"},
 			Fields: []PromptButtonField{
 				{Name: "语气", Type: "select", Options: []string{"自然简洁", "正式礼貌", "友好委婉", "坚定拒绝"}, Default: "自然简洁"},
 				{Name: "我的核心意思", Type: "textarea", Optional: true},
@@ -433,11 +468,12 @@ func defaultPromptButtons() []PromptButtonConfig {
 				"2. 需要我处理的待办事项（列出事项、相关人、截止时间；原文没提的标为「未说明」）；\n" +
 				"3. 潜在风险或需要追问的缺口。\n" +
 				"不要脑补原文没有的事实，不要代发任何外部消息。",
-			Icon:    "list-checks",
-			Tone:    "analysis",
-			Mode:    "preview",
-			Mounts:  PromptButtonMounts{Dock: "none", Selection: true, SelectionIn: []string{"doc", "inbox"}, Inbox: "duomu"},
-			Builtin: true,
+			Icon:      "list-checks",
+			Tone:      "analysis",
+			Mode:      "preview",
+			InboxMode: "draft",
+			Mounts:    PromptButtonMounts{Dock: "none", Selection: true, SelectionIn: []string{"doc", "inbox"}, Inbox: "duomu"},
+			Builtin:   true,
 		},
 		{
 			ID:        "pr",
@@ -519,26 +555,49 @@ func proPromptButtonStarters() []PromptButtonStarter {
 		},
 		{
 			ID: "pro-polish-draft", Category: "多语种与写作", CategoryEn: "Languages & Writing",
-			Summary: "保留原意把选段或消息润色得更精炼清晰", SummaryEn: "Polish wording for clarity and conciseness",
+			Summary: "读取当前输入框草稿，在预览窗润色得更精炼清晰", SummaryEn: "Polish the current composer draft in an isolated preview",
 			Template: PromptButtonConfig{
-				StarterID: "pro-polish-draft", Enabled: true, Label: "润色文字", LabelEn: "Polish wording",
-				Icon: "pencil", Tone: "language", Mode: "preview",
-				Mounts: PromptButtonMounts{Dock: "none", Message: true, Selection: true, SelectionIn: []string{"chat", "doc", "file", "inbox"}},
-				Prompt: "请润色这段文字，让表达更清晰、精炼、有条理：\n1. 保持原有立场、事实、数字和专有名词不变；\n2. 去掉重复赘述与模糊修饰；\n3. 直接输出改后版本，无需额外点评。",
+				StarterID: "pro-polish-draft", Enabled: true, Label: "润色当前草稿", LabelEn: "Polish current draft",
+				Icon: "pencil", Tone: "language", Mode: "preview", InputSource: "draft",
+				Mounts: PromptButtonMounts{Dock: "tools"},
+				Prompt: "请润色我输入框里的这段草稿，让表达更清晰、精炼、有条理：\n1. 保持原有立场、事实、数字和专有名词不变；\n2. 去掉重复赘述与模糊修饰；\n3. 直接输出改后版本，无需额外点评。",
 			},
 		},
 		{
-			ID: "pro-team-brief", Category: "对外汇报与协作", CategoryEn: "Reporting & Collaboration",
-			Summary: "把进展总结转成可粘贴发给团队/飞书的简报草稿", SummaryEn: "Turn a progress update into a shareable team brief",
+			ID: "pro-team-brief", Category: "对外汇报与飞书", CategoryEn: "Reporting & Feishu",
+			Summary: "命中进展汇报标记时，转为团队简报并在发送前确认目标群/人", SummaryEn: "Turn a progress brief into a team update with recipient confirmation",
 			Template: PromptButtonConfig{
-				StarterID: "pro-team-brief", Enabled: true, Label: "转团队简报", LabelEn: "Team brief",
-				Icon: "presentation", Tone: "analysis", Mode: "preview",
+				StarterID: "pro-team-brief", Enabled: true, Label: "转团队简报发飞书", LabelEn: "Team brief to Feishu",
+				Icon: "presentation", Tone: "analysis", Mode: "preview", ConfirmTarget: "lark",
 				Mounts: PromptButtonMounts{Dock: "none", Message: true},
-				Prompt: "请把目标消息改写成一份适合发给团队/飞书群的简报草稿：\n1. 顶部一句话结论；\n2. 分「已完成 / 进行中 / 需协同或卡点」三段精简要点；\n3. 去掉内部调试细节和敏感路径，只输出可直接复制的正文，不要代发。",
+				When:   "hook", Match: "brief.ready",
+				Fields: []PromptButtonField{{Name: "目标群或接收人", Type: "text", Optional: true}},
+				Prompt: "请把目标进展汇报改写成一份适合发给飞书（接收对象：{{?目标群或接收人}}）的团队简报草稿：\n1. 顶部一句话结论；\n2. 分「已完成 / 进行中 / 需协同或卡点」三段精简要点；\n3. 去掉内部调试细节和敏感路径；\n4. 仅在预览中展示正文并提醒我二次确认接收群/人后再发，严禁自动代发。",
 			},
 		},
 		{
-			ID: "pro-meeting-notes", Category: "对外汇报与协作", CategoryEn: "Reporting & Collaboration",
+			ID: "pro-gif-intro", Category: "对外汇报与飞书", CategoryEn: "Reporting & Feishu",
+			Summary: "按四幕分镜将核心内容整理为介绍动图脚本，确认目标群/人后再发", SummaryEn: "Draft a 4-scene animated intro storyboard with recipient confirmation",
+			Template: PromptButtonConfig{
+				StarterID: "pro-gif-intro", Enabled: true, Label: "制作四幕介绍动图发飞书", LabelEn: "4-scene intro GIF for Feishu",
+				Icon: "sparkles", Tone: "language", Mode: "preview", ConfirmTarget: "lark",
+				Mounts: PromptButtonMounts{Dock: "none", Message: true},
+				Fields: []PromptButtonField{{Name: "目标群或接收人", Type: "text", Optional: true}},
+				Prompt: "请基于目标消息规划一份面向飞书（接收对象：{{?目标群或接收人}}）的四幕介绍动图（GIF）分镜与文案草案：\n1. 第 1 幕「痛点/背景」、第 2 幕「核心解法」、第 3 幕「关键效果/数据」、第 4 幕「下一步/行动呼吁」，每幕给出画面元素与 ≤18 字大标题；\n2. 列出生成 GIF 所需的尺寸、帧率与配色建议；\n3. 仅在预览输出方案，等我选定接收群/人并二次确认后再制作或外发。",
+			},
+		},
+		{
+			ID: "pro-compare-draft", Category: "决策与核查", CategoryEn: "Decisions & Verification",
+			Summary: "把对比方案要求写入输入框草稿，适合在主会话内深入讨论", SummaryEn: "Insert a structured option comparison request into the composer",
+			Template: PromptButtonConfig{
+				StarterID: "pro-compare-draft", Enabled: true, Label: "对比方案（草稿）", LabelEn: "Compare options (draft)",
+				Icon: "arrow-left-right", Tone: "review", Mode: "draft",
+				Mounts: PromptButtonMounts{Dock: "none", Message: true, Selection: true, SelectionIn: []string{"chat", "doc", "file"}},
+				Prompt: "请把这里提到的多个备选方案做一次结构化对比：\n1. 用表格对比核心思路、适用场景、改动成本、主要风险与可逆性；\n2. 给出明确推荐项及唯一前提条件；\n3. 只做分析，先不要修改文件。",
+			},
+		},
+		{
+			ID: "pro-meeting-notes", Category: "决策与核查", CategoryEn: "Decisions & Verification",
 			Summary: "整理长讨论/纪要为结论、分歧与带负责人待办", SummaryEn: "Distill discussions into structured meeting minutes",
 			Template: PromptButtonConfig{
 				StarterID: "pro-meeting-notes", Enabled: true, Label: "整理会议纪要", LabelEn: "Meeting minutes",
@@ -559,22 +618,24 @@ func proPromptButtonStarters() []PromptButtonStarter {
 		},
 		{
 			ID: "pro-ask-progress", Category: "任务过程跟进", CategoryEn: "Task Follow-up",
-			Summary: "不打断当前工作流，快速询问阶段状态与预计收敛点", SummaryEn: "Check current status and remaining work concisely",
+			Summary: "任务运行中时自动出现，不打断工作流快速询问当前阶段状态", SummaryEn: "Appears while working to check stage status concisely",
 			Template: PromptButtonConfig{
 				StarterID: "pro-ask-progress", Enabled: true, Label: "询问当前进度", LabelEn: "Ask status",
 				Icon: "clock", Tone: "analysis", Mode: "draft",
 				Mounts: PromptButtonMounts{Dock: "top"},
+				When:   "working",
 				Prompt: "请用 3–5 句话简短同步当前进度：已完成什么、正在做什么、有无卡点、预计下一步何时可验收。不要展开长日志。",
 			},
 		},
 		{
 			ID: "pro-check-delivery", Category: "任务过程跟进", CategoryEn: "Task Follow-up",
-			Summary: "交付前逐项核对需求清单、测试证据与残留清理", SummaryEn: "Final delivery checklist before shipping",
+			Summary: "任务完成后自动出现，在独立预览中核对交付清单与验证证据", SummaryEn: "Appears when done to inspect delivery checklist in preview",
 			Template: PromptButtonConfig{
-				StarterID: "pro-check-delivery", Enabled: true, Label: "核对交付清单", LabelEn: "Verify delivery",
-				Icon: "circle-check", Tone: "review", Mode: "draft",
-				Mounts: PromptButtonMounts{Dock: "top", SessionScope: "single"},
-				Prompt: "请按交付验收标准做一次只读自检：\n1. 对照初始需求逐条核对是否全部闭环；\n2. 列出实跑过的单测/构建/端到端命令与通过结果；\n3. 检查 git status、临时文件、遗留调试日志或未清理进程。\n仅输出核对结果，不要擅自提交或合并。",
+				StarterID: "pro-check-delivery", Enabled: true, Label: "完成后核对交付", LabelEn: "Verify delivery",
+				Icon: "circle-check", Tone: "review", Mode: "preview", InputSource: "latest",
+				Mounts: PromptButtonMounts{Dock: "top"},
+				When:   "done",
+				Prompt: "请按交付验收标准对最新交付结果做一次只读核对：\n1. 对照初始需求逐条核对是否全部闭环；\n2. 检查是否附带实跑过的单测/构建/端到端命令与证据；\n3. 标出缺失项、遗留风险或待确认细节。",
 			},
 		},
 	}
@@ -614,8 +675,9 @@ func clonePromptButtonsConfig(cfg PromptButtonsConfig) PromptButtonsConfig {
 
 func promptButtonsEqualContent(a, b PromptButtonConfig) bool {
 	if a.Enabled != b.Enabled || a.Rank != b.Rank || a.Label != b.Label ||
-		a.Prompt != b.Prompt || a.PromptSingle != b.PromptSingle ||
+		a.ShowLabel != b.ShowLabel || a.Prompt != b.Prompt || a.PromptSingle != b.PromptSingle ||
 		a.Icon != b.Icon || a.Tone != b.Tone || a.Mode != b.Mode ||
+		a.InputSource != b.InputSource || a.InboxMode != b.InboxMode || a.ConfirmTarget != b.ConfirmTarget ||
 		a.When != b.When || a.Match != b.Match || a.Follow != b.Follow ||
 		a.Mounts.Dock != b.Mounts.Dock || a.Mounts.SessionScope != b.Mounts.SessionScope ||
 		a.Mounts.Message != b.Mounts.Message || a.Mounts.Selection != b.Mounts.Selection ||
@@ -649,6 +711,9 @@ func normalizePromptButton(in PromptButtonConfig, isBuiltin bool) (PromptButtonC
 	out.Icon = strings.TrimSpace(out.Icon)
 	out.Tone = strings.TrimSpace(out.Tone)
 	out.Mode = strings.TrimSpace(out.Mode)
+	out.InputSource = strings.TrimSpace(out.InputSource)
+	out.InboxMode = strings.TrimSpace(out.InboxMode)
+	out.ConfirmTarget = strings.TrimSpace(out.ConfirmTarget)
 	out.When = strings.TrimSpace(out.When)
 	out.Match = strings.TrimSpace(out.Match)
 	out.Follow = strings.TrimSpace(out.Follow)
@@ -688,18 +753,38 @@ func normalizePromptButton(in PromptButtonConfig, isBuiltin bool) (PromptButtonC
 	default:
 		return PromptButtonConfig{}, fmt.Errorf("不支持的动作模式 %q", out.Mode)
 	}
+	switch out.InputSource {
+	case "", "draft", "latest":
+	default:
+		return PromptButtonConfig{}, fmt.Errorf("不支持的预览输入来源 %q", out.InputSource)
+	}
+	switch out.InboxMode {
+	case "", "draft", "preview":
+	default:
+		return PromptButtonConfig{}, fmt.Errorf("不支持的收件箱动作模式 %q", out.InboxMode)
+	}
+	switch out.ConfirmTarget {
+	case "", "lark":
+	default:
+		return PromptButtonConfig{}, fmt.Errorf("不支持的确认目标 %q", out.ConfirmTarget)
+	}
 	switch out.Mounts.Dock {
-	case "", "none", "top":
+	case "":
+		out.Mounts.Dock = "none"
+	case "none", "top", "tools", "left", "right", "finder":
 	default:
 		return PromptButtonConfig{}, fmt.Errorf("不支持的输入框挂载位 %q", out.Mounts.Dock)
 	}
 	switch out.Mounts.SessionScope {
-	case "", "main", "single", "dev", "inbox":
+	case "", "main", "single", "dev", "aside", "inbox":
 	default:
 		return PromptButtonConfig{}, fmt.Errorf("不支持的会话范围 %q", out.Mounts.SessionScope)
 	}
 	switch out.Mounts.Inbox {
-	case "", "reply", "ai", "duomu", "github":
+	case "", "ai", "duomu", "github":
+	case "reply":
+		// Migrate legacy "reply" mount to "ai" so direct-reply stays 0-button safe.
+		out.Mounts.Inbox = "ai"
 	default:
 		return PromptButtonConfig{}, fmt.Errorf("不支持的收件箱挂载位 %q", out.Mounts.Inbox)
 	}
@@ -714,6 +799,8 @@ func normalizePromptButton(in PromptButtonConfig, isBuiltin bool) (PromptButtonC
 					seen[surf] = true
 					cleanSel = append(cleanSel, surf)
 				}
+			default:
+				return PromptButtonConfig{}, fmt.Errorf("不支持的划词范围 %q", surf)
 			}
 		}
 		if len(cleanSel) == 0 {
@@ -724,13 +811,43 @@ func normalizePromptButton(in PromptButtonConfig, isBuiltin bool) (PromptButtonC
 		out.Mounts.SelectionIn = nil
 	}
 	switch out.When {
-	case "", "error", "hook":
+	case "", "error", "hook", "working", "done":
 	default:
 		return PromptButtonConfig{}, fmt.Errorf("不支持的显示时机 %q", out.When)
 	}
-	if out.When == "hook" && out.Match == "" {
-		return PromptButtonConfig{}, errors.New("按结果标记显示时必须填写匹配标记")
+	if out.Match != "" && !promptButtonTokenRe.MatchString(out.Match) {
+		return PromptButtonConfig{}, errors.New("结果标记格式不合法（仅允许小写字母、数字、点、横线和下划线）")
 	}
+	if out.Follow != "" && !promptButtonTokenRe.MatchString(out.Follow) {
+		return PromptButtonConfig{}, errors.New("输出标记格式不合法（仅允许小写字母、数字、点、横线和下划线）")
+	}
+	if out.When == "hook" {
+		if out.Match == "" {
+			return PromptButtonConfig{}, errors.New("按结果标记显示时必须填写匹配标记")
+		}
+		if !out.Mounts.Message {
+			return PromptButtonConfig{}, errors.New("按结果标记显示仅支持挂载在「AI 消息底栏」")
+		}
+	}
+	if (out.When == "error" || out.When == "working" || out.When == "done") && !isComposerDock(out.Mounts.Dock) {
+		return PromptButtonConfig{}, errors.New("按会话状态（出错/运行中/完成）显示时必须挂载到输入框停靠位")
+	}
+
+	hasAnyMount := out.Mounts.Dock != "none" || out.Mounts.Message || out.Mounts.Selection || out.Mounts.Code || out.Mounts.Inbox != ""
+	if !hasAnyMount {
+		return PromptButtonConfig{}, errors.New("至少需要选择一个挂载位置（或选择「仅快捷面板」）")
+	}
+	if out.Mode == "send" && (out.Mounts.Selection || out.Mounts.Inbox != "") {
+		return PromptButtonConfig{}, errors.New("划词与外部收件箱不支持「直接发送」，请改为写入草稿或独立预览")
+	}
+	hasContextMount := out.Mounts.Message || out.Mounts.Selection || out.Mounts.Code || out.Mounts.Inbox != ""
+	if out.Mode == "preview" && isComposerDock(out.Mounts.Dock) && !hasContextMount && out.InputSource == "" {
+		return PromptButtonConfig{}, errors.New("输入框按钮使用「独立预览」时，必须指定预览输入来源（当前草稿或最新回复）")
+	}
+	if !isComposerDock(out.Mounts.Dock) && out.Mounts.Dock != "finder" {
+		out.Mounts.SessionScope = ""
+	}
+
 	if len(out.Fields) > maxPromptButtonFields {
 		return PromptButtonConfig{}, fmt.Errorf("填空参数最多 %d 项", maxPromptButtonFields)
 	}
@@ -745,6 +862,7 @@ func normalizePromptButton(in PromptButtonConfig, isBuiltin bool) (PromptButtonC
 			return PromptButtonConfig{}, errors.New("填空字段名不能含换行或花括号且最多 48 字")
 		}
 		seenField[f.Name] = true
+		f.Default = strings.TrimSpace(f.Default)
 		switch f.Type {
 		case "", "text":
 			f.Type = "text"
@@ -762,14 +880,18 @@ func normalizePromptButton(in PromptButtonConfig, isBuiltin bool) (PromptButtonC
 				}
 			}
 			if len(opts) == 0 {
-				f.Type = "text"
+				return PromptButtonConfig{}, fmt.Errorf("下拉字段「%s」至少需要一个选项", f.Name)
+			}
+			if f.Default != "" && !slices.Contains(opts, f.Default) {
+				return PromptButtonConfig{}, fmt.Errorf("下拉字段「%s」的默认值「%s」不在选项列表中", f.Name, f.Default)
+			}
+			if f.Default == "" {
+				f.Default = opts[0]
 			}
 			f.Options = opts
 		default:
-			f.Type = "text"
-			f.Options = nil
+			return PromptButtonConfig{}, fmt.Errorf("填空字段「%s」类型 %q 不受支持", f.Name, f.Type)
 		}
-		f.Default = strings.TrimSpace(f.Default)
 		cleanFields = append(cleanFields, f)
 	}
 	out.Fields = cleanFields
@@ -796,11 +918,14 @@ func (s *Server) promptButtonsFilePath() string {
 	return filepath.Join(s.home, promptButtonsConfigFilename)
 }
 
-func (s *Server) loadPromptButtonsLocked() PromptButtonsConfig {
+func (s *Server) ensurePromptButtonsLoadedLocked() *promptButtonsState {
 	if s.promptButtonsCache != nil && s.promptButtonsCache.loaded {
-		return clonePromptButtonsConfig(s.promptButtonsCache.cfg)
+		return s.promptButtonsCache
 	}
-	cfg := PromptButtonsConfig{Version: promptButtonsConfigVersion}
+	st := &promptButtonsState{
+		loaded: true,
+		cfg:    PromptButtonsConfig{Version: promptButtonsConfigVersion},
+	}
 	if p := s.promptButtonsFilePath(); p != "" {
 		data, err := os.ReadFile(p)
 		if err == nil {
@@ -809,25 +934,30 @@ func (s *Server) loadPromptButtonsLocked() PromptButtonsConfig {
 				if parsed.Version == 0 {
 					parsed.Version = promptButtonsConfigVersion
 				}
-				cfg = parsed
+				st.cfg = parsed
 			} else {
 				log.Printf("prompt-buttons: parse %s: %v", p, jerr)
+				st.loadErr = "本地配置文件格式损坏，已按默认配置运行；请先导入备份或还原默认后再修改"
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
 			log.Printf("prompt-buttons: read %s: %v", p, err)
+			st.loadErr = "读取本地配置文件失败，已按默认配置运行"
 		}
 	}
-	if s.promptButtonsCache == nil {
-		s.promptButtonsCache = &promptButtonsState{}
-	}
-	s.promptButtonsCache.cfg = clonePromptButtonsConfig(cfg)
-	s.promptButtonsCache.loaded = true
-	return clonePromptButtonsConfig(cfg)
+	s.promptButtonsCache = st
+	return st
+}
+
+func (s *Server) loadPromptButtonsLocked() PromptButtonsConfig {
+	return clonePromptButtonsConfig(s.ensurePromptButtonsLoadedLocked().cfg)
 }
 
 func (s *Server) savePromptButtonsLocked(cfg PromptButtonsConfig) error {
 	cfg.Version = promptButtonsConfigVersion
 	cfg.Revision++
+	if cfg.Items == nil {
+		cfg.Items = []PromptButtonConfig{}
+	}
 	if p := s.promptButtonsFilePath(); p != "" {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			return err
@@ -845,26 +975,34 @@ func (s *Server) savePromptButtonsLocked(cfg PromptButtonsConfig) error {
 		s.promptButtonsCache = &promptButtonsState{}
 	}
 	s.promptButtonsCache.cfg = clonePromptButtonsConfig(cfg)
+	s.promptButtonsCache.loadErr = ""
 	s.promptButtonsCache.loaded = true
 	return nil
 }
 
+// promptButtonsRevision returns the current monotonic revision without cloning
+// the full button list (called on every workspace SSE snapshot).
 func (s *Server) promptButtonsRevision() uint64 {
 	if s == nil {
 		return 0
 	}
 	s.promptButtonsMu.Lock()
 	defer s.promptButtonsMu.Unlock()
-	return s.loadPromptButtonsLocked().Revision
+	return s.ensurePromptButtonsLoadedLocked().cfg.Revision
 }
 
-func (s *Server) promptButtonsPrefs() PromptButtonsConfig {
+func (s *Server) promptButtonsPreviewPrefs() promptButtonsPreviewPrefs {
 	if s == nil {
-		return PromptButtonsConfig{Version: promptButtonsConfigVersion}
+		return promptButtonsPreviewPrefs{}
 	}
 	s.promptButtonsMu.Lock()
 	defer s.promptButtonsMu.Unlock()
-	return s.loadPromptButtonsLocked()
+	cfg := &s.ensurePromptButtonsLoadedLocked().cfg
+	return promptButtonsPreviewPrefs{
+		PreviewEngine:     cfg.PreviewEngine,
+		PreviewProviderID: cfg.PreviewProviderID,
+		PreviewModel:      cfg.PreviewModel,
+	}
 }
 
 func mergePromptButtons(cfg PromptButtonsConfig) (merged []PromptButtonConfig, defaults []PromptButtonConfig, customCount int) {
@@ -895,6 +1033,9 @@ func mergePromptButtons(cfg PromptButtonsConfig) (merged []PromptButtonConfig, d
 			if ov.PromptSingle == "" && def.PromptSingle != "" {
 				ov.PromptSingle = def.PromptSingle
 			}
+			if ov.Mounts.Inbox == "reply" {
+				ov.Mounts.Inbox = "ai"
+			}
 			ov.Modified = !promptButtonsEqualContent(ov, def)
 			merged = append(merged, ov)
 		} else {
@@ -924,7 +1065,7 @@ func mergePromptButtons(cfg PromptButtonsConfig) (merged []PromptButtonConfig, d
 	return merged, defaults, len(custom)
 }
 
-func (s *Server) buildPreviewStatus(cfg PromptButtonsConfig) PromptPreviewStatus {
+func (s *Server) buildPreviewStatus(prefs promptButtonsPreviewPrefs) PromptPreviewStatus {
 	status := PromptPreviewStatus{
 		ActiveEngine: "router",
 		Providers:    []PromptPreviewProviderOption{},
@@ -944,8 +1085,8 @@ func (s *Server) buildPreviewStatus(cfg PromptButtonsConfig) PromptPreviewStatus
 			})
 		}
 	}
-	if cfg.PreviewEngine == promptPreviewEngineSmall {
-		if _, _, _, ok := s.resolveSmallModelPreviewTarget(cfg); ok {
+	if prefs.PreviewEngine == promptPreviewEngineSmall {
+		if _, _, _, ok := s.resolveSmallModelPreviewTarget(prefs); ok {
 			status.ActiveEngine = "small-model"
 		} else if !status.SmallModelEnabled {
 			status.FallbackReason = "small_model_disabled"
@@ -973,6 +1114,10 @@ func (s *Server) buildPromptButtonsViewLocked(cfg PromptButtonsConfig) PromptBut
 		enabled = s.ext.featureOn(featurePromptButtons)
 	}
 	defaultsOn := cfg.DefaultsEnabled == nil || *cfg.DefaultsEnabled
+	loadErr := ""
+	if s.promptButtonsCache != nil {
+		loadErr = s.promptButtonsCache.loadErr
+	}
 	return PromptButtonsView{
 		Version:           promptButtonsConfigVersion,
 		Revision:          cfg.Revision,
@@ -981,12 +1126,17 @@ func (s *Server) buildPromptButtonsViewLocked(cfg PromptButtonsConfig) PromptBut
 		PreviewProviderID: cfg.PreviewProviderID,
 		PreviewModel:      cfg.PreviewModel,
 		DefaultsEnabled:   defaultsOn,
+		LoadError:         loadErr,
 		Items:             merged,
 		Defaults:          defaults,
 		Starters:          starters,
-		PreviewStatus:     s.buildPreviewStatus(cfg),
-		CustomCount:       customCount,
-		CustomLimit:       maxCustomPromptButtons,
+		PreviewStatus: s.buildPreviewStatus(promptButtonsPreviewPrefs{
+			PreviewEngine:     cfg.PreviewEngine,
+			PreviewProviderID: cfg.PreviewProviderID,
+			PreviewModel:      cfg.PreviewModel,
+		}),
+		CustomCount: customCount,
+		CustomLimit: maxCustomPromptButtons,
 	}
 }
 
@@ -998,20 +1148,114 @@ func (s *Server) superPromptButtonsGet(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Cache-Control", "no-store")
 	if r.URL.Query().Get("export") == "1" {
+		items := cfg.Items
+		if items == nil {
+			items = []PromptButtonConfig{}
+		}
 		exportPayload := map[string]any{
-			"format":              "duomu-prompt-buttons",
+			"format":              promptButtonsExportFormat,
 			"version":             promptButtonsConfigVersion,
 			"exported_at":         time.Now().UTC().Format(time.RFC3339),
 			"preview_engine":      cfg.PreviewEngine,
 			"preview_provider_id": cfg.PreviewProviderID,
 			"preview_model":       cfg.PreviewModel,
 			"defaults_enabled":    view.DefaultsEnabled,
-			"items":               cfg.Items,
+			"items":               items,
 		}
 		writeJSON(w, http.StatusOK, exportPayload)
 		return
 	}
 	writeJSON(w, http.StatusOK, view)
+}
+
+func suggestPromptButtonLocally(desc string) PromptButtonConfig {
+	d := strings.TrimSpace(desc)
+	lower := strings.ToLower(d)
+	out := PromptButtonConfig{
+		Enabled: true,
+		Icon:    "sparkles",
+		Tone:    "analysis",
+		Mode:    "draft",
+		Mounts:  PromptButtonMounts{Dock: "top"},
+	}
+
+	// Infer mount
+	switch {
+	case strings.Contains(d, "代码块") || strings.Contains(lower, "sql") || strings.Contains(lower, "code block"):
+		out.Mounts = PromptButtonMounts{Dock: "none", Code: true}
+		out.Icon = "file-code"
+	case strings.Contains(d, "划词") || strings.Contains(d, "选中") || strings.Contains(lower, "selection"):
+		out.Mounts = PromptButtonMounts{Dock: "none", Selection: true, SelectionIn: []string{"chat", "doc", "file"}}
+		out.Icon = "book-open"
+	case strings.Contains(d, "消息") || strings.Contains(d, "回复底栏"):
+		out.Mounts = PromptButtonMounts{Dock: "none", Message: true}
+		out.Icon = "lightbulb"
+	case strings.Contains(d, "收件箱") || strings.Contains(d, "飞书") || strings.Contains(d, "微信"):
+		out.Mounts = PromptButtonMounts{Dock: "none", Inbox: "duomu"}
+		out.Icon = "message-square-reply"
+	case strings.Contains(d, "工具栏"):
+		out.Mounts = PromptButtonMounts{Dock: "tools"}
+	case strings.Contains(d, "仅面板") || strings.Contains(lower, "finder"):
+		out.Mounts = PromptButtonMounts{Dock: "finder"}
+	}
+
+	// Infer tone & icon
+	switch {
+	case strings.Contains(d, "报错") || strings.Contains(d, "错误") || strings.Contains(d, "失败") || strings.Contains(lower, "error") || strings.Contains(lower, "bug"):
+		out.Tone = "error"
+		out.Icon = "bug"
+	case strings.Contains(d, "翻译") || strings.Contains(d, "润色") || strings.Contains(d, "改写") || strings.Contains(d, "解释") || strings.Contains(lower, "translate"):
+		out.Tone = "language"
+		if strings.Contains(d, "翻译") || strings.Contains(lower, "translate") {
+			out.Icon = "languages"
+		} else {
+			out.Icon = "pencil"
+		}
+	case strings.Contains(d, "风险") || strings.Contains(d, "复核") || strings.Contains(d, "审查") || strings.Contains(d, "单测") || strings.Contains(lower, "review") || strings.Contains(lower, "test"):
+		out.Tone = "review"
+		out.Icon = "shield-check"
+	}
+
+	// Infer mode & input_source
+	switch {
+	case strings.Contains(d, "预览") || strings.Contains(lower, "preview"):
+		out.Mode = "preview"
+		if isComposerDock(out.Mounts.Dock) && !out.Mounts.Message && !out.Mounts.Selection && !out.Mounts.Code && out.Mounts.Inbox == "" {
+			out.InputSource = "draft"
+		}
+	case strings.Contains(d, "填空") || strings.Contains(d, "参数"):
+		out.Mode = "fill"
+	case strings.Contains(d, "直发") || strings.Contains(d, "直接发送"):
+		if !out.Mounts.Selection && out.Mounts.Inbox == "" {
+			out.Mode = "send"
+		}
+	default:
+		if out.Mounts.Code || out.Mounts.Selection || out.Mounts.Message {
+			out.Mode = "preview"
+		}
+	}
+
+	// Infer label & prompt
+	cleanLabel := d
+	for _, prefix := range []string{"帮我加一个", "新增一个", "添加一个", "创建一个", "加一个", "做一个", "在代码块顶栏", "在输入框", "在划词浮条", "在消息底栏"} {
+		cleanLabel = strings.TrimPrefix(cleanLabel, prefix)
+	}
+	cleanLabel = strings.TrimSpace(cleanLabel)
+	runes := []rune(cleanLabel)
+	if len(runes) > 12 {
+		cleanLabel = string(runes[:12])
+	}
+	if cleanLabel == "" {
+		cleanLabel = "自定义快捷按钮"
+	}
+	out.Label = cleanLabel
+	if out.Mode == "fill" {
+		out.Prompt = fmt.Sprintf("请根据以下需求处理「{{?目标}}」：%s\n1. 先给出清晰结论与关键依据；\n2. 保持原有代码/专有名词准确，不要擅自改动无关内容。", d)
+		out.Fields = []PromptButtonField{{Name: "目标", Type: "text"}}
+	} else {
+		out.Prompt = fmt.Sprintf("请按以下要求执行：%s\n1. 给出清晰、结构化的结论与具体依据；\n2. 只聚焦当前上下文，不要脑补缺失信息或擅自改动未提及内容。", d)
+	}
+	return out
 }
 
 func (s *Server) superPromptButtonsPost(w http.ResponseWriter, r *http.Request) {
@@ -1025,32 +1269,66 @@ func (s *Server) superPromptButtonsPost(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req struct {
-		Action            string               `json:"action"`
-		ExpectedRevision  *uint64              `json:"expected_revision,omitempty"`
-		ID                string               `json:"id,omitempty"`
-		Enabled           *bool                `json:"enabled,omitempty"`
-		Item              *PromptButtonConfig  `json:"item,omitempty"`
-		IDs               []string             `json:"ids,omitempty"`
-		StarterID         string               `json:"starter_id,omitempty"`
-		PreviewEngine     *string              `json:"preview_engine,omitempty"`
-		PreviewProviderID *string              `json:"preview_provider_id,omitempty"`
-		PreviewModel      *string              `json:"preview_model,omitempty"`
-		DefaultsEnabled   *bool                `json:"defaults_enabled,omitempty"`
-		Config            *PromptButtonsConfig `json:"config,omitempty"`
-		PauseImported     bool                 `json:"pause_imported,omitempty"`
+		Action            string                      `json:"action"`
+		ExpectedRevision  *uint64                     `json:"expected_revision,omitempty"`
+		ID                string                      `json:"id,omitempty"`
+		Enabled           *bool                       `json:"enabled,omitempty"`
+		Scope             string                      `json:"scope,omitempty"`
+		Item              *PromptButtonConfig         `json:"item,omitempty"`
+		IDs               []string                    `json:"ids,omitempty"`
+		StarterID         string                      `json:"starter_id,omitempty"`
+		PreviewEngine     *string                     `json:"preview_engine,omitempty"`
+		PreviewProviderID *string                     `json:"preview_provider_id,omitempty"`
+		PreviewModel      *string                     `json:"preview_model,omitempty"`
+		DefaultsEnabled   *bool                       `json:"defaults_enabled,omitempty"`
+		Config            *promptButtonsImportPayload `json:"config,omitempty"`
+		PauseImported     bool                        `json:"pause_imported,omitempty"`
+		Description       string                      `json:"description,omitempty"`
+		UseAI             bool                        `json:"use_ai,omitempty"`
 	}
 	if err := json.Unmarshal(rawBody, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "JSON 格式无效"})
 		return
 	}
 
-	defaultMap := make(map[string]PromptButtonConfig, 15)
-	for _, d := range defaultPromptButtons() {
+	action := strings.TrimSpace(req.Action)
+	if action == "suggest" {
+		desc := strings.TrimSpace(req.Description)
+		if desc == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请先输入你想配置的快捷按钮描述"})
+			return
+		}
+		if len([]rune(desc)) > 600 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "描述最多 600 个字符"})
+			return
+		}
+		suggested := suggestPromptButtonLocally(desc)
+		source := "local"
+		if req.UseAI {
+			if aiItem, ok := s.refinePromptButtonSuggestionWithAI(r.Context(), desc, suggested); ok {
+				suggested = aiItem
+				source = "ai"
+			}
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, map[string]any{"item": suggested, "source": source})
+		return
+	}
+
+	defaultList := defaultPromptButtons()
+	defaultMap := make(map[string]PromptButtonConfig, len(defaultList))
+	for _, d := range defaultList {
 		defaultMap[d.BuiltinID] = d
 	}
 
 	s.promptButtonsMu.Lock()
-	cfg := s.loadPromptButtonsLocked()
+	st := s.ensurePromptButtonsLoadedLocked()
+	if st.loadErr != "" && action != "reset" && action != "import" {
+		s.promptButtonsMu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]string{"error": st.loadErr})
+		return
+	}
+	cfg := clonePromptButtonsConfig(st.cfg)
 	if req.ExpectedRevision != nil && *req.ExpectedRevision != cfg.Revision {
 		view := s.buildPromptButtonsViewLocked(cfg)
 		s.promptButtonsMu.Unlock()
@@ -1096,7 +1374,7 @@ func (s *Server) superPromptButtonsPost(w http.ResponseWriter, r *http.Request) 
 	var mutErr error
 	mutStatus := http.StatusBadRequest
 
-	switch strings.TrimSpace(req.Action) {
+	switch action {
 	case "toggle":
 		id := strings.TrimSpace(req.ID)
 		if id == "" || req.Enabled == nil {
@@ -1122,6 +1400,30 @@ func (s *Server) superPromptButtonsPost(w http.ResponseWriter, r *http.Request) 
 				break
 			}
 			cfg.Items[idx].Enabled = *req.Enabled
+		}
+
+	case "batch_toggle":
+		if req.Enabled == nil {
+			mutErr = errors.New("缺少 enabled")
+			break
+		}
+		switch strings.TrimSpace(req.Scope) {
+		case "custom":
+			for i := range cfg.Items {
+				if cfg.Items[i].BuiltinID == "" {
+					cfg.Items[i].Enabled = *req.Enabled
+				}
+			}
+		case "builtin":
+			v := *req.Enabled
+			cfg.DefaultsEnabled = &v
+			for i := range cfg.Items {
+				if cfg.Items[i].BuiltinID != "" {
+					cfg.Items[i].Enabled = v
+				}
+			}
+		default:
+			mutErr = errors.New("不支持的批量操作范围")
 		}
 
 	case "save":
@@ -1181,8 +1483,13 @@ func (s *Server) superPromptButtonsPost(w http.ResponseWriter, r *http.Request) 
 					if norm.Rank == 0 {
 						norm.Rank = 1000 + (countCustom()+1)*10
 					}
-				} else if norm.Rank == 0 {
-					norm.Rank = cfg.Items[idx].Rank
+				} else {
+					if norm.Rank == 0 {
+						norm.Rank = cfg.Items[idx].Rank
+					}
+					if norm.StarterID == "" && cfg.Items[idx].StarterID != "" {
+						norm.StarterID = cfg.Items[idx].StarterID
+					}
 				}
 			}
 		}
@@ -1261,6 +1568,11 @@ func (s *Server) superPromptButtonsPost(w http.ResponseWriter, r *http.Request) 
 			mutErr = errors.New("未找到该场景模板")
 			break
 		}
+		if slices.ContainsFunc(cfg.Items, func(it PromptButtonConfig) bool { return it.BuiltinID == "" && it.StarterID == sid }) {
+			mutStatus = http.StatusConflict
+			mutErr = errors.New("该场景模板已添加，可在自定义快捷按钮中编辑")
+			break
+		}
 		if countCustom() >= maxCustomPromptButtons {
 			mutErr = fmt.Errorf("自定义快捷按钮最多 %d 个", maxCustomPromptButtons)
 			break
@@ -1307,19 +1619,42 @@ func (s *Server) superPromptButtonsPost(w http.ResponseWriter, r *http.Request) 
 			break
 		}
 		inCfg := *req.Config
+		if strings.TrimSpace(inCfg.Format) != promptButtonsExportFormat {
+			mutErr = fmt.Errorf("不支持的导入格式 %q（需要 %q）", inCfg.Format, promptButtonsExportFormat)
+			break
+		}
+		if inCfg.Version != promptButtonsConfigVersion {
+			mutErr = fmt.Errorf("不支持的配置版本 %d（当前支持版本 %d）", inCfg.Version, promptButtonsConfigVersion)
+			break
+		}
+		if inCfg.Items == nil {
+			mutErr = errors.New("导入配置缺少 items 数组")
+			break
+		}
 		if inCfg.PreviewEngine != "" && inCfg.PreviewEngine != promptPreviewEngineSmall {
 			mutErr = fmt.Errorf("不支持的预览引擎 %q", inCfg.PreviewEngine)
 			break
 		}
-		var nextItems []PromptButtonConfig
+		nextItems := make([]PromptButtonConfig, 0, len(*inCfg.Items))
 		customN := 0
 		seenBuiltin := map[string]bool{}
 		seenCustom := map[string]bool{}
-		for _, rawItem := range inCfg.Items {
+		for i, rawItem := range *inCfg.Items {
+			rawItem.BuiltinID = strings.TrimSpace(rawItem.BuiltinID)
+			rawItem.ID = strings.TrimSpace(rawItem.ID)
 			isBuiltin := rawItem.BuiltinID != ""
 			if isBuiltin {
-				if _, ok := defaultMap[rawItem.BuiltinID]; !ok || seenBuiltin[rawItem.BuiltinID] {
-					continue
+				if _, ok := defaultMap[rawItem.BuiltinID]; !ok {
+					mutErr = fmt.Errorf("第 %d 项引用了未知的内置预设 ID %q", i+1, rawItem.BuiltinID)
+					break
+				}
+				if seenBuiltin[rawItem.BuiltinID] {
+					mutErr = fmt.Errorf("导入配置包含重复的内置预设 ID %q", rawItem.BuiltinID)
+					break
+				}
+				if rawItem.ID != "" && rawItem.ID != rawItem.BuiltinID {
+					mutErr = fmt.Errorf("内置预设「%s」的 id 与 builtin_id 不一致", rawItem.BuiltinID)
+					break
 				}
 				seenBuiltin[rawItem.BuiltinID] = true
 			} else {
@@ -1327,7 +1662,20 @@ func (s *Server) superPromptButtonsPost(w http.ResponseWriter, r *http.Request) 
 					mutErr = fmt.Errorf("导入的自定义快捷按钮超过 %d 个上限", maxCustomPromptButtons)
 					break
 				}
-				if rawItem.ID == "" || seenCustom[rawItem.ID] || !promptButtonIDRe.MatchString(rawItem.ID) {
+				if rawItem.ID != "" {
+					if _, reserved := defaultMap[rawItem.ID]; reserved {
+						mutErr = fmt.Errorf("自定义按钮不能使用保留的内置预设 ID %q", rawItem.ID)
+						break
+					}
+					if !promptButtonIDRe.MatchString(rawItem.ID) {
+						mutErr = fmt.Errorf("第 %d 项按钮 ID %q 格式不合法", i+1, rawItem.ID)
+						break
+					}
+					if seenCustom[rawItem.ID] {
+						mutErr = fmt.Errorf("导入配置包含重复的按钮 ID %q", rawItem.ID)
+						break
+					}
+				} else {
 					rawItem.ID = "pb_" + randomToken()[:10]
 				}
 				seenCustom[rawItem.ID] = true
@@ -1353,7 +1701,7 @@ func (s *Server) superPromptButtonsPost(w http.ResponseWriter, r *http.Request) 
 		cfg.Items = nextItems
 
 	default:
-		mutErr = fmt.Errorf("不支持的操作 %q", req.Action)
+		mutErr = fmt.Errorf("不支持的操作 %q", action)
 	}
 
 	if mutErr != nil {
@@ -1378,7 +1726,46 @@ func (s *Server) superPromptButtonsPost(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, view)
 }
 
-func (s *Server) resolveSmallModelPreviewTarget(cfg PromptButtonsConfig) (SmallModelProvider, string, string, bool) {
+func (s *Server) refinePromptButtonSuggestionWithAI(ctx context.Context, desc string, base PromptButtonConfig) (PromptButtonConfig, bool) {
+	prefs := s.promptButtonsPreviewPrefs()
+	p, apiKey, chosenModel, ready := s.resolveSmallModelPreviewTarget(prefs)
+	if !ready {
+		return base, false
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	sys := "You configure a Duomu shortcut button. Return ONLY valid JSON with keys: label (<=16 chars), icon (lucide kebab-case), tone (analysis|language|review|error), mode (draft|fill|preview), input_source (\"\"|draft|latest), mounts ({dock: none|top|tools|left|right|finder, session_scope: \"\"|main|single|dev, message: bool, selection: bool, selection_in: [chat|doc|file|inbox], code: bool, inbox: \"\"|ai|duomu|github}), prompt (concise Chinese instruction)."
+	reply, err := s.ext.smallModel.callProtocol(callCtx, smallModelCall{
+		proto:      p.Protocol,
+		baseURL:    p.BaseURL,
+		proxyURL:   p.ProxyURL,
+		machine:    s.ext.smallModel.defaultMachine(),
+		apiKey:     apiKey,
+		model:      chosenModel,
+		sysPrompt:  sys,
+		userPrompt: desc,
+		maxTokens:  600,
+	})
+	if err != nil {
+		return base, false
+	}
+	raw := strings.TrimSpace(reply)
+	if start, end := strings.IndexByte(raw, '{'), strings.LastIndexByte(raw, '}'); start >= 0 && end > start {
+		raw = raw[start : end+1]
+	}
+	var parsed PromptButtonConfig
+	if json.Unmarshal([]byte(raw), &parsed) != nil {
+		return base, false
+	}
+	parsed.Enabled = true
+	norm, err := normalizePromptButton(parsed, false)
+	if err != nil {
+		return base, false
+	}
+	return norm, true
+}
+
+func (s *Server) resolveSmallModelPreviewTarget(prefs promptButtonsPreviewPrefs) (SmallModelProvider, string, string, bool) {
 	if s == nil || s.ext == nil || s.ext.smallModel == nil || !s.ext.featureOn(featureSmallModel) {
 		return SmallModelProvider{}, "", "", false
 	}
@@ -1396,9 +1783,9 @@ func (s *Server) resolveSmallModelPreviewTarget(cfg PromptButtonsConfig) (SmallM
 		}
 		return ""
 	}
-	if pid := strings.TrimSpace(cfg.PreviewProviderID); pid != "" {
+	if pid := strings.TrimSpace(prefs.PreviewProviderID); pid != "" {
 		if p, key, ok := sm.providerWithSecret(pid); ok && strings.TrimSpace(key) != "" {
-			if m := pickModel(p, cfg.PreviewModel); m != "" {
+			if m := pickModel(p, prefs.PreviewModel); m != "" {
 				return p, key, m, true
 			}
 		}
@@ -1415,8 +1802,8 @@ func (s *Server) resolveSmallModelPreviewTarget(cfg PromptButtonsConfig) (SmallM
 	return SmallModelProvider{}, "", "", false
 }
 
-func (s *Server) runSmallModelPreview(ctx context.Context, quote, question string, cfg PromptButtonsConfig) (reply, model string, ok bool, err error) {
-	p, apiKey, chosenModel, ready := s.resolveSmallModelPreviewTarget(cfg)
+func (s *Server) runSmallModelPreview(ctx context.Context, quote, question string, prefs promptButtonsPreviewPrefs) (reply, model string, ok bool, err error) {
+	p, apiKey, chosenModel, ready := s.resolveSmallModelPreviewTarget(prefs)
 	if !ready {
 		return "", "", false, nil
 	}
@@ -1444,9 +1831,56 @@ func (s *Server) runSmallModelPreview(ctx context.Context, quote, question strin
 	return strings.TrimSpace(reply), chosenModel, true, nil
 }
 
+func (s *Server) runSmallModelPreviewStream(ctx context.Context, quote, question string, prefs promptButtonsPreviewPrefs, onStart func(model string) error, onDelta func(string) error) (reply, model string, tried bool, emitted bool, err error) {
+	p, apiKey, chosenModel, ready := s.resolveSmallModelPreviewTarget(prefs)
+	if !ready {
+		return "", "", false, false, nil
+	}
+	callCtx, cancel := context.WithTimeout(ctx, promptPreviewSmallModelTO)
+	defer cancel()
+	payload, merr := json.Marshal(map[string]any{"quote": quote, "question": question})
+	if merr != nil {
+		return "", chosenModel, true, false, merr
+	}
+	machine := s.ext.smallModel.defaultMachine()
+	started := false
+	reply, err = s.ext.smallModel.callProtocolStream(callCtx, smallModelCall{
+		proto:      p.Protocol,
+		baseURL:    p.BaseURL,
+		proxyURL:   p.ProxyURL,
+		machine:    machine,
+		apiKey:     apiKey,
+		model:      chosenModel,
+		sysPrompt:  asidePreamble,
+		userPrompt: string(payload),
+		maxTokens:  promptPreviewMaxTokens,
+	}, func(delta string) error {
+		if delta == "" {
+			return nil
+		}
+		if !started {
+			started = true
+			if onStart != nil {
+				if serr := onStart(chosenModel); serr != nil {
+					return serr
+				}
+			}
+		}
+		emitted = true
+		if onDelta != nil {
+			return onDelta(delta)
+		}
+		return nil
+	})
+	if err != nil {
+		return strings.TrimSpace(reply), chosenModel, true, emitted, err
+	}
+	return strings.TrimSpace(reply), chosenModel, true, emitted, nil
+}
+
 // superPromptPreview is a dedicated read-only preview endpoint for prompt
 // buttons. It honors the configured preview engine (small-model with automatic
-// safe fallback to Router) and supports optional SSE streaming when requested.
+// safe fallback to Router) and streams chunks incrementally when requested.
 func (s *Server) superPromptPreview(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Quote    string `json:"quote"`
@@ -1468,21 +1902,18 @@ func (s *Server) superPromptPreview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	wantStream := body.Stream || strings.Contains(r.Header.Get("Accept"), "text/event-stream")
+	if wantStream {
+		s.streamPromptPreview(r.Context(), w, a, prompt)
+		return
+	}
+
 	reply, model, engine, fallback, statusCode, errCode, errMsg := s.executePromptPreview(r.Context(), a, prompt)
 	if errMsg != "" {
-		if wantStream {
-			s.writePromptPreviewSSEError(w, errCode, errMsg)
-			return
-		}
 		resp := map[string]string{"error": errMsg}
 		if errCode != "" {
 			resp["code"] = errCode
 		}
 		writeJSON(w, statusCode, resp)
-		return
-	}
-	if wantStream {
-		s.writePromptPreviewSSE(w, reply, model, engine, fallback)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -1493,11 +1924,110 @@ func (s *Server) superPromptPreview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+func (s *Server) streamPromptPreview(ctx context.Context, w http.ResponseWriter, a asideRequest, prompt string) {
+	ctx, cancel := context.WithTimeout(ctx, asideTimeout)
+	defer cancel()
+
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	flusher, _ := w.(http.Flusher)
+
+	writeEvent := func(event string, data any) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		raw, err := json.Marshal(data)
+		if err != nil {
+			return err
+		}
+		var buf bytes.Buffer
+		buf.WriteString("event: ")
+		buf.WriteString(event)
+		buf.WriteString("\ndata: ")
+		buf.Write(raw)
+		buf.WriteString("\n\n")
+		if _, err := w.Write(buf.Bytes()); err != nil {
+			return err
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+		return nil
+	}
+
+	prefs := s.promptButtonsPreviewPrefs()
+	fallback := false
+	if prefs.PreviewEngine == promptPreviewEngineSmall {
+		var writeErr error
+		smReply, smModel, tried, emitted, smErr := s.runSmallModelPreviewStream(
+			ctx, a.Quote, a.Question, prefs,
+			func(model string) error {
+				writeErr = writeEvent("meta", map[string]any{"model": model, "engine": promptPreviewEngineSmall, "fallback": false})
+				return writeErr
+			},
+			func(delta string) error {
+				writeErr = writeEvent("chunk", map[string]string{"delta": delta})
+				return writeErr
+			},
+		)
+		if writeErr != nil || ctx.Err() != nil {
+			return
+		}
+		if tried && smErr == nil && smReply != "" {
+			_ = writeEvent("done", map[string]any{"reply": smReply, "model": smModel, "engine": promptPreviewEngineSmall, "fallback": false})
+			return
+		}
+		if emitted {
+			// Stream already emitted partial small-model chunks; report stream interruption rather than mixing engines.
+			_ = writeEvent("error", map[string]string{"error": "流式预览中断，请重试"})
+			return
+		}
+		if tried && smErr != nil {
+			log.Printf("prompt-preview stream: small-model failed (%v), falling back to router", smErr)
+		}
+		fallback = true
+	}
+
+	rReply, rModel, _, errCode, errMsg := s.runRouterPreview(ctx, prompt)
+	if errMsg != "" {
+		_ = writeEvent("error", map[string]string{"error": errMsg, "code": errCode})
+		return
+	}
+	if err := writeEvent("meta", map[string]any{"model": rModel, "engine": "router", "fallback": fallback}); err != nil {
+		return
+	}
+	if err := writeEvent("chunk", map[string]string{"delta": rReply}); err != nil {
+		return
+	}
+	_ = writeEvent("done", map[string]any{"reply": rReply, "model": rModel, "engine": "router", "fallback": fallback})
+}
+
+func (s *Server) runRouterPreview(ctx context.Context, prompt string) (reply, model string, status int, code, errMsg string) {
+	router := s.superState(ctx).Router
+	if !asideSupports(kinds[router.Kind]) {
+		return "", "", http.StatusConflict, "aside_unsupported_engine", "侧边聊天只支持 Codex、Claude 或 Antigravity 调度"
+	}
+	select {
+	case asideSlots <- struct{}{}:
+		defer func() { <-asideSlots }()
+	default:
+		return "", "", http.StatusTooManyRequests, "", "侧边聊天正在忙，请稍后重试"
+	}
+	run := asideRun{Kind: router.Kind, Alias: router.Alias, Model: router.Model, Effort: router.Effort, Prompt: prompt}
+	rReply, err := s.asideOn(ctx, router.Machine, run)
+	if err != nil || strings.TrimSpace(rReply) == "" {
+		log.Printf("aside on %q: %v", router.Machine, err)
+		return "", "", http.StatusBadGateway, "", "调度模型没有回答，请稍后重试"
+	}
+	return strings.TrimSpace(rReply), router.Model, http.StatusOK, "", ""
+}
+
 func (s *Server) executePromptPreview(ctx context.Context, a asideRequest, prompt string) (reply, model, engine string, fallback bool, status int, code, errMsg string) {
 	ctx, cancel := context.WithTimeout(ctx, asideTimeout)
 	defer cancel()
 
-	prefs := s.promptButtonsPrefs()
+	prefs := s.promptButtonsPreviewPrefs()
 	if prefs.PreviewEngine == promptPreviewEngineSmall {
 		smReply, smModel, tried, smErr := s.runSmallModelPreview(ctx, a.Quote, a.Question, prefs)
 		if tried && smErr == nil && smReply != "" {
@@ -1509,54 +2039,70 @@ func (s *Server) executePromptPreview(ctx context.Context, a asideRequest, promp
 		fallback = true
 	}
 
-	router := s.superState(ctx).Router
-	if !asideSupports(kinds[router.Kind]) {
-		return "", "", "router", fallback, http.StatusConflict, "aside_unsupported_engine", "侧边聊天只支持 Codex、Claude 或 Antigravity 调度"
+	rReply, rModel, st, errCode, errMsg := s.runRouterPreview(ctx, prompt)
+	if errMsg != "" {
+		return "", "", "router", fallback, st, errCode, errMsg
 	}
-	select {
-	case asideSlots <- struct{}{}:
-		defer func() { <-asideSlots }()
-	default:
-		return "", "", "router", fallback, http.StatusTooManyRequests, "", "侧边聊天正在忙，请稍后重试"
-	}
-	run := asideRun{Kind: router.Kind, Alias: router.Alias, Model: router.Model, Effort: router.Effort, Prompt: prompt}
-	rReply, err := s.asideOn(ctx, router.Machine, run)
-	if err != nil || strings.TrimSpace(rReply) == "" {
-		log.Printf("aside on %q: %v", router.Machine, err)
-		return "", "", "router", fallback, http.StatusBadGateway, "", "调度模型没有回答，请稍后重试"
-	}
-	return strings.TrimSpace(rReply), router.Model, "router", fallback, http.StatusOK, "", ""
+	return rReply, rModel, "router", fallback, http.StatusOK, "", ""
 }
 
-func (s *Server) writePromptPreviewSSE(w http.ResponseWriter, reply, model, engine string, fallback bool) {
-	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Accel-Buffering", "no")
-	flusher, _ := w.(http.Flusher)
-	writeEvent := func(event string, data any) {
-		raw, _ := json.Marshal(data)
-		var buf bytes.Buffer
-		buf.WriteString("event: ")
-		buf.WriteString(event)
-		buf.WriteString("\ndata: ")
-		buf.Write(raw)
-		buf.WriteString("\n\n")
-		_, _ = w.Write(buf.Bytes())
-		if flusher != nil {
-			flusher.Flush()
+// detectTranscriptLastTurnError inspects a local agent JSONL log and reports
+// whether the most recent turn ended with a failed tool call (e.g. non-zero
+// exit code or is_error: true) without a subsequent passing tool call.
+func detectTranscriptLastTurnError(logPath, kind string) bool {
+	if logPath == "" {
+		return false
+	}
+	f, err := os.Open(logPath)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	tr := &transcript{format: kinds[kind], tools: make(map[string]*Message)}
+	if tr.format == "" {
+		tr.format = kind
+	}
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		tr.line(sc.Bytes())
+	}
+	msgs := tr.view()
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		if m.Kind == "user" {
+			break
+		}
+		if m.Kind == "tool" {
+			return m.Error || m.ToolFailure != ""
 		}
 	}
-	writeEvent("meta", map[string]any{"model": model, "engine": engine, "fallback": fallback})
-	writeEvent("chunk", map[string]string{"delta": reply})
-	writeEvent("done", map[string]any{"reply": reply, "model": model, "engine": engine, "fallback": fallback})
+	return false
 }
 
-func (s *Server) writePromptPreviewSSEError(w http.ResponseWriter, code, msg string) {
-	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	raw, _ := json.Marshal(map[string]string{"error": msg, "code": code})
-	_, _ = w.Write([]byte("event: error\ndata: " + string(raw) + "\n\n"))
-	if flusher, ok := w.(http.Flusher); ok {
-		flusher.Flush()
+func (sp *Super) inspectWorkerTurnOutcome(ctx context.Context, w *Worker) {
+	if sp == nil || sp.s == nil || w == nil || ctx.Err() != nil {
+		return
 	}
+	sp.mu.Lock()
+	cur := sp.st.Workers[w.Name]
+	if cur == nil || cur != w || cur.Background != nil || cur.LastTurnOutcome != "" || cur.Session == "" || cur.Status == "working" {
+		sp.mu.Unlock()
+		return
+	}
+	kind, dir, session, gen := cur.Kind, cur.Cwd, cur.Session, workerGeneration(cur)
+	sp.mu.Unlock()
+
+	logPath := sp.s.sessionLog(kind, dir, session)
+	if !detectTranscriptLastTurnError(logPath, kind) {
+		return
+	}
+
+	sp.mu.Lock()
+	cur = sp.st.Workers[w.Name]
+	if cur != nil && workerGeneration(cur) == gen && cur.Status != "working" && cur.LastTurnOutcome == "" {
+		cur.LastTurnOutcome = "error"
+		sp.changed()
+	}
+	sp.mu.Unlock()
 }

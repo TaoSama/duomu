@@ -137,10 +137,10 @@ test("message and selection compare open isolated RichText previews", { skip: !p
     await dialog.locator(".rich-details summary").click();
     assert.equal(await dialog.locator(".rich-details[open]").count(), 1);
     const requests = await page.evaluate(() => window.promptTestRequests);
-    const preview = requests.find((item) => item.path === "/api/super/aside");
+    const preview = requests.find((item) => item.path === "/api/prompt-preview");
     assert.match(preview.body.question, /多个备选方案/);
     assert.ok(preview.body.quote);
-    assert.deepEqual(preview.body.history, []);
+    assert.equal(preview.body.stream, true);
     assert.equal(requests.filter((item) => item.path === "/api/super/say").length, 0);
     assert.equal(await page.locator("#super-thread .msg").count(), count);
     await dialog.getByRole("button", { name: "关闭" }).click();
@@ -211,7 +211,7 @@ test("R1: RichText preview inherits message styling", { skip: !playwright }, () 
     await page.evaluate(() => {
       const fetchDemo = window.fetch.bind(window);
       window.fetch = (input, init) => {
-        if (input !== "/api/super/aside") return fetchDemo(input, init);
+        if (input !== "/api/prompt-preview") return fetchDemo(input, init);
         return Promise.resolve(Response.json({ reply: [
           "> [!TIP]", "> 优先验证方案 A。", "",
           "```kpi", "已完成 | 1 | 已验证", "```", "",
@@ -237,7 +237,7 @@ test("R1: compare stays on the current hub and preserves the selected text", { s
     await selectMessage(paragraph);
     await action(page, ".chat-quote-bar", "对比方案").click();
     await page.locator("dialog.prompt-result-sheet .rich-table").waitFor();
-    const request = await page.evaluate(() => window.promptTestRequests.find((item) => item.path === "/api/super/aside"));
+    const request = await page.evaluate(() => window.promptTestRequests.find((item) => item.path === "/api/prompt-preview"));
     assert.equal(request.origin, "http://collie-test.local");
     assert.equal(request.body.quote, quote);
   }));
@@ -284,8 +284,17 @@ test("R1: plan and review drafts omit the source message and its protocol marker
     }
     await plan.getByRole("button", { name: "对比方案" }).click();
     await page.locator("dialog.prompt-result-sheet .rich-table").waitFor();
-    const source = await page.evaluate(() => window.promptTestRequests.find((r) => r.path === "/api/super/aside").body.quote);
+    const source = await page.evaluate(() => window.promptTestRequests.find((r) => r.path === "/api/prompt-preview").body.quote);
     assert.equal(source, "测试方案正文。");
+    await page.locator("dialog.prompt-result-sheet").getByRole("button", { name: "关闭" }).click();
+    await page.locator("dialog.prompt-result-sheet").waitFor({ state: "hidden" });
+    // P1-4: hot re-render on language switch must keep "Start from this plan" (plan.ready preserved).
+    await page.evaluate(() => window.DuomuI18n.setLang("en"));
+    await plan.hover();
+    await plan.getByRole("button", { name: "Start from this plan" }).waitFor();
+    await page.evaluate(() => window.DuomuI18n.setLang("zh"));
+    await plan.hover();
+    await plan.getByRole("button", { name: "按此开工" }).waitFor();
   }));
 
 test("R1: PR blockers append only the prompt to the GitHub task draft", { skip: !playwright }, () =>
@@ -526,16 +535,128 @@ test("extension settings panel manages all 16 defaults, edits, resets, custom bu
     await mount.locator('.pb-pref-sub .pick').first().waitFor();
     await mount.locator('[data-pb-engine=""]').click();
 
-    // Export and import roundtrip through the UI.
+    // Export and import roundtrip through the UI (reject invalid format/version first, then confirm valid overwrite).
     const exported = await page.evaluate(async () => (await fetch("/api/prompt-buttons?export=1")).json());
     await mount.locator("[data-pb-import-open]").click();
     const impDlg = page.locator("dialog.pb-import-sheet");
     await impDlg.waitFor();
+    await impDlg.locator("[data-pb-import-text]").fill(JSON.stringify({ format: "wrong", version: 999, items: [] }));
+    await impDlg.locator("[data-pb-import-submit]").click();
+    await impDlg.locator("[data-pb-import-err]").waitFor({ state: "visible" });
+    assert.equal(await mount.locator("[data-pb-custom-card] [data-pb-item]").count(), 2);
+
     await impDlg.locator("[data-pb-import-text]").fill(JSON.stringify(exported));
     await impDlg.locator("[data-pb-import-submit]").click();
+    await page.locator("#ask-ok").click();
     await impDlg.waitFor({ state: "hidden" });
     assert.equal(await mount.locator("[data-pb-custom-card] [data-pb-item]").count(), 2);
+
+    // P1-3: editing a select parameter preserves a non-first default value (via custom .pick UI).
+    await mount.locator('[data-pb-edit="reply"]').click();
+    await editor.waitFor();
+    await editor.locator('[data-pb-param="语气"] .pick').last().click();
+    await page.locator('.pick-pop [role="option"]', { hasText: "正式礼貌" }).click();
+    await editor.locator("[data-pb-ed-save]").click();
+    await editor.waitFor({ state: "hidden" });
+    await mount.locator('[data-pb-edit="reply"]').click();
+    await editor.waitFor();
+    assert.equal(await editor.locator('select[data-pb-param-def="0"]').inputValue(), "正式礼貌");
+    await editor.locator("[data-pb-ed-reset]").click();
+    await editor.waitFor({ state: "hidden" });
+
+    // P1-2: describe-to-configure generates and adds a custom button.
+    await mount.locator("[data-pb-describe-open]").click();
+    const descDlg = page.locator("dialog.pb-import-sheet:has([data-pb-desc-text])");
+    await descDlg.locator("[data-pb-desc-text]").fill("在代码块顶栏加一个预览按钮检查 SQL 性能");
+    await descDlg.locator("[data-pb-desc-local]").click();
+    await descDlg.locator("[data-pb-desc-preview]").waitFor({ state: "visible" });
+    await descDlg.locator("[data-pb-desc-apply]").click();
+    await descDlg.waitFor({ state: "hidden" });
+    assert.equal(await mount.locator("[data-pb-custom-card] [data-pb-item]").count(), 3);
   }));
+
+test("R1 fixes: streaming SSE preview, Finder fallback, right-click pause+undo, and inbox chip modes", { skip: !playwright }, async () => {
+  await withPage({ width: 1440, height: 900, hash: "#/collie" }, async (page) => {
+    // P1-1: incremental SSE chunk 1 renders BEFORE chunk 2 is released.
+    await page.evaluate(() => {
+      const orig = window.fetch.bind(window);
+      window.__releaseChunk2 = null;
+      window.fetch = (input, init) => {
+        if (input !== "/api/prompt-preview") return orig(input, init);
+        const enc = new TextEncoder();
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(enc.encode(`event: meta\ndata: {"engine":"small-model","model":"mini-fast","fallback":false}\n\n`));
+            controller.enqueue(enc.encode(`event: chunk\ndata: {"delta":"第一段流式到达"}\n\n`));
+            window.__releaseChunk2 = () => {
+              controller.enqueue(enc.encode(`event: chunk\ndata: {"delta":"\\n\\n第二段完成"}\n\n`));
+              controller.enqueue(enc.encode(`event: done\ndata: {"reply":"第一段流式到达\\n\\n第二段完成","engine":"small-model","model":"mini-fast","fallback":false}\n\n`));
+              controller.close();
+            };
+          },
+        });
+        return Promise.resolve(new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } }));
+      };
+    });
+    const msg = page.locator("#super-thread .msg.assistant").last();
+    await msg.hover();
+    await msg.getByRole("button", { name: "对比方案" }).click();
+    const dlg = page.locator("dialog.prompt-result-sheet");
+    await dlg.locator(".sheet-body", { hasText: "第一段流式到达" }).waitFor();
+    assert.equal(await dlg.locator(".sheet-body", { hasText: "第二段完成" }).count(), 0);
+    await page.evaluate(() => window.__releaseChunk2());
+    await dlg.locator(".sheet-body", { hasText: "第二段完成" }).waitFor();
+    await dlg.getByRole("button", { name: "关闭" }).click();
+
+    // P1-3: Finder preview without selection falls back to latest assistant message instead of closing silently.
+    await page.keyboard.press("Control+.");
+    const finder = page.locator("dialog.prompt-finder-sheet");
+    await finder.waitFor();
+    await finder.locator('[data-finder-run="plain"]').click();
+    await dlg.locator(".sheet-body", { hasText: "第一段流式到达" }).waitFor();
+    await page.evaluate(() => window.__releaseChunk2());
+    await dlg.locator(".sheet-body", { hasText: "第二段完成" }).waitFor();
+    await dlg.getByRole("button", { name: "关闭" }).click();
+
+    // P1-2: right-click composer button -> pause + undo restores it.
+    const planBtn = action(page, "#super-composer", "拆方案");
+    await planBtn.click({ button: "right" });
+    const ctx = page.locator(".prompt-btn-ctx-menu");
+    await ctx.waitFor({ state: "visible" });
+    await ctx.locator('[data-pb-ctx="pause"]').click();
+    await planBtn.waitFor({ state: "hidden" });
+    await page.locator(".toast-act").click();
+    await planBtn.waitFor({ state: "visible" });
+  });
+
+  // P1-6: inbox direct-reply 0 buttons, AI draft leading chip, duomu chip writes draft, extension-off restores original chip.
+  await withPage({ width: 1440, height: 900, hash: "#/auto/inbox" }, async (page) => {
+    await page.addStyleTag({ content: ".demo-badge{display:none!important}" });
+    await page.locator('.inbox-row[data-conv="larkx:oc_5"]').click();
+    await page.locator('.conv-card').waitFor();
+    assert.equal(await page.locator('.conv-dock[data-mode="reply"] [data-prompt-button]').count(), 0);
+    await page.locator('[data-conv-mode="ai"]').click();
+    await page.locator('.conv-quick-row[data-conv-quick-mode="ai"] [data-prompt-button="reply"]').waitFor();
+    await page.locator('[data-conv-mode="collie"]').click();
+    const tasksChip = page.locator('.conv-quick-row[data-conv-quick-mode="duomu"] [data-prompt-button="tasks"]');
+    await tasksChip.waitFor();
+    await tasksChip.click();
+    assert.match(await page.inputValue('.conv-dock[data-mode="collie"] [data-conv-input]'), /一句话核心结论/);
+
+    // Disable extension -> duomu quick row restores original "提取待办" chip without dead extension buttons.
+    await page.evaluate(async () => {
+      await fetch("/api/ext/prompt-buttons", { method: "POST", body: JSON.stringify({ enabled: false }) });
+      document.documentElement.classList.add("prompt-buttons-off");
+    });
+    await page.evaluate(() => { location.hash = "#/auto/hooks/ext/prompt-buttons"; });
+    await page.locator('#pb-panel-mount').waitFor();
+    await page.evaluate(() => { location.hash = "#/auto/inbox"; });
+    await page.locator('.inbox-row[data-conv="larkx:oc_5"]').click();
+    await page.locator('[data-conv-mode="collie"]').click();
+    assert.equal(await page.locator('.conv-quick-row [data-prompt-button]').count(), 0);
+    await page.locator('.conv-quick-row [data-conv-duomu-quick]', { hasText: "提取待办" }).waitFor();
+  });
+});
 
 test("default continue button appears in main and external composers with hover tooltip and draft insert", { skip: !playwright }, async () => {
   await withPage({ width: 1440, height: 900, hash: "#/collie" }, async (page) => {
@@ -567,12 +688,42 @@ test("extension settings layout stays overflow-free across 1440/960/390 in light
         const mount = page.locator("#pb-panel-mount");
         await mount.locator("[data-pb-defaults-card]").waitFor();
         assert.equal(await mount.locator("[data-pb-defaults-card] [data-pb-item]").count(), 16);
-        const overflow = await page.evaluate(() => ({
-          viewport: innerWidth,
-          docWidth: document.documentElement.scrollWidth,
-        }));
-        assert.equal(overflow.docWidth, overflow.viewport, `overflow at ${width}px ${theme}: ${JSON.stringify(overflow)}`);
+        const metrics = await page.evaluate(() => {
+          const rowActs = [...document.querySelectorAll(".pb-row-acts")].map((el) => ({
+            cw: el.clientWidth, sw: el.scrollWidth,
+          }));
+          const orderBtn = document.querySelector(".pb-order-btns .icon-btn");
+          return {
+            viewport: innerWidth,
+            docWidth: document.documentElement.scrollWidth,
+            maxActsOverflow: Math.max(0, ...rowActs.map((r) => r.sw - r.cw)),
+            orderBtnHeight: orderBtn ? Math.round(orderBtn.getBoundingClientRect().height) : 0,
+          };
+        });
+        assert.equal(metrics.docWidth, metrics.viewport, `doc overflow at ${width}px ${theme}: ${JSON.stringify(metrics)}`);
+        assert.equal(metrics.maxActsOverflow, 0, `pb-row-acts overflow at ${width}px ${theme}: ${JSON.stringify(metrics)}`);
+        if (!mobile) assert.equal(metrics.orderBtnHeight, 32, `desktop order btn should reuse 32px icon-btn, got ${metrics.orderBtnHeight}`);
         await capture(page, `pb-settings-${width}-${theme}`);
+        if (width === 390 && theme === "light") {
+          // P1-10: long 59-char title truncates on a single line with ellipsis & zero overflow.
+          await mount.locator("[data-pb-new]").click();
+          const editor = page.locator("dialog.pb-editor-sheet");
+          await editor.locator("#pb-ed-label").fill("Very Long Custom Prompt Button Title That Must Truncate Well");
+          await editor.locator("#pb-ed-prompt").fill("Check long title ellipsis");
+          await editor.locator("[data-pb-ed-save]").click();
+          await editor.waitFor({ state: "hidden" });
+          const longName = mount.locator("[data-pb-custom-card] .pb-row-name").first();
+          const box = await longName.evaluate((el) => ({
+            h: Math.round(el.getBoundingClientRect().height),
+            overflow: getComputedStyle(el).textOverflow,
+            docOverflow: document.documentElement.scrollWidth - innerWidth,
+          }));
+          assert.ok(box.h <= 26, `long title should stay single-line, got height=${box.h}`);
+          assert.equal(box.overflow, "ellipsis");
+          assert.equal(box.docOverflow, 0);
+          await longName.scrollIntoViewIfNeeded();
+          await capture(page, "pb-long-label-390-light");
+        }
         if (width === 1440 && theme === "light") {
           await mount.locator('[data-pb-edit="reply"]').click();
           await page.locator("dialog.pb-editor-sheet").waitFor();

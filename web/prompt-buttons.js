@@ -188,7 +188,7 @@
       id: "reply", builtin_id: "reply", builtin: true, enabled: true, rank: 130,
       icon: "message-square-reply", tone: "language", label: "拟回复草稿", label_en: "Draft a reply", mode: "preview",
       prompt: prompts.reply,
-      mounts: { dock: "none", selection: true, selection_in: ["doc", "inbox"], inbox: "reply" },
+      mounts: { dock: "none", selection: true, selection_in: ["doc", "inbox"], inbox: "ai" },
       fields: [
         { name: "语气", type: "select", options: ["自然简洁", "正式礼貌", "友好委婉", "坚定拒绝"], default: "自然简洁" },
         { name: "我的核心意思", type: "textarea", optional: true },
@@ -196,7 +196,7 @@
     },
     {
       id: "tasks", builtin_id: "tasks", builtin: true, enabled: true, rank: 140,
-      icon: "list-checks", tone: "analysis", label: "提炼结论待办", label_en: "Extract decisions and to-dos", mode: "preview",
+      icon: "list-checks", tone: "analysis", label: "提炼结论待办", label_en: "Extract decisions and to-dos", mode: "preview", inbox_mode: "draft",
       prompt: prompts.tasks,
       mounts: { dock: "none", selection: true, selection_in: ["doc", "inbox"], inbox: "duomu" },
     },
@@ -261,11 +261,56 @@
     return runtimeConfig;
   }
 
+  const isComposerDock = (dock) => dock === "top" || dock === "tools" || dock === "left" || dock === "right";
+  const TOKEN_RE = /^[a-z0-9][a-z0-9._-]{0,39}$/;
+
   const getConfig = () => runtimeConfig;
   const listItems = () => runtimeConfig.items;
   const item = (id) => runtimeById.get(id) || defaultById.get(id) || null;
   const fieldsOf = (id) => item(id)?.fields || [];
   const modeOf = (id) => item(id)?.mode || presets[id]?.mode || "draft";
+  const modeForSurface = (id, surface) => {
+    const it = item(id);
+    if (!it) return "draft";
+    if (surface === "inbox" && it.inbox_mode) return it.inbox_mode;
+    return it.mode || "draft";
+  };
+
+  function validateButton(it) {
+    if (!it || !String(it.label || "").trim()) return "按钮名称不能为空";
+    if (!String(it.prompt || "").trim()) return "提示词内容不能为空";
+    const m = it.mounts || {};
+    const dock = m.dock || "none";
+    const hasAny = dock !== "none" || !!m.message || !!m.selection || !!m.code || !!m.inbox;
+    if (!hasAny) return "至少需要选择一个挂载位置（或选择「仅快捷面板」）";
+    if (it.mode === "send" && (m.selection || m.inbox)) {
+      return "划词与外部收件箱不支持「直接发送」，请改为写入草稿或独立预览";
+    }
+    const hasCtxMount = !!m.message || !!m.selection || !!m.code || !!m.inbox;
+    if (it.mode === "preview" && isComposerDock(dock) && !hasCtxMount && !it.input_source) {
+      return "输入框按钮使用「独立预览」时，必须指定预览输入来源（当前草稿或最新回复）";
+    }
+    if (it.when === "hook") {
+      if (!String(it.match || "").trim() || !TOKEN_RE.test(String(it.match).trim())) {
+        return "按结果标记显示时必须填写合法标记（如 plan.ready）";
+      }
+      if (!m.message) return "按结果标记显示仅支持挂载在「AI 消息底栏」";
+    }
+    if ((it.when === "error" || it.when === "working" || it.when === "done") && !isComposerDock(dock)) {
+      return "按会话状态（出错/运行中/完成）显示时必须挂载到输入框停靠位";
+    }
+    if (it.follow && !TOKEN_RE.test(String(it.follow).trim())) {
+      return "输出标记格式不合法（仅允许小写字母、数字、点、横线和下划线）";
+    }
+    for (const f of (it.fields || [])) {
+      if (f.type === "select") {
+        const opts = Array.isArray(f.options) ? f.options.map((x) => String(x || "").trim()).filter(Boolean) : [];
+        if (!opts.length) return `下拉字段「${f.name}」至少需要一个选项`;
+        if (f.default && !opts.includes(f.default)) return `下拉字段「${f.name}」的默认值不在选项列表中`;
+      }
+    }
+    return "";
+  }
 
   function label(id) {
     const it = item(id);
@@ -281,15 +326,43 @@
   function instruction(id, kind) {
     const it = item(id);
     if (!it) return "";
-    if (it.prompt_single && kind && kind !== "super") return it.prompt_single;
+    let text = it.prompt || "";
+    if (it.prompt_single && kind && kind !== "super") text = it.prompt_single;
     const def = it.builtin_id ? defaultById.get(it.builtin_id) : null;
-    if (window.DuomuI18n?.isEn?.() && def?.prompt_en && it.prompt === def.prompt) return def.prompt_en;
-    return it.prompt || "";
+    if (window.DuomuI18n?.isEn?.() && def?.prompt_en && text === def.prompt) text = def.prompt_en;
+    // Generic follow marker injection: if a button declares follow (e.g. brief.ready
+    // or a user-configured chain token) and doesn't already mention the marker,
+    // append a clean protocol line so downstream hook buttons can match it.
+    if (it.follow && TOKEN_RE.test(it.follow)) {
+      const marker = `<!-- duomu:${it.follow} -->`;
+      if (!text.includes(marker) && !(it.builtin_id === "summary" && it.follow === "brief.ready" && kind && kind !== "super")) {
+        const suffix = window.DuomuI18n?.isEn?.()
+          ? `\nWhen complete, end your reply with a standalone line: ${marker}`
+          : `\n完成后请在末尾单独一行加上 ${marker}。`;
+        text = text.trimEnd() + suffix;
+      }
+    }
+    return text;
   }
 
-  function failed(kind, { entries = [], router, status, outcome = "", external = false, error = false } = {}) {
-    if (kind === "pane") return status === "error" || status === "failed" || (status !== "blocked" && outcome === "error");
-    if (kind === "ext") return Boolean(external);
+  function lastTurnToolFailed(msgs) {
+    if (!Array.isArray(msgs) || !msgs.length) return false;
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const m = msgs[i];
+      if (!m) continue;
+      if (m.kind === "user") break;
+      if (m.kind === "tool") return Boolean(m.error || m.tool_failure);
+    }
+    return false;
+  }
+
+  function failed(kind, { entries = [], router, status, outcome = "", external = false, error = false, msgs = null } = {}) {
+    if (kind === "pane") {
+      if (status === "error" || status === "failed") return true;
+      if (status === "blocked" || status === "working") return false;
+      return outcome === "error" || outcome === "blocked" || lastTurnToolFailed(msgs);
+    }
+    if (kind === "ext") return Boolean(external) || lastTurnToolFailed(msgs);
     if (kind === "aside") return Boolean(error);
     if (kind === "super" && router?.status === "working") return false;
     const latest = entries.findLast((e) => !e.removed && ["user", "collie", "assistant", "event"].includes(e.role));
@@ -310,12 +383,7 @@
     }
   }
 
-  function stripMarker(text, markerName = "plan.ready") {
-    const raw = String(text ?? "");
-    const marker = `<!-- duomu:${markerName} -->`;
-    const clean = raw.trimEnd();
-    if (!clean.endsWith("\n" + marker) && clean !== marker) return raw;
-    const before = clean.slice(0, -marker.length).trimEnd();
+  function inOpenFence(before) {
     let fence = "";
     for (const line of before.split("\n")) {
       const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
@@ -323,25 +391,68 @@
       if (!fence) fence = m[1];
       else if (m[1].startsWith(fence) && !m[2].trim()) fence = "";
     }
-    return fence ? raw : before;
+    return Boolean(fence);
+  }
+
+  function stripMarker(text, markerName = "plan.ready") {
+    const raw = String(text ?? "");
+    const marker = `<!-- duomu:${markerName} -->`;
+    const clean = raw.trimEnd();
+    if (!clean.endsWith("\n" + marker) && clean !== marker) return raw;
+    const before = clean.slice(0, -marker.length).trimEnd();
+    return inOpenFence(before) ? raw : before;
+  }
+
+  const ANY_MARKER_RE = /(?:^|\n)<!-- duomu:([a-z0-9][a-z0-9._-]{0,39}) -->$/;
+  function stripAllMarkers(text) {
+    let cur = String(text ?? "");
+    for (let guard = 0; guard < 4; guard++) {
+      const clean = cur.trimEnd();
+      const m = ANY_MARKER_RE.exec(clean);
+      if (!m) break;
+      const before = clean.slice(0, clean.length - m[0].length).trimEnd();
+      if (inOpenFence(before)) break;
+      cur = before;
+    }
+    return cur;
   }
 
   const stripPlanMarker = (text) => stripMarker(text, "plan.ready");
-  const hasMarker = (text, markerName) => !!markerName && stripMarker(text, markerName) !== String(text ?? "");
+  const hasMarker = (text, markerName) => {
+    if (!markerName || !TOKEN_RE.test(markerName)) return false;
+    const raw = String(text ?? "").trimEnd();
+    const target = `<!-- duomu:${markerName} -->`;
+    // Support stacked trailing markers (e.g. plan.ready + custom token)
+    let cur = raw;
+    for (let guard = 0; guard < 4; guard++) {
+      const m = ANY_MARKER_RE.exec(cur);
+      if (!m) return false;
+      const before = cur.slice(0, cur.length - m[0].length).trimEnd();
+      if (inOpenFence(before)) return false;
+      if (`<!-- duomu:${m[1]} -->` === target) return true;
+      cur = before;
+    }
+    return false;
+  };
 
-  function composerActions(kind, error, development = kind === "pane") {
+  function composerActions(kind, error, development = kind === "pane", opts = {}) {
+    const dock = opts.dock || "top";
+    const runState = opts.runState || "";
     const isSingle = kind === "topic" || kind === "pane" || kind === "ext";
     return runtimeConfig.items.filter((it) => {
       if (!it.enabled) return false;
-      if (it.mounts?.dock !== "top") return false;
+      if ((it.mounts?.dock || "none") !== dock) return false;
       if (it.when === "hook") return false;
-      if (it.when === "error") return Boolean(error);
-      if (kind === "aside") return false;
+      if (it.when === "error" && !error) return false;
+      if (it.when === "working" && runState !== "working") return false;
+      if (it.when === "done" && runState !== "done") return false;
       const scope = it.mounts?.session_scope || "";
-      if (scope === "main") return kind === "super";
-      if (scope === "single") return isSingle;
-      if (scope === "dev") return Boolean(development);
+      if (scope === "main" && kind !== "super") return false;
+      if (scope === "single" && !isSingle) return false;
+      if (scope === "dev" && !development) return false;
+      if (scope === "aside" && kind !== "aside") return false;
       if (scope === "inbox") return false;
+      if (kind === "aside" && scope !== "aside" && it.when !== "error") return false;
       return true;
     }).map((it) => it.id);
   }
@@ -349,7 +460,7 @@
   function messageActions(text) {
     return runtimeConfig.items.filter((it) => {
       if (!it.enabled || !it.mounts?.message) return false;
-      if (it.when === "error") return false;
+      if (it.when === "error" || it.when === "working" || it.when === "done") return false;
       if (it.when === "hook") return hasMarker(text, it.match);
       return true;
     }).map((it) => it.id);
@@ -359,7 +470,7 @@
     const mapped = surface === "doc" ? "doc" : surface === "file" ? "file" : surface === "inbox" ? "inbox" : "chat";
     return runtimeConfig.items.filter((it) => {
       if (!it.enabled || !it.mounts?.selection) return false;
-      if (it.when === "error" || it.when === "hook") return false;
+      if (it.when) return false;
       const allowed = it.mounts?.selection_in;
       if (!Array.isArray(allowed) || !allowed.length) return mapped !== "inbox";
       return allowed.includes(mapped);
@@ -371,6 +482,7 @@
   }
 
   function inboxActions(channelMode) {
+    if (channelMode === "reply") return [];
     return runtimeConfig.items.filter((it) => {
       if (!it.enabled || it.when) return false;
       const target = it.mounts?.inbox || "";
@@ -380,26 +492,40 @@
   }
 
   // Unified quick-chip source for ext-conv.js (AI draft & send-to-Duomu tabs).
-  // Eliminates duplicate "tasks" dock icon vs "提取待办" chip while keeping
-  // built-in preset toggles reflected live in the inbox dock.
-  function inboxChips(mode) {
+  // When the extension is disabled, cleanly restores the original built-in chips
+  // without exposing unclickable extension buttons.
+  function inboxChips(mode, enabled = true) {
     const isEn = !!window.DuomuI18n?.isEn?.();
     if (mode === "ai") {
-      return [
+      const base = [
         { attr: "data-conv-ai-quick", value: "先回复收到，告知我会跟进", label: isEn ? "Acknowledge" : "先回收到" },
         { attr: "data-conv-ai-quick", value: "说明正在排查，有进展同步", label: isEn ? "Share progress" : "同步进展" },
         { attr: "data-conv-ai-quick", value: "礼貌说明改期到明天下午", label: isEn ? "Reschedule" : "礼貌改期" },
       ];
+      if (!enabled) return base;
+      const extChips = inboxActions("ai").map((id) => ({
+        promptId: id,
+        label: label(id),
+        tone: item(id)?.tone || "language",
+        icon: item(id)?.icon || "",
+      }));
+      return [...extChips, ...base];
     }
     if (mode === "duomu") {
-      const chips = [
+      const base = [
         { attr: "data-conv-duomu-quick", value: "帮我总结这个会话的重点结论和待办", label: isEn ? "Summarize" : "总结要点" },
         { attr: "data-conv-duomu-quick", value: "根据会话里提到的报错和需求，帮我查一下相关代码", label: isEn ? "Check code" : "查相关代码" },
       ];
-      for (const id of inboxActions("duomu")) {
-        chips.push({ promptId: id, label: label(id), tone: item(id)?.tone || "analysis", icon: item(id)?.icon || "" });
+      if (!enabled) {
+        return [...base, { attr: "data-conv-duomu-quick", value: "把会话里需要我处理的事情列个清单", label: isEn ? "Extract to-dos" : "提取待办" }];
       }
-      return chips;
+      const extChips = inboxActions("duomu").map((id) => ({
+        promptId: id,
+        label: label(id),
+        tone: item(id)?.tone || "analysis",
+        icon: item(id)?.icon || "",
+      }));
+      return [...base, ...extChips];
     }
     return [];
   }
@@ -410,12 +536,16 @@
   function buttons(ids, group) {
     const valid = (Array.isArray(ids) ? ids : []).filter((id) => !!item(id));
     if (!valid.length) return "";
+    const isDockLike = group === "dock" || group === "tools" || group === "left" || group === "right";
     return `<span class="prompt-buttons prompt-buttons-${escAttr(group)}" title="">${valid.map((id) => {
       const it = item(id);
       const icon = it.icon || "sparkles";
       const tone = it.tone || "analysis";
       const title = escAttr(label(id));
-      return `<button type="button" data-prompt-button="${escAttr(id)}" data-prompt-tone="${escAttr(tone)}" aria-label="${title}" data-tip="${title}">${window.duomuIcons?.svg(icon) || ""}</button>`;
+      const showLab = isDockLike && !!it.show_label;
+      const tipAttr = isDockLike && !showLab ? ` data-prompt-tip="${title}"` : ` title="${title}"`;
+      const labHtml = showLab ? `<span class="pb-btn-lab">${title}</span>` : "";
+      return `<button type="button"${showLab ? ' class="has-label"' : ""} data-prompt-button="${escAttr(id)}" data-prompt-tone="${escAttr(tone)}" aria-label="${title}"${tipAttr}>${window.duomuIcons?.svg(icon) || ""}${labHtml}</button>`;
     }).join("")}</span>`;
   }
 
@@ -428,6 +558,10 @@
     item,
     fieldsOf,
     modeOf,
+    modeForSurface,
+    isComposerDock,
+    validateButton,
+    lastTurnToolFailed,
     label,
     instruction,
     failed,
@@ -440,6 +574,7 @@
     inboxChips,
     buttons,
     stripPlanMarker,
+    stripAllMarkers,
     stripMarker,
     hasMarker,
     quoteDraft,

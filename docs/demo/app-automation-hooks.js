@@ -5,22 +5,36 @@ duomuApp.register(function* (shared) {
     get snapshotSettingsForm() { return snapshotSettingsForm; },
     get restoreSettingsDraft() { return restoreSettingsDraft; },
     get drawAutoHooks() { return drawAutoHooks; },
+    get openPromptButtonEditor() { return openPromptButtonEditor; },
   };
 
   let smCtrl = null, mtCtrl = null, pbCtrl = null;
   function getPbCtrl() {
     if (!pbCtrl && window.duomuPromptButtonsSettings) {
       pbCtrl = window.duomuPromptButtonsSettings.createController({
-        api: (...a) => (0, shared.api)(...a),
+        api: (path, opts = {}) => (0, shared.api)(path, { ...opts, hub: false }),
         toast: (...a) => (0, shared.toast)(...a),
         busy: (...a) => (0, shared.busy)(...a),
         ask: (...a) => (0, shared.ask)(...a),
         trackOverlay: (...a) => shared.trackOverlay?.(...a),
         untrackOverlay: (...a) => shared.untrackOverlay?.(...a),
         onConfig: (cfg) => shared.applyPromptButtonsConfig?.(cfg),
+        openFinder: () => shared.openPromptButtonFinder?.(),
+        openPromptLibrary: () => {
+          location.hash = "#/collie";
+          shared.route?.();
+          setTimeout(() => shared.openPromptLibrary?.(), 60);
+        },
       });
+      shared.subscribePromptButtons?.((cfg, err) => pbCtrl?.syncFromShared?.(cfg, err));
     }
     return pbCtrl;
+  }
+  function openPromptButtonEditor(id) {
+    const ctrl = getPbCtrl();
+    if (!ctrl) return;
+    const found = (ctrl.state.data?.items || window.duomuPromptButtons?.listItems?.() || []).find((x) => x.id === id);
+    if (found) ctrl.openEditor(found);
   }
   function getSmCtrl() {
     if (!smCtrl && window.duomuSmallModel) {
