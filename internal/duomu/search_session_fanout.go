@@ -64,21 +64,59 @@ func (b sourceCursorBound) toKeysetBound() *searchKeysetBound {
 }
 
 const (
-	maxCursorEmittedTurnHashes = 512
-	unseenMachineTier          = 1 << 30
+	maxCursorEmittedTurns = 256
+	unseenMachineTier     = 1 << 30
 )
 
+// emittedTurnRef records compact identity metadata for a turn emitted during a
+// degraded pagination sequence so recovering sources (even when the original
+// emitter later times out or used a different key version) can still perform
+// per-turn cross-version deduplication while preserving ambiguity detection.
+type emittedTurnRef struct {
+	KeyHash    uint64 `json:"k"`
+	CompatHash uint64 `json:"c,omitempty"`
+	HasFP      bool   `json:"fp,omitempty"`
+	HasMsgTS   bool   `json:"ht,omitempty"`
+	MsgTS      int64  `json:"t,omitempty"`
+}
+
+func emittedTurnCompatibleWith(e emittedTurnRef, p parsedTurnKey, pCompatHash uint64) bool {
+	if e.CompatHash == 0 || e.CompatHash != pCompatHash {
+		return false
+	}
+	// Two distinct v2 turns NEVER collapse against each other.
+	if e.HasFP && p.hasFP {
+		return false
+	}
+	if e.HasFP && !p.hasFP {
+		if p.hasMsgTS && p.msgTS > 0 {
+			return e.MsgTS == p.msgTS
+		}
+		return true
+	}
+	if !e.HasFP && p.hasFP {
+		if e.HasMsgTS && e.MsgTS > 0 {
+			return p.msgTS == e.MsgTS
+		}
+		return true
+	}
+	if e.HasMsgTS && e.MsgTS > 0 && p.hasMsgTS && p.msgTS > 0 {
+		return e.MsgTS == p.msgTS
+	}
+	return true
+}
+
 type sessionSearchCursor struct {
-	NowMS             int64                        `json:"n,omitempty"`
-	Score             float64                      `json:"s,omitempty"`
-	At                int64                        `json:"a,omitempty"`
-	DocID             string                       `json:"d,omitempty"`
-	Machine           string                       `json:"m,omitempty"`
-	Browse            bool                         `json:"b,omitempty"`
-	Offset            int                          `json:"o,omitempty"`
-	SourceBounds      map[string]sourceCursorBound `json:"sb,omitempty"`
-	MachineTier       map[string]int               `json:"mt,omitempty"`
-	EmittedTurnHashes []uint64                     `json:"et,omitempty"`
+	NowMS        int64                        `json:"n,omitempty"`
+	Score        float64                      `json:"s,omitempty"`
+	At           int64                        `json:"a,omitempty"`
+	DocID        string                       `json:"d,omitempty"`
+	Machine      string                       `json:"m,omitempty"`
+	Browse       bool                         `json:"b,omitempty"`
+	Offset       int                          `json:"o,omitempty"`
+	SourceBounds map[string]sourceCursorBound `json:"sb,omitempty"`
+	MachineTier  map[string]int               `json:"mt,omitempty"`
+	EmittedTurns []emittedTurnRef             `json:"et,omitempty"`
 }
 
 func encodeSessionSearchCursor(c sessionSearchCursor) string {
@@ -982,6 +1020,10 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 	logicalTurnKeyBySource := make([]map[string]string, len(sources))
 	fullyShadowedSessions := make([][]string, len(sources))
 	keysOK := make([]bool, len(sources))
+	// Track distinct candidate turn identities per compatHash across overlapping
+	// online sources so cross-page emitted-turn matching preserves ambiguity when
+	// 2+ distinct candidates exist in the same compat bucket.
+	overlapBucketCandidates := map[uint64][]parsedTurnKey{}
 
 	if len(overlapList) == 0 {
 		for si := range sources {
@@ -1198,7 +1240,8 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 				v2Groups := map[string][]bucketEntry{}
 				var v2Order []string
 				v2Parsed := map[string]parsedTurnKey{}
-				var legacyEntries []bucketEntry
+				var legacyWithTS []bucketEntry
+				var legacyNoTS []bucketEntry
 
 				for _, e := range entries {
 					if e.p.hasFP {
@@ -1207,14 +1250,19 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 							v2Parsed[e.p.raw] = e.p
 						}
 						v2Groups[e.p.raw] = append(v2Groups[e.p.raw], e)
+					} else if e.p.hasMsgTS && e.p.msgTS > 0 {
+						legacyWithTS = append(legacyWithTS, e)
 					} else {
-						legacyEntries = append(legacyEntries, e)
+						legacyNoTS = append(legacyNoTS, e)
 					}
 				}
 				sort.Strings(v2Order)
 
-				var unmatchedLegacy []bucketEntry
-				for _, e := range legacyEntries {
+				// Step 1: Match timestamped legacy turns against v2 groups first,
+				// placing any that do not match a v2 group into unmatchedTSGroups.
+				unmatchedTSGroups := map[int64][]bucketEntry{}
+				var unmatchedTSOrder []int64
+				for _, e := range legacyWithTS {
 					var matchedV2 []string
 					for _, vr := range v2Order {
 						if legacyMatchesV2(e.p, v2Parsed[vr]) {
@@ -1223,48 +1271,53 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 					}
 					switch len(matchedV2) {
 					case 0:
-						unmatchedLegacy = append(unmatchedLegacy, e)
+						if _, exists := unmatchedTSGroups[e.p.msgTS]; !exists {
+							unmatchedTSOrder = append(unmatchedTSOrder, e.p.msgTS)
+						}
+						unmatchedTSGroups[e.p.msgTS] = append(unmatchedTSGroups[e.p.msgTS], e)
 					case 1:
 						v2Groups[matchedV2[0]] = append(v2Groups[matchedV2[0]], e)
 					default:
 						keepAmbiguous(e)
 					}
 				}
+				sort.Slice(unmatchedTSOrder, func(i, j int) bool { return unmatchedTSOrder[i] < unmatchedTSOrder[j] })
 
-				for _, vr := range v2Order {
-					assignGroup(vr, v2Groups[vr])
+				// Step 2: Count ALL distinct candidate groups (v2 + unmatched
+				// timestamped legacy) BEFORE deciding timestamp-less legacy turns.
+				totalCandGroups := len(v2Order) + len(unmatchedTSOrder)
+				switch totalCandGroups {
+				case 0:
+					if len(legacyNoTS) > 0 {
+						assignGroup(ck+"|v1", legacyNoTS)
+					}
+				case 1:
+					if len(v2Order) == 1 {
+						v2Groups[v2Order[0]] = append(v2Groups[v2Order[0]], legacyNoTS...)
+					} else {
+						tsOnly := unmatchedTSOrder[0]
+						unmatchedTSGroups[tsOnly] = append(unmatchedTSGroups[tsOnly], legacyNoTS...)
+					}
+				default:
+					for _, e := range legacyNoTS {
+						keepAmbiguous(e)
+					}
 				}
 
-				if len(unmatchedLegacy) > 0 {
-					tsGroups := map[int64][]bucketEntry{}
-					var tsOrder []int64
-					var noTSEntries []bucketEntry
-					for _, e := range unmatchedLegacy {
-						if e.p.hasMsgTS && e.p.msgTS > 0 {
-							if _, exists := tsGroups[e.p.msgTS]; !exists {
-								tsOrder = append(tsOrder, e.p.msgTS)
-							}
-							tsGroups[e.p.msgTS] = append(tsGroups[e.p.msgTS], e)
-						} else {
-							noTSEntries = append(noTSEntries, e)
-						}
-					}
-					sort.Slice(tsOrder, func(i, j int) bool { return tsOrder[i] < tsOrder[j] })
-					switch len(tsOrder) {
-					case 0:
-						assignGroup(ck+"|v1", noTSEntries)
-					case 1:
-						tsOnly := tsOrder[0]
-						tsGroups[tsOnly] = append(tsGroups[tsOnly], noTSEntries...)
-						assignGroup(ck+"|v1|"+strconvItoa64(tsOnly), tsGroups[tsOnly])
-					default:
-						for _, e := range noTSEntries {
-							keepAmbiguous(e)
-						}
-						for _, ts := range tsOrder {
-							assignGroup(ck+"|v1|"+strconvItoa64(ts), tsGroups[ts])
-						}
-					}
+				// Record distinct candidate identities for cross-page emitted matching.
+				ckHash := fnv64a(ck)
+				for _, vr := range v2Order {
+					assignGroup(vr, v2Groups[vr])
+					overlapBucketCandidates[ckHash] = append(overlapBucketCandidates[ckHash], v2Parsed[vr])
+				}
+				for _, ts := range unmatchedTSOrder {
+					assignGroup(ck+"|v1|"+strconvItoa64(ts), unmatchedTSGroups[ts])
+					overlapBucketCandidates[ckHash] = append(overlapBucketCandidates[ckHash], parsedTurnKey{
+						raw:      ck + "|v1|" + strconvItoa64(ts),
+						compat:   ck,
+						msgTS:    ts,
+						hasMsgTS: true,
+					})
 				}
 			}
 
@@ -1334,9 +1387,90 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		return mergedSearchHit{hit: h, rawDocID: rawDocID, turnKey: logicalTK}, rawTK, true
 	}
 
-	emittedSet := map[uint64]bool{}
-	for _, h := range cur.EmittedTurnHashes {
-		emittedSet[h] = true
+	emittedByKey := map[uint64]bool{}
+	emittedByCompat := map[uint64][]emittedTurnRef{}
+	for _, ref := range cur.EmittedTurns {
+		if ref.KeyHash != 0 {
+			emittedByKey[ref.KeyHash] = true
+		}
+		if ref.CompatHash != 0 {
+			emittedByCompat[ref.CompatHash] = append(emittedByCompat[ref.CompatHash], ref)
+		}
+	}
+
+	var emittedMu sync.Mutex
+	// checkEmittedSuppression determines whether a candidate turn was already
+	// emitted on an earlier page of this degraded sequence (exact key match OR
+	// unambiguous cross-version compat match). When a cross-version match is
+	// ambiguous against 2+ distinct candidates on this page or in emitted history,
+	// it preserves the candidate and flags countUncertain = true.
+	checkEmittedSuppression := func(logicalTK string) bool {
+		if logicalTK == "" || len(cur.EmittedTurns) == 0 {
+			return false
+		}
+		if emittedByKey[fnv64a(logicalTK)] {
+			return true
+		}
+		if strings.HasPrefix(logicalTK, "ambig:") {
+			return false
+		}
+		p := parseTurnKey(logicalTK)
+		cHash := fnv64a(p.compat)
+		refs := emittedByCompat[cHash]
+		if len(refs) == 0 {
+			return false
+		}
+		var compatRefs []emittedTurnRef
+		for _, ref := range refs {
+			if emittedTurnCompatibleWith(ref, p, cHash) {
+				compatRefs = append(compatRefs, ref)
+			}
+		}
+		if len(compatRefs) == 0 {
+			return false
+		}
+		// Verify uniqueness against both emitted candidates and current-page
+		// overlapping candidates in this compat bucket.
+		pageCands := overlapBucketCandidates[cHash]
+		if p.hasFP {
+			// Incoming is v2; matching emitted ref(s) are legacy.
+			// Count how many distinct current-page candidates match compatRefs[0].
+			matchedPage := 0
+			for _, cand := range pageCands {
+				if emittedTurnCompatibleWith(compatRefs[0], cand, cHash) {
+					matchedPage++
+				}
+			}
+			if matchedPage > 1 {
+				emittedMu.Lock()
+				countUncertain = true
+				emittedMu.Unlock()
+				return false
+			}
+			return true
+		}
+		// Incoming is legacy; check if multiple emitted refs or multiple page candidates could match.
+		if len(compatRefs) > 1 {
+			emittedMu.Lock()
+			countUncertain = true
+			emittedMu.Unlock()
+			return false
+		}
+		distinctOtherPage := 0
+		for _, cand := range pageCands {
+			if cand.raw != p.raw && (cand.hasFP || (cand.hasMsgTS && cand.msgTS > 0)) {
+				if !p.hasMsgTS || p.msgTS <= 0 || cand.msgTS == p.msgTS {
+					distinctOtherPage++
+				}
+			}
+		}
+		if distinctOtherPage > 0 {
+			emittedMu.Lock()
+			countUncertain = true
+			emittedMu.Unlock()
+			return false
+		}
+		return true
 	}
 
 	// Collect valid hits from Phase 1 for every source first, then determine the
@@ -1372,7 +1506,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 			if sup != nil && sup[rawTK] {
 				continue
 			}
-			if len(emittedSet) > 0 && mh.turnKey != "" && emittedSet[fnv64a(mh.turnKey)] {
+			if checkEmittedSuppression(mh.turnKey) {
 				continue
 			}
 			validBySource[si] = append(validBySource[si], mh)
@@ -1411,7 +1545,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		if !sources[si].ok || sources[si].metaOnly {
 			continue
 		}
-		if (len(suppressedTurnKeys[si]) == 0 && len(emittedSet) == 0) || !hasMoreBySource[si] || len(validBySource[si]) >= needPerSource || lastBoundBySource[si] == nil {
+		if (len(suppressedTurnKeys[si]) == 0 && len(cur.EmittedTurns) == 0) || !hasMoreBySource[si] || len(validBySource[si]) >= needPerSource || lastBoundBySource[si] == nil {
 			continue
 		}
 		if boundAfterCutoff(lastBoundBySource[si], sources[si].machineID, pageCutoff) {
@@ -1578,8 +1712,8 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 
 	hasMore := len(deduped) > start+len(pageMerged) || (len(pageMerged) > 0 && anyHealthySourceHasMore)
 
-	buildRecoveryState := func() (map[string]int, []uint64) {
-		if !anySourceDegraded && !anyDegradedIncomplete && len(cur.MachineTier) == 0 && len(cur.EmittedTurnHashes) == 0 {
+	buildRecoveryState := func() (map[string]int, []emittedTurnRef) {
+		if !anySourceDegraded && !anyDegradedIncomplete && len(cur.MachineTier) == 0 && len(cur.EmittedTurns) == 0 {
 			return nil, nil
 		}
 		nextTier := make(map[string]int, len(cur.MachineTier)+len(sources))
@@ -1612,26 +1746,35 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 			nextTier = nil
 		}
 
-		nextEmitted := make([]uint64, 0, len(cur.EmittedTurnHashes)+len(pageMerged))
-		seenH := make(map[uint64]bool, len(cur.EmittedTurnHashes)+len(pageMerged))
-		for _, h := range cur.EmittedTurnHashes {
-			if !seenH[h] {
-				seenH[h] = true
-				nextEmitted = append(nextEmitted, h)
+		nextEmitted := make([]emittedTurnRef, 0, len(cur.EmittedTurns)+len(pageMerged))
+		seenH := make(map[uint64]bool, len(cur.EmittedTurns)+len(pageMerged))
+		for _, ref := range cur.EmittedTurns {
+			if ref.KeyHash != 0 && !seenH[ref.KeyHash] {
+				seenH[ref.KeyHash] = true
+				nextEmitted = append(nextEmitted, ref)
 			}
 		}
 		for _, mh := range pageMerged {
 			if mh.turnKey == "" {
 				continue
 			}
-			h := fnv64a(mh.turnKey)
-			if !seenH[h] {
-				seenH[h] = true
-				nextEmitted = append(nextEmitted, h)
+			kh := fnv64a(mh.turnKey)
+			if seenH[kh] {
+				continue
 			}
+			seenH[kh] = true
+			ref := emittedTurnRef{KeyHash: kh}
+			if !strings.HasPrefix(mh.turnKey, "ambig:") {
+				p := parseTurnKey(mh.turnKey)
+				ref.CompatHash = fnv64a(p.compat)
+				ref.HasFP = p.hasFP
+				ref.HasMsgTS = p.hasMsgTS
+				ref.MsgTS = p.msgTS
+			}
+			nextEmitted = append(nextEmitted, ref)
 		}
-		if len(nextEmitted) > maxCursorEmittedTurnHashes {
-			nextEmitted = nextEmitted[len(nextEmitted)-maxCursorEmittedTurnHashes:]
+		if len(nextEmitted) > maxCursorEmittedTurns {
+			nextEmitted = nextEmitted[len(nextEmitted)-maxCursorEmittedTurns:]
 		}
 		if len(nextEmitted) == 0 {
 			nextEmitted = nil
@@ -1730,15 +1873,15 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		}
 		nextTier, nextEmitted := buildRecoveryState()
 		nextCursor = encodeSessionSearchCursor(sessionSearchCursor{
-			NowMS:             nowMS,
-			Score:             last.hit.Score,
-			At:                last.hit.At,
-			DocID:             last.rawDocID,
-			Machine:           last.hit.Machine,
-			Browse:            q == "",
-			SourceBounds:      nextSB,
-			MachineTier:       nextTier,
-			EmittedTurnHashes: nextEmitted,
+			NowMS:        nowMS,
+			Score:        last.hit.Score,
+			At:           last.hit.At,
+			DocID:        last.rawDocID,
+			Machine:      last.hit.Machine,
+			Browse:       q == "",
+			SourceBounds: nextSB,
+			MachineTier:  nextTier,
+			EmittedTurns: nextEmitted,
 		})
 	} else if len(pageMerged) == 0 && ((anyHealthySourceHasMore && advanceBound != nil) || anyDegradedIncomplete) {
 		// Either a healthy replica hit the refill cap scanning suppressed duplicates,
@@ -1777,11 +1920,11 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		}
 		nextTier, nextEmitted := buildRecoveryState()
 		nextCur := sessionSearchCursor{
-			NowMS:             nowMS,
-			Browse:            q == "",
-			SourceBounds:      nextSB,
-			MachineTier:       nextTier,
-			EmittedTurnHashes: nextEmitted,
+			NowMS:        nowMS,
+			Browse:       q == "",
+			SourceBounds: nextSB,
+			MachineTier:  nextTier,
+			EmittedTurns: nextEmitted,
 		}
 		if anyHealthySourceHasMore && advanceBound != nil {
 			nextCur.Score = advanceBound.hit.Score
