@@ -2,12 +2,15 @@ package duomu
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 )
 
 const claudeEffortTestPicker = `❯ /effort
@@ -302,4 +305,60 @@ func TestPendingClaudeEffortKeepsDraftAndReportsPermanentRejection(t *testing.T)
 	if !slices.Equal(p.said, []string{"/effort"}) {
 		t.Fatalf("sent commands = %v, want one after the draft cleared", p.said)
 	}
+}
+
+func TestPendingClaudeEffortFailureExpires(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &Server{}
+		fail := func(id string) {
+			s.setPendingSwitch(id, pendingModelSwitch{Kind: "claude", Effort: "max"})
+			gen := s.pendingSwitches.by[id].gen
+			if !s.finishPendingSwitch(id, gen, errors.New("unsupported effort")) {
+				t.Fatalf("failed to settle pending switch for %s", id)
+			}
+		}
+		fail("read")
+		fail("prune")
+
+		_, failure := s.pendingSwitchState("read")
+		if failure == nil {
+			t.Fatal("fresh failure missing from pane state")
+		}
+		// A hub can still hold a copy serialized by a node before expiry.
+		data, err := json.Marshal(failure)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cached modelSwitchFailure
+		if err := json.Unmarshal(data, &cached); err != nil {
+			t.Fatal(err)
+		}
+
+		time.Sleep(modelSwitchFailureTTL - time.Second)
+		if _, failure := s.pendingSwitchState("read"); failure == nil || !cached.activeAt(time.Now()) {
+			t.Fatal("failure expired before the notification window closed")
+		}
+
+		fail("new")
+		time.Sleep(time.Second)
+		s.prunePendingSwitches(map[string]bool{"prune": true, "new": true, "read": true})
+		if _, ok := s.pendingSwitches.failures["prune"]; ok {
+			t.Fatal("prune kept an expired failure for a live pane")
+		}
+		if _, failure := s.pendingSwitchState("read"); failure != nil || cached.activeAt(time.Now()) {
+			t.Fatalf("expired failure could be replayed on reconnect: %+v", failure)
+		}
+		if _, failure := s.pendingSwitchState("new"); failure == nil {
+			t.Fatal("prune removed a fresh failure")
+		}
+
+		// A state read also cleans up an expired entry between prune passes.
+		time.Sleep(modelSwitchFailureTTL - time.Second)
+		if _, failure := s.pendingSwitchState("new"); failure != nil {
+			t.Fatalf("state still exposes an expired failure: %+v", failure)
+		}
+		if len(s.pendingSwitches.failures) != 0 {
+			t.Fatal("expired entries remained in the store")
+		}
+	})
 }

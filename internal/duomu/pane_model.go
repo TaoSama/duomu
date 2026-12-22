@@ -17,6 +17,8 @@ import (
 // the next one submitted reads as a command again.
 const switchPause = 1500 * time.Millisecond
 
+const modelSwitchFailureTTL = 45 * time.Second
+
 var (
 	pendingSwitchPollInterval = 500 * time.Millisecond
 	pendingSwitchMaxRetries   = 8
@@ -54,8 +56,13 @@ type pendingSwitchEntry struct {
 }
 
 type modelSwitchFailure struct {
-	Generation uint64 `json:"generation"`
-	Reason     string `json:"reason"`
+	Generation uint64    `json:"generation"`
+	Reason     string    `json:"reason"`
+	ExpiresAt  time.Time `json:"expires_at"`
+}
+
+func (f *modelSwitchFailure) activeAt(now time.Time) bool {
+	return f != nil && now.Before(f.ExpiresAt)
 }
 
 type pendingSwitchStore struct {
@@ -86,7 +93,10 @@ func (s *Server) pendingSwitchState(id string) (*pendingModelSwitch, *modelSwitc
 	e := st.by[id]
 	if e == nil {
 		if failure, ok := st.failures[id]; ok {
-			return nil, &failure
+			if failure.activeAt(time.Now()) {
+				return nil, &failure
+			}
+			delete(st.failures, id)
 		}
 		return nil, nil
 	}
@@ -210,7 +220,11 @@ func (s *Server) finishPendingSwitch(id string, gen uint64, failure error) bool 
 		if errors.As(failure, &he) {
 			reason = he.Message
 		}
-		st.failures[id] = modelSwitchFailure{Generation: gen, Reason: reason}
+		st.failures[id] = modelSwitchFailure{
+			Generation: gen,
+			Reason:     reason,
+			ExpiresAt:  time.Now().Add(modelSwitchFailureTTL),
+		}
 	}
 	if e.watching {
 		e.watching = false
@@ -235,8 +249,9 @@ func (s *Server) prunePendingSwitches(alive map[string]bool) {
 			changed = true
 		}
 	}
-	for id := range st.failures {
-		if !alive[id] {
+	now := time.Now()
+	for id, failure := range st.failures {
+		if !alive[id] || !failure.activeAt(now) {
 			delete(st.failures, id)
 		}
 	}

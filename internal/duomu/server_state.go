@@ -172,7 +172,11 @@ func (s *Server) state(ctx context.Context) PaneState {
 			if v.Machine == "" {
 				v.PendingSwitch, v.SwitchFailure = s.pendingSwitchState(local)
 			} else {
-				v.PendingSwitch, v.SwitchFailure = ps.PendingSwitch, ps.SwitchFailure
+				v.PendingSwitch = ps.PendingSwitch
+				// The cached node metadata can outlive the failure notification.
+				if ps.SwitchFailure.activeAt(time.Now()) {
+					v.SwitchFailure = ps.SwitchFailure
+				}
 			}
 			v.Run = ps.Run // started or switched on that machine's own node
 			runAt := [2]time.Time{ps.RunModelAt, ps.RunEffortAt}
