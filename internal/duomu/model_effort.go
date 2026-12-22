@@ -64,10 +64,7 @@ func (s *Server) localModelsForLaunch(ctx context.Context, kind string) *ModelIn
 		s.claudeModels(info)
 		return info
 	case "codex":
-		info.Models = s.codexDiskModels(info)
-		if finishCodexModels(info) {
-			return info
-		}
+		return s.codexModelsForLaunch(ctx, info)
 	}
 	ctx, cancel := context.WithTimeout(ctx, localModelLookupWait)
 	defer cancel()
@@ -168,6 +165,11 @@ func (s *Server) resolveLaunchEffort(ctx context.Context, machine, kind string, 
 	}
 	run := [2]string{model, effort}
 	if model == "" && effort == "" && (kind == "agy" || isResumeLaunch(kind, args)) {
+		return args, run, nil
+	}
+	// The machine catalog describes its default configuration. An explicit
+	// Codex profile or alias-specific home may supply a different effort.
+	if kind == "codex" && effort == "" && codexLaunchUsesOtherConfig(alias, passed) {
 		return args, run, nil
 	}
 	resolved, err := resolveModelEffort(s.modelsOn(ctx, machine, kind), model, effort, strict)
