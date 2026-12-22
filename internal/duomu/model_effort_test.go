@@ -506,6 +506,33 @@ func TestRouterRemembersResolvedModelEffort(t *testing.T) {
 	if !view.Alive || view.Effort != "medium" || view.LaunchEffort != "persistent" {
 		t.Fatalf("router view = %+v; want alive with actual effort medium and launch effort persistent", view)
 	}
+
+	// Same model observed without effort keeps the launch snapshot effort.
+	sp.mu.Lock()
+	sp.routerUsage = ctxUsage{Model: "gpt-6.2-sol"}
+	sp.mu.Unlock()
+	view = sp.s.superState(t.Context()).Router
+	if view.Model != "gpt-6.2-sol" || view.Effort != "medium" {
+		t.Fatalf("same-model observation view = %+v; want gpt-6.2-sol medium", view)
+	}
+
+	// Switching to another observed model without an effort clears the old model's snapshot effort.
+	sp.mu.Lock()
+	sp.routerUsage = ctxUsage{Model: "other-model"}
+	sp.mu.Unlock()
+	view = sp.s.superState(t.Context()).Router
+	if view.Model != "other-model" || view.Effort != "" {
+		t.Fatalf("changed-model observation view = %+v; want other-model with empty effort", view)
+	}
+
+	// Observed model with its own observed effort displays that effort.
+	sp.mu.Lock()
+	sp.routerUsage = ctxUsage{Model: "other-model", Effort: "high"}
+	sp.mu.Unlock()
+	view = sp.s.superState(t.Context()).Router
+	if view.Model != "other-model" || view.Effort != "high" {
+		t.Fatalf("changed-model with effort view = %+v; want other-model high", view)
+	}
 }
 
 func TestRunAsideCodexCatalogDefaultAndIgnoreUserConfig(t *testing.T) {
@@ -652,6 +679,67 @@ func TestCodexResumeWithLeadingOptionsPreservesOriginalEffort(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, run, err := s.resolveLaunchEffort(t.Context(), "", "codex", nil, tc.args, tc.strict)
+			if err != nil || !slices.Equal(got, tc.wantArgs) || run != tc.wantRun {
+				t.Fatalf("args=%q run=%v err=%v; want args=%q run=%v", got, run, err, tc.wantArgs, tc.wantRun)
+			}
+		})
+	}
+}
+
+func TestClaudeAliasSettingsModelOverridesStaleAliasRuns(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+	writeFiles(t, home, map[string]string{
+		".claude/settings.json": `{"model":"fixture-old","env":{"CLAUDE_CODE_MODEL_CAPABILITIES":"fixture-old=effort;fixture-new=xhigh_effort"}}`,
+	})
+	alias, ok := parseLauncher("ccnew", `claude --settings '{"model":"fixture-new"}'`)
+	if !ok {
+		t.Fatal("invalid claude alias")
+	}
+	if runs := aliasRuns(home, &alias); runs != "fixture-new" {
+		t.Fatalf("aliasRuns = %q; want fixture-new", runs)
+	}
+	// Even if alias.Runs still holds the stale base model from earlier discovery,
+	// launch effort resolution must follow the effective --settings model.
+	alias.Runs = "fixture-old"
+	got, run, err := (&Server{home: home}).resolveLaunchEffort(t.Context(), "", "claude", &alias, nil, false)
+	wantArgs := []string{"--effort", "xhigh"}
+	if err != nil || !slices.Equal(got, wantArgs) || run != [2]string{"fixture-new", "xhigh"} {
+		t.Fatalf("claude --settings model override = %q run=%v err=%v; want %q [fixture-new xhigh]", got, run, err, wantArgs)
+	}
+}
+
+func TestAgyAlternativeResumeFlagsPreserveEffort(t *testing.T) {
+	s := &Server{home: agyHome(t)}
+	fakeAgentBin(t, "agy", `printf 'gemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-4-neon-medium\tGemini 4 Neon (Medium)\ngemini-4-neon-high\tGemini 4 Neon (High)\n'`)
+	variants := agyVariants(t.Context(), s.home)
+	_, err := s.models.get(t.Context(), "agy", false, func(_ context.Context) (*ModelInfo, bool) {
+		info := &ModelInfo{Kind: "agy"}
+		s.fillAgyModels(info, variants)
+		info.Default = "gemini-4-neon"
+		info.DefaultEffort = ""
+		return info, true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		strict   bool
+		wantArgs []string
+		wantRun  [2]string
+	}{
+		{name: "conversation", args: []string{"--conversation", "saved"}, wantArgs: []string{"--conversation", "saved"}, wantRun: [2]string{"", ""}},
+		{name: "resume", args: []string{"--resume", "saved"}, wantArgs: []string{"--resume", "saved"}, wantRun: [2]string{"", ""}},
+		{name: "short -r", args: []string{"-r", "saved"}, wantArgs: []string{"-r", "saved"}, wantRun: [2]string{"", ""}},
+		{name: "continue", args: []string{"--continue"}, wantArgs: []string{"--continue"}, wantRun: [2]string{"", ""}},
+		{name: "short -c", args: []string{"-c"}, wantArgs: []string{"-c"}, wantRun: [2]string{"", ""}},
+		{name: "resume with explicit effort", args: []string{"--model", "gemini-4-neon", "--resume", "saved", "--effort", "high"}, strict: true, wantArgs: []string{"--model", "gemini-4-neon", "--resume", "saved", "--effort", "high"}, wantRun: [2]string{"gemini-4-neon", "high"}},
+		{name: "new session without resume defaults to medium", args: []string{"--model", "gemini-4-neon"}, wantArgs: []string{"--model", "gemini-4-neon", "--effort", "medium"}, wantRun: [2]string{"gemini-4-neon", "medium"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, run, err := s.resolveLaunchEffort(t.Context(), "", "agy", nil, tc.args, tc.strict)
 			if err != nil || !slices.Equal(got, tc.wantArgs) || run != tc.wantRun {
 				t.Fatalf("args=%q run=%v err=%v; want args=%q run=%v", got, run, err, tc.wantArgs, tc.wantRun)
 			}

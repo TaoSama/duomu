@@ -152,7 +152,7 @@ func resolveModelEffort(info *ModelInfo, model, effort string, strict bool) (str
 	}
 	model = cmp.Or(model, info.Default)
 	m := findModel(info.Models, model)
-	if len(m.Efforts) == 0 {
+	if len(m.Efforts) == 0 || m.Unconfirmed {
 		return effort, nil
 	}
 	if effort != "" {
@@ -233,18 +233,19 @@ func readClaudeSettingsArg(home, raw string) (claudeSettings, bool) {
 	return c, true
 }
 
-func (s *Server) claudeModelsForLaunch(ctx context.Context, machine string, alias *LauncherAlias, passed []string) (*ModelInfo, bool) {
+func (s *Server) claudeModelsForLaunch(ctx context.Context, machine string, alias *LauncherAlias, passed []string) (*ModelInfo, string, bool) {
 	if !claudeLaunchUsesOtherConfig(alias, passed) {
-		return s.modelsOn(ctx, machine, "claude"), true
+		info := s.modelsOn(ctx, machine, "claude")
+		return info, info.Default, true
 	}
 	if machine != "" {
-		return nil, false
+		return nil, "", false
 	}
 	dir := claudeRoot(s.home)
 	if alias != nil && slices.Contains(alias.Env, "CLAUDE_CONFIG_DIR") {
 		rawDir := alias.rawEnv["CLAUDE_CONFIG_DIR"]
 		if rawDir == "" || strings.HasPrefix(rawDir, "$") {
-			return nil, false
+			return nil, "", false
 		}
 		dir = expandIn(s.home, rawDir)
 	}
@@ -256,31 +257,13 @@ func (s *Server) claudeModelsForLaunch(ctx context.Context, machine string, alia
 	if sArg != "" {
 		overlay, ok := readClaudeSettingsArg(s.home, sArg)
 		if !ok {
-			return nil, false
+			return nil, "", false
 		}
-		cfg.Model = cmp.Or(overlay.Model, cfg.Model)
-		cfg.Effort = cmp.Or(overlay.Effort, cfg.Effort)
-		if len(overlay.Env) > 0 {
-			envCopy := maps.Clone(cfg.Env)
-			if envCopy == nil {
-				envCopy = make(map[string]string, len(overlay.Env))
-			}
-			maps.Copy(envCopy, overlay.Env)
-			cfg.Env = envCopy
-		}
-		if len(overlay.ModelSettings) > 0 {
-			msCopy := maps.Clone(cfg.ModelSettings)
-			if msCopy == nil {
-				msCopy = make(map[string]struct {
-					AutoCompactWindow json.RawMessage `json:"autoCompactWindow"`
-					Effort            string          `json:"effortLevel"`
-				}, len(overlay.ModelSettings))
-			}
-			maps.Copy(msCopy, overlay.ModelSettings)
-			cfg.ModelSettings = msCopy
-		}
+		cfg = mergeClaudeSettings(cfg, overlay)
 	}
+	var rawEnv map[string]string
 	if alias != nil && len(alias.rawEnv) > 0 {
+		rawEnv = alias.rawEnv
 		envCopy := maps.Clone(cfg.Env)
 		if envCopy == nil {
 			envCopy = make(map[string]string, len(alias.rawEnv))
@@ -295,13 +278,13 @@ func (s *Server) claudeModelsForLaunch(ctx context.Context, machine string, alia
 	if alias != nil && slices.Contains(alias.Env, "CLAUDE_CODE_EFFORT_LEVEL") {
 		rawEff := alias.rawEnv["CLAUDE_CODE_EFFORT_LEVEL"]
 		if rawEff == "" || strings.HasPrefix(rawEff, "$") {
-			return nil, false
+			return nil, "", false
 		}
 		cfg.Effort = rawEff
 	}
 	info := &ModelInfo{Kind: "claude", Efforts: allEfforts}
 	claudeModelsFrom(cfg, info)
-	return info, true
+	return info, remapClaudeBareAlias(cfg.Model, rawEnv, cfg.Env), true
 }
 
 // resolveLaunchEffort runs after alias resolution so it validates against the
@@ -359,14 +342,16 @@ func (s *Server) resolveLaunchEffort(ctx context.Context, machine, kind string, 
 			base, level := agySplitOrName(id)
 			if level != "" {
 				if effort == "" {
-					return args, [2]string{cmp.Or(model, base), level}, nil
+					return args, [2]string{cmp.Or(base, model), level}, nil
 				}
-				model = cmp.Or(model, base)
+				model = cmp.Or(base, model)
+				run[0] = model
 			} else {
 				cp := *info
 				cp.Default, cp.DefaultEffort = base, ""
 				info = &cp
-				model = cmp.Or(model, base)
+				model = cmp.Or(base, model)
+				run[0] = model
 			}
 		}
 	case "codex":
@@ -376,10 +361,24 @@ func (s *Server) resolveLaunchEffort(ctx context.Context, machine, kind string, 
 			return args, run, nil
 		}
 	case "claude":
+		var effectiveModel string
 		var known bool
-		info, known = s.claudeModelsForLaunch(ctx, machine, alias, passed)
+		info, effectiveModel, known = s.claudeModelsForLaunch(ctx, machine, alias, passed)
 		if !known {
 			return args, run, nil
+		}
+		pinned := explicitModel
+		if alias != nil {
+			pinned = alias.Model
+		}
+		if pinned == "" {
+			if claudeLaunchUsesOtherConfig(alias, passed) {
+				model = effectiveModel
+				run[0] = model
+			} else if alias != nil && effectiveModel != "" {
+				model = effectiveModel
+				run[0] = model
+			}
 		}
 	}
 	if info == nil {
