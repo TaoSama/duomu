@@ -61,7 +61,7 @@ func TestDeliveryBatchHumanChatWithHeldNotice(t *testing.T) {
 	held := &Trigger{Source: "worker", HoldForHuman: true}
 	chat := &Trigger{Thread: mainThread, Source: "chat", Receipt: &deliveryReceipt{Target: routerName}}
 	queue := []*Trigger{evt, {Source: "worker"}, heldExt, held, chat}
-	sp := &Super{routerPreferOrdinary: true}
+	sp := &Super{routerConsecutiveExternal: 1}
 	batch, tracked := sp.routerDeliveryBatchLocked(queue, false)
 	if !tracked || !slices.Equal(batch, []*Trigger{held, chat}) {
 		t.Fatal("human chat did not take priority with only its eligible held notice")
@@ -89,7 +89,11 @@ func TestDeliveryBatchLegacyChatKeepsExternalBoundary(t *testing.T) {
 		{"legacy chat joins the prefix", []*Trigger{worker, chat, ext, timer}, []*Trigger{worker, chat}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			sp := &Super{routerPreferOrdinary: tc.preferOrdinary}
+			consec := 0
+			if tc.preferOrdinary {
+				consec = 1
+			}
+			sp := &Super{routerConsecutiveExternal: consec}
 			batch, tracked := sp.routerDeliveryBatchLocked(tc.queued, false)
 			if tracked || !slices.Equal(batch, tc.want) {
 				t.Fatalf("batch = %v, want %v in queue order", batch, tc.want)
@@ -137,7 +141,7 @@ func TestDeliveryBatchRouterFairnessRespectsRejectedIDs(t *testing.T) {
 	ext := &Trigger{ID: "external", Source: larkSource}
 	worker := &Trigger{ID: "worker", Source: "worker"}
 	timer := &Trigger{ID: "timer", Source: "timer"}
-	sp := &Super{routerPreferOrdinary: true, routerTurn: &routerTurn{Rejected: []string{ext.ID}}}
+	sp := &Super{routerConsecutiveExternal: 1, routerTurn: &routerTurn{Rejected: []string{ext.ID}}}
 	list, retrying := sp.pendingRejectedDeliveryLocked(routerName, []*Trigger{ext, worker, timer})
 	batch, _ := sp.routerDeliveryBatchLocked(list, retrying)
 	if !retrying || !slices.Equal(batch, []*Trigger{ext}) {
@@ -223,7 +227,11 @@ func TestDeliveryBatchRouterRetryPreservesFairness(t *testing.T) {
 			sp := newRouterTestSuper(t, f)
 			pane := f.panes[f.add("router", routerLabel, routerName, "claude", sp.routerDir())]
 			pane.sim = true
-			sp.routerPreferOrdinary = tc.preferOrdinary
+			initConsec := 0
+			if tc.preferOrdinary {
+				initConsec = 1
+			}
+			sp.routerConsecutiveExternal = initConsec
 			f.promptError = &HerdrError{Code: "agent_blocked", Message: "agent is blocked"}
 
 			external := sp.Ingest(extThreadPrefix+"example", "", "test", "external", "", routerName, "")
@@ -241,11 +249,11 @@ func TestDeliveryBatchRouterRetryPreservesFairness(t *testing.T) {
 			if !slices.Contains(calls, "agent.prompt") {
 				t.Fatal("test did not reach the temporary prompt failure")
 			}
-			if sp.routerPreferOrdinary != tc.preferOrdinary || want.Status != "queued" || len(want.Deliveries) != 0 {
+			if sp.routerConsecutiveExternal != initConsec || want.Status != "queued" || len(want.Deliveries) != 0 {
 				t.Fatal("a temporary failure changed the fairness slot or lost the queued event")
 			}
 			sp.deliver(t.Context(), routerName, queue)
-			if want.Status != "delivered" || sp.routerPreferOrdinary == tc.preferOrdinary {
+			if want.Status != "delivered" || (sp.routerConsecutiveExternal > 0) == tc.preferOrdinary {
 				t.Fatal("successful retry did not deliver the selected event and advance the fairness slot")
 			}
 		})
@@ -262,7 +270,7 @@ func TestDeliveryBatchRouterAttachmentRecheckPreservesFairness(t *testing.T) {
 	if !prepared || external.Deliveries[routerName].Pane == "" {
 		t.Fatal("test did not prepare and journal the external request")
 	}
-	if sp.routerPreferOrdinary {
+	if sp.routerConsecutiveExternal != 0 {
 		t.Fatal("preparing the request advanced the fairness slot before submission")
 	}
 	// Simulate the request changing permissions during remote attachment upload.
@@ -270,7 +278,7 @@ func TestDeliveryBatchRouterAttachmentRecheckPreservesFairness(t *testing.T) {
 	if sp.larkImageDeliveryCurrent(routerName, external, lark) {
 		t.Fatal("test did not reach the pre-submit attachment rejection")
 	}
-	if sp.routerPreferOrdinary || external.Status != "queued" || len(external.Deliveries) != 0 {
+	if sp.routerConsecutiveExternal != 0 || external.Status != "queued" || len(external.Deliveries) != 0 {
 		t.Fatal("aborting before submission changed the fairness slot or lost the queued event")
 	}
 }

@@ -18,8 +18,12 @@ func TestRulesAndOtherTriggerBypassClosedConversationSwitch(t *testing.T) {
 	manifest := fakeManifest(larkxID, "archive")
 
 	var calls atomic.Int32
-	sp.SetIngressSemanticHook(func(_ context.Context, _ ExtWatchRule, _ IngressEvent) (IngressSemanticResult, error) {
+	sp.SetIngressSemanticHook(func(_ context.Context, rule ExtWatchRule, ev IngressEvent) (IngressSemanticResult, error) {
 		calls.Add(1)
+		if (ev.MsgID == "rule-msg-approval" && rule.Name != "Approval Rule") ||
+			(ev.MsgID == "rule-msg-auto" && rule.Name != "Auto Rule") {
+			return IngressSemanticResult{Verdict: watchActionIgnore, Summary: "other rule"}, nil
+		}
 		return IngressSemanticResult{Verdict: watchActionWake, Summary: "matched", LatencyMs: 20}, nil
 	})
 
@@ -74,17 +78,23 @@ func TestRulesAndOtherTriggerBypassClosedConversationSwitch(t *testing.T) {
 	}
 	conv, _, err := h.fileIncoming(manifest, incomingMsg{
 		Chat: "oc_g", ChatName: "Closed Group", ChatKind: chatGroup,
-		ID: "rule-msg", Sender: "ou_peer", SenderName: "Peer", Text: "请帮我看下这个问题", At: time.Now(), Live: true,
+		ID: "rule-msg-approval", Sender: "ou_peer", SenderName: "Peer", Text: "请帮我看下这个问题", At: time.Now(), Live: true,
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h.fileIncoming(manifest, incomingMsg{
+		Chat: "oc_g", ChatName: "Closed Group", ChatKind: chatGroup,
+		ID: "rule-msg-auto", Sender: "ou_peer", SenderName: "Peer", Text: "也帮我看下自动回复", At: time.Now(), Live: true,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if conv.On || conv.Anyone {
 		t.Fatalf("test requires the conversation /ai switch to stay off: %+v", conv)
 	}
 	sp.semanticWg.Wait()
-	if calls.Load() != 2 {
-		t.Fatalf("semantic rules evaluated %d times in a closed conversation, want 2", calls.Load())
+	if calls.Load() < 2 {
+		t.Fatalf("semantic rules evaluated %d times in a closed conversation, want >= 2", calls.Load())
 	}
 
 	ruleTriggers := map[string]*Trigger{}

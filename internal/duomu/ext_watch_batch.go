@@ -355,6 +355,15 @@ func (sp *Super) flushWatchBatchTx(tx *sql.Tx, res *ingressEvalResult, staged ma
 		keys[i] = item.MsgKey
 	}
 	rule := b.Rule
+	if !rule.IncludeSelf && sp.selfRepliedAfterLocked(tx, b.ConvID, latest.Topic, latest.At) {
+		if err := markWatchHitsSelfRepliedTx(tx, rule.ID, keys...); err != nil {
+			return err
+		}
+		if err := finishWatchBatchTx(tx, b.ID, watchBatchStatusCancelled, "", watchBatchCancelSelfReplied, now); err != nil {
+			return err
+		}
+		return clearWatchBatchItemContentTx(tx, b.ID)
+	}
 	note, err := watchQuotaExceededTx(tx, current, now)
 	if err != nil {
 		return err

@@ -81,6 +81,10 @@ type InboxConv struct {
 	Topics map[string]*ConvAsk `json:"topics,omitempty"`
 	// The messages handed over so far (the next request carries what came after).
 	Handed time.Time `json:"handed,omitempty"`
+	// LastSelfReplyAt records the human's latest manual reply in this
+	// conversation (excluding Collie's own echo), persisted even when On=false.
+	LastSelfReplyAt  time.Time            `json:"last_self_reply_at,omitzero"`
+	TopicSelfReplyAt map[string]time.Time `json:"topic_self_reply_at,omitempty"`
 }
 
 // inboxTopicTarget identifies the comment shown in the conversation's latest preview.
@@ -190,6 +194,48 @@ func (c *InboxConv) setAsk(topic string, change func(*ConvAsk)) {
 		}
 		delete(c.Topics, oldest)
 	}
+}
+
+// recordSelfReply updates the latest manual reply timestamp for the
+// conversation or topic without mutating an existing map in place.
+func (c *InboxConv) recordSelfReply(topic string, at time.Time) {
+	if at.IsZero() {
+		return
+	}
+	if topic == "" {
+		if at.After(c.LastSelfReplyAt) {
+			c.LastSelfReplyAt = at
+		}
+		return
+	}
+	if prev := c.TopicSelfReplyAt[topic]; !at.After(prev) {
+		return
+	}
+	topics := maps.Clone(c.TopicSelfReplyAt)
+	if topics == nil {
+		topics = map[string]time.Time{}
+	}
+	topics[topic] = at
+	c.TopicSelfReplyAt = topics
+	for len(c.TopicSelfReplyAt) > topicsMost {
+		oldest := ""
+		for k, v := range c.TopicSelfReplyAt {
+			if oldest == "" || v.Before(c.TopicSelfReplyAt[oldest]) {
+				oldest = k
+			}
+		}
+		delete(c.TopicSelfReplyAt, oldest)
+	}
+}
+
+func (c *InboxConv) selfReplyAt(topic string) time.Time {
+	if c == nil {
+		return time.Time{}
+	}
+	if topic == "" {
+		return c.LastSelfReplyAt
+	}
+	return c.TopicSelfReplyAt[topic]
 }
 
 // InboxMsg is one message of an open conversation.

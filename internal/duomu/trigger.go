@@ -64,10 +64,11 @@ type Trigger struct {
 	// WatchOriginSource, WatchOriginThread, WatchOriginMsgID, and WatchOriginSender
 	// record the originating external channel/thread/message when a watch or
 	// early-wake timer carries external content.
-	WatchOriginSource string              `json:"watch_origin_source,omitempty"`
-	WatchOriginThread string              `json:"watch_origin_thread,omitempty"`
-	WatchOriginMsgID  string              `json:"watch_origin_msg_id,omitempty"`
-	WatchOriginSender string              `json:"watch_origin_sender,omitempty"`
+	WatchOriginSource   string              `json:"watch_origin_source,omitempty"`
+	WatchOriginThread   string              `json:"watch_origin_thread,omitempty"`
+	WatchOriginChatKind string              `json:"watch_origin_chat_kind,omitempty"`
+	WatchOriginMsgID    string              `json:"watch_origin_msg_id,omitempty"`
+	WatchOriginSender   string              `json:"watch_origin_sender,omitempty"`
 	DraftRequest      *draftRequestAnchor `json:"draft_request,omitempty"`
 	// LarkRequestTrigger is the original request copied onto a worker report.
 	LarkRequestTrigger string   `json:"lark_request_trigger,omitempty"`
@@ -128,6 +129,22 @@ func (t *Trigger) watchBatchMessage(msgKey string) (WatchBatchMsgRef, bool) {
 func (t *Trigger) watchBatchHasMsgKey(msgKey string) bool {
 	_, ok := t.watchBatchMessage(msgKey)
 	return ok
+}
+
+func (t *Trigger) watchLatestMsgAt() time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	var latest time.Time
+	for _, item := range t.WatchBatchMsgs {
+		if item.At.After(latest) {
+			latest = item.At
+		}
+	}
+	if !latest.IsZero() {
+		return latest
+	}
+	return t.At
 }
 
 func (t *Trigger) effectiveExtSource() string {

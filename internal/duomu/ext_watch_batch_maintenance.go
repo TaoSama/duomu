@@ -110,11 +110,12 @@ type watchQuotaError string
 
 func (e watchQuotaError) Error() string { return string(e) }
 
-// watchReplyRefused reports a reply refused by the one-reply-per-batch rule
-// or the rule's reply quota.
+// watchReplyRefused reports a reply refused by the one-reply-per-batch rule,
+// a stale draft after the human already replied, or the rule's reply quota.
 func watchReplyRefused(err error) bool {
 	var quota watchQuotaError
-	return errors.Is(err, errWatchBatchReplied) || errors.Is(err, errWatchReplyApproved) || errors.As(err, &quota)
+	return errors.Is(err, errWatchBatchReplied) || errors.Is(err, errWatchReplyApproved) ||
+		errors.Is(err, errWatchSelfReplied) || errors.As(err, &quota)
 }
 
 type singleRowQuerier interface {

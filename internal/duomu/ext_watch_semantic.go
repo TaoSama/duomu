@@ -684,26 +684,6 @@ func formatSemanticWakePrompt(rule ExtWatchRule, ev IngressEvent, effectiveMode,
 		modeLabel = "允许自动回复"
 	}
 	fmt.Fprintf(&b, "[消息回复规则命中 · %s] (rule=%s · 回复策略=%s)\n", name, rule.ID, modeLabel)
-	if summary != "" {
-		summaryLabel := "小模型判别摘要"
-		if cfg.isDirectFilter() {
-			summaryLabel = "规则判别摘要"
-		}
-		fmt.Fprintf(&b, "%s：%s\n", summaryLabel, summary)
-	}
-	if cfg.LLMPrompt != "" {
-		b.WriteString("\n【用户配置的处理指令】\n")
-		b.WriteString(cfg.LLMPrompt)
-		b.WriteString("\n")
-	}
-	b.WriteString("\n【回复方式约束】\n")
-	if effectiveMode == watchReplyModeAuto {
-		fmt.Fprintf(&b, "- 当前规则允许自动回复：常规情形可直接用 `duomu reply --thread %s --re <当前事件ID>` 回复到原会话；如涉及高风险承诺或信息不足，请改用 `duomu reply --inbox %s --draft \"<草稿>\" --re <当前事件ID>` 转人工审批。\n",
-			ev.Thread, ev.InboxHref)
-	} else {
-		fmt.Fprintf(&b, "- 当前规则为人工审批模式：严禁直接外发到飞书！请起草回复并通过 `duomu reply --inbox %s --draft \"<草稿>\" --re <当前事件ID>` 发给账户本人审批确认后再发送。\n",
-			ev.InboxHref)
-	}
 	where := ev.ChatName
 	if where == "" {
 		where = ev.Chat
@@ -715,7 +695,10 @@ func formatSemanticWakePrompt(rule ExtWatchRule, ev IngressEvent, effectiveMode,
 	if who == "" {
 		who = "未知发送者"
 	}
-	fmt.Fprintf(&b, "\n来源：%s · %s（%s）\n", ev.Channel, where, ev.Thread)
+	if ev.MsgKey != "" {
+		fmt.Fprintf(&b, "msg_key=%s\n", ev.MsgKey)
+	}
+	fmt.Fprintf(&b, "来源：%s · %s（%s）\n", ev.Channel, where, ev.Thread)
 	if ev.InboxHref != "" {
 		fmt.Fprintf(&b, "inbox: %s\n", ev.InboxHref)
 	}
@@ -723,6 +706,13 @@ func formatSemanticWakePrompt(rule ExtWatchRule, ev IngressEvent, effectiveMode,
 		fmt.Fprintf(&b, "发送者：%s · %s\n", who, ev.At.Local().Format("15:04"))
 	} else {
 		fmt.Fprintf(&b, "发送者：%s\n", who)
+	}
+	if summary != "" {
+		summaryLabel := "小模型判别摘要"
+		if cfg.isDirectFilter() {
+			summaryLabel = "规则判别摘要"
+		}
+		fmt.Fprintf(&b, "%s：%s\n", summaryLabel, summary)
 	}
 	body := ingressEventBody(ev)
 	if body == "" && ev.Channel == larkxID && (len(ev.Files) > 0 || len(ev.Images) > 0 || len(ev.MediaRefs) > 0) {
@@ -736,6 +726,20 @@ func formatSemanticWakePrompt(rule ExtWatchRule, ev IngressEvent, effectiveMode,
 		fmt.Fprintf(&b, "（还带了收不到的内容：%s）\n", strings.Join(ev.Unsupported, "、"))
 	}
 	b.WriteString(body)
+	b.WriteString("\n")
+	b.WriteString("\n【回复方式约束】\n")
+	if effectiveMode == watchReplyModeAuto {
+		fmt.Fprintf(&b, "- 当前规则允许自动回复：常规情形可直接用 `duomu reply --thread %s --re <当前事件ID>` 回复到原会话；如涉及高风险承诺或信息不足，请改用 `duomu reply --inbox %s --draft \"<草稿>\" --re <当前事件ID> \"<简短说明>\"` 转人工审批。\n",
+			ev.Thread, ev.InboxHref)
+	} else {
+		fmt.Fprintf(&b, "- 当前规则为人工审批模式：严禁直接外发到飞书！请起草回复并通过 `duomu reply --inbox %s --draft \"<草稿>\" --re <当前事件ID> \"<简短说明>\"` 发给账户本人审批确认后再发送。\n",
+			ev.InboxHref)
+	}
+	if cfg.LLMPrompt != "" {
+		b.WriteString("\n【用户配置的处理指令】\n")
+		b.WriteString(cfg.LLMPrompt)
+		b.WriteString("\n")
+	}
 	return strings.TrimSpace(b.String())
 }
 

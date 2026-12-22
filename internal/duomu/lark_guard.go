@@ -289,7 +289,7 @@ func (d larkDelivery) writePrompt(b *strings.Builder, t *Trigger, target, bin st
 	b.WriteString("遇到工具报错、缺少权限或受阻时，直接一句话说明卡点与所需条件，不要编造结果，也不要贴出本机内部路径、环境变量或冗长报错堆栈。\n")
 	if target == routerName {
 		if t.Source == watchSource && t.WatchReplyMode != "" && t.WatchReplyMode != watchReplyModeAuto {
-			fmt.Fprintf(b, "本事件来自人工审批触发规则：请起草回复并通过 `%s reply --inbox <inbox> --draft \"<草稿>\" --re %s` 提交账户本人审批后再发送，并遵循本次投递的权限规则。\n", bin, shellQuote(t.ID))
+			fmt.Fprintf(b, "本事件来自人工审批触发规则：请起草回复并通过 `%s reply --inbox <inbox> --draft \"<草稿>\" --re %s \"<简短说明>\"` 提交账户本人审批后再发送，并遵循本次投递的权限规则。\n", bin, shellQuote(t.ID))
 		} else {
 			destination := "原飞书消息"
 			if t.LarkRequest != nil && t.LarkRequest.Doc != nil {

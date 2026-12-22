@@ -31,7 +31,10 @@ func TestExtWatchFixedReplyLarkBotDedicatedGroupAndLegacyLLM(t *testing.T) {
 	f.sp.mu.Lock()
 	f.sp.st.Workers[worker.Name] = worker
 	f.sp.mu.Unlock()
-	f.sp.SetIngressSemanticHook(func(_ context.Context, _ ExtWatchRule, _ IngressEvent) (IngressSemanticResult, error) {
+	f.sp.SetIngressSemanticHook(func(_ context.Context, rule ExtWatchRule, ev IngressEvent) (IngressSemanticResult, error) {
+		if ev.MsgID == "om_legacy_group_req" && rule.Name == "Bot Fixed Auto" {
+			return IngressSemanticResult{Verdict: watchActionIgnore, Summary: "not fixed"}, nil
+		}
 		return IngressSemanticResult{Verdict: watchActionWake, Summary: "matched", LatencyMs: 20}, nil
 	})
 

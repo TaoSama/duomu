@@ -293,6 +293,13 @@ func TestExtWatchMixedRulesUsePerRuleSemanticHooks(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
+			// A second message that misses the exact filter falls through to the LLM rule.
+			if _, _, err := h.fileIncoming(h.cat["fake"], incomingMsg{
+				Chat: "dm_mixed", ChatName: "测试用户", ChatKind: watchScopeDM,
+				ID: "msg_mixed_llm", Sender: "u_test", SenderName: "测试用户", Text: "NeedModel", At: time.Now(), Live: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
 			sp.semanticWg.Wait()
 			var outs []*OutboxItem
 			waitFor(t, "both mixed-rule fixed replies sent", func() bool {

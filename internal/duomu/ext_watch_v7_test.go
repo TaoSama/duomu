@@ -224,6 +224,10 @@ func TestExtWatchReplyAttributionAndSafetyBoundaries(t *testing.T) {
 
 	sp.mu.Lock()
 	sp.semanticHook = func(ctx context.Context, rule ExtWatchRule, ev IngressEvent) (IngressSemanticResult, error) {
+		if (ev.MsgID == "msg_1" && rule.Name != "Auto Rule") ||
+			(ev.MsgID == "msg_1_appr" && rule.Name != "Approval Rule") {
+			return IngressSemanticResult{Verdict: watchActionIgnore, Summary: "other rule"}, nil
+		}
 		return IngressSemanticResult{Verdict: watchActionWake, Summary: "matched", LatencyMs: 45}, nil
 	}
 	sp.mu.Unlock()
@@ -251,6 +255,12 @@ func TestExtWatchReplyAttributionAndSafetyBoundaries(t *testing.T) {
 	if _, _, err := h.fileIncoming(fakeM, incomingMsg{
 		Chat: "c_dm", ChatName: "Alice", ChatKind: "dm",
 		ID: "msg_1", Sender: "u_alice", SenderName: "Alice", Text: "can you check?", At: time.Now(), Live: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h.fileIncoming(fakeM, incomingMsg{
+		Chat: "c_dm", ChatName: "Alice", ChatKind: "dm",
+		ID: "msg_1_appr", Sender: "u_alice", SenderName: "Alice", Text: "can you draft?", At: time.Now(), Live: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -343,6 +353,11 @@ func TestExtWatchIncludeAIFooterSwitchAutoAndApproval(t *testing.T) {
 
 	sp.mu.Lock()
 	sp.semanticHook = func(ctx context.Context, rule ExtWatchRule, ev IngressEvent) (IngressSemanticResult, error) {
+		if (ev.MsgID == "msg_f1" && rule.Name != "Auto No Footer") ||
+			(ev.MsgID == "msg_f2" && rule.Name != "Approval No Footer") ||
+			(ev.MsgID == "msg_f3" && rule.Name != "Approval With Footer") {
+			return IngressSemanticResult{Verdict: watchActionIgnore, Summary: "other rule"}, nil
+		}
 		return IngressSemanticResult{Verdict: watchActionWake, Summary: "matched", LatencyMs: 30}, nil
 	}
 	sp.mu.Unlock()
@@ -372,11 +387,13 @@ func TestExtWatchIncludeAIFooterSwitchAutoAndApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, _, err := h.fileIncoming(fakeM, incomingMsg{
-		Chat: "c_footer", ChatName: "Alice", ChatKind: "dm",
-		ID: "msg_f1", Sender: "u_alice", SenderName: "Alice", Text: "check footer behavior", At: time.Now(), Live: true,
-	}); err != nil {
-		t.Fatal(err)
+	for _, id := range []string{"msg_f1", "msg_f2", "msg_f3"} {
+		if _, _, err := h.fileIncoming(fakeM, incomingMsg{
+			Chat: "c_footer", ChatName: "Alice", ChatKind: "dm",
+			ID: id, Sender: "u_alice", SenderName: "Alice", Text: "check footer behavior", At: time.Now(), Live: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	sp.semanticWg.Wait()
 
