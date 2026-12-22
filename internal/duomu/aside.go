@@ -299,9 +299,11 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 				return "", err
 			}
 			cmd.Env = setEnvKV(cmd.Env, "AGY_CLI_DISABLE_AUTO_UPDATE", "1")
-			if isoHome, ierr := prepareIsolatedAgyHome(s.home, dir); ierr == nil {
-				applyIsolatedAgyHome(cmd, isoHome)
+			isoHome, ierr := prepareIsolatedAgyHome(s.home, dir)
+			if ierr != nil {
+				return "", fmt.Errorf("isolate agy home: %w", ierr)
 			}
+			applyIsolatedAgyHome(cmd, isoHome)
 		}
 		// A session of its own: an interactive shell holding no terminal can't
 		// be stopped by job control, and the group dies together on cancel.
@@ -380,14 +382,22 @@ func asideAliasArgs(bin string, raw []string, home string) []string {
 	case "agy":
 		keepFlags = []string{"--model", "--effort"}
 	case "codex":
-		keepFlags = []string{"-m", "--model", "-c", "--config"}
+		keepFlags = []string{"-m", "--model", "-c", "--config", "-p", "--profile"}
 	}
 	var out []string
 	for i := 0; i < len(raw); i++ {
 		flag, val, inline := strings.Cut(raw[i], "=")
-		if bin == "codex" && strings.HasPrefix(flag, "-m") && !strings.HasPrefix(flag, "--") && len(flag) > 2 && !inline {
-			out = append(out, raw[i]) // -mgpt-5
-			continue
+		if bin == "codex" && !strings.HasPrefix(flag, "--") && len(flag) > 2 && !inline {
+			if strings.HasPrefix(flag, "-m") {
+				out = append(out, raw[i]) // -mgpt-5
+				continue
+			}
+			if strings.HasPrefix(flag, "-p") {
+				if p := flag[2:]; routerProbeConfigKey.MatchString(p) {
+					out = append(out, "-p", p)
+				}
+				continue
+			}
 		}
 		if !slices.Contains(keepFlags, flag) {
 			for i+1 < len(raw) && !strings.HasPrefix(raw[i+1], "-") {
@@ -403,6 +413,9 @@ func asideAliasArgs(bin string, raw []string, home string) []string {
 			val = raw[i]
 		}
 		if (flag == "-c" || flag == "--config") && !strings.HasPrefix(val, "model") {
+			continue
+		}
+		if (flag == "-p" || flag == "--profile") && !routerProbeConfigKey.MatchString(val) {
 			continue
 		}
 		out = append(out, flag, expandTilde(val, home))
