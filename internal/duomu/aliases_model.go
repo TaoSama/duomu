@@ -37,28 +37,24 @@ func aliasRuns(home string, a *LauncherAlias) string {
 		}
 	case "agy":
 		if model == "" {
-			childHome := home
-			if rawHome, ok := a.rawEnv["HOME"]; ok && rawHome != "" {
-				childHome = env("HOME")
-				if childHome == "" {
-					return ""
-				}
-			}
-			shellHome := home
-			if a.shellHomeRaw != "" {
-				if strings.HasPrefix(a.shellHomeRaw, "$") {
-					return ""
-				}
-				shellHome = expandIn(home, a.shellHomeRaw)
+			shell := evalAgyAliasShell(a, home, "", true)
+			if shell.uncertain || shell.hasChildUnresolvable("HOME") || shell.childHome == "" {
+				return ""
 			}
 			// The list as last asked: asking takes longer than the hub waits.
 			list, id := agyKnownVariants(), ""
-			if val, inline, leadQuoted, found := extractAgySettingsFlag(a.launchArgs(), a.rawQuoted); found {
-				if resolved, _, err := resolveAgySettingsPath(val, inline, leadQuoted, shellHome, ""); err == nil {
-					id = agySettingsModel(shellHome, resolved, list)
-				}
+			var argWords []shWord
+			if a.rawShell != nil {
+				argWords = a.rawShell.argWords
 			}
-			model, _ = agySplit(cmp.Or(id, agyDefault(childHome, list)))
+			if valWord, inline, found := extractAgySettingsWord(a.launchArgs(), argWords); found {
+				resolved, _, err := resolveAgySettingsFromShell(valWord, inline, shell)
+				if err != nil {
+					return ""
+				}
+				id = agySettingsModel(shell.shellHome, resolved, list)
+			}
+			model, _ = agySplit(cmp.Or(id, agyDefault(shell.childHome, list)))
 		}
 	case "codex":
 		if model == "" {
