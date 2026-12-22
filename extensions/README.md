@@ -115,6 +115,7 @@ DUOMU_HOME/ext/<id>/
 | `interest` | `channel.interest` | 接收「哪些会话在等结果」（微信续期提醒用） |
 | `working` | `channel.working` | Duomu 接下一条请求时告诉扩展，扩展在原应用里标出「在处理」（飞书：表情回复） |
 | `header_status` | `connector.header_status` | 在会话页顶部标题栏右侧槽位显示结构化状态与明细弹层 |
+| `usage_provider` | `connector.usage_provider.publish`（扩展主动请求） | 在会话页的「订阅用量」面板贡献额度和模型负载 |
 | `inbox_items_read` | `connector.inbox.items.read`、`connector.read.mark` | 事项按版本保存已读，可选回写原应用 |
 | `inbox_items_read_replay` | `connector.inbox.items.read_pending` | 恢复尚未完成的事项已读回写 |
 | `read` | `connector.read.state`、`connector.read.mark` | 原应用自己的未读数，以及把在 Duomu 里读过的会话在原应用里标为已读 |
@@ -232,6 +233,17 @@ DUOMU_HOME/ext/<id>/
 | `channel.reaction` | `{contribution, event:{chat_id, chat?, chat_kind?, muted?, folded?, chat_tags?, message_id, thread?, root_id?, sender?, sender_name?, message_owner?, preview?, message_at?, at?, key, count, mine?, actor_id?, reactors?:[{id?, name?}]}}` | `{}`。仅在 `channel.settings.watch_reactions` 包含对应表情且达到最小人数时上报，供按表情计数触发的规则评估；Duomu 侧立即应答后异步执行，按 `(rule_id, msg_key)` 与 `(reaction:<key>, msg_key)` 去重 |
 | 事件 `connector.changed` | `{contribution, scope: inbox\|chats\|status\|outbox}` | 有新消息或状态变了；有 `archive` 能力时 Duomu 收到就去拉。最多每 3 秒一次 |
 | 请求 `channel.delivery` | `{contribution, ref, state: sent\|deferred\|uncertain\|failed\|expired, message_id?, reason?}` | 一次发送最后怎样了。Duomu 保存成功后回 `{}`，扩展在收到应答前保留回执；Duomu 也接受旧版的单向事件。`uncertain` 表示可能已发出，**不会再重发** |
+
+声明 `usage_provider` 的扩展在 `initialize` 请求的 `params.hub.capabilities` 中确认宿主支持后，通过 `connector.usage_provider.publish` 提交完整快照。宿主返回 `{}`，并以连接所属扩展标识提供者。扩展继续实现 `connector.status` 供进程和更新健康检查使用。
+
+```json
+{"id":"usage-1","method":"connector.usage_provider.publish","params":{"name":"Example Usage","plan":"Team","status":"Available","primary":{"label":"Monthly","used":7.5,"total":1500,"unit":"$","resets_at":"2026-12-31T16:00:00Z"},"supplemental":[{"label":"Weekly","used_percent":26}],"models":[{"name":"Example model","load":"medium","multiplier":1.7}],"ttl_s":900}}
+```
+
+- `name` 和 `primary` 必填。额度需要 `label`，以及 0–100 的 `used_percent` 或成对的 `used`（非负）与 `total`（正数），数值上限为 10¹⁵。两种表示可同时填写。`unit` 置于数字前，`resets_at` 用 RFC 3339。最多三条 `supplemental`。
+- `plan`、`status`、`updated_at` 和 `models` 可选。最多二十条模型，每条有 `name`、`load`（`low`、`medium`、`high` 或 `unknown`），可带正数 `multiplier`（上限 10⁶）及 RFC 3339 的 `updated_at`。`models_expanded: true` 设置初始展开。
+- `ttl_s` 默认 900 秒，可指定 60–3600 秒，从宿主收到上报时起算。扩展应在过期前刷新。停用、换机、重启或卸载会清除快照，主动清除发 `{"clear":true}`。
+- 字段只参与文本或数值渲染。名称最多 80 个字符，套餐、状态和额度标签最多 48 个字符，单位最多 8 个字符。
 
 声明 `managed_webhook` 的扩展在 `initialize.hub.capabilities` 中确认授权后调用 `webhook.endpoint`，将 `url` 和 `secret` 分别传给 GitHub 的 webhook 配置。回调 URL 不含凭证。`secret` 只经扩展协议传输，用于核验原始请求体的 `X-Hub-Signature-256`，不能写入日志或状态。扩展通过 `repos` 上报拟管理及仍有本地记录的仓库。停用或卸载时，Hub 先撤销签名，再调用 `connector.webhook.cleanup`。扩展停止同步，逐仓尝试删除并返回 `{failures:[{repo,reason}]}`。停用和卸载继续完成，未确认删除的仓库和手动操作命令会留在「接入」和 API 的 `webhook_cleanup` 状态里。
 
@@ -374,7 +386,7 @@ duomu ext do <扩展> <动作> ... --raw             # 整个结果的 JSON（�
 ## 9. 打包与安装
 
 - **内置扩展**：清单在 `extensions/<id>/`，随 duomu 一起发布。用 `runtime.builtin` 运行的扩展需要登记子命令 `ext-<id>`，用 `runtime.feature` 的内置功能由宿主执行。
-- **市场扩展**：除了自带的飞书（larkx）和微信，其他扩展都从市场安装。市场是一个 GitHub 仓库（可以是私有的），在「接入 → 扩展市场」添加：
+- **市场扩展**：除了自带的飞书（larkx）和微信，其他扩展都从市场安装。在「接入 → 扩展市场」添加 GitHub 市场或自定义 Git 市场：
   - 仓库根目录放 `duomu-marketplace.json`：
 
     ```json
@@ -395,8 +407,10 @@ duomu ext do <扩展> <动作> ... --raw             # 整个结果的 JSON（�
       `url` 写成 `release:<tag>/<文件名>`；`sha256` 和 `size`（字节）是这个文件的，由发布流程生成。已发布的版本不要覆盖，改了就升版本号。
 
     清单里的 `id`、`version` 必须和索引一致，不能写 `source`、`runtime.builtin`。
-  - **凭证**：私有仓库要一个能读它的 GitHub token（细粒度 token 只给这个仓库 Contents 只读即可，读索引和下载 Release 都靠它），在添加市场时填，只存在 hub 的 `DUOMU_HOME/market/secrets.json`（0600），不显示、不进数据库和日志。运行扩展的 node 不需要它。
-  - **安装**：hub 把分支解析成具体 commit，读那个 commit 的索引。`path` 下载这个目录，`package` 下载 Release 里的文件并校验大小和 sha256。未配置 token 的市场用公开直链读取索引和下载 Release 文件，配置了 token 的市场通过 GitHub API 读取。解包时拒绝链接、设备文件、`..` 和绝对路径，单个文件不超过 96 MB、整包不超过 256 MB。记下每个文件的 sha256，放进 `DUOMU_HOME/market/pkgs/<id>/<version>/`。扩展跑在 node 上时，node 用自己的设备令牌从 hub 下载这份包（`/api/super/ext-pkg/…`），逐个校验 sha256。
+  - **GitHub 凭证**：私有仓库要一个能读它的 GitHub token（细粒度 token 只给这个仓库 Contents 只读即可，读索引和下载 Release 都靠它），在添加市场时填，只存在 hub 的 `DUOMU_HOME/market/secrets.json`（0600），不显示、不进数据库和日志。运行扩展的 node 不需要它。
+  - **自定义 Git**：填写 SSH 地址（如 `git@git.example.com:team/market.git`）或 HTTPS 地址，分支或标签留空时使用远端 HEAD。索引也兼容 `collie-marketplace.json`。目录包沿用 `path`，也可提交 `.tar.gz` 文件并用 `package.url: "git:packages/notes.tar.gz"`，同时提供 `sha256` 与字节 `size`。
+  - **拉取电脑**：自定义 Git 源可选 hub 或在线 node，使用该电脑的 Git 凭证助手或已有 SSH 认证。SSH 主机公钥须提前受信，HTTPS 使用正常的 TLS 校验，URL 不接收凭证。Duomu 在临时裸仓库中拉取，不检出工作树，不运行扩展代码。安装和更新读取索引所指的 commit。扩展运行电脑在安装完成后单独选择。
+  - **安装**：hub 把分支解析成具体 commit，读那个 commit 的索引。`path` 下载这个目录，`package` 下载 Release 里的文件并校验大小和 sha256。GitHub 市场无 token 时使用公开直链，有 token 时通过 GitHub API 读取。解包时拒绝链接、设备文件、`..` 和绝对路径，单个文件不超过 96 MB、整包不超过 256 MB。记下每个文件的 sha256，放进 `DUOMU_HOME/market/pkgs/<id>/<version>/`。扩展跑在 node 上时，node 用自己的设备令牌从 hub 下载这份包（`/api/super/ext-pkg/…`），逐个校验 sha256。
   - **更新**：索引里的版本比已装的新时显示「更新」，更新后正在运行的扩展会重启。**卸载**：停掉它，删掉设置和 hub 上的安装包；选「删除数据」时，连它在那台电脑上的 `DUOMU_HOME/ext/<id>/`（数据和登录态）一起删。
 - **本地扩展**：开发时，扩展可以不经过市场。把整个包（`duomu-extension.json` 和程序）放进运行它的那台电脑的 `DUOMU_HOME/ext/<id>/pkg/<version>/`，Duomu 每分钟扫描一次 hub 和在线的 node，接入页把它列为「本地扩展」，由你决定是否打开。
   - 清单规则不变（协议版本、`runtime.command` 相对路径或按平台的映射、环境变量白名单），但不能写 `source` 或 `runtime.builtin`。目录名必须等于清单的 `id` 和 `version`；同一个 id 有多个版本时取最新的。

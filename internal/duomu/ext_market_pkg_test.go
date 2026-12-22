@@ -168,7 +168,7 @@ func TestExtMarketRelease(t *testing.T) {
 	marketAPI = gh.URL
 	defer func() { marketAPI = old }()
 
-	if _, err := h.addMarket(context.Background(), "owner/repo", "", "tok-1"); err != nil {
+	if _, err := h.addMarket(context.Background(), "owner/repo", "", "tok-1", ""); err != nil {
 		t.Fatal(err)
 	}
 	// the index says another sha256: nothing is installed

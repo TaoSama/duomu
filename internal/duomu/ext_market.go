@@ -18,14 +18,10 @@ import (
 	"time"
 )
 
-// Marketplaces (extensions/README.md §9): a GitHub repository, private or
-// not, with collie-marketplace.json at its root listing the extensions in it.
-// The hub reads the index, installs a package (a directory at a pinned
-// commit, or an archive attached to a release, ext_market_pkg.go) into
-// DUOMU_HOME/market/pkgs/<id>/<version>/ with every file's sha256, and the
-// computer that runs it downloads the package from the hub (with its own
-// device token) and checks each file. Only the hub holds the repository token.
-
+// Marketplaces are GitHub repositories or Git URLs, with a root index
+// (extensions/README.md §9). The index pins a package directory or archive
+// to a commit. The hub caches verified files, and an extension's runtime
+// computer downloads them from the hub using its device token.
 const (
 	marketIndexFile       = "duomu-marketplace.json"
 	legacyMarketIndexFile = "collie-marketplace.json"
@@ -40,7 +36,7 @@ type ExtMarketRef struct {
 	Repo    string            `json:"repo"`
 	Commit  string            `json:"commit"`
 	Path    string            `json:"path,omitempty"`
-	Package string            `json:"package,omitempty"` // release:<tag>/<file>
+	Package string            `json:"package,omitempty"` // release:<tag>/<file> or git:<path>
 	Files   map[string]string `json:"files"`             // relative path → sha256
 }
 
@@ -53,8 +49,9 @@ type marketPackageMeta struct {
 // ExtMarket is one configured marketplace (kv "ext_markets"; its token is
 // in DUOMU_HOME/market/secrets.json).
 type ExtMarket struct {
-	Repo           string        `json:"repo"` // owner/name
-	Ref            string        `json:"ref"`  // branch or tag, "" for the default branch
+	Repo           string        `json:"repo"` // GitHub owner/name or a Git URL
+	FetchMachine   string        `json:"fetch_machine,omitempty"`
+	Ref            string        `json:"ref"` // branch or tag, "" for the default branch
 	Name           string        `json:"name,omitempty"`
 	Disabled       bool          `json:"disabled,omitempty"`
 	Commit         string        `json:"commit,omitempty"`
@@ -94,10 +91,27 @@ func validRepo(r string) bool {
 }
 
 // addMarket adds or changes a marketplace; token "" keeps the one saved.
-func (h *extHost) addMarket(ctx context.Context, repo, ref, token string) (ExtMarket, error) {
-	repo = marketRepoName(repo)
-	if !validRepo(repo) {
-		return ExtMarket{}, fmt.Errorf("仓库写成 owner/name")
+func (h *extHost) addMarket(ctx context.Context, repo, ref, token, fetchMachine string) (ExtMarket, error) {
+	if validMarketGitURL(repo) {
+		if !validMarketGitRef(ref) {
+			return ExtMarket{}, errors.New("Git 分支或标签无效")
+		}
+		if token != "" {
+			return ExtMarket{}, errors.New("请在拉取 Git 的电脑上配置仓库认证")
+		}
+		if fetchMachine != "" {
+			if _, err := h.marketGitNode(fetchMachine); err != nil {
+				return ExtMarket{}, err
+			}
+		}
+	} else {
+		repo = marketRepoName(repo)
+		if !validRepo(repo) {
+			return ExtMarket{}, errors.New("请输入 GitHub owner/name、HTTPS 或 SSH Git 地址")
+		}
+		if fetchMachine != "" {
+			return ExtMarket{}, errors.New("指定拉取电脑时请输入完整 Git 地址")
+		}
 	}
 	h.marketMu.Lock()
 	defer h.marketMu.Unlock()
@@ -121,7 +135,10 @@ func (h *extHost) addMarket(ctx context.Context, repo, ref, token string) (ExtMa
 			return ExtMarket{}, err
 		}
 	}
-	m.Ref = ref
+	if m.Ref != ref || m.FetchMachine != fetchMachine {
+		m.Commit, m.Index, m.ETag, m.Checked = "", nil, "", time.Time{}
+	}
+	m.Ref, m.FetchMachine = ref, fetchMachine
 	if !m.Disabled {
 		h.readIndex(ctx, m)
 	}
@@ -182,13 +199,16 @@ func marketRepoName(repo string) string {
 }
 
 func sameMarketRepo(a, b string) bool {
+	if validMarketGitURL(a) || validMarketGitURL(b) {
+		return a == b
+	}
 	return strings.EqualFold(canonicalMarketRepo(a), canonicalMarketRepo(b))
 }
 
 func indexOfMarket(ms []ExtMarket, repo string) int {
 	alias := -1
 	for i, m := range ms {
-		if strings.EqualFold(m.Repo, repo) {
+		if m.Repo == repo || (!validMarketGitURL(m.Repo) && !validMarketGitURL(repo) && strings.EqualFold(m.Repo, repo)) {
 			return i
 		}
 		if alias < 0 && sameMarketRepo(m.Repo, repo) {
@@ -246,6 +266,15 @@ func (h *extHost) refreshMarketsLocked(ctx context.Context, initialOnly bool) ([
 // request is conditional, so an unchanged ref costs no index download.
 func (h *extHost) readIndex(ctx context.Context, m *ExtMarket) {
 	m.Checked, m.Error = time.Now(), ""
+	if validMarketGitURL(m.Repo) {
+		if err := h.readGitIndex(ctx, m); err != nil {
+			m.Error = err.Error()
+			if !errors.Is(err, context.Canceled) {
+				h.marketIndexFailed(m, marketFetchResult{})
+			}
+		}
+		return
+	}
 	toks, err := h.marketTokens()
 	if err != nil {
 		m.Error = err.Error()
@@ -304,14 +333,27 @@ func (h *extHost) readIndex(ctx context.Context, m *ExtMarket) {
 		h.marketIndexFailed(m, marketFetchResult{})
 		return
 	}
+	setMarketIndex(m, idx, commit, commitResult.etag)
+}
+
+func setMarketIndex(m *ExtMarket, idx marketIndex, commit, etag string) {
+	git := validMarketGitURL(m.Repo)
 	var ok []MarketEntry
 	for _, e := range idx.Extensions {
-		if validEntry(e) {
-			ok = append(ok, e)
+		if !validEntry(e) {
+			continue
 		}
+		if e.Package != nil {
+			if e.Package.isGit() != git {
+				continue
+			}
+		} else if git && !cleanMarketGitPath(e.Path) {
+			continue
+		}
+		ok = append(ok, e)
 	}
 	sort.Slice(ok, func(i, j int) bool { return ok[i].ID < ok[j].ID })
-	m.Name, m.Commit, m.Index, m.ETag = idx.Name, commit, ok, commitResult.etag
+	m.Name, m.Commit, m.Index, m.ETag = idx.Name, commit, ok, etag
 	marketIndexSucceeded(m)
 }
 

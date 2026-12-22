@@ -30,7 +30,7 @@ duomuApp.register(function* (shared) {
   const hsValidRow = (r, depth = 0) => depth <= HS_MAX_FOLD_DEPTH && hsIsObj(r)
     && hsOptStr(r.label) && hsOptStr(r.sublabel) && hsOptStr(r.value) && hsOptStr(r.detail)
     && hsOptStr(r.badge) && hsOptStr(r.icon) && hsOptStr(r.accent) && hsOptStr(r.tone)
-    && hsOptBool(r.current) && hsOptBool(r.selected)
+    && hsOptBool(r.current) && hsOptBool(r.selected) && hsOptStr(r.key) && hsOptBool(r.expanded)
     && hsArrOf(r.badges, hsValidBadge) && hsArrOf(r.meters, hsValidItem)
     && (r.metric == null || hsValidItem(r.metric)) && (r.action == null || hsValidAction(r.action))
     && (r.folded_rows === undefined || (Array.isArray(r.folded_rows) && r.folded_rows.every((f) => hsValidRow(f, depth + 1))));
@@ -222,7 +222,7 @@ duomuApp.register(function* (shared) {
     return hsIsObj(raw) && raw.v === 2 && typeof raw.authGen === "string" && raw.authGen === curGen
       && typeof raw.savedAt === "number" && Number.isFinite(raw.savedAt)
       && now - raw.savedAt <= HS_CACHE_TTL_MS && raw.savedAt <= now + 60e3
-      && hsIsValidSlot(raw.slot) && raw.slot.id === "usage" && hsHasReadableStatus(raw.slot);
+      && hsIsValidSlot(raw.slot) && !raw.slot.live_only && raw.slot.id === "usage" && hsHasReadableStatus(raw.slot);
   }
 
   function hsCacheKeys(store) {
@@ -399,6 +399,7 @@ duomuApp.register(function* (shared) {
     return hsWithCacheLock(() => {
       if (reqSwitching || hsIsAuthSwitching(store, now)) { hsDeleteAllCacheKeys(store); return; }
       if (hsReadAuthGen(store) !== reqAuthGen) return;
+      if (usage?.live_only) return;
       if (!usage || (usage.state === "ok" && !hsHasReadableStatus(usage))) { hsDeleteAllCacheKeys(store); return; }
       if (!hsHasReadableStatus(usage) || typeof savedAt !== "number"
         || !Number.isFinite(savedAt) || now - savedAt > HS_CACHE_TTL_MS || savedAt > now + 60e3) {

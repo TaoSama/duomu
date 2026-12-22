@@ -241,13 +241,16 @@ func (sp *Super) larkBotTargetProfileForThreadLocked(t *Trigger, thread, target 
 }
 
 func (m *ExtManifest) hostCapabilities() []string {
+	var caps []string
+	if m.has(extproto.CapUsageProvider) {
+		caps = append(caps, extproto.CapUsageProvider)
+	}
 	if m.hasManagedWebhook() {
-		return []string{extproto.CapManagedWebhook}
+		return append(caps, extproto.CapManagedWebhook)
 	}
 	if m.ID != larkBotID || !m.has(capReceive) || !m.has(capSend) {
-		return nil
+		return caps
 	}
-	var caps []string
 	if m.has(extproto.CapDecisionRespond) {
 		caps = append(caps, extproto.CapDecisionRespond)
 	}

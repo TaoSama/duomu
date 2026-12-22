@@ -583,6 +583,8 @@ type HeaderStatusRow struct {
 	Selected   bool                `json:"selected,omitempty"`
 	Action     *HeaderStatusAction `json:"action,omitempty"`
 	Meters     []HeaderStatusItem  `json:"meters,omitempty"`
+	Key        string              `json:"key,omitempty"`      // stable fold identity within a section
+	Expanded   bool                `json:"expanded,omitempty"` // default for a folded row
 	FoldedRows []HeaderStatusRow   `json:"folded_rows,omitempty"`
 }
 

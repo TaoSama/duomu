@@ -394,6 +394,9 @@ func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
 		}},
 		close: func() { sess.Close() },
 	}
+	if getDualHeader(r.Header, nodeMarketGitHeader) == "1" {
+		m.marketGit = streamDialer(open, nodeStreamMarketGit)
+	}
 	if n := strings.TrimSpace(getDualHeader(r.Header, "X-Duomu-Name")); n != "" {
 		m.Name = n
 	}

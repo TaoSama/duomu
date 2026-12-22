@@ -78,7 +78,7 @@ func newExtUpdateFixture(t *testing.T) *extUpdateFixture {
 	h.updateStartWait = 2 * time.Second
 	h.updateStableWait = 20 * time.Millisecond
 	h.updatePollWait = 5 * time.Millisecond
-	if _, err := h.addMarket(context.Background(), "owner/repo", "", "tok"); err != nil {
+	if _, err := h.addMarket(context.Background(), "owner/repo", "", "tok", ""); err != nil {
 		t.Fatal(err)
 	}
 	return f

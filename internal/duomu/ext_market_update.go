@@ -196,7 +196,7 @@ func (h *extHost) stageMarketPackage(ctx context.Context, mk ExtMarket, entry Ma
 		return nil, "", "", err
 	}
 	defer os.RemoveAll(tmp)
-	if err := h.fetchEntry(ctx, mk.Repo, mk.Commit, &entry, tmp); err != nil {
+	if err := h.fetchEntry(ctx, mk, &entry, tmp); err != nil {
 		return nil, "", "", err
 	}
 	m, err := readStrictManifest(resolveManifestPath(tmp))

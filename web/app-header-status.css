@@ -242,3 +242,15 @@
 @media (max-width: 760px) and (pointer: coarse), (max-height: 500px) and (pointer: coarse) {
   .hs-wrap, .hs-trigger { height: 40px; }
 }
+
+.hs-row[data-hs-key*=":ext:"] .hs-badge {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.hs-row[data-hs-key*=":ext:"] .hs-meters .hs-item {
+  flex-wrap: wrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.hs-row[data-hs-key*=":ext:"] .hs-meters :is(.hs-lab, .hs-val) { max-width: 100%; }
+.hs-fold-group[data-hs-key*=":ext:"] .hs-healthy-dot { display: none; }

@@ -875,7 +875,7 @@ func TestExtMarket(t *testing.T) {
 	marketAPI = gh.URL
 	defer func() { marketAPI = old }()
 
-	mk, err := h.addMarket(context.Background(), "owner/repo", "", "tok-1")
+	mk, err := h.addMarket(context.Background(), "owner/repo", "", "tok-1", "")
 	if err != nil || mk.Commit != "abc123" || len(mk.Index) != 1 || auth != "Bearer tok-1" {
 		t.Fatalf("market: %+v %v %q", mk, err, auth)
 	}

@@ -482,8 +482,14 @@ duomuApp.register(function* (shared) {
       } else if (f.id === "market-form") {
         const btn = f.querySelector("button.primary"); (0, shared.busy)(btn);
         try {
-          shared.autoData.markets = await (0, shared.api)("/api/ext-markets", { body: { repo: f.repo.value, ref: f.ref.value, token: f.token.value } });
-          f.reset(); (0, shared.toast)("市场已添加");
+          const isGit = f.source_kind.value === "git";
+          const body = { repo: f.repo.value, ref: f.ref.value };
+          if (isGit) body.fetch_machine = f.fetch_machine.value;
+          else body.token = f.token.value;
+          shared.autoData.markets = await (0, shared.api)("/api/ext-markets", { body });
+          f.reset();
+          f.source_kind.dispatchEvent(new Event("change"));
+          (0, shared.toast)("市场已添加");
         } catch (err) { (0, shared.toast)(err.message, "attn"); await (0, shared.fetchAuto)("markets").catch(() => {}); }
         (0, shared.busy)(btn, false);
         (0, shared.drawAuto)(shared.autoData.settings);

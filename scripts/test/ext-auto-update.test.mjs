@@ -486,3 +486,16 @@ test("update-all seeds the first row overlay and stops polling after settle", as
   assert.equal(shared.marketUpdateAll, false);
   assert.equal(shared.marketPhaseOverlay.size, 0, "no overlay left behind");
 });
+
+test("custom Git markets label the fetch node and escape repository metadata", () => {
+  const { ext } = loadExt();
+  const html = ext.marketsHTML(bundle({
+    fetch_machines: [{ id: "node-1", name: "Build <One>" }],
+    markets: [{ repo: "git@example.com:group/repo.git", fetch_machine: "node-1", index: [] }],
+  }));
+  assert.match(html, /data-market="git@example.com:group\/repo\.git"/);
+  assert.match(html, /拉取电脑 Build &lt;One&gt;/);
+  assert.match(html, /name="fetch_machine".*value="node-1"/);
+  assert.match(html, /name="source_kind".*自定义 Git/);
+  assert.doesNotMatch(html, /Build <One>/);
+});

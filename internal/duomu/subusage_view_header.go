@@ -8,6 +8,7 @@ import (
 
 	"github.com/TaoSama/duomu/internal/extproto"
 )
+
 func buildSubUsageHeaderStatus(snap subUsageSnapshot, cfg subUsageConfig, model string, now time.Time) extproto.HeaderStatus {
 	return buildSubUsageHeaderStatusWithPace(snap, cfg, model, now, nil)
 }
@@ -65,7 +66,10 @@ func buildSubUsageHeaderStatusWithPace(snap subUsageSnapshot, cfg subUsageConfig
 		pinnedProvider = focus
 	}
 	isAutoMode := !isAllMode && pinnedProvider == ""
-	primary := pickSubPrimaryPool(pools, model, pinnedProvider)
+	var primary *subPoolSummary
+	if !strings.HasPrefix(pinnedProvider, "ext:") {
+		primary = pickSubPrimaryPool(pools, model, pinnedProvider)
+	}
 	usedMode := cfg.PercentMode == "used"
 
 	displayPct := func(avgUsed, remaining float64) float64 {
@@ -324,7 +328,7 @@ func buildSubUsageHeaderStatusWithPace(snap subUsageSnapshot, cfg subUsageConfig
 	// 1. Top interactive subscription summary cards (NO machine names here).
 	if len(detailPools) > 0 {
 		sec := extproto.HeaderStatusSection{
-			Title: "订阅额度",
+			Title: usageSectionTitle,
 			Meta:  "点击卡片切换顶栏显示",
 			Chips: []extproto.HeaderStatusChip{
 				{
@@ -481,7 +485,6 @@ func buildSubUsageHeaderStatusWithPace(snap subUsageSnapshot, cfg subUsageConfig
 
 	return hs
 }
-
 
 func expiredStaleMeter(w subPoolWindow, now time.Time) extproto.HeaderStatusItem {
 	sub := "缓存已过期 · 等待刷新"

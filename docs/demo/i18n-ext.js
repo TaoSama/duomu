@@ -5,6 +5,11 @@
   if (!I) return;
 
   I.add({
+    "ext.marketKind": ["来源", "Source"],
+    "ext.marketGit": ["自定义 Git", "Custom Git"],
+    "ext.marketFetch": ["拉取电脑", "Fetch on"],
+    "ext.marketFetchHint": ["使用这台电脑上的 Git 认证。安装后可另选运行电脑。", "Uses Git authentication on this computer. Choose where the extension runs after installing."],
+    "ext.marketFetchedOn": ["拉取电脑 {machine}", "Fetched on {machine}"],
     // Extension states & sources
     "ext.aiHandled": ["已交给 AI", "AI-handled"],
     "ext.procInstalling": ["安装中", "Installing"],
