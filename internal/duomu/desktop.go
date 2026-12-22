@@ -64,6 +64,7 @@ type desktopRow struct {
 
 var desktopCache struct {
 	sync.Mutex
+	home string
 	at   time.Time
 	rows []desktopRow
 	app  bool // the Codex App is up
@@ -73,7 +74,7 @@ var desktopCache struct {
 func (s *Server) desktopRows() ([]desktopRow, bool) {
 	desktopCache.Lock()
 	defer desktopCache.Unlock()
-	if time.Since(desktopCache.at) < 5*time.Second && desktopCache.rows != nil {
+	if (desktopCache.home == "" || desktopCache.home == s.home) && time.Since(desktopCache.at) < 5*time.Second && desktopCache.rows != nil {
 		return desktopCache.rows, desktopCache.app
 	}
 	var rows []desktopRow
@@ -82,12 +83,13 @@ func (s *Server) desktopRows() ([]desktopRow, bool) {
 	rows = append(rows, s.claudeCLIRows(claudeDesk)...)
 	rows = append(rows, s.codexAppRows()...)
 	rows = append(rows, s.agyDesktopRows()...)
-	desktopCache.at, desktopCache.rows, desktopCache.app = time.Now(), rows, s.codexAppUp()
+	desktopCache.home, desktopCache.at, desktopCache.rows, desktopCache.app = s.home, time.Now(), rows, s.codexAppUp()
 	return rows, desktopCache.app
 }
 
 func forgetDesktopRows() {
 	desktopCache.Lock()
+	desktopCache.home = ""
 	desktopCache.at = time.Time{}
 	desktopCache.Unlock()
 }

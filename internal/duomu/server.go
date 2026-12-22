@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -118,7 +119,9 @@ type Server struct {
 
 	transcriptSearchOnce  sync.Once
 	transcriptSearchSlots chan struct{}
+	sessionIndexerOnce    sync.Once
 	sessionIndexer        *sessionSearchIndexer
+	sessionSearchDB       *sql.DB // node only (or tests): dedicated local FTS5 session search DB
 }
 
 func (s *Server) Routes() http.Handler {
@@ -265,6 +268,8 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux.HandleFunc("POST "+nodeOOMAdjPath, s.nodeOOMAdj)
 	mux.HandleFunc("POST "+workerOrphansPath, s.endWorkerOrphans)
 	mux.HandleFunc("GET "+nodeSessionLivePath, s.nodeSessionLive)
+	mux.HandleFunc("POST "+nodeSessionSearchPath, s.nodeSearchSessions)
+	mux.HandleFunc("POST "+nodeSessionSearchDeletePath, s.nodeSearchSessionsDelete)
 	mux.Handle("POST "+nodeDiskScanPath, compress(http.HandlerFunc(s.nodeDiskScan)))
 	if s.kbRuntimeNode != nil {
 		mux.HandleFunc(kbOwnerPath, s.kbRuntimeNode.serveNode)

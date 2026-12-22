@@ -201,6 +201,7 @@ func (s *Server) deleteLocalArchive(ctx context.Context, entry sessionLifecycle)
 		return archiveDeleteFailure(entry.ID, archivePublicError(err))
 	}
 	s.nativeIndex.invalidate()
+	s.deleteLocalSessionSearchIndex(entry.Kind, entry.Session)
 	forgetDesktopRows()
 	forgetExternal()
 	forgetArchived()

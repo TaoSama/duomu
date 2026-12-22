@@ -290,6 +290,20 @@ func (s *Server) superSearch(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
+	if normalizeSearchScope(scope) == searchScopeSession {
+		sessionRes, err := s.SearchSessions(r.Context(), sessionSearchRequest{
+			Query:  q,
+			Limit:  limit,
+			Cursor: cursor,
+		})
+		if err != nil {
+			log.Printf("search sessions: %v", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "搜索失败，请稍后重试"})
+			return
+		}
+		writeJSON(w, 200, sessionSearchToSuperResult(sessionRes))
+		return
+	}
 	result, err := s.sup.SearchScoped(thread, q, limit, scope, cursor)
 	if err != nil {
 		log.Printf("search: %v", err)

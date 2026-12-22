@@ -27,7 +27,6 @@ const (
 	searchScopeSession            = "session"
 	searchSessionTurnMaxBodyBytes = 8192
 	searchSessionSmallRescanBytes = 2 << 20 // 2 MiB: cheap to rescan cleanly on update
-	searchSessionLookback         = 30 * 24 * time.Hour
 	searchSessionBgInterval       = 20 * time.Second
 	searchSessionBgSliceBudget    = 40 * time.Millisecond
 	searchSessionQuickSyncBudget  = 250 * time.Millisecond
@@ -64,6 +63,7 @@ type sessionIndexCandidate struct {
 	Path       string
 	Format     string
 	Ordinary   bool
+	Archived   bool
 	LastAt     int64 // unix ms
 }
 
@@ -87,6 +87,7 @@ type sessionSearchRoute struct {
 	ToolName   string `json:"tool_name,omitempty"`
 	Turn       int    `json:"turn,omitempty"`
 	Generation string `json:"generation,omitempty"`
+	Archived   bool   `json:"archived,omitempty"`
 }
 
 type sessionSearchRequest struct {
@@ -120,6 +121,7 @@ type sessionSearchHit struct {
 	At         int64         `json:"at"`
 	Loc        TranscriptLoc `json:"loc"`
 	Generation string        `json:"generation,omitempty"`
+	Archived   bool          `json:"archived,omitempty"`
 	Snippet    string        `json:"snippet"`
 	Score      float64       `json:"score,omitempty"`
 }
@@ -138,6 +140,7 @@ type sessionSearchOption struct {
 	Title      string `json:"title"`
 	LastMsgAt  int64  `json:"last_msg_at,omitempty"`
 	DocCount   int    `json:"doc_count,omitempty"`
+	Archived   bool   `json:"archived,omitempty"`
 }
 
 type sessionSearchCoverage struct {
@@ -146,6 +149,10 @@ type sessionSearchCoverage struct {
 	OfflineMachines       int      `json:"offline_machines"`
 	OfflineCachedMachines int      `json:"offline_cached_machines,omitempty"`
 	OfflineMachineNames   []string `json:"offline_machine_names,omitempty"`
+	TimedOutMachines      int      `json:"timed_out_machines,omitempty"`
+	TimedOutMachineNames  []string `json:"timed_out_machine_names,omitempty"`
+	FailedMachines        int      `json:"failed_machines,omitempty"`
+	FailedMachineNames    []string `json:"failed_machine_names,omitempty"`
 	Indexing              bool     `json:"indexing,omitempty"`
 }
 
@@ -187,6 +194,7 @@ type sessionSearchStateRow struct {
 	UpdatedAt     int64
 	PendingTools  string
 	IndexedEOF    int
+	Archived      bool
 }
 
 type sessionSearchIndexer struct {
@@ -194,29 +202,77 @@ type sessionSearchIndexer struct {
 	fgActive      atomic.Int32
 	indexing      atomic.Bool
 	started       sync.Once
+	stopOnce      sync.Once
+	stopCh        chan struct{}
+	bgWG          sync.WaitGroup
 	deletedMu     sync.Mutex
 	deleted       map[string]time.Time
 	candCacheMu   sync.Mutex
 	candCacheAt   time.Time
 	candCache     []sessionIndexCandidate
+	diskCacheMu   sync.Mutex
+	diskCacheAt   time.Time
+	diskCache     []sessionIndexCandidate
 	refreshMu     sync.Mutex
 	refreshLastAt time.Time
 	refreshInFly  bool
 	refreshWG     sync.WaitGroup
 }
 
+func (idx *sessionSearchIndexer) stop() {
+	if idx == nil {
+		return
+	}
+	idx.stopOnce.Do(func() {
+		if idx.stopCh != nil {
+			close(idx.stopCh)
+		}
+	})
+}
+
+func (idx *sessionSearchIndexer) stopped() bool {
+	if idx == nil || idx.stopCh == nil {
+		return false
+	}
+	select {
+	case <-idx.stopCh:
+		return true
+	default:
+		return false
+	}
+}
+
 func (idx *sessionSearchIndexer) waitStop() {
 	if idx == nil {
 		return
 	}
+	idx.stop()
+	idx.bgWG.Wait()
 	idx.refreshWG.Wait()
 }
 
 func (s *Server) getSessionIndexer() *sessionSearchIndexer {
-	if s.sessionIndexer == nil {
-		s.sessionIndexer = &sessionSearchIndexer{}
-	}
+	s.sessionIndexerOnce.Do(func() {
+		if s.sessionIndexer == nil {
+			s.sessionIndexer = &sessionSearchIndexer{stopCh: make(chan struct{})}
+		} else if s.sessionIndexer.stopCh == nil {
+			s.sessionIndexer.stopCh = make(chan struct{})
+		}
+	})
 	return s.sessionIndexer
+}
+
+func (s *Server) searchSessionStopped() bool {
+	if s == nil {
+		return true
+	}
+	if s.sup != nil && s.sup.searchStopped() {
+		return true
+	}
+	if s.sessionIndexer != nil && s.sessionIndexer.stopped() {
+		return true
+	}
+	return false
 }
 
 func (idx *sessionSearchIndexer) beginForeground() func() {
@@ -458,13 +514,14 @@ func loadSessionSearchState(db *sql.DB, sessionKey string) (sessionSearchStateRo
 
 func loadSessionSearchStateContext(ctx context.Context, db *sql.DB, sessionKey string) (sessionSearchStateRow, bool, error) {
 	var row sessionSearchStateRow
+	var archived int
 	err := db.QueryRowContext(ctx, `SELECT session_key, machine, kind, session_id, source_type, pane_id, ext_id, history_id,
-		title, cwd, path_hash, format, generation, indexed_offset, last_turn, doc_count, last_msg_at, updated_at, pending_tools, indexed_eof
+		title, cwd, path_hash, format, generation, indexed_offset, last_turn, doc_count, last_msg_at, updated_at, pending_tools, indexed_eof, archived
 		FROM search_session_state WHERE session_key=?`, sessionKey).Scan(
 		&row.SessionKey, &row.Machine, &row.Kind, &row.SessionID, &row.SourceType,
 		&row.PaneID, &row.ExtID, &row.HistoryID, &row.Title, &row.Cwd,
 		&row.PathHash, &row.Format, &row.Generation, &row.IndexedOffset,
-		&row.LastTurn, &row.DocCount, &row.LastMsgAt, &row.UpdatedAt, &row.PendingTools, &row.IndexedEOF,
+		&row.LastTurn, &row.DocCount, &row.LastMsgAt, &row.UpdatedAt, &row.PendingTools, &row.IndexedEOF, &archived,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return row, false, nil
@@ -472,6 +529,7 @@ func loadSessionSearchStateContext(ctx context.Context, db *sql.DB, sessionKey s
 	if err != nil {
 		return row, false, err
 	}
+	row.Archived = archived != 0
 	return row, true, nil
 }
 
@@ -480,10 +538,14 @@ func upsertSessionSearchStateTx(tx *sql.Tx, row sessionSearchStateRow) error {
 }
 
 func upsertSessionSearchStateTxContext(ctx context.Context, tx *sql.Tx, row sessionSearchStateRow) error {
+	archived := 0
+	if row.Archived {
+		archived = 1
+	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO search_session_state(
 			session_key, machine, kind, session_id, source_type, pane_id, ext_id, history_id,
-			title, cwd, path_hash, format, generation, indexed_offset, last_turn, doc_count, last_msg_at, updated_at, pending_tools, indexed_eof
-		) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			title, cwd, path_hash, format, generation, indexed_offset, last_turn, doc_count, last_msg_at, updated_at, pending_tools, indexed_eof, archived
+		) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(session_key) DO UPDATE SET
 			machine=excluded.machine,
 			kind=excluded.kind,
@@ -503,11 +565,12 @@ func upsertSessionSearchStateTxContext(ctx context.Context, tx *sql.Tx, row sess
 			last_msg_at=excluded.last_msg_at,
 			updated_at=excluded.updated_at,
 			pending_tools=excluded.pending_tools,
-			indexed_eof=excluded.indexed_eof`,
+			indexed_eof=excluded.indexed_eof,
+			archived=excluded.archived`,
 		row.SessionKey, row.Machine, row.Kind, row.SessionID, row.SourceType,
 		row.PaneID, row.ExtID, row.HistoryID, row.Title, row.Cwd,
 		row.PathHash, row.Format, row.Generation, row.IndexedOffset,
-		row.LastTurn, row.DocCount, row.LastMsgAt, row.UpdatedAt, row.PendingTools, row.IndexedEOF,
+		row.LastTurn, row.DocCount, row.LastMsgAt, row.UpdatedAt, row.PendingTools, row.IndexedEOF, archived,
 	)
 	return err
 }
@@ -605,6 +668,7 @@ func buildSessionTurnDoc(cand sessionIndexCandidate, generation string, wm walke
 		ToolName:   toolName,
 		Turn:       turn,
 		Generation: generation,
+		Archived:   cand.Archived,
 	})
 
 	boost := 0.0
@@ -647,9 +711,10 @@ func sessionArchivedInTx(ctx context.Context, tx *sql.Tx, key string) (bool, err
 	return archived > 0 || native > 0, nil
 }
 
-// isSessionSearchEligiblePreTx checks in-memory state (Super.mu, marks,
-// archiveEndings, filesystem) STRICTLY BEFORE opening a SQLite transaction so
-// we never invert lock order with callers that hold memory locks before DB.
+// isSessionSearchEligiblePreTx checks in-memory state (Super.mu, archiveEndings,
+// filesystem) STRICTLY BEFORE opening a SQLite transaction so we never invert
+// lock order with callers that hold memory locks before DB. Archived sessions
+// remain eligible so historical archived sessions stay searchable.
 func (s *Server) isSessionSearchEligiblePreTx(cand sessionIndexCandidate, resolvedPath string) (bool, uint64) {
 	if cand.SessionKey == "" {
 		return false, 0
@@ -660,13 +725,7 @@ func (s *Server) isSessionSearchEligiblePreTx(cand sessionIndexCandidate, resolv
 		if s.isSessionSearchDeleted(cand.SessionKey) {
 			return false, ver
 		}
-		if s.isWorkbenchRouterDir(cand.Cwd) || s.workerBlockedForSessionIndex("", cand.PaneID, cand.SessionID) {
-			return false, ver
-		}
-		s.marks.Lock()
-		mark := s.marks.m[cand.SessionKey]
-		s.marks.Unlock()
-		if mark != nil && mark.Archived {
+		if s.isRouterSessionDir(cand.Cwd) || s.workerBlockedForSessionIndex("", cand.PaneID, cand.SessionID) {
 			return false, ver
 		}
 	}
@@ -678,16 +737,11 @@ func (s *Server) isSessionSearchEligiblePreTx(cand sessionIndexCandidate, resolv
 	return true, ver
 }
 
-// isSessionSearchEligibleTx verifies lifecycle state inside the SQLite commit
+// isSessionSearchEligibleTx verifies deletion state inside the SQLite commit
 // transaction without acquiring any outer mutex (no Super.mu, no marks.Lock,
 // no archiveEndingsMu), eliminating AB-BA lock-order deadlocks.
 func (s *Server) isSessionSearchEligibleTx(ctx context.Context, tx *sql.Tx, cand sessionIndexCandidate, preVer uint64) (bool, error) {
 	if cand.SessionKey == "" {
-		return false, nil
-	}
-	if archived, err := sessionArchivedInTx(ctx, tx, cand.SessionKey); err != nil {
-		return false, err
-	} else if archived {
 		return false, nil
 	}
 	if s != nil {
@@ -753,6 +807,12 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 	if upToDate {
 		// Verify lifecycle fence before opening tx (never invert lock order).
 		preOK, preVer := owner.isSessionSearchEligiblePreTx(cand, resolved)
+		needsMetaUpdate := existing.Title != title || existing.SourceType != cand.SourceType ||
+			existing.PaneID != cand.PaneID || existing.ExtID != cand.ExtID || existing.HistoryID != cand.HistoryID ||
+			existing.Archived != cand.Archived
+		if preOK && !needsMetaUpdate {
+			return 0, nil
+		}
 		if tx, err := db.BeginTx(ctx, nil); err == nil {
 			eligible := preOK
 			var eligErr error
@@ -764,13 +824,13 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 				_ = tx.Commit()
 				return 0, nil
 			}
-			if eligErr == nil && (existing.Title != title || existing.SourceType != cand.SourceType ||
-				existing.PaneID != cand.PaneID || existing.ExtID != cand.ExtID || existing.HistoryID != cand.HistoryID) {
+			if eligErr == nil && needsMetaUpdate {
 				existing.Title = title
 				existing.SourceType = cand.SourceType
 				existing.PaneID = cand.PaneID
 				existing.ExtID = cand.ExtID
 				existing.HistoryID = cand.HistoryID
+				existing.Archived = cand.Archived
 				existing.UpdatedAt = time.Now().UnixMilli()
 				if upsertSessionSearchStateTxContext(ctx, tx, existing) == nil {
 					_ = tx.Commit()
@@ -931,6 +991,7 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 				UpdatedAt:     time.Now().UnixMilli(),
 				PendingTools:  pendingJSON,
 				IndexedEOF:    nextEOF,
+				Archived:      cand.Archived,
 			}
 			if err := upsertSessionSearchStateTxContext(ctx, tx, stateRow); err != nil {
 				tx.Rollback()
@@ -1349,6 +1410,9 @@ func (s *Server) indexRemoteTranscriptJSON(ctx context.Context, r *http.Request,
 	if s == nil || s.node || s.sup == nil || s.sup.db == nil || len(rawJSON) == 0 {
 		return
 	}
+	if s.machineHasLocalSessionSearch(machine) {
+		return
+	}
 	meta, ok := s.resolveRemoteSessionMeta(r, machine)
 	if !ok {
 		return
@@ -1362,9 +1426,12 @@ func (s *Server) indexRemoteTranscriptJSON(ctx context.Context, r *http.Request,
 
 // tapRemoteChatSearchIndex transparently forwards a remote node's SSE chat
 // stream while ingesting "event: patch" (and legacy "event: messages") frames
-// into the Hub search index.
+// into the Hub search index for legacy nodes that lack local FTS5 indexing.
 func (s *Server) tapRemoteChatSearchIndex(ctx context.Context, body io.ReadCloser, r *http.Request, machine string) io.ReadCloser {
 	if s == nil || s.node || s.sup == nil || s.sup.db == nil {
+		return body
+	}
+	if s.machineHasLocalSessionSearch(machine) {
 		return body
 	}
 	meta, ok := s.resolveRemoteSessionMeta(r, machine)
@@ -1638,8 +1705,8 @@ func (s *Server) workerBlockedForSessionIndex(name, paneID, sessionID string) bo
 	return false
 }
 
-// collectSearchBlockedKeys returns session keys that are currently deleted,
-// locally archived in marks, or associated with restricted/external workers.
+// collectSearchBlockedKeys returns session keys that are currently deleted or
+// associated with restricted/external workers. Archived sessions remain searchable.
 func (s *Server) collectSearchBlockedKeys() map[string]bool {
 	blocked := map[string]bool{}
 	if s == nil {
@@ -1664,13 +1731,6 @@ func (s *Server) collectSearchBlockedKeys() map[string]bool {
 		}
 	}
 	s.archiveEndingsMu.Unlock()
-	s.marks.Lock()
-	for k, mark := range s.marks.m {
-		if mark != nil && mark.Archived {
-			blocked[k] = true
-		}
-	}
-	s.marks.Unlock()
 	if s.sup != nil {
 		s.sup.mu.Lock()
 		if s.sup.st != nil {
@@ -1697,29 +1757,69 @@ func (s *Server) collectSearchBlockedKeys() map[string]bool {
 }
 
 // collectLocalSessionCandidates gathers active local panes, local external
-// sessions, and recent local ended sessions eligible for cross-session search.
+// sessions, local history/session_lifecycle records, and local on-disk
+// transcripts across Claude, Codex, and Antigravity (including >40, >30d, and
+// archived sessions).
 func (s *Server) collectLocalSessionCandidates(ctx context.Context) []sessionIndexCandidate {
-	byKey := map[string]sessionIndexCandidate{}
-	add := func(c sessionIndexCandidate) {
+	type rankedCand struct {
+		cand sessionIndexCandidate
+		rank int
+	}
+	byKey := map[string]rankedCand{}
+	add := func(c sessionIndexCandidate, rank int) {
 		if c.SessionKey == "" || c.Path == "" {
 			return
 		}
 		if prev, exists := byKey[c.SessionKey]; exists {
-			rank := func(st string) int {
-				switch st {
-				case "pane":
-					return 3
-				case "external":
-					return 2
-				default:
-					return 1
+			if rank < prev.rank {
+				// Preserve archive flag and missing metadata from lower-priority
+				// sources (e.g. session_lifecycle / disk archive flags) without
+				// demoting pane/external/history priority.
+				if c.Archived && !prev.cand.Archived && prev.rank <= 2 {
+					prev.cand.Archived = true
 				}
-			}
-			if rank(c.SourceType) <= rank(prev.SourceType) {
+				if prev.cand.Title == "" && c.Title != "" {
+					prev.cand.Title = c.Title
+				}
+				if prev.cand.Cwd == "" && c.Cwd != "" {
+					prev.cand.Cwd = c.Cwd
+				}
+				if prev.cand.HistoryID == "" && c.HistoryID != "" {
+					prev.cand.HistoryID = c.HistoryID
+				}
+				if c.LastAt > prev.cand.LastAt {
+					prev.cand.LastAt = c.LastAt
+				}
+				byKey[c.SessionKey] = prev
 				return
 			}
+			if rank == prev.rank {
+				if c.Archived {
+					prev.cand.Archived = true
+				}
+				if prev.cand.HistoryID == "" && c.HistoryID != "" {
+					prev.cand.HistoryID = c.HistoryID
+				}
+				if prev.cand.Title == "" && c.Title != "" {
+					prev.cand.Title = c.Title
+				}
+				if prev.cand.Cwd == "" && c.Cwd != "" {
+					prev.cand.Cwd = c.Cwd
+				}
+				if c.LastAt > prev.cand.LastAt {
+					prev.cand.LastAt = c.LastAt
+				}
+				byKey[c.SessionKey] = prev
+				return
+			}
+			if prev.cand.Archived && !c.Archived && rank <= 2 {
+				c.Archived = true
+			}
+			if c.HistoryID == "" && prev.cand.HistoryID != "" {
+				c.HistoryID = prev.cand.HistoryID
+			}
 		}
-		byKey[c.SessionKey] = c
+		byKey[c.SessionKey] = rankedCand{cand: c, rank: rank}
 	}
 
 	// 1. Active local panes from herdr (scoped strictly to local machine "" so
@@ -1737,7 +1837,7 @@ func (s *Server) collectLocalSessionCandidates(ctx context.Context) []sessionInd
 				}
 				name := deref(a.Name)
 				cwd := deref(a.Cwd)
-				if name == routerName || s.isWorkbenchRouterDir(cwd) {
+				if name == routerName || s.isRouterSessionDir(cwd) {
 					continue
 				}
 				sessID := ""
@@ -1777,7 +1877,7 @@ func (s *Server) collectLocalSessionCandidates(ctx context.Context) []sessionInd
 					Format:     tr.format,
 					Ordinary:   tr.ordinary,
 					LastAt:     time.Now().UnixMilli(),
-				})
+				}, 4)
 			}
 		}
 	}
@@ -1785,54 +1885,53 @@ func (s *Server) collectLocalSessionCandidates(ctx context.Context) []sessionInd
 	// 2. Local external sessions.
 	if ctx.Err() == nil {
 		for _, e := range s.externalSessions() {
-		if e == nil || e.path == "" || !s.ordinaryExternalTranscript(e) {
-			continue
-		}
-		if s.workerBlockedForSessionIndex("", "", e.Session) {
-			continue
-		}
-		kind := e.Kind
-		if kind == "antigravity" {
-			kind = "agy"
-		}
-		key := sessionKey("", kind, e.Session)
-		if e.Session == "" {
-			key = "ext:" + e.ID
-		}
-		ts := e.Updated
-		if ts.IsZero() {
-			ts = e.SourceUpdated
-		}
-		if ts.IsZero() {
-			ts = e.HumanAt
-		}
-		if ts.IsZero() {
-			ts = e.Started
-		}
-		add(sessionIndexCandidate{
-			SessionKey: key,
-			Kind:       kind,
-			SessionID:  e.Session,
-			SourceType: "external",
-			ExtID:      e.ID,
-			Title:      e.Title,
-			Cwd:        s.expand(e.Cwd),
-			Path:       e.path,
-			Format:     e.format,
-			Ordinary:   true,
-			LastAt:     ts.UnixMilli(),
-		})
+			if e == nil || e.path == "" || !s.ordinaryExternalTranscript(e) {
+				continue
+			}
+			if s.workerBlockedForSessionIndex("", "", e.Session) {
+				continue
+			}
+			kind := e.Kind
+			if kind == "antigravity" {
+				kind = "agy"
+			}
+			key := sessionKey("", kind, e.Session)
+			if e.Session == "" {
+				key = "ext:" + e.ID
+			}
+			ts := e.Updated
+			if ts.IsZero() {
+				ts = e.SourceUpdated
+			}
+			if ts.IsZero() {
+				ts = e.HumanAt
+			}
+			if ts.IsZero() {
+				ts = e.Started
+			}
+			add(sessionIndexCandidate{
+				SessionKey: key,
+				Kind:       kind,
+				SessionID:  e.Session,
+				SourceType: "external",
+				ExtID:      e.ID,
+				Title:      e.Title,
+				Cwd:        s.expand(e.Cwd),
+				Path:       e.path,
+				Format:     e.format,
+				Ordinary:   true,
+				LastAt:     ts.UnixMilli(),
+			}, 3)
 		}
 	}
 
-	// 3. Recent local ended history sessions (within lookback window).
-	if ctx.Err() == nil {
+	// 3. Local ended history sessions (no 30-day cap and no archive drop).
+	if ctx.Err() == nil && !s.node {
 		history.Lock()
 		s.loadHistory()
 		endedList := append([]*Ended(nil), history.list...)
 		history.Unlock()
-		endedList = s.withoutArchived(endedList)
-		cutoff := time.Now().Add(-searchSessionLookback)
+		nativeArchived := s.archivedIDs()
 		for _, e := range endedList {
 			if ctx.Err() != nil {
 				break
@@ -1840,11 +1939,8 @@ func (s *Server) collectLocalSessionCandidates(ctx context.Context) []sessionInd
 			if e == nil || e.Machine != "" || e.Session == "" || e.isRouter() {
 				continue
 			}
-			if !e.Ended.IsZero() && e.Ended.Before(cutoff) {
-				continue
-			}
 			cwd := s.expand(e.Cwd)
-			if s.isWorkbenchRouterDir(cwd) {
+			if s.isRouterSessionDir(cwd) {
 				continue
 			}
 			if s.workerBlockedForSessionIndex(e.Name, "", e.Session) {
@@ -1873,42 +1969,127 @@ func (s *Server) collectLocalSessionCandidates(ctx context.Context) []sessionInd
 				Path:       path,
 				Format:     format,
 				Ordinary:   true,
+				Archived:   hasOwnArchive(kind) && nativeArchived[e.Session],
 				LastAt:     ts.UnixMilli(),
-			})
+			}, 2)
+		}
+	}
+
+	// 4. Local session_lifecycle records (unbounded beyond 40 history.list rows,
+	// no 30-day cutoff, includes archived sessions with Archived=true).
+	if ctx.Err() == nil && !s.node && s.sup != nil && s.sup.db != nil {
+		rows, err := s.sup.db.QueryContext(ctx, `SELECT id, kind, session, name, title, cwd, stopped, archived, native
+			FROM session_lifecycle WHERE machine = '' ORDER BY max(stopped, archived, native) DESC`)
+		if err == nil {
+			for rows.Next() {
+				if ctx.Err() != nil {
+					break
+				}
+				var id, kind, sess, name, title, cwd string
+				var stopped, archived, native int64
+				if rows.Scan(&id, &kind, &sess, &name, &title, &cwd, &stopped, &archived, &native) != nil {
+					continue
+				}
+				if sess == "" || name == routerName {
+					continue
+				}
+				if k := externalKinds[kind]; k != "" {
+					kind = k
+				}
+				if kind == "" {
+					continue
+				}
+				expCwd := s.expand(cwd)
+				if s.isRouterSessionDir(expCwd) || s.workerBlockedForSessionIndex(name, "", sess) {
+					continue
+				}
+				path, format := s.findTranscript(kind, "id", sess, "", expCwd)
+				if path == "" {
+					continue
+				}
+				add(sessionIndexCandidate{
+					SessionKey: sessionKey("", kind, sess),
+					Kind:       kind,
+					SessionID:  sess,
+					SourceType: "history",
+					HistoryID:  id,
+					Title:      firstNonEmpty(title, name),
+					Cwd:        expCwd,
+					Path:       path,
+					Format:     format,
+					Ordinary:   true,
+					Archived:   archived > 0 || native > 0,
+					LastAt:     max(stopped, archived, native),
+				}, 2)
+			}
+			rows.Close()
+		}
+	}
+
+	// 5. Local disk transcript sources across Claude, Codex, and Antigravity
+	// (covers all historical and archived sessions on both Nodes and Hub).
+	if ctx.Err() == nil {
+		for _, dc := range s.collectLocalDiskSessionCandidatesCached(ctx) {
+			if ctx.Err() != nil {
+				break
+			}
+			add(dc, 1)
 		}
 	}
 
 	out := make([]sessionIndexCandidate, 0, len(byKey))
-	for _, c := range byKey {
-		out = append(out, c)
+	for _, rc := range byKey {
+		out = append(out, rc.cand)
 	}
 	sort.Slice(out, func(i, j int) bool {
-		return out[i].LastAt > out[j].LastAt
+		if out[i].LastAt != out[j].LastAt {
+			return out[i].LastAt > out[j].LastAt
+		}
+		return out[i].SessionKey < out[j].SessionKey
 	})
 	return out
 }
 
 func (s *Server) startSessionSearchIndexer() {
-	if s == nil || s.node || s.sup == nil || s.sup.db == nil {
+	if s == nil || s.sessionSearchIndexDB() == nil {
 		return
 	}
 	idx := s.getSessionIndexer()
 	idx.started.Do(func() {
+		idx.bgWG.Add(1)
 		go func() {
-			select {
-			case <-s.sup.searchStopNotify():
-				return
-			case <-time.After(2 * time.Second):
+			defer idx.bgWG.Done()
+			stopCh := idx.stopCh
+			var supStop <-chan struct{}
+			if s.sup != nil {
+				supStop = s.sup.searchStopNotify()
 			}
-			s.runSessionSearchIndexPass(searchSessionBgSliceBudget, true)
-			tick := time.NewTicker(searchSessionBgInterval)
-			defer tick.Stop()
-			for {
+			wait := func(d time.Duration) bool {
+				timer := time.NewTimer(d)
+				defer timer.Stop()
 				select {
-				case <-s.sup.searchStopNotify():
+				case <-stopCh:
+					return false
+				case <-supStop:
+					return false
+				case <-timer.C:
+					return true
+				}
+			}
+			if !wait(2 * time.Second) {
+				return
+			}
+			for {
+				if s.searchSessionStopped() {
 					return
-				case <-tick.C:
-					s.runSessionSearchIndexPass(searchSessionBgSliceBudget, true)
+				}
+				more := s.runSessionSearchIndexPassBatch(searchSessionBgSliceBudget, true, searchSessionBgCatchupBatch)
+				delay := searchSessionBgInterval
+				if more {
+					delay = searchSessionBgCatchupDelay
+				}
+				if !wait(delay) {
+					return
 				}
 			}
 		}()
@@ -1916,12 +2097,21 @@ func (s *Server) startSessionSearchIndexer() {
 }
 
 func (s *Server) runSessionSearchIndexPass(sliceBudget time.Duration, respectFG bool) {
-	if s == nil || s.sup == nil || s.sup.db == nil || s.sup.searchStopped() {
-		return
+	s.runSessionSearchIndexPassBatch(sliceBudget, respectFG, 0)
+}
+
+// runSessionSearchIndexPassBatch runs one paced indexing pass over local
+// candidates. When maxIndexed > 0, it caps the number of newly indexed/updated
+// sessions per pass and returns true if more unindexed historical sessions
+// remain for low-priority background catch-up.
+func (s *Server) runSessionSearchIndexPassBatch(sliceBudget time.Duration, respectFG bool, maxIndexed int) bool {
+	db := s.sessionSearchIndexDB()
+	if s == nil || db == nil || s.searchSessionStopped() {
+		return false
 	}
 	idx := s.getSessionIndexer()
 	if !idx.mu.TryLock() {
-		return
+		return false
 	}
 	defer idx.mu.Unlock()
 	idx.indexing.Store(true)
@@ -1929,36 +2119,67 @@ func (s *Server) runSessionSearchIndexPass(sliceBudget time.Duration, respectFG 
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	stopCh := idx.stopCh
+	var supStop <-chan struct{}
+	if s.sup != nil {
+		supStop = s.sup.searchStopNotify()
+	}
 	go func() {
 		select {
-		case <-s.sup.searchStopNotify():
+		case <-stopCh:
+			cancel()
+		case <-supStop:
 			cancel()
 		case <-ctx.Done():
 		}
 	}()
 
 	candidates := s.collectLocalSessionCandidatesCached(ctx)
-	for _, cand := range candidates {
-		if ctx.Err() != nil || s.sup.searchStopped() {
-			return
+	progressed := 0
+	yieldedAny := false
+	for i, cand := range candidates {
+		if ctx.Err() != nil || s.searchSessionStopped() {
+			return false
 		}
 		if respectFG && idx.fgBusy() {
-			return
+			return true
 		}
-		_, err := idx.indexSessionCandidate(ctx, s.sup.db, cand, sliceBudget, respectFG, s)
+		n, err := idx.indexSessionCandidate(ctx, db, cand, sliceBudget, respectFG, s)
 		if errors.Is(err, errSessionIndexYielded) {
+			yieldedAny = true
 			if respectFG && idx.fgBusy() {
-				return
+				return true
+			}
+			progressed++
+			if maxIndexed > 0 && progressed >= maxIndexed {
+				return true
 			}
 			select {
-			case <-s.sup.searchStopNotify():
-				return
+			case <-ctx.Done():
+				return false
 			case <-time.After(15 * time.Millisecond):
 			}
-		} else if err != nil && !errors.Is(err, context.Canceled) {
+			continue
+		}
+		if err != nil && !errors.Is(err, context.Canceled) {
 			log.Printf("search: session index %s: %v", cand.SessionKey, err)
+			continue
+		}
+		if n > 0 {
+			progressed++
+			if maxIndexed > 0 && progressed >= maxIndexed && i+1 < len(candidates) {
+				return true
+			}
+			if respectFG {
+				select {
+				case <-ctx.Done():
+					return false
+				case <-time.After(searchSessionBgPacingDelay):
+				}
+			}
 		}
 	}
+	return yieldedAny
 }
 
 func (s *Server) collectLocalSessionCandidatesCached(ctx context.Context) []sessionIndexCandidate {
@@ -1985,7 +2206,7 @@ func (s *Server) collectLocalSessionCandidatesCached(ctx context.Context) []sess
 // triggerSessionSearchRefresh kicks off a bounded, coalesced background index
 // refresh without blocking foreground SearchSessions queries.
 func (s *Server) triggerSessionSearchRefresh() {
-	if s == nil || s.node || s.sup == nil || s.sup.db == nil || s.sup.searchStopped() {
+	if s == nil || s.sessionSearchIndexDB() == nil || s.searchSessionStopped() {
 		return
 	}
 	idx := s.getSessionIndexer()
@@ -2011,9 +2232,16 @@ func (s *Server) triggerSessionSearchRefresh() {
 		defer cancel()
 		stopDone := make(chan struct{})
 		defer close(stopDone)
+		stopCh := idx.stopCh
+		var supStop <-chan struct{}
+		if s.sup != nil {
+			supStop = s.sup.searchStopNotify()
+		}
 		go func() {
 			select {
-			case <-s.sup.searchStopNotify():
+			case <-stopCh:
+				cancel()
+			case <-supStop:
 				cancel()
 			case <-stopDone:
 			}
@@ -2025,7 +2253,8 @@ func (s *Server) triggerSessionSearchRefresh() {
 // syncSessionSearchQuick performs a bounded pass over local sessions so recent
 // messages become searchable promptly.
 func (s *Server) syncSessionSearchQuick(ctx context.Context, budget time.Duration) {
-	if s == nil || s.sup == nil || s.sup.db == nil || s.sup.searchStopped() {
+	db := s.sessionSearchIndexDB()
+	if s == nil || db == nil || s.searchSessionStopped() {
 		return
 	}
 	idx := s.getSessionIndexer()
@@ -2042,23 +2271,48 @@ func (s *Server) syncSessionSearchQuick(ctx context.Context, budget time.Duratio
 	candidates := s.collectLocalSessionCandidatesCached(passCtx)
 	for _, cand := range candidates {
 		rem := time.Until(deadline)
-		if rem <= 10*time.Millisecond || passCtx.Err() != nil || s.sup.searchStopped() {
+		if rem <= 10*time.Millisecond || passCtx.Err() != nil || s.searchSessionStopped() {
 			return
 		}
-		_, _ = idx.indexSessionCandidate(passCtx, s.sup.db, cand, rem, false, s)
+		_, _ = idx.indexSessionCandidate(passCtx, db, cand, rem, false, s)
 	}
 }
 
-const sessionLifecycleActiveFilterSQL = `NOT EXISTS (SELECT 1 FROM session_lifecycle l WHERE l.key = %s AND (l.archived > 0 OR l.native > 0))`
+func (s *Server) loadLocalArchivedSessionKeys(ctx context.Context, db *sql.DB) map[string]bool {
+	out := map[string]bool{}
+	if db == nil {
+		return out
+	}
+	if rows, err := db.QueryContext(ctx, `SELECT session_key FROM search_session_state WHERE archived > 0`); err == nil {
+		for rows.Next() {
+			var key string
+			if rows.Scan(&key) == nil && key != "" {
+				out[key] = true
+			}
+		}
+		rows.Close()
+	}
+	if s != nil && !s.node && s.sup != nil && s.sup.db != nil {
+		if rows, err := s.sup.db.QueryContext(ctx, `SELECT key FROM session_lifecycle WHERE archived > 0 OR native > 0`); err == nil {
+			for rows.Next() {
+				var key string
+				if rows.Scan(&key) == nil && key != "" {
+					out[key] = true
+				}
+			}
+			rows.Close()
+		}
+	}
+	return out
+}
 
 // countIndexedSessions returns the exact total number of searchable indexed
-// sessions across local and cached remote machines without a 200-row cap.
-func (s *Server) countIndexedSessions(ctx context.Context, db *sql.DB, blocked map[string]bool) (int, error) {
+// sessions (including archived sessions) without a 200-row cap.
+func (s *Server) countIndexedSessions(ctx context.Context, db *sql.DB, blocked map[string]bool, excludeMachines map[string]bool) (int, error) {
 	if db == nil {
 		return 0, nil
 	}
-	rows, err := db.QueryContext(ctx, `SELECT st.session_key FROM search_session_state st
-		WHERE st.doc_count > 0 AND `+fmt.Sprintf(sessionLifecycleActiveFilterSQL, "st.session_key"))
+	rows, err := db.QueryContext(ctx, `SELECT st.session_key, st.machine FROM search_session_state st WHERE st.doc_count > 0`)
 	if err != nil {
 		return 0, err
 	}
@@ -2068,11 +2322,11 @@ func (s *Server) countIndexedSessions(ctx context.Context, db *sql.DB, blocked m
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
-		var key string
-		if err := rows.Scan(&key); err != nil {
+		var key, machine string
+		if err := rows.Scan(&key, &machine); err != nil {
 			return 0, err
 		}
-		if blocked[key] {
+		if blocked[key] || (machine != "" && excludeMachines[machine]) {
 			continue
 		}
 		total++
@@ -2080,13 +2334,13 @@ func (s *Server) countIndexedSessions(ctx context.Context, db *sql.DB, blocked m
 	return total, rows.Err()
 }
 
-func (s *Server) listIndexedSessions(ctx context.Context, db *sql.DB, blocked map[string]bool) ([]sessionSearchOption, error) {
+func (s *Server) listIndexedSessions(ctx context.Context, db *sql.DB, blocked map[string]bool, excludeMachines map[string]bool, archivedKeys map[string]bool) ([]sessionSearchOption, error) {
 	if db == nil {
 		return []sessionSearchOption{}, nil
 	}
-	rows, err := db.QueryContext(ctx, `SELECT st.session_key, st.machine, st.kind, st.session_id, st.source_type, st.pane_id, st.ext_id, st.history_id, st.title, st.cwd, st.last_msg_at, st.doc_count
+	rows, err := db.QueryContext(ctx, `SELECT st.session_key, st.machine, st.kind, st.session_id, st.source_type, st.pane_id, st.ext_id, st.history_id, st.title, st.cwd, st.last_msg_at, st.doc_count, st.archived
 		FROM search_session_state st
-		WHERE st.doc_count > 0 AND `+fmt.Sprintf(sessionLifecycleActiveFilterSQL, "st.session_key")+`
+		WHERE st.doc_count > 0
 		ORDER BY st.last_msg_at DESC, st.updated_at DESC`)
 	if err != nil {
 		return nil, err
@@ -2098,12 +2352,14 @@ func (s *Server) listIndexedSessions(ctx context.Context, db *sql.DB, blocked ma
 			return nil, err
 		}
 		var o sessionSearchOption
-		if err := rows.Scan(&o.SessionKey, &o.Machine, &o.Kind, &o.Session, &o.SourceType, &o.PaneID, &o.ExtID, &o.HistoryID, &o.Title, &o.Cwd, &o.LastMsgAt, &o.DocCount); err != nil {
+		var archived int
+		if err := rows.Scan(&o.SessionKey, &o.Machine, &o.Kind, &o.Session, &o.SourceType, &o.PaneID, &o.ExtID, &o.HistoryID, &o.Title, &o.Cwd, &o.LastMsgAt, &o.DocCount, &archived); err != nil {
 			return nil, err
 		}
-		if blocked[o.SessionKey] {
+		if blocked[o.SessionKey] || (o.Machine != "" && excludeMachines[o.Machine]) {
 			continue
 		}
+		o.Archived = archived != 0 || archivedKeys[o.SessionKey]
 		o.SessionRef = canonicalSessionRef(o.SourceType, o.PaneID, o.ExtID, o.HistoryID)
 		o.Title = sessionDisplayTitle(o.Title, o.Cwd, o.Kind)
 		out = append(out, o)
@@ -2119,8 +2375,7 @@ func (s *Server) cachedMachinesMap(ctx context.Context, db *sql.DB, blocked map[
 	if db == nil {
 		return out
 	}
-	rows, err := db.QueryContext(ctx, `SELECT st.session_key, st.machine FROM search_session_state st
-		WHERE st.machine != '' AND st.doc_count > 0 AND `+fmt.Sprintf(sessionLifecycleActiveFilterSQL, "st.session_key"))
+	rows, err := db.QueryContext(ctx, `SELECT st.session_key, st.machine FROM search_session_state st WHERE st.machine != '' AND st.doc_count > 0`)
 	if err != nil {
 		return out
 	}
@@ -2147,7 +2402,7 @@ func (s *Server) sessionSearchCoverageInfo(indexedCount, matchedSessions int, ca
 		MatchedSessions: matchedSessions,
 		Indexing:        s.sessionIndexer != nil && s.sessionIndexer.indexing.Load(),
 	}
-	if s.herdr != nil {
+	if !s.node && s.herdr != nil {
 		for _, m := range s.herdr.Machines() {
 			if m.Local || m.Online {
 				continue
@@ -2165,37 +2420,49 @@ func (s *Server) sessionSearchCoverageInfo(indexedCount, matchedSessions int, ca
 	return cov
 }
 
-// SearchSessions queries cross-session Agent transcript turns in search_docs/search_fts.
-func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (sessionSearchResponse, error) {
+// searchLocalSessionIndex queries this process's local SQLite FTS5 session
+// index (herd.db on Hub or session_search.db on Node).
+func (s *Server) searchLocalSessionIndex(
+	ctx context.Context,
+	req sessionSearchRequest,
+	extraBlocked map[string]bool,
+	excludeMachines map[string]bool,
+	triggerRefresh bool,
+) (sessionSearchResponse, error) {
 	q := strings.TrimSpace(req.Query)
 	resp := sessionSearchResponse{
 		Query:    q,
 		Results:  []sessionSearchHit{},
 		Sessions: []sessionSearchOption{},
 	}
-	if s == nil || s.sup == nil || s.sup.db == nil {
+	db := s.sessionSearchIndexDB()
+	if s == nil || db == nil {
 		return resp, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return resp, err
 	}
-	idx := s.getSessionIndexer()
-	doneFG := idx.beginForeground()
-	defer doneFG()
-
-	// Serve existing SQLite index immediately; refresh local candidates asynchronously.
-	s.triggerSessionSearchRefresh()
-	if err := ctx.Err(); err != nil {
-		return resp, err
+	if triggerRefresh {
+		idx := s.getSessionIndexer()
+		doneFG := idx.beginForeground()
+		defer doneFG()
+		s.triggerSessionSearchRefresh()
+		if err := ctx.Err(); err != nil {
+			return resp, err
+		}
 	}
 
 	blocked := s.collectSearchBlockedKeys()
-	cachedMachines := s.cachedMachinesMap(ctx, s.sup.db, blocked)
-	indexedCount, err := s.countIndexedSessions(ctx, s.sup.db, blocked)
+	for k := range extraBlocked {
+		blocked[k] = true
+	}
+	archivedKeys := s.loadLocalArchivedSessionKeys(ctx, db)
+	cachedMachines := s.cachedMachinesMap(ctx, db, blocked)
+	indexedCount, err := s.countIndexedSessions(ctx, db, blocked, excludeMachines)
 	if err != nil {
 		return resp, fmt.Errorf("count indexed sessions: %w", err)
 	}
-	sessions, err := s.listIndexedSessions(ctx, s.sup.db, blocked)
+	sessions, err := s.listIndexedSessions(ctx, db, blocked, excludeMachines, archivedKeys)
 	if err != nil {
 		return resp, fmt.Errorf("list indexed sessions: %w", err)
 	}
@@ -2205,11 +2472,15 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		return resp, nil
 	}
 
+	maxLim := searchSessionMaxLimit
+	if s.node || len(excludeMachines) > 0 {
+		maxLim = nodeSessionSearchFanoutMaxLimit
+	}
 	limit := req.Limit
 	if limit <= 0 {
 		limit = searchSessionDefaultLimit
-	} else if limit > searchSessionMaxLimit {
-		limit = searchSessionMaxLimit
+	} else if limit > maxLim {
+		limit = maxLim
 	}
 
 	engine := normalizeSessionEngine(req.Engine)
@@ -2219,9 +2490,24 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 
 	where := []string{
 		"d.kind = 'session_turn'",
-		fmt.Sprintf(sessionLifecycleActiveFilterSQL, "json_extract(d.route_json, '$.session_key')"),
 	}
 	var filterArgs []any
+	if len(excludeMachines) > 0 {
+		ms := make([]string, 0, len(excludeMachines))
+		for m := range excludeMachines {
+			if m != "" {
+				ms = append(ms, m)
+			}
+		}
+		sort.Strings(ms)
+		if len(ms) > 0 {
+			marks := strings.TrimSuffix(strings.Repeat("?,", len(ms)), ",")
+			where = append(where, "COALESCE(json_extract(d.route_json, '$.machine'), '') NOT IN ("+marks+")")
+			for _, m := range ms {
+				filterArgs = append(filterArgs, m)
+			}
+		}
+	}
 	if engine != "" {
 		where = append(where, "json_extract(d.route_json, '$.kind') = ?")
 		filterArgs = append(filterArgs, engine)
@@ -2323,9 +2609,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 			return false, err
 		}
 		if needGoFilter {
-			// Existence check avoids an extra full-table COUNT(*) before the
-			// single-pass streaming filter scan.
-			ok, err := s.sup.searchExistsContext(ctx, `SELECT 1 `+p.fromWhere+` LIMIT 1`, p.args)
+			ok, err := searchExistsDB(ctx, db, `SELECT 1 `+p.fromWhere+` LIMIT 1`, p.args)
 			if err != nil {
 				return false, fmt.Errorf("session search exists: %w", err)
 			}
@@ -2335,7 +2619,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 			}
 			return false, nil
 		}
-		n, err := s.sup.searchCountContext(ctx, `SELECT COUNT(*) `+p.fromWhere, p.args)
+		n, err := searchCountDB(ctx, db, `SELECT COUNT(*) `+p.fromWhere, p.args)
 		if err != nil {
 			return false, fmt.Errorf("session search count: %w", err)
 		}
@@ -2435,8 +2719,9 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 			At:         r.ts,
 			Loc:        TranscriptLoc{At: rt.At, Part: rt.Part, Slot: rt.Slot},
 			Generation: rt.Generation,
+			Archived:   rt.Archived || archivedKeys[rt.SessionKey],
 			Snippet:    snip,
-			Score:      r.rank + r.boost,
+			Score:      r.rank + r.boost + searchRecencyBonus(nowMS, r.ts),
 		}
 	}
 
@@ -2448,10 +2733,8 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 	nextOffset := 0
 
 	if !needGoFilter {
-		// Exact SQL pagination + independent exact COUNT(DISTINCT session_key)
-		// across the entire matching set (accurate on first, middle, and last pages).
 		args := append(append([]any{}, baseArgs...), limit+1, offset)
-		rows, err := s.sup.searchRowsContext(ctx, pageSQL, args)
+		rows, err := searchRowsDB(ctx, db, pageSQL, args)
 		if err != nil {
 			return resp, fmt.Errorf("session search rows: %w", err)
 		}
@@ -2467,18 +2750,12 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 			hits = append(hits, toHit(r, rt))
 		}
 		total = count
-		nSess, err := s.sup.searchCountContext(ctx, `SELECT COUNT(DISTINCT json_extract(d.route_json, '$.session_key')) `+plan.fromWhere, plan.args)
+		nSess, err := searchCountDB(ctx, db, `SELECT COUNT(DISTINCT json_extract(d.route_json, '$.session_key')) `+plan.fromWhere, plan.args)
 		if err != nil {
 			return resp, fmt.Errorf("session search distinct sessions: %w", err)
 		}
 		matchedSessions = nSess
 	} else {
-		// Single-pass context-cancellable streaming scan for case-sensitive and
-		// large-blocklist queries. Because exact case-sensitive and blocklist
-		// predicates are already enforced in SQLite WHERE before ORDER BY and
-		// LIMIT, every streamed row is a real match: sparse matches are never
-		// truncated, while dense matches stay bounded by matchLimit without
-		// O(N^2) OFFSET re-sorts or extra full-table COUNT scans.
 		matchLimit := max(searchSessionFilterMatchCap, offset+limit)
 		streamSQL := selectSQL + ` LIMIT ?`
 		streamArgs := append(append([]any{}, baseArgs...), matchLimit+1)
@@ -2487,7 +2764,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		exactTotal := 0
 		foundBeyondMatchLimit := false
 
-		err := s.sup.scanSearchRowsContext(ctx, streamSQL, streamArgs, func(r searchRawRow) (bool, error) {
+		err := scanSearchRowsDB(ctx, db, streamSQL, streamArgs, func(r searchRawRow) (bool, error) {
 			var rt sessionSearchRoute
 			_ = json.Unmarshal([]byte(r.routeJSON), &rt)
 			if exactTotal >= matchLimit {

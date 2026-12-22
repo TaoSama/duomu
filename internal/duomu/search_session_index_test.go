@@ -523,31 +523,29 @@ func TestSessionSearchLifecycleFenceArchiveAndPermanentDelete(t *testing.T) {
 		t.Fatalf("expected 1 hit before archive, got err=%v res=%+v", err, res)
 	}
 
-	// 2. Archive in session_lifecycle and verify query-time fence immediately hides it.
+	// 2. Archive in session_lifecycle: session must remain searchable with Archived=true.
 	if err := writeLocalArchive(context.Background(), sp.db, key, &sessionArchive{Name: "fence session", Cwd: "/projects/fence"}, time.Now().UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
 	resArchived, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "secret_lifecycle_token_777"})
-	if err != nil || len(resArchived.Results) != 0 || resArchived.Coverage.IndexedSessions != 0 {
-		t.Fatalf("archived session leaked in SearchSessions: err=%v res=%+v", err, resArchived)
+	if err != nil || len(resArchived.Results) != 1 || resArchived.Coverage.IndexedSessions != 1 || !resArchived.Results[0].Archived {
+		t.Fatalf("archived session should stay searchable with archived=true: err=%v res=%+v", err, resArchived)
+	}
+	if len(resArchived.Sessions) != 1 || !resArchived.Sessions[0].Archived {
+		t.Fatalf("archived session option should carry archived=true: %+v", resArchived.Sessions)
 	}
 
-	// 3. Stale candidate commit fence: running indexSessionCandidate with a
-	// pre-collected candidate must NOT write back docs and must clean search tables.
-	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false, srv); err != nil {
-		t.Fatalf("stale archived candidate should return nil after cleanup, got %v", err)
+	// 3. Re-indexing an archived candidate preserves its index state (never physically deletes on archive).
+	candArchived := cand
+	candArchived.Archived = true
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, candArchived, 0, false, srv); err != nil {
+		t.Fatalf("re-indexing archived candidate failed: %v", err)
 	}
-	if _, exists, _ := loadSessionSearchState(sp.db, key); exists {
-		t.Fatalf("stale archived candidate left search_session_state row behind")
+	if st, exists, _ := loadSessionSearchState(sp.db, key); !exists || !st.Archived {
+		t.Fatalf("archived candidate state should persist with Archived=true, got exists=%v st=%+v", exists, st)
 	}
 
 	// 4. Permanent delete via removeArchiveMetadata must atomically clear search tables.
-	if _, err := sp.db.Exec(`UPDATE session_lifecycle SET archived=0 WHERE key=?`, key); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false, srv); err != nil {
-		t.Fatal(err)
-	}
 	var entryID string
 	if err := sp.db.QueryRow(`SELECT id FROM session_lifecycle WHERE key=?`, key).Scan(&entryID); err != nil {
 		t.Fatal(err)

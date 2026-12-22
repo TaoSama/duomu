@@ -140,11 +140,6 @@ func (s *Server) saveMarks(ctx context.Context, next map[string]*sessionMark, ke
 	if err := writeLocalArchive(ctx, tx, key, info, at); err != nil {
 		return err
 	}
-	if *archived {
-		if err := deleteSessionSearchStateTx(ctx, tx, key); err != nil {
-			return err
-		}
-	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO kv(k,v) VALUES('session_marks',?)
 		ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(b)); err != nil {
 		return err

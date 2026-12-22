@@ -197,9 +197,6 @@ func (s *Server) applyAutoArchiveCheck(ctx context.Context, c autoArchiveCandida
 		if err := writeLocalArchive(ctx, tx, c.Key, nil, now.UnixMilli()); err != nil {
 			return err
 		}
-		if err := deleteSessionSearchStateTx(ctx, tx, c.Key); err != nil {
-			return err
-		}
 		archivedVersion = version + 1
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO session_auto_archive (key,stopped,verified,version,reason)

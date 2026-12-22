@@ -246,10 +246,12 @@ func transcriptSourceModTime(path, format string) time.Time {
 // stale snapshot over the invalidation.
 var externalCache struct {
 	sync.Mutex
-	at    time.Time
-	list  []*External
-	gen   uint64
-	ready chan struct{}
+	home      string
+	at        time.Time
+	list      []*External
+	gen       uint64
+	ready     chan struct{}
+	readyHome string
 }
 
 const externalCacheTTL = 4 * time.Second
@@ -259,6 +261,7 @@ var listExternalProcs = listProcs
 
 func forgetExternal() {
 	externalCache.Lock()
+	externalCache.home = ""
 	externalCache.at = time.Time{}
 	externalCache.gen++
 	externalCache.Unlock()
@@ -281,15 +284,25 @@ func claudeProcessRegistrations(ps map[int]*proc, regs map[int]*claudeReg) map[i
 // process scan and all its I/O run in discoverExternalSessions without it.
 func (s *Server) externalSessions() []*External {
 	externalCache.Lock()
-	if time.Since(externalCache.at) < externalCacheTTL && externalCache.list != nil {
+	if (externalCache.home == "" || externalCache.home == s.home) && time.Since(externalCache.at) < externalCacheTTL && externalCache.list != nil {
 		list := externalCache.list
 		externalCache.Unlock()
 		return list
 	}
 	ready := externalCache.ready
+	if ready != nil && externalCache.readyHome != s.home {
+		externalCache.Unlock()
+		list, ok := s.discoverExternalSessions()
+		if !ok {
+			return []*External{}
+		}
+		sortSessions(list)
+		return list
+	}
 	if ready == nil {
 		ready = make(chan struct{})
 		externalCache.ready = ready
+		externalCache.readyHome = s.home
 		gen := externalCache.gen
 		externalCache.Unlock()
 
@@ -301,11 +314,13 @@ func (s *Server) externalSessions() []*External {
 		defer func() {
 			externalCache.Lock()
 			if ok && externalCache.gen == gen {
+				externalCache.home = s.home
 				externalCache.at = time.Now()
 				externalCache.list = list
 			}
 			if externalCache.ready == ready {
 				externalCache.ready = nil
+				externalCache.readyHome = ""
 			}
 			close(ready)
 			externalCache.Unlock()
@@ -313,7 +328,10 @@ func (s *Server) externalSessions() []*External {
 		list, ok = s.discoverExternalSessions()
 		if ok {
 			externalCache.Lock()
-			previous := externalCache.list
+			var previous []*External
+			if externalCache.home == s.home {
+				previous = externalCache.list
+			}
 			externalCache.Unlock()
 			stabilizeProcessStarts(list, previous)
 			sortSessions(list)

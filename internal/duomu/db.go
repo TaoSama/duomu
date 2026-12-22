@@ -170,7 +170,8 @@ CREATE TABLE IF NOT EXISTS search_session_state (
     last_msg_at    INTEGER NOT NULL DEFAULT 0,
     updated_at     INTEGER NOT NULL DEFAULT 0,
     pending_tools  TEXT NOT NULL DEFAULT '',
-    indexed_eof    INTEGER NOT NULL DEFAULT 0
+    indexed_eof    INTEGER NOT NULL DEFAULT 0,
+    archived       INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS search_session_state_updated ON search_session_state(updated_at);
 CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
@@ -265,6 +266,14 @@ func migrateSearchSessionState(db *sql.DB) error {
 	}
 	if has == 0 {
 		if _, err := db.Exec(`ALTER TABLE search_session_state ADD COLUMN indexed_eof INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('search_session_state') WHERE name='archived'`).Scan(&has); err != nil {
+		return err
+	}
+	if has == 0 {
+		if _, err := db.Exec(`ALTER TABLE search_session_state ADD COLUMN archived INTEGER NOT NULL DEFAULT 0`); err != nil {
 			return err
 		}
 	}
