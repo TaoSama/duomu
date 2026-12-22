@@ -1025,6 +1025,113 @@ func (s *Server) authorizeSuperSearch(w http.ResponseWriter, r *http.Request) bo
 	return true
 }
 
+func isExternalOrDraftThread(thread string) bool {
+	return strings.HasPrefix(thread, extThreadPrefix) || strings.HasPrefix(thread, draftThreadPrefix)
+}
+
+func isExternalOrDraftTrigger(t *Trigger) bool {
+	if t == nil {
+		return false
+	}
+	if isExternalOrDraftThread(t.Thread) || isExternalOrDraftThread(t.WatchOriginThread) {
+		return true
+	}
+	return strings.HasPrefix(t.Source, extThreadPrefix) ||
+		strings.HasPrefix(t.WatchOriginSource, extThreadPrefix) ||
+		t.Source == inboxDraftSource || t.Source == inboxDraftResultSource ||
+		t.LarkRequestTrigger != "" || t.LarkRequest != nil || t.DraftRequest != nil
+}
+
+func workerInherentlySearchExcluded(w *Worker) bool {
+	if w == nil {
+		return false
+	}
+	if w.SearchExcluded || w.Restricted || w.Conv != "" || w.LarkRequestTrigger != "" || w.DraftTrigger != "" {
+		return true
+	}
+	return isExternalOrDraftThread(w.Thread)
+}
+
+func workerSearchSessionKeys(w *Worker) []string {
+	if w == nil {
+		return nil
+	}
+	var sessions []string
+	if w.Session != "" {
+		sessions = append(sessions, w.Session)
+	}
+	if w.StopSession != "" && w.StopSession != w.Session {
+		sessions = append(sessions, w.StopSession)
+	}
+	if len(sessions) == 0 {
+		return nil
+	}
+	kindsList := []string{"claude", "codex", "agy"}
+	if kind := externalKinds[w.Kind]; kind != "" {
+		kindsList = []string{kind}
+	}
+	keys := make([]string, 0, len(sessions)*len(kindsList))
+	for _, sess := range sessions {
+		for _, k := range kindsList {
+			keys = append(keys, sessionKey(w.Machine, k, sess))
+		}
+	}
+	return keys
+}
+
+func (sp *Super) recordExcludedSessionKeysLocked(keys []string) {
+	if sp == nil || sp.st == nil || len(keys) == 0 {
+		return
+	}
+	if sp.st.ExcludedSessions == nil {
+		sp.st.ExcludedSessions = map[string]bool{}
+	}
+	if sp.st.pendingExcludedSessions == nil {
+		sp.st.pendingExcludedSessions = map[string]bool{}
+	}
+	for _, k := range keys {
+		if k == "" {
+			continue
+		}
+		sp.st.ExcludedSessions[k] = true
+		sp.st.pendingExcludedSessions[k] = true
+	}
+}
+
+func (sp *Super) markWorkerSearchExcludedLocked(w *Worker) bool {
+	if w == nil {
+		return false
+	}
+	changed := false
+	if !w.SearchExcluded {
+		w.SearchExcluded = true
+		changed = true
+	}
+	if keys := workerSearchSessionKeys(w); len(keys) > 0 {
+		sp.recordExcludedSessionKeysLocked(keys)
+	}
+	return changed
+}
+
+func (sp *Super) sessionSearchExcludedLocked(machine, kind, session string) bool {
+	if sp == nil || sp.st == nil || session == "" || len(sp.st.ExcludedSessions) == 0 {
+		return false
+	}
+	if k := externalKinds[kind]; k != "" {
+		return sp.st.ExcludedSessions[sessionKey(machine, k, session)]
+	}
+	for _, k := range []string{"claude", "codex", "agy"} {
+		if sp.st.ExcludedSessions[sessionKey(machine, k, session)] {
+			return true
+		}
+	}
+	return false
+}
+
+func (sp *Super) sessionIDSearchExcludedLocked(sessionID string) bool {
+	return sp.sessionSearchExcludedLocked("", "", sessionID)
+}
+
 // workerContentSearchExcludedLocked reports whether a worker's session content
 // belongs to a restricted, external, or draft context that must be excluded
 // from private session search results. Unlike workerSearchBlockedLocked (which
@@ -1034,10 +1141,13 @@ func (sp *Super) workerContentSearchExcludedLocked(w *Worker) bool {
 	if w == nil {
 		return false
 	}
-	if w.Restricted || w.Conv != "" || w.LarkRequestTrigger != "" || w.DraftTrigger != "" {
+	if workerInherentlySearchExcluded(w) {
 		return true
 	}
-	if strings.HasPrefix(w.Thread, extThreadPrefix) || strings.HasPrefix(w.Thread, draftThreadPrefix) {
+	if w.Session != "" && sp.sessionSearchExcludedLocked(w.Machine, w.Kind, w.Session) {
+		return true
+	}
+	if w.StopSession != "" && w.StopSession != w.Session && sp.sessionSearchExcludedLocked(w.Machine, w.Kind, w.StopSession) {
 		return true
 	}
 	return sp.workerOnExternalLocked(w, false)

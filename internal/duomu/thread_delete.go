@@ -264,11 +264,61 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 	if err != nil {
 		return result, err
 	}
+	preservedExcludedKeys := map[string]bool{}
+	for name := range workers {
+		if w := sp.st.Workers[name]; w != nil && sp.workerContentSearchExcludedLocked(w) {
+			for _, k := range workerSearchSessionKeys(w) {
+				preservedExcludedKeys[k] = true
+			}
+		}
+	}
+	for id := range threads {
+		if !isExternalOrDraftThread(id) {
+			continue
+		}
+		if th := sp.st.Threads[id]; th != nil {
+			for _, sub := range th.Subscribers {
+				if w := sp.st.Workers[sub]; w != nil {
+					for _, k := range workerSearchSessionKeys(w) {
+						preservedExcludedKeys[k] = true
+					}
+				}
+			}
+		}
+	}
+	if len(preservedExcludedKeys) > 0 {
+		keys := make([]string, 0, len(preservedExcludedKeys))
+		for k := range preservedExcludedKeys {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		if err := writeSearchExcludedSessionKeysTx(tx, keys, sp.now().UnixMilli()); err != nil {
+			return result, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return result, err
 	}
 	committed = true
 	sp.searchDeleteGen = nextSearchDeleteGen
+	for k := range preservedExcludedKeys {
+		if sp.st.ExcludedSessions == nil {
+			sp.st.ExcludedSessions = map[string]bool{}
+		}
+		sp.st.ExcludedSessions[k] = true
+	}
+	for id := range threads {
+		if !isExternalOrDraftThread(id) {
+			continue
+		}
+		if th := sp.st.Threads[id]; th != nil {
+			for _, sub := range th.Subscribers {
+				if !workers[sub] {
+					sp.markWorkerSearchExcludedLocked(sp.st.Workers[sub])
+				}
+			}
+		}
+	}
 
 	for _, conv := range conversations {
 		store.convs[conv.ID] = conv

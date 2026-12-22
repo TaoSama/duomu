@@ -97,6 +97,14 @@ func (sp *Super) beginDeliveryWithTailLocked(target, pane string, list []*Trigge
 			worker = &next
 		}
 	}
+	if w := sp.st.Workers[target]; w != nil && !w.SearchExcluded &&
+		(sp.workerContentSearchExcludedLocked(w) || slices.ContainsFunc(list, isExternalOrDraftTrigger)) {
+		if worker == nil {
+			next := *w
+			worker = &next
+		}
+		worker.SearchExcluded = true
+	}
 	// Router→worker retries journal their attempt before checkBeforeRetry.
 	// Preserve that evidence check's original hold deadline until it settles or
 	// schedules a new retry; all other submissions start a fresh retry round.
@@ -406,6 +414,16 @@ func (sp *Super) updateDeliveryStateWithRowsLocked(list []*Trigger, notice *Entr
 	}
 	if worker != nil {
 		*sp.st.Workers[worker.Name] = *worker
+		if worker.SearchExcluded {
+			if keys := workerSearchSessionKeys(worker); len(keys) > 0 {
+				if sp.st.ExcludedSessions == nil {
+					sp.st.ExcludedSessions = map[string]bool{}
+				}
+				for _, k := range keys {
+					sp.st.ExcludedSessions[k] = true
+				}
+			}
+		}
 	}
 	return true
 }

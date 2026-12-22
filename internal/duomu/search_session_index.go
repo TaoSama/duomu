@@ -3,6 +3,7 @@ package duomu
 import (
 	"bufio"
 	"bytes"
+	"container/list"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -250,6 +251,7 @@ type sessionSearchIndexer struct {
 	refreshWG        sync.WaitGroup
 	recoveryMu         sync.Mutex
 	recoveryNodes      map[string]*searchRecoveryNode
+	recoveryLRU        *list.List
 	recoveryTotalTurns int
 }
 
@@ -266,6 +268,7 @@ type searchRecoveryNode struct {
 	delta      []emittedTurnRef
 	totalCount int
 	lastUsed   time.Time
+	lruElem    *list.Element
 }
 
 func hashRecoveryNodeID(parentID string, delta []emittedTurnRef) string {
@@ -278,50 +281,61 @@ func hashRecoveryNodeID(parentID string, delta []emittedTurnRef) string {
 	return hex.EncodeToString(sum[:16])
 }
 
+func (idx *sessionSearchIndexer) touchRecoveryNodeLocked(n *searchRecoveryNode, now time.Time) {
+	if n == nil {
+		return
+	}
+	n.lastUsed = now
+	if idx.recoveryLRU == nil {
+		idx.recoveryLRU = list.New()
+	}
+	if n.lruElem != nil {
+		idx.recoveryLRU.MoveToFront(n.lruElem)
+	} else {
+		n.lruElem = idx.recoveryLRU.PushFront(n)
+	}
+}
+
+func (idx *sessionSearchIndexer) removeRecoveryNodeLocked(n *searchRecoveryNode) {
+	if n == nil {
+		return
+	}
+	if idx.recoveryLRU != nil && n.lruElem != nil {
+		idx.recoveryLRU.Remove(n.lruElem)
+		n.lruElem = nil
+	}
+	if _, ok := idx.recoveryNodes[n.id]; ok {
+		idx.recoveryTotalTurns -= len(n.delta)
+		delete(idx.recoveryNodes, n.id)
+	}
+}
+
 func (idx *sessionSearchIndexer) pruneRecoveryLocked(now time.Time, protect map[string]bool) {
-	if len(idx.recoveryNodes) == 0 {
+	if len(idx.recoveryNodes) == 0 || idx.recoveryLRU == nil {
 		return
 	}
-	for id, n := range idx.recoveryNodes {
-		if protect[id] {
+	// Walk from the LRU tail (oldest lastUsed) toward the front. Expired tail
+	// nodes and over-capacity tail nodes are evicted in O(1) amortized time
+	// without scanning or sorting the entire map under recoveryMu.
+	for elem := idx.recoveryLRU.Back(); elem != nil; {
+		prev := elem.Prev()
+		n, _ := elem.Value.(*searchRecoveryNode)
+		if n == nil {
+			idx.recoveryLRU.Remove(elem)
+			elem = prev
 			continue
 		}
-		if now.Sub(n.lastUsed) > searchRecoveryStateTTL {
-			idx.recoveryTotalTurns -= len(n.delta)
-			delete(idx.recoveryNodes, id)
-		}
-	}
-	if idx.recoveryTotalTurns <= searchRecoveryMaxAllTurns {
-		if idx.recoveryTotalTurns < 0 {
-			idx.recoveryTotalTurns = 0
-		}
-		return
-	}
-	type evictCand struct {
-		id       string
-		lastUsed time.Time
-	}
-	cands := make([]evictCand, 0, len(idx.recoveryNodes))
-	for id, n := range idx.recoveryNodes {
-		if protect[id] {
+		if protect[n.id] {
+			elem = prev
 			continue
 		}
-		cands = append(cands, evictCand{id: id, lastUsed: n.lastUsed})
-	}
-	sort.Slice(cands, func(i, j int) bool {
-		if !cands[i].lastUsed.Equal(cands[j].lastUsed) {
-			return cands[i].lastUsed.Before(cands[j].lastUsed)
-		}
-		return cands[i].id < cands[j].id
-	})
-	for _, c := range cands {
-		if idx.recoveryTotalTurns <= searchRecoveryMaxAllTurns {
+		expired := now.Sub(n.lastUsed) > searchRecoveryStateTTL
+		overCap := idx.recoveryTotalTurns > searchRecoveryMaxAllTurns
+		if !expired && !overCap {
 			break
 		}
-		if n, ok := idx.recoveryNodes[c.id]; ok {
-			idx.recoveryTotalTurns -= len(n.delta)
-			delete(idx.recoveryNodes, c.id)
-		}
+		idx.removeRecoveryNodeLocked(n)
+		elem = prev
 	}
 	if idx.recoveryTotalTurns < 0 {
 		idx.recoveryTotalTurns = 0
@@ -357,8 +371,8 @@ func (idx *sessionSearchIndexer) loadRecoveryEmitted(stateID string) ([]emittedT
 		total += len(n.delta)
 		cur = n.parentID
 	}
-	for _, n := range chain {
-		n.lastUsed = now
+	for i := len(chain) - 1; i >= 0; i-- {
+		idx.touchRecoveryNodeLocked(chain[i], now)
 	}
 	out := make([]emittedTurnRef, 0, total)
 	for i := len(chain) - 1; i >= 0; i-- {
@@ -404,8 +418,8 @@ func (idx *sessionSearchIndexer) storeRecoveryEmitted(parentID string, seed []em
 			chain = append(chain, n)
 			cur = n.parentID
 		}
-		for _, n := range chain {
-			n.lastUsed = now
+		for i := len(chain) - 1; i >= 0; i-- {
+			idx.touchRecoveryNodeLocked(chain[i], now)
 		}
 		parentTotal = chain[0].totalCount
 	}
@@ -422,18 +436,23 @@ func (idx *sessionSearchIndexer) storeRecoveryEmitted(parentID string, seed []em
 	if idx.recoveryNodes == nil {
 		idx.recoveryNodes = map[string]*searchRecoveryNode{}
 	}
+	if idx.recoveryLRU == nil {
+		idx.recoveryLRU = list.New()
+	}
 	if existing, ok := idx.recoveryNodes[id]; ok {
-		existing.lastUsed = now
+		idx.touchRecoveryNodeLocked(existing, now)
 		idx.pruneRecoveryLocked(now, protect)
 		return id, true
 	}
-	idx.recoveryNodes[id] = &searchRecoveryNode{
+	n := &searchRecoveryNode{
 		id:         id,
 		parentID:   parentID,
 		delta:      fullDelta,
 		totalCount: parentTotal + len(fullDelta),
 		lastUsed:   now,
 	}
+	n.lruElem = idx.recoveryLRU.PushFront(n)
+	idx.recoveryNodes[id] = n
 	idx.recoveryTotalTurns += len(fullDelta)
 	idx.pruneRecoveryLocked(now, protect)
 	return id, true
@@ -445,6 +464,7 @@ func (idx *sessionSearchIndexer) clearRecoveryStatesForTest() {
 	}
 	idx.recoveryMu.Lock()
 	idx.recoveryNodes = nil
+	idx.recoveryLRU = nil
 	idx.recoveryTotalTurns = 0
 	idx.recoveryMu.Unlock()
 }
@@ -2041,6 +2061,9 @@ func (s *Server) workerBlockedForSessionIndex(name, paneID, sessionID string) bo
 	if s.sup.st == nil {
 		return false
 	}
+	if sessionID != "" && s.sup.sessionIDSearchExcludedLocked(sessionID) {
+		return true
+	}
 	if name != "" {
 		if w := s.sup.st.Workers[name]; w != nil {
 			return s.sup.workerContentSearchExcludedLocked(w)
@@ -2050,7 +2073,7 @@ func (s *Server) workerBlockedForSessionIndex(name, paneID, sessionID string) bo
 		if w == nil {
 			continue
 		}
-		if (paneID != "" && w.PaneID == paneID) || (sessionID != "" && w.Session == sessionID) {
+		if (paneID != "" && w.PaneID == paneID) || (sessionID != "" && (w.Session == sessionID || w.StopSession == sessionID)) {
 			if s.sup.workerContentSearchExcludedLocked(w) {
 				return true
 			}
@@ -2110,6 +2133,11 @@ func (s *Server) collectSearchBlockedKeys() map[string]bool {
 	if s.sup != nil {
 		s.sup.mu.Lock()
 		if s.sup.st != nil {
+			for k := range s.sup.st.ExcludedSessions {
+				if k != "" {
+					blocked[k] = true
+				}
+			}
 			for _, w := range s.sup.st.Workers {
 				if w == nil || !s.sup.workerContentSearchExcludedLocked(w) {
 					continue
@@ -2117,14 +2145,8 @@ func (s *Server) collectSearchBlockedKeys() map[string]bool {
 				if w.PaneID != "" {
 					blocked["pane:"+w.PaneID] = true
 				}
-				if w.Session != "" {
-					if kind := externalKinds[w.Kind]; kind != "" {
-						blocked[sessionKey(w.Machine, kind, w.Session)] = true
-					} else {
-						for _, k := range []string{"claude", "codex", "agy"} {
-							blocked[sessionKey(w.Machine, k, w.Session)] = true
-						}
-					}
+				for _, k := range workerSearchSessionKeys(w) {
+					blocked[k] = true
 				}
 			}
 		}

@@ -70,7 +70,7 @@ duomuApp.register(function* (shared) {
       </div>
     </header>
     <div class="ts-notice" data-search-notice hidden>
-      <span data-i18n="search.stale">${label("search.stale")}</span>
+      <span data-search-notice-text data-i18n="search.stale">${label("search.stale")}</span>
       <button class="btn small" type="button" data-search-refresh data-i18n="tsearch.refresh">${label("tsearch.refresh")}</button>
     </div>
     <div class="search-split">
@@ -94,7 +94,7 @@ duomuApp.register(function* (shared) {
   const filtersDefault = () => ({ role: "", engine: "", since: "all", session: "", caseSensitive: false });
   let scope = "main", criteria = filtersDefault(), currentTarget, opener, routeAtOpen;
   let result = { hits: [] }, active = -1, previewing = false, timer = 0, request, slowTimer = 0;
-  let loading = false, stale = false, slow = false;
+  let loading = false, stale = false, staleKey = "search.stale", slow = false;
   const lastQuery = { main: "", current: "", all: "", bookmarks: "" };
   const onAgentScope = () => scope === "all" || scope === "current";
   const rows = () => Array.from(list.children);
@@ -126,7 +126,13 @@ duomuApp.register(function* (shared) {
     caseButton.hidden = !onAgentScope();
     setPressed(caseButton, criteria.caseSensitive);
     $("#super-search-clear").hidden = !input.value;
-    $("[data-search-notice]", dialog).hidden = !stale;
+    const notice = $("[data-search-notice]", dialog);
+    notice.hidden = !stale;
+    const noticeText = notice?.querySelector?.("[data-search-notice-text]");
+    if (noticeText) {
+      noticeText.dataset.i18n = staleKey;
+      noticeText.textContent = t(staleKey);
+    }
     const sideOpen = dialog.open && scope === "all";
     const sideLabel = t(sideOpen ? "tsearch.sideFulltextClose" : "tsearch.sideFulltext");
     sideBtn.setAttribute("aria-expanded", String(sideOpen));
@@ -231,7 +237,7 @@ duomuApp.register(function* (shared) {
       query: hit?.bookmark ? shared.parseBookmarkSearchQuery(query()).cleanQ : query(),
       caseSensitive: criteria.caseSensitive, hits: result.hits, hitIdx: active,
       load: hit && !onAgentScope() ? (before, after, signal) => shared.loadMainSearchPreview(hit, before, after, signal) : null,
-      controller: { refreshSearch: refresh, markStaleGeneration: () => { stale = true; syncUI(); } },
+      controller: { refreshSearch: refresh, markStaleGeneration: () => { stale = true; staleKey = "search.stale"; syncUI(); } },
     });
   }
   function cancelSearch() {
@@ -250,6 +256,7 @@ duomuApp.register(function* (shared) {
       result = { hits: [] };
       active = -1;
       stale = false;
+      staleKey = "search.stale";
     }
     const ctrl = request = new AbortController();
     loading = true;
@@ -272,6 +279,7 @@ duomuApp.register(function* (shared) {
       if (ctrl.signal.aborted) return;
       stale = error.status === 409;
       if (stale) {
+        staleKey = error.code === "search_cursor_expired" ? "search.cursorExpired" : "search.stale";
         if (currentTarget) currentTarget.generation = "";
         result = { ...result, hasMore: false, retryable: false, cursor: "" };
       } else {

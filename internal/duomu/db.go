@@ -148,6 +148,10 @@ CREATE TABLE IF NOT EXISTS search_session_delete_outbox (
     created_at  INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS search_session_delete_outbox_machine ON search_session_delete_outbox(machine);
+CREATE TABLE IF NOT EXISTS search_session_excluded (
+    session_key TEXT PRIMARY KEY,
+    created_at  INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS lark_perm_requests (
     canonical  TEXT PRIMARY KEY,
     perm       TEXT NOT NULL,
@@ -866,7 +870,168 @@ func loadState(db *sql.DB) (*State, error) {
 	if st.ManagedWorktrees, err = loadManagedWorktrees(db); err != nil {
 		return nil, err
 	}
+	if err := loadSearchExcludedSessions(db, st, kv); err != nil {
+		log.Printf("search excluded backfill: %v", err)
+	}
 	return st, nil
+}
+
+const searchExcludedBackfillKVKey = "search_excluded_backfill_v1"
+
+func writeSearchExcludedSessionKeysTx(tx *sql.Tx, keys []string, nowMS int64) error {
+	if tx == nil || len(keys) == 0 {
+		return nil
+	}
+	for _, k := range keys {
+		if k == "" {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO search_session_excluded(session_key, created_at) VALUES(?, ?)`, k, nowMS); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// loadSearchExcludedSessions loads durable session-level search exclusions and,
+// on upgrade from older DBs (before searchExcludedBackfillKVKey is recorded),
+// backfills SearchExcluded and search_session_excluded from live external
+// subscriptions, inherent worker flags, and historical external/draft triggers.
+// Errors are non-fatal so Hub startup is never blocked.
+func loadSearchExcludedSessions(db *sql.DB, st *State, kv map[string]string) error {
+	if st.ExcludedSessions == nil {
+		st.ExcludedSessions = map[string]bool{}
+	}
+	persisted := map[string]bool{}
+	if rows, err := db.Query(`SELECT session_key FROM search_session_excluded`); err == nil {
+		for rows.Next() {
+			var k string
+			if rows.Scan(&k) == nil && k != "" {
+				st.ExcludedSessions[k] = true
+				persisted[k] = true
+			}
+		}
+		rows.Close()
+	} else {
+		return err
+	}
+
+	dirtyWorkers := map[string]*Worker{}
+	newKeys := map[string]bool{}
+	markExcluded := func(w *Worker) {
+		if w == nil {
+			return
+		}
+		if !w.SearchExcluded {
+			w.SearchExcluded = true
+			dirtyWorkers[w.Name] = w
+		}
+		for _, k := range workerSearchSessionKeys(w) {
+			st.ExcludedSessions[k] = true
+			if !persisted[k] {
+				newKeys[k] = true
+			}
+		}
+	}
+
+	for id, th := range st.Threads {
+		if th == nil || !isExternalOrDraftThread(id) {
+			continue
+		}
+		for _, sub := range th.Subscribers {
+			markExcluded(st.Workers[sub])
+		}
+	}
+	for _, w := range st.Workers {
+		if w == nil {
+			continue
+		}
+		if workerInherentlySearchExcluded(w) {
+			markExcluded(w)
+			continue
+		}
+		for _, k := range workerSearchSessionKeys(w) {
+			if st.ExcludedSessions[k] {
+				markExcluded(w)
+				break
+			}
+		}
+	}
+
+	needBackfill := kv[searchExcludedBackfillKVKey] != "1"
+	if needBackfill {
+		rows, err := db.Query(`SELECT data FROM triggers
+			WHERE thread LIKE 'ext:%'
+			   OR thread LIKE 'draft:%'
+			   OR source LIKE 'ext:%'
+			   OR source IN ('inbox:draft', 'inbox:draft_result')
+			   OR (json_valid(data) AND (
+			       COALESCE(data->>'$.watch_origin_thread', '') LIKE 'ext:%'
+			    OR COALESCE(data->>'$.watch_origin_source', '') LIKE 'ext:%'
+			    OR COALESCE(data->>'$.lark_request_trigger', '') != ''
+			   ))`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var raw string
+			if rows.Scan(&raw) != nil {
+				continue
+			}
+			var t Trigger
+			if json.Unmarshal([]byte(raw), &t) != nil {
+				continue
+			}
+			if !isExternalOrDraftTrigger(&t) {
+				continue
+			}
+			for _, target := range t.Targets {
+				if target != "" && target != routerName {
+					markExcluded(st.Workers[target])
+				}
+			}
+			for target := range t.Deliveries {
+				if target != "" && target != routerName {
+					markExcluded(st.Workers[target])
+				}
+			}
+			if t.Source == "worker" && t.LarkRequestTrigger != "" && t.From != "" && t.From != routerName {
+				markExcluded(st.Workers[t.From])
+			}
+		}
+		rows.Close()
+	}
+
+	if !needBackfill && len(dirtyWorkers) == 0 && len(newKeys) == 0 {
+		return nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	nowMS := time.Now().UnixMilli()
+	for _, w := range dirtyWorkers {
+		if err := writeWorker(tx, w); err != nil {
+			return err
+		}
+	}
+	if len(newKeys) > 0 {
+		keys := make([]string, 0, len(newKeys))
+		for k := range newKeys {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		if err := writeSearchExcludedSessionKeysTx(tx, keys, nowMS); err != nil {
+			return err
+		}
+	}
+	if needBackfill {
+		if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, searchExcludedBackfillKVKey, "1"); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // saveState upserts the in-memory working set in one transaction.
@@ -1097,6 +1262,15 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 	for _, id := range deletedTimers {
 		put(`DELETE FROM timers WHERE id=?`, id)
 	}
+	var flushedExcluded []string
+	if err == nil && len(st.pendingExcludedSessions) > 0 {
+		flushedExcluded = make([]string, 0, len(st.pendingExcludedSessions))
+		for k := range st.pendingExcludedSessions {
+			flushedExcluded = append(flushedExcluded, k)
+		}
+		sort.Strings(flushedExcluded)
+		err = writeSearchExcludedSessionKeysTx(tx, flushedExcluded, time.Now().UnixMilli())
+	}
 	if err != nil {
 		return err
 	}
@@ -1112,6 +1286,9 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 	}
 	if err := tx.Commit(); err != nil {
 		return err
+	}
+	for _, k := range flushedExcluded {
+		delete(st.pendingExcludedSessions, k)
 	}
 	if searchHashes != nil {
 		for _, id := range deletedSearch {
