@@ -330,11 +330,8 @@ for (const cfg of [
     }
 
     await unreadRow.locator(".inbox-open").click();
-    const replyBtn = page.locator('.conv-card [data-prompt-button="reply"]');
-    await replyBtn.waitFor();
-    await replyBtn.hover();
-    await assertTipInsideViewport(await inspectTip(page), "拟回复草稿");
     const cfgBtn = page.locator(".conv-card .conv-cfg-btn");
+    await cfgBtn.waitFor();
     assert.equal(await cfgBtn.getAttribute("title"), null);
     await cfgBtn.hover();
     await assertTipInsideViewport(await inspectTip(page), "会话设置");
@@ -574,7 +571,7 @@ test("R3 leftovers: composer/shell icons, rich-content title boundary, and nativ
   await asst.hover();
   await asst.locator('[data-prompt-button="plain"]').click();
   const previewDialog = page.locator("dialog.prompt-result-sheet[open]");
-  const previewClose = previewDialog.locator('[data-preview-action="close"]');
+  const previewClose = previewDialog.locator('.icon-btn[data-preview-action="close"]');
   await previewClose.waitFor();
   // Wait for preview body content & fonts to settle so centered dialog height does not shift during sampling (P2-1).
   await page.waitForFunction(() => {

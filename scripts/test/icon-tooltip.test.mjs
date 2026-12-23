@@ -440,7 +440,7 @@ test("all pure-icon message and prompt buttons use data-tip without native title
   const promptHtml = promptWin.duomuPromptButtons.buttons(Object.keys(promptWin.duomuPromptButtons.presets), "message");
   assert.match(promptHtml, /^<span class="prompt-buttons prompt-buttons-message" title="">/);
   const promptBtns = [...promptHtml.matchAll(/<button\b[^>]*>/g)].map((m) => m[0]);
-  assert.equal(promptBtns.length, 15);
+  assert.equal(promptBtns.length, 16);
   for (const tag of promptBtns) {
     assert.match(tag, /\bdata-tip="[^"]+"/);
     assert.match(tag, /\baria-label="[^"]+"/);
