@@ -412,12 +412,11 @@ func (s *Server) isRouterSessionDir(cwd string) bool {
 		return true
 	}
 	if s.home != "" {
-		clean := filepath.Clean(cwd)
 		for _, legacy := range []string{
 			filepath.Join(s.home, ".duomu", "router"),
 			filepath.Join(s.home, ".collie", "router"),
 		} {
-			if clean == filepath.Clean(legacy) {
+			if s.herdr.samePath("", cwd, legacy) {
 				return true
 			}
 		}

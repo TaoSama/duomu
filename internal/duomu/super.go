@@ -120,8 +120,9 @@ type Super struct {
 	routerNudged           bool // the watchdog interrupted this turn once already
 	routerFails            int  // Router launches in a row that failed, each retried by a later tick
 	routerSwitch           *routerSelection
-	routerProblem          string
-	routerFailTold         bool      // the human heard about this run of failures
+	routerProblem            string
+	routerFailTold           bool      // the human heard about this run of failures
+	routerMissingPaneWarnKey string    // dedup key for missing-Router-pane delivery warnings
 	dreamFailAt            time.Time // the last dream that failed; the next waits a while
 	routerUsage            ctxUsage
 	routerCacheGen         uint64    // bumped on router close, restart, launch, or target change

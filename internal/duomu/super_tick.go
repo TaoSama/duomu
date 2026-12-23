@@ -92,7 +92,7 @@ func (sp *Super) byName(list []Agent) map[string]liveAgent {
 		name := *a.Name
 		switch name {
 		case router:
-			if !isRouterAgent(a, router, machine, cwd) {
+			if !sp.isRouterAgent(a, router, machine, cwd) {
 				continue
 			}
 			name = routerName

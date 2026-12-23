@@ -596,6 +596,7 @@ func (h *Herdr) listedPaneOfName(name string) string {
 type agentLocation struct{ name, machine, cwd string }
 
 func (h *Herdr) listedPaneAt(location agentLocation) string {
+	location.cwd = h.normalizePath(location.machine, location.cwd)
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.located[location]

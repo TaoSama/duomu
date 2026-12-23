@@ -90,7 +90,7 @@ func (sp *Super) routerReplyAgent(ctx context.Context, machine, name string) *Ag
 			known := h.namedFor(a.PaneID)
 			a.Name = &known
 		}
-		if isRouterAgent(a, name, machine, cwd) {
+		if h.isRouterAgent(a, name, machine, cwd) {
 			return &a
 		}
 	}

@@ -174,15 +174,15 @@ func (sp *Super) verifyOldColdRouter(hubID string, intent *routerSwitchIntent, l
 	cwd := sp.routerCwd(machine)
 	a, hasAgent := lists.agents[p.ID]
 	if !isOwnRouterGenLabel(ws.Label, hubID) &&
-		!legacyRouterWorkspaceOwned(ws, lists.byWS[ws.ID], cwd, p.ID) &&
-		(ws.Label != routerLabel || !hasAgent || !routerWorkspaceCwdMatches(machine, deref(a.Cwd), cwd)) {
+		!sp.legacyRouterWorkspaceOwned(ws, lists.byWS[ws.ID], cwd, p.ID) &&
+		(ws.Label != routerLabel || !hasAgent || !sp.routerWorkspaceCwdMatches(machine, deref(a.Cwd), cwd)) {
 		return false
 	}
 	if ws.Label == routerGenLabel(hubID, intent.Gen) {
 		return false
 	}
 	if hasAgent && a.Agent != nil {
-		if !routerWorkspaceCwdMatches(machine, deref(a.Cwd), cwd) {
+		if !sp.routerWorkspaceCwdMatches(machine, deref(a.Cwd), cwd) {
 			return false
 		}
 		if sid := workerAgentSession(a); sid != "" && intent.OldSession != "" && sid != intent.OldSession {
@@ -246,7 +246,7 @@ func (sp *Super) reconcileColdTarget(ctx context.Context, hubID string, intent *
 			cwd := sp.routerCwd(machine)
 			named := a.Name != nil && deref(a.Name) != ""
 			if deref(a.Agent) != kinds[intent.Target.Kind] || (named && deref(a.Name) != sp.routerAgent()) ||
-				(cwd != "" && !routerWorkspaceCwdMatches(machine, deref(a.Cwd), cwd)) {
+				(cwd != "" && !sp.routerWorkspaceCwdMatches(machine, deref(a.Cwd), cwd)) {
 				return sp.replaceColdGeneration(ctx, hubID, intent, ws)
 			}
 			return nil

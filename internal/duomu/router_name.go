@@ -67,8 +67,12 @@ func (sp *Super) routerPane(ctx context.Context) string {
 // isRouterAgent reports whether a is a live Router named name on machine in cwd.
 // Another agent (e.g. a dev Collie sharing herdr) with the same name in another
 // folder or on another computer does not match.
-func isRouterAgent(a Agent, name, machine, cwd string) bool {
-	return deref(a.Name) == name && a.Agent != nil && machineOf(a.PaneID) == machine && routerWorkspaceCwdMatches(machine, deref(a.Cwd), cwd)
+func (h *Herdr) isRouterAgent(a Agent, name, machine, cwd string) bool {
+	return deref(a.Name) == name && a.Agent != nil && machineOf(a.PaneID) == machine && h.samePath(machine, deref(a.Cwd), cwd)
+}
+
+func (sp *Super) isRouterAgent(a Agent, name, machine, cwd string) bool {
+	return sp.herdr().isRouterAgent(a, name, machine, cwd)
 }
 
 func nameTaken(err error) bool {
@@ -100,7 +104,7 @@ func (sp *Super) settleNameTaken(ctx context.Context, machine, paneID, wsID, her
 	}
 	cwd := sp.routerCwd(machine)
 	for _, a := range agents {
-		if a.PaneID != paneID && isRouterAgent(a, routerName, machine, cwd) {
+		if a.PaneID != paneID && sp.isRouterAgent(a, routerName, machine, cwd) {
 			if err := sp.closeRunningRouterPane(ctx, paneID); err != nil {
 				return "", false, fmt.Errorf("Duomu 已经在 %s 运行，但没能关掉多起的那个：%w", a.PaneID, err)
 			}

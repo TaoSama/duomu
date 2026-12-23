@@ -135,7 +135,7 @@ func (sp *Super) publishColdRouter(ctx context.Context, hubID string, intent *ro
 	}
 	if !answered[target.Machine] || !owned || livePane.ID != pane || livePane.WorkspaceID != ws ||
 		deref(livePane.Agent) != kinds[target.Kind] ||
-		!routerWorkspaceCwdMatches(target.Machine, deref(livePane.Cwd), sp.routerCwd(target.Machine)) {
+		!sp.routerWorkspaceCwdMatches(target.Machine, deref(livePane.Cwd), sp.routerCwd(target.Machine)) {
 		return fmt.Errorf("新主会话的窗格已变更")
 	}
 	sp.mu.Lock()

@@ -45,24 +45,18 @@ func (sp *Super) ensureRouterHubIDLocked() error {
 	return nil
 }
 
-func routerWorkspaceCwdMatches(machine, actual, expected string) bool {
-	if actual == "" || expected == "" {
-		return false
-	}
-	if actual == expected {
-		return true
-	}
-	return machine == "" && resolvedPath(actual) == resolvedPath(expected)
+func (sp *Super) routerWorkspaceCwdMatches(machine, actual, expected string) bool {
+	return sp.sameMachinePath(machine, actual, expected)
 }
 
-func legacyRouterWorkspaceOwned(ws Workspace, panes []Pane, cwd, knownPane string) bool {
+func (sp *Super) legacyRouterWorkspaceOwned(ws Workspace, panes []Pane, cwd, knownPane string) bool {
 	if ws.Label != routerLabel || cwd == "" || len(panes) == 0 {
 		return false
 	}
 	found := false
 	for _, p := range panes {
 		actual := deref(p.Cwd)
-		matched := routerWorkspaceCwdMatches(machineOf(ws.ID), actual, cwd)
+		matched := sp.routerWorkspaceCwdMatches(machineOf(ws.ID), actual, cwd)
 		if actual != "" && !matched {
 			return false
 		}
@@ -204,7 +198,7 @@ func (sp *Super) closeRunningRouterPane(ctx context.Context, paneID string) erro
 	hubID, name := sp.routerFallback.HubInstanceID, sp.routerAgentLocked()
 	sp.mu.Unlock()
 	if !isOwnRouterGenLabel(ws.Label, hubID) &&
-		(ws.Label != routerLabel || !isRouterAgent(lists.agents[paneID], name, machine, sp.routerCwd(machine))) {
+		(ws.Label != routerLabel || !sp.isRouterAgent(lists.agents[paneID], name, machine, sp.routerCwd(machine))) {
 		return fmt.Errorf("无法确认原会话属于当前 Duomu")
 	}
 	closed, err := sp.closeRouterWorkspaceSafely(ctx, ws, lists.byWS[ws.ID], paneID)
@@ -236,11 +230,11 @@ func (sp *Super) closeOwnRouterWorkspaces(ctx context.Context, sourceMachine, kn
 			if machine == sourceMachine && slices.ContainsFunc(panes, func(p Pane) bool { return p.ID == knownPane }) {
 				target = knownPane
 			}
-			if !isOwnRouterGenLabel(ws.Label, rt.HubInstanceID) && !legacyRouterWorkspaceOwned(ws, panes, cwd, target) {
+			if !isOwnRouterGenLabel(ws.Label, rt.HubInstanceID) && !sp.legacyRouterWorkspaceOwned(ws, panes, cwd, target) {
 				continue
 			}
 			if target == "" && rt.PreservedWorkspaces[ws.ID] != ws.Label {
-				target = uniqueLiveRouterPane(ls, ws.ID, name, machine, cwd)
+				target = sp.uniqueLiveRouterPane(ls, ws.ID, name, machine, cwd)
 			}
 			if _, err := sp.closeRouterWorkspaceSafely(ctx, ws, panes, target); err != nil {
 				log.Printf("close stale Router workspace %s: %v", ws.ID, err)
@@ -249,10 +243,10 @@ func (sp *Super) closeOwnRouterWorkspaces(ctx context.Context, sourceMachine, kn
 	}
 }
 
-func uniqueLiveRouterPane(lists routerWorkspaceLists, workspaceID, name, machine, cwd string) string {
+func (sp *Super) uniqueLiveRouterPane(lists routerWorkspaceLists, workspaceID, name, machine, cwd string) string {
 	var target string
 	for _, p := range lists.byWS[workspaceID] {
-		if isRouterAgent(lists.agents[p.ID], name, machine, cwd) {
+		if sp.isRouterAgent(lists.agents[p.ID], name, machine, cwd) {
 			if target != "" {
 				return ""
 			}

@@ -88,7 +88,7 @@ func (sp *Super) closeRetiredRouterPanes(ctx context.Context, agents []Agent, ma
 	}
 	var candidates []string
 	for _, a := range agents {
-		if a.WorkspaceID != "" && machineOf(a.WorkspaceID) == machine && isRouterAgent(a, retired.Name, machine, cwd) {
+		if a.WorkspaceID != "" && machineOf(a.WorkspaceID) == machine && sp.isRouterAgent(a, retired.Name, machine, cwd) {
 			candidates = append(candidates, a.PaneID)
 		}
 	}
@@ -111,7 +111,7 @@ func (sp *Super) closeRetiredRouterPanes(ctx context.Context, agents []Agent, ma
 	for _, pane := range candidates {
 		a := lists.agents[pane]
 		ws := lists.workspaces[a.WorkspaceID]
-		if !isRouterAgent(a, retired.Name, machine, cwd) || (ws.Label != routerLabel && !isOwnRouterGenLabel(ws.Label, hubID)) {
+		if !sp.isRouterAgent(a, retired.Name, machine, cwd) || (ws.Label != routerLabel && !isOwnRouterGenLabel(ws.Label, hubID)) {
 			continue
 		}
 		ok, err := sp.closeRouterWorkspaceSafely(ctx, ws, lists.byWS[ws.ID], pane)

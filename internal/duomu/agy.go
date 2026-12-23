@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -239,6 +238,22 @@ func (s *Server) guessAgy(root, pane, cwd string, since time.Time, index map[str
 	return uniqueAgyTranscript(root, cwd, since, index, claimed)
 }
 
+func agyWorkspaceMatches(workspaces []string, cwd, resolvedCwd string) bool {
+	for _, ws := range workspaces {
+		if strings.TrimSpace(ws) == "" {
+			continue
+		}
+		clean := strings.TrimSuffix(filepath.Clean(ws), "/")
+		if clean == cwd {
+			return true
+		}
+		if resolvedCwd != "" && strings.TrimSuffix(resolvedPath(clean), "/") == resolvedCwd {
+			return true
+		}
+	}
+	return false
+}
+
 // uniqueAgyTranscript is shared by pane and external session discovery.
 // The conversation must belong to this workspace and be new for the process.
 func uniqueAgyTranscript(root, cwd string, since time.Time, index map[string][]string, claimed map[string]bool) string {
@@ -246,9 +261,10 @@ func uniqueAgyTranscript(root, cwd string, since time.Time, index map[string][]s
 		return ""
 	}
 	cwd = strings.TrimSuffix(filepath.Clean(cwd), "/")
+	resolvedCwd := strings.TrimSuffix(resolvedPath(cwd), "/")
 	var candidate string
 	for id, workspaces := range index {
-		if !slices.Contains(workspaces, cwd) || !agyValidLogID(id) {
+		if !agyWorkspaceMatches(workspaces, cwd, resolvedCwd) || !agyValidLogID(id) {
 			continue
 		}
 		dir := filepath.Join(root, "brain", id)

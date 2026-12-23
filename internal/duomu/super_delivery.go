@@ -385,6 +385,26 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 	sp.deliverWithCompact(ctx, target, list, true)
 }
 
+func (sp *Super) warnMissingRouterPane(queued int) {
+	sp.mu.Lock()
+	machine, name := sp.routerOnLocked(), sp.routerAgentLocked()
+	cwd := sp.routerCwd(machine)
+	key := machine + "\x00" + name + "\x00" + cwd
+	if sp.routerMissingPaneWarnKey == key {
+		sp.mu.Unlock()
+		return
+	}
+	sp.routerMissingPaneWarnKey = key
+	sp.mu.Unlock()
+	log.Printf("router delivery skipped: no listed pane for name=%q machine=%q cwd=%q (%d queued trigger(s))", name, machine, cwd, queued)
+}
+
+func (sp *Super) clearMissingRouterPaneWarn() {
+	sp.mu.Lock()
+	sp.routerMissingPaneWarnKey = ""
+	sp.mu.Unlock()
+}
+
 func (sp *Super) deliverWithoutCompact(ctx context.Context, target string, list []*Trigger) {
 	sp.deliverWithCompact(ctx, target, list, false)
 }
@@ -428,7 +448,13 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 		}
 	}
 	if pane == "" || len(list) == 0 {
+		if target == routerName && pane == "" && len(list) > 0 {
+			sp.warnMissingRouterPane(len(list))
+		}
 		return
+	}
+	if target == routerName {
+		sp.clearMissingRouterPaneWarn()
 	}
 	private := list[0].Source == wbAskSource
 	if !private {

@@ -192,7 +192,7 @@ func (s *Server) endedTranscriptRole(kind, session, machine string) string {
 	if ended == nil {
 		return ""
 	}
-	if ended.isRouter() || ended.Cwd != "" && ended.Cwd == s.sup.routerCwd(machine) {
+	if ended.isRouter() || s.herdr.samePath(machine, ended.Cwd, s.sup.routerCwd(machine)) {
 		return endedTranscriptRouter
 	}
 	return endedTranscriptOrdinary

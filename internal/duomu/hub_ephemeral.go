@@ -99,7 +99,7 @@ func (sp *Super) closeOwnAgents(ctx context.Context) int {
 	} else if ls, answered := all[machine]; answered {
 		cwd := sp.routerCwd(machine)
 		for _, a := range ls.agents {
-			if a.WorkspaceID == "" || !isRouterAgent(a, name, machine, cwd) {
+			if a.WorkspaceID == "" || !sp.isRouterAgent(a, name, machine, cwd) {
 				continue
 			}
 			ws, ok := ls.workspaces[a.WorkspaceID]

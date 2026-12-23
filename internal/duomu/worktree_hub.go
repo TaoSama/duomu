@@ -273,32 +273,19 @@ func (s *Server) resolveRepoRootOn(ctx context.Context, machine, repo string) st
 
 // ---------------------------------------------------------------- Hub reservation & concurrency guards
 
-func normalizeWorktreeMatchPath(machine, dir string) string {
-	if dir == "" {
-		return ""
-	}
-	clean := filepath.Clean(dir)
-	if machine == "" {
-		if real, err := filepath.EvalSymlinks(clean); err == nil {
-			return filepath.Clean(real)
-		}
-	}
-	return clean
-}
-
 // isWorktreeReclaimingLocked reports whether a non-dry-run reclamation is
 // currently in flight for any worktree containing dir on machine.
 func (sp *Super) isWorktreeReclaimingLocked(machine, dir string) bool {
 	if dir == "" || len(sp.worktreeReclaiming) == 0 {
 		return false
 	}
-	clean := normalizeWorktreeMatchPath(machine, dir)
+	clean := sp.normalizeMachinePath(machine, dir)
 	prefix := machine + "\x00"
 	for key, active := range sp.worktreeReclaiming {
 		if !active || !strings.HasPrefix(key, prefix) {
 			continue
 		}
-		wtPath := strings.TrimPrefix(key, prefix)
+		wtPath := sp.normalizeMachinePath(machine, strings.TrimPrefix(key, prefix))
 		if pathWithinDir(clean, wtPath) || pathWithinDir(wtPath, clean) {
 			return true
 		}
@@ -313,7 +300,7 @@ func (sp *Super) reserveWorktreeDirLocked(machine, dir string) (string, error) {
 	if dir == "" {
 		return "", nil
 	}
-	clean := normalizeWorktreeMatchPath(machine, dir)
+	clean := sp.normalizeMachinePath(machine, dir)
 	if sp.isWorktreeReclaimingLocked(machine, clean) {
 		return "", launchError("retry", fmt.Errorf("worktree %q is currently being reclaimed; retry shortly", clean))
 	}
@@ -340,7 +327,7 @@ func (sp *Super) hasPendingWorktreeReservationLocked(machine, wtPath string) boo
 	if len(sp.worktreePending) == 0 {
 		return false
 	}
-	cleanWT := normalizeWorktreeMatchPath(machine, wtPath)
+	cleanWT := sp.normalizeMachinePath(machine, wtPath)
 	prefix := machine + "\x00"
 	for key, count := range sp.worktreePending {
 		if count <= 0 || !strings.HasPrefix(key, prefix) {
@@ -415,12 +402,12 @@ func (sp *Super) checkResumeWorktreeAvailableLocked(machine, cwd string) error {
 	if cwd == "" || len(sp.st.ManagedWorktrees) == 0 {
 		return nil
 	}
-	cleanCwd := normalizeWorktreeMatchPath(machine, cwd)
+	cleanCwd := sp.normalizeMachinePath(machine, cwd)
 	for _, wt := range sp.st.ManagedWorktrees {
 		if wt == nil || !wt.Managed || wt.Machine != machine {
 			continue
 		}
-		if !pathWithinDir(cleanCwd, wt.Path) {
+		if !pathWithinDir(cleanCwd, sp.normalizeMachinePath(machine, wt.Path)) {
 			continue
 		}
 		if !wt.ReclaimedAt.IsZero() {
@@ -437,12 +424,12 @@ func (sp *Super) rebindResumedWorktreeLocked(w *Worker) error {
 	if w == nil || w.Cwd == "" || len(sp.st.ManagedWorktrees) == 0 {
 		return nil
 	}
-	cleanCwd := normalizeWorktreeMatchPath(w.Machine, w.Cwd)
+	cleanCwd := sp.normalizeMachinePath(w.Machine, w.Cwd)
 	for _, wt := range sp.st.ManagedWorktrees {
 		if wt == nil || !wt.Managed || wt.Machine != w.Machine {
 			continue
 		}
-		if !pathWithinDir(cleanCwd, wt.Path) {
+		if !pathWithinDir(cleanCwd, sp.normalizeMachinePath(w.Machine, wt.Path)) {
 			continue
 		}
 		if !wt.ReclaimedAt.IsZero() {
@@ -504,13 +491,13 @@ func (sp *Super) bindTaskWorktreeLocked(task *TaskFollowup, w *Worker) {
 }
 
 func (sp *Super) openTaskForWorktreeLocked(machine, wtPath, workerName string, workerCreated time.Time) string {
-	cleanPath := filepath.Clean(wtPath)
+	cleanPath := sp.normalizeMachinePath(machine, wtPath)
 	for _, task := range sp.st.TaskFollowups {
 		if !task.ClosedAt.IsZero() {
 			continue
 		}
 		for _, tw := range task.Worktrees {
-			if tw.Machine == machine && filepath.Clean(tw.Path) == cleanPath {
+			if tw.Machine == machine && sp.normalizeMachinePath(machine, tw.Path) == cleanPath {
 				return task.Path
 			}
 		}
@@ -518,8 +505,8 @@ func (sp *Super) openTaskForWorktreeLocked(machine, wtPath, workerName string, w
 			return task.Path
 		}
 		if w := sp.taskWorkerLocked(task); w != nil && w.Machine == machine {
-			if (w.WorktreePath != "" && filepath.Clean(w.WorktreePath) == cleanPath) ||
-				(w.Cwd != "" && pathWithinDir(w.Cwd, cleanPath)) {
+			if (w.WorktreePath != "" && sp.normalizeMachinePath(machine, w.WorktreePath) == cleanPath) ||
+				(w.Cwd != "" && pathWithinDir(sp.normalizeMachinePath(machine, w.Cwd), cleanPath)) {
 				return task.Path
 			}
 		}
@@ -528,7 +515,7 @@ func (sp *Super) openTaskForWorktreeLocked(machine, wtPath, workerName string, w
 }
 
 func (sp *Super) activeWorkerForWorktreeLocked(machine, wtPath string) *Worker {
-	cleanPath := filepath.Clean(wtPath)
+	cleanPath := sp.normalizeMachinePath(machine, wtPath)
 	for _, w := range sp.st.Workers {
 		if w.Machine != machine {
 			continue
@@ -536,8 +523,8 @@ func (sp *Super) activeWorkerForWorktreeLocked(machine, wtPath string) *Worker {
 		if w.Ended && !w.launching && !w.stopping && !w.BotAgentRetiring {
 			continue
 		}
-		if (w.WorktreePath != "" && filepath.Clean(w.WorktreePath) == cleanPath) ||
-			(w.Cwd != "" && pathWithinDir(w.Cwd, cleanPath)) {
+		if (w.WorktreePath != "" && sp.normalizeMachinePath(machine, w.WorktreePath) == cleanPath) ||
+			(w.Cwd != "" && pathWithinDir(sp.normalizeMachinePath(machine, w.Cwd), cleanPath)) {
 			return w
 		}
 	}
@@ -773,9 +760,9 @@ func (sp *Super) evaluateAndReclaimRecord(ctx context.Context, wt ManagedWorktre
 			return baseRes
 		}
 		// If already known busy on Hub, return immediately without entering node reclaim.
-		cleanWT := normalizeWorktreeMatchPath(wt.Machine, wt.Path)
+		cleanWT := sp.normalizeMachinePath(wt.Machine, wt.Path)
 		for bp, reason := range busy {
-			if pathWithinDir(normalizeWorktreeMatchPath(wt.Machine, bp), cleanWT) {
+			if pathWithinDir(sp.normalizeMachinePath(wt.Machine, bp), cleanWT) {
 				sp.mu.Unlock()
 				baseRes.Gate = worktreeGateActiveUse
 				baseRes.Reason = reason

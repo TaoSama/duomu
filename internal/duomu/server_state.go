@@ -104,7 +104,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 		agentsByPane[a.PaneID] = a
 		names[a.PaneID] = deref(a.Name)
 		if s.sup != nil {
-			if isRouterAgent(a, router, machine, routerDir) {
+			if s.herdr.isRouterAgent(a, router, machine, routerDir) {
 				routerPane = a.PaneID
 			}
 		} else if names[a.PaneID] == routerName {
@@ -237,7 +237,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 				v.Run = &out
 			}
 		}
-		if v.IsRouter || s.isWorkbenchRouterDir(cwd) || cwd != "" && v.Machine == machine && cwd == routerDir {
+		if v.IsRouter || s.isWorkbenchRouterDir(cwd) || v.Machine == machine && s.herdr.samePath(machine, cwd, routerDir) {
 			// A native title can be generated from the last prompt, including a
 			// browser-private question. The shared state uses the existing label.
 			v.Title, v.Topic = "Duomu", ""

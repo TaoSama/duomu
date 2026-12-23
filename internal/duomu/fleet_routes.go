@@ -159,12 +159,16 @@ func (h *Herdr) applyAgentListRoutes(merged []json.RawMessage, rawNames, fullLiv
 		if fullLive {
 			names[name] = pane
 			if cwd, _ := a["cwd"].(string); cwd != "" && a["agent"] != nil {
-				located[agentLocation{name, paneMachine, cwd}] = pane
+				if norm := h.normalizePathLocked(paneMachine, cwd); norm != "" {
+					located[agentLocation{name, paneMachine, norm}] = pane
+				}
 			}
 		} else if partialLive && liveMachines[paneMachine] {
 			livePaneName[pane] = name
 			if cwd, _ := a["cwd"].(string); cwd != "" && a["agent"] != nil {
-				located[agentLocation{name, paneMachine, cwd}] = pane
+				if norm := h.normalizePathLocked(paneMachine, cwd); norm != "" {
+					located[agentLocation{name, paneMachine, norm}] = pane
+				}
 			}
 		}
 	}

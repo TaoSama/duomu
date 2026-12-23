@@ -108,7 +108,10 @@ func (h *Herdr) sampleLocalAgents(ctx context.Context) ([]Agent, uint64, error) 
 		if name != "" && pane != "" {
 			names[name] = pane
 			if cwd := deref(out.Agents[i].Cwd); cwd != "" && out.Agents[i].Agent != nil {
-				located[agentLocation{name, machineOf(pane), cwd}] = pane
+				paneMachine := machineOf(pane)
+				if norm := h.normalizePathLocked(paneMachine, cwd); norm != "" {
+					located[agentLocation{name, paneMachine, norm}] = pane
+				}
 			}
 		}
 	}
