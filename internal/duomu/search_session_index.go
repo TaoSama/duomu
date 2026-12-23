@@ -222,6 +222,7 @@ type sessionSearchIndexer struct {
 	indexing         atomic.Bool
 	initialPassDone  atomic.Bool
 	backfillClean    bool // guarded by mu
+	backfillUpdated  int  // guarded by mu
 	bgStarted        atomic.Bool
 	remotePurgeDone  atomic.Bool
 	remotePurgeErrMu sync.Mutex
@@ -2554,6 +2555,12 @@ func (s *Server) runSessionSearchIndexPassBatch(sliceBudget time.Duration, respe
 	progressed := 0
 	yieldedAny := false
 	failedAny := false
+	passDoneClean := false
+	defer func() {
+		if !passDoneClean && progressed > 0 {
+			idx.backfillUpdated += progressed
+		}
+	}()
 	for i, cand := range candidates {
 		if ctx.Err() != nil || s.searchSessionStopped() {
 			return false
@@ -2608,10 +2615,13 @@ func (s *Server) runSessionSearchIndexPassBatch(sliceBudget time.Duration, respe
 		if failedAny || len(incompleteKinds) > 0 {
 			idx.backfillClean = false
 		} else {
+			passDoneClean = true
 			wasClean := idx.backfillClean
 			idx.backfillClean = true
-			if progressed > 0 && (!wasClean || hadPending) {
-				log.Printf("search: backfill pass complete discovered=%d updated=%d pending=0", len(candidates), progressed)
+			updated := idx.backfillUpdated + progressed
+			idx.backfillUpdated = 0
+			if updated > 0 && (!wasClean || hadPending) {
+				log.Printf("search: backfill pass complete discovered=%d updated=%d pending=0", len(candidates), updated)
 			}
 		}
 	}
