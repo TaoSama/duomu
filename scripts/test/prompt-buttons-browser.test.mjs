@@ -1157,7 +1157,7 @@ test("R2 P1-8: 7 labelled left/right side-dock buttons preserve editable textare
   }
 });
 
-test("User #t75265: review quotes earlier message natively, waiting UX streams with cancel, and msg-acts UI matches native icons", { skip: !playwright }, () =>
+test("prompt buttons: review quotes earlier message natively, waiting UX streams with cancel, and msg-acts UI matches native icons", { skip: !playwright }, () =>
   withPage({ width: 1440, height: 900, hash: "#/collie" }, async (page) => {
     await page.locator("#super-thread .msg.assistant").first().waitFor();
     await page.evaluate(async () => {
@@ -1418,3 +1418,51 @@ test("R5 P1-3 & P2-1: 390px auto-select status fits inside card and obeys backen
     assert.ok(staleModelView.note.includes("saved-model") && staleModelView.note.includes("replacement-model"), `R7 P2 FAIL: expected fallback explanation note: ${JSON.stringify(staleModelView)}`);
     assert.ok(staleModelView.maxOverflow <= 1, `R7 P2 FAIL: stale model note clipped at 390px: ${JSON.stringify(staleModelView)}`);
   }));
+
+test("prompt buttons settings: opening prompt library loads templates, creates new draft, and inserts cleanly across 1440/960/390", { skip: !playwright }, async () => {
+  for (const vp of [
+    { width: 1440, height: 900, label: "desktop-1440" },
+    { width: 960, height: 900, label: "half-960" },
+    { width: 390, height: 844, label: "mobile-390" },
+  ]) {
+    await withPage({ width: vp.width, height: vp.height, hash: "#/auto/hooks/ext/prompt-buttons" }, async (page) => {
+      await page.evaluate(() => {
+        const orig = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input?.url || "";
+          if (url.startsWith("/api/super/saved-prompts")) {
+            return new Response(JSON.stringify({
+              items: [{ id: "tpl-settings-1", title: "快速复盘", text: "请总结本次改动与验证结果" }],
+            }), { status: 200, headers: { "Content-Type": "application/json" } });
+          }
+          return orig(input, init);
+        };
+      });
+      const openBtn = page.locator("[data-pb-open-library]");
+      await openBtn.waitFor({ state: "visible" });
+      await openBtn.click();
+
+      const dlg = page.locator("dialog#prompt-library[open]");
+      await dlg.waitFor({ state: "visible" });
+      await dlg.locator('.prompt-use[data-id="tpl-settings-1"]').waitFor({ state: "visible" });
+
+      const loadingLeft = await dlg.locator(".prompt-empty").filter({ hasText: /正在读取|Loading/ }).count();
+      assert.equal(loadingLeft, 0, `${vp.label}: prompt library must not stay stuck on loading`);
+
+      // Verify clicking "new" opens editor without TypeError, then cancel back to list.
+      await dlg.locator('[data-action="new"]').click();
+      await dlg.locator("#prompt-text").waitFor({ state: "visible" });
+      await dlg.locator('[data-action="cancel"]').click();
+      await dlg.locator('.prompt-use[data-id="tpl-settings-1"]').waitFor({ state: "visible" });
+
+      // Verify inserting a template populates #super-input and closes the dialog with zero overflow.
+      await dlg.locator('.prompt-use[data-id="tpl-settings-1"]').click();
+      await page.waitForFunction(() => !document.querySelector("dialog#prompt-library")?.open);
+      const val = await page.locator("#super-input").inputValue();
+      assert.equal(val, "请总结本次改动与验证结果", `${vp.label}: template must insert into #super-input`);
+
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.ok(overflow <= 1, `${vp.label}: unexpected horizontal overflow ${overflow}px`);
+    });
+  }
+});

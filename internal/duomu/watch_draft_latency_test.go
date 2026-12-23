@@ -1,12 +1,19 @@
 package duomu
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 func TestWatchSelfReplyCancelsCollectingBatchAndQueuedTriggers(t *testing.T) {
@@ -607,4 +614,312 @@ func triggerIDs(list []*Trigger) []string {
 		out[i] = t.ID
 	}
 	return out
+}
+
+func TestWatchAutoReplyRefusedAfterManualSelfReply(t *testing.T) {
+	persistTrig := func(t *testing.T, sp *Super, tr *Trigger) {
+		t.Helper()
+		tx, err := sp.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeTrigger(tx, tr); err != nil {
+			_ = tx.Rollback()
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("single_trigger_auto_reply_blocked_409_and_ledger_committed", func(t *testing.T) {
+		sp, h, _ := newExtTestHub(t)
+		larkM := fakeManifest(larkxID, "archive")
+		base := time.Date(2026, 12, 23, 10, 0, 0, 0, time.Local)
+		now := base
+		sp.nowFn = func() time.Time { return now }
+
+		if _, _, err := h.fileIncoming(larkM, incomingMsg{
+			Chat: "oc_auto_guard", ChatName: "Alice", ChatKind: watchScopeDM,
+			ID: "m0", Sender: "ou_alice", SenderName: "Alice", Text: "你好", At: base.Add(-time.Minute), Live: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		rule, _, err := sp.addWatch(watchCreateSpec{
+			Kind:         watchKindRule,
+			Name:         "私聊自动回复护栏",
+			Filter:       WatchFilter{Channel: larkxID, Scopes: []string{watchScopeDM}},
+			Action:       watchActionSemantic,
+			TargetThread: mainThread,
+			Semantic: map[string]any{
+				"filter_mode":       watchFilterModeExact,
+				"filter_exact":      "上车点",
+				"exec_mode":         watchExecModeLLM,
+				"llm_prompt":        "自动回复",
+				"reply_mode":        watchReplyModeAuto,
+				"include_ai_footer": true,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		conv := convID(larkxID, "oc_auto_guard")
+		msgKey := conv + ":m1"
+		// Record hit row in ext_watch_hits so we can verify ledger update commits on refusal.
+		if _, err := sp.db.Exec(`INSERT INTO ext_watch_hits(rule_id, msg_key, verdict, summary, reply_kind, at) VALUES(?, ?, 'hit', 'matched', '', ?)`,
+			rule.ID, msgKey, now.UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+		trig := &Trigger{
+			ID:                  "t_auto_single_1",
+			Source:              watchSource,
+			Status:              "delivered",
+			Action:              "respond",
+			Thread:              mainThread,
+			At:                  now,
+			WatchRuleID:         rule.ID,
+			WatchMsgKey:         msgKey,
+			WatchReplyMode:      watchReplyModeAuto,
+			WatchOriginSource:   extThreadPrefix + larkxID,
+			WatchOriginThread:   extThreadPrefix + conv,
+			WatchOriginChatKind: watchScopeDM,
+			WatchOriginMsgID:    "m1",
+			WatchOriginAt:       now,
+			WatchOriginSender:   "Alice",
+		}
+		sp.mu.Lock()
+		sp.st.Triggers = append(sp.st.Triggers, trig)
+		persistTrig(t, sp, trig)
+		sp.mu.Unlock()
+
+		// Human manually replies in Feishu while Router is still thinking.
+		now = base.Add(8 * time.Second)
+		if _, _, err := h.fileIncoming(larkM, incomingMsg{
+			Chat: "oc_auto_guard", ChatName: "Alice", ChatKind: watchScopeDM,
+			ID: "m_self", Sender: "ou_me", SenderName: "我", Owner: true, Text: "我手动回了", At: now, Live: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Router attempts duomu reply via HTTP /api/super/reply -> must get 409 and write 0 outbox rows.
+		body, _ := json.Marshal(map[string]any{
+			"thread": extThreadPrefix + conv,
+			"text":   "滞后的 AI 自动回复",
+			"re":     trig.ID,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/super/reply", bytes.NewReader(body))
+		rec := httptest.NewRecorder()
+		sp.s.superReply(rec, req)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("HTTP status = %d, want 409; body=%s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), watchSelfRepliedReason) {
+			t.Fatalf("expected self-replied error body, got %s", rec.Body.String())
+		}
+
+		var outCount int
+		if err := sp.db.QueryRow(`SELECT COUNT(*) FROM ext_outbox WHERE conv = ?`, conv).Scan(&outCount); err != nil {
+			t.Fatal(err)
+		}
+		if outCount != 0 {
+			t.Fatalf("ext_outbox count = %d, want 0 (must not persist refused auto reply)", outCount)
+		}
+		var replyKind, summary string
+		if err := sp.db.QueryRow(`SELECT reply_kind, summary FROM ext_watch_hits WHERE rule_id = ? AND msg_key = ?`, rule.ID, msgKey).Scan(&replyKind, &summary); err != nil {
+			t.Fatal(err)
+		}
+		if replyKind != watchReplyCancelledSelfReplied || summary != watchSelfRepliedReason {
+			t.Fatalf("ledger hit = (%q, %q), want (%q, %q)", replyKind, summary, watchReplyCancelledSelfReplied, watchSelfRepliedReason)
+		}
+	})
+
+	t.Run("batch_auto_reply_blocks_when_all_covered_allows_when_newer_msg_uncovered", func(t *testing.T) {
+		sp, h, _ := newExtTestHub(t)
+		larkM := fakeManifest(larkxID, "archive")
+		base := time.Date(2026, 12, 23, 10, 10, 0, 0, time.Local)
+		now := base
+		sp.nowFn = func() time.Time { return now }
+
+		if _, _, err := h.fileIncoming(larkM, incomingMsg{
+			Chat: "oc_auto_batch", ChatName: "Bob", ChatKind: watchScopeDM,
+			ID: "m0", Sender: "ou_bob", SenderName: "Bob", Text: "hi", At: base.Add(-time.Minute), Live: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		rule, _, err := sp.addWatch(watchCreateSpec{
+			Kind:         watchKindRule,
+			Name:         "批量自动回复护栏",
+			Filter:       WatchFilter{Channel: larkxID, Scopes: []string{watchScopeDM}},
+			Action:       watchActionSemantic,
+			TargetThread: mainThread,
+			Semantic: map[string]any{
+				"filter_mode":       watchFilterModeExact,
+				"filter_exact":      "问题",
+				"exec_mode":         watchExecModeLLM,
+				"llm_prompt":        "自动回复",
+				"reply_mode":        watchReplyModeAuto,
+				"include_ai_footer": true,
+			},
+			WakePolicy: &WatchWakePolicy{Batch: WatchBatchPolicy{Mode: watchBatchModeQuiet, Quiet: "3s", MaxWait: "10s"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		conv := convID(larkxID, "oc_auto_batch")
+		ev1 := IngressEvent{
+			Channel: larkxID, ConvID: conv, Chat: "oc_auto_batch", ChatName: "Bob", ChatKind: watchScopeDM,
+			Thread: extThreadPrefix + conv, MsgID: "m1", MsgKey: conv + ":m1",
+			Sender: "ou_bob", SenderName: "Bob", Text: "问题1", Live: true, At: base,
+			InboxHref: "#/inbox/larkx/oc_auto_batch", LarkReq: &larkRequest{Actor: larkMember},
+		}
+		ev2 := IngressEvent{
+			Channel: larkxID, ConvID: conv, Chat: "oc_auto_batch", ChatName: "Bob", ChatKind: watchScopeDM,
+			Thread: extThreadPrefix + conv, MsgID: "m2", MsgKey: conv + ":m2",
+			Sender: "ou_bob", SenderName: "Bob", Text: "问题2", Live: true, At: base.Add(2 * time.Second),
+			InboxHref: "#/inbox/larkx/oc_auto_batch", LarkReq: &larkRequest{Actor: larkMember},
+		}
+		finishWatchBatchTestEvent(t, sp, rule.ID, ev1)
+		now = base.Add(2 * time.Second)
+		finishWatchBatchTestEvent(t, sp, rule.ID, ev2)
+		now = base.Add(6 * time.Second)
+		if n, err := sp.flushDueWatchBatches(now); err != nil || n != 1 {
+			t.Fatalf("flush: n=%d err=%v", n, err)
+		}
+		trig := watchRuleTriggers(sp, rule.ID)[0]
+		if len(trig.WatchBatchMsgs) != 2 {
+			t.Fatalf("expected 2 merged batch msgs, got %d", len(trig.WatchBatchMsgs))
+		}
+		sp.mu.Lock()
+		trig.Status = "delivered"
+		persistTrig(t, sp, trig)
+		sp.mu.Unlock()
+
+		// Manual reply between m1 (0s) and m2 (2s): m2 is still unanswered -> allowed!
+		if _, _, err := h.fileIncoming(larkM, incomingMsg{
+			Chat: "oc_auto_batch", ChatName: "Bob", ChatKind: watchScopeDM,
+			ID: "m_mid", Sender: "ou_me", SenderName: "我", Owner: true, Text: "先回第一条", At: base.Add(1 * time.Second), Live: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		sent, _, err := h.sendOutMessageWithWake(extThreadPrefix+conv, "回复问题2", extproto.KindAnswer, runInfo{}, trig.ID, nil, nil, nil, "", 0)
+		if err != nil || sent == nil {
+			t.Fatalf("expected auto reply allowed when newer batch item is uncovered: sent=%v err=%v", sent, err)
+		}
+
+		// Second batch where human replies AFTER both items -> refused with errWatchSelfReplied.
+		ev3 := ev1
+		ev3.MsgID, ev3.MsgKey, ev3.At = "m3", conv+":m3", base.Add(20*time.Second)
+		ev4 := ev2
+		ev4.MsgID, ev4.MsgKey, ev4.At = "m4", conv+":m4", base.Add(22*time.Second)
+		now = ev3.At
+		finishWatchBatchTestEvent(t, sp, rule.ID, ev3)
+		now = ev4.At
+		finishWatchBatchTestEvent(t, sp, rule.ID, ev4)
+		now = base.Add(26 * time.Second)
+		if n, err := sp.flushDueWatchBatches(now); err != nil || n != 1 {
+			t.Fatalf("flush2: n=%d err=%v", n, err)
+		}
+		allTrigs := watchRuleTriggers(sp, rule.ID)
+		trig2 := allTrigs[len(allTrigs)-1]
+		sp.mu.Lock()
+		trig2.Status = "delivered"
+		persistTrig(t, sp, trig2)
+		sp.mu.Unlock()
+
+		now = base.Add(30 * time.Second)
+		if _, _, err := h.fileIncoming(larkM, incomingMsg{
+			Chat: "oc_auto_batch", ChatName: "Bob", ChatKind: watchScopeDM,
+			ID: "m_after_all", Sender: "ou_me", SenderName: "我", Owner: true, Text: "全回了", At: now, Live: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		wakePlan, err := prepareReplyWakePlan(extThreadPrefix+conv, "5m", nil, nil, "", "follow up", "", "", now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, wakeTimer, err := h.sendOutMessageWithWake(extThreadPrefix+conv, "滞后批量自动回复", extproto.KindAnswer, runInfo{}, trig2.ID, nil, nil, wakePlan, "router", 0)
+		if !errors.Is(err, errWatchSelfReplied) || !watchReplyRefused(err) {
+			t.Fatalf("expected errWatchSelfReplied, got err=%v", err)
+		}
+		if wakeTimer != nil {
+			t.Fatalf("expected no wake timer on refused auto reply, got %+v", wakeTimer)
+		}
+		for _, k := range []string{ev3.MsgKey, ev4.MsgKey} {
+			var rk string
+			if err := sp.db.QueryRow(`SELECT reply_kind FROM ext_watch_hits WHERE rule_id = ? AND msg_key = ?`, rule.ID, k).Scan(&rk); err != nil {
+				t.Fatalf("ledger lookup %s: %v", k, err)
+			}
+			if rk != watchReplyCancelledSelfReplied {
+				t.Fatalf("ledger %s reply_kind = %q, want %q", k, rk, watchReplyCancelledSelfReplied)
+			}
+		}
+	})
+
+	t.Run("include_self_auto_rule_not_blocked_by_manual_reply", func(t *testing.T) {
+		sp, h, _ := newExtTestHub(t)
+		larkM := fakeManifest(larkxID, "archive")
+		base := time.Date(2026, 12, 23, 10, 30, 0, 0, time.Local)
+		now := base
+		sp.nowFn = func() time.Time { return now }
+
+		if _, _, err := h.fileIncoming(larkM, incomingMsg{
+			Chat: "oc_auto_inc_self", ChatName: "Carol", ChatKind: watchScopeDM,
+			ID: "m0", Sender: "ou_carol", SenderName: "Carol", Text: "hi", At: base.Add(-time.Minute), Live: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		rule, _, err := sp.addWatch(watchCreateSpec{
+			Kind:         watchKindRule,
+			Name:         "允许含本人消息自动回复",
+			Filter:       WatchFilter{Channel: larkxID, Scopes: []string{watchScopeDM}},
+			Action:       watchActionSemantic,
+			TargetThread: mainThread,
+			IncludeSelf:  true,
+			Semantic: map[string]any{
+				"filter_mode":       watchFilterModeExact,
+				"filter_exact":      "提醒",
+				"exec_mode":         watchExecModeLLM,
+				"llm_prompt":        "自动回复",
+				"reply_mode":        watchReplyModeAuto,
+				"include_ai_footer": true,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		conv := convID(larkxID, "oc_auto_inc_self")
+		trig := &Trigger{
+			ID:                  "t_auto_inc_self_1",
+			Source:              watchSource,
+			Status:              "delivered",
+			Action:              "respond",
+			Thread:              mainThread,
+			At:                  now,
+			WatchRuleID:         rule.ID,
+			WatchMsgKey:         conv + ":m1",
+			WatchReplyMode:      watchReplyModeAuto,
+			WatchOriginSource:   extThreadPrefix + larkxID,
+			WatchOriginThread:   extThreadPrefix + conv,
+			WatchOriginChatKind: watchScopeDM,
+			WatchOriginMsgID:    "m1",
+			WatchOriginAt:       now,
+		}
+		sp.mu.Lock()
+		sp.st.Triggers = append(sp.st.Triggers, trig)
+		persistTrig(t, sp, trig)
+		sp.mu.Unlock()
+
+		now = base.Add(5 * time.Second)
+		if _, _, err := h.fileIncoming(larkM, incomingMsg{
+			Chat: "oc_auto_inc_self", ChatName: "Carol", ChatKind: watchScopeDM,
+			ID: "m_self", Sender: "ou_me", SenderName: "我", Owner: true, Text: "本人补充", At: now, Live: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		sent, _, err := h.sendOutMessageWithWake(extThreadPrefix+conv, "含本人规则照常回复", extproto.KindAnswer, runInfo{}, trig.ID, nil, nil, nil, "", 0)
+		if err != nil || sent == nil {
+			t.Fatalf("IncludeSelf auto rule must not be blocked: sent=%v err=%v", sent, err)
+		}
+	})
 }

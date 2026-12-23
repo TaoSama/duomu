@@ -184,3 +184,119 @@ func TestSmallModelNodeDoesNotFallBackAndScrubsErrors(t *testing.T) {
 		t.Fatalf("node error leaked credentials: %s", result.Error)
 	}
 }
+
+func TestSmallModelNodeHTTPStreamPreservesContentTypeAndSniffsLegacySSE(t *testing.T) {
+	const ssePayload = "data: {\"choices\":[{\"delta\":{\"content\":\"远端流式\"}}]}\n\n" +
+		"data: {\"choices\":[{\"delta\":{\"content\":\"预览成功\"},\"finish_reason\":\"stop\"}]}\n\n" +
+		"data: [DONE]\n\n"
+	const jsonPayload = `{"choices":[{"message":{"content":"非流式JSON成功"}}]}`
+
+	t.Run("remote_node_sse_preserves_content_type", func(t *testing.T) {
+		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+			_, _ = w.Write([]byte(ssePayload))
+		}))
+		defer proxy.Close()
+
+		sp, h, _ := newExtTestHub(t)
+		enableSmallModelForTest(t, h)
+		node := &Server{node: true, home: t.TempDir()}
+		hub, _ := remoteNode(t, nil, node.NodeRoutes(), false)
+		sp.s.herdr = hub
+
+		var deltas []string
+		reply, err := h.smallModel.callProtocolStream(context.Background(), smallModelCall{
+			proto:      smallModelProtoOpenAIChat,
+			baseURL:    "http://small-model-upstream.invalid/v1",
+			proxyURL:   proxy.URL,
+			machine:    "mac",
+			apiKey:     "sk-stream-test",
+			model:      "node-mini",
+			userPrompt: "preview",
+			maxTokens:  128,
+		}, func(delta string) error {
+			deltas = append(deltas, delta)
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("remote stream preview failed: %v", err)
+		}
+		if reply != "远端流式预览成功" {
+			t.Fatalf("reply = %q, want %q", reply, "远端流式预览成功")
+		}
+		if strings.Join(deltas, "") != "远端流式预览成功" || len(deltas) != 2 {
+			t.Fatalf("deltas = %v, want 2 chunks summing to 远端流式预览成功", deltas)
+		}
+	})
+
+	t.Run("legacy_node_omits_content_type_sniffs_sse", func(t *testing.T) {
+		sp, h, _ := newExtTestHub(t)
+		enableSmallModelForTest(t, h)
+		legacyHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != smallModelNodeHTTPPath {
+				http.NotFound(w, r)
+				return
+			}
+			// Simulate older remote node omitting content_type from JSON response.
+			writeJSON(w, http.StatusOK, map[string]any{
+				"status_code": http.StatusOK,
+				"body":        []byte(ssePayload),
+			})
+		})
+		hub, _ := remoteNode(t, nil, legacyHandler, false)
+		sp.s.herdr = hub
+
+		var deltas []string
+		reply, err := h.smallModel.callProtocolStream(context.Background(), smallModelCall{
+			proto:      smallModelProtoOpenAIChat,
+			baseURL:    "http://small-model-upstream.invalid/v1",
+			machine:    "mac",
+			apiKey:     "sk-stream-test",
+			model:      "node-mini",
+			userPrompt: "preview",
+			maxTokens:  128,
+		}, func(delta string) error {
+			deltas = append(deltas, delta)
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("legacy node SSE sniff failed: %v", err)
+		}
+		if reply != "远端流式预览成功" || len(deltas) != 2 {
+			t.Fatalf("reply=%q deltas=%v, want 远端流式预览成功 (2 chunks)", reply, deltas)
+		}
+	})
+
+	t.Run("legacy_node_json_without_content_type_parses_json", func(t *testing.T) {
+		sp, h, _ := newExtTestHub(t)
+		enableSmallModelForTest(t, h)
+		legacyHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != smallModelNodeHTTPPath {
+				http.NotFound(w, r)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"status_code": http.StatusOK,
+				"body":        []byte(jsonPayload),
+			})
+		})
+		hub, _ := remoteNode(t, nil, legacyHandler, false)
+		sp.s.herdr = hub
+
+		reply, err := h.smallModel.callProtocolStream(context.Background(), smallModelCall{
+			proto:      smallModelProtoOpenAIChat,
+			baseURL:    "http://small-model-upstream.invalid/v1",
+			machine:    "mac",
+			apiKey:     "sk-stream-test",
+			model:      "node-mini",
+			userPrompt: "preview",
+			maxTokens:  128,
+		}, nil)
+		if err != nil {
+			t.Fatalf("legacy node JSON fallback failed: %v", err)
+		}
+		if reply != "非流式JSON成功" {
+			t.Fatalf("reply = %q, want %q", reply, "非流式JSON成功")
+		}
+	})
+}

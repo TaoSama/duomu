@@ -1545,9 +1545,9 @@ func TestPromptButtonsGifChineseContentDistinctPixels(t *testing.T) {
 	})
 }
 
-// User #t75265: Verify Codex custom provider carry, Claude safe env carry,
+// Verify Codex custom provider carry, Claude safe env carry,
 // default auto-small-model fast path, and low-effort Router preview.
-func TestPromptButtonsUserFeedbackT75265FastDefaultAndProviderCarry(t *testing.T) {
+func TestPromptButtonsFastDefaultAndProviderCarry(t *testing.T) {
 	t.Run("codex_custom_provider_carried_in_sync_aside", func(t *testing.T) {
 		cfgPath := filepath.Join(t.TempDir(), "config.toml")
 		tomlCfg := `model = "gpt-5.4"

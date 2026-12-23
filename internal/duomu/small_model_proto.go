@@ -323,6 +323,22 @@ func (sm *smallModelHost) callProtocol(ctx context.Context, call smallModelCall)
 	return text, nil
 }
 
+// looksLikeSSE sniffs leading bytes of a response with no Content-Type header
+// (for example, from an older remote node or proxy) to tell an SSE stream
+// apart from a JSON payload.
+func looksLikeSSE(prefix []byte) bool {
+	s := bytes.TrimPrefix(prefix, []byte{0xEF, 0xBB, 0xBF})
+	s = bytes.TrimLeft(s, " \t\r\n")
+	if len(s) == 0 || s[0] == '{' || s[0] == '[' {
+		return false
+	}
+	return bytes.HasPrefix(s, []byte("data:")) ||
+		bytes.HasPrefix(s, []byte("event:")) ||
+		bytes.HasPrefix(s, []byte("id:")) ||
+		bytes.HasPrefix(s, []byte("retry:")) ||
+		s[0] == ':'
+}
+
 // callProtocolStream invokes the small-model upstream with streaming enabled
 // and delivers text deltas incrementally via onDelta. If onDelta returns a
 // non-nil error (e.g. downstream SSE client disconnected) or ctx is cancelled,
@@ -428,9 +444,18 @@ func (sm *smallModelHost) callProtocolStream(ctx context.Context, call smallMode
 		return "", upstream
 	}
 
-	ct := strings.ToLower(resp.Header.Get("Content-Type"))
-	if !strings.Contains(ct, "text/event-stream") {
-		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, smallModelMaxRespBytes))
+	reader := bufio.NewReaderSize(io.LimitReader(resp.Body, smallModelMaxRespBytes), 16*1024)
+	ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
+	isSSE := strings.Contains(ct, "text/event-stream")
+	if !isSSE && ct == "" {
+		peeked, perr := reader.Peek(256)
+		if perr != nil && !errors.Is(perr, io.EOF) && !errors.Is(perr, bufio.ErrBufferFull) {
+			return "", smallModelTransportError(perr, apiKey, proxyURL)
+		}
+		isSSE = looksLikeSSE(peeked)
+	}
+	if !isSSE {
+		raw, rerr := io.ReadAll(reader)
 		if rerr != nil {
 			return "", smallModelTransportError(rerr, apiKey, proxyURL)
 		}
@@ -446,7 +471,6 @@ func (sm *smallModelHost) callProtocolStream(ctx context.Context, call smallMode
 		return text, nil
 	}
 
-	reader := bufio.NewReaderSize(io.LimitReader(resp.Body, smallModelMaxRespBytes), 16*1024)
 	var full strings.Builder
 	var eventName string
 	var dataLines []string

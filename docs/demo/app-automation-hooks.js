@@ -23,7 +23,17 @@ duomuApp.register(function* (shared) {
         openPromptLibrary: () => {
           location.hash = "#/collie";
           shared.route?.();
-          setTimeout(() => shared.openPromptLibrary?.(), 60);
+          setTimeout(() => {
+            if (location.hash && location.hash !== "#/collie") return;
+            const form = (0, shared.$)("#super-composer");
+            const input = (0, shared.$)("#super-input");
+            if (!form || !input) return;
+            shared.openPromptLibrary?.({
+              form,
+              input,
+              owner: form._optDraft?.() || form._selectDraft?.() || null,
+            });
+          }, 60);
         },
       });
       shared.subscribePromptButtons?.((cfg, err) => pbCtrl?.syncFromShared?.(cfg, err));

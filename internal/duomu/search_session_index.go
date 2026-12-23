@@ -3195,6 +3195,17 @@ func (s *Server) searchLocalSessionIndex(
 	for k := range opts.ExtraBlocked {
 		blocked[k] = true
 	}
+	var blockedPanes map[string]bool
+	for k := range blocked {
+		if rest, ok := strings.CutPrefix(k, "pane:"); ok {
+			if local, m := split(rest); local != "" && m == "" {
+				if blockedPanes == nil {
+					blockedPanes = map[string]bool{}
+				}
+				blockedPanes[local] = true
+			}
+		}
+	}
 
 	var archivedKeys map[string]bool
 	var indexedCount int
@@ -3233,7 +3244,10 @@ func (s *Server) searchLocalSessionIndex(
 					hashes = make([]uint64, 0, len(snap.rows))
 				}
 				for i, r := range snap.rows {
-					if blocked[r.SessionKey] {
+					if blocked[r.SessionKey] || (r.PaneID != "" && blockedPanes[r.PaneID]) {
+						if r.SessionKey != "" {
+							blocked[r.SessionKey] = true
+						}
 						continue
 					}
 					indexedCount++
@@ -3355,6 +3369,27 @@ func (s *Server) searchLocalSessionIndex(
 			}
 			where = append(where, "json_extract(d.route_json, '$.session_key') NOT IN (SELECT value FROM json_each(?))")
 			filterArgs = append(filterArgs, string(blockedJSON))
+		}
+	}
+	if len(blockedPanes) > 0 {
+		panes := make([]string, 0, len(blockedPanes))
+		for p := range blockedPanes {
+			panes = append(panes, p)
+		}
+		sort.Strings(panes)
+		if len(panes) <= 400 {
+			marks := strings.TrimSuffix(strings.Repeat("?,", len(panes)), ",")
+			where = append(where, "COALESCE(json_extract(d.route_json, '$.pane_id'), '') NOT IN ("+marks+")")
+			for _, p := range panes {
+				filterArgs = append(filterArgs, p)
+			}
+		} else {
+			panesJSON, err := json.Marshal(panes)
+			if err != nil {
+				return out, fmt.Errorf("marshal blocked pane ids: %w", err)
+			}
+			where = append(where, "COALESCE(json_extract(d.route_json, '$.pane_id'), '') NOT IN (SELECT value FROM json_each(?))")
+			filterArgs = append(filterArgs, string(panesJSON))
 		}
 	}
 

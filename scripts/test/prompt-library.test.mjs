@@ -968,3 +968,179 @@ test("colon popover syncs cursor on keyup/click/compositionend, resets IME on bl
   input.dispatchEvent({ type: "keyup", key: "ArrowUp" });
   assert.equal(pop.hidden, true, "ArrowUp keyup after prompt history recall must not open colon popover");
 });
+
+test("openPromptLibrary resolves #super-composer fallback when ctx is omitted and hooks pass composer context", async () => {
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const makeEl = (tag, id = "") => {
+    const listeners = new Map();
+    const el = {
+      tagName: tag.toUpperCase(),
+      id,
+      className: "",
+      value: "",
+      hidden: false,
+      disabled: false,
+      open: false,
+      dataset: {},
+      textContent: "",
+      innerHTML: "",
+      selectionStart: 0,
+      selectionEnd: 0,
+      style: {},
+      children: [],
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatchEvent(ev) {
+        for (const fn of listeners.get(ev.type) || []) fn(ev);
+      },
+      focus() {},
+      setSelectionRange(s, e) { el.selectionStart = s; el.selectionEnd = e; },
+      showModal() { el.open = true; },
+      close() { el.open = false; el.dispatchEvent({ type: "close" }); },
+      replaceChildren() { el.innerHTML = ""; },
+      querySelector(sel) {
+        if (sel === "textarea") return superInput;
+        if (sel === ".cbox") return cbox;
+        return null;
+      },
+      querySelectorAll() { return []; },
+      insertAdjacentHTML() {},
+      insertAdjacentElement() {},
+      closest() { return null; },
+    };
+    return el;
+  };
+
+  const cbox = makeEl("div");
+  const superForm = makeEl("form", "super-composer");
+  const superInput = makeEl("textarea", "super-input");
+  superInput.value = "当前主对话草稿";
+  const draftOwner = { loading: Promise.resolve(), writing: Promise.resolve() };
+  superForm._selectDraft = () => draftOwner;
+
+  const dlg = makeEl("dialog", "prompt-library");
+  const titleEl = makeEl("h3", "prompt-library-title");
+  const tools = makeEl("div", "prompt-library-tools");
+  const body = makeEl("div", "prompt-library-body");
+  const note = makeEl("p", "prompt-library-note");
+  const foot = makeEl("footer", "prompt-library-foot");
+  const errorEl = makeEl("p", "prompt-library-error");
+  const notice = makeEl("div", "prompt-draft-notice");
+  const byId = new Map([
+    ["#super-composer", superForm],
+    ["#super-input", superInput],
+    ["#super-composer .cbox", cbox],
+    ["#prompt-library", dlg],
+    ["#prompt-library-title", titleEl],
+    ["#prompt-library-tools", tools],
+    ["#prompt-library-body", body],
+    ["#prompt-library-note", note],
+    ["#prompt-library-foot", foot],
+    ["#prompt-library-error", errorEl],
+    ["#prompt-draft-notice", notice],
+    ["#v-duomu", makeEl("div", "v-duomu")],
+  ]);
+
+  const templates = [{ id: "tpl-1", title: "复盘模板", text: "请按结论、依据、下一步复盘" }];
+  const modules = [];
+  const shared = {
+    $: (sel) => byId.get(sel) || null,
+    $$: () => [],
+    esc,
+    api: async () => ({ items: templates }),
+    busy: () => {},
+    toast: () => {},
+    ask: async () => true,
+    trackOverlay: () => {},
+    untrackOverlay: () => {},
+    touchMQ: { matches: false },
+  };
+  const env = vm.createContext({
+    console,
+    document: { body: makeEl("body") },
+    Event: class { constructor(type) { this.type = type; } },
+    setTimeout,
+    clearTimeout,
+    DuomuI18n: { t: (k) => k, onChange: () => {} },
+    duomuApp: { register: (gen) => modules.push(gen) },
+    duomuPromptLibrary: core,
+  });
+  vm.runInContext(readFileSync(new URL("../../web/app-prompt-library.js", import.meta.url), "utf8"), env);
+  const gens = modules.map((g) => g(shared));
+  for (const g of gens) Object.defineProperties(shared, Object.getOwnPropertyDescriptors(g.next().value || {}));
+  for (const g of gens) g.next();
+
+  // 1. Calling openPromptLibrary() without ctx resolves #super-composer/#super-input and renders loaded items.
+  await shared.openPromptLibrary();
+  assert.equal(dlg.open, true);
+  assert.doesNotMatch(body.innerHTML, /common\.loading/, "dialog must finish loading instead of sticking on common.loading");
+  assert.match(body.innerHTML, /复盘模板/, "loaded templates must render when opened without explicit ctx");
+
+  // 2. Clicking 'new' must not throw TypeError and populates editor from #super-input.
+  const newBtn = makeEl("button");
+  newBtn.dataset = { action: "new" };
+  newBtn.closest = (sel) => (sel === "[data-action]" ? newBtn : null);
+  dlg.dispatchEvent({ type: "click", target: newBtn });
+  assert.match(body.innerHTML, /当前主对话草稿/);
+
+  // 3. Cancel back to list and click 'use' to append template into #super-input without TypeError.
+  const cancelBtn = makeEl("button");
+  cancelBtn.dataset = { action: "cancel" };
+  cancelBtn.closest = (sel) => (sel === "[data-action]" ? cancelBtn : null);
+  dlg.dispatchEvent({ type: "click", target: cancelBtn });
+
+  const useBtn = makeEl("button");
+  useBtn.dataset = { action: "use", id: "tpl-1" };
+  useBtn.closest = (sel) => (sel === "[data-action]" ? useBtn : null);
+  dlg.dispatchEvent({ type: "click", target: useBtn });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(dlg.open, false);
+  assert.match(superInput.value, /当前主对话草稿/);
+  assert.match(superInput.value, /请按结论、依据、下一步复盘/);
+
+  // 4. Verify app-automation-hooks.js passes { form, input, owner } after routing to #/collie.
+  const hookModules = [];
+  let pbOpts = null;
+  let routed = 0;
+  let openedCtx = null;
+  const scheduled = [];
+  const hookShared = {
+    $: (sel) => byId.get(sel) || null,
+    api: async () => ({}),
+    toast: () => {},
+    busy: () => {},
+    ask: async () => true,
+    route: () => { routed++; },
+    openPromptLibrary: (ctx) => { openedCtx = ctx; },
+  };
+  const hookEnv = vm.createContext({
+    console,
+    location: { hash: "#/auto/hooks/ext/prompt-buttons" },
+    window: {
+      duomuPromptButtonsSettings: {
+        createController: (opts) => {
+          pbOpts = opts;
+          return { state: {}, openEditor() {}, syncFromShared() {} };
+        },
+      },
+    },
+    setTimeout: (fn) => { scheduled.push(fn); return scheduled.length; },
+    duomuApp: { register: (gen) => hookModules.push(gen) },
+  });
+  vm.runInContext(readFileSync(new URL("../../web/app-automation-hooks.js", import.meta.url), "utf8"), hookEnv);
+  const hGens = hookModules.map((g) => g(hookShared));
+  for (const g of hGens) Object.defineProperties(hookShared, Object.getOwnPropertyDescriptors(g.next().value || {}));
+  for (const g of hGens) g.next();
+  hookShared.openPromptButtonEditor("nonexistent");
+  assert.ok(pbOpts && typeof pbOpts.openPromptLibrary === "function");
+  pbOpts.openPromptLibrary();
+  assert.equal(hookEnv.location.hash, "#/collie");
+  assert.equal(routed, 1);
+  assert.equal(scheduled.length, 1);
+  scheduled[0]();
+  assert.equal(openedCtx?.form, superForm);
+  assert.equal(openedCtx?.input, superInput);
+  assert.equal(openedCtx?.owner, draftOwner);
+});

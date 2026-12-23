@@ -819,11 +819,18 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 			o.SessionKey = qKey
 			if o.PaneID != "" {
 				o.PaneID = join(o.PaneID, m)
+				if blocked["pane:"+o.PaneID] {
+					blocked[qKey] = true
+					return o, "", false
+				}
 			}
 			if o.ExtID != "" {
 				o.ExtID = join(o.ExtID, m)
 			}
-		} else if blocked[qKey] {
+		} else if blocked[qKey] || (o.PaneID != "" && blocked["pane:"+o.PaneID]) {
+			if qKey != "" {
+				blocked[qKey] = true
+			}
 			return o, "", false
 		}
 		if o.SourceType == "history" {
@@ -1365,11 +1372,14 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 			h.DocID = qualifyRemoteDocID(h.DocID, qKey, h.Loc)
 			if h.PaneID != "" {
 				h.PaneID = join(h.PaneID, m)
+				if blocked["pane:"+h.PaneID] {
+					return mergedSearchHit{}, "", false
+				}
 			}
 			if h.ExtID != "" {
 				h.ExtID = join(h.ExtID, m)
 			}
-		} else if qKey != "" && blocked[qKey] {
+		} else if (qKey != "" && blocked[qKey]) || (h.PaneID != "" && blocked["pane:"+h.PaneID]) {
 			return mergedSearchHit{}, "", false
 		}
 		if h.SourceType == "history" {

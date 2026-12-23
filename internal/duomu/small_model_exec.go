@@ -23,9 +23,10 @@ type smallModelNodeRequest struct {
 }
 
 type smallModelNodeResponse struct {
-	StatusCode int    `json:"status_code"`
-	Body       []byte `json:"body,omitempty"`
-	Error      string `json:"error,omitempty"`
+	StatusCode  int    `json:"status_code"`
+	ContentType string `json:"content_type,omitempty"`
+	Body        []byte `json:"body,omitempty"`
+	Error       string `json:"error,omitempty"`
 	// Failure carries the node-side transport classification of Error.
 	Failure smallModelCallFailure `json:"failure,omitempty"`
 }
@@ -239,9 +240,13 @@ func (sm *smallModelHost) doNodeHTTP(req *http.Request, proxyURL, machine string
 	if out.StatusCode < 100 || out.StatusCode > 599 {
 		return nil, errors.New("节点返回了无效的小模型响应状态")
 	}
+	header := make(http.Header)
+	if ct := strings.TrimSpace(out.ContentType); ct != "" {
+		header.Set("Content-Type", ct)
+	}
 	return &http.Response{
 		StatusCode: out.StatusCode,
-		Header:     make(http.Header),
+		Header:     header,
 		Body:       io.NopCloser(bytes.NewReader(out.Body)),
 		Request:    req,
 	}, nil
@@ -305,7 +310,11 @@ func (sm *smallModelHost) serveNodeHTTP(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusOK, smallModelNodeFailure(errors.Join(readErr, closeErr), smallModelRequestAPIKey(req.Header), in.ProxyURL))
 		return
 	}
-	writeJSON(w, http.StatusOK, smallModelNodeResponse{StatusCode: resp.StatusCode, Body: raw})
+	writeJSON(w, http.StatusOK, smallModelNodeResponse{
+		StatusCode:  resp.StatusCode,
+		ContentType: resp.Header.Get("Content-Type"),
+		Body:        raw,
+	})
 }
 
 // smallModelNodeFailure keeps the transport classification so the hub reports

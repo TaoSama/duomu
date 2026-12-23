@@ -103,8 +103,18 @@ duomuApp.register(function* (shared) {
     for (const ctrl of colonControllers) ctrl.reset();
     if (dlg.open) dlg.close();
   }
+  function resolveContext(ctx) {
+    if (ctx?.form && ctx?.input) return ctx;
+    const form = ctx?.form || (0, shared.$)("#super-composer");
+    const input = ctx?.input || (form ? (0, shared.$)("textarea", form) : null) || (0, shared.$)("#super-input");
+    if (!form || !input) return null;
+    const owner = ctx?.owner !== undefined ? ctx.owner : (form._optDraft?.() || form._selectDraft?.() || null);
+    return { ...(ctx || {}), form, input, owner };
+  }
   async function open(ctx) {
-    context = ctx;
+    const resolved = resolveContext(ctx);
+    if (!resolved) return;
+    context = resolved;
     view = "list"; tab = "templates"; query = ""; current = null; lastSaved = "";
     templateState = "loading";
     notice.hidden = true;

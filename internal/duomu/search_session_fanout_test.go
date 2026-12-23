@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -661,4 +662,239 @@ func TestSearchSessionsMultiNodeRealTunnelFanoutDegradationAndRace(t *testing.T)
 		nodeAlpha.runSessionSearchIndexPass(50*time.Millisecond, true)
 	}()
 	wg.Wait()
+}
+
+func TestSessionSearchPaneExcludeBeforeSessionSynced(t *testing.T) {
+	hubSrv, sp := newTestSessionSearchServer(t)
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	now := time.Now()
+
+	localPublicID := "aaaa1111-1111-2222-3333-000000000001"
+	localSecretID := "aaaa1111-1111-2222-3333-000000000002"
+	localPaneID := "p-local-secret"
+
+	// Set up Hub local fakeHerdr pane for localSecretID so Hub indexes it with pane_id = p-local-secret.
+	hubProj := filepath.Join(hubSrv.home, ".claude", "projects", "-projects-local-pane")
+	if err := os.MkdirAll(hubProj, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hubProj, localPublicID+".jsonl"), []byte(fmt.Sprintf(
+		`{"type":"user","cwd":"/projects/local-pane","timestamp":%q,"message":{"content":"公开普通会话 pane_privacy_common_tok public_only_tok"}}`+"\n",
+		now.Add(-2*time.Minute).UTC().Format(time.RFC3339),
+	)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hubProj, localSecretID+".jsonl"), []byte(fmt.Sprintf(
+		`{"type":"user","cwd":"/projects/local-pane","timestamp":%q,"message":{"content":"本机隐私窗格 pane_privacy_common_tok local_secret_pane_tok"}}`+"\n",
+		now.Add(-1*time.Minute).UTC().Format(time.RFC3339),
+	)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hubSrv.herdr = newHerdr("", "hub-local", hubSrv.home)
+	hubSrv.herdr.local.conn.dial = (&fakeHerdr{
+		ws: map[string]string{"ws1": "main"},
+		panes: map[string]*fakePane{
+			localPaneID: {ws: "ws1", name: "priv-local", kind: "claude", cwd: "/projects/local-pane", session: localSecretID},
+		},
+	}).dial
+	// Index BEFORE registering the restricted worker so the local DB holds the session with pane_id = p-local-secret.
+	hubSrv.runSessionSearchIndexPass(2*time.Second, false)
+
+	hubSrv.auths = newAuth(sp.db, hubSrv.token)
+	hubSrv.auths.devices[hashToken("tok-pane-node")] = &Device{ID: "node-pane", Name: "Pane Node", Kind: "machine"}
+	hubSrv.auths.devices[hashToken("tok-legacy-node")] = &Device{ID: "node-legacy", Name: "Legacy Node", Kind: "machine"}
+
+	hubMux := http.NewServeMux()
+	hubMux.HandleFunc("GET "+nodeConnectPath, hubSrv.nodeConnect)
+	hubMux.HandleFunc("POST /api/search/sessions", hubSrv.searchSessionsAuth)
+	hubHTTP := httptest.NewServer(hubMux)
+	defer hubHTTP.Close()
+
+	// Remote node with a restricted pane session (node does not have Super so it indexes all panes).
+	remoteSecretID := "bbbb2222-1111-2222-3333-000000000001"
+	remotePublicID := "bbbb2222-1111-2222-3333-000000000002"
+	remotePaneID := "p-remote-secret"
+	nodePaneSrv, stopPaneNode := startRealSearchNode(t, hubHTTP.URL, "node-pane", "Pane Node", "tok-pane-node", t.TempDir(), func(ns *Server) {
+		cdir := filepath.Join(ns.home, ".claude", "projects", "-projects-remote-pane")
+		if err := os.MkdirAll(cdir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.WriteFile(filepath.Join(cdir, remotePublicID+".jsonl"), []byte(fmt.Sprintf(
+			`{"type":"user","cwd":"/projects/remote-pane","timestamp":%q,"message":{"content":"远端普通会话 pane_privacy_common_tok remote_public_tok"}}`+"\n",
+			now.Add(-3*time.Minute).UTC().Format(time.RFC3339),
+		)), 0o600)
+		_ = os.WriteFile(filepath.Join(cdir, remoteSecretID+".jsonl"), []byte(fmt.Sprintf(
+			`{"type":"user","cwd":"/projects/remote-pane","timestamp":%q,"message":{"content":"远端隐私窗格 pane_privacy_common_tok remote_secret_pane_tok"}}`+"\n",
+			now.Add(-30*time.Second).UTC().Format(time.RFC3339),
+		)), 0o600)
+		ns.herdr.local.conn.dial = (&fakeHerdr{
+			ws: map[string]string{"ws1": "main"},
+			panes: map[string]*fakePane{
+				remotePaneID: {ws: "ws1", name: "priv-remote", kind: "claude", cwd: "/projects/remote-pane", session: remoteSecretID},
+			},
+		}).dial
+	})
+	defer stopPaneNode()
+
+	// Simulated older remote node that ignores ExcludeKeys, testing Hub qualifyOption/qualifyHit defense-in-depth.
+	legacySecretID := "cccc3333-1111-2222-3333-000000000001"
+	legacyPaneID := "p-legacy-secret"
+	stripExcludeKeys := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == nodeSessionSearchPath && r.Method == http.MethodPost {
+				raw, _ := io.ReadAll(r.Body)
+				var payload map[string]any
+				if json.Unmarshal(raw, &payload) == nil {
+					delete(payload, "exclude_keys")
+					rewritten, _ := json.Marshal(payload)
+					r.Body = io.NopCloser(bytes.NewReader(rewritten))
+					r.ContentLength = int64(len(rewritten))
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+	_, stopLegacyNode := startRealSearchNodeWithMiddleware(t, hubHTTP.URL, "node-legacy", "Legacy Node", "tok-legacy-node", t.TempDir(), func(ns *Server) {
+		cdir := filepath.Join(ns.home, ".claude", "projects", "-projects-legacy-pane")
+		if err := os.MkdirAll(cdir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.WriteFile(filepath.Join(cdir, legacySecretID+".jsonl"), []byte(fmt.Sprintf(
+			`{"type":"user","cwd":"/projects/legacy-pane","timestamp":%q,"message":{"content":"旧节点隐私窗格 pane_privacy_common_tok legacy_secret_pane_tok"}}`+"\n",
+			now.Add(-20*time.Second).UTC().Format(time.RFC3339),
+		)), 0o600)
+		ns.herdr.local.conn.dial = (&fakeHerdr{
+			ws: map[string]string{"ws1": "main"},
+			panes: map[string]*fakePane{
+				legacyPaneID: {ws: "ws1", name: "priv-legacy", kind: "claude", cwd: "/projects/legacy-pane", session: legacySecretID},
+			},
+		}).dial
+	}, stripExcludeKeys)
+	defer stopLegacyNode()
+
+	waitMachineSearchReady(t, hubSrv, "node-pane")
+	waitMachineSearchReady(t, hubSrv, "node-legacy")
+
+	// Register restricted/external-subscribed workers with PaneID populated and Session EMPTY (initial spawn window).
+	sp.mu.Lock()
+	sp.st.Workers["priv-local"] = &Worker{
+		Name:       "priv-local",
+		Kind:       "claude",
+		PaneID:     localPaneID,
+		Session:    "",
+		Restricted: true,
+		Status:     "running",
+	}
+	sp.st.Workers["priv-remote"] = &Worker{
+		Name:    "priv-remote",
+		Machine: "node-pane",
+		Kind:    "claude",
+		PaneID:  join(remotePaneID, "node-pane"),
+		Session: "",
+		Thread:  "ext:larkx:oc_private_chat",
+		Status:  "running",
+	}
+	sp.st.Workers["priv-legacy"] = &Worker{
+		Name:       "priv-legacy",
+		Machine:    "node-legacy",
+		Kind:       "claude",
+		PaneID:     join(legacyPaneID, "node-legacy"),
+		Session:    "",
+		Restricted: true,
+		Status:     "running",
+	}
+	sp.mu.Unlock()
+
+	postSearch := func(req sessionSearchRequest) sessionSearchResponse {
+		t.Helper()
+		b, _ := json.Marshal(req)
+		httpReq, err := http.NewRequest(http.MethodPost, hubHTTP.URL+"/api/search/sessions", bytes.NewReader(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		httpReq.Header.Set("Authorization", "Bearer "+hubSrv.token)
+		httpReq.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(httpReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("POST /api/search/sessions status=%d", resp.StatusCode)
+		}
+		var out sessionSearchResponse
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	assertNoSecretLeak := func(label string, resp sessionSearchResponse) {
+		t.Helper()
+		for _, h := range resp.Results {
+			if h.Session == localSecretID || h.Session == remoteSecretID || h.Session == legacySecretID ||
+				strings.Contains(h.Snippet, "secret_pane_tok") {
+				t.Fatalf("%s leaked restricted pane hit: %+v", label, h)
+			}
+		}
+		for _, o := range resp.Sessions {
+			if o.Session == localSecretID || o.Session == remoteSecretID || o.Session == legacySecretID {
+				t.Fatalf("%s leaked restricted pane session option: %+v", label, o)
+			}
+		}
+	}
+
+	// 1. Keyword search across all machines must only return the 2 public sessions.
+	kw := postSearch(sessionSearchRequest{Query: "pane_privacy_common_tok", Limit: 20})
+	assertNoSecretLeak("keyword", kw)
+	if len(kw.Results) != 2 {
+		t.Fatalf("keyword hits = %d, want 2 public hits; hits=%+v", len(kw.Results), kw.Results)
+	}
+	if len(kw.Sessions) != 2 {
+		t.Fatalf("keyword sessions = %d, want 2 public sessions; sessions=%+v", len(kw.Sessions), kw.Sessions)
+	}
+
+	// 2. Empty-state browse must exclude restricted panes from both Hits and Sessions.
+	browse := postSearch(sessionSearchRequest{Browse: true, Limit: 20})
+	assertNoSecretLeak("browse", browse)
+	if len(browse.Results) != 2 {
+		t.Fatalf("browse hits = %d, want 2 public hits; hits=%+v", len(browse.Results), browse.Results)
+	}
+
+	// 3. Direct queries targeting the secret tokens or real session_key must return 0 hits.
+	for _, q := range []string{"local_secret_pane_tok", "remote_secret_pane_tok", "legacy_secret_pane_tok"} {
+		r := postSearch(sessionSearchRequest{Query: q, Limit: 10})
+		assertNoSecretLeak("direct-"+q, r)
+		if len(r.Results) != 0 {
+			t.Fatalf("direct search %q leaked %d hits: %+v", q, len(r.Results), r.Results)
+		}
+	}
+	directByKey := postSearch(sessionSearchRequest{Query: "local_secret_pane_tok", Session: sessionKey("", "claude", localSecretID), Limit: 10})
+	if len(directByKey.Results) != 0 {
+		t.Fatalf("direct local session_key search leaked restricted pane: %+v", directByKey.Results)
+	}
+	directRemoteByKey := postSearch(sessionSearchRequest{Query: "remote_secret_pane_tok", Session: sessionKey("node-pane", "claude", remoteSecretID), Limit: 10})
+	if len(directRemoteByKey.Results) != 0 {
+		t.Fatalf("direct remote session_key search leaked restricted pane: %+v", directRemoteByKey.Results)
+	}
+
+	// 4. Verify local and node-side coverage counts & session hashes also exclude blocked panes.
+	localResp, err := hubSrv.searchLocalSessionIndex(context.Background(), sessionSearchRequest{Browse: true, Limit: 20}, localSearchOptions{IncludeMeta: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if localResp.Coverage.IndexedSessions != 1 || len(localResp.IndexedSessionHashes) != 1 || len(localResp.Sessions) != 1 {
+		t.Fatalf("local coverage leaked restricted pane: indexed=%d hashes=%d sessions=%d", localResp.Coverage.IndexedSessions, len(localResp.IndexedSessionHashes), len(localResp.Sessions))
+	}
+	nodeResp, err := nodePaneSrv.searchLocalSessionIndex(context.Background(), sessionSearchRequest{Browse: true, Limit: 20}, localSearchOptions{
+		IncludeMeta:  true,
+		ExtraBlocked: map[string]bool{"pane:" + remotePaneID: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nodeResp.Coverage.IndexedSessions != 1 || len(nodeResp.IndexedSessionHashes) != 1 || len(nodeResp.Sessions) != 1 {
+		t.Fatalf("node coverage leaked restricted pane: indexed=%d hashes=%d sessions=%d", nodeResp.Coverage.IndexedSessions, len(nodeResp.IndexedSessionHashes), len(nodeResp.Sessions))
+	}
 }

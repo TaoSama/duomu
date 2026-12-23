@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -314,24 +315,89 @@ func (sp *Super) watchDeliveryGroupRepliedLocked(q sqlQuerier, groupID string) e
 	return nil
 }
 
-// watchReplyBatchLocked returns the merged batch or coalesced watch trigger a
-// send answers, if any. It may read SQLite, so call it before opening the
-// send's transaction.
+// watchReplyBatchLocked returns the watch trigger a send answers, if any.
+// It may read SQLite, so call it before opening the send's transaction.
 func (sp *Super) watchReplyBatchLocked(o *OutboxItem) (*Trigger, error) {
 	if o.Trigger == "" {
 		return nil, nil
 	}
 	t, err := sp.deliveryTriggerLocked(o.Trigger)
-	if err != nil || t == nil || (t.WatchBatchID == "" && t.WatchDeliveryGroup == "") {
+	if err != nil || t == nil {
 		return nil, err
+	}
+	if t.WatchBatchID == "" && t.WatchDeliveryGroup == "" && o.WatchRuleID == "" {
+		return nil, nil
 	}
 	return t, nil
 }
 
-// checkWatchReplyTx enforces the batch, coalesced delivery group, approval and
-// quota limits in the transaction that persists the send, so concurrent replies
-// cannot both pass. A quota refusal is written to the hit ledger in the same
-// transaction; the caller commits it without the send.
+// watchTriggerAutoSelfRepliedLocked reports whether the source message(s) of
+// an automatic watch reply have already been manually answered by the user,
+// returning the hit ledger keys to mark as cancelled_self_replied.
+func (sp *Super) watchTriggerAutoSelfRepliedLocked(q singleRowQuerier, o *OutboxItem, trig *Trigger) (bool, []string) {
+	if sp == nil || o == nil || trig == nil {
+		return false, nil
+	}
+	conv := o.Conv
+	if trig.WatchOriginThread != "" {
+		if _, c, ok := channelOf(trig.WatchOriginThread); ok {
+			conv = c
+		}
+	}
+	chatKind := watchTriggerChatKind(trig)
+	if len(trig.WatchBatchMsgs) > 0 {
+		var keys []string
+		for _, m := range trig.WatchBatchMsgs {
+			at := m.At
+			if at.IsZero() {
+				at = trig.watchLatestMsgAt()
+			}
+			mConv := conv
+			if m.Thread != "" {
+				if _, c, ok := channelOf(m.Thread); ok {
+					mConv = c
+				}
+			}
+			mChatKind := firstNonEmpty(m.ChatKind, chatKind)
+			mTopic := firstNonEmpty(m.Topic, topicOf(m.Thread))
+			if !sp.isWatchMsgSelfRepliedLocked(q, mConv, mChatKind, m.MsgID, m.RootID, mTopic, at) {
+				return false, nil
+			}
+			if m.MsgKey != "" && !slices.Contains(keys, m.MsgKey) {
+				keys = append(keys, m.MsgKey)
+			}
+		}
+		if o.WatchMsgKey != "" && !slices.Contains(keys, o.WatchMsgKey) {
+			keys = append(keys, o.WatchMsgKey)
+		}
+		if trig.WatchMsgKey != "" && !slices.Contains(keys, trig.WatchMsgKey) {
+			keys = append(keys, trig.WatchMsgKey)
+		}
+		return true, keys
+	}
+	msgID := trig.WatchOriginMsgID
+	if msgID == "" && o.WatchMsgKey != "" {
+		if idx := strings.LastIndex(o.WatchMsgKey, ":"); idx >= 0 && idx+1 < len(o.WatchMsgKey) {
+			msgID = o.WatchMsgKey[idx+1:]
+		}
+	}
+	topic := firstNonEmpty(trig.WatchOriginTopic, topicOf(trig.WatchOriginThread))
+	msgAt := trig.watchLatestMsgAt()
+	if !sp.isWatchMsgSelfRepliedLocked(q, conv, chatKind, msgID, trig.WatchOriginRootID, topic, msgAt) {
+		return false, nil
+	}
+	keys := watchTriggerHitKeys(trig)
+	if o.WatchMsgKey != "" && !slices.Contains(keys, o.WatchMsgKey) {
+		keys = append(keys, o.WatchMsgKey)
+	}
+	return true, keys
+}
+
+// checkWatchReplyTx enforces the batch, coalesced delivery group, approval,
+// self-reply guard, and quota limits in the transaction that persists the send,
+// so concurrent replies cannot both pass. Quota and self-reply refusals are
+// written to the hit ledger in the same transaction; the caller commits them
+// without the send.
 func (sp *Super) checkWatchReplyTx(tx *sql.Tx, o *OutboxItem, batch *Trigger) error {
 	if batch != nil && batch.WatchBatchID != "" {
 		if err := sp.watchBatchRepliedLocked(tx, batch.WatchBatchID); err != nil {
@@ -365,6 +431,14 @@ func (sp *Super) checkWatchReplyTx(tx *sql.Tx, o *OutboxItem, batch *Trigger) er
 		}
 	}
 	_, rule := sp.watchByIDLocked(o.WatchRuleID)
+	if o.WatchReplyKind == watchReplyKindAuto && (rule == nil || !rule.IncludeSelf) {
+		if replied, keys := sp.watchTriggerAutoSelfRepliedLocked(tx, o, batch); replied {
+			if err := markWatchHitsSelfRepliedTx(tx, o.WatchRuleID, keys...); err != nil {
+				return err
+			}
+			return errWatchSelfReplied
+		}
+	}
 	if rule == nil {
 		return nil
 	}
@@ -381,10 +455,10 @@ func (sp *Super) checkWatchReplyTx(tx *sql.Tx, o *OutboxItem, batch *Trigger) er
 	return nil
 }
 
-// commitWatchReplyRefusal keeps the ledger note of a quota refusal.
+// commitWatchReplyRefusal keeps the ledger note of a quota or self-reply refusal.
 func commitWatchReplyRefusal(tx *sql.Tx, err error) error {
 	var quota watchQuotaError
-	if errors.As(err, &quota) {
+	if errors.As(err, &quota) || errors.Is(err, errWatchSelfReplied) {
 		if cerr := tx.Commit(); cerr != nil {
 			return cerr
 		}
