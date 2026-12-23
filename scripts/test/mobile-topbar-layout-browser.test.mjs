@@ -361,7 +361,7 @@ test("desktop 1440x900 and half-screen 900x760 preserve full metadata and 32px i
         idle: false,
         where: "host-a",
       });
-      await page.waitForTimeout(80);
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
       const m = await inspectHeader(page, "#v-duomu > .d-head");
       assert.equal(m.overflowX, false, `${label}: zero horizontal overflow`);
       assert.ok(m.kind && m.kind.fits && m.kind.width >= 75, `${label}: antigravity badge fully readable without truncation (w=${m.kind?.width})`);

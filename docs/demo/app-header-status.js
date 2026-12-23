@@ -210,8 +210,13 @@ duomuApp.register(function* (shared) {
       });
     });
     (0, shared.$$)("[data-hdr-slots]").forEach((el) => {
+      hsRO.observe(el);
       const head = el.closest(".d-head");
-      if (head) hsRO.observe(head);
+      if (head) {
+        hsRO.observe(head);
+        const title = head.querySelector(".d-title");
+        if (title) hsRO.observe(title);
+      }
     });
   }
   function activeHeaderModel() {
