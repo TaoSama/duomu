@@ -497,19 +497,49 @@ func parseHeadlessStreamErr(kind string, line []byte, envs ...[]string) string {
 }
 
 type cappedBuf struct {
-	b bytes.Buffer
+	b           bytes.Buffer
+	sawPostCap  bool
+	cutMidToken bool
+}
+
+func isCappedSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\r' || b == '\n'
 }
 
 func (c *cappedBuf) Write(p []byte) (int, error) {
 	const limit = 16 << 10
+	if len(p) == 0 {
+		return 0, nil
+	}
 	if rem := limit - c.b.Len(); rem > 0 {
 		if len(p) > rem {
 			c.b.Write(p[:rem])
+			if !isCappedSpace(p[rem-1]) && !isCappedSpace(p[rem]) {
+				c.cutMidToken = true
+			}
+			c.sawPostCap = true
 		} else {
 			c.b.Write(p)
+		}
+		return len(p), nil
+	}
+	if !c.sawPostCap {
+		c.sawPostCap = true
+		if raw := c.b.Bytes(); len(raw) > 0 && !isCappedSpace(raw[len(raw)-1]) && !isCappedSpace(p[0]) {
+			c.cutMidToken = true
 		}
 	}
 	return len(p), nil
 }
 
-func (c *cappedBuf) String() string { return c.b.String() }
+func (c *cappedBuf) String() string {
+	raw := c.b.Bytes()
+	if c.cutMidToken {
+		i := len(raw)
+		for i > 0 && !isCappedSpace(raw[i-1]) {
+			i--
+		}
+		raw = raw[:i]
+	}
+	return string(raw)
+}

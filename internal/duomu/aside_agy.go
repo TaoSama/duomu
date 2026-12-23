@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 )
 
@@ -227,10 +228,54 @@ func agyAsideOutput(ctx context.Context, out []byte, stderr string, runErr error
 
 var (
 	agyURLCredRe      = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s"'<>]+@`)
-	agyTruncURLCredRe = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s"'<>@:\[]+:[^/\s"'<>@]*[^\d/\s"'<>@][^/\s"'<>@]*$`)
+	agyTruncURLCredRe = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)([^/\s"'<>@:\[]+):([^/\s"'<>@]+)$`)
 	agyAuthSchemeRe   = regexp.MustCompile(`(?i)\b(bearer|basic)\s+([^\s"',;}{)\]]+)`)
 	agyInlineSecretRe = regexp.MustCompile(`(?i)\b([a-z0-9_-]*(?:token|api[_-]?key|secret|pass(?:word|wd)?)|authorization|proxy-authorization)["']?\s*([:=])\s*["']?([^\s"',;}{)\]&]+)["']?`)
 )
+
+func redactTruncatedURLCred(s string, envs [][]string) string {
+	loc := agyTruncURLCredRe.FindStringSubmatchIndex(s)
+	if loc == nil {
+		return s
+	}
+	scheme, head, tail := s[loc[2]:loc[3]], s[loc[4]:loc[5]], s[loc[6]:loc[7]]
+	allDigits := true
+	for i := 0; i < len(tail); i++ {
+		if tail[i] < '0' || tail[i] > '9' {
+			allDigits = false
+			break
+		}
+	}
+	redact := !allDigits || tail[0] == '0' || len(tail) > 5
+	if !redact {
+		if port, err := strconv.Atoi(tail); err != nil || port > 65535 {
+			redact = true
+		}
+	}
+	for _, env := range envs {
+		if redact {
+			break
+		}
+		for _, k := range agyProxyEndpointKeys {
+			u, err := url.Parse(strings.TrimSpace(envLookup(env, k)))
+			if err != nil || u.User == nil {
+				continue
+			}
+			if u.User.Username() != "" && u.User.Username() == head {
+				redact = true
+				break
+			}
+			if pw, ok := u.User.Password(); ok && len(tail) >= 3 && strings.HasPrefix(pw, tail) {
+				redact = true
+				break
+			}
+		}
+	}
+	if !redact {
+		return s
+	}
+	return s[:loc[0]] + scheme + "[REDACTED]"
+}
 
 // redactAgyErrorText scrubs proxy URL credentials, Bearer/Basic/API tokens,
 // inline secret assignments, and any exact proxy password substrings in envs.
@@ -256,7 +301,7 @@ func redactAgyErrorText(s string, envs ...[]string) string {
 		}
 	}
 	s = agyURLCredRe.ReplaceAllString(s, "$1[REDACTED]@")
-	s = agyTruncURLCredRe.ReplaceAllString(s, "$1[REDACTED]")
+	s = redactTruncatedURLCred(s, envs)
 	s = agyAuthSchemeRe.ReplaceAllString(s, "$1 [REDACTED]")
 	s = secretBearerRe.ReplaceAllString(s, "$1 [REDACTED]")
 	s = secretPrefixRe.ReplaceAllString(s, "[REDACTED]")
