@@ -221,6 +221,7 @@ type sessionSearchIndexer struct {
 	fgActive         atomic.Int32
 	indexing         atomic.Bool
 	initialPassDone  atomic.Bool
+	backfillClean    bool // guarded by mu
 	bgStarted        atomic.Bool
 	remotePurgeDone  atomic.Bool
 	remotePurgeErrMu sync.Mutex
@@ -2552,6 +2553,7 @@ func (s *Server) runSessionSearchIndexPassBatch(sliceBudget time.Duration, respe
 	idx.discoveredCount.Store(int64(len(candidates)))
 	progressed := 0
 	yieldedAny := false
+	failedAny := false
 	for i, cand := range candidates {
 		if ctx.Err() != nil || s.searchSessionStopped() {
 			return false
@@ -2580,6 +2582,7 @@ func (s *Server) runSessionSearchIndexPassBatch(sliceBudget time.Duration, respe
 			continue
 		}
 		if err != nil && !errors.Is(err, context.Canceled) {
+			failedAny = true
 			log.Printf("search: session index %s: %v", cand.SessionKey, err)
 			continue
 		}
@@ -2600,10 +2603,16 @@ func (s *Server) runSessionSearchIndexPassBatch(sliceBudget time.Duration, respe
 	}
 	if !yieldedAny && ctx.Err() == nil && !s.searchSessionStopped() {
 		hadPending := idx.pendingBackfill.Swap(0) > 0
-		wasDone := idx.initialPassDone.Swap(true)
+		idx.initialPassDone.Store(true)
 		s.reconcileRemovedLocalSessionIndexes(ctx, db, candidates, incompleteKinds)
-		if progressed > 0 && (!wasDone || hadPending) {
-			log.Printf("search: backfill pass complete discovered=%d updated=%d pending=0", len(candidates), progressed)
+		if failedAny || len(incompleteKinds) > 0 {
+			idx.backfillClean = false
+		} else {
+			wasClean := idx.backfillClean
+			idx.backfillClean = true
+			if progressed > 0 && (!wasClean || hadPending) {
+				log.Printf("search: backfill pass complete discovered=%d updated=%d pending=0", len(candidates), progressed)
+			}
 		}
 	}
 	return yieldedAny

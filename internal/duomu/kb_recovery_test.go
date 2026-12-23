@@ -211,8 +211,8 @@ func TestKBRemoteWorkbenchBacksOffNonCanceledFailures(t *testing.T) {
 				t.Fatalf("scan error = %v, want %v", err, tc.want)
 			}
 			if tc.want == context.Canceled {
-				if sources.workbenchNext.Load() != 0 {
-					t.Fatal("canceled scan entered backoff")
+				if sources.workbenchNext.Load() != 0 || sources.workbenchFails.Load() != 0 {
+					t.Fatalf("canceled scan mutated backoff state: next=%d fails=%d", sources.workbenchNext.Load(), sources.workbenchFails.Load())
 				}
 				return
 			}
@@ -277,13 +277,15 @@ func TestKBRemoteWorkbenchBackoffEscalatesAndResets(t *testing.T) {
 
 	// Context cancellation neither enters backoff nor changes failure count.
 	sources.workbenchNext.Store(0)
+	beforeCancelFails := sources.workbenchFails.Load()
 	canceledCtx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if err := sources.workbenchDocs(canceledCtx, consume); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled err = %v, want context.Canceled", err)
 	}
-	if sources.workbenchNext.Load() != 0 {
-		t.Fatalf("canceled scan unexpectedly updated workbenchNext")
+	if sources.workbenchNext.Load() != 0 || sources.workbenchFails.Load() != beforeCancelFails {
+		t.Fatalf("canceled scan mutated backoff state: next=%d fails=%d want fails=%d",
+			sources.workbenchNext.Load(), sources.workbenchFails.Load(), beforeCancelFails)
 	}
 
 	// A successful scan resets consecutive failures and schedules normal interval.
