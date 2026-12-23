@@ -449,7 +449,7 @@ duomuApp.register(function* (shared) {
       if (w.conv && status === "error" && w.failed_trigger) {
         const retryLabel = globalThis.DuomuI18n?.t("conv.retryChannel") ?? "换通道重试";
         const ext = String(w.conv).split(":")[0] || "";
-        return chip + `<button type="button" class="chip tier-error-act" data-conv-retry-menu="${(0, shared.esc)(w.name)}" data-trigger="${(0, shared.esc)(w.failed_trigger)}" data-ext="${(0, shared.esc)(ext)}" aria-haspopup="menu" aria-expanded="false">${(0, shared.esc)(retryLabel)}${(0, shared.ico)("chevron-down")}</button>`;
+        return chip + `<button type="button" class="chip tier-error-act" data-conv-retry-menu="${(0, shared.esc)(w.name)}" data-trigger="${(0, shared.esc)(w.failed_trigger)}" data-ext="${(0, shared.esc)(ext)}" data-conv="${(0, shared.esc)(w.conv)}" aria-haspopup="menu" aria-expanded="false">${(0, shared.esc)(retryLabel)}${(0, shared.ico)("chevron-down")}</button>`;
       }
       return chip;
     }).join("");

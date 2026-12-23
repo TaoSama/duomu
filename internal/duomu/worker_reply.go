@@ -31,6 +31,7 @@ func (sp *Super) notifyConvErrorLocked(w *Worker, trigger, text string) {
 	if e != nil && trigger != "" {
 		e.RetryTrigger = trigger
 		e.RetryExt = extIDFromConv(w.Conv)
+		e.RetryConv = w.Conv
 	}
 }
 

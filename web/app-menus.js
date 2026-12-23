@@ -370,11 +370,13 @@ duomuApp.register(function* (shared) {
     const workerName = opener.dataset.convRetryMenu || "";
     if (!trigger) return;
     const worker = workerName ? shared.sup?.workers?.find((w) => w.name === workerName) : null;
-    const ext = opener.dataset.ext || (worker?.conv ? String(worker.conv).split(":")[0] : "");
+    const conv = opener.dataset.conv || worker?.conv || "";
+    const ext = opener.dataset.ext || (conv ? String(conv).split(":")[0] : "");
     const items = globalThis.duomuRouterRecovery?.convRetryOptions?.({
       sup: shared.sup,
       worker,
       ext,
+      conv,
       labels: shared.KIND_LABEL || {},
       machineName: (id) => (0, shared.machineName)(id),
     }) || [];

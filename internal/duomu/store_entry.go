@@ -38,6 +38,7 @@ type Entry struct {
 	TriggerID    string     `json:"trigger_id,omitempty"`
 	RetryTrigger string     `json:"retry_trigger,omitempty"`
 	RetryExt     string     `json:"retry_ext,omitempty"`
+	RetryConv    string     `json:"retry_conv,omitempty"`
 	// Verified trigger replied to, for cold-switch transcript provenance.
 	TailSourceTrigger string `json:"tail_source_trigger,omitempty"`
 	ClientID          string `json:"client_id,omitempty"`

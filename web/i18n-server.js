@@ -190,6 +190,7 @@
       "该会话未开启专属助手": "Dedicated assistant is not enabled for this conversation",
       "该请求正在投递中，请稍候": "This request is currently being delivered; please wait",
       "该请求正在换通道重试中，请稍候": "Channel switch retry is already in progress; please wait",
+      "该会话正在处理其他请求，请等待当前回合完成后再试": "This conversation is busy with another request — wait for the current turn to finish",
       "飞书会话授权已变更，无法重试": "Feishu conversation authorization changed and cannot be retried",
       "该飞书机器人已配置独立专属通道": "This Feishu bot uses its own dedicated channel",
       "该请求已发出或正在发送答复，无法重复重试": "A reply for this request has already been sent or is in progress",

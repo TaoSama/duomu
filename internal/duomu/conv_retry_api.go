@@ -11,9 +11,43 @@ import (
 	"time"
 )
 
-func (sp *Super) resolveConvChannelLocked(extMachine, channelID string) (convChannelTarget, string, int, string) {
+func (sp *Super) convWorkerBusyLocked(w *Worker, retryingTriggerID, thread string) bool {
+	if w != nil && !w.Ended && !w.Stopped && !w.stopping && !w.BotAgentRetiring {
+		if w.ConvTrigger != "" && w.ConvTrigger != retryingTriggerID {
+			return true
+		}
+		if w.DraftTrigger != "" && w.DraftTrigger != retryingTriggerID {
+			return true
+		}
+		if w.Background != nil && w.Background.clearAt.IsZero() && !w.RuntimeError {
+			return true
+		}
+		if !w.RuntimeError {
+			switch workerDisplayStatus(w) {
+			case "working", "starting", "compacting", "waiting":
+				return true
+			}
+		}
+	}
+	for _, other := range sp.st.Triggers {
+		if other == nil || other.ID == retryingTriggerID || len(other.Deliveries) == 0 {
+			continue
+		}
+		if thread != "" && other.Thread == thread {
+			return true
+		}
+		if w != nil && !w.Ended {
+			if _, delivering := other.Deliveries[w.Name]; delivering {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (sp *Super) resolveConvChannelLocked(dispatch routerTargetRef, channelID string) (convChannelTarget, string, int, string) {
 	st := sp.st.Settings
-	dispatch := dispatchConvTarget(st, extMachine)
+	dispatch = normalizedConvTarget(dispatch)
 	var target routerTargetRef
 	switch channelID {
 	case "active":
@@ -112,6 +146,7 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		writeConvRetryError(w, http.StatusBadRequest, "仅支持外部专属会话的请求")
 		return
 	}
+	_ = extID
 	topic := topicOf(trig.Thread)
 	conv, ok := s.ext.store.conv(convID)
 	if !ok {
@@ -143,13 +178,11 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if conv.Ext == larkBotID {
-		route := s.ext.larkBotRoute(conv, s.ext.settingWithSuperLocked(larkBotID))
-		if route.profile.Enabled && body.ChannelID != "default" {
-			sp.mu.Unlock()
-			writeConvRetryError(w, http.StatusBadRequest, "该飞书机器人已配置独立专属通道")
-			return
-		}
+	dispatch, botRoute := sp.convDispatchTargetLocked(conv)
+	if conv.Ext == larkBotID && botRoute.profile.Enabled && body.ChannelID != "default" {
+		sp.mu.Unlock()
+		writeConvRetryError(w, http.StatusBadRequest, "该飞书机器人已配置独立专属通道")
+		return
 	}
 	if dup, err := hasActiveTriggerAnswerExec(sp.db, convID, trig.ID); err != nil {
 		sp.mu.Unlock()
@@ -160,8 +193,13 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		writeConvRetryError(w, http.StatusConflict, "该请求已发出或正在发送答复，无法重复重试")
 		return
 	}
-	extMachine := s.ext.convMachineWithSuperLocked(extID)
-	target, label, status, errMsg := sp.resolveConvChannelLocked(extMachine, body.ChannelID)
+	old := sp.convWorkerLocked(conv, topic)
+	if sp.convWorkerBusyLocked(old, trig.ID, trig.Thread) {
+		sp.mu.Unlock()
+		writeConvRetryError(w, http.StatusConflict, "该会话正在处理其他请求，请等待当前回合完成后再试")
+		return
+	}
+	target, label, status, errMsg := sp.resolveConvChannelLocked(dispatch, body.ChannelID)
 	if status != http.StatusOK {
 		sp.mu.Unlock()
 		writeConvRetryError(w, status, errMsg)
@@ -189,7 +227,6 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 			sp.changed()
 		}
 	}
-	old := sp.convWorkerLocked(conv, topic)
 	if old == nil && body.Worker != "" {
 		if cand := sp.st.Workers[body.Worker]; cand != nil && cand.Conv == key {
 			old = cand
@@ -230,6 +267,11 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 	sp.mu.Lock()
 	delete(sp.convRetryInFlight, trig.ID)
 	inFlightHeld = false
+	if cur := sp.convWorkerLocked(conv, topic); sp.convWorkerBusyLocked(cur, trig.ID, trig.Thread) {
+		sp.mu.Unlock()
+		writeConvRetryError(w, http.StatusConflict, "该会话正在处理其他请求，请等待当前回合完成后再试")
+		return
+	}
 	if dup, err := hasActiveTriggerAnswerExec(sp.db, convID, trig.ID); err != nil {
 		sp.mu.Unlock()
 		writeConvRetryError(w, http.StatusInternalServerError, err.Error())

@@ -230,9 +230,25 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 	}
 	h.sp.mu.Lock()
 	now := h.sp.now()
-	st := h.sp.st.Settings
 	convCh := cloneConvChannelTarget(t.ConvChannel)
-	dispatch := dispatchConvTarget(st, extMachine)
+	dispatch, resolvedBotRoute := h.sp.convDispatchTargetLocked(conv)
+	if conv.Ext == larkBotID && !botRoute.profile.Enabled && resolvedBotRoute.profile.Enabled {
+		botRoute = resolvedBotRoute
+	}
+	if conv.Ext == larkBotID && botRoute.profile.Enabled {
+		p := botRoute.profile
+		kind := p.WorkerKind
+		if kind == "" {
+			kind = h.sp.st.Settings.WorkerKind
+		}
+		dispatch = normalizedConvTarget(routerTargetRef{
+			Kind:    kind,
+			Machine: botRoute.machine,
+			Alias:   p.WorkerAlias,
+			Model:   p.WorkerModel,
+			Effort:  p.WorkerEffort,
+		})
+	}
 	intended := dispatch
 	if convCh == nil && sameAlias && old.Session != "" && !botRoute.profile.Enabled {
 		intended = workerTargetRef(&old)
@@ -297,7 +313,7 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 		spec.FallbackGen = chosen.FallbackGen
 		machineSet = true
 		attempted = chosen.targetRef()
-	} else if sameAlias && old.Session != "" {
+	} else if convCh == nil && sameAlias && old.Session != "" {
 		spec.Resume = old.Session
 		if spec.BotAgentLaunch == "" {
 			spec.Machine, spec.Kind, spec.Alias = old.Machine, old.Kind, old.Alias
@@ -463,6 +479,7 @@ func (h *extHost) failConvStart(conv InboxConv, t *Trigger, reason string) {
 		if e != nil {
 			e.RetryTrigger = t.ID
 			e.RetryExt = conv.Ext
+			e.RetryConv = conv.ID
 		}
 		sp.changed()
 	}

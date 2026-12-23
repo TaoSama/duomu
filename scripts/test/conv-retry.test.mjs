@@ -184,17 +184,20 @@ test("convRetryEventRow and convRetryActions keep button outside <a> and stay bi
   }
 });
 
-test("convRetryOptions prefers per-extension conv_dispatch machine over worker_default (P1-6)", () => {
+test("convRetryOptions prefers per-conv conv_dispatch (bot profile) over per-ext and worker_default (P1-6 / R2 P1-3)", () => {
   const sup = {
     worker_default: { kind: "claude", machine: "machine-a", alias: "" },
     conv_dispatch: {
       larkx: { kind: "claude", machine: "machine-b", alias: "" },
+      "lark-bot": { kind: "claude", machine: "machine-offline", alias: "" },
+      "lark-bot:bot-1/oc_grp": { kind: "codex", machine: "", alias: "bot-codex" },
     },
     router: { kind: "claude", machine: "machine-a" },
   };
   const labels = { claude: "Claude", codex: "Codex" };
-  const machineName = (id) => ({ "machine-a": "Host-A", "machine-b": "Host-B" }[id] || id);
+  const machineName = (id) => ({ "machine-a": "Host-A", "machine-b": "Host-B", "machine-offline": "Host-Off" }[id] || id);
   const worker = { name: "larkx-dev", conv: "larkx:oc_1", kind: "claude", machine: "machine-b" };
+  const botWorker = { name: "lark-bot-err", conv: "lark-bot:bot-1/oc_grp", kind: "codex", machine: "", alias: "bot-codex" };
 
   for (const lang of ["zh", "en"]) {
     const opts = loadRecovery(lang).recovery.convRetryOptions({ sup, worker, labels, machineName });
@@ -202,6 +205,12 @@ test("convRetryOptions prefers per-extension conv_dispatch machine over worker_d
     assert.ok(def, `${lang}: default option missing`);
     assert.match(def.label, /Host-B/, `${lang}: dispatch option must show larkx's machine-b (Host-B), got ${def.label}`);
     assert.doesNotMatch(def.label, /Host-A/, `${lang}: must not show Settings.WorkerMachine (Host-A)`);
+
+    const botOpts = loadRecovery(lang).recovery.convRetryOptions({ sup, worker: botWorker, labels, machineName });
+    const botDef = botOpts.find((o) => o.id === "default");
+    assert.ok(botDef, `${lang}: bot default option missing`);
+    assert.match(botDef.label, /Codex · bot-codex/, `${lang}: bot profile dispatch must show bot-codex, got ${botDef.label}`);
+    assert.doesNotMatch(botDef.label, /Host-Off/, `${lang}: bot profile must override offline global lark-bot machine`);
   }
 });
 
@@ -216,6 +225,7 @@ test("localizeServerText translates all conv retry 409/4xx/503 server errors int
   const samples = [
     "该请求已发出或正在发送答复，无法重复重试",
     "该请求正在换通道重试中，请稍候",
+    "该会话正在处理其他请求，请等待当前回合完成后再试",
     "该请求正在投递中，请稍候",
     "飞书会话授权已变更，无法重试",
     "该飞书机器人已配置独立专属通道",

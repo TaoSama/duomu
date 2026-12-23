@@ -543,6 +543,40 @@ func (s *Server) superStateSnapshotCtx(ctx context.Context, startup, allWorkers 
 	v.EndedWorkerIndex = endedIndex
 	v.EndedWorkersTotal = endedTotal
 	v.EndedWorkersOmitted = endedOmitted
+	if s.ext != nil && st.WorkerKind != "" {
+		if v.ConvDispatch == nil {
+			v.ConvDispatch = map[string]routerFallbackTargetView{}
+		}
+		addConvDispatch := func(convKey string) {
+			if convKey == "" {
+				return
+			}
+			if _, exists := v.ConvDispatch[convKey]; exists {
+				return
+			}
+			baseID, _, _ := strings.Cut(convKey, "#")
+			conv, ok := s.ext.store.conv(baseID)
+			if !ok {
+				return
+			}
+			target, _ := sp.convDispatchTargetLocked(conv)
+			view := fallbackTargetView(target)
+			v.ConvDispatch[convKey] = view
+			if baseID != convKey {
+				v.ConvDispatch[baseID] = view
+			}
+		}
+		for _, w := range v.Workers {
+			if w.Conv != "" {
+				addConvDispatch(w.Conv)
+			}
+		}
+		for _, e := range v.Entries {
+			if e.RetryConv != "" {
+				addConvDispatch(e.RetryConv)
+			}
+		}
+	}
 	v.Follow = sp.followLocked()
 	v.KB, v.KBRev, v.KBStatus = sp.kbViewLocked()
 	for _, t := range sp.st.Triggers {

@@ -155,12 +155,13 @@
     return [kind, detail, machine].filter(Boolean).join(" · ");
   }
 
-  function convRetryButton({ worker = "", trigger = "", ext = "", esc, ico, classes = "btn small ghost" }) {
+  function convRetryButton({ worker = "", trigger = "", ext = "", conv = "", esc, ico, classes = "btn small ghost" }) {
     if (!trigger) return "";
     const label = globalThis.DuomuI18n?.t("conv.retryChannel") ?? "换通道重试";
     const chev = typeof ico === "function" ? ico("chevron-down") : "";
     const extAttr = ext ? ` data-ext="${esc(ext)}"` : "";
-    return `<button type="button" class="${classes}" data-conv-retry-menu="${esc(worker)}" data-trigger="${esc(trigger)}"${extAttr} aria-haspopup="menu" aria-expanded="false">${esc(label)}${chev}</button>`;
+    const convAttr = conv ? ` data-conv="${esc(conv)}"` : "";
+    return `<button type="button" class="${classes}" data-conv-retry-menu="${esc(worker)}" data-trigger="${esc(trigger)}"${extAttr}${convAttr} aria-haspopup="menu" aria-expanded="false">${esc(label)}${chev}</button>`;
   }
 
   function convRetryActions({ event, esc, ico }) {
@@ -168,7 +169,8 @@
     if (!trigger) return "";
     const worker = event?.role === "collie" ? (event.ref || "") : "";
     const ext = event?.retry_ext || "";
-    return `<div class="router-recovery-actions conv-retry-actions">${convRetryButton({ worker, trigger, ext, esc, ico })}</div>`;
+    const conv = event?.retry_conv || "";
+    return `<div class="router-recovery-actions conv-retry-actions">${convRetryButton({ worker, trigger, ext, conv, esc, ico })}</div>`;
   }
 
   function convRetryEventRow({ event, tag, contents, anchor, text, workerState = "", esc, ico }) {
@@ -177,14 +179,20 @@
       + `<div>${linkEventText(tag, text)}${workerState}${convRetryActions({ event, esc, ico })}</div></div>`;
   }
 
-  function convRetryOptions({ sup, worker, ext = "", labels = {}, machineName, now = Date.now() }) {
+  function convRetryOptions({ sup, worker, ext = "", conv = "", labels = {}, machineName, now = Date.now() }) {
     const tr = (key, vars, fallback) => globalThis.DuomuI18n?.t
       ? globalThis.DuomuI18n.t(key, vars, fallback)
       : fallback;
     const fb = sup?.router?.fallback || null;
     const router = sup?.router || null;
-    const extId = ext || (worker?.conv ? String(worker.conv).split(":")[0] : "");
-    const dispatch = (extId && sup?.conv_dispatch?.[extId]) || sup?.worker_default || null;
+    const convId = conv || worker?.conv || "";
+    const baseConvId = convId ? String(convId).split("#")[0] : "";
+    const extId = ext || (baseConvId ? baseConvId.split(":")[0] : "");
+    const dispatch = (convId && sup?.conv_dispatch?.[convId])
+      || (baseConvId && sup?.conv_dispatch?.[baseConvId])
+      || (extId && sup?.conv_dispatch?.[extId])
+      || sup?.worker_default
+      || null;
     const workerKey = worker ? convTargetKey({
       kind: worker.kind,
       machine: worker.machine,

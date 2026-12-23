@@ -62,6 +62,37 @@ func dispatchConvTarget(st Settings, extMachine string) routerTargetRef {
 	})
 }
 
+// convDispatchTargetLocked is the single authoritative dispatch target resolver
+// shared by snapshot display, manual channel retry API, and worker launch.
+// For lark-bot conversations with an enabled bot profile, the profile's
+// machine/kind/alias/model/effort win over ExtSetting.Machine and Settings.Worker*.
+func (sp *Super) convDispatchTargetLocked(conv InboxConv) (routerTargetRef, larkBotRoute) {
+	st := sp.st.Settings
+	if sp.s == nil || sp.s.ext == nil {
+		return dispatchConvTarget(st, ""), larkBotRoute{}
+	}
+	if conv.Ext == larkBotID {
+		set := sp.s.ext.settingWithSuperLocked(larkBotID)
+		route := sp.s.ext.larkBotRoute(conv, set)
+		if route.profile.Enabled {
+			p := route.profile
+			kind := p.WorkerKind
+			if kind == "" {
+				kind = st.WorkerKind
+			}
+			return normalizedConvTarget(routerTargetRef{
+				Kind:    kind,
+				Machine: route.machine,
+				Alias:   p.WorkerAlias,
+				Model:   p.WorkerModel,
+				Effort:  p.WorkerEffort,
+			}), route
+		}
+		return dispatchConvTarget(st, route.machine), route
+	}
+	return dispatchConvTarget(st, sp.s.ext.convMachineWithSuperLocked(conv.Ext)), larkBotRoute{}
+}
+
 func workerTargetRef(w *Worker) routerTargetRef {
 	if w == nil {
 		return routerTargetRef{}
@@ -98,12 +129,54 @@ var convAuthOnlyErrRe = regexp.MustCompile(`(?i)(` +
 	`登录(?:超时|已?过期|已?失效|态已?(?:失效|过期)|状态已?(?:失效|过期))|未登录|请重新登录|凭[据证]失效|鉴权失败|认证失败` +
 	`)`)
 
+var convExplicitAuthCodeRe = regexp.MustCompile(`(?i)\b(?:http(?:/\d(?:\.\d)?)?(?:\s+error)?|status(?:\s+code)?|error(?:\s+code)?|code)[\s:=]+(?:(401|403|407)\b|\((401|403|407)\))`)
+
+// hasExplicitAuthHTTPStatus scans every HTTP status occurrence across all lines
+// (not just the first code on a line) so a combined 429 + 401/403 diagnostic is
+// always treated as an auth failure rather than automatic quota failover.
+func hasExplicitAuthHTTPStatus(s string) bool {
+	isAuthCode := func(code string) bool {
+		return code == "401" || code == "403" || code == "407"
+	}
+	checkAll := func(text string, re *regexp.Regexp) bool {
+		for _, m := range re.FindAllStringSubmatch(text, -1) {
+			for i := 1; i < len(m); i++ {
+				if isAuthCode(m[i]) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if checkAll(s, routerLabeledHTTPStatusRe) ||
+		checkAll(s, routerPrefixHTTPStatusRe) ||
+		checkAll(s, routerParenHTTPStatusRe) ||
+		checkAll(s, convExplicitAuthCodeRe) {
+		return true
+	}
+	for _, line := range strings.Split(s, "\n") {
+		t := strings.TrimSpace(line)
+		if t == "" {
+			continue
+		}
+		if checkAll(t, routerLabeledHTTPStatusRe) || checkAll(t, routerPrefixHTTPStatusRe) {
+			return true
+		}
+	}
+	for _, entry := range routerHTTPStatusPhrases {
+		if (entry.code == 401 || entry.code == 403 || entry.code == 407) && entry.re.MatchString(s) {
+			return true
+		}
+	}
+	return false
+}
+
 func isConvAuthError(msg string) bool {
 	s := strings.TrimSpace(msg)
 	if s == "" {
 		return false
 	}
-	if code, ok := extractExplicitHTTPStatus(s); ok && (code == 401 || code == 403 || code == 407) {
+	if hasExplicitAuthHTTPStatus(s) {
 		return true
 	}
 	return convAuthOnlyErrRe.MatchString(s)
@@ -243,7 +316,7 @@ func (sp *Super) shouldReturnConvWorkerToDispatchLocked(w *Worker, c InboxConv) 
 	if sp.s == nil || sp.s.ext == nil {
 		return false
 	}
-	dispatch := dispatchConvTarget(sp.st.Settings, sp.s.ext.convMachineWithSuperLocked(c.Ext))
+	dispatch, _ := sp.convDispatchTargetLocked(c)
 	return !sp.targetKnownQuotaLimitedLocked(dispatch, sp.now())
 }
 

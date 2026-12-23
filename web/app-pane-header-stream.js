@@ -103,6 +103,7 @@ duomuApp.register(function* (shared) {
           retryBtn.dataset.convRetryMenu = worker.name || "";
           retryBtn.dataset.trigger = worker.failed_trigger;
           retryBtn.dataset.ext = worker.conv ? String(worker.conv).split(":")[0] : "";
+          retryBtn.dataset.conv = worker.conv || "";
           const label = globalThis.DuomuI18n?.t("conv.retryChannel") ?? "换通道重试";
           retryBtn.innerHTML = `${(0, shared.esc)(label)}${(0, shared.ico)("chevron-down")}`;
         }
