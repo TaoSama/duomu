@@ -1,9 +1,10 @@
 /* Progressive responsive topbar adaptation:
    - Decouples 44px touch targets (<= 760px / short coarse landscape) from metadata hiding.
    - 560px–760px (foldable unfolded / portrait tablet / wide mobile): preserves #router-model,
-     #router-where, status, queue, full context label, and #v-ext/#detail badges with elastic ellipsis.
+     #router-where, status, queue, full context label, and #v-ext/#detail badges; wraps cleanly
+     under dense multi-state stacking so no item collapses to 0px or clips "%".
    - 431px–559px (medium-wide phone): drops lowest-priority redundant tags (#router-where, #detail .tag,
-     leading context label) first while keeping #router-model readable with zero overlap.
+     leading context label) first while keeping #router-model, queue, and "%" readable via clean wrapping.
    - <= 430px & short coarse landscape: preserves the compact 2-line zero-overlap phone layout.
    - 761px–1024px fine-pointer desktop half-screen & >= 1025px desktop: zero regression. */
 
@@ -46,7 +47,7 @@
   }
 }
 
-/* Single-column touch targets, outer spacing, and elastic single-line metadata defaults
+/* Single-column touch targets, outer spacing, and wrapping-safe metadata defaults
    for foldable unfolded / portrait tablet / wide mobile (560px–760px). */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .d-head {
@@ -106,21 +107,22 @@
     min-width: 0;
   }
   #v-duomu .d-meta {
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 2px 8px;
     margin-top: 2px;
   }
+  #v-duomu .d-meta > * {
+    min-width: 0;
+    max-width: 100%;
+  }
   #v-duomu .d-meta > #router-model {
-    flex: 0 10000 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  #v-duomu .d-meta > #router-queue {
     flex: 0 1 auto;
-    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  #v-duomu .d-meta > #router-status,
+  #v-duomu .d-meta > #router-apply,
+  #v-duomu .d-meta > #router-queue,
   #v-duomu .d-meta > #router-ctx {
     flex: none;
   }
@@ -135,7 +137,7 @@
 }
 
 /* Medium-wide phones (431px–559px): hide lowest-priority redundant items first while
-   preserving #router-model and core metadata with smooth ellipsis and zero collision. */
+   preserving #router-model, queue, and "%" cleanly without 0px collapse or collision. */
 @media (max-width: 559px) {
   #v-duomu .router-where,
   #detail .d-name > .tag {
@@ -147,20 +149,29 @@
     letter-spacing: -0.01em;
   }
   #v-duomu .d-meta {
-    gap: 6px;
+    gap: 1px 6px;
     margin-top: 1px;
   }
   #v-duomu .d-meta > #router-status,
-  #v-duomu .d-meta > #router-apply {
+  #v-duomu .d-meta > #router-apply,
+  #v-duomu .d-meta > #router-queue {
     flex: 0 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    white-space: normal;
+    overflow-wrap: break-word;
+    line-height: 1.25;
+    text-align: left;
   }
 }
 
 @media (min-width: 431px) and (max-width: 559px) {
-  /* Free horizontal room for #router-model when another visible meta item leads #router-ctx. */
+  /* Group short status/%/queue tokens before the full-width model line so 431px–559px
+     stays balanced in both standard and dense states without orphan lines or 0px collapse. */
+  #v-duomu .d-meta > #router-status { order: 1; }
+  #v-duomu .d-meta > #router-status:not([hidden]) ~ #router-ctx { order: 2; }
+  #v-duomu .d-meta > #router-queue,
+  #v-duomu .d-meta > #router-ctx { order: 3; }
+  #v-duomu .d-meta > #router-apply { order: 4; }
+  #v-duomu .d-meta > #router-model { order: 5; }
   #v-duomu .d-meta > :not([hidden], :empty) ~ #router-ctx .ctx-l {
     display: none;
   }

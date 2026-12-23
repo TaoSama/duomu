@@ -146,6 +146,7 @@ async function inspectHeader(page, sel) {
       where: item(head.querySelector("#router-where")),
       model: item(head.querySelector("#router-model")),
       status: item(head.querySelector("#router-status")),
+      apply: item(head.querySelector("#router-apply")),
       queue: item(head.querySelector("#router-queue")),
       ctx: item(head.querySelector("#router-ctx")),
       ctxLabelVisible: vis(head.querySelector("#router-ctx .ctx-l")),
@@ -160,37 +161,52 @@ async function inspectHeader(page, sel) {
   }, sel);
 }
 
-test("foldable unfolded 600px/680px/712px/740px zh/en: preserves model, where, status, queue, and full context label without overlap or overflow", async (t) => {
+test("foldable unfolded 560px/600px/680px/712px/740px zh/en (standard + dense): preserves model, where, status, queue, and full context label without clipping or overlap", async (t) => {
   const cases = [
+    { name: "foldable-560-zh-dense", width: 560, height: 800, lang: "zh", theme: "light", queue: "2 条事件排队中", statusText: "等待交接", apply: true, badgeCount: 12, dense: true },
+    { name: "foldable-560-en-dense", width: 560, height: 800, lang: "en", theme: "light", queue: "2 events queued", statusText: "Waiting for handover", apply: true, badgeCount: 12, dense: true },
     { name: "foldable-600-zh", width: 600, height: 800, lang: "zh", theme: "light", queue: "4 个 Agent 在跑", badgeCount: 1 },
     { name: "foldable-600-en", width: 600, height: 800, lang: "en", theme: "light", queue: "4 agents running", badgeCount: 1 },
-    { name: "foldable-680-zh", width: 680, height: 760, lang: "zh", theme: "light", queue: "4 个 Agent 在跑", badgeCount: 1 },
-    { name: "foldable-712-zh", width: 712, height: 800, lang: "zh", theme: "light", queue: "4 个 Agent 在跑", badgeCount: 1 },
-    { name: "foldable-712-en", width: 712, height: 800, lang: "en", theme: "dark", queue: "4 agents running", badgeCount: 12 },
-    { name: "foldable-740-zh", width: 740, height: 820, lang: "zh", theme: "light", queue: "4 个 Agent 在跑", badgeCount: 1 },
-    { name: "foldable-740-en", width: 740, height: 820, lang: "en", theme: "light", queue: "4 agents running", badgeCount: 1 },
+    { name: "foldable-600-en-dense", width: 600, height: 800, lang: "en", theme: "light", queue: "2 events queued", statusText: "Waiting for handover", apply: true, badgeCount: 12, dense: true },
+    { name: "foldable-680-zh", width: 680, height: 760, lang: "zh", theme: "light", queue: "4 个 Agent 在跑", badgeCount: 1, singleLine: true },
+    { name: "foldable-712-zh", width: 712, height: 800, lang: "zh", theme: "light", queue: "4 个 Agent 在跑", badgeCount: 1, singleLine: true },
+    { name: "foldable-712-en", width: 712, height: 800, lang: "en", theme: "dark", queue: "4 agents running", badgeCount: 12, singleLine: true },
+    { name: "foldable-740-zh", width: 740, height: 820, lang: "zh", theme: "light", queue: "4 个 Agent 在跑", badgeCount: 1, singleLine: true },
+    { name: "foldable-740-en", width: 740, height: 820, lang: "en", theme: "light", queue: "4 agents running", badgeCount: 1, singleLine: true },
   ];
 
   for (const c of cases) {
     const page = await open(t, { width: c.width, height: c.height, mobile: true, lang: c.lang, theme: c.theme }, "#/collie");
     await page.locator("#v-duomu > .d-head").waitFor({ state: "visible" });
-    await seedDuomuHeader(page, { lang: c.lang, queue: c.queue, badgeCount: c.badgeCount, where: "host-a" });
+    await seedDuomuHeader(page, {
+      lang: c.lang,
+      queue: c.queue,
+      statusText: c.statusText || "",
+      apply: Boolean(c.apply),
+      badgeCount: c.badgeCount,
+      where: "host-a",
+    });
     const m = await inspectHeader(page, "#v-duomu > .d-head");
 
     assert.equal(m.overflowX, false, `${c.name}: zero horizontal overflow`);
     assert.ok(m.title && m.name && m.meta, `${c.name}: header title/name/meta visible`);
     assert.equal(m.metaFits, true, `${c.name}: .d-meta fits without horizontal overflow`);
-    assert.ok(m.meta.height <= 24, `${c.name}: .d-meta stays single-line (height=${m.meta.height})`);
+    if (c.singleLine) {
+      assert.ok(m.meta.height <= 24, `${c.name}: standard >=680px .d-meta stays single-line (height=${m.meta.height})`);
+    } else {
+      assert.ok(m.meta.height <= 68, `${c.name}: wrapped .d-meta stays compact and bounded (height=${m.meta.height})`);
+    }
 
     assert.ok(m.kind && m.kind.fits && m.kind.right <= m.title.right + 0.5, `${c.name}: #router-kind visible and unclipped`);
     assert.ok(m.where && m.where.width >= 30 && m.where.fits && m.where.right <= m.title.right + 0.5, `${c.name}: #router-where (host-a) visible and unclipped`);
-    assert.ok(m.model && m.model.width >= 70 && m.model.right <= m.title.right + 0.5, `${c.name}: #router-model visible with readable width (w=${m.model?.width})`);
-    if (c.width >= 712) {
-      assert.equal(m.model.fits, true, `${c.name}: #router-model fits completely on >=712px (sw=${m.model.scrollWidth}, cw=${m.model.clientWidth})`);
-    }
+    assert.ok(m.model && m.model.width >= 100 && m.model.fits && m.model.right <= m.title.right + 0.5, `${c.name}: #router-model genuinely readable without collapse (w=${m.model?.width}, sw=${m.model?.scrollWidth}, cw=${m.model?.clientWidth})`);
     assert.ok(m.status && m.status.fits && m.status.right <= m.title.right + 0.5, `${c.name}: #router-status visible and unclipped`);
-    assert.ok(m.queue && m.queue.fits && m.queue.right <= m.title.right + 0.5, `${c.name}: #router-queue visible and unclipped`);
-    assert.ok(m.ctx && m.ctx.fits && m.ctx.right <= m.title.right + 0.5, `${c.name}: #router-ctx visible and unclipped`);
+    if (c.apply) {
+      assert.ok(m.apply && m.apply.fits && m.apply.right <= m.title.right + 0.5, `${c.name}: #router-apply visible and unclipped`);
+    }
+    assert.ok(m.queue && m.queue.fits && m.queue.right <= m.title.right + 0.5, `${c.name}: #router-queue visible and unclipped (sw=${m.queue?.scrollWidth}, cw=${m.queue?.clientWidth})`);
+    assert.ok(m.ctx && m.ctx.fits && m.ctx.right <= m.title.right + 0.5, `${c.name}: #router-ctx visible and unclipped (sw=${m.ctx?.scrollWidth}, cw=${m.ctx?.clientWidth}, text="${m.ctx?.text}")`);
+    assert.ok(m.ctx.text.includes("23%"), `${c.name}: context percentage stays intact ("${m.ctx.text}")`);
     assert.equal(m.ctxLabelVisible, true, `${c.name}: full context label (上下文/Context) stays visible on foldable unfolded`);
 
     for (const ctrl of m.rightControls) {
@@ -210,13 +226,17 @@ test("foldable unfolded 600px/680px/712px/740px zh/en: preserves model, where, s
   }
 });
 
-test("medium-wide phone 431px/500px/559px zh/en: drops lowest-priority machine tag first while preserving model without collision", async (t) => {
+test("medium-wide phone 431px/480px/500px/559px zh/en (standard + dense): drops machine tag first while keeping model, queue, and % readable without collapse", async (t) => {
   const cases = [
-    { name: "med-431-zh", width: 431, height: 932, lang: "zh", queue: "1 条事件排队中", badgeCount: 1, minModelW: 20 },
-    { name: "med-500-zh", width: 500, height: 844, lang: "zh", queue: "4 个 Agent 在跑", badgeCount: 1, minModelW: 60 },
-    { name: "med-500-en", width: 500, height: 844, lang: "en", queue: "4 agents running", badgeCount: 1, minModelW: 60 },
-    { name: "med-559-zh", width: 559, height: 844, lang: "zh", queue: "4 个 Agent 在跑", badgeCount: 1, minModelW: 100 },
-    { name: "med-431-en-dense", width: 431, height: 932, lang: "en", queue: "2 events queued", statusText: "Waiting for handover", apply: true, badgeCount: 12, minModelW: 0 },
+    { name: "med-431-zh", width: 431, height: 844, lang: "zh", queue: "1 条事件排队中", badgeCount: 1, minModelW: 120 },
+    { name: "med-431-zh-dense", width: 431, height: 844, lang: "zh", queue: "2 条事件排队中", statusText: "等待交接", apply: true, badgeCount: 12, minModelW: 120 },
+    { name: "med-431-en-dense", width: 431, height: 844, lang: "en", queue: "2 events queued", statusText: "Waiting for handover", apply: true, badgeCount: 12, minModelW: 120 },
+    { name: "med-480-zh-dense", width: 480, height: 844, lang: "zh", queue: "2 条事件排队中", statusText: "等待交接", apply: true, badgeCount: 12, minModelW: 120 },
+    { name: "med-480-en-dense", width: 480, height: 844, lang: "en", queue: "2 events queued", statusText: "Waiting for handover", apply: true, badgeCount: 12, minModelW: 120 },
+    { name: "med-500-zh", width: 500, height: 844, lang: "zh", queue: "4 个 Agent 在跑", badgeCount: 1, minModelW: 120 },
+    { name: "med-500-en", width: 500, height: 844, lang: "en", queue: "4 agents running", badgeCount: 1, minModelW: 120 },
+    { name: "med-559-zh", width: 559, height: 800, lang: "zh", queue: "4 个 Agent 在跑", badgeCount: 1, minModelW: 120 },
+    { name: "med-559-en-dense", width: 559, height: 800, lang: "en", queue: "2 events queued", statusText: "Waiting for handover", apply: true, badgeCount: 12, minModelW: 120 },
   ];
 
   for (const c of cases) {
@@ -233,12 +253,17 @@ test("medium-wide phone 431px/500px/559px zh/en: drops lowest-priority machine t
     const m = await inspectHeader(page, "#v-duomu > .d-head");
     assert.equal(m.overflowX, false, `${c.name}: zero horizontal overflow`);
     assert.equal(m.metaFits, true, `${c.name}: .d-meta fits without horizontal overflow`);
+    assert.ok(m.meta.height <= 80, `${c.name}: .d-meta stays bounded while wrapping cleanly (height=${m.meta.height})`);
     assert.equal(m.where, null, `${c.name}: lowest-priority #router-where hidden on medium-wide phone`);
-    if (c.minModelW > 0) {
-      assert.ok(m.model && m.model.width >= c.minModelW, `${c.name}: #router-model stays visible (w=${m.model?.width})`);
+    assert.ok(m.model && m.model.width >= c.minModelW && m.model.right <= m.title.right + 0.5, `${c.name}: #router-model genuinely readable without 0px collapse (w=${m.model?.width})`);
+    assert.ok(m.status && m.status.fits && m.status.right <= m.title.right + 0.5, `${c.name}: #router-status unclipped`);
+    if (c.apply) {
+      assert.ok(m.apply && m.apply.fits && m.apply.right <= m.title.right + 0.5, `${c.name}: #router-apply unclipped`);
     }
+    assert.ok(m.queue && m.queue.fits && m.queue.right <= m.title.right + 0.5, `${c.name}: #router-queue unclipped (sw=${m.queue?.scrollWidth}, cw=${m.queue?.clientWidth})`);
     assert.ok(m.kind && m.kind.right <= m.title.right + 0.5, `${c.name}: #router-kind stays inside .d-title`);
     assert.ok(m.ctx && m.ctx.fits && m.ctx.right <= m.title.right + 0.5, `${c.name}: #router-ctx unclipped inside .d-title`);
+    assert.ok(m.ctx.text.includes("23%"), `${c.name}: context percentage intact ("${m.ctx.text}")`);
     for (const ctrl of m.rightControls) {
       assert.equal(rectsOverlap(m.title, ctrl.box), false, `${c.name}: .d-title must not overlap ${ctrl.id}`);
       assert.equal(rectsOverlap(m.kind, ctrl.box), false, `${c.name}: #router-kind must not overlap ${ctrl.id}`);
