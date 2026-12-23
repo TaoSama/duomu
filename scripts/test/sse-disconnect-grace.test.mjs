@@ -351,3 +351,46 @@ test("P1-2: bare 200 onopen without live stream data must NOT clear planned 45s 
   assert.equal(h.exports.sseTransportDown, false);
   assert.equal(h.alertHarness.bar.hidden, true);
 });
+
+test("R2 P1-2: delayed first restarting(grace_ms=35000) arriving 10s after disconnect anchors at 45s (now+grace_ms) and ignores repeats", () => {
+  const h = makeAuthHarness();
+  h.exports.connect();
+  const ev0 = h.instances[0];
+  ev0.open();
+  ev0.emit("ping", "");
+
+  // t=0: client disconnects without having seen a restarting frame yet.
+  ev0.error(true);
+  assert.equal(h.exports.sseDisconnected, false);
+
+  // t=10s: first reconnect hits alreadyRestarting hub, which sends decaying remaining grace_ms=35000 + EOF.
+  h.advance(10000);
+  const ev1 = h.instances.at(-1);
+  assert.ok(ev1);
+  ev1.open();
+  ev1.emit("restarting", { reason: "upgrade", grace_ms: 35000 });
+  ev1.error(true);
+
+  // Repeated restarting frames at t=20s, 30s must NOT extend past 45s.
+  for (const step of [10000, 10000]) {
+    h.advance(step);
+    const ev = h.instances.at(-1);
+    ev.open();
+    ev.emit("restarting", { reason: "upgrade", grace_ms: 35000 });
+    ev.error(true);
+  }
+
+  // t=36s (+6s after t=30s): MUST STILL be silent (previously alerted early at 35s because 0+35s instead of 10s+35s)!
+  h.advance(6000);
+  assert.equal(h.exports.sseDisconnected, false, "must stay silent at 36s (inside 10s+35s=45s window)");
+  assert.equal(h.alertHarness.bar.hidden, true);
+
+  // t=44s (+8s): still silent 1s before 45s.
+  h.advance(8000);
+  assert.equal(h.exports.sseDisconnected, false, "still silent at 44s");
+
+  // t=45s (+1s): alerts right on schedule at 45s!
+  h.advance(1000);
+  assert.equal(h.exports.sseDisconnected, true, "must alert on schedule at 45s");
+  assert.equal(h.alertHarness.bar.hidden, false);
+});

@@ -152,6 +152,15 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 	}
 	started := time.Now()
 	nodeUpgrade := path == "/api/update" && r.Method == http.MethodPost && s.sup != nil
+	nodeUpgradeFinished := false
+	if nodeUpgrade {
+		s.sup.beginNodeUpgradeRequest(machine)
+		defer func() {
+			if !nodeUpgradeFinished {
+				s.sup.finishNodeUpgradeRequest(machine, false, s.sup.now())
+			}
+		}()
+	}
 	rp := &httputil.ReverseProxy{
 		Transport:     client.Transport,
 		FlushInterval: -1,
@@ -241,17 +250,20 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 			if err != nil {
 				return err
 			}
-			// Only arm the node restart grace once the node confirms 200 OK
+			// Confirm the node restart grace only once the node returns 200 OK
 			// with a real upgrade (about to exec in 800ms): slow downloads do
 			// not burn the restart window, pre-node 502s leave no stale grace,
-			// and concurrent 409s cannot clear another request's grace.
+			// concurrent 409s cannot clear another request's grace, and a
+			// tunnel close racing microseconds ahead of 200 is folded into
+			// the upgrade grace via finishNodeUpgradeRequest.
 			if nodeUpgrade && resp.StatusCode == http.StatusOK {
 				var up struct {
 					OK     bool `json:"ok"`
 					Latest bool `json:"latest"`
 				}
 				if json.Unmarshal(b, &up) == nil && up.OK && !up.Latest {
-					s.sup.markNodeUpgrading(machine, s.sup.now())
+					nodeUpgradeFinished = true
+					s.sup.finishNodeUpgradeRequest(machine, true, s.sup.now())
 				}
 			}
 			pane := r.PathValue("id")

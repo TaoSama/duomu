@@ -34,7 +34,8 @@ after(async () => { await browser?.close(); });
 async function startSSEServer(t) {
   const sseClients = new Set();
   const apiPosts = [];
-  let sseMode = "live"; // "live" | "503" | "restarting" | "bare200"
+  let sseMode = "live"; // "live" | "503" | "restarting" | "restarting35" | "bare200"
+  let rejectRequests = 0;
   let restartingRequests = 0;
   let bare200Requests = 0;
   const stubAPI = {
@@ -59,6 +60,7 @@ async function startSSEServer(t) {
     }
     if (u.pathname === "/api/events") {
       if (sseMode === "503") {
+        rejectRequests++;
         res.writeHead(503, { "Content-Type": MIME.json });
         res.end('{"error":"restarting"}');
         return;
@@ -67,6 +69,12 @@ async function startSSEServer(t) {
         restartingRequests++;
         res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
         res.end('retry: 50\nevent: restarting\ndata: {"reason":"upgrade","grace_ms":45000}\n\n');
+        return;
+      }
+      if (sseMode === "restarting35") {
+        restartingRequests++;
+        res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+        res.end('retry: 50\nevent: restarting\ndata: {"reason":"upgrade","grace_ms":35000}\n\n');
         return;
       }
       if (sseMode === "bare200") {
@@ -105,6 +113,7 @@ async function startSSEServer(t) {
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   t.after(async () => {
     for (const c of sseClients) c.end();
+    server.closeAllConnections?.();
     await new Promise((r) => server.close(r));
   });
   return {
@@ -121,9 +130,10 @@ async function startSSEServer(t) {
     setSSEMode(mode) {
       sseMode = mode;
     },
+    get rejectRequests() { return rejectRequests; },
     get restartingRequests() { return restartingRequests; },
     get bare200Requests() { return bare200Requests; },
-    resetModeCounts() { restartingRequests = 0; bare200Requests = 0; },
+    resetModeCounts() { rejectRequests = 0; restartingRequests = 0; bare200Requests = 0; },
     emitRestartingAndClose(reason = "upgrade", graceMs = 45000, retryMs = 1000) {
       const frame = `retry: ${retryMs}\nevent: restarting\ndata: ${JSON.stringify({ reason, grace_ms: graceMs })}\n\n`;
       for (const c of [...sseClients]) {
@@ -132,8 +142,9 @@ async function startSSEServer(t) {
         sseClients.delete(c);
       }
     },
-    dropAllSSE() {
+    dropAllSSE(retryMs = 0) {
       for (const c of [...sseClients]) {
+        if (retryMs > 0) c.write(`retry: ${retryMs}\n\n`);
         c.socket?.destroy();
         sseClients.delete(c);
       }
@@ -424,6 +435,54 @@ test("native SSE: Hub restart/upgrade stays silent while real sustained outage a
     assert.equal(await page.locator('.ta-row[data-alert-id="sse:disconnected"]').count(), 0, `bare 200 must not downgrade 45s grace to 15s (${lang})`);
     // Advance past 45s: MUST surface disconnect alert!
     await page.clock.fastForward(24000);
+    await sseRow.waitFor({ state: "visible" });
+
+    // Recover before R2 P1-2 (fast-forward past 2s JS reconnect timer so it auto-recovers cleanly)
+    srv.setSSEMode("live");
+    await page.clock.fastForward(2500);
+    await waitSSE(true);
+    await sseRow.waitFor({ state: "hidden" });
+
+    // 7) R2 P1-2: disconnect unannounced for ~10s, THEN receive first decaying `restarting(grace_ms=35000)` + EOF ->
+    // deadline must anchor at min(now + 35s, t0 + 45s) = t0 + 45s (silent at 37s and 43s, alerts at 45s-46s) even with repeats!
+    srv.resetModeCounts();
+    srv.setSSEMode("503");
+    const t0 = await page.evaluate(() => Date.now());
+    srv.dropAllSSE(50);
+    await waitSSE(false);
+    // Let native EventSource (retry: 50ms) hit 503 -> readyState=CLOSED -> JS 2s retry loop takes over
+    const waitCount = async (getter, min, label) => {
+      const deadline = Date.now() + 3000;
+      while (getter() < min && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.ok(getter() >= min, `expected ${label} >= ${min}, got ${getter()} (${lang})`);
+    };
+    await waitCount(() => srv.rejectRequests, 1, "initial 503 reject");
+    // Step deterministically until >= 9.5s have elapsed on the page clock while server returns 503
+    while ((await page.evaluate(() => Date.now())) - t0 < 9500) {
+      await new Promise((r) => setTimeout(r, 30)); // let async /api/session in onerror settle before fastForward
+      const nextReject = srv.rejectRequests + 1;
+      await page.clock.fastForward(2050);
+      await waitCount(() => srv.rejectRequests, nextReject, "503 retry");
+    }
+    // Now switch server to returning decaying remaining grace_ms=35000 + EOF (and repeats)
+    await new Promise((r) => setTimeout(r, 30));
+    srv.setSSEMode("restarting35");
+    await page.clock.fastForward(2050);
+    await waitCount(() => srv.restartingRequests, 3, "delayed restarting(35000)");
+    const elapsedAfterR35 = (await page.evaluate(() => Date.now())) - t0;
+    assert.ok(elapsedAfterR35 >= 10000 && elapsedAfterR35 < 15000, `expected delayed restarting around 10-14s, got ${elapsedAfterR35}ms (${lang})`);
+    // Advance to exact t0 + 37s: MUST stay silent (previously alerted early at 35s!)
+    await page.clock.fastForward(Math.max(1000, 37000 - elapsedAfterR35));
+    assert.equal(await page.locator('.ta-row[data-alert-id="sse:disconnected"]').count(), 0, `delayed restarting(35000) must stay silent at 37s (${lang})`);
+    // Advance to exact t0 + 43s: still silent inside t0 + 45s window!
+    const elapsedAt37 = (await page.evaluate(() => Date.now())) - t0;
+    await page.clock.fastForward(Math.max(500, 43000 - elapsedAt37));
+    assert.equal(await page.locator('.ta-row[data-alert-id="sse:disconnected"]').count(), 0, `delayed restarting(35000) must stay silent at 43s (${lang})`);
+    // Advance past t0 + 45s (to t0 + 46.5s): MUST surface disconnect alert!
+    const elapsedAt43 = (await page.evaluate(() => Date.now())) - t0;
+    await page.clock.fastForward(Math.max(1000, 46500 - elapsedAt43));
     await sseRow.waitFor({ state: "visible" });
   }
 });

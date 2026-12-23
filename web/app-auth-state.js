@@ -358,10 +358,16 @@ duomuApp.register(function* (shared) {
     const raw = Number(graceMs);
     if (Number.isFinite(raw) && raw <= 0) return;
     const dur = Number.isFinite(raw) && raw > 0
-      ? Math.min(SSE_RESTART_GRACE_MAX_MS, Math.max(SSE_DISCONNECT_GRACE_MS, raw))
+      ? Math.min(SSE_RESTART_GRACE_MAX_MS, raw)
       : SSE_RESTART_GRACE_MS;
-    const anchor = sseDisconnectAt > 0 ? sseDisconnectAt : now;
-    ssePlannedRestartUntil = anchor + dur;
+    // The server sends *remaining* grace_ms from the moment this frame is
+    // issued, so anchor at `now + dur` (clamped to the episode cap relative to
+    // sseDisconnectAt so a delayed non-decaying server cannot stretch past the
+    // full planned window).
+    const cap = sseDisconnectAt > 0
+      ? sseDisconnectAt + Math.max(SSE_RESTART_GRACE_MS, dur)
+      : now + dur;
+    ssePlannedRestartUntil = Math.min(now + dur, cap);
     if (sseTransportDown && !sseDisconnected && sseDisconnectAt > 0) {
       scheduleSSEDisconnectAlert(now);
     }
