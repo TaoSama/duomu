@@ -210,7 +210,15 @@ class Fake:
                     "read": [{"name": "示例同事", "avatar": "https://s1-imfile.feishucdn.com/example.png"}],
                     "unread": [{"name": "示例成员", "avatar": "http://example.invalid/avatar.png"}],
                 }}
+            if action == "read_message":
+                if not msg or (msg.get("view") or {}).get("kind") in ("system", "recalled"):
+                    raise lark.NotSent("该消息不可操作或不属于当前会话")
+                return {"messages": [copy.deepcopy(msg)]}
             if action == "topic":
+                if not thread and msg:
+                    thread = msg.get("thread_id") or ""
+                if not thread:
+                    raise lark.NotSent("这条消息还没有可打开的话题")
                 return {"messages": [m for m in self.recent(chat) if m.get("thread_id") == thread]}
             if action == "subscribe":
                 root["subscribed"] = params["active"]

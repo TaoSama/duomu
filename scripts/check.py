@@ -24,6 +24,7 @@ BROWSER_TESTS = (
     "scripts/test/side-message-toolbar-browser.test.mjs",
     "scripts/test/inbox-message-hotspots-browser.test.mjs",
     "scripts/test/inbox-urgent-mention-browser.test.mjs",
+    "scripts/test/inbox-draft-reply-target-browser.test.mjs",
     "scripts/test/ext-usage-market-browser.test.mjs",
     "scripts/test/icon-tooltip-browser.test.mjs",
     "scripts/test/router-failover-banner-browser.test.mjs",

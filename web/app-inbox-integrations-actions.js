@@ -165,7 +165,7 @@ duomuApp.register(function* (shared) {
     const draft = shared.inboxDraft, input = shared.inboxInput, seq = shared.inboxDraftSeq, topicContext = shared.inboxTopicContext, mode = shared.inboxMode;
     const larkReply = shared.inboxLark.sendOpts();
     const linked = shared.activeInboxLink;
-    if (linked?.topic && !linked.topicThread) return;
+    if (linked?.topic && !linked.topicThread && !linked.topicReady) return;
     const linkedReminder = linked?.prefilled && topicContext === (linked.topicThread || "") ? linked.draft : "";
     const reminder = confirmDraft ? draft?.reminderId || linkedReminder : linkedReminder;
     const ta = (0, shared.$)(confirmDraft ? "#inbox-detail [data-conv-draft-text]" : "#inbox-detail [data-conv-input]");

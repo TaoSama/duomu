@@ -32,7 +32,7 @@ duomuApp.register(function* (shared) {
       sendShortcut: (0, shared.sendShortcut)(),
       draft: dr && { text: dr.text, loading: dr.loading, footer: dr.footer, via: dr.via, source: dr.source },
       inputText: shared.inboxInput,
-      linkedTopicStatus: shared.activeInboxLink?.topic && !shared.inboxTopicContext
+      linkedTopicStatus: shared.activeInboxLink?.topic && !shared.activeInboxLink.topicReady && !shared.inboxTopicContext
         ? shared.activeInboxLink.topicError || (globalThis.DuomuI18n?.t("inbox.openingTopic") ?? "正在打开飞书话题…") : "",
       dismissedOutRef: shared.store.get(`inboxOutAlert:${shared.inboxCur}`),
       sentBanner: shared.inboxSentBanner,

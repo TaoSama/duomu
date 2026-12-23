@@ -173,10 +173,55 @@
       <button type="button" class="icon-btn" data-lark-cancel-reply aria-label="${cancel}" data-tip="${cancel}">${ico("x")}</button></div>` : "";
   }
 
+  async function resolveLinkedTarget(targetID, { detail, active, openTopic, readMessage, quoteMessage }) {
+    if (!detail?.lark || !active()) return null;
+    const topicMode = !!detail.lark.topic_mode;
+    const msgs = detail.msgs || [];
+    const knownRoot = msgs.find((m) => isRoot(m) && rawID(m) === targetID);
+    if (knownRoot) {
+      const thread = await openTopic(targetID);
+      return thread ? { kind: "topic", thread } : null;
+    }
+    const knownComment = msgs.find((m) => isComment(m) && rawID(m) === targetID && m.thread_id && m.root_id);
+    if (knownComment) {
+      const thread = await openTopic(knownComment.root_id, { thread_id: knownComment.thread_id, message_id: targetID });
+      return thread ? { kind: "topic", thread, messageId: targetID } : null;
+    }
+    const knownMsg = !topicMode && msgs.find((m) => availableMessage(m) && rawID(m) === targetID && !isRoot(m) && !isComment(m));
+    if (knownMsg) {
+      quoteMessage(knownMsg);
+      return { kind: "message", message: knownMsg };
+    }
+    let topicErr = null;
+    try {
+      const thread = await openTopic(targetID);
+      if (thread) return { kind: "topic", thread };
+    } catch (err) {
+      topicErr = err;
+    }
+    if (!active()) return null;
+    if (topicMode) {
+      if (topicErr) throw topicErr;
+      return null;
+    }
+    const msg = await readMessage(targetID);
+    if (!active() || !msg || !availableMessage(msg)) return null;
+    if (isRoot(msg)) {
+      const thread = await openTopic(targetID, { thread_id: msg.thread_id, message_id: targetID });
+      return thread ? { kind: "topic", thread } : null;
+    }
+    if (isComment(msg) && msg.root_id && msg.thread_id) {
+      const thread = await openTopic(msg.root_id, { thread_id: msg.thread_id, message_id: targetID });
+      return thread ? { kind: "topic", thread, messageId: targetID } : null;
+    }
+    quoteMessage(msg);
+    return { kind: "message", message: msg };
+  }
+
   window.duomuInboxLarkRender = {
     init: (escape) => { esc = escape; },
     LIKE, rawID, availableMessage, canRecall, canUrgent, avatarColor, summary, title, emojiCatalog, emojiLabel, emojiIcon,
     reactionRenderer, messageAttrs, button, openButton, subscribeButton, isRoot, isComment, commentsIn, commentSummaries,
-    topicCard, topicFeed, topicDetail, messageIndex, messageQuote, messageReceipt, quoteHTML,
+    topicCard, topicFeed, topicDetail, messageIndex, messageQuote, messageReceipt, quoteHTML, resolveLinkedTarget,
   };
 })();

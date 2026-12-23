@@ -1,0 +1,324 @@
+import { readAppSource } from "./app-source.cjs";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const web = (name) => readFileSync(new URL("../../web/" + name, import.meta.url), "utf8");
+const app = readAppSource();
+const slice = (start, end, from = 0) => {
+  const a = app.indexOf(start, from), b = app.indexOf(end, a);
+  assert.ok(a >= 0 && b > a, `missing source section ${start}`);
+  return app.slice(a, b);
+};
+
+function createHarness({
+  conv = { id: "larkx:7000000000000000100", ext: "larkx", chat: "7000000000000000100", name: "项目协作群", kind: "group", send_as: "self", label: "飞书" },
+  msgs = [],
+  topicMode = false,
+  actionHandler,
+  reminder = { draft: "好的，我马上核对", watch_rule_id: "w1", watch_no_ai_footer: true },
+} = {}) {
+  const calls = [], toasts = [], highlights = [], stored = new Map();
+  let lang = "zh";
+  const dialog = {
+    open: false, style: { setProperty() {} }, classList: { toggle() {} },
+    setAttribute() {}, showModal() { this.open = true; }, close() { this.open = false; },
+    addEventListener() {}, querySelector: () => null, contains: () => false,
+  };
+  const targetRow = { dataset: { msgId: "" }, classList: { add() {}, remove() {} } };
+  const msgList = {
+    querySelector(sel) {
+      const m = /\[data-msg-id="([^"]+)"\]/.exec(sel);
+      if (m && msgs.some((row) => row.id === m[1])) {
+        targetRow.dataset.msgId = m[1];
+        return targetRow;
+      }
+      return null;
+    },
+  };
+  const root = {
+    addEventListener() {},
+    querySelector: () => null,
+  };
+  const ctx = {
+    window: { duomuIcons: { svg: () => "" }, innerWidth: 1280, innerHeight: 800, getSelection: () => null, addEventListener() {} },
+    document: { body: { append() {} }, createElement: () => dialog, addEventListener() {} },
+    DuomuI18n: { getLang: () => lang, t: (_k, vars, fb) => fb ? String(fb).replace(/\{(\w+)\}/g, (_, k) => vars?.[k] ?? "") : _k },
+    CSS: { escape: (v) => v },
+    TypeError,
+    performance: { now: () => 1000 },
+    setTimeout, clearTimeout,
+    duomuInboxMessage: { legacyPreview: (s) => String(s || ""), plainText: (s) => String(s || ""), render: () => "", forwardView: () => "" },
+    autoData: { inbox: { convs: [conv] } },
+    autoTab: "inbox", inboxChannel: "", inboxSubs: {}, inboxQuery: "",
+    inboxMode: "reply", inboxInput: "", inboxDraft: null, inboxCur: "", inboxDetail: null, inboxTopicContext: "",
+    inboxDetails: new Map(), inboxUnread: null, inboxNeedBottom: false, inboxTopicDrafts: new Map(), inboxLoading: null,
+    activeInboxLink: null,
+    store: { get: (k, fb) => stored.has(k) ? stored.get(k) : fb, set: (k, v) => stored.set(k, v) },
+    inboxList: { present: (data) => data },
+    githubInbox: { endLink() {}, prefillLink() {} },
+    workbenchInbox: () => false,
+    inboxOpen: () => true,
+    sendShortcut: () => "",
+    closeInboxConv() {
+      ctx.inboxCur = "";
+      ctx.inboxDetail = null;
+      ctx.inboxDraft = null;
+      ctx.inboxInput = "";
+      ctx.inboxTopicContext = "";
+      ctx.inboxLark.reset();
+    },
+    openInboxConv: async (id) => {
+      await new Promise((r) => setTimeout(r, 0));
+      ctx.inboxCur = id;
+      ctx.inboxDetail = { conv, msgs: msgs.map((m) => ({ ...m })), lark: { topic_mode: topicMode, emoji: [] } };
+      ctx.inboxLark.reset(id);
+    },
+    drawAuto() {},
+    loadConv: async () => {},
+    fetchAuto: async () => {},
+    advanceAfterInboxAction() {},
+    busy() {},
+    toast: (...args) => toasts.push(args),
+    highlightInboxMessage: (_list, row) => highlights.push(row.dataset.msgId),
+    selectInboxFiles: () => ({ files: [] }),
+    inboxFileBox: null,
+    inboxReferenceOnly: () => true,
+    $: (sel) => {
+      if (sel === "#inbox-detail .conv-msgs") return msgList;
+      if (sel === "#inbox-detail [data-conv-draft-text]") return { value: ctx.inboxDraft?.text || "" };
+      if (sel === "#inbox-detail [data-conv-input]") return { value: ctx.inboxInput || "" };
+      if (sel === "#inbox-detail [data-conv-draft-footer]") return { checked: !!ctx.inboxDraft?.footer };
+      return null;
+    },
+    api: async (path, options) => {
+      calls.push({ path, body: options?.body });
+      if (path.startsWith("/api/inbox/reminder")) {
+        return { href: ctx.activeTestLink.href, ...reminder };
+      }
+      if (path === "/api/inbox/reply") {
+        return { state: "sent" };
+      }
+      throw new Error("unexpected API " + path);
+    },
+  };
+  for (const file of ["markdown.js", "inbox-emoji.js", "inbox-lark-render.js", "inbox-lark.js", "ext-conv.js"]) {
+    vm.runInNewContext(web(file), ctx);
+  }
+  ctx.duomuInboxLark = ctx.window.duomuInboxLark;
+  ctx.duomuInboxLark.init((s) => String(s ?? ""));
+  ctx.inboxLark = ctx.duomuInboxLark.bind(root, {
+    detail: () => ctx.inboxDetail,
+    convs: () => [conv],
+    action: async (body) => {
+      calls.push({ path: "/api/inbox/lark-action", body });
+      if (actionHandler) return actionHandler(body);
+      throw new Error("unexpected lark action " + body.action);
+    },
+    menuSnapshot: () => null,
+    menuStep() {},
+    menuBack() {},
+    draw() {},
+    busy() {},
+    replyMode: () => { ctx.inboxMode = "reply"; },
+    topicChanged: (threadID) => { ctx.inboxTopicContext = threadID; },
+    topicBack: () => false,
+    copy: () => true,
+    reload: async () => {},
+    toast: (...args) => toasts.push(args),
+  });
+  const posMod = vm.runInNewContext(web("app-inbox-message-position.js"), {
+    duomuApp: { register: (fn) => fn(ctx) },
+    DuomuI18n: ctx.DuomuI18n,
+  });
+  const { inboxDetailOpts } = posMod.next().value;
+  const linkCode = "let inboxDraftSeq = 0;\n" +
+    slice("  let activeInboxLink = null;", "  function updateWorkbenchInboxHeader") +
+    "\nawait openInboxLink(activeTestLink);\nthis.activeInboxLink = activeInboxLink;";
+  const sendCode = slice("  const inboxReplies = new Set();", "  const inboxCardActions = new Set();") +
+    "\nawait sendInboxReply(testButton, testConfirmDraft);";
+  const convRenderer = ctx.window.duomuExtConv.create({
+    esc: (s) => String(s ?? ""), hhmm: () => "10:00", fullTime: () => "10:00", md: (s) => s,
+    workerHref: () => "", ico: () => "", logo: () => "", extLabel: () => "飞书",
+    kindLabel: () => "群聊", outLine: () => "", dayLabel: () => "今天",
+    avatar: () => "", avatarImage: () => "", SQUARE: new Set(),
+  });
+  return {
+    ctx, calls, toasts, highlights, inboxDetailOpts,
+    renderConv: () => convRenderer.convHTML(ctx.inboxDetail, "/ai", inboxDetailOpts()),
+    open: (link) => vm.runInNewContext("(async () => {\n" + linkCode + "\n})()", Object.assign(ctx, { activeTestLink: link })),
+    send: (confirmDraft = true) => {
+      const button = { hasAttribute: () => false, innerHTML: "发送", disabled: false, closest: () => null };
+      ctx.inboxDraftSeq = 0;
+      ctx.markInboxReminderUsed = (id) => stored.set("usedInboxReminders", [...(stored.get("usedInboxReminders") || []), id]);
+      return vm.runInNewContext("(async () => {\n" + sendCode + "\n})()", Object.assign(ctx, { testButton: button, testConfirmDraft: confirmDraft }));
+    },
+  };
+}
+
+test("ordinary normal-group message draft opens composer with quote bar and sends quote reply", async () => {
+  const msg = { id: "7000000000000000379", sender_name: "同事甲", text: "请确认一下线上发布窗口" };
+  const h = createHarness({
+    msgs: [msg],
+    actionHandler: () => { throw new Error("该话题不可操作或不属于当前会话"); },
+  });
+  const link = {
+    href: "#/inbox/larkx/7000000000000000100/7000000000000000379",
+    channel: "larkx", id: "7000000000000000100", topic: "7000000000000000379", draft: "e1001",
+  };
+  await h.open(link);
+
+  const opts = h.inboxDetailOpts();
+  assert.equal(opts.linkedTopicStatus, "", "must not show linked topic error banner");
+  assert.equal(h.ctx.inboxMode, "ai");
+  assert.equal(h.ctx.inboxDraft?.text, "好的，我马上核对");
+  assert.equal(h.ctx.inboxDraft?.reminderId, "e1001");
+  assert.equal(opts.larkReply?.mode, "quote");
+  assert.equal(opts.larkReply?.message?.id, "7000000000000000379");
+  assert.deepEqual(h.highlights, ["7000000000000000379"]);
+  assert.equal(h.calls.some((c) => c.path === "/api/inbox/lark-action"), false, "recent ordinary message needs no topic RPC");
+
+  const html = h.renderConv();
+  assert.match(html, /class="conv-dock"/);
+  assert.match(html, /class="lark-inbox-quote"/);
+  assert.match(html, /好的，我马上核对/);
+  assert.doesNotMatch(html, /该话题不可操作或不属于当前会话/);
+
+  await h.send(true);
+  const replyCall = h.calls.find((c) => c.path === "/api/inbox/reply");
+  assert.ok(replyCall, "confirming draft must call /api/inbox/reply");
+  assert.equal(replyCall.body.reply_to, "7000000000000000379");
+  assert.equal(replyCall.body.reply_mode, "quote");
+  assert.equal(replyCall.body.reminder_entry_id, "e1001");
+});
+
+test("older normal-group ordinary message falls back to verified read_message even when legacy larkx throws topic error", async () => {
+  const older = { id: "7000000000000000001", sender_name: "同事乙", text: "更早的一条普通群消息" };
+  const h = createHarness({
+    msgs: [{ id: "7000000000000000500", sender_name: "同事丙", text: "最新消息" }],
+    actionHandler: (body) => {
+      if (body.action === "topic") throw new Error("该话题不可操作或不属于当前会话");
+      if (body.action === "read_message" && body.message_id === older.id) return { msgs: [older] };
+      throw new Error("该消息不可操作或不属于当前会话");
+    },
+  });
+  const link = {
+    href: "#/inbox/larkx/7000000000000000100/7000000000000000001",
+    channel: "larkx", id: "7000000000000000100", topic: "7000000000000000001", draft: "e1002",
+  };
+  await h.open(link);
+
+  const opts = h.inboxDetailOpts();
+  assert.equal(opts.linkedTopicStatus, "");
+  assert.equal(opts.larkReply?.mode, "quote");
+  assert.equal(opts.larkReply?.message?.id, older.id);
+  assert.equal(h.ctx.inboxDraft?.text, "好的，我马上核对");
+
+  await h.send(true);
+  const replyCall = h.calls.find((c) => c.path === "/api/inbox/reply");
+  assert.equal(replyCall?.body?.reply_to, older.id);
+  assert.equal(replyCall?.body?.reply_mode, "quote");
+  assert.equal(replyCall?.body?.reminder_entry_id, "e1002");
+});
+
+test("cross-session foreign target is still blocked and never prefills or sends draft", async () => {
+  const h = createHarness({
+    msgs: [{ id: "7000000000000000379", sender_name: "同事甲", text: "本群消息" }],
+    actionHandler: () => { throw new Error("该消息不可操作或不属于当前会话"); },
+  });
+  const link = {
+    href: "#/inbox/larkx/7000000000000000100/7999999999999999999",
+    channel: "larkx", id: "7000000000000000100", topic: "7999999999999999999", draft: "e1003",
+  };
+  await h.open(link);
+
+  const opts = h.inboxDetailOpts();
+  assert.equal(opts.linkedTopicStatus, "该消息不可操作或不属于当前会话");
+  assert.equal(h.ctx.inboxDraft, null);
+  assert.equal(h.calls.some((c) => c.path.startsWith("/api/inbox/reminder")), false);
+  const html = h.renderConv();
+  assert.doesNotMatch(html, /class="conv-dock"/);
+  assert.match(html, /该消息不可操作或不属于当前会话/);
+
+  await h.send(false);
+  assert.equal(h.calls.some((c) => c.path === "/api/inbox/reply"), false);
+});
+
+test("topic group rejects unknown target without falling back to read_message and opens valid topics", async () => {
+  const root = { id: "7000000000000000900", thread_id: "7000000000000000901", sender_name: "同事甲", text: "话题正文" };
+  const valid = createHarness({
+    topicMode: true,
+    msgs: [root],
+    actionHandler: (body) => body.action === "topic" ? { msgs: [root] } : (() => { throw new Error("unexpected"); })(),
+  });
+  await valid.open({
+    href: "#/inbox/larkx/7000000000000000100/7000000000000000900",
+    channel: "larkx", id: "7000000000000000100", topic: "7000000000000000900", draft: "e1004",
+  });
+  assert.equal(valid.inboxDetailOpts().linkedTopicStatus, "");
+  assert.equal(valid.ctx.inboxTopicContext, "7000000000000000901");
+  await valid.send(true);
+  const replyCall = valid.calls.find((c) => c.path === "/api/inbox/reply");
+  assert.equal(replyCall?.body?.reply_to, "7000000000000000900");
+  assert.equal(replyCall?.body?.reply_mode, "comment");
+
+  const invalid = createHarness({
+    topicMode: true,
+    msgs: [root],
+    actionHandler: () => { throw new Error("该话题不可操作或不属于当前会话"); },
+  });
+  await invalid.open({
+    href: "#/inbox/larkx/7000000000000000100/7999999999999999999",
+    channel: "larkx", id: "7000000000000000100", topic: "7999999999999999999", draft: "e1005",
+  });
+  assert.equal(invalid.inboxDetailOpts().linkedTopicStatus, "该话题不可操作或不属于当前会话");
+  assert.equal(invalid.calls.some((c) => c.body?.action === "read_message"), false);
+});
+
+test("ordinary normal-group link without draft still unlocks composer with quote bar", async () => {
+  const msg = { id: "7000000000000000379", sender_name: "同事甲", text: "看守命中提醒消息" };
+  const h = createHarness({ msgs: [msg] });
+  await h.open({
+    href: "#/inbox/larkx/7000000000000000100/7000000000000000379",
+    channel: "larkx", id: "7000000000000000100", topic: "7000000000000000379", draft: undefined,
+  });
+  const opts = h.inboxDetailOpts();
+  assert.equal(opts.linkedTopicStatus, "");
+  assert.equal(opts.larkReply?.mode, "quote");
+  assert.equal(opts.larkReply?.message?.id, msg.id);
+});
+
+test("real topic inside a normal group opens topic detail and canceling quote keeps reminder sendable", async () => {
+  const topicRoot = { id: "7000000000000000800", thread_id: "7000000000000000801", sender_name: "同事甲", text: "普通群内话题" };
+  const t = createHarness({
+    topicMode: false,
+    msgs: [topicRoot],
+    actionHandler: (body) => body.action === "topic" ? { msgs: [topicRoot] } : (() => { throw new Error("unexpected"); })(),
+  });
+  await t.open({
+    href: "#/inbox/larkx/7000000000000000100/7000000000000000800",
+    channel: "larkx", id: "7000000000000000100", topic: "7000000000000000800", draft: "e1006",
+  });
+  assert.equal(t.inboxDetailOpts().linkedTopicStatus, "");
+  assert.equal(t.ctx.inboxTopicContext, "7000000000000000801");
+  await t.send(true);
+  const topicReply = t.calls.find((c) => c.path === "/api/inbox/reply");
+  assert.equal(topicReply?.body?.reply_to, "7000000000000000800");
+  assert.equal(topicReply?.body?.reply_mode, "comment");
+
+  const msg = { id: "7000000000000000379", sender_name: "同事甲", text: "普通消息" };
+  const q = createHarness({ msgs: [msg] });
+  await q.open({
+    href: "#/inbox/larkx/7000000000000000100/7000000000000000379",
+    channel: "larkx", id: "7000000000000000100", topic: "7000000000000000379", draft: "e1007",
+  });
+  assert.equal(q.inboxDetailOpts().larkReply?.message?.id, msg.id);
+  q.ctx.inboxLark.click({ dataset: { larkCancelReply: "" }, closest: () => null });
+  assert.equal(q.inboxDetailOpts().larkReply, null);
+  await q.send(true);
+  const plainReply = q.calls.find((c) => c.path === "/api/inbox/reply");
+  assert.equal(plainReply?.body?.reply_to, undefined);
+  assert.equal(plainReply?.body?.reply_mode, undefined);
+  assert.equal(plainReply?.body?.reminder_entry_id, "e1007");
+});

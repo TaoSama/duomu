@@ -504,7 +504,11 @@ class Inbox:
             with gateway_locale(locale):
                 if not tid and mid:
                     raw = self.message(chat, mid)
-                    tid = raw_id(raw.get("threadId"))
+                    M = self.adapter.U.L.entities.Message
+                    topic_mode = require_client(self.adapter).is_thread_chat(chat)
+                    root = message_view.topic_root(M, mid, raw_id(raw.get("rootId")), raw.get("threadMessageType"),
+                                                   topic_mode=topic_mode, position=raw.get("position"))
+                    tid = raw_id(raw.get("threadId")) if (topic_mode or root) else ""
                     if not tid:
                         raise ValueError("这条消息还没有可打开的话题")
                 comment_id = params.get("comment_id") or ""

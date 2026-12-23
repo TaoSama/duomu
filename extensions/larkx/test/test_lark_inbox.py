@@ -434,6 +434,8 @@ class NativeInbox(unittest.TestCase):
             self.action("topic", chat_id="32")
         with self.assertRaisesRegex(ValueError, "没有可打开"):
             self.action("topic", message_id="96")
+        with self.assertRaisesRegex(ValueError, "没有可打开"):
+            self.action("topic", message_id="97")
 
     def test_explicit_send_modes_keep_legacy_thread_reply(self):
         self.adapter._remember("90", "91", "父消息")

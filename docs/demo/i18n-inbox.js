@@ -221,6 +221,7 @@
     "inbox.jumpBack": ["返回上次阅读位置", "Back to previous position"],
     "inbox.openingTopic": ["正在打开飞书话题…", "Opening Feishu topic…"],
     "inbox.topicNotFound": ["找不到这个飞书话题", "Feishu topic not found"],
+    "inbox.targetNotFound": ["找不到这条飞书消息或话题", "Feishu message or topic not found"],
     "inbox.reminderNotFound": ["找不到这个收件箱链接对应的草稿", "Draft for this inbox link was not found"],
     "inbox.composerChanged": ["回复框已变化，草稿未填入。可从聊天再次打开草稿。", "Composer changed; draft not inserted. Open it again from chat."],
 

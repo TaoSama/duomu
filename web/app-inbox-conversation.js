@@ -377,6 +377,10 @@ duomuApp.register(function* (shared) {
       shared.inboxMode = "reply";
       loaded = openInboxConv(conv, false);
       if (link.topic) {
+        link.topicError = "";
+        link.topicReady = false;
+        link.topicThread = "";
+        link.targetMessageId = "";
         try {
           await loaded;
           if (!active() || shared.inboxCur !== conv) return;
@@ -384,9 +388,25 @@ duomuApp.register(function* (shared) {
             linkedDoc = await openDocLink(shared.inboxDetail, link.topic);
             if (!linkedDoc || !active()) return;
           } else {
-            if (!(await shared.inboxLark.openLinkedTopic(link.topic, active))) throw new Error((globalThis.DuomuI18n?.t("inbox.topicNotFound") ?? "找不到这个飞书话题"));
+            const resolved = shared.inboxLark.openLinkedTarget
+              ? await shared.inboxLark.openLinkedTarget(link.topic, active)
+              : (await shared.inboxLark.openLinkedTopic(link.topic, active)) ? { kind: "topic", thread: shared.inboxTopicContext } : null;
+            if (!resolved) {
+              const notFound = shared.inboxDetail?.lark?.topic_mode
+                ? (globalThis.DuomuI18n?.t("inbox.topicNotFound") ?? "找不到这个飞书话题")
+                : (globalThis.DuomuI18n?.t("inbox.targetNotFound") ?? "找不到这条飞书消息或话题");
+              throw new Error(notFound);
+            }
             if (!active()) return;
-            link.topicThread = shared.inboxTopicContext;
+            link.topicReady = true;
+            link.topicThread = resolved.kind === "topic" ? (resolved.thread || shared.inboxTopicContext) : "";
+            link.targetMessageId = resolved.kind === "message" ? (resolved.message?.id || "") : (resolved.messageId || "");
+            (0, shared.drawAuto)(autoData.inbox);
+            if (link.targetMessageId) {
+              const list = (0, shared.$)("#inbox-detail .conv-msgs");
+              const row = list?.querySelector(`[data-msg-id="${CSS.escape(link.targetMessageId)}"]`);
+              if (row) (0, shared.highlightInboxMessage)(list, row);
+            }
           }
         } catch (err) {
           if (active()) {

@@ -73,7 +73,7 @@
     const allMessages = () => [...(topic?.msgs || []), ...(getDetail()?.msgs || [])];
     const getMessage = (id) => id && allMessages().find((m) => m.id === id || rawID(m) === id);
     const rootFor = () => topic && (getMessage(rawID(topic.root)) || topic.root);
-    const focusInput = () => root.querySelector("#inbox-detail [data-conv-input]")?.focus({ preventScroll: true });
+    const focusInput = () => root.querySelector("#inbox-detail [data-conv-draft-text], #inbox-detail [data-conv-input]")?.focus({ preventScroll: true });
     const redraw = () => hooks.draw();
     const fixed = (d, rect) => {
       const width = d.offsetWidth, height = d.offsetHeight;
@@ -783,6 +783,27 @@
       syncMenu(hooks.menuSnapshot());
       return true;
     }
+    async function readLinkedMessage(targetID, active) {
+      const id = convID;
+      let res, lang;
+      do {
+        lang = topicLang();
+        res = await hooks.action({ id, action: "read_message", lang, message_id: targetID });
+        if (id !== convID || !isCurrent() || !active()) return null;
+      } while (lang !== topicLang());
+      return (res.msgs || []).find((m) => rawID(m) === targetID) || null;
+    }
+    function openLinkedTarget(targetID, active) {
+      if (!isCurrent()) return Promise.resolve(null);
+      const stillActive = () => isCurrent() && active();
+      return R.resolveLinkedTarget(targetID, {
+        detail: getDetail(),
+        active: stillActive,
+        openTopic: async (rootID, target = null) => (await openLinkedTopic(rootID, stillActive, target)) ? (topic?.root.thread_id || "") : "",
+        readMessage: (id) => readLinkedMessage(id, stillActive),
+        quoteMessage: (msg) => { topic = null; publish = false; reply = { message: msg, mode: "quote" }; redraw(); },
+      });
+    }
     async function write(b, msg, body) {
       if (!msg || !isCurrent()) return;
       const id = convID, key = `${id}:${body.message_id || msg.id}:${body.action}:${body.key || ""}`;
@@ -938,7 +959,7 @@
       topicRequest = null;
     }
     const opts = () => isCurrent() ? { topicRoot: rootFor(), topicMsgs: topic?.msgs, topicFilter: filter, larkReply: reply, larkPublish: publish } : {};
-    return { reset, close, refreshTopic, click, sendOpts, sent, opts, syncTopic, syncMenu, consumedForward, openLinkedTopic, interacting: () => dialog.open || !!root.querySelector(".inline-emoji-picker:popover-open") || !!down || groupReceipts?.interacting() || !!globalThis.duomuInboxMention?.interacting?.() };
+    return { reset, close, refreshTopic, click, sendOpts, sent, opts, syncTopic, syncMenu, consumedForward, openLinkedTopic, openLinkedTarget, interacting: () => dialog.open || !!root.querySelector(".inline-emoji-picker:popover-open") || !!down || groupReceipts?.interacting() || !!globalThis.duomuInboxMention?.interacting?.() };
   }
 
   window.duomuInboxLark = {

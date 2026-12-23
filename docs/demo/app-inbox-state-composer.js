@@ -299,7 +299,7 @@ duomuApp.register(function* (shared) {
       if (threadID && !fromHistory && (0, shared.narrow)()) (0, shared.layerStep)({ inboxTopic: threadID });
     },
     topicBack: (threadID) => {
-      if (shared.activeInboxLink?.topic && threadID === shared.activeInboxLink.topicThread) {
+      if (shared.activeInboxLink?.topic && threadID && threadID === shared.activeInboxLink.topicThread) {
         (0, shared.leaveInboxLink)();
         return false;
       }
