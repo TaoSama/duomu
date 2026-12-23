@@ -156,6 +156,7 @@
     const raw = String(text);
     if (Object.prototype.hasOwnProperty.call(QUOTA_EXACT, raw)) return QUOTA_EXACT[raw];
     const map = {
+      "已经处理过了": "Already resolved",
       "对话框已变化": "The dialog has changed",
       "令牌不对": "Invalid token",
       "配对码无效或已过期": "Pairing code is invalid or expired",

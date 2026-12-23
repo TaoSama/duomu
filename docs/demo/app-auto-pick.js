@@ -216,7 +216,8 @@ duomuApp.register(function* (shared) {
       return true;
     } catch (err) {
       if (err?.status === 409) {
-        (0, shared.toast)(err.message || t("chat.autoPickSettledConflict", "已经自动选择，无法取消；可以改选"), "attn");
+        const msg = err.message ? (globalThis.DuomuI18n?.localizeServerText?.(err.message) ?? err.message) : "";
+        (0, shared.toast)(msg || t("chat.autoPickSettledConflict", "已经自动选择，无法取消；可以改选"), "attn");
         if (typeof shared.renderSuper === "function") shared.renderSuper({ preserve: true });
       } else {
         (0, shared.toast)(err.message || t("chat.autoPickCancelFailed", "取消代选失败，请重试"), "attn");

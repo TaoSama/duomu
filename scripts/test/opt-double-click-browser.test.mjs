@@ -27,6 +27,10 @@ const fixture = `
       id: "e77830", at: ago(1), topic: "日志清理运维",
       options: ["方案 A", "方案 B"],
     }),
+    entry("collie", "另一张模拟手打精确选项引用竞争的确认卡：", {
+      id: "e77840", at: ago(1), topic: "日志清理运维",
+      options: ["保持现状", "立即重构"],
+    }),
   );
   allDemoEntries.splice(0, allDemoEntries.length, ...entries);
   readID = entries.at(-1).id;
@@ -35,21 +39,22 @@ const fixture = `
 const slowSayPatch = `
     if (p === "/api/super/say") {
       window.__sayRequests = window.__sayRequests || [];
-      window.__sayRequests.push({ re: body.re || "", text: body.text || "", pick: !!body.pick, client_id: body.client_id || "" });
+      window.__sayRequests.push({ re: body.re || "", text: body.text || "", pick: !!body.pick, answer: !!body.answer, client_id: body.client_id || "" });
       const delay = Number(window.__sayDelayMs || 0);
       if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
       if (window.__sayDropFor && window.__sayDropFor.has(body.re)) {
         throw new TypeError("Failed to fetch");
       }
       if (window.__sayConflictFor && window.__sayConflictFor.has(body.re)) {
+        const opts = body.re === "e77840" ? ["保持现状", "立即重构"] : ["继续", "取消"];
         return new Response(JSON.stringify({
           error: "已经处理过了",
           decision: {
             id: body.re,
             kind: "options",
             status: "done",
-            options: ["继续", "取消"],
-            answer: { choice: "继续", by: "你", at: new Date().toISOString() },
+            options: opts,
+            answer: { choice: opts[0], by: "你", at: new Date().toISOString() },
           },
         }), { status: 409, headers: { "Content-Type": "application/json" } });
       }
@@ -58,7 +63,7 @@ const slowSayPatch = `
     }
 `;
 
-async function openFixture(browser, viewport) {
+async function openFixture(browser, viewport, { lang = "zh" } = {}) {
   const mobile = viewport.width === 390;
   const context = await browser.newContext({
     viewport,
@@ -71,14 +76,16 @@ async function openFixture(browser, viewport) {
     reducedMotion: "reduce",
   });
   const errors = [];
-  await context.addInitScript(() => {
+  await context.addInitScript((initialLang) => {
     localStorage.setItem("duomu.theme", JSON.stringify("light"));
-    localStorage.setItem("duomu.lang", "zh");
+    if (!localStorage.getItem("duomu.lang")) {
+      localStorage.setItem("duomu.lang", JSON.stringify(initialLang));
+    }
     window.__sayDelayMs = 260;
     window.__sayRequests = [];
-    window.__sayConflictFor = new Set(["e77820"]);
+    window.__sayConflictFor = new Set(["e77820", "e77840"]);
     window.__sayDropFor = new Set(["e77830"]);
-  });
+  }, lang);
   await context.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) {
@@ -169,6 +176,8 @@ test("option buttons prevent double-click, handle slow-network unknown receipts 
       assert.equal(conflictBubbles, 0, "409 Conflict must drop duplicate optimistic bubble");
       assert.equal(await page.locator('#super-thread .reply-opts[data-entry="e77820"]').count(), 0, "409 Conflict must not reopen option buttons");
       await page.locator('#super-thread [data-settled-record="e77820"]').waitFor();
+      const zhToast = await page.evaluate(() => [...document.querySelectorAll("#toasts .toast")].map((n) => n.textContent.trim()));
+      assert.ok(zhToast.some((t) => t === "已经处理过了"), `expected zh 409 toast, got ${JSON.stringify(zhToast)}`);
 
       // 3. Network drop (unknown receipt) on e77830:
       // option buttons must stay closed/settled rather than reappearing to invite a new client_id click.
@@ -181,7 +190,67 @@ test("option buttons prevent double-click, handle slow-network unknown receipts 
       assert.equal(await page.locator('#super-thread .reply-opts[data-entry="e77830"]').count(), 0, "unknown receipt must not reopen option buttons");
       await page.locator('#super-thread [data-settled-record="e77830"]').waitFor();
 
-      // 4. Zero console/page errors and zero horizontal overflow.
+      // 4. Manual quoted exact option label hitting 409 Conflict (e77840):
+      // quoting the card and typing its exact option text must NOT leave a failed bubble.
+      await page.evaluate(() => {
+        const btn = document.querySelector('#super-thread .re-btn[data-re="e77840"]');
+        if (!btn) throw new Error("missing quote button for e77840");
+        btn.click();
+      });
+      await page.locator("#re-draft:not([hidden])").waitFor();
+      await page.locator("#super-input").fill("保持现状");
+      await page.evaluate(() => document.querySelector("#super-composer")?.requestSubmit());
+      await page.waitForTimeout(420);
+
+      const manualConflictBubbles = await page.evaluate(() => {
+        const msgs = [...document.querySelectorAll("#super-thread .mine .msg.user")];
+        return msgs.filter((m) => m.textContent.includes("保持现状")).length;
+      });
+      assert.equal(manualConflictBubbles, 0, "manual quoted exact option 409 must drop duplicate/failed optimistic bubble");
+      assert.equal(await page.locator('#super-thread .reply-opts[data-entry="e77840"]').count(), 0, "manual quoted 409 must settle option card");
+      await page.locator('#super-thread [data-settled-record="e77840"]').waitFor();
+
+      // 5. English UI (after language switch + reload): 409 Conflict toast must be English with zero Chinese characters,
+      // both for preset button click (e77820) and manual quoted exact option send (e77840).
+      await page.evaluate(() => window.DuomuI18n.setLang("en"));
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await page.locator('#super-thread .reply-opts[data-entry="e77820"] .reply-opt').first().waitFor();
+      assert.equal(await page.evaluate(() => document.documentElement.lang), "en");
+
+      const enConflictBtn = page.locator('#super-thread .reply-opts[data-entry="e77820"] .reply-opt[data-opt="继续"]');
+      await enConflictBtn.scrollIntoViewIfNeeded();
+      if (mobile) await enConflictBtn.tap();
+      else await enConflictBtn.click();
+      await page.waitForTimeout(420);
+
+      const enBtnToasts = await page.evaluate(() => [...document.querySelectorAll("#toasts .toast")].map((n) => n.textContent.trim()));
+      assert.ok(enBtnToasts.some((t) => t === "Already resolved"), `expected English 409 toast, got ${JSON.stringify(enBtnToasts)}`);
+      assert.ok(enBtnToasts.every((t) => !/[\u4e00-\u9fff]/.test(t)), `English 409 toast leaked Chinese: ${JSON.stringify(enBtnToasts)}`);
+      assert.equal(await page.locator('#super-thread [data-settled-record="e77820"]').count(), 1);
+
+      await page.evaluate(() => {
+        const toastsEl = document.querySelector("#toasts");
+        if (toastsEl) toastsEl.innerHTML = "";
+        const btn = document.querySelector('#super-thread .re-btn[data-re="e77840"]');
+        if (!btn) throw new Error("missing quote button for e77840 after reload");
+        btn.click();
+      });
+      await page.locator("#re-draft:not([hidden])").waitFor();
+      await page.locator("#super-input").fill("保持现状");
+      await page.evaluate(() => document.querySelector("#super-composer")?.requestSubmit());
+      await page.waitForTimeout(420);
+
+      const enManualToasts = await page.evaluate(() => [...document.querySelectorAll("#toasts .toast")].map((n) => n.textContent.trim()));
+      assert.ok(enManualToasts.some((t) => t === "Already resolved"), `expected English manual-quote 409 toast, got ${JSON.stringify(enManualToasts)}`);
+      assert.ok(enManualToasts.every((t) => !/[\u4e00-\u9fff]/.test(t)), `English manual-quote 409 toast leaked Chinese: ${JSON.stringify(enManualToasts)}`);
+      const enManualBubbles = await page.evaluate(() => {
+        const msgs = [...document.querySelectorAll("#super-thread .mine .msg.user")];
+        return msgs.filter((m) => m.textContent.includes("保持现状")).length;
+      });
+      assert.equal(enManualBubbles, 0, "manual quoted 409 in English mode must leave 0 failed bubbles");
+      await page.locator('#super-thread [data-settled-record="e77840"]').waitFor();
+
+      // 6. Zero console/page errors and zero horizontal overflow.
       const overflow = await page.evaluate(() => ({
         scrollWidth: document.documentElement.scrollWidth,
         clientWidth: document.documentElement.clientWidth,

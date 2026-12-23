@@ -1,16 +1,20 @@
 import { readAppSource } from "./app-source.cjs";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 
 const app = readAppSource();
+const i18nSource = ["i18n.js", "i18n-chat.js", "i18n-server.js"]
+  .map((name) => readFileSync(new URL("../../web/" + name, import.meta.url), "utf8"))
+  .join("\n");
 const historySlice = app.slice(app.indexOf("  function answersPending("), app.indexOf("  function clientPinSummary("));
 const renderSlice = app.slice(app.indexOf("  function replyOptsIn("), app.indexOf("  function renderSuper(opts)"));
 const composerStart = app.indexOf("  async function submitSuperSay(");
 const composerEnd = app.indexOf('  $("#super-thread").addEventListener("click", onReplyOpt)');
 const composerSlice = app.slice(composerStart, composerEnd);
 
-function createComposerHarness({ apiImpl, sup, entries = [], historyWindow = false } = {}) {
+function createComposerHarness({ apiImpl, sup, entries = [], historyWindow = false, lang } = {}) {
   const pendingSays = [];
   const dismissedLocal = new Set();
   const optSettledLocal = new Map();
@@ -18,6 +22,8 @@ function createComposerHarness({ apiImpl, sup, entries = [], historyWindow = fal
   const settled = [];
   const linked = [];
   let seq = 0;
+  const storage = new Map();
+  if (lang) storage.set("duomu.lang", JSON.stringify(lang));
 
   const ctx = vm.createContext({
     crypto: {
@@ -26,6 +32,11 @@ function createComposerHarness({ apiImpl, sup, entries = [], historyWindow = fal
         arr.fill(seq & 0xff);
         return arr;
       },
+    },
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k),
     },
     AbortSignal: { timeout: () => undefined },
     Date,
@@ -64,6 +75,8 @@ function createComposerHarness({ apiImpl, sup, entries = [], historyWindow = fal
     api: apiImpl,
   });
   ctx.globalThis = ctx;
+  ctx.window = ctx;
+  if (lang) vm.runInContext(i18nSource, ctx);
 
   const api = vm.runInContext(
     historySlice + renderSlice + composerSlice +
@@ -302,4 +315,76 @@ test("managed pane #live ask card preserves busy lock across drawLive redraws", 
   assert.equal(calls.length, 1);
   assert.equal(currentCard.dataset.busy, undefined);
   assert.equal(currentCard._btn.disabled, false);
+});
+
+test("manual quoted exact option reply hitting 409 drops duplicate optimistic bubble and settles card", async () => {
+  const card = { id: "e77840", role: "collie", text: "如何处理？", options: ["保持现状", "立即重构"] };
+  const h = createComposerHarness({
+    entries: [card],
+    lang: "zh",
+    apiImpl: async () => {
+      const err = new Error("已经处理过了");
+      err.status = 409;
+      err.data = {
+        error: "已经处理过了",
+        decision: {
+          id: "e77840",
+          status: "done",
+          answer: { choice: "保持现状", by: "你", at: "2026-12-23T12:25:00+08:00" },
+        },
+      };
+      throw err;
+    },
+  });
+
+  // Manual quoted send from composer has pick=false and answer=false, only re.entry + exact option text.
+  const sent = await h.sendSuper("保持现状", { entry: "e77840", who: "Duomu", text: "如何处理？" }, "保持现状", null, {});
+  assert.equal(sent.receipt.state, "conflict");
+  assert.equal(h.pendingSays.length, 0, "manual quoted exact option 409 must not leave a failed optimistic bubble");
+  assert.deepEqual(h.settled, ["e77840"]);
+  assert.equal(h.activePending().length, 0);
+  assert.ok(h.toasts.some(([msg, tone]) => msg === "已经处理过了" && tone === "attn"));
+  const html = h.replyOptsIn([card])(card, 0);
+  assert.doesNotMatch(html, /class="reply-opts\b/);
+  assert.match(html, /data-settled-record="e77840"/);
+});
+
+test("409 conflict toast localizes cleanly in zh and en (including language switch)", async () => {
+  const card = { id: "e77850", role: "collie", text: "Choose one", options: ["Keep", "Drop"] };
+  const conflictApi = async () => {
+    const err = new Error("已经处理过了");
+    err.status = 409;
+    err.data = {
+      error: "已经处理过了",
+      decision: {
+        id: "e77850",
+        status: "done",
+        answer: { choice: "Keep", by: "you", at: "2026-12-23T12:25:00+08:00" },
+      },
+    };
+    throw err;
+  };
+
+  // English mode directly from persisted preference
+  const en = createComposerHarness({ entries: [card], lang: "en", apiImpl: conflictApi });
+  await en.sendSuper("Keep", { entry: "e77850", who: "Duomu", text: "Choose one" }, "Keep", null, { pick: true });
+  assert.equal(en.pendingSays.length, 0);
+  assert.equal(en.toasts.length, 1);
+  assert.equal(en.toasts[0][1], "attn");
+  assert.equal(en.toasts[0][0], "Already resolved");
+  assert.doesNotMatch(en.toasts[0][0], /[\u4e00-\u9fff]/, "English 409 toast must not contain Chinese text");
+
+  // Live language switch zh -> en -> zh
+  const live = createComposerHarness({ entries: [card], lang: "zh", apiImpl: conflictApi });
+  await live.sendSuper("Keep", { entry: "e77850", who: "Duomu", text: "Choose one" }, "Keep", null, { pick: true });
+  assert.equal(live.toasts.at(-1)[0], "已经处理过了");
+
+  live.ctx.DuomuI18n.setLang("en");
+  await live.sendSuper("Keep", { entry: "e77850", who: "Duomu", text: "Choose one" }, "Keep", null, {});
+  assert.equal(live.toasts.at(-1)[0], "Already resolved");
+  assert.doesNotMatch(live.toasts.at(-1)[0], /[\u4e00-\u9fff]/);
+  assert.equal(live.pendingSays.length, 0);
+
+  live.ctx.DuomuI18n.setLang("zh");
+  assert.equal(live.ctx.DuomuI18n.localizeServerText("已经处理过了"), "已经处理过了");
 });

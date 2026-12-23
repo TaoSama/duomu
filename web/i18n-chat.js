@@ -425,6 +425,7 @@
     "dec.dismissed": ["已处理：不用回答", "Resolved: dismissed"],
     "dec.answeredInTerm": ["已处理：在终端里答过了", "Resolved: answered in terminal"],
     "dec.done": ["已处理", "Resolved"],
+    "dec.alreadySettled": ["已经处理过了", "Already resolved"],
     "dec.replied": ["已处理：你回复了「{choice}」", "Resolved: you replied \"{choice}\""],
     "dec.picked": ["已处理：选了「{choice}」", "Resolved: selected \"{choice}\""],
     "dec.pickedByDuomu": ["（Duomu 替你选的）", " (chosen by Duomu)"],

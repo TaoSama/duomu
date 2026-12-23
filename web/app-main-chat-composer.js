@@ -35,21 +35,29 @@ duomuApp.register(function* (shared) {
       }
     } catch (err) {
       mine.pending = false;
-      const isOptPick = !!(mine.body?.pick || mine.body?.answer) && !!mine.re?.entry;
-      if (err.status === 409 && isOptPick) {
+      const settledId = mine.re?.entry || err.data?.decision?.id || "";
+      const isDecisionConflict = err.status === 409 && (!!err.data?.decision || !!mine.body?.pick || !!mine.body?.answer || !!mine.re?.entry);
+      if (isDecisionConflict) {
         const idx = shared.pendingSays.indexOf(mine);
         if (idx >= 0) shared.pendingSays.splice(idx, 1);
-        if (typeof shared.optSettledLocal !== "undefined" && shared.optSettledLocal?.set) {
-          shared.optSettledLocal.set(mine.re.entry, err.data?.decision || { id: mine.re.entry, status: "done" });
+        if (settledId && typeof shared.optSettledLocal !== "undefined" && shared.optSettledLocal?.set) {
+          shared.optSettledLocal.set(settledId, err.data?.decision || { id: settledId, status: "done" });
         }
-        mine.receipt = { state: "conflict", reason: err.message, finished: new Date().toISOString() };
-        if (typeof shared.optCompose !== "undefined") shared.optCompose?.onCardSettled?.(mine.re.entry);
-        if (typeof shared.toast === "function") (0, shared.toast)(err.message || (globalThis.DuomuI18n?.t("dec.done") ?? "已处理"), "attn");
+        const rawMsg = typeof err.message === "string" ? err.message.trim() : "";
+        const localizedMsg = rawMsg
+          ? (typeof globalThis.DuomuI18n?.localizeServerText === "function"
+            ? globalThis.DuomuI18n.localizeServerText(rawMsg)
+            : (rawMsg === "已经处理过了" ? (globalThis.DuomuI18n?.t?.("dec.alreadySettled") ?? rawMsg) : rawMsg))
+          : (globalThis.DuomuI18n?.t?.("dec.alreadySettled") ?? globalThis.DuomuI18n?.t?.("dec.done") ?? "已经处理过了");
+        mine.receipt = { state: "conflict", reason: localizedMsg, finished: new Date().toISOString() };
+        if (settledId && typeof shared.optCompose !== "undefined") shared.optCompose?.onCardSettled?.(settledId);
+        if (typeof shared.toast === "function") (0, shared.toast)(localizedMsg, "attn");
       } else {
         const rejected = err.status >= 400 && err.status < 500 || err.code === "queue_write_failed";
+        const localizedErr = typeof globalThis.DuomuI18n?.localizeServerText === "function" ? globalThis.DuomuI18n.localizeServerText(err.message) : err.message;
         mine.receipt = {
           state: rejected ? "failed" : "unknown", retry: err.status !== 409,
-          reason: err.code === "queue_write_failed" ? (globalThis.DuomuI18n?.t("chat.errSave") ?? "Hub 没能保存这条消息") : rejected ? err.message : (globalThis.DuomuI18n?.t("chat.errNoAck") ?? "没有收到 Hub 的确认"),
+          reason: err.code === "queue_write_failed" ? (globalThis.DuomuI18n?.t("chat.errSave") ?? "Hub 没能保存这条消息") : rejected ? localizedErr : (globalThis.DuomuI18n?.t("chat.errNoAck") ?? "没有收到 Hub 的确认"),
           finished: new Date().toISOString(),
         };
       }

@@ -143,7 +143,7 @@ duomuApp.register(function* (shared) {
         await (0, shared.sleep)(350);
       } catch (err) {
         if (err.status !== 409) throw err;
-        (0, shared.toast)(err.message, "attn");
+        (0, shared.toast)(globalThis.DuomuI18n?.localizeServerText?.(err.message) ?? err.message, "attn");
       }
     }
     await refresh();
