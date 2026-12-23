@@ -212,3 +212,41 @@ test("readSnoozed and writeSnoozed degrade safely when localStorage getter throw
   assert.deepEqual({ ...M.readSnoozed() }, {});
   assert.doesNotThrow(() => M.writeSnoozed({ a: { mode: "1h", until: Date.now() + 3600000, sevRank: 1, signature: "s", snoozedAt: 1 } }));
 });
+
+test("R2 P1#1: new incident generation (new since) and genuine live recovery clear old unexpired 1h snooze, while non-live/empty frames preserve all snoozes", () => {
+  const M = loadModel();
+  const now = 1_766_500_000_000;
+  const seen = new Set();
+
+  const gen1 = M.buildItems({
+    resourceAlerts: [{ id: "sm-1", kind: "small_model_fail", severity: "danger", summary: "Small model failed", since: "2026-12-23T07:00:00.000Z" }],
+    nowMs: now,
+  });
+  let map = M.snoozeItem({}, gen1[0], "1h", now);
+  const r1 = M.reconcileLiveState({ items: gen1, snoozedMap: map, seenActiveIds: seen, isLiveSnapshot: true, hasLiveRouter: true, hasFailover: false, sseDown: false, nowMs: now + 1000 });
+  assert.equal(r1.visible.length, 0);
+  assert.equal(r1.snoozed.length, 1);
+
+  // Empty / non-live frame (isLiveSnapshot=false) preserves both timed and change snoozes
+  const changeItem = M.buildItems({
+    resourceAlerts: [{ id: "c-1", kind: "cache_low", severity: "warn", summary: "Cache low", since: "2026-12-23T07:00:00.000Z" }],
+    nowMs: now,
+  })[0];
+  map = M.snoozeItem(r1.nextMap, changeItem, "change", now);
+  seen.add("c-1");
+  const rEmpty = M.reconcileLiveState({ items: [], snoozedMap: map, seenActiveIds: seen, isLiveSnapshot: false, hasLiveRouter: false, hasFailover: false, sseDown: false, nowMs: now + 2000 });
+  assert.equal(Object.keys(rEmpty.nextMap).length, 2, "empty/non-live frame must not clear 1h or change snoozes");
+
+  // Authoritative live snapshot observing genuine recovery clears old snooze
+  const rRecovered = M.reconcileLiveState({ items: [], snoozedMap: rEmpty.nextMap, seenActiveIds: seen, isLiveSnapshot: true, hasLiveRouter: true, hasFailover: false, sseDown: false, nowMs: now + 3000 });
+  assert.equal(Object.keys(rRecovered.nextMap).length, 0, "genuine live recovery clears snooze records");
+
+  // Even without seeing the intermediate recovery frame (e.g. across reload), a new `since` generation immediately un-masks an old 1h snooze
+  const gen2 = M.buildItems({
+    resourceAlerts: [{ id: "sm-1", kind: "small_model_fail", severity: "danger", summary: "Small model failed", since: "2026-12-23T07:20:00.000Z" }],
+    nowMs: now + 10_000,
+  });
+  const rNewGen = M.reconcileSnoozed(gen2, r1.nextMap, now + 10_000);
+  assert.equal(rNewGen.visible.length, 1, "new since generation must not be masked by old 1h snooze");
+  assert.equal(rNewGen.snoozed.length, 0);
+});

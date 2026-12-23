@@ -814,18 +814,19 @@
       detail: { source: "闲置会话自动归档", action: "移入归档，不删除会话", basis: "会话状态与同版本自动归档核查记录", raw: "闲置达到设置时限" },
     }),
   ];
+  const demoAlertSince = (offsetMin) => new Date(Date.UTC(2026, 11, 23, 7, 15 - offsetMin, 0)).toISOString();
   const demoAllResourceAlerts = () => [
     {
       id: "resource:demo", dismiss_id: "resource:demo", machine_id: "hub", machine: "hub", kind: "resource_critical", severity: "danger",
-      summary: "hub 资源危险（已暂停新派活）", reason: "可用内存 2.1 GiB / 32.0 GiB (6.6%)", since: ago(3),
+      summary: "hub 资源危险（已暂停新派活）", reason: "可用内存 2.1 GiB / 32.0 GiB (6.6%)", since: demoAlertSince(3),
     },
     {
       id: "small-model:gw:mini", dismiss_id: "small-model:gw:mini", machine_id: "hub", machine: "hub", kind: "small_model_fail", severity: "danger",
-      summary: "小模型调用失败：gateway-a / fast-mini", reason: "连续失败 3 次（15:18–15:21）", since: ago(5),
+      summary: "小模型调用失败：gateway-a / fast-mini", reason: "连续失败 3 次（15:18–15:21）", since: demoAlertSince(5),
     },
     {
       id: "cache:hub:router", dismiss_id: "cache:hub:router", machine_id: "hub", machine: "hub", kind: "cache_low", severity: "warn",
-      summary: "Router 会话提示词缓存命中率 14%，连续 20 次低于 80%", reason: "hub；建议手动检查网关或账号", since: ago(8),
+      summary: "Router 会话提示词缓存命中率 14%，连续 20 次低于 80%", reason: "hub；建议手动检查网关或账号", since: demoAlertSince(8),
     },
   ];
   const resourceAlertParam = new URLSearchParams(location.search).get("resource-alert");
@@ -848,6 +849,11 @@
   window.demoFailoverResetHint = (hint) => {
     failoverResetHint = String(hint || "");
     pushAll();
+  };
+  window.demoEmptySuperFrame = () => {
+    for (const s of streams) {
+      if (s.path === "/api/events") s.emit("super", {});
+    }
   };
   window.demoSSEDisconnect = () => {
     for (const s of streams) {

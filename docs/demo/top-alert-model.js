@@ -108,6 +108,7 @@
       alert.machine_id || "",
       sev,
       alert.summary || "",
+      alert.since || "",
     ]);
   }
 
@@ -122,6 +123,7 @@
       alert.machine_id || "",
       sev,
       alert.summary || "",
+      alert.since || "",
       alert.reason || "",
       detail,
     ]);
@@ -332,6 +334,141 @@
     return next;
   }
 
+  function formatRemaining(rec, tx, nowMs = Date.now()) {
+    if (!rec) return "";
+    if (rec.mode === "change" || rec.until === null) return tx("alert.untilChange", "直到状态变化");
+    if (rec.mode === "today") return tx("alert.untilToday", "今天内");
+    const mins = Math.max(1, Math.ceil((rec.until - nowMs) / 60000));
+    if (mins >= 60) return tx("alert.remainingHr", "剩余 {n} 小时", { n: Math.ceil(mins / 60) });
+    return tx("alert.remainingMin", "剩余 {n} 分钟", { n: mins });
+  }
+
+  // Reconcile snooze persistence against a live/non-live frame:
+  // - Never prune on SSE disconnect, pre-snapshot onopen, or empty `{}` frames.
+  // - On an authoritative live snapshot, genuine recovery of a previously seen
+  //   alert prunes its snooze record (both timed and "change") so a later
+  //   re-occurrence is never masked by an old generation's snooze.
+  function reconcileLiveState({
+    items = [],
+    snoozedMap = {},
+    seenActiveIds = new Set(),
+    isLiveSnapshot = false,
+    hasLiveRouter = false,
+    hasFailover = false,
+    sseDown = false,
+    nowMs = Date.now(),
+  } = {}) {
+    const activeIds = new Set(items.map((item) => item.id));
+    let nextMap = { ...snoozedMap };
+    let mapMutated = false;
+
+    if (isLiveSnapshot) {
+      for (const seenId of [...seenActiveIds]) {
+        if (activeIds.has(seenId)) continue;
+        if (seenId === "router:failover" && !hasLiveRouter) continue;
+        seenActiveIds.delete(seenId);
+        if (Object.prototype.hasOwnProperty.call(nextMap, seenId)) {
+          nextMap = unsnoozeItem(nextMap, seenId);
+          mapMutated = true;
+        }
+      }
+      if (hasLiveRouter && !hasFailover && Object.prototype.hasOwnProperty.call(nextMap, "router:failover")) {
+        seenActiveIds.delete("router:failover");
+        nextMap = unsnoozeItem(nextMap, "router:failover");
+        mapMutated = true;
+      }
+      for (const id of activeIds) seenActiveIds.add(id);
+    }
+
+    if (!sseDown && Object.prototype.hasOwnProperty.call(nextMap, "sse:disconnected")) {
+      seenActiveIds.delete("sse:disconnected");
+      nextMap = unsnoozeItem(nextMap, "sse:disconnected");
+      mapMutated = true;
+    } else if (sseDown && activeIds.has("sse:disconnected")) {
+      seenActiveIds.add("sse:disconnected");
+    }
+
+    const reconciled = reconcileSnoozed(items, nextMap, nowMs, { pruneMissing: false });
+    return {
+      ...reconciled,
+      changed: reconciled.changed || mapMutated,
+    };
+  }
+
+  function resourceActionsHTML(item, { esc, tx }) {
+    const actions = [];
+    if (item.kind === "small_model_fail") {
+      actions.push(`<a class="btn small ghost ta-biz" href="#/auto/hooks/ext/small-model">${esc(tx("alert.switchModel", "去换模型"))}</a>`);
+    }
+    const logClass = item.sev === "fatal" ? "btn small primary danger" : "btn small ghost ta-biz";
+    actions.push(`<a class="${logClass}" href="#/auto/events/logs?cat=alert">${esc(tx("alert.viewLogs", "查看日志"))}</a>`);
+    return actions.join("");
+  }
+
+  function inlineSnoozeHTML(item, { esc, ico, tx }) {
+    const id = esc(item.id);
+    const groupLabel = esc(tx("alert.snoozeDisplay", "暂隐显示"));
+    const cancelLabel = esc(tx("common.cancel", "取消"));
+    const pills = [
+      ["15m", tx("alert.snoozeShort15m", "15m"), tx("alert.snooze15m", "15 分钟")],
+      ["1h", tx("alert.snoozeShort1h", "1h"), tx("alert.snooze1h", "1 小时")],
+      ["today", tx("alert.snoozeShortToday", "今日"), tx("alert.snoozeToday", "今天内")],
+      ["change", tx("alert.snoozeShortChange", "变化"), tx("alert.snoozeUntilChange", "直到状态变化")],
+    ].map(([dur, shortText, fullText]) =>
+      `<button type="button" class="ta-dur-btn" data-ta-pick="${dur}" data-item-id="${id}" title="${esc(fullText)}">${esc(shortText)}</button>`
+    ).join("");
+    return `<div class="ta-inline-snooze" role="group" aria-label="${groupLabel}">
+      <span class="ta-inline-snooze-lbl">${esc(tx("alert.snooze", "暂隐"))}</span>
+      ${pills}
+      <button type="button" class="ta-dur-btn cancel" data-ta-snooze-cancel aria-label="${cancelLabel}" title="${cancelLabel}">${ico("x")}</button>
+    </div>`;
+  }
+
+  function rowActionsHTML(item, ctx) {
+    if (ctx.inlineSnoozeId === item.id) return inlineSnoozeHTML(item, ctx);
+    const { esc, ico, tx } = ctx;
+    const bizActions = item.source === "failover" || item.source === "sse"
+      ? (item.actions || []).join("")
+      : resourceActionsHTML(item, ctx);
+    const muteTitle = item.muted
+      ? tx("alert.mutedPush2h", "推送已静音 2h")
+      : tx("alert.mutePush2h", "仅静音推送 2h");
+    const muteAria = item.muted
+      ? tx("alert.mutedPushAria", "推送已静音 2h：{summary}", { summary: item.title })
+      : tx("alert.mutePushAria", "仅静音推送 2h：{summary}", { summary: item.title });
+    const muteBtn = item.canMute
+      ? `<button type="button" class="icon-btn ta-icon-act${item.muted ? " is-muted" : ""}" data-resource-mute="${esc(item.id)}"${item.muted ? " disabled" : ""} aria-label="${esc(muteAria)}" title="${esc(muteTitle)}">${ico(item.muted ? "bell-off" : "bell")}</button>`
+      : "";
+    const snoozeAria = esc(tx("alert.snoozeAria", "暂隐显示：{summary}", { summary: item.title }));
+    const snoozeBtn = `<button type="button" class="btn small ghost ta-snooze-btn" data-ta-snooze-open="${esc(item.id)}" aria-expanded="false" aria-label="${snoozeAria}">${ico("clock")}<span>${esc(tx("alert.snooze", "暂隐"))}</span></button>`;
+    const dismissTitle = item.source === "failover"
+      ? tx("alert.dismissNotice", "关闭提示")
+      : tx("alert.dismiss", "关闭告警");
+    const dismissAria = item.source === "failover"
+      ? tx("alert.dismissNoticeLabel", "关闭提示：{summary}", { summary: item.title })
+      : tx("alert.dismissLabel", "关闭告警：{summary}", { summary: item.title });
+    const dismissBtn = item.canDismiss
+      ? `<button type="button" class="icon-btn ta-icon-act" data-resource-dismiss="${esc(item.dismissId || item.id)}" data-ta-dismiss="${esc(item.id)}" aria-label="${esc(dismissAria)}" title="${esc(dismissTitle)}">${ico("x")}</button>`
+      : "";
+    return `${bizActions}${muteBtn}${snoozeBtn}${dismissBtn}`;
+  }
+
+  function renderRowHTML(item, ctx) {
+    const { esc, ico, tx } = ctx;
+    const mutedBadge = item.muted
+      ? `<span class="ta-muted-badge">${ico("bell-off")}<span>${esc(tx("alert.mutedTag", "已静音"))}</span></span>`
+      : "";
+    const reasonHTML = item.reason ? `<span class="ta-reason">${esc(item.reason)}</span>` : "";
+    const titleAttr = item.titleAttr ? ` title="${esc(item.titleAttr)}"` : "";
+    return `<div class="ta-row" data-sev="${esc(item.sev)}" data-alert-id="${esc(item.id)}" data-alert-source="${esc(item.source)}">
+      <div class="ta-main"${titleAttr}>
+        ${ico(item.icon, "ta-ico")}
+        <div class="ta-text"><strong class="ta-title">${esc(item.title)}</strong>${reasonHTML}${mutedBadge}</div>
+      </div>
+      <div class="ta-acts">${rowActionsHTML(item, ctx)}</div>
+    </div>`;
+  }
+
   window.duomuTopAlerts = {
     STORAGE_KEY,
     SEV_RANK,
@@ -347,6 +484,9 @@
     failoverSignature,
     buildItems,
     reconcileSnoozed,
+    reconcileLiveState,
+    formatRemaining,
+    renderRowHTML,
     snoozeItem,
     unsnoozeItem,
     unsnoozeItems,

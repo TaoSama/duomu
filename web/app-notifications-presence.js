@@ -220,11 +220,16 @@ duomuApp.register(function* (shared) {
   }
 
   function normSup(s, { live = true } = {}) {
-    s.live = !!live;
+    const hasAlertsField = Array.isArray(s.resource_alerts);
+    const hasRouterField = Boolean(s.router && typeof s.router === "object" && Object.keys(s.router).length > 0);
     s.hasPending = Array.isArray(s.pending);
     s.livePending = live && s.hasPending;
+    // Empty or truncated `{}` SSE frames must never look like an authoritative
+    // live snapshot that resolved active alerts or failover state.
+    s.live = Boolean(live && (hasAlertsField || (s.hasPending && hasRouterField)));
+    s.hasRouter = Boolean(live && hasRouterField);
     s.entries ||= []; s.workers ||= []; s.pending ||= []; s.inbox_pending ||= []; s.pinned ||= []; s.leaders ||= []; s.router ||= { status: "asleep" };
-    s.resource_alerts = live && Array.isArray(s.resource_alerts) ? s.resource_alerts : [];
+    s.resource_alerts = live && hasAlertsField ? s.resource_alerts : [];
     // The hub caps ended workers in the default snapshot and sends the rest as
     // a compact index. Surface those as placeholder records so existing views
     // keep their entry points; full records hydrate on demand.

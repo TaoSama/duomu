@@ -168,29 +168,31 @@ test("per-row mute, inline snooze capsule 4 presets, reload persistence, escalat
 test("English mode shows zero Chinese leakage in real-format small-model reasons, Chinese reset_hint, SSE disconnect, inline snooze, and recall sheet", async (t) => {
   const page = await open(t, { width: 390, height: 844, mobile: true, lang: "en" }, "?failover=active&resource-alert=all#/collie");
   await page.locator("#resource-alert-bar .ta-row").first().waitFor({ state: "visible" });
-  await page.evaluate(() => {
-    window.demoFailoverResetHint("等待配额明天 09:00 重置");
-    window.demoResourceAlerts([
-      {
-        id: "resource:real", dismiss_id: "resource:real", machine_id: "hub", machine: "hub", kind: "resource_critical", severity: "danger",
-        summary: "hub 资源危险（已暂停新派活）", reason: "可用内存 1.2 GiB / 32.0 GiB (3.8%)，PSI full=12.4；1m 负载 14.50 / 8 核", since: new Date().toISOString(),
-      },
-      {
-        id: "small-model:real", dismiss_id: "small-model:real", machine_id: "hub", machine: "hub", kind: "small_model_fail", severity: "danger",
-        summary: "小模型调用失败：OpenAI / gpt-4o-mini",
-        reason: "连续失败 3 次（累计 5 次，15:18–15:21）；使用方：知识库整理、小模型调用；最近报错：上游返回 HTTP 429（请求限流或额度不足）；建议：到「自动化 → 接入 → 小模型」或「自动化 → 知识库 → 设置」切换模型",
-        since: new Date().toISOString(),
-      },
-    ]);
-  });
-  await page.locator('.ta-row[data-alert-id="small-model:real"]').waitFor({ state: "visible" });
-  const barAudit = await page.evaluate(() => {
-    const bar = document.querySelector("#resource-alert-bar");
-    const attrs = [...bar.querySelectorAll("[title], [aria-label]")].map((el) => `${el.getAttribute("title") || ""} ${el.getAttribute("aria-label") || ""}`).join(" ");
-    return { text: bar.innerText, attrs };
-  });
-  assert.doesNotMatch(barAudit.text, /[\u4e00-\u9fff]/, `English top bar text leaked Chinese: ${barAudit.text}`);
-  assert.doesNotMatch(barAudit.attrs, /[\u4e00-\u9fff]/, `English top bar title/aria leaked Chinese: ${barAudit.attrs}`);
+  for (const resetHint of ["等待配额明天 09:00 重置", "12月24日 09:00", "今日 21:00", "明日 01:08"]) {
+    await page.evaluate((hint) => {
+      window.demoFailoverResetHint(hint);
+      window.demoResourceAlerts([
+        {
+          id: "resource:real", dismiss_id: "resource:real", machine_id: "hub", machine: "hub", kind: "resource_critical", severity: "danger",
+          summary: "hub 资源危险（已暂停新派活）", reason: "可用内存 1.2 GiB / 32.0 GiB (3.8%)，PSI full=12.4；1m 负载 14.50 / 8 核", since: "2026-12-23T07:00:00.000Z",
+        },
+        {
+          id: "small-model:real", dismiss_id: "small-model:real", machine_id: "hub", machine: "hub", kind: "small_model_fail", severity: "danger",
+          summary: "小模型调用失败：OpenAI / gpt-4o-mini",
+          reason: "连续失败 3 次（累计 5 次，15:18–15:21）；使用方：知识库整理、小模型调用；最近报错：上游返回 HTTP 429（请求限流或额度不足）；建议：到「自动化 → 接入 → 小模型」或「自动化 → 知识库 → 设置」切换模型",
+          since: "2026-12-23T07:00:00.000Z",
+        },
+      ]);
+    }, resetHint);
+    await page.locator('.ta-row[data-alert-id="small-model:real"]').waitFor({ state: "visible" });
+    const barAudit = await page.evaluate(() => {
+      const bar = document.querySelector("#resource-alert-bar");
+      const attrs = [...bar.querySelectorAll("[title], [aria-label]")].map((el) => `${el.getAttribute("title") || ""} ${el.getAttribute("aria-label") || ""}`).join(" ");
+      return { text: bar.innerText, attrs };
+    });
+    assert.doesNotMatch(barAudit.text, /[\u4e00-\u9fff]/, `English top bar text leaked Chinese (${resetHint}): ${barAudit.text}`);
+    assert.doesNotMatch(barAudit.attrs, /[\u4e00-\u9fff]/, `English top bar title/aria leaked Chinese (${resetHint}): ${barAudit.attrs}`);
+  }
 
   await page.locator('.ta-row[data-sev="info"] [data-ta-snooze-open]').click();
   const pillAudit = await page.evaluate(() => {
@@ -246,20 +248,26 @@ test("R1 regressions: SSE disconnect/reconnect preserves snoozes, reason-change 
   assert.equal(await page.locator("#resource-alert-bar .ta-row").count(), 2, "only warn + info remain visible after SSE reconnect");
   assert.equal((await page.locator("#top-alert-recall-btn .ta-recall-badge").innerText()).trim(), "2", "both snoozes survive SSE disconnect/reconnect");
 
-  // Reason-only change restores the error alert snoozed with "change"
+  // Empty `{}` super SSE frame must NOT prune "change" or "1h" snoozes
+  await page.evaluate(() => window.demoEmptySuperFrame());
+  await page.evaluate(() => window.demoSSEReconnect());
+  assert.equal(await page.locator("#resource-alert-bar .ta-row").count(), 2, "empty super frame must not clear 1h or change snoozes");
+  assert.equal((await page.locator("#top-alert-recall-btn .ta-recall-badge").innerText()).trim(), "2");
+
+  // Reason-only change restores the error alert snoozed with "change" while resource:demo (same since) stays snoozed
   await page.evaluate(() => {
     window.demoResourceAlerts([
       {
         id: "resource:demo", dismiss_id: "resource:demo", machine_id: "hub", machine: "hub", kind: "resource_critical", severity: "danger",
-        summary: "hub 资源危险（已暂停新派活）", reason: "可用内存 2.1 GiB / 32.0 GiB (6.6%)", since: new Date().toISOString(),
+        summary: "hub 资源危险（已暂停新派活）", reason: "可用内存 2.1 GiB / 32.0 GiB (6.6%)", since: "2026-12-23T07:12:00.000Z",
       },
       {
         id: "small-model:gw:mini", dismiss_id: "small-model:gw:mini", machine_id: "hub", machine: "hub", kind: "small_model_fail", severity: "danger",
-        summary: "小模型调用失败：gateway-a / fast-mini", reason: "连续失败 6 次（15:18–15:28）", since: new Date().toISOString(),
+        summary: "小模型调用失败：gateway-a / fast-mini", reason: "连续失败 6 次（15:18–15:28）", since: "2026-12-23T07:10:00.000Z",
       },
       {
         id: "cache:hub:router", dismiss_id: "cache:hub:router", machine_id: "hub", machine: "hub", kind: "cache_low", severity: "warn",
-        summary: "Router 会话提示词缓存命中率 14%，连续 20 次低于 80%", reason: "hub；建议手动检查网关或账号", since: new Date().toISOString(),
+        summary: "Router 会话提示词缓存命中率 14%，连续 20 次低于 80%", reason: "hub；建议手动检查网关或账号", since: "2026-12-23T07:07:00.000Z",
       },
     ]);
   });
@@ -278,7 +286,7 @@ test("R1 regressions: SSE disconnect/reconnect preserves snoozes, reason-change 
     window.demoResourceAlerts([
       {
         id: "resource:demo", dismiss_id: "resource:demo", machine_id: "hub", machine: "hub", kind: "resource_critical", severity: "danger",
-        summary: "hub 资源危险（已暂停新派活）", reason: "可用内存 2.1 GiB / 32.0 GiB (6.6%)", since: new Date().toISOString(),
+        summary: "hub 资源危险（已暂停新派活）", reason: "可用内存 2.1 GiB / 32.0 GiB (6.6%)", since: "2026-12-23T07:12:00.000Z",
       },
     ]);
   });
@@ -287,6 +295,18 @@ test("R1 regressions: SSE disconnect/reconnect preserves snoozes, reason-change 
 
   await page.evaluate(() => window.demoResourceAlerts([]));
   await page.locator(".ta-pop").waitFor({ state: "hidden" });
+
+  // After genuine live recovery, re-triggering the same ID with a NEW since is NOT masked by old unexpired 1h snooze
+  await page.evaluate(() => {
+    window.demoResourceAlerts([
+      {
+        id: "resource:demo", dismiss_id: "resource:demo", machine_id: "hub", machine: "hub", kind: "resource_critical", severity: "danger",
+        summary: "hub 资源危险（已暂停新派活）", reason: "可用内存 2.1 GiB / 32.0 GiB (6.6%)", since: "2026-12-23T08:45:00.000Z",
+      },
+    ]);
+  });
+  await page.locator('.ta-row[data-alert-id="resource:demo"][data-sev="fatal"]').waitFor({ state: "visible" });
+  assert.equal(await page.locator("#top-alert-recall-btn").isVisible(), false, "recovered + re-triggered alert is not masked by old 1h snooze");
 
   // Part B: Mobile 390x844 — 12 alerts + failover keeps composer inside viewport AND 390px inline snooze buttons >=44x44
   const mobile = await open(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "?failover=active&resource-alert=all#/collie");

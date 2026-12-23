@@ -280,21 +280,27 @@
     s = s.replace(/到「接入 → 小模型」检查或换模型/g,
       "Check or switch model in Integrations -> Small Model");
 
-    // Failover / quota reset hints in Chinese
+    // Failover / quota reset hints in Chinese (including bare M月D日, 今日, 明日 forms)
     s = s.replace(/(?:等待|预计|约)?(?:配额|额度)?(?:将于|将在)?\s*(\d+)\s*天后(?:重置|恢复)/g, "resets in $1d");
     s = s.replace(/(?:等待|预计|约)?(?:配额|额度)?(?:将于|将在)?\s*(\d+)\s*小时后(?:重置|恢复)/g, "resets in $1h");
     s = s.replace(/(?:等待|预计|约)?(?:配额|额度)?(?:将于|将在)?\s*(\d+)\s*分钟后(?:重置|恢复)/g, "resets in $1m");
     s = s.replace(/(?:等待|预计)?(?:配额|额度)?(?:将于|将在)?\s*(\d{1,2})月(\d{1,2})日\s*(\d{1,2}:\d{2})\s*(?:重置|恢复)/g, "resets $1/$2 at $3");
-    s = s.replace(/(?:等待|预计)?(?:配额|额度)?(?:将于|将在)?\s*今天\s*(\d{1,2}:\d{2})\s*(?:重置|恢复)/g, "resets today at $1");
-    s = s.replace(/(?:等待|预计)?(?:配额|额度)?(?:将于|将在)?\s*明天\s*(\d{1,2}:\d{2})\s*(?:重置|恢复)/g, "resets tomorrow at $1");
+    s = s.replace(/(?:等待|预计)?(?:配额|额度)?(?:将于|将在)?\s*(\d{1,2})月(\d{1,2})日\s*(?:重置|恢复)/g, "resets $1/$2");
+    s = s.replace(/(?:等待|预计)?(?:配额|额度)?(?:将于|将在)?\s*(?:今日|今天)\s*(\d{1,2}:\d{2})\s*(?:重置|恢复)/g, "resets today at $1");
+    s = s.replace(/(?:等待|预计)?(?:配额|额度)?(?:将于|将在)?\s*(?:明日|明天)\s*(\d{1,2}:\d{2})\s*(?:重置|恢复)/g, "resets tomorrow at $1");
     s = s.replace(/(?:等待|预计)?(?:配额|额度)?(?:将于|将在)?\s*后天\s*(\d{1,2}:\d{2})\s*(?:重置|恢复)/g, "resets in 2 days at $1");
     s = s.replace(/(?:等待|预计)?(?:配额|额度)?(?:将于|将在)?\s*(\d{4}-\d{1,2}-\d{1,2}[T ]\d{1,2}:\d{2}(?::\d{2})?(?:\s*[A-Z]{2,5}|\s*[+-]\d{2}:?\d{2})?)\s*(?:重置|恢复)/g, "resets at $1");
     s = s.replace(/(?:等待|预计)?(?:配额|额度)?(?:将于|将在)?\s*(\d{1,2}:\d{2})\s*(?:重置|恢复)/g, "resets at $1");
+    s = s.replace(/(\d{1,2})月(\d{1,2})日\s*(\d{1,2}:\d{2})/g, "$1/$2 $3");
+    s = s.replace(/(\d{1,2})月(\d{1,2})日/g, "$1/$2");
+    s = s.replace(/(?:今日|今天)\s*(\d{1,2}:\d{2})/g, "today $1");
+    s = s.replace(/(?:明日|明天)\s*(\d{1,2}:\d{2})/g, "tomorrow $1");
+    s = s.replace(/后天\s*(\d{1,2}:\d{2})/g, "in 2 days $1");
     s = s.replace(/重置时间[：:]\s*/g, "resets at ");
     s = s.replace(/重置于\s*/g, "resets at ");
     s = s.replace(/重置[：:]\s*/g, "resets ");
-    s = s.replace(/今天/g, "today");
-    s = s.replace(/明天/g, "tomorrow");
+    s = s.replace(/今日|今天/g, "today");
+    s = s.replace(/明日|明天/g, "tomorrow");
     s = s.replace(/后天/g, "in 2 days");
     s = s.replace(/(\d+)\s*小时后/g, "in $1h");
     s = s.replace(/(\d+)\s*分钟后/g, "in $1m");

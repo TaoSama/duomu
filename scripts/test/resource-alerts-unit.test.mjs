@@ -395,36 +395,38 @@ test("SSE disconnect shows reconnect banner in unified stack and never prunes ti
 });
 
 test("English localization strips Chinese from real small_model_fail reason and failover reset_hint including title attr", () => {
-  const h = loadAlerts({
-    lang: "en",
-    realI18n: true,
-    alerts: [
-      alert({
-        id: "sm-real",
-        kind: "small_model_fail",
-        summary: "小模型调用失败：OpenAI / gpt-4o-mini",
-        reason: "连续失败 3 次（累计 5 次，15:18–15:21）；使用方：知识库整理、小模型调用；最近报错：上游返回 HTTP 429（请求限流或额度不足）；建议：到「自动化 → 接入 → 小模型」或「自动化 → 知识库 → 设置」切换模型",
-      }),
-      alert({
-        id: "ra-real",
-        kind: "resource_critical",
-        summary: "hub 资源危险（已暂停新派活）",
-        reason: "可用内存 1.2 GiB / 32.0 GiB (3.8%)，PSI full=12.4；1m 负载 14.50 / 8 核",
-      }),
-    ],
-    router: {
-      fallback: {
-        phase: "active",
-        current_slot_id: "fb_1",
-        current_slot_number: 1,
-        current: { kind: "codex", alias: "codex-pool" },
-        primary_cooldown_end: new Date(Date.now() + 3600_000).toISOString(),
-        reset_hint: "等待配额明天 09:00 重置",
+  for (const resetHint of ["等待配额明天 09:00 重置", "12月24日 09:00", "12月24日", "今日 21:00", "明日 01:08"]) {
+    const h = loadAlerts({
+      lang: "en",
+      realI18n: true,
+      alerts: [
+        alert({
+          id: "sm-real",
+          kind: "small_model_fail",
+          summary: "小模型调用失败：OpenAI / gpt-4o-mini",
+          reason: "连续失败 3 次（累计 5 次，15:18–15:21）；使用方：知识库整理、小模型调用；最近报错：上游返回 HTTP 429（请求限流或额度不足）；建议：到「自动化 → 接入 → 小模型」或「自动化 → 知识库 → 设置」切换模型",
+        }),
+        alert({
+          id: "ra-real",
+          kind: "resource_critical",
+          summary: "hub 资源危险（已暂停新派活）",
+          reason: "可用内存 1.2 GiB / 32.0 GiB (3.8%)，PSI full=12.4；1m 负载 14.50 / 8 核",
+        }),
+      ],
+      router: {
+        fallback: {
+          phase: "active",
+          current_slot_id: "fb_1",
+          current_slot_number: 1,
+          current: { kind: "codex", alias: "codex-pool" },
+          primary_cooldown_end: new Date(Date.now() + 3600_000).toISOString(),
+          reset_hint: resetHint,
+        },
       },
-    },
-  });
-  h.exported.renderResourceAlerts();
-  assert.doesNotMatch(h.bar.innerHTML, /[\u4e00-\u9fff]/, `English HTML leaked Chinese: ${h.bar.innerHTML}`);
-  assert.match(h.bar.innerHTML, /Upstream HTTP 429/);
-  assert.match(h.bar.innerHTML, /Primary reset hint: resets tomorrow at 09:00/);
+    });
+    h.exported.renderResourceAlerts();
+    assert.doesNotMatch(h.bar.innerHTML, /[\u4e00-\u9fff]/, `English HTML leaked Chinese for hint "${resetHint}": ${h.bar.innerHTML}`);
+    assert.match(h.bar.innerHTML, /Upstream HTTP 429/);
+    assert.match(h.bar.innerHTML, /Primary reset hint:/);
+  }
 });
