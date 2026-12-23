@@ -264,6 +264,7 @@ duomuApp.register(function* (shared) {
       refreshInboxUnread(d);
       resolveInboxUnread(d);
       await shared.inboxLark.refreshTopic();
+      await shared.inboxLark.refreshReply?.();
     }).catch((err) => {
       if (id === shared.inboxCur && inboxLoading === request) {
         shared.inboxDetails.delete(id);
@@ -337,7 +338,20 @@ duomuApp.register(function* (shared) {
     }
     return loadConv().then(() => {
       if (shared.inboxCur === id && activeInboxLang === lang && (0, shared.inboxOpen)()) {
-        (0, shared.drawAuto)(shared.autoData.inbox, null, true, true);
+        const active = globalThis.document?.activeElement;
+        const composer = active?.matches?.("#inbox-detail [data-conv-draft-text], #inbox-detail [data-conv-input]") ? active : null;
+        const sel = composer ? [composer.selectionStart, composer.selectionEnd] : null;
+        const attr = composer?.hasAttribute("data-conv-draft-text") ? "[data-conv-draft-text]" : composer ? "[data-conv-input]" : "";
+        if (composer && attr === "[data-conv-draft-text]" && shared.inboxDraft) shared.inboxDraft.text = composer.value;
+        else if (composer && attr === "[data-conv-input]") shared.inboxInput = composer.value;
+        (0, shared.drawAuto)(shared.autoData.inbox, null, false, true);
+        if (attr) {
+          const next = (0, shared.$)(`#inbox-detail ${attr}`);
+          if (next) {
+            next.focus({ preventScroll: true });
+            if (sel && sel[0] != null) next.setSelectionRange(sel[0], sel[1]);
+          }
+        }
       }
     });
   });

@@ -40,7 +40,7 @@
     document.body.append(dialog);
 
     let convID = "", target = null, trigger = null, down = null, heldTouch = false, ignoreClick = 0;
-    let topic = null, filter = "all", reply = null, publish = false, topicRequest = null;
+    let topic = null, filter = "all", reply = null, publish = false, topicRequest = null, replyRequest = null;
     let menu = null, menuClosing = null, urgentState = null, urgentReqSeq = 0;
     let groupReceipts;
     const pending = new Set();
@@ -73,6 +73,11 @@
     const allMessages = () => [...(topic?.msgs || []), ...(getDetail()?.msgs || [])];
     const getMessage = (id) => id && allMessages().find((m) => m.id === id || rawID(m) === id);
     const rootFor = () => topic && (getMessage(rawID(topic.root)) || topic.root);
+    const replyFor = () => {
+      if (!reply) return null;
+      const fresh = getMessage(rawID(reply.message));
+      return fresh ? { ...reply, message: fresh } : reply;
+    };
     const focusInput = () => root.querySelector("#inbox-detail [data-conv-draft-text], #inbox-detail [data-conv-input]")?.focus({ preventScroll: true });
     const redraw = () => hooks.draw();
     const fixed = (d, rect) => {
@@ -108,7 +113,7 @@
       clearHold();
       globalThis.duomuInboxMention?.close?.();
       convID = id;
-      topic = reply = topicRequest = null;
+      topic = reply = topicRequest = replyRequest = null;
       filter = "all";
       publish = false;
       ignoreClick = 0;
@@ -714,7 +719,8 @@
       else if (action === "quote" && getDetail()?.lark?.topic_mode && !topic) {
         if (isRoot(msg)) await openTopic(msg, true);
       } else {
-        reply = { message: msg, mode: action === "quote" && topic ? "comment" : action };
+        reply = { message: msg, mode: action === "quote" && topic ? "comment" : action, lang: getDetail()?.inboxLang || topicLang() };
+        replyRequest = null;
         publish = false;
         hooks.replyMode();
         redraw();
@@ -737,12 +743,40 @@
         .finally(() => { if (topicRequest === request) topicRequest = null; });
       return request.promise;
     }
+    async function refreshReply() {
+      if (!reply || !isCurrent()) return;
+      const targetReply = reply, id = convID, mid = rawID(targetReply.message);
+      const lang = topicLang();
+      const local = getMessage(mid);
+      if (local) {
+        targetReply.message = local;
+        targetReply.lang = lang;
+        return;
+      }
+      if (targetReply.lang === lang) return;
+      if (replyRequest?.reply === targetReply && replyRequest.lang === lang) return replyRequest.promise;
+      const request = { reply: targetReply, lang };
+      replyRequest = request;
+      const active = () => replyRequest === request && reply === targetReply && convID === id && isCurrent() && topicLang() === lang;
+      request.promise = hooks.action({ id, action: "read_message", lang, message_id: mid })
+        .then((res) => {
+          if (!active()) return;
+          const found = (res.msgs || []).find((m) => rawID(m) === mid);
+          if (found) {
+            targetReply.message = found;
+            targetReply.lang = lang;
+          }
+        })
+        .catch(() => {})
+        .finally(() => { if (replyRequest === request) replyRequest = null; });
+      return request.promise;
+    }
     async function openTopic(msg, comment, fromHistory = false, opener = comment ? "comment" : "title") {
       if (!msg?.thread_id) return;
       if (topic?.root.thread_id !== msg.thread_id) {
         close();
         topic = { root: msg, msgs: commentsIn(getDetail().msgs || [], msg) };
-        reply = null;
+        reply = replyRequest = null;
         publish = false;
         hooks.topicChanged(msg.thread_id, fromHistory, msg.id, opener);
       }
@@ -775,7 +809,7 @@
       if (!found) return false;
       const changed = topic?.root.thread_id !== found.thread_id;
       topic = { root: found, msgs, commentID: target?.message_id };
-      reply = null;
+      reply = replyRequest = null;
       publish = false;
       if (changed) hooks.topicChanged(found.thread_id, fromHistory, found.id, "title");
       hooks.replyMode();
@@ -801,7 +835,7 @@
         active: stillActive,
         openTopic: async (rootID, target = null) => (await openLinkedTopic(rootID, stillActive, target)) ? (topic?.root.thread_id || "") : "",
         readMessage: (id) => readLinkedMessage(id, stillActive),
-        quoteMessage: (msg) => { topic = null; publish = false; reply = { message: msg, mode: "quote" }; redraw(); },
+        quoteMessage: (msg, msgLang) => { topic = null; publish = false; replyRequest = null; reply = { message: msg, mode: "quote", lang: msgLang || topicLang() }; redraw(); },
       });
     }
     async function write(b, msg, body) {
@@ -880,7 +914,7 @@
       close();
       clearHold();
       topic = reply = null;
-      topicRequest = null;
+      topicRequest = replyRequest = null;
       hooks.topicChanged("", true);
       redraw();
     }
@@ -918,12 +952,12 @@
         if (!hooks.topicBack(topic?.root.thread_id)) leaveTopic();
       } else if (Object.hasOwn(data, "larkPublish")) {
         publish = true;
-        reply = null;
+        reply = replyRequest = null;
         hooks.replyMode();
         redraw();
         focusInput();
       } else if (Object.hasOwn(data, "larkCancelReply")) {
-        reply = null;
+        reply = replyRequest = null;
         publish = false;
         redraw();
         focusInput();
@@ -954,12 +988,12 @@
     }
     function sent(opts) {
       if (!opts || !isCurrent()) return;
-      if (reply?.message.id === opts.reply_to) reply = null;
+      if (reply?.message.id === opts.reply_to) reply = replyRequest = null;
       if (opts.reply_mode === "publish") publish = false;
       topicRequest = null;
     }
-    const opts = () => isCurrent() ? { topicRoot: rootFor(), topicMsgs: topic?.msgs, topicFilter: filter, larkReply: reply, larkPublish: publish } : {};
-    return { reset, close, refreshTopic, click, sendOpts, sent, opts, syncTopic, syncMenu, consumedForward, openLinkedTopic, openLinkedTarget, interacting: () => dialog.open || !!root.querySelector(".inline-emoji-picker:popover-open") || !!down || groupReceipts?.interacting() || !!globalThis.duomuInboxMention?.interacting?.() };
+    const opts = () => isCurrent() ? { topicRoot: rootFor(), topicMsgs: topic?.msgs, topicFilter: filter, larkReply: replyFor(), larkPublish: publish } : {};
+    return { reset, close, refreshTopic, refreshReply, click, sendOpts, sent, opts, syncTopic, syncMenu, consumedForward, openLinkedTopic, openLinkedTarget, interacting: () => dialog.open || !!root.querySelector(".inline-emoji-picker:popover-open") || !!down || groupReceipts?.interacting() || !!globalThis.duomuInboxMention?.interacting?.() };
   }
 
   window.duomuInboxLark = {

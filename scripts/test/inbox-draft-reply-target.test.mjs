@@ -15,12 +15,14 @@ const slice = (start, end, from = 0) => {
 function createHarness({
   conv = { id: "larkx:7000000000000000100", ext: "larkx", chat: "7000000000000000100", name: "项目协作群", kind: "group", send_as: "self", label: "飞书" },
   msgs = [],
+  msgsByLang = null,
   topicMode = false,
   actionHandler,
   reminder = { draft: "好的，我马上核对", watch_rule_id: "w1", watch_no_ai_footer: true },
 } = {}) {
   const calls = [], toasts = [], highlights = [], stored = new Map();
   let lang = "zh";
+  const currentMsgs = () => (msgsByLang?.[lang] || msgs).map((m) => ({ ...m }));
   const dialog = {
     open: false, style: { setProperty() {} }, classList: { toggle() {} },
     setAttribute() {}, showModal() { this.open = true; }, close() { this.open = false; },
@@ -72,7 +74,7 @@ function createHarness({
     openInboxConv: async (id) => {
       await new Promise((r) => setTimeout(r, 0));
       ctx.inboxCur = id;
-      ctx.inboxDetail = { conv, msgs: msgs.map((m) => ({ ...m })), lark: { topic_mode: topicMode, emoji: [] } };
+      ctx.inboxDetail = { conv, msgs: currentMsgs(), lark: { topic_mode: topicMode, emoji: [] }, inboxLang: lang };
       ctx.inboxLark.reset(id);
     },
     drawAuto() {},
@@ -146,6 +148,14 @@ function createHarness({
   });
   return {
     ctx, calls, toasts, highlights, inboxDetailOpts,
+    setLang: async (nextLang) => {
+      lang = nextLang;
+      if (ctx.inboxDetail) {
+        ctx.inboxDetail = { ...ctx.inboxDetail, msgs: currentMsgs(), inboxLang: lang };
+        await ctx.inboxLark.refreshTopic();
+        await ctx.inboxLark.refreshReply?.();
+      }
+    },
     renderConv: () => convRenderer.convHTML(ctx.inboxDetail, "/ai", inboxDetailOpts()),
     open: (link) => vm.runInNewContext("(async () => {\n" + linkCode + "\n})()", Object.assign(ctx, { activeTestLink: link })),
     send: (confirmDraft = true) => {
@@ -321,4 +331,95 @@ test("real topic inside a normal group opens topic detail and canceling quote ke
   assert.equal(plainReply?.body?.reply_to, undefined);
   assert.equal(plainReply?.body?.reply_mode, undefined);
   assert.equal(plainReply?.body?.reminder_entry_id, "e1007");
+});
+
+test("DM 3-segment link rejects recent DM message id without fetching or prefilling draft", async () => {
+  const dmConv = { id: "larkx:7000000000000000300", ext: "larkx", chat: "7000000000000000300", name: "同事丙", kind: "dm", send_as: "self", label: "飞书" };
+  const dmMsg = { id: "7000000000000000301", sender_name: "同事丙", text: "下午三点对一下方案？" };
+  const h = createHarness({
+    conv: dmConv,
+    msgs: [dmMsg],
+    actionHandler: () => { throw new Error("该话题不可操作或不属于当前会话"); },
+    reminder: { draft: "不应预填的私聊三段草稿", watch_rule_id: "w3", watch_no_ai_footer: true },
+  });
+  await h.open({
+    href: "#/inbox/larkx/7000000000000000300/7000000000000000301",
+    channel: "larkx", id: "7000000000000000300", topic: "7000000000000000301", draft: "e1008",
+  });
+
+  const opts = h.inboxDetailOpts();
+  assert.equal(opts.linkedTopicStatus, "该话题不可操作或不属于当前会话");
+  assert.equal(opts.larkReply, null);
+  assert.equal(h.ctx.inboxDraft, null);
+  assert.equal(h.calls.some((c) => c.path.startsWith("/api/inbox/reminder")), false, "must not fetch draft reminder for rejected DM 3-segment link");
+  assert.equal(h.calls.some((c) => c.body?.action === "read_message"), false, "must not fall back to read_message for DM");
+  const html = h.renderConv();
+  assert.doesNotMatch(html, /class="conv-dock"/);
+  assert.doesNotMatch(html, /class="lark-inbox-quote"/);
+});
+
+test("live language switch refreshes quote preview for both recent and older ordinary-group messages while keeping edited draft text", async () => {
+  const recent = createHarness({
+    msgsByLang: {
+      zh: [{ id: "7000000000000000379", sender_name: "同事甲", text: "[图片] 发布排期表" }],
+      en: [{ id: "7000000000000000379", sender_name: "同事甲", text: "[Image] Release schedule" }],
+    },
+  });
+  await recent.open({
+    href: "#/inbox/larkx/7000000000000000100/7000000000000000379",
+    channel: "larkx", id: "7000000000000000100", topic: "7000000000000000379", draft: "e1009",
+  });
+  recent.ctx.inboxDraft.text = "用户已编辑的近期草稿";
+  assert.match(recent.renderConv(), /\[图片\] 发布排期表/);
+
+  await recent.setLang("en");
+  assert.equal(recent.inboxDetailOpts().larkReply?.message?.text, "[Image] Release schedule");
+  const recentEnHtml = recent.renderConv();
+  assert.match(recentEnHtml, /\[Image\] Release schedule/);
+  assert.match(recentEnHtml, /用户已编辑的近期草稿/);
+
+  const older = createHarness({
+    msgsByLang: {
+      zh: [{ id: "7000000000000000500", sender_name: "同事丙", text: "最新消息" }],
+      en: [{ id: "7000000000000000500", sender_name: "同事丙", text: "Latest message" }],
+    },
+    actionHandler: (body) => {
+      if (body.action === "topic") throw new Error("该话题不可操作或不属于当前会话");
+      if (body.action === "read_message" && body.message_id === "7000000000000000001") {
+        return {
+          msgs: [{
+            id: "7000000000000000001",
+            sender_name: "同事丁",
+            text: body.lang === "en" ? "[File] Legacy plan.pdf" : "[文件] 历史方案.pdf",
+          }],
+        };
+      }
+      throw new Error("unexpected");
+    },
+  });
+  await older.open({
+    href: "#/inbox/larkx/7000000000000000100/7000000000000000001",
+    channel: "larkx", id: "7000000000000000100", topic: "7000000000000000001", draft: "e1010",
+  });
+  older.ctx.inboxDraft.text = "用户已编辑的历史草稿";
+  assert.match(older.renderConv(), /\[文件\] 历史方案\.pdf/);
+
+  await older.setLang("en");
+  assert.equal(older.inboxDetailOpts().larkReply?.message?.text, "[File] Legacy plan.pdf");
+  const olderEnHtml = older.renderConv();
+  assert.match(olderEnHtml, /\[File\] Legacy plan\.pdf/);
+  assert.match(olderEnHtml, /用户已编辑的历史草稿/);
+});
+
+test("inbox-message.css scopes 44px cancel-quote touch target to coarse/mobile breakpoints", () => {
+  const css = web("inbox-message.css");
+  const coarseIdx = css.lastIndexOf("@media (pointer: coarse)");
+  const mobileIdx = css.lastIndexOf("@media (max-width: 760px), (max-height: 500px) and (pointer: coarse)");
+  assert.ok(coarseIdx > 0 && mobileIdx > coarseIdx);
+  const desktopPart = css.slice(0, coarseIdx);
+  const coarsePart = css.slice(coarseIdx, mobileIdx);
+  const mobilePart = css.slice(mobileIdx);
+  assert.doesNotMatch(desktopPart, /\.lark-inbox-quote\s+\.icon-btn[^{]*\{[^}]*44px/);
+  assert.match(coarsePart, /\.lark-inbox-quote\s+\.icon-btn[\s\S]*?min-width:\s*44px;\s*min-height:\s*44px/);
+  assert.match(mobilePart, /\.lark-inbox-quote\s+\.icon-btn[\s\S]*?min-width:\s*44px;\s*min-height:\s*44px/);
 });

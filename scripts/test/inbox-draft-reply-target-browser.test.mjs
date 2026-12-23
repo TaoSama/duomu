@@ -37,8 +37,14 @@ async function openHarness(t, { width = 1440, height = 900, touch = false } = {}
     const normalGroup = { id: GROUP_ID, ext: "larkx", chat: "7000000000000000100", name: "后端值班群", kind: "group", label: "飞书", send_as: "self", send_media: "images", on: false, last_at: "2026-12-23T14:00:00Z", preview: "同事甲: 请帮忙确认上线窗口" };
     const topicGroup = { id: TOPIC_GROUP_ID, ext: "larkx", chat: "7000000000000000200", name: "发布话题群", kind: "group", label: "飞书", send_as: "self", send_media: "images", on: false, last_at: "2026-12-23T14:00:00Z", preview: "同事乙: 发布检查清单" };
     const dmConv = { id: DM_ID, ext: "larkx", chat: "7000000000000000300", name: "同事丙", kind: "dm", label: "飞书", send_as: "self", send_media: "images", on: false, last_at: "2026-12-23T14:00:00Z", preview: "同事丙: 下午三点对一下方案？" };
-    const ordinaryMsg = { id: "7000000000000000379", conv: GROUP_ID, at: "2026-12-23T14:00:00Z", sender: "u_1", sender_name: "同事甲", text: "请帮忙确认上线窗口" };
-    const olderMsg = { id: "7000000000000000001", conv: GROUP_ID, at: "2026-12-23T11:00:00Z", sender: "u_2", sender_name: "同事丁", text: "更早一条普通群消息" };
+    const ordinaryMsg = (lang = "zh") => ({
+      id: "7000000000000000379", conv: GROUP_ID, at: "2026-12-23T14:00:00Z", sender: "u_1", sender_name: "同事甲",
+      text: lang === "en" ? "[Image] Please confirm release window" : "[图片] 请帮忙确认上线窗口",
+    });
+    const olderMsg = (lang = "zh") => ({
+      id: "7000000000000000001", conv: GROUP_ID, at: "2026-12-23T11:00:00Z", sender: "u_2", sender_name: "同事丁",
+      text: lang === "en" ? "[File] Earlier ordinary group message" : "[文件] 更早一条普通群消息",
+    });
     const topicRoot = { id: "7000000000000000999", conv: TOPIC_GROUP_ID, at: "2026-12-23T13:30:00Z", sender: "u_3", sender_name: "同事乙", text: "发布检查清单", thread_id: "7000000000000000998", root_id: "7000000000000000999", reply_count: 1 };
     const reminders = {
       e1001: { href: "#/inbox/larkx/7000000000000000100/7000000000000000379", draft: "好的，今晚 20:00 窗口已确认。", watch_rule_id: "w1", watch_no_ai_footer: true },
@@ -46,6 +52,7 @@ async function openHarness(t, { width = 1440, height = 900, touch = false } = {}
       e1003: { href: "#/inbox/larkx/7000000000000000100/7999999999999999999", draft: "不应被预填的跨会话草稿", watch_rule_id: "w1", watch_no_ai_footer: true },
       e1004: { href: "#/inbox/larkx/7000000000000000200/7000000000000000999", draft: "话题清单第 2 项已完成。", watch_rule_id: "w2", watch_no_ai_footer: true },
       e1005: { href: "#/inbox/larkx/7000000000000000300", draft: "可以，下午三点会议室见。", watch_rule_id: "w3", watch_no_ai_footer: true },
+      e1006: { href: "#/inbox/larkx/7000000000000000300/7000000000000000301", draft: "不应预填的私聊三段草稿", watch_rule_id: "w3", watch_no_ai_footer: true },
     };
 
     const installWrap = () => {
@@ -65,19 +72,21 @@ async function openHarness(t, { width = 1440, height = 900, touch = false } = {}
         }
         if (p === "/api/inbox/conv" && method === "GET") {
           const id = url.searchParams.get("id");
-          if (id === GROUP_ID) return jsonResp({ conv: normalGroup, msgs: [ordinaryMsg], outbox: {}, lark: { topic_mode: false, emoji: [], recent_emoji: [] } });
+          const lang = url.searchParams.get("lang") || "zh";
+          if (id === GROUP_ID) return jsonResp({ conv: normalGroup, msgs: [ordinaryMsg(lang)], outbox: {}, lark: { topic_mode: false, emoji: [], recent_emoji: [] } });
           if (id === TOPIC_GROUP_ID) return jsonResp({ conv: topicGroup, msgs: [topicRoot], outbox: {}, lark: { topic_mode: true, emoji: [], recent_emoji: [] } });
           if (id === DM_ID) return jsonResp({ conv: dmConv, msgs: [{ id: "7000000000000000301", conv: DM_ID, at: "2026-12-23T14:00:00Z", sender: "u_4", sender_name: "同事丙", text: "下午三点对一下方案？" }], outbox: {}, lark: { topic_mode: false, emoji: [], recent_emoji: [] } });
         }
         if (p === "/api/inbox/lark-action" && method === "POST") {
           window.__draftTargetTest.larkActions.push(body);
+          const lang = body.lang || "zh";
           if (body.action === "topic") {
             if (body.id === TOPIC_GROUP_ID && body.message_id === topicRoot.id) return jsonResp({ msgs: [topicRoot] });
             return jsonResp({ error: "该话题不可操作或不属于当前会话" }, 502);
           }
           if (body.action === "read_message") {
-            if (body.id === GROUP_ID && body.message_id === olderMsg.id) return jsonResp({ msgs: [olderMsg] });
-            if (body.id === GROUP_ID && body.message_id === ordinaryMsg.id) return jsonResp({ msgs: [ordinaryMsg] });
+            if (body.id === GROUP_ID && body.message_id === "7000000000000000001") return jsonResp({ msgs: [olderMsg(lang)] });
+            if (body.id === GROUP_ID && body.message_id === "7000000000000000379") return jsonResp({ msgs: [ordinaryMsg(lang)] });
             return jsonResp({ error: "该消息不可操作或不属于当前会话" }, 502);
           }
         }
@@ -120,16 +129,26 @@ async function openHarness(t, { width = 1440, height = 900, touch = false } = {}
 test("desktop: normal-group ordinary message draft, older fallback, foreign rejection, topic group, and DM draft", async (t) => {
   const { page, errors } = await openHarness(t);
 
-  // 1. Ordinary group message draft: no error banner, quote bar + draft editable + sends quote reply.
+  // 1. Ordinary group message draft: no error banner, quote bar + draft editable + live zh/en sync + 32x32 desktop cancel button + sends quote reply.
   await page.evaluate(() => { location.hash = "#/inbox/larkx/7000000000000000100/7000000000000000379?draft=e1001"; });
   const draftBox = page.locator("#inbox-detail [data-conv-draft-text]");
   await draftBox.waitFor({ state: "visible" });
   assert.equal(await draftBox.inputValue(), "好的，今晚 20:00 窗口已确认。");
   assert.equal(await page.locator("#inbox-detail .conv-banner", { hasText: "该话题不可操作或不属于当前会话" }).count(), 0);
-  await page.locator("#inbox-detail .lark-inbox-quote").waitFor({ state: "visible" });
-  assert.match(await page.locator("#inbox-detail .lark-inbox-quote").textContent(), /同事甲/);
+  const quoteBar = page.locator("#inbox-detail .lark-inbox-quote");
+  await quoteBar.waitFor({ state: "visible" });
+  assert.match(await quoteBar.textContent(), /\[图片\] 请帮忙确认上线窗口/);
+  const desktopCancelBox = await page.locator("#inbox-detail [data-lark-cancel-reply]").boundingBox();
+  assert.ok(desktopCancelBox && Math.round(desktopCancelBox.width) === 32 && Math.round(desktopCancelBox.height) === 32, `desktop cancel-quote must stay 32x32, got ${JSON.stringify(desktopCancelBox)}`);
 
   await draftBox.fill("好的，今晚 20:00 窗口已确认（已更新）。");
+  await page.evaluate(() => window.DuomuI18n.setLang("en"));
+  await page.waitForFunction(() => document.querySelector("#inbox-detail .lark-inbox-quote")?.textContent?.includes("[Image] Please confirm release window"));
+  assert.equal(await draftBox.inputValue(), "好的，今晚 20:00 窗口已确认（已更新）。");
+  await page.evaluate(() => window.DuomuI18n.setLang("zh"));
+  await page.waitForFunction(() => document.querySelector("#inbox-detail .lark-inbox-quote")?.textContent?.includes("[图片] 请帮忙确认上线窗口"));
+  assert.equal(await draftBox.inputValue(), "好的，今晚 20:00 窗口已确认（已更新）。");
+
   await page.locator("#inbox-detail [data-conv-draft-send]").click();
   await page.waitForFunction(() => window.__draftTargetTest.replies.length === 1);
   const firstReply = await page.evaluate(() => window.__draftTargetTest.replies[0]);
@@ -139,11 +158,18 @@ test("desktop: normal-group ordinary message draft, older fallback, foreign reje
   assert.equal(firstReply.reminder_entry_id, "e1001");
   assert.equal(firstReply.text, "好的，今晚 20:00 窗口已确认（已更新）。");
 
-  // 2. Older normal-group message (outside recent window): resolves via read_message fallback.
+  // 2. Older normal-group message (outside recent window): resolves via read_message fallback and live-switches zh/en while preserving draft text.
   await page.evaluate(() => { location.hash = "#/inbox/larkx/7000000000000000100/7000000000000000001?draft=e1002"; });
   await draftBox.waitFor({ state: "visible" });
   assert.equal(await draftBox.inputValue(), "收到，更早这条我也一起跟进。");
-  assert.match(await page.locator("#inbox-detail .lark-inbox-quote").textContent(), /同事丁/);
+  assert.match(await quoteBar.textContent(), /\[文件\] 更早一条普通群消息/);
+  await draftBox.fill("收到，更早这条我也一起跟进（保留草稿）。");
+  await page.evaluate(() => window.DuomuI18n.setLang("en"));
+  await page.waitForFunction(() => document.querySelector("#inbox-detail .lark-inbox-quote")?.textContent?.includes("[File] Earlier ordinary group message"));
+  assert.equal(await draftBox.inputValue(), "收到，更早这条我也一起跟进（保留草稿）。");
+  await page.evaluate(() => window.DuomuI18n.setLang("zh"));
+  await page.waitForFunction(() => document.querySelector("#inbox-detail .lark-inbox-quote")?.textContent?.includes("[文件] 更早一条普通群消息"));
+  assert.equal(await draftBox.inputValue(), "收到，更早这条我也一起跟进（保留草稿）。");
   await page.locator("#inbox-detail [data-conv-draft-send]").click();
   await page.waitForFunction(() => window.__draftTargetTest.replies.length === 2);
   const secondReply = await page.evaluate(() => window.__draftTargetTest.replies[1]);
@@ -158,7 +184,14 @@ test("desktop: normal-group ordinary message draft, older fallback, foreign reje
   const fetchedForeign = await page.evaluate(() => window.__draftTargetTest.reminders.includes("e1003"));
   assert.equal(fetchedForeign, false);
 
-  // 4. Real topic group topic draft: opens topic detail and sends comment.
+  // 4. DM 3-segment link with recent DM message id + matching reminder: must reject with 0 reminder fetches.
+  await page.evaluate(() => { location.hash = "#/inbox/larkx/7000000000000000300/7000000000000000301?draft=e1006"; });
+  await page.locator("#inbox-detail .conv-banner", { hasText: "不属于当前会话" }).waitFor({ state: "visible" });
+  assert.equal(await page.locator("#inbox-detail .conv-dock").count(), 0);
+  assert.equal(await page.locator("#inbox-detail .lark-inbox-quote").count(), 0);
+  assert.equal(await page.evaluate(() => window.__draftTargetTest.reminders.includes("e1006")), false);
+
+  // 5. Real topic group topic draft: opens topic detail and sends comment.
   await page.evaluate(() => { location.hash = "#/inbox/larkx/7000000000000000200/7000000000000000999?draft=e1004"; });
   await draftBox.waitFor({ state: "visible" });
   assert.equal(await draftBox.inputValue(), "话题清单第 2 项已完成。");
@@ -168,7 +201,7 @@ test("desktop: normal-group ordinary message draft, older fallback, foreign reje
   assert.equal(topicReply.reply_to, "7000000000000000999");
   assert.equal(topicReply.reply_mode, "comment");
 
-  // 5. DM draft: opens DM and prefills draft cleanly.
+  // 6. DM 2-segment draft: opens DM and prefills draft cleanly.
   await page.evaluate(() => { location.hash = "#/inbox/larkx/7000000000000000300?draft=e1005"; });
   await draftBox.waitFor({ state: "visible" });
   assert.equal(await draftBox.inputValue(), "可以，下午三点会议室见。");
@@ -181,7 +214,7 @@ test("desktop: normal-group ordinary message draft, older fallback, foreign reje
   assert.deepEqual(errors, []);
 });
 
-test("mobile 390: normal-group ordinary message draft renders composer and quote bar cleanly", async (t) => {
+test("mobile 390: normal-group draft has >=44x44 cancel-quote hit area and DM 3-segment link stays rejected", async (t) => {
   const { page, errors } = await openHarness(t, { width: 390, height: 844, touch: true });
   await page.evaluate(() => { location.hash = "#/inbox/larkx/7000000000000000100/7000000000000000379?draft=e1001"; });
   const draftBox = page.locator("#inbox-detail [data-conv-draft-text]");
@@ -189,5 +222,20 @@ test("mobile 390: normal-group ordinary message draft renders composer and quote
   assert.equal(await draftBox.inputValue(), "好的，今晚 20:00 窗口已确认。");
   await page.locator("#inbox-detail .lark-inbox-quote").waitFor({ state: "visible" });
   assert.equal(await page.locator("#inbox-detail .conv-banner", { hasText: "不属于当前会话" }).count(), 0);
+  const cancelBtn = page.locator("#inbox-detail [data-lark-cancel-reply]");
+  const box = await cancelBtn.boundingBox();
+  assert.ok(box && box.width >= 44 && box.height >= 44, `mobile cancel-quote touch target must be >=44x44, got ${JSON.stringify(box)}`);
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+  assert.equal(overflow, false, "mobile draft quote bar must not cause horizontal overflow");
+  await cancelBtn.click();
+  assert.equal(await page.locator("#inbox-detail .lark-inbox-quote").count(), 0);
+
+  // DM 3-segment link on mobile must also reject with 0 reminder fetches.
+  await page.evaluate(() => { location.hash = "#/inbox/larkx/7000000000000000300/7000000000000000301?draft=e1006"; });
+  await page.locator("#inbox-detail .conv-banner", { hasText: "不属于当前会话" }).waitFor({ state: "visible" });
+  assert.equal(await page.locator("#inbox-detail .conv-dock").count(), 0);
+  assert.equal(await page.locator("#inbox-detail .lark-inbox-quote").count(), 0);
+  assert.equal(await page.evaluate(() => window.__draftTargetTest.reminders.includes("e1006")), false);
+
   assert.deepEqual(errors, []);
 });

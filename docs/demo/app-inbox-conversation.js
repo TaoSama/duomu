@@ -392,9 +392,9 @@ duomuApp.register(function* (shared) {
               ? await shared.inboxLark.openLinkedTarget(link.topic, active)
               : (await shared.inboxLark.openLinkedTopic(link.topic, active)) ? { kind: "topic", thread: shared.inboxTopicContext } : null;
             if (!resolved) {
-              const notFound = shared.inboxDetail?.lark?.topic_mode
-                ? (globalThis.DuomuI18n?.t("inbox.topicNotFound") ?? "找不到这个飞书话题")
-                : (globalThis.DuomuI18n?.t("inbox.targetNotFound") ?? "找不到这条飞书消息或话题");
+              const notFound = shared.inboxDetail?.conv?.kind === "group" && !shared.inboxDetail?.lark?.topic_mode
+                ? (globalThis.DuomuI18n?.t("inbox.targetNotFound") ?? "找不到这条飞书消息或话题")
+                : (globalThis.DuomuI18n?.t("inbox.topicNotFound") ?? "找不到这个飞书话题");
               throw new Error(notFound);
             }
             if (!active()) return;

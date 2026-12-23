@@ -869,6 +869,7 @@ button.lark-message-quote:hover { text-decoration: underline; }
   .lark-urgent-search input { height: 44px; }
   .conv-mention-pill { min-height: 44px; padding: 0 0 0 12px; }
   .conv-mention-pill > button { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
+  .lark-inbox-quote .icon-btn,
   .lark-urgent-dialog > .lark-menu-head .icon-btn,
   .lark-urgent-search .icon-btn { min-width: 44px; min-height: 44px; }
 }
@@ -907,6 +908,7 @@ button.lark-message-quote:hover { text-decoration: underline; }
   .lark-urgent-search input { height: 44px; }
   .conv-mention-pill { min-height: 44px; padding: 0 0 0 12px; }
   .conv-mention-pill > button { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
+  .lark-inbox-quote .icon-btn,
   .lark-urgent-dialog > .lark-menu-head .icon-btn,
   .lark-urgent-search .icon-btn { min-width: 44px; min-height: 44px; }
   .lark-inbox-menu::backdrop { background: var(--scrim); }

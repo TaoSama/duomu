@@ -176,6 +176,7 @@
   async function resolveLinkedTarget(targetID, { detail, active, openTopic, readMessage, quoteMessage }) {
     if (!detail?.lark || !active()) return null;
     const topicMode = !!detail.lark.topic_mode;
+    const ordinaryGroup = detail.conv?.kind === "group" && !topicMode;
     const msgs = detail.msgs || [];
     const knownRoot = msgs.find((m) => isRoot(m) && rawID(m) === targetID);
     if (knownRoot) {
@@ -187,9 +188,9 @@
       const thread = await openTopic(knownComment.root_id, { thread_id: knownComment.thread_id, message_id: targetID });
       return thread ? { kind: "topic", thread, messageId: targetID } : null;
     }
-    const knownMsg = !topicMode && msgs.find((m) => availableMessage(m) && rawID(m) === targetID && !isRoot(m) && !isComment(m));
+    const knownMsg = ordinaryGroup && msgs.find((m) => availableMessage(m) && rawID(m) === targetID && !isRoot(m) && !isComment(m));
     if (knownMsg) {
-      quoteMessage(knownMsg);
+      quoteMessage(knownMsg, detail.inboxLang);
       return { kind: "message", message: knownMsg };
     }
     let topicErr = null;
@@ -200,7 +201,7 @@
       topicErr = err;
     }
     if (!active()) return null;
-    if (topicMode) {
+    if (!ordinaryGroup) {
       if (topicErr) throw topicErr;
       return null;
     }
