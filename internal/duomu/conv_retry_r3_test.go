@@ -89,17 +89,15 @@ func TestR3P1AuthSeparatedByContextLinesNeverAutoSwitches(t *testing.T) {
 }
 
 func TestR3P2RetryHistoricalTriggerRefusesKillingDrainingWorkerRunningNewTurn(t *testing.T) {
-	sp, h, srv := newConvRetryTestEnv(t)
-	now := time.Now()
-	sp.nowFn = func() time.Time { return now }
-
 	f := newFakeHerdr(t)
 	pane := f.add("ws-drain", "label", "larkx-draining-t2", "claude", "/tmp/drain")
 	hrd := newHerdr("", "test", t.TempDir())
 	hrd.local.conn.dial = f.dial
 	hrd.local.Online = true
 	hrd.local.Agents = []string{"claude", "codex"}
-	srv.herdr = hrd
+	sp, h, srv := newConvRetryTestEnvWithHerdr(t, hrd)
+	now := time.Now()
+	sp.nowFn = func() time.Time { return now }
 
 	conv, t1 := seedDedicatedLarkConv(t, sp, h, "oc_r3_draining", larkOwner)
 	sp.mu.Lock()

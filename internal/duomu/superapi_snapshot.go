@@ -248,12 +248,8 @@ func capRunes(s string, n int) string {
 func summarizeWorkers(list []*Worker, convNames map[string]string) []workerSummary {
 	workers := make([]workerSummary, 0, len(list))
 	for _, w := range list {
-		failedTrigger := ""
-		if w.RuntimeError && w.LastFailedTrigger != "" && (!w.Ended || w.Conv != "") {
-			failedTrigger = w.LastFailedTrigger
-		}
 		workers = append(workers, workerSummary{
-			Name: w.Name, Kind: w.Kind, Status: workerDisplayStatus(w), QuietAsk: w.quietAsk, AskMuted: w.askMuted, Recovery: w.recovery(), LastTurnOutcome: w.LastTurnOutcome, ErrorRetries: w.ErrorRetries, LastError: w.LastError, FailedTrigger: failedTrigger, PaneID: w.PaneID, Machine: w.Machine, CreatedAt: w.CreatedAt, BusySince: w.BusySince,
+			Name: w.Name, Kind: w.Kind, Status: workerDisplayStatus(w), QuietAsk: w.quietAsk, AskMuted: w.askMuted, Recovery: w.recovery(), LastTurnOutcome: w.LastTurnOutcome, ErrorRetries: w.ErrorRetries, LastError: w.LastError, FailedTrigger: workerFailedTrigger(w), PaneID: w.PaneID, Machine: w.Machine, CreatedAt: w.CreatedAt, BusySince: w.BusySince,
 			Searchable: w.searchableTask(), Ended: w.Ended, EndedAt: w.EndedAt, Conv: w.Conv, ConvName: convNames[w.Conv], Title: larkTaskTitle(w), Session: w.Session, Alias: w.Alias, Run: w.Run, Topic: w.Topic, Thread: w.Thread,
 		})
 	}
@@ -433,22 +429,7 @@ func (s *Server) superStateSnapshotCtx(ctx context.Context, startup, allWorkers 
 	v.Leaders = sp.leaderViewsLocked()
 	st := sp.st.Settings
 	v.Router.Fallback = sp.routerFallbackViewLocked(now)
-	if st.WorkerKind != "" {
-		wd := routerFallbackTargetView{Kind: st.WorkerKind, Machine: st.WorkerMachine, Alias: st.WorkerAlias, Model: st.WorkerModel}
-		if wd.Alias != "" {
-			wd.Model = ""
-		}
-		v.WorkerDefault = &wd
-		if s.ext != nil {
-			if extIDs := s.ext.knownExtIDs(); len(extIDs) > 0 {
-				cd := make(map[string]routerFallbackTargetView, len(extIDs))
-				for _, id := range extIDs {
-					cd[id] = fallbackTargetView(dispatchConvTarget(st, s.ext.convMachineWithSuperLocked(id)))
-				}
-				v.ConvDispatch = cd
-			}
-		}
-	}
+	v.WorkerDefault, v.ConvDispatch = s.snapshotWorkerDefaultAndExtDispatchLocked(st)
 	v.Router.Model, v.Router.Effort = effective.Model, effective.Effort
 	v.Router.LaunchModel, v.Router.LaunchEffort = effective.Model, effective.Effort
 	v.Router.Machine, v.Router.Alias = effective.Machine, effective.Alias
@@ -543,40 +524,7 @@ func (s *Server) superStateSnapshotCtx(ctx context.Context, startup, allWorkers 
 	v.EndedWorkerIndex = endedIndex
 	v.EndedWorkersTotal = endedTotal
 	v.EndedWorkersOmitted = endedOmitted
-	if s.ext != nil && st.WorkerKind != "" {
-		if v.ConvDispatch == nil {
-			v.ConvDispatch = map[string]routerFallbackTargetView{}
-		}
-		addConvDispatch := func(convKey string) {
-			if convKey == "" {
-				return
-			}
-			if _, exists := v.ConvDispatch[convKey]; exists {
-				return
-			}
-			baseID, _, _ := strings.Cut(convKey, "#")
-			conv, ok := s.ext.store.conv(baseID)
-			if !ok {
-				return
-			}
-			target, _ := sp.convDispatchTargetLocked(conv)
-			view := fallbackTargetView(target)
-			v.ConvDispatch[convKey] = view
-			if baseID != convKey {
-				v.ConvDispatch[baseID] = view
-			}
-		}
-		for _, w := range v.Workers {
-			if w.Conv != "" {
-				addConvDispatch(w.Conv)
-			}
-		}
-		for _, e := range v.Entries {
-			if e.RetryConv != "" {
-				addConvDispatch(e.RetryConv)
-			}
-		}
-	}
+	s.populateConvDispatchSnapshotLocked(&v, st)
 	v.Follow = sp.followLocked()
 	v.KB, v.KBRev, v.KBStatus = sp.kbViewLocked()
 	for _, t := range sp.st.Triggers {

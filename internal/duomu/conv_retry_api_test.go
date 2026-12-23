@@ -156,17 +156,16 @@ func TestSuperConvRetryChannelConcurrentDualPostReturns409(t *testing.T) {
 }
 
 func TestSnapshotConvDispatchMatchesExecutionMachine(t *testing.T) {
-	sp, h, srv := newConvRetryTestEnv(t)
-	now := time.Now()
-	sp.nowFn = func() time.Time { return now }
-
-	srv.herdr = &Herdr{
+	herdr := &Herdr{
 		local: &Machine{ID: "", Local: true, Online: true, Agents: []string{"claude", "codex"}},
 		remote: map[string]*Machine{
 			"machine-a": {ID: "machine-a", Online: true, Agents: []string{"claude", "codex"}},
 			"machine-b": {ID: "machine-b", Online: true, Agents: []string{"claude", "codex"}},
 		},
 	}
+	sp, h, srv := newConvRetryTestEnvWithHerdr(t, herdr)
+	now := time.Now()
+	sp.nowFn = func() time.Time { return now }
 	sp.mu.Lock()
 	sp.st.Settings.WorkerKind = "claude"
 	sp.st.Settings.WorkerMachine = "machine-a"

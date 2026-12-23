@@ -139,15 +139,14 @@ func TestR2P2RetryHistoricalFailedTriggerRefusesKillingActiveNewTurn(t *testing.
 }
 
 func TestR2P3BotProfileMachineOverridesOfflineGlobalExtSettingInSnapshotAndAPI(t *testing.T) {
-	sp, h, srv := newConvRetryTestEnv(t)
-	now := time.Now()
-	sp.nowFn = func() time.Time { return now }
-
 	// Hub ("") is online; global lark-bot ExtSetting points to an OFFLINE machine.
-	srv.herdr = &Herdr{
+	herdr := &Herdr{
 		local:  &Machine{ID: "", Local: true, Online: true, Agents: []string{"claude", "codex"}},
 		remote: map[string]*Machine{},
 	}
+	sp, h, srv := newConvRetryTestEnvWithHerdr(t, herdr)
+	now := time.Now()
+	sp.nowFn = func() time.Time { return now }
 	binding := &extproto.ChannelBinding{
 		ID:    "bind-1",
 		Owner: "owner-1",

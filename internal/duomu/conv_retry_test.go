@@ -9,8 +9,14 @@ import (
 
 func newConvRetryTestEnv(t *testing.T) (*Super, *extHost, *Server) {
 	t.Helper()
-	srv := &Server{}
+	return newConvRetryTestEnvWithHerdr(t, nil)
+}
+
+func newConvRetryTestEnvWithHerdr(t *testing.T, herdr *Herdr) (*Super, *extHost, *Server) {
+	t.Helper()
+	srv := &Server{herdr: herdr}
 	sp, h, _ := newExtTestHubOn(t, srv)
+	sp.mu.Lock()
 	sp.st.Settings.WorkerKind = "claude"
 	sp.st.Settings.WorkerMachine = ""
 	sp.st.Settings.WorkerAlias = ""
@@ -22,6 +28,7 @@ func newConvRetryTestEnv(t *testing.T) (*Super, *extHost, *Server) {
 		{ID: "backup1", Enabled: true, Kind: "codex", Machine: "", Alias: "codex-b1"},
 		{ID: "backup2", Enabled: true, Kind: "antigravity", Machine: "", Alias: "agy-b2"},
 	}
+	sp.mu.Unlock()
 	return sp, h, srv
 }
 
@@ -124,17 +131,16 @@ func TestConvChannelPriorityDispatchFirstThenActiveThenSpare(t *testing.T) {
 }
 
 func TestPickDedicatedFallbackDoesNotSkipOfflineBackup1ToBackup2(t *testing.T) {
-	sp, _, srv := newConvRetryTestEnv(t)
-	now := time.Now()
-	sp.nowFn = func() time.Time { return now }
-
 	// Online hub + online node-b2, but backup1 sits on offline node-b1.
-	srv.herdr = &Herdr{
+	herdr := &Herdr{
 		local: &Machine{ID: "", Local: true, Online: true, Agents: []string{"claude", "codex", "agy"}},
 		remote: map[string]*Machine{
 			"node-b2": {ID: "node-b2", Online: true, Agents: []string{"claude", "codex", "agy"}},
 		},
 	}
+	sp, _, _ := newConvRetryTestEnvWithHerdr(t, herdr)
+	now := time.Now()
+	sp.nowFn = func() time.Time { return now }
 
 	sp.mu.Lock()
 	sp.st.Settings.RouterFailover.Chain = []RouterFallbackTarget{
@@ -150,15 +156,14 @@ func TestPickDedicatedFallbackDoesNotSkipOfflineBackup1ToBackup2(t *testing.T) {
 }
 
 func TestDispatchMachineOfflineFallsBackToActiveOrBackup1(t *testing.T) {
-	sp, h, srv := newConvRetryTestEnv(t)
-	now := time.Now()
-	sp.nowFn = func() time.Time { return now }
-
 	// Dispatch machine is offline, while hub ("") is online with backup1.
-	srv.herdr = &Herdr{
+	herdr := &Herdr{
 		local:  &Machine{ID: "", Local: true, Online: true, Agents: []string{"claude", "codex", "agy"}},
 		remote: map[string]*Machine{},
 	}
+	sp, h, _ := newConvRetryTestEnvWithHerdr(t, herdr)
+	now := time.Now()
+	sp.nowFn = func() time.Time { return now }
 	h.mu.Lock()
 	h.sets[larkxID] = ExtSetting{ID: larkxID, Enabled: true, Machine: "node-offline"}
 	h.mu.Unlock()

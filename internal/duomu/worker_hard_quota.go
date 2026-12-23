@@ -164,10 +164,11 @@ func detectWorkerHardQuotaScreen(screen, task string) (string, bool) {
 		}
 		isReplyContinuation := false
 		if line != "" && !inTool && !marker && inReply {
-			// An explicit retry/status banner is itself terminal state, even
-			// when it is rendered before the error block. Markdown authoring
-			// syntax is the exception: bold/heading rows remain report prose.
-			if !hardQuotaMarkdownProseRe.MatchString(line) && (isHardQuotaStatusBoundary(line) || workerCLIRetryLoopRe.MatchString(line)) {
+			// An explicit retry/status banner or non-Markdown auth diagnostic
+			// line (including non-leading "gateway returned HTTP 401/403") is
+			// terminal state, not a continuation of assistant prose.
+			if !hardQuotaMarkdownProseRe.MatchString(line) &&
+				(isHardQuotaStatusBoundary(line) || workerCLIRetryLoopRe.MatchString(line) || isConvAuthError(strings.Trim(line, hardQuotaDecorationCutset))) {
 				inReply = false
 			} else {
 				isReplyContinuation = true
@@ -187,15 +188,22 @@ func detectWorkerHardQuotaScreen(screen, task string) (string, bool) {
 	if len(tail) == 0 {
 		return "", false
 	}
-	filterDiagnosticLines := func(rows []hardQuotaLine) []hardQuotaLine {
+	filterDiagnosticLines := func(rows []hardQuotaLine, dropCode bool) []hardQuotaLine {
 		out := make([]hardQuotaLine, 0, len(rows))
 		for _, info := range rows {
 			t := strings.Trim(info.line, "⎿⏺●•✗✘⚠■│∷>❯ ")
 			if t == "" {
 				continue
 			}
-			if info.isTool || info.isReply || isHardQuotaCodeLine(t) || isHardQuotaDetectorLine(t) ||
+			if info.isTool || info.isReply || isHardQuotaDetectorLine(t) ||
 				hardQuotaMarkdownProseRe.MatchString(t) || workerTaskEchoLine(t, task) {
+				continue
+			}
+			if dropCode {
+				if isHardQuotaCodeLine(t) {
+					continue
+				}
+			} else if strings.HasPrefix(t, "@@") || strings.HasPrefix(t, "+++") || strings.HasPrefix(t, "---") {
 				continue
 			}
 			info.line = t
@@ -205,13 +213,14 @@ func detectWorkerHardQuotaScreen(screen, task string) (string, bool) {
 	}
 	// Scan the full recent post-reply diagnostic block (up to 32 non-empty rows)
 	// for explicit auth errors (401/403/407 or login/permission failure) before
-	// classifying hard quota. A wider auth window catches multi-line diagnostics
-	// where HTTP 401/403 sits several context lines away from a 429 retry banner.
+	// classifying hard quota. Keep bracketed/JSON error log lines here so
+	// "[gateway] returned HTTP 403" or non-leading "gateway returned HTTP 401"
+	// always vetoes automatic failover.
 	authTail := tail
 	if len(authTail) > 32 {
 		authTail = authTail[len(authTail)-32:]
 	}
-	if authFiltered := filterDiagnosticLines(authTail); len(authFiltered) > 0 {
+	if authFiltered := filterDiagnosticLines(authTail, false); len(authFiltered) > 0 {
 		authLines := make([]string, 0, len(authFiltered))
 		for _, info := range authFiltered {
 			authLines = append(authLines, info.line)
@@ -224,7 +233,7 @@ func detectWorkerHardQuotaScreen(screen, task string) (string, bool) {
 	if len(tail) > 16 {
 		tail = tail[len(tail)-16:]
 	}
-	filtered := filterDiagnosticLines(tail)
+	filtered := filterDiagnosticLines(tail, true)
 	for i, info := range filtered {
 		line := info.line
 		if !hardQuotaLineMatches(line) {
