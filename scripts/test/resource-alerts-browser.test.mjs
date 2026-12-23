@@ -36,18 +36,17 @@ test("alert bar renders the incident, links to alert logs, and mutes into the di
     await link.waitFor();
     assert.equal(await link.innerText(), "查看日志");
 
-    const mute = bar.locator("[data-resource-mute]");
+    const mute = bar.locator("[data-resource-mute]").first();
     const sizing = await bar.evaluate((element) => ({
       bar: element.getBoundingClientRect().height,
-      actions: [...element.querySelectorAll(".resource-alert-actions .btn")].map((button) => button.getBoundingClientRect().height),
+      actions: [...element.querySelectorAll(".ta-acts .btn")].map((button) => button.getBoundingClientRect().height),
     }));
-    assert.ok(sizing.bar <= 34, `desktop alert bar ${sizing.bar}px`);
+    assert.ok(sizing.bar <= 40, `desktop alert bar ${sizing.bar}px`);
     assert.ok(sizing.actions.every((height) => height === 32), `desktop action heights: ${sizing.actions}`);
     assert.equal(await mute.isDisabled(), false);
-    assert.match(await mute.innerText(), /暂时静音 2h/);
     await mute.click();
     await page.waitForSelector("#resource-alert-bar [data-resource-mute][disabled]", { timeout: 10000 });
-    assert.match(await bar.locator("[data-resource-mute]").innerText(), /已静音 2h/);
+    await page.waitForSelector("#resource-alert-bar .ta-muted-badge", { timeout: 10000 });
 
     // The deep link lands on the alert category with the three alert facts.
     await link.click();
@@ -76,14 +75,17 @@ test("automatic recovery clears the bar and children without a reload", { skip }
   }
 });
 
-test("mobile alert actions keep their 44px touch targets", { skip }, async () => {
+test("mobile alert actions stay compact with >=44px ::after hit targets", { skip }, async () => {
   const { context, page } = await alertPage({ width: 390, height: 844, mobile: true });
   try {
     await page.waitForSelector("#resource-alert-bar:not([hidden])", { timeout: 20000 });
-    const heights = await page.locator("#resource-alert-bar .resource-alert-actions .btn").evaluateAll((buttons) =>
-      buttons.map((button) => button.getBoundingClientRect().height));
-    assert.ok(heights.length >= 2);
-    assert.ok(heights.every((height) => height === 44), `mobile action heights: ${heights}`);
+    const metrics = await page.locator("#resource-alert-bar .ta-acts .btn, #resource-alert-bar .ta-acts .icon-btn").evaluateAll((buttons) =>
+      buttons.map((button) => ({
+        h: Math.round(button.getBoundingClientRect().height),
+        afterH: parseFloat(getComputedStyle(button, "::after").height) || 0,
+      })));
+    assert.ok(metrics.length >= 2);
+    assert.ok(metrics.every((m) => m.h === 30 && m.afterH >= 43.9), `mobile action metrics: ${JSON.stringify(metrics)}`);
   } finally {
     await context.close();
   }

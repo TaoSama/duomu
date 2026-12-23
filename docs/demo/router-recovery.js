@@ -67,9 +67,9 @@
     const phase = fallback?.phase;
     if (!phase || (phase === "same_alias_active" && fallback.same_alias_banner_dismiss)) return null;
     const button = (...args) => actionButton(esc, ...args);
-    const probe = (style) => button("probe-primary", t("probe"), style);
+    const probe = (style = "ghost ta-biz") => button("probe-primary", t("probe"), style);
     const skipProbe = !!fallback.primary_probe_unsupported;
-    const skipRestore = () => button("restore", t("skipProbeRestore"), "primary", "", "", true);
+    const skipRestore = (style = "ghost ta-biz") => button("restore", t("skipProbeRestore"), style, "", "", true);
     const at = recoveryDate(fallback.primary_cooldown_end);
     if (phase === "rotating_same_alias" || phase === "same_alias_active") {
       const rotating = phase === "rotating_same_alias";
@@ -79,28 +79,41 @@
         : t("countFinite", { n: fallback.same_alias_attempts || 1, max: max || 1 });
       const spare = fallback.first_spare;
       const actions = [
-        !rotating && spare?.id ? button("recover", t("useBackup", { n: spare.number || 1 }), "", spare.id) : "",
-        rotating ? "" : `<button type="button" class="icon-btn" data-fallback-action="dismiss" aria-label="${esc(globalThis.DuomuI18n.t("common.close"))}">${ico("x")}</button>`,
+        !rotating && spare?.id ? button("recover", t("useBackup", { n: spare.number || 1 }), "ghost ta-biz", spare.id) : "",
       ];
-      return { tone: "info", dot: rotating ? "working" : "done", text: t(rotating ? "rotating" : "rotated", { count }), actions };
+      return {
+        sev: "info", tone: "info", dot: rotating ? "working" : "done", dismissible: !rotating,
+        text: t(rotating ? "rotating" : "rotated", { count }), actions,
+      };
     }
-    if (phase === "switching") return { tone: "info", dot: "working", text: t("switching"), actions: [] };
+    if (phase === "switching") return { sev: "info", tone: "info", dot: "working", dismissible: false, text: t("switching"), actions: [] };
     if (phase === "primary_ready" && !recoveryDate(fallback.ready_dismissed_at)) {
       const primary = targetName(fallback.primary, labels);
-      return { tone: "ready", dot: "online", text: primary ? t("ready", { primary }) : t("readyNoTarget"),
-        actions: [skipProbe ? skipRestore() : button("restore", t("probeRestore"), "primary"), button("dismiss", t("continue"))] };
+      return {
+        sev: "info", tone: "ready", dot: "online", dismissible: true,
+        text: primary ? t("ready", { primary }) : t("readyNoTarget"),
+        actions: [skipProbe ? skipRestore("ghost ta-biz") : button("restore", t("probeRestore"), "ghost ta-biz"), button("dismiss", t("continue"), "ghost ta-biz")],
+      };
     }
     if (phase === "active" || phase === "primary_ready") {
       const backup = backupName(fallback, labels);
       const cooling = phase === "active" && at;
-      return { tone: cooling ? "active" : "neutral", dot: cooling ? "quota-cooling" : "idle",
+      return {
+        sev: "info", tone: cooling ? "active" : "neutral", dot: cooling ? "quota-cooling" : "idle", dismissible: false,
         text: cooling ? t("active", { backup, at }) : t("activeNoDate", { backup }),
-        actions: skipProbe ? [skipRestore()] : [probe(), button("restore", t("restore"), "primary")] };
+        actions: skipProbe ? [skipRestore("ghost ta-biz")] : [probe("ghost ta-biz"), button("restore", t("restore"), "ghost ta-biz")],
+      };
     }
     if (phase === "exhausted") {
       const recoveryAt = recoveryDate(fallback.recent_recovery_at);
-      return { tone: "danger", dot: "error", text: recoveryAt ? t("exhaustedUntil", { at: recoveryAt }) : t("exhausted"),
-        actions: [`<button type="button" class="btn small danger" data-router-settings data-fallback-settings-link>${esc(t("settings"))}</button>`, skipProbe ? skipRestore() : probe("primary")] };
+      return {
+        sev: "fatal", tone: "danger", dot: "error", dismissible: false,
+        text: recoveryAt ? t("exhaustedUntil", { at: recoveryAt }) : t("exhausted"),
+        actions: [
+          `<button type="button" class="btn small ghost danger ta-biz" data-router-settings data-fallback-settings-link>${esc(t("settings"))}</button>`,
+          skipProbe ? skipRestore("primary danger") : probe("primary danger"),
+        ],
+      };
     }
     return null;
   }

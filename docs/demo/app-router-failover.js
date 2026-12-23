@@ -334,12 +334,7 @@ duomuApp.register(function* (shared) {
   }
 
   function render() {
-    const fallback = current();
-    const view = globalThis.duomuRouterRecovery.failoverBar(fallback, { esc, ico: icon, labels: Object.fromEntries(agentKinds()) });
-    const hint = fallback?.reset_hint ? t("primaryResetHint", { hint: fallback.reset_hint }) : "";
-    const at = date(fallback?.primary_cooldown_end);
-    if (view && hint && ["active", "primary_ready", "exhausted"].includes(fallback.phase)) Object.assign(view, { hint, at });
-    updateBar(shared.$("#router-failover-bar"), view);
+    shared.renderResourceAlerts?.();
     const section = shared.$("#router-failover-settings");
     if (!section) return;
     section._showPrimaryHint?.();

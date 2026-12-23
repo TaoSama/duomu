@@ -123,7 +123,7 @@ for (const vp of viewports) {
   test(`failover banner stays compact with >=44px edge hit targets at ${vp.name}`, async (t) => {
     for (const phase of ["active", "primary_ready", "exhausted", "same_alias_active"]) {
       const page = await open(t, vp, `?failover=${phase}#/collie`);
-      const res = await assertBannerButtons(page, "#router-failover-bar", ".fb-bar-actions button", {
+      const res = await assertBannerButtons(page, '#resource-alert-bar .ta-row[data-alert-source="failover"]', ".ta-acts button", {
         label: `${vp.name}/${phase}`,
         expectBtnH: vp.expectBtnH,
         maxBarH: vp.maxBarH,
@@ -191,7 +191,7 @@ test("real touchscreen.tap on outer top and bottom 6.5px edges triggers actions 
   // 1. 390x844 zh exhausted "备用设置" opens #/settings/duomu on both top -6.5px and bottom +6.5px taps
   for (const edge of ["top", "bottom"]) {
     const page = await open(t, { width: 390, height: 844, mobile: true, lang: "zh", theme: "light" }, "?failover=exhausted#/collie");
-    const btn = page.locator("#router-failover-bar [data-fallback-settings-link]");
+    const btn = page.locator('#resource-alert-bar [data-fallback-settings-link]');
     await btn.waitFor({ state: "visible" });
     await page.locator("#duomu-hdr-slots:not([hidden])").waitFor({ state: "visible", timeout: 3000 }).catch(() => {});
     const box = await btn.boundingBox();
@@ -232,7 +232,7 @@ test("real touchscreen.tap on outer top and bottom 6.5px edges triggers actions 
 test("English failover labels stay single-row without overflow at 390px and 720px", async (t) => {
   for (const vp of [viewports[2], viewports[3]]) {
     const page = await open(t, { ...vp, lang: "en", theme: "dark" }, "?failover=primary_ready#/collie");
-    await assertBannerButtons(page, "#router-failover-bar", ".fb-bar-actions button", {
+    await assertBannerButtons(page, '#resource-alert-bar .ta-row[data-alert-source="failover"]', ".ta-acts button", {
       label: `${vp.name}/en-primary_ready`,
       expectBtnH: vp.expectBtnH,
       edgeOffset: vp.edgeOffset,

@@ -2,84 +2,493 @@ duomuApp.register(function* (shared) {
   "use strict";
   yield { get renderResourceAlerts() { return renderResourceAlerts; } };
 
-  let resourceAlertSignature = "";
-  const resourceAlertT = (key, zh, vars) => (0, shared.tx)(key, zh, vars);
-  const resourceAlerts = () => Array.isArray(shared.sup.resource_alerts) ? shared.sup.resource_alerts : [];
+  const tx = (key, zh, vars) => (0, shared.tx)(key, zh, vars);
+  const esc = (value) => (0, shared.esc)(value);
+  const ico = (name, cls = "") => {
+    const svg = (0, shared.ico)(name);
+    if (!svg || !cls) return svg;
+    return svg.replace('class="ico"', `class="ico ${esc(cls)}"`);
+  };
+  const model = () => globalThis.duomuTopAlerts;
+  const resourceAlerts = () => Array.isArray(shared.sup?.resource_alerts) ? shared.sup.resource_alerts : [];
+  const localize = (text) => globalThis.DuomuI18n?.localizeAlertText?.(text) ?? String(text ?? "");
+  const isNarrow = () => Boolean(shared.narrow?.());
+  const agentLabels = () => {
+    if (!Array.isArray(shared.AGENT_KINDS)) return {};
+    const aliasKind = typeof shared.aliasKind === "function" ? shared.aliasKind : (k) => k;
+    return Object.fromEntries(shared.AGENT_KINDS.map(([kind, label]) => [aliasKind(kind), label]));
+  };
 
-  function renderResourceAlert(alert) {
-    const esc = shared.esc;
-    const summary = esc(alert.summary);
-    const label = esc(resourceAlertT("alert.dismissLabel", "关闭告警：{summary}", { summary: alert.summary }));
-    const title = esc(resourceAlertT("alert.dismiss", "关闭告警"));
-    return `<div class="resource-alert-row">${shared.ico("triangle-alert")}
-      <div class="resource-alert-text"><strong>${summary}</strong>${alert.reason ? `<span>${esc(alert.reason)}</span>` : ""}</div>
-      <button type="button" class="icon-btn" data-resource-dismiss="${esc(alert.dismiss_id)}" aria-label="${label}" title="${title}">${shared.ico("x")}</button>
+  let lastSignature = "";
+  let lastItems = [];
+  let lastSnoozed = [];
+  let inlineSnoozeId = null;
+  let expiryTimer = null;
+  const seenActiveIds = new Set();
+
+  // Recall list popover/sheet reusing web/app-pickers.css (.pick-pop, .pick-pop.sheet, .pick-back).
+  let pop = null;
+  let popBack = null;
+  let recallAnchor = null;
+
+  function ensurePop() {
+    if (pop || typeof document === "undefined" || !document.body) return pop;
+    popBack = document.createElement("div");
+    popBack.className = "pick-back ta-pop-back";
+    popBack.hidden = true;
+    pop = document.createElement("div");
+    pop.className = "pick-pop ta-pop";
+    pop.hidden = true;
+    pop.setAttribute("role", "menu");
+    document.body.append(popBack, pop);
+
+    popBack.addEventListener("click", () => closePop(true));
+    pop.addEventListener("click", (event) => { onPopClick(event); });
+    pop.addEventListener("keydown", onPopKeydown);
+    document.addEventListener("click", (event) => {
+      if (recallAnchor && !pop.hidden && !pop.contains(event.target) && !recallAnchor.contains?.(event.target)) {
+        closePop(false);
+      }
+      if (inlineSnoozeId && !event.target.closest?.(".ta-inline-snooze") && !event.target.closest?.("[data-ta-snooze-open]")) {
+        inlineSnoozeId = null;
+        lastSignature = "";
+        renderResourceAlerts();
+      }
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      if (recallAnchor && !pop.hidden) {
+        event.preventDefault();
+        closePop(true);
+        return;
+      }
+      if (inlineSnoozeId) {
+        event.preventDefault();
+        const prevId = inlineSnoozeId;
+        inlineSnoozeId = null;
+        lastSignature = "";
+        renderResourceAlerts();
+        const safeId = globalThis.CSS?.escape ? globalThis.CSS.escape(prevId) : prevId;
+        (0, shared.$)(`#resource-alert-bar [data-ta-snooze-open="${safeId}"]`)?.focus?.({ preventScroll: true });
+      }
+    });
+    globalThis.addEventListener?.("resize", () => {
+      if (recallAnchor && !pop.hidden) positionPop();
+    });
+    return pop;
+  }
+
+  function closePop(refocus = false) {
+    if (!recallAnchor) return;
+    const prev = recallAnchor;
+    recallAnchor = null;
+    if (pop) {
+      pop.hidden = true;
+      pop.replaceChildren();
+    }
+    if (popBack) popBack.hidden = true;
+    prev.setAttribute?.("aria-expanded", "false");
+    shared.untrackOverlay?.(pop);
+    if (refocus && prev.isConnected) prev.focus({ preventScroll: true });
+  }
+
+  function positionPop() {
+    if (!pop || !recallAnchor) return;
+    const sheet = isNarrow();
+    pop.classList.toggle("sheet", sheet);
+    if (popBack) popBack.hidden = !sheet;
+    if (sheet) {
+      pop.style.cssText = "";
+      return;
+    }
+    if (!recallAnchor.getBoundingClientRect) return;
+    const r = recallAnchor.getBoundingClientRect();
+    const w = pop.offsetWidth || 260;
+    const h = pop.offsetHeight || 180;
+    const left = Math.min(Math.max(8, r.right - w), Math.max(8, (globalThis.innerWidth || 1280) - w - 8));
+    const vh = globalThis.innerHeight || 900;
+    const below = vh - r.bottom - 8;
+    const top = below >= h + 6 || below >= r.top ? r.bottom + 6 : Math.max(8, r.top - h - 6);
+    pop.style.left = left + "px";
+    pop.style.top = top + "px";
+  }
+
+  function onPopKeydown(event) {
+    if (!pop || pop.hidden) return;
+    const items = [...pop.querySelectorAll("button:not([disabled])")];
+    if (!items.length) return;
+    const i = items.indexOf(document.activeElement);
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      items[(i + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      items[0]?.focus();
+    } else if (event.key === "End") {
+      event.preventDefault();
+      items[items.length - 1]?.focus();
+    } else if (event.key === "Tab") {
+      closePop(false);
+    }
+  }
+
+  function formatRemaining(rec, nowMs = Date.now()) {
+    if (!rec) return "";
+    if (rec.mode === "change" || rec.until === null) return tx("alert.untilChange", "直到状态变化");
+    if (rec.mode === "today") return tx("alert.untilToday", "今天内");
+    const mins = Math.max(1, Math.ceil((rec.until - nowMs) / 60000));
+    if (mins >= 60) return tx("alert.remainingHr", "剩余 {n} 小时", { n: Math.ceil(mins / 60) });
+    return tx("alert.remainingMin", "剩余 {n} 分钟", { n: mins });
+  }
+
+  function openRecallMenu(anchor) {
+    if (!ensurePop() || !lastSnoozed.length) return;
+    if (recallAnchor) {
+      closePop(true);
+      return;
+    }
+    const nowMs = Date.now();
+    const rows = lastSnoozed.map((item) => `<div class="ta-recall-row" data-sev="${esc(item.sev)}">
+      <div class="ta-recall-info">
+        <div class="ta-recall-title">${ico(item.icon, "ta-ico")}<span>${esc(item.title)}</span></div>
+        <div class="ta-recall-sub">${esc(formatRemaining(item.snooze, nowMs))}</div>
+      </div>
+      <button type="button" class="btn small ghost" data-ta-act="restore" data-item-id="${esc(item.id)}">${esc(tx("alert.restore", "恢复"))}</button>
+    </div>`).join("");
+    const allBtn = lastSnoozed.length > 1
+      ? `<hr class="ta-pop-sep"><button type="button" class="po" role="menuitem" data-ta-act="restore-all"><span class="ta-po-l">${ico("refresh-cw")}<span>${esc(tx("alert.restoreAll", "全部恢复"))}</span></span></button>`
+      : "";
+    pop.innerHTML = `<div class="ph">${esc(tx("alert.snoozedListHeader", "已暂隐（{n}）", { n: lastSnoozed.length }))}</div>${rows}${allBtn}`;
+    recallAnchor = anchor;
+    anchor.setAttribute("aria-expanded", "true");
+    pop.hidden = false;
+    positionPop();
+    pop.querySelector("button:not([disabled])")?.focus({ preventScroll: true });
+    if (isNarrow()) shared.trackOverlay?.(pop, () => openRecallMenu(anchor), () => closePop(false));
+  }
+
+  async function muteAlertItem(item, triggerButton) {
+    if (!item || item.source !== "resource") return;
+    if (triggerButton?.getAttribute?.("aria-busy") === "true") return;
+    if (triggerButton) (0, shared.busy)(triggerButton, true);
+    try {
+      const result = await (0, shared.api)("/api/super/resource-alert/mute", {
+        body: { machine_id: item.machineId, kind: item.kind },
+      });
+      const until = result?.muted_until;
+      if (until) {
+        shared.sup.resource_alerts = resourceAlerts().map((alert) => {
+          const same = (alert.machine_id || "hub") === item.machineId && alert.kind === item.kind;
+          return same ? { ...alert, muted_until: until } : alert;
+        });
+      }
+      lastSignature = "";
+      renderResourceAlerts();
+    } catch (err) {
+      (0, shared.toast)(err.message);
+      lastSignature = "";
+      renderResourceAlerts();
+    } finally {
+      if (triggerButton) (0, shared.busy)(triggerButton, false);
+    }
+  }
+
+  async function dismissAlertItem(item, triggerButton) {
+    if (!item || !item.canDismiss) return;
+    if (triggerButton?.getAttribute?.("aria-busy") === "true") return;
+    if (triggerButton) (0, shared.busy)(triggerButton, true);
+    try {
+      if (item.source === "failover") {
+        await (0, shared.api)("/api/super/router/fallback/dismiss", { body: {} });
+      } else {
+        await (0, shared.api)("/api/super/resource-alert/dismiss", { body: { id: item.dismissId } });
+      }
+    } catch (err) {
+      (0, shared.toast)(err.message);
+    } finally {
+      if (triggerButton) (0, shared.busy)(triggerButton, false);
+    }
+  }
+
+  function onPopClick(event) {
+    const btn = event.target.closest("[data-ta-act]");
+    if (!btn || btn.disabled) return;
+    const act = btn.dataset.taAct;
+    const itemId = btn.dataset.itemId || "";
+    const M = model();
+    if (!M) return;
+
+    if (act === "restore") {
+      const next = M.unsnoozeItem(M.readSnoozed(), itemId);
+      M.writeSnoozed(next);
+      closePop(false);
+      lastSignature = "";
+      renderResourceAlerts();
+      return;
+    }
+
+    if (act === "restore-all") {
+      const next = M.unsnoozeItems(M.readSnoozed(), lastSnoozed.map((item) => item.id));
+      M.writeSnoozed(next);
+      closePop(false);
+      lastSignature = "";
+      renderResourceAlerts();
+    }
+  }
+
+  function buildFailoverView() {
+    const fallback = shared.sup?.router?.fallback;
+    const recovery = globalThis.duomuRouterRecovery;
+    if (!fallback || !recovery?.failoverBar) return { fallback: null, failoverView: null };
+    const view = recovery.failoverBar(fallback, { esc, ico: (n) => (0, shared.ico)(n), labels: agentLabels() });
+    if (!view) return { fallback, failoverView: null };
+    const hint = fallback.reset_hint ? globalThis.DuomuI18n?.t?.("fallback.primaryResetHint", { hint: fallback.reset_hint }) || "" : "";
+    const at = recovery.recoveryDate?.(fallback.primary_cooldown_end) || "";
+    if (hint && ["active", "primary_ready", "exhausted"].includes(fallback.phase)) {
+      Object.assign(view, { hint, at });
+    }
+    return { fallback, failoverView: view };
+  }
+
+  function resourceActionsHTML(item) {
+    const actions = [];
+    if (item.kind === "small_model_fail") {
+      actions.push(`<a class="btn small ghost ta-biz" href="#/auto/hooks/ext/small-model">${esc(tx("alert.switchModel", "去换模型"))}</a>`);
+    }
+    const logClass = item.sev === "fatal" ? "btn small primary danger" : "btn small ghost ta-biz";
+    actions.push(`<a class="${logClass}" href="#/auto/events/logs?cat=alert">${esc(tx("alert.viewLogs", "查看日志"))}</a>`);
+    return actions.join("");
+  }
+
+  function inlineSnoozeHTML(item) {
+    const id = esc(item.id);
+    const groupLabel = esc(tx("alert.snoozeDisplay", "暂隐显示"));
+    const cancelLabel = esc(tx("common.cancel", "取消"));
+    const pills = [
+      ["15m", tx("alert.snoozeShort15m", "15m"), tx("alert.snooze15m", "15 分钟")],
+      ["1h", tx("alert.snoozeShort1h", "1h"), tx("alert.snooze1h", "1 小时")],
+      ["today", tx("alert.snoozeShortToday", "今日"), tx("alert.snoozeToday", "今天内")],
+      ["change", tx("alert.snoozeShortChange", "变化"), tx("alert.snoozeUntilChange", "直到状态变化")],
+    ].map(([dur, shortText, fullText]) =>
+      `<button type="button" class="ta-dur-btn" data-ta-pick="${dur}" data-item-id="${id}" title="${esc(fullText)}">${esc(shortText)}</button>`
+    ).join("");
+    return `<div class="ta-inline-snooze" role="group" aria-label="${groupLabel}">
+      <span class="ta-inline-snooze-lbl">${esc(tx("alert.snooze", "暂隐"))}</span>
+      ${pills}
+      <button type="button" class="ta-dur-btn cancel" data-ta-snooze-cancel aria-label="${cancelLabel}" title="${cancelLabel}">${ico("x")}</button>
     </div>`;
+  }
+
+  function rowActionsHTML(item) {
+    if (inlineSnoozeId === item.id) return inlineSnoozeHTML(item);
+    const bizActions = item.source === "failover"
+      ? (item.actions || []).join("")
+      : resourceActionsHTML(item);
+    const muteTitle = item.muted
+      ? tx("alert.mutedPush2h", "推送已静音 2h")
+      : tx("alert.mutePush2h", "仅静音推送 2h");
+    const muteAria = item.muted
+      ? tx("alert.mutedPushAria", "推送已静音 2h：{summary}", { summary: item.title })
+      : tx("alert.mutePushAria", "仅静音推送 2h：{summary}", { summary: item.title });
+    const muteBtn = item.canMute
+      ? `<button type="button" class="icon-btn ta-icon-act${item.muted ? " is-muted" : ""}" data-resource-mute="${esc(item.id)}"${item.muted ? " disabled" : ""} aria-label="${esc(muteAria)}" title="${esc(muteTitle)}">${ico(item.muted ? "bell-off" : "bell")}</button>`
+      : "";
+    const snoozeAria = esc(tx("alert.snoozeAria", "暂隐显示：{summary}", { summary: item.title }));
+    const snoozeBtn = `<button type="button" class="btn small ghost ta-snooze-btn" data-ta-snooze-open="${esc(item.id)}" aria-expanded="false" aria-label="${snoozeAria}">${ico("clock")}<span>${esc(tx("alert.snooze", "暂隐"))}</span></button>`;
+    const dismissTitle = item.source === "failover"
+      ? tx("alert.dismissNotice", "关闭提示")
+      : tx("alert.dismiss", "关闭告警");
+    const dismissAria = item.source === "failover"
+      ? tx("alert.dismissNoticeLabel", "关闭提示：{summary}", { summary: item.title })
+      : tx("alert.dismissLabel", "关闭告警：{summary}", { summary: item.title });
+    const dismissBtn = item.canDismiss
+      ? `<button type="button" class="icon-btn ta-icon-act" data-resource-dismiss="${esc(item.dismissId || item.id)}" data-ta-dismiss="${esc(item.id)}" aria-label="${esc(dismissAria)}" title="${esc(dismissTitle)}">${ico("x")}</button>`
+      : "";
+    return `${bizActions}${muteBtn}${snoozeBtn}${dismissBtn}`;
+  }
+
+  function renderRow(item) {
+    const mutedBadge = item.muted
+      ? `<span class="ta-muted-badge">${ico("bell-off")}<span>${esc(tx("alert.mutedTag", "已静音"))}</span></span>`
+      : "";
+    const reasonHTML = item.reason ? `<span class="ta-reason">${esc(item.reason)}</span>` : "";
+    const titleAttr = item.titleAttr ? ` title="${esc(item.titleAttr)}"` : "";
+    return `<div class="ta-row" data-sev="${esc(item.sev)}" data-alert-id="${esc(item.id)}" data-alert-source="${esc(item.source)}">
+      <div class="ta-main"${titleAttr}>
+        ${ico(item.icon, "ta-ico")}
+        <div class="ta-text"><strong class="ta-title">${esc(item.title)}</strong>${reasonHTML}${mutedBadge}</div>
+      </div>
+      <div class="ta-acts">${rowActionsHTML(item)}</div>
+    </div>`;
+  }
+
+  function syncHeadRecallButton(snoozed) {
+    const btn = (0, shared.$)("#top-alert-recall-btn");
+    if (!btn) return;
+    if (!snoozed.length) {
+      btn.hidden = true;
+      btn.replaceChildren?.();
+      btn.classList?.remove?.("has-fatal", "has-error");
+      btn.setAttribute?.("aria-expanded", "false");
+      return;
+    }
+    const label = tx("alert.snoozedSummary", "已暂隐 {n} 条", { n: snoozed.length });
+    btn.hidden = false;
+    btn.classList?.toggle?.("has-fatal", snoozed.some((item) => item.sev === "fatal"));
+    btn.classList?.toggle?.("has-error", snoozed.some((item) => item.sev === "error"));
+    btn.setAttribute?.("aria-label", label);
+    btn.setAttribute?.("data-tip", label);
+    btn.innerHTML = `${ico("bell-off")}<span class="ta-recall-badge">${snoozed.length}</span>`;
+  }
+
+  function scheduleExpiry(nextExpiryMs, nowMs) {
+    if (expiryTimer) {
+      clearTimeout(expiryTimer);
+      expiryTimer = null;
+    }
+    if (nextExpiryMs === null) return;
+    const delay = Math.min(2147483647, Math.max(50, nextExpiryMs - nowMs));
+    expiryTimer = setTimeout(() => {
+      expiryTimer = null;
+      lastSignature = "";
+      renderResourceAlerts();
+    }, delay);
+    expiryTimer?.unref?.();
   }
 
   function renderResourceAlerts() {
     const bar = (0, shared.$)("#resource-alert-bar");
     if (!bar) return;
+    const M = model();
+    const nowMs = Date.now();
     const alerts = resourceAlerts();
-    const visible = alerts.filter((alert) => !alert.dismissed);
-    const signature = JSON.stringify([alerts, globalThis.DuomuI18n?.getLang?.() || "zh"]);
-    if (signature === resourceAlertSignature) return;
-    resourceAlertSignature = signature;
-    if (!visible.length) {
+    const { fallback, failoverView } = buildFailoverView();
+    const items = M
+      ? M.buildItems({ resourceAlerts: alerts, failover: fallback, failoverView, localize, nowMs })
+      : [];
+
+    // Only prune snooze records for items that were actively observed in this session
+    // and then genuinely recovered, so cold-boot empty snapshots never erase reloads.
+    const activeIds = new Set(items.map((item) => item.id));
+    let snoozedMap = M ? M.readSnoozed() : {};
+    let mapMutated = false;
+    if (M && shared.sup?.live !== false) {
+      for (const seenId of [...seenActiveIds]) {
+        if (!activeIds.has(seenId)) {
+          seenActiveIds.delete(seenId);
+          if (Object.prototype.hasOwnProperty.call(snoozedMap, seenId)) {
+            snoozedMap = M.unsnoozeItem(snoozedMap, seenId);
+            mapMutated = true;
+          }
+        }
+      }
+      if (shared.sup?.router && Object.keys(shared.sup.router).length > 0 && !failoverView && Object.prototype.hasOwnProperty.call(snoozedMap, "router:failover")) {
+        snoozedMap = M.unsnoozeItem(snoozedMap, "router:failover");
+        mapMutated = true;
+      }
+    }
+    for (const id of activeIds) seenActiveIds.add(id);
+
+    const reconciled = M
+      ? M.reconcileSnoozed(items, snoozedMap, nowMs, { pruneMissing: false })
+      : { visible: items, snoozed: [], nextMap: {}, changed: false, nextExpiryMs: null };
+    if (M && (reconciled.changed || mapMutated)) M.writeSnoozed(reconciled.nextMap);
+    scheduleExpiry(reconciled.nextExpiryMs, nowMs);
+
+    lastItems = items;
+    lastSnoozed = reconciled.snoozed;
+
+    if (inlineSnoozeId && !reconciled.visible.some((i) => i.id === inlineSnoozeId)) {
+      inlineSnoozeId = null;
+    }
+    if (recallAnchor && !reconciled.snoozed.length) {
+      closePop(false);
+    }
+
+    const lang = globalThis.DuomuI18n?.getLang?.() || "zh";
+    const signature = JSON.stringify([
+      lang,
+      inlineSnoozeId,
+      reconciled.visible.map((i) => [i.id, i.sev, i.title, i.reason, i.titleAttr, i.muted, i.canMute, i.canDismiss, i.actions || null]),
+      reconciled.snoozed.map((i) => [i.id, i.sev, i.title, i.snooze?.mode, i.snooze?.until]),
+    ]);
+    if (signature === lastSignature) return;
+    lastSignature = signature;
+
+    syncHeadRecallButton(reconciled.snoozed);
+
+    if (!reconciled.visible.length) {
       bar.hidden = true;
       bar.replaceChildren();
       shared.taskDock?.syncPanel?.();
       return;
     }
-    const muted = alerts.every((alert) => alert.muted_until && Date.parse(alert.muted_until) > Date.now());
-    const hasSmallModel = visible.some((alert) => alert.kind === "small_model_fail");
-    const switchModelAction = hasSmallModel
-      ? `<a class="btn small ghost" href="#/auto/hooks/ext/small-model">${resourceAlertT("alert.switchModel", "去换模型")}</a>`
-      : "";
-    bar.innerHTML = `<div class="resource-alert-list">${visible.map(renderResourceAlert).join("")}</div>
-      <div class="resource-alert-actions">${switchModelAction}<a class="btn small ghost" href="#/auto/events/logs?cat=alert">${resourceAlertT("alert.viewLogs", "查看日志")}</a>
-        <button type="button" class="btn small ghost" data-resource-mute${muted ? " disabled" : ""}>${resourceAlertT(muted ? "alert.muted" : (alerts.length > 1 ? "alert.muteAll" : "alert.mute"), muted ? "已静音 2h" : (alerts.length > 1 ? "全部静音 2h" : "暂时静音 2h"))}</button></div>`;
+
+    bar.innerHTML = reconciled.visible.map(renderRow).join("");
     bar.hidden = false;
     shared.taskDock?.syncPanel?.();
   }
 
-  (0, shared.$)("#resource-alert-bar").addEventListener("click", async (event) => {
-    const close = event.target.closest("[data-resource-dismiss]");
-    if (close) {
-      if (close.getAttribute("aria-busy") === "true") return;
-      (0, shared.busy)(close, true);
-      try {
-        // The hub broadcasts the committed state to every tab, including this one.
-        await (0, shared.api)("/api/super/resource-alert/dismiss", { body: { id: close.dataset.resourceDismiss } });
-      } catch (err) {
-        (0, shared.toast)(err.message);
-      } finally {
-        (0, shared.busy)(close, false);
-      }
+  const barEl = (0, shared.$)("#resource-alert-bar");
+  barEl?.addEventListener("click", async (event) => {
+    const openBtn = event.target.closest("[data-ta-snooze-open]");
+    if (openBtn) {
+      event.stopPropagation();
+      ensurePop();
+      inlineSnoozeId = openBtn.dataset.taSnoozeOpen;
+      lastSignature = "";
+      renderResourceAlerts();
+      barEl?.querySelector?.(".ta-inline-snooze .ta-dur-btn")?.focus?.({ preventScroll: true });
       return;
     }
-    const button = event.target.closest("[data-resource-mute]");
-    if (!button) return;
-    const alerts = resourceAlerts();
-    if (!alerts.length) return;
-    (0, shared.busy)(button, true);
-    try {
-      const results = await Promise.all(alerts.map((alert) => (0, shared.api)("/api/super/resource-alert/mute", {
-        body: { machine_id: alert.machine_id, kind: alert.kind },
-      })));
-      const muteTimes = new Map(alerts.map((alert, index) => [alert.dismiss_id || alert.id, results[index].muted_until]));
-      shared.sup.resource_alerts = resourceAlerts().map((alert) => {
-        const until = muteTimes.get(alert.dismiss_id || alert.id);
-        return until ? { ...alert, muted_until: until } : alert;
-      });
-      resourceAlertSignature = "";
+    const cancelBtn = event.target.closest("[data-ta-snooze-cancel]");
+    if (cancelBtn) {
+      event.stopPropagation();
+      inlineSnoozeId = null;
+      lastSignature = "";
       renderResourceAlerts();
-    } catch (err) {
-      (0, shared.toast)(err.message);
-      resourceAlertSignature = "";
-      renderResourceAlerts();
-    } finally {
-      (0, shared.busy)(button, false);
+      return;
     }
+    const pickBtn = event.target.closest("[data-ta-pick]");
+    if (pickBtn) {
+      event.stopPropagation();
+      const M = model();
+      const item = lastItems.find((entry) => entry.id === pickBtn.dataset.itemId);
+      const dur = pickBtn.dataset.taPick;
+      inlineSnoozeId = null;
+      if (!M || !item) return;
+      const next = M.snoozeItem(M.readSnoozed(), item, dur, Date.now());
+      M.writeSnoozed(next);
+      lastSignature = "";
+      renderResourceAlerts();
+      return;
+    }
+    const muteBtn = event.target.closest("[data-resource-mute]");
+    if (muteBtn) {
+      if (muteBtn.disabled) return;
+      const id = muteBtn.dataset.resourceMute;
+      const item = lastItems.find((entry) => entry.id === id);
+      if (item) await muteAlertItem(item, muteBtn);
+      return;
+    }
+    const dismissBtn = event.target.closest("[data-ta-dismiss], [data-resource-dismiss]");
+    if (dismissBtn) {
+      const id = dismissBtn.dataset.taDismiss || dismissBtn.dataset.resourceDismiss;
+      const item = lastItems.find((entry) => entry.id === id || entry.dismissId === id);
+      if (item) await dismissAlertItem(item, dismissBtn);
+    }
+  });
+
+  const headRecallBtn = (0, shared.$)("#top-alert-recall-btn");
+  headRecallBtn?.addEventListener?.("click", (event) => {
+    event.stopPropagation();
+    openRecallMenu(headRecallBtn);
+  });
+
+  globalThis.DuomuI18n?.onChange?.(() => {
+    closePop(false);
+    inlineSnoozeId = null;
+    lastSignature = "";
+    renderResourceAlerts();
   });
 });

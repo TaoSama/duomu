@@ -68,12 +68,13 @@ test("desktop log chips are 30px and the mobile breakpoint raises them to 44px",
   assert.match(mobile, /\.log-machine\s*\{[^}]*height:\s*44px/);
 });
 
-test("resource alert bar keeps a 34px desktop minimum and declares the mobile 44 action target", () => {
-  const bar = decisionsCSS.match(/\.resource-alert-bar\s*\{([^}]*)\}/);
-  assert.ok(bar);
-  assert.match(bar[1], /min-height:\s*34px/);
-  const mobile = mediaBlockContaining(decisionsCSS, "@media (max-width: 760px)", ".resource-alert-bar .resource-alert-actions .btn.small");
-  assert.match(mobile, /\.resource-alert-bar \.resource-alert-actions \.btn\.small\s*\{[^}]*height:\s*44px/);
+test("unified top alert bar keeps compact desktop rows and >=44px mobile hit extensions", () => {
+  const row = decisionsCSS.match(/\.ta-row\s*\{([^}]*)\}/);
+  assert.ok(row);
+  assert.match(row[1], /min-height:\s*36px/);
+  const mobile = mediaBlockContaining(decisionsCSS, "@media (max-width: 760px)", ".ta-acts .btn.small");
+  assert.match(mobile, /\.ta-acts \.btn\.small\s*\{[^}]*height:\s*30px/);
+  assert.match(mobile, /\.ta-acts \.btn\.small::after\s*\{[^}]*inset:\s*calc\(-8px - var\(--bw\)\) 0/);
 });
 
 test("task dock top is chat top plus the 12px inset and exposes the INSET constant", () => {

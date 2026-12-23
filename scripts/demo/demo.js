@@ -570,7 +570,7 @@
     inbox_pending: failoverDemo ? [] : computeInboxPending(), pinned: failoverDemo ? [] : computePinned(),
     workers: failoverDemo ? [] : workers, topics: failoverDemo ? [] : topicViews(), queued: 0, queued_router: 0, paused: false, earlier: !failoverDemo, worker_title: settings.settings.worker_title, workbench: true, prompt_buttons: promptButtonsExt.setting.enabled, prompt_buttons_rev: demoPromptButtonsState.revision,
     quiet_chat: !!settings.settings.quiet_chat,
-    resource_alerts: failoverDemo ? [] : demoResourceAlerts,
+    resource_alerts: demoResourceAlerts,
     ext_links: { larkx: larkOffline ? "error" : larkPending ? "pending" : "healthy", "lark-bot": larkOffline ? "error" : "healthy" },
     follow: failoverDemo ? null : { next: new Date(new Date().setHours(33, 0, 0, 0)).toISOString(), next_text: "复查首页暗色模式的回归测试" }, // a check-again tomorrow 09:00
   });
@@ -812,12 +812,35 @@
       detail: { source: "闲置会话自动归档", action: "移入归档，不删除会话", basis: "会话状态与同版本自动归档核查记录", raw: "闲置达到设置时限" },
     }),
   ];
-  let demoResourceAlerts = new URLSearchParams(location.search).has("resource-alert") ? [{
-    id: "resource:demo", dismiss_id: "resource:demo", machine_id: "hub", machine: "hub", kind: "resource_critical", severity: "danger",
-    summary: "hub 资源危险（已暂停新派活）", reason: "可用内存 2.1 GiB / 32.0 GiB (6.6%)", since: ago(3),
-  }] : [];
+  const demoAllResourceAlerts = () => [
+    {
+      id: "resource:demo", dismiss_id: "resource:demo", machine_id: "hub", machine: "hub", kind: "resource_critical", severity: "danger",
+      summary: "hub 资源危险（已暂停新派活）", reason: "可用内存 2.1 GiB / 32.0 GiB (6.6%)", since: ago(3),
+    },
+    {
+      id: "small-model:gw:mini", dismiss_id: "small-model:gw:mini", machine_id: "hub", machine: "hub", kind: "small_model_fail", severity: "danger",
+      summary: "小模型调用失败：gateway-a / fast-mini", reason: "连续失败 3 次（15:18–15:21）", since: ago(5),
+    },
+    {
+      id: "cache:hub:router", dismiss_id: "cache:hub:router", machine_id: "hub", machine: "hub", kind: "cache_low", severity: "warn",
+      summary: "Router 会话提示词缓存命中率 14%，连续 20 次低于 80%", reason: "hub；建议手动检查网关或账号", since: ago(8),
+    },
+  ];
+  const resourceAlertParam = new URLSearchParams(location.search).get("resource-alert");
+  let demoResourceAlerts = resourceAlertParam === "all"
+    ? demoAllResourceAlerts()
+    : resourceAlertParam !== null
+      ? [demoAllResourceAlerts()[0]]
+      : [];
   window.demoResourceAlerts = (visible) => {
-    demoResourceAlerts = visible ? [{ id: "resource:demo", dismiss_id: "resource:demo", machine_id: "hub", machine: "hub", kind: "resource_critical", severity: "danger", summary: "hub 资源危险（已暂停新派活）", reason: "可用内存 2.1 GiB / 32.0 GiB (6.6%)", since: new Date().toISOString() }] : [];
+    if (Array.isArray(visible)) demoResourceAlerts = visible;
+    else if (visible === "all") demoResourceAlerts = demoAllResourceAlerts();
+    else demoResourceAlerts = visible ? [{ id: "resource:demo", dismiss_id: "resource:demo", machine_id: "hub", machine: "hub", kind: "resource_critical", severity: "danger", summary: "hub 资源危险（已暂停新派活）", reason: "可用内存 2.1 GiB / 32.0 GiB (6.6%)", since: new Date().toISOString() }] : [];
+    pushAll();
+  };
+  window.demoFailoverPhase = (phase) => {
+    failoverPhase = phase;
+    failoverGeneration++;
     pushAll();
   };
 
@@ -2428,7 +2451,11 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/super/resource-alert/mute" && method === "POST") {
       const until = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
-      demoResourceAlerts = demoResourceAlerts.map((alert) => ({ ...alert, muted_until: until }));
+      demoResourceAlerts = demoResourceAlerts.map((alert) => {
+        const sameMachine = !body.machine_id || alert.machine_id === body.machine_id;
+        const sameKind = !body.kind || alert.kind === body.kind;
+        return sameMachine && sameKind ? { ...alert, muted_until: until } : alert;
+      });
       pushAll();
       return json({ ok: true, muted_until: until });
     }

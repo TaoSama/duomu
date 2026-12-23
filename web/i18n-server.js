@@ -191,7 +191,27 @@
     return localizeQuotaText(raw);
   }
 
-  I.registerLocalizers({ localizeQuotaText, localizeEventText, localizeServerText });
+  function localizeAlertText(text) {
+    if (I.getLang() !== "en" || !text) return String(text ?? "");
+    let s = String(text);
+    s = s.replace(/^(.+?)\s*资源危险（已暂停新派活）$/, "$1 resource critical (new dispatches paused)");
+    s = s.replace(/^(.+?)\s*离线（有正在运行的任务）$/, "$1 offline (running tasks)");
+    s = s.replace(/^小模型调用失败：(.+)$/, "Small model failed: $1");
+    s = s.replace(/^小模型调用失败$/, "Small model failed");
+    s = s.replace(/^(.+?)\s*会话\s+(\S+)\s+提示词缓存命中率\s+(\d+%)\s*，连续\s*(\d+)\s*次低于\s*(\d+%)$/,
+      "$1 session $2 prompt cache hit rate $3, below $5 for $4 turns");
+    s = s.replace(/^(.+?)\s*会话提示词缓存命中率\s+(\d+%)\s*，连续\s*(\d+)\s*次低于\s*(\d+%)$/,
+      "$1 session prompt cache hit rate $2, below $4 for $3 turns");
+    s = s.replace(/可用内存\s+/g, "Available memory ");
+    s = s.replace(/连续失败\s*(\d+)\s*次（([^）]+)）/g, "Failed $1 times in a row ($2)");
+    s = s.replace(/连续失败\s*(\d+)\s*次/g, "Failed $1 times in a row");
+    s = s.replace(/已离线\s*([^\s；;]+)/g, "Offline for $1");
+    s = s.replace(/；建议手动检查网关或账号/g, "; check the gateway or account");
+    s = s.replace(/建议手动检查网关或账号/g, "Check the gateway or account");
+    return s;
+  }
+
+  I.registerLocalizers({ localizeQuotaText, localizeEventText, localizeServerText, localizeAlertText });
 
   if (typeof document !== "undefined" && document.body) {
     I.applyDOM(document);

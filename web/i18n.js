@@ -314,6 +314,7 @@
     localizeQuotaText: pass,
     localizeEventText: pass,
     localizeServerText: pass,
+    localizeAlertText: pass,
     registerLocalizers(fns) {
       if (!fns || typeof fns !== "object") return;
       for (const [k, fn] of Object.entries(fns)) {
