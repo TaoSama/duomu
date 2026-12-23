@@ -783,3 +783,42 @@ func TestSmallModelAlertNoInternalIDAndNoPromptEcho(t *testing.T) {
 		t.Errorf("unexpected safe alert push body: %q", notes[0].Body)
 	}
 }
+
+func TestSmallModelAlertUsageTextPreservesCountSuffix(t *testing.T) {
+	base := time.Date(2026, 12, 23, 17, 0, 0, 0, time.UTC)
+	sp, h, cur := setupSmallModelAlertHub(t, base)
+
+	p, err := h.smallModel.upsertProvider(SmallModelUpsert{
+		Name: "gw-502", Protocol: smallModelProtoOpenAIChat,
+		BaseURL: "http://127.0.0.1:1", Models: []string{"mini-502"}, DefaultModel: "mini-502",
+	})
+	if err != nil {
+		t.Fatalf("upsertProvider: %v", err)
+	}
+	longRule := addAlertTestSemanticRule(t, sp, strings.Repeat("a", 33), p.ID, "mini-502")
+	addAlertTestSemanticRule(t, sp, "support", p.ID, "mini-502")
+
+	failErr := &smallModelCallError{message: "上游返回 HTTP 502", httpStatus: http.StatusBadGateway}
+	for i := range 3 {
+		*cur = base.Add(time.Duration(i) * time.Minute)
+		sp.observeSmallModelOutcome(smallModelOutcome{
+			providerID:   p.ID,
+			providerName: p.Name,
+			model:        "mini-502",
+			caller:       watchRuleUsageLabel(longRule),
+			err:          failErr,
+		})
+	}
+
+	views := sp.resourceAlertViews(*cur)
+	if len(views) != 1 {
+		t.Fatalf("expected 1 alert view, got %+v", views)
+	}
+	reason := views[0].Reason
+	if !strings.Contains(reason, "」等 2 项；") {
+		t.Fatalf("long dual-rule usage must preserve complete 等 2 项 suffix and closed quotes, got %q", reason)
+	}
+	if strings.Contains(reason, "等 …") {
+		t.Fatalf("long dual-rule usage chopped count suffix into dangling 等 …: %q", reason)
+	}
+}

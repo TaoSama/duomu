@@ -87,7 +87,9 @@ test("router failover renders progress, steady backup, ready and exhausted actio
   assert.equal(display("same_alias_active", { same_alias_banner_dismiss: true }), null);
   assert.equal(display("active").tone, "active");
   assert.match(display("active").actions.join(""), /data-fallback-action="probe-primary".*data-fallback-action="restore"/);
-  assert.equal(display("primary_ready", { ready_dismissed_at: "0001-01-01T00:00:00Z" }).tone, "ready");
+  const readyBar = display("primary_ready", { ready_dismissed_at: "0001-01-01T00:00:00Z" });
+  assert.equal(readyBar.tone, "ready");
+  assert.equal(readyBar.dismissible, false);
   assert.equal(display("primary_ready", { ready_dismissed_at: new Date().toISOString() }).tone, "neutral");
   assert.equal(display("exhausted").tone, "danger");
   assert.match(display("exhausted").actions.join(""), /data-fallback-settings-link/);

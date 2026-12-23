@@ -236,6 +236,7 @@
     s = s.replace(/知识库整理/g, "KB indexing");
     s = s.replace(/小模型调用/g, "Small model calls");
     s = s.replace(/等\s*(\d+)\s*项/g, " ($1 total)");
+    s = s.replace(/等(?:\s*(?:…|\.{3}))?(?=\s*(?:[；;]|$))/g, " (and more)");
 
     // Small-model HTTP & error categories
     s = s.replace(/上游返回 HTTP 400（请求参数错误）/g, "Upstream HTTP 400 (bad request)");

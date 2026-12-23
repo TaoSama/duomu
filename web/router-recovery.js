@@ -90,7 +90,7 @@
     if (phase === "primary_ready" && !recoveryDate(fallback.ready_dismissed_at)) {
       const primary = targetName(fallback.primary, labels);
       return {
-        sev: "info", tone: "ready", dot: "online", dismissible: true,
+        sev: "info", tone: "ready", dot: "online", dismissible: false,
         text: primary ? t("ready", { primary }) : t("readyNoTarget"),
         actions: [skipProbe ? skipRestore("ghost ta-biz") : button("restore", t("probeRestore"), "ghost ta-biz"), button("dismiss", t("continue"), "ghost ta-biz")],
       };

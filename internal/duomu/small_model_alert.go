@@ -591,9 +591,26 @@ func (u smallModelUsageInfo) text(maxBytes int) string {
 		}
 	}
 	if len(kept) < len(u.labels) {
-		return clip(fmt.Sprintf("%s等 %d 项", strings.Join(kept, "、"), len(u.labels)), maxBytes)
+		suffix := fmt.Sprintf("等 %d 项", len(u.labels))
+		prefix := strings.Join(kept, "、")
+		if len(prefix)+len(suffix) <= maxBytes {
+			return prefix + suffix
+		}
+		budget := maxBytes - len(suffix) - len(" …")
+		if budget <= 0 {
+			return suffix
+		}
+		clipped := clip(prefix, budget)
+		if strings.Count(clipped, "「") > strings.Count(clipped, "」") {
+			clipped += "」"
+		}
+		return clipped + suffix
 	}
-	return clip(strings.Join(kept, "、"), maxBytes)
+	clipped := clip(strings.Join(kept, "、"), maxBytes)
+	if strings.Count(clipped, "「") > strings.Count(clipped, "」") {
+		clipped += "」"
+	}
+	return clipped
 }
 
 func (u smallModelUsageInfo) shortAdvice() string {
