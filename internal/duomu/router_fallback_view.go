@@ -18,6 +18,12 @@ func fallbackTargetView(target routerTargetRef) routerFallbackTargetView {
 
 type routerFallbackSlotView struct {
 	ID          string    `json:"id"`
+	Kind        string    `json:"kind,omitempty"`
+	Machine     string    `json:"machine,omitempty"`
+	Alias       string    `json:"alias,omitempty"`
+	Model       string    `json:"model,omitempty"`
+	Number      int       `json:"number,omitempty"`
+	Label       string    `json:"label,omitempty"`
 	Status      string    `json:"status,omitempty"`
 	CooldownEnd time.Time `json:"cooldown_end,omitzero"`
 }
@@ -77,16 +83,20 @@ func (sp *Super) routerFallbackViewLocked(now time.Time) *routerFallbackView {
 		if !s.Enabled {
 			continue
 		}
-		slot := routerFallbackSlotView{ID: s.ID}
-		c := rt.Cooldowns[s.target().key()]
+		target := s.target()
+		slot := routerFallbackSlotView{
+			ID: s.ID, Kind: s.Kind, Machine: s.Machine, Alias: s.Alias, Model: s.Model,
+			Number: i + 1, Label: routerFallbackLabel(target),
+		}
+		c := rt.Cooldowns[target.key()]
 		switch {
 		case s.ID == rt.CurrentSlotID:
 			v.CurrentSlotNumber = i + 1
 			if rt.Phase != fallbackExhausted && !c.CooldownEnd.After(now) {
 				slot.Status = "active"
 			}
-		case v.FirstSpare == nil && !c.CooldownEnd.After(now) && !sp.sameRouterSinglePool(rt, current, s.target()):
-			v.FirstSpare = &routerFallbackSpareView{s.ID, routerFallbackLabel(s.target()), i + 1}
+		case v.FirstSpare == nil && !c.CooldownEnd.After(now) && !sp.sameRouterSinglePool(rt, current, target):
+			v.FirstSpare = &routerFallbackSpareView{s.ID, routerFallbackLabel(target), i + 1}
 		}
 		if c.CooldownEnd.After(now) {
 			slot.Status, slot.CooldownEnd = "limited", c.CooldownEnd

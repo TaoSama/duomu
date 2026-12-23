@@ -1,0 +1,184 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const readWeb = (f) => readFileSync(new URL("../../web/" + f, import.meta.url), "utf8");
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const hasChinese = (s) => /[\u4e00-\u9fff]/.test(String(s || ""));
+
+function loadI18n(lang = "zh") {
+  const dict = {};
+  const ctx = { globalThis: {} };
+  ctx.globalThis.DuomuI18n = {
+    add(entries) { Object.assign(dict, entries); },
+    t(key, vars, fallback) {
+      const pair = dict[key];
+      let out = pair ? pair[lang === "en" ? 1 : 0] : (fallback ?? key);
+      if (vars) out = String(out).replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? ""));
+      return out;
+    },
+    isEn: () => lang === "en",
+  };
+  vm.runInNewContext(readWeb("i18n-core.js"), ctx);
+  vm.runInNewContext(readWeb("i18n-chat.js"), ctx);
+  return ctx.globalThis.DuomuI18n;
+}
+
+function loadRecovery(lang = "zh") {
+  const i18n = loadI18n(lang);
+  const ctx = vm.createContext({ window: {}, globalThis: {}, DuomuI18n: i18n, Date, console });
+  ctx.globalThis = ctx;
+  ctx.globalThis.DuomuI18n = i18n;
+  vm.runInContext(readWeb("router-recovery.js"), ctx);
+  return { recovery: ctx.window.duomuRouterRecovery, i18n };
+}
+
+function loadCrew(workers, agents, lang = "zh") {
+  const i18n = loadI18n(lang);
+  const shared = {
+    esc,
+    ico: (name) => `<svg data-icon="${name}"></svg>`,
+    ROUTER: "collie",
+    sup: { workers },
+    state: { agents, shells: [] },
+    KIND_LABEL: { claude: "Claude", codex: "Codex", antigravity: "Antigravity" },
+    STATUS_LABEL: {
+      idle: i18n.t("status.idle"), working: i18n.t("status.working"),
+      blocked: i18n.t("status.blocked"), done: i18n.t("status.done"),
+      retrying: i18n.t("status.retrying"), error: i18n.t("status.error"),
+    },
+    isLocalRouter: (a) => !!a.is_router && !a.hub,
+    tilde: (p) => String(p || ""),
+  };
+  const ctx = {
+    window: null, globalThis: null, DuomuI18n: i18n,
+    document: { hidden: false, addEventListener() {} },
+    navigator: {},
+    location: { hash: "#/collie", origin: "https://conv.test" },
+    addEventListener() {},
+    setInterval: () => 0,
+    duomuIcons: { svg: (name) => `<svg data-icon="${name}"></svg>` },
+    duomuApp: {
+      register(fn) {
+        const g = fn(shared);
+        Object.defineProperties(shared, Object.getOwnPropertyDescriptors(g.next().value));
+        g.next();
+      },
+    },
+    Date, Map, Set, Array, Object, String, Number, Boolean, JSON, Math, Promise, encodeURIComponent, console,
+  };
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(readWeb("app-notifications-presence.js"), ctx);
+  return { shared, i18n };
+}
+
+test("dedicated conv error chip uses conv_name over raw [collie] prompt topic and places retry button outside <a>", () => {
+  const w = {
+    name: "larkx-dev",
+    kind: "claude",
+    status: "idle",
+    recovery: "error",
+    conv: "larkx:oc_1",
+    conv_name: "研发讨论群",
+    failed_trigger: "t78329",
+    thread: "ext:larkx:oc_1",
+    pane_id: "w1:p9",
+    created_at: "2026-12-23T08:00:00Z",
+  };
+  const agent = {
+    name: "larkx-dev",
+    pane_id: "w1:p9",
+    status: "idle",
+    kind: "claude",
+    topic: "[collie] 1 new event #t78329 · ext:larkx",
+  };
+
+  for (const lang of ["zh", "en"]) {
+    const { shared } = loadCrew([w], [agent], lang);
+    const html = shared.crewStripHTML([w]);
+    assert.match(html, />研发讨论群</, `${lang}: should show conv_name`);
+    assert.doesNotMatch(html, /\[collie\] 1 new event/, `${lang}: must not leak raw prompt topic`);
+    assert.match(html, /class="chip tier-error-act"/, `${lang}: retry button rendered`);
+    assert.match(html, /data-conv-retry-menu="larkx-dev"/);
+    assert.match(html, /data-trigger="t78329"/);
+    assert.doesNotMatch(html, /<a[\s\S]*data-conv-retry-menu[\s\S]*<\/a>/, "button must never nest inside <a>");
+    if (lang === "en") {
+      const btnText = html.match(/class="chip tier-error-act"[^>]*>([\s\S]*?)<\/button>/)?.[1]?.replace(/<[^>]+>/g, "") || "";
+      assert.equal(btnText, "Switch channel &amp; retry");
+      assert.equal(hasChinese(btnText), false, `English retry chip leaked Chinese: ${btnText}`);
+    }
+  }
+});
+
+test("convRetryOptions orders active, dispatch, primary, backup slots and keeps English free of Chinese", () => {
+  const futureISO = new Date(Date.now() + 3600_000).toISOString();
+  const sup = {
+    worker_default: { kind: "claude", machine: "", alias: "ccl-work" },
+    router: {
+      kind: "codex",
+      alias: "codex-b1",
+      fallback: {
+        phase: "active",
+        current_slot_id: "b1",
+        current_slot_number: 1,
+        primary: { kind: "claude", machine: "", alias: "ccl-main" },
+        primary_cooldown_end: futureISO,
+        current: { kind: "codex", machine: "", alias: "codex-b1" },
+        slots: [
+          { id: "b1", kind: "codex", alias: "codex-b1", number: 1, status: "active" },
+          { id: "b2", kind: "antigravity", alias: "agy-b2", number: 2, status: "healthy" },
+          { id: "b3", kind: "claude", alias: "ccl-b3", number: 3, status: "limited", cooldown_end: futureISO },
+        ],
+      },
+    },
+  };
+  const failedWorker = { name: "larkx-dev", kind: "claude", machine: "", alias: "ccl-work" };
+  const labels = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
+
+  const zh = loadRecovery("zh").recovery.convRetryOptions({ sup, worker: failedWorker, labels });
+  assert.deepEqual(Array.from(zh, (x) => x.id), ["active", "default", "primary", "b2", "b3"]);
+  assert.match(zh[0].label, /当前活跃/);
+  assert.equal(zh[1].sub, "当前通道·新会话");
+  assert.match(zh[2].sub, /冷却至/);
+  assert.equal(zh[3].sub, "可用");
+  assert.match(zh[4].sub, /冷却至/);
+
+  const en = loadRecovery("en").recovery.convRetryOptions({ sup, worker: failedWorker, labels });
+  assert.deepEqual(Array.from(en, (x) => x.id), ["active", "default", "primary", "b2", "b3"]);
+  for (const item of en) {
+    assert.equal(hasChinese(item.label), false, `English label leaked Chinese: ${item.label}`);
+    assert.equal(hasChinese(item.sub), false, `English sub leaked Chinese: ${item.sub}`);
+  }
+
+  // Without backup slots, settings link is offered.
+  const noSlotsSup = { worker_default: { kind: "claude" }, router: { kind: "claude" } };
+  const noSlotsEn = loadRecovery("en").recovery.convRetryOptions({ sup: noSlotsSup, worker: failedWorker, labels });
+  assert.deepEqual(Array.from(noSlotsEn, (x) => x.id), ["default", "__settings__"]);
+  assert.equal(noSlotsEn[1].isSettings, true);
+  assert.equal(hasChinese(noSlotsEn[1].label), false);
+});
+
+test("convRetryEventRow and convRetryActions keep button outside <a> and stay bilingual", () => {
+  for (const lang of ["zh", "en"]) {
+    const { recovery } = loadRecovery(lang);
+    const row = recovery.convRetryEventRow({
+      event: { id: "e9", role: "event", tone: "error", retry_trigger: "t99" },
+      tag: 'a href="#/p/w1%3Ap9"',
+      contents: '<span class="dot failed"></span><span class="when">15:22</span>',
+      anchor: 'data-id="e9"',
+      text: "<span>startup failed</span>",
+      esc,
+      ico: (n) => `<svg data-icon="${n}"></svg>`,
+    });
+    assert.match(row, /^<div class="event error" data-id="e9">/);
+    assert.match(row, /data-conv-retry-menu=""/);
+    assert.match(row, /data-trigger="t99"/);
+    assert.doesNotMatch(row, /<a[\s\S]*data-conv-retry-menu[\s\S]*<\/a>/);
+    if (lang === "en") {
+      assert.equal(hasChinese(row), false, `English event row leaked Chinese: ${row}`);
+    }
+  }
+});

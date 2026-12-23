@@ -279,12 +279,33 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 	w.RuntimeError = true
 	w.LastError = errMsg
 	w.Note = errMsg
-	// A dedicated document worker must settle its pending extension turn so
-	// the external conversation is not left waiting forever.
-	sp.failWorkerDocTurnLocked(w, "专属助手额度已耗尽，请在 Duomu 查看会话")
-	sp.ingestWorkerEventLocked(thread, name, formatWorkerHardQuotaTrigger(name, kind, msg), name+" 的额度已耗尽，已停止，请换一个引擎继续", "error")
+	var fallbackActivity *ActivityLogInput
+	if w.Conv != "" {
+		// Dedicated conversation workers stay strictly isolated from the main
+		// Router: never ingest a worker trigger back to chat:main. Try one
+		// automatic fallback to the active/backup channel; otherwise surface a
+		// human-visible error entry with retry_trigger for manual switching.
+		convTrigger := w.ConvTrigger
+		var switched bool
+		fallbackActivity, switched = sp.tryAutoFallbackConvHardQuotaLocked(w, convTrigger, msg)
+		if !switched {
+			w.LastFailedTrigger = convTrigger
+			sp.failWorkerConvTurnLocked(w, "专属助手额度已耗尽，请在 Duomu 查看会话")
+			label := w.Conv
+			if sp.s != nil && sp.s.ext != nil {
+				label = sp.s.ext.convLabel(w.Conv)
+			}
+			sp.notifyConvErrorLocked(w, convTrigger, fmt.Sprintf("专属助手 %s（%s）额度已耗尽，未发回外部会话：%s", w.Name, label, clip(msg, 200)))
+		}
+	} else {
+		// A dedicated document worker must settle its pending extension turn so
+		// the external conversation is not left waiting forever.
+		sp.failWorkerDocTurnLocked(w, "专属助手额度已耗尽，请在 Duomu 查看会话")
+		sp.ingestWorkerEventLocked(thread, name, formatWorkerHardQuotaTrigger(name, kind, msg), name+" 的额度已耗尽，已停止，请换一个引擎继续", "error")
+	}
 	sp.changed()
 	sp.mu.Unlock()
+	sp.recordWorkerStopActivity(fallbackActivity)
 
 	if sp.s == nil || sp.s.herdr == nil || pane == "" {
 		return

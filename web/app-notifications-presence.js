@@ -382,7 +382,17 @@ duomuApp.register(function* (shared) {
     return shared.sup.workers.find((w) => !w.ended && (w.pane_id === id || (pane && workerOwnsPane(w, pane))));
   }
   const liveWorkerPane = (w) => !w.ended && shared.state.agents.find((a) => workerOwnsPane(w, a));
-  const workerLabel = (w) => { const a = liveWorkerPane(w); return a ? title(a) : w.name; };
+  const workerLabel = (w) => {
+    if (w?.conv) {
+      if (w.conv_name) return w.conv_name;
+      if (w.title) return w.title;
+      const a = liveWorkerPane(w);
+      if (a && !String(a.topic || "").startsWith("[collie]")) return title(a);
+      return w.name;
+    }
+    const a = liveWorkerPane(w);
+    return a ? title(a) : w.name;
+  };
   const routerPane = () => shared.state.agents.find(shared.isLocalRouter)?.pane_id;
   const paneOf = (name) => {
     if (name === shared.ROUTER) return routerPane();
@@ -435,7 +445,12 @@ duomuApp.register(function* (shared) {
       const stTitle = status === "muted-wait" ? (globalThis.DuomuI18n?.t("chat.askMutedSide") ?? "权限等待（已收起提醒）") : (shared.STATUS_LABEL[status] || "");
       const chipTitle = stTitle ? `${label} · ${stTitle}` : label;
       const tagText = status === "muted-wait" ? (globalThis.DuomuI18n?.t("chat.askMutedChip") ?? "已收起提醒") : recoveryStatus(status) || status === "blocked" ? stTitle : (shared.KIND_LABEL[w.kind] || w.kind);
-      return `<a class="chip${tierCls}${gapCls}"${paneId ? ` href="#/p/${encodeURIComponent(paneId)}"` : ""} title="${(0, shared.esc)(chipTitle)}"><span class="dot ${(0, shared.esc)(status)}" title="${(0, shared.esc)(stTitle)}"></span>${(0, shared.esc)(label)}<span class="k">${(0, shared.esc)(tagText)}</span></a>`;
+      const chip = `<a class="chip${tierCls}${gapCls}"${paneId ? ` href="#/p/${encodeURIComponent(paneId)}"` : ""} title="${(0, shared.esc)(chipTitle)}"><span class="dot ${(0, shared.esc)(status)}" title="${(0, shared.esc)(stTitle)}"></span>${(0, shared.esc)(label)}<span class="k">${(0, shared.esc)(tagText)}</span></a>`;
+      if (w.conv && status === "error" && w.failed_trigger) {
+        const retryLabel = globalThis.DuomuI18n?.t("conv.retryChannel") ?? "换通道重试";
+        return chip + `<button type="button" class="chip tier-error-act" data-conv-retry-menu="${(0, shared.esc)(w.name)}" data-trigger="${(0, shared.esc)(w.failed_trigger)}" aria-haspopup="menu" aria-expanded="false">${(0, shared.esc)(retryLabel)}${(0, shared.ico)("chevron-down")}</button>`;
+      }
+      return chip;
     }).join("");
   }
   // Older hubs omit thread; keep those workers in the main conversation.

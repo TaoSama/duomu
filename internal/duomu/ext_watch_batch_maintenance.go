@@ -479,14 +479,15 @@ func commitWatchReplyRefusal(tx *sql.Tx, err error) error {
 	return err
 }
 
-// putWatchReplyOutLocked persists a send after the batch and quota checks.
-// Requires sp.mu.
+// putWatchReplyOutLocked persists a send after the batch, quota, and
+// per-trigger answer deduplication checks. Requires sp.mu.
 func (sp *Super) putWatchReplyOutLocked(o *OutboxItem) error {
 	batch, err := sp.watchReplyBatchLocked(o)
 	if err != nil {
 		return err
 	}
-	if batch == nil && o.WatchRuleID == "" {
+	needTriggerDedup := sp.needsTriggerAnswerDedupLocked(o)
+	if batch == nil && o.WatchRuleID == "" && !needTriggerDedup {
 		return putOut(sp.db, o)
 	}
 	tx, err := sp.db.Begin()
@@ -496,6 +497,13 @@ func (sp *Super) putWatchReplyOutLocked(o *OutboxItem) error {
 	defer tx.Rollback()
 	if err := sp.checkWatchReplyTx(tx, o, batch); err != nil {
 		return commitWatchReplyRefusal(tx, err)
+	}
+	if needTriggerDedup {
+		if dup, err := hasActiveTriggerAnswerExec(tx, o.Conv, o.Trigger); err != nil {
+			return err
+		} else if dup {
+			return errDuplicateTriggerReply
+		}
 	}
 	if err := putOut(tx, o); err != nil {
 		return err

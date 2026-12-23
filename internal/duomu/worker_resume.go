@@ -203,6 +203,7 @@ func (sp *Super) recordWorkerStopActivity(in *ActivityLogInput) {
 func (w *Worker) clearResume() {
 	w.ResumeAt, w.Resumed, w.RuntimeError, w.RetryBrief, w.ResumeProbe = time.Time{}, 0, false, "", ""
 	w.LastError = ""
+	w.LastFailedTrigger = ""
 	w.ErrorRetries = 0
 }
 
@@ -234,6 +235,27 @@ func (sp *Super) markWorkerRuntimeError(w *Worker) {
 	defer sp.mu.Unlock()
 	if sp.st.Workers[w.Name] == w && !w.Ended && !w.RuntimeError {
 		w.RuntimeError = true
+		sp.changed()
+	}
+}
+
+func (sp *Super) markWorkerConvError(w *Worker, msg, trigger string) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st.Workers[w.Name] != w || w.Ended {
+		return
+	}
+	changed := !w.RuntimeError
+	w.RuntimeError = true
+	if msg != "" && w.LastError != msg {
+		w.LastError = msg
+		changed = true
+	}
+	if trigger != "" && w.LastFailedTrigger != trigger {
+		w.LastFailedTrigger = trigger
+		changed = true
+	}
+	if changed {
 		sp.changed()
 	}
 }
@@ -304,11 +326,12 @@ func (sp *Super) resumeWorker(ctx context.Context, w *Worker) {
 	sp.mu.Lock()
 	var stopActivity *ActivityLogInput
 	var convFailure string
+	var convTrigger string
 	defer func() {
 		sp.mu.Unlock()
 		sp.recordWorkerStopActivity(stopActivity)
 		if convFailure != "" {
-			sp.notifyConvError(w, convFailure)
+			sp.notifyConvErrorForTrigger(w, convTrigger, convFailure)
 		}
 	}()
 	w.resumeSending = false
@@ -337,7 +360,9 @@ func (sp *Super) resumeWorker(ctx context.Context, w *Worker) {
 		sp.changed()
 	} else if w.Conv != "" {
 		msg := "Duomu could not tell it to carry on: " + err.Error()
+		convTrigger = w.ConvTrigger
 		w.planStop(msg, time.Now())
+		w.LastFailedTrigger = convTrigger
 		sp.failWorkerConvTurnLocked(w, "专属助手自动续跑失败，请在 Duomu 查看会话")
 		convFailure = fmt.Sprintf("专属助手 %s 自动续跑失败，未发回外部会话：%s", w.Name, clip(msg, 200))
 	} else {

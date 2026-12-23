@@ -70,8 +70,9 @@ type superView struct {
 	QueuedRouter int           `json:"queued_router"`
 	QuietChat    bool          `json:"quiet_chat,omitempty"`
 	Stashed      []StashedItem `json:"stashed"`
-	Paused       bool          `json:"paused"`
-	WorkerTitle  string        `json:"worker_title,omitempty"`
+	Paused        bool                      `json:"paused"`
+	WorkerTitle   string                    `json:"worker_title,omitempty"`
+	WorkerDefault *routerFallbackTargetView `json:"worker_default,omitempty"`
 	// Workbench: the 工作台 is turned on in 接入 (its entry shows).
 	Workbench        bool   `json:"workbench"`
 	PromptButtons    bool   `json:"prompt_buttons"`
@@ -184,8 +185,9 @@ type workerSummary struct {
 	Recovery        string    `json:"recovery,omitempty"`
 	LastTurnOutcome string    `json:"last_turn_outcome,omitempty"`
 	ErrorRetries    int       `json:"error_retries,omitempty"`
-	LastError    string    `json:"last_error,omitempty"`
-	Searchable   bool      `json:"searchable,omitempty"`
+	LastError       string    `json:"last_error,omitempty"`
+	FailedTrigger   string    `json:"failed_trigger,omitempty"`
+	Searchable      bool      `json:"searchable,omitempty"`
 	PaneID       string    `json:"pane_id,omitempty"`
 	Machine      string    `json:"machine,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
@@ -245,8 +247,12 @@ func capRunes(s string, n int) string {
 func summarizeWorkers(list []*Worker, convNames map[string]string) []workerSummary {
 	workers := make([]workerSummary, 0, len(list))
 	for _, w := range list {
+		failedTrigger := ""
+		if !w.Ended && w.RuntimeError && w.LastFailedTrigger != "" {
+			failedTrigger = w.LastFailedTrigger
+		}
 		workers = append(workers, workerSummary{
-			Name: w.Name, Kind: w.Kind, Status: workerDisplayStatus(w), QuietAsk: w.quietAsk, AskMuted: w.askMuted, Recovery: w.recovery(), LastTurnOutcome: w.LastTurnOutcome, ErrorRetries: w.ErrorRetries, LastError: w.LastError, PaneID: w.PaneID, Machine: w.Machine, CreatedAt: w.CreatedAt, BusySince: w.BusySince,
+			Name: w.Name, Kind: w.Kind, Status: workerDisplayStatus(w), QuietAsk: w.quietAsk, AskMuted: w.askMuted, Recovery: w.recovery(), LastTurnOutcome: w.LastTurnOutcome, ErrorRetries: w.ErrorRetries, LastError: w.LastError, FailedTrigger: failedTrigger, PaneID: w.PaneID, Machine: w.Machine, CreatedAt: w.CreatedAt, BusySince: w.BusySince,
 			Searchable: w.searchableTask(), Ended: w.Ended, EndedAt: w.EndedAt, Conv: w.Conv, ConvName: convNames[w.Conv], Title: larkTaskTitle(w), Session: w.Session, Alias: w.Alias, Run: w.Run, Topic: w.Topic, Thread: w.Thread,
 		})
 	}
@@ -426,6 +432,13 @@ func (s *Server) superStateSnapshotCtx(ctx context.Context, startup, allWorkers 
 	v.Leaders = sp.leaderViewsLocked()
 	st := sp.st.Settings
 	v.Router.Fallback = sp.routerFallbackViewLocked(now)
+	if st.WorkerKind != "" {
+		wd := routerFallbackTargetView{Kind: st.WorkerKind, Machine: st.WorkerMachine, Alias: st.WorkerAlias, Model: st.WorkerModel}
+		if wd.Alias != "" {
+			wd.Model = ""
+		}
+		v.WorkerDefault = &wd
+	}
 	v.Router.Model, v.Router.Effort = effective.Model, effective.Effort
 	v.Router.LaunchModel, v.Router.LaunchEffort = effective.Model, effective.Effort
 	v.Router.Machine, v.Router.Alias = effective.Machine, effective.Alias

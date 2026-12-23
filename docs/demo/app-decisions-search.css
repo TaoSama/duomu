@@ -404,6 +404,46 @@
   font-weight: var(--fw-medium);
 }
 .crew .chip.tier-error .k { color: var(--danger); }
+.crew .chip.tier-error-act {
+  background: var(--bg);
+  border-color: color-mix(in srgb, var(--danger) 48%, var(--line));
+  color: var(--danger);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+  gap: 4px;
+}
+.crew .chip.tier-error-act:hover {
+  background: color-mix(in srgb, var(--danger) 8%, var(--bg));
+  border-color: var(--danger);
+}
+.crew .chip.tier-error-act svg { width: 12px; height: 12px; color: currentColor; flex: none; }
+.crew .chip.tier-error + .chip.tier-error-act { margin-inline-start: -4px; }
+.conv-retry-actions svg { width: 12px; height: 12px; margin-inline-start: 2px; flex: none; }
+.menu.conv-retry-pop {
+  position: fixed;
+  right: auto;
+  top: auto;
+  z-index: 65;
+  min-width: 210px;
+  max-width: calc(100vw - 16px);
+  box-shadow: var(--shadow-pop);
+}
+.menu.conv-retry-pop button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  white-space: normal;
+  text-align: left;
+}
+.menu.conv-retry-pop .conv-retry-lbl { min-width: 0; overflow-wrap: anywhere; }
+.menu.conv-retry-pop .conv-retry-sub {
+  flex: none;
+  font-size: var(--fs-tiny);
+  color: var(--t-meta);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .crew .chip.tier-rest,
 .crew .chip.tier-rest:not([href]):hover {
   background: transparent;

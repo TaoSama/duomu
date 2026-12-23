@@ -79,8 +79,17 @@ type Trigger struct {
 	// WaitForConvWorker keeps a dedicated extension request queued until its worker is live.
 	WaitForConvWorker bool `json:"wait_for_conv_worker,omitempty"`
 	// Alias is the launcher alias requested for a dedicated extension worker ("" for default/current).
-	Alias          string    `json:"alias,omitempty"`
-	Immediate      bool      `json:"immediate,omitempty"`      // bypass router coalescing debounce (option picks, manual retries)
+	Alias string `json:"alias,omitempty"`
+	// ConvFallbackTried records that this dedicated conversation trigger has
+	// already used its one automatic fallback attempt.
+	ConvFallbackTried bool `json:"conv_fallback_tried,omitempty"`
+	// ConvRetried records that this dedicated conversation trigger has been
+	// replayed via automatic fallback or manual channel retry.
+	ConvRetried bool `json:"conv_retried,omitempty"`
+	// ConvChannel overrides the channel used when spawning a fresh dedicated
+	// worker for this trigger (auto-fallback or manual channel retry).
+	ConvChannel    *convChannelTarget `json:"conv_channel,omitempty"`
+	Immediate      bool               `json:"immediate,omitempty"`      // bypass router coalescing debounce (option picks, manual retries)
 	HoldForHuman   bool      `json:"hold_for_human,omitempty"` // ordinary background notice: deliver only with the next human chat batch
 	ActivityOnly   bool      `json:"activity_only,omitempty"`  // historical automatic facts shown only in activity logs
 	RetryCount     int       `json:"retry_count,omitempty"`

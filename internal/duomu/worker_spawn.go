@@ -55,6 +55,8 @@ type SpawnSpec struct {
 	Resume             string
 	LarkRequestTrigger string
 	Conv               string // extension conversation whose first request is already queued
+	FollowedFallback   bool
+	FallbackGen        uint64
 	BotAgentLaunch     string
 	Topic              string
 	SummaryTitle       string
@@ -367,6 +369,8 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	w.BotAgentLaunch = spec.BotAgentLaunch
 	w.LarkRequestTrigger = spec.LarkRequestTrigger
 	w.Conv = spec.Conv
+	w.FollowedFallback = spec.FollowedFallback
+	w.FallbackGen = spec.FallbackGen
 	w.SummaryTitle = spec.SummaryTitle
 	w.AskPermissions = sp.st.Settings.AskPermissions
 	if workerInherentlySearchExcluded(w) ||

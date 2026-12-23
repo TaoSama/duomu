@@ -76,14 +76,29 @@ duomuApp.register(function* (shared) {
     st.innerHTML = `<span class="dot ${(0, shared.esc)(status)}"></span>${(0, shared.esc)(shared.STATUS_LABEL[status] || status)}`;
     const errorBox = (0, shared.$)("#worker-error");
     const errorText = worker && status === "error" ? String(worker.last_error || "").trim() : "";
-    errorBox.hidden = !errorText;
-    if (errorText) {
+    const canConvRetry = !!(worker && status === "error" && worker.conv && worker.failed_trigger);
+    errorBox.hidden = !errorText && !canConvRetry;
+    if (!errorBox.hidden) {
       const retries = Number(worker.error_retries) || 0;
       const retryLabel = retries === 1
         ? (globalThis.DuomuI18n?.t("pane.errorRetryOne") ?? "自动重试 1 次后仍失败")
         : retries > 1 ? (globalThis.DuomuI18n?.t("pane.errorRetryMany", { n: retries }) ?? `自动重试 ${retries} 次后仍失败`) : "";
       (0, shared.$)("#worker-error-title").textContent = [shared.STATUS_LABEL[status] || status, retryLabel].filter(Boolean).join(" · ");
-      (0, shared.$)("#worker-error-text").textContent = errorText;
+      const errPre = (0, shared.$)("#worker-error-text");
+      errPre.textContent = errorText;
+      errPre.hidden = !errorText;
+      const copyWrap = (0, shared.$)("#worker-error-copy")?.closest?.(".fv-copy");
+      if (copyWrap) copyWrap.hidden = !errorText;
+      const retryBtn = (0, shared.$)("#worker-error-retry");
+      if (retryBtn) {
+        retryBtn.hidden = !canConvRetry;
+        if (canConvRetry) {
+          retryBtn.dataset.convRetryMenu = worker.name || "";
+          retryBtn.dataset.trigger = worker.failed_trigger;
+          const label = globalThis.DuomuI18n?.t("conv.retryChannel") ?? "换通道重试";
+          retryBtn.innerHTML = `${(0, shared.esc)(label)}${(0, shared.ico)("chevron-down")}`;
+        }
+      }
     }
     // With more than one computer, say which one it runs on; its own home
     // folder shortens to ~ (big Linux boxes keep homes outside /home).

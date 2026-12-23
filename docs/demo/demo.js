@@ -550,7 +550,10 @@
       ...(failoverResetHint ? { reset_hint: failoverResetHint } : {}),
       recovery_entry_id: failoverPhase === "exhausted" ? quotaEntry.id : "", recent_recovery_at: soonestReset,
       first_spare: { id: failoverChain[0].id, number: 1 },
-      slots: failoverChain.map((slot, i) => ({ id: slot.id, status: i === 2 ? "limited" : "healthy", ...(i === 2 ? { cooldown_end: soonestReset } : {}) })),
+      slots: failoverChain.map((slot, i) => ({
+        id: slot.id, kind: slot.kind, machine: slot.machine || "", alias: slot.alias || "", model: slot.model || "",
+        number: i + 1, status: i === 2 ? "limited" : "healthy", ...(i === 2 ? { cooldown_end: soonestReset } : {}),
+      })),
     };
     return { kind: fallback.current.kind, alias: fallback.current.alias, machine: fallback.current.machine, fallback };
   }
@@ -570,7 +573,9 @@
     router: { alive: true, status: routerStatus, human_turn: routerStatus === "working", pane_id: "w1:p1", kind: "claude", context: 23, used: 230000, window: 1000000, effort: "medium", rotate_at: 70, machine: "macbook", alias: "ccl5", ...demoFailoverView() },
     entries, read: readPosition(), pending: computePending(), other_pending: failoverDemo ? [] : computePending(false, false),
     inbox_pending: failoverDemo ? [] : computeInboxPending(), pinned: failoverDemo ? [] : computePinned(),
-    workers: failoverDemo ? [] : workers, topics: failoverDemo ? [] : topicViews(), queued: 0, queued_router: 0, paused: false, earlier: !failoverDemo, worker_title: settings.settings.worker_title, workbench: true, prompt_buttons: promptButtonsExt.setting.enabled, prompt_buttons_rev: demoPromptButtonsState.revision,
+    workers: failoverDemo ? [] : workers, topics: failoverDemo ? [] : topicViews(), queued: 0, queued_router: 0, paused: false, earlier: !failoverDemo, worker_title: settings.settings.worker_title,
+    worker_default: { kind: settings.settings.worker_kind || "claude", machine: settings.settings.worker_machine || "", alias: settings.settings.worker_alias || "", model: settings.settings.worker_model || "" },
+    workbench: true, prompt_buttons: promptButtonsExt.setting.enabled, prompt_buttons_rev: demoPromptButtonsState.revision,
     quiet_chat: !!settings.settings.quiet_chat,
     resource_alerts: demoResourceAlerts,
     ext_links: { larkx: larkOffline ? "error" : larkPending ? "pending" : "healthy", "lark-bot": larkOffline ? "error" : "healthy" },
@@ -1967,6 +1972,20 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if (p === "/api/super/settings") {
       if (method === "POST" && body.settings) { settings.settings = body.settings; pushAll(); }
       return json(settings);
+    }
+    if (p === "/api/super/conv/retry-channel" && method === "POST") {
+      const ch = String(body.channel_id || "default");
+      const trig = String(body.trigger_id || "");
+      const wName = String(body.worker || "");
+      const targetWorker = workers.find((x) => x.name === wName || (trig && x.failed_trigger === trig));
+      if (targetWorker) {
+        targetWorker.recovery = "";
+        targetWorker.failed_trigger = "";
+        targetWorker.last_error = "";
+        targetWorker.status = "working";
+        pushAll();
+      }
+      return json({ ok: true, trigger_id: trig, channel_id: ch, channel: ch });
     }
     if (p.startsWith("/api/super/router/fallback/") && method === "POST") {
       const action = p.split("/").at(-1);

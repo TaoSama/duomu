@@ -16,10 +16,21 @@ var (
 )
 
 func (sp *Super) notifyConvError(w *Worker, text string) {
+	sp.notifyConvErrorForTrigger(w, "", text)
+}
+
+func (sp *Super) notifyConvErrorForTrigger(w *Worker, trigger, text string) {
 	log.Printf("worker %s: %s", w.Name, text)
 	sp.mu.Lock()
-	sp.addEntryReplyLocked("collie", mainThread, text, w.Name, "error", nil, nil, true)
+	sp.notifyConvErrorLocked(w, trigger, text)
 	sp.mu.Unlock()
+}
+
+func (sp *Super) notifyConvErrorLocked(w *Worker, trigger, text string) {
+	e := sp.addEntryReplyLocked("collie", mainThread, text, w.Name, "error", nil, nil, true)
+	if e != nil && trigger != "" {
+		e.RetryTrigger = trigger
+	}
 }
 
 // convLastReply reads a dedicated worker's last message, retrying briefly

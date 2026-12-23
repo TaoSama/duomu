@@ -442,6 +442,7 @@ func (sp *Super) updateDeliveryStateWithRowsLocked(list []*Trigger, notice *Entr
 	for i, t := range list {
 		updated[i] = *t
 		updated[i].Deliveries = maps.Clone(t.Deliveries)
+		updated[i].ConvChannel = cloneConvChannelTarget(t.ConvChannel)
 		update(&updated[i])
 	}
 	if err := sp.saveDeliveryProgressLocked(updated, notice, worker, progress, rows...); err != nil {
@@ -455,6 +456,11 @@ func (sp *Super) updateDeliveryStateWithRowsLocked(list []*Trigger, notice *Entr
 		t.HoldForHuman = updated[i].HoldForHuman
 		t.LarkMediaRefs, t.LarkMediaUnavailable = updated[i].LarkMediaRefs, updated[i].LarkMediaUnavailable
 		t.WatchDeliveryGroup = updated[i].WatchDeliveryGroup
+		t.WaitForConvWorker = updated[i].WaitForConvWorker
+		t.PendingWorking = updated[i].PendingWorking
+		t.ConvFallbackTried = updated[i].ConvFallbackTried
+		t.ConvRetried = updated[i].ConvRetried
+		t.ConvChannel = cloneConvChannelTarget(updated[i].ConvChannel)
 	}
 	if progress != nil {
 		progress.publish(sp)

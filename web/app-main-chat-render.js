@@ -617,7 +617,9 @@ duomuApp.register(function* (shared) {
         } else if (e.role === "collie") {
           const rk = rowKeyOf(e, pendingIdx++);
           const qHTML = quote(e);
-          const optsHTML = replyOpts(e, ei);
+          const optsHTML = replyOpts(e, ei) + (e.retry_trigger
+            ? (globalThis.duomuRouterRecovery?.convRetryActions?.({ event: e, esc: shared.esc, ico: shared.ico }) ?? "")
+            : "");
           const wLinks = workerLinks(e);
           const moreHTML = (0, shared.runMore)(e);
           const bmHTML = e.id && bookmarkBtn ? bookmarkBtn(e.id) : "";
@@ -627,7 +629,7 @@ duomuApp.register(function* (shared) {
             + "\0" + (e.id || "") + "\0" + (e.at || "") + "\0" + (e.cwd || "") + "\0" + (e.machine || "")
             + "\0" + (cont ? 1 : 0) + "\0" + (pinned ? 1 : 0)
             + "\0" + qHTML + "\0" + optsHTML + "\0" + workerLinksSig(wLinks) + "\0" + moreHTML + "\0" + bmHTML
-            + "\0" + remKey + "\0" + entryFilesSig(e.files) + "\0" + (e.text || "");
+            + "\0" + remKey + "\0" + (e.retry_trigger || "") + "\0" + entryFilesSig(e.files) + "\0" + (e.text || "");
           seenTalkKeys.add(rk);
           let cached = talkRowCache.get(rk);
           if (!cached || cached.depKey !== depKey) {
@@ -698,7 +700,10 @@ duomuApp.register(function* (shared) {
             // anchor on the text; the shared helper places the recovery button
             // outside the link and falls back to "" for ordinary events.
             const recoveryRow = globalThis.duomuRouterRecovery?.recoveryEventRow(
-              { event: e, tag, contents, anchor, text, esc: shared.esc }) ?? "";
+              { event: e, tag, contents, anchor, text, esc: shared.esc })
+              || globalThis.duomuRouterRecovery?.convRetryEventRow?.(
+                { event: e, tag, contents, anchor, text, workerState, esc: shared.esc, ico: shared.ico })
+              || "";
             if (recoveryRow) {
               push(recoveryRow, KEYS.evt(e.id), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
             } else {

@@ -120,6 +120,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/router/restart", s.superRestartRouter)
 	api("POST /api/super/router/restart-with-handover", s.superRestartWithHandover)
 	api("POST /api/super/router/switch-agent", s.superSwitchAgent)
+	api("POST /api/super/conv/retry-channel", s.superConvRetryChannel)
 	s.routerFallbackRoutes(api)
 	mux.HandleFunc("POST /hooks/{source}", s.webhook)
 	mux.HandleFunc("POST /hooks/managed/github/{instance}", s.managedGitHubWebhook)

@@ -34,8 +34,9 @@ type Entry struct {
 	Cwd           string         `json:"cwd,omitempty"`     // working directory on the originating machine
 	Files         []replyFile    `json:"files,omitempty"`
 	// The dialog a "等你确认" event is about (decisions.go).
-	Ask       *DialogAsk `json:"ask,omitempty"`
-	TriggerID string     `json:"trigger_id,omitempty"`
+	Ask          *DialogAsk `json:"ask,omitempty"`
+	TriggerID    string     `json:"trigger_id,omitempty"`
+	RetryTrigger string     `json:"retry_trigger,omitempty"`
 	// Verified trigger replied to, for cold-switch transcript provenance.
 	TailSourceTrigger string `json:"tail_source_trigger,omitempty"`
 	ClientID          string `json:"client_id,omitempty"`

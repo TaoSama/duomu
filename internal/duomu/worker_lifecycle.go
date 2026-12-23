@@ -240,29 +240,35 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 				}
 				sp.mu.Unlock()
 			}
+			if isConvAutoFallbackError(msg, kind, hardQuota) && sp.tryAutoFallbackConv(w, request, msg) {
+				return
+			}
 			sp.s.ext.failDocTurn(request, "专属助手运行失败，请在 Duomu 查看会话")
-			sp.markWorkerRuntimeError(w)
+			sp.markWorkerConvError(w, msg, trigger)
 			sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, msg, msg)
-			sp.notifyConvError(w, fmt.Sprintf("专属助手 %s（%s）出错，未发回外部会话：%s", w.Name, label, clip(msg, 200)))
+			sp.notifyConvErrorForTrigger(w, trigger, fmt.Sprintf("专属助手 %s（%s）出错，未发回外部会话：%s", w.Name, label, clip(msg, 200)))
 			return
 		}
 		if text == "" {
 			if reply.noReply {
 				sp.s.ext.failDocTurn(request, "本轮助手没有答复，请在 Duomu 查看会话")
+				sp.markWorkerConvError(w, "本轮助手没有答复", trigger)
 				sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, "本轮助手没有答复", "no assistant reply produced")
-				sp.notifyConvError(w, fmt.Sprintf("专属助手 %s（%s）本轮没有答复，未发回外部会话。请在 Duomu 里查看 %s。", w.Name, label, w.Name))
+				sp.notifyConvErrorForTrigger(w, trigger, fmt.Sprintf("专属助手 %s（%s）本轮没有答复，未发回外部会话。请在 Duomu 里查看 %s。", w.Name, label, w.Name))
 				return
 			}
 			if reply.readErr != "" {
 				sp.s.ext.failDocTurn(request, "读取会话记录失败，请在 Duomu 查看会话")
 				log.Printf("worker %s: read conversation transcript: %s", w.Name, reply.readErr)
+				sp.markWorkerConvError(w, "读取会话记录失败："+reply.readErr, trigger)
 				sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, "读取会话记录失败", reply.readErr)
-				sp.notifyConvError(w, fmt.Sprintf("没取到专属助手 %s（%s）的回答（读取会话记录失败），未发回外部会话。请在 Duomu 里查看 %s。", w.Name, label, w.Name))
+				sp.notifyConvErrorForTrigger(w, trigger, fmt.Sprintf("没取到专属助手 %s（%s）的回答（读取会话记录失败），未发回外部会话。请在 Duomu 里查看 %s。", w.Name, label, w.Name))
 				return
 			}
 			sp.s.ext.failDocTurn(request, "未能核对本轮助手答复，请在 Duomu 查看会话")
+			sp.markWorkerConvError(w, "找不到会话记录", trigger)
 			sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, "找不到会话记录", "conversation transcript not found")
-			sp.notifyConvError(w, fmt.Sprintf("没取到专属助手 %s（%s）的回答（找不到会话记录），未发回外部会话。请在 Duomu 里查看 %s。", w.Name, label, w.Name))
+			sp.notifyConvErrorForTrigger(w, trigger, fmt.Sprintf("没取到专属助手 %s（%s）的回答（找不到会话记录），未发回外部会话。请在 Duomu 里查看 %s。", w.Name, label, w.Name))
 			return
 		}
 		sp.mu.Lock()
@@ -290,8 +296,8 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 			if out == nil {
 				sp.s.ext.failDocTurn(request, "答复未加入发送队列，请在 Duomu 查看会话")
 			}
-			if !errors.Is(err, errLarkCredential) {
-				sp.notifyConvError(w, fmt.Sprintf("专属助手 %s 的回答未加入发送队列，请在 Duomu 中查看原会话。", w.Name))
+			if !errors.Is(err, errLarkCredential) && !errors.Is(err, errDuplicateTriggerReply) {
+				sp.notifyConvErrorForTrigger(w, trigger, fmt.Sprintf("专属助手 %s 的回答未加入发送队列，请在 Duomu 中查看原会话。", w.Name))
 			}
 		} else {
 			sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusOK, text, "")

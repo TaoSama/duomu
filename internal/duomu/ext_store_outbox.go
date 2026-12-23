@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -116,9 +117,60 @@ type outboxCommitError struct{ err error }
 func (e outboxCommitError) Error() string { return e.err.Error() }
 func (e outboxCommitError) Unwrap() error { return e.err }
 
+var errDuplicateTriggerReply = errors.New("该请求已发出或正在发送答复，无法重复发送")
+
+func hasActiveTriggerAnswerExec(q interface {
+	QueryRow(query string, args ...any) *sql.Row
+}, conv, triggerID string) (bool, error) {
+	if conv == "" || triggerID == "" {
+		return false, nil
+	}
+	var hit int
+	err := q.QueryRow(`
+		SELECT 1 FROM ext_outbox
+		WHERE conv = ?
+		  AND state IN (?, ?, ?, ?)
+		  AND json_extract(data, '$.trigger') = ?
+		  AND json_extract(data, '$.kind') = ?
+		LIMIT 1`,
+		conv, outPending, extproto.DeliverySent, extproto.DeliveryDeferred, extproto.DeliveryUncertain,
+		triggerID, extproto.KindAnswer,
+	).Scan(&hit)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (sp *Super) needsTriggerAnswerDedupLocked(o *OutboxItem) bool {
+	if sp == nil || o == nil || o.Trigger == "" || o.Kind != extproto.KindAnswer || o.WatchRuleID != "" {
+		return false
+	}
+	t, err := sp.deliveryTriggerLocked(o.Trigger)
+	if err != nil || t == nil {
+		return false
+	}
+	if t.ConvFallbackTried || t.ConvRetried || t.ConvChannel != nil {
+		return true
+	}
+	if t.WatchRuleID != "" || t.WatchOriginSource != "" {
+		return false
+	}
+	if t.WaitForConvWorker && sp.s != nil && sp.s.ext != nil {
+		if c, ok := sp.s.ext.store.conv(o.Conv); ok && c.Handler == handlerAgent {
+			return true
+		}
+	}
+	return false
+}
+
 // Recheck the anchor under the scheduler lock before publishing a send.
 func (h *extHost) saveThreadReply(o *OutboxItem, thread string, anchored bool) error {
-	if !anchored && o.WatchRuleID == "" {
+	needTriggerDedup := o.WatchRuleID == "" && o.Trigger != "" && o.Kind == extproto.KindAnswer
+	if !anchored && o.WatchRuleID == "" && !needTriggerDedup {
 		return h.store.putOut(o)
 	}
 	h.sp.mu.Lock()
@@ -187,6 +239,15 @@ func (h *extHost) saveThreadReplyWithWake(o *OutboxItem, thread string, anchored
 	if err := sp.checkWatchReplyTx(tx, o, batch); err != nil {
 		sp.st.Seq = prevSeq
 		return nil, commitWatchReplyRefusal(tx, err)
+	}
+	if sp.needsTriggerAnswerDedupLocked(o) {
+		if dup, err := hasActiveTriggerAnswerExec(tx, o.Conv, o.Trigger); err != nil {
+			sp.st.Seq = prevSeq
+			return nil, outboxCommitError{err}
+		} else if dup {
+			sp.st.Seq = prevSeq
+			return nil, errDuplicateTriggerReply
+		}
 	}
 	if err := putOut(tx, o); err != nil {
 		sp.st.Seq = prevSeq

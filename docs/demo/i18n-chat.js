@@ -46,6 +46,18 @@
     "fallback.restoreRequested": ["已请求切回主通道", "Primary restore requested"],
     "fallback.exhaustedShort": ["已耗尽", "Quota exhausted"],
     "fallback.switchingShort": ["切换中", "Switching"],
+    "conv.retryChannel": ["换通道重试", "Switch channel & retry"],
+    "conv.channelActive": ["当前活跃 · {name}", "Active · {name}"],
+    "conv.channelDispatch": ["派活通道 · {name}", "Dispatch · {name}"],
+    "conv.channelPrimary": ["主通道 · {name}", "Primary · {name}"],
+    "conv.channelBackup": ["备用 #{n} · {name}", "Backup #{n} · {name}"],
+    "conv.channelCurrentNew": ["当前通道·新会话", "Current · new session"],
+    "conv.channelCooling": ["冷却至 {at}", "Cooling until {at}"],
+    "conv.channelHealthy": ["可用", "Available"],
+    "conv.channelSettings": ["配置备用通道…", "Backup settings…"],
+    "conv.retryStarted": ["已切至 {channel} 重试", "Retrying on {channel}"],
+    "conv.retryAlreadyAnswered": ["该请求已发出或正在发送答复，无法重复重试", "This request was already answered or is being sent"],
+    "conv.retryFailed": ["换通道重试失败", "Failed to switch channel and retry"],
 
     // Main chat shell & menus
     "collie.applyRestart": ["重启后生效", "Restart to apply"],
