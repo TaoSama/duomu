@@ -96,6 +96,7 @@ tr.q-on td:first-child, li.q-on, p.q-on, blockquote.q-on { position: relative; }
 .qd-q.one { -webkit-line-clamp: 1; }
 .qd-q.mono-q.one { white-space: nowrap; display: block; text-overflow: ellipsis; }
 .fv-md ::selection, .rv-md ::selection, .fv-pre::selection, .fv-pre *::selection { background: color-mix(in srgb, var(--info) 26%, transparent); }
+:is(.fv-md, .rv-md) :is(.md-code-bar, .md-code-fold, .md-table-tools, .md-table-scroll-hint, .rich-actions) { user-select: none; }
 .q-num { user-select: none; }
 .q-num::before { content: attr(data-number); }
 .fv-ln button {

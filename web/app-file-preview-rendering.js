@@ -68,8 +68,10 @@ duomuApp.register(function* (shared) {
     return root + "/" + parts.join("/");
   }
   function renderFileMarkdown(text, file) {
-    return (0, shared.md)(text, { sourceLines: true, relativeFiles: true,
-      fileImage: { machine: file.machine, resolve: (path) => relativeFilePath(file.path, path) } });
+    return (0, shared.md)(text, {
+      rich: true, copyCode: true, sourceLines: true, relativeFiles: true,
+      fileImage: { machine: file.machine, resolve: (path) => relativeFilePath(file.path, path) },
+    });
   }
   const wideFileHash = (path, machine, handoff = null, sameMachine = false, fallback = false) => {
     const q = new URLSearchParams({ path });
@@ -658,7 +660,7 @@ duomuApp.register(function* (shared) {
       cur.rawText = text;
       if (shared.MD_EXT.test(displayName)) {
         syncFileBar("fv", { langLabel: "Markdown", copyable: true, copyTitle: globalThis.DuomuI18n?.t("reader.copyMd") ?? "复制 Markdown 源码", downloadable: true });
-        body.innerHTML = `<div class="msg assistant fv-md" id="fv-code-src">${(0, shared.md)(text)}</div>`;
+        body.innerHTML = `<div class="msg assistant fv-md" id="fv-code-src">${(0, shared.md)(text, { rich: true, copyCode: true })}</div>`;
       } else {
         const lang = renderCodeBody(body, displayName, text, "", "fv-code-src", false);
         syncFileBar("fv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: globalThis.DuomuI18n?.t("reader.copyAll") ?? "复制全文", downloadable: true, wrapable: true });

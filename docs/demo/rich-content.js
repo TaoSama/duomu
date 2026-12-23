@@ -190,11 +190,11 @@
     return `<div class="rich-table" data-table-source="${esc(source)}"><div class="md-table-tools">${button("TSV", tx("rich.copyTsv", "复制为 Excel（TSV）"))}${button("MD", tx("rich.copyMd", "复制为 Markdown"))}${share}</div><div class="md-table md-table-${size}" tabindex="0" role="region" aria-label="${esc(tx("md.dataTable", "数据表格"))}">${markup}</div>${size === "wide" ? `<span class="md-table-scroll-hint">${tx("rich.scrollHint", "↔ 左右滑动")}</span>` : ""}</div>`;
   }
 
-  function listItem(text, inlineText, indent) {
+  function listItem(text, inlineText, indent, itemAttrs = "") {
     const task = text.match(/^\[([ xX])\](?:\s+|$)(.*)/);
-    if (!task) return `<li>${inlineText(text)}</li>`;
+    if (!task) return `<li${itemAttrs}>${inlineText(text)}</li>`;
     const nested = indent ? ` style="--task-depth:${Math.min(8, Math.ceil(indent / 2))}"` : "";
-    return `<li class="rich-task"${nested}><input type="checkbox" disabled${task[1] !== " " ? " checked" : ""} aria-label="${esc(task[1] !== " " ? tx("rich.taskDone", "已完成") : tx("rich.taskTodo", "待完成"))}"><span>${inlineText(task[2])}</span></li>`;
+    return `<li class="rich-task"${itemAttrs}${nested}><input type="checkbox" disabled${task[1] !== " " ? " checked" : ""} aria-label="${esc(task[1] !== " " ? tx("rich.taskDone", "已完成") : tx("rich.taskTodo", "待完成"))}"><span>${inlineText(task[2])}</span></li>`;
   }
 
   function calloutMarker(line) {
@@ -203,19 +203,20 @@
     return Object.hasOwn(CALLOUT, tone) ? { tone, title: marker[2] } : null;
   }
 
-  function callout({ tone, title }, inlineText, body) {
+  function callout({ tone, title }, inlineText, body, headerAttrs = "") {
     const [zhLabel, glyph] = CALLOUT[tone];
     const label = tx("rich.callout." + tone, zhLabel);
-    return `<aside class="rich-callout" data-tone="${tone.toLowerCase()}"><strong>${icon(glyph)}<span>${title ? inlineText(title) : label}</span></strong>${body ? `<div>${body}</div>` : ""}</aside>`;
+    return `<aside class="rich-callout" data-tone="${tone.toLowerCase()}"><strong${headerAttrs}>${icon(glyph)}<span>${title ? inlineText(title) : label}</span></strong>${body ? `<div>${body}</div>` : ""}</aside>`;
   }
 
   // The input is already escaped and fences are opaque placeholders.
-  function detailsBlocks(lines, inlineText) {
+  function detailsBlocks(lines, inlineText, lineAttrs = null) {
     const openTag = /^ {0,3}&lt;details( open)?&gt;[ \t]*(.*?)\s*$/i;
     const summaryTag = /^ {0,3}&lt;summary&gt;(.*?)&lt;\/summary&gt;[ \t]*/i;
     const closeTag = /&lt;\/details&gt;\s*$/i;
     const closeBlock = "</div></details>";
-    const heading = ({ title, open }) => `<details class="rich-details"${open ? " open" : ""}><summary>${icon("chevron-right")}<span>${title ? inlineText(title) : tx("rich.details", "详情")}</span></summary><div class="rich-details-body">`;
+    const tagAttr = (a, b = a) => lineAttrs ? lineAttrs(a, b) : "";
+    const heading = (block) => `<details class="rich-details"${block.open ? " open" : ""}><summary${tagAttr(block.start, block.summaryLine ?? block.start)}>${icon("chevron-right")}<span>${block.title ? inlineText(block.title) : tx("rich.details", "详情")}</span></summary><div class="rich-details-body">`;
     const stack = [], matches = [];
     for (let i = 0; i < lines.length; i++) {
       const open = openTag.exec(lines[i]);
@@ -250,13 +251,15 @@
       }
     }
     const blocks = new Map();
-    const content = (text) => text?.trim() ? `<p>${inlineText(text)}</p>` : "";
+    const content = (text, lineIdx) => text?.trim()
+      ? `<p>${lineAttrs ? `<span${tagAttr(lineIdx)}>${inlineText(text)}</span>` : inlineText(text)}</p>`
+      : "";
     for (const block of matches) {
       if (stack.length && block.start >= stack[0].start) continue;
-      const start = heading(block) + content(block.inlineBody);
+      const start = heading(block) + content(block.inlineBody, block.summaryLine ?? block.start);
       blocks.set(block.start, block.end === undefined ? start + closeBlock : start);
       if (block.summaryLine !== undefined) blocks.set(block.summaryLine, "");
-      if (block.end !== undefined) blocks.set(block.end, content(block.tail) + closeBlock);
+      if (block.end !== undefined) blocks.set(block.end, content(block.tail, block.end) + closeBlock);
     }
     return blocks;
   }

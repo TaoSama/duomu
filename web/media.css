@@ -52,7 +52,9 @@ body.reading-file .main { display: flex !important; }
 .rv-md h3 { font-size: calc(var(--fs-lead) + 1px); font-weight: var(--fw-strong); margin: 1.45em 0 .5em; letter-spacing: var(--ls-title); }
 .rv-md h4 { font-size: calc(var(--fs-lead) - 0.5px); font-weight: var(--fw-strong); margin: 1.25em 0 .45em; }
 .rv-md > :first-child { margin-top: 0; }
+.rv-md .rich-table { margin: 18px 0; }
 .rv-md .md-table { margin: 18px 0; border: var(--bw) solid var(--line); border-radius: calc(10px * var(--round)); padding: 2px 0 4px; background: var(--bg); overscroll-behavior-x: contain; }
+.rv-md .rich-table .md-table { margin: 4px 0 0; }
 .rv-md .md-table th, .rv-md .md-table td { padding: 10px 16px 10px 0; max-width: 34em; }
 .rv-md .md-table th:first-child, .rv-md .md-table td:first-child { padding-left: 14px; }
 .rv-md .md-table th:last-child, .rv-md .md-table td:last-child { padding-right: 14px; }

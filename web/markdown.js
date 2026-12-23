@@ -208,7 +208,7 @@
     // matched alongside the remaining 27 literal ASCII punctuation characters.
     const CM_ESC_ENTITY_RE = /^(?:&amp;|&lt;|&gt;|&quot;|&#39;)/;
     const CM_ESC_PUNCT_RE = /^[!#$%()*+,\-.\/:;=?@\[\\\]^_`{|}~]/;
-    function mdRender(src, { session, rich, relativeFiles, sourceLines = false, fileImage = null, copyCode, shareBlocks = false, quoteDepth = 0, cwd = "", workers = [] }) {
+    function mdRender(src, { session, rich, relativeFiles, sourceLines = false, fileImage = null, copyCode, shareBlocks = false, quoteDepth = 0, cwd = "", workers = [], lineOffset = 0 }) {
       const { extractMathBlocks, looksLikeLatexMath, renderMath, findLatexClose, findDoubleDollarClose, findDollarClose, isInlineDollarMath } = window.duomuMarkdownMath;
       const blocks = [];
       const spans = sourceLines ? new Map() : null;
@@ -479,23 +479,23 @@
       const out = [];
       let list = null, para = [];
       const flushPara = () => { if (para.length) { out.push(`<p>${para.map(({ line, n }) => sourceLines ? `<span${attrs(n)}>${inline(line)}</span>` : inline(line)).join("<br>")}</p>`); para = []; } };
-      const flushList = () => { if (list) { out.push(`<${list.tag}${list.start > 1 ? ` start="${list.start}"` : ""}>${list.items.map(({ line, n, indent }) => rich ? rich.listItem(line, inline, indent) : `<li${attrs(n)}>${inline(line)}</li>`).join("")}</${list.tag}>`); list = null; } };
+      const flushList = () => { if (list) { out.push(`<${list.tag}${list.start > 1 ? ` start="${list.start}"` : ""}>${list.items.map(({ line, n, indent }) => rich ? rich.listItem(line, inline, indent, attrs(n)) : `<li${attrs(n)}>${inline(line)}</li>`).join("")}</${list.tag}>`); list = null; } };
       // A GFM table: a | row, a |---| row, then more | rows.
       const isSep = (row) => /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(row) && row.includes("-");
       const lines = text.split("\n");
-      const details = rich?.detailsBlocks(lines, inline);
       let offset = 0;
       const source = lines.map((line, i) => {
-        const n = i + 1 + offset;
+        const n = i + 1 + offset + lineOffset;
         if (spans) {
           for (const match of line.matchAll(/\u0000(\d+)\u0000/g)) {
             const index = +match[1], extra = spans.get(index) || 0;
-            blocks[index] = blocks[index].replace(/^<[a-z][^\s>]*/i, "$&" + attrs(i + 1 + offset, i + 1 + offset + extra));
+            blocks[index] = blocks[index].replace(/^<[a-z][^\s>]*/i, "$&" + attrs(i + 1 + offset + lineOffset, i + 1 + offset + lineOffset + extra));
             offset += extra;
           }
         }
         return n;
       });
+      const details = rich?.detailsBlocks(lines, inline, sourceLines ? (a, b = a) => attrs(source[a], source[b]) : null);
       let detailsDepth = 0;
       for (let li = 0; li < lines.length; li++) {
         const line = lines[li], n = source[li];
@@ -561,8 +561,8 @@
             }
           }
           out.push(callout ? rich.callout(callout, inline, mdRender(quote.slice(1).map(unesc).join("\n"), {
-            session, rich, relativeFiles, fileImage, copyCode, shareBlocks: false, cwd, workers, quoteDepth: quoteDepth + 1,
-          })) : `<blockquote${attrs(n, source[li])}>${quote.map(inline).join("<br>")}</blockquote>`);
+            session, rich, relativeFiles, sourceLines, fileImage, copyCode, shareBlocks: false, cwd, workers, quoteDepth: quoteDepth + 1, lineOffset: n,
+          }), attrs(n)) : `<blockquote${attrs(n, source[li])}>${quote.map(inline).join("<br>")}</blockquote>`);
           continue;
         }
         if (!line.trim()) { flushPara(); flushList(); continue; }

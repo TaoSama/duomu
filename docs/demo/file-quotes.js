@@ -117,10 +117,16 @@
     return (root?.textContent ?? "").split("\n");
   }
 
+  const RICH_CHROME = ".md-code-bar, .md-code-fold, .md-table-tools, .md-table-scroll-hint, .rich-actions";
   function selectionIn(root, selection) {
     if (!root || !selection?.rangeCount || selection.isCollapsed) return null;
     const range = selection.getRangeAt(0);
     if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return null;
+    const inChrome = (node) => {
+      const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+      return Boolean(el?.closest?.(RICH_CHROME));
+    };
+    if (inChrome(range.startContainer) && inChrome(range.endContainer)) return null;
     const lineAt = (node, offset, end) => {
       const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
       const marked = el.closest("[data-source-line]");
@@ -341,7 +347,11 @@
         badge.className = "q-num";
         badge.dataset.number = i + 1;
         badge.setAttribute("aria-hidden", "true");
-        (el.cells?.[0] || el).prepend(badge);
+        const host = el.cells?.[0]
+          || (el.matches?.("dl.rich-kpi, ol.rich-timeline") ? el.firstElementChild : null)
+          || (el.matches?.("figure.rich-card") ? el.querySelector?.("figcaption > span") : null)
+          || el;
+        host.prepend(badge);
       });
     });
   }
