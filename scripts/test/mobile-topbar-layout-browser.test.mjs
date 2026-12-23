@@ -55,8 +55,8 @@ function rectsOverlap(a, b) {
   return a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5;
 }
 
-async function seedDuomuHeader(page, { kind = "antigravity", model = "Gemini Neon (High)", queue = "", badgeCount = 0, idle = false, apply = false, where = "" } = {}) {
-  await page.evaluate(({ kind, model, queue, badgeCount, idle, apply, where }) => {
+async function seedDuomuHeader(page, { kind = "antigravity", model = "Gemini Neon (High)", queue = "", badgeCount = 0, idle = false, statusText = "", apply = false, where = "" } = {}) {
+  await page.evaluate(({ kind, model, queue, badgeCount, idle, statusText, apply, where }) => {
     const rk = document.querySelector("#router-kind");
     if (rk) rk.textContent = kind;
     const rm = document.querySelector("#router-model");
@@ -64,7 +64,12 @@ async function seedDuomuHeader(page, { kind = "antigravity", model = "Gemini Neo
     const rq = document.querySelector("#router-queue");
     if (rq) rq.textContent = queue;
     const rs = document.querySelector("#router-status");
-    if (rs) rs.hidden = !idle;
+    if (rs) {
+      rs.hidden = !(idle || statusText);
+      if (statusText) {
+        rs.innerHTML = `<span class="dot waiting"></span>${statusText}`;
+      }
+    }
     const ra = document.querySelector("#router-apply");
     if (ra) ra.hidden = !apply;
     const rw = document.querySelector("#router-where");
@@ -82,7 +87,7 @@ async function seedDuomuHeader(page, { kind = "antigravity", model = "Gemini Neo
         recall.replaceChildren();
       }
     }
-  }, { kind, model, queue, badgeCount, idle, apply, where });
+  }, { kind, model, queue, badgeCount, idle, statusText, apply, where });
 }
 
 async function inspectHeader(page, headerSelector) {
@@ -117,8 +122,13 @@ async function inspectHeader(page, headerSelector) {
       .join(" ");
     const itemBox = (el) => {
       const r = box(el);
-      return r ? { ...r, fits: el.scrollWidth <= el.clientWidth + 1, text: el.textContent.trim() } : null;
+      return r ? { ...r, fits: el.scrollWidth <= el.clientWidth + 1, scrollWidth: el.scrollWidth, clientWidth: el.clientWidth, text: el.textContent.trim() } : null;
     };
+    const slotWrap = slots?.querySelector(".hs-wrap");
+    const slotCompact = !!slotWrap?.classList.contains("is-compact");
+    const slotTextEl = slotCompact
+      ? slots?.querySelector(".hs-mobile-t")
+      : slots?.querySelector(".hs-desktop .hs-line");
     return {
       overflowX: document.documentElement.scrollWidth > window.innerWidth,
       head: box(head),
@@ -127,6 +137,8 @@ async function inspectHeader(page, headerSelector) {
       kind: itemBox(kind),
       tag: itemBox(tag),
       slots: box(slots),
+      slotCompact,
+      slotText: itemBox(slotTextEl),
       meta: box(meta),
       metaFits: meta ? meta.scrollWidth <= meta.clientWidth + 1 : true,
       status: itemBox(head.querySelector("#router-status")),
@@ -152,6 +164,7 @@ test("mobile 360px/390px/430px zh/en light/dark: zero overlap between engine bad
     { name: "360-zh-idle-queued-badge12", width: 360, height: 780, lang: "zh", theme: "light", kind: "antigravity", queue: "12 条事件排队中", badgeCount: 12, idle: true, dense: true },
     { name: "360-en-light-badge12", width: 360, height: 780, lang: "en", theme: "light", kind: "antigravity", queue: "12 events queued", badgeCount: 12, idle: false, dense: true },
     { name: "360-en-pending-apply-badge12", width: 360, height: 780, lang: "en", theme: "light", kind: "antigravity", queue: "2 events queued", badgeCount: 12, idle: true, apply: true, dense: true },
+    { name: "360-en-handover-pending-badge12", width: 360, height: 780, lang: "en", theme: "light", kind: "antigravity", queue: "2 events queued", badgeCount: 12, idle: true, statusText: "Waiting for handover", apply: true, dense: true },
     { name: "360-zh-long-engine", width: 360, height: 780, lang: "zh", theme: "light", kind: "antigravity-enterprise-preview", queue: "1 条事件排队中", badgeCount: 99, idle: true, dense: true },
     { name: "390-zh-light-repro", width: 390, height: 844, lang: "zh", theme: "light", kind: "antigravity", queue: "1 条事件排队中", badgeCount: 1, idle: false },
     { name: "390-en-light-badge12", width: 390, height: 844, lang: "en", theme: "light", kind: "antigravity", queue: "2 events queued", badgeCount: 12, idle: false },
@@ -169,6 +182,7 @@ test("mobile 360px/390px/430px zh/en light/dark: zero overlap between engine bad
       queue: c.queue,
       badgeCount: c.badgeCount,
       idle: c.idle,
+      statusText: c.statusText || "",
       apply: Boolean(c.apply),
       where: "host-a",
     });
@@ -183,10 +197,10 @@ test("mobile 360px/390px/430px zh/en light/dark: zero overlap between engine bad
       assert.ok(m.meta.height <= 24, `${c.name}: standard .d-meta stays single-line (height=${m.meta.height})`);
       assert.ok(m.title.height <= 48, `${c.name}: standard .d-title stays compact 2-line (height=${m.title.height})`);
     } else {
-      assert.ok(m.meta.height <= 58, `${c.name}: dense .d-meta stays bounded while preserving all items (height=${m.meta.height})`);
+      assert.ok(m.meta.height <= 86, `${c.name}: dense .d-meta stays bounded while preserving all items (height=${m.meta.height})`);
     }
-    if (c.idle) {
-      assert.ok(m.status && m.status.fits && m.status.right <= m.title.right + 0.5, `${c.name}: idle status stays unclipped inside .d-title`);
+    if (c.idle || c.statusText) {
+      assert.ok(m.status && m.status.fits && m.status.right <= m.title.right + 0.5, `${c.name}: status stays unclipped inside .d-title (sw=${m.status?.scrollWidth}, cw=${m.status?.clientWidth})`);
     }
     if (c.queue) {
       assert.ok(m.queue && m.queue.fits && m.queue.right <= m.title.right + 0.5, `${c.name}: queue status stays unclipped inside .d-title`);
@@ -317,11 +331,49 @@ test("desktop 1440x900 and half-screen 900x760 preserve full metadata and 32px i
     if (m.slots) {
       assert.equal(rectsOverlap(m.kind, m.slots), false, `${vp.name}: engine badge must not overlap header quota slot`);
       assert.ok(m.slots.left - m.kind.right >= 4, `${vp.name}: clearance between engine badge and quota slot (${m.slots.left - m.kind.right})`);
+      if (m.slotText) {
+        assert.equal(m.slotText.fits, true, `${vp.name}: quota slot text must not be clipped (sw=${m.slotText.scrollWidth}, cw=${m.slotText.clientWidth})`);
+      }
     }
     assert.ok(m.recall.left - m.kind.right > 20, `${vp.name}: wide clearance between kind and recall`);
     for (const btn of m.allIconBtns) {
       assert.equal(Math.round(btn.box.width), 32, `${vp.name}: desktop button ${btn.id} remains 32px wide`);
       assert.equal(Math.round(btn.box.height), 32, `${vp.name}: desktop button ${btn.id} remains 32px tall`);
+    }
+  }
+
+  // Half-screen 900x760 with sidebar expanded and Team Quota pinned: both engine badge and
+  // compact quota amount must remain completely untruncated with zero overlap.
+  {
+    const page = await open(t, { width: 900, height: 760, mobile: false, lang: "zh", theme: "light" }, "#/collie");
+    await page.locator("#v-duomu > .d-head").waitFor({ state: "visible" });
+    await page.locator("#duomu-hdr-slots [data-hs-toggle]").click();
+    await page.locator("#duomu-hdr-slots .hs-row", { hasText: "Team Quota" }).locator(".hs-row-main").click();
+    await page.waitForFunction(() => (document.querySelector("#duomu-hdr-slots .hs-mobile-t")?.textContent || "").includes("$483.87"));
+    await page.keyboard.press("Escape");
+    for (const badgeCount of [1, 0]) {
+      const label = `half-900-team-quota-badge${badgeCount}`;
+      await seedDuomuHeader(page, {
+        kind: "antigravity",
+        model: "Gemini Neon (High)",
+        queue: "1 条事件排队中",
+        badgeCount,
+        idle: false,
+        where: "host-a",
+      });
+      await page.waitForTimeout(80);
+      const m = await inspectHeader(page, "#v-duomu > .d-head");
+      assert.equal(m.overflowX, false, `${label}: zero horizontal overflow`);
+      assert.ok(m.kind && m.kind.fits && m.kind.width >= 75, `${label}: antigravity badge fully readable without truncation (w=${m.kind?.width})`);
+      assert.ok(m.slots && m.slotText, `${label}: Team Quota slot visible`);
+      assert.equal(m.slotText.fits, true, `${label}: Team Quota amount must not be truncated (sw=${m.slotText?.scrollWidth}, cw=${m.slotText?.clientWidth}, text="${m.slotText?.text}")`);
+      assert.ok(m.slotText.text.includes("$483.87"), `${label}: Team Quota text keeps full amount`);
+      assert.equal(rectsOverlap(m.kind, m.slots), false, `${label}: engine badge must not overlap quota slot`);
+      assert.ok(m.slots.left - m.kind.right >= 4, `${label}: clearance between engine badge and quota slot (${m.slots.left - m.kind.right})`);
+      for (const btn of m.allIconBtns) {
+        assert.equal(Math.round(btn.box.width), 32, `${label}: desktop button ${btn.id} remains 32px wide`);
+        assert.equal(Math.round(btn.box.height), 32, `${label}: desktop button ${btn.id} remains 32px tall`);
+      }
     }
   }
 });

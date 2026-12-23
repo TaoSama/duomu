@@ -9,15 +9,35 @@
   white-space: nowrap;
 }
 
-/* Desktop half-screen (e.g. 900x760 with sidebar + quota slot): keep Duomu + engine badge
-   intact and let .hdr-slots switch to its compact form before .d-title is squeezed. */
-@media (min-width: 761px) and (max-width: 1024px) {
+/* Desktop half-screen (e.g. 900x760 with sidebar + quota slot): tighten header spacing
+   so Duomu + engine badge and compact quota stay fully readable without clipping each other. */
+@media (min-width: 761px) and (max-width: 1024px) and (not (pointer: coarse)) {
+  #v-duomu > .d-head {
+    gap: 4px;
+    padding-inline: 10px;
+  }
   #v-duomu > .d-head > .d-title {
-    min-width: 164px;
+    min-width: 156px;
+  }
+  #v-duomu .d-name {
+    gap: 6px;
+  }
+  #v-duomu .d-name > .kind {
+    padding: 2px 5px;
   }
   #v-duomu .router-where,
   #v-duomu .d-meta .ctx-n {
     display: none;
+  }
+  #duomu-hdr-slots .hs-trigger {
+    padding: 4px 5px;
+  }
+  #duomu-hdr-slots .hs-line {
+    gap: 4px;
+  }
+  #duomu-hdr-slots .hs-wrap.is-compact .hs-mobile {
+    gap: 4px;
+    font-size: var(--fs-tiny);
   }
 }
 
@@ -83,10 +103,18 @@
   #v-duomu .d-meta > * {
     min-width: 0;
     max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
-  #v-duomu .d-meta > .status,
+  #v-duomu .d-meta > #router-status,
+  #v-duomu .d-meta > #router-apply,
+  #v-duomu .d-meta > #router-queue {
+    white-space: normal;
+    overflow-wrap: break-word;
+    line-height: 1.25;
+    text-align: left;
+  }
+  #v-duomu .d-meta > .status {
+    flex: 0 1 auto;
+  }
   #v-duomu .d-meta > .ctx {
     flex: none;
   }
