@@ -1,6 +1,10 @@
 package duomu
 
 import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"net"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -275,5 +279,96 @@ func TestWorktreeReservationConcurrentReconnectRealHomeNoMiss(t *testing.T) {
 	sp.mu.Unlock()
 	if !stillReserved {
 		t.Fatalf("hasPendingWorktreeReservationLocked(%q) = false after clearing RealHome, want true", physicalWT2)
+	}
+}
+
+// R4 P1: When RealHome is already active and a live list registers a logical
+// pane followed by a same-named physical pane (so the physical pane is the
+// current winner), reconnecting with the same (Home, RealHome) must preserve
+// the existing winner/fallback order instead of promoting the logical fallback.
+func TestRekeyLocatedSameKeyReconnectPreservesRegistrationOrder(t *testing.T) {
+	const (
+		machine     = "node-r4-ord"
+		remoteHome  = "/home/testuser"
+		remoteReal  = "/data/home/testuser"
+		logicalDir  = "/home/testuser/.duomu/router"
+		physicalDir = "/data/home/testuser/.duomu/router"
+		logPane     = "wLog:p1@node-r4-ord"
+		phyPane     = "wPhy:p1@node-r4-ord"
+	)
+
+	// Serve deterministic agent.list order: logical pane first, physical pane second.
+	orderedDial := func(ctx context.Context) (net.Conn, error) {
+		c, s := net.Pipe()
+		go func() {
+			defer s.Close()
+			sc := bufio.NewScanner(s)
+			for sc.Scan() {
+				var req struct {
+					ID     any    `json:"id"`
+					Method string `json:"method"`
+				}
+				if json.Unmarshal(sc.Bytes(), &req) != nil {
+					return
+				}
+				var res any
+				switch req.Method {
+				case "agent.list":
+					res = map[string]any{"agents": []map[string]any{
+						{"pane_id": "wLog:p1", "workspace_id": "wLog", "name": "dup", "agent": "claude", "cwd": logicalDir, "agent_status": "idle", "interactive_ready": true},
+						{"pane_id": "wPhy:p1", "workspace_id": "wPhy", "name": "dup", "agent": "claude", "cwd": physicalDir, "agent_status": "idle", "interactive_ready": true},
+					}}
+				case "pane.list":
+					res = map[string]any{"panes": []map[string]any{}}
+				case "workspace.list":
+					res = map[string]any{"workspaces": []map[string]any{}}
+				default:
+					res = map[string]any{}
+				}
+				b, _ := json.Marshal(map[string]any{"id": req.ID, "ok": true, "result": res})
+				_, _ = s.Write(append(b, '\n'))
+			}
+		}()
+		return c, nil
+	}
+
+	localF := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, localF)
+	h := sp.s.herdr
+
+	h.attach(&Machine{
+		ID: machine, Name: machine, Home: remoteHome, RealHome: remoteReal, Online: true,
+		conn: &herdrConn{dial: orderedDial}, snap: &listSnap{}, epoch: 1,
+	})
+	if _, _, err := h.AgentsListed(t.Context()); err != nil {
+		t.Fatalf("AgentsListed: %v", err)
+	}
+
+	if got := h.listedPaneAt(agentLocation{"dup", machine, logicalDir}); got != phyPane {
+		t.Fatalf("before reconnect: logical lookup = %q, want physical winner %q", got, phyPane)
+	}
+	if got := h.listedPaneAt(agentLocation{"dup", machine, physicalDir}); got != phyPane {
+		t.Fatalf("before reconnect: physical lookup = %q, want physical winner %q", got, phyPane)
+	}
+
+	// Reconnect with identical (Home, RealHome) — no list refresh, no pane close.
+	h.attach(&Machine{
+		ID: machine, Name: machine, Home: remoteHome, RealHome: remoteReal, Online: true,
+		conn: &herdrConn{dial: orderedDial}, snap: &listSnap{}, epoch: 2,
+	})
+	if got := h.listedPaneAt(agentLocation{"dup", machine, logicalDir}); got != phyPane {
+		t.Fatalf("after same-metadata reconnect: logical lookup = %q, want physical winner %q", got, phyPane)
+	}
+	if got := h.listedPaneAt(agentLocation{"dup", machine, physicalDir}); got != phyPane {
+		t.Fatalf("after same-metadata reconnect: physical lookup = %q, want physical winner %q", got, phyPane)
+	}
+
+	// Deleting the physical winner must still expose the logical fallback.
+	h.forgetLiveName(phyPane, "dup")
+	if got := h.listedPaneAt(agentLocation{"dup", machine, logicalDir}); got != logPane {
+		t.Fatalf("after deleting physical winner: logical lookup = %q, want fallback %q", got, logPane)
+	}
+	if got := h.listedPaneAt(agentLocation{"dup", machine, physicalDir}); got != logPane {
+		t.Fatalf("after deleting physical winner: physical lookup = %q, want fallback %q", got, logPane)
 	}
 }

@@ -226,8 +226,9 @@ func (h *Herdr) removeLocatedLocked(matchLoc func(agentLocation) bool, removePan
 // rekeyLocatedLocked rebuilds cached h.located / h.locatedEntries keys for
 // machine from every live pane's preserved rawCwd using the machine's current
 // (Home, RealHome) metadata, whether RealHome was added, changed, or cleared.
-// Already-canonical entries win on collision and displaced live panes are
-// retained in deterministic order so deleting the winner exposes them.
+// Entries staying on the same key keep their existing registration rank; when
+// distinct old keys merge onto a target key, entries already on the target key
+// win and displaced live panes are retained in deterministic order.
 func (h *Herdr) rekeyLocatedLocked(machine string) {
 	if h == nil || (len(h.located) == 0 && len(h.locatedEntries) == 0) {
 		return
@@ -250,9 +251,11 @@ func (h *Herdr) rekeyLocatedLocked(machine string) {
 	}
 
 	type rekeyItem struct {
-		entry     locatedPane
-		canonical bool
-		rank      int
+		entry       locatedPane
+		oldLoc      agentLocation
+		sameKey     bool
+		oldLocClean bool
+		rank        int
 	}
 	grouped := map[agentLocation][]rekeyItem{}
 	for _, loc := range locs {
@@ -270,9 +273,11 @@ func (h *Herdr) rekeyLocatedLocked(machine string) {
 			}
 			newLoc := agentLocation{loc.name, machine, norm}
 			grouped[newLoc] = append(grouped[newLoc], rekeyItem{
-				entry:     locatedPane{pane: e.pane, rawCwd: raw},
-				canonical: cleanNonEmptyPath(raw) == norm,
-				rank:      rank,
+				entry:       locatedPane{pane: e.pane, rawCwd: raw},
+				oldLoc:      loc,
+				sameKey:     loc == newLoc,
+				oldLocClean: cleanNonEmptyPath(loc.cwd) == norm,
+				rank:        rank,
 			})
 		}
 	}
@@ -287,8 +292,14 @@ func (h *Herdr) rekeyLocatedLocked(machine string) {
 	}
 	for newLoc, items := range grouped {
 		sort.Slice(items, func(i, j int) bool {
-			if items[i].canonical != items[j].canonical {
-				return items[i].canonical
+			if items[i].sameKey != items[j].sameKey {
+				return items[i].sameKey
+			}
+			if items[i].oldLocClean != items[j].oldLocClean {
+				return items[i].oldLocClean
+			}
+			if items[i].oldLoc.cwd != items[j].oldLoc.cwd {
+				return items[i].oldLoc.cwd < items[j].oldLoc.cwd
 			}
 			if items[i].rank != items[j].rank {
 				return items[i].rank < items[j].rank
