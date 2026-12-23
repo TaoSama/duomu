@@ -56,17 +56,6 @@ func (sp *Super) markNodeUpgrading(machineID string, now time.Time) {
 	sp.nodes.mu.Unlock()
 }
 
-func (sp *Super) clearNodeUpgrading(machineID string) {
-	if sp == nil || machineID == "" {
-		return
-	}
-	sp.nodes.mu.Lock()
-	if st := sp.nodes.machines[machineID]; st != nil && !st.offline {
-		st.upgradingUntil = time.Time{}
-	}
-	sp.nodes.mu.Unlock()
-}
-
 func (sp *Super) nodeIncidentLocked(machineID string) *nodeActivityIncident {
 	if sp.nodes.machines == nil {
 		sp.nodes.machines = map[string]*nodeActivityIncident{}
@@ -118,7 +107,12 @@ func (sp *Super) nodeConnected(machineID, label string, epoch uint64, now time.T
 		return
 	}
 	if wasPlanned && !wasLogged && !wasVisible {
-		return
+		if now.Sub(offlineAt) < nodeUpgradeGrace {
+			return
+		}
+		// Crossed the upgrade grace boundary between periodic scans: backfill
+		// the overdue node_offline entry before recording node_reconnect.
+		sp.recordNodeOfflineLog(offlineAt.Add(nodeUpgradeGrace), machineID, label, incidentID, hadWork)
 	}
 	duration := now.Sub(offlineAt).Round(time.Second)
 	summary := fmt.Sprintf("%s 短暂断连 %s 后已自动重连", label, duration)

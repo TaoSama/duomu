@@ -2,11 +2,14 @@ package duomu
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -276,5 +279,288 @@ func TestForwardedUpdateSetsAndClearsNodeUpgradingGrace(t *testing.T) {
 				t.Fatalf("expected disconnect logged normally, got node_offline=%d", gotOffline)
 			}
 		})
+	}
+}
+
+// P1-1 (backend): repeated SSE connects while server is alreadyRestarting must
+// report the remaining grace rather than resetting to a fresh 45s every time.
+func TestServerBeginRestartRemainingGraceDecays(t *testing.T) {
+	base := time.Date(2026, 12, 23, 23, 0, 0, 0, time.UTC)
+	fh := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, fh)
+	var mu sync.Mutex
+	cur := base
+	sp.nowFn = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return cur
+	}
+	s := sp.s
+	s.sup = sp
+
+	s.beginRestart("upgrade")
+	ts := httptest.NewServer(http.HandlerFunc(s.streamState))
+	defer ts.Close()
+
+	readGrace := func(at time.Time) int {
+		mu.Lock()
+		cur = at
+		mu.Unlock()
+		resp, err := ts.Client().Get(ts.URL + "/api/events?workers=summary")
+		if err != nil {
+			t.Fatalf("GET /api/events: %v", err)
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("read SSE body: %v", err)
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			if data, ok := strings.CutPrefix(line, "data: "); ok {
+				var payload struct {
+					GraceMS int    `json:"grace_ms"`
+					Reason  string `json:"reason"`
+				}
+				if err := json.Unmarshal([]byte(data), &payload); err != nil {
+					t.Fatalf("unmarshal restarting payload %q: %v", data, err)
+				}
+				return payload.GraceMS
+			}
+		}
+		t.Fatalf("missing restarting data frame in:\n%s", string(b))
+		return -1
+	}
+
+	if got := readGrace(base.Add(10 * time.Second)); got != 35000 {
+		t.Fatalf("grace_ms at +10s = %d, want 35000", got)
+	}
+	if got := readGrace(base.Add(46 * time.Second)); got != 0 {
+		t.Fatalf("grace_ms at +46s = %d, want 0", got)
+	}
+}
+
+// P1-3: while update request A is in flight (or just returned 200), a concurrent
+// request B returning 409 must NEVER clear A's upgrade grace.
+func TestForwardedUpdateConcurrent409DoesNotClearGrace(t *testing.T) {
+	base := time.Date(2026, 12, 23, 23, 0, 0, 0, time.UTC)
+	fh := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, fh)
+	var mu sync.Mutex
+	cur := base
+	sp.nowFn = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return cur
+	}
+
+	reqAStarted := make(chan struct{})
+	releaseReqA := make(chan struct{})
+	var reqCount int
+	var reqMu sync.Mutex
+	nodeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqMu.Lock()
+		reqCount++
+		n := reqCount
+		reqMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if n == 1 {
+			close(reqAStarted)
+			<-releaseReqA
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "from": "v2026.1223.1", "version": "v2026.1223.2"})
+			return
+		}
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": "升级已在进行中，请稍候"})
+	}))
+	defer nodeSrv.Close()
+
+	m := &Machine{
+		ID: "node-p13", Name: "BoxP13", Online: true, epoch: 1,
+		client: &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				clone := req.Clone(req.Context())
+				clone.URL.Scheme = "http"
+				clone.URL.Host = strings.TrimPrefix(nodeSrv.URL, "http://")
+				clone.RequestURI = ""
+				return http.DefaultTransport.RoundTrip(clone)
+			}),
+		},
+	}
+	sp.s.herdr.mu.Lock()
+	sp.s.herdr.remote[m.ID] = m
+	sp.s.herdr.mu.Unlock()
+	sp.nodeConnected(m.ID, m.Name, 1, base.Add(-time.Minute))
+
+	s := sp.s
+	s.sup = sp
+
+	doneA := make(chan int, 1)
+	go func() {
+		recA := httptest.NewRecorder()
+		reqA := httptest.NewRequest(http.MethodPost, "/api/update?machine="+m.ID, nil)
+		s.forward(recA, reqA, m.ID, "/api/update", nil, nil)
+		doneA <- recA.Code
+	}()
+	<-reqAStarted
+
+	// Concurrent request B returns 409 while A is still in flight.
+	recB := httptest.NewRecorder()
+	reqB := httptest.NewRequest(http.MethodPost, "/api/update?machine="+m.ID, nil)
+	s.forward(recB, reqB, m.ID, "/api/update", nil, nil)
+	if recB.Code != http.StatusConflict {
+		t.Fatalf("request B status = %d, want 409", recB.Code)
+	}
+
+	close(releaseReqA)
+	if codeA := <-doneA; codeA != http.StatusOK {
+		t.Fatalf("request A status = %d, want 200", codeA)
+	}
+
+	// Another concurrent 409 arriving after A returned 200 (before node exec) also must not clear grace.
+	recC := httptest.NewRecorder()
+	reqC := httptest.NewRequest(http.MethodPost, "/api/update?machine="+m.ID, nil)
+	s.forward(recC, reqC, m.ID, "/api/update", nil, nil)
+	if recC.Code != http.StatusConflict {
+		t.Fatalf("request C status = %d, want 409", recC.Code)
+	}
+
+	// Node disconnects for 8s and reconnects -> must stay silent.
+	sp.nodeDisconnected(m.ID, 1, base.Add(time.Second))
+	sp.nodeConnected(m.ID, m.Name, 2, base.Add(9*time.Second))
+	if kinds := nodeKinds(t, sp); kinds["node_offline"] != 0 || kinds["node_reconnect"] != 0 {
+		t.Fatalf("409 sibling must not clear A's upgrade grace, got %v", kinds)
+	}
+}
+
+// P1-4: a POST /api/update canceled before reaching the node (returning 502)
+// must NOT leave stale upgrading grace that swallows an independent disconnect.
+func TestForwardedUpdateCanceled502BeforeNodeLeavesNoStaleGrace(t *testing.T) {
+	base := time.Date(2026, 12, 23, 23, 0, 0, 0, time.UTC)
+	fh := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, fh)
+	cur := base
+	sp.nowFn = func() time.Time { return cur }
+
+	m := &Machine{
+		ID: "node-p14", Name: "BoxP14", Online: true, epoch: 1,
+		client: &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return nil, errors.New("dial canceled before reaching node")
+			}),
+		},
+	}
+	sp.s.herdr.mu.Lock()
+	sp.s.herdr.remote[m.ID] = m
+	sp.s.herdr.mu.Unlock()
+	sp.nodeConnected(m.ID, m.Name, 1, base.Add(-time.Minute))
+
+	s := sp.s
+	s.sup = sp
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/update?machine="+m.ID, nil).WithContext(ctx)
+	s.forward(rec, req, m.ID, "/api/update", nil, nil)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("canceled forward status = %d, want 502", rec.Code)
+	}
+
+	// 2s later, an independent real 8s disconnect occurs -> must log offline & reconnect.
+	sp.nodeDisconnected(m.ID, 1, base.Add(2*time.Second))
+	sp.nodeConnected(m.ID, m.Name, 2, base.Add(10*time.Second))
+	if kinds := nodeKinds(t, sp); kinds["node_offline"] != 1 || kinds["node_reconnect"] != 1 {
+		t.Fatalf("pre-node 502 must not leave stale grace, want offline=1 reconnect=1, got %v", kinds)
+	}
+}
+
+// P1-5: a slow download taking 95s before returning 200 must start the 90s
+// restart grace when 200 is returned, not when the request began.
+func TestForwardedUpdateSlowDownload95sStartsGraceAt200(t *testing.T) {
+	base := time.Date(2026, 12, 23, 23, 0, 0, 0, time.UTC)
+	fh := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, fh)
+	var mu sync.Mutex
+	cur := base
+	sp.nowFn = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return cur
+	}
+
+	nodeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Simulate a 95s binary download before node flushes 200 and schedules exec.
+		mu.Lock()
+		cur = base.Add(95 * time.Second)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "from": "v2026.1223.1", "version": "v2026.1223.2"})
+	}))
+	defer nodeSrv.Close()
+
+	m := &Machine{
+		ID: "node-p15", Name: "BoxP15", Online: true, epoch: 1,
+		client: &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				clone := req.Clone(req.Context())
+				clone.URL.Scheme = "http"
+				clone.URL.Host = strings.TrimPrefix(nodeSrv.URL, "http://")
+				clone.RequestURI = ""
+				return http.DefaultTransport.RoundTrip(clone)
+			}),
+		},
+	}
+	sp.s.herdr.mu.Lock()
+	sp.s.herdr.remote[m.ID] = m
+	sp.s.herdr.mu.Unlock()
+	sp.nodeConnected(m.ID, m.Name, 1, base.Add(-time.Minute))
+
+	s := sp.s
+	s.sup = sp
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/update?machine="+m.ID, nil)
+	s.forward(rec, req, m.ID, "/api/update", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("slow update status = %d, want 200", rec.Code)
+	}
+
+	// Node restarts at t=96s and reconnects 8s later at t=104s.
+	sp.nodeDisconnected(m.ID, 1, base.Add(96*time.Second))
+	sp.nodeConnected(m.ID, m.Name, 2, base.Add(104*time.Second))
+	if kinds := nodeKinds(t, sp); kinds["node_offline"] != 0 || kinds["node_reconnect"] != 0 {
+		t.Fatalf("slow 95s download followed by 8s restart must be suppressed, got %v", kinds)
+	}
+}
+
+// P1-6: if a planned-upgrade disconnect crosses the 90s grace boundary between
+// two periodic scans (e.g. scanned at 89.9s, reconnected at 90.1s), reconnect
+// must backfill node_offline and record node_reconnect.
+func TestNodePlannedUpgradeReconnectPastGraceBetweenTicksBackfillsLogs(t *testing.T) {
+	base := time.Date(2026, 12, 23, 23, 0, 0, 0, time.UTC)
+	sp := newNodeActivitySuper(t)
+	addNodeWorker(sp, "node-p16", "working", nil)
+
+	sp.nodeConnected("node-p16", "BoxP16", 1, base.Add(-time.Minute))
+	sp.markNodeUpgrading("node-p16", base)
+
+	disconnectAt := base.Add(time.Second)
+	sp.nodeDisconnected("node-p16", 1, disconnectAt)
+
+	// Periodic scan at 89.9s: still inside 90s grace -> 0 logs.
+	sp.maybeSurfaceOfflineAlerts(disconnectAt.Add(89*time.Second + 900*time.Millisecond))
+	if kinds := nodeKinds(t, sp); kinds["node_offline"] != 0 {
+		t.Fatalf("at 89.9s must still be inside grace, got %v", kinds)
+	}
+
+	// Node reconnects at 90.1s (past 90s grace) before the next scan.
+	sp.nodeConnected("node-p16", "BoxP16", 2, disconnectAt.Add(90*time.Second+100*time.Millisecond))
+	// Next periodic scan at 91s must not duplicate anything.
+	sp.maybeSurfaceOfflineAlerts(disconnectAt.Add(91 * time.Second))
+
+	if kinds := nodeKinds(t, sp); kinds["node_offline"] != 1 || kinds["node_reconnect"] != 1 {
+		t.Fatalf("reconnect past 90s grace between ticks must backfill offline=1 and reconnect=1, got %v", kinds)
 	}
 }

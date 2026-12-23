@@ -544,34 +544,55 @@ func (s *sseWriter) send(event string, data []byte) error {
 const hubRestartClientGrace = 45 * time.Second
 
 type serverRestartSignal struct {
-	mu     sync.Mutex
-	closed bool
-	reason string
-	ch     chan struct{}
+	mu        sync.Mutex
+	closed    bool
+	reason    string
+	startedAt time.Time
+	ch        chan struct{}
 }
 
-func (s *Server) restartNotify() (<-chan struct{}, bool, string) {
-	if s == nil {
-		return nil, false, ""
+func (s *Server) restartNow() time.Time {
+	if s != nil && s.sup != nil {
+		return s.sup.now()
 	}
+	return time.Now()
+}
+
+func (s *Server) restartRemainingGraceLocked(now time.Time) time.Duration {
+	if s.restart.startedAt.IsZero() {
+		return hubRestartClientGrace
+	}
+	rem := hubRestartClientGrace - now.Sub(s.restart.startedAt)
+	if rem < 0 {
+		return 0
+	}
+	return rem
+}
+
+func (s *Server) restartNotify() (<-chan struct{}, bool, string, time.Duration) {
+	if s == nil {
+		return nil, false, "", 0
+	}
+	now := s.restartNow()
 	s.restart.mu.Lock()
 	defer s.restart.mu.Unlock()
 	if s.restart.closed {
-		return nil, true, s.restart.reason
+		return nil, true, s.restart.reason, s.restartRemainingGraceLocked(now)
 	}
 	if s.restart.ch == nil {
 		s.restart.ch = make(chan struct{})
 	}
-	return s.restart.ch, false, ""
+	return s.restart.ch, false, "", 0
 }
 
-func (s *Server) restartReason() string {
+func (s *Server) restartInfo() (string, time.Duration) {
 	if s == nil {
-		return ""
+		return "", 0
 	}
+	now := s.restartNow()
 	s.restart.mu.Lock()
 	defer s.restart.mu.Unlock()
-	return s.restart.reason
+	return s.restart.reason, s.restartRemainingGraceLocked(now)
 }
 
 // beginRestart broadcasts a planned restart/shutdown notice to connected SSE
@@ -583,10 +604,12 @@ func (s *Server) beginRestart(reason string) {
 	if reason == "" {
 		reason = "shutdown"
 	}
+	now := s.restartNow()
 	s.restart.mu.Lock()
 	if !s.restart.closed {
 		s.restart.closed = true
 		s.restart.reason = reason
+		s.restart.startedAt = now
 		if s.restart.ch != nil {
 			close(s.restart.ch)
 		}

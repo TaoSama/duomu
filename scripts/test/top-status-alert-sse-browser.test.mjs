@@ -34,7 +34,9 @@ after(async () => { await browser?.close(); });
 async function startSSEServer(t) {
   const sseClients = new Set();
   const apiPosts = [];
-  let rejectSSE = false;
+  let sseMode = "live"; // "live" | "503" | "restarting" | "bare200"
+  let restartingRequests = 0;
+  let bare200Requests = 0;
   const stubAPI = {
     "/api/session": '{"ok":true}',
     "/api/state": '{"ok":true,"agents":[],"shells":[],"machines":[{"id":"hub","name":"hub","local":true,"online":true}]}',
@@ -56,9 +58,22 @@ async function startSSEServer(t) {
       return;
     }
     if (u.pathname === "/api/events") {
-      if (rejectSSE) {
+      if (sseMode === "503") {
         res.writeHead(503, { "Content-Type": MIME.json });
         res.end('{"error":"restarting"}');
+        return;
+      }
+      if (sseMode === "restarting") {
+        restartingRequests++;
+        res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+        res.end('retry: 50\nevent: restarting\ndata: {"reason":"upgrade","grace_ms":45000}\n\n');
+        return;
+      }
+      if (sseMode === "bare200") {
+        bare200Requests++;
+        res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+        res.flushHeaders?.();
+        res.end();
         return;
       }
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
@@ -101,10 +116,16 @@ async function startSSEServer(t) {
       for (const c of sseClients) c.write(frame);
     },
     setRejectSSE(down) {
-      rejectSSE = Boolean(down);
+      sseMode = down ? "503" : "live";
     },
-    emitRestartingAndClose(reason = "upgrade", graceMs = 45000) {
-      const frame = `retry: 1000\nevent: restarting\ndata: ${JSON.stringify({ reason, grace_ms: graceMs })}\n\n`;
+    setSSEMode(mode) {
+      sseMode = mode;
+    },
+    get restartingRequests() { return restartingRequests; },
+    get bare200Requests() { return bare200Requests; },
+    resetModeCounts() { restartingRequests = 0; bare200Requests = 0; },
+    emitRestartingAndClose(reason = "upgrade", graceMs = 45000, retryMs = 1000) {
+      const frame = `retry: ${retryMs}\nevent: restarting\ndata: ${JSON.stringify({ reason, grace_ms: graceMs })}\n\n`;
       for (const c of [...sseClients]) {
         c.write(frame);
         c.end();
@@ -353,6 +374,56 @@ test("native SSE: Hub restart/upgrade stays silent while real sustained outage a
     await page.clock.fastForward(20000);
     assert.equal(await page.locator('.ta-row[data-alert-id="sse:disconnected"]').count(), 0, `planned restart stays silent at 20s (${lang})`);
     await page.clock.fastForward(26000);
+    await sseRow.waitFor({ state: "visible" });
+
+    // Recover before adversarial P1-1 / P1-2 scenarios
+    srv.setSSEMode("live");
+    await page.locator('.ta-row[data-alert-id="sse:disconnected"] [data-ta-reconnect]').click();
+    await waitSSE(true);
+    await sseRow.waitFor({ state: "hidden" });
+
+    // 5) P1-1: repeated reconnects that only receive `event: restarting` + EOF must NOT extend the 45s deadline!
+    srv.resetModeCounts();
+    srv.setSSEMode("restarting");
+    srv.emitRestartingAndClose("upgrade", 45000, 50);
+    await waitSSE(false);
+    // Let native EventSource reconnect (retry: 50ms wall clock) and receive >= 5 restarting + EOF responses over ~40s fake clock
+    for (let step = 1; step <= 5; step++) {
+      const deadline = Date.now() + 3000;
+      while (srv.restartingRequests < step && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.ok(srv.restartingRequests >= step, `expected restarting reconnect #${step}, got ${srv.restartingRequests} (${lang})`);
+      await page.clock.fastForward(8000);
+    }
+    assert.equal(await page.locator('.ta-row[data-alert-id="sse:disconnected"]').count(), 0, `still silent at 40s (${lang})`);
+    await page.clock.fastForward(6000);
+    await sseRow.waitFor({ state: "visible" });
+
+    // Recover cleanly (native EventSource with retry: 50ms auto-reconnects and clears the banner)
+    srv.setSSEMode("live");
+    await waitSSE(true);
+    await sseRow.waitFor({ state: "hidden" });
+
+    // 6) P1-2: bare HTTP 200 SSE headers + immediate EOF at 5s must NOT clear the 45s planned restart grace!
+    srv.resetModeCounts();
+    srv.setSSEMode("503");
+    srv.emitRestartingAndClose("upgrade", 45000, 50);
+    await waitSSE(false);
+    await page.clock.fastForward(4500);
+    srv.setSSEMode("bare200");
+    await page.clock.fastForward(2000);
+    const bareDeadline = Date.now() + 3000;
+    while (srv.bare200Requests < 1 && Date.now() < bareDeadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.ok(srv.bare200Requests >= 1, `expected >= 1 bare 200 reconnect, got ${srv.bare200Requests} (${lang})`);
+    srv.setSSEMode("503");
+    // Advance to t=22.5s (16s after bare 200): MUST stay silent inside original 45s planned grace!
+    await page.clock.fastForward(16000);
+    assert.equal(await page.locator('.ta-row[data-alert-id="sse:disconnected"]').count(), 0, `bare 200 must not downgrade 45s grace to 15s (${lang})`);
+    // Advance past 45s: MUST surface disconnect alert!
+    await page.clock.fastForward(24000);
     await sseRow.waitFor({ state: "visible" });
   }
 });

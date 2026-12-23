@@ -343,13 +343,25 @@ duomuApp.register(function* (shared) {
     sseDisconnectAt = 0;
     ssePlannedRestartUntil = 0;
   }
+  function isSSEDown() {
+    return sseTransportDown || sseDisconnected;
+  }
   function notePlannedHubRestart(graceMs = SSE_RESTART_GRACE_MS, now = Date.now()) {
+    if (sseDisconnected) return;
+    // Within the same disconnect/restart episode, never refresh or extend an
+    // already-anchored planned restart deadline when repeated "restarting"
+    // frames arrive. Only accept a new window after a prior unused window
+    // expired while the stream stayed healthy.
+    if (ssePlannedRestartUntil > 0 && (sseTransportDown || sseDisconnectAt > 0 || now < ssePlannedRestartUntil)) {
+      return;
+    }
     const raw = Number(graceMs);
+    if (Number.isFinite(raw) && raw <= 0) return;
     const dur = Number.isFinite(raw) && raw > 0
       ? Math.min(SSE_RESTART_GRACE_MAX_MS, Math.max(SSE_DISCONNECT_GRACE_MS, raw))
       : SSE_RESTART_GRACE_MS;
-    const until = now + dur;
-    if (until > ssePlannedRestartUntil) ssePlannedRestartUntil = until;
+    const anchor = sseDisconnectAt > 0 ? sseDisconnectAt : now;
+    ssePlannedRestartUntil = anchor + dur;
     if (sseTransportDown && !sseDisconnected && sseDisconnectAt > 0) {
       scheduleSSEDisconnectAlert(now);
     }
@@ -526,7 +538,15 @@ duomuApp.register(function* (shared) {
     const queueBgChat = (opts) => { bgChatQueued = true; bgChatOpts = mergeChatOpts(bgChatOpts, opts); scheduleBgFlush(); };
     ev._opened = !!liveEv?._opened;
     const current = () => liveEv === ev;
-    ev.addEventListener("session-lifecycle", (e) => { if (current()) shared.lifecycleChanged(e); });
+    ev.addEventListener("session-lifecycle", (e) => {
+      if (!current()) return;
+      ev._activityAt = Date.now();
+      if (typeof markSSEConnected === "function" && markSSEConnected()) {
+        (0, shared.$)("#conn").className = "conn on";
+        if (typeof shared.renderResourceAlerts === "function") (0, shared.renderResourceAlerts)();
+      }
+      shared.lifecycleChanged(e);
+    });
     // The hub sends a named ping every 10s even when nothing changed, so an
     // idle but healthy stream never looks zombie to the resume probes.
     ev.addEventListener("ping", () => {
@@ -549,23 +569,39 @@ duomuApp.register(function* (shared) {
     ev.addEventListener("tasks-version", (e) => {
       if (!current()) return;
       ev._activityAt = Date.now();
+      if (typeof markSSEConnected === "function" && markSSEConnected()) {
+        (0, shared.$)("#conn").className = "conn on";
+        if (typeof shared.renderResourceAlerts === "function") (0, shared.renderResourceAlerts)();
+      }
       if (lastTasksVersion !== undefined && e.data !== lastTasksVersion) shared.tasksVersionChanged?.();
       lastTasksVersion = e.data;
     });
     ev.addEventListener("activity-logs", (e) => {
       if (!current()) return;
       ev._activityAt = Date.now();
+      if (typeof markSSEConnected === "function" && markSSEConnected()) {
+        (0, shared.$)("#conn").className = "conn on";
+        if (typeof shared.renderResourceAlerts === "function") (0, shared.renderResourceAlerts)();
+      }
       shared.activityLogsVersionChanged?.();
     });
     ev.addEventListener("bookmarks-version", (e) => {
       if (!current()) return;
       ev._activityAt = Date.now();
+      if (typeof markSSEConnected === "function" && markSSEConnected()) {
+        (0, shared.$)("#conn").className = "conn on";
+        if (typeof shared.renderResourceAlerts === "function") (0, shared.renderResourceAlerts)();
+      }
       if (lastBookmarksVersion !== undefined && e.data !== lastBookmarksVersion && typeof shared.bookmarksVersionChanged === "function") shared.bookmarksVersionChanged();
       lastBookmarksVersion = e.data;
     });
     ev.addEventListener("timers-version", (e) => {
       if (!current()) return;
       ev._activityAt = Date.now();
+      if (typeof markSSEConnected === "function" && markSSEConnected()) {
+        (0, shared.$)("#conn").className = "conn on";
+        if (typeof shared.renderResourceAlerts === "function") (0, shared.renderResourceAlerts)();
+      }
       if (lastTimersVersion !== undefined && e.data !== lastTimersVersion) shared.timersVersionChanged?.();
       lastTimersVersion = e.data;
     });
@@ -660,12 +696,15 @@ duomuApp.register(function* (shared) {
       if (!current()) return;
       ev._activityAt = Date.now();
       machineVersions = undefined;
-      if (typeof markSSEConnected === "function") markSSEConnected();
       // Reconnecting the stream is a background event: it must never cancel a
-      // deterministic scroll navigation in progress.
+      // deterministic scroll navigation in progress. Do NOT clear disconnect
+      // or planned-restart grace on bare HTTP 200 headers alone; wait until a
+      // real live stream frame (super/state/ping/etc.) proves the hub is back.
       ev._opened = true;
-      (0, shared.$)("#conn").className = "conn on";
-      if (typeof shared.renderResourceAlerts === "function") (0, shared.renderResourceAlerts)();
+      if (!(typeof isSSEDown === "function" && isSSEDown())) {
+        (0, shared.$)("#conn").className = "conn on";
+        if (typeof shared.renderResourceAlerts === "function") (0, shared.renderResourceAlerts)();
+      }
       // A failed startup settings read may have coincided with the restart;
       // retry once the event stream is back. The loader coalesces requests and
       // becomes a no-op after a successful read.

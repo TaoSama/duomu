@@ -145,6 +145,7 @@ test("brief transient SSE disconnect during hub restart stays silent and never f
   assert.equal(h.alertHarness.bar.hidden, true);
 
   ev.open();
+  ev.emit("ping", "");
   assert.equal(h.exports.sseDisconnected, false);
   assert.equal(h.exports.sseTransportDown, false);
   assert.equal(h.alertHarness.bar.hidden, true);
@@ -180,9 +181,10 @@ test("sustained SSE outage across reconnect retries surfaces error banner after 
   assert.equal(h.alertHarness.bar.hidden, false);
   assert.match(h.alertHarness.bar.innerHTML, /data-alert-id="sse:disconnected"/);
 
-  // Recovery clears banner immediately
+  // Recovery with a real live frame clears banner immediately
   const latest = h.instances.at(-1);
   latest.open();
+  latest.emit("ping", "");
   assert.equal(h.exports.sseDisconnected, false);
   assert.equal(h.alertHarness.bar.hidden, true);
 });
@@ -226,9 +228,10 @@ test("proactive notePlannedHubRestart survives regular SSE frames arriving befor
   h.advance(20000);
   assert.equal(h.exports.sseDisconnected, false, "planned restart grace must survive pre-drop frames");
 
-  // Reconnect at 25s clears planned restart state cleanly
+  // Reconnect at 25s with real live frame clears planned restart state cleanly
   h.advance(5000);
   ev.open();
+  ev.emit("ping", "");
   assert.equal(h.exports.sseDisconnected, false);
 
   // A subsequent UNPLANNED disconnect uses the normal 15s grace, not 45s
@@ -267,5 +270,84 @@ test("showLogin cancels any pending SSE disconnect grace timer", () => {
   h.exports.showLogin();
   h.advance(60000);
   assert.equal(h.exports.sseDisconnected, false, "showLogin must cancel pending disconnect timer");
+  assert.equal(h.alertHarness.bar.hidden, true);
+});
+
+test("P1-1: repeated restarting + EOF reconnects must NOT extend the original 45s deadline", () => {
+  const h = makeAuthHarness();
+  h.exports.connect();
+  const ev0 = h.instances[0];
+  ev0.open();
+  ev0.emit("ping", "");
+
+  // t=0: Hub announces planned restart (45s) and closes stream.
+  ev0.emit("restarting", { reason: "upgrade", grace_ms: 45000 });
+  ev0.error(true);
+
+  // 5 consecutive reconnects (at t=8s, 16s, 24s, 32s, 40s) that each only receive
+  // 200 headers + `event: restarting` (45s) + EOF.
+  for (let i = 1; i <= 5; i++) {
+    h.advance(8000);
+    const ev = h.instances.at(-1);
+    assert.ok(ev, `reconnect #${i} exists`);
+    ev.open();
+    ev.emit("restarting", { reason: "upgrade", grace_ms: 45000 });
+    ev.error(true);
+    assert.equal(h.exports.sseDisconnected, false, `still inside original 45s grace at ${i * 8}s`);
+  }
+
+  // t=46s (6s after the 40s attempt -> 46s since first restart): MUST alert!
+  h.advance(6000);
+  assert.equal(h.exports.sseDisconnected, true, "repeated restarting + EOF must still alert at 45s");
+  assert.equal(h.alertHarness.bar.hidden, false);
+  assert.match(h.alertHarness.bar.innerHTML, /data-alert-id="sse:disconnected"/);
+
+  // A 6th restarting frame after alert is already visible must not hide or reset it.
+  h.advance(2000);
+  const ev6 = h.instances.at(-1);
+  ev6.open();
+  ev6.emit("restarting", { reason: "upgrade", grace_ms: 45000 });
+  ev6.error(true);
+  assert.equal(h.exports.sseDisconnected, true, "restarting after expiry must keep disconnect alert visible");
+  assert.equal(h.alertHarness.bar.hidden, false);
+});
+
+test("P1-2: bare 200 onopen without live stream data must NOT clear planned 45s restart grace", () => {
+  const h = makeAuthHarness();
+  h.exports.connect();
+  const ev0 = h.instances[0];
+  ev0.open();
+  ev0.emit("ping", "");
+
+  // t=0: Hub announces planned restart (45s) and disconnects.
+  ev0.emit("restarting", { reason: "upgrade", grace_ms: 45000 });
+  ev0.error(false);
+
+  // t=5s: Reconnect receives ONLY bare HTTP 200 headers (onopen) and drops immediately (no live frame).
+  h.advance(5000);
+  ev0.open();
+  ev0.error(false);
+
+  // t=21s (16s after bare 200): MUST still be silent inside the original 45s planned grace!
+  h.advance(16000);
+  assert.equal(h.exports.sseDisconnected, false, "bare onopen must not downgrade 45s planned grace to 15s");
+  assert.equal(h.alertHarness.bar.hidden, true);
+
+  // t=45s (24s later): original 45s planned grace expires -> MUST alert on time!
+  h.advance(24000);
+  assert.equal(h.exports.sseDisconnected, true, "planned grace must still expire at 45s if no live frame arrives");
+  assert.equal(h.alertHarness.bar.hidden, false);
+
+  // Another bare 200 onopen + immediate error while alert is visible must NOT flicker it off!
+  ev0.open();
+  assert.equal(h.exports.sseDisconnected, true, "bare onopen must not clear visible disconnect alert before live frame");
+  ev0.error(false);
+  assert.equal(h.exports.sseDisconnected, true);
+
+  // Real live frame clears alert and restores clean state.
+  ev0.open();
+  ev0.emit("state", { ok: true, agents: [], shells: [], machines: [] });
+  assert.equal(h.exports.sseDisconnected, false, "real state frame must clear disconnect alert");
+  assert.equal(h.exports.sseTransportDown, false);
   assert.equal(h.alertHarness.bar.hidden, true);
 });
