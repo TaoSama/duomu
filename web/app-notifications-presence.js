@@ -220,6 +220,7 @@ duomuApp.register(function* (shared) {
   }
 
   function normSup(s, { live = true } = {}) {
+    s.live = !!live;
     s.hasPending = Array.isArray(s.pending);
     s.livePending = live && s.hasPending;
     s.entries ||= []; s.workers ||= []; s.pending ||= []; s.inbox_pending ||= []; s.pinned ||= []; s.leaders ||= []; s.router ||= { status: "asleep" };

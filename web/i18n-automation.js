@@ -278,6 +278,8 @@
     "alert.snoozedListHeader": ["已暂隐（{n}）", "Snoozed ({n})"],
     "alert.remainingMin": ["剩余 {n} 分钟", "{n}m left"],
     "alert.remainingHr": ["剩余 {n} 小时", "{n}h left"],
+    "alert.sseDisconnected": ["实时连接已断开，正在重连", "Real-time connection lost — reconnecting"],
+    "alert.reconnectNow": ["立即重连", "Reconnect"],
     "alert.untilToday": ["今天内", "Rest of today"],
     "alert.untilChange": ["直到状态变化", "Until status changes"],
 

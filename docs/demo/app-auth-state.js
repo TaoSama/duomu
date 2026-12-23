@@ -22,6 +22,7 @@ duomuApp.register(function* (shared) {
     get view() { return view; }, set view(value) { view = value; },
     get current() { return current; }, set current(value) { current = value; },
     get connect() { return connect; },
+    get sseDisconnected() { return sseDisconnected; }, set sseDisconnected(value) { sseDisconnected = !!value; },
     get markSeen() { return markSeen; },
   };
 
@@ -485,6 +486,7 @@ duomuApp.register(function* (shared) {
     ev.addEventListener("super", (e) => {
       if (!current()) return;
       ev._activityAt = Date.now();
+      sseDisconnected = false;
       const previous = superRead.read;
       const previousRevision = Number(sup.chat_revision) || 0;
       const follow = view === "collie" && !shared.jumpPinned && (0, shared.superAtBottom)();
@@ -567,10 +569,12 @@ duomuApp.register(function* (shared) {
       if (!current()) return;
       ev._activityAt = Date.now();
       machineVersions = undefined;
+      sseDisconnected = false;
       // Reconnecting the stream is a background event: it must never cancel a
       // deterministic scroll navigation in progress.
       ev._opened = true;
       (0, shared.$)("#conn").className = "conn on";
+      if (typeof shared.renderResourceAlerts === "function") (0, shared.renderResourceAlerts)();
       // A failed startup settings read may have coincided with the restart;
       // retry once the event stream is back. The loader coalesces requests and
       // becomes a no-op after a successful read.
@@ -581,9 +585,10 @@ duomuApp.register(function* (shared) {
       shared.localShareStateReady = false;
       shared.missingSince.clear();
       shared.nextDraftPrune = Infinity;
+      sseDisconnected = true;
       (0, shared.$)("#conn").className = "conn off";
       sup = (0, shared.normSup)(sup, { live: false });
-      (0, shared.renderResourceAlerts)();
+      if (typeof shared.renderResourceAlerts === "function") (0, shared.renderResourceAlerts)();
       try { await (0, shared.api)("/api/session"); } catch {}
       // A restart can answer with an error status, which closes the stream
       // for good; open a new one or the page silently goes stale.
@@ -592,6 +597,7 @@ duomuApp.register(function* (shared) {
     liveEv = ev;
   }
   let liveEv = null;
+  let sseDisconnected = false;
   // Reconnect on resume only when the shared stream is actually dead or
   // zombie-quiet; a healthy OPEN stream survives tab switches untouched.
   document.addEventListener("visibilitychange", () => {

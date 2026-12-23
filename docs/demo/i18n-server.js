@@ -194,21 +194,119 @@
   function localizeAlertText(text) {
     if (I.getLang() !== "en" || !text) return String(text ?? "");
     let s = String(text);
+    // Summaries
     s = s.replace(/^(.+?)\s*资源危险（已暂停新派活）$/, "$1 resource critical (new dispatches paused)");
     s = s.replace(/^(.+?)\s*离线（有正在运行的任务）$/, "$1 offline (running tasks)");
     s = s.replace(/^小模型调用失败：(.+)$/, "Small model failed: $1");
     s = s.replace(/^小模型调用失败$/, "Small model failed");
+    s = s.replace(/未命名提供方/g, "Unnamed provider");
     s = s.replace(/^(.+?)\s*会话\s+(\S+)\s+提示词缓存命中率\s+(\d+%)\s*，连续\s*(\d+)\s*次低于\s*(\d+%)$/,
       "$1 session $2 prompt cache hit rate $3, below $5 for $4 turns");
     s = s.replace(/^(.+?)\s*会话提示词缓存命中率\s+(\d+%)\s*，连续\s*(\d+)\s*次低于\s*(\d+%)$/,
       "$1 session prompt cache hit rate $2, below $4 for $3 turns");
+
+    // Resource / node / cache reasons
     s = s.replace(/可用内存\s+/g, "Available memory ");
-    s = s.replace(/连续失败\s*(\d+)\s*次（([^）]+)）/g, "Failed $1 times in a row ($2)");
-    s = s.replace(/连续失败\s*(\d+)\s*次/g, "Failed $1 times in a row");
+    s = s.replace(/，\s*PSI\s+full=/g, ", PSI full=");
+    s = s.replace(/1m\s*负载\s*([0-9.]+)\s*\/\s*(\d+)\s*核/g, "1m load $1 / $2 cores");
     s = s.replace(/已离线\s*([^\s；;]+)/g, "Offline for $1");
     s = s.replace(/；建议手动检查网关或账号/g, "; check the gateway or account");
     s = s.replace(/建议手动检查网关或账号/g, "Check the gateway or account");
-    return s;
+
+    // Small-model failure stats & structured reason sections
+    s = s.replace(/连续失败\s*(\d+)\s*次（累计\s*(\d+)\s*次，([^）]+)）/g, "Failed $1 times in a row ($2 total, $3)");
+    s = s.replace(/连续失败\s*(\d+)\s*次（([^）]+)）/g, "Failed $1 times in a row ($2)");
+    s = s.replace(/连续失败\s*(\d+)\s*次/g, "Failed $1 times in a row");
+    s = s.replace(/近\s*(\d+)\s*分钟失败\s*(\d+)\/(\d+)\s*次（(\d+%)，([^）]+)）/g, "$2/$3 failed in last $1m ($4, $5)");
+    s = s.replace(/近\s*(\d+)\s*分钟失败\s*(\d+)\/(\d+)\s*次（(\d+%)）/g, "$2/$3 failed in last $1m ($4)");
+    s = s.replace(/；使用方：/g, "; Used by: ");
+    s = s.replace(/^使用方：/g, "Used by: ");
+    s = s.replace(/；最近报错：/g, "; Last error: ");
+    s = s.replace(/^最近报错：/g, "Last error: ");
+    s = s.replace(/；建议：/g, "; Suggestion: ");
+    s = s.replace(/^建议：/g, "Suggestion: ");
+
+    // Small-model usage labels
+    s = s.replace(/飞书规则「([^」]+)」/g, 'Feishu rule "$1"');
+    s = s.replace(/微信规则「([^」]+)」/g, 'WeChat rule "$1"');
+    s = s.replace(/消息规则「([^」]+)」/g, 'Message rule "$1"');
+    s = s.replace(/飞书规则/g, "Feishu rule");
+    s = s.replace(/微信规则/g, "WeChat rule");
+    s = s.replace(/消息规则/g, "Message rule");
+    s = s.replace(/知识库整理/g, "KB indexing");
+    s = s.replace(/小模型调用/g, "Small model calls");
+    s = s.replace(/等\s*(\d+)\s*项/g, " ($1 total)");
+
+    // Small-model HTTP & error categories
+    s = s.replace(/上游返回 HTTP 400（请求参数错误）/g, "Upstream HTTP 400 (bad request)");
+    s = s.replace(/上游返回 HTTP 401（鉴权失败）/g, "Upstream HTTP 401 (unauthorized)");
+    s = s.replace(/上游返回 HTTP 402（余额不足）/g, "Upstream HTTP 402 (insufficient balance)");
+    s = s.replace(/上游返回 HTTP 403（无权限或被拒绝）/g, "Upstream HTTP 403 (forbidden)");
+    s = s.replace(/上游返回 HTTP 404（接口或模型不存在）/g, "Upstream HTTP 404 (endpoint or model not found)");
+    s = s.replace(/上游返回 HTTP 408（请求超时）/g, "Upstream HTTP 408 (request timeout)");
+    s = s.replace(/上游返回 HTTP 429（请求限流或额度不足）/g, "Upstream HTTP 429 (rate limited or quota exceeded)");
+    s = s.replace(/上游返回 HTTP 500（上游内部错误）/g, "Upstream HTTP 500 (internal server error)");
+    s = s.replace(/上游返回 HTTP 502（上游网关异常）/g, "Upstream HTTP 502 (bad gateway)");
+    s = s.replace(/上游返回 HTTP 503（上游服务不可用）/g, "Upstream HTTP 503 (service unavailable)");
+    s = s.replace(/上游返回 HTTP 504（上游网关超时）/g, "Upstream HTTP 504 (gateway timeout)");
+    s = s.replace(/上游返回 HTTP (\d+)/g, "Upstream HTTP $1");
+    s = s.replace(/模型不存在（model_not_found）/g, "Model not found (model_not_found)");
+    s = s.replace(/返回不是合法 JSON/g, "Invalid JSON response");
+    s = s.replace(/返回内容无法解析/g, "Unparseable response");
+    s = s.replace(/执行电脑离线/g, "Execution machine offline");
+    s = s.replace(/网络连接失败/g, "Network connection failed");
+    s = s.replace(/请求超时/g, "Request timed out");
+    s = s.replace(/调用失败/g, "Call failed");
+
+    // Small-model advice sentences
+    s = s.replace(/到「自动化 → 接入 → 小模型」、对应消息回复规则或「自动化 → 知识库 → 设置」切换模型/g,
+      "Switch model in Automation -> Integrations -> Small Model, message reply rules, or Automation -> Knowledge Base -> Settings");
+    s = s.replace(/到「自动化 → 接入 → 小模型」或「接入 → 飞书 → 消息回复规则」切换模型/g,
+      "Switch model in Automation -> Integrations -> Small Model or Integrations -> Feishu -> Reply rules");
+    s = s.replace(/到「自动化 → 接入 → 小模型」或对应消息回复规则切换模型/g,
+      "Switch model in Automation -> Integrations -> Small Model or message reply rules");
+    s = s.replace(/到「自动化 → 接入 → 小模型」或「自动化 → 知识库 → 设置」切换模型/g,
+      "Switch model in Automation -> Integrations -> Small Model or Automation -> Knowledge Base -> Settings");
+    s = s.replace(/到「自动化 → 接入 → 小模型」检查配置或切换模型/g,
+      "Check settings or switch model in Automation -> Integrations -> Small Model");
+    s = s.replace(/到「接入 → 小模型」、回复规则或知识库设置换模型/g,
+      "Switch model in Integrations -> Small Model, reply rules, or KB settings");
+    s = s.replace(/到「接入 → 小模型」或飞书回复规则换模型/g,
+      "Switch model in Integrations -> Small Model or Feishu reply rules");
+    s = s.replace(/到「接入 → 小模型」或对应回复规则换模型/g,
+      "Switch model in Integrations -> Small Model or reply rules");
+    s = s.replace(/到「接入 → 小模型」或知识库设置换模型/g,
+      "Switch model in Integrations -> Small Model or KB settings");
+    s = s.replace(/到「接入 → 小模型」检查或换模型/g,
+      "Check or switch model in Integrations -> Small Model");
+
+    // Failover / quota reset hints in Chinese
+    s = s.replace(/(?:等待|预计|约)?(?:配额|额度)?(?:将于|将在)?\s*(\d+)\s*天后(?:重置|恢复)/g, "resets in $1d");
+    s = s.replace(/(?:等待|预计|约)?(?:配额|额度)?(?:将于|将在)?\s*(\d+)\s*小时后(?:重置|恢复)/g, "resets in $1h");
+    s = s.replace(/(?:等待|预计|约)?(?:配额|额度)?(?:将于|将在)?\s*(\d+)\s*分钟后(?:重置|恢复)/g, "resets in $1m");
+    s = s.replace(/(?:等待|预计)?(?:配额|额度)?(?:将于|将在)?\s*(\d{1,2})月(\d{1,2})日\s*(\d{1,2}:\d{2})\s*(?:重置|恢复)/g, "resets $1/$2 at $3");
+    s = s.replace(/(?:等待|预计)?(?:配额|额度)?(?:将于|将在)?\s*今天\s*(\d{1,2}:\d{2})\s*(?:重置|恢复)/g, "resets today at $1");
+    s = s.replace(/(?:等待|预计)?(?:配额|额度)?(?:将于|将在)?\s*明天\s*(\d{1,2}:\d{2})\s*(?:重置|恢复)/g, "resets tomorrow at $1");
+    s = s.replace(/(?:等待|预计)?(?:配额|额度)?(?:将于|将在)?\s*后天\s*(\d{1,2}:\d{2})\s*(?:重置|恢复)/g, "resets in 2 days at $1");
+    s = s.replace(/(?:等待|预计)?(?:配额|额度)?(?:将于|将在)?\s*(\d{4}-\d{1,2}-\d{1,2}[T ]\d{1,2}:\d{2}(?::\d{2})?(?:\s*[A-Z]{2,5}|\s*[+-]\d{2}:?\d{2})?)\s*(?:重置|恢复)/g, "resets at $1");
+    s = s.replace(/(?:等待|预计)?(?:配额|额度)?(?:将于|将在)?\s*(\d{1,2}:\d{2})\s*(?:重置|恢复)/g, "resets at $1");
+    s = s.replace(/重置时间[：:]\s*/g, "resets at ");
+    s = s.replace(/重置于\s*/g, "resets at ");
+    s = s.replace(/重置[：:]\s*/g, "resets ");
+    s = s.replace(/今天/g, "today");
+    s = s.replace(/明天/g, "tomorrow");
+    s = s.replace(/后天/g, "in 2 days");
+    s = s.replace(/(\d+)\s*小时后/g, "in $1h");
+    s = s.replace(/(\d+)\s*分钟后/g, "in $1m");
+    s = s.replace(/(\d+)\s*天后/g, "in $1d");
+    s = s.replace(/(?:等待|预计)?(?:配额|额度)?(?:将于|将在)/g, "resets");
+    s = s.replace(/重置/g, "reset");
+    s = s.replace(/恢复/g, "recovery");
+
+    // Normalize any residual full-width punctuation in localized output
+    s = s.replace(/；\s*/g, "; ").replace(/、/g, ", ").replace(/，\s*/g, ", ").replace(/：\s*/g, ": ");
+    s = s.replace(/（/g, " (").replace(/）/g, ")").replace(/「/g, '"').replace(/」/g, '"');
+    return s.replace(/\s{2,}/g, " ").trim();
   }
 
   I.registerLocalizers({ localizeQuotaText, localizeEventText, localizeServerText, localizeAlertText });

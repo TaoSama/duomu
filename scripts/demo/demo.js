@@ -536,6 +536,7 @@
   }
 
   let failoverProbeUnsupported = failoverQuery.get("failoverProbe") === "unsupported";
+  let failoverResetHint = failoverQuery.get("failoverResetHint") || "";
   function demoFailoverView() {
     if (!failoverDemo) return {};
     const fallback = {
@@ -546,6 +547,7 @@
       same_alias_banner_dismiss: failoverDismissed, ready_dismissed_at: failoverDismissed ? ago(0) : "",
       primary_probe_unsupported: failoverProbeUnsupported,
       primary_cooldown_end: failoverPhase === "primary_ready" ? ago(60) : primaryReset,
+      ...(failoverResetHint ? { reset_hint: failoverResetHint } : {}),
       recovery_entry_id: failoverPhase === "exhausted" ? quotaEntry.id : "", recent_recovery_at: soonestReset,
       first_spare: { id: failoverChain[0].id, number: 1 },
       slots: failoverChain.map((slot, i) => ({ id: slot.id, status: i === 2 ? "limited" : "healthy", ...(i === 2 ? { cooldown_end: soonestReset } : {}) })),
@@ -842,6 +844,27 @@
     failoverPhase = phase;
     failoverGeneration++;
     pushAll();
+  };
+  window.demoFailoverResetHint = (hint) => {
+    failoverResetHint = String(hint || "");
+    pushAll();
+  };
+  window.demoSSEDisconnect = () => {
+    for (const s of streams) {
+      if (s.path === "/api/events") {
+        s.readyState = 0;
+        s.onerror?.({});
+      }
+    }
+  };
+  window.demoSSEReconnect = () => {
+    for (const s of streams) {
+      if (s.path === "/api/events") {
+        s.readyState = 1;
+        s.onopen?.({});
+        s.prime();
+      }
+    }
   };
 
   const larkThread = "ext:larkx:oc_1#m2";

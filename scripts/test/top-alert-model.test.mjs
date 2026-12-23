@@ -136,3 +136,79 @@ test("muting a resource alert does not break its snooze signature", () => {
   })[0];
   assert.equal(unmuted.signature, muted.signature);
 });
+
+test("until-status-changes snooze auto-restores when only reason or failover reset_hint changes", () => {
+  const M = loadModel();
+  const now = 1_766_500_000_000;
+
+  const r1 = M.buildItems({
+    resourceAlerts: [{ id: "sm-1", kind: "small_model_fail", severity: "danger", summary: "Small model failed", reason: "HTTP 502" }],
+    nowMs: now,
+  })[0];
+  const r2 = M.buildItems({
+    resourceAlerts: [{ id: "sm-1", kind: "small_model_fail", severity: "danger", summary: "Small model failed", reason: "HTTP 429 rate limited" }],
+    nowMs: now,
+  })[0];
+  assert.notEqual(r1.signature, r2.signature, "reason must be included in resourceSignature");
+
+  // Mode "change" immediately restores on reason change
+  const changeMap = M.snoozeItem({}, r1, "change", now);
+  const afterReasonChange = M.reconcileSnoozed([r2], changeMap, now + 5000);
+  assert.equal(afterReasonChange.visible.length, 1);
+  assert.equal(afterReasonChange.snoozed.length, 0);
+  assert.equal(afterReasonChange.changed, true);
+
+  // Timed snooze (1h) stays quiet across minor reason ticks while keeping escalation auto-restore
+  const timedMap = M.snoozeItem({}, r1, "1h", now);
+  const afterTimedTick = M.reconcileSnoozed([r2], timedMap, now + 60_000);
+  assert.equal(afterTimedTick.visible.length, 0);
+  assert.equal(afterTimedTick.snoozed.length, 1);
+
+  // Failover reset_hint change also restores "change" snooze
+  const fb1 = M.buildItems({
+    failover: { phase: "active", current_slot_id: "fb_1", current_slot_number: 1, switch_gen: 1, reset_hint: "18:00" },
+    failoverView: { sev: "info", text: "Backup #1 running", actions: [] },
+  })[0];
+  const fb2 = M.buildItems({
+    failover: { phase: "active", current_slot_id: "fb_1", current_slot_number: 1, switch_gen: 1, reset_hint: "20:00" },
+    failoverView: { sev: "info", text: "Backup #1 running", actions: [] },
+  })[0];
+  const fbChangeMap = M.snoozeItem({}, fb1, "change", now);
+  const fbRestored = M.reconcileSnoozed([fb2], fbChangeMap, now + 5000);
+  assert.equal(fbRestored.visible.length, 1);
+  assert.equal(fbRestored.snoozed.length, 0);
+});
+
+test("main SSE disconnect enters unified sorted stack at error severity", () => {
+  const M = loadModel();
+  const items = M.buildItems({
+    resourceAlerts: [
+      { id: "c1", kind: "cache_low", severity: "warn", summary: "cache low" },
+      { id: "r1", kind: "resource_critical", severity: "danger", summary: "resource critical" },
+    ],
+    failover: { phase: "active", current_slot_id: "fb_1", current_slot_number: 1, switch_gen: 1 },
+    failoverView: { sev: "info", text: "Backup #1 running", actions: [] },
+    sseDisconnected: true,
+    sseView: { sev: "error", title: "Real-time connection lost", actions: ["<button>Reconnect</button>"] },
+  });
+  assert.deepEqual(Array.from(items, (i) => [i.id, i.sev, i.source]), [
+    ["r1", "fatal", "resource"],
+    ["sse:disconnected", "error", "sse"],
+    ["c1", "warn", "resource"],
+    ["router:failover", "info", "failover"],
+  ]);
+});
+
+test("readSnoozed and writeSnoozed degrade safely when localStorage getter throws SecurityError", () => {
+  const ctx = { window: {}, console, Date, JSON, Math, Number, String, Object, Array, Set };
+  Object.defineProperty(ctx, "localStorage", {
+    get() { throw new Error("SecurityError: storage blocked"); },
+    configurable: true,
+  });
+  ctx.globalThis = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(source, ctx);
+  const M = ctx.window.duomuTopAlerts;
+  assert.deepEqual({ ...M.readSnoozed() }, {});
+  assert.doesNotThrow(() => M.writeSnoozed({ a: { mode: "1h", until: Date.now() + 3600000, sevRank: 1, signature: "s", snoozedAt: 1 } }));
+});

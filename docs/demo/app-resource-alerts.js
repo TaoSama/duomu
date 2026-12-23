@@ -141,12 +141,12 @@ duomuApp.register(function* (shared) {
     return tx("alert.remainingMin", "剩余 {n} 分钟", { n: mins });
   }
 
-  function openRecallMenu(anchor) {
-    if (!ensurePop() || !lastSnoozed.length) return;
-    if (recallAnchor) {
-      closePop(true);
-      return;
-    }
+  function renderRecallPopContent(preserveFocus = false) {
+    if (!pop) return;
+    const activeEl = preserveFocus && typeof document !== "undefined" ? document.activeElement : null;
+    const focusedInside = Boolean(activeEl && pop.contains?.(activeEl));
+    const focusedAct = focusedInside ? activeEl.dataset?.taAct || "" : "";
+    const focusedItemId = focusedInside ? activeEl.dataset?.itemId || "" : "";
     const nowMs = Date.now();
     const rows = lastSnoozed.map((item) => `<div class="ta-recall-row" data-sev="${esc(item.sev)}">
       <div class="ta-recall-info">
@@ -159,10 +159,29 @@ duomuApp.register(function* (shared) {
       ? `<hr class="ta-pop-sep"><button type="button" class="po" role="menuitem" data-ta-act="restore-all"><span class="ta-po-l">${ico("refresh-cw")}<span>${esc(tx("alert.restoreAll", "全部恢复"))}</span></span></button>`
       : "";
     pop.innerHTML = `<div class="ph">${esc(tx("alert.snoozedListHeader", "已暂隐（{n}）", { n: lastSnoozed.length }))}</div>${rows}${allBtn}`;
+    positionPop();
+    if (focusedInside) {
+      let target = null;
+      if (focusedAct === "restore" && focusedItemId) {
+        const safeId = globalThis.CSS?.escape ? globalThis.CSS.escape(focusedItemId) : focusedItemId;
+        target = pop.querySelector?.(`[data-ta-act="restore"][data-item-id="${safeId}"]`);
+      } else if (focusedAct === "restore-all") {
+        target = pop.querySelector?.('[data-ta-act="restore-all"]');
+      }
+      (target || pop.querySelector?.("button:not([disabled])"))?.focus?.({ preventScroll: true });
+    }
+  }
+
+  function openRecallMenu(anchor) {
+    if (!ensurePop() || !lastSnoozed.length) return;
+    if (recallAnchor) {
+      closePop(true);
+      return;
+    }
     recallAnchor = anchor;
     anchor.setAttribute("aria-expanded", "true");
     pop.hidden = false;
-    positionPop();
+    renderRecallPopContent(false);
     pop.querySelector("button:not([disabled])")?.focus({ preventScroll: true });
     if (isNarrow()) shared.trackOverlay?.(pop, () => openRecallMenu(anchor), () => closePop(false));
   }
@@ -242,12 +261,24 @@ duomuApp.register(function* (shared) {
     if (!fallback || !recovery?.failoverBar) return { fallback: null, failoverView: null };
     const view = recovery.failoverBar(fallback, { esc, ico: (n) => (0, shared.ico)(n), labels: agentLabels() });
     if (!view) return { fallback, failoverView: null };
-    const hint = fallback.reset_hint ? globalThis.DuomuI18n?.t?.("fallback.primaryResetHint", { hint: fallback.reset_hint }) || "" : "";
+    const localizedHint = fallback.reset_hint ? localize(fallback.reset_hint) : "";
+    const hint = localizedHint ? globalThis.DuomuI18n?.t?.("fallback.primaryResetHint", { hint: localizedHint }) || "" : "";
     const at = recovery.recoveryDate?.(fallback.primary_cooldown_end) || "";
     if (hint && ["active", "primary_ready", "exhausted"].includes(fallback.phase)) {
       Object.assign(view, { hint, at });
     }
     return { fallback, failoverView: view };
+  }
+
+  function buildSSEView(sseDown) {
+    if (!sseDown) return null;
+    return {
+      sev: "error",
+      status: "disconnected",
+      title: tx("alert.sseDisconnected", "实时连接已断开，正在重连"),
+      reason: "",
+      actions: [`<button type="button" class="btn small ghost ta-biz" data-ta-reconnect>${esc(tx("alert.reconnectNow", "立即重连"))}</button>`],
+    };
   }
 
   function resourceActionsHTML(item) {
@@ -281,7 +312,7 @@ duomuApp.register(function* (shared) {
 
   function rowActionsHTML(item) {
     if (inlineSnoozeId === item.id) return inlineSnoozeHTML(item);
-    const bizActions = item.source === "failover"
+    const bizActions = item.source === "failover" || item.source === "sse"
       ? (item.actions || []).join("")
       : resourceActionsHTML(item);
     const muteTitle = item.muted
@@ -362,32 +393,42 @@ duomuApp.register(function* (shared) {
     const M = model();
     const nowMs = Date.now();
     const alerts = resourceAlerts();
+    const sseDown = Boolean(shared.sseDisconnected || shared.sup?.sse_disconnected);
+    const sseView = buildSSEView(sseDown);
     const { fallback, failoverView } = buildFailoverView();
     const items = M
-      ? M.buildItems({ resourceAlerts: alerts, failover: fallback, failoverView, localize, nowMs })
+      ? M.buildItems({ resourceAlerts: alerts, failover: fallback, failoverView, sseDisconnected: sseDown, sseView, localize, nowMs })
       : [];
 
-    // Only prune snooze records for items that were actively observed in this session
-    // and then genuinely recovered, so cold-boot empty snapshots never erase reloads.
+    // Timed snoozes (15m/1h/today) are never pruned early by transient absence
+    // (e.g. SSE disconnect/reconnect frames); only "until status changes"
+    // snoozes clear when a genuinely live, connected snapshot observes recovery.
+    const isLiveSnapshot = shared.sup?.live === true && !sseDown;
     const activeIds = new Set(items.map((item) => item.id));
     let snoozedMap = M ? M.readSnoozed() : {};
     let mapMutated = false;
-    if (M && shared.sup?.live !== false) {
+    if (M && isLiveSnapshot) {
       for (const seenId of [...seenActiveIds]) {
         if (!activeIds.has(seenId)) {
           seenActiveIds.delete(seenId);
-          if (Object.prototype.hasOwnProperty.call(snoozedMap, seenId)) {
+          if (snoozedMap[seenId]?.mode === "change") {
             snoozedMap = M.unsnoozeItem(snoozedMap, seenId);
             mapMutated = true;
           }
         }
       }
-      if (shared.sup?.router && Object.keys(shared.sup.router).length > 0 && !failoverView && Object.prototype.hasOwnProperty.call(snoozedMap, "router:failover")) {
+      if (shared.sup?.router && Object.keys(shared.sup.router).length > 0 && !failoverView && snoozedMap["router:failover"]?.mode === "change") {
         snoozedMap = M.unsnoozeItem(snoozedMap, "router:failover");
         mapMutated = true;
       }
+      for (const id of activeIds) seenActiveIds.add(id);
+    } else if (M && !sseDown && snoozedMap["sse:disconnected"]?.mode === "change") {
+      seenActiveIds.delete("sse:disconnected");
+      snoozedMap = M.unsnoozeItem(snoozedMap, "sse:disconnected");
+      mapMutated = true;
+    } else if (sseDown && activeIds.has("sse:disconnected")) {
+      seenActiveIds.add("sse:disconnected");
     }
-    for (const id of activeIds) seenActiveIds.add(id);
 
     const reconciled = M
       ? M.reconcileSnoozed(items, snoozedMap, nowMs, { pruneMissing: false })
@@ -401,9 +442,6 @@ duomuApp.register(function* (shared) {
     if (inlineSnoozeId && !reconciled.visible.some((i) => i.id === inlineSnoozeId)) {
       inlineSnoozeId = null;
     }
-    if (recallAnchor && !reconciled.snoozed.length) {
-      closePop(false);
-    }
 
     const lang = globalThis.DuomuI18n?.getLang?.() || "zh";
     const signature = JSON.stringify([
@@ -416,6 +454,10 @@ duomuApp.register(function* (shared) {
     lastSignature = signature;
 
     syncHeadRecallButton(reconciled.snoozed);
+    if (recallAnchor && pop && !pop.hidden) {
+      if (!reconciled.snoozed.length) closePop(false);
+      else renderRecallPopContent(true);
+    }
 
     if (!reconciled.visible.length) {
       bar.hidden = true;
@@ -431,6 +473,12 @@ duomuApp.register(function* (shared) {
 
   const barEl = (0, shared.$)("#resource-alert-bar");
   barEl?.addEventListener("click", async (event) => {
+    const reconnectBtn = event.target.closest("[data-ta-reconnect]");
+    if (reconnectBtn) {
+      event.stopPropagation();
+      shared.connect?.();
+      return;
+    }
     const openBtn = event.target.closest("[data-ta-snooze-open]");
     if (openBtn) {
       event.stopPropagation();
@@ -438,7 +486,9 @@ duomuApp.register(function* (shared) {
       inlineSnoozeId = openBtn.dataset.taSnoozeOpen;
       lastSignature = "";
       renderResourceAlerts();
-      barEl?.querySelector?.(".ta-inline-snooze .ta-dur-btn")?.focus?.({ preventScroll: true });
+      const capsule = barEl?.querySelector?.(".ta-inline-snooze");
+      capsule?.scrollIntoView?.({ block: "nearest" });
+      capsule?.querySelector?.(".ta-dur-btn")?.focus?.({ preventScroll: true });
       return;
     }
     const cancelBtn = event.target.closest("[data-ta-snooze-cancel]");

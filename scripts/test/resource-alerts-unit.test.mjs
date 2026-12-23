@@ -57,6 +57,9 @@ function loadAlerts(options = {}) {
     replaceChildren() { this.innerHTML = ""; },
     addEventListener() {},
   };
+  const i18nSource = readWeb("i18n.js");
+  const i18nServerSource = readWeb("i18n-server.js");
+  let connectCalls = 0;
   const shared = {
     $: (selector) => (selector === "#resource-alert-bar" ? bar : selector === "#top-alert-recall-btn" ? recallBtn : null),
     esc,
@@ -64,8 +67,10 @@ function loadAlerts(options = {}) {
     tx: (key, zh, vars) => String(zh).replace(/\{(\w+)\}/g, (_, name) => vars?.[name] ?? ""),
     AGENT_KINDS: [["claude", "Claude"], ["codex", "Codex"], ["agy", "Antigravity"]],
     aliasKind: (k) => (k === "agy" ? "antigravity" : k),
+    sseDisconnected: Boolean(options.sseDisconnected),
+    connect: () => { connectCalls++; },
     sup: {
-      live: true,
+      live: options.live !== undefined ? options.live : true,
       resource_alerts: options.alerts ?? [],
       router: options.router ?? {},
     },
@@ -102,6 +107,14 @@ function loadAlerts(options = {}) {
   sandbox.globalThis = sandbox;
   sandbox.window = sandbox;
   vm.createContext(sandbox);
+  if (options.realI18n) {
+    storage.setItem("duomu.lang", JSON.stringify(options.lang ?? "zh"));
+    vm.runInContext(i18nSource, sandbox);
+    vm.runInContext(readWeb("i18n-chat.js"), sandbox);
+    vm.runInContext(readWeb("i18n-automation.js"), sandbox);
+    vm.runInContext(i18nServerSource, sandbox);
+    shared.tx = (key, zh, vars) => sandbox.DuomuI18n.t(key, vars) ?? String(zh);
+  }
   vm.runInContext(recoverySource, sandbox);
   vm.runInContext(modelSource, sandbox);
   vm.runInContext(alertsSource, sandbox);
@@ -129,8 +142,11 @@ function loadAlerts(options = {}) {
   };
   return {
     exported, shared, bar, recallBtn, storage, dockSyncs, toasts, busyCalls, apiCalls,
+    model: sandbox.window.duomuTopAlerts,
+    get connectCalls() { return connectCalls; },
     clickMute: (id) => clickTarget("[data-resource-mute]", { resourceMute: id }),
     clickDismiss: (id) => clickTarget("[data-resource-dismiss]", { resourceDismiss: id, taDismiss: id }),
+    clickReconnect: () => clickTarget("[data-ta-reconnect]", {}),
     clickSnoozeOpen: (id) => clickTarget("[data-ta-snooze-open]", { taSnoozeOpen: id }),
     clickSnoozeCancel: () => clickTarget("[data-ta-snooze-cancel]"),
     clickSnoozePick: (id, dur) => clickTarget("[data-ta-pick]", { itemId: id, taPick: dur }),
@@ -335,4 +351,80 @@ test("alert strings are escaped and small_model_fail keeps switch-model link", (
   assert.match(h.bar.innerHTML, /&lt;b&gt;x&lt;\/b&gt;/);
   assert.match(h.bar.innerHTML, /a&quot;b/);
   assert.match(h.bar.innerHTML, /<a class="btn small ghost ta-biz" href="#\/auto\/hooks\/ext\/small-model">去换模型<\/a>/);
+});
+
+test("SSE disconnect shows reconnect banner in unified stack and never prunes timed or change snoozes across disconnect/onopen/reconnect", async () => {
+  const a1 = alert({ id: "ra-1", kind: "resource_critical", summary: "hub 资源危险（已暂停新派活）" });
+  const a2 = alert({ id: "sm-1", kind: "small_model_fail", summary: "小模型调用失败：gw / mini", reason: "HTTP 502" });
+  const h = loadAlerts({ alerts: [a1, a2] });
+  h.exported.renderResourceAlerts();
+
+  await h.clickSnoozeOpen("ra-1");
+  await h.clickSnoozePick("ra-1", "1h");
+  await h.clickSnoozeOpen("sm-1");
+  await h.clickSnoozePick("sm-1", "change");
+  assert.equal(h.bar.hidden, true);
+  assert.equal(Object.keys(h.model.readSnoozed(h.storage)).length, 2);
+
+  // Frame 1: SSE disconnect (onerror sets sseDisconnected=true, live=false, resource_alerts=[])
+  h.shared.sseDisconnected = true;
+  h.shared.sup.live = false;
+  h.shared.sup.resource_alerts = [];
+  h.exported.renderResourceAlerts();
+  assert.equal(h.bar.hidden, false);
+  assert.match(h.bar.innerHTML, /data-alert-id="sse:disconnected"/);
+  assert.match(h.bar.innerHTML, /data-ta-reconnect/);
+  assert.equal(Object.keys(h.model.readSnoozed(h.storage)).length, 2, "disconnect must not prune snoozed records");
+
+  // Reconnect button invokes shared.connect
+  await h.clickReconnect();
+  assert.equal(h.connectCalls, 1);
+
+  // Frame 2: SSE onopen fires before the fresh live super snapshot arrives
+  h.shared.sseDisconnected = false;
+  h.exported.renderResourceAlerts();
+  assert.equal(h.bar.hidden, true, "SSE disconnect banner disappears immediately on onopen");
+  assert.equal(Object.keys(h.model.readSnoozed(h.storage)).length, 2, "onopen before live super must not prune snoozed records");
+
+  // Frame 3: Fresh live super snapshot arrives with both alerts still active -> both remain snoozed!
+  h.shared.sup.live = true;
+  h.shared.sup.resource_alerts = [a1, a2];
+  h.exported.renderResourceAlerts();
+  assert.equal(h.bar.hidden, true, "both snoozed alerts stay hidden after SSE reconnect");
+  assert.match(h.recallBtn.innerHTML, /<span class="ta-recall-badge">2<\/span>/);
+});
+
+test("English localization strips Chinese from real small_model_fail reason and failover reset_hint including title attr", () => {
+  const h = loadAlerts({
+    lang: "en",
+    realI18n: true,
+    alerts: [
+      alert({
+        id: "sm-real",
+        kind: "small_model_fail",
+        summary: "小模型调用失败：OpenAI / gpt-4o-mini",
+        reason: "连续失败 3 次（累计 5 次，15:18–15:21）；使用方：知识库整理、小模型调用；最近报错：上游返回 HTTP 429（请求限流或额度不足）；建议：到「自动化 → 接入 → 小模型」或「自动化 → 知识库 → 设置」切换模型",
+      }),
+      alert({
+        id: "ra-real",
+        kind: "resource_critical",
+        summary: "hub 资源危险（已暂停新派活）",
+        reason: "可用内存 1.2 GiB / 32.0 GiB (3.8%)，PSI full=12.4；1m 负载 14.50 / 8 核",
+      }),
+    ],
+    router: {
+      fallback: {
+        phase: "active",
+        current_slot_id: "fb_1",
+        current_slot_number: 1,
+        current: { kind: "codex", alias: "codex-pool" },
+        primary_cooldown_end: new Date(Date.now() + 3600_000).toISOString(),
+        reset_hint: "等待配额明天 09:00 重置",
+      },
+    },
+  });
+  h.exported.renderResourceAlerts();
+  assert.doesNotMatch(h.bar.innerHTML, /[\u4e00-\u9fff]/, `English HTML leaked Chinese: ${h.bar.innerHTML}`);
+  assert.match(h.bar.innerHTML, /Upstream HTTP 429/);
+  assert.match(h.bar.innerHTML, /Primary reset hint: resets tomorrow at 09:00/);
 });

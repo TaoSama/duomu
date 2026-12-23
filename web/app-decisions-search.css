@@ -121,14 +121,18 @@
 .need:hover .go { color: var(--fg); }
 
 /* unified top status & alert bar (fatal > error > warn > info) */
-.resource-alert-bar { display: flex; flex-direction: column; flex: none; min-width: 0; }
+.resource-alert-bar {
+  display: flex; flex-direction: column; flex: none; min-width: 0;
+  max-height: min(220px, calc(var(--vh, 100vh) * 0.32));
+  overflow-y: auto; overscroll-behavior: contain;
+}
 .resource-alert-bar[hidden] { display: none; }
 .ta-row {
   --ta-color: var(--info);
   --ta-bg: color-mix(in srgb, var(--info) 4.5%, var(--bg));
   --ta-border: color-mix(in srgb, var(--info) 20%, var(--line));
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  min-height: 36px; padding: 2px 16px;
+  flex: none; min-height: 36px; padding: 2px 16px;
   background: var(--ta-bg);
   border-bottom: var(--bw) solid var(--ta-border);
   color: var(--ta-color);
@@ -197,7 +201,7 @@
 
 /* Inline quick-snooze duration pill capsule (zero-modal in-row expansion) */
 .ta-inline-snooze {
-  display: inline-flex; align-items: center; gap: 2px; height: 32px; padding: 2px 3px;
+  display: inline-flex; align-items: center; gap: 2px; min-height: var(--seg-h); padding: 0 2px;
   border-radius: calc(8px * var(--round));
   background: color-mix(in srgb, var(--bg) 90%, var(--bg-3));
   border: var(--bw) solid var(--line-2);
@@ -208,7 +212,7 @@
 }
 .ta-dur-btn {
   display: inline-flex; align-items: center; justify-content: center;
-  height: 26px; padding: 0 8px; border: 0; border-radius: calc(6px * var(--round));
+  height: var(--seg-h); padding: 0 8px; border: 0; border-radius: calc(6px * var(--round));
   background: transparent; color: var(--fg); font-size: var(--fs-small); font-weight: var(--fw-medium);
   white-space: nowrap; cursor: pointer;
 }
@@ -249,7 +253,7 @@
 .ta-recall-title { display: flex; align-items: center; gap: 7px; font-size: var(--fs-meta); font-weight: var(--fw-medium); color: var(--fg); }
 .ta-recall-title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ta-recall-sub { font-size: var(--fs-small); color: var(--t-meta); padding-inline-start: 22px; }
-.ta-recall-row .btn.small { height: 28px; padding: 0 9px; font-size: var(--fs-small); flex: none; }
+.ta-recall-row .btn.small { padding: 0 10px; flex: none; }
 
 @media (max-width: 1100px) {
   .ta-reason { display: none; }
@@ -257,15 +261,17 @@
 @media (pointer: coarse) {
   .ta-row { padding: 7px 16px; }
   .ta-row[data-sev="fatal"] { padding-inline-start: 13px; }
-  .ta-acts { gap: 8px; }
+  .ta-acts { gap: 12px; }
   .ta-acts .btn.small { position: relative; height: 32px; min-height: 32px; }
   .ta-acts .btn.small::after { content: ""; position: absolute; inset: calc(-7px - var(--bw)) 0; }
   .ta-acts .ta-icon-act { position: relative; width: 32px; height: 32px; min-width: 32px; min-height: 32px; }
-  .ta-acts .ta-icon-act::after { content: ""; position: absolute; inset: -7px; }
-  .ta-dur-btn { position: relative; height: 28px; min-height: 28px; }
-  .ta-dur-btn::after { content: ""; position: absolute; inset: -8px 0; }
+  .ta-acts .ta-icon-act::after { content: ""; position: absolute; inset: -6px; }
+  .ta-inline-snooze { height: auto; min-height: 44px; padding: 2px; gap: 2px; flex-wrap: wrap; }
+  .ta-dur-btn { min-width: 44px; min-height: 44px; height: 44px; padding: 0 10px; }
+  .ta-dur-btn.cancel { min-width: 44px; padding: 0; }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .resource-alert-bar { max-height: min(360px, calc(var(--vh, 100vh) * 0.43)); }
   .ta-row { flex-wrap: wrap; padding: 8px 12px; gap: 6px 10px; }
   .ta-row[data-sev="fatal"] { padding-inline-start: 9px; }
   .ta-main { flex: 1 1 220px; align-items: flex-start; }
@@ -280,9 +286,9 @@
   .ta-acts .btn.small::after { content: ""; position: absolute; inset: calc(-8px - var(--bw)) 0; }
   .ta-acts .ta-icon-act { position: relative; width: 30px; height: 30px; min-width: 30px; min-height: 30px; }
   .ta-acts .ta-icon-act::after { content: ""; position: absolute; inset: -8px; }
-  .ta-inline-snooze { height: auto; min-height: 30px; flex-wrap: wrap; }
-  .ta-dur-btn { position: relative; height: 28px; min-height: 28px; padding: 0 8px; }
-  .ta-dur-btn::after { content: ""; position: absolute; inset: -8px 0; }
+  .ta-inline-snooze { height: auto; min-height: 44px; padding: 2px; gap: 2px; flex-wrap: wrap; }
+  .ta-dur-btn { min-width: 44px; min-height: 44px; height: 44px; padding: 0 10px; }
+  .ta-dur-btn.cancel { min-width: 44px; padding: 0; }
   .ta-pop.sheet .ta-recall-row { padding: 10px 12px; }
   .ta-pop.sheet .ta-recall-row .btn.small { min-height: 44px; padding: 0 12px; font-size: var(--fs-meta); }
 }

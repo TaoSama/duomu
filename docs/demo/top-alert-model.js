@@ -45,9 +45,19 @@
     return null;
   }
 
-  function readSnoozed(storage = globalThis.localStorage) {
+  function resolveStorage(storage) {
+    if (storage !== undefined) return storage;
     try {
-      const raw = storage?.getItem?.(STORAGE_KEY);
+      return globalThis.localStorage;
+    } catch {
+      return null;
+    }
+  }
+
+  function readSnoozed(storage) {
+    try {
+      const store = resolveStorage(storage);
+      const raw = store?.getItem?.(STORAGE_KEY);
       if (!raw) return {};
       const parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
@@ -63,6 +73,7 @@
           until,
           sevRank: Number.isFinite(sevRank) ? sevRank : SEV_RANK.info,
           signature: String(rec.signature || ""),
+          baseSignature: typeof rec.baseSignature === "string" ? rec.baseSignature : "",
           snoozedAt: Number(rec.snoozedAt) || 0,
         };
       }
@@ -72,23 +83,24 @@
     }
   }
 
-  function writeSnoozed(map, storage = globalThis.localStorage) {
+  function writeSnoozed(map, storage) {
     try {
+      const store = resolveStorage(storage);
       const entries = Object.entries(map || {});
       if (!entries.length) {
-        storage?.removeItem?.(STORAGE_KEY);
+        store?.removeItem?.(STORAGE_KEY);
         return;
       }
       const trimmed = entries.length > MAX_SNOOZE_RECORDS
         ? entries.sort((a, b) => (b[1].snoozedAt || 0) - (a[1].snoozedAt || 0)).slice(0, MAX_SNOOZE_RECORDS)
         : entries;
-      storage?.setItem?.(STORAGE_KEY, JSON.stringify(Object.fromEntries(trimmed)));
+      store?.setItem?.(STORAGE_KEY, JSON.stringify(Object.fromEntries(trimmed)));
     } catch {
       /* storage unavailable or quota exceeded */
     }
   }
 
-  function resourceSignature(alert, sev) {
+  function resourceBaseSignature(alert, sev) {
     return JSON.stringify([
       "r",
       alert.id || alert.dismiss_id || "",
@@ -96,6 +108,37 @@
       alert.machine_id || "",
       sev,
       alert.summary || "",
+    ]);
+  }
+
+  function resourceSignature(alert, sev) {
+    const detail = alert.detail && typeof alert.detail === "object"
+      ? JSON.stringify(alert.detail)
+      : String(alert.detail || "");
+    return JSON.stringify([
+      "r",
+      alert.id || alert.dismiss_id || "",
+      alert.kind || "",
+      alert.machine_id || "",
+      sev,
+      alert.summary || "",
+      alert.reason || "",
+      detail,
+    ]);
+  }
+
+  function failoverBaseSignature(fallback, sev) {
+    return JSON.stringify([
+      "f",
+      fallback?.phase || "",
+      sev,
+      fallback?.current_slot_id || "",
+      fallback?.current_slot_number || 0,
+      fallback?.switch_gen || 0,
+      fallback?.ready_dismissed_at ? 1 : 0,
+      fallback?.same_alias_attempts || 0,
+      fallback?.same_alias_total_rotations || 0,
+      fallback?.primary_probe_unsupported ? 1 : 0,
     ]);
   }
 
@@ -111,12 +154,48 @@
       fallback?.same_alias_attempts || 0,
       fallback?.same_alias_total_rotations || 0,
       fallback?.primary_probe_unsupported ? 1 : 0,
+      fallback?.reset_hint || "",
     ]);
   }
 
-  function buildItems({ resourceAlerts = [], failover = null, failoverView = null, localize = (s) => s, nowMs = Date.now() } = {}) {
+  function buildItems({
+    resourceAlerts = [],
+    failover = null,
+    failoverView = null,
+    sseDisconnected = false,
+    sseView = null,
+    localize = (s) => s,
+    nowMs = Date.now(),
+  } = {}) {
     const items = [];
     let order = 0;
+
+    if (sseDisconnected) {
+      const sev = normalizeSeverity(sseView?.sev || "error");
+      const sseSig = JSON.stringify(["s", sev, sseView?.status || "disconnected"]);
+      items.push({
+        id: "sse:disconnected",
+        source: "sse",
+        sev,
+        rank: SEV_RANK[sev],
+        icon: SEV_ICON[sev],
+        order: order++,
+        title: sseView?.title || "",
+        reason: sseView?.reason || "",
+        titleAttr: "",
+        muted: false,
+        mutedUntil: "",
+        canMute: false,
+        canDismiss: false,
+        dismissId: "",
+        kind: "sse_disconnected",
+        machineId: "",
+        actions: Array.isArray(sseView?.actions) ? sseView.actions.filter(Boolean) : [],
+        signature: sseSig,
+        baseSignature: sseSig,
+        raw: sseView || { status: "disconnected" },
+      });
+    }
 
     for (const alert of Array.isArray(resourceAlerts) ? resourceAlerts : []) {
       if (!alert || alert.dismissed) continue;
@@ -141,6 +220,7 @@
         kind: alert.kind || "",
         machineId: alert.machine_id || "hub",
         signature: resourceSignature(alert, sev),
+        baseSignature: resourceBaseSignature(alert, sev),
         raw: alert,
       });
     }
@@ -167,6 +247,7 @@
         machineId: "",
         actions: Array.isArray(failoverView.actions) ? failoverView.actions.filter(Boolean) : [],
         signature: failoverSignature(failover, sev),
+        baseSignature: failoverBaseSignature(failover, sev),
         raw: failover,
       });
     }
@@ -200,7 +281,10 @@
         continue;
       }
       const escalated = item.rank < rec.sevRank;
-      const statusChanged = rec.signature !== item.signature;
+      const itemBaseSig = item.baseSignature || item.signature;
+      const statusChanged = rec.mode === "change"
+        ? rec.signature !== item.signature
+        : (rec.baseSignature ? rec.baseSignature !== itemBaseSig : rec.signature !== item.signature);
       if (escalated || statusChanged) {
         delete nextMap[item.id];
         changed = true;
@@ -229,6 +313,7 @@
         until: computeSnoozeUntil(mode, nowMs),
         sevRank: item.rank,
         signature: item.signature,
+        baseSignature: item.baseSignature || item.signature,
         snoozedAt: nowMs,
       },
     };

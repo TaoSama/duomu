@@ -344,7 +344,8 @@ duomuApp.register(function* (shared) {
 
   function renderSettingsCooldown(section, rows = [...section.querySelectorAll(".fb-row")]) {
     const fallback = current();
-    const hint = fallback?.reset_hint ? t("primaryResetHint", { hint: fallback.reset_hint }) : "";
+    const localizedHint = fallback?.reset_hint ? (globalThis.DuomuI18n?.localizeAlertText?.(fallback.reset_hint) ?? fallback.reset_hint) : "";
+    const hint = localizedHint ? t("primaryResetHint", { hint: localizedHint }) : "";
     const at = date(fallback?.primary_cooldown_end);
     const cooling = fallback?.phase === "active" && (at || hint);
     const index = cooling ? rows.findIndex((row) => row.dataset.slotId === fallback.current_slot_id && getSlot(row, "enabled").checked) : -1;
