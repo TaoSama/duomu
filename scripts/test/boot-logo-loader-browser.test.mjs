@@ -145,6 +145,20 @@ test("cold refresh renders centered Duomu Logo loader without spinner across vie
     await page.goto(origin + "/#/collie", { waitUntil: "domcontentloaded" });
     await page.locator("#boot-screen").waitFor({ state: "visible" });
     await page.locator("#boot-logo").waitFor({ state: "visible" });
+    await page.evaluate(() => {
+      window.__bootHideOrder = [];
+      const screen = document.getElementById("boot-screen");
+      const obs = new MutationObserver((records) => {
+        for (const r of records) {
+          if (r.attributeName === "aria-busy") {
+            window.__bootHideOrder.push(`aria-busy:${screen.getAttribute("aria-busy")}`);
+          } else if (r.attributeName === "hidden") {
+            window.__bootHideOrder.push(`hidden:${screen.hidden}`);
+          }
+        }
+      });
+      obs.observe(screen, { attributes: true, attributeFilter: ["aria-busy", "hidden"] });
+    });
 
     const info = await page.evaluate(() => {
       const screen = document.getElementById("boot-screen");
@@ -197,6 +211,7 @@ test("cold refresh renders centered Duomu Logo loader without spinner across vie
         bootHidden: screen.hidden,
         bootState: screen.dataset.state || "",
         bootBusy: screen.getAttribute("aria-busy"),
+        hideOrder: window.__bootHideOrder || [],
         appHidden: document.getElementById("app").hidden,
       };
     });
@@ -204,6 +219,9 @@ test("cold refresh renders centered Duomu Logo loader without spinner across vie
     assert.equal(settled.bootState, "", `${vp.name}: dataset.state cleared`);
     assert.equal(settled.bootBusy, null, `${vp.name}: aria-busy cleared`);
     assert.equal(settled.appHidden, false, `${vp.name}: #app mounted`);
+    const busyClearIdx = settled.hideOrder.indexOf("aria-busy:null");
+    const hideIdx = settled.hideOrder.indexOf("hidden:true");
+    assert.ok(busyClearIdx !== -1 && hideIdx !== -1 && busyClearIdx < hideIdx, `${vp.name}: aria-busy clears before #boot-screen hides (got ${JSON.stringify(settled.hideOrder)})`);
   }
 });
 
@@ -213,10 +231,15 @@ test("retrying recovery keeps Duomu Logo, enforces desktop/mobile button heights
     { name: "desktop-linear-dark", width: 1440, height: 900, mobile: false, skin: "linear", theme: "dark", lang: "en", expectedBtn: [32, 32] },
     { name: "mobile-kami", width: 390, height: 844, mobile: true, skin: "kami", theme: "light", lang: "zh", expectedBtn: [44, 48] },
   ]) {
+    let holdFirstSession = true;
     let failSession = true;
-    const { page } = await openBootPage(t, {
+    const { page, releasePending } = await openBootPage(t, {
       ...cfg,
-      apiHandler: async (route, url) => {
+      apiHandler: async (route, url, pending) => {
+        if (url.pathname === "/api/session" && holdFirstSession) {
+          holdFirstSession = false;
+          await new Promise((resolve) => pending.push(resolve));
+        }
         if (url.pathname === "/api/session" && failSession) {
           return route.fulfill({ status: 503, contentType: "application/json", body: '{"error":"unavailable"}' });
         }
@@ -225,6 +248,9 @@ test("retrying recovery keeps Duomu Logo, enforces desktop/mobile button heights
     });
 
     await page.goto(origin + "/#/collie", { waitUntil: "domcontentloaded" });
+    await page.locator("#boot-screen").waitFor({ state: "visible" });
+    assert.equal(await page.evaluate(() => document.getElementById("boot-screen").getAttribute("aria-busy")), "true", `${cfg.name}: initial loading sets aria-busy="true"`);
+    releasePending();
     await page.locator("#boot-retry").waitFor({ state: "visible" });
 
     const rec = await page.evaluate(() => {
@@ -235,6 +261,7 @@ test("retrying recovery keeps Duomu Logo, enforces desktop/mobile button heights
       const retry = document.getElementById("boot-retry");
       return {
         state: screen.dataset.state,
+        ariaBusy: screen.getAttribute("aria-busy"),
         overflowX: document.documentElement.scrollWidth > window.innerWidth,
         hasLogo: !!logo && logo.getBoundingClientRect().height >= 60,
         hasSpinner: !!screen.querySelector("#boot-spinner, .spinner"),
@@ -244,6 +271,7 @@ test("retrying recovery keeps Duomu Logo, enforces desktop/mobile button heights
       };
     });
     assert.equal(rec.state, "retrying", `${cfg.name}: enters retrying state`);
+    assert.equal(rec.ariaBusy, null, `${cfg.name}: retrying clears aria-busy so AT announces recovery copy`);
     assert.equal(rec.overflowX, false, `${cfg.name}: zero overflow`);
     assert.equal(rec.hasLogo, true, `${cfg.name}: Duomu Logo remains visible in retrying state`);
     assert.equal(rec.hasSpinner, false, `${cfg.name}: no spinner in retrying state`);
@@ -288,7 +316,7 @@ test("warm refresh from snapshot never flashes #boot-screen and 401 transitions 
   assert.equal(await unauth.page.evaluate(() => document.getElementById("boot-screen").hidden), true, "401 hides #boot-screen for #login");
 });
 
-test("all 4 skins respect reduced-motion and keep offline logo static without animation", async (t) => {
+test("all 4 skins respect reduced-motion and real offline state keeps logo static with localized copy", async (t) => {
   for (const skin of ["default", "codex", "linear", "kami"]) {
     const context = await browser.newContext({
       viewport: { width: 1440, height: 900 },
@@ -337,5 +365,73 @@ test("all 4 skins respect reduced-motion and keep offline logo static without an
     for (const release of pending) release();
     await context.close();
     assert.deepEqual(errors, [], `${skin}: zero page errors`);
+  }
+
+  // Real offline transition under no-preference motion: loading animates, offline stops animation and shows localized copy.
+  for (const cfg of [
+    { lang: "zh", expectedTitle: "当前已离线", expectedDetail: "网络已断开，恢复联网后将自动重连。" },
+    { lang: "en", expectedTitle: "You're offline", expectedDetail: "Connection lost. Will reconnect automatically when back online." },
+  ]) {
+    let holdSession = true;
+    let offlineMode = false;
+    const { page, releasePending } = await openBootPage(t, {
+      width: 1440,
+      height: 900,
+      theme: "light",
+      lang: cfg.lang,
+      apiHandler: async (route, url, pending) => {
+        if (url.pathname === "/api/session" && holdSession) {
+          holdSession = false;
+          await new Promise((resolve) => pending.push(resolve));
+        }
+        if (offlineMode) return route.abort("internetdisconnected");
+        return fulfillDefaultApi(route, url);
+      },
+    });
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.goto(origin + "/#/collie", { waitUntil: "domcontentloaded" });
+    await page.locator('#boot-screen[data-state="loading"]').waitFor({ state: "visible" });
+    const loadingAnim = await page.evaluate(() => getComputedStyle(document.getElementById("boot-logo")).animationName);
+    assert.equal(loadingAnim, "boot-logo-breathe", `${cfg.lang}: loading breathes under no-preference`);
+
+    offlineMode = true;
+    await page.context().setOffline(true);
+    releasePending();
+    await page.locator('#boot-screen[data-state="offline"]').waitFor({ state: "visible" });
+
+    const offlineInfo = await page.evaluate(() => {
+      const screen = document.getElementById("boot-screen");
+      const logo = document.getElementById("boot-logo");
+      const title = document.getElementById("boot-title");
+      const detail = document.getElementById("boot-detail");
+      const actions = document.getElementById("boot-actions");
+      return {
+        state: screen.dataset.state,
+        ariaBusy: screen.getAttribute("aria-busy"),
+        anim: getComputedStyle(logo).animationName,
+        titleSrOnly: title.classList.contains("visually-hidden"),
+        titleText: title.textContent,
+        detailHidden: detail.hidden,
+        detailText: detail.textContent,
+        actionsHidden: actions.hidden,
+        hasSpinner: !!screen.querySelector("#boot-spinner, .spinner"),
+        overflowX: document.documentElement.scrollWidth > window.innerWidth,
+      };
+    });
+    assert.equal(offlineInfo.state, "offline", `${cfg.lang}: enters real offline state`);
+    assert.equal(offlineInfo.ariaBusy, null, `${cfg.lang}: offline clears aria-busy`);
+    assert.equal(offlineInfo.anim, "none", `${cfg.lang}: offline logo stays static even under no-preference`);
+    assert.equal(offlineInfo.titleSrOnly, false, `${cfg.lang}: offline heading visible`);
+    assert.equal(offlineInfo.titleText, cfg.expectedTitle, `${cfg.lang}: offline heading copy`);
+    assert.equal(offlineInfo.detailHidden, false, `${cfg.lang}: offline detail visible`);
+    assert.equal(offlineInfo.detailText, cfg.expectedDetail, `${cfg.lang}: offline detail copy`);
+    assert.equal(offlineInfo.actionsHidden, false, `${cfg.lang}: offline retry button visible`);
+    assert.equal(offlineInfo.hasSpinner, false, `${cfg.lang}: no spinner in offline state`);
+    assert.equal(offlineInfo.overflowX, false, `${cfg.lang}: zero overflow in offline state`);
+
+    offlineMode = false;
+    await page.context().setOffline(false);
+    await page.locator("#app").waitFor({ state: "visible" });
+    assert.equal(await page.evaluate(() => document.getElementById("boot-screen").hidden), true, `${cfg.lang}: coming back online recovers into #app`);
   }
 });

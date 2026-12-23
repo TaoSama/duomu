@@ -33,9 +33,9 @@ duomuApp.register(function* (shared) {
     const screen = typeof document !== "undefined" ? document.getElementById?.("boot-screen") : null;
     if (!screen) return;
     if (bootScreenState === "hidden") {
-      screen.hidden = true;
-      delete screen.dataset.state;
       screen.removeAttribute("aria-busy");
+      delete screen.dataset.state;
+      screen.hidden = true;
       return;
     }
     const title = document.getElementById("boot-title");
@@ -54,7 +54,7 @@ duomuApp.register(function* (shared) {
       if (detail) { detail.textContent = t("boot.offlineDetail", "网络已断开，恢复联网后将自动重连。"); detail.hidden = false; }
       if (actions) actions.hidden = false;
     } else if (bootScreenState === "retrying") {
-      screen.setAttribute("aria-busy", "true");
+      screen.removeAttribute("aria-busy");
       if (title) { title.textContent = t("boot.retryingTitle", "暂时无法连接"); title.classList.remove("visually-hidden"); }
       if (detail) { detail.textContent = t("boot.retryingDetail", "服务或网络暂时不可用，将自动重试。"); detail.hidden = false; }
       if (actions) actions.hidden = false;
