@@ -2599,10 +2599,10 @@ func (s *Server) runSessionSearchIndexPassBatch(sliceBudget time.Duration, respe
 		}
 	}
 	if !yieldedAny && ctx.Err() == nil && !s.searchSessionStopped() {
-		idx.pendingBackfill.Store(0)
-		idx.initialPassDone.Store(true)
+		hadPending := idx.pendingBackfill.Swap(0) > 0
+		wasDone := idx.initialPassDone.Swap(true)
 		s.reconcileRemovedLocalSessionIndexes(ctx, db, candidates, incompleteKinds)
-		if progressed > 0 {
+		if progressed > 0 && (!wasDone || hadPending) {
 			log.Printf("search: backfill pass complete discovered=%d updated=%d pending=0", len(candidates), progressed)
 		}
 	}

@@ -24,16 +24,32 @@ const kbEpochHeader = "X-Duomu-KB-Epoch"
 const kbWorkbenchPageSize = 8
 const kbRemoteWorkbenchInterval = time.Minute
 const kbRemoteWorkbenchRetryDelay = 250 * time.Millisecond
-const kbRemoteWorkbenchBackoff = 5 * time.Second
+var kbRemoteWorkbenchBackoffs = [...]time.Duration{
+	5 * time.Second,
+	15 * time.Second,
+	30 * time.Second,
+	60 * time.Second,
+}
 
 var errKBSourceReply = errors.New("知识库来源不可用")
 var errKBSourceNotFound = fmt.Errorf("%w (HTTP %d)", errKBSourceReply, http.StatusNotFound)
 
 type kbRemoteSources struct {
-	node          nodeConfig
-	epoch         atomic.Uint64
-	grant         atomic.Pointer[string]
-	workbenchNext atomic.Int64
+	node           nodeConfig
+	epoch          atomic.Uint64
+	grant          atomic.Pointer[string]
+	workbenchNext  atomic.Int64
+	workbenchFails atomic.Int32
+}
+
+func kbRemoteWorkbenchBackoffDelay(failures int32) time.Duration {
+	if failures <= 1 {
+		return kbRemoteWorkbenchBackoffs[0]
+	}
+	if int(failures) >= len(kbRemoteWorkbenchBackoffs) {
+		return kbRemoteWorkbenchBackoffs[len(kbRemoteWorkbenchBackoffs)-1]
+	}
+	return kbRemoteWorkbenchBackoffs[failures-1]
 }
 
 var kbSourceHTTPClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -107,7 +123,8 @@ func (s *kbRemoteSources) workbenchDocs(ctx context.Context, consume func(kbEven
 	}
 	defer func() {
 		if scanErr != nil && !errors.Is(scanErr, context.Canceled) {
-			s.workbenchNext.Store(time.Now().Add(kbRemoteWorkbenchBackoff).UnixNano())
+			fails := s.workbenchFails.Add(1)
+			s.workbenchNext.Store(time.Now().Add(kbRemoteWorkbenchBackoffDelay(fails)).UnixNano())
 		}
 	}()
 	retried := false
@@ -136,6 +153,7 @@ func (s *kbRemoteSources) workbenchDocs(ctx context.Context, consume func(kbEven
 			}
 		}
 		if page.Next == "" {
+			s.workbenchFails.Store(0)
 			s.workbenchNext.Store(time.Now().Add(kbRemoteWorkbenchInterval).UnixNano())
 			return nil
 		}
