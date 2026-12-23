@@ -21,7 +21,6 @@
   .back { display: inline-grid; }
   .d-head { padding: 10px 12px; gap: 8px; }
   .seg button { padding: 0 9px; }
-  #detail .d-name > .kind, #detail .d-name > .tag { display: none; }
   .d-meta .ctx-n { display: none; }
   .item, .nav-item { padding: calc(var(--row-py) + 3px) var(--row-px); }
   .form-row, .policy { grid-template-columns: 1fr; }

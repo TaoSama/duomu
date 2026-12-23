@@ -1,0 +1,323 @@
+// Headless Chromium E2E regressions for progressive topbar adaptation across
+// foldable unfolded (600px–760px), medium-wide phone (431px–559px), and
+// narrow phone (<= 430px) viewports in zh/en, covering #v-duomu, #v-ext,
+// #detail, and #run-title.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { after, before, test } from "node:test";
+import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+
+const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
+const require = createRequire(import.meta.url);
+const demo = "http://collie-test.local/";
+
+let browser;
+before(async () => {
+  assert.ok(playwright, "Run scripts/check.sh or set COLLIE_TEST_PLAYWRIGHT");
+  const { chromium } = require(playwright);
+  const options = { headless: true, args: ["--no-sandbox"] };
+  if (process.env.COLLIE_TEST_CHROMIUM) options.executablePath = process.env.COLLIE_TEST_CHROMIUM;
+  browser = await chromium.launch(options);
+});
+after(async () => { await browser?.close(); });
+
+async function open(t, { width, height, mobile = true, lang = "zh", theme = "light" }, path = "#/collie") {
+  const context = await browser.newContext({
+    viewport: { width, height },
+    deviceScaleFactor: 2,
+    hasTouch: mobile,
+    isMobile: mobile,
+    locale: lang === "en" ? "en-US" : "zh-CN",
+    colorScheme: theme,
+    serviceWorkers: "block",
+    reducedMotion: "reduce",
+  });
+  t.after(() => context.close());
+  const errors = [];
+  await context.route("**/*", (route) => route.abort());
+  await installDemoRoute(context);
+  await context.addInitScript(({ th, lg }) => {
+    localStorage.setItem("duomu.theme", JSON.stringify(th));
+    localStorage.removeItem("duomu.skin");
+    localStorage.setItem("duomu.lang", JSON.stringify(lg));
+    localStorage.removeItem("duomu.topAlerts.snoozed.v1");
+  }, { th: theme, lg: lang });
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  page.on("pageerror", (err) => errors.push(err.message));
+  await page.goto(demo + path, { waitUntil: "networkidle" });
+  t.after(() => assert.deepEqual(errors, [], "page errors"));
+  return page;
+}
+
+function rectsOverlap(a, b) {
+  return a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5;
+}
+
+async function seedDuomuHeader(page, {
+  lang = "zh",
+  kind = "antigravity",
+  where = "host-a",
+  model = "",
+  queue = "",
+  statusText = "",
+  idle = true,
+  apply = false,
+  pct = 23,
+  badgeCount = 1,
+} = {}) {
+  const resolvedModel = model || (lang === "en" ? "Gemini Neon (High) · Effort high" : "Gemini Neon (High) · 思考 高");
+  const resolvedStatus = statusText || (idle ? (lang === "en" ? "Idle" : "空闲") : "");
+  await page.evaluate(({ lang, kind, where, model, queue, statusText, apply, pct, badgeCount }) => {
+    const rk = document.querySelector("#router-kind");
+    if (rk) rk.textContent = kind;
+    const rw = document.querySelector("#router-where");
+    if (rw) {
+      rw.hidden = !where;
+      rw.innerHTML = where ? `<span class="kind">${where}</span>` : "";
+    }
+    const rm = document.querySelector("#router-model");
+    if (rm) rm.textContent = model;
+    const rs = document.querySelector("#router-status");
+    if (rs) {
+      rs.hidden = !statusText;
+      if (statusText) rs.innerHTML = `<span class="dot idle"></span>${statusText}`;
+    }
+    const ra = document.querySelector("#router-apply");
+    if (ra) ra.hidden = !apply;
+    const rq = document.querySelector("#router-queue");
+    if (rq) rq.textContent = queue;
+    const rc = document.querySelector("#router-ctx");
+    if (rc) {
+      const label = lang === "en" ? "Context " : "上下文 ";
+      rc.innerHTML = `<span class="ctx-l">${label}</span>${pct}%<span class="ctx-n"> · 46k / 200k</span>`;
+    }
+    const recall = document.querySelector("#top-alert-recall-btn");
+    if (recall) {
+      if (badgeCount > 0) {
+        recall.hidden = false;
+        recall.innerHTML = `${window.duomuIcons.svg("bell-off")}<span class="ta-recall-badge">${badgeCount}</span>`;
+      } else {
+        recall.hidden = true;
+        recall.replaceChildren();
+      }
+    }
+  }, { lang, kind, where, model: resolvedModel, queue, statusText: resolvedStatus, apply, pct, badgeCount });
+}
+
+async function inspectHeader(page, sel) {
+  return page.evaluate((headerSel) => {
+    const head = document.querySelector(headerSel);
+    const vis = (el) => {
+      if (!el || el.hidden) return false;
+      const cs = getComputedStyle(el);
+      if (cs.display === "none" || cs.visibility === "hidden") return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    const box = (el) => {
+      if (!vis(el)) return null;
+      const r = el.getBoundingClientRect();
+      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+    };
+    const item = (el) => {
+      const r = box(el);
+      return r ? { ...r, fits: el.scrollWidth <= el.clientWidth + 1, scrollWidth: el.scrollWidth, clientWidth: el.clientWidth, text: el.textContent.trim() } : null;
+    };
+    const title = head.querySelector(".d-title");
+    const name = head.querySelector(".d-name");
+    const meta = head.querySelector(".d-meta");
+    const rightControls = [...head.querySelectorAll(":scope > .icon-btn:not(.back):not(.sidebar-toggle), :scope > .menu-wrap > .icon-btn, :scope > .seg")].filter(vis);
+    const allIconBtns = [...head.querySelectorAll(":scope > .icon-btn, :scope > .menu-wrap > .icon-btn")].filter(vis);
+    const visibleText = [...head.querySelectorAll(".d-name, .d-meta, .d-name *, .d-meta *")]
+      .filter((el) => el.childElementCount === 0 && vis(el))
+      .map((el) => el.textContent.trim())
+      .filter(Boolean)
+      .join(" ");
+    return {
+      overflowX: document.documentElement.scrollWidth > window.innerWidth,
+      head: box(head),
+      title: box(title),
+      name: box(name),
+      meta: box(meta),
+      metaFits: meta ? meta.scrollWidth <= meta.clientWidth + 1 : true,
+      kind: item(head.querySelector(".d-name > .kind")),
+      tag: item(head.querySelector(".d-name > .tag")),
+      where: item(head.querySelector("#router-where")),
+      model: item(head.querySelector("#router-model")),
+      status: item(head.querySelector("#router-status")),
+      queue: item(head.querySelector("#router-queue")),
+      ctx: item(head.querySelector("#router-ctx")),
+      ctxLabelVisible: vis(head.querySelector("#router-ctx .ctx-l")),
+      cwd: item(head.querySelector("#x-cwd, #d-cwd")),
+      extStatus: item(head.querySelector("#x-status, #d-status")),
+      recall: box(head.querySelector("#top-alert-recall-btn")),
+      badge: box(head.querySelector(".ta-recall-badge")),
+      rightControls: rightControls.map((el) => ({ id: el.id || el.className, box: box(el) })),
+      allIconBtns: allIconBtns.map((el) => ({ id: el.id || el.className, box: box(el) })),
+      visibleText,
+    };
+  }, sel);
+}
+
+test("foldable unfolded 600px/680px/712px/740px zh/en: preserves model, where, status, queue, and full context label without overlap or overflow", async (t) => {
+  const cases = [
+    { name: "foldable-600-zh", width: 600, height: 800, lang: "zh", theme: "light", queue: "4 个 Agent 在跑", badgeCount: 1 },
+    { name: "foldable-600-en", width: 600, height: 800, lang: "en", theme: "light", queue: "4 agents running", badgeCount: 1 },
+    { name: "foldable-680-zh", width: 680, height: 760, lang: "zh", theme: "light", queue: "4 个 Agent 在跑", badgeCount: 1 },
+    { name: "foldable-712-zh", width: 712, height: 800, lang: "zh", theme: "light", queue: "4 个 Agent 在跑", badgeCount: 1 },
+    { name: "foldable-712-en", width: 712, height: 800, lang: "en", theme: "dark", queue: "4 agents running", badgeCount: 12 },
+    { name: "foldable-740-zh", width: 740, height: 820, lang: "zh", theme: "light", queue: "4 个 Agent 在跑", badgeCount: 1 },
+    { name: "foldable-740-en", width: 740, height: 820, lang: "en", theme: "light", queue: "4 agents running", badgeCount: 1 },
+  ];
+
+  for (const c of cases) {
+    const page = await open(t, { width: c.width, height: c.height, mobile: true, lang: c.lang, theme: c.theme }, "#/collie");
+    await page.locator("#v-duomu > .d-head").waitFor({ state: "visible" });
+    await seedDuomuHeader(page, { lang: c.lang, queue: c.queue, badgeCount: c.badgeCount, where: "host-a" });
+    const m = await inspectHeader(page, "#v-duomu > .d-head");
+
+    assert.equal(m.overflowX, false, `${c.name}: zero horizontal overflow`);
+    assert.ok(m.title && m.name && m.meta, `${c.name}: header title/name/meta visible`);
+    assert.equal(m.metaFits, true, `${c.name}: .d-meta fits without horizontal overflow`);
+    assert.ok(m.meta.height <= 24, `${c.name}: .d-meta stays single-line (height=${m.meta.height})`);
+
+    assert.ok(m.kind && m.kind.fits && m.kind.right <= m.title.right + 0.5, `${c.name}: #router-kind visible and unclipped`);
+    assert.ok(m.where && m.where.width >= 30 && m.where.fits && m.where.right <= m.title.right + 0.5, `${c.name}: #router-where (host-a) visible and unclipped`);
+    assert.ok(m.model && m.model.width >= 70 && m.model.right <= m.title.right + 0.5, `${c.name}: #router-model visible with readable width (w=${m.model?.width})`);
+    if (c.width >= 712) {
+      assert.equal(m.model.fits, true, `${c.name}: #router-model fits completely on >=712px (sw=${m.model.scrollWidth}, cw=${m.model.clientWidth})`);
+    }
+    assert.ok(m.status && m.status.fits && m.status.right <= m.title.right + 0.5, `${c.name}: #router-status visible and unclipped`);
+    assert.ok(m.queue && m.queue.fits && m.queue.right <= m.title.right + 0.5, `${c.name}: #router-queue visible and unclipped`);
+    assert.ok(m.ctx && m.ctx.fits && m.ctx.right <= m.title.right + 0.5, `${c.name}: #router-ctx visible and unclipped`);
+    assert.equal(m.ctxLabelVisible, true, `${c.name}: full context label (上下文/Context) stays visible on foldable unfolded`);
+
+    for (const ctrl of m.rightControls) {
+      assert.equal(rectsOverlap(m.title, ctrl.box), false, `${c.name}: .d-title must not overlap ${ctrl.id}`);
+      assert.equal(rectsOverlap(m.where, ctrl.box), false, `${c.name}: #router-where must not overlap ${ctrl.id}`);
+      assert.equal(rectsOverlap(m.model, ctrl.box), false, `${c.name}: #router-model must not overlap ${ctrl.id}`);
+    }
+    assert.ok(m.recall && m.badge, `${c.name}: bell-off button and badge visible`);
+    assert.equal(rectsOverlap(m.where, m.badge), false, `${c.name}: #router-where must not overlap bell-off badge`);
+    assert.ok(m.badge.left >= m.recall.left && m.badge.right <= m.recall.right, `${c.name}: badge inside recall button`);
+    for (const btn of m.allIconBtns) {
+      assert.ok(btn.box.width >= 43.9 && btn.box.height >= 43.9, `${c.name}: icon button ${btn.id} keeps >= 44x44 touch target`);
+    }
+    if (c.lang === "en") {
+      assert.equal(/[\u4e00-\u9fff]/.test(m.visibleText), false, `${c.name}: zero Chinese leakage ("${m.visibleText}")`);
+    }
+  }
+});
+
+test("medium-wide phone 431px/500px/559px zh/en: drops lowest-priority machine tag first while preserving model without collision", async (t) => {
+  const cases = [
+    { name: "med-431-zh", width: 431, height: 932, lang: "zh", queue: "1 条事件排队中", badgeCount: 1, minModelW: 20 },
+    { name: "med-500-zh", width: 500, height: 844, lang: "zh", queue: "4 个 Agent 在跑", badgeCount: 1, minModelW: 60 },
+    { name: "med-500-en", width: 500, height: 844, lang: "en", queue: "4 agents running", badgeCount: 1, minModelW: 60 },
+    { name: "med-559-zh", width: 559, height: 844, lang: "zh", queue: "4 个 Agent 在跑", badgeCount: 1, minModelW: 100 },
+    { name: "med-431-en-dense", width: 431, height: 932, lang: "en", queue: "2 events queued", statusText: "Waiting for handover", apply: true, badgeCount: 12, minModelW: 0 },
+  ];
+
+  for (const c of cases) {
+    const page = await open(t, { width: c.width, height: c.height, mobile: true, lang: c.lang }, "#/collie");
+    await page.locator("#v-duomu > .d-head").waitFor({ state: "visible" });
+    await seedDuomuHeader(page, {
+      lang: c.lang,
+      where: "host-a",
+      queue: c.queue,
+      statusText: c.statusText || "",
+      apply: Boolean(c.apply),
+      badgeCount: c.badgeCount,
+    });
+    const m = await inspectHeader(page, "#v-duomu > .d-head");
+    assert.equal(m.overflowX, false, `${c.name}: zero horizontal overflow`);
+    assert.equal(m.metaFits, true, `${c.name}: .d-meta fits without horizontal overflow`);
+    assert.equal(m.where, null, `${c.name}: lowest-priority #router-where hidden on medium-wide phone`);
+    if (c.minModelW > 0) {
+      assert.ok(m.model && m.model.width >= c.minModelW, `${c.name}: #router-model stays visible (w=${m.model?.width})`);
+    }
+    assert.ok(m.kind && m.kind.right <= m.title.right + 0.5, `${c.name}: #router-kind stays inside .d-title`);
+    assert.ok(m.ctx && m.ctx.fits && m.ctx.right <= m.title.right + 0.5, `${c.name}: #router-ctx unclipped inside .d-title`);
+    for (const ctrl of m.rightControls) {
+      assert.equal(rectsOverlap(m.title, ctrl.box), false, `${c.name}: .d-title must not overlap ${ctrl.id}`);
+      assert.equal(rectsOverlap(m.kind, ctrl.box), false, `${c.name}: #router-kind must not overlap ${ctrl.id}`);
+    }
+    for (const btn of m.allIconBtns) {
+      assert.ok(btn.box.width >= 43.9 && btn.box.height >= 43.9, `${c.name}: icon button ${btn.id} keeps >= 44x44 touch target`);
+    }
+    if (c.lang === "en") {
+      assert.equal(/[\u4e00-\u9fff]/.test(m.visibleText), false, `${c.name}: zero Chinese leakage ("${m.visibleText}")`);
+    }
+  }
+});
+
+test("foldable unfolded 600px/720px preserves #v-ext, #detail, and #run-title metadata without collision", async (t) => {
+  for (const vp of [
+    { name: "ext-600-zh", width: 600, height: 800, lang: "zh", path: "#/x/x1", sel: "#v-ext > .d-head", expectTag: true },
+    { name: "ext-720-zh", width: 720, height: 800, lang: "zh", path: "#/x/x1", sel: "#v-ext > .d-head", expectTag: true },
+    { name: "ext-720-en", width: 720, height: 800, lang: "en", path: "#/x/x1", sel: "#v-ext > .d-head", expectTag: true },
+    { name: "detail-720-zh", width: 720, height: 800, lang: "zh", path: "#/p/w6%3Ap1%40macbook", sel: "#detail > .d-head", expectTag: false },
+  ]) {
+    const page = await open(t, { width: vp.width, height: vp.height, mobile: true, lang: vp.lang }, vp.path);
+    await page.locator(vp.sel).waitFor({ state: "visible" });
+    const m = await inspectHeader(page, vp.sel);
+    assert.equal(m.overflowX, false, `${vp.name}: zero horizontal overflow`);
+    assert.ok(m.kind && m.kind.fits && m.kind.right <= m.title.right + 0.5, `${vp.name}: engine badge preserved on foldable unfolded`);
+    if (vp.expectTag) {
+      assert.ok(m.tag && m.tag.fits && m.tag.right <= m.title.right + 0.5, `${vp.name}: read-only tag preserved`);
+    }
+    assert.ok(m.extStatus && m.extStatus.width > 20, `${vp.name}: subtitle status visible`);
+    assert.ok(m.cwd && m.cwd.width > 30, `${vp.name}: subtitle cwd visible`);
+    for (const ctrl of m.rightControls) {
+      assert.equal(rectsOverlap(m.title, ctrl.box), false, `${vp.name}: .d-title must not overlap ${ctrl.id}`);
+    }
+    for (const btn of m.allIconBtns) {
+      assert.ok(btn.box.width >= 43.9 && btn.box.height >= 43.9, `${vp.name}: icon button ${btn.id} keeps >= 44x44 touch target`);
+    }
+  }
+
+  // Topic reader header at 720x800 truncates long title cleanly without overlapping actions.
+  const page = await open(t, { width: 720, height: 800, mobile: true, lang: "zh" }, "#/collie");
+  await page.locator("#v-duomu > .d-head").waitFor({ state: "visible" });
+  await page.locator(".ptx-chip").first().click();
+  await page.locator(".ptx-bar-note .pt-link").first().click();
+  await page.locator("#run-view:not([hidden])").waitFor({ state: "visible" });
+  const topicMetrics = await page.evaluate(() => {
+    const title = document.querySelector("#run-title");
+    const span = title?.querySelector("span:not(.pt-dot)");
+    if (span) span.textContent = "超长话题标题用于验证折叠屏展开态顶栏零碰撞零横向溢出表现与自然省略效果";
+    const head = document.querySelector("#run-view .fv-head");
+    const back = head.querySelector(".fv-back");
+    const acts = head.querySelector(".fv-actions");
+    const tr = title.getBoundingClientRect();
+    const sr = span ? span.getBoundingClientRect() : tr;
+    const br = back && getComputedStyle(back).display !== "none" ? back.getBoundingClientRect() : null;
+    const ar = acts ? acts.getBoundingClientRect() : null;
+    return {
+      overflowX: document.documentElement.scrollWidth > window.innerWidth,
+      titleWidth: tr.width,
+      titleLeft: tr.left,
+      titleRight: tr.right,
+      spanRight: sr.right,
+      backRight: br ? br.right : 0,
+      actsLeft: ar ? ar.left : window.innerWidth,
+    };
+  });
+  assert.equal(topicMetrics.overflowX, false, "topic reader 720px: zero horizontal overflow");
+  assert.ok(topicMetrics.titleWidth >= 300, `topic reader 720px: title uses available foldable width (${topicMetrics.titleWidth})`);
+  assert.ok(topicMetrics.spanRight <= topicMetrics.titleRight + 0.5, "topic reader 720px: title span stays inside #run-title");
+  assert.ok(topicMetrics.backRight <= topicMetrics.titleLeft + 0.5, "topic reader 720px: back button must not overlap title");
+  assert.ok(topicMetrics.titleRight <= topicMetrics.actsLeft + 0.5, "topic reader 720px: title must not overlap right actions");
+});
+
+test("narrow phone 390px solo context preserves label when status and queue are absent", async (t) => {
+  const page = await open(t, { width: 390, height: 844, mobile: true, lang: "zh" }, "#/collie");
+  await page.locator("#v-duomu > .d-head").waitFor({ state: "visible" });
+  await seedDuomuHeader(page, { lang: "zh", idle: false, statusText: "", queue: "", badgeCount: 1, where: "host-a" });
+  const m = await inspectHeader(page, "#v-duomu > .d-head");
+  assert.equal(m.overflowX, false, "390px solo ctx: zero horizontal overflow");
+  assert.equal(m.model, null, "390px solo ctx: #router-model hidden");
+  assert.equal(m.where, null, "390px solo ctx: #router-where hidden");
+  assert.equal(m.ctxLabelVisible, true, "390px solo ctx: keeps 上下文 label when #router-ctx is the only visible meta item");
+});
