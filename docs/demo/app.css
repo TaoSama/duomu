@@ -457,11 +457,31 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
 .boot-panel {
   width: min(360px, 100%); display: grid; gap: 12px; justify-items: center; text-align: center;
 }
-.boot-head { display: inline-flex; align-items: center; justify-content: center; gap: 10px; }
+.boot-logo {
+  width: 64px; height: 64px; display: grid; place-items: center;
+  border-radius: calc(16px * var(--round)); border: var(--bw) solid var(--line);
+  background: var(--bg); color: var(--fg);
+}
+.boot-logo svg { width: 100%; height: 100%; display: block; fill: currentColor; stroke: none; }
+.boot-logo .boot-logo-coral { fill: var(--brand-coral); }
+.boot-screen:not([data-state="loading"]) .boot-logo { margin-bottom: 4px; }
+@keyframes boot-logo-breathe {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: .48; transform: scale(.96); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .boot-screen[data-state="loading"] .boot-logo,
+  .boot-screen[data-state="retrying"] .boot-logo {
+    animation: boot-logo-breathe 1.8s ease-in-out infinite;
+  }
+}
 .boot-title { margin: 0; font-size: var(--fs-lead); font-weight: var(--fw-strong); letter-spacing: var(--ls-title); color: var(--fg); }
 .boot-detail { margin: 0; font-size: var(--fs-meta); line-height: var(--lh-ui); color: var(--t-desc); }
 .boot-actions { display: flex; align-items: center; justify-content: center; padding-top: 4px; }
 .boot-actions .btn { height: clamp(32px, var(--btn-h), 34px); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .boot-actions .btn { height: auto; min-height: 44px; min-width: 120px; }
+}
+@media (max-height: 500px) and (pointer: coarse) {
+  .boot-logo { width: 52px; height: 52px; border-radius: calc(13px * var(--round)); }
 }

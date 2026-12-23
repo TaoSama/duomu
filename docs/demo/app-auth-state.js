@@ -34,31 +34,33 @@ duomuApp.register(function* (shared) {
     if (!screen) return;
     if (bootScreenState === "hidden") {
       screen.hidden = true;
+      delete screen.dataset.state;
+      screen.removeAttribute("aria-busy");
       return;
     }
-    const spinner = document.getElementById("boot-spinner");
     const title = document.getElementById("boot-title");
     const detail = document.getElementById("boot-detail");
     const actions = document.getElementById("boot-actions");
     const t = (key, zh) => globalThis.DuomuI18n?.t(key) ?? zh;
+    screen.dataset.state = bootScreenState;
     if (bootScreenState === "loading") {
-      if (spinner) spinner.hidden = false;
-      if (title) title.textContent = t("boot.loading", "正在连接 Duomu…");
+      screen.setAttribute("aria-busy", "true");
+      if (title) { title.textContent = t("boot.loading", "正在连接 Duomu…"); title.classList.add("visually-hidden"); }
       if (detail) { detail.textContent = ""; detail.hidden = true; }
       if (actions) actions.hidden = true;
     } else if (bootScreenState === "offline") {
-      if (spinner) spinner.hidden = true;
-      if (title) title.textContent = t("boot.offlineTitle", "当前已离线");
+      screen.removeAttribute("aria-busy");
+      if (title) { title.textContent = t("boot.offlineTitle", "当前已离线"); title.classList.remove("visually-hidden"); }
       if (detail) { detail.textContent = t("boot.offlineDetail", "网络已断开，恢复联网后将自动重连。"); detail.hidden = false; }
       if (actions) actions.hidden = false;
     } else if (bootScreenState === "retrying") {
-      if (spinner) spinner.hidden = true;
-      if (title) title.textContent = t("boot.retryingTitle", "暂时无法连接");
+      screen.setAttribute("aria-busy", "true");
+      if (title) { title.textContent = t("boot.retryingTitle", "暂时无法连接"); title.classList.remove("visually-hidden"); }
       if (detail) { detail.textContent = t("boot.retryingDetail", "服务或网络暂时不可用，将自动重试。"); detail.hidden = false; }
       if (actions) actions.hidden = false;
     } else {
-      if (spinner) spinner.hidden = true;
-      if (title) title.textContent = t("boot.failedTitle", "暂时无法连接");
+      screen.removeAttribute("aria-busy");
+      if (title) { title.textContent = t("boot.failedTitle", "暂时无法连接"); title.classList.remove("visually-hidden"); }
       if (detail) { detail.textContent = t("boot.failedDetail", "请检查网络或服务状态后重试。"); detail.hidden = false; }
       if (actions) actions.hidden = false;
     }

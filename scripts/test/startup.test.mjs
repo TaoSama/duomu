@@ -708,3 +708,110 @@ test("boot retry button enforces desktop 32-34px floor across all skins and 44px
   assert.match(css, /\.boot-actions\s+\.btn\s*\{\s*height:\s*clamp\(32px,\s*var\(--btn-h\),\s*34px\);/, "desktop boot retry height clamps --btn-h to 32-34px (Linear included)");
   assert.match(css, /@media\s*\(max-width:\s*760px\),\s*\(max-height:\s*500px\)\s*and\s*\(pointer:\s*coarse\)\s*\{[^}]*\.boot-actions\s+\.btn\s*\{[^}]*min-height:\s*44px;/, "mobile boot retry keeps 44px touch target");
 });
+
+test("boot screen renders Duomu logo loader without spinner and toggles title visibility by state", () => {
+  const html = readFileSync(new URL("../../web/index.html", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../../web/app.css", import.meta.url), "utf8");
+  const bootSection = html.match(/<section id="boot-screen"[\s\S]*?<\/section>/)?.[0] || "";
+  assert.ok(bootSection.includes('id="boot-logo"'), "#boot-screen includes #boot-logo");
+  assert.ok(bootSection.includes('class="boot-logo-coral"'), "#boot-logo uses Duomu coral paw toe mark");
+  assert.equal((bootSection.match(/<path\b/g) || []).length, 5, "#boot-logo inlines all 5 Duomu paw paths");
+  assert.ok(!bootSection.includes("boot-spinner") && !bootSection.includes('class="spinner"'), "#boot-screen removes the old spinner");
+  assert.match(css, /\.boot-logo\s+svg\s*\{[^}]*stroke:\s*none;/, "inline paw SVG disables global icon stroke");
+  assert.match(css, /@media\s*\(prefers-reduced-motion:\s*no-preference\)\s*\{[^}]*\.boot-screen\[data-state="loading"\]\s+\.boot-logo,\s*\.boot-screen\[data-state="retrying"\]\s+\.boot-logo/, "logo breathe animation runs only for active loading/retrying under no-preference");
+
+  // Exercise real renderBootScreen state transitions from web/app-auth-state.js.
+  const makeNode = (id, cls = []) => {
+    const classes = new Set(cls);
+    const attrs = new Map();
+    return {
+      id,
+      hidden: true,
+      textContent: "",
+      dataset: {},
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        contains(c) { return classes.has(c); },
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      removeAttribute(k) { attrs.delete(k); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      addEventListener() {},
+    };
+  };
+  const nodes = {
+    "boot-screen": makeNode("boot-screen"),
+    "boot-title": makeNode("boot-title", ["boot-title", "visually-hidden"]),
+    "boot-detail": makeNode("boot-detail"),
+    "boot-actions": makeNode("boot-actions"),
+    "boot-retry": makeNode("boot-retry"),
+  };
+  let exportsObj;
+  const authSrc = readFileSync(new URL("../../web/app-auth-state.js", import.meta.url), "utf8");
+  const authCtx = vm.createContext({
+    document: {
+      getElementById: (id) => nodes[id] || null,
+      addEventListener() {},
+      hidden: false,
+    },
+    navigator: { userAgent: "Chrome" },
+    addEventListener() {},
+    location: { hash: "" },
+    duomuChatUnread: { create: () => ({}) },
+    duomuApp: {
+      register(fn) {
+        const g = fn({
+          $: () => ({ addEventListener() {}, hidden: true, value: "", textContent: "", focus() {} }),
+          $$: () => [],
+          remote: new Map(),
+          store: { get: () => null, set() {}, del() {} },
+          hubs: [],
+        });
+        exportsObj = g.next().value;
+        g.next();
+      },
+    },
+    globalThis: {
+      DuomuI18n: {
+        t: (k) => ({
+          "boot.loading": "Connecting to Duomu…",
+          "boot.retryingTitle": "Unable to connect",
+          "boot.retryingDetail": "Retrying automatically.",
+          "boot.offlineTitle": "You're offline",
+          "boot.offlineDetail": "Will reconnect automatically.",
+          "boot.failedTitle": "Unable to connect",
+          "boot.failedDetail": "Check your connection.",
+        })[k],
+      },
+    },
+  });
+  vm.runInContext(authSrc, authCtx);
+
+  exportsObj.setBootScreen("loading");
+  assert.equal(nodes["boot-screen"].hidden, false);
+  assert.equal(nodes["boot-screen"].dataset.state, "loading");
+  assert.equal(nodes["boot-screen"].getAttribute("aria-busy"), "true");
+  assert.equal(nodes["boot-title"].classList.contains("visually-hidden"), true, "loading hides visible text behind logo while keeping sr-only status");
+  assert.equal(nodes["boot-title"].textContent, "Connecting to Duomu…");
+  assert.equal(nodes["boot-detail"].hidden, true);
+  assert.equal(nodes["boot-actions"].hidden, true);
+
+  exportsObj.setBootScreen("retrying");
+  assert.equal(nodes["boot-screen"].dataset.state, "retrying");
+  assert.equal(nodes["boot-screen"].getAttribute("aria-busy"), "true");
+  assert.equal(nodes["boot-title"].classList.contains("visually-hidden"), false, "retrying reveals recovery heading");
+  assert.equal(nodes["boot-detail"].hidden, false);
+  assert.equal(nodes["boot-actions"].hidden, false);
+
+  exportsObj.setBootScreen("offline");
+  assert.equal(nodes["boot-screen"].dataset.state, "offline");
+  assert.equal(nodes["boot-screen"].getAttribute("aria-busy"), null, "offline clears aria-busy");
+  assert.equal(nodes["boot-title"].classList.contains("visually-hidden"), false);
+  assert.equal(nodes["boot-actions"].hidden, false);
+
+  exportsObj.setBootScreen("hidden");
+  assert.equal(nodes["boot-screen"].hidden, true);
+  assert.equal(nodes["boot-screen"].dataset.state, undefined);
+  assert.equal(nodes["boot-screen"].getAttribute("aria-busy"), null);
+});
