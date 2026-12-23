@@ -652,7 +652,7 @@ duomuApp.register(function* (shared) {
       if (choice != null) await (0, shared.answerCard)(pane, card.dataset.sig, choice, () => refreshChatAsk(pane));
       else await (0, shared.sendKeys)([key]);
     } catch (err) {
-      (0, shared.toast)(err.message, "attn", err.toastOpts);
+      (0, shared.toast)(globalThis.DuomuI18n?.localizeServerText?.(err.message) ?? err.message, "attn", err.toastOpts);
     } finally {
       sendingSet?.delete(pane);
       if (typeof syncLiveAskBusy === "function") {

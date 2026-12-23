@@ -388,3 +388,128 @@ test("409 conflict toast localizes cleanly in zh and en (including language swit
   live.ctx.DuomuI18n.setLang("zh");
   assert.equal(live.ctx.DuomuI18n.localizeServerText("已经处理过了"), "已经处理过了");
 });
+
+test("ordinary non-decision quote hitting generic 409 without decision keeps failed receipt", async () => {
+  const plainMsg = { id: "e77809", role: "collie", text: "普通消息，没有选项" };
+  const h = createComposerHarness({
+    entries: [plainMsg],
+    lang: "zh",
+    apiImpl: async () => {
+      const err = new Error("普通冲突");
+      err.status = 409;
+      err.data = { error: "普通冲突" };
+      throw err;
+    },
+  });
+
+  const sent = await h.sendSuper("我补充一句", { entry: "e77809", who: "Duomu", text: plainMsg.text }, "我补充一句", null, {});
+  assert.equal(sent.receipt.state, "failed");
+  assert.equal(sent.receipt.retry, true);
+  assert.equal(sent.receipt.reason, "普通冲突");
+  assert.equal(h.pendingSays.length, 1, "ordinary non-decision 409 must keep the failed optimistic bubble");
+  assert.equal(h.optSettledLocal.has("e77809"), false, "ordinary non-decision message must not be marked settled");
+  assert.deepEqual(h.settled, []);
+
+  // Even quoting an option card with an unrelated non-decision 409 (no decision payload and non-settled message)
+  // must NOT falsely settle the open option card.
+  const openCard = { id: "e77860", role: "collie", text: "待选卡", options: ["方案1", "方案2"] };
+  const h2 = createComposerHarness({
+    entries: [openCard],
+    lang: "zh",
+    apiImpl: async () => {
+      const err = new Error("Duomu 正在切换或整理记忆，请稍后再试");
+      err.status = 409;
+      err.data = { error: "Duomu 正在切换或整理记忆，请稍后再试" };
+      throw err;
+    },
+  });
+  const sent2 = await h2.sendSuper("先问个背景问题", { entry: "e77860", who: "Duomu", text: openCard.text }, "先问个背景问题", null, {});
+  assert.equal(sent2.receipt.state, "failed");
+  assert.equal(sent2.receipt.retry, true);
+  assert.equal(h2.pendingSays.length, 1);
+  assert.equal(h2.optSettledLocal.has("e77860"), false);
+});
+
+test("terminal dialog conflict and auto-pick cancel/correct errors localize cleanly in en without Chinese leaks", async () => {
+  const storage = new Map([["duomu.lang", JSON.stringify("en")]]);
+  const toasts = [];
+  const ctx = vm.createContext({
+    console,
+    Date,
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k),
+    },
+    toast: (msg, tone) => toasts.push([msg, tone]),
+    renderSuper() {},
+    sleep: async () => {},
+  });
+  ctx.globalThis = ctx;
+  ctx.window = ctx;
+  vm.runInContext(i18nSource, ctx);
+
+  // 1. Direct localizeServerText coverage for all terminal dialog conflict & auto-pick cancel/correct strings
+  const serverCases = [
+    "已经处理过了",
+    "这条确认已经处理",
+    "请从卡片上选择一项",
+    "没有这个选项",
+    "没有这个决策",
+    "决策状态暂时读取失败，请稍后重试",
+    "对话框已变化",
+    "对话框已经变化",
+    "对话框已经变化，请重新查看后再选",
+    "请刷新对话框后再选",
+    "这条命令需要你逐次确认",
+    "选择结果未确认，请查看终端（pane exited）",
+    "倒计时已结束或不存在",
+    "没有可改选的自动选择",
+  ];
+  for (const raw of serverCases) {
+    const en = ctx.DuomuI18n.localizeServerText(raw);
+    assert.notEqual(en, raw, `expected English localization for ${raw}`);
+    assert.doesNotMatch(en, /[\u4e00-\u9fff]/, `English localization leaked Chinese for ${raw}: ${en}`);
+  }
+
+  // 2. Real answerCard() (terminal dialog 409) & sendAutoPickCancel() (auto-pick cancel 409) in English
+  const answerStart = app.indexOf("  async function answerCard(");
+  const answerEnd = app.indexOf('  document.addEventListener("click", (e) => {', answerStart);
+  const cancelStart = app.indexOf("  async function sendAutoPickCancel(");
+  const cancelEnd = app.indexOf("  async function cancelAutoPick(", cancelStart);
+  assert.ok(answerStart >= 0 && answerEnd > answerStart);
+  assert.ok(cancelStart >= 0 && cancelEnd > cancelStart);
+
+  ctx.t = (k, fb) => ctx.DuomuI18n.t(k) || fb;
+  ctx.cancelledLocal = new Set();
+  ctx.crossedNotified = new Set();
+
+  let nextErr = null;
+  ctx.api = async () => { throw nextErr; };
+  const { answerCard, sendAutoPickCancel } = vm.runInContext(
+    app.slice(answerStart, answerEnd) + "\n" + app.slice(cancelStart, cancelEnd) + "\n({ answerCard, sendAutoPickCancel })",
+    ctx,
+  );
+
+  for (const raw of ["对话框已经变化，请重新查看后再选", "对话框已经变化", "请刷新对话框后再选", "这条命令需要你逐次确认"]) {
+    nextErr = Object.assign(new Error(raw), { status: 409 });
+    await answerCard("pane-1", "sig-1", "Yes", async () => {});
+    const [msg, tone] = toasts.at(-1);
+    assert.equal(tone, "attn");
+    assert.doesNotMatch(msg, /[\u4e00-\u9fff]/, `answerCard 409 leaked Chinese for ${raw}: ${msg}`);
+  }
+
+  for (const raw of ["倒计时已结束或不存在", "已经处理过了"]) {
+    nextErr = Object.assign(new Error(raw), { status: 409 });
+    await sendAutoPickCancel("e-auto-1");
+    const [msg, tone] = toasts.at(-1);
+    assert.equal(tone, "attn");
+    assert.doesNotMatch(msg, /[\u4e00-\u9fff]/, `sendAutoPickCancel 409 leaked Chinese for ${raw}: ${msg}`);
+  }
+
+  // Switch back to zh: original Chinese preserved
+  ctx.DuomuI18n.setLang("zh");
+  for (const raw of ["对话框已经变化，请重新查看后再选", "倒计时已结束或不存在", "已经处理过了"]) {
+    assert.equal(ctx.DuomuI18n.localizeServerText(raw), raw);
+  }
+});

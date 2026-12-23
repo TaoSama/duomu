@@ -220,7 +220,8 @@ duomuApp.register(function* (shared) {
         (0, shared.toast)(msg || t("chat.autoPickSettledConflict", "已经自动选择，无法取消；可以改选"), "attn");
         if (typeof shared.renderSuper === "function") shared.renderSuper({ preserve: true });
       } else {
-        (0, shared.toast)(err.message || t("chat.autoPickCancelFailed", "取消代选失败，请重试"), "attn");
+        const msg = err?.message ? (globalThis.DuomuI18n?.localizeServerText?.(err.message) ?? err.message) : "";
+        (0, shared.toast)(msg || t("chat.autoPickCancelFailed", "取消代选失败，请重试"), "attn");
       }
       return false;
     }
@@ -252,7 +253,8 @@ duomuApp.register(function* (shared) {
       (0, shared.toast)(t("chat.autoPickCorrectedToast", "已提交改选，Duomu 会按新选择处理"));
       return true;
     } catch (err) {
-      (0, shared.toast)(err.message || t("chat.autoPickCorrectFailed", "改选失败，请重试"), "attn");
+      const msg = err?.message ? (globalThis.DuomuI18n?.localizeServerText?.(err.message) ?? err.message) : "";
+      (0, shared.toast)(msg || t("chat.autoPickCorrectFailed", "改选失败，请重试"), "attn");
       return false;
     } finally {
       actionBusy.delete(key);

@@ -214,7 +214,7 @@ duomuApp.register(function* (shared) {
         await loadSuperAsk(pane, true);
       }
     } catch (err) {
-      (0, shared.toast)(err.message, "attn", err.toastOpts);
+      (0, shared.toast)(globalThis.DuomuI18n?.localizeServerText?.(err.message) ?? err.message, "attn", err.toastOpts);
     } finally {
       if (superAsks.get(pane) === sending) sending.sending = false;
       delete card.dataset.busy;

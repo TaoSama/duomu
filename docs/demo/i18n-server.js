@@ -157,7 +157,20 @@
     if (Object.prototype.hasOwnProperty.call(QUOTA_EXACT, raw)) return QUOTA_EXACT[raw];
     const map = {
       "已经处理过了": "Already resolved",
+      "这条确认已经处理": "This confirmation has already been resolved",
+      "请从卡片上选择一项": "Please select an option from the card",
+      "没有这个选项": "Option not found",
+      "没有这个决策": "Decision not found",
+      "决策状态暂时读取失败，请稍后重试": "Could not read decision status — please try again later",
       "对话框已变化": "The dialog has changed",
+      "对话框已经变化": "The dialog has changed",
+      "对话框已经变化，请重新查看后再选": "The dialog has changed — review it again before choosing",
+      "对话框变了，打开页面看看": "The dialog has changed — check the page",
+      "请刷新对话框后再选": "Please refresh the dialog before choosing",
+      "这条命令需要你逐次确认": "This command requires manual confirmation each time",
+      "倒计时已结束或不存在": "Countdown has ended or does not exist",
+      "已经自动选择，无法取消": "Already auto-picked and cannot be cancelled",
+      "没有可改选的自动选择": "No automatic selection available to override",
       "令牌不对": "Invalid token",
       "配对码无效或已过期": "Pairing code is invalid or expired",
       "配对失败": "Pairing failed",
@@ -173,6 +186,8 @@
       "Antigravity 桌面版": "Antigravity Desktop",
     };
     if (Object.prototype.hasOwnProperty.call(map, raw)) return map[raw];
+    const unconfirmed = raw.match(/^选择结果未确认，请查看终端（(.+)）$/);
+    if (unconfirmed) return `Selection not confirmed — check the terminal (${unconfirmed[1]})`;
     return localizeQuotaText(raw);
   }
 
