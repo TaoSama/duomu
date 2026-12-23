@@ -65,9 +65,10 @@ duomuApp.register(function* (shared) {
       if (entry.pending !== p) return entry.pending || entry.info;
       if (!info?.models?.length || info.stale) {
         const last = entry.info;
+        const errCode = typeof info?.error_code === "string" ? info.error_code : "";
         info = !info?.cached && last?.models?.length && (!last.stale || last.cached)
-          ? { ...last, error: info?.error, stale: true, cached: true }
-          : { ...info, stale: true };
+          ? { ...last, error: info?.error, error_code: errCode, stale: true, cached: true }
+          : { ...info, error_code: errCode, stale: true };
       }
       entry.pending = null;
       entry.info = info;
@@ -85,9 +86,10 @@ duomuApp.register(function* (shared) {
   }
   function setModelRetry(sel, info, load) {
     const before = sel._modelRetry;
-    sel._modelRetry = info?.stale ? { hasModels: !!info.cached, load } : null;
+    const errorCode = typeof info?.error_code === "string" ? info.error_code : "";
+    sel._modelRetry = info?.stale ? { hasModels: !!info.cached, errorCode, load } : null;
     if (shared.pickOpen === sel && !shared.pickPop.querySelector("[data-model-retry]:disabled") &&
-        (before?.hasModels !== sel._modelRetry?.hasModels)) {
+        (before?.hasModels !== sel._modelRetry?.hasModels || before?.errorCode !== sel._modelRetry?.errorCode)) {
       requestAnimationFrame(() => {
         if (shared.pickOpen === sel && !sel.disabled && !sel.hidden) (0, shared.openPick)(sel);
       });

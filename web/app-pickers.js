@@ -169,8 +169,24 @@ duomuApp.register(function* (shared) {
       }
     }
     if (sel._modelRetry) {
+      const retryTitle = globalThis.DuomuI18n?.t("pick.retryModels") ?? "重试加载模型";
+      const cachedNote = globalThis.DuomuI18n?.t("pick.retryCached") ?? "正显示上次可用的模型";
+      const emptyNote = globalThis.DuomuI18n?.t("pick.retryEmpty") ?? "没读到模型列表";
+      const MODEL_ERR_FALLBACK = {
+        auth_required: "未登录或凭据不可用，请重新登录",
+        network_error: "网络或代理连接失败，请检查代理配置",
+        not_installed: "未找到对应的 Agent CLI",
+        command_failed: "模型探测命令执行失败",
+      };
+      const code = sel._modelRetry.errorCode;
+      const errNote = code && Object.prototype.hasOwnProperty.call(MODEL_ERR_FALLBACK, code)
+        ? (globalThis.DuomuI18n?.t("pick.modelErr." + code) ?? MODEL_ERR_FALLBACK[code])
+        : "";
+      const sub = errNote
+        ? (sel._modelRetry.hasModels ? `${errNote} · ${cachedNote}` : errNote)
+        : (sel._modelRetry.hasModels ? cachedNote : emptyNote);
       html += `<button type="button" class="po" role="option" aria-selected="false" data-model-retry>
-        <span class="pl"><span>${globalThis.DuomuI18n?.t("pick.retryModels") ?? "重试加载模型"}</span><small>${sel._modelRetry.hasModels ? (globalThis.DuomuI18n?.t("pick.retryCached") ?? "正显示上次可用的模型") : (globalThis.DuomuI18n?.t("pick.retryEmpty") ?? "没读到模型列表")}</small></span></button>`;
+        <span class="pl"><span>${(0, shared.esc)(retryTitle)}</span><small>${(0, shared.esc)(sub)}</small></span></button>`;
     }
     pickPop.innerHTML = html;
     const sheet = (0, shared.narrow)();

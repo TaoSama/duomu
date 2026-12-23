@@ -40,6 +40,8 @@ type ModelInfo struct {
 	DefaultEffort  string     `json:"default_effort,omitempty"`
 	Stale          bool       `json:"stale,omitempty"`
 	Cached         bool       `json:"cached,omitempty"` // serving a prior successful catalog after a failed probe
+	ErrorCode      string     `json:"error_code,omitempty"`
+	Error          string     `json:"error,omitempty"`
 	catalogDefault string
 }
 
@@ -204,6 +206,7 @@ func (c *modelCache) fetch(ctx context.Context, key string, mk *modelMark, p *mo
 	} else if ok && len(info.Models) > 0 {
 		mk.at = time.Now()
 	} else {
+		probeErrCode, probeErr := info.ErrorCode, info.Error
 		if mk.info != nil && strings.HasSuffix(key, "\x00codex") {
 			info = staleCodexLaunchCatalog(mk.info)
 		} else if mk.info != nil && (!mk.info.Stale || mk.info.Cached) {
@@ -212,6 +215,8 @@ func (c *modelCache) fetch(ctx context.Context, key string, mk *modelMark, p *mo
 			info.Cached = true
 		}
 		info.Stale = true
+		info.ErrorCode = probeErrCode
+		info.Error = probeErr
 	}
 	mk.info, mk.tried = info, time.Now()
 	p.info = info

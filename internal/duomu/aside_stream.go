@@ -338,6 +338,7 @@ func (s *Server) runAsideStream(ctx context.Context, run asideRun, onDelta func(
 			if err != nil {
 				return "", false, err
 			}
+			cmd.Env = agyBackgroundKeyringEnv(s.home, cmd.Env)
 			cmd.Env = setEnvKV(cmd.Env, "AGY_CLI_DISABLE_AUTO_UPDATE", "1")
 			isoHome, ierr := prepareIsolatedAgyHome(s.home, dir)
 			if ierr != nil {

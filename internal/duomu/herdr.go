@@ -138,6 +138,9 @@ func startHerdrDirectly(bin, home string) bool {
 
 func startDetachedHerdrCommand(cmd *exec.Cmd, home string) error {
 	cmd.Dir = home
+	if env, changed := applyLinuxHeadlessKeyringEnv(runtime.GOOS, home, cmd.Env); changed {
+		cmd.Env = env
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // outlives us, like the one a terminal starts
 	return cmd.Start()
 }

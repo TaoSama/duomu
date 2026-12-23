@@ -226,6 +226,39 @@ WantedBy=default.target"
         fi
       done
     fi
+    # Preserve current session proxy settings in a dedicated drop-in so systemd
+    # services keep reaching external APIs across upgrades, without ever
+    # overwriting an existing 10-proxy.conf or custom proxy drop-in.
+    has_proxy_dropin=0
+    if [ -e "$new_dropin/10-proxy.conf" ]; then
+      has_proxy_dropin=1
+    elif [ -d "$new_dropin" ]; then
+      for conf in "$new_dropin"/*.conf; do
+        [ -f "$conf" ] || continue
+        if grep -Eq '^[[:space:]]*Environment=.*(HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy)=' "$conf" 2>/dev/null; then
+          has_proxy_dropin=1
+          break
+        fi
+      done
+    fi
+    if [ "$has_proxy_dropin" -eq 0 ] && [ -n "${HTTP_PROXY:-}${HTTPS_PROXY:-}${ALL_PROXY:-}${http_proxy:-}${https_proxy:-}${all_proxy:-}" ]; then
+      proxy_lines=""
+      for pvar in HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy; do
+        eval "pval=\${$pvar:-}"
+        [ -n "$pval" ] || continue
+        case "$pval" in
+          *'
+'*) continue ;;
+        esac
+        pesc=$(printf '%s' "$pval" | sed -e 's/[\\"]/\\&/g' -e 's/%/%%/g')
+        proxy_lines="${proxy_lines}Environment=\"${pvar}=${pesc}\"
+"
+      done
+      if [ -n "$proxy_lines" ]; then
+        mkdir -p "$new_dropin"
+        (umask 077 && printf '[Service]\n%s' "$proxy_lines" > "$new_dropin/10-proxy.conf")
+      fi
+    fi
     # Migrate legacy collie-<name>.service safely (force KillMode=process before
     # stopping so running herdr/worker processes in its cgroup are never killed).
     if [ -f "$old_file" ] || [ -L "$unitdir/default.target.wants/collie-$name.service" ]; then

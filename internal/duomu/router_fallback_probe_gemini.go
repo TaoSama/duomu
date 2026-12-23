@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"maps"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,9 +41,9 @@ var agyAllowedPrefixEnvKeys = []string{
 
 // agyHarmlessPrefixEnvKeys is the explicit, case-sensitive allowlist of
 // non-modeled CLI-tuning prefix env keys known not to alter authentication,
-// credentials, config paths, proxy/TLS/endpoint routing, model/provider
-// selection, or probe safety guards. Any key outside agyAllowedPrefixEnvKeys
-// and agyHarmlessPrefixEnvKeys fails closed as a complex alias.
+// credentials, config paths, TLS/endpoint routing, model/provider selection,
+// or probe safety guards. Standard proxy keys (agyProxyEnvKeys) are also
+// allowed as literal assignments. Any other key fails closed as a complex alias.
 var agyHarmlessPrefixEnvKeys = []string{
 	"AGY_CLI_AUTO_COMPACT_OVERRIDE",
 	"NO_COLOR",
@@ -142,12 +142,18 @@ func evalAgySimpleAlias(a *LauncherAlias, serverHome, cwd string) agySimpleAlias
 	}
 	if a.rawShell == nil {
 		// Synthetic LauncherAlias constructed without parseLauncher.
-		if len(a.rawEnv) > 1 {
-			sa.complex = true
-			return sa
-		}
+		nonProxy := 0
 		for k, v := range a.rawEnv {
-			if !agyPrefixEnvKeyAllowed(k) || shellOnly(v) {
+			if agyProxyEnvKey(k) {
+				if !validAgyProxyEnvValue(k, v) {
+					sa.complex = true
+					return sa
+				}
+				sa.childEnv[k] = v
+				continue
+			}
+			nonProxy++
+			if nonProxy > 1 || !agyPrefixEnvKeyAllowed(k) || shellOnly(v) {
 				sa.complex = true
 				return sa
 			}
@@ -180,47 +186,74 @@ func evalAgySimpleAlias(a *LauncherAlias, serverHome, cwd string) agySimpleAlias
 		return sa
 	}
 
-	switch len(ctx.steps) {
-	case 0:
-	case 1:
-		step := ctx.steps[0]
-		if step.kind != aliasStepExport || len(step.args) != 1 || len(ctx.prefixOps) != 0 {
+	exportHomeSet := false
+	for _, step := range ctx.steps {
+		if step.kind != aliasStepExport || len(step.args) == 0 {
 			sa.complex = true
 			return sa
 		}
-		w := step.args[0]
-		k, v, hasEq := strings.Cut(w.text, "=")
-		if !hasEq || k != "HOME" || w.literalShell || w.expandShell || w.unquotedRedir {
-			sa.complex = true
-			return sa
+		for _, w := range step.args {
+			k, v, hasEq := strings.Cut(w.text, "=")
+			if !hasEq || w.literalShell || w.expandShell || w.unquotedRedir {
+				sa.complex = true
+				return sa
+			}
+			if k == "HOME" {
+				if exportHomeSet || len(ctx.steps) != 1 || len(step.args) != 1 || len(ctx.prefixOps) != 0 {
+					sa.complex = true
+					return sa
+				}
+				h, ok := resolveSimpleHomeLiteral(v, w.valQuotedLead || w.quotedBeforeEq, serverHome)
+				if !ok {
+					sa.complex = true
+					return sa
+				}
+				exportHomeSet = true
+				sa.shellHome = h
+				sa.childHome = h
+				sa.childEnv["HOME"] = h
+			} else if agyProxyEnvKey(k) {
+				if w.quotedBeforeEq || !validAgyProxyEnvValue(k, v) {
+					sa.complex = true
+					return sa
+				}
+				sa.childEnv[k] = v
+			} else {
+				sa.complex = true
+				return sa
+			}
 		}
-		h, ok := resolveSimpleHomeLiteral(v, w.valQuotedLead || w.quotedBeforeEq, serverHome)
-		if !ok {
-			sa.complex = true
-			return sa
-		}
-		sa.shellHome = h
-		sa.childHome = h
-		sa.childEnv["HOME"] = h
-	default:
-		sa.complex = true
-		return sa
 	}
 
-	switch len(ctx.prefixOps) {
-	case 0:
-	case 1:
-		op := ctx.prefixOps[0]
+	nonProxyPrefix := 0
+	for _, op := range ctx.prefixOps {
 		if op.kind != aliasPrefixAssign || op.afterWrapper || op.word.quotedBeforeEq || op.word.literalShell || op.word.expandShell || op.word.unquotedRedir {
 			sa.complex = true
 			return sa
 		}
 		k, v, hasEq := strings.Cut(op.word.text, "=")
-		if !hasEq || !agyPrefixEnvKeyAllowed(k) || shellOnly(v) {
+		if !hasEq {
+			sa.complex = true
+			return sa
+		}
+		if agyProxyEnvKey(k) {
+			if !validAgyProxyEnvValue(k, v) {
+				sa.complex = true
+				return sa
+			}
+			sa.childEnv[k] = v
+			continue
+		}
+		nonProxyPrefix++
+		if nonProxyPrefix > 1 || !agyPrefixEnvKeyAllowed(k) || shellOnly(v) {
 			sa.complex = true
 			return sa
 		}
 		if k == "HOME" {
+			if exportHomeSet {
+				sa.complex = true
+				return sa
+			}
 			h, ok := resolveSimpleHomeLiteral(v, op.word.valQuotedLead, serverHome)
 			if !ok {
 				sa.complex = true
@@ -235,9 +268,6 @@ func evalAgySimpleAlias(a *LauncherAlias, serverHome, cwd string) agySimpleAlias
 			}
 			sa.childEnv[k] = v
 		}
-	default:
-		sa.complex = true
-		return sa
 	}
 	return sa
 }
@@ -589,11 +619,11 @@ func (s *Server) probeRouterGemini(ctx context.Context, bin string, target route
 		if apiKey == "" {
 			return routerQuotaProbe{Status: probeError, Reason: "找不到 Antigravity 所需的 API Key"}
 		}
-		return probeGeminiModel(ctx, cfg.model, apiKey)
+		return probeGeminiModel(ctx, cfg.model, apiKey, agyHTTPProxyEnv(ctx, cfg.home, cfg.childEnv))
 	case cfg.provider != "":
 		return routerQuotaProbe{Status: probeUnsupported}
 	case fromAlias && apiKey != "":
-		return probeGeminiModel(ctx, cfg.model, apiKey)
+		return probeGeminiModel(ctx, cfg.model, apiKey, agyHTTPProxyEnv(ctx, cfg.home, cfg.childEnv))
 	default:
 		if cfg.pool == "" {
 			return routerQuotaProbe{Status: probeError, Reason: "无法确认当前 Antigravity 模型所属额度池"}
@@ -602,11 +632,11 @@ func (s *Server) probeRouterGemini(ctx context.Context, bin string, target route
 	}
 }
 
-func probeGeminiModel(ctx context.Context, model, apiKey string) routerQuotaProbe {
+func probeGeminiModel(ctx context.Context, model, apiKey string, proxyEnv map[string]string) routerQuotaProbe {
 	if !routerProbeGeminiModel.MatchString(model) {
 		return routerQuotaProbe{Status: probeError, Reason: "此 Antigravity 模型无法通过 Gemini API 试探"}
 	}
-	client := subUsageHTTPClient(routerProbeTimeout)
+	client := subUsageHTTPClientWithProxyFn(routerProbeTimeout, agyProxySelector(proxyEnv))
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return probeGeminiInference(ctx, client, model, apiKey, time.Now())
 }
@@ -848,19 +878,13 @@ func (s *Server) probeRouterAgyOAuth(ctx context.Context, bin string, cfg agyLau
 	}
 	args = append(args, "usage", "--json")
 	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Env = asideEnv(os.Environ())
-	for _, k := range slices.Sorted(maps.Keys(cfg.childEnv)) {
-		if strings.HasPrefix(k, "DUOMU_") || strings.HasPrefix(k, "COLLIE_") {
-			continue
-		}
-		cmd.Env = setEnvKV(cmd.Env, k, cfg.childEnv[k])
-	}
+	probeEnv := buildAgyProbeEnv(ctx, runtime.GOOS, cfg.home, asideEnv(os.Environ()), cfg.childEnv, nil)
 	if cfg.home != "" && cfg.home != s.home {
-		cmd.Env = setEnvKV(cmd.Env, "HOME", cfg.home)
+		probeEnv = setEnvKV(probeEnv, "HOME", cfg.home)
 	}
 	// Apply probe protection after merging alias env so no alias assignment
 	// can override it.
-	cmd.Env = setEnvKV(cmd.Env, "AGY_CLI_DISABLE_AUTO_UPDATE", "1")
+	cmd.Env = setEnvKV(probeEnv, "AGY_CLI_DISABLE_AUTO_UPDATE", "1")
 	if cfg.cwd != "" {
 		if info, err := os.Stat(cfg.cwd); err == nil && info.IsDir() {
 			cmd.Dir = cfg.cwd
@@ -895,7 +919,7 @@ func (s *Server) probeRouterAgyOAuth(ctx context.Context, bin string, cfg agyLau
 
 	diagnostics := stderr.String() + "\n" + stdout.String()
 	if err != nil && isAgyLegacyUsageError(diagnostics) {
-		return s.probeRouterAgySubUsage(ctx, cfg.home, cfg.pool, now)
+		return s.probeRouterAgySubUsage(ctx, cfg.home, cfg.pool, now, agyHTTPProxyEnv(ctx, cfg.home, cfg.childEnv))
 	}
 	if isAgyAuthError(diagnostics) {
 		return routerQuotaProbe{Status: probeError, Reason: "该通道的登录或凭据无效"}
@@ -907,7 +931,7 @@ func (s *Server) probeRouterAgyOAuth(ctx context.Context, bin string, cfg agyLau
 	return routerQuotaProbe{Status: probeError, Reason: "无法获取 Antigravity 额度，请检查网络或稍后重试"}
 }
 
-func (s *Server) probeRouterAgySubUsage(ctx context.Context, home, pool string, now time.Time) routerQuotaProbe {
+func (s *Server) probeRouterAgySubUsage(ctx context.Context, home, pool string, now time.Time, proxyEnv map[string]string) routerQuotaProbe {
 	col := s.localSubUsageCollector()
 	probeHome := home
 	if probeHome == "" {
@@ -916,6 +940,13 @@ func (s *Server) probeRouterAgySubUsage(ctx context.Context, home, pool string, 
 	probeCol := newSubUsageCollector(probeHome, col.sysmon)
 	probeCol.agyURLs = append([]string(nil), col.agyURLs...)
 	probeCol.client = col.client
+	if len(proxyEnv) > 0 && col.client != nil {
+		// Only override client transport when col.client is using the default
+		// transport (tests inject custom httptest transports on col.client).
+		if tr, ok := col.client.Transport.(*http.Transport); ok && sameFuncPtr(tr.Proxy, subUsageProxyFunc) {
+			probeCol.client = subUsageHTTPClientWithProxyFn(routerProbeTimeout, agyProxySelector(proxyEnv))
+		}
+	}
 	probeCol.now = col.now
 	probeCol.readKeychainMetaFn = col.readKeychainMetaFn
 	probeCol.readKeychainSecretFn = col.readKeychainSecretFn

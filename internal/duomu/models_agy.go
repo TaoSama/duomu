@@ -4,13 +4,24 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
+)
+
+const (
+	modelErrNotInstalled  = "not_installed"
+	modelErrAuthRequired  = "auth_required"
+	modelErrNetworkError  = "network_error"
+	modelErrCommandFailed = "command_failed"
 )
 
 // Antigravity names a model with its thinking level ("gemini-3.8-flash-high",
@@ -63,21 +74,108 @@ var agyListCache = struct {
 }{}
 
 func agyVariants(ctx context.Context, home string) []ModelOpt {
+	variants, _, _ := probeAgyVariants(ctx, home, nil)
+	return variants
+}
+
+func probeAgyVariants(ctx context.Context, home string, aliasFallback func() map[string]string) ([]ModelOpt, string, string) {
 	bin := findBin("agy", home)
 	if bin == "" {
-		return nil
+		return nil, modelErrNotInstalled, agyModelErrorSummary(modelErrNotInstalled)
 	}
-	out, err := exec.CommandContext(ctx, bin, "models").Output()
-	if err != nil {
-		return nil
+	cmd := exec.CommandContext(ctx, bin, "models")
+	if home != "" {
+		if fi, err := os.Stat(home); err == nil && fi.IsDir() {
+			cmd.Dir = home
+		}
 	}
-	list := parseAgyModels(string(out))
+	env := buildAgyProbeEnv(ctx, runtime.GOOS, home, asideEnv(os.Environ()), nil, aliasFallback)
+	cmd.Env = setEnvKV(env, "AGY_CLI_DISABLE_AUTO_UPDATE", "1")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = time.Second
+	var stdout, stderr cappedBuf
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	outStr := stdout.String()
+	list := parseAgyModels(outStr)
 	if len(list) > 0 {
 		agyListCache.Lock()
 		agyListCache.list = list
 		agyListCache.Unlock()
+		return list, "", ""
 	}
-	return list
+	code := classifyAgyModelsFailure(ctx, outStr, stderr.String(), err)
+	return nil, code, agyModelErrorSummary(code)
+}
+
+func classifyAgyModelsFailure(ctx context.Context, stdout, stderr string, runErr error) string {
+	if errors.Is(runErr, exec.ErrNotFound) || errors.Is(runErr, os.ErrNotExist) {
+		return modelErrNotInstalled
+	}
+	if ctx.Err() == context.DeadlineExceeded || errors.Is(runErr, context.DeadlineExceeded) {
+		return modelErrNetworkError
+	}
+	combined := stderr + "\n" + stdout
+	lower := strings.ToLower(combined)
+	if isAgyAuthError(combined) ||
+		strings.Contains(lower, "gnome-keyring") ||
+		strings.Contains(lower, "secret service") ||
+		strings.Contains(lower, "keyring") ||
+		strings.Contains(lower, "keychain") ||
+		strings.Contains(lower, "invalid_grant") ||
+		strings.Contains(lower, "please login") ||
+		strings.Contains(lower, "sign in") {
+		return modelErrAuthRequired
+	}
+	for _, needle := range []string{
+		"proxyconnect",
+		"proxy",
+		"dial tcp",
+		"connection refused",
+		"connection reset",
+		"no such host",
+		"network is unreachable",
+		"i/o timeout",
+		"timed out",
+		"timeout",
+		"tls:",
+		"x509:",
+		"econnrefused",
+		"etimedout",
+		"enotfound",
+		"could not resolve",
+		"failed to connect",
+		"unable to connect",
+		"socket hang up",
+		"fetch failed",
+		"context deadline exceeded",
+	} {
+		if strings.Contains(lower, needle) {
+			return modelErrNetworkError
+		}
+	}
+	if strings.TrimSpace(stdout) == "[]" {
+		return modelErrAuthRequired
+	}
+	return modelErrCommandFailed
+}
+
+// agyModelErrorSummary returns a fixed, credential-free summary for each
+// structured failure code so raw stderr/proxy URLs never cross the API boundary.
+func agyModelErrorSummary(code string) string {
+	switch code {
+	case modelErrNotInstalled:
+		return "未找到对应的 Agent CLI"
+	case modelErrAuthRequired:
+		return "未登录或凭据不可用，请重新登录"
+	case modelErrNetworkError:
+		return "网络或代理连接失败，请检查代理配置"
+	case modelErrCommandFailed:
+		return "模型探测命令执行失败"
+	default:
+		return ""
+	}
 }
 
 func parseAgyModels(out string) []ModelOpt {
@@ -127,9 +225,16 @@ func agyDefault(home string, list []ModelOpt) string {
 }
 
 func (s *Server) agyModels(ctx context.Context, info *ModelInfo) bool {
-	variants := agyVariants(ctx, s.home)
+	variants, errCode, errMsg := probeAgyVariants(ctx, s.home, func() map[string]string {
+		return s.agyAliasProxyEnv(ctx)
+	})
 	s.fillAgyModels(info, variants)
-	return len(variants) > 0
+	if len(variants) == 0 {
+		info.ErrorCode = errCode
+		info.Error = errMsg
+		return false
+	}
+	return true
 }
 
 func (s *Server) fillAgyModels(info *ModelInfo, variants []ModelOpt) {

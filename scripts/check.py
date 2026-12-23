@@ -33,6 +33,7 @@ BROWSER_TESTS = (
     "scripts/test/mobile-send-first-tap-browser.test.mjs",
     "scripts/test/lark-read-body-dedup-browser.test.mjs",
     "scripts/test/opt-double-click-browser.test.mjs",
+    "scripts/test/model-picker-diag-browser.test.mjs",
 )
 
 

@@ -390,6 +390,188 @@ esac
 	}
 }
 
+func TestLaunchHerdrServerHeadlessKeyringEnv(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("headless Linux keyring check is Linux-only")
+	}
+	for _, tc := range []struct {
+		name     string
+		display  string
+		dbus     string
+		sshConn  string
+		wantHint string
+	}{
+		{
+			name:     "headless systemd injects SSH_CONNECTION",
+			display:  "",
+			dbus:     "unix:path=/run/user/1000/bus",
+			sshConn:  "",
+			wantHint: agyHeadlessSSHConnection,
+		},
+		{
+			name:     "desktop linux with display and dbus leaves SSH_CONNECTION empty",
+			display:  ":0",
+			dbus:     "unix:path=/run/user/1000/bus",
+			sshConn:  "",
+			wantHint: "",
+		},
+		{
+			name:     "existing SSH_CONNECTION preserved",
+			display:  "",
+			dbus:     "",
+			sshConn:  "192.0.2.1 55555 192.0.2.2 22",
+			wantHint: "192.0.2.1 55555 192.0.2.2 22",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("PATH", dir)
+			t.Setenv("DISPLAY", tc.display)
+			t.Setenv("WAYLAND_DISPLAY", "")
+			t.Setenv("DBUS_SESSION_BUS_ADDRESS", tc.dbus)
+			t.Setenv("SSH_CONNECTION", tc.sshConn)
+			t.Setenv("SSH_CLIENT", "")
+			bin := writeHerdrTestCommand(t, dir, "herdr", "printf '%s' \"$SSH_CONNECTION\" > herdr.ssh\n")
+			if !launchHerdrServer(bin, dir) {
+				t.Fatal("herdr server did not start")
+			}
+			waitUntil(t, 5*time.Second, func() bool {
+				_, err := os.Stat(filepath.Join(dir, "herdr.ssh"))
+				return err == nil
+			})
+			got, err := os.ReadFile(filepath.Join(dir, "herdr.ssh"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tc.wantHint {
+				t.Fatalf("herdr SSH_CONNECTION = %q, want %q", string(got), tc.wantHint)
+			}
+		})
+	}
+}
+
+func TestLinuxInstallerProxyDropIn(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("systemd is Linux-only")
+	}
+
+	setupInstall := func(t *testing.T) (home, bin, config, binary string) {
+		t.Helper()
+		home = t.TempDir()
+		bin = filepath.Join(home, "bin")
+		config = filepath.Join(home, "config")
+		for _, dir := range []string{bin, filepath.Join(home, ".duomu")} {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(home, ".duomu", "node.json"), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		binary = writeHerdrTestCommand(t, home, "duomu-build", "printf 'duomu test\\n'\n")
+		writeHerdrTestCommand(t, bin, "herdr", "printf 'status: running\\n'\n")
+		writeHerdrTestCommand(t, bin, "loginctl", "printf 'Linger=yes\\n'\n")
+		writeHerdrTestCommand(t, bin, "systemctl", "exit 0\n")
+		return home, bin, config, binary
+	}
+
+	runInstall := func(t *testing.T, home, bin, config, binary string, extraEnv []string) {
+		t.Helper()
+		cmd := exec.Command("/bin/sh", "../../docs/install.sh", "node")
+		cmd.Env = append([]string{
+			"HOME=" + home,
+			"PATH=" + bin + ":/usr/bin:/bin",
+			"TMPDIR=" + home,
+			"XDG_CONFIG_HOME=" + config,
+			"DUOMU_BINARY=" + binary,
+			"DUOMU_BIN_DIR=" + bin,
+			"DUOMU_NO_HERDR=1",
+			"DUOMU_NO_OPEN=1",
+			"DUOMU_DRY_SERVICE=",
+		}, extraEnv...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("install node failed: %v\n%s", err, out)
+		}
+	}
+
+	t.Run("creates 10-proxy.conf with 0600 preserving NO_PROXY and escaping", func(t *testing.T) {
+		home, bin, config, binary := setupInstall(t)
+		runInstall(t, home, bin, config, binary, []string{
+			"HTTP_PROXY=http://127.0.0.1:7890",
+			"HTTPS_PROXY=http://127.0.0.1:7890",
+			"NO_PROXY=127.0.0.1,localhost,.example.test",
+			"http_proxy=http://127.0.0.1:7890",
+			"https_proxy=http://127.0.0.1:7890",
+			"no_proxy=127.0.0.1,localhost",
+		})
+		dropIn := filepath.Join(config, "systemd", "user", "duomu-node.service.d", "10-proxy.conf")
+		info, err := os.Stat(dropIn)
+		if err != nil {
+			t.Fatalf("expected 10-proxy.conf: %v", err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("10-proxy.conf mode = %o, want 0600", info.Mode().Perm())
+		}
+		raw, err := os.ReadFile(dropIn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		content := string(raw)
+		for _, want := range []string{
+			"[Service]\n",
+			`Environment="HTTP_PROXY=http://127.0.0.1:7890"`,
+			`Environment="HTTPS_PROXY=http://127.0.0.1:7890"`,
+			`Environment="NO_PROXY=127.0.0.1,localhost,.example.test"`,
+			`Environment="http_proxy=http://127.0.0.1:7890"`,
+			`Environment="https_proxy=http://127.0.0.1:7890"`,
+			`Environment="no_proxy=127.0.0.1,localhost"`,
+		} {
+			if !strings.Contains(content, want) {
+				t.Fatalf("10-proxy.conf missing %q:\n%s", want, content)
+			}
+		}
+
+		// Re-installing with different proxy env must NOT overwrite existing 10-proxy.conf.
+		runInstall(t, home, bin, config, binary, []string{
+			"HTTPS_PROXY=http://127.0.0.1:9999",
+		})
+		after, err := os.ReadFile(dropIn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(after) != content {
+			t.Fatalf("re-install overwrote existing 10-proxy.conf:\nbefore:\n%s\nafter:\n%s", content, after)
+		}
+	})
+
+	t.Run("does not create 10-proxy.conf when custom proxy drop-in exists", func(t *testing.T) {
+		home, bin, config, binary := setupInstall(t)
+		dropDir := filepath.Join(config, "systemd", "user", "duomu-node.service.d")
+		if err := os.MkdirAll(dropDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		custom := "[Service]\nEnvironment=\"HTTPS_PROXY=http://127.0.0.1:12345\"\n"
+		if err := os.WriteFile(filepath.Join(dropDir, "proxy.conf"), []byte(custom), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runInstall(t, home, bin, config, binary, []string{
+			"HTTPS_PROXY=http://127.0.0.1:7890",
+		})
+		if _, err := os.Stat(filepath.Join(dropDir, "10-proxy.conf")); !os.IsNotExist(err) {
+			t.Fatalf("expected 10-proxy.conf not to be created alongside custom proxy.conf, stat err=%v", err)
+		}
+	})
+
+	t.Run("skips 10-proxy.conf when no proxy env is set", func(t *testing.T) {
+		home, bin, config, binary := setupInstall(t)
+		runInstall(t, home, bin, config, binary, nil)
+		dropIn := filepath.Join(config, "systemd", "user", "duomu-node.service.d", "10-proxy.conf")
+		if _, err := os.Stat(dropIn); !os.IsNotExist(err) {
+			t.Fatalf("expected no 10-proxy.conf when proxy env is absent, stat err=%v", err)
+		}
+	})
+}
+
 func writeHerdrTestCommand(t *testing.T, dir, name, script string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
