@@ -70,9 +70,9 @@ type Herdr struct {
 	mu       sync.RWMutex
 	local    *Machine
 	remote   map[string]*Machine
-	names       map[string]string // agent name → its pane id, suffixed on remote machines
-	located     map[agentLocation]string
-	locatedAlts map[agentLocation][]string // fallback live panes colliding on a normalized location
+	names          map[string]string // agent name → its pane id, suffixed on remote machines
+	located        map[agentLocation]string
+	locatedEntries map[agentLocation][]locatedPane // ordered live panes (winner first) with original rawCwd
 	onChange func()
 	closeMu  sync.Mutex
 	closes   map[string]*machineCloses // per-machine recent workspace.close/pane.close records
@@ -627,9 +627,9 @@ func (h *Herdr) listedPaneAt(location agentLocation) string {
 		for loc, pane := range h.located {
 			checkCand(loc, pane)
 		}
-		for loc, alts := range h.locatedAlts {
-			if len(alts) > 0 && h.located[loc] == "" {
-				checkCand(loc, alts[0])
+		for loc, entries := range h.locatedEntries {
+			if len(entries) > 0 && h.located[loc] == "" {
+				checkCand(loc, entries[0].pane)
 			}
 		}
 		return bestPane
@@ -668,9 +668,9 @@ func (h *Herdr) listedPaneAt(location agentLocation) string {
 				cands = append(cands, candidate{cwd: loc.cwd, pane: pane})
 			}
 		}
-		for loc, alts := range h.locatedAlts {
-			if len(alts) > 0 && h.located[loc] == "" && loc.name == location.name && loc.machine == "" && loc.cwd != "" {
-				cands = append(cands, candidate{cwd: loc.cwd, pane: alts[0]})
+		for loc, entries := range h.locatedEntries {
+			if len(entries) > 0 && h.located[loc] == "" && loc.name == location.name && loc.machine == "" && loc.cwd != "" {
+				cands = append(cands, candidate{cwd: loc.cwd, pane: entries[0].pane})
 			}
 		}
 		h.mu.RUnlock()

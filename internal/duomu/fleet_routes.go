@@ -102,8 +102,8 @@ func (h *Herdr) hasName(name string) bool {
 			return true
 		}
 	}
-	for loc, alts := range h.locatedAlts {
-		if loc.name == name && len(alts) > 0 {
+	for loc, entries := range h.locatedEntries {
+		if loc.name == name && len(entries) > 0 {
 			return true
 		}
 	}
@@ -128,7 +128,7 @@ func (h *Herdr) applyAgentListRoutes(merged []json.RawMessage, rawNames, fullLiv
 
 	var names map[string]string
 	var located map[agentLocation]string
-	var locatedAlts map[agentLocation][]string
+	var locatedEntries map[agentLocation][]locatedPane
 	var livePaneName map[string]string
 	if fullLive {
 		names = map[string]string{}
@@ -140,12 +140,12 @@ func (h *Herdr) applyAgentListRoutes(merged []json.RawMessage, rawNames, fullLiv
 				located[loc] = pane
 			}
 		}
-		for loc, alts := range h.locatedAlts {
-			if len(alts) > 0 && (!liveMachines[loc.machine] || h.nameRev[loc.name] > startNameSeq) {
-				if locatedAlts == nil {
-					locatedAlts = map[agentLocation][]string{}
+		for loc, entries := range h.locatedEntries {
+			if len(entries) > 0 && (!liveMachines[loc.machine] || h.nameRev[loc.name] > startNameSeq) {
+				if locatedEntries == nil {
+					locatedEntries = map[agentLocation][]locatedPane{}
 				}
-				locatedAlts[loc] = append([]string(nil), alts...)
+				locatedEntries[loc] = append([]locatedPane(nil), entries...)
 			}
 		}
 		livePaneName = map[string]string{}
@@ -171,14 +171,14 @@ func (h *Herdr) applyAgentListRoutes(merged []json.RawMessage, rawNames, fullLiv
 			names[name] = pane
 			if cwd, _ := a["cwd"].(string); cwd != "" && a["agent"] != nil {
 				if norm := h.normalizePathLocked(paneMachine, cwd); norm != "" {
-					putLocatedEntry(located, &locatedAlts, agentLocation{name, paneMachine, norm}, pane)
+					putLocatedEntry(located, &locatedEntries, agentLocation{name, paneMachine, norm}, pane, cwd)
 				}
 			}
 		} else if partialLive && liveMachines[paneMachine] {
 			livePaneName[pane] = name
 			if cwd, _ := a["cwd"].(string); cwd != "" && a["agent"] != nil {
 				if norm := h.normalizePathLocked(paneMachine, cwd); norm != "" {
-					putLocatedEntry(located, &locatedAlts, agentLocation{name, paneMachine, norm}, pane)
+					putLocatedEntry(located, &locatedEntries, agentLocation{name, paneMachine, norm}, pane, cwd)
 				}
 			}
 		}
@@ -197,21 +197,21 @@ func (h *Herdr) applyAgentListRoutes(merged []json.RawMessage, rawNames, fullLiv
 				located[loc] = pane
 			}
 		}
-		for loc, alts := range h.locatedAlts {
-			if h.nameRev[loc.name] > startNameSeq && len(alts) > 0 {
-				if locatedAlts == nil {
-					locatedAlts = map[agentLocation][]string{}
+		for loc, entries := range h.locatedEntries {
+			if h.nameRev[loc.name] > startNameSeq && len(entries) > 0 {
+				if locatedEntries == nil {
+					locatedEntries = map[agentLocation][]locatedPane{}
 				}
-				locatedAlts[loc] = append([]string(nil), alts...)
+				locatedEntries[loc] = append([]locatedPane(nil), entries...)
 			}
 		}
-		h.names, h.located, h.locatedAlts = names, located, locatedAlts
+		h.names, h.located, h.locatedEntries = names, located, locatedEntries
 	} else if partialLive {
 		for name, pane := range h.names {
 			if liveMachines[machineOf(pane)] && h.nameRev[name] <= startNameSeq && livePaneName[pane] != name {
 				delete(h.names, name)
 			}
 		}
-		h.located, h.locatedAlts = located, locatedAlts
+		h.located, h.locatedEntries = located, locatedEntries
 	}
 }

@@ -431,7 +431,7 @@ func TestListedPaneAtConcurrentReconnectRealHomeNoEmpty(t *testing.T) {
 		{routerName, machine, physicalDir}:    paneFull,
 		{"logical-only", machine, logicalDir}: paneLogical,
 	}
-	h.locatedAlts = nil
+	h.locatedEntries = nil
 	h.mu.Unlock()
 
 	var (
@@ -484,7 +484,7 @@ func TestListedPaneAtConcurrentReconnectRealHomeNoEmpty(t *testing.T) {
 			{routerName, machine, physicalDir}:    paneFull,
 			{"logical-only", machine, logicalDir}: paneLogical,
 		}
-		h.locatedAlts = nil
+		h.locatedEntries = nil
 		h.mu.Unlock()
 		runtime.Gosched()
 	}

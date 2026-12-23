@@ -97,7 +97,7 @@ func (h *Herdr) sampleLocalAgents(ctx context.Context) ([]Agent, uint64, error) 
 	}
 	names := map[string]string{}
 	located := map[agentLocation]string{}
-	var locatedAlts map[agentLocation][]string
+	var locatedEntries map[agentLocation][]locatedPane
 	h.mu.Lock()
 	for i := range out.Agents {
 		pane := out.Agents[i].PaneID
@@ -111,12 +111,12 @@ func (h *Herdr) sampleLocalAgents(ctx context.Context) ([]Agent, uint64, error) 
 			if cwd := deref(out.Agents[i].Cwd); cwd != "" && out.Agents[i].Agent != nil {
 				paneMachine := machineOf(pane)
 				if norm := h.normalizePathLocked(paneMachine, cwd); norm != "" {
-					putLocatedEntry(located, &locatedAlts, agentLocation{name, paneMachine, norm}, pane)
+					putLocatedEntry(located, &locatedEntries, agentLocation{name, paneMachine, norm}, pane, cwd)
 				}
 			}
 		}
 	}
-	h.names, h.located, h.locatedAlts = names, located, locatedAlts
+	h.names, h.located, h.locatedEntries = names, located, locatedEntries
 	h.mu.Unlock()
 	return out.Agents, seq, nil
 }

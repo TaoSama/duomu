@@ -54,110 +54,136 @@ func (h *Herdr) normalizePathLocked(machine, dir string) string {
 	return normalizeMachinePath(machine, home, realHome, dir)
 }
 
-func (h *Herdr) normalizePath(machine, dir string) string {
-	var home, realHome string
-	if h != nil {
-		h.mu.RLock()
-		home, realHome = h.machineHomesLocked(machine)
-		h.mu.RUnlock()
-	}
-	return normalizeMachinePath(machine, home, realHome, dir)
+type machinePathSnapshot struct {
+	machine  string
+	home     string
+	realHome string
 }
 
-func (h *Herdr) samePath(machine, a, b string) bool {
+func (h *Herdr) pathSnapshot(machine string) machinePathSnapshot {
+	snap := machinePathSnapshot{machine: machine}
+	if h != nil {
+		h.mu.RLock()
+		snap.home, snap.realHome = h.machineHomesLocked(machine)
+		h.mu.RUnlock()
+	}
+	return snap
+}
+
+func (s machinePathSnapshot) normalize(dir string) string {
+	return normalizeMachinePath(s.machine, s.home, s.realHome, dir)
+}
+
+func (s machinePathSnapshot) same(a, b string) bool {
 	if a == "" || b == "" {
 		return false
 	}
 	if a == b {
 		return true
 	}
-	var home, realHome string
-	if h != nil {
-		h.mu.RLock()
-		home, realHome = h.machineHomesLocked(machine)
-		h.mu.RUnlock()
-	}
-	return normalizeMachinePath(machine, home, realHome, a) == normalizeMachinePath(machine, home, realHome, b)
+	return s.normalize(a) == s.normalize(b)
 }
 
-func putLocatedEntry(located map[agentLocation]string, alts *map[agentLocation][]string, loc agentLocation, pane string) {
+func (h *Herdr) normalizePath(machine, dir string) string {
+	return h.pathSnapshot(machine).normalize(dir)
+}
+
+func (h *Herdr) samePath(machine, a, b string) bool {
+	return h.pathSnapshot(machine).same(a, b)
+}
+
+type locatedPane struct {
+	pane   string
+	rawCwd string
+}
+
+func putLocatedEntry(located map[agentLocation]string, entries *map[agentLocation][]locatedPane, loc agentLocation, pane, rawCwd string) {
 	if pane == "" {
 		return
+	}
+	if rawCwd == "" {
+		rawCwd = loc.cwd
 	}
 	prev := located[loc]
-	if prev == pane {
+	located[loc] = pane
+	if entries == nil {
 		return
 	}
-	located[loc] = pane
-	if prev == "" {
-		if alts != nil && *alts != nil {
-			if cur := (*alts)[loc]; len(cur) > 0 {
-				var next []string
-				for _, p := range cur {
-					if p != "" && p != pane {
-						next = append(next, p)
-					}
-				}
-				if len(next) == 0 {
-					delete(*alts, loc)
-				} else {
-					(*alts)[loc] = next
-				}
+	if *entries == nil {
+		*entries = map[agentLocation][]locatedPane{}
+	}
+	cur := (*entries)[loc]
+	next := make([]locatedPane, 0, len(cur)+2)
+	next = append(next, locatedPane{pane: pane, rawCwd: rawCwd})
+	seen := map[string]bool{pane: true}
+	if prev != "" && prev != pane {
+		prevRaw := loc.cwd
+		for _, e := range cur {
+			if e.pane == prev && e.rawCwd != "" {
+				prevRaw = e.rawCwd
+				break
 			}
 		}
-		return
+		next = append(next, locatedPane{pane: prev, rawCwd: prevRaw})
+		seen[prev] = true
 	}
-	if alts == nil {
-		return
-	}
-	if *alts == nil {
-		*alts = map[agentLocation][]string{}
-	}
-	next := []string{prev}
-	for _, p := range (*alts)[loc] {
-		if p != "" && p != pane && p != prev {
-			next = append(next, p)
+	for _, e := range cur {
+		if e.pane == "" || seen[e.pane] {
+			continue
 		}
-	}
-	(*alts)[loc] = next
-}
-
-func addLocatedFallback(located map[agentLocation]string, alts *map[agentLocation][]string, loc agentLocation, pane string) {
-	if pane == "" {
-		return
-	}
-	if cur := located[loc]; cur == "" {
-		located[loc] = pane
-		return
-	} else if cur == pane {
-		return
-	}
-	if alts == nil {
-		return
-	}
-	if *alts == nil {
-		*alts = map[agentLocation][]string{}
-	}
-	for _, p := range (*alts)[loc] {
-		if p == pane {
-			return
+		if e.rawCwd == "" {
+			e.rawCwd = loc.cwd
 		}
+		next = append(next, e)
+		seen[e.pane] = true
 	}
-	(*alts)[loc] = append((*alts)[loc], pane)
+	(*entries)[loc] = next
 }
 
 func (h *Herdr) locatedPaneLocked(loc agentLocation) string {
 	if pane := h.located[loc]; pane != "" {
 		return pane
 	}
-	if alts := h.locatedAlts[loc]; len(alts) > 0 {
-		return alts[0]
+	if entries := h.locatedEntries[loc]; len(entries) > 0 {
+		return entries[0].pane
 	}
 	return ""
 }
 
+func (h *Herdr) locatedListForKeyLocked(loc agentLocation) []locatedPane {
+	cur := h.locatedEntries[loc]
+	primary := h.located[loc]
+	if primary == "" && len(cur) == 0 {
+		return nil
+	}
+	out := make([]locatedPane, 0, len(cur)+1)
+	seen := map[string]bool{}
+	if primary != "" {
+		raw := loc.cwd
+		for _, e := range cur {
+			if e.pane == primary && e.rawCwd != "" {
+				raw = e.rawCwd
+				break
+			}
+		}
+		out = append(out, locatedPane{pane: primary, rawCwd: raw})
+		seen[primary] = true
+	}
+	for _, e := range cur {
+		if e.pane == "" || seen[e.pane] {
+			continue
+		}
+		if e.rawCwd == "" {
+			e.rawCwd = loc.cwd
+		}
+		out = append(out, e)
+		seen[e.pane] = true
+	}
+	return out
+}
+
 func (h *Herdr) removeLocatedLocked(matchLoc func(agentLocation) bool, removePane func(string) bool) {
-	if h == nil || (len(h.located) == 0 && len(h.locatedAlts) == 0) {
+	if h == nil || (len(h.located) == 0 && len(h.locatedEntries) == 0) {
 		return
 	}
 	seen := map[agentLocation]bool{}
@@ -168,117 +194,124 @@ func (h *Herdr) removeLocatedLocked(matchLoc func(agentLocation) bool, removePan
 			locs = append(locs, loc)
 		}
 	}
-	for loc := range h.locatedAlts {
+	for loc := range h.locatedEntries {
 		if !seen[loc] && matchLoc(loc) {
 			locs = append(locs, loc)
 		}
 	}
 	for _, loc := range locs {
-		var keep []string
-		addKeep := func(p string) {
-			if p == "" || removePane(p) {
-				return
+		list := h.locatedListForKeyLocked(loc)
+		var keep []locatedPane
+		for _, e := range list {
+			if e.pane != "" && !removePane(e.pane) {
+				keep = append(keep, e)
 			}
-			for _, existing := range keep {
-				if existing == p {
-					return
-				}
-			}
-			keep = append(keep, p)
-		}
-		addKeep(h.located[loc])
-		for _, p := range h.locatedAlts[loc] {
-			addKeep(p)
 		}
 		if len(keep) == 0 {
 			delete(h.located, loc)
-			delete(h.locatedAlts, loc)
+			delete(h.locatedEntries, loc)
 			continue
 		}
 		if h.located == nil {
 			h.located = map[agentLocation]string{}
 		}
-		h.located[loc] = keep[0]
-		if len(keep) > 1 {
-			if h.locatedAlts == nil {
-				h.locatedAlts = map[agentLocation][]string{}
-			}
-			h.locatedAlts[loc] = keep[1:]
-		} else {
-			delete(h.locatedAlts, loc)
+		if h.locatedEntries == nil {
+			h.locatedEntries = map[agentLocation][]locatedPane{}
 		}
+		h.located[loc] = keep[0].pane
+		h.locatedEntries[loc] = keep
 	}
 }
 
-// rekeyLocatedLocked re-normalizes cached h.located entries for machine after
-// its Home/RealHome metadata changes (for example when a node reconnects).
-// Already-canonical entries win on collision, remaining ties break
-// deterministically by original cwd, and displaced live panes are retained in
-// h.locatedAlts so deleting the winner exposes them.
+// rekeyLocatedLocked rebuilds cached h.located / h.locatedEntries keys for
+// machine from every live pane's preserved rawCwd using the machine's current
+// (Home, RealHome) metadata, whether RealHome was added, changed, or cleared.
+// Already-canonical entries win on collision and displaced live panes are
+// retained in deterministic order so deleting the winner exposes them.
 func (h *Herdr) rekeyLocatedLocked(machine string) {
-	if h == nil || (len(h.located) == 0 && len(h.locatedAlts) == 0) {
+	if h == nil || (len(h.located) == 0 && len(h.locatedEntries) == 0) {
 		return
 	}
-	type locatedMove struct {
-		oldLoc agentLocation
-		newLoc agentLocation
-		panes  []string
-	}
-	seen := map[agentLocation]bool{}
-	var moves []locatedMove
-	collect := func(loc agentLocation) {
-		if seen[loc] || loc.machine != machine || loc.cwd == "" {
-			return
-		}
-		seen[loc] = true
-		norm := h.normalizePathLocked(machine, loc.cwd)
-		if norm == "" || norm == loc.cwd {
-			return
-		}
-		var panes []string
-		if p := h.located[loc]; p != "" {
-			panes = append(panes, p)
-		}
-		for _, p := range h.locatedAlts[loc] {
-			if p != "" {
-				panes = append(panes, p)
-			}
-		}
-		if len(panes) == 0 {
-			return
-		}
-		moves = append(moves, locatedMove{
-			oldLoc: loc,
-			newLoc: agentLocation{loc.name, loc.machine, norm},
-			panes:  panes,
-		})
-	}
+	seenLoc := map[agentLocation]bool{}
+	var locs []agentLocation
 	for loc := range h.located {
-		collect(loc)
+		if loc.machine == machine && loc.cwd != "" {
+			seenLoc[loc] = true
+			locs = append(locs, loc)
+		}
 	}
-	for loc := range h.locatedAlts {
-		collect(loc)
+	for loc := range h.locatedEntries {
+		if !seenLoc[loc] && loc.machine == machine && loc.cwd != "" {
+			locs = append(locs, loc)
+		}
 	}
-	if len(moves) == 0 {
+	if len(locs) == 0 {
 		return
 	}
-	sort.Slice(moves, func(i, j int) bool {
-		if moves[i].oldLoc.name != moves[j].oldLoc.name {
-			return moves[i].oldLoc.name < moves[j].oldLoc.name
+
+	type rekeyItem struct {
+		entry     locatedPane
+		canonical bool
+		rank      int
+	}
+	grouped := map[agentLocation][]rekeyItem{}
+	for _, loc := range locs {
+		list := h.locatedListForKeyLocked(loc)
+		delete(h.located, loc)
+		delete(h.locatedEntries, loc)
+		for rank, e := range list {
+			raw := e.rawCwd
+			if raw == "" {
+				raw = loc.cwd
+			}
+			norm := h.normalizePathLocked(machine, raw)
+			if norm == "" {
+				norm = raw
+			}
+			newLoc := agentLocation{loc.name, machine, norm}
+			grouped[newLoc] = append(grouped[newLoc], rekeyItem{
+				entry:     locatedPane{pane: e.pane, rawCwd: raw},
+				canonical: cleanNonEmptyPath(raw) == norm,
+				rank:      rank,
+			})
 		}
-		return moves[i].oldLoc.cwd < moves[j].oldLoc.cwd
-	})
+	}
+	if len(grouped) == 0 {
+		return
+	}
 	if h.located == nil {
 		h.located = map[agentLocation]string{}
 	}
-	for _, mv := range moves {
-		delete(h.located, mv.oldLoc)
-		delete(h.locatedAlts, mv.oldLoc)
+	if h.locatedEntries == nil {
+		h.locatedEntries = map[agentLocation][]locatedPane{}
 	}
-	for _, mv := range moves {
-		for _, pane := range mv.panes {
-			addLocatedFallback(h.located, &h.locatedAlts, mv.newLoc, pane)
+	for newLoc, items := range grouped {
+		sort.Slice(items, func(i, j int) bool {
+			if items[i].canonical != items[j].canonical {
+				return items[i].canonical
+			}
+			if items[i].rank != items[j].rank {
+				return items[i].rank < items[j].rank
+			}
+			if items[i].entry.rawCwd != items[j].entry.rawCwd {
+				return items[i].entry.rawCwd < items[j].entry.rawCwd
+			}
+			return items[i].entry.pane < items[j].entry.pane
+		})
+		dedup := make([]locatedPane, 0, len(items))
+		seenPane := map[string]bool{}
+		for _, item := range items {
+			if item.entry.pane == "" || seenPane[item.entry.pane] {
+				continue
+			}
+			seenPane[item.entry.pane] = true
+			dedup = append(dedup, item.entry)
 		}
+		if len(dedup) == 0 {
+			continue
+		}
+		h.located[newLoc] = dedup[0].pane
+		h.locatedEntries[newLoc] = dedup
 	}
 }
 
@@ -287,6 +320,10 @@ func (sp *Super) herdr() *Herdr {
 		return nil
 	}
 	return sp.s.herdr
+}
+
+func (sp *Super) machinePathSnapshot(machine string) machinePathSnapshot {
+	return sp.herdr().pathSnapshot(machine)
 }
 
 func (sp *Super) normalizeMachinePath(machine, dir string) string {
