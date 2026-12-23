@@ -195,6 +195,7 @@ for (const cfg of [
     //    Also verify P1-2: Escape suppresses re-open when moving within same button (icon -> padding),
     //    and re-opens after leaving and re-entering.
     const planBtn = page.locator('#super-composer .prompt-buttons-dock [data-prompt-button="plan"]');
+    await planBtn.waitFor();
     const planBox = await planBtn.boundingBox();
     await page.mouse.move(planBox.x + planBox.width / 2, planBox.y + planBox.height / 2);
     await assertTipInsideViewport(await inspectTip(page), "拆方案");
