@@ -434,7 +434,7 @@ duomuApp.register(function* (shared) {
     let prevTier = -1;
     return workers.map((w, i) => {
       const pane = liveWorkerPane(w);
-      const paneId = pane?.pane_id || "";
+      const paneId = pane?.pane_id || (w.ended && w.conv && w.status === "error" && w.failed_trigger ? (w.pane_id || "") : "");
       const status = workerStatus(w, pane);
       const tier = crewTier(status);
       const tierChanged = i > 0 && tier !== prevTier;
@@ -448,7 +448,8 @@ duomuApp.register(function* (shared) {
       const chip = `<a class="chip${tierCls}${gapCls}"${paneId ? ` href="#/p/${encodeURIComponent(paneId)}"` : ""} title="${(0, shared.esc)(chipTitle)}"><span class="dot ${(0, shared.esc)(status)}" title="${(0, shared.esc)(stTitle)}"></span>${(0, shared.esc)(label)}<span class="k">${(0, shared.esc)(tagText)}</span></a>`;
       if (w.conv && status === "error" && w.failed_trigger) {
         const retryLabel = globalThis.DuomuI18n?.t("conv.retryChannel") ?? "换通道重试";
-        return chip + `<button type="button" class="chip tier-error-act" data-conv-retry-menu="${(0, shared.esc)(w.name)}" data-trigger="${(0, shared.esc)(w.failed_trigger)}" aria-haspopup="menu" aria-expanded="false">${(0, shared.esc)(retryLabel)}${(0, shared.ico)("chevron-down")}</button>`;
+        const ext = String(w.conv).split(":")[0] || "";
+        return chip + `<button type="button" class="chip tier-error-act" data-conv-retry-menu="${(0, shared.esc)(w.name)}" data-trigger="${(0, shared.esc)(w.failed_trigger)}" data-ext="${(0, shared.esc)(ext)}" aria-haspopup="menu" aria-expanded="false">${(0, shared.esc)(retryLabel)}${(0, shared.ico)("chevron-down")}</button>`;
       }
       return chip;
     }).join("");

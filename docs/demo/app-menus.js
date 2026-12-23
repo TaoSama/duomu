@@ -370,9 +370,11 @@ duomuApp.register(function* (shared) {
     const workerName = opener.dataset.convRetryMenu || "";
     if (!trigger) return;
     const worker = workerName ? shared.sup?.workers?.find((w) => w.name === workerName) : null;
+    const ext = opener.dataset.ext || (worker?.conv ? String(worker.conv).split(":")[0] : "");
     const items = globalThis.duomuRouterRecovery?.convRetryOptions?.({
       sup: shared.sup,
       worker,
+      ext,
       labels: shared.KIND_LABEL || {},
       machineName: (id) => (0, shared.machineName)(id),
     }) || [];
@@ -434,13 +436,27 @@ duomuApp.register(function* (shared) {
           method: "POST",
           body: { trigger_id: ctx.trigger, worker: ctx.worker || "", channel_id: channelID },
         });
+        for (const w of shared.sup?.workers || []) {
+          if (!w) continue;
+          if ((ctx.worker && w.name === ctx.worker) || (ctx.trigger && w.failed_trigger === ctx.trigger)) {
+            w.failed_trigger = "";
+            w.last_error = "";
+            w.recovery = "";
+            if (!w.ended && w.status === "error") w.status = "starting";
+          }
+        }
+        if (shared.view === "pane") shared.renderHead?.();
+        if (shared.view === "collie") shared.renderSuper?.();
         const shown = res?.channel || label;
         (0, shared.toast)(globalThis.DuomuI18n?.t("conv.retryStarted", { channel: shown }) ?? `已切至 ${shown} 重试`);
       } catch (err) {
         const fallbackMsg = err?.status === 409
           ? (globalThis.DuomuI18n?.t("conv.retryAlreadyAnswered") ?? "该请求已发出或正在发送答复，无法重复重试")
           : (globalThis.DuomuI18n?.t("conv.retryFailed") ?? "换通道重试失败");
-        (0, shared.toast)(err?.message || fallbackMsg, "attn");
+        const localized = err?.message
+          ? (globalThis.DuomuI18n?.localizeServerText?.(err.message) ?? err.message)
+          : "";
+        (0, shared.toast)(localized || fallbackMsg, "attn");
       } finally {
         if (btn?.isConnected) (0, shared.busy)(btn, false);
       }

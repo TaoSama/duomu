@@ -422,7 +422,8 @@ duomuApp.register(function* (shared) {
     (0, shared.$$)('[data-act="pause"]').forEach((b) => b.textContent = shared.sup.paused ? (globalThis.DuomuI18n?.t("collie.menuResume") ?? "恢复投递") : (globalThis.DuomuI18n?.t("collie.menuPause") ?? "暂停投递"));
 
     if (shared.view === "collie") (0, shared.renderTarget)();
-    const crewHTML = (0, shared.crewStripHTML)(active);
+    const crewWorkers = shared.sup.workers.filter((w) => !w.ended || (w.conv && w.status === "error" && w.failed_trigger));
+    const crewHTML = (0, shared.crewStripHTML)(crewWorkers);
     if (crewHTML !== prevCrew) {
       const prevScrollLeft = crew.scrollLeft || 0;
       const prevMax = Math.max(0, (crew.scrollWidth || 0) - (crew.clientWidth || 0));

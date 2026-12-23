@@ -226,7 +226,7 @@ func detectWorkerHardQuotaScreen(screen, task string) (string, bool) {
 		if !workerCLIRetryLoopRe.MatchString(window) {
 			continue
 		}
-		if transientRateBurstRe.MatchString(window) || !workerHardQuotaContextRe.MatchString(window) {
+		if transientRateBurstRe.MatchString(window) || !workerHardQuotaContextRe.MatchString(window) || isConvAuthError(window) {
 			continue
 		}
 		return clip(line, 200), true

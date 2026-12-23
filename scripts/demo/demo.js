@@ -575,6 +575,10 @@
     inbox_pending: failoverDemo ? [] : computeInboxPending(), pinned: failoverDemo ? [] : computePinned(),
     workers: failoverDemo ? [] : workers, topics: failoverDemo ? [] : topicViews(), queued: 0, queued_router: 0, paused: false, earlier: !failoverDemo, worker_title: settings.settings.worker_title,
     worker_default: { kind: settings.settings.worker_kind || "claude", machine: settings.settings.worker_machine || "", alias: settings.settings.worker_alias || "", model: settings.settings.worker_model || "" },
+    conv_dispatch: {
+      larkx: { kind: settings.settings.worker_kind || "claude", machine: "", alias: settings.settings.worker_alias || "", model: settings.settings.worker_model || "" },
+      "lark-bot": { kind: settings.settings.worker_kind || "claude", machine: "", alias: settings.settings.worker_alias || "", model: settings.settings.worker_model || "" },
+    },
     workbench: true, prompt_buttons: promptButtonsExt.setting.enabled, prompt_buttons_rev: demoPromptButtonsState.revision,
     quiet_chat: !!settings.settings.quiet_chat,
     resource_alerts: demoResourceAlerts,

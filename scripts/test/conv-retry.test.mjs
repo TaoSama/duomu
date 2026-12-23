@@ -165,7 +165,7 @@ test("convRetryEventRow and convRetryActions keep button outside <a> and stay bi
   for (const lang of ["zh", "en"]) {
     const { recovery } = loadRecovery(lang);
     const row = recovery.convRetryEventRow({
-      event: { id: "e9", role: "event", tone: "error", retry_trigger: "t99" },
+      event: { id: "e9", role: "event", tone: "error", retry_trigger: "t99", retry_ext: "larkx" },
       tag: 'a href="#/p/w1%3Ap9"',
       contents: '<span class="dot failed"></span><span class="when">15:22</span>',
       anchor: 'data-id="e9"',
@@ -176,9 +176,78 @@ test("convRetryEventRow and convRetryActions keep button outside <a> and stay bi
     assert.match(row, /^<div class="event error" data-id="e9">/);
     assert.match(row, /data-conv-retry-menu=""/);
     assert.match(row, /data-trigger="t99"/);
+    assert.match(row, /data-ext="larkx"/);
     assert.doesNotMatch(row, /<a[\s\S]*data-conv-retry-menu[\s\S]*<\/a>/);
     if (lang === "en") {
       assert.equal(hasChinese(row), false, `English event row leaked Chinese: ${row}`);
     }
   }
+});
+
+test("convRetryOptions prefers per-extension conv_dispatch machine over worker_default (P1-6)", () => {
+  const sup = {
+    worker_default: { kind: "claude", machine: "machine-a", alias: "" },
+    conv_dispatch: {
+      larkx: { kind: "claude", machine: "machine-b", alias: "" },
+    },
+    router: { kind: "claude", machine: "machine-a" },
+  };
+  const labels = { claude: "Claude", codex: "Codex" };
+  const machineName = (id) => ({ "machine-a": "Host-A", "machine-b": "Host-B" }[id] || id);
+  const worker = { name: "larkx-dev", conv: "larkx:oc_1", kind: "claude", machine: "machine-b" };
+
+  for (const lang of ["zh", "en"]) {
+    const opts = loadRecovery(lang).recovery.convRetryOptions({ sup, worker, labels, machineName });
+    const def = opts.find((o) => o.id === "default");
+    assert.ok(def, `${lang}: default option missing`);
+    assert.match(def.label, /Host-B/, `${lang}: dispatch option must show larkx's machine-b (Host-B), got ${def.label}`);
+    assert.doesNotMatch(def.label, /Host-A/, `${lang}: must not show Settings.WorkerMachine (Host-A)`);
+  }
+});
+
+test("localizeServerText translates all conv retry 409/4xx/503 server errors into English (P1-8)", () => {
+  const i18n = loadI18n("en");
+  let localizers = null;
+  i18n.getLang = () => "en";
+  i18n.registerLocalizers = (l) => { localizers = l; };
+  const ctx = vm.createContext({ globalThis: { DuomuI18n: i18n }, Object, String });
+  vm.runInContext(readWeb("i18n-server.js"), ctx);
+  assert.ok(localizers?.localizeServerText);
+  const samples = [
+    "该请求已发出或正在发送答复，无法重复重试",
+    "该请求正在换通道重试中，请稍候",
+    "该请求正在投递中，请稍候",
+    "飞书会话授权已变更，无法重试",
+    "该飞书机器人已配置独立专属通道",
+    "未知通道，请刷新后重试",
+    "目标电脑 node-a 当前离线",
+    "目标电脑未安装 Codex",
+  ];
+  for (const s of samples) {
+    const out = localizers.localizeServerText(s);
+    assert.equal(hasChinese(out), false, `English localizeServerText leaked Chinese for ${s} -> ${out}`);
+    assert.notEqual(out, s);
+  }
+});
+
+test("ended dedicated hard-quota worker still renders error chip and retry button (P1-5)", () => {
+  const endedHardQuota = {
+    name: "larkx-hq",
+    kind: "claude",
+    status: "error",
+    ended: true,
+    conv: "larkx:oc_hq",
+    conv_name: "核心群",
+    failed_trigger: "t9900",
+    last_error: "额度已耗尽：429 quota exceeded",
+    pane_id: "w-hq:p1",
+    thread: "ext:larkx:oc_hq",
+    created_at: "2026-12-23T08:00:00Z",
+  };
+  const { shared } = loadCrew([endedHardQuota], [], "en");
+  const html = shared.crewStripHTML([endedHardQuota]);
+  assert.match(html, /href="#\/p\/w-hq%3Ap1"/, "ended hard-quota worker chip should link to pane for #worker-error");
+  assert.match(html, /data-conv-retry-menu="larkx-hq"/);
+  assert.match(html, /data-trigger="t9900"/);
+  assert.match(html, /data-ext="larkx"/);
 });

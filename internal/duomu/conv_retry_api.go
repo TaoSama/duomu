@@ -1,0 +1,261 @@
+package duomu
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+)
+
+func (sp *Super) resolveConvChannelLocked(extMachine, channelID string) (convChannelTarget, string, int, string) {
+	st := sp.st.Settings
+	dispatch := dispatchConvTarget(st, extMachine)
+	var target routerTargetRef
+	switch channelID {
+	case "active":
+		target = normalizedConvTarget(sp.currentRouterTargetLocked())
+	case "primary":
+		target = normalizedConvTarget(primaryRouterTarget(st))
+	case "default":
+		target = dispatch
+	default:
+		found := false
+		for _, slot := range st.RouterFailover.Chain {
+			if slot.Enabled && slot.ID == channelID {
+				target = normalizedConvTarget(slot.target())
+				found = true
+				break
+			}
+		}
+		if !found {
+			return convChannelTarget{}, "", http.StatusBadRequest, "未知通道，请刷新后重试"
+		}
+	}
+	k := kinds[target.Kind]
+	if k == "" {
+		return convChannelTarget{}, "", http.StatusBadRequest, "目标通道未配置有效的 Agent"
+	}
+	if sp.s != nil && sp.s.herdr != nil {
+		m, err := sp.s.herdr.machine(target.Machine)
+		if err != nil {
+			return convChannelTarget{}, "", http.StatusServiceUnavailable, fmt.Sprintf("目标电脑 %s 当前离线", orStr(target.Machine, "hub"))
+		}
+		if len(m.Agents) > 0 && !slices.Contains(m.Agents, k) {
+			return convChannelTarget{}, "", http.StatusBadRequest, fmt.Sprintf("目标电脑未安装 %s", agentLabel(k))
+		}
+	}
+	followed := target.key() != dispatch.key()
+	var fallbackGen uint64
+	if followed && sp.routerFallback.Active {
+		fallbackGen = sp.routerFallback.SwitchGen
+	}
+	out := convChannelTarget{
+		SlotID:      target.SlotID,
+		Kind:        target.Kind,
+		Machine:     target.Machine,
+		Alias:       target.Alias,
+		Model:       target.Model,
+		Effort:      target.Effort,
+		Manual:      true,
+		Followed:    followed,
+		FallbackGen: fallbackGen,
+	}
+	return out, routerFallbackLabel(target), http.StatusOK, ""
+}
+
+func writeConvRetryError(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		TriggerID string `json:"trigger_id"`
+		Worker    string `json:"worker,omitempty"`
+		ChannelID string `json:"channel_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeConvRetryError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	body.TriggerID = strings.TrimSpace(body.TriggerID)
+	body.Worker = strings.TrimSpace(body.Worker)
+	body.ChannelID = strings.TrimSpace(body.ChannelID)
+	if body.TriggerID == "" || body.ChannelID == "" {
+		writeConvRetryError(w, http.StatusBadRequest, "trigger_id and channel_id are required")
+		return
+	}
+	sp := s.sup
+	if sp == nil || s.ext == nil {
+		writeConvRetryError(w, http.StatusServiceUnavailable, "extension host unavailable")
+		return
+	}
+
+	sp.mu.Lock()
+	trig, err := sp.deliveryTriggerLocked(body.TriggerID)
+	if err != nil {
+		sp.mu.Unlock()
+		writeConvRetryError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if trig == nil {
+		sp.mu.Unlock()
+		writeConvRetryError(w, http.StatusNotFound, "找不到对应的失败请求")
+		return
+	}
+	extID, convID, ok := channelOf(trig.Thread)
+	if !ok {
+		sp.mu.Unlock()
+		writeConvRetryError(w, http.StatusBadRequest, "仅支持外部专属会话的请求")
+		return
+	}
+	topic := topicOf(trig.Thread)
+	conv, ok := s.ext.store.conv(convID)
+	if !ok {
+		sp.mu.Unlock()
+		writeConvRetryError(w, http.StatusNotFound, "找不到对应的外部会话")
+		return
+	}
+	if conv.Handler != handlerAgent && !trig.WaitForConvWorker && trig.LarkRequest == nil {
+		sp.mu.Unlock()
+		writeConvRetryError(w, http.StatusBadRequest, "该会话未开启专属助手")
+		return
+	}
+	if len(trig.Deliveries) > 0 {
+		sp.mu.Unlock()
+		writeConvRetryError(w, http.StatusConflict, "该请求正在投递中，请稍候")
+		return
+	}
+	key := conv.convKey(topic)
+	_, convStarting := s.ext.starting.Load(key)
+	if sp.convRetryInFlight[trig.ID] || convStarting || (trig.Status == "queued" && trig.WaitForConvWorker && trig.ConvChannel != nil) {
+		sp.mu.Unlock()
+		writeConvRetryError(w, http.StatusConflict, "该请求正在换通道重试中，请稍候")
+		return
+	}
+	if conv.Ext == larkxID {
+		if _, allowed := sp.larkDeliveryLocked(trig); !allowed {
+			sp.mu.Unlock()
+			writeConvRetryError(w, http.StatusForbidden, "飞书会话授权已变更，无法重试")
+			return
+		}
+	}
+	if conv.Ext == larkBotID {
+		route := s.ext.larkBotRoute(conv, s.ext.settingWithSuperLocked(larkBotID))
+		if route.profile.Enabled && body.ChannelID != "default" {
+			sp.mu.Unlock()
+			writeConvRetryError(w, http.StatusBadRequest, "该飞书机器人已配置独立专属通道")
+			return
+		}
+	}
+	if dup, err := hasActiveTriggerAnswerExec(sp.db, convID, trig.ID); err != nil {
+		sp.mu.Unlock()
+		writeConvRetryError(w, http.StatusInternalServerError, err.Error())
+		return
+	} else if dup {
+		sp.mu.Unlock()
+		writeConvRetryError(w, http.StatusConflict, "该请求已发出或正在发送答复，无法重复重试")
+		return
+	}
+	extMachine := s.ext.convMachineWithSuperLocked(extID)
+	target, label, status, errMsg := sp.resolveConvChannelLocked(extMachine, body.ChannelID)
+	if status != http.StatusOK {
+		sp.mu.Unlock()
+		writeConvRetryError(w, status, errMsg)
+		return
+	}
+
+	if sp.convRetryInFlight == nil {
+		sp.convRetryInFlight = map[string]bool{}
+	}
+	sp.convRetryInFlight[trig.ID] = true
+	inFlightHeld := true
+	defer func() {
+		if inFlightHeld {
+			sp.mu.Lock()
+			delete(sp.convRetryInFlight, trig.ID)
+			sp.mu.Unlock()
+		}
+	}()
+
+	for _, cand := range sp.st.Workers {
+		if cand.Conv == key && cand.LastFailedTrigger == trig.ID {
+			cand.LastFailedTrigger = ""
+			cand.RuntimeError = false
+			cand.LastError = ""
+			sp.changed()
+		}
+	}
+	old := sp.convWorkerLocked(conv, topic)
+	if old == nil && body.Worker != "" {
+		if cand := sp.st.Workers[body.Worker]; cand != nil && cand.Conv == key {
+			old = cand
+		}
+	}
+	var stopName string
+	var stopCreatedAt time.Time
+	if old != nil {
+		old.ConvTrigger = ""
+		old.ConvStartedAt, old.ConvProgressAt = time.Time{}, time.Time{}
+		old.LastFailedTrigger = ""
+		old.RuntimeError = false
+		old.LastError = ""
+		if !old.Ended {
+			online := s.herdr == nil
+			if s.herdr != nil {
+				_, merr := s.herdr.machine(old.Machine)
+				online = merr == nil
+			}
+			if online && old.PaneID != "" {
+				stopName, stopCreatedAt = old.Name, old.CreatedAt
+			}
+			sp.retireBotAgentLocked(old)
+		} else {
+			sp.changed()
+		}
+	}
+	sp.mu.Unlock()
+
+	if stopName != "" {
+		stopCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		if err := s.stopWorkerGeneration(stopCtx, stopName, true, stopCreatedAt); err != nil {
+			log.Printf("conv retry %s: stop old worker %s: %v", trig.ID, stopName, err)
+		}
+		cancel()
+	}
+
+	sp.mu.Lock()
+	delete(sp.convRetryInFlight, trig.ID)
+	inFlightHeld = false
+	if dup, err := hasActiveTriggerAnswerExec(sp.db, convID, trig.ID); err != nil {
+		sp.mu.Unlock()
+		writeConvRetryError(w, http.StatusInternalServerError, err.Error())
+		return
+	} else if dup {
+		sp.mu.Unlock()
+		writeConvRetryError(w, http.StatusConflict, "该请求已发出或正在发送答复，无法重复重试")
+		return
+	}
+	reloaded, err := sp.deliveryTriggerLocked(body.TriggerID)
+	if err != nil || reloaded == nil {
+		sp.mu.Unlock()
+		writeConvRetryError(w, http.StatusInternalServerError, "无法加载待重放请求")
+		return
+	}
+	if !sp.requeueConvTriggerLocked(reloaded, target, false) {
+		sp.mu.Unlock()
+		writeConvRetryError(w, http.StatusInternalServerError, "重放队列保存失败")
+		return
+	}
+	sp.mu.Unlock()
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"ok":         true,
+		"trigger_id": reloaded.ID,
+		"channel":    label,
+		"channel_id": body.ChannelID,
+	})
+}

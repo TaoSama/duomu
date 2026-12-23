@@ -44,6 +44,20 @@ async function mountConvRetryDemo(context) {
     pane_id: "w-lark:p1",
     created_at: "2026-12-23T08:00:00Z",
   };
+  const injectedEndedHardQuotaWorker = {
+    name: "larkx-hq-ended",
+    kind: "claude",
+    machine: "",
+    status: "error",
+    ended: true,
+    last_error: "API Error: 429 quota exhausted",
+    failed_trigger: "t9003",
+    conv: "larkx:oc_hq",
+    conv_name: "Quota Group",
+    thread: "ext:larkx:oc_hq",
+    pane_id: "w-lark:p-ended",
+    created_at: "2026-12-23T08:00:30Z",
+  };
   const injectedAgent = {
     pane_id: "w-lark:p1",
     workspace_id: "w-lark",
@@ -62,6 +76,7 @@ async function mountConvRetryDemo(context) {
     ref: "larkx-dev-chat",
     tone: "error",
     retry_trigger: "t9001",
+    retry_ext: "larkx",
     at: "2026-12-23T08:01:00Z",
   };
   const injectedEventErr = {
@@ -72,19 +87,34 @@ async function mountConvRetryDemo(context) {
     ref: "t9002",
     tone: "error",
     retry_trigger: "t9002",
+    retry_ext: "larkx",
     at: "2026-12-23T08:02:00Z",
+  };
+  const injectedConflictErr = {
+    id: "e-conv-err-409",
+    role: "event",
+    thread: "chat:main",
+    text: "Already answered request.",
+    ref: "t9409",
+    tone: "error",
+    retry_trigger: "t9409",
+    retry_ext: "larkx",
+    at: "2026-12-23T08:03:00Z",
   };
 
   let fixture = demo.replace("  const pinnedIds", `
     agents.push(agent(${JSON.stringify(injectedAgent)}));
-    workers.unshift(${JSON.stringify(injectedWorker)});
-    entries.push(${JSON.stringify(injectedCollieErr)}, ${JSON.stringify(injectedEventErr)});
+    workers.unshift(${JSON.stringify(injectedWorker)}, ${JSON.stringify(injectedEndedHardQuotaWorker)});
+    entries.push(${JSON.stringify(injectedCollieErr)}, ${JSON.stringify(injectedEventErr)}, ${JSON.stringify(injectedConflictErr)});
     window.__convRetryCalls = [];
     const pinnedIds`);
   fixture = fixture.replace(
     'if (p === "/api/super/conv/retry-channel" && method === "POST") {',
     `if (p === "/api/super/conv/retry-channel" && method === "POST") {
-      window.__convRetryCalls.push(body);`,
+      window.__convRetryCalls.push(body);
+      if (body.trigger_id === "t9409") {
+        return json({ error: "该请求已发出或正在发送答复，无法重复重试" }, 409);
+      }`,
   );
   fixture = fixture.replace(
     "router: { alive: true,",
@@ -151,16 +181,21 @@ const viewports = [
 
 for (const vp of viewports) {
   for (const lang of ["zh", "en"]) {
-    test(`conv retry menu works across crew chip, main chat rows, and pane banner at ${vp.name} (${lang})`, async (t) => {
+    test(`conv retry menu, ended hard-quota entry, 409 i18n, mobile 44px & banner clear at ${vp.name} (${lang})`, async (t) => {
       const page = await openPage(t, { ...vp, lang });
       await page.goto(origin + "/#/collie", { waitUntil: "networkidle" });
 
-      // 1. Top crew-strip error chip: clean conv title + adjacent retry button.
+      // 1. Top crew-strip: both active error chip AND ended hard-quota error chip appear with retry buttons (P1-5).
       const errorChip = page.locator('#crew a.chip.tier-error[href="#/p/w-lark%3Ap1"]');
       await errorChip.waitFor({ state: "visible" });
       const chipText = await errorChip.textContent();
       assert.match(chipText, /Dev Group/, `${vp.name}/${lang}: chip should show conv_name`);
       assert.doesNotMatch(chipText, /\[collie\] 1 new event/, `${vp.name}/${lang}: chip must hide raw prompt`);
+
+      const endedChip = page.locator('#crew a.chip.tier-error[href="#/p/w-lark%3Ap-ended"]');
+      await endedChip.waitFor({ state: "visible" });
+      const endedRetryBtn = page.locator('#crew button.chip.tier-error-act[data-trigger="t9003"]');
+      await endedRetryBtn.waitFor({ state: "visible" });
 
       const crewRetryBtn = page.locator('#crew button.chip.tier-error-act[data-trigger="t9001"]');
       await crewRetryBtn.waitFor({ state: "visible" });
@@ -172,7 +207,7 @@ for (const vp of viewports) {
         assert.equal(crewBtnText, "换通道重试");
       }
 
-      // Open popover from crew chip and verify geometry + i18n.
+      // Open popover from crew chip and verify geometry + i18n + mobile touch targets.
       await crewRetryBtn.click();
       const menu = page.locator("#conv-retry-menu");
       await menu.waitFor({ state: "visible" });
@@ -195,7 +230,7 @@ for (const vp of viewports) {
         };
       });
       assert.equal(menuGeom.overflowX, false, `${vp.name}/${lang}: no horizontal overflow with menu open`);
-      assert.ok(menuGeom.left >= 0 && menuGeom.right <= menuGeom.vw + 1, `${vp.name}/${lang}: menu fits viewport horizontally (${JSON.stringify(menuGeom)})`);
+      assert.ok(menuGeom.left >= 0 && menuGeom.right <= menuGeom.vw + 1, `${vp.name}/${lang}: menu fits viewport horizontally`);
       assert.ok(menuGeom.items.length >= 3, `${vp.name}/${lang}: expected active/default/backup options`);
       if (lang === "en") {
         for (const it of menuGeom.items) {
@@ -208,7 +243,7 @@ for (const vp of viewports) {
         }
       }
 
-      // Close menu via Escape, then test main-chat collie error row & event error row.
+      // Close menu via Escape, then verify main-chat rows + mobile >=44px height (P1-9).
       await page.keyboard.press("Escape");
       await menu.waitFor({ state: "hidden" });
 
@@ -220,21 +255,54 @@ for (const vp of viewports) {
         assert.equal(hasChinese(await collieRetry.textContent()), false);
         assert.equal(hasChinese(await eventRetry.textContent()), false);
       }
+      if (vp.mobile) {
+        const crewH = (await crewRetryBtn.boundingBox()).height;
+        const collieH = (await collieRetry.boundingBox()).height;
+        const eventH = (await eventRetry.boundingBox()).height;
+        assert.ok(crewH >= 43.5, `mobile crew retry height ${crewH} >= 44`);
+        assert.ok(collieH >= 43.5, `mobile collie-row retry height ${collieH} >= 44`);
+        assert.ok(eventH >= 43.5, `mobile event-row retry height ${eventH} >= 44`);
+      }
 
-      // Click event row retry button and pick backup2.
-      await eventRetry.click();
+      // P1-8: Trigger 409 server error and verify English toast has zero Chinese leakage!
+      const conflictRetry = page.locator('.event[data-id="e-conv-err-409"] button[data-conv-retry-menu][data-trigger="t9409"]');
+      await conflictRetry.waitFor({ state: "visible" });
+      await conflictRetry.click();
       await menu.waitFor({ state: "visible" });
       await menu.locator('[data-conv-retry-pick="backup2"]').click();
       await menu.waitFor({ state: "hidden" });
       await page.waitForFunction(() => window.__convRetryCalls.length === 1);
+      const toastEl = page.locator(".toast.attn").last();
+      await toastEl.waitFor({ state: "visible" });
+      const toastText409 = await toastEl.textContent();
+      assert.ok(toastText409 && toastText409.trim().length > 0, `${vp.name}/${lang}: 409 toast must show`);
+      if (lang === "en") {
+        assert.equal(hasChinese(toastText409), false, `EN 409 toast leaked Chinese: ${toastText409}`);
+      }
 
-      // 2. Navigate to the failed pane and test #worker-error banner retry button.
-      await page.evaluate(() => { location.hash = "#/p/w-lark%3Ap1"; });
+      // 2. Navigate to the ended hard-quota pane (P1-5) and confirm #worker-error + retry button render!
+      await page.evaluate(() => { location.hash = "#/p/w-lark%3Ap-ended"; });
+      const endedBanner = page.locator("#worker-error");
       const paneRetry = page.locator("#worker-error-retry");
+      await endedBanner.waitFor({ state: "visible" });
+      await paneRetry.waitFor({ state: "visible" });
+      if (vp.mobile) {
+        const bannerBtnH = (await paneRetry.boundingBox()).height;
+        assert.ok(bannerBtnH >= 43.5, `mobile #worker-error-retry height ${bannerBtnH} >= 44`);
+      }
+
+      // 3. Navigate to active failed pane, verify mobile 44px + zero overflow, click retry,
+      // and assert #worker-error clears immediately after 202 success (P1-10)!
+      await page.evaluate(() => { location.hash = "#/p/w-lark%3Ap1"; });
+      await endedBanner.waitFor({ state: "visible" });
       await paneRetry.waitFor({ state: "visible" });
       const paneRetryText = (await paneRetry.textContent()).trim();
       if (lang === "en") {
         assert.equal(hasChinese(paneRetryText), false, `EN pane retry leaked Chinese: ${paneRetryText}`);
+      }
+      if (vp.mobile) {
+        const bannerBtnH = (await paneRetry.boundingBox()).height;
+        assert.ok(bannerBtnH >= 43.5, `mobile pane #worker-error-retry height ${bannerBtnH} >= 44`);
       }
       const paneOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
       assert.equal(paneOverflow, false, `${vp.name}/${lang}: pane view has no horizontal overflow`);
@@ -244,10 +312,12 @@ for (const vp of viewports) {
       await menu.locator('[data-conv-retry-pick="active"]').click();
       await menu.waitFor({ state: "hidden" });
       await page.waitForFunction(() => window.__convRetryCalls.length === 2);
+      // P1-10: Error banner MUST disappear immediately after retry succeeds!
+      await endedBanner.waitFor({ state: "hidden" });
 
       const calls = await page.evaluate(() => window.__convRetryCalls);
       assert.equal(calls.length, 2, `${vp.name}/${lang}: expected 2 retry POST calls`);
-      assert.deepEqual(calls[0], { trigger_id: "t9002", worker: "", channel_id: "backup2" });
+      assert.deepEqual(calls[0], { trigger_id: "t9409", worker: "", channel_id: "backup2" });
       assert.deepEqual(calls[1], { trigger_id: "t9001", worker: "larkx-dev-chat", channel_id: "active" });
     });
   }

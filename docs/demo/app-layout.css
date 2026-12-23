@@ -255,9 +255,13 @@
 #worker-error-copy[data-copied] + .fv-copy-tip, #worker-error-copy[data-failed] + .fv-copy-tip { opacity: 1; }
 .worker-error pre { max-height: 160px; margin: 8px 0 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; color: var(--t-secondary); font: var(--fs-small)/var(--lh-code) var(--mono); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  #worker-error-retry,
+  .conv-retry-actions .btn.small { min-height: 44px; height: auto; }
   .menu.conv-retry-pop button { min-height: 44px; }
 }
 @media (pointer: coarse) {
+  #worker-error-retry,
+  .conv-retry-actions .btn.small { min-height: 44px; height: auto; }
   .menu.conv-retry-pop button { min-height: 44px; }
 }
 @media (forced-colors: active) { .worker-error { border-color: CanvasText; background: Canvas; } .worker-error-head { color: CanvasText; } }

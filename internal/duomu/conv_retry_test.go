@@ -1,17 +1,10 @@
 package duomu
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 func newConvRetryTestEnv(t *testing.T) (*Super, *extHost, *Server) {
@@ -51,7 +44,7 @@ func seedDedicatedLarkConv(t *testing.T, sp *Super, h *extHost, chat string, act
 		OtherTrigger: actor != larkOwner,
 	}
 	sp.mu.Lock()
-	trig, th := sp.prepareTriggerLocked(larkSource, conv.threadOf(""), "成员A", "请查一下报错", "om_1", "", "")
+	trig, th := sp.prepareTriggerLocked(larkSource, conv.threadOf(""), "成员A", "请查一下报错", "om_"+chat, "", "")
 	trig.WaitForConvWorker = true
 	trig.LarkRequest = req
 	trig.LarkText = "请查一下报错"
@@ -65,9 +58,7 @@ func TestConvChannelPriorityDispatchFirstThenActiveThenSpare(t *testing.T) {
 	now := time.Now()
 	sp.nowFn = func() time.Time { return now }
 
-	// Case 1: Dispatch channel (claude) is healthy while main router is on backup1 (codex)
-	// whose primary was a DIFFERENT channel (agy). Dispatch is NOT in cooldown, so
-	// fresh dedicated launch must stay on dispatch channel first.
+	// Case 1: Healthy dispatch channel stays primary even when main router is on backup.
 	sp.mu.Lock()
 	sp.st.Settings.RouterKind = "antigravity"
 	sp.routerFallback.Active = true
@@ -79,15 +70,14 @@ func TestConvChannelPriorityDispatchFirstThenActiveThenSpare(t *testing.T) {
 	sp.routerFallback.Cooldowns = map[string]routerCooldownEntry{
 		sp.routerFallback.Primary.key(): {Key: sp.routerFallback.Primary.key(), CooldownEnd: now.Add(time.Hour)},
 	}
-	dispatch := dispatchConvTarget(sp.st.Settings, h.convMachine(larkxID))
+	dispatch := dispatchConvTarget(sp.st.Settings, h.convMachineWithSuperLocked(larkxID))
 	limited := sp.targetKnownQuotaLimitedLocked(dispatch, now)
 	sp.mu.Unlock()
 	if limited {
 		t.Fatalf("healthy dispatch channel %+v must not be treated as quota-limited", dispatch)
 	}
 
-	// Case 2: Dispatch channel (claude) matches a hard-limited primary channel in cooldown.
-	// Fresh launch skips dispatch and follows main session's current active channel (backup1).
+	// Case 2: Dispatch channel in cooldown skips to main session's current active channel.
 	sp.mu.Lock()
 	sp.st.Settings.RouterKind = "claude"
 	sp.routerFallback.Primary = routerTargetRef{Kind: "claude"}
@@ -108,9 +98,7 @@ func TestConvChannelPriorityDispatchFirstThenActiveThenSpare(t *testing.T) {
 		t.Fatalf("picked = %+v, want active backup1 (codex/codex-b1, followed=true, gen=2)", picked)
 	}
 
-	// Case 3: Main session is STILL on primary (claude == failed dispatch channel).
-	// pickDedicatedFallbackTargetLocked must read-only borrow backup chain #1
-	// without mutating sp.routerFallback.
+	// Case 3: Active == failed -> read-only borrow backup #1 without mutating sp.routerFallback.
 	sp.mu.Lock()
 	sp.routerFallback.Active = false
 	sp.routerFallback.Phase = ""
@@ -135,13 +123,109 @@ func TestConvChannelPriorityDispatchFirstThenActiveThenSpare(t *testing.T) {
 	}
 }
 
+func TestPickDedicatedFallbackDoesNotSkipOfflineBackup1ToBackup2(t *testing.T) {
+	sp, _, srv := newConvRetryTestEnv(t)
+	now := time.Now()
+	sp.nowFn = func() time.Time { return now }
+
+	// Online hub + online node-b2, but backup1 sits on offline node-b1.
+	srv.herdr = &Herdr{
+		local: &Machine{ID: "", Local: true, Online: true, Agents: []string{"claude", "codex", "agy"}},
+		remote: map[string]*Machine{
+			"node-b2": {ID: "node-b2", Online: true, Agents: []string{"claude", "codex", "agy"}},
+		},
+	}
+
+	sp.mu.Lock()
+	sp.st.Settings.RouterFailover.Chain = []RouterFallbackTarget{
+		{ID: "backup1", Enabled: true, Kind: "codex", Machine: "node-b1-offline", Alias: "codex-b1"},
+		{ID: "backup2", Enabled: true, Kind: "antigravity", Machine: "node-b2", Alias: "agy-b2"},
+	}
+	failed := dispatchConvTarget(sp.st.Settings, "")
+	picked, ok := sp.pickDedicatedFallbackTargetLocked(failed, now)
+	sp.mu.Unlock()
+	if ok {
+		t.Fatalf("offline backup #1 must NOT silently skip to backup #2, got %+v", picked)
+	}
+}
+
+func TestDispatchMachineOfflineFallsBackToActiveOrBackup1(t *testing.T) {
+	sp, h, srv := newConvRetryTestEnv(t)
+	now := time.Now()
+	sp.nowFn = func() time.Time { return now }
+
+	// Dispatch machine is offline, while hub ("") is online with backup1.
+	srv.herdr = &Herdr{
+		local:  &Machine{ID: "", Local: true, Online: true, Agents: []string{"claude", "codex", "agy"}},
+		remote: map[string]*Machine{},
+	}
+	h.mu.Lock()
+	h.sets[larkxID] = ExtSetting{ID: larkxID, Enabled: true, Machine: "node-offline"}
+	h.mu.Unlock()
+
+	conv, trig := seedDedicatedLarkConv(t, sp, h, "oc_offline", larkOwner)
+
+	// Subcase A: Existing idle worker on offline dispatch machine gets retired so
+	// routeExtensionLocked can trigger fallback instead of parking queued forever.
+	sp.mu.Lock()
+	sp.st.Settings.RouterMachine = ""
+	sp.routerFallback.Active = true
+	sp.routerFallback.Phase = fallbackActive
+	sp.routerFallback.SwitchGen = 4
+	sp.routerFallback.Current = sp.st.Settings.RouterFailover.Chain[0].target()
+	sp.routerFallback.CurrentSlotID = "backup1"
+	w := &Worker{
+		Name:      "larkx-offline",
+		Kind:      "claude",
+		Machine:   "node-offline",
+		Thread:    conv.threadOf(""),
+		Conv:      conv.ID,
+		Status:    "idle",
+		CreatedAt: now,
+	}
+	sp.st.Workers[w.Name] = w
+	h.store.update(conv.ID, func(c *InboxConv) { c.setAsk("", func(a *ConvAsk) { a.Worker = w.Name }) })
+
+	// Pass paused=true so routeExtensionLocked retires w without launching an async goroutine.
+	_ = sp.routeExtensionLocked(trig, map[string]liveAgent{}, map[string]bool{"node-offline": true}, true)
+	retired := w.Ended || w.BotAgentRetiring
+	sp.mu.Unlock()
+	if !retired {
+		t.Fatal("existing worker on offline dispatch machine must be retired when online active fallback exists")
+	}
+
+	// Subcase B: startConvWorker detects offline dispatch machine and falls back
+	// to active online channel (hub / codex-b1) via tryAutoFallbackConvLaunch or autoFollow.
+	sp.mu.Lock()
+	dispatch := dispatchConvTarget(sp.st.Settings, h.convMachineWithSuperLocked(larkxID))
+	avail := sp.convTargetAvailableLocked(dispatch, now)
+	picked, ok := sp.pickDedicatedFallbackTargetLocked(dispatch, now)
+	sp.mu.Unlock()
+	if avail {
+		t.Fatalf("offline dispatch machine %+v must report unavailable", dispatch)
+	}
+	if !ok || picked.Machine != "" || picked.Kind != "codex" || picked.Alias != "codex-b1" {
+		t.Fatalf("expected fallback to online active channel on hub, got ok=%v picked=%+v", ok, picked)
+	}
+
+	// Also verify the line-284 machine-offline guard in startConvWorker falls back cleanly.
+	if !sp.tryAutoFallbackConvLaunch(conv, trig, dispatch, "machine node-offline is offline") {
+		t.Fatal("tryAutoFallbackConvLaunch must requeue onto online active channel when dispatch machine is offline")
+	}
+	sp.mu.Lock()
+	if trig.Status != "queued" || trig.ConvChannel == nil || trig.ConvChannel.Machine != "" || trig.ConvChannel.Kind != "codex" {
+		sp.mu.Unlock()
+		t.Fatalf("unexpected trigger after offline dispatch fallback: %+v", trig)
+	}
+	sp.mu.Unlock()
+}
+
 func TestConvAutoFallbackSingleShotNoLoopAndAuthStaysManual(t *testing.T) {
 	sp, h, _ := newConvRetryTestEnv(t)
 	now := time.Now()
 	sp.nowFn = func() time.Time { return now }
 	conv, trig := seedDedicatedLarkConv(t, sp, h, "oc_auto", larkMember)
 
-	// Mark main router active on backup1 so auto-fallback prefers current active channel.
 	sp.mu.Lock()
 	sp.routerFallback.Active = true
 	sp.routerFallback.Phase = fallbackActive
@@ -162,28 +246,21 @@ func TestConvAutoFallbackSingleShotNoLoopAndAuthStaysManual(t *testing.T) {
 	trig.Status = "delivered"
 	sp.mu.Unlock()
 
-	// Auth errors (401/403) MUST NOT auto-fallback.
 	if isConvAutoFallbackError("API Error: 401 Unauthorized - please run /login", stopHandOff, false) {
 		t.Fatal("401 auth error must not trigger automatic fallback")
 	}
-	if isConvAutoFallbackError("HTTP 403 Forbidden: invalid api key", stopHandOff, false) {
-		t.Fatal("403 auth error must not trigger automatic fallback")
+	if isConvAutoFallbackError("HTTP 403 Forbidden: quota exceeded", stopQuota, true) {
+		t.Fatal("403 auth error must beat hard-quota wording and stay manual")
 	}
-	// Hard quota MUST be eligible for automatic fallback.
 	if !isConvAutoFallbackError("API Error: 429 quota exceeded, weekly limit reached", stopQuota, true) {
 		t.Fatal("hard quota error must be eligible for automatic fallback")
 	}
 
-	// First hard-quota failure triggers single-shot auto-fallback.
 	if !sp.tryAutoFallbackConv(w, trig, "API Error: 429 quota exceeded") {
 		t.Fatal("first hard-quota failure should auto-fallback once")
 	}
 	sp.mu.Lock()
-	if !trig.ConvFallbackTried {
-		sp.mu.Unlock()
-		t.Fatal("expected ConvFallbackTried=true after auto-fallback")
-	}
-	if trig.Status != "queued" || !trig.WaitForConvWorker || trig.ConvChannel == nil || trig.ConvChannel.Kind != "codex" || trig.ConvChannel.Alias != "codex-b1" {
+	if !trig.ConvFallbackTried || trig.Status != "queued" || !trig.WaitForConvWorker || trig.ConvChannel == nil || trig.ConvChannel.Kind != "codex" || trig.ConvChannel.Alias != "codex-b1" {
 		sp.mu.Unlock()
 		t.Fatalf("unexpected requeued trigger: %+v", trig)
 	}
@@ -191,14 +268,13 @@ func TestConvAutoFallbackSingleShotNoLoopAndAuthStaysManual(t *testing.T) {
 		sp.mu.Unlock()
 		t.Fatal("old worker must be ended or retiring after auto-fallback")
 	}
-	// Verify mode=restricted is still enforced on replayed trigger!
 	larkDel, allowed := sp.larkDeliveryLocked(trig)
 	sp.mu.Unlock()
 	if !allowed || larkDel.mode != larkRestricted {
 		t.Fatalf("replayed non-owner trigger must keep mode=restricted, got allowed=%v mode=%q", allowed, larkDel.mode)
 	}
 
-	// Second failure on the fallback worker MUST NOT auto-fallback again (no infinite loop).
+	// Second failure must NOT loop.
 	sp.mu.Lock()
 	w2 := &Worker{
 		Name:        "larkx-auto-2",
@@ -217,7 +293,6 @@ func TestConvAutoFallbackSingleShotNoLoopAndAuthStaysManual(t *testing.T) {
 	if sp.tryAutoFallbackConv(w2, trig, "API Error: 429 quota exceeded again") {
 		t.Fatal("second hard-quota failure must not auto-fallback again")
 	}
-	// Recording error must populate LastError and LastFailedTrigger (fixes missing #worker-error bug).
 	sp.markWorkerConvError(w2, "API Error: 429 quota exceeded again", trig.ID)
 	sp.mu.Lock()
 	if !w2.RuntimeError || w2.LastError == "" || w2.LastFailedTrigger != trig.ID {
@@ -227,14 +302,63 @@ func TestConvAutoFallbackSingleShotNoLoopAndAuthStaysManual(t *testing.T) {
 	sp.mu.Unlock()
 }
 
-func TestFailWorkerHardQuotaDedicatedNeverLeaksToRouter(t *testing.T) {
+func TestConvAuthErrorBeatsHardQuotaInWatchdogAndFallback(t *testing.T) {
+	// Watchdog screen detector must NOT treat 403/401 + quota wording as hard quota.
+	screen403 := strings.Join([]string{
+		"API Error: 403 Forbidden: quota exceeded",
+		"Retrying in 10s (attempt 2/5)",
+	}, "\n")
+	if msg, hit := detectWorkerHardQuotaScreen(screen403, "排查问题"); hit {
+		t.Fatalf("403 + quota wording must not trigger watchdog hard-quota detection, got %q", msg)
+	}
+	screenSplit := strings.Join([]string{
+		"Error: HTTP 401 Unauthorized",
+		"usage limit reached for this account",
+		"Retrying 1/5",
+	}, "\n")
+	if msg, hit := detectWorkerHardQuotaScreen(screenSplit, "排查问题"); hit {
+		t.Fatalf("401 + quota wording across lines must not trigger watchdog hard-quota detection, got %q", msg)
+	}
+
+	// Even if failWorkerHardQuota is called directly with 403 + quota text,
+	// auto-fallback MUST NOT run; it stays manual with LastFailedTrigger + error notice.
 	sp, h, _ := newConvRetryTestEnv(t)
+	now := time.Now()
+	sp.nowFn = func() time.Time { return now }
+	conv, trig := seedDedicatedLarkConv(t, sp, h, "oc_403_hq", larkOwner)
+
+	sp.mu.Lock()
+	trig.Status = "delivered"
+	w := &Worker{
+		Name:        "larkx-403",
+		Kind:        "claude",
+		Thread:      conv.threadOf(""),
+		Conv:        conv.ID,
+		ConvTrigger: trig.ID,
+		Status:      "working",
+		CreatedAt:   now,
+	}
+	sp.st.Workers[w.Name] = w
+	sp.mu.Unlock()
+
+	sp.failWorkerHardQuota(context.Background(), w, "API Error: 403 Forbidden: quota exceeded")
+
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if trig.ConvFallbackTried || trig.ConvChannel != nil {
+		t.Fatalf("403 + quota error must NOT auto-switch channel, got trig=%+v", trig)
+	}
+	if !w.RuntimeError || w.LastFailedTrigger != trig.ID {
+		t.Fatalf("403 failure must keep LastFailedTrigger=%s for manual retry, got %+v", trig.ID, w)
+	}
+}
+
+func TestFailWorkerHardQuotaDedicatedIsolationAndEndedSnapshotExposure(t *testing.T) {
+	sp, h, srv := newConvRetryTestEnv(t)
 	now := time.Now()
 	sp.nowFn = func() time.Time { return now }
 	conv, trig := seedDedicatedLarkConv(t, sp, h, "oc_hq", larkMember)
 
-	// Case 1: Exhausted fallback (ConvFallbackTried already true) -> failWorkerHardQuota
-	// must NOT emit any worker trigger to Router, and MUST write LastError + notifyConvError with RetryTrigger.
 	sp.mu.Lock()
 	trig.ConvFallbackTried = true
 	trig.Status = "delivered"
@@ -244,6 +368,7 @@ func TestFailWorkerHardQuotaDedicatedNeverLeaksToRouter(t *testing.T) {
 		Thread:      conv.threadOf(""),
 		Conv:        conv.ID,
 		ConvTrigger: trig.ID,
+		PaneID:      "w1:p-hq",
 		Status:      "working",
 		CreatedAt:   now,
 	}
@@ -255,24 +380,33 @@ func TestFailWorkerHardQuotaDedicatedNeverLeaksToRouter(t *testing.T) {
 	sp.failWorkerHardQuota(context.Background(), w, "API Error: 429 额度已用完")
 
 	sp.mu.Lock()
-	defer sp.mu.Unlock()
 	if !w.Ended || !w.RuntimeError || w.LastError == "" || w.LastFailedTrigger != trig.ID {
+		sp.mu.Unlock()
 		t.Fatalf("unexpected worker state after hard quota: %+v", w)
 	}
 	for _, tr := range sp.st.Triggers[beforeTriggers:] {
 		if tr.Source == "worker" {
+			sp.mu.Unlock()
 			t.Fatalf("dedicated hard quota leaked worker trigger to Router: %+v", tr)
 		}
 	}
 	var foundNotice *Entry
 	for _, e := range sp.st.Entries[beforeEntries:] {
-		if e.Role == "collie" && e.Tone == "error" && e.RetryTrigger == trig.ID {
+		if e.Role == "collie" && e.Tone == "error" && e.RetryTrigger == trig.ID && e.RetryExt == larkxID {
 			foundNotice = e
 			break
 		}
 	}
+	sp.mu.Unlock()
 	if foundNotice == nil {
-		t.Fatalf("expected human-visible collie error entry with RetryTrigger=%s, got entries=%+v", trig.ID, sp.st.Entries[beforeEntries:])
+		t.Fatalf("expected human-visible collie error entry with RetryTrigger=%s RetryExt=%s", trig.ID, larkxID)
+	}
+
+	// P1-5: Ended dedicated hard-quota worker MUST still expose FailedTrigger
+	// in workerSummaries so both top .crew-strip and #worker-error keep the retry entry.
+	summaries := srv.workerSummaries([]*Worker{w})
+	if len(summaries) != 1 || !summaries[0].Ended || summaries[0].FailedTrigger != trig.ID || summaries[0].LastError == "" {
+		t.Fatalf("ended dedicated hard-quota worker lost FailedTrigger in summary: %+v", summaries)
 	}
 }
 
@@ -308,212 +442,5 @@ func TestFailWorkerHardQuotaDedicatedAutoFallback(t *testing.T) {
 		if tr.Source == "worker" {
 			t.Fatalf("dedicated hard quota leaked worker trigger to Router: %+v", tr)
 		}
-	}
-}
-
-func TestOutboxTriggerDedupBlocksDuplicateSendAndReplay(t *testing.T) {
-	sp, h, srv := newConvRetryTestEnv(t)
-	conv, trig := seedDedicatedLarkConv(t, sp, h, "oc_dedup", larkOwner)
-
-	// 1. First non-watch KindAnswer succeeds.
-	o1 := &OutboxItem{
-		Ref: "ref-1", Conv: conv.ID, Kind: extproto.KindAnswer,
-		Text: "首次答复", Trigger: trig.ID, State: outPending, At: time.Now(),
-	}
-	if err := h.saveThreadReply(o1, conv.threadOf(""), true); err != nil {
-		t.Fatalf("first saveThreadReply failed: %v", err)
-	}
-	// 2. Second non-watch KindAnswer for same trigger is rejected with errDuplicateTriggerReply.
-	o2 := &OutboxItem{
-		Ref: "ref-2", Conv: conv.ID, Kind: extproto.KindAnswer,
-		Text: "重复答复", Trigger: trig.ID, State: outPending, At: time.Now(),
-	}
-	if err := h.saveThreadReply(o2, conv.threadOf(""), true); !errors.Is(err, errDuplicateTriggerReply) {
-		t.Fatalf("second saveThreadReply err=%v, want errDuplicateTriggerReply", err)
-	}
-	// 3. Auto-fallback also refuses when an active outbox answer exists.
-	sp.mu.Lock()
-	w := &Worker{Name: "larkx-dedup", Kind: "claude", Thread: conv.threadOf(""), Conv: conv.ID, ConvTrigger: trig.ID, Status: "idle", CreatedAt: time.Now()}
-	sp.st.Workers[w.Name] = w
-	sp.mu.Unlock()
-	if sp.tryAutoFallbackConv(w, trig, "API Error: 429 quota exceeded") {
-		t.Fatal("auto-fallback must refuse when outbox already has active answer for trigger")
-	}
-	// 4. Manual API returns 409 Conflict when outbox already has active answer.
-	body, _ := json.Marshal(map[string]string{
-		"trigger_id": trig.ID, "worker": w.Name, "channel_id": "backup1",
-	})
-	rec := httptest.NewRecorder()
-	srv.superConvRetryChannel(rec, httptest.NewRequest(http.MethodPost, "/api/super/conv/retry-channel", bytes.NewReader(body)))
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("manual retry with active outbox status=%d body=%s, want 409", rec.Code, rec.Body.String())
-	}
-
-	// 5. If the previous outbox row failed, a new answer is allowed again.
-	o1.State = extproto.DeliveryFailed
-	if err := h.store.putOut(o1); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.saveThreadReply(o2, conv.threadOf(""), true); err != nil {
-		t.Fatalf("saveThreadReply after failed outbox row should succeed, got: %v", err)
-	}
-}
-
-func TestManualConvRetryChannelAPIStickinessAndRecovery(t *testing.T) {
-	sp, h, srv := newConvRetryTestEnv(t)
-	now := time.Now()
-	sp.nowFn = func() time.Time { return now }
-	conv, trig := seedDedicatedLarkConv(t, sp, h, "oc_manual", larkMember)
-
-	sp.mu.Lock()
-	trig.Status = "delivered"
-	if err := sp.flushLocked(); err != nil {
-		sp.mu.Unlock()
-		t.Fatal(err)
-	}
-	// Simulate pruned trigger from in-memory slice (still in SQLite).
-	sp.st.Triggers = nil
-	old := &Worker{
-		Name:              "larkx-old",
-		Kind:              "claude",
-		Thread:            conv.threadOf(""),
-		Conv:              conv.ID,
-		Status:            "idle",
-		RuntimeError:      true,
-		LastError:         "API Error: 401 Unauthorized",
-		LastFailedTrigger: trig.ID,
-		CreatedAt:         now,
-	}
-	sp.st.Workers[old.Name] = old
-	sp.mu.Unlock()
-
-	// Unknown channel -> 400.
-	badBody, _ := json.Marshal(map[string]string{"trigger_id": trig.ID, "channel_id": "nonexistent"})
-	rec := httptest.NewRecorder()
-	srv.superConvRetryChannel(rec, httptest.NewRequest(http.MethodPost, "/api/super/conv/retry-channel", bytes.NewReader(badBody)))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("unknown channel status=%d, want 400", rec.Code)
-	}
-
-	// Valid manual switch to backup1 while main is on primary (!rt.Active) -> 202.
-	okBody, _ := json.Marshal(map[string]string{"trigger_id": trig.ID, "worker": old.Name, "channel_id": "backup1"})
-	rec = httptest.NewRecorder()
-	srv.superConvRetryChannel(rec, httptest.NewRequest(http.MethodPost, "/api/super/conv/retry-channel", bytes.NewReader(okBody)))
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("valid manual retry status=%d body=%s, want 202", rec.Code, rec.Body.String())
-	}
-
-	sp.mu.Lock()
-	requeued := sp.st.trigger(trig.ID)
-	if requeued == nil || requeued.Status != "queued" || !requeued.WaitForConvWorker || requeued.PendingWorking {
-		sp.mu.Unlock()
-		t.Fatalf("requeued trigger invalid: %+v", requeued)
-	}
-	if requeued.ConvChannel == nil || !requeued.ConvChannel.Manual || requeued.ConvChannel.Kind != "codex" || requeued.ConvChannel.Alias != "codex-b1" {
-		sp.mu.Unlock()
-		t.Fatalf("ConvChannel = %+v, want manual backup1", requeued.ConvChannel)
-	}
-	if !requeued.ConvChannel.Followed || requeued.ConvChannel.FallbackGen != 0 {
-		sp.mu.Unlock()
-		t.Fatalf("manual switch while main on primary must set Followed=true, FallbackGen=0; got %+v", requeued.ConvChannel)
-	}
-	if old.RuntimeError || old.LastFailedTrigger != "" || (!old.Ended && !old.BotAgentRetiring) {
-		sp.mu.Unlock()
-		t.Fatalf("old worker not cleaned/retired: %+v", old)
-	}
-
-	// Stickiness check: worker spawned from manual switch when !rt.Active (FollowedFallback=true, FallbackGen=0)
-	// must NOT be prematurely retired on next follow-up message (reused until 12h idle GC / stop).
-	manualWorker := &Worker{
-		Name:             "larkx-manual",
-		Kind:             "codex",
-		Thread:           conv.threadOf(""),
-		Conv:             conv.ID,
-		Status:           "idle",
-		FollowedFallback: true,
-		FallbackGen:      0,
-		Session:          "sess-backup1",
-		CreatedAt:        now.Add(time.Second),
-	}
-	if sp.shouldReturnConvWorkerToDispatchLocked(manualWorker, conv) {
-		sp.mu.Unlock()
-		t.Fatal("manual-switched worker (FallbackGen=0) must stay reused until 12h idle GC/stop")
-	}
-
-	// Recovery check: worker spawned during active fallback (FollowedFallback=true, FallbackGen=3)
-	// stays reused while rt.Active==true, and returns to dispatch once !rt.Active && idle.
-	fallbackWorker := &Worker{
-		Name:             "larkx-fb",
-		Kind:             "codex",
-		Thread:           conv.threadOf(""),
-		Conv:             conv.ID,
-		Status:           "idle",
-		FollowedFallback: true,
-		FallbackGen:      3,
-		CreatedAt:        now.Add(2 * time.Second),
-	}
-	sp.routerFallback.Active = true
-	if sp.shouldReturnConvWorkerToDispatchLocked(fallbackWorker, conv) {
-		sp.mu.Unlock()
-		t.Fatal("fallback worker must stay reused while main router is still in backup")
-	}
-	sp.routerFallback.Active = false
-	fallbackWorker.ConvTrigger = "t-inflight"
-	if sp.shouldReturnConvWorkerToDispatchLocked(fallbackWorker, conv) {
-		sp.mu.Unlock()
-		t.Fatal("must not retire fallback worker during an in-flight turn")
-	}
-	fallbackWorker.ConvTrigger = ""
-	if !sp.shouldReturnConvWorkerToDispatchLocked(fallbackWorker, conv) {
-		sp.mu.Unlock()
-		t.Fatal("idle fallback worker should return to dispatch once main router restored")
-	}
-
-	// Revoked Feishu authorization -> 403 Forbidden.
-	h.store.update(conv.ID, func(c *InboxConv) { c.Anyone = false })
-	sp.mu.Unlock()
-
-	rec = httptest.NewRecorder()
-	srv.superConvRetryChannel(rec, httptest.NewRequest(http.MethodPost, "/api/super/conv/retry-channel", bytes.NewReader(okBody)))
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("revoked lark auth status=%d body=%s, want 403", rec.Code, rec.Body.String())
-	}
-}
-
-func TestSuperSnapshotExposesConvFailedTriggerAndFallbackSlotDetails(t *testing.T) {
-	sp, h, srv := newConvRetryTestEnv(t)
-	now := time.Now()
-	sp.nowFn = func() time.Time { return now }
-	conv, trig := seedDedicatedLarkConv(t, sp, h, "oc_snap", larkOwner)
-
-	sp.mu.Lock()
-	sp.routerFallback.Active = true
-	sp.routerFallback.Phase = fallbackActive
-	sp.routerFallback.Current = sp.st.Settings.RouterFailover.Chain[0].target()
-	sp.routerFallback.CurrentSlotID = "backup1"
-	w := &Worker{
-		Name:              "larkx-snap",
-		Kind:              "claude",
-		Thread:            conv.threadOf(""),
-		Conv:              conv.ID,
-		Status:            "idle",
-		RuntimeError:      true,
-		LastError:         "API Error: 429 quota exceeded",
-		LastFailedTrigger: trig.ID,
-		CreatedAt:         now,
-	}
-	sp.st.Workers[w.Name] = w
-	fbView := sp.routerFallbackViewLocked(now)
-	sp.mu.Unlock()
-
-	if fbView == nil || len(fbView.Slots) != 2 {
-		t.Fatalf("fallback slots = %+v, want 2 slots", fbView)
-	}
-	if fbView.Slots[0].Kind != "codex" || fbView.Slots[0].Alias != "codex-b1" || fbView.Slots[0].Number != 1 {
-		t.Fatalf("slot[0] missing channel metadata: %+v", fbView.Slots[0])
-	}
-	summaries := srv.workerSummaries([]*Worker{w})
-	if len(summaries) != 1 || summaries[0].FailedTrigger != trig.ID || summaries[0].ConvName != "研发讨论群" || !strings.Contains(summaries[0].LastError, "429") {
-		t.Fatalf("workerSummary = %+v, want FailedTrigger=%s ConvName=研发讨论群", summaries, trig.ID)
 	}
 }

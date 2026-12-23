@@ -95,6 +95,12 @@ func putOutIfChangedExec(w inboxWriter, o *OutboxItem, from ...string) (bool, er
 		log.Printf("ext: save send rows: %v", err)
 		return false, err
 	}
+	if n > 0 {
+		if err := recordTriggerAnswerExec(w, o); err != nil {
+			log.Printf("ext: record trigger answer: %v", err)
+			return false, err
+		}
+	}
 	return n > 0, nil
 }
 
@@ -119,6 +125,27 @@ func (e outboxCommitError) Unwrap() error { return e.err }
 
 var errDuplicateTriggerReply = errors.New("该请求已发出或正在发送答复，无法重复发送")
 
+func recordTriggerAnswerExec(w inboxWriter, o *OutboxItem) error {
+	if o == nil || o.Kind != extproto.KindAnswer || o.Conv == "" || o.Trigger == "" {
+		return nil
+	}
+	if o.State != extproto.DeliverySent && o.State != extproto.DeliveryUncertain {
+		return nil
+	}
+	at := o.DoneAt
+	if at.IsZero() {
+		at = o.At
+	}
+	if at.IsZero() {
+		at = time.Now()
+	}
+	_, err := w.Exec(`INSERT INTO ext_trigger_answers(conv, trigger_id, ref, state, at)
+		VALUES(?,?,?,?,?)
+		ON CONFLICT(conv, trigger_id) DO UPDATE SET ref=excluded.ref, state=excluded.state, at=excluded.at`,
+		o.Conv, o.Trigger, o.Ref, o.State, at.Unix())
+	return err
+}
+
 func hasActiveTriggerAnswerExec(q interface {
 	QueryRow(query string, args ...any) *sql.Row
 }, conv, triggerID string) (bool, error) {
@@ -127,12 +154,16 @@ func hasActiveTriggerAnswerExec(q interface {
 	}
 	var hit int
 	err := q.QueryRow(`
+		SELECT 1 FROM ext_trigger_answers
+		WHERE conv = ? AND trigger_id = ?
+		UNION ALL
 		SELECT 1 FROM ext_outbox
 		WHERE conv = ?
 		  AND state IN (?, ?, ?, ?)
 		  AND json_extract(data, '$.trigger') = ?
 		  AND json_extract(data, '$.kind') = ?
 		LIMIT 1`,
+		conv, triggerID,
 		conv, outPending, extproto.DeliverySent, extproto.DeliveryDeferred, extproto.DeliveryUncertain,
 		triggerID, extproto.KindAnswer,
 	).Scan(&hit)
@@ -278,9 +309,11 @@ func putOut(w inboxWriter, o *OutboxItem) error {
 	if err != nil {
 		return err
 	}
-	_, err = w.Exec(`INSERT INTO ext_outbox(ref,conv,at,state,data) VALUES(?,?,?,?,?)
-		ON CONFLICT(ref) DO UPDATE SET state=excluded.state, data=excluded.data`, o.Ref, o.Conv, o.At.Unix(), o.State, string(b))
-	return err
+	if _, err := w.Exec(`INSERT INTO ext_outbox(ref,conv,at,state,data) VALUES(?,?,?,?,?)
+		ON CONFLICT(ref) DO UPDATE SET state=excluded.state, data=excluded.data`, o.Ref, o.Conv, o.At.Unix(), o.State, string(b)); err != nil {
+		return err
+	}
+	return recordTriggerAnswerExec(w, o)
 }
 
 func (st *extStore) out(ref string) *OutboxItem {
@@ -420,6 +453,18 @@ func (st *extStore) trimOutbox(now time.Time) {
 		if o.At.Before(before) && (o.WatchRuleID == "" || o.DoneAt.Before(before)) {
 			dropOutboxFiles(o.Files)
 		}
+	}
+	// Preserve permanent trigger-answer dedup records before trimming aged
+	// outbox rows so old triggers can never be replayed after 7 days.
+	if _, err := st.db.Exec(`INSERT OR IGNORE INTO ext_trigger_answers(conv, trigger_id, ref, state, at)
+		SELECT conv, json_extract(data, '$.trigger'), ref, state, at
+		FROM ext_outbox
+		WHERE `+fmt.Sprintf(old, "<")+`
+		  AND state IN (?, ?)
+		  AND json_extract(data, '$.kind') = ?
+		  AND COALESCE(json_extract(data, '$.trigger'), '') != ''`,
+		append(append([]any{}, args...), extproto.DeliverySent, extproto.DeliveryUncertain, extproto.KindAnswer)...); err != nil {
+		log.Printf("ext: archive trigger answers before trim: %v", err)
 	}
 	if _, err := st.db.Exec(`DELETE FROM ext_outbox WHERE `+fmt.Sprintf(old, "<"), args...); err != nil {
 		log.Printf("ext: trim outbox: %v", err)

@@ -70,9 +70,10 @@ type superView struct {
 	QueuedRouter int           `json:"queued_router"`
 	QuietChat    bool          `json:"quiet_chat,omitempty"`
 	Stashed      []StashedItem `json:"stashed"`
-	Paused        bool                      `json:"paused"`
-	WorkerTitle   string                    `json:"worker_title,omitempty"`
-	WorkerDefault *routerFallbackTargetView `json:"worker_default,omitempty"`
+	Paused        bool                                `json:"paused"`
+	WorkerTitle   string                              `json:"worker_title,omitempty"`
+	WorkerDefault *routerFallbackTargetView           `json:"worker_default,omitempty"`
+	ConvDispatch  map[string]routerFallbackTargetView `json:"conv_dispatch,omitempty"`
 	// Workbench: the 工作台 is turned on in 接入 (its entry shows).
 	Workbench        bool   `json:"workbench"`
 	PromptButtons    bool   `json:"prompt_buttons"`
@@ -248,7 +249,7 @@ func summarizeWorkers(list []*Worker, convNames map[string]string) []workerSumma
 	workers := make([]workerSummary, 0, len(list))
 	for _, w := range list {
 		failedTrigger := ""
-		if !w.Ended && w.RuntimeError && w.LastFailedTrigger != "" {
+		if w.RuntimeError && w.LastFailedTrigger != "" && (!w.Ended || w.Conv != "") {
 			failedTrigger = w.LastFailedTrigger
 		}
 		workers = append(workers, workerSummary{
@@ -438,6 +439,15 @@ func (s *Server) superStateSnapshotCtx(ctx context.Context, startup, allWorkers 
 			wd.Model = ""
 		}
 		v.WorkerDefault = &wd
+		if s.ext != nil {
+			if extIDs := s.ext.knownExtIDs(); len(extIDs) > 0 {
+				cd := make(map[string]routerFallbackTargetView, len(extIDs))
+				for _, id := range extIDs {
+					cd[id] = fallbackTargetView(dispatchConvTarget(st, s.ext.convMachineWithSuperLocked(id)))
+				}
+				v.ConvDispatch = cd
+			}
+		}
 	}
 	v.Router.Model, v.Router.Effort = effective.Model, effective.Effort
 	v.Router.LaunchModel, v.Router.LaunchEffort = effective.Model, effective.Effort

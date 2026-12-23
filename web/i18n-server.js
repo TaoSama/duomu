@@ -184,8 +184,25 @@
       "Claude 桌面版": "Claude Desktop",
       "Codex 桌面版": "Codex Desktop",
       "Antigravity 桌面版": "Antigravity Desktop",
+      "找不到对应的失败请求": "Failed request not found",
+      "仅支持外部专属会话的请求": "Only external dedicated conversation requests are supported",
+      "找不到对应的外部会话": "External conversation not found",
+      "该会话未开启专属助手": "Dedicated assistant is not enabled for this conversation",
+      "该请求正在投递中，请稍候": "This request is currently being delivered; please wait",
+      "该请求正在换通道重试中，请稍候": "Channel switch retry is already in progress; please wait",
+      "飞书会话授权已变更，无法重试": "Feishu conversation authorization changed and cannot be retried",
+      "该飞书机器人已配置独立专属通道": "This Feishu bot uses its own dedicated channel",
+      "该请求已发出或正在发送答复，无法重复重试": "A reply for this request has already been sent or is in progress",
+      "未知通道，请刷新后重试": "Unknown channel — refresh and try again",
+      "目标通道未配置有效的 Agent": "Target channel has no valid agent configured",
+      "无法加载待重放请求": "Could not load the request to replay",
+      "重放队列保存失败": "Failed to save retry queue",
     };
     if (Object.prototype.hasOwnProperty.call(map, raw)) return map[raw];
+    const offlineMachine = raw.match(/^目标电脑\s+(.+?)\s+当前离线$/);
+    if (offlineMachine) return `Target computer ${offlineMachine[1]} is currently offline`;
+    const missingAgent = raw.match(/^目标电脑未安装\s+(.+)$/);
+    if (missingAgent) return `Target computer does not have ${missingAgent[1]} installed`;
     const unconfirmed = raw.match(/^选择结果未确认，请查看终端（(.+)）$/);
     if (unconfirmed) return `Selection not confirmed — check the terminal (${unconfirmed[1]})`;
     return localizeQuotaText(raw);

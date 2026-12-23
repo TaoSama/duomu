@@ -187,13 +187,26 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 			t.Targets = []string{w.Name}
 			return true
 		}
-		if away[w.Machine] || w.Status != "starting" {
-			return false
+		// If the existing dedicated worker's machine is offline and failover is
+		// configured with an online fallback channel (main active or backup #1),
+		// retire it so startConvWorker can fail over instead of parking in queued.
+		if t.ConvChannel == nil && t.Alias == "" && !botRoute.profile.Enabled && sp.s.herdr != nil && sp.dedicatedOfflineFallbackEnabledLocked() {
+			if _, merr := sp.s.herdr.machine(w.Machine); merr != nil && sp.convAllowsAutoFallbackLocked(c, t) {
+				if _, ok := sp.pickDedicatedFallbackTargetLocked(workerTargetRef(w), sp.now()); ok {
+					sp.retireBotAgentLocked(w)
+					canUseWorker = false
+				}
+			}
 		}
-		// Nobody is running this launch anymore, and the machine answered.
-		w.markEnded(time.Now())
-		w.Status = "gone"
-		sp.changed()
+		if canUseWorker {
+			if away[w.Machine] || w.Status != "starting" {
+				return false
+			}
+			// Nobody is running this launch anymore, and the machine answered.
+			w.markEnded(time.Now())
+			w.Status = "gone"
+			sp.changed()
+		}
 	}
 	if !paused {
 		if _, starting := h.starting.LoadOrStore(key, struct{}{}); !starting {
@@ -211,19 +224,39 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 	key := conv.convKey(topic)
 	defer h.starting.Delete(key)
 	extMachine := h.convMachine(conv.Ext)
+	sameAlias := old.Name != "" && !old.Restricted && !old.FollowedFallback && workerMatchesAlias(&old, t.Alias)
+	if conv.Ext == larkBotID {
+		sameAlias = sameAlias && botRoute.matches(&old)
+	}
 	h.sp.mu.Lock()
 	now := h.sp.now()
 	st := h.sp.st.Settings
 	convCh := cloneConvChannelTarget(t.ConvChannel)
 	dispatch := dispatchConvTarget(st, extMachine)
+	intended := dispatch
+	if convCh == nil && sameAlias && old.Session != "" && !botRoute.profile.Enabled {
+		intended = workerTargetRef(&old)
+	}
 	var autoFollow *convChannelTarget
 	if convCh == nil && t.Alias == "" && !botRoute.profile.Enabled {
-		// Priority 1: follow the dispatch channel (ExtSetting.Machine + Settings.Worker*).
-		// Only skip dispatch on fresh launch if it is already known hard-quota limited;
-		// then follow main session's active channel (or spare #1 if same/unavailable).
-		if h.sp.targetKnownQuotaLimitedLocked(dispatch, now) {
-			if picked, ok := h.sp.pickDedicatedFallbackTargetLocked(dispatch, now); ok {
-				autoFollow = &picked
+		// Priority 1: follow the dispatch channel (or an existing resumable session).
+		// Skip on fresh launch if already known hard-quota limited or (when
+		// failover is configured) unavailable/offline; then follow main
+		// session's active channel (or backup #1 if same/unavailable).
+		needFallback := h.sp.targetKnownQuotaLimitedLocked(intended, now) ||
+			(h.sp.dedicatedOfflineFallbackEnabledLocked() && !h.sp.convTargetAvailableLocked(intended, now))
+		if needFallback && h.sp.convAllowsAutoFallbackLocked(conv, t) {
+			if dup, err := hasActiveTriggerAnswerExec(h.sp.db, conv.ID, t.ID); err == nil && !dup {
+				if picked, ok := h.sp.pickDedicatedFallbackTargetLocked(intended, now); ok {
+					autoFollow = &picked
+					if cur := h.sp.st.trigger(t.ID); cur != nil {
+						h.sp.updateDeliveryLocked([]*Trigger{cur}, nil, func(tr *Trigger) {
+							tr.ConvFallbackTried = true
+						})
+					} else {
+						t.ConvFallbackTried = true
+					}
+				}
 			}
 		}
 	}
@@ -240,12 +273,10 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 		Subscribe: true,
 		Conv:      key,
 	}
-	sameAlias := old.Name != "" && !old.Restricted && !old.FollowedFallback && workerMatchesAlias(&old, t.Alias)
 	machineSet := false
 	attempted := dispatch
 	if conv.Ext == larkBotID {
 		spec.Machine, machineSet = botRoute.machine, true
-		sameAlias = sameAlias && botRoute.matches(&old)
 		if p := botRoute.profile; p.Enabled {
 			spec.BotAgentLaunch = botRoute.launchKey()
 			spec.Kind, spec.Cwd = p.WorkerKind, p.WorkerCwd
@@ -282,6 +313,13 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 		return
 	}
 	if _, err := h.s.herdr.machine(spec.Machine); err != nil {
+		if autoFollow == nil && (convCh == nil || !convCh.Manual) && t.Alias == "" && !botRoute.profile.Enabled &&
+			h.sp.dedicatedOfflineFallbackEnabled() &&
+			h.sp.tryAutoFallbackConvLaunch(conv, t, attempted, err.Error()) {
+			h.starting.Delete(key)
+			h.sp.wakeRouterLoop()
+			return
+		}
 		return // a dedicated request waits while its paired computer is disconnected
 	}
 	if chosen == nil && t.Alias != "" && spec.Resume == "" {
@@ -316,10 +354,18 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 	if err != nil {
 		var offline *HerdrError
 		if errors.As(err, &offline) && offline.Code == "machine_offline" {
+			if autoFollow == nil && (convCh == nil || !convCh.Manual) && t.Alias == "" && !botRoute.profile.Enabled &&
+				h.sp.dedicatedOfflineFallbackEnabled() &&
+				h.sp.tryAutoFallbackConvLaunch(conv, t, attempted, err.Error()) {
+				h.starting.Delete(key)
+				h.sp.wakeRouterLoop()
+			}
 			return
 		}
-		if (convCh == nil || !convCh.Manual) && t.Alias == "" && !botRoute.profile.Enabled && isConvLaunchUnavailableErr(err) {
+		if autoFollow == nil && (convCh == nil || !convCh.Manual) && t.Alias == "" && !botRoute.profile.Enabled && isConvLaunchUnavailableErr(err) {
 			if h.sp.tryAutoFallbackConvLaunch(conv, t, attempted, err.Error()) {
+				h.starting.Delete(key)
+				h.sp.wakeRouterLoop()
 				return
 			}
 		}
@@ -340,6 +386,15 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 			h.sp.updateDeliveryLocked([]*Trigger{cur}, nil, func(tr *Trigger) { tr.ConvChannel = nil })
 		} else {
 			t.ConvChannel = nil
+		}
+	}
+	for _, prev := range h.sp.st.Workers {
+		if prev == w || prev.Conv != key {
+			continue
+		}
+		if prev.LastFailedTrigger != "" {
+			prev.LastFailedTrigger = ""
+			h.sp.changed()
 		}
 	}
 	if old.Name != "" && old.Name != w.Name {
@@ -407,6 +462,7 @@ func (h *extHost) failConvStart(conv InboxConv, t *Trigger, reason string) {
 		e := sp.addEntryLocked("event", mainThread, fmt.Sprintf("没能为外部会话「%s」（%s）启动专属助手：%s", label, conv.ID, reason), t.ID, "error")
 		if e != nil {
 			e.RetryTrigger = t.ID
+			e.RetryExt = conv.Ext
 		}
 		sp.changed()
 	}

@@ -30,6 +30,7 @@ func (sp *Super) notifyConvErrorLocked(w *Worker, trigger, text string) {
 	e := sp.addEntryReplyLocked("collie", mainThread, text, w.Name, "error", nil, nil, true)
 	if e != nil && trigger != "" {
 		e.RetryTrigger = trigger
+		e.RetryExt = extIDFromConv(w.Conv)
 	}
 }
 

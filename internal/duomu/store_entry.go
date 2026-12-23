@@ -37,6 +37,7 @@ type Entry struct {
 	Ask          *DialogAsk `json:"ask,omitempty"`
 	TriggerID    string     `json:"trigger_id,omitempty"`
 	RetryTrigger string     `json:"retry_trigger,omitempty"`
+	RetryExt     string     `json:"retry_ext,omitempty"`
 	// Verified trigger replied to, for cold-switch transcript provenance.
 	TailSourceTrigger string `json:"tail_source_trigger,omitempty"`
 	ClientID          string `json:"client_id,omitempty"`

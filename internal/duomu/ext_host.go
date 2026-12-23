@@ -255,6 +255,43 @@ func (h *extHost) setting(id string) ExtSetting {
 	return x
 }
 
+// settingWithSuperLocked resolves an extension's setting when the caller
+// already holds h.sp.mu, avoiding a re-entrant lock via h.sp.routerOn().
+func (h *extHost) settingWithSuperLocked(id string) ExtSetting {
+	h.mu.Lock()
+	x, routerDefault := h.settingLocked(id), h.routerDefaultLocked(id)
+	h.mu.Unlock()
+	if routerDefault {
+		x.Machine = h.sp.routerOnLocked()
+	}
+	return x
+}
+
+// convMachineWithSuperLocked resolves an extension's dispatch machine when the
+// caller already holds h.sp.mu.
+func (h *extHost) convMachineWithSuperLocked(ext string) string {
+	return h.settingWithSuperLocked(ext).Machine
+}
+
+// knownExtIDs returns every catalog or configured extension ID.
+func (h *extHost) knownExtIDs() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	seen := make(map[string]struct{}, len(h.cat)+len(h.sets))
+	for id := range h.cat {
+		seen[id] = struct{}{}
+	}
+	for id := range h.sets {
+		seen[id] = struct{}{}
+	}
+	out := make([]string, 0, len(seen))
+	for id := range seen {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
 func (h *extHost) settingLocked(id string) ExtSetting {
 	if x, ok := h.sets[id]; ok {
 		if m := h.cat[id]; m != nil && m.has(capInboxItems) {

@@ -168,6 +168,14 @@ CREATE TABLE IF NOT EXISTS lark_perm_requests (
     remark     TEXT NOT NULL DEFAULT '',
     applied_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ext_trigger_answers (
+    conv       TEXT NOT NULL,
+    trigger_id TEXT NOT NULL,
+    ref        TEXT NOT NULL DEFAULT '',
+    state      TEXT NOT NULL DEFAULT '',
+    at         INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (conv, trigger_id)
+);
 `
 
 const searchDocumentSchema = `
