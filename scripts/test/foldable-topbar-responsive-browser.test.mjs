@@ -41,6 +41,36 @@ async function open(t, { width, height, mobile = true, lang = "zh", theme = "lig
     localStorage.removeItem("duomu.skin");
     localStorage.setItem("duomu.lang", JSON.stringify(lg));
     localStorage.removeItem("duomu.topAlerts.snoozed.v1");
+    window.__duomuTestES = [];
+    window.__duomuTestPrimed = false;
+    window.__duomuTestFreezeES = false;
+    let wrappedES = window.EventSource;
+    Object.defineProperty(window, "EventSource", {
+      configurable: true,
+      get() { return wrappedES; },
+      set(Ctor) {
+        if (typeof Ctor === "function" && Ctor.prototype && typeof Ctor.prototype.emit === "function" && !Ctor.__duomuWrapped) {
+          const origEmit = Ctor.prototype.emit;
+          Ctor.prototype.emit = function (type, data) {
+            if (window.__duomuTestFreezeES) return;
+            const res = origEmit.call(this, type, data);
+            if (type === "super") window.__duomuTestPrimed = true;
+            return res;
+          };
+          const ProxyES = new Proxy(Ctor, {
+            construct(target, args, newTarget) {
+              const inst = Reflect.construct(target, args, newTarget);
+              window.__duomuTestES.push(inst);
+              return inst;
+            },
+          });
+          ProxyES.__duomuWrapped = true;
+          wrappedES = ProxyES;
+        } else {
+          wrappedES = Ctor;
+        }
+      },
+    });
   }, { th: theme, lg: lang });
   const page = await context.newPage();
   page.setDefaultTimeout(5000);
@@ -68,7 +98,18 @@ async function seedDuomuHeader(page, {
 } = {}) {
   const resolvedModel = model || (lang === "en" ? "Gemini Neon (High) · Effort high" : "Gemini Neon (High) · 思考 高");
   const resolvedStatus = statusText || (idle ? (lang === "en" ? "Idle" : "空闲") : "");
+  // Wait for demo's initial FakeES prime + async renderRouterModel to finish, then freeze/close
+  // all demo EventSource streams so background SSE pushes cannot overwrite seeded header DOM.
+  await page.waitForFunction(() => (
+    window.__duomuTestPrimed === true
+    && Boolean(document.querySelector("#router-kind")?.textContent?.trim())
+    && Boolean(document.querySelector("#router-model")?.textContent?.trim())
+  ));
   await page.evaluate(({ lang, kind, where, model, queue, statusText, apply, pct, badgeCount }) => {
+    window.__duomuTestFreezeES = true;
+    for (const es of window.__duomuTestES || []) {
+      try { es.close(); } catch {}
+    }
     const rk = document.querySelector("#router-kind");
     if (rk) rk.textContent = kind;
     const rw = document.querySelector("#router-where");
@@ -166,6 +207,7 @@ test("foldable unfolded 560px/600px/680px/712px/740px zh/en (standard + dense): 
     { name: "foldable-560-zh-dense", width: 560, height: 800, lang: "zh", theme: "light", queue: "2 条事件排队中", statusText: "等待交接", apply: true, badgeCount: 12, dense: true },
     { name: "foldable-560-en-dense", width: 560, height: 800, lang: "en", theme: "light", queue: "2 events queued", statusText: "Waiting for handover", apply: true, badgeCount: 12, dense: true },
     { name: "foldable-600-zh", width: 600, height: 800, lang: "zh", theme: "light", queue: "4 个 Agent 在跑", badgeCount: 1 },
+    { name: "foldable-600-zh-dense", width: 600, height: 800, lang: "zh", theme: "light", queue: "2 条事件排队中", statusText: "等待交接", apply: true, badgeCount: 12, dense: true },
     { name: "foldable-600-en", width: 600, height: 800, lang: "en", theme: "light", queue: "4 agents running", badgeCount: 1 },
     { name: "foldable-600-en-dense", width: 600, height: 800, lang: "en", theme: "light", queue: "2 events queued", statusText: "Waiting for handover", apply: true, badgeCount: 12, dense: true },
     { name: "foldable-680-zh", width: 680, height: 760, lang: "zh", theme: "light", queue: "4 个 Agent 在跑", badgeCount: 1, singleLine: true },
@@ -236,6 +278,7 @@ test("medium-wide phone 431px/480px/500px/559px zh/en (standard + dense): drops 
     { name: "med-500-zh", width: 500, height: 844, lang: "zh", queue: "4 个 Agent 在跑", badgeCount: 1, minModelW: 120 },
     { name: "med-500-en", width: 500, height: 844, lang: "en", queue: "4 agents running", badgeCount: 1, minModelW: 120 },
     { name: "med-559-zh", width: 559, height: 800, lang: "zh", queue: "4 个 Agent 在跑", badgeCount: 1, minModelW: 120 },
+    { name: "med-559-zh-dense", width: 559, height: 800, lang: "zh", queue: "2 条事件排队中", statusText: "等待交接", apply: true, badgeCount: 12, minModelW: 120 },
     { name: "med-559-en-dense", width: 559, height: 800, lang: "en", queue: "2 events queued", statusText: "Waiting for handover", apply: true, badgeCount: 12, minModelW: 120 },
   ];
 
