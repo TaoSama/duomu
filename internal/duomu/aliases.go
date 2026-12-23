@@ -197,11 +197,25 @@ func runShell(ctx context.Context, home, bin, script string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, bin, "-ic", script)
 	cmd.Dir = home
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	cmd.WaitDelay = time.Second // a helper left holding stdout
 	var out bytes.Buffer
 	cmd.Stdout = &out
-	err := cmd.Run()
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("%s -ic: %w", path.Base(bin), err)
+	}
+	pgid := cmd.Process.Pid
+	defer func() {
+		if pgid > 0 {
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		}
+	}()
+	err := cmd.Wait()
 	if b := out.Bytes(); bytes.Contains(b, []byte(aliasEnd)) {
 		return b, nil // a nonzero exit from the rc file doesn't matter
 	}

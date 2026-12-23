@@ -132,11 +132,11 @@ dropin_has_proxy() { # dropin_has_proxy <dropin_dir>
     if grep -Ev '^[[:space:]]*#' "$conf" 2>/dev/null | grep -Eq '(^|[[:space:]"])(HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy)='; then
       return 0
     fi
-    ef_lines=$(grep -E '^[[:space:]]*EnvironmentFile=' "$conf" 2>/dev/null || true)
+    ef_lines=$(grep -E '^[[:space:]]*EnvironmentFile[[:space:]]*=' "$conf" 2>/dev/null || true)
     [ -n "$ef_lines" ] || continue
     if printf '%s\n' "$ef_lines" | {
       while IFS= read -r ef; do
-        p=$(printf '%s' "$ef" | sed -e 's/^[[:space:]]*EnvironmentFile=-//' -e 's/^[[:space:]]*EnvironmentFile=//' -e 's/^"//' -e 's/"$//')
+        p=$(printf '%s' "$ef" | sed -e 's/^[[:space:]]*EnvironmentFile[[:space:]]*=[[:space:]]*//' -e 's/^-//' -e 's/^"//' -e 's/"$//' -e 's/[[:space:]]*$//')
         case "$p" in %h/*) p="$HOME/${p#%h/}" ;; esac
         case "$p" in *proxy* | *PROXY*) exit 0 ;; esac
         if [ ! -r "$p" ] || grep -Ev '^[[:space:]]*#' "$p" 2>/dev/null | grep -Eq '^[[:space:]]*(HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy)='; then
@@ -159,6 +159,60 @@ needs_linux_headless_ssh() {
     [ -s "$HOME/.gemini/antigravity-cli/$f" ] && return 0
   done
   return 1
+}
+
+# migrate_dropin_conf <src> <dst>: copy legacy drop-in with 0600 perms and
+# rewrite COLLIE_* keys; if it holds an authenticated proxy URL in Environment=,
+# extract its assignments into a dedicated 0600 EnvironmentFile to avoid D-Bus exposure.
+migrate_dropin_conf() {
+  src=$1; dst=$2
+  rewritten=$(sed -e '/^[[:space:]]*Environment[[:space:]]*=/s/\([^A-Za-z0-9_]\)COLLIE_\([A-Z0-9_][A-Z0-9_]*=\)/\1DUOMU_\2/g' "$src")
+  if ! printf '%s\n' "$rewritten" | grep -Ev '^[[:space:]]*#' | grep -Eq '(^|[[:space:]"])(HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy)=[^[:space:]"]*://[^/@[:space:]"]+@'; then
+    printf '%s\n' "$rewritten" | write_file_0600 "$dst"
+    return
+  fi
+  env_dst="${dst%.conf}.env"
+  [ ! -e "$env_dst" ] && [ ! -L "$env_dst" ] || return 0
+  env_ref=$(printf '%s' "$env_dst" | sed -e 's/%/%%/g')
+  env_out=$(printf '%s\n' "$rewritten" | awk '
+    function flush_env(s,   i, n, ch, inq, esc, tok, k, v, eq) {
+      sub(/^[[:space:]]*Environment[[:space:]]*=[[:space:]]*/, "", s)
+      n = length(s); i = 1
+      while (i <= n) {
+        while (i <= n && substr(s, i, 1) ~ /[ \t]/) i++
+        if (i > n) break
+        tok = ""; inq = 0; esc = 0
+        while (i <= n) {
+          ch = substr(s, i, 1); i++
+          if (esc) { tok = tok ch; esc = 0; continue }
+          if (ch == "\\") { esc = 1; continue }
+          if (ch == "\"") { inq = !inq; continue }
+          if (!inq && ch ~ /[ \t]/) break
+          tok = tok ch
+        }
+        eq = index(tok, "=")
+        if (eq > 1) {
+          k = substr(tok, 1, eq - 1); v = substr(tok, eq + 1)
+          gsub(/%%/, "%", v); gsub(/\\/, "\\\\", v); gsub(/"/, "\\\"", v)
+          print k "=\"" v "\""
+        }
+      }
+    }
+    {
+      if (cont) { buf = buf " " $0; if (sub(/\\$/, "", buf)) next; cont = 0; flush_env(buf); buf = ""; next }
+      if ($0 ~ /^[[:space:]]*Environment[[:space:]]*=/) { buf = $0; if (sub(/\\$/, "", buf)) { cont = 1; next }; flush_env(buf); buf = "" }
+    }
+  ')
+  conf_out=$(printf '%s\n' "$rewritten" | awk -v ref="$env_ref" '
+    {
+      if (cont) { if ($0 !~ /\\$/) cont = 0; next }
+      if ($0 ~ /^[[:space:]]*Environment[[:space:]]*=/) { if (!emitted) { print "EnvironmentFile=-" ref; emitted = 1 }; if ($0 ~ /\\$/) cont = 1; next }
+      print $0
+    }
+  ')
+  [ -n "$env_out" ] || { printf '%s\n' "$rewritten" | write_file_0600 "$dst"; return; }
+  printf '%s\n' "$env_out" | write_file_0600 "$env_dst" &&
+    printf '%s\n' "$conf_out" | write_file_0600 "$dst"
 }
 
 # service <name> <args…>: run `duomu <args…>` in the background, now and
@@ -267,7 +321,7 @@ WantedBy=default.target"
         [ "$base" = "99-duomu-migrate.conf" ] && continue
         dst=$new_dropin/$base
         if [ ! -e "$dst" ] && [ ! -L "$dst" ]; then
-          sed -e '/^[[:space:]]*Environment=/s/\([^A-Za-z0-9_]\)COLLIE_\([A-Z0-9_][A-Z0-9_]*=\)/\1DUOMU_\2/g' "$conf" | write_file_0600 "$dst"
+          migrate_dropin_conf "$conf" "$dst"
         fi
       done
     fi

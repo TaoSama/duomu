@@ -5,11 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
-	"syscall"
 	"testing"
-	"time"
 )
 
 func TestAgyProxyPrecedenceAllProxyAndNoProxyMerge(t *testing.T) {
@@ -172,7 +169,7 @@ func TestReadShellProxyProfileUseProxyAndCleanup(t *testing.T) {
 		}
 	})
 
-	t.Run("kills redirected background child spawned by rc on normal return", func(t *testing.T) {
+	t.Run("does not execute background commands in rc when parsing proxy statically", func(t *testing.T) {
 		resetShellProxyCache()
 		home := t.TempDir()
 		pidFile := filepath.Join(home, "bg.pid")
@@ -187,23 +184,9 @@ func TestReadShellProxyProfileUseProxyAndCleanup(t *testing.T) {
 		if got["https_proxy"] != "http://127.0.0.1:17894" {
 			t.Fatalf("readShellProxyEnv = %v, want https_proxy", got)
 		}
-		raw, err := os.ReadFile(pidFile)
-		if err != nil {
-			t.Fatalf("expected bg.pid written by rc: %v", err)
+		if _, err := os.Stat(pidFile); !os.IsNotExist(err) {
+			t.Fatalf("static parser must never execute rc background commands (pidFile stat err=%v)", err)
 		}
-		pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-		if err != nil || pid <= 0 {
-			t.Fatalf("invalid bg pid %q: %v", string(raw), err)
-		}
-		t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			if err := syscall.Kill(pid, 0); err != nil {
-				return // process is dead, cleanup succeeded
-			}
-			time.Sleep(30 * time.Millisecond)
-		}
-		t.Fatalf("background child pid %d leaked and is still alive after readShellProxyEnv returned", pid)
 	})
 }
 

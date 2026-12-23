@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 )
@@ -218,7 +220,57 @@ func agyAsideOutput(ctx context.Context, out []byte, stderr string, runErr error
 		}
 	}
 	if msg != "" {
-		return "", fmt.Errorf("%w: %s", runErr, clip(oneLine(msg), 240))
+		return "", fmt.Errorf("%w: %s", runErr, clip(oneLine(redactAgyErrorText(msg)), 240))
 	}
 	return "", runErr
+}
+
+var agyURLCredRe = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s]+@`)
+
+// redactAgyErrorText scrubs proxy URL credentials, Bearer/API tokens, inline
+// secret assignments, and any exact proxy password substrings present in envs.
+func redactAgyErrorText(s string, envs ...[]string) string {
+	if s == "" {
+		return ""
+	}
+	for _, env := range envs {
+		for _, k := range agyProxyEndpointKeys {
+			u, err := url.Parse(strings.TrimSpace(envLookup(env, k)))
+			if err != nil || u.User == nil {
+				continue
+			}
+			if ui := u.User.String(); len(ui) >= 4 {
+				s = strings.ReplaceAll(s, ui, "[REDACTED]")
+			}
+			if pw, ok := u.User.Password(); ok && len(pw) >= 4 {
+				s = strings.ReplaceAll(s, pw, "[REDACTED]")
+				if dec, derr := url.QueryUnescape(pw); derr == nil && len(dec) >= 4 && dec != pw {
+					s = strings.ReplaceAll(s, dec, "[REDACTED]")
+				}
+			}
+		}
+	}
+	s = agyURLCredRe.ReplaceAllString(s, "$1[REDACTED]@")
+	s = secretBearerRe.ReplaceAllString(s, "$1 [REDACTED]")
+	s = secretPrefixRe.ReplaceAllString(s, "[REDACTED]")
+	return smallModelInlineSecretRe.ReplaceAllString(s, "$1=[REDACTED]")
+}
+
+type redactedError struct {
+	msg string
+	err error
+}
+
+func (e redactedError) Error() string { return e.msg }
+func (e redactedError) Unwrap() error { return e.err }
+
+func redactAgyError(err error, envs ...[]string) error {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	raw := err.Error()
+	if redacted := redactAgyErrorText(raw, envs...); redacted != raw {
+		return redactedError{msg: redacted, err: err}
+	}
+	return err
 }

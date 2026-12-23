@@ -125,7 +125,11 @@ func (s *Server) superAside(w http.ResponseWriter, r *http.Request) {
 	run := asideRun{Kind: router.Kind, Alias: router.Alias, Model: router.Model, Effort: router.Effort, Prompt: prompt}
 	reply, err := s.asideOn(ctx, router.Machine, run)
 	if err != nil || strings.TrimSpace(reply) == "" {
-		log.Printf("aside on %q: %v", router.Machine, err)
+		if err != nil {
+			log.Printf("aside on %q: %s", router.Machine, redactAgyErrorText(err.Error()))
+		} else {
+			log.Printf("aside on %q: empty reply", router.Machine)
+		}
 		fail(http.StatusBadGateway, "调度模型没有回答，请稍后重试")
 		return
 	}
@@ -202,7 +206,7 @@ func (s *Server) nodeAside(w http.ResponseWriter, r *http.Request) {
 	}
 	reply, err := s.runAside(r.Context(), run)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": redactAgyErrorText(err.Error())})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"reply": reply})
@@ -340,13 +344,14 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 		cmd.Stderr = &stderr
 		data, err := cmd.Output()
 		if bin == "agy" {
-			return agyAsideOutput(ctx, data, stderr.String(), err)
+			reply, aerr := agyAsideOutput(ctx, data, redactAgyErrorText(stderr.String(), cmd.Env), err)
+			return reply, redactAgyError(aerr, cmd.Env)
 		}
 		if err != nil {
-			if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			if msg := strings.TrimSpace(redactAgyErrorText(stderr.String(), cmd.Env)); msg != "" {
 				return "", fmt.Errorf("%w: %s", err, clip(oneLine(msg), 240))
 			}
-			return "", err
+			return "", redactAgyError(err, cmd.Env)
 		}
 		if bin == "codex" {
 			data, err = os.ReadFile(out)
@@ -365,12 +370,38 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 // names shell variables is left to the shell that defines them: via, the
 // alias's own, or the login shell.
 func (s *Server) asideCommand(ctx context.Context, path string, args []string, aliasEnv map[string]string, via string) (*exec.Cmd, error) {
-	env := asideEnv(os.Environ())
+	procEnv := asideEnv(os.Environ())
+	env := slices.Clone(procEnv)
+	procHasAll := envLookupCI(procEnv, "ALL_PROXY", "all_proxy") != ""
 	// Plain values go in the environment, so a token never shows in ps;
 	// only the ones naming shell variables are written on the shell's line.
+	// Process explicit proxy settings always take precedence over alias proxy
+	// assignments, while NO_PROXY is union-merged.
 	var words []string
+	var noProxyWordSet bool
 	for _, k := range slices.Sorted(maps.Keys(aliasEnv)) {
-		if v := aliasEnv[k]; shellOnly(v) {
+		v := aliasEnv[k]
+		if agyProxyEnvKey(k) {
+			if strings.EqualFold(k, "no_proxy") {
+				if shellOnly(v) {
+					procNP := mergeNoProxyValues(envLookup(procEnv, "NO_PROXY"), envLookup(procEnv, "no_proxy"))
+					if procNP != "" {
+						words = append(words, k+"="+shellQuote(procNP+",")+showQuote(v))
+					} else {
+						words = append(words, k+"="+showQuote(v))
+					}
+					noProxyWordSet = true
+				} else {
+					env = mergeAgyNoProxyIntoEnv(env, map[string]string{k: v})
+				}
+				continue
+			}
+			upper, lower, ok := agyProxySchemePair(k)
+			if ok && (procHasAll || envLookupCI(procEnv, upper, lower) != "") {
+				continue
+			}
+		}
+		if shellOnly(v) {
 			words = append(words, k+"="+showQuote(v))
 		} else {
 			env = setEnvKV(env, k, v)
@@ -380,6 +411,29 @@ func (s *Server) asideCommand(ctx context.Context, path string, args []string, a
 		cmd := exec.CommandContext(ctx, path, args...)
 		cmd.Env = env
 		return cmd, nil
+	}
+	// Pin process explicit proxy settings onto the shell command prefix so
+	// interactive rc files sourced by `via -ic` cannot shadow them.
+	for _, pair := range agyProxyEndpointPairs {
+		upper, lower := pair[0], pair[1]
+		uVal, lVal := strings.TrimSpace(envLookup(procEnv, upper)), strings.TrimSpace(envLookup(procEnv, lower))
+		if uVal != "" {
+			words = append(words, upper+"="+shellQuote(uVal))
+			if lVal == "" {
+				words = append(words, lower+"=''")
+			}
+		}
+		if lVal != "" {
+			words = append(words, lower+"="+shellQuote(lVal))
+			if uVal == "" {
+				words = append(words, upper+"=''")
+			}
+		}
+	}
+	if !noProxyWordSet {
+		if procNP := mergeNoProxyValues(envLookup(env, "NO_PROXY"), envLookup(env, "no_proxy")); procNP != "" {
+			words = append(words, "NO_PROXY="+shellQuote(procNP))
+		}
 	}
 	words = append(words, shellQuote(path))
 	for _, w := range args {

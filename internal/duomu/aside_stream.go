@@ -140,7 +140,7 @@ func (s *Server) asideStreamOn(ctx context.Context, machine string, run asideRun
 			}
 			msg := "远端流式预览中断"
 			if json.Unmarshal([]byte(raw), &ev) == nil && strings.TrimSpace(ev.Error) != "" {
-				msg = strings.TrimSpace(ev.Error)
+				msg = redactAgyErrorText(strings.TrimSpace(ev.Error))
 			}
 			if ev.Code == "truncated" {
 				streamErr = fmt.Errorf("%w: %s", errSmallModelTruncated, strings.TrimPrefix(msg, errSmallModelTruncated.Error()+": "))
@@ -225,10 +225,11 @@ func (s *Server) nodeAsideStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		payload := map[string]string{"error": err.Error()}
+		errMsg := redactAgyErrorText(err.Error())
+		payload := map[string]string{"error": errMsg}
 		if errors.Is(err, errSmallModelTruncated) {
 			payload["code"] = "truncated"
-			payload["error"] = strings.TrimPrefix(err.Error(), errSmallModelTruncated.Error()+": ")
+			payload["error"] = strings.TrimPrefix(errMsg, errSmallModelTruncated.Error()+": ")
 		}
 		_ = writeEv("error", payload)
 		return
@@ -454,14 +455,14 @@ func (s *Server) runAsideStream(ctx context.Context, run asideRun, onDelta func(
 			return full.String(), emittedAny, ctx.Err()
 		}
 		if parseErr != nil {
-			return full.String(), emittedAny, parseErr
+			return full.String(), emittedAny, redactAgyError(parseErr, cmd.Env)
 		}
 
 		if bin == "agy" {
 			if waitErr != nil || !completed {
-				reply, aerr := agyAsideOutput(ctx, rawOut.Bytes(), stderr.String(), waitErr)
+				reply, aerr := agyAsideOutput(ctx, rawOut.Bytes(), redactAgyErrorText(stderr.String(), cmd.Env), waitErr)
 				if aerr != nil {
-					return full.String(), emittedAny, aerr
+					return full.String(), emittedAny, redactAgyError(aerr, cmd.Env)
 				}
 				if err := emitSnapshot(reply); err != nil {
 					return full.String(), emittedAny, err
@@ -475,10 +476,10 @@ func (s *Server) runAsideStream(ctx context.Context, run asideRun, onDelta func(
 		}
 
 		if waitErr != nil {
-			if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			if msg := strings.TrimSpace(redactAgyErrorText(stderr.String(), cmd.Env)); msg != "" {
 				return full.String(), emittedAny, fmt.Errorf("%w: %s", waitErr, clip(oneLine(msg), 240))
 			}
-			return full.String(), emittedAny, waitErr
+			return full.String(), emittedAny, redactAgyError(waitErr, cmd.Env)
 		}
 
 		// Claude: require a structured result event (prevents silent truncation on crash/EOF).

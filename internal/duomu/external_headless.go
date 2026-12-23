@@ -284,8 +284,9 @@ func (s *Server) runHeadlessQueue(session string) {
 		cancelled := runCtx.Err() != nil
 		cancel()
 		if err != nil && !cancelled {
-			log.Printf("headless %s %s: %v", req.kind, req.session, err)
-			s.headless.publishErr(session, err.Error())
+			safeErr := redactAgyErrorText(err.Error())
+			log.Printf("headless %s %s: %s", req.kind, req.session, safeErr)
+			s.headless.publishErr(session, safeErr)
 		}
 		forgetExternal()
 		forgetDesktopRows()
@@ -331,13 +332,13 @@ func (s *Server) runHeadlessTurn(ctx context.Context, req headlessReq) error {
 		return ctx.Err()
 	}
 	if streamErr != "" {
-		return errors.New(streamErr)
+		return errors.New(redactAgyErrorText(streamErr, cmd.Env))
 	}
 	if waitErr != nil {
-		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+		if msg := strings.TrimSpace(redactAgyErrorText(stderr.String(), cmd.Env)); msg != "" {
 			return errors.New(clip(oneLine(msg), 240))
 		}
-		return waitErr
+		return redactAgyError(waitErr, cmd.Env)
 	}
 	return nil
 }
