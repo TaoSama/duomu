@@ -12,7 +12,7 @@ import (
 )
 
 func (sp *Super) convWorkerBusyLocked(w *Worker, retryingTriggerID, thread string) bool {
-	if w != nil && !w.Ended && !w.Stopped && !w.stopping && !w.BotAgentRetiring {
+	if w != nil && !w.Ended && !w.Stopped && !w.stopping {
 		if w.ConvTrigger != "" && w.ConvTrigger != retryingTriggerID {
 			return true
 		}
@@ -40,6 +40,29 @@ func (sp *Super) convWorkerBusyLocked(w *Worker, retryingTriggerID, thread strin
 			if _, delivering := other.Deliveries[w.Name]; delivering {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// convBusyForRetryLocked reports whether any active or draining worker on the
+// conversation (including an explicitly requested retiring worker) is currently
+// running or anchored to another turn, so manual retry never interrupts it.
+func (sp *Super) convBusyForRetryLocked(key, retryingTriggerID, thread string, extra ...*Worker) bool {
+	if sp.convWorkerBusyLocked(nil, retryingTriggerID, thread) {
+		return true
+	}
+	for _, w := range extra {
+		if w != nil && sp.convWorkerBusyLocked(w, retryingTriggerID, thread) {
+			return true
+		}
+	}
+	for _, cand := range sp.st.Workers {
+		if cand == nil || cand.Conv != key {
+			continue
+		}
+		if sp.convWorkerBusyLocked(cand, retryingTriggerID, thread) {
+			return true
 		}
 	}
 	return false
@@ -194,7 +217,16 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	old := sp.convWorkerLocked(conv, topic)
-	if sp.convWorkerBusyLocked(old, trig.ID, trig.Thread) {
+	var reqWorker *Worker
+	if body.Worker != "" {
+		if cand := sp.st.Workers[body.Worker]; cand != nil && cand.Conv == key {
+			reqWorker = cand
+			if old == nil {
+				old = cand
+			}
+		}
+	}
+	if sp.convBusyForRetryLocked(key, trig.ID, trig.Thread, old, reqWorker) {
 		sp.mu.Unlock()
 		writeConvRetryError(w, http.StatusConflict, "该会话正在处理其他请求，请等待当前回合完成后再试")
 		return
@@ -225,11 +257,6 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 			cand.RuntimeError = false
 			cand.LastError = ""
 			sp.changed()
-		}
-	}
-	if old == nil && body.Worker != "" {
-		if cand := sp.st.Workers[body.Worker]; cand != nil && cand.Conv == key {
-			old = cand
 		}
 	}
 	var stopName string
@@ -267,7 +294,13 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 	sp.mu.Lock()
 	delete(sp.convRetryInFlight, trig.ID)
 	inFlightHeld = false
-	if cur := sp.convWorkerLocked(conv, topic); sp.convWorkerBusyLocked(cur, trig.ID, trig.Thread) {
+	var curReqWorker *Worker
+	if body.Worker != "" {
+		if cand := sp.st.Workers[body.Worker]; cand != nil && cand.Conv == key {
+			curReqWorker = cand
+		}
+	}
+	if sp.convBusyForRetryLocked(key, trig.ID, trig.Thread, sp.convWorkerLocked(conv, topic), curReqWorker) {
 		sp.mu.Unlock()
 		writeConvRetryError(w, http.StatusConflict, "该会话正在处理其他请求，请等待当前回合完成后再试")
 		return

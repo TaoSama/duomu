@@ -41,7 +41,7 @@ var (
 	// hardQuotaErrorPrefixRe matches the leading wording of a genuine CLI
 	// diagnostic row. Seeing one closes the current assistant reply block, so
 	// the rows after it are scanned as terminal output instead of report prose.
-	hardQuotaErrorPrefixRe = regexp.MustCompile(`(?i)^(?:api\s*error\b|error\s*[:：]|错误\s*[:：]|请求失败|request\s+failed\b|send\s+message\s+error|stream\s+error\s*[:：]|unexpected\s+status\b|too\s+many\s+requests\b|rate\s*limit(?:ed)?\b|429\b)`)
+	hardQuotaErrorPrefixRe = regexp.MustCompile(`(?i)^(?:api\s*error\b|error\s*[:：]|错误\s*[:：]|请求失败|request\s+failed\b|send\s+message\s+error|stream\s+error\s*[:：]|unexpected\s+status\b|too\s+many\s+requests\b|rate\s*limit(?:ed)?\b|http(?:/\d(?:\.\d)?)?\s+(?:401|403|407|429)\b|(?:401|403|407|429)\b)`)
 
 	// hardQuotaDecorationCutset strips terminal glyphs and the emoji
 	// variation selector before testing whether a row starts with an error
@@ -187,23 +187,44 @@ func detectWorkerHardQuotaScreen(screen, task string) (string, bool) {
 	if len(tail) == 0 {
 		return "", false
 	}
+	filterDiagnosticLines := func(rows []hardQuotaLine) []hardQuotaLine {
+		out := make([]hardQuotaLine, 0, len(rows))
+		for _, info := range rows {
+			t := strings.Trim(info.line, "⎿⏺●•✗✘⚠■│∷>❯ ")
+			if t == "" {
+				continue
+			}
+			if info.isTool || info.isReply || isHardQuotaCodeLine(t) || isHardQuotaDetectorLine(t) ||
+				hardQuotaMarkdownProseRe.MatchString(t) || workerTaskEchoLine(t, task) {
+				continue
+			}
+			info.line = t
+			out = append(out, info)
+		}
+		return out
+	}
+	// Scan the full recent post-reply diagnostic block (up to 32 non-empty rows)
+	// for explicit auth errors (401/403/407 or login/permission failure) before
+	// classifying hard quota. A wider auth window catches multi-line diagnostics
+	// where HTTP 401/403 sits several context lines away from a 429 retry banner.
+	authTail := tail
+	if len(authTail) > 32 {
+		authTail = authTail[len(authTail)-32:]
+	}
+	if authFiltered := filterDiagnosticLines(authTail); len(authFiltered) > 0 {
+		authLines := make([]string, 0, len(authFiltered))
+		for _, info := range authFiltered {
+			authLines = append(authLines, info.line)
+		}
+		if isConvAuthError(strings.Join(authLines, "\n")) {
+			return "", false
+		}
+	}
+
 	if len(tail) > 16 {
 		tail = tail[len(tail)-16:]
 	}
-
-	filtered := make([]hardQuotaLine, 0, len(tail))
-	for _, info := range tail {
-		t := strings.Trim(info.line, "⎿⏺●•✗✘⚠■│∷>❯ ")
-		if t == "" {
-			continue
-		}
-		if info.isTool || info.isReply || isHardQuotaCodeLine(t) || isHardQuotaDetectorLine(t) ||
-			hardQuotaMarkdownProseRe.MatchString(t) || workerTaskEchoLine(t, task) {
-			continue
-		}
-		info.line = t
-		filtered = append(filtered, info)
-	}
+	filtered := filterDiagnosticLines(tail)
 	for i, info := range filtered {
 		line := info.line
 		if !hardQuotaLineMatches(line) {
