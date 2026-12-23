@@ -299,4 +299,151 @@ func TestSmallModelNodeHTTPStreamPreservesContentTypeAndSniffsLegacySSE(t *testi
 			t.Fatalf("reply = %q, want %q", reply, "非流式JSON成功")
 		}
 	})
+
+	t.Run("remote_node_json_with_sse_parameter_not_misclassified", func(t *testing.T) {
+		for _, ct := range []string{
+			`application/json; profile="text/event-stream"`,
+			`application/json; note="text/event-stream"`,
+			`APPLICATION/JSON; charset=utf-8; hint="text/event-stream"`,
+		} {
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", ct)
+				_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"review ok"}}]}`))
+			}))
+			sp, h, _ := newExtTestHub(t)
+			enableSmallModelForTest(t, h)
+			node := &Server{node: true, home: t.TempDir()}
+			hub, _ := remoteNode(t, nil, node.NodeRoutes(), false)
+			sp.s.herdr = hub
+
+			var deltas []string
+			reply, err := h.smallModel.callProtocolStream(context.Background(), smallModelCall{
+				proto:      smallModelProtoOpenAIChat,
+				baseURL:    "http://small-model-upstream.invalid/v1",
+				proxyURL:   proxy.URL,
+				machine:    "mac",
+				apiKey:     "sk-stream-test",
+				model:      "node-mini",
+				userPrompt: "preview",
+				maxTokens:  128,
+			}, func(delta string) error {
+				deltas = append(deltas, delta)
+				return nil
+			})
+			proxy.Close()
+			if err != nil {
+				t.Fatalf("Content-Type %q misclassified JSON as SSE: %v", ct, err)
+			}
+			if reply != "review ok" || strings.Join(deltas, "") != "review ok" {
+				t.Fatalf("Content-Type %q: reply=%q deltas=%v, want review ok", ct, reply, deltas)
+			}
+		}
+	})
+
+	t.Run("remote_node_uppercase_sse_with_charset", func(t *testing.T) {
+		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "TEXT/EVENT-STREAM; charset=utf-8")
+			_, _ = w.Write([]byte(ssePayload))
+		}))
+		defer proxy.Close()
+
+		sp, h, _ := newExtTestHub(t)
+		enableSmallModelForTest(t, h)
+		node := &Server{node: true, home: t.TempDir()}
+		hub, _ := remoteNode(t, nil, node.NodeRoutes(), false)
+		sp.s.herdr = hub
+
+		reply, err := h.smallModel.callProtocolStream(context.Background(), smallModelCall{
+			proto:      smallModelProtoOpenAIChat,
+			baseURL:    "http://small-model-upstream.invalid/v1",
+			proxyURL:   proxy.URL,
+			machine:    "mac",
+			apiKey:     "sk-stream-test",
+			model:      "node-mini",
+			userPrompt: "preview",
+			maxTokens:  128,
+		}, nil)
+		if err != nil || reply != "远端流式预览成功" {
+			t.Fatalf("uppercase SSE failed: reply=%q err=%v", reply, err)
+		}
+	})
+
+	t.Run("headerless_short_flushed_sse_streams_first_delta_without_blocking", func(t *testing.T) {
+		firstDeltaSeen := make(chan struct{})
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header()["Content-Type"] = nil // explicitly suppress Go's auto content-type sniffing
+			w.WriteHeader(http.StatusOK)
+			flusher, ok := w.(http.Flusher)
+			if !ok {
+				t.Error("ResponseWriter does not support Flusher")
+				return
+			}
+			// Flush a short (<256B) SSE frame, then block until caller receives the first delta.
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"首帧不阻塞\"}}]}\n\n"))
+			flusher.Flush()
+			select {
+			case <-firstDeltaSeen:
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"尾帧\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+			flusher.Flush()
+		}))
+		defer upstream.Close()
+
+		_, h, _ := newExtTestHub(t)
+		enableSmallModelForTest(t, h)
+		var deltas []string
+		reply, err := h.smallModel.callProtocolStream(context.Background(), smallModelCall{
+			proto:      smallModelProtoOpenAIChat,
+			baseURL:    upstream.URL + "/v1",
+			apiKey:     "sk-stream-test",
+			model:      "node-mini",
+			userPrompt: "preview",
+			maxTokens:  128,
+		}, func(delta string) error {
+			deltas = append(deltas, delta)
+			if len(deltas) == 1 {
+				close(firstDeltaSeen)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("headerless flushed SSE failed: %v", err)
+		}
+		if reply != "首帧不阻塞尾帧" || len(deltas) != 2 {
+			t.Fatalf("reply=%q deltas=%v, want 首帧不阻塞尾帧 (2 deltas)", reply, deltas)
+		}
+	})
+
+	t.Run("headerless_bom_prefixed_single_frame_sse", func(t *testing.T) {
+		sp, h, _ := newExtTestHub(t)
+		enableSmallModelForTest(t, h)
+		bomSSE := "\xEF\xBB\xBFdata: {\"choices\":[{\"delta\":{\"content\":\"BOM单帧\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+		legacyHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != smallModelNodeHTTPPath {
+				http.NotFound(w, r)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"status_code": http.StatusOK,
+				"body":        []byte(bomSSE),
+			})
+		})
+		hub, _ := remoteNode(t, nil, legacyHandler, false)
+		sp.s.herdr = hub
+
+		reply, err := h.smallModel.callProtocolStream(context.Background(), smallModelCall{
+			proto:      smallModelProtoOpenAIChat,
+			baseURL:    "http://small-model-upstream.invalid/v1",
+			machine:    "mac",
+			apiKey:     "sk-stream-test",
+			model:      "node-mini",
+			userPrompt: "preview",
+			maxTokens:  128,
+		}, nil)
+		if err != nil || reply != "BOM单帧" {
+			t.Fatalf("BOM SSE failed: reply=%q err=%v", reply, err)
+		}
+	})
 }

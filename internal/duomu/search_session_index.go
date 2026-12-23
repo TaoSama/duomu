@@ -2172,8 +2172,13 @@ func (s *Server) collectLocalSessionCandidates(ctx context.Context) ([]sessionIn
 		rank int
 	}
 	byKey := map[string]rankedCand{}
+	blockedSessIDs := map[string]bool{}
+	blockedPaths := map[string]bool{}
 	add := func(c sessionIndexCandidate, rank int) {
 		if c.SessionKey == "" || c.Path == "" {
+			return
+		}
+		if (c.SessionID != "" && blockedSessIDs[c.SessionID]) || blockedPaths[c.Path] {
 			return
 		}
 		if prev, exists := byKey[c.SessionKey]; exists {
@@ -2250,9 +2255,6 @@ func (s *Server) collectLocalSessionCandidates(ctx context.Context) ([]sessionIn
 				if a.Session != nil {
 					sessID = a.Session.Value
 				}
-				if s.workerBlockedForSessionIndex(name, a.PaneID, sessID) {
-					continue
-				}
 				detail := agentDetail{
 					Agent:                 a.Agent,
 					Name:                  name,
@@ -2261,6 +2263,15 @@ func (s *Server) collectLocalSessionCandidates(ctx context.Context) ([]sessionIn
 					Session:               a.Session,
 					TerminalTitle:         a.TerminalTitle,
 					TerminalTitleStripped: a.TerminalTitle,
+				}
+				if s.workerBlockedForSessionIndex(name, a.PaneID, sessID) {
+					if sessID != "" {
+						blockedSessIDs[sessID] = true
+					}
+					if tr := s.transcriptFor(a.PaneID, a.PaneID, detail, cache); tr != nil && tr.path != "" {
+						blockedPaths[tr.path] = true
+					}
+					continue
 				}
 				tr := s.transcriptFor(a.PaneID, a.PaneID, detail, cache)
 				if tr == nil || tr.path == "" || !tr.ordinary {

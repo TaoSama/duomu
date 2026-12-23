@@ -666,6 +666,7 @@ func TestSearchSessionsMultiNodeRealTunnelFanoutDegradationAndRace(t *testing.T)
 
 func TestSessionSearchPaneExcludeBeforeSessionSynced(t *testing.T) {
 	hubSrv, sp := newTestSessionSearchServer(t)
+	t.Cleanup(func() { hubSrv.stopSessionSearchIndexer() })
 	t.Setenv("CODEX_HOME", "")
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	now := time.Now()
@@ -896,5 +897,76 @@ func TestSessionSearchPaneExcludeBeforeSessionSynced(t *testing.T) {
 	}
 	if nodeResp.Coverage.IndexedSessions != 1 || len(nodeResp.IndexedSessionHashes) != 1 || len(nodeResp.Sessions) != 1 {
 		t.Fatalf("node coverage leaked restricted pane: indexed=%d hashes=%d sessions=%d", nodeResp.Coverage.IndexedSessions, len(nodeResp.IndexedSessionHashes), len(nodeResp.Sessions))
+	}
+}
+
+func TestSessionSearchRestrictedPaneBackfillBlockedWithoutHistoryLeak(t *testing.T) {
+	hubSrv, sp := newTestSessionSearchServer(t)
+	t.Cleanup(func() { hubSrv.stopSessionSearchIndexer() })
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+
+	now := time.Now()
+	secretID := "dddd4444-1111-2222-3333-000000000001"
+	publicID := "dddd4444-1111-2222-3333-000000000002"
+	secretPaneID := "p-restricted-backfill"
+
+	projDir := filepath.Join(hubSrv.home, ".claude", "projects", "-projects-backfill-priv")
+	if err := os.MkdirAll(projDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projDir, secretID+".jsonl"), []byte(fmt.Sprintf(
+		`{"type":"user","cwd":"/projects/backfill-priv","timestamp":%q,"message":{"content":"受限窗格回填隐私 backfill_secret_leak_tok backfill_common_tok"}}`+"\n",
+		now.Add(-1*time.Minute).UTC().Format(time.RFC3339),
+	)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projDir, publicID+".jsonl"), []byte(fmt.Sprintf(
+		`{"type":"user","cwd":"/projects/backfill-priv","timestamp":%q,"message":{"content":"公开普通回填会话 backfill_public_ok_tok backfill_common_tok"}}`+"\n",
+		now.Add(-2*time.Minute).UTC().Format(time.RFC3339),
+	)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Register restricted worker FIRST (with PaneID only, Session still empty) BEFORE any indexing pass.
+	sp.mu.Lock()
+	sp.st.Workers["restricted-backfill"] = &Worker{
+		Name:       "restricted-backfill",
+		Kind:       "claude",
+		PaneID:     secretPaneID,
+		Session:    "",
+		Restricted: true,
+		Status:     "running",
+	}
+	sp.mu.Unlock()
+
+	// Herdr reports the live pane with its real Claude session ID.
+	hubSrv.herdr = newHerdr("", "hub-local", hubSrv.home)
+	hubSrv.herdr.local.conn.dial = (&fakeHerdr{
+		ws: map[string]string{"ws1": "main"},
+		panes: map[string]*fakePane{
+			secretPaneID: {ws: "ws1", name: "restricted-backfill", kind: "claude", cwd: "/projects/backfill-priv", session: secretID},
+		},
+	}).dial
+
+	// Run indexing pass: disk backfill must NOT index secretID as source=history.
+	hubSrv.runSessionSearchIndexPass(2*time.Second, false)
+
+	resp, err := hubSrv.searchLocalSessionIndex(context.Background(), sessionSearchRequest{Query: "backfill_secret_leak_tok", Limit: 10}, localSearchOptions{IncludeMeta: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Results) != 0 {
+		t.Fatalf("restricted pane leaked into history backfill search: %+v", resp.Results)
+	}
+	browse, err := hubSrv.searchLocalSessionIndex(context.Background(), sessionSearchRequest{Browse: true, Limit: 20}, localSearchOptions{IncludeMeta: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(browse.Results) != 1 || browse.Results[0].Session != publicID {
+		t.Fatalf("browse results = %+v, want only public session %s", browse.Results, publicID)
+	}
+	if browse.Coverage.IndexedSessions != 1 || len(browse.Sessions) != 1 {
+		t.Fatalf("browse coverage leaked restricted pane: indexed=%d sessions=%+v", browse.Coverage.IndexedSessions, browse.Sessions)
 	}
 }

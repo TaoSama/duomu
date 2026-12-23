@@ -171,8 +171,13 @@ func watchMsgSelfReplyScopes(chatKind, msgID, rootID, topic string) []string {
 // timestamp matching any of scopes in convID from memory, ext_self_replies, and
 // ext_convs without scanning unverified ext_msgs rows or taking extStore.mu.
 func (sp *Super) selfReplyAtForScopesLocked(q singleRowQuerier, convID string, scopes []string) time.Time {
+	best, _ := sp.selfReplyAtForScopesErrLocked(q, convID, scopes)
+	return best
+}
+
+func (sp *Super) selfReplyAtForScopesErrLocked(q singleRowQuerier, convID string, scopes []string) (time.Time, error) {
 	if convID == "" || len(scopes) == 0 {
-		return time.Time{}
+		return time.Time{}, nil
 	}
 	var best time.Time
 	if sp != nil && sp.selfReplyAt != nil {
@@ -183,7 +188,7 @@ func (sp *Super) selfReplyAtForScopesLocked(q singleRowQuerier, convID string, s
 		}
 	}
 	if q == nil {
-		return best
+		return best, nil
 	}
 	args := make([]any, 0, len(scopes)+1)
 	args = append(args, convID)
@@ -191,13 +196,17 @@ func (sp *Super) selfReplyAtForScopesLocked(q singleRowQuerier, convID string, s
 		args = append(args, sc)
 	}
 	var atMS sql.NullInt64
-	if err := q.QueryRow(`SELECT MAX(at) FROM ext_self_replies WHERE conv_id = ? AND scope IN (?`+strings.Repeat(",?", len(scopes)-1)+`)`, args...).Scan(&atMS); err == nil && atMS.Valid && atMS.Int64 > 0 {
+	if err := q.QueryRow(`SELECT MAX(at) FROM ext_self_replies WHERE conv_id = ? AND scope IN (?`+strings.Repeat(",?", len(scopes)-1)+`)`, args...).Scan(&atMS); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return best, err
+	} else if err == nil && atMS.Valid && atMS.Int64 > 0 {
 		if at := time.UnixMilli(atMS.Int64); at.After(best) {
 			best = at
 		}
 	}
 	var raw string
-	if err := q.QueryRow(`SELECT data FROM ext_convs WHERE id = ?`, convID).Scan(&raw); err == nil && raw != "" {
+	if err := q.QueryRow(`SELECT data FROM ext_convs WHERE id = ?`, convID).Scan(&raw); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return best, err
+	} else if err == nil && raw != "" {
 		var c InboxConv
 		if json.Unmarshal([]byte(raw), &c) == nil {
 			for _, sc := range scopes {
@@ -207,7 +216,7 @@ func (sp *Super) selfReplyAtForScopesLocked(q singleRowQuerier, convID string, s
 			}
 		}
 	}
-	return best
+	return best, nil
 }
 
 func (sp *Super) selfReplyAtQueryLocked(q singleRowQuerier, convID, scope string) time.Time {
@@ -223,12 +232,20 @@ func (sp *Super) selfRepliedAfterLocked(q singleRowQuerier, convID, scope string
 }
 
 func (sp *Super) isWatchMsgSelfRepliedLocked(q singleRowQuerier, convID, chatKind, msgID, rootID, topic string, msgAt time.Time) bool {
+	replied, _ := sp.isWatchMsgSelfRepliedErrLocked(q, convID, chatKind, msgID, rootID, topic, msgAt)
+	return replied
+}
+
+func (sp *Super) isWatchMsgSelfRepliedErrLocked(q singleRowQuerier, convID, chatKind, msgID, rootID, topic string, msgAt time.Time) (bool, error) {
 	if convID == "" || msgAt.IsZero() {
-		return false
+		return false, nil
 	}
 	scopes := watchMsgSelfReplyScopes(chatKind, msgID, rootID, topic)
-	replyAt := sp.selfReplyAtForScopesLocked(q, convID, scopes)
-	return !replyAt.IsZero() && !replyAt.Before(msgAt)
+	replyAt, err := sp.selfReplyAtForScopesErrLocked(q, convID, scopes)
+	if err != nil {
+		return false, err
+	}
+	return !replyAt.IsZero() && !replyAt.Before(msgAt), nil
 }
 
 func (sp *Super) isIngressEventSelfRepliedLocked(q singleRowQuerier, ev IngressEvent) bool {

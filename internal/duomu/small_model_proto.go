@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"sort"
@@ -323,20 +324,71 @@ func (sm *smallModelHost) callProtocol(ctx context.Context, call smallModelCall)
 	return text, nil
 }
 
-// looksLikeSSE sniffs leading bytes of a response with no Content-Type header
-// (for example, from an older remote node or proxy) to tell an SSE stream
-// apart from a JSON payload.
-func looksLikeSSE(prefix []byte) bool {
+// classifySSEPrefix inspects leading bytes of a response without a valid
+// Content-Type header and returns:
+//
+//	+1: definitely SSE
+//	-1: definitely not SSE
+//	 0: ambiguous so far (partial UTF-8 BOM, whitespace, or incomplete SSE field prefix)
+func classifySSEPrefix(prefix []byte) int {
+	if len(prefix) > 0 && len(prefix) < 3 && bytes.HasPrefix([]byte{0xEF, 0xBB, 0xBF}, prefix) {
+		return 0
+	}
 	s := bytes.TrimPrefix(prefix, []byte{0xEF, 0xBB, 0xBF})
 	s = bytes.TrimLeft(s, " \t\r\n")
-	if len(s) == 0 || s[0] == '{' || s[0] == '[' {
-		return false
+	if len(s) == 0 {
+		return 0
 	}
-	return bytes.HasPrefix(s, []byte("data:")) ||
-		bytes.HasPrefix(s, []byte("event:")) ||
-		bytes.HasPrefix(s, []byte("id:")) ||
-		bytes.HasPrefix(s, []byte("retry:")) ||
-		s[0] == ':'
+	if s[0] == '{' || s[0] == '[' {
+		return -1
+	}
+	if s[0] == ':' {
+		return 1
+	}
+	for _, kw := range [][]byte{[]byte("data:"), []byte("event:"), []byte("id:"), []byte("retry:")} {
+		if bytes.HasPrefix(s, kw) {
+			return 1
+		}
+		if len(s) < len(kw) && bytes.HasPrefix(kw, s) {
+			return 0
+		}
+	}
+	return -1
+}
+
+// sniffSSE performs bounded, first-chunk non-blocking SSE detection when a
+// response lacks a parseable Content-Type header (for example, from an older
+// remote node or non-standard proxy). It resolves as soon as the first read
+// provides a decisive prefix rather than waiting for 256 bytes.
+func sniffSSE(reader *bufio.Reader) (bool, error) {
+	const maxSniff = 256
+	need := 1
+	for need <= maxSniff {
+		if _, err := reader.Peek(need); err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, bufio.ErrBufferFull) {
+			return false, err
+		}
+		avail := reader.Buffered()
+		if avail == 0 {
+			return false, nil
+		}
+		buf, _ := reader.Peek(min(avail, maxSniff))
+		switch classifySSEPrefix(buf) {
+		case 1:
+			return true, nil
+		case -1:
+			return false, nil
+		}
+		if avail >= maxSniff {
+			return false, nil
+		}
+		if _, err := reader.Peek(avail + 1); errors.Is(err, io.EOF) {
+			return false, nil
+		} else if err != nil && !errors.Is(err, bufio.ErrBufferFull) {
+			return false, err
+		}
+		need = avail + 1
+	}
+	return false, nil
 }
 
 // callProtocolStream invokes the small-model upstream with streaming enabled
@@ -445,14 +497,15 @@ func (sm *smallModelHost) callProtocolStream(ctx context.Context, call smallMode
 	}
 
 	reader := bufio.NewReaderSize(io.LimitReader(resp.Body, smallModelMaxRespBytes), 16*1024)
-	ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
-	isSSE := strings.Contains(ct, "text/event-stream")
-	if !isSSE && ct == "" {
-		peeked, perr := reader.Peek(256)
-		if perr != nil && !errors.Is(perr, io.EOF) && !errors.Is(perr, bufio.ErrBufferFull) {
-			return "", smallModelTransportError(perr, apiKey, proxyURL)
+	rawCT := strings.TrimSpace(resp.Header.Get("Content-Type"))
+	mediaType, _, parseErr := mime.ParseMediaType(rawCT)
+	isSSE := parseErr == nil && strings.EqualFold(mediaType, "text/event-stream")
+	if !isSSE && (rawCT == "" || parseErr != nil) {
+		var sniffErr error
+		isSSE, sniffErr = sniffSSE(reader)
+		if sniffErr != nil {
+			return "", smallModelTransportError(sniffErr, apiKey, proxyURL)
 		}
-		isSSE = looksLikeSSE(peeked)
 	}
 	if !isSSE {
 		raw, rerr := io.ReadAll(reader)
@@ -529,6 +582,7 @@ func (sm *smallModelHost) callProtocolStream(ctx context.Context, call smallMode
 		return nil
 	}
 
+	firstLine := true
 	for {
 		if ctx.Err() != nil {
 			return full.String(), ctx.Err()
@@ -536,6 +590,10 @@ func (sm *smallModelHost) callProtocolStream(ctx context.Context, call smallMode
 		line, rerr := reader.ReadString('\n')
 		if len(line) > 0 {
 			trimmed := strings.TrimRight(line, "\r\n")
+			if firstLine {
+				trimmed = strings.TrimPrefix(trimmed, "\uFEFF")
+				firstLine = false
+			}
 			if trimmed == "" {
 				if err := dispatch(); err != nil {
 					return full.String(), err

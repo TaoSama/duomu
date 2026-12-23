@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -920,6 +921,197 @@ func TestWatchAutoReplyRefusedAfterManualSelfReply(t *testing.T) {
 		sent, _, err := h.sendOutMessageWithWake(extThreadPrefix+conv, "含本人规则照常回复", extproto.KindAnswer, runInfo{}, trig.ID, nil, nil, nil, "", 0)
 		if err != nil || sent == nil {
 			t.Fatalf("IncludeSelf auto rule must not be blocked: sent=%v err=%v", sent, err)
+		}
+	})
+
+	t.Run("pending_auto_reply_cancelled_before_connector_rpc_after_manual_reply", func(t *testing.T) {
+		sp, h, _ := newExtTestHub(t)
+		larkM := fakeManifest(larkxID, "archive")
+		base := time.Date(2026, 12, 23, 10, 40, 0, 0, time.Local)
+		now := base
+		sp.nowFn = func() time.Time { return now }
+
+		if _, _, err := h.fileIncoming(larkM, incomingMsg{
+			Chat: "oc_pending_guard", ChatName: "Dave", ChatKind: watchScopeDM,
+			ID: "m0", Sender: "ou_dave", SenderName: "Dave", Text: "你好", At: base.Add(-time.Minute), Live: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		rule, _, err := sp.addWatch(watchCreateSpec{
+			Kind:         watchKindRule,
+			Name:         "出队前复检护栏",
+			Filter:       WatchFilter{Channel: larkxID, Scopes: []string{watchScopeDM}},
+			Action:       watchActionSemantic,
+			TargetThread: mainThread,
+			Semantic: map[string]any{
+				"filter_mode":       watchFilterModeExact,
+				"filter_exact":      "进度",
+				"exec_mode":         watchExecModeLLM,
+				"llm_prompt":        "自动回复",
+				"reply_mode":        watchReplyModeAuto,
+				"include_ai_footer": true,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		conv := convID(larkxID, "oc_pending_guard")
+		msgKey := conv + ":m1"
+		if _, err := sp.db.Exec(`INSERT INTO ext_watch_hits(rule_id, msg_key, verdict, summary, reply_kind, at) VALUES(?, ?, 'hit', 'matched', '', ?)`,
+			rule.ID, msgKey, now.UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+		trig := &Trigger{
+			ID:                  "t_pending_guard_1",
+			Source:              watchSource,
+			Status:              "delivered",
+			Action:              "respond",
+			Thread:              mainThread,
+			At:                  now,
+			WatchRuleID:         rule.ID,
+			WatchMsgKey:         msgKey,
+			WatchReplyMode:      watchReplyModeAuto,
+			WatchOriginSource:   extThreadPrefix + larkxID,
+			WatchOriginThread:   extThreadPrefix + conv,
+			WatchOriginChatKind: watchScopeDM,
+			WatchOriginMsgID:    "m1",
+			WatchOriginAt:       now,
+		}
+		sp.mu.Lock()
+		sp.st.Triggers = append(sp.st.Triggers, trig)
+		persistTrig(t, sp, trig)
+		sp.mu.Unlock()
+
+		// Enqueue pending outbox item BEFORE any manual reply exists (connector offline).
+		o := &OutboxItem{
+			Ref: "pending-auto-1", Conv: conv, Kind: extproto.KindAnswer, Text: "待发自动回复",
+			Trigger: trig.ID, State: outPending, At: now.Add(time.Second),
+			WatchRuleID: rule.ID, WatchMsgKey: msgKey, WatchReplyKind: watchReplyKindAuto,
+		}
+		if err := h.store.putOut(o); err != nil {
+			t.Fatal(err)
+		}
+
+		// Human manually replies while item is sitting in pending.
+		now = base.Add(6 * time.Second)
+		if _, _, err := h.fileIncoming(larkM, incomingMsg{
+			Chat: "oc_pending_guard", ChatName: "Dave", ChatKind: watchScopeDM,
+			ID: "m_self_pending", Sender: "ou_me", SenderName: "我", Owner: true, Text: "我先回了", At: now, Live: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Attach a fake running connector and invoke trySend -> must NOT call channel.send.
+		var sendCalls atomic.Int32
+		client, server := net.Pipe()
+		t.Cleanup(func() {
+			_ = client.Close()
+			_ = server.Close()
+		})
+		r := &extRun{h: h, man: larkM, proc: extProcState{State: extRunning}, pull: make(chan struct{}, 1)}
+		r.peer = extproto.NewPeer(client, client, "h", nil, nil)
+		remote := extproto.NewPeer(server, server, "p", func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+			if method == extproto.MChannelSend {
+				sendCalls.Add(1)
+			}
+			return extproto.SendResult{MessageID: "remote-1"}, nil
+		}, nil)
+		go func() { _ = remote.Serve(context.Background()) }()
+		go func() { _ = r.peer.Serve(context.Background()) }()
+
+		if !h.trySend(r, o) {
+			t.Fatalf("expected trySend to settle cancelled pending auto reply")
+		}
+		if got := sendCalls.Load(); got != 0 {
+			t.Fatalf("connector received %d channel.send RPCs, want 0", got)
+		}
+		stored := h.store.out(o.Ref)
+		if stored == nil || stored.State != extproto.DeliveryFailed || !strings.Contains(stored.Reason, watchSelfRepliedReason) {
+			t.Fatalf("outbox state after pre-RPC cancel = %+v, want failed with %q", stored, watchSelfRepliedReason)
+		}
+		var rk string
+		if err := sp.db.QueryRow(`SELECT reply_kind FROM ext_watch_hits WHERE rule_id = ? AND msg_key = ?`, rule.ID, msgKey).Scan(&rk); err != nil {
+			t.Fatal(err)
+		}
+		if rk != watchReplyCancelledSelfReplied {
+			t.Fatalf("ledger reply_kind = %q, want %q", rk, watchReplyCancelledSelfReplied)
+		}
+	})
+
+	t.Run("self_reply_db_query_error_fails_closed", func(t *testing.T) {
+		sp, h, _ := newExtTestHub(t)
+		larkM := fakeManifest(larkxID, "archive")
+		base := time.Date(2026, 12, 23, 10, 50, 0, 0, time.Local)
+		now := base
+		sp.nowFn = func() time.Time { return now }
+
+		if _, _, err := h.fileIncoming(larkM, incomingMsg{
+			Chat: "oc_db_err", ChatName: "Eve", ChatKind: watchScopeDM,
+			ID: "m0", Sender: "ou_eve", SenderName: "Eve", Text: "hi", At: base.Add(-time.Minute), Live: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		rule, _, err := sp.addWatch(watchCreateSpec{
+			Kind:         watchKindRule,
+			Name:         "查库失败闭环",
+			Filter:       WatchFilter{Channel: larkxID, Scopes: []string{watchScopeDM}},
+			Action:       watchActionSemantic,
+			TargetThread: mainThread,
+			Semantic: map[string]any{
+				"filter_mode":       watchFilterModeExact,
+				"filter_exact":      "故障",
+				"exec_mode":         watchExecModeLLM,
+				"llm_prompt":        "自动回复",
+				"reply_mode":        watchReplyModeAuto,
+				"include_ai_footer": true,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		conv := convID(larkxID, "oc_db_err")
+		trig := &Trigger{
+			ID:                  "t_db_err_1",
+			Source:              watchSource,
+			Status:              "delivered",
+			Action:              "respond",
+			Thread:              mainThread,
+			At:                  now,
+			WatchRuleID:         rule.ID,
+			WatchMsgKey:         conv + ":m1",
+			WatchReplyMode:      watchReplyModeAuto,
+			WatchOriginSource:   extThreadPrefix + larkxID,
+			WatchOriginThread:   extThreadPrefix + conv,
+			WatchOriginChatKind: watchScopeDM,
+			WatchOriginMsgID:    "m1",
+			WatchOriginAt:       now,
+		}
+		sp.mu.Lock()
+		sp.st.Triggers = append(sp.st.Triggers, trig)
+		persistTrig(t, sp, trig)
+		sp.mu.Unlock()
+
+		// Fault injection: drop ext_self_replies so the self-reply query fails.
+		if _, err := sp.db.Exec(`DROP TABLE ext_self_replies`); err != nil {
+			t.Fatal(err)
+		}
+		body, _ := json.Marshal(map[string]any{
+			"thread": extThreadPrefix + conv,
+			"text":   "查库失败时绝不能静默入队",
+			"re":     trig.ID,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/super/reply", bytes.NewReader(body))
+		rec := httptest.NewRecorder()
+		sp.s.superReply(rec, req)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("HTTP status on self-reply DB error = %d, want 500; body=%s", rec.Code, rec.Body.String())
+		}
+		var outCount int
+		if err := sp.db.QueryRow(`SELECT COUNT(*) FROM ext_outbox WHERE conv = ?`, conv).Scan(&outCount); err != nil {
+			t.Fatal(err)
+		}
+		if outCount != 0 {
+			t.Fatalf("ext_outbox count = %d, want 0 when self-reply query fails", outCount)
 		}
 	})
 }

@@ -333,10 +333,11 @@ func (sp *Super) watchReplyBatchLocked(o *OutboxItem) (*Trigger, error) {
 
 // watchTriggerAutoSelfRepliedLocked reports whether the source message(s) of
 // an automatic watch reply have already been manually answered by the user,
-// returning the hit ledger keys to mark as cancelled_self_replied.
-func (sp *Super) watchTriggerAutoSelfRepliedLocked(q singleRowQuerier, o *OutboxItem, trig *Trigger) (bool, []string) {
+// returning the hit ledger keys to mark as cancelled_self_replied. Database read
+// failures are surfaced so callers fail closed instead of sending blindly.
+func (sp *Super) watchTriggerAutoSelfRepliedLocked(q singleRowQuerier, o *OutboxItem, trig *Trigger) (bool, []string, error) {
 	if sp == nil || o == nil || trig == nil {
-		return false, nil
+		return false, nil, nil
 	}
 	conv := o.Conv
 	if trig.WatchOriginThread != "" {
@@ -360,8 +361,12 @@ func (sp *Super) watchTriggerAutoSelfRepliedLocked(q singleRowQuerier, o *Outbox
 			}
 			mChatKind := firstNonEmpty(m.ChatKind, chatKind)
 			mTopic := firstNonEmpty(m.Topic, topicOf(m.Thread))
-			if !sp.isWatchMsgSelfRepliedLocked(q, mConv, mChatKind, m.MsgID, m.RootID, mTopic, at) {
-				return false, nil
+			replied, err := sp.isWatchMsgSelfRepliedErrLocked(q, mConv, mChatKind, m.MsgID, m.RootID, mTopic, at)
+			if err != nil {
+				return false, nil, err
+			}
+			if !replied {
+				return false, nil, nil
 			}
 			if m.MsgKey != "" && !slices.Contains(keys, m.MsgKey) {
 				keys = append(keys, m.MsgKey)
@@ -373,7 +378,7 @@ func (sp *Super) watchTriggerAutoSelfRepliedLocked(q singleRowQuerier, o *Outbox
 		if trig.WatchMsgKey != "" && !slices.Contains(keys, trig.WatchMsgKey) {
 			keys = append(keys, trig.WatchMsgKey)
 		}
-		return true, keys
+		return true, keys, nil
 	}
 	msgID := trig.WatchOriginMsgID
 	if msgID == "" && o.WatchMsgKey != "" {
@@ -383,14 +388,18 @@ func (sp *Super) watchTriggerAutoSelfRepliedLocked(q singleRowQuerier, o *Outbox
 	}
 	topic := firstNonEmpty(trig.WatchOriginTopic, topicOf(trig.WatchOriginThread))
 	msgAt := trig.watchLatestMsgAt()
-	if !sp.isWatchMsgSelfRepliedLocked(q, conv, chatKind, msgID, trig.WatchOriginRootID, topic, msgAt) {
-		return false, nil
+	replied, err := sp.isWatchMsgSelfRepliedErrLocked(q, conv, chatKind, msgID, trig.WatchOriginRootID, topic, msgAt)
+	if err != nil {
+		return false, nil, err
+	}
+	if !replied {
+		return false, nil, nil
 	}
 	keys := watchTriggerHitKeys(trig)
 	if o.WatchMsgKey != "" && !slices.Contains(keys, o.WatchMsgKey) {
 		keys = append(keys, o.WatchMsgKey)
 	}
-	return true, keys
+	return true, keys, nil
 }
 
 // checkWatchReplyTx enforces the batch, coalesced delivery group, approval,
@@ -432,7 +441,11 @@ func (sp *Super) checkWatchReplyTx(tx *sql.Tx, o *OutboxItem, batch *Trigger) er
 	}
 	_, rule := sp.watchByIDLocked(o.WatchRuleID)
 	if o.WatchReplyKind == watchReplyKindAuto && (rule == nil || !rule.IncludeSelf) {
-		if replied, keys := sp.watchTriggerAutoSelfRepliedLocked(tx, o, batch); replied {
+		replied, keys, err := sp.watchTriggerAutoSelfRepliedLocked(tx, o, batch)
+		if err != nil {
+			return outboxCommitError{err}
+		}
+		if replied {
 			if err := markWatchHitsSelfRepliedTx(tx, o.WatchRuleID, keys...); err != nil {
 				return err
 			}

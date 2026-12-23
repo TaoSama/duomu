@@ -38,8 +38,9 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 	defer h.sending.Delete(o.Ref)
 	defer h.sendAttempts.Delete(o.Ref)
 	persistedSent := false
+	cancelledSelfReplied := false
 	defer func() {
-		if o.Trigger != "" || !o.isWatchAutoReply() || o.WatchMsgKey == "" || h.sp == nil || persistedSent {
+		if o.Trigger != "" || !o.isWatchAutoReply() || o.WatchMsgKey == "" || h.sp == nil || persistedSent || cancelledSelfReplied {
 			return
 		}
 		if cur := h.store.out(o.Ref); cur != nil && (cur.State == extproto.DeliveryFailed || cur.State == extproto.DeliveryExpired) {
@@ -60,6 +61,15 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 	if o.isWatchAutoReply() && h.setting(conv.Ext).NoWrites {
 		o.State, o.Reason, o.DoneAt = extproto.DeliveryFailed, errFixedReplyNeedsApproval.Error(), time.Now()
 		return h.store.putOutIf(o, outPending) == nil
+	}
+	if o.isWatchAutoReply() && h.sp != nil {
+		if blocked, err := h.cancelPendingWatchAutoIfSelfReplied(conv, o); err != nil {
+			log.Printf("ext: check self-reply %s: %v", o.Ref, err)
+			return false
+		} else if blocked {
+			cancelledSelfReplied = true
+			return true
+		}
 	}
 	if conv.Ext == larkxID && (o.Trigger != "" || o.isWatchAutoReply()) {
 		if allowed, err := h.larkxReplyAllowed(o); err != nil {
@@ -284,6 +294,71 @@ func (h *extHost) onOutboxSent(o *OutboxItem) {
 	// chat; only now may its feedback side effect enter chat:main.
 	h.deliverOutboxFeedback(o)
 	h.recordWatchReplySentIfNeeded(o)
+}
+
+func (h *extHost) cancelPendingWatchAutoIfSelfReplied(conv InboxConv, o *OutboxItem) (bool, error) {
+	if h == nil || h.sp == nil || o == nil || !o.isWatchAutoReply() {
+		return false, nil
+	}
+	sp := h.sp
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if _, rule := sp.watchByIDLocked(o.WatchRuleID); rule != nil && rule.IncludeSelf {
+		return false, nil
+	}
+	var trig *Trigger
+	if o.Trigger != "" {
+		var err error
+		trig, err = sp.deliveryTriggerLocked(o.Trigger)
+		if err != nil {
+			return false, err
+		}
+	}
+	tx, err := sp.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var replied bool
+	var keys []string
+	if trig != nil {
+		replied, keys, err = sp.watchTriggerAutoSelfRepliedLocked(tx, o, trig)
+		if err != nil {
+			return false, err
+		}
+	} else if o.WatchMsgKey != "" {
+		msgID := o.ReplyTo
+		if msgID == "" {
+			if idx := strings.LastIndex(o.WatchMsgKey, ":"); idx >= 0 && idx+1 < len(o.WatchMsgKey) {
+				msgID = o.WatchMsgKey[idx+1:]
+			}
+		}
+		rootID := lookupMsgRootID(tx, o.Conv, msgID)
+		replied, err = sp.isWatchMsgSelfRepliedErrLocked(tx, o.Conv, conv.Kind, msgID, rootID, "", o.At)
+		if err != nil {
+			return false, err
+		}
+		if replied {
+			keys = []string{o.WatchMsgKey}
+		}
+	}
+	if !replied {
+		return false, nil
+	}
+	o.State, o.Reason, o.DoneAt = extproto.DeliveryFailed, errWatchSelfReplied.Error(), sp.now()
+	changed, err := putOutIfChangedTx(tx, o, outPending)
+	if err != nil {
+		return false, err
+	}
+	if changed && len(keys) > 0 {
+		if err := markWatchHitsSelfRepliedTx(tx, o.WatchRuleID, keys...); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (h *extHost) recordWatchReplyFailedIfNeeded(o *OutboxItem) {
