@@ -343,17 +343,16 @@
     return tx("alert.remainingMin", "剩余 {n} 分钟", { n: mins });
   }
 
-  // Reconcile snooze persistence against a live/non-live frame:
-  // - Never prune on SSE disconnect, pre-snapshot onopen, or empty `{}` frames.
-  // - On an authoritative live snapshot, genuine recovery of a previously seen
-  //   alert prunes its snooze record (both timed and "change") so a later
-  //   re-occurrence is never masked by an old generation's snooze.
+  // Reconcile snooze persistence per domain: only explicit authoritative live
+  // fields prune recovered records; truncated/empty/disconnect frames never do.
   function reconcileLiveState({
     items = [],
     snoozedMap = {},
     seenActiveIds = new Set(),
     isLiveSnapshot = false,
+    isLiveAlerts = isLiveSnapshot,
     hasLiveRouter = false,
+    isLiveFallback = hasLiveRouter,
     hasFailover = false,
     sseDown = false,
     nowMs = Date.now(),
@@ -362,24 +361,30 @@
     let nextMap = { ...snoozedMap };
     let mapMutated = false;
 
-    if (isLiveSnapshot) {
-      for (const seenId of [...seenActiveIds]) {
-        if (activeIds.has(seenId)) continue;
-        if (seenId === "router:failover" && !hasLiveRouter) continue;
-        seenActiveIds.delete(seenId);
-        if (Object.prototype.hasOwnProperty.call(nextMap, seenId)) {
-          nextMap = unsnoozeItem(nextMap, seenId);
+    if (isLiveAlerts && !sseDown) {
+      for (const id of new Set([...seenActiveIds, ...Object.keys(nextMap)])) {
+        if (id === "router:failover" || id === "sse:disconnected" || activeIds.has(id)) continue;
+        seenActiveIds.delete(id);
+        if (Object.prototype.hasOwnProperty.call(nextMap, id)) {
+          nextMap = unsnoozeItem(nextMap, id);
           mapMutated = true;
         }
       }
-      if (hasLiveRouter && !hasFailover && Object.prototype.hasOwnProperty.call(nextMap, "router:failover")) {
-        seenActiveIds.delete("router:failover");
-        nextMap = unsnoozeItem(nextMap, "router:failover");
-        mapMutated = true;
+      for (const id of activeIds) {
+        if (id !== "router:failover" && id !== "sse:disconnected") seenActiveIds.add(id);
       }
-      for (const id of activeIds) seenActiveIds.add(id);
     }
-
+    if (isLiveFallback && !sseDown) {
+      if (!hasFailover) {
+        seenActiveIds.delete("router:failover");
+        if (Object.prototype.hasOwnProperty.call(nextMap, "router:failover")) {
+          nextMap = unsnoozeItem(nextMap, "router:failover");
+          mapMutated = true;
+        }
+      } else {
+        seenActiveIds.add("router:failover");
+      }
+    }
     if (!sseDown && Object.prototype.hasOwnProperty.call(nextMap, "sse:disconnected")) {
       seenActiveIds.delete("sse:disconnected");
       nextMap = unsnoozeItem(nextMap, "sse:disconnected");
@@ -389,10 +394,7 @@
     }
 
     const reconciled = reconcileSnoozed(items, nextMap, nowMs, { pruneMissing: false });
-    return {
-      ...reconciled,
-      changed: reconciled.changed || mapMutated,
-    };
+    return { ...reconciled, changed: reconciled.changed || mapMutated };
   }
 
   function resourceActionsHTML(item, { esc, tx }) {

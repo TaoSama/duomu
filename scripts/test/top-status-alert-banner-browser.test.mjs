@@ -4,9 +4,21 @@
 // localStorage reload persistence, escalation auto-restore, 29px top recall strip
 // with single/all restore, English localization, light/dark themes, and 3-viewport layout.
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import http from "node:http";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
 import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+
+const webRoot = new URL("../../web/", import.meta.url);
+const MIME = {
+  html: "text/html; charset=utf-8",
+  js: "text/javascript; charset=utf-8",
+  css: "text/css; charset=utf-8",
+  svg: "image/svg+xml",
+  png: "image/png",
+  json: "application/json",
+};
 
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
 const require = createRequire(import.meta.url);
@@ -367,4 +379,181 @@ test("R1 regressions: SSE disconnect/reconnect preserves snoozes, reason-change 
   for (const b of zhCapsules) {
     assert.ok(b.w >= 43.9 && b.h >= 43.9, `mobile zh inline snooze "${b.text}" must be >=44x44, got ${b.w}x${b.h}`);
   }
+});
+
+test("R3 regressions (native SSE): truncated & bare {} frames keep 1h/change snoozes and recall button, authoritative recovery unmasks new since, and Go retry-suffix hints stay Chinese-free in EN", async (t) => {
+  const sseClients = new Set();
+  const stubAPI = {
+    "/api/session": '{"ok":true}',
+    "/api/state": '{"ok":true,"agents":[],"shells":[],"machines":[{"id":"hub","name":"hub","local":true,"online":true}]}',
+    "/api/super": '{"router":{"status":"asleep","fallback":null},"entries":[],"workers":[],"pending":[],"pinned":[],"resource_alerts":[],"queued":0,"settings":{},"sources":{},"timers":[]}',
+    "/api/super/settings": '{"policies":[],"settings":{}}',
+    "/api/super/aliases": '{"machines":[]}',
+    "/api/super/tasks": '{"tasks":[],"version":"0"}',
+    "/api/models": '{"models":[],"efforts":[]}',
+    "/api/ext": '{"extensions":[]}',
+    "/api/external": '{"sessions":[]}',
+    "/api/hubs": '{"hubs":[]}',
+  };
+  const server = http.createServer(async (req, res) => {
+    const u = new URL(req.url, "http://127.0.0.1");
+    if (u.pathname === "/sw.js") {
+      res.writeHead(200, { "Content-Type": MIME.js });
+      res.end("self.addEventListener('install',()=>self.skipWaiting());");
+      return;
+    }
+    if (u.pathname === "/api/events") {
+      res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+      res.write('event: state\ndata: {"ok":true,"agents":[],"shells":[],"machines":[{"id":"hub","name":"hub","local":true,"online":true}]}\n\n');
+      sseClients.add(res);
+      req.on("close", () => sseClients.delete(res));
+      return;
+    }
+    if (stubAPI[u.pathname]) {
+      res.writeHead(200, { "Content-Type": MIME.json });
+      res.end(stubAPI[u.pathname]);
+      return;
+    }
+    if (u.pathname.startsWith("/api/")) {
+      res.writeHead(200, { "Content-Type": MIME.json });
+      res.end("{}");
+      return;
+    }
+    const rel = u.pathname === "/" ? "index.html" : u.pathname.replace(/^\/+/, "");
+    try {
+      const data = await readFile(new URL(rel, webRoot));
+      res.writeHead(200, { "Content-Type": MIME[rel.split(".").pop()] || "application/octet-stream" });
+      res.end(data);
+    } catch {
+      res.writeHead(404);
+      res.end("not found");
+    }
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(async () => {
+    for (const c of sseClients) c.end();
+    await new Promise((r) => server.close(r));
+  });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const emitSuper = (payload) => {
+    const frame = `event: super\ndata: ${JSON.stringify(payload)}\n\n`;
+    for (const c of sseClients) c.write(frame);
+  };
+
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 860 },
+    deviceScaleFactor: 2,
+    locale: "en-US",
+    colorScheme: "light",
+    serviceWorkers: "block",
+    reducedMotion: "reduce",
+  });
+  t.after(() => context.close());
+  const errors = [];
+  await context.addInitScript(() => {
+    localStorage.setItem("duomu.theme", "light");
+    localStorage.setItem("duomu.lang", JSON.stringify("en"));
+    localStorage.removeItem("duomu.topAlerts.snoozed.v1");
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  page.on("pageerror", (err) => errors.push(err.message));
+  await page.goto(`${origin}/#/collie`, { waitUntil: "domcontentloaded" });
+  t.after(() => assert.deepEqual(errors, [], "native SSE page errors"));
+
+  // Wait for native EventSource to connect
+  const waitDeadline = Date.now() + 5000;
+  while (sseClients.size === 0 && Date.now() < waitDeadline) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.ok(sseClients.size >= 1, "native EventSource connected");
+
+  const mkAlerts = (since = "2026-12-23T07:00:00.000Z") => [
+    {
+      id: "resource:live1", dismiss_id: "resource:live1", machine_id: "hub", machine: "hub", kind: "resource_critical", severity: "danger",
+      summary: "hub 资源危险（已暂停新派活）", reason: "可用内存 1.2 GiB / 32.0 GiB (3.8%)", since,
+    },
+    {
+      id: "sm:live1", dismiss_id: "sm:live1", machine_id: "hub", machine: "hub", kind: "small_model_fail", severity: "danger",
+      summary: "小模型调用失败：gw / mini", reason: "连续失败 3 次（15:18–15:21）；最近报错：上游返回 HTTP 502（上游网关异常）", since,
+    },
+  ];
+  const mkFallback = (resetHint) => ({
+    phase: "active", switch_gen: 1,
+    primary: { kind: "claude", alias: "ccl5" },
+    current: { kind: "agy", alias: "agyn" },
+    current_slot_id: "fb_1", current_slot_number: 1,
+    primary_cooldown_end: new Date(Date.now() + 3600_000).toISOString(),
+    reset_hint: resetHint,
+  });
+
+  // 1) Verify Go `可于 ... 后重试` / `... 后重试` reset_hint templates have zero Chinese in EN text, title, aria-label, and recall popover
+  for (const hint of [
+    "可于 today 23:50 后重试",
+    "today 23:50 后重试",
+    "03:02 UTC 后重试",
+    "可于 12月24日 09:00 后重试",
+    "今日 23:50 后重试",
+    "明日 01:08 后重试",
+    "11:02 UTC (in 3h15m) 后重试。",
+  ]) {
+    emitSuper({ entries: [], workers: [], pending: [], pinned: [], resource_alerts: mkAlerts(), router: { status: "idle", fallback: mkFallback(hint) } });
+    await page.locator('.ta-row[data-alert-id="router:failover"]').waitFor({ state: "visible" });
+    await page.waitForFunction(() => {
+      const main = document.querySelector('.ta-row[data-alert-id="router:failover"] .ta-main');
+      return main && (main.getAttribute("title") || "").includes("Primary reset hint:");
+    });
+    const audit = await page.evaluate(() => {
+      const bar = document.querySelector("#resource-alert-bar");
+      const attrs = [...bar.querySelectorAll("[title], [aria-label]")].map((el) => `${el.getAttribute("title") || ""} ${el.getAttribute("aria-label") || ""}`).join(" ");
+      return { text: bar.innerText, attrs };
+    });
+    assert.doesNotMatch(audit.text, /[\u4e00-\u9fff]/, `EN native SSE text leaked Chinese (${hint}): ${audit.text}`);
+    assert.doesNotMatch(audit.attrs, /[\u4e00-\u9fff]/, `EN native SSE title/aria leaked Chinese (${hint}): ${audit.attrs}`);
+  }
+
+  // 2) Snooze fatal (1h) and error (change) -> recall button shows 2
+  await page.locator('.ta-row[data-alert-id="resource:live1"] [data-ta-snooze-open]').click();
+  await page.locator('.ta-row[data-alert-id="resource:live1"] [data-ta-pick="1h"]').click();
+  await page.locator('.ta-row[data-alert-id="sm:live1"] [data-ta-snooze-open]').click();
+  await page.locator('.ta-row[data-alert-id="sm:live1"] [data-ta-pick="change"]').click();
+  assert.equal((await page.locator("#top-alert-recall-btn .ta-recall-badge").innerText()).trim(), "2");
+
+  // 3) Send truncated super frame `{pending:[], router:{status:"working"}}` -> both snoozes & recall button survive
+  emitSuper({ pending: [], router: { status: "working" } });
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator("#top-alert-recall-btn").isVisible(), true, "truncated frame keeps recall button visible");
+  assert.equal((await page.locator("#top-alert-recall-btn .ta-recall-badge").innerText()).trim(), "2");
+  assert.equal(await page.locator('.ta-row[data-alert-id="router:failover"]').isVisible(), true, "truncated frame preserves active failover banner");
+  assert.equal(await page.locator('.ta-row[data-alert-id="resource:live1"]').count(), 0);
+  assert.equal(await page.locator('.ta-row[data-alert-id="sm:live1"]').count(), 0);
+
+  // 4) Send bare `{}` super frame -> both snoozes & recall button STILL survive
+  emitSuper({});
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator("#top-alert-recall-btn").isVisible(), true, "bare {} frame keeps recall button visible");
+  assert.equal((await page.locator("#top-alert-recall-btn .ta-recall-badge").innerText()).trim(), "2");
+  assert.equal(await page.locator('.ta-row[data-alert-id="router:failover"]').isVisible(), true);
+
+  // 5) Replay original alerts -> neither 1h nor change snoozed alert pops up early
+  emitSuper({ entries: [], workers: [], pending: [], pinned: [], resource_alerts: mkAlerts(), router: { status: "idle", fallback: mkFallback("可于 today 23:50 后重试") } });
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator('.ta-row[data-alert-id="resource:live1"]').count(), 0, "1h snooze stays hidden on replay");
+  assert.equal(await page.locator('.ta-row[data-alert-id="sm:live1"]').count(), 0, "change snooze stays hidden on replay");
+  assert.equal((await page.locator("#top-alert-recall-btn .ta-recall-badge").innerText()).trim(), "2");
+
+  // Open recall popover and verify zero Chinese in EN
+  await page.locator("#top-alert-recall-btn").click();
+  await page.locator(".ta-pop:not([hidden]) .ta-recall-row").first().waitFor({ state: "visible" });
+  const popText = await page.locator(".ta-pop").innerText();
+  assert.doesNotMatch(popText, /[\u4e00-\u9fff]/, `EN recall popover leaked Chinese: ${popText}`);
+
+  // 6) Authoritative recovery frame clears snoozes, then new since alert pops up immediately
+  emitSuper({ entries: [], workers: [], pending: [], pinned: [], resource_alerts: [], router: { status: "idle", fallback: { phase: "" } } });
+  await page.locator("#top-alert-recall-btn").waitFor({ state: "hidden" });
+  await page.locator("#resource-alert-bar").waitFor({ state: "hidden" });
+
+  emitSuper({ entries: [], workers: [], pending: [], pinned: [], resource_alerts: [mkAlerts("2026-12-23T09:00:00.000Z")[0]], router: { status: "idle", fallback: { phase: "" } } });
+  await page.locator('.ta-row[data-alert-id="resource:live1"][data-sev="fatal"]').waitFor({ state: "visible" });
+  assert.equal(await page.locator("#top-alert-recall-btn").isVisible(), false);
 });

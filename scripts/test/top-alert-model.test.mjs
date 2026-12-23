@@ -250,3 +250,41 @@ test("R2 P1#1: new incident generation (new since) and genuine live recovery cle
   assert.equal(rNewGen.visible.length, 1, "new since generation must not be masked by old 1h snooze");
   assert.equal(rNewGen.snoozed.length, 0);
 });
+
+test("R3 P1#1: per-domain isLiveAlerts and isLiveFallback reconcile independently without wiping omitted domain", () => {
+  const M = loadModel();
+  const now = 1_766_500_000_000;
+  const seen = new Set();
+  const items = M.buildItems({
+    resourceAlerts: [{ id: "sm-1", kind: "small_model_fail", severity: "danger", summary: "Small model failed", since: "2026-12-23T07:00:00.000Z" }],
+    failover: { phase: "active", current_slot_id: "fb_1", current_slot_number: 1, switch_gen: 1 },
+    failoverView: { sev: "info", text: "Backup #1 running", actions: [] },
+    nowMs: now,
+  });
+  let map = M.snoozeItem({}, items[0], "1h", now);
+  map = M.snoozeItem(map, items[1], "change", now);
+  const initial = M.reconcileLiveState({
+    items, snoozedMap: map, seenActiveIds: seen, isLiveAlerts: true, isLiveFallback: true, hasFailover: true, sseDown: false, nowMs: now + 1000,
+  });
+  assert.equal(initial.snoozed.length, 2);
+
+  // Truncated frame (neither domain authoritative): preserves both snoozes and recall list
+  const trunc = M.reconcileLiveState({
+    items, snoozedMap: initial.nextMap, seenActiveIds: seen, isLiveAlerts: false, isLiveFallback: false, hasFailover: true, sseDown: false, nowMs: now + 2000,
+  });
+  assert.equal(Object.keys(trunc.nextMap).length, 2);
+  assert.equal(trunc.snoozed.length, 2);
+
+  // Partial authoritative frame (only resource_alerts=[]): clears sm-1, preserves router:failover
+  const partialAlerts = M.reconcileLiveState({
+    items: [items[1]], snoozedMap: trunc.nextMap, seenActiveIds: seen, isLiveAlerts: true, isLiveFallback: false, hasFailover: true, sseDown: false, nowMs: now + 3000,
+  });
+  assert.deepEqual(Object.keys(partialAlerts.nextMap), ["router:failover"]);
+  assert.equal(partialAlerts.snoozed.length, 1);
+
+  // Authoritative fallback clear: clears router:failover
+  const clearedFb = M.reconcileLiveState({
+    items: [], snoozedMap: partialAlerts.nextMap, seenActiveIds: seen, isLiveAlerts: false, isLiveFallback: true, hasFailover: false, sseDown: false, nowMs: now + 4000,
+  });
+  assert.deepEqual(Object.keys(clearedFb.nextMap), []);
+});

@@ -82,3 +82,38 @@ func TestResourceAlertDismissesOnlySelectedIncident(t *testing.T) {
 		t.Fatalf("a new incident was dismissed by the previous close: %+v", after[0])
 	}
 }
+
+func TestSuperSnapshotAlwaysEmitsExplicitAlertAndFallbackFields(t *testing.T) {
+	_, _, call := newPendingTestEnv(t)
+
+	rec := call(http.MethodGet, "/api/super", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/super: %d %s", rec.Code, rec.Body.String())
+	}
+	var full map[string]json.RawMessage
+	if err := json.Unmarshal(rec.Body.Bytes(), &full); err != nil {
+		t.Fatalf("decode /api/super: %v", err)
+	}
+	if got := string(full["resource_alerts"]); got != "[]" {
+		t.Fatalf("full snapshot resource_alerts = %q, want explicit []", got)
+	}
+	var router map[string]json.RawMessage
+	if err := json.Unmarshal(full["router"], &router); err != nil {
+		t.Fatalf("decode router: %v", err)
+	}
+	if _, ok := router["fallback"]; !ok {
+		t.Fatalf("full snapshot router must include explicit fallback field: %s", string(full["router"]))
+	}
+
+	compactRec := call(http.MethodGet, "/api/super?entries=0", nil)
+	if compactRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/super?entries=0: %d %s", compactRec.Code, compactRec.Body.String())
+	}
+	var compact map[string]json.RawMessage
+	if err := json.Unmarshal(compactRec.Body.Bytes(), &compact); err != nil {
+		t.Fatalf("decode compact /api/super: %v", err)
+	}
+	if got := string(compact["resource_alerts"]); got != "[]" {
+		t.Fatalf("compact snapshot resource_alerts = %q, want explicit []", got)
+	}
+}

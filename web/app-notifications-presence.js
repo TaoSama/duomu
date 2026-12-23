@@ -220,16 +220,37 @@ duomuApp.register(function* (shared) {
   }
 
   function normSup(s, { live = true } = {}) {
+    const prev = shared.sup && typeof shared.sup === "object" ? shared.sup : null;
+    const sameRef = prev === s;
     const hasAlertsField = Array.isArray(s.resource_alerts);
-    const hasRouterField = Boolean(s.router && typeof s.router === "object" && Object.keys(s.router).length > 0);
+    const rawRouter = s.router && typeof s.router === "object" ? s.router : null;
+    const hasFallbackField = Boolean(
+      (rawRouter && Object.prototype.hasOwnProperty.call(rawRouter, "fallback")) ||
+      Object.prototype.hasOwnProperty.call(s, "router_fallback") ||
+      Object.prototype.hasOwnProperty.call(s, "fallback_status")
+    );
     s.hasPending = Array.isArray(s.pending);
     s.livePending = live && s.hasPending;
-    // Empty or truncated `{}` SSE frames must never look like an authoritative
-    // live snapshot that resolved active alerts or failover state.
-    s.live = Boolean(live && (hasAlertsField || (s.hasPending && hasRouterField)));
-    s.hasRouter = Boolean(live && hasRouterField);
+    // Per-domain authority: only explicit fields authorize clearing or
+    // reconciling that domain; truncated/empty frames preserve the last known
+    // snapshot so active banners and header recall state never vanish.
+    s.liveAlerts = Boolean(live && hasAlertsField);
+    s.liveFallback = Boolean(live && hasFallbackField);
+    s.live = Boolean(s.liveAlerts || s.liveFallback);
+    s.hasRouter = s.liveFallback;
     s.entries ||= []; s.workers ||= []; s.pending ||= []; s.inbox_pending ||= []; s.pinned ||= []; s.leaders ||= []; s.router ||= { status: "asleep" };
-    s.resource_alerts = live && hasAlertsField ? s.resource_alerts : [];
+    if (live && hasAlertsField) {
+      s.resource_alerts = s.resource_alerts;
+    } else if ((live || sameRef) && Array.isArray(prev?.resource_alerts) && prev.resource_alerts.length > 0) {
+      s.resource_alerts = prev.resource_alerts;
+    } else {
+      s.resource_alerts = [];
+    }
+    if (!hasFallbackField && (live || sameRef) && prev?.router && Object.prototype.hasOwnProperty.call(prev.router, "fallback")) {
+      s.router = { ...s.router, fallback: prev.router.fallback };
+    } else if (hasFallbackField && !Object.prototype.hasOwnProperty.call(s.router, "fallback") && Object.prototype.hasOwnProperty.call(s, "router_fallback")) {
+      s.router = { ...s.router, fallback: s.router_fallback };
+    }
     // The hub caps ended workers in the default snapshot and sends the rest as
     // a compact index. Surface those as placeholder records so existing views
     // keep their entry points; full records hydrate on demand.

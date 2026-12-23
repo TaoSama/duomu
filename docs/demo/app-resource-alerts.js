@@ -324,17 +324,23 @@ duomuApp.register(function* (shared) {
       ? M.buildItems({ resourceAlerts: alerts, failover: fallback, failoverView, sseDisconnected: sseDown, sseView, localize, nowMs })
       : [];
 
-    const isLiveSnapshot = shared.sup?.live === true && !sseDown;
-    const hasLiveRouter = isLiveSnapshot && (
-      shared.sup?.hasRouter ?? Boolean(shared.sup?.router && Object.keys(shared.sup.router).length > 0)
+    const isLiveAlerts = !sseDown && (
+      typeof shared.sup?.liveAlerts === "boolean" ? shared.sup.liveAlerts : shared.sup?.live === true
+    );
+    const isLiveFallback = !sseDown && (
+      typeof shared.sup?.liveFallback === "boolean"
+        ? shared.sup.liveFallback
+        : (shared.sup?.live === true && (
+          shared.sup?.hasRouter ?? Boolean(shared.sup?.router && Object.prototype.hasOwnProperty.call(shared.sup.router, "fallback"))
+        ))
     );
     const reconciled = M
       ? M.reconcileLiveState({
         items,
         snoozedMap: M.readSnoozed(),
         seenActiveIds,
-        isLiveSnapshot,
-        hasLiveRouter,
+        isLiveAlerts,
+        isLiveFallback,
         hasFailover: Boolean(failoverView),
         sseDown,
         nowMs,

@@ -13,7 +13,7 @@ import (
 // ---------------------------------------------------------------- snapshot
 
 type routerView struct {
-	Fallback *routerFallbackView `json:"fallback,omitempty"`
+	Fallback *routerFallbackView `json:"fallback"`
 	Alive    bool                `json:"alive"`
 	Status   string              `json:"status"`
 	PaneID   string              `json:"pane_id,omitempty"`
@@ -61,7 +61,7 @@ type superView struct {
 	// Pinned: ordinary pins and chat decisions pinned for later.
 	Pinned          []PinnedItem                `json:"pinned"`
 	Workers         []*Worker                   `json:"workers"`
-	ResourceAlerts  []resourceAlertView         `json:"resource_alerts,omitempty"`
+	ResourceAlerts  []resourceAlertView         `json:"resource_alerts"`
 	OfflineReceipts []deliveryReceipt           `json:"offline_receipts,omitempty"`
 	LateReceipts    map[string]*deliveryReceipt `json:"late_receipts,omitempty"`
 	LateSummaries   map[string]*Entry           `json:"late_summaries,omitempty"`
@@ -328,7 +328,7 @@ type superCompactView struct {
 	InboxPending        []InboxPendingItem      `json:"inbox_pending,omitempty"`
 	ExtLinks            map[string]string       `json:"ext_links,omitempty"`
 	Workers             any                     `json:"workers"`
-	ResourceAlerts      []resourceAlertView     `json:"resource_alerts,omitempty"`
+	ResourceAlerts      []resourceAlertView     `json:"resource_alerts"`
 	Workbench           bool                    `json:"workbench"`
 	PromptButtons       bool                    `json:"prompt_buttons"`
 	PromptButtonsRev    uint64                  `json:"prompt_buttons_rev,omitempty"`
