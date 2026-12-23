@@ -1632,3 +1632,186 @@ test("defaults sync: no reply preset, edit uses native quote without modal on de
     assert.equal(/[\u4e00-\u9fff]/.test(sumSent), false, `English summary prompt leaked Chinese: ${sumSent}`);
   });
 });
+
+test("R1 regressions: standalone wide file relay prefills composer, fill cancel leaves no quote chip, and English edit/starters have zero hanzi", { skip: !playwright }, async () => {
+  const patchFileVersionFetch = () => {
+    const orig = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const res = await orig(input, init);
+      const url = typeof input === "string" ? input : input?.url || "";
+      if (url.includes("/api/file") && res.ok && !res.headers.get("X-File-Version")) {
+        const headers = new Headers(res.headers);
+        headers.set("X-File-Version", "a1b2c3d");
+        return new Response(await res.blob(), { status: res.status, headers });
+      }
+      return res;
+    };
+  };
+  const selectFirstFileLine = (selector) => {
+    const el = document.querySelector(selector);
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    const t = walker.nextNode();
+    const range = new Range();
+    range.setStart(t, 0);
+    range.setEnd(t, Math.min(20, t.length));
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+  };
+
+  // 1. Standalone wide file page (#/file?...) relays native file quote AND prefills target composer input with "只改这一段" / "Edit only this passage".
+  await withPage({ width: 1440, height: 900, hash: "#/collie" }, async (mainPage) => {
+    const context = mainPage.context();
+    await mainPage.evaluate(patchFileVersionFetch);
+    await mainPage.locator("#super-composer").waitFor();
+    await mainPage.locator("#super-thread a.fpath", { hasText: "CHANGELOG.md" }).first().click();
+    await mainPage.locator("#fv-body [data-source-line]").first().waitFor({ state: "visible" });
+    const wideHref = await mainPage.locator("#fv-wide").getAttribute("href");
+    assert.ok(wideHref && wideHref.includes("from=") && wideHref.includes("feedback=collie"), `unexpected wide href: ${wideHref}`);
+
+    // Open the standalone wide file tab in the same browser context so BroadcastChannel relays between tabs.
+    const widePage = await context.newPage();
+    widePage.setDefaultTimeout(8000);
+    await widePage.addInitScript(demoHooks, { withHub: false });
+    await widePage.goto(`http://collie-test.local/${wideHref}`);
+    await widePage.evaluate(patchFileVersionFetch);
+    await widePage.evaluate((h) => { location.hash = "#/collie"; location.hash = h; }, wideHref);
+    await widePage.locator("#rv-body [data-source-line]").first().waitFor({ state: "visible" });
+    await widePage.evaluate(selectFirstFileLine, "#rv-body [data-source-line]");
+    const wideEditBtn = widePage.locator('.qbar:not(.chat-quote-bar):not([hidden]) [data-prompt-button="edit"]');
+    await wideEditBtn.waitFor({ state: "visible" });
+    await wideEditBtn.click();
+
+    // Origin tab composer must receive BOTH the native quote card (with empty .qd-note) AND "只改这一段" in #super-input.
+    await mainPage.locator("#super-composer .qd:not([hidden]) .qd-it").waitFor({ state: "visible" });
+    assert.equal(await mainPage.inputValue("#super-input"), "只改这一段");
+    assert.equal(await mainPage.locator("#super-composer .qd .qd-note").first().inputValue(), "");
+
+    // Repeat in English mode on standalone wide tab.
+    await mainPage.locator("#super-composer .qd [data-q-remove]").first().click();
+    await mainPage.fill("#super-input", "");
+    await widePage.evaluate(() => { window.DuomuI18n.setLang("en"); });
+    await widePage.evaluate(selectFirstFileLine, "#rv-body [data-source-line]");
+    await wideEditBtn.waitFor({ state: "visible" });
+    await wideEditBtn.click();
+    await mainPage.locator("#super-composer .qd:not([hidden]) .qd-it").waitFor({ state: "visible" });
+    assert.equal(await mainPage.inputValue("#super-input"), "Edit only this passage");
+    await widePage.close();
+  });
+
+  // 2. Customized parameterized "edit" (fill mode) opens fill dialog BEFORE attaching native quote; Esc/Cancel leaves ZERO quote chips; Confirm attaches quote + filled text.
+  await withPage({ width: 1440, height: 900, hash: "#/collie" }, async (page) => {
+    await page.evaluate(patchFileVersionFetch);
+    // Customize "edit" via API to mode=fill with required parameter.
+    await page.evaluate(async () => {
+      const cfg = window.duomuPromptButtons.getConfig();
+      const edit = cfg.items.find((x) => x.id === "edit");
+      const res = await fetch("/api/prompt-buttons", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "save",
+          item: {
+            ...edit,
+            mode: "fill",
+            prompt: "请按以下要求改写这段：{{?修改要求}}",
+            fields: [{ name: "修改要求", type: "text" }],
+          },
+        }),
+      });
+      const data = await res.json();
+      window.duomuPromptButtons.applyConfig(data);
+    });
+
+    // 2a. In-page file reader: open file, select paragraph, click edit → dialog opens, 0 quotes attached yet → press Escape → still 0 quotes & empty input.
+    await page.locator("#super-thread a.fpath", { hasText: "CHANGELOG.md" }).first().click();
+    await page.locator("#fv-body [data-source-line]").first().waitFor({ state: "visible" });
+    await page.evaluate(selectFirstFileLine, "#fv-body [data-source-line]");
+    const fileEdit = page.locator('.qbar:not(.chat-quote-bar):not([hidden]) [data-prompt-button="edit"]');
+    await fileEdit.waitFor({ state: "visible" });
+    await fileEdit.click();
+    await page.locator("dialog#prompt-library[open]").waitFor({ state: "visible" });
+    assert.equal(await page.locator("#super-composer .qd:not([hidden]) .qd-it").count(), 0, "quote chip must not attach before fill confirm");
+    await page.keyboard.press("Escape");
+    await page.locator("dialog#prompt-library[open]").waitFor({ state: "detached" });
+    assert.equal(await page.locator("#super-composer .qd:not([hidden]) .qd-it").count(), 0, "canceling fill modal must leave zero quote chips");
+    assert.equal(await page.inputValue("#super-input"), "");
+
+    // Now confirm the fill modal → quote chip attaches AND filled text lands in #super-input.
+    await page.evaluate(selectFirstFileLine, "#fv-body [data-source-line]");
+    await fileEdit.waitFor({ state: "visible" });
+    await fileEdit.click();
+    await page.locator("#prompt-field-0").fill("精简成两句话");
+    await page.locator('#prompt-library [data-action="insert"]').click();
+    await page.locator("#super-composer .qd:not([hidden]) .qd-it").waitFor({ state: "visible" });
+    assert.equal(await page.locator("#super-composer .qd:not([hidden]) .qd-it").count(), 1);
+    assert.equal(await page.inputValue("#super-input"), "请按以下要求改写这段：精简成两句话");
+    await page.locator("#super-composer .qd [data-q-remove]").first().click();
+    await page.fill("#super-input", "");
+
+    // 2b. Chat message selection: same guarantee — cancel leaves 0 quotes.
+    const chatPara = page.locator("#super-thread .msg.assistant:has(.chat-quote-body p)").last().locator(".chat-quote-body p").first();
+    await selectMessage(chatPara);
+    const chatEdit = action(page, ".chat-quote-bar", "只改这一段");
+    await chatEdit.waitFor({ state: "visible" });
+    await chatEdit.click();
+    await page.locator("dialog#prompt-library[open]").waitFor({ state: "visible" });
+    assert.equal(await page.locator("#super-composer .qd:not([hidden]) .qd-it").count(), 0);
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator("#super-composer .qd:not([hidden]) .qd-it").count(), 0);
+    assert.equal(await page.inputValue("#super-input"), "");
+  });
+
+  // 3. English mode: editing built-in Summary and adding Pro starters (enabled & disabled) have ZERO Hanzi leaks across panel, editor, and tooltips.
+  await withPage({ width: 1440, height: 900, hash: "#/auto/hooks/ext/prompt-buttons" }, async (page) => {
+    const hanzi = /[\u4e00-\u9fff]+/g;
+    await page.evaluate(() => { window.DuomuI18n.setLang("en"); });
+    const mount = page.locator("#pb-panel-mount");
+    await mount.locator("[data-pb-defaults-card]").waitFor();
+
+    // 3a. Edit built-in Summary in English mode: label, prompt, prompt_single, and entire modal must have zero Hanzi.
+    await mount.locator('[data-pb-edit="summary"]').click();
+    const dlg = page.locator("dialog.pb-editor-sheet[open]");
+    await dlg.waitFor({ state: "visible" });
+    const sumLabel = await dlg.locator("#pb-ed-label").inputValue();
+    const sumPrompt = await dlg.locator("#pb-ed-prompt").inputValue();
+    const sumSingle = await dlg.locator("#pb-ed-prompt-single").inputValue();
+    assert.equal(sumLabel, "Summarize progress");
+    assert.deepEqual(sumPrompt.match(hanzi) || [], [], `English Summary editor prompt leaked Hanzi: ${sumPrompt}`);
+    assert.deepEqual(sumSingle.match(hanzi) || [], [], `English Summary editor prompt_single leaked Hanzi: ${sumSingle}`);
+    assert.deepEqual((await dlg.innerText()).match(hanzi) || [], [], "English Summary editor UI leaked Hanzi");
+    // Change mode to Draft and save without editing text: English UI stays zero-Hanzi, and switching back to zh restores Chinese defaults.
+    await dlg.locator('[data-pb-ed-mode="draft"]').click();
+    await dlg.locator("[data-pb-ed-save]").click();
+    await dlg.waitFor({ state: "hidden" });
+    assert.deepEqual((await mount.innerText()).match(hanzi) || [], [], "English panel leaked Hanzi after saving Summary mode");
+
+    // 3b. Add Pro starters in English mode ("Enable now" & "Add disabled"): custom rows, snippets, titles, and editing them must have zero Hanzi.
+    await mount.locator("[data-pb-starters-fold] > summary").click();
+    const starterTitles = await mount.locator("[data-pb-starters-card] .pb-row-snippet").evaluateAll((els) => els.map((e) => e.getAttribute("title") || ""));
+    for (const t of starterTitles) {
+      assert.deepEqual(t.match(hanzi) || [], [], `English starter tooltip leaked Hanzi: ${t}`);
+    }
+    await mount.locator('[data-pb-add-starter="pro-pr-summary"]').click();
+    await mount.locator('[data-pb-add-starter-paused="pro-repo-scout"]').click();
+    await page.waitForFunction(() => document.querySelectorAll("[data-pb-custom-card] [data-pb-item]").length === 2);
+
+    const customPanelText = await mount.locator("[data-pb-custom-card]").innerText();
+    assert.deepEqual(customPanelText.match(hanzi) || [], [], `English custom buttons panel leaked Hanzi after adding starters: ${customPanelText}`);
+    const customTitles = await mount.locator("[data-pb-custom-card] .pb-row-snippet").evaluateAll((els) => els.map((e) => e.getAttribute("title") || ""));
+    for (const t of customTitles) {
+      assert.deepEqual(t.match(hanzi) || [], [], `English added starter tooltip leaked Hanzi: ${t}`);
+    }
+
+    // Open Edit on added "Scout codebase" starter: label, prompt, and field parameter name must have zero Hanzi.
+    const scoutEditBtn = mount.locator('[data-pb-custom-card] .pb-row:has-text("Scout codebase") [data-pb-edit]');
+    await scoutEditBtn.click();
+    await dlg.waitFor({ state: "visible" });
+    const scoutLabel = await dlg.locator("#pb-ed-label").inputValue();
+    const scoutPrompt = await dlg.locator("#pb-ed-prompt").inputValue();
+    const scoutDlgText = await dlg.innerText();
+    assert.equal(scoutLabel, "Scout codebase");
+    assert.deepEqual(scoutPrompt.match(hanzi) || [], [], `English Scout starter prompt leaked Hanzi: ${scoutPrompt}`);
+    assert.deepEqual(scoutDlgText.match(hanzi) || [], [], `English Scout starter editor leaked Hanzi: ${scoutDlgText}`);
+    await page.keyboard.press("Escape");
+  });
+});

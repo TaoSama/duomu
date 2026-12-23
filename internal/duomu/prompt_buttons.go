@@ -196,6 +196,29 @@ var retiredBuiltinPromptButtons = map[string]bool{
 	"reply": true,
 }
 
+type legacyBuiltinDefault struct {
+	rank int
+	mode string
+}
+
+var legacyBuiltinDefaults = map[string]legacyBuiltinDefault{
+	"continue":  {rank: 5, mode: "draft"},
+	"plan":      {rank: 10},
+	"summary":   {rank: 20, mode: "draft"},
+	"diff":      {rank: 30},
+	"debug":     {rank: 40},
+	"plain":     {rank: 50},
+	"explain":   {rank: 55},
+	"translate": {rank: 60},
+	"compare":   {rank: 70},
+	"review":    {rank: 80},
+	"start":     {rank: 90},
+	"edit":      {rank: 110, mode: "fill"},
+	"code":      {rank: 120},
+	"tasks":     {rank: 140},
+	"pr":        {rank: 150},
+}
+
 const legacyDefaultEditPrompt = "请只针对引用的这一段进行修改，要求：{{?修改要求}}。\n" +
 	"注意：\n" +
 	"1. 严格保持其余上下文和风格不变，不要顺手重构未提及的部分；\n" +
@@ -213,7 +236,86 @@ func isLegacyDefaultEditFields(fields []PromptButtonField) bool {
 		len(fields[0].Options) == 0
 }
 
-func migrateBuiltinPromptButton(ov, def PromptButtonConfig) PromptButtonConfig {
+// isExplicitBuiltinReorder reports whether items contain a complete user-defined
+// reorder of built-in buttons (every default present with distinct 10-step ranks
+// in a non-default order). Partial or un-reordered legacy snapshots return false
+// so their legacy ranks can migrate to 10..150 without colliding with new defaults.
+func isExplicitBuiltinReorder(items []PromptButtonConfig, defaults []PromptButtonConfig) bool {
+	defIndex := make(map[string]int, len(defaults))
+	for i, d := range defaults {
+		defIndex[d.BuiltinID] = i
+	}
+	type ranked struct {
+		id   string
+		rank int
+	}
+	found := make([]ranked, 0, len(defaults))
+	seenID := make(map[string]bool, len(defaults))
+	seenRank := make(map[int]bool, len(defaults))
+	for _, it := range items {
+		bid := strings.TrimSpace(it.BuiltinID)
+		if bid == "" {
+			continue
+		}
+		if _, ok := defIndex[bid]; !ok || seenID[bid] {
+			continue
+		}
+		if it.Rank <= 0 || it.Rank%10 != 0 || seenRank[it.Rank] {
+			return false
+		}
+		seenID[bid] = true
+		seenRank[it.Rank] = true
+		found = append(found, ranked{id: bid, rank: it.Rank})
+	}
+	if len(found) != len(defaults) {
+		return false
+	}
+	slices.SortFunc(found, func(a, b ranked) int {
+		if a.rank != b.rank {
+			if a.rank < b.rank {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.id, b.id)
+	})
+	for i, r := range found {
+		if r.id != defaults[i].BuiltinID {
+			return true
+		}
+	}
+	return false
+}
+
+func promptButtonMatchesLegacyDefaultContent(ov, def PromptButtonConfig, legacy legacyBuiltinDefault) bool {
+	cmpOv := clonePromptButton(ov)
+	cmpOv.Enabled = def.Enabled
+	cmpOv.Rank = def.Rank
+	cmpOv.Prompt = strings.TrimSpace(cmpOv.Prompt)
+	cmpOv.PromptSingle = strings.TrimSpace(cmpOv.PromptSingle)
+	if cmpOv.PromptSingle == "" && def.PromptSingle != "" {
+		cmpOv.PromptSingle = def.PromptSingle
+	}
+	if cmpOv.Mounts.Inbox == "reply" {
+		cmpOv.Mounts.Inbox = "ai"
+	}
+
+	want := clonePromptButton(def)
+	if legacy.mode != "" {
+		want.Mode = legacy.mode
+	}
+	if def.BuiltinID == "edit" {
+		want.Prompt = legacyDefaultEditPrompt
+		if isLegacyDefaultEditFields(cmpOv.Fields) {
+			cmpOv.Fields = nil
+			want.Fields = nil
+		}
+	}
+	return promptButtonsEqualContent(cmpOv, want)
+}
+
+func migrateBuiltinPromptButton(ov, def PromptButtonConfig, explicitReorder bool) PromptButtonConfig {
+	legacy, hasLegacy := legacyBuiltinDefaults[def.BuiltinID]
 	if def.BuiltinID == "edit" &&
 		strings.TrimSpace(ov.Prompt) == legacyDefaultEditPrompt &&
 		ov.Mode == "fill" &&
@@ -221,6 +323,13 @@ func migrateBuiltinPromptButton(ov, def PromptButtonConfig) PromptButtonConfig {
 		ov.Prompt = def.Prompt
 		ov.Mode = def.Mode
 		ov.Fields = nil
+	}
+	if hasLegacy && legacy.mode != "" && ov.Mode == legacy.mode && ov.Rank == legacy.rank &&
+		promptButtonMatchesLegacyDefaultContent(ov, def, legacy) {
+		ov.Mode = def.Mode
+	}
+	if hasLegacy && !explicitReorder && ov.Rank == legacy.rank && legacy.rank != def.Rank {
+		ov.Rank = def.Rank
 	}
 	return ov
 }
@@ -978,7 +1087,7 @@ func (s *Server) savePromptButtonsLocked(cfg PromptButtonsConfig) error {
 	if cfg.Items == nil {
 		cfg.Items = []PromptButtonConfig{}
 	} else {
-		cfg.Items = slices.DeleteFunc(cfg.Items, func(it PromptButtonConfig) bool {
+		cfg.Items = slices.DeleteFunc(slices.Clone(cfg.Items), func(it PromptButtonConfig) bool {
 			return retiredBuiltinPromptButtons[strings.TrimSpace(it.BuiltinID)]
 		})
 	}
@@ -1037,6 +1146,7 @@ func (s *Server) promptButtonsPreviewPrefs() promptButtonsPreviewPrefs {
 func mergePromptButtons(cfg PromptButtonsConfig) (merged []PromptButtonConfig, defaults []PromptButtonConfig, customCount int) {
 	defaults = defaultPromptButtons()
 	defaultsOn := cfg.DefaultsEnabled == nil || *cfg.DefaultsEnabled
+	explicitReorder := isExplicitBuiltinReorder(cfg.Items, defaults)
 
 	overrideByBuiltin := make(map[string]PromptButtonConfig, len(defaults))
 	var custom []PromptButtonConfig
@@ -1056,7 +1166,7 @@ func mergePromptButtons(cfg PromptButtonsConfig) (merged []PromptButtonConfig, d
 			ov.ID = def.BuiltinID
 			ov.BuiltinID = def.BuiltinID
 			ov.Builtin = true
-			ov = migrateBuiltinPromptButton(ov, def)
+			ov = migrateBuiltinPromptButton(ov, def, explicitReorder)
 			if ov.LabelEn == "" {
 				ov.LabelEn = def.LabelEn
 			}
@@ -1179,10 +1289,21 @@ func (s *Server) superPromptButtonsGet(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Cache-Control", "no-store")
 	if r.URL.Query().Get("export") == "1" {
+		defMap := make(map[string]PromptButtonConfig, len(view.Defaults))
+		for _, d := range view.Defaults {
+			defMap[d.BuiltinID] = d
+		}
+		explicitReorder := isExplicitBuiltinReorder(cfg.Items, view.Defaults)
 		items := make([]PromptButtonConfig, 0, len(cfg.Items))
 		for _, it := range cfg.Items {
-			if retiredBuiltinPromptButtons[strings.TrimSpace(it.BuiltinID)] {
+			bid := strings.TrimSpace(it.BuiltinID)
+			if retiredBuiltinPromptButtons[bid] {
 				continue
+			}
+			if bid != "" {
+				if def, ok := defMap[bid]; ok {
+					it = migrateBuiltinPromptButton(it, def, explicitReorder)
+				}
 			}
 			items = append(items, it)
 		}
@@ -1672,6 +1793,7 @@ func (s *Server) superPromptButtonsPost(w http.ResponseWriter, r *http.Request) 
 		}
 		inCfg.PreviewEngine = normEngine
 		nextItems := make([]PromptButtonConfig, 0, len(*inCfg.Items))
+		explicitReorder := isExplicitBuiltinReorder(*inCfg.Items, defaultPromptButtons())
 		customN := 0
 		seenBuiltin := map[string]bool{}
 		seenCustom := map[string]bool{}
@@ -1696,7 +1818,7 @@ func (s *Server) superPromptButtonsPost(w http.ResponseWriter, r *http.Request) 
 					mutErr = fmt.Errorf("内置预设「%s」的 id 与 builtin_id 不一致", rawItem.BuiltinID)
 					break
 				}
-				rawItem = migrateBuiltinPromptButton(rawItem, def)
+				rawItem = migrateBuiltinPromptButton(rawItem, def, explicitReorder)
 				seenBuiltin[rawItem.BuiltinID] = true
 			} else {
 				if customN >= maxCustomPromptButtons {

@@ -31,19 +31,13 @@
 
   function displayLabel(item) {
     if (!item) return "";
-    if (isEn()) {
-      const def = item.builtin_id
-        ? window.duomuPromptButtons?.DEFAULT_PRESETS?.find((d) => d.id === item.builtin_id)
-        : null;
-      if (def && item.label !== def.label) return item.label;
-      return item.label_en || item.label || item.id;
-    }
-    return item.label || item.label_en || item.id;
+    if (window.duomuPromptButtons?.displayLabel) return window.duomuPromptButtons.displayLabel(item);
+    return isEn() ? (item.label_en || item.label || item.id) : (item.label || item.label_en || item.id);
   }
 
-  function displayPromptText(item) {
+  function displayPromptText(item, kind) {
     if (!item) return "";
-    return window.duomuPromptButtons?.displayPrompt?.(item) ?? (item.prompt || "");
+    return window.duomuPromptButtons?.displayPrompt?.(item, kind) ?? (kind && kind !== "super" && item.prompt_single ? item.prompt_single : (item.prompt || ""));
   }
 
   function modePill(mode) {
@@ -200,7 +194,7 @@
               <span class="pill plain">${esc(modePill(tpl.mode))}</span>
               ${mounts.map((t) => `<span class="pill plain">${esc(t)}</span>`).join("")}
             </div>
-            <div class="pb-row-snippet" title="${esc(tpl.prompt || "")}">${esc(summary)}</div>
+            <div class="pb-row-snippet" title="${esc(displayPromptText(tpl))}">${esc(summary)}</div>
           </div>
           <div class="pb-row-acts">
             ${st.added
@@ -418,6 +412,23 @@
     const m = item.mounts || {};
     const dock = ["none", "top", "tools", "left", "right", "finder"].includes(m.dock) ? m.dock : "none";
     const inbox = m.inbox === "reply" ? "ai" : (m.inbox || "");
+    const rawLabel = item.label || "";
+    const rawPrompt = item.prompt || "";
+    const rawSingle = item.prompt_single || "";
+    const rawFields = Array.isArray(item.fields) ? item.fields.map((f) => ({ ...f, options: Array.isArray(f.options) ? [...f.options] : [] })) : [];
+    const shownLabel = isEn() ? displayLabel(item) : rawLabel;
+    const shownPrompt = isEn() ? displayPromptText(item, "super") : rawPrompt;
+    const shownSingle = isEn() && rawSingle ? displayPromptText(item, "pane") : rawSingle;
+    const localizedFields = isEn() ? (window.duomuPromptButtons?.displayFields?.(item) || rawFields) : rawFields;
+    const shownFields = Array.isArray(localizedFields)
+      ? localizedFields.map((f) => ({ ...f, options: Array.isArray(f.options) ? [...f.options] : [] }))
+      : [];
+    const enOrig = isEn() ? {
+      label: shownLabel !== rawLabel ? { raw: rawLabel, shown: shownLabel } : null,
+      prompt: shownPrompt !== rawPrompt ? { raw: rawPrompt, shown: shownPrompt } : null,
+      prompt_single: shownSingle !== rawSingle ? { raw: rawSingle, shown: shownSingle } : null,
+      fields: shownPrompt !== rawPrompt ? { raw: rawFields, shown: shownFields } : null,
+    } : null;
     return {
       id: item.id || "",
       builtin_id: item.builtin_id || "",
@@ -426,11 +437,11 @@
       modified: !!item.modified,
       enabled: item.enabled !== false,
       rank: item.rank || 0,
-      label: item.label || "",
+      label: shownLabel,
       label_en: item.label_en || "",
       show_label: !!item.show_label,
-      prompt: item.prompt || "",
-      prompt_single: item.prompt_single || "",
+      prompt: shownPrompt,
+      prompt_single: shownSingle,
       icon: item.icon || "sparkles",
       tone: item.tone || "analysis",
       mode: item.mode || "draft",
@@ -449,8 +460,33 @@
       when: item.when || "",
       match: item.match || "",
       follow: item.follow || "",
-      fields: Array.isArray(item.fields) ? item.fields.map((f) => ({ ...f, options: Array.isArray(f.options) ? [...f.options] : [] })) : [],
+      fields: shownFields,
+      _enOrig: enOrig,
     };
+  }
+
+  function buildSavePayload(cur) {
+    const payload = { ...cur, mounts: { ...(cur.mounts || {}) }, fields: Array.isArray(cur.fields) ? cur.fields.map((f) => ({ ...f, options: Array.isArray(f.options) ? [...f.options] : [] })) : [] };
+    const orig = cur._enOrig;
+    delete payload._enOrig;
+    if (!orig) return payload;
+    if (orig.label) {
+      if (String(payload.label || "").trim() === String(orig.label.shown || "").trim()) {
+        payload.label = orig.label.raw;
+      } else {
+        payload.label_en = String(payload.label || "").trim();
+      }
+    }
+    if (orig.prompt && String(payload.prompt || "").trim() === String(orig.prompt.shown || "").trim()) {
+      payload.prompt = orig.prompt.raw;
+      if (orig.fields && JSON.stringify(payload.fields) === JSON.stringify(orig.fields.shown)) {
+        payload.fields = orig.fields.raw;
+      }
+    }
+    if (orig.prompt_single && String(payload.prompt_single || "").trim() === String(orig.prompt_single.shown || "").trim()) {
+      payload.prompt_single = orig.prompt_single.raw;
+    }
+    return payload;
   }
 
   function renderEditorHTML(draft, errText, knownTokens = []) {
@@ -895,7 +931,7 @@
             return;
           }
           try {
-            await mutate({ action: "save", item: draft }, btn);
+            await mutate({ action: "save", item: buildSavePayload(draft) }, btn);
             editorDlg.close();
             deps.toast(tx("pb.saved", null, "已保存快捷按钮"));
           } catch (err) {

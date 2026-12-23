@@ -1013,16 +1013,41 @@ duomuApp.register(function* (shared) {
     const owner = draftOwner(form);
     await owner?.loading;
     if (input.disabled || input.readOnly || form.closest("[hidden]") || (owner && draftOwner(form) !== owner)) return false;
-    if (sourceMsg) applyMessageQuote(sourceMsg, target);
-    const attachedNative = nativeQuote ? Boolean(await nativeQuote(target.form, !!target.fallback)) : false;
-    const effectiveQuote = attachedNative ? "" : quote;
-    const value = model.quoteDraft(text, effectiveQuote);
     if (fill && duomuPromptLibrary.fields(text).length) {
       if (dock && !dock.getClientRects().length) return false;
+      const deferQuote = !!(sourceMsg || nativeQuote);
+      const fillConfirm = deferQuote ? async (resolved) => {
+        await owner?.loading;
+        await owner?.writing;
+        if (input.disabled || input.readOnly || (owner && draftOwner(form) !== owner)) return;
+        if (sourceMsg) applyMessageQuote(sourceMsg, target);
+        const attachedNative = nativeQuote ? Boolean(await nativeQuote(target.form, !!target.fallback)) : false;
+        const effectiveQuote = attachedNative ? "" : quote;
+        if (typeof onConfirm === "function") {
+          await onConfirm(resolved, effectiveQuote);
+          return;
+        }
+        const finalValue = model.quoteDraft(resolved, effectiveQuote);
+        input.value = duomuPromptLibrary.append(input.value, finalValue);
+        const ev = new Event("input", { bubbles: true });
+        ev.promptHistoryRecall = true;
+        ev.promptLibraryInsert = true;
+        input.dispatchEvent(ev);
+        input.focus({ preventScroll: true });
+        const end = input.value.length;
+        try { input.setSelectionRange?.(end, end); } catch {}
+      } : onConfirm;
       const fillDialog = shared.openBuiltinPromptFill(
         { form, input, owner },
         text,
-        { title, quote: effectiveQuote, optionalLast: !fields?.length && title === model.label("plan"), fields, onConfirm, confirmLabel },
+        {
+          title,
+          quote: deferQuote ? "" : quote,
+          optionalLast: !fields?.length && title === model.label("plan"),
+          fields,
+          onConfirm: fillConfirm,
+          confirmLabel,
+        },
       );
       if (dock && fillDialog) {
         const cbox = dock.parentElement;
@@ -1037,6 +1062,10 @@ duomuApp.register(function* (shared) {
         fillDialog.addEventListener("close", () => observer.disconnect(), { once: true });
       }
     } else {
+      if (sourceMsg) applyMessageQuote(sourceMsg, target);
+      const attachedNative = nativeQuote ? Boolean(await nativeQuote(target.form, !!target.fallback)) : false;
+      const effectiveQuote = attachedNative ? "" : quote;
+      const value = model.quoteDraft(text, effectiveQuote);
       input.value = duomuPromptLibrary.append(input.value, value);
       input.dispatchEvent(new Event("input", { bubbles: true }));
       input.focus({ preventScroll: true });
@@ -1128,9 +1157,9 @@ duomuApp.register(function* (shared) {
       sourceMsg: opts.sourceMsg,
       nativeQuote: opts.nativeQuote,
       confirmLabel: canDirectSend ? tx("直接发送", "Send") : undefined,
-      onConfirm: canDirectSend ? async (resolved) => {
+      onConfirm: canDirectSend ? async (resolved, effectiveQuote = quote) => {
         try {
-          await target.form._sendText(model.quoteDraft(resolved, quote), { includeReply: !!opts.sourceMsg });
+          await target.form._sendText(model.quoteDraft(resolved, effectiveQuote), { includeReply: !!opts.sourceMsg });
         } catch (err) {
           shared.toast(err.message, "attn");
         }

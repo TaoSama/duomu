@@ -471,7 +471,7 @@
       if (!m || typeof m.id !== "string") return;
       if (m.type === "add" && m.to === tab && Number.isFinite(m.until) && m.until >= Date.now()) {
         try {
-          if (await receive(m.quote, m.target, m.until)) channel.postMessage({ type: "received", id: m.id, from: tab });
+          if (await receive(m.quote, m.target, m.until, m.meta)) channel.postMessage({ type: "received", id: m.id, from: tab });
         } catch (err) { console.warn("接收文件引用：", err); }
       }
       if (m.type === "received") {
@@ -479,14 +479,14 @@
         if (request?.to === m.from) request.finish(true);
       }
     };
-    return (to, target, quote) => {
+    return (to, target, quote, meta) => {
       if (!to || !target || to === tab) return Promise.resolve(false);
       return new Promise((resolve) => {
         const id = crypto.getRandomValues(new Uint32Array(4)).join("-"), ms = 800;
         const finish = (ok) => { clearTimeout(timer); waiting.delete(id); resolve(ok); };
         const timer = setTimeout(() => finish(false), ms);
         waiting.set(id, { to, finish });
-        channel.postMessage({ type: "add", id, to, target, quote, until: Date.now() + ms });
+        channel.postMessage({ type: "add", id, to, target, quote, meta, until: Date.now() + ms });
       });
     };
   }

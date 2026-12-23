@@ -3091,3 +3091,148 @@ func TestPromptButtonsDefaultsSyncAndUpgradeMigration(t *testing.T) {
 		}
 	}
 }
+
+func TestPromptButtonsLegacyModeRankMigrationAndCollisions(t *testing.T) {
+	defs := defaultPromptButtons()
+	defByID := make(map[string]PromptButtonConfig, len(defs))
+	for _, d := range defs {
+		defByID[d.ID] = d
+	}
+
+	// Build a full legacy v1 snapshot using pre-sync ranks (5,10,20,...,55,...,110,120,130,140,150)
+	// and pre-sync modes (continue=draft, summary=draft, edit=fill+legacy prompt) plus retired reply.
+	legacyFull := make([]PromptButtonConfig, 0, len(defs)+1)
+	for _, d := range defs {
+		it := clonePromptButton(d)
+		if spec, ok := legacyBuiltinDefaults[d.ID]; ok {
+			it.Rank = spec.rank
+			if spec.mode != "" {
+				it.Mode = spec.mode
+			}
+		}
+		if d.ID == "edit" {
+			it.Prompt = legacyDefaultEditPrompt
+			it.Fields = []PromptButtonField{{Name: "修改要求", Type: "text"}}
+		}
+		legacyFull = append(legacyFull, it)
+	}
+	legacyFull = append(legacyFull, PromptButtonConfig{
+		ID: "reply", BuiltinID: "reply", Enabled: true, Rank: 130,
+		Label: "拟回复草稿", Prompt: "legacy reply", Icon: "message-square-reply", Tone: "language", Mode: "preview",
+		Mounts: PromptButtonMounts{Dock: "none", Inbox: "ai"}, Builtin: true,
+	})
+
+	// 1. Loading full legacy snapshot migrates continue/summary/edit mode and all ranks to 10..150 cleanly without collisions.
+	s, _ := newHandoverTestEnv(t)
+	s.ext = newExtHost(s, s.sup, s.home)
+	if err := s.savePromptButtonsLocked(PromptButtonsConfig{Version: 1, Items: legacyFull}); err != nil {
+		t.Fatalf("seed legacy full snapshot: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	s.superPromptButtonsGet(rec, httptest.NewRequest("GET", "/api/prompt-buttons", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET view failed: %d %s", rec.Code, rec.Body)
+	}
+	var view PromptButtonsView
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+		t.Fatalf("decode view: %v", err)
+	}
+	if len(view.Items) != 15 {
+		t.Fatalf("want 15 items after full legacy migration, got %d", len(view.Items))
+	}
+	for i, it := range view.Items {
+		wantDef := defs[i]
+		if it.ID != wantDef.ID || it.Rank != wantDef.Rank || it.Mode != wantDef.Mode || it.Modified {
+			t.Fatalf("slot %d mismatch: got id=%q rank=%d mode=%q modified=%v; want id=%q rank=%d mode=%q modified=false",
+				i, it.ID, it.Rank, it.Mode, it.Modified, wantDef.ID, wantDef.Rank, wantDef.Mode)
+		}
+	}
+
+	// 2. Importing full legacy snapshot also migrates mode & ranks and rejects collisions.
+	impBody, err := json.Marshal(map[string]any{
+		"action": "import",
+		"config": map[string]any{
+			"format":  promptButtonsExportFormat,
+			"version": promptButtonsConfigVersion,
+			"items":   legacyFull,
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal import: %v", err)
+	}
+	impRec := httptest.NewRecorder()
+	s.superPromptButtonsPost(impRec, httptest.NewRequest("POST", "/api/prompt-buttons", bytes.NewReader(impBody)))
+	if impRec.Code != http.StatusOK {
+		t.Fatalf("legacy full import failed: %d %s", impRec.Code, impRec.Body)
+	}
+	var impView PromptButtonsView
+	_ = json.Unmarshal(impRec.Body.Bytes(), &impView)
+	for i, it := range impView.Items {
+		if it.ID != defs[i].ID || it.Rank != defs[i].Rank || it.Mode != defs[i].Mode || it.Modified {
+			t.Fatalf("imported slot %d mismatch: got id=%q rank=%d mode=%q modified=%v; want id=%q rank=%d mode=%q",
+				i, it.ID, it.Rank, it.Mode, it.Modified, defs[i].ID, defs[i].Rank, defs[i].Mode)
+		}
+	}
+
+	// 3. Partial legacy snapshot: user toggled continue off (legacy rank 5, draft) and edited diff (legacy rank 30) & summary prompt (legacy rank 20, draft).
+	// Ranks migrate to 10/30/40 (zero collision with un-overridden plan=20 / summary=30), untouched continue mode migrates to send while keeping enabled=false,
+	// and user-edited summary keeps custom prompt & draft mode.
+	contOff := clonePromptButton(defByID["continue"])
+	contOff.Enabled = false
+	contOff.Rank = 5
+	contOff.Mode = "draft"
+
+	sumEdited := clonePromptButton(defByID["summary"])
+	sumEdited.Rank = 20
+	sumEdited.Mode = "draft"
+	sumEdited.Prompt = "用户自定义总结提示词"
+
+	diffEdited := clonePromptButton(defByID["diff"])
+	diffEdited.Rank = 30
+	diffEdited.Prompt = "用户自定义 diff 审查"
+
+	mergedPartial, _, _ := mergePromptButtons(PromptButtonsConfig{
+		Version: 1,
+		Items:   []PromptButtonConfig{contOff, sumEdited, diffEdited},
+	})
+	for i, it := range mergedPartial {
+		if it.ID != defs[i].ID || it.Rank != defs[i].Rank {
+			t.Fatalf("partial legacy order/rank collision at %d: got id=%q rank=%d, want id=%q rank=%d", i, it.ID, it.Rank, defs[i].ID, defs[i].Rank)
+		}
+	}
+	if mergedPartial[0].Enabled || mergedPartial[0].Mode != "send" {
+		t.Fatalf("continue should migrate to send while keeping enabled=false: %+v", mergedPartial[0])
+	}
+	if mergedPartial[2].Prompt != "用户自定义总结提示词" || mergedPartial[2].Mode != "draft" || !mergedPartial[2].Modified {
+		t.Fatalf("user-edited summary should preserve custom prompt and draft mode: %+v", mergedPartial[2])
+	}
+	if mergedPartial[3].Prompt != "用户自定义 diff 审查" || !mergedPartial[3].Modified {
+		t.Fatalf("user-edited diff should preserve custom prompt: %+v", mergedPartial[3])
+	}
+
+	// 4. Explicit user reorder (plan before continue) must be strictly preserved.
+	reordered := make([]PromptButtonConfig, 0, len(defs))
+	order := append([]PromptButtonConfig{defByID["plan"], defByID["continue"]}, defs[2:]...)
+	for i, d := range order {
+		it := clonePromptButton(d)
+		it.Rank = (i + 1) * 10
+		reordered = append(reordered, it)
+	}
+	mergedReordered, _, _ := mergePromptButtons(PromptButtonsConfig{Version: 1, Items: reordered})
+	if mergedReordered[0].ID != "plan" || mergedReordered[0].Rank != 10 || mergedReordered[1].ID != "continue" || mergedReordered[1].Rank != 20 {
+		t.Fatalf("explicit user reorder was clobbered: [0]=%s(%d) [1]=%s(%d)", mergedReordered[0].ID, mergedReordered[0].Rank, mergedReordered[1].ID, mergedReordered[1].Rank)
+	}
+
+	// 5. New-version user deliberately switching continue or summary back to draft (at new rank 10 / 30) must NOT be reverted to send.
+	contDraft := clonePromptButton(defByID["continue"])
+	contDraft.Mode = "draft"
+	sumDraft := clonePromptButton(defByID["summary"])
+	sumDraft.Mode = "draft"
+	mergedIntentional, _, _ := mergePromptButtons(PromptButtonsConfig{Version: 1, Items: []PromptButtonConfig{contDraft, sumDraft}})
+	if mergedIntentional[0].Mode != "draft" || !mergedIntentional[0].Modified {
+		t.Fatalf("intentional continue draft mode should be preserved: %+v", mergedIntentional[0])
+	}
+	if mergedIntentional[2].Mode != "draft" || !mergedIntentional[2].Modified {
+		t.Fatalf("intentional summary draft mode should be preserved: %+v", mergedIntentional[2])
+	}
+}

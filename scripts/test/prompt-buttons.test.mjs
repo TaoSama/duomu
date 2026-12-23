@@ -7,6 +7,7 @@ const root = new URL("../../", import.meta.url);
 const read = (file) => readFileSync(new URL(file, root), "utf8");
 function model(lang = "zh") {
   const window = lang === "en" ? { DuomuI18n: { isEn: () => true } } : {};
+  runInNewContext(read("web/prompt-buttons-presets.js"), { window });
   runInNewContext(read("web/prompt-buttons.js"), { window });
   return window.duomuPromptButtons;
 }
@@ -67,6 +68,42 @@ test("English mode has zero Chinese character leaks across all 15 built-in defau
   assert.deepEqual(Array.from(dict["pb.starterAddedPausedToast"]), ["已添加「{name}」（未启用）", "Added \"{name}\" (disabled)"]);
   assert.match(dict["pb.resetAllText"][0], /15/);
   assert.match(dict["pb.resetAllText"][1], /15/);
+
+  // Verify all 13 Pro starter templates localize cleanly in English (label, prompt, and parameter fields).
+  const starterEntries = Object.entries(m.STARTER_EN);
+  assert.equal(starterEntries.length, 13);
+  for (const [sid, st] of starterEntries) {
+    const addedItem = {
+      id: `pb_${sid}`,
+      starter_id: sid,
+      builtin: false,
+      enabled: true,
+      label: st.label_zh,
+      label_en: st.label_en,
+      prompt: st.prompt_zh,
+      fields: [],
+      mode: "draft",
+      mounts: { dock: "top" },
+    };
+    const enLabel = m.displayLabel(addedItem);
+    const enPrompt = m.displayPrompt(addedItem);
+    assert.equal(hanzi.test(enLabel), false, `starter ${sid} label leaked hanzi: ${enLabel}`);
+    assert.equal(hanzi.test(enPrompt), false, `starter ${sid} prompt leaked hanzi: ${enPrompt}`);
+    for (const f of m.displayFields(addedItem)) {
+      assert.equal(hanzi.test(f.name), false, `starter ${sid} field name leaked hanzi: ${f.name}`);
+      for (const opt of f.options || []) {
+        assert.equal(hanzi.test(opt), false, `starter ${sid} option leaked hanzi: ${opt}`);
+      }
+    }
+  }
+
+  // Verify split presets module stays <=500 lines and is wired into index.html & scripts/demo.sh.
+  assert.ok(read("web/prompt-buttons-presets.js").split("\n").length <= 500);
+  assert.ok(read("web/prompt-buttons.js").split("\n").length <= 500);
+  const indexHtml = read("web/index.html");
+  assert.ok(indexHtml.includes('<script src="/prompt-buttons-presets.js"></script>'));
+  assert.ok(indexHtml.indexOf('/prompt-buttons-presets.js') < indexHtml.indexOf('/prompt-buttons.js'));
+  assert.ok(read("scripts/demo.sh").includes("web/prompt-buttons-presets.js"));
 });
 
 test("error state is structured, scoped, and cleared by activity", () => {
