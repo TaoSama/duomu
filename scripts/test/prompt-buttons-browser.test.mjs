@@ -49,7 +49,7 @@ test("default-on shortcuts can be disabled and restored independently of colon p
   withPage({}, async (page) => {
     const summary = action(page, "#super-composer", "总结进展");
     await summary.click({ timeout: 5000 });
-    assert.match(await page.inputValue("#super-input"), /多件事并行/);
+    await page.waitForFunction(() => window.promptTestRequests.some((r) => r.path === "/api/super/say" && /多件事并行/.test(r.body?.text || "")));
     assert.equal(await action(page, "#super-composer", "对比方案").count(), 0);
     await page.locator("#super-composer .attach").click();
     await page.locator('.attach-menu [data-attach="prompts"]').click();
@@ -337,7 +337,7 @@ test("writable external session isolates actual failures, transient retries and 
   withPage({ hash: "#/x/cd-2" }, async (page) => {
     const failure = action(page, "#x-composer", "排查失败");
     await action(page, "#x-composer", "总结进展").click();
-    assert.match(await page.inputValue("#x-input"), /这「一件事」/);
+    await page.waitForFunction(() => window.promptTestRequests.some((r) => r.path === "/api/external/cd-2/send" && /这「一件事」/.test(r.body?.text || "")));
     await externalSignal(page, "load-error", { retrying: true });
     assert.equal(await failure.count(), 0);
     await externalSignal(page, "run-error", { error: "测试失败" });
@@ -406,7 +406,7 @@ for (const width of [1440, 1080, 960, 390]) {
       await page.keyboard.press("Escape");
       await page.locator("dialog.prompt-result-sheet").waitFor({ state: "hidden" });
       await summary.click();
-      assert.match(await page.inputValue("#input"), /timeline/);
+      await page.waitForFunction(() => window.promptTestRequests.some((r) => r.path.startsWith("/api/panes/") && /timeline/.test(r.body?.text || "")));
     }));
 }
 
@@ -459,7 +459,7 @@ test("main Router error stays out of the single-topic drawer", { skip: !playwrig
   withPage({}, async (page) => {
     const topic = page.locator("#super-thread [data-pt-open]").last();
     await topic.click();
-    await action(page, "#run-composer", "总结进展").click();
+    await action(page, "#run-composer", "总结进展").click({ modifiers: ["Control"] });
     assert.match(await page.inputValue("#run-input"), /这「一件事」/);
     await page.evaluate(async () => {
       const response = await fetch("/api/super");
@@ -469,6 +469,9 @@ test("main Router error stays out of the single-topic drawer", { skip: !playwrig
     });
     assert.equal(await action(page, "#run-composer", "排查失败").count(), 0);
     await action(page, "#super-composer", "排查失败").waitFor();
+    await page.fill("#run-input", "");
+    await action(page, "#run-composer", "总结进展").click();
+    await page.waitForFunction(() => window.promptTestRequests.some((r) => r.path === "/api/super/say" && /这「一件事」/.test(r.body?.text || "")));
   }));
 
 test("read-only external previews can carry the result back to main without sending", { skip: !playwright }, () =>
@@ -485,11 +488,12 @@ test("read-only external previews can carry the result back to main without send
     assert.equal(await page.evaluate(() => window.promptTestRequests.filter((r) => r.path === "/api/super/say").length), 0);
   }));
 
-test("extension settings panel manages all 16 defaults, edits, resets, custom buttons, Pro starters, import/export, and preview engine", { skip: !playwright }, () =>
+test("extension settings panel manages all 15 defaults, edits, resets, custom buttons, Pro starters, import/export, and preview engine", { skip: !playwright }, () =>
   withPage({ hash: "#/auto/hooks/ext/prompt-buttons" }, async (page) => {
     const mount = page.locator("#pb-panel-mount");
     await mount.locator("[data-pb-defaults-card]").waitFor();
-    assert.equal(await mount.locator("[data-pb-defaults-card] [data-pb-item]").count(), 16);
+    assert.equal(await mount.locator("[data-pb-defaults-card] [data-pb-item]").count(), 15);
+    assert.equal(await mount.locator('[data-pb-item="reply"]').count(), 0);
     await mount.locator('[data-pb-item="continue"] .pb-row-name', { hasText: "是的，继续" }).waitFor();
 
     // Toggle built-in "plan" off and verify it vanishes in #super-composer.
@@ -535,6 +539,8 @@ test("extension settings panel manages all 16 defaults, edits, resets, custom bu
     // Return to settings: add a Pro starter, switch preview engine to small-model, test import dialog.
     await page.evaluate(() => { location.hash = "#/auto/hooks/ext/prompt-buttons"; });
     await mount.locator("[data-pb-starters-fold] > summary").click();
+    assert.equal(await mount.locator('[data-pb-add-starter-paused="pro-pr-summary"]').innerText(), "添加但不启用");
+    assert.equal(await mount.locator("text=先暂停添加").count(), 0);
     await mount.locator('[data-pb-add-starter="pro-pr-summary"]').click();
     await mount.locator('[data-pb-starter="pro-pr-summary"] .pill.ok').waitFor();
 
@@ -567,16 +573,19 @@ test("extension settings panel manages all 16 defaults, edits, resets, custom bu
     assert.equal(await mount.locator("[data-pb-custom-card] [data-pb-item]").count(), 2);
 
     // P1-3: editing a select parameter preserves a non-first default value (via custom .pick UI).
-    await mount.locator('[data-pb-edit="reply"]').click();
+    await mount.locator('[data-pb-add-starter="pro-multi-translate"]').click();
+    await mount.locator('[data-pb-starter="pro-multi-translate"] .pill.ok').waitFor();
+    const multiId = await mount.locator('[data-pb-custom-card] .pb-row:has-text("多语种精翻")').getAttribute("data-pb-item");
+    await mount.locator(`[data-pb-edit="${multiId}"]`).click();
     await editor.waitFor();
-    await editor.locator('[data-pb-param="语气"] .pick').last().click();
-    await page.locator('.pick-pop [role="option"]', { hasText: "正式礼貌" }).click();
+    await editor.locator('[data-pb-param="目标语言"] .pick').last().click();
+    await page.locator('.pick-pop [role="option"]', { hasText: "日文" }).click();
     await editor.locator("[data-pb-ed-save]").click();
     await editor.waitFor({ state: "hidden" });
-    await mount.locator('[data-pb-edit="reply"]').click();
+    await mount.locator(`[data-pb-edit="${multiId}"]`).click();
     await editor.waitFor();
-    assert.equal(await editor.locator('select[data-pb-param-def="0"]').inputValue(), "正式礼貌");
-    await editor.locator("[data-pb-ed-reset]").click();
+    assert.equal(await editor.locator('select[data-pb-param-def="0"]').inputValue(), "日文");
+    await editor.locator("[data-pb-ed-close]").first().click();
     await editor.waitFor({ state: "hidden" });
 
     // P1-2: describe-to-configure generates and adds a custom button.
@@ -587,7 +596,7 @@ test("extension settings panel manages all 16 defaults, edits, resets, custom bu
     await descDlg.locator("[data-pb-desc-preview]").waitFor({ state: "visible" });
     await descDlg.locator("[data-pb-desc-apply]").click();
     await descDlg.waitFor({ state: "hidden" });
-    assert.equal(await mount.locator("[data-pb-custom-card] [data-pb-item]").count(), 3);
+    assert.equal(await mount.locator("[data-pb-custom-card] [data-pb-item]").count(), 4);
   }));
 
 test("R1 fixes: streaming SSE preview, Finder fallback, right-click pause+undo, and inbox chip modes", { skip: !playwright }, async () => {
@@ -652,7 +661,8 @@ test("R1 fixes: streaming SSE preview, Finder fallback, right-click pause+undo, 
     await page.locator('.conv-card').waitFor();
     assert.equal(await page.locator('.conv-dock[data-mode="reply"] [data-prompt-button]').count(), 0);
     await page.locator('[data-conv-mode="ai"]').click();
-    await page.locator('.conv-quick-row[data-conv-quick-mode="ai"] [data-prompt-button="reply"]').waitFor();
+    assert.equal(await page.locator('.conv-quick-row[data-conv-quick-mode="ai"] [data-prompt-button="reply"]').count(), 0);
+    await page.locator('.conv-quick-row[data-conv-quick-mode="ai"] [data-conv-ai-quick]').first().waitFor();
     await page.locator('[data-conv-mode="collie"]').click();
     const tasksChip = page.locator('.conv-quick-row[data-conv-quick-mode="duomu"] [data-prompt-button="tasks"]');
     await tasksChip.waitFor();
@@ -674,15 +684,18 @@ test("R1 fixes: streaming SSE preview, Finder fallback, right-click pause+undo, 
   });
 });
 
-test("default continue button appears in main and external composers with hover tooltip and draft insert", { skip: !playwright }, async () => {
+test("default continue button appears in main and external composers with hover tooltip, direct send, and Ctrl+click draft", { skip: !playwright }, async () => {
   await withPage({ width: 1440, height: 900, hash: "#/collie" }, async (page) => {
     const cont = action(page, "#super-composer", "是的，继续");
     await cont.waitFor();
     await cont.hover();
     assert.equal(await cont.getAttribute("data-prompt-tip"), "是的，继续");
     await capture(page, "continue-main-1440");
-    await cont.click();
+    await cont.click({ modifiers: ["Control"] });
     assert.equal(await page.inputValue("#super-input"), "是的，继续");
+    await page.fill("#super-input", "");
+    await cont.click();
+    await page.waitForFunction(() => window.promptTestRequests.some((r) => r.path === "/api/super/say" && r.body?.text === "是的，继续"));
   });
   await withPage({ width: 1440, height: 900, hash: "#/x/cd-2" }, async (page) => {
     const cont = action(page, "#x-composer", "是的，继续");
@@ -691,7 +704,7 @@ test("default continue button appears in main and external composers with hover 
     assert.equal(await cont.getAttribute("data-prompt-tip"), "是的，继续");
     await capture(page, "continue-external-1440");
     await cont.click();
-    assert.equal(await page.inputValue("#x-input"), "是的，继续");
+    await page.waitForFunction(() => window.promptTestRequests.some((r) => r.path === "/api/external/cd-2/send" && r.body?.text === "是的，继续"));
   });
 });
 
@@ -703,7 +716,7 @@ test("extension settings layout stays overflow-free across 1440/960/390 in light
         await page.evaluate((t) => { document.documentElement.dataset.theme = t; }, theme);
         const mount = page.locator("#pb-panel-mount");
         await mount.locator("[data-pb-defaults-card]").waitFor();
-        assert.equal(await mount.locator("[data-pb-defaults-card] [data-pb-item]").count(), 16);
+        assert.equal(await mount.locator("[data-pb-defaults-card] [data-pb-item]").count(), 15);
         const metrics = await page.evaluate(() => {
           const rowActs = [...document.querySelectorAll(".pb-row-acts")].map((el) => ({
             cw: el.clientWidth, sw: el.scrollWidth,
@@ -739,9 +752,15 @@ test("extension settings layout stays overflow-free across 1440/960/390 in light
           assert.equal(box.docOverflow, 0);
           await longName.scrollIntoViewIfNeeded();
           await capture(page, "pb-long-label-390-light");
+          await mount.locator("[data-pb-starters-fold] > summary").click();
+          const starterAddDisabled = mount.locator('[data-pb-add-starter-paused="pro-pr-summary"]');
+          await starterAddDisabled.waitFor({ state: "visible" });
+          assert.equal(await starterAddDisabled.innerText(), "添加但不启用");
+          const starterOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+          assert.equal(starterOverflow, 0, `mobile 390px starters overflow: ${starterOverflow}px`);
         }
         if (width === 1440 && theme === "light") {
-          await mount.locator('[data-pb-edit="reply"]').click();
+          await mount.locator('[data-pb-edit="plan"]').click();
           await page.locator("dialog.pb-editor-sheet").waitFor();
           await capture(page, "pb-editor-1440-light");
           await page.locator("dialog.pb-editor-sheet [data-pb-ed-close]").first().click();
@@ -1465,4 +1484,151 @@ test("prompt buttons settings: opening prompt library loads templates, creates n
       assert.ok(overflow <= 1, `${vp.label}: unexpected horizontal overflow ${overflow}px`);
     });
   }
+});
+
+test("defaults sync: no reply preset, edit uses native quote without modal on desktop & mobile, and English has zero hanzi leaks", { skip: !playwright }, async () => {
+  // 1. Desktop 1440x900: selecting chat text and clicking "只改这一段" mounts native quote + prefills input with no modal.
+  await withPage({ width: 1440, height: 900, hash: "#/collie" }, async (page) => {
+    const para = page.locator("#super-thread .msg.assistant:has(.chat-quote-body p)").last().locator(".chat-quote-body p").first();
+    await para.waitFor();
+    const expectedText = await para.evaluate((node) => {
+      node.scrollIntoView({ block: "center" });
+      const text = node.firstChild;
+      const range = new Range();
+      range.setStart(text, 0);
+      range.setEnd(text, Math.min(28, text.length));
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      return range.toString();
+    });
+    const editBtn = action(page, ".chat-quote-bar", "只改这一段");
+    await editBtn.waitFor({ state: "visible" });
+    await editBtn.click();
+
+    // No parameter fill modal opens.
+    assert.equal(await page.locator("dialog#prompt-library[open]").count(), 0);
+    // Native quote box mounts with the selected passage.
+    const qd = page.locator("#super-composer .qd:not([hidden])");
+    await qd.waitFor({ state: "visible" });
+    assert.match(await qd.locator(".qd-q").first().innerText(), new RegExp(expectedText.slice(0, 12).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    // Composer textarea is filled directly with "只改这一段" (no duplicated "> ..." markdown prefix) and focused.
+    assert.equal(await page.inputValue("#super-input"), "只改这一段");
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "super-input");
+
+    // Pressing Enter sends the native formatted quote + "只改这一段".
+    await page.locator("#super-input").press("Enter");
+    await page.waitForFunction(() => window.promptTestRequests.some((r) => r.path === "/api/super/say" && r.body?.text?.includes("只改这一段")));
+    const sent = await page.evaluate(() => window.promptTestRequests.find((r) => r.path === "/api/super/say" && r.body?.text?.includes("只改这一段")).body.text);
+    assert.match(sent, /^\[引用 1\] 聊天消息 /);
+    assert.match(sent, /\n\n只改这一段$/);
+
+    // File reader selection -> "只改这一段" attaches native file quote + prefills composer without modal.
+    // Non-HTTPS test origin has no crypto.subtle; attach X-File-Version just like the real Hub does.
+    await page.evaluate(() => {
+      const orig = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const res = await orig(input, init);
+        const url = typeof input === "string" ? input : input?.url || "";
+        if (url.includes("/api/file") && res.ok && !res.headers.get("X-File-Version")) {
+          const headers = new Headers(res.headers);
+          headers.set("X-File-Version", "a1b2c3d");
+          return new Response(await res.blob(), { status: res.status, headers });
+        }
+        return res;
+      };
+    });
+    await page.locator("#super-thread a.fpath", { hasText: "CHANGELOG.md" }).first().click();
+    await page.locator("#fv-body [data-source-line]").first().waitFor({ state: "visible" });
+    await page.evaluate(() => {
+      const el = document.querySelector("#fv-body [data-source-line]");
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      const t = walker.nextNode();
+      const range = new Range();
+      range.setStart(t, 0);
+      range.setEnd(t, Math.min(20, t.length));
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+    });
+    const fileEditBtn = page.locator('.qbar:not(.chat-quote-bar):not([hidden]) [data-prompt-button="edit"]');
+    await fileEditBtn.waitFor({ state: "visible" });
+    await fileEditBtn.click();
+    assert.equal(await page.locator("dialog#prompt-library[open]").count(), 0);
+    await page.locator("#super-composer .qd:not([hidden]) .qd-src", { hasText: "CHANGELOG.md" }).waitFor({ state: "visible" });
+    assert.equal(await page.inputValue("#super-input"), "只改这一段");
+  });
+
+  // 2. Desktop pane selection -> "只改这一段" attaches native #pane-re-draft quote + prefills #input without modal.
+  await withPage({ width: 1440, height: 900, hash: "#/p/w3%3Ap1" }, async (page) => {
+    const msg = page.locator("#thread .msg.assistant p").first();
+    await msg.waitFor();
+    await selectMessage(msg);
+    const editBtn = action(page, ".chat-quote-bar", "只改这一段");
+    await editBtn.waitFor({ state: "visible" });
+    await editBtn.click();
+    assert.equal(await page.locator("dialog#prompt-library[open]").count(), 0);
+    await page.locator("#pane-re-draft:not([hidden])").waitFor({ state: "visible" });
+    assert.equal(await page.inputValue("#input"), "只改这一段");
+  });
+
+  // 3. Mobile 390x844: selection -> "只改这一段" mounts native quote, fills input without modal, zero overflow.
+  await withPage({ width: 390, height: 844, mobile: true, hash: "#/collie" }, async (page) => {
+    const para = page.locator("#super-thread .msg.assistant:has(.chat-quote-body p)").last().locator(".chat-quote-body p").first();
+    await para.waitFor();
+    await selectMessage(para);
+    const editBtn = action(page, ".chat-quote-bar", "只改这一段");
+    await editBtn.waitFor({ state: "visible" });
+    await editBtn.tap();
+    assert.equal(await page.locator("dialog#prompt-library[open]").count(), 0);
+    await page.locator("#super-composer .qd:not([hidden])").waitFor({ state: "visible" });
+    assert.equal(await page.inputValue("#super-input"), "只改这一段");
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(overflow <= 1, `mobile 390px overflow after edit quote: ${overflow}px`);
+  });
+
+  // 4. English mode: zero Chinese character leaks in settings panel, Quick Finder, edit native quote, and continue/summary direct send.
+  await withPage({ width: 1440, height: 900, hash: "#/auto/hooks/ext/prompt-buttons" }, async (page) => {
+    await page.evaluate(() => { window.DuomuI18n.setLang("en"); });
+    const mount = page.locator("#pb-panel-mount");
+    await mount.locator("[data-pb-defaults-card]").waitFor();
+    assert.equal(await mount.locator("[data-pb-defaults-card] [data-pb-item]").count(), 15);
+    assert.equal(await mount.locator('[data-pb-item="reply"]').count(), 0);
+
+    // Open Pro starters too so every card in settings is checked for zero Hanzi.
+    await mount.locator("[data-pb-starters-fold] > summary").click();
+    assert.equal(await mount.locator('[data-pb-add-starter-paused="pro-pr-summary"]').innerText(), "Add disabled");
+    const settingsText = await mount.innerText();
+    const hanziInSettings = settingsText.match(/[\u4e00-\u9fff]+/g) || [];
+    assert.deepEqual(hanziInSettings, [], `English settings panel leaked Chinese: ${hanziInSettings.join(", ")}`);
+
+    // Check Quick Finder (Ctrl+.) in English mode has zero Hanzi.
+    await page.keyboard.press("Control+.");
+    const finder = page.locator("dialog.prompt-finder-sheet");
+    await finder.waitFor({ state: "visible" });
+    const finderText = await finder.innerText();
+    const hanziInFinder = finderText.match(/[\u4e00-\u9fff]+/g) || [];
+    assert.deepEqual(hanziInFinder, [], `English quick finder leaked Chinese: ${hanziInFinder.join(", ")}`);
+    await page.keyboard.press("Escape");
+
+    // In main chat English mode: "Edit only this passage" uses native quote + English prompt; "Yes, continue" & "Summarize progress" direct-send English prompts.
+    await page.evaluate(() => { location.hash = "#/collie"; });
+    const para = page.locator("#super-thread .msg.assistant:has(.chat-quote-body p)").last().locator(".chat-quote-body p").first();
+    await para.waitFor();
+    await selectMessage(para);
+    const editEn = action(page, ".chat-quote-bar", "Edit only this passage");
+    await editEn.waitFor({ state: "visible" });
+    await editEn.click();
+    assert.equal(await page.locator("dialog#prompt-library[open]").count(), 0);
+    await page.locator("#super-composer .qd:not([hidden])").waitFor({ state: "visible" });
+    assert.equal(await page.inputValue("#super-input"), "Edit only this passage");
+    await page.locator("#super-composer .qd [data-q-remove]").first().click();
+    await page.fill("#super-input", "");
+
+    await action(page, "#super-composer", "Yes, continue").click();
+    await page.waitForFunction(() => window.promptTestRequests.some((r) => r.path === "/api/super/say" && r.body?.text === "Yes, continue"));
+
+    await action(page, "#super-composer", "Summarize progress").click();
+    await page.waitForFunction(() => window.promptTestRequests.some((r) => r.path === "/api/super/say" && /parallel multi-item progress report/.test(r.body?.text || "")));
+    const sumSent = await page.evaluate(() => window.promptTestRequests.find((r) => r.path === "/api/super/say" && /parallel multi-item progress report/.test(r.body?.text || "")).body.text);
+    assert.equal(/[\u4e00-\u9fff]/.test(sumSent), false, `English summary prompt leaked Chinese: ${sumSent}`);
+  });
 });

@@ -327,9 +327,47 @@ duomuApp.register(function* (shared) {
   async function apply(button, quote, msgEl) {
     if (button.dataset?.promptButton) {
       const kind = pending?.surface.kind || lastSurface?.kind;
+      const info = msgEl ? (shared.threadQuoteInfo?.(msgEl, quote.text) || null) : null;
+      const nativeQuote = msgEl
+        ? async (_targetForm, fallback) => {
+          if (!fallback && info?.apply) {
+            info.apply();
+            return true;
+          }
+          if (quote.topic) {
+            shared.setReply?.({ id: quote.entry, who: quote.who, text: quote.text, topic: quote.topic }, { focus: false });
+            return true;
+          }
+          if (shared.setReply) {
+            shared.setReply({ who: quote.who || "", text: quote.text }, { focus: false });
+            return true;
+          }
+          return false;
+        }
+        : async (targetForm) => {
+          const form = targetForm || document.querySelector("#super-composer");
+          const optDraft = form?._optDraft?.();
+          if (optDraft) {
+            if (form.closest("[hidden]")) return false;
+            const q = { ...quote, id: duomuShareStorage.newID() };
+            optDraft.quotes.push(q);
+            form._refreshQuotes(optDraft);
+            form._revealQuote(q.id);
+            return true;
+          }
+          const draft = form?._selectDraft?.();
+          if (!draft) return false;
+          if (draft.loading) await draft.loading;
+          if (form._selectDraft() !== draft || form.closest("[hidden]")) return false;
+          const q = { ...quote, id: duomuShareStorage.newID() };
+          draft.quotes.push(q);
+          form._refreshQuotes(draft);
+          form._revealQuote(q.id);
+          return true;
+        };
       getSelection().removeAllRanges();
       clear();
-      try { await shared.promptAction(button.dataset.promptButton, quote.text, kind); }
+      try { await shared.promptAction(button.dataset.promptButton, quote.text, kind, null, null, null, { nativeQuote }); }
       catch (err) { shared.toast(err.message, "attn"); }
       return;
     }

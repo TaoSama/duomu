@@ -294,11 +294,12 @@
       const { cur, text, a, b, heading, copyText, kind, url, sheet } = pending;
       try {
         const prompt = e.target.closest("[data-prompt-button]");
-        if (prompt) await promptAction(prompt.dataset.promptButton, text);
-        else if (e.target.closest("[data-quote-copy]")) await copy(copyText || text, tx("qt.copiedSelected", "已复制选中的文字"));
-        else await add({ a, b, heading, text, version: cur.version, partial: cur.partial, node: cur.node,
+        const fileQuote = { a, b, heading, text, version: cur.version, partial: cur.partial, node: cur.node,
           path: cur.path, machine: cur.machine, at: cur.at, code: cur.code,
-          ...(kind === "lark" && { kind, url, sheet, title: cur.title, label: cur.label }) }, getView());
+          ...(kind === "lark" && { kind, url, sheet, title: cur.title, label: cur.label }) };
+        if (prompt) await promptAction(prompt.dataset.promptButton, text, fileQuote, getView());
+        else if (e.target.closest("[data-quote-copy]")) await copy(copyText || text, tx("qt.copiedSelected", "已复制选中的文字"));
+        else await add(fileQuote, getView());
         if (pending?.cur === cur && pending.text === text) {
           gutter = null;
           hide();

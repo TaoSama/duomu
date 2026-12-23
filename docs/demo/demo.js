@@ -2165,9 +2165,11 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
           }
           const seenB = new Set(), seenC = new Set();
           const next = [];
+          const retiredBuiltins = new Set(["reply"]);
           for (const rawItem of cfg.items) {
             const item = JSON.parse(JSON.stringify(rawItem));
             if (item.builtin_id) {
+              if (retiredBuiltins.has(item.builtin_id)) continue;
               if (!defMap.has(item.builtin_id) || seenB.has(item.builtin_id)) return json({ error: `无效或重复的内置 ID: ${item.builtin_id}` }, 400);
               seenB.add(item.builtin_id);
             } else {

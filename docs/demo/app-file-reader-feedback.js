@@ -290,13 +290,17 @@ duomuApp.register(function* (shared) {
     closeFeedbackToast = (0, shared.toast)(message, "", { nearFile: true, action: { label: globalThis.DuomuI18n?.t("qt.backToWrite") ?? "回去写意见", onClick: () => focusFeedback(t, id) } });
   }
 
-  function addFeedback(q, t, fromWide = false) {
+  function addFeedback(q, t, fromWide = false, { focusQuoteNote = true } = {}) {
     const draft = feedbackDraft(t);
     q.id = [...crypto.getRandomValues(new Uint32Array(2))].map((n) => n.toString(16)).join("-");
     draft.quotes.push(q);
     t.form._refreshQuotes(draft);
     if (t.form.id === "super-composer") t.form._revealQuote(q.id);
     drawFeedback();
+    if (!focusQuoteNote) {
+      if (!fromWide) focusFeedback(t);
+      return;
+    }
     if ((0, shared.narrow)() || fromWide) showFeedbackToast(globalThis.DuomuI18n?.t("qt.addedToast", { where: shared.fileQuotes.where(q), name: t.name }) ?? `已引用${shared.fileQuotes.where(q)} · 发到「${t.name}」`, t, q.id);
     else focusFeedback(t, q.id);
   }
@@ -313,7 +317,37 @@ duomuApp.register(function* (shared) {
   const quoteSelection = shared.fileQuotes.bindSelection({
     current: () => shared.view === "file" ? shared.rvCur : (0, shared.$)("#app").classList.contains("has-file") ? shared.fvCur : null,
     getView: () => shared.view, copy: copySelection, changed: drawFeedback, icon: shared.ico,
-    promptAction: (id, text) => typeof shared.promptAction === "function" && shared.promptAction(id, text),
+    promptAction: async (id, text, fileQuote, from) => {
+      if (typeof shared.promptAction !== "function") return;
+      const pb = window.duomuPromptButtons;
+      const item = pb?.item?.(id);
+      if (!item || !item.enabled) return;
+      const mode = pb?.modeForSurface?.(id, "selection") || pb?.modeOf?.(id);
+      if (mode === "preview" || !fileQuote) return shared.promptAction(id, text);
+      if (from === "file") {
+        const inst = pb?.instruction?.(id, "super") || "";
+        const q = inst ? { ...fileQuote, note: inst } : fileQuote;
+        const delivered = await sendFeedback(wideFeedback.from, wideFeedback.target, q);
+        if (delivered) (0, shared.toast)(globalThis.DuomuI18n?.t("qt.sentToOrigTab") ?? "已引用到原标签页的输入框");
+        else {
+          const formatted = shared.fileQuotes.format([fileQuote], inst);
+          const copiedMsg = globalThis.DuomuI18n?.t("qt.copiedWithSource") ?? "已复制带出处的引用";
+          try { await copySelection(formatted, copiedMsg); }
+          catch (err) {
+            (0, shared.toast)(err.message, "attn", { action: { label: globalThis.DuomuI18n?.t("qt.copyWithSource") ?? "复制带出处的引用", onClick: () => copySelection(formatted, copiedMsg) } });
+          }
+        }
+        return;
+      }
+      const seq = shared.fileSeq, targetId = feedbackTarget;
+      await prepareFeedback(targetId);
+      if (seq !== shared.fileSeq || feedbackTarget !== targetId) return;
+      const t = describeFeedback(targetId);
+      if (!t) throw new Error(globalThis.DuomuI18n?.t("qt.chooseTargetErr") ?? "请选择意见发到哪个会话");
+      const kind = t.id === "collie" ? "super" : t.id.startsWith("run:") ? "topic" : t.id.startsWith("p:") ? "pane" : t.id.startsWith("x:") ? "ext" : "super";
+      addFeedback({ ...fileQuote }, t, false, { focusQuoteNote: false });
+      return shared.promptAction(id, text, kind, null, null, null, { nativeQuote: async () => true, targetForm: t.form });
+    },
     add: async (q, from) => {
       if (from === "file") {
         const delivered = await sendFeedback(wideFeedback.from, wideFeedback.target, q);

@@ -31,8 +31,19 @@
 
   function displayLabel(item) {
     if (!item) return "";
-    if (isEn()) return item.label_en && !item.modified ? item.label_en : (item.label || item.label_en || item.id);
+    if (isEn()) {
+      const def = item.builtin_id
+        ? window.duomuPromptButtons?.DEFAULT_PRESETS?.find((d) => d.id === item.builtin_id)
+        : null;
+      if (def && item.label !== def.label) return item.label;
+      return item.label_en || item.label || item.id;
+    }
     return item.label || item.label_en || item.id;
+  }
+
+  function displayPromptText(item) {
+    if (!item) return "";
+    return window.duomuPromptButtons?.displayPrompt?.(item) ?? (item.prompt || "");
   }
 
   function modePill(mode) {
@@ -93,7 +104,8 @@
 
   function renderRow(item, idx, total) {
     const name = displayLabel(item);
-    const snippet = String(item.prompt || "").replace(/\s+/g, " ").trim();
+    const fullPrompt = displayPromptText(item);
+    const snippet = String(fullPrompt).replace(/\s+/g, " ").trim();
     const mounts = mountSummary(item);
     const orderControls = `<span class="pb-order-btns">
       <button type="button" class="icon-btn" data-pb-move="up" data-pb-id="${esc(item.id)}" ${idx === 0 ? "disabled" : ""} aria-label="${esc(tx("pb.moveUp", null, "上移"))}" title="${esc(tx("pb.moveUp", null, "上移"))}">${ico("chevron-up")}</button>
@@ -108,7 +120,7 @@
           ${mounts.map((t) => `<span class="pill plain">${esc(t)}</span>`).join("")}
           ${item.builtin && item.modified ? `<span class="pill info">${esc(tx("pb.modified", null, "已修改"))}</span>` : ""}
         </div>
-        <div class="pb-row-snippet" title="${esc(item.prompt || "")}">${esc(snippet)}</div>
+        <div class="pb-row-snippet" title="${esc(fullPrompt)}">${esc(snippet)}</div>
       </div>
       <div class="pb-row-acts">
         ${orderControls}
@@ -193,7 +205,7 @@
           <div class="pb-row-acts">
             ${st.added
               ? `<span class="pill ok">${esc(tx("pb.starterAdded", null, "已添加"))}</span>`
-              : `<button type="button" class="btn ghost small" data-pb-add-starter-paused="${esc(st.id)}"${capReached ? " disabled" : ""}>${esc(tx("pb.starterAddPaused", null, "先暂停添加"))}</button>
+              : `<button type="button" class="btn ghost small" data-pb-add-starter-paused="${esc(st.id)}"${capReached ? " disabled" : ""}>${esc(tx("pb.starterAddPaused", null, "添加但不启用"))}</button>
                  <button type="button" class="btn small" data-pb-add-starter="${esc(st.id)}"${capReached ? " disabled" : ""}>${esc(tx("pb.starterAdd", null, "立即启用"))}</button>`}
           </div>
         </div>`;
@@ -1359,7 +1371,7 @@
           if (btn.hasAttribute("data-pb-reset-all")) {
             const ok = await deps.ask({
               title: tx("pb.resetAllTitle", null, "还原全部内置默认按钮？"),
-              text: tx("pb.resetAllText", null, "将恢复全部 16 个内置默认按钮的开关、提示词、图标和挂载位，不会删除你新建的自定义按钮。"),
+              text: tx("pb.resetAllText", null, "将恢复全部 15 个内置默认按钮的开关、提示词、图标和挂载位，不会删除你新建的自定义按钮。"),
               ok: tx("pb.resetAll", null, "全部还原默认"),
               warn: true,
             });
@@ -1398,7 +1410,7 @@
               const name = st?.template ? (isEn() ? (st.template.label_en || st.template.label) : st.template.label) : sid;
               deps.toast(enabled
                 ? tx("pb.starterAddedToast", { name }, `已添加「${name}」到自定义快捷按钮`)
-                : tx("pb.starterAddedPausedToast", { name }, `已添加「${name}」（当前暂停）`));
+                : tx("pb.starterAddedPausedToast", { name }, `已添加「${name}」（未启用）`));
             } catch (err) {
               deps.toast(err.message, "attn");
             }

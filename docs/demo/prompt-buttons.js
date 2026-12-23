@@ -73,22 +73,12 @@
 3. 举一个贴近实际的简短例子帮助理解。
 只依据选中内容作答，不要延伸改写原文。`,
 
-    edit: `请只针对引用的这一段进行修改，要求：{{?修改要求}}。
-注意：
-1. 严格保持其余上下文和风格不变，不要顺手重构未提及的部分；
-2. 修改后简要说明改了哪里以及为什么这样改。`,
+    edit: `只改这一段`,
 
     code: `请只读检查这段代码或命令的潜在风险：
 1. 若是程序代码：按影响高低列出可能的 Bug、边界/空值/并发漏处理与性能隐患；
 2. 若是 Shell / Git / SQL 命令：明确指出执行后会改哪些状态、是否存在不可逆或破坏性副作用（如删除、覆盖、强推、全表改动），以及更安全的只读预检写法；
 3. 给出最小修改建议或验证方式，不要直接改文件或执行命令。`,
-
-    reply: `请根据选中的外部消息，以我的口吻用「{{?语气}}」的风格起草一条可直接发送的回复草稿：
-1. 先直接回应对方最关心的问题或结论，再写清下一步；
-2. 若缺少关键信息，代我提出 1 个具体明确的反问；
-3. 严禁擅自承诺未确认的排期、指标或结论，也不要带 AI 腔和多余客套；
-4. 只输出回复正文，绝不代发。
-我的核心意思（选填）：{{?我的核心意思}}`,
 
     tasks: `请仅依据这段外部讨论内容，帮我快速提炼：
 1. 一句话核心结论（如尚未达成共识，直接写明分歧点）；
@@ -103,107 +93,189 @@
 只在这里回复我，不要直接评论或改动 GitHub 状态。`,
   };
 
+  const promptsEn = {
+    summaryMain: `Based solely on existing records and verified results in this main chat, produce a parallel multi-item progress report using Duomu rich blocks (what was done today, current status, what is queued, and any blockers) without mixing distinct items together:
+1. Start with a \`kpi\` code block (each line \`Metric | Value | Brief note\`) listing 4 overview items: Blockers/Decisions, In Progress, Queued, and Completed;
+2. If there are blockers, anomalies, or items needing my decision, immediately follow with a \`> [!WARNING]\` callout stating what needs my decision (keep inline text brief; omit if none);
+3. Use a Markdown table grouped by item (or topic/Worker) for in-progress and queued work: Item, Status, Latest verified progress or artifact, Next step;
+4. Put completed or secondary details inside a collapsible block (follow the Duomu protocol line by line: \`<details>\` on its own line, \`<summary>Completed & supporting details</summary>\` on the next line with no blank line between them, Markdown body, then \`</details>\` on its own line), keeping conclusions and needed actions outside;
+5. Use only Duomu-supported rich syntax (\`kpi\`, callout, Markdown table, \`<details>\`, \`==highlight==\`), mark unverified items as "TBD", and preserve exact project/module/Worker names. Reply here only — do not modify files or send externally.`,
+
+    summarySingle: `Focus on this single session and, based solely on existing context and verified results, write a concise wrap-up using Duomu rich blocks (fall back to a compact Markdown table and list if rich blocks are unavailable):
+1. Open with one sentence aligning the current goal and latest conclusion (highlight key outcomes with \`==highlight==\`);
+2. Use a \`kpi\` code block (2–4 lines, \`Metric | Value | Note\`) for key quantitative progress (steps done, files changed, verification status, blockers);
+3. Use a \`timeline\` code block (each line \`done|running|failed|pending | Step description\`) showing what is done, running, or blocked;
+4. If there are blockers, remaining risks, or decisions needed from me, add a \`> [!WARNING]\` callout with the issue and recommended options (omit if none);
+5. Tuck changed files and verification command outputs into a collapsible block (\`<details>\` on its own line, \`<summary>Verification & change details</summary>\` on the next line with no blank line, Markdown body, \`</details>\` on its own line), then list 1–2 concrete next steps using \`- [ ]\`;
+6. Mark unverified claims as "TBD" and preserve exact code/module/command names. Read-only reply — do not modify files.`,
+
+    plan: `Please do read-only research on "{{?Goal}}" and propose a concrete step-by-step plan:
+1. Clarify core objectives, scope boundaries, and key assumptions (ask me first if information is missing);
+2. Break the work into independently verifiable steps with dependencies, risks, and acceptance criteria;
+3. Provide the plan only — do not edit files or start implementation until I confirm.
+Additional scope or constraints (optional): {{?Scope or constraints}}
+4. For a complete plan ready for my confirmation, end with a standalone line: ${planMarker}`,
+
+    diff: `Please inspect uncommitted changes in the current workspace (git status / git diff) read-only and output a concise review summary:
+1. Summarize the core intent of the changes by module;
+2. List potential bugs, missing edge cases, breaking changes, or leftover cleanup items by severity (with file:line);
+3. Recommend the minimal verification command worth running before committing.
+Do not modify any files, stage changes, or run commit/push.`,
+
+    debug: `Please perform a read-only root-cause analysis of the recent failure:
+1. Pinpoint the first critical error and direct evidence (error code, status field, log line, or command output);
+2. List 1–3 likely causes ranked by probability and the lowest-risk minimal check for each;
+3. Do not edit files or retry automatically until I confirm the investigation direction.`,
+
+    plain: `Rewrite this reply in clear, direct plain language:
+1. Start with 1–2 sentences stating the core conclusion and its direct impact on me;
+2. Cut bureaucratic filler, invented jargon, and raw log dumps, explaining the cause and effect in concise bullets;
+3. Keep exact product feature names, UI button labels, and real repository module/field/command names — do not rename technical concepts inaccurately; explain unfamiliar mechanisms with "exact term + one-sentence plain explanation or analogy";
+4. Preserve key numbers, paths, and constraints, aiming for under 180 words.`,
+
+    translate: `Translate this content directly (auto-detect language: translate Chinese into natural English; translate English or other languages into natural Simplified Chinese):
+1. Preserve the original meaning, tone, and paragraph/list structure without adding commentary or omitting details;
+2. Keep code blocks, inline code, CLI commands, file paths, URLs, API/field names, product feature names, and standard technical terms verbatim;
+3. Output only the ready-to-use translation with no preamble or extra notes.`,
+
+    compare: `Based on the candidate options mentioned in the target message or selection, prepare a Duomu RichText comparison in an isolated preview (analysis only — do not edit files):
+1. Compare options in a Markdown table with dimensions (Core approach, Best fit, Implementation cost, Main risks, Reversibility/Maintenance) as rows and each option as a column, using crisp direct phrases;
+2. Follow with a \`> [!TIP]\` callout giving a clear recommendation (preferred option, rationale, and the single key prerequisite);
+3. Place implicit assumptions, open questions, or trade-offs inside a collapsible block (\`<details>\` on its own line, \`<summary>Assumptions & trade-offs</summary>\` on the next line with no blank line, Markdown body, \`</details>\` on its own line);
+4. Mark cells lacking evidence as "TBD" without fabricating data.`,
+
+    review: `Critique the previous reply from an adversarial reviewer's perspective:
+1. Identify the most likely edge cases, counterexamples, or overlooked scenarios;
+2. Flag claims that lack direct evidence or rely on unverified assumptions;
+3. Provide a risk-ranked list of minimal follow-up checks.
+Review only — do not modify files.`,
+
+    start: `Confirmed — proceed with this plan:
+1. Follow the steps strictly and check with me before making any unlisted large changes;
+2. Attach reproducible verification results at each key milestone;
+3. Summarize the changed files, verification evidence, and remaining risks once complete.`,
+
+    explain: `Explain the selected passage clearly in its technical or business context:
+1. State what it means and what role it plays;
+2. Keep exact product feature names and code module/field/command names, briefly explaining unfamiliar terms in one sentence;
+3. Give one short, practical example to illustrate it.
+Base your answer strictly on the selection without rewriting the original text.`,
+
+    edit: `Edit only this passage`,
+
+    code: `Review this code or command read-only for potential risks:
+1. For source code: list bugs, boundary/null/concurrency issues, and performance pitfalls ranked by impact;
+2. For Shell / Git / SQL commands: specify what state it modifies, any irreversible or destructive side effects (delete, overwrite, force-push, full-table update), and a safer read-only dry-run alternative;
+3. Suggest the minimal fix or check without editing files or running commands.`,
+
+    tasks: `Extract key takeaways strictly from this external discussion:
+1. One-sentence core conclusion (or clearly state the open disagreement if no consensus was reached);
+2. Action items requiring my attention (task, owner, due date; mark unspecified details as "Not specified");
+3. Potential risks or follow-up questions needed.
+Do not invent facts not in the text, and do not send any external messages.`,
+
+    pr: `Summarize this GitHub item using its context, CI checks, and review discussion:
+1. What the core change or issue is;
+2. Why my input is needed (review blockers, failing checks, or unresolved design trade-offs);
+3. Recommended next step and a draft comment I can review and adapt.
+Reply here only — do not post comments or modify GitHub state.`,
+  };
+
+  const RETIRED_BUILTIN_IDS = new Set(["reply"]);
+
   const DEFAULT_PRESETS = [
     {
-      id: "continue", builtin_id: "continue", builtin: true, enabled: true, rank: 5,
-      icon: "play", tone: "analysis", label: "是的，继续", label_en: "Yes, continue", mode: "draft",
+      id: "continue", builtin_id: "continue", builtin: true, enabled: true, rank: 10,
+      icon: "play", tone: "analysis", label: "是的，继续", label_en: "Yes, continue", mode: "send",
       prompt: "是的，继续", prompt_en: "Yes, continue",
       mounts: { dock: "top" },
     },
     {
-      id: "plan", builtin_id: "plan", builtin: true, enabled: true, rank: 10,
+      id: "plan", builtin_id: "plan", builtin: true, enabled: true, rank: 20,
       icon: "layers", tone: "analysis", label: "拆方案", label_en: "Break down a plan", mode: "fill",
-      prompt: prompts.plan, follow: "plan.ready",
+      prompt: prompts.plan, prompt_en: promptsEn.plan, follow: "plan.ready",
       mounts: { dock: "top", session_scope: "main" },
       fields: [{ name: "目标", type: "text" }, { name: "范围或约束", type: "textarea", optional: true }],
+      fields_en: [{ name: "Goal", type: "text" }, { name: "Scope or constraints", type: "textarea", optional: true }],
     },
     {
-      id: "summary", builtin_id: "summary", builtin: true, enabled: true, rank: 20,
-      icon: "layout-list", tone: "analysis", label: "总结进展", label_en: "Summarize progress", mode: "draft",
-      prompt: prompts.summaryMain, prompt_single: prompts.summarySingle, follow: "brief.ready",
+      id: "summary", builtin_id: "summary", builtin: true, enabled: true, rank: 30,
+      icon: "layout-list", tone: "analysis", label: "总结进展", label_en: "Summarize progress", mode: "send",
+      prompt: prompts.summaryMain, prompt_en: promptsEn.summaryMain,
+      prompt_single: prompts.summarySingle, prompt_single_en: promptsEn.summarySingle,
+      follow: "brief.ready",
       mounts: { dock: "top" },
     },
     {
-      id: "diff", builtin_id: "diff", builtin: true, enabled: true, rank: 30,
+      id: "diff", builtin_id: "diff", builtin: true, enabled: true, rank: 40,
       icon: "file-diff", tone: "review", label: "看改动风险", label_en: "Review change risks", mode: "draft",
-      prompt: prompts.diff,
+      prompt: prompts.diff, prompt_en: promptsEn.diff,
       mounts: { dock: "top", session_scope: "dev" },
     },
     {
-      id: "debug", builtin_id: "debug", builtin: true, enabled: true, rank: 40,
+      id: "debug", builtin_id: "debug", builtin: true, enabled: true, rank: 50,
       icon: "bug", tone: "error", label: "排查失败", label_en: "Investigate failure", mode: "draft",
-      prompt: prompts.debug, when: "error",
+      prompt: prompts.debug, prompt_en: promptsEn.debug, when: "error",
       mounts: { dock: "top" },
     },
     {
-      id: "plain", builtin_id: "plain", builtin: true, enabled: true, rank: 50,
+      id: "plain", builtin_id: "plain", builtin: true, enabled: true, rank: 60,
       icon: "lightbulb", tone: "language", label: "大白话重讲", label_en: "Explain in plain language", mode: "preview",
-      prompt: prompts.plain,
+      prompt: prompts.plain, prompt_en: promptsEn.plain,
       mounts: { dock: "none", message: true },
     },
     {
-      id: "explain", builtin_id: "explain", builtin: true, enabled: true, rank: 55,
+      id: "explain", builtin_id: "explain", builtin: true, enabled: true, rank: 70,
       icon: "book-open", tone: "language", label: "解释这段", label_en: "Explain selection", mode: "preview",
-      prompt: prompts.explain,
+      prompt: prompts.explain, prompt_en: promptsEn.explain,
       mounts: { dock: "none", selection: true, selection_in: ["chat", "doc", "file", "inbox"] },
     },
     {
-      id: "translate", builtin_id: "translate", builtin: true, enabled: true, rank: 60,
+      id: "translate", builtin_id: "translate", builtin: true, enabled: true, rank: 80,
       icon: "languages", tone: "language", label: "翻译", label_en: "Translate", mode: "preview",
-      prompt: prompts.translate,
+      prompt: prompts.translate, prompt_en: promptsEn.translate,
       mounts: { dock: "none", message: true, selection: true, selection_in: ["chat", "doc", "file", "inbox"] },
     },
     {
-      id: "compare", builtin_id: "compare", builtin: true, enabled: true, rank: 70,
+      id: "compare", builtin_id: "compare", builtin: true, enabled: true, rank: 90,
       icon: "arrow-left-right", tone: "review", label: "对比方案", label_en: "Compare options", mode: "preview",
-      prompt: prompts.compare,
+      prompt: prompts.compare, prompt_en: promptsEn.compare,
       mounts: { dock: "none", message: true, selection: true, selection_in: ["chat", "doc", "file", "inbox"] },
     },
     {
-      id: "review", builtin_id: "review", builtin: true, enabled: true, rank: 80,
+      id: "review", builtin_id: "review", builtin: true, enabled: true, rank: 100,
       icon: "shield-check", tone: "review", label: "挑刺复核", label_en: "Critique the answer", mode: "draft",
-      prompt: prompts.review,
+      prompt: prompts.review, prompt_en: promptsEn.review,
       mounts: { dock: "none", message: true },
     },
     {
-      id: "start", builtin_id: "start", builtin: true, enabled: true, rank: 90,
+      id: "start", builtin_id: "start", builtin: true, enabled: true, rank: 110,
       icon: "play", tone: "analysis", label: "按此开工", label_en: "Start from this plan", mode: "draft",
-      prompt: prompts.start, when: "hook", match: "plan.ready",
+      prompt: prompts.start, prompt_en: promptsEn.start, when: "hook", match: "plan.ready",
       mounts: { dock: "none", message: true },
     },
     {
-      id: "edit", builtin_id: "edit", builtin: true, enabled: true, rank: 110,
-      icon: "pen-line", tone: "language", label: "只改这一段", label_en: "Edit only this passage", mode: "fill",
-      prompt: prompts.edit,
+      id: "edit", builtin_id: "edit", builtin: true, enabled: true, rank: 120,
+      icon: "pen-line", tone: "language", label: "只改这一段", label_en: "Edit only this passage", mode: "draft",
+      prompt: prompts.edit, prompt_en: promptsEn.edit,
       mounts: { dock: "none", selection: true, selection_in: ["chat", "file"] },
-      fields: [{ name: "修改要求", type: "text" }],
     },
     {
-      id: "code", builtin_id: "code", builtin: true, enabled: true, rank: 120,
+      id: "code", builtin_id: "code", builtin: true, enabled: true, rank: 130,
       icon: "shield-alert", tone: "review", label: "查代码与命令风险", label_en: "Review code and command risks", mode: "preview",
-      prompt: prompts.code,
+      prompt: prompts.code, prompt_en: promptsEn.code,
       mounts: { dock: "none", code: true },
-    },
-    {
-      id: "reply", builtin_id: "reply", builtin: true, enabled: true, rank: 130,
-      icon: "message-square-reply", tone: "language", label: "拟回复草稿", label_en: "Draft a reply", mode: "preview",
-      prompt: prompts.reply,
-      mounts: { dock: "none", selection: true, selection_in: ["doc", "inbox"], inbox: "ai" },
-      fields: [
-        { name: "语气", type: "select", options: ["自然简洁", "正式礼貌", "友好委婉", "坚定拒绝"], default: "自然简洁" },
-        { name: "我的核心意思", type: "textarea", optional: true },
-      ],
     },
     {
       id: "tasks", builtin_id: "tasks", builtin: true, enabled: true, rank: 140,
       icon: "list-checks", tone: "analysis", label: "提炼结论待办", label_en: "Extract decisions and to-dos", mode: "preview", inbox_mode: "draft",
-      prompt: prompts.tasks,
+      prompt: prompts.tasks, prompt_en: promptsEn.tasks,
       mounts: { dock: "none", selection: true, selection_in: ["doc", "inbox"], inbox: "duomu" },
     },
     {
       id: "pr", builtin_id: "pr", builtin: true, enabled: true, rank: 150,
       icon: "git-pull-request", tone: "review", label: "梳理 PR 阻塞", label_en: "Identify PR blockers", mode: "draft",
-      prompt: prompts.pr,
+      prompt: prompts.pr, prompt_en: promptsEn.pr,
       mounts: { dock: "none", inbox: "github" },
     },
   ];
@@ -244,13 +316,17 @@
 
   function applyConfig(cfg) {
     if (!cfg || !Array.isArray(cfg.items)) return runtimeConfig;
-    const normalized = cfg.items.map((raw) => {
-      const def = raw.builtin_id ? defaultById.get(raw.builtin_id) : defaultById.get(raw.id);
-      const merged = def ? { ...cloneItem(def), ...cloneItem(raw), builtin: true, builtin_id: def.id, id: def.id } : cloneItem(raw);
-      if (def && !merged.label_en) merged.label_en = def.label_en;
-      if (def && !merged.prompt_single && def.prompt_single) merged.prompt_single = def.prompt_single;
-      return merged;
-    });
+    const normalized = cfg.items
+      .filter((raw) => !(raw && raw.builtin_id && RETIRED_BUILTIN_IDS.has(raw.builtin_id)))
+      .map((raw) => {
+        const def = raw.builtin_id ? defaultById.get(raw.builtin_id) : defaultById.get(raw.id);
+        const merged = def ? { ...cloneItem(def), ...cloneItem(raw), builtin: true, builtin_id: def.id, id: def.id } : cloneItem(raw);
+        if (def && !merged.label_en) merged.label_en = def.label_en;
+        if (def && !merged.prompt_en && def.prompt_en) merged.prompt_en = def.prompt_en;
+        if (def && !merged.prompt_single && def.prompt_single) merged.prompt_single = def.prompt_single;
+        if (def && !merged.prompt_single_en && def.prompt_single_en) merged.prompt_single_en = def.prompt_single_en;
+        return merged;
+      });
     normalized.sort((a, b) => (a.rank || 0) - (b.rank || 0) || String(a.id).localeCompare(String(b.id)));
     runtimeConfig = {
       ...runtimeConfig,
@@ -267,7 +343,13 @@
   const getConfig = () => runtimeConfig;
   const listItems = () => runtimeConfig.items;
   const item = (id) => runtimeById.get(id) || defaultById.get(id) || null;
-  const fieldsOf = (id) => item(id)?.fields || [];
+  const fieldsOf = (id) => {
+    const it = item(id);
+    if (!it) return [];
+    const def = it.builtin_id ? defaultById.get(it.builtin_id) : null;
+    if (window.DuomuI18n?.isEn?.() && def?.fields_en && it.prompt === def.prompt) return def.fields_en;
+    return it.fields || [];
+  };
   const modeOf = (id) => item(id)?.mode || presets[id]?.mode || "draft";
   const modeForSurface = (id, surface) => {
     const it = item(id);
@@ -277,36 +359,38 @@
   };
 
   function validateButton(it) {
-    if (!it || !String(it.label || "").trim()) return "按钮名称不能为空";
-    if (!String(it.prompt || "").trim()) return "提示词内容不能为空";
+    const isEn = !!window.DuomuI18n?.isEn?.();
+    const msg = (zh, en) => (isEn ? en : zh);
+    if (!it || !String(it.label || "").trim()) return msg("按钮名称不能为空", "Button name is required");
+    if (!String(it.prompt || "").trim()) return msg("提示词内容不能为空", "Prompt template is required");
     const m = it.mounts || {};
     const dock = m.dock || "none";
     const hasAny = dock !== "none" || !!m.message || !!m.selection || !!m.code || !!m.inbox;
-    if (!hasAny) return "至少需要选择一个挂载位置（或选择「仅快捷面板」）";
+    if (!hasAny) return msg("至少需要选择一个挂载位置（或选择「仅快捷面板」）", "Choose at least one mount surface (or Finder only)");
     if (it.mode === "send" && (m.selection || m.inbox)) {
-      return "划词与外部收件箱不支持「直接发送」，请改为写入草稿或独立预览";
+      return msg("划词与外部收件箱不支持「直接发送」，请改为写入草稿或独立预览", "Selection and external inbox do not support direct send — use Draft or Preview instead");
     }
     const hasCtxMount = !!m.message || !!m.selection || !!m.code || !!m.inbox;
     if (it.mode === "preview" && isComposerDock(dock) && !hasCtxMount && !it.input_source) {
-      return "输入框按钮使用「独立预览」时，必须指定预览输入来源（当前草稿或最新回复）";
+      return msg("输入框按钮使用「独立预览」时，必须指定预览输入来源（当前草稿或最新回复）", "Composer preview buttons require an input source (current draft or latest reply)");
     }
     if (it.when === "hook") {
       if (!String(it.match || "").trim() || !TOKEN_RE.test(String(it.match).trim())) {
-        return "按结果标记显示时必须填写合法标记（如 plan.ready）";
+        return msg("按结果标记显示时必须填写合法标记（如 plan.ready）", "Enter a valid match marker (e.g. plan.ready)");
       }
-      if (!m.message) return "按结果标记显示仅支持挂载在「AI 消息底栏」";
+      if (!m.message) return msg("按结果标记显示仅支持挂载在「AI 消息底栏」", "Marker-triggered buttons are supported only on AI message footers");
     }
     if ((it.when === "error" || it.when === "working" || it.when === "done") && !isComposerDock(dock)) {
-      return "按会话状态（出错/运行中/完成）显示时必须挂载到输入框停靠位";
+      return msg("按会话状态（出错/运行中/完成）显示时必须挂载到输入框停靠位", "State-triggered buttons (error/working/done) must mount on a composer dock");
     }
     if (it.follow && !TOKEN_RE.test(String(it.follow).trim())) {
-      return "输出标记格式不合法（仅允许小写字母、数字、点、横线和下划线）";
+      return msg("输出标记格式不合法（仅允许小写字母、数字、点、横线和下划线）", "Invalid chain marker format (use lowercase letters, digits, dots, hyphens, or underscores)");
     }
     for (const f of (it.fields || [])) {
       if (f.type === "select") {
         const opts = Array.isArray(f.options) ? f.options.map((x) => String(x || "").trim()).filter(Boolean) : [];
-        if (!opts.length) return `下拉字段「${f.name}」至少需要一个选项`;
-        if (f.default && !opts.includes(f.default)) return `下拉字段「${f.name}」的默认值不在选项列表中`;
+        if (!opts.length) return msg(`下拉字段「${f.name}」至少需要一个选项`, `Dropdown field "${f.name}" needs at least one option`);
+        if (f.default && !opts.includes(f.default)) return msg(`下拉字段「${f.name}」的默认值不在选项列表中`, `Default value for "${f.name}" is not in its options list`);
       }
     }
     return "";
@@ -323,13 +407,22 @@
     return it.label || it.label_en || String(id || "");
   }
 
+  function displayPrompt(it, kind) {
+    if (!it) return "";
+    const useSingle = !!(it.prompt_single && kind && kind !== "super");
+    let text = useSingle ? it.prompt_single : (it.prompt || "");
+    const def = it.builtin_id ? defaultById.get(it.builtin_id) : null;
+    if (window.DuomuI18n?.isEn?.() && def) {
+      if (useSingle && def.prompt_single_en && text === def.prompt_single) text = def.prompt_single_en;
+      else if (!useSingle && def.prompt_en && text === def.prompt) text = def.prompt_en;
+    }
+    return text;
+  }
+
   function instruction(id, kind) {
     const it = item(id);
     if (!it) return "";
-    let text = it.prompt || "";
-    if (it.prompt_single && kind && kind !== "super") text = it.prompt_single;
-    const def = it.builtin_id ? defaultById.get(it.builtin_id) : null;
-    if (window.DuomuI18n?.isEn?.() && def?.prompt_en && text === def.prompt) text = def.prompt_en;
+    let text = displayPrompt(it, kind);
     // Generic follow marker injection: if a button declares follow (e.g. brief.ready
     // or a user-configured chain token) and doesn't already mention the marker,
     // append a clean protocol line so downstream hook buttons can match it.
@@ -568,6 +661,7 @@
     validateButton,
     lastTurnToolFailed,
     label,
+    displayPrompt,
     instruction,
     failed,
     externalError,

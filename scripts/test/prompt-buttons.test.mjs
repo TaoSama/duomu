@@ -5,19 +5,68 @@ import { test } from "node:test";
 
 const root = new URL("../../", import.meta.url);
 const read = (file) => readFileSync(new URL(file, root), "utf8");
-function model() {
-  const window = {};
+function model(lang = "zh") {
+  const window = lang === "en" ? { DuomuI18n: { isEn: () => true } } : {};
   runInNewContext(read("web/prompt-buttons.js"), { window });
   return window.duomuPromptButtons;
 }
 
-test("shortcut extension defaults on and defines sixteen presets with fifteen distinct icons", () => {
+test("shortcut extension defaults on and defines fifteen synced presets without reply", () => {
   assert.equal(JSON.parse(read("extensions/prompt-buttons/duomu-extension.json")).defaults.enabled, true);
-  const icons = Object.values(model().presets).map(({ icon }) => icon);
-  assert.equal(icons.length, 16);
-  assert.equal(new Set(icons).size, 15);
-  assert.equal(model().presets.continue.icon, "play");
-  assert.equal(model().instruction("continue", "super"), "是的，继续");
+  const m = model();
+  const icons = Object.values(m.presets).map(({ icon }) => icon);
+  assert.equal(icons.length, 15);
+  assert.equal(new Set(icons).size, 14);
+  assert.equal(m.item("reply"), null);
+  assert.equal(m.presets.continue.icon, "play");
+  assert.equal(m.modeOf("continue"), "send");
+  assert.equal(m.modeOf("summary"), "send");
+  assert.equal(m.instruction("continue", "super"), "是的，继续");
+  assert.equal(m.modeOf("edit"), "draft");
+  assert.equal(m.instruction("edit", "super"), "只改这一段");
+  assert.deepEqual(Array.from(m.fieldsOf("edit")), []);
+  assert.deepEqual(
+    Array.from(m.DEFAULT_PRESETS, (p) => p.rank),
+    [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150],
+  );
+});
+
+test("English mode has zero Chinese character leaks across all 15 built-in defaults and validation", () => {
+  const m = model("en");
+  const hanzi = /[\u4e00-\u9fff]/;
+  for (const preset of m.DEFAULT_PRESETS) {
+    assert.equal(hanzi.test(m.label(preset.id)), false, `label_en leaked hanzi for ${preset.id}: ${m.label(preset.id)}`);
+    assert.equal(hanzi.test(m.displayPrompt(preset)), false, `displayPrompt leaked hanzi for ${preset.id}`);
+    assert.equal(hanzi.test(m.instruction(preset.id, "super")), false, `instruction(super) leaked hanzi for ${preset.id}`);
+    assert.equal(hanzi.test(m.instruction(preset.id, "pane")), false, `instruction(pane) leaked hanzi for ${preset.id}`);
+    for (const f of m.fieldsOf(preset.id)) {
+      assert.equal(hanzi.test(f.name), false, `field name leaked hanzi for ${preset.id}: ${f.name}`);
+    }
+  }
+  assert.equal(m.instruction("continue", "super"), "Yes, continue");
+  assert.equal(m.instruction("edit", "super"), "Edit only this passage");
+  assert.equal(hanzi.test(m.validateButton({ label: "", prompt: "x", mode: "draft", mounts: { dock: "top" } })), false);
+  assert.equal(hanzi.test(m.validateButton({ label: "x", prompt: "y", mode: "send", mounts: { dock: "none", selection: true } })), false);
+
+  // Stale retired builtin "reply" from an older cache/config is ignored without breaking custom items.
+  m.applyConfig({
+    revision: 9,
+    items: [
+      ...m.DEFAULT_PRESETS,
+      { id: "reply", builtin_id: "reply", enabled: true, label: "拟回复草稿", prompt: "legacy", icon: "message-square-reply", tone: "language", mode: "preview", mounts: { dock: "none", inbox: "ai" } },
+      { id: "custom-1", builtin: false, enabled: true, rank: 1010, label: "My custom", prompt: "Keep custom", icon: "zap", tone: "analysis", mode: "draft", mounts: { dock: "top" } },
+    ],
+  });
+  assert.equal(m.listItems().some((it) => it.id === "reply"), false);
+  assert.equal(m.listItems().some((it) => it.id === "custom-1"), true);
+
+  // Verify starter disabled-add button label copy in zh & en.
+  const dict = {};
+  runInNewContext(read("web/i18n-prompt-buttons.js"), { DuomuI18n: { add: (d) => Object.assign(dict, d) } });
+  assert.deepEqual(Array.from(dict["pb.starterAddPaused"]), ["添加但不启用", "Add disabled"]);
+  assert.deepEqual(Array.from(dict["pb.starterAddedPausedToast"]), ["已添加「{name}」（未启用）", "Added \"{name}\" (disabled)"]);
+  assert.match(dict["pb.resetAllText"][0], /15/);
+  assert.match(dict["pb.resetAllText"][1], /15/);
 });
 
 test("error state is structured, scoped, and cleared by activity", () => {
@@ -66,11 +115,10 @@ test("restored v2 prompts, structured fields, outcome/aside errors, and dynamic 
   assert.match(m.instruction("translate"), /保留原文/);
   assert.match(m.instruction("explain"), /保留并复用准确的产品功能名/);
   assert.match(m.instruction("code"), /Shell \/ Git \/ SQL/);
-  assert.match(m.instruction("reply"), /\{\{\?语气\}\}/);
-  const replyFields = m.fieldsOf("reply");
-  assert.equal(replyFields[0].type, "select");
-  assert.deepEqual(Array.from(replyFields[0].options), ["自然简洁", "正式礼貌", "友好委婉", "坚定拒绝"]);
-  assert.equal(replyFields[1].optional, true);
+  assert.equal(m.item("reply"), null);
+  assert.equal(m.modeOf("edit"), "draft");
+  assert.equal(m.instruction("edit"), "只改这一段");
+  assert.deepEqual(Array.from(m.fieldsOf("edit")), []);
 
   assert.equal(m.failed("pane", { status: "idle", outcome: "error" }), true);
   assert.equal(m.failed("pane", { status: "idle", outcome: "blocked" }), true);
@@ -117,11 +165,11 @@ test("restored v2 prompts, structured fields, outcome/aside errors, and dynamic 
   assert.equal(m.validateButton({ label: "x", prompt: "y", mode: "preview", input_source: "draft", mounts: { dock: "tools" } }), "");
   assert.notEqual(m.validateButton({ label: "x", prompt: "{{?语气}}", mode: "fill", mounts: { dock: "top" }, fields: [{ name: "语气", type: "select", options: ["A", "B"], default: "C" }] }), "");
 
-  // P1-6: inbox direct-reply 0 buttons, AI draft leading chip, duomu draft override, extension-off restore.
+  // P1-6: inbox direct-reply 0 buttons, AI draft has no retired reply chip by default, duomu draft override, extension-off restore.
   assert.deepEqual(Array.from(m.inboxActions("reply")), []);
   assert.equal(m.modeForSurface("tasks", "inbox"), "draft");
   assert.equal(m.modeForSurface("tasks", "selection"), "preview");
-  assert.equal(m.inboxChips("ai", true)[0].promptId, "reply");
+  assert.equal(m.inboxChips("ai", true).some((c) => c.promptId), false);
   assert.equal(m.inboxChips("ai", false).some((c) => c.promptId), false);
   assert.equal(m.inboxChips("duomu", true).some((c) => c.promptId === "tasks"), true);
   assert.equal(m.inboxChips("duomu", false).some((c) => c.promptId), false);

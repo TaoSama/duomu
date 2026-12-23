@@ -105,10 +105,10 @@ func TestPromptButtonsConfigCRUDPersistenceAndRevSync(t *testing.T) {
 	}
 
 	v0 := getView()
-	if len(v0.Items) != 16 || len(v0.Defaults) != 16 {
-		t.Fatalf("expected 16 default presets, got items=%d defaults=%d", len(v0.Items), len(v0.Defaults))
+	if len(v0.Items) != 15 || len(v0.Defaults) != 15 {
+		t.Fatalf("expected 15 default presets, got items=%d defaults=%d", len(v0.Items), len(v0.Defaults))
 	}
-	if v0.Items[0].ID != "continue" || v0.Items[0].Label != "是的，继续" || v0.Items[0].Icon != "play" || v0.Items[0].Mode != "draft" || v0.Items[0].Mounts.Dock != "top" {
+	if v0.Items[0].ID != "continue" || v0.Items[0].Label != "是的，继续" || v0.Items[0].Icon != "play" || v0.Items[0].Mode != "send" || v0.Items[0].Rank != 10 || v0.Items[0].Mounts.Dock != "top" {
 		t.Fatalf("unexpected continue default preset: %+v", v0.Items[0])
 	}
 	if len(v0.Starters) < 10 {
@@ -207,15 +207,21 @@ func TestPromptButtonsConfigCRUDPersistenceAndRevSync(t *testing.T) {
 		t.Fatalf("unexpected reorder: %s, %s", vReordered.Items[0].ID, vReordered.Items[1].ID)
 	}
 
-	// Built-in continue can switch to direct send mode and reset back to draft.
-	post(`{"action":"save","item":{"id":"continue","builtin_id":"continue","enabled":true,"label":"是的，继续","prompt":"是的，继续","icon":"play","tone":"analysis","mode":"send","mounts":{"dock":"top"}}}`, http.StatusOK)
-	vSend := getView()
-	for _, it := range vSend.Items {
-		if it.ID == "continue" && (it.Mode != "send" || !it.Modified) {
-			t.Fatalf("expected continue in send mode, got %+v", it)
+	// Built-in continue defaults to send mode, can switch to draft mode, and resets back to send.
+	post(`{"action":"save","item":{"id":"continue","builtin_id":"continue","enabled":true,"label":"是的，继续","prompt":"是的，继续","icon":"play","tone":"analysis","mode":"draft","mounts":{"dock":"top"}}}`, http.StatusOK)
+	vDraft := getView()
+	for _, it := range vDraft.Items {
+		if it.ID == "continue" && (it.Mode != "draft" || !it.Modified) {
+			t.Fatalf("expected continue in draft mode, got %+v", it)
 		}
 	}
 	post(`{"action":"reset","id":"continue"}`, http.StatusOK)
+	vResetCont := getView()
+	for _, it := range vResetCont.Items {
+		if it.ID == "continue" && (it.Mode != "send" || it.Modified) {
+			t.Fatalf("expected continue reset back to send mode, got %+v", it)
+		}
+	}
 
 	// Export and import roundtrip.
 	expRec := httptest.NewRecorder()
@@ -2907,4 +2913,181 @@ printf '{"event":"result","result":{"status":"SUCCESS","response":"重试恢复"
 			}
 		}
 	})
+}
+
+func TestPromptButtonsDefaultsSyncAndUpgradeMigration(t *testing.T) {
+	s, _ := newHandoverTestEnv(t)
+	s.ext = newExtHost(s, s.sup, s.home)
+
+	// 1. Out-of-the-box defaults: 15 presets, no "reply", synced modes & ranks, simplified "edit".
+	defs := defaultPromptButtons()
+	if len(defs) != 15 {
+		t.Fatalf("defaultPromptButtons len = %d, want 15", len(defs))
+	}
+	byID := make(map[string]PromptButtonConfig, len(defs))
+	for i, d := range defs {
+		wantRank := (i + 1) * 10
+		if d.Rank != wantRank {
+			t.Fatalf("default %q rank = %d, want %d", d.ID, d.Rank, wantRank)
+		}
+		if d.ID == "reply" {
+			t.Fatal("retired preset reply must not exist in defaultPromptButtons")
+		}
+		byID[d.ID] = d
+	}
+	if byID["continue"].Mode != "send" {
+		t.Fatalf("continue mode = %q, want send", byID["continue"].Mode)
+	}
+	if byID["summary"].Mode != "send" {
+		t.Fatalf("summary mode = %q, want send", byID["summary"].Mode)
+	}
+	editDef := byID["edit"]
+	if editDef.Mode != "draft" || editDef.Prompt != "只改这一段" || len(editDef.Fields) != 0 {
+		t.Fatalf("unexpected simplified edit default: %+v", editDef)
+	}
+
+	// 2. Existing user upgrade with stale "reply", untouched legacy "edit", synced overrides, and a custom button.
+	legacyCfg := PromptButtonsConfig{
+		Version:  promptButtonsConfigVersion,
+		Revision: 10,
+		Items: []PromptButtonConfig{
+			{
+				ID: "continue", BuiltinID: "continue", Enabled: true, Rank: 10,
+				Label: "是的，继续", LabelEn: "Yes, continue", Prompt: "是的，继续",
+				Icon: "play", Tone: "analysis", Mode: "send", Mounts: PromptButtonMounts{Dock: "top"}, Builtin: true,
+			},
+			{
+				ID: "summary", BuiltinID: "summary", Enabled: true, Rank: 30,
+				Label: byID["summary"].Label, LabelEn: byID["summary"].LabelEn,
+				Prompt: byID["summary"].Prompt, PromptSingle: byID["summary"].PromptSingle,
+				Icon: "layout-list", Tone: "analysis", Mode: "send", Follow: "brief.ready",
+				Mounts: PromptButtonMounts{Dock: "top"}, Builtin: true,
+			},
+			{
+				ID: "edit", BuiltinID: "edit", Enabled: true, Rank: 120,
+				Label: "只改这一段", LabelEn: "Edit only this passage",
+				Prompt: legacyDefaultEditPrompt,
+				Icon:   "pen-line", Tone: "language", Mode: "fill",
+				Mounts: PromptButtonMounts{Dock: "none", Selection: true, SelectionIn: []string{"chat", "file"}},
+				Fields: []PromptButtonField{{Name: "修改要求", Type: "text"}}, Builtin: true,
+			},
+			{
+				ID: "reply", BuiltinID: "reply", Enabled: true, Rank: 130,
+				Label: "拟回复草稿", LabelEn: "Draft a reply", Prompt: "legacy reply prompt",
+				Icon: "message-square-reply", Tone: "language", Mode: "preview",
+				Mounts: PromptButtonMounts{Dock: "none", Inbox: "ai"}, Builtin: true,
+			},
+			{
+				ID: "pb_keep_custom", Enabled: true, Rank: 1010,
+				Label: "用户自定义", Prompt: "保留用户自定义项", Icon: "zap", Tone: "analysis", Mode: "draft",
+				Mounts: PromptButtonMounts{Dock: "top"},
+			},
+		},
+	}
+	raw, err := json.MarshalIndent(legacyCfg, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal legacy cfg: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(s.home, promptButtonsConfigFilename), raw, 0o600); err != nil {
+		t.Fatalf("write legacy cfg: %v", err)
+	}
+	s.promptButtonsCache = nil
+
+	rec := httptest.NewRecorder()
+	s.superPromptButtonsGet(rec, httptest.NewRequest("GET", "/api/prompt-buttons", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/prompt-buttons = %d: %s", rec.Code, rec.Body)
+	}
+	var view PromptButtonsView
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+		t.Fatalf("decode view: %v", err)
+	}
+	if len(view.Defaults) != 15 || len(view.Items) != 16 || view.CustomCount != 1 {
+		t.Fatalf("unexpected migrated counts: defaults=%d items=%d custom=%d", len(view.Defaults), len(view.Items), view.CustomCount)
+	}
+	foundCustom := false
+	for _, it := range view.Items {
+		if it.ID == "reply" || it.BuiltinID == "reply" {
+			t.Fatalf("retired builtin reply leaked into merged view: %+v", it)
+		}
+		if it.ID == "edit" {
+			if it.Mode != "draft" || it.Prompt != "只改这一段" || len(it.Fields) != 0 || it.Modified {
+				t.Fatalf("legacy untouched edit did not migrate cleanly: %+v", it)
+			}
+		}
+		if (it.ID == "continue" || it.ID == "summary") && (it.Mode != "send" || it.Modified) {
+			t.Fatalf("synced preset %q should match new default with modified=false: %+v", it.ID, it)
+		}
+		if it.ID == "pb_keep_custom" && !it.Builtin && it.Label == "用户自定义" {
+			foundCustom = true
+		}
+	}
+	if !foundCustom {
+		t.Fatal("custom button was lost during upgrade migration")
+	}
+
+	// Export must omit retired "reply".
+	expRec := httptest.NewRecorder()
+	s.superPromptButtonsGet(expRec, httptest.NewRequest("GET", "/api/prompt-buttons?export=1", nil))
+	if strings.Contains(expRec.Body.String(), `"builtin_id":"reply"`) {
+		t.Fatalf("export should omit retired reply builtin: %s", expRec.Body.String())
+	}
+
+	// Subsequent mutation prunes retired "reply" from disk while preserving custom button.
+	togRec := httptest.NewRecorder()
+	s.superPromptButtonsPost(togRec, httptest.NewRequest("POST", "/api/prompt-buttons", strings.NewReader(`{"action":"toggle","id":"plan","enabled":false}`)))
+	if togRec.Code != http.StatusOK {
+		t.Fatalf("toggle failed: %d %s", togRec.Code, togRec.Body)
+	}
+	diskBytes, err := os.ReadFile(filepath.Join(s.home, promptButtonsConfigFilename))
+	if err != nil {
+		t.Fatalf("read saved cfg: %v", err)
+	}
+	if strings.Contains(string(diskBytes), `"builtin_id": "reply"`) || !strings.Contains(string(diskBytes), `"pb_keep_custom"`) {
+		t.Fatalf("disk config should prune reply and keep custom item: %s", string(diskBytes))
+	}
+
+	// 3. User-customized "edit" prompt must NOT be overwritten by migration.
+	customEditCfg := PromptButtonsConfig{
+		Version: promptButtonsConfigVersion,
+		Items: []PromptButtonConfig{
+			{
+				ID: "edit", BuiltinID: "edit", Enabled: true, Rank: 120,
+				Label: "只改这一段", Prompt: "把这一段压缩成三行要点", Icon: "pen-line", Tone: "language", Mode: "draft",
+				Mounts: PromptButtonMounts{Dock: "none", Selection: true, SelectionIn: []string{"chat", "file"}}, Builtin: true,
+			},
+		},
+	}
+	mergedCustomEdit, _, _ := mergePromptButtons(customEditCfg)
+	for _, it := range mergedCustomEdit {
+		if it.ID == "edit" && (it.Prompt != "把这一段压缩成三行要点" || !it.Modified) {
+			t.Fatalf("custom edit prompt should be preserved: %+v", it)
+		}
+	}
+
+	// 4. Legacy export import skips retired "reply", migrates legacy "edit", and preserves custom buttons,
+	// while genuinely unknown builtin IDs still fail with 400.
+	importPayload := `{"action":"import","config":{"format":"duomu-prompt-buttons","version":1,"items":[` +
+		`{"id":"reply","builtin_id":"reply","enabled":true,"label":"拟回复草稿","prompt":"legacy","icon":"message-square-reply","tone":"language","mode":"preview","mounts":{"dock":"none","inbox":"ai"}},` +
+		`{"id":"edit","builtin_id":"edit","enabled":true,"rank":120,"label":"只改这一段","prompt":"请只针对引用的这一段进行修改，要求：{{?修改要求}}。\n注意：\n1. 严格保持其余上下文和风格不变，不要顺手重构未提及的部分；\n2. 修改后简要说明改了哪里以及为什么这样改。","icon":"pen-line","tone":"language","mode":"fill","mounts":{"dock":"none","selection":true,"selection_in":["chat","file"]},"fields":[{"name":"修改要求","type":"text"}]},` +
+		`{"id":"pb_imp1","enabled":true,"label":"导入按钮","prompt":"导入测试","icon":"zap","tone":"analysis","mode":"draft","mounts":{"dock":"top"}}` +
+		`]}}`
+	impRec := httptest.NewRecorder()
+	s.superPromptButtonsPost(impRec, httptest.NewRequest("POST", "/api/prompt-buttons", strings.NewReader(importPayload)))
+	if impRec.Code != http.StatusOK {
+		t.Fatalf("legacy import failed: %d %s", impRec.Code, impRec.Body)
+	}
+	var impView PromptButtonsView
+	_ = json.Unmarshal(impRec.Body.Bytes(), &impView)
+	if len(impView.Items) != 16 || impView.CustomCount != 1 {
+		t.Fatalf("unexpected import view counts: items=%d custom=%d", len(impView.Items), impView.CustomCount)
+	}
+	for _, it := range impView.Items {
+		if it.ID == "reply" {
+			t.Fatalf("imported retired reply should have been skipped: %+v", it)
+		}
+		if it.ID == "edit" && (it.Mode != "draft" || it.Prompt != "只改这一段" || len(it.Fields) != 0) {
+			t.Fatalf("imported legacy edit should have migrated: %+v", it)
+		}
+	}
 }

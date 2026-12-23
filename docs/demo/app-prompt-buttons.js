@@ -169,7 +169,7 @@ duomuApp.register(function* (shared) {
     const q = (finderInput.value || "").trim().toLowerCase();
     const all = model.listItems().filter((it) => it.enabled);
     finderItems = q
-      ? all.filter((it) => (model.label(it.id) + "\n" + (it.prompt || "")).toLowerCase().includes(q))
+      ? all.filter((it) => (model.label(it.id) + "\n" + (model.displayPrompt?.(it) ?? it.prompt ?? "")).toLowerCase().includes(q))
       : all;
     if (finderIdx >= finderItems.length) finderIdx = Math.max(0, finderItems.length - 1);
     finderTitle.textContent = tx("快捷按钮面板", "Prompt buttons");
@@ -186,9 +186,10 @@ duomuApp.register(function* (shared) {
           : it.mode === "fill" ? tx("填空", "Fill")
           : it.mode === "send" ? tx("直发", "Send")
           : tx("草稿", "Draft");
+        const snippet = (model.displayPrompt?.(it) ?? it.prompt ?? "").split("\n")[0];
         return `<button type="button" role="option" aria-selected="${i === finderIdx}" class="prompt-finder-row${i === finderIdx ? " on" : ""}" data-finder-run="${esc(it.id)}">
           <span class="prompt-finder-ico" data-prompt-tone="${esc(it.tone || "analysis")}">${window.duomuIcons?.svg(it.icon || "sparkles") || ""}</span>
-          <span class="prompt-finder-main"><span class="prompt-finder-name">${esc(model.label(it.id))}</span><span class="prompt-finder-snippet">${esc((it.prompt || "").split("\n")[0])}</span></span>
+          <span class="prompt-finder-main"><span class="prompt-finder-name">${esc(model.label(it.id))}</span><span class="prompt-finder-snippet">${esc(snippet)}</span></span>
           <span class="pill plain">${esc(modeText)}</span>
         </button>`;
       }).join("");
@@ -959,7 +960,11 @@ duomuApp.register(function* (shared) {
       if (ctx.inbox.isConnected && (details || !ctx.inbox.closest("[hidden]"))) return { inbox: ctx.inbox };
       return null;
     }
-    if (ctx.kind === "topic") return { form: formOf("topic") };
+    if (ctx.kind === "topic") {
+      const topicForm = formOf("topic");
+      if (topicForm && !topicForm.closest("[hidden]")) return { form: topicForm };
+      return { form: formOf("super"), fallback: true };
+    }
     const target = shared.asideCarryTarget(ctx);
     const pane = target.session === "pane" && shared.find(ctx.owner.slice("pane:".length));
     if (target.toDuomu || (pane && pane.can_send === false) || ctx.view !== viewFor(ctx.kind)) {
@@ -990,7 +995,7 @@ duomuApp.register(function* (shared) {
       shared.quoteIntoSession?.(sourceMsg.kind, { who: sourceMsg.who || "Agent", text: sourceMsg.text });
     }
   }
-  async function writeDraft(target, text, { fill, quote, title, dock, fields, onConfirm, confirmLabel, sourceMsg } = {}) {
+  async function writeDraft(target, text, { fill, quote, title, dock, fields, onConfirm, confirmLabel, sourceMsg, nativeQuote } = {}) {
     if (target.fallback) {
       if (shared.topicReaderName) shared.dismissRun();
       if (shared.view !== "collie") {
@@ -1009,13 +1014,15 @@ duomuApp.register(function* (shared) {
     await owner?.loading;
     if (input.disabled || input.readOnly || form.closest("[hidden]") || (owner && draftOwner(form) !== owner)) return false;
     if (sourceMsg) applyMessageQuote(sourceMsg, target);
-    const value = model.quoteDraft(text, quote);
+    const attachedNative = nativeQuote ? Boolean(await nativeQuote(target.form, !!target.fallback)) : false;
+    const effectiveQuote = attachedNative ? "" : quote;
+    const value = model.quoteDraft(text, effectiveQuote);
     if (fill && duomuPromptLibrary.fields(text).length) {
       if (dock && !dock.getClientRects().length) return false;
       const fillDialog = shared.openBuiltinPromptFill(
         { form, input, owner },
         text,
-        { title, quote, optionalLast: !fields?.length && title === model.label("plan"), fields, onConfirm, confirmLabel },
+        { title, quote: effectiveQuote, optionalLast: !fields?.length && title === model.label("plan"), fields, onConfirm, confirmLabel },
       );
       if (dock && fillDialog) {
         const cbox = dock.parentElement;
@@ -1033,6 +1040,8 @@ duomuApp.register(function* (shared) {
       input.value = duomuPromptLibrary.append(input.value, value);
       input.dispatchEvent(new Event("input", { bubbles: true }));
       input.focus({ preventScroll: true });
+      const end = input.value.length;
+      try { input.setSelectionRange?.(end, end); } catch {}
     }
     return true;
   }
@@ -1095,7 +1104,9 @@ duomuApp.register(function* (shared) {
       await launchPreview(context, id, quote, question);
       return;
     }
-    const target = destination(context);
+    const target = opts.targetForm?.isConnected && !opts.targetForm.closest("[hidden]")
+      ? { form: opts.targetForm }
+      : destination(context);
     if (!target) return;
     const canDirectSend = mode === "send" && !opts.forceDraft && target.form?._sendText && !target.fallback && !target.inbox;
     if (canDirectSend && !hasFields) {
@@ -1115,6 +1126,7 @@ duomuApp.register(function* (shared) {
       dock,
       fields,
       sourceMsg: opts.sourceMsg,
+      nativeQuote: opts.nativeQuote,
       confirmLabel: canDirectSend ? tx("直接发送", "Send") : undefined,
       onConfirm: canDirectSend ? async (resolved) => {
         try {
@@ -1214,7 +1226,7 @@ duomuApp.register(function* (shared) {
         gifHtml = `<div class="pb-gif-box" data-pb-gif-ready="1">
           <img class="pb-gif-preview" src="${esc(run.gifArtifact.data_url)}" alt="${esc(tx("四幕介绍动图预览", "4-scene intro GIF preview"))}">
           <div class="pb-gif-meta">
-            <span>${esc(`${run.gifArtifact.name} · ${run.gifArtifact.frames || 4} 幕 · ${kb} KB`)}</span>
+            <span>${esc(`${run.gifArtifact.name} · ${run.gifArtifact.frames || 4} ${tx("幕", "scenes")} · ${kb} KB`)}</span>
             <a class="btn small ghost" href="${esc(run.gifArtifact.data_url)}" download="${esc(run.gifArtifact.name)}">${esc(tx("下载 GIF", "Download GIF"))}</a>
             <button type="button" class="btn small ghost" data-preview-action="gif-regen">${esc(tx("重新生成", "Regenerate"))}</button>
           </div>
