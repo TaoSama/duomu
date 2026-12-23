@@ -1,11 +1,24 @@
 /* Mobile topbar layout adaptation: zero overlap on 360px/390px viewports,
-   compact 2-line hierarchy for #v-duomu, and consistent 44px touch targets. */
+   compact 2-line hierarchy for #v-duomu, preserved #v-ext read-only tag,
+   and consistent 44px touch targets without regressing desktop/half-screen. */
 
 .topics-on #run-title > span:not(.pt-dot) {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Desktop half-screen (e.g. 900x760 with sidebar + quota slot): keep Duomu + engine badge
+   intact and let .hdr-slots switch to its compact form before .d-title is squeezed. */
+@media (min-width: 761px) and (max-width: 1024px) {
+  #v-duomu > .d-head > .d-title {
+    min-width: 164px;
+  }
+  #v-duomu .router-where,
+  #v-duomu .d-meta .ctx-n {
+    display: none;
+  }
 }
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
@@ -44,11 +57,16 @@
     box-shadow: 0 0 0 1.5px var(--bg);
   }
 
-  /* Keep #v-duomu header strictly 2 crisp lines: title+engine and single-line status/queue/ctx. */
+  /* Keep #v-duomu header compact: hide redundant model/machine, shrink engine badge only on phone,
+     and allow .d-meta to wrap safely in dense states so status/queue/% are never clipped. */
   #v-duomu .d-name {
     gap: 6px;
   }
   #v-duomu .d-name > .kind {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     font-size: var(--fs-tiny);
     padding: 2px 5px;
     letter-spacing: -0.01em;
@@ -58,35 +76,45 @@
     display: none;
   }
   #v-duomu .d-meta {
-    flex-wrap: nowrap;
-    gap: 4px;
+    flex-wrap: wrap;
+    gap: 1px 6px;
     margin-top: 1px;
   }
   #v-duomu .d-meta > * {
     min-width: 0;
-  }
-  #v-duomu .d-meta > .status {
-    flex: 0 1 auto;
+    max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  #v-duomu .d-meta > .status,
   #v-duomu .d-meta > .ctx {
-    flex: 0 0 auto;
+    flex: none;
   }
-  /* Drop redundant "上下文 "/"Context " label when another meta item leads, separated by a dot. */
+  #v-duomu .d-meta > #router-status { order: 1; }
+  #v-duomu .d-meta > #router-status:not([hidden]) ~ #router-ctx { order: 2; }
+  #v-duomu .d-meta > #router-queue,
+  #v-duomu .d-meta > #router-ctx { order: 3; }
+  #v-duomu .d-meta > #router-apply { order: 4; }
+  /* Drop redundant "上下文 "/"Context " label when another meta item leads. */
   #v-duomu .d-meta > :not([hidden], :empty, #router-model) ~ #router-ctx .ctx-l {
     display: none;
   }
-  #v-duomu .d-meta > :not([hidden], :empty, #router-model) ~ #router-ctx:not(:empty)::before {
-    content: "·";
-    margin-inline-end: 4px;
-    color: var(--fg-4);
-  }
 
-  /* External session header matches #detail on narrow phones so session title stays readable. */
-  #v-ext .d-name > .kind,
-  #v-ext .d-name > .tag {
+  /* External session header hides only engine badge on phone while preserving the read-only tag. */
+  #v-ext .d-name {
+    gap: 6px;
+  }
+  #v-ext .d-name > .kind {
     display: none;
+  }
+  #v-ext .d-name > .tag {
+    flex: none;
+    margin-left: 0;
+    padding: 2px 5px;
+    font-size: var(--fs-tiny);
+    max-width: 48%;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 }
 

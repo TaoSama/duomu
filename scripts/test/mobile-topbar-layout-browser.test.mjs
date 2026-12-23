@@ -55,8 +55,8 @@ function rectsOverlap(a, b) {
   return a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5;
 }
 
-async function seedDuomuHeader(page, { kind = "antigravity", model = "Gemini Neon (High)", queue = "", badgeCount = 0, idle = false, where = "" } = {}) {
-  await page.evaluate(({ kind, model, queue, badgeCount, idle, where }) => {
+async function seedDuomuHeader(page, { kind = "antigravity", model = "Gemini Neon (High)", queue = "", badgeCount = 0, idle = false, apply = false, where = "" } = {}) {
+  await page.evaluate(({ kind, model, queue, badgeCount, idle, apply, where }) => {
     const rk = document.querySelector("#router-kind");
     if (rk) rk.textContent = kind;
     const rm = document.querySelector("#router-model");
@@ -65,6 +65,8 @@ async function seedDuomuHeader(page, { kind = "antigravity", model = "Gemini Neo
     if (rq) rq.textContent = queue;
     const rs = document.querySelector("#router-status");
     if (rs) rs.hidden = !idle;
+    const ra = document.querySelector("#router-apply");
+    if (ra) ra.hidden = !apply;
     const rw = document.querySelector("#router-where");
     if (rw) {
       rw.hidden = !where;
@@ -80,7 +82,7 @@ async function seedDuomuHeader(page, { kind = "antigravity", model = "Gemini Neo
         recall.replaceChildren();
       }
     }
-  }, { kind, model, queue, badgeCount, idle, where });
+  }, { kind, model, queue, badgeCount, idle, apply, where });
 }
 
 async function inspectHeader(page, headerSelector) {
@@ -101,7 +103,9 @@ async function inspectHeader(page, headerSelector) {
     const title = head.querySelector(".d-title");
     const name = head.querySelector(".d-name");
     const kind = head.querySelector(".d-name > .kind");
+    const tag = head.querySelector(".d-name > .tag");
     const meta = head.querySelector(".d-meta");
+    const slots = head.querySelector("[data-hdr-slots]");
     const recall = head.querySelector("#top-alert-recall-btn");
     const badge = head.querySelector(".ta-recall-badge");
     const rightControls = [...head.querySelectorAll(":scope > .icon-btn:not(.back):not(.sidebar-toggle), :scope > .menu-wrap > .icon-btn, :scope > .seg")].filter(vis);
@@ -111,14 +115,24 @@ async function inspectHeader(page, headerSelector) {
       .map((el) => el.textContent.trim())
       .filter(Boolean)
       .join(" ");
+    const itemBox = (el) => {
+      const r = box(el);
+      return r ? { ...r, fits: el.scrollWidth <= el.clientWidth + 1, text: el.textContent.trim() } : null;
+    };
     return {
       overflowX: document.documentElement.scrollWidth > window.innerWidth,
       head: box(head),
       title: box(title),
       name: box(name),
-      kind: box(kind),
+      kind: itemBox(kind),
+      tag: itemBox(tag),
+      slots: box(slots),
       meta: box(meta),
       metaFits: meta ? meta.scrollWidth <= meta.clientWidth + 1 : true,
+      status: itemBox(head.querySelector("#router-status")),
+      apply: itemBox(head.querySelector("#router-apply")),
+      queue: itemBox(head.querySelector("#router-queue")),
+      ctx: itemBox(head.querySelector("#router-ctx")),
       modelVisible: vis(head.querySelector("#router-model")),
       whereVisible: vis(head.querySelector("#router-where")),
       ctxDetailVisible: vis(head.querySelector("#router-ctx .ctx-n")),
@@ -135,8 +149,10 @@ async function inspectHeader(page, headerSelector) {
 test("mobile 360px/390px/430px zh/en light/dark: zero overlap between engine badge and bell-off recall badge, single-line meta, 44px touch targets", async (t) => {
   const cases = [
     { name: "360-zh-light-badge12", width: 360, height: 780, lang: "zh", theme: "light", kind: "antigravity", queue: "12 条事件排队中", badgeCount: 12, idle: false },
-    { name: "360-en-light-badge12", width: 360, height: 780, lang: "en", theme: "light", kind: "antigravity", queue: "12 events queued", badgeCount: 12, idle: false },
-    { name: "360-zh-long-engine", width: 360, height: 780, lang: "zh", theme: "light", kind: "antigravity-enterprise-preview", queue: "1 条事件排队中", badgeCount: 99, idle: true },
+    { name: "360-zh-idle-queued-badge12", width: 360, height: 780, lang: "zh", theme: "light", kind: "antigravity", queue: "12 条事件排队中", badgeCount: 12, idle: true, dense: true },
+    { name: "360-en-light-badge12", width: 360, height: 780, lang: "en", theme: "light", kind: "antigravity", queue: "12 events queued", badgeCount: 12, idle: false, dense: true },
+    { name: "360-en-pending-apply-badge12", width: 360, height: 780, lang: "en", theme: "light", kind: "antigravity", queue: "2 events queued", badgeCount: 12, idle: true, apply: true, dense: true },
+    { name: "360-zh-long-engine", width: 360, height: 780, lang: "zh", theme: "light", kind: "antigravity-enterprise-preview", queue: "1 条事件排队中", badgeCount: 99, idle: true, dense: true },
     { name: "390-zh-light-repro", width: 390, height: 844, lang: "zh", theme: "light", kind: "antigravity", queue: "1 条事件排队中", badgeCount: 1, idle: false },
     { name: "390-en-light-badge12", width: 390, height: 844, lang: "en", theme: "light", kind: "antigravity", queue: "2 events queued", badgeCount: 12, idle: false },
     { name: "390-zh-dark-repro", width: 390, height: 844, lang: "zh", theme: "dark", kind: "antigravity", queue: "1 条事件排队中", badgeCount: 1, idle: false },
@@ -153,7 +169,8 @@ test("mobile 360px/390px/430px zh/en light/dark: zero overlap between engine bad
       queue: c.queue,
       badgeCount: c.badgeCount,
       idle: c.idle,
-      where: "devbox",
+      apply: Boolean(c.apply),
+      where: "host-a",
     });
 
     const m = await inspectHeader(page, "#v-duomu > .d-head");
@@ -162,8 +179,22 @@ test("mobile 360px/390px/430px zh/en light/dark: zero overlap between engine bad
     assert.equal(m.modelVisible, false, `${c.name}: redundant #router-model hidden on phone`);
     assert.equal(m.whereVisible, false, `${c.name}: #router-where hidden on phone`);
     assert.equal(m.metaFits, true, `${c.name}: .d-meta fits without horizontal overflow`);
-    assert.ok(m.meta.height <= 24, `${c.name}: .d-meta stays single-line (height=${m.meta.height})`);
-    assert.ok(m.title.height <= 48, `${c.name}: .d-title stays compact 2-line (height=${m.title.height})`);
+    if (!c.dense) {
+      assert.ok(m.meta.height <= 24, `${c.name}: standard .d-meta stays single-line (height=${m.meta.height})`);
+      assert.ok(m.title.height <= 48, `${c.name}: standard .d-title stays compact 2-line (height=${m.title.height})`);
+    } else {
+      assert.ok(m.meta.height <= 58, `${c.name}: dense .d-meta stays bounded while preserving all items (height=${m.meta.height})`);
+    }
+    if (c.idle) {
+      assert.ok(m.status && m.status.fits && m.status.right <= m.title.right + 0.5, `${c.name}: idle status stays unclipped inside .d-title`);
+    }
+    if (c.queue) {
+      assert.ok(m.queue && m.queue.fits && m.queue.right <= m.title.right + 0.5, `${c.name}: queue status stays unclipped inside .d-title`);
+    }
+    if (c.apply) {
+      assert.ok(m.apply && m.apply.fits && m.apply.right <= m.title.right + 0.5, `${c.name}: restart-to-apply stays unclipped inside .d-title`);
+    }
+    assert.ok(m.ctx && m.ctx.fits && m.ctx.right <= m.title.right + 0.5, `${c.name}: context percentage stays unclipped inside .d-title`);
     assert.ok(m.kind.right <= m.title.right + 0.5, `${c.name}: #router-kind stays inside .d-title (${m.kind.right} <= ${m.title.right})`);
     assert.ok(m.name.right <= m.title.right + 0.5, `${c.name}: .d-name stays inside .d-title`);
 
@@ -198,10 +229,12 @@ test("mobile 360px/390px/430px zh/en light/dark: zero overlap between engine bad
 
 test("mobile 360px/390px sub-session (#detail), external session (#v-ext), and topic reader (#run-view) headers stay collision-free", async (t) => {
   for (const vp of [
-    { name: "detail-360-zh", width: 360, height: 780, lang: "zh", path: "#/p/w6%3Ap1%40macbook", sel: "#detail > .d-head" },
-    { name: "detail-360-en", width: 360, height: 780, lang: "en", path: "#/p/w6%3Ap1%40macbook", sel: "#detail > .d-head" },
-    { name: "ext-360-zh", width: 360, height: 780, lang: "zh", path: "#/x/x1", sel: "#v-ext > .d-head" },
-    { name: "ext-360-en", width: 360, height: 780, lang: "en", path: "#/x/x1", sel: "#v-ext > .d-head" },
+    { name: "detail-360-zh", width: 360, height: 780, lang: "zh", path: "#/p/w6%3Ap1%40macbook", sel: "#detail > .d-head", expectTag: false },
+    { name: "detail-360-en", width: 360, height: 780, lang: "en", path: "#/p/w6%3Ap1%40macbook", sel: "#detail > .d-head", expectTag: false },
+    { name: "ext-360-zh", width: 360, height: 780, lang: "zh", path: "#/x/x1", sel: "#v-ext > .d-head", expectTag: true },
+    { name: "ext-360-en", width: 360, height: 780, lang: "en", path: "#/x/x1", sel: "#v-ext > .d-head", expectTag: true },
+    { name: "ext-390-zh", width: 390, height: 844, lang: "zh", path: "#/x/x1", sel: "#v-ext > .d-head", expectTag: true },
+    { name: "ext-430-zh", width: 430, height: 932, lang: "zh", path: "#/x/x1", sel: "#v-ext > .d-head", expectTag: true },
   ]) {
     const page = await open(t, { width: vp.width, height: vp.height, mobile: true, lang: vp.lang }, vp.path);
     await page.locator(vp.sel).waitFor({ state: "visible" });
@@ -209,8 +242,13 @@ test("mobile 360px/390px sub-session (#detail), external session (#v-ext), and t
     assert.equal(m.overflowX, false, `${vp.name}: zero horizontal overflow`);
     assert.ok(m.title && m.title.width > 40, `${vp.name}: title keeps readable width (${m.title?.width})`);
     assert.equal(m.kind, null, `${vp.name}: engine badge hidden on narrow session header`);
+    if (vp.expectTag) {
+      assert.ok(m.tag && m.tag.width > 20 && m.tag.fits, `${vp.name}: read-only tag stays visible and unclipped on mobile`);
+      assert.ok(m.tag.right <= m.title.right + 0.5, `${vp.name}: read-only tag stays inside .d-title`);
+    }
     for (const ctrl of m.rightControls) {
       assert.equal(rectsOverlap(m.title, ctrl.box), false, `${vp.name}: .d-title must not overlap ${ctrl.id}`);
+      if (m.tag) assert.equal(rectsOverlap(m.tag, ctrl.box), false, `${vp.name}: read-only tag must not overlap ${ctrl.id}`);
     }
     for (const btn of m.allIconBtns) {
       assert.ok(btn.box.width >= 43.9 && btn.box.height >= 43.9, `${vp.name}: icon button ${btn.id} >= 44x44`);
@@ -262,7 +300,7 @@ test("desktop 1440x900 and half-screen 900x760 preserve full metadata and 32px i
       queue: "1 条事件排队中",
       badgeCount: 1,
       idle: false,
-      where: "devbox",
+      where: "host-a",
     });
     const m = await inspectHeader(page, "#v-duomu > .d-head");
     const modelDisplay = await page.evaluate(() => getComputedStyle(document.querySelector("#router-model")).display);
@@ -274,6 +312,12 @@ test("desktop 1440x900 and half-screen 900x760 preserve full metadata and 32px i
       assert.equal(m.ctxDetailVisible, true, `${vp.name}: full context token count stays visible on desktop`);
     }
     assert.ok(m.kind && m.recall && m.badge, `${vp.name}: engine badge and recall button visible`);
+    assert.equal(m.kind.fits, true, `${vp.name}: antigravity engine badge stays fully readable without truncation (w=${m.kind.width})`);
+    assert.ok(m.kind.width >= 75, `${vp.name}: antigravity badge keeps full width (${m.kind.width})`);
+    if (m.slots) {
+      assert.equal(rectsOverlap(m.kind, m.slots), false, `${vp.name}: engine badge must not overlap header quota slot`);
+      assert.ok(m.slots.left - m.kind.right >= 4, `${vp.name}: clearance between engine badge and quota slot (${m.slots.left - m.kind.right})`);
+    }
     assert.ok(m.recall.left - m.kind.right > 20, `${vp.name}: wide clearance between kind and recall`);
     for (const btn of m.allIconBtns) {
       assert.equal(Math.round(btn.box.width), 32, `${vp.name}: desktop button ${btn.id} remains 32px wide`);

@@ -189,11 +189,11 @@ test("#5, #6, #7, #9 CSS contracts: foldable update-bar, dual-banner stagger, dy
   assert.match(composerCSS, /\.pending-list\s*\{[^}]*max-height:\s*min\(172px,\s*36vh,\s*var\(--composer-overlay-max,\s*36vh\)\)/);
   assert.match(composerCSS, /#super-composer:has\(#ptx-bar:not\(\[hidden\]\)\)\s+#pending-list\s*\{[^}]*var\(--pending-list-lift,\s*36px\)\s*\+\s*6px/);
 
-  // #7 foldable #v-duomu .d-meta wraps without truncation; phone <=760px uses single-line decluttered meta.
+  // #7 foldable #v-duomu .d-meta wraps without truncation; phone <=760px hides redundant model and wraps safely.
   const foldableMetaBlock = compactCSS.slice(0, compactCSS.indexOf("@media (max-width: 760px)"));
   assert.match(foldableMetaBlock, /#v-duomu\s+\.d-meta\s*\{[^}]*flex-wrap:\s*wrap;[^}]*gap:\s*0 8px/);
   const mobileTopbarCSS = readWeb("app-mobile-topbar.css");
-  assert.match(mobileTopbarCSS, /#v-duomu\s+\.d-meta\s*\{[^}]*flex-wrap:\s*nowrap/);
+  assert.match(mobileTopbarCSS, /#v-duomu\s+\.d-meta\s*\{[^}]*flex-wrap:\s*wrap/);
 });
 
 test("#8: renderPendingBar marks .multi-bucket only when all 3 states coexist and CSS compresses only the bar on <=440px", () => {
