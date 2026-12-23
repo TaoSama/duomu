@@ -118,17 +118,14 @@
   }
 
   const RICH_CHROME = ".md-code-bar, .md-code-fold, .md-table-tools, .md-table-scroll-hint, .rich-actions";
+  const nodeEl = (node) => node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
   function selectionIn(root, selection) {
     if (!root || !selection?.rangeCount || selection.isCollapsed) return null;
     const range = selection.getRangeAt(0);
     if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return null;
-    const inChrome = (node) => {
-      const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
-      return Boolean(el?.closest?.(RICH_CHROME));
-    };
-    if (inChrome(range.startContainer) && inChrome(range.endContainer)) return null;
+    if (nodeEl(range.startContainer)?.closest?.(RICH_CHROME) && nodeEl(range.endContainer)?.closest?.(RICH_CHROME)) return null;
     const lineAt = (node, offset, end) => {
-      const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+      const el = nodeEl(node);
       const marked = el.closest("[data-source-line]");
       if (marked && root.contains(marked)) {
         const lineNo = +(end ? marked.dataset.sourceEnd || marked.dataset.sourceLine : marked.dataset.sourceLine);
@@ -184,13 +181,7 @@
       <button type="button" data-quote-copy>${icon("copy")}<span data-i18n="common.copy">${tx("common.copy", "复制")}</span></button><button type="button" class="q-main">${icon("quote")}<span data-i18n="qt.quoteToInput">${tx("qt.quoteToInput", "引用到输入框")}</span></button>`;
     document.body.append(bar);
     let pending = null, gutter = null, timer, committing = false;
-    const hide = () => {
-      pending?.band?.remove();
-      if (!pending) return;
-      pending = null;
-      bar.hidden = true;
-      changed();
-    };
+    const hide = () => { pending?.band?.remove(); if (!pending) return; pending = null; bar.hidden = true; changed(); };
     function show(sel, cur, band) {
       pending?.band?.remove();
       pending = { ...sel, cur, band };
@@ -239,16 +230,11 @@
       if (cur.kind === "lark") Object.assign(picked, cur.quoteAt(picked.a));
       show(picked, cur);
     };
-    document.addEventListener("selectionchange", () => {
-      clearTimeout(timer);
-      timer = setTimeout(read, 90);
-    });
+    document.addEventListener("selectionchange", () => { clearTimeout(timer); timer = setTimeout(read, 90); });
     document.addEventListener("scroll", () => { if (!bar.hidden || pending) move(); }, { capture: true, passive: true });
     addEventListener("resize", move);
     document.addEventListener("pointerdown", (e) => {
-      if (!pending || e.target.closest(".qbar, .qt-row, .qt-menu, .fv-ln")) return;
-      gutter = null;
-      hide();
+      if (pending && !e.target.closest(".qbar, .qt-row, .qt-menu, .fv-ln")) { gutter = null; hide(); }
     });
     document.addEventListener("click", (e) => {
       const button = e.target.closest(".fv-ln button");
@@ -332,6 +318,12 @@
     return el;
   }
 
+  const badgeHost = (el) => el.cells?.[0]
+    || (el.matches?.(".rich-kpi > div") ? el.querySelector("dt") : null)
+    || (el.matches?.(".rich-timeline > li") ? el.querySelector("strong") : null)
+    || (el.matches?.("figure.rich-card") ? el.querySelector("figcaption > span") : null)
+    || el;
+
   function mark(cur, quotes) {
     cur.body.querySelectorAll(".q-on").forEach((el) => el.classList.remove("q-on"));
     cur.body.querySelectorAll(".q-num, .q-band.done").forEach((el) => el.remove());
@@ -347,11 +339,7 @@
         badge.className = "q-num";
         badge.dataset.number = i + 1;
         badge.setAttribute("aria-hidden", "true");
-        const host = el.cells?.[0]
-          || (el.matches?.("dl.rich-kpi, ol.rich-timeline") ? el.firstElementChild : null)
-          || (el.matches?.("figure.rich-card") ? el.querySelector?.("figcaption > span") : null)
-          || el;
-        host.prepend(badge);
+        badgeHost(el).prepend(badge);
       });
     });
   }

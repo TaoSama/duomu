@@ -217,7 +217,12 @@
       const storeCode = (info, code) => {
         const raw = code.replace(/\n$/, "");
         const block = rich?.fence(info, raw, shareBlocks);
-        if (block) return `\u0000${blocks.push(block) - 1}\u0000`;
+        if (block) {
+          const entry = sourceLines && /^<(?:dl|ol)\b/i.test(block)
+            ? (start) => rich.fence(info, raw, shareBlocks, (k) => attrs(start + 1 + k))
+            : block;
+          return `\u0000${blocks.push(entry) - 1}\u0000`;
+        }
         const lang = detectCodeLang(info, false);
         const codePre = (text, attrs = "") => `<pre${attrs}><code${lang ? ` data-lang="${lang.id}"` : ""}>${lang ? highlightCode(text, lang.id) : esc(text)}</code></pre>`;
         if (copyCode || shareBlocks) {
@@ -488,8 +493,10 @@
         const n = i + 1 + offset + lineOffset;
         if (spans) {
           for (const match of line.matchAll(/\u0000(\d+)\u0000/g)) {
-            const index = +match[1], extra = spans.get(index) || 0;
-            blocks[index] = blocks[index].replace(/^<[a-z][^\s>]*/i, "$&" + attrs(i + 1 + offset + lineOffset, i + 1 + offset + lineOffset + extra));
+            const index = +match[1], extra = spans.get(index) || 0, start = i + 1 + offset + lineOffset;
+            blocks[index] = typeof blocks[index] === "function"
+              ? blocks[index](start)
+              : blocks[index].replace(/^<[a-z][^\s>]*/i, "$&" + attrs(start, start + extra));
             offset += extra;
           }
         }

@@ -88,11 +88,11 @@ test("renderFileMarkdown enables rich blocks and copyCode while preserving relat
     "[同目录](notes.md) ![](shots/fig.png)",
   ].join("\n");
 
-  const html = renderFileMarkdown(src, { path: "/repo/docs/design.md", machine: "devbox" });
+  const html = renderFileMarkdown(src, { path: "/repo/docs/design.md", machine: "host-a" });
   assert.match(html, /<figure data-source-line="3" data-source-end="8" class="rich-card" data-rich-card="mermaid">/);
   assert.match(html, /<figcaption><span>写链路<\/span>/);
   assert.match(html, /Safe Inventory&lt;br\/&gt;Managed Scope/);
-  assert.match(html, /<dl data-source-line="10" data-source-end="12" class="rich-kpi">/);
+  assert.match(html, /<dl class="rich-kpi"><div data-source-line="11">/);
   assert.match(html, /<aside class="rich-callout" data-tone="warning">/);
   assert.match(html, /<details class="rich-details">/);
   assert.match(html, /class="rich-table"/);
@@ -143,11 +143,17 @@ test("rich + sourceLines preserves exact data-source-line across lists, tasks, c
     "",                             // 26
     "```kpi",                       // 27
     "成功率 | 99.9%",               // 28
-    "```",                          // 29
-    "",                             // 30
-    "```go",                        // 31
-    "func ok() {}",                 // 32
-    "```",                          // 33
+    "延迟 | 14 ms | P95",           // 29
+    "```",                          // 30
+    "",                             // 31
+    "```timeline",                  // 32
+    "done | 拉取代码",              // 33
+    "running | 执行验证",           // 34
+    "```",                          // 35
+    "",                             // 36
+    "```go",                        // 37
+    "func ok() {}",                 // 38
+    "```",                          // 39
   ].join("\n");
 
   const html = md(src, { rich: true, copyCode: true, sourceLines: true });
@@ -157,14 +163,18 @@ test("rich + sourceLines preserves exact data-source-line across lists, tasks, c
   assert.match(html, /<li class="rich-task" data-source-line="5">/);
   assert.match(html, /<strong data-source-line="7">[^]*提示标题/);
   assert.match(html, /<span data-source-line="8">提示正文第一行<\/span><br><span data-source-line="9">提示正文第二行<\/span>/);
-  assert.match(html, /<summary data-source-line="11" data-source-end="12">/);
+  assert.match(html, /<summary data-source-line="12">/, "summary must anchor strictly to its own line, not merge outer <details> line");
+  assert.doesNotMatch(html, /<summary data-source-line="11"/);
   assert.match(html, /<span data-source-line="13">折叠内段落<\/span>/);
   assert.match(html, /<summary data-source-line="16">[^]*单行[^]*<span data-source-line="16">同行正文<\/span>/);
   assert.match(html, /<tr data-source-line="18"><th scope="col">列1<\/th>/);
   assert.match(html, /<tr data-source-line="20"><td>值1<\/td>/);
   assert.match(html, /<figure data-source-line="22" data-source-end="25" class="rich-card" data-rich-card="mermaid">/);
-  assert.match(html, /<dl data-source-line="27" data-source-end="29" class="rich-kpi">/);
-  assert.match(html, /<div data-source-line="31" data-source-end="33" class="md-code">/);
+  assert.match(html, /<dl class="rich-kpi"><div data-source-line="28">[^]*<div data-source-line="29">/);
+  assert.doesNotMatch(html, /<dl data-source-line=/);
+  assert.match(html, /<ol class="rich-timeline"><li data-step="done" data-source-line="33">[^]*<li data-step="running" aria-current="step" data-source-line="34">/);
+  assert.doesNotMatch(html, /<ol data-source-line=/);
+  assert.match(html, /<div data-source-line="37" data-source-end="39" class="md-code">/);
 });
 
 test("security boundary: untrusted markdown with rich enabled never emits executable HTML or script attributes", () => {
@@ -293,4 +303,114 @@ test("fileQuotes.selectionIn ignores selections inside rich UI chrome and mark p
   };
   const picked = fileQuotes.selectionIn(root, codeSelection);
   assert.deepEqual({ a: picked?.a, b: picked?.b, text: picked?.text }, { a: 10, b: 14, text: "func main() {}" });
+});
+
+test("fileQuotes.selectionIn and mark target the second KPI card accurately", () => {
+  const { fileQuotes, ctx } = loadMarkdownEnv();
+  const makeEl = (tag, { classes = [], dataset = {}, children = [], text = "" } = {}) => {
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      dataset: { ...dataset },
+      childNodes: [],
+      parentElement: null,
+      _classes: new Set(classes),
+      get className() { return [...el._classes].join(" "); },
+      set className(v) { el._classes = new Set(String(v).split(/\s+/).filter(Boolean)); },
+      setAttribute() {},
+      remove() {
+        if (!el.parentElement) return;
+        el.parentElement.childNodes = el.parentElement.childNodes.filter((c) => c !== el);
+        el.parentElement = null;
+      },
+      classList: {
+        add(c) { el._classes.add(c); },
+        remove(c) { el._classes.delete(c); },
+        contains(c) { return el._classes.has(c); },
+      },
+      matches(sel) {
+        return sel.split(",").some((part) => {
+          part = part.trim();
+          const direct = part.split(/\s*>\s*/);
+          if (direct.length === 2) {
+            return el.matches(direct[1]) && Boolean(el.parentElement?.matches(direct[0]));
+          }
+          const tagM = /^([a-z]+)/i.exec(part);
+          if (tagM && el.tagName !== tagM[1].toUpperCase()) return false;
+          for (const m of part.matchAll(/\.([\w-]+)/g)) if (!el._classes.has(m[1])) return false;
+          for (const m of part.matchAll(/\[([\w-]+)\]/g)) {
+            const k = m[1].replace(/^data-/, "").replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+            if (!(k in el.dataset)) return false;
+          }
+          return true;
+        });
+      },
+      closest(sel) {
+        let cur = el;
+        while (cur && cur.nodeType === 1) {
+          if (cur.matches(sel)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      contains(other) {
+        let cur = other;
+        while (cur) {
+          if (cur === el) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      },
+      prepend(child) {
+        child.parentElement = el;
+        el.childNodes.unshift(child);
+      },
+      querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (node) => {
+          for (const c of node.childNodes) {
+            if (c.nodeType !== 1) continue;
+            if (c.matches(sel)) out.push(c);
+            walk(c);
+          }
+        };
+        walk(el);
+        return out;
+      },
+    };
+    for (const c of children) { c.parentElement = el; el.childNodes.push(c); }
+    if (text) el.childNodes.push({ nodeType: 3, data: text, parentElement: el });
+    return el;
+  };
+  ctx.document = { createElement: (tag) => makeEl(tag) };
+
+  const dt1 = makeEl("dt", { text: "P95 延迟" });
+  const dd1 = makeEl("dd", { text: "14 ms" });
+  const item1 = makeEl("div", { dataset: { sourceLine: "27" }, children: [dt1, dd1] });
+  const dt2 = makeEl("dt", { text: "成功率" });
+  const dd2 = makeEl("dd", { text: "99.94%" });
+  const item2 = makeEl("div", { dataset: { sourceLine: "28" }, children: [dt2, dd2] });
+  const dl = makeEl("dl", { classes: ["rich-kpi"], children: [item1, item2] });
+  const body = makeEl("div", { classes: ["fv-md"], children: [dl] });
+
+  const sel = {
+    rangeCount: 1,
+    isCollapsed: false,
+    toString: () => "99.94%",
+    getRangeAt: () => ({
+      startContainer: dd2.childNodes[0], startOffset: 0,
+      endContainer: dd2.childNodes[0], endOffset: 6,
+      getBoundingClientRect: () => ({ left: 100, top: 20, right: 160, bottom: 40 }),
+    }),
+  };
+  const picked = fileQuotes.selectionIn(body, sel);
+  assert.deepEqual({ a: picked?.a, b: picked?.b }, { a: 28, b: 28 }, "selecting second KPI card reports strictly line 28");
+
+  const cur = { body, machine: "", path: "/repo/doc.md", version: "a1b2c3d", code: false };
+  fileQuotes.mark(cur, [{ machine: "", path: "/repo/doc.md", version: "a1b2c3d", a: 28, b: 28 }]);
+  assert.equal(item1.classList.contains("q-on"), false, "first KPI card must not be highlighted");
+  assert.equal(item2.classList.contains("q-on"), true, "second KPI card must be highlighted");
+  assert.equal(item1.querySelectorAll(".q-num").length, 0, "first KPI card must not receive badge");
+  assert.equal(dt2.querySelectorAll(".q-num").length, 1, "badge must attach inside second KPI card's <dt>");
 });

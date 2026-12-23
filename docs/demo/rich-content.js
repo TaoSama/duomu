@@ -42,7 +42,7 @@
     return { stats, body: full + preview + button };
   }
 
-  function fence(info, source, shareBlocks = false) {
+  function fence(info, source, shareBlocks = false, rowAttr = null) {
     const [tag, ...label] = info.trim().split(/\s+/);
     let kind = tag.toLowerCase().replace(/^language-/, "");
     if (kind === "html" && /^(?:card|preview)$/i.test(label[0])) {
@@ -67,16 +67,19 @@
       </figure>`;
     }
     if (kind !== "kpi" && kind !== "timeline") return "";
-    const rows = source.trim().split("\n").filter((line) => line.trim()).map((line) => line.split(/(?<!\\)\|/).map((cell) => cell.trim().replace(/\\\|/g, "|")));
-    if (kind === "kpi" && rows.every((row) => row.length >= 2 && row.length <= 3)) {
-      return `<dl class="rich-kpi">${rows.map(([name, value, note]) =>
-        `<div><dt>${esc(name)}</dt><dd>${esc(value)}</dd>${note ? `<dd class="rich-kpi-note">${esc(note)}</dd>` : ""}</div>`).join("")}</dl>`;
+    const rows = source.split("\n").map((line, index) => ({ line, index }))
+      .filter(({ line }) => line.trim())
+      .map(({ line, index }) => ({ cells: line.split(/(?<!\\)\|/).map((cell) => cell.trim().replace(/\\\|/g, "|")), index }));
+    const itemAttr = (index) => rowAttr ? rowAttr(index) : "";
+    if (kind === "kpi" && rows.every(({ cells }) => cells.length >= 2 && cells.length <= 3)) {
+      return `<dl class="rich-kpi">${rows.map(({ cells: [name, value, note], index }) =>
+        `<div${itemAttr(index)}><dt>${esc(name)}</dt><dd>${esc(value)}</dd>${note ? `<dd class="rich-kpi-note">${esc(note)}</dd>` : ""}</div>`).join("")}</dl>`;
     }
-    if (kind === "timeline" && rows.every(([state, line, extra]) => Object.hasOwn(STEPS, state) && line && extra === undefined)) {
-      return `<ol class="rich-timeline">${rows.map(([state, line]) => {
+    if (kind === "timeline" && rows.every(({ cells: [state, line, extra] }) => Object.hasOwn(STEPS, state) && line && extra === undefined)) {
+      return `<ol class="rich-timeline">${rows.map(({ cells: [state, line], index }) => {
         const [zhLabel, glyph] = STEPS[state];
         const stepLabel = tx("rich.step." + state, zhLabel);
-        return `<li data-step="${state}"${state === "running" ? ' aria-current="step"' : ""}><span class="rich-step" aria-hidden="true">${icon(glyph)}</span><strong>${stepLabel}</strong><span>${esc(line)}</span></li>`;
+        return `<li data-step="${state}"${state === "running" ? ' aria-current="step"' : ""}${itemAttr(index)}><span class="rich-step" aria-hidden="true">${icon(glyph)}</span><strong>${stepLabel}</strong><span>${esc(line)}</span></li>`;
       }).join("")}</ol>`;
     }
     return "";
@@ -216,7 +219,7 @@
     const closeTag = /&lt;\/details&gt;\s*$/i;
     const closeBlock = "</div></details>";
     const tagAttr = (a, b = a) => lineAttrs ? lineAttrs(a, b) : "";
-    const heading = (block) => `<details class="rich-details"${block.open ? " open" : ""}><summary${tagAttr(block.start, block.summaryLine ?? block.start)}>${icon("chevron-right")}<span>${block.title ? inlineText(block.title) : tx("rich.details", "详情")}</span></summary><div class="rich-details-body">`;
+    const heading = (block) => `<details class="rich-details"${block.open ? " open" : ""}><summary${tagAttr(block.summaryLine ?? block.start)}>${icon("chevron-right")}<span>${block.title ? inlineText(block.title) : tx("rich.details", "详情")}</span></summary><div class="rich-details-body">`;
     const stack = [], matches = [];
     for (let i = 0; i < lines.length; i++) {
       const open = openTag.exec(lines[i]);

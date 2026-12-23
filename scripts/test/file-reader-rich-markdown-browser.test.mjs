@@ -202,7 +202,7 @@ async function waitForMermaidSVG(page, containerSelector, expectedText = /sync_m
   return { card, svg };
 }
 
-async function assertRichBlocksAndLayout(page, containerSelector, { lang, theme }) {
+async function assertRichBlocksAndLayout(page, containerSelector, { lang, theme, touch = false }) {
   await waitForMermaidSVG(page, containerSelector);
   const stats = await page.evaluate((sel) => {
     const root = document.querySelector(sel);
@@ -219,6 +219,16 @@ async function assertRichBlocksAndLayout(page, containerSelector, { lang, theme 
     const chromeTexts = [
       ...document.querySelectorAll("#fv-head, .rv-head, .rich-card figcaption, .md-code-bar, .md-code-fold, .md-table-tools, .md-table-scroll-hint, .rich-callout > strong"),
     ].filter((el) => el.getClientRects().length > 0).map((el) => el.innerText.trim()).join(" | ");
+    const toolbarBoxes = [
+      ...root.querySelectorAll(".rich-table .md-table-copy, .rich-card .rich-actions button"),
+    ].filter((el) => el.getClientRects().length > 0).map((el) => {
+      const r = el.getBoundingClientRect();
+      return {
+        label: el.getAttribute("aria-label") || el.textContent.trim(),
+        width: Math.round(r.width * 10) / 10,
+        height: Math.round(r.height * 10) / 10,
+      };
+    });
     return {
       actualTheme: document.documentElement.dataset.theme,
       actualLang: document.documentElement.dataset.lang,
@@ -232,6 +242,7 @@ async function assertRichBlocksAndLayout(page, containerSelector, { lang, theme 
       docOverflow,
       containerOverflow,
       chromeTexts,
+      toolbarBoxes,
     };
   }, containerSelector);
 
@@ -245,6 +256,14 @@ async function assertRichBlocksAndLayout(page, containerSelector, { lang, theme 
   assert.equal(stats.tableTools, 2, "rich table TSV + MD buttons render");
   assert.equal(stats.shareButtons, 0, "file reader omits chat share-block buttons");
   assert.equal(stats.codeCopy, 1, "fenced code block renders copy button");
+  const minHit = touch ? 44 : 32;
+  assert.ok(stats.toolbarBoxes.length >= 5, `expected >=5 table/card toolbar buttons, got ${stats.toolbarBoxes.length}`);
+  for (const box of stats.toolbarBoxes) {
+    assert.ok(
+      box.width >= minHit && box.height >= minHit,
+      `${containerSelector} toolbar button "${box.label}" hit target ${box.width}x${box.height}px < ${minHit}px`,
+    );
+  }
   assert.ok(stats.docOverflow <= 1, `no document horizontal overflow (got ${stats.docOverflow})`);
   assert.ok(stats.containerOverflow <= 1, `no reader container horizontal overflow (got ${stats.containerOverflow})`);
   if (lang === "en") {
@@ -252,7 +271,7 @@ async function assertRichBlocksAndLayout(page, containerSelector, { lang, theme 
   }
 }
 
-async function selectAndAssertQuoteLine(page, selector, expectedLine) {
+async function selectAndAssertQuoteLine(page, selector, expectedStart, expectedEnd = expectedStart) {
   await page.evaluate((sel) => {
     const el = document.querySelector(sel);
     if (!el) throw new Error("missing element: " + sel);
@@ -271,15 +290,18 @@ async function selectAndAssertQuoteLine(page, selector, expectedLine) {
     selection.addRange(range);
     document.dispatchEvent(new Event("selectionchange"));
   }, selector);
+  const pattern = expectedStart === expectedEnd
+    ? `^(?:第\\s*${expectedStart}\\s*行|Line\\s+${expectedStart})$`
+    : `^(?:第\\s*${expectedStart}–${expectedEnd}\\s*行|Lines\\s+${expectedStart}–${expectedEnd})$`;
   const qbar = page.locator(".qbar:not(.chat-quote-bar):not(.prompt-inbox-selection)");
-  await page.waitForFunction((want) => {
+  await page.waitForFunction((pat) => {
     const bar = document.querySelector(".qbar:not(.chat-quote-bar):not(.prompt-inbox-selection)");
     if (!bar || bar.hidden) return false;
     const text = (bar.querySelector(".q-where")?.innerText || "").trim();
-    return new RegExp(`\\b${want}\\b`).test(text);
-  }, expectedLine, { timeout: 5000 });
+    return new RegExp(pat).test(text);
+  }, pattern, { timeout: 5000 });
   const where = (await qbar.locator(".q-where").innerText()).trim();
-  assert.match(where, new RegExp(`\\b${expectedLine}\\b`), `selection in ${selector} reported "${where}", expected line ${expectedLine}`);
+  assert.match(where, new RegExp(pattern), `selection in ${selector} reported "${where}", expected ${expectedStart}${expectedEnd === expectedStart ? "" : `–${expectedEnd}`}`);
   return qbar;
 }
 
@@ -300,7 +322,7 @@ for (const tc of MATRIX) {
         hash: "#/file?path=~/code/shop-api/docs/rich-guide.md",
       });
       try {
-        await assertRichBlocksAndLayout(page, "#rv-body", { lang: tc.lang, theme: tc.theme });
+        await assertRichBlocksAndLayout(page, "#rv-body", { lang: tc.lang, theme: tc.theme, touch: tc.touch });
         if (shotDir) {
           await page.screenshot({ path: join(shotDir, `wide-${tc.name}.png`), fullPage: false });
           if (tc.name === "desktop-light-zh" || tc.name === "desktop-dark-en") {
@@ -316,13 +338,15 @@ for (const tc of MATRIX) {
           await page.locator("#rich-viewer-modal .rich-dialog-head button").last().click();
           await page.locator("#rich-viewer-modal[open]").waitFor({ state: "hidden", timeout: 5000 });
 
-          // Verify rich + sourceLines quoting across list, task, callout, details, table, code
+          // Verify rich + sourceLines quoting across KPI 2nd item, <summary>, list, task, callout, details body, table, code
+          await selectAndAssertQuoteLine(page, "#rv-body dl.rich-kpi > div:nth-child(2)", 28);
+          await selectAndAssertQuoteLine(page, "#rv-body details.rich-details > summary", 38);
           await selectAndAssertQuoteLine(page, '#rv-body li[data-source-line="40"]', 40);
           await selectAndAssertQuoteLine(page, '#rv-body li.rich-task[data-source-line="41"]', 41);
           await selectAndAssertQuoteLine(page, '#rv-body aside.rich-callout span[data-source-line="34"]', 34);
           await selectAndAssertQuoteLine(page, '#rv-body details.rich-details span[data-source-line="39"]', 39);
           await selectAndAssertQuoteLine(page, '#rv-body tr[data-source-line="51"] td', 51);
-          await selectAndAssertQuoteLine(page, '#rv-body .md-code[data-source-line="54"] pre code', 54);
+          await selectAndAssertQuoteLine(page, '#rv-body .md-code[data-source-line="54"] pre code', 54, 58);
         }
         assert.deepEqual(pageErrors, [], `zero pageerror in wide ${tc.name}`);
       } finally {
@@ -344,11 +368,22 @@ for (const tc of MATRIX) {
           document.querySelector("#super-thread").append(a);
           a.click();
         });
-        await assertRichBlocksAndLayout(page, "#fv-body", { lang: tc.lang, theme: tc.theme });
+        await assertRichBlocksAndLayout(page, "#fv-body", { lang: tc.lang, theme: tc.theme, touch: tc.touch });
         if (shotDir) {
           await page.screenshot({ path: join(shotDir, `side-${tc.name}.png`), fullPage: false });
         }
         if (tc.name === "desktop-light-zh" || tc.name === "desktop-dark-en") {
+          // Commit a real quote from the 2nd KPI card and verify badge lands on the 2nd card only
+          const kpiQbar = await selectAndAssertQuoteLine(page, "#fv-body dl.rich-kpi > div:nth-child(2)", 28);
+          await kpiQbar.locator("button.q-main").click();
+          await page.waitForSelector("#fv-body dl.rich-kpi > div:nth-child(2).q-on dt .q-num", { timeout: 5000 });
+          const kpiMark = await page.evaluate(() => ({
+            firstMarked: document.querySelector("#fv-body dl.rich-kpi > div:nth-child(1)").classList.contains("q-on"),
+            firstBadges: document.querySelectorAll("#fv-body dl.rich-kpi > div:nth-child(1) .q-num").length,
+            secondBadges: document.querySelectorAll("#fv-body dl.rich-kpi > div:nth-child(2) dt .q-num").length,
+          }));
+          assert.deepEqual(kpiMark, { firstMarked: false, firstBadges: 0, secondBadges: 1 }, "KPI 2nd item quote badge lands strictly on 2nd card");
+
           // Commit a real quote from a rich task item into the main chat composer
           const qbar = await selectAndAssertQuoteLine(page, '#fv-body li.rich-task[data-source-line="41"]', 41);
           if (tc.lang === "en") {

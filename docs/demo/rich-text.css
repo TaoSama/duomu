@@ -132,6 +132,15 @@
 .rich-actions :is(button:not(:disabled), a[href]):hover, .rich-dialog-head > button:hover { background: var(--bg-3); color: var(--fg); }
 .rich-actions :is(button, a):focus-visible, .rich-dialog-head > button:focus-visible { outline: 2px solid var(--fg-3); outline-offset: -2px; }
 .rich-actions :is(button:disabled, a:not([href])) { opacity: .5; }
+:is(.fv-md, .rv-md) .rich-actions :is(button, a) { width: 32px; height: 32px; }
+:is(.fv-md, .rv-md) .md-table-tools :is(.md-table-copy, .md-table-share) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  height: 32px;
+  padding-inline: 8px;
+}
 .rich-canvas > svg { display: block; width: 100%; height: auto; max-height: min(48dvh, 360px); fill: initial; stroke: none; stroke-width: initial; stroke-linecap: initial; stroke-linejoin: initial; }
 :root[data-theme="dark"] .rich-canvas > .rich-svg-light { background: var(--logo-bg); border-radius: var(--btn-radius); }
 .rich-canvas > iframe { display: block; width: 100%; border: 0; }
@@ -207,7 +216,9 @@
 }
 @media (pointer: coarse) {
   .rich-actions { gap: 0; }
-  .rich-actions :is(button, a) { width: 44px; height: 44px; }
+  .rich-actions :is(button, a),
+  :is(.fv-md, .rv-md) .rich-actions :is(button, a) { width: 44px; height: 44px; }
+  :is(.fv-md, .rv-md) .md-table-tools :is(.md-table-copy, .md-table-share) { min-width: 44px; height: 44px; }
   .rich-viewer output { min-width: 44px; }
 }
 
