@@ -389,7 +389,11 @@ func (s *Server) headlessCommand(ctx context.Context, req headlessReq) (*exec.Cm
 		}
 		args = append(args, "-p="+req.text)
 		cmd = exec.CommandContext(ctx, req.bin, args...)
-		env = agyBackgroundKeyringEnv(s.home, env)
+		var aliasEnv map[string]string
+		if req.alias != nil {
+			aliasEnv = req.alias.rawEnv
+		}
+		env = s.agyBackgroundEnv(ctx, env, aliasEnv)
 	default:
 		return nil, errors.New("这种 agent 不支持无头续发")
 	}

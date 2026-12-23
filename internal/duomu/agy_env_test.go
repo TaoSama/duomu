@@ -37,11 +37,18 @@ func TestNeedsLinuxHeadlessAgyKeyring(t *testing.T) {
 			want: true,
 		},
 		{
-			name: "linux display without dbus",
+			name: "linux display without dbus and no file token stays native desktop",
 			goos: "linux",
 			home: emptyHome,
 			env:  []string{"PATH=/usr/bin", "DISPLAY=:0"},
-			want: true,
+			want: false,
+		},
+		{
+			name: "linux wayland without dbus and no file token stays native desktop",
+			goos: "linux",
+			home: emptyHome,
+			env:  []string{"PATH=/usr/bin", "WAYLAND_DISPLAY=wayland-0"},
+			want: false,
 		},
 		{
 			name: "linux desktop with display and dbus and no file token",
@@ -232,6 +239,16 @@ func TestAgyModelsProbeEnvAndDiagnostics(t *testing.T) {
 				script:   "echo 'unexpected panic Bearer supersecrettoken999' >&2; exit 2",
 				wantCode: modelErrCommandFailed,
 			},
+			{
+				name:     "nonzero exit stdout two-space diagnostic with credentials is never parsed as model",
+				script:   "printf 'proxy_error  http://user:topsecret@127.0.0.1:7890 connection refused\\n'; exit 1",
+				wantCode: modelErrNetworkError,
+			},
+			{
+				name:     "nonzero exit stdout generic diagnostic with token is never parsed as model",
+				script:   "printf 'fatal_err  Bearer supersecrettoken999 unexpected failure\\n'; exit 1",
+				wantCode: modelErrCommandFailed,
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+tc.script+"\n"), 0o700); err != nil {
@@ -244,8 +261,8 @@ func TestAgyModelsProbeEnvAndDiagnostics(t *testing.T) {
 				if err := json.Unmarshal(rec.Body.Bytes(), &info); rec.Code != 200 || err != nil {
 					t.Fatalf("GET /api/models failed: %d %s (%v)", rec.Code, rec.Body, err)
 				}
-				if !info.Stale || info.ErrorCode != tc.wantCode {
-					t.Fatalf("got stale=%v code=%q err=%q, want stale=true code=%q", info.Stale, info.ErrorCode, info.Error, tc.wantCode)
+				if !info.Stale || info.ErrorCode != tc.wantCode || len(info.Models) != 0 {
+					t.Fatalf("got stale=%v code=%q models=%+v err=%q, want stale=true code=%q models=[]", info.Stale, info.ErrorCode, info.Models, info.Error, tc.wantCode)
 				}
 				if info.Error == "" {
 					t.Fatalf("expected non-empty sanitized error summary for %q", tc.wantCode)

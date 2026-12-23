@@ -117,6 +117,50 @@ install_binary() {
 # ------------------------------------------------------------------ services
 xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
+write_file_0600() { # write_file_0600 <dest> (reads stdin)
+  dest=$1; dir=$(dirname "$dest")
+  [ ! -L "$dir" ] && [ ! -L "$dest" ] || return 1
+  (umask 077 && tmp=$(mktemp "$dir/.duomu.XXXXXX") && { cat > "$tmp" && chmod 0600 "$tmp" && mv -f "$tmp" "$dest" || { rm -f "$tmp"; exit 1; }; })
+}
+
+dropin_has_proxy() { # dropin_has_proxy <dropin_dir>
+  d=$1
+  [ -e "$d/10-proxy.conf" ] || [ -L "$d/10-proxy.conf" ] || [ -e "$d/10-proxy.env" ] || [ -L "$d/10-proxy.env" ] && return 0
+  [ -d "$d" ] || return 1
+  for conf in "$d"/*.conf; do
+    [ -f "$conf" ] || continue
+    if grep -Ev '^[[:space:]]*#' "$conf" 2>/dev/null | grep -Eq '(^|[[:space:]"])(HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy)='; then
+      return 0
+    fi
+    ef_lines=$(grep -E '^[[:space:]]*EnvironmentFile=' "$conf" 2>/dev/null || true)
+    [ -n "$ef_lines" ] || continue
+    if printf '%s\n' "$ef_lines" | {
+      while IFS= read -r ef; do
+        p=$(printf '%s' "$ef" | sed -e 's/^[[:space:]]*EnvironmentFile=-//' -e 's/^[[:space:]]*EnvironmentFile=//' -e 's/^"//' -e 's/"$//')
+        case "$p" in %h/*) p="$HOME/${p#%h/}" ;; esac
+        case "$p" in *proxy* | *PROXY*) exit 0 ;; esac
+        if [ ! -r "$p" ] || grep -Ev '^[[:space:]]*#' "$p" 2>/dev/null | grep -Eq '^[[:space:]]*(HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy)='; then
+          exit 0
+        fi
+      done
+      exit 1
+    }; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+needs_linux_headless_ssh() {
+  [ "$os" = linux ] || return 1
+  [ -z "${SSH_CONNECTION:-}" ] && [ -z "${SSH_CLIENT:-}" ] || return 1
+  if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then return 0; fi
+  for f in antigravity-oauth-token antigravity-oauth-token-unified auth-tokens.json auth-tokens-v2.json; do
+    [ -s "$HOME/.gemini/antigravity-cli/$f" ] && return 0
+  done
+  return 1
+}
+
 # service <name> <args…>: run `duomu <args…>` in the background, now and
 # after every login (macOS) or boot (Linux, with linger).
 service() {
@@ -215,33 +259,22 @@ WantedBy=default.target"
     new_dropin=$unitdir/duomu-$name.service.d
     mkdir -p "$unitdir"
     printf '%s\n' "$unit" > "$file"
-    if [ -d "$old_dropin" ]; then
+    if [ -d "$old_dropin" ] && [ ! -L "$new_dropin" ]; then
       mkdir -p "$new_dropin"
       for conf in "$old_dropin"/*.conf; do
-        [ -f "$conf" ] || continue
+        [ -f "$conf" ] && [ ! -L "$conf" ] || continue
         base=$(basename "$conf")
         [ "$base" = "99-duomu-migrate.conf" ] && continue
-        if [ ! -e "$new_dropin/$base" ]; then
-          sed -e '/^[[:space:]]*Environment=/s/\([^A-Za-z0-9_]\)COLLIE_\([A-Z0-9_][A-Z0-9_]*=\)/\1DUOMU_\2/g' "$conf" > "$new_dropin/$base"
+        dst=$new_dropin/$base
+        if [ ! -e "$dst" ] && [ ! -L "$dst" ]; then
+          sed -e '/^[[:space:]]*Environment=/s/\([^A-Za-z0-9_]\)COLLIE_\([A-Z0-9_][A-Z0-9_]*=\)/\1DUOMU_\2/g' "$conf" | write_file_0600 "$dst"
         fi
       done
     fi
-    # Preserve current session proxy settings in a dedicated drop-in so systemd
-    # services keep reaching external APIs across upgrades, without ever
-    # overwriting an existing 10-proxy.conf or custom proxy drop-in.
-    has_proxy_dropin=0
-    if [ -e "$new_dropin/10-proxy.conf" ]; then
-      has_proxy_dropin=1
-    elif [ -d "$new_dropin" ]; then
-      for conf in "$new_dropin"/*.conf; do
-        [ -f "$conf" ] || continue
-        if grep -Eq '^[[:space:]]*Environment=.*(HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy)=' "$conf" 2>/dev/null; then
-          has_proxy_dropin=1
-          break
-        fi
-      done
-    fi
-    if [ "$has_proxy_dropin" -eq 0 ] && [ -n "${HTTP_PROXY:-}${HTTPS_PROXY:-}${ALL_PROXY:-}${http_proxy:-}${https_proxy:-}${all_proxy:-}" ]; then
+    # Preserve current session proxy settings in a dedicated 0600 EnvironmentFile
+    # (never exposing proxy credentials via systemd Environment= D-Bus properties)
+    # without overwriting an existing drop-in or traversing symlinks.
+    if [ ! -L "$new_dropin" ] && ! dropin_has_proxy "$new_dropin" && [ -n "${HTTP_PROXY:-}${HTTPS_PROXY:-}${ALL_PROXY:-}${http_proxy:-}${https_proxy:-}${all_proxy:-}" ]; then
       proxy_lines=""
       for pvar in HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy; do
         eval "pval=\${$pvar:-}"
@@ -250,13 +283,19 @@ WantedBy=default.target"
           *'
 '*) continue ;;
         esac
-        pesc=$(printf '%s' "$pval" | sed -e 's/[\\"]/\\&/g' -e 's/%/%%/g')
-        proxy_lines="${proxy_lines}Environment=\"${pvar}=${pesc}\"
+        pesc=$(printf '%s' "$pval" | sed -e 's/[\\"]/\\&/g')
+        proxy_lines="${proxy_lines}${pvar}=\"${pesc}\"
 "
       done
       if [ -n "$proxy_lines" ]; then
         mkdir -p "$new_dropin"
-        (umask 077 && printf '[Service]\n%s' "$proxy_lines" > "$new_dropin/10-proxy.conf")
+        proxy_env=$new_dropin/10-proxy.env
+        proxy_conf=$new_dropin/10-proxy.conf
+        if [ ! -e "$proxy_env" ] && [ ! -L "$proxy_env" ] && [ ! -e "$proxy_conf" ] && [ ! -L "$proxy_conf" ]; then
+          env_ref=$(printf '%s' "$proxy_env" | sed -e 's/%/%%/g')
+          printf '%s' "$proxy_lines" | write_file_0600 "$proxy_env" &&
+            printf '[Service]\nEnvironmentFile=-%s\n' "$env_ref" | write_file_0600 "$proxy_conf"
+        fi
       fi
     fi
     # Migrate legacy collie-<name>.service safely (force KillMode=process before
@@ -318,7 +357,11 @@ check_herdr() {
   fi
   if ! "$hb" status 2>/dev/null | grep -q "status: running"; then
     # Duomu needs herdr's server (its socket), not a terminal UI.
-    nohup "$hb" server >/dev/null 2>&1 </dev/null &
+    if needs_linux_headless_ssh; then
+      SSH_CONNECTION="127.0.0.1 0 127.0.0.1 0" nohup "$hb" server >/dev/null 2>&1 </dev/null &
+    else
+      nohup "$hb" server >/dev/null 2>&1 </dev/null &
+    fi
     sleep 2
     if "$hb" status 2>/dev/null | grep -q "status: running"; then
       step "已在后台启动 herdr 服务端（herdr server）；之后运行 herdr 会直接接上它"

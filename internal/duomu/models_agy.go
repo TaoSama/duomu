@@ -92,12 +92,30 @@ func probeAgyVariants(ctx context.Context, home string, aliasFallback func() map
 	env := buildAgyProbeEnv(ctx, runtime.GOOS, home, asideEnv(os.Environ()), nil, aliasFallback)
 	cmd.Env = setEnvKV(env, "AGY_CLI_DISABLE_AUTO_UPDATE", "1")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	cmd.WaitDelay = time.Second
 	var stdout, stderr cappedBuf
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
+	var err error
+	if err = cmd.Start(); err == nil {
+		pgid := cmd.Process.Pid
+		defer func() {
+			if pgid > 0 {
+				_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			}
+		}()
+		err = cmd.Wait()
+	}
 	outStr := stdout.String()
+	if err != nil {
+		code := classifyAgyModelsFailure(ctx, outStr, stderr.String(), err)
+		return nil, code, agyModelErrorSummary(code)
+	}
 	list := parseAgyModels(outStr)
 	if len(list) > 0 {
 		agyListCache.Lock()
@@ -105,7 +123,7 @@ func probeAgyVariants(ctx context.Context, home string, aliasFallback func() map
 		agyListCache.Unlock()
 		return list, "", ""
 	}
-	code := classifyAgyModelsFailure(ctx, outStr, stderr.String(), err)
+	code := classifyAgyModelsFailure(ctx, outStr, stderr.String(), nil)
 	return nil, code, agyModelErrorSummary(code)
 }
 
@@ -182,10 +200,26 @@ func parseAgyModels(out string) []ModelOpt {
 	var list []ModelOpt
 	for _, line := range strings.Split(agyModelANSI.ReplaceAllString(out, ""), "\n") {
 		if m := agyModelRe.FindStringSubmatch(strings.TrimSpace(line)); m != nil {
-			list = append(list, ModelOpt{ID: m[1], Label: m[2]})
+			id, label := m[1], m[2]
+			if looksLikeAgyDiagnosticLine(id, label) {
+				continue
+			}
+			list = append(list, ModelOpt{ID: id, Label: label})
 		}
 	}
 	return list
+}
+
+func looksLikeAgyDiagnosticLine(id, label string) bool {
+	lowerID := strings.ToLower(id)
+	switch lowerID {
+	case "error", "err", "fatal", "warn", "warning", "panic", "traceback":
+		return true
+	}
+	lowerLabel := strings.ToLower(label)
+	return strings.Contains(label, "://") ||
+		strings.Contains(lowerLabel, "bearer ") ||
+		strings.Contains(lowerLabel, "ya29.")
 }
 
 // agyKnownVariants: the list as last asked, without asking.
