@@ -34,11 +34,30 @@ func TestTopLevelUsageListsAllCLICommands(t *testing.T) {
 }
 
 func TestDedicatedConvExtHintsAndBoundaries(t *testing.T) {
-	brief := convBrief("微信", InboxConv{Ext: "wechat", Name: "测试群", Anyone: true})
+	ownerWechat := convBrief("微信", InboxConv{Ext: "wechat", Name: "我的自聊", Anyone: false})
 	for _, want := range []string{"duomu ext list", "duomu ext do", "只读"} {
-		if !strings.Contains(brief, want) {
-			t.Errorf("convBrief missing %q:\n%s", want, brief)
+		if !strings.Contains(ownerWechat, want) {
+			t.Errorf("owner WeChat convBrief missing %q:\n%s", want, ownerWechat)
 		}
+	}
+	if strings.Contains(ownerWechat, "写动作") {
+		t.Errorf("owner WeChat convBrief must not advertise write actions:\n%s", ownerWechat)
+	}
+	for _, tc := range []struct {
+		name  string
+		label string
+		conv  InboxConv
+	}{
+		{name: "WeChat Anyone group excludes ext hint", label: "微信", conv: InboxConv{Ext: "wechat", Name: "测试群", Anyone: true}},
+		{name: "Feishu convBrief excludes static ext hint", label: "飞书", conv: InboxConv{Ext: larkxID, Name: "测试群", Anyone: true}},
+		{name: "Feishu owner-only convBrief defers to per-turn prompt", label: "飞书", conv: InboxConv{Ext: larkxID, Name: "私聊", Anyone: false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			brief := convBrief(tc.label, tc.conv)
+			if strings.Contains(brief, "ext list") || strings.Contains(brief, "ext do") {
+				t.Fatalf("convBrief unexpectedly advertised ext:\n%s", brief)
+			}
+		})
 	}
 
 	for _, tc := range []struct {
@@ -46,9 +65,9 @@ func TestDedicatedConvExtHintsAndBoundaries(t *testing.T) {
 		mode     string
 		wantHint bool
 	}{
-		{name: "owner Feishu dedicated worker gets ext hint", mode: larkOwner, wantHint: true},
+		{name: "owner Feishu dedicated worker gets read-only ext hint", mode: larkOwner, wantHint: true},
 		{name: "restricted third-party dedicated worker does not get ext hint", mode: larkRestricted, wantHint: false},
-		{name: "allowed non-owner dedicated worker does not get owner write hint", mode: larkAllowed, wantHint: false},
+		{name: "allowed non-owner dedicated worker does not get ext hint", mode: larkAllowed, wantHint: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var b strings.Builder
@@ -68,6 +87,11 @@ func TestDedicatedConvExtHintsAndBoundaries(t *testing.T) {
 			if hasExt != tc.wantHint {
 				t.Fatalf("mode=%s hasExt=%v, want %v\nprompt:\n%s", tc.mode, hasExt, tc.wantHint, prompt)
 			}
+			if tc.wantHint {
+				if !strings.Contains(prompt, "只读") || strings.Contains(prompt, "写动作") {
+					t.Fatalf("owner Feishu ext hint must stay strictly read-only:\n%s", prompt)
+				}
+			}
 			if tc.mode == larkRestricted && !strings.Contains(prompt, "当前是受限请求") {
 				t.Fatalf("restricted prompt lost boundary header:\n%s", prompt)
 			}
@@ -76,10 +100,10 @@ func TestDedicatedConvExtHintsAndBoundaries(t *testing.T) {
 }
 
 func TestCodexPaneEnvArgsInjectionAndSafety(t *testing.T) {
-	t.Run("remote Codex pane strips machine suffix and skips secrets", func(t *testing.T) {
+	t.Run("remote Codex pane strips machine suffix, preserves trailing-space paths, and skips secrets", func(t *testing.T) {
 		env := map[string]string{
-			"DUOMU_HOME":                "/tmp/duomu home",
-			"COLLIE_HOME":               "/tmp/duomu home",
+			"DUOMU_HOME":                "/tmp/duomu home ",
+			"COLLIE_HOME":               "/tmp/duomu home ",
 			"DUOMU_LEADER_CAPABILITY":   "run1.super-secret-token",
 			"COLLIE_LEADER_CAPABILITY":  "run1.super-secret-token",
 			workerInstanceEnv:           "11111111-2222-4333-8444-555555555555",
@@ -92,11 +116,17 @@ func TestCodexPaneEnvArgsInjectionAndSafety(t *testing.T) {
 			"resume", "01a2a214-2733-7222-99bf-f5018fc9d5b7",
 			"--dangerously-bypass-approvals-and-sandbox",
 			"-c", `shell_environment_policy.set.HERDR_PANE_ID="w1:p2"`,
-			"-c", `shell_environment_policy.set.DUOMU_HOME="/tmp/duomu home"`,
-			"-c", `shell_environment_policy.set.COLLIE_HOME="/tmp/duomu home"`,
+			"-c", `shell_environment_policy.set.DUOMU_HOME="/tmp/duomu home "`,
+			"-c", `shell_environment_policy.set.COLLIE_HOME="/tmp/duomu home "`,
 		}
 		if !slices.Equal(got, want) {
 			t.Fatalf("got  %q\nwant %q", got, want)
+		}
+		// Verify TOML/JSON round-trip preserves trailing space verbatim.
+		_, val, _ := strings.Cut(got[6], "=")
+		var decoded string
+		if err := json.Unmarshal([]byte(val), &decoded); err != nil || decoded != "/tmp/duomu home " {
+			t.Fatalf("trailing-space path round-trip = %q (%v), want %q", decoded, err, "/tmp/duomu home ")
 		}
 		joined := strings.Join(got, " ")
 		for _, forbidden := range []string{"super-secret-token", "11111111-2222", "secret-bearer", "LEADER_CAPABILITY", "WORKER_INSTANCE_ID"} {
@@ -116,7 +146,7 @@ func TestCodexPaneEnvArgsInjectionAndSafety(t *testing.T) {
 		}
 	})
 
-	t.Run("inserts before -- and replaces spoofed caller HERDR_PANE_ID override", func(t *testing.T) {
+	t.Run("places overrides at top-level before -- and replaces spoofed caller HERDR_PANE_ID", func(t *testing.T) {
 		orig := []string{
 			"-c", `shell_environment_policy.set.HERDR_PANE_ID="spoof:p9"`,
 			"--config=shell_environment_policy.set.HERDR_PANE_ID=\"spoof:p8\"",
@@ -134,17 +164,53 @@ func TestCodexPaneEnvArgsInjectionAndSafety(t *testing.T) {
 		}
 	})
 
-	t.Run("aliasArgs preserves codex pane override alongside alias -c flags", func(t *testing.T) {
-		a := &LauncherAlias{
-			Name: "cx",
-			Kind: "codex",
-			Args: []string{"-m", "gpt-6", "-c", `model_reasoning_effort="high"`},
+	t.Run("aliasArgs and aliasLaunchLine place codex pane override before subcommand and --", func(t *testing.T) {
+		normal, ok := parseLauncher("cx", `codex -m gpt-6 -c model_reasoning_effort="high"`)
+		if !ok {
+			t.Fatal("parseLauncher normal failed")
 		}
 		args := codexPaneEnvArgs("codex", "w3:p4@node-a", []string{"resume", "abc"}, nil)
-		forwarded := aliasArgs(a, args)
-		want := []string{"resume", "abc", "-c", `shell_environment_policy.set.HERDR_PANE_ID="w3:p4"`}
-		if !slices.Equal(forwarded, want) {
-			t.Fatalf("aliasArgs = %q, want %q", forwarded, want)
+		line, err := aliasLaunchLine("codex", &normal, args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantNormal := `cx resume abc -c 'shell_environment_policy.set.HERDR_PANE_ID="w3:p4"'`
+		if line != wantNormal {
+			t.Fatalf("normal alias line = %q, want %q", line, wantNormal)
+		}
+
+		// Alias whose expansion contains `--` and a spoofed HERDR_PANE_ID override.
+		withDashDash, ok := parseLauncher("cxdd", `FOO="a b" codex -m gpt-6 -c shell_environment_policy.set.HERDR_PANE_ID="spoof:p9" -- prompt`)
+		if !ok {
+			t.Fatal("parseLauncher withDashDash failed")
+		}
+		ddLine, err := aliasLaunchLine("codex", &withDashDash, codexPaneEnvArgs("codex", "w3:p4@node-a", nil, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantDD := `FOO='a b' codex -m gpt-6 -c 'shell_environment_policy.set.HERDR_PANE_ID="w3:p4"' -- prompt`
+		if ddLine != wantDD {
+			t.Fatalf("alias with -- line = %q, want %q", ddLine, wantDD)
+		}
+		if strings.Contains(ddLine, "spoof:p9") {
+			t.Fatalf("spoofed HERDR_PANE_ID survived alias expansion: %q", ddLine)
+		}
+		if strings.Index(ddLine, `HERDR_PANE_ID="w3:p4"`) > strings.Index(ddLine, " -- ") {
+			t.Fatalf("override fell after --: %q", ddLine)
+		}
+
+		// Multi-segment alias containing `--` preserves leading export segment.
+		multiSeg, ok := parseLauncher("cxm", `export BAR=1; codex -m gpt-6 --`)
+		if !ok {
+			t.Fatal("parseLauncher multiSeg failed")
+		}
+		mLine, err := aliasLaunchLine("codex", &multiSeg, codexPaneEnvArgs("codex", "w4:p5", nil, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantMulti := `export BAR=1 ; codex -m gpt-6 -c 'shell_environment_policy.set.HERDR_PANE_ID="w4:p5"' --`
+		if mLine != wantMulti {
+			t.Fatalf("multi-segment alias line = %q, want %q", mLine, wantMulti)
 		}
 	})
 
@@ -259,6 +325,27 @@ func TestStartPreparedAgentInjectsCodexPaneEnv(t *testing.T) {
 	mu.Unlock()
 	if strings.Contains(strings.Join(gotClaudeArgs, " "), codexShellEnvSetPrefix) {
 		t.Fatalf("claude agent.start unexpectedly got codex override: %q", gotClaudeArgs)
+	}
+
+	// Verify startThroughAlias with a `--` alias types -c before `--` and drops spoofed HERDR_PANE_ID.
+	aliasID := f.add("w-alias", "w-alias", "", "", t.TempDir())
+	ap := f.panes[aliasID]
+	ap.screen = "% "
+	ap.onKeys = func(keys []string) {
+		if keys[0] == "enter" {
+			ap.kind = "codex"
+		}
+	}
+	ddAlias, _ := parseLauncher("cxdd", `codex -m gpt-6 -c shell_environment_policy.set.HERDR_PANE_ID="spoof:p0" --`)
+	if err := sp.s.startThroughAlias(ctx, aliasID, "w-alias-codex", "codex", &ddAlias, codexPaneEnvArgs("codex", aliasID, nil, nil)); err != nil {
+		t.Fatalf("startThroughAlias with --: %v", err)
+	}
+	f.mu.Lock()
+	typed := strings.Join(ap.writes, "\n")
+	f.mu.Unlock()
+	wantTyped := `codex -m gpt-6 -c 'shell_environment_policy.set.HERDR_PANE_ID="` + aliasID + `"' --`
+	if typed != wantTyped {
+		t.Fatalf("startThroughAlias typed %q, want %q", typed, wantTyped)
 	}
 }
 

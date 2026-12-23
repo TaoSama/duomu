@@ -73,7 +73,7 @@ func (s *Server) startThroughAlias(ctx context.Context, paneID, name, herdrKind 
 	if err != nil {
 		return err
 	}
-	line, err := shellLine(append([]string{a.Name}, aliasArgs(a, args)...))
+	line, err := aliasLaunchLine(herdrKind, a, args)
 	if err == nil && a.Via != "" {
 		line, err = shellLine([]string{a.Via, "-ic", line})
 	}

@@ -353,7 +353,7 @@ func (d larkDelivery) writePromptForAnchor(b *strings.Builder, t *Trigger, ancho
 		}
 		fmt.Fprintf(b, "推送代码分支后，必须用 `%s report` 向 Router 报告：分支@SHA、对应需求、门禁结果；不得自行合并 main 或发版。\n", bin)
 		if d.mode == larkOwner {
-			fmt.Fprintf(b, "可用 `%s ext list` 查看已启用的扩展能力，并用 `%s ext do <扩展> <动作> --arg k=v` 调用；写动作仍须遵守上述授权与群内公开规则。\n", bin, bin)
+			fmt.Fprintf(b, "如需查询已启用扩展的只读信息（如订阅用量），可用 `%s ext list` 查看并用 `%s ext do <扩展> <动作> --arg k=v` 执行只读动作。\n", bin, bin)
 		} else {
 			b.WriteString("请勿自行发消息；除上述分支报告外不要调用 report 命令。\n")
 		}
