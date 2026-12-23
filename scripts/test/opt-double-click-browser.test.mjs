@@ -41,6 +41,10 @@ const fixture = `
         rollback: "git revert HEAD",
       },
     }),
+    entry("collie", "/goal 执行确认", {
+      id: "e77860", at: ago(1), topic: "日志清理运维",
+      tone: "leader-decision", options: ["批准执行", "结束任务"],
+    }),
   );
   if (typeof autoPickDeadlines !== "undefined") {
     autoPickDeadlines.set("e77850", Date.now() + 300_000);
@@ -60,10 +64,16 @@ const slowSayPatch = `
       if (window.__sayDropFor && window.__sayDropFor.has(body.re)) {
         throw new TypeError("Failed to fetch");
       }
+      if (window.__sayServerErrorFor?.has(body.re)) {
+        return json({ error: "Internal Server Error" }, 500);
+      }
       if (window.__sayPlainConflictFor && window.__sayPlainConflictFor.has(body.re)) {
         return new Response(JSON.stringify({
           error: "普通非决策引用冲突",
         }), { status: 409, headers: { "Content-Type": "application/json" } });
+      }
+      if (body.re === "e77860") {
+        return json({ error: "Leader 模式设置已更新，请重试" }, 409);
       }
       if (window.__sayConflictFor && window.__sayConflictFor.has(body.re)) {
         const opts = body.re === "e77840" ? ["保持现状", "立即重构"] : ["继续", "取消"];
@@ -216,6 +226,28 @@ test("option buttons prevent double-click, handle slow-network unknown receipts 
 
       assert.equal(await page.locator('#super-thread .reply-opts[data-entry="e77830"]').count(), 0, "unknown receipt must not reopen option buttons");
       await page.locator('#super-thread [data-settled-record="e77830"]').waitFor();
+      const dropBubble = page.locator("#super-thread .mine").filter({ hasText: "方案 A" });
+      const receiptDetails = dropBubble.locator('.delivery-receipt.warn [data-receipt-action="detail"]');
+      const resend = page.locator('#receipt-dialog [data-receipt-action="resend"]');
+      await page.evaluate(() => {
+        window.__sayDropFor.delete("e77830");
+        window.__sayServerErrorFor = new Set(["e77830"]);
+      });
+      await receiptDetails.click();
+      await resend.click();
+      await resend.waitFor({ state: "hidden" });
+      await receiptDetails.waitFor();
+      assert.equal(await page.locator('#super-thread .reply-opts[data-entry="e77830"]').count(), 0);
+
+      await page.evaluate(() => window.__sayServerErrorFor.delete("e77830"));
+      await receiptDetails.click();
+      await resend.click();
+      await dropBubble.locator(".delivery-receipt.ok").waitFor({ timeout: 5000 });
+      const dropRequests = await page.evaluate(() => window.__sayRequests.filter((r) => r.re === "e77830"));
+      assert.equal(dropRequests.length, 3);
+      assert.ok(dropRequests[0].client_id);
+      assert.deepEqual(dropRequests.slice(1), [dropRequests[0], dropRequests[0]], "resends after network and 500 failures must reuse the original client_id");
+      assert.equal(await dropBubble.count(), 1);
 
       // 4. Manual quoted exact option label hitting 409 Conflict (e77840):
       // quoting the card and typing its exact option text must NOT leave a failed bubble.
@@ -247,15 +279,35 @@ test("option buttons prevent double-click, handle slow-network unknown receipts 
       await page.locator("#re-draft:not([hidden])").waitFor();
       await page.locator("#super-input").fill("普通引用补充");
       await page.evaluate(() => document.querySelector("#super-composer")?.requestSubmit());
-      await page.waitForTimeout(420);
-
-      const plainFailedState = await page.evaluate(() => {
-        const mines = [...document.querySelectorAll("#super-thread .mine")].filter((el) => el.textContent.includes("普通引用补充"));
-        const hasRetry = mines.some((el) => !!el.querySelector('[data-retry-say], .receipt-act, .rcpt.failed, .rcpt-failed, .delivery-receipt.is-failed'));
-        return { count: mines.length, hasRetry, text: mines.map((el) => el.textContent.trim()) };
-      });
-      assert.equal(plainFailedState.count, 1, `ordinary non-decision 409 must preserve failed bubble: ${JSON.stringify(plainFailedState)}`);
+      const plainBubble = page.locator("#super-thread .mine").filter({ hasText: "普通引用补充" });
+      const plainRetry = plainBubble.locator('[data-receipt-action="retry"]');
+      await plainRetry.waitFor();
+      assert.equal(await plainBubble.count(), 1);
       assert.equal(await page.locator('#super-thread [data-settled-record="e77809"]').count(), 0, "ordinary non-decision message must not be marked settled");
+      await page.evaluate(() => window.__sayPlainConflictFor.delete("e77809"));
+      if (mobile) await plainRetry.tap();
+      else await plainRetry.click();
+      await plainBubble.locator(".delivery-receipt.ok").waitFor({ timeout: 5000 });
+      const plainRequests = await page.evaluate(() => window.__sayRequests.filter((r) => r.re === "e77809"));
+      assert.equal(plainRequests.length, 2);
+      assert.ok(plainRequests[0].client_id);
+      assert.deepEqual(plainRequests[1], plainRequests[0], "retry must resend the same quote and client_id");
+      assert.equal(await plainBubble.count(), 1);
+
+      // A Leader version conflict leaves the preset choice open and the failed reply retryable.
+      const goalBtn = page.locator('#super-thread .reply-opts[data-entry="e77860"] .reply-opt[data-opt="批准执行"]');
+      if (mobile) await goalBtn.tap();
+      else await goalBtn.click();
+      await page.locator("#super-thread .receipt-reason, #toasts .toast")
+        .filter({ hasText: "Leader 模式设置已更新，请重试" }).waitFor();
+      const goalRequests = await page.evaluate(() => window.__sayRequests.filter((r) => r.re === "e77860"));
+      assert.equal(goalRequests.length, 1);
+      assert.equal(goalRequests[0].pick, true);
+      const goalBubble = page.locator("#super-thread .mine").filter({ hasText: "批准执行" });
+      assert.equal(await goalBubble.count(), 1, "Leader 409 must preserve the failed choice bubble");
+      assert.equal(await goalBubble.locator('[data-receipt-action="retry"]').count(), 1);
+      assert.equal(await page.locator('#super-thread [data-settled-record="e77860"]').count(), 0);
+      assert.ok(await goalBtn.isEnabled(), "Leader 409 must reopen the preset choice");
 
       // 5. English UI (after language switch + reload): 409 Conflict toasts must be English with zero Chinese characters,
       // covering preset option click (e77820), manual quoted exact option (e77840), cancel auto-pick (e77850),

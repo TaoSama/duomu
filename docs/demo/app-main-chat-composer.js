@@ -36,24 +36,22 @@ duomuApp.register(function* (shared) {
     } catch (err) {
       mine.pending = false;
       const rawMsg = typeof err.message === "string" ? err.message.trim() : "";
-      const settledId = mine.re?.entry || err.data?.decision?.id || "";
-      const quotedEntry = settledId
+      const decision = err.data?.decision;
+      const settledId = mine.re?.entry || decision?.id || "";
+      const isSettledMsg = rawMsg === "已经处理过了" || rawMsg === "这条确认已经处理";
+      const quotedEntry = err.status === 409 && settledId && !decision && isSettledMsg
         ? ((typeof shared.chatEntries === "function" ? (0, shared.chatEntries)() : []).find((x) => x?.id === settledId)
           || (typeof shared.topicReaderEntries !== "undefined" && Array.isArray(shared.topicReaderEntries) ? shared.topicReaderEntries : []).find((x) => x?.id === settledId))
         : null;
       const isQuotedOptionCard = !!(quotedEntry && Array.isArray(quotedEntry.options) && quotedEntry.options.some((o) => typeof o === "string" && o.trim()));
-      const isSettledMsg = rawMsg === "已经处理过了" || rawMsg === "这条确认已经处理";
-      const isDecisionConflict = err.status === 409 && !!settledId && (
-        !!err.data?.decision
-        || !!mine.body?.pick
-        || !!mine.body?.answer
-        || (isQuotedOptionCard && isSettledMsg)
+      const isDecisionConflict = err.status === 409 && settledId && (
+        decision ? ["done", "gone", "expired"].includes(decision.status) : isQuotedOptionCard
       );
       if (isDecisionConflict) {
         const idx = shared.pendingSays.indexOf(mine);
         if (idx >= 0) shared.pendingSays.splice(idx, 1);
         if (typeof shared.optSettledLocal !== "undefined" && shared.optSettledLocal?.set) {
-          shared.optSettledLocal.set(settledId, err.data?.decision || { id: settledId, status: "done" });
+          shared.optSettledLocal.set(settledId, decision || { id: settledId, status: "done" });
         }
         const localizedMsg = rawMsg
           ? (typeof globalThis.DuomuI18n?.localizeServerText === "function"
