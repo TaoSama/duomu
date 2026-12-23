@@ -322,12 +322,10 @@ func (s *Server) superReport(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.Worker == "" {
-		req.Pane = strings.TrimSpace(body.Pane)
+		req.Pane = body.Pane
 		// A worker on another computer reports through that computer's token.
 		if req.Pane != "" && device != nil && device.Kind == "machine" {
 			req.Pane = join(req.Pane, device.ID)
-		} else if req.Pane == "" {
-			req.Pane = s.resolveCodexCallerPane(r)
 		}
 	}
 	receipt, replayed, err := s.sup.submitReport(r.Context(), req)

@@ -144,10 +144,6 @@ func cliDoRequest(base, tok, method, path string, rd io.Reader, size int64, cont
 	req.Header.Set("Authorization", "Bearer "+tok)
 	if pane := strings.TrimSpace(paneValue); pane != "" {
 		setDualHeader(req.Header, paneHeader, pane)
-	} else if paneHeader == watchPaneHeader {
-		if codexThread := strings.TrimSpace(os.Getenv("CODEX_THREAD_ID")); conversationRe.MatchString(codexThread) {
-			setDualHeader(req.Header, codexThreadHeader, codexThread)
-		}
 	}
 	req.Header.Set("Content-Type", contentType)
 	local := localNodeProxy(base)

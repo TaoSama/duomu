@@ -480,8 +480,6 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 	pane := strings.TrimSpace(getDualHeader(r.Header, watchPaneHeader))
 	if pane != "" && machineOf(pane) == "" {
 		pane = join(pane, origin)
-	} else if pane == "" {
-		pane = s.resolveCodexCallerPane(r)
 	} else {
 		pane = ""
 	}

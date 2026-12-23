@@ -380,10 +380,11 @@ func (s *Server) startPreparedAgent(ctx context.Context, machine, herdrKind, nam
 	if ctx.Err() != nil {
 		return paneID, wsID, ctx.Err()
 	}
+	launchArgs := codexPaneEnvArgs(herdrKind, paneID, args, env)
 	if alias != nil {
-		err = s.startThroughAlias(ctx, paneID, name, herdrKind, alias, args)
+		err = s.startThroughAlias(ctx, paneID, name, herdrKind, alias, launchArgs)
 	} else {
-		err = s.herdrStart(ctx, paneID, name, herdrKind, args)
+		err = s.herdrStart(ctx, paneID, name, herdrKind, launchArgs)
 	}
 	s.noteStarted(paneID, name, err)
 	return paneID, wsID, err

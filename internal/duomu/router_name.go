@@ -169,9 +169,9 @@ func (sp *Super) assignSpareRouterName(ctx context.Context, machine, paneID, her
 			}
 			err = sp.s.herdr.Call(ctx, "agent.rename", map[string]any{"target": paneID, "name": name}, nil)
 		} else if alias != nil {
-			err = sp.s.startThroughAlias(ctx, paneID, name, herdrKind, alias, args)
+			err = sp.s.startThroughAlias(ctx, paneID, name, herdrKind, alias, codexPaneEnvArgs(herdrKind, paneID, args, nil))
 		} else if args != nil {
-			err = sp.s.herdrStart(ctx, paneID, name, herdrKind, args)
+			err = sp.s.herdrStart(ctx, paneID, name, herdrKind, codexPaneEnvArgs(herdrKind, paneID, args, nil))
 		} else {
 			return "", fmt.Errorf("Duomu 的 Agent 已退出")
 		}
