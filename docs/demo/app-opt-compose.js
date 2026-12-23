@@ -373,8 +373,10 @@ duomuApp.register(function* (shared) {
     const text = rawVal.trim();
     const savedId = cur.entry;
     if (!hasDraftContent(savedId, rawVal)) return true;
+    if (shared.optBusy?.has?.(savedId)) return false;
 
     cur.sending = true;
+    shared.optBusy?.add?.(savedId);
     syncComposerUI(scope);
     const grp = els.thread?.querySelector(`.reply-opts[data-entry="${CSS.escape(savedId)}"]`);
     if (grp) {
@@ -445,7 +447,16 @@ duomuApp.register(function* (shared) {
       const tracked = sent || (shared.pendingSays || []).find((m) => !prevUnsettled.has(m) && m.re?.entry === savedId && m.answer && (m.text === payload.shownText || m.text === text));
       const state = tracked?.receipt?.state;
       if (state === "failed") {
+        shared.optBusy?.delete?.(savedId);
         restoreFailed();
+        const curGrp = els.thread?.querySelector(`.reply-opts[data-entry="${CSS.escape(savedId)}"]`) || grp;
+        if (curGrp?.isConnected) {
+          delete curGrp.dataset.busy;
+          curGrp.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+        }
+      } else if (state === "conflict") {
+        payload.finish(false);
+        deleteOptDraft(savedId, { releaseFiles: false });
       } else if (state === "unknown") {
         const live = livePendingList();
         const settled = !!live && !live.some((p) => p?.id === savedId);
@@ -462,12 +473,16 @@ duomuApp.register(function* (shared) {
         deleteOptDraft(savedId, { releaseFiles: false });
       }
     } catch (err) {
-      if (grp?.isConnected) {
-        delete grp.dataset.busy;
-        grp.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+      shared.optBusy?.delete?.(savedId);
+      const curGrp = els.thread?.querySelector(`.reply-opts[data-entry="${CSS.escape(savedId)}"]`) || grp;
+      if (curGrp?.isConnected) {
+        delete curGrp.dataset.busy;
+        curGrp.querySelectorAll("button").forEach((b) => { b.disabled = false; });
       }
       restoreFailed();
       (0, shared.toast)?.(err.message, "attn");
+    } finally {
+      shared.optBusy?.delete?.(savedId);
     }
     return true;
   }

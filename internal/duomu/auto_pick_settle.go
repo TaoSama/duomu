@@ -27,7 +27,7 @@ type optionSettlement struct {
 // settleOptionLocked is the common arbitration point for a human answer and a
 // due auto-pick timer. A quoted follow-up that is not an answer remains a
 // question and does not cancel the countdown.
-func (sp *Super) settleOptionLocked(id, text string, allowFree, automatic bool, now time.Time) (*optionSettlement, error) {
+func (sp *Super) settleOptionLocked(id, text string, allowFree, pick, automatic bool, now time.Time) (*optionSettlement, error) {
 	entry, index := sp.entryLocked(strings.TrimSpace(strings.TrimPrefix(id, "#")))
 	if entry == nil || len(cleanOptions(entry.Options)) == 0 {
 		if automatic {
@@ -39,7 +39,7 @@ func (sp *Super) settleOptionLocked(id, text string, allowFree, automatic bool, 
 	choice := strings.TrimSpace(text)
 	if entry.Tone == dreamSkillCard && !automatic {
 		if !slices.Contains(options, choice) {
-			if allowFree {
+			if allowFree || pick {
 				return nil, errLeaderDecisionChoice
 			}
 			return &optionSettlement{}, nil
@@ -52,21 +52,21 @@ func (sp *Super) settleOptionLocked(id, text string, allowFree, automatic bool, 
 			return nil, fmt.Errorf("auto-pick decision %s has no declaration", id)
 		}
 		choice = entry.AutoPick.Choice
-	} else if !allowFree && !slices.Contains(options, choice) {
+	} else if !pick && !allowFree && !slices.Contains(options, choice) {
 		return &optionSettlement{}, nil
 	}
-	status, _, _ := sp.entryOutcomeLocked(entry, index)
+	status, _, err := sp.entryOutcomeLocked(entry, index)
+	if err != nil {
+		return nil, err
+	}
 	if status != decisionOpen {
-		if automatic || entry.AutoPick != nil {
-			decision := sp.decisionLocked(entry.ID)
-			return nil, &optionSettledError{decision: decision}
-		}
-		// Ordinary cards historically accept another human answer as a new
-		// message without changing the first answer. Only explicit auto-pick
-		// cards need the stricter human/timer arbitration response.
-		return &optionSettlement{}, nil
+		decision := sp.decisionLocked(entry.ID)
+		return nil, &optionSettledError{decision: decision}
 	}
 	if !allowFree && !slices.Contains(options, choice) {
+		if !automatic {
+			return nil, errLeaderDecisionChoice
+		}
 		return nil, fmt.Errorf("choice is not one of the decision options")
 	}
 	if entry.AutoPick == nil || entry.AutoPick.State == autoPickCancelled {
@@ -213,7 +213,7 @@ func (sp *Super) autoPickTaskInvalidationLocked(id, action, detail string, now t
 }
 
 func (sp *Super) fireAutoPickTimerLocked(timer *Timer, now time.Time) error {
-	settlement, err := sp.settleOptionLocked(timer.DecisionID, "", false, true, now)
+	settlement, err := sp.settleOptionLocked(timer.DecisionID, "", false, false, true, now)
 	if err != nil {
 		if cancelErr := sp.cancelAutoPickLocked(timer.DecisionID, "fire-validation:"+err.Error(), now); cancelErr != nil {
 			return errors.Join(err, cancelErr)

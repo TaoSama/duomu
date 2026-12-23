@@ -434,6 +434,21 @@ duomuApp.register(function* (shared) {
   }
 
   let lastLive = null;
+  const liveAskSending = new Set();
+  function syncLiveAskBusy(box, pane) {
+    const card = box?.querySelector?.(".ask");
+    if (!card) return;
+    const busy = !!pane && liveAskSending.has(pane);
+    if (busy) {
+      card.dataset.busy = "1";
+      card.style.opacity = ".5";
+      card.querySelectorAll?.("button:not([data-raw])").forEach((x) => { x.disabled = true; });
+    } else {
+      delete card.dataset.busy;
+      card.style.opacity = "";
+      card.querySelectorAll?.("button:not([data-raw])").forEach((x) => { x.disabled = false; });
+    }
+  }
   function drawLive(l) {
     lastLive = l;
     const box = (0, shared.$)("#live");
@@ -470,6 +485,7 @@ duomuApp.register(function* (shared) {
       }
       if (had) box.querySelector(".ask")?.classList.add("still");
     }
+    if (typeof syncLiveAskBusy === "function" && typeof shared.current !== "undefined") syncLiveAskBusy(box, shared.current);
     if (working) {
       const tail = box.querySelector(".live-working pre");
       const text = l.tail?.trim() ? l.tail : globalThis.DuomuI18n?.t("status.working") ?? "工作中";
@@ -623,17 +639,29 @@ duomuApp.register(function* (shared) {
     if (!b || !pane) return;
     if (b.hasAttribute("data-raw")) { shared.showRaw = !shared.showRaw; if (lastLive) drawLive(lastLive); return; }
     const card = b.closest(".ask"), choice = b.dataset.label, key = b.dataset.k;
-    if (!card || card.dataset.busy || (choice == null && !key)) return;
-    card.dataset.busy = "1";
-    card.style.opacity = ".5";
+    const sendingSet = typeof liveAskSending !== "undefined" ? liveAskSending : null;
+    if (!card || card.dataset.busy || sendingSet?.has(pane) || (choice == null && !key)) return;
+    sendingSet?.add(pane);
+    if (typeof syncLiveAskBusy === "function") syncLiveAskBusy((0, shared.$)("#live"), pane);
+    else {
+      card.dataset.busy = "1";
+      card.style.opacity = ".5";
+      card.querySelectorAll?.("button:not([data-raw])").forEach((x) => { x.disabled = true; });
+    }
     try {
       if (choice != null) await (0, shared.answerCard)(pane, card.dataset.sig, choice, () => refreshChatAsk(pane));
       else await (0, shared.sendKeys)([key]);
     } catch (err) {
       (0, shared.toast)(err.message, "attn", err.toastOpts);
     } finally {
-      delete card.dataset.busy;
-      card.style.opacity = "";
+      sendingSet?.delete(pane);
+      if (typeof syncLiveAskBusy === "function") {
+        if (shared.current === pane) syncLiveAskBusy((0, shared.$)("#live"), pane);
+      } else {
+        delete card.dataset.busy;
+        card.style.opacity = "";
+        card.querySelectorAll?.("button:not([data-raw])").forEach((x) => { x.disabled = false; });
+      }
     }
   });
 

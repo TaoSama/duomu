@@ -16,6 +16,7 @@ duomuApp.register(function* (shared) {
     get runOpen() { return runOpen; }, set runOpen(value) { runOpen = value; },
     get drawn() { return drawn; }, set drawn(value) { drawn = value; },
     get dismissedLocal() { return dismissedLocal; },
+    get optSettledLocal() { return optSettledLocal; },
     get dismissedAt() { return dismissedAt; },
     get settledTrayOpen() { return settledTrayOpen; },
     get toggleSettledTray() { return toggleSettledTray; },
@@ -144,6 +145,8 @@ duomuApp.register(function* (shared) {
   let drawn = { allEntries: [], pinIds: new Set(), replyOpts: () => "", workerLinks: () => [] };
   // Items dismissed locally via × before the hub's next stream frame lands.
   const dismissedLocal = new Set();
+  // Option cards the hub rejected with 409 (already settled elsewhere) before the next SSE frame lands.
+  const optSettledLocal = new Map();
   const mutedAsksLocal = new Map();
   // Optimistic hide for conversations the hub confirmed marked read. The TTL
   // guarantees a failed snapshot refresh can never hide an item for good.
@@ -153,8 +156,13 @@ duomuApp.register(function* (shared) {
   function reconcileClearPendingLocal(supSnap, agents) {
     if (supSnap?.livePending) {
       const ids = new Set((supSnap.pending || []).map((p) => p?.id));
+      const otherIds = new Set((supSnap.other_pending || []).map((p) => p?.id));
+      const deferredIds = new Set((supSnap.pinned || []).filter((p) => p?.deferred).map((p) => p.id));
       for (const id of dismissedLocal) {
         if (!ids.has(id)) dismissedLocal.delete(id);
+      }
+      for (const id of optSettledLocal.keys()) {
+        if (!ids.has(id) && !otherIds.has(id) && !deferredIds.has(id)) optSettledLocal.delete(id);
       }
     }
     if (supSnap && Array.isArray(supSnap.inbox_pending)) {
@@ -498,11 +506,14 @@ duomuApp.register(function* (shared) {
   }
 
   function answersPending(message, id, options) {
+    const text = String(message.text || "").trim();
     return message.role === "user" && !message.removed && message.re?.entry === id &&
-      (!options?.length || !!message.answer || options.includes(message.text.trim()));
+      (!options?.length || !!message.answer || options.some((o) => String(o).trim() === text));
   }
   function optimisticallyResolved({ id, options }) {
-    return dismissedLocal.has(id) || pendingSays.some((m) => m.pending && answersPending(m, id, options));
+    return dismissedLocal.has(id) ||
+      (typeof shared.optSettledLocal !== "undefined" && shared.optSettledLocal?.has?.(id)) ||
+      pendingSays.some((m) => (m.pending || m.receipt?.state === "unknown") && answersPending(m, id, options));
   }
   function activePending(includeOther = false) {
     const pending = shared.sup.pending || [];
@@ -1027,6 +1038,7 @@ duomuApp.register(function* (shared) {
     let replyRecordsChanged = false;
     for (const id of undoData.pending_ids || []) {
       dismissedLocal.delete(id);
+      if (typeof optSettledLocal !== "undefined") optSettledLocal.delete(id);
       if (clearReplyRecords && dismissedAt.get(id)?.kind === "reply") {
         dismissedAt.delete(id);
         replyRecordsChanged = true;

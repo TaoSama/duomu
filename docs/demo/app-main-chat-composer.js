@@ -3,6 +3,7 @@ duomuApp.register(function* (shared) {
   yield {
     get sendSuper() { return sendSuper; },
     get submitSuperSay() { return submitSuperSay; },
+    get optBusy() { return optBusy; },
     get optWrite() { return optWrite; }, set optWrite(value) { optWrite = value; },
     get replaceThreadPreservingOptWrite() { return replaceThreadPreservingOptWrite; },
   };
@@ -34,12 +35,24 @@ duomuApp.register(function* (shared) {
       }
     } catch (err) {
       mine.pending = false;
-      const rejected = err.status >= 400 && err.status < 500 || err.code === "queue_write_failed";
-      mine.receipt = {
-        state: rejected ? "failed" : "unknown", retry: true,
-        reason: err.code === "queue_write_failed" ? (globalThis.DuomuI18n?.t("chat.errSave") ?? "Hub 没能保存这条消息") : rejected ? err.message : (globalThis.DuomuI18n?.t("chat.errNoAck") ?? "没有收到 Hub 的确认"),
-        finished: new Date().toISOString(),
-      };
+      const isOptPick = !!(mine.body?.pick || mine.body?.answer) && !!mine.re?.entry;
+      if (err.status === 409 && isOptPick) {
+        const idx = shared.pendingSays.indexOf(mine);
+        if (idx >= 0) shared.pendingSays.splice(idx, 1);
+        if (typeof shared.optSettledLocal !== "undefined" && shared.optSettledLocal?.set) {
+          shared.optSettledLocal.set(mine.re.entry, err.data?.decision || { id: mine.re.entry, status: "done" });
+        }
+        mine.receipt = { state: "conflict", reason: err.message, finished: new Date().toISOString() };
+        if (typeof shared.optCompose !== "undefined") shared.optCompose?.onCardSettled?.(mine.re.entry);
+        if (typeof shared.toast === "function") (0, shared.toast)(err.message || (globalThis.DuomuI18n?.t("dec.done") ?? "已处理"), "attn");
+      } else {
+        const rejected = err.status >= 400 && err.status < 500 || err.code === "queue_write_failed";
+        mine.receipt = {
+          state: rejected ? "failed" : "unknown", retry: err.status !== 409,
+          reason: err.code === "queue_write_failed" ? (globalThis.DuomuI18n?.t("chat.errSave") ?? "Hub 没能保存这条消息") : rejected ? err.message : (globalThis.DuomuI18n?.t("chat.errNoAck") ?? "没有收到 Hub 的确认"),
+          finished: new Date().toISOString(),
+        };
+      }
     }
     (0, shared.renderSide)();
     (0, shared.renderSuper)(renderOptions);
@@ -141,6 +154,24 @@ duomuApp.register(function* (shared) {
     return mine;
   }
 
+  // Per-entry in-flight option lock shared across #super-thread, #run-thread and DOM redraws.
+  const optBusy = new Set();
+  function syncOptBusyDOM(id, busy, fallbackGrp = null) {
+    const groups = new Set();
+    if (fallbackGrp && fallbackGrp.isConnected) groups.add(fallbackGrp);
+    if (id && typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
+      const escId = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(id) : String(id).replace(/["\\]/g, "\\$&");
+      for (const el of document.querySelectorAll(`#super-thread .reply-opts[data-entry="${escId}"], #run-thread .reply-opts[data-entry="${escId}"]`)) {
+        groups.add(el);
+      }
+    }
+    for (const el of groups) {
+      if (busy) el.dataset.busy = "1";
+      else delete el.dataset.busy;
+      el.querySelectorAll("button").forEach((x) => { x.disabled = busy; });
+    }
+  }
+
   let optWrite = null;
   // Set while a draft-open waits for its auto-pick cancel, so a second click cannot race it.
   let optWriteOpening = false;
@@ -176,16 +207,28 @@ duomuApp.register(function* (shared) {
       return;
     }
     const defer = ev.target.closest("[data-defer-pending], [data-resume-pending]");
-    if (defer) { ev.preventDefault(); ev.stopPropagation(); await (0, shared.deferPending)(defer); return; }
+    if (defer) {
+      const deferId = defer.dataset.deferPending || defer.dataset.resumePending;
+      if (deferId && optBusy.has(deferId)) return;
+      ev.preventDefault(); ev.stopPropagation(); await (0, shared.deferPending)(defer); return;
+    }
     const dismiss = ev.target.closest(".reply-dismiss[data-reply-dismiss]");
-    if (dismiss) { ev.preventDefault(); await (0, shared.dismissReplyReminder)(dismiss.dataset.replyDismiss, scope); return; }
+    if (dismiss) {
+      const disId = dismiss.dataset.replyDismiss;
+      if (disId && optBusy.has(disId)) return;
+      ev.preventDefault(); await (0, shared.dismissReplyReminder)(disId, scope); return;
+    }
     const ack = ev.target.closest(".reply-ack[data-ack]");
-    if (ack) { ev.preventDefault(); (0, shared.dismissPending)(ack.dataset.ack); return; }
+    if (ack) {
+      const ackId = ack.dataset.ack;
+      if (ackId && optBusy.has(ackId)) return;
+      ev.preventDefault(); (0, shared.dismissPending)(ackId); return;
+    }
     const writeBtn = ev.target.closest("[data-opt-write]");
     if (writeBtn) {
       ev.preventDefault();
-      if (optWrite?.sending || optWriteOpening) return;
       const id = writeBtn.dataset.optWrite;
+      if (optWrite?.sending || optWriteOpening || (id && optBusy.has(id))) return;
       // Cancel the countdown before the box opens: the Hub must not auto-fire while the user types.
       // A cancel that failed, or a card the Hub already settled, keeps the box shut.
       optWriteOpening = true;
@@ -194,6 +237,7 @@ duomuApp.register(function* (shared) {
       } finally {
         optWriteOpening = false;
       }
+      if (id && optBusy.has(id)) return;
       if (typeof shared.optCompose !== "undefined" && shared.optCompose?.link) { shared.optCompose.link(id, scope); return; }
       optWrite = optWrite?.entry === id && optWrite?.scope === scope ? null : { entry: id, scope, sending: false };
       (0, shared.renderSuper)({ force: true, preserve: true });
@@ -202,10 +246,11 @@ duomuApp.register(function* (shared) {
     const b = ev.target.closest(".reply-opt[data-opt]");
     if (!b) return;
     const grp = b.closest(".reply-opts[data-entry]");
-    if (!grp || grp.dataset.busy) return;
-    grp.dataset.busy = "1";
-    grp.querySelectorAll("button").forEach((x) => { x.disabled = true; });
-    const id = grp.dataset.entry, text = b.dataset.opt, delegate = !!b.dataset.delegate;
+    const id = grp?.dataset.entry || "";
+    if (!grp || grp.dataset.busy || (id && optBusy.has(id))) return;
+    if (id) optBusy.add(id);
+    syncOptBusyDOM(id, true, grp);
+    const text = b.dataset.opt, delegate = !!b.dataset.delegate;
     if (typeof shared.optCompose !== "undefined") {
       shared.optCompose?.resetCollapsePad?.();
       shared.optCompose?.unlinkIfEntry?.(id, "preset");
@@ -220,18 +265,18 @@ duomuApp.register(function* (shared) {
       || (scope === "run" && typeof shared.topicReaderEntries !== "undefined" ? shared.topicReaderEntries : []).find((x) => x.id === id);
     const optTopic = e?.topic || (scope === "run" && typeof shared.topicReaderName !== "undefined" ? shared.topicReaderName : "") || "";
     if (typeof shared.markJustSettled === "function") (0, shared.markJustSettled)(id);
+    let sent = null;
     try {
-      const sent = await sendSuper(text, { entry: e ? e.id : id, who: "Duomu", text: e ? e.text : "", ...(optTopic ? { topic: optTopic } : {}) }, text, restore, { answer: delegate, pick: true });
+      sent = await sendSuper(text, { entry: e ? e.id : id, who: "Duomu", text: e ? e.text : "", ...(optTopic ? { topic: optTopic } : {}) }, text, restore, { answer: delegate, pick: true });
       if (sent?.receipt?.state === "queued" && typeof shared.optCompose !== "undefined") {
         shared.optCompose?.onCardSettled?.(id);
       }
     } catch (err) {
       (0, shared.toast)(err.message, "attn");
     } finally {
-      if (grp.isConnected) {
-        delete grp.dataset.busy;
-        grp.querySelectorAll("button").forEach((x) => { x.disabled = false; });
-      }
+      if (id) optBusy.delete(id);
+      const keepLocked = sent?.receipt?.state === "queued" || sent?.receipt?.state === "unknown" || sent?.receipt?.state === "conflict";
+      if (!keepLocked) syncOptBusyDOM(id, false, grp);
     }
   }
   (0, shared.$)("#super-thread").addEventListener("click", onReplyOpt);

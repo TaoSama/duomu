@@ -3,6 +3,7 @@ package duomu
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -242,20 +243,14 @@ func TestTopicDoneAtDuplicateAnswerIdempotentAndAtomicRestart(t *testing.T) {
 	}
 
 	// Client 2 submits a second answer to the same already-resolved card 60s later with a different client ID.
+	// The settled-option guard rejects the duplicate answer with errOptionAlreadySettled and leaves done_at at t1.
 	sp.mu.Lock()
 	curNow = t2
 	ans2, _, err := sp.sayAnswerLocked("B", cardID, "", "client-2", true)
-	if err != nil {
-		sp.mu.Unlock()
-		t.Fatal(err)
-	}
 	vAfterDup := sp.topicViewsLocked(sp.pendingLocked(t2))
 	sp.mu.Unlock()
-	if ans2.ID == cardID || ans2.ID == ans1.ID {
-		t.Fatalf("second answer ID %s collided with card=%s or first=%s", ans2.ID, cardID, ans1.ID)
-	}
-	if ans2.Re == nil || ans2.Re.Entry != cardID || ans2.Re.Who != "Duomu" || ans2.Re.Text != "choose one" {
-		t.Fatalf("second answer quote = %+v, want Collie card %s", ans2.Re, cardID)
+	if !errors.Is(err, errOptionAlreadySettled) || ans2 != nil {
+		t.Fatalf("second answer = (%+v, %v), want (nil, errOptionAlreadySettled)", ans2, err)
 	}
 	sp.flush()
 

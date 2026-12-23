@@ -193,7 +193,7 @@ func (sp *Super) sayWithOptionsLocked(text, reID, topic, note, clientID string, 
 		sp.clearWebTypingClientLocked(tabID, now)
 	}
 	re := sp.sayQuoteLocked(reID)
-	settlement, err := sp.settleOptionLocked(reID, text, answer, false, now)
+	settlement, err := sp.settleOptionLocked(reID, text, answer, immediate, false, now)
 	if err != nil {
 		return nil, nil, err
 	}

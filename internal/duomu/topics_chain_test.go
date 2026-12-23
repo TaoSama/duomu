@@ -57,26 +57,32 @@ func TestTopicsOptionPickWriteAndQuoteInheritAcrossTrimmedDB(t *testing.T) {
 	sp := newRouterTestSuper(t, newFakeHerdr(t))
 	call := topicsAPI(t, sp)
 
-	ask, _, err := sp.reply("", "请选择方案", "", []string{"方案A", "方案B"}, false, nil, nil, "", "", "开关方案")
+	askPick, _, err := sp.reply("", "请选择方案", "", []string{"方案A", "方案B"}, false, nil, nil, "", "", "开关方案")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Roll ask out of the in-memory entries window using real sp.flush() trim.
+	askWrite, _, err := sp.reply("", "请选择回滚策略", "", []string{"立即回滚", "延后回滚"}, false, nil, nil, "", "", "开关方案")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Roll both asks out of the in-memory entries window using real sp.flush() trim.
 	pushFillers(sp, keepEntries+10, 0)
 	sp.mu.Lock()
-	_, askIdx := sp.entryLocked(ask.ID)
+	_, askPickIdx := sp.entryLocked(askPick.ID)
+	_, askWriteIdx := sp.entryLocked(askWrite.ID)
 	sp.mu.Unlock()
-	if askIdx >= 0 {
-		t.Fatalf("expected ask %s trimmed out of memory, still at idx %d", ask.ID, askIdx)
+	if askPickIdx >= 0 || askWriteIdx >= 0 {
+		t.Fatalf("expected asks trimmed out of memory, still at idx (%d, %d)", askPickIdx, askWriteIdx)
 	}
 
 	cases := []struct {
-		name string
-		body map[string]any
+		name   string
+		target string
+		body   map[string]any
 	}{
-		{"preset option", map[string]any{"text": "方案B", "re": ask.ID, "pick": true}},
-		{"custom write", map[string]any{"text": "先保留默认开关", "re": ask.ID, "answer": true, "pick": true}},
-		{"quote reply", map[string]any{"text": "补充一条引用回复", "re": ask.ID}},
+		{"preset option", askPick.ID, map[string]any{"text": "方案B", "re": askPick.ID, "pick": true}},
+		{"custom write", askWrite.ID, map[string]any{"text": "先保留默认开关", "re": askWrite.ID, "answer": true, "pick": true}},
+		{"quote reply", askPick.ID, map[string]any{"text": "补充一条引用回复", "re": askPick.ID}},
 	}
 	var userEntries []string
 	var userTriggers []string
@@ -96,7 +102,7 @@ func TestTopicsOptionPickWriteAndQuoteInheritAcrossTrimmedDB(t *testing.T) {
 		e, _ := sp.entryLocked(out.Entry)
 		tr := sp.triggerLocked(out.Trigger)
 		sp.mu.Unlock()
-		if e == nil || e.Topic != "开关方案" || e.Re == nil || e.Re.Entry != ask.ID {
+		if e == nil || e.Topic != "开关方案" || e.Re == nil || e.Re.Entry != tc.target {
 			t.Fatalf("%s: entry = %+v", tc.name, e)
 		}
 		dt := sp.deliveryTopics(routerName, []*Trigger{tr})
@@ -141,7 +147,7 @@ func TestTopicsOptionPickWriteAndQuoteInheritAcrossTrimmedDB(t *testing.T) {
 	}
 
 	got := readTopicIDs(t, call, "开关方案")
-	want := append([]string{ask.ID}, append(userEntries, ackA.ID, ackB.ID)...)
+	want := append([]string{askPick.ID, askWrite.ID}, append(userEntries, ackA.ID, ackB.ID)...)
 	if !slices.Equal(got, want) {
 		t.Fatalf("topic entries = %v, want %v", got, want)
 	}

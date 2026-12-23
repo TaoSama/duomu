@@ -204,6 +204,7 @@ duomuApp.register(function* (shared) {
     superAsks.set(pane, sending);
     card.dataset.busy = "1";
     card.style.opacity = ".5";
+    card.querySelectorAll?.("button").forEach((x) => { x.disabled = true; });
     try {
       if (choice != null) {
         await (0, shared.answerCard)(pane, card.dataset.sig, choice, () => loadSuperAsk(pane, true));
@@ -218,6 +219,7 @@ duomuApp.register(function* (shared) {
       if (superAsks.get(pane) === sending) sending.sending = false;
       delete card.dataset.busy;
       card.style.opacity = "";
+      card.querySelectorAll?.("button").forEach((x) => { x.disabled = false; });
     }
   });
 

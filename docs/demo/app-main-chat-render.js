@@ -68,13 +68,26 @@ duomuApp.register(function* (shared) {
     // Pre-index candidate user replies by target entry id once (O(N)) instead of
     // slicing allEntries for every option/check entry (O(N^2)).
     const repliesByTarget = new Map();
+    const allEntrySet = new Set();
     for (let i = 0; i < allEntries.length; i++) {
       const next = allEntries[i];
+      allEntrySet.add(next);
       const targetId = next?.re?.entry;
       if (!targetId || next.role !== "user" || next.removed || next.receipt?.state === "failed") continue;
       let list = repliesByTarget.get(targetId);
       if (!list) repliesByTarget.set(targetId, list = []);
       list.push({ idx: i, entry: next });
+    }
+    // Include in-flight/unacknowledged optimistic sends even when viewing a history window
+    // (where chatEntries() returns historyWindow.entries without pendingSays).
+    for (const next of (typeof shared.pendingSays !== "undefined" && Array.isArray(shared.pendingSays) ? shared.pendingSays : [])) {
+      const targetId = next?.re?.entry;
+      if (!targetId || next.role !== "user" || next.removed || next.receipt?.state === "failed") continue;
+      if (!next.pending && next.receipt?.state !== "unknown") continue;
+      if (allEntrySet.has(next)) continue;
+      let list = repliesByTarget.get(targetId);
+      if (!list) repliesByTarget.set(targetId, list = []);
+      list.push({ idx: Number.MAX_SAFE_INTEGER, entry: next });
     }
     const findSettledReply = (idx, id, options) => {
       if (!id) return null;
@@ -87,8 +100,10 @@ duomuApp.register(function* (shared) {
       }
       return null;
     };
+    const settledLocalOf = (id) => (id && typeof shared.optSettledLocal !== "undefined" ? shared.optSettledLocal?.get?.(id) || null : null);
     const entryPending = (idx, id, options) => {
       if (!id) return false;
+      if (settledLocalOf(id)) return false;
       if (deferredIDs.has(id)) return !shared.dismissedLocal.has(id) && !findSettledReply(idx, id, options);
       if (shared.sup.hasPending) return pendById.has(id);
       if (shared.dismissedLocal.has(id) || replyDismissRecord(id)) return false;
@@ -171,22 +186,33 @@ duomuApp.register(function* (shared) {
         if (!entryPending(idx, e.id, opts)) {
           const ans = findSettledReply(idx, e.id, opts);
           if (ans) return renderSettledOpt(e, opts, ans, scope);
+          const localDecision = settledLocalOf(e.id);
+          if (localDecision) {
+            const la = localDecision.answer;
+            if (la?.dismissed) return renderSettledOpt(e, opts, { at: la.at || "" }, scope, true);
+            if (la?.choice) return renderSettledOpt(e, opts, { text: la.choice, at: la.at || "" }, scope);
+            if (localDecision.status === "expired") return "";
+            return renderSettledOpt(e, opts, { text: globalThis.DuomuI18n?.t("dec.done") ?? "已处理", at: la?.at || "" }, scope);
+          }
           const dismissedAt = replyDismissRecord(e.id)?.at || "";
           return dismissedAt ? renderSettledOpt(e, opts, { at: dismissedAt }, scope, true) : "";
         }
         const requireChoice = ["leader-decision", "dream-skill"].includes(e.tone) || !!pendById.get(e.id)?.require_choice;
+        const isBusy = typeof shared.optBusy !== "undefined" && !!shared.optBusy?.has?.(e.id);
+        const disAttr = isBusy ? " disabled" : "";
         const open = !requireChoice && optWrite?.entry === e.id && optWrite?.scope === scope;
         const savedDraft = !open && !requireChoice && typeof optDraftOf === "function" ? String(optDraftOf(e.id) || "").trim() : "";
         const writeOwn = (0, shared.esc)(globalThis.DuomuI18n?.t("chat.writeOwn") ?? "自己写");
         const writeBody = savedDraft
           ? `<span class="draft-dot" aria-hidden="true"></span><span>${writeOwn}</span><span class="draft-preview">· ${(0, shared.esc)(clipDraft(savedDraft))}</span>`
           : `<span>${writeOwn}</span>`;
-        const writeBtn = requireChoice ? "" : `<button type="button" class="reply-opt-write${savedDraft ? " has-draft" : ""}" data-opt-write="${(0, shared.esc)(e.id)}" aria-expanded="${open}">${PEN_SVG}${writeBody}</button>`;
+        const writeBtn = requireChoice ? "" : `<button type="button" class="reply-opt-write${savedDraft ? " has-draft" : ""}" data-opt-write="${(0, shared.esc)(e.id)}" aria-expanded="${open}"${disAttr}>${PEN_SVG}${writeBody}</button>`;
         const delegateBtn = requireChoice || !canDelegate(opts) ? ""
-          : `<button type="button" class="reply-opt reply-opt-delegate" data-opt="${(0, shared.esc)(DELEGATE_LABEL)}" data-delegate="1">${PAW_SVG}<span>${(0, shared.esc)(DELEGATE_LABEL)}</span></button>`;
-        const dismissBtn = requireChoice ? "" : dismissButtonHTML(e.id);
-        const optsHTML = `<div class="reply-opts" data-entry="${(0, shared.esc)(e.id)}">${opts.map((o) =>
-          `<button type="button" class="reply-opt" data-opt="${(0, shared.esc)(o)}">${(0, shared.esc)(o)}</button>`).join("")}${writeBtn}${delegateBtn}${dismissBtn}${deferBtn}</div>`;
+          : `<button type="button" class="reply-opt reply-opt-delegate" data-opt="${(0, shared.esc)(DELEGATE_LABEL)}" data-delegate="1"${disAttr}>${PAW_SVG}<span>${(0, shared.esc)(DELEGATE_LABEL)}</span></button>`;
+        const dismissBtn = requireChoice ? "" : (isBusy ? dismissButtonHTML(e.id).replace("<button ", "<button disabled ") : dismissButtonHTML(e.id));
+        const busyDeferBtn = isBusy && deferBtn ? deferBtn.replace("<button ", "<button disabled ") : deferBtn;
+        const optsHTML = `<div class="reply-opts" data-entry="${(0, shared.esc)(e.id)}"${isBusy ? ' data-busy="1"' : ""}>${opts.map((o) =>
+          `<button type="button" class="reply-opt" data-opt="${(0, shared.esc)(o)}"${disAttr}>${(0, shared.esc)(o)}</button>`).join("")}${writeBtn}${delegateBtn}${dismissBtn}${busyDeferBtn}</div>`;
         const autoPickLine = autoPick && (autoPick.state === "scheduled" || autoPick.state === "waiting") && typeof shared.autoPickCountdownHTML === "function"
           ? (0, shared.autoPickCountdownHTML)(autoPick)
           : "";

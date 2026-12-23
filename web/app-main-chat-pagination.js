@@ -83,8 +83,9 @@ duomuApp.register(function* (shared) {
     return [...older.filter((e) => !have.has(e.id)), ...shared.sup.entries];
   }
   function chatEntries() {
-    const have = new Set(shared.sup.entries.map((e) => e.id));
-    const clients = new Set(shared.sup.entries.map((e) => e.client_id).filter(Boolean));
+    const live = liveEntries();
+    const have = new Set(live.map((e) => e.id));
+    const clients = new Set(live.map((e) => e.client_id).filter(Boolean));
     for (let i = shared.pendingSays.length - 1; i >= 0; i--) {
       const mine = shared.pendingSays[i];
       if (have.has(mine.id) || clients.has(mine.client_id)) shared.pendingSays.splice(i, 1);
