@@ -163,7 +163,7 @@ type agyAsideResult struct {
 
 var errAgyAsideNoResult = errors.New("agy gave no result")
 
-func agyAsideReply(out []byte) (string, error) {
+func agyAsideReply(out []byte, envs ...[]string) (string, error) {
 	var result agyAsideResult
 	var streamed strings.Builder
 	if json.Unmarshal(out, &result) != nil || result.Status == "" {
@@ -191,7 +191,7 @@ func agyAsideReply(out []byte) (string, error) {
 		return "", errAgyAsideNoResult
 	}
 	if !strings.EqualFold(result.Status, "SUCCESS") {
-		return "", fmt.Errorf("agy: %s", clip(oneLine(cmp.Or(strings.TrimSpace(result.Error), result.Status)), 240))
+		return "", fmt.Errorf("agy: %s", clip(oneLine(redactAgyErrorText(cmp.Or(strings.TrimSpace(result.Error), result.Status), envs...)), 240))
 	}
 	if reply := strings.TrimSpace(result.Response); reply != "" {
 		return reply, nil
@@ -202,11 +202,11 @@ func agyAsideReply(out []byte) (string, error) {
 	return "", errAgyAsideNoResult
 }
 
-func agyAsideOutput(ctx context.Context, out []byte, stderr string, runErr error) (string, error) {
+func agyAsideOutput(ctx context.Context, out []byte, stderr string, runErr error, envs ...[]string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	reply, parseErr := agyAsideReply(out)
+	reply, parseErr := agyAsideReply(out, envs...)
 	if runErr == nil {
 		return reply, parseErr
 	}
@@ -220,15 +220,20 @@ func agyAsideOutput(ctx context.Context, out []byte, stderr string, runErr error
 		}
 	}
 	if msg != "" {
-		return "", fmt.Errorf("%w: %s", runErr, clip(oneLine(redactAgyErrorText(msg)), 240))
+		return "", fmt.Errorf("%w: %s", runErr, clip(oneLine(redactAgyErrorText(msg, envs...)), 240))
 	}
 	return "", runErr
 }
 
-var agyURLCredRe = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s]+@`)
+var (
+	agyURLCredRe      = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s"'<>]+@`)
+	agyTruncURLCredRe = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s"'<>@:\[]+:[^/\s"'<>@]*[^\d/\s"'<>@][^/\s"'<>@]*$`)
+	agyAuthSchemeRe   = regexp.MustCompile(`(?i)\b(bearer|basic)\s+([^\s"',;}{)\]]+)`)
+	agyInlineSecretRe = regexp.MustCompile(`(?i)\b([a-z0-9_-]*(?:token|api[_-]?key|secret|pass(?:word|wd)?)|authorization|proxy-authorization)["']?\s*([:=])\s*["']?([^\s"',;}{)\]&]+)["']?`)
+)
 
-// redactAgyErrorText scrubs proxy URL credentials, Bearer/API tokens, inline
-// secret assignments, and any exact proxy password substrings present in envs.
+// redactAgyErrorText scrubs proxy URL credentials, Bearer/Basic/API tokens,
+// inline secret assignments, and any exact proxy password substrings in envs.
 func redactAgyErrorText(s string, envs ...[]string) string {
 	if s == "" {
 		return ""
@@ -251,8 +256,11 @@ func redactAgyErrorText(s string, envs ...[]string) string {
 		}
 	}
 	s = agyURLCredRe.ReplaceAllString(s, "$1[REDACTED]@")
+	s = agyTruncURLCredRe.ReplaceAllString(s, "$1[REDACTED]")
+	s = agyAuthSchemeRe.ReplaceAllString(s, "$1 [REDACTED]")
 	s = secretBearerRe.ReplaceAllString(s, "$1 [REDACTED]")
 	s = secretPrefixRe.ReplaceAllString(s, "[REDACTED]")
+	s = agyInlineSecretRe.ReplaceAllString(s, "$1$2[REDACTED]")
 	return smallModelInlineSecretRe.ReplaceAllString(s, "$1=[REDACTED]")
 }
 

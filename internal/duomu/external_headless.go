@@ -324,7 +324,7 @@ func (s *Server) runHeadlessTurn(ctx context.Context, req headlessReq) error {
 			log.Printf("headless %s %s: stop process group: %v", req.kind, req.session, err)
 		}
 	})
-	streamErr := readHeadlessStream(req.kind, stdout)
+	streamErr := readHeadlessStream(req.kind, stdout, cmd.Env)
 	waitErr := cmd.Wait()
 	close(exited)
 	if ctx.Err() != nil || !stopKill() {
@@ -446,14 +446,14 @@ func setEnvKV(env []string, key, val string) []string {
 	return append(env, prefix+val)
 }
 
-func readHeadlessStream(kind string, r io.Reader) string {
+func readHeadlessStream(kind string, r io.Reader, envs ...[]string) string {
 	br := bufio.NewReaderSize(r, 64<<10)
 	errMsg := ""
 	for {
 		line, err := br.ReadBytes('\n')
 		line = bytes.TrimSpace(line)
 		if len(line) > 0 && line[0] == '{' {
-			if msg := parseHeadlessStreamErr(kind, line); msg != "" {
+			if msg := parseHeadlessStreamErr(kind, line, envs...); msg != "" {
 				errMsg = msg
 			}
 		}
@@ -464,7 +464,7 @@ func readHeadlessStream(kind string, r io.Reader) string {
 	return errMsg
 }
 
-func parseHeadlessStreamErr(kind string, line []byte) string {
+func parseHeadlessStreamErr(kind string, line []byte, envs ...[]string) string {
 	var ev struct {
 		Type    string `json:"type"`
 		Subtype string `json:"subtype"`
@@ -480,17 +480,17 @@ func parseHeadlessStreamErr(kind string, line []byte) string {
 	switch kind {
 	case "claude":
 		if ev.Type == "result" && ev.IsError {
-			return clip(oneLine(cmp.Or(strings.TrimSpace(ev.Result), ev.Subtype, "Claude 执行失败")), 240)
+			return clip(oneLine(redactAgyErrorText(cmp.Or(strings.TrimSpace(ev.Result), ev.Subtype, "Claude 执行失败"), envs...)), 240)
 		}
 	case "agy":
 		if ev.Type == "result" && ev.Status != "" && !strings.EqualFold(ev.Status, "SUCCESS") {
 			if s, ok := ev.Error.(string); ok && strings.TrimSpace(s) != "" {
-				return clip(oneLine(s), 240)
+				return clip(oneLine(redactAgyErrorText(s, envs...)), 240)
 			}
-			return clip(oneLine(cmp.Or(strings.TrimSpace(ev.Message), "Antigravity 执行失败（"+ev.Status+"）")), 240)
+			return clip(oneLine(redactAgyErrorText(cmp.Or(strings.TrimSpace(ev.Message), "Antigravity 执行失败（"+ev.Status+"）"), envs...)), 240)
 		}
 		if ev.Type == "error" && strings.TrimSpace(ev.Message) != "" {
-			return clip(oneLine(ev.Message), 240)
+			return clip(oneLine(redactAgyErrorText(ev.Message, envs...)), 240)
 		}
 	}
 	return ""

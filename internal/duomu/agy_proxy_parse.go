@@ -141,7 +141,7 @@ func (p *staticShellParser) parseFile(path string, depth int) {
 }
 
 func (p *staticShellParser) parseSource(src string, depth int) {
-	words, err := shellSplit(src)
+	words, err := shellSplit(stripShellHeredocs(src))
 	if err != nil {
 		return
 	}

@@ -314,7 +314,11 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 		} else {
 			args = append(keep, args...)
 		}
-		cmd, err := s.asideCommand(ctx, path, args, aliasEnv, via)
+		var baseEnv []string
+		if bin == "agy" {
+			baseEnv = setEnvKV(s.agyBackgroundEnv(ctx, asideEnv(os.Environ()), aliasEnv), "AGY_CLI_DISABLE_AUTO_UPDATE", "1")
+		}
+		cmd, err := s.asideCommand(ctx, path, args, aliasEnv, via, baseEnv)
 		if err != nil {
 			return "", err
 		}
@@ -326,8 +330,6 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			cmd.Env = s.agyBackgroundEnv(ctx, asideEnv(os.Environ()), aliasEnv)
-			cmd.Env = setEnvKV(cmd.Env, "AGY_CLI_DISABLE_AUTO_UPDATE", "1")
 			isoHome, ierr := prepareIsolatedAgyHome(s.home, dir)
 			if ierr != nil {
 				return "", fmt.Errorf("isolate agy home: %w", ierr)
@@ -344,7 +346,7 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 		cmd.Stderr = &stderr
 		data, err := cmd.Output()
 		if bin == "agy" {
-			reply, aerr := agyAsideOutput(ctx, data, redactAgyErrorText(stderr.String(), cmd.Env), err)
+			reply, aerr := agyAsideOutput(ctx, data, redactAgyErrorText(stderr.String(), cmd.Env), err, cmd.Env)
 			return reply, redactAgyError(aerr, cmd.Env)
 		}
 		if err != nil {
@@ -357,7 +359,7 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 			data, err = os.ReadFile(out)
 			return string(data), err
 		}
-		return claudeAsideReply(data)
+		return claudeAsideReply(data, cmd.Env)
 	}
 	reply, err := execOnce()
 	if bin == "agy" && err != nil && ctx.Err() == nil && isAgyConversationStartRace(err) {
@@ -368,29 +370,24 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 
 // asideCommand runs path with args and the alias's variables. A value that
 // names shell variables is left to the shell that defines them: via, the
-// alias's own, or the login shell.
-func (s *Server) asideCommand(ctx context.Context, path string, args []string, aliasEnv map[string]string, via string) (*exec.Cmd, error) {
+// alias's own, or the login shell. Proxy credentials and merged NO_PROXY
+// baselines travel strictly via process environment variables (never argv).
+func (s *Server) asideCommand(ctx context.Context, path string, args []string, aliasEnv map[string]string, via string, baseEnvs ...[]string) (*exec.Cmd, error) {
 	procEnv := asideEnv(os.Environ())
 	env := slices.Clone(procEnv)
+	if len(baseEnvs) > 0 && baseEnvs[0] != nil {
+		env = slices.Clone(baseEnvs[0])
+	}
 	procHasAll := envLookupCI(procEnv, "ALL_PROXY", "all_proxy") != ""
-	// Plain values go in the environment, so a token never shows in ps;
-	// only the ones naming shell variables are written on the shell's line.
-	// Process explicit proxy settings always take precedence over alias proxy
-	// assignments, while NO_PROXY is union-merged.
+	type dynKV struct{ k, v string }
 	var words []string
-	var noProxyWordSet bool
+	var dynNoProxy []dynKV
 	for _, k := range slices.Sorted(maps.Keys(aliasEnv)) {
 		v := aliasEnv[k]
 		if agyProxyEnvKey(k) {
 			if strings.EqualFold(k, "no_proxy") {
 				if shellOnly(v) {
-					procNP := mergeNoProxyValues(envLookup(procEnv, "NO_PROXY"), envLookup(procEnv, "no_proxy"))
-					if procNP != "" {
-						words = append(words, k+"="+shellQuote(procNP+",")+showQuote(v))
-					} else {
-						words = append(words, k+"="+showQuote(v))
-					}
-					noProxyWordSet = true
+					dynNoProxy = append(dynNoProxy, dynKV{k, v})
 				} else {
 					env = mergeAgyNoProxyIntoEnv(env, map[string]string{k: v})
 				}
@@ -407,32 +404,76 @@ func (s *Server) asideCommand(ctx context.Context, path string, args []string, a
 			env = setEnvKV(env, k, v)
 		}
 	}
-	if len(words) == 0 && !slices.ContainsFunc(args, shellOnly) {
+	if len(words) == 0 && len(dynNoProxy) == 0 && !slices.ContainsFunc(args, shellOnly) {
 		cmd := exec.CommandContext(ctx, path, args...)
 		cmd.Env = env
 		return cmd, nil
 	}
-	// Pin process explicit proxy settings onto the shell command prefix so
-	// interactive rc files sourced by `via -ic` cannot shadow them.
+	// Pin process explicit proxy settings via internal env vars (never plaintext
+	// in shell argv) so interactive rc files sourced by `via -ic` cannot shadow
+	// them, then unset the internal vars right before exec'ing path.
+	var unsetKeys []string
+	pinEnv := func(varName, val string) string {
+		pinKey := "DUOMU_PRESERVED_" + varName
+		env = setEnvKV(env, pinKey, val)
+		unsetKeys = append(unsetKeys, pinKey)
+		return `"${` + pinKey + `}"`
+	}
 	for _, pair := range agyProxyEndpointPairs {
 		upper, lower := pair[0], pair[1]
 		uVal, lVal := strings.TrimSpace(envLookup(procEnv, upper)), strings.TrimSpace(envLookup(procEnv, lower))
 		if uVal != "" {
-			words = append(words, upper+"="+shellQuote(uVal))
+			words = append(words, upper+"="+pinEnv(upper, uVal))
 			if lVal == "" {
 				words = append(words, lower+"=''")
 			}
 		}
 		if lVal != "" {
-			words = append(words, lower+"="+shellQuote(lVal))
+			words = append(words, lower+"="+pinEnv(lower, lVal))
 			if uVal == "" {
 				words = append(words, upper+"=''")
 			}
 		}
+		if uVal == "" && lVal == "" && procHasAll {
+			words = append(words, upper+"=''", lower+"=''")
+		}
 	}
-	if !noProxyWordSet {
-		if procNP := mergeNoProxyValues(envLookup(env, "NO_PROXY"), envLookup(env, "no_proxy")); procNP != "" {
-			words = append(words, "NO_PROXY="+shellQuote(procNP))
+	baseNP := mergeNoProxyValues(envLookup(env, "NO_PROXY"), envLookup(env, "no_proxy"))
+	var npPinRef string
+	if baseNP != "" {
+		npPinRef = pinEnv("NO_PROXY", baseNP)
+	}
+	if len(dynNoProxy) > 0 {
+		var sawU, sawL bool
+		var lastExpr string
+		for _, d := range dynNoProxy {
+			expr := showQuote(d.v)
+			if npPinRef != "" {
+				expr = `"${DUOMU_PRESERVED_NO_PROXY},"` + expr
+			}
+			words = append(words, d.k+"="+expr)
+			lastExpr = expr
+			if d.k == "NO_PROXY" {
+				sawU = true
+			} else {
+				sawL = true
+			}
+		}
+		if sawU && !sawL && envLookup(env, "no_proxy") != "" {
+			words = append(words, "no_proxy="+lastExpr)
+		} else if sawL && !sawU && envLookup(env, "NO_PROXY") != "" {
+			words = append(words, "NO_PROXY="+lastExpr)
+		}
+	} else if npPinRef != "" {
+		words = append(words, "NO_PROXY="+npPinRef)
+		if envLookup(env, "no_proxy") != "" {
+			words = append(words, "no_proxy="+npPinRef)
+		}
+	}
+	if len(unsetKeys) > 0 {
+		words = append(words, "command", "env")
+		for _, k := range unsetKeys {
+			words = append(words, "-u", k)
 		}
 	}
 	words = append(words, shellQuote(path))
@@ -518,7 +559,7 @@ func asideAliasArgs(bin string, raw []string, home string) ([]string, string, er
 
 // claudeAsideReply reads the answer from claude's JSON result: the last line
 // that is one, since a shell running an alias may print its own lines first.
-func claudeAsideReply(out []byte) (string, error) {
+func claudeAsideReply(out []byte, envs ...[]string) (string, error) {
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		var res struct {
@@ -529,7 +570,7 @@ func claudeAsideReply(out []byte) (string, error) {
 			continue
 		}
 		if res.IsError {
-			return "", fmt.Errorf("claude: %s", clip(oneLine(res.Result), 240))
+			return "", fmt.Errorf("claude: %s", clip(oneLine(redactAgyErrorText(res.Result, envs...)), 240))
 		}
 		return res.Result, nil
 	}
