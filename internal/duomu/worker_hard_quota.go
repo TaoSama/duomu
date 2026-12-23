@@ -43,6 +43,11 @@ var (
 	// the rows after it are scanned as terminal output instead of report prose.
 	hardQuotaErrorPrefixRe = regexp.MustCompile(`(?i)^(?:api\s*error\b|error\s*[:：]|错误\s*[:：]|请求失败|request\s+failed\b|send\s+message\s+error|stream\s+error\s*[:：]|unexpected\s+status\b|too\s+many\s+requests\b|rate\s*limit(?:ed)?\b|http(?:/\d(?:\.\d)?)?\s+(?:401|403|407|429)\b|(?:401|403|407|429)\b)`)
 
+	// Authentication can also arrive as a gateway, log, or credential diagnostic.
+	hardQuotaLogPrefixRe   = regexp.MustCompile(`(?i)^\[(?:error|warn(?:ing)?)\]`)
+	hardQuotaAuthPrefixRe  = regexp.MustCompile(`(?i)^(?:\[gateway\]\s+(?:returned|rejected)\b|(?:(?:upstream\s+)?(?:gateway|proxy)|upstream)\s+(?:returned|rejected)\b|request\s+rejected\b|(?:http(?:/\d(?:\.\d)?)?(?:\s+error)?|status(?:\s+code)?|error(?:\s+code)?|code)[\s:=]+|\{\s*(?:"(?:error|status|code)"\s*:|"type"\s*:\s*"error"))`)
+	hardQuotaAuthMessageRe = regexp.MustCompile("^" + convAuthOnlyErrRe.String())
+
 	// hardQuotaDecorationCutset strips terminal glyphs and the emoji
 	// variation selector before testing whether a row starts with an error
 	// prefix.
@@ -110,7 +115,7 @@ func isHardQuotaDetectorLine(line string) bool {
 // reply. Such a row closes the current reply block. A warning glyph followed by
 // Markdown authoring (for example "⚠️ **巡检报告**") is report prose, not a
 // boundary.
-func isHardQuotaStatusBoundary(line string) bool {
+func isHardQuotaStatusBoundary(line, nextRaw string) bool {
 	t := strings.TrimLeft(line, hardQuotaDecorationCutset)
 	if t == "" {
 		return false
@@ -118,7 +123,12 @@ func isHardQuotaStatusBoundary(line string) bool {
 	if brailleSpinnerRe.MatchString(t) {
 		return true // braille spinner frames used by the Antigravity/Codex TUI
 	}
-	return hardQuotaErrorPrefixRe.MatchString(t)
+	if hardQuotaLogPrefixRe.MatchString(t) {
+		// An indented detail row can carry the authentication status.
+		return isConvAuthError(t) || (strings.TrimLeft(nextRaw, " \t") != nextRaw && isConvAuthError(nextRaw))
+	}
+	return hardQuotaErrorPrefixRe.MatchString(t) || hardQuotaAuthMessageRe.MatchString(t) ||
+		(hardQuotaAuthPrefixRe.MatchString(t) && isConvAuthError(t))
 }
 
 type hardQuotaLine struct {
@@ -143,7 +153,7 @@ func detectWorkerHardQuotaScreen(screen, task string) (string, bool) {
 	inTool := false
 	inReply := false
 	lastReply := 0
-	for _, raw := range rawLines {
+	for i, raw := range rawLines {
 		trimmedRight := strings.TrimRight(raw, " \t\r")
 		line := strings.TrimSpace(trimmedRight)
 		topLevel := trimmedRight == line
@@ -164,11 +174,13 @@ func detectWorkerHardQuotaScreen(screen, task string) (string, bool) {
 		}
 		isReplyContinuation := false
 		if line != "" && !inTool && !marker && inReply {
-			// An explicit retry/status banner or non-Markdown auth diagnostic
-			// line (including non-leading "gateway returned HTTP 401/403") is
-			// terminal state, not a continuation of assistant prose.
+			var nextRaw string
+			if i+1 < len(rawLines) {
+				nextRaw = rawLines[i+1]
+			}
+			// Only a diagnostic or retry banner can end the assistant reply.
 			if !hardQuotaMarkdownProseRe.MatchString(line) &&
-				(isHardQuotaStatusBoundary(line) || workerCLIRetryLoopRe.MatchString(line) || isConvAuthError(strings.Trim(line, hardQuotaDecorationCutset))) {
+				(isHardQuotaStatusBoundary(line, nextRaw) || workerCLIRetryLoopRe.MatchString(line)) {
 				inReply = false
 			} else {
 				isReplyContinuation = true

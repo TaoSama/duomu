@@ -287,11 +287,11 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 	sp.mu.Lock()
 	delete(sp.convRetryInFlight, trig.ID)
 	inFlightHeld = false
-	restoreOldRetryStateLocked := func() {
-		if old == nil || oldRetryFailedTrig != trig.ID {
-			return
-		}
-		if curOld, ok := sp.workerMatchesGenerationLocked(oldName, old, oldCreatedAt); ok && curOld.Conv == key {
+	// Worker stop clears resume errors. Restore the stopped generation's
+	// marker so only an accepted replay can clear the matching trigger below.
+	if stopName != "" && oldRetryFailedTrig != "" {
+		if curOld, ok := sp.workerMatchesGenerationLocked(oldName, old, oldCreatedAt); ok &&
+			curOld.Conv == key && curOld.Stopped && curOld.LastFailedTrigger == "" {
 			curOld.RuntimeError = oldRetryRuntimeErr
 			curOld.LastError = oldRetryLastErr
 			curOld.LastFailedTrigger = oldRetryFailedTrig
@@ -305,13 +305,11 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if sp.convBusyForRetryLocked(key, trig.ID, trig.Thread, sp.convWorkerLocked(conv, topic), curReqWorker) {
-		restoreOldRetryStateLocked()
 		sp.mu.Unlock()
 		writeConvRetryError(w, http.StatusConflict, "该会话正在处理其他请求，请等待当前回合完成后再试")
 		return
 	}
 	if dup, err := hasActiveTriggerAnswerExec(sp.db, convID, trig.ID); err != nil {
-		restoreOldRetryStateLocked()
 		sp.mu.Unlock()
 		writeConvRetryError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -322,13 +320,11 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	reloaded, err := sp.deliveryTriggerLocked(body.TriggerID)
 	if err != nil || reloaded == nil {
-		restoreOldRetryStateLocked()
 		sp.mu.Unlock()
 		writeConvRetryError(w, http.StatusInternalServerError, "无法加载待重放请求")
 		return
 	}
 	if !sp.requeueConvTriggerLocked(reloaded, target, false) {
-		restoreOldRetryStateLocked()
 		sp.mu.Unlock()
 		writeConvRetryError(w, http.StatusInternalServerError, "重放队列保存失败")
 		return
@@ -347,9 +343,6 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 				curOld.ConvTrigger = ""
 				curOld.ConvStartedAt, curOld.ConvProgressAt = time.Time{}, time.Time{}
 			}
-			curOld.LastFailedTrigger = ""
-			curOld.RuntimeError = false
-			curOld.LastError = ""
 			if !curOld.Ended {
 				sp.retireBotAgentLocked(curOld)
 			} else {

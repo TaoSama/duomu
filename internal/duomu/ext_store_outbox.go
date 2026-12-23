@@ -442,12 +442,15 @@ func (st *extStore) expireWatchDeferred(before time.Time) {
 // trimOutbox drops sends kept past outboxKeep. Watch rule replies are the
 // reply quota's ledger, so they age from when they finished and stay while
 // still pending or deferred: dropping one early would let a late delivery
-// exceed the quota.
+// exceed the quota. Keep deferred turn answers so their receipts can settle
+// the original ref and record the result in the trigger-answer ledger.
 func (st *extStore) trimOutbox(now time.Time) {
 	before := now.Add(-outboxKeep)
 	const old = `state != ? AND at %[1]s ? AND (json_extract(data, '$.watch_rule_id') IS NULL
-		OR (state != ? AND COALESCE(unixepoch(data->>'done_at'), at) %[1]s ?))`
-	args := []any{outPending, before.Unix(), extproto.DeliveryDeferred, before.Unix()}
+		OR (state != ? AND COALESCE(unixepoch(data->>'done_at'), at) %[1]s ?))
+		AND NOT (state = ? AND COALESCE(json_extract(data, '$.kind'), '') = ?
+			AND COALESCE(json_extract(data, '$.trigger'), '') != '')`
+	args := []any{outPending, before.Unix(), extproto.DeliveryDeferred, before.Unix(), extproto.DeliveryDeferred, extproto.KindAnswer}
 	// Attachment cleanup uses the full time, while row deletion uses seconds.
 	for _, o := range st.outs(fmt.Sprintf(old, "<="), args...) {
 		if o.At.Before(before) && (o.WatchRuleID == "" || o.DoneAt.Before(before)) {
@@ -456,7 +459,13 @@ func (st *extStore) trimOutbox(now time.Time) {
 	}
 	// Preserve permanent trigger-answer dedup records before trimming aged
 	// outbox rows so old triggers can never be replayed after 7 days.
-	if _, err := st.db.Exec(`INSERT OR IGNORE INTO ext_trigger_answers(conv, trigger_id, ref, state, at)
+	tx, err := st.db.Begin()
+	if err != nil {
+		log.Printf("ext: begin outbox trim: %v", err)
+		return
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO ext_trigger_answers(conv, trigger_id, ref, state, at)
 		SELECT conv, json_extract(data, '$.trigger'), ref, state, at
 		FROM ext_outbox
 		WHERE `+fmt.Sprintf(old, "<")+`
@@ -465,9 +474,14 @@ func (st *extStore) trimOutbox(now time.Time) {
 		  AND COALESCE(json_extract(data, '$.trigger'), '') != ''`,
 		append(append([]any{}, args...), extproto.DeliverySent, extproto.DeliveryUncertain, extproto.KindAnswer)...); err != nil {
 		log.Printf("ext: archive trigger answers before trim: %v", err)
+		return
 	}
-	if _, err := st.db.Exec(`DELETE FROM ext_outbox WHERE `+fmt.Sprintf(old, "<"), args...); err != nil {
+	if _, err := tx.Exec(`DELETE FROM ext_outbox WHERE `+fmt.Sprintf(old, "<"), args...); err != nil {
 		log.Printf("ext: trim outbox: %v", err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		log.Printf("ext: commit outbox trim: %v", err)
 	}
 }
 
