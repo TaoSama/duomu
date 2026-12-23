@@ -174,6 +174,7 @@ duomuApp.register(function* (shared) {
         }))) return;
         b.disabled = true; b.textContent = globalThis.DuomuI18n?.t("dev.updating") ?? "更新中…";
         const r = await (0, shared.api)("/api/update?" + new URLSearchParams(id ? { machine: id } : {}), { body: {} });
+        if (!id && !r.latest) shared.notePlannedHubRestart?.();
         (0, shared.toast)(r.latest ? (globalThis.DuomuI18n?.t("dev.alreadyLatest") ?? "已经是最新版") : (globalThis.DuomuI18n?.t("dev.updatedRestarting", { ver: r.version }) ?? `已更新到 ${r.version}，正在重启`));
         setTimeout(() => { loadDevices(); (0, shared.checkUpdates)(); }, 12000);
       }

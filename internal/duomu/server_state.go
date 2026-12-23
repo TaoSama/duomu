@@ -406,6 +406,11 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	restartCh, alreadyRestarting, restartReason := s.restartNotify()
+	if alreadyRestarting {
+		_ = sse.sendRestarting(restartReason, hubRestartClientGrace)
+		return
+	}
 	var ch chan struct{}
 	if s.sup != nil {
 		c, done := s.sup.subscribe()
@@ -502,6 +507,9 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-ctx.Done():
+			return
+		case <-restartCh:
+			_ = sse.sendRestarting(s.restartReason(), hubRestartClientGrace)
 			return
 		case <-beat.C:
 			// A named event rather than an SSE comment so the browser's

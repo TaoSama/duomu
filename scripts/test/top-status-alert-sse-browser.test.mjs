@@ -34,6 +34,7 @@ after(async () => { await browser?.close(); });
 async function startSSEServer(t) {
   const sseClients = new Set();
   const apiPosts = [];
+  let rejectSSE = false;
   const stubAPI = {
     "/api/session": '{"ok":true}',
     "/api/state": '{"ok":true,"agents":[],"shells":[],"machines":[{"id":"hub","name":"hub","local":true,"online":true}]}',
@@ -55,6 +56,11 @@ async function startSSEServer(t) {
       return;
     }
     if (u.pathname === "/api/events") {
+      if (rejectSSE) {
+        res.writeHead(503, { "Content-Type": MIME.json });
+        res.end('{"error":"restarting"}');
+        return;
+      }
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
       res.write('event: state\ndata: {"ok":true,"agents":[],"shells":[],"machines":[{"id":"hub","name":"hub","local":true,"online":true}]}\n\n');
       sseClients.add(res);
@@ -93,6 +99,23 @@ async function startSSEServer(t) {
     emitSuper(payload) {
       const frame = `event: super\ndata: ${JSON.stringify(payload)}\n\n`;
       for (const c of sseClients) c.write(frame);
+    },
+    setRejectSSE(down) {
+      rejectSSE = Boolean(down);
+    },
+    emitRestartingAndClose(reason = "upgrade", graceMs = 45000) {
+      const frame = `retry: 1000\nevent: restarting\ndata: ${JSON.stringify({ reason, grace_ms: graceMs })}\n\n`;
+      for (const c of [...sseClients]) {
+        c.write(frame);
+        c.end();
+        sseClients.delete(c);
+      }
+    },
+    dropAllSSE() {
+      for (const c of [...sseClients]) {
+        c.socket?.destroy();
+        sseClients.delete(c);
+      }
     },
   };
 }
@@ -226,4 +249,110 @@ test("native SSE: truncated & bare {} frames keep snoozes/recall, authoritative 
   srv.emitSuper({ entries: [], workers: [], pending: [], pinned: [], resource_alerts: [mkAlerts("2026-12-23T09:00:00.000Z")[0]], router: { status: "idle", fallback: { phase: "" } } });
   await page.locator('.ta-row[data-alert-id="resource:live1"][data-sev="fatal"]').waitFor({ state: "visible" });
   assert.equal(await page.locator("#top-alert-recall-btn").isVisible(), false);
+});
+
+test("native SSE: Hub restart/upgrade stays silent while real sustained outage alerts accurately in ZH and EN", async (t) => {
+  for (const lang of ["zh", "en"]) {
+    const srv = await startSSEServer(t);
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 860 },
+      deviceScaleFactor: 2,
+      locale: lang === "en" ? "en-US" : "zh-CN",
+      colorScheme: "light",
+      serviceWorkers: "block",
+      reducedMotion: "reduce",
+    });
+    t.after(() => context.close());
+    const errors = [];
+    await context.addInitScript((lg) => {
+      localStorage.setItem("duomu.theme", "light");
+      localStorage.setItem("duomu.lang", JSON.stringify(lg));
+      localStorage.removeItem("duomu.topAlerts.snoozed.v1");
+    }, lang);
+    const page = await context.newPage();
+    page.setDefaultTimeout(6000);
+    page.on("pageerror", (err) => errors.push(err.message));
+    await page.clock.install();
+    await page.goto(`${srv.origin}/#/collie`, { waitUntil: "domcontentloaded" });
+    t.after(() => assert.deepEqual(errors, [], `native SSE restart errors (${lang})`));
+
+    const waitSSE = async (wantConnected = true) => {
+      const deadline = Date.now() + 5000;
+      while ((wantConnected ? srv.sseClients.size === 0 : srv.sseClients.size > 0) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      assert.equal(srv.sseClients.size > 0, wantConnected, `expected SSE connected=${wantConnected} (${lang})`);
+    };
+    await waitSSE(true);
+
+    // Record every single appearance of sse:disconnected on #resource-alert-bar.
+    await page.evaluate(() => {
+      window.__sseAlertFlashes = 0;
+      const bar = document.getElementById("resource-alert-bar");
+      const check = () => {
+        if (bar && !bar.hidden && bar.querySelector('[data-alert-id="sse:disconnected"]')) {
+          window.__sseAlertFlashes++;
+        }
+      };
+      new MutationObserver(check).observe(bar, { childList: true, subtree: true, attributes: true });
+    });
+
+    // 1) Planned Hub upgrade restart: Hub emits `event: restarting`, stays down briefly, then returns.
+    srv.setRejectSSE(true);
+    srv.emitRestartingAndClose("upgrade", 45000);
+    await waitSSE(false);
+    await page.clock.fastForward(4000);
+    assert.equal(await page.evaluate(() => window.__sseAlertFlashes), 0, `planned Hub restart must not flash disconnect alert (${lang})`);
+
+    srv.setRejectSSE(false);
+    await page.clock.fastForward(2500);
+    await waitSSE(true);
+    assert.equal(await page.evaluate(() => window.__sseAlertFlashes), 0, `planned Hub restart reconnect must have 0 flashes (${lang})`);
+
+    // 2) Brief unannounced drop (no restarting frame): reconnects within 15s grace -> 0 flashes!
+    srv.setRejectSSE(true);
+    srv.dropAllSSE();
+    await waitSSE(false);
+    await page.clock.fastForward(5000);
+    assert.equal(await page.evaluate(() => window.__sseAlertFlashes), 0, `transient drop inside 15s grace must stay silent (${lang})`);
+    srv.setRejectSSE(false);
+    await page.clock.fastForward(2500);
+    await waitSSE(true);
+    assert.equal(await page.evaluate(() => window.__sseAlertFlashes), 0, `brief unannounced restart must have 0 flashes (${lang})`);
+
+    // 3) Real sustained outage past 15s grace -> MUST surface red error alert in correct language, then clear on recovery!
+    srv.setRejectSSE(true);
+    srv.dropAllSSE();
+    await waitSSE(false);
+    await page.clock.fastForward(14000);
+    assert.equal(await page.locator('.ta-row[data-alert-id="sse:disconnected"]').count(), 0, `still silent at 14s (${lang})`);
+
+    await page.clock.fastForward(2000);
+    const sseRow = page.locator('.ta-row[data-alert-id="sse:disconnected"][data-sev="error"]');
+    await sseRow.waitFor({ state: "visible" });
+    const rowText = await sseRow.innerText();
+    if (lang === "zh") {
+      assert.match(rowText, /实时连接已断开，正在重连/);
+      assert.match(rowText, /立即重连/);
+    } else {
+      assert.match(rowText, /Real-time connection lost — reconnecting/);
+      assert.match(rowText, /Reconnect/);
+      assert.doesNotMatch(rowText, /[\u4e00-\u9fff]/, `English SSE disconnect row leaked Chinese: ${rowText}`);
+    }
+
+    // Recovery clears banner immediately
+    srv.setRejectSSE(false);
+    await page.locator('.ta-row[data-alert-id="sse:disconnected"] [data-ta-reconnect]').click();
+    await waitSSE(true);
+    await sseRow.waitFor({ state: "hidden" });
+
+    // 4) Broken planned upgrade (past 45s planned grace): silent at 20s, alerts after 45s!
+    srv.setRejectSSE(true);
+    srv.emitRestartingAndClose("upgrade", 45000);
+    await waitSSE(false);
+    await page.clock.fastForward(20000);
+    assert.equal(await page.locator('.ta-row[data-alert-id="sse:disconnected"]').count(), 0, `planned restart stays silent at 20s (${lang})`);
+    await page.clock.fastForward(26000);
+    await sseRow.waitFor({ state: "visible" });
+  }
 });

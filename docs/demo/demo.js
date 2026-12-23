@@ -864,6 +864,13 @@
       if (s.path === "/api/events") s.emit("super", {});
     }
   };
+  window.demoSSERestarting = (graceMs = 45000) => {
+    for (const s of streams) {
+      if (s.path === "/api/events") {
+        s.emit("restarting", { reason: "upgrade", grace_ms: graceMs });
+      }
+    }
+  };
   window.demoSSEDisconnect = () => {
     for (const s of streams) {
       if (s.path === "/api/events") {

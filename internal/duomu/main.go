@@ -172,6 +172,7 @@ func serve() {
 	hs := &http.Server{Handler: srv.Routes(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
+		srv.beginRestart("shutdown")
 		clearServiceReady(dir, "hub")
 		srv.auths.save()
 		sc, cancel := context.WithTimeout(context.Background(), 3*time.Second)

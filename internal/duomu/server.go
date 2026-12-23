@@ -47,6 +47,7 @@ type Server struct {
 	delegated       delegatedCache
 	headless        headlessManager // exited CLI sessions running a native headless turn
 	sessionLaunches sessionLaunchLocks
+	restart         serverRestartSignal
 
 	leaderObservers leaderNodeProgress
 	contextLaunches sync.Map // local pane id → cached contextLaunch
@@ -535,6 +536,76 @@ func newSSE(w http.ResponseWriter) (*sseWriter, bool) {
 
 func (s *sseWriter) send(event string, data []byte) error {
 	if _, err := fmt.Fprintf(s.w, "event: %s\ndata: %s\n\n", event, data); err != nil {
+		return err
+	}
+	return s.f.Flush()
+}
+
+const hubRestartClientGrace = 45 * time.Second
+
+type serverRestartSignal struct {
+	mu     sync.Mutex
+	closed bool
+	reason string
+	ch     chan struct{}
+}
+
+func (s *Server) restartNotify() (<-chan struct{}, bool, string) {
+	if s == nil {
+		return nil, false, ""
+	}
+	s.restart.mu.Lock()
+	defer s.restart.mu.Unlock()
+	if s.restart.closed {
+		return nil, true, s.restart.reason
+	}
+	if s.restart.ch == nil {
+		s.restart.ch = make(chan struct{})
+	}
+	return s.restart.ch, false, ""
+}
+
+func (s *Server) restartReason() string {
+	if s == nil {
+		return ""
+	}
+	s.restart.mu.Lock()
+	defer s.restart.mu.Unlock()
+	return s.restart.reason
+}
+
+// beginRestart broadcasts a planned restart/shutdown notice to connected SSE
+// browsers and suppresses spurious node_offline logs while the hub exits.
+func (s *Server) beginRestart(reason string) {
+	if s == nil {
+		return
+	}
+	if reason == "" {
+		reason = "shutdown"
+	}
+	s.restart.mu.Lock()
+	if !s.restart.closed {
+		s.restart.closed = true
+		s.restart.reason = reason
+		if s.restart.ch != nil {
+			close(s.restart.ch)
+		}
+	}
+	s.restart.mu.Unlock()
+	if s.sup != nil {
+		s.sup.beginShutdown()
+	}
+}
+
+func (s *sseWriter) sendRestarting(reason string, grace time.Duration) error {
+	payload, err := json.Marshal(map[string]any{
+		"reason":   reason,
+		"grace_ms": int(grace / time.Millisecond),
+	})
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(s.w, "retry: 1000\nevent: restarting\ndata: %s\n\n", payload); err != nil {
 		return err
 	}
 	return s.f.Flush()

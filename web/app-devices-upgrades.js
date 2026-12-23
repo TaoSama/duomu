@@ -241,7 +241,10 @@ duomuApp.register(function* (shared) {
       drawFleetUp();
       try {
         const r = await (0, shared.api)("/api/update?" + new URLSearchParams(m.local ? {} : { machine: m.id }), { body: {} });
-        if (!r.latest) await backOnRelease(m, f.latest);
+        if (!r.latest) {
+          if (m.local) shared.notePlannedHubRestart?.();
+          await backOnRelease(m, f.latest);
+        }
       } catch (err) {
         f.error = err.message;
         drawFleetUp();

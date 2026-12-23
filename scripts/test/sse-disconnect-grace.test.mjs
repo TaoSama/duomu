@@ -1,0 +1,271 @@
+// Unit regressions for SSE transient disconnect & planned Hub restart grace window
+// in web/app-auth-state.js and its interaction with web/app-resource-alerts.js.
+// node --test scripts/test/sse-disconnect-grace.test.mjs
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import { alert, loadAlerts } from "./resource-alerts-harness.mjs";
+
+const readWeb = (file) => readFileSync(new URL("../../web/" + file, import.meta.url), "utf8");
+
+function makeAuthHarness({ alerts = [] } = {}) {
+  let now = 1_700_000_000_000;
+  let nextTimerId = 1;
+  const timers = new Map();
+  const fakeSetTimeout = (fn, ms = 0) => {
+    const id = nextTimerId++;
+    timers.set(id, { id, fn, at: now + Math.max(0, Number(ms) || 0) });
+    return id;
+  };
+  const fakeClearTimeout = (id) => { timers.delete(id); };
+  const advance = (ms) => {
+    const target = now + ms;
+    for (;;) {
+      let earliest = null;
+      for (const entry of timers.values()) {
+        if (entry.at <= target && (!earliest || entry.at < earliest.at || (entry.at === earliest.at && entry.id < earliest.id))) {
+          earliest = entry;
+        }
+      }
+      if (!earliest) break;
+      timers.delete(earliest.id);
+      now = earliest.at;
+      earliest.fn();
+    }
+    now = target;
+  };
+
+  const instances = [];
+  class FakeEventSource {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    static CLOSED = 2;
+    constructor(url) {
+      this.url = url;
+      this.readyState = FakeEventSource.CONNECTING;
+      this.listeners = new Map();
+      this.closed = 0;
+      instances.push(this);
+    }
+    addEventListener(name, fn) {
+      const list = this.listeners.get(name) || [];
+      list.push(fn);
+      this.listeners.set(name, list);
+    }
+    close() { this.closed++; this.readyState = FakeEventSource.CLOSED; }
+    open() { this.readyState = FakeEventSource.OPEN; this.onopen?.({}); }
+    error(closed = false) {
+      this.readyState = closed ? FakeEventSource.CLOSED : FakeEventSource.CONNECTING;
+      this.onerror?.({});
+    }
+    emit(name, data) {
+      const payload = typeof data === "string" ? data : JSON.stringify(data);
+      for (const fn of this.listeners.get(name) || []) fn({ data: payload });
+    }
+  }
+
+  const alertHarness = loadAlerts({ alerts });
+  const connEl = { className: "conn on" };
+  const dummyEl = () => ({ className: "", hidden: false, textContent: "", addEventListener() {}, focus() {}, querySelectorAll: () => [] });
+  let renderAlertCalls = 0;
+  const shared = {
+    $: (sel) => (sel === "#conn" ? connEl : dummyEl()),
+    store: { get: () => null, set() {}, del() {} },
+    duomuChatUnread: { create: () => ({ receive() {}, follow: () => false, seeLatest() {} }) },
+    lifecycleChanged() {}, tasksVersionChanged() {}, resetTaskPanel() {}, dropSnap() {},
+    sharePicker: { auth() {} }, remote: new Map(), missingSince: new Map(),
+    workbench: { close() {}, clearAnswers() {} },
+    jumpPinned: false, superAtBottom: () => true,
+    normSup: (d, { live = true } = {}) => ({ ...d, live, liveAlerts: live && Array.isArray(d?.resource_alerts), liveFallback: live }),
+    applyWorkbench() {}, notifyPending() {}, renderSide() {}, renderTaskPanel() {},
+    drawBehindFile: (fn) => fn?.(),
+    renderSuper() {}, openSuperRead() {}, saveSuperRead() {}, pruneSuperAsks() {},
+    checkUpdates() {}, api: async () => ({}),
+    renderResourceAlerts: () => {
+      renderAlertCalls++;
+      alertHarness.shared.sseDisconnected = exports.sseDisconnected;
+      alertHarness.shared.sseTransportDown = exports.sseTransportDown;
+      alertHarness.shared.sup.live = exports.sup.live;
+      alertHarness.shared.sup.liveAlerts = exports.sup.liveAlerts;
+      alertHarness.shared.sup.liveFallback = exports.sup.liveFallback;
+      alertHarness.exported.renderResourceAlerts();
+    },
+  };
+
+  class FakeDate extends Date {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  }
+
+  let mod;
+  const sandbox = {
+    duomuApp: { register: (fn) => { mod = fn; } },
+    duomuChatUnread: shared.duomuChatUnread,
+    EventSource: FakeEventSource,
+    Date: FakeDate,
+    document: { addEventListener() {}, hidden: false, getElementById: () => null },
+    navigator: { userAgent: "" },
+    localStorage: {},
+    setTimeout: fakeSetTimeout,
+    clearTimeout: fakeClearTimeout,
+    addEventListener() {},
+  };
+  vm.runInNewContext(readWeb("app-auth-state.js"), sandbox);
+  const g = mod(shared);
+  const exports = g.next().value;
+  g.next();
+
+  return {
+    exports,
+    shared,
+    instances,
+    connEl,
+    alertHarness,
+    advance,
+    get renderAlertCalls() { return renderAlertCalls; },
+  };
+}
+
+test("brief transient SSE disconnect during hub restart stays silent and never flashes top alert banner", () => {
+  const h = makeAuthHarness();
+  h.exports.connect();
+  const ev = h.instances[0];
+  ev.open();
+  assert.equal(h.exports.sseDisconnected, false);
+
+  // Hub restarts abruptly (no restarting frame): socket drops, reconnects 5s later.
+  ev.error(false);
+  assert.equal(h.exports.sseDisconnected, false, "must not flash sseDisconnected immediately on onerror");
+  assert.equal(h.exports.sseTransportDown, true, "transport down is tracked immediately");
+  assert.equal(h.alertHarness.bar.hidden, true, "top alert bar must stay hidden during transient disconnect");
+
+  h.advance(5000);
+  assert.equal(h.exports.sseDisconnected, false, "still within 15s transient grace");
+  assert.equal(h.alertHarness.bar.hidden, true);
+
+  ev.open();
+  assert.equal(h.exports.sseDisconnected, false);
+  assert.equal(h.exports.sseTransportDown, false);
+  assert.equal(h.alertHarness.bar.hidden, true);
+
+  // Advancing past original grace after reconnect must never fire a stale alert.
+  h.advance(30000);
+  assert.equal(h.exports.sseDisconnected, false);
+  assert.equal(h.alertHarness.bar.hidden, true);
+});
+
+test("sustained SSE outage across reconnect retries surfaces error banner after grace and clears on recovery", () => {
+  const h = makeAuthHarness();
+  h.exports.connect();
+  const ev1 = h.instances[0];
+  ev1.open();
+
+  // t=0: stream closes with error (e.g. 502) -> schedules connect() retry at +2s
+  ev1.error(true);
+  assert.equal(h.exports.sseDisconnected, false);
+
+  // t=2s..14s: multiple failed reconnect attempts must NOT reset the original disconnect deadline
+  for (let i = 0; i < 6; i++) {
+    h.advance(2000);
+    const latest = h.instances.at(-1);
+    assert.ok(latest, "retry created a fresh EventSource");
+    latest.error(true);
+    assert.equal(h.exports.sseDisconnected, false, `still inside grace at ${(i + 1) * 2}s`);
+  }
+
+  // t=15s (advance 3s more -> total 15s since first disconnect): real outage surfaces!
+  h.advance(3000);
+  assert.equal(h.exports.sseDisconnected, true, "prolonged outage must surface sseDisconnected after grace");
+  assert.equal(h.alertHarness.bar.hidden, false);
+  assert.match(h.alertHarness.bar.innerHTML, /data-alert-id="sse:disconnected"/);
+
+  // Recovery clears banner immediately
+  const latest = h.instances.at(-1);
+  latest.open();
+  assert.equal(h.exports.sseDisconnected, false);
+  assert.equal(h.alertHarness.bar.hidden, true);
+});
+
+test("planned Hub restart event extends silent grace past default window and still alerts if Hub never returns", () => {
+  const h = makeAuthHarness();
+  h.exports.connect();
+  const ev1 = h.instances[0];
+  ev1.open();
+
+  // Hub announces planned upgrade restart with 45s grace before closing stream
+  ev1.emit("restarting", { reason: "upgrade", grace_ms: 45000 });
+  ev1.error(false);
+
+  // At 20s (past 15s default grace, inside 45s planned grace): still silent!
+  h.advance(20000);
+  assert.equal(h.exports.sseDisconnected, false, "planned restart must stay silent past 15s default grace");
+  assert.equal(h.alertHarness.bar.hidden, true);
+
+  // At 45s (planned grace elapsed without recovery): real failure surfaces!
+  h.advance(25000);
+  assert.equal(h.exports.sseDisconnected, true, "broken planned restart must surface disconnect alert after 45s");
+  assert.equal(h.alertHarness.bar.hidden, false);
+  assert.match(h.alertHarness.bar.innerHTML, /data-alert-id="sse:disconnected"/);
+});
+
+test("proactive notePlannedHubRestart survives regular SSE frames arriving before the socket drops", () => {
+  const h = makeAuthHarness();
+  h.exports.connect();
+  const ev = h.instances[0];
+  ev.open();
+
+  assert.equal(typeof h.exports.notePlannedHubRestart, "function");
+  h.exports.notePlannedHubRestart();
+  // Hub sends a normal ping/super during the 800ms window before exec
+  ev.emit("ping", {});
+  ev.emit("super", { entries: [], workers: [], pending: [], resource_alerts: [] });
+
+  // Now Hub drops the socket
+  ev.error(false);
+  h.advance(20000);
+  assert.equal(h.exports.sseDisconnected, false, "planned restart grace must survive pre-drop frames");
+
+  // Reconnect at 25s clears planned restart state cleanly
+  h.advance(5000);
+  ev.open();
+  assert.equal(h.exports.sseDisconnected, false);
+
+  // A subsequent UNPLANNED disconnect uses the normal 15s grace, not 45s
+  ev.error(false);
+  h.advance(15000);
+  assert.equal(h.exports.sseDisconnected, true, "subsequent unplanned disconnect must use normal 15s grace");
+});
+
+test("snoozed resource alerts are preserved during silent transient disconnect grace window", async () => {
+  const a1 = alert({ id: "ra-1", kind: "resource_critical", summary: "hub 资源危险（已暂停新派活）" });
+  const h = makeAuthHarness({ alerts: [a1] });
+  h.alertHarness.exported.renderResourceAlerts();
+  await h.alertHarness.clickSnoozeOpen("ra-1");
+  await h.alertHarness.clickSnoozePick("ra-1", "1h");
+  assert.equal(h.alertHarness.bar.hidden, true);
+  assert.equal(Object.keys(h.alertHarness.model.readSnoozed(h.alertHarness.storage)).length, 1);
+
+  h.exports.connect();
+  const ev = h.instances[0];
+  ev.open();
+  ev.error(false);
+
+  // Inside grace window: no sse:disconnected banner AND snoozed alert record is NOT pruned
+  assert.equal(h.exports.sseDisconnected, false);
+  assert.equal(h.alertHarness.bar.hidden, true);
+  assert.equal(Object.keys(h.alertHarness.model.readSnoozed(h.alertHarness.storage)).length, 1, "snooze must survive silent disconnect grace");
+});
+
+test("showLogin cancels any pending SSE disconnect grace timer", () => {
+  const h = makeAuthHarness();
+  h.exports.connect();
+  const ev = h.instances[0];
+  ev.open();
+  ev.error(false);
+
+  h.exports.showLogin();
+  h.advance(60000);
+  assert.equal(h.exports.sseDisconnected, false, "showLogin must cancel pending disconnect timer");
+  assert.equal(h.alertHarness.bar.hidden, true);
+});

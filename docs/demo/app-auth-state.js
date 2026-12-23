@@ -23,6 +23,8 @@ duomuApp.register(function* (shared) {
     get current() { return current; }, set current(value) { current = value; },
     get connect() { return connect; },
     get sseDisconnected() { return sseDisconnected; }, set sseDisconnected(value) { sseDisconnected = !!value; },
+    get sseTransportDown() { return sseTransportDown; }, set sseTransportDown(value) { sseTransportDown = !!value; },
+    get notePlannedHubRestart() { return notePlannedHubRestart; },
     get markSeen() { return markSeen; },
   };
 
@@ -94,6 +96,7 @@ duomuApp.register(function* (shared) {
     lastBookmarksVersion = undefined;
     lastTimersVersion = undefined;
     supFreshness = 0;
+    clearSSEDisconnectState();
     const appEl = (0, shared.$)("#app");
     if (appEl && !appEl.hidden) loginError = null;
     renderLoginError();
@@ -315,6 +318,71 @@ duomuApp.register(function* (shared) {
   let lastTasksVersion;
   let lastBookmarksVersion;
   let lastTimersVersion;
+  // Transient SSE disconnects (hub restart/upgrade, brief network blip) stay
+  // silent until the grace window expires; only a sustained outage surfaces the
+  // top error banner. Planned restarts announced by the hub ("restarting" SSE
+  // event or UI-triggered hub update) use a wider window before alerting.
+  const SSE_DISCONNECT_GRACE_MS = 15000;
+  const SSE_RESTART_GRACE_MS = 45000;
+  const SSE_RESTART_GRACE_MAX_MS = 120000;
+  let sseDisconnectAt = 0;
+  let sseDisconnectTimer = 0;
+  let ssePlannedRestartUntil = 0;
+  let sseTransportDown = false;
+  let sseDisconnected = false;
+  function clearSSEDisconnectTimer() {
+    if (sseDisconnectTimer) {
+      clearTimeout(sseDisconnectTimer);
+      sseDisconnectTimer = 0;
+    }
+  }
+  function clearSSEDisconnectState() {
+    clearSSEDisconnectTimer();
+    sseTransportDown = false;
+    sseDisconnected = false;
+    sseDisconnectAt = 0;
+    ssePlannedRestartUntil = 0;
+  }
+  function notePlannedHubRestart(graceMs = SSE_RESTART_GRACE_MS, now = Date.now()) {
+    const raw = Number(graceMs);
+    const dur = Number.isFinite(raw) && raw > 0
+      ? Math.min(SSE_RESTART_GRACE_MAX_MS, Math.max(SSE_DISCONNECT_GRACE_MS, raw))
+      : SSE_RESTART_GRACE_MS;
+    const until = now + dur;
+    if (until > ssePlannedRestartUntil) ssePlannedRestartUntil = until;
+    if (sseTransportDown && !sseDisconnected && sseDisconnectAt > 0) {
+      scheduleSSEDisconnectAlert(now);
+    }
+  }
+  function scheduleSSEDisconnectAlert(now = Date.now()) {
+    if (!sseDisconnectAt) sseDisconnectAt = now;
+    if (sseDisconnected) return;
+    const baseDeadline = sseDisconnectAt + SSE_DISCONNECT_GRACE_MS;
+    const deadline = ssePlannedRestartUntil > baseDeadline ? ssePlannedRestartUntil : baseDeadline;
+    const wait = deadline - now;
+    clearSSEDisconnectTimer();
+    if (wait <= 0) {
+      sseDisconnected = true;
+      if (typeof shared.renderResourceAlerts === "function") (0, shared.renderResourceAlerts)();
+      return;
+    }
+    sseDisconnectTimer = setTimeout(() => {
+      sseDisconnectTimer = 0;
+      if (!sseTransportDown || sseDisconnected) return;
+      sseDisconnected = true;
+      if (typeof shared.renderResourceAlerts === "function") (0, shared.renderResourceAlerts)();
+    }, wait);
+    sseDisconnectTimer?.unref?.();
+  }
+  function markSSEConnected() {
+    if (!sseTransportDown && !sseDisconnected && !sseDisconnectAt) return false;
+    clearSSEDisconnectState();
+    return true;
+  }
+  function markSSETransportError(now = Date.now()) {
+    sseTransportDown = true;
+    scheduleSSEDisconnectAlert(now);
+  }
   // SSE liveness: an OPEN EventSource that has not delivered anything for a
   // while is a zombie socket. Page resumes reuse a healthy stream instead of
   // tearing it down, and only reconnect when the socket is actually stale.
@@ -461,7 +529,23 @@ duomuApp.register(function* (shared) {
     ev.addEventListener("session-lifecycle", (e) => { if (current()) shared.lifecycleChanged(e); });
     // The hub sends a named ping every 10s even when nothing changed, so an
     // idle but healthy stream never looks zombie to the resume probes.
-    ev.addEventListener("ping", () => { ev._activityAt = Date.now(); });
+    ev.addEventListener("ping", () => {
+      if (!current()) return;
+      ev._activityAt = Date.now();
+      if (typeof markSSEConnected === "function" && markSSEConnected()) {
+        (0, shared.$)("#conn").className = "conn on";
+        if (typeof shared.renderResourceAlerts === "function") (0, shared.renderResourceAlerts)();
+      }
+    });
+    ev.addEventListener("restarting", (e) => {
+      if (!current()) return;
+      let graceMs = typeof SSE_RESTART_GRACE_MS === "number" ? SSE_RESTART_GRACE_MS : 45000;
+      try {
+        const info = JSON.parse(e.data || "{}");
+        if (info && typeof info.grace_ms === "number") graceMs = info.grace_ms;
+      } catch {}
+      if (typeof notePlannedHubRestart === "function") notePlannedHubRestart(graceMs);
+    });
     ev.addEventListener("tasks-version", (e) => {
       if (!current()) return;
       ev._activityAt = Date.now();
@@ -488,7 +572,7 @@ duomuApp.register(function* (shared) {
     ev.addEventListener("super", (e) => {
       if (!current()) return;
       ev._activityAt = Date.now();
-      sseDisconnected = false;
+      if (typeof markSSEConnected === "function" && markSSEConnected()) (0, shared.$)("#conn").className = "conn on";
       const previous = superRead.read;
       const previousRevision = Number(sup.chat_revision) || 0;
       const follow = view === "collie" && !shared.jumpPinned && (0, shared.superAtBottom)();
@@ -546,6 +630,10 @@ duomuApp.register(function* (shared) {
     ev.addEventListener("state", (e) => {
       if (!current()) return;
       ev._activityAt = Date.now();
+      if (typeof markSSEConnected === "function" && markSSEConnected()) {
+        (0, shared.$)("#conn").className = "conn on";
+        if (typeof shared.renderResourceAlerts === "function") (0, shared.renderResourceAlerts)();
+      }
       localState = normPaneState(JSON.parse(e.data));
       const versions = JSON.stringify((localState.machines || []).map((m) => [m.id, m.online, m.version]).sort());
       if (versions !== machineVersions) {
@@ -572,7 +660,7 @@ duomuApp.register(function* (shared) {
       if (!current()) return;
       ev._activityAt = Date.now();
       machineVersions = undefined;
-      sseDisconnected = false;
+      if (typeof markSSEConnected === "function") markSSEConnected();
       // Reconnecting the stream is a background event: it must never cancel a
       // deterministic scroll navigation in progress.
       ev._opened = true;
@@ -588,7 +676,7 @@ duomuApp.register(function* (shared) {
       shared.localShareStateReady = false;
       shared.missingSince.clear();
       shared.nextDraftPrune = Infinity;
-      sseDisconnected = true;
+      if (typeof markSSETransportError === "function") markSSETransportError();
       (0, shared.$)("#conn").className = "conn off";
       sup = (0, shared.normSup)(sup, { live: false });
       if (typeof shared.renderResourceAlerts === "function") (0, shared.renderResourceAlerts)();
@@ -600,7 +688,6 @@ duomuApp.register(function* (shared) {
     liveEv = ev;
   }
   let liveEv = null;
-  let sseDisconnected = false;
   // Reconnect on resume only when the shared stream is actually dead or
   // zombie-quiet; a healthy OPEN stream survives tab switches untouched.
   document.addEventListener("visibilitychange", () => {

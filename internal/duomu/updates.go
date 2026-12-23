@@ -276,6 +276,7 @@ func (s *Server) selfUpdate(w http.ResponseWriter, r *http.Request) {
 	if f, ok := w.(http.Flusher); ok {
 		f.Flush()
 	}
+	s.beginRestart("upgrade")
 	restarting = true
 	go execUpdated(exe)
 }

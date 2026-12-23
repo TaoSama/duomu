@@ -224,8 +224,9 @@ test("English mode shows zero Chinese leakage in real-format small-model reasons
 });
 
 test("R1 regressions: SSE disconnect/reconnect preserves snoozes, reason-change restores 'change' snooze, open recall live-syncs, and 12 alerts keep composer in viewport", async (t) => {
-  // Part A: Desktop 1440 — SSE disconnect banner, snooze survival across disconnect/reconnect, reason-only restore, open recall live-sync
+  // Part A: Desktop 1440 — SSE disconnect grace + banner, snooze survival across disconnect/reconnect, reason-only restore, open recall live-sync
   const page = await open(t, { width: 1440, height: 900, keepStorage: true }, "?failover=active&resource-alert=all#/collie");
+  await page.clock.install();
   await page.evaluate(() => localStorage.removeItem("duomu.topAlerts.snoozed.v1"));
   await page.reload({ waitUntil: "networkidle" });
   await page.locator("#resource-alert-bar .ta-row").first().waitFor({ state: "visible" });
@@ -237,8 +238,17 @@ test("R1 regressions: SSE disconnect/reconnect preserves snoozes, reason-change 
   await page.locator('.ta-row[data-sev="error"] [data-ta-pick="change"]').click();
   assert.equal((await page.locator("#top-alert-recall-btn .ta-recall-badge").innerText()).trim(), "2");
 
-  // Trigger real SSE disconnect -> sse:disconnected appears in unified bar; snoozed items are NOT pruned
+  // Brief Hub restart/transient disconnect (5s) -> sse:disconnected stays silent AND snoozed items stay preserved
   await page.evaluate(() => window.demoSSEDisconnect());
+  await page.clock.fastForward(5000);
+  assert.equal(await page.locator('.ta-row[data-alert-id="sse:disconnected"]').count(), 0, "transient disconnect inside grace must not flash sse:disconnected");
+  assert.equal((await page.locator("#top-alert-recall-btn .ta-recall-badge").innerText()).trim(), "2", "snoozes preserved during silent disconnect grace");
+  await page.evaluate(() => window.demoSSEReconnect());
+  assert.equal((await page.locator("#top-alert-recall-btn .ta-recall-badge").innerText()).trim(), "2");
+
+  // Sustained SSE disconnect past 15s grace -> sse:disconnected appears in unified bar; snoozed items are NOT pruned
+  await page.evaluate(() => window.demoSSEDisconnect());
+  await page.clock.fastForward(15500);
   await page.locator('.ta-row[data-alert-id="sse:disconnected"][data-sev="error"]').waitFor({ state: "visible" });
   await page.locator('.ta-row[data-alert-id="sse:disconnected"] [data-ta-reconnect]').waitFor({ state: "visible" });
 

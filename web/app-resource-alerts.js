@@ -318,16 +318,17 @@ duomuApp.register(function* (shared) {
     const nowMs = Date.now();
     const alerts = resourceAlerts();
     const sseDown = Boolean(shared.sseDisconnected || shared.sup?.sse_disconnected);
+    const sseUnstable = Boolean(sseDown || shared.sseTransportDown);
     const sseView = buildSSEView(sseDown);
     const { fallback, failoverView } = buildFailoverView();
     const items = M
       ? M.buildItems({ resourceAlerts: alerts, failover: fallback, failoverView, sseDisconnected: sseDown, sseView, localize, nowMs })
       : [];
 
-    const isLiveAlerts = !sseDown && (
+    const isLiveAlerts = !sseUnstable && (
       typeof shared.sup?.liveAlerts === "boolean" ? shared.sup.liveAlerts : shared.sup?.live === true
     );
-    const isLiveFallback = !sseDown && (
+    const isLiveFallback = !sseUnstable && (
       typeof shared.sup?.liveFallback === "boolean"
         ? shared.sup.liveFallback
         : (shared.sup?.live === true && (
