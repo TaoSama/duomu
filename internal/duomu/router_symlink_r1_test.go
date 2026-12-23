@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -306,5 +308,191 @@ func TestTickWarnsDeduplicatedWhenRouterMissingOnOnlineNode(t *testing.T) {
 	sp.tick(t.Context())
 	if got := strings.Count(buf.String(), "router delivery skipped:"); got != 2 {
 		t.Fatalf("missing-router warning count after recovery & second outage = %d, want 2; log:\n%s", got, buf.String())
+	}
+}
+
+// R2 P1-1: Rekeying colliding physical/logical live panes on reconnect must
+// retain the fallback pane so deleting the canonical winner exposes it for
+// both logical and physical lookups.
+func TestRekeyLocatedCollisionPreservesFallbackPane(t *testing.T) {
+	const (
+		machine     = "node-r2-col"
+		remoteHome  = "/home/testuser"
+		remoteReal  = "/data/home/testuser"
+		logicalDir  = "/home/testuser/.duomu/router"
+		physicalDir = "/data/home/testuser/.duomu/router"
+	)
+
+	cases := []struct {
+		name         string
+		deleteWinner func(h *Herdr, winner, fallback string)
+	}{
+		{
+			name: "forgetLiveName",
+			deleteWinner: func(h *Herdr, winner, _ string) {
+				h.forgetLiveName(winner, "dup")
+			},
+		},
+		{
+			name: "forgetRememberedName",
+			deleteWinner: func(h *Herdr, winner, _ string) {
+				h.forgetRememberedName(winner, "dup")
+			},
+		},
+		{
+			name: "forgetRememberedNameOnMachine",
+			deleteWinner: func(h *Herdr, _, fallback string) {
+				h.forgetRememberedNameOnMachine(machine, "dup", map[string]bool{fallback: true})
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			localF := newFakeHerdr(t)
+			remoteF := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, localF)
+			h := sp.s.herdr
+
+			// Initial connect without RealHome so logicalDir and physicalDir
+			// are indexed as two distinct live panes.
+			h.attach(&Machine{
+				ID: machine, Name: machine, Home: remoteHome, RealHome: "", Online: true,
+				conn: &herdrConn{dial: remoteF.dial}, snap: &listSnap{}, epoch: 1,
+			})
+			canonPane := join(remoteF.add("wCanon", "dup-canon", "dup", "claude", logicalDir), machine)
+			oldPane := join(remoteF.add("wOld", "dup-old", "dup", "claude", physicalDir), machine)
+			if _, _, err := h.AgentsListed(t.Context()); err != nil {
+				t.Fatalf("AgentsListed: %v", err)
+			}
+
+			// Reconnect adds RealHome, triggering rekeyLocatedLocked collision.
+			h.attach(&Machine{
+				ID: machine, Name: machine, Home: remoteHome, RealHome: remoteReal, Online: true,
+				conn: &herdrConn{dial: remoteF.dial}, snap: &listSnap{}, epoch: 2,
+			})
+			if got := h.listedPaneAt(agentLocation{"dup", machine, logicalDir}); got != canonPane {
+				t.Fatalf("before deleting winner: logical lookup = %q, want %q", got, canonPane)
+			}
+			if got := h.listedPaneAt(agentLocation{"dup", machine, physicalDir}); got != canonPane {
+				t.Fatalf("before deleting winner: physical lookup = %q, want %q", got, canonPane)
+			}
+
+			// Delete the canonical winner; the still-live fallback pane must
+			// immediately answer both logical and physical lookups.
+			tc.deleteWinner(h, canonPane, oldPane)
+			if got := h.listedPaneAt(agentLocation{"dup", machine, logicalDir}); got != oldPane {
+				t.Fatalf("after deleting winner: logical lookup = %q, want fallback %q", got, oldPane)
+			}
+			if got := h.listedPaneAt(agentLocation{"dup", machine, physicalDir}); got != oldPane {
+				t.Fatalf("after deleting winner: physical lookup = %q, want fallback %q", got, oldPane)
+			}
+			if !h.hasName("dup") {
+				t.Fatalf("hasName(dup) = false while fallback pane %q is still live", oldPane)
+			}
+
+			// Deleting the fallback pane as well clears the entry completely.
+			h.forgetLiveName(oldPane, "dup")
+			h.forgetRememberedName(oldPane, "dup")
+			if got := h.listedPaneAt(agentLocation{"dup", machine, logicalDir}); got != "" {
+				t.Fatalf("after deleting fallback: logical lookup = %q, want empty", got)
+			}
+			if got := h.listedPaneAt(agentLocation{"dup", machine, physicalDir}); got != "" {
+				t.Fatalf("after deleting fallback: physical lookup = %q, want empty", got)
+			}
+		})
+	}
+}
+
+// R2 P1-2: Concurrent listedPaneAt lookups during reconnects that populate
+// RealHome and rekey h.located must never observe a transient empty result.
+func TestListedPaneAtConcurrentReconnectRealHomeNoEmpty(t *testing.T) {
+	localF := newFakeHerdr(t)
+	remoteF := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, localF)
+	h := sp.s.herdr
+
+	const (
+		machine     = "node-r2-race"
+		remoteHome  = "/home/testuser"
+		remoteReal  = "/data/home/testuser"
+		logicalDir  = "/home/testuser/.duomu/router"
+		physicalDir = "/data/home/testuser/.duomu/router"
+		paneFull    = "w1:p1@node-r2-race"
+		paneLogical = "w2:p1@node-r2-race"
+	)
+
+	h.attach(&Machine{
+		ID: machine, Name: machine, Home: remoteHome, RealHome: "", Online: true,
+		conn: &herdrConn{dial: remoteF.dial}, snap: &listSnap{}, epoch: 1,
+	})
+	h.mu.Lock()
+	h.located = map[agentLocation]string{
+		{routerName, machine, physicalDir}:    paneFull,
+		{"logical-only", machine, logicalDir}: paneLogical,
+	}
+	h.locatedAlts = nil
+	h.mu.Unlock()
+
+	var (
+		done         atomic.Bool
+		emptyLookups atomic.Int64
+		wg           sync.WaitGroup
+	)
+	const readers = 4
+	for i := 0; i < readers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			for !done.Load() {
+				if idx%2 == 0 {
+					if got := h.listedPaneAt(agentLocation{routerName, machine, physicalDir}); got != paneFull {
+						emptyLookups.Add(1)
+					}
+				} else {
+					if got := h.listedPaneAt(agentLocation{"logical-only", machine, logicalDir}); got != paneLogical {
+						emptyLookups.Add(1)
+					}
+				}
+			}
+		}(i)
+	}
+
+	// Repeatedly atomically reset to the pre-RealHome state and reconnect with
+	// RealHome populated so readers hammer the exact rekey transition window.
+	for iter := uint64(2); iter <= 600; iter++ {
+		h.attach(&Machine{
+			ID: machine, Name: machine, Home: remoteHome, RealHome: remoteReal, Online: true,
+			conn: &herdrConn{dial: remoteF.dial}, snap: &listSnap{}, epoch: iter,
+		})
+		if got := h.listedPaneAt(agentLocation{routerName, machine, logicalDir}); got != paneFull {
+			done.Store(true)
+			wg.Wait()
+			t.Fatalf("iter %d: logical lookup after reconnect = %q, want %q", iter, got, paneFull)
+		}
+		if got := h.listedPaneAt(agentLocation{"logical-only", machine, physicalDir}); got != paneLogical {
+			done.Store(true)
+			wg.Wait()
+			t.Fatalf("iter %d: physical lookup for logical pane after reconnect = %q, want %q", iter, got, paneLogical)
+		}
+		h.mu.Lock()
+		h.remote[machine] = &Machine{
+			ID: machine, Name: machine, Home: remoteHome, RealHome: "", Online: true,
+			conn: &herdrConn{dial: remoteF.dial}, snap: &listSnap{}, epoch: iter,
+		}
+		h.located = map[agentLocation]string{
+			{routerName, machine, physicalDir}:    paneFull,
+			{"logical-only", machine, logicalDir}: paneLogical,
+		}
+		h.locatedAlts = nil
+		h.mu.Unlock()
+		runtime.Gosched()
+	}
+
+	done.Store(true)
+	wg.Wait()
+
+	if n := emptyLookups.Load(); n != 0 {
+		t.Fatalf("concurrent listedPaneAt observed %d transient empty/mismatched lookups during RealHome reconnects", n)
 	}
 }

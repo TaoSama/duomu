@@ -70,8 +70,9 @@ type Herdr struct {
 	mu       sync.RWMutex
 	local    *Machine
 	remote   map[string]*Machine
-	names    map[string]string // agent name → its pane id, suffixed on remote machines
-	located  map[agentLocation]string
+	names       map[string]string // agent name → its pane id, suffixed on remote machines
+	located     map[agentLocation]string
+	locatedAlts map[agentLocation][]string // fallback live panes colliding on a normalized location
 	onChange func()
 	closeMu  sync.Mutex
 	closes   map[string]*machineCloses // per-machine recent workspace.close/pane.close records
@@ -597,30 +598,89 @@ func (h *Herdr) listedPaneOfName(name string) string {
 type agentLocation struct{ name, machine, cwd string }
 
 func (h *Herdr) listedPaneAt(location agentLocation) string {
-	want := h.normalizePath(location.machine, location.cwd)
-	h.mu.RLock()
-	if pane := h.located[agentLocation{location.name, location.machine, want}]; pane != "" {
-		h.mu.RUnlock()
-		return pane
-	}
-	if want == "" {
-		h.mu.RUnlock()
+	if h == nil {
 		return ""
 	}
-	home, realHome := h.machineHomesLocked(location.machine)
-	type candidate struct{ cwd, pane string }
-	var cands []candidate
-	for loc, pane := range h.located {
-		if loc.name == location.name && loc.machine == location.machine && loc.cwd != "" {
-			cands = append(cands, candidate{cwd: loc.cwd, pane: pane})
+	if location.machine != "" {
+		h.mu.RLock()
+		defer h.mu.RUnlock()
+		home, realHome := h.machineHomesLocked(location.machine)
+		want := normalizeMachinePath(location.machine, home, realHome, location.cwd)
+		if pane := h.locatedPaneLocked(agentLocation{location.name, location.machine, want}); pane != "" {
+			return pane
 		}
+		if want == "" {
+			return ""
+		}
+		var bestCwd, bestPane string
+		checkCand := func(loc agentLocation, pane string) {
+			if pane == "" || loc.name != location.name || loc.machine != location.machine || loc.cwd == "" {
+				return
+			}
+			if normalizeMachinePath(location.machine, home, realHome, loc.cwd) != want {
+				return
+			}
+			if bestPane == "" || loc.cwd < bestCwd {
+				bestCwd, bestPane = loc.cwd, pane
+			}
+		}
+		for loc, pane := range h.located {
+			checkCand(loc, pane)
+		}
+		for loc, alts := range h.locatedAlts {
+			if len(alts) > 0 && h.located[loc] == "" {
+				checkCand(loc, alts[0])
+			}
+		}
+		return bestPane
 	}
-	h.mu.RUnlock()
+
+	// Local machine (""): keep OS symlink resolution outside h.mu, re-reading if
+	// local home/realHome changes concurrently so want and located always use the
+	// same metadata snapshot.
+	type candidate struct{ cwd, pane string }
+	var (
+		home, realHome string
+		want           string
+		cands          []candidate
+	)
+	for {
+		h.mu.RLock()
+		home, realHome = h.machineHomesLocked("")
+		h.mu.RUnlock()
+		want = normalizeMachinePath("", home, realHome, location.cwd)
+		h.mu.RLock()
+		if curHome, curRealHome := h.machineHomesLocked(""); curHome != home || curRealHome != realHome {
+			h.mu.RUnlock()
+			continue
+		}
+		if pane := h.locatedPaneLocked(agentLocation{location.name, "", want}); pane != "" {
+			h.mu.RUnlock()
+			return pane
+		}
+		if want == "" {
+			h.mu.RUnlock()
+			return ""
+		}
+		cands = cands[:0]
+		for loc, pane := range h.located {
+			if pane != "" && loc.name == location.name && loc.machine == "" && loc.cwd != "" {
+				cands = append(cands, candidate{cwd: loc.cwd, pane: pane})
+			}
+		}
+		for loc, alts := range h.locatedAlts {
+			if len(alts) > 0 && h.located[loc] == "" && loc.name == location.name && loc.machine == "" && loc.cwd != "" {
+				cands = append(cands, candidate{cwd: loc.cwd, pane: alts[0]})
+			}
+		}
+		h.mu.RUnlock()
+		break
+	}
 	if len(cands) > 1 {
 		sort.Slice(cands, func(i, j int) bool { return cands[i].cwd < cands[j].cwd })
 	}
 	for _, c := range cands {
-		if normalizeMachinePath(location.machine, home, realHome, c.cwd) == want {
+		if normalizeMachinePath("", home, realHome, c.cwd) == want {
 			return c.pane
 		}
 	}
