@@ -1217,11 +1217,16 @@ func (s *Server) authorizeSuperSearch(w http.ResponseWriter, r *http.Request) bo
 	}
 	master, device := s.identity(r)
 	if pane == "" {
-		if master || (device != nil && device.Kind == "browser") {
+		if device != nil && device.Kind == "browser" {
 			return true
 		}
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "需要受信任的会话上下文才能检索历史与记忆"})
-		return false
+		if rawRequestCodexThread(r) == "" {
+			if master {
+				return true
+			}
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "需要受信任的会话上下文才能检索历史与记忆"})
+			return false
+		}
 	}
 	who, external, isWorker := s.classifyPaneCaller(r, pane, false)
 	if who == "" || external {

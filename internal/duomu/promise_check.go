@@ -46,10 +46,14 @@ func (s *Server) promiseActionScope(r *http.Request) promiseActionScope {
 		return promiseActionScope{}
 	}
 	pane := strings.TrimSpace(getDualHeader(r.Header, watchPaneHeader))
+	if pane != "" {
+		pane = join(pane, s.replyOrigin(r))
+	} else {
+		pane = s.resolveCodexCallerPane(r)
+	}
 	if pane == "" {
 		return promiseActionScope{}
 	}
-	pane = join(pane, s.replyOrigin(r))
 	sp := s.sup
 	sp.mu.Lock()
 	defer sp.mu.Unlock()

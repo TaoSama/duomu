@@ -431,7 +431,7 @@ func enrichBookmarkStatuses(items []Bookmark, snap bookmarkSourceSnap) error {
 // sessions), CLI Bearer tokens, or non-browser paired nodes are rejected
 // with 403 Forbidden.
 func (s *Server) authorizeBookmarks(w http.ResponseWriter, r *http.Request) bool {
-	if strings.TrimSpace(getDualHeader(r.Header, watchPaneHeader)) != "" {
+	if strings.TrimSpace(getDualHeader(r.Header, watchPaneHeader)) != "" || rawRequestCodexThread(r) != "" {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "书签默认不对 Agent 开放"})
 		return false
 	}

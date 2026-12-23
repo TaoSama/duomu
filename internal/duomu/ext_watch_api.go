@@ -26,8 +26,9 @@ const watchPaneHeader = "X-Duomu-Pane"
 func (s *Server) watchCaller(r *http.Request) (owner string, status int) {
 	master, d := s.identity(r)
 	pane := strings.TrimSpace(getDualHeader(r.Header, watchPaneHeader))
+	hasCaller := pane != "" || rawRequestCodexThread(r) != ""
 	if master {
-		if pane != "" && s.sup != nil {
+		if hasCaller && s.sup != nil {
 			who, external, worker := s.classifyPaneCaller(r, pane, true)
 			if worker || external {
 				return "", http.StatusForbidden
@@ -44,7 +45,7 @@ func (s *Server) watchCaller(r *http.Request) (owner string, status int) {
 	if d.Kind == "browser" {
 		return "browser:" + d.ID, http.StatusOK
 	}
-	if d.Kind == "machine" && pane != "" && s.sup != nil && d.ID == s.sup.routerOn() {
+	if d.Kind == "machine" && hasCaller && s.sup != nil && d.ID == s.sup.routerOn() {
 		who, external, worker := s.classifyPaneCaller(r, pane, true)
 		if who == routerName && !worker && !external {
 			return routerName, http.StatusOK

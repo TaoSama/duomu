@@ -352,7 +352,9 @@ func (d larkDelivery) writePromptForAnchor(b *strings.Builder, t *Trigger, ancho
 			b.WriteString("你是本会话的专属助手，最后一条消息会由 Duomu 发回此会话。等待工具或后台任务时不要输出中间进度或英文过渡语；最后一条只写给对方的最终答复（与提问同语言，可用 Markdown，不夹带过程日志）。\n")
 		}
 		fmt.Fprintf(b, "推送代码分支后，必须用 `%s report` 向 Router 报告：分支@SHA、对应需求、门禁结果；不得自行合并 main 或发版。\n", bin)
-		if d.mode != larkOwner {
+		if d.mode == larkOwner {
+			fmt.Fprintf(b, "可用 `%s ext list` 查看已启用的扩展能力，并用 `%s ext do <扩展> <动作> --arg k=v` 调用；写动作仍须遵守上述授权与群内公开规则。\n", bin, bin)
+		} else {
 			b.WriteString("请勿自行发消息；除上述分支报告外不要调用 report 命令。\n")
 		}
 	}
