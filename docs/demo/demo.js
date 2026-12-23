@@ -2056,6 +2056,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
           return json({
             format: "duomu-prompt-buttons",
             version: 1,
+            defaults_version: 2,
             exported_at: new Date().toISOString(),
             preview_engine: demoPromptButtonsState.preview_engine,
             preview_provider_id: demoPromptButtonsState.preview_provider_id,

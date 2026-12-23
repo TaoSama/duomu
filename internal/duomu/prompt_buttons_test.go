@@ -3122,12 +3122,17 @@ func TestPromptButtonsLegacyModeRankMigrationAndCollisions(t *testing.T) {
 		Mounts: PromptButtonMounts{Dock: "none", Inbox: "ai"}, Builtin: true,
 	})
 
-	// 1. Loading full legacy snapshot migrates continue/summary/edit mode and all ranks to 10..150 cleanly without collisions.
+	// 1. Loading full legacy snapshot from disk (defaults_version omitted / 0) migrates continue/summary/edit mode and all ranks to 10..150 cleanly without collisions.
 	s, _ := newHandoverTestEnv(t)
 	s.ext = newExtHost(s, s.sup, s.home)
-	if err := s.savePromptButtonsLocked(PromptButtonsConfig{Version: 1, Items: legacyFull}); err != nil {
-		t.Fatalf("seed legacy full snapshot: %v", err)
+	legacyRaw, err := json.MarshalIndent(PromptButtonsConfig{Version: 1, Items: legacyFull}, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal legacy full snapshot: %v", err)
 	}
+	if err := os.WriteFile(filepath.Join(s.home, promptButtonsConfigFilename), legacyRaw, 0o600); err != nil {
+		t.Fatalf("write legacy full snapshot: %v", err)
+	}
+	s.promptButtonsCache = nil
 	rec := httptest.NewRecorder()
 	s.superPromptButtonsGet(rec, httptest.NewRequest("GET", "/api/prompt-buttons", nil))
 	if rec.Code != http.StatusOK {
@@ -3228,11 +3233,178 @@ func TestPromptButtonsLegacyModeRankMigrationAndCollisions(t *testing.T) {
 	contDraft.Mode = "draft"
 	sumDraft := clonePromptButton(defByID["summary"])
 	sumDraft.Mode = "draft"
-	mergedIntentional, _, _ := mergePromptButtons(PromptButtonsConfig{Version: 1, Items: []PromptButtonConfig{contDraft, sumDraft}})
+	mergedIntentional, _, _ := mergePromptButtons(PromptButtonsConfig{
+		Version:         promptButtonsConfigVersion,
+		DefaultsVersion: promptButtonsDefaultsVersion,
+		Items:           []PromptButtonConfig{contDraft, sumDraft},
+	})
 	if mergedIntentional[0].Mode != "draft" || !mergedIntentional[0].Modified {
 		t.Fatalf("intentional continue draft mode should be preserved: %+v", mergedIntentional[0])
 	}
 	if mergedIntentional[2].Mode != "draft" || !mergedIntentional[2].Modified {
 		t.Fatalf("intentional summary draft mode should be preserved: %+v", mergedIntentional[2])
+	}
+}
+
+func TestPromptButtonsReorderAndExplicitDraftPreserved(t *testing.T) {
+	s, _ := newHandoverTestEnv(t)
+	s.ext = newExtHost(s, s.sup, s.home)
+
+	defs := defaultPromptButtons()
+	postJSON := func(body any) PromptButtonsView {
+		t.Helper()
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal body: %v", err)
+		}
+		rec := httptest.NewRecorder()
+		s.superPromptButtonsPost(rec, httptest.NewRequest("POST", "/api/prompt-buttons", bytes.NewReader(raw)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /api/prompt-buttons = %d: %s", rec.Code, rec.Body.String())
+		}
+		var v PromptButtonsView
+		if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil {
+			t.Fatalf("decode view: %v", err)
+		}
+		return v
+	}
+	getView := func() PromptButtonsView {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		s.superPromptButtonsGet(rec, httptest.NewRequest("GET", "/api/prompt-buttons", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/prompt-buttons = %d: %s", rec.Code, rec.Body.String())
+		}
+		var v PromptButtonsView
+		if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil {
+			t.Fatalf("decode view: %v", err)
+		}
+		return v
+	}
+	assertUniqueOrdered := func(label string, items []PromptButtonConfig, wantOrder []string) {
+		t.Helper()
+		if len(items) != len(wantOrder) {
+			t.Fatalf("%s: len=%d, want %d", label, len(items), len(wantOrder))
+		}
+		seenRank := map[int]string{}
+		for i, it := range items {
+			if it.ID != wantOrder[i] {
+				t.Fatalf("%s: slot %d got id=%q (rank=%d), want id=%q", label, i, it.ID, it.Rank, wantOrder[i])
+			}
+			if prev, dup := seenRank[it.Rank]; dup {
+				t.Fatalf("%s: rank collision at rank=%d between %q and %q", label, it.Rank, prev, it.ID)
+			}
+			seenRank[it.Rank] = it.ID
+			if i > 0 && it.Rank <= items[i-1].Rank {
+				t.Fatalf("%s: ranks not strictly increasing: [%d]=%s(%d) >= [%d]=%s(%d)", label, i-1, items[i-1].ID, items[i-1].Rank, i, it.ID, it.Rank)
+			}
+		}
+	}
+
+	// Case A: On default config, move Summary to 2nd position (after Continue, before Plan).
+	// Plan (30) and Summary (20) must have strictly unique ranks with zero collision across save, disk reload, export, and import.
+	wantOrder := make([]string, 0, len(defs))
+	wantOrder = append(wantOrder, "continue", "summary", "plan")
+	for _, d := range defs[3:] {
+		wantOrder = append(wantOrder, d.ID)
+	}
+	vReorder := postJSON(map[string]any{"action": "reorder", "ids": wantOrder})
+	assertUniqueOrdered("post-reorder", vReorder.Items, wantOrder)
+	if vReorder.Items[1].ID != "summary" || vReorder.Items[1].Rank != 20 || vReorder.Items[2].ID != "plan" || vReorder.Items[2].Rank != 30 {
+		t.Fatalf("unexpected summary/plan ranks after reorder: [1]=%s(%d) [2]=%s(%d)",
+			vReorder.Items[1].ID, vReorder.Items[1].Rank, vReorder.Items[2].ID, vReorder.Items[2].Rank)
+	}
+
+	// Disk reload must preserve exact order and ranks.
+	s.promptButtonsCache = nil
+	vReloadA := getView()
+	assertUniqueOrdered("reload-after-reorder", vReloadA.Items, wantOrder)
+
+	// Case B: With Summary at rank=20, explicitly save Summary with mode="draft".
+	// Must persist and return mode="draft" across save, reload, export, and import (never silently reverted to "send").
+	sumItem := vReloadA.Items[1]
+	sumItem.Mode = "draft"
+	vSaveDraft := postJSON(map[string]any{"action": "save", "item": sumItem})
+	assertUniqueOrdered("post-save-draft", vSaveDraft.Items, wantOrder)
+	if vSaveDraft.Items[1].ID != "summary" || vSaveDraft.Items[1].Rank != 20 || vSaveDraft.Items[1].Mode != "draft" {
+		t.Fatalf("explicit summary draft was clobbered on save: %+v", vSaveDraft.Items[1])
+	}
+
+	// Disk reload after explicit draft save.
+	s.promptButtonsCache = nil
+	vReloadB := getView()
+	assertUniqueOrdered("reload-after-save-draft", vReloadB.Items, wantOrder)
+	if vReloadB.Items[1].ID != "summary" || vReloadB.Items[1].Rank != 20 || vReloadB.Items[1].Mode != "draft" {
+		t.Fatalf("explicit summary draft was clobbered on disk reload: %+v", vReloadB.Items[1])
+	}
+
+	// Export -> Import round-trip on a fresh server must preserve summary(rank=20, mode=draft) and plan(rank=30).
+	expRec := httptest.NewRecorder()
+	s.superPromptButtonsGet(expRec, httptest.NewRequest("GET", "/api/prompt-buttons?export=1", nil))
+	if expRec.Code != http.StatusOK {
+		t.Fatalf("GET export = %d: %s", expRec.Code, expRec.Body.String())
+	}
+	var exported map[string]any
+	if err := json.Unmarshal(expRec.Body.Bytes(), &exported); err != nil {
+		t.Fatalf("decode export: %v", err)
+	}
+	s2, _ := newHandoverTestEnv(t)
+	s2.ext = newExtHost(s2, s2.sup, s2.home)
+	impRaw, _ := json.Marshal(map[string]any{"action": "import", "config": exported})
+	impRec := httptest.NewRecorder()
+	s2.superPromptButtonsPost(impRec, httptest.NewRequest("POST", "/api/prompt-buttons", bytes.NewReader(impRaw)))
+	if impRec.Code != http.StatusOK {
+		t.Fatalf("POST import = %d: %s", impRec.Code, impRec.Body.String())
+	}
+	var vImport PromptButtonsView
+	if err := json.Unmarshal(impRec.Body.Bytes(), &vImport); err != nil {
+		t.Fatalf("decode import view: %v", err)
+	}
+	assertUniqueOrdered("import-roundtrip", vImport.Items, wantOrder)
+	if vImport.Items[1].ID != "summary" || vImport.Items[1].Rank != 20 || vImport.Items[1].Mode != "draft" {
+		t.Fatalf("explicit summary draft was clobbered on export/import roundtrip: %+v", vImport.Items[1])
+	}
+
+	// Disk reload on imported server.
+	s2.promptButtonsCache = nil
+	rec2 := httptest.NewRecorder()
+	s2.superPromptButtonsGet(rec2, httptest.NewRequest("GET", "/api/prompt-buttons", nil))
+	var vImportReload PromptButtonsView
+	_ = json.Unmarshal(rec2.Body.Bytes(), &vImportReload)
+	assertUniqueOrdered("import-reload", vImportReload.Items, wantOrder)
+	if vImportReload.Items[1].ID != "summary" || vImportReload.Items[1].Rank != 20 || vImportReload.Items[1].Mode != "draft" {
+		t.Fatalf("explicit summary draft was clobbered on imported server reload: %+v", vImportReload.Items[1])
+	}
+
+	// Case C: Full reorder placing summary at rank=20 (plan=10, summary=20, continue=30, ...),
+	// then explicitly saving both summary and continue as mode="draft" (and omitting rank on save).
+	fullOrder := make([]string, 0, len(defs))
+	fullOrder = append(fullOrder, "plan", "summary", "continue")
+	for _, d := range defs[3:] {
+		fullOrder = append(fullOrder, d.ID)
+	}
+	vFull := postJSON(map[string]any{"action": "reorder", "ids": fullOrder})
+	assertUniqueOrdered("full-reorder", vFull.Items, fullOrder)
+	sumFull := vFull.Items[1]
+	sumFull.Mode = "draft"
+	sumFull.Rank = 0 // omitted rank must preserve reordered rank=20, not revert to default 30
+	vFull = postJSON(map[string]any{"action": "save", "item": sumFull})
+	assertUniqueOrdered("full-save-summary-draft", vFull.Items, fullOrder)
+	if vFull.Items[1].Mode != "draft" || vFull.Items[1].Rank != 20 {
+		t.Fatalf("full-reorder summary draft/rank lost: %+v", vFull.Items[1])
+	}
+	contFull := vFull.Items[2]
+	contFull.Mode = "draft"
+	vFull = postJSON(map[string]any{"action": "save", "item": contFull})
+	assertUniqueOrdered("full-save-continue-draft", vFull.Items, fullOrder)
+	if vFull.Items[2].Mode != "draft" || vFull.Items[2].Rank != 30 {
+		t.Fatalf("full-reorder continue draft/rank lost: %+v", vFull.Items[2])
+	}
+	diskRaw, err := os.ReadFile(filepath.Join(s.home, promptButtonsConfigFilename))
+	if err != nil {
+		t.Fatalf("read disk prompt-buttons.json: %v", err)
+	}
+	if !strings.Contains(string(diskRaw), `"defaults_version": 2`) {
+		t.Fatalf("expected defaults_version: 2 on disk, got: %s", string(diskRaw))
 	}
 }

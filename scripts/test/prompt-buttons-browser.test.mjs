@@ -1815,3 +1815,121 @@ test("R1 regressions: standalone wide file relay prefills composer, fill cancel 
     await page.keyboard.press("Escape");
   });
 });
+
+test("R2 regression: English Add disabled starter -> open Edit -> Save unchanged preserves original Chinese prompt and params", { skip: !playwright }, () =>
+  withPage({ width: 1440, height: 900, hash: "#/auto/hooks/ext/prompt-buttons" }, async (page) => {
+    const hanzi = /[\u4e00-\u9fff]+/g;
+    await page.evaluate(() => { window.DuomuI18n.setLang("en"); });
+    const mount = page.locator("#pb-panel-mount");
+    await mount.locator("[data-pb-defaults-card]").waitFor();
+    await mount.locator("[data-pb-starters-fold] > summary").click();
+
+    // Add both parameterized Pro starters via "Add disabled".
+    await mount.locator('[data-pb-add-starter-paused="pro-multi-translate"]').click();
+    await mount.locator('[data-pb-add-starter-paused="pro-repo-scout"]').click();
+    await page.waitForFunction(() => document.querySelectorAll("[data-pb-custom-card] [data-pb-item]").length === 2);
+
+    const dlg = page.locator("dialog.pb-editor-sheet[open]");
+
+    // 1. Open Edit on "Multi-language translate" and click Save without making any changes.
+    await mount.locator('[data-pb-custom-card] .pb-row:has-text("Multi-language translate") [data-pb-edit]').click();
+    await dlg.waitFor({ state: "visible" });
+    assert.deepEqual((await dlg.innerText()).match(hanzi) || [], [], "EN multi-translate editor must have zero Hanzi");
+    await dlg.locator("[data-pb-ed-save]").click();
+    await dlg.waitFor({ state: "hidden" });
+
+    // Inspect the exact HTTP POST save payload AND persisted config: prompt and fields must remain canonical Chinese.
+    const multiSave = await page.evaluate(() => {
+      const reqs = window.promptTestRequests.filter((r) => r.path === "/api/prompt-buttons" && r.body?.action === "save");
+      const last = reqs[reqs.length - 1]?.body?.item;
+      const stored = window.duomuPromptButtons.getConfig().items.find((it) => it.starter_id === "pro-multi-translate");
+      return { last, stored };
+    });
+    assert.equal(multiSave.last.label, "多语种精翻");
+    assert.match(multiSave.last.prompt, /\{\{\?目标语言\}\}/);
+    assert.deepEqual(multiSave.last.fields.map((f) => f.name), ["目标语言"]);
+    assert.deepEqual(multiSave.last.fields[0].options, ["英文", "简体中文", "日文", "韩文"]);
+    assert.equal(multiSave.last.fields[0].default, "英文");
+    assert.deepEqual(multiSave.stored.fields.map((f) => f.name), ["目标语言"]);
+    assert.equal(multiSave.stored.enabled, false);
+
+    // 2. Open Edit on "Scout codebase" and click Save without making any changes.
+    await mount.locator('[data-pb-custom-card] .pb-row:has-text("Scout codebase") [data-pb-edit]').click();
+    await dlg.waitFor({ state: "visible" });
+    assert.deepEqual((await dlg.innerText()).match(hanzi) || [], [], "EN scout editor must have zero Hanzi");
+    await dlg.locator("[data-pb-ed-save]").click();
+    await dlg.waitFor({ state: "hidden" });
+
+    const scoutSave = await page.evaluate(() => {
+      const reqs = window.promptTestRequests.filter((r) => r.path === "/api/prompt-buttons" && r.body?.action === "save");
+      const last = reqs[reqs.length - 1]?.body?.item;
+      const stored = window.duomuPromptButtons.getConfig().items.find((it) => it.starter_id === "pro-repo-scout");
+      return { last, stored };
+    });
+    assert.equal(scoutSave.last.label, "只读摸底项目");
+    assert.match(scoutSave.last.prompt, /\{\{\?目标模块或问题\}\}/);
+    assert.deepEqual(scoutSave.last.fields.map((f) => f.name), ["目标模块或问题"]);
+    assert.deepEqual(scoutSave.stored.fields.map((f) => f.name), ["目标模块或问题"]);
+    assert.equal(scoutSave.stored.enabled, false);
+
+    // 3. Open Edit on built-in parameterized "Break down a plan" in EN and click Save unchanged.
+    await mount.locator('[data-pb-edit="plan"]').click();
+    await dlg.waitFor({ state: "visible" });
+    assert.deepEqual((await dlg.innerText()).match(hanzi) || [], [], "EN plan editor must have zero Hanzi");
+    await dlg.locator("[data-pb-ed-save]").click();
+    await dlg.waitFor({ state: "hidden" });
+
+    const planSave = await page.evaluate(() => {
+      const reqs = window.promptTestRequests.filter((r) => r.path === "/api/prompt-buttons" && r.body?.action === "save");
+      return reqs[reqs.length - 1]?.body?.item;
+    });
+    assert.equal(planSave.label, "拆方案");
+    assert.match(planSave.prompt, /\{\{\?目标\}\}/);
+    assert.deepEqual(planSave.fields.map((f) => f.name), ["目标", "范围或约束"]);
+
+    // 4. Verify Go-exact omitempty 2-field pro-multi-translate payload (no optional key on wire) saves unchanged with both Chinese params intact.
+    await page.evaluate(async () => {
+      const res = await fetch("/api/prompt-buttons", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "save",
+          item: {
+            id: "pb_go_multi",
+            starter_id: "pro-multi-translate",
+            enabled: false,
+            label: "多语种精翻",
+            label_en: "Multi-language translate",
+            icon: "globe",
+            tone: "language",
+            mode: "preview",
+            mounts: { dock: "none", selection: true, selection_in: ["chat", "doc", "file", "inbox"] },
+            fields: [
+              { name: "目标语言", type: "select", options: ["英文", "简体中文", "日文", "韩文", "法文", "德文"], default: "英文" },
+              { name: "风格", type: "select", options: ["自然专业", "简明口语", "正式书面"], default: "自然专业" },
+            ],
+            prompt: "请将选中内容翻译为「{{?目标语言}}」（风格：{{?风格}}）：\n1. 保留代码块、命令、路径、URL、API 字段与产品专有名词原文；\n2. 只输出可直接使用的译文正文。",
+          },
+        }),
+      });
+      window.duomuPromptButtons.applyConfig(await res.json());
+      location.hash = "#/collie";
+      location.hash = "#/auto/hooks/ext/prompt-buttons";
+    });
+    await mount.locator('[data-pb-edit="pb_go_multi"]').waitFor({ state: "visible" });
+    await mount.locator('[data-pb-edit="pb_go_multi"]').click();
+    await dlg.waitFor({ state: "visible" });
+    assert.deepEqual((await dlg.innerText()).match(hanzi) || [], [], "EN Go-exact multi-translate editor must have zero Hanzi");
+    await dlg.locator("[data-pb-ed-save]").click();
+    await dlg.waitFor({ state: "hidden" });
+
+    const goMultiSave = await page.evaluate(() => {
+      const reqs = window.promptTestRequests.filter((r) => r.path === "/api/prompt-buttons" && r.body?.action === "save");
+      return reqs[reqs.length - 1]?.body?.item;
+    });
+    assert.equal(goMultiSave.label, "多语种精翻");
+    assert.match(goMultiSave.prompt, /\{\{\?目标语言\}\}.*\{\{\?风格\}\}/);
+    assert.deepEqual(goMultiSave.fields.map((f) => f.name), ["目标语言", "风格"]);
+    assert.deepEqual(goMultiSave.fields[0].options, ["英文", "简体中文", "日文", "韩文", "法文", "德文"]);
+    assert.deepEqual(goMultiSave.fields[1].options, ["自然专业", "简明口语", "正式书面"]);
+  }));

@@ -465,6 +465,26 @@
     };
   }
 
+  function canonicalFields(list) {
+    return (Array.isArray(list) ? list : []).map((f) => {
+      const type = f?.type === "textarea" || f?.type === "select" ? f.type : "text";
+      const options = type === "select" && Array.isArray(f?.options)
+        ? f.options.map((o) => String(o || "").trim()).filter(Boolean)
+        : [];
+      const defRaw = String(f?.default || "").trim();
+      const def = type === "select"
+        ? (options.includes(defRaw) ? defRaw : (options[0] || ""))
+        : defRaw;
+      return {
+        name: String(f?.name || "").trim(),
+        type,
+        options,
+        default: def,
+        optional: !!f?.optional,
+      };
+    });
+  }
+
   function buildSavePayload(cur) {
     const payload = { ...cur, mounts: { ...(cur.mounts || {}) }, fields: Array.isArray(cur.fields) ? cur.fields.map((f) => ({ ...f, options: Array.isArray(f.options) ? [...f.options] : [] })) : [] };
     const orig = cur._enOrig;
@@ -479,8 +499,25 @@
     }
     if (orig.prompt && String(payload.prompt || "").trim() === String(orig.prompt.shown || "").trim()) {
       payload.prompt = orig.prompt.raw;
-      if (orig.fields && JSON.stringify(payload.fields) === JSON.stringify(orig.fields.shown)) {
-        payload.fields = orig.fields.raw;
+      if (orig.fields) {
+        const curCanon = canonicalFields(payload.fields);
+        const shownCanon = canonicalFields(orig.fields.shown);
+        if (JSON.stringify(curCanon) === JSON.stringify(shownCanon)) {
+          payload.fields = orig.fields.raw;
+        } else if (curCanon.length === orig.fields.raw.length && curCanon.every((f, i) => f.name === shownCanon[i]?.name)) {
+          payload.fields = curCanon.map((f, i) => {
+            const rawF = orig.fields.raw[i];
+            const shownF = shownCanon[i];
+            const mapped = { ...f, name: rawF.name };
+            if (f.type === "select" && rawF.type === "select" && Array.isArray(rawF.options) &&
+                JSON.stringify(f.options) === JSON.stringify(shownF.options)) {
+              mapped.options = [...rawF.options];
+              const idx = shownF.options.indexOf(f.default);
+              if (idx >= 0 && rawF.options[idx]) mapped.default = rawF.options[idx];
+            }
+            return mapped;
+          });
+        }
       }
     }
     if (orig.prompt_single && String(payload.prompt_single || "").trim() === String(orig.prompt_single.shown || "").trim()) {
