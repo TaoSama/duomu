@@ -240,7 +240,7 @@ func (s *Server) guessAgy(root, pane, cwd string, since time.Time, index map[str
 
 func agyWorkspaceMatches(workspaces []string, cwd, resolvedCwd string) bool {
 	for _, ws := range workspaces {
-		if strings.TrimSpace(ws) == "" {
+		if ws == "" {
 			continue
 		}
 		clean := strings.TrimSuffix(filepath.Clean(ws), "/")

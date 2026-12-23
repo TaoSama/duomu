@@ -406,6 +406,7 @@ func (h *Herdr) attach(m *Machine) {
 		forgetMachineTitles(m.ID)
 	}
 	h.remote[m.ID] = m
+	h.rekeyLocatedLocked(m.ID)
 	cb := h.onChange
 	h.mu.Unlock()
 	if cb != nil {
@@ -596,10 +597,34 @@ func (h *Herdr) listedPaneOfName(name string) string {
 type agentLocation struct{ name, machine, cwd string }
 
 func (h *Herdr) listedPaneAt(location agentLocation) string {
-	location.cwd = h.normalizePath(location.machine, location.cwd)
+	want := h.normalizePath(location.machine, location.cwd)
 	h.mu.RLock()
-	defer h.mu.RUnlock()
-	return h.located[location]
+	if pane := h.located[agentLocation{location.name, location.machine, want}]; pane != "" {
+		h.mu.RUnlock()
+		return pane
+	}
+	if want == "" {
+		h.mu.RUnlock()
+		return ""
+	}
+	home, realHome := h.machineHomesLocked(location.machine)
+	type candidate struct{ cwd, pane string }
+	var cands []candidate
+	for loc, pane := range h.located {
+		if loc.name == location.name && loc.machine == location.machine && loc.cwd != "" {
+			cands = append(cands, candidate{cwd: loc.cwd, pane: pane})
+		}
+	}
+	h.mu.RUnlock()
+	if len(cands) > 1 {
+		sort.Slice(cands, func(i, j int) bool { return cands[i].cwd < cands[j].cwd })
+	}
+	for _, c := range cands {
+		if normalizeMachinePath(location.machine, home, realHome, c.cwd) == want {
+			return c.pane
+		}
+	}
+	return ""
 }
 
 func (h *Herdr) paneOfName(ctx context.Context, name string) string {

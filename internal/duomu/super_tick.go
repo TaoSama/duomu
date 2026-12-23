@@ -370,6 +370,9 @@ func (sp *Super) tick(parent context.Context) {
 		}
 	}
 	routerAlive := router.Pane != ""
+	if routerAlive && sp.listedRouterPaneLocked() == router.Pane {
+		sp.routerMissingPaneWarnKey = ""
+	}
 	sp.mu.Unlock()
 
 	for _, trigID := range expiredMediaIDs {
@@ -448,6 +451,7 @@ func (sp *Super) tick(parent context.Context) {
 				continue // delivered as soon as its computer answers again
 			}
 			if target == routerName {
+				sp.warnMissingRouterPane(len(list))
 				sp.ensureRouter(ctx)
 			} else {
 				sp.rerouteToRouter(target, list)

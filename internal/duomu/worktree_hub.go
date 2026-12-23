@@ -333,7 +333,7 @@ func (sp *Super) hasPendingWorktreeReservationLocked(machine, wtPath string) boo
 		if count <= 0 || !strings.HasPrefix(key, prefix) {
 			continue
 		}
-		reserved := strings.TrimPrefix(key, prefix)
+		reserved := sp.normalizeMachinePath(machine, strings.TrimPrefix(key, prefix))
 		if pathWithinDir(reserved, cleanWT) || pathWithinDir(cleanWT, reserved) {
 			return true
 		}
@@ -700,6 +700,16 @@ func (sp *Super) collectBusyWorktreePathsLocked(machine string) map[string]strin
 			}
 		}
 	}
+	prefix := machine + "\x00"
+	for key, count := range sp.worktreePending {
+		if count <= 0 || !strings.HasPrefix(key, prefix) {
+			continue
+		}
+		raw := strings.TrimPrefix(key, prefix)
+		const reason = "worker spawn or resume is in progress for this worktree"
+		add(raw, reason)
+		add(sp.normalizeMachinePath(machine, raw), reason)
+	}
 	return busy
 }
 
@@ -753,7 +763,7 @@ func (sp *Super) evaluateAndReclaimRecord(ctx context.Context, wt ManagedWorktre
 		busy[filepath.Clean(wt.Path)] = "worker spawn or resume is in progress for this worktree"
 	}
 	if !dryRun {
-		if sp.worktreeReclaiming[key] {
+		if sp.worktreeReclaiming[key] || sp.isWorktreeReclaimingLocked(wt.Machine, wt.Path) {
 			sp.mu.Unlock()
 			baseRes.Gate = worktreeGateActiveUse
 			baseRes.Reason = "worktree reclamation is already in progress"
