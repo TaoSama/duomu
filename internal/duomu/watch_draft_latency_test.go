@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1002,6 +1003,7 @@ func TestWatchAutoReplyRefusedAfterManualSelfReply(t *testing.T) {
 		}
 
 		// Attach a fake running connector and invoke trySend -> must NOT call channel.send.
+		larkM.Contributes.Connector.Capabilities = append(larkM.Contributes.Connector.Capabilities, capSend)
 		var sendCalls atomic.Int32
 		client, server := net.Pipe()
 		t.Cleanup(func() {
@@ -1011,7 +1013,7 @@ func TestWatchAutoReplyRefusedAfterManualSelfReply(t *testing.T) {
 		r := &extRun{h: h, man: larkM, proc: extProcState{State: extRunning}, pull: make(chan struct{}, 1)}
 		r.peer = extproto.NewPeer(client, client, "h", nil, nil)
 		remote := extproto.NewPeer(server, server, "p", func(_ context.Context, method string, _ json.RawMessage) (any, error) {
-			if method == extproto.MChannelSend {
+			if method == extproto.MChannelSend || method == extproto.MActionsDo {
 				sendCalls.Add(1)
 			}
 			return extproto.SendResult{MessageID: "remote-1"}, nil
@@ -1112,6 +1114,440 @@ func TestWatchAutoReplyRefusedAfterManualSelfReply(t *testing.T) {
 		}
 		if outCount != 0 {
 			t.Fatalf("ext_outbox count = %d, want 0 when self-reply query fails", outCount)
+		}
+	})
+
+	t.Run("fixed_group_topic_root_lookup_db_error_neither_cancels_nor_sends", func(t *testing.T) {
+		newFakeRun := func(t *testing.T, h *extHost, larkM *ExtManifest) (*extRun, *atomic.Int32) {
+			t.Helper()
+			if !larkM.has(capSend) {
+				larkM.Contributes.Connector.Capabilities = append(larkM.Contributes.Connector.Capabilities, capSend)
+			}
+			var sendCalls atomic.Int32
+			client, server := net.Pipe()
+			t.Cleanup(func() {
+				_ = client.Close()
+				_ = server.Close()
+			})
+			r := &extRun{h: h, man: larkM, proc: extProcState{State: extRunning}, pull: make(chan struct{}, 1)}
+			r.peer = extproto.NewPeer(client, client, "h", nil, nil)
+			remote := extproto.NewPeer(server, server, "p", func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+				if method == extproto.MChannelSend || method == extproto.MActionsDo {
+					sendCalls.Add(1)
+				}
+				return extproto.SendResult{MessageID: "remote-topic-1"}, nil
+			}, nil)
+			go func() { _ = remote.Serve(context.Background()) }()
+			go func() { _ = r.peer.Serve(context.Background()) }()
+			return r, &sendCalls
+		}
+
+		// Case A: legacy group fixed reply (no WatchOriginRootID), ext_msgs query fails,
+		// unrelated main-timeline watermark exists -> must NOT falsely cancel or send.
+		t.Run("main_timeline_watermark_does_not_falsely_cancel", func(t *testing.T) {
+			sp, h, _ := newExtTestHub(t)
+			larkM := fakeManifest(larkxID, "archive")
+			base := time.Date(2026, 12, 23, 11, 0, 0, 0, time.Local)
+			sp.nowFn = func() time.Time { return base }
+
+			if _, _, err := h.fileIncoming(larkM, incomingMsg{
+				Chat: "oc_grp_root_err_a", ChatName: "项目群A", ChatKind: chatGroup,
+				ID: "m_topic_1", RootID: "m_root_a", Sender: "ou_a", SenderName: "Alice", Text: "主题内提问", At: base, Live: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			conv := convID(larkxID, "oc_grp_root_err_a")
+			// Unrelated manual reply on group main timeline (scope "").
+			if _, _, err := h.fileIncoming(larkM, incomingMsg{
+				Chat: "oc_grp_root_err_a", ChatName: "项目群A", ChatKind: chatGroup,
+				ID: "m_self_main", Sender: "ou_me", SenderName: "我", Owner: true, Text: "主群无关回复", At: base.Add(5 * time.Second), Live: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			o := &OutboxItem{
+				Ref: "fixed-legacy-a", Conv: conv, Kind: extproto.KindAnswer, Text: "固定回复", ReplyTo: "m_topic_1",
+				State: outPending, At: base.Add(time.Second),
+				WatchRuleID: "rule-a", WatchMsgKey: conv + ":m_topic_1", WatchReplyKind: watchReplyKindAuto,
+				WatchLarkRequest: &larkRequest{Actor: larkMember},
+			}
+			if err := h.store.putOut(o); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sp.db.Exec(`DROP TABLE ext_msgs`); err != nil {
+				t.Fatal(err)
+			}
+			r, sendCalls := newFakeRun(t, h, larkM)
+			if h.trySend(r, o) {
+				t.Fatalf("expected trySend to defer when ext_msgs lookup fails")
+			}
+			if got := sendCalls.Load(); got != 0 {
+				t.Fatalf("channel.send RPCs = %d, want 0", got)
+			}
+			stored := h.store.out(o.Ref)
+			if stored == nil || stored.State != outPending {
+				t.Fatalf("outbox state = %+v, want pending (must not falsely cancel)", stored)
+			}
+		})
+
+		// Case B: legacy group fixed reply (no WatchOriginRootID), ext_msgs query fails,
+		// real topic-root watermark exists -> must NOT falsely send.
+		t.Run("topic_root_watermark_does_not_falsely_send", func(t *testing.T) {
+			sp, h, _ := newExtTestHub(t)
+			larkM := fakeManifest(larkxID, "archive")
+			base := time.Date(2026, 12, 23, 11, 5, 0, 0, time.Local)
+			sp.nowFn = func() time.Time { return base }
+
+			if _, _, err := h.fileIncoming(larkM, incomingMsg{
+				Chat: "oc_grp_root_err_b", ChatName: "项目群B", ChatKind: chatGroup,
+				ID: "m_topic_b", RootID: "m_root_b", Sender: "ou_b", SenderName: "Bob", Text: "主题内提问", At: base, Live: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			conv := convID(larkxID, "oc_grp_root_err_b")
+			// Real manual reply inside the same topic root.
+			if _, _, err := h.fileIncoming(larkM, incomingMsg{
+				Chat: "oc_grp_root_err_b", ChatName: "项目群B", ChatKind: chatGroup,
+				ID: "m_self_topic_b", RootID: "m_root_b", Sender: "ou_me", SenderName: "我", Owner: true, Text: "主题内我已回复", At: base.Add(5 * time.Second), Live: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			o := &OutboxItem{
+				Ref: "fixed-legacy-b", Conv: conv, Kind: extproto.KindAnswer, Text: "固定回复", ReplyTo: "m_topic_b",
+				State: outPending, At: base.Add(time.Second),
+				WatchRuleID: "rule-b", WatchMsgKey: conv + ":m_topic_b", WatchReplyKind: watchReplyKindAuto,
+				WatchLarkRequest: &larkRequest{Actor: larkMember},
+			}
+			if err := h.store.putOut(o); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sp.db.Exec(`DROP TABLE ext_msgs`); err != nil {
+				t.Fatal(err)
+			}
+			r, sendCalls := newFakeRun(t, h, larkM)
+			if h.trySend(r, o) {
+				t.Fatalf("expected trySend to defer when ext_msgs lookup fails")
+			}
+			if got := sendCalls.Load(); got != 0 {
+				t.Fatalf("channel.send RPCs = %d, want 0 (must not send blindly)", got)
+			}
+			stored := h.store.out(o.Ref)
+			if stored == nil || stored.State != outPending {
+				t.Fatalf("outbox state = %+v, want pending", stored)
+			}
+		})
+
+		// Case C: prepareFixedWatchReply stores enqueue-time topic root and origin time,
+		// so topic scope stays accurate even if ext_msgs is unavailable later.
+		t.Run("enqueued_fixed_reply_reuses_origin_root_and_time", func(t *testing.T) {
+			sp, h, _ := newExtTestHub(t)
+			larkM := fakeManifest(larkxID, "archive")
+			base := time.Date(2026, 12, 23, 11, 10, 0, 0, time.Local)
+			sp.nowFn = func() time.Time { return base }
+
+			if _, _, err := h.fileIncoming(larkM, incomingMsg{
+				Chat: "oc_grp_root_reuse", ChatName: "项目群C", ChatKind: chatGroup,
+				ID: "m_topic_c1", RootID: "m_root_c1", Sender: "ou_c", SenderName: "Carol", Text: "主题1", At: base, Live: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			conv := convID(larkxID, "oc_grp_root_reuse")
+			rule, _, err := sp.addWatch(watchCreateSpec{
+				Kind:         watchKindRule,
+				Name:         "固定回复保留主题根",
+				Filter:       WatchFilter{Channel: larkxID, Scopes: []string{chatGroup}, Chats: []string{"oc_grp_root_reuse"}},
+				Action:       watchActionSemantic,
+				TargetThread: mainThread,
+				Semantic: map[string]any{
+					"filter_mode":       watchFilterModeExact,
+					"filter_exact":      "收到",
+					"exec_mode":         watchExecModeFixed,
+					"fixed_reply":       "已登记",
+					"reply_mode":        watchReplyModeAuto,
+					"include_ai_footer": false,
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := parseWatchSemanticConfig(rule.Semantic)
+			ev1 := IngressEvent{
+				Channel: larkxID, ConvID: conv, Chat: "oc_grp_root_reuse", ChatKind: chatGroup,
+				MsgID: "m_topic_c1", MsgKey: conv + ":m_topic_c1", RootID: "m_root_c1", Topic: "m_root_c1",
+				Sender: "ou_c", SenderName: "Carol", Text: "收到", At: base, Live: true,
+				LarkReq: &larkRequest{Actor: larkMember},
+			}
+			ev2 := IngressEvent{
+				Channel: larkxID, ConvID: conv, Chat: "oc_grp_root_reuse", ChatKind: chatGroup,
+				MsgID: "m_topic_c2", MsgKey: conv + ":m_topic_c2", RootID: "m_root_c2", Topic: "m_root_c2",
+				Sender: "ou_c", SenderName: "Carol", Text: "收到", At: base, Live: true,
+				LarkReq: &larkRequest{Actor: larkMember},
+			}
+			sp.mu.Lock()
+			o1, err1 := h.prepareFixedWatchReply(*rule, ev1, cfg)
+			o2, err2 := h.prepareFixedWatchReply(*rule, ev2, cfg)
+			sp.mu.Unlock()
+			if err1 != nil || err2 != nil {
+				t.Fatalf("prepareFixedWatchReply failed: err1=%v err2=%v", err1, err2)
+			}
+			// Simulate enqueue happening slightly after source message; human replies in topic 2
+			// between ev2.At and o2.At, and posts an unrelated reply in the group main timeline.
+			o1.At = base.Add(10 * time.Second)
+			o2.At = base.Add(10 * time.Second)
+			if err := h.store.putOut(o1); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.store.putOut(o2); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sp.db.Exec(`INSERT INTO ext_watch_hits(rule_id, msg_key, verdict, summary, reply_kind, at) VALUES(?, ?, 'hit', 'matched', '', ?)`,
+				rule.ID, ev2.MsgKey, base.UnixMilli()); err != nil {
+				t.Fatal(err)
+			}
+			// Main-timeline manual reply (must NOT block topic 1) + topic 2 manual reply (at base+2s < o2.At, MUST block topic 2 via WatchOriginAt).
+			if _, _, err := h.fileIncoming(larkM, incomingMsg{
+				Chat: "oc_grp_root_reuse", ChatName: "项目群C", ChatKind: chatGroup,
+				ID: "m_self_main_c", Sender: "ou_me", SenderName: "我", Owner: true, Text: "主群消息", At: base.Add(3 * time.Second), Live: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := h.fileIncoming(larkM, incomingMsg{
+				Chat: "oc_grp_root_reuse", ChatName: "项目群C", ChatKind: chatGroup,
+				ID: "m_self_topic_c2", RootID: "m_root_c2", Sender: "ou_me", SenderName: "我", Owner: true, Text: "主题2我已回", At: base.Add(2 * time.Second), Live: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sp.db.Exec(`DROP TABLE ext_msgs`); err != nil {
+				t.Fatal(err)
+			}
+
+			r, sendCalls := newFakeRun(t, h, larkM)
+			if !h.trySend(r, o1) {
+				t.Fatalf("expected topic 1 fixed reply to send using enqueue-time root")
+			}
+			if !h.trySend(r, o2) {
+				t.Fatalf("expected topic 2 fixed reply to cancel using enqueue-time root and origin time")
+			}
+			if got := sendCalls.Load(); got != 1 {
+				t.Fatalf("channel.send RPCs = %d, want 1 (topic 1 sent, topic 2 cancelled)", got)
+			}
+			if st1 := h.store.out(o1.Ref); st1 == nil || st1.State != extproto.DeliverySent {
+				t.Fatalf("topic 1 outbox = %+v, want sent", st1)
+			}
+			if st2 := h.store.out(o2.Ref); st2 == nil || st2.State != extproto.DeliveryFailed || !strings.Contains(st2.Reason, watchSelfRepliedReason) {
+				t.Fatalf("topic 2 outbox = %+v, want failed self-replied", st2)
+			}
+			var rk string
+			if err := sp.db.QueryRow(`SELECT reply_kind FROM ext_watch_hits WHERE rule_id = ? AND msg_key = ?`, rule.ID, ev2.MsgKey).Scan(&rk); err != nil {
+				t.Fatal(err)
+			}
+			if rk != watchReplyCancelledSelfReplied {
+				t.Fatalf("topic 2 ledger reply_kind = %q, want %q", rk, watchReplyCancelledSelfReplied)
+			}
+		})
+
+		// Case D: healthy ext_msgs with no matching row (sql.ErrNoRows) still treats a
+		// rootless group message as main-timeline and cancels on main-timeline self-reply.
+		t.Run("missing_ext_msgs_row_treated_as_rootless", func(t *testing.T) {
+			sp, h, _ := newExtTestHub(t)
+			larkM := fakeManifest(larkxID, "archive")
+			base := time.Date(2026, 12, 23, 11, 15, 0, 0, time.Local)
+			sp.nowFn = func() time.Time { return base }
+
+			if _, _, err := h.fileIncoming(larkM, incomingMsg{
+				Chat: "oc_grp_no_row", ChatName: "项目群D", ChatKind: chatGroup,
+				ID: "m_init", Sender: "ou_d", SenderName: "Dave", Text: "初始化", At: base.Add(-time.Minute), Live: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			conv := convID(larkxID, "oc_grp_no_row")
+			if _, _, err := h.fileIncoming(larkM, incomingMsg{
+				Chat: "oc_grp_no_row", ChatName: "项目群D", ChatKind: chatGroup,
+				ID: "m_self_d", Sender: "ou_me", SenderName: "我", Owner: true, Text: "主群我已回", At: base.Add(5 * time.Second), Live: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			o := &OutboxItem{
+				Ref: "fixed-norow-d", Conv: conv, Kind: extproto.KindAnswer, Text: "固定回复", ReplyTo: "m_pruned_main",
+				State: outPending, At: base.Add(time.Second),
+				WatchRuleID: "rule-d", WatchMsgKey: conv + ":m_pruned_main", WatchReplyKind: watchReplyKindAuto,
+				WatchLarkRequest: &larkRequest{Actor: larkMember},
+			}
+			if err := h.store.putOut(o); err != nil {
+				t.Fatal(err)
+			}
+			r, sendCalls := newFakeRun(t, h, larkM)
+			if !h.trySend(r, o) {
+				t.Fatalf("expected trySend to settle rootless message when ext_msgs has no row")
+			}
+			if got := sendCalls.Load(); got != 0 {
+				t.Fatalf("channel.send RPCs = %d, want 0", got)
+			}
+			if st := h.store.out(o.Ref); st == nil || st.State != extproto.DeliveryFailed || !strings.Contains(st.Reason, watchSelfRepliedReason) {
+				t.Fatalf("outbox state = %+v, want failed self-replied", st)
+			}
+		})
+	})
+
+	t.Run("self_reply_db_error_does_not_block_ordinary_pending_sends_and_recovers", func(t *testing.T) {
+		sp, h, _ := newExtTestHub(t)
+		larkM := fakeManifest(larkxID, "archive")
+		larkM.Contributes.Connector.Capabilities = append(larkM.Contributes.Connector.Capabilities, capSend)
+		base := time.Date(2026, 12, 23, 11, 20, 0, 0, time.Local)
+		sp.nowFn = func() time.Time { return base }
+
+		if _, _, err := h.fileIncoming(larkM, incomingMsg{
+			Chat: "oc_queue_a", ChatName: "Alpha", ChatKind: watchScopeDM,
+			ID: "m_a0", Sender: "ou_a", SenderName: "Alpha", Text: "hi", At: base.Add(-time.Minute), Live: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := h.fileIncoming(larkM, incomingMsg{
+			Chat: "oc_queue_b", ChatName: "Beta", ChatKind: watchScopeDM,
+			ID: "m_b0", Sender: "ou_b", SenderName: "Beta", Text: "hi", At: base.Add(-time.Minute), Live: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		rule, _, err := sp.addWatch(watchCreateSpec{
+			Kind:         watchKindRule,
+			Name:         "队列隔离复检",
+			Filter:       WatchFilter{Channel: larkxID, Scopes: []string{watchScopeDM}},
+			Action:       watchActionSemantic,
+			TargetThread: mainThread,
+			Semantic: map[string]any{
+				"filter_mode":       watchFilterModeExact,
+				"filter_exact":      "状态",
+				"exec_mode":         watchExecModeLLM,
+				"llm_prompt":        "自动回复",
+				"reply_mode":        watchReplyModeAuto,
+				"include_ai_footer": true,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		convA := convID(larkxID, "oc_queue_a")
+		convB := convID(larkxID, "oc_queue_b")
+		trigA1 := &Trigger{
+			ID: "t_iso_a1", Source: watchSource, Status: "delivered", Action: "respond", Thread: mainThread, At: base,
+			WatchRuleID: rule.ID, WatchMsgKey: convA + ":m_a1", WatchReplyMode: watchReplyModeAuto,
+			WatchOriginSource: extThreadPrefix + larkxID, WatchOriginThread: extThreadPrefix + convA,
+			WatchOriginChatKind: watchScopeDM, WatchOriginMsgID: "m_a1", WatchOriginAt: base,
+		}
+		trigA2 := &Trigger{
+			ID: "t_iso_a2", Source: watchSource, Status: "delivered", Action: "respond", Thread: mainThread, At: base.Add(time.Second),
+			WatchRuleID: rule.ID, WatchMsgKey: convA + ":m_a2", WatchReplyMode: watchReplyModeAuto,
+			WatchOriginSource: extThreadPrefix + larkxID, WatchOriginThread: extThreadPrefix + convA,
+			WatchOriginChatKind: watchScopeDM, WatchOriginMsgID: "m_a2", WatchOriginAt: base.Add(time.Second),
+		}
+		sp.mu.Lock()
+		sp.st.Triggers = append(sp.st.Triggers, trigA1, trigA2)
+		persistTrig(t, sp, trigA1)
+		persistTrig(t, sp, trigA2)
+		sp.mu.Unlock()
+
+		// Queue older auto replies ahead of ordinary pending sends in both the same and another conversation.
+		auto1 := &OutboxItem{
+			Ref: "iso-auto-1", Conv: convA, Kind: extproto.KindAnswer, Text: "自动回复1",
+			Trigger: trigA1.ID, State: outPending, At: base.Add(1 * time.Second),
+			WatchRuleID: rule.ID, WatchMsgKey: convA + ":m_a1", WatchReplyKind: watchReplyKindAuto,
+		}
+		auto2 := &OutboxItem{
+			Ref: "iso-auto-2", Conv: convA, Kind: extproto.KindAnswer, Text: "自动回复2",
+			Trigger: trigA2.ID, State: outPending, At: base.Add(2 * time.Second),
+			WatchRuleID: rule.ID, WatchMsgKey: convA + ":m_a2", WatchReplyKind: watchReplyKindAuto,
+		}
+		ordinarySame := &OutboxItem{
+			Ref: "iso-ordinary-same", Conv: convA, Kind: extproto.KindAnswer, Text: "同会话普通消息",
+			State: outPending, At: base.Add(3 * time.Second),
+		}
+		ordinaryOther := &OutboxItem{
+			Ref: "iso-ordinary-other", Conv: convB, Kind: extproto.KindAnswer, Text: "跨会话普通消息",
+			State: outPending, At: base.Add(4 * time.Second),
+		}
+		for _, item := range []*OutboxItem{auto1, auto2, ordinarySame, ordinaryOther} {
+			if err := h.store.putOut(item); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Inject persistent self-reply watermark table failure.
+		if _, err := sp.db.Exec(`DROP TABLE ext_self_replies`); err != nil {
+			t.Fatal(err)
+		}
+
+		var mu sync.Mutex
+		var sentRefs []string
+		client, server := net.Pipe()
+		t.Cleanup(func() {
+			_ = client.Close()
+			_ = server.Close()
+		})
+		r := &extRun{h: h, man: larkM, proc: extProcState{State: extRunning}, pull: make(chan struct{}, 1)}
+		r.peer = extproto.NewPeer(client, client, "h", nil, nil)
+		remote := extproto.NewPeer(server, server, "p", func(_ context.Context, method string, params json.RawMessage) (any, error) {
+			if method == extproto.MChannelSend {
+				var send extproto.Send
+				_ = json.Unmarshal(params, &send)
+				mu.Lock()
+				sentRefs = append(sentRefs, send.Ref)
+				mu.Unlock()
+			} else if method == extproto.MActionsDo {
+				var act extproto.ActionsDo
+				_ = json.Unmarshal(params, &act)
+				mu.Lock()
+				sentRefs = append(sentRefs, act.RequestID)
+				mu.Unlock()
+			}
+			return extproto.SendResult{MessageID: "remote-ok"}, nil
+		}, nil)
+		go func() { _ = remote.Serve(context.Background()) }()
+		go func() { _ = r.peer.Serve(context.Background()) }()
+
+		h.retrySends(r)
+
+		mu.Lock()
+		gotFirstPass := slices.Clone(sentRefs)
+		mu.Unlock()
+		wantFirstPass := []string{"iso-ordinary-same", "iso-ordinary-other"}
+		if !slices.Equal(gotFirstPass, wantFirstPass) {
+			t.Fatalf("first retrySends sent refs = %v, want %v", gotFirstPass, wantFirstPass)
+		}
+		for _, ref := range []string{"iso-auto-1", "iso-auto-2"} {
+			st := h.store.out(ref)
+			if st == nil || st.State != outPending || st.Tries != 0 {
+				t.Fatalf("auto item %s after DB fault = %+v, want pending with Tries=0", ref, st)
+			}
+		}
+		for _, ref := range wantFirstPass {
+			st := h.store.out(ref)
+			if st == nil || st.State != extproto.DeliverySent {
+				t.Fatalf("ordinary item %s after DB fault = %+v, want sent", ref, st)
+			}
+		}
+
+		// Restore ext_self_replies and verify the pending auto replies recover cleanly once each.
+		if _, err := sp.db.Exec(`CREATE TABLE IF NOT EXISTS ext_self_replies (
+			conv_id TEXT NOT NULL,
+			scope TEXT NOT NULL,
+			at INTEGER NOT NULL,
+			PRIMARY KEY (conv_id, scope)
+		)`); err != nil {
+			t.Fatal(err)
+		}
+		h.retrySends(r)
+
+		mu.Lock()
+		gotAll := slices.Clone(sentRefs)
+		mu.Unlock()
+		wantAll := []string{"iso-ordinary-same", "iso-ordinary-other", "iso-auto-1", "iso-auto-2"}
+		if !slices.Equal(gotAll, wantAll) {
+			t.Fatalf("after recovery sent refs = %v, want %v", gotAll, wantAll)
+		}
+		for _, ref := range []string{"iso-auto-1", "iso-auto-2"} {
+			st := h.store.out(ref)
+			if st == nil || st.State != extproto.DeliverySent || st.Tries != 1 {
+				t.Fatalf("auto item %s after recovery = %+v, want sent with Tries=1", ref, st)
+			}
 		}
 	})
 }

@@ -156,6 +156,8 @@ func (h *extHost) sendOutMessageWithWake(thread, text, kind string, ri runInfo, 
 	var anchorErr error
 	var docRoute *larkDocReplyRoute
 	var watchRuleID, watchMsgKey, watchReplyKind, watchDeliveryGroup string
+	var watchOriginRootID, watchOriginTopic string
+	var watchOriginAt time.Time
 	watchNoAIFooter := false
 	workerRequest := false
 	var t, report *Trigger
@@ -209,6 +211,9 @@ func (h *extHost) sendOutMessageWithWake(thread, text, kind string, ri runInfo, 
 					}
 				}
 				watchRuleID, watchMsgKey, watchReplyKind = t.WatchRuleID, t.WatchMsgKey, watchReplyKindAuto
+				watchOriginRootID = t.WatchOriginRootID
+				watchOriginTopic = firstNonEmpty(t.WatchOriginTopic, topicOf(t.WatchOriginThread))
+				watchOriginAt = t.watchLatestMsgAt()
 				watchDeliveryGroup = t.WatchDeliveryGroup
 				watchNoAIFooter = t.WatchNoAIFooter
 				if inc, found := h.sp.watchRuleIncludeAIFooter(t.WatchRuleID); found {
@@ -295,6 +300,7 @@ func (h *extHost) sendOutMessageWithWake(thread, text, kind string, ri runInfo, 
 	o := &OutboxItem{
 		Ref: ref, Conv: convID, Kind: kind, Trigger: trig, State: outPending, At: time.Now(),
 		WatchRuleID: watchRuleID, WatchMsgKey: watchMsgKey, WatchReplyKind: watchReplyKind,
+		WatchOriginRootID: watchOriginRootID, WatchOriginTopic: watchOriginTopic, WatchOriginAt: watchOriginAt,
 		WatchDeliveryGroup: watchDeliveryGroup,
 		Feedback:           feedbackItems, MalformedFeedback: malformedFeedback,
 	}
@@ -503,6 +509,7 @@ func (h *extHost) prepareFixedWatchReply(rule ExtWatchRule, ev IngressEvent, cfg
 	o := &OutboxItem{
 		Ref: ref, Conv: ev.ConvID, Kind: extproto.KindAnswer, State: outPending, At: time.Now(),
 		WatchRuleID: rule.ID, WatchMsgKey: ev.MsgKey, WatchReplyKind: watchReplyKindAuto,
+		WatchOriginRootID: ev.RootID, WatchOriginTopic: ev.Topic, WatchOriginAt: ev.At,
 		WatchBotDedicated: ev.BotDedicated,
 	}
 	if ev.LarkReq != nil {

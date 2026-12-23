@@ -60,16 +60,25 @@ func recordSelfReplyTx(tx *sql.Tx, convID string, scopes []string, at time.Time)
 	return nil
 }
 
-func lookupMsgRootID(q singleRowQuerier, convID, msgID string) string {
+func lookupMsgRootIDErr(q singleRowQuerier, convID, msgID string) (string, error) {
 	if q == nil || convID == "" || msgID == "" {
-		return ""
+		return "", nil
 	}
 	var root sql.NullString
-	if err := q.QueryRow(`SELECT COALESCE(json_extract(data, '$.root_id'), '') FROM ext_msgs WHERE conv = ? AND id = ?`,
-		convID, msgID).Scan(&root); err == nil {
-		return strings.TrimSpace(root.String)
+	err := q.QueryRow(`SELECT COALESCE(json_extract(data, '$.root_id'), '') FROM ext_msgs WHERE conv = ? AND id = ?`,
+		convID, msgID).Scan(&root)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
 	}
-	return ""
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(root.String), nil
+}
+
+func lookupMsgRootID(q singleRowQuerier, convID, msgID string) string {
+	root, _ := lookupMsgRootIDErr(q, convID, msgID)
+	return root
 }
 
 // selfReplyScopesForIngress resolves the exact scope keys covered by a live

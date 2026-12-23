@@ -37,6 +37,9 @@ type OutboxItem struct {
 	WatchRuleID        string                `json:"watch_rule_id,omitempty"`
 	WatchMsgKey        string                `json:"watch_msg_key,omitempty"`
 	WatchReplyKind     string                `json:"watch_reply_kind,omitempty"`
+	WatchOriginRootID  string                `json:"watch_origin_root_id,omitempty"`
+	WatchOriginTopic   string                `json:"watch_origin_topic,omitempty"`
+	WatchOriginAt      time.Time             `json:"watch_origin_at,omitzero"`
 	WatchDeliveryGroup string                `json:"watch_delivery_group,omitempty"`
 	WatchLarkRequest   *larkRequest          `json:"watch_lark_request,omitempty"`
 	WatchBotDedicated bool                  `json:"watch_bot_dedicated,omitempty"`
