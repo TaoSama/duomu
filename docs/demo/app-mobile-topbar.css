@@ -1,0 +1,97 @@
+/* Mobile topbar layout adaptation: zero overlap on 360px/390px viewports,
+   compact 2-line hierarchy for #v-duomu, and consistent 44px touch targets. */
+
+.topics-on #run-title > span:not(.pt-dot) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .d-head {
+    min-height: 56px;
+    padding-block: 6px;
+    gap: 0;
+  }
+  .d-head > .back {
+    width: 44px;
+    height: 44px;
+    margin-left: -12px;
+  }
+  #v-duomu > .d-head > .back {
+    margin-left: -14px;
+  }
+  .d-head > .d-title {
+    margin-right: 4px;
+  }
+  .d-head .icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+  .d-head > .menu-wrap:not(.task-wrap) {
+    margin-right: -10px;
+  }
+  #v-duomu > .d-head > .menu-wrap:not(.task-wrap) {
+    margin-right: -14px;
+  }
+  .d-head > .seg {
+    margin-inline: 2px;
+  }
+  .d-head .ta-recall-badge {
+    top: 6px;
+    right: 4px;
+    box-shadow: 0 0 0 1.5px var(--bg);
+  }
+
+  /* Keep #v-duomu header strictly 2 crisp lines: title+engine and single-line status/queue/ctx. */
+  #v-duomu .d-name {
+    gap: 6px;
+  }
+  #v-duomu .d-name > .kind {
+    font-size: var(--fs-tiny);
+    padding: 2px 5px;
+    letter-spacing: -0.01em;
+  }
+  #v-duomu .router-where,
+  #v-duomu #router-model {
+    display: none;
+  }
+  #v-duomu .d-meta {
+    flex-wrap: nowrap;
+    gap: 4px;
+    margin-top: 1px;
+  }
+  #v-duomu .d-meta > * {
+    min-width: 0;
+  }
+  #v-duomu .d-meta > .status {
+    flex: 0 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #v-duomu .d-meta > .ctx {
+    flex: 0 0 auto;
+  }
+  /* Drop redundant "上下文 "/"Context " label when another meta item leads, separated by a dot. */
+  #v-duomu .d-meta > :not([hidden], :empty, #router-model) ~ #router-ctx .ctx-l {
+    display: none;
+  }
+  #v-duomu .d-meta > :not([hidden], :empty, #router-model) ~ #router-ctx:not(:empty)::before {
+    content: "·";
+    margin-inline-end: 4px;
+    color: var(--fg-4);
+  }
+
+  /* External session header matches #detail on narrow phones so session title stays readable. */
+  #v-ext .d-name > .kind,
+  #v-ext .d-name > .tag {
+    display: none;
+  }
+}
+
+@media (max-height: 500px) and (pointer: coarse) {
+  .d-head {
+    min-height: 0;
+  }
+}

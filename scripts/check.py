@@ -31,6 +31,7 @@ BROWSER_TESTS = (
     "scripts/test/top-status-alert-sse-browser.test.mjs",
     "scripts/test/conv-retry-browser.test.mjs",
     "scripts/test/mobile-send-first-tap-browser.test.mjs",
+    "scripts/test/mobile-topbar-layout-browser.test.mjs",
     "scripts/test/lark-read-body-dedup-browser.test.mjs",
     "scripts/test/opt-double-click-browser.test.mjs",
     "scripts/test/model-picker-diag-browser.test.mjs",

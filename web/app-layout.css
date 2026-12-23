@@ -217,9 +217,11 @@
 .back { display: none; margin-left: -6px; }
 #detail .back, #v-ext .back { display: inline-grid; }
 .d-title { flex: 1; min-width: 0; }
-.d-name { display: flex; align-items: center; gap: 8px; font-weight: var(--fw-page); font-size: var(--fs-page); }
-.d-name > span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.d-name { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; font-weight: var(--fw-page); font-size: var(--fs-page); }
+.d-name > span:first-child { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.d-name > .d-name-text { flex: 0 0 auto; }
 .d-name > .kind, .d-name > .tag { flex: none; }
+#v-duomu .d-name > .kind { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .kind { font: var(--fw-medium) var(--fs-tiny)/1 var(--mono); color: var(--t-secondary); border: var(--bw) solid var(--line-2); border-radius: calc(6px * var(--round)); padding: 3px 6px; white-space: nowrap; }
 .kind:empty { display: none; }
 .d-name > .router-where { display: flex; gap: inherit; flex: 0 1 auto; min-width: 0; overflow: hidden; }

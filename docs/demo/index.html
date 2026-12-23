@@ -67,6 +67,7 @@
   <link rel="stylesheet" href="app-topics.css">
   <link rel="stylesheet" href="app-thread-rail.css">
   <link rel="stylesheet" href="app-mobile-quickview.css">
+  <link rel="stylesheet" href="app-mobile-topbar.css">
   <link rel="stylesheet" href="archive-delete.css">
   <link rel="stylesheet" href="diagnostics.css">
   <link rel="stylesheet" href="machine-disk.css"><link rel="stylesheet" href="machine-monitor.css">
@@ -185,7 +186,7 @@
         <button type="button" class="icon-btn sidebar-toggle" aria-controls="session-sidebar" aria-expanded="true" data-i18n-aria="side.collapse" data-i18n-tip="side.collapse" aria-label="收起会话列表" data-tip="收起会话列表"></button>
         <button type="button" class="icon-btn back" data-i18n-aria="common.back" data-i18n-tip="common.back" aria-label="返回" data-tip="返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="d-title">
-          <div class="d-name">Duomu <span class="kind" id="router-kind"></span><span class="router-where" id="router-where" hidden></span></div>
+          <div class="d-name"><span class="d-name-text">Duomu</span><span class="kind" id="router-kind"></span><span class="router-where" id="router-where" hidden></span></div>
           <div class="d-meta"><span class="status" id="router-status"></span><span class="muted" id="router-model"></span><button type="button" id="router-apply" data-act="router-restart-with-handover" data-i18n="collie.applyRestart" data-i18n-title="collie.applyRestartTitle" title="交接记忆后重启 Duomu，应用已保存的启动设置" hidden>重启后生效</button><span class="muted" id="router-queue"></span><span class="muted ctx" id="router-ctx"></span></div>
         </div>
         <div class="hdr-slots" id="duomu-hdr-slots" data-hdr-slots hidden></div>

@@ -81,6 +81,8 @@
     padding-inline: max(var(--reader-gutter), var(--view-safe-left)) max(var(--reader-gutter), var(--view-safe-right));
   }
   #v-duomu .d-name { white-space: nowrap; }
+  #v-duomu .d-meta { flex-wrap: wrap; gap: 0 8px; }
+  #v-duomu .d-meta > .muted { max-width: 100%; }
   #v-duomu .d-meta .ctx-n { display: none; }
   #v-duomu .crew { margin-inline: var(--view-safe-left) var(--view-safe-right); }
   .view > .composer {
@@ -114,8 +116,6 @@
                     calc(var(--chat-gutter) + var(--view-safe-right, 0px));
   }
   #v-duomu :is(.crew, #super-thread, #super-working) { padding-inline: var(--chat-gutter); }
-  #v-duomu .d-meta { flex-wrap: wrap; gap: 0 8px; }
-  #v-duomu .d-meta > .muted { max-width: 100%; }
   #duomu-hdr-slots .hs-trigger { margin-inline: 0; padding-inline: 0; }
 }
 @media (max-width: 410px) {
