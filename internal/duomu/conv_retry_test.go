@@ -2,7 +2,9 @@ package duomu
 
 import (
 	"context"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -448,4 +450,98 @@ func TestFailWorkerHardQuotaDedicatedAutoFallback(t *testing.T) {
 			t.Fatalf("dedicated hard quota leaked worker trigger to Router: %+v", tr)
 		}
 	}
+}
+
+func TestStartConvWorkerFailoverReleasesTokenBeforeWakeAndPreservesNewLock(t *testing.T) {
+	herdr := &Herdr{
+		local:  &Machine{ID: "", Local: true, Online: true, Agents: []string{"claude", "codex", "agy"}},
+		remote: map[string]*Machine{},
+	}
+	sp, h, _ := newConvRetryTestEnvWithHerdr(t, herdr)
+	now := time.Now()
+	sp.nowFn = func() time.Time { return now }
+	sp.routerWakeCh = make(chan struct{}, 1)
+
+	sp.mu.Lock()
+	sp.routerFallback.Active = true
+	sp.routerFallback.Phase = fallbackActive
+	sp.routerFallback.SwitchGen = 3
+	sp.routerFallback.Current = sp.st.Settings.RouterFailover.Chain[0].target()
+	sp.routerFallback.CurrentSlotID = "backup1"
+	sp.mu.Unlock()
+
+	for i := 0; i < 40; i++ {
+		conv, trig := seedDedicatedLarkConv(t, sp, h, fmt.Sprintf("oc_race_%d", i), larkOwner)
+		key := conv.convKey("")
+		sp.mu.Lock()
+		trig.ConvChannel = &convChannelTarget{
+			Machine: "node-offline",
+			Kind:    "claude",
+			Manual:  false,
+		}
+		trig.ConvFallbackTried = false
+		sp.mu.Unlock()
+
+		// Drain any leftover wake notification.
+		select {
+		case <-sp.routerWakeCh:
+		default:
+		}
+
+		tok1 := h.startingSeq.Add(1)
+		if _, loaded := h.starting.LoadOrStore(key, tok1); loaded {
+			t.Fatalf("iter %d: starting lock unexpectedly occupied before launch", i)
+		}
+
+		done1 := make(chan struct{})
+		go func() {
+			defer close(done1)
+			h.startConvWorkerWithToken(conv, "", Worker{}, trig, larkBotRoute{}, tok1)
+		}()
+
+		// Mirror the real router loop: on each wake try to claim the starting lock.
+		// Even if an earlier wake arrived while tok1 was still held (e.g. from
+		// requeueConvTriggerLocked), defer must release tok1 before waking again,
+		// and goroutine #1 exiting must never delete tok2.
+		tok2 := h.startingSeq.Add(1)
+		deadline := time.After(3 * time.Second)
+		claimed := false
+		for !claimed {
+			select {
+			case <-sp.routerWakeCh:
+				var wg sync.WaitGroup
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					_, loaded := h.starting.LoadOrStore(key, tok2)
+					claimed = !loaded
+				}()
+				wg.Wait()
+			case <-deadline:
+				t.Fatalf("iter %d: timed out waiting for failover wake after lock release", i)
+			}
+		}
+		<-done1
+
+		got, ok := h.starting.Load(key)
+		if !ok || got != tok2 {
+			t.Fatalf("iter %d: old startConvWorker deleted newer lock: ok=%v got=%v want=%v", i, ok, got, tok2)
+		}
+		h.starting.CompareAndDelete(key, tok2)
+	}
+
+	// Token-mismatch safeguard: a stale goroutine exiting with tok1 cannot delete tok2.
+	conv, trig := seedDedicatedLarkConv(t, sp, h, "oc_stale_tok", larkOwner)
+	key := conv.convKey("")
+	sp.mu.Lock()
+	trig.ConvChannel = &convChannelTarget{Machine: "node-offline", Kind: "claude", Manual: false}
+	sp.mu.Unlock()
+	tok1 := h.startingSeq.Add(1)
+	tok2 := h.startingSeq.Add(1)
+	h.starting.Store(key, tok2)
+	h.startConvWorkerWithToken(conv, "", Worker{}, trig, larkBotRoute{}, tok1)
+	if got, ok := h.starting.Load(key); !ok || got != tok2 {
+		t.Fatalf("stale tok1 exit clobbered tok2: ok=%v got=%v want=%v", ok, got, tok2)
+	}
+	h.starting.CompareAndDelete(key, tok2)
 }

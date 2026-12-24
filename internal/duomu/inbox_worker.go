@@ -194,20 +194,33 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 		}
 	}
 	if !paused {
-		if _, starting := h.starting.LoadOrStore(key, struct{}{}); !starting {
+		tok := h.startingSeq.Add(1)
+		if _, starting := h.starting.LoadOrStore(key, tok); !starting {
 			var previous Worker
 			if w != nil {
 				previous = *w
 			}
-			go h.startConvWorker(c, topic, previous, t, botRoute)
+			go h.startConvWorkerWithToken(c, topic, previous, t, botRoute, tok)
 		}
 	}
 	return false
 }
 
 func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *Trigger, botRoute larkBotRoute) {
+	h.startConvWorkerWithToken(conv, topic, old, t, botRoute, 0)
+}
+
+func (h *extHost) startConvWorkerWithToken(conv InboxConv, topic string, old Worker, t *Trigger, botRoute larkBotRoute, tok uint64) {
 	key := conv.convKey(topic)
-	defer h.starting.Delete(key)
+	wakeAfterClear := false
+	defer func() {
+		if tok != 0 {
+			h.starting.CompareAndDelete(key, tok)
+		}
+		if wakeAfterClear {
+			h.sp.wakeRouterLoop()
+		}
+	}()
 	extMachine := h.convMachine(conv.Ext)
 	sameAlias := old.Name != "" && !old.Restricted && !old.FollowedFallback && workerMatchesAlias(&old, t.Alias)
 	if conv.Ext == larkBotID {
@@ -227,7 +240,7 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 		return
 	}
 	if _, err := h.s.herdr.machine(spec.Machine); err != nil {
-		h.handleConvStartError(conv, key, t, plan, attempted, err, true)
+		_, wakeAfterClear = h.handleConvStartError(conv, t, plan, attempted, err, true)
 		return // a dedicated request waits while its paired computer is disconnected
 	}
 	if plan.chosen == nil && t.Alias != "" && spec.Resume == "" {
@@ -260,7 +273,8 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 		err = <-started
 	}
 	if err != nil {
-		if h.handleConvStartError(conv, key, t, plan, attempted, err, false) {
+		if handled, wake := h.handleConvStartError(conv, t, plan, attempted, err, false); handled {
+			wakeAfterClear = wake
 			return
 		}
 		h.failConvStart(conv, t, err.Error())

@@ -149,25 +149,22 @@ func applyConvLaunchSpec(spec *SpawnSpec, conv InboxConv, plan *convLaunchPlan, 
 	return attempted
 }
 
-func (h *extHost) handleConvStartError(conv InboxConv, key string, t *Trigger, plan convLaunchPlan, attempted routerTargetRef, err error, disconnected bool) bool {
+func (h *extHost) handleConvStartError(conv InboxConv, t *Trigger, plan convLaunchPlan, attempted routerTargetRef, err error, disconnected bool) (handled, wake bool) {
 	canFallback := plan.autoFollow == nil && (plan.convCh == nil || !plan.convCh.Manual) && t.Alias == "" && !plan.botRoute.profile.Enabled
 	var offline *HerdrError
 	isOffline := disconnected || (errors.As(err, &offline) && offline.Code == "machine_offline")
 	if isOffline {
 		if canFallback && h.sp.dedicatedOfflineFallbackEnabled() &&
 			h.sp.tryAutoFallbackConvLaunch(conv, t, attempted, err.Error()) {
-			h.starting.Delete(key)
-			h.sp.wakeRouterLoop()
+			return true, true
 		}
-		return true
+		return true, false
 	}
 	if canFallback && isConvLaunchUnavailableErr(err) &&
 		h.sp.tryAutoFallbackConvLaunch(conv, t, attempted, err.Error()) {
-		h.starting.Delete(key)
-		h.sp.wakeRouterLoop()
-		return true
+		return true, true
 	}
-	return false
+	return false, false
 }
 
 func (h *extHost) clearConvLaunchFailureStateLocked(w *Worker, key string, t *Trigger) {
