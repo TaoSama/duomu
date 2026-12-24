@@ -68,7 +68,7 @@ func (h *extHost) notifyCredentialBlocked(convID, ref string) {
 }
 
 // Pending entries created by an older build still pass the check before
-// sending. Links Collie generated for those files have a signature by design.
+// sending. Links Duomu generated for those files have a signature by design.
 func (h *extHost) checkPendingLarkSend(c InboxConv, o *OutboxItem) error {
 	if !isLarkExtension(c.Ext) {
 		return nil

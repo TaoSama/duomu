@@ -62,7 +62,7 @@ func isConversationEntryForMemory(e *Entry) bool {
 
 // canPairUserWithCollie enforces the shared pairing rule across both in-memory
 // grouping and SQLite primary-key quote lookup: only valid non-removed Human
-// entries in the same normalized thread may pair with a Collie reply.
+// entries in the same normalized thread may pair with a Duomu reply.
 func canPairUserWithCollie(u, c *Entry) bool {
 	if !isConversationEntryForMemory(u) || u.Role != "user" || c == nil || c.Role != "collie" || c.Tone == dreamSkillCard {
 		return false
@@ -229,10 +229,10 @@ func assignUserGroups(entries []*Entry, threads []string, metas []userDeliveryMe
 }
 
 // groupConversationTurns pairs chronological conversation entries into turns:
-//  1. Explicit Collie Re.Entry pairs with that same-thread Human entry (and its
+//  1. Explicit Duomu Re.Entry pairs with that same-thread Human entry (and its
 //     confirmed delivery batch, if any); cross-thread quotes stay separate.
-//  2. Collie replies with non-human quotes (worker / timer) stay standalone.
-//  3. Unquoted Collie replies pair with the nearest earlier eligible unclaimed
+//  2. Duomu replies with non-human quotes (worker / timer) stay standalone.
+//  3. Unquoted Duomu replies pair with the nearest earlier eligible unclaimed
 //     same-thread Human batch/burst (skipping queued, unknown/failed, or
 //     later-delivered input).
 //  4. Remaining unclaimed Human entries collapse by input group into standalone
@@ -274,7 +274,7 @@ func groupConversationTurns(entries []*Entry, byEntry, byTrigger map[string]user
 	}
 
 	collieTurns := make([]*conversationTurn, n)
-	// Pass 1: Explicit Re.Entry Collie replies claim their same-thread quoted entry first.
+	// Pass 1: Explicit Re.Entry Duomu replies claim their same-thread quoted entry first.
 	for i, e := range entries {
 		if e.Role != "collie" || collieReplyTargetKind(e) != collieTargetUserEntry {
 			continue
@@ -299,7 +299,7 @@ func groupConversationTurns(entries []*Entry, byEntry, byTrigger map[string]user
 		collieTurns[i] = t
 	}
 
-	// Pass 2: Remaining Collie replies (non-human quotes stay standalone;
+	// Pass 2: Remaining Duomu replies (non-human quotes stay standalone;
 	// unquoted replies pair by delivery/adjacency in the same thread).
 	for i, e := range entries {
 		if e.Role != "collie" || collieTurns[i] != nil {
@@ -428,7 +428,7 @@ func selectAndOrderTurns(turns []conversationTurn, maxTurns int) []conversationT
 
 // selectTurnDisplayEntries returns up to recentMessageMaxAttachedUsers Human
 // entries (preserving an explicitly quoted Re.Entry when present) plus the
-// optional Collie reply, in chronological order.
+// optional Duomu reply, in chronological order.
 func selectTurnDisplayEntries(t conversationTurn) []*Entry {
 	users := t.Users
 	if len(users) > recentMessageMaxAttachedUsers {

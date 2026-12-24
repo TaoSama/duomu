@@ -63,7 +63,7 @@ func (s *Server) codexAppRows() []desktopRow {
 		projectCol = "COALESCE(project_id, '')"
 		rootsByProject = codexProjectRoots(db)
 	}
-	// No LIMIT: Collie's own workers are told apart in Go below, and they
+	// No LIMIT: Duomu's own workers are told apart in Go below, and they
 	// mustn't take the places of the App's threads; nor may the newer
 	// threads push out an automation's or a pinned thread.
 	q := `SELECT id, COALESCE(NULLIF(name,''), NULLIF(title,''), first_user_message), COALESCE(first_user_message, ''), cwd, rollout_path,
@@ -82,8 +82,8 @@ func (s *Server) codexAppRows() []desktopRow {
 		if res.Scan(&id, &title, &first, &cwd, &rollout, &created, &updated, &originator, &sectionID, &source, &projectID) != nil {
 			continue
 		}
-		// A Collie worker's thread, named by Codex after its task: listed
-		// as Collie's, not as the App's.
+		// A Duomu worker's thread, named by Codex after its task: listed
+		// as Duomu's, not as the App's.
 		if collieSession(first) || strings.TrimSpace(title) == "" {
 			continue
 		}
@@ -238,7 +238,7 @@ func codexTurnMarkers(b []byte) (started, ended int) {
 }
 
 // The Codex App's local message bus: its windows ask each other to run a turn
-// in a thread one of them owns; Collie joins as one more client. Frames are a
+// in a thread one of them owns; Duomu joins as one more client. Frames are a
 // 4-byte little-endian length and a JSON object; each request carries the
 // version the App expects for its method.
 func (s *Server) codexAppSock() string { return filepath.Join(s.codexHome(), "ipc", "ipc.sock") }
@@ -300,7 +300,7 @@ func (c *codexApp) read() (codexAppFrame, error) {
 }
 
 // request sends one request and waits for its answer. When the bus asks
-// whether Collie handles someone else's request, it says no at once.
+// whether Duomu handles someone else's request, it says no at once.
 func (c *codexApp) request(method string, params any, target string) (codexAppFrame, error) {
 	id := uuid4()
 	if err := c.write(codexAppFrame{Type: "request", RequestID: id, Method: method, Params: params, Version: codexAppVersions[method], TargetClientID: target}); err != nil {

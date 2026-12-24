@@ -53,7 +53,7 @@ type superView struct {
 	// ChatRevision changes after history is reclassified in bulk. Clients use
 	// it to discard paged history and reload an open topic.
 	ChatRevision int `json:"chat_revision,omitempty"`
-	// Pending: Collie's --opt and --check messages in chat:main still waiting on the human.
+	// Pending: Duomu's --opt and --check messages in chat:main still waiting on the human.
 	Pending      []PendingItem `json:"pending"`
 	OtherPending []PendingItem `json:"other_pending,omitempty"` // chat cards rendered outside the main thread
 	// InboxPending: unread, unmuted external conversations still awaiting review.
@@ -66,7 +66,7 @@ type superView struct {
 	LateReceipts    map[string]*deliveryReceipt `json:"late_receipts,omitempty"`
 	LateSummaries   map[string]*Entry           `json:"late_summaries,omitempty"`
 	Queued          int                         `json:"queued"`
-	// QueuedRouter: those waiting for Collie itself, not for a worker.
+	// QueuedRouter: those waiting for Duomu itself, not for a worker.
 	QueuedRouter int           `json:"queued_router"`
 	QuietChat    bool          `json:"quiet_chat,omitempty"`
 	Stashed      []StashedItem `json:"stashed"`
@@ -89,7 +89,7 @@ type superView struct {
 	// the main chat's topics (topics.go).
 	TopicsGoals bool        `json:"topics_goals,omitempty"`
 	Topics      []topicView `json:"topics,omitempty"`
-	// Follow: the next time Collie set itself to look at something again.
+	// Follow: the next time Duomu set itself to look at something again.
 	Follow *followView `json:"follow,omitempty"`
 	// Ended worker capping: beyond the newest endedWorkerSnapshotCap ended
 	// workers only a compact index is sent; workers=all restores the full list.
@@ -378,7 +378,7 @@ func (s *Server) superStateSnapshot(startup, allWorkers bool, res *routerListRes
 
 func (s *Server) superStateSnapshotCtx(ctx context.Context, startup, allWorkers bool, res *routerListResult) superView {
 	sp := s.sup
-	wb := s.workbenchOn() // before sp.mu: an extension's setting may ask where Collie runs
+	wb := s.workbenchOn() // before sp.mu: an extension's setting may ask where Duomu runs
 	promptButtons := s.ext.featureOn(featurePromptButtons)
 	promptButtonsRev := s.promptButtonsRevision()
 	inboxPend := s.inboxPending()
@@ -644,7 +644,7 @@ func (s *Server) superCompactState(allWorkers bool) superCompactView {
 
 func (s *Server) superCompactStateCtx(ctx context.Context, allWorkers bool) superCompactView {
 	sp := s.sup
-	wb := s.workbenchOn() // before sp.mu: an extension's setting may ask where Collie runs
+	wb := s.workbenchOn() // before sp.mu: an extension's setting may ask where Duomu runs
 	promptButtons := s.ext.featureOn(featurePromptButtons)
 	promptButtonsRev := s.promptButtonsRevision()
 	inboxPend := s.inboxPending()

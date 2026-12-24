@@ -286,7 +286,7 @@ func screenQueuedRaw(kind, screen string) []string {
 	}
 }
 
-// queuedEventID extracts the leading Collie event ID ("#tN") from a queued
+// queuedEventID extracts the leading Duomu event ID ("#tN") from a queued
 // preview's envelope, ignoring any event IDs mentioned later in the body text.
 func queuedEventID(item string) (string, bool) {
 	s := strings.TrimSpace(item)

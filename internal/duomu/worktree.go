@@ -34,7 +34,7 @@ const (
 	worktreeMaxSlugAttempts = 32
 )
 
-// ManagedWorktree is the durable Hub record of a Collie-created git worktree.
+// ManagedWorktree is the durable Hub record of a Duomu-created git worktree.
 type ManagedWorktree struct {
 	Machine        string    `json:"machine,omitempty"` // "" = hub machine
 	Repo           string    `json:"repo"`              // canonical main repository root on that machine
@@ -863,7 +863,7 @@ func evaluateAndReclaimWorktreeLocal(ctx context.Context, req worktreeReclaimReq
 		wtGitDir = filepath.Clean(wtGitDir)
 	}
 
-	// For Collie-managed records, verify the concrete linked-worktree identity
+	// For Duomu-managed records, verify the concrete linked-worktree identity
 	// token and admin dir match registration so a manually recreated worktree at
 	// the same path can never be mistaken for the original managed worktree.
 	if req.Managed {

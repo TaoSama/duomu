@@ -18,7 +18,7 @@ import (
 
 // The hub side of extensions (extensions/README.md): which are on and where
 // they run, one connection to each (through the process side, ext_proc.go),
-// and the calls Collie makes on them. What happens to their messages is in
+// and the calls Duomu makes on them. What happens to their messages is in
 // inbox.go.
 
 const (
@@ -489,7 +489,7 @@ func (h *extHost) wakeMachine(machine string) {
 	}
 }
 
-// featureOn: that part of Collie is enabled (by default or turned on in 接入).
+// featureOn: that part of Duomu is enabled (by default or turned on in 接入).
 func (h *extHost) featureOn(name string) bool {
 	return h != nil && h.setting(name).Enabled
 }
@@ -892,7 +892,7 @@ func (r *extRun) handle(ctx context.Context, method string, params json.RawMessa
 	case extproto.MChannelReceive:
 		r.h.rememberActivity(r.man.ID)
 		if !r.man.has(capReceive) {
-			return struct{}{}, nil // it said it doesn't: Collie reads its archive instead
+			return struct{}{}, nil // it said it doesn't: Duomu reads its archive instead
 		}
 		var in extproto.Receive
 		if err := json.Unmarshal(params, &in); err != nil {

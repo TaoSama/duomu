@@ -23,7 +23,7 @@ import (
 )
 
 // External sessions are claude / codex / agy running in an ordinary terminal
-// (iTerm, VS Code, tmux, an SSH session…) rather than inside herdr. Collie
+// (iTerm, VS Code, tmux, an SSH session…) rather than inside herdr. Duomu
 // cannot type into those terminals, but every agent keeps its conversation on
 // disk, so it can show them read-only, and take one over: stop the original
 // process and resume the same conversation in a herdr pane, where it becomes
@@ -55,7 +55,7 @@ type External struct {
 	Live bool `json:"live"`
 	// CanTakeOver: it can be continued in a herdr pane from here.
 	CanTakeOver bool `json:"can_take_over,omitempty"`
-	// CanStop: an active Collie-started headless turn can be stopped here.
+	// CanStop: an active Duomu-started headless turn can be stopped here.
 	CanStop bool `json:"can_stop,omitempty"`
 	// Alias: the launcher alias it was started through, to take it over
 	// through; AliasChoices: the aliases that fit as well, when they differ.
@@ -492,8 +492,8 @@ func (s *Server) discoverExternalSessions() ([]*External, bool) {
 	}
 	desktopRegs := filterExternalClaudeRegs(ps, regs, listed, s.headless.running)
 	list = append(list, s.desktopSessions(desktopRegs, listed, now)...)
-	// Collie's own workers (a herdr pane while they run, its history after)
-	// are listed as Collie's, not as the computer's other sessions.
+	// Duomu's own workers (a herdr pane while they run, its history after)
+	// are listed as Duomu's, not as the computer's other sessions.
 	var codexAuto, codexPin map[string]bool
 	claudeSched := map[string]map[string]bool{}
 	claudeScheduled := func(dir, session string) bool {
@@ -681,8 +681,8 @@ func (s *Server) listExternal(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"sessions": all})
 }
 
-// filterCollieExternal removes sessions dispatched or owned by Collie (active
-// and ended workers, dedicated extension workers, Router, and Collie-owned
+// filterCollieExternal removes sessions dispatched or owned by Duomu (active
+// and ended workers, dedicated extension workers, Router, and Duomu-owned
 // history/lifecycle rows) so /api/external only reports external sessions.
 func (s *Server) filterCollieExternal(list []*External) []*External {
 	if len(list) == 0 {
@@ -1069,8 +1069,8 @@ func filterExternalClaudeRegs(ps map[int]*proc, regs map[int]*claudeReg, listed 
 	return out
 }
 
-// collieSession: a conversation Collie started, recognised by its first
-// message (a worker's brief, or the event batches Collie delivers).
+// collieSession: a conversation Duomu started, recognised by its first
+// message (a worker's brief, or the event batches Duomu delivers).
 func collieSession(title string) bool {
 	t := strings.TrimSpace(title)
 	return strings.HasPrefix(t, "[collie]") || strings.HasPrefix(t, workerBriefStart)

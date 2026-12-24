@@ -153,7 +153,7 @@ func (s *Server) superSettings(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// superSeen: a page of Collie is open in front of you. Its origin goes in
+// superSeen: a page of Duomu is open in front of you. Its origin goes in
 // the notifications' link.
 func (s *Server) superSeen(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -174,7 +174,7 @@ func (s *Server) superSeen(w http.ResponseWriter, r *http.Request) {
 
 const chatHistoryPageSize = 120
 
-// superEarlier pages through Collie's chat, oldest first. Around starts
+// superEarlier pages through Duomu's chat, oldest first. Around starts
 // a bounded window at a jump target; before and after extend either edge.
 func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()

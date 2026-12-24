@@ -212,7 +212,7 @@ func readCompleteLines(path string, start, size int64) ([]byte, int64, bool) {
 }
 
 // workDirOf finds the checkout enclosing a path from a transcript. Agent and
-// Collie state directories, and the home directory itself, are no project.
+// Duomu state directories, and the home directory itself, are no project.
 func (s *Server) workDirOf(candidate string) workDir {
 	path := filePath(unquoteArg(candidate))
 	if strings.HasPrefix(path, "~/") && s.home != "" {

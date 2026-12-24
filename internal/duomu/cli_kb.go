@@ -49,7 +49,7 @@ func cliKBStatus(_ []string) error {
 	return nil
 }
 
-// kbListParams is the parsed form of `collie kb list` arguments.
+// kbListParams is the parsed form of `duomu kb list` arguments.
 type kbListParams struct {
 	Kind  string
 	Limit int
@@ -97,7 +97,7 @@ func cliKBList(args []string) error {
 	return nil
 }
 
-// kbSearchParams is the parsed form of `collie kb search` arguments.
+// kbSearchParams is the parsed form of `duomu kb search` arguments.
 type kbSearchParams struct {
 	Kind  string
 	JSON  bool
@@ -171,7 +171,7 @@ func cliKBShow(args []string) error {
 	return err
 }
 
-// kbNoteParams is the parsed form of `collie kb note` arguments.
+// kbNoteParams is the parsed form of `duomu kb note` arguments.
 type kbNoteParams struct {
 	ObjectID string
 	Text     string

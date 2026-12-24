@@ -194,7 +194,7 @@ func (d dialogSelection) pick(a Approval) (Choice, bool) {
 }
 
 // submitPaneDialog keeps ordinary human reads and writes on the pane's node.
-// Auto-approve beforeSend gates and Collie-family grant creation force the
+// Auto-approve beforeSend gates and Duomu-family grant creation force the
 // hub's final re-read. An older node's missing route falls back to routed calls.
 func (s *Server) submitPaneDialog(ctx context.Context, pane string, selection dialogSelection) (dialogPick, error) {
 	local, machine := split(pane)

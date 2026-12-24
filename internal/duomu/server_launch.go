@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// Agent kinds Collie offers in its launcher, mapped to herdr's --kind values.
+// Agent kinds Duomu offers in its launcher, mapped to herdr's --kind values.
 // resumeArgs open an agent on an earlier conversation of its own.
 func resumeArgs(agent, session string) []string {
 	if session == "" {

@@ -79,7 +79,7 @@ func (sp *Super) agentList(ctx context.Context) ([]Agent, bool) {
 	return list, err == nil
 }
 
-// byName is the named agents in list: Collie's workers, and the Router as routerName.
+// byName is the named agents in list: Duomu's workers, and the Router as routerName.
 func (sp *Super) byName(list []Agent) map[string]liveAgent {
 	m := map[string]liveAgent{}
 	router := sp.routerAgent()

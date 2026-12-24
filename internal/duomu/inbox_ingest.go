@@ -137,7 +137,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		}
 		checkedOurs = true
 		if keep {
-			keep = !ours // Collie's own answer is already shown as sent.
+			keep = !ours // Duomu's own answer is already shown as sent.
 		}
 	}
 	manualSelfReply := false

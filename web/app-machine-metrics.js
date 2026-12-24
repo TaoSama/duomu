@@ -25,7 +25,7 @@ duomuApp.register(function* (shared) {
 
   // ───────────────────────────── computer cards
   // Each computer's CPU, memory, network, tokens and disk over the last hour,
-  // as its collie samples them (GET /api/sysmon, routed to the computer).
+  // as its duomu samples them (GET /api/sysmon, routed to the computer).
   // Only the samples after the last one held are asked for again.
   const SYS_SPAN = 3600; // seconds a card draws
   const SYS_ASK_MS = 8000; // a computer slower than this keeps its last report
@@ -170,7 +170,7 @@ duomuApp.register(function* (shared) {
 
   // Asked at most every 9 s (each ask ends within SYS_ASK_MS, so they never
   // pile up); a computer that doesn't answer keeps what it said last, and one
-  // whose collie is too old to say anything shows no figures.
+  // whose duomu is too old to say anything shows no figures.
   async function pollSysmon(ids) {
     sysmAt = Date.now();
     for (const id of sysm.keys()) if (!ids.includes(id)) sysm.delete(id);

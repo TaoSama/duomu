@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-// Collie's memory files, readable and editable from the web UI.
+// Duomu's memory files, readable and editable from the web UI.
 
 type memFile struct {
 	Name     string        `json:"name"`

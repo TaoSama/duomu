@@ -333,7 +333,7 @@ func cliUpdateSkipTier(c Choice) int {
 
 // autoSkipRouterUpdate probes a blocked Router pane (read-only, no unfold) and
 // auto-skips recognized CLI update prompts when AutoApproveCommand is enabled.
-// A lark-cli command is automated only by its own explicit Collie family grant;
+// A lark-cli command is automated only by its own explicit Duomu family grant;
 // other command approvals, folder trust, and login remain manual.
 func (sp *Super) autoSkipRouterUpdate(ctx context.Context, pane string) {
 	if pane == "" {

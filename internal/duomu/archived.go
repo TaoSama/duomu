@@ -11,7 +11,7 @@ import (
 )
 
 // Codex and Antigravity have an archive of their own. A session archived
-// there (in the app or in the terminal) leaves Collie's lists, and comes back
+// there (in the app or in the terminal) leaves Duomu's lists, and comes back
 // once it is unarchived:
 //
 //   - Codex: threads.archived = 1 in <CODEX_HOME>/state_<n>.sqlite; its log

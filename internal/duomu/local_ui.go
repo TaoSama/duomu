@@ -74,7 +74,7 @@ func localNodeProxy(hub string) string {
 
 // startLocalUI makes the hub's web UI available at http://127.0.0.1:<port> on
 // this computer, and returns that address ("" if it isn't serving). Browsers
-// treat 127.0.0.1 as a secure origin, so Chrome offers "Install Collie" (a
+// treat 127.0.0.1 as a secure origin, so Chrome offers "Install Duomu" (a
 // Dock app) and notifications work, which they don't on the hub's plain-HTTP
 // LAN address. Each browser still signs in on its own; this only forwards.
 //
@@ -160,7 +160,7 @@ func startLocalUI(ctx context.Context, addr, hub string, srv *Server, api http.H
 	return local
 }
 
-// Only rebase Collie's generated policy, leaving any other proxy policy
+// Only rebase Duomu's generated policy, leaving any other proxy policy
 // in place. The hub still checks the lease against its own origin.
 func rebaseLocalPreview(h http.Header, origin, scope string) {
 	policies := h.Values("Content-Security-Policy")

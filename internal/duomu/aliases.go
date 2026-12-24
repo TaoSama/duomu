@@ -25,7 +25,7 @@ import (
 //	alias ccf='ANTHROPIC_BASE_URL=https://… claude --model fable[1m]'
 //
 // Each computer reads its own by running its interactive shell, so whatever
-// the rc file sources counts too; Collie can then launch through the alias
+// the rc file sources counts too; Duomu can then launch through the alias
 // instead of a bare `claude`, which would miss the alias's environment.
 
 // LauncherAlias is one alias that starts claude, codex or agy. Secret-looking

@@ -17,13 +17,13 @@ import (
 // keeps the cookies its site sets (workbench_jar.go) and sends them on, so a
 // login made on one device holds on all of them.
 //
-// Each module gets a host of its own: it is a different origin from Collie
-// and from the other modules, so the site's scripts reach neither Collie's
-// API (whose cookie is for Collie's host only) nor another module's login.
-// The way in is a ticket: the Collie page asks for one (POST /api/wb/enter),
+// Each module gets a host of its own: it is a different origin from Duomu
+// and from the other modules, so the site's scripts reach neither Duomu's
+// API (whose cookie is for Duomu's host only) nor another module's login.
+// The way in is a ticket: the Duomu page asks for one (POST /api/wb/enter),
 // the frame opens /__collie/enter?t=… on the module's host, and the hub
 // swaps the ticket for a session cookie of that host. The wb domain must be
-// on the same site as Collie (c.example.com and *.wb.example.com): the
+// on the same site as Duomu (c.example.com and *.wb.example.com): the
 // session cookie is SameSite=Lax, which an embedded frame of another site
 // does not get.
 
@@ -151,7 +151,7 @@ func (s *Server) wbProxyHost(r *http.Request) (string, bool) {
 	return label, ok && label != "" && !strings.Contains(label, ".")
 }
 
-// wbProxyURL uses the scheme and port of the request to Collie.
+// wbProxyURL uses the scheme and port of the request to Duomu.
 func (s *Server) wbProxyURL(r *http.Request, host string) string {
 	port := ""
 	if _, p, err := net.SplitHostPort(r.Host); err == nil {
@@ -363,7 +363,7 @@ func (s *Server) serveWBProxy(w http.ResponseWriter, r *http.Request, host strin
 }
 
 // wbOwnRequest: a request a page of the module made, or a navigation to it
-// (the Collie page opening the frame, a link). Browsers say where a request
+// (the Duomu page opening the frame, a link). Browsers say where a request
 // comes from in Sec-Fetch-Site; a WebSocket also carries its Origin.
 func wbOwnRequest(r *http.Request, self string) bool {
 	if r.Header.Get("Upgrade") != "" {

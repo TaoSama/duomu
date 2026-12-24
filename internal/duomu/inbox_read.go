@@ -103,8 +103,8 @@ func (s *Server) inboxRead(w http.ResponseWriter, r *http.Request) {
 }
 
 // Read state (extensions/README.md §2, capability read): the chat app's
-// own unread counts come in every extReadEvery and stand over Collie's;
-// what you read in Collie stays read (InboxConv.ReadBase), and is marked
+// own unread counts come in every extReadEvery and stand over Duomu's;
+// what you read in Duomu stays read (InboxConv.ReadBase), and is marked
 // read in the app as well when the extension's read-back switch is on.
 
 const (
@@ -371,7 +371,7 @@ func (st *extStore) appRead(ext string, counts map[string]extproto.ChatRead) {
 	}
 }
 
-// readConvs marks conversations read in Collie, and in their apps where
+// readConvs marks conversations read in Duomu, and in their apps where
 // read-back is on. It returns the IDs marked locally and the IDs whose local
 // mark failed (missing conversation or storage error).
 func (h *extHost) readConvs(ids []string) (marked []string, failed []string) {

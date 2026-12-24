@@ -113,7 +113,7 @@ var claudeCLIFiles = struct {
 }{m: map[string]claudeCLIMeta{}}
 
 // claudeCLIRows lists recent Claude Code CLI sessions outside herdr, skipping
-// those already listed by Claude Desktop and Collie's own workers.
+// those already listed by Claude Desktop and Duomu's own workers.
 func (s *Server) claudeCLIRows(desktop []desktopRow) []desktopRow {
 	seen := map[string]bool{}
 	for _, d := range desktop {

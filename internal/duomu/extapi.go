@@ -319,7 +319,7 @@ func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
 // extLogin takes one step of the sign-in: a QR code to scan, until done.
 func (s *Server) extLogin(w http.ResponseWriter, r *http.Request) {
 	// Secret: a key you pasted (kind "secret"). It goes to the extension,
-	// which keeps it with connector.secrets; Collie never logs or stores it.
+	// which keeps it with connector.secrets; Duomu never logs or stores it.
 	var body extLoginInput
 	if !decode(w, r, &body) {
 		return

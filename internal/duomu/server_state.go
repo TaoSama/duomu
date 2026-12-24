@@ -44,7 +44,7 @@ type AgentView struct {
 	IsRouter        bool       `json:"is_router"`
 	WorkerShell     bool       `json:"worker_shell,omitempty"` // a running worker's shell pane while its agent starts (ended leftovers stay visible)
 	Machine         string              `json:"machine"`
-	Run             *[2]string          `json:"run,omitempty"` // model, effort: its latest reply's, else what Collie started it with
+	Run             *[2]string          `json:"run,omitempty"` // model, effort: its latest reply's, else what Duomu started it with
 	PendingSwitch   *pendingModelSwitch `json:"pending_switch,omitempty"`
 	SwitchFailure   *modelSwitchFailure `json:"switch_failure,omitempty"`
 	Context         *ctxUsage           `json:"context,omitempty"`
@@ -495,7 +495,7 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 		return err
 	}
 
-	// Collie's chat/decisions first: it is quick, and a message or dismiss
+	// Duomu's chat/decisions first: it is quick, and a message or dismiss
 	// should show before the slower look across every computer's sessions.
 	if err := sendSuper(); err != nil {
 		return

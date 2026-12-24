@@ -16,7 +16,7 @@ import (
 
 // Snapshots of "keep" modules: router/wb/<id>/<YYYY-MM-DD>.md, one a day at
 // most, written only when the content changed, kept wbSnapKeep. The router
-// folder travels to wherever Collie runs, so the dream reads them there and
+// folder travels to wherever Duomu runs, so the dream reads them there and
 // distills what lasts into memory/notes/wb-<id>.md (wb-private-<id>.md for
 // sensitive modules). router/wb/index.md lists the modules for it.
 
@@ -242,7 +242,7 @@ func (wb *workbench) refreshIndex() {
 }
 
 // writeIndex lists the modules shared with agents for the dream (and for
-// Collie, which can read the folder): router/wb/index.md.
+// Duomu, which can read the folder): router/wb/index.md.
 func (wb *workbench) writeIndex() error {
 	var b strings.Builder
 	b.WriteString("# 工作台里共享给 Agent 的模块（hub 自动生成）\n\n")

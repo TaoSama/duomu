@@ -187,7 +187,7 @@ func (s *Server) servePreview(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		setPreviewPolicy(h, origin+previewPrefix+token+"/")
-		h.Del("X-Frame-Options") // The Collie app can also frame a preview on a linked hub.
+		h.Del("X-Frame-Options") // The Duomu app can also frame a preview on a linked hub.
 	}
 	h.Set("Content-Type", contentType)
 	if isHTML {

@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// What goes wrong under Collie goes to whoever can deal with it. Collie
+// What goes wrong under Duomu goes to whoever can deal with it. Duomu
 // retries what passes by itself (a computer reconnecting, a name in use);
 // the Router hears what needs a decision (a worker that failed, a name it
 // asked for that was taken); the human hears only what is theirs to fix, or
@@ -18,7 +18,7 @@ import (
 const routerFailsToTell = 3
 
 // routerLaunchFailedLocked counts a failed Router launch and returns what to
-// tell the human, or "" while Collie keeps trying by itself.
+// tell the human, or "" while Duomu keeps trying by itself.
 func (sp *Super) routerLaunchFailedLocked(machine string, err error) string {
 	sp.routerFails++
 	log.Printf("router: launch failed (%d in a row): %v", sp.routerFails, err)

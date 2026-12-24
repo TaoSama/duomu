@@ -68,7 +68,7 @@ func (sp *Super) unavailableReceiptsLocked(list []*Trigger, reason, pane string)
 		r.State, r.Reason, r.PaneID, r.Finished = "failed", reason, pane, receiptTime()
 		if t.Source == "router" {
 			// Keep the original destination's result while routing the same
-			// trigger back to Collie for follow-up.
+			// trigger back to Duomu for follow-up.
 			r.RoutedBack = true
 			r.Reason += "，已转回 Duomu"
 			t.Targets = replace(t.Targets, r.Target, routerName)
@@ -151,8 +151,8 @@ func (sp *Super) deliveryPromptWithTail(target, bin string, list []*Trigger, lar
 			b.WriteString(t.Source)
 		} else {
 			fmt.Fprintf(&b, "%s · %s", t.Thread, t.Source)
-			if t.From != "" {
-				fmt.Fprintf(&b, " · from %s", t.From)
+			if from := displayRouterActor(t.From); from != "" {
+				fmt.Fprintf(&b, " · from %s", from)
 			}
 			if t.Title != "" {
 				fmt.Fprintf(&b, "「%s」", t.Title)

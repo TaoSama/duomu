@@ -22,7 +22,7 @@ func agentStopLine(screen, summary string) string {
 	start := 0
 	for i, l := range lines {
 		if strings.Contains(l, workerResumeMark) {
-			start = i + 1 // what is above was handled when Collie said to carry on
+			start = i + 1 // what is above was handled when Duomu said to carry on
 		}
 	}
 	type candidate struct {

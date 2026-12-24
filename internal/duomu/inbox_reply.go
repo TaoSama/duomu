@@ -14,7 +14,7 @@ import (
 	"github.com/TaoSama/duomu/internal/extproto"
 )
 
-// convSendCaps reports how Collie can send into c:
+// convSendCaps reports how Duomu can send into c:
 //   - sendAs: "self" (signed-in human, e.g. Feishu), "bot" (bound bot, e.g. WeChat), or "none"
 //   - sendMedia: "all" (images and files), "images", or "none" (text only)
 //   - noFooter: true when the extension suppresses the AI footer (e.g. WeChat)

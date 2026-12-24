@@ -78,7 +78,7 @@ type InboundMessage struct {
 
 // InboundContent is what a message's items carry.
 type InboundContent struct {
-	// Text goes to Collie, with a delimited quote prefix when present.
+	// Text goes to Duomu, with a delimited quote prefix when present.
 	Text string
 	// OwnText is the sender's own words without the quote; it keeps
 	// deterministic identities stable.

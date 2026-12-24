@@ -49,7 +49,7 @@ func (s *Server) interruptExternalProcess(ctx context.Context, e *External) erro
 }
 
 // stopExternalForHandover stops an external source before the new agent starts.
-// Collie-started headless turns get their manager stop; ordinary CLI processes
+// Duomu-started headless turns get their manager stop; ordinary CLI processes
 // get the SIGINT/SIGTERM path. Desktop app rows are not signalled: killing the
 // whole app from here is not a safe migration.
 func (s *Server) stopExternalForHandover(ctx context.Context, e *External) error {

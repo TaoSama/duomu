@@ -20,13 +20,13 @@ import (
 	"time"
 )
 
-// Collie (the router) and its dreams can run on a computer that joined the
+// Duomu (the router) and its dreams can run on a computer that joined the
 // hub instead of on the hub itself: Settings.RouterMachine. The hub's
 // ~/.duomu/router stays the copy everything here reads and writes (ROUTER.md,
 // memory/, the memory page, dreams); routerSync mirrors it both ways with the
 // same folder on that computer, where the agent works in it.
 
-// routerSyncEvery is how often the hub pulls what Collie wrote on its computer.
+// routerSyncEvery is how often the hub pulls what Duomu wrote on its computer.
 const routerSyncEvery = 10 * time.Second
 
 // routerSyncMinGap bounds CLI-triggered full-directory syncs so bursts coalesce
@@ -71,7 +71,7 @@ type routerSync struct {
 	timer    *time.Timer
 	timerGen uint64
 
-	// A rewritten ROUTER.md Collie on another computer should re-read. It
+	// A rewritten ROUTER.md Duomu on another computer should re-read. It
 	// reads its own computer's copy, so the asking waits for a sync to that
 	// computer that started after the write. rereadGen counts every write
 	// and fresh read: a sync asks only if neither happened while it ran.
@@ -81,7 +81,7 @@ type routerSync struct {
 	rereadFor string // the computer it is for
 	rereadGen uint64
 	// markGen counts writes of routerReadFile; asked is the last request
-	// checked against it, once on Collie's computer.
+	// checked against it, once on Duomu's computer.
 	markGen uint64
 	asked   []byte
 }
@@ -110,7 +110,7 @@ func (rs *routerSync) stopTimerLocked() {
 	rs.timerGen++
 }
 
-// routerMachineLocked: where Collie is set to run, "" for the hub. It takes
+// routerMachineLocked: where Duomu is set to run, "" for the hub. It takes
 // effect at the next launch; until then routerOn says where it runs.
 func (sp *Super) routerMachineLocked() string { return sp.effectiveRouterSettingsLocked().Machine }
 
@@ -165,7 +165,7 @@ func (sp *Super) routerCwd(machine string) string {
 	return dir
 }
 
-// syncRouter brings the hub's router folder and the one on Collie's computer
+// syncRouter brings the hub's router folder and the one on Duomu's computer
 // level, waiting for a sync already under way. Nothing to do on the hub.
 func (sp *Super) syncRouter(ctx context.Context) error {
 	machine := sp.routerOn()
@@ -446,7 +446,7 @@ func (sp *Super) saveSyncBase(machine string, base map[string]string) {
 
 // planRouterSync is the three-way merge of the two copies against base. With
 // no base (a computer never synced with) the hub's copy is the truth: the
-// other side may hold files Collie long since moved or removed.
+// other side may hold files Duomu long since moved or removed.
 // It returns what to send to the node, what to apply here, and the new base.
 func planRouterSync(local, remote map[string]routerFile, base map[string]string) (push, pull routerChanges, next map[string]string) {
 	push.Put, pull.Put, next = map[string]routerFile{}, map[string]routerFile{}, map[string]string{}
@@ -460,7 +460,7 @@ func planRouterSync(local, remote map[string]routerFile, base map[string]string)
 		seen[p] = true
 	}
 	for p := range seen {
-		if p == routerReadFile { // the hub's own record of what Collie read
+		if p == routerReadFile { // the hub's own record of what Duomu read
 			continue
 		}
 		l, lok := local[p]
@@ -633,7 +633,7 @@ func routerPath(dir, rel string) (string, error) {
 	return filepath.Join(dir, filepath.FromSlash(clean)), nil
 }
 
-// routerContext is checkHandover's reading of Collie's context, wherever it runs.
+// routerContext is checkHandover's reading of Duomu's context, wherever it runs.
 func (sp *Super) routerContext(ctx context.Context, machine, kind, session, pane string) ctxUsage {
 	cwd := sp.routerCwd(machine)
 	if machine == "" {
@@ -652,7 +652,7 @@ func (sp *Super) routerContext(ctx context.Context, machine, kind, session, pane
 	return u
 }
 
-// remoteMessages reads an ended session of Collie's on another computer, for
+// remoteMessages reads an ended session of Duomu's on another computer, for
 // the dream's input.
 func (sp *Super) remoteMessages(ctx context.Context, e *Ended) transcriptPage {
 	client, err := sp.s.herdr.Client(e.Machine)

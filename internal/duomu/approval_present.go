@@ -92,7 +92,7 @@ func presentedCommandChoices(choices []Choice, family, boundary string) []Choice
 }
 
 // configureDialogAsk records the raw-screen signature but presents the safe
-// Collie-managed choice set. Origin is not part of the signature.
+// Duomu-managed choice set. Origin is not part of the signature.
 func configureDialogAsk(ask *DialogAsk, a Approval) {
 	ask.Sig = askSig(a)
 	ask.Family, ask.Boundary = commandPresentation(a)

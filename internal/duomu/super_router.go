@@ -216,7 +216,7 @@ func (sp *Super) RestartRouter(ctx context.Context) error {
 	return closeErr
 }
 
-// followLocked is the soonest one-off timer Collie set itself ("in 30m",
+// followLocked is the soonest one-off timer Duomu set itself ("in 30m",
 // "at …"): a follow-up. Routines like a weekday check are not one.
 func (sp *Super) followLocked() *followView {
 	var f *followView
@@ -293,7 +293,7 @@ func (sp *Super) writeRouterFilesFor(targetMachine *string) error {
 	if machine == "" {
 		rs.reread, rs.rereadFor, rs.asked = nil, "", []byte(doc)
 		sp.routerDocChanged(dir, []byte(doc))
-	} else { // Collie reads its computer's copy: ask once a sync has sent this one
+	} else { // Duomu reads its computer's copy: ask once a sync has sent this one
 		rs.reread, rs.rereadFor = []byte(doc), machine
 	}
 	rs.rereadMu.Unlock()
@@ -425,7 +425,7 @@ func (sp *Super) routerLaunchLocked() routerLaunch {
 func (sp *Super) routerOnLocked() string { return sp.routerLaunchLocked().Machine }
 
 // noteAliasFallback: the alias asked for could not be used and the agent
-// starts plainly; the record says so, so Collie shows as waiting for a restart.
+// starts plainly; the record says so, so Duomu shows as waiting for a restart.
 func (sp *Super) noteAliasFallback(machine, asked string, used *LauncherAlias) {
 	if asked == "" || used != nil {
 		return

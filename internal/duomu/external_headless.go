@@ -21,7 +21,7 @@ import (
 )
 
 // Exited external CLI sessions (Claude Code and Antigravity) can continue in
-// place without moving into herdr: Collie runs one headless turn at a time per
+// place without moving into herdr: Duomu runs one headless turn at a time per
 // session and lets streamExternal tail the agent's own transcript on disk.
 // Running a headless turn against a live interactive session splits or corrupts
 // its transcript, so every turn hard-checks liveness / presence locks first.

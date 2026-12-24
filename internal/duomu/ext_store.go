@@ -44,14 +44,14 @@ type InboxConv struct {
 	// AtMe: an unread message @-mentions you, or everyone.
 	AtMe bool `json:"at_me,omitempty"`
 	// AppUnread: the chat app's own unread count (capability read), counted
-	// up between its reports; ReadBase: how much of it you read in Collie
+	// up between its reports; ReadBase: how much of it you read in Duomu
 	// without the app knowing. Unread is AppUnread - ReadBase.
 	AppUnread   int                               `json:"app_unread,omitempty"`
 	ReadBase    int                               `json:"read_base,omitempty"`
 	ReadSource  *extproto.InboxReadBoundary       `json:"read_source,omitempty"`
 	ReadThrough *extproto.InboxPosition           `json:"read_through,omitempty"`
 	ReadTopics  map[string]extproto.InboxPosition `json:"read_topics,omitempty"`
-	// Muted in the chat app: never an alert in Collie, its unread count grey.
+	// Muted in the chat app: never an alert in Duomu, its unread count grey.
 	Muted bool `json:"muted,omitempty"`
 	// Folded away in the chat app's list: left out of the inbox list.
 	Folded bool `json:"folded,omitempty"`
@@ -82,7 +82,7 @@ type InboxConv struct {
 	// The messages handed over so far (the next request carries what came after).
 	Handed time.Time `json:"handed,omitempty"`
 	// LastSelfReplyAt records the human's latest manual reply in this
-	// conversation (excluding Collie's own echo), persisted even when On=false.
+	// conversation (excluding Duomu's own echo), persisted even when On=false.
 	LastSelfReplyAt  time.Time            `json:"last_self_reply_at,omitzero"`
 	TopicSelfReplyAt map[string]time.Time `json:"topic_self_reply_at,omitempty"`
 }
@@ -103,7 +103,7 @@ func latestTopicTarget(id string, message extproto.LarkMessage) *inboxTopicTarge
 
 func (c *InboxConv) thread() string { return extThreadPrefix + c.ID }
 
-// markRead: you have read it in Collie. The app's count stays where it is
+// markRead: you have read it in Duomu. The app's count stays where it is
 // until the app is told or you read it there.
 func (c *InboxConv) markRead() {
 	if source := c.ReadSource; source != nil {
@@ -116,7 +116,7 @@ func (c *InboxConv) markRead() {
 
 // appRead takes the chat app's unread count and, when it knows, whether an
 // unread message @-mentions you; false when nothing changed.
-// A count under what you read in Collie means you read on there: the base
+// A count under what you read in Duomu means you read on there: the base
 // follows it down.
 func (c *InboxConv) appRead(n int, atMe *bool) bool {
 	was := *c
@@ -251,11 +251,11 @@ type InboxMsg struct {
 	Avatar     string                  `json:"avatar,omitempty"` // the sender's picture: the source's address, the hub's on the page
 	Mine       bool                    `json:"mine,omitempty"`
 	AtMe       bool                    `json:"at_me,omitempty"`
-	// Human: sent directly by the signed-in human from Collie's inbox (no AI badge).
+	// Human: sent directly by the signed-in human from Duomu's inbox (no AI badge).
 	Human bool   `json:"human,omitempty"`
 	Text  string `json:"text"`
-	Ref   string `json:"ref,omitempty"` // a send of Collie's: its outbox ref
-	// Bot: Collie's answer, sent from your account (it ends in the footer).
+	Ref   string `json:"ref,omitempty"` // a send of Duomu's: its outbox ref
+	// Bot: Duomu's answer, sent from your account (it ends in the footer).
 	Bot  bool                  `json:"bot,omitempty"`
 	View *extproto.MessageView `json:"view,omitempty"`
 }
@@ -282,7 +282,7 @@ func newExtStore(db *sql.DB) *extStore {
 		searchCache: inboxSearchCache{gate: make(chan struct{}, 1)},
 	}
 	loadRows(db, `SELECT data FROM ext_convs`, func(c *InboxConv) { st.convs[c.ID] = c })
-	// Saved before Collie's answers moved a chat's last message on: catch up with them.
+	// Saved before Duomu's answers moved a chat's last message on: catch up with them.
 	for id, c := range st.convs {
 		if at, line := latestLine(st.msgs(id, c.LastAt)); at.After(c.LastAt) && line != "" {
 			c.LastAt, c.Preview, c.LatestTopic = at, line, nil

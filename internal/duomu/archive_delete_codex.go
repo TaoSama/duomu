@@ -149,7 +149,7 @@ func codexArchivedFiles(ctx context.Context, root *os.Root, configuredHome strin
 	if !validCodexDeleteID(id) {
 		return files, errArchiveIdentity
 	}
-	// Collie can automatically archive a stopped CLI thread without
+	// Duomu can automatically archive a stopped CLI thread without
 	// moving it into the native archive directory.
 	localOnly := target.AutoReason != "" && !target.StoppedAt.IsZero() && !target.ArchivedAt.IsZero() && target.NativeAt.IsZero()
 	indexedRel := ""

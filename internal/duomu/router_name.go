@@ -8,7 +8,7 @@ import (
 )
 
 // The Router's herdr name is routerName unless herdr would not give it that
-// name at launch: another agent had it. Collie then keeps that agent if it is
+// name at launch: another agent had it. Duomu then keeps that agent if it is
 // a Router that was alive all along (out of sight while its computer
 // reconnected), or names the new one "collie-2", "collie-3", …. Everywhere
 // else the Router is routerName: liveAgents maps whichever agent has its
@@ -65,7 +65,7 @@ func (sp *Super) routerPane(ctx context.Context) string {
 }
 
 // isRouterAgent reports whether a is a live Router named name on machine in cwd.
-// Another agent (e.g. a dev Collie sharing herdr) with the same name in another
+// Another agent (e.g. a dev Duomu sharing herdr) with the same name in another
 // folder or on another computer does not match.
 func (h *Herdr) isRouterAgent(a Agent, name, machine, cwd string) bool {
 	return deref(a.Name) == name && a.Agent != nil && machineOf(a.PaneID) == machine && h.samePath(machine, deref(a.Cwd), cwd)
@@ -82,7 +82,7 @@ func nameTaken(err error) bool {
 
 // settleNameTaken runs when the Router just started in paneID (workspace
 // wsID) could not be named routerName. If the agent with that name is a
-// Router in the Router's folder on the same computer, it is the one Collie
+// Router in the Router's folder on the same computer, it is the one Duomu
 // keeps: the new workspace is closed, so two Routers never take the same
 // events. Otherwise the new agent gets the first spare name. It returns the
 // name the Router now has.

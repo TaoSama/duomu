@@ -18,7 +18,7 @@ const (
 	serviceSkipped
 )
 
-// migrationStatus records the outcome of startup self-migration from Collie to
+// migrationStatus records the outcome of startup self-migration from Duomu to
 // Duomu. Errors are non-fatal: the process keeps running in its current layout
 // and reports diagnostics through /api/state and /api/devices.
 type migrationStatus struct {
@@ -47,7 +47,7 @@ type selfMigrationOptions struct {
 	SkipService bool
 }
 
-// runSelfMigration performs idempotent, crash-safe migration from Collie's
+// runSelfMigration performs idempotent, crash-safe migration from Duomu's
 // runtime layout (~/.collie, bin/collie, collie-<role> service) to Duomu's
 // layout before the daemon opens its database or extensions.
 func runSelfMigration(opts selfMigrationOptions) migrationStatus {

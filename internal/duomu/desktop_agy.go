@@ -116,7 +116,7 @@ func (s *Server) agyDesktopRows() []desktopRow {
 			continue
 		}
 		// Antigravity stores an AI-generated summary in title, so inspect the
-		// transcript's first user message to skip Collie-dispatched workers
+		// transcript's first user message to skip Duomu-dispatched workers
 		// before they take desktopMax slots.
 		if d.path != "" && collieSession(firstUserLine(d.path, "agy")) {
 			continue

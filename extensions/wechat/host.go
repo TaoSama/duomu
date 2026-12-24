@@ -7,7 +7,7 @@ import (
 	"github.com/TaoSama/duomu/internal/extproto"
 )
 
-// Delivery outcomes Collie is told about.
+// Delivery outcomes Duomu is told about.
 const (
 	DeliverySent      = extproto.DeliverySent
 	DeliveryDeferred  = extproto.DeliveryDeferred
@@ -16,14 +16,14 @@ const (
 	DeliveryExpired   = extproto.DeliveryExpired
 )
 
-// Host is Collie as the gateway sees it: where messages go and outcomes
+// Host is Duomu as the gateway sees it: where messages go and outcomes
 // are reported.
 type Host interface {
-	// Receive hands one message over; nil means Collie has it.
+	// Receive hands one message over; nil means Duomu has it.
 	Receive(ctx context.Context, m extproto.Message) error
-	// Delivery reports what became of a send. Nil means Collie recorded it.
+	// Delivery reports what became of a send. Nil means Duomu recorded it.
 	Delivery(ctx context.Context, d extproto.Delivery) error
-	// Changed tells Collie something it shows changed (status, outbox).
+	// Changed tells Duomu something it shows changed (status, outbox).
 	Changed(scope string) error
 }
 
@@ -54,8 +54,8 @@ func (h *peerHost) Changed(scope string) error {
 	return h.peer.Notify(extproto.EChanged, extproto.Changed{Contribution: h.contribution, Scope: scope})
 }
 
-// reasonTexts say, for the person reading Collie's screen, why a send waits
-// or ended; Collie shows them as they are. Codes stay inside the gateway.
+// reasonTexts say, for the person reading Duomu's screen, why a send waits
+// or ended; Duomu shows them as they are. Codes stay inside the gateway.
 var reasonTexts = map[string]string{
 	DeferWindowExpired:      "微信回复窗口已过期，等你在微信发一条消息后送达",
 	ResultWaitingForUser:    "微信回复窗口已过期，等你在微信发一条消息后送达",
@@ -82,7 +82,7 @@ var stateTexts = map[string]string{
 	DeliveryDeferred:  "暂时发不出，稍后自动重试",
 }
 
-// humanReason is the sentence Collie shows for a reason code (or for the
+// humanReason is the sentence Duomu shows for a reason code (or for the
 // state when there is none). Unknown codes fall back to the state's text.
 func humanReason(state, code string) string {
 	if t, ok := reasonTexts[code]; ok {

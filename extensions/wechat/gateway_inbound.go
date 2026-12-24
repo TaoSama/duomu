@@ -15,9 +15,9 @@ const (
 	outcomeSkipped   = "skipped"
 )
 
-// processMessage takes one message from admission to Collie: isolation,
+// processMessage takes one message from admission to Duomu: isolation,
 // window, a flush of waiting replies when a window opens, capacity, media,
-// the fixed answers, then the hand-over. A message handed to Collie is
+// the fixed answers, then the hand-over. A message handed to Duomu is
 // done here; its answer arrives later through channel.send.
 func (g *Gateway) processMessage(ctx context.Context, m InboundMessage, batch *batchPosition) (outcome string, err error) {
 	if g.state.IsMessageProcessed(m.DeliveryKey) {
@@ -120,7 +120,7 @@ func (g *Gateway) process(ctx context.Context, m InboundMessage, ready func()) (
 	}
 	if len(m.Media) > 0 && m.Text == "" && stored {
 		// An attachment alone is held as context for the next text: no answer spends the budget.
-		// While Collie is still answering this chat it joins that request instead.
+		// While Duomu is still answering this chat it joins that request instead.
 		ready()
 		if g.awaiting[m.ChatID] > nowMs() {
 			held, err := g.stash.held(m.ChatID)
@@ -144,7 +144,7 @@ func (g *Gateway) process(ctx context.Context, m InboundMessage, ready func()) (
 	}
 	g.ilink.sendTyping(m.ChatID)
 	// Content that can't be passed on (a video, an attachment that failed)
-	// goes to Collie too, named in Unsupported: the Router decides what to say.
+	// goes to Duomu too, named in Unsupported: the Router decides what to say.
 	text := m.Text
 	if !stored {
 		text = strings.TrimSpace(text + MediaFailedNote)
@@ -187,8 +187,8 @@ func (g *Gateway) conflicts(m InboundMessage, text string) bool {
 	return ok && previous != contentHash(m, text)
 }
 
-// forward is the hand-over to Collie: channel.receive with the person's
-// attachments. Collie takes each id once, so a failed call is retried.
+// forward is the hand-over to Duomu: channel.receive with the person's
+// attachments. Duomu takes each id once, so a failed call is retried.
 func (g *Gateway) forward(ctx context.Context, m InboundMessage, text string, media []DownloadedMedia) error {
 	owner := true
 	msg := extproto.Message{ID: m.DeliveryKey, Text: text, ChatID: m.ChatID, Chat: accountName, ChatKind: "dm", Sender: m.ChatID, SenderName: "你", Owner: &owner,
@@ -204,7 +204,7 @@ func (g *Gateway) forward(ctx context.Context, m InboundMessage, text string, me
 			msg.Files = append(msg.Files, blob)
 		}
 	}
-	// Set before the call: Collie may answer before Receive returns.
+	// Set before the call: Duomu may answer before Receive returns.
 	previous, had := g.awaiting[m.ChatID]
 	g.awaiting[m.ChatID] = nowMs() + MaxEngineRequestMs
 	var err error

@@ -167,7 +167,7 @@
 .msg .md-math-block:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 28%, transparent); outline-offset: 2px; border-radius: calc(6px * var(--round)); }
 .msg .md-math-fallback { text-align: left; }
 
-/* collie replies carry a small avatar */
+/* Duomu replies carry a small avatar */
 /* hovering a message in Duomu's chat shows its time beside it */
 :is(#v-duomu, #run-view) .msg[data-time] { position: relative; }
 :is(#v-duomu, #run-view) .msg[data-time]::after {

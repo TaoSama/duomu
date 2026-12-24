@@ -7,7 +7,7 @@ import (
 	"slices"
 )
 
-// switchHandoverWorker stops the old Collie-managed worker through Super and
+// switchHandoverWorker stops the old Duomu-managed worker through Super and
 // spawns a replacement worker under the same name and thread, preserving the
 // report/subscription loop. The new worker gets the bounded brief as its task
 // and never resumes the native conversation.

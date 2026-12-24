@@ -28,7 +28,7 @@ import (
 	"github.com/hashicorp/yamux"
 )
 
-// A node joins this computer to a Collie hub. It dials out to the hub (so
+// A node joins this computer to a Duomu hub. It dials out to the hub (so
 // laptops behind NAT work, and no port is opened here), keeps one multiplexed
 // connection, and serves two kinds of streams the hub opens on it:
 //

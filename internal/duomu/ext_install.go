@@ -92,7 +92,7 @@ func platformPinnedFiles(m *ExtManifest, files map[string]string, goos, goarch s
 	return out
 }
 
-// bundledFiles is what Collie itself carries of a built-in package
+// bundledFiles is what Duomu itself carries of a built-in package
 // (extensions/<id>/pkg/): its own code, next to the pinned files.
 func bundledFiles(m *ExtManifest) (map[string][]byte, error) {
 	if m.Market != nil || m.Local {

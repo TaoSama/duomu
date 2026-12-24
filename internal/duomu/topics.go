@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// Topics and goals (话题与目标) is always on: Collie files replies and workers
+// Topics and goals (话题与目标) is always on: Duomu files replies and workers
 // under short topics and keeps the human's goals in memory/okr.md; the browser
 // groups the chat by topic and shows the goals in the task panel.
 
@@ -69,7 +69,7 @@ func (sp *Super) tagEntryLocked(e *Entry) {
 	}
 }
 
-// replyTopicLocked is the topic of Collie's reply: the one it named, else the
+// replyTopicLocked is the topic of Duomu's reply: the one it named, else the
 // one of what it answers.
 func (sp *Super) replyTopicLocked(topic, reID string) string {
 	if topic = cleanTopic(topic); topic != "" {
@@ -459,7 +459,7 @@ func (s *Server) superTopic(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// deliveryTopics: the topic of each event delivered to Collie, so it can pass
+// deliveryTopics: the topic of each event delivered to Duomu, so it can pass
 // it on with --topic.
 func (sp *Super) deliveryTopics(target string, list []*Trigger) map[string]string {
 	if target != routerName {

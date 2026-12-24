@@ -177,7 +177,7 @@ func formatSearchHit(idx int, h SearchHit) string {
 	var meta []string
 	switch kind {
 	case searchKindEntry:
-		if r := strings.TrimSpace(h.Role); r != "" {
+		if r := displayRouterActor(h.Role); r != "" {
 			meta = append(meta, r)
 		}
 		if tp := clipSearchRunes(oneLine(h.Topic), cliSearchMetaMaxRunes); tp != "" {

@@ -12,10 +12,10 @@ import (
 	"time"
 )
 
-// Dreaming: while Collie sleeps (nightly, or on demand) a separate session
+// Dreaming: while Duomu sleeps (nightly, or on demand) a separate session
 // reviews what happened since the last dream (the chat with the human and
-// Collie's own session logs) and tidies memory/. It replaces stale entries
-// and records patterns that only show across many sessions. Collie then wakes
+// Duomu's own session logs) and tidies memory/. It replaces stale entries
+// and records patterns that only show across many sessions. Duomu then wakes
 // up in a fresh session.
 
 const (
@@ -138,7 +138,7 @@ func (sp *Super) checkDream(ctx context.Context, live map[string]liveAgent, answ
 	sp.StartDream(ctx, "nightly")
 }
 
-// StartDream puts Collie to sleep and starts the dream session.
+// StartDream puts Duomu to sleep and starts the dream session.
 func (sp *Super) StartDream(ctx context.Context, reason string) error {
 	sp.mu.Lock()
 	if sp.isFallbackExhaustedLocked() {
@@ -187,7 +187,7 @@ func (sp *Super) StartDream(ctx context.Context, reason string) error {
 				return
 			}
 		}
-		// Collie's current session ends here; its log is part of what gets reviewed.
+		// Duomu's current session ends here; its log is part of what gets reviewed.
 		if live, ok := sp.liveAgents(bg); ok {
 			if a, ok := live[routerName]; ok && a.Session != "" {
 				k := a.Kind
@@ -388,8 +388,8 @@ const dreamFixPrefix = "可改进 skill："
 // this run's summary, never an earlier one's from the same day.
 func journalName(at time.Time) string { return at.Format("2006-01-02-1504") }
 
-// dreamArgsLocked: dreaming runs as Collie's agent but on the model its
-// workers use. Collie itself is tuned for quick routing; tidying memory is
+// dreamArgsLocked: dreaming runs as Duomu's agent but on the model its
+// workers use. Duomu itself is tuned for quick routing; tidying memory is
 // judgement work that runs once a day with nobody waiting.
 func (sp *Super) dreamArgsLocked() []string {
 	st := sp.st.Settings
@@ -441,7 +441,7 @@ func dreamSummary(path string) string {
 }
 
 // closeWorkspaces closes the workspaces labelled label on the given
-// computers ("" is the hub): Collie and its dreams run on router_machine, so
+// computers ("" is the hub): Duomu and its dreams run on router_machine, so
 // the hub's own herdr alone is not where they are.
 func (sp *Super) closeWorkspaces(ctx context.Context, label string, machines ...string) {
 	if sp.s == nil || sp.s.herdr == nil {

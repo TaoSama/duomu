@@ -13,7 +13,7 @@ import (
 
 // A worker's agent can stop mid-job on an error that isn't the job's: the
 // connection dropped, the API was busy, a usage limit ran out. Most of these
-// pass. Collie tells the worker to carry on by itself, so neither the Router
+// pass. Duomu tells the worker to carry on by itself, so neither the Router
 // nor the human has to; only what needs someone (a login, a key, credits),
 // or an error that keeps coming back, goes to the Router.
 
@@ -260,7 +260,7 @@ func (sp *Super) markWorkerConvError(w *Worker, msg, trigger string) {
 	}
 }
 
-// resumedNote is what the Router hears with a finished turn when Collie had
+// resumedNote is what the Router hears with a finished turn when Duomu had
 // to tell the worker to carry on n times.
 func resumedNote(n int) string {
 	if n == 0 {

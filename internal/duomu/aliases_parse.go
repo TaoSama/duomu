@@ -11,7 +11,7 @@ import (
 // Reading what an alias launches: the agent, and the model, effort and
 // endpoint it pins.
 
-// Environment variables an alias may set that Collie shows as they are.
+// Environment variables an alias may set that Duomu shows as they are.
 const (
 	envAnthropicModel = "ANTHROPIC_MODEL"
 	envClaudeEffort   = "CLAUDE_CODE_EFFORT_LEVEL"
@@ -540,7 +540,7 @@ func aliasFlagConsumesValue(kind, flag, next string) bool {
 	return slices.Contains(valueFlags[kind], flag)
 }
 
-// aliasArgs: what Collie adds after the alias's name. A flag the alias
+// aliasArgs: what Duomu adds after the alias's name. A flag the alias
 // already has stays out (codex refuses a flag given twice), and so do any
 // model (the alias runs its own) and an effort equal to the alias's.
 func aliasArgs(a *LauncherAlias, args []string) []string {
@@ -601,7 +601,7 @@ func aliasArgs(a *LauncherAlias, args []string) []string {
 }
 
 // aliasModel: the model an agent started through alias a runs, as far as
-// Collie knows; without an alias, model.
+// Duomu knows; without an alias, model.
 func aliasModel(a *LauncherAlias, model string) string {
 	if a != nil {
 		return cmp.Or(a.Runs, a.Model)

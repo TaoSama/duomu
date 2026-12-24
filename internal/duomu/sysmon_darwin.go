@@ -264,7 +264,7 @@ func routeBytes(out string) (rx, tx uint64) {
 
 var physicalRoute = regexp.MustCompile(`-> en\d+(?:\s|$)`)
 
-// Collie used to keep nettop running under script. One whose collie was
+// Duomu used to keep nettop running under script. One whose collie was
 // killed with SIGHUP ignored lived on with launchd as its parent, spinning on
 // the closed terminal. Each start ends those left: launchd's nettop children
 // with that command line (nettop cuts it at the -J list's comma). Drop this

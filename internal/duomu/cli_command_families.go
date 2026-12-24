@@ -85,7 +85,7 @@ func commandFamilyHelpFlags(fs *flag.FlagSet) (*bool, *bool) {
 	return help, short
 }
 
-// cliCommandFamily is `collie command-family`: list or revoke lark-cli family
+// cliCommandFamily is `duomu command-family`: list or revoke lark-cli family
 // grants. Granting stays with the human approval flow on the hub.
 func cliCommandFamily(args []string) error {
 	req, err := parseCommandFamilyArgs(args)

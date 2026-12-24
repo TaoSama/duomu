@@ -234,7 +234,7 @@ func (s *Server) switchAgentHandover(ctx context.Context, req agentSwitchRequest
 	opCtx, cancelOp := context.WithTimeout(context.WithoutCancel(ctx), handoverCommitTimeout)
 	defer cancelOp()
 
-	// Managed Collie workers go through Super stop + spawn so the thread,
+	// Managed Duomu workers go through Super stop + spawn so the thread,
 	// report and subscription loops keep working; never a standalone pane.
 	if src.worker != nil {
 		status, payload, herr := s.switchHandoverWorker(opCtx, src, req, targetMachine, targetCwd, prompt, brief)

@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	// recentMessages is how many recent human+Collie conversation turns
+	// recentMessages is how many recent human+Duomu conversation turns
 	// messages.md keeps so a fresh session preserves multi-turn context;
 	// older history stays in SQLite.
 	recentMessages = 10
@@ -140,7 +140,7 @@ func lookupEntryByID(db *sql.DB, id string) (*Entry, error) {
 }
 
 // lookupEarliestExplicitReply returns the earliest trimmed (n < beforeN)
-// same-thread Collie reply that explicitly quotes user via Re.Entry.
+// same-thread Duomu reply that explicitly quotes user via Re.Entry.
 func lookupEarliestExplicitReply(db *sql.DB, user *Entry, beforeN int64) (*Entry, error) {
 	if db == nil || user == nil || user.ID == "" || beforeN <= 1 {
 		return nil, nil
@@ -171,8 +171,8 @@ func lookupEarliestExplicitReply(db *sql.DB, user *Entry, beforeN int64) (*Entry
 }
 
 // needsHistoryBackfill reports whether older SQLite pages may still contribute
-// turns or missing preceding Human prompts for any kept unquoted Collie reply
-// whose thread has not yet encountered an earlier same-thread Collie reply
+// turns or missing preceding Human prompts for any kept unquoted Duomu reply
+// whose thread has not yet encountered an earlier same-thread Duomu reply
 // inside the loaded window.
 func needsHistoryBackfill(candidates []*Entry, turns []conversationTurn, maxTurns int) bool {
 	if len(turns) < maxTurns {
@@ -357,7 +357,7 @@ func collectConversationTurns(snap messagesSnapshot, maxTurns int) ([]conversati
 	return selectAndOrderTurns(turns, maxTurns), nil
 }
 
-// writeMessages records recent Human + Collie conversation turns and appends a
+// writeMessages records recent Human + Duomu conversation turns and appends a
 // compact deduplicated list of active topics from the last 24 hours.
 func (sp *Super) writeMessages() {
 	if sp == nil {

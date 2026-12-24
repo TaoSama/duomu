@@ -1700,7 +1700,7 @@ func loadAgentRuns(db *sql.DB, h *Herdr) {
 	})
 }
 
-// loadAgentNames restores the names Collie gave its agents (see Herdr.named)
+// loadAgentNames restores the names Duomu gave its agents (see Herdr.named)
 // and keeps them saved in the kv table.
 func loadAgentNames(db *sql.DB, h *Herdr) {
 	m := map[string]string{}

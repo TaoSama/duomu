@@ -360,7 +360,7 @@ duomuApp.register(function* (shared) {
     const stickBottom = forceBottom ||
       !opts?.preserve && !wasReadingHistory && !controller.jumpPinned && !unread && distBefore <= shared.AT_BOTTOM_PX;
     const jumping = shared.flashEntry.until > Date.now();
-    // Only a genuinely new tail collie message on an already-live, caught-up
+    // Only a genuinely new tail Duomu message on an already-live, caught-up
     // view reveals its start. Cold loads (empty drawn set), history-window
     // sends and explicit bottom jumps keep the normal bottom snap instead.
     const prevTail = tailDuomuId(shared.drawn.allEntries);

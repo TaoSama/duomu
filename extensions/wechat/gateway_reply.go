@@ -305,7 +305,7 @@ func (g *Gateway) frozenReply(item DeliveryOutboxItem) (replyContent, error) {
 	return replyContent{}, errReplyUnavailable
 }
 
-// ackEngineReply tells Collie how its answer ended, once.
+// ackEngineReply tells Duomu how its answer ended, once.
 func (g *Gateway) ackEngineReply(item DeliveryOutboxItem, status, messageID string) error {
 	if item.Source != SourceEngine || g.state.Outbox[item.DeliveryKey].EngineAcked {
 		return nil
@@ -358,7 +358,7 @@ func (g *Gateway) downloadArtifact(_ context.Context, a ResultArtifact) ([]byte,
 	return data, nil
 }
 
-// reportResult tells Collie a result's outcome.
+// reportResult tells Duomu a result's outcome.
 func (g *Gateway) reportResult(ref, state, reason string) error {
 	return g.reportDelivery(extproto.Delivery{Ref: ref, State: state, Reason: reason})
 }

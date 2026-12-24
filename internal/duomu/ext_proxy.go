@@ -10,7 +10,7 @@ import (
 // An extension's own proxy (接入 → 网络代理), on the computer it runs on: ""
 // passes that computer's proxy variables on, extProxyDirect drops them, and a
 // URL sends all of its traffic but loopback through that proxy. A computer's
-// proxy rules are for Collie's own traffic; one extension may need another way
+// proxy rules are for Duomu's own traffic; one extension may need another way
 // out (extensions/README.md §7).
 
 const (

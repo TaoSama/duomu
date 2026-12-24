@@ -20,7 +20,7 @@ type FrozenFile struct {
 	SHA256 string `json:"sha256"`
 }
 
-// FrozenReply is Collie's answer as it arrived: recovery sends exactly
+// FrozenReply is Duomu's answer as it arrived: recovery sends exactly
 // this, never asks for it again. State is set once its delivery ended; the
 // body is dropped then and only the outcome kept, so a repeated ref is
 // answered from it.

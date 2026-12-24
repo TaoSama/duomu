@@ -227,7 +227,7 @@ func (h *herdrConn) call(ctx context.Context, method string, params any) (json.R
 	}
 }
 
-// ---- typed views over the parts of the API Collie uses ----
+// ---- typed views over the parts of the API Duomu uses ----
 
 type Workspace struct {
 	ID          string `json:"workspace_id"`

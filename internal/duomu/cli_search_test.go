@@ -276,7 +276,7 @@ func TestFormatSearchResultAllKindsAndEdgeCases(t *testing.T) {
 	if strings.Contains(lines[1], "chat:main") || !strings.HasSuffix(lines[1], "…") || !utf8.ValidString(lines[1]) {
 		t.Fatalf("hit 1 should omit chat:main and clip cleanly: %q", lines[1])
 	}
-	if lines[2] != "2. [entry] 2026-12-06 14:10 e380 (collie · github:org/repo#12) — PR #12 review summary posted." {
+	if lines[2] != "2. [entry] 2026-12-06 14:10 e380 (Duomu · github:org/repo#12) — PR #12 review summary posted." {
 		t.Fatalf("hit 2 unexpected: %q", lines[2])
 	}
 	if lines[3] != "3. [worker] 2026-12-05 18:30 fix-auth (done) — Fixed token refresh race and passed tests." {

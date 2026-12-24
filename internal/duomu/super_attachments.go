@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// Files added in Collie's chat are saved on the computer Collie itself runs
+// Files added in Duomu's chat are saved on the computer Duomu itself runs
 // on, so it reads them directly. When it hands their paths to a worker on
 // another computer, the hub copies them there and rewrites the paths.
 

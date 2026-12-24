@@ -82,10 +82,10 @@ func (sp *Super) watchdog(ctx context.Context, live map[string]liveAgent, router
 
 const routerStalledProblem = "Duomu 再次卡住，可以查看终端或点「换 Agent 重试」。"
 
-// watchRouter catches Collie itself hanging mid-turn (a stream that never
+// watchRouter catches Duomu itself hanging mid-turn (a stream that never
 // ends, a tool that never returns): nothing but the timer moves on its screen.
 // A private turn gets a bare interrupt. For other turns, the first interrupt
-// asks Collie to carry on and a second stall tells the human.
+// asks Duomu to carry on and a second stall tells the human.
 func (sp *Super) watchRouter(ctx context.Context, live map[string]liveAgent, stall time.Duration) {
 	a, ok := live[routerName]
 	if !ok || stall <= 0 || a.Status != "working" {

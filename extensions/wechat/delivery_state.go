@@ -15,7 +15,7 @@ const (
 // Outbox sources: whose reply a reference points at.
 const (
 	SourceController = "controller" // legacy references without a source
-	SourceEngine     = "engine"     // Collie's answer, frozen in the reply store
+	SourceEngine     = "engine"     // Duomu's answer, frozen in the reply store
 	// Fixed notices older state may still hold; no longer sent.
 	SourceConflict         = "conflict"
 	SourceUnsupportedMedia = "unsupported-media"
@@ -43,7 +43,7 @@ var (
 type DeliveryOutboxItem struct {
 	Kind          string `json:"kind"` // reply | notification
 	Source        string `json:"source,omitempty"`
-	EngineAcked   bool   `json:"engineAcked,omitempty"` // Collie was told the outcome
+	EngineAcked   bool   `json:"engineAcked,omitempty"` // Duomu was told the outcome
 	DeliveryKey   string `json:"deliveryKey"`
 	ChatID        string `json:"chatId"`
 	MessageID     string `json:"messageId"`

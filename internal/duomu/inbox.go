@@ -392,7 +392,7 @@ func inboxConversation(m *ExtManifest, in incomingMsg, previous *InboxConv) Inbo
 	return c
 }
 
-// aiSender names Collie's answers, sent from your account, in previews.
+// aiSender names Duomu's answers, sent from your account, in previews.
 const aiSender = "AI 代答"
 
 func inboxPreview(text, sender string, mine bool) string {
@@ -429,7 +429,7 @@ const (
 	outboxEchoClockSkew  = 15 * time.Second
 )
 
-// ours: a message Collie itself sent there, by its confirmed message id, by
+// ours: a message Duomu itself sent there, by its confirmed message id, by
 // matching text of an outbox item that has actually been attempted and is still
 // plausibly producing an echo (never a failed, expired, or unattempted pending
 // send, nor a send already confirmed with a different message id), or by the
@@ -495,7 +495,7 @@ func (h *extHost) oursAt(conv, id, text, footer string, msgAt time.Time) (bool, 
 	return endsInFooter(text, footer), nil
 }
 
-// endsInFooter: the text's last line starts as the footer does, as Collie's answers end.
+// endsInFooter: the text's last line starts as the footer does, as Duomu's answers end.
 func endsInFooter(text, footer string) bool {
 	lines := strings.Split(strings.TrimSpace(text), "\n")
 	prefix := strings.TrimSpace(footerPrefix(footer))

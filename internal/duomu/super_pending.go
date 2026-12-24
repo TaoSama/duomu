@@ -15,7 +15,7 @@ func (q *Quote) line() string {
 	return q.Who + "：" + clip(t, 60)
 }
 
-// quoteLocked finds what a reply's --re points at: an event Collie was given
+// quoteLocked finds what a reply's --re points at: an event Duomu was given
 // (#t942), or an entry. Unknown ids give nil: the reply goes out anyway.
 func (sp *Super) quoteLocked(id string) *Quote {
 	id = strings.TrimPrefix(strings.TrimSpace(id), "#")
@@ -56,7 +56,7 @@ func (sp *Super) quoteLocked(id string) *Quote {
 	return nil
 }
 
-// sayQuoteLocked is a chat message the human answers: one of Collie's, or
+// sayQuoteLocked is a chat message the human answers: one of Duomu's, or
 // one of their own when a run of replies last ended on what they said.
 // Trigger and event IDs dereference hidden worker events back to the human
 // message that spawned them instead of silently dropping the quote.
@@ -93,7 +93,7 @@ type PendingItem struct {
 	Options       []string         `json:"options,omitempty"`
 	Check         bool             `json:"check,omitempty"`
 	Explicit      bool             `json:"explicit,omitempty"` // a chat reply must quote this message
-	Task          string           `json:"task,omitempty"`     // the worker it is about, or Collie
+	Task          string           `json:"task,omitempty"`     // the worker it is about, or Duomu
 	AutoPick      *AutoPickPending `json:"auto_pick,omitempty"`
 }
 
@@ -554,7 +554,7 @@ func pendingSummary(text string, opts []string) string {
 }
 
 // humanText is your message as you wrote it: without the attachment list and
-// the notes the hub adds for Collie.
+// the notes the hub adds for Duomu.
 func humanText(t string) string {
 	if i := strings.Index(t, "\n\n[The human picked"); i >= 0 {
 		t = t[:i]

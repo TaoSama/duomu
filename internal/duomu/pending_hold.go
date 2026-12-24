@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// What Collie asked the human (--opt, --check) stays pending until they
+// What Duomu asked the human (--opt, --check) stays pending until they
 // answer it, however much is said after: one that falls out of the entries
 // kept in memory is held by ID (State.Held, saved with the rest). Those
 // still waiting after a day come back once a day, as one reminder.

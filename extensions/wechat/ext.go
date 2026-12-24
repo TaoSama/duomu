@@ -17,7 +17,7 @@ const (
 	contributionID = "wechat"
 	extensionID    = "wechat"
 	stateFileName  = "state.json"
-	// Collie's ping comes every 30 s; secrets and status calls are quick.
+	// Duomu's ping comes every 30 s; secrets and status calls are quick.
 	hostCallTimeout = 30 * time.Second
 	statusScope     = "status"
 

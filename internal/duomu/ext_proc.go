@@ -1224,7 +1224,7 @@ func extCommand(home string, m *ExtManifest) (bin string, args []string, dir str
 	return filepath.Join(dir, filepath.FromSlash(rel)), m.Runtime.Args, dir, nil
 }
 
-// extEnvKeep is what an extension inherits (§7): never Collie's token or herdr.
+// extEnvKeep is what an extension inherits (§7): never Duomu's token or herdr.
 var extEnvKeep = []string{"PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "TMPDIR",
 	"http_proxy", "https_proxy", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR"}
 

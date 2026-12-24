@@ -7,11 +7,11 @@ import (
 	"path/filepath"
 )
 
-// routerReadFile keeps a copy of the ROUTER.md the running Collie read.
+// routerReadFile keeps a copy of the ROUTER.md the running Duomu read.
 const routerReadFile = ".router-read.md"
 
 // routerDocChanged: ROUTER.md was just written (a new build, new settings).
-// The running Collie read it when its session began; if it now says
+// The running Duomu read it when its session began; if it now says
 // something else, have it read it again. The caller holds rsync.rereadMu.
 func (sp *Super) routerDocChanged(dir string, doc []byte) {
 	read, err := os.ReadFile(filepath.Join(dir, routerReadFile))
@@ -65,7 +65,7 @@ type routerRead struct {
 }
 
 // routerKept undoes routerReadsFresh when no new session started after it:
-// the running Collie, if any, still has only what it read or was asked
+// the running Duomu, if any, still has only what it read or was asked
 // about before, and the requests it set aside stand again.
 func (sp *Super) routerKept(prev routerRead) {
 	rs := &sp.rsync

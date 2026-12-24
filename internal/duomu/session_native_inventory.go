@@ -137,7 +137,7 @@ type nativeArchiveSnapshot struct {
 	err        error
 }
 
-// A Collie-initiated native write supersedes inventory read before it finished.
+// A Duomu-initiated native write supersedes inventory read before it finished.
 func (s *Server) recordNativeArchiveChange(ctx context.Context, machine, kind, id string, archived bool) {
 	s.nativeIndex.invalidate()
 	cache := &s.nativeInventory

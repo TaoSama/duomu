@@ -368,7 +368,7 @@ WantedBy=default.target"
 # ------------------------------------------------------------------ herdr
 warn() { printf '\033[33m!\033[0m %s\n' "$*"; }
 
-# check_herdr: Collie drives agents through herdr. Install herdr, start its
+# check_herdr: Duomu drives agents through herdr. Install herdr, start its
 # server, and install missing agent integrations unless opted out.
 check_herdr() {
   [ -z "$NO_HERDR" ] || return 0

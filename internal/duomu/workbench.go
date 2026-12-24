@@ -20,8 +20,8 @@ import (
 
 // The workbench (工作台) is a page of modules the human pins: web pages
 // (embedded when the site allows it, else a link card) and shortcuts to
-// Collie's own pages and structured extension views. Collie holds no data
-// of its own here. A module can be shared with agents: "read" lets Collie and
+// Duomu's own pages and structured extension views. Duomu holds no data
+// of its own here. A module can be shared with agents: "read" lets Duomu and
 // the workers it started read the module's feed (`duomu wb read`); "keep"
 // also snapshots it into the router folder, where the dream distills it into
 // memory/notes/wb-<id>.md.
@@ -48,7 +48,7 @@ const (
 
 var wbIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
-// wbLinks are the Collie pages a shortcut module can open, as view:tab.
+// wbLinks are the Duomu pages a shortcut module can open, as view:tab.
 var wbLinks = map[string]bool{
 	"auto:inbox": true, "auto:events": true, "auto:timers": true, "auto:memory": true, "auto:hooks": true,
 	"devices:machines": true, "devices:connect": true,
@@ -134,7 +134,7 @@ func newWorkbench(db *sql.DB, home, routerDir string) *workbench {
 	return wb
 }
 
-// defaultWBConfig is a new workbench: shortcuts to Collie's own pages, so it
+// defaultWBConfig is a new workbench: shortcuts to Duomu's own pages, so it
 // is useful before anything is pinned.
 func defaultWBConfig() wbConfig {
 	c := legacyDefaultWBConfig([4]string{})

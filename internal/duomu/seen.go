@@ -9,7 +9,7 @@ import (
 )
 
 // herdr says "done" (finished, not looked at yet) until its own TUI focuses
-// the pane. Opening it in Collie is looking at it too, so the hub keeps both
+// the pane. Opening it in Duomu is looking at it too, so the hub keeps both
 // the completion timestamp and the seen acknowledgement for the current round
 // in herd.db: a restart or node reconnect preserves done_since, never revives
 // an already-seen round, and records a fresh done_since when a new round ends.

@@ -8,13 +8,13 @@ import (
 	"time"
 )
 
-// Collie's own session grows with every event it handles. Before it fills up,
-// Collie hands over: it writes what matters into memory/, then the hub
+// Duomu's own session grows with every event it handles. Before it fills up,
+// Duomu hands over: it writes what matters into memory/, then the hub
 // starts it again in a fresh session that begins by reading it. The
 // old session stays readable from the handover line in chat.
 
 // What a session reads up front from memory/. upFrontBudget covers the files
-// Collie writes (instructions.md, notes/index.md, open tasks) and is the number
+// Duomu writes (instructions.md, notes/index.md, open tasks) and is the number
 // every prompt and the memory page judge against (10 KB fits ~3K tokens of
 // 3-byte UTF-8 Chinese); messages.md is written by the hub and shown separately.
 const upFrontBudget = 10 << 10

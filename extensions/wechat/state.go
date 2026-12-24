@@ -69,7 +69,7 @@ type syncState struct {
 	ReceivedIdentities    []receivedIdentity             `json:"received_identities,omitempty"`
 }
 
-// receivedIdentity is the content hash of a message handed to Collie.
+// receivedIdentity is the content hash of a message handed to Duomu.
 type receivedIdentity struct {
 	Key  string `json:"key"`
 	Hash string `json:"hash"`
@@ -376,7 +376,7 @@ func (s *StateManager) CommitCursor(cursor string) error {
 	return s.save(func() { s.SyncBuf = previous })
 }
 
-// receivedHash is the content hash recorded when key was handed to Collie.
+// receivedHash is the content hash recorded when key was handed to Duomu.
 func (s *StateManager) receivedHash(key string) (string, bool) {
 	for _, r := range s.received {
 		if r.Key == key {

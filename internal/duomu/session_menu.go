@@ -16,7 +16,7 @@ import (
 )
 
 // The session menu changes native session state on the agent's computer.
-// The hub also keeps a Collie archive entry (marks.go).
+// The hub also keeps a Duomu archive entry (marks.go).
 
 // renameSession: POST /api/sessions/{id}/rename {kind, name}.
 func (s *Server) renameSession(w http.ResponseWriter, r *http.Request) {
@@ -157,7 +157,7 @@ func (s *Server) setNativeArchive(w http.ResponseWriter, r *http.Request, archiv
 			err = s.codexThread(ctx, "thread/unarchive", map[string]any{"threadId": id})
 		}
 		// An archived thread could have been restored in Codex already, or
-		// its original archive may only have succeeded in Collie.
+		// its original archive may only have succeeded in Duomu.
 		if err != nil && s.codexArchiveMatches(ctx, id, archived) {
 			err = nil
 		}

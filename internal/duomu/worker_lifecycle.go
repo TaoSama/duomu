@@ -190,8 +190,8 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		}
 		// An extension conversation's agent: its turn's last message is the
 		// answer, sent back to that chat, not a report for the Router.
-		// Only its own words go out: never the screen, and never Collie's
-		// internal errors (which stay in Collie for the human).
+		// Only its own words go out: never the screen, and never Duomu's
+		// internal errors (which stay in Duomu for the human).
 		replyTrigger := ""
 		if request != nil && request.LarkRequest != nil {
 			replyTrigger = request.ID

@@ -382,7 +382,7 @@ func (h *Herdr) paneWriteLock(pane string) *paneRWLock {
 	return mu.(*paneRWLock)
 }
 
-// writePane is the one way Collie writes to a pane. A checked write holds
+// writePane is the one way Duomu writes to a pane. A checked write holds
 // the pane's lock alone across its target check and its write, so no other
 // writer (a page, the Router, a close) can switch the pane between them;
 // unchecked writes share the lock and run as they always have. The lock is

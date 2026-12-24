@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-// Collie's memory is a directory, split by kind so that each session loads
+// Duomu's memory is a directory, split by kind so that each session loads
 // only what it needs: standing instructions, an index of notes, open tasks and
 // what it recently said. Everything else is read on demand.
 
@@ -72,7 +72,7 @@ func (sp *Super) openTasks() []string {
 	return out
 }
 
-// upFrontSize is what Collie writes and every session reads up front, in bytes:
+// upFrontSize is what Duomu writes and every session reads up front, in bytes:
 // instructions.md, notes/index.md, open tasks (and legacy memory.md until migrated).
 func (sp *Super) upFrontSize() int64 {
 	var n int64
@@ -181,7 +181,7 @@ func (sp *Super) memFiles() (out []*memFile, readErrors []memReadError, err erro
 	return out, readErrors, nil
 }
 
-// memoryRules lets Collie (and its dream session, which nobody watches) keep
+// memoryRules lets Duomu (and its dream session, which nobody watches) keep
 // memory/ without asking: by relative and absolute path, plus read-only looks.
 func memoryRules(dir string) []string {
 	abs := "/" + strings.TrimPrefix(dir, "/") // Claude Code writes absolute paths as //path

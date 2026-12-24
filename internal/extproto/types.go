@@ -256,7 +256,7 @@ type Message struct {
 	// (x-hide "tag:<tag>"), e.g. a group a project tool opened for one issue.
 	ChatTags []string `json:"chat_tags,omitempty"`
 	// ChatAvatar: the chat's picture, an https address on one of the
-	// manifest's permissions.network hosts; Collie fetches and keeps it.
+	// manifest's permissions.network hosts; Duomu fetches and keeps it.
 	ChatAvatar string `json:"chat_avatar,omitempty"`
 	// SenderAvatar: the sender's picture, the same kind of address, in a
 	// recent window (inbox.recent).
@@ -591,7 +591,7 @@ type HeaderStatusRow struct {
 	Fold       *HeaderStatusRow    `json:"fold,omitempty"` // optional collapsible sub-group rendered inside this card
 }
 
-// MChannelWorking marks a message Collie took as a request: the chat app
+// MChannelWorking marks a message Duomu took as a request: the chat app
 // shows it is being worked on (larkx: a reaction).
 const MChannelWorking = "channel.working"
 
@@ -603,7 +603,7 @@ type Working struct {
 }
 
 // MChannelSettings tells a working-capable extension the trigger word, so
-// it can mark your own request at once, before Collie's answer to it.
+// it can mark your own request at once, before Duomu's answer to it.
 const MChannelSettings = "channel.settings"
 
 // ChannelSettings is channel.settings's params.

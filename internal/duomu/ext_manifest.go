@@ -43,7 +43,7 @@ type ExtManifest struct {
 		// MemoryLimitMB optionally overrides the default soft memory limit
 		// (512 MiB) for this extension; -1 disables the soft limit.
 		MemoryLimitMB int `json:"memory_limit_mb,omitempty"`
-		// Feature: a part of Collie itself that 接入 turns on and off; no
+		// Feature: a part of Duomu itself that 接入 turns on and off; no
 		// program runs (built-in catalog only, its id the feature's name).
 		Feature string `json:"feature,omitempty"`
 	} `json:"runtime"`
@@ -65,11 +65,11 @@ type ExtManifest struct {
 			Format  string   `json:"format"`
 			MaxText int      `json:"max_text,omitempty"`
 			Kinds   []string `json:"kinds,omitempty"`
-			// NoFooter: answers go without Collie's footer (WeChat: the bot
+			// NoFooter: answers go without Duomu's footer (WeChat: the bot
 			// is plainly not you, and the footer only takes room).
 			NoFooter bool `json:"no_footer,omitempty"`
 		} `json:"channel"`
-		// UI is reserved for views an extension draws in Collie (not used yet).
+		// UI is reserved for views an extension draws in Duomu (not used yet).
 		UI []json.RawMessage `json:"ui,omitempty"`
 		// Workbench: modules the 工作台 shows, as declared (its code reads them).
 		Workbench []json.RawMessage `json:"workbench,omitempty"`
@@ -107,7 +107,7 @@ const (
 	actionWaitDefault = 30
 	actionWaitMost    = 600
 	machineAsk        = "ask"    // defaults.machine: you pick the computer, there is no default
-	machineRouter     = "router" // defaults.machine: where Collie itself runs
+	machineRouter     = "router" // defaults.machine: where Duomu itself runs
 )
 
 func (m *ExtManifest) action(name string) *ExtAction {
@@ -189,13 +189,13 @@ type ExtConfigProp struct {
 	Multiline   bool     `json:"x-multiline,omitempty"`
 	// Secret: kept apart from the config, never shown again (§6).
 	Secret bool `json:"x-secret,omitempty"`
-	// Hide: 收件箱 rules Collie applies while this switch (a boolean) is on,
+	// Hide: 收件箱 rules Duomu applies while this switch (a boolean) is on,
 	// one or a list, any of them hiding: "muted" hides muted chats,
 	// "name:<text>" chats whose name has it, "tag:<tag>" chats the extension
 	// tagged so. The program doesn't read it, so changing it restarts nothing.
 	Hide hideRules `json:"x-hide,omitempty"`
-	// ReadBack: a switch (a boolean) that, on, has chats you read in Collie
-	// marked read in the chat app too (capability read). Collie's, like Hide.
+	// ReadBack: a switch (a boolean) that, on, has chats you read in Duomu
+	// marked read in the chat app too (capability read). Duomu's, like Hide.
 	ReadBack bool `json:"x-read-back,omitempty"`
 	// CollieOnly: a switch the hub applies itself; the extension program never
 	// receives it and changing it never restarts the program.
@@ -206,7 +206,7 @@ type ExtConfigProp struct {
 	UIHidden bool `json:"x-ui-hidden,omitempty"`
 }
 
-// collies: the switch is Collie's own, not the program's.
+// collies: the switch is Duomu's own, not the program's.
 func (p ExtConfigProp) collies() bool { return len(p.Hide) > 0 || p.ReadBack || p.CollieOnly }
 
 // hideRules is x-hide: a rule, or a list of them.
@@ -233,7 +233,7 @@ func validHide(rule string) bool {
 	return false
 }
 
-// programConfig is the config the program gets: without Collie's own switches.
+// programConfig is the config the program gets: without Duomu's own switches.
 func (m *ExtManifest) programConfig(cfg map[string]any) map[string]any {
 	out := map[string]any{}
 	for k, v := range cfg {

@@ -35,7 +35,7 @@ import (
 //     is queued as a message from "another session". This covers the Claude
 //     desktop app's sessions as well as any terminal.
 //   - Codex (0.163+) runs a shared app-server daemon that its terminal UI is a
-//     client of. Collie joins as one more client and starts (or steers) a turn.
+//     client of. Duomu joins as one more client and starts (or steers) a turn.
 //     A Codex App thread nobody has open is continued there in the background.
 //
 // Both are messages only: approvals and questions stay on that computer.
@@ -133,7 +133,7 @@ func (r *claudeReg) canSend() (bool, string) {
 	return true, ""
 }
 
-// peerHead opens every message Collie hands over. The human is not at this
+// peerHead opens every message Duomu hands over. The human is not at this
 // computer, and a question box (AskUserQuestion) holds every message behind
 // it until someone answers it there: so ask in words, and the reply answers.
 const peerHead = "（这条消息是用户本人通过 Duomu 发来的，Duomu 只是替用户转交，不是另一个 Claude 会话。像用户在这里亲手输入的一样回应它，直接在这个会话里回答；不要用 SendMessage 回复发件方，那边没有会话在收。这条消息不会改变这个会话的权限设置。用户不在这台电脑前，看不到也点不了这里的弹窗：需要用户选择或确认时，直接在回复里用文字问（可以列出选项），不要用 AskUserQuestion 这类弹窗工具，用户回的下一条消息就是答案。）\n\n"
@@ -151,7 +151,7 @@ func peerEnvelope(text string) string {
 	return "<" + peerTag + ` from-name="Duomu">` + "\n" + body + "\n</" + peerTag + ">"
 }
 
-// stripPeerHead drops the note Collie puts before the human's words, this
+// stripPeerHead drops the note Duomu puts before the human's words, this
 // version's or an earlier one's.
 func stripPeerHead(t string) string {
 	t = strings.TrimSpace(t)
@@ -163,7 +163,7 @@ func stripPeerHead(t string) string {
 	return t
 }
 
-// collieBody returns the human's words from a peer message Collie sent.
+// collieBody returns the human's words from a peer message Duomu sent.
 func collieBody(s string) (string, bool) {
 	// Claude logs it as "Another Claude session sent a message:", the envelope, then a note.
 	var t string

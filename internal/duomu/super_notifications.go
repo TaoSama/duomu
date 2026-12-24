@@ -52,7 +52,7 @@ func (sp *Super) addResourceAlertEntryLocked(text, tag string) *Entry {
 	return e
 }
 
-// A notice is one thing to tell you: what Collie said (and what about), or
+// A notice is one thing to tell you: what Duomu said (and what about), or
 // what needs you. One that needs you is a decision: it says whose it is and
 // what it needs (line), and links to it; the text stays on the page.
 type notice struct {
@@ -61,7 +61,7 @@ type notice struct {
 	options         []string
 	check           bool
 	decision        string // the entry that announced it
-	task            string // the worker it is about, or Collie
+	task            string // the worker it is about, or Duomu
 	link            string // set when it goes out
 	summary         string // a --opt/--check message's first line
 	pane            string // a dialog's pane
@@ -177,7 +177,7 @@ const lookingFor = 75 * time.Second
 // window left open on a desk; notifications go to your other devices.
 const idleAfter = 120 * time.Second
 
-// lookingLocked: a page of Collie is in front of you and you are using it.
+// lookingLocked: a page of Duomu is in front of you and you are using it.
 func (sp *Super) lookingLocked() bool {
 	return time.Since(sp.seenAt) < lookingFor && time.Since(sp.activeAt) < idleAfter
 }
@@ -186,7 +186,7 @@ func (sp *Super) lookingLocked() bool {
 const notifyEvery = 20 * time.Second
 
 // sendNotifications paces outgoing notifications: messages are coalesced and
-// sent at most every 20 seconds, and not at all while you are using Collie
+// sent at most every 20 seconds, and not at all while you are using Duomu
 // (you see them there).
 func (sp *Super) sendNotifications() {
 	sp.sendNotificationsForce(false)

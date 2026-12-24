@@ -115,7 +115,7 @@ func decodeLarkEnvelope(raw []byte, runErr error) (json.RawMessage, error) {
 		return nil, larkReadError(http.StatusBadGateway, "飞书读取工具返回了无法识别的结果")
 	}
 	// The connector's web login is only the feature gate, never a permission
-	// source. Collie's master/paired browser belongs to the hub owner; the
+	// source. Duomu's master/paired browser belongs to the hub owner; the
 	// independent CLI user OAuth below is the sole document ACL principal.
 	// An explicitly different identity is not the user OAuth principal. When
 	// the CLI omits identity on a failure envelope, classify the actual error

@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// The node side of running Collie on this computer (router_remote.go).
+// The node side of running Duomu on this computer (router_remote.go).
 
 func nodeRouterDir() string { return filepath.Join(collieDir(), "router") }
 
@@ -50,7 +50,7 @@ func (s *Server) putRouterFiles(w http.ResponseWriter, r *http.Request) {
 }
 
 // getContextUsage: how full a session's context window is, from its log on
-// this computer (the hub asks for Collie's when Collie runs here).
+// this computer (the hub asks for Duomu's when Duomu runs here).
 func (s *Server) getContextUsage(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	kind, session := q.Get("kind"), q.Get("session")

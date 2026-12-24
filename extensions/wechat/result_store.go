@@ -25,7 +25,7 @@ var (
 	errResultsFull    = errors.New("Result store capacity exhausted")
 )
 
-// storedResult keeps the plan and the last outcome acknowledged by Collie.
+// storedResult keeps the plan and the last outcome acknowledged by Duomu.
 type storedResult struct {
 	ResultDelivery
 	Acknowledged string `json:"acknowledged,omitempty"`
@@ -43,7 +43,7 @@ type resultStoreFile struct {
 	Resumes     []resumeRecord  `json:"resumes,omitempty"`
 }
 
-// resultStore holds the results Collie pushed and moves them through
+// resultStore holds the results Duomu pushed and moves them through
 // ready, claimed, waiting_for_user and a final receipt, the way a result
 // service would; the dispatcher drives it. Artifacts are files beside it.
 type resultStore struct {
@@ -55,7 +55,7 @@ type resultStore struct {
 	// savePending covers in-memory changes and failed checkpoints, which may
 	// already have replaced results.json before reporting an error.
 	savePending bool
-	// report tells Collie a result's outcome: sent, deferred, uncertain or expired.
+	// report tells Duomu a result's outcome: sent, deferred, uncertain or expired.
 	report func(ref, state, reason string) error
 	// attempted reports whether any step of a plan reached WeChat; an
 	// attempt that ran out without one is retried, never made uncertain.

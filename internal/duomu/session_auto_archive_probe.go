@@ -181,7 +181,7 @@ func (s *Server) agyArchiveRoots() []string {
 	return slices.Compact([]string{s.agyCLIHome(), filepath.Join(s.home, ".gemini", "antigravity")})
 }
 
-// Check just this session so automatic Collie marking never refreshes the
+// Check just this session so automatic Duomu marking never refreshes the
 // sidebar's native archive catalog.
 func (s *Server) autoArchiveNativeClear(ctx context.Context, check autoArchiveCheck, transcript string) bool {
 	switch check.Kind {

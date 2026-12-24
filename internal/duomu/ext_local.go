@@ -44,7 +44,7 @@ func scanLocalExts(home string) []*ExtManifest {
 	for _, f := range files {
 		id := filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(f))))
 		if _, err := os.Stat(filepath.Join(home, "ext", id, "install.json")); err == nil {
-			continue // Collie installed it (built in or from a marketplace): not a local one
+			continue // Duomu installed it (built in or from a marketplace): not a local one
 		}
 		m, err := readLocalManifest(f)
 		if err != nil {

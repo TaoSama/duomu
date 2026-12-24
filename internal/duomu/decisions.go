@@ -14,10 +14,10 @@ import (
 )
 
 // A decision is something only the human can settle: a dialog a worker
-// stopped on (its "等你确认" event), or a Collie message with --opt or
+// stopped on (its "等你确认" event), or a Duomu message with --opt or
 // --check. Each is named by the entry that announced it, so a notification
 // can link straight to it: <hub>/#/d/<entry id>. A session's dialog that
-// Collie has no entry for is linked by its pane: <hub>/#/d/pane/<pane id>
+// Duomu has no entry for is linked by its pane: <hub>/#/d/pane/<pane id>
 // (remote panes carry "@machine"). The page asks GET /api/super/decision
 // where it is and whether it is still open.
 
@@ -35,7 +35,7 @@ type DialogAsk struct {
 }
 
 // Answer is how a decision was settled. Choice is "" when it was answered in
-// the terminal, where Collie can't tell which option it was, or dismissed
+// the terminal, where Duomu can't tell which option it was, or dismissed
 // (× or 已看 on a --opt/--check message).
 type Answer struct {
 	Choice    string    `json:"choice,omitempty"`
@@ -48,7 +48,7 @@ type Answer struct {
 type Decision struct {
 	ID            string   `json:"id,omitempty"`
 	Kind          string   `json:"kind"` // kindDialog | kindOptions | kindCheck
-	Task          string   `json:"task"` // the worker it is about, or Collie
+	Task          string   `json:"task"` // the worker it is about, or Duomu
 	Pane          string   `json:"pane,omitempty"`
 	Summary       string   `json:"summary,omitempty"`
 	Options       []string `json:"options,omitempty"`
@@ -150,7 +150,7 @@ func choiceLabels(a Approval) []string {
 }
 
 // askRepeatWindow: the same dialog back this soon after it went away without
-// an answer Collie saw (a redraw, a status flicker) is the same decision.
+// an answer Duomu saw (a redraw, a status flicker) is the same decision.
 const askRepeatWindow = 10 * time.Minute
 
 // lastAskLocked is the latest dialog decision on pane, if any.
@@ -354,7 +354,7 @@ func (sp *Super) entryOutcomeLocked(e *Entry, idx int) (string, *Answer, error) 
 }
 
 // decisionForPaneLocked is the latest dialog decision on pane, as above;
-// nil if Collie never recorded one there.
+// nil if Duomu never recorded one there.
 func (sp *Super) decisionForPaneLocked(pane string) *Decision {
 	if e := sp.lastAskLocked(pane); e != nil {
 		return sp.decisionLocked(e.ID)

@@ -114,7 +114,7 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 	msgs := s.ext.store.msgs(id, time.Time{})
 	if !c.On {
 		// A closed conversation shows its source window plus any outbox sends
-		// made from Collie, never saved incoming request context.
+		// made from Duomu, never saved incoming request context.
 		var sent []InboxMsg
 		for _, m := range msgs {
 			if m.Ref != "" {

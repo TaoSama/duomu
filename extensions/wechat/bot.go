@@ -84,7 +84,7 @@ func (x *extension) run(g *Gateway, done chan struct{}) {
 		err = g.RunLoop(x.opt.pollEvery, onError, onError)
 	}
 	if errors.Is(err, ErrSessionExpired) {
-		// Collie shows the status and asks for a new scan.
+		// Duomu shows the status and asks for a new scan.
 		x.mu.Lock()
 		if x.gateway == g {
 			x.gateway = nil
@@ -118,7 +118,7 @@ func (x *extension) stopGateway() {
 	}
 }
 
-// logout forgets the login here and at Collie; the state stays and is
+// logout forgets the login here and at Duomu; the state stays and is
 // emptied by the next login's new fingerprint.
 func (x *extension) logout(ctx context.Context) error {
 	x.stopGateway()

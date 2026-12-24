@@ -488,7 +488,7 @@ func workspaceOwnedSinglePane(ws Workspace, label string) bool {
 	return ws.Label == label && ws.PaneCount == 1
 }
 
-// workerOwnsWorkspace: the pane's workspace is still the one Collie opened
+// workerOwnsWorkspace: the pane's workspace is still the one Duomu opened
 // for w, labeled with its name and holding only this pane. herdr reuses IDs
 // after a restart, and a reused ID must never close a human's terminal.
 func (s *Server) workerOwnsWorkspace(ctx context.Context, w Worker, pane string) error {

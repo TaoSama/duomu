@@ -173,7 +173,7 @@ func asideArgs(router routerView, out string) []string {
 	return append(args, modelArgs(router.Kind, router.Model, router.Effort)...)
 }
 
-// asideEnv drops Collie's own variables (worker identity, hub address and
+// asideEnv drops Duomu's own variables (worker identity, hub address and
 // token) on top of the usual headless cleanup.
 func asideEnv(in []string) []string {
 	return slices.DeleteFunc(cleanHeadlessEnv(in), func(kv string) bool {

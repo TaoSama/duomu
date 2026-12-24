@@ -29,7 +29,7 @@ func (sp *Super) canAutoDialogLocked(match autoDialogMatch) bool {
 }
 
 // matchDialogWithGrants keeps every lark-cli command out of the generic
-// always-allow matcher. Only an explicit Collie grant can automate it.
+// always-allow matcher. Only an explicit Duomu grant can automate it.
 func (sp *Super) matchDialogWithGrants(a Approval) (autoDialogMatch, bool) {
 	decision := classifyLarkApproval(&a)
 	if decision.Class == larkCommandOther {

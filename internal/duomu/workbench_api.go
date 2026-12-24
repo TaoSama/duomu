@@ -36,7 +36,7 @@ func (s *Server) wbRoutes(mux *http.ServeMux) {
 	api("POST /api/wb/enter", s.wbEnter)
 	api("POST /api/wb/logout", s.wbLogout)
 	// What agents call lives under /api/super/, where the computers' tokens
-	// reach too: Collie and its workers run on any of them.
+	// reach too: Duomu and its workers run on any of them.
 	api("GET /api/super/wb/ls", s.wbList)
 	api("GET /api/super/wb/read/{id}", s.wbReadModule)
 }
@@ -265,7 +265,7 @@ func (s *Server) wbList(w http.ResponseWriter, r *http.Request) {
 }
 
 // wbReadModule is `duomu wb read ID` for agents, and the page's 「发给
-// Collie」 (human=1): the human may send any module that has a feed.
+// Duomu」 (human=1): the human may send any module that has a feed.
 func (s *Server) wbReadModule(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	who, external, err := s.wbCaller(r, q.Get("pane"))

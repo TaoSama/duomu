@@ -22,7 +22,7 @@ type larkArtifactReadRequest struct {
 	MessageID    string `json:"message_id,omitempty"`
 	Lang         string `json:"lang,omitempty"`
 	ArchiveProof string `json:"archive_proof,omitempty"`
-	Entry        string `json:"entry,omitempty"`   // a Collie chat entry that attached or linked URL
+	Entry        string `json:"entry,omitempty"`   // a Duomu chat entry that attached or linked URL
 	Session      string `json:"session,omitempty"` // an agent session whose message linked URL
 	URL          string `json:"url,omitempty"`
 	// Sheet reads another worksheet of the same workbook the source shares.
@@ -179,9 +179,9 @@ func (s *Server) resolveTaskLarkArtifact(ctx context.Context, path, artifactID, 
 	return larkArtifactRef{}, larkReadError(http.StatusNotFound, "找不到任务中的分享位置")
 }
 
-// verifyLarkArtifactEntry checks that one of Collie's own chat replies
+// verifyLarkArtifactEntry checks that one of Duomu's own chat replies
 // attached the document with `reply --file` or linked it in its text, so the
-// reader only follows documents Collie sent. Documents compare by canonical
+// reader only follows documents Duomu sent. Documents compare by canonical
 // URL: a token that merely prefixes a linked one does not match.
 func (s *Server) verifyLarkArtifactEntry(id string, ref larkArtifactRef) error {
 	if s.sup == nil {

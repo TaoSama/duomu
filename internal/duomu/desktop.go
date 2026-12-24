@@ -12,7 +12,7 @@ import (
 )
 
 // The desktop apps (Claude, Codex, Antigravity) keep their own lists of
-// conversations. Collie reads those lists, so a conversation shows whether or
+// conversations. Duomu reads those lists, so a conversation shows whether or
 // not it runs right now, the way the app's own sidebar shows it: the running
 // ones, and the rest of the last week. Each app is read its own way, read-only:
 //

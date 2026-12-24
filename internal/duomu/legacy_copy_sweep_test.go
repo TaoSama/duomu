@@ -232,4 +232,29 @@ func TestLegacyActorMappingAcrossDecisionsAPNSActivityAndWorkerShow(t *testing.T
 	if !strings.Contains(shown, "by Duomu") || strings.Contains(shown, "by collie") {
 		t.Fatalf("showWorker output leaked legacy creator:\n%s", shown)
 	}
+
+	// CLI search formatting maps legacy stored entry role "collie" to "Duomu".
+	hitLine := formatSearchHit(1, SearchHit{
+		ID:      "e99",
+		Kind:    searchKindEntry,
+		Role:    "collie",
+		At:      now,
+		Snippet: "summary",
+	})
+	if !strings.Contains(hitLine, "(Duomu)") || strings.Contains(hitLine, "(collie)") {
+		t.Fatalf("formatSearchHit leaked legacy role: %q", hitLine)
+	}
+
+	// Event delivery header maps router/collie sender to "from Duomu".
+	delivery := sp.deliveryPrompt("worker-1", "duomu", []*Trigger{{
+		ID:     "t99",
+		Thread: mainThread,
+		Source: "system",
+		From:   routerName,
+		Text:   "hello",
+		At:     now,
+	}}, larkDelivery{}, false, 0)
+	if !strings.Contains(delivery, " · from Duomu · ") || strings.Contains(delivery, " · from collie") {
+		t.Fatalf("deliveryPrompt leaked legacy sender:\n%s", delivery)
+	}
 }

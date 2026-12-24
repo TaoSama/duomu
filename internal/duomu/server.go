@@ -160,7 +160,7 @@ func (s *Server) Routes() http.Handler {
 	h := securityHeaders(compress(cors(mux)))
 	preview := securityHeaders(compress(http.HandlerFunc(s.servePreview)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// A module's own host is its site, through the hub: none of Collie's routes.
+		// A module's own host is its site, through the hub: none of Duomu's routes.
 		if host, ok := s.wbProxyHost(r); ok && s.wbGate != nil {
 			s.serveWBProxy(w, r, host)
 			return

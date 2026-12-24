@@ -16,14 +16,14 @@ import (
 	"time"
 )
 
-// A Machine is one computer whose herdr Collie can drive: the hub's own
+// A Machine is one computer whose herdr Duomu can drive: the hub's own
 // machine, or a computer whose node has dialed in (see node.go).
 type Machine struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`
 	OS    string `json:"os,omitempty"`
 	Cores int    `json:"cores,omitempty"`
-	// Version of collie it runs; "" for nodes from before v0.2.5.
+	// Version of duomu it runs; "" for nodes from before v0.2.5.
 	Version          string `json:"version,omitempty"`
 	diagnostics      bool
 	diskScan         bool
@@ -82,7 +82,7 @@ type Herdr struct {
 	// nil leaves Prompt with the screen alone.
 	logged func(ctx context.Context, pane, probe string, since int64) (size int64, found, ok bool)
 
-	// named remembers the names Collie gave the agents it started. herdr 0.8
+	// named remembers the names Duomu gave the agents it started. herdr 0.8
 	// drops an agent's name once the launch is confirmed; newer versions keep
 	// it, and their answer wins.
 	named     map[string]string // pane id → name
@@ -90,7 +90,7 @@ type Herdr struct {
 	nameRev   map[string]uint64 // agent name → latest Remember/forget sequence
 	saveNames func(map[string]string)
 
-	// runs: the model and effort Collie started an agent with ("" = the
+	// runs: the model and effort Duomu started an agent with ("" = the
 	// agent's own default), by pane id. What it runs now may differ if the
 	// human switched models inside the agent.
 	runs          map[string][2]string
@@ -178,7 +178,7 @@ func (h *Herdr) LoadNames(m map[string]string, save func(map[string]string)) {
 	h.saveNames = save
 }
 
-// Remember records the name of an agent Collie started in pane.
+// Remember records the name of an agent Duomu started in pane.
 func (h *Herdr) Remember(pane, name string) {
 	if pane == "" || name == "" {
 		return

@@ -11,7 +11,7 @@ import (
 )
 
 // humanAt is when the human last wrote in a session, from its log: their own
-// message, not one Collie delivered (its events and worker briefs). A session
+// message, not one Duomu delivered (its events and worker briefs). A session
 // they never wrote in gives when it started. The sidebar orders projects by
 // it, so an agent busy on its own doesn't move them.
 //

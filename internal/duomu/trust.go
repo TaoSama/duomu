@@ -16,7 +16,7 @@ import (
 
 // Antigravity and Claude Code ask whether you trust a folder the first time
 // they run in it, even with --dangerously-skip-permissions: folder trust is
-// its own setting. When Collie starts an agy or claude agent with permissions
+// its own setting. When Duomu starts an agy or claude agent with permissions
 // bypassed (the human's choice in settings), it trusts the folder first, so a
 // new worker doesn't sit on that dialog.
 
@@ -281,7 +281,7 @@ func (s *Server) trustLocalForStart(ctx context.Context, kind, dir, aliasName st
 // trustForStart trusts cwd for an agy or claude agent about to start with
 // bypassed permissions, on the machine it runs on. Strictly gated on
 // --dangerously-skip-permissions so AskPermissions mode never pre-writes trust.
-// Failures only get logged: the worst case is the dialog Collie already shows
+// Failures only get logged: the worst case is the dialog Duomu already shows
 // as "needs you" (or auto-confirms via answerTrust when bypassing permissions).
 func (s *Server) trustForStart(ctx context.Context, machine, herdrKind, cwd string, alias *LauncherAlias, env map[string]string, args []string) {
 	if !isPreTrustKind(herdrKind) || !slices.Contains(args, "--dangerously-skip-permissions") {

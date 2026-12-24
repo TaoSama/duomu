@@ -28,7 +28,7 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		Model     string       `json:"model"`
 		Effort    string       `json:"effort"`
 		Alias     *string      `json:"alias"` // absent: the default; "": none
-		Re        string       `json:"re"`    // a message of Collie's (or the human's own) this answers
+		Re        string       `json:"re"`    // a message of Duomu's (or the human's own) this answers
 		Topic     string       `json:"topic"` // explicit topic from selected swatch or topic reader
 		Answer    bool         `json:"answer"`
 		Pick      bool         `json:"pick"` // option-button pick: dispatch immediately without coalescing delay
@@ -173,8 +173,8 @@ func (s *Server) superTyping(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// sayLocked is your message to Collie, answering its message reID if set;
-// note goes to Collie only.
+// sayLocked is your message to Duomu, answering its message reID if set;
+// note goes to Duomu only.
 func (sp *Super) sayLocked(text, reID, note, clientID string) (*Entry, *Trigger, error) {
 	return sp.sayWithOptionsLocked(text, reID, "", note, clientID, false, false, "", false)
 }
@@ -200,7 +200,7 @@ func (sp *Super) sayWithOptionsLocked(text, reID, topic, note, clientID string, 
 	e := &Entry{ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, Text: text, At: now, Re: re, Answer: answer && re != nil, Topic: sp.sayTopicLocked(topic, reID, text)}
 	skillChoice := settlement.skillChoice
 	prompt := text
-	if re != nil { // which message they mean: Collie need not guess
+	if re != nil { // which message they mean: Duomu need not guess
 		said, quotedText := "you said", clip(re.Text, 300)
 		if re.Who == "你" {
 			said = "the human said"

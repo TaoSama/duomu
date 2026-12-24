@@ -90,7 +90,7 @@ func sessionStartText(tasks []string, legacy bool, upFront int64) string {
 	return text
 }
 
-// handoverText asks Collie to bring memory up to date before a fresh
+// handoverText asks Duomu to bring memory up to date before a fresh
 // session. why is the handover part that says what caused it.
 func handoverText(why string, pct int, legacy bool) string {
 	migrate := ""
@@ -142,7 +142,7 @@ func workerBrief(bin string, w *Worker) string {
 }
 
 // leaderBrief is the standing instruction of a Leader session: cmd is the
-// quoted collie command on its computer.
+// quoted duomu command on its computer.
 func leaderBrief(cmd, run string, child, loop, delegates bool) string {
 	return renderLeaderBrief("base", "\n", cmd, run, child, loop, delegates)
 }

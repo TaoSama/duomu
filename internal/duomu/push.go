@@ -62,7 +62,7 @@ type webPush struct {
 	mu   sync.Mutex
 	subs map[string]*pushSub   // by endpoint
 	last map[string]pushResult // by endpoint
-	// Dialogs in sessions that aren't Collie's workers (theirs are entries):
+	// Dialogs in sessions that aren't Duomu's workers (theirs are entries):
 	// what each pane was at the last look, the ones that have since stopped on
 	// a dialog, and the dialog each last notified about.
 	status  map[string]string
@@ -80,7 +80,7 @@ type pushedAsk struct {
 const (
 	pushTitle = "Duomu"
 	// pushSettle: a dialog waits this long before it is pushed, so one that
-	// Collie answers itself (a folder trust prompt) never reaches you.
+	// Duomu answers itself (a folder trust prompt) never reaches you.
 	pushSettle = 3 * time.Second
 	// pushRepeatWindow: the same dialog back this soon after its push
 	// (a status flicker) was already notified.

@@ -43,7 +43,7 @@ func renderFooter(tpl string, vars map[string]string) string {
 	})
 }
 
-// footerPrefix is the template's fixed start, which marks Collie's own sends.
+// footerPrefix is the template's fixed start, which marks Duomu's own sends.
 func footerPrefix(tpl string) string {
 	if i := strings.IndexByte(tpl, '{'); i >= 0 {
 		tpl = tpl[:i]
@@ -398,8 +398,8 @@ func (h *extHost) sendOutMessageWithWake(thread, text, kind string, ri runInfo, 
 		}
 	}
 	h.store.addMsg(InboxMsg{ID: "out:" + o.Ref, Conv: convID, At: o.At, Mine: true, Text: display, Ref: o.Ref})
-	// The chat's last line is now Collie's answer: the app keeps the echo of
-	// our own send from Collie, so nothing else would move the preview on.
+	// The chat's last line is now Duomu's answer: the app keeps the echo of
+	// our own send from Duomu, so nothing else would move the preview on.
 	h.store.noteLatest(convID, o.At, inboxPreview(text, aiSender, false))
 	// Feedback is not forwarded here: it rides the outbox item and reaches
 	// chat:main only after the send path rechecks authorization and the group

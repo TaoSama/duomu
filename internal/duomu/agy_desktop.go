@@ -21,7 +21,7 @@ import (
 // The Antigravity desktop app runs a language server on this computer. Its
 // local API takes a message into a conversation the same way the app's own
 // input box does (SendUserCascadeMessage), guarded by a CSRF token the app
-// passes on the server's command line. Collie finds the server, its token
+// passes on the server's command line. Duomu finds the server, its token
 // and the port that speaks plain HTTP, and sends through it.
 type agyServer struct {
 	addr, csrf string

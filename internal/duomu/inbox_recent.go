@@ -277,7 +277,7 @@ func (s *Server) inboxEmojiURLs(c InboxConv, lark *extproto.LarkInbox) {
 }
 
 // latestLine is the newest message as the list shows it: who sent it (AI
-// 代答 for Collie's answers from your account) and its first words.
+// 代答 for Duomu's answers from your account) and its first words.
 func latestLine(msgs []InboxMsg) (time.Time, string) {
 	if len(msgs) == 0 {
 		return time.Time{}, ""

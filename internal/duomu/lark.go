@@ -112,7 +112,7 @@ func larkLookup(parent context.Context) (bin, openID, who, problem string) {
 }
 
 // larkJumpURL adds Feishu's official external-browser query parameters before
-// any #fragment so both mobile (iOS/Android) and desktop Feishu open Collie in
+// any #fragment so both mobile (iOS/Android) and desktop Feishu open Duomu in
 // the system default browser (reusing the 1-year login cookie) instead of
 // Feishu's ephemeral built-in WebView.
 func larkJumpURL(raw string) string {
@@ -194,8 +194,8 @@ func larkSend(parent context.Context, ns []notice, link string) error {
 }
 
 // larkCard is a Feishu card (JSON 2.0): the header says how much it matters
-// (orange when it needs you, as on the page), the body is Collie's own
-// Markdown, and a button opens Collie.
+// (orange when it needs you, as on the page), the body is Duomu's own
+// Markdown, and a button opens Duomu.
 func larkCard(ns []notice, link string) string {
 	link = larkJumpURL(link)
 	title, color := "Duomu", "default" // plain white: colour only when it needs you
@@ -212,7 +212,7 @@ func larkCard(ns []notice, link string) string {
 		}
 	}
 	var els []any
-	general := false // something besides decisions: the card ends with a way into Collie
+	general := false // something besides decisions: the card ends with a way into Duomu
 	for i, n := range ns {
 		if i > 0 {
 			els = append(els, map[string]any{"tag": "hr"})

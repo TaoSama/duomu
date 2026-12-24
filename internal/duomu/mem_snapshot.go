@@ -37,7 +37,7 @@ var (
 )
 
 // memSnapDir is the fixed per-host directory storing high-watermark memory and
-// goroutine snapshots for the Collie main process (hub or node).
+// goroutine snapshots for the Duomu main process (hub or node).
 func memSnapDir(home string) string {
 	return filepath.Join(home, "diagnostics", "mem-snapshots")
 }

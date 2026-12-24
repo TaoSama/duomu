@@ -13,7 +13,7 @@ import (
 )
 
 // Actions agents call (extensions/README.md §3.6): `duomu ext do <ext>
-// <action>` reaches connector.actions.do of an extension that is on. Collie
+// <action>` reaches connector.actions.do of an extension that is on. Duomu
 // checks the action and its params against the manifest, refuses actions
 // that change something in outside conversations or when turned off, waits
 // as long as the action says, and logs only who, what, how long and whether it worked.

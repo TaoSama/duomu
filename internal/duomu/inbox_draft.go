@@ -118,7 +118,7 @@ type inboxDraftRequest struct {
 }
 
 // inboxDraftStart handles POST /api/inbox/draft: asks the conversation's live
-// dedicated agent (if any) or Collie Router to draft a reply without sending it.
+// dedicated agent (if any) or Duomu Router to draft a reply without sending it.
 func (s *Server) inboxDraftStart(w http.ResponseWriter, r *http.Request) {
 	var body inboxDraftRequest
 	if !decode(w, r, &body) {
@@ -154,7 +154,7 @@ func (s *Server) startInboxDraft(ctx context.Context, body inboxDraftRequest) (*
 	}
 	msgs = s.inboxRecent(ctx, &c, msgs, outs).msgs
 
-	// Prefer a live, non-blocked dedicated conversation worker; otherwise Collie Router.
+	// Prefer a live, non-blocked dedicated conversation worker; otherwise Duomu Router.
 	target, via := routerName, "Duomu"
 	s.sup.mu.Lock()
 	cand := s.sup.convWorkerLocked(c, "")

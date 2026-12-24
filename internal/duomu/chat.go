@@ -372,7 +372,7 @@ func (t *transcript) claudeLine(line []byte) bool {
 		return false
 	}
 	if e.IsMeta {
-		// A message Collie delivered through the peer inbox is logged as meta; it is the human's.
+		// A message Duomu delivered through the peer inbox is logged as meta; it is the human's.
 		if e.Type != "user" || e.Origin == nil || e.Origin.Kind != "peer" || (e.Origin.Name != "Duomu" && e.Origin.Name != "Collie") {
 			return false
 		}
@@ -390,7 +390,7 @@ func (t *transcript) claudeLine(line []byte) bool {
 		if json.Unmarshal(e.Message.Content, &s) == nil {
 			s = unwrapPastedContent(s)
 			if body, ok := collieBody(s); ok {
-				s = body // a message Collie delivered through the peer inbox
+				s = body // a message Duomu delivered through the peer inbox
 			}
 			if noise(s) {
 				return false
@@ -933,7 +933,7 @@ type Choice struct {
 	Text    string   `json:"text,omitempty"`
 	Desc    string   `json:"desc,omitempty"` // a line under the option that explains it
 	Current bool     `json:"current,omitempty"`
-	Family  string   `json:"family,omitempty"` // Collie-managed grant; submit this choice as allow-once
+	Family  string   `json:"family,omitempty"` // Duomu-managed grant; submit this choice as allow-once
 }
 
 type Approval struct {
@@ -1844,7 +1844,7 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 const paneAskRoute = "GET /api/panes/{id}/ask"
 
 // paneAsk: the dialog a pane is showing, if any, so it can be answered from
-// Collie's conversation without opening the pane.
+// Duomu's conversation without opening the pane.
 func (s *Server) paneAsk(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if s.privateWorkbenchPane(id) {

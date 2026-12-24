@@ -53,7 +53,7 @@ type notificationInterest struct {
 }
 
 // Gateway is one bound account at work: it polls, hands the person's
-// messages to Collie, and delivers Collie's answers and results within the
+// messages to Duomu, and delivers Duomu's answers and results within the
 // reply window.
 type Gateway struct {
 	state         *StateManager
@@ -91,7 +91,7 @@ type Gateway struct {
 	stash        *mediaStash
 	progress     map[string]*QueryProgress
 	progressRefs map[string]QueryProgressResult
-	// awaiting is when a chat's request handed to Collie stops counting as
+	// awaiting is when a chat's request handed to Duomu stops counting as
 	// a reply still to come.
 	awaiting map[string]int64
 }
@@ -278,7 +278,7 @@ func (g *Gateway) deliverNotificationsOnce(ctx context.Context) (ResultDispatchS
 	return summary, renewalErr
 }
 
-// refreshInterest joins what Collie said is waiting with the results held
+// refreshInterest joins what Duomu said is waiting with the results held
 // here.
 func (g *Gateway) refreshInterest() {
 	chats := append([]string(nil), g.hostInterest...)
@@ -431,7 +431,7 @@ type batchPosition struct {
 	clock time.Time
 }
 
-// renewalInterestedChats: chats Collie says wait for results, and chats
+// renewalInterestedChats: chats Duomu says wait for results, and chats
 // with an unsent reply.
 func (g *Gateway) renewalInterestedChats() []string {
 	var chats []string

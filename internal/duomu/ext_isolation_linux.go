@@ -142,7 +142,7 @@ func (id extProcIdentity) rootAliveMatches() bool {
 }
 
 // extProcessGroupPIDs returns rootPID plus any descendants or peers in its
-// process group (since extensions run with Setpgid: true), excluding Collie.
+// process group (since extensions run with Setpgid: true), excluding Duomu.
 func extProcessGroupPIDs(rootPID int) []int {
 	if rootPID <= 1 {
 		return nil

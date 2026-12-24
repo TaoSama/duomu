@@ -28,7 +28,7 @@ type stashFile struct {
 }
 
 // mediaStash keeps attachments that arrived without text until the next
-// text of the same chat goes to Collie with them.
+// text of the same chat goes to Duomu with them.
 type mediaStash struct {
 	dir         string
 	fingerprint func() string
@@ -117,7 +117,7 @@ func (s *mediaStash) held(chatID string) ([]DownloadedMedia, error) {
 	return out, nil
 }
 
-// release forgets chat's context once Collie has it.
+// release forgets chat's context once Duomu has it.
 func (s *mediaStash) release(chatID string) error {
 	previous, ok := s.chats[chatID]
 	if !ok {
