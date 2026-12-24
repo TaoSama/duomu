@@ -732,11 +732,8 @@ func terminalOnlyLoginApproval(screen string) (Approval, bool) {
 }
 
 func terminalOnlyLoginApprovalForKind(screen, kind string) (Approval, bool) {
-	return terminalOnlyLoginApprovalChecked(strings.TrimSpace(screen), kind, isAgyProxyError(screen))
-}
-
-func terminalOnlyLoginApprovalChecked(trimmed, kind string, proxyError bool) (Approval, bool) {
-	if trimmed == "" || proxyError {
+	trimmed := strings.TrimSpace(screen)
+	if trimmed == "" {
 		return Approval{}, false
 	}
 	// If the bottom of the screen shows an active CLI composer box, the auth
@@ -755,6 +752,9 @@ func terminalOnlyLoginApprovalChecked(trimmed, kind string, proxyError bool) (Ap
 	case (nk == "" || nk == "antigravity") && agyBrowserAuthRe.MatchString(trimmed):
 		title, authCLI = agyAuthTitle, "antigravity"
 	default:
+		return Approval{}, false
+	}
+	if isAgyProxyError(trimmed) {
 		return Approval{}, false
 	}
 	return Approval{
@@ -796,21 +796,23 @@ func visibleApprovalForKind(screen, kind string) (Approval, bool) {
 			Screen:       tailLines(screen, 18),
 		}, true
 	}
-	proxyError := isAgyProxyError(screen)
-	if a, ok := terminalOnlyLoginApprovalChecked(strings.TrimSpace(screen), kind, proxyError); ok {
+	if a, ok := terminalOnlyLoginApprovalForKind(screen, kind); ok {
 		a.paneKind = kind
 		return a, true
 	}
 	a := parseApproval(screen)
 	a.paneKind = kind
-	a.loginProxyError = proxyError
 	if len(a.Choices) < 2 || a.idleBelow || a.after > maxBelowMenu {
 		return a, false
 	}
+	visible := a.Hint != "" || a.cursors == 1
 	if a.Choices[0].Text == "" {
-		return a, a.Hint != "" && a.cursors == 1
+		visible = a.Hint != "" && a.cursors == 1
 	}
-	return a, a.Hint != "" || a.cursors == 1
+	if visible && isLoginApprovalMark(classifyApproval(a)) {
+		a.loginProxyError = isAgyProxyError(screen)
+	}
+	return a, visible
 }
 
 // maxBelowMenu: a live dialog has at most a footer or status line or two
