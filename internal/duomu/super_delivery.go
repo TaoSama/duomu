@@ -118,6 +118,23 @@ func (sp *Super) deliveryPrompt(target, bin string, list []*Trigger, lark larkDe
 	return sp.deliveryPromptWithNonce(target, bin, list, lark, fresh, words, "")
 }
 
+// displayTriggerFrom formats a trigger's From field for event headers.
+// Only internal hub/router-originated trigger sources map legacy router aliases
+// ("collie", "router", "duomu") to "Duomu"; worker names (e.g. a worker named
+// "router" or "duomu") and external/webhook senders (e.g. GitHub user "collie")
+// are preserved verbatim.
+func displayTriggerFrom(source, from string) string {
+	if from == "" {
+		return ""
+	}
+	switch source {
+	case "system", "router", taskFollowupSource, inboxDraftResultSource, extFeedbackSource, autoPickSource:
+		return displayRouterActor(from)
+	default:
+		return from
+	}
+}
+
 func (sp *Super) deliveryPromptWithNonce(target, bin string, list []*Trigger, lark larkDelivery, fresh bool, words int, nonce string) string {
 	return sp.deliveryPromptWithTail(target, bin, list, lark, fresh, words, nonce, coldDeliveryTail{})
 }
@@ -151,7 +168,7 @@ func (sp *Super) deliveryPromptWithTail(target, bin string, list []*Trigger, lar
 			b.WriteString(t.Source)
 		} else {
 			fmt.Fprintf(&b, "%s · %s", t.Thread, t.Source)
-			if from := displayRouterActor(t.From); from != "" {
+			if from := displayTriggerFrom(t.Source, t.From); from != "" {
 				fmt.Fprintf(&b, " · from %s", from)
 			}
 			if t.Title != "" {
