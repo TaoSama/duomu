@@ -410,6 +410,9 @@ test("desktop 1440: mention pills clear on conv switch, draft discard/refine, an
     }
     window.__duomuFailNextDraft = false;
     window.__duomuLastReply = null;
+    window.__duomuHoldReply = false;
+    window.__duomuReplyPending = null;
+    window.__duomuReplyDoneCount = 0;
     const origFetch = window.fetch;
     window.fetch = async function (input, init) {
       const url = typeof input === "string" ? input : input?.url || "";
@@ -421,8 +424,17 @@ test("desktop 1440: mention pills clear on conv switch, draft discard/refine, an
           headers: { "Content-Type": "application/json" },
         });
       }
-      if (url.includes("/api/inbox/reply") && method === "POST" && init?.body) {
-        try { window.__duomuLastReply = JSON.parse(init.body); } catch {}
+      if (url.includes("/api/inbox/reply") && method === "POST") {
+        if (init?.body) {
+          try { window.__duomuLastReply = JSON.parse(init.body); } catch {}
+        }
+        if (window.__duomuHoldReply) {
+          window.__duomuHoldReply = false;
+          await new Promise((resolve) => { window.__duomuReleaseReply = resolve; });
+        }
+        const replyRes = await origFetch.apply(this, arguments);
+        window.__duomuReplyDoneCount++;
+        return replyRes;
       }
       if (url.includes("/api/inbox/lark-action") && method === "POST" && init?.body) {
         try {
@@ -581,6 +593,52 @@ test("desktop 1440: mention pills clear on conv switch, draft discard/refine, an
   assert.equal(await ta.inputValue(), freshBody, "stale pill remove must never delete new body text");
   assert.equal(await page.locator('#inbox-detail [data-mention-pills="reply"] .conv-mention-pill').count(), 0);
   assert.equal(await page.locator('#inbox-detail [data-mention-pills="reply"]').isHidden(), true);
+
+  // 6. Delayed reply receipt must NEVER clear @ mentions added while the previous send was in flight
+  // (including switching out to a topic and back to the same composer, or editing in place).
+  await ta.fill("");
+  await ta.dispatchEvent("input");
+  await page.locator('[data-inline-mention="reply"]').click();
+  await picker.locator('[data-pick-mention="u_sun"]').click();
+  await page.keyboard.type("第一条消息");
+  const doneBefore = await page.evaluate(() => window.__duomuReplyDoneCount);
+  await page.evaluate(() => { window.__duomuHoldReply = true; window.__duomuReleaseReply = null; });
+  await page.locator("[data-conv-send-reply]").click();
+  await page.waitForFunction(() => typeof window.__duomuReleaseReply === "function");
+
+  // While the first reply is still in-flight, switch into topic and back, then append a second @ mention.
+  await page.locator('[data-msg-id="receipt-part"] [data-lark-open-topic]').first().click();
+  await topicBack.waitFor({ state: "visible" });
+  await topicBack.click();
+  await topicBack.waitFor({ state: "hidden" });
+  await ta.focus();
+  await page.evaluate(() => {
+    const el = document.querySelector("#inbox-detail [data-conv-input]");
+    el.setSelectionRange(el.value.length, el.value.length);
+  });
+  await page.locator('[data-inline-mention="reply"]').click();
+  await picker.locator('[data-pick-mention="u_lin"]').click();
+  await page.keyboard.type("补充说明");
+  assert.equal(await page.locator('#inbox-detail [data-mention-pills="reply"] .conv-mention-pill').count(), 2);
+
+  // Resolve the delayed reply and allow post-send callbacks to run.
+  await page.evaluate(() => { window.__duomuReleaseReply(); });
+  await page.waitForFunction((prev) => window.__duomuReplyDoneCount > prev, doneBefore);
+  await page.waitForFunction(() => {
+    const btn = document.querySelector("[data-conv-send-reply]");
+    return btn && !btn.disabled;
+  });
+
+  const afterDelayedSend = await page.evaluate(() => {
+    const el = document.querySelector("#inbox-detail [data-conv-input]");
+    return {
+      val: el.value,
+      wire: window.duomuInboxMention.serialize("larkx:oc_5", "reply", el.value),
+    };
+  });
+  assert.match(afterDelayedSend.wire, /<at user_id="u_sun">孙凯<\/at>/, "delayed send callback must preserve first @ when composer changed");
+  assert.match(afterDelayedSend.wire, /<at user_id="u_lin">林悦<\/at>/, "delayed send callback must never clear newly added @ mention");
+  assert.equal(await page.locator('#inbox-detail [data-mention-pills="reply"] .conv-mention-pill').count(), 2);
 
   assert.deepEqual(errors, []);
 });

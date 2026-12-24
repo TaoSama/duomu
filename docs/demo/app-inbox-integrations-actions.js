@@ -209,9 +209,6 @@ duomuApp.register(function* (shared) {
       }
       const upFiles = sendFiles.map((f) => ({ path: f.path, name: f.name, mime: f.file?.type || "" }));
       const res = await (0, shared.api)("/api/inbox/reply", { body: { id, text, ai_footer: withFooter, files: upFiles, ...larkReply, ...(personal ? { personal: true } : {}), ...(reminder ? { reminder_entry_id: reminder } : {}) } });
-      if (id === shared.inboxCur && topicContext === shared.inboxTopicContext) {
-        globalThis.duomuInboxMention?.clear(id, mentionKey);
-      }
       if (reminder) (0, shared.markInboxReminderUsed)(reminder);
       shared.inboxDetails.delete(id);
       fileDraft.files = fileDraft.files.filter((f) => {
@@ -220,12 +217,22 @@ duomuApp.register(function* (shared) {
         return false;
       });
       if (id === shared.inboxCur) {
+        let clearedDraft = false, clearedInput = false;
         if (seq === shared.inboxDraftSeq) {
-          if (confirmDraft && shared.inboxDraft === draft && draft?.text === raw) shared.inboxDraft = null;
-          if (shared.inboxInput === input && (confirmDraft ? !shared.inboxDraft : mode === "reply" || mode === "ai")) shared.inboxInput = "";
+          if (confirmDraft && shared.inboxDraft === draft && draft?.text === raw) {
+            shared.inboxDraft = null;
+            clearedDraft = true;
+          }
+          const curTa = !confirmDraft ? (0, shared.$)("#inbox-detail [data-conv-input]") : null;
+          if (shared.inboxInput === input && (!curTa || curTa.value === raw) && (confirmDraft ? !shared.inboxDraft : mode === "reply" || mode === "ai")) {
+            shared.inboxInput = "";
+            clearedInput = true;
+          }
           if (confirmDraft && reminder && !shared.inboxDraft) shared.inboxMode = "reply";
         }
         if (topicContext === shared.inboxTopicContext) {
+          if (clearedDraft) globalThis.duomuInboxMention?.clear(id, "aiDraft");
+          if (clearedInput) globalThis.duomuInboxMention?.clear(id, "reply");
           shared.inboxLark.sent(larkReply);
           shared.inboxUnread = null;
           shared.inboxNeedBottom = true;
