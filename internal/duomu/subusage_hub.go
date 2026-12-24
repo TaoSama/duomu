@@ -99,6 +99,7 @@ type subUsageCollectionKey struct {
 
 type subUsageCollection struct {
 	key      subUsageCollectionKey
+	fresh    bool
 	done     chan struct{}
 	snapshot subUsageSnapshot // published by closing done
 }
@@ -110,7 +111,7 @@ func (u *subUsageHub) collect(ctx context.Context, cfg subUsageConfig, fresh boo
 		u.mu.Lock()
 		flight := u.inFlight
 		if flight == nil {
-			flight = &subUsageCollection{key: key, done: make(chan struct{})}
+			flight = &subUsageCollection{key: key, fresh: fresh, done: make(chan struct{})}
 			u.inFlight = flight
 			// The collection is shared. Each caller owns only its wait.
 			go u.runCollection(context.WithoutCancel(ctx), cfg, fresh, flight)
@@ -119,10 +120,10 @@ func (u *subUsageHub) collect(ctx context.Context, cfg subUsageConfig, fresh boo
 
 		select {
 		case <-flight.done:
-			if flight.key == key && ctx.Err() == nil {
+			if flight.key == key && (!fresh || flight.fresh) && ctx.Err() == nil {
 				return cloneUsageSnapshot(flight.snapshot)
 			}
-			// A different configuration needs its own round.
+			// A different configuration or freshness requirement needs its own round.
 		case <-ctx.Done():
 			return u.collectionFallback()
 		}

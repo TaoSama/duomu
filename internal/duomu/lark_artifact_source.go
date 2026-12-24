@@ -281,7 +281,8 @@ func (s *Server) verifyNativeLarkArtifactMessage(ctx context.Context, req larkAr
 	}
 	return slices.ContainsFunc(result.Messages, func(message extproto.Message) bool {
 		return message.ID == id && message.ChatID == conv.Chat &&
-			larkMessageContainsURL(message.Text, message.View, rawURL, 0)
+			((message.ReplyQuote != nil && larkTextContainsURL(message.ReplyQuote.Summary, rawURL)) ||
+				larkMessageContainsURL(message.Text, message.View, rawURL, 0))
 	})
 }
 

@@ -10,21 +10,44 @@ public struct DashboardStreamBatch: Sendable {
 
     private var superFrame: Frame?
     private var stateFrame: Frame?
+    private var receivedValidState: Bool = false
+    private var invalidStateFrame: Bool = false
 
     public init() {}
 
     public mutating func receive(_ event: HubSSEEvent, at receivedAt: Date = Date()) {
         let frame = Frame(event: event, receivedAt: receivedAt)
         switch event.type {
-        case "super": superFrame = frame
-        case "state": stateFrame = frame
-        default: break
+        case "super":
+            superFrame = frame
+        case "state":
+            if let state = event.jsonObject(), Self.isValidStateObject(state) {
+                invalidStateFrame = false
+                receivedValidState = true
+                if (state["ok"] as? Bool) == true {
+                    stateFrame = frame
+                }
+            } else {
+                invalidStateFrame = true
+            }
+        default:
+            break
         }
     }
 
-    public var hasBothFeeds: Bool { superFrame != nil && stateFrame != nil }
+    public var hasBothFeeds: Bool { superFrame != nil && receivedValidState && !invalidStateFrame }
+
+    private static func isValidStateObject(_ state: [String: Any]) -> Bool {
+        guard state["ok"] is Bool,
+              let agents = state["agents"], agents is [[String: Any]] || agents is NSNull,
+              let machines = state["machines"], machines is [[String: Any]] || machines is NSNull else {
+            return false
+        }
+        return true
+    }
 
     public func project(over previous: Dashboard) -> DashboardFetchResult? {
+        if invalidStateFrame { return nil }
         let superView = superFrame?.event.jsonObject()
         let state = stateFrame?.event.jsonObject()
         // The compact Hub contract always includes pending (null for an empty Go slice).
@@ -32,9 +55,7 @@ public struct DashboardStreamBatch: Sendable {
             guard let pending = superView?["pending"], pending is [[String: Any]] || pending is NSNull else { return nil }
         }
         if stateFrame != nil {
-            guard (state?["ok"] as? Bool) == true,
-                  let agents = state?["agents"], agents is [[String: Any]] || agents is NSNull,
-                  let machines = state?["machines"], machines is [[String: Any]] || machines is NSNull else { return nil }
+            guard let state, Self.isValidStateObject(state), (state["ok"] as? Bool) == true else { return nil }
         }
 
         var projected = SnapshotProjection.project(

@@ -80,6 +80,83 @@ extension ForegroundPerformanceTests {
         XCTAssertNil(batch.project(over: Dashboard()))
     }
 
+    func testStreamStateNotOKDoesNotPoisonBatchOrDropLiveStream() throws {
+        let t1 = Date(timeIntervalSince1970: 1_800_000_000)
+        let t2 = t1.addingTimeInterval(5)
+        let t3 = t1.addingTimeInterval(10)
+        let t4 = t1.addingTimeInterval(15)
+
+        var batch = DashboardStreamBatch()
+        batch.receive(HubSSEEvent(type: "super", rawData: #"{"pending":[{"id":"d1"}]}"#), at: t1)
+        batch.receive(
+            HubSSEEvent(
+                type: "state",
+                rawData: #"{"ok":true,"agents":[{"pane_id":"pane-1","status":"blocked","is_agent":true}],"machines":[{"local":true,"name":"Hub"}]}"#
+            ),
+            at: t1
+        )
+        let initial = try XCTUnwrap(batch.project(over: Dashboard()))
+        let current = DashboardFeedMerger.mergeCurrentCore(
+            previous: Dashboard(),
+            fetched: initial.dashboard,
+            selection: initial.selection,
+            pendingMutationAt: .distantPast
+        )
+        XCTAssertTrue(batch.hasBothFeeds)
+        XCTAssertEqual(current.blocked.map(\.id), ["pane-1"])
+        XCTAssertEqual(current.stateFetchedAt, t1)
+
+        // Hub emits a well-formed degraded `ok: false` state frame while local daemon restarts.
+        batch.receive(
+            HubSSEEvent(type: "state", rawData: #"{"ok":false,"agents":[],"machines":[{"local":true,"name":"Hub"}]}"#),
+            at: t2
+        )
+        XCTAssertTrue(batch.hasBothFeeds, "Valid degraded state frame must keep stream live instead of falling back to 3s polling")
+        let degraded = try XCTUnwrap(batch.project(over: current))
+        XCTAssertFalse(degraded.selection.hasState)
+        let afterDegraded = DashboardFeedMerger.mergeCurrentCore(
+            previous: current,
+            fetched: degraded.dashboard,
+            selection: degraded.selection,
+            pendingMutationAt: .distantPast
+        )
+        XCTAssertEqual(afterDegraded.blocked.map(\.id), ["pane-1"])
+        XCTAssertEqual(afterDegraded.stateFetchedAt, t1)
+
+        // Subsequent super updates must still project cleanly while state remains degraded.
+        batch.receive(HubSSEEvent(type: "super", rawData: #"{"pending":[{"id":"d2"}]}"#), at: t3)
+        let withNewSuper = try XCTUnwrap(batch.project(over: afterDegraded))
+        let afterSuper = DashboardFeedMerger.mergeCurrentCore(
+            previous: afterDegraded,
+            fetched: withNewSuper.dashboard,
+            selection: withNewSuper.selection,
+            pendingMutationAt: .distantPast
+        )
+        XCTAssertEqual(afterSuper.pending.map(\.id), ["d2"])
+        XCTAssertEqual(afterSuper.blocked.map(\.id), ["pane-1"])
+        XCTAssertEqual(afterSuper.stateFetchedAt, t1)
+
+        // Recovery `ok: true` state frame updates blocked panes and stateFetchedAt normally.
+        batch.receive(
+            HubSSEEvent(type: "state", rawData: #"{"ok":true,"agents":[],"machines":[{"local":true,"name":"Hub"}]}"#),
+            at: t4
+        )
+        let recovered = try XCTUnwrap(batch.project(over: afterSuper))
+        let afterRecovery = DashboardFeedMerger.mergeCurrentCore(
+            previous: afterSuper,
+            fetched: recovered.dashboard,
+            selection: recovered.selection,
+            pendingMutationAt: .distantPast
+        )
+        XCTAssertTrue(afterRecovery.blocked.isEmpty)
+        XCTAssertEqual(afterRecovery.stateFetchedAt, t4)
+
+        // Genuinely malformed state frame still rejects the batch to trigger REST recovery.
+        batch.receive(HubSSEEvent(type: "state", rawData: #"{"error":"malformed"}"#), at: t4.addingTimeInterval(1))
+        XCTAssertFalse(batch.hasBothFeeds)
+        XCTAssertNil(batch.project(over: afterRecovery))
+    }
+
     func testOldFeedCannotRestoreOptimisticallySettledDecision() {
         let fetchedAt = Date(timeIntervalSince1970: 1_800_000_000)
         let settled = Dashboard(pendingFetchedAt: fetchedAt)

@@ -842,7 +842,7 @@ final class IslandRefreshRegressionTests: XCTestCase {
                 body = ["ok": true]
             case "/api/state":
                 status = 200
-                body = ["panes": [], "nodes": []]
+                body = ["ok": true, "agents": [], "machines": []]
             default:
                 status = 503
                 body = ["error": "unavailable"]
@@ -1509,5 +1509,179 @@ final class IslandRefreshRegressionTests: XCTestCase {
             now: start.addingTimeInterval(10)
         )
         XCTAssertEqual(corruptBgPlan.primaryAction, .update(id: "act-corrupt"))
+    }
+
+    /// Regression: foreground `.startNew` or 7.5h `.recreate` with `pushType: .token` typically
+    /// observes `activity.pushToken == nil` synchronously before `pushTokenUpdates` fires.
+    /// `LiveActivityTokenHandoff` must wait without emitting `.clearOnHub`, otherwise Hub resets
+    /// its cooldown and fires a duplicate Push-to-Start alert.
+    func testLiveActivityTokenHandoffWaitsForAsyncPushTokenWithoutClearingHubOnStartOrRecreate() {
+        var handoff = LiveActivityTokenHandoff()
+        handoff.setActiveScope(origin: "https://hub-a.example.com", deviceId: "dev-a")
+
+        // 1. Foreground .startNew with initialTokenHex == nil -> must NOT emit .clearOnHub.
+        let startNewPlan = LiveActivityReconcilePlan(
+            orphanIDsToEnd: [],
+            duplicateIDsToEnd: [],
+            terminalIDsToStopObserving: [],
+            primaryAction: .startNew,
+            shouldConfirmNoActiveActivity: false
+        )
+        let afterStart = handoff.applyReconcileOutcome(
+            origin: "https://hub-a.example.com",
+            deviceId: "dev-a",
+            plan: startNewPlan,
+            keptPrimary: nil,
+            startOutcome: .startedWithPushToken(activityId: "act-fg", initialTokenHex: nil)
+        )
+        XCTAssertEqual(afterStart, .noChange)
+        XCTAssertEqual(handoff.primaryActivityId, "act-fg")
+        XCTAssertEqual(handoff.pendingPushTokenActivityId, "act-fg")
+
+        // 2. Intermediate .update before async token arrives -> must still emit .noChange.
+        let pendingSnap = LiveActivitySnapshot(
+            id: "act-fg",
+            hubOrigin: "https://hub-a.example.com",
+            deviceId: "dev-a",
+            state: .active,
+            hasPushToken: false,
+            pushTokenHex: nil
+        )
+        let updatePlan = LiveActivityReconcilePlan(
+            orphanIDsToEnd: [],
+            duplicateIDsToEnd: [],
+            terminalIDsToStopObserving: [],
+            primaryAction: .update(id: "act-fg"),
+            shouldConfirmNoActiveActivity: false
+        )
+        let whileWaiting = handoff.applyReconcileOutcome(
+            origin: "https://hub-a.example.com",
+            deviceId: "dev-a",
+            plan: updatePlan,
+            keptPrimary: pendingSnap,
+            startOutcome: nil
+        )
+        XCTAssertEqual(whileWaiting, .noChange)
+
+        // 3. Async pushTokenUpdates arrives -> registers directly on Hub.
+        let registered = handoff.handleTokenUpdate(
+            activity: pendingSnap,
+            tokenHex: "1122aabb",
+            allAliveActivities: [pendingSnap]
+        )
+        XCTAssertEqual(registered, .register(activityId: "act-fg", tokenHex: "1122aabb"))
+        XCTAssertNil(handoff.pendingPushTokenActivityId)
+
+        // 4. 7.5h .recreate with initialTokenHex == nil -> must NOT emit .clearOnHub.
+        let recreatePlan = LiveActivityReconcilePlan(
+            orphanIDsToEnd: [],
+            duplicateIDsToEnd: [],
+            terminalIDsToStopObserving: [],
+            primaryAction: .recreate(endingId: "act-fg"),
+            shouldConfirmNoActiveActivity: false
+        )
+        let afterRecreate = handoff.applyReconcileOutcome(
+            origin: "https://hub-a.example.com",
+            deviceId: "dev-a",
+            plan: recreatePlan,
+            keptPrimary: nil,
+            startOutcome: .startedWithPushToken(activityId: "act-renew", initialTokenHex: nil)
+        )
+        XCTAssertEqual(afterRecreate, .noChange)
+        XCTAssertEqual(handoff.primaryActivityId, "act-renew")
+        XCTAssertEqual(handoff.pendingPushTokenActivityId, "act-renew")
+
+        // 5. Async token for recreated activity arrives -> registers and overwrites Hub directly.
+        let renewedSnap = LiveActivitySnapshot(
+            id: "act-renew",
+            hubOrigin: "https://hub-a.example.com",
+            deviceId: "dev-a",
+            state: .active,
+            hasPushToken: true,
+            pushTokenHex: "3344ccdd"
+        )
+        let renewedReg = handoff.handleTokenUpdate(
+            activity: renewedSnap,
+            tokenHex: "3344ccdd",
+            allAliveActivities: [renewedSnap]
+        )
+        XCTAssertEqual(renewedReg, .register(activityId: "act-renew", tokenHex: "3344ccdd"))
+        XCTAssertNil(handoff.pendingPushTokenActivityId)
+
+        // 6. If a recreated activity is dismissed before its token ever arrives, clear Hub cleanly.
+        _ = handoff.applyReconcileOutcome(
+            origin: "https://hub-a.example.com",
+            deviceId: "dev-a",
+            plan: LiveActivityReconcilePlan(
+                orphanIDsToEnd: [],
+                duplicateIDsToEnd: [],
+                terminalIDsToStopObserving: [],
+                primaryAction: .recreate(endingId: "act-renew"),
+                shouldConfirmNoActiveActivity: false
+            ),
+            keptPrimary: nil,
+            startOutcome: .startedWithPushToken(activityId: "act-dismissed", initialTokenHex: nil)
+        )
+        let afterDismiss = handoff.handleActivityEnded(
+            activityId: "act-dismissed",
+            remainingAlive: [],
+            isExplicitlyEnding: false
+        )
+        XCTAssertEqual(afterDismiss, .clearOnHub)
+        XCTAssertNil(handoff.pendingPushTokenActivityId)
+    }
+
+    /// Regression: HTTP 200 `/api/state` with `ok: false` must NOT set `hasState = true`,
+    /// forge `stateFetchedAt`, or wipe previously known awaiting-reply sessions.
+    func testFetchDashboardPreservesBlockedPanesAndFreshnessWhenStateReturnsOKFalse() async throws {
+        let prevTime = Date(timeIntervalSince1970: 1_765_200_000)
+        let previous = Dashboard(
+            pending: [PendingDecision(id: "old-pending", summary: "Old", check: true)],
+            blocked: [BlockedPane(id: "pane-await", title: "Wait Reply", statusFetchedAt: prevTime)],
+            stateAvailable: true,
+            pendingFetchedAt: prevTime,
+            stateFetchedAt: prevTime
+        )
+
+        PartialFeedURLProtocol.setHandlers([
+            "/api/super": (200, [
+                "pending": [
+                    ["id": "new-pending", "summary": "New", "task": "w1", "check": true]
+                ],
+                "workers": []
+            ]),
+            "/api/state": (200, [
+                "ok": false,
+                "error": "local daemon temporarily unreachable",
+                "agents": [],
+                "machines": [["id": "", "local": true, "name": "Hub"]]
+            ]),
+            "/api/super/memory": (200, ["files": []]),
+            "/api/super/tasks/completed": (200, ["tasks": []]),
+            "/api/inbox": (200, ["convs": []]),
+            "/api/super/timers": (200, ["timers": []])
+        ])
+        defer { PartialFeedURLProtocol.setHandlers([:]) }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PartialFeedURLProtocol.self]
+        let client = HubClient(configuration: config)
+        let creds = HubCredentials(
+            origin: "https://partial-feed-test.example.com",
+            deviceId: "dev-state-ok-false",
+            token: "tok-state-ok-false-1234",
+            deviceName: "Test iPhone"
+        )
+
+        let raw = try await client.fetchDashboardWithSelection(creds)
+        XCTAssertTrue(raw.selection.hasSuper)
+        XCTAssertFalse(raw.selection.hasState)
+        XCTAssertFalse(raw.dashboard.stateAvailable)
+        XCTAssertNil(raw.dashboard.stateFetchedAt)
+
+        let merged = try await client.fetchDashboard(creds, previous: previous)
+        XCTAssertEqual(merged.pending.map(\.id), ["new-pending"])
+        XCTAssertEqual(merged.blocked.map(\.id), ["pane-await"])
+        XCTAssertEqual(merged.stateFetchedAt, prevTime)
     }
 }

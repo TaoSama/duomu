@@ -99,7 +99,7 @@ final class LiveActivityManager: ObservableObject {
         let aliveSnapshots = aliveActivities.map { Self.snapshot($0) }
         for existing in aliveActivities {
             lifetimeStore.recordAdoptedIfMissing(id: existing.id, at: now)
-            observeActivity(existing, emitCurrentToken: false)
+            observeActivity(existing, emitCurrentToken: existing.pushToken == nil)
         }
         applyTokenDirective(tokenHandoff.handleDiscoveredActivities(aliveSnapshots))
 
@@ -214,7 +214,7 @@ final class LiveActivityManager: ObservableObject {
                     await current.update(content)
                     guard revision == reconciliationRevision, !Task.isCancelled else { return }
                 }
-                observeActivity(current, emitCurrentToken: false)
+                observeActivity(current, emitCurrentToken: current.pushToken == nil)
                 keptPrimarySnapshot = Self.snapshot(current)
             }
 
@@ -354,10 +354,11 @@ final class LiveActivityManager: ObservableObject {
             )
             lifetimeStore.recordStarted(id: activity.id, at: now)
             isActivityActive = true
-            observeActivity(activity, emitCurrentToken: false)
+            let initialTokenHex = activity.pushToken?.hexTokenString
+            observeActivity(activity, emitCurrentToken: initialTokenHex == nil)
             return .startedWithPushToken(
                 activityId: activity.id,
-                initialTokenHex: activity.pushToken?.hexTokenString
+                initialTokenHex: initialTokenHex
             )
         } catch {
             // Fall back to local-only Live Activity when APNs push entitlement is unavailable

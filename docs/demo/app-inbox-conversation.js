@@ -79,6 +79,7 @@ duomuApp.register(function* (shared) {
     const legacySeen = !preview && prevConv && prevConv.ext !== "larkx";
     if (legacySeen) shared.inboxList.seen(id);
     (0, shared.drawAuto)(autoData.inbox);
+    if (switching && typeof shared.syncPromptButtons === "function") shared.syncPromptButtons();
     const openDoc = !preview && (!prevConv || prevConv.kind === "doc");
     return (0, shared.loadConv)(!activeInboxLink?.topic, openDoc).then(async () => {
       if (!active()) return;
@@ -139,6 +140,7 @@ duomuApp.register(function* (shared) {
     shared.inboxFilterScrolls.clear();
     (0, shared.syncInboxChrome)();
     if (redraw && (0, shared.inboxOpen)()) (0, shared.drawAuto)(autoData.inbox);
+    if (typeof shared.syncPromptButtons === "function") shared.syncPromptButtons();
   }
   function syncInboxConv() {
     if (activeInboxLink) {
@@ -250,6 +252,7 @@ duomuApp.register(function* (shared) {
     shared.memReveal = "";
     if (activeInboxLink) endInboxLink();
     if (shared.current) { shared.current = null; (0, shared.replaceHash)("#/auto"); shared.store.set("last", "#/auto"); } // leaving an automation subpage
+    if (typeof shared.syncPromptButtons === "function") shared.syncPromptButtons();
   }, (saved) => (0, shared.openAuto)(saved));
 
   // The follow-up line under 自动化 opens the open tasks (top of 记忆).

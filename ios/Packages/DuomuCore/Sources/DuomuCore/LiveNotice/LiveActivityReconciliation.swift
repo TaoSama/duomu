@@ -83,6 +83,7 @@ public struct LiveActivityTokenHandoff: Equatable, Sendable {
     public private(set) var activeScope: LiveActivityScope?
     public private(set) var primaryActivityId: String?
     public private(set) var primaryIsLocalOnly: Bool = false
+    public private(set) var pendingPushTokenActivityId: String?
     public private(set) var lastPublishedActivityId: String?
     public private(set) var lastPublishedTokenHex: String?
 
@@ -98,6 +99,7 @@ public struct LiveActivityTokenHandoff: Equatable, Sendable {
             activeScope = nextScope
             primaryActivityId = nil
             primaryIsLocalOnly = false
+            pendingPushTokenActivityId = nil
             lastPublishedActivityId = nil
             lastPublishedTokenHex = nil
         }
@@ -106,6 +108,7 @@ public struct LiveActivityTokenHandoff: Equatable, Sendable {
     public mutating func resetAfterEndAll() {
         primaryActivityId = nil
         primaryIsLocalOnly = false
+        pendingPushTokenActivityId = nil
         lastPublishedActivityId = nil
         lastPublishedTokenHex = nil
     }
@@ -144,7 +147,15 @@ public struct LiveActivityTokenHandoff: Equatable, Sendable {
         case .recreate, .startNew:
             switch startOutcome {
             case .startedWithPushToken(let id, let token):
-                return publish(id: id, token: token)
+                let normalized = token?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if let normalized, !normalized.isEmpty {
+                    return publish(id: id, token: normalized)
+                }
+                // Activity.request(..., pushType: .token) typically returns nil pushToken
+                // synchronously and delivers the real token via pushTokenUpdates moments later.
+                // Do not emit clearOnHub here or Hub will reset cooldown and fire a duplicate
+                // Push-to-Start alert before the async token arrives.
+                return awaitInitialToken(for: id)
             case .startedLocalOnly(let id):
                 let directive = clearOnHub(keeping: id)
                 primaryIsLocalOnly = true
@@ -191,14 +202,29 @@ public struct LiveActivityTokenHandoff: Equatable, Sendable {
         return publish(id: primary.id, token: primary.pushTokenHex, force: force)
     }
 
+    private mutating func awaitInitialToken(for id: String) -> LiveActivityTokenDirective {
+        primaryActivityId = id
+        primaryIsLocalOnly = false
+        pendingPushTokenActivityId = id
+        return .noChange
+    }
+
     private mutating func publish(id: String, token: String?, force: Bool = false) -> LiveActivityTokenDirective {
         let normalized = token?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard let normalized, !normalized.isEmpty else {
-            if lastPublishedActivityId == id { return .noChange }
-            return clearOnHub(keeping: id)
+            if lastPublishedActivityId == id || pendingPushTokenActivityId == id {
+                primaryActivityId = id
+                primaryIsLocalOnly = false
+                return .noChange
+            }
+            if primaryActivityId == id && primaryIsLocalOnly {
+                return force ? clearOnHub(keeping: id) : .noChange
+            }
+            return awaitInitialToken(for: id)
         }
         primaryActivityId = id
         primaryIsLocalOnly = false
+        pendingPushTokenActivityId = nil
         guard force || lastPublishedActivityId != id || lastPublishedTokenHex != normalized else { return .noChange }
         lastPublishedActivityId = id
         lastPublishedTokenHex = normalized

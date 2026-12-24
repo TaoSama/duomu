@@ -265,3 +265,106 @@ func TestSubUsageAllStaleHeaderStatusKeepsOriginalUpdatedAt(t *testing.T) {
 		t.Fatalf("all-stale snapshot UpdatedAt = %q, want original cachedAt %q", hs.UpdatedAt, cachedAt.Format(time.RFC3339))
 	}
 }
+
+func TestSubUsageFreshCollectDoesNotCoalesceIntoNonFreshInFlight(t *testing.T) {
+	h := setupUsageTestHost(t)
+	var nowMu sync.Mutex
+	curNow := time.Date(2026, 12, 8, 8, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return curNow
+	}
+
+	var probeCalls atomic.Int32
+	var invCalls atomic.Int32
+	firstInvStarted := make(chan struct{})
+	releaseFirstInv := make(chan struct{})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := getNow()
+		switch r.URL.Path {
+		case "/api/sub-usage/inventory":
+			c := invCalls.Add(1)
+			if c == 2 {
+				close(firstInvStarted)
+				<-releaseFirstInv
+			}
+			writeJSON(w, 200, subUsageInventory{
+				CollectedAt: n.Format(time.RFC3339),
+				Accounts: []subUsageInventoryItem{
+					{Provider: "claude", AccountHash: "c-fresh", Email: "u@example.com", TokenValid: true, TokenExpiresAt: n.Add(4 * time.Hour).Format(time.RFC3339)},
+				},
+			})
+		case "/api/sub-usage/probe":
+			p := probeCalls.Add(1)
+			used := 15.0
+			if p >= 2 {
+				used = 42.0
+			}
+			writeJSON(w, 200, subUsageProbeResult{
+				Account: &subUsageAccount{
+					Provider: "claude", AccountHash: "c-fresh", PlanDisplay: "Pro ($20)", Status: "ok",
+					Windows: []subUsageWindow{
+						{Kind: "five_hour", Label: "5H", UsedPercent: used, ResetsAt: n.Add(3 * time.Hour).Format(time.RFC3339), CheckedAt: n.Format(time.RFC3339)},
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	h.s.herdr.attach(&Machine{ID: "node-a", Name: "node-a", Online: true, client: rewriteHTTPClient(srv.URL, nil)})
+	u := h.s.usageHub()
+	u.now = getNow
+	h.s.localSubUsageCollector().home = t.TempDir()
+	h.s.localSubUsageCollector().claudeEnvFn = nil
+
+	cfg := subUsageConfig{DedupeAccounts: true, RefreshEvery: 5 * time.Minute}
+
+	// 1. Warm the cache with used=15% (invCalls=1, probeCalls=1).
+	warm := u.collect(context.Background(), cfg, false)
+	accts := aggregateSubSnapshotAccounts(warm, true, getNow())
+	if len(accts) != 1 || accts[0].Windows[0].PctUsed != 15 {
+		t.Fatalf("warm collect = %+v, want 15%%", accts)
+	}
+
+	// Advance past manual cooldown (30s) while staying inside RefreshEvery (5m):
+	// fresh=false serves cache (15%), while fresh=true must re-probe upstream (42%).
+	nowMu.Lock()
+	curNow = curNow.Add(2 * time.Minute)
+	nowMu.Unlock()
+
+	// 2. Start a background non-fresh poll (invCalls=2, pauses inside inventory while cached at 15%).
+	bgDone := make(chan subUsageSnapshot, 1)
+	go func() {
+		bgDone <- u.collect(context.Background(), cfg, false)
+	}()
+	<-firstInvStarted
+
+	// 3. While the fresh=false poll is in-flight, issue a manual fresh=true collect.
+	freshDone := make(chan subUsageSnapshot, 1)
+	go func() {
+		freshDone <- u.collect(context.Background(), cfg, true)
+	}()
+	// Give the fresh caller a moment to attach to the in-flight wait before releasing the background poll.
+	time.Sleep(25 * time.Millisecond)
+	close(releaseFirstInv)
+
+	bgSnap := <-bgDone
+	freshSnap := <-freshDone
+
+	bgAccts := aggregateSubSnapshotAccounts(bgSnap, true, getNow())
+	freshAccts := aggregateSubSnapshotAccounts(freshSnap, true, getNow())
+	if len(bgAccts) != 1 || bgAccts[0].Windows[0].PctUsed != 15 {
+		t.Fatalf("background non-fresh collect = %+v, want cached 15%%", bgAccts)
+	}
+	if len(freshAccts) != 1 || freshAccts[0].Windows[0].PctUsed != 42 {
+		t.Fatalf("forced fresh=true collect coalesced onto stale in-flight: got %+v, want fresh 42%%", freshAccts)
+	}
+	if got := probeCalls.Load(); got != 2 {
+		t.Fatalf("probeCalls = %d, want 2 (1 warm + 1 forced fresh)", got)
+	}
+}

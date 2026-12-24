@@ -86,7 +86,7 @@ duomuApp.register(function* (shared) {
     if (Array.isArray(git.prs) && git.prs.length) {
       for (const p of git.prs) {
         const ci = p?.ci;
-        const ciSig = ci ? `${ci.state || ""}/${ci.failed ?? ""}/${ci.passed ?? ""}/${ci.total ?? ""}` : "";
+        const ciSig = ci ? `${ci.state || ""}/${ci.failed ?? ""}/${ci.passed ?? ""}/${ci.total ?? ""}/${ci.stale ? 1 : 0}` : "";
         s += `;${p?.number || ""}:${p?.state || ""}:${p?.url || ""}:${p?.title || ""}:${p?.draft ? 1 : 0}:${p?.additions ?? ""}:${p?.deletions ?? ""}:${ciSig}`;
       }
     }

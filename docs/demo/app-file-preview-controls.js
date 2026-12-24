@@ -51,7 +51,7 @@ duomuApp.register(function* (shared) {
     const copy = e.target.closest(".md-code-copy");
     if (copy) {
       const code = copy.closest(".md-code").querySelector("pre > code");
-      (0, shared.copyText)(code.textContent).then((ok) => {
+      (0, shared.copyText)(code.textContent, copy.closest("dialog") || document.body).then((ok) => {
         const label = copy.querySelector("span");
         clearTimeout(codeCopyTimers.get(copy));
         copy.toggleAttribute("data-copied", ok);

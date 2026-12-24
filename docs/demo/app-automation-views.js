@@ -375,6 +375,7 @@ duomuApp.register(function* (shared) {
         if (shared.githubInbox.draw(r.channels.github, channels, fromPoll)) revealInboxChannel(body);
         shared.inboxFilters.mount();
         (0, shared.syncInboxChrome)();
+        if (typeof shared.syncPromptButtons === "function") shared.syncPromptButtons();
         return;
       }
       r = shared.inboxList.present(r);
@@ -471,6 +472,7 @@ duomuApp.register(function* (shared) {
       (0, shared.bindInboxComposer)();
       (0, shared.scheduleInboxReads)();
       (0, shared.syncInboxDraftProgress)();
+      if (typeof shared.syncPromptButtons === "function") shared.syncPromptButtons();
       applyAfter();
     } else if (tab === "hooks") {
       (0, shared.drawAutoHooks)(body, r, restore);

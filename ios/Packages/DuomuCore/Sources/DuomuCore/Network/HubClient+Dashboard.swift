@@ -106,6 +106,7 @@ extension HubClient {
 
         let superView = superOutcome.object
         let state = stateOutcome.object
+        let stateOK = (state?["ok"] as? Bool) == true
         let memory = tasksOutcome.object
         let completed = completedOutcome.object
         let inbox = inboxOutcome.object
@@ -113,7 +114,7 @@ extension HubClient {
 
         let selection = DashboardFeedSelection(
             hasSuper: superView != nil,
-            hasState: state != nil,
+            hasState: stateOK,
             hasTasks: memory != nil,
             hasCompleted: completed != nil,
             hasInbox: inbox != nil,
@@ -134,13 +135,13 @@ extension HubClient {
         var projected = SnapshotProjection.project(
             superView: superView,
             state: state,
-            lastGoodState: state,
+            lastGoodState: stateOK ? state : nil,
             memory: memory,
             completed: completed,
             inbox: inbox,
             timers: timers,
             pendingFetchedAt: superView != nil ? fetchedAt : nil,
-            stateFetchedAt: state != nil ? fetchedAt : nil,
+            stateFetchedAt: stateOK ? fetchedAt : nil,
             tasksFetchedAt: memory != nil ? fetchedAt : nil,
             inboxFetchedAt: inbox != nil ? fetchedAt : nil,
             completedFetchedAt: completed != nil ? fetchedAt : nil,

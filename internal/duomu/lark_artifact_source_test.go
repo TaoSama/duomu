@@ -118,6 +118,58 @@ func TestLarkArtifactReadVerifiesLocalizedHistoryMessage(t *testing.T) {
 	}
 }
 
+func TestLarkArtifactReadVerifiesNativeReplyQuoteURL(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	manifest := fakeManifest(larkxID, "receive")
+	manifest.Contributes.Connector.Capabilities = append(manifest.Contributes.Connector.Capabilities, capLarkInbox)
+	const chat, message = "321", "654"
+	conv, _, err := h.fileIncoming(manifest, incomingMsg{Chat: chat, ID: message, Text: "同意", At: time.Now(), Live: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hubConn, extConn := net.Pipe()
+	defer hubConn.Close()
+	defer extConn.Close()
+	const quotedDoc = "https://example.feishu.cn/docx/QuotedDoc123"
+	hub := extproto.NewPeer(hubConn, hubConn, "hub", nil, nil)
+	remote := extproto.NewPeer(extConn, extConn, "ext", func(_ context.Context, method string, input json.RawMessage) (any, error) {
+		var req extproto.InboxLarkActionRequest
+		if err := json.Unmarshal(input, &req); err != nil {
+			return nil, err
+		}
+		return extproto.InboxLarkActionResult{Messages: []extproto.Message{{
+			ID:     req.MessageID,
+			ChatID: chat,
+			Text:   "同意",
+			LarkMessage: extproto.LarkMessage{
+				ReplyQuote: &extproto.LarkReplyQuote{Summary: "请看文档 " + quotedDoc},
+			},
+		}}}, nil
+	}, nil)
+	go hub.Serve(t.Context())
+	go remote.Serve(t.Context())
+	h.mu.Lock()
+	h.cat[larkxID] = manifest
+	h.runs[larkxID] = &extRun{h: h, man: manifest, peer: hub, proc: extProcState{State: extRunning}}
+	h.mu.Unlock()
+
+	req := larkArtifactReadRequest{Conv: conv.ID, MessageID: message, URL: quotedDoc}
+	if _, err := sp.s.resolveLarkArtifactSource(t.Context(), req); err != nil {
+		t.Fatalf("closed conversation reply quote link rejected: %v", err)
+	}
+	req.URL = "https://example.feishu.cn/docx/QuotedDoc"
+	if _, err := sp.s.resolveLarkArtifactSource(t.Context(), req); err == nil {
+		t.Fatal("accepted a prefix URL that is not an exact link in ReplyQuote.Summary")
+	}
+	req.URL = "https://example.feishu.cn/docx/UnrelatedDoc"
+	if _, err := sp.s.resolveLarkArtifactSource(t.Context(), req); err == nil {
+		t.Fatal("accepted an unrelated URL not present in ReplyQuote.Summary")
+	}
+	if rows := h.store.msgs(conv.ID, time.Time{}); len(rows) != 0 {
+		t.Errorf("reader wrote transient history to the inbox: %d rows", len(rows))
+	}
+}
+
 func TestLarkArtifactMessageSourceIncludesOptionsAndReplyQuote(t *testing.T) {
 	const raw = "https://team.feishu.cn/docx/doc-source#block-source"
 	for _, tc := range []struct {

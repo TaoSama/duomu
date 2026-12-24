@@ -1252,6 +1252,18 @@ func TestAPNSLiveActivityLateUpdateTokenDoesNotRestartAt5Min(t *testing.T) {
 	if got[0].Token != updTok || got[0].Live.Event != apns.LiveEventUpdate {
 		t.Fatalf("after update token arrival want update, got %+v", got[0])
 	}
+
+	// Recreated activity swapping directly to a new update token + activity_id (without
+	// clear_activity_update) must update in place and never fire a duplicate push-to-start.
+	newUpdTok := strings.Repeat("cc", 64)
+	now = now.Add(7 * time.Hour)
+	post("/api/push/apns/heartbeat", map[string]any{"activity_update_token": newUpdTok, "activity_id": "act-recreated-2"})
+	sp.syncAPNSLiveActivity()
+	got = fr.wait(1)
+	waitAPNSLiveIdle(t, sp.apns)
+	if got[0].Token != newUpdTok || got[0].Live.Event != apns.LiveEventUpdate {
+		t.Fatalf("direct recreated token swap want LiveEventUpdate on new token, got %+v", got[0])
+	}
 }
 
 // r2 P1-2 regression: rotating activity_update_token for the same activity_id

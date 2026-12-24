@@ -947,17 +947,98 @@ duomuApp.register(function* (shared) {
     return { kind: kind || "super", owner: shared.asideOwner(), view: shared.view };
   }
 
+  function captureInboxTarget(inbox) {
+    if (!inbox) return null;
+    const card = inbox.closest?.(".conv-card[data-conv-id], .doc-card[data-doc-card], .gh-card[data-gh-current]");
+    if (card?.dataset?.convId) {
+      return {
+        kind: "conv",
+        id: card.dataset.convId,
+        topic: typeof shared.inboxTopicContext === "string" ? shared.inboxTopicContext : "",
+        input: inbox,
+        preferDraft: !!inbox.hasAttribute?.("data-conv-draft-text"),
+      };
+    }
+    if (card?.dataset?.docCard) {
+      return { kind: "doc", id: card.dataset.docCard, input: inbox };
+    }
+    if (card?.dataset?.ghCurrent) {
+      return { kind: "gh", id: card.dataset.ghCurrent, input: inbox };
+    }
+    return { kind: "el", id: "", input: inbox };
+  }
+
+  function inboxCardSelector(target) {
+    if (!target?.id) return "";
+    const escaped = typeof CSS?.escape === "function" ? CSS.escape(target.id) : target.id.replace(/["\\]/g, "\\$&");
+    if (target.kind === "conv") return `.conv-card[data-conv-id="${escaped}"]`;
+    if (target.kind === "doc") return `.doc-card[data-doc-card="${escaped}"]`;
+    if (target.kind === "gh") return `.gh-card[data-gh-current="${escaped}"]`;
+    return "";
+  }
+
+  function findInboxCard(target) {
+    const sel = inboxCardSelector(target);
+    if (!sel) return null;
+    const detailRoot = document.querySelector("#inbox-detail");
+    const card = detailRoot ? detailRoot.querySelector(sel) : document.querySelector(sel);
+    return card && !card.closest("[hidden]") ? card : null;
+  }
+
+  function inboxTargetCurrent(target) {
+    if (!target) return true;
+    if (target.kind === "conv" || target.kind === "doc") {
+      if (typeof shared.inboxCur === "string" && shared.inboxCur !== target.id) return false;
+    }
+    if (target.kind === "conv" && typeof shared.inboxTopicContext === "string" && shared.inboxTopicContext !== target.topic) {
+      return false;
+    }
+    if (target.kind === "gh") {
+      const curGh = shared.githubInbox?.current?.();
+      if (typeof curGh === "string" && curGh !== target.id) return false;
+    }
+    if (target.kind === "el") return !!target.input?.isConnected;
+    return !!findInboxCard(target);
+  }
+
+  function resolveInboxInput(target) {
+    if (!target || !inboxTargetCurrent(target)) return null;
+    const usable = (el) => {
+      if (!el?.isConnected || el.disabled || el.readOnly) return false;
+      return !!(el.closest("details.wb-conv-watch-options") || !el.closest("[hidden]"));
+    };
+    if (usable(target.input)) return target.input;
+    const card = findInboxCard(target);
+    if (!card) return null;
+    let next = null;
+    if (target.kind === "doc") {
+      next = card.querySelector("[data-doc-input]");
+    } else if (target.kind === "gh") {
+      next = card.querySelector("[data-gh-input]");
+    } else {
+      next = target.preferDraft
+        ? (card.querySelector("[data-conv-draft-text]") || card.querySelector("[data-conv-input]"))
+        : (card.querySelector("[data-conv-input]") || card.querySelector("[data-conv-draft-text]"));
+    }
+    if (!usable(next)) return null;
+    target.input = next;
+    return next;
+  }
+
   function isCurrent(ctx) {
     if (ctx.auth !== shared.signOutVersion || ctx.view !== shared.view) return false;
+    if (ctx.inboxTarget && !inboxTargetCurrent(ctx.inboxTarget)) return false;
     return ctx.kind === "topic" ? !!ctx.owner && ctx.owner === shared.topicReaderName : ctx.owner === shared.asideOwner();
   }
 
   function destination(ctx) {
     if (!isCurrent(ctx)) return null;
     if (ctx.asideForm) return ctx.asideForm.isConnected ? { form: ctx.asideForm } : null;
-    if (ctx.inbox) {
-      const details = ctx.inbox.closest("details.wb-conv-watch-options");
-      if (ctx.inbox.isConnected && (details || !ctx.inbox.closest("[hidden]"))) return { inbox: ctx.inbox };
+    if (ctx.inboxTarget || ctx.inbox) {
+      const input = ctx.inboxTarget ? resolveInboxInput(ctx.inboxTarget) : ctx.inbox;
+      if (input?.isConnected && (input.closest("details.wb-conv-watch-options") || !input.closest("[hidden]"))) {
+        return { inbox: input };
+      }
       return null;
     }
     if (ctx.kind === "topic") {
@@ -1104,7 +1185,8 @@ duomuApp.register(function* (shared) {
       const inboxMode = modeAttr === "ai" ? "ai" : modeAttr === "collie" ? "duomu" : "";
       if (inboxMode && !model.inboxChips(inboxMode, true).some((c) => c.promptId === id)) return;
     }
-    const context = { ...contextOf(kind), auth: shared.signOutVersion, inbox, asideForm };
+    const inboxTarget = captureInboxTarget(inbox);
+    const context = { ...contextOf(kind), auth: shared.signOutVersion, inbox, inboxTarget, asideForm };
     const question = model.instruction(id, context.kind);
     const mode = model.modeForSurface(id, surface);
     const fields = model.fieldsOf(id);
@@ -1371,7 +1453,8 @@ duomuApp.register(function* (shared) {
         signal: request.signal,
         credentials: "same-origin",
       });
-      if (preview !== run || !dialog.open || !isCurrent(run.context)) return;
+      if (preview !== run || !dialog.open) return;
+      if (!isCurrent(run.context)) return close();
       const ct = (res.headers.get("Content-Type") || "").toLowerCase();
       if (!res.ok) {
         let data = {};
@@ -1443,7 +1526,8 @@ duomuApp.register(function* (shared) {
         } finally {
           reader.releaseLock();
         }
-        if (preview !== run || !dialog.open || !isCurrent(run.context)) return;
+        if (preview !== run || !dialog.open) return;
+        if (!isCurrent(run.context)) return close();
         // P1-2: Never treat a truncated stream (EOF without application-level done) as complete!
         if (!gotDone) {
           throw new Error(tx("预览流式中断，内容不完整，请重试", "Preview stream interrupted before completion — please retry"));
@@ -1458,7 +1542,8 @@ duomuApp.register(function* (shared) {
 
       // JSON response fallback (e.g. non-streaming servers or test stubs)
       const data = await res.json();
-      if (preview !== run || !dialog.open || !isCurrent(run.context)) return;
+      if (preview !== run || !dialog.open) return;
+      if (!isCurrent(run.context)) return close();
       run.reply = data.reply || "";
       run.engine = data.engine || "";
       run.modelName = data.model || "";
@@ -1616,8 +1701,8 @@ duomuApp.register(function* (shared) {
     const kind = asideForm ? "aside"
       : Object.keys(forms).find((key) => form?.matches(forms[key]))
       || ({ "super-thread": "super", "run-thread": runKind, thread: "pane", "x-thread": "ext" })[thread?.id];
-    const inbox = button.closest(".conv-cbox")?.querySelector("[data-conv-input], [data-gh-input]")
-      || button.closest(".conv-dock-body")?.querySelector("[data-conv-input], [data-gh-input]");
+    const inbox = button.closest(".conv-cbox")?.querySelector("[data-conv-input], [data-conv-draft-text], [data-gh-input], [data-doc-input]")
+      || button.closest(".conv-dock-body")?.querySelector("[data-conv-input], [data-conv-draft-text], [data-gh-input], [data-doc-input]");
     const surface = button.dataset.promptSurface || (inbox ? "inbox" : "");
     const effectiveMode = model.modeForSurface(id, surface);
     let quote = "";
