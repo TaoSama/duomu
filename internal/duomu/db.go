@@ -197,6 +197,14 @@ CREATE TABLE IF NOT EXISTS search_docs (
 );
 CREATE INDEX IF NOT EXISTS search_docs_kind ON search_docs(kind);
 CREATE INDEX IF NOT EXISTS search_docs_ts ON search_docs(ts);
+CREATE INDEX IF NOT EXISTS search_docs_kind_ts_doc ON search_docs(kind, ts DESC, doc_id DESC);
+CREATE INDEX IF NOT EXISTS search_docs_session_browse ON search_docs(
+    kind,
+    COALESCE(json_extract(route_json, '$.machine'), ''),
+    COALESCE(json_extract(route_json, '$.kind'), ''),
+    COALESCE(json_extract(route_json, '$.session'), ''),
+    COALESCE(json_extract(route_json, '$.session_key'), '')
+) WHERE kind = 'session_turn';
 CREATE TABLE IF NOT EXISTS search_session_state (
     session_key    TEXT PRIMARY KEY,
     machine        TEXT NOT NULL DEFAULT '',
@@ -463,6 +471,14 @@ func migrateSearchDocsRowID(db *sql.DB) error {
 		`DROP TABLE search_docs_legacy`,
 		`CREATE INDEX IF NOT EXISTS search_docs_kind ON search_docs(kind)`,
 		`CREATE INDEX IF NOT EXISTS search_docs_ts ON search_docs(ts)`,
+		`CREATE INDEX IF NOT EXISTS search_docs_kind_ts_doc ON search_docs(kind, ts DESC, doc_id DESC)`,
+		`CREATE INDEX IF NOT EXISTS search_docs_session_browse ON search_docs(
+			kind,
+			COALESCE(json_extract(route_json, '$.machine'), ''),
+			COALESCE(json_extract(route_json, '$.kind'), ''),
+			COALESCE(json_extract(route_json, '$.session'), ''),
+			COALESCE(json_extract(route_json, '$.session_key'), '')
+		) WHERE kind = 'session_turn'`,
 	} {
 		if _, err := tx.Exec(q); err != nil {
 			return err

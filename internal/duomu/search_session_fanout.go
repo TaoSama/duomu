@@ -13,6 +13,15 @@ import (
 	"time"
 )
 
+var (
+	// Bounds for Phase 2 KeysOnly exact deduplication so synced directories
+	// across machines cannot trigger unbounded RPCs or blow the 2.5s budget.
+	searchSessionKeysOnlyMaxTurnsPerSource    = 4000
+	searchSessionKeysOnlyMaxSessionsPerSource = 64
+	searchSessionKeysOnlyBatchSessions        = 16
+	searchSessionKeysOnlyMaxKeysPerCall       = 5000
+)
+
 func (s *Server) machineHasLocalSessionSearch(machine string) bool {
 	if s == nil || s.herdr == nil || machine == "" {
 		return false
@@ -1033,6 +1042,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 	// one another even when legacy rows exist elsewhere in the same session.
 	totalHits := 0
 	countUncertain := false
+	anyKeysBudgetDegraded := false
 	suppressedTurnKeys := make([]map[string]bool, len(sources))
 	logicalTurnKeyBySource := make([]map[string]string, len(sources))
 	fullyShadowedSessions := make([][]string, len(sources))
@@ -1049,71 +1059,115 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 			}
 		}
 	} else {
-		// Fetch compact TurnKeys in parallel ONLY for the overlapping canonical sessions,
-		// sharing the single request fanoutCtx deadline and recording any failures.
+		// Fetch compact TurnKeys in parallel ONLY for bounded overlapping sessions,
+		// sharing the single request fanoutCtx deadline. When synced directories
+		// produce too many overlapping sessions or turns, proactively skip Phase 2
+		// and degrade cleanly to page-window dedup + count_uncertain=true without
+		// saturating tunnels or flagging healthy nodes as timed out.
 		turnKeysBySource := make([]map[string]bool, len(sources))
+		budgetDegraded := make([]bool, len(sources))
 		var keysLocalErr error
 		var keyWG sync.WaitGroup
-		for si := range sources {
-			if len(overlapBySource[si]) == 0 {
-				continue
+		skipAllKeysOnly := searchSessionKeysOnlyMaxSessionsPerSource > 0 && len(overlapList) > searchSessionKeysOnlyMaxSessionsPerSource
+		if skipAllKeysOnly {
+			anyKeysBudgetDegraded = true
+			countUncertain = true
+		} else {
+			for si := range sources {
+				if len(overlapBySource[si]) == 0 {
+					continue
+				}
+				sort.Strings(overlapBySource[si])
+				overlapTurns := 0
+				for _, cs := range overlapBySource[si] {
+					overlapTurns += sources[si].resp.MatchedSessionCounts[cs]
+				}
+				if (searchSessionKeysOnlyMaxSessionsPerSource > 0 && len(overlapBySource[si]) > searchSessionKeysOnlyMaxSessionsPerSource) ||
+					(searchSessionKeysOnlyMaxTurnsPerSource > 0 && overlapTurns > searchSessionKeysOnlyMaxTurnsPerSource) {
+					budgetDegraded[si] = true
+					continue
+				}
+				keyWG.Add(1)
+				go func(si int, sf []string) {
+					defer keyWG.Done()
+					batchSize := searchSessionKeysOnlyBatchSessions
+					if batchSize <= 0 || batchSize > len(sf) {
+						batchSize = len(sf)
+					}
+					maxKeys := searchSessionKeysOnlyMaxKeysPerCall
+					m := make(map[string]bool)
+					for startIdx := 0; startIdx < len(sf); startIdx += batchSize {
+						if ctx.Err() != nil {
+							return
+						}
+						if si > 0 && fanoutCtx.Err() != nil {
+							recordSourceErr(&sources[si], fanoutCtx.Err())
+							return
+						}
+						endIdx := min(len(sf), startIdx+batchSize)
+						chunk := sf[startIdx:endIdx]
+						var r nodeSessionSearchResponse
+						var err error
+						if si == 0 {
+							localReq := req
+							localReq.Cursor = ""
+							r, err = s.searchLocalSessionIndex(ctx, localReq, localSearchOptions{
+								ExtraBlocked:   blocked,
+								NowMS:          nowMS,
+								KeysOnly:       true,
+								SessionsFilter: chunk,
+							})
+							if err != nil {
+								keysLocalErr = err
+								return
+							}
+						} else {
+							nodeReq := nodeSessionSearchRequest{
+								sessionSearchRequest: sessionSearchRequest{
+									Browse:        req.Browse,
+									Query:         q,
+									Engine:        req.Engine,
+									Role:          req.Role,
+									Since:         req.Since,
+									Session:       rewriteSessionFilterForNode(req.Session, sources[si].machineID),
+									CaseSensitive: req.CaseSensitive,
+								},
+								ExcludeKeys:    machineExcludeKeysForNode(blocked, sources[si].machineID),
+								NowMS:          nowMS,
+								KeysOnly:       true,
+								SessionsFilter: chunk,
+							}
+							err = nodeJSON(fanoutCtx, sources[si].client, http.MethodPost, nodeSessionSearchPath, nodeReq, &r)
+							if err != nil {
+								recordSourceErr(&sources[si], err)
+								return
+							}
+						}
+						if r.KeysTruncated {
+							budgetDegraded[si] = true
+							return
+						}
+						for _, tk := range r.TurnKeys {
+							m[tk] = true
+							if maxKeys > 0 && len(m) > maxKeys {
+								budgetDegraded[si] = true
+								return
+							}
+						}
+					}
+					turnKeysBySource[si] = m
+					keysOK[si] = true
+				}(si, overlapBySource[si])
 			}
-			sort.Strings(overlapBySource[si])
-			keyWG.Add(1)
-			go func(si int, sf []string) {
-				defer keyWG.Done()
-				var keys []string
-				var err error
-				if si == 0 {
-					localReq := req
-					localReq.Cursor = ""
-					var r nodeSessionSearchResponse
-					r, err = s.searchLocalSessionIndex(ctx, localReq, localSearchOptions{
-						ExtraBlocked:   blocked,
-						NowMS:          nowMS,
-						KeysOnly:       true,
-						SessionsFilter: sf,
-					})
-					if err == nil {
-						keys = r.TurnKeys
-					} else {
-						keysLocalErr = err
-						return
-					}
-				} else {
-					nodeReq := nodeSessionSearchRequest{
-						sessionSearchRequest: sessionSearchRequest{
-							Browse:        req.Browse,
-							Query:         q,
-							Engine:        req.Engine,
-							Role:          req.Role,
-							Since:         req.Since,
-							Session:       rewriteSessionFilterForNode(req.Session, sources[si].machineID),
-							CaseSensitive: req.CaseSensitive,
-						},
-						ExcludeKeys:    machineExcludeKeysForNode(blocked, sources[si].machineID),
-						NowMS:          nowMS,
-						KeysOnly:       true,
-						SessionsFilter: sf,
-					}
-					var r nodeSessionSearchResponse
-					err = nodeJSON(fanoutCtx, sources[si].client, http.MethodPost, nodeSessionSearchPath, nodeReq, &r)
-					if err == nil {
-						keys = r.TurnKeys
-					} else {
-						recordSourceErr(&sources[si], err)
-						return
-					}
-				}
-				m := make(map[string]bool, len(keys))
-				for _, tk := range keys {
-					m[tk] = true
-				}
-				turnKeysBySource[si] = m
-				keysOK[si] = true
-			}(si, overlapBySource[si])
+			keyWG.Wait()
 		}
-		keyWG.Wait()
+		for _, deg := range budgetDegraded {
+			if deg {
+				anyKeysBudgetDegraded = true
+				countUncertain = true
+				break
+			}
+		}
 		if err := ctx.Err(); err != nil {
 			return resp, err
 		}
@@ -1733,7 +1787,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 	hasMore := len(deduped) > start+len(pageMerged) || (len(pageMerged) > 0 && anyHealthySourceHasMore)
 
 	buildRecoveryState := func() (map[string]int, string) {
-		if !anySourceDegraded && !anyDegradedIncomplete && len(cur.MachineTier) == 0 && len(emittedTurns) == 0 && cur.RecoveryStateID == "" {
+		if !anySourceDegraded && !anyDegradedIncomplete && !anyKeysBudgetDegraded && len(cur.MachineTier) == 0 && len(emittedTurns) == 0 && cur.RecoveryStateID == "" {
 			return nil, ""
 		}
 		nextTier := make(map[string]int, len(cur.MachineTier)+len(sources))

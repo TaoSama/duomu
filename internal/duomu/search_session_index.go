@@ -3036,6 +3036,7 @@ type nodeSessionSearchResponse struct {
 	MatchedSessionCounts map[string]int `json:"matched_session_counts,omitempty"`
 	IndexedSessionHashes []uint64       `json:"indexed_session_hashes,omitempty"`
 	TurnKeys             []string       `json:"turn_keys,omitempty"`
+	KeysTruncated        bool           `json:"keys_truncated,omitempty"`
 }
 
 const sessionStatsCacheTTL = 5 * time.Second
@@ -3329,7 +3330,7 @@ func (s *Server) searchLocalSessionIndex(
 	}
 	var filterArgs []any
 	if engine != "" {
-		where = append(where, "json_extract(d.route_json, '$.kind') = ?")
+		where = append(where, "COALESCE(json_extract(d.route_json, '$.kind'), '') = ?")
 		filterArgs = append(filterArgs, engine)
 	}
 	if role != "" {
@@ -3348,10 +3349,27 @@ func (s *Server) searchLocalSessionIndex(
 		filterArgs = append(filterArgs, sessionFilter)
 	}
 	if len(opts.SessionsFilter) > 0 {
-		marks := strings.TrimSuffix(strings.Repeat("?,", len(opts.SessionsFilter)), ",")
-		where = append(where, "(COALESCE(json_extract(d.route_json, '$.kind'), '') || '|' || COALESCE(json_extract(d.route_json, '$.session'), '')) IN ("+marks+")")
+		allPairs := true
 		for _, sf := range opts.SessionsFilter {
-			filterArgs = append(filterArgs, sf)
+			if !strings.Contains(sf, "|") {
+				allPairs = false
+				break
+			}
+		}
+		if allPairs {
+			parts := make([]string, 0, len(opts.SessionsFilter))
+			for _, sf := range opts.SessionsFilter {
+				k, sess, _ := strings.Cut(sf, "|")
+				parts = append(parts, "(COALESCE(json_extract(d.route_json, '$.kind'), '') = ? AND COALESCE(json_extract(d.route_json, '$.session'), '') = ?)")
+				filterArgs = append(filterArgs, k, sess)
+			}
+			where = append(where, "("+strings.Join(parts, " OR ")+")")
+		} else {
+			marks := strings.TrimSuffix(strings.Repeat("?,", len(opts.SessionsFilter)), ",")
+			where = append(where, "(COALESCE(json_extract(d.route_json, '$.kind'), '') || '|' || COALESCE(json_extract(d.route_json, '$.session'), '')) IN ("+marks+")")
+			for _, sf := range opts.SessionsFilter {
+				filterArgs = append(filterArgs, sf)
+			}
 		}
 	}
 	if len(opts.ExcludeSessions) > 0 {
@@ -3458,6 +3476,8 @@ func (s *Server) searchLocalSessionIndex(
 	needGoFilter := (req.CaseSensitive && q != "") || len(blocked) > 400
 	var plan sessionSearchQueryPlan
 	count := 0
+	var browseMatchedCounts map[string]int
+	browseMatchedSessions := -1
 	tryPlan := func(p sessionSearchQueryPlan) (bool, error) {
 		if err := ctx.Err(); err != nil {
 			return false, err
@@ -3485,7 +3505,56 @@ func (s *Server) searchLocalSessionIndex(
 	}
 
 	if q == "" {
-		if _, err := tryPlan(makeBrowsePlan()); err != nil {
+		bp := makeBrowsePlan()
+		if !needGoFilter && !opts.KeysOnly {
+			if err := ctx.Err(); err != nil {
+				return out, err
+			}
+			if opts.IncludeMeta {
+				browseMatchedCounts = map[string]int{}
+				cRows, err := db.QueryContext(ctx,
+					`SELECT COALESCE(json_extract(d.route_json,'$.kind'),''), COALESCE(json_extract(d.route_json,'$.session'),''), COALESCE(json_extract(d.route_json,'$.session_key'),''), COUNT(*) `+
+						bp.fromWhere+` GROUP BY 1, 2, 3`, bp.args...)
+				if err != nil {
+					return out, fmt.Errorf("session search matched session counts: %w", err)
+				}
+				for cRows.Next() {
+					var k, sess, sk string
+					var n int
+					if err := cRows.Scan(&k, &sess, &sk, &n); err != nil {
+						cRows.Close()
+						return out, err
+					}
+					count += n
+					cs := canonicalSessionIdentity(k, sess, sk)
+					if cs != "" {
+						browseMatchedCounts[cs] += n
+					}
+				}
+				if err := cRows.Err(); err != nil {
+					cRows.Close()
+					return out, err
+				}
+				cRows.Close()
+				browseMatchedSessions = len(browseMatchedCounts)
+				if count > 0 {
+					plan = bp
+				}
+			} else {
+				var totalRows, distinctSessions int
+				if err := db.QueryRowContext(ctx,
+					`SELECT COUNT(*), COUNT(DISTINCT COALESCE(json_extract(d.route_json, '$.session_key'), '')) `+bp.fromWhere,
+					bp.args...,
+				).Scan(&totalRows, &distinctSessions); err != nil {
+					return out, fmt.Errorf("session search browse count: %w", err)
+				}
+				count = totalRows
+				browseMatchedSessions = distinctSessions
+				if count > 0 {
+					plan = bp
+				}
+			}
+		} else if _, err := tryPlan(bp); err != nil {
 			return out, err
 		}
 	} else {
@@ -3556,16 +3625,30 @@ func (s *Server) searchLocalSessionIndex(
 			MsgTS      int64  `json:"msg_ts"`
 			TurnFP     string `json:"turn_fp"`
 		}
-		rows, err := db.QueryContext(ctx, `SELECT d.route_json, d.body `+plan.fromWhere, plan.args...)
+		maxKeys := searchSessionKeysOnlyMaxKeysPerCall
+		keysSQL := `SELECT d.route_json, d.body ` + plan.fromWhere
+		keysArgs := plan.args
+		if maxKeys > 0 {
+			keysSQL += ` LIMIT ?`
+			keysArgs = append(append([]any{}, plan.args...), maxKeys+1)
+		}
+		rows, err := db.QueryContext(ctx, keysSQL, keysArgs...)
 		if err != nil {
 			return out, fmt.Errorf("session search turn keys: %w", err)
 		}
 		defer rows.Close()
 		seen := map[string]bool{}
 		var keys []string
+		scanned := 0
 		for rows.Next() {
 			if err := ctx.Err(); err != nil {
 				return out, err
+			}
+			scanned++
+			if maxKeys > 0 && scanned > maxKeys {
+				out.KeysTruncated = true
+				out.TurnKeys = nil
+				return out, nil
 			}
 			var routeJSON, body string
 			if err := rows.Scan(&routeJSON, &body); err != nil {
@@ -3592,6 +3675,9 @@ func (s *Server) searchLocalSessionIndex(
 
 	buildSelectSQL := func(after *searchKeysetBound) (string, []any) {
 		if after == nil {
+			if q == "" {
+				return innerSQL + ` ORDER BY d.ts DESC, d.doc_id DESC`, innerArgs
+			}
 			return innerSQL + ` ORDER BY rank DESC, d.ts DESC, d.doc_id DESC`, innerArgs
 		}
 		cmp := "<"
@@ -3599,8 +3685,7 @@ func (s *Server) searchLocalSessionIndex(
 			cmp = "<="
 		}
 		if q == "" {
-			sqlStr := `SELECT sub.doc_id,sub.kind,sub.title,sub.body,sub.meta,sub.route_json,sub.ts,sub.boost,sub.rank FROM (` +
-				innerSQL + `) sub WHERE (sub.ts < ? OR (sub.ts = ? AND sub.doc_id ` + cmp + ` ?)) ORDER BY sub.ts DESC, sub.doc_id DESC`
+			sqlStr := innerSQL + ` AND d.ts <= ? AND (d.ts < ? OR d.doc_id ` + cmp + ` ?) ORDER BY d.ts DESC, d.doc_id DESC`
 			args := append(append([]any{}, innerArgs...), after.At, after.At, after.DocID)
 			return sqlStr, args
 		}
@@ -3686,7 +3771,12 @@ func (s *Server) searchLocalSessionIndex(
 			hitTurnKeys = append(hitTurnKeys, rowTurnKey(rt, r.body))
 		}
 		total = count
-		if opts.IncludeMeta {
+		if browseMatchedSessions >= 0 {
+			matchedSessions = browseMatchedSessions
+			if opts.IncludeMeta {
+				matchedCounts = browseMatchedCounts
+			}
+		} else if opts.IncludeMeta {
 			matchedCounts = map[string]int{}
 			cRows, err := db.QueryContext(ctx,
 				`SELECT COALESCE(json_extract(d.route_json,'$.kind'),''), COALESCE(json_extract(d.route_json,'$.session'),''), COALESCE(json_extract(d.route_json,'$.session_key'),''), COUNT(*) `+

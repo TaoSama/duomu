@@ -1,0 +1,359 @@
+package duomu
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func explainQueryPlan(t *testing.T, db *sql.DB, query string, args ...any) string {
+	t.Helper()
+	rows, err := db.Query("EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		t.Fatalf("EXPLAIN QUERY PLAN %q: %v", query, err)
+	}
+	defer rows.Close()
+	var lines []string
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(lines, " | ")
+}
+
+func TestBrowseSearchQueryPlansUseCompositeIndexesWithoutTempSort(t *testing.T) {
+	srv, sp := newTestSessionSearchServer(t)
+	t.Cleanup(func() { srv.stopSessionSearchIndexer() })
+
+	baseTS := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC).UnixMilli()
+	tx, err := sp.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for sIdx := 0; sIdx < 4; sIdx++ {
+		sessID := fmt.Sprintf("11111111-1111-4111-8111-00000000000%d", sIdx+1)
+		sk := sessionKey("", "claude", sessID)
+		for turn := 1; turn <= 5; turn++ {
+			ts := baseTS + int64(sIdx*100+turn)*1000
+			docID := fmt.Sprintf("session:%s:%06d", sk, turn)
+			rt, _ := json.Marshal(sessionSearchRoute{
+				SessionKey: sk,
+				SourceType: "history",
+				Machine:    "",
+				Kind:       "claude",
+				Session:    sessID,
+				Title:      fmt.Sprintf("Session %d", sIdx+1),
+				Role:       "assistant",
+				Turn:       turn,
+				At:         ts,
+				MsgTS:      ts,
+				TurnFP:     fmt.Sprintf("fp-%d-%d", sIdx, turn),
+			})
+			if _, err := tx.Exec(
+				`INSERT INTO search_docs(doc_id,kind,title,body,meta,route_json,ts,boost,hash) VALUES(?,?,?,?,?,?,?,?,?)`,
+				docID, "session_turn", fmt.Sprintf("Session %d", sIdx+1),
+				fmt.Sprintf("turn %d content for session %d", turn, sIdx+1),
+				"", string(rt), ts, 0, fmt.Sprintf("h-%d-%d", sIdx, turn),
+			); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := tx.Exec(
+			`INSERT INTO search_session_state(session_key,machine,kind,session_id,source_type,title,doc_count,last_msg_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`,
+			sk, "", "claude", sessID, "history", fmt.Sprintf("Session %d", sIdx+1), 5, baseTS+int64(sIdx*100+5)*1000, baseTS,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Initial browse page must use search_docs_kind_ts_doc with zero TEMP B-TREE.
+	planInitial := explainQueryPlan(t, sp.db,
+		`SELECT d.doc_id,d.kind,d.title,d.body,d.meta,d.route_json,d.ts,d.boost,0.0 AS rank FROM search_docs d WHERE 1=1 AND d.kind = 'session_turn' AND COALESCE(json_extract(d.route_json, '$.machine'), '') = '' ORDER BY d.ts DESC, d.doc_id DESC LIMIT 21`,
+	)
+	if !strings.Contains(planInitial, "search_docs_kind_ts_doc") || strings.Contains(planInitial, "TEMP B-TREE") {
+		t.Fatalf("initial browse plan must use search_docs_kind_ts_doc without temp sort; got: %s", planInitial)
+	}
+
+	// 2. Keyset browse page must use search_docs_kind_ts_doc with zero TEMP B-TREE.
+	planKeyset := explainQueryPlan(t, sp.db,
+		`SELECT d.doc_id,d.kind,d.title,d.body,d.meta,d.route_json,d.ts,d.boost,0.0 AS rank FROM search_docs d WHERE 1=1 AND d.kind = 'session_turn' AND COALESCE(json_extract(d.route_json, '$.machine'), '') = '' AND d.ts <= ? AND (d.ts < ? OR d.doc_id < ?) ORDER BY d.ts DESC, d.doc_id DESC LIMIT 21`,
+		baseTS+305000, baseTS+305000, "session:z",
+	)
+	if !strings.Contains(planKeyset, "search_docs_kind_ts_doc") || strings.Contains(planKeyset, "TEMP B-TREE") {
+		t.Fatalf("keyset browse plan must use search_docs_kind_ts_doc without temp sort; got: %s", planKeyset)
+	}
+
+	// 3. Browse GROUP BY session counts must use search_docs_session_browse without TEMP B-TREE.
+	planGroup := explainQueryPlan(t, sp.db,
+		`SELECT COALESCE(json_extract(d.route_json,'$.kind'),''), COALESCE(json_extract(d.route_json,'$.session'),''), COALESCE(json_extract(d.route_json,'$.session_key'),''), COUNT(*) FROM search_docs d WHERE 1=1 AND d.kind = 'session_turn' AND COALESCE(json_extract(d.route_json, '$.machine'), '') = '' GROUP BY 1, 2, 3`,
+	)
+	if !strings.Contains(planGroup, "search_docs_session_browse") || strings.Contains(planGroup, "TEMP B-TREE") {
+		t.Fatalf("browse GROUP BY plan must use search_docs_session_browse without temp b-tree; got: %s", planGroup)
+	}
+
+	// 4. Single-node browse COUNT(*)/COUNT(DISTINCT) must use search_docs_session_browse.
+	planCount := explainQueryPlan(t, sp.db,
+		`SELECT COUNT(*), COUNT(DISTINCT COALESCE(json_extract(d.route_json, '$.session_key'), '')) FROM search_docs d WHERE 1=1 AND d.kind = 'session_turn' AND COALESCE(json_extract(d.route_json, '$.machine'), '') = ''`,
+	)
+	if !strings.Contains(planCount, "search_docs_session_browse") {
+		t.Fatalf("browse count plan must use search_docs_session_browse; got: %s", planCount)
+	}
+
+	// 5. Functional parity: paginated browse returns all 20 rows newest-first with exact counts.
+	seen := map[string]bool{}
+	var after *searchKeysetBound
+	var prevAt int64 = 1<<62 - 1
+	for page := 0; page < 5; page++ {
+		r, err := srv.searchLocalSessionIndex(context.Background(), sessionSearchRequest{Browse: true, Limit: 7}, localSearchOptions{
+			IncludeMeta: true,
+			After:       after,
+		})
+		if err != nil {
+			t.Fatalf("page %d: %v", page, err)
+		}
+		if r.Total != 20 || r.Coverage.MatchedSessions != 4 || len(r.MatchedSessionCounts) != 4 {
+			t.Fatalf("page %d counts = total:%d matched:%d map:%d; want 20/4/4", page, r.Total, r.Coverage.MatchedSessions, len(r.MatchedSessionCounts))
+		}
+		for i, h := range r.Results {
+			if seen[h.DocID] {
+				t.Fatalf("page %d duplicate doc %s", page, h.DocID)
+			}
+			seen[h.DocID] = true
+			if h.At > prevAt {
+				t.Fatalf("page %d row %d out of order: %d > %d", page, i, h.At, prevAt)
+			}
+			prevAt = h.At
+		}
+		if !r.HasMore {
+			break
+		}
+		last := r.Results[len(r.Results)-1]
+		after = &searchKeysetBound{At: last.At, DocID: r.RawDocIDs[len(r.RawDocIDs)-1]}
+	}
+	if len(seen) != 20 {
+		t.Fatalf("collected %d unique browse docs, want 20", len(seen))
+	}
+
+	// Single-node (IncludeMeta: false) also reports exact total and matched sessions.
+	noMeta, err := srv.searchLocalSessionIndex(context.Background(), sessionSearchRequest{Browse: true, Limit: 5}, localSearchOptions{IncludeMeta: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if noMeta.Total != 20 || noMeta.Coverage.MatchedSessions != 4 || len(noMeta.Results) != 5 || !noMeta.HasMore {
+		t.Fatalf("noMeta browse unexpected: total=%d matched=%d len=%d hasMore=%v", noMeta.Total, noMeta.Coverage.MatchedSessions, len(noMeta.Results), noMeta.HasMore)
+	}
+}
+
+func TestSearchFanoutKeysOnlyBatchedAndGracefullyDegradesOverBudget(t *testing.T) {
+	hubSrv, sp, hubHTTP := newR1TestHub(t)
+	tok := addR1TestMachine(hubSrv, "m-sync", "node-sync", "tok-sync")
+
+	baseTS := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC).UnixMilli()
+	seedSynced := func(db *sql.DB, pathPrefix string) {
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for sIdx := 0; sIdx < 5; sIdx++ {
+			id := fmt.Sprintf("99999999-9999-4999-8999-00000000000%d", sIdx+1)
+			sk := sessionKey("", "claude", id)
+			for turn := 1; turn <= 3; turn++ {
+				ts := baseTS + int64(sIdx*10+turn)*60_000
+				rt, _ := json.Marshal(sessionSearchRoute{
+					Scope: searchScopeSession, SessionKey: sk, SessionRef: "#/h/" + lifecycleID(sk),
+					SourceType: "history", HistoryID: lifecycleID(sk), Kind: "claude", Session: id,
+					Title: fmt.Sprintf("Synced %d", sIdx+1), Cwd: pathPrefix + "/synced",
+					At: int64(turn * 100), Role: "user", Turn: turn, MsgTS: ts,
+					TurnFP: fmt.Sprintf("fp-sync-%d-%d", sIdx+1, turn),
+				})
+				if err := upsertSearchDoc(tx, searchDoc{
+					DocID: fmt.Sprintf("%s%s:%s:%d:0", searchSessionDocPrefix, pathPrefix, sk, turn*100),
+					Kind:  searchKindSessionTurn, Title: fmt.Sprintf("Synced %d", sIdx+1),
+					Body:      fmt.Sprintf("synced_browse_token s%d t%d", sIdx+1, turn),
+					RouteJSON: string(rt), TS: ts,
+				}.withHash()); err != nil {
+					tx.Rollback()
+					t.Fatal(err)
+				}
+			}
+			if err := upsertSessionSearchStateTx(tx, sessionSearchStateRow{
+				SessionKey: sk, Kind: "claude", SessionID: id, SourceType: "history",
+				HistoryID: lifecycleID(sk), Title: fmt.Sprintf("Synced %d", sIdx+1), Cwd: pathPrefix + "/synced",
+				DocCount: 3, LastMsgAt: baseTS + int64(sIdx*10+3)*60_000, UpdatedAt: baseTS + int64(sIdx*10+3)*60_000,
+			}); err != nil {
+				tx.Rollback()
+				t.Fatal(err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	seedSynced(sp.db, "hub")
+
+	var keysOnlyCalls atomic.Int32
+	var maxBatchMu sync.Mutex
+	var maxBatchLen int
+	_, stopNode := startRealSearchNode(t, hubHTTP.URL, "m-sync", "node-sync", tok, t.TempDir(), func(ns *Server) {
+		seedSynced(ns.sessionSearchDB, "node")
+	})
+	defer stopNode()
+	waitMachineSearchReady(t, hubSrv, "m-sync")
+
+	// Wrap node HTTP client transport to observe KeysOnly RPC calls & batch sizes.
+	hubSrv.herdr.mu.Lock()
+	m := hubSrv.herdr.remote["m-sync"]
+	origTransport := m.client.Transport
+	m.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == nodeSessionSearchPath && req.Body != nil {
+			bodyBytes, _ := io.ReadAll(req.Body)
+			req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+			var nr nodeSessionSearchRequest
+			if json.Unmarshal(bodyBytes, &nr) == nil && nr.KeysOnly {
+				keysOnlyCalls.Add(1)
+				maxBatchMu.Lock()
+				if len(nr.SessionsFilter) > maxBatchLen {
+					maxBatchLen = len(nr.SessionsFilter)
+				}
+				maxBatchMu.Unlock()
+			}
+		}
+		return origTransport.RoundTrip(req)
+	})
+	hubSrv.herdr.mu.Unlock()
+
+	origMaxTurns := searchSessionKeysOnlyMaxTurnsPerSource
+	origMaxSess := searchSessionKeysOnlyMaxSessionsPerSource
+	origBatch := searchSessionKeysOnlyBatchSessions
+	origMaxKeys := searchSessionKeysOnlyMaxKeysPerCall
+	t.Cleanup(func() {
+		searchSessionKeysOnlyMaxTurnsPerSource = origMaxTurns
+		searchSessionKeysOnlyMaxSessionsPerSource = origMaxSess
+		searchSessionKeysOnlyBatchSessions = origBatch
+		searchSessionKeysOnlyMaxKeysPerCall = origMaxKeys
+	})
+
+	t.Run("batched_within_budget_keeps_exact_counts", func(t *testing.T) {
+		keysOnlyCalls.Store(0)
+		maxBatchLen = 0
+		searchSessionKeysOnlyMaxTurnsPerSource = 100
+		searchSessionKeysOnlyMaxSessionsPerSource = 20
+		searchSessionKeysOnlyBatchSessions = 2
+		searchSessionKeysOnlyMaxKeysPerCall = 100
+
+		res, err := hubSrv.SearchSessions(context.Background(), sessionSearchRequest{Browse: true, Limit: 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Total != 15 || len(res.Results) != 15 || res.Coverage.CountUncertain {
+			t.Fatalf("within-budget browse = total:%d len:%d uncertain:%v; want 15/15/false", res.Total, len(res.Results), res.Coverage.CountUncertain)
+		}
+		if calls := keysOnlyCalls.Load(); calls != 3 {
+			t.Fatalf("expected 3 batched KeysOnly RPCs for 5 sessions with batch=2, got %d", calls)
+		}
+		if maxBatchLen > 2 {
+			t.Fatalf("max SessionsFilter batch size = %d, want <= 2", maxBatchLen)
+		}
+	})
+
+	t.Run("over_turn_budget_skips_keysonly_and_dedups_pages_without_timeout", func(t *testing.T) {
+		keysOnlyCalls.Store(0)
+		searchSessionKeysOnlyMaxTurnsPerSource = 5 // 15 overlapping turns exceeds 5
+		searchSessionKeysOnlyMaxSessionsPerSource = 64
+		searchSessionKeysOnlyBatchSessions = 16
+		searchSessionKeysOnlyMaxKeysPerCall = 5000
+
+		seen := map[string]bool{}
+		cursor := ""
+		for page := 1; page <= 5; page++ {
+			res, err := hubSrv.SearchSessions(context.Background(), sessionSearchRequest{Browse: true, Limit: 6, Cursor: cursor})
+			if err != nil {
+				t.Fatalf("page %d: %v", page, err)
+			}
+			if !res.Coverage.CountUncertain {
+				t.Fatalf("page %d: expected CountUncertain=true when KeysOnly budget skipped", page)
+			}
+			if res.Coverage.TimedOutMachines != 0 || res.Coverage.FailedMachines != 0 {
+				t.Fatalf("page %d: healthy node must not be flagged timedOut/failed on budget degrade: %+v", page, res.Coverage)
+			}
+			for _, h := range res.Results {
+				key := fmt.Sprintf("%s|%d|%s", h.Session, h.Turn, h.Snippet)
+				if seen[key] {
+					t.Fatalf("page %d duplicate hit %q across budget-degraded pages", page, key)
+				}
+				seen[key] = true
+			}
+			if !res.HasMore {
+				break
+			}
+			cursor = res.NextCursor
+		}
+		if calls := keysOnlyCalls.Load(); calls != 0 {
+			t.Fatalf("over-budget browse must skip remote KeysOnly RPCs, got %d calls", calls)
+		}
+		if len(seen) != 15 {
+			t.Fatalf("collected %d unique turns across degraded pages, want 15", len(seen))
+		}
+	})
+
+	t.Run("over_session_budget_skips_keysonly_cleanly", func(t *testing.T) {
+		keysOnlyCalls.Store(0)
+		searchSessionKeysOnlyMaxTurnsPerSource = 5000
+		searchSessionKeysOnlyMaxSessionsPerSource = 3 // 5 overlapping sessions exceeds 3
+		searchSessionKeysOnlyBatchSessions = 16
+		searchSessionKeysOnlyMaxKeysPerCall = 5000
+
+		res, err := hubSrv.SearchSessions(context.Background(), sessionSearchRequest{Browse: true, Limit: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if calls := keysOnlyCalls.Load(); calls != 0 {
+			t.Fatalf("over-session-budget browse must fire 0 KeysOnly RPCs, got %d", calls)
+		}
+		if !res.Coverage.CountUncertain || res.Coverage.TimedOutMachines != 0 || res.Coverage.FailedMachines != 0 {
+			t.Fatalf("unexpected coverage on session-budget degrade: %+v", res.Coverage)
+		}
+		if len(res.Results) != 10 {
+			t.Fatalf("got %d results, want 10", len(res.Results))
+		}
+	})
+
+	t.Run("node_hard_cap_truncates_cleanly_without_marking_node_failed", func(t *testing.T) {
+		keysOnlyCalls.Store(0)
+		searchSessionKeysOnlyMaxTurnsPerSource = 5000
+		searchSessionKeysOnlyMaxSessionsPerSource = 64
+		searchSessionKeysOnlyBatchSessions = 16
+		searchSessionKeysOnlyMaxKeysPerCall = 4 // 15 keys > 4 triggers node-side KeysTruncated
+
+		res, err := hubSrv.SearchSessions(context.Background(), sessionSearchRequest{Browse: true, Limit: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !res.Coverage.CountUncertain || res.Coverage.TimedOutMachines != 0 || res.Coverage.FailedMachines != 0 {
+			t.Fatalf("unexpected coverage on KeysTruncated degrade: %+v", res.Coverage)
+		}
+		if len(res.Results) != 10 {
+			t.Fatalf("got %d results, want 10", len(res.Results))
+		}
+	})
+}
