@@ -702,6 +702,9 @@ func TestSearchFanoutDegradedThenRecoveredKeysOnlyNeverDuplicatesLegacyKey(t *te
 		hubSpecs = append(hubSpecs, spec)
 		nodeBSpecs = append(nodeBSpecs, spec)
 	}
+	// Hub carries an older legacy alias of the first shared v2 turn. Full
+	// KeysOnly emits Node B's v2 key, but later pages may expose the alias.
+	hubSpecs[1].ts, hubSpecs[1].fp, hubSpecs[1].msgTS = baseTS+7_000, "", 0
 	nodeBSpecs = append(nodeBSpecs,
 		turnSpec{
 			docSuffix: "100:0", turn: 1, at: 100, ts: baseTS + 30_000,
@@ -773,44 +776,60 @@ func TestSearchFanoutDegradedThenRecoveredKeysOnlyNeverDuplicatesLegacyKey(t *te
 		}
 	})
 
-	t.Run("page1_recovered_ambig_then_later_degraded", func(t *testing.T) {
-		// Page 1: Node A temporarily fails (activating recovery state) while Hub+Node B
-		// run full KeysOnly and emit Hub's legacy turn under its ambig ID (recording RawKeyHash).
-		// Pages 2+: Node A recovers while budget degrades to raw keys -> Node A's identical
-		// legacy raw key must still be suppressed by RawKeyHash.
-		var collected []sessionSearchHit
-		legacyHits := 0
-		cursor := ""
-		for page := 1; page <= 10; page++ {
-			if page == 1 {
-				failA.Store(true)
-				searchSessionKeysOnlyMaxTurnsPerSource = 100
-			} else {
-				failA.Store(false)
-				searchSessionKeysOnlyMaxTurnsPerSource = 4
-			}
-			res, err := hubSrv.SearchSessions(context.Background(), sessionSearchRequest{
-				Browse: true, Limit: 3, Cursor: cursor,
-			})
-			if err != nil {
-				t.Fatalf("page %d: %v", page, err)
-			}
-			for _, h := range res.Results {
-				collected = append(collected, h)
-				if h.Turn == 1 && (h.Machine == "" || h.Machine == "m-leg-a") {
-					legacyHits++
+	for _, tc := range []struct {
+		name  string
+		failA bool
+	}{
+		{name: "page1_recovered_ambig_then_later_degraded", failA: true},
+		{name: "page1_healthy_keysonly_then_later_degraded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The first page uses full KeysOnly on the available nodes. Later
+			// pages degrade to raw keys while all nodes are healthy.
+			failA.Store(tc.failA)
+			searchSessionKeysOnlyMaxTurnsPerSource = 100
+			seen := make(map[string]int)
+			total := 0
+			cursor := ""
+			for page := 1; page <= 10; page++ {
+				res, err := hubSrv.SearchSessions(context.Background(), sessionSearchRequest{
+					Browse: true, Limit: 3, Cursor: cursor,
+				})
+				if err != nil {
+					t.Fatalf("page %d: %v", page, err)
 				}
+				if page == 1 {
+					wantFailed := 0
+					if tc.failA {
+						wantFailed = 1
+					}
+					if res.Coverage.FailedMachines != wantFailed || res.Coverage.TimedOutMachines != 0 {
+						t.Fatalf("unexpected first-page coverage: %+v", res.Coverage)
+					}
+					failA.Store(false)
+					searchSessionKeysOnlyMaxTurnsPerSource = 4
+				}
+				for _, h := range res.Results {
+					identity := h.DocID // Distinct v2 turns in the legacy compat bucket.
+					if h.Turn == 1 && h.Machine != "m-v2-b" {
+						identity = "legacy turn"
+					} else if h.Turn >= 10 {
+						identity = fmt.Sprintf("shared turn %d", h.Turn)
+					}
+					if earlierPage := seen[identity]; earlierPage != 0 {
+						t.Errorf("page %d repeated %s from page %d", page, identity, earlierPage)
+					}
+					seen[identity] = page
+					total++
+				}
+				if !res.HasMore {
+					break
+				}
+				cursor = res.NextCursor
 			}
-			if !res.HasMore {
-				break
+			if total != 11 || len(seen) != 11 {
+				t.Fatalf("full-to-degraded walk collected %d hits (%d distinct), want 11", total, len(seen))
 			}
-			cursor = res.NextCursor
-		}
-		if legacyHits != 1 {
-			t.Fatalf("legacy turn appeared %d times across recovered->degraded walk, want 1", legacyHits)
-		}
-		if len(collected) != 11 {
-			t.Fatalf("recovered->degraded walk collected %d hits, want 11", len(collected))
-		}
-	})
+		})
+	}
 }

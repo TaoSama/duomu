@@ -76,10 +76,8 @@ const (
 	unseenMachineTier = 1 << 30
 )
 
-// emittedTurnRef records compact identity metadata for a turn emitted during a
-// degraded pagination sequence so recovering sources (even when the original
-// emitter later times out or used a different key version) can still perform
-// per-turn cross-version deduplication while preserving ambiguity detection.
+// emittedTurnRef records compact identity metadata across pages so recovering
+// sources can deduplicate turns across key versions and preserve ambiguity.
 type emittedTurnRef struct {
 	KeyHash    uint64 `json:"k"`
 	RawKeyHash uint64 `json:"rk,omitempty"`
@@ -1047,6 +1045,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 	anyKeysBudgetDegraded := false
 	suppressedTurnKeys := make([]map[string]bool, len(sources))
 	logicalTurnKeyBySource := make([]map[string]string, len(sources))
+	rawAliasesByLogicalKey := map[string][]string{}
 	fullyShadowedSessions := make([][]string, len(sources))
 	keysOK := make([]bool, len(sources))
 	// Track distinct candidate turn identities per compatHash across overlapping
@@ -1307,6 +1306,9 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 					uniqueByOwner[winner.oi]++
 				}
 				for _, e := range group[1:] {
+					if sessionKeysComplete && e.p.raw != logicalID && e.p.raw != winner.p.raw {
+						rawAliasesByLogicalKey[logicalID] = append(rawAliasesByLogicalKey[logicalID], e.p.raw)
+					}
 					setLogical(e.si, e.p.raw, logicalID)
 					if e.si == winner.si && e.p.raw == winner.p.raw {
 						continue
@@ -1516,10 +1518,9 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 
 	var emittedMu sync.Mutex
 	// checkEmittedSuppression determines whether a candidate turn was already
-	// emitted on an earlier page of this degraded sequence (exact logical/raw key
-	// match OR unambiguous cross-version compat match). Matching rawTK alongside
-	// logicalTK ensures transitions between degraded exact keys and recovered
-	// ambig IDs still recognize the same underlying turn. When candidates are
+	// emitted on an earlier page by matching logical/raw keys or unambiguous
+	// cross-version identities. Matching rawTK alongside logicalTK preserves
+	// the turn identity across changes in KeysOnly availability. When candidates are
 	// incomplete (KeysOnly skipped/truncated/failed) it only suppresses exact key
 	// matches; when a cross-version match is ambiguous against 2+ distinct
 	// candidates on this page or in emitted history, it preserves the candidate
@@ -1531,14 +1532,23 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		if logicalTK != "" && emittedByKey[fnv64a(logicalTK)] {
 			return true
 		}
+		ambiguous := strings.HasPrefix(logicalTK, "ambig:")
 		if rawTK != "" {
 			rkh := fnv64a(rawTK)
-			if emittedByRawKey[rkh] || emittedByKey[rkh] {
+			// Complete KeysOnly can retain distinct machine-scoped ambiguous
+			// hits with the same raw key. A degraded page uses the raw key.
+			if emittedByKey[rkh] || (!ambiguous && emittedByRawKey[rkh]) {
 				return true
 			}
 		}
-		if logicalTK == "" || strings.HasPrefix(logicalTK, "ambig:") {
+		if logicalTK == "" || ambiguous {
 			return false
+		}
+		for _, alias := range rawAliasesByLogicalKey[logicalTK] {
+			aliasHash := fnv64a(alias)
+			if emittedByKey[aliasHash] || emittedByRawKey[aliasHash] {
+				return true
+			}
 		}
 		p := parseTurnKey(logicalTK)
 		cHash := fnv64a(p.compat)
@@ -1847,9 +1857,9 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 
 	hasMore := len(deduped) > start+len(pageMerged) || (len(pageMerged) > 0 && anyHealthySourceHasMore)
 
-	buildRecoveryState := func() (map[string]int, string) {
-		if !anySourceDegraded && !anyDegradedIncomplete && !anyKeysBudgetDegraded && len(cur.MachineTier) == 0 && len(emittedTurns) == 0 && cur.RecoveryStateID == "" {
-			return nil, ""
+	buildMachineTier := func() map[string]int {
+		if !anySourceDegraded && !anyDegradedIncomplete && !anyKeysBudgetDegraded && len(cur.MachineTier) == 0 {
+			return nil
 		}
 		nextTier := make(map[string]int, len(cur.MachineTier)+len(sources))
 		maxTier := 0
@@ -1878,9 +1888,18 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 			}
 		}
 		if len(nextTier) == 0 {
-			nextTier = nil
+			return nil
 		}
+		return nextTier
+	}
 
+	buildRecoveryState := func() (map[string]int, string) {
+		nextTier := buildMachineTier()
+		// Full KeysOnly can choose a different replica from a later degraded
+		// page. Record the emitted identities as soon as replicas overlap.
+		if len(overlapList) == 0 && !anySourceDegraded && !anyDegradedIncomplete && len(nextTier) == 0 && len(emittedTurns) == 0 {
+			return nil, ""
+		}
 		newRefs := make([]emittedTurnRef, 0, len(pageMerged))
 		seenNew := make(map[uint64]bool, len(pageMerged))
 		seenNewRaw := make(map[uint64]bool, len(pageMerged))
@@ -1915,6 +1934,16 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 				ref.MsgTS = p.msgTS
 			}
 			newRefs = append(newRefs, ref)
+			// A later incomplete page can expose a raw key from a replica
+			// that full KeysOnly already matched to this emitted turn.
+			for _, alias := range rawAliasesByLogicalKey[mh.turnKey] {
+				aliasHash := fnv64a(alias)
+				if emittedByKey[aliasHash] || emittedByRawKey[aliasHash] || seenNewRaw[aliasHash] {
+					continue
+				}
+				seenNewRaw[aliasHash] = true
+				newRefs = append(newRefs, emittedTurnRef{RawKeyHash: aliasHash})
+			}
 		}
 		nextRecoveryID, _ := idx.storeRecoveryEmitted(cur.RecoveryStateID, cur.EmittedTurns, newRefs)
 		return nextTier, nextRecoveryID

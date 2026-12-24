@@ -277,7 +277,7 @@ func hashRecoveryNodeID(parentID string, delta []emittedTurnRef) string {
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "p:%s\n", parentID)
 	for _, ref := range delta {
-		_, _ = fmt.Fprintf(h, "%x|%x|%t|%t|%d\n", ref.KeyHash, ref.CompatHash, ref.HasFP, ref.HasMsgTS, ref.MsgTS)
+		_, _ = fmt.Fprintf(h, "%x|%x|%x|%t|%t|%d\n", ref.KeyHash, ref.RawKeyHash, ref.CompatHash, ref.HasFP, ref.HasMsgTS, ref.MsgTS)
 	}
 	sum := h.Sum(nil)
 	return hex.EncodeToString(sum[:16])
