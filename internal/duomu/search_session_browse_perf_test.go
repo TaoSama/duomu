@@ -614,3 +614,203 @@ func TestSearchFanoutBudgetDegradedPreservesDivergedV2TurnsUnderLegacyKey(t *tes
 		t.Fatalf("budget-degraded walk = %d hits, want 11 (legacy key must not suppress distinct v2 turns across pages)", gotDegraded)
 	}
 }
+
+func TestSearchFanoutDegradedThenRecoveredKeysOnlyNeverDuplicatesLegacyKey(t *testing.T) {
+	hubSrv, sp, hubHTTP := newR1TestHub(t)
+	tokA := addR1TestMachine(hubSrv, "m-leg-a", "node-leg-a", "tok-leg-a")
+	tokB := addR1TestMachine(hubSrv, "m-v2-b", "node-v2-b", "tok-v2-b")
+
+	baseTS := time.Date(2026, 12, 24, 12, 30, 0, 0, time.UTC).UnixMilli()
+	sharedUUID := "eeee9999-5555-4555-8555-000000000501"
+	sk := sessionKey("", "claude", sharedUUID)
+	sharedBody := "degraded_to_recovered_tok identical clipped body"
+
+	type turnSpec struct {
+		docSuffix string
+		turn      int
+		at        int64
+		ts        int64
+		body      string
+		fp        string
+		msgTS     int64
+	}
+	seedTurns := func(db *sql.DB, specs []turnSpec, ver int) {
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var maxTS int64
+		for _, spc := range specs {
+			if spc.ts > maxTS {
+				maxTS = spc.ts
+			}
+			rt, _ := json.Marshal(sessionSearchRoute{
+				Scope: searchScopeSession, SessionKey: sk, SessionRef: "#/h/" + lifecycleID(sk),
+				SourceType: "history", HistoryID: lifecycleID(sk), Kind: "claude", Session: sharedUUID,
+				Title: "Recovery Transition Session", Cwd: "/proj/rec-trans", At: spc.at, Role: "user", Turn: spc.turn,
+				MsgTS: spc.msgTS, TurnFP: spc.fp,
+			})
+			if err := upsertSearchDoc(tx, searchDoc{
+				DocID:     fmt.Sprintf("%s%s:%s", searchSessionDocPrefix, sk, spc.docSuffix),
+				Kind:      searchKindSessionTurn,
+				Title:     "Recovery Transition Session",
+				Body:      spc.body,
+				RouteJSON: string(rt),
+				TS:        spc.ts,
+			}.withHash()); err != nil {
+				tx.Rollback()
+				t.Fatal(err)
+			}
+		}
+		if err := upsertSessionSearchStateTx(tx, sessionSearchStateRow{
+			SessionKey: sk, Kind: "claude", SessionID: sharedUUID, SourceType: "history",
+			HistoryID: lifecycleID(sk), Title: "Recovery Transition Session", Cwd: "/proj/rec-trans",
+			DocCount: len(specs), LastMsgAt: maxTS, UpdatedAt: maxTS,
+			TurnIDVer: ver,
+		}); err != nil {
+			tx.Rollback()
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Hub (legacy) emits exact raw legacy turn on Page 1 (newest ts=baseTS+99s).
+	// Node A (legacy) carries the EXACT same legacy turn key at an older ts=baseTS+5s
+	// so it surfaces on Page 4 (limit=3).
+	// Node B (v2) carries 8 shared v2 turns + 2 distinct-fingerprint v2 turns sharing
+	// the legacy compat bucket (at baseTS+30s and baseTS+10s).
+	// Total distinct turns = 8 shared + 1 legacy + 2 diverged v2 = 11.
+	var hubSpecs, nodeASpecs, nodeBSpecs []turnSpec
+	hubSpecs = append(hubSpecs, turnSpec{
+		docSuffix: "100:0", turn: 1, at: 100, ts: baseTS + 99_000,
+		body: sharedBody, fp: "", msgTS: 0,
+	})
+	nodeASpecs = append(nodeASpecs, turnSpec{
+		docSuffix: "100:0", turn: 1, at: 100, ts: baseTS + 5_000,
+		body: sharedBody, fp: "", msgTS: 0,
+	})
+	for i := 0; i < 8; i++ {
+		ts := baseTS + int64(80-i*5)*1000
+		body := fmt.Sprintf("degraded_to_recovered_tok shared_turn_%d", i+1)
+		fp := turnContentFingerprint("user", "", "", body)
+		spec := turnSpec{
+			docSuffix: fmt.Sprintf("%d:0", (i+10)*100), turn: i + 10, at: int64((i + 10) * 100),
+			ts: ts, body: body, fp: fp, msgTS: ts,
+		}
+		hubSpecs = append(hubSpecs, spec)
+		nodeBSpecs = append(nodeBSpecs, spec)
+	}
+	nodeBSpecs = append(nodeBSpecs,
+		turnSpec{
+			docSuffix: "100:0", turn: 1, at: 100, ts: baseTS + 30_000,
+			body: sharedBody, fp: "cccccccccccccccccccccccccccccccc", msgTS: baseTS + 30_000,
+		},
+		turnSpec{
+			docSuffix: "200:0", turn: 1, at: 200, ts: baseTS + 10_000,
+			body: sharedBody, fp: "dddddddddddddddddddddddddddddddd", msgTS: baseTS + 10_000,
+		},
+	)
+
+	var failA atomic.Bool
+	seedTurns(sp.db, hubSpecs, searchSessionTurnIDLegacy)
+	_, stopA := startRealSearchNodeWithMiddleware(t, hubHTTP.URL, "m-leg-a", "node-leg-a", tokA, t.TempDir(), func(ns *Server) {
+		seedTurns(ns.sessionSearchDB, nodeASpecs, searchSessionTurnIDLegacy)
+	}, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if failA.Load() && r.URL.Path == nodeSessionSearchPath {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "node A down"})
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	defer stopA()
+	_, stopB := startRealSearchNode(t, hubHTTP.URL, "m-v2-b", "node-v2-b", tokB, t.TempDir(), func(ns *Server) {
+		seedTurns(ns.sessionSearchDB, nodeBSpecs, searchSessionTurnIDVersion)
+	})
+	defer stopB()
+	waitMachineSearchReady(t, hubSrv, "m-leg-a")
+	waitMachineSearchReady(t, hubSrv, "m-v2-b")
+
+	origMaxTurns := searchSessionKeysOnlyMaxTurnsPerSource
+	t.Cleanup(func() { searchSessionKeysOnlyMaxTurnsPerSource = origMaxTurns })
+
+	t.Run("page1_degraded_then_recovered_keysonly", func(t *testing.T) {
+		failA.Store(false)
+		var collected []sessionSearchHit
+		legacyHits := 0
+		cursor := ""
+		for page := 1; page <= 10; page++ {
+			if page == 1 {
+				searchSessionKeysOnlyMaxTurnsPerSource = 4 // Page 1 degraded
+			} else {
+				searchSessionKeysOnlyMaxTurnsPerSource = 100 // Later pages recover full KeysOnly
+			}
+			res, err := hubSrv.SearchSessions(context.Background(), sessionSearchRequest{
+				Browse: true, Limit: 3, Cursor: cursor,
+			})
+			if err != nil {
+				t.Fatalf("page %d: %v", page, err)
+			}
+			for _, h := range res.Results {
+				collected = append(collected, h)
+				if h.Turn == 1 && (h.Machine == "" || h.Machine == "m-leg-a") {
+					legacyHits++
+				}
+			}
+			if !res.HasMore {
+				break
+			}
+			cursor = res.NextCursor
+		}
+		if legacyHits != 1 {
+			t.Fatalf("legacy turn appeared %d times across degraded->recovered walk, want 1", legacyHits)
+		}
+		if len(collected) != 11 {
+			t.Fatalf("degraded->recovered walk collected %d hits, want 11", len(collected))
+		}
+	})
+
+	t.Run("page1_recovered_ambig_then_later_degraded", func(t *testing.T) {
+		// Page 1: Node A temporarily fails (activating recovery state) while Hub+Node B
+		// run full KeysOnly and emit Hub's legacy turn under its ambig ID (recording RawKeyHash).
+		// Pages 2+: Node A recovers while budget degrades to raw keys -> Node A's identical
+		// legacy raw key must still be suppressed by RawKeyHash.
+		var collected []sessionSearchHit
+		legacyHits := 0
+		cursor := ""
+		for page := 1; page <= 10; page++ {
+			if page == 1 {
+				failA.Store(true)
+				searchSessionKeysOnlyMaxTurnsPerSource = 100
+			} else {
+				failA.Store(false)
+				searchSessionKeysOnlyMaxTurnsPerSource = 4
+			}
+			res, err := hubSrv.SearchSessions(context.Background(), sessionSearchRequest{
+				Browse: true, Limit: 3, Cursor: cursor,
+			})
+			if err != nil {
+				t.Fatalf("page %d: %v", page, err)
+			}
+			for _, h := range res.Results {
+				collected = append(collected, h)
+				if h.Turn == 1 && (h.Machine == "" || h.Machine == "m-leg-a") {
+					legacyHits++
+				}
+			}
+			if !res.HasMore {
+				break
+			}
+			cursor = res.NextCursor
+		}
+		if legacyHits != 1 {
+			t.Fatalf("legacy turn appeared %d times across recovered->degraded walk, want 1", legacyHits)
+		}
+		if len(collected) != 11 {
+			t.Fatalf("recovered->degraded walk collected %d hits, want 11", len(collected))
+		}
+	})
+}

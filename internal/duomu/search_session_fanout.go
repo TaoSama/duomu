@@ -82,6 +82,7 @@ const (
 // per-turn cross-version deduplication while preserving ambiguity detection.
 type emittedTurnRef struct {
 	KeyHash    uint64 `json:"k"`
+	RawKeyHash uint64 `json:"rk,omitempty"`
 	CompatHash uint64 `json:"c,omitempty"`
 	HasFP      bool   `json:"fp,omitempty"`
 	HasMsgTS   bool   `json:"ht,omitempty"`
@@ -501,9 +502,10 @@ func sourcePriorityBetter(a, b sourcePriorityMeta) bool {
 }
 
 type mergedSearchHit struct {
-	hit      sessionSearchHit
-	rawDocID string
-	turnKey  string
+	hit        sessionSearchHit
+	rawDocID   string
+	turnKey    string
+	rawTurnKey string
 }
 
 func mergedHitBefore(a, b mergedSearchHit) bool {
@@ -1494,14 +1496,18 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 				logicalTK = mapped
 			}
 		}
-		return mergedSearchHit{hit: h, rawDocID: rawDocID, turnKey: logicalTK}, rawTK, true
+		return mergedSearchHit{hit: h, rawDocID: rawDocID, turnKey: logicalTK, rawTurnKey: rawTK}, rawTK, true
 	}
 
 	emittedByKey := map[uint64]bool{}
+	emittedByRawKey := map[uint64]bool{}
 	emittedByCompat := map[uint64][]emittedTurnRef{}
 	for _, ref := range emittedTurns {
 		if ref.KeyHash != 0 {
 			emittedByKey[ref.KeyHash] = true
+		}
+		if ref.RawKeyHash != 0 {
+			emittedByRawKey[ref.RawKeyHash] = true
 		}
 		if ref.CompatHash != 0 {
 			emittedByCompat[ref.CompatHash] = append(emittedByCompat[ref.CompatHash], ref)
@@ -1510,20 +1516,28 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 
 	var emittedMu sync.Mutex
 	// checkEmittedSuppression determines whether a candidate turn was already
-	// emitted on an earlier page of this degraded sequence (exact key match OR
-	// unambiguous cross-version compat match). When candidates are incomplete
-	// (KeysOnly skipped/truncated/failed) it only suppresses exact key matches;
-	// when a cross-version match is ambiguous against 2+ distinct candidates on
-	// this page or in emitted history, it preserves the candidate and flags
-	// countUncertain = true.
-	checkEmittedSuppression := func(cs, logicalTK string) bool {
-		if logicalTK == "" || len(emittedTurns) == 0 {
+	// emitted on an earlier page of this degraded sequence (exact logical/raw key
+	// match OR unambiguous cross-version compat match). Matching rawTK alongside
+	// logicalTK ensures transitions between degraded exact keys and recovered
+	// ambig IDs still recognize the same underlying turn. When candidates are
+	// incomplete (KeysOnly skipped/truncated/failed) it only suppresses exact key
+	// matches; when a cross-version match is ambiguous against 2+ distinct
+	// candidates on this page or in emitted history, it preserves the candidate
+	// and flags countUncertain = true.
+	checkEmittedSuppression := func(cs, logicalTK, rawTK string) bool {
+		if (logicalTK == "" && rawTK == "") || len(emittedTurns) == 0 {
 			return false
 		}
-		if emittedByKey[fnv64a(logicalTK)] {
+		if logicalTK != "" && emittedByKey[fnv64a(logicalTK)] {
 			return true
 		}
-		if strings.HasPrefix(logicalTK, "ambig:") {
+		if rawTK != "" {
+			rkh := fnv64a(rawTK)
+			if emittedByRawKey[rkh] || emittedByKey[rkh] {
+				return true
+			}
+		}
+		if logicalTK == "" || strings.HasPrefix(logicalTK, "ambig:") {
 			return false
 		}
 		p := parseTurnKey(logicalTK)
@@ -1625,7 +1639,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 				continue
 			}
 			cs := canonicalSessionIdentity(mh.hit.Kind, mh.hit.Session, mh.hit.SessionKey)
-			if checkEmittedSuppression(cs, mh.turnKey) {
+			if checkEmittedSuppression(cs, mh.turnKey, mh.rawTurnKey) {
 				continue
 			}
 			validBySource[si] = append(validBySource[si], mh)
@@ -1869,16 +1883,29 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 
 		newRefs := make([]emittedTurnRef, 0, len(pageMerged))
 		seenNew := make(map[uint64]bool, len(pageMerged))
+		seenNewRaw := make(map[uint64]bool, len(pageMerged))
 		for _, mh := range pageMerged {
-			if mh.turnKey == "" {
+			if mh.turnKey == "" && mh.rawTurnKey == "" {
 				continue
 			}
-			kh := fnv64a(mh.turnKey)
-			if emittedByKey[kh] || seenNew[kh] {
+			kh := uint64(0)
+			if mh.turnKey != "" {
+				kh = fnv64a(mh.turnKey)
+			}
+			rkh := uint64(0)
+			if mh.rawTurnKey != "" && mh.rawTurnKey != mh.turnKey {
+				rkh = fnv64a(mh.rawTurnKey)
+			}
+			if (kh == 0 || emittedByKey[kh] || seenNew[kh]) && (rkh == 0 || emittedByRawKey[rkh] || emittedByKey[rkh] || seenNewRaw[rkh]) {
 				continue
 			}
-			seenNew[kh] = true
-			ref := emittedTurnRef{KeyHash: kh}
+			if kh != 0 {
+				seenNew[kh] = true
+			}
+			if rkh != 0 {
+				seenNewRaw[rkh] = true
+			}
+			ref := emittedTurnRef{KeyHash: kh, RawKeyHash: rkh}
 			cs := canonicalSessionIdentity(mh.hit.Kind, mh.hit.Session, mh.hit.SessionKey)
 			if !strings.HasPrefix(mh.turnKey, "ambig:") && !anyKeysBudgetDegraded && !incompleteOverlapSessions[cs] {
 				p := parseTurnKey(mh.turnKey)
