@@ -1,0 +1,9 @@
+  Finish signing in via your browser
+
+  1. Open this link in your browser and sign in
+  https://auth.example.test/device
+
+  2. Enter this one-time code after you are signed in (expires in 15 minutes)
+  ABCD-9876
+
+  Press esc to cancel

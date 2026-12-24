@@ -266,7 +266,8 @@ duomuApp.register(function* (shared) {
     const r = shared.sup?.router;
     if (!r?.startup_cancelled || r.alive) return null;
     return {
-      sev: "warn",
+      sev: "info",
+      icon: "",
       title: tx("chat.startupPausedBar", "自动拉起已暂停"),
       reason: "",
       actions: [

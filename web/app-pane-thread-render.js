@@ -6,6 +6,7 @@ duomuApp.register(function* (shared) {
     get drawWorkerPlan() { return drawWorkerPlan; },
     get drawFallback() { return drawFallback; },
     get drawLive() { return drawLive; },
+    get redrawLive() { return redrawLive; },
     get readDialog() { return readDialog; },
     get refreshChatAsk() { return refreshChatAsk; },
     get FILE_RE() { return FILE_RE; },
@@ -434,7 +435,12 @@ duomuApp.register(function* (shared) {
   }
 
   let lastLive = null;
+  let lastLivePane = "";
   const liveAskSending = new Set();
+  function redrawLive() {
+    const cur = typeof shared.current !== "undefined" ? (shared.current || "") : "";
+    if (lastLive && cur && lastLivePane === cur) drawLive(lastLive);
+  }
   function syncLiveAskBusy(box, pane) {
     const card = box?.querySelector?.(".ask");
     if (!card) return;
@@ -451,6 +457,7 @@ duomuApp.register(function* (shared) {
   }
   function drawLive(l) {
     lastLive = l;
+    lastLivePane = typeof shared.current !== "undefined" ? (shared.current || "") : "";
     const box = (0, shared.$)("#live");
     const th = (0, shared.$)("#thread");
     const was = (0, shared.nearBottom)(th);
@@ -624,13 +631,16 @@ duomuApp.register(function* (shared) {
         : needsSignature
           ? `<div class="ask-keys" role="status">${isRouterLogin ? cancelBtn : ""}<span>${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askChecking") ?? "正在核对选项…")}</span></div>`
           : `<div class="ask-keys"><button type="button" data-k="up">↑</button><button type="button" data-k="down">↓</button>${isRouterLogin ? cancelBtn : `<button type="button" data-k="esc">Esc</button>`}<button type="button" class="go" data-k="enter">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askEnter") ?? "确认 ↵")}</button></div>`;
+    const rawToggleHTML = a.screen
+      ? `<button type="button" data-raw>${(0, shared.esc)(shared.showRaw ? (globalThis.DuomuI18n?.t("pane.hideTerm") ?? "收起终端") : (globalThis.DuomuI18n?.t("chat.viewTerm") ?? "查看终端"))}</button>`
+      : "";
     return `<div class="ask" data-sig="${(0, shared.esc)(sig || "")}">
       <div class="ask-head"><span class="dot blocked"></span><span class="who">${(0, shared.esc)(who)}</span><span>${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askNeedsYou") ?? "需要你确认")}</span><span class="spacer"></span>
-        <button type="button" data-raw>${(0, shared.esc)(shared.showRaw ? (globalThis.DuomuI18n?.t("pane.hideTerm") ?? "收起终端") : (globalThis.DuomuI18n?.t("chat.viewTerm") ?? "查看终端"))}</button></div>
+        ${rawToggleHTML}</div>
       <div class="ask-q"><div class="q">${(0, shared.esc)(q)}</div>${(0, shared.approvalMarkHTML)(a.mark)}${body ? `<div class="ctx">${body}</div>` : ""}</div>
       ${(0, shared.approvalBoundaryHTML)(a)}
       ${(0, shared.approvalPreviewHTML)(a)}
-      ${shared.showRaw ? `<pre class="ask-raw">${(0, shared.esc)(a.screen)}</pre>` : ""}
+      ${shared.showRaw && a.screen ? `<pre class="ask-raw">${(0, shared.esc)(a.screen)}</pre>` : ""}
       ${footerHTML}
     </div>`;
   }
@@ -672,7 +682,8 @@ duomuApp.register(function* (shared) {
       } else if (choice != null) await (0, shared.answerCard)(pane, card.dataset.sig, choice, () => refreshChatAsk(pane));
       else await (0, shared.sendKeys)([key]);
     } catch (err) {
-      (0, shared.toast)(globalThis.DuomuI18n?.localizeServerText?.(err.message) ?? err.message, "attn", err.toastOpts);
+      const msg = globalThis.DuomuI18n?.localizeServerError?.(err) ?? globalThis.DuomuI18n?.localizeServerText?.(err.message) ?? err.message;
+      (0, shared.toast)(msg, "attn", err.toastOpts);
     } finally {
       sendingSet?.delete(pane);
       if (!cancelled) {

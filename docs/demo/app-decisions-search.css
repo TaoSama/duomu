@@ -180,6 +180,14 @@
   --ta-border: color-mix(in srgb, var(--info) 20%, var(--line));
 }
 .ta-row[data-sev="info"] .ta-title { font-weight: var(--fw-medium); color: var(--fg); }
+.ta-row[data-alert-source="startup_cancelled"] {
+  --ta-color: var(--t-secondary);
+  --ta-bg: var(--bg-2);
+  --ta-border: var(--line);
+}
+.ta-row[data-alert-source="startup_cancelled"] .ta-title { font-weight: var(--fw-medium); color: var(--fg); }
+.ta-row[data-alert-source="startup_cancelled"] .ta-acts .btn.ghost.ta-biz { color: var(--t-secondary); }
+.ta-row[data-alert-source="startup_cancelled"] .ta-acts .btn.ghost.ta-biz:hover { background: var(--bg-3); color: var(--fg); }
 
 .ta-main { display: flex; align-items: center; gap: 8px; flex: 1 1 240px; min-width: 0; }
 .ta-ico { width: 15px; height: 15px; flex: none; color: var(--ta-color); }

@@ -208,6 +208,66 @@ func (sp *Super) closeRunningRouterPane(ctx context.Context, paneID string) erro
 	return err
 }
 
+// closeStuckLoginRouterPane resolves the Router's workspace and re-verifies
+// ownership, Router identity/generation, non-working/unchanged-session agent
+// state, and the live login screen immediately before the destructive close so
+// a Router that just finished signing in is never killed.
+func (sp *Super) closeStuckLoginRouterPane(ctx context.Context, paneID, initialSession, routerOn, hubID, routerAgentName string, launchGen uint64) error {
+	machine := machineOf(paneID)
+	all, err := sp.listRouterWorkspaces(ctx, machine)
+	if err != nil {
+		log.Printf("cancel router startup: list workspaces on %q: %v", machine, err)
+		return &cancelStartupError{status: 503, code: "machine_unreachable", msg: "无法确认目标电脑上的会话状态，请检查设备连接"}
+	}
+	lists, ok := all[machine]
+	if !ok {
+		return &cancelStartupError{status: 503, code: "machine_unreachable", msg: "无法确认目标电脑上的会话状态，请检查设备连接"}
+	}
+	p, ok := lists.panes[paneID]
+	if !ok {
+		return nil
+	}
+	ws := lists.workspaces[p.WorkspaceID]
+	if !isOwnRouterGenLabel(ws.Label, hubID) &&
+		(ws.Label != routerLabel || !sp.isRouterAgent(lists.agents[paneID], routerAgentName, machine, sp.routerCwd(machine))) {
+		return &cancelStartupError{status: 409, code: "session_changed", msg: "会话已变化，请刷新后再试"}
+	}
+	if ag, hasAg := lists.agents[paneID]; hasAg {
+		sess := ""
+		if ag.Session != nil {
+			sess = strings.TrimSpace(ag.Session.Value)
+		}
+		if ag.AgentStatus == "working" || (sess != "" && sess != initialSession) {
+			return &cancelStartupError{status: 409, code: "not_login_prompt", msg: "Duomu 当前不在登录认证页，请使用重启或切换 Agent"}
+		}
+	}
+	sp.mu.Lock()
+	identityOK := sp.routerLaunchGen == launchGen && sp.routerOnLocked() == routerOn && sp.routerAgentLocked() == routerAgentName
+	sp.mu.Unlock()
+	if !identityOK {
+		return &cancelStartupError{status: 409, code: "session_changed", msg: "会话已变化，请刷新后再试"}
+	}
+	rr, err := sp.s.herdr.Read(ctx, paneID, "detection", "text", 0)
+	if err != nil {
+		if notFound(err) {
+			return nil
+		}
+		return &cancelStartupError{status: 503, code: "screen_unreadable", msg: "无法读取终端屏幕，请稍后再试"}
+	}
+	ap, visible := visibleApproval(rr.Text)
+	if !visible || !isLoginApproval(ap) || (ap.Title != agyTermsTitle && isAgyProxyError(rr.Text)) {
+		return &cancelStartupError{status: 409, code: "not_login_prompt", msg: "Duomu 当前不在登录认证页，请使用重启或切换 Agent"}
+	}
+	closed, err := sp.closeRouterWorkspaceSafely(ctx, ws, lists.byWS[ws.ID], paneID)
+	if err != nil || !closed {
+		if err != nil {
+			log.Printf("cancel router startup: close %s: %v", paneID, err)
+		}
+		return &cancelStartupError{status: 500, code: "close_failed", msg: "未能关闭登录窗格，请稍后再试"}
+	}
+	return nil
+}
+
 func (sp *Super) closeOwnRouterWorkspaces(ctx context.Context, sourceMachine, knownPane string, machines ...string) {
 	all, err := sp.listRouterWorkspaces(ctx, machines...)
 	if err != nil {

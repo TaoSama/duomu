@@ -1,0 +1,6 @@
+Google OAuth sign-in
+Open this URL in your browser:
+https://auth.example.test/google/oauth?state=secret-agy-state
+
+Paste the authorization code (or full callback URL) and press Enter:
+secret-agy-callback-code

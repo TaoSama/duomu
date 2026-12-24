@@ -637,7 +637,12 @@ func codexQueuedAsk(screen string) bool {
 	return false
 }
 
-const agyTermsTitle = "Terms of Service & Data Use"
+const (
+	agyTermsTitle   = "Terms of Service & Data Use"
+	codexAuthTitle  = "Codex · Sign-in"
+	claudeAuthTitle = "Claude · Sign-in"
+	agyAuthTitle    = "Antigravity · Sign-in"
+)
 
 // Onboarding can clip its title, unbox the focused button, and wrap the
 // navigation hints. Only the controls and optional model row can end the page.
@@ -650,8 +655,64 @@ var agyTermsPageRe = regexp.MustCompile(
 		`(?:\n[ \t]+[A-Za-z0-9][^>\n]* · (?:minimal|low|medium|high|xhigh|max))?\z`,
 )
 
+// Post-choice non-menu auth screens across Codex, Claude and Antigravity.
+// Each regex anchors to the end of the trimmed screen (\z) and rejects screens
+// that have an idle composer below, preventing agent replies that quote login
+// instructions from matching. Card payloads never carry URLs, codes or keys.
+var (
+	codexBrowserAuthRe = regexp.MustCompile(
+		`(?m)^[ \t]*(?:Finish signing in via your browser|Preparing device code login|Finish signing in to your gateway in the browser\.)[ \t]*\n(?s:.*?)` +
+			`^[ \t]*(?:Press\s+(?:esc|Esc|Ctrl\+C)\s+to\s+(?:cancel|quit)\.?|Press\s+Enter\s+to\s+retry\s+or\s+Ctrl\+C\s+to\s+quit\.)[ \t]*\z`,
+	)
+	codexAPIKeyAuthRe = regexp.MustCompile(
+		`(?m)^[ \t]*(?:>\s*)?Use your own OpenAI API key for usage-based billing[ \t]*\n(?s:.*?)` +
+			`^[ \t]*Press\s+(?:enter|Enter)\s+to\s+save[ \t]*\n[ \t]*Press\s+(?:esc|Esc)\s+to\s+go\s+back[ \t]*(?:\n[ \t]*\n?[ \t]*[^\n]{1,120})?\z`,
+	)
+	claudeBrowserAuthRe = regexp.MustCompile(
+		`(?m)(?:^[ \t]*(?:Browser didn't open\?\s*(?:Use the URL below[^\n]*|Visit:)|Opening browser to sign in[^\n]*)[ \t]*\n(?s:.*?)` +
+			`^[ \t]*(?:Paste code here if prompted[^\n]*|Press\s+Esc\s+to\s+cancel[^\n]*|Esc\s+to\s+cancel[^\n]*)[ \t]*` +
+			`(?:(?:\n[ \t]*(?:Esc\s+to\s+cancel|Enter\s+to\s+confirm|Press\s+Esc\s+to\s+cancel)[^\n]*){0,2})|^[ \t]*Paste code here if prompted\s*>[ \t]*[^\n]*)\z`,
+	)
+	agyBrowserAuthRe = regexp.MustCompile(
+		`(?m)(?:^[ \t]*Paste the authorization code \(or full callback URL\) and press Enter:[ \t]*[^\n]*(?:\n[^\n]{0,200})?(?:\n[ \t]*(?:Press\s+Esc|Esc\s+to\s+cancel)[^\n]*)?|` +
+			`^[ \t]*Waiting for authentication(?:\s*\(timeout \d+s\))?\.\.\.[ \t]*(?:\n[ \t]*(?:Press\s+Esc|Esc\s+to\s+cancel|Paste the authorization code[^\n]*|[A-Za-z0-9][^>\n]* · (?:minimal|low|medium|high|xhigh|max))[^\n]*)?)\z`,
+	)
+	terminalComposerTailRe = regexp.MustCompile(`(?m)^[ \t]*(?:[❯›>][ \t]*$|\?\s+for\s+shortcuts\b|─{4,}[ \t]*$)`)
+)
+
 func agyTermsPage(plain string) bool {
 	return agyTermsPageRe.MatchString(strings.TrimSpace(plain))
+}
+
+func terminalOnlyLoginApproval(screen string) (Approval, bool) {
+	trimmed := strings.TrimSpace(screen)
+	if trimmed == "" || isAgyProxyError(trimmed) {
+		return Approval{}, false
+	}
+	// If the bottom of the screen shows an active CLI composer box, the auth
+	// text above is just quoted conversation or terminal scrollback.
+	tail := tailLines(trimmed, 6)
+	if terminalComposerTailRe.MatchString(tail) {
+		return Approval{}, false
+	}
+	var title string
+	switch {
+	case codexBrowserAuthRe.MatchString(trimmed) || codexAPIKeyAuthRe.MatchString(trimmed):
+		title = codexAuthTitle
+	case claudeBrowserAuthRe.MatchString(trimmed):
+		title = claudeAuthTitle
+	case agyBrowserAuthRe.MatchString(trimmed):
+		title = agyAuthTitle
+	default:
+		return Approval{}, false
+	}
+	return Approval{
+		Title:        title,
+		TerminalOnly: true,
+		Question:     title + "\n\nComplete sign-in in the terminal, or cancel startup.",
+		// Never copy OAuth URLs, device codes, or API key input onto the card.
+		Screen: "",
+	}, true
 }
 
 func screenAsks(screen string) bool {
@@ -660,9 +721,10 @@ func screenAsks(screen string) bool {
 }
 
 // visibleApproval reports a live dialog at the bottom of the screen. The agy
-// terms page requires terminal interaction. For other dialogs, an idle prompt
-// ("❯ Try …") over a status line is not one, and nor is a list or dialog the
-// agent printed in its reply, which has the input box below it:
+// terms page and post-choice CLI sign-in screens require terminal interaction.
+// For other dialogs, an idle prompt ("❯ Try …") over a status line is not one,
+// and nor is a list or dialog the agent printed in its reply, which has the
+// input box below it:
 //   - an empty prompt or the input box's footer under the menu rules it out;
 //   - numbered options need a key hint ("Enter to confirm · Esc to cancel")
 //     or exactly one selection cursor ("❯ 1. Yes");
@@ -675,6 +737,9 @@ func visibleApproval(screen string) (Approval, bool) {
 			Question:     "Antigravity · " + agyTermsTitle + "\n\nReview the terms and any data-use options in the terminal, then select [Done] to continue.",
 			Screen:       tailLines(screen, 18),
 		}, true
+	}
+	if a, ok := terminalOnlyLoginApproval(screen); ok {
+		return a, true
 	}
 	a := parseApproval(screen)
 	if len(a.Choices) < 2 || a.idleBelow || a.after > maxBelowMenu {

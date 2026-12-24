@@ -521,8 +521,7 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 			sp.st.Settings = ns
 		}
 		if resetFallback {
-			sp.routerStartupCancelled = false
-			sp.routerCancelledPane = ""
+			sp.clearRouterStartupCancelledLocked()
 			sp.routerProblem = ""
 		}
 		sp.invalidateRouterPrimaryProbeLocked()
@@ -576,16 +575,32 @@ func (s *Server) superCancelRouterStartup(w http.ResponseWriter, r *http.Request
 		PaneID string `json:"pane_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求格式无效"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "请求格式无效",
+			"code":  "invalid_request",
+		})
 		return
 	}
 	if err := s.sup.CancelRouterStartup(r.Context(), body.PaneID); err != nil {
 		status := http.StatusInternalServerError
+		code := "close_failed"
+		msg := "未能关闭登录窗格，请稍后再试"
 		var ce *cancelStartupError
 		if errors.As(err, &ce) {
 			status = ce.status
+			if ce.code != "" {
+				code = ce.code
+			}
+			if ce.msg != "" {
+				msg = ce.msg
+			}
+		} else {
+			log.Printf("cancel router startup: %v", err)
 		}
-		writeJSON(w, status, map[string]string{"error": err.Error()})
+		writeJSON(w, status, map[string]string{
+			"error": msg,
+			"code":  code,
+		})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})

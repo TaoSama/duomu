@@ -390,6 +390,7 @@ duomuApp.register(function* (shared) {
     shared.renderSide?.();
     shared.renderTaskPanel?.();
     shared.renderHeaderStatus?.();
+    shared.renderResourceAlerts?.();
     shared.refreshShortcutDialog?.();
     if (shared.view === "settings") shared.refreshSettingsForLang?.();
     else if (shared.view === "changelog") shared.renderChangelog?.();
@@ -402,6 +403,7 @@ duomuApp.register(function* (shared) {
     } else if (shared.view === "pane") {
       shared.renderHead?.();
       $("#thread")?._redraw?.();
+      shared.redrawLive?.();
     } else if (shared.view === "ext") {
       shared.renderExtHead?.();
       $("#x-thread")?._redraw?.();

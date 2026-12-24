@@ -257,14 +257,17 @@
     }
 
     if (startupCancelled && startupCancelledView) {
-      const sev = normalizeSeverity(startupCancelledView.sev || "warn");
+      const sev = normalizeSeverity(startupCancelledView.sev || "info");
+      const icon = Object.prototype.hasOwnProperty.call(startupCancelledView, "icon")
+        ? startupCancelledView.icon
+        : SEV_ICON[sev];
       const sig = JSON.stringify(["sc", sev, startupCancelledView.title || ""]);
       items.push({
         id: "router:startup_cancelled",
         source: "startup_cancelled",
         sev,
         rank: SEV_RANK[sev],
-        icon: SEV_ICON[sev],
+        icon,
         order: order++,
         title: startupCancelledView.title || "",
         reason: startupCancelledView.reason || "",
@@ -494,9 +497,10 @@
       : "";
     const reasonHTML = item.reason ? `<span class="ta-reason">${esc(item.reason)}</span>` : "";
     const titleAttr = item.titleAttr ? ` title="${esc(item.titleAttr)}"` : "";
+    const iconHTML = item.icon ? ico(item.icon, "ta-ico") : "";
     return `<div class="ta-row" data-sev="${esc(item.sev)}" data-alert-id="${esc(item.id)}" data-alert-source="${esc(item.source)}">
       <div class="ta-main"${titleAttr}>
-        ${ico(item.icon, "ta-ico")}
+        ${iconHTML}
         <div class="ta-text"><strong class="ta-title">${esc(item.title)}</strong>${reasonHTML}${mutedBadge}</div>
       </div>
       <div class="ta-acts">${rowActionsHTML(item, ctx)}</div>

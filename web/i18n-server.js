@@ -160,6 +160,7 @@
     const map = {
       "登录 · 选择认证方式": "Sign-in · Choose auth method",
       "条款确认 · 数据使用": "Terms · Data use",
+      "请求格式无效": "Invalid request format",
       "缺少会话窗格标识，请刷新后再试": "Missing session pane ID — refresh and try again",
       "暂时无法连接终端服务，请稍后再试": "Terminal service unavailable — please try again later",
       "Duomu 正在启动、交接或处理消息，请稍后再试": "Duomu is starting, handing over, or busy — please try again later",
@@ -167,6 +168,10 @@
       "会话已变化，请刷新后再试": "Session changed — refresh and try again",
       "无法读取终端屏幕，请稍后再试": "Could not read terminal screen — please try again later",
       "Duomu 当前不在登录认证页，请使用重启或切换 Agent": "Duomu is not on a sign-in prompt — use Restart or Switch Agent",
+      "未能关闭登录窗格，请稍后再试": "Could not close the sign-in pane — please try again later",
+      "未能确认原会话的工作区": "Could not confirm the session workspace",
+      "无法确认原会话属于当前 Duomu": "Could not confirm the session belongs to this Duomu",
+      "未能关闭原会话": "Could not close the session",
       "已经处理过了": "Already resolved",
       "这条确认已经处理": "This confirmation has already been resolved",
       "请从卡片上选择一项": "Please select an option from the card",
@@ -360,7 +365,29 @@
     return s.replace(/\s{2,}/g, " ").trim();
   }
 
-  I.registerLocalizers({ localizeQuotaText, localizeEventText, localizeServerText, localizeAlertText });
+  const SERVER_ERROR_CODES = {
+    invalid_request: ["请求格式无效", "Invalid request format"],
+    missing_pane_id: ["缺少会话窗格标识，请刷新后再试", "Missing session pane ID — refresh and try again"],
+    terminal_unavailable: ["暂时无法连接终端服务，请稍后再试", "Terminal service unavailable — please try again later"],
+    router_busy: ["Duomu 正在启动、交接或处理消息，请稍后再试", "Duomu is starting, handing over, or busy — please try again later"],
+    machine_unreachable: ["无法确认目标电脑上的会话状态，请检查设备连接", "Could not verify session status on the target computer — check device connection"],
+    session_changed: ["会话已变化，请刷新后再试", "Session changed — refresh and try again"],
+    screen_unreadable: ["无法读取终端屏幕，请稍后再试", "Could not read terminal screen — please try again later"],
+    not_login_prompt: ["Duomu 当前不在登录认证页，请使用重启或切换 Agent", "Duomu is not on a sign-in prompt — use Restart or Switch Agent"],
+    close_failed: ["未能关闭登录窗格，请稍后再试", "Could not close the sign-in pane — please try again later"],
+  };
+
+  function localizeServerError(err) {
+    const code = typeof err === "object" && err ? String(err.code || err.data?.code || "") : "";
+    if (code && Object.prototype.hasOwnProperty.call(SERVER_ERROR_CODES, code)) {
+      const pair = SERVER_ERROR_CODES[code];
+      return I.getLang() === "en" ? pair[1] : pair[0];
+    }
+    const msg = typeof err === "object" && err ? err.message : String(err ?? "");
+    return localizeServerText(msg);
+  }
+
+  I.registerLocalizers({ localizeQuotaText, localizeEventText, localizeServerText, localizeServerError, localizeAlertText });
 
   if (typeof document !== "undefined" && document.body) {
     I.applyDOM(document);

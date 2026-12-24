@@ -1,0 +1,9 @@
+> Use your own OpenAI API key for usage-based billing
+
+  Paste or type your API key below.
+
+╭─API key──────────────────────────────────────────╮
+│ sk-test-secret-api-key-value-never-show-on-card  │
+╰──────────────────────────────────────────────────╯
+  Press enter to save
+  Press esc to go back

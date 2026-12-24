@@ -386,10 +386,11 @@ duomuApp.register(function* (shared) {
     }
     const st = (0, shared.$)("#router-status");
     const background = shared.quietRouterBackground(r);
+    const startupPaused = Boolean(r.startup_cancelled && !r.alive);
     const failoverPhase = r.fallback?.phase;
-    const failoverStatus = failoverPhase === "exhausted" ? "error"
-      : failoverPhase === "rotating_same_alias" || failoverPhase === "switching" ? "working" : "";
-    const startupPaused = Boolean(r.startup_cancelled && !r.alive && !failoverStatus);
+    const failoverStatus = startupPaused ? ""
+      : failoverPhase === "exhausted" ? "error"
+        : failoverPhase === "rotating_same_alias" || failoverPhase === "switching" ? "working" : "";
     st.className = "status " + (failoverStatus || (startupPaused ? "asleep" : (0, shared.duomuDot)(r.status)));
     const statusHTML = failoverStatus
       ? `<span class="dot ${failoverStatus}"></span>${(0, shared.esc)(globalThis.DuomuI18n.t(failoverStatus === "error" ? "fallback.exhaustedShort" : "fallback.switchingShort"))}`

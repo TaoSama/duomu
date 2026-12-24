@@ -27,32 +27,115 @@ const (
 	termsApprovalLabel = "条款确认 · 数据使用"
 )
 
-func isLoginChoice(label string) bool {
+func isTerminalOnlyLoginTitle(title string) bool {
+	return title == codexAuthTitle || title == claudeAuthTitle || title == agyAuthTitle
+}
+
+func isNonLoginPermissionChoice(label string) bool {
 	l := strings.ToLower(strings.TrimSpace(label))
 	if l == "" {
 		return false
 	}
+	return l == "yes" || l == "no" || l == "allow" || l == "deny" || l == "reject" ||
+		strings.HasPrefix(l, "yes,") || strings.HasPrefix(l, "yes ") ||
+		strings.HasPrefix(l, "no,") || strings.HasPrefix(l, "no ") ||
+		strings.HasPrefix(l, "allow ") || strings.HasPrefix(l, "always allow") ||
+		strings.HasPrefix(l, "skip until ") || strings.HasPrefix(l, "update now") ||
+		l == "review hooks"
+}
+
+func isClaudeLoginChoice(label string) bool {
+	l := strings.ToLower(strings.TrimSpace(label))
+	if l == "" || isNonLoginPermissionChoice(l) {
+		return false
+	}
 	switch l {
-	case "google oauth", "anthropic account", "api key", "claude account",
-		"claude.ai", "claude console", "anthropic console",
-		"use a google cloud project", "vertex ai", "gemini api key":
+	case "anthropic account", "claude account", "claude.ai", "claude console",
+		"anthropic console", "api key":
 		return true
 	}
-	return strings.HasPrefix(l, "sign in ") || strings.HasPrefix(l, "log in ") ||
-		strings.Contains(l, "anthropic account") || strings.Contains(l, "claude account") ||
-		strings.Contains(l, "claude console") || strings.Contains(l, "anthropic console") ||
-		strings.Contains(l, "google oauth") || strings.Contains(l, "google cloud project") ||
-		strings.Contains(l, "api key") || strings.Contains(l, "chatgpt") ||
-		strings.Contains(l, "device code")
+	return strings.HasPrefix(l, "claude account ") ||
+		strings.HasPrefix(l, "anthropic console ") ||
+		strings.HasPrefix(l, "use anthropic console") ||
+		strings.HasPrefix(l, "use an anthropic api key") ||
+		strings.HasPrefix(l, "sign in with claude")
+}
+
+func isCodexLoginChoice(label string) bool {
+	l := strings.ToLower(strings.TrimSpace(label))
+	if l == "" || isNonLoginPermissionChoice(l) {
+		return false
+	}
+	switch l {
+	case "sign in with chatgpt", "sign in with device code",
+		"sign in in another way", "sign in another way",
+		"use an openai api key", "use an api key",
+		"provide your own api key", "api key":
+		return true
+	}
+	return strings.HasPrefix(l, "sign in with chatgpt") ||
+		strings.HasPrefix(l, "sign in with device code") ||
+		strings.HasPrefix(l, "use an openai api key")
+}
+
+func isAgyLoginChoice(label string) bool {
+	l := strings.ToLower(strings.TrimSpace(label))
+	if l == "" || isNonLoginPermissionChoice(l) {
+		return false
+	}
+	switch l {
+	case "google oauth", "use a google cloud project", "vertex ai",
+		"gemini api key", "continue with advanced sso", "sign in with google":
+		return true
+	}
+	return strings.HasPrefix(l, "google oauth") ||
+		strings.HasPrefix(l, "use a google cloud project") ||
+		strings.HasPrefix(l, "sign in with google")
+}
+
+func matchLoginMenuApproval(lines, labels []string) bool {
+	if len(labels) < 2 {
+		return false
+	}
+	if slices.ContainsFunc(labels, isNonLoginPermissionChoice) {
+		return false
+	}
+	if isAgyProxyError(strings.Join(lines, "\n")) {
+		return false
+	}
+	var claudeHead, codexHead, agyHead bool
+	for _, line := range lines {
+		h := strings.ToLower(strings.TrimSpace(line))
+		switch {
+		case h == "select login method:" || h == "select authentication method:" || h == "how would you like to authenticate?":
+			claudeHead, agyHead = true, true
+		case h == "choose how you want to use codex" || h == "choose how you want to use codex." ||
+			h == "sign in another way" || strings.HasPrefix(h, "welcome to codex") ||
+			strings.HasPrefix(h, "sign in with chatgpt to use codex"):
+			codexHead = true
+		case strings.HasPrefix(h, "welcome to the antigravity cli"):
+			agyHead = true
+		}
+	}
+	if claudeHead && slices.ContainsFunc(labels, isClaudeLoginChoice) {
+		return true
+	}
+	if codexHead && slices.ContainsFunc(labels, isCodexLoginChoice) {
+		return true
+	}
+	if agyHead && slices.ContainsFunc(labels, isAgyLoginChoice) {
+		return true
+	}
+	return false
 }
 
 // isLoginApproval reports whether a parsed dialog is a CLI sign-in / auth
-// method wall across Claude, Codex and Antigravity (agy), or Antigravity's
-// terminal-only Terms of Service & Data Use onboarding screen. Proxy CONNECT
-// 407/403 failures are explicitly excluded so network/proxy errors are never
-// misclassified as unauthenticated login walls.
+// method wall across Claude, Codex and Antigravity (agy), a post-choice
+// terminal-only sign-in screen, or Antigravity's terminal-only Terms of
+// Service & Data Use onboarding screen. Proxy CONNECT 407/403 failures and
+// ordinary command/permission dialogs are explicitly excluded.
 func isLoginApproval(a Approval) bool {
-	if a.TerminalOnly && a.Title == agyTermsTitle {
+	if a.TerminalOnly && (a.Title == agyTermsTitle || isTerminalOnlyLoginTitle(a.Title)) {
 		return true
 	}
 	if isAgyProxyError(a.Question) {
@@ -67,6 +150,9 @@ func isLoginApproval(a Approval) bool {
 func classifyApproval(a Approval) *approvalMark {
 	if a.TerminalOnly && a.Title == agyTermsTitle {
 		return &approvalMark{termsApprovalLabel, "attn"}
+	}
+	if a.TerminalOnly && isTerminalOnlyLoginTitle(a.Title) {
+		return &approvalMark{loginApprovalLabel, "attn"}
 	}
 	labels := choiceLabels(a)
 	hint := strings.ToLower(a.Hint)
@@ -111,8 +197,6 @@ func classifyApproval(a Approval) *approvalMark {
 				}
 			}
 			return &approvalMark{"CLI 升级 · 来源不明", "attn"}
-		case isLoginHeading(heading) && !isAgyProxyError(a.Question) && slices.ContainsFunc(labels, isLoginChoice):
-			return &approvalMark{loginApprovalLabel, "attn"}
 		case heading == "read file" && prompt == "Do you want to proceed?" && slices.Contains(labels, "Yes"):
 			return &approvalMark{"读取文件 · 会话授权", "attn"}
 		case heading == "edit file" && prompt == "Do you want to make this edit?" && slices.Contains(labels, "Yes"):
@@ -146,6 +230,9 @@ func classifyApproval(a Approval) *approvalMark {
 		case heading == "run command?":
 			return commandApprovalMark(strings.Join(lines[i+1:], "\n"))
 		}
+	}
+	if !isPermissionApproval(a) && !isTrustDialog(a) && matchLoginMenuApproval(lines, labels) {
+		return &approvalMark{loginApprovalLabel, "attn"}
 	}
 	return nil
 }

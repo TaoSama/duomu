@@ -233,7 +233,8 @@ duomuApp.register(function* (shared) {
         await loadSuperAsk(pane, true);
       }
     } catch (err) {
-      (0, shared.toast)(globalThis.DuomuI18n?.localizeServerText?.(err.message) ?? err.message, "attn", err.toastOpts);
+      const msg = globalThis.DuomuI18n?.localizeServerError?.(err) ?? globalThis.DuomuI18n?.localizeServerText?.(err.message) ?? err.message;
+      (0, shared.toast)(msg, "attn", err.toastOpts);
     } finally {
       if (superAsks.get(pane) === sending) sending.sending = false;
       if (!cancelled) {

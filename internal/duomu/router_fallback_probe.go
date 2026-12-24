@@ -120,7 +120,7 @@ func (sp *Super) routerPrimaryProbeAllowedLocked(purpose routerProbePurpose, age
 	if !sp.st.Settings.RouterFailover.Enabled || rt.Primary.Kind == "" {
 		return errRouterProbeChanged
 	}
-	if sp.routerSwitch != nil || sp.handover != nil || sp.dream != nil || sp.routerRestarting ||
+	if sp.routerStartupCancelled || sp.routerSwitch != nil || sp.handover != nil || sp.dream != nil || sp.routerRestarting ||
 		sp.routerLaunching || sp.st.Settings.Paused || sp.routerBusySendingLocked() {
 		return errRouterProbeBusy
 	}

@@ -7,6 +7,7 @@ import { loadAlerts } from "./resource-alerts-harness.mjs";
 
 const app = readAppSource();
 const markdown = readFileSync(new URL("../../web/markdown.js", import.meta.url), "utf8");
+const css = readFileSync(new URL("../../web/app-decisions-search.css", import.meta.url), "utf8");
 const i18nFiles = ["i18n.js", "i18n-core.js", "i18n-chat.js", "i18n-server.js"];
 const win = {};
 vm.runInNewContext(markdown, { window: win });
@@ -57,6 +58,7 @@ test("router login ask replaces Esc with danger cancel-startup button on both ca
     question: "Choose how you want to use Codex.",
     mark: { label: "登录 · 选择认证方式", tone: "attn" },
     choices: [{ label: "Sign in with ChatGPT" }],
+    screen: "Choose how you want to use Codex.",
   };
   const ctx = loadAskRenderers({
     sup: { router: { pane_id: "w1:p1" } },
@@ -69,20 +71,23 @@ test("router login ask replaces Esc with danger cancel-startup button on both ca
     assert.doesNotMatch(html, /data-k="esc"/);
   }
 
-  // Terminal-only login & Antigravity terms fallback still expose cancel-startup for Router.
-  const termOnly = { ...loginAsk, terminal_only: true, choices: [] };
+  // Redacted terminal-only post-choice auth card omits data-raw toggle while keeping cancel-startup.
+  const termOnlyRedacted = { ...loginAsk, terminal_only: true, choices: [], screen: "" };
   const agyTerms = {
     question: "Antigravity · Terms of Service & Data Use",
     mark: { label: "条款确认 · 数据使用", tone: "attn" },
     terminal_only: true,
     choices: [],
+    screen: "Terms of Service",
   };
-  for (const card of [termOnly, agyTerms]) {
+  for (const card of [termOnlyRedacted, agyTerms]) {
     for (const [name, arg] of [["superAskHTML", { pane_id: "w1:p1", is_router: true }], ["askHTML", "Duomu"]]) {
       const html = ctx[name](card, arg, "sig1");
       assert.match(html, /data-cancel-router-startup/);
     }
   }
+  const redactedPaneHTML = ctx.askHTML(termOnlyRedacted, "Duomu", "sig1");
+  assert.doesNotMatch(redactedPaneHTML, /data-raw/);
 });
 
 test("non-login router asks and non-router worker login asks keep Esc without cancel-startup", () => {
@@ -107,7 +112,7 @@ test("non-login router asks and non-router worker login asks keep Esc without ca
   assert.doesNotMatch(ctx.askHTML(loginAsk, "worker-1", "sig"), /data-cancel-router-startup/);
 });
 
-test("router login ask and server messages localize cleanly in English", () => {
+test("router login ask and all server error codes localize cleanly in zh and en", () => {
   const i18n = loadI18n("en");
   const ctx = loadAskRenderers({
     DuomuI18n: i18n,
@@ -125,22 +130,52 @@ test("router login ask and server messages localize cleanly in English", () => {
   assert.equal(i18n.localizeEventText("已取消 Codex 启动"), "Cancelled Codex startup");
   assert.equal(i18n.localizeEventText("已取消 Antigravity 启动"), "Cancelled Antigravity startup");
   assert.equal(i18n.localizeServerText("条款确认 · 数据使用"), "Terms · Data use");
-  assert.equal(i18n.localizeServerText("Duomu 当前不在登录认证页，请使用重启或切换 Agent"),
-    "Duomu is not on a sign-in prompt — use Restart or Switch Agent");
+
+  const codes = [
+    "invalid_request",
+    "missing_pane_id",
+    "terminal_unavailable",
+    "router_busy",
+    "machine_unreachable",
+    "session_changed",
+    "screen_unreadable",
+    "not_login_prompt",
+    "close_failed",
+  ];
+  for (const code of codes) {
+    i18n.setLang("en");
+    const en = i18n.localizeServerError({ code, message: "中文原句" });
+    assert.ok(en.length > 0 && !/[\u4e00-\u9fff]/.test(en), `code ${code} leaked Chinese in en: ${en}`);
+    i18n.setLang("zh");
+    const zh = i18n.localizeServerError({ code, message: "fallback" });
+    assert.ok(/[\u4e00-\u9fff]/.test(zh), `code ${code} missing Chinese in zh: ${zh}`);
+  }
 });
 
-test("startup_cancelled top alert bar renders Switch Agent and Restart without snooze and calls restart API", async () => {
+test("pane view language change immediately redraws cached live login card", () => {
+  const coreSrc = readFileSync(new URL("../../web/app-core.js", import.meta.url), "utf8");
+  const paneSrc = readFileSync(new URL("../../web/app-pane-thread-render.js", import.meta.url), "utf8");
+  assert.match(coreSrc, /else if \(shared\.view === "pane"\)[\s\S]{0,160}shared\.redrawLive\?\.\(\)/);
+  assert.match(coreSrc, /shared\.renderResourceAlerts\?\.\(\)/);
+  assert.match(paneSrc, /get redrawLive\(\) \{ return redrawLive; \}/);
+  assert.match(paneSrc, /function redrawLive\(\) \{[\s\S]{0,200}drawLive\(lastLive\)/);
+});
+
+test("startup_cancelled top bar uses neutral info styling without warning triangle and calls restart API", async () => {
   const h = loadAlerts({
     alerts: [],
     router: { alive: false, status: "asleep", startup_cancelled: true },
   });
   h.exported.renderResourceAlerts();
   assert.equal(h.bar.hidden, false);
-  assert.match(h.bar.innerHTML, /data-sev="warn"[^>]*data-alert-id="router:startup_cancelled"/);
+  assert.match(h.bar.innerHTML, /data-sev="info"[^>]*data-alert-id="router:startup_cancelled"/);
+  assert.doesNotMatch(h.bar.innerHTML, /data-sev="warn"/);
+  assert.doesNotMatch(h.bar.innerHTML, /ta-ico|triangle-alert/);
   assert.match(h.bar.innerHTML, /自动拉起已暂停/);
   assert.match(h.bar.innerHTML, /data-router-picker="recovery"/);
   assert.match(h.bar.innerHTML, /data-ta-router-restart/);
   assert.doesNotMatch(h.bar.innerHTML, /data-ta-snooze-open/);
+  assert.match(css, /\.ta-row\[data-alert-source="startup_cancelled"\]\s*\{[\s\S]*--ta-bg:\s*var\(--bg-2\)/);
 
   // Simulate clicking Restart on the paused banner.
   const btn = {
@@ -155,4 +190,12 @@ test("startup_cancelled top alert bar renders Switch Agent and Restart without s
   assert.equal(h.apiCalls.length, 1);
   assert.equal(h.apiCalls[0].url, "/api/super/router/restart");
   assert.equal(h.busyCalls[0].on, true);
+});
+
+test("main chat header prioritizes startup_cancelled over frozen failover switching/exhausted status", () => {
+  const renderSrc = readFileSync(new URL("../../web/app-main-chat-render.js", import.meta.url), "utf8");
+  assert.match(
+    renderSrc,
+    /const startupPaused = Boolean\(r\.startup_cancelled && !r\.alive\);[\s\S]{0,160}const failoverStatus = startupPaused \? ""/,
+  );
 });
