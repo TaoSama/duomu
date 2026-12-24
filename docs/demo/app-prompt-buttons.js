@@ -947,6 +947,11 @@ duomuApp.register(function* (shared) {
     return { kind: kind || "super", owner: shared.asideOwner(), view: shared.view };
   }
 
+  function docDraftKeyOf(el) {
+    const raw = el?.getAttribute?.("data-doc-draft");
+    return typeof raw === "string" ? raw : (el?.dataset?.docDraft ?? "");
+  }
+
   function captureInboxTarget(inbox) {
     if (!inbox) return null;
     const card = inbox.closest?.(".conv-card[data-conv-id], .doc-card[data-doc-card], .gh-card[data-gh-current]");
@@ -960,12 +965,26 @@ duomuApp.register(function* (shared) {
       };
     }
     if (card?.dataset?.docCard) {
-      return { kind: "doc", id: card.dataset.docCard, input: inbox };
+      return {
+        kind: "doc",
+        id: card.dataset.docCard,
+        draft: docDraftKeyOf(inbox),
+        input: inbox,
+      };
     }
     if (card?.dataset?.ghCurrent) {
       return { kind: "gh", id: card.dataset.ghCurrent, input: inbox };
     }
     return { kind: "el", id: "", input: inbox };
+  }
+
+  function findDocInput(card, target) {
+    if (!card) return null;
+    const inputs = card.querySelectorAll
+      ? Array.from(card.querySelectorAll("[data-doc-input]"))
+      : [card.querySelector?.("[data-doc-input]")].filter(Boolean);
+    const want = target.draft || "";
+    return inputs.find((el) => docDraftKeyOf(el) === want) || null;
   }
 
   function inboxCardSelector(target) {
@@ -998,13 +1017,17 @@ duomuApp.register(function* (shared) {
       if (typeof curGh === "string" && curGh !== target.id) return false;
     }
     if (target.kind === "el") return !!target.input?.isConnected;
-    return !!findInboxCard(target);
+    const card = findInboxCard(target);
+    if (!card) return false;
+    if (target.kind === "doc") return !!findDocInput(card, target);
+    return true;
   }
 
   function resolveInboxInput(target) {
     if (!target || !inboxTargetCurrent(target)) return null;
     const usable = (el) => {
       if (!el?.isConnected || el.disabled || el.readOnly) return false;
+      if (target.kind === "doc" && docDraftKeyOf(el) !== (target.draft || "")) return false;
       return !!(el.closest("details.wb-conv-watch-options") || !el.closest("[hidden]"));
     };
     if (usable(target.input)) return target.input;
@@ -1012,7 +1035,7 @@ duomuApp.register(function* (shared) {
     if (!card) return null;
     let next = null;
     if (target.kind === "doc") {
-      next = card.querySelector("[data-doc-input]");
+      next = findDocInput(card, target);
     } else if (target.kind === "gh") {
       next = card.querySelector("[data-gh-input]");
     } else {

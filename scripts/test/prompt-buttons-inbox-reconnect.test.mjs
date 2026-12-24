@@ -93,6 +93,9 @@ class FakeElement {
     delete this.attrs[k];
     if (k === "hidden") this.hidden = false;
   }
+  getAttribute(k) {
+    return Object.hasOwn(this.attrs, k) ? this.attrs[k] : null;
+  }
   hasAttribute(k) {
     if (k === "hidden") return !!this.hidden || Object.hasOwn(this.attrs, "hidden");
     return Object.hasOwn(this.attrs, k);
@@ -402,10 +405,10 @@ test("switching or closing inbox conversation closes stale shortcut preview and 
 
 test("doc card and GitHub card previews also reconnect on poll redraw and close on item switch", async () => {
   const h = createHarness();
-  const mountDoc = (docId) => {
+  const mountDoc = (docId, draftKey = "comment_1:collie") => {
     const card = new FakeElement("article", { class: "card conv-card doc-card", "data-doc-card": docId });
     const cbox = new FakeElement("div", { class: "doc-editor cbox" });
-    const textarea = new FakeElement("textarea", { "data-doc-input": "" });
+    const textarea = new FakeElement("textarea", { "data-doc-input": "", "data-doc-draft": draftKey });
     cbox.append(textarea);
     card.append(cbox);
     h.inboxDetail.replaceChildren(card);
@@ -413,12 +416,12 @@ test("doc card and GitHub card previews also reconnect on poll redraw and close 
   };
 
   h.shared.inboxCur = "larkx:doc_1";
-  const doc1 = mountDoc("larkx:doc_1");
+  const doc1 = mountDoc("larkx:doc_1", "comment_1:collie");
   const docPromise = h.shared.promptAction("inbox-preview-test", "文档评论正文", "super", doc1.textarea, null, null, { surface: "selection" });
   assert.equal(h.dialog.open, true);
 
-  // Simulate patchDocumentCard -> replaceDocumentCard replacing the doc card node.
-  const doc1Redrawn = mountDoc("larkx:doc_1");
+  // Simulate patchDocumentCard -> replaceDocumentCard replacing the doc card node for the SAME draft key.
+  const doc1Redrawn = mountDoc("larkx:doc_1", "comment_1:collie");
   assert.equal(doc1.textarea.isConnected, false);
   h.shared.syncPromptButtons();
   assert.equal(h.dialog.open, true);
@@ -451,4 +454,57 @@ test("doc card and GitHub card previews also reconnect on poll redraw and close 
   h.shared.syncPromptButtons();
   await ghPromise;
   assert.equal(h.dialog.open, false, "switching GitHub item must close stale preview");
+});
+
+test("doc comment refresh downgrading to a notification closes stale preview and never fills another notice draft", async () => {
+  const h = createHarness();
+  const mountDoc = (docId, draftKey) => {
+    const card = new FakeElement("article", { class: "card conv-card doc-card", "data-doc-card": docId });
+    const cbox = new FakeElement("div", { class: "doc-editor cbox" });
+    const textarea = new FakeElement("textarea", { "data-doc-input": "", "data-doc-draft": draftKey });
+    cbox.append(textarea);
+    card.append(cbox);
+    h.inboxDetail.replaceChildren(card);
+    return { card, textarea };
+  };
+
+  // Case 1: In-flight preview on comment_1:collie; background refresh downgrades card to notice:msg_2:collie.
+  h.shared.inboxCur = "larkx:doc_1";
+  const commentDoc = mountDoc("larkx:doc_1", "comment_1:collie");
+  const p1 = h.shared.promptAction("inbox-preview-test", "评论 1 正文", "super", commentDoc.textarea, null, null, { surface: "selection" });
+  assert.equal(h.dialog.open, true);
+
+  const downgradedNotice = mountDoc("larkx:doc_1", "notice:msg_2:collie");
+  h.shared.syncPromptButtons();
+  await p1;
+  assert.equal(h.dialog.open, false, "downgrading comment draft to notification draft must close stale preview");
+  assert.equal(h.abortedSignals.length, 1, "in-flight preview request must abort on doc draft target change");
+  assert.equal(downgradedNotice.textarea.value, "", "notification draft must stay untouched");
+
+  // Case 2: Preview already rendered for notice:msg_1:collie; card switches to notice:msg_2:collie before click.
+  const notice1 = mountDoc("larkx:doc_1", "notice:msg_1:collie");
+  const p2 = h.shared.promptAction("inbox-preview-test", "通知 1 正文", "super", notice1.textarea, null, null, { surface: "selection" });
+  h.resolvePreview("发给通知 1 的交办草稿");
+  await p2;
+  assert.equal(h.dialog.open, true);
+  const draftBtn = h.dialog.querySelector('[data-preview-action="draft"]');
+  assert.ok(draftBtn, "preview for notice 1 should render draft button before target switch");
+
+  // Replace DOM with another notice draft without calling syncPromptButtons first -> clicking draft must refuse and close.
+  const notice2 = mountDoc("larkx:doc_1", "notice:msg_2:collie");
+  for (const fn of h.dialog.listeners.get("click") || []) {
+    await fn({ target: draftBtn });
+  }
+  assert.equal(h.dialog.open, false, "clicking draft after notice change must close stale preview");
+  assert.equal(notice2.textarea.value, "", "stale preview must NEVER write into another notice draft");
+
+  // Case 3: In-flight preview finishes AFTER card downgraded without syncPromptButtons -> requestPreview closes it.
+  const commentDoc2 = mountDoc("larkx:doc_1", "comment_2:collie");
+  const p3 = h.shared.promptAction("inbox-preview-test", "评论 2 正文", "super", commentDoc2.textarea, null, null, { surface: "selection" });
+  assert.equal(h.dialog.open, true);
+  const notice3 = mountDoc("larkx:doc_1", "notice:msg_3:collie");
+  h.resolvePreview("评论 2 过期草稿");
+  await p3;
+  assert.equal(h.dialog.open, false, "completed preview whose doc draft target changed must close immediately");
+  assert.equal(notice3.textarea.value, "");
 });

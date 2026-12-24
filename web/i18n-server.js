@@ -44,6 +44,7 @@
     "节点版本较旧，升级后支持订阅用量": "Older node version; update to support subscription usage",
     "节点采集超时": "Node collection timed out",
     "暂不可达，稍后自动重试": "Temporarily unreachable, retrying soon",
+    "强制刷新超时，请稍后重试": "Force refresh timed out, please retry",
     "构造查询请求失败": "Failed to build usage request",
     "请求用量接口超时或网络不可达": "Usage API timed out or unreachable",
     "用量接口请求频率受限，稍后自动重试": "Usage API rate limited, retrying soon",

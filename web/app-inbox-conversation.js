@@ -25,7 +25,12 @@ duomuApp.register(function* (shared) {
     get handleInboxToolbar() { return handleInboxToolbar; },
   };
 
-  const openDocLink = window.duomuInboxDocs?.bind((...args) => (0, shared.api)(...args), markInboxReminderUsed, (...args) => (0, shared.toast)(...args));
+  const openDocLink = window.duomuInboxDocs?.bind(
+    (...args) => (0, shared.api)(...args),
+    markInboxReminderUsed,
+    (...args) => (0, shared.toast)(...args),
+    () => typeof shared.syncPromptButtons === "function" && shared.syncPromptButtons(),
+  );
 
   let inboxOpenSeq = 0;
   function openInboxConv(id, pushStep = true, preview = false) {

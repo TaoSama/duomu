@@ -26,6 +26,7 @@ type subUsageSnapshot struct {
 	Machines       []subUsageMachineNode
 	CachedAccounts []subUsageAccount
 	TransientEmpty bool
+	FreshTimedOut  bool
 }
 
 type acctCacheEntry struct {
@@ -50,8 +51,9 @@ type acctCacheEntry struct {
 //     failover to another machine of the same account on 401/network failure,
 //     exponential backoff on 429/5xx, and zero OAuth refresh side effects.
 type subUsageHub struct {
-	s   *Server
-	now func() time.Time
+	s         *Server
+	now       func() time.Time
+	roundWait time.Duration // optional per-round budget override for tests; defaults to extHeaderStatusWait
 
 	storeMu      sync.Mutex
 	mu           sync.Mutex
@@ -100,13 +102,32 @@ type subUsageCollectionKey struct {
 type subUsageCollection struct {
 	key      subUsageCollectionKey
 	fresh    bool
+	timedOut bool
 	done     chan struct{}
 	snapshot subUsageSnapshot // published by closing done
+}
+
+func (u *subUsageHub) waitBudget() time.Duration {
+	if u.roundWait > 0 {
+		return u.roundWait
+	}
+	return extHeaderStatusWait
 }
 
 func (u *subUsageHub) collect(ctx context.Context, cfg subUsageConfig, fresh bool) subUsageSnapshot {
 	u.ensureCacheLoaded(u.now())
 	key := subUsageCollectionKey{cfg.DedupeAccounts, cfg.RefreshEvery, cfg.ProxyURL}
+	budget := u.waitBudget()
+	// Waiting on an incompatible in-flight round (e.g. a background fresh=false poll)
+	// uses its own queue budget so a queued forced refresh (fresh=true) still gets
+	// a full, independent round budget once its own collection starts.
+	var queueTimer *time.Timer
+	defer func() {
+		if queueTimer != nil {
+			queueTimer.Stop()
+		}
+	}()
+
 	for ctx.Err() == nil {
 		u.mu.Lock()
 		flight := u.inFlight
@@ -118,23 +139,51 @@ func (u *subUsageHub) collect(ctx context.Context, cfg subUsageConfig, fresh boo
 		}
 		u.mu.Unlock()
 
+		compatible := flight.key == key && (!fresh || flight.fresh)
+		var timeoutCh <-chan time.Time
+		var roundTimer *time.Timer
+		if compatible {
+			roundTimer = time.NewTimer(budget)
+			timeoutCh = roundTimer.C
+		} else {
+			if queueTimer == nil {
+				queueTimer = time.NewTimer(budget)
+			}
+			timeoutCh = queueTimer.C
+		}
+
 		select {
 		case <-flight.done:
-			if flight.key == key && (!fresh || flight.fresh) && ctx.Err() == nil {
+			if roundTimer != nil {
+				roundTimer.Stop()
+			}
+			if compatible && ctx.Err() == nil {
+				if fresh && flight.timedOut {
+					return u.collectionTimeoutFallback(true)
+				}
 				return cloneUsageSnapshot(flight.snapshot)
 			}
 			// A different configuration or freshness requirement needs its own round.
+		case <-timeoutCh:
+			if roundTimer != nil {
+				roundTimer.Stop()
+			}
+			return u.collectionTimeoutFallback(fresh)
 		case <-ctx.Done():
-			return u.collectionFallback()
+			if roundTimer != nil {
+				roundTimer.Stop()
+			}
+			return u.collectionTimeoutFallback(fresh)
 		}
 	}
-	return u.collectionFallback()
+	return u.collectionTimeoutFallback(fresh)
 }
 
 func (u *subUsageHub) runCollection(ctx context.Context, cfg subUsageConfig, fresh bool, flight *subUsageCollection) {
-	ctx, cancel := context.WithTimeout(ctx, extHeaderStatusWait)
+	ctx, cancel := context.WithTimeout(ctx, u.waitBudget())
 	defer cancel()
 	snap := u.runTwoPhase(ctx, cfg, fresh)
+	timedOut := ctx.Err() != nil
 
 	u.mu.Lock()
 	needPersist := u.cacheGen > u.persistedGen
@@ -145,10 +194,21 @@ func (u *subUsageHub) runCollection(ctx context.Context, cfg subUsageConfig, fre
 
 	u.mu.Lock()
 	flight.snapshot = snap
+	flight.timedOut = timedOut
 	u.lastSnap = &snap
 	u.inFlight = nil
 	close(flight.done)
 	u.mu.Unlock()
+}
+
+func (u *subUsageHub) collectionTimeoutFallback(fresh bool) subUsageSnapshot {
+	if fresh {
+		return subUsageSnapshot{
+			CollectedAt:   u.now(),
+			FreshTimedOut: true,
+		}
+	}
+	return u.collectionFallback()
 }
 
 func (u *subUsageHub) collectionFallback() subUsageSnapshot {

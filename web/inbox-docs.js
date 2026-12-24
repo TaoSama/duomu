@@ -1,6 +1,6 @@
 (() => {
   "use strict";
-  let states, refreshAI, accountRevision = 0;
+  let states, refreshAI, notifyRedraw, accountRevision = 0;
   const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const drafts = new Map();
   const modes = () => [
@@ -234,8 +234,10 @@
     const next = template.content.firstElementChild;
     window.duomuInboxHistory.replaceDocumentCard(previous, next);
     if (focus) next.querySelector(focus)?.focus({ preventScroll: true });
+    notifyRedraw?.();
   }
-  function bind(request, reminderUsed, toast) {
+  function bind(request, reminderUsed, toast, onRedraw) {
+    notifyRedraw = typeof onRedraw === "function" ? onRedraw : null;
     const cardOf = (target) => target.closest(".doc-card");
     const ask = (state, action, params = {}) => state.accountRevision === accountRevision
       ? request("/api/inbox/lark-doc", { body: { id: state.id, action, ...params } })
@@ -483,6 +485,7 @@
     for (const items of drafts.values()) for (const draft of items.values()) draft.waiting = false;
     drafts.clear();
     states?.clear();
+    notifyRedraw?.();
   }
   window.duomuInboxDocs = { bind, clear, mount, prefill, release, render };
 })();

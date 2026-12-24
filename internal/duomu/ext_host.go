@@ -1124,9 +1124,9 @@ func (h *extHost) headerStatuses(ctx context.Context, model string, fresh bool) 
 			wg.Add(1)
 			go func(idx int) {
 				defer wg.Done()
-				cctx, cancel := context.WithTimeout(ctx, extHeaderStatusWait)
-				defer cancel()
-				slots[idx] = h.usageHeaderStatus(cctx, model, fresh)
+				// usageHub.collect applies an independent per-round timeout so a
+				// queued fresh=true refresh is not starved by an in-flight poll.
+				slots[idx] = h.usageHeaderStatus(ctx, model, fresh)
 			}(i)
 			continue
 		}

@@ -309,11 +309,19 @@ func (h *extHost) usageHeaderStatus(ctx context.Context, model string, fresh boo
 	cfg := h.usageConfigLocked()
 	h.mu.Unlock()
 
-	snap := h.s.usageHub().collect(ctx, cfg, fresh)
-	now := h.s.usageHub().now()
+	uh := h.s.usageHub()
+	snap := uh.collect(ctx, cfg, fresh)
+	if fresh && snap.FreshTimedOut {
+		slot.State = "error"
+		slot.Error = "强制刷新超时，请稍后重试"
+		return slot
+	}
+	now := uh.now()
 	var pace *usagePace
 	if h.s != nil && h.s.usage != nil {
-		pace = h.s.usage.TodayPace(ctx, now)
+		paceCtx, cancel := context.WithTimeout(ctx, uh.waitBudget())
+		pace = h.s.usage.TodayPace(paceCtx, now)
+		cancel()
 	}
 	providers := h.usageProviders(now)
 	if strings.HasPrefix(cfg.FocusOverride, "ext:") {
@@ -369,6 +377,9 @@ func (h *extHost) doUsageAction(ctx context.Context, name string, args map[strin
 		cfg := h.usageConfigLocked()
 		h.mu.Unlock()
 		snap := h.s.usageHub().collect(ctx, cfg, fresh)
+		if fresh && snap.FreshTimedOut {
+			return nil, extproto.Errorf(extproto.ErrTimeout, "强制刷新订阅用量超时，请稍后重试")
+		}
 		text := formatSubUsageText(snap, cfg, model, h.s.usageHub().now())
 		return &actionOut{ActionResult: extproto.ActionResult{Text: text}}, nil
 	case "set_header_focus":
