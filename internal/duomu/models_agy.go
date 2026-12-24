@@ -32,11 +32,12 @@ const (
 // Codex's is. settings.json keeps the default by its display name.
 
 var (
-	agyModelRe        = regexp.MustCompile(`^([[:alnum:]][[:alnum:]._-]*)(?:[ ]*\t[ \t]*| {2,})(\S.*)$`)
-	agyModelANSI      = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
-	agyLevelRe        = regexp.MustCompile(`^(.+)-(` + strings.Join(effortOrder, "|") + `)$`)
-	agyNameRe         = regexp.MustCompile(`^(.+) \((?i:(` + strings.Join(effortOrder, "|") + `))\)$`)
-	agyProxyHTTP407Re = regexp.MustCompile(`(?i)\b(?:http(?:/\d(?:\.\d)?)?(?:\s+(?:error|code))?|status(?:\s*_?\s*code)?|code|response)[\s:=]+\(?407\)?\b`)
+	agyModelRe         = regexp.MustCompile(`^([[:alnum:]][[:alnum:]._-]*)(?:[ ]*\t[ \t]*| {2,})(\S.*)$`)
+	agyModelANSI       = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
+	agyLevelRe         = regexp.MustCompile(`^(.+)-(` + strings.Join(effortOrder, "|") + `)$`)
+	agyNameRe          = regexp.MustCompile(`^(.+) \((?i:(` + strings.Join(effortOrder, "|") + `))\)$`)
+	agyProxyHTTP407Re  = regexp.MustCompile(`(?i)\b(?:http(?:/\d(?:\.\d)?)?(?:\s+(?:error|code))?|status(?:\s*_?\s*code)?|code|response)[\s:=]+\(?407\)?\b`)
+	agyConnectStatusRe = regexp.MustCompile(`(?i)\bCONNECT(?:\s+(?:[\w.-]+|\[[\w:.%-]+\]):\d+)?(?:\s*:\s*|\s+)(?:HTTP/\d(?:\.\d)?\s+)?([1-5]\d{2})\b`)
 	// Matches explicit proxy-response / CONNECT-tunnel failure lines (Go
 	// proxyconnect, curl, Node tunnel/undici, Python urllib3) without matching
 	// outbound request headers (e.g. Proxy-Authorization) or proxy config logs
@@ -46,11 +47,10 @@ var (
 		`\bproxyerror\b|` +
 		`\bproxy-authenticate\b|` +
 		`\bproxy[\s-]+auth(?:entication)?\s+(?:required|failed|error|rejected|invalid)\b|` +
-		`\btunnel(?:ing)?\s+(?:connection|socket)\b.*\b(?:401|403|407|forbidden|unauthorized|failed|could not be established)\b|` +
+		`\btunnel(?:ing)?\s+(?:connection|socket)\s*(?::\s*)?(?:401|403|407|forbidden|unauthorized|failed|could not be established)\b|` +
 		`\bconnect\s+tunnel\s+failed\b|` +
 		`\b(?:received\s+http\s+code|http(?:/\d(?:\.\d)?)?\s+(?:code|status)?|status(?:\s*_?\s*code)?)\s*[:=]?\s*(?:401|403|407)\s+from\s+proxy\b|` +
-		`\b(?:error\s+connecting\s+to\s+proxy|cannot\s+connect\s+to\s+proxy|proxy\s+connect\s+(?:aborted|failed|rejected))\b|` +
-		`\bproxy\b.*\bconnect\b.*\b(?:401|403|407|forbidden|unauthorized|rejected|failed|aborted)\b` +
+		`\b(?:error\s+connecting\s+to\s+proxy|cannot\s+connect\s+to\s+proxy|proxy\s+connect\s+(?:aborted|failed|rejected))\b` +
 		`)`)
 )
 
@@ -209,10 +209,15 @@ func isAgyProxyError(combined string) bool {
 		if line == "" {
 			continue
 		}
+		for _, m := range agyConnectStatusRe.FindAllStringSubmatch(line, -1) {
+			if m[1][0] != '2' {
+				return true
+			}
+		}
 		if code, ok := extractExplicitHTTPStatus(line); ok && code == http.StatusProxyAuthRequired {
 			return true
 		}
-		if agyProxyHTTP407Re.MatchString(line) || agyProxyResponseErrRe.MatchString(line) {
+		if line == "407" || agyProxyHTTP407Re.MatchString(line) || agyProxyResponseErrRe.MatchString(line) {
 			return true
 		}
 	}

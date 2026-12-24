@@ -209,6 +209,7 @@ func (sp *Super) sendNotificationsForce(force bool) {
 	sp.notifications.collectMu.Lock()
 	defer sp.notifications.collectMu.Unlock()
 	sp.mu.Lock()
+	sp.restoreDeferredQuotaPushesLocked()
 	if (len(sp.notifyBuf) == 0 && !sp.push.dialogsDue() && !sp.apns.hasPendingAlerts()) ||
 		(!force && time.Since(sp.notifyAt) < notifyEvery) {
 		sp.mu.Unlock()
@@ -336,18 +337,46 @@ func (sp *Super) readyDialogPushes(notes []pushNote) []pushNote {
 	if sp.lookingLocked() {
 		return nil
 	}
+	sp.push.mu.Lock()
+	defer sp.push.mu.Unlock()
 	var ready []pushNote
 	for _, n := range notes {
-		sig := n.dialogSig
-		if (n.routerDialog && sp.routerSwitchingOldPaneLocked(n.Tag)) ||
-			(n.routerAgyQuota && sp.suppressRouterQuotaDialogPushLocked(n.Tag)) {
+		dialog := n.dialog
+		if sp.push.pushed[n.Tag] != dialog || sp.push.status[n.Tag] != "blocked" ||
+			sp.suppressAskNotifyLocked(n.Tag, dialog.sig) {
 			continue
 		}
-		if !sp.suppressAskNotifyLocked(n.Tag, sig) && sp.push.dialogStillPending(n.Tag, sig) {
-			ready = append(ready, n)
+		if (n.routerDialog && sp.routerSwitchingOldPaneLocked(n.Tag)) ||
+			(n.routerAgyQuota && sp.suppressRouterQuotaDialogPushLocked(n.Tag)) {
+			if n.routerAgyQuota && !dialog.attempted {
+				dialog.deferred = true
+			}
+			continue
 		}
+		if dialog.deferred {
+			dialog.at, dialog.deferred = time.Now(), false
+			delete(sp.push.dialogs, n.Tag)
+		}
+		dialog.attempted = true
+		ready = append(ready, n)
 	}
 	return ready
+}
+
+// A quota dialog can stay blocked through a failover protection window change.
+// Once eligible again, read its current screen without requiring a new blocked edge.
+func (sp *Super) restoreDeferredQuotaPushesLocked() {
+	if sp.push == nil || sp.lookingLocked() {
+		return
+	}
+	sp.push.mu.Lock()
+	defer sp.push.mu.Unlock()
+	for pane, dialog := range sp.push.pushed {
+		if dialog.deferred && sp.push.status[pane] == "blocked" &&
+			!sp.suppressAskNotifyLocked(pane, dialog.sig) && !sp.suppressRouterQuotaDialogPushLocked(pane) {
+			sp.push.dialogs[pane] = time.Time{} // the original settle window has elapsed
+		}
+	}
 }
 
 // A channel may start later than its batch was collected. Recheck decisions,

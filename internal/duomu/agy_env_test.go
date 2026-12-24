@@ -260,6 +260,16 @@ func TestAgyModelsProbeEnvAndDiagnostics(t *testing.T) {
 				wantCode: modelErrNetworkError,
 			},
 			{
+				name:     "CONNECT rejection without a proxy prefix means network_error",
+				script:   "echo 'CONNECT example.test:443: 403 Forbidden' >&2; exit 1",
+				wantCode: modelErrNetworkError,
+			},
+			{
+				name:     "upstream 403 on the same line as a successful CONNECT means auth_required",
+				script:   "echo 'proxy CONNECT 200 tunnel connection established; upstream HTTP 403 Forbidden' >&2; exit 1",
+				wantCode: modelErrAuthRequired,
+			},
+			{
 				name:     "tunneling statusCode=403 means network_error",
 				script:   "echo 'Error: tunneling socket could not be established, statusCode=403' >&2; exit 1",
 				wantCode: modelErrNetworkError,
@@ -293,6 +303,11 @@ func TestAgyModelsProbeEnvAndDiagnostics(t *testing.T) {
 				name:     "verbose proxy-authorization request header with CONNECT 200 and upstream 403 still means auth_required",
 				script:   "printf '> CONNECT cloudcode-pa.googleapis.com:443 HTTP/1.1\\n> Proxy-Authorization: [redacted]\\n< HTTP/1.1 200 Connection established\\n< HTTP/1.1 403 Forbidden\\n' >&2; exit 1",
 				wantCode: modelErrAuthRequired,
+			},
+			{
+				name:     "standalone 407 means network_error",
+				script:   "echo '407' >&2; exit 1",
+				wantCode: modelErrNetworkError,
 			},
 			{
 				name:     "proxy-authenticate response header means network_error",

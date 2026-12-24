@@ -40,10 +40,10 @@ type pushNote struct {
 	Choices []string          `json:"choices,omitempty"`
 	// Shown even with a page in front of you: the settings page's test,
 	// pressed with that page open.
-	Always         bool   `json:"always,omitempty"`
-	dialogSig      string // set after reading a non-worker dialog
-	routerDialog   bool   // set when dialog belongs to the Router pane
-	routerAgyQuota bool   // set when dialog is an AGY Router quota-exhaustion prompt
+	Always         bool       `json:"always,omitempty"`
+	dialog         *pushedAsk // set after reading a non-worker dialog
+	routerDialog   bool       // set when dialog belongs to the Router pane
+	routerAgyQuota bool       // set when dialog is an AGY Router quota-exhaustion prompt
 }
 
 // pushResult is how a subscription's latest push went. The hub keeps no
@@ -67,12 +67,14 @@ type webPush struct {
 	// a dialog, and the dialog each last notified about.
 	status  map[string]string
 	dialogs map[string]time.Time
-	pushed  map[string]pushedAsk
+	pushed  map[string]*pushedAsk
 }
 
 type pushedAsk struct {
-	sig string
-	at  time.Time
+	sig       string
+	at        time.Time
+	attempted bool // at least one transport has taken the note for delivery
+	deferred  bool // Router failover took ownership before either transport sent
 }
 
 const (
@@ -88,7 +90,7 @@ const (
 
 func newWebPush(db *sql.DB) (*webPush, error) {
 	wp := &webPush{db: db, client: &http.Client{Timeout: pushTimeout}, subs: map[string]*pushSub{}, last: map[string]pushResult{},
-		status: map[string]string{}, dialogs: map[string]time.Time{}, pushed: map[string]pushedAsk{}}
+		status: map[string]string{}, dialogs: map[string]time.Time{}, pushed: map[string]*pushedAsk{}}
 	var raw string
 	switch err := db.QueryRow(`SELECT v FROM kv WHERE k='vapid'`).Scan(&raw); {
 	case err == nil:
@@ -288,6 +290,11 @@ func (wp *webPush) watchForAnswered(list []Agent, notify bool, answered map[stri
 			delete(wp.dialogs, p) // answered, or gone, before it went out
 		}
 	}
+	for pane, dialog := range wp.pushed {
+		if dialog.deferred && next[pane] != "blocked" {
+			delete(wp.pushed, pane)
+		}
+	}
 }
 
 func (wp *webPush) blockedPanes() []string {
@@ -337,30 +344,32 @@ func (wp *webPush) takeDialogs() []string {
 	return out
 }
 
-// repeat reports whether the dialog sig on pane was just pushed, and if not,
-// records that it is being pushed now.
-func (wp *webPush) repeat(pane, sig string) bool {
+// reserveDialog deduplicates queued and recently delivered dialogs. A deferred
+// reservation can be replaced after the current screen has been read again.
+func (wp *webPush) reserveDialog(pane, sig string, routerAgyQuota bool) *pushedAsk {
 	wp.mu.Lock()
 	defer wp.mu.Unlock()
-	if p, ok := wp.pushed[pane]; ok && sig != "" && p.sig == sig && time.Since(p.at) < pushRepeatWindow {
-		return true
+	if p := wp.pushed[pane]; p != nil {
+		if p.deferred {
+			if !routerAgyQuota || sig != p.sig {
+				if sig != "" {
+					delete(wp.pushed, pane) // the screen now shows a different dialog
+				}
+				return nil
+			}
+		} else if sig != "" && p.sig == sig && time.Since(p.at) < pushRepeatWindow {
+			return nil
+		}
 	}
 	for k, p := range wp.pushed {
-		if time.Since(p.at) > pushRepeatWindow {
+		if !p.deferred && time.Since(p.at) > pushRepeatWindow {
 			delete(wp.pushed, k)
 		}
 	}
-	wp.pushed[pane] = pushedAsk{sig, time.Now()}
-	return false
-}
-
-// dialogStillPending is the final check for dialog notes that waited
-// behind earlier network sends after the screen was read.
-func (wp *webPush) dialogStillPending(pane, sig string) bool {
-	wp.mu.Lock()
-	defer wp.mu.Unlock()
-	p, notified := wp.pushed[pane]
-	return notified && p.sig == sig && wp.status[pane] == "blocked"
+	p := &pushedAsk{sig: sig, at: time.Now()}
+	wp.pushed[pane] = p
+	delete(wp.dialogs, pane)
+	return p
 }
 
 // answered: you answered pane's dialog (a notification's button, the page's
@@ -477,8 +486,12 @@ func (sp *Super) dialogNotes(ctx context.Context, panes []string) []pushNote {
 		muted := (v.IsRouter && sp.routerSwitchingOldPaneLocked(pane)) ||
 			(isRouterAgyQuota && sp.suppressRouterQuotaDialogPushLocked(pane)) ||
 			sp.suppressAskNotifyLocked(pane, sig)
+		var dialog *pushedAsk
+		if !muted {
+			dialog = sp.push.reserveDialog(pane, sig, isRouterAgyQuota)
+		}
 		sp.mu.Unlock()
-		if muted || sp.push.repeat(pane, sig) {
+		if dialog == nil {
 			continue
 		}
 		n := notice{task: sp.s.sessionTitle(v), options: choices}
@@ -487,7 +500,7 @@ func (sp *Super) dialogNotes(ctx context.Context, panes []string) []pushNote {
 			Body:           n.line(),
 			Tag:            pane,
 			Hash:           "#/d/pane/" + url.PathEscape(pane),
-			dialogSig:      sig,
+			dialog:         dialog,
 			routerDialog:   v.IsRouter,
 			routerAgyQuota: isRouterAgyQuota,
 		}
