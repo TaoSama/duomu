@@ -467,18 +467,18 @@ func (sp *Super) dialogNotes(ctx context.Context, panes []string) []pushNote {
 		}
 		var choices []string
 		sig := ""
+		isRouterAgyQuota := false
 		if screen, err := sp.s.herdr.ReadAsk(ctx, pane); err != nil {
 			log.Printf("push: reading %s's dialog: %v", pane, err)
 		} else if a, ok := visibleApproval(screen); ok {
-			if v.IsRouter && failoverEnabled && externalKinds[v.Kind] == "agy" {
-				if _, isQuota := agyQuotaExhaustedDialog(a); isQuota {
-					continue
-				}
+			if v.IsRouter && externalKinds[v.Kind] == "agy" {
+				_, isRouterAgyQuota = agyQuotaExhaustedDialog(a)
 			}
 			choices, sig = choiceLabels(a), askSig(a)
 		}
 		sp.mu.Lock()
-		muted := sp.suppressAskNotifyLocked(pane, sig)
+		muted := (isRouterAgyQuota && sp.suppressRouterQuotaDialogPushLocked(pane)) ||
+			sp.suppressAskNotifyLocked(pane, sig)
 		sp.mu.Unlock()
 		if muted || sp.push.repeat(pane, sig) {
 			continue
@@ -491,6 +491,33 @@ func (sp *Super) dialogNotes(ctx context.Context, panes []string) []pushNote {
 		out = append(out, p)
 	}
 	return out
+}
+
+// suppressRouterQuotaDialogPushLocked reports whether Router failover owns an
+// Antigravity quota-exhaustion dialog on pane (ready to take over, actively
+// probing/switching, or already exhausted with a recovery decision card). When
+// failover is disabled or blocked by a protection window (paused, handover,
+// dream, manual switch, etc.), return false so the push still reaches the user.
+func (sp *Super) suppressRouterQuotaDialogPushLocked(pane string) bool {
+	if !sp.st.Settings.RouterFailover.Enabled {
+		return false
+	}
+	if sp.routerCanHandleQuotaDialogLocked(pane) {
+		return true
+	}
+	if sp.routerFallback.Phase == fallbackExhausted {
+		return true
+	}
+	if sp.st.Settings.Paused {
+		return false
+	}
+	if sp.routerFallback.CascadeProbe && (sp.routerFallback.CascadePane == "" || sp.routerFallback.CascadePane == pane) {
+		return true
+	}
+	if intent := sp.routerFallback.Intent; intent != nil && intent.State != coldSwitchAwaitingReceipt && intent.OldPane == pane {
+		return true
+	}
+	return false
 }
 
 // autoNameRe: a handle herdr made up ("claude-2"), which says nothing

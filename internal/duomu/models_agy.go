@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,10 +32,12 @@ const (
 // Codex's is. settings.json keeps the default by its display name.
 
 var (
-	agyModelRe   = regexp.MustCompile(`^([[:alnum:]][[:alnum:]._-]*)(?:[ ]*\t[ \t]*| {2,})(\S.*)$`)
-	agyModelANSI = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
-	agyLevelRe   = regexp.MustCompile(`^(.+)-(` + strings.Join(effortOrder, "|") + `)$`)
-	agyNameRe    = regexp.MustCompile(`^(.+) \((?i:(` + strings.Join(effortOrder, "|") + `))\)$`)
+	agyModelRe           = regexp.MustCompile(`^([[:alnum:]][[:alnum:]._-]*)(?:[ ]*\t[ \t]*| {2,})(\S.*)$`)
+	agyModelANSI         = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
+	agyLevelRe           = regexp.MustCompile(`^(.+)-(` + strings.Join(effortOrder, "|") + `)$`)
+	agyNameRe            = regexp.MustCompile(`^(.+) \((?i:(` + strings.Join(effortOrder, "|") + `))\)$`)
+	agyProxyHTTP407Re    = regexp.MustCompile(`(?i)\b(?:http(?:/\d(?:\.\d)?)?(?:\s+(?:error|code))?|status(?:\s*_?\s*code)?|code)[\s:=]+\(?407\)?\b`)
+	agyProxyAuthStatusRe = regexp.MustCompile(`(?:^|[\s(=])(?:401|403|407)(?:$|[\s),.;])`)
 )
 
 // agySplit: the model and level an Antigravity model id names ("" when it
@@ -136,6 +139,9 @@ func classifyAgyModelsFailure(ctx context.Context, stdout, stderr string, runErr
 	}
 	combined := stderr + "\n" + stdout
 	lower := strings.ToLower(combined)
+	if isAgyProxyError(combined, lower) {
+		return modelErrNetworkError
+	}
 	if isAgyAuthError(combined) ||
 		strings.Contains(lower, "gnome-keyring") ||
 		strings.Contains(lower, "secret service") ||
@@ -177,6 +183,34 @@ func classifyAgyModelsFailure(ctx context.Context, stdout, stderr string, runErr
 		return modelErrAuthRequired
 	}
 	return modelErrCommandFailed
+}
+
+// isAgyProxyError recognizes proxy-layer authentication/rejection errors
+// (407, proxyconnect, proxy 403/401) before account auth checks so proxy
+// failures are not misclassified as signed-out credentials.
+func isAgyProxyError(combined, lower string) bool {
+	code, hasHTTP := extractExplicitHTTPStatus(combined)
+	if hasHTTP && code == http.StatusProxyAuthRequired {
+		return true
+	}
+	if agyProxyHTTP407Re.MatchString(combined) {
+		return true
+	}
+	if strings.Contains(lower, "proxyconnect") ||
+		strings.Contains(lower, "proxy authentication") ||
+		strings.Contains(lower, "proxy-authenticate") ||
+		strings.Contains(lower, "proxy-authorization") ||
+		strings.Contains(lower, "proxy auth") {
+		return true
+	}
+	if strings.Contains(lower, "proxy") && ((hasHTTP && (code == http.StatusUnauthorized || code == http.StatusForbidden)) ||
+		agyProxyAuthStatusRe.MatchString(combined) ||
+		strings.Contains(lower, "forbidden") ||
+		strings.Contains(lower, "unauthorized") ||
+		strings.Contains(lower, "authentication required")) {
+		return true
+	}
+	return false
 }
 
 // agyModelErrorSummary returns a fixed, credential-free summary for each

@@ -1371,6 +1371,120 @@ Allow calling this tool?
 				t.Fatalf("expected 1 push for real approval on new backup pane, got %+v", notes)
 			}
 		})
+
+		// 4. Normal auto-failover window keeps suppressing AGY quota dialog pushes.
+		t.Run("normal failover window suppresses agy quota dialog", func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			wp, err := newWebPush(sp.db)
+			must(t, err)
+			sp.push = wp
+			sp.st.Settings.RouterKind = "antigravity"
+			sp.st.Settings.RouterFailover = defaultRouterFailoverPolicy()
+			sp.st.Settings.RouterFailover.Enabled = true
+
+			pane := f.add("ws", routerLabel, routerName, "agy", sp.routerCwd(""))
+			f.mu.Lock()
+			f.panes[pane].status = "blocked"
+			f.panes[pane].screen = agyScreenshotTruncatedQuotaDialog
+			f.mu.Unlock()
+
+			if notes := sp.dialogNotes(t.Context(), []string{pane}); len(notes) != 0 {
+				t.Fatalf("expected AGY quota dialog suppressed during normal failover window, got %+v", notes)
+			}
+		})
+
+		// 5. Active cascade probe keeps suppressing AGY quota dialog pushes when unpaused.
+		t.Run("active cascade probe suppresses agy quota dialog", func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			wp, err := newWebPush(sp.db)
+			must(t, err)
+			sp.push = wp
+			sp.st.Settings.RouterKind = "antigravity"
+			sp.st.Settings.RouterFailover = defaultRouterFailoverPolicy()
+			sp.st.Settings.RouterFailover.Enabled = true
+
+			pane := f.add("ws", routerLabel, routerName, "agy", sp.routerCwd(""))
+			f.mu.Lock()
+			f.panes[pane].status = "blocked"
+			f.panes[pane].screen = agyScreenshotTruncatedQuotaDialog
+			f.mu.Unlock()
+			sp.routerFallback.CascadeProbe = true
+			sp.routerFallback.CascadePane = pane
+
+			if notes := sp.dialogNotes(t.Context(), []string{pane}); len(notes) != 0 {
+				t.Fatalf("expected AGY quota dialog suppressed during active cascade probe, got %+v", notes)
+			}
+		})
+
+		// 6. Protection windows where failover will not take over must allow AGY quota dialog pushes.
+		for _, tc := range []struct {
+			name  string
+			setup func(sp *Super, pane string)
+		}{
+			{
+				name: "paused router allows agy quota dialog push",
+				setup: func(sp *Super, _ string) {
+					sp.st.Settings.Paused = true
+				},
+			},
+			{
+				name: "paused router with pending cascade probe allows agy quota dialog push",
+				setup: func(sp *Super, pane string) {
+					sp.st.Settings.Paused = true
+					sp.routerFallback.CascadeProbe = true
+					sp.routerFallback.CascadePane = pane
+				},
+			},
+			{
+				name: "handover window allows agy quota dialog push",
+				setup: func(sp *Super, _ string) {
+					sp.handover = &handover{}
+				},
+			},
+			{
+				name: "dream window allows agy quota dialog push",
+				setup: func(sp *Super, _ string) {
+					sp.dream = &dreamRun{}
+				},
+			},
+			{
+				name: "manual router switch window allows agy quota dialog push",
+				setup: func(sp *Super, _ string) {
+					sp.routerSwitch = &routerSelection{Kind: "codex"}
+				},
+			},
+			{
+				name: "busy sending router allows agy quota dialog push",
+				setup: func(sp *Super, _ string) {
+					sp.routerSending = true
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newFakeHerdr(t)
+				sp := newRouterTestSuper(t, f)
+				wp, err := newWebPush(sp.db)
+				must(t, err)
+				sp.push = wp
+				sp.st.Settings.RouterKind = "antigravity"
+				sp.st.Settings.RouterFailover = defaultRouterFailoverPolicy()
+				sp.st.Settings.RouterFailover.Enabled = true
+
+				pane := f.add("ws", routerLabel, routerName, "agy", sp.routerCwd(""))
+				f.mu.Lock()
+				f.panes[pane].status = "blocked"
+				f.panes[pane].screen = agyScreenshotTruncatedQuotaDialog
+				f.mu.Unlock()
+				tc.setup(sp, pane)
+
+				notes := sp.dialogNotes(t.Context(), []string{pane})
+				if len(notes) != 1 {
+					t.Fatalf("expected 1 push for AGY quota dialog during %s, got %+v", tc.name, notes)
+				}
+			})
+		}
 	})
 
 	t.Run("backup agy channel hitting quota dialog cascades to next spare", func(t *testing.T) {

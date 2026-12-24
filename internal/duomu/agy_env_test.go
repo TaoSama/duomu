@@ -235,6 +235,41 @@ func TestAgyModelsProbeEnvAndDiagnostics(t *testing.T) {
 				wantCode: modelErrNetworkError,
 			},
 			{
+				name:     "proxy 407 authentication required means network_error without leaking proxy credentials",
+				script:   "echo 'Error: 407 Proxy Authentication Required via http://user:topsecret@127.0.0.1:7890' >&2; exit 1",
+				wantCode: modelErrNetworkError,
+			},
+			{
+				name:     "proxyconnect 403 forbidden means network_error without leaking proxy credentials",
+				script:   "echo 'Post https://cloudcode-pa.googleapis.com: proxyconnect tcp: dial tcp http://user:topsecret@127.0.0.1:7890: 403 Forbidden' >&2; exit 1",
+				wantCode: modelErrNetworkError,
+			},
+			{
+				name:     "proxy 403 rejection without proxyconnect means network_error without leaking proxy credentials",
+				script:   "echo 'Received HTTP code 403 from proxy http://user:topsecret@127.0.0.1:7890 after CONNECT' >&2; exit 1",
+				wantCode: modelErrNetworkError,
+			},
+			{
+				name:     "tunneling statusCode=407 means network_error",
+				script:   "echo 'Error: tunneling socket could not be established, statusCode=407' >&2; exit 1",
+				wantCode: modelErrNetworkError,
+			},
+			{
+				name:     "genuine 401 unauthorized still means auth_required",
+				script:   "echo 'Error: HTTP 401 Unauthorized (Bearer supersecrettoken999)' >&2; exit 1",
+				wantCode: modelErrAuthRequired,
+			},
+			{
+				name:     "genuine 403 forbidden without proxy still means auth_required",
+				script:   "echo 'Error: 403 Forbidden - authentication required' >&2; exit 1",
+				wantCode: modelErrAuthRequired,
+			},
+			{
+				name:     "genuine not logged in mentioning proxy port 4030 still means auth_required",
+				script:   "echo 'Error: not logged in (http_proxy=http://user:topsecret@127.0.0.1:4030)' >&2; exit 1",
+				wantCode: modelErrAuthRequired,
+			},
+			{
 				name:     "generic failure means command_failed",
 				script:   "echo 'unexpected panic Bearer supersecrettoken999' >&2; exit 2",
 				wantCode: modelErrCommandFailed,
