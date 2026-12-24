@@ -83,7 +83,7 @@ test("dedicated conv error chip uses conv_name over raw [collie] prompt topic an
     recovery: "error",
     conv: "larkx:oc_1",
     conv_name: "研发讨论群",
-    failed_trigger: "t78329",
+    failed_trigger: "t9001",
     thread: "ext:larkx:oc_1",
     pane_id: "w1:p9",
     created_at: "2026-12-23T08:00:00Z",
@@ -93,7 +93,7 @@ test("dedicated conv error chip uses conv_name over raw [collie] prompt topic an
     pane_id: "w1:p9",
     status: "idle",
     kind: "claude",
-    topic: "[collie] 1 new event #t78329 · ext:larkx",
+    topic: "[collie] 1 new event #t9001 · ext:larkx",
   };
 
   for (const lang of ["zh", "en"]) {
@@ -103,7 +103,7 @@ test("dedicated conv error chip uses conv_name over raw [collie] prompt topic an
     assert.doesNotMatch(html, /\[collie\] 1 new event/, `${lang}: must not leak raw prompt topic`);
     assert.match(html, /class="chip tier-error-act"/, `${lang}: retry button rendered`);
     assert.match(html, /data-conv-retry-menu="larkx-dev"/);
-    assert.match(html, /data-trigger="t78329"/);
+    assert.match(html, /data-trigger="t9001"/);
     assert.doesNotMatch(html, /<a[\s\S]*data-conv-retry-menu[\s\S]*<\/a>/, "button must never nest inside <a>");
     if (lang === "en") {
       const btnText = html.match(/class="chip tier-error-act"[^>]*>([\s\S]*?)<\/button>/)?.[1]?.replace(/<[^>]+>/g, "") || "";

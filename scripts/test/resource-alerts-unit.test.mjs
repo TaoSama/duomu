@@ -32,7 +32,7 @@ test("renders 4-tier sorted rows without text severity pills, placing backup inf
   assert.deepEqual(sevs, ["fatal", "error", "warn", "info"]);
   const icons = [...h.bar.innerHTML.matchAll(/data-ico="(shield-alert|circle-x|triangle-alert|info)"/g)].map((m) => m[1]);
   assert.deepEqual(icons, ["shield-alert", "circle-x", "triangle-alert", "info"]);
-  // Strictly no 4-level text pills (per #t78336/#t78340)
+  // Strictly no 4-level text pills
   assert.doesNotMatch(h.bar.innerHTML, /ta-sev-tag/);
   assert.doesNotMatch(h.bar.innerHTML, />(?:严重|错误|警告|信息)</);
   // Fatal CTA uses solid primary danger; backup info uses calm ghost actions
