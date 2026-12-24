@@ -117,11 +117,15 @@ test("keyword search interleaves tasks, chat sessions, and bookmarks strictly by
   assert.equal(res.hasMore, false);
 });
 
-test("browse mode mixes active tasks, archived tasks, and chat under one Recent heading without type blocks", async () => {
+test("browse mode mixes active tasks, archived tasks, bookmarks, and chat under one Recent heading without type blocks", async () => {
   const t = (min) => new Date(Date.UTC(2026, 11, 24, 12, min, 0)).toISOString();
   const h = createHarness({
     agents: [{ pane_id: "p1", name: "wk-live", topic: "进行中任务A", status: "working" }],
     workers: [{ name: "wk-live", pane_id: "p1", searchable: true, created_at: t(25) }],
+    bookmarks: [
+      { id: "bm-mid", title: "中间书签", content: "书签正文", created_at: Date.parse(t(37)), pinned: false },
+      { id: "bm-old", title: "更早书签", content: "旧书签正文", created_at: Date.parse(t(5)), pinned: true },
+    ],
     apiHandler: async () => ({
       results: [
         { id: "e40", role: "collie", at: t(40), snippet: "最新主对话" },
@@ -139,7 +143,7 @@ test("browse mode mixes active tasks, archived tasks, and chat under one Recent 
   const res = await h.bindings.searchMainChat("", "main", new AbortController().signal);
   assert.deepEqual(
     Array.from(res.hits, (item) => item.key),
-    ["chat:e40", "task:#/h/h9", "task:#/p/p1", "chat:e15"],
+    ["chat:e40", "bookmark:bm-mid", "task:#/h/h9", "task:#/p/p1", "chat:e15", "bookmark:bm-old"],
   );
   assert.ok(res.hits.every((item) => item.group === "search.groupRecent"));
 
@@ -148,6 +152,7 @@ test("browse mode mixes active tasks, archived tasks, and chat under one Recent 
   assert.match(htmlZh, />最近<\/div>/);
   assert.match(htmlZh, /已归档 · 时:/);
   assert.match(htmlZh, /会话打开中 · 时:/);
+  assert.match(htmlZh, /data-bm-hit="bm-mid"/);
 
   h.DuomuI18n.setLang("en");
   const htmlEn = h.bindings.renderMainSearchHits(res.hits, "");
@@ -276,4 +281,48 @@ test("missing, invalid, and Go zero timestamps sink cleanly to the bottom with d
   assert.equal(preview.items[0].who, "会话打开中");
   h.DuomuI18n.setLang("en");
   assert.equal(preview.items[0].who, "Session open");
+});
+
+test("cross-page merge uses (time, tieKey) cursor so equal-timestamp non-chat items do not jump ahead of next-page chat", async () => {
+  const sameTs = new Date(Date.UTC(2026, 11, 24, 12, 0, 0)).toISOString();
+  const newerTs = new Date(Date.UTC(2026, 11, 24, 12, 1, 0)).toISOString();
+  // Server returns only 2 items on page 1 (< pageSize 30) with has_more=true, ending at e100 (sameTs).
+  // Page 2 returns e99 (sameTs, tieKey "chat:...99" > "bookmark:bm-tie").
+  // Because the merge cursor compares (time, tieKey) rather than scalar time alone,
+  // bm-tie must stay held until page 2 so global order stays [e200, e100, e99, bm-tie].
+  const p1Chats = [
+    { id: "e200", role: "collie", at: newerTs, snippet: "分页 200" },
+    { id: "e100", role: "collie", at: sameTs, snippet: "分页边界100" },
+  ];
+  const p2Chats = [{ id: "e99", role: "collie", at: sameTs, snippet: "分页边界99" }];
+
+  const requestedURLs = [];
+  const h = createHarness({
+    bookmarks: [
+      { id: "bm-tie", title: "同毫秒书签", content: "分页边界", created_at: Date.parse(sameTs) },
+    ],
+    apiHandler: async (url) => {
+      requestedURLs.push(url);
+      const u = new URL(url, "http://test.local");
+      if (!u.searchParams.get("cursor")) {
+        return { results: p1Chats, total: 3, has_more: true, next_cursor: "c2", workers: [] };
+      }
+      return { results: p2Chats, total: 3, has_more: false, next_cursor: "", workers: [] };
+    },
+  });
+
+  const sig = new AbortController().signal;
+  const page1 = await h.bindings.searchMainChat("分页", "main", sig);
+  assert.deepEqual(Array.from(page1.hits, (x) => x.key), ["chat:e200", "chat:e100"]);
+  assert.equal(page1.hasMore, true);
+
+  const page2 = await h.bindings.searchMainChat("分页", "main", sig, page1.cursor);
+  assert.deepEqual(Array.from(page2.hits, (x) => x.key), ["chat:e99", "bookmark:bm-tie"]);
+  assert.equal(page2.hasMore, false);
+
+  // Also verify status-prefixed query forwards task_status to backend before truncation.
+  await h.bindings.searchMainChat("已归档 分页", "main", sig);
+  const statusURL = new URL(requestedURLs.at(-1), "http://test.local");
+  assert.equal(statusURL.searchParams.get("task_status"), "history");
+  assert.equal(statusURL.searchParams.get("task_q"), "分页");
 });

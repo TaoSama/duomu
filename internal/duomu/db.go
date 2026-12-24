@@ -65,6 +65,10 @@ CREATE INDEX IF NOT EXISTS entries_search_thread_n ON entries(thread, n)
     WHERE json_valid(data)
       AND data->>'role' IN ('user', 'collie')
       AND COALESCE(json_extract(data, '$.removed'), 0) = 0;
+CREATE INDEX IF NOT EXISTS entries_search_thread_at_n ON entries(thread, at, n)
+    WHERE json_valid(data)
+      AND data->>'role' IN ('user', 'collie')
+      AND COALESCE(json_extract(data, '$.removed'), 0) = 0;
 CREATE INDEX IF NOT EXISTS entries_auto_pick_receipts ON entries(data->>'$.auto_pick.receipt_seq')
     WHERE ` + autoPickFiredWhere + ` AND data->>'$.auto_pick.receipt_seq' IS NOT NULL;
 CREATE INDEX IF NOT EXISTS entries_watch_batch ON entries(` + watchEntryBatchExpr + `)

@@ -136,6 +136,13 @@ test("empty search across all scopes shows recent content or tailored empty stat
   await browseMore.click();
   await page.waitForFunction((prev) => document.querySelectorAll("#super-search-list [role=option]").length > prev, countBeforeMore);
   assert.equal(await groups.count(), 1, "appending older browse page must keep a single Recent heading");
+  // Verify full-time tooltips across all loaded rows are non-increasing (zero cross-page time reversal).
+  const browseFullTimes = await hits(page).evaluateAll((els) =>
+    els.map((el) => el.querySelector(".ss-when")?.getAttribute("title") || "").filter(Boolean));
+  for (let i = 1; i < browseFullTimes.length; i++) {
+    assert.ok(browseFullTimes[i - 1] >= browseFullTimes[i],
+      `browse cross-page time reversal at ${i}: ${browseFullTimes[i - 1]} < ${browseFullTimes[i]}`);
+  }
 
   // Keyboard navigation steps smoothly across interleaved chat & task rows.
   await input(page).focus();
@@ -247,8 +254,16 @@ test("empty search across all scopes shows recent content or tailored empty stat
   assert.equal(await page.locator("#tr-step-pos").isVisible(), false);
   assert.equal(await preview(page).locator(".tr-turn-hit-pill").count(), 0);
 
-  // Pure bookmark filter ("is:bookmark") in main tab hides match count, preview denominator, and hit badge.
+  // Main tab empty browse also interleaves saved bookmarks by descending timestamp under the single "最近" heading.
   await page.locator('[data-search-scope="main"]').click();
+  await hits(page).first().waitFor();
+  assert.deepEqual(await groups.allTextContents(), ["最近"]);
+  assert.equal(await hits(page).first().evaluate((el) => el.classList.contains("is-bm")), true,
+    "newly saved bookmark must appear at top of empty main browse by timestamp");
+  assert.ok(await page.locator("#super-search-list .ss-item.is-task").count() > 0);
+  assert.ok(await page.locator("#super-search-list .ss-item.is-chat").count() > 0);
+
+  // Pure bookmark filter ("is:bookmark") in main tab hides match count, preview denominator, and hit badge.
   await input(page).fill("is:bookmark");
   await hits(page).first().waitFor();
   assert.equal(await page.locator("#super-search-meta").textContent(), "");

@@ -90,7 +90,58 @@ func workerSearchTime(w Worker, endedAt time.Time) time.Time {
 	return at
 }
 
-func (s *Server) searchWorkerTasks(q string, mode workerSearchMode) []WorkerSearchHit {
+func workerSearchEffectiveStatus(w Worker) string {
+	status := workerDisplayStatus(&w)
+	if status == "blocked" && w.quietAsk {
+		return "working"
+	}
+	if status == "blocked" && w.askMuted {
+		return "muted-wait"
+	}
+	if rec := w.recovery(); rec != "" && (status == "idle" || status == "done" || status == "unknown") {
+		return rec
+	}
+	return status
+}
+
+func workerSearchMatchesStatus(filter string, w Worker, hasHistoryID bool) bool {
+	switch strings.ToLower(strings.TrimSpace(filter)) {
+	case "":
+		return true
+	case "history":
+		return hasHistoryID
+	case "ended":
+		if w.Ended || hasHistoryID {
+			return true
+		}
+		switch workerSearchEffectiveStatus(w) {
+		case "done", "gone", "failed":
+			return true
+		default:
+			return false
+		}
+	case "blocked":
+		if w.Ended || hasHistoryID {
+			return false
+		}
+		st := workerSearchEffectiveStatus(w)
+		return st == "blocked" || st == "muted-wait"
+	case "active":
+		if w.Ended || hasHistoryID {
+			return false
+		}
+		switch workerSearchEffectiveStatus(w) {
+		case "done", "gone", "failed", "blocked", "muted-wait":
+			return false
+		default:
+			return true
+		}
+	default:
+		return true
+	}
+}
+
+func (s *Server) searchWorkerTasks(q string, mode workerSearchMode, statusFilter string) []WorkerSearchHit {
 	s.sup.mu.Lock()
 	var candidates []Worker
 	for _, worker := range s.sup.st.Workers {
@@ -168,6 +219,9 @@ func (s *Server) searchWorkerTasks(q string, mode workerSearchMode) []WorkerSear
 		case w.PaneID != "":
 			hit.Title, hit.PaneID = cmp.Or(workerSearchTitle(w), w.Name), w.PaneID
 		default:
+			continue
+		}
+		if !workerSearchMatchesStatus(statusFilter, w, hit.HistoryID != "") {
 			continue
 		}
 		hit.At = workerSearchTime(w, endedAt)

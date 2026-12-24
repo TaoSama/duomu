@@ -2474,7 +2474,9 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         const sn = rawQ ? (snipOf(cleanOne(e, false)) ?? snipOf(cleanOne(e, true))) : snipOf(cleanOne(e, false), []);
         if (sn !== null) hits.push({ id: e.id, role: e.role, at: e.at, snippet: sn });
       }
-      hits.sort((a, b) => new Date(b.at) - new Date(a.at));
+      const idN = (id) => Number(id?.slice(1)) || 0;
+      const taskStatus = (q.get("task_status") || "").trim().toLowerCase();
+      hits.sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0) || idN(b.id) - idN(a.id) || String(b.id).localeCompare(String(a.id)));
       const latestTime = (...vals) => {
         let best = "", bestMs = 0;
         for (const v of vals) {
@@ -2483,12 +2485,24 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         }
         return best;
       };
+      const matchesTaskStatus = (w, live, ended) => {
+        if (!taskStatus) return true;
+        if (taskStatus === "history") return !!ended;
+        const st = w.recovery && ["idle", "done", "unknown"].includes(live?.status || w.status) ? w.recovery : (live?.status || w.status);
+        const isEnded = !!(w.ended || ended || ["done", "gone", "failed"].includes(st));
+        if (taskStatus === "ended") return isEnded;
+        const isBlocked = !isEnded && (st === "blocked" || st === "muted-wait");
+        if (taskStatus === "blocked") return isBlocked;
+        if (taskStatus === "active") return !isEnded && !isBlocked;
+        return true;
+      };
       const rawTasks = !withWorkers ? [] : workers.flatMap((w) => {
         if (w.conv || (w.thread && w.thread !== "chat:main")) return [];
         if (legacyOnly && !w.ended) return [];
         const live = !w.ended && agents.find((a) => a.pane_id === w.pane_id);
         const ended = w.ended && history.find((h) => h.name === w.name && h.session === w.session);
         if (!live && !ended) return [];
+        if (!matchesTaskStatus(w, live, ended)) return [];
         const title = live?.topic || ended?.title || w.name;
         const brief = [w.name !== title ? w.name : "", w.task].filter(Boolean).join(" · ");
         if (snipOf([title, brief].join(" · "), taskTerms) === null) return [];

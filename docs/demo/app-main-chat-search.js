@@ -119,12 +119,23 @@ duomuApp.register(function* (shared) {
     return !!hit && !hit.href && !hit.bookmark;
   }
 
+  function oldestHit(list) {
+    let min = null;
+    for (const item of list) {
+      if (!min || compareMainHits(item, min) > 0) min = item;
+    }
+    return min;
+  }
+
+  function isBeforeFloor(item, state) {
+    return !state.chatHasMore || !state.floorHit || compareMainHits(item, state.floorHit) <= 0;
+  }
+
   function emitMainPage(state, pageSize, group, error) {
-    const threshold = state.chatHasMore ? state.floorTs : -1;
     const eligibleNonChat = [];
     const stillHeldNonChat = [];
     for (const item of state.heldNonChat) {
-      if (threshold < 0 || hitTime(item) >= threshold) eligibleNonChat.push(item);
+      if (isBeforeFloor(item, state)) eligibleNonChat.push(item);
       else stillHeldNonChat.push(item);
     }
     const candidates = [...state.pendingChat, ...eligibleNonChat].sort(compareMainHits);
@@ -171,9 +182,8 @@ duomuApp.register(function* (shared) {
     const group = browse ? "search.groupRecent" : "";
 
     if (pageState && typeof pageState === "object") {
-      const threshold = pageState.chatHasMore ? pageState.floorTs : -1;
       const eligibleCount = pageState.pendingChat.length + pageState.heldNonChat.filter(
-        (item) => threshold < 0 || hitTime(item) >= threshold
+        (item) => isBeforeFloor(item, pageState)
       ).length;
       if (!pageState.chatHasMore || eligibleCount >= pageSize) {
         return emitMainPage(pageState, pageSize, group, false);
@@ -203,14 +213,20 @@ duomuApp.register(function* (shared) {
         newMessages.push({ ...msg, key });
       }
       const chatHasMore = !!(data?.has_more && data?.next_cursor);
-      const batchFloor = newMessages.length ? Math.min(...newMessages.map(hitTime)) : pageState.floorTs;
-      const nextFloor = pageState.floorTs > 0 && batchFloor > 0 ? Math.min(pageState.floorTs, batchFloor) : batchFloor;
+      const batchFloor = oldestHit(newMessages);
+      const nextFloor = !chatHasMore
+        ? null
+        : !pageState.floorHit
+          ? batchFloor
+          : !batchFloor
+            ? pageState.floorHit
+            : (compareMainHits(batchFloor, pageState.floorHit) > 0 ? batchFloor : pageState.floorHit);
       const updatedState = {
         ...pageState,
         pendingChat: [...pageState.pendingChat, ...newMessages],
         chatHasMore,
         chatCursor: chatHasMore ? data.next_cursor : "",
-        floorTs: chatHasMore ? nextFloor : 0,
+        floorHit: nextFloor,
         chatTotal: Math.max(pageState.chatTotal, data?.total ?? 0),
         seenKeys,
       };
@@ -219,7 +235,10 @@ duomuApp.register(function* (shared) {
 
     const params = new URLSearchParams({ q: textQ, limit: String(pageSize), workers: "1" });
     if (browse) params.set("browse", "1");
-    if (parsed.status) params.set("task_q", parsed.textQuery);
+    if (parsed.status) {
+      params.set("task_q", parsed.textQuery);
+      params.set("task_status", parsed.status);
+    }
     if (typeof pageState === "string" && pageState) params.set("cursor", pageState);
     let data, error;
     try {
@@ -231,7 +250,7 @@ duomuApp.register(function* (shared) {
     const localTasks = localTaskMatches(parsed.textQuery);
     const allTasks = taskHits([...(data?.workers || []), ...localTasks], parsed)
       .map((task) => ({ ...task, key: "task:" + task.href }));
-    const bookmarkHits = (browse || pureStatusFilter)
+    const bookmarkHits = pureStatusFilter
       ? []
       : shared.matchBookmarksForSearch(q).map((bookmark) => ({ bookmark, key: "bookmark:" + bookmark.id }));
     const seenKeys = new Set();
@@ -244,13 +263,13 @@ duomuApp.register(function* (shared) {
     }
     const nonChat = [...bookmarkHits, ...allTasks].sort(compareMainHits);
     const chatHasMore = !!(data?.has_more && data?.next_cursor);
-    const floorTs = chatHasMore && messages.length ? Math.min(...messages.map(hitTime)) : 0;
+    const floorHit = chatHasMore ? oldestHit(messages) : null;
     const state = {
       pendingChat: messages,
       heldNonChat: nonChat,
       chatCursor: chatHasMore ? data.next_cursor : "",
       chatHasMore,
-      floorTs,
+      floorHit,
       chatTotal: data?.total ?? messages.length,
       nonChatTotal: nonChat.length,
       seenKeys,

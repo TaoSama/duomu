@@ -325,15 +325,16 @@ func (s *Server) superSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if query.Get("workers") == "1" && normalizeSearchScope(scope) == searchScopeChat && (thread == "" || thread == mainThread) {
+		taskStatus := query.Get("task_status")
 		switch {
 		case query.Has("task_q"):
-			result.Workers = s.searchWorkerTasks(query.Get("task_q"), workerSearchQuery)
+			result.Workers = s.searchWorkerTasks(query.Get("task_q"), workerSearchQuery, taskStatus)
 		case result.Query != "":
-			result.Workers = s.searchWorkerTasks(result.Query, workerSearchQuery)
+			result.Workers = s.searchWorkerTasks(result.Query, workerSearchQuery, taskStatus)
 		case browse:
-			result.Workers = s.searchWorkerTasks("", workerSearchBrowse)
+			result.Workers = s.searchWorkerTasks("", workerSearchBrowse, taskStatus)
 		default:
-			result.Workers = s.searchWorkerTasks("", workerSearchLegacyOnly)
+			result.Workers = s.searchWorkerTasks("", workerSearchLegacyOnly, taskStatus)
 		}
 	}
 	writeJSON(w, 200, result)

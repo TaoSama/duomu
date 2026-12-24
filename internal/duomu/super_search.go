@@ -188,6 +188,39 @@ func encodeSearchCursor(offset int) string {
 	return base64.RawURLEncoding.EncodeToString([]byte("o:" + strconv.Itoa(offset)))
 }
 
+func encodeChatSearchCursor(ts, n int64, docID string) string {
+	if docID == "" {
+		return ""
+	}
+	raw := "c:" + strconv.FormatInt(ts, 10) + ":" + strconv.FormatInt(n, 10) + ":" + docID
+	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+}
+
+func decodeChatSearchCursor(raw string) (int64, int64, string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, 0, "", false
+	}
+	b, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return 0, 0, "", false
+	}
+	rest, ok := strings.CutPrefix(string(b), "c:")
+	if !ok {
+		return 0, 0, "", false
+	}
+	parts := strings.SplitN(rest, ":", 3)
+	if len(parts) != 3 || parts[2] == "" {
+		return 0, 0, "", false
+	}
+	ts, err1 := strconv.ParseInt(parts[0], 10, 64)
+	n, err2 := strconv.ParseInt(parts[1], 10, 64)
+	if err1 != nil || err2 != nil {
+		return 0, 0, "", false
+	}
+	return ts, n, parts[2], true
+}
+
 func decodeSearchCursor(raw string) int {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -287,42 +320,63 @@ type searchQueryPlan struct {
 	loose     bool
 }
 
-const browseEntriesThreadSQL = `SELECT data, n FROM entries
+const browseEntriesThreadSQL = `SELECT data, at, n FROM entries
 	WHERE thread = ?
-	  AND n < ?
+	  AND (at, n) < (?, ?)
 	  AND json_valid(data)
 	  AND data->>'role' IN ('user', 'collie')
 	  AND COALESCE(json_extract(data, '$.removed'), 0) = 0
-	ORDER BY n DESC
+	ORDER BY at DESC, n DESC
 	LIMIT ?`
 
-func encodeBrowseCursor(beforeN int64) string {
-	if beforeN <= 0 {
-		return ""
-	}
-	return base64.RawURLEncoding.EncodeToString([]byte("n:" + strconv.FormatInt(beforeN, 10)))
+type browseCursorBound struct {
+	hasCursor bool
+	atSec     int64
+	atMs      int64
+	n         int64
 }
 
-func decodeBrowseCursor(raw string) int64 {
+func encodeBrowseCursor(atSec, atMs, n int64) string {
+	if n <= 0 {
+		return ""
+	}
+	raw := "t:" + strconv.FormatInt(atSec, 10) + ":" + strconv.FormatInt(atMs, 10) + ":" + strconv.FormatInt(n, 10)
+	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+}
+
+func decodeBrowseCursor(raw string) browseCursorBound {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return math.MaxInt64
+		return browseCursorBound{atSec: math.MaxInt64, atMs: math.MaxInt64, n: math.MaxInt64}
 	}
 	if b, err := base64.RawURLEncoding.DecodeString(raw); err == nil {
-		if s := strings.TrimPrefix(string(b), "n:"); s != string(b) {
-			if n, err := strconv.ParseInt(s, 10, 64); err == nil && n > 0 {
-				return n
+		s := string(b)
+		if rest, ok := strings.CutPrefix(s, "t:"); ok {
+			parts := strings.Split(rest, ":")
+			if len(parts) == 3 {
+				atSec, err1 := strconv.ParseInt(parts[0], 10, 64)
+				atMs, err2 := strconv.ParseInt(parts[1], 10, 64)
+				n, err3 := strconv.ParseInt(parts[2], 10, 64)
+				if err1 == nil && err2 == nil && err3 == nil && n > 0 {
+					return browseCursorBound{hasCursor: true, atSec: atSec, atMs: atMs, n: n}
+				}
 			}
 		}
 	}
-	if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
-		return n
+	return browseCursorBound{atSec: math.MaxInt64, atMs: math.MaxInt64, n: math.MaxInt64}
+}
+
+func entryTimeMS(e *Entry) int64 {
+	if e == nil || e.At.IsZero() {
+		return 0
 	}
-	return math.MaxInt64
+	return e.At.UnixMilli()
 }
 
 type browseEntryItem struct {
 	entry *Entry
+	atSec int64
+	atMs  int64
 	n     int64
 }
 
@@ -334,9 +388,10 @@ func browseThreadMatch(entryThread, wantThread string) bool {
 }
 
 // BrowseChat returns recent indexable messages in one conversation thread,
-// newest first, via reverse index seeks on partial index
-// entries_search_thread_n(thread, n) merged with in-memory entries (skipping
-// timeline events and removed rows without full-table scan, temp B-tree, or COUNT(*)).
+// ordered strictly by (at DESC, n DESC, id DESC) via reverse index seeks on
+// partial index entries_search_thread_at_n(thread, at, n) merged with in-memory
+// entries (skipping timeline events and removed rows without full-table scan,
+// temp B-tree, or COUNT(*)).
 func (sp *Super) BrowseChat(thread string, limit int, cursor string) (SearchResult, error) {
 	rawThread := strings.TrimSpace(thread)
 	if rawThread == "" {
@@ -351,7 +406,7 @@ func (sp *Super) BrowseChat(thread string, limit int, cursor string) (SearchResu
 	if sp == nil || sp.db == nil {
 		return out, nil
 	}
-	beforeN := decodeBrowseCursor(cursor)
+	bound := decodeBrowseCursor(cursor)
 	memByID := sp.searchMemEntries()
 	memItems := make([]browseEntryItem, 0, len(memByID))
 	for _, e := range memByID {
@@ -359,12 +414,22 @@ func (sp *Super) BrowseChat(thread string, limit int, cursor string) (SearchResu
 			continue
 		}
 		n := idNum(e.ID)
-		if n <= 0 || n >= beforeN {
+		if n <= 0 {
 			continue
 		}
-		memItems = append(memItems, browseEntryItem{entry: e, n: n})
+		atSec := e.At.Unix()
+		if bound.hasCursor && atSec > bound.atSec {
+			continue
+		}
+		memItems = append(memItems, browseEntryItem{entry: e, atSec: atSec, atMs: entryTimeMS(e), n: n})
 	}
 	slices.SortFunc(memItems, func(a, b browseEntryItem) int {
+		if order := cmp.Compare(b.atSec, a.atSec); order != 0 {
+			return order
+		}
+		if order := cmp.Compare(b.atMs, a.atMs); order != 0 {
+			return order
+		}
 		if order := cmp.Compare(b.n, a.n); order != 0 {
 			return order
 		}
@@ -373,11 +438,12 @@ func (sp *Super) BrowseChat(thread string, limit int, cursor string) (SearchResu
 	memIdx := 0
 
 	type dbArm struct {
-		thread string
-		before int64
-		buf    []browseEntryItem
-		idx    int
-		done   bool
+		thread   string
+		beforeAt int64
+		beforeN  int64
+		buf      []browseEntryItem
+		idx      int
+		done     bool
 	}
 	armThreads := []string{rawThread}
 	if rawThread == mainThread {
@@ -385,42 +451,43 @@ func (sp *Super) BrowseChat(thread string, limit int, cursor string) (SearchResu
 	}
 	arms := make([]dbArm, len(armThreads))
 	for i, th := range armThreads {
-		arms[i] = dbArm{thread: th, before: beforeN}
+		arms[i] = dbArm{thread: th, beforeAt: bound.atSec, beforeN: math.MaxInt64}
 	}
 	batchSize := max(limit*2, 16)
 	refill := func(arm *dbArm) error {
 		if arm.done || arm.idx < len(arm.buf) {
 			return nil
 		}
-		rows, err := sp.db.Query(browseEntriesThreadSQL, arm.thread, arm.before, batchSize)
+		rows, err := sp.db.Query(browseEntriesThreadSQL, arm.thread, arm.beforeAt, arm.beforeN, batchSize)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		arm.buf = arm.buf[:0]
 		arm.idx = 0
-		var lastN int64
+		var lastAt, lastN int64
 		count := 0
 		for rows.Next() {
 			var raw string
-			var n int64
-			if err := rows.Scan(&raw, &n); err != nil {
+			var dbAt, n int64
+			if err := rows.Scan(&raw, &dbAt, &n); err != nil {
 				return err
 			}
 			count++
-			lastN = n
+			lastAt, lastN = dbAt, n
 			var e Entry
 			if json.Unmarshal([]byte(raw), &e) == nil && e.ID != "" {
-				arm.buf = append(arm.buf, browseEntryItem{entry: &e, n: n})
+				arm.buf = append(arm.buf, browseEntryItem{entry: &e, atSec: dbAt, atMs: entryTimeMS(&e), n: n})
 			}
 		}
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		if count < batchSize || lastN <= 1 {
+		if count < batchSize {
 			arm.done = true
 		} else {
-			arm.before = lastN
+			arm.beforeAt = lastAt
+			arm.beforeN = lastN
 		}
 		return nil
 	}
@@ -429,11 +496,11 @@ func (sp *Super) BrowseChat(thread string, limit int, cursor string) (SearchResu
 	collected := make([]browseEntryItem, 0, limit+1)
 	target := limit + 1
 	for len(collected) < target {
-		bestSource := -1 // -2 = mem, >=0 = db arm index
-		var best browseEntryItem
+		hasNext := false
+		var curAtSec int64
 		if memIdx < len(memItems) {
-			bestSource = -2
-			best = memItems[memIdx]
+			hasNext = true
+			curAtSec = memItems[memIdx].atSec
 		}
 		for i := range arms {
 			if err := refill(&arms[i]); err != nil {
@@ -442,32 +509,80 @@ func (sp *Super) BrowseChat(thread string, limit int, cursor string) (SearchResu
 			if arms[i].idx >= len(arms[i].buf) {
 				continue
 			}
-			cand := arms[i].buf[arms[i].idx]
-			if bestSource == -1 || cand.n > best.n || (cand.n == best.n && cand.entry.ID > best.entry.ID) {
-				bestSource = i
-				best = cand
+			candAt := arms[i].buf[arms[i].idx].atSec
+			if !hasNext || candAt > curAtSec {
+				hasNext = true
+				curAtSec = candAt
 			}
 		}
-		if bestSource == -1 {
+		if !hasNext {
 			break
 		}
-		if bestSource == -2 {
+
+		// Drain all entries sharing curAtSec so sub-second timestamps within one
+		// second sort strictly by (atMs DESC, n DESC, id DESC) across page edges.
+		var bucket []browseEntryItem
+		for memIdx < len(memItems) && memItems[memIdx].atSec == curAtSec {
+			item := memItems[memIdx]
 			memIdx++
-		} else {
-			arms[bestSource].idx++
+			if seen[item.entry.ID] {
+				continue
+			}
+			seen[item.entry.ID] = true
+			if !searchEntryIndexable(item.entry) || !browseThreadMatch(item.entry.Thread, rawThread) {
+				continue
+			}
+			bucket = append(bucket, item)
 		}
-		if seen[best.entry.ID] {
+		for i := range arms {
+			for {
+				if err := refill(&arms[i]); err != nil {
+					return out, fmt.Errorf("browse entries: %w", err)
+				}
+				if arms[i].idx >= len(arms[i].buf) || arms[i].buf[arms[i].idx].atSec != curAtSec {
+					break
+				}
+				item := arms[i].buf[arms[i].idx]
+				arms[i].idx++
+				if seen[item.entry.ID] {
+					continue
+				}
+				seen[item.entry.ID] = true
+				e := item.entry
+				if mem := memByID[e.ID]; mem != nil {
+					e = mem
+					item.entry = e
+					item.atMs = entryTimeMS(e)
+				}
+				if !searchEntryIndexable(e) || !browseThreadMatch(e.Thread, rawThread) {
+					continue
+				}
+				bucket = append(bucket, item)
+			}
+		}
+		if len(bucket) == 0 {
 			continue
 		}
-		seen[best.entry.ID] = true
-		e := best.entry
-		if mem := memByID[e.ID]; mem != nil {
-			e = mem
+		slices.SortFunc(bucket, func(a, b browseEntryItem) int {
+			if order := cmp.Compare(b.atMs, a.atMs); order != 0 {
+				return order
+			}
+			if order := cmp.Compare(b.n, a.n); order != 0 {
+				return order
+			}
+			return cmp.Compare(b.entry.ID, a.entry.ID)
+		})
+		for _, item := range bucket {
+			if bound.hasCursor && curAtSec == bound.atSec {
+				if item.atMs > bound.atMs || (item.atMs == bound.atMs && item.n >= bound.n) {
+					continue
+				}
+			}
+			collected = append(collected, item)
+			if len(collected) >= target {
+				break
+			}
 		}
-		if !searchEntryIndexable(e) || !browseThreadMatch(e.Thread, rawThread) {
-			continue
-		}
-		collected = append(collected, browseEntryItem{entry: e, n: best.n})
 	}
 
 	hasMore := false
@@ -493,7 +608,8 @@ func (sp *Super) BrowseChat(thread string, limit int, cursor string) (SearchResu
 	out.Total = len(hits)
 	out.HasMore = hasMore
 	if hasMore && len(collected) > 0 {
-		out.NextCursor = encodeBrowseCursor(collected[len(collected)-1].n)
+		last := collected[len(collected)-1]
+		out.NextCursor = encodeBrowseCursor(last.atSec, last.atMs, last.n)
 	}
 	return out, nil
 }
@@ -574,7 +690,7 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 	}
 
 	nowMS := time.Now().UnixMilli()
-	chatOrderSQL := "d.ts DESC, CAST(COALESCE(json_extract(d.route_json,'$.n'), 0) AS INTEGER) DESC, d.id DESC"
+	chatOrderSQL := "d.ts DESC, CAST(COALESCE(json_extract(d.route_json,'$.n'), 0) AS INTEGER) DESC, d.doc_id DESC"
 	makeFTSPlan := func(m string, loose bool) searchQueryPlan {
 		p := searchQueryPlan{
 			fromWhere: `FROM search_fts JOIN search_docs d NOT INDEXED ON d.id = search_fts.rowid WHERE search_fts MATCH ?` + whereSQL,
@@ -583,7 +699,7 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 			orderSQL:  chatOrderSQL,
 			loose:     loose,
 		}
-		if scope != searchScopeChat || loose {
+		if scope != searchScopeChat {
 			p.orderSQL = searchRankExpr() + " DESC, d.ts DESC, d.id DESC"
 			p.orderArgs = []any{nowMS}
 		}
@@ -685,11 +801,6 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 		return out, nil
 	}
 
-	offset := decodeSearchCursor(cursor)
-	baseArgs := append(append([]any{}, plan.args...), plan.orderArgs...)
-	pageSQL := `SELECT d.doc_id,d.kind,d.title,d.body,d.meta,d.route_json,d.ts,d.boost,` +
-		plan.rankExpr + ` AS rank ` + plan.fromWhere + ` ORDER BY ` + plan.orderSQL + ` LIMIT ? OFFSET ?`
-
 	memByID := map[string]*Entry{}
 	var suppressed map[string]bool
 	if scope == searchScopeChat || scope == searchScopeAll {
@@ -705,15 +816,102 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 		return out, nil
 	}
 
-	var hits []SearchHit
-	var hitOffsets []int
-	cur := offset
 	target := limit + 1
 	fetchSize := limit + 1
 	if fetchSize < 8 {
 		fetchSize = 8
 	}
 	const maxSearchFetchBatch = 256
+
+	if scope == searchScopeChat {
+		boundTS, boundN, boundDocID, hasKeyset := decodeChatSearchCursor(cursor)
+		if strings.TrimSpace(cursor) == "" || hasKeyset {
+			type chatRowKey struct {
+				ts    int64
+				n     int64
+				docID string
+			}
+			rowKey := func(r searchRawRow) chatRowKey {
+				var route struct {
+					N int64 `json:"n"`
+				}
+				_ = json.Unmarshal([]byte(r.routeJSON), &route)
+				return chatRowKey{ts: r.ts, n: route.N, docID: r.docID}
+			}
+			baseSelect := `SELECT d.doc_id,d.kind,d.title,d.body,d.meta,d.route_json,d.ts,d.boost,` + plan.rankExpr + ` AS rank ` + plan.fromWhere
+			keysetPredicate := ` AND (d.ts, CAST(COALESCE(json_extract(d.route_json,'$.n'), 0) AS INTEGER), d.doc_id) < (?, ?, ?)`
+			var hits []SearchHit
+			var hitKeys []chatRowKey
+			hasBound := hasKeyset
+			curTS, curN, curDocID := boundTS, boundN, boundDocID
+			for len(hits) < target {
+				var qSQL string
+				var args []any
+				if hasBound {
+					qSQL = baseSelect + keysetPredicate + ` ORDER BY ` + plan.orderSQL + ` LIMIT ?`
+					args = make([]any, 0, len(plan.args)+4)
+					args = append(args, plan.args...)
+					args = append(args, curTS, curN, curDocID, fetchSize)
+				} else {
+					qSQL = baseSelect + ` ORDER BY ` + plan.orderSQL + ` LIMIT ?`
+					args = make([]any, 0, len(plan.args)+1)
+					args = append(args, plan.args...)
+					args = append(args, fetchSize)
+				}
+				rows, err := sp.searchRows(qSQL, args)
+				if err != nil {
+					return out, fmt.Errorf("search rows: %w", err)
+				}
+				if len(rows) == 0 {
+					break
+				}
+				batch, srcRows := sp.hydrateSearchRows(rows, terms, memByID, suppressed)
+				for i, h := range batch {
+					hits = append(hits, h)
+					hitKeys = append(hitKeys, rowKey(rows[srcRows[i]]))
+					if len(hits) >= target {
+						break
+					}
+				}
+				lastRaw := rowKey(rows[len(rows)-1])
+				hasBound = true
+				curTS, curN, curDocID = lastRaw.ts, lastRaw.n, lastRaw.docID
+				if len(rows) < fetchSize {
+					break
+				}
+				if len(batch) == 0 && fetchSize < maxSearchFetchBatch {
+					fetchSize = min(fetchSize*2, maxSearchFetchBatch)
+				}
+			}
+			hasMore := false
+			if len(hits) > limit {
+				hasMore = true
+				hits = hits[:limit]
+				hitKeys = hitKeys[:limit]
+			}
+			total := effectiveTotal
+			if !hasKeyset && !hasMore {
+				total = len(hits)
+			}
+			out.Results = hits
+			out.Total = total
+			out.HasMore = hasMore
+			if hasMore && len(hitKeys) > 0 {
+				last := hitKeys[len(hitKeys)-1]
+				out.NextCursor = encodeChatSearchCursor(last.ts, last.n, last.docID)
+			}
+			return out, nil
+		}
+	}
+
+	offset := decodeSearchCursor(cursor)
+	baseArgs := append(append([]any{}, plan.args...), plan.orderArgs...)
+	pageSQL := `SELECT d.doc_id,d.kind,d.title,d.body,d.meta,d.route_json,d.ts,d.boost,` +
+		plan.rankExpr + ` AS rank ` + plan.fromWhere + ` ORDER BY ` + plan.orderSQL + ` LIMIT ? OFFSET ?`
+
+	var hits []SearchHit
+	var hitOffsets []int
+	cur := offset
 	for len(hits) < target && cur < count {
 		args := append(append([]any{}, baseArgs...), fetchSize, cur)
 		rows, err := sp.searchRows(pageSQL, args)
