@@ -10,10 +10,63 @@ duomuApp.register(function* (shared) {
   };
 
   const taskQuery = globalThis.duomuSearchTaskQuery;
-  const recentActiveTaskLimit = 5;
-  const recentChatLimit = 10;
-  const recentArchivedTaskLimit = 3;
+  const browsePageSize = 20;
+  const searchPageSize = 30;
   const highlightSnippet = (text, q) => duomuTranscriptSearchModel.highlightTermsHTML(text || "", q, false, shared.esc);
+
+  function parseTimestamp(raw) {
+    if (typeof raw === "number") return Number.isFinite(raw) && raw > 0 ? raw : 0;
+    if (!raw) return 0;
+    const ms = Date.parse(raw);
+    return Number.isFinite(ms) && ms > 0 ? ms : 0;
+  }
+
+  function latestTimestamp(...values) {
+    let best = 0;
+    for (const v of values) {
+      const ms = parseTimestamp(v);
+      if (ms > best) best = ms;
+    }
+    return best;
+  }
+
+  function hitTime(hit) {
+    if (!hit) return 0;
+    if (hit.bookmark) {
+      return parseTimestamp(hit.bookmark.created_at)
+        || parseTimestamp(hit.bookmark.updated_at)
+        || parseTimestamp(hit.bookmark.source_at);
+    }
+    return parseTimestamp(hit.at);
+  }
+
+  function entrySeq(id) {
+    const m = String(id || "").match(/(\d+)$/);
+    return m ? Number(m[1]) : 0;
+  }
+
+  function hitTieKey(hit) {
+    if (!hit) return "";
+    if (hit.bookmark) return "bookmark:" + String(hit.bookmark.id || hit.key || "");
+    if (hit.href) return "task:" + String(hit.href || hit.key || "");
+    const seq = entrySeq(hit.id);
+    return "chat:" + String(seq).padStart(16, "0") + ":" + String(hit.id || hit.key || "");
+  }
+
+  function compareMainHits(a, b) {
+    const diff = hitTime(b) - hitTime(a);
+    if (diff !== 0) return diff;
+    const ka = hitTieKey(a), kb = hitTieKey(b);
+    return kb > ka ? 1 : kb < ka ? -1 : 0;
+  }
+
+  function taskStatusLabel(hit) {
+    if (hit.statusKind === "archived") return globalThis.DuomuI18n?.t("search.taskStatusArchived") ?? "已归档";
+    if (hit.statusKind === "ended") return globalThis.DuomuI18n?.t("chat.wstate.ended") ?? "已结束";
+    if (hit.statusKind === "recovery") return shared.STATUS_LABEL?.[hit.statusCode] || hit.status || "";
+    if (hit.statusKind === "open") return globalThis.DuomuI18n?.t("search.taskOpen") ?? "会话打开中";
+    return hit.status || "";
+  }
 
   const localTaskMatches = (q) => {
     const words = String(q || "").toLowerCase().split(/\s+/).filter(Boolean);
@@ -24,7 +77,14 @@ duomuApp.register(function* (shared) {
       const label = live.topic || w.name;
       const text = (label + " " + w.name).toLowerCase();
       return words.every((word) => text.includes(word))
-        ? [{ name: w.name, title: label, at: w.created_at, snippet: w.name, pane_id: live.pane_id, session: live.session }]
+        ? [{
+          name: w.name,
+          title: label,
+          at: latestTimestamp(w.created_at, w.report_at, w.busy_since, w.ended_at),
+          snippet: w.name,
+          pane_id: live.pane_id,
+          session: live.session,
+        }]
         : [];
     });
   };
@@ -34,7 +94,7 @@ duomuApp.register(function* (shared) {
     const panes = new Map(shared.state.agents.filter((a) => !a.hub).map((a) => [a.pane_id, a]));
     const active = new Map(shared.sup.workers.filter((w) => !w.ended).map((w) => [w.name, w]));
     const seen = new Set();
-    const hits = workers.flatMap((w) => {
+    return workers.flatMap((w) => {
       const live = panes.get(w.pane_id);
       if (!w.history_id && (!live || live.name !== w.name || (w.session && live.session && w.session !== live.session))) return [];
       const href = w.history_id ? "#/h/" + encodeURIComponent(w.history_id) : "#/p/" + encodeURIComponent(w.pane_id);
@@ -42,23 +102,63 @@ duomuApp.register(function* (shared) {
       seen.add(href);
       const worker = active.get(w.name), status = worker && (0, shared.workerStatus)(worker, live);
       const ended = w.history_id || worker?.ended;
-      const state = w.history_id
-        ? ((recent || filter === "history") ? (globalThis.DuomuI18n?.t("search.taskStatusArchived") ?? "已归档") : (globalThis.DuomuI18n?.t("chat.wstate.ended") ?? "已结束"))
-        : (0, shared.recoveryStatus)(status) ? shared.STATUS_LABEL[status] : (globalThis.DuomuI18n?.t("search.taskOpen") ?? "会话打开中");
-      return [{ ...w, href, status: state, bucket: taskQuery.bucket(status, ended) }];
+      let statusKind = "open", statusCode = "";
+      if (w.history_id) {
+        statusKind = (recent || filter === "history") ? "archived" : "ended";
+      } else if ((0, shared.recoveryStatus)(status)) {
+        statusKind = "recovery";
+        statusCode = status;
+      }
+      const hit = { ...w, href, statusKind, statusCode, bucket: taskQuery.bucket(status, ended) };
+      hit.status = taskStatusLabel(hit);
+      return [hit];
     }).filter((task) => taskQuery.matches(filter, task));
-    if (recent) {
-      return hits.sort((a, b) => (+new Date(b.at) || 0) - (+new Date(a.at) || 0));
-    }
-    return hits;
   };
 
-  async function searchMainChat(q, scope, signal, cursor = "") {
+  function isChatHit(hit) {
+    return !!hit && !hit.href && !hit.bookmark;
+  }
+
+  function emitMainPage(state, pageSize, group, error) {
+    const threshold = state.chatHasMore ? state.floorTs : -1;
+    const eligibleNonChat = [];
+    const stillHeldNonChat = [];
+    for (const item of state.heldNonChat) {
+      if (threshold < 0 || hitTime(item) >= threshold) eligibleNonChat.push(item);
+      else stillHeldNonChat.push(item);
+    }
+    const candidates = [...state.pendingChat, ...eligibleNonChat].sort(compareMainHits);
+    const slice = candidates.slice(0, pageSize);
+    const overflow = candidates.slice(pageSize);
+    const nextPendingChat = [];
+    const overflowNonChat = [];
+    for (const item of overflow) {
+      if (isChatHit(item)) nextPendingChat.push(item);
+      else overflowNonChat.push(item);
+    }
+    const nextHeldNonChat = [...overflowNonChat, ...stillHeldNonChat].sort(compareMainHits);
+    const hits = group ? slice.map((item) => ({ ...item, group })) : slice;
+    const hasMore = !!(state.chatHasMore || nextPendingChat.length || nextHeldNonChat.length);
+    const nextCursor = hasMore ? {
+      ...state,
+      pendingChat: nextPendingChat,
+      heldNonChat: nextHeldNonChat,
+    } : "";
+    return {
+      hits,
+      total: state.nonChatTotal + state.chatTotal,
+      cursor: nextCursor,
+      hasMore,
+      error,
+    };
+  }
+
+  async function searchMainChat(q, scope, signal, pageState = "") {
     const bookmarkQuery = shared.parseBookmarkSearchQuery(q);
     const onlyBookmarks = scope === "bookmarks" || bookmarkQuery.onlyBookmark;
     const parsed = taskQuery.parse(onlyBookmarks ? "" : q);
-    const bookmarks = shared.matchBookmarksForSearch(q);
     if (onlyBookmarks) {
+      const bookmarks = shared.matchBookmarksForSearch(q);
       const group = !q ? "search.groupAllBookmarks" : "";
       const bookmarkHits = bookmarks.map((bookmark) => ({ bookmark, key: "bookmark:" + bookmark.id, group }));
       return { hits: bookmarkHits, total: bookmarkHits.length };
@@ -67,10 +167,60 @@ duomuApp.register(function* (shared) {
     const browse = !q;
     const pureStatusFilter = !!parsed.status && !parsed.textQuery;
     const textQ = pureStatusFilter ? "" : q;
-    const params = new URLSearchParams({ q: textQ, limit: String(browse ? recentChatLimit : 30), workers: "1" });
+    const pageSize = browse ? browsePageSize : searchPageSize;
+    const group = browse ? "search.groupRecent" : "";
+
+    if (pageState && typeof pageState === "object") {
+      const threshold = pageState.chatHasMore ? pageState.floorTs : -1;
+      const eligibleCount = pageState.pendingChat.length + pageState.heldNonChat.filter(
+        (item) => threshold < 0 || hitTime(item) >= threshold
+      ).length;
+      if (!pageState.chatHasMore || eligibleCount >= pageSize) {
+        return emitMainPage(pageState, pageSize, group, false);
+      }
+      const params = new URLSearchParams({ q: textQ, limit: String(pageSize) });
+      if (browse) params.set("browse", "1");
+      if (pageState.chatCursor) params.set("cursor", pageState.chatCursor);
+      let data;
+      try {
+        data = await (0, shared.api)(`/api/super/search?${params}`, { signal });
+      } catch (err) {
+        if (signal.aborted) throw err;
+        return {
+          hits: [],
+          total: pageState.nonChatTotal + pageState.chatTotal,
+          cursor: pageState,
+          hasMore: true,
+          error: true,
+        };
+      }
+      const seenKeys = new Set(pageState.seenKeys);
+      const newMessages = [];
+      for (const msg of (data?.results || [])) {
+        const key = "chat:" + msg.id;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        newMessages.push({ ...msg, key });
+      }
+      const chatHasMore = !!(data?.has_more && data?.next_cursor);
+      const batchFloor = newMessages.length ? Math.min(...newMessages.map(hitTime)) : pageState.floorTs;
+      const nextFloor = pageState.floorTs > 0 && batchFloor > 0 ? Math.min(pageState.floorTs, batchFloor) : batchFloor;
+      const updatedState = {
+        ...pageState,
+        pendingChat: [...pageState.pendingChat, ...newMessages],
+        chatHasMore,
+        chatCursor: chatHasMore ? data.next_cursor : "",
+        floorTs: chatHasMore ? nextFloor : 0,
+        chatTotal: Math.max(pageState.chatTotal, data?.total ?? 0),
+        seenKeys,
+      };
+      return emitMainPage(updatedState, pageSize, group, false);
+    }
+
+    const params = new URLSearchParams({ q: textQ, limit: String(pageSize), workers: "1" });
     if (browse) params.set("browse", "1");
     if (parsed.status) params.set("task_q", parsed.textQuery);
-    if (!browse && cursor) params.set("cursor", cursor);
+    if (typeof pageState === "string" && pageState) params.set("cursor", pageState);
     let data, error;
     try {
       data = await (0, shared.api)(`/api/super/search?${params}`, { signal });
@@ -81,32 +231,31 @@ duomuApp.register(function* (shared) {
     const localTasks = localTaskMatches(parsed.textQuery);
     const allTasks = taskHits([...(data?.workers || []), ...localTasks], parsed)
       .map((task) => ({ ...task, key: "task:" + task.href }));
-    if (browse) {
-      const activeTasks = allTasks
-        .filter((task) => !task.history_id)
-        .sort((a, b) => (a.bucket === "ended") - (b.bucket === "ended") || (+new Date(b.at) || 0) - (+new Date(a.at) || 0))
-        .slice(0, recentActiveTaskLimit)
-        .map((task) => ({ ...task, group: "search.groupActiveTasks" }));
-      const messages = (data?.results || [])
-        .slice(0, recentChatLimit)
-        .map((msg) => ({ ...msg, key: "chat:" + msg.id, group: "search.groupRecentChat" }));
-      const archivedTasks = allTasks
-        .filter((task) => !!task.history_id)
-        .slice(0, recentArchivedTaskLimit)
-        .map((task) => ({ ...task, group: "search.groupArchivedTasks" }));
-      const hits = [...activeTasks, ...messages, ...archivedTasks];
-      return { hits, total: hits.length, cursor: "", hasMore: false, error };
-    }
-    const bookmarkHits = pureStatusFilter
+    const bookmarkHits = (browse || pureStatusFilter)
       ? []
-      : bookmarks.map((bookmark) => ({ bookmark, key: "bookmark:" + bookmark.id }));
-    const messages = (data?.results || []).map((msg) => ({ ...msg, key: "chat:" + msg.id }));
-    return {
-      hits: [...bookmarkHits, ...allTasks, ...messages],
-      total: bookmarkHits.length + allTasks.length + (data?.total ?? messages.length),
-      cursor: data?.next_cursor || "", hasMore: !!data?.has_more && !!data?.next_cursor,
-      error,
+      : shared.matchBookmarksForSearch(q).map((bookmark) => ({ bookmark, key: "bookmark:" + bookmark.id }));
+    const seenKeys = new Set();
+    const messages = [];
+    for (const msg of (data?.results || [])) {
+      const key = "chat:" + msg.id;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      messages.push({ ...msg, key });
+    }
+    const nonChat = [...bookmarkHits, ...allTasks].sort(compareMainHits);
+    const chatHasMore = !!(data?.has_more && data?.next_cursor);
+    const floorTs = chatHasMore && messages.length ? Math.min(...messages.map(hitTime)) : 0;
+    const state = {
+      pendingChat: messages,
+      heldNonChat: nonChat,
+      chatCursor: chatHasMore ? data.next_cursor : "",
+      chatHasMore,
+      floorTs,
+      chatTotal: data?.total ?? messages.length,
+      nonChatTotal: nonChat.length,
+      seenKeys,
     };
+    return emitMainPage(state, pageSize, group, error);
   }
 
   function renderMainSearchHits(hits, q) {
@@ -130,12 +279,16 @@ duomuApp.register(function* (shared) {
       }
       const who = h.role === "user" ? (globalThis.DuomuI18n?.t("chat.you") ?? "你") : "Duomu";
       if (h.href) {
+        const at = parseTimestamp(h.at);
+        const statusText = taskStatusLabel(h);
+        const whenText = at ? (0, shared.sepTime)(at) : "";
+        const metaText = statusText && whenText ? `${statusText} · ${whenText}` : (statusText || whenText);
         return heading + `<button type="button" class="ss-item is-task" id="ss-opt-${i}" role="option" aria-selected="false">
-          <div class="ss-top"><span class="ss-lead">${taskBadge}<span class="ss-who user">${highlightSnippet(h.title, parsed.textQuery)}</span></span><span class="ss-when">${(0, shared.esc)(h.status)}</span></div>
+          <div class="ss-top"><span class="ss-lead">${taskBadge}<span class="ss-who user">${highlightSnippet(h.title, parsed.textQuery)}</span></span><span class="ss-when"${at ? ` title="${(0, shared.esc)((0, shared.fullTime)(at))}"` : ""}>${(0, shared.esc)(metaText)}</span></div>
           <div class="ss-snip">${highlightSnippet(h.snippet, parsed.textQuery)}</div>
         </button>`;
       }
-      const at = +new Date(h.at) || 0;
+      const at = parseTimestamp(h.at);
       return heading + `<button type="button" class="ss-item is-chat" id="ss-opt-${i}" role="option" aria-selected="false" data-hit-id="${(0, shared.esc)(h.id)}">
         <div class="ss-top"><span class="ss-lead">${chatBadge}<span class="ss-who ${h.role === "user" ? "user" : "collie"}">${who}</span></span><span class="ss-when"${at ? ` title="${(0, shared.esc)((0, shared.fullTime)(at))}"` : ""}>${(0, shared.esc)(at ? (0, shared.sepTime)(at) : "")}</span></div>
         <div class="ss-snip">${highlightSnippet(h.snippet, textQ)}</div>
@@ -154,14 +307,14 @@ duomuApp.register(function* (shared) {
     if (hit.bookmark) {
       const b = hit.bookmark;
       return { items: [
-        ...(b.source_query ? [{ role: "user", who: you(), text: b.source_query }] : []),
-        { target: true, role: "assistant", who: b.title, text: b.content },
+        ...(b.source_query ? [{ role: "user", get who() { return you(); }, text: b.source_query }] : []),
+        { target: true, role: "assistant", who: b.title, text: b.content, at: hitTime(hit) },
       ] };
     }
     if (hit.href) {
       const worker = (shared.sup.workers || []).find((w) => w.name === hit.name && (hit.history_id ? w.ended : w.pane_id === hit.pane_id)
         && (!hit.session || !w.session || hit.session === w.session));
-      return { items: [{ target: true, role: "assistant", who: hit.status, text: worker?.task || hit.snippet }] };
+      return { items: [{ target: true, role: "assistant", get who() { return taskStatusLabel(hit); }, text: worker?.task || hit.snippet, at: parseTimestamp(hit.at) }] };
     }
 
     const data = await (0, shared.api)("/api/super/earlier?around=" + encodeURIComponent(hit.id), { signal });
@@ -172,8 +325,11 @@ duomuApp.register(function* (shared) {
       more_before: index > before && before < 20,
       more_after: entries.length - index - 1 > after && after < 20,
       items: entries.slice(Math.max(0, index - before), index + after + 1).map((e) => ({
-        target: e.id === hit.id, role: e.role === "user" ? "user" : "assistant", who: e.role === "user" ? you() : "Duomu",
-        text: e.text || "", at: +new Date(e.at) || 0,
+        target: e.id === hit.id,
+        role: e.role === "user" ? "user" : "assistant",
+        get who() { return e.role === "user" ? you() : "Duomu"; },
+        text: e.text || "",
+        at: parseTimestamp(e.at),
       })),
     };
   }

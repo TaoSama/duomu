@@ -84,30 +84,67 @@ test("empty search across all scopes shows recent content or tailored empty stat
   await page.keyboard.press("Control+k");
   await hits(page).first().waitFor();
 
-  // Main tab ("对话与任务"): reuses .group-label, active tasks first, recent main-chat messages, archived tasks last;
+  // Main tab ("对话与任务"): reuses a single unified "最近" .group-label and interleaves
+  // active tasks, chat messages, and archived tasks strictly by descending timestamp;
   // meta count empty, preview step denominator hidden (while arrows remain), no "命中原文" badge in preview.
   const groups = page.locator("#super-search-list .group-label");
   await groups.first().waitFor();
-  assert.deepEqual(await groups.allInnerTexts(), ["进行中任务", "最近对话", "已归档任务"]);
+  assert.deepEqual(await groups.allInnerTexts(), ["最近"]);
   assert.equal(await page.locator("#super-search-meta").textContent(), "");
   await preview(page).waitFor();
   assert.equal(await page.locator("#tr-step-pos").isVisible(), false);
   assert.equal(await page.locator("#tr-next").isVisible(), true);
   assert.equal(await preview(page).locator(".tr-turn-hit-pill").count(), 0);
-  const firstOption = hits(page).first();
-  assert.match(await firstOption.innerText(), /任务/);
-  assert.doesNotMatch(await firstOption.innerText(), /已归档/);
   assert.equal(await hits(page).filter({ hasText: "larkx-" }).count(), 0, "external/Feishu workers stay out of main-chat recent tasks");
   assert.ok(await hits(page).filter({ hasText: "会话" }).count() >= 3, "recent main chat messages are visible");
+  assert.ok(await hits(page).filter({ hasText: "任务" }).count() >= 2, "recent tasks are visible");
   const archived = hits(page).filter({ hasText: "任务" }).filter({ hasText: "已归档" });
   assert.equal(await archived.count(), 1);
-  const kinds = await hits(page).evaluateAll((els) => els.map((el) =>
-    el.classList.contains("is-chat") ? "chat"
-      : el.querySelector(".ss-when")?.textContent?.trim() === "已归档" ? "archived" : "active"));
-  const firstChatIdx = kinds.indexOf("chat");
-  const archivedIdx = kinds.indexOf("archived");
-  assert.ok(kinds[0] === "active" && firstChatIdx > 0 && archivedIdx > firstChatIdx,
-    `order is active tasks -> recent chat -> archived tasks: ${JSON.stringify(kinds)}`);
+  // Verify tasks and chat messages are truly interleaved by timestamp (not tasks hardcoded before chat):
+  // e111 (1m) -> fix-flaky-test (2m) -> e110 (2.5m) -> e109 (5.5m) -> release-notes (6m) ...
+  const browseKeys = await hits(page).evaluateAll((els) => els.map((el) =>
+    el.classList.contains("is-chat") ? "chat:" + el.dataset.hitId
+      : "task:" + (el.querySelector(".ss-who")?.textContent?.trim() || "")));
+  assert.equal(browseKeys[0], "chat:e111", `newest item must be chat e111, got ${JSON.stringify(browseKeys.slice(0, 6))}`);
+  assert.equal(browseKeys[1], "task:修复订单分页", `2nd item must be task fix-flaky-test, got ${JSON.stringify(browseKeys.slice(0, 6))}`);
+  assert.equal(browseKeys[2], "chat:e110", `3rd item must be chat e110, got ${JSON.stringify(browseKeys.slice(0, 6))}`);
+  const releaseIdx = browseKeys.indexOf("task:整理 v1.4 发布说明");
+  const e109Idx = browseKeys.indexOf("chat:e109");
+  const e106Idx = browseKeys.indexOf("chat:e106");
+  assert.ok(e109Idx > 2 && releaseIdx > e109Idx && e106Idx > releaseIdx,
+    `release-notes (6m) must interleave between e109 (5.5m) and e106 (6.5m): ${JSON.stringify(browseKeys.slice(0, 8))}`);
+  // Task rows also display status + timestamp metadata with full-time tooltip.
+  const firstTaskWhen = await hits(page).nth(1).locator(".ss-when").textContent();
+  assert.match(firstTaskWhen || "", /^重试中 · /);
+  assert.ok(await hits(page).nth(1).locator(".ss-when").getAttribute("title"), "task row should expose fullTime tooltip");
+
+  // Live language switch updates group header, type badges, and task status labels immediately.
+  await page.evaluate(() => DuomuI18n.setLang("en"));
+  assert.deepEqual(await groups.allTextContents(), ["Recent"]);
+  assert.match(await hits(page).nth(0).innerText(), /Chat/);
+  assert.match(await hits(page).nth(1).innerText(), /Task/);
+  assert.match(await hits(page).nth(1).locator(".ss-when").textContent() || "", /^Retrying · /);
+  await page.evaluate(() => DuomuI18n.setLang("zh"));
+  assert.deepEqual(await groups.allTextContents(), ["最近"]);
+  assert.match(await hits(page).nth(1).locator(".ss-when").textContent() || "", /^重试中 · /);
+
+  // Loading older browse entries appends monotonically without duplicating the "最近" heading.
+  const browseMore = page.locator("[data-search-more]");
+  await browseMore.waitFor();
+  assert.equal(await browseMore.textContent(), "加载更早的记录");
+  const countBeforeMore = await hits(page).count();
+  await browseMore.click();
+  await page.waitForFunction((prev) => document.querySelectorAll("#super-search-list [role=option]").length > prev, countBeforeMore);
+  assert.equal(await groups.count(), 1, "appending older browse page must keep a single Recent heading");
+
+  // Keyboard navigation steps smoothly across interleaved chat & task rows.
+  await input(page).focus();
+  await input(page).press("ArrowDown");
+  assert.equal(await hits(page).nth(1).getAttribute("aria-selected"), "true");
+  await input(page).press("ArrowDown");
+  assert.equal(await hits(page).nth(2).getAttribute("aria-selected"), "true");
+  await input(page).press("ArrowUp");
+  assert.equal(await hits(page).nth(1).getAttribute("aria-selected"), "true");
 
   // Pure status filter ("进行中"): sends empty text query (q=&task_q=), hides match count,
   // preview denominator, and hit badge, and does not return chat messages.
@@ -143,14 +180,24 @@ test("empty search across all scopes shows recent content or tailored empty stat
   assert.equal(await page.locator("#tr-step-pos").isVisible(), true);
   assert.equal(await page.locator("#tr-step-pos").textContent(), "1 / 1");
 
-  // Plain keyword query ("分页") restores full 6 hits (3 tasks + e109, e107, e101 in exact order),
+  // Plain keyword query ("分页") restores full 6 hits interleaved strictly by timestamp:
+  // fix-flaky-test (2m) -> e109 (5.5m) -> e107 (8m) -> e101 (15m) -> codex-1 (30m) -> verify-pagination (20h),
   // match count, preview step denominator, and "命中原文" badge, and removes browse group headers.
   await input(page).fill("分页");
   await page.waitForFunction(() => (document.querySelector("#super-search-meta")?.textContent || "").includes("6 条"));
   assert.equal(await groups.count(), 0);
   assert.equal(await hits(page).count(), 6);
-  const plainChatIds = await page.locator("#super-search-list .ss-item.is-chat").evaluateAll((els) => els.map((el) => el.dataset.hitId));
-  assert.deepEqual(plainChatIds, ["e109", "e107", "e101"]);
+  const plainOrder = await hits(page).evaluateAll((els) => els.map((el) =>
+    el.classList.contains("is-chat") ? "chat:" + el.dataset.hitId
+      : "task:" + (el.querySelector(".ss-who")?.textContent?.trim() || "")));
+  assert.deepEqual(plainOrder, [
+    "task:修复订单分页",
+    "chat:e109",
+    "chat:e107",
+    "chat:e101",
+    "task:修复 /orders 分页的边界问题",
+    "task:补齐订单分页回归用例",
+  ]);
   const plainParams = new URLSearchParams(await page.evaluate(() => window.__duomuStatusFilterURLs.at(-1)));
   assert.equal(plainParams.get("q"), "分页");
   assert.equal(plainParams.has("task_q"), false);
@@ -221,12 +268,12 @@ test("empty search across all scopes shows recent content or tailored empty stat
   assert.deepEqual(mixedChatIds, ["e109"]);
 }));
 
-test("live open pane with done status stays out of archived tasks group", () => withSearch({}, async page => {
+test("live open pane with done status stays out of archived tasks label", () => withSearch({}, async page => {
   await page.keyboard.press("Control+k");
   await hits(page).first().waitFor();
   const groups = page.locator("#super-search-list .group-label");
   await groups.first().waitFor();
-  assert.deepEqual(await groups.allInnerTexts(), ["进行中任务", "最近对话"]);
+  assert.deepEqual(await groups.allInnerTexts(), ["最近"]);
   const releaseNotes = hits(page).filter({ hasText: "整理 v1.4 发布说明" });
   await releaseNotes.waitFor();
   assert.match(await releaseNotes.innerText(), /会话打开中/);

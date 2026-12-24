@@ -197,7 +197,7 @@
   const larkOffline = new URLSearchParams(location.search).has("lark-offline");
   // ?lark-pending models a connector still starting (no fault): no reconnect label.
   const larkPending = new URLSearchParams(location.search).has("lark-pending");
-  const endedWorker = { ...workers[0], name: "verify-pagination", task: "补齐订单分页回归用例，核对空页边界", status: "gone", ended: true, pane_id: "", session: "s3", created_at: ago(60 * 23) };
+  const endedWorker = { ...workers[0], name: "verify-pagination", task: "补齐订单分页回归用例，核对空页边界", status: "gone", ended: true, pane_id: "", session: "s3", created_at: ago(60 * 23), ended_at: ago(60 * 20), busy_since: "", report_at: "", last_report: "" };
   const blockedWorker = { name: "codex-1", kind: "codex", task: "确认订单页码越界时的处理方案", thread: "chat:main", pane_id: "w3:p1", workspace_id: "w3", machine: "", created_at: ago(30), status: "blocked" };
   if (workerPreview) {
     workers.push(endedWorker, blockedWorker);
@@ -2447,7 +2447,6 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const withWorkers = q.get("workers") === "1";
       const browse = q.get("browse") === "1";
       const taskQ = (q.has("task_q") ? q.get("task_q") : rawQ).trim();
-      const browseTasks = browse && !rawQ && !q.has("task_q");
       const legacyOnly = !browse && !rawQ && !q.has("task_q");
       const lim = Math.min(50, Math.max(1, parseInt(q.get("limit") || "30", 10) || 30));
       const offset = Number(q.get("cursor")) || 0;
@@ -2476,6 +2475,14 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         if (sn !== null) hits.push({ id: e.id, role: e.role, at: e.at, snippet: sn });
       }
       hits.sort((a, b) => new Date(b.at) - new Date(a.at));
+      const latestTime = (...vals) => {
+        let best = "", bestMs = 0;
+        for (const v of vals) {
+          const ms = v ? Date.parse(v) : 0;
+          if (Number.isFinite(ms) && ms > bestMs) { bestMs = ms; best = v; }
+        }
+        return best;
+      };
       const rawTasks = !withWorkers ? [] : workers.flatMap((w) => {
         if (w.conv || (w.thread && w.thread !== "chat:main")) return [];
         if (legacyOnly && !w.ended) return [];
@@ -2486,14 +2493,19 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         const brief = [w.name !== title ? w.name : "", w.task].filter(Boolean).join(" · ");
         if (snipOf([title, brief].join(" · "), taskTerms) === null) return [];
         const snippet = snipOf(brief, taskTerms.filter((term) => brief.toLowerCase().includes(term))) || brief.slice(0, 140);
-        return [{ name: w.name, title, snippet, at: (browseTasks || legacyOnly) && ended ? ended.ended : w.created_at, pane_id: live?.pane_id, history_id: ended?.id }];
+        return [{
+          name: w.name,
+          title,
+          snippet,
+          at: latestTime(w.created_at, w.report_at, w.busy_since, w.ended_at, ended?.ended),
+          pane_id: live?.pane_id,
+          history_id: ended?.id,
+        }];
       });
-      const byRecency = (a, b) => new Date(b.at) - new Date(a.at) || a.name.localeCompare(b.name);
-      const tasks = browseTasks
-        ? [...rawTasks.filter((t) => !t.history_id).sort(byRecency).slice(0, 25),
-           ...rawTasks.filter((t) => !!t.history_id).sort(byRecency).slice(0, 25)]
-        : rawTasks.sort(byRecency).slice(0, 50);
-      return json({ query: rawQ, results: hits.slice(offset, offset + lim), total: hits.length, has_more: hits.length > offset + lim, next_cursor: String(offset + lim), workers: tasks });
+      const byRecency = (a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0) || a.name.localeCompare(b.name);
+      const tasks = rawTasks.sort(byRecency).slice(0, 50);
+      const hasMore = hits.length > offset + lim;
+      return json({ query: rawQ, results: hits.slice(offset, offset + lim), total: hits.length, has_more: hasMore, next_cursor: hasMore ? String(offset + lim) : "", workers: tasks });
     }
     if (p === "/api/super/lark") return json({ ready: true, who: "Alex" });
     if (p === "/api/super/threads/delete" && method === "POST") {
