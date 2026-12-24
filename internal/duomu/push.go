@@ -40,8 +40,10 @@ type pushNote struct {
 	Choices []string          `json:"choices,omitempty"`
 	// Shown even with a page in front of you: the settings page's test,
 	// pressed with that page open.
-	Always    bool   `json:"always,omitempty"`
-	dialogSig string // set after reading a non-worker dialog
+	Always         bool   `json:"always,omitempty"`
+	dialogSig      string // set after reading a non-worker dialog
+	routerDialog   bool   // set when dialog belongs to the Router pane
+	routerAgyQuota bool   // set when dialog is an AGY Router quota-exhaustion prompt
 }
 
 // pushResult is how a subscription's latest push went. The hub keeps no
@@ -450,11 +452,6 @@ func (sp *Super) dialogNotes(ctx context.Context, panes []string) []pushNote {
 	}
 	skip := map[string]bool{}
 	sp.mu.Lock()
-	failoverEnabled := sp.st.Settings.RouterFailover.Enabled
-	switchingOldPane := ""
-	if failoverEnabled && sp.routerFallback.Intent != nil && sp.routerFallback.Intent.State != coldSwitchAwaitingReceipt {
-		switchingOldPane = sp.routerFallback.Intent.OldPane
-	}
 	for _, pane := range panes {
 		skip[pane] = pane == sp.privateAskPane || sp.workerByPaneLocked(pane) != ""
 	}
@@ -462,7 +459,7 @@ func (sp *Super) dialogNotes(ctx context.Context, panes []string) []pushNote {
 	var out []pushNote
 	for _, pane := range panes {
 		v, ok := views[pane]
-		if !ok || v.Status != "blocked" || skip[pane] || (v.IsRouter && switchingOldPane != "" && pane == switchingOldPane) {
+		if !ok || v.Status != "blocked" || skip[pane] {
 			continue
 		}
 		var choices []string
@@ -477,20 +474,40 @@ func (sp *Super) dialogNotes(ctx context.Context, panes []string) []pushNote {
 			choices, sig = choiceLabels(a), askSig(a)
 		}
 		sp.mu.Lock()
-		muted := (isRouterAgyQuota && sp.suppressRouterQuotaDialogPushLocked(pane)) ||
+		muted := (v.IsRouter && sp.routerSwitchingOldPaneLocked(pane)) ||
+			(isRouterAgyQuota && sp.suppressRouterQuotaDialogPushLocked(pane)) ||
 			sp.suppressAskNotifyLocked(pane, sig)
 		sp.mu.Unlock()
 		if muted || sp.push.repeat(pane, sig) {
 			continue
 		}
 		n := notice{task: sp.s.sessionTitle(v), options: choices}
-		p := pushNote{Title: pushTitle, Body: n.line(), Tag: pane, Hash: "#/d/pane/" + url.PathEscape(pane), dialogSig: sig}
+		p := pushNote{
+			Title:          pushTitle,
+			Body:           n.line(),
+			Tag:            pane,
+			Hash:           "#/d/pane/" + url.PathEscape(pane),
+			dialogSig:      sig,
+			routerDialog:   v.IsRouter,
+			routerAgyQuota: isRouterAgyQuota,
+		}
 		if len(choices) > 0 {
 			p.Choices, p.Answer = choices, map[string]string{"pane": pane, "sig": sig}
 		}
 		out = append(out, p)
 	}
 	return out
+}
+
+// routerSwitchingOldPaneLocked reports whether failover is actively tearing
+// down pane as the old Router pane of an in-flight cold switch. While paused,
+// tickRouterFallback does not advance the switch, so pushes must not be dropped.
+func (sp *Super) routerSwitchingOldPaneLocked(pane string) bool {
+	if !sp.st.Settings.RouterFailover.Enabled || sp.st.Settings.Paused {
+		return false
+	}
+	intent := sp.routerFallback.Intent
+	return intent != nil && intent.State != coldSwitchAwaitingReceipt && intent.OldPane == pane
 }
 
 // suppressRouterQuotaDialogPushLocked reports whether Router failover owns an
@@ -514,10 +531,7 @@ func (sp *Super) suppressRouterQuotaDialogPushLocked(pane string) bool {
 	if sp.routerFallback.CascadeProbe && (sp.routerFallback.CascadePane == "" || sp.routerFallback.CascadePane == pane) {
 		return true
 	}
-	if intent := sp.routerFallback.Intent; intent != nil && intent.State != coldSwitchAwaitingReceipt && intent.OldPane == pane {
-		return true
-	}
-	return false
+	return sp.routerSwitchingOldPaneLocked(pane)
 }
 
 // autoNameRe: a handle herdr made up ("claude-2"), which says nothing

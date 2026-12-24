@@ -250,8 +250,18 @@ func TestAgyModelsProbeEnvAndDiagnostics(t *testing.T) {
 				wantCode: modelErrNetworkError,
 			},
 			{
+				name:     "proxy CONNECT 403 tunnel rejection means network_error without leaking proxy credentials",
+				script:   "echo 'proxy http://user:topsecret@127.0.0.1:7890: CONNECT cloudcode-pa.googleapis.com:443: 403 Forbidden' >&2; exit 1",
+				wantCode: modelErrNetworkError,
+			},
+			{
 				name:     "tunneling statusCode=407 means network_error",
 				script:   "echo 'Error: tunneling socket could not be established, statusCode=407' >&2; exit 1",
+				wantCode: modelErrNetworkError,
+			},
+			{
+				name:     "tunneling statusCode=403 means network_error",
+				script:   "echo 'Error: tunneling socket could not be established, statusCode=403' >&2; exit 1",
 				wantCode: modelErrNetworkError,
 			},
 			{
@@ -262,6 +272,16 @@ func TestAgyModelsProbeEnvAndDiagnostics(t *testing.T) {
 			{
 				name:     "genuine 403 forbidden without proxy still means auth_required",
 				script:   "echo 'Error: 403 Forbidden - authentication required' >&2; exit 1",
+				wantCode: modelErrAuthRequired,
+			},
+			{
+				name:     "mixed proxy config log with genuine upstream 401 still means auth_required",
+				script:   "printf 'DEBUG: using proxy http://user:topsecret@127.0.0.1:7890\\nError: HTTP 401 Unauthorized\\n' >&2; exit 1",
+				wantCode: modelErrAuthRequired,
+			},
+			{
+				name:     "mixed proxy config log with genuine upstream 403 on same line still means auth_required",
+				script:   "echo 'Request via proxy http://user:topsecret@127.0.0.1:7890 failed: HTTP 403 Forbidden' >&2; exit 1",
 				wantCode: modelErrAuthRequired,
 			},
 			{

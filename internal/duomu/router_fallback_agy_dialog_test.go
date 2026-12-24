@@ -1438,6 +1438,18 @@ Allow calling this tool?
 				},
 			},
 			{
+				name: "paused router with planned cold switch intent allows agy quota dialog push",
+				setup: func(sp *Super, pane string) {
+					sp.st.Settings.Paused = true
+					sp.routerFallback.Phase = fallbackSwitching
+					sp.routerFallback.Intent = &routerSwitchIntent{
+						Gen:     1,
+						State:   coldSwitchPlanned,
+						OldPane: pane,
+					}
+				},
+			},
+			{
 				name: "handover window allows agy quota dialog push",
 				setup: func(sp *Super, _ string) {
 					sp.handover = &handover{}
@@ -1482,6 +1494,145 @@ Allow calling this tool?
 				notes := sp.dialogNotes(t.Context(), []string{pane})
 				if len(notes) != 1 {
 					t.Fatalf("expected 1 push for AGY quota dialog during %s, got %+v", tc.name, notes)
+				}
+				if !notes[0].routerDialog || !notes[0].routerAgyQuota {
+					t.Fatalf("expected routerDialog and routerAgyQuota markers preserved, got %+v", notes[0])
+				}
+			})
+		}
+
+		// 7. Paused router with planned cold switch intent also allows normal approval push on old pane,
+		// while unpaused planned intent still suppresses it.
+		t.Run("paused planned cold switch allows normal approval on old pane and unpaused suppresses", func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			wp, err := newWebPush(sp.db)
+			must(t, err)
+			sp.push = wp
+			sp.st.Settings.RouterKind = "antigravity"
+			sp.st.Settings.RouterFailover = defaultRouterFailoverPolicy()
+			sp.st.Settings.RouterFailover.Enabled = true
+
+			pane := f.add("ws", routerLabel, routerName, "agy", sp.routerCwd(""))
+			f.mu.Lock()
+			f.panes[pane].status = "blocked"
+			f.panes[pane].screen = normalApproval
+			f.mu.Unlock()
+			sp.st.Settings.Paused = true
+			sp.routerFallback.Phase = fallbackSwitching
+			sp.routerFallback.Intent = &routerSwitchIntent{
+				Gen:     1,
+				State:   coldSwitchPlanned,
+				OldPane: pane,
+			}
+
+			notes := sp.dialogNotes(t.Context(), []string{pane})
+			if len(notes) != 1 {
+				t.Fatalf("expected 1 push for paused planned cold switch old pane, got %+v", notes)
+			}
+			// Once unpaused before dispatch, readyDialogPushes must drop the stale old-pane push.
+			sp.push.mu.Lock()
+			sp.push.status[pane] = "blocked"
+			sp.push.mu.Unlock()
+			sp.seenAt = time.Time{}
+			sp.st.Settings.Paused = false
+			if ready := sp.readyDialogPushes(notes); len(ready) != 0 {
+				t.Fatalf("expected stale old-pane push dropped after unpausing, got %+v", ready)
+			}
+			// Direct dialogNotes while unpaused also suppresses old pane.
+			sp.push.answered(pane)
+			if notes := sp.dialogNotes(t.Context(), []string{pane}); len(notes) != 0 {
+				t.Fatalf("expected unpaused planned cold switch old pane suppressed, got %+v", notes)
+			}
+		})
+
+		// 8. Cross-window send-time recheck: queued AGY quota push prepared during a protection window
+		// must be dropped by readyDialogPushes if failover resumes ownership before send,
+		// and delivered if the protection window remains active.
+		for _, tc := range []struct {
+			name      string
+			setup     func(sp *Super, pane string)
+			recover   func(sp *Super, pane string)
+			wantReady int
+		}{
+			{
+				name: "paused quota push dropped once unpaused before send",
+				setup: func(sp *Super, _ string) {
+					sp.st.Settings.Paused = true
+				},
+				recover: func(sp *Super, _ string) {
+					sp.st.Settings.Paused = false
+				},
+				wantReady: 0,
+			},
+			{
+				name: "handover quota push dropped once handover finishes before send",
+				setup: func(sp *Super, _ string) {
+					sp.handover = &handover{}
+				},
+				recover: func(sp *Super, _ string) {
+					sp.handover = nil
+				},
+				wantReady: 0,
+			},
+			{
+				name: "dream quota push dropped once dream finishes before send",
+				setup: func(sp *Super, _ string) {
+					sp.dream = &dreamRun{}
+				},
+				recover: func(sp *Super, _ string) {
+					sp.dream = nil
+				},
+				wantReady: 0,
+			},
+			{
+				name: "paused quota push dropped if failover exhausted before send",
+				setup: func(sp *Super, _ string) {
+					sp.st.Settings.Paused = true
+				},
+				recover: func(sp *Super, _ string) {
+					sp.routerFallback.Phase = fallbackExhausted
+				},
+				wantReady: 0,
+			},
+			{
+				name: "paused quota push stays ready when still paused at send time",
+				setup: func(sp *Super, _ string) {
+					sp.st.Settings.Paused = true
+				},
+				recover:   func(*Super, string) {},
+				wantReady: 1,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newFakeHerdr(t)
+				sp := newRouterTestSuper(t, f)
+				wp, err := newWebPush(sp.db)
+				must(t, err)
+				sp.push = wp
+				sp.seenAt = time.Time{}
+				sp.st.Settings.RouterKind = "antigravity"
+				sp.st.Settings.RouterFailover = defaultRouterFailoverPolicy()
+				sp.st.Settings.RouterFailover.Enabled = true
+
+				pane := f.add("ws", routerLabel, routerName, "agy", sp.routerCwd(""))
+				f.mu.Lock()
+				f.panes[pane].status = "blocked"
+				f.panes[pane].screen = agyScreenshotTruncatedQuotaDialog
+				f.mu.Unlock()
+				sp.push.mu.Lock()
+				sp.push.status[pane] = "blocked"
+				sp.push.mu.Unlock()
+				tc.setup(sp, pane)
+
+				prepared := sp.dialogNotes(t.Context(), []string{pane})
+				if len(prepared) != 1 {
+					t.Fatalf("expected 1 prepared push during protection window, got %+v", prepared)
+				}
+				tc.recover(sp, pane)
+				ready := sp.readyDialogPushes(prepared)
+				if len(ready) != tc.wantReady {
+					t.Fatalf("readyDialogPushes = %d (%+v), want %d", len(ready), ready, tc.wantReady)
 				}
 			})
 		}

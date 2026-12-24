@@ -339,6 +339,10 @@ func (sp *Super) readyDialogPushes(notes []pushNote) []pushNote {
 	var ready []pushNote
 	for _, n := range notes {
 		sig := n.dialogSig
+		if (n.routerDialog && sp.routerSwitchingOldPaneLocked(n.Tag)) ||
+			(n.routerAgyQuota && sp.suppressRouterQuotaDialogPushLocked(n.Tag)) {
+			continue
+		}
 		if !sp.suppressAskNotifyLocked(n.Tag, sig) && sp.push.dialogStillPending(n.Tag, sig) {
 			ready = append(ready, n)
 		}

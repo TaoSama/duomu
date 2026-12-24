@@ -32,12 +32,28 @@ const (
 // Codex's is. settings.json keeps the default by its display name.
 
 var (
-	agyModelRe           = regexp.MustCompile(`^([[:alnum:]][[:alnum:]._-]*)(?:[ ]*\t[ \t]*| {2,})(\S.*)$`)
-	agyModelANSI         = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
-	agyLevelRe           = regexp.MustCompile(`^(.+)-(` + strings.Join(effortOrder, "|") + `)$`)
-	agyNameRe            = regexp.MustCompile(`^(.+) \((?i:(` + strings.Join(effortOrder, "|") + `))\)$`)
-	agyProxyHTTP407Re    = regexp.MustCompile(`(?i)\b(?:http(?:/\d(?:\.\d)?)?(?:\s+(?:error|code))?|status(?:\s*_?\s*code)?|code)[\s:=]+\(?407\)?\b`)
-	agyProxyAuthStatusRe = regexp.MustCompile(`(?:^|[\s(=])(?:401|403|407)(?:$|[\s),.;])`)
+	agyModelRe        = regexp.MustCompile(`^([[:alnum:]][[:alnum:]._-]*)(?:[ ]*\t[ \t]*| {2,})(\S.*)$`)
+	agyModelANSI      = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
+	agyLevelRe        = regexp.MustCompile(`^(.+)-(` + strings.Join(effortOrder, "|") + `)$`)
+	agyNameRe         = regexp.MustCompile(`^(.+) \((?i:(` + strings.Join(effortOrder, "|") + `))\)$`)
+	agyProxyHTTP407Re = regexp.MustCompile(`(?i)\b(?:http(?:/\d(?:\.\d)?)?(?:\s+(?:error|code))?|status(?:\s*_?\s*code)?|code|response)[\s:=]+\(?407\)?\b`)
+	// Matches proxy/CONNECT-attributed failure lines (Go proxyconnect, curl,
+	// Node tunnel/undici, Python urllib3) without matching unrelated proxy
+	// config logs printed alongside a genuine upstream 401/403.
+	agyProxyResponseErrRe = regexp.MustCompile(`(?i)(?:` +
+		`\bproxyconnect\b|` +
+		`\bproxyerror\b|` +
+		`\bproxy[\s-]+authentication\b|` +
+		`\bproxy-authenticate\b|` +
+		`\bproxy-authorization\b|` +
+		`\bproxy\s+auth(?:entication)?\s+(?:required|failed|error|rejected)\b|` +
+		`\btunnel(?:ing)?\s+(?:connection|socket)\b.*\b(?:401|403|407|forbidden|unauthorized|failed|could not be established)\b|` +
+		`\bconnect\s+tunnel\s+failed\b|` +
+		`\b(?:received\s+http\s+code|http(?:/\d(?:\.\d)?)?\s+(?:code|status)?|status(?:\s*_?\s*code)?)\s*[:=]?\s*(?:401|403|407)\s+from\s+proxy\b|` +
+		`\bfrom\s+proxy\b.*\bafter\s+connect\b|` +
+		`\b(?:error\s+connecting\s+to\s+proxy|cannot\s+connect\s+to\s+proxy|proxy\s+connect\s+(?:aborted|failed|rejected))\b|` +
+		`\bproxy\b.*\bconnect\b.*\b(?:401|403|407|forbidden|unauthorized|rejected|failed|aborted)\b` +
+		`)`)
 )
 
 // agySplit: the model and level an Antigravity model id names ("" when it
@@ -139,7 +155,7 @@ func classifyAgyModelsFailure(ctx context.Context, stdout, stderr string, runErr
 	}
 	combined := stderr + "\n" + stdout
 	lower := strings.ToLower(combined)
-	if isAgyProxyError(combined, lower) {
+	if isAgyProxyError(combined) {
 		return modelErrNetworkError
 	}
 	if isAgyAuthError(combined) ||
@@ -185,30 +201,22 @@ func classifyAgyModelsFailure(ctx context.Context, stdout, stderr string, runErr
 	return modelErrCommandFailed
 }
 
-// isAgyProxyError recognizes proxy-layer authentication/rejection errors
-// (407, proxyconnect, proxy 403/401) before account auth checks so proxy
-// failures are not misclassified as signed-out credentials.
-func isAgyProxyError(combined, lower string) bool {
-	code, hasHTTP := extractExplicitHTTPStatus(combined)
-	if hasHTTP && code == http.StatusProxyAuthRequired {
-		return true
-	}
-	if agyProxyHTTP407Re.MatchString(combined) {
-		return true
-	}
-	if strings.Contains(lower, "proxyconnect") ||
-		strings.Contains(lower, "proxy authentication") ||
-		strings.Contains(lower, "proxy-authenticate") ||
-		strings.Contains(lower, "proxy-authorization") ||
-		strings.Contains(lower, "proxy auth") {
-		return true
-	}
-	if strings.Contains(lower, "proxy") && ((hasHTTP && (code == http.StatusUnauthorized || code == http.StatusForbidden)) ||
-		agyProxyAuthStatusRe.MatchString(combined) ||
-		strings.Contains(lower, "forbidden") ||
-		strings.Contains(lower, "unauthorized") ||
-		strings.Contains(lower, "authentication required")) {
-		return true
+// isAgyProxyError recognizes proxy-layer / CONNECT-tunnel authentication and
+// rejection errors per line before account auth checks so proxy failures are
+// not misclassified as signed-out credentials, while mixed logs containing
+// proxy config plus a genuine upstream 401/403 still classify as auth_required.
+func isAgyProxyError(combined string) bool {
+	for _, line := range strings.Split(combined, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if code, ok := extractExplicitHTTPStatus(line); ok && code == http.StatusProxyAuthRequired {
+			return true
+		}
+		if agyProxyHTTP407Re.MatchString(line) || agyProxyResponseErrRe.MatchString(line) {
+			return true
+		}
 	}
 	return false
 }
