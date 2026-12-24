@@ -389,10 +389,13 @@ duomuApp.register(function* (shared) {
     const failoverPhase = r.fallback?.phase;
     const failoverStatus = failoverPhase === "exhausted" ? "error"
       : failoverPhase === "rotating_same_alias" || failoverPhase === "switching" ? "working" : "";
-    st.className = "status " + (failoverStatus || (0, shared.duomuDot)(r.status));
+    const startupPaused = Boolean(r.startup_cancelled && !r.alive && !failoverStatus);
+    st.className = "status " + (failoverStatus || (startupPaused ? "asleep" : (0, shared.duomuDot)(r.status)));
     const statusHTML = failoverStatus
       ? `<span class="dot ${failoverStatus}"></span>${(0, shared.esc)(globalThis.DuomuI18n.t(failoverStatus === "error" ? "fallback.exhaustedShort" : "fallback.switchingShort"))}`
-      : `<span class="dot ${(0, shared.esc)((0, shared.duomuDot)(r.status))}"></span>${(0, shared.esc)(r.switch_to ? (globalThis.DuomuI18n?.t("chat.waitingHandover") ?? "等待交接") : r.replied && !background ? (globalThis.DuomuI18n?.t("chat.wrappingUp") ?? "在收尾") : (0, shared.duomuStatus)(r.status, background))}`;
+      : startupPaused
+        ? `<span class="dot asleep"></span>${(0, shared.esc)(globalThis.DuomuI18n?.t("collie.startupCancelled") ?? "已暂停启动")}`
+        : `<span class="dot ${(0, shared.esc)((0, shared.duomuDot)(r.status))}"></span>${(0, shared.esc)(r.switch_to ? (globalThis.DuomuI18n?.t("chat.waitingHandover") ?? "等待交接") : r.replied && !background ? (globalThis.DuomuI18n?.t("chat.wrappingUp") ?? "在收尾") : (0, shared.duomuStatus)(r.status, background))}`;
     if (st._html !== statusHTML) st.innerHTML = st._html = statusHTML;
     // While Duomu is busy, say so where the answer will appear, as the
     // other agents' sessions do; the header keeps the resting states.
@@ -443,7 +446,7 @@ duomuApp.register(function* (shared) {
     const push = (html, key, flags = {}) => rows.push({ key, sig: flags.sig || rowHashSig(html), html, ...flags });
     const seenTalkKeys = new Set();
     const emptyChat = !allEntries.length;
-    const quotaPaused = failoverPhase === "exhausted";
+    const quotaPaused = failoverPhase === "exhausted" || startupPaused;
     let unreadDivider = false;
     let recoveryShown = false;
     if (emptyChat) {

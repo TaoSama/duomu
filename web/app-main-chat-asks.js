@@ -172,16 +172,27 @@ duomuApp.register(function* (shared) {
     const body = (0, shared.approvalBlocksHTML)(blocks, (0, shared.approvalContextHTML)(a, agent.pane_id));
     const choices = sig ? (a.choices || []) : [];
     const needsSignature = !sig && a.choices?.length;
+    const markLabel = String(a?.mark?.label || "");
+    const isRouterLogin = Boolean(
+      (markLabel.startsWith("登录 ·") || markLabel === "条款确认 · 数据使用") &&
+      agent && ((agent.is_router && !agent.hub) || (typeof shared.sup !== "undefined" && shared.sup?.router?.pane_id && agent.pane_id === shared.sup.router.pane_id))
+    );
+    const cancelBtn = `<button type="button" class="danger" data-cancel-router-startup>${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.cancelStartup") ?? "取消启动")}</button>`;
+    const escBtn = `<button type="button" data-k="esc">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askEsc") ?? "Esc 取消")}</button>`;
+    const footerHTML = a.terminal_only
+      ? (isRouterLogin ? `<div class="ask-keys">${cancelBtn}</div>` : "")
+      : choices.length
+        ? (0, shared.approvalChoicesHTML)(a, choices) + `<div class="ask-keys">${isRouterLogin ? cancelBtn : escBtn}</div>`
+        : needsSignature
+          ? `<div class="ask-keys" role="status">${isRouterLogin ? cancelBtn : ""}<span>${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askChecking") ?? "正在核对选项…")}</span></div>`
+          : `<div class="ask-keys"><button type="button" data-k="up">↑</button><button type="button" data-k="down">↓</button>${isRouterLogin ? cancelBtn : `<button type="button" data-k="esc">Esc</button>`}<button type="button" class="go" data-k="enter">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askEnter") ?? "确认 ↵")}</button></div>`;
     return `<div class="ask" data-pane="${(0, shared.esc)(agent.pane_id)}" data-sig="${(0, shared.esc)(sig || "")}">
       <div class="ask-head"><span class="dot blocked"></span><span class="who">${(0, shared.esc)((0, shared.title)(agent))}</span><span>${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askNeedsYou") ?? "需要你确认")}</span><span class="spacer"></span>
         <a href="#/p/${encodeURIComponent(agent.pane_id)}">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askOpen") ?? "打开 →")}</a></div>
       <div class="ask-q"><div class="q">${(0, shared.esc)(q)}</div>${approvalMarkHTML(a.mark)}${body ? `<div class="ctx">${body}</div>` : ""}</div>
       ${(0, shared.approvalBoundaryHTML)(a)}
       ${(0, shared.approvalPreviewHTML)(a)}
-      ${a.terminal_only ? "" : choices.length ? (0, shared.approvalChoicesHTML)(a, choices) + `
-        <div class="ask-keys"><button type="button" data-k="esc">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askEsc") ?? "Esc 取消")}</button></div>`
-      : needsSignature ? `<div class="ask-keys" role="status">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askChecking") ?? "正在核对选项…")}</div>`
-      : `<div class="ask-keys"><button type="button" data-k="up">↑</button><button type="button" data-k="down">↓</button><button type="button" data-k="esc">Esc</button><button type="button" class="go" data-k="enter">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askEnter") ?? "确认 ↵")}</button></div>`}
+      ${footerHTML}
     </div>`;
   }
 
@@ -197,7 +208,8 @@ duomuApp.register(function* (shared) {
     const b = e.target.closest("button"), card = b?.closest(".ask[data-pane]");
     if (!card || card.dataset.busy) return;
     const pane = card.dataset.pane, choice = b.dataset.label, key = b.dataset.k;
-    if (choice == null && !key) return;
+    const cancelStartup = b.hasAttribute("data-cancel-router-startup");
+    if (choice == null && !key && !cancelStartup) return;
     const previous = superAsks.get(pane);
     if (previous?.sending) return;
     const sending = { ...previous, sending: true, loading: false };
@@ -205,8 +217,15 @@ duomuApp.register(function* (shared) {
     card.dataset.busy = "1";
     card.style.opacity = ".5";
     card.querySelectorAll?.("button").forEach((x) => { x.disabled = true; });
+    if (cancelStartup) (0, shared.busy)?.(b, true);
+    let cancelled = false;
     try {
-      if (choice != null) {
+      if (cancelStartup) {
+        await (0, shared.api)("/api/super/router/cancel-startup", { method: "POST", body: { pane_id: pane } });
+        cancelled = true;
+        superAsks.delete(pane);
+        (0, shared.renderSuper)?.({ force: true });
+      } else if (choice != null) {
         await (0, shared.answerCard)(pane, card.dataset.sig, choice, () => loadSuperAsk(pane, true));
       } else {
         await (0, shared.postPaneChecked)(pane, (0, shared.paneURL)(pane, "keys"), { keys: [key] }, "sent");
@@ -217,9 +236,12 @@ duomuApp.register(function* (shared) {
       (0, shared.toast)(globalThis.DuomuI18n?.localizeServerText?.(err.message) ?? err.message, "attn", err.toastOpts);
     } finally {
       if (superAsks.get(pane) === sending) sending.sending = false;
-      delete card.dataset.busy;
-      card.style.opacity = "";
-      card.querySelectorAll?.("button").forEach((x) => { x.disabled = false; });
+      if (!cancelled) {
+        if (cancelStartup) (0, shared.busy)?.(b, false);
+        delete card.dataset.busy;
+        card.style.opacity = "";
+        card.querySelectorAll?.("button").forEach((x) => { x.disabled = false; });
+      }
     }
   });
 

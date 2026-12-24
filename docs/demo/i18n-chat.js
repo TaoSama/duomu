@@ -197,6 +197,9 @@
     "chat.askNeedsYou": ["需要你确认", "needs your confirmation"],
     "chat.askOpen": ["打开 →", "Open →"],
     "chat.askEsc": ["Esc 取消", "Esc Cancel"],
+    "chat.cancelStartup": ["取消启动", "Cancel startup"],
+    "chat.startupPausedBar": ["自动拉起已暂停", "Auto-relaunch paused"],
+    "chat.restartStartup": ["重新启动", "Restart"],
     "chat.askChecking": ["正在核对选项…", "Verifying choices…"],
     "chat.askEnter": ["确认 ↵", "Confirm ↵"],
 

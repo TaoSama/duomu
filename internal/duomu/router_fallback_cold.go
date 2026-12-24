@@ -52,6 +52,7 @@ func (sp *Super) reconcileColdSwitch(ctx context.Context) {
 	sp.mu.Lock()
 	rt := sp.routerFallback
 	if rt.Intent == nil || sp.s == nil || sp.s.herdr == nil ||
+		sp.routerStartupCancelled ||
 		sp.routerLaunching || sp.routerRestarting || sp.routerSwitch != nil || sp.dream != nil ||
 		sp.now().Before(rt.Intent.NotBefore) ||
 		(rt.Intent.State == coldSwitchAwaitingReceipt && sp.listedRouterPaneLocked() == rt.Intent.NewPane) {

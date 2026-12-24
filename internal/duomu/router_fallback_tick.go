@@ -22,7 +22,7 @@ func (sp *Super) routerFallbackBlocksDelivery() bool {
 func (sp *Super) tickRouterFallback(parent context.Context) {
 	sp.mu.Lock()
 	rt := sp.routerFallback
-	if (!sp.st.Settings.RouterFailover.Enabled && rt.Intent == nil) || sp.st.Settings.Paused {
+	if (!sp.st.Settings.RouterFailover.Enabled && rt.Intent == nil) || sp.st.Settings.Paused || sp.routerStartupCancelled {
 		sp.mu.Unlock()
 		return
 	}
@@ -55,7 +55,7 @@ func (sp *Super) continueRouterQuotaCascade(ctx context.Context, gen uint64) {
 	defer sp.mu.Unlock()
 	sp.routerCascadeRunning = false
 	rt := sp.routerFallback
-	if restored || !rt.CascadeProbe || rt.SwitchGen != gen || ctx.Err() != nil {
+	if restored || !rt.CascadeProbe || rt.SwitchGen != gen || sp.routerStartupCancelled || ctx.Err() != nil {
 		return
 	}
 	if err := sp.routeAfterQuotaLocked(rt.clone(), sp.currentRouterTargetLocked(), sp.now(), rt.CascadePane, rt.CascadeSession, nil); err != nil {

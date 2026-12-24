@@ -93,8 +93,10 @@ type Super struct {
 	promiseCheckFn       func(*promiseTurn) // optional synchronous test hook
 	routerRestarting     bool
 	rereadTrig           *Trigger // the pending "re-read ROUTER.md", if any
-	routerLaunchAt       time.Time
-	routerFresh          bool
+	routerLaunchAt         time.Time
+	routerStartupCancelled bool
+	routerCancelledPane    string
+	routerFresh            bool
 	routerTurn           *routerTurn
 	routerFallback       routerFallbackRuntime
 	routerProbeCache     *routerPrimaryProbeCache

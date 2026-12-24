@@ -144,6 +144,8 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 			fail(http.StatusInternalServerError, err.Error())
 			return
 		}
+		sp.routerStartupCancelled = false
+		sp.routerCancelledPane = ""
 		writeJSON(w, http.StatusAccepted, map[string]bool{"handover": false, "waiting": false})
 		return
 	case same && !target.useSavedSettings:
@@ -177,6 +179,8 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 			default:
 				target.pane, target.session, target.requestedAt = a.Pane, a.Session, cur.requestedAt
 				sp.routerSwitch = &target
+				sp.routerStartupCancelled = false
+				sp.routerCancelledPane = ""
 				sp.changed()
 			}
 		} else {
@@ -185,6 +189,8 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 			}
 			target.pane, target.session, target.requestedAt = a.Pane, a.Session, time.Now()
 			sp.routerSwitch = &target
+			sp.routerStartupCancelled = false
+			sp.routerCancelledPane = ""
 			sp.changed()
 		}
 	default:
@@ -193,6 +199,8 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 				fail(http.StatusInternalServerError, err.Error())
 				return
 			}
+			sp.routerStartupCancelled = false
+			sp.routerCancelledPane = ""
 			writeJSON(w, http.StatusAccepted, map[string]bool{"handover": false, "waiting": false})
 			return
 		}
@@ -205,6 +213,8 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 			fail(http.StatusInternalServerError, err.Error())
 			return
 		}
+		sp.routerStartupCancelled = false
+		sp.routerCancelledPane = ""
 		sp.routerLaunchAt = time.Time{}
 		sp.ensureRouterLocked(true, false)
 	}
@@ -217,7 +227,7 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 
 func (sp *Super) skipRouterHandoverLocked(a liveAgent) bool {
 	return (sp.hasActiveRouterTurnLocked() && (sp.routerTurn.Failed || len(sp.routerTurn.Rejected) > 0)) || sp.routerProblem == routerStalledProblem ||
-		((a.Status == "idle" || a.Status == "done") && a.Session == "")
+		((a.Status == "idle" || a.Status == "done" || a.Status == "blocked") && a.Session == "")
 }
 
 // A connected node gets the same grace as a missing worker. The hub's

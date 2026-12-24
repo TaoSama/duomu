@@ -262,6 +262,20 @@ duomuApp.register(function* (shared) {
     return { fallback, failoverView: view };
   }
 
+  function buildStartupCancelledView() {
+    const r = shared.sup?.router;
+    if (!r?.startup_cancelled || r.alive) return null;
+    return {
+      sev: "warn",
+      title: tx("chat.startupPausedBar", "自动拉起已暂停"),
+      reason: "",
+      actions: [
+        `<button type="button" class="btn small ghost ta-biz" data-router-picker="recovery">${esc(tx("collie.menuSwitchAgent", "切换 Agent"))}</button>`,
+        `<button type="button" class="btn small primary" data-ta-router-restart>${esc(tx("chat.restartStartup", "重新启动"))}</button>`,
+      ],
+    };
+  }
+
   function buildSSEView(sseDown) {
     if (!sseDown) return null;
     return {
@@ -321,8 +335,19 @@ duomuApp.register(function* (shared) {
     const sseUnstable = Boolean(sseDown || shared.sseTransportDown);
     const sseView = buildSSEView(sseDown);
     const { fallback, failoverView } = buildFailoverView();
+    const startupCancelledView = buildStartupCancelledView();
     const items = M
-      ? M.buildItems({ resourceAlerts: alerts, failover: fallback, failoverView, sseDisconnected: sseDown, sseView, localize, nowMs })
+      ? M.buildItems({
+        resourceAlerts: alerts,
+        failover: fallback,
+        failoverView,
+        startupCancelled: Boolean(startupCancelledView),
+        startupCancelledView,
+        sseDisconnected: sseDown,
+        sseView,
+        localize,
+        nowMs,
+      })
       : [];
 
     const isLiveAlerts = !sseUnstable && (
@@ -387,6 +412,19 @@ duomuApp.register(function* (shared) {
 
   const barEl = (0, shared.$)("#resource-alert-bar");
   barEl?.addEventListener("click", async (event) => {
+    const restartBtn = event.target.closest("[data-ta-router-restart]");
+    if (restartBtn) {
+      event.stopPropagation();
+      if (restartBtn.disabled || restartBtn.getAttribute("aria-busy") === "true") return;
+      (0, shared.busy)(restartBtn, true);
+      try {
+        await (0, shared.api)("/api/super/router/restart", { method: "POST", body: {} });
+      } catch (err) {
+        (0, shared.toast)(globalThis.DuomuI18n?.localizeServerText?.(err.message) ?? err.message, "attn", err.toastOpts);
+        (0, shared.busy)(restartBtn, false);
+      }
+      return;
+    }
     const reconnectBtn = event.target.closest("[data-ta-reconnect]");
     if (reconnectBtn) {
       event.stopPropagation();

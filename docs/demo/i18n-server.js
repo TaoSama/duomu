@@ -147,6 +147,7 @@
     if (I.getLang() !== "en" || !text) return String(text ?? "");
     let s = String(text);
     s = s.replace(/^(?:Duomu|Collie) 正在重启/, "Duomu is restarting");
+    s = s.replace(/^已取消\s+(.+?)\s+启动$/, "Cancelled $1 startup");
     s = s.replace(/^定时任务触发：/, "Timer triggered: ");
     s = s.replace(/^定时触发：/, "Timer triggered: ");
     return s;
@@ -157,6 +158,15 @@
     const raw = String(text);
     if (Object.prototype.hasOwnProperty.call(QUOTA_EXACT, raw)) return QUOTA_EXACT[raw];
     const map = {
+      "登录 · 选择认证方式": "Sign-in · Choose auth method",
+      "条款确认 · 数据使用": "Terms · Data use",
+      "缺少会话窗格标识，请刷新后再试": "Missing session pane ID — refresh and try again",
+      "暂时无法连接终端服务，请稍后再试": "Terminal service unavailable — please try again later",
+      "Duomu 正在启动、交接或处理消息，请稍后再试": "Duomu is starting, handing over, or busy — please try again later",
+      "无法确认目标电脑上的会话状态，请检查设备连接": "Could not verify session status on the target computer — check device connection",
+      "会话已变化，请刷新后再试": "Session changed — refresh and try again",
+      "无法读取终端屏幕，请稍后再试": "Could not read terminal screen — please try again later",
+      "Duomu 当前不在登录认证页，请使用重启或切换 Agent": "Duomu is not on a sign-in prompt — use Restart or Switch Agent",
       "已经处理过了": "Already resolved",
       "这条确认已经处理": "This confirmation has already been resolved",
       "请从卡片上选择一项": "Please select an option from the card",

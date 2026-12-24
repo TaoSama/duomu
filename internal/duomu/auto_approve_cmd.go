@@ -154,12 +154,16 @@ func isTrustHeading(h string) bool {
 
 func isLoginHeading(h string) bool {
 	switch h {
-	case "select login method:", "select authentication method:", "login", "log in", "sign in":
+	case "select login method:", "select authentication method:", "login", "log in", "sign in",
+		"choose how you want to use codex", "choose how you want to use codex.",
+		"how would you like to authenticate?":
 		return true
 	}
 	return strings.HasPrefix(h, "login ") || strings.HasPrefix(h, "log in ") ||
 		strings.HasPrefix(h, "sign in ") || strings.HasPrefix(h, "oauth ") ||
-		strings.HasPrefix(h, "authentication ") || strings.HasPrefix(h, "authenticate ")
+		strings.HasPrefix(h, "authentication ") || strings.HasPrefix(h, "authenticate ") ||
+		strings.HasPrefix(h, "welcome to codex") ||
+		strings.HasPrefix(h, "welcome to the antigravity cli")
 }
 
 func isAllowOnceChoice(c Choice) bool {

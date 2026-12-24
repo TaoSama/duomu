@@ -25,6 +25,9 @@ func (sp *Super) ensureRouter(ctx context.Context) {
 }
 
 func (sp *Super) ensureRouterLocked(explicit, sourceOffline bool) {
+	if !explicit && sp.routerStartupCancelled {
+		return
+	}
 	if sp.routerFallbackBlocksLaunchLocked() || sp.routerFallback.Intent != nil ||
 		sp.routerSwitch != nil || sp.routerRestarting || sp.routerLaunching || time.Since(sp.routerLaunchAt) < 45*time.Second ||
 		sp.closingRetiredRouters[sp.routerMachineLocked()] != nil {
@@ -33,6 +36,10 @@ func (sp *Super) ensureRouterLocked(explicit, sourceOffline bool) {
 	if err := sp.ensureRouterHubIDLocked(); err != nil {
 		log.Printf("Router instance id: %v", err)
 		return
+	}
+	if explicit {
+		sp.routerStartupCancelled = false
+		sp.routerCancelledPane = ""
 	}
 	sp.routerLaunching, sp.routerLaunchAt = true, time.Now()
 	target := sp.effectiveRouterSettingsLocked()
@@ -203,8 +210,12 @@ func (sp *Super) RestartRouter(ctx context.Context) error {
 	sp.mu.Lock()
 	sp.routerRestarting = false
 	if closeErr == nil {
+		sp.routerStartupCancelled = false
+		sp.routerCancelledPane = ""
+		sp.routerProblem = ""
 		sp.resetRouterPaneLocked(pane)
 		sp.routerLaunchAt = time.Time{}
+		sp.changed()
 		if sp.s != nil && sp.s.herdr != nil {
 			sp.ensureRouterLocked(false, false)
 			if sp.routerFallback.Intent != nil {
@@ -214,6 +225,120 @@ func (sp *Super) RestartRouter(ctx context.Context) error {
 	}
 	sp.mu.Unlock()
 	return closeErr
+}
+
+type cancelStartupError struct {
+	status int
+	msg    string
+}
+
+func (e *cancelStartupError) Error() string { return e.msg }
+
+func routerKindDisplay(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "claude", "claude-code":
+		return "Claude"
+	case "codex":
+		return "Codex"
+	case "gemini":
+		return "Gemini"
+	case "agy", "antigravity":
+		return "Antigravity"
+	default:
+		if k := strings.TrimSpace(kind); k != "" {
+			return k
+		}
+		return "Duomu"
+	}
+}
+
+// CancelRouterStartup closes a Router pane currently stuck on a login prompt
+// and pauses background auto-relaunch until the user explicitly resumes.
+func (sp *Super) CancelRouterStartup(ctx context.Context, expectPane string) error {
+	expectPane = strings.TrimSpace(expectPane)
+	if expectPane == "" {
+		return &cancelStartupError{status: 400, msg: "缺少会话窗格标识，请刷新后再试"}
+	}
+	sp.mu.Lock()
+	if sp.s == nil || sp.s.herdr == nil {
+		sp.mu.Unlock()
+		return &cancelStartupError{status: 503, msg: "暂时无法连接终端服务，请稍后再试"}
+	}
+	if sp.routerRestarting || sp.routerLaunching || sp.routerSwitch != nil || sp.handover != nil || sp.dream != nil || sp.routerBusySendingLocked() {
+		sp.mu.Unlock()
+		return &cancelStartupError{status: 409, msg: "Duomu 正在启动、交接或处理消息，请稍后再试"}
+	}
+	routerMachine := sp.routerMachineLocked()
+	sp.mu.Unlock()
+
+	expectMachine := machineOf(expectPane)
+	res := sp.liveAgentsDetailed(ctx)
+	if !res.ok || !res.answered[routerMachine] || (expectMachine != routerMachine && !res.answered[expectMachine]) {
+		return &cancelStartupError{status: 503, msg: "无法确认目标电脑上的会话状态，请检查设备连接"}
+	}
+	a, alive := res.byName[routerName]
+	if !alive {
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		if sp.routerRestarting || sp.routerLaunching || sp.routerSwitch != nil || sp.handover != nil || sp.dream != nil || sp.routerBusySendingLocked() {
+			return &cancelStartupError{status: 409, msg: "Duomu 正在启动、交接或处理消息，请稍后再试"}
+		}
+		if sp.routerStartupCancelled {
+			if sp.routerCancelledPane == "" || sp.routerCancelledPane == expectPane {
+				return nil
+			}
+			return &cancelStartupError{status: 409, msg: "会话已变化，请刷新后再试"}
+		}
+		if sp.lastRouterLive != nil && sp.lastRouterLive.agent.Pane != "" && sp.lastRouterLive.agent.Pane != expectPane {
+			return &cancelStartupError{status: 409, msg: "会话已变化，请刷新后再试"}
+		}
+		sp.routerStartupCancelled = true
+		sp.routerCancelledPane = expectPane
+		sp.routerSwitch = nil
+		sp.routerProblem = ""
+		sp.addEntryLocked("event", mainThread, fmt.Sprintf("已取消 %s 启动", routerKindDisplay(sp.effectiveRouterSettingsLocked().Kind)), routerName, "")
+		sp.changed()
+		return nil
+	}
+	if a.Pane != expectPane {
+		return &cancelStartupError{status: 409, msg: "会话已变化，请刷新后再试"}
+	}
+	rr, err := sp.s.herdr.Read(ctx, a.Pane, "detection", "text", 0)
+	if err != nil {
+		return &cancelStartupError{status: 503, msg: "无法读取终端屏幕，请稍后再试"}
+	}
+	ap, visible := visibleApproval(rr.Text)
+	if !visible || !isLoginApproval(ap) || (ap.Title != agyTermsTitle && isAgyProxyError(rr.Text)) {
+		return &cancelStartupError{status: 409, msg: "Duomu 当前不在登录认证页，请使用重启或切换 Agent"}
+	}
+	sp.mu.Lock()
+	if sp.routerRestarting || sp.routerLaunching || sp.routerSwitch != nil || sp.handover != nil || sp.dream != nil || sp.routerBusySendingLocked() {
+		sp.mu.Unlock()
+		return &cancelStartupError{status: 409, msg: "Duomu 正在启动、交接或处理消息，请稍后再试"}
+	}
+	sp.routerRestarting = true
+	sp.mu.Unlock()
+
+	closeErr := sp.closeRunningRouterPane(ctx, a.Pane)
+
+	sp.mu.Lock()
+	sp.routerRestarting = false
+	if closeErr != nil {
+		sp.mu.Unlock()
+		return closeErr
+	}
+	sp.routerStartupCancelled = true
+	sp.routerCancelledPane = a.Pane
+	sp.routerSwitch = nil
+	sp.routerLaunchAt = time.Time{}
+	sp.routerProblem = ""
+	sp.resetRouterPaneLocked(a.Pane)
+	sp.addEntryLocked("event", mainThread, fmt.Sprintf("已取消 %s 启动", routerKindDisplay(a.Kind)), routerName, "")
+	sp.changed()
+	sp.mu.Unlock()
+
+	sp.s.herdr.listsChanged()
+	return nil
 }
 
 // followLocked is the soonest one-off timer Duomu set itself ("in 30m",

@@ -22,11 +22,51 @@ var (
 	claudeDescription  = regexp.MustCompile(`^[A-Z][a-z]+ [a-zA-Z]`)
 )
 
+const (
+	loginApprovalLabel = "登录 · 选择认证方式"
+	termsApprovalLabel = "条款确认 · 数据使用"
+)
+
+func isLoginChoice(label string) bool {
+	l := strings.ToLower(strings.TrimSpace(label))
+	if l == "" {
+		return false
+	}
+	switch l {
+	case "google oauth", "anthropic account", "api key", "claude account",
+		"claude.ai", "claude console", "anthropic console",
+		"use a google cloud project", "vertex ai", "gemini api key":
+		return true
+	}
+	return strings.HasPrefix(l, "sign in ") || strings.HasPrefix(l, "log in ") ||
+		strings.Contains(l, "anthropic account") || strings.Contains(l, "claude account") ||
+		strings.Contains(l, "claude console") || strings.Contains(l, "anthropic console") ||
+		strings.Contains(l, "google oauth") || strings.Contains(l, "google cloud project") ||
+		strings.Contains(l, "api key") || strings.Contains(l, "chatgpt") ||
+		strings.Contains(l, "device code")
+}
+
+// isLoginApproval reports whether a parsed dialog is a CLI sign-in / auth
+// method wall across Claude, Codex and Antigravity (agy), or Antigravity's
+// terminal-only Terms of Service & Data Use onboarding screen. Proxy CONNECT
+// 407/403 failures are explicitly excluded so network/proxy errors are never
+// misclassified as unauthenticated login walls.
+func isLoginApproval(a Approval) bool {
+	if a.TerminalOnly && a.Title == agyTermsTitle {
+		return true
+	}
+	if isAgyProxyError(a.Question) {
+		return false
+	}
+	mark := classifyApproval(a)
+	return mark != nil && strings.HasPrefix(mark.Label, "登录 ·")
+}
+
 // classifyApproval describes a parsed dialog for display. Keep these labels
 // out of detection, auto-answering and the signature used to submit a choice.
 func classifyApproval(a Approval) *approvalMark {
 	if a.TerminalOnly && a.Title == agyTermsTitle {
-		return &approvalMark{"条款确认 · 数据使用", "attn"}
+		return &approvalMark{termsApprovalLabel, "attn"}
 	}
 	labels := choiceLabels(a)
 	hint := strings.ToLower(a.Hint)
@@ -37,6 +77,9 @@ func classifyApproval(a Approval) *approvalMark {
 
 	lines := trimBlank(strings.Split(claudeApprovalCountdown.ReplaceAllString(a.Question, ""), "\n"))
 	if len(lines) == 0 {
+		return nil
+	}
+	if a.TerminalOnly {
 		return nil
 	}
 	prompt := strings.TrimSpace(lines[len(lines)-1])
@@ -68,8 +111,8 @@ func classifyApproval(a Approval) *approvalMark {
 				}
 			}
 			return &approvalMark{"CLI 升级 · 来源不明", "attn"}
-		case heading == "select login method:" && slices.Contains(labels, "Google OAuth"):
-			return &approvalMark{"登录 · 选择认证方式", "ok"}
+		case isLoginHeading(heading) && !isAgyProxyError(a.Question) && slices.ContainsFunc(labels, isLoginChoice):
+			return &approvalMark{loginApprovalLabel, "attn"}
 		case heading == "read file" && prompt == "Do you want to proceed?" && slices.Contains(labels, "Yes"):
 			return &approvalMark{"读取文件 · 会话授权", "attn"}
 		case heading == "edit file" && prompt == "Do you want to make this edit?" && slices.Contains(labels, "Yes"):

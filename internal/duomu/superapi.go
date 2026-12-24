@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -119,6 +120,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/dream", s.superDream)
 	api("POST /api/super/router/restart", s.superRestartRouter)
 	api("POST /api/super/router/restart-with-handover", s.superRestartWithHandover)
+	api("POST /api/super/router/cancel-startup", s.superCancelRouterStartup)
 	api("POST /api/super/router/switch-agent", s.superSwitchAgent)
 	api("POST /api/super/conv/retry-channel", s.superConvRetryChannel)
 	s.routerFallbackRoutes(api)
@@ -359,6 +361,7 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 	wasPaused := sp.st.Settings.Paused
 	wasAutoApprove := sp.st.Settings.AutoApproveCommand
 	wasNotifyStash := sp.st.Settings.NotifyStash
+	wasStartupCancelled := sp.routerStartupCancelled
 	if body.Settings != nil {
 		ns := Settings{}
 		if err := json.Unmarshal(*body.Settings, &ns); err != nil {
@@ -517,6 +520,11 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		} else {
 			sp.st.Settings = ns
 		}
+		if resetFallback {
+			sp.routerStartupCancelled = false
+			sp.routerCancelledPane = ""
+			sp.routerProblem = ""
+		}
 		sp.invalidateRouterPrimaryProbeLocked()
 		sp.syncNotifyStashSettingsLocked(ns.NotifyStash)
 	}
@@ -532,10 +540,11 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 	sp.changed()
 	settings, policies := cloneSettings(sp.st.Settings), clonePolicies(sp.st.Policies)
 	unpaused := wasPaused && !settings.Paused
+	startupResumed := wasStartupCancelled && !sp.routerStartupCancelled
 	autoApproveOn := !wasAutoApprove && settings.AutoApproveCommand && !settings.Paused
 	releaseStash := wasNotifyStash && !settings.NotifyStash
 	sp.mu.Unlock()
-	if unpaused || autoApproveOn || releaseStash {
+	if unpaused || startupResumed || autoApproveOn || releaseStash {
 		sp.wakeRouterLoop()
 	}
 
@@ -560,6 +569,26 @@ func (s *Server) superRestartRouter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 202, map[string]any{"ok": true})
+}
+
+func (s *Server) superCancelRouterStartup(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		PaneID string `json:"pane_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求格式无效"})
+		return
+	}
+	if err := s.sup.CancelRouterStartup(r.Context(), body.PaneID); err != nil {
+		status := http.StatusInternalServerError
+		var ce *cancelStartupError
+		if errors.As(err, &ce) {
+			status = ce.status
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) machineByName(n string) string {
