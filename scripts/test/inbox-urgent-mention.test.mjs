@@ -546,3 +546,89 @@ test("P1-5: mention serialize reversibly encodes special characters in display n
     assert.equal(mod.serialize("larkx:g_spec", "reply", ta.value), expected);
   }
 });
+
+test("pillsHTML and remove-mention validate span text match and never truncate mismatched body", async () => {
+  const rootHandlers = new Map();
+  let pickerClick = null;
+  const root = { addEventListener: (ev, fn) => rootHandlers.set(ev, fn) };
+  const pickerEl = {
+    isConnected: true, className: "", innerHTML: "", style: {},
+    setAttribute() {},
+    addEventListener(ev, fn) { if (ev === "click") pickerClick = fn; },
+    matches: () => false,
+    showPopover() {}, hidePopover() {},
+    querySelector: () => null,
+    getBoundingClientRect: () => ({ width: 220, height: 180 }),
+  };
+  const pillHost = { hidden: true, innerHTML: "" };
+  const ctx = {
+    window: {
+      duomuIcons: { svg: (n) => `<i data-ico="${n}"></i>` },
+      duomuMarkdown: { esc: (s) => String(s ?? "") },
+      addEventListener() {},
+      innerWidth: 1280, innerHeight: 800,
+    },
+    globalThis: null,
+    document: { body: { append() {} }, createElement: () => pickerEl },
+    DuomuI18n: { t: (_k, _v, zh) => zh, onChange: () => {} },
+    Event: class { constructor(type) { this.type = type; } },
+  };
+  ctx.globalThis = ctx;
+  vm.runInNewContext(source("inbox-mention.js"), ctx);
+  const mod = ctx.duomuInboxMention;
+  const conv = { id: "larkx:g_stale", ext: "larkx", kind: "group" };
+  const cbox = {
+    getBoundingClientRect: () => ({ left: 0, top: 300, bottom: 340 }),
+    querySelector: (sel) => {
+      if (sel.includes("data-mention-pills")) return pillHost;
+      if (sel.includes("data-conv-input")) return ta;
+      return null;
+    },
+    isConnected: true,
+  };
+  const ta = {
+    isConnected: true, disabled: false, value: "@", selectionStart: 1, selectionEnd: 1,
+    matches: (s) => s.includes("data-conv-input"),
+    hasAttribute: () => false,
+    closest: () => cbox,
+    setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; },
+    focus() {},
+    dispatchEvent() {},
+  };
+  mod.attach(root, {
+    detail: () => ({ conv }),
+    action: async () => ({ members: [{ id: "u_sun", name: "孙凯" }], can_at_all: true }),
+  });
+
+  // Insert @所有人
+  rootHandlers.get("input")({ target: ta });
+  await nextTick();
+  pickerClick({ target: { closest: () => ({ dataset: { pickMention: "all" } }) } });
+  assert.equal(ta.value, "@所有人 ");
+  assert.match(mod.pillsHTML(conv, "reply", ta.value), /class="conv-mention-pill"/);
+
+  // Simulate composer text replaced externally without clear -> clicking stale remove must NOT delete body
+  ta.value = "新的重要草稿正文";
+  const remBtn = {
+    dataset: { removeMention: "reply", mentionIdx: "0" },
+    closest: (sel) => (sel === "[data-remove-mention]" ? remBtn : sel === ".conv-cbox" ? cbox : null),
+  };
+  rootHandlers.get("click")({
+    preventDefault() {},
+    target: { closest: (sel) => (sel === "[data-remove-mention]" ? remBtn : null) },
+  });
+  assert.equal(ta.value, "新的重要草稿正文", "clicking stale remove button must never truncate body");
+  assert.equal(pillHost.hidden, true);
+  assert.equal(pillHost.innerHTML, "");
+
+  // Re-insert @孙凯, then verify pillsHTML with mismatched text prunes the stale span
+  ta.value = "@";
+  ta.selectionStart = ta.selectionEnd = 1;
+  rootHandlers.get("input")({ target: ta });
+  await nextTick();
+  pickerClick({ target: { closest: () => ({ dataset: { pickMention: "u_sun" } }) } });
+  assert.equal(ta.value, "@孙凯 ");
+  const staleHtml = mod.pillsHTML(conv, "reply", "完全不同的正文");
+  assert.doesNotMatch(staleHtml, /class="conv-mention-pill"/);
+  assert.match(staleHtml, /hidden/);
+});

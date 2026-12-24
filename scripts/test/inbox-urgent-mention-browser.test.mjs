@@ -30,6 +30,36 @@ async function openApp(t, { width, height, theme = "light", lang = "zh", touch =
   await context.addInitScript(({ theme, lang }) => {
     localStorage.setItem("duomu.theme", JSON.stringify(theme));
     localStorage.setItem("duomu.lang", JSON.stringify(lang));
+    window.__duomuTestES = [];
+    window.__duomuTestPrimed = false;
+    window.__duomuTestFreezeES = false;
+    let wrappedES = window.EventSource;
+    Object.defineProperty(window, "EventSource", {
+      configurable: true,
+      get() { return wrappedES; },
+      set(Ctor) {
+        if (typeof Ctor === "function" && Ctor.prototype && typeof Ctor.prototype.emit === "function" && !Ctor.__duomuWrapped) {
+          const origEmit = Ctor.prototype.emit;
+          Ctor.prototype.emit = function (type, data) {
+            if (window.__duomuTestFreezeES) return;
+            const res = origEmit.call(this, type, data);
+            if (type === "super") window.__duomuTestPrimed = true;
+            return res;
+          };
+          const ProxyES = new Proxy(Ctor, {
+            construct(target, args, newTarget) {
+              const inst = Reflect.construct(target, args, newTarget);
+              window.__duomuTestES.push(inst);
+              return inst;
+            },
+          });
+          ProxyES.__duomuWrapped = true;
+          wrappedES = ProxyES;
+        } else {
+          wrappedES = Ctor;
+        }
+      },
+    });
   }, { theme, lang });
   await installDemoRoute(context);
   const page = await context.newPage();
@@ -365,4 +395,82 @@ test("mobile 390 touch: long-press first tap opens urgent sheet immediately, >=4
   assert.ok(remHit.w >= 44 && remHit.h >= 44, `mobile remove-mention size=${remHit.w}x${remHit.h}`);
   assert.equal(remHit.hitOk, true, "mobile remove-mention button must pass elementFromPoint hit test");
   assert.deepEqual(lightMob.errors, []);
+});
+
+test("desktop 1440: mention pills clear on conv switch, draft discard/refine, and stale remove never deletes body", async (t) => {
+  const { page, errors } = await openApp(t, { width: 1440, height: 900, theme: "light", lang: "zh" });
+
+  // Wait for initial Demo FakeES prime, freeze background SSE, and settle two rAF frames
+  // before manipulating inbox composer DOM fixtures.
+  await page.waitForFunction(() => window.__duomuTestPrimed === true);
+  await page.evaluate(async () => {
+    window.__duomuTestFreezeES = true;
+    for (const es of window.__duomuTestES || []) {
+      try { es.close(); } catch {}
+    }
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  });
+
+  // 1. Open group conv, insert @所有人, switch to another conv and back -> no ghost pill.
+  await page.locator('.inbox-row[data-conv="larkx:oc_5"]').click();
+  const ta = page.locator("#inbox-detail [data-conv-input]");
+  await ta.waitFor({ state: "visible" });
+  const picker = page.locator(".lark-mention-picker:popover-open");
+  await page.locator('[data-inline-mention="reply"]').click();
+  await picker.locator('[data-pick-mention="all"]').click();
+  assert.equal(await page.locator('#inbox-detail [data-mention-pills="reply"] .conv-mention-pill').count(), 1);
+
+  await page.locator('.inbox-row[data-conv="larkx:oc_2"]').click();
+  await page.locator('[data-msg-id="l-old-3"]').waitFor({ state: "visible" });
+  await page.locator('.inbox-row[data-conv="larkx:oc_5"]').click();
+  await ta.waitFor({ state: "visible" });
+  assert.equal(await ta.inputValue(), "");
+  assert.equal(await page.locator('#inbox-detail [data-mention-pills="reply"] .conv-mention-pill').count(), 0);
+  assert.equal(await page.locator('#inbox-detail [data-mention-pills="reply"]').isHidden(), true);
+
+  // 2. AI draft: insert @所有人, then click 更简短 -> refined draft has 0 ghost pills and intact body.
+  await page.locator('[data-conv-mode="ai"]').click();
+  await page.locator("[data-conv-draft-gen]").click();
+  const draftTa = page.locator("#inbox-detail [data-conv-draft-text]");
+  await draftTa.waitFor({ state: "visible" });
+  await page.locator('[data-inline-mention="aiDraft"]').click();
+  await picker.locator('[data-pick-mention="all"]').click();
+  assert.equal(await page.locator('#inbox-detail [data-mention-pills="aiDraft"] .conv-mention-pill').count(), 1);
+
+  await page.locator('[data-conv-draft-refine="shorter"]').click();
+  await page.waitForFunction(() => {
+    const el = document.querySelector("#inbox-detail [data-conv-draft-text]");
+    return el && !el.disabled && el.value.includes("20:00");
+  });
+  assert.equal(await page.locator('#inbox-detail [data-mention-pills="aiDraft"] .conv-mention-pill').count(), 0);
+  assert.equal(await page.locator('#inbox-detail [data-mention-pills="aiDraft"]').isHidden(), true);
+
+  // 3. AI draft discard clears mention spans cleanly on subsequent regenerate.
+  await page.locator('[data-inline-mention="aiDraft"]').click();
+  await picker.locator('[data-pick-mention="u_sun"]').click();
+  assert.equal(await page.locator('#inbox-detail [data-mention-pills="aiDraft"] .conv-mention-pill').count(), 1);
+  await page.locator("[data-conv-draft-cancel]").first().click();
+  await page.locator("[data-conv-draft-gen]").waitFor({ state: "visible" });
+  await page.locator("[data-conv-draft-gen]").click();
+  await draftTa.waitFor({ state: "visible" });
+  assert.equal(await page.locator('#inbox-detail [data-mention-pills="aiDraft"] .conv-mention-pill').count(), 0);
+
+  // 4. Stale pill click guard: even if textarea value was replaced externally without clear,
+  // clicking a stale pill's remove button removes only the stale span and NEVER truncates body.
+  await page.locator('[data-conv-mode="reply"]').click();
+  await ta.waitFor({ state: "visible" });
+  await page.locator('[data-inline-mention="reply"]').click();
+  await picker.locator('[data-pick-mention="all"]').click();
+  await page.locator('#inbox-detail [data-remove-mention="reply"]').first().waitFor({ state: "visible" });
+  const freshBody = "新的重要草稿正文内容";
+  await page.evaluate((body) => {
+    const el = document.querySelector("#inbox-detail [data-conv-input]");
+    el.value = body;
+  }, freshBody);
+  await page.locator('#inbox-detail [data-remove-mention="reply"]').first().click();
+  assert.equal(await ta.inputValue(), freshBody, "stale pill remove must never delete new body text");
+  assert.equal(await page.locator('#inbox-detail [data-mention-pills="reply"] .conv-mention-pill').count(), 0);
+  assert.equal(await page.locator('#inbox-detail [data-mention-pills="reply"]').isHidden(), true);
+
+  assert.deepEqual(errors, []);
 });

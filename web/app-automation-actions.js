@@ -216,7 +216,9 @@ duomuApp.register(function* (shared) {
     }
     if (b.hasAttribute("data-conv-draft-cancel")) {
       shared.inboxDraftSeq++;
-      shared.inboxDraft = null; (0, shared.drawAuto)(shared.autoData.inbox); return;
+      shared.inboxDraft = null;
+      if (shared.inboxCur) globalThis.duomuInboxMention?.clear?.(shared.inboxCur, "aiDraft");
+      (0, shared.drawAuto)(shared.autoData.inbox); return;
     }
     if (b.hasAttribute("data-conv-draft-send") || b.hasAttribute("data-conv-send-reply")) {
       await (0, shared.sendInboxReply)(b, b.hasAttribute("data-conv-draft-send"));

@@ -40,11 +40,14 @@ duomuApp.register(function* (shared) {
     shared.inboxPreviewSelection = preview;
     const prevConv = shared.inboxList.forOpen(shared.inboxList.present(autoData.inbox)?.convs?.find((x) => x.id === id));
     const hadUnread = prevConv?.unread > 0 ? prevConv.unread : 0;
-    const switching = id !== shared.inboxCur;
+    const prevId = shared.inboxCur;
+    const switching = id !== prevId;
     shared.inboxCur = id;
     shared.inboxCfgOpen = false;
     shared.inboxSentBanner = "";
     if (switching) {
+      if (prevId) globalThis.duomuInboxMention?.clear?.(prevId);
+      globalThis.duomuInboxMention?.clear?.(id);
       shared.inboxJumpBack = null;
       const cached = shared.inboxDetails.get(id), previous = cached?.detail.conv;
       // Both endpoints expose the same conversation fields. Use the entire
@@ -129,11 +132,13 @@ duomuApp.register(function* (shared) {
       history.back();
       return;
     }
+    const prevId = shared.inboxCur;
     inboxOpenSeq++;
     inboxDraftSeq++;
     shared.inboxPreviewSelection = false;
     shared.inboxJumpBack = null;
     shared.inboxCur = ""; shared.inboxDetail = shared.inboxPreview = null; shared.inboxCfgOpen = false; shared.inboxSentBanner = ""; shared.inboxDraft = null; shared.inboxInput = "";
+    if (prevId) globalThis.duomuInboxMention?.clear?.(prevId);
     shared.inboxLark.reset();
     (0, shared.resetInboxReads)();
     shared.inboxOlderPrefetch.cancel();
@@ -207,6 +212,7 @@ duomuApp.register(function* (shared) {
       if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(autoData.inbox);
     };
     shared.inboxDraft = draft;
+    globalThis.duomuInboxMention?.clear?.(id, "aiDraft");
     if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(autoData.inbox);
     const clock = setInterval(() => {
       if (active()) syncInboxDraftProgress();
@@ -229,6 +235,7 @@ duomuApp.register(function* (shared) {
         return;
       }
       shared.inboxDraft = { conv: id, id: res.id || "", text: res.draft || "", loading: false, footer: draft.footer, via: res.via || "", ...reminderMeta };
+      globalThis.duomuInboxMention?.clear?.(id, "aiDraft");
       if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(autoData.inbox);
     } catch (err) {
       if (!active()) return;
@@ -446,9 +453,11 @@ duomuApp.register(function* (shared) {
         if (hasAI) {
           shared.inboxMode = "ai";
           shared.inboxDraft = { conv, text: res.draft, loading: false, footer: !!(res.watch_rule_id && !res.watch_no_ai_footer), via: "Duomu", source: "reminder", reminderId: link.draft };
+          globalThis.duomuInboxMention?.clear?.(conv, "aiDraft");
         } else {
           shared.inboxMode = "reply";
           shared.inboxInput = res.draft;
+          globalThis.duomuInboxMention?.clear?.(conv, "reply");
         }
         link.prefilled = true;
         link.watchRuleID = res.watch_rule_id || "";

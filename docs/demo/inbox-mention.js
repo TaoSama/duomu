@@ -149,25 +149,41 @@
     return `<button type="button" class="icon-btn" data-inline-mention="${esc(editorKey)}" aria-label="${label}" data-tip="${label}" aria-haspopup="listbox" aria-expanded="false"${disabled ? " disabled" : ""}>${ico("at-sign")}</button>`;
   }
 
-  function pillsInnerHTML(convID, editorKey) {
+  function pruneSpansForText(st, text) {
+    if (!st?.spans?.length) return [];
+    const raw = String(text ?? "");
+    const valid = st.spans.filter((sp) =>
+      sp && sp.start >= 0 && sp.end <= raw.length && raw.slice(sp.start, sp.end) === "@" + sp.name,
+    );
+    if (valid.length !== st.spans.length) {
+      st.spans = valid;
+      st.value = raw;
+      if (!valid.length) st.selStart = st.selEnd = raw.length;
+    }
+    return valid;
+  }
+
+  function pillsInnerHTML(convID, editorKey, text) {
     const st = editorStates.get(stateKey(convID, editorKey));
     if (!st?.spans?.length) return "";
-    return st.spans.map((sp, idx) => {
+    const spans = pruneSpansForText(st, text === undefined ? st.value : text);
+    if (!spans.length) return "";
+    return spans.map((sp, idx) => {
       const remLabel = esc(tx("lark.mentionRemoveAria", "移除 @{name}", { name: sp.name }));
       return `<span class="conv-mention-pill"><span>@${esc(sp.name)}</span><button type="button" data-remove-mention="${esc(editorKey)}" data-mention-idx="${idx}" aria-label="${remLabel}">${ico("x")}</button></span>`;
     }).join("");
   }
 
-  function pillsHTML(conv, editorKey = "reply") {
+  function pillsHTML(conv, editorKey = "reply", text) {
     if (!conv || conv.ext !== "larkx" || conv.kind !== "group") return "";
-    const inner = pillsInnerHTML(conv.id, editorKey);
+    const inner = pillsInnerHTML(conv.id, editorKey, text);
     return `<div class="conv-mention-pills" data-mention-pills="${esc(editorKey)}"${inner ? "" : " hidden"}>${inner}</div>`;
   }
 
   function syncPills(input, convID, editorKey) {
     const host = input?.closest(".conv-cbox")?.querySelector(`[data-mention-pills="${editorKey}"]`);
     if (!host) return;
-    const html = pillsInnerHTML(convID, editorKey);
+    const html = pillsInnerHTML(convID, editorKey, input?.value);
     host.hidden = !html;
     host.innerHTML = html;
   }
@@ -521,10 +537,21 @@
         const ctx = resolve(rem);
         if (!ctx) return;
         const idx = Number(rem.dataset.mentionIdx);
-        const st = getEditorState(ctx.conv.id, ctx.editorKey, ctx.ta.value);
-        const sp = st.spans[idx];
-        if (!sp) return;
         const prevVal = ctx.ta.value;
+        const st = getEditorState(ctx.conv.id, ctx.editorKey, prevVal);
+        const sp = st.spans[idx];
+        if (!sp) {
+          syncPills(ctx.ta, ctx.conv.id, ctx.editorKey);
+          return;
+        }
+        if (sp.start < 0 || sp.end > prevVal.length || prevVal.slice(sp.start, sp.end) !== "@" + sp.name) {
+          st.spans.splice(idx, 1);
+          pruneSpansForText(st, prevVal);
+          st.value = prevVal;
+          ctx.ta.focus({ preventScroll: true });
+          syncPills(ctx.ta, ctx.conv.id, ctx.editorKey);
+          return;
+        }
         const eatSpace = prevVal[sp.end] === " " ? 1 : 0;
         const delEnd = sp.end + eatSpace;
         const nextVal = prevVal.slice(0, sp.start) + prevVal.slice(delEnd);

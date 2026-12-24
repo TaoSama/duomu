@@ -133,6 +133,7 @@ duomuApp.register(function* (shared) {
     inboxDraft = next?.draft || null;
     inboxTopicContext = threadID;
     inboxJumpBack = null;
+    if (inboxCur) globalThis.duomuInboxMention?.clear?.(inboxCur);
   }
   // 收件箱's channel (飞书, 微信 …, or 已交给 AI) and each channel's filter, kept.
   let inboxChannel = shared.store.get("inboxChannel", ""), inboxSubs = shared.store.get("inboxSubs", {});
