@@ -292,6 +292,8 @@ func (h *extHost) usageConfigLocked() subUsageConfig {
 	return cfg
 }
 
+const subUsageFreshTimeoutMsg = "强制刷新超时，请稍后重试"
+
 func (h *extHost) usageHeaderStatus(ctx context.Context, model string, fresh bool) headerStatusSlot {
 	m := h.manifest(featureUsage)
 	slot := headerStatusSlot{
@@ -313,7 +315,7 @@ func (h *extHost) usageHeaderStatus(ctx context.Context, model string, fresh boo
 	snap := uh.collect(ctx, cfg, fresh)
 	if fresh && snap.FreshTimedOut {
 		slot.State = "error"
-		slot.Error = "强制刷新超时，请稍后重试"
+		slot.Error = subUsageFreshTimeoutMsg
 		return slot
 	}
 	now := uh.now()
@@ -378,7 +380,7 @@ func (h *extHost) doUsageAction(ctx context.Context, name string, args map[strin
 		h.mu.Unlock()
 		snap := h.s.usageHub().collect(ctx, cfg, fresh)
 		if fresh && snap.FreshTimedOut {
-			return nil, extproto.Errorf(extproto.ErrTimeout, "强制刷新订阅用量超时，请稍后重试")
+			return nil, extproto.Errorf(extproto.ErrTimeout, subUsageFreshTimeoutMsg)
 		}
 		text := formatSubUsageText(snap, cfg, model, h.s.usageHub().now())
 		return &actionOut{ActionResult: extproto.ActionResult{Text: text}}, nil

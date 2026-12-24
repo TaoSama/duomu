@@ -207,6 +207,8 @@
     if (missingAgent) return `Target computer does not have ${missingAgent[1]} installed`;
     const unconfirmed = raw.match(/^选择结果未确认，请查看终端（(.+)）$/);
     if (unconfirmed) return `Selection not confirmed — check the terminal (${unconfirmed[1]})`;
+    const timeoutPrefix = raw.match(/^timeout:\s*(.+)$/);
+    if (timeoutPrefix) return localizeServerText(timeoutPrefix[1]);
     return localizeQuotaText(raw);
   }
 

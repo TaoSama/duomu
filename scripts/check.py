@@ -26,6 +26,7 @@ BROWSER_TESTS = (
     "scripts/test/inbox-urgent-mention-browser.test.mjs",
     "scripts/test/inbox-draft-reply-target-browser.test.mjs",
     "scripts/test/ext-usage-market-browser.test.mjs",
+    "scripts/test/header-status-fresh-timeout-browser.test.mjs",
     "scripts/test/icon-tooltip-browser.test.mjs",
     "scripts/test/router-failover-banner-browser.test.mjs",
     "scripts/test/top-status-alert-banner-browser.test.mjs",

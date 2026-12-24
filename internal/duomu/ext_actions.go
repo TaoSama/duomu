@@ -141,7 +141,7 @@ func (h *extHost) doAsWithDraft(ctx context.Context, id, name string, args map[s
 		return nil, extproto.Errorf(extproto.ErrInvalidParams, "%v", err)
 	}
 	if m.Runtime.Feature == featureUsage {
-		ctx, cancel := context.WithTimeout(ctx, a.wait())
+		ctx, cancel := context.WithTimeout(ctx, h.usageActionWait(a, name, args))
 		defer cancel()
 		started := time.Now()
 		out, err := h.doUsageAction(ctx, name, args)
@@ -188,6 +188,30 @@ func (h *extHost) doAsWithDraft(ctx context.Context, id, name string, args map[s
 		return nil, err
 	}
 	return &actionOut{ActionResult: out, Untrusted: a.Untrusted}, nil
+}
+
+func (h *extHost) usageActionWait(a *ExtAction, name string, args map[string]any) time.Duration {
+	wait := a.wait()
+	if name != "subscription_usage" {
+		return wait
+	}
+	fresh, _ := args["fresh"].(bool)
+	if !fresh {
+		return wait
+	}
+	// A forced subscription_usage refresh may wait for an incompatible in-flight
+	// poll to finish before running its own independent collection round.
+	if h.s != nil {
+		if round := h.s.usageHub().waitBudget(); round > 0 {
+			if twoStage := 2 * round; twoStage > wait {
+				wait = twoStage
+			}
+		}
+	}
+	if maxWait := time.Duration(actionWaitMost) * time.Second; wait > maxWait {
+		wait = maxWait
+	}
+	return wait
 }
 
 // audit keeps who, what, how long and whether it worked: never the params
