@@ -14,30 +14,55 @@ duomuApp.register(function* (shared) {
   const searchPageSize = 30;
   const highlightSnippet = (text, q) => duomuTranscriptSearchModel.highlightTermsHTML(text || "", q, false, shared.esc);
 
-  function parseTimestamp(raw) {
-    if (typeof raw === "number") return Number.isFinite(raw) && raw > 0 ? raw : 0;
-    if (!raw) return 0;
+  function parseExactTime(raw) {
+    if (typeof raw === "number") {
+      if (!Number.isFinite(raw) || raw <= 0) return null;
+      const sec = Math.floor(raw / 1000);
+      return [sec, Math.round((raw - sec * 1000) * 1_000_000)];
+    }
+    if (!raw) return null;
+    if (globalThis.duomuTime?.parseExact) return globalThis.duomuTime.parseExact(raw);
     const ms = Date.parse(raw);
-    return Number.isFinite(ms) && ms > 0 ? ms : 0;
+    if (!Number.isFinite(ms) || ms <= 0) return null;
+    const sec = Math.floor(ms / 1000);
+    return [sec, (ms - sec * 1000) * 1_000_000];
   }
 
-  function latestTimestamp(...values) {
-    let best = 0;
+  function compareExactTime(a, b) {
+    const ta = parseExactTime(a), tb = parseExactTime(b);
+    if (!ta && !tb) return 0;
+    if (!ta) return -1;
+    if (!tb) return 1;
+    return ta[0] !== tb[0] ? ta[0] - tb[0] : ta[1] - tb[1];
+  }
+
+  function parseTimestamp(raw) {
+    const exact = parseExactTime(raw);
+    return exact ? exact[0] * 1000 + Math.floor(exact[1] / 1_000_000) : 0;
+  }
+
+  function latestTime(...values) {
+    let best = "";
     for (const v of values) {
-      const ms = parseTimestamp(v);
-      if (ms > best) best = ms;
+      if (!parseExactTime(v)) continue;
+      if (!best || compareExactTime(v, best) > 0) best = v;
     }
     return best;
   }
 
-  function hitTime(hit) {
-    if (!hit) return 0;
+  function hitRawTime(hit) {
+    if (!hit) return "";
     if (hit.bookmark) {
-      return parseTimestamp(hit.bookmark.created_at)
-        || parseTimestamp(hit.bookmark.updated_at)
-        || parseTimestamp(hit.bookmark.source_at);
+      for (const v of [hit.bookmark.created_at, hit.bookmark.updated_at, hit.bookmark.source_at]) {
+        if (parseExactTime(v)) return v;
+      }
+      return "";
     }
-    return parseTimestamp(hit.at);
+    return parseExactTime(hit.at) ? hit.at : "";
+  }
+
+  function hitTime(hit) {
+    return parseTimestamp(hitRawTime(hit));
   }
 
   function entrySeq(id) {
@@ -54,7 +79,7 @@ duomuApp.register(function* (shared) {
   }
 
   function compareMainHits(a, b) {
-    const diff = hitTime(b) - hitTime(a);
+    const diff = compareExactTime(hitRawTime(b), hitRawTime(a));
     if (diff !== 0) return diff;
     const ka = hitTieKey(a), kb = hitTieKey(b);
     return kb > ka ? 1 : kb < ka ? -1 : 0;
@@ -80,7 +105,7 @@ duomuApp.register(function* (shared) {
         ? [{
           name: w.name,
           title: label,
-          at: latestTimestamp(w.created_at, w.report_at, w.busy_since, w.ended_at),
+          at: latestTime(w.created_at, w.report_at, w.busy_since, w.ended_at),
           snippet: w.name,
           pane_id: live.pane_id,
           session: live.session,

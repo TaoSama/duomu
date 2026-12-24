@@ -487,6 +487,13 @@ func entryBoost(e *Entry, pinned map[string]bool) float64 {
 	return b
 }
 
+func entrySubMilliNanos(e *Entry) int64 {
+	if e == nil || e.At.IsZero() {
+		return 0
+	}
+	return int64(e.At.Nanosecond()) % 1_000_000
+}
+
 // searchDocForEntry indexes cleaned message text along with quoted context
 // (Re.Text) and attached deliverable paths.
 func searchDocForEntry(e *Entry, pinned map[string]bool) searchDoc {
@@ -513,6 +520,7 @@ func searchDocForEntry(e *Entry, pinned map[string]bool) searchDoc {
 		"thread": e.Thread,
 		"role":   e.Role,
 		"n":      idNum(e.ID),
+		"ns":     entrySubMilliNanos(e),
 	})
 	meta := strings.TrimSpace(e.Ref)
 	title := strings.TrimSpace(e.Topic)

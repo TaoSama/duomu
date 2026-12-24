@@ -146,7 +146,7 @@ func (s *Server) searchWorkerTasks(q string, mode workerSearchMode, statusFilter
 	var candidates []Worker
 	for _, worker := range s.sup.st.Workers {
 		if worker.searchableTask() {
-			candidates = append(candidates, *worker)
+			candidates = append(candidates, *s.sup.snapshotWorkerLocked(worker))
 		}
 	}
 	s.sup.mu.Unlock()

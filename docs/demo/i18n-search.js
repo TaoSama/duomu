@@ -13,7 +13,7 @@
     "search.bookmarksPlaceholder": ["搜索书签…", "Search bookmarks…"],
     "search.mainPlaceholder": ["搜索主对话、任务或书签…", "Search main chat, tasks, or bookmarks…"],
     "search.noResults": ["没有匹配结果", "No matching results"],
-    "search.emptyRecentMain": ["暂无最近对话或任务", "No recent chats or tasks"],
+    "search.emptyRecentMain": ["暂无最近对话、任务或书签", "No recent chats, tasks, or bookmarks"],
     "search.emptyRecentSessions": ["暂无可浏览的 Agent 会话记录", "No Agent session records yet"],
     "search.emptyRecentCurrent": ["当前会话暂无记录", "No messages in this session yet"],
     "search.groupRecent": ["最近", "Recent"],

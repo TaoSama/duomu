@@ -71,6 +71,8 @@ function createHarness({ agents = [], workers = [], bookmarks = [], apiHandler }
     },
   };
   ctx.globalThis = ctx;
+  ctx.window = ctx;
+  vm.runInNewContext(readWeb("time.js"), ctx);
   vm.runInNewContext(readWeb("transcript-search-model.js"), ctx);
   vm.runInNewContext(readWeb("search-task-query.js"), ctx);
   vm.runInNewContext(readWeb("bookmarks.js"), ctx);
@@ -325,4 +327,58 @@ test("cross-page merge uses (time, tieKey) cursor so equal-timestamp non-chat it
   const statusURL = new URL(requestedURLs.at(-1), "http://test.local");
   assert.equal(statusURL.searchParams.get("task_status"), "history");
   assert.equal(statusURL.searchParams.get("task_q"), "分页");
+});
+
+test("same-millisecond sub-ms timestamps preserve exact nanosecond ordering across tasks, chats, and page boundaries", async () => {
+  const ts900 = "2026-12-24T14:00:00.000900Z";
+  const ts600 = "2026-12-24T14:00:00.000600Z";
+  const ts500 = "2026-12-24T14:00:00.000500Z";
+  const ts100 = "2026-12-24T14:00:00.000100Z";
+
+  const h = createHarness({
+    agents: [
+      { pane_id: "p-older", name: "wk-older", topic: "微秒较旧任务", status: "working" },
+      { pane_id: "p-newer", name: "wk-newer", topic: "微秒较新任务", status: "working" },
+    ],
+    workers: [
+      { name: "wk-older", pane_id: "p-older", searchable: true, created_at: ts100 },
+      { name: "wk-newer", pane_id: "p-newer", searchable: true, created_at: ts600 },
+    ],
+    apiHandler: async (url) => {
+      const u = new URL(url, "http://test.local");
+      if (!u.searchParams.get("cursor")) {
+        return {
+          results: [{ id: "e1", role: "user", at: ts900, snippet: "微秒会话900" }],
+          total: 2,
+          has_more: true,
+          next_cursor: "p2",
+          workers: [
+            { name: "wk-newer", title: "微秒较新任务", snippet: "微秒任务600", at: ts600, pane_id: "p-newer" },
+            { name: "wk-older", title: "微秒较旧任务", snippet: "微秒任务100", at: ts100, pane_id: "p-older" },
+          ],
+        };
+      }
+      return {
+        results: [{ id: "e2", role: "collie", at: ts500, snippet: "微秒会话500" }],
+        total: 2,
+        has_more: false,
+        next_cursor: "",
+        workers: [],
+      };
+    },
+  });
+
+  const sig = new AbortController().signal;
+  // Page 1 floor is chat e1 (+900µs): both tasks (+600µs and +100µs) are older than +900µs,
+  // so neither may leap ahead of page 1 chat e1 or page 2 chat e2 (+500µs for +100µs task).
+  const page1 = await h.bindings.searchMainChat("微秒", "main", sig);
+  assert.deepEqual(Array.from(page1.hits, (x) => x.key), ["chat:e1"]);
+  assert.equal(page1.hasMore, true);
+
+  const page2 = await h.bindings.searchMainChat("微秒", "main", sig, page1.cursor);
+  assert.deepEqual(
+    Array.from(page2.hits, (x) => x.key),
+    ["task:#/p/p-newer", "chat:e2", "task:#/p/p-older"],
+  );
+  assert.equal(page2.hasMore, false);
 });

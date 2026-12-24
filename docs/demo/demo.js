@@ -2476,19 +2476,27 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       }
       const idN = (id) => Number(id?.slice(1)) || 0;
       const taskStatus = (q.get("task_status") || "").trim().toLowerCase();
-      hits.sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0) || idN(b.id) - idN(a.id) || String(b.id).localeCompare(String(a.id)));
+      const cmpTimeDesc = (a, b) => globalThis.duomuTime?.compareExact
+        ? globalThis.duomuTime.compareExact(b, a)
+        : (Date.parse(b) || 0) - (Date.parse(a) || 0);
+      hits.sort((a, b) => cmpTimeDesc(a.at, b.at) || idN(b.id) - idN(a.id) || String(b.id).localeCompare(String(a.id)));
       const latestTime = (...vals) => {
-        let best = "", bestMs = 0;
+        let best = "";
         for (const v of vals) {
-          const ms = v ? Date.parse(v) : 0;
-          if (Number.isFinite(ms) && ms > bestMs) { bestMs = ms; best = v; }
+          if (!v) continue;
+          const valid = globalThis.duomuTime?.parseExact ? !!globalThis.duomuTime.parseExact(v) : (Number.isFinite(Date.parse(v)) && Date.parse(v) > 0);
+          if (!valid) continue;
+          if (!best || cmpTimeDesc(best, v) > 0) best = v;
         }
         return best;
       };
       const matchesTaskStatus = (w, live, ended) => {
         if (!taskStatus) return true;
         if (taskStatus === "history") return !!ended;
-        const st = w.recovery && ["idle", "done", "unknown"].includes(live?.status || w.status) ? w.recovery : (live?.status || w.status);
+        const rawSt = live?.status || w.status;
+        const st = rawSt === "blocked" && (live ? live.quiet_ask : w.quiet_ask) ? "working"
+          : rawSt === "blocked" && (live ? live.ask_muted : w.ask_muted) ? "muted-wait"
+          : (w.recovery && ["idle", "done", "unknown"].includes(rawSt) ? w.recovery : rawSt);
         const isEnded = !!(w.ended || ended || ["done", "gone", "failed"].includes(st));
         if (taskStatus === "ended") return isEnded;
         const isBlocked = !isEnded && (st === "blocked" || st === "muted-wait");
@@ -2516,7 +2524,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
           history_id: ended?.id,
         }];
       });
-      const byRecency = (a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0) || a.name.localeCompare(b.name);
+      const byRecency = (a, b) => cmpTimeDesc(a.at, b.at) || a.name.localeCompare(b.name);
       const tasks = rawTasks.sort(byRecency).slice(0, 50);
       const hasMore = hits.length > offset + lim;
       return json({ query: rawQ, results: hits.slice(offset, offset + lim), total: hits.length, has_more: hasMore, next_cursor: hasMore ? String(offset + lim) : "", workers: tasks });

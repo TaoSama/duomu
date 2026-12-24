@@ -556,6 +556,19 @@ func (sp *Super) workerActiveBusyLocked(w *Worker) bool {
 	}
 }
 
+func (sp *Super) snapshotWorkerLocked(w *Worker) *Worker {
+	cp := cloneWorker(w)
+	if !w.Ended && w.compacting {
+		cp.Status = compacting
+	}
+	cp.quietAsk = !w.Ended && cp.Status == "blocked" && sp.workerAskQuietLocked(w)
+	cp.askMuted = !w.Ended && cp.Status == "blocked" && !cp.quietAsk && sp.isAskMutedLocked(w.PaneID, sp.currentAskSigLocked(w.PaneID))
+	if !sp.workerActiveBusyLocked(w) {
+		cp.BusySince = time.Time{}
+	}
+	return cp
+}
+
 func (sp *Super) snapshotWorkersLocked(now time.Time, allWorkers bool) []*Worker {
 	workers := []*Worker{}
 	for _, w := range sp.st.Workers {
@@ -564,16 +577,7 @@ func (sp *Super) snapshotWorkersLocked(now time.Time, allWorkers bool) []*Worker
 		if !allWorkers && w.Ended && now.Sub(w.retentionStart()) >= 12*time.Hour {
 			continue
 		}
-		cp := cloneWorker(w)
-		if !w.Ended && w.compacting {
-			cp.Status = compacting
-		}
-		cp.quietAsk = !w.Ended && cp.Status == "blocked" && sp.workerAskQuietLocked(w)
-		cp.askMuted = !w.Ended && cp.Status == "blocked" && !cp.quietAsk && sp.isAskMutedLocked(w.PaneID, sp.currentAskSigLocked(w.PaneID))
-		if !sp.workerActiveBusyLocked(w) {
-			cp.BusySince = time.Time{}
-		}
-		workers = append(workers, cp)
+		workers = append(workers, sp.snapshotWorkerLocked(w))
 	}
 	sort.Slice(workers, func(i, j int) bool {
 		if !workers[i].CreatedAt.Equal(workers[j].CreatedAt) {

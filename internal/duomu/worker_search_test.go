@@ -562,6 +562,12 @@ func TestSuperSearchTaskStatusFilterBeforeTruncation(t *testing.T) {
 		Name: "blocked-old", Task: "老的待确认任务", PaneID: "pane-blocked", Session: "s-blocked",
 		Kind: "codex", Status: "blocked", CreatedAt: now.Add(-4 * time.Hour), Thread: mainThread,
 	}
+	sp.st.Entries = []*Entry{
+		{
+			ID: "e-blocked-ask", Role: "collie", Thread: mainThread, At: now.Add(-4 * time.Hour),
+			Ask: &DialogAsk{Pane: "pane-blocked", Sig: "sig-blocked-old"},
+		},
+	}
 	sp.st.Workers["arch-one"] = &Worker{
 		Name: "arch-one", Task: "归档回归一", Machine: "node-b", Session: "s-arch-1",
 		Kind: "claude", Ended: true, CreatedAt: now.Add(-5 * time.Hour), Thread: mainThread,
@@ -596,5 +602,153 @@ func TestSuperSearchTaskStatusFilterBeforeTruncation(t *testing.T) {
 	blocked := queryWorkers("q=&workers=1&task_q=&task_status=blocked")
 	if len(blocked) != 1 || blocked[0].Name != "blocked-old" {
 		t.Fatalf("task_status=blocked squeezed out by 55 active workers: got %+v", blocked)
+	}
+}
+
+func TestSuperSearchSubMillisecondOrderAcrossBrowseAndQueryPages(t *testing.T) {
+	sp, _, call := newPendingTestEnv(t)
+	base := time.Date(2026, 12, 24, 14, 0, 0, 0, time.UTC)
+	// Same millisecond: e2 has larger n=2 but earlier (+100µs), e1 has smaller n=1 but newer (+900µs).
+	sp.mu.Lock()
+	sp.st.Entries = []*Entry{
+		{ID: "e1", Role: "user", Thread: mainThread, Text: "微秒精度回归 新消息九百", At: base.Add(900 * time.Microsecond)},
+		{ID: "e2", Role: "collie", Thread: mainThread, Text: "微秒精度回归 旧消息一百", At: base.Add(100 * time.Microsecond)},
+	}
+	sp.dirty = true
+	sp.mu.Unlock()
+	sp.flush()
+
+	fetch := func(raw string) SearchResult {
+		t.Helper()
+		r := call(http.MethodGet, "/api/super/search?"+raw, nil)
+		if r.Code != http.StatusOK {
+			t.Fatalf("GET /api/super/search?%s = %d: %s", raw, r.Code, r.Body.String())
+		}
+		var out SearchResult
+		if err := json.Unmarshal(r.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	// Empty browse: page 1 must return +900µs (e1), page 2 must return +100µs (e2).
+	b1 := fetch("q=&browse=1&limit=1")
+	if len(b1.Results) != 1 || b1.Results[0].ID != "e1" || !b1.HasMore || b1.NextCursor == "" {
+		t.Fatalf("browse sub-ms page1 = %+v, want e1 (+900us) with cursor", b1)
+	}
+	b2 := fetch("q=&browse=1&limit=1&cursor=" + url.QueryEscape(b1.NextCursor))
+	if len(b2.Results) != 1 || b2.Results[0].ID != "e2" || b2.HasMore {
+		t.Fatalf("browse sub-ms page2 = %+v, want e2 (+100us) with hasMore=false", b2)
+	}
+
+	// Keyword search: page 1 must return +900µs (e1), page 2 must return +100µs (e2).
+	q1 := fetch("q=" + url.QueryEscape("微秒精度回归") + "&limit=1")
+	if len(q1.Results) != 1 || q1.Results[0].ID != "e1" || !q1.HasMore || q1.NextCursor == "" {
+		t.Fatalf("query sub-ms page1 = %+v, want e1 (+900us) with cursor", q1)
+	}
+	q2 := fetch("q=" + url.QueryEscape("微秒精度回归") + "&limit=1&cursor=" + url.QueryEscape(q1.NextCursor))
+	if len(q2.Results) != 1 || q2.Results[0].ID != "e2" || q2.HasMore {
+		t.Fatalf("query sub-ms page2 = %+v, want e2 (+100us) with hasMore=false", q2)
+	}
+}
+
+func TestSuperSearchActiveStatusIncludesQuietAskWorkerBodyKeyword(t *testing.T) {
+	sp, _, call := newPendingTestEnv(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	sp.mu.Lock()
+	sp.st.Workers = map[string]*Worker{
+		"quiet-ask-worker": {
+			Name:      "quiet-ask-worker",
+			Task:      "排查静默确认专属正文关键词",
+			PaneID:    "pane-quiet-1",
+			Session:   "s-quiet-1",
+			Kind:      "codex",
+			Status:    "blocked",
+			CreatedAt: now.Add(-10 * time.Minute),
+			Thread:    mainThread,
+		},
+		"defer-ask-worker": {
+			Name:      "defer-ask-worker",
+			Task:      "排查延迟静默专属正文关键词",
+			PaneID:    "pane-defer-1",
+			Session:   "s-defer-1",
+			Kind:      "codex",
+			Status:    "blocked",
+			CreatedAt: now.Add(-10 * time.Minute),
+			Thread:    mainThread,
+		},
+		"human-ask-worker": {
+			Name:      "human-ask-worker",
+			Task:      "排查人工确认专属正文关键词",
+			PaneID:    "pane-human-1",
+			Session:   "s-human-1",
+			Kind:      "codex",
+			Status:    "blocked",
+			CreatedAt: now.Add(-10 * time.Minute),
+			Thread:    mainThread,
+		},
+	}
+	sp.st.Entries = []*Entry{
+		{
+			ID:     "e1",
+			Role:   "collie",
+			Thread: mainThread,
+			At:     now.Add(-1 * time.Minute),
+			Ask: &DialogAsk{
+				Pane:       "pane-quiet-1",
+				Sig:        "sig-quiet-1",
+				GraceUntil: now.Add(time.Minute),
+			},
+		},
+		{
+			ID:     "e2",
+			Role:   "collie",
+			Thread: mainThread,
+			At:     now.Add(-1 * time.Minute),
+			Ask: &DialogAsk{
+				Pane: "pane-human-1",
+				Sig:  "sig-human-1",
+			},
+		},
+	}
+	sp.mu.Unlock()
+
+	queryWorkers := func(raw string) []WorkerSearchHit {
+		t.Helper()
+		r := call(http.MethodGet, "/api/super/search?"+raw, nil)
+		if r.Code != http.StatusOK {
+			t.Fatalf("GET /api/super/search?%s = %d: %s", raw, r.Code, r.Body.String())
+		}
+		var out SearchResult
+		if err := json.Unmarshal(r.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Workers
+	}
+
+	// Without status filter, body keyword finds the quiet-ask worker.
+	unfiltered := queryWorkers("q=&workers=1&task_q=" + url.QueryEscape("静默确认专属正文关键词"))
+	if len(unfiltered) != 1 || unfiltered[0].Name != "quiet-ask-worker" {
+		t.Fatalf("unfiltered body query = %+v, want [quiet-ask-worker]", unfiltered)
+	}
+	// With task_status=active, quiet-ask worker must match snapshot's "working"/active bucket.
+	active := queryWorkers("q=&workers=1&task_q=" + url.QueryEscape("静默确认专属正文关键词") + "&task_status=active")
+	if len(active) != 1 || active[0].Name != "quiet-ask-worker" {
+		t.Fatalf("task_status=active missed quiet-ask worker: got %+v", active)
+	}
+	// Bypass worker blocked without an explicit human ask yet is also quiet_ask=true in snapshot.
+	activeDefer := queryWorkers("q=&workers=1&task_q=" + url.QueryEscape("延迟静默专属正文关键词") + "&task_status=active")
+	if len(activeDefer) != 1 || activeDefer[0].Name != "defer-ask-worker" {
+		t.Fatalf("task_status=active missed defer-ask worker: got %+v", activeDefer)
+	}
+	// With task_status=blocked, quiet-ask worker must NOT appear, while human-blocked worker MUST appear.
+	blockedQuiet := queryWorkers("q=&workers=1&task_q=" + url.QueryEscape("静默确认专属正文关键词") + "&task_status=blocked")
+	if len(blockedQuiet) != 0 {
+		t.Fatalf("task_status=blocked should exclude quiet-ask worker: got %+v", blockedQuiet)
+	}
+	blockedHuman := queryWorkers("q=&workers=1&task_q=" + url.QueryEscape("人工确认专属正文关键词") + "&task_status=blocked")
+	if len(blockedHuman) != 1 || blockedHuman[0].Name != "human-ask-worker" {
+		t.Fatalf("task_status=blocked missed human-blocked worker: got %+v", blockedHuman)
 	}
 }
