@@ -14,6 +14,7 @@ const (
 	coldSwitchPlanned         = "planned"
 	coldSwitchClosing         = "closing_old"
 	coldSwitchLaunching       = "launching_new"
+	coldSwitchInterrupted     = "recovery_interrupted"
 	coldSwitchAwaitingReceipt = "awaiting_receipt"
 	coldSwitchLaunchGrace     = shellPromptWait + aliasStartWait + 10*time.Second
 )
@@ -29,6 +30,7 @@ type routerSwitchIntent struct {
 	OldSession           string          `json:"old_session,omitempty"`
 	OldHistoryID         string          `json:"old_history_id,omitempty"`
 	NewPane              string          `json:"new_pane,omitempty"`
+	NewCwd               string          `json:"new_cwd,omitempty"`
 	NewWorkspace         string          `json:"new_workspace,omitempty"`
 	ClosingPaneID        string          `json:"closing_pane_id,omitempty"`
 	ClosingWorkspaceID   string          `json:"closing_workspace_id,omitempty"`
@@ -47,49 +49,12 @@ func (sp *Super) routerFallbackBlocksLaunchLocked() bool {
 	return sp.routerFallback.Phase == fallbackExhausted || sp.routerFallback.CascadeProbe || intent != nil && intent.State != coldSwitchAwaitingReceipt
 }
 
-// routerRecoveryUnlaunchedLocked reports an explicit recovery intent that has
-// not yet created a workspace/pane and is not actively launching, so the user
-// is never locked out of retrying, switching Agent, or editing settings.
-func (sp *Super) routerRecoveryUnlaunchedLocked() bool {
-	it := sp.routerFallback.Intent
-	return !sp.routerLaunching && it != nil && it.Recovery &&
-		it.State != coldSwitchAwaitingReceipt &&
-		it.OldPane == "" && it.NewPane == "" && it.NewWorkspace == "" && it.ClosingPaneID == ""
-}
-
-func (sp *Super) abortUnlaunchedRecoveryIntent(gen uint64, reason string) {
-	sp.mu.Lock()
-	cur := sp.routerFallback.Intent
-	if cur == nil || cur.Gen != gen || !cur.Recovery ||
-		cur.OldPane != "" || cur.NewPane != "" || cur.NewWorkspace != "" || cur.ClosingPaneID != "" {
-		sp.mu.Unlock()
-		return
-	}
-	next := sp.routerFallback.clone()
-	next.Intent = nil
-	next.Phase = ""
-	next.CascadeProbe, next.CascadePane, next.CascadeSession = false, "", ""
-	// PendingTail stays intact so the next retry/switch/settings edit delivers it.
-	if err := sp.commitRouterFallbackLocked(next); err != nil {
-		log.Printf("abort unlaunched recovery intent: %v", err)
-		sp.mu.Unlock()
-		return
-	}
-	sp.routerStartupCancelled = true
-	sp.routerProblem = "Duomu 启动失败，请检查运行它的电脑和 Agent。"
-	if reason != "" {
-		sp.addEntryLocked("event", mainThread, "Duomu 启动失败："+reason, routerName, "error")
-	}
-	sp.changed()
-	sp.mu.Unlock()
-}
-
 // reconcileColdSwitch gives one runner exclusive control of this generation's
 // workspaces. Network calls and alias start wait outside the scheduler lock.
 func (sp *Super) reconcileColdSwitch(ctx context.Context) {
 	sp.mu.Lock()
 	rt := sp.routerFallback
-	if rt.Intent == nil || sp.s == nil || sp.s.herdr == nil ||
+	if rt.Intent == nil || rt.Intent.State == coldSwitchInterrupted || sp.s == nil || sp.s.herdr == nil ||
 		sp.routerStartupCancelled ||
 		sp.routerLaunching || sp.routerRestarting || sp.routerSwitch != nil || sp.dream != nil ||
 		sp.now().Before(rt.Intent.NotBefore) ||
@@ -120,7 +85,7 @@ func (sp *Super) updateColdIntent(intent *routerSwitchIntent, update func(*route
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	prev := sp.routerFallback
-	if prev.Intent == nil || prev.Intent.Gen != intent.Gen || prev.Intent.State != intent.State {
+	if prev.Intent == nil || prev.Intent.State == coldSwitchInterrupted || prev.Intent.Gen != intent.Gen || prev.Intent.State != intent.State {
 		return errors.New("主会话切换状态已变更")
 	}
 	nextIntent := *prev.Intent
@@ -136,6 +101,14 @@ func (sp *Super) updateColdIntent(intent *routerSwitchIntent, update func(*route
 }
 
 func (sp *Super) reconcileColdSwitchPass(ctx context.Context, hubID string, intent routerSwitchIntent) error {
+	sp.mu.Lock()
+	current := sp.routerFallback.Intent
+	valid := sp.routerFallback.HubInstanceID == hubID && current != nil &&
+		current.Gen == intent.Gen && current.State == intent.State && current.State != coldSwitchInterrupted
+	sp.mu.Unlock()
+	if !valid {
+		return errors.New("主会话切换状态已变更")
+	}
 	switch intent.State {
 	case coldSwitchPlanned, coldSwitchClosing:
 		closed, err := sp.closeOldColdRouter(ctx, hubID, &intent)
@@ -147,10 +120,11 @@ func (sp *Super) reconcileColdSwitchPass(ctx context.Context, hubID string, inte
 		return fmt.Errorf("unknown router switch state %q", intent.State)
 	}
 	machine := intent.Target.Machine
+	attachment := sp.herdrMachineEpoch(machine)
 	all, err := sp.listRouterWorkspaces(withRawAgentNames(ctx), machine)
 	if err != nil {
 		if intent.Recovery {
-			sp.abortUnlaunchedRecoveryIntent(intent.Gen, err.Error())
+			sp.failColdRecovery(intent.Gen, err.Error(), true)
 		}
 		return err
 	}
@@ -161,14 +135,16 @@ func (sp *Super) reconcileColdSwitchPass(ctx context.Context, hubID string, inte
 			if targetLabel == "" {
 				targetLabel = "本机"
 			}
-			sp.abortUnlaunchedRecoveryIntent(intent.Gen, fmt.Sprintf("目标电脑 %s 未响应，请检查设备连接", targetLabel))
+			sp.failColdRecovery(intent.Gen, fmt.Sprintf("目标电脑 %s 未响应，请检查设备连接", targetLabel), true)
 		}
 		return nil
 	}
 	sp.prunePreservedRouterWorkspaces(all)
 	err = sp.reconcileColdTarget(ctx, hubID, &intent, lists)
 	if err != nil && intent.Recovery {
-		sp.abortUnlaunchedRecoveryIntent(intent.Gen, err.Error())
+		unreachable := sp.herdrMachineEpoch(machine) != attachment ||
+			errors.Is(err, errColdRouterUnreachable) || classifyLaunch(err, "", "").Category == "retry"
+		sp.failColdRecovery(intent.Gen, err.Error(), unreachable)
 	}
 	return err
 }
@@ -427,7 +403,7 @@ func (sp *Super) reconcileClosingColdPane(ctx context.Context, hubID string, int
 
 func clearColdLaunchAnchors(intent *routerSwitchIntent, now time.Time) {
 	intent.State = coldSwitchLaunching
-	intent.NewWorkspace, intent.NewPane = "", ""
+	intent.NewWorkspace, intent.NewPane, intent.NewCwd = "", "", ""
 	intent.ClosingPaneID, intent.ClosingWorkspaceID = "", ""
 	intent.LaunchStartedAt = now
 	intent.LaunchAskPermissions, intent.LaunchModel = nil, ""

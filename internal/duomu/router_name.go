@@ -45,7 +45,11 @@ func (sp *Super) setRouterNameLocked(name string) {
 
 func (sp *Super) listedRouterPaneLocked() string {
 	machine := sp.routerOnLocked()
-	return sp.s.herdr.listedPaneAt(agentLocation{sp.routerAgentLocked(), machine, sp.routerCwd(machine)})
+	pane := sp.s.herdr.listedPaneAt(agentLocation{sp.routerAgentLocked(), machine, sp.routerCwd(machine)})
+	if sp.routerRecoveryPaneExcludedLocked(pane, "") {
+		return ""
+	}
+	return pane
 }
 
 func (sp *Super) routerPane(ctx context.Context) string {
@@ -105,6 +109,12 @@ func (sp *Super) settleNameTaken(ctx context.Context, machine, paneID, wsID, her
 	cwd := sp.routerCwd(machine)
 	for _, a := range agents {
 		if a.PaneID != paneID && sp.isRouterAgent(a, routerName, machine, cwd) {
+			sp.mu.Lock()
+			excluded := sp.routerRecoveryPaneExcludedLocked(a.PaneID, a.WorkspaceID)
+			sp.mu.Unlock()
+			if excluded {
+				continue
+			}
 			if err := sp.closeRunningRouterPane(ctx, paneID); err != nil {
 				return "", false, fmt.Errorf("Duomu 已经在 %s 运行，但没能关掉多起的那个：%w", a.PaneID, err)
 			}

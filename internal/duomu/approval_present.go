@@ -113,8 +113,8 @@ func (sp *Super) frozenApprovalOriginLocked(pane, sig string) *Quote {
 
 // presentApproval adds authenticated-page-only context and command actions.
 // The caller computes the signature from the raw approval before calling this.
-func (s *Server) presentApproval(a Approval, pane string) Approval {
-	a.Mark = classifyApproval(a)
+func (s *Server) presentApproval(a Approval, pane string, observations ...routerLoginObservation) Approval {
+	a.Mark = classifyApprovalForKind(a, a.paneKind)
 	sig := askSig(a)
 	family, boundary := commandPresentation(a)
 	if family != "" || boundary != "" {
@@ -133,15 +133,15 @@ func (s *Server) presentApproval(a Approval, pane string) Approval {
 	sp := s.sup
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if pane != "" && sp.listedRouterPaneLocked() == pane {
-		var wsID, sess, kind string
-		if sp.lastRouterLive != nil && sp.lastRouterLive.agent.Pane == pane {
-			wsID = sp.lastRouterLive.agent.WorkspaceID
-			sess = strings.TrimSpace(sp.lastRouterLive.agent.Session)
-			kind = sp.lastRouterLive.agent.Kind
-		}
-		if isLoginApprovalForKind(a, kind) {
-			sp.noteRouterLoginPaneLocked(pane, wsID, sess)
+	if len(observations) != 0 {
+		observation := observations[0]
+		if observation.pane != "" && observation.kind == normalizeAuthKind(a.paneKind) &&
+			observation == sp.routerLoginObservationLocked(pane) {
+			if !isLoginApprovalMark(a.Mark) {
+				sp.clearRouterConfirmedLoginLocked(pane)
+			} else if !s.dialogs.blocksObservation(pane, sig) {
+				sp.noteRouterLoginPaneLocked(pane, observation.workspace, observation.session)
+			}
 		}
 	}
 	origin := sp.frozenApprovalOriginLocked(pane, sig)

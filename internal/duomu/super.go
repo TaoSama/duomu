@@ -101,6 +101,7 @@ type Super struct {
 	routerConfirmedLoginWorkspace string
 	routerConfirmedLoginSession   string
 	routerConfirmedLoginGen       uint64
+	routerLoginRevokeSeq          uint64
 	routerFresh              bool
 	routerTurn           *routerTurn
 	routerFallback       routerFallbackRuntime

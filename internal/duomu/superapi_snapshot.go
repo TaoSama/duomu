@@ -424,7 +424,7 @@ func (s *Server) superStateSnapshotCtx(ctx context.Context, startup, allWorkers 
 	v.Router.Context, v.Router.Used, v.Router.Window = u.Pct(), u.Used, u.Window
 	v.Router.RotateAt, v.Router.Handover = sp.rotateAtLocked(), sp.handover != nil
 	v.Router.Dreaming = sp.dream != nil
-	v.Router.StartupCancelled = sp.routerStartupCancelled && !routerAlive && !sp.routerLaunching
+	v.Router.StartupCancelled = (sp.routerStartupCancelled || sp.routerFallback.recoveryInterrupted()) && !routerAlive && !sp.routerLaunching
 	v.Router.Problem = sp.routerProblem
 	if sp.routerSwitch != nil {
 		v.Router.SwitchTo = sp.routerSwitch.Kind

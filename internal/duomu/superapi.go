@@ -482,15 +482,19 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		resetFallback := !primaryRouterTarget(prev).sameLaunch(primaryRouterTarget(ns)) ||
 			(prev.RouterFailover.Enabled && !ns.RouterFailover.Enabled)
 		rt := sp.routerFallback
-		recovering := sp.routerStartupCancelled || sp.routerRecoveryUnlaunchedLocked()
-		if resetFallback && (rt.Phase != "" || rt.Intent != nil) &&
-			(sp.routerLaunching || sp.routerRestarting || sp.routerSwitch != nil || sp.handover != nil || sp.dream != nil ||
-				(!recovering && (rt.CascadeProbe || (rt.Intent != nil && rt.Intent.State != coldSwitchAwaitingReceipt)))) {
+		retryableRecovery := sp.routerRecoveryRetryableLocked()
+		recovering := sp.routerStartupCancelled || retryableRecovery
+		permissionsChanged := prev.AskPermissions != ns.AskPermissions
+		resetFallback = resetFallback || (retryableRecovery && permissionsChanged)
+		if ((resetFallback || permissionsChanged) && sp.routerRestarting) ||
+			(resetFallback && (rt.Phase != "" || rt.Intent != nil) &&
+				(sp.routerLaunching || sp.routerSwitch != nil || sp.handover != nil || sp.dream != nil ||
+					(!recovering && (rt.CascadeProbe || (rt.Intent != nil && rt.Intent.State != coldSwitchAwaitingReceipt))))) {
 			sp.mu.Unlock()
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "Duomu 正在切换或整理记忆，请稍后再试"})
 			return
 		}
-		if !slices.Equal(prev.RouterArgs, ns.RouterArgs) || prev.AskPermissions != ns.AskPermissions {
+		if !slices.Equal(prev.RouterArgs, ns.RouterArgs) || permissionsChanged {
 			// Older launch records lack these options. Use the saved values
 			// before the first edit until the next launch records fresh ones.
 			if launch := sp.routerLaunchLocked(); launch.Options == nil {
@@ -530,6 +534,8 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		if resetFallback {
 			sp.clearRouterStartupCancelledLocked()
 			sp.routerProblem = ""
+		} else if permissionsChanged {
+			sp.advanceRouterLaunchGenLocked()
 		}
 		sp.invalidateRouterPrimaryProbeLocked()
 		sp.syncNotifyStashSettingsLocked(ns.NotifyStash)

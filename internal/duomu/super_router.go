@@ -196,8 +196,12 @@ func (sp *Super) advanceRouterLaunchGenLocked() {
 
 func (sp *Super) clearRouterConfirmedLoginLocked(pane string) {
 	if pane != "" && sp.routerConfirmedLoginPane != pane {
+		if sp.lastRouterLive != nil && sp.lastRouterLive.agent.Pane == pane {
+			sp.routerLoginRevokeSeq++
+		}
 		return
 	}
+	sp.routerLoginRevokeSeq++
 	sp.routerConfirmedLoginPane = ""
 	sp.routerConfirmedLoginWorkspace = ""
 	sp.routerConfirmedLoginSession = ""
@@ -222,9 +226,7 @@ func (sp *Super) clearRouterStartupCancelledLocked() {
 
 func (sp *Super) RestartRouter(ctx context.Context) error {
 	sp.mu.Lock()
-	wasCancelled := sp.routerStartupCancelled
-	unlaunchedRecovery := sp.routerRecoveryUnlaunchedLocked()
-	recovering := wasCancelled || unlaunchedRecovery
+	recovering := sp.routerStartupCancelled || sp.routerRecoveryRetryableLocked()
 	if (!recovering && sp.routerFallbackBlocksLaunchLocked()) ||
 		sp.routerSwitch != nil || sp.routerRestarting || sp.routerLaunching || sp.routerBusySendingLocked() || sp.dream != nil ||
 		sp.closingRetiredRouters[sp.routerMachineLocked()] != nil {
@@ -316,9 +318,37 @@ func routerKindDisplay(kind string) string {
 	}
 }
 
+type cancelRouterLaunch struct {
+	gen                  uint64
+	machine, name, hubID string
+}
+
+func (sp *Super) cancelRouterLaunchLocked() cancelRouterLaunch {
+	return cancelRouterLaunch{
+		gen: sp.routerLaunchGen, machine: sp.routerOnLocked(),
+		name: sp.routerAgentLocked(), hubID: sp.routerFallback.HubInstanceID,
+	}
+}
+
+func (sp *Super) cancelRouterIdentityCurrentLocked(launch cancelRouterLaunch, observed liveAgent) bool {
+	if sp.cancelRouterLaunchLocked() != launch {
+		return false
+	}
+	current, ok := sp.cachedRouterLiveLocked(time.Now())
+	return !ok || (sameRouterLoginAgent(current, observed) && current.Status != "working")
+}
+
+func cancelRouterSessionChanged() *cancelStartupError {
+	return &cancelStartupError{status: 409, code: "session_changed", msg: "会话已变化，请刷新后再试"}
+}
+
+func cancelRouterLoginSubmitted() *cancelStartupError {
+	return &cancelStartupError{status: 409, code: "not_login_prompt", msg: "登录选项已提交，请等待终端刷新"}
+}
+
 // CancelRouterStartup closes a Router pane currently stuck on a login prompt
 // and pauses background auto-relaunch until the user explicitly resumes.
-func (sp *Super) CancelRouterStartup(ctx context.Context, expectPane string) error {
+func (sp *Super) CancelRouterStartup(ctx context.Context, expectPane string) (retErr error) {
 	expectPane = strings.TrimSpace(expectPane)
 	if expectPane == "" {
 		return &cancelStartupError{status: 400, code: "missing_pane_id", msg: "缺少会话窗格标识，请刷新后再试"}
@@ -329,32 +359,40 @@ func (sp *Super) CancelRouterStartup(ctx context.Context, expectPane string) err
 		return &cancelStartupError{status: 503, code: "terminal_unavailable", msg: "暂时无法连接终端服务，请稍后再试"}
 	}
 	if sp.routerRestarting || sp.routerLaunching || sp.routerSwitch != nil || sp.handover != nil || sp.dream != nil || sp.routerBusySendingLocked() {
+		sp.clearRouterConfirmedLoginLocked(expectPane)
 		sp.mu.Unlock()
 		return &cancelStartupError{status: 409, code: "router_busy", msg: "Duomu 正在启动、交接或处理消息，请稍后再试"}
 	}
 	// Hold exclusive Router operation lock before inspecting live state and
-	// closing the workspace so no concurrent launch/restart/switch can race.
+	// closing the workspace. Startup settings also check this reservation.
 	sp.routerRestarting = true
-	routerOn := sp.routerOnLocked()
-	routerAgentName := sp.routerAgentLocked()
-	hubID := sp.routerFallback.HubInstanceID
-	launchGen := sp.routerLaunchGen
+	launch := sp.cancelRouterLaunchLocked()
+	revokeSeq := sp.routerLoginRevokeSeq
 	sp.mu.Unlock()
 
 	defer func() {
 		sp.mu.Lock()
+		if e, ok := retErr.(*cancelStartupError); ok && e.status == 409 {
+			sp.clearRouterConfirmedLoginLocked(expectPane)
+		}
 		sp.routerRestarting = false
 		sp.mu.Unlock()
 	}()
 
+	redraw, release, err := sp.s.dialogs.claim(expectPane, "")
+	if err != nil {
+		return &cancelStartupError{status: 409, code: "router_busy", msg: "正在提交终端选项，请稍后再试"}
+	}
+	defer release("")
+
 	expectMachine := machineOf(expectPane)
 	res := sp.liveAgentsDetailed(ctx)
-	if !res.ok || !res.answered[routerOn] {
+	if !res.ok || !res.answered[launch.machine] {
 		return &cancelStartupError{status: 503, code: "machine_unreachable", msg: "无法确认目标电脑上的会话状态，请检查设备连接"}
 	}
 	a, alive := res.byName[routerName]
 	if !alive {
-		if expectMachine != routerOn && !res.answered[expectMachine] {
+		if expectMachine != launch.machine && !res.answered[expectMachine] {
 			return &cancelStartupError{status: 503, code: "machine_unreachable", msg: "无法确认目标电脑上的会话状态，请检查设备连接"}
 		}
 		sp.mu.Lock()
@@ -366,14 +404,15 @@ func (sp *Super) CancelRouterStartup(ctx context.Context, expectPane string) err
 			if sp.routerCancelledPane == expectPane {
 				return nil
 			}
-			return &cancelStartupError{status: 409, code: "session_changed", msg: "会话已变化，请刷新后再试"}
+			return cancelRouterSessionChanged()
 		}
-		if sp.routerConfirmedLoginPane != expectPane || sp.routerConfirmedLoginGen != sp.routerLaunchGen {
-			return &cancelStartupError{status: 409, code: "session_changed", msg: "会话已变化，请刷新后再试"}
+		if sp.cancelRouterLaunchLocked() != launch || sp.routerConfirmedLoginPane != expectPane ||
+			sp.routerConfirmedLoginGen != launch.gen || len(redraw) != 0 {
+			return cancelRouterSessionChanged()
 		}
 		sp.routerStartupCancelled = true
 		sp.routerCancelledPane = expectPane
-		sp.routerConfirmedLoginPane = ""
+		sp.clearRouterConfirmedLoginLocked(expectPane)
 		sp.routerSwitch = nil
 		sp.routerProblem = ""
 		sp.addEntryLocked("event", mainThread, fmt.Sprintf("已取消 %s 启动", routerKindDisplay(sp.effectiveRouterSettingsLocked().Kind)), routerName, "")
@@ -381,47 +420,44 @@ func (sp *Super) CancelRouterStartup(ctx context.Context, expectPane string) err
 		return nil
 	}
 	if a.Pane != expectPane {
-		sp.mu.Lock()
-		sp.clearRouterConfirmedLoginLocked("")
-		sp.mu.Unlock()
-		return &cancelStartupError{status: 409, code: "session_changed", msg: "会话已变化，请刷新后再试"}
+		return cancelRouterSessionChanged()
 	}
 	if a.Status == "working" {
-		sp.mu.Lock()
-		sp.clearRouterConfirmedLoginLocked(a.Pane)
-		sp.mu.Unlock()
 		return &cancelStartupError{status: 409, code: "not_login_prompt", msg: "Duomu 当前不在登录认证页，请使用重启或切换 Agent"}
 	}
 	routerKind := a.Kind
-	if strings.TrimSpace(routerKind) == "" {
-		sp.mu.Lock()
-		routerKind = sp.effectiveRouterSettingsLocked().Kind
-		sp.mu.Unlock()
-	}
-	initialSession := strings.TrimSpace(a.Session)
 	rr, err := sp.s.herdr.ReadFresh(ctx, a.Pane, "detection", "text", 0)
 	if err != nil {
 		return &cancelStartupError{status: 503, code: "screen_unreadable", msg: "无法读取终端屏幕，请稍后再试"}
 	}
 	ap, visible := visibleApprovalForKind(rr.Text, routerKind)
-	if !visible || !isLoginApprovalForKind(ap, routerKind) || (ap.Title != agyTermsTitle && isAgyProxyError(rr.Text)) {
-		sp.mu.Lock()
-		sp.clearRouterConfirmedLoginLocked(a.Pane)
-		sp.mu.Unlock()
+	if !visible || !isLoginApprovalForKind(ap, routerKind) {
 		return &cancelStartupError{status: 409, code: "not_login_prompt", msg: "Duomu 当前不在登录认证页，请使用重启或切换 Agent"}
 	}
+	if _, submitted := redraw[askSig(ap)]; submitted {
+		return cancelRouterLoginSubmitted()
+	}
 	sp.mu.Lock()
-	sp.noteRouterLoginPaneLocked(a.Pane, a.WorkspaceID, initialSession)
+	if !sp.cancelRouterIdentityCurrentLocked(launch, a) {
+		sp.mu.Unlock()
+		return cancelRouterSessionChanged()
+	}
+	if sp.routerLoginRevokeSeq == revokeSeq {
+		sp.noteRouterLoginPaneLocked(a.Pane, a.WorkspaceID, a.Session)
+	}
 	sp.mu.Unlock()
 
-	if err := sp.closeStuckLoginRouterPane(ctx, a.Pane, a.WorkspaceID, initialSession, routerKind, routerOn, hubID, routerAgentName, launchGen); err != nil {
+	if err := sp.closeStuckLoginRouterPane(ctx, a, launch, redraw); err != nil {
 		return err
 	}
 
 	sp.mu.Lock()
+	if !sp.cancelRouterIdentityCurrentLocked(launch, a) {
+		sp.mu.Unlock()
+		return cancelRouterSessionChanged()
+	}
 	sp.routerStartupCancelled = true
 	sp.routerCancelledPane = a.Pane
-	sp.clearRouterConfirmedLoginLocked("")
 	sp.routerSwitch = nil
 	sp.routerLaunchAt = time.Time{}
 	sp.routerProblem = ""

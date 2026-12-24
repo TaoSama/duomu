@@ -121,7 +121,7 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 		target.restart, target.useSavedSettings = true, true
 	}
 	sourceAlive := alive
-	recovering := sp.routerStartupCancelled || sp.routerRecoveryUnlaunchedLocked()
+	recovering := sp.routerStartupCancelled || sp.routerRecoveryRetryableLocked()
 	switch {
 	case sp.routerBusySendingLocked() || sp.handover != nil || sp.routerRestarting || sp.routerLaunching || sp.dream != nil || sp.st.Settings.Paused:
 		fail(http.StatusConflict, "Duomu 正在启动、交接或已暂停，请恢复或稍后再试")

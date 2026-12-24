@@ -7,6 +7,8 @@ import (
 	"time"
 )
 
+var errColdRouterUnreachable = errors.New("目标电脑未响应，请检查设备连接")
+
 // launchColdSwitchRouter works only after the current generation's workspace
 // has been ruled out by three independently answered lists.
 func (sp *Super) launchColdSwitchRouter(ctx context.Context, hubID string, intent *routerSwitchIntent) error {
@@ -50,13 +52,17 @@ func (sp *Super) launchColdSwitchRouter(ctx context.Context, hubID string, inten
 	}); err != nil {
 		return err
 	}
+	cwd := sp.routerCwd(target.Machine)
+	if cwd == "" {
+		return fmt.Errorf("无法确认主会话的启动目录")
+	}
 	args := routerTargetArgs(target, *intent.LaunchAskPermissions)
 	launchCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var persistErr error
 	launchCtx = withWorkspaceCreatedCallback(launchCtx, func(paneID, wsID string) {
 		persistErr = sp.updateColdIntent(intent, func(rt *routerFallbackRuntime) {
-			rt.Intent.NewPane, rt.Intent.NewWorkspace = paneID, wsID
+			rt.Intent.NewPane, rt.Intent.NewWorkspace, rt.Intent.NewCwd = paneID, wsID, cwd
 			rt.Intent.LaunchStartedAt = sp.now()
 			sp.advanceRouterLaunchGenLocked()
 		})
@@ -64,10 +70,6 @@ func (sp *Super) launchColdSwitchRouter(ctx context.Context, hubID string, inten
 			cancel()
 		}
 	})
-	cwd := sp.routerCwd(target.Machine)
-	if cwd == "" {
-		return fmt.Errorf("无法确认主会话的启动目录")
-	}
 	pane, ws, err := sp.s.startAgentAs(launchCtx, target.Machine, kinds[target.Kind], routerName, cwd,
 		routerGenLabel(hubID, intent.Gen), alias, args)
 	if persistErr != nil {
@@ -118,11 +120,15 @@ func (sp *Super) publishColdRouter(ctx context.Context, hubID string, intent *ro
 	if pane == "" || ws == "" || !validRouterName(name) {
 		return fmt.Errorf("无法确认新主会话的名称和窗格")
 	}
+	target := intent.Target
+	var attachment uint64
+	if intent.Recovery && target.Machine != "" {
+		attachment = sp.herdrMachineEpoch(target.Machine)
+	}
 	livePane, err := sp.s.herdr.Pane(ctx, pane)
 	if err != nil {
 		return err
 	}
-	target := intent.Target
 	wss, answered, err := sp.s.herdr.WorkspacesListed(ctx, target.Machine)
 	if err != nil {
 		return err
@@ -134,13 +140,19 @@ func (sp *Super) publishColdRouter(ctx context.Context, hubID string, intent *ro
 			break
 		}
 	}
-	if !answered[target.Machine] || !owned || livePane.ID != pane || livePane.WorkspaceID != ws ||
+	if !answered[target.Machine] {
+		return errColdRouterUnreachable
+	}
+	if !owned || livePane.ID != pane || livePane.WorkspaceID != ws ||
 		deref(livePane.Agent) != kinds[target.Kind] ||
 		!sp.routerWorkspaceCwdMatches(target.Machine, deref(livePane.Cwd), sp.routerCwd(target.Machine)) {
 		return fmt.Errorf("新主会话的窗格已变更")
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
+	if intent.Recovery && target.Machine != "" && (attachment == 0 || sp.herdrMachineEpoch(target.Machine) != attachment) {
+		return errColdRouterUnreachable
+	}
 	next := sp.routerFallback
 	if next.HubInstanceID != hubID || next.Intent == nil || next.Intent.Gen != intent.Gen || next.Intent.State != coldSwitchLaunching {
 		return fmt.Errorf("主会话切换状态已变更")

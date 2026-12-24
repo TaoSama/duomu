@@ -317,9 +317,13 @@ func (sp *Super) recordRouterLive(id routerCacheIdentity, byName map[string]live
 			return
 		}
 		cp := a
+		if old := sp.lastRouterLive; old != nil && old.agent.Status == "blocked" &&
+			(cp.Status != "blocked" || !sameRouterLoginAgent(old.agent, cp)) {
+			sp.clearRouterConfirmedLoginLocked(old.agent.Pane)
+		}
 		if sp.routerConfirmedLoginPane != "" && (cp.Pane != sp.routerConfirmedLoginPane ||
 			(sp.routerConfirmedLoginWorkspace != "" && cp.WorkspaceID != "" && cp.WorkspaceID != sp.routerConfirmedLoginWorkspace) ||
-			cp.Status == "working" ||
+			cp.Status != "blocked" ||
 			(strings.TrimSpace(cp.Session) != "" && strings.TrimSpace(cp.Session) != sp.routerConfirmedLoginSession)) {
 			sp.clearRouterConfirmedLoginLocked("")
 		}
@@ -333,6 +337,11 @@ func (sp *Super) recordRouterLive(id routerCacheIdentity, byName map[string]live
 		return
 	}
 	if answered[id.machine] {
+		// The last confirmed login can still be cancelled after its pane exits,
+		// but unfinished reads must not recreate that confirmation.
+		if sp.lastRouterLive != nil {
+			sp.routerLoginRevokeSeq++
+		}
 		sp.lastRouterLive = nil
 		sp.routerLiveKnown = true
 		sp.routerLiveKnownAt = now

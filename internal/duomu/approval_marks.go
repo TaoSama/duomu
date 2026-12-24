@@ -140,46 +140,43 @@ func matchLoginMenuApprovalForKind(lines, labels []string, kind string) bool {
 // Service & Data Use onboarding screen. Proxy CONNECT 407/403 failures and
 // ordinary command/permission dialogs are explicitly excluded.
 func isLoginApproval(a Approval) bool {
-	return isLoginApprovalForKind(a, "")
+	return isLoginApprovalMark(classifyApproval(a))
 }
 
 func isLoginApprovalForKind(a Approval, kind string) bool {
-	nk := normalizeAuthKind(kind)
-	if a.TerminalOnly {
-		if a.Title == agyTermsTitle {
-			return nk == "" || nk == "antigravity"
-		}
-		if isTerminalOnlyLoginTitle(a.Title) {
-			if nk == "" {
-				return true
-			}
-			cli := normalizeAuthKind(a.AuthCLI)
-			if cli == "" {
-				switch a.Title {
-				case codexAuthTitle:
-					cli = "codex"
-				case claudeAuthTitle:
-					cli = "claude"
-				case agyAuthTitle:
-					cli = "antigravity"
-				}
-			}
-			return cli == nk
-		}
-		return false
-	}
-	if isAgyProxyError(a.Question) {
-		return false
-	}
+	return isLoginApprovalMark(classifyApprovalForKind(a, kind))
+}
+
+func isLoginApprovalMark(mark *approvalMark) bool {
+	return mark != nil && (mark.Label == loginApprovalLabel || mark.Label == termsApprovalLabel)
+}
+
+// classifyApprovalForKind uses the pane's observed CLI for login marks. A
+// menu from a different CLI remains an ordinary selectable approval.
+func classifyApprovalForKind(a Approval, kind string) *approvalMark {
 	mark := classifyApproval(a)
-	if mark == nil || !strings.HasPrefix(mark.Label, "登录 ·") {
-		return false
+	if !isLoginApprovalMark(mark) {
+		return mark
 	}
-	if nk == "" {
-		return true
+	nk := normalizeAuthKind(kind)
+	if nk == "" || a.loginProxyError {
+		return nil
+	}
+	if a.TerminalOnly {
+		cli := normalizeAuthKind(a.AuthCLI)
+		if a.Title == agyTermsTitle {
+			cli = "antigravity"
+		}
+		if cli == nk {
+			return mark
+		}
+		return nil
 	}
 	lines := trimBlank(strings.Split(claudeApprovalCountdown.ReplaceAllString(a.Question, ""), "\n"))
-	return matchLoginMenuApprovalForKind(lines, choiceLabels(a), nk)
+	if matchLoginMenuApprovalForKind(lines, choiceLabels(a), nk) {
+		return mark
+	}
+	return nil
 }
 
 // classifyApproval describes a parsed dialog for display. Keep these labels

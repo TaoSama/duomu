@@ -41,6 +41,13 @@ type dialogSubmission struct {
 // The agent may still show a submitted dialog until the next terminal redraw.
 const dialogRedraw = 2 * time.Second
 
+func (g *dialogSubmissions) blocksObservation(pane, sig string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	d := g.panes[pane]
+	return d.busy || time.Now().Before(d.redraw[sig])
+}
+
 // claim serializes submissions on a pane. Each signature keeps its own
 // redraw window, including when a later request has an uncertain outcome.
 func (g *dialogSubmissions) claim(pane, skipSig string) (map[string]time.Time, func(string), error) {
@@ -163,6 +170,7 @@ func (s *Server) submitDialog(ctx context.Context, pane string, selection dialog
 	// If the response is lost after writing, the same screen may still be visible.
 	err = s.herdr.chooseDialog(ctx, pane, c)
 	submittedSig = sig
+	s.invalidateRouterLoginForDialogWrite(pane)
 	if err != nil {
 		return dialogPick{}, rollbackFamily(err)
 	}
@@ -249,6 +257,7 @@ func (s *Server) submitRemotePaneDialog(ctx context.Context, pane, local, machin
 		return s.submitDialog(ctx, pane, selection, true)
 	}
 	if err == nil {
+		s.invalidateRouterLoginForDialogWrite(pane)
 		sig := out.Sig
 		if sig == "" {
 			sig = selection.Sig
@@ -259,7 +268,8 @@ func (s *Server) submitRemotePaneDialog(ctx context.Context, pane, local, machin
 	// If the remote outcome is uncertain (e.g. transport error or 5xx after the
 	// node may have sent keys), keep the redraw guard for selection.Sig so auto
 	// failover does not immediately fire Esc over an in-progress human choice.
-	if selection.Sig != "" && isUncertainDialogSubmitErr(err) {
+	if isUncertainDialogSubmitErr(err) {
+		s.invalidateRouterLoginForDialogWrite(pane)
 		submittedSig = selection.Sig
 	}
 	return out, err

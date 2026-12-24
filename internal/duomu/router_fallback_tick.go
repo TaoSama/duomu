@@ -22,7 +22,8 @@ func (sp *Super) routerFallbackBlocksDelivery() bool {
 func (sp *Super) tickRouterFallback(parent context.Context) {
 	sp.mu.Lock()
 	rt := sp.routerFallback
-	if (!sp.st.Settings.RouterFailover.Enabled && rt.Intent == nil) || sp.st.Settings.Paused || sp.routerStartupCancelled {
+	if (!sp.st.Settings.RouterFailover.Enabled && rt.Intent == nil) || sp.st.Settings.Paused ||
+		sp.routerStartupCancelled || (rt.Intent != nil && rt.Intent.State == coldSwitchInterrupted) {
 		sp.mu.Unlock()
 		return
 	}

@@ -578,7 +578,11 @@ func (h *Herdr) screenAsksChecked(ctx context.Context, pane string) (asking, ok 
 // under "Queued follow-up inputs" until Shift+Left opens them. The hint reads
 // "⇧← to answer" or "shift+← to answer" on Linux.
 func (h *Herdr) ReadAsk(ctx context.Context, pane string) (string, error) {
-	res, err := h.Read(ctx, pane, "detection", "text", 0)
+	return h.readAsk(ctx, pane, h.Read)
+}
+
+func (h *Herdr) readAsk(ctx context.Context, pane string, read func(context.Context, string, string, string, int) (ReadResult, error)) (string, error) {
+	res, err := read(ctx, pane, "detection", "text", 0)
 	if err != nil || !codexQueuedAsk(res.Text) {
 		return res.Text, err
 	}
@@ -598,7 +602,7 @@ func (h *Herdr) ReadAsk(ctx context.Context, pane string) (string, error) {
 		if err := sleepCtx(ctx, unfoldPoll); err != nil {
 			return res.Text, err
 		}
-		if r, err := h.Read(ctx, pane, "detection", "text", 0); err == nil && !codexQueuedAsk(r.Text) {
+		if r, err := read(ctx, pane, "detection", "text", 0); err == nil && !codexQueuedAsk(r.Text) {
 			return r.Text, nil
 		}
 	}
@@ -783,15 +787,19 @@ func visibleApprovalForKind(screen, kind string) (Approval, bool) {
 	if (nk == "" || nk == "antigravity") && agyTermsPage(screen) {
 		return Approval{
 			Title:        agyTermsTitle,
+			paneKind:     kind,
 			TerminalOnly: true,
 			Question:     "Antigravity · " + agyTermsTitle + "\n\nReview the terms and any data-use options in the terminal, then select [Done] to continue.",
 			Screen:       tailLines(screen, 18),
 		}, true
 	}
 	if a, ok := terminalOnlyLoginApprovalForKind(screen, kind); ok {
+		a.paneKind = kind
 		return a, true
 	}
 	a := parseApproval(screen)
+	a.paneKind = kind
+	a.loginProxyError = isAgyProxyError(screen)
 	if len(a.Choices) < 2 || a.idleBelow || a.after > maxBelowMenu {
 		return a, false
 	}
