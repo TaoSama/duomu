@@ -285,6 +285,21 @@ func TestAgyModelsProbeEnvAndDiagnostics(t *testing.T) {
 				wantCode: modelErrAuthRequired,
 			},
 			{
+				name:     "verbose proxy-authorization request header with CONNECT 200 and upstream 401 still means auth_required",
+				script:   "printf '> CONNECT cloudcode-pa.googleapis.com:443 HTTP/1.1\\n> Proxy-Authorization: [redacted]\\n< HTTP/1.1 200 Connection established\\n< HTTP/1.1 401 Unauthorized\\n' >&2; exit 1",
+				wantCode: modelErrAuthRequired,
+			},
+			{
+				name:     "verbose proxy-authorization request header with CONNECT 200 and upstream 403 still means auth_required",
+				script:   "printf '> CONNECT cloudcode-pa.googleapis.com:443 HTTP/1.1\\n> Proxy-Authorization: [redacted]\\n< HTTP/1.1 200 Connection established\\n< HTTP/1.1 403 Forbidden\\n' >&2; exit 1",
+				wantCode: modelErrAuthRequired,
+			},
+			{
+				name:     "proxy-authenticate response header means network_error",
+				script:   "printf '< HTTP/1.1 407 Proxy Authentication Required\\n< Proxy-Authenticate: Basic realm=\"proxy\"\\n' >&2; exit 1",
+				wantCode: modelErrNetworkError,
+			},
+			{
 				name:     "genuine not logged in mentioning proxy port 4030 still means auth_required",
 				script:   "echo 'Error: not logged in (http_proxy=http://user:topsecret@127.0.0.1:4030)' >&2; exit 1",
 				wantCode: modelErrAuthRequired,
