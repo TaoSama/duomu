@@ -47,7 +47,7 @@ function loadAskRenderers(extra = {}) {
     hubSuffix: () => "",
     ...extra,
   });
-  for (const name of ["approvalMarkHTML", "askHTML", "superAskHTML"]) {
+  for (const name of ["authCLILabel", "approvalDialogDisplay", "approvalMarkHTML", "askHTML", "superAskHTML"]) {
     vm.runInContext(fragment(`  function ${name}(`, "\n  }\n") + "\n  }", ctx);
   }
   return ctx;
@@ -176,6 +176,9 @@ test("startup_cancelled top bar uses neutral info styling without warning triang
   assert.match(h.bar.innerHTML, /data-ta-router-restart/);
   assert.doesNotMatch(h.bar.innerHTML, /data-ta-snooze-open/);
   assert.match(css, /\.ta-row\[data-alert-source="startup_cancelled"\]\s*\{[\s\S]*--ta-bg:\s*var\(--bg-2\)/);
+  const infoHoverIdx = css.indexOf('.ta-row[data-sev="info"] .ta-acts .btn.ghost.ta-biz:hover');
+  const pausedHoverIdx = css.indexOf('.ta-row[data-alert-source="startup_cancelled"] .ta-acts .btn.ghost.ta-biz:hover');
+  assert.ok(infoHoverIdx >= 0 && pausedHoverIdx > infoHoverIdx, "startup_cancelled hover rule must come after generic info hover rule");
 
   // Simulate clicking Restart on the paused banner.
   const btn = {
@@ -198,4 +201,50 @@ test("main chat header prioritizes startup_cancelled over frozen failover switch
     renderSrc,
     /const startupPaused = Boolean\(r\.startup_cancelled && !r\.alive\);[\s\S]{0,160}const failoverStatus = startupPaused \? ""/,
   );
+});
+
+test("terminal-only login cards localize title and body cleanly in zh and en on both renderers", () => {
+  const i18n = loadI18n("zh");
+  const ctx = loadAskRenderers({
+    DuomuI18n: i18n,
+    approvalBlocksHTML: (blocks) => blocks.map((b) => `<p>${esc(b.text)}</p>`).join(""),
+    sup: { router: { pane_id: "w1:p1" } },
+    state: { agents: [{ pane_id: "w1:p1", is_router: true, kind: "codex" }] },
+  });
+  const cases = [
+    { cli: "Codex", card: { title: "Codex · Sign-in", auth_cli: "codex", terminal_only: true, question: "Codex · Sign-in\n\nComplete login in terminal.", mark: { label: "登录 · 选择认证方式", tone: "attn" }, choices: [], screen: "" }, agent: { pane_id: "w1:p1", is_router: true, kind: "codex" } },
+    { cli: "Claude", card: { title: "Claude · Sign-in", auth_cli: "claude", terminal_only: true, question: "Claude · Sign-in\n\nComplete login in terminal.", mark: { label: "登录 · 选择认证方式", tone: "attn" }, choices: [], screen: "" }, agent: { pane_id: "w1:p1", is_router: true, kind: "claude" } },
+    { cli: "Antigravity", card: { title: "Antigravity · Sign-in", terminal_only: true, question: "Antigravity · Sign-in\n\nComplete sign-in in the terminal, or cancel startup.", mark: { label: "登录 · 选择认证方式", tone: "attn" }, choices: [], screen: "" }, agent: { pane_id: "w1:p1", is_router: true, kind: "antigravity" } },
+  ];
+
+  for (const tc of cases) {
+    ctx.state.agents[0].kind = tc.agent.kind;
+    i18n.setLang("zh");
+    for (const [name, arg] of [["superAskHTML", tc.agent], ["askHTML", "Duomu"]]) {
+      const zhHTML = ctx[name](tc.card, arg, "sig1");
+      assert.match(zhHTML, new RegExp(`<div class="q">${tc.cli} · 登录</div>`));
+      assert.match(zhHTML, /<p>在终端完成登录<\/p>/);
+      assert.doesNotMatch(zhHTML, /Complete sign-in|or cancel startup/);
+    }
+    i18n.setLang("en");
+    for (const [name, arg] of [["superAskHTML", tc.agent], ["askHTML", "Duomu"]]) {
+      const enHTML = ctx[name](tc.card, arg, "sig1");
+      assert.match(enHTML, new RegExp(`<div class="q">${tc.cli} · Sign-in</div>`));
+      assert.match(enHTML, /<p>Complete login in terminal<\/p>/);
+      assert.doesNotMatch(enHTML, /or cancel startup|在终端完成登录/);
+    }
+  }
+
+  // Antigravity Terms card must NOT be rewritten into a sign-in card.
+  i18n.setLang("zh");
+  const terms = {
+    title: "Terms of Service & Data Use",
+    terminal_only: true,
+    question: "Antigravity · Terms of Service & Data Use",
+    mark: { label: "条款确认 · 数据使用", tone: "attn" },
+    choices: [],
+    screen: "Terms of Service",
+  };
+  const termsHTML = ctx.superAskHTML(terms, { pane_id: "w1:p1", is_router: true, kind: "antigravity" }, "sig1");
+  assert.doesNotMatch(termsHTML, /在终端完成登录/);
 });

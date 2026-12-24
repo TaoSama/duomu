@@ -12,6 +12,7 @@ duomuApp.register(function* (shared) {
     get approvalBoundaryHTML() { return approvalBoundaryHTML; },
     get approvalPreviewHTML() { return approvalPreviewHTML; },
     get syncApprovalContexts() { return syncApprovalContexts; },
+    get approvalDialogDisplay() { return approvalDialogDisplay; },
     get superAskHTML() { return superAskHTML; },
   };
 
@@ -167,8 +168,44 @@ duomuApp.register(function* (shared) {
     approvalContextResize = requestAnimationFrame(() => syncApprovalContexts(document));
   });
 
+  function authCLILabel(a, agent) {
+    const raw = String(a?.auth_cli || agent?.kind || "").trim().toLowerCase();
+    if (raw === "claude" || raw === "claude-code") return "Claude";
+    if (raw === "codex") return "Codex";
+    if (raw === "agy" || raw === "antigravity") return "Antigravity";
+    const t = String(a?.title || "");
+    if (t.startsWith("Claude")) return "Claude";
+    if (t.startsWith("Codex")) return "Codex";
+    if (t.startsWith("Antigravity")) return "Antigravity";
+    return "";
+  }
+
+  function approvalDialogDisplay(a, agent) {
+    const title = String(a?.title || "");
+    const markLabel = String(a?.mark?.label || "");
+    const isTerms = title === "Terms of Service & Data Use" || markLabel === "条款确认 · 数据使用";
+    const isTerminalLogin = Boolean(
+      a?.terminal_only && !isTerms && (
+        Boolean(a?.auth_cli) ||
+        title === "Codex · Sign-in" || title === "Claude · Sign-in" || title === "Antigravity · Sign-in" ||
+        markLabel.startsWith("登录 ·")
+      )
+    );
+    if (isTerminalLogin) {
+      const cli = authCLILabel(a, agent);
+      const q = cli
+        ? (globalThis.DuomuI18n?.t("chat.authSignInTitle", { cli }) ?? `${cli} · 登录`)
+        : (globalThis.DuomuI18n?.t("chat.authSignInTitleGeneric") ?? "登录");
+      const desc = globalThis.DuomuI18n?.t("chat.authCompleteInTerminal") ?? "在终端完成登录";
+      return { q, blocks: [{ code: false, text: desc }] };
+    }
+    return (0, shared.readDialog)(a.question);
+  }
+
   function superAskHTML(a, agent, sig) {
-    const { q, blocks } = (0, shared.readDialog)(a.question);
+    const { q, blocks } = typeof shared.approvalDialogDisplay === "function"
+      ? (0, shared.approvalDialogDisplay)(a, agent)
+      : (0, shared.readDialog)(a.question);
     const body = (0, shared.approvalBlocksHTML)(blocks, (0, shared.approvalContextHTML)(a, agent.pane_id));
     const choices = sig ? (a.choices || []) : [];
     const needsSignature = !sig && a.choices?.length;

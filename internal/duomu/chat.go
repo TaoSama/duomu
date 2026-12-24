@@ -939,6 +939,7 @@ type Choice struct {
 type Approval struct {
 	Title           string           `json:"title"`
 	TerminalOnly    bool             `json:"terminal_only,omitempty"`
+	AuthCLI         string           `json:"auth_cli,omitempty"`
 	Question        string           `json:"question"`
 	Choices         []Choice         `json:"choices"`
 	Hint            string           `json:"hint,omitempty"`
@@ -1633,7 +1634,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 				if externalKinds[kind] == "agy" {
 					queuedAgy = agyQueuePreview(text)
 				}
-				a, asking := visibleApproval(text)
+				a, asking := visibleApprovalForKind(text, kind)
 				if asking {
 					sig := askSig(a)
 					a = s.presentApproval(a, id)
@@ -1843,6 +1844,24 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 
 const paneAskRoute = "GET /api/panes/{id}/ask"
 
+func (s *Server) knownPaneKind(paneID string) string {
+	if s.sup == nil || paneID == "" {
+		return ""
+	}
+	sp := s.sup
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.lastRouterLive != nil && sp.lastRouterLive.agent.Pane == paneID && sp.lastRouterLive.agent.Kind != "" {
+		return sp.lastRouterLive.agent.Kind
+	}
+	for _, w := range sp.st.Workers {
+		if w != nil && w.PaneID == paneID && w.Kind != "" {
+			return w.Kind
+		}
+	}
+	return ""
+}
+
 // paneAsk: the dialog a pane is showing, if any, so it can be answered from
 // Duomu's conversation without opening the pane.
 func (s *Server) paneAsk(w http.ResponseWriter, r *http.Request) {
@@ -1860,7 +1879,7 @@ func (s *Server) paneAsk(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	a, asking := visibleApproval(text)
+	a, asking := visibleApprovalForKind(text, s.knownPaneKind(id))
 	if !asking {
 		writeJSON(w, 200, map[string]any{"asking": false})
 		return

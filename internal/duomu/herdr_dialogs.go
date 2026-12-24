@@ -655,27 +655,66 @@ var agyTermsPageRe = regexp.MustCompile(
 		`(?:\n[ \t]+[A-Za-z0-9][^>\n]* · (?:minimal|low|medium|high|xhigh|max))?\z`,
 )
 
+func wrappedPhrase(s string) string {
+	return strings.ReplaceAll(regexp.QuoteMeta(s), " ", `(?:[ \t]+|[ \t]*\n[ \t]*)`)
+}
+
+func normalizeAuthKind(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "claude", "claude-code":
+		return "claude"
+	case "codex":
+		return "codex"
+	case "agy", "antigravity":
+		return "antigravity"
+	default:
+		return ""
+	}
+}
+
 // Post-choice non-menu auth screens across Codex, Claude and Antigravity.
-// Each regex anchors to the end of the trimmed screen (\z) and rejects screens
-// that have an idle composer below, preventing agent replies that quote login
-// instructions from matching. Card payloads never carry URLs, codes or keys.
+// Each regex anchors to the end of the trimmed screen (\z), tolerates narrow-
+// terminal line wraps within headings/footers (never across blank lines), and
+// rejects screens with an idle composer below, preventing agent replies that
+// quote login instructions from matching. Card payloads never carry URLs,
+// device codes or API keys.
 var (
 	codexBrowserAuthRe = regexp.MustCompile(
-		`(?m)^[ \t]*(?:Finish signing in via your browser|Preparing device code login|Finish signing in to your gateway in the browser\.)[ \t]*\n(?s:.*?)` +
-			`^[ \t]*(?:Press\s+(?:esc|Esc|Ctrl\+C)\s+to\s+(?:cancel|quit)\.?|Press\s+Enter\s+to\s+retry\s+or\s+Ctrl\+C\s+to\s+quit\.)[ \t]*\z`,
+		`(?m)(?:^[ \t]*(?:` +
+			wrappedPhrase("Finish signing in via your browser") + `|` +
+			wrappedPhrase("Preparing device code login") + `|` +
+			wrappedPhrase("Finish signing in to your gateway in the browser.") + `|` +
+			wrappedPhrase("Sign in with device code") +
+			`)[ \t]*\n(?s:.*?)|` +
+			`^[ \t]*(?:1\.\s*)?` + wrappedPhrase("Open this link in your browser and sign in") + `(?s:.*?)` +
+			`^[ \t]*(?:2\.\s*)?` + wrappedPhrase("Enter this one-time code after you are signed in") + `(?s:.*?))` +
+			`^[ \t]*(?:Press(?:[ \t]+|[ \t]*\n[ \t]*)(?:esc|Esc|Ctrl\+C)(?:[ \t]+|[ \t]*\n[ \t]*)to(?:[ \t]+|[ \t]*\n[ \t]*)(?:cancel|quit)\.?|` +
+			`Press(?:[ \t]+|[ \t]*\n[ \t]*)Enter(?:[ \t]+|[ \t]*\n[ \t]*)to(?:[ \t]+|[ \t]*\n[ \t]*)retry(?:[ \t]+|[ \t]*\n[ \t]*)or(?:[ \t]+|[ \t]*\n[ \t]*)Ctrl\+C(?:[ \t]+|[ \t]*\n[ \t]*)to(?:[ \t]+|[ \t]*\n[ \t]*)quit\.)[ \t]*\z`,
 	)
 	codexAPIKeyAuthRe = regexp.MustCompile(
-		`(?m)^[ \t]*(?:>\s*)?Use your own OpenAI API key for usage-based billing[ \t]*\n(?s:.*?)` +
-			`^[ \t]*Press\s+(?:enter|Enter)\s+to\s+save[ \t]*\n[ \t]*Press\s+(?:esc|Esc)\s+to\s+go\s+back[ \t]*(?:\n[ \t]*\n?[ \t]*[^\n]{1,120})?\z`,
+		`(?m)^[ \t]*(?:>\s*)?` + wrappedPhrase("Use your own OpenAI API key for usage-based billing") + `[ \t]*\n(?s:.*?)` +
+			`^[ \t]*Press(?:[ \t]+|[ \t]*\n[ \t]*)(?:enter|Enter)(?:[ \t]+|[ \t]*\n[ \t]*)to(?:[ \t]+|[ \t]*\n[ \t]*)save[ \t]*\n[ \t]*Press(?:[ \t]+|[ \t]*\n[ \t]*)(?:esc|Esc)(?:[ \t]+|[ \t]*\n[ \t]*)to(?:[ \t]+|[ \t]*\n[ \t]*)go(?:[ \t]+|[ \t]*\n[ \t]*)back[ \t]*(?:\n[ \t]*\n?[ \t]*[^\n]{1,120})?\z`,
 	)
 	claudeBrowserAuthRe = regexp.MustCompile(
-		`(?m)(?:^[ \t]*(?:Browser didn't open\?\s*(?:Use the URL below[^\n]*|Visit:)|Opening browser to sign in[^\n]*)[ \t]*\n(?s:.*?)` +
-			`^[ \t]*(?:Paste code here if prompted[^\n]*|Press\s+Esc\s+to\s+cancel[^\n]*|Esc\s+to\s+cancel[^\n]*)[ \t]*` +
-			`(?:(?:\n[ \t]*(?:Esc\s+to\s+cancel|Enter\s+to\s+confirm|Press\s+Esc\s+to\s+cancel)[^\n]*){0,2})|^[ \t]*Paste code here if prompted\s*>[ \t]*[^\n]*)\z`,
+		`(?m)(?:^[ \t]*(?:` +
+			wrappedPhrase("Browser didn't open?") + `(?:[ \t]+|[ \t]*\n[ \t]*)(?:` + wrappedPhrase("Use the URL below") + `[^\n]*|Visit:)|` +
+			wrappedPhrase("Opening browser to sign in") + `[^\n]*)[ \t]*\n(?s:.*?)` +
+			`^[ \t]*(?:` + wrappedPhrase("Paste code here if prompted") + `[^\n]*|` +
+			wrappedPhrase("Press Esc to cancel") + `[^\n]*|` +
+			wrappedPhrase("Esc to cancel") + `[^\n]*)[ \t]*` +
+			`(?:(?:\n[ \t]*(?:Esc\s+to\s+cancel|Enter\s+to\s+confirm|Press\s+Esc\s+to\s+cancel)[^\n]*){0,2})|` +
+			`^[ \t]*` + wrappedPhrase("Paste code here if prompted") + `\s*>[ \t]*[^\n]*)\z`,
 	)
 	agyBrowserAuthRe = regexp.MustCompile(
-		`(?m)(?:^[ \t]*Paste the authorization code \(or full callback URL\) and press Enter:[ \t]*[^\n]*(?:\n[^\n]{0,200})?(?:\n[ \t]*(?:Press\s+Esc|Esc\s+to\s+cancel)[^\n]*)?|` +
-			`^[ \t]*Waiting for authentication(?:\s*\(timeout \d+s\))?\.\.\.[ \t]*(?:\n[ \t]*(?:Press\s+Esc|Esc\s+to\s+cancel|Paste the authorization code[^\n]*|[A-Za-z0-9][^>\n]* · (?:minimal|low|medium|high|xhigh|max))[^\n]*)?)\z`,
+		`(?m)(?:^[ \t]*(?:` +
+			wrappedPhrase("Google OAuth sign-in") + `|` +
+			wrappedPhrase("Welcome to the Antigravity CLI") + `[^\n]*|` +
+			wrappedPhrase("Opening browser for Google OAuth") + `[^\n]*|` +
+			wrappedPhrase("Open this URL in your browser:") +
+			`)[ \t]*\n(?s:.*?)` +
+			`(?:^[ \t]*` + wrappedPhrase("Paste the authorization code (or full callback URL) and press Enter:") + `[ \t]*[^\n]*(?:\n[^\n]{0,200})?(?:\n[ \t]*(?:Press\s+Esc|Esc\s+to\s+cancel)[^\n]*)?|` +
+			`^[ \t]*` + wrappedPhrase("Waiting for authentication") + `(?:\s*\(timeout \d+s\))?\.\.\.[ \t]*\n[ \t]*(?:Press\s+Esc|Esc\s+to\s+cancel|` + wrappedPhrase("Paste the authorization code") + `[^\n]*|[A-Za-z0-9][^>\n]* · (?:minimal|low|medium|high|xhigh|max))[^\n]*)|` +
+			`^[ \t]*` + wrappedPhrase("Paste the authorization code (or full callback URL) and press Enter:") + `[ \t]*[^\n]*(?:\n[^\n]{0,200})?(?:\n[ \t]*(?:Press\s+Esc|Esc\s+to\s+cancel)[^\n]*)?)\z`,
 	)
 	terminalComposerTailRe = regexp.MustCompile(`(?m)^[ \t]*(?:[❯›>][ \t]*$|\?\s+for\s+shortcuts\b|─{4,}[ \t]*$)`)
 )
@@ -685,6 +724,10 @@ func agyTermsPage(plain string) bool {
 }
 
 func terminalOnlyLoginApproval(screen string) (Approval, bool) {
+	return terminalOnlyLoginApprovalForKind(screen, "")
+}
+
+func terminalOnlyLoginApprovalForKind(screen, kind string) (Approval, bool) {
 	trimmed := strings.TrimSpace(screen)
 	if trimmed == "" || isAgyProxyError(trimmed) {
 		return Approval{}, false
@@ -695,21 +738,23 @@ func terminalOnlyLoginApproval(screen string) (Approval, bool) {
 	if terminalComposerTailRe.MatchString(tail) {
 		return Approval{}, false
 	}
-	var title string
+	nk := normalizeAuthKind(kind)
+	var title, authCLI string
 	switch {
-	case codexBrowserAuthRe.MatchString(trimmed) || codexAPIKeyAuthRe.MatchString(trimmed):
-		title = codexAuthTitle
-	case claudeBrowserAuthRe.MatchString(trimmed):
-		title = claudeAuthTitle
-	case agyBrowserAuthRe.MatchString(trimmed):
-		title = agyAuthTitle
+	case (nk == "" || nk == "codex") && (codexBrowserAuthRe.MatchString(trimmed) || codexAPIKeyAuthRe.MatchString(trimmed)):
+		title, authCLI = codexAuthTitle, "codex"
+	case (nk == "" || nk == "claude") && claudeBrowserAuthRe.MatchString(trimmed):
+		title, authCLI = claudeAuthTitle, "claude"
+	case (nk == "" || nk == "antigravity") && agyBrowserAuthRe.MatchString(trimmed):
+		title, authCLI = agyAuthTitle, "antigravity"
 	default:
 		return Approval{}, false
 	}
 	return Approval{
 		Title:        title,
 		TerminalOnly: true,
-		Question:     title + "\n\nComplete sign-in in the terminal, or cancel startup.",
+		AuthCLI:      authCLI,
+		Question:     title + "\n\nComplete login in terminal.",
 		// Never copy OAuth URLs, device codes, or API key input onto the card.
 		Screen: "",
 	}, true
@@ -730,7 +775,12 @@ func screenAsks(screen string) bool {
 //     or exactly one selection cursor ("❯ 1. Yes");
 //   - unnumbered options need both.
 func visibleApproval(screen string) (Approval, bool) {
-	if agyTermsPage(screen) {
+	return visibleApprovalForKind(screen, "")
+}
+
+func visibleApprovalForKind(screen, kind string) (Approval, bool) {
+	nk := normalizeAuthKind(kind)
+	if (nk == "" || nk == "antigravity") && agyTermsPage(screen) {
 		return Approval{
 			Title:        agyTermsTitle,
 			TerminalOnly: true,
@@ -738,7 +788,7 @@ func visibleApproval(screen string) (Approval, bool) {
 			Screen:       tailLines(screen, 18),
 		}, true
 	}
-	if a, ok := terminalOnlyLoginApproval(screen); ok {
+	if a, ok := terminalOnlyLoginApprovalForKind(screen, kind); ok {
 		return a, true
 	}
 	a := parseApproval(screen)

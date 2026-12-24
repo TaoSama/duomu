@@ -210,9 +210,15 @@ func (sp *Super) closeRunningRouterPane(ctx context.Context, paneID string) erro
 
 // closeStuckLoginRouterPane resolves the Router's workspace and re-verifies
 // ownership, Router identity/generation, non-working/unchanged-session agent
-// state, and the live login screen immediately before the destructive close so
-// a Router that just finished signing in is never killed.
-func (sp *Super) closeStuckLoginRouterPane(ctx context.Context, paneID, initialSession, routerOn, hubID, routerAgentName string, launchGen uint64) error {
+// state, and an independent uncoalesced live login screen read immediately
+// before the destructive close so a Router that just finished signing in is
+// never killed. Any 409 rejection revokes confirmed login state for the pane.
+func (sp *Super) closeStuckLoginRouterPane(ctx context.Context, paneID, expectWS, initialSession, routerKind, routerOn, hubID, routerAgentName string, launchGen uint64) error {
+	revoke := func() {
+		sp.mu.Lock()
+		sp.clearRouterConfirmedLoginLocked(paneID)
+		sp.mu.Unlock()
+	}
 	machine := machineOf(paneID)
 	all, err := sp.listRouterWorkspaces(ctx, machine)
 	if err != nil {
@@ -228,16 +234,20 @@ func (sp *Super) closeStuckLoginRouterPane(ctx context.Context, paneID, initialS
 		return nil
 	}
 	ws := lists.workspaces[p.WorkspaceID]
-	if !isOwnRouterGenLabel(ws.Label, hubID) &&
-		(ws.Label != routerLabel || !sp.isRouterAgent(lists.agents[paneID], routerAgentName, machine, sp.routerCwd(machine))) {
+	if (expectWS != "" && ws.ID != expectWS) ||
+		(!isOwnRouterGenLabel(ws.Label, hubID) &&
+			(ws.Label != routerLabel || !sp.isRouterAgent(lists.agents[paneID], routerAgentName, machine, sp.routerCwd(machine)))) {
+		revoke()
 		return &cancelStartupError{status: 409, code: "session_changed", msg: "会话已变化，请刷新后再试"}
 	}
+	finalKind := routerKind
 	if ag, hasAg := lists.agents[paneID]; hasAg {
-		sess := ""
-		if ag.Session != nil {
-			sess = strings.TrimSpace(ag.Session.Value)
+		if ag.Agent != nil && strings.TrimSpace(*ag.Agent) != "" {
+			finalKind = *ag.Agent
 		}
+		sess := strings.TrimSpace(workerAgentSession(ag))
 		if ag.AgentStatus == "working" || (sess != "" && sess != initialSession) {
+			revoke()
 			return &cancelStartupError{status: 409, code: "not_login_prompt", msg: "Duomu 当前不在登录认证页，请使用重启或切换 Agent"}
 		}
 	}
@@ -245,17 +255,19 @@ func (sp *Super) closeStuckLoginRouterPane(ctx context.Context, paneID, initialS
 	identityOK := sp.routerLaunchGen == launchGen && sp.routerOnLocked() == routerOn && sp.routerAgentLocked() == routerAgentName
 	sp.mu.Unlock()
 	if !identityOK {
+		revoke()
 		return &cancelStartupError{status: 409, code: "session_changed", msg: "会话已变化，请刷新后再试"}
 	}
-	rr, err := sp.s.herdr.Read(ctx, paneID, "detection", "text", 0)
+	rr, err := sp.s.herdr.ReadFresh(ctx, paneID, "detection", "text", 0)
 	if err != nil {
 		if notFound(err) {
 			return nil
 		}
 		return &cancelStartupError{status: 503, code: "screen_unreadable", msg: "无法读取终端屏幕，请稍后再试"}
 	}
-	ap, visible := visibleApproval(rr.Text)
-	if !visible || !isLoginApproval(ap) || (ap.Title != agyTermsTitle && isAgyProxyError(rr.Text)) {
+	ap, visible := visibleApprovalForKind(rr.Text, finalKind)
+	if !visible || !isLoginApprovalForKind(ap, finalKind) || (ap.Title != agyTermsTitle && isAgyProxyError(rr.Text)) {
+		revoke()
 		return &cancelStartupError{status: 409, code: "not_login_prompt", msg: "Duomu 当前不在登录认证页，请使用重启或切换 Agent"}
 	}
 	closed, err := sp.closeRouterWorkspaceSafely(ctx, ws, lists.byWS[ws.ID], paneID)

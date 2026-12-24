@@ -94,6 +94,10 @@ func isAgyLoginChoice(label string) bool {
 }
 
 func matchLoginMenuApproval(lines, labels []string) bool {
+	return matchLoginMenuApprovalForKind(lines, labels, "")
+}
+
+func matchLoginMenuApprovalForKind(lines, labels []string, kind string) bool {
 	if len(labels) < 2 {
 		return false
 	}
@@ -103,6 +107,7 @@ func matchLoginMenuApproval(lines, labels []string) bool {
 	if isAgyProxyError(strings.Join(lines, "\n")) {
 		return false
 	}
+	nk := normalizeAuthKind(kind)
 	var claudeHead, codexHead, agyHead bool
 	for _, line := range lines {
 		h := strings.ToLower(strings.TrimSpace(line))
@@ -117,13 +122,13 @@ func matchLoginMenuApproval(lines, labels []string) bool {
 			agyHead = true
 		}
 	}
-	if claudeHead && slices.ContainsFunc(labels, isClaudeLoginChoice) {
+	if (nk == "" || nk == "claude") && claudeHead && slices.ContainsFunc(labels, isClaudeLoginChoice) {
 		return true
 	}
-	if codexHead && slices.ContainsFunc(labels, isCodexLoginChoice) {
+	if (nk == "" || nk == "codex") && codexHead && slices.ContainsFunc(labels, isCodexLoginChoice) {
 		return true
 	}
-	if agyHead && slices.ContainsFunc(labels, isAgyLoginChoice) {
+	if (nk == "" || nk == "antigravity") && agyHead && slices.ContainsFunc(labels, isAgyLoginChoice) {
 		return true
 	}
 	return false
@@ -135,14 +140,46 @@ func matchLoginMenuApproval(lines, labels []string) bool {
 // Service & Data Use onboarding screen. Proxy CONNECT 407/403 failures and
 // ordinary command/permission dialogs are explicitly excluded.
 func isLoginApproval(a Approval) bool {
-	if a.TerminalOnly && (a.Title == agyTermsTitle || isTerminalOnlyLoginTitle(a.Title)) {
-		return true
+	return isLoginApprovalForKind(a, "")
+}
+
+func isLoginApprovalForKind(a Approval, kind string) bool {
+	nk := normalizeAuthKind(kind)
+	if a.TerminalOnly {
+		if a.Title == agyTermsTitle {
+			return nk == "" || nk == "antigravity"
+		}
+		if isTerminalOnlyLoginTitle(a.Title) {
+			if nk == "" {
+				return true
+			}
+			cli := normalizeAuthKind(a.AuthCLI)
+			if cli == "" {
+				switch a.Title {
+				case codexAuthTitle:
+					cli = "codex"
+				case claudeAuthTitle:
+					cli = "claude"
+				case agyAuthTitle:
+					cli = "antigravity"
+				}
+			}
+			return cli == nk
+		}
+		return false
 	}
 	if isAgyProxyError(a.Question) {
 		return false
 	}
 	mark := classifyApproval(a)
-	return mark != nil && strings.HasPrefix(mark.Label, "登录 ·")
+	if mark == nil || !strings.HasPrefix(mark.Label, "登录 ·") {
+		return false
+	}
+	if nk == "" {
+		return true
+	}
+	lines := trimBlank(strings.Split(claudeApprovalCountdown.ReplaceAllString(a.Question, ""), "\n"))
+	return matchLoginMenuApprovalForKind(lines, choiceLabels(a), nk)
 }
 
 // classifyApproval describes a parsed dialog for display. Keep these labels

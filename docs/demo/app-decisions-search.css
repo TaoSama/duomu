@@ -186,8 +186,6 @@
   --ta-border: var(--line);
 }
 .ta-row[data-alert-source="startup_cancelled"] .ta-title { font-weight: var(--fw-medium); color: var(--fg); }
-.ta-row[data-alert-source="startup_cancelled"] .ta-acts .btn.ghost.ta-biz { color: var(--t-secondary); }
-.ta-row[data-alert-source="startup_cancelled"] .ta-acts .btn.ghost.ta-biz:hover { background: var(--bg-3); color: var(--fg); }
 
 .ta-main { display: flex; align-items: center; gap: 8px; flex: 1 1 240px; min-width: 0; }
 .ta-ico { width: 15px; height: 15px; flex: none; color: var(--ta-color); }
@@ -212,6 +210,8 @@
 .ta-acts .btn.ghost.ta-biz { color: var(--ta-color); }
 .ta-row[data-sev="info"] .ta-acts .btn.ghost.ta-biz { color: var(--fg); }
 .ta-row[data-sev="info"] .ta-acts .btn.ghost.ta-biz:hover { background: color-mix(in srgb, var(--info) 10%, var(--bg)); color: var(--info); }
+.ta-row[data-alert-source="startup_cancelled"] .ta-acts .btn.ghost.ta-biz { color: var(--t-secondary); }
+.ta-row[data-alert-source="startup_cancelled"] .ta-acts .btn.ghost.ta-biz:hover { background: var(--bg-3); color: var(--fg); }
 .ta-row[data-sev="warn"] .ta-acts .btn.ghost.ta-biz:hover { background: color-mix(in srgb, var(--attn) 12%, var(--bg)); }
 .ta-row[data-sev="error"] .ta-acts .btn.ghost.ta-biz:hover,
 .ta-row[data-sev="fatal"] .ta-acts .btn.ghost.ta-biz:hover { background: color-mix(in srgb, var(--danger) 10%, var(--bg)); }

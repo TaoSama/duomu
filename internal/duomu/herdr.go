@@ -375,6 +375,13 @@ func (h *Herdr) Read(ctx context.Context, paneID, source, format string, lines i
 	return h.readRaw(ctx, paneID, source, format, lines)
 }
 
+// ReadFresh issues an independent pane.read directly without coalescing into
+// any earlier in-flight detection read, so safety-critical checks always see
+// live terminal state.
+func (h *Herdr) ReadFresh(ctx context.Context, paneID, source, format string, lines int) (ReadResult, error) {
+	return h.readRaw(ctx, paneID, source, format, lines)
+}
+
 func (h *Herdr) readDetection(ctx context.Context, paneID string) (ReadResult, error) {
 	for {
 		h.mu.Lock()

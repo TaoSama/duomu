@@ -58,6 +58,7 @@ func (sp *Super) launchColdSwitchRouter(ctx context.Context, hubID string, inten
 		persistErr = sp.updateColdIntent(intent, func(rt *routerFallbackRuntime) {
 			rt.Intent.NewPane, rt.Intent.NewWorkspace = paneID, wsID
 			rt.Intent.LaunchStartedAt = sp.now()
+			sp.advanceRouterLaunchGenLocked()
 		})
 		if persistErr != nil {
 			cancel()

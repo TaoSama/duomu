@@ -121,6 +121,7 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 		target.restart, target.useSavedSettings = true, true
 	}
 	sourceAlive := alive
+	recovering := sp.routerStartupCancelled || sp.routerRecoveryUnlaunchedLocked()
 	switch {
 	case sp.routerBusySendingLocked() || sp.handover != nil || sp.routerRestarting || sp.routerLaunching || sp.dream != nil || sp.st.Settings.Paused:
 		fail(http.StatusConflict, "Duomu 正在启动、交接或已暂停，请恢复或稍后再试")
@@ -131,12 +132,12 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 	case !sp.routerSwitchSourceLocked(target):
 		fail(http.StatusConflict, "启动设置已变更，请重试")
 		return
-	case !sp.routerStartupCancelled && (sp.routerFallback.CascadeProbe || (sp.routerFallback.Intent != nil && sp.routerFallback.Intent.State != coldSwitchAwaitingReceipt)):
+	case !recovering && (sp.routerFallback.CascadeProbe || (sp.routerFallback.Intent != nil && sp.routerFallback.Intent.State != coldSwitchAwaitingReceipt)):
 		fail(http.StatusConflict, "Duomu 正在切换通道，请稍后再试")
 		return
-	case sp.routerStartupCancelled && (sp.routerFallback.CascadeProbe || (sp.routerFallback.Intent != nil && sp.routerFallback.Intent.State != coldSwitchAwaitingReceipt)):
+	case recovering && (sp.routerFallback.PendingTail != nil || sp.routerFallback.CascadeProbe || (sp.routerFallback.Intent != nil && sp.routerFallback.Intent.State != coldSwitchAwaitingReceipt)):
 		if sp.routerFallback.PendingTail != nil || alive || target.awaitSource {
-			if err := sp.planRouterPrimarySettingsLocked(sp.routerSelectionSettingsLocked(target), a.Pane, a.Session); err != nil {
+			if err := sp.planRouterPrimaryRecoveryLocked(sp.routerSelectionSettingsLocked(target), a.Pane, a.Session); err != nil {
 				fail(http.StatusInternalServerError, err.Error())
 				return
 			}
@@ -164,13 +165,19 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 		writeJSON(w, http.StatusAccepted, map[string]bool{"handover": false, "waiting": false})
 		return
 	case sp.isFallbackExhaustedLocked():
-		if target.restart && !sp.routerStartupCancelled {
+		if target.restart && !recovering {
 			fail(http.StatusConflict, "主会话所有可用通道已耗尽，请先切换或恢复通道")
 			return
 		}
 		settings := sp.routerSelectionSettingsLocked(target)
-		if err := sp.planRouterPrimarySettingsLocked(settings, a.Pane, a.Session); err != nil {
-			fail(http.StatusInternalServerError, err.Error())
+		var planErr error
+		if recovering {
+			planErr = sp.planRouterPrimaryRecoveryLocked(settings, a.Pane, a.Session)
+		} else {
+			planErr = sp.planRouterPrimarySettingsLocked(settings, a.Pane, a.Session)
+		}
+		if planErr != nil {
+			fail(http.StatusInternalServerError, planErr.Error())
 			return
 		}
 		sp.clearRouterStartupCancelledLocked()

@@ -359,6 +359,20 @@ func (sp *Super) planRouterPrimarySettingsLocked(settings Settings, pane, sessio
 	return sp.commitRouterColdSwitchSettingsLocked(next, next.Primary, false, time.Time{}, pane, session, nil, nil, &settings)
 }
 
+func (sp *Super) planRouterPrimaryRecoveryLocked(settings Settings, pane, session string) error {
+	if err := sp.planRouterPrimarySettingsLocked(settings, pane, session); err != nil {
+		return err
+	}
+	if sp.routerFallback.Intent == nil {
+		return nil
+	}
+	next := sp.routerFallback.clone()
+	intent := *next.Intent
+	intent.Recovery = true
+	next.Intent = &intent
+	return sp.commitRouterFallbackLocked(next)
+}
+
 func (sp *Super) commitRouterPrimarySettingsLocked(settings Settings) error {
 	rt := sp.routerFallback
 	if rt.Phase == "" && len(rt.Cooldowns) == 0 && rt.Intent == nil {

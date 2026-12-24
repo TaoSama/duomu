@@ -317,8 +317,11 @@ func (sp *Super) recordRouterLive(id routerCacheIdentity, byName map[string]live
 			return
 		}
 		cp := a
-		if sp.routerConfirmedLoginPane != "" && (cp.Pane != sp.routerConfirmedLoginPane || cp.Status == "working" || strings.TrimSpace(cp.Session) != "") {
-			sp.routerConfirmedLoginPane = ""
+		if sp.routerConfirmedLoginPane != "" && (cp.Pane != sp.routerConfirmedLoginPane ||
+			(sp.routerConfirmedLoginWorkspace != "" && cp.WorkspaceID != "" && cp.WorkspaceID != sp.routerConfirmedLoginWorkspace) ||
+			cp.Status == "working" ||
+			(strings.TrimSpace(cp.Session) != "" && strings.TrimSpace(cp.Session) != sp.routerConfirmedLoginSession)) {
+			sp.clearRouterConfirmedLoginLocked("")
 		}
 		sp.lastRouterLive = &routerLiveCache{
 			agent: cp, machine: id.machine, name: id.name,

@@ -133,8 +133,16 @@ func (s *Server) presentApproval(a Approval, pane string) Approval {
 	sp := s.sup
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if pane != "" && isLoginApproval(a) && sp.listedRouterPaneLocked() == pane {
-		sp.noteRouterLoginPaneLocked(pane)
+	if pane != "" && sp.listedRouterPaneLocked() == pane {
+		var wsID, sess, kind string
+		if sp.lastRouterLive != nil && sp.lastRouterLive.agent.Pane == pane {
+			wsID = sp.lastRouterLive.agent.WorkspaceID
+			sess = strings.TrimSpace(sp.lastRouterLive.agent.Session)
+			kind = sp.lastRouterLive.agent.Kind
+		}
+		if isLoginApprovalForKind(a, kind) {
+			sp.noteRouterLoginPaneLocked(pane, wsID, sess)
+		}
 	}
 	origin := sp.frozenApprovalOriginLocked(pane, sig)
 	if origin == nil {

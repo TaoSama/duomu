@@ -441,6 +441,7 @@ func (sp *Super) routerHandoffTextLocked(turn *routerTurn) (string, error) {
 
 func (sp *Super) resetRouterPaneLocked(pane string) {
 	sp.invalidateRouterLiveLocked()
+	sp.advanceRouterLaunchGenLocked()
 	sp.routerNudged = false
 	sp.routerProblem = ""
 	sp.routerScreen = screenMark{}

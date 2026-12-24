@@ -627,7 +627,7 @@ func TestCancelRouterStartupGuardsActiveAndNonLoginSessions(t *testing.T) {
 		launchAt := time.Now().Add(-5 * time.Second)
 		sp.mu.Lock()
 		sp.routerLaunchAt = launchAt
-		sp.noteRouterLoginPaneLocked("wGone:p1")
+		sp.noteRouterLoginPaneLocked("wGone:p1", "", "")
 		sp.mu.Unlock()
 
 		rec := requestCancelStartup(sp, `{"pane_id":"wGone:p1"}`)
@@ -722,4 +722,469 @@ func TestCancelRouterStartupRace(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestCancelRouterStartupUsesFreshUncoalescedRead(t *testing.T) {
+	isolateHistory(t)
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	pane := f.add("wFresh", routerLabel, routerName, "codex", sp.routerDir())
+	f.panes[pane].status = "blocked"
+	f.panes[pane].screen = "codex> ready for tasks"
+
+	// Seed an in-flight coalesced detection read in Herdr that holds a stale
+	// login screen. If CancelRouterStartup used coalesced Read(), it would wait
+	// on and reuse this stale login screen and wrongly close the pane.
+	stale := &inflightRead{
+		done: make(chan struct{}),
+		res:  ReadResult{Text: codexLoginScreen},
+	}
+	sp.s.herdr.mu.Lock()
+	if sp.s.herdr.reading == nil {
+		sp.s.herdr.reading = map[string]*inflightRead{}
+	}
+	sp.s.herdr.reading[pane] = stale
+	sp.s.herdr.mu.Unlock()
+	defer func() {
+		sp.s.herdr.mu.Lock()
+		if sp.s.herdr.reading[pane] == stale {
+			delete(sp.s.herdr.reading, pane)
+		}
+		sp.s.herdr.mu.Unlock()
+		close(stale.done)
+	}()
+
+	// CancelRouterStartup must use ReadFresh and immediately observe the live
+	// non-login screen without blocking on or reusing the stale coalesced read.
+	rec := requestCancelStartup(sp, `{"pane_id":"`+pane+`"}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 when live screen left login while coalesced Read was in flight, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if code, _ := decodeErrorJSON(t, rec); code != "not_login_prompt" {
+		t.Fatalf("code = %q, want not_login_prompt", code)
+	}
+	if f.count("workspace.close") != 0 {
+		t.Fatalf("workspace.close = %d, want 0", f.count("workspace.close"))
+	}
+	sp.mu.Lock()
+	paused := sp.routerStartupCancelled
+	sp.mu.Unlock()
+	if paused {
+		t.Fatal("must not pause after fresh read saw non-login screen")
+	}
+}
+
+func TestCancelRouterStartupCodexPathSessionNormalized(t *testing.T) {
+	isolateHistory(t)
+	t.Run("unchanged rollout path session succeeds", func(t *testing.T) {
+		f := newFakeHerdr(t)
+		sp := newRouterTestSuper(t, f)
+		pane := f.add("wCodexPath", routerLabel, routerName, "codex", sp.routerDir())
+		f.panes[pane].status = "blocked"
+		f.panes[pane].log = "/home/sample/.codex/sessions/2026/01/01/rollout-2026-01-01-12345678-1234-1234-1234-123456789abc.jsonl"
+		f.panes[pane].sessionPath = true
+		f.panes[pane].screen = codexLoginScreen
+
+		rec := requestCancelStartup(sp, `{"pane_id":"`+pane+`"}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("unchanged path session cancel = %d, want 200 (%s)", rec.Code, rec.Body.String())
+		}
+		if f.count("workspace.close") != 1 {
+			t.Fatalf("workspace.close = %d, want 1", f.count("workspace.close"))
+		}
+		sp.mu.Lock()
+		paused := sp.routerStartupCancelled
+		sp.mu.Unlock()
+		if !paused {
+			t.Fatal("expected routerStartupCancelled=true after cancelling unchanged path session")
+		}
+	})
+
+	t.Run("changed rollout path UUID rejects with 409", func(t *testing.T) {
+		f := newFakeHerdr(t)
+		sp := newRouterTestSuper(t, f)
+		pane := f.add("wCodexPathChange", routerLabel, routerName, "codex", sp.routerDir())
+		f.panes[pane].status = "blocked"
+		f.panes[pane].log = "/home/sample/.codex/sessions/2026/01/01/rollout-2026-01-01-12345678-1234-1234-1234-123456789abc.jsonl"
+		f.panes[pane].sessionPath = true
+		f.panes[pane].screen = codexLoginScreen
+
+		lists := 0
+		f.afterList = func() {
+			lists++
+			if lists == 2 {
+				f.panes[pane].log = "/home/sample/.codex/sessions/2026/01/01/rollout-2026-01-01-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl"
+			}
+		}
+
+		rec := requestCancelStartup(sp, `{"pane_id":"`+pane+`"}`)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("changed path session cancel = %d, want 409 (%s)", rec.Code, rec.Body.String())
+		}
+		if f.count("workspace.close") != 0 {
+			t.Fatalf("workspace.close = %d, want 0", f.count("workspace.close"))
+		}
+	})
+}
+
+func TestCancelRouterStartup409RevokesConfirmationAndColdSwitchAdvancesGen(t *testing.T) {
+	isolateHistory(t)
+	t.Run("409 rejection revokes confirmed login pane so dead replay cannot re-pause", func(t *testing.T) {
+		f := newFakeHerdr(t)
+		sp := newRouterTestSuper(t, f)
+		pane := f.add("wRevoke", routerLabel, routerName, "codex", sp.routerDir())
+		f.panes[pane].status = "blocked"
+		f.panes[pane].screen = codexLoginScreen
+
+		lists := 0
+		f.afterList = func() {
+			lists++
+			if lists == 2 {
+				f.panes[pane].status = "working"
+				f.panes[pane].session = "signed-in-sess"
+				f.panes[pane].screen = "Working on task..."
+			}
+		}
+		rec := requestCancelStartup(sp, `{"pane_id":"`+pane+`"}`)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("first cancel after login completion = %d, want 409 (%s)", rec.Code, rec.Body.String())
+		}
+		f.afterList = nil
+
+		// Pane exits immediately after the 409; replaying the old pane_id must NOT pause.
+		f.mu.Lock()
+		delete(f.ws, f.panes[pane].ws)
+		delete(f.panes, pane)
+		f.mu.Unlock()
+
+		rec2 := requestCancelStartup(sp, `{"pane_id":"`+pane+`"}`)
+		if rec2.Code != http.StatusConflict {
+			t.Fatalf("dead replay after 409 = %d, want 409 (%s)", rec2.Code, rec2.Body.String())
+		}
+		if code, _ := decodeErrorJSON(t, rec2); code != "session_changed" {
+			t.Fatalf("code = %q, want session_changed", code)
+		}
+		sp.mu.Lock()
+		paused := sp.routerStartupCancelled
+		sp.mu.Unlock()
+		if paused {
+			t.Fatal("replaying a previously rejected pane must not set routerStartupCancelled")
+		}
+	})
+
+	t.Run("publishColdRouter advances launch generation and clears old confirmation", func(t *testing.T) {
+		sp, f, label := coldRouterTest(t, coldSwitchLaunching)
+		sp.mu.Lock()
+		sp.noteRouterLoginPaneLocked("wOld:p1", "wOld", "")
+		genBefore := sp.routerLaunchGen
+		intent := *sp.routerFallback.Intent
+		hubID := sp.routerFallback.HubInstanceID
+		sp.mu.Unlock()
+
+		newPane := f.add("wColdNew", label, routerName, kinds[intent.Target.Kind], sp.routerCwd(intent.Target.Machine))
+		f.panes[newPane].status = "idle"
+		if err := sp.publishColdRouter(t.Context(), hubID, &intent, "wColdNew", newPane, routerName, ""); err != nil {
+			t.Fatalf("publishColdRouter: %v", err)
+		}
+		sp.mu.Lock()
+		genAfter := sp.routerLaunchGen
+		confirmed := sp.routerConfirmedLoginPane
+		sp.mu.Unlock()
+		if genAfter <= genBefore || confirmed != "" {
+			t.Fatalf("after publishColdRouter gen=%d (was %d) confirmed=%q, want advanced gen and empty confirmed", genAfter, genBefore, confirmed)
+		}
+
+		// Even if the new pane exits before next sample, replaying old pane_id cannot pause.
+		f.mu.Lock()
+		delete(f.ws, "wColdNew")
+		delete(f.panes, newPane)
+		f.mu.Unlock()
+		rec := requestCancelStartup(sp, `{"pane_id":"wOld:p1"}`)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("old pane replay after cold publish = %d, want 409 (%s)", rec.Code, rec.Body.String())
+		}
+		sp.mu.Lock()
+		paused := sp.routerStartupCancelled
+		sp.mu.Unlock()
+		if paused {
+			t.Fatal("stale pane from before cold switch must not set routerStartupCancelled")
+		}
+	})
+}
+
+func TestCancelRouterStartupFrozenQuotaOfflineTargetRecovery(t *testing.T) {
+	isolateHistory(t)
+	t.Run("pre-commit check rejects offline target and keeps retry/switch/settings + PendingTail", func(t *testing.T) {
+		f := newFakeHerdr(t)
+		sp := newRouterTestSuper(t, f)
+		sp.s.web = web.FS
+		sp.s.token = "test-token"
+		pane := f.add("wFrozenOff", routerLabel, routerName, "codex", sp.routerDir())
+		f.panes[pane].status = "blocked"
+		f.panes[pane].screen = codexLoginScreen
+
+		sp.mu.Lock()
+		sp.st.Settings.RouterMachine = "node-offline"
+		sp.routerFallback.CascadeProbe = true
+		sp.routerFallback.PendingTail = sp.newColdSwitchTailLocked(1, sp.now())
+		sp.mu.Unlock()
+
+		rec := requestCancelStartup(sp, `{"pane_id":"`+pane+`"}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("cancel = %d (%s)", rec.Code, rec.Body.String())
+		}
+
+		// Restarting toward offline primary target must reject cleanly without wedging Intent.
+		mux := http.NewServeMux()
+		sp.s.superRoutes(mux)
+		rReq := httptest.NewRequest(http.MethodPost, "/api/super/router/restart", nil)
+		rReq.Header.Set("Authorization", "Bearer "+sp.s.token)
+		rRec := httptest.NewRecorder()
+		mux.ServeHTTP(rRec, rReq)
+		if rRec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("restart to offline target = %d, want 503 (%s)", rRec.Code, rRec.Body.String())
+		}
+		sp.mu.Lock()
+		stillPaused := sp.routerStartupCancelled
+		intent := sp.routerFallback.Intent
+		tail := sp.routerFallback.PendingTail
+		sp.mu.Unlock()
+		if !stillPaused || intent != nil || tail == nil {
+			t.Fatalf("after offline restart: paused=%t intent=%+v tail=%+v, want paused=true intent=nil tail!=nil", stillPaused, intent, tail)
+		}
+
+		// User can still switch Agent to online local target and preserve PendingTail.
+		swReq := httptest.NewRequest(http.MethodPost, "/api/super/router/switch-agent", strings.NewReader(`{"kind":"claude","machine":"","confirm":true}`))
+		swReq.Header.Set("Authorization", "Bearer "+sp.s.token)
+		swRec := httptest.NewRecorder()
+		mux.ServeHTTP(swRec, swReq)
+		if swRec.Code != http.StatusAccepted {
+			t.Fatalf("switch to online target after offline restart = %d, want 202 (%s)", swRec.Code, swRec.Body.String())
+		}
+		sp.mu.Lock()
+		gotPaused := sp.routerStartupCancelled
+		gotIntent := sp.routerFallback.Intent
+		gotTail := sp.routerFallback.PendingTail
+		sp.mu.Unlock()
+		if gotPaused || gotIntent == nil || gotIntent.Target.Machine != "" || gotTail == nil || gotTail.Gen != gotIntent.Gen {
+			t.Fatalf("after online switch: paused=%t intent=%+v tail=%+v", gotPaused, gotIntent, gotTail)
+		}
+	})
+
+	t.Run("async recovery failure to offline target aborts unlaunched intent and keeps PendingTail & settings/retry", func(t *testing.T) {
+		f := newFakeHerdr(t)
+		sp := newRouterTestSuper(t, f)
+		sp.s.web = web.FS
+		sp.s.token = "test-token"
+		sp.mu.Lock()
+		sp.st.Settings.RouterMachine = "node-offline"
+		sp.routerFallback.PendingTail = sp.newColdSwitchTailLocked(1, sp.now())
+		if err := sp.planRouterPrimaryRecoveryLocked(sp.st.Settings, "", ""); err != nil {
+			sp.mu.Unlock()
+			t.Fatalf("planRouterPrimaryRecoveryLocked: %v", err)
+		}
+		hubID := sp.routerFallback.HubInstanceID
+		intent := *sp.routerFallback.Intent
+		sp.mu.Unlock()
+
+		// Run async cold-switch pass while node-offline does not answer.
+		if err := sp.reconcileColdSwitchPass(t.Context(), hubID, intent); err != nil {
+			t.Fatalf("reconcileColdSwitchPass: %v", err)
+		}
+		sp.mu.Lock()
+		paused := sp.routerStartupCancelled
+		curIntent := sp.routerFallback.Intent
+		tail := sp.routerFallback.PendingTail
+		sp.mu.Unlock()
+		if !paused || curIntent != nil || tail == nil {
+			t.Fatalf("after async offline failure: paused=%t intent=%+v tail=%+v, want paused=true intent=nil tail!=nil", paused, curIntent, tail)
+		}
+
+		// User can edit Router settings to local hub and keep PendingTail bound to the new Intent.
+		edited := sp.st.Settings
+		edited.RouterMachine = ""
+		edited.RouterKind = "claude"
+		payload, _ := json.Marshal(map[string]any{"settings": edited})
+		sReq := httptest.NewRequest(http.MethodPost, "/api/super/settings", strings.NewReader(string(payload)))
+		sRec := httptest.NewRecorder()
+		sp.s.superSaveSettings(sRec, sReq)
+		if sRec.Code != http.StatusOK {
+			t.Fatalf("superSaveSettings after async failure = %d, want 200 (%s)", sRec.Code, sRec.Body.String())
+		}
+		sp.mu.Lock()
+		pausedAfter := sp.routerStartupCancelled
+		intentAfter := sp.routerFallback.Intent
+		tailAfter := sp.routerFallback.PendingTail
+		sp.mu.Unlock()
+		if pausedAfter || intentAfter == nil || intentAfter.Target.Machine != "" || tailAfter == nil || tailAfter.Gen != intentAfter.Gen {
+			t.Fatalf("after settings edit: paused=%t intent=%+v tail=%+v", pausedAfter, intentAfter, tailAfter)
+		}
+	})
+}
+
+func TestCancelRouterStartupActualCLIKindAndAgyWaitingGuard(t *testing.T) {
+	isolateHistory(t)
+	genericWaitingOutput := "Building deployment bundle...\nUploading artifact...\nWaiting for authentication..."
+	for _, kind := range []string{"claude", "codex", "antigravity"} {
+		t.Run("bare waiting output never triggers cancel for "+kind, func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			pane := f.add("wWait-"+kind, routerLabel, routerName, kind, sp.routerDir())
+			f.panes[pane].status = "idle"
+			f.panes[pane].screen = genericWaitingOutput
+
+			if ap, ok := visibleApprovalForKind(genericWaitingOutput, kind); ok && isLoginApprovalForKind(ap, kind) {
+				t.Fatalf("bare Waiting for authentication must not match login for %s: %+v", kind, ap)
+			}
+			rec := requestCancelStartup(sp, `{"pane_id":"`+pane+`"}`)
+			if rec.Code != http.StatusConflict {
+				t.Fatalf("cancel bare waiting output (%s) = %d, want 409 (%s)", kind, rec.Code, rec.Body.String())
+			}
+			if f.count("workspace.close") != 0 {
+				t.Fatalf("workspace.close = %d, want 0", f.count("workspace.close"))
+			}
+		})
+	}
+
+	t.Run("claude router rejects codex auth screen cross-CLI mismatch", func(t *testing.T) {
+		f := newFakeHerdr(t)
+		sp := newRouterTestSuper(t, f)
+		pane := f.add("wMismatch", routerLabel, routerName, "claude", sp.routerDir())
+		f.panes[pane].status = "blocked"
+		f.panes[pane].screen = readDialogFixture(t, "codex-auth-browser")
+
+		rec := requestCancelStartup(sp, `{"pane_id":"`+pane+`"}`)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("cross-CLI cancel = %d, want 409 (%s)", rec.Code, rec.Body.String())
+		}
+		if f.count("workspace.close") != 0 {
+			t.Fatalf("workspace.close = %d, want 0", f.count("workspace.close"))
+		}
+	})
+
+	t.Run("agy router with genuine OAuth waiting context and Esc control cancels", func(t *testing.T) {
+		f := newFakeHerdr(t)
+		sp := newRouterTestSuper(t, f)
+		pane := f.add("wAgyWait", routerLabel, routerName, "antigravity", sp.routerDir())
+		f.panes[pane].status = "blocked"
+		f.panes[pane].screen = "Google OAuth sign-in\nOpen this URL in your browser:\nhttps://auth.example.test/google/oauth?state=secret\n\nWaiting for authentication (timeout 300s)...\nEsc to cancel"
+
+		rec := requestCancelStartup(sp, `{"pane_id":"`+pane+`"}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("genuine agy OAuth waiting cancel = %d, want 200 (%s)", rec.Code, rec.Body.String())
+		}
+		if f.count("workspace.close") != 1 {
+			t.Fatalf("workspace.close = %d, want 1", f.count("workspace.close"))
+		}
+	})
+}
+
+func TestCodexWrappedDeviceCodeInterceptedZeroLeak(t *testing.T) {
+	isolateHistory(t)
+	wrappedScreens := []struct {
+		name   string
+		screen string
+	}{
+		{
+			name: "wrapped before browser",
+			screen: "  Finish signing in via your\n  browser\n\n" +
+				"  1. Open this link in your browser and sign in\n  https://auth.example.test/device\n\n" +
+				"  2. Enter this one-time code after you are signed in (expires in 15 minutes)\n  ABCD-9876\n\n" +
+				"  Press esc to cancel",
+		},
+		{
+			name: "wrapped browser heading without numbered steps",
+			screen: "  Finish signing in via your\n  browser\n\n" +
+				"  If the link didn't open automatically, open the following link to authenticate:\n" +
+				"  https://auth.example.test/oauth?code=ABCD-9876\n\n" +
+				"  Press esc to cancel",
+		},
+		{
+			name: "heading scrolled off with wrapped footer",
+			screen: "  1. Open this link in your\n  browser and sign in\n  https://auth.example.test/device\n\n" +
+				"  2. Enter this one-time code after you\n  are signed in (expires in 15 minutes)\n  ABCD-9876\n\n" +
+				"  Press esc to\n  cancel",
+		},
+	}
+
+	for _, tc := range wrappedScreens {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			pane := f.add("wWrapDev", routerLabel, routerName, "codex", sp.routerDir())
+			f.panes[pane].status = "blocked"
+			f.panes[pane].screen = tc.screen
+
+			mux := http.NewServeMux()
+			mux.HandleFunc(paneAskRoute, sp.s.paneAsk)
+			req := httptest.NewRequest(http.MethodGet, "/api/panes/"+pane+"/ask", nil)
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("paneAsk = %d: %s", rec.Code, rec.Body.String())
+			}
+			body := rec.Body.String()
+			for _, secret := range []string{"auth.example.test", "ABCD-9876"} {
+				if strings.Contains(body, secret) {
+					t.Fatalf("paneAsk leaked secret %q in wrapped device-code card: %s", secret, body)
+				}
+			}
+			var out struct {
+				Asking   bool     `json:"asking"`
+				Approval Approval `json:"approval"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+				t.Fatalf("decode paneAsk: %v", err)
+			}
+			if !out.Asking || !out.Approval.TerminalOnly || out.Approval.AuthCLI != "codex" || len(out.Approval.Choices) != 0 || out.Approval.Screen != "" {
+				t.Fatalf("unexpected wrapped device-code approval: %+v", out)
+			}
+			if out.Approval.Mark == nil || out.Approval.Mark.Label != loginApprovalLabel {
+				t.Fatalf("mark = %+v, want %q", out.Approval.Mark, loginApprovalLabel)
+			}
+			if strings.Contains(out.Approval.Question, "or cancel startup") {
+				t.Fatalf("question contains redundant cancel prose: %q", out.Approval.Question)
+			}
+
+			// CancelRouterStartup must also accept the wrapped screen.
+			cRec := requestCancelStartup(sp, `{"pane_id":"`+pane+`"}`)
+			if cRec.Code != http.StatusOK {
+				t.Fatalf("cancel wrapped device code = %d, want 200 (%s)", cRec.Code, cRec.Body.String())
+			}
+		})
+	}
+}
+
+func TestNormalRestartMissingAliasFallsBack(t *testing.T) {
+	isolateHistory(t)
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	sp.mu.Lock()
+	sp.st.Settings.RouterKind = "codex"
+	sp.st.Settings.RouterAlias = "missing-alias-name"
+	sp.mu.Unlock()
+
+	pane := f.add("wNormRestart", routerLabel, routerName, "codex", sp.routerDir())
+	f.panes[pane].status = "idle"
+
+	if err := sp.RestartRouter(t.Context()); err != nil {
+		t.Fatalf("RestartRouter: %v", err)
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		return !sp.routerLaunching
+	})
+	if f.count("workspace.close") != 1 {
+		t.Fatalf("workspace.close = %d, want 1", f.count("workspace.close"))
+	}
+	if f.count("agent.start") != 1 {
+		t.Fatalf("normal non-paused restart with missing alias must fall back and call agent.start=1, got %d", f.count("agent.start"))
+	}
+	sp.mu.Lock()
+	strict := sp.routerLaunchLocked().StrictAlias
+	sp.mu.Unlock()
+	if strict {
+		t.Fatal("normal non-paused restart must not enable StrictAlias")
+	}
 }

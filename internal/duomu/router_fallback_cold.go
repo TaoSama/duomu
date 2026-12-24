@@ -39,11 +39,49 @@ type routerSwitchIntent struct {
 	UpdatedAt            time.Time       `json:"updated_at"`
 	StallNotified        bool            `json:"stall_notified,omitempty"`
 	Published            bool            `json:"published,omitempty"`
+	Recovery             bool            `json:"recovery,omitempty"`
 }
 
 func (sp *Super) routerFallbackBlocksLaunchLocked() bool {
 	intent := sp.routerFallback.Intent
 	return sp.routerFallback.Phase == fallbackExhausted || sp.routerFallback.CascadeProbe || intent != nil && intent.State != coldSwitchAwaitingReceipt
+}
+
+// routerRecoveryUnlaunchedLocked reports an explicit recovery intent that has
+// not yet created a workspace/pane and is not actively launching, so the user
+// is never locked out of retrying, switching Agent, or editing settings.
+func (sp *Super) routerRecoveryUnlaunchedLocked() bool {
+	it := sp.routerFallback.Intent
+	return !sp.routerLaunching && it != nil && it.Recovery &&
+		it.State != coldSwitchAwaitingReceipt &&
+		it.OldPane == "" && it.NewPane == "" && it.NewWorkspace == "" && it.ClosingPaneID == ""
+}
+
+func (sp *Super) abortUnlaunchedRecoveryIntent(gen uint64, reason string) {
+	sp.mu.Lock()
+	cur := sp.routerFallback.Intent
+	if cur == nil || cur.Gen != gen || !cur.Recovery ||
+		cur.OldPane != "" || cur.NewPane != "" || cur.NewWorkspace != "" || cur.ClosingPaneID != "" {
+		sp.mu.Unlock()
+		return
+	}
+	next := sp.routerFallback.clone()
+	next.Intent = nil
+	next.Phase = ""
+	next.CascadeProbe, next.CascadePane, next.CascadeSession = false, "", ""
+	// PendingTail stays intact so the next retry/switch/settings edit delivers it.
+	if err := sp.commitRouterFallbackLocked(next); err != nil {
+		log.Printf("abort unlaunched recovery intent: %v", err)
+		sp.mu.Unlock()
+		return
+	}
+	sp.routerStartupCancelled = true
+	sp.routerProblem = "Duomu 启动失败，请检查运行它的电脑和 Agent。"
+	if reason != "" {
+		sp.addEntryLocked("event", mainThread, "Duomu 启动失败："+reason, routerName, "error")
+	}
+	sp.changed()
+	sp.mu.Unlock()
 }
 
 // reconcileColdSwitch gives one runner exclusive control of this generation's
@@ -111,14 +149,28 @@ func (sp *Super) reconcileColdSwitchPass(ctx context.Context, hubID string, inte
 	machine := intent.Target.Machine
 	all, err := sp.listRouterWorkspaces(withRawAgentNames(ctx), machine)
 	if err != nil {
+		if intent.Recovery {
+			sp.abortUnlaunchedRecoveryIntent(intent.Gen, err.Error())
+		}
 		return err
 	}
 	lists, answered := all[machine]
 	if !answered {
+		if intent.Recovery {
+			targetLabel := machine
+			if targetLabel == "" {
+				targetLabel = "本机"
+			}
+			sp.abortUnlaunchedRecoveryIntent(intent.Gen, fmt.Sprintf("目标电脑 %s 未响应，请检查设备连接", targetLabel))
+		}
 		return nil
 	}
 	sp.prunePreservedRouterWorkspaces(all)
-	return sp.reconcileColdTarget(ctx, hubID, &intent, lists)
+	err = sp.reconcileColdTarget(ctx, hubID, &intent, lists)
+	if err != nil && intent.Recovery {
+		sp.abortUnlaunchedRecoveryIntent(intent.Gen, err.Error())
+	}
+	return err
 }
 
 func (sp *Super) closeOldColdRouter(ctx context.Context, hubID string, intent *routerSwitchIntent) (bool, error) {

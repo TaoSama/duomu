@@ -482,9 +482,10 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		resetFallback := !primaryRouterTarget(prev).sameLaunch(primaryRouterTarget(ns)) ||
 			(prev.RouterFailover.Enabled && !ns.RouterFailover.Enabled)
 		rt := sp.routerFallback
+		recovering := sp.routerStartupCancelled || sp.routerRecoveryUnlaunchedLocked()
 		if resetFallback && (rt.Phase != "" || rt.Intent != nil) &&
 			(sp.routerLaunching || sp.routerRestarting || sp.routerSwitch != nil || sp.handover != nil || sp.dream != nil ||
-				rt.CascadeProbe || (rt.Intent != nil && rt.Intent.State != coldSwitchAwaitingReceipt)) {
+				(!recovering && (rt.CascadeProbe || (rt.Intent != nil && rt.Intent.State != coldSwitchAwaitingReceipt)))) {
 			sp.mu.Unlock()
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "Duomu 正在切换或整理记忆，请稍后再试"})
 			return
@@ -499,9 +500,15 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if resetFallback && (sp.isFallbackExhaustedLocked() || sp.routerFallback.PendingTail != nil) {
 			pane := sp.listedRouterPaneLocked()
-			if err := sp.planRouterPrimarySettingsLocked(ns, pane, sp.routerQuotaSessionLocked(pane)); err != nil {
+			var planErr error
+			if recovering {
+				planErr = sp.planRouterPrimaryRecoveryLocked(ns, pane, sp.routerQuotaSessionLocked(pane))
+			} else {
+				planErr = sp.planRouterPrimarySettingsLocked(ns, pane, sp.routerQuotaSessionLocked(pane))
+			}
+			if planErr != nil {
 				sp.mu.Unlock()
-				queuedWriteError(w, err)
+				queuedWriteError(w, planErr)
 				return
 			}
 		} else if resetFallback {
@@ -564,6 +571,11 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) superRestartRouter(w http.ResponseWriter, r *http.Request) {
 	if err := s.sup.RestartRouter(r.Context()); err != nil {
+		var ce *cancelStartupError
+		if errors.As(err, &ce) {
+			writeJSON(w, ce.status, map[string]string{"error": ce.msg, "code": ce.code})
+			return
+		}
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
 	}

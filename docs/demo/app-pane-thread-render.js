@@ -611,12 +611,14 @@ duomuApp.register(function* (shared) {
   // A calm decision sheet: the question as the title, the dialog's text
   // reflowed under it, the choices as a list.
   function askHTML(a, who, sig) {
-    const { q, blocks } = readDialog(a.question);
+    const curPane = shared.current;
+    const curAgent = typeof shared.state !== "undefined" ? shared.state?.agents?.find?.((x) => x.pane_id === curPane) : null;
+    const { q, blocks } = typeof shared.approvalDialogDisplay === "function"
+      ? (0, shared.approvalDialogDisplay)(a, curAgent)
+      : readDialog(a.question);
     const choices = sig ? (a.choices || []) : [];
     const needsSignature = !sig && a.choices?.length;
     const body = (0, shared.approvalBlocksHTML)(blocks, (0, shared.approvalContextHTML)(a, shared.current));
-    const curPane = shared.current;
-    const curAgent = typeof shared.state !== "undefined" ? shared.state?.agents?.find?.((x) => x.pane_id === curPane) : null;
     const markLabel = String(a?.mark?.label || "");
     const isRouterLogin = Boolean(
       (markLabel.startsWith("登录 ·") || markLabel === "条款确认 · 数据使用") &&
