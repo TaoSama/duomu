@@ -21,6 +21,7 @@ const MIME = {
 
 const TIMEOUT_ZH = "强制刷新超时，请稍后重试";
 const TIMEOUT_EN = "Force refresh timed out, please retry";
+const OTHER_ERROR_SLOT = { id: "other", label: "Other", state: "error", error: "Other extension failed" };
 
 function usageSlot(pct) {
   return {
@@ -81,9 +82,9 @@ async function startFixtureServer(onHeaderStatus) {
       return;
     }
     if (url.pathname === "/api/ext/header-status") {
-      const slot = await onHeaderStatus(url);
+      const slots = await onHeaderStatus(url);
       res.writeHead(200, { "Content-Type": MIME.json });
-      res.end(JSON.stringify({ slots: [slot] }));
+      res.end(JSON.stringify({ slots }));
       return;
     }
     if (STUB_API[url.pathname]) {
@@ -136,20 +137,21 @@ async function openBrowser() {
   return chromium.launch(launchOptions);
 }
 
-test("warm-cached usage panel shows localized timeout error on manual fresh refresh across zh/en and 1440/960/390", { skip: !canRunBrowser, timeout: 120000 }, async () => {
+test("warm-cached usage shows its own localized timeout toast and banner when multiple extensions fail", { skip: !canRunBrowser, timeout: 120000 }, async () => {
   let mode = "warm";
   let freshHits = 0;
   const server = await startFixtureServer((url) => {
     const isFresh = url.searchParams.get("fresh") === "1";
     if (isFresh) freshHits++;
-    if (mode === "timeout" && isFresh) return timeoutErrorSlot();
+    if (mode === "timeout" && isFresh) return [OTHER_ERROR_SLOT, timeoutErrorSlot()];
+    if (mode === "recovered" && isFresh) return [OTHER_ERROR_SLOT, usageSlot(91)];
     if (mode === "bg-error" && !isFresh) {
-      return { id: "usage", name: "订阅用量", label: "用量", state: "error", error: "暂不可达，稍后自动重试" };
+      return [{ id: "usage", name: "订阅用量", label: "用量", state: "error", error: "暂不可达，稍后自动重试" }];
     }
-    if (mode === "recovered") return usageSlot(91);
-    return usageSlot(86);
+    return [usageSlot(86)];
   });
   let browser;
+  const toastMismatches = [];
   try {
     browser = await openBrowser();
     const cases = [
@@ -205,6 +207,11 @@ test("warm-cached usage panel shows localized timeout error on manual fresh refr
         const errBanner = panel.locator('.hs-err[data-hs-key="error"]');
         await errBanner.waitFor({ state: "visible", timeout: 2500 });
         const errText = (await errBanner.textContent() || "").trim();
+        const toasts = page.locator("#toasts .toast.attn");
+        const messages = await toasts.allTextContents();
+        if (messages.length !== 1 || messages[0] !== tc.wantErr) {
+          toastMismatches.push({ lang: tc.lang, width: tc.width, expected: tc.wantErr, actual: messages });
+        }
         assert.equal(errText, tc.wantErr, `${tc.lang}@${tc.width}: expected localized timeout error`);
         const panelText = (await panel.textContent()) || "";
         assert.match(panelText, /86%/, `${tc.lang}@${tc.width}: warm cached 86% quota must remain visible alongside error`);
@@ -217,7 +224,8 @@ test("warm-cached usage panel shows localized timeout error on manual fresh refr
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
         assert.ok(overflow <= 1, `${tc.lang}@${tc.width}: horizontal overflow ${overflow}px`);
 
-        // 2. Subsequent successful refresh clears the error banner and updates quota to 91%.
+        // 2. Usage recovers while the other extension is still failing.
+        await toasts.evaluateAll((elements) => elements.forEach((element) => element.remove()));
         mode = "recovered";
         const recDone = page.waitForResponse((res) => res.url().includes("/api/ext/header-status") && res.url().includes("fresh=1"));
         await refBtn.click();
@@ -226,6 +234,10 @@ test("warm-cached usage panel shows localized timeout error on manual fresh refr
           const p = document.querySelector('#v-duomu .hs-wrap[data-hs-id="usage"] .hs-panel');
           return !!p && !p.querySelector('.hs-err[data-hs-key="error"]') && /91%/.test(p.textContent || "");
         }, { timeout: 5000 });
+        const recoveryMessages = await toasts.allTextContents();
+        if (recoveryMessages.length) {
+          toastMismatches.push({ lang: tc.lang, width: tc.width, expected: [], actual: recoveryMessages });
+        }
 
         // 3. Background (non-fresh) error with warm localStorage cache preserves cached fallback silently without .hs-err.
         mode = "bg-error";
@@ -243,6 +255,7 @@ test("warm-cached usage panel shows localized timeout error on manual fresh refr
         await context.close();
       }
     }
+    assert.deepEqual(toastMismatches, []);
   } finally {
     if (browser) await browser.close();
     await server.close();
