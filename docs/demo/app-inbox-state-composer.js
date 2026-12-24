@@ -27,8 +27,17 @@ duomuApp.register(function* (shared) {
     get inboxSearchRequest() { return inboxSearchRequest; }, set inboxSearchRequest(value) { inboxSearchRequest = value; },
     get inboxSearchMatches() { return inboxSearchMatches; }, set inboxSearchMatches(value) { inboxSearchMatches = value; },
     get inboxMode() { return inboxMode; }, set inboxMode(value) { inboxMode = value; },
-    get inboxDraft() { return inboxDraft; }, set inboxDraft(value) { inboxDraft = value; },
-    get inboxInput() { return inboxInput; }, set inboxInput(value) { inboxInput = value; },
+    get inboxDraft() { return inboxDraft; },
+    set inboxDraft(value) {
+      inboxDraft = value;
+      inboxEditorRevisions.aiDraft = ++inboxEditorRevision;
+    },
+    get inboxInput() { return inboxInput; },
+    set inboxInput(value) {
+      inboxInput = value;
+      inboxEditorRevisions.reply = ++inboxEditorRevision;
+    },
+    get inboxEditorRevisions() { return inboxEditorRevisions; },
     get inboxSentBanner() { return inboxSentBanner; }, set inboxSentBanner(value) { inboxSentBanner = value; },
     get inboxModePicked() { return inboxModePicked; }, set inboxModePicked(value) { inboxModePicked = value; },
     get inboxUnread() { return inboxUnread; }, set inboxUnread(value) { inboxUnread = value; },
@@ -115,6 +124,7 @@ duomuApp.register(function* (shared) {
   let inboxQuery = "", inboxHelpOpen = false, inboxCfgOpen = false;
   let inboxSearchTimer, inboxSearchRequest, inboxSearchMatches = new Set();
   let inboxMode = "reply", inboxDraft = null, inboxInput = "", inboxSentBanner = "";
+  let inboxEditorRevision = 0, inboxEditorRevisions = { reply: 0, aiDraft: 0 };
   let inboxModePicked = false;
   let inboxUnread = null; // { conv, anchorId, count, jump } captured when opening a chat with unread messages
   let inboxNeedBottom = false, inboxNeedTop = false, inboxTopicContext = "";
@@ -132,11 +142,12 @@ duomuApp.register(function* (shared) {
       if (!draft) delete mentions.aiDraft;
     }
     const savedMentions = mentions && Object.keys(mentions).length ? mentions : null;
-    inboxTopicDrafts.set(inboxTopicContext, { input: inboxInput, draft, mentions: savedMentions });
+    inboxTopicDrafts.set(inboxTopicContext, { input: inboxInput, draft, mentions: savedMentions, revisions: inboxEditorRevisions });
     shared.inboxDraftSeq++;
     const next = inboxTopicDrafts.get(threadID);
     inboxInput = next?.input || "";
     inboxDraft = next?.draft || null;
+    inboxEditorRevisions = next?.revisions || { reply: ++inboxEditorRevision, aiDraft: ++inboxEditorRevision };
     inboxTopicContext = threadID;
     inboxJumpBack = null;
     if (inboxCur) {

@@ -95,7 +95,7 @@ duomuApp.register(function* (shared) {
     }
     if (e.target.matches("[data-conv-draft-text]") && shared.inboxDraft) {
       if (shared.activeInboxLink) shared.activeInboxLink.edited = true;
-      shared.inboxDraft.text = e.target.value;
+      shared.inboxDraft = { ...shared.inboxDraft, text: e.target.value };
     }
   });
   (0, shared.$)("#auto-body").addEventListener("cancel", (e) => {
@@ -111,7 +111,7 @@ duomuApp.register(function* (shared) {
   });
   (0, shared.$)("#auto-body").addEventListener("change", async (e) => {
     if (e.target.matches("[data-conv-draft-footer]") && shared.inboxDraft) {
-      shared.inboxDraft.footer = e.target.checked;
+      shared.inboxDraft = { ...shared.inboxDraft, footer: e.target.checked };
       const context = e.target.closest(".conv-draft")?.querySelector("[data-conv-draft-context]");
       if (context) context.textContent = e.target.checked ? context.dataset.footerContext : context.dataset.selfContext;
       return;

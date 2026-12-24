@@ -135,6 +135,7 @@ function sendFixture({ confirmDraft, mode, fails = false, reminder = true }) {
     inboxCur: "larkx:g", inboxDetail: { conv: { id: "larkx:g", ext: "larkx", label: "飞书" } }, inboxDetails: new Map(),
     inboxDraft: confirmDraft ? { conv: "larkx:g", text, footer: false, ...(reminder ? { source: "reminder", reminderId: "e41" } : {}) } : null,
     inboxInput: confirmDraft ? "" : text, inboxDraftSeq: 0, inboxTopicContext: "", inboxMode: mode, activeInboxLink: null,
+    inboxEditorRevisions: { reply: 0, aiDraft: 0 },
     inboxLark: { sendOpts: () => ({}), sent() {} },
     $: (selector) => selector.includes(confirmDraft ? "draft-text" : "conv-input") ? { value: text } : { checked: false },
     selectInboxFiles: () => ({ files: [] }), inboxFileBox: null, inboxReferenceOnly: () => true,

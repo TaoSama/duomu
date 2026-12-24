@@ -162,7 +162,8 @@ duomuApp.register(function* (shared) {
     const id = shared.inboxCur, conv = shared.inboxDetail?.conv;
     const personal = !confirmDraft && button.hasAttribute("data-conv-send-personal");
     if (inboxReplies.has(id)) return;
-    const draft = shared.inboxDraft, input = shared.inboxInput, seq = shared.inboxDraftSeq, topicContext = shared.inboxTopicContext, mode = shared.inboxMode;
+    const draft = shared.inboxDraft, input = shared.inboxInput, topicContext = shared.inboxTopicContext, mode = shared.inboxMode;
+    const revisions = { ...shared.inboxEditorRevisions };
     const larkReply = shared.inboxLark.sendOpts();
     const linked = shared.activeInboxLink;
     if (linked?.topic && !linked.topicThread && !linked.topicReady) return;
@@ -216,36 +217,35 @@ duomuApp.register(function* (shared) {
         fileBox.release(f);
         return false;
       });
+      let advanceRevisions = null;
       if (id === shared.inboxCur) {
-        let clearedDraft = false, clearedInput = false;
-        if (seq === shared.inboxDraftSeq) {
-          if (confirmDraft && shared.inboxDraft === draft && draft?.text === raw) {
-            shared.inboxDraft = null;
-            clearedDraft = true;
-          }
-          const curTa = !confirmDraft ? (0, shared.$)("#inbox-detail [data-conv-input]") : null;
-          if (shared.inboxInput === input && (!curTa || curTa.value === raw) && (confirmDraft ? !shared.inboxDraft : mode === "reply" || mode === "ai")) {
-            shared.inboxInput = "";
-            clearedInput = true;
-          }
-          if (confirmDraft && reminder && !shared.inboxDraft) shared.inboxMode = "reply";
-        }
         if (topicContext === shared.inboxTopicContext) {
-          if (clearedDraft) globalThis.duomuInboxMention?.clear(id, "aiDraft");
-          if (clearedInput) globalThis.duomuInboxMention?.clear(id, "reply");
+          const current = shared.inboxEditorRevisions;
+          const sameInput = revisions.reply === current.reply;
+          const sameDraft = revisions.aiDraft === current.aiDraft;
+          const consumed = confirmDraft ? sameDraft : sameInput;
+          if (consumed) {
+            const clearInput = confirmDraft ? sameInput : mode === "reply" || mode === "ai";
+            if (confirmDraft) {
+              shared.inboxDraft = null;
+              globalThis.duomuInboxMention?.clear(id, "aiDraft");
+              if (reminder) shared.inboxMode = "reply";
+            }
+            if (clearInput) {
+              shared.inboxInput = "";
+              globalThis.duomuInboxMention?.clear(id, "reply");
+            }
+          }
+          if (res.state === "sent" && !topicContext && sameInput && sameDraft) advanceRevisions = { ...shared.inboxEditorRevisions };
           shared.inboxLark.sent(larkReply);
           shared.inboxUnread = null;
           shared.inboxNeedBottom = true;
         } else {
           const saved = shared.inboxTopicDrafts.get(topicContext);
-          if (saved) {
-            if (!confirmDraft && saved.input === input) {
-              saved.input = "";
-              if (saved.mentions) delete saved.mentions.reply;
-            } else if (confirmDraft && saved.draft && saved.draft.text === raw) {
-              saved.draft = null;
-              if (saved.mentions) delete saved.mentions.aiDraft;
-            }
+          if (saved && revisions[mentionKey] === saved.revisions[mentionKey]) {
+            if (confirmDraft) saved.draft = null;
+            else saved.input = "";
+            if (saved.mentions) delete saved.mentions[mentionKey];
           }
         }
         shared.inboxLoading = null;
@@ -256,7 +256,10 @@ duomuApp.register(function* (shared) {
       else if (!personal && (conv?.send_as === "bot" || conv?.owner)) (0, shared.toast)((globalThis.DuomuI18n?.t("inbox.sentAsBot", { ch: label }) ?? "已以机器人身份发送到{ch}".replace(/\{(\w+)\}/g, (_, k) => ({ ch: label })[k] ?? "")));
       else (0, shared.toast)(confirmDraft ? (globalThis.DuomuI18n?.t("inbox.sentTo", { ch: label }) ?? "已发送到{ch}".replace(/\{(\w+)\}/g, (_, k) => ({ ch: label })[k] ?? "")) : (globalThis.DuomuI18n?.t("inbox.sentAsSelf", { ch: label }) ?? "已以你本人身份发送到{ch}".replace(/\{(\w+)\}/g, (_, k) => ({ ch: label })[k] ?? "")));
       await Promise.all([id === shared.inboxCur && (0, shared.loadConv)(), (0, shared.fetchAuto)("inbox")]);
-      if (res.state === "sent" && !topicContext) (0, shared.advanceAfterInboxAction)(id);
+      if (advanceRevisions && id === shared.inboxCur && topicContext === shared.inboxTopicContext &&
+          advanceRevisions.reply === shared.inboxEditorRevisions.reply && advanceRevisions.aiDraft === shared.inboxEditorRevisions.aiDraft) {
+        (0, shared.advanceAfterInboxAction)(id);
+      }
       if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(shared.autoData.inbox);
     } catch (err) {
       (0, shared.toast)(err.message, "attn");

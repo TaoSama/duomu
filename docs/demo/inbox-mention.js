@@ -583,6 +583,7 @@
           st.value = prevVal;
           ctx.ta.focus({ preventScroll: true });
           syncPills(ctx.ta, ctx.conv.id, ctx.editorKey);
+          ctx.ta.dispatchEvent(new Event("input", { bubbles: true }));
           return;
         }
         const eatSpace = prevVal[sp.end] === " " ? 1 : 0;

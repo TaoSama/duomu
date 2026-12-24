@@ -358,6 +358,7 @@ test("confirming an AI draft retains the selected topic reply or publish payload
     const ctx = {
       inboxCur: "larkx:g", inboxDetail: { conv: { label: "飞书" } }, inboxDraft: { text: "AI 草稿" },
       inboxInput: "", inboxDraftSeq: 0, inboxTopicContext: "", inboxMode: "ai", activeInboxLink: null,
+      inboxEditorRevisions: { reply: 0, aiDraft: 0 },
       inboxLark: { sendOpts: () => sendOpts, sent() {} },
       $: (sel) => sel.includes("draft-text") ? { value: "AI 草稿" } : { checked: true },
       selectInboxFiles: () => ({ files: [] }), inboxFileBox: null,
@@ -463,6 +464,7 @@ test("Feishu image-only conversations use the same attachment rules for direct r
       const ctx = {
         inboxCur: "larkx:g", inboxDetail: { conv }, inboxDraft: { text: caption },
         inboxInput: caption, inboxDraftSeq: 0, inboxTopicContext: "", inboxMode: confirm ? "ai" : "reply",
+        inboxEditorRevisions: { reply: 0, aiDraft: 0 },
         inboxLark: { sendOpts: () => ({}), sent() {} }, inboxDetails: new Map(), activeInboxLink: null,
         $: (sel) => sel.endsWith(".conv-cbox") ? box : { value: caption, checked: true },
         selectInboxFiles: () => fileDraft, inboxFileBox: { ready: async () => {}, release() {} },

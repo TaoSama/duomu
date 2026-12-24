@@ -342,8 +342,11 @@ duomuApp.register(function* (shared) {
         const composer = active?.matches?.("#inbox-detail [data-conv-draft-text], #inbox-detail [data-conv-input]") ? active : null;
         const sel = composer ? [composer.selectionStart, composer.selectionEnd] : null;
         const attr = composer?.hasAttribute("data-conv-draft-text") ? "[data-conv-draft-text]" : composer ? "[data-conv-input]" : "";
-        if (composer && attr === "[data-conv-draft-text]" && shared.inboxDraft) shared.inboxDraft.text = composer.value;
-        else if (composer && attr === "[data-conv-input]") shared.inboxInput = composer.value;
+        if (composer && attr === "[data-conv-draft-text]" && shared.inboxDraft && shared.inboxDraft.text !== composer.value) {
+          shared.inboxDraft = { ...shared.inboxDraft, text: composer.value };
+        } else if (composer && attr === "[data-conv-input]" && shared.inboxInput !== composer.value) {
+          shared.inboxInput = composer.value;
+        }
         (0, shared.drawAuto)(shared.autoData.inbox, null, false, true);
         if (attr) {
           const next = (0, shared.$)(`#inbox-detail ${attr}`);

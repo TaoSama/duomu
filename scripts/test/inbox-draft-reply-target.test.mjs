@@ -55,6 +55,7 @@ function createHarness({
     autoData: { inbox: { convs: [conv] } },
     autoTab: "inbox", inboxChannel: "", inboxSubs: {}, inboxQuery: "",
     inboxMode: "reply", inboxInput: "", inboxDraft: null, inboxCur: "", inboxDetail: null, inboxTopicContext: "",
+    inboxEditorRevisions: { reply: 0, aiDraft: 0 },
     inboxDetails: new Map(), inboxUnread: null, inboxNeedBottom: false, inboxTopicDrafts: new Map(), inboxLoading: null,
     activeInboxLink: null,
     store: { get: (k, fb) => stored.has(k) ? stored.get(k) : fb, set: (k, v) => stored.set(k, v) },

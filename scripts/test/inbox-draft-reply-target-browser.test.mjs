@@ -80,6 +80,7 @@ async function openHarness(t, { width = 1440, height = 900, touch = false } = {}
         if (p === "/api/inbox/lark-action" && method === "POST") {
           window.__draftTargetTest.larkActions.push(body);
           const lang = body.lang || "zh";
+          if (body.action === "members") return jsonResp({ members: [{ id: "u_example", name: "测试成员" }] });
           if (body.action === "topic") {
             if (body.id === TOPIC_GROUP_ID && body.message_id === topicRoot.id) return jsonResp({ msgs: [topicRoot] });
             return jsonResp({ error: "该话题不可操作或不属于当前会话" }, 502);
@@ -96,8 +97,16 @@ async function openHarness(t, { width = 1440, height = 900, touch = false } = {}
           if (reminders[id]) return jsonResp(reminders[id]);
           return jsonResp({ error: "找不到这条草稿" }, 404);
         }
+        if (p === "/api/inbox/draft" && method === "POST" && body.id === TOPIC_GROUP_ID) {
+          return jsonResp({ status: "done", draft: "测试草稿" });
+        }
         if (p === "/api/inbox/reply" && method === "POST") {
-          window.__draftTargetTest.replies.push(body);
+          const state = window.__draftTargetTest;
+          state.replies.push(body);
+          if (state.holdReply) {
+            state.holdReply = false;
+            await new Promise((resolve) => { state.releaseReply = resolve; });
+          }
           return jsonResp({ ok: true, ref: "out-test", state: "sent", conv: body.id === GROUP_ID ? normalGroup : body.id === TOPIC_GROUP_ID ? topicGroup : dmConv });
         }
         return prev(input, init);
@@ -213,6 +222,66 @@ test("desktop: normal-group ordinary message draft, older fallback, foreign reje
 
   assert.deepEqual(errors, []);
 });
+
+for (const aiDraft of [false, true]) {
+  const editor = aiDraft ? "aiDraft" : "reply";
+  test(`delayed reply preserves an edited ${editor} with the same visible mention text`, async (t) => {
+    const { page, errors } = await openHarness(t);
+    const conv = aiDraft ? "larkx:7000000000000000200" : "larkx:7000000000000000100";
+    const input = page.locator(aiDraft ? "[data-conv-draft-text]" : "[data-conv-input]");
+    const send = page.locator(aiDraft ? "[data-conv-draft-send]" : "[data-conv-send-reply]");
+    const openTopic = page.locator("[data-lark-open-topic]").first();
+    const leaveTopic = page.locator("[data-lark-back]");
+    const openAI = () => page.locator('[data-conv-mode="ai"]').click();
+    const visibleText = "@测试成员 ";
+    const structuredText = '<at user_id="u_example">测试成员</at>';
+    const serialized = () => input.evaluate((el, args) => window.duomuInboxMention.serialize(args.conv, args.editor, el.value), { conv, editor });
+
+    await page.locator(`.inbox-row[data-conv="${conv}"]`).click();
+    if (aiDraft) {
+      await openTopic.click();
+      await openAI();
+      await page.locator("[data-conv-draft-gen]").click();
+    }
+    await input.fill(visibleText);
+    await page.evaluate(() => { window.__draftTargetTest.holdReply = true; });
+    const originalSend = await send.elementHandle();
+    await send.click();
+    await page.waitForFunction(() => typeof window.__draftTargetTest.releaseReply === "function");
+    assert.equal(await page.evaluate(() => window.__draftTargetTest.replies[0].text), visibleText.trim());
+
+    if (aiDraft) {
+      await leaveTopic.click();
+      await openTopic.click();
+      await openAI();
+    }
+    await input.fill("");
+    await page.locator(`[data-inline-mention="${editor}"]`).click();
+    await page.locator('.lark-mention-picker:popover-open [data-pick-mention="u_example"]').click();
+    assert.equal(await input.inputValue(), visibleText);
+    assert.equal(await serialized(), structuredText);
+
+    if (aiDraft) await leaveTopic.click();
+    await page.evaluate(() => window.__draftTargetTest.releaseReply());
+    await page.waitForFunction((button) => !button.disabled, originalSend);
+    await originalSend.dispose();
+    if (aiDraft) {
+      await openTopic.click();
+      await openAI();
+    }
+    assert.equal(await input.count(), 1);
+    assert.equal(await input.inputValue(), visibleText);
+    assert.equal(await serialized(), structuredText);
+    assert.equal(await page.locator(`[data-mention-pills="${editor}"] .conv-mention-pill`).count(), 1);
+
+    await send.click();
+    await page.waitForFunction(() => window.__draftTargetTest.replies.length === 2);
+    assert.equal(await page.evaluate(() => window.__draftTargetTest.replies[1].text), structuredText);
+    if (aiDraft) await input.waitFor({ state: "detached" });
+    else await page.waitForFunction(() => document.querySelector("[data-conv-input]")?.value === "");
+    assert.deepEqual(errors, []);
+  });
+}
 
 test("mobile 390: normal-group draft has >=44x44 cancel-quote hit area and DM 3-segment link stays rejected", async (t) => {
   const { page, errors } = await openHarness(t, { width: 390, height: 844, touch: true });
