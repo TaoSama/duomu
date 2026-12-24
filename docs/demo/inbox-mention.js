@@ -127,6 +127,39 @@
     return wire;
   }
 
+  function snapshot(convID) {
+    if (!convID) return null;
+    const prefix = convID + ":";
+    let out = null;
+    for (const [k, st] of editorStates.entries()) {
+      if (!k.startsWith(prefix) || !st?.spans?.length) continue;
+      const editorKey = k.slice(prefix.length);
+      if (!out) out = {};
+      out[editorKey] = {
+        value: st.value,
+        selStart: st.selStart,
+        selEnd: st.selEnd,
+        spans: st.spans.map((sp) => ({ ...sp })),
+      };
+    }
+    return out;
+  }
+
+  function restore(convID, snap) {
+    if (!convID) return;
+    clear(convID);
+    if (!snap || typeof snap !== "object") return;
+    for (const [editorKey, st] of Object.entries(snap)) {
+      if (!st?.spans?.length) continue;
+      editorStates.set(stateKey(convID, editorKey), {
+        value: String(st.value ?? ""),
+        selStart: typeof st.selStart === "number" ? st.selStart : 0,
+        selEnd: typeof st.selEnd === "number" ? st.selEnd : 0,
+        spans: st.spans.map((sp) => ({ ...sp })),
+      });
+    }
+  }
+
   function clear(convID, editorKey) {
     if (!convID) {
       editorStates.clear();
@@ -535,7 +568,7 @@
       if (rem) {
         e.preventDefault();
         const ctx = resolve(rem);
-        if (!ctx) return;
+        if (!ctx || ctx.ta.disabled) return;
         const idx = Number(rem.dataset.mentionIdx);
         const prevVal = ctx.ta.value;
         const st = getEditorState(ctx.conv.id, ctx.editorKey, prevVal);
@@ -584,6 +617,8 @@
     pillsHTML,
     attach,
     serialize,
+    snapshot,
+    restore,
     clear,
     close,
     reconcileSpans,

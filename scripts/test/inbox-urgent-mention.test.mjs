@@ -631,4 +631,35 @@ test("pillsHTML and remove-mention validate span text match and never truncate m
   const staleHtml = mod.pillsHTML(conv, "reply", "完全不同的正文");
   assert.doesNotMatch(staleHtml, /class="conv-mention-pill"/);
   assert.match(staleHtml, /hidden/);
+
+  // snapshot & restore preserve bindings independently across topic switches
+  ta.value = "@";
+  ta.selectionStart = ta.selectionEnd = 1;
+  rootHandlers.get("input")({ target: ta });
+  await nextTick();
+  pickerClick({ target: { closest: () => ({ dataset: { pickMention: "u_sun" } }) } });
+  assert.equal(ta.value, "@孙凯 ");
+  const mainSnap = mod.snapshot(conv.id);
+  assert.ok(mainSnap?.reply?.spans?.length === 1);
+
+  // Switch to empty topic: clear live state so no ghost pills leak
+  mod.clear(conv.id);
+  assert.equal(mod.serialize(conv.id, "reply", "@孙凯 "), "@孙凯");
+  assert.doesNotMatch(mod.pillsHTML(conv, "reply", ""), /class="conv-mention-pill"/);
+
+  // Bind different mention in topic, then restore main snapshot
+  ta.value = "@";
+  ta.selectionStart = ta.selectionEnd = 1;
+  rootHandlers.get("input")({ target: ta });
+  await nextTick();
+  pickerClick({ target: { closest: () => ({ dataset: { pickMention: "all" } }) } });
+  const topicSnap = mod.snapshot(conv.id);
+  assert.match(mod.serialize(conv.id, "reply", "@所有人 "), /<at user_id="all">所有人<\/at>/);
+
+  mod.restore(conv.id, mainSnap);
+  assert.match(mod.serialize(conv.id, "reply", "@孙凯 "), /<at user_id="u_sun">孙凯<\/at>/);
+  assert.match(mod.pillsHTML(conv, "reply", "@孙凯 "), /class="conv-mention-pill"/);
+
+  mod.restore(conv.id, topicSnap);
+  assert.match(mod.serialize(conv.id, "reply", "@所有人 "), /<at user_id="all">所有人<\/at>/);
 });

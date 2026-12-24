@@ -126,14 +126,23 @@ duomuApp.register(function* (shared) {
   function switchInboxTopic(threadID) {
     if (threadID === inboxTopicContext) return;
     const draft = inboxDraft?.loading ? (inboxDraft.text ? { ...inboxDraft, loading: false } : null) : inboxDraft;
-    inboxTopicDrafts.set(inboxTopicContext, { input: inboxInput, draft });
+    const mentions = inboxCur ? globalThis.duomuInboxMention?.snapshot?.(inboxCur) || null : null;
+    if (mentions) {
+      if (!inboxInput) delete mentions.reply;
+      if (!draft) delete mentions.aiDraft;
+    }
+    const savedMentions = mentions && Object.keys(mentions).length ? mentions : null;
+    inboxTopicDrafts.set(inboxTopicContext, { input: inboxInput, draft, mentions: savedMentions });
     shared.inboxDraftSeq++;
     const next = inboxTopicDrafts.get(threadID);
     inboxInput = next?.input || "";
     inboxDraft = next?.draft || null;
     inboxTopicContext = threadID;
     inboxJumpBack = null;
-    if (inboxCur) globalThis.duomuInboxMention?.clear?.(inboxCur);
+    if (inboxCur) {
+      if (next?.mentions) globalThis.duomuInboxMention?.restore?.(inboxCur, next.mentions);
+      else globalThis.duomuInboxMention?.clear?.(inboxCur);
+    }
   }
   // 收件箱's channel (飞书, 微信 …, or 已交给 AI) and each channel's filter, kept.
   let inboxChannel = shared.store.get("inboxChannel", ""), inboxSubs = shared.store.get("inboxSubs", {});

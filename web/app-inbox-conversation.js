@@ -209,10 +209,10 @@ duomuApp.register(function* (shared) {
     const restoreDraft = (via) => {
       const text = draft.text || previousText;
       shared.inboxDraft = text ? { conv: id, text, loading: false, footer: draft.footer, via: via || previous?.via, ...reminderMeta } : null;
+      if (!text) globalThis.duomuInboxMention?.clear?.(id, "aiDraft");
       if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(autoData.inbox);
     };
     shared.inboxDraft = draft;
-    globalThis.duomuInboxMention?.clear?.(id, "aiDraft");
     if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(autoData.inbox);
     const clock = setInterval(() => {
       if (active()) syncInboxDraftProgress();

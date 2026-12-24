@@ -209,7 +209,9 @@ duomuApp.register(function* (shared) {
       }
       const upFiles = sendFiles.map((f) => ({ path: f.path, name: f.name, mime: f.file?.type || "" }));
       const res = await (0, shared.api)("/api/inbox/reply", { body: { id, text, ai_footer: withFooter, files: upFiles, ...larkReply, ...(personal ? { personal: true } : {}), ...(reminder ? { reminder_entry_id: reminder } : {}) } });
-      globalThis.duomuInboxMention?.clear(id, mentionKey);
+      if (id === shared.inboxCur && topicContext === shared.inboxTopicContext) {
+        globalThis.duomuInboxMention?.clear(id, mentionKey);
+      }
       if (reminder) (0, shared.markInboxReminderUsed)(reminder);
       shared.inboxDetails.delete(id);
       fileDraft.files = fileDraft.files.filter((f) => {
@@ -227,8 +229,17 @@ duomuApp.register(function* (shared) {
           shared.inboxLark.sent(larkReply);
           shared.inboxUnread = null;
           shared.inboxNeedBottom = true;
-        } else if (!confirmDraft && shared.inboxTopicDrafts.get(topicContext)?.input === input) {
-          shared.inboxTopicDrafts.get(topicContext).input = "";
+        } else {
+          const saved = shared.inboxTopicDrafts.get(topicContext);
+          if (saved) {
+            if (!confirmDraft && saved.input === input) {
+              saved.input = "";
+              if (saved.mentions) delete saved.mentions.reply;
+            } else if (confirmDraft && saved.draft && saved.draft.text === raw) {
+              saved.draft = null;
+              if (saved.mentions) delete saved.mentions.aiDraft;
+            }
+          }
         }
         shared.inboxLoading = null;
       }

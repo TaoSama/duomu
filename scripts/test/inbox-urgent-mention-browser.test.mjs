@@ -408,6 +408,47 @@ test("desktop 1440: mention pills clear on conv switch, draft discard/refine, an
     for (const es of window.__duomuTestES || []) {
       try { es.close(); } catch {}
     }
+    window.__duomuFailNextDraft = false;
+    window.__duomuLastReply = null;
+    const origFetch = window.fetch;
+    window.fetch = async function (input, init) {
+      const url = typeof input === "string" ? input : input?.url || "";
+      const method = (init?.method || "GET").toUpperCase();
+      if (window.__duomuFailNextDraft && url.includes("/api/inbox/draft") && method === "POST") {
+        window.__duomuFailNextDraft = false;
+        return new Response(JSON.stringify({ status: "error", error: "模拟改写失败" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/api/inbox/reply") && method === "POST" && init?.body) {
+        try { window.__duomuLastReply = JSON.parse(init.body); } catch {}
+      }
+      if (url.includes("/api/inbox/lark-action") && method === "POST" && init?.body) {
+        try {
+          const body = JSON.parse(init.body);
+          if (body.action === "topic" && body.id === "larkx:oc_5") {
+            return new Response(JSON.stringify({
+              msgs: [{ id: "receipt-part", conv: "larkx:oc_5", mine: true, thread_id: "omt_demo_1", reply_count: 1, text: "10% 灰度已开启，先观察 15 分钟。" }],
+            }), { status: 200, headers: { "Content-Type": "application/json" } });
+          }
+        } catch {}
+      }
+      const res = await origFetch.apply(this, arguments);
+      if (url.includes("/api/inbox/conv") && url.includes("larkx%3Aoc_5") && res.ok) {
+        const data = await res.clone().json();
+        const root = data?.msgs?.find((m) => m.id === "receipt-part");
+        if (root) {
+          root.thread_id = "omt_demo_1";
+          root.reply_count = 1;
+        }
+        return new Response(JSON.stringify(data), {
+          status: res.status,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return res;
+    };
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   });
 
@@ -428,24 +469,93 @@ test("desktop 1440: mention pills clear on conv switch, draft discard/refine, an
   assert.equal(await page.locator('#inbox-detail [data-mention-pills="reply"] .conv-mention-pill').count(), 0);
   assert.equal(await page.locator('#inbox-detail [data-mention-pills="reply"]').isHidden(), true);
 
-  // 2. AI draft: insert @所有人, then click 更简短 -> refined draft has 0 ghost pills and intact body.
+  // 2. Topic switch round-trip: binding in main chat stays hidden in empty topic,
+  // preserves structured @ on return to main chat, and keeps topic mentions independent.
+  await page.locator('[data-inline-mention="reply"]').click();
+  await picker.locator('[data-pick-mention="u_sun"]').click();
+  await page.keyboard.type("请看下进度");
+  assert.equal(await page.locator('#inbox-detail [data-mention-pills="reply"] .conv-mention-pill').count(), 1);
+
+  await page.locator('[data-msg-id="receipt-part"] [data-lark-open-topic]').first().click();
+  const topicBack = page.locator("#inbox-detail [data-lark-back]");
+  await topicBack.waitFor({ state: "visible" });
+
+  // Inside new empty topic: no ghost pills from main chat
+  assert.equal(await ta.inputValue(), "");
+  assert.equal(await page.locator('#inbox-detail [data-mention-pills="reply"] .conv-mention-pill').count(), 0);
+  assert.equal(await page.locator('#inbox-detail [data-mention-pills="reply"]').isHidden(), true);
+
+  // Bind a separate mention in topic, then return to main chat
+  await page.locator('[data-inline-mention="reply"]').click();
+  await picker.locator('[data-pick-mention="all"]').click();
+  assert.equal(await page.locator('#inbox-detail [data-mention-pills="reply"] .conv-mention-pill').count(), 1);
+  await topicBack.click();
+  await topicBack.waitFor({ state: "hidden" });
+
+  // Main chat draft text, pill, AND structured <at> serialization are all restored
+  const restoredMain = await page.evaluate(() => {
+    const el = document.querySelector("#inbox-detail [data-conv-input]");
+    return {
+      val: el.value,
+      wire: window.duomuInboxMention.serialize("larkx:oc_5", "reply", el.value),
+    };
+  });
+  assert.equal(restoredMain.val, "@孙凯 请看下进度");
+  assert.equal(restoredMain.wire, '<at user_id="u_sun">孙凯</at> 请看下进度', "returning from topic must preserve structured @ mention");
+  assert.equal(await page.locator('#inbox-detail [data-mention-pills="reply"] .conv-mention-pill').count(), 1);
+
+  // Re-enter topic to confirm topic mention was also preserved independently, then return and send main reply
+  await page.locator('[data-msg-id="receipt-part"] [data-lark-open-topic]').first().click();
+  await topicBack.waitFor({ state: "visible" });
+  const restoredTopic = await page.evaluate(() => {
+    const el = document.querySelector("#inbox-detail [data-conv-input]");
+    return window.duomuInboxMention.serialize("larkx:oc_5", "reply", el.value);
+  });
+  assert.equal(restoredTopic, '<at user_id="all">所有人</at>');
+  await topicBack.click();
+  await topicBack.waitFor({ state: "hidden" });
+  await page.locator("[data-conv-send-reply]").click();
+  await page.waitForFunction(() => !!window.__duomuLastReply);
+  assert.equal(await page.evaluate(() => window.__duomuLastReply?.text), '<at user_id="u_sun">孙凯</at> 请看下进度');
+
+  // 3. AI draft: failed rewrite rollback preserves original text + @ binding;
+  // successful rewrite replaces body and clears old mention pills cleanly.
   await page.locator('[data-conv-mode="ai"]').click();
   await page.locator("[data-conv-draft-gen]").click();
   const draftTa = page.locator("#inbox-detail [data-conv-draft-text]");
   await draftTa.waitFor({ state: "visible" });
   await page.locator('[data-inline-mention="aiDraft"]').click();
-  await picker.locator('[data-pick-mention="all"]').click();
+  await picker.locator('[data-pick-mention="u_sun"]').click();
   assert.equal(await page.locator('#inbox-detail [data-mention-pills="aiDraft"] .conv-mention-pill').count(), 1);
 
+  // Inject one-shot failure on /api/inbox/draft POST
+  await page.evaluate(() => { window.__duomuFailNextDraft = true; });
   await page.locator('[data-conv-draft-refine="shorter"]').click();
   await page.waitForFunction(() => {
     const el = document.querySelector("#inbox-detail [data-conv-draft-text]");
-    return el && !el.disabled && el.value.includes("20:00");
+    return el && !el.disabled && !window.__duomuFailNextDraft;
+  });
+  const afterFailDraft = await page.evaluate(() => {
+    const el = document.querySelector("#inbox-detail [data-conv-draft-text]");
+    return {
+      val: el.value,
+      wire: window.duomuInboxMention.serialize("larkx:oc_5", "aiDraft", el.value),
+    };
+  });
+  assert.match(afterFailDraft.val, /@孙凯/, "failed rewrite must keep original draft text");
+  assert.match(afterFailDraft.wire, /<at user_id="u_sun">孙凯<\/at>/, "failed rewrite rollback must keep structured @ binding");
+  assert.equal(await page.locator('#inbox-detail [data-mention-pills="aiDraft"] .conv-mention-pill').count(), 1);
+
+  // Subsequent successful rewrite replaces text and clears old mention pills
+  await page.locator('[data-conv-draft-refine="shorter"]').click();
+  await page.waitForFunction(() => {
+    const el = document.querySelector("#inbox-detail [data-conv-draft-text]");
+    return el && !el.disabled && !el.value.includes("@孙凯") && el.value.includes("20:00");
   });
   assert.equal(await page.locator('#inbox-detail [data-mention-pills="aiDraft"] .conv-mention-pill').count(), 0);
   assert.equal(await page.locator('#inbox-detail [data-mention-pills="aiDraft"]').isHidden(), true);
 
-  // 3. AI draft discard clears mention spans cleanly on subsequent regenerate.
+  // 4. AI draft discard clears mention spans cleanly on subsequent regenerate.
   await page.locator('[data-inline-mention="aiDraft"]').click();
   await picker.locator('[data-pick-mention="u_sun"]').click();
   assert.equal(await page.locator('#inbox-detail [data-mention-pills="aiDraft"] .conv-mention-pill').count(), 1);
@@ -455,7 +565,7 @@ test("desktop 1440: mention pills clear on conv switch, draft discard/refine, an
   await draftTa.waitFor({ state: "visible" });
   assert.equal(await page.locator('#inbox-detail [data-mention-pills="aiDraft"] .conv-mention-pill').count(), 0);
 
-  // 4. Stale pill click guard: even if textarea value was replaced externally without clear,
+  // 5. Stale pill click guard: even if textarea value was replaced externally without clear,
   // clicking a stale pill's remove button removes only the stale span and NEVER truncates body.
   await page.locator('[data-conv-mode="reply"]').click();
   await ta.waitFor({ state: "visible" });
