@@ -732,8 +732,11 @@ func terminalOnlyLoginApproval(screen string) (Approval, bool) {
 }
 
 func terminalOnlyLoginApprovalForKind(screen, kind string) (Approval, bool) {
-	trimmed := strings.TrimSpace(screen)
-	if trimmed == "" || isAgyProxyError(trimmed) {
+	return terminalOnlyLoginApprovalChecked(strings.TrimSpace(screen), kind, isAgyProxyError(screen))
+}
+
+func terminalOnlyLoginApprovalChecked(trimmed, kind string, proxyError bool) (Approval, bool) {
+	if trimmed == "" || proxyError {
 		return Approval{}, false
 	}
 	// If the bottom of the screen shows an active CLI composer box, the auth
@@ -793,13 +796,14 @@ func visibleApprovalForKind(screen, kind string) (Approval, bool) {
 			Screen:       tailLines(screen, 18),
 		}, true
 	}
-	if a, ok := terminalOnlyLoginApprovalForKind(screen, kind); ok {
+	proxyError := isAgyProxyError(screen)
+	if a, ok := terminalOnlyLoginApprovalChecked(strings.TrimSpace(screen), kind, proxyError); ok {
 		a.paneKind = kind
 		return a, true
 	}
 	a := parseApproval(screen)
 	a.paneKind = kind
-	a.loginProxyError = isAgyProxyError(screen)
+	a.loginProxyError = proxyError
 	if len(a.Choices) < 2 || a.idleBelow || a.after > maxBelowMenu {
 		return a, false
 	}
