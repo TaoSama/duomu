@@ -214,33 +214,30 @@ func TestSearchFanoutKeysOnlyBatchedAndGracefullyDegradesOverBudget(t *testing.T
 	var keysOnlyCalls atomic.Int32
 	var maxBatchMu sync.Mutex
 	var maxBatchLen int
-	_, stopNode := startRealSearchNode(t, hubHTTP.URL, "m-sync", "node-sync", tok, t.TempDir(), func(ns *Server) {
+	var observedTiers []string
+	_, stopNode := startRealSearchNodeWithMiddleware(t, hubHTTP.URL, "m-sync", "node-sync", tok, t.TempDir(), func(ns *Server) {
 		seedSynced(ns.sessionSearchDB, "node")
+	}, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Path == nodeSessionSearchPath && req.Body != nil {
+				bodyBytes, _ := io.ReadAll(req.Body)
+				req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+				var nr nodeSessionSearchRequest
+				if json.Unmarshal(bodyBytes, &nr) == nil && nr.KeysOnly {
+					keysOnlyCalls.Add(1)
+					maxBatchMu.Lock()
+					if len(nr.SessionsFilter) > maxBatchLen {
+						maxBatchLen = len(nr.SessionsFilter)
+					}
+					observedTiers = append(observedTiers, nr.MatchTier)
+					maxBatchMu.Unlock()
+				}
+			}
+			next.ServeHTTP(w, req)
+		})
 	})
 	defer stopNode()
 	waitMachineSearchReady(t, hubSrv, "m-sync")
-
-	// Wrap node HTTP client transport to observe KeysOnly RPC calls & batch sizes.
-	hubSrv.herdr.mu.Lock()
-	m := hubSrv.herdr.remote["m-sync"]
-	origTransport := m.client.Transport
-	m.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Path == nodeSessionSearchPath && req.Body != nil {
-			bodyBytes, _ := io.ReadAll(req.Body)
-			req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
-			var nr nodeSessionSearchRequest
-			if json.Unmarshal(bodyBytes, &nr) == nil && nr.KeysOnly {
-				keysOnlyCalls.Add(1)
-				maxBatchMu.Lock()
-				if len(nr.SessionsFilter) > maxBatchLen {
-					maxBatchLen = len(nr.SessionsFilter)
-				}
-				maxBatchMu.Unlock()
-			}
-		}
-		return origTransport.RoundTrip(req)
-	})
-	hubSrv.herdr.mu.Unlock()
 
 	origMaxTurns := searchSessionKeysOnlyMaxTurnsPerSource
 	origMaxSess := searchSessionKeysOnlyMaxSessionsPerSource
@@ -255,7 +252,10 @@ func TestSearchFanoutKeysOnlyBatchedAndGracefullyDegradesOverBudget(t *testing.T
 
 	t.Run("batched_within_budget_keeps_exact_counts", func(t *testing.T) {
 		keysOnlyCalls.Store(0)
+		maxBatchMu.Lock()
 		maxBatchLen = 0
+		observedTiers = nil
+		maxBatchMu.Unlock()
 		searchSessionKeysOnlyMaxTurnsPerSource = 100
 		searchSessionKeysOnlyMaxSessionsPerSource = 20
 		searchSessionKeysOnlyBatchSessions = 2
@@ -271,8 +271,40 @@ func TestSearchFanoutKeysOnlyBatchedAndGracefullyDegradesOverBudget(t *testing.T
 		if calls := keysOnlyCalls.Load(); calls != 3 {
 			t.Fatalf("expected 3 batched KeysOnly RPCs for 5 sessions with batch=2, got %d", calls)
 		}
-		if maxBatchLen > 2 {
-			t.Fatalf("max SessionsFilter batch size = %d, want <= 2", maxBatchLen)
+		maxBatchMu.Lock()
+		gotMaxBatch := maxBatchLen
+		gotTiers := append([]string(nil), observedTiers...)
+		maxBatchMu.Unlock()
+		if gotMaxBatch > 2 {
+			t.Fatalf("max SessionsFilter batch size = %d, want <= 2", gotMaxBatch)
+		}
+		for _, tier := range gotTiers {
+			if tier != "browse" {
+				t.Fatalf("browse KeysOnly batch MatchTier = %q, want browse", tier)
+			}
+		}
+
+		// Non-browse query must forward the Phase 1 MatchTier ("fts_exact") on every batch.
+		maxBatchMu.Lock()
+		observedTiers = nil
+		maxBatchMu.Unlock()
+		qRes, err := hubSrv.SearchSessions(context.Background(), sessionSearchRequest{Query: "synced_browse_token", Limit: 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if qRes.Total != 15 || len(qRes.Results) != 15 || qRes.Coverage.CountUncertain {
+			t.Fatalf("within-budget query = total:%d len:%d uncertain:%v; want 15/15/false", qRes.Total, len(qRes.Results), qRes.Coverage.CountUncertain)
+		}
+		maxBatchMu.Lock()
+		gotQueryTiers := append([]string(nil), observedTiers...)
+		maxBatchMu.Unlock()
+		if len(gotQueryTiers) != 3 {
+			t.Fatalf("expected 3 batched query KeysOnly RPCs, got %d", len(gotQueryTiers))
+		}
+		for _, tier := range gotQueryTiers {
+			if tier != "fts_exact" {
+				t.Fatalf("query KeysOnly batch MatchTier = %q, want fts_exact", tier)
+			}
 		}
 	})
 
@@ -356,4 +388,229 @@ func TestSearchFanoutKeysOnlyBatchedAndGracefullyDegradesOverBudget(t *testing.T
 			t.Fatalf("got %d results, want 10", len(res.Results))
 		}
 	})
+}
+
+func TestSearchKeysOnlyBatchPinsPhase1MatchTier(t *testing.T) {
+	srv, sp := newTestSessionSearchServer(t)
+	t.Cleanup(func() { srv.stopSessionSearchIndexer() })
+
+	baseTS := time.Date(2026, 12, 24, 11, 0, 0, 0, time.UTC).UnixMilli()
+	sExact := "aaaaaaaa-1111-4111-8111-000000000001"
+	sPrefix := "aaaaaaaa-1111-4111-8111-000000000002"
+	seedTurn := func(tx *sql.Tx, sessID, body string, ts int64) {
+		sk := sessionKey("", "claude", sessID)
+		rt, _ := json.Marshal(sessionSearchRoute{
+			Scope: searchScopeSession, SessionKey: sk, SessionRef: "#/h/" + lifecycleID(sk),
+			SourceType: "history", HistoryID: lifecycleID(sk), Kind: "claude", Session: sessID,
+			Title: "Tier Test", Cwd: "/proj/tier", At: 100, Role: "user", Turn: 1, MsgTS: ts,
+			TurnFP: turnContentFingerprint("user", "", "", body),
+		})
+		if err := upsertSearchDoc(tx, searchDoc{
+			DocID:     fmt.Sprintf("%s%s:100:0", searchSessionDocPrefix, sk),
+			Kind:      searchKindSessionTurn,
+			Title:     "Tier Test",
+			Body:      body,
+			RouteJSON: string(rt),
+			TS:        ts,
+		}.withHash()); err != nil {
+			t.Fatal(err)
+		}
+		if err := upsertSessionSearchStateTx(tx, sessionSearchStateRow{
+			SessionKey: sk, Kind: "claude", SessionID: sessID, SourceType: "history",
+			HistoryID: lifecycleID(sk), Title: "Tier Test", Cwd: "/proj/tier",
+			DocCount: 1, LastMsgAt: ts, UpdatedAt: ts,
+			TurnIDVer: searchSessionTurnIDVersion,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tx, err := sp.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedTurn(tx, sExact, "alpha exact hit", baseTS+2000)
+	seedTurn(tx, sPrefix, "alphabet prefix only hit", baseTS+1000)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Phase 1 picks fts_exact across the whole index (only sExact matches).
+	phase1, err := srv.searchLocalSessionIndex(context.Background(), sessionSearchRequest{Query: "alpha", Limit: 10}, localSearchOptions{IncludeMeta: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if phase1.MatchTier != "fts_exact" || phase1.Total != 1 {
+		t.Fatalf("phase1 = tier:%q total:%d; want fts_exact/1", phase1.MatchTier, phase1.Total)
+	}
+
+	// Combined KeysOnly query over [sExact, sPrefix] returns 1 key (fts_exact).
+	combined, err := srv.searchLocalSessionIndex(context.Background(), sessionSearchRequest{Query: "alpha"}, localSearchOptions{
+		KeysOnly:       true,
+		SessionsFilter: []string{"claude|" + sExact, "claude|" + sPrefix},
+		MatchTier:      phase1.MatchTier,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(combined.TurnKeys) != 1 {
+		t.Fatalf("combined KeysOnly returned %d keys, want 1", len(combined.TurnKeys))
+	}
+
+	// Split batches with pinned MatchTier MUST NOT fall back to fts_prefix on sPrefix.
+	var splitKeys []string
+	for _, sf := range []string{"claude|" + sExact, "claude|" + sPrefix} {
+		r, err := srv.searchLocalSessionIndex(context.Background(), sessionSearchRequest{Query: "alpha"}, localSearchOptions{
+			KeysOnly:       true,
+			SessionsFilter: []string{sf},
+			MatchTier:      phase1.MatchTier,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		splitKeys = append(splitKeys, r.TurnKeys...)
+	}
+	if len(splitKeys) != 1 || splitKeys[0] != combined.TurnKeys[0] {
+		t.Fatalf("pinned split KeysOnly = %v, want exact match with combined %v", splitKeys, combined.TurnKeys)
+	}
+}
+
+func TestSearchFanoutBudgetDegradedPreservesDivergedV2TurnsUnderLegacyKey(t *testing.T) {
+	hubSrv, sp, hubHTTP := newR1TestHub(t)
+	tok := addR1TestMachine(hubSrv, "m-div", "node-div", "tok-div")
+
+	baseTS := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC).UnixMilli()
+	sharedUUID := "dddd8888-4444-4444-8444-000000000401"
+	sk := sessionKey("", "claude", sharedUUID)
+	sharedBody := "budget_div_tok identical clipped content"
+
+	type turnSpec struct {
+		docSuffix string
+		turn      int
+		at        int64
+		ts        int64
+		body      string
+		fp        string
+		msgTS     int64
+	}
+	seedTurns := func(db *sql.DB, specs []turnSpec, ver int) {
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var maxTS int64
+		for _, spc := range specs {
+			if spc.ts > maxTS {
+				maxTS = spc.ts
+			}
+			rt, _ := json.Marshal(sessionSearchRoute{
+				Scope: searchScopeSession, SessionKey: sk, SessionRef: "#/h/" + lifecycleID(sk),
+				SourceType: "history", HistoryID: lifecycleID(sk), Kind: "claude", Session: sharedUUID,
+				Title: "Diverged Session", Cwd: "/proj/div", At: spc.at, Role: "user", Turn: spc.turn,
+				MsgTS: spc.msgTS, TurnFP: spc.fp,
+			})
+			if err := upsertSearchDoc(tx, searchDoc{
+				DocID:     fmt.Sprintf("%s%s:%s", searchSessionDocPrefix, sk, spc.docSuffix),
+				Kind:      searchKindSessionTurn,
+				Title:     "Diverged Session",
+				Body:      spc.body,
+				RouteJSON: string(rt),
+				TS:        spc.ts,
+			}.withHash()); err != nil {
+				tx.Rollback()
+				t.Fatal(err)
+			}
+		}
+		if err := upsertSessionSearchStateTx(tx, sessionSearchStateRow{
+			SessionKey: sk, Kind: "claude", SessionID: sharedUUID, SourceType: "history",
+			HistoryID: lifecycleID(sk), Title: "Diverged Session", Cwd: "/proj/div",
+			DocCount: len(specs), LastMsgAt: maxTS, UpdatedAt: maxTS,
+			TurnIDVer: ver,
+		}); err != nil {
+			tx.Rollback()
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Build 11 distinct turns total:
+	// - 8 identical v2 turns on both Hub and Node (turns 10..17, exact duplicates -> 8)
+	// - 1 legacy v1 turn on Hub (turn 1, compat C, newest so emitted on page 1)
+	// - 2 distinct-fingerprint v2 turns on Node sharing compat C (turn 1, fp1 on page 2, fp2 on page 3)
+	// Total distinct turns = 8 + 1 + 2 = 11.
+	var hubSpecs, nodeSpecs []turnSpec
+	hubSpecs = append(hubSpecs, turnSpec{
+		docSuffix: "100:0", turn: 1, at: 100, ts: baseTS + 99_000,
+		body: sharedBody, fp: "", msgTS: 0,
+	})
+	for i := 0; i < 8; i++ {
+		ts := baseTS + int64(80-i*5)*1000
+		body := fmt.Sprintf("budget_div_tok shared_turn_%d", i+1)
+		fp := turnContentFingerprint("user", "", "", body)
+		spec := turnSpec{
+			docSuffix: fmt.Sprintf("%d:0", (i+10)*100), turn: i + 10, at: int64((i + 10) * 100),
+			ts: ts, body: body, fp: fp, msgTS: ts,
+		}
+		hubSpecs = append(hubSpecs, spec)
+		nodeSpecs = append(nodeSpecs, spec)
+	}
+	nodeSpecs = append(nodeSpecs,
+		turnSpec{
+			docSuffix: "100:0", turn: 1, at: 100, ts: baseTS + 30_000,
+			body: sharedBody, fp: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", msgTS: baseTS + 30_000,
+		},
+		turnSpec{
+			docSuffix: "200:0", turn: 1, at: 200, ts: baseTS + 10_000,
+			body: sharedBody, fp: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", msgTS: baseTS + 10_000,
+		},
+	)
+
+	seedTurns(sp.db, hubSpecs, searchSessionTurnIDLegacy)
+	_, stopNode := startRealSearchNode(t, hubHTTP.URL, "m-div", "node-div", tok, t.TempDir(), func(ns *Server) {
+		seedTurns(ns.sessionSearchDB, nodeSpecs, searchSessionTurnIDVersion)
+	})
+	defer stopNode()
+	waitMachineSearchReady(t, hubSrv, "m-div")
+
+	origMaxTurns := searchSessionKeysOnlyMaxTurnsPerSource
+	t.Cleanup(func() { searchSessionKeysOnlyMaxTurnsPerSource = origMaxTurns })
+
+	walkAll := func(t *testing.T, maxTurns int) int {
+		t.Helper()
+		searchSessionKeysOnlyMaxTurnsPerSource = maxTurns
+		var total []sessionSearchHit
+		seenDoc := map[string]bool{}
+		cursor := ""
+		for page := 1; page <= 10; page++ {
+			res, err := hubSrv.SearchSessions(context.Background(), sessionSearchRequest{
+				Browse: true, Limit: 3, Cursor: cursor,
+			})
+			if err != nil {
+				t.Fatalf("maxTurns=%d page %d: %v", maxTurns, page, err)
+			}
+			for _, h := range res.Results {
+				if seenDoc[h.DocID] {
+					t.Fatalf("maxTurns=%d page %d duplicate doc %s", maxTurns, page, h.DocID)
+				}
+				seenDoc[h.DocID] = true
+				total = append(total, h)
+			}
+			if !res.HasMore {
+				break
+			}
+			cursor = res.NextCursor
+		}
+		return len(total)
+	}
+
+	gotWithin := walkAll(t, 100)
+	gotDegraded := walkAll(t, 4) // triggers KeysOnly budget skip on both sources
+	if gotWithin != 11 {
+		t.Fatalf("within-budget walk = %d hits, want 11", gotWithin)
+	}
+	if gotDegraded != 11 {
+		t.Fatalf("budget-degraded walk = %d hits, want 11 (legacy key must not suppress distinct v2 turns across pages)", gotDegraded)
+	}
 }

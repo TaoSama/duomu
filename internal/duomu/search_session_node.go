@@ -48,6 +48,7 @@ type nodeSessionSearchRequest struct {
 	KeysOnly        bool               `json:"keys_only,omitempty"`
 	SessionsFilter  []string           `json:"sessions_filter,omitempty"`
 	ExcludeSessions []string           `json:"exclude_sessions,omitempty"`
+	MatchTier       string             `json:"match_tier,omitempty"`
 }
 
 type nodeSessionSearchDeleteRequest struct {
@@ -361,6 +362,7 @@ func (s *Server) nodeSearchSessions(w http.ResponseWriter, r *http.Request) {
 		KeysOnly:        req.KeysOnly,
 		SessionsFilter:  req.SessionsFilter,
 		ExcludeSessions: req.ExcludeSessions,
+		MatchTier:       req.MatchTier,
 	})
 	if err != nil {
 		if errors.Is(err, context.Canceled) || r.Context().Err() != nil {

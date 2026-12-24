@@ -1051,6 +1051,10 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 	// online sources so cross-page emitted-turn matching preserves ambiguity when
 	// 2+ distinct candidates exist in the same compat bucket.
 	overlapBucketCandidates := map[uint64][]parsedTurnKey{}
+	// Sessions whose Phase 2 KeysOnly candidate sets are incomplete (budget skip,
+	// hard-cap truncation, or RPC failure on at least one owner). Those sessions
+	// must only deduplicate exact keys, never cross-version compat buckets.
+	incompleteOverlapSessions := map[string]bool{}
 
 	if len(overlapList) == 0 {
 		for si := range sources {
@@ -1090,8 +1094,11 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 				keyWG.Add(1)
 				go func(si int, sf []string) {
 					defer keyWG.Done()
+					matchTier := sources[si].resp.MatchTier
 					batchSize := searchSessionKeysOnlyBatchSessions
-					if batchSize <= 0 || batchSize > len(sf) {
+					// Avoid splitting non-browse batches against older nodes that do
+					// not report a pinnable Phase 1 MatchTier.
+					if (q != "" && matchTier == "") || batchSize <= 0 || batchSize > len(sf) {
 						batchSize = len(sf)
 					}
 					maxKeys := searchSessionKeysOnlyMaxKeysPerCall
@@ -1116,6 +1123,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 								NowMS:          nowMS,
 								KeysOnly:       true,
 								SessionsFilter: chunk,
+								MatchTier:      matchTier,
 							})
 							if err != nil {
 								keysLocalErr = err
@@ -1136,6 +1144,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 								NowMS:          nowMS,
 								KeysOnly:       true,
 								SessionsFilter: chunk,
+								MatchTier:      matchTier,
 							}
 							err = nodeJSON(fanoutCtx, sources[si].client, http.MethodPost, nodeSessionSearchPath, nodeReq, &r)
 							if err != nil {
@@ -1243,6 +1252,16 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		for _, cs := range overlapList {
 			owners := sessionOwners[cs]
 			prefix := cs + "|"
+			sessionKeysComplete := true
+			for _, si := range owners {
+				if !keysOK[si] {
+					sessionKeysComplete = false
+					break
+				}
+			}
+			if !sessionKeysComplete {
+				incompleteOverlapSessions[cs] = true
+			}
 			buckets := map[string][]bucketEntry{}
 			for oi, si := range owners {
 				if keysOK[si] {
@@ -1308,6 +1327,23 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 
 			for _, ck := range bucketKeys {
 				entries := buckets[ck]
+				if !sessionKeysComplete {
+					// Partial Phase 1 window candidates cannot prove 1-to-1 legacy/v2
+					// equivalence; only collapse exact identical turn keys.
+					byRaw := map[string][]bucketEntry{}
+					var rawOrder []string
+					for _, e := range entries {
+						if _, exists := byRaw[e.p.raw]; !exists {
+							rawOrder = append(rawOrder, e.p.raw)
+						}
+						byRaw[e.p.raw] = append(byRaw[e.p.raw], e)
+					}
+					sort.Strings(rawOrder)
+					for _, raw := range rawOrder {
+						assignGroup(raw, byRaw[raw])
+					}
+					continue
+				}
 				v2Groups := map[string][]bucketEntry{}
 				var v2Order []string
 				v2Parsed := map[string]parsedTurnKey{}
@@ -1475,10 +1511,12 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 	var emittedMu sync.Mutex
 	// checkEmittedSuppression determines whether a candidate turn was already
 	// emitted on an earlier page of this degraded sequence (exact key match OR
-	// unambiguous cross-version compat match). When a cross-version match is
-	// ambiguous against 2+ distinct candidates on this page or in emitted history,
-	// it preserves the candidate and flags countUncertain = true.
-	checkEmittedSuppression := func(logicalTK string) bool {
+	// unambiguous cross-version compat match). When candidates are incomplete
+	// (KeysOnly skipped/truncated/failed) it only suppresses exact key matches;
+	// when a cross-version match is ambiguous against 2+ distinct candidates on
+	// this page or in emitted history, it preserves the candidate and flags
+	// countUncertain = true.
+	checkEmittedSuppression := func(cs, logicalTK string) bool {
 		if logicalTK == "" || len(emittedTurns) == 0 {
 			return false
 		}
@@ -1492,6 +1530,12 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 		cHash := fnv64a(p.compat)
 		refs := emittedByCompat[cHash]
 		if len(refs) == 0 {
+			return false
+		}
+		if anyKeysBudgetDegraded || (cs != "" && incompleteOverlapSessions[cs]) {
+			emittedMu.Lock()
+			countUncertain = true
+			emittedMu.Unlock()
 			return false
 		}
 		var compatRefs []emittedTurnRef
@@ -1580,7 +1624,8 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 			if sup != nil && sup[rawTK] {
 				continue
 			}
-			if checkEmittedSuppression(mh.turnKey) {
+			cs := canonicalSessionIdentity(mh.hit.Kind, mh.hit.Session, mh.hit.SessionKey)
+			if checkEmittedSuppression(cs, mh.turnKey) {
 				continue
 			}
 			validBySource[si] = append(validBySource[si], mh)
@@ -1652,6 +1697,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 						NowMS:           nowMS,
 						After:           lastBoundBySource[si],
 						ExcludeSessions: fullyShadowedSessions[si],
+						MatchTier:       sources[si].resp.MatchTier,
 					})
 				} else {
 					nodeReq := nodeSessionSearchRequest{
@@ -1669,6 +1715,7 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 						NowMS:           nowMS,
 						After:           lastBoundBySource[si],
 						ExcludeSessions: fullyShadowedSessions[si],
+						MatchTier:       sources[si].resp.MatchTier,
 					}
 					err = nodeJSON(fanoutCtx, sources[si].client, http.MethodPost, nodeSessionSearchPath, nodeReq, &nextResp)
 				}
@@ -1832,7 +1879,8 @@ func (s *Server) SearchSessions(ctx context.Context, req sessionSearchRequest) (
 			}
 			seenNew[kh] = true
 			ref := emittedTurnRef{KeyHash: kh}
-			if !strings.HasPrefix(mh.turnKey, "ambig:") {
+			cs := canonicalSessionIdentity(mh.hit.Kind, mh.hit.Session, mh.hit.SessionKey)
+			if !strings.HasPrefix(mh.turnKey, "ambig:") && !anyKeysBudgetDegraded && !incompleteOverlapSessions[cs] {
 				p := parseTurnKey(mh.turnKey)
 				ref.CompatHash = fnv64a(p.compat)
 				ref.HasFP = p.hasFP

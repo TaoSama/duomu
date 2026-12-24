@@ -3027,6 +3027,7 @@ type localSearchOptions struct {
 	KeysOnly        bool
 	SessionsFilter  []string // canonical "kind|session" keys to restrict to (for KeysOnly)
 	ExcludeSessions []string // canonical "kind|session" keys to skip (fully shadowed replicas)
+	MatchTier       string   // optional pinned match tier selected in Phase 1
 }
 
 type nodeSessionSearchResponse struct {
@@ -3037,6 +3038,7 @@ type nodeSessionSearchResponse struct {
 	IndexedSessionHashes []uint64       `json:"indexed_session_hashes,omitempty"`
 	TurnKeys             []string       `json:"turn_keys,omitempty"`
 	KeysTruncated        bool           `json:"keys_truncated,omitempty"`
+	MatchTier            string         `json:"match_tier,omitempty"`
 }
 
 const sessionStatsCacheTTL = 5 * time.Second
@@ -3162,6 +3164,7 @@ type sessionSearchQueryPlan struct {
 	rankExpr  string
 	rankArgs  []any
 	loose     bool
+	tier      string
 }
 
 // searchLocalSessionIndex queries this process's local SQLite FTS5 session
@@ -3441,15 +3444,17 @@ func (s *Server) searchLocalSessionIndex(
 			fromWhere: `FROM search_docs d WHERE 1=1` + whereSQL,
 			args:      filterArgs,
 			rankExpr:  `0.0`,
+			tier:      "browse",
 		}
 	}
-	makeFTSPlan := func(m string, loose bool) sessionSearchQueryPlan {
+	makeFTSPlan := func(m string, loose bool, tier string) sessionSearchQueryPlan {
 		return sessionSearchQueryPlan{
 			fromWhere: `FROM search_fts JOIN search_docs d NOT INDEXED ON d.id = search_fts.rowid WHERE search_fts MATCH ?` + whereSQL,
 			args:      append([]any{m}, filterArgs...),
 			rankExpr:  searchRankExpr(),
 			rankArgs:  []any{nowMS},
 			loose:     loose,
+			tier:      tier,
 		}
 	}
 	makeSubstringPlan := func() sessionSearchQueryPlan {
@@ -3470,6 +3475,7 @@ func (s *Server) searchLocalSessionIndex(
 			args:      args,
 			rankExpr:  substringRankExpr(len(subTerms)),
 			rankArgs:  rankArgs,
+			tier:      "substring",
 		}
 	}
 
@@ -3558,45 +3564,51 @@ func (s *Server) searchLocalSessionIndex(
 			return out, err
 		}
 	} else {
+		var candidates []sessionSearchQueryPlan
 		if match != "" {
-			if _, err := tryPlan(makeFTSPlan(match, false)); err != nil {
-				return out, err
-			}
+			candidates = append(candidates, makeFTSPlan(match, false, "fts_exact"))
 		}
-		if count == 0 && len(groups) > 0 {
+		if len(groups) > 0 {
 			if pm := ftsPrefixQuery(groups); pm != "" && pm != match {
-				if _, err := tryPlan(makeFTSPlan(pm, false)); err != nil {
-					return out, err
-				}
+				candidates = append(candidates, makeFTSPlan(pm, false, "fts_prefix"))
 			}
 		}
-		var looseFallbacks []ftsFallback
-		if count == 0 && len(groups) > 0 {
+		var looseFallbacks []sessionSearchQueryPlan
+		if len(groups) > 0 {
+			strictIdx, looseIdx := 0, 0
 			for _, fb := range ftsFallbackQueries(groups) {
 				if fb.query == "" || fb.query == match {
 					continue
 				}
 				if fb.loose {
-					looseFallbacks = append(looseFallbacks, fb)
+					looseFallbacks = append(looseFallbacks, makeFTSPlan(fb.query, true, "fts_loose:"+strconvItoa(looseIdx)))
+					looseIdx++
 					continue
 				}
-				ok, err := tryPlan(makeFTSPlan(fb.query, false))
-				if err != nil {
+				candidates = append(candidates, makeFTSPlan(fb.query, false, "fts_fallback:"+strconvItoa(strictIdx)))
+				strictIdx++
+			}
+		}
+		if len(subTerms) > 0 {
+			candidates = append(candidates, makeSubstringPlan())
+		}
+		candidates = append(candidates, looseFallbacks...)
+
+		if opts.MatchTier != "" {
+			for _, cand := range candidates {
+				if cand.tier != opts.MatchTier {
+					continue
+				}
+				if opts.KeysOnly {
+					plan, count = cand, 1
+				} else if _, err := tryPlan(cand); err != nil {
 					return out, err
 				}
-				if ok {
-					break
-				}
+				break
 			}
-		}
-		if count == 0 && len(subTerms) > 0 {
-			if _, err := tryPlan(makeSubstringPlan()); err != nil {
-				return out, err
-			}
-		}
-		if count == 0 {
-			for _, fb := range looseFallbacks {
-				ok, err := tryPlan(makeFTSPlan(fb.query, true))
+		} else {
+			for _, cand := range candidates {
+				ok, err := tryPlan(cand)
 				if err != nil {
 					return out, err
 				}
@@ -3609,6 +3621,7 @@ func (s *Server) searchLocalSessionIndex(
 	if count == 0 {
 		return out, nil
 	}
+	out.MatchTier = plan.tier
 
 	// KeysOnly fast path for exact cross-node deduplication on overlapping sessions.
 	if opts.KeysOnly {
