@@ -448,7 +448,7 @@ func (s *Server) superStateSnapshotCtx(ctx context.Context, startup, allWorkers 
 		if sp.routerFallbackBlocksLaunchLocked() || sp.routerFallback.CascadeProbe {
 			v.Router.Pending = false
 		}
-		var effortSwitchedAt time.Time
+		var modelSwitchedAt, effortSwitchedAt time.Time
 		if v.Router.PaneID != "" && s.herdr != nil {
 			if actual, switchedAt, ok := s.herdr.RunWithSwitch(v.Router.PaneID); ok {
 				if actual[0] != "" {
@@ -456,32 +456,45 @@ func (s *Server) superStateSnapshotCtx(ctx context.Context, startup, allWorkers 
 						v.Router.Effort = ""
 					}
 					v.Router.Model = actual[0]
+					if !switchedAt[0].IsZero() {
+						modelSwitchedAt = switchedAt[0]
+					}
 				}
 				if actual[1] != "" {
 					v.Router.Effort = actual[1]
-					if switchedAt[1].After(switchedAt[0]) {
+					if !switchedAt[1].IsZero() {
 						effortSwitchedAt = switchedAt[1]
 					}
+				} else if !switchedAt[1].IsZero() {
+					v.Router.Effort = ""
+					effortSwitchedAt = switchedAt[1]
 				}
 			}
 		}
 		// What its latest reply used, when it says: an alias or the agent's
 		// own default may pick what the settings leave open. Keep the launch
-		// effort only for the same model. An effort-only switch has its own
-		// confirmation, independent of the launch model.
+		// effort only for the same model. Explicit in-session switches keep
+		// their switched model and effort independently until a newer turn
+		// reports its own run.
 		if u.Model != "" {
 			prevModel, prevEffort := v.Router.Model, v.Router.Effort
-			v.Router.Model = u.Model
+			modelSwitchWins := !modelSwitchedAt.IsZero() && prevModel != "" && (u.ranAt.IsZero() || !u.ranAt.After(modelSwitchedAt))
+			if !modelSwitchWins {
+				v.Router.Model = u.Model
+			}
 			observedEffortAt := u.effortAt
 			if observedEffortAt.IsZero() {
 				observedEffortAt = u.ranAt
 			}
-			switchWins := !effortSwitchedAt.IsZero() && (u.Effort == "" || !observedEffortAt.IsZero() && effortSwitchedAt.After(observedEffortAt))
-			if switchWins {
+			effortSwitchWins := !effortSwitchedAt.IsZero() && (u.Effort == "" || observedEffortAt.IsZero() || !observedEffortAt.After(effortSwitchedAt))
+			if effortSwitchWins {
 				v.Router.Effort = prevEffort
+				if v.Router.Effort == "" && v.Router.Kind != "codex" && !modelSwitchWins && u.Effort != "" {
+					v.Router.Effort = u.Effort
+				}
 			} else if u.Effort != "" {
 				v.Router.Effort = u.Effort
-			} else if prevModel != "" && sameRouterModel(prevModel, u.Model) {
+			} else if prevModel != "" && sameRouterModel(prevModel, v.Router.Model) {
 				v.Router.Effort = prevEffort
 			} else {
 				v.Router.Effort = ""
