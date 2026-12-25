@@ -133,3 +133,93 @@ func TestInboxReadAllFirstSnapshotEdges(t *testing.T) {
 		})
 	}
 }
+
+func TestInboxReadAllExpiresUnpositionedPushes(t *testing.T) {
+	for _, mode := range []string{"group_reply", "topic_group_first_snapshot", "legacy_first_snapshot"} {
+		t.Run(mode, func(t *testing.T) {
+			sp, h, _ := newExtTestHub(t)
+			const chat = "chat"
+			stream, tail := "m", int64(17)
+			if mode == "topic_group_first_snapshot" {
+				stream = "t"
+			}
+			boundary := func(read, sample int64) *extproto.InboxReadBoundary {
+				return &extproto.InboxReadBoundary{Account: "account", Stream: stream, Position: read,
+					LastPosition: &tail, Badge: read, LastBadge: tail, SampleSource: "connector", SampledMS: sample}
+			}
+			poll := func(read, sample int64) {
+				atMe := false
+				h.store.appRead(larkxID, map[string]extproto.ChatRead{chat: {Boundary: boundary(read, sample), AtMe: &atMe}})
+			}
+			push := func(id string, atMe bool, position *extproto.InboxPosition) (InboxConv, error) {
+				conv, _, err := h.fileIncoming(h.manifest(larkxID), incomingMsg{
+					Chat: chat, ChatKind: "group", ID: id, Text: id, At: time.Now(), AtMe: atMe, Live: true,
+					LarkMessage: extproto.LarkMessage{InboxPosition: position},
+				})
+				return conv, err
+			}
+			run := attachReadAllConnector(t, h, map[string]any{"read_back": false}, func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+				switch method {
+				case extproto.MReadState:
+					if _, err := push("next", true, nil); err != nil {
+						return nil, err
+					}
+					return extproto.ReadStates{Chats: map[string]extproto.ChatRead{chat: {Boundary: boundary(17, 2000)}}}, nil
+				case extproto.MInboxRecent:
+					return nil, errors.New("history unavailable")
+				default:
+					return nil, fmt.Errorf("unexpected method %s", method)
+				}
+			})
+			run.man.Contributes.Connector.Capabilities = append(run.man.Contributes.Connector.Capabilities, capInboxRecent)
+			conv, err := push("first", false, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "group_reply" {
+				poll(16, 1000)
+			}
+			w := httptest.NewRecorder()
+			sp.s.inboxRead(w, httptest.NewRequest(http.MethodPost, "/api/inbox/read-all", strings.NewReader(fmt.Sprintf(`{"ids":[%q]}`, conv.ID))).WithContext(t.Context()))
+			if w.Code != http.StatusOK {
+				t.Fatalf("click status=%d: %s", w.Code, w.Body)
+			}
+			if mode == "group_reply" {
+				if _, err := push("reply", true, &extproto.InboxPosition{Stream: "m", Position: -1}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			poll(17, 2100)
+			if got, _ := h.store.conv(conv.ID); got.Unread != 1 || !got.AtMe {
+				t.Fatalf("fresh push should survive a lagging poll: unread=%d at_me=%t", got.Unread, got.AtMe)
+			}
+			h.store.mu.Lock()
+			for i := range h.store.convs[conv.ID].readPushes {
+				h.store.convs[conv.ID].readPushes[i].arrived = time.Now().Add(-markReadReconcileTTL - time.Second)
+			}
+			if pending, ok := h.store.pendingRead[conv.ID]; ok {
+				pending.at = time.Now().Add(-markReadReconcileTTL - time.Second)
+				h.store.pendingRead[conv.ID] = pending
+			}
+			h.store.mu.Unlock()
+			poll(17, 2200)
+			if got, _ := h.store.conv(conv.ID); got.AppUnread != 0 || got.Unread != 0 || got.AtMe || len(got.readPushes) != 0 {
+				t.Fatalf("poll should release expired push: app_unread=%d unread=%d at_me=%t pushes=%d", got.AppUnread, got.Unread, got.AtMe, len(got.readPushes))
+			}
+		})
+	}
+}
+
+func TestInboxMarkReadClearsSourceMention(t *testing.T) {
+	c := InboxConv{Ext: larkxID, sourceAtMe: true}
+	st := extStore{}
+	before := extproto.InboxReadBoundary{Account: "account", Stream: "m", LastBadge: 1}
+	st.observeMarkReadLocked(&c, &before, nil)
+	c.markRead()
+	after := before
+	after.LastBadge++
+	st.observeMarkReadLocked(&c, &after, nil)
+	if c.Unread != 1 || c.AtMe {
+		t.Fatalf("new unread inherited pre-click mention: unread=%d at_me=%t", c.Unread, c.AtMe)
+	}
+}

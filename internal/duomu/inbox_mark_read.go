@@ -97,6 +97,11 @@ func (p inboxReadPush) coveredBy(source *extproto.InboxReadBoundary, pending pen
 			return p.position.Badge <= source.LastBadge
 		}
 	}
+	// An estimated badge can stay beyond the native tail indefinitely, for
+	// example when a topic reply did not advance the conversation stream.
+	if time.Since(p.arrived) >= markReadReconcileTTL {
+		return true
+	}
 	if p.legacyBadge >= 0 {
 		return p.legacyBadge <= source.LastBadge
 	}
@@ -258,7 +263,7 @@ func (c *InboxConv) clickReadTail(previous pendingMarkRead) (badge int64, missin
 	badge = source.LastBadge
 	var unpositioned int64
 	for _, push := range c.readPushes {
-		if (push.inSource(source) || !previous.at.IsZero()) && push.coveredBy(source, previous) {
+		if (push.inSource(source) || push.legacyBadge >= 0 || !previous.at.IsZero()) && push.coveredBy(source, previous) {
 			continue
 		}
 		missing++

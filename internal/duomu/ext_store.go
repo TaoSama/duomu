@@ -123,6 +123,7 @@ func (c *InboxConv) markRead() {
 		c.advanceInboxRead(extproto.InboxPosition{Stream: source.Stream, Position: pos, Badge: source.LastBadge})
 	}
 	c.Unread, c.AtMe, c.ReadBase = 0, false, c.AppUnread
+	c.sourceAtMe = false
 }
 
 // appRead takes the chat app's unread count and, when it knows, whether an
