@@ -465,7 +465,7 @@ func (sp *Super) flushWatchBatchTriggerTx(tx *sql.Tx, staged map[string]*Thread,
 				finalExcludes = append(finalExcludes, qid)
 			}
 		}
-		filtered, err := filterWatchContextTx(tx, firstNonEmpty(b.ConvID, latest.ConvID), now, ctxWin, finalExcludes)
+		filtered, err := filterWatchContextTx(tx, sp.extStore(), firstNonEmpty(b.ConvID, latest.ConvID), now, ctxWin, finalExcludes)
 		if err != nil {
 			return nil, err
 		}

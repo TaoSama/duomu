@@ -1462,13 +1462,14 @@ func formatWatchContextBlock(win *ContextWindow, inTopic bool) string {
 }
 
 // filterWatchContextTx re-validates a prefetched ContextWindow against the
-// latest recall tombstones inside the committing transaction, ensuring recalls
-// committed between prefetch and commit never leak into the model prompt.
-func filterWatchContextTx(tx *sql.Tx, convID string, now time.Time, win *ContextWindow, excludeIDs []string) (*ContextWindow, error) {
+// latest recall tombstones (and in-memory observed recalls pending SQLite
+// persistence) inside the committing transaction, ensuring recalls committed
+// or observed between prefetch and commit never leak into the model prompt.
+func filterWatchContextTx(tx *sql.Tx, st *extStore, convID string, now time.Time, win *ContextWindow, excludeIDs []string) (*ContextWindow, error) {
 	if win == nil || (len(win.Items) == 0 && len(win.Timeline) == 0) {
 		return nil, nil
 	}
-	recalled, err := recalledMsgIDsQuery(context.Background(), tx, convID, now)
+	recalled, err := recalledMsgIDsWithStore(context.Background(), tx, st, convID, now)
 	if err != nil {
 		return nil, err
 	}
@@ -1477,6 +1478,13 @@ func filterWatchContextTx(tx *sql.Tx, convID string, now time.Time, win *Context
 		return nil, nil
 	}
 	return &filtered, nil
+}
+
+func (sp *Super) extStore() *extStore {
+	if sp == nil || sp.s == nil || sp.s.ext == nil {
+		return nil
+	}
+	return sp.s.ext.store
 }
 
 // prefetchWatchContext resolves watch history outside sp.mu, store.mu, and any
@@ -3083,7 +3091,7 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 				}
 				break
 			}
-			filteredCtx, err := filterWatchContextTx(tx, ev.ConvID, now, singleWatchCtx, nil)
+			filteredCtx, err := filterWatchContextTx(tx, sp.extStore(), ev.ConvID, now, singleWatchCtx, nil)
 			if err != nil {
 				log.Printf("watch %s semantic context recalls: %v", ruleID, err)
 				rollback()
@@ -3091,7 +3099,7 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 			}
 			text = formatSemanticWakePromptWithContext(*cp, ev, effectiveMode, summaryNote, filteredCtx)
 		} else {
-			filteredCtx, err := filterWatchContextTx(tx, ev.ConvID, now, singleWatchCtx, nil)
+			filteredCtx, err := filterWatchContextTx(tx, sp.extStore(), ev.ConvID, now, singleWatchCtx, nil)
 			if err != nil {
 				log.Printf("watch %s context recalls: %v", ruleID, err)
 				rollback()

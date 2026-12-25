@@ -7,6 +7,8 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	"github.com/hashicorp/yamux"
 )
 
 func pair(t *testing.T, hostH, progH Handler, onEv EventHandler) (*Peer, *Peer) {
@@ -99,19 +101,27 @@ func TestPeerCallWriteDeadlineOnStoppedPipe(t *testing.T) {
 	}
 
 	// Verify a concurrent Call waiting on the write lock also respects its ctx
-	// deadline while another Call is blocked in Write.
+	// deadline while another Call is blocked in Write on a fresh stalled pipe.
+	hubConn2, extConn2 := net.Pipe()
+	t.Cleanup(func() {
+		_ = hubConn2.Close()
+		_ = extConn2.Close()
+	})
+	p2 := NewPeer(hubConn2, hubConn2, "h", nil, nil)
+	go p2.Serve(serveCtx)
+
 	ctx1, cancel1 := context.WithTimeout(context.Background(), 400*time.Millisecond)
 	defer cancel1()
 	done1 := make(chan error, 1)
 	go func() {
-		done1 <- p.Call(ctx1, "slow1", nil, nil)
+		done1 <- p2.Call(ctx1, "slow1", nil, nil)
 	}()
 	time.Sleep(30 * time.Millisecond)
 
 	start2 := time.Now()
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 80*time.Millisecond)
 	defer cancel2()
-	err2 := p.Call(ctx2, "waiter2", nil, nil)
+	err2 := p2.Call(ctx2, "waiter2", nil, nil)
 	elapsed2 := time.Since(start2)
 	if !IsCode(err2, ErrTimeout) {
 		t.Fatalf("concurrent waiter Call err = %v, want ErrTimeout", err2)
@@ -121,5 +131,70 @@ func TestPeerCallWriteDeadlineOnStoppedPipe(t *testing.T) {
 	}
 	if err1 := <-done1; !IsCode(err1, ErrTimeout) {
 		t.Fatalf("first stalled Call err = %v, want ErrTimeout", err1)
+	}
+}
+
+func TestPeerCallWriteDeadlineOnStalledYamux(t *testing.T) {
+	// Reproduce yamux v0.1.2 ignoring stream-level SetWriteDeadline when the
+	// underlying conn stops reading after accepting the 12-byte SYN header.
+	clientPipe, serverPipe := net.Pipe()
+	t.Cleanup(func() {
+		_ = clientPipe.Close()
+		_ = serverPipe.Close()
+	})
+
+	cfg := yamux.DefaultConfig()
+	cfg.LogOutput = io.Discard
+	sess, err := yamux.Client(clientPipe, cfg)
+	if err != nil {
+		t.Fatalf("yamux.Client: %v", err)
+	}
+	t.Cleanup(func() { _ = sess.Close() })
+
+	// Read only the 12-byte yamux SYN header for the opened stream, then stop
+	// reading completely so yamux's sendLoop stalls on the underlying net.Pipe.
+	headerRead := make(chan error, 1)
+	go func() {
+		var hdr [12]byte
+		_, rerr := io.ReadFull(serverPipe, hdr[:])
+		headerRead <- rerr
+	}()
+
+	stream, err := sess.Open()
+	if err != nil {
+		t.Fatalf("sess.Open: %v", err)
+	}
+	if rerr := <-headerRead; rerr != nil {
+		t.Fatalf("read yamux header: %v", rerr)
+	}
+
+	p := NewPeer(stream, stream, "h", nil, nil)
+	serveCtx, cancelServe := context.WithCancel(context.Background())
+	t.Cleanup(cancelServe)
+	go p.Serve(serveCtx)
+
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	err = p.Call(ctx, "connector.inbox.recent", map[string]string{"chat_id": "c1"}, nil)
+	elapsed := time.Since(start)
+	if !IsCode(err, ErrTimeout) {
+		t.Fatalf("stalled yamux Call err = %v, want ErrTimeout", err)
+	}
+	if elapsed > 1500*time.Millisecond {
+		t.Fatalf("stalled yamux Call took %v, expected prompt ~250ms abort (must not wait 10s yamux timeout)", elapsed)
+	}
+
+	// Aborting the stalled write must close the yamux session and terminate
+	// Peer.Serve promptly so neither writer nor reader goroutines leak.
+	select {
+	case <-sess.CloseChan():
+	case <-time.After(1 * time.Second):
+		t.Fatal("yamux session was not closed after write timeout abort")
+	}
+	select {
+	case <-p.Done():
+	case <-time.After(1 * time.Second):
+		t.Fatal("Peer.Serve did not exit after yamux write timeout abort")
 	}
 }

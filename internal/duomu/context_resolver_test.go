@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/TaoSama/duomu/internal/extproto"
+	"github.com/hashicorp/yamux"
 )
 
 func attachTestLarkxPeer(t *testing.T, h *extHost, handler func(context.Context, string, json.RawMessage) (any, error)) {
@@ -936,7 +938,7 @@ func TestContextResolverRecallCommittedDuringLiveRPCAndWatchTx(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	filteredSingle, err := filterWatchContextTx(tx, conv.ID, now, prefetched, nil)
+	filteredSingle, err := filterWatchContextTx(tx, h.store, conv.ID, now, prefetched, nil)
 	if err != nil {
 		_ = tx.Rollback()
 		t.Fatalf("filterWatchContextTx failed: %v", err)
@@ -1208,6 +1210,8 @@ func TestWatchPrefetchRespectsDeadlineOnStoppedPipeAndLocalReads(t *testing.T) {
 	h.runs[larkxID] = &extRun{h: h, man: m, peer: peer, proc: extProcState{State: extRunning}}
 	h.mu.Unlock()
 
+	// With persisted local messages, live timeout leaves sub-budget headroom
+	// for local fallback within the 200ms total deadline.
 	start := time.Now()
 	win, err := h.contextResolver().Resolve(t.Context(), ContextQuery{
 		ConvID: conv.ID, Scope: ScopeChat, AnchorMsgID: "m_cur", AnchorAt: now,
@@ -1217,11 +1221,37 @@ func TestWatchPrefetchRespectsDeadlineOnStoppedPipeAndLocalReads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve on stalled pipe returned error: %v", err)
 	}
-	if win.Source != contextSourceUnavailable {
-		t.Fatalf("stalled pipe Source = %q, want unavailable", win.Source)
+	if win.Source != contextSourceLocal || len(win.Items) != 1 || win.Items[0].ID != "m_local1" {
+		t.Fatalf("stalled pipe fallback = (%q, %+v), want local m_local1", win.Source, win.Items)
 	}
 	if elapsed > 1500*time.Millisecond {
 		t.Fatalf("stalled pipe Resolve took %v, expected prompt ~200ms deadline abort", elapsed)
+	}
+
+	// With SkipLocal=true on a fresh stalled pipe, Resolve degrades to unavailable within deadline.
+	hubConn2, extConn2 := net.Pipe()
+	t.Cleanup(func() {
+		_ = hubConn2.Close()
+		_ = extConn2.Close()
+	})
+	peer2 := extproto.NewPeer(hubConn2, hubConn2, "h", nil, nil)
+	go peer2.Serve(serveCtx)
+	h.mu.Lock()
+	h.runs[larkxID] = &extRun{h: h, man: m, peer: peer2, proc: extProcState{State: extRunning}}
+	h.mu.Unlock()
+	startSkip := time.Now()
+	winSkip, err := h.contextResolver().Resolve(t.Context(), ContextQuery{
+		ConvID: conv.ID, Scope: ScopeChat, AnchorMsgID: "m_cur", AnchorAt: now,
+		Timeout: 200 * time.Millisecond, AllowLive: true, SkipLocal: true, Now: now,
+	})
+	if err != nil {
+		t.Fatalf("Resolve(SkipLocal) on stalled pipe returned error: %v", err)
+	}
+	if winSkip.Source != contextSourceUnavailable {
+		t.Fatalf("stalled pipe SkipLocal Source = %q, want unavailable", winSkip.Source)
+	}
+	if elapsedSkip := time.Since(startSkip); elapsedSkip > 1500*time.Millisecond {
+		t.Fatalf("stalled pipe SkipLocal Resolve took %v, expected prompt ~200ms abort", elapsedSkip)
 	}
 
 	// Verify canceled context also aborts local reads immediately.
@@ -1603,5 +1633,346 @@ func TestWatchBatchFlushOnlySettlesSnapshottedBatchIDs(t *testing.T) {
 	}
 	if status51 != watchBatchStatusDone {
 		t.Fatalf("batch #51 status after round 2 = %q, want %q", status51, watchBatchStatusDone)
+	}
+}
+
+func TestContextResolverObservedRecallSurvivesLockedStoreTimeout(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	now := time.Now().Truncate(time.Second)
+	sp.nowFn = func() time.Time { return now }
+
+	conv := InboxConv{ID: convID(larkxID, "chat_lock_rec"), Ext: larkxID, Chat: "chat_lock_rec", Name: "持锁撤回群", Kind: chatGroup, On: true}
+	seedContextConv(t, h, conv)
+	h.store.addMsg(InboxMsg{ID: "m_ok", Conv: conv.ID, At: now.Add(-4 * time.Minute), SenderName: "甲", Text: "保留正文"})
+	h.store.addMsg(InboxMsg{ID: "m_rec_lock", Conv: conv.ID, At: now.Add(-3 * time.Minute), SenderName: "乙", Text: "持锁期间已撤回的机密"})
+
+	var callNum atomic.Int32
+	attachTestLarkxPeer(t, h, func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		if method != extproto.MInboxRecent {
+			return nil, errors.New("unexpected rpc " + method)
+		}
+		if callNum.Add(1) == 1 {
+			return extproto.InboxRecentResult{
+				Messages: []extproto.Message{
+					{ID: "m_ok", ChatID: conv.Chat, SenderName: "甲", Text: "保留正文", At: now.Add(-4 * time.Minute).Format(time.RFC3339)},
+					{ID: "m_rec_lock", ChatID: conv.Chat, SenderName: "乙", Text: "持锁期间已撤回的机密", At: now.Add(-3 * time.Minute).Format(time.RFC3339),
+						View: &extproto.MessageView{Kind: "recalled"}},
+				},
+			}, nil
+		}
+		// Second call returns a stale live copy without View.Kind=recalled.
+		return extproto.InboxRecentResult{
+			Messages: []extproto.Message{
+				{ID: "m_ok", ChatID: conv.Chat, SenderName: "甲", Text: "保留正文", At: now.Add(-4 * time.Minute).Format(time.RFC3339)},
+				{ID: "m_rec_lock", ChatID: conv.Chat, SenderName: "乙", Text: "持锁期间已撤回的机密", At: now.Add(-3 * time.Minute).Format(time.RFC3339)},
+			},
+		}, nil
+	})
+
+	// Hold st.mu longer than the short 250ms prefetch deadline.
+	h.store.mu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			h.store.mu.Unlock()
+		}
+	}()
+
+	// 1) Resolve with Conv snapshot observes m_rec_lock as recalled while st.mu is locked;
+	// must NOT block past 250ms waiting for st.mu and must record recall in memory immediately.
+	start1 := time.Now()
+	win1, err := h.contextResolver().Resolve(t.Context(), ContextQuery{
+		ConvID: conv.ID, Conv: &conv, Scope: ScopeChat, AnchorMsgID: "m_cur", AnchorAt: now,
+		Timeout: 250 * time.Millisecond, AllowLive: true, Now: now,
+	})
+	elapsed1 := time.Since(start1)
+	if err != nil {
+		t.Fatalf("first Resolve failed: %v", err)
+	}
+	if elapsed1 > 400*time.Millisecond {
+		t.Fatalf("first Resolve blocked past deadline while st.mu locked: %v", elapsed1)
+	}
+	if b := formatContextWindowBlock(win1, contextFormatOpts{}); strings.Contains(b, "持锁期间已撤回的机密") {
+		t.Fatalf("first Resolve leaked recalled message:\n%s", b)
+	}
+
+	// 2) Prefetch read path without Conv snapshot must also obey deadline when st.mu is locked.
+	startLock := time.Now()
+	winLock, err := h.contextResolver().Resolve(t.Context(), ContextQuery{
+		ConvID: conv.ID, Scope: ScopeChat, AnchorMsgID: "m_cur", AnchorAt: now,
+		Timeout: 100 * time.Millisecond, AllowLive: true, Now: now,
+	})
+	elapsedLock := time.Since(startLock)
+	if err != nil {
+		t.Fatalf("locked conv lookup Resolve err = %v, want nil unavailable", err)
+	}
+	if winLock.Source != contextSourceUnavailable {
+		t.Fatalf("locked conv lookup Source = %q, want unavailable", winLock.Source)
+	}
+	if elapsedLock > 350*time.Millisecond {
+		t.Fatalf("locked conv lookup exceeded deadline: %v", elapsedLock)
+	}
+
+	// 3) Even while st.mu is still locked (before durable SQLite commit completes),
+	// watch commit tx filter MUST already suppress m_rec_lock via in-memory observedRecalls.
+	tx, err := sp.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefetched := &ContextWindow{
+		Source: contextSourceLive,
+		Items: []ContextItem{
+			{ID: "m_ok", At: now.Add(-4 * time.Minute), SenderName: "甲", Role: "user", Text: "保留正文"},
+			{ID: "m_rec_lock", At: now.Add(-3 * time.Minute), SenderName: "乙", Role: "user", Text: "持锁期间已撤回的机密"},
+		},
+	}
+	filteredTx, err := filterWatchContextTx(tx, h.store, conv.ID, now, prefetched, nil)
+	_ = tx.Rollback()
+	if err != nil {
+		t.Fatalf("filterWatchContextTx failed: %v", err)
+	}
+	if b := formatWatchContextBlock(filteredTx, false); !strings.Contains(b, "保留正文") || strings.Contains(b, "持锁期间已撤回的机密") {
+		t.Fatalf("watch tx filter leaked in-memory observed recall while st.mu locked:\n%s", b)
+	}
+
+	// 4) Unlock st.mu: subsequent stale live query must STILL suppress m_rec_lock,
+	// and the detached durable persistence must commit the tombstone to ext_msg_recalls.
+	h.store.mu.Unlock()
+	locked = false
+
+	win2, err := h.contextResolver().Resolve(t.Context(), ContextQuery{
+		ConvID: conv.ID, Scope: ScopeChat, AnchorMsgID: "m_cur", AnchorAt: now,
+		Timeout: 500 * time.Millisecond, AllowLive: true, Now: now,
+	})
+	if err != nil {
+		t.Fatalf("second Resolve failed: %v", err)
+	}
+	b2 := formatContextWindowBlock(win2, contextFormatOpts{})
+	if !strings.Contains(b2, "保留正文") {
+		t.Fatalf("second Resolve missing normal message:\n%s", b2)
+	}
+	if strings.Contains(b2, "持锁期间已撤回的机密") {
+		t.Fatalf("second Resolve leaked recalled message after lock release:\n%s", b2)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		var cnt int
+		if err := sp.db.QueryRow(`SELECT COUNT(*) FROM ext_msg_recalls WHERE conv = ? AND id = ?`, conv.ID, "m_rec_lock").Scan(&cnt); err == nil && cnt == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("detached durable persistence did not write ext_msg_recalls after st.mu unlocked")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+}
+
+func TestContextResolverLiveRPCTimeoutFallsBackToLocalForDraftAndTopic(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	now := time.Now().Truncate(time.Second)
+	sp.nowFn = func() time.Time { return now }
+
+	// 1) Enabled chat (draft): live MInboxRecent hangs past 150ms budget while
+	// outer ctx is valid -> sub-budget leaves room to recover persisted local message.
+	draftConv := InboxConv{ID: convID(larkxID, "chat_draft_to"), Ext: larkxID, Chat: "chat_draft_to", Name: "草稿超时群", Kind: chatGroup, On: true}
+	seedContextConv(t, h, draftConv)
+	h.store.addMsg(InboxMsg{ID: "m_draft_local", Conv: draftConv.ID, At: now.Add(-2 * time.Minute), SenderName: "甲", Text: "草稿本地兜底消息"})
+
+	// 2) Topic group: live topic RPC hangs past 150ms budget while timeline RPC
+	// succeeds immediately -> sub-budget recovers local topic root AND keeps live timeline.
+	topicConv := InboxConv{ID: convID(larkxID, "tg_to"), Ext: larkxID, Chat: "tg_to", Name: "话题超时群", Kind: chatGroup, TopicGroup: true, On: true}
+	seedContextConv(t, h, topicConv)
+	h.store.addMsg(InboxMsg{
+		ID: "root_to_loc", Conv: topicConv.ID, At: now.Add(-8 * time.Minute), SenderName: "甲", Text: "本地话题根帖兜底",
+		LarkMessage: extproto.LarkMessage{RootID: "root_to_loc", ThreadID: "th_to"},
+	})
+
+	attachTestLarkxPeer(t, h, func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+		switch method {
+		case extproto.MInboxRecent:
+			var req extproto.InboxRecentRequest
+			_ = json.Unmarshal(raw, &req)
+			if req.ChatID == draftConv.Chat {
+				select {
+				case <-time.After(600 * time.Millisecond):
+					return extproto.InboxRecentResult{}, nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			return extproto.InboxRecentResult{
+				Messages: []extproto.Message{
+					{ID: "tl_to_live", ChatID: topicConv.Chat, SenderName: "丙", Text: "实时同群时间线", At: now.Add(-3 * time.Minute).Format(time.RFC3339)},
+				},
+			}, nil
+		case extproto.MInboxLarkAction:
+			select {
+			case <-time.After(600 * time.Millisecond):
+				return extproto.InboxLarkActionResult{}, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return nil, errors.New("unexpected rpc " + method)
+	})
+
+	startDraft := time.Now()
+	winDraft, err := h.contextResolver().Resolve(t.Context(), ContextQuery{
+		ConvID: draftConv.ID, Conv: &draftConv, Scope: ScopeChat,
+		MaxMsgs: draftContextMsgs, MaxChars: draftContextChars, RowRunes: draftContextRowRunes,
+		Timeout: 150 * time.Millisecond, AllowLive: true, MergeLocal: true, SkipLocal: false, Now: now,
+	})
+	if err != nil {
+		t.Fatalf("draft Resolve on live timeout error: %v", err)
+	}
+	if len(winDraft.Items) != 1 || winDraft.Items[0].ID != "m_draft_local" {
+		t.Fatalf("draft live timeout dropped local message: %+v", winDraft)
+	}
+	if elapsed := time.Since(startDraft); elapsed > 500*time.Millisecond {
+		t.Fatalf("draft Resolve exceeded timeout budget: %v", elapsed)
+	}
+
+	startTopic := time.Now()
+	winTopic, err := h.contextResolver().Resolve(t.Context(), ContextQuery{
+		ConvID: topicConv.ID, Conv: &topicConv, Scope: ScopeTopic,
+		TopicID: "root_to_loc", ThreadID: "th_to", TopicGroup: true,
+		AnchorMsgID: "m_cur", AnchorAt: now, IncludeTimeline: true,
+		Timeout: 150 * time.Millisecond, AllowLive: true, Now: now,
+	})
+	if err != nil {
+		t.Fatalf("topic Resolve on partial live timeout error: %v", err)
+	}
+	if len(winTopic.Items) != 1 || winTopic.Items[0].ID != "root_to_loc" || !winTopic.Items[0].IsRoot {
+		t.Fatalf("topic partial timeout dropped local root fallback: %+v", winTopic.Items)
+	}
+	if len(winTopic.Timeline) != 1 || winTopic.Timeline[0].ID != "tl_to_live" {
+		t.Fatalf("topic partial timeout dropped live timeline: %+v", winTopic.Timeline)
+	}
+	if elapsed := time.Since(startTopic); elapsed > 500*time.Millisecond {
+		t.Fatalf("topic Resolve exceeded timeout budget: %v", elapsed)
+	}
+
+	// 3) Real Yamux + stopped-reading net.Pipe wired into extRun must abort well
+	// under 2.5s (not yamux's 10s ConnectionWriteTimeout) and fall back cleanly.
+	clientPipe, serverPipe := net.Pipe()
+	t.Cleanup(func() {
+		_ = clientPipe.Close()
+		_ = serverPipe.Close()
+	})
+	sess, err := yamux.Client(clientPipe, nodeTunnelConfig())
+	if err != nil {
+		t.Fatalf("yamux.Client: %v", err)
+	}
+	t.Cleanup(func() { _ = sess.Close() })
+	hdrDone := make(chan error, 1)
+	go func() {
+		var hdr [12]byte
+		_, rerr := io.ReadFull(serverPipe, hdr[:])
+		hdrDone <- rerr
+	}()
+	stream, err := sess.Open()
+	if err != nil {
+		t.Fatalf("sess.Open: %v", err)
+	}
+	if rerr := <-hdrDone; rerr != nil {
+		t.Fatalf("read yamux header: %v", rerr)
+	}
+	yPeer := extproto.NewPeer(stream, stream, "h", nil, nil)
+	yPeer.SetWriteAbort(func() { abortStreamWrite(stream) })
+	serveCtx, cancelServe := context.WithCancel(context.Background())
+	t.Cleanup(cancelServe)
+	go yPeer.Serve(serveCtx)
+	m := h.manifest(larkxID)
+	h.mu.Lock()
+	h.runs[larkxID] = &extRun{h: h, man: m, peer: yPeer, proc: extProcState{State: extRunning}}
+	h.mu.Unlock()
+
+	startYamux := time.Now()
+	winYamux, err := h.contextResolver().Resolve(t.Context(), ContextQuery{
+		ConvID: draftConv.ID, Conv: &draftConv, Scope: ScopeChat,
+		Timeout: 300 * time.Millisecond, AllowLive: true, Now: now,
+	})
+	elapsedYamux := time.Since(startYamux)
+	if err != nil {
+		t.Fatalf("Resolve on stalled yamux error: %v", err)
+	}
+	if len(winYamux.Items) != 1 || winYamux.Items[0].ID != "m_draft_local" {
+		t.Fatalf("stalled yamux did not fall back to local message: %+v", winYamux)
+	}
+	if elapsedYamux > 2*time.Second {
+		t.Fatalf("stalled yamux Resolve took %v, expected prompt abort well under 2.5s", elapsedYamux)
+	}
+	select {
+	case <-sess.CloseChan():
+	case <-time.After(1 * time.Second):
+		t.Fatal("yamux session was not closed after Resolve write timeout")
+	}
+}
+
+func TestInboxDraftMergePreservesStoredEditsAndViewOverStaleLive(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	now := time.Now().Truncate(time.Second)
+	sp.nowFn = func() time.Time { return now }
+	s := &Server{sup: sp, ext: h}
+
+	conv := InboxConv{ID: convID(larkxID, "chat_edit_keep"), Ext: larkxID, Chat: "chat_edit_keep", Name: "编辑合并群", Kind: chatGroup, On: true}
+	seedContextConv(t, h, conv)
+	// Stored edited message with updated text + card View.
+	h.store.addMsg(InboxMsg{
+		ID: "m_edited", Conv: conv.ID, At: now.Add(-5 * time.Minute), SenderName: "甲",
+		Text: "已存库编辑后的新正文",
+		View: &extproto.MessageView{Kind: "card", Nodes: []extproto.MessageNode{{Kind: "text", Text: "已存库编辑后的卡片视图"}}},
+	})
+	// Stored message whose readable text lives in its stored card View (Text == "").
+	h.store.addMsg(InboxMsg{
+		ID: "m_view_only", Conv: conv.ID, At: now.Add(-4 * time.Minute), SenderName: "乙",
+		Text: "",
+		View: &extproto.MessageView{Kind: "card", Nodes: []extproto.MessageNode{{Kind: "text", Text: "已存库卡片最新内容"}}},
+	})
+	// Stored old message that live explicitly marks Updated=true.
+	h.store.addMsg(InboxMsg{
+		ID: "m_live_upd", Conv: conv.ID, At: now.Add(-3 * time.Minute), SenderName: "丙",
+		Text: "更新前的旧版本",
+	})
+
+	attachTestLarkxPeer(t, h, func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		if method != extproto.MInboxRecent {
+			return nil, errors.New("unexpected rpc " + method)
+		}
+		return extproto.InboxRecentResult{
+			Messages: []extproto.Message{
+				// Un-updated live copies without View must NOT overwrite stored edits or View.
+				{ID: "m_edited", ChatID: conv.Chat, SenderName: "甲", Text: "编辑前的过期旧正文", At: now.Add(-5 * time.Minute).Format(time.RFC3339)},
+				{ID: "m_view_only", ChatID: conv.Chat, SenderName: "乙", Text: "旧卡片回退文案", At: now.Add(-4 * time.Minute).Format(time.RFC3339)},
+				// Explicit Updated=true live edit must take precedence.
+				{ID: "m_live_upd", ChatID: conv.Chat, SenderName: "丙", Text: "实时Updated的新正文", Updated: true, At: now.Add(-3 * time.Minute).Format(time.RFC3339)},
+			},
+		}, nil
+	})
+
+	if _, _, err := s.startInboxDraft(t.Context(), inboxDraftRequest{ID: conv.ID}); err != nil {
+		t.Fatalf("startInboxDraft failed: %v", err)
+	}
+	sp.mu.Lock()
+	var trig *Trigger
+	for _, tr := range sp.st.Triggers {
+		if tr.Source == inboxDraftSource {
+			trig = tr
+		}
+	}
+	sp.mu.Unlock()
+	if trig == nil {
+		t.Fatal("draft trigger not created")
+	}
+	for _, want := range []string{"已存库编辑后的新正文", "已存库卡片最新内容", "实时Updated的新正文"} {
+		if !strings.Contains(trig.Text, want) {
+			t.Errorf("draft prompt missing %q:\n%s", want, trig.Text)
+		}
+	}
+	for _, stale := range []string{"编辑前的过期旧正文", "旧卡片回退文案", "更新前的旧版本"} {
+		if strings.Contains(trig.Text, stale) {
+			t.Errorf("draft prompt allowed stale copy %q to overwrite edit:\n%s", stale, trig.Text)
+		}
 	}
 }

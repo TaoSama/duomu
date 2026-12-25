@@ -14,8 +14,9 @@ import (
 	"os"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
+
+	"github.com/hashicorp/yamux"
 )
 
 // Protocol is the version both sides speak; initialize checks it.
@@ -78,13 +79,23 @@ type Peer struct {
 	handle  Handler
 	onEvent EventHandler
 
-	wsem  chan struct{}
-	mu    sync.Mutex
-	next  int
-	calls map[string]chan Frame
-	done  chan struct{}
-	err   error
-	sem   chan struct{}
+	wsem         chan struct{}
+	mu           sync.Mutex
+	next         int
+	calls        map[string]chan Frame
+	done         chan struct{}
+	err          error
+	sem          chan struct{}
+	onWriteAbort func()
+}
+
+// SetWriteAbort registers an optional callback invoked when a context-bounded
+// write times out, is cancelled while blocked, or fails mid-frame. Callers
+// wrapping a multiplexed stream can use it to abort the underlying session.
+func (p *Peer) SetWriteAbort(fn func()) {
+	p.mu.Lock()
+	p.onWriteAbort = fn
+	p.mu.Unlock()
 }
 
 // NewPeer reads frames from r and writes to w. prefix starts the ids of its
@@ -182,6 +193,31 @@ type writeDeadliner interface {
 	SetWriteDeadline(time.Time) error
 }
 
+func (p *Peer) abortWrite() {
+	p.mu.Lock()
+	fn := p.onWriteAbort
+	p.mu.Unlock()
+	if fn != nil {
+		fn()
+		return
+	}
+	if dw, ok := p.w.(writeDeadliner); ok {
+		_ = dw.SetWriteDeadline(time.Unix(1, 0))
+	}
+	// yamux v0.1.2 ignores stream-level SetWriteDeadline once sendLoop blocks
+	// on the underlying tunnel conn; closing the session unblocks both write
+	// and read loops immediately.
+	if ys, ok := p.w.(*yamux.Stream); ok {
+		if sess := ys.Session(); sess != nil {
+			_ = sess.Close()
+			return
+		}
+	}
+	if c, ok := p.w.(io.Closer); ok {
+		_ = c.Close()
+	}
+}
+
 func (p *Peer) write(f Frame) error {
 	return p.writeCtx(context.Background(), f)
 }
@@ -203,57 +239,60 @@ func (p *Peer) writeCtx(ctx context.Context, f Frame) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	defer func() { <-p.wsem }()
 	if err := ctx.Err(); err != nil {
+		<-p.wsem
 		return err
 	}
-	if dw, ok := p.w.(writeDeadliner); ok {
-		dl, hasDL := ctx.Deadline()
-		if hasDL {
+	if ctx.Done() == nil {
+		defer func() { <-p.wsem }()
+		n, werr := p.w.Write(b)
+		if werr != nil && n > 0 && n < len(b) {
+			p.abortWrite()
+		}
+		return werr
+	}
+
+	dw, _ := p.w.(writeDeadliner)
+	if dw != nil {
+		if dl, hasDL := ctx.Deadline(); hasDL {
 			_ = dw.SetWriteDeadline(dl)
 		}
-		var stopWatch chan struct{}
-		var watchDone chan struct{}
-		var canceled atomic.Bool
-		if ctx.Done() != nil {
-			stopWatch = make(chan struct{})
-			watchDone = make(chan struct{})
-			go func() {
-				defer close(watchDone)
-				select {
-				case <-ctx.Done():
-					canceled.Store(true)
-					_ = dw.SetWriteDeadline(time.Unix(1, 0))
-				case <-stopWatch:
-				}
-			}()
-		}
+	}
+	type writeResult struct {
+		n   int
+		err error
+	}
+	resCh := make(chan writeResult, 1)
+	go func() {
+		defer func() { <-p.wsem }()
 		n, werr := p.w.Write(b)
-		if stopWatch != nil {
-			close(stopWatch)
-			<-watchDone
+		if dw != nil {
+			_ = dw.SetWriteDeadline(time.Time{})
 		}
-		_ = dw.SetWriteDeadline(time.Time{})
-		if werr != nil {
-			// A partial frame leaves the NDJSON stream mid-line; close it so
-			// subsequent frames are never concatenated onto broken bytes.
-			if n > 0 && n < len(b) {
-				if c, ok := p.w.(io.Closer); ok {
-					_ = c.Close()
-				}
-			}
+		if werr != nil && n > 0 && n < len(b) {
+			p.abortWrite()
+		}
+		resCh <- writeResult{n: n, err: werr}
+	}()
+	select {
+	case r := <-resCh:
+		if r.err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if canceled.Load() || errors.Is(werr, os.ErrDeadlineExceeded) {
+			if errors.Is(r.err, os.ErrDeadlineExceeded) {
 				return context.DeadlineExceeded
 			}
-			return werr
+			return r.err
 		}
 		return nil
+	case <-ctx.Done():
+		// The transport is still blocked in Write when ctx expired/cancelled:
+		// framing and delivery state are indeterminate, so abort/close the
+		// stream/session immediately to unblock the writer and return now.
+		p.abortWrite()
+		return ctx.Err()
 	}
-	_, err = p.w.Write(b)
-	return err
 }
 
 // Call asks the other side and waits for its answer, decoded into out (which

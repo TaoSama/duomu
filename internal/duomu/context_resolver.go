@@ -169,7 +169,14 @@ func (r *ContextResolver) Resolve(ctx context.Context, q ContextQuery) (ContextW
 		conv = *q.Conv
 		hasConv = true
 	} else if r != nil && r.ext != nil && r.ext.store != nil && q.ConvID != "" {
-		if c, ok := r.ext.store.conv(q.ConvID); ok {
+		c, ok, err := r.ext.store.convContext(rctx, q.ConvID)
+		if err != nil {
+			if q.AllowLive && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+				return ContextWindow{Source: contextSourceUnavailable}, nil
+			}
+			return ContextWindow{}, err
+		}
+		if ok {
 			conv = c
 			hasConv = true
 		}
@@ -468,7 +475,21 @@ func collectLiveObservedRecalls(chat string, batches ...[]extproto.Message) []st
 func (r *ContextResolver) persistAndReloadRecalls(ctx context.Context, convID string, qNow time.Time, observed []string) (map[string]bool, error) {
 	now := r.nowTime(qNow)
 	if r != nil && r.ext != nil && r.ext.store != nil && convID != "" && len(observed) > 0 {
-		if err := r.ext.store.recordObservedRecalls(ctx, convID, observed, now); err != nil {
+		// Record in-memory immediately and attempt fast durable persistence
+		// without letting st.mu contention starve the remaining recall/fallback
+		// budget on ctx; recordObservedRecalls detaches durable writes on timeout.
+		persistCtx := ctx
+		if dl, ok := ctx.Deadline(); ok {
+			if rem := time.Until(dl); rem > 0 {
+				wait := min(rem/3, 50*time.Millisecond)
+				if wait > 0 {
+					var cancel context.CancelFunc
+					persistCtx, cancel = context.WithTimeout(ctx, wait)
+					defer cancel()
+				}
+			}
+		}
+		if err := r.ext.store.recordObservedRecalls(persistCtx, convID, observed, now); err != nil {
 			log.Printf("context resolver: persist observed recalls %s: %v", convID, err)
 		}
 	}
@@ -492,6 +513,112 @@ func (r *ContextResolver) persistAndReloadRecalls(ctx context.Context, convID st
 	return recalled, nil
 }
 
+// splitLiveContextBudget carves a sub-budget for live extension RPCs out of
+// totalCtx so a live RPC timeout leaves headroom inside totalCtx for post-RPC
+// recall verification and local ext_msgs fallback.
+func splitLiveContextBudget(totalCtx context.Context) (context.Context, context.CancelFunc) {
+	dl, ok := totalCtx.Deadline()
+	if !ok {
+		return context.WithCancel(totalCtx)
+	}
+	rem := time.Until(dl)
+	if rem <= 0 {
+		return context.WithCancel(totalCtx)
+	}
+	reserve := min(rem/5, 300*time.Millisecond)
+	if minReserve := 50 * time.Millisecond; rem > 2*minReserve && reserve < minReserve {
+		reserve = minReserve
+	} else if reserve < 10*time.Millisecond && rem > 20*time.Millisecond {
+		reserve = rem / 3
+	}
+	liveBudget := rem - reserve
+	if liveBudget <= 0 {
+		return context.WithCancel(totalCtx)
+	}
+	return context.WithTimeout(totalCtx, liveBudget)
+}
+
+// mergeLiveAndLocalInboxMsgs merges live extension messages onto persisted
+// local InboxMsg rows using the same Text/View precedence as mergeInboxRecent:
+// an un-updated live message without a View never overwrites an edited stored
+// copy or its View, while recalled messages and explicit Updated edits take
+// precedence.
+func mergeLiveAndLocalInboxMsgs(c InboxConv, stored []InboxMsg, live []extproto.Message, outMap outboxIDMap, footer string) []InboxMsg {
+	merged := slices.Clone(stored)
+	ids := make(map[string]int, len(merged)*2)
+	for i, m := range merged {
+		if m.ID != "" {
+			ids[m.ID] = i
+		}
+		if m.SourceID != "" {
+			ids[m.SourceID] = i
+		}
+		if m.Ref != "" {
+			if nativeID := outMap.refToNative[m.Ref]; nativeID != "" {
+				ids[nativeID] = i
+			}
+		}
+	}
+	for _, m := range live {
+		if m.ID == "" || (m.ChatID != "" && c.Chat != "" && m.ChatID != c.Chat) {
+			continue
+		}
+		if i, ok := ids[m.ID]; ok {
+			storedRecalled := merged[i].View != nil && merged[i].View.Kind == "recalled"
+			incomingRecalled := m.View != nil && m.View.Kind == "recalled"
+			if !storedRecalled || incomingRecalled {
+				if m.Updated {
+					if m.View != nil {
+						merged[i].View = m.View
+					} else if m.Text != "" && merged[i].View != nil && merged[i].View.Kind == "post" {
+						merged[i].View = nil
+					}
+					if m.Text != "" {
+						merged[i].Text = m.Text
+					}
+				} else if m.View != nil && (merged[i].Ref == "" || incomingRecalled) {
+					merged[i].View = m.View
+					if m.Text != "" {
+						merged[i].Text = m.Text
+					}
+				}
+			}
+			if c.Ext == larkxID && merged[i].Ref == "" && m.SenderName != "" {
+				merged[i].SenderName = m.SenderName
+			}
+			lm := m.LarkMessage
+			if lm.ThreadID == "" && lm.RootID == "" {
+				lm.ThreadID, lm.RootID = merged[i].ThreadID, merged[i].RootID
+			}
+			merged[i].LarkMessage = lm
+			if c.Ext == larkxID && merged[i].ID != m.ID {
+				merged[i].SourceID = m.ID
+			}
+			continue
+		}
+		at := parseAt(m.At)
+		if at.IsZero() {
+			continue
+		}
+		ids[m.ID] = len(merged)
+		mine := m.Owner != nil && *m.Owner
+		merged = append(merged, InboxMsg{
+			ID:          m.ID,
+			Conv:        c.ID,
+			At:          at,
+			Sender:      m.Sender,
+			SenderName:  m.SenderName,
+			Mine:        mine,
+			AtMe:        m.AtMe,
+			Bot:         mine && endsInFooter(m.Text, footer),
+			Text:        m.Text,
+			View:        m.View,
+			LarkMessage: m.LarkMessage,
+		})
+	}
+	return merged
+}
+
 func (r *ContextResolver) resolveLiveContext(
 	ctx context.Context,
 	run *extRun,
@@ -503,6 +630,8 @@ func (r *ContextResolver) resolveLiveContext(
 	maxMsgs, maxChars, rowRunes, tlMaxMsgs, tlMaxChars, tlRowRunes int,
 ) (ContextWindow, bool) {
 	footer := r.ext.footer()
+	liveCtx, cancelLive := splitLiveContextBudget(ctx)
+	defer cancelLive()
 
 	if q.Scope == ScopeTopic {
 		canTopic := conv.Ext == larkxID && run.man.has(capLarkInbox) && (q.ThreadID != "" || q.TopicID != "")
@@ -521,7 +650,7 @@ func (r *ContextResolver) resolveLiveContext(
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				topicErr = run.call(ctx, extproto.MInboxLarkAction, extproto.InboxLarkActionRequest{
+				topicErr = run.call(liveCtx, extproto.MInboxLarkAction, extproto.InboxLarkActionRequest{
 					ChatID:    conv.Chat,
 					Action:    "topic",
 					ThreadID:  q.ThreadID,
@@ -535,7 +664,7 @@ func (r *ContextResolver) resolveLiveContext(
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				chatErr = run.call(ctx, extproto.MInboxRecent, extproto.InboxRecentRequest{
+				chatErr = run.call(liveCtx, extproto.MInboxRecent, extproto.InboxRecentRequest{
 					ChatID: conv.Chat,
 				}, &chatRes)
 			}()
@@ -603,35 +732,51 @@ func (r *ContextResolver) resolveLiveContext(
 
 		seen := map[string]bool{}
 		var primaryRaw []ContextItem
-		if topicLiveOK {
-			primaryRaw = convertLiveMessages(conv.Chat, topicRes.Messages, footer, q.AnchorAt, primaryMinTime, isBlocked, seen, outMap, func(m extproto.Message) (bool, bool) {
-				isRoot := q.TopicID != "" && m.ID == q.TopicID
-				return true, isRoot
-			})
-		}
-		if needLocalPrimary && len(localMsgs) > 0 {
-			primaryRaw = appendLocalTopicPrimary(conv, localMsgs, q, primaryMinTime, isBlocked, seen, outMap, primaryRaw)
+		if topicLiveOK && q.MergeLocal && !q.SkipLocal && len(localMsgs) > 0 {
+			merged := mergeLiveAndLocalInboxMsgs(conv, localMsgs, topicRes.Messages, outMap, footer)
+			primaryRaw = appendLocalTopicPrimary(conv, merged, q, primaryMinTime, isBlocked, seen, outMap, nil)
 			slices.SortStableFunc(primaryRaw, func(a, b ContextItem) int {
 				return a.At.Compare(b.At)
 			})
-		}
-		var timelineRaw []ContextItem
-		if timelineLiveOK {
-			timelineRaw = convertLiveMessages(conv.Chat, chatRes.Messages, footer, q.AnchorAt, tlMinTime, isBlocked, seen, outMap, func(m extproto.Message) (bool, bool) {
-				if sameTopicMessage(m.ID, m.RootID, m.ThreadID, q.TopicID, q.ThreadID) {
-					return false, false
-				}
-				return true, false
-			})
-			for i := range timelineRaw {
-				timelineRaw[i].Scope = "chat"
+		} else {
+			if topicLiveOK {
+				primaryRaw = convertLiveMessages(conv.Chat, topicRes.Messages, footer, q.AnchorAt, primaryMinTime, isBlocked, seen, outMap, func(m extproto.Message) (bool, bool) {
+					isRoot := q.TopicID != "" && m.ID == q.TopicID
+					return true, isRoot
+				})
+			}
+			if needLocalPrimary && len(localMsgs) > 0 {
+				primaryRaw = appendLocalTopicPrimary(conv, localMsgs, q, primaryMinTime, isBlocked, seen, outMap, primaryRaw)
+				slices.SortStableFunc(primaryRaw, func(a, b ContextItem) int {
+					return a.At.Compare(b.At)
+				})
 			}
 		}
-		if needLocalTimeline && len(localMsgs) > 0 {
-			timelineRaw = appendLocalTopicTimeline(localMsgs, q, tlMinTime, isBlocked, seen, outMap, timelineRaw)
+		var timelineRaw []ContextItem
+		if timelineLiveOK && q.MergeLocal && !q.SkipLocal && len(localMsgs) > 0 {
+			merged := mergeLiveAndLocalInboxMsgs(conv, localMsgs, chatRes.Messages, outMap, footer)
+			timelineRaw = appendLocalTopicTimeline(merged, q, tlMinTime, isBlocked, seen, outMap, nil)
 			slices.SortStableFunc(timelineRaw, func(a, b ContextItem) int {
 				return a.At.Compare(b.At)
 			})
+		} else {
+			if timelineLiveOK {
+				timelineRaw = convertLiveMessages(conv.Chat, chatRes.Messages, footer, q.AnchorAt, tlMinTime, isBlocked, seen, outMap, func(m extproto.Message) (bool, bool) {
+					if sameTopicMessage(m.ID, m.RootID, m.ThreadID, q.TopicID, q.ThreadID) {
+						return false, false
+					}
+					return true, false
+				})
+				for i := range timelineRaw {
+					timelineRaw[i].Scope = "chat"
+				}
+			}
+			if needLocalTimeline && len(localMsgs) > 0 {
+				timelineRaw = appendLocalTopicTimeline(localMsgs, q, tlMinTime, isBlocked, seen, outMap, timelineRaw)
+				slices.SortStableFunc(timelineRaw, func(a, b ContextItem) int {
+					return a.At.Compare(b.At)
+				})
+			}
 		}
 
 		var primary []ContextItem
@@ -653,7 +798,7 @@ func (r *ContextResolver) resolveLiveContext(
 	}
 
 	var recent extproto.InboxRecentResult
-	if err := run.call(ctx, extproto.MInboxRecent, extproto.InboxRecentRequest{
+	if err := run.call(liveCtx, extproto.MInboxRecent, extproto.InboxRecentRequest{
 		ChatID: conv.Chat,
 		Before: q.BeforeCursor,
 	}, &recent); err != nil {
@@ -681,19 +826,21 @@ func (r *ContextResolver) resolveLiveContext(
 	if topicGroup && q.IncludeTimeline {
 		minAt = tlMinTime
 	}
-	raw := convertLiveMessages(conv.Chat, recent.Messages, footer, q.AnchorAt, minAt, isBlocked, seen, outMap, nil)
-	liveCount := len(raw)
 
+	var raw []ContextItem
+	liveCount := len(recent.Messages)
 	if q.MergeLocal && !q.SkipLocal && r.ext.store != nil {
 		localMsgs, err := r.ext.store.readMsgsUntilContext(ctx, conv.ID, localSinceQuery(minAt), q.AnchorAt)
 		if err != nil {
 			log.Printf("context resolver: merge local %s: %v", conv.ID, err)
-		} else if len(localMsgs) > 0 {
+			raw = convertLiveMessages(conv.Chat, recent.Messages, footer, q.AnchorAt, minAt, isBlocked, seen, outMap, nil)
+		} else {
+			merged := mergeLiveAndLocalInboxMsgs(conv, localMsgs, recent.Messages, outMap, footer)
 			scope := ""
 			if topicGroup && q.IncludeTimeline {
 				scope = "chat"
 			}
-			for _, x := range localMsgs {
+			for _, x := range merged {
 				if !minAt.IsZero() && (x.At.IsZero() || x.At.Before(minAt)) {
 					continue
 				}
@@ -705,6 +852,8 @@ func (r *ContextResolver) resolveLiveContext(
 				return a.At.Compare(b.At)
 			})
 		}
+	} else {
+		raw = convertLiveMessages(conv.Chat, recent.Messages, footer, q.AnchorAt, minAt, isBlocked, seen, outMap, nil)
 	}
 
 	var win ContextWindow

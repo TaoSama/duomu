@@ -8,6 +8,7 @@ import (
 	"log"
 	"maps"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -302,6 +303,12 @@ type extStore struct {
 	botPersonal larkBotPersonalState
 	docWake     map[string]docWakeEntry
 	onPending   func() // invoked after st.mu unlocks when inbox_pending may have changed
+
+	// recallMu is independent of st.mu so newly observed live recalls become
+	// immediately visible to all reads and watch transactions even while st.mu
+	// is contended or durable SQLite persistence is still pending.
+	recallMu        sync.Mutex
+	observedRecalls map[string]map[string]time.Time
 }
 
 func (st *extStore) notifyPending() {
@@ -357,6 +364,56 @@ func (st *extStore) conv(id string) (InboxConv, bool) {
 		return InboxConv{}, false
 	}
 	return *c, true
+}
+
+// convContext returns a copy of a conversation while obeying ctx cancellation
+// or deadline if st.mu is contended.
+func (st *extStore) convContext(ctx context.Context, id string) (InboxConv, bool, error) {
+	if st == nil || id == "" {
+		return InboxConv{}, false, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return InboxConv{}, false, err
+	}
+	if st.mu.TryLock() {
+		c := st.conversationLocked(id)
+		var out InboxConv
+		ok := false
+		if c != nil {
+			out = *c
+			ok = true
+		}
+		st.mu.Unlock()
+		return out, ok, nil
+	}
+	if ctx.Done() == nil {
+		c, ok := st.conv(id)
+		return c, ok, nil
+	}
+	type result struct {
+		c  InboxConv
+		ok bool
+	}
+	ch := make(chan result, 1)
+	go func() {
+		st.mu.Lock()
+		c := st.conversationLocked(id)
+		var out result
+		if c != nil {
+			out = result{c: *c, ok: true}
+		}
+		st.mu.Unlock()
+		ch <- out
+	}()
+	select {
+	case r := <-ch:
+		return r.c, r.ok, nil
+	case <-ctx.Done():
+		return InboxConv{}, false, ctx.Err()
+	}
 }
 
 // ensureConv returns the existing conversation or persists a minimal entry when
@@ -847,9 +904,98 @@ func (st *extStore) trimRecallTombstones(now time.Time) {
 	}
 }
 
+func (st *extStore) noteObservedRecalls(conv string, ids []string, now time.Time) {
+	if st == nil || conv == "" || len(ids) == 0 {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	cutoff := now.Add(-inboxRecallKeep)
+	st.recallMu.Lock()
+	defer st.recallMu.Unlock()
+	if st.observedRecalls == nil {
+		st.observedRecalls = map[string]map[string]time.Time{}
+	}
+	m := st.observedRecalls[conv]
+	if m == nil {
+		m = map[string]time.Time{}
+		st.observedRecalls[conv] = m
+	}
+	for id, at := range m {
+		if !at.After(cutoff) {
+			delete(m, id)
+		}
+	}
+	for _, id := range ids {
+		if id != "" {
+			m[id] = now
+		}
+	}
+}
+
+func (st *extStore) observedRecallIDs(conv string, now time.Time) map[string]bool {
+	if st == nil || conv == "" {
+		return nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	cutoff := now.Add(-inboxRecallKeep)
+	st.recallMu.Lock()
+	defer st.recallMu.Unlock()
+	m := st.observedRecalls[conv]
+	if len(m) == 0 {
+		return nil
+	}
+	var out map[string]bool
+	for id, at := range m {
+		if !at.After(cutoff) {
+			delete(m, id)
+			continue
+		}
+		if out == nil {
+			out = map[string]bool{}
+		}
+		out[id] = true
+	}
+	if len(m) == 0 {
+		delete(st.observedRecalls, conv)
+	}
+	return out
+}
+
+func (st *extStore) hasObservedRecall(conv, id string, now time.Time) bool {
+	if st == nil || conv == "" || id == "" {
+		return false
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	cutoff := now.Add(-inboxRecallKeep)
+	st.recallMu.Lock()
+	defer st.recallMu.Unlock()
+	m := st.observedRecalls[conv]
+	if m == nil {
+		return false
+	}
+	at, ok := m[id]
+	if !ok {
+		return false
+	}
+	if !at.After(cutoff) {
+		delete(m, id)
+		return false
+	}
+	return true
+}
+
 func (st *extStore) isMsgRecalledLocked(conv, id string) (bool, error) {
 	if conv == "" || id == "" {
 		return false, nil
+	}
+	if st.hasObservedRecall(conv, id, time.Now()) {
+		return true, nil
 	}
 	var recalled bool
 	// Also honor placeholders written before independent tombstones were introduced,
@@ -865,12 +1011,15 @@ func (st *extStore) isMsgRecalledLocked(conv, id string) (bool, error) {
 	return recalled, err
 }
 
-// recordObservedRecalls persists recalled message IDs observed in live history
-// responses: it writes 48h recall tombstones in ext_msg_recalls and redacts any
-// existing ext_msgs rows (including out:<ref> outbox echoes via ext_outbox).
-// Must not be called while holding st.mu or an open SQLite transaction.
+const observedRecallPersistTimeout = 10 * time.Second
+
+// recordObservedRecalls immediately records recalled message IDs in memory
+// (under recallMu, never blocked by st.mu) so subsequent reads and watch commit
+// transactions suppress them right away, then persists tombstones to SQLite
+// using an independent context so a short prefetch deadline neither drops the
+// recall nor blocks past ctx.Done() waiting on st.mu.
 func (st *extStore) recordObservedRecalls(ctx context.Context, conv string, ids []string, now time.Time) error {
-	if st == nil || st.db == nil || conv == "" || len(ids) == 0 {
+	if st == nil || conv == "" || len(ids) == 0 {
 		return nil
 	}
 	if ctx == nil {
@@ -891,6 +1040,33 @@ func (st *extStore) recordObservedRecalls(ctx context.Context, conv string, ids 
 	if now.IsZero() {
 		now = time.Now()
 	}
+	st.noteObservedRecalls(conv, unique, now)
+	if st.db == nil {
+		return nil
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		pctx, cancel := context.WithTimeout(context.Background(), observedRecallPersistTimeout)
+		defer cancel()
+		err := st.persistObservedRecallsDurable(pctx, conv, unique, now)
+		if err != nil && !errors.Is(err, sql.ErrConnDone) {
+			log.Printf("ext: persist observed recalls %s: %v", conv, err)
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		// Caller's short prefetch budget expired while st.mu or SQLite was busy;
+		// in-memory suppression is already active and the detached goroutine
+		// will finish durable persistence once the lock clears.
+		return nil
+	}
+}
+
+func (st *extStore) persistObservedRecallsDurable(ctx context.Context, conv string, ids []string, now time.Time) error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	tx, err := st.db.BeginTx(ctx, nil)
@@ -900,7 +1076,7 @@ func (st *extStore) recordObservedRecalls(ctx context.Context, conv string, ids 
 	defer tx.Rollback()
 	atMs := now.UnixMilli()
 	recalledView := &extproto.MessageView{Kind: "recalled"}
-	for _, id := range unique {
+	for _, id := range ids {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO ext_msg_recalls(conv,id,at) VALUES(?,?,?)
 			ON CONFLICT(conv,id) DO UPDATE SET at=excluded.at`, conv, id, atMs); err != nil {
 			return err
@@ -914,9 +1090,10 @@ func (st *extStore) recordObservedRecalls(ctx context.Context, conv string, ids 
 
 // recalledMsgIDs returns the set of message IDs recalled for conv within the
 // 48h recall retention window, plus any recalled placeholders persisted in
-// ext_msgs and their outbox-associated native/internal ID pairs. Callers may
-// invoke it with or without st.mu held, but never inside an open SQLite
-// transaction on the single-connection pool (use recalledMsgIDsQuery(ctx, tx, ...)).
+// ext_msgs, their outbox-associated native/internal ID pairs, and any in-memory
+// observed recalls pending durable persistence. Callers may invoke it with or
+// without st.mu held, but never inside an open SQLite transaction on the
+// single-connection pool (use recalledMsgIDsWithStore(ctx, tx, st, ...)).
 func (st *extStore) recalledMsgIDs(conv string, now time.Time) (map[string]bool, error) {
 	return st.recalledMsgIDsContext(context.Background(), conv, now)
 }
@@ -925,7 +1102,44 @@ func (st *extStore) recalledMsgIDsContext(ctx context.Context, conv string, now 
 	if st == nil || st.db == nil || conv == "" {
 		return nil, nil
 	}
-	return recalledMsgIDsQuery(ctx, st.db, conv, now)
+	return recalledMsgIDsWithStore(ctx, st.db, st, conv, now)
+}
+
+func recalledMsgIDsWithStore(ctx context.Context, q rowContextQuerier, st *extStore, conv string, now time.Time) (map[string]bool, error) {
+	recalled, err := recalledMsgIDsQuery(ctx, q, conv, now)
+	if err != nil {
+		return nil, err
+	}
+	if st == nil {
+		return recalled, nil
+	}
+	obs := st.observedRecallIDs(conv, now)
+	if len(obs) == 0 {
+		return recalled, nil
+	}
+	if recalled == nil {
+		recalled = make(map[string]bool, len(obs))
+	}
+	for id := range obs {
+		recalled[id] = true
+	}
+	// Also expand any observed native/outbox IDs against ext_outbox on q so
+	// out:<ref> <-> native message_id pairs match before durable write commits.
+	if q != nil {
+		if outMap, err := outboxNativeIDMapQuery(ctx, q, conv); err == nil {
+			for id := range obs {
+				if outID := outMap.nativeToOut[id]; outID != "" {
+					recalled[outID] = true
+				}
+				if ref, ok := strings.CutPrefix(id, "out:"); ok {
+					if nativeID := outMap.refToNative[ref]; nativeID != "" {
+						recalled[nativeID] = true
+					}
+				}
+			}
+		}
+	}
+	return recalled, nil
 }
 
 func recalledMsgIDsQuery(ctx context.Context, q rowContextQuerier, conv string, now time.Time) (map[string]bool, error) {
@@ -997,10 +1211,17 @@ func (st *extStore) outboxNativeIDMapContext(ctx context.Context, conv string) (
 	if st == nil || st.db == nil || conv == "" {
 		return outboxIDMap{}, nil
 	}
+	return outboxNativeIDMapQuery(ctx, st.db, conv)
+}
+
+func outboxNativeIDMapQuery(ctx context.Context, q rowContextQuerier, conv string) (outboxIDMap, error) {
+	if q == nil || conv == "" {
+		return outboxIDMap{}, nil
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	rows, err := st.db.QueryContext(ctx, `SELECT ref, COALESCE(json_extract(data, '$.message_id'), '')
+	rows, err := q.QueryContext(ctx, `SELECT ref, COALESCE(json_extract(data, '$.message_id'), '')
 		FROM ext_outbox WHERE conv = ? AND COALESCE(json_extract(data, '$.message_id'), '') <> ''`, conv)
 	if err != nil {
 		return outboxIDMap{}, err
