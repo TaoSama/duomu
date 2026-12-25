@@ -877,6 +877,7 @@ func (s *Server) superRestorePending(w http.ResponseWriter, r *http.Request) {
 				return nil
 			})
 			if ok && err == nil {
+				s.ext.store.clearPendingRead(item.ID)
 				inboxRestored++
 				restored++
 			} else {

@@ -1,5 +1,6 @@
 """Feishu conversations, read state and message actions."""
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import threading
 import time
@@ -7,6 +8,7 @@ from http import HTTPStatus
 
 import actions
 import forward_view
+import history
 import lark_inbox
 import message_view
 import richtext
@@ -27,6 +29,8 @@ CHAT_TOPICS = 3  # Chat.ChatMode THREAD_V2: a topic group, whose unread count is
 CHAT_STATE_TTL = 120  # seconds: refresh mute/fold/chat-mode state faster than display names
 AT_CHATS_TTL = 10.0  # seconds: share account-level unread @ snapshot across batches in one read sync
 READ_BATCH = 100
+MARK_READ_WORKERS = 4
+MARK_READ_429_WAITS = (0.5, 1.5)
 CHATTER_BATCH = 50
 CHAT_PROFILE_COOLDOWN = 45  # seconds after the gateway rate-limits a profile batch
 AT_ALL = "all"  # the user id of an @所有人
@@ -72,6 +76,16 @@ def chatter_translations(person):
         **{locale_key(key): value for key, value in (person.get("internationalName") or {}).items() if value},
         **{locale_key(key): value for key, value in (display.get("i18nVals") or {}).items() if value},
     }
+
+
+def _is_rate_limited(exc):
+    cause = getattr(exc, "__cause__", None)
+    for err in (exc, cause):
+        resp = getattr(err, "response", None)
+        if getattr(resp, "status_code", None) == HTTPStatus.TOO_MANY_REQUESTS:
+            return True
+    msg = str(exc)
+    return "HTTP 429" in msg or "状态 429" in msg
 
 
 def unread_of(info):
@@ -266,32 +280,142 @@ class FeishuConversations:
         """
         return self._at_chats_snapshot()[0]
 
-    def mark_read(self, chats, max_unread=None):
-        """Marks chats read up to their last message, as opening them in Feishu does. Topic groups keep
-        a read position a topic at a time, so they are left alone. Answers (marked, {chat: why not})."""
-        marked, failed = [], {}
+    def mark_read_batch(self, chats, max_unread=None, targets=None, *, allow_unbounded=False):
+        """Marks chats read up to the click-time target position with bounded concurrency and
+        429 backoff. Chats lacking a click-time boundary stay local-only (skipped) unless
+        allow_unbounded=True (legacy explicit mark_read action). Returned boundaries always keep
+        their pre-write sample timestamp so stale tails cannot overwrite newer samples."""
+        marked_set, skipped, failed, boundaries = set(), {}, {}, {}
         max_unread = max_unread or {}
+        targets = targets or {}
+        sample = history.read_sample()
         infos = self.chats_now(chats)
+        to_write = []
+        seen = set()
         for chat in chats:
+            if chat in seen:
+                continue
+            seen.add(chat)
             info = infos.get(chat)
             if info is None:
                 failed[chat] = "飞书里没有这个会话"
-            elif info.get("chatMode") == CHAT_TOPICS:
-                failed[chat] = "话题群不支持"
-            elif chat in max_unread and unread_of(info) > max_unread[chat]:
-                failed[chat] = "会话有新的未读消息"
-            elif unread_of(info) == 0:
-                marked.append(chat)
-            else:
-                try:
+                continue
+            stream = "t" if info.get("chatMode") == CHAT_TOPICS else "m"
+            boundary = history.read_boundary(info, stream, self.me)
+            if boundary:
+                boundaries[chat] = {**boundary, **sample}
+            if info.get("chatMode") == CHAT_TOPICS:
+                skipped[chat] = "话题群不支持"
+            elif chat in targets and isinstance(targets[chat], dict) and (
+                targets[chat].get("position") is not None or targets[chat].get("max_badge") is not None
+            ):
+                target = targets[chat]
+                target_account = target.get("account") or ""
+                if target_account and target_account != self.me:
+                    failed[chat] = "飞书登录账号已变更"
+                elif target.get("position") is not None:
                     if info.get("lastMessagePosition") is None:
-                        raise ValueError("飞书没有返回会话末尾位置")
-                    self._write_read_position(lark_inbox.require_client(self), chat, int(info["lastMessagePosition"]))
-                except Exception as e:
-                    failed[chat] = str(e)[:200]
+                        failed[chat] = "飞书没有返回会话末尾位置"
+                    else:
+                        last_pos = int(info["lastMessagePosition"])
+                        write_pos = min(last_pos, int(target["position"]))
+                        read_pos = info.get("readPosition")
+                        if unread_of(info) == 0 or (read_pos is not None and int(read_pos) >= write_pos):
+                            marked_set.add(chat)
+                        else:
+                            to_write.append((chat, write_pos, last_pos))
+                elif boundary is not None and boundary["last_badge"] > int(target["max_badge"]):
+                    failed[chat] = "会话有新的未读消息"
+                elif chat in max_unread and unread_of(info) > max_unread[chat]:
+                    failed[chat] = "会话有新的未读消息"
+                elif unread_of(info) == 0:
+                    marked_set.add(chat)
+                elif info.get("lastMessagePosition") is None:
+                    failed[chat] = "飞书没有返回会话末尾位置"
                 else:
-                    marked.append(chat)
-        return marked, failed
+                    last_pos = int(info["lastMessagePosition"])
+                    to_write.append((chat, last_pos, last_pos))
+            elif chat in max_unread:
+                if unread_of(info) > max_unread[chat]:
+                    failed[chat] = "会话有新的未读消息"
+                elif unread_of(info) == 0:
+                    marked_set.add(chat)
+                elif info.get("lastMessagePosition") is None:
+                    failed[chat] = "飞书没有返回会话末尾位置"
+                else:
+                    last_pos = int(info["lastMessagePosition"])
+                    to_write.append((chat, last_pos, last_pos))
+            elif not allow_unbounded:
+                skipped[chat] = "缺少点击边界"
+            elif unread_of(info) == 0:
+                marked_set.add(chat)
+            elif info.get("lastMessagePosition") is None:
+                failed[chat] = "飞书没有返回会话末尾位置"
+            else:
+                last_pos = int(info["lastMessagePosition"])
+                to_write.append((chat, last_pos, last_pos))
+
+        if to_write:
+            client = lark_inbox.require_client(self)
+
+            def write_one(item):
+                chat, pos, last_pos = item
+                try:
+                    self._write_read_position_with_retry(client, chat, pos)
+                except Exception as e:
+                    return chat, pos, last_pos, str(e)[:200]
+                return chat, pos, last_pos, None
+
+            if len(to_write) == 1:
+                results = [write_one(to_write[0])]
+            else:
+                workers = max(1, min(MARK_READ_WORKERS, len(to_write)))
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    results = list(pool.map(write_one, to_write))
+
+            for chat, pos, last_pos, err in results:
+                if err is not None:
+                    failed[chat] = err
+                else:
+                    marked_set.add(chat)
+                    if chat in boundaries:
+                        b = boundaries[chat]
+                        updated = {
+                            **b,
+                            "position": max(b["position"], pos),
+                        }
+                        if pos >= last_pos:
+                            updated["badge"] = b["last_badge"]
+                        boundaries[chat] = updated
+
+        marked = []
+        emitted = set()
+        for chat in chats:
+            if chat in marked_set and chat not in emitted:
+                emitted.add(chat)
+                marked.append(chat)
+        if failed:
+            log.warning("mark_read: %d marked, %d skipped, %d failed: %s",
+                        len(marked), len(skipped), len(failed), failed)
+        return {"marked": marked, "skipped": skipped, "failed": failed, "boundaries": boundaries}
+
+    def mark_read(self, chats, max_unread=None):
+        """Marks chats read up to their last message, as opening them in Feishu does. Topic groups keep
+        a read position a topic at a time, so they are left alone. Answers (marked, {chat: why not})."""
+        res = self.mark_read_batch(chats, max_unread, allow_unbounded=True)
+        return res["marked"], {**res["skipped"], **res["failed"]}
+
+    def _write_read_position_with_retry(self, client, chat, position):
+        waits = MARK_READ_429_WAITS
+        for attempt in range(len(waits) + 1):
+            try:
+                self._write_read_position(client, chat, position)
+                return
+            except Exception as exc:
+                if attempt < len(waits) and _is_rate_limited(exc):
+                    time.sleep(waits[attempt])
+                    continue
+                raise
 
     def mark_read_through(self, chat, account, position):
         with self._mu:

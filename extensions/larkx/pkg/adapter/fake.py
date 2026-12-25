@@ -268,6 +268,7 @@ class Fake:
         raise ValueError("示例附件不存在")
 
     # Unread counts as the fake Feishu has them: more than came while Duomu ran.
+    TOTAL = {"c_dm": 3, "c_group": 2}
     UNREAD = {"c_dm": 3, "c_group": 2}
 
     def chats_now(self, chats):
@@ -278,7 +279,25 @@ class Fake:
 
     def unread(self, chats, known=None):
         known = self.chats_now(chats) if known is None else known
-        return {c: {"unread": self.UNREAD[c], "at_me": c == "c_group"} for c in known if c in self.UNREAD}
+        out = {}
+        for c in known:
+            if c not in self.UNREAD:
+                continue
+            total = self.TOTAL.get(c, self.UNREAD[c])
+            read = max(0, total - self.UNREAD[c])
+            out[c] = {
+                "unread": self.UNREAD[c],
+                "at_me": c == "c_group",
+                "boundary": {
+                    "account": ME,
+                    "stream": "m",
+                    "position": read,
+                    "last_position": total,
+                    "badge": read,
+                    "last_badge": total,
+                },
+            }
+        return out
 
     def mark_read(self, chats, max_unread=None):
         self.UNREAD = dict(self.UNREAD)  # this Feishu's own, not the class's

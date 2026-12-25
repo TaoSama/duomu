@@ -149,7 +149,13 @@ class Extension(PendingMessages):
         if method == "connector.read.state":
             return {"chats": self._backend().unread(params.get("chats") or [])}
         if method == "connector.read.mark":
-            marked, failed = self._backend().mark_read(params.get("chats") or [], params.get("max_unread") or {})
+            backend = self._backend()
+            chats = params.get("chats") or []
+            max_unread = params.get("max_unread") or {}
+            targets = params.get("targets") or {}
+            if hasattr(backend, "mark_read_batch"):
+                return backend.mark_read_batch(chats, max_unread, targets=targets)
+            marked, failed = backend.mark_read(chats, max_unread)
             return {"marked": marked, "failed": failed}
         if method == "connector.read.through":
             self._backend().mark_read_through(params.get("chat"), params.get("account"), params.get("position"))
