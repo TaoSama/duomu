@@ -362,7 +362,7 @@ func (s *Server) superState(ctx context.Context) superView {
 	sp.mu.Unlock()
 	liveCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	res := sp.probeRouterView(liveCtx, id)
+	res := sp.probeRouterView(withCachedLists(liveCtx), id)
 	return s.superStateSnapshot(false, false, &res)
 }
 

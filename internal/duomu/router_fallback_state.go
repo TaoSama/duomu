@@ -132,7 +132,16 @@ func (sp *Super) publishRouterFallbackLocked(next routerFallbackRuntime) {
 	if sp.routerFallback.Phase != next.Phase || sp.routerFallback.SwitchGen != next.SwitchGen {
 		sp.invalidateRouterPrimaryProbeLocked()
 	}
+	old := sp.routerFallback.Intent
 	sp.routerFallback = next
+	if old != nil && old.NewCallerID != "" &&
+		(next.Intent == nil || next.Intent.NewCallerID != old.NewCallerID || next.Intent.State == coldSwitchInterrupted) {
+		// Dropping an anchor must release a reserved credential. A Router
+		// already published owns its credential independently of the intent.
+		sp.revokeRouterCallerTokensLocked(func(rec routerCallerTokenRecord) bool {
+			return rec.ID == old.NewCallerID && !rec.Active && rec.GraceUntil.IsZero()
+		})
+	}
 }
 
 func (sp *Super) effectiveRouterSettingsLocked() routerTargetRef {

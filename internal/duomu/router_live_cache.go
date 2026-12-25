@@ -309,7 +309,7 @@ func (sp *Super) recordRouterLive(id routerCacheIdentity, byName map[string]live
 	sampleAt := sampledAt[id.machine]
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if !sp.routerIdentityCurrentLocked(id, sampleAt) || sampleAt.Before(sp.routerLiveSampleAt) {
+	if !sp.routerIdentityCurrentLocked(id, sampleAt) || (!sp.routerLiveSampleAt.IsZero() && !sampleAt.After(sp.routerLiveSampleAt)) {
 		return
 	}
 	if a, ok := byName[routerName]; ok {

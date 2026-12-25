@@ -429,7 +429,7 @@ func (s *Server) authorizeRequest(r *http.Request) int {
 		}
 		// A Router kept through an upgrade may still be using its node token.
 		// Limit that compatibility path to the live Router observed by the hub.
-		if s.sup != nil && s.sup.isLegacyMachineRouter(d.ID, requestPane(r)) {
+		if s.sup != nil && s.sup.isLegacyMachineRouter(r.Context(), d.ID, requestPane(r)) {
 			return 0
 		}
 		return http.StatusForbidden

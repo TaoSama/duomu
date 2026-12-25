@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"context"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
@@ -333,22 +334,35 @@ func (sp *Super) lookupWorkerCallerToken(instanceID string) (workerCallerTokenRe
 	return rec, true
 }
 
-func (sp *Super) lookupRouterCallerToken(id string) (routerCallerTokenRecord, bool) {
+func (sp *Super) lookupRouterCallerToken(ctx context.Context, id, hash string) (routerCallerTokenRecord, bool) {
+	rec, valid, refresh := sp.checkRouterCallerToken(id, hash)
+	if refresh {
+		sp.refreshRouterAuth(ctx)
+		rec, valid, _ = sp.checkRouterCallerToken(id, hash)
+	}
+	return rec, valid
+}
+
+func (sp *Super) checkRouterCallerToken(id, hash string) (routerCallerTokenRecord, bool, bool) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	now := sp.now()
 	launch := sp.routerLaunchLocked()
 	for _, rec := range sp.routerCallerTokens {
-		if rec.ID != id || rec.Pane == "" || rec.Workspace == "" {
+		if rec.ID != id || rec.Pane == "" || rec.Workspace == "" ||
+			subtle.ConstantTimeCompare([]byte(hash), []byte(rec.Hash)) != 1 {
 			continue
 		}
 		if !rec.Active {
-			return rec, !rec.GraceUntil.IsZero() && now.Before(rec.GraceUntil)
+			return rec, !rec.GraceUntil.IsZero() && now.Before(rec.GraceUntil), false
+		}
+		if sp.routerStartupCancelled || launch.CallerID != id || launch.Machine != rec.Machine {
+			break
 		}
 		a, live := sp.cachedRouterLiveLocked(time.Now())
-		return rec, live && !sp.routerStartupCancelled && launch.CallerID == id && launch.Machine == rec.Machine && rec.matches(a)
+		return rec, live && rec.matches(a), !live
 	}
-	return routerCallerTokenRecord{}, false
+	return routerCallerTokenRecord{}, false, false
 }
 
 // confirmRouterCallerLocked is called only with a fresh server-side agent list.
@@ -371,18 +385,27 @@ func (sp *Super) confirmRouterCallerLocked(a liveAgent) {
 	}
 }
 
-func (sp *Super) isLegacyMachineRouter(machine, pane string) bool {
+func (sp *Super) isLegacyMachineRouter(ctx context.Context, machine, pane string) bool {
+	valid, refresh := sp.checkLegacyMachineRouter(machine, pane)
+	if refresh {
+		sp.refreshRouterAuth(ctx)
+		valid, _ = sp.checkLegacyMachineRouter(machine, pane)
+	}
+	return valid
+}
+
+func (sp *Super) checkLegacyMachineRouter(machine, pane string) (bool, bool) {
 	if pane == "" {
-		return false
+		return false, false
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	launch := sp.routerLaunchLocked()
 	if sp.routerStartupCancelled || launch.CallerID != "" || launch.Machine != machine {
-		return false
+		return false, false
 	}
 	a, live := sp.cachedRouterLiveLocked(time.Now())
-	return live && a.Pane == join(pane, machine) && !a.stillStarting()
+	return live && a.Pane == join(pane, machine) && !a.stillStarting(), !live
 }
 
 // machinePaired reports whether a bound credential's machine is still paired
@@ -442,8 +465,8 @@ func (s *Server) boundCaller(r *http.Request) (bc boundCaller, isBound, valid bo
 		if !sep || id == "" || secret == "" || s.sup == nil {
 			return boundCaller{}, true, false
 		}
-		rec, found := s.sup.lookupRouterCallerToken(id)
-		if !found || subtle.ConstantTimeCompare([]byte(hashToken(secret)), []byte(rec.Hash)) != 1 {
+		rec, found := s.sup.lookupRouterCallerToken(r.Context(), id, hashToken(secret))
+		if !found {
 			return boundCaller{}, true, false
 		}
 		if !s.machinePaired(rec.Machine) {

@@ -141,6 +141,7 @@ type Super struct {
 	routerLiveKnown           bool      // whether routerLiveKnownAt applies to current gen/closeSeq
 	routerLiveSampleAt        time.Time // source timestamp for ordering observations
 	routerViewProbe           routerViewProbe
+	routerAuthProbe           chan struct{}
 	lastRouterLive            *routerLiveCache // most recently confirmed live Router for current identity
 	closingRetiredRouters     map[string]*retiredRouter
 	// The model and effort the running router was launched with (unknown after a hub restart).

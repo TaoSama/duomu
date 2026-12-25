@@ -64,18 +64,20 @@ func (sp *Super) launchColdSwitchRouter(ctx context.Context, hubID string, inten
 		return err
 	}
 	var persistErr error
+	anchorPersisted := false
 	launchCtx = withWorkspaceCreatedCallback(launchCtx, func(paneID, wsID string) {
 		persistErr = sp.updateColdIntent(intent, func(rt *routerFallbackRuntime) {
 			rt.Intent.NewPane, rt.Intent.NewWorkspace, rt.Intent.NewCwd, rt.Intent.NewCallerID = paneID, wsID, cwd, routerTokenID
 			rt.Intent.LaunchStartedAt = sp.now()
 			sp.advanceRouterLaunchGenLocked()
 		})
-		if persistErr != nil {
+		anchorPersisted = persistErr == nil
+		if !anchorPersisted {
 			cancel()
 		}
 	})
 	defer func() {
-		if !published && routerTokenID != "" {
+		if !published && !anchorPersisted && routerTokenID != "" {
 			sp.mu.Lock()
 			sp.revokeRouterCallerTokenByIDLocked(routerTokenID)
 			sp.mu.Unlock()

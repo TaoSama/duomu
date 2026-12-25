@@ -85,16 +85,15 @@ func (sp *Super) reconcileColdSwitch(ctx context.Context) {
 func (sp *Super) updateColdIntent(intent *routerSwitchIntent, update func(*routerFallbackRuntime)) error {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	prev := sp.routerFallback
-	if prev.Intent == nil || prev.Intent.State == coldSwitchInterrupted || prev.Intent.Gen != intent.Gen || prev.Intent.State != intent.State {
+	next := sp.routerFallback
+	if next.Intent == nil || next.Intent.State == coldSwitchInterrupted || next.Intent.Gen != intent.Gen || next.Intent.State != intent.State {
 		return errors.New("主会话切换状态已变更")
 	}
-	nextIntent := *prev.Intent
-	sp.routerFallback.Intent = &nextIntent
-	update(&sp.routerFallback)
+	nextIntent := *next.Intent
+	next.Intent = &nextIntent
+	update(&next)
 	nextIntent.UpdatedAt = sp.now()
-	if err := sp.saveRouterFallbackLocked(); err != nil {
-		sp.routerFallback = prev
+	if err := sp.commitRouterFallbackLocked(next); err != nil {
 		return err
 	}
 	*intent = nextIntent
