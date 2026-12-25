@@ -361,6 +361,30 @@ func TestLarkDocActionBoundToStoredSourceAndConfirmation(t *testing.T) {
 	request["text"] = "回复正文"
 	post(request, http.StatusOK)
 	take("reply")
+
+	// prepare_reply with ai_footer=true renders and HMAC-binds the AI footer into prepared["text"].
+	preparedFooter := post(map[string]any{"action": "prepare_reply", "comment": "example_comment", "text": "草稿正文", "ai_footer": true}, http.StatusOK)
+	take("prepare_reply")
+	if !strings.HasPrefix(preparedFooter["text"], "草稿正文\n\n") || !strings.Contains(preparedFooter["text"], "AI") {
+		t.Fatalf("prepared footer text = %q, want AI footer appended", preparedFooter["text"])
+	}
+	post(map[string]any{"action": "reply", "comment": "example_comment", "text": "草稿正文",
+		"ref": preparedFooter["ref"], "proof": preparedFooter["proof"]}, http.StatusBadRequest)
+	post(map[string]any{"action": "reply", "comment": "example_comment", "text": preparedFooter["text"],
+		"ref": preparedFooter["ref"], "proof": preparedFooter["proof"]}, http.StatusOK)
+	if sentFooter := take("reply"); sentFooter.Text != preparedFooter["text"] {
+		t.Fatalf("sent doc reply text = %q, want %q", sentFooter.Text, preparedFooter["text"])
+	}
+
+	// Extension NoFooter suppresses AI footer even if ai_footer=true is requested.
+	h.cat[larkxID].Contributes.Channel.NoFooter = true
+	preparedNoFooter := post(map[string]any{"action": "prepare_reply", "comment": "example_comment", "text": "无尾标正文", "ai_footer": true}, http.StatusOK)
+	take("prepare_reply")
+	if preparedNoFooter["text"] != "无尾标正文" {
+		t.Fatalf("no_footer prepared text = %q, want raw text", preparedNoFooter["text"])
+	}
+	h.cat[larkxID].Contributes.Channel.NoFooter = false
+
 	h.mu.Lock()
 	delete(h.sets, larkxID)
 	h.mu.Unlock()

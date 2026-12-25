@@ -427,8 +427,12 @@ func TestExtWatchIncludeAIFooterSwitchAutoAndApproval(t *testing.T) {
 	sp.st.Entries = append(sp.st.Entries,
 		&Entry{ID: "e_rem_nofoot", Role: "collie", Thread: mainThread, Text: "Draft no footer", At: time.Now(),
 			InboxReminder: &inboxReminder{Href: "#/inbox/fake/c_footer", Draft: "clean draft", WatchRuleID: apprNoFooter.ID, WatchMsgKey: apprNoT.WatchMsgKey, WatchNoAIFooter: true}},
+		&Entry{ID: "e_rem_nofoot_manual", Role: "collie", Thread: mainThread, Text: "Draft no footer manual override", At: time.Now(),
+			InboxReminder: &inboxReminder{Href: "#/inbox/fake/c_footer", Draft: "manual footer draft", WatchRuleID: apprNoFooter.ID, WatchMsgKey: "fake:c_footer:msg_f2_manual", WatchNoAIFooter: true}},
 		&Entry{ID: "e_rem_withfoot", Role: "collie", Thread: mainThread, Text: "Draft with footer", At: time.Now(),
 			InboxReminder: &inboxReminder{Href: "#/inbox/fake/c_footer", Draft: "ai draft", WatchRuleID: apprWithFooter.ID, WatchMsgKey: apprWithT.WatchMsgKey, WatchNoAIFooter: false}},
+		&Entry{ID: "e_rem_withfoot_off", Role: "collie", Thread: mainThread, Text: "Draft with footer manual uncheck", At: time.Now(),
+			InboxReminder: &inboxReminder{Href: "#/inbox/fake/c_footer", Draft: "manual no-footer draft", WatchRuleID: apprWithFooter.ID, WatchMsgKey: "fake:c_footer:msg_f3_manual", WatchNoAIFooter: false}},
 	)
 	sp.mu.Unlock()
 
@@ -447,12 +451,24 @@ func TestExtWatchIncludeAIFooterSwitchAutoAndApproval(t *testing.T) {
 		return out.Ref
 	}
 
-	outNo, err := h.store.readOut(postReply(`{"id":"fake:c_footer","text":"approved without footer","ai_footer":true,"reminder_entry_id":"e_rem_nofoot"}`))
+	// Default (omitted ai_footer) follows the rule's include_ai_footer=false.
+	outNo, err := h.store.readOut(postReply(`{"id":"fake:c_footer","text":"approved without footer","reminder_entry_id":"e_rem_nofoot"}`))
 	if err != nil || outNo == nil || outNo.Footer != "" || outNo.Text != "approved without footer" {
-		t.Fatalf("approved reply should omit AI footer, got %+v err=%v", outNo, err)
+		t.Fatalf("approved reply without explicit ai_footer should omit AI footer, got %+v err=%v", outNo, err)
 	}
+	// Explicit manual ai_footer=true overrides the rule's include_ai_footer=false when the channel supports footers.
+	outManualOn, err := h.store.readOut(postReply(`{"id":"fake:c_footer","text":"approved with manual footer","ai_footer":true,"reminder_entry_id":"e_rem_nofoot_manual"}`))
+	if err != nil || outManualOn == nil || outManualOn.Footer == "" || !strings.Contains(outManualOn.Text, "AI") {
+		t.Fatalf("explicit ai_footer=true should include AI footer even when rule defaults to false, got %+v err=%v", outManualOn, err)
+	}
+	// Default (omitted ai_footer) follows the rule's include_ai_footer=true.
 	outWith, err := h.store.readOut(postReply(`{"id":"fake:c_footer","text":"approved with footer","reminder_entry_id":"e_rem_withfoot"}`))
 	if err != nil || outWith == nil || outWith.Footer == "" || !strings.Contains(outWith.Text, "AI") {
 		t.Fatalf("approved reply should include AI footer, got %+v err=%v", outWith, err)
+	}
+	// Explicit manual ai_footer=false overrides the rule's include_ai_footer=true.
+	outManualOff, err := h.store.readOut(postReply(`{"id":"fake:c_footer","text":"approved with manual uncheck","ai_footer":false,"reminder_entry_id":"e_rem_withfoot_off"}`))
+	if err != nil || outManualOff == nil || outManualOff.Footer != "" || outManualOff.Text != "approved with manual uncheck" {
+		t.Fatalf("explicit ai_footer=false should omit AI footer, got %+v err=%v", outManualOff, err)
 	}
 }

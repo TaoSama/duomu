@@ -191,7 +191,8 @@ duomuApp.register(function* (shared) {
       if (!confirmDraft) ta?.focus();
       return;
     }
-    const withFooter = confirmDraft
+    const aiDirect = !confirmDraft && button.hasAttribute("data-conv-ai-direct");
+    const withFooter = confirmDraft || aiDirect
       ? !!(0, shared.$)("#inbox-detail [data-conv-draft-footer]")?.checked
       : !!(reminder && linked?.watchRuleID && !linked.watchNoAIFooter && !personal);
     const buttonHTML = button.innerHTML;

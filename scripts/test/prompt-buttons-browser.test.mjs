@@ -926,12 +926,20 @@ test("R2 P1-4 + R3 P1-3/P1-4: Pro Feishu brief/GIF enforce zero pre-selection, m
     assert.equal(repliesAfterCancel, 0);
 
     // Confirm send -> POST /api/inbox/reply targets the EXPLICITLY SELECTED 2nd recipient!
+    // Verify AI footer checkbox is visible for self-send Feishu chats and toggles ai_footer in payload.
+    const footerVisible = await dlg.locator("[data-pb-lark-footer-wrap]").isVisible();
+    if (footerVisible) {
+      assert.equal(await dlg.locator("[data-pb-lark-footer]").isChecked(), true);
+      await dlg.locator("[data-pb-lark-footer]").uncheck();
+      assert.equal(await dlg.locator("[data-pb-lark-footer]").isChecked(), false);
+    }
     await dlg.locator('[data-preview-action="lark-confirm"]').click();
     await page.locator("#ask-ok").click();
     await dlg.waitFor({ state: "hidden" });
     const briefSent = await page.evaluate(() =>
       window.promptTestRequests.find((r) => r.path === "/api/inbox/reply")?.body);
     assert.equal(briefSent?.id, secondOpt.value, JSON.stringify(briefSent));
+    assert.equal(briefSent?.ai_footer, false, JSON.stringify(briefSent));
 
     // R3 P1-3 GIF media filtering + zero pre-selection + confirmed attachment send!
     await msg.hover();

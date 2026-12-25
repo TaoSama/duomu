@@ -65,6 +65,7 @@ duomuApp.register(function* (shared) {
       inboxDraftSeq++;
       shared.inboxInput = "";
       shared.inboxDraft = null;
+      shared.inboxAiFooter = true;
       shared.inboxUnread = hadUnread > 0 ? { conv: id, anchorId: "", count: hadUnread, jump: true,
         appUnread: prevConv.app_unread, base: prevConv.read_base, atMe: !!prevConv.at_me } : null;
       shared.inboxLark.reset(id);
@@ -137,7 +138,7 @@ duomuApp.register(function* (shared) {
     inboxDraftSeq++;
     shared.inboxPreviewSelection = false;
     shared.inboxJumpBack = null;
-    shared.inboxCur = ""; shared.inboxDetail = shared.inboxPreview = null; shared.inboxCfgOpen = false; shared.inboxSentBanner = ""; shared.inboxDraft = null; shared.inboxInput = "";
+    shared.inboxCur = ""; shared.inboxDetail = shared.inboxPreview = null; shared.inboxCfgOpen = false; shared.inboxSentBanner = ""; shared.inboxDraft = null; shared.inboxInput = ""; shared.inboxAiFooter = true;
     if (prevId) globalThis.duomuInboxMention?.clear?.(prevId);
     shared.inboxLark.reset();
     (0, shared.resetInboxReads)();
@@ -189,7 +190,7 @@ duomuApp.register(function* (shared) {
     const current = () => inboxDraftSeq === seq && shared.inboxCur === id;
     const curConv = shared.inboxDetail?.conv;
     const previous = shared.inboxDraft?.conv === id ? shared.inboxDraft : null;
-    const keepFooter = curConv?.no_footer || curConv?.owner ? false : (previous ? !!previous.footer : true);
+    const keepFooter = curConv?.no_footer || curConv?.owner ? false : (previous ? !!previous.footer : shared.inboxAiFooter !== false);
     const previousText = previous?.text || "";
     const currentDraft = tone && tone !== "regenerate" ? previousText : "";
     const reminderMeta = { source: previous?.source, reminderId: previous?.reminderId };

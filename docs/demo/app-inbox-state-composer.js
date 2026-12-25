@@ -32,6 +32,7 @@ duomuApp.register(function* (shared) {
       inboxDraft = value;
       inboxEditorRevisions.aiDraft = ++inboxEditorRevision;
     },
+    get inboxAiFooter() { return inboxAiFooter; }, set inboxAiFooter(value) { inboxAiFooter = !!value; },
     get inboxInput() { return inboxInput; },
     set inboxInput(value) {
       inboxInput = value;
@@ -123,7 +124,7 @@ duomuApp.register(function* (shared) {
   const INBOX_DETAIL_TTL_MS = 5 * 60_000;
   let inboxQuery = "", inboxHelpOpen = false, inboxCfgOpen = false;
   let inboxSearchTimer, inboxSearchRequest, inboxSearchMatches = new Set();
-  let inboxMode = "reply", inboxDraft = null, inboxInput = "", inboxSentBanner = "";
+  let inboxMode = "reply", inboxDraft = null, inboxInput = "", inboxSentBanner = "", inboxAiFooter = true;
   let inboxEditorRevision = 0, inboxEditorRevisions = { reply: 0, aiDraft: 0 };
   let inboxModePicked = false;
   let inboxUnread = null; // { conv, anchorId, count, jump } captured when opening a chat with unread messages
@@ -142,11 +143,12 @@ duomuApp.register(function* (shared) {
       if (!draft) delete mentions.aiDraft;
     }
     const savedMentions = mentions && Object.keys(mentions).length ? mentions : null;
-    inboxTopicDrafts.set(inboxTopicContext, { input: inboxInput, draft, mentions: savedMentions, revisions: inboxEditorRevisions });
+    inboxTopicDrafts.set(inboxTopicContext, { input: inboxInput, draft, aiFooter: inboxAiFooter, mentions: savedMentions, revisions: inboxEditorRevisions });
     shared.inboxDraftSeq++;
     const next = inboxTopicDrafts.get(threadID);
     inboxInput = next?.input || "";
     inboxDraft = next?.draft || null;
+    inboxAiFooter = next?.aiFooter ?? true;
     inboxEditorRevisions = next?.revisions || { reply: ++inboxEditorRevision, aiDraft: ++inboxEditorRevision };
     inboxTopicContext = threadID;
     inboxJumpBack = null;

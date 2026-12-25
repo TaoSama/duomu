@@ -171,6 +171,29 @@ test("AI input direct send clears its shared input without generating", async ()
   assert.equal(f.ctx.inboxInput, "");
 });
 
+test("AI direct send button respects the AI footer checkbox state", async () => {
+  for (const checked of [true, false]) {
+    const f = sendFixture({ confirmDraft: false, mode: "ai" });
+    f.ctx.$ = (selector) => selector.includes("conv-input") ? { value: f.text } : { checked };
+    f.ctx.testButton = {
+      hasAttribute: (name) => name === "data-conv-ai-direct",
+      innerHTML: "直接发送", disabled: false, closest: () => null,
+    };
+    await vm.runInNewContext("(async () => {\n" + slice("  const inboxReplies = new Set();", "  const inboxCardActions = new Set();") + "\nawait sendInboxReply(testButton, false);\n})()", f.ctx);
+    assert.equal(f.calls[0].body.ai_footer, checked);
+  }
+});
+
+test("generateInboxDraft inherits inboxAiFooter when starting without a prior draft", async () => {
+  for (const [inboxAiFooter, want] of [[false, false], [true, true]]) {
+    const f = draftFixture({ status: "done", draft: "新草稿", via: "Duomu" });
+    f.ctx.inboxDraft = null;
+    f.ctx.inboxAiFooter = inboxAiFooter;
+    await f.run("");
+    assert.equal(f.ctx.inboxDraft.footer, want);
+  }
+});
+
 test("AI direct send locks the whole composer until the in-flight request settles", async () => {
   const f = sendFixture({ confirmDraft: false, mode: "ai" });
   let finish;

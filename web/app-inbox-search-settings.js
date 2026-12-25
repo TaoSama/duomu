@@ -110,10 +110,13 @@ duomuApp.register(function* (shared) {
     if (button) { e.preventDefault(); button.click(); }
   });
   (0, shared.$)("#auto-body").addEventListener("change", async (e) => {
-    if (e.target.matches("[data-conv-draft-footer]") && shared.inboxDraft) {
-      shared.inboxDraft = { ...shared.inboxDraft, footer: e.target.checked };
-      const context = e.target.closest(".conv-draft")?.querySelector("[data-conv-draft-context]");
-      if (context) context.textContent = e.target.checked ? context.dataset.footerContext : context.dataset.selfContext;
+    if (e.target.matches("[data-conv-draft-footer]")) {
+      shared.inboxAiFooter = e.target.checked;
+      if (shared.inboxDraft) {
+        shared.inboxDraft = { ...shared.inboxDraft, footer: e.target.checked };
+        const context = e.target.closest(".conv-draft")?.querySelector("[data-conv-draft-context]");
+        if (context) context.textContent = e.target.checked ? context.dataset.footerContext : context.dataset.selfContext;
+      }
       return;
     }
     const cfgChanged = e.target.closest("[data-ext-config]");

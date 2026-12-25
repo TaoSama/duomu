@@ -34,7 +34,8 @@
 .doc-reply { margin-inline-start: 14px; border-inline-start: var(--bw) solid var(--line); border-radius: 0; padding-inline-start: 14px; }
 .doc-message .meta { flex-wrap: wrap; }
 .doc-message .msg { margin: 0; }
-.doc-controls { display: flex; gap: 8px; align-items: center; justify-content: flex-end; }
+.doc-controls { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+.doc-controls.conv-draft-foot [data-inline-emoji] { margin-inline-end: 0; }
 .doc-context { font-size: var(--fs-small); color: var(--t-secondary); }
 .doc-context summary { cursor: pointer; }
 .doc-context p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }

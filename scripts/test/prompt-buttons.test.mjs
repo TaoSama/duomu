@@ -255,3 +255,49 @@ test("P1-8: prompt-buttons config requests stay on local hub even when prompt te
   assert.equal(pinned.url, "/api/prompt-buttons");
   assert.match(pinned.body, /pane-9!remote1/);
 });
+
+test("prompt-buttons Feishu preview renders AI footer toggle for self-send chats and hides for bot/no_footer", () => {
+  const src = read("web/app-prompt-buttons.js");
+  const start = src.indexOf("  function larkConvNoFooter(");
+  const end = src.indexOf("  async function loadLarkPreviewTargets(");
+  assert.ok(start >= 0 && end > start, "missing lark footer helpers");
+  const footerCb = { checked: false, disabled: false };
+  const footerWrap = { hidden: true, querySelector: (s) => s === "[data-pb-lark-footer]" ? footerCb : null };
+  const sendBtn = { disabled: true };
+  const ctx = {
+    tx: (zh) => zh,
+    larkPanel: { querySelector: (s) => s === "[data-pb-lark-footer-wrap]" ? footerWrap : null },
+    footer: { querySelector: (s) => s === '[data-preview-action="lark-confirm"]' ? sendBtn : null },
+    larkConvSupportsGif: () => true,
+  };
+  runInNewContext(src.slice(start, end) + "\nObject.assign(this, { larkConvNoFooter, syncLarkFooterRow, syncLarkSendButton });", ctx);
+
+  const selfConv = { id: "larkx:dm1", ext: "larkx", send_as: "self", no_footer: false };
+  const botConv = { id: "lark-bot:dm2", ext: "lark-bot", send_as: "bot", no_footer: false };
+  const noFooterConv = { id: "larkx:dm3", ext: "larkx", send_as: "self", no_footer: true };
+  assert.equal(ctx.larkConvNoFooter(selfConv), false);
+  assert.equal(ctx.larkConvNoFooter(botConv), true);
+  assert.equal(ctx.larkConvNoFooter(noFooterConv), true);
+
+  const run = { larkConvs: [selfConv, botConv, noFooterConv], larkConvId: "", larkAiFooter: true, larkSending: false, larkUncertain: "" };
+  ctx.syncLarkSendButton(run, "lark");
+  assert.equal(footerWrap.hidden, false, "visible when at least one self-send chat exists");
+  assert.equal(footerCb.checked, true);
+
+  run.larkConvId = botConv.id;
+  ctx.syncLarkSendButton(run, "lark");
+  assert.equal(footerWrap.hidden, true, "hidden when bot recipient is selected");
+
+  run.larkConvId = noFooterConv.id;
+  ctx.syncLarkSendButton(run, "lark");
+  assert.equal(footerWrap.hidden, true, "hidden when no_footer recipient is selected");
+
+  run.larkConvId = selfConv.id;
+  run.larkAiFooter = false;
+  ctx.syncLarkSendButton(run, "lark");
+  assert.equal(footerWrap.hidden, false);
+  assert.equal(footerCb.checked, false);
+
+  assert.match(src, /const includeFooter = !larkConvNoFooter\(conv\) && run\.larkAiFooter !== false;/);
+  assert.match(src, /const payload = \{ id: conv\.id, text: run\.reply, ai_footer: includeFooter \};/);
+});
