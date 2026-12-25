@@ -24,6 +24,13 @@
 .profile-signature { margin: 12px 0; color: var(--t-secondary); font-size: var(--fs-meta); line-height: var(--lh-ui); overflow-wrap: anywhere; white-space: pre-wrap; }
 .profile-signature-link { color: var(--info); text-decoration: underline; text-underline-offset: 2px; }
 .profile-signature-link:hover { text-decoration-thickness: 2px; }
+.profile-signature-icon {
+  display: inline-block; width: 14px; height: 14px; vertical-align: -2px;
+  margin-inline-end: 4px; border-radius: calc(3px * var(--round)); object-fit: contain;
+}
+.profile-signature-icon[hidden], .profile-signature-link.is-icon-only[hidden] { display: none; }
+.profile-signature-link.is-icon-only { text-decoration: none; }
+.profile-signature-link.is-icon-only .profile-signature-icon { margin-inline-end: 0; }
 
 .profile-fields { margin: 12px 0 0; padding: 3px 0; border-top: var(--bw) solid var(--line); }
 .profile-field {

@@ -14,8 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pkg" / "adapter"))
 
 import lark  # noqa: F401
 import lark_inbox
-from user_profile import (LARK_PROFILE, PROFILE_NEW_LAYOUT, PROFILE_WEB_VERSION, ProfileAction, ProfileCards, ProfileDenied,
-                          profile_request, project_profile)
+from user_profile import (LARK_PROFILE, PROFILE_ENRICH_TIMEOUT, PROFILE_NEW_LAYOUT, PROFILE_WEB_VERSION, ProfileAction,
+                          ProfileCards, ProfileDenied, profile_request, project_profile)
 
 
 class UserProfileTest(unittest.TestCase):
@@ -334,3 +334,286 @@ class ProfileLayoutTest(unittest.TestCase):
         self.assertEqual(english["leader"]["name"], "Example Manager")
         self.assertEqual([link["label"] for link in chinese["links"]], ["随时反馈", "人事信息"])
         self.assertEqual([link["label"] for link in english["links"]], ["Feedback", "People Profile"])
+
+    @staticmethod
+    def _encode_b62(text):
+        alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+        n = int.from_bytes(text.encode("utf-8"), "big")
+        if n == 0:
+            return "0"
+        out = []
+        while n:
+            n, r = divmod(n, 62)
+            out.append(alphabet[r])
+        return "".join(reversed(out))
+
+    def test_miaobi_signature_decodes_base62_mixed_with_markdown_and_separators(self):
+        t2_main = self._encode_b62("体验活动（含 5 轮抽奖🎁）~")
+        t2_plain = self._encode_b62("在线文档 SOP")
+        raw = (
+            f"https://magic.solutionsuite.cn/r?k=img_v3_02e1_sample&t2={t2_main}"
+            f"&u=https%3A%2F%2Fexample.feishu.cn%2Fwiki%2FWikiToken1\u200b"
+            f" | [接口规范](https://example.invalid/spec)"
+            f" | https://magic.solutionsuite.cn/r?t2={t2_plain}"
+            f"&u=http%3A%2F%2Fexample.invalid%2Fsop\u200b"
+            f" | 普通备注"
+        )
+        reply = {"profile": {"userInfo": {"showDescription": True}}, "chatter": {"description": raw}}
+        result = project_profile(reply, "41", "zh_cn", lambda _: "", 0)
+        self.assertEqual(result["signature_parts"], [
+            {"text": "体验活动（含 5 轮抽奖🎁）~", "url": "https://example.feishu.cn/wiki/WikiToken1"},
+            {"text": " | "},
+            {"text": "接口规范", "url": "https://example.invalid/spec"},
+            {"text": " | "},
+            {"text": "在线文档 SOP", "url": "http://example.invalid/sop"},
+            {"text": " | 普通备注"},
+        ])
+        self.assertEqual(result["signature"], "体验活动（含 5 轮抽奖🎁）~ | 接口规范 | 在线文档 SOP | 普通备注")
+
+    def test_miaobi_signature_edge_cases_and_safety(self):
+        t2_ok = self._encode_b62("安全文案")
+        cases = [
+            # Plain text t= param with safe https u=
+            (
+                "https://magic.solutionsuite.cn/r?t=%E6%98%8E%E6%96%87%E6%A0%87%E9%A2%98&u=https%3A%2F%2Fexample.invalid%2Fdoc",
+                [{"text": "明文标题", "url": "https://example.invalid/doc"}],
+            ),
+            # Missing u= keeps decoded text without url
+            (
+                f"https://magic.solutionsuite.cn/r?t2={t2_ok}",
+                [{"text": "安全文案"}],
+            ),
+            # Unsafe u= schemes (javascript:, data:, lark:, credentials) must be dropped, keeping text only
+            (
+                f"https://magic.solutionsuite.cn/r?t2={t2_ok}&u=javascript%3Aalert(1)",
+                [{"text": "安全文案"}],
+            ),
+            (
+                f"https://magic.solutionsuite.cn/r?t2={t2_ok}&u=https%3A%2F%2Fuser%3Asecret%40example.invalid%2Fp",
+                [{"text": "安全文案"}],
+            ),
+            (
+                f"https://magic.solutionsuite.cn/r?t2={t2_ok}&u=lark%3A%2F%2Fclient%2Fchat",
+                [{"text": "安全文案"}],
+            ),
+        ]
+        for raw, expected_parts in cases:
+            with self.subTest(raw=raw):
+                reply = {"profile": {"userInfo": {"showDescription": True}}, "chatter": {"description": raw}}
+                result = project_profile(reply, "41", "zh_cn", lambda _: "", 0)
+                self.assertEqual(result["signature_parts"], expected_parts)
+
+        # Corrupted / non-Base62 / invalid UTF-8 / overlong t2 / empty params fall back cleanly to raw URL
+        invalid_utf8_b62 = "4f"  # 0xff -> invalid UTF-8
+        fallbacks = [
+            "https://magic.solutionsuite.cn/r?t2=not_base62!@#&u=https%3A%2F%2Fexample.invalid%2Fa",
+            f"https://magic.solutionsuite.cn/r?t2={invalid_utf8_b62}&u=https%3A%2F%2Fexample.invalid%2Fa",
+            f"https://magic.solutionsuite.cn/r?t2={'A' * 1025}&u=https%3A%2F%2Fexample.invalid%2Fa",
+            "https://magic.solutionsuite.cn/r?u=https%3A%2F%2Fexample.invalid%2Fa",
+        ]
+        for raw in fallbacks:
+            with self.subTest(fallback=raw):
+                reply = {"profile": {"userInfo": {"showDescription": True}}, "chatter": {"description": raw}}
+                result = project_profile(reply, "41", "zh_cn", lambda _: "", 0)
+                self.assertEqual(result, {"signature": raw})
+
+    def test_fetch_enriches_miaobi_icons_and_feishu_doc_titles_with_cache(self):
+        t2_promo = self._encode_b62("团队周年活动")
+        miaobi_promo = (
+            f"https://magic.solutionsuite.cn/r?k=img_v3_02e1_promo&t2={t2_promo}"
+            f"&u=https%3A%2F%2Fexample.feishu.cn%2Fwiki%2FWikiSample1"
+        )
+        miaobi_badge = "https://magic.solutionsuite.cn/r?k=img_v3_02e1_badge"
+        doc_url = "https://example.feishu.cn/docx/DocTokenSample1"
+        raw_sig = f"{miaobi_badge}\u200b{miaobi_promo}\u200b |{doc_url}\u200b"
+
+        profile_reply = {
+            "chatter": {"id": "41", "name": "示例甲", "description": raw_sig},
+            "profile": {"userInfo": {"showDescription": True}},
+        }
+        api_calls = []
+
+        def fake_api(method, data):
+            api_calls.append((method, data))
+            if method == "docs.PullDocByURLsRequest":
+                return {
+                    "docs": {
+                        doc_url: {
+                            "docType": 8,
+                            "name": "团队知识库合集",
+                            "icon": {"type": 1, "Key": "1f525"},
+                        }
+                    }
+                }
+            if method == "url_preview.GetTempPreviewByBatchRequest":
+                return {
+                    "previewResultMap": {
+                        miaobi_promo: {
+                            "previewEntityV2": {
+                                "icon": {
+                                    "imageSetV2": {
+                                        "imageKey": "img_v3_02e1_promo",
+                                        "crypto": {
+                                            "type": 1,
+                                            "cipher": {
+                                                "secret": b"\x01" * 32,
+                                                "nonce": b"\x02" * 12,
+                                                "additionalData": b"aad",
+                                            },
+                                        },
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "previewEntityMap": {
+                        miaobi_badge: {
+                            "unifiedHeader": {
+                                "icon": {"faviconUrl": "https://s1-imfile.feishucdn.com/static-resource/v1/v3_badge.png"}
+                            }
+                        }
+                    },
+                }
+            return {}
+
+        client = SimpleNamespace(
+            auth=SimpleNamespace(user_id="11", region=SimpleNamespace(name="feishu", locale="zh_CN")),
+            api=fake_api,
+        )
+        adapter = SimpleNamespace(client=client)
+        inbox = SimpleNamespace(adapter=adapter)
+        adapter.native_inbox = inbox
+        action = ProfileAction(inbox)
+
+        with patch.object(lark_inbox, "_request", return_value=profile_reply):
+            first = action._fetch_layout("41", "zh_cn", new_layout=True)
+            second = action._fetch_layout("41", "zh_cn", new_layout=True)
+
+        self.assertEqual(first, second)
+        self.assertEqual(len(api_calls), 2, "second fetch must reuse doc and icon preview caches")
+        parts = first["signature_parts"]
+        self.assertEqual(parts[0], {
+            "text": "",
+            "icon": "https://s1-imfile.feishucdn.com/static-resource/v1/v3_badge.png",
+        })
+        self.assertEqual(parts[1]["text"], "团队周年活动")
+        self.assertEqual(parts[1]["url"], "https://example.feishu.cn/wiki/WikiSample1")
+        self.assertEqual(parts[1]["icon"], "https://s1-imfile.feishucdn.com/static-resource/v1/img_v3_02e1_promo")
+        self.assertEqual(parts[1]["icon_cipher"]["type"], 1)
+        self.assertEqual(parts[2], {"text": " |"})
+        self.assertEqual(parts[3], {"text": "🔥 团队知识库合集", "url": doc_url})
+
+    def test_fetch_degrades_gracefully_when_doc_or_icon_lookup_fails(self):
+        t2_promo = self._encode_b62("团队周年活动")
+        miaobi_promo = (
+            f"https://magic.solutionsuite.cn/r?k=img_v3_02e1_promo&t2={t2_promo}"
+            f"&u=https%3A%2F%2Fexample.feishu.cn%2Fwiki%2FWikiSample1"
+        )
+        miaobi_badge = "https://magic.solutionsuite.cn/r?k=img_v3_02e1_badge"
+        doc_url = "https://example.feishu.cn/docx/NoPermDoc1"
+        raw_sig = f"{miaobi_badge}\u200b{miaobi_promo}\u200b | {doc_url}\u200b"
+
+        profile_reply = {
+            "chatter": {"id": "41", "name": "示例甲", "description": raw_sig},
+            "profile": {"userInfo": {"showDescription": True}},
+        }
+
+        def failing_api(method, _data):
+            raise TimeoutError("mock timeout")
+
+        client = SimpleNamespace(
+            auth=SimpleNamespace(user_id="11", region=SimpleNamespace(name="feishu", locale="zh_CN")),
+            api=failing_api,
+        )
+        adapter = SimpleNamespace(client=client)
+        inbox = SimpleNamespace(adapter=adapter)
+        adapter.native_inbox = inbox
+        action = ProfileAction(inbox)
+
+        with patch.object(lark_inbox, "_request", return_value=profile_reply):
+            result = action._fetch_layout("41", "zh_cn", new_layout=True)
+
+        # Pure icon-only unresolved badge is omitted; decoded Miaobi link stays clean without broken icon;
+        # doc link degrades to its original URL without failing the profile card.
+        self.assertEqual(result["signature_parts"], [
+            {"text": "团队周年活动", "url": "https://example.feishu.cn/wiki/WikiSample1"},
+            {"text": " | "},
+            {"text": doc_url, "url": doc_url},
+        ])
+
+    def test_fetch_supports_ctr_cipher_udicon_v3_fallback_and_shared_doc_cache(self):
+        import link_preview
+
+        t2_ctr = self._encode_b62("加密图标链接")
+        t2_ud = self._encode_b62("表情图标链接")
+        t2_v3 = self._encode_b62("静态图标链接")
+        miaobi_ctr = f"https://magic.solutionsuite.cn/r?k=img_v3_02e1_ctr&t2={t2_ctr}&u=https%3A%2F%2Fexample.invalid%2Fctr"
+        miaobi_ud = f"https://magic.solutionsuite.cn/r?k=img_v3_02e1_ud&t2={t2_ud}&u=https%3A%2F%2Fexample.invalid%2Fud"
+        miaobi_v3 = f"https://magic.solutionsuite.cn/r?k=v3_00ab_plain&t2={t2_v3}&u=https%3A%2F%2Fexample.invalid%2Fv3"
+        doc_url = "https://example.feishu.cn/docx/SharedCachedDoc"
+        raw_sig = f"{miaobi_ctr}\u200b {miaobi_ud}\u200b {miaobi_v3}\u200b {doc_url}\u200b"
+
+        profile_reply = {
+            "chatter": {"id": "41", "name": "示例甲", "description": raw_sig},
+            "profile": {"userInfo": {"showDescription": True}},
+        }
+        shared_cache = link_preview.LinkCache()
+        shared_cache.put(link_preview._cache_key(doc_url, "zh_CN"), {"title": "🔥 已有表情标题", "icon_emoji": "🔥"})
+
+        called_methods = []
+
+        def fake_api(method, _data):
+            called_methods.append(method)
+            if method == "url_preview.GetTempPreviewByBatchRequest":
+                return {
+                    "previewResultMap": {
+                        miaobi_ctr: {
+                            "previewEntityV2": {
+                                "icon": {
+                                    "imageSetV2": {
+                                        "imageKey": "img_v3_02e1_ctr",
+                                        "crypto": {
+                                            "type": 2,
+                                            "cipher": {"secret": b"\x03" * 32, "nonce": b"\x04" * 16},
+                                        },
+                                    }
+                                }
+                            }
+                        },
+                        miaobi_ud: {
+                            "previewEntityV2": {"icon": {"udIcon": {"unicode": "1f381"}}}
+                        },
+                    }
+                }
+            return {}
+
+        client = SimpleNamespace(
+            auth=SimpleNamespace(user_id="11", region=SimpleNamespace(name="feishu", locale="zh_CN")),
+            api=fake_api,
+        )
+        adapter = SimpleNamespace(client=client, _link_previews=SimpleNamespace(cache=shared_cache))
+        inbox = SimpleNamespace(adapter=adapter)
+        adapter.native_inbox = inbox
+        action = ProfileAction(inbox)
+
+        with patch.object(lark_inbox, "_request", return_value=profile_reply):
+            result = action._fetch_layout("41", "zh_cn", new_layout=True)
+
+        self.assertEqual(called_methods, ["url_preview.GetTempPreviewByBatchRequest"], "shared doc cache must avoid doc RPC")
+        parts = result["signature_parts"]
+        self.assertEqual(parts[0]["icon_cipher"]["type"], 2)
+        self.assertEqual(parts[2]["text"], "🎁 表情图标链接")
+        self.assertEqual(parts[4]["icon"], "https://s1-imfile.feishucdn.com/static-resource/v1/v3_00ab_plain")
+        self.assertEqual(parts[6]["text"], "🔥 已有表情标题", "must not duplicate emoji already in doc title")
+
+    def test_enrich_timeout_context_overrides_gateway_post_timeout(self):
+        with patch("requests.post") as request:
+            header = {"x-command": "14015"}
+            token = PROFILE_ENRICH_TIMEOUT.set(2.0)
+            try:
+                lark.gateway_post("https://example.invalid/gateway", headers=header, timeout=15)
+                self.assertEqual(request.call_args.kwargs["timeout"], 2.0)
+            finally:
+                PROFILE_ENRICH_TIMEOUT.reset(token)
+            lark.gateway_post("https://example.invalid/gateway", headers=header, timeout=15)
+            self.assertEqual(request.call_args.kwargs["timeout"], 15)

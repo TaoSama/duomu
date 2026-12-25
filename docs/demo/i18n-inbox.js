@@ -22,6 +22,7 @@
     "profile.copyFailed": ["无法复制邮箱", "Could not copy email"],
     "profile.back": ["返回上一张名片", "Back to previous profile"],
     "profile.close": ["关闭名片", "Close profile"],
+    "profile.signatureLink": ["签名链接", "Signature link"],
 
     // Outbox & conversation kinds
     "inbox.outPending": ["发送中", "Sending"],

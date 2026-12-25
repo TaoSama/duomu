@@ -196,3 +196,109 @@ test("signature keeps plain parentheses and renders a safe explicit mailto title
   assert.match(html, /href="mailto:mail@example\.invalid" target="_blank" rel="noopener noreferrer">Email<\/a>/);
   assert.doesNotMatch(html, /subject=unexpected/);
 });
+
+test("signature renders proxied inline icons, icon-only links, zh/en aria labels, and filters unsafe icon URLs", () => {
+  const { api, esc, i18n } = fixture();
+  const profile = {
+    signature_parts: [
+      { text: "", icon: "/api/inbox/avatar?id=larkx%3A11&icon=badge1" },
+      { text: "活动入口", url: "https://example.invalid/promo", icon: "/api/inbox/avatar?id=larkx%3A11&icon=gift1" },
+      { text: " | " },
+      { text: "", url: "https://example.invalid/only-icon", icon: "/api/inbox/avatar?id=larkx%3A11&icon=only1" },
+      { text: " | " },
+      { text: "无链接图标", icon: "/api/inbox/avatar?id=larkx%3A11&icon=text1" },
+      { text: " | " },
+      { text: "不安全图标", url: "https://example.invalid/safe", icon: "https://evil.invalid/x.png" },
+      { text: " | " },
+      { text: "Data图标", url: "https://example.invalid/safe2", icon: "data:image/svg+xml,<svg/>" },
+      { text: " | " },
+      { text: "危险跳转", url: "javascript:alert(1)", icon: "/api/inbox/avatar?id=larkx%3A11&icon=safe2" },
+    ],
+  };
+
+  i18n.setLang("zh");
+  const zh = api.render({ status: "ready", profile }, esc);
+  assert.equal((zh.match(/class="profile-signature-icon"/g) || []).length, 5);
+  assert.match(zh, /<a class="profile-signature-link" href="https:\/\/example\.invalid\/promo"[^>]*><img class="profile-signature-icon" src="\/api\/inbox\/avatar\?id=larkx%3A11&amp;icon=gift1" alt="" referrerpolicy="no-referrer">活动入口<\/a>/);
+  assert.match(zh, /<a class="profile-signature-link is-icon-only" href="https:\/\/example\.invalid\/only-icon"[^>]*aria-label="签名链接"><img class="profile-signature-icon" src="\/api\/inbox\/avatar\?id=larkx%3A11&amp;icon=only1"/);
+  assert.doesNotMatch(zh, /evil\.invalid|data:image\/svg|javascript:/);
+  assert.match(zh, /<img class="profile-signature-icon" src="\/api\/inbox\/avatar\?id=larkx%3A11&amp;icon=safe2" alt="" referrerpolicy="no-referrer">危险跳转/);
+
+  i18n.setLang("en");
+  const en = api.render({ status: "ready", profile }, esc);
+  assert.match(en, /aria-label="Signature link"/);
+  i18n.setLang("zh");
+});
+
+test("broken signature icon hides the img and hides an icon-only parent anchor without throwing", async () => {
+  const errorHandlers = [];
+  const iconOnlyAnchor = { classList: { contains: (c) => c === "is-icon-only" }, hidden: false };
+  const brokenInlineImg = { hidden: false, parentElement: { classList: { contains: () => false } }, addEventListener(ev, fn) { if (ev === "error") errorHandlers.push(fn); } };
+  const brokenOnlyImg = { hidden: false, parentElement: iconOnlyAnchor, addEventListener(ev, fn) { if (ev === "error") errorHandlers.push(fn); } };
+  const card = {
+    open: true,
+    style: {},
+    offsetWidth: 320,
+    offsetHeight: 200,
+    setAttribute() {},
+    removeAttribute() {},
+    addEventListener() {},
+    contains: () => false,
+    querySelector: () => ({ scrollTop: 0, focus() {} }),
+    querySelectorAll: (sel) => sel === "img" ? [brokenInlineImg, brokenOnlyImg] : [],
+    show() {},
+    showModal() {},
+    close() {},
+    replaceChildren() {},
+    set innerHTML(v) { this._html = v; },
+  };
+  let rootClick;
+  const root = {
+    addEventListener(ev, fn) { if (ev === "click") rootClick = fn; },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  const ctx = {
+    window: { duomuIcons: { svg: (name) => name }, innerWidth: 1200, innerHeight: 800, addEventListener() {} },
+    document: {
+      body: { append() {} },
+      createElement: () => card,
+      addEventListener() {},
+    },
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    MutationObserver: class { observe() {} disconnect() {} },
+    URL,
+    setTimeout,
+    clearTimeout,
+  };
+  for (const file of ["i18n.js", "i18n-inbox.js", "markdown.js", "inbox-message.js", "inbox-profile.js"]) {
+    vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), ctx);
+  }
+  ctx.window.duomuInboxProfile.bind(root, {
+    esc: ctx.window.duomuMarkdown.esc,
+    read: async () => ({
+      name: "示例甲",
+      signature_parts: [
+        { text: "活动", url: "https://example.invalid/a", icon: "/api/inbox/avatar?id=larkx%3A11&icon=broken1" },
+        { text: "", url: "https://example.invalid/b", icon: "/api/inbox/avatar?id=larkx%3A11&icon=broken2" },
+      ],
+    }),
+    copy: async () => true,
+    openDM() {},
+  });
+  const button = {
+    dataset: { inboxProfile: "", profileName: "示例甲" },
+    isConnected: true,
+    setAttribute() {},
+    getBoundingClientRect: () => ({ top: 20, bottom: 60, right: 80 }),
+    closest: (sel) => sel === "[data-conv-id]" ? { dataset: { convId: "larkx:11" } } : sel === "[data-inbox-profile]" ? button : null,
+    querySelector: () => null,
+  };
+  rootClick({ target: button, stopPropagation() {} });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(errorHandlers.length >= 2);
+  for (const fn of errorHandlers.slice(-2)) fn();
+  assert.equal(brokenInlineImg.hidden, true);
+  assert.equal(brokenOnlyImg.hidden, true);
+  assert.equal(iconOnlyAnchor.hidden, true);
+});
