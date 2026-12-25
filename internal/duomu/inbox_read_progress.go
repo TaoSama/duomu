@@ -119,7 +119,7 @@ func (c *InboxConv) advanceCommentRead(pos extproto.InboxPosition) bool {
 func (s *Server) observeInboxRead(c InboxConv, next *extproto.InboxReadBoundary) InboxConv {
 	updated, found, err := s.ext.store.changeConv(c.ID, func(current *InboxConv) error {
 		// A reused recent window is not a fresh reconciliation of push counts.
-		if sameInboxReadBoundary(current.ReadSource, next) || !s.ext.store.observeMarkReadLocked(current, next) {
+		if sameInboxReadBoundary(current.ReadSource, next) || !s.ext.store.observeMarkReadLocked(current, next, nil) {
 			return errInboxReadUnchanged
 		}
 		return nil

@@ -335,11 +335,7 @@ func (st *extStore) appRead(ext string, counts map[string]extproto.ChatRead) {
 		if cr.Boundary == nil {
 			changed = c.appRead(cr.Unread, cr.AtMe)
 		} else {
-			changed = st.observeMarkReadLocked(c, cr.Boundary)
-			if cr.AtMe != nil {
-				provisional := c.ReadSource != nil && c.AppUnread > inboxSourceUnread(c.ReadSource, nil)
-				c.AtMe = c.Unread > 0 && (*cr.AtMe || provisional && c.AtMe)
-			}
+			changed = st.observeMarkReadLocked(c, cr.Boundary, cr.AtMe)
 		}
 		changed = changed || c.AtMe != before.AtMe
 		if cr.Avatar != "" && cr.Avatar != c.Avatar {
@@ -506,6 +502,12 @@ func (s *Server) inboxReadAll(w http.ResponseWriter, r *http.Request, ids []stri
 				if ext == larkxID && len(byExtReconcile[ext]) > 0 {
 					if run := s.ext.run(ext); run != nil {
 						run.snapshotMarkReadBoundaries(syncCtx, byExtReconcile[ext], pending)
+					} else {
+						for _, chat := range byExtReconcile[ext] {
+							if p, ok := pending[chat]; ok && !p.hasMaxBadge {
+								s.ext.store.finishPendingReconcile(convID(ext, chat), p.at)
+							}
+						}
 					}
 				}
 			}
@@ -612,6 +614,8 @@ func (h *extHost) readConvs(ids []string) (marked []string, failed []string) {
 				}
 				byExtPending[c.Ext][c.Chat] = plan.pending
 			}
+		} else if plan.had && plan.localOnly && !plan.pending.at.IsZero() {
+			h.store.finishPendingReconcile(plan.conv.ID, plan.pending.at)
 		}
 	}
 	for ext, chats := range byExt {
@@ -656,6 +660,13 @@ func (r *extRun) markReadThrough(c InboxConv, position int64) {
 // snapshotMarkReadBoundaries pulls read-only boundaries for local-only marks
 // (when read-back is off) so the next periodic sync does not resurrect unread.
 func (r *extRun) snapshotMarkReadBoundaries(ctx context.Context, chats []string, pending map[string]pendingMarkRead) {
+	defer func() {
+		for _, chat := range chats {
+			if p, ok := pending[chat]; ok && !p.hasMaxBadge {
+				r.h.store.finishPendingReconcile(convID(r.man.ID, chat), p.at)
+			}
+		}
+	}()
 	if !r.man.has(capRead) || !r.running() || !r.signedIn() || len(chats) == 0 {
 		return
 	}
@@ -673,15 +684,17 @@ func (r *extRun) snapshotMarkReadBoundaries(ctx context.Context, chats []string,
 			continue
 		}
 		for chat, cr := range res.Chats {
-			if cr.Boundary != nil {
-				var p *pendingMarkRead
-				if v, ok := pending[chat]; ok {
-					if !v.hasMaxBadge {
-						v = r.resolveMarkReadBoundary(snapCtx, chat, cr.Boundary, v)
-					}
-					p = &v
-				}
-				r.h.store.reconcileMarkRead(r.man.ID, chat, cr.Boundary, p)
+			if cr.Boundary == nil {
+				continue
+			}
+			var p *pendingMarkRead
+			if v, ok := pending[chat]; ok {
+				p = &v
+			}
+			r.h.store.reconcileMarkRead(r.man.ID, chat, cr.Boundary, cr.AtMe, p)
+			if p != nil && !p.hasMaxBadge {
+				resolved := r.resolveMarkReadBoundary(snapCtx, chat, cr.Boundary, *p)
+				r.h.store.reconcileMarkRead(r.man.ID, chat, nil, nil, &resolved)
 			}
 		}
 		cancel()
@@ -756,7 +769,7 @@ func (r *extRun) markReadSync(ctx context.Context, chats []string, maxUnread map
 				vCopy := v
 				p = &vCopy
 			}
-			r.h.store.reconcileMarkRead(r.man.ID, chat, b, p)
+			r.h.store.reconcileMarkRead(r.man.ID, chat, b, nil, p)
 		}
 		summary.Synced += len(res.Marked)
 		allMarked = append(allMarked, res.Marked...)

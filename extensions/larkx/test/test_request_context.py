@@ -45,6 +45,13 @@ class RequestContextTests(unittest.TestCase):
             "content_data": {"richText": rich},
         }
 
+    def test_normalized_push_keeps_conversation_read_position(self):
+        raw = U.L.entities.Message(id="93", chatId="31", fromId="u_a", chatType=U.L.entities.Message.GROUP,
+                                   type=4, position=23, badgeCount=17, isBadged=True)
+        msg = lark.message_view.decode(U, protobuf_to_dict(raw))
+        self.assertEqual(self.adapter.normalize(msg)["inbox_position"],
+                         {"stream": "m", "position": 23, "badge": 17, "badged": True})
+
     def test_topic_request_recovers_long_quote_and_context_after_restart(self):
         self.assertGreater(len(LONG_QUOTE), 500)
         calls = []

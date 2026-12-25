@@ -389,6 +389,7 @@ func inboxConversation(m *ExtManifest, in incomingMsg, previous *InboxConv) Inbo
 		c.Unread++    // history caught up on isn't news
 		c.AppUnread++ // until the app says how many it counts
 		c.AtMe = c.AtMe || in.AtMe
+		c.noteIncomingUnread(in)
 	}
 	return c
 }

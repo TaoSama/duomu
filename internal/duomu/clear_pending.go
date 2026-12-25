@@ -861,7 +861,7 @@ func (s *Server) superRestorePending(w http.ResponseWriter, r *http.Request) {
 					if next.Unread <= 0 || next.Unread != next.AppUnread-next.ReadBase {
 						return errInboxUndoSkipped
 					}
-					next.AtMe = item.AtMe
+					next.restoreInboxReadPushes(item.AtMe)
 					*c = next
 					return nil
 				}
@@ -873,7 +873,7 @@ func (s *Server) superRestorePending(w http.ResponseWriter, r *http.Request) {
 				}
 				c.ReadBase = item.ReadBase
 				c.Unread = c.AppUnread - c.ReadBase
-				c.AtMe = item.AtMe
+				c.restoreInboxReadPushes(item.AtMe)
 				return nil
 			})
 			if ok && err == nil {

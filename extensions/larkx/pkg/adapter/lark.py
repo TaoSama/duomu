@@ -798,6 +798,10 @@ class Feishu(FeishuConversations, FeishuSending):
         if root:
             out["root_id"] = root
             out["thread_id"] = lark_inbox.raw_id(msg.get("thread_id")) or root
+        if not topic_mode:
+            if pos := history.inbox_position("m", msg.get("position"),
+                                             {"badgeCount": msg.get("badge_count"), "isBadged": msg.get("is_badged")}):
+                out["inbox_position"] = pos
         created, updated = int(msg.get("create_time") or 0), int(msg.get("update_time") or 0)
         if edited or recalled or seen_before or (mtype == message_view.CARD and created and updated > created):
             out["updated"] = True
