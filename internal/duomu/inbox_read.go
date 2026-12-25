@@ -506,6 +506,12 @@ func (s *Server) inboxReadAll(w http.ResponseWriter, r *http.Request, ids []stri
 				if ext == larkxID && len(byExtReconcile[ext]) > 0 {
 					if run := s.ext.run(ext); run != nil {
 						run.snapshotMarkReadBoundaries(syncCtx, byExtReconcile[ext], pending)
+					} else {
+						for _, chat := range byExtReconcile[ext] {
+							if p, ok := pending[chat]; ok && !p.hasMaxBadge {
+								s.ext.store.finishPendingReconcile(convID(ext, chat), p.at)
+							}
+						}
 					}
 				}
 			}
@@ -612,6 +618,8 @@ func (h *extHost) readConvs(ids []string) (marked []string, failed []string) {
 				}
 				byExtPending[c.Ext][c.Chat] = plan.pending
 			}
+		} else if plan.had && plan.localOnly && !plan.pending.at.IsZero() {
+			h.store.finishPendingReconcile(plan.conv.ID, plan.pending.at)
 		}
 	}
 	for ext, chats := range byExt {
@@ -656,6 +664,13 @@ func (r *extRun) markReadThrough(c InboxConv, position int64) {
 // snapshotMarkReadBoundaries pulls read-only boundaries for local-only marks
 // (when read-back is off) so the next periodic sync does not resurrect unread.
 func (r *extRun) snapshotMarkReadBoundaries(ctx context.Context, chats []string, pending map[string]pendingMarkRead) {
+	defer func() {
+		for _, chat := range chats {
+			if p, ok := pending[chat]; ok && !p.hasMaxBadge {
+				r.h.store.finishPendingReconcile(convID(r.man.ID, chat), p.at)
+			}
+		}
+	}()
 	if !r.man.has(capRead) || !r.running() || !r.signedIn() || len(chats) == 0 {
 		return
 	}

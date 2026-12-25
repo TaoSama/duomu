@@ -11,7 +11,17 @@ import (
 // A first read-state sample has no click-time tail to compare against. Use
 // source history to confirm the badge of a message already present at the click.
 func (r *extRun) resolveMarkReadBoundary(ctx context.Context, chat string, boundary *extproto.InboxReadBoundary, pending pendingMarkRead) pendingMarkRead {
-	if !r.man.has(capInboxRecent) || ctx.Err() != nil || inboxSourceUnread(boundary, nil) == 0 {
+	if boundary == nil {
+		return pending
+	}
+	if inboxSourceUnread(boundary, nil) == 0 {
+		pending.hasMaxBadge = true
+		pending.maxBadge = boundary.LastBadge
+		pending.account = boundary.Account
+		pending.stream = boundary.Stream
+		return pending
+	}
+	if !r.man.has(capInboxRecent) || ctx.Err() != nil {
 		return pending
 	}
 	var recent extproto.InboxRecentResult
@@ -35,7 +45,9 @@ func (r *extRun) resolveMarkReadBoundary(ctx context.Context, chat string, bound
 		pending.maxBadge = max(pending.maxBadge, pos.Badge)
 		pending.hasMaxBadge = true
 	}
-	pending.account = boundary.Account
-	pending.stream = boundary.Stream
+	if pending.hasMaxBadge {
+		pending.account = boundary.Account
+		pending.stream = boundary.Stream
+	}
 	return pending
 }
