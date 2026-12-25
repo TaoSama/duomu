@@ -44,6 +44,15 @@ test("English localization strips Chinese from real alert templates and all Go f
           reason: "近 10 分钟失败 4/5 次（80%，15:18–15:21）；使用方：飞书规则「Alerts」、微信规则「Tickets」、知识库整理等 4 项；最近报错：上游返回 HTTP 429（请求限流或额度不足）；建议：到「自动化 → 接入 → 小模型」、对应消息回复规则或「自动化 → 知识库 → 设置」切换模型",
         }),
         alert({
+          id: "small-model-tunnel:node-a",
+          machine_id: "node-a",
+          machine: "node-a",
+          kind: "small_model_tunnel",
+          severity: "warn",
+          summary: "节点隧道异常（小模型调用受影响）：node-a",
+          reason: "连续失败 3 次（15:18–15:21）；使用方：飞书规则「Alerts」；最近报错：节点隧道超时；建议：检查节点 node-a 的网络连接与运行状态，无需更换模型",
+        }),
+        alert({
           id: "ra-real",
           kind: "resource_critical",
           summary: "hub 资源危险（已暂停新派活）",
@@ -192,4 +201,38 @@ test("R3 P1#1: normSup preserves alerts, failover, snoozes, and header recall ac
   h.shared.sup = normSup({ pending: [], resource_alerts: [a1Next], router: { status: "idle", fallback: { phase: "" } } });
   h.exported.renderResourceAlerts();
   assert.match(h.bar.innerHTML, /data-alert-id="ra-1"/);
+});
+
+test("small_model_tunnel alert localizes cleanly across zh -> en -> zh language switches without switch-model CTA", () => {
+  const h = loadAlerts({
+    lang: "zh",
+    realI18n: true,
+    alerts: [
+      alert({
+        id: "small-model-tunnel:node-a",
+        dismiss_id: "smt-lang",
+        machine_id: "node-a",
+        machine: "node-a",
+        kind: "small_model_tunnel",
+        severity: "warn",
+        summary: "节点隧道异常（小模型调用受影响）：node-a",
+        reason: "连续失败 3 次（15:18–15:21）；使用方：飞书规则「Alerts」；最近报错：节点隧道断连；建议：检查节点 node-a 的网络连接与运行状态，无需更换模型",
+      }),
+    ],
+  });
+  h.exported.renderResourceAlerts();
+  assert.match(h.bar.innerHTML, /节点隧道异常（小模型调用受影响）：node-a/);
+  assert.match(h.bar.innerHTML, /节点隧道断连/);
+  assert.doesNotMatch(h.bar.innerHTML, /href="#\/auto\/hooks\/ext\/small-model"/);
+
+  h.i18n.setLang("en");
+  assert.doesNotMatch(h.bar.innerHTML, /[\u4e00-\u9fff]/, `EN leaked Chinese: ${h.bar.innerHTML}`);
+  assert.match(h.bar.innerHTML, /Node tunnel issue \(small model affected\): node-a/);
+  assert.match(h.bar.innerHTML, /Node tunnel disconnected/);
+  assert.match(h.bar.innerHTML, /no need to switch model/);
+  assert.doesNotMatch(h.bar.innerHTML, /href="#\/auto\/hooks\/ext\/small-model"/);
+
+  h.i18n.setLang("zh");
+  assert.match(h.bar.innerHTML, /节点隧道异常（小模型调用受影响）：node-a/);
+  assert.match(h.bar.innerHTML, /无需更换模型/);
 });

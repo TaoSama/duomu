@@ -138,6 +138,7 @@ export function loadAlerts(options = {}) {
   return {
     exported, shared, bar, recallBtn, storage, dockSyncs, toasts, busyCalls, apiCalls,
     model: sandbox.window.duomuTopAlerts,
+    i18n: sandbox.DuomuI18n,
     get connectCalls() { return connectCalls; },
     clickMute: (id) => clickTarget("[data-resource-mute]", { resourceMute: id }),
     clickDismiss: (id) => clickTarget("[data-resource-dismiss]", { resourceDismiss: id, taDismiss: id }),

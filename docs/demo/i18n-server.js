@@ -237,6 +237,9 @@
     s = s.replace(/^(.+?)\s*离线（有正在运行的任务）$/, "$1 offline (running tasks)");
     s = s.replace(/^小模型调用失败：(.+)$/, "Small model failed: $1");
     s = s.replace(/^小模型调用失败$/, "Small model failed");
+    s = s.replace(/^节点隧道异常（小模型调用受影响）：(.+)$/, "Node tunnel issue (small model affected): $1");
+    s = s.replace(/^节点隧道异常：(.+)$/, "Node tunnel issue: $1");
+    s = s.replace(/^节点隧道已恢复：(.+)$/, "Node tunnel recovered: $1");
     s = s.replace(/未命名提供方/g, "Unnamed provider");
     s = s.replace(/^(.+?)\s*会话\s+(\S+)\s+提示词缓存命中率\s+(\d+%)\s*，连续\s*(\d+)\s*次低于\s*(\d+%)$/,
       "$1 session $2 prompt cache hit rate $3, below $5 for $4 turns");
@@ -293,6 +296,8 @@
     s = s.replace(/返回不是合法 JSON/g, "Invalid JSON response");
     s = s.replace(/返回内容无法解析/g, "Unparseable response");
     s = s.replace(/执行电脑离线/g, "Execution machine offline");
+    s = s.replace(/节点隧道超时/g, "Node tunnel timed out");
+    s = s.replace(/节点隧道断连/g, "Node tunnel disconnected");
     s = s.replace(/网络连接失败/g, "Network connection failed");
     s = s.replace(/请求超时/g, "Request timed out");
     s = s.replace(/调用失败/g, "Call failed");
@@ -318,6 +323,10 @@
       "Switch model in Integrations -> Small Model or KB settings");
     s = s.replace(/到「接入 → 小模型」检查或换模型/g,
       "Check or switch model in Integrations -> Small Model");
+    s = s.replace(/检查节点\s+(.+?)\s+的网络连接与运行状态，无需更换模型/g,
+      "Check network connection and status of node $1; no need to switch model");
+    s = s.replace(/检查节点网络连接与运行状态，无需更换模型/g,
+      "Check node network connection and status; no need to switch model");
 
     // Failover / quota reset hints in Chinese (including bare M月D日, 今日, 明日, 可于…后重试, …后重试)
     s = s.replace(/(?:可于\s*)?(\d+)\s*天后重试[.。!?]?/g, "retry in $1d");

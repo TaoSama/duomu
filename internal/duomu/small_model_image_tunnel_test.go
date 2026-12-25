@@ -1,0 +1,822 @@
+package duomu
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/TaoSama/duomu/internal/extproto"
+)
+
+func writeNoisyPNG(t *testing.T, path string, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	var seed uint32 = 0x13579bdf
+	for y := range h {
+		for x := range w {
+			seed = seed*1664525 + 1013904223
+			img.SetRGBA(x, y, color.RGBA{
+				R: uint8(seed >> 24),
+				G: uint8(seed >> 16),
+				B: uint8(seed >> 8),
+				A: 255,
+			})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode noisy png: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		t.Fatalf("write noisy png: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestSmallModelPlanAImageBudgetAndMaxDim(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1) High-resolution noisy PNG (>1024px and >128KB) must shrink to <=128KB and <=1024px.
+	noisyPath := filepath.Join(dir, "noisy-1600x1200.png")
+	rawNoisy := writeNoisyPNG(t, noisyPath, 1600, 1200)
+	if len(rawNoisy) <= smallModelMaxImageRawBytes {
+		t.Fatalf("noisy fixture = %d bytes, want > %d", len(rawNoisy), smallModelMaxImageRawBytes)
+	}
+	loaded, omitted := loadSmallModelImages(context.Background(), []string{noisyPath})
+	if len(loaded) != 1 || omitted != 0 {
+		t.Fatalf("noisy load: loaded=%d omitted=%d, want 1/0", len(loaded), omitted)
+	}
+	decodedNoisy, err := base64.StdEncoding.DecodeString(loaded[0].base64Data)
+	if err != nil {
+		t.Fatalf("decode base64: %v", err)
+	}
+	if len(decodedNoisy) > smallModelMaxImageRawBytes {
+		t.Fatalf("shrunk noisy image = %d bytes, want <= %d", len(decodedNoisy), smallModelMaxImageRawBytes)
+	}
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(decodedNoisy))
+	if err != nil {
+		t.Fatalf("decode shrunk jpeg config: %v", err)
+	}
+	if cfg.Width > smallModelMaxImageDim || cfg.Height > smallModelMaxImageDim {
+		t.Fatalf("shrunk noisy dims = %dx%d, want max edge <= %d", cfg.Width, cfg.Height, smallModelMaxImageDim)
+	}
+
+	// 2) Solid-color high-res PNG (<128KB raw, but >1024px wide) must still be resized to <=1024px.
+	flatPath := filepath.Join(dir, "flat-2048x1024.png")
+	flat := image.NewRGBA(image.Rect(0, 0, 2048, 1024))
+	for y := range 1024 {
+		for x := range 2048 {
+			flat.SetRGBA(x, y, color.RGBA{R: 30, G: 120, B: 200, A: 255})
+		}
+	}
+	var flatBuf bytes.Buffer
+	if err := png.Encode(&flatBuf, flat); err != nil {
+		t.Fatalf("encode flat png: %v", err)
+	}
+	if flatBuf.Len() >= smallModelMaxImageRawBytes {
+		t.Fatalf("flat fixture = %d bytes, expected < %d to verify dimension-triggered shrink", flatBuf.Len(), smallModelMaxImageRawBytes)
+	}
+	if err := os.WriteFile(flatPath, flatBuf.Bytes(), 0o600); err != nil {
+		t.Fatalf("write flat png: %v", err)
+	}
+	loadedFlat, omittedFlat := loadSmallModelImages(context.Background(), []string{flatPath})
+	if len(loadedFlat) != 1 || omittedFlat != 0 {
+		t.Fatalf("flat load: loaded=%d omitted=%d, want 1/0", len(loadedFlat), omittedFlat)
+	}
+	decodedFlat, err := base64.StdEncoding.DecodeString(loadedFlat[0].base64Data)
+	if err != nil {
+		t.Fatalf("decode flat base64: %v", err)
+	}
+	flatCfg, err := jpeg.DecodeConfig(bytes.NewReader(decodedFlat))
+	if err != nil {
+		t.Fatalf("decode flat jpeg config: %v", err)
+	}
+	if flatCfg.Width > smallModelMaxImageDim || flatCfg.Height > smallModelMaxImageDim {
+		t.Fatalf("shrunk flat dims = %dx%d, want max edge <= %d", flatCfg.Width, flatCfg.Height, smallModelMaxImageDim)
+	}
+}
+
+func TestSmallModelPlanASingleDecodeAcrossMultipleRulesAndOutsideTimeout(t *testing.T) {
+	var upstreamCalls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{
+				"content": `{"match":false,"reason":"no match"}`,
+			}}},
+		})
+	}))
+	defer upstream.Close()
+
+	sp, h, _ := newExtTestHub(t)
+	enableSmallModelForTest(t, h)
+	p, err := h.smallModel.upsertProvider(SmallModelUpsert{
+		Name: "gw-plan-a", Protocol: smallModelProtoOpenAIChat,
+		BaseURL: upstream.URL, Models: []string{"vision-mini"}, DefaultModel: "vision-mini",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	imgPath := filepath.Join(t.TempDir(), "msg.png")
+	writeNoisyPNG(t, imgPath, 1400, 900)
+
+	// Image prep takes 180ms while per-call model timeout is 120ms: must still
+	// succeed because image prep runs outside classifyTO.
+	h.smallModel.classifyTO = 120 * time.Millisecond
+	var decodeCount atomic.Int32
+	h.smallModel.loadImagesHook = func(ctx context.Context, paths []string) ([]smallModelImage, int) {
+		decodeCount.Add(1)
+		time.Sleep(180 * time.Millisecond)
+		return loadSmallModelImages(ctx, paths)
+	}
+
+	ev := IngressEvent{
+		Channel: larkxID,
+		ConvID:  larkxID + ":oc_multi",
+		Chat:    "oc_multi",
+		ChatKind: "group",
+		MsgID:   "om_multi",
+		MsgKey:  "oc_multi:om_multi",
+		Sender:  "ou_1",
+		Text:    "[图片]",
+		Images:  []string{imgPath},
+	}
+
+	const numRules = 5
+	dispatches := make([]watchSemanticDispatch, 0, numRules)
+	var errCount atomic.Int32
+	for i := range numRules {
+		rule := ExtWatchRule{
+			ID:      "rule_multi_" + string(rune('a'+i)),
+			Kind:    "rule",
+			Name:    "rule-" + string(rune('a'+i)),
+			Enabled: true,
+			Action:  watchActionSemantic,
+			Filter:  WatchFilter{Channel: larkxID, Scope: watchScopeGroup},
+			Semantic: map[string]any{
+				"provider_id":   p.ID,
+				"model":         "vision-mini",
+				"filter_prompt": "check image",
+			},
+		}
+		dispatches = append(dispatches, watchSemanticDispatch{
+			rule:  rule,
+			event: ev,
+			hook: func(ctx context.Context, r ExtWatchRule, e IngressEvent) (IngressSemanticResult, error) {
+				res, callErr := h.smallModel.classify(ctx, r, e)
+				if callErr != nil {
+					errCount.Add(1)
+				}
+				return res, callErr
+			},
+		})
+	}
+
+	sp.dispatchIngressPostUnlock(false, false, dispatches)
+	sp.semanticWg.Wait()
+
+	if errCount.Load() != 0 {
+		t.Fatalf("classify errors = %d, want 0 (image prep must not consume classifyTO)", errCount.Load())
+	}
+	if got := decodeCount.Load(); got != 1 {
+		t.Fatalf("image decode/resize count = %d, want 1 across %d rules", got, numRules)
+	}
+	if got := upstreamCalls.Load(); got != numRules {
+		t.Fatalf("upstream calls = %d, want %d", got, numRules)
+	}
+}
+
+func TestSmallModelPlanAImageConcurrencyCappedAndTextNotStarved(t *testing.T) {
+	sp, _, _ := newExtTestHub(t)
+
+	imgRelease := make(chan struct{})
+	imgEntered := make(chan struct{}, 6)
+	var imgInFlight, imgMaxInFlight atomic.Int32
+	textDone := make(chan struct{}, 4)
+
+	makeRule := func(id string) ExtWatchRule {
+		return ExtWatchRule{
+			ID:      id,
+			Kind:    "rule",
+			Name:    id,
+			Enabled: true,
+			Action:  watchActionSemantic,
+			Filter:  WatchFilter{Channel: larkxID, Scope: watchScopeGroup},
+			Semantic: map[string]any{
+				"provider_id":   "prov_conc",
+				"model":         "m1",
+				"filter_prompt": "check",
+			},
+		}
+	}
+
+	for i := range 4 {
+		ev := IngressEvent{
+			Channel: larkxID, ChatKind: "group", Chat: "oc_1",
+			MsgID:  "om_img_" + string(rune('a'+i)),
+			MsgKey: "oc_1:om_img_" + string(rune('a'+i)),
+			Images: []string{"/tmp/fake.png"},
+		}
+		sp.dispatchIngressPostUnlock(false, false, []watchSemanticDispatch{{
+			rule:  makeRule("img_" + string(rune('a'+i))),
+			event: ev,
+			hook: func(ctx context.Context, r ExtWatchRule, e IngressEvent) (IngressSemanticResult, error) {
+				cur := imgInFlight.Add(1)
+				for {
+					prev := imgMaxInFlight.Load()
+					if cur <= prev || imgMaxInFlight.CompareAndSwap(prev, cur) {
+						break
+					}
+				}
+				imgEntered <- struct{}{}
+				<-imgRelease
+				imgInFlight.Add(-1)
+				return IngressSemanticResult{Verdict: watchActionIgnore}, nil
+			},
+		}})
+	}
+
+	// Wait for 2 image evaluations to be in flight.
+	for range 2 {
+		select {
+		case <-imgEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for 2 image evaluations to enter")
+		}
+	}
+	// Brief wait to ensure no 3rd image evaluation enters while 2 are active.
+	time.Sleep(50 * time.Millisecond)
+	if got := imgMaxInFlight.Load(); got != watchSemanticImageMaxConc {
+		close(imgRelease)
+		t.Fatalf("image concurrency = %d, want <= %d", got, watchSemanticImageMaxConc)
+	}
+
+	// Now dispatch 2 text-only evaluations while the 2 image evaluations remain blocked.
+	for i := range 2 {
+		ev := IngressEvent{
+			Channel: larkxID, ChatKind: "group", Chat: "oc_1",
+			MsgID:  "om_txt_" + string(rune('a'+i)),
+			MsgKey: "oc_1:om_txt_" + string(rune('a'+i)),
+			Text:   "plain text",
+		}
+		sp.dispatchIngressPostUnlock(false, false, []watchSemanticDispatch{{
+			rule:  makeRule("txt_" + string(rune('a'+i))),
+			event: ev,
+			hook: func(ctx context.Context, r ExtWatchRule, e IngressEvent) (IngressSemanticResult, error) {
+				textDone <- struct{}{}
+				return IngressSemanticResult{Verdict: watchActionIgnore}, nil
+			},
+		}})
+	}
+
+	for range 2 {
+		select {
+		case <-textDone:
+		case <-time.After(2 * time.Second):
+			close(imgRelease)
+			t.Fatal("text-only semantic rules were starved by active image evaluations")
+		}
+	}
+
+	close(imgRelease)
+	sp.semanticWg.Wait()
+
+	if got := imgMaxInFlight.Load(); got > watchSemanticImageMaxConc {
+		t.Fatalf("peak image concurrency = %d, want <= %d", got, watchSemanticImageMaxConc)
+	}
+}
+
+func TestSmallModelPlanBSameMachineLocalMediaCacheAndSymlinkSecurity(t *testing.T) {
+	// Set up symlinked node data dir (mimics /home/user -> /mnt/data/home/user).
+	realBase := t.TempDir()
+	linkBase := t.TempDir()
+	symlinkDataDir := filepath.Join(linkBase, "duomu-data")
+	if err := os.Symlink(realBase, symlinkDataDir); err != nil {
+		t.Fatalf("symlink data dir: %v", err)
+	}
+	cacheDir := filepath.Join(extDir(realBase, larkxID), "data", "media-cache")
+	hexName := strings.Repeat("a", 64)
+	realImgPath := filepath.Join(cacheDir, hexName)
+	writeNoisyPNG(t, realImgPath, 1500, 1000)
+	symlinkImgPath := filepath.Join(extDir(symlinkDataDir, larkxID), "data", "media-cache", hexName)
+
+	// Create an outside file and an escaping symlink inside media-cache.
+	outsidePath := filepath.Join(t.TempDir(), "outside.png")
+	writeNoisyPNG(t, outsidePath, 64, 64)
+	escapeLink := filepath.Join(cacheDir, strings.Repeat("b", 64))
+	if err := os.Symlink(outsidePath, escapeLink); err != nil {
+		t.Fatalf("create escape symlink: %v", err)
+	}
+	danglingLink := filepath.Join(cacheDir, strings.Repeat("c", 64))
+	if err := os.Symlink(filepath.Join(t.TempDir(), "does-not-exist.png"), danglingLink); err != nil {
+		t.Fatalf("create dangling symlink: %v", err)
+	}
+
+	// Capture upstream bodies per protocol and tunnel payloads received by node.
+	var mu sync.Mutex
+	var tunnelPayloads []smallModelNodeRequest
+	var upstreamImageCounts []int
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		imgCount := 0
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/chat/completions"):
+			msgs, _ := body["messages"].([]any)
+			last, _ := msgs[len(msgs)-1].(map[string]any)
+			parts, _ := last["content"].([]any)
+			for _, part := range parts {
+				if m, _ := part.(map[string]any); m["type"] == "image_url" {
+					imgCount++
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"choices": []map[string]any{{"message": map[string]any{
+				"content": `{"match":true,"reason":"chat vision ok"}`,
+			}}}})
+		case strings.HasSuffix(r.URL.Path, "/responses"):
+			inp, _ := body["input"].([]any)
+			first, _ := inp[0].(map[string]any)
+			parts, _ := first["content"].([]any)
+			for _, part := range parts {
+				if m, _ := part.(map[string]any); m["type"] == "input_image" {
+					imgCount++
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"output_text": `{"match":true,"reason":"responses vision ok"}`})
+		case strings.HasSuffix(r.URL.Path, "/messages"):
+			msgs, _ := body["messages"].([]any)
+			last, _ := msgs[len(msgs)-1].(map[string]any)
+			parts, _ := last["content"].([]any)
+			for _, part := range parts {
+				if m, _ := part.(map[string]any); m["type"] == "image" {
+					imgCount++
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"content": []map[string]any{{"type": "text", "text": `{"match":true,"reason":"anthropic vision ok"}`}}})
+		default:
+			http.Error(w, "unexpected path", http.StatusNotFound)
+			return
+		}
+		mu.Lock()
+		upstreamImageCounts = append(upstreamImageCounts, imgCount)
+		mu.Unlock()
+	}))
+	defer upstream.Close()
+
+	nodeSrv := &Server{node: true, home: symlinkDataDir, dataDir: symlinkDataDir}
+	nodeRoutes := nodeSrv.NodeRoutes()
+	inspectedRoutes := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == smallModelNodeHTTPPath {
+			raw, _ := io.ReadAll(r.Body)
+			var req smallModelNodeRequest
+			if json.Unmarshal(raw, &req) == nil {
+				mu.Lock()
+				tunnelPayloads = append(tunnelPayloads, req)
+				mu.Unlock()
+			}
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+		}
+		nodeRoutes.ServeHTTP(w, r)
+	})
+
+	sp, h, _ := newExtTestHub(t)
+	enableSmallModelForTest(t, h)
+	hub, machine := remoteNode(t, nil, inspectedRoutes, false)
+	machine.smallModelLocalImages = true
+	sp.s.herdr = hub
+	setSmallModelTestRuntime(h, larkxID, machine.ID, true, true)
+
+	// 1) Verify all 3 protocols read symlinked media-cache locally with zero base64 over tunnel.
+	for _, proto := range []string{smallModelProtoOpenAIChat, smallModelProtoOpenAIResponses, smallModelProtoAnthropicMessages} {
+		p, err := h.smallModel.upsertProvider(SmallModelUpsert{
+			Name: "node-" + proto, Protocol: proto,
+			BaseURL: upstream.URL + "/v1", Models: []string{"m-vision"}, DefaultModel: "m-vision",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := h.smallModel.classify(context.Background(), ExtWatchRule{
+			ID: "r_" + proto, Name: proto, Semantic: map[string]any{
+				"provider_id": p.ID, "model": "m-vision", "filter_prompt": "check image",
+			},
+		}, IngressEvent{
+			Channel:          larkxID,
+			Text:             "[图片]",
+			nodeImageMachine: machine.ID,
+			nodeImages:       []string{symlinkImgPath},
+		})
+		if err != nil || res.Verdict != watchActionWake {
+			t.Fatalf("%s local image classify failed: res=%+v err=%v", proto, res, err)
+		}
+	}
+
+	mu.Lock()
+	if len(tunnelPayloads) != 3 || len(upstreamImageCounts) != 3 {
+		mu.Unlock()
+		t.Fatalf("tunnelPayloads=%d upstreamImageCounts=%d, want 3/3", len(tunnelPayloads), len(upstreamImageCounts))
+	}
+	for i, tp := range tunnelPayloads {
+		if strings.Contains(string(tp.Body), "data:image/") || strings.Contains(string(tp.Body), `"base64"`) {
+			mu.Unlock()
+			t.Fatalf("tunnel payload %d carried base64 image data across Hub->Node tunnel!", i)
+		}
+		if len(tp.LocalImagePaths) != 1 || tp.LocalImagePaths[0] != symlinkImgPath {
+			mu.Unlock()
+			t.Fatalf("tunnel payload %d local_image_paths = %v, want [%s]", i, tp.LocalImagePaths, symlinkImgPath)
+		}
+		if upstreamImageCounts[i] != 1 {
+			mu.Unlock()
+			t.Fatalf("upstream call %d received %d images, want 1", i, upstreamImageCounts[i])
+		}
+	}
+	mu.Unlock()
+
+	// 2) Security checks: traversal, escaping symlink, and dangling symlink must all be rejected (HTTP 400).
+	for _, bad := range []struct {
+		name string
+		path string
+	}{
+		{"dotdot_traversal", filepath.Join(cacheDir, "..", "..", "..", "outside.png")},
+		{"outside_abs", outsidePath},
+		{"symlink_escape", escapeLink},
+		{"dangling_symlink", danglingLink},
+		{"relative_path", "media-cache/" + hexName},
+	} {
+		t.Run(bad.name, func(t *testing.T) {
+			reqBody, _ := json.Marshal(smallModelNodeRequest{
+				Method:          http.MethodPost,
+				URL:             upstream.URL + "/v1/chat/completions",
+				Protocol:        smallModelProtoOpenAIChat,
+				Body:            []byte(`{"model":"m","messages":[{"role":"user","content":"hi"}]}`),
+				LocalImagePaths: []string{bad.path},
+			})
+			rec := httptest.NewRecorder()
+			nodeRoutes.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, smallModelNodeHTTPPath, bytes.NewReader(reqBody)))
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("%s: status = %d, body = %s, want 400", bad.name, rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestSmallModelPlanBFallbackOnMissingCacheAndCrossMachine(t *testing.T) {
+	realBase := t.TempDir()
+	cacheDir := filepath.Join(extDir(realBase, larkxID), "data", "media-cache")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	missingPath := filepath.Join(cacheDir, strings.Repeat("d", 64))
+
+	// 1) Node returns LocalImageFallback=true for a missing (pruned) file inside media-cache.
+	var upstreamCalls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []map[string]any{{"message": map[string]any{
+			"content": `{"match":false,"reason":"fallback ok"}`,
+		}}}})
+	}))
+	defer upstream.Close()
+
+	nodeSrv := &Server{node: true, home: realBase, dataDir: realBase}
+	nodeRoutes := nodeSrv.NodeRoutes()
+	reqBody, _ := json.Marshal(smallModelNodeRequest{
+		Method:          http.MethodPost,
+		URL:             upstream.URL + "/v1/chat/completions",
+		Protocol:        smallModelProtoOpenAIChat,
+		Body:            []byte(`{"model":"m","messages":[{"role":"user","content":"hi"}]}`),
+		LocalImagePaths: []string{missingPath},
+	})
+	rec := httptest.NewRecorder()
+	nodeRoutes.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, smallModelNodeHTTPPath, bytes.NewReader(reqBody)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("missing file status = %d, want 200 with local_image_fallback", rec.Code)
+	}
+	var nodeResp smallModelNodeResponse
+	if err := json.NewDecoder(rec.Body).Decode(&nodeResp); err != nil {
+		t.Fatal(err)
+	}
+	if !nodeResp.LocalImageFallback || upstreamCalls.Load() != 0 {
+		t.Fatalf("missing file resp = %+v upstreamCalls = %d, want LocalImageFallback=true and 0 upstream calls", nodeResp, upstreamCalls.Load())
+	}
+
+	// 2) Full Hub fallback path: missing file on node -> Hub falls back smoothly and succeeds
+	//    with zero alert failures recorded.
+	sp, h, _ := newExtTestHub(t)
+	enableSmallModelForTest(t, h)
+	hub, machine := remoteNode(t, nil, nodeRoutes, false)
+	machine.smallModelLocalImages = true
+	sp.s.herdr = hub
+	setSmallModelTestRuntime(h, larkxID, machine.ID, true, true)
+
+	p, err := h.smallModel.upsertProvider(SmallModelUpsert{
+		Name: "fallback-gw", Protocol: smallModelProtoOpenAIChat,
+		BaseURL: upstream.URL + "/v1", Models: []string{"m-fb"}, DefaultModel: "m-fb",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := h.smallModel.classify(context.Background(), ExtWatchRule{
+		ID: "r_fb", Name: "fb rule", Semantic: map[string]any{
+			"provider_id": p.ID, "model": "m-fb", "filter_prompt": "check",
+		},
+	}, IngressEvent{
+		Channel:          larkxID,
+		Text:             "[图片]",
+		nodeImageMachine: machine.ID,
+		nodeImages:       []string{missingPath},
+		nodeImageRefs:    []extproto.MediaRef{{Kind: "image", ChatID: "oc_1", MessageID: "om_1", Key: "img_1"}},
+		smallModelImages: &smallModelImageCache{},
+	})
+	if err != nil || res.Verdict != watchActionIgnore {
+		t.Fatalf("missing local file fallback classify failed: res=%+v err=%v", res, err)
+	}
+	if upstreamCalls.Load() != 1 {
+		t.Fatalf("upstreamCalls = %d, want 1 after fallback", upstreamCalls.Load())
+	}
+	if views := sp.resourceAlertViews(sp.now()); len(views) != 0 {
+		t.Fatalf("fallback must not trigger alerts, got %+v", views)
+	}
+
+	// 3) Cross-machine fallback: nodeImages belong to "other-node", execution is on machine.ID ->
+	//    must skip node-local path and run Plan A fallback cleanly.
+	var sawLocalPaths atomic.Int32
+	checkRoutes := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == smallModelNodeHTTPPath {
+			raw, _ := io.ReadAll(r.Body)
+			var in smallModelNodeRequest
+			if json.Unmarshal(raw, &in) == nil && len(in.LocalImagePaths) > 0 {
+				sawLocalPaths.Add(1)
+			}
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+		}
+		nodeRoutes.ServeHTTP(w, r)
+	})
+	hub2, machine2 := remoteNode(t, nil, checkRoutes, false)
+	machine2.smallModelLocalImages = true
+	sp.s.herdr = hub2
+	setSmallModelTestRuntime(h, larkxID, machine2.ID, true, true)
+
+	_, err = h.smallModel.classify(context.Background(), ExtWatchRule{
+		ID: "r_cross", Name: "cross rule", Semantic: map[string]any{
+			"provider_id": p.ID, "model": "m-fb", "filter_prompt": "check",
+		},
+	}, IngressEvent{
+		Channel:          larkxID,
+		Text:             "[图片]",
+		nodeImageMachine: "different-node",
+		nodeImages:       []string{missingPath},
+		nodeImageRefs:    []extproto.MediaRef{{Kind: "image", ChatID: "oc_1", MessageID: "om_2", Key: "img_2"}},
+		smallModelImages: &smallModelImageCache{},
+	})
+	if err != nil {
+		t.Fatalf("cross-machine fallback failed: %v", err)
+	}
+	if sawLocalPaths.Load() != 0 {
+		t.Fatalf("cross-machine call sent LocalImagePaths=%d times, want 0", sawLocalPaths.Load())
+	}
+}
+
+func TestSmallModelPlanCTunnelErrorsDistinctFromModelFailureAndRecovery(t *testing.T) {
+	base := time.Date(2026, 12, 25, 17, 0, 0, 0, time.UTC)
+	sp, h, cur := setupSmallModelAlertHub(t, base)
+	ps := withPush(t, sp)
+
+	// 1) Simulate node tunnel disconnect (EOF / closed connection) via remoteNode whose handler
+	//    hijacks and abruptly closes the connection.
+	dropHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hj, ok := w.(http.Hijacker); ok {
+			conn, _, err := hj.Hijack()
+			if err == nil {
+				_ = conn.Close()
+				return
+			}
+		}
+		http.Error(w, "closed", http.StatusBadGateway)
+	})
+	hub, machine := remoteNode(t, nil, dropHandler, false)
+	sp.s.herdr = hub
+	setSmallModelTestRuntime(h, larkxID, machine.ID, true, true)
+
+	p, err := h.smallModel.upsertProvider(SmallModelUpsert{
+		Name: "gw-tunnel", Protocol: smallModelProtoOpenAIChat,
+		BaseURL: "http://small-model-upstream.invalid/v1", Models: []string{"mini-t"}, DefaultModel: "mini-t",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := addAlertTestSemanticRule(t, sp, "图片监听", p.ID, "mini-t")
+	ev := IngressEvent{Channel: larkxID, ChatKind: "group", Chat: "c1", Sender: "u1", Text: "hi"}
+
+	// 3 consecutive tunnel drops must raise small_model_tunnel (warn), NEVER small_model_fail!
+	for i := range 3 {
+		*cur = base.Add(time.Duration(i) * time.Minute)
+		if _, err := h.smallModel.classify(context.Background(), rule, ev); err == nil {
+			t.Fatalf("tunnel drop call %d unexpectedly succeeded", i+1)
+		}
+	}
+
+	views := sp.resourceAlertViews(*cur)
+	if len(views) != 1 {
+		t.Fatalf("resourceAlertViews = %+v, want 1 tunnel alert", views)
+	}
+	v := views[0]
+	if v.Kind != smallModelTunnelAlertKind || v.Severity != "warn" || v.MachineID != machine.ID {
+		t.Fatalf("unexpected tunnel alert view: %+v", v)
+	}
+	if strings.Contains(v.Summary, "小模型调用失败") {
+		t.Fatalf("tunnel alert mislabeled as model failure: %q", v.Summary)
+	}
+	if !strings.Contains(v.Reason, "节点隧道断连") || !strings.Contains(v.Reason, "无需更换模型") {
+		t.Fatalf("tunnel alert reason missing expected guidance: %q", v.Reason)
+	}
+
+	// Push notification and Lark card must NOT include smallModelSwitchHash / "去换模型"
+	// (defaulting instead to the alert log deep link).
+	sp.sendNotificationsForce(true)
+	notes := waitPushNotes(t, ps, 1)
+	if notes[0].Hash == smallModelSwitchHash {
+		t.Errorf("tunnel push hash = %q, must not link to switch-model", notes[0].Hash)
+	}
+	if notes[0].Hash != "#/auto/events/logs?cat=alert" {
+		t.Errorf("tunnel push hash = %q, want alert logs deep link", notes[0].Hash)
+	}
+	card := larkCard([]notice{{
+		tone:     "error",
+		text:     notes[0].Body,
+		alertTag: notes[0].Tag,
+	}}, "http://hub.example:7788/#/collie")
+	if strings.Contains(card, "去换模型") {
+		t.Errorf("tunnel lark card must not show switch-model button: %s", card)
+	}
+
+	// Activity log must record small_model_tunnel, NOT small_model_fail.
+	var tunnelLogs, modelFailLogs int
+	for _, row := range activityRows(t, sp.db) {
+		switch row.Kind {
+		case smallModelTunnelAlertLogFail:
+			tunnelLogs++
+		case smallModelAlertLogFail:
+			modelFailLogs++
+		}
+	}
+	if tunnelLogs != 1 || modelFailLogs != 0 {
+		t.Fatalf("activity logs: tunnel=%d modelFail=%d, want 1/0", tunnelLogs, modelFailLogs)
+	}
+
+	// Mute endpoint must support small_model_tunnel.
+	muteRec := httptest.NewRecorder()
+	muteReq := httptest.NewRequest(http.MethodPost, "/api/super/resource-alert/mute",
+		strings.NewReader(`{"machine_id":"`+machine.ID+`","kind":"small_model_tunnel"}`))
+	sp.s.superMuteResourceAlert(muteRec, muteReq)
+	if muteRec.Code != http.StatusOK {
+		t.Fatalf("mute small_model_tunnel status = %d, body = %s", muteRec.Code, muteRec.Body.String())
+	}
+
+	// 2) Upstream timeout inside a healthy node must still classify as smallModelCallTimeout
+	//    (and raise small_model_fail, NOT small_model_tunnel).
+	slowUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(2 * time.Second):
+		case <-r.Context().Done():
+		}
+	}))
+	defer slowUpstream.Close()
+
+	healthyNode := &Server{node: true, home: t.TempDir(), dataDir: t.TempDir()}
+	healthyHub, healthyMachine := remoteNode(t, nil, healthyNode.NodeRoutes(), false)
+	sp.s.herdr = healthyHub
+	setSmallModelTestRuntime(h, larkxID, healthyMachine.ID, true, true)
+	h.smallModel.classifyTO = 150 * time.Millisecond
+	pSlow, err := h.smallModel.upsertProvider(SmallModelUpsert{
+		Name: "gw-slow", Protocol: smallModelProtoOpenAIChat,
+		BaseURL: slowUpstream.URL + "/v1", Models: []string{"slow-mini"}, DefaultModel: "slow-mini",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slowRule := addAlertTestSemanticRule(t, sp, "慢上游规则", pSlow.ID, "slow-mini")
+	for i := range 3 {
+		*cur = base.Add(time.Duration(10+i) * time.Minute)
+		if _, err := h.smallModel.classify(context.Background(), slowRule, ev); err == nil {
+			t.Fatalf("slow upstream call %d unexpectedly succeeded", i+1)
+		}
+	}
+
+	// Now both alerts exist independently: tunnel alert for machine + model fail for gw-slow!
+	// Wait: remoteNode reuses machine ID "mac", so the 3 node responses from healthyNode
+	// also proved the tunnel to "mac" is healthy and recovered the tunnel alert!
+	views = sp.resourceAlertViews(*cur)
+	var sawModelFail, sawTunnel bool
+	for _, item := range views {
+		if item.Kind == smallModelAlertKind && strings.Contains(item.Summary, "gw-slow") {
+			sawModelFail = true
+		}
+		if item.Kind == smallModelTunnelAlertKind {
+			sawTunnel = true
+		}
+	}
+	if !sawModelFail {
+		t.Fatalf("expected small_model_fail alert for upstream timeout, got %+v", views)
+	}
+	if sawTunnel {
+		t.Fatalf("tunnel alert should have cleared after 3 successful node round-trips, got %+v", views)
+	}
+
+	// Verify small_model_tunnel_ok recovery log was recorded.
+	var tunnelOKLogs int
+	for _, row := range activityRows(t, sp.db) {
+		if row.Kind == smallModelTunnelAlertLogOK {
+			tunnelOKLogs++
+		}
+	}
+	if tunnelOKLogs != 1 {
+		t.Fatalf("small_model_tunnel_ok logs = %d, want 1", tunnelOKLogs)
+	}
+
+	// 3) Verify tunnel timeout classification directly.
+	tunnelTimeoutErr := smallModelNodeTunnelError(context.DeadlineExceeded, "node-x", "", "")
+	if m, fail, ok := isSmallModelTunnelFailure(tunnelTimeoutErr); !ok || m != "node-x" || fail != smallModelCallTunnelTimeout {
+		t.Fatalf("tunnel timeout classification = (%q, %d, %v), want (node-x, %d, true)", m, fail, ok, smallModelCallTunnelTimeout)
+	}
+	if got := summarizeSmallModelErrorForNotice(tunnelTimeoutErr, "", ""); got != "节点隧道超时" {
+		t.Fatalf("tunnel timeout notice summary = %q, want 节点隧道超时", got)
+	}
+	// Context canceled alone must remain ignored, not a tunnel failure.
+	if _, _, ok := isSmallModelTunnelFailure(smallModelNodeTunnelError(errors.Join(context.Canceled), "node-x", "", "")); ok {
+		t.Fatal("context.Canceled must not be classified as a tunnel failure")
+	}
+}
+
+func TestSmallModelPlanBSemanticMediaResolveSkipsNodeDownload(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	enableSmallModelForTest(t, h)
+
+	var fileDownloads atomic.Int32
+	nodeAPI := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/file" {
+			fileDownloads.Add(1)
+			http.Error(w, "should not download image bytes across tunnel", http.StatusInternalServerError)
+			return
+		}
+		http.NotFound(w, r)
+	})
+	hub, machine := remoteNode(t, nil, nodeAPI, false)
+	machine.smallModelLocalImages = true
+	sp.s.herdr = hub
+	setSmallModelTestRuntime(h, larkxID, machine.ID, true, true)
+
+	cachePath := filepath.Join("/data/duomu/ext", larkxID, "data", "media-cache", strings.Repeat("e", 64))
+	attachFakeLarkxMediaPeer(t, h, machine.ID, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		if method != extproto.MInboxMedia {
+			return nil, extproto.Errorf(extproto.ErrInternal, "unexpected %s", method)
+		}
+		return extproto.Blob{Path: cachePath, Mime: "image/png", Size: 600 << 10}, nil
+	})
+
+	ref := extproto.MediaRef{ChatID: "oc_1", MessageID: "om_1", Kind: "image", Key: "img_v3_1"}
+	ev := IngressEvent{
+		Channel:   larkxID,
+		MediaRefs: []extproto.MediaRef{ref},
+	}
+	sp.resolveIngressEventMediaForSemantic(context.Background(), &ev)
+
+	if fileDownloads.Load() != 0 {
+		t.Fatalf("/api/file called %d times, want 0 (must skip Hop 1 image download)", fileDownloads.Load())
+	}
+	if len(ev.Images) != 0 {
+		t.Fatalf("ev.Images = %v, want empty (image stays on node)", ev.Images)
+	}
+	if ev.nodeImageMachine != machine.ID || len(ev.nodeImages) != 1 || ev.nodeImages[0] != cachePath {
+		t.Fatalf("node images = (%q, %v), want (%q, [%q])", ev.nodeImageMachine, ev.nodeImages, machine.ID, cachePath)
+	}
+	if len(ev.MediaRefs) != 1 || ev.MediaRefs[0] != ref {
+		t.Fatalf("ev.MediaRefs = %+v, want deferred ref preserved for downstream wake trigger", ev.MediaRefs)
+	}
+}

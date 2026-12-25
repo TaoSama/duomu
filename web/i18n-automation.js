@@ -235,6 +235,8 @@
     "log.kind.node_reconnect": ["节点重连", "Node reconnected"],
     "log.kind.small_model_fail": ["小模型异常", "Small model error"],
     "log.kind.small_model_ok": ["小模型恢复", "Small model recovered"],
+    "log.kind.small_model_tunnel": ["节点隧道异常", "Node tunnel error"],
+    "log.kind.small_model_tunnel_ok": ["节点隧道恢复", "Node tunnel recovered"],
     "log.kind.quiet_ask": ["静默代答", "Handled for you"],
     "log.kind.auto_approve": ["自动同意", "Auto-approved"],
     "log.kind.auto_trust": ["自动信任", "Auto-trusted"],

@@ -74,6 +74,7 @@ type Super struct {
 	routerSendFails           routerSendFailBook
 	leaders                   leaderBook
 	semanticSem               chan struct{}
+	semanticImgSem            chan struct{}
 	semanticWg                sync.WaitGroup
 	selfMentionTakeovers      map[string]*selfMentionTakeover
 	mediaSlotsOnce            sync.Once

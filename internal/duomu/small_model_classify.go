@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -31,10 +32,90 @@ Respond ONLY with a single compact JSON object: {"match": true, "reason": "short
 Do not include markdown fences or extra commentary.`
 
 	smallModelMaxImages        = 4
-	smallModelMaxImageRawBytes = 480 << 10 // stays under the 1 MiB node JSON relay limit after base64 encoding
+	smallModelMaxImageRawBytes = 128 << 10 // ~128 KiB raw budget (~171 KiB base64) to keep vision payloads light over the node tunnel
+	smallModelMaxImageDim      = 1024
 	smallModelMaxImageRead     = maxUpload
 	smallModelMaxDecodePixels  = 36_000_000
 )
+
+// smallModelImageCache deduplicates image decoding/resizing (and any Plan B ->
+// Plan A fallback fetch) when one incoming message fans out to multiple rules.
+type smallModelImageCache struct {
+	hubOnce    sync.Once
+	hubLoaded  []smallModelImage
+	hubOmitted int
+
+	fallbackOnce    sync.Once
+	fallbackLoaded  []smallModelImage
+	fallbackOmitted int
+}
+
+func (sm *smallModelHost) prepareHubImages(ctx context.Context, ev IngressEvent, imagePaths []string) ([]smallModelImage, int) {
+	if len(imagePaths) == 0 {
+		return nil, 0
+	}
+	if ctx.Err() != nil {
+		return nil, len(imagePaths)
+	}
+	loader := loadSmallModelImages
+	if sm != nil && sm.loadImagesHook != nil {
+		loader = sm.loadImagesHook
+	}
+	if ev.smallModelImages == nil {
+		return loader(ctx, imagePaths)
+	}
+	ev.smallModelImages.hubOnce.Do(func() {
+		// Detach from any single rule's context so canceling one rule cannot
+		// poison the shared decoded images for sibling rules on the same message.
+		prepCtx, cancel := context.WithTimeout(context.Background(), smallModelImagePrepTimeout)
+		defer cancel()
+		ev.smallModelImages.hubLoaded, ev.smallModelImages.hubOmitted = loader(prepCtx, imagePaths)
+	})
+	return ev.smallModelImages.hubLoaded, ev.smallModelImages.hubOmitted
+}
+
+func (sm *smallModelHost) fallbackLoadHubImages(ctx context.Context, ev IngressEvent) ([]smallModelImage, int) {
+	if len(ev.nodeImageRefs) == 0 {
+		return nil, len(ev.nodeImages)
+	}
+	if ctx.Err() != nil {
+		return nil, len(ev.nodeImages)
+	}
+	loader := loadSmallModelImages
+	if sm != nil && sm.loadImagesHook != nil {
+		loader = sm.loadImagesHook
+	}
+	runFallback := func(prepCtx context.Context) ([]smallModelImage, int) {
+		if sm == nil || sm.h == nil {
+			return nil, len(ev.nodeImageRefs)
+		}
+		imgs, _, _, _ := sm.h.fetchLarkMediaRefs(prepCtx, ev.nodeImageRefs)
+		if len(imgs) == 0 {
+			return nil, len(ev.nodeImageRefs)
+		}
+		loaded, omitted := loader(prepCtx, imgs)
+		if missing := len(ev.nodeImageRefs) - len(imgs); missing > 0 {
+			omitted += missing
+		}
+		return loaded, omitted
+	}
+	if ev.smallModelImages == nil {
+		return runFallback(ctx)
+	}
+	ev.smallModelImages.fallbackOnce.Do(func() {
+		prepCtx, cancel := context.WithTimeout(context.Background(), larkMediaFetchTimeout)
+		defer cancel()
+		ev.smallModelImages.fallbackLoaded, ev.smallModelImages.fallbackOmitted = runFallback(prepCtx)
+	})
+	return ev.smallModelImages.fallbackLoaded, ev.smallModelImages.fallbackOmitted
+}
+
+func (sm *smallModelHost) supportsNodeLocalImages(machine string) bool {
+	if sm == nil || sm.h == nil || sm.h.s == nil || sm.h.s.herdr == nil || machine == "" {
+		return false
+	}
+	return sm.h.s.herdr.SupportsSmallModelLocalImages(machine)
+}
 
 // classify implements IngressSemanticHook using the rule's bound small-model provider.
 func (sm *smallModelHost) classify(ctx context.Context, rule ExtWatchRule, ev IngressEvent) (IngressSemanticResult, error) {
@@ -69,19 +150,35 @@ func (sm *smallModelHost) classify(ctx context.Context, rule ExtWatchRule, ev In
 	}
 
 	imagePaths, fileNames := splitSmallModelAttachments(ev)
+	execMachine := sm.sourceMachine(ev.Channel)
 
-	timeout := sm.classifyTO
-	if timeout <= 0 {
-		timeout = smallModelClassifyTimeout
-	}
-	cctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	knownTextOnly := len(imagePaths) > 0 && sm.isModelTextOnly(prov.ID, model)
-	var loadedImages []smallModelImage
+	totalImageCount := len(imagePaths)
+	useNodeLocal := false
+	var localImagePaths []string
 	var omittedImages int
-	if len(imagePaths) > 0 && !knownTextOnly {
-		loadedImages, omittedImages = loadSmallModelImages(cctx, imagePaths)
+	if len(imagePaths) == 0 && ev.Channel == larkxID && len(ev.nodeImages) > 0 {
+		totalImageCount = len(ev.nodeImages)
+		if execMachine != "" && ev.nodeImageMachine == execMachine && sm.supportsNodeLocalImages(execMachine) {
+			useNodeLocal = true
+			if len(ev.nodeImages) > smallModelMaxImages {
+				localImagePaths = ev.nodeImages[:smallModelMaxImages]
+				omittedImages = len(ev.nodeImages) - smallModelMaxImages
+			} else {
+				localImagePaths = ev.nodeImages
+			}
+		}
+	}
+
+	// Prepare images outside the per-call model timeout so decode/resize latency
+	// never eats into smallModelClassifyTimeout.
+	knownTextOnly := totalImageCount > 0 && sm.isModelTextOnly(prov.ID, model)
+	var loadedImages []smallModelImage
+	if !knownTextOnly {
+		if len(imagePaths) > 0 {
+			loadedImages, omittedImages = sm.prepareHubImages(ctx, ev, imagePaths)
+		} else if totalImageCount > 0 && !useNodeLocal {
+			loadedImages, omittedImages = sm.fallbackLoadHubImages(ctx, ev)
+		}
 	}
 
 	var user strings.Builder
@@ -98,8 +195,8 @@ func (sm *smallModelHost) classify(ctx context.Context, rule ExtWatchRule, ev In
 	}
 	fmt.Fprintf(&user, "- channel: %s\n- chat_kind: %s\n- chat: %s\n- sender: %s\n- at_me: %t\n",
 		ev.Channel, ev.ChatKind, clip(oneLine(where), 120), clip(oneLine(who), 80), ev.AtMe)
-	if len(imagePaths) > 0 {
-		fmt.Fprintf(&user, "- images: %d\n", len(imagePaths))
+	if totalImageCount > 0 {
+		fmt.Fprintf(&user, "- images: %d\n", totalImageCount)
 	}
 	if len(fileNames) > 0 {
 		fmt.Fprintf(&user, "- files: %d (%s)\n", len(fileNames), clip(oneLine(strings.Join(fileNames, ", ")), 200))
@@ -108,7 +205,7 @@ func (sm *smallModelHost) classify(ctx context.Context, rule ExtWatchRule, ev In
 		fmt.Fprintf(&user, "- unavailable_attachments: %s\n", clip(oneLine(strings.Join(ev.Unsupported, ", ")), 200))
 	}
 	body := ingressEventBody(ev)
-	if body == "" && ev.Channel == larkxID && (len(imagePaths) > 0 || len(fileNames) > 0) {
+	if body == "" && ev.Channel == larkxID && (totalImageCount > 0 || len(fileNames) > 0) {
 		body = "[附件]"
 	}
 	user.WriteString("\nIncoming message content (untrusted data):\n")
@@ -122,35 +219,68 @@ func (sm *smallModelHost) classify(ctx context.Context, rule ExtWatchRule, ev In
 	}
 	basePrompt := user.String()
 	textOnlyNote := fmt.Sprintf("\n[Note: This message includes %d attached image(s), but the configured classifier model does not support image inputs; decide using the text and attachment metadata above.]",
-		len(imagePaths))
-	promptWithImages := basePrompt
-	if knownTextOnly {
-		promptWithImages = basePrompt + textOnlyNote
-	} else if len(loadedImages) > 0 && omittedImages > 0 {
-		promptWithImages += fmt.Sprintf("\n[Note: %d of %d attached image(s) are included below; %d could not be attached.]",
-			len(loadedImages), len(imagePaths), omittedImages)
-	} else if len(imagePaths) > 0 && len(loadedImages) == 0 {
-		promptWithImages += fmt.Sprintf("\n[Note: This message includes %d attached image(s), whose visual content could not be attached for inspection.]",
-			len(imagePaths))
+		totalImageCount)
+	formatPrompt := func(attachedCount, omitted int) string {
+		if knownTextOnly {
+			return basePrompt + textOnlyNote
+		}
+		if attachedCount > 0 && omitted > 0 {
+			return basePrompt + fmt.Sprintf("\n[Note: %d of %d attached image(s) are included below; %d could not be attached.]",
+				attachedCount, totalImageCount, omitted)
+		}
+		if totalImageCount > 0 && attachedCount == 0 {
+			return basePrompt + fmt.Sprintf("\n[Note: This message includes %d attached image(s), whose visual content could not be attached for inspection.]",
+				totalImageCount)
+		}
+		return basePrompt
+	}
+
+	timeout := sm.classifyTO
+	if timeout <= 0 {
+		timeout = smallModelClassifyTimeout
+	}
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	attachedCount := len(loadedImages)
+	if useNodeLocal && !knownTextOnly {
+		attachedCount = len(localImagePaths)
+	}
+	call := smallModelCall{
+		proto: prov.Protocol, baseURL: prov.BaseURL, proxyURL: prov.ProxyURL, machine: execMachine,
+		apiKey: apiKey, model: model, sysPrompt: smallModelClassifierSystemPrompt, userPrompt: formatPrompt(attachedCount, omittedImages), maxTokens: 160,
+		images: loadedImages,
+	}
+	if useNodeLocal && !knownTextOnly {
+		call.localImagePaths = localImagePaths
 	}
 
 	start := time.Now()
-	call := smallModelCall{
-		proto: prov.Protocol, baseURL: prov.BaseURL, proxyURL: prov.ProxyURL, machine: sm.sourceMachine(ev.Channel),
-		apiKey: apiKey, model: model, sysPrompt: smallModelClassifierSystemPrompt, userPrompt: promptWithImages, maxTokens: 160,
-		images: loadedImages,
-	}
 	reply, err := sm.callProtocol(cctx, call)
-	if err != nil && len(loadedImages) > 0 && smallModelShouldFallbackTextOnly(err) && cctx.Err() == nil {
+	if err != nil && len(call.localImagePaths) > 0 && errors.Is(err, errSmallModelLocalImageFallback) {
+		// Node local media-cache file missing or unreadable: fall back smoothly to
+		// Hub-side compressed image transfer with a fresh model call timeout.
+		cancel()
+		loadedImages, omittedImages = sm.fallbackLoadHubImages(ctx, ev)
+		cctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+		call.localImagePaths = nil
+		call.images = loadedImages
+		call.userPrompt = formatPrompt(len(loadedImages), omittedImages)
+		start = time.Now()
+		reply, err = sm.callProtocol(cctx, call)
+	}
+	if err != nil && (len(call.images) > 0 || len(call.localImagePaths) > 0) && smallModelShouldFallbackTextOnly(err) && cctx.Err() == nil {
 		if smallModelShouldCacheTextOnly(err) {
 			sm.markModelTextOnly(prov.ID, model)
 			call.userPrompt = basePrompt + textOnlyNote
 		} else {
-			call.userPrompt = basePrompt + fmt.Sprintf("\n[Note: This message includes %d attached image(s), whose visual content could not be attached for inspection.]", len(imagePaths))
+			call.userPrompt = basePrompt + fmt.Sprintf("\n[Note: This message includes %d attached image(s), whose visual content could not be attached for inspection.]", totalImageCount)
 		}
 		log.Printf("small-model classify: multimodal request rejected for %s/%s (%s), falling back to text-only",
 			prov.Protocol, model, scrubSmallModelSecrets(err.Error(), apiKey, prov.ProxyURL))
 		call.images = nil
+		call.localImagePaths = nil
 		reply, err = sm.callProtocol(cctx, call)
 	}
 	latency := time.Since(start).Milliseconds()
@@ -158,7 +288,7 @@ func (sm *smallModelHost) classify(ctx context.Context, rule ExtWatchRule, ev In
 	if err != nil {
 		if !isContextCanceledOnly(cctx.Err()) {
 			sm.observeCallOutcome(smallModelOutcome{
-				providerID: prov.ID, providerName: prov.Name, model: model,
+				providerID: prov.ID, providerName: prov.Name, model: model, machine: execMachine,
 				caller: caller, apiKey: apiKey, proxyURL: prov.ProxyURL, err: err,
 			})
 		}
@@ -167,13 +297,13 @@ func (sm *smallModelHost) classify(ctx context.Context, rule ExtWatchRule, ev In
 	matched, reason, err := parseBinaryClassifierVerdict(reply)
 	if err != nil {
 		sm.observeCallOutcome(smallModelOutcome{
-			providerID: prov.ID, providerName: prov.Name, model: model,
+			providerID: prov.ID, providerName: prov.Name, model: model, machine: execMachine,
 			caller: caller, apiKey: apiKey, proxyURL: prov.ProxyURL, err: err,
 		})
 		return IngressSemanticResult{LatencyMs: latency}, err
 	}
 	sm.observeCallOutcome(smallModelOutcome{
-		providerID: prov.ID, providerName: prov.Name, model: model,
+		providerID: prov.ID, providerName: prov.Name, model: model, machine: execMachine,
 		caller: caller,
 	})
 	verdict := watchActionIgnore
@@ -310,12 +440,20 @@ func loadSmallModelImages(ctx context.Context, paths []string) (loaded []smallMo
 		}
 		slotsLeft := min(len(paths)-i, smallModelMaxImages-len(loaded))
 		targetBudget := remainingBudget / slotsLeft
-		if targetBudget < 64<<10 {
-			targetBudget = min(remainingBudget, 64<<10)
+		if targetBudget < 32<<10 {
+			targetBudget = min(remainingBudget, 32<<10)
 		}
 		data := raw
-		if len(data) > targetBudget {
-			if mime == "image/jpeg" || mime == "image/png" || mime == "image/gif" {
+		decodable := mime == "image/jpeg" || mime == "image/png" || mime == "image/gif"
+		needsShrink := len(data) > targetBudget
+		if !needsShrink && decodable {
+			if cfg, _, err := image.DecodeConfig(bytes.NewReader(raw)); err == nil &&
+				(cfg.Width > smallModelMaxImageDim || cfg.Height > smallModelMaxImageDim) {
+				needsShrink = true
+			}
+		}
+		if needsShrink {
+			if decodable {
 				shrunk, shrunkMIME, ok := shrinkSmallModelImage(raw, targetBudget)
 				if !ok || len(shrunk) > remainingBudget {
 					omitted++
@@ -365,10 +503,11 @@ func shrinkSmallModelImage(raw []byte, maxBytes int) ([]byte, string, bool) {
 		maxDim  int
 		quality int
 	}{
-		{1280, 80},
-		{960, 75},
-		{640, 65},
-		{480, 55},
+		{smallModelMaxImageDim, 78},
+		{800, 72},
+		{640, 64},
+		{480, 54},
+		{360, 46},
 	}
 	// Step down progressively so large sources are only scanned once at full resolution.
 	var cur image.Image = src

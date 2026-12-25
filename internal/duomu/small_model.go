@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -30,13 +31,14 @@ const (
 	smallModelProtoOpenAIResponses   = "openai_responses"
 	smallModelProtoAnthropicMessages = "anthropic_messages"
 
-	smallModelKVKey           = "small_model_providers"
-	smallModelSecretsFilename = "provider-secrets.json"
-	smallModelClassifyTimeout = 15 * time.Second
-	smallModelTestTimeout     = 20 * time.Second
-	smallModelFetchTimeout    = 15 * time.Second
-	smallModelMaxRespBytes    = 1 << 20 // 1 MiB
-	smallModelMaxModels       = 200
+	smallModelKVKey            = "small_model_providers"
+	smallModelSecretsFilename  = "provider-secrets.json"
+	smallModelClassifyTimeout  = 15 * time.Second
+	smallModelImagePrepTimeout = 30 * time.Second
+	smallModelTestTimeout      = 20 * time.Second
+	smallModelFetchTimeout     = 15 * time.Second
+	smallModelMaxRespBytes     = 1 << 20 // 1 MiB
+	smallModelMaxModels        = 200
 )
 
 var (
@@ -95,11 +97,14 @@ type SmallModelTestResult struct {
 
 type smallModelHost struct {
 	h              *extHost
+	nodeDataDir    string
 	mu             sync.Mutex
 	providers      []SmallModelProvider
 	httpClient     *http.Client
 	proxyClients   map[string]*http.Client
 	textOnlyModels map[string]bool
+	localImgCache  *smallModelLocalImageCache
+	loadImagesHook func(context.Context, []string) ([]smallModelImage, int) // optional test hook
 	classifyTO     time.Duration
 }
 

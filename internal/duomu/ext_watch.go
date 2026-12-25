@@ -215,6 +215,28 @@ type IngressEvent struct {
 	// never serialized.
 	cardBody      string
 	cardBodyReady bool
+
+	// Unexported same-machine node media-cache refs and per-message decoded image
+	// cache shared across semantic rules; never serialized.
+	nodeImageMachine string
+	nodeImages       []string
+	nodeImageRefs    []extproto.MediaRef
+	smallModelImages *smallModelImageCache
+}
+
+func ingressEventHasImages(ev IngressEvent) bool {
+	if ev.Channel != larkxID {
+		return false
+	}
+	if len(ev.Images) > 0 || len(ev.nodeImages) > 0 {
+		return true
+	}
+	for _, ref := range ev.MediaRefs {
+		if ref.Kind == "image" {
+			return true
+		}
+	}
+	return false
 }
 
 var cardURLRe = regexp.MustCompile(`(?i)https?://[^\s<>()\[\]"']+`)
@@ -2227,12 +2249,24 @@ func (sp *Super) dispatchIngressPostUnlock(wake, notify bool, sem []watchSemanti
 		if sp.semanticSem == nil {
 			sp.semanticSem = make(chan struct{}, watchSemanticMaxConc)
 		}
+		if sp.semanticImgSem == nil {
+			sp.semanticImgSem = make(chan struct{}, watchSemanticImageMaxConc)
+		}
 		semCh := sp.semanticSem
+		imgSemCh := sp.semanticImgSem
 		sp.mu.Unlock()
 		runOne := func(d watchSemanticDispatch) bool {
+			// Acquire the tighter image semaphore before the general semaphore so
+			// image-bearing evaluations are capped at <=2 and can never starve
+			// text-only rules out of the remaining general slots.
+			hasImages := !parseWatchSemanticConfig(d.rule.Semantic).isDirectFilter() && ingressEventHasImages(d.event)
+			if hasImages {
+				imgSemCh <- struct{}{}
+				defer func() { <-imgSemCh }()
+			}
 			semCh <- struct{}{}
 			defer func() { <-semCh }()
-			ctx, cancel := context.WithTimeout(context.Background(), smallModelClassifyTimeout+5*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), smallModelClassifyTimeout+smallModelImagePrepTimeout)
 			defer cancel()
 			result, err := d.hook(ctx, d.rule, d.event)
 			return sp.finishSemanticDecision(d.rule, d.event, result, err)
@@ -2296,17 +2330,26 @@ func (sp *Super) dispatchIngressPostUnlock(wake, notify bool, sem []watchSemanti
 			go func(items []watchSemanticDispatch) {
 				shared := items[0].event
 				ctx, cancel := context.WithTimeout(context.Background(), larkMediaFetchTimeout)
-				sp.resolveIngressEventMedia(ctx, &shared)
+				sp.resolveIngressEventMediaForSemantic(ctx, &shared)
 				cancel()
+				imgCache := &smallModelImageCache{}
 				for i := range items {
 					items[i].event.Images = slices.Clone(shared.Images)
 					items[i].event.Files = slices.Clone(shared.Files)
 					items[i].event.Unsupported = slices.Clone(shared.Unsupported)
-					items[i].event.MediaRefs = nil
+					items[i].event.MediaRefs = slices.Clone(shared.MediaRefs)
+					items[i].event.nodeImageMachine = shared.nodeImageMachine
+					items[i].event.nodeImages = slices.Clone(shared.nodeImages)
+					items[i].event.nodeImageRefs = slices.Clone(shared.nodeImageRefs)
+					items[i].event.smallModelImages = imgCache
 				}
 				runBatch(items)
 			}(sem)
 		} else {
+			imgCache := &smallModelImageCache{}
+			for i := range sem {
+				sem[i].event.smallModelImages = imgCache
+			}
 			runBatch(sem)
 		}
 	}
