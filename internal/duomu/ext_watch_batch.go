@@ -455,6 +455,7 @@ func (sp *Super) flushWatchBatchTriggerTx(tx *sql.Tx, staged map[string]*Thread,
 	rule := b.Rule
 	latest := items[len(items)-1].Event
 	prompt := snapshotWatchPrompt(rule)
+	var filteredCtx *ContextWindow
 	if ctxWin != nil {
 		finalExcludes := make([]string, 0, len(items)*2)
 		for _, item := range items {
@@ -469,6 +470,7 @@ func (sp *Super) flushWatchBatchTriggerTx(tx *sql.Tx, staged map[string]*Thread,
 		if err != nil {
 			return nil, err
 		}
+		filteredCtx = filtered
 		prompt.Context = formatWatchContextBlock(filtered, latest.Topic != "" && latest.Topic != latest.MsgID)
 	}
 	text := prompt.formatBatch(rule.ID, b.ReplyMode, items)
@@ -478,6 +480,7 @@ func (sp *Super) flushWatchBatchTriggerTx(tx *sql.Tx, staged map[string]*Thread,
 		return nil, fmt.Errorf("watch batch %s: trigger idempotency key already exists", b.ID)
 	}
 	trig.Immediate = true
+	applyTriggerContextWindow(trig, filteredCtx)
 	attachWatchOrigin(trig, latest)
 	if latest.Channel == larkxID {
 		trig.LarkImages, trig.LarkFiles = collectWatchBatchAttachments(items)

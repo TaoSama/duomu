@@ -281,9 +281,11 @@ type Message struct {
 	At          string           `json:"at,omitempty"`
 	Quote       string           `json:"quote,omitempty"`
 	Forward     string           `json:"forward,omitempty"`
-	Thread      string           `json:"thread,omitempty"`
-	Context     []ContextMessage `json:"context,omitempty"`
-	Images      []Blob           `json:"images,omitempty"`
+	Thread             string           `json:"thread,omitempty"`
+	Context            []ContextMessage `json:"context,omitempty"`
+	ContextHasMore     bool             `json:"context_has_more,omitempty"`
+	ContextUnavailable bool             `json:"context_unavailable,omitempty"`
+	Images             []Blob           `json:"images,omitempty"`
 	Files       []Blob           `json:"files,omitempty"`
 	MediaRefs   []MediaRef       `json:"media_refs,omitempty"`
 	Unsupported []string         `json:"unsupported,omitempty"`

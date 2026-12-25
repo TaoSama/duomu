@@ -199,9 +199,10 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	}
 
 	var text, larkText string
+	var ctxWin ContextWindow
 	if requestCandidate {
 		var err error
-		text, err = h.requestText(m, c, in, reqStr)
+		text, ctxWin, err = h.requestText(m, c, in, reqStr)
 		if err != nil {
 			return InboxConv{}, nil, fmt.Errorf("read conversation context: %w", err)
 		}
@@ -290,6 +291,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		var th *Thread
 		t, th = sp.prepareTriggerLocked("ext:"+c.Ext, c.threadOf(topic), from, text, "ext:"+c.ID+":"+in.ID, "", in.ID)
 		if t != nil {
+			applyTriggerContextWindow(t, &ctxWin)
 			if larkReq != nil {
 				reqCopy := *larkReq
 				t.LarkRequest = &reqCopy

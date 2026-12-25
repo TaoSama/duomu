@@ -137,6 +137,14 @@ type larkDelivery struct {
 	cwd, instructions string
 	imagePaths        []string
 	imagesUnavailable bool
+	isDoc             bool
+}
+
+func isLarkDocTrigger(t *Trigger) bool {
+	if t == nil {
+		return false
+	}
+	return (t.LarkRequest != nil && t.LarkRequest.Doc != nil) || t.WatchOriginChatKind == "doc"
 }
 
 func (sp *Super) larkDeliveryLocked(t *Trigger) (larkDelivery, bool) {
@@ -186,7 +194,7 @@ func (sp *Super) larkDeliveryLockedWithSnapshot(t *Trigger, convSnapshot map[str
 		if req.Actor == larkMember {
 			actor = larkMember
 		}
-		d := larkDelivery{actor: actor, mode: larkRestricted}
+		d := larkDelivery{actor: actor, mode: larkRestricted, isDoc: isLarkDocTrigger(t)}
 		if t.WatchReplyMode != "" {
 			// Message rules authorize through their own configuration and reply
 			// mode: the per-conversation /ai switch and public-access grant are
@@ -199,8 +207,10 @@ func (sp *Super) larkDeliveryLockedWithSnapshot(t *Trigger, convSnapshot map[str
 				if !convSnapshot[id] {
 					return d, false
 				}
-			} else if _, ok := sp.s.ext.store.conv(id); !ok {
+			} else if c, ok := sp.s.ext.store.conv(id); !ok {
 				return d, false
+			} else if c.Kind == "doc" {
+				d.isDoc = true
 			}
 		}
 		return d, true
@@ -226,7 +236,7 @@ func (sp *Super) larkDeliveryLockedWithSnapshot(t *Trigger, convSnapshot map[str
 	if req.Actor == larkOwner {
 		return larkDelivery{actor: larkOwner, mode: larkOwner}, true
 	}
-	d := larkDelivery{actor: larkUnknown, mode: larkRestricted}
+	d := larkDelivery{actor: larkUnknown, mode: larkRestricted, isDoc: isLarkDocTrigger(t)}
 	if req.Actor == larkMember {
 		d.actor = larkMember
 	}
@@ -237,6 +247,9 @@ func (sp *Super) larkDeliveryLockedWithSnapshot(t *Trigger, convSnapshot map[str
 	c, ok := sp.s.ext.store.conv(id)
 	if !ok {
 		return d, false
+	}
+	if c.Kind == "doc" {
+		d.isDoc = true
 	}
 	if c.larkPublic() && c.LarkPublicEpoch == req.PublicEpoch {
 		if d.actor == larkMember && c.AllowDangerous && req.Grant != 0 && req.Grant == c.LarkGrant {
@@ -335,6 +348,9 @@ func (d larkDelivery) writePromptForAnchor(b *strings.Builder, t *Trigger, ancho
 			fmt.Fprintf(b, "需要取回长正文时，只用 `%s show <事件ID>` 读取本轮事件（%s）。\n", bin, strings.Join(memberIDs, " / "))
 		} else {
 			fmt.Fprintf(b, "需要取回长正文时，只用 `%s show %s` 读取当前事件。\n", bin, anchorID)
+		}
+		if !d.isDoc && !isLarkDocTrigger(t) {
+			fmt.Fprintf(b, "如需查看本会话更早历史（受限范围最多 2 页 / 7 天），运行 `%s context --re %s`。\n", bin, anchorID)
 		}
 	}
 	b.WriteString("在群聊里，查不到或无法核实答案时，直接告诉提问人。不要替提问人向其他群友追问或 @ 他们，包括在最终答复里。\n")

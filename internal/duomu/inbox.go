@@ -58,6 +58,8 @@ type incomingMsg struct {
 	LarkMessage               extproto.LarkMessage
 	Text, Quote               string
 	Context                   []extproto.ContextMessage
+	ContextHasMore            bool
+	ContextUnavailable        bool
 	Preview                   string
 	View                      *extproto.MessageView
 	At                        time.Time
@@ -202,7 +204,7 @@ func (h *extHost) received(ctx context.Context, r *extRun, m extproto.Message) e
 		}
 	}
 	in := incomingMsg{Chat: m.ChatID, ChatName: m.Chat, ChatKind: m.ChatKind, Muted: m.Muted, Folded: m.Folded, TopicGroup: m.TopicGroup, Tags: m.ChatTags, AtMe: m.AtMe, Avatar: m.ChatAvatar, SenderAvatar: m.SenderAvatar, ID: m.ID, Sender: m.Sender,
-		SenderName: m.SenderName, Owner: m.Owner != nil && *m.Owner, Mention: m.Mention, Mentions: m.Mentions, Topic: m.Thread, RootID: m.RootID, LarkMessage: m.LarkMessage, Text: m.Text, Quote: m.Quote, Context: m.Context, At: at, Live: true, Updated: m.Updated,
+		SenderName: m.SenderName, Owner: m.Owner != nil && *m.Owner, Mention: m.Mention, Mentions: m.Mentions, Topic: m.Thread, RootID: m.RootID, LarkMessage: m.LarkMessage, Text: m.Text, Quote: m.Quote, Context: m.Context, ContextHasMore: m.ContextHasMore, ContextUnavailable: m.ContextUnavailable, At: at, Live: true, Updated: m.Updated,
 		BindingEpoch: bindingEpoch, Addressed: m.Addressed, OtherMention: m.OtherMention, HumanSender: m.HumanSender,
 		Unsupported: m.Unsupported, Preview: m.Preview, View: m.View, MediaRefs: mediaRefs, rawImages: m.Images, rawFiles: m.Files}
 	if r.man.ID == larkBotID && h.acceptLarkBotPersonalChallenge(in) {

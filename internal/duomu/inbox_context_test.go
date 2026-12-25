@@ -245,7 +245,7 @@ func TestExtRequestLocalHistoryFallbackSkipsRecalled(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	text, err := h.requestText(man, conv, incomingMsg{ID: "3", Chat: "c1", Owner: true, At: now, Text: "/ai 查一下"}, "查一下")
+	text, _, err := h.requestText(man, conv, incomingMsg{ID: "3", Chat: "c1", Owner: true, At: now, Text: "/ai 查一下"}, "查一下")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,7 +379,7 @@ func TestExtRequestLocalHistoryFallbackExcludesMessagesAfterRequestAt(t *testing
 			t.Fatal(err)
 		}
 	}
-	text, err := h.requestText(man, conv, incomingMsg{ID: "9", Chat: "c1", Owner: true, At: reqAt, Text: "/ai 查一下"}, "查一下")
+	text, _, err := h.requestText(man, conv, incomingMsg{ID: "9", Chat: "c1", Owner: true, At: reqAt, Text: "/ai 查一下"}, "查一下")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -505,7 +505,7 @@ func TestExtRequestLocalFallbackForTopicGroupRootEnforcesGroupTimelineBudget(t *
 				}
 			}
 			topicGroup := true
-			text, err := h.requestText(man, conv, incomingMsg{
+			text, _, err := h.requestText(man, conv, incomingMsg{
 				ID: "93", Chat: "tg_fb", ChatKind: chatGroup, TopicGroup: &topicGroup,
 				Topic: tc.topic, RootID: "93", Owner: true, At: reqAt, Text: "/ai 梳理近况",
 			}, "梳理近况")
@@ -525,6 +525,280 @@ func TestExtRequestLocalFallbackForTopicGroupRootEnforcesGroupTimelineBudget(t *
 			}
 			if got := len([]rune(strings.TrimSuffix(timelinePart, "\n"))); got > extGroupTimelineChars {
 				t.Fatalf("timeline runes = %d, exceeded %d", got, extGroupTimelineChars)
+			}
+		})
+	}
+}
+
+func TestInboxIngestPersistsContextWindowFlags(t *testing.T) {
+	now := time.Now()
+	man := fakeManifest("fakew", "receive")
+	man.Defaults.Conversations = ""
+
+	makeSupplied := func(n int) []extproto.ContextMessage {
+		out := make([]extproto.ContextMessage, 0, n)
+		for i := 0; i < n; i++ {
+			out = append(out, extproto.ContextMessage{
+				ID:         fmt.Sprintf("sup_%d", i),
+				SenderName: "同事甲",
+				Text:       fmt.Sprintf("历史消息 %d", i),
+				At:         now.Add(-time.Duration(n-i+1) * time.Minute).Format(time.RFC3339),
+			})
+		}
+		return out
+	}
+
+	for _, tc := range []struct {
+		name            string
+		seedLocal       func(t *testing.T, h *extHost, convID string)
+		supplied        []extproto.ContextMessage
+		wantHasMore     bool
+		wantUnavailable bool
+	}{
+		{
+			name:        "supplied_exceeds_msg_budget",
+			supplied:    makeSupplied(extContextMsgs + 2),
+			wantHasMore: true,
+		},
+		{
+			name: "local_exceeds_msg_budget",
+			seedLocal: func(t *testing.T, h *extHost, cid string) {
+				for i := 0; i < extContextMsgs+2; i++ {
+					if _, err := putInboxMsg(h.store.db, InboxMsg{
+						ID: fmt.Sprintf("loc_%d", i), Conv: cid,
+						At:         now.Add(-time.Duration(extContextMsgs+3-i) * time.Minute),
+						SenderName: "同事甲", Text: fmt.Sprintf("本地消息 %d", i),
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
+			wantHasMore: true,
+		},
+		{
+			name: "local_older_than_24h_cutoff",
+			seedLocal: func(t *testing.T, h *extHost, cid string) {
+				for _, m := range []InboxMsg{
+					{ID: "old_30h", Conv: cid, At: now.Add(-30 * time.Hour), SenderName: "同事甲", Text: "两天前的有效历史"},
+					{ID: "recent_5m", Conv: cid, At: now.Add(-5 * time.Minute), SenderName: "同事甲", Text: "刚才的短消息"},
+				} {
+					if _, err := putInboxMsg(h.store.db, m); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
+			wantHasMore: true,
+		},
+		{
+			name:     "short_supplied_complete",
+			supplied: makeSupplied(2),
+		},
+		{
+			name: "short_local_complete_ignores_recalled_older",
+			seedLocal: func(t *testing.T, h *extHost, cid string) {
+				for _, m := range []InboxMsg{
+					{ID: "old_recalled", Conv: cid, At: now.Add(-30 * time.Hour), SenderName: "同事甲", Text: "撤回了一条消息", View: &extproto.MessageView{Kind: "recalled"}},
+					{ID: "recent_1", Conv: cid, At: now.Add(-5 * time.Minute), SenderName: "同事甲", Text: "第一条"},
+					{ID: "recent_2", Conv: cid, At: now.Add(-2 * time.Minute), SenderName: "同事甲", Text: "第二条"},
+				} {
+					if _, err := putInboxMsg(h.store.db, m); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, h, _ := newExtTestHub(t)
+			chat := "chat-" + tc.name
+			cid := convID(man.ID, chat)
+			if tc.seedLocal != nil {
+				tc.seedLocal(t, h, cid)
+			}
+			in := incomingMsg{
+				ID:       "msg-" + tc.name,
+				Chat:     chat,
+				ChatKind: "dm",
+				Owner:    true,
+				Live:     true,
+				At:       now,
+				Text:     "/ai 检查上文状态",
+				Context:  tc.supplied,
+			}
+			_, tr, err := h.fileIncoming(man, in)
+			if err != nil || tr == nil {
+				t.Fatalf("real fileIncoming failed: tr=%+v err=%v", tr, err)
+			}
+			if tr.ContextHasMore != tc.wantHasMore || tr.ContextUnavailable != tc.wantUnavailable {
+				t.Fatalf("in-memory trigger flags = (%v, %v), want (%v, %v)",
+					tr.ContextHasMore, tr.ContextUnavailable, tc.wantHasMore, tc.wantUnavailable)
+			}
+
+			raw, err := json.Marshal(tr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(string(raw), `"context_has_more":true`); got != tc.wantHasMore {
+				t.Fatalf("json context_has_more presence = %v, want %v; raw=%s", got, tc.wantHasMore, raw)
+			}
+			if got := strings.Contains(string(raw), `"context_unavailable":true`); got != tc.wantUnavailable {
+				t.Fatalf("json context_unavailable presence = %v, want %v; raw=%s", got, tc.wantUnavailable, raw)
+			}
+			var decoded Trigger
+			if err := json.Unmarshal(raw, &decoded); err != nil {
+				t.Fatal(err)
+			}
+			if decoded.ContextHasMore != tc.wantHasMore || decoded.ContextUnavailable != tc.wantUnavailable {
+				t.Fatalf("json round-trip flags = (%v, %v), want (%v, %v)",
+					decoded.ContextHasMore, decoded.ContextUnavailable, tc.wantHasMore, tc.wantUnavailable)
+			}
+
+			reloaded, err := triggerByID(sp.db, tr.ID)
+			if err != nil || reloaded == nil {
+				t.Fatalf("triggerByID(%s) = %+v, %v", tr.ID, reloaded, err)
+			}
+			if reloaded.ContextHasMore != tc.wantHasMore || reloaded.ContextUnavailable != tc.wantUnavailable {
+				t.Fatalf("db persisted trigger flags = (%v, %v), want (%v, %v)",
+					reloaded.ContextHasMore, reloaded.ContextUnavailable, tc.wantHasMore, tc.wantUnavailable)
+			}
+
+			prompt := sp.deliveryPrompt(routerName, "duomu", []*Trigger{reloaded}, larkDelivery{}, false, 120)
+			wantHint := fmt.Sprintf("  （以上为近期上文；需查更早记录运行：`duomu context --re %s`）\n", reloaded.ID)
+			if tc.wantHasMore {
+				if strings.Count(prompt, wantHint) != 1 {
+					t.Fatalf("expected 1 has_more hint in delivery prompt:\n%s", prompt)
+				}
+			} else if strings.Contains(prompt, "context --re") {
+				t.Fatalf("unexpected context hint in complete-history delivery prompt:\n%s", prompt)
+			}
+		})
+	}
+}
+
+func TestExtReceivePropagatesAdapterContextHasMoreAndUnavailable(t *testing.T) {
+	now := time.Now()
+	makeCtx := func(n int) []map[string]any {
+		out := make([]map[string]any, 0, n)
+		for i := 0; i < n; i++ {
+			out = append(out, map[string]any{
+				"id":          fmt.Sprintf("ad_%d", i),
+				"sender_name": "同事甲",
+				"text":        fmt.Sprintf("适配器历史 %d", i),
+				"at":          now.Add(-time.Duration(n-i+1) * time.Minute).Format(time.RFC3339),
+			})
+		}
+		return out
+	}
+
+	for _, tc := range []struct {
+		name               string
+		context            []map[string]any
+		contextHasMore     bool
+		contextUnavailable bool
+		seedLocal          bool
+		wantHasMore        bool
+		wantUnavailable    bool
+	}{
+		{
+			name:           "adapter_capped_10_items_with_has_more",
+			context:        makeCtx(extContextMsgs),
+			contextHasMore: true,
+			wantHasMore:    true,
+		},
+		{
+			name:               "adapter_unavailable_no_local_fallback",
+			contextUnavailable: true,
+			wantUnavailable:    true,
+		},
+		{
+			name:               "adapter_unavailable_rescued_by_local_fallback",
+			contextUnavailable: true,
+			seedLocal:          true,
+		},
+		{
+			name: "normal_empty_history",
+		},
+		{
+			name:    "normal_short_complete_history",
+			context: makeCtx(2),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, h, _ := newExtTestHub(t)
+			man := fakeManifest("fakew", "receive")
+			man.Defaults.Conversations = ""
+			chat := "ad_chat_" + tc.name
+			if tc.seedLocal {
+				if _, err := putInboxMsg(h.store.db, InboxMsg{
+					ID: "loc_rescue", Conv: convID(man.ID, chat),
+					At: now.Add(-2 * time.Minute), SenderName: "同事甲", Text: "本地兜底上文",
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			msg := map[string]any{
+				"id":        "req_" + tc.name,
+				"chat_id":   chat,
+				"chat":      "测试私聊",
+				"chat_kind": "dm",
+				"owner":     true,
+				"at":        now.Format(time.RFC3339),
+				"text":      "/ai 帮我核对上文",
+			}
+			if len(tc.context) > 0 {
+				msg["context"] = tc.context
+			}
+			if tc.contextHasMore {
+				msg["context_has_more"] = true
+			}
+			if tc.contextUnavailable {
+				msg["context_unavailable"] = true
+			}
+			payload, err := json.Marshal(map[string]any{"message": msg})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := &extRun{h: h, man: man}
+			if _, err := r.handle(t.Context(), extproto.MChannelReceive, payload); err != nil {
+				t.Fatal(err)
+			}
+			triggers := extTriggers(sp, "ext:fakew")
+			if len(triggers) != 1 {
+				t.Fatalf("received %d triggers, want 1", len(triggers))
+			}
+			tr := triggers[0]
+			if tr.ContextHasMore != tc.wantHasMore || tr.ContextUnavailable != tc.wantUnavailable {
+				t.Fatalf("trigger flags = (%v, %v), want (%v, %v)",
+					tr.ContextHasMore, tr.ContextUnavailable, tc.wantHasMore, tc.wantUnavailable)
+			}
+			reloaded, err := triggerByID(sp.db, tr.ID)
+			if err != nil || reloaded == nil {
+				t.Fatalf("triggerByID(%s) = %+v, %v", tr.ID, reloaded, err)
+			}
+			if reloaded.ContextHasMore != tc.wantHasMore || reloaded.ContextUnavailable != tc.wantUnavailable {
+				t.Fatalf("reloaded flags = (%v, %v), want (%v, %v)",
+					reloaded.ContextHasMore, reloaded.ContextUnavailable, tc.wantHasMore, tc.wantUnavailable)
+			}
+			if tc.seedLocal && !strings.Contains(reloaded.Text, "本地兜底上文") {
+				t.Fatalf("local fallback rescue missing prior message:\n%s", reloaded.Text)
+			}
+
+			prompt := sp.deliveryPrompt(routerName, "duomu", []*Trigger{reloaded}, larkDelivery{}, false, 120)
+			hasMoreLine := fmt.Sprintf("  （以上为近期上文；需查更早记录运行：`duomu context --re %s`）\n", reloaded.ID)
+			unavailLine := fmt.Sprintf("  （未能自动拉取近期上文；可稍后运行：`duomu context --re %s`）\n", reloaded.ID)
+			switch {
+			case tc.wantHasMore:
+				if strings.Count(prompt, hasMoreLine) != 1 || strings.Contains(prompt, "未能自动拉取近期上文") {
+					t.Fatalf("expected 1 has_more hint line:\n%s", prompt)
+				}
+			case tc.wantUnavailable:
+				if strings.Count(prompt, unavailLine) != 1 || strings.Contains(prompt, "以上为近期上文") {
+					t.Fatalf("expected 1 unavailable hint line:\n%s", prompt)
+				}
+			default:
+				if strings.Contains(prompt, "context --re") {
+					t.Fatalf("expected 0 hint lines:\n%s", prompt)
+				}
 			}
 		})
 	}

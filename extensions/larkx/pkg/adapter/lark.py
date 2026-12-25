@@ -719,12 +719,13 @@ class Feishu(FeishuConversations, FeishuSending):
         fut.add_done_callback(done)
 
     def _deliver_body(self, msg, on_message, enrich_context=True, release_slot=False, deadline=None,
-                      allow_emoji_fetch=True):
+                      allow_emoji_fetch=True, context_unavailable=False):
         try:
             if enrich_context and (self._stopping.is_set() or (deadline is not None and time.monotonic() >= deadline)):
                 enrich_context = False
+                context_unavailable = not self._stopping.is_set()
             self.normalize(msg, enrich_context=enrich_context, deadline=deadline, _on_message=on_message,
-                           allow_emoji_fetch=allow_emoji_fetch)
+                           allow_emoji_fetch=allow_emoji_fetch, context_unavailable=context_unavailable)
         except Exception as e:
             log.warning("message %s: %s", msg.get("msg_id"), e)
         finally:
@@ -744,7 +745,8 @@ class Feishu(FeishuConversations, FeishuSending):
             self._quick(msg, got)
         except Exception as e:
             log.warning("marking %s: %s", msg.get("msg_id"), e)
-        if time.monotonic() < deadline and request_context.may_enrich(self, msg):
+        is_candidate = request_context.may_enrich(self, msg)
+        if time.monotonic() < deadline and is_candidate:
             future = None
             with self._mu:
                 if not self._stopping.is_set():
@@ -762,9 +764,13 @@ class Feishu(FeishuConversations, FeishuSending):
             if future is not None:
                 self._watch_inflight_request(future)
                 return
-        self._deliver_body(msg, on_message, enrich_context=False, allow_emoji_fetch=False)
+        self._deliver_body(
+            msg, on_message, enrich_context=False, allow_emoji_fetch=False,
+            context_unavailable=is_candidate and not self._stopping.is_set(),
+        )
 
-    def normalize(self, msg, *, enrich_context=True, deadline=None, _on_message=None, allow_emoji_fetch=True):
+    def normalize(self, msg, *, enrich_context=True, deadline=None, _on_message=None, allow_emoji_fetch=True,
+                  context_unavailable=False):
         """An upstream push message as the host's channel.receive message, or None."""
         mid, chat, sender = str(msg.get("msg_id") or ""), str(msg.get("chat_id") or ""), str(msg.get("from_id") or "")
         mtype = msg.get("msg_type")
@@ -905,6 +911,8 @@ class Feishu(FeishuConversations, FeishuSending):
                     self, msg, out, media_seen, topic_mode=topic_mode,
                     deadline=deadline, stop_event=self._stopping,
                 )
+            elif context_unavailable and mtype in (richtext.MSG_POST, MSG_TEXT) and request_context.is_candidate_request(self, msg, out):
+                out["context_unavailable"] = True
         if sender and (avatar := self.user_pictures(chat, [sender]).get(sender)):
             out["sender_avatar"] = avatar
         out["sender_name"] = self.user_name(sender, chat)

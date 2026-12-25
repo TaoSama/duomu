@@ -228,6 +228,11 @@ func (sp *Super) deliveryPromptWithTail(target, bin string, list []*Trigger, lar
 			}
 		}
 		writeDeliveryText(&b, t, target, bin, text, lark.mode != "")
+		if t.ContextHasMore {
+			fmt.Fprintf(&b, "  （以上为近期上文；需查更早记录运行：`%s context --re %s`）\n", bin, t.ID)
+		} else if t.ContextUnavailable {
+			fmt.Fprintf(&b, "  （未能自动拉取近期上文；可稍后运行：`%s context --re %s`）\n", bin, t.ID)
+		}
 		if !coalescedWatch || i == len(list)-1 {
 			lark.writeRequestImages(&b)
 		}

@@ -179,6 +179,27 @@ def may_enrich(adapter, msg):
         return False
 
 
+def is_candidate_request(adapter, msg, out):
+    """Return True when msg/out is a fresh non-deferred candidate request eligible for context enrichment."""
+    p2p = msg.get("chat_type") == CHAT_P2P
+    deferred = adapter.defer_group and not p2p
+    if out.get("updated") or adapter.ignored or deferred or not _candidate(adapter, out):
+        return False
+    return not is_stale(msg)
+
+
+def _fetch_recent_chat(adapter, chat):
+    """Fetch recent chat rows plus upstream pagination has_more while respecting history.recent test stubs."""
+    hist = adapter.history
+    if "recent" in getattr(hist, "__dict__", {}):
+        return hist.recent(chat), False
+    if hasattr(hist, "page"):
+        rows, meta, _ = hist.page(chat)
+        has_more = bool(isinstance(meta, dict) and str(meta.get("next") or "").strip())
+        return rows, has_more
+    return hist.recent(chat), False
+
+
 def enrich(adapter, msg, out, media_seen=None, *, topic_mode=False, deadline=None, stop_event=None):
     """Recover a complete quote and conversation/topic history without losing the push on failure."""
     try:
@@ -189,6 +210,8 @@ def enrich(adapter, msg, out, media_seen=None, *, topic_mode=False, deadline=Non
         # would drop the push forever; deliver the original message instead.
         # Log the stable error class only: structural accessors never embed
         # tokens or raw payloads in the exception type name.
+        if not out.get("context") and is_candidate_request(adapter, msg, out):
+            out["context_unavailable"] = True
         log.warning("request context enrich failed mid=%s: %s",
                     str(msg.get("msg_id") or ""), type(exc).__name__)
 
@@ -259,10 +282,7 @@ def _clear_quote(adapter, out, chat, parent, *, forget_recalled=False, no_trace=
 
 def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False, deadline=None, stop_event=None):
     p2p = msg.get("chat_type") == CHAT_P2P
-    deferred = adapter.defer_group and not p2p
-    if out.get("updated") or adapter.ignored or deferred or not _candidate(adapter, out):
-        return
-    if is_stale(msg):
+    if not is_candidate_request(adapter, msg, out):
         return
     if stop_event is None:
         stop_event = getattr(adapter, "_stopping", None)
@@ -271,6 +291,8 @@ def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False, deadline=No
     if deadline is None:
         deadline = time.monotonic() + REQUEST_CONTEXT_TIMEOUT
     if time.monotonic() >= deadline:
+        if str(msg.get("chat_id") or ""):
+            out["context_unavailable"] = True
         return
 
     M = adapter.U.L.entities.Message
@@ -284,6 +306,9 @@ def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False, deadline=No
     in_topic = bool(root and root != mid and adapter.group_topics)
     topic_rows = []
     chat_rows = []
+    topic_failed = False
+    chat_failed = False
+    chat_upstream_has_more = False
     quoted = None
     quoted_from_comments = False
     quoted_raw = None
@@ -297,7 +322,7 @@ def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False, deadline=No
         topic_fut = _submit_bounded(
             lambda: adapter.native_inbox.comments(chat, tid or root, root)
         )
-        chat_fut = _submit_bounded(lambda: adapter.history.recent(chat)) if (topic_mode and chat) else None
+        chat_fut = _submit_bounded(lambda: _fetch_recent_chat(adapter, chat)) if (topic_mode and chat) else None
         ok_topic, res_topic = _await_bounded(topic_fut, deadline, "topic context", mid, stop_event=stop_event)
         if ok_topic and res_topic is not None:
             topic_rows = res_topic
@@ -307,20 +332,26 @@ def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False, deadline=No
                     quoted = hit
                     quoted_from_comments = True
                     parent_seen = True
+        else:
+            topic_failed = True
         if chat_fut is not None:
             ok_chat, res_chat = _await_bounded(chat_fut, deadline, "group timeline context", mid, stop_event=stop_event)
             if ok_chat and res_chat is not None:
-                chat_rows = res_chat
+                chat_rows, chat_upstream_has_more = res_chat
+            else:
+                chat_failed = True
     elif chat:
-        chat_fut = _submit_bounded(lambda: adapter.history.recent(chat))
+        chat_fut = _submit_bounded(lambda: _fetch_recent_chat(adapter, chat))
         ok_chat, res_chat = _await_bounded(chat_fut, deadline, "chat context", mid, stop_event=stop_event)
         if ok_chat and res_chat is not None:
-            chat_rows = res_chat
+            chat_rows, chat_upstream_has_more = res_chat
             if parent and not parent_seen:
                 hit = next((row for row in chat_rows if str(row.get("id") or "") == parent), None)
                 if hit is not None:
                     quoted = hit
                     parent_seen = True
+        else:
+            chat_failed = True
 
     if parent and not parent_seen and time.monotonic() < deadline and not (stop_event and stop_event.is_set()):
         def fetch_quote():
@@ -385,6 +416,8 @@ def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False, deadline=No
         cur_ms=cur_ms, cur_id=mid, cur_pos=cur_pos,
     ) if in_topic else []
 
+    context_has_more = False
+    context_unavailable = False
     if in_topic:
         context = _context_rows(eligible_topic_rows, mid, quoted_id)
         if chat_rows:
@@ -395,35 +428,47 @@ def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False, deadline=No
                 rid = str(row.get("id") or "")
                 if rid:
                     excluded.add(rid)
-            timeline = _chat_context_rows(
+            timeline, timeline_has_more = _chat_context_rows(
                 chat_rows, excluded, M=M, adapter=adapter, chat=chat, exclude_root=root, p2p=False, topic_mode=True,
                 cur_ms=cur_ms, cur_id=mid, cur_pos=cur_pos, max_msgs=GROUP_TIMELINE_MSGS,
                 max_chars=GROUP_TIMELINE_CHARS, row_chars=GROUP_TIMELINE_ROW_CHARS,
                 scope="chat", max_age=GROUP_TIMELINE_MAX_AGE,
             )
             context.extend(timeline)
+            context_has_more = timeline_has_more or chat_upstream_has_more
+        elif chat_upstream_has_more:
+            context_has_more = True
+        context_unavailable = topic_failed
     elif topic_mode:
         excluded = {mid}
         if quoted_id:
             excluded.add(quoted_id)
-        context = _chat_context_rows(
+        context, chat_has_more = _chat_context_rows(
             chat_rows, excluded, M=M, adapter=adapter, chat=chat, exclude_root="", p2p=False, topic_mode=True,
             cur_ms=cur_ms, cur_id=mid, cur_pos=cur_pos, max_msgs=GROUP_TIMELINE_MSGS,
             max_chars=GROUP_TIMELINE_CHARS, row_chars=GROUP_TIMELINE_ROW_CHARS,
             scope="chat", max_age=GROUP_TIMELINE_MAX_AGE,
         )
+        context_has_more = chat_has_more or chat_upstream_has_more
+        context_unavailable = chat_failed
     else:
         excluded = {mid}
         if quoted_id:
             excluded.add(quoted_id)
-        context = _chat_context_rows(
+        context, chat_has_more = _chat_context_rows(
             chat_rows, excluded, M=M, adapter=adapter, chat=chat, exclude_root="", p2p=p2p, topic_mode=False,
             cur_ms=cur_ms, cur_id=mid, cur_pos=cur_pos, max_msgs=CHAT_CONTEXT_MSGS,
             max_chars=CHAT_CONTEXT_CHARS, row_chars=CHAT_CONTEXT_ROW_CHARS,
             scope="", max_age=0,
         )
+        context_has_more = chat_has_more or chat_upstream_has_more
+        context_unavailable = chat_failed
     if context:
         out["context"] = context
+    if context_has_more:
+        out["context_has_more"] = True
+    if context_unavailable:
+        out["context_unavailable"] = True
     _collect_context_media_refs(
         out, [out, quoted, *reversed(eligible_topic_rows)], media_seen,
         M=M, adapter=adapter, chat=chat,
@@ -663,6 +708,7 @@ def _chat_context_rows(rows, excluded, *, M, adapter, chat, exclude_root, p2p, t
                        max_msgs, max_chars, row_chars, scope, max_age=0):
     eligible = []
     seen = set(excluded)
+    omitted_older = False
     for row in rows:
         if _is_recalled(row, M, adapter=adapter, chat=chat) or _is_system(row):
             continue
@@ -678,6 +724,10 @@ def _chat_context_rows(rows, excluded, *, M, adapter, chat, exclude_root, p2p, t
         if not p2p and not topic_mode and _is_other_topic_reply(row):
             continue
         if not _time_allowed(row, cur_ms=cur_ms, cur_id=cur_id, cur_pos=cur_pos, max_age=max_age):
+            if max_age > 0 and _row_text(row) and _time_allowed(
+                row, cur_ms=cur_ms, cur_id=cur_id, cur_pos=cur_pos, max_age=0,
+            ):
+                omitted_older = True
             continue
         row_at = str(row.get("at") or "")
         text = _row_text(row)
@@ -709,7 +759,8 @@ def _chat_context_rows(rows, excluded, *, M, adapter, chat, exclude_root, p2p, t
             item["scope"] = scope
         picked.append(item)
     picked.reverse()
-    return picked
+    has_more = omitted_older or len(picked) < len(eligible)
+    return picked, has_more
 
 
 def _row_text(row):

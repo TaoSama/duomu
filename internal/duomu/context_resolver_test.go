@@ -348,7 +348,7 @@ func TestExtRequestLocalFallbackSurvivesConsecutiveHandedTurns(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	text, err := h.requestText(man, conv, incomingMsg{
+	text, _, err := h.requestText(man, conv, incomingMsg{
 		ID: "turn2", Chat: "dm_seq", Owner: true, At: now, Text: "/ai 按刚才说的继续",
 	}, "按刚才说的继续")
 	if err != nil {
@@ -1974,5 +1974,260 @@ func TestInboxDraftMergePreservesStoredEditsAndViewOverStaleLive(t *testing.T) {
 		if strings.Contains(trig.Text, stale) {
 			t.Errorf("draft prompt allowed stale copy %q to overwrite edit:\n%s", stale, trig.Text)
 		}
+	}
+}
+
+func TestWatchSingleAndBatchContextHintsEndToEnd(t *testing.T) {
+	now := time.Date(2026, 12, 26, 2, 30, 0, 0, time.Local)
+
+	for _, tc := range []struct {
+		name            string
+		rpc             func(chat string) (any, error)
+		wantHasMore     bool
+		wantUnavailable bool
+	}{
+		{
+			name: "has_more_via_cursor",
+			rpc: func(chat string) (any, error) {
+				return extproto.InboxRecentResult{
+					Messages: []extproto.Message{
+						{ID: "h1", ChatID: chat, SenderName: "同事甲", Text: "刚才的上一条", At: now.Add(-3 * time.Minute).Format(time.RFC3339)},
+						{ID: "h2", ChatID: chat, SenderName: "同事甲", Text: "最近一条", At: now.Add(-1 * time.Minute).Format(time.RFC3339)},
+					},
+					History: &extproto.InboxHistory{Next: "m:older"},
+				}, nil
+			},
+			wantHasMore: true,
+		},
+		{
+			name: "has_more_via_budget",
+			rpc: func(chat string) (any, error) {
+				msgs := make([]extproto.Message, 0, watchContextDMMaxMsgs+2)
+				for i := 0; i < watchContextDMMaxMsgs+2; i++ {
+					msgs = append(msgs, extproto.Message{
+						ID: fmt.Sprintf("b%d", i), ChatID: chat, SenderName: "同事甲",
+						Text: fmt.Sprintf("DM上文 %d", i),
+						At:   now.Add(-time.Duration(watchContextDMMaxMsgs+3-i) * time.Minute).Format(time.RFC3339),
+					})
+				}
+				return extproto.InboxRecentResult{Messages: msgs}, nil
+			},
+			wantHasMore: true,
+		},
+		{
+			name: "unavailable_live_error",
+			rpc: func(string) (any, error) {
+				return nil, errors.New("simulated live rpc outage")
+			},
+			wantUnavailable: true,
+		},
+		{
+			name: "short_complete",
+			rpc: func(chat string) (any, error) {
+				return extproto.InboxRecentResult{
+					Messages: []extproto.Message{
+						{ID: "s1", ChatID: chat, SenderName: "同事甲", Text: "简短消息1", At: now.Add(-3 * time.Minute).Format(time.RFC3339)},
+						{ID: "s2", ChatID: chat, SenderName: "同事甲", Text: "简短消息2", At: now.Add(-1 * time.Minute).Format(time.RFC3339)},
+					},
+				}, nil
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, h, _ := newExtTestHub(t)
+			sp.nowFn = func() time.Time { return now }
+			chat := "dm_hint_" + tc.name
+			conv := InboxConv{ID: convID(larkxID, chat), Ext: larkxID, Chat: chat, Name: "同事甲", Kind: "dm", On: true}
+			seedContextConv(t, h, conv)
+			attachTestLarkxPeer(t, h, func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+				if method != extproto.MInboxRecent {
+					return nil, errors.New("unexpected rpc " + method)
+				}
+				return tc.rpc(chat)
+			})
+
+			singleRule := &ExtWatchRule{
+				ID: "w_single_" + tc.name, Kind: watchKindRule, Name: "单条看守", Action: watchActionSemantic, Enabled: true,
+				Filter: WatchFilter{Channel: larkxID, Scopes: []string{watchScopeDM}},
+				Semantic: sanitizeWatchSemanticMap(map[string]any{
+					"provider_id":   "p1",
+					"filter_prompt": "需要回复",
+					"reply_mode":    watchReplyModeApproval,
+				}),
+			}
+			batchRule := &ExtWatchRule{
+				ID: "w_batch_" + tc.name, Kind: watchKindRule, Name: "合批看守", Action: watchActionSemantic, Enabled: true,
+				Filter: WatchFilter{Channel: larkxID, Scopes: []string{watchScopeDM}},
+				Semantic: sanitizeWatchSemanticMap(map[string]any{
+					"provider_id":   "p1",
+					"filter_prompt": "需要回复",
+					"reply_mode":    watchReplyModeApproval,
+				}),
+				WakePolicy: &WatchWakePolicy{Batch: WatchBatchPolicy{Mode: watchBatchModeQuiet, Quiet: "10s", MaxWait: "20s"}},
+			}
+			sp.mu.Lock()
+			sp.watches = append(sp.watches, singleRule, batchRule)
+			if err := writeWatchRule(sp.db, singleRule); err != nil {
+				sp.mu.Unlock()
+				t.Fatal(err)
+			}
+			if err := writeWatchRule(sp.db, batchRule); err != nil {
+				sp.mu.Unlock()
+				t.Fatal(err)
+			}
+			sp.mu.Unlock()
+
+			baseEv := IngressEvent{
+				Channel: larkxID, ConvID: conv.ID, Chat: conv.Chat, ChatName: conv.Name, ChatKind: "dm",
+				MsgID: "m_single", MsgKey: conv.ID + ":m_single", Thread: conv.threadOf(""),
+				Sender: "u1", SenderName: "同事甲", Text: "请帮我看一下", Live: true, At: now,
+				LarkReq: newLarkRequest(conv, incomingMsg{Chat: conv.Chat, Sender: "u1", SenderName: "同事甲"}),
+			}
+			sp.finishSemanticDecision(*singleRule, baseEv, IngressSemanticResult{Verdict: watchActionWake, Summary: "hit"}, nil)
+
+			batchEv := baseEv
+			batchEv.MsgID, batchEv.MsgKey, batchEv.Text = "m_batch", conv.ID+":m_batch", "合批消息请看一下"
+			sp.finishSemanticDecision(*batchRule, batchEv, IngressSemanticResult{Verdict: watchActionWake, Summary: "hit"}, nil)
+			if n, err := sp.flushDueWatchBatches(now.Add(30 * time.Second)); err != nil || n != 1 {
+				t.Fatalf("flushDueWatchBatches = (%d, %v), want (1, nil)", n, err)
+			}
+
+			verifyTrigger := func(label, ruleID string) {
+				t.Helper()
+				sp.mu.Lock()
+				var tr *Trigger
+				for _, cand := range sp.st.Triggers {
+					if cand.WatchRuleID == ruleID {
+						tr = cand
+						break
+					}
+				}
+				sp.mu.Unlock()
+				if tr == nil {
+					t.Fatalf("%s: trigger not created for rule %s", label, ruleID)
+				}
+				if tr.ContextHasMore != tc.wantHasMore || tr.ContextUnavailable != tc.wantUnavailable {
+					t.Fatalf("%s: in-memory flags = (%v, %v), want (%v, %v)",
+						label, tr.ContextHasMore, tr.ContextUnavailable, tc.wantHasMore, tc.wantUnavailable)
+				}
+				reloaded, err := triggerByID(sp.db, tr.ID)
+				if err != nil || reloaded == nil {
+					t.Fatalf("%s: triggerByID(%s) = %+v, %v", label, tr.ID, reloaded, err)
+				}
+				if reloaded.ContextHasMore != tc.wantHasMore || reloaded.ContextUnavailable != tc.wantUnavailable {
+					t.Fatalf("%s: persisted flags = (%v, %v), want (%v, %v)",
+						label, reloaded.ContextHasMore, reloaded.ContextUnavailable, tc.wantHasMore, tc.wantUnavailable)
+				}
+				prompt := sp.deliveryPrompt(routerName, "duomu", []*Trigger{reloaded}, larkDelivery{}, false, 120)
+				hasMoreLine := fmt.Sprintf("  （以上为近期上文；需查更早记录运行：`duomu context --re %s`）\n", reloaded.ID)
+				unavailLine := fmt.Sprintf("  （未能自动拉取近期上文；可稍后运行：`duomu context --re %s`）\n", reloaded.ID)
+				switch {
+				case tc.wantHasMore:
+					if strings.Count(prompt, hasMoreLine) != 1 || strings.Contains(prompt, "未能自动拉取近期上文") {
+						t.Fatalf("%s: expected 1 has_more hint line in:\n%s", label, prompt)
+					}
+				case tc.wantUnavailable:
+					if strings.Count(prompt, unavailLine) != 1 || strings.Contains(prompt, "以上为近期上文") {
+						t.Fatalf("%s: expected 1 unavailable hint line in:\n%s", label, prompt)
+					}
+				default:
+					if strings.Contains(prompt, "context --re") {
+						t.Fatalf("%s: expected 0 hint lines in:\n%s", label, prompt)
+					}
+				}
+			}
+
+			verifyTrigger("single", singleRule.ID)
+			verifyTrigger("batch", batchRule.ID)
+		})
+	}
+}
+
+func TestLocalOlderContextProbeRespectsTopicScope(t *testing.T) {
+	now := time.Date(2026, 12, 26, 2, 50, 0, 0, time.Local)
+	sp, h, _ := newExtTestHub(t)
+	conv := InboxConv{
+		ID: convID(larkxID, "grp_topic_probe"), Ext: larkxID, Chat: "grp_topic_probe",
+		Name: "普通群", Kind: chatGroup, TopicGroup: false, On: true,
+	}
+	seedContextConv(t, h, conv)
+
+	// 1) Ordinary group single-topic query (ScopeTopic, IncludeTimeline=false, MaxAge=12h):
+	//    Current topic has 1 short message within 12h; OTHER topic and rootless chat have messages at -13h.
+	//    Must NOT falsely set HasMore=true.
+	for _, m := range []InboxMsg{
+		{
+			ID: "m_other_topic_old", Conv: conv.ID, At: now.Add(-13 * time.Hour),
+			SenderName: "乙", Text: "其他话题 13 小时前旧消息",
+			LarkMessage: extproto.LarkMessage{RootID: "topic_b", ThreadID: "omt_b"},
+		},
+		{
+			ID: "m_chat_old", Conv: conv.ID, At: now.Add(-13 * time.Hour),
+			SenderName: "丙", Text: "普通群主时间线 13 小时前旧消息",
+		},
+		{
+			ID: "m_cur_topic_recent", Conv: conv.ID, At: now.Add(-1 * time.Hour),
+			SenderName: "甲", Text: "当前话题 1 小时前消息",
+			LarkMessage: extproto.LarkMessage{RootID: "topic_a", ThreadID: "omt_a"},
+		},
+	} {
+		if _, err := putInboxMsg(h.store.db, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	q := ContextQuery{
+		ConvID:          conv.ID,
+		Conv:            &conv,
+		Scope:           ScopeTopic,
+		TopicID:         "topic_a",
+		ThreadID:        "omt_a",
+		TopicGroup:      false,
+		AnchorMsgID:     "m_anchor",
+		AnchorAt:        now,
+		MaxMsgs:         watchContextGroupMaxMsgs,
+		MaxChars:        watchContextMaxChars,
+		RowRunes:        watchContextRowRunes,
+		IncludeTimeline: false,
+		MaxAge:          watchContextMaxAge,
+		AllowLive:       false,
+		Now:             now,
+	}
+
+	winNoSameOlder, err := h.contextResolver().Resolve(t.Context(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if winNoSameOlder.Source != contextSourceLocal || len(winNoSameOlder.Items) != 1 || winNoSameOlder.HasMore {
+		t.Fatalf("cross-topic older row triggered false HasMore: %+v", winNoSameOlder)
+	}
+	trNeg := &Trigger{ID: "t_topic_neg", Source: watchSource, Thread: mainThread, At: now, Text: "当前话题消息"}
+	applyTriggerContextWindow(trNeg, &winNoSameOlder)
+	if p := sp.deliveryPrompt(routerName, "duomu", []*Trigger{trNeg}, larkDelivery{}, false, 120); strings.Contains(p, "context --re") {
+		t.Fatalf("cross-topic older row emitted unexpected hint:\n%s", p)
+	}
+
+	// 2) Add an older message belonging to the SAME topic (topic_a) at -13h:
+	//    Must accurately set HasMore=true and emit the 1-line L2 hint.
+	if _, err := putInboxMsg(h.store.db, InboxMsg{
+		ID: "m_same_topic_old", Conv: conv.ID, At: now.Add(-13 * time.Hour),
+		SenderName: "甲", Text: "当前话题 13 小时前旧楼层",
+		LarkMessage: extproto.LarkMessage{RootID: "topic_a", ThreadID: "omt_a"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	winSameOlder, err := h.contextResolver().Resolve(t.Context(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if winSameOlder.Source != contextSourceLocal || len(winSameOlder.Items) != 1 || !winSameOlder.HasMore {
+		t.Fatalf("same-topic older row missed HasMore=true: %+v", winSameOlder)
+	}
+	trPos := &Trigger{ID: "t_topic_pos", Source: watchSource, Thread: mainThread, At: now, Text: "当前话题消息"}
+	applyTriggerContextWindow(trPos, &winSameOlder)
+	wantHint := "  （以上为近期上文；需查更早记录运行：`duomu context --re t_topic_pos`）\n"
+	if p := sp.deliveryPrompt(routerName, "duomu", []*Trigger{trPos}, larkDelivery{}, false, 120); strings.Count(p, wantHint) != 1 {
+		t.Fatalf("same-topic older row missing 1-line hint:\n%s", p)
 	}
 }

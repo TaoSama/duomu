@@ -157,6 +157,124 @@ func TestAutomaticGitHubDeliveryUsesTrustedSource(t *testing.T) {
 	}
 }
 
+func TestSuperDeliveryContextHintLines(t *testing.T) {
+	const bin = "/opt/test tools/duomu"
+	quotedBin := shellQuote(bin)
+	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	now := time.Date(2026, 12, 26, 1, 30, 0, 0, time.Local)
+
+	hasMoreLine := func(id string) string {
+		return fmt.Sprintf("  （以上为近期上文；需查更早记录运行：`%s context --re %s`）\n", quotedBin, id)
+	}
+	unavailLine := func(id string) string {
+		return fmt.Sprintf("  （未能自动拉取近期上文；可稍后运行：`%s context --re %s`）\n", quotedBin, id)
+	}
+
+	t.Run("has_more_short_and_spilled", func(t *testing.T) {
+		shortTr := &Trigger{
+			ID:             "t10",
+			Source:         "ext:larkx",
+			Thread:         "ext:larkx:c1",
+			At:             now,
+			Text:           "[飞书 · 群 · 你 01:30] 查一下",
+			ContextHasMore: true,
+		}
+		got := sp.deliveryPrompt(routerName, bin, []*Trigger{shortTr}, larkDelivery{}, false, 120)
+		if strings.Count(got, hasMoreLine("t10")) != 1 {
+			t.Fatalf("expected exactly 1 has_more hint line, got:\n%s", got)
+		}
+		if strings.Contains(got, "未能自动拉取近期上文") {
+			t.Fatalf("unexpected unavailable hint when ContextHasMore=true:\n%s", got)
+		}
+
+		spilledTr := &Trigger{
+			ID:             "t11",
+			Source:         "ext:larkx",
+			Thread:         "ext:larkx:c1",
+			At:             now,
+			Text:           strings.Repeat("文", deliveryTextLimit+50) + "消息结尾",
+			ContextHasMore: true,
+		}
+		gotSpilled := sp.deliveryPrompt(routerName, bin, []*Trigger{spilledTr}, larkDelivery{}, false, 120)
+		spillMark := fmt.Sprintf("[spilled; run `%s show t11`]", quotedBin)
+		mustInclude(t, gotSpilled, spillMark, hasMoreLine("t11"))
+		if strings.Contains(gotSpilled, "消息结尾") {
+			t.Fatalf("expected long body to spill:\n%s", gotSpilled)
+		}
+		if strings.Index(gotSpilled, hasMoreLine("t11")) <= strings.Index(gotSpilled, spillMark) {
+			t.Fatalf("expected context hint after spilled truncation marker:\n%s", gotSpilled)
+		}
+	})
+
+	t.Run("unavailable_short_and_spilled", func(t *testing.T) {
+		shortTr := &Trigger{
+			ID:                 "t12",
+			Source:             "ext:larkx",
+			Thread:             "ext:larkx:c1",
+			At:                 now,
+			Text:               "[飞书 · 群 · 你 01:30] 查一下",
+			ContextUnavailable: true,
+		}
+		got := sp.deliveryPrompt(routerName, bin, []*Trigger{shortTr}, larkDelivery{}, false, 120)
+		if strings.Count(got, unavailLine("t12")) != 1 {
+			t.Fatalf("expected exactly 1 unavailable hint line, got:\n%s", got)
+		}
+		if strings.Contains(got, "以上为近期上文") {
+			t.Fatalf("unexpected has_more hint when only ContextUnavailable=true:\n%s", got)
+		}
+
+		spilledTr := &Trigger{
+			ID:                 "t13",
+			Source:             "ext:larkx",
+			Thread:             "ext:larkx:c1",
+			At:                 now,
+			Text:               strings.Repeat("文", deliveryTextLimit+50) + "消息结尾",
+			ContextUnavailable: true,
+		}
+		gotSpilled := sp.deliveryPrompt(routerName, bin, []*Trigger{spilledTr}, larkDelivery{}, false, 120)
+		spillMark := fmt.Sprintf("[spilled; run `%s show t13`]", quotedBin)
+		mustInclude(t, gotSpilled, spillMark, unavailLine("t13"))
+		if strings.Contains(gotSpilled, "消息结尾") {
+			t.Fatalf("expected long body to spill:\n%s", gotSpilled)
+		}
+		if strings.Index(gotSpilled, unavailLine("t13")) <= strings.Index(gotSpilled, spillMark) {
+			t.Fatalf("expected unavailable hint after spilled truncation marker:\n%s", gotSpilled)
+		}
+	})
+
+	t.Run("both_true_prefers_has_more_single_line", func(t *testing.T) {
+		tr := &Trigger{
+			ID:                 "t14",
+			Source:             "ext:larkx",
+			Thread:             "ext:larkx:c1",
+			At:                 now,
+			Text:               "hello",
+			ContextHasMore:     true,
+			ContextUnavailable: true,
+		}
+		got := sp.deliveryPrompt(routerName, bin, []*Trigger{tr}, larkDelivery{}, false, 120)
+		if strings.Count(got, hasMoreLine("t14")) != 1 || strings.Contains(got, "未能自动拉取近期上文") {
+			t.Fatalf("expected only has_more hint line when both flags set:\n%s", got)
+		}
+	})
+
+	t.Run("both_false_appends_zero_lines", func(t *testing.T) {
+		tr := &Trigger{
+			ID:     "t15",
+			Source: "ext:larkx",
+			Thread: "ext:larkx:c1",
+			At:     now,
+			Text:   "[飞书 · 私聊 · 你 01:30] 简短请求",
+		}
+		got := sp.deliveryPrompt(routerName, bin, []*Trigger{tr}, larkDelivery{}, false, 120)
+		for _, forbidden := range []string{"以上为近期上文", "未能自动拉取近期上文", "context --re"} {
+			if strings.Contains(got, forbidden) {
+				t.Fatalf("unexpected context hint %q when both flags false:\n%s", forbidden, got)
+			}
+		}
+	})
+}
+
 func mustInclude(t *testing.T, text string, phrases ...string) {
 	t.Helper()
 	for _, phrase := range phrases {

@@ -59,6 +59,8 @@ type Trigger struct {
 	LarkFiles              []string            `json:"lark_files,omitempty"`             // saved request files on the hub
 	LarkMediaRefs          []extproto.MediaRef `json:"lark_media_refs,omitempty"`        // lazy request attachments fetched via connector.inbox.media
 	LarkMediaUnavailable   bool                `json:"lark_media_unavailable,omitempty"` // at least one lazy attachment could not be fetched
+	ContextHasMore         bool                `json:"context_has_more,omitempty"`       // L1 context window did not cover older history
+	ContextUnavailable     bool                `json:"context_unavailable,omitempty"`    // L1 context resolution failed or source was unavailable
 
 	LarkMediaFirstFailureAt time.Time `json:"lark_media_first_failure_at,omitzero"` // first retryable download failure
 	// WatchOriginSource, WatchOriginThread, WatchOriginMsgID, and WatchOriginSender
@@ -115,6 +117,14 @@ type Trigger struct {
 	// the hint once the connector is ready; the single flusher clears it only when
 	// the hint is actually dispatched, guaranteeing the hint fires exactly once.
 	PendingWorking bool `json:"pending_working,omitempty"`
+}
+
+func applyTriggerContextWindow(t *Trigger, win *ContextWindow) {
+	if t == nil || win == nil {
+		return
+	}
+	t.ContextHasMore = win.HasMore
+	t.ContextUnavailable = win.Source == contextSourceUnavailable
 }
 
 // WatchBatchMsgRef identifies one source message inside a merged watch wake.

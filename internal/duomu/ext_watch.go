@@ -1488,7 +1488,14 @@ func formatWatchContextBlock(win *ContextWindow, inTopic bool) string {
 // persistence) inside the committing transaction, ensuring recalls committed
 // or observed between prefetch and commit never leak into the model prompt.
 func filterWatchContextTx(tx *sql.Tx, st *extStore, convID string, now time.Time, win *ContextWindow, excludeIDs []string) (*ContextWindow, error) {
-	if win == nil || (len(win.Items) == 0 && len(win.Timeline) == 0) {
+	if win == nil {
+		return nil, nil
+	}
+	if len(win.Items) == 0 && len(win.Timeline) == 0 {
+		if win.Source == contextSourceUnavailable || win.HasMore {
+			cp := *win
+			return &cp, nil
+		}
 		return nil, nil
 	}
 	recalled, err := recalledMsgIDsWithStore(context.Background(), tx, st, convID, now)
@@ -1497,6 +1504,9 @@ func filterWatchContextTx(tx *sql.Tx, st *extStore, convID string, now time.Time
 	}
 	filtered := filterContextWindowExcludes(*win, excludeIDs, recalled)
 	if len(filtered.Items) == 0 && len(filtered.Timeline) == 0 {
+		if filtered.Source == contextSourceUnavailable || filtered.HasMore {
+			return &filtered, nil
+		}
 		return nil, nil
 	}
 	return &filtered, nil
@@ -1510,7 +1520,7 @@ func (sp *Super) extStore() *extStore {
 }
 
 // prefetchWatchContext resolves watch history outside sp.mu, store.mu, and any
-// SQLite transaction. Failures and timeouts degrade silently to nil.
+// SQLite transaction. Failures and timeouts degrade to an unavailable window.
 func (sp *Super) prefetchWatchContext(ctx context.Context, ev IngressEvent, excludeIDs []string) *ContextWindow {
 	if sp == nil || ev.ConvID == "" {
 		return nil
@@ -1518,9 +1528,9 @@ func (sp *Super) prefetchWatchContext(ctx context.Context, ev IngressEvent, excl
 	win, err := sp.contextResolver().Resolve(ctx, watchContextQueryForEvent(ev, excludeIDs, sp.now()))
 	if err != nil {
 		log.Printf("watch context prefetch %s: %v", ev.ConvID, err)
-		return nil
+		return &ContextWindow{Source: contextSourceUnavailable}
 	}
-	if len(win.Items) == 0 && len(win.Timeline) == 0 {
+	if len(win.Items) == 0 && len(win.Timeline) == 0 && win.Source != contextSourceUnavailable && !win.HasMore {
 		return nil
 	}
 	return &win
@@ -3061,6 +3071,7 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 			targetThread = mainThread
 		}
 		var text string
+		var watchCtx *ContextWindow
 		noAIFooter := false
 		if v7Rule {
 			noAIFooter = !cfg.includeAIFooter()
@@ -3140,6 +3151,7 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 				rollback()
 				return
 			}
+			watchCtx = filteredCtx
 			text = formatSemanticWakePromptWithContext(*cp, ev, effectiveMode, summaryNote, filteredCtx)
 		} else {
 			filteredCtx, err := filterWatchContextTx(tx, sp.extStore(), ev.ConvID, now, singleWatchCtx, nil)
@@ -3148,11 +3160,13 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 				rollback()
 				return
 			}
+			watchCtx = filteredCtx
 			text = formatWatchWakeTextWithContext(viewRule, ev, "", filteredCtx)
 		}
 		trig, th := sp.prepareTriggerLocked(watchSource, targetThread, cp.ID, text, "watch:"+cp.ID+":"+ev.MsgKey, cp.Target, cp.ID)
 		if trig != nil {
 			trig.Immediate = true
+			applyTriggerContextWindow(trig, watchCtx)
 			attachWatchOrigin(trig, ev)
 			if v7Rule {
 				trig.WatchRuleID = cp.ID
