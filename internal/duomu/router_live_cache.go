@@ -316,6 +316,7 @@ func (sp *Super) recordRouterLive(id routerCacheIdentity, byName map[string]live
 		if !sp.routerLiveSampleValidLocked(id, a, sampleAt) {
 			return
 		}
+		sp.confirmRouterCallerLocked(a)
 		cp := a
 		if old := sp.lastRouterLive; old != nil && old.agent.Status == "blocked" &&
 			(cp.Status != "blocked" || !sameRouterLoginAgent(old.agent, cp)) {

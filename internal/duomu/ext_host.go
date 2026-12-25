@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log"
 	"net"
-	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -596,6 +595,7 @@ func (r *extRun) session(ctx context.Context) error {
 	peer.SetWriteAbort(func() { abortStreamWrite(conn) })
 	r.mu.Lock()
 	r.peer, r.dialErr = peer, ""
+	r.proc = extProcState{State: extStarting}
 	if inboxStatusChannel(r.man.ID) {
 		r.channelAttachedAt = time.Now()
 	}
@@ -672,21 +672,17 @@ func (r *extRun) running() bool {
 	return r.proc.State == extRunning
 }
 
-// supportsAuthoritativeReadMessage reports whether the currently attached
-// extension runtime negotiated structured read_message recall/not-found errors.
-// When an older subprocess is still attached (e.g. an un-upgraded remote node),
-// callers must not fall back to local cache on single-message RPC failures.
-func (r *extRun) supportsAuthoritativeReadMessage() bool {
-	if r == nil {
-		return false
+// messageReadPeer snapshots the connection and subprocess state together.
+func (r *extRun) messageReadPeer() (*extproto.Peer, extProcState) {
+	if r == nil || r.man == nil || !r.man.has(capLarkInbox) {
+		return nil, extProcState{}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if slices.Contains(r.proc.Capabilities, capLarkReadMessageStatus) {
-		return true
+	if r.proc.State != extRunning {
+		return nil, extProcState{}
 	}
-	// In-process test peers do not run a subprocess (PID == 0); honor their manifest.
-	return r.proc.PID == 0 && r.man != nil && r.man.has(capLarkReadMessageStatus)
+	return r.peer, r.proc
 }
 
 func (r *extRun) signalPull() {

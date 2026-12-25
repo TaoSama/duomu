@@ -423,22 +423,18 @@ func (s *Server) authorizeRequest(r *http.Request) int {
 	if !isSuperOrExtActionRoute(r) {
 		return http.StatusUnauthorized
 	}
-	if d.Kind == "machine" && isRouterControlPlaneRoute(r) && s.sup != nil {
-		if pane := requestPane(r); pane != "" {
-			fullPane := join(pane, d.ID)
-			sp := s.sup
-			sp.mu.Lock()
-			isKnownWorker := sp.workerByPaneLocked(fullPane) != ""
-			if !isKnownWorker {
-				isKnownWorker, _ = sp.endedWorkerOnPaneLocked(fullPane, true)
-			}
-			sp.mu.Unlock()
-			if isKnownWorker {
-				return http.StatusForbidden
-			}
+	if d.Kind == "machine" {
+		if isWorkerReportReplayRoute(r) || (r.Method == http.MethodPost && r.URL.Path == "/api/super/report") {
+			return 0
 		}
+		// A Router kept through an upgrade may still be using its node token.
+		// Limit that compatibility path to the live Router observed by the hub.
+		if s.sup != nil && s.sup.isLegacyMachineRouter(d.ID, requestPane(r)) {
+			return 0
+		}
+		return http.StatusForbidden
 	}
-	return 0
+	return http.StatusForbidden
 }
 
 // authed lets in the master token and paired phones/browsers everywhere, and

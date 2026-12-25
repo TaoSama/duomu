@@ -4,7 +4,9 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path"
@@ -49,20 +51,16 @@ type routerCallerTokenRecord struct {
 	ID         string    `json:"id"`
 	Hash       string    `json:"hash"`
 	Machine    string    `json:"machine,omitempty"`
-	LaunchGen  uint64    `json:"launch_gen,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
+	Pane       string    `json:"pane,omitempty"`
+	Workspace  string    `json:"workspace,omitempty"`
+	Session    string    `json:"session,omitempty"`
 	Active     bool      `json:"active"`
 	GraceUntil time.Time `json:"grace_until,omitempty"`
 }
 
-func (r routerCallerTokenRecord) validAt(now time.Time) bool {
-	if r.ID == "" || r.Hash == "" {
-		return false
-	}
-	if r.Active {
-		return true
-	}
-	return !r.GraceUntil.IsZero() && !now.After(r.GraceUntil)
+func (r routerCallerTokenRecord) matches(a liveAgent) bool {
+	return r.Pane != "" && r.Workspace != "" && a.Pane == r.Pane && a.WorkspaceID == r.Workspace &&
+		(r.Session == "" || a.Session == r.Session)
 }
 
 func machineFromPrincipal(principal string) string {
@@ -118,19 +116,20 @@ func (sp *Super) loadCallerTokensLocked() {
 			}
 		}
 	}
+}
+
+func (sp *Super) loadRouterCallerTokensLocked() {
 	var raw string
-	if sp.db.QueryRow(`SELECT v FROM kv WHERE k=?`, routerCallerTokensKVKey).Scan(&raw) == nil && raw != "" {
-		var list []routerCallerTokenRecord
-		if json.Unmarshal([]byte(raw), &list) == nil {
-			now := sp.now()
-			kept := make([]routerCallerTokenRecord, 0, len(list))
-			for _, rec := range list {
-				if rec.validAt(now) {
-					kept = append(kept, rec)
-				}
-			}
-			sp.routerCallerTokens = kept
-		}
+	err := sp.db.QueryRow(`SELECT v FROM kv WHERE k=?`, routerCallerTokensKVKey).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return
+	}
+	if err == nil {
+		err = json.Unmarshal([]byte(raw), &sp.routerCallerTokens)
+	}
+	if err != nil {
+		sp.routerCallerTokens = nil
+		log.Printf("load Router credentials: %v", err)
 	}
 }
 
@@ -187,126 +186,109 @@ func (sp *Super) issueWorkerCallerTokenLocked(w *Worker) (string, error) {
 	return workerCallerTokenPrefix + w.InstanceID + "." + secret, nil
 }
 
-// issueRouterCallerTokenLocked mints a server-bound bearer credential for the
-// current Router machine and launch generation.
-func (sp *Super) issueRouterCallerTokenLocked() (string, error) {
-	_, tok, err := sp.issueRouterCallerTokenWithIDLocked(sp.routerOnLocked())
-	return tok, err
-}
-
-// issueRouterCallerTokenWithIDLocked binds a new active Router credential to
-// (machine, sp.routerLaunchGen). Any previously active credential enters a
-// brief handover grace window (routerCallerTokenGrace) and older expired
-// records are pruned immediately.
+// issueRouterCallerTokenWithIDLocked reserves a credential for a launch. Its
+// ID is the persistent launch generation, published only after launch succeeds.
 func (sp *Super) issueRouterCallerTokenWithIDLocked(machine string) (string, string, error) {
-	if sp == nil {
-		return "", "", fmt.Errorf("super is required")
-	}
-	now := sp.now()
-	id := randomToken()[:16]
-	secret := randomToken()
-	rec := routerCallerTokenRecord{
-		ID:        id,
-		Hash:      hashToken(secret),
-		Machine:   machine,
-		LaunchGen: sp.routerLaunchGen,
-		CreatedAt: now,
-		Active:    true,
-	}
-	var next []routerCallerTokenRecord
-	var latestGrace *routerCallerTokenRecord
-	for _, old := range sp.routerCallerTokens {
-		if old.Active {
-			old.Active = false
-			old.GraceUntil = now.Add(routerCallerTokenGrace)
-			cp := old
-			latestGrace = &cp
-		} else if old.validAt(now) {
-			if latestGrace == nil || old.CreatedAt.After(latestGrace.CreatedAt) {
-				cp := old
-				latestGrace = &cp
-			}
-		}
-	}
-	if latestGrace != nil {
-		next = append(next, *latestGrace)
-	}
-	next = append(next, rec)
-	sp.routerCallerTokens = next
+	id, secret := randomToken()[:16], randomToken()
+	rec := routerCallerTokenRecord{ID: id, Hash: hashToken(secret), Machine: machine}
+	prev := sp.routerCallerTokens
+	sp.routerCallerTokens = append(sp.routerCallerTokens, rec)
 	if err := sp.saveRouterCallerTokensLocked(); err != nil {
+		sp.routerCallerTokens = prev
 		return "", "", err
 	}
 	return id, routerCallerTokenPrefix + id + "." + secret, nil
 }
 
-// revokeRouterCallerTokenByIDLocked drops a minted Router credential (for
-// example when a launch failed or kept an existing Router pane). When
-// restorePrev is true and no active token remains, the most recent surviving
-// grace token on the current Router machine is restored to active.
-func (sp *Super) revokeRouterCallerTokenByIDLocked(id string, restorePrev bool) {
-	if sp == nil || id == "" {
-		return
+func (sp *Super) routerCallerLaunchRecordsLocked(id, pane, workspace string) ([]routerCallerTokenRecord, error) {
+	if id == "" || pane == "" || workspace == "" {
+		return nil, fmt.Errorf("missing Router launch identity")
 	}
-	now := sp.now()
-	kept := make([]routerCallerTokenRecord, 0, len(sp.routerCallerTokens))
-	hasActive := false
+	var next []routerCallerTokenRecord
 	for _, rec := range sp.routerCallerTokens {
-		if rec.ID == id {
-			continue
-		}
-		if rec.validAt(now) {
-			if rec.Active {
-				hasActive = true
-			}
-			kept = append(kept, rec)
+		if rec.ID == id && rec.Machine == machineOf(pane) {
+			rec.Pane, rec.Workspace, rec.Active = pane, workspace, true
+			next = append(next, rec)
+			break
 		}
 	}
-	if restorePrev && !hasActive && len(kept) > 0 {
-		curMachine := sp.routerOnLocked()
-		for i := len(kept) - 1; i >= 0; i-- {
-			if kept[i].Machine == curMachine {
-				kept[i].Active = true
-				kept[i].GraceUntil = time.Time{}
+	if len(next) == 0 {
+		return nil, fmt.Errorf("Router launch credential no longer exists")
+	}
+	previousID := sp.routerLaunchLocked().CallerID
+	if previousID != id {
+		for _, rec := range sp.routerCallerTokens {
+			if rec.ID == previousID && rec.Active && rec.Pane != "" {
+				rec.Active = false
+				rec.GraceUntil = sp.now().Add(routerCallerTokenGrace)
+				next = append(next, rec)
 				break
 			}
 		}
 	}
-	sp.routerCallerTokens = kept
-	_ = sp.saveRouterCallerTokensLocked()
+	return next, nil
 }
 
-// revokeAllRouterCallerTokensLocked revokes every Router caller token (used on
-// CancelRouterStartup and full Router restart after closing the running pane).
-func (sp *Super) revokeAllRouterCallerTokensLocked() {
-	if sp == nil {
-		return
+func (sp *Super) commitRouterCallerLaunchLocked(launch *routerLaunch, id, pane, workspace string) error {
+	next, err := sp.routerCallerLaunchRecordsLocked(id, pane, workspace)
+	if err != nil {
+		return err
 	}
-	sp.routerCallerTokens = nil
-	_ = sp.saveRouterCallerTokensLocked()
-}
-
-// revokeRouterCallerTokensOnMachineLocked revokes Router credentials bound to
-// a specific machine (used on machine retirement and device unpair).
-func (sp *Super) revokeRouterCallerTokensOnMachineLocked(machine string) {
-	if sp == nil {
-		return
+	launch.CallerID = id
+	tx, err := sp.db.Begin()
+	if err != nil {
+		return err
 	}
-	now := sp.now()
-	kept := make([]routerCallerTokenRecord, 0, len(sp.routerCallerTokens))
-	for _, rec := range sp.routerCallerTokens {
-		if rec.Machine == machine {
-			continue
+	defer func() {
+		if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+			log.Printf("roll back Router launch credentials: %v", err)
 		}
-		if rec.validAt(now) {
+	}()
+	if err := writeRouterProgressKV(tx, routerCallerTokensKVKey, next); err != nil {
+		return err
+	}
+	if err := writeRouterProgressKV(tx, "router_on", launch); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	sp.routerCallerTokens, sp.routerLaunched = next, launch
+	sp.invalidateRouterLiveLocked()
+	return nil
+}
+
+func (sp *Super) replaceRouterCallerTokensLocked(next []routerCallerTokenRecord) error {
+	sp.routerCallerTokens = next
+	return sp.saveRouterCallerTokensLocked()
+}
+
+func (sp *Super) revokeRouterCallerTokenByIDLocked(id string) {
+	sp.revokeRouterCallerTokensLocked(func(rec routerCallerTokenRecord) bool { return rec.ID == id })
+}
+
+func (sp *Super) revokeAllRouterCallerTokensLocked() {
+	sp.revokeRouterCallerTokensLocked(func(routerCallerTokenRecord) bool { return true })
+}
+
+func (sp *Super) revokeRouterCallerTokensOnMachineLocked(machine string) {
+	sp.revokeRouterCallerTokensLocked(func(rec routerCallerTokenRecord) bool { return rec.Machine == machine })
+}
+
+func (sp *Super) revokeRouterCallerTokensLocked(revoke func(routerCallerTokenRecord) bool) {
+	var kept []routerCallerTokenRecord
+	for _, rec := range sp.routerCallerTokens {
+		if !revoke(rec) {
 			kept = append(kept, rec)
 		}
 	}
-	sp.routerCallerTokens = kept
-	_ = sp.saveRouterCallerTokensLocked()
+	if len(kept) != len(sp.routerCallerTokens) {
+		if err := sp.replaceRouterCallerTokensLocked(kept); err != nil {
+			log.Printf("revoke Router credentials: %v", err)
+		}
+	}
 }
 
-// revokeMachineCallerTokens revokes all worker and Router bound credentials
-// belonging to an unpaired remote machine.
 func (sp *Super) revokeMachineCallerTokens(machine string) {
 	if sp == nil || machine == "" {
 		return
@@ -352,46 +334,55 @@ func (sp *Super) lookupWorkerCallerToken(instanceID string) (workerCallerTokenRe
 }
 
 func (sp *Super) lookupRouterCallerToken(id string) (routerCallerTokenRecord, bool) {
-	if sp == nil || id == "" {
-		return routerCallerTokenRecord{}, false
-	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	now := sp.now()
+	launch := sp.routerLaunchLocked()
 	for _, rec := range sp.routerCallerTokens {
-		if rec.ID == id {
-			if rec.validAt(now) {
-				return rec, true
-			}
-			return routerCallerTokenRecord{}, false
+		if rec.ID != id || rec.Pane == "" || rec.Workspace == "" {
+			continue
 		}
-	}
-	if sp.db == nil {
-		return routerCallerTokenRecord{}, false
-	}
-	var raw string
-	if sp.db.QueryRow(`SELECT v FROM kv WHERE k=?`, routerCallerTokensKVKey).Scan(&raw) == nil && raw != "" {
-		var list []routerCallerTokenRecord
-		if json.Unmarshal([]byte(raw), &list) == nil {
-			kept := make([]routerCallerTokenRecord, 0, len(list))
-			var matched routerCallerTokenRecord
-			found := false
-			for _, rec := range list {
-				if rec.validAt(now) {
-					kept = append(kept, rec)
-					if rec.ID == id {
-						matched = rec
-						found = true
-					}
-				}
-			}
-			sp.routerCallerTokens = kept
-			if found {
-				return matched, true
-			}
+		if !rec.Active {
+			return rec, !rec.GraceUntil.IsZero() && now.Before(rec.GraceUntil)
 		}
+		a, live := sp.cachedRouterLiveLocked(time.Now())
+		return rec, live && !sp.routerStartupCancelled && launch.CallerID == id && launch.Machine == rec.Machine && rec.matches(a)
 	}
 	return routerCallerTokenRecord{}, false
+}
+
+// confirmRouterCallerLocked is called only with a fresh server-side agent list.
+func (sp *Super) confirmRouterCallerLocked(a liveAgent) {
+	id := sp.routerLaunchLocked().CallerID
+	for i, rec := range sp.routerCallerTokens {
+		if rec.ID != id || !rec.Active {
+			continue
+		}
+		if rec.Pane != a.Pane || rec.Workspace != a.WorkspaceID ||
+			(rec.Session != "" && a.Session != "" && rec.Session != a.Session) {
+			sp.revokeRouterCallerTokenByIDLocked(id)
+		} else if rec.Session == "" && a.Session != "" {
+			sp.routerCallerTokens[i].Session = a.Session
+			if err := sp.saveRouterCallerTokensLocked(); err != nil {
+				log.Printf("confirm Router credential: %v", err)
+			}
+		}
+		return
+	}
+}
+
+func (sp *Super) isLegacyMachineRouter(machine, pane string) bool {
+	if pane == "" {
+		return false
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	launch := sp.routerLaunchLocked()
+	if sp.routerStartupCancelled || launch.CallerID != "" || launch.Machine != machine {
+		return false
+	}
+	a, live := sp.cachedRouterLiveLocked(time.Now())
+	return live && a.Pane == join(pane, machine) && !a.stillStarting()
 }
 
 // machinePaired reports whether a bound credential's machine is still paired
@@ -567,24 +558,12 @@ func (sp *Super) workerProcessEnv(w *Worker, localMachine bool) (map[string]stri
 	return env, nil
 }
 
-// routerProcessEnv builds the environment injected into a Router pane so its
-// CLI authenticates with a server-bound Router credential tied to its machine
-// and generation instead of relying only on HERDR_PANE_ID.
-func (sp *Super) routerProcessEnv(localMachine bool) map[string]string {
-	machine := ""
-	if !localMachine {
-		machine = sp.routerOn()
-	}
-	env, _ := sp.routerProcessEnvForMachine(machine)
-	return env
-}
-
-func (sp *Super) routerProcessEnvForMachine(machine string) (map[string]string, string) {
+func (sp *Super) routerProcessEnvForMachine(machine string) (map[string]string, string, error) {
 	sp.mu.Lock()
 	id, tok, err := sp.issueRouterCallerTokenWithIDLocked(machine)
 	sp.mu.Unlock()
 	if err != nil {
-		return nil, ""
+		return nil, "", err
 	}
 	env := map[string]string{
 		callerTokenEnv: tok,
@@ -600,5 +579,5 @@ func (sp *Super) routerProcessEnvForMachine(machine string) (map[string]string, 
 	} else if remoteHub, _, _ := sp.remoteMachineInfo(machine); remoteHub != "" {
 		env[hubURLEnv] = remoteHub
 	}
-	return env, id
+	return env, id, nil
 }

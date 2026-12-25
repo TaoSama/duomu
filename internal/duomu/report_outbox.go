@@ -245,7 +245,7 @@ func (s *reportOutboxSender) drainSingleInstance(ctx context.Context, instance s
 	if err := drainReportOutboxContext(ctx); err != nil {
 		return accepted, err
 	}
-	if err := s.store.expire(s.now()); err != nil {
+	if err := s.store.expireInstance(s.now(), s.scope, s.base, instance); err != nil {
 		return accepted, err
 	}
 	if !s.pairingCurrent() {
@@ -351,13 +351,10 @@ func (s *reportOutboxService) scanIsolatedWorkerOutboxes(ctx context.Context, ba
 				log.Printf("report outbox (%s): %v", instanceID, derr)
 			}
 		}
-		var remaining int
-		_ = wStore.db.QueryRow(`SELECT COUNT(*) FROM report_outbox`).Scan(&remaining)
-		_ = wStore.close()
-		if remaining == 0 {
-			_ = os.Remove(dbPath)
-			_ = os.Remove(dbPath + "-wal")
-			_ = os.Remove(dbPath + "-shm")
+		// A CLI may already be writing through its own connection, even if
+		// this scan found no rows. Leave the database and its sidecars to SQLite.
+		if err := wStore.close(); err != nil {
+			log.Printf("report outbox (%s) close: %v", instanceID, err)
 		}
 	}
 }

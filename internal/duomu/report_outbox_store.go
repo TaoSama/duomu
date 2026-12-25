@@ -248,13 +248,22 @@ func (s *reportOutboxStore) requeueLease(item reportOutboxItem, now time.Time) e
 }
 
 func (s *reportOutboxStore) expire(now time.Time) error {
+	return s.expireRows(now, "")
+}
+
+func (s *reportOutboxStore) expireInstance(now time.Time, scope, hub, instance string) error {
+	return s.expireRows(now, ` AND scope=? AND hub=? AND instance_id=?`, scope, hub, instance)
+}
+
+func (s *reportOutboxStore) expireRows(now time.Time, filter string, args ...any) error {
 	cutoff := now.Add(-reportRetryWindow).UnixNano()
+	update := []any{reportOutboxFailed, "retry window expired", now.UnixNano(), cutoff, reportOutboxFailed, reportOutboxPending, now.UnixNano()}
 	if _, err := s.db.Exec(`UPDATE report_outbox SET state=?,lease_owner='',lease_until=0,last_error=?,updated_at=?
-		WHERE created_at<? AND state!=? AND (state=? OR lease_until<=?)`, reportOutboxFailed, "retry window expired", now.UnixNano(),
-		cutoff, reportOutboxFailed, reportOutboxPending, now.UnixNano()); err != nil {
+		WHERE created_at<? AND state!=? AND (state=? OR lease_until<=?)`+filter, append(update, args...)...); err != nil {
 		return err
 	}
-	_, err := s.db.Exec(`DELETE FROM report_outbox WHERE state=? AND updated_at<?`, reportOutboxFailed, now.Add(-30*24*time.Hour).UnixNano())
+	remove := []any{reportOutboxFailed, now.Add(-30 * 24 * time.Hour).UnixNano()}
+	_, err := s.db.Exec(`DELETE FROM report_outbox WHERE state=? AND updated_at<?`+filter, append(remove, args...)...)
 	return err
 }
 

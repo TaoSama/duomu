@@ -333,6 +333,9 @@ func (s *Server) superReport(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if device != nil && device.Kind == "machine" {
+			req.AuthPrincipal = reportPrincipal(false, device)
+		}
 		if req.Worker == "" {
 			req.Pane = body.Pane
 			// A worker on another computer reports through that computer's token.

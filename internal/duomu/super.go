@@ -326,6 +326,7 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	}
 	sp.syncArchivedTasksLocked(time.Now())
 	sp.loadCallerTokensLocked()
+	sp.loadRouterCallerTokensLocked()
 	sp.recoverReceiptLaunches()
 	sp.recoverHeldSelfMentionTriggers()
 	sp.startingRecoveryPending = sp.hasOrphanStartingWorkersLocked()

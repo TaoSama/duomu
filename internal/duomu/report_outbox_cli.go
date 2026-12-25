@@ -35,6 +35,9 @@ func cliReportV2(req reportRequest) (retErr error) {
 	if err != nil {
 		return err
 	}
+	if strings.HasPrefix(strings.TrimSpace(token), workerCallerTokenPrefix) && workerInstanceIDFromCallerToken(token) != req.InstanceID {
+		return errReportInstanceAuth
+	}
 	store, err := openReportOutboxStore(collieDir())
 	if err != nil {
 		return fmt.Errorf("save report %s locally: %w", req.RequestID, err)
@@ -54,7 +57,7 @@ func cliReportV2(req reportRequest) (retErr error) {
 	if err != nil {
 		return err
 	}
-	accepted, drainErr := sender.drain(context.Background(), true)
+	accepted, drainErr := sender.drainSingleInstance(context.Background(), req.InstanceID, true)
 	if ack, ok := accepted[item.key()]; ok {
 		if drainErr != nil {
 			fmt.Fprintf(os.Stderr, "report outbox scan after acceptance: %v\n", drainErr)

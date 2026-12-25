@@ -38,6 +38,7 @@ func TestChatReplyFilesAPIAndPersistence(t *testing.T) {
 	s.herdr.remote[machine.ID] = machine
 	s.auths.devices[hashToken("node-token")] = &Device{ID: machine.ID, Kind: "machine"}
 	s.sup = &Super{s: s, db: db, dir: dir, st: st}
+	routerToken := launchRouterTokenForTest(t, s.sup, machine.ID)
 	mux := http.NewServeMux()
 	s.superRoutes(mux)
 	call := func(method, url, token string, body any) *httptest.ResponseRecorder {
@@ -78,7 +79,9 @@ func TestChatReplyFilesAPIAndPersistence(t *testing.T) {
 		t.Fatalf("expected file paths only, got %+v", body)
 	}
 	serve(200, "master", body)
-	serve(200, "node-token", map[string]any{"text": "Node report", "thread": "chat:other", "cwd": "/work/./checkout", "file_paths": []string{"/work/test.md", "hub:" + local}})
+	nodeReply := map[string]any{"text": "Node report", "thread": "chat:other", "cwd": "/work/./checkout", "file_paths": []string{"/work/test.md", "hub:" + local}}
+	serve(http.StatusForbidden, "node-token", nodeReply)
+	serve(http.StatusOK, routerToken, nodeReply)
 
 	for _, invalid := range []string{"", "/./", dir, filepath.Join(dir, "missing"), "relative.md", "node-1:", "node-1:relative", "no-such-machine:/report.md", "/bad\x00path"} {
 		t.Run(invalid, func(t *testing.T) {
@@ -87,7 +90,7 @@ func TestChatReplyFilesAPIAndPersistence(t *testing.T) {
 	}
 	for _, prefix := range []string{"hub:", "local:"} {
 		for _, invalid := range []string{dir, filepath.Join(dir, "missing")} {
-			serve(400, "node-token", map[string]any{"text": "Invalid", "file_paths": []string{prefix + invalid}})
+			serve(400, routerToken, map[string]any{"text": "Invalid", "file_paths": []string{prefix + invalid}})
 		}
 	}
 	for _, thread := range []string{"ext:wechat:test", "draft:e1", "workbench:asks"} {
@@ -114,7 +117,7 @@ func TestChatReplyFilesAPIAndPersistence(t *testing.T) {
 		serve(400, "master", map[string]any{"text": "Invalid", "file_paths": []string{prefix + missing}})
 	}
 
-	serve(200, "node-token", map[string]any{"text": "[Notes](/work/notes.md)", "thread": "chat:other", "cwd": "relative/project"})
+	serve(200, routerToken, map[string]any{"text": "[Notes](/work/notes.md)", "thread": "chat:other", "cwd": "relative/project"})
 	machine.Online = false
 	rec := call("GET", "/api/super", "master", nil)
 	var view superView

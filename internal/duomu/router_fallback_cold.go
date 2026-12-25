@@ -32,6 +32,7 @@ type routerSwitchIntent struct {
 	NewPane              string          `json:"new_pane,omitempty"`
 	NewCwd               string          `json:"new_cwd,omitempty"`
 	NewWorkspace         string          `json:"new_workspace,omitempty"`
+	NewCallerID          string          `json:"new_caller_id,omitempty"`
 	ClosingPaneID        string          `json:"closing_pane_id,omitempty"`
 	ClosingWorkspaceID   string          `json:"closing_workspace_id,omitempty"`
 	LaunchStartedAt      time.Time       `json:"launch_started_at,omitzero"`
@@ -403,7 +404,7 @@ func (sp *Super) reconcileClosingColdPane(ctx context.Context, hubID string, int
 
 func clearColdLaunchAnchors(intent *routerSwitchIntent, now time.Time) {
 	intent.State = coldSwitchLaunching
-	intent.NewWorkspace, intent.NewPane, intent.NewCwd = "", "", ""
+	intent.NewWorkspace, intent.NewPane, intent.NewCwd, intent.NewCallerID = "", "", "", ""
 	intent.ClosingPaneID, intent.ClosingWorkspaceID = "", ""
 	intent.LaunchStartedAt = now
 	intent.LaunchAskPermissions, intent.LaunchModel = nil, ""

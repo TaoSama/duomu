@@ -42,7 +42,7 @@ const (
 	extStopGrace    = 5 * time.Second
 	// extLease: with no hub attached this long, the program stops, so one
 	// moved to another computer never runs twice (two pollers steal messages).
-	extLease    = 10 * time.Minute
+	extLease           = 10 * time.Minute
 	extLogLines        = 40
 	extLogPush         = time.Second // new log lines reach 接入 within this
 	extHubSendQueue    = 256
@@ -83,6 +83,7 @@ type extProcState struct {
 	Logs         []string          `json:"logs,omitempty"`
 	Paused       bool              `json:"paused,omitempty"`
 	Capabilities []string          `json:"capabilities,omitempty"`
+	Generation   string            `json:"generation,omitempty"`
 	Isolation    *extIsolationInfo `json:"isolation,omitempty"`
 	LastCrash    *extCrashRef      `json:"last_crash,omitempty"`
 }
@@ -394,7 +395,7 @@ func (p *extProc) setState(state, errText string, pid int) {
 func (p *extProc) setRunning(pid int, capabilities []string) {
 	p.mu.Lock()
 	p.capabilities = append([]string(nil), capabilities...)
-	p.state = extProcState{State: extRunning, PID: pid, Since: time.Now().Format(time.RFC3339)}
+	p.state = extProcState{State: extRunning, PID: pid, Since: time.Now().Format(time.RFC3339), Generation: randomToken()[:16]}
 	hub := p.hub
 	p.mu.Unlock()
 	p.sendState(hub)
@@ -474,8 +475,21 @@ func (p *extProc) toProgram(hub *lineWriter, f extproto.Frame) {
 	if f.Method == "" && f.ID != "" && p.hub == hub {
 		delete(p.inflight, f.ID)
 	}
-	prog, state := p.prog, p.state.State
+	prog, state, generation := p.prog, p.state.State, p.state.Generation
+	attached := p.hub == hub
 	p.mu.Unlock()
+	// The supervisor can replace its subprocess while keeping the stream open.
+	if f.Method == extproto.MInboxLarkAction {
+		var read struct {
+			Generation string `json:"_proc_generation"`
+		}
+		if json.Unmarshal(f.Params, &read) == nil && read.Generation != "" && (!attached || read.Generation != generation) {
+			if err := hub.frame(extproto.Frame{ID: f.ID, Error: extproto.Errorf(extproto.ErrNotRunning, "extension generation changed")}); err != nil {
+				log.Printf("ext %s: send generation error: %v", p.id, err)
+			}
+			return
+		}
+	}
 	if prog != nil && (state == extRunning || f.Method == "") {
 		if prog.frame(f) == nil {
 			return

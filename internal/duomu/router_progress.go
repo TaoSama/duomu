@@ -13,6 +13,7 @@ type routerProgress struct {
 	launch       *routerLaunch
 	run          *[2]string
 	settings     *Settings
+	callerTokens *[]routerCallerTokenRecord
 }
 
 func (p routerProgress) write(tx *sql.Tx) error {
@@ -35,6 +36,11 @@ func (p routerProgress) write(tx *sql.Tx) error {
 	}
 	if p.settings != nil {
 		if err := writeRouterProgressKV(tx, "settings", p.settings); err != nil {
+			return err
+		}
+	}
+	if p.callerTokens != nil {
+		if err := writeRouterProgressKV(tx, routerCallerTokensKVKey, *p.callerTokens); err != nil {
 			return err
 		}
 	}
@@ -67,6 +73,9 @@ func (p routerProgress) publish(sp *Super) {
 	if p.settings != nil {
 		sp.st.Settings = *p.settings
 		sp.invalidateRouterPrimaryProbeLocked()
+	}
+	if p.callerTokens != nil {
+		sp.routerCallerTokens = *p.callerTokens
 	}
 	if p.launch != nil {
 		sp.invalidateRouterLiveLocked()

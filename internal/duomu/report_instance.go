@@ -114,6 +114,9 @@ func (sp *Super) bindReportInstanceLocked(req *reportRequest) error {
 
 func validateReportWorkerLocked(req reportRequest, w *Worker, threadMissing bool) error {
 	if req.Protocol != reportV2Protocol {
+		if req.AuthPrincipal != "" && (w == nil || workerInstancePrincipal(w) != req.AuthPrincipal) {
+			return errReportInstanceAuth
+		}
 		return nil
 	}
 	if w == nil || w.InstanceID != req.InstanceID || workerGeneration(w) != req.WorkerGeneration {

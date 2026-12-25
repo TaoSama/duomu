@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/TaoSama/duomu/web"
+	"github.com/google/uuid"
 )
 
 // do executes an action from a test fixture without an HTTP caller.
@@ -100,8 +101,13 @@ func TestExtActionCallerPermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	const remoteOwner, remoteDispatched = "remote-owner:p1", "remote-dispatched:p1"
-	sp.st.Workers["remote-owner"] = &Worker{Name: "remote-owner", PaneID: join(remoteOwner, device.ID), Thread: mainThread}
-	sp.st.Workers["remote-dispatched"] = &Worker{Name: "remote-dispatched", PaneID: join(remoteDispatched, device.ID), Thread: mainThread, LarkRequestTrigger: request}
+	sp.st.Workers["remote-owner"] = &Worker{Name: "remote-owner", PaneID: join(remoteOwner, device.ID), Thread: mainThread, Machine: device.ID, InstanceID: uuid.NewString()}
+	sp.st.Workers["remote-dispatched"] = &Worker{Name: "remote-dispatched", PaneID: join(remoteDispatched, device.ID), Thread: mainThread, Machine: device.ID, InstanceID: uuid.NewString(), LarkRequestTrigger: request}
+
+	remoteTokens := map[string]string{
+		remoteOwner:      issueWorkerTokenForTest(t, sp, sp.st.Workers["remote-owner"]),
+		remoteDispatched: issueWorkerTokenForTest(t, sp, sp.st.Workers["remote-dispatched"]),
+	}
 
 	now := time.Now()
 	for _, tc := range []struct {
@@ -115,7 +121,7 @@ func TestExtActionCallerPermissions(t *testing.T) {
 		{name: "subscribed worker", pane: subscribed, wantError: "外部会话"},
 		{name: "Feishu-dispatched worker", pane: dispatched, wantError: "外部会话"},
 		{name: "Router receiving a Feishu worker report", pane: router, thread: mainThread, request: request, wantError: "外部会话"},
-		{name: "machine token without pane", machine: true, wantError: "外部会话"},
+		{name: "machine token without pane", machine: true, wantError: "forbidden"},
 		{name: "remote ordinary worker", pane: remoteOwner, machine: true},
 		{name: "remote Feishu-dispatched worker", pane: remoteDispatched, machine: true, wantError: "外部会话"},
 		{name: "Router serving outside", pane: router, thread: outsideThread, wantError: "外部会话"},
@@ -133,6 +139,10 @@ func TestExtActionCallerPermissions(t *testing.T) {
 				if err := os.WriteFile(nodeConfigPath(), node, 0600); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if callerToken := remoteTokens[tc.pane]; callerToken != "" {
+				t.Setenv("DUOMU_CALLER_TOKEN", callerToken)
+				t.Setenv("DUOMU_HUB_URL", base)
 			}
 			sp.mu.Lock()
 			sp.routerTurn = &routerTurn{Pane: router, StartedAt: now, Triggers: []string{"t3"}}

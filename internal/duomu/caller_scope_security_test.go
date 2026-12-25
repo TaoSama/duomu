@@ -29,13 +29,30 @@ func issueWorkerTokenForTest(t *testing.T, sp *Super, w *Worker) string {
 
 func issueRouterTokenForTest(t *testing.T, sp *Super) string {
 	t.Helper()
+	return launchRouterTokenForTest(t, sp, sp.routerOn())
+}
+
+func launchRouterTokenForTest(t *testing.T, sp *Super, machine string) string {
+	t.Helper()
 	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	tok, err := sp.issueRouterCallerTokenLocked()
-	if err != nil {
-		t.Fatalf("issueRouterCallerTokenLocked: %v", err)
+	id, tok, err := sp.issueRouterCallerTokenWithIDLocked(machine)
+	a := liveAgent{Pane: join("router-pane", machine), WorkspaceID: "router-workspace", Session: id, Kind: "codex"}
+	launch := sp.routerLaunchLocked()
+	launch.Machine = machine
+	if err == nil {
+		err = sp.commitRouterCallerLaunchLocked(&launch, id, a.Pane, a.WorkspaceID)
 	}
+	sp.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	confirmRouterForTest(sp, a)
 	return tok
+}
+
+func confirmRouterForTest(sp *Super, a liveAgent) {
+	id := sp.routerCacheIdentity()
+	sp.recordRouterLive(id, map[string]liveAgent{routerName: a}, map[string]bool{id.machine: true}, map[string]time.Time{id.machine: time.Now()})
 }
 
 func TestExtActionScopeHardeningMatrix(t *testing.T) {

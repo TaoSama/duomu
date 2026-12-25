@@ -59,10 +59,14 @@ func (sp *Super) launchColdSwitchRouter(ctx context.Context, hubID string, inten
 	args := routerTargetArgs(target, *intent.LaunchAskPermissions)
 	launchCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	routerEnv, routerTokenID, err := sp.routerProcessEnvForMachine(target.Machine)
+	if err != nil {
+		return err
+	}
 	var persistErr error
 	launchCtx = withWorkspaceCreatedCallback(launchCtx, func(paneID, wsID string) {
 		persistErr = sp.updateColdIntent(intent, func(rt *routerFallbackRuntime) {
-			rt.Intent.NewPane, rt.Intent.NewWorkspace, rt.Intent.NewCwd = paneID, wsID, cwd
+			rt.Intent.NewPane, rt.Intent.NewWorkspace, rt.Intent.NewCwd, rt.Intent.NewCallerID = paneID, wsID, cwd, routerTokenID
 			rt.Intent.LaunchStartedAt = sp.now()
 			sp.advanceRouterLaunchGenLocked()
 		})
@@ -70,11 +74,10 @@ func (sp *Super) launchColdSwitchRouter(ctx context.Context, hubID string, inten
 			cancel()
 		}
 	})
-	routerEnv, routerTokenID := sp.routerProcessEnvForMachine(target.Machine)
 	defer func() {
 		if !published && routerTokenID != "" {
 			sp.mu.Lock()
-			sp.revokeRouterCallerTokenByIDLocked(routerTokenID, true)
+			sp.revokeRouterCallerTokenByIDLocked(routerTokenID)
 			sp.mu.Unlock()
 		}
 	}()
@@ -212,6 +215,14 @@ func (sp *Super) publishColdRouter(ctx context.Context, hubID string, intent *ro
 	}
 	run := [2]string{target.Model, target.Effort}
 	progress := routerProgress{turn: sp.routerTurn, fresh: true, clearPrivate: true, fallback: &next, launch: &launch, run: &run}
+	if published.NewCallerID != "" {
+		tokens, err := sp.routerCallerLaunchRecordsLocked(published.NewCallerID, pane, ws)
+		if err != nil {
+			return err
+		}
+		launch.CallerID = published.NewCallerID
+		progress.callerTokens = &tokens
+	}
 	if err := sp.queueRouterHandoffProgressLocked(pane, progress, notice); err != nil {
 		return err
 	}

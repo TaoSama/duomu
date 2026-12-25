@@ -30,7 +30,7 @@ func TestR2SuperAPICapabilityGateAndDeviceUnpairRevocation(t *testing.T) {
 
 	// Pair a remote machine so we can verify machine-bound credentials and unpair revocation.
 	code, _ := s.auths.newCode("machine")
-	nodeDev, _, err := s.auths.redeem(code, "machine", "node-a", "linux")
+	nodeDev, nodeToken, err := s.auths.redeem(code, "machine", "node-a", "linux")
 	if err != nil {
 		t.Fatalf("redeem machine: %v", err)
 	}
@@ -96,12 +96,8 @@ func TestR2SuperAPICapabilityGateAndDeviceUnpairRevocation(t *testing.T) {
 		sp.mu.Unlock()
 		t.Fatalf("issue ended worker token: %v", err)
 	}
-	_, tokRemoteRouter, err := sp.issueRouterCallerTokenWithIDLocked(nodeDev.ID)
-	if err != nil {
-		sp.mu.Unlock()
-		t.Fatalf("issue remote router token: %v", err)
-	}
 	sp.mu.Unlock()
+	tokRemoteRouter := launchRouterTokenForTest(t, sp, nodeDev.ID)
 
 	mux := http.NewServeMux()
 	s.superRoutes(mux)
@@ -122,6 +118,15 @@ func TestR2SuperAPICapabilityGateAndDeviceUnpairRevocation(t *testing.T) {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
 		return rec
+	}
+
+	for _, pane := range []string{"", "?pane=unknown"} {
+		if rec := doReq(http.MethodGet, "/api/super/triggers"+pane, nodeToken, ""); rec.Code != http.StatusForbidden {
+			t.Errorf("machine trigger access %q: status=%d, want 403", pane, rec.Code)
+		}
+		if rec := doReq(http.MethodPost, "/api/super/subscribe"+pane, nodeToken, `{"worker":"w-r2-local","thread":"chat:main"}`); rec.Code != http.StatusForbidden {
+			t.Errorf("machine subscription write %q: status=%d, want 403", pane, rec.Code)
+		}
 	}
 
 	// 1. Restricted external worker MUST be blocked (403) on Super API control/global endpoints.
@@ -209,90 +214,93 @@ func TestR2SuperAPICapabilityGateAndDeviceUnpairRevocation(t *testing.T) {
 	}
 }
 
-func TestR2RouterTokenLifecycleAndRevocation(t *testing.T) {
+func TestR4RouterTokenRestartAndRetainedPane(t *testing.T) {
 	sp, _, _ := newExtTestHub(t)
 	s := sp.s
-	curNow := time.Date(2026, 12, 25, 22, 0, 0, 0, time.Local)
-	sp.nowFn = func() time.Time { return curNow }
+	now := time.Now()
+	sp.nowFn = func() time.Time { return now }
+	tok1 := launchRouterTokenForTest(t, sp, "")
+	sp.mu.Lock()
+	retained := sp.lastRouterLive.agent
+	launch := sp.routerLaunchLocked()
+	sp.mu.Unlock()
 
-	reqWith := func(tok string) *http.Request {
+	valid := func(tok string) bool {
 		r := httptest.NewRequest(http.MethodGet, "/api/super/context", nil)
 		r.Header.Set("Authorization", "Bearer "+tok)
-		return r
+		_, _, ok := s.boundCaller(r)
+		return ok
+	}
+	if !valid(tok1) {
+		t.Fatal("initial live Router credential rejected")
 	}
 
-	sp.mu.Lock()
-	id1, tok1, err := sp.issueRouterCallerTokenWithIDLocked("")
-	if err != nil {
-		sp.mu.Unlock()
-		t.Fatal(err)
-	}
-	sp.mu.Unlock()
-
-	if bc, isBound, valid := s.boundCaller(reqWith(tok1)); !isBound || !valid || bc.RouterID != id1 {
-		t.Fatalf("gen1 active token rejected: bc=%+v isBound=%v valid=%v", bc, isBound, valid)
-	}
-
-	// Launching gen2 demotes gen1 to a bounded handover grace window.
-	sp.mu.Lock()
-	id2, tok2, err := sp.issueRouterCallerTokenWithIDLocked("")
-	sp.mu.Unlock()
+	// Reopen persistent state with a new Super instance and no live cache.
+	reopened, err := openDB(filepath.Join(sp.dir, "herd.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, valid := s.boundCaller(reqWith(tok2)); !valid {
-		t.Fatal("gen2 active token should be valid")
+	t.Cleanup(func() {
+		if err := reopened.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	restarted := &Super{s: s, db: reopened, dir: sp.dir, st: sp.st, nowFn: sp.nowFn}
+	restarted.loadRouterCallerTokensLocked()
+	s.sup = restarted
+	if valid(tok1) {
+		t.Fatal("persisted Router credential was valid before live confirmation")
 	}
-	if _, _, valid := s.boundCaller(reqWith(tok1)); !valid {
-		t.Fatal("gen1 should remain valid within handover grace window")
-	}
-
-	// If gen2 launch failed/kept old Router, revoking id2 restores id1 to active.
-	sp.mu.Lock()
-	sp.revokeRouterCallerTokenByIDLocked(id2, true)
-	sp.mu.Unlock()
-	if _, _, valid := s.boundCaller(reqWith(tok2)); valid {
-		t.Fatal("revoked gen2 token must be rejected")
-	}
-	curNow = curNow.Add(routerCallerTokenGrace + time.Minute)
-	if _, _, valid := s.boundCaller(reqWith(tok1)); !valid {
-		t.Fatal("restored active gen1 token must remain valid beyond old grace window")
+	confirmRouterForTest(restarted, retained)
+	if !valid(tok1) {
+		t.Fatal("the same retained Router pane must regain its credential after confirmation")
 	}
 
-	// Issuing gen3 puts gen1 back into grace; once grace expires, gen1 is rejected.
-	sp.mu.Lock()
-	_, tok3, err := sp.issueRouterCallerTokenWithIDLocked("")
-	sp.mu.Unlock()
+	restarted.mu.Lock()
+	pending, pendingToken, err := restarted.issueRouterCallerTokenWithIDLocked("")
+	restarted.mu.Unlock()
 	if err != nil {
 		t.Fatal(err)
 	}
-	curNow = curNow.Add(routerCallerTokenGrace + time.Second)
-	if _, _, valid := s.boundCaller(reqWith(tok1)); valid {
-		t.Fatal("expired grace gen1 token must be rejected")
+	if !valid(tok1) || valid(pendingToken) {
+		t.Fatal("a pending launch affected the current credential")
 	}
-	if _, _, valid := s.boundCaller(reqWith(tok3)); !valid {
-		t.Fatal("active gen3 token must remain valid")
+	restarted.mu.Lock()
+	restarted.revokeRouterCallerTokenByIDLocked(pending)
+	restarted.mu.Unlock()
+
+	tok2 := launchRouterTokenForTest(t, restarted, "")
+	if !valid(tok1) || !valid(tok2) {
+		t.Fatal("handoff must allow the previous and current tokens")
+	}
+	now = now.Add(routerCallerTokenGrace)
+	if valid(tok1) || !valid(tok2) {
+		t.Fatal("the previous token must expire at the handoff deadline")
+	}
+	restarted.mu.Lock()
+	current := restarted.lastRouterLive.agent
+	restarted.saveRouterLaunchLocked(launch)
+	restarted.mu.Unlock()
+	confirmRouterForTest(restarted, current)
+	if valid(tok2) {
+		t.Fatal("credential for a different persisted launch generation accepted")
 	}
 
-	// Retiring a remote machine revokes only that machine's Router tokens.
-	sp.mu.Lock()
-	_, tokNodeA, _ := sp.issueRouterCallerTokenWithIDLocked("node-a")
-	_, tokNodeB, _ := sp.issueRouterCallerTokenWithIDLocked("node-b")
-	sp.revokeRouterCallerTokensOnMachineLocked("node-a")
-	sp.mu.Unlock()
-	if _, _, valid := s.boundCaller(reqWith(tokNodeA)); valid {
-		t.Fatal("retired machine node-a router token must be revoked")
+	tok3 := launchRouterTokenForTest(t, restarted, "")
+	restarted.mu.Lock()
+	changed := restarted.lastRouterLive.agent
+	restarted.mu.Unlock()
+	changed.Session = "different-session"
+	confirmRouterForTest(restarted, changed)
+	if valid(tok3) {
+		t.Fatal("credential remained valid after a different session took over the same pane")
 	}
-	if _, _, valid := s.boundCaller(reqWith(tokNodeB)); !valid {
-		t.Fatal("active machine node-b router token must remain valid")
-	}
-
-	// CancelRouterStartup / full restart revokes all router tokens.
-	sp.mu.Lock()
-	sp.revokeAllRouterCallerTokensLocked()
-	sp.mu.Unlock()
-	if _, _, valid := s.boundCaller(reqWith(tokNodeB)); valid {
-		t.Fatal("all router tokens must be revoked after revokeAllRouterCallerTokensLocked")
+	tok4 := launchRouterTokenForTest(t, restarted, "")
+	restarted.mu.Lock()
+	restarted.revokeAllRouterCallerTokensLocked()
+	restarted.mu.Unlock()
+	if valid(tok4) {
+		t.Fatal("revoked credential remained valid")
 	}
 }
 
@@ -366,12 +374,8 @@ func TestR2OwnerRouterBoundTokenWatchAndReplyWake(t *testing.T) {
 		ID: convID, Ext: larkxID, Chat: "chat_example_watch", Name: "观察群", On: true,
 	})
 
+	routerTok := issueRouterTokenForTest(t, sp)
 	sp.mu.Lock()
-	routerTok, err := sp.issueRouterCallerTokenLocked()
-	if err != nil {
-		sp.mu.Unlock()
-		t.Fatal(err)
-	}
 	wExt := &Worker{
 		Name: "w-watch-deny", Thread: extThreadPrefix + convID, Conv: convID,
 		Restricted: true, InstanceID: uuid.NewString(), CreatedAt: time.Now(),
@@ -543,10 +547,7 @@ func TestR2ReportOutboxDisconnectedWorkerClaimAndResign(t *testing.T) {
 	service.target = func() (string, string, error) { return ts.URL, s.token, nil }
 	service.scan(t.Context(), true)
 
-	// Isolated worker outbox DB must be drained and cleaned up, and the report committed on hub with original report_id.
-	if _, err := os.Stat(filepath.Join(workerHome, "report-outbox.db")); !os.IsNotExist(err) {
-		t.Fatalf("isolated worker report-outbox.db was not drained/cleaned: stat err=%v", err)
-	}
+	assertR4OutboxDrained(t, workerHome, w.InstanceID, reportID)
 	sp.mu.Lock()
 	foundReport := false
 	for _, tr := range sp.st.Triggers {
@@ -611,9 +612,7 @@ func TestR2ReportOutboxDisconnectedWorkerClaimAndResign(t *testing.T) {
 	defer nodeSvc.store.close()
 	nodeSvc.target = func() (string, string, error) { return ts.URL, nodeTok, nil }
 	nodeSvc.scan(t.Context(), true)
-	if _, err := os.Stat(filepath.Join(remEnv["DUOMU_HOME"], "report-outbox.db")); !os.IsNotExist(err) {
-		t.Fatalf("remote isolated worker report-outbox.db was not drained: %v", err)
-	}
+	assertR4OutboxDrained(t, remEnv["DUOMU_HOME"], wRem.InstanceID, remReportID)
 	sp.mu.Lock()
 	foundRemote := false
 	for _, tr := range sp.st.Triggers {
@@ -643,12 +642,8 @@ func TestR2RemoteBoundCallerReplyOrigin(t *testing.T) {
 	}
 	s.herdr.attach(&Machine{ID: nodeDev.ID, Name: "remote-dev", Online: true})
 
+	remoteRouterTok := launchRouterTokenForTest(t, sp, nodeDev.ID)
 	sp.mu.Lock()
-	_, remoteRouterTok, err := sp.issueRouterCallerTokenWithIDLocked(nodeDev.ID)
-	if err != nil {
-		sp.mu.Unlock()
-		t.Fatal(err)
-	}
 	wRemote := &Worker{Name: "w-origin", Machine: nodeDev.ID, InstanceID: uuid.NewString(), CreatedAt: time.Now()}
 	sp.st.Workers[wRemote.Name] = wRemote
 	remoteWorkerTok, err := sp.issueWorkerCallerTokenLocked(wRemote)
@@ -721,6 +716,7 @@ func TestR2ExtProcKeyAndUnnegotiatedReadMessageFallback(t *testing.T) {
 	//    non-authoritative gateway status error falls back to local cache WITHOUT writing a recall tombstone.
 	run.mu.Lock()
 	run.proc.Capabilities = []string{capLarkReadMessageStatus}
+	run.proc.Generation = "current"
 	run.mu.Unlock()
 
 	win2, err := host.contextResolver().ResolveMessage(t.Context(), ContextQuery{
@@ -785,6 +781,11 @@ func TestR2ScopedReadMessagesBudgetWindowOriginalStripAndContextLinkedTopic(t *t
 			},
 		})
 	}
+	rawMsgs = append(rawMsgs,
+		map[string]any{"id": "m_no_time", "text": "MISSING_MESSAGE_TIME"},
+		map[string]any{"id": "m_bad_time", "at": "unknown", "text": "INVALID_MESSAGE_TIME"},
+		map[string]any{"id": "m_future", "at": now.Add(time.Hour).Format(time.RFC3339), "text": "FUTURE_MESSAGE_TIME"},
+	)
 	attachFakeLarkActionRun(t, host, func(name string, args map[string]any) (*extproto.ActionResult, error) {
 		payload, _ := json.Marshal(map[string]any{
 			"messages":    rawMsgs,
@@ -852,7 +853,7 @@ func TestR2ScopedReadMessagesBudgetWindowOriginalStripAndContextLinkedTopic(t *t
 		t.Fatalf("read_messages without before: status=%d, want 200 (body=%s)", recOK.Code, recOK.Body.String())
 	}
 	bodyStr := recOK.Body.String()
-	for _, secret := range []string{"BEFORE_PUBLIC_OPEN_LEAK", "RECALLED_ORIGINAL_SECRET", "SQLITE_RECALLED_SECRET", "NESTED_ORIGINAL_SECRET", "infinite_cursor", "infinite_next"} {
+	for _, secret := range []string{"BEFORE_PUBLIC_OPEN_LEAK", "RECALLED_ORIGINAL_SECRET", "SQLITE_RECALLED_SECRET", "NESTED_ORIGINAL_SECRET", "infinite_cursor", "infinite_next", "MISSING_MESSAGE_TIME", "INVALID_MESSAGE_TIME", "FUTURE_MESSAGE_TIME"} {
 		if strings.Contains(bodyStr, secret) {
 			t.Fatalf("read_messages response leaked %q: %s", secret, bodyStr)
 		}

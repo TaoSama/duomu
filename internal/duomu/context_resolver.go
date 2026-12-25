@@ -1732,80 +1732,91 @@ func (r *ContextResolver) ResolveMessage(ctx context.Context, q ContextQuery) (C
 	liveUnavailable := false
 	if q.AllowLive && hasConv && r != nil && r.ext != nil && conv.Kind != "doc" && conv.Ext == larkxID {
 		run := r.ext.run(conv.Ext)
-		if run == nil || !run.running() || !run.man.has(capLarkInbox) {
-			liveUnavailable = true
-		} else {
-			rpcMsgID := msgID
-			if nativeID != "" {
-				rpcMsgID = nativeID
+		peer, proc := run.messageReadPeer()
+		if peer == nil {
+			return ContextWindow{Source: contextSourceUnavailable}, nil
+		}
+		rpcMsgID := msgID
+		if nativeID != "" {
+			rpcMsgID = nativeID
+		}
+		liveCtx, cancelLive := splitLiveContextBudget(rctx)
+		var res extproto.InboxLarkActionResult
+		req := struct {
+			extproto.InboxLarkActionRequest
+			Generation string `json:"_proc_generation,omitempty"`
+		}{extproto.InboxLarkActionRequest{ChatID: conv.Chat, Action: "read_message", MessageID: rpcMsgID}, proc.Generation}
+		rpcErr := peer.Call(liveCtx, extproto.MInboxLarkAction, req, &res)
+		cancelLive()
+		authoritative := proc.Generation != "" && slices.Contains(proc.Capabilities, capLarkReadMessageStatus)
+		if proc.PID == 0 { // In-process test peers have no supervisor.
+			authoritative = run.man.has(capLarkReadMessageStatus)
+		}
+		if rpcErr == nil {
+			var observed []string
+			if authoritative {
+				observed = collectLiveObservedRecalls(conv.Chat, res.Messages)
 			}
-			liveCtx, cancelLive := splitLiveContextBudget(rctx)
-			var res extproto.InboxLarkActionResult
-			rpcErr := run.call(liveCtx, extproto.MInboxLarkAction, extproto.InboxLarkActionRequest{
-				ChatID:    conv.Chat,
-				Action:    "read_message",
-				MessageID: rpcMsgID,
-			}, &res)
-			cancelLive()
-			if rpcErr == nil {
-				observed := collectLiveObservedRecalls(conv.Chat, res.Messages)
-				r.persistLiveRecalls(rctx, conv.ID, q.Now, observed)
-				recalledPost, recErr := r.reloadLiveRecalls(rctx, conv.ID, q.Now, observed)
-				if recErr != nil {
-					log.Printf("context resolver: post-rpc recall check msg %s/%s: %v", conv.ID, msgID, recErr)
-					return ContextWindow{Source: contextSourceUnavailable}, nil
-				}
-				if requireTopic {
-					q = normalizeTopicQuery(conv, q, nil, nil, false)
-				}
-				seen := map[string]bool{}
-				raw := convertLiveMessages(conv.Chat, res.Messages, r.ext.footer(), q.AnchorAt, minTime, isBlocked(recalledPost), seen, outMap, func(m extproto.Message) (bool, bool) {
-					if m.ID != rpcMsgID && m.ID != msgID {
-						return false, false
-					}
-					if requireTopic && !sameTopicMessage(m.ID, m.RootID, m.ThreadID, q.TopicID, q.ThreadID) {
-						return false, false
-					}
-					return true, requireTopic && isTopicRootMsg(m.ID, m.RootID, q.TopicID, q.ThreadID)
-				})
-				items, trunc := boundContextItems(raw, 1, maxChars, rowRunes, fmtOpts)
-				return ContextWindow{
-					Items:        items,
-					Source:       contextSourceLive,
-					PagesFetched: 1,
-					Truncated:    trunc,
-				}, nil
-			}
-			var protoErr *extproto.Error
-			if errors.As(rpcErr, &protoErr) {
-				switch protoErr.Code {
-				case extproto.ErrMessageRecalled, extproto.ErrMessageNotFound:
-					var recallIDs []string
-					for _, rid := range []string{rpcMsgID, msgID, outID} {
-						if rid != "" && !slices.Contains(recallIDs, rid) {
-							recallIDs = append(recallIDs, rid)
-						}
-					}
-					r.persistLiveRecalls(rctx, conv.ID, q.Now, recallIDs)
-					return ContextWindow{
-						Source:       contextSourceLive,
-						PagesFetched: 1,
-					}, nil
-				case extproto.ErrMessageUnreadable:
-					return ContextWindow{
-						Source:       contextSourceLive,
-						PagesFetched: 1,
-					}, nil
-				}
-			}
-			log.Printf("context resolver: live read_message %s/%s: %v", conv.ID, msgID, rpcErr)
-			if !run.supportsAuthoritativeReadMessage() {
-				// Without negotiated authoritative read_message recall semantics,
-				// never fall back to local cache where recalled text might reside.
+			r.persistLiveRecalls(rctx, conv.ID, q.Now, observed)
+			recalledPost, recErr := r.reloadLiveRecalls(rctx, conv.ID, q.Now, observed)
+			if recErr != nil {
+				log.Printf("context resolver: post-rpc recall check msg %s/%s: %v", conv.ID, msgID, recErr)
 				return ContextWindow{Source: contextSourceUnavailable}, nil
 			}
-			liveUnavailable = true
+			if requireTopic {
+				q = normalizeTopicQuery(conv, q, nil, nil, false)
+			}
+			seen := map[string]bool{}
+			raw := convertLiveMessages(conv.Chat, res.Messages, r.ext.footer(), q.AnchorAt, minTime, isBlocked(recalledPost), seen, outMap, func(m extproto.Message) (bool, bool) {
+				if m.ID != rpcMsgID && m.ID != msgID {
+					return false, false
+				}
+				if requireTopic && !sameTopicMessage(m.ID, m.RootID, m.ThreadID, q.TopicID, q.ThreadID) {
+					return false, false
+				}
+				return true, requireTopic && isTopicRootMsg(m.ID, m.RootID, q.TopicID, q.ThreadID)
+			})
+			items, trunc := boundContextItems(raw, 1, maxChars, rowRunes, fmtOpts)
+			return ContextWindow{
+				Items:        items,
+				Source:       contextSourceLive,
+				PagesFetched: 1,
+				Truncated:    trunc,
+			}, nil
 		}
+		if !authoritative {
+			return ContextWindow{Source: contextSourceUnavailable}, nil
+		}
+		var protoErr *extproto.Error
+		if errors.As(rpcErr, &protoErr) {
+			switch protoErr.Code {
+			case extproto.ErrNotRunning, extproto.ErrClosed, extproto.ErrHubUnavailable:
+				return ContextWindow{Source: contextSourceUnavailable}, nil
+			case extproto.ErrMessageRecalled, extproto.ErrMessageNotFound:
+				var recallIDs []string
+				for _, rid := range []string{rpcMsgID, msgID, outID} {
+					if rid != "" && !slices.Contains(recallIDs, rid) {
+						recallIDs = append(recallIDs, rid)
+					}
+				}
+				r.persistLiveRecalls(rctx, conv.ID, q.Now, recallIDs)
+				return ContextWindow{
+					Source:       contextSourceLive,
+					PagesFetched: 1,
+				}, nil
+			case extproto.ErrMessageUnreadable:
+				return ContextWindow{
+					Source:       contextSourceLive,
+					PagesFetched: 1,
+				}, nil
+			}
+		}
+		log.Printf("context resolver: live read_message %s/%s: %v", conv.ID, msgID, rpcErr)
+		currentPeer, currentProc := run.messageReadPeer()
+		if currentPeer != peer || currentProc.Generation != proc.Generation {
+			return ContextWindow{Source: contextSourceUnavailable}, nil
+		}
+		liveUnavailable = true
 	}
 
 	if q.SkipLocal || r == nil || r.ext == nil || r.ext.store == nil || convID == "" {

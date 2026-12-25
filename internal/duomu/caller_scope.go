@@ -785,7 +785,7 @@ func (h *extHost) verifyExtActionResultScope(ctx context.Context, id, name strin
 			if actionMsgIsRecalled(m, recalled) {
 				continue
 			}
-			if ts, hasTS := actionMsgTimestamp(m); hasTS && ts.Before(minTime) {
+			if ts, hasTS := actionMsgTimestamp(m); !hasTS || ts.Before(minTime) || ts.After(now) {
 				continue
 			}
 			stripViewOriginal(m)
