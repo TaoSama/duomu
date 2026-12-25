@@ -60,8 +60,9 @@ type WatchSemanticConfig struct {
 	LLMPrompt       string `json:"llm_prompt"`
 	FixedReply      string `json:"fixed_reply,omitempty"`
 	ReactionKey     string `json:"reaction_key,omitempty"`      // empty follows the working reaction setting
-	ReplyMode       string `json:"reply_mode"`                  // "approval" | "auto"
-	IncludeAIFooter *bool  `json:"include_ai_footer,omitempty"` // default true
+	ReplyMode         string `json:"reply_mode"`                  // "approval" | "auto"
+	IncludeAIFooter   *bool  `json:"include_ai_footer,omitempty"` // default true
+	ClassifierContext bool   `json:"classifier_context,omitempty"` // default false: opt-in short context (<=2 msgs, <=15min, <=400 runes) for small-model classifier
 }
 
 func (c WatchSemanticConfig) filterMode() string {
@@ -234,6 +235,9 @@ func parseWatchSemanticConfig(m map[string]any) WatchSemanticConfig {
 		b := v
 		cfg.IncludeAIFooter = &b
 	}
+	if v, ok := m["classifier_context"].(bool); ok {
+		cfg.ClassifierContext = v
+	}
 	return cfg
 }
 
@@ -254,6 +258,9 @@ func sanitizeWatchSemanticMap(m map[string]any) map[string]any {
 	}
 	if cfg.ReactionKey != "" {
 		out["reaction_key"] = cfg.ReactionKey
+	}
+	if cfg.ClassifierContext {
+		out["classifier_context"] = true
 	}
 	switch cfg.filterMode() {
 	case watchFilterModeExact:
@@ -286,7 +293,7 @@ func isV7SemanticPayload(f WatchFilter, m map[string]any) bool {
 	if m == nil {
 		return false
 	}
-	for _, k := range []string{"provider_id", "filter_prompt", "filter_mode", "filter_exact", "filter_pattern", "reaction_trigger_key", "reaction_min_count", "reaction_reactor_min_count", "reaction_reactors", "exec_mode", "llm_prompt", "fixed_reply", "reaction_key", "reply_mode", "include_ai_footer"} {
+	for _, k := range []string{"provider_id", "filter_prompt", "filter_mode", "filter_exact", "filter_pattern", "reaction_trigger_key", "reaction_min_count", "reaction_reactor_min_count", "reaction_reactors", "exec_mode", "llm_prompt", "fixed_reply", "reaction_key", "reply_mode", "include_ai_footer", "classifier_context"} {
 		if _, ok := m[k]; ok {
 			return true
 		}
@@ -684,6 +691,10 @@ func recordWatchSemanticUnavailableTx(tx *sql.Tx, ruleID, msgKey, reason string,
 }
 
 func formatSemanticWakePrompt(rule ExtWatchRule, ev IngressEvent, effectiveMode, summary string) string {
+	return formatSemanticWakePromptWithContext(rule, ev, effectiveMode, summary, nil)
+}
+
+func formatSemanticWakePromptWithContext(rule ExtWatchRule, ev IngressEvent, effectiveMode, summary string, win *ContextWindow) string {
 	cfg := parseWatchSemanticConfig(rule.Semantic)
 	var b strings.Builder
 	name := rule.Name
@@ -734,6 +745,11 @@ func formatSemanticWakePrompt(rule ExtWatchRule, ev IngressEvent, effectiveMode,
 	}
 	b.WriteString(watchPromptBody(ev))
 	b.WriteString("\n")
+	if ctxBlock := formatWatchContextBlock(win, ev.Topic != "" && ev.Topic != ev.MsgID); ctxBlock != "" {
+		b.WriteString("\n")
+		b.WriteString(ctxBlock)
+		b.WriteString("\n")
+	}
 	b.WriteString("\n【回复方式约束】\n")
 	if effectiveMode == watchReplyModeAuto {
 		fmt.Fprintf(&b, "- 当前规则允许自动回复：常规情形可直接用 `duomu reply --thread %s --re <当前事件ID>` 回复到原会话；如涉及高风险承诺或信息不足，请改用 `duomu reply --inbox %s --draft \"<草稿>\" --re <当前事件ID> \"<简短说明>\"` 转人工审批。\n",

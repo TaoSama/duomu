@@ -858,6 +858,46 @@ func (st *extStore) isMsgRecalledLocked(conv, id string) (bool, error) {
 	return recalled, err
 }
 
+// recalledMsgIDs returns the set of message IDs recalled for conv within the
+// 48h recall retention window, plus any recalled placeholders persisted in
+// ext_msgs. Callers may invoke it with or without st.mu held, but never inside
+// an open SQLite transaction on the single-connection pool.
+func (st *extStore) recalledMsgIDs(conv string, now time.Time) (map[string]bool, error) {
+	if st == nil || st.db == nil || conv == "" {
+		return nil, nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	cutoff := now.Add(-inboxRecallKeep).UnixMilli()
+	rows, err := st.db.Query(`SELECT id FROM ext_msg_recalls WHERE conv = ? AND at > ?
+		UNION
+		SELECT id FROM ext_msgs WHERE conv = ? AND json_extract(data, '$.view.kind') = 'recalled'`,
+		conv, cutoff, conv)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var recalled map[string]bool
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if id == "" {
+			continue
+		}
+		if recalled == nil {
+			recalled = map[string]bool{}
+		}
+		recalled[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return recalled, nil
+}
+
 func (st *extStore) hasMsg(conv, id string) bool {
 	var n int
 	if err := st.db.QueryRow(`SELECT COUNT(*) FROM ext_msgs WHERE conv = ? AND id = ?`, conv, id).Scan(&n); err != nil {

@@ -11,33 +11,120 @@ import (
 	"github.com/TaoSama/duomu/internal/extproto"
 )
 
+type watchBatchPrefetchTarget struct {
+	batchID    string
+	convID     string
+	latest     IngressEvent
+	excludeIDs []string
+}
+
 func (sp *Super) dueWatchBatchConvs(now time.Time) ([]string, bool, error) {
+	convs, _, due, err := sp.dueWatchBatchPrefetchTargets(now)
+	return convs, due, err
+}
+
+func (sp *Super) dueWatchBatchPrefetchTargets(now time.Time) ([]string, []watchBatchPrefetchTarget, bool, error) {
 	if sp.db == nil {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
-	rows, err := sp.db.Query(`SELECT conv_id FROM ext_watch_batches
-		WHERE status=? AND due_at<=? GROUP BY conv_id`,
-		watchBatchStatusCollecting, now.UnixMilli())
+	rows, err := sp.db.Query(`SELECT id, conv_id, rule_json FROM ext_watch_batches
+		WHERE status=? AND due_at<=? ORDER BY due_at, opened_at, rowid LIMIT ?`,
+		watchBatchStatusCollecting, now.UnixMilli(), watchBatchDueLimit)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
-	defer rows.Close()
-	var out []string
-	due := false
+	type rawDue struct {
+		id       string
+		convID   string
+		ruleJSON string
+	}
+	var dueRows []rawDue
+	seenConv := map[string]bool{}
+	var convs []string
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, false, err
+		var r rawDue
+		if err := rows.Scan(&r.id, &r.convID, &r.ruleJSON); err != nil {
+			rows.Close()
+			return nil, nil, false, err
 		}
-		due = true
-		if id != "" {
-			out = append(out, id)
+		dueRows = append(dueRows, r)
+		if r.convID != "" && !seenConv[r.convID] {
+			seenConv[r.convID] = true
+			convs = append(convs, r.convID)
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, false, err
+		rows.Close()
+		return nil, nil, false, err
 	}
-	return out, due, nil
+	if err := rows.Close(); err != nil {
+		return nil, nil, false, err
+	}
+	if len(dueRows) == 0 {
+		return nil, nil, false, nil
+	}
+	var targets []watchBatchPrefetchTarget
+	for _, r := range dueRows {
+		target, err := sp.buildWatchBatchPrefetchTarget(r.id, r.convID, r.ruleJSON, now)
+		if err != nil {
+			continue
+		}
+		if target != nil {
+			targets = append(targets, *target)
+		}
+	}
+	return convs, targets, true, nil
+}
+
+func (sp *Super) overdueWatchBatchPrefetchTarget(ruleID, scopeKey string, now time.Time) (*watchBatchPrefetchTarget, error) {
+	if sp == nil || sp.db == nil {
+		return nil, nil
+	}
+	var id, convID, ruleJSON string
+	err := sp.db.QueryRow(`SELECT id, conv_id, rule_json FROM ext_watch_batches
+		WHERE rule_id=? AND scope_key=? AND status=? AND due_at<=?`,
+		ruleID, scopeKey, watchBatchStatusCollecting, now.UnixMilli()).Scan(&id, &convID, &ruleJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return sp.buildWatchBatchPrefetchTarget(id, convID, ruleJSON, now)
+}
+
+func (sp *Super) buildWatchBatchPrefetchTarget(batchID, convID, ruleJSON string, now time.Time) (*watchBatchPrefetchTarget, error) {
+	var rule ExtWatchRule
+	if err := json.Unmarshal([]byte(ruleJSON), &rule); err != nil {
+		return nil, err
+	}
+	if watchRuleExpiryPassed(&rule, now) {
+		return nil, nil
+	}
+	cfg := parseWatchSemanticConfig(rule.Semantic)
+	if cfg.isFixedReply() || cfg.isReaction() {
+		return nil, nil
+	}
+	items, err := loadWatchBatchItems(sp.db, batchID)
+	if err != nil || len(items) == 0 {
+		return nil, err
+	}
+	latest := items[len(items)-1].Event
+	if latest.ConvID == "" {
+		latest.ConvID = convID
+	}
+	excludeIDs := make([]string, 0, len(items))
+	for _, item := range items {
+		if item.Event.MsgID != "" {
+			excludeIDs = append(excludeIDs, item.Event.MsgID)
+		}
+	}
+	return &watchBatchPrefetchTarget{
+		batchID:    batchID,
+		convID:     latest.ConvID,
+		latest:     latest,
+		excludeIDs: excludeIDs,
+	}, nil
 }
 
 const (

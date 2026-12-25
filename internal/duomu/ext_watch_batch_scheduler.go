@@ -90,7 +90,7 @@ func (sp *Super) runWatchBatchScheduler(ctx context.Context) {
 			reset()
 		case <-timerC:
 			timerC = nil
-			if _, err := sp.flushDueWatchBatches(sp.now()); err != nil {
+			if _, err := sp.flushDueWatchBatchesContext(ctx, sp.now()); err != nil {
 				log.Printf("flush watch batches: %v", err)
 				arm(watchBatchSchedulerRetry)
 			} else {
