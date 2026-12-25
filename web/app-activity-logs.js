@@ -19,7 +19,7 @@ duomuApp.register(function* (shared) {
   const activityLogT = (key, zh, vars) => (0, shared.tx)(key, zh, vars);
   const activityLogEsc = (value) => (0, shared.esc)(value);
   const activityLogKinds = ["res_warn", "res_crit", "res_ok", "worker_rss", "node_offline", "node_reconnect",
-    "small_model_fail", "small_model_ok",
+    "small_model_fail", "small_model_ok", "small_model_tunnel", "small_model_tunnel_ok",
     "quiet_ask", "auto_approve", "auto_trust", "auto_skip", "silent_ack", "task_done", "worker_gc",
     "worker_resume", "worker_compact", "auto_archive"];
 
@@ -180,24 +180,122 @@ duomuApp.register(function* (shared) {
     return href ? `<a class="mono" href="${activityLogEsc(href)}">${activityLogEsc(label)}</a>` : `<span class="mono">${activityLogEsc(label)}</span>`;
   }
 
+  function activityLogTunnelStats(item, detail) {
+    const span = String(detail.time_span || "").trim();
+    if (item.kind === "small_model_tunnel_ok") {
+      const n = Number(detail.recovery_successes || 0);
+      if (n > 0) {
+        const fails = Number(detail.incident_fail_count || 0);
+        if (fails > 0 && span) {
+          return activityLogT("log.tunnel.statsRecoveredPrev", "已连续成功 {n} 次（此前共失败 {fails} 次，{span}）", { n, fails, span });
+        }
+        return activityLogT("log.tunnel.statsRecovered", "已连续成功 {n} 次", { n });
+      }
+      return "";
+    }
+    if (detail.by_streak === "true") {
+      const n = Number(detail.consecutive_failures || 0);
+      const total = Number(detail.incident_fail_count || 0);
+      if (n > 0) {
+        if (total > n && span) {
+          return activityLogT("log.tunnel.statsStreakTotal", "连续失败 {n} 次（累计 {total} 次，{span}）", { n, total, span });
+        }
+        if (span) {
+          return activityLogT("log.tunnel.statsStreak", "连续失败 {n} 次（{span}）", { n, span });
+        }
+        return activityLogT("log.tunnel.statsStreakNoSpan", "连续失败 {n} 次", { n });
+      }
+    } else if (detail.by_streak === "false") {
+      const fails = Number(detail.window_fails || 0);
+      const total = Number(detail.window_total || 0);
+      if (total > 0) {
+        const pct = Math.round((fails * 100) / total);
+        if (span) {
+          return activityLogT("log.tunnel.statsWindow", "近 10 分钟失败 {fails}/{total} 次（{pct}%，{span}）", { fails, total, pct, span });
+        }
+        return activityLogT("log.tunnel.statsWindowNoSpan", "近 10 分钟失败 {fails}/{total} 次（{pct}%）", { fails, total, pct });
+      }
+    }
+    return "";
+  }
+
+  function activityLogDisplayFields(item) {
+    const detail = item.detail || {};
+    const raw = {
+      summary: item.summary || "",
+      surfaced: item.surfaced || "",
+      source: detail.source || "",
+      action: detail.action || "",
+      basis: detail.basis || "",
+    };
+    if (item.kind !== "small_model_tunnel" && item.kind !== "small_model_tunnel_ok") return raw;
+    if (globalThis.DuomuI18n?.getLang?.() !== "en") return raw;
+
+    const localize = (text) => globalThis.DuomuI18n?.localizeAlertText?.(text) ?? String(text ?? "");
+    const machine = String(detail.machine_label || item.machine || "").trim();
+    const stats = activityLogTunnelStats(item, detail);
+    const usage = detail.usage ? localize(detail.usage) : "";
+    const isRecovery = item.kind === "small_model_tunnel_ok";
+
+    let summary = raw.summary ? localize(raw.summary) : "";
+    if (machine) {
+      if (stats) {
+        summary = isRecovery
+          ? activityLogT("log.tunnel.okSummary", "节点隧道已恢复：{machine}（{stats}）", { machine, stats })
+          : activityLogT("log.tunnel.failSummary", "节点隧道异常（小模型调用受影响）：{machine}（{stats}）", { machine, stats });
+      } else if (!raw.summary) {
+        summary = isRecovery
+          ? activityLogT("log.tunnel.okSummaryShort", "节点隧道已恢复：{machine}", { machine })
+          : activityLogT("log.tunnel.failSummaryShort", "节点隧道异常（小模型调用受影响）：{machine}", { machine });
+      }
+    }
+
+    const source = raw.source
+      ? (raw.source === "小模型节点隧道监测" ? activityLogT("log.tunnel.source", raw.source) : localize(raw.source))
+      : "";
+    let action = raw.action ? localize(raw.action) : "";
+    if (isRecovery && raw.action === "节点隧道已恢复正常调用") {
+      action = activityLogT("log.tunnel.okAction", raw.action);
+    } else if (!isRecovery && machine && detail.machine_label) {
+      action = activityLogT("log.tunnel.failAction", "检查节点 {machine} 的网络连接与运行状态，无需更换模型", { machine });
+    }
+
+    let basis = raw.basis ? localize(raw.basis) : "";
+    if (stats && usage) {
+      basis = activityLogT("log.tunnel.basis", "{stats}；使用方：{usage}", { stats, usage });
+    } else if (stats && !raw.basis) {
+      basis = stats;
+    }
+
+    let surfaced = raw.surfaced ? localize(raw.surfaced) : "";
+    if (raw.surfaced === "已升级提示主会话状态条并推送") {
+      surfaced = activityLogT("log.tunnel.failSurfaced", raw.surfaced);
+    } else if (raw.surfaced === "主会话状态条已自动收起并推送恢复") {
+      surfaced = activityLogT("log.tunnel.okSurfaced", raw.surfaced);
+    }
+
+    return { summary, surfaced, source, action, basis };
+  }
+
   function activityLogRowHTML(item, now) {
     const open = activityLogState.open.has(item.id);
     const severity = item.severity === "danger" ? "failed" : item.severity === "warn" ? "candidate" : item.severity || "";
     const detail = item.detail || {};
+    const fields = activityLogDisplayFields(item);
     const day = new Date(item.at).toDateString();
     const sessionLink = open ? activityLogSessionHTML(item, true) : "";
     return `<li class="log-row${open ? " open" : ""}" data-log-id="${activityLogEsc(item.id)}">
       <span class="badge ${severity}">${activityLogEsc(activityLogKindLabel(item.kind))}</span>
       <button type="button" class="log-toggle" data-log-toggle="${activityLogEsc(item.id)}" aria-expanded="${open}" aria-controls="log-detail-${activityLogEsc(item.id)}">
-        <span class="log-summary">${activityLogEsc(item.summary)}</span>
+        <span class="log-summary">${activityLogEsc(fields.summary)}</span>
         <span class="log-sub">${item.machine ? `<span class="m-tag">${activityLogEsc(item.machine)}</span>` : ""}${activityLogSessionHTML(item)}
           ${item.merged_count > 1 ? `<span class="merged-n">${activityLogEsc(activityLogT("log.merged", "已折叠 {n} 次", { n: item.merged_count }))}</span>` : ""}
-          <span>${activityLogEsc(item.surfaced)}</span></span>
+          <span>${activityLogEsc(fields.surfaced)}</span></span>
       </button>
       <span class="log-end"><span>${activityLogEsc((0, shared.hhmm)(item.at))}</span>${shared.ico("chevron-down", "log-chev")}</span>
       ${open ? `<div class="log-detail" id="log-detail-${activityLogEsc(item.id)}">
-        <div class="log-kv">${[["source", "来源"], ["action", "处理动作"], ["basis", "记录依据"]].map(([key, label]) => detail[key] ? `<div class="log-kv-item"><span class="log-kv-k">${activityLogEsc(activityLogT("log." + key, label))}</span><span class="log-kv-v">${activityLogEsc(detail[key])}</span></div>` : "").join("")}
-          <div class="log-kv-item"><span class="log-kv-k">${activityLogEsc(activityLogT("log.route", "主会话路由"))}</span><span class="log-kv-v">${activityLogEsc(item.surfaced)}</span></div></div>
+        <div class="log-kv">${[["source", "来源"], ["action", "处理动作"], ["basis", "记录依据"]].map(([key, label]) => fields[key] ? `<div class="log-kv-item"><span class="log-kv-k">${activityLogEsc(activityLogT("log." + key, label))}</span><span class="log-kv-v">${activityLogEsc(fields[key])}</span></div>` : "").join("")}
+          <div class="log-kv-item"><span class="log-kv-k">${activityLogEsc(activityLogT("log.route", "主会话路由"))}</span><span class="log-kv-v">${activityLogEsc(fields.surfaced)}</span></div></div>
         ${detail.raw ? `<pre class="log-raw">${activityLogEsc(detail.raw)}</pre>` : ""}
         <div class="log-detail-foot"><span class="mono">${activityLogEsc(item.id)} · ${activityLogEsc((0, shared.fullTime)(item.at))}</span>
           <span>${sessionLink ? sessionLink + " · " : ""}${activityLogEsc(activityLogDayLabel(day, now))}</span></div>
@@ -319,5 +417,8 @@ duomuApp.register(function* (shared) {
     activityLogState.composing = false;
     activityLogState.q = event.target.value;
     activityLogsSyncHash(); activityLogsLoad();
+  });
+  globalThis.DuomuI18n?.onChange?.(() => {
+    if (activityLogsIsOpen()) activityLogsDraw();
   });
 });

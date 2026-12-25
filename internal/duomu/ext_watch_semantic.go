@@ -37,9 +37,10 @@ const (
 	watchFixedReplyFailurePrefix = "固定回复发送失败："
 	watchReactionFailurePrefix   = "回表情失败："
 
-	watchSemanticMaxConc  = 4
-	watchHitsDefaultLimit = 50
-	watchHitsMaxLimit     = 200
+	watchSemanticMaxConc      = 4
+	watchSemanticImageMaxConc = 2
+	watchHitsDefaultLimit     = 50
+	watchHitsMaxLimit         = 200
 )
 
 var errFixedReplyNeedsApproval = errors.New("扩展允许写入已关闭")

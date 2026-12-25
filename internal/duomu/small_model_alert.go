@@ -32,6 +32,12 @@ const (
 	smallModelOKTagPrefix    = "small-model-ok:"
 	smallModelSwitchHash     = "#/auto/hooks/ext/small-model"
 
+	smallModelTunnelAlertKind      = "small_model_tunnel"
+	smallModelTunnelAlertLogFail   = "small_model_tunnel"
+	smallModelTunnelAlertLogOK     = "small_model_tunnel_ok"
+	smallModelTunnelAlertTagPrefix = "small-model-tunnel:"
+	smallModelTunnelOKTagPrefix    = "small-model-tunnel-ok:"
+
 	smallModelAlertMaxSamples   = 4096
 	smallModelAlertNoticeErrMax = 56
 	smallModelAlertRawErrMax    = 240
@@ -57,6 +63,7 @@ type smallModelOutcome struct {
 	providerID   string
 	providerName string
 	model        string
+	machine      string
 	caller       string
 	apiKey       string
 	proxyURL     string
@@ -84,9 +91,57 @@ type smallModelAlertState struct {
 	lastAlertReason  string
 }
 
+type smallModelTunnelAlertState struct {
+	machine      string
+	machineLabel string
+	lastKey      smallModelAlertKey
+	lastProvider string
+
+	samples              []smallModelCallSample
+	consecutiveFailures  int
+	consecutiveSuccesses int
+
+	incidentFirstFailAt time.Time
+	incidentFailCount   int
+	lastFailureAt       time.Time
+	lastSafeError       string
+	lastRawError        string
+
+	alerting         bool
+	lastAlertAt      time.Time
+	mutedUntil       time.Time
+	lastAlertSummary string
+	lastAlertReason  string
+}
+
 type smallModelAlertTracker struct {
-	mu     sync.Mutex
-	states map[smallModelAlertKey]*smallModelAlertState
+	mu           sync.Mutex
+	states       map[smallModelAlertKey]*smallModelAlertState
+	tunnelStates map[string]*smallModelTunnelAlertState
+}
+
+func smallModelTunnelAlertTag(machine string) string {
+	return smallModelTunnelAlertTagPrefix + machine
+}
+
+func smallModelTunnelRecoveredTag(machine string) string {
+	return smallModelTunnelOKTagPrefix + machine
+}
+
+func parseSmallModelTunnelAlertTag(tag string) (string, bool) {
+	rest, ok := strings.CutPrefix(tag, smallModelTunnelAlertTagPrefix)
+	if !ok || rest == "" {
+		return "", false
+	}
+	return rest, true
+}
+
+func parseSmallModelTunnelRecoveredTag(tag string) (string, bool) {
+	rest, ok := strings.CutPrefix(tag, smallModelTunnelOKTagPrefix)
+	if !ok || rest == "" {
+		return "", false
+	}
+	return rest, true
 }
 
 func smallModelAlertTag(key smallModelAlertKey) string {
@@ -135,8 +190,9 @@ func isSmallModelCapabilityError(err error) bool {
 	var callErr *smallModelCallError
 	if errors.As(err, &callErr) {
 		switch callErr.failure {
-		case smallModelCallTimeout, smallModelCallInvalidJSON, smallModelCallInvalidReply,
-			smallModelCallModelNotFound, smallModelCallMachineOffline, smallModelCallNetwork:
+		case smallModelCallTimeout, smallModelCallUnattributedTimeout, smallModelCallInvalidJSON, smallModelCallInvalidReply,
+			smallModelCallModelNotFound, smallModelCallMachineOffline, smallModelCallNetwork,
+			smallModelCallTunnelTimeout, smallModelCallTunnelDisconnect:
 			return false
 		}
 		if callErr.httpStatus != 0 &&
@@ -243,7 +299,7 @@ func isContextCanceledOnly(err error) bool {
 	return err != nil && errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
 }
 
-func isSmallModelIgnoredError(err error) bool {
+func isSmallModelCanceledError(err error) bool {
 	if err == nil {
 		return false
 	}
@@ -251,7 +307,14 @@ func isSmallModelIgnoredError(err error) bool {
 		return true
 	}
 	var callErr *smallModelCallError
-	if errors.As(err, &callErr) && callErr.failure == smallModelCallCanceled {
+	return errors.As(err, &callErr) && callErr.failure == smallModelCallCanceled
+}
+
+func isSmallModelIgnoredError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isSmallModelCanceledError(err) {
 		return true
 	}
 	return isSmallModelCapabilityError(err)
@@ -300,12 +363,16 @@ func summarizeSmallModelErrorForNotice(err error, apiKey, proxyURL string) strin
 	var callErr *smallModelCallError
 	if errors.As(err, &callErr) {
 		switch callErr.failure {
-		case smallModelCallTimeout:
+		case smallModelCallTimeout, smallModelCallUnattributedTimeout:
 			return "请求超时"
 		case smallModelCallNetwork:
 			return "网络连接失败"
 		case smallModelCallMachineOffline:
 			return "执行电脑离线"
+		case smallModelCallTunnelTimeout:
+			return "节点隧道超时"
+		case smallModelCallTunnelDisconnect:
+			return "节点隧道断连"
 		case smallModelCallModelNotFound:
 			return "模型不存在（model_not_found）"
 		case smallModelCallInvalidJSON:
@@ -406,6 +473,8 @@ func countSmallModelWindow(samples []smallModelCallSample) (total, fails int, fi
 type smallModelAlertTransition struct {
 	kind                string // "fail" | "recover"
 	key                 smallModelAlertKey
+	machine             string
+	machineLabel        string
 	providerName        string
 	caller              string
 	byStreak            bool
@@ -420,6 +489,29 @@ type smallModelAlertTransition struct {
 	muted               bool
 }
 
+func (sp *Super) smallModelMachineLabel(machineID string) string {
+	if sp == nil || machineID == "" {
+		return machineID
+	}
+	if sp.s != nil && sp.s.herdr != nil {
+		for _, m := range sp.s.herdr.Machines() {
+			if m.ID == machineID && strings.TrimSpace(m.Name) != "" {
+				return strings.TrimSpace(m.Name)
+			}
+		}
+	}
+	sp.nodes.mu.Lock()
+	label := ""
+	if st := sp.nodes.machines[machineID]; st != nil {
+		label = strings.TrimSpace(st.machineLabel)
+	}
+	sp.nodes.mu.Unlock()
+	if label != "" {
+		return label
+	}
+	return machineID
+}
+
 func (sp *Super) observeSmallModelOutcome(out smallModelOutcome) {
 	if sp == nil {
 		return
@@ -431,11 +523,50 @@ func (sp *Super) observeSmallModelOutcome(out smallModelOutcome) {
 	if key.providerID == "" || key.model == "" {
 		return
 	}
-	if out.err != nil && isSmallModelIgnoredError(out.err) {
+	if out.err != nil && isSmallModelCanceledError(out.err) {
 		return
 	}
 
 	now := sp.now()
+	errMachine, _, isTunnel := isSmallModelTunnelFailure(out.err)
+	machine := strings.TrimSpace(out.machine)
+	if machine == "" {
+		machine = strings.TrimSpace(errMachine)
+	}
+	if isTunnel {
+		if machine == "" {
+			machine = "node"
+		}
+		label := sp.smallModelMachineLabel(machine)
+		if tr := sp.smallModelAlerts.recordTunnelFailure(machine, label, key, out, now); tr != nil {
+			sp.emitSmallModelTunnelAlert(*tr, now)
+		}
+		return
+	}
+
+	unattributedTimeout := isSmallModelUnattributedTimeout(out.err)
+
+	// Only outcomes backed by an actual response from the remote node confirm
+	// tunnel health and count toward tunnel recovery. An unattributed/no-response
+	// timeout (no HTTP response received from a node without timeout_ms
+	// enforcement) must neither record tunnel recovery nor clear an active
+	// tunnel alert.
+	if machine != "" && !unattributedTimeout {
+		if tr := sp.smallModelAlerts.recordTunnelSuccess(machine, out, now); tr != nil {
+			sp.emitSmallModelTunnelRecoveryAlert(*tr, now)
+		}
+	}
+
+	// While a node already has an active tunnel alert, unattributed no-response
+	// timeouts from that node must not falsely escalate into a model alert.
+	if unattributedTimeout && machine != "" && sp.smallModelAlerts.isTunnelAlerting(machine) {
+		return
+	}
+
+	if out.err != nil && isSmallModelCapabilityError(out.err) {
+		return
+	}
+
 	tr := sp.smallModelAlerts.record(key, out, now)
 	if tr == nil {
 		return
@@ -446,6 +577,143 @@ func (sp *Super) observeSmallModelOutcome(out smallModelOutcome) {
 	case "recover":
 		sp.emitSmallModelRecoveryAlert(*tr, now)
 	}
+}
+
+func (t *smallModelAlertTracker) recordTunnelFailure(machine, machineLabel string, key smallModelAlertKey, out smallModelOutcome, now time.Time) *smallModelAlertTransition {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.tunnelStates == nil {
+		t.tunnelStates = map[string]*smallModelTunnelAlertState{}
+	}
+	st := t.tunnelStates[machine]
+	if st == nil {
+		st = &smallModelTunnelAlertState{machine: machine}
+		t.tunnelStates[machine] = st
+	}
+	if strings.TrimSpace(machineLabel) != "" {
+		st.machineLabel = strings.TrimSpace(machineLabel)
+	}
+	if name := strings.TrimSpace(out.providerName); name != "" {
+		st.lastProvider = name
+	}
+	st.lastKey = key
+
+	cutoff := now.Add(-smallModelAlertWindow)
+	st.samples = pruneSmallModelSamples(st.samples, cutoff)
+	if !st.alerting && st.consecutiveFailures == 0 {
+		if _, prevWinFails, _ := countSmallModelWindow(st.samples); prevWinFails == 0 {
+			st.incidentFirstFailAt = time.Time{}
+			st.incidentFailCount = 0
+			st.lastFailureAt = time.Time{}
+			st.lastSafeError = ""
+			st.lastRawError = ""
+		}
+	}
+
+	st.samples = append(st.samples, smallModelCallSample{at: now, failed: true})
+	st.consecutiveFailures++
+	st.consecutiveSuccesses = 0
+	if st.incidentFirstFailAt.IsZero() {
+		st.incidentFirstFailAt = now
+	}
+	st.incidentFailCount++
+	st.lastFailureAt = now
+	st.lastSafeError = summarizeSmallModelErrorForNotice(out.err, out.apiKey, out.proxyURL)
+	st.lastRawError = sanitizeSmallModelError(out.err, out.apiKey, out.proxyURL, smallModelAlertRawErrMax)
+
+	winTotal, winFails, winFirstFail := countSmallModelWindow(st.samples)
+	byStreak := st.consecutiveFailures >= smallModelAlertConsecutiveFailures
+	byWindow := winTotal >= smallModelAlertWindowMinCalls &&
+		float64(winFails)/float64(winTotal) >= smallModelAlertWindowFailureRate
+	if !byStreak && !byWindow {
+		return nil
+	}
+	if !st.lastAlertAt.IsZero() && now.Sub(st.lastAlertAt) < smallModelAlertCooldown {
+		return nil
+	}
+	st.alerting = true
+	st.lastAlertAt = now
+	firstAt := st.incidentFirstFailAt
+	if !byStreak && !winFirstFail.IsZero() {
+		firstAt = winFirstFail
+	}
+	return &smallModelAlertTransition{
+		kind:                "fail",
+		key:                 key,
+		machine:             machine,
+		machineLabel:        orStr(st.machineLabel, machine),
+		providerName:        smallModelProviderLabel(st.lastProvider),
+		caller:              strings.TrimSpace(out.caller),
+		byStreak:            byStreak,
+		consecutiveFailures: st.consecutiveFailures,
+		incidentFailCount:   st.incidentFailCount,
+		windowTotal:         winTotal,
+		windowFails:         winFails,
+		firstFailAt:         firstAt,
+		lastFailAt:          now,
+		lastSafeError:       st.lastSafeError,
+		lastRawError:        st.lastRawError,
+		muted:               now.Before(st.mutedUntil),
+	}
+}
+
+func (t *smallModelAlertTracker) isTunnelAlerting(machine string) bool {
+	if t == nil || machine == "" {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	st := t.tunnelStates[machine]
+	return st != nil && st.alerting
+}
+
+func (t *smallModelAlertTracker) recordTunnelSuccess(machine string, out smallModelOutcome, now time.Time) *smallModelAlertTransition {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	st := t.tunnelStates[machine]
+	if st == nil {
+		return nil
+	}
+	cutoff := now.Add(-smallModelAlertWindow)
+	st.samples = pruneSmallModelSamples(st.samples, cutoff)
+	st.samples = append(st.samples, smallModelCallSample{at: now, failed: false})
+	st.consecutiveFailures = 0
+	st.consecutiveSuccesses++
+	if !st.alerting {
+		if _, winFails, _ := countSmallModelWindow(st.samples); winFails == 0 {
+			st.incidentFirstFailAt = time.Time{}
+			st.incidentFailCount = 0
+			st.lastFailureAt = time.Time{}
+			st.lastSafeError = ""
+			st.lastRawError = ""
+		}
+		return nil
+	}
+	if st.consecutiveSuccesses < smallModelAlertRecoverySuccesses {
+		return nil
+	}
+	tr := &smallModelAlertTransition{
+		kind:              "recover",
+		key:               st.lastKey,
+		machine:           machine,
+		machineLabel:      orStr(st.machineLabel, machine),
+		providerName:      smallModelProviderLabel(st.lastProvider),
+		caller:            strings.TrimSpace(out.caller),
+		incidentFailCount: st.incidentFailCount,
+		firstFailAt:       st.incidentFirstFailAt,
+		lastFailAt:        st.lastFailureAt,
+		muted:             now.Before(st.mutedUntil),
+	}
+	st.alerting = false
+	st.mutedUntil = time.Time{}
+	st.incidentFirstFailAt = time.Time{}
+	st.incidentFailCount = 0
+	st.lastFailureAt = time.Time{}
+	st.lastSafeError = ""
+	st.lastRawError = ""
+	st.lastAlertSummary = ""
+	st.lastAlertReason = ""
+	return tr
 }
 
 func (t *smallModelAlertTracker) record(key smallModelAlertKey, out smallModelOutcome, now time.Time) *smallModelAlertTransition {
@@ -867,6 +1135,118 @@ func (sp *Super) emitSmallModelRecoveryAlert(tr smallModelAlertTransition, now t
 	sp.smallModelAlertRecovered(noticeText, smallModelRecoveredTag(tr.key), tr.muted)
 }
 
+func (sp *Super) emitSmallModelTunnelAlert(tr smallModelAlertTransition, now time.Time) {
+	usage := sp.smallModelUsageInfo(tr.key.providerID, tr.key.model, tr.caller)
+	stats := formatSmallModelFailureStats(tr)
+	machineLabel := orStr(strings.TrimSpace(tr.machineLabel), tr.machine)
+	summary := "节点隧道异常（小模型调用受影响）：" + machineLabel
+	advice := fmt.Sprintf("检查节点 %s 的网络连接与运行状态，无需更换模型", machineLabel)
+	shortAdvice := "检查节点网络连接与运行状态，无需更换模型"
+	target := tr.providerName + " / " + tr.key.model
+	shortUsage := usage.text(smallModelAlertUsageMax)
+	fullUsage := usage.text(0)
+	shortErr := clip(tr.lastSafeError, smallModelAlertNoticeErrMax)
+	if shortErr == "" {
+		shortErr = "节点隧道断连"
+	}
+	fullErr := tr.lastRawError
+	if fullErr == "" {
+		fullErr = shortErr
+	}
+
+	barReason := fmt.Sprintf("%s；使用方：%s；最近报错：%s；建议：%s", stats, shortUsage, shortErr, advice)
+	noticeText := fmt.Sprintf("节点隧道异常：%s\n模型：%s\n影响：%s\n失败：%s\n报错：%s\n建议：%s",
+		machineLabel, target, shortUsage, stats, shortErr, shortAdvice)
+	fullText := fmt.Sprintf("%s\n节点：%s\n提供方：%s\n模型：%s\n正在使用：%s\n失败情况：%s\n最近报错：%s\n处理建议：%s",
+		summary, machineLabel, tr.providerName, tr.key.model, fullUsage, stats, fullErr, advice)
+
+	sp.smallModelAlerts.mu.Lock()
+	if st := sp.smallModelAlerts.tunnelStates[tr.machine]; st != nil && st.alerting {
+		st.lastAlertSummary = summary
+		st.lastAlertReason = barReason
+	}
+	sp.smallModelAlerts.mu.Unlock()
+
+	if sp.db != nil {
+		if err := sp.recordActivityLog(ActivityLogInput{
+			At:       now,
+			Category: "alert",
+			Kind:     smallModelTunnelAlertLogFail,
+			Severity: "warn",
+			Machine:  tr.machine,
+			Summary:  fmt.Sprintf("%s（%s）", summary, stats),
+			Surfaced: "已升级提示主会话状态条并推送",
+			DedupKey: smallModelTunnelAlertTag(tr.machine),
+			RefID:    fmt.Sprintf("small-model-tunnel:%s:%d", tr.machine, now.UnixNano()),
+			Detail: map[string]string{
+				"source":               "小模型节点隧道监测",
+				"action":               advice,
+				"basis":                fmt.Sprintf("%s；使用方：%s", stats, fullUsage),
+				"raw":                  fullText,
+				"machine_label":        machineLabel,
+				"usage":                fullUsage,
+				"safe_error":           shortErr,
+				"time_span":            formatSmallModelTimeRange(tr.firstFailAt, tr.lastFailAt),
+				"by_streak":            strconv.FormatBool(tr.byStreak),
+				"consecutive_failures": strconv.Itoa(tr.consecutiveFailures),
+				"incident_fail_count":  strconv.Itoa(tr.incidentFailCount),
+				"window_fails":         strconv.Itoa(tr.windowFails),
+				"window_total":         strconv.Itoa(tr.windowTotal),
+			},
+		}); err != nil {
+			log.Printf("record small-model tunnel alert: %v", err)
+		}
+	}
+
+	// Intentionally omit smallModelSwitchHash so neither push notifications nor
+	// Lark cards show a misleading "switch model" button for tunnel glitches.
+	sp.resourceAlertBecameVisible(noticeText, smallModelTunnelAlertTag(tr.machine), tr.muted)
+}
+
+func (sp *Super) emitSmallModelTunnelRecoveryAlert(tr smallModelAlertTransition, now time.Time) {
+	usage := sp.smallModelUsageInfo(tr.key.providerID, tr.key.model, tr.caller)
+	machineLabel := orStr(strings.TrimSpace(tr.machineLabel), tr.machine)
+	summary := "节点隧道已恢复：" + machineLabel
+	shortUsage := usage.text(smallModelAlertUsageMax)
+	fullUsage := usage.text(0)
+	span := formatSmallModelTimeRange(tr.firstFailAt, tr.lastFailAt)
+
+	stats := fmt.Sprintf("已连续成功 %d 次", smallModelAlertRecoverySuccesses)
+	if tr.incidentFailCount > 0 && span != "" {
+		stats = fmt.Sprintf("已连续成功 %d 次（此前共失败 %d 次，%s）", smallModelAlertRecoverySuccesses, tr.incidentFailCount, span)
+	}
+	noticeText := fmt.Sprintf("%s\n影响：%s\n恢复：%s", summary, shortUsage, stats)
+	fullText := fmt.Sprintf("%s\n节点：%s\n正在使用：%s\n恢复情况：%s", summary, machineLabel, fullUsage, stats)
+
+	if sp.db != nil {
+		if err := sp.recordActivityLog(ActivityLogInput{
+			At:       now,
+			Category: "alert",
+			Kind:     smallModelTunnelAlertLogOK,
+			Severity: "ok",
+			Machine:  tr.machine,
+			Summary:  fmt.Sprintf("%s（%s）", summary, stats),
+			Surfaced: "主会话状态条已自动收起并推送恢复",
+			RefID:    fmt.Sprintf("small-model-tunnel-ok:%s:%d", tr.machine, now.UnixNano()),
+			Detail: map[string]string{
+				"source":              "小模型节点隧道监测",
+				"action":              "节点隧道已恢复正常调用",
+				"basis":               fmt.Sprintf("%s；使用方：%s", stats, fullUsage),
+				"raw":                 fullText,
+				"machine_label":       machineLabel,
+				"usage":               fullUsage,
+				"time_span":           span,
+				"incident_fail_count": strconv.Itoa(tr.incidentFailCount),
+				"recovery_successes":  strconv.Itoa(smallModelAlertRecoverySuccesses),
+			},
+		}); err != nil {
+			log.Printf("record small-model tunnel recovery alert: %v", err)
+		}
+	}
+
+	sp.smallModelAlertRecovered(noticeText, smallModelTunnelRecoveredTag(tr.machine), tr.muted)
+}
+
 func (sp *Super) smallModelAlertRecovered(text, tag string, muted bool) {
 	sp.mu.Lock()
 	if !muted && (sp.st.Settings.NotifyWebhook != "" || sp.st.Settings.NotifyLark || sp.hasPushTargets()) {
@@ -910,7 +1290,60 @@ func (sp *Super) smallModelAlertViews(now time.Time) []resourceAlertView {
 		}
 		items = append(items, item)
 	}
+	for machine, st := range sp.smallModelAlerts.tunnelStates {
+		if st == nil || !st.alerting {
+			continue
+		}
+		since := st.incidentFirstFailAt
+		if since.IsZero() {
+			since = st.lastAlertAt
+		}
+		label := orStr(strings.TrimSpace(st.machineLabel), machine)
+		summary := st.lastAlertSummary
+		if summary == "" {
+			summary = "节点隧道异常（小模型调用受影响）：" + label
+		}
+		item := resourceAlertView{
+			ID:        smallModelTunnelAlertTag(machine),
+			MachineID: machine,
+			Machine:   label,
+			Kind:      smallModelTunnelAlertKind,
+			Severity:  "warn",
+			Summary:   summary,
+			Reason:    st.lastAlertReason,
+			Since:     since,
+		}
+		if now.Before(st.mutedUntil) {
+			item.MutedUntil = st.mutedUntil
+		}
+		items = append(items, item)
+	}
 	return items
+}
+
+func (sp *Super) muteSmallModelTunnelAlert(machineID string, now time.Time) bool {
+	if sp == nil {
+		return false
+	}
+	sp.smallModelAlerts.mu.Lock()
+	defer sp.smallModelAlerts.mu.Unlock()
+	found := false
+	for machine, st := range sp.smallModelAlerts.tunnelStates {
+		if st != nil && st.alerting && (machineID == "" || machine == machineID) {
+			st.mutedUntil = now.Add(resourceAlertMuteDuration)
+			found = true
+		}
+	}
+	return found
+}
+
+func (sp *Super) forgetSmallModelTunnelAlerts(machineID string) {
+	if sp == nil || machineID == "" {
+		return
+	}
+	sp.smallModelAlerts.mu.Lock()
+	delete(sp.smallModelAlerts.tunnelStates, machineID)
+	sp.smallModelAlerts.mu.Unlock()
 }
 
 func (sp *Super) muteSmallModelAlerts(now time.Time) bool {
@@ -960,6 +1393,20 @@ func (sp *Super) smallModelAlertTagLive(tag string, now time.Time) (live bool, m
 	if key, ok := parseSmallModelRecoveredTag(tag); ok {
 		sp.smallModelAlerts.mu.Lock()
 		st := sp.smallModelAlerts.states[key]
+		live = st == nil || !st.alerting
+		sp.smallModelAlerts.mu.Unlock()
+		return live, true
+	}
+	if machine, ok := parseSmallModelTunnelAlertTag(tag); ok {
+		sp.smallModelAlerts.mu.Lock()
+		st := sp.smallModelAlerts.tunnelStates[machine]
+		live = st != nil && st.alerting && !now.Before(st.mutedUntil)
+		sp.smallModelAlerts.mu.Unlock()
+		return live, true
+	}
+	if machine, ok := parseSmallModelTunnelRecoveredTag(tag); ok {
+		sp.smallModelAlerts.mu.Lock()
+		st := sp.smallModelAlerts.tunnelStates[machine]
 		live = st == nil || !st.alerting
 		sp.smallModelAlerts.mu.Unlock()
 		return live, true

@@ -419,6 +419,7 @@ func (sp *Super) forgetMachineAlerts(machineID string) {
 	delete(sp.resGuard.machines, machineID)
 	sp.resGuard.mu.Unlock()
 	sp.cacheGuard.forgetMachine(machineID)
+	sp.forgetSmallModelTunnelAlerts(machineID)
 	sp.resourceAlertChanged()
 }
 

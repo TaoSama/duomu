@@ -26,6 +26,7 @@ type Server struct {
 	herdr           *Herdr
 	token           string
 	home            string
+	dataDir         string // node only: Duomu data directory (~/.duomu) for extension media-cache validation
 	web             fs.FS
 	webBuildCache   webBuildCache
 	sup             *Super
@@ -280,7 +281,7 @@ func (s *Server) NodeRoutes() http.Handler {
 	if s.kbRuntimeNode != nil {
 		mux.HandleFunc(kbOwnerPath, s.kbRuntimeNode.serveNode)
 	}
-	smallModelHTTP := &smallModelHost{httpClient: &http.Client{}}
+	smallModelHTTP := &smallModelHost{httpClient: &http.Client{}, nodeDataDir: s.dataDir}
 	mux.HandleFunc("POST "+smallModelNodeHTTPPath, smallModelHTTP.serveNodeHTTP)
 	return mux
 }

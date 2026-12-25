@@ -115,7 +115,7 @@ func runNode(args []string) {
 	}
 
 	bin := agentCLIPath(dir)
-	srv := &Server{herdr: newHerdr(*sock, host, home), home: home, node: true}
+	srv := &Server{herdr: newHerdr(*sock, host, home), home: home, dataDir: dir, node: true}
 	defer srv.previews.close()
 	srv.herdr.logged = srv.promptLogged
 	srv.kbRuntimeNode = &kbOwnerRuntime{root: kbPairedRuntimeRoot(collieDir(), cfg), sources: &kbRemoteSources{node: cfg}}
@@ -331,6 +331,8 @@ func nodeSessionForServer(ctx context.Context, cfg nodeConfig, name, home, bin, 
 	setDualHeader(req.Header, nodeWBPrivateHeader, "1")
 	setDualHeader(req.Header, nodeNativeArchivesHeader, "1")
 	setDualHeader(req.Header, autoArchiveCheckHeader, "1")
+	setDualHeader(req.Header, nodeSmallModelLocalImagesHeader, "1")
+	setDualHeader(req.Header, nodeSmallModelMixedImagesHeader, "1")
 	if srv != nil && srv.sessionSearchDB != nil {
 		setDualHeader(req.Header, nodeSessionSearchHeader, "1")
 	} else if srv != nil && srv.sessionSearchInitErr != "" {

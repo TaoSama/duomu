@@ -71,6 +71,11 @@ function makeHarness(options = {}) {
     console,
     URLSearchParams,
     AbortController,
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    },
     CSS: { escape: (value) => String(value).replace(/[^a-zA-Z0-9_-]/g, (c) => "\\" + c) },
     document: { activeElement: options.activeElement ?? null },
     setTimeout: (fn, ms) => {
@@ -87,10 +92,20 @@ function makeHarness(options = {}) {
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
+  if (options.realI18n) {
+    store.set("duomu.lang", JSON.stringify(options.lang ?? "zh"));
+    vm.runInContext(readWeb("i18n.js"), sandbox);
+    vm.runInContext(readWeb("i18n-core.js"), sandbox);
+    vm.runInContext(readWeb("i18n-sessions.js"), sandbox);
+    vm.runInContext(readWeb("i18n-automation.js"), sandbox);
+    vm.runInContext(readWeb("i18n-server.js"), sandbox);
+    shared.tx = (key, zh, vars) => sandbox.DuomuI18n.t(key, vars) ?? String(zh);
+    shared.calendarDate = () => (sandbox.DuomuI18n.getLang() === "en" ? "Dec 9" : "12月9日");
+  }
   vm.runInContext(viewStateSource, sandbox);
   vm.runInContext(markdownSource, sandbox);
   vm.runInContext(machinesSource, sandbox);
-  sandbox.duomuMachines.init({ esc: realEsc });
+  sandbox.duomuMachines.init({ esc: realEsc, tx: shared.tx });
   vm.runInContext(logsSource, sandbox);
   const exported = iterator.next().value;
   iterator.next();
@@ -103,6 +118,7 @@ function makeHarness(options = {}) {
   const input = (target) => handlers.input({ target });
   return {
     exported, shared, body, handlers, apiCalls, timers, store, focus, searchInput,
+    i18n: sandbox.DuomuI18n,
     get lastHash() { return lastHash; },
     flush, click, input,
     catTarget: (cat) => ({ closest: (sel) => (sel === "[data-log-cat]" ? { dataset: { logCat: cat } } : null) }),
@@ -463,4 +479,105 @@ test("version change reloads only while the logs view is open", async () => {
   const closed = makeHarness({ view: "collie" });
   await closed.exported.activityLogsVersionChanged();
   assert.equal(closed.apiCalls.length, 0);
+});
+
+test("R1 P1#6: small_model_tunnel and small_model_tunnel_ok logs localize across zh <-> en while preserving detail.raw", async () => {
+  const failItem = sampleItem({
+    id: "al-tun-fail",
+    kind: "small_model_tunnel",
+    severity: "warn",
+    machine: "node-a",
+    summary: "节点隧道异常（小模型调用受影响）：node-a（连续失败 3 次（15:18–15:21））",
+    surfaced: "已升级提示主会话状态条并推送",
+    detail: {
+      source: "小模型节点隧道监测",
+      action: "检查节点 node-a 的网络连接与运行状态，无需更换模型",
+      basis: "连续失败 3 次（15:18–15:21）；使用方：飞书规则「Alerts」",
+      raw: "原始诊断记录：node-a EOF",
+      machine_label: "node-a",
+      usage: "飞书规则「Alerts」",
+      time_span: "15:18–15:21",
+      by_streak: "true",
+      consecutive_failures: "3",
+      incident_fail_count: "3",
+    },
+  });
+  const okItem = sampleItem({
+    id: "al-tun-ok",
+    kind: "small_model_tunnel_ok",
+    severity: "ok",
+    machine: "node-a",
+    summary: "节点隧道已恢复：node-a（已连续成功 3 次（此前共失败 3 次，15:18–15:21））",
+    surfaced: "主会话状态条已自动收起并推送恢复",
+    detail: {
+      source: "小模型节点隧道监测",
+      action: "节点隧道已恢复正常调用",
+      basis: "已连续成功 3 次（此前共失败 3 次，15:18–15:21）；使用方：飞书规则「Alerts」",
+      raw: "原始恢复记录：node-a recovered",
+      machine_label: "node-a",
+      usage: "飞书规则「Alerts」",
+      time_span: "15:18–15:21",
+      incident_fail_count: "3",
+      recovery_successes: "3",
+    },
+  });
+  // Also include a legacy/minimal row without structured detail keys to verify fallback localization.
+  const legacyFailItem = sampleItem({
+    id: "al-tun-legacy",
+    kind: "small_model_tunnel",
+    severity: "warn",
+    machine: "node-b",
+    summary: "节点隧道异常（小模型调用受影响）：node-b（近 10 分钟失败 4/5 次（80%，16:00–16:05））",
+    surfaced: "已升级提示主会话状态条并推送",
+    detail: {
+      source: "小模型节点隧道监测",
+      action: "检查节点 node-b 的网络连接与运行状态，无需更换模型",
+      basis: "近 10 分钟失败 4/5 次（80%，16:00–16:05）；使用方：知识库整理",
+      raw: "RAW_LEGACY_DIAG",
+    },
+  });
+
+  const h = makeHarness({
+    realI18n: true,
+    lang: "zh",
+    api: async () => ({
+      items: [failItem, okItem, legacyFailItem],
+      counts: { all: 3, alert: 3, saved: 0, auto: 0 },
+      machines: ["node-a", "node-b"],
+      next_before: "",
+    }),
+  });
+  await h.exported.activityLogsLoad();
+  h.click(h.toggleTarget("al-tun-fail"));
+  h.click(h.toggleTarget("al-tun-ok"));
+  h.click(h.toggleTarget("al-tun-legacy"));
+
+  // ZH renders Chinese copy cleanly.
+  assert.match(h.body.innerHTML, /节点隧道异常（小模型调用受影响）：node-a/);
+  assert.match(h.body.innerHTML, /节点隧道已恢复：node-a/);
+  assert.match(h.body.innerHTML, /小模型节点隧道监测/);
+
+  // Switch to EN: live redraw via DuomuI18n.onChange; strip <pre class="log-raw">...</pre>
+  // (which intentionally preserves raw diagnostic text) and verify ZERO leaked Chinese.
+  h.i18n.setLang("en");
+  const withoutRaw = h.body.innerHTML.replace(/<pre class="log-raw">[\s\S]*?<\/pre>/g, "");
+  assert.doesNotMatch(withoutRaw, /[\u4e00-\u9fff]/, `EN activity logs leaked Chinese: ${withoutRaw}`);
+  assert.match(withoutRaw, /Node tunnel error/);
+  assert.match(withoutRaw, /Node tunnel recovered/);
+  assert.match(withoutRaw, /Node tunnel issue \(small model affected\): node-a \(Failed 3 times in a row \(15:18–15:21\)\)/);
+  assert.match(withoutRaw, /Node tunnel recovered: node-a \(3 consecutive successes \(3 failures previously, 15:18–15:21\)\)/);
+  assert.match(withoutRaw, /Small-model node tunnel monitor/);
+  assert.match(withoutRaw, /Check network connection and status of node node-a; no need to switch model/);
+  assert.match(withoutRaw, /Node tunnel resumed normal calls/);
+  assert.match(withoutRaw, /Escalated to main status bar and pushed/);
+  assert.match(withoutRaw, /Auto-cleared from status bar and sent recovery push/);
+  assert.match(withoutRaw, /KB indexing/);
+  // Raw diagnostic records remain intact.
+  assert.match(h.body.innerHTML, /<pre class="log-raw">原始诊断记录：node-a EOF<\/pre>/);
+  assert.match(h.body.innerHTML, /<pre class="log-raw">RAW_LEGACY_DIAG<\/pre>/);
+
+  // Switch back to ZH: restores Chinese view cleanly.
+  h.i18n.setLang("zh");
+  assert.match(h.body.innerHTML, /节点隧道异常（小模型调用受影响）：node-a/);
+  assert.match(h.body.innerHTML, /节点隧道已恢复正常调用/);
 });

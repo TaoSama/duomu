@@ -131,7 +131,7 @@ func (s *Server) superMuteResourceAlert(w http.ResponseWriter, r *http.Request) 
 	if body.Kind == "" {
 		body.Kind = "resource_critical"
 	}
-	if body.Kind != "resource_critical" && body.Kind != "node_offline" && body.Kind != "cache_low" && body.Kind != smallModelAlertKind {
+	if body.Kind != "resource_critical" && body.Kind != "node_offline" && body.Kind != "cache_low" && body.Kind != smallModelAlertKind && body.Kind != smallModelTunnelAlertKind {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported alert kind"})
 		return
 	}
@@ -156,6 +156,11 @@ func (s *Server) superMuteResourceAlert(w http.ResponseWriter, r *http.Request) 
 		}
 	} else if body.Kind == smallModelAlertKind {
 		if !s.sup.muteSmallModelAlerts(now) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "alert is no longer active"})
+			return
+		}
+	} else if body.Kind == smallModelTunnelAlertKind {
+		if !s.sup.muteSmallModelTunnelAlert(machineID, now) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "alert is no longer active"})
 			return
 		}

@@ -955,8 +955,8 @@ func TestSmallModelClassifyUnsupportedImageFormatDoesNotPoisonModel(t *testing.T
 	_, h, dir := newExtTestHub(t)
 	enableSmallModelForTest(t, h)
 	webpPath := filepath.Join(dir, "photo.webp")
-	// Minimal RIFF/WEBP header recognized by http.DetectContentType as image/webp.
-	webpBytes := append([]byte("RIFF\x1a\x00\x00\x00WEBPVP8 "), make([]byte, 18)...)
+	// Valid small 16x16 WebP so image dimension checks pass and data:image/webp reaches upstream.
+	webpBytes := buildSolidVP8LWebP(16, 16, color.RGBA{R: 10, G: 20, B: 30, A: 255})
 	if err := os.WriteFile(webpPath, webpBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}

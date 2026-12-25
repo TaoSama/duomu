@@ -675,6 +675,177 @@ func (sp *Super) ensureTriggerMedia(ctx context.Context, trigID string) (images,
 	return imgs, fls, unavail, stillPending, true
 }
 
+// resolveIngressEventMediaForSemantic resolves Feishu attachments for semantic
+// watch rules. When larkx runs on the same remote machine that executes
+// small-model calls (and that node advertises local image support), image refs
+// are resolved to validated node-local media-cache paths without pulling image
+// bytes across the Hub<->Node tunnel. Image MediaRefs stay attached on ev so a
+// matched wake trigger can still lazily fetch them onto Hub when needed.
+func (sp *Super) resolveIngressEventMediaForSemantic(ctx context.Context, ev *IngressEvent) {
+	if sp == nil || ev == nil || ev.Channel != larkxID || len(ev.MediaRefs) == 0 {
+		return
+	}
+	var ext *extHost
+	if sp.s != nil {
+		ext = sp.s.ext
+	}
+	if ext == nil || ext.smallModel == nil || sp.s == nil || sp.s.herdr == nil {
+		sp.resolveIngressEventMedia(ctx, ev)
+		return
+	}
+	execMachine := ext.smallModel.sourceMachine(larkxID)
+	if execMachine == "" || !sp.s.herdr.SupportsSmallModelLocalImages(execMachine) {
+		sp.resolveIngressEventMedia(ctx, ev)
+		return
+	}
+	run := ext.run(larkxID)
+	if run == nil || !run.man.has(capInboxRecent) || !run.running() {
+		sp.resolveIngressEventMedia(ctx, ev)
+		return
+	}
+	run.mu.Lock()
+	larkMachine := run.set.Machine
+	run.mu.Unlock()
+	if larkMachine != execMachine {
+		sp.resolveIngressEventMedia(ctx, ev)
+		return
+	}
+
+	hasImageRef := false
+	for _, ref := range ev.MediaRefs {
+		if ref.Kind == "image" {
+			hasImageRef = true
+			break
+		}
+	}
+	if !hasImageRef {
+		sp.resolveIngressEventMedia(ctx, ev)
+		return
+	}
+
+	var failed larkMediaFailures
+	var deferredRefs []extproto.MediaRef
+	slots := sp.larkMediaSlots()
+	select {
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
+	case <-ctx.Done():
+		for _, ref := range ev.MediaRefs {
+			failed.image = failed.image || ref.Kind == "image"
+			failed.file = failed.file || ref.Kind == "file"
+		}
+		if failed.image && !slices.Contains(ev.Unsupported, "部分飞书图片未能读取") {
+			ev.Unsupported = append(ev.Unsupported, "部分飞书图片未能读取")
+		}
+		if failed.file && !slices.Contains(ev.Unsupported, "部分飞书文件未能读取") {
+			ev.Unsupported = append(ev.Unsupported, "部分飞书文件未能读取")
+		}
+		ev.MediaRefs = nil
+		return
+	}
+
+	// Process all images and regular files in original order under one shared
+	// 20 MiB budget and deduplication set (matching fetchLarkMediaRefsWithOrigin).
+	markFailed := func(ref extproto.MediaRef) {
+		failed.image = failed.image || ref.Kind == "image"
+		failed.file = failed.file || ref.Kind == "file"
+	}
+	remaining := larkInboundMediaBudget
+	seen := make(map[larkMediaRefKey]struct{}, len(ev.MediaRefs))
+	preferPath := ext.s != nil && ext.home != ""
+	for i, ref := range ev.MediaRefs {
+		if ctx.Err() != nil {
+			for _, rem := range ev.MediaRefs[i:] {
+				k := larkMediaRefKey{chatID: rem.ChatID, msgID: rem.MessageID, key: rem.Key}
+				if _, dup := seen[k]; !dup {
+					seen[k] = struct{}{}
+					markFailed(rem)
+				}
+			}
+			break
+		}
+		if ref.ChatID == "" || ref.MessageID == "" || ref.Key == "" || (ref.Kind != "image" && ref.Kind != "file") {
+			markFailed(ref)
+			continue
+		}
+		k := larkMediaRefKey{chatID: ref.ChatID, msgID: ref.MessageID, key: ref.Key}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		if remaining <= 0 {
+			markFailed(ref)
+			continue
+		}
+		var blob extproto.Blob
+		req := extproto.InboxMediaRequest{
+			ChatID:     ref.ChatID,
+			MessageID:  ref.MessageID,
+			Key:        ref.Key,
+			PreferPath: ref.Kind == "image" || preferPath,
+			MaxBytes:   remaining,
+		}
+		if err := run.call(ctx, extproto.MInboxMedia, req, &blob); err != nil {
+			log.Printf("larkx: resolve semantic %s %s/%s: %v", ref.Kind, ref.MessageID, ref.Key, err)
+			markFailed(ref)
+			continue
+		}
+		if ref.Kind == "image" && blob.Path != "" && validateRemoteExtMediaPath(larkxID, blob.Path) == nil {
+			if blob.Size > 0 && blob.Size > int64(remaining) {
+				log.Printf("larkx: semantic image %s exceeds remaining budget (%d > %d)", ref.MessageID, blob.Size, remaining)
+				markFailed(ref)
+				continue
+			}
+			ev.nodeImageMachine = execMachine
+			ev.nodeImages = append(ev.nodeImages, blob.Path)
+			ev.nodeImageRefs = append(ev.nodeImageRefs, ref)
+			deferredRefs = append(deferredRefs, ref)
+			if blob.Size > 0 {
+				remaining -= int(blob.Size)
+			}
+			continue
+		}
+
+		var (
+			saved   string
+			written int64
+			err     error
+		)
+		switch {
+		case blob.Path != "":
+			if blob.Size > 0 && blob.Size > int64(remaining) {
+				log.Printf("larkx: inbound %s %s exceeds remaining budget (%d > %d)", ref.Kind, ref.MessageID, blob.Size, remaining)
+				markFailed(ref)
+				continue
+			}
+			saved, written, _, err = ext.saveLarkMediaFromPath(ctx, execMachine, blob.Path, ref, blob.Mime, remaining)
+		case blob.Data != "":
+			saved, written, err = saveLarkMediaFromBase64(blob.Data, ref, blob.Mime, remaining)
+		default:
+			err = errors.New("empty media response")
+		}
+		if err != nil {
+			log.Printf("larkx: save semantic %s %s: %v", ref.Kind, ref.MessageID, err)
+			markFailed(ref)
+			continue
+		}
+		remaining -= int(written)
+		if ref.Kind == "image" {
+			ev.Images = append(ev.Images, saved)
+		} else {
+			ev.Files = append(ev.Files, saved)
+		}
+	}
+
+	if failed.image && !slices.Contains(ev.Unsupported, "部分飞书图片未能读取") {
+		ev.Unsupported = append(ev.Unsupported, "部分飞书图片未能读取")
+	}
+	if failed.file && !slices.Contains(ev.Unsupported, "部分飞书文件未能读取") {
+		ev.Unsupported = append(ev.Unsupported, "部分飞书文件未能读取")
+	}
+	ev.MediaRefs = deferredRefs
+}
+
 // resolveIngressEventMedia fetches lazy Feishu attachments for an asynchronous
 // semantic watch event before the small-model classifier or downstream wake
 // inspects ev.Images / ev.Files.

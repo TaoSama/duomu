@@ -142,6 +142,9 @@ type smallModelCall struct {
 	apiKey, model, sysPrompt, userPrompt string
 	maxTokens                            int
 	images                               []smallModelImage
+	localImagePaths                      []string
+	localImageBudget                     int
+	upstreamTimeout                      time.Duration
 	responseFormat                       json.RawMessage
 	responseDetails                      *smallModelResponseDetails
 }
@@ -266,8 +269,21 @@ func (sm *smallModelHost) callProtocol(ctx context.Context, call smallModelCall)
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 
-	resp, err := sm.doHTTP(req, proxyURL, machine)
+	var resp *http.Response
+	if machine != "" {
+		resp, err = sm.doNodeHTTPWithOpts(req, proxyURL, machine, smallModelNodeHTTPOpts{
+			proto:            proto,
+			localImagePaths:  call.localImagePaths,
+			localImageBudget: call.localImageBudget,
+			upstreamTimeout:  call.upstreamTimeout,
+		})
+	} else {
+		resp, err = sm.doHTTP(req, proxyURL, machine)
+	}
 	if err != nil {
+		if errors.Is(err, errSmallModelLocalImageFallback) {
+			return "", err
+		}
 		return "", smallModelTransportError(err, apiKey, proxyURL)
 	}
 	defer resp.Body.Close()
@@ -478,8 +494,21 @@ func (sm *smallModelHost) callProtocolStream(ctx context.Context, call smallMode
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 
-	resp, err := sm.doHTTP(req, proxyURL, machine)
+	var resp *http.Response
+	if machine != "" {
+		resp, err = sm.doNodeHTTPWithOpts(req, proxyURL, machine, smallModelNodeHTTPOpts{
+			proto:            proto,
+			localImagePaths:  call.localImagePaths,
+			localImageBudget: call.localImageBudget,
+			upstreamTimeout:  call.upstreamTimeout,
+		})
+	} else {
+		resp, err = sm.doHTTP(req, proxyURL, machine)
+	}
 	if err != nil {
+		if errors.Is(err, errSmallModelLocalImageFallback) {
+			return "", err
+		}
 		return "", smallModelTransportError(err, apiKey, proxyURL)
 	}
 	defer resp.Body.Close()

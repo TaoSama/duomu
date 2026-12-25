@@ -187,18 +187,31 @@ test("identical snapshots do not rewrite the bar, and recovery clears it cleanly
   assert.equal(h.dockSyncs.length, 2);
 });
 
-test("alert strings are escaped and small_model_fail keeps switch-model link", () => {
+test("alert strings are escaped, small_model_fail keeps switch-model link, and small_model_tunnel omits it", () => {
   const h = loadAlerts({
     alerts: [
       alert({ id: "xss", dismiss_id: "xss", summary: "<b>x</b>", reason: 'a"b' }),
       alert({ id: "sm-1", dismiss_id: "sm-1", kind: "small_model_fail", summary: "小模型调用失败：gw / mini" }),
+      alert({
+        id: "small-model-tunnel:node-1",
+        dismiss_id: "smt-1",
+        machine_id: "node-1",
+        machine: "node-1",
+        kind: "small_model_tunnel",
+        severity: "warn",
+        summary: "节点隧道异常（小模型调用受影响）：node-1",
+        reason: "连续失败 3 次（17:00–17:02）；使用方：飞书规则「告警」；最近报错：节点隧道断连；建议：检查节点 node-1 的网络连接与运行状态，无需更换模型",
+      }),
     ],
   });
   h.exported.renderResourceAlerts();
   assert.doesNotMatch(h.bar.innerHTML, /<b>x<\/b>/);
   assert.match(h.bar.innerHTML, /&lt;b&gt;x&lt;\/b&gt;/);
   assert.match(h.bar.innerHTML, /a&quot;b/);
-  assert.match(h.bar.innerHTML, /<a class="btn small ghost ta-biz" href="#\/auto\/hooks\/ext\/small-model">去换模型<\/a>/);
+  const switchMatches = [...h.bar.innerHTML.matchAll(/href="#\/auto\/hooks\/ext\/small-model"/g)];
+  assert.equal(switchMatches.length, 1, "only small_model_fail should render switch-model link");
+  assert.match(h.bar.innerHTML, /data-sev="warn"[^>]*data-alert-id="small-model-tunnel:node-1"/);
+  assert.doesNotMatch(h.bar.innerHTML, /data-alert-id="small-model-tunnel:node-1"[\s\S]*?去换模型/);
 });
 
 test("SSE disconnect shows reconnect banner in unified stack and never prunes timed or change snoozes across disconnect/onopen/reconnect", async () => {

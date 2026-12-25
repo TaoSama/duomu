@@ -75,7 +75,7 @@ func kbJobFailure(cause error, at int64) kbJobDiagnostic {
 			switch callErr.failure {
 			case smallModelCallMachineOffline:
 				d.Code = kbJobErrorMachineOffline
-			case smallModelCallTimeout:
+			case smallModelCallTimeout, smallModelCallUnattributedTimeout:
 				d.Code = kbJobErrorTimeout
 			case smallModelCallInvalidJSON:
 				d.Code = kbJobErrorInvalidJSON
