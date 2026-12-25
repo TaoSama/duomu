@@ -660,3 +660,79 @@ class NamesCache(unittest.TestCase):
             outcome[0] = "更新昵称"
             self.assertEqual(f.user_name("12345", "67890"), "更新昵称")
             self.assertEqual(calls[0], 5)
+
+    def test_real_lark_client_nonzero_status_with_nonempty_payload_preserves_stale_and_backs_off(self):
+        from google.protobuf import json_format
+
+        def ok_chatters(name):
+            _, _, resp_cls = U.gateway.resolve_cmd("chats.PullChatChattersRequest")
+            msg = json_format.ParseDict({"chatters": {"200": {"name": name, "type": 1}}}, resp_cls())
+            return U.P.Packet(cmd=69, status=0, payload=msg.SerializeToString()).SerializeToString()
+
+        def ok_chat_info(name):
+            _, _, resp_cls = U.gateway.resolve_cmd("chats.PullChatsByIdsRequest")
+            msg = json_format.ParseDict({"chats": {"100": {"id": "100", "name": name, "isRemind": True}}}, resp_cls())
+            return U.P.Packet(cmd=63, status=0, payload=msg.SerializeToString()).SerializeToString()
+
+        def ok_feedcard(parent_id):
+            _, _, resp_cls = U.gateway.resolve_cmd("feed.PullFeedCardsByIdsRequest")
+            msg = json_format.ParseDict({"cards": {"100": {"id": "100", "parentCardId": parent_id}}}, resp_cls())
+            return U.P.Packet(cmd=12000, status=0, payload=msg.SerializeToString()).SerializeToString()
+
+        def ok_user_name(name):
+            info = U.P.UserInfo()
+            info.userInfoDetail.detail.nickname = name.encode("utf-8")
+            return U.P.Packet(cmd=5023, status=0, payload=info.SerializeToString()).SerializeToString()
+
+        err_502_nonempty = U.P.Packet(cmd=0, status=502, payload=b"\x08\x01").SerializeToString()
+
+        cases = [
+            ("chatters", lark.NAME_TTL, lambda f: f.chatters("100"),
+             ok_chatters("旧成员"), ok_chatters("新成员"),
+             lambda v: (v.get("200") or ("",))[0], "旧成员", "新成员"),
+            ("chat_info", lark.CHAT_STATE_TTL, lambda f: f.chat_info("100"),
+             ok_chat_info("旧群名"), ok_chat_info("新群名"),
+             lambda v: v.get("name"), "旧群名", "新群名"),
+            ("folded", lark.CHAT_STATE_TTL, lambda f: f.folded("100"),
+             ok_feedcard(9), ok_feedcard(0),
+             lambda v: v, True, False),
+            ("user_name", lark.NAME_TTL, lambda f: f.user_name("200", "100"),
+             ok_user_name("旧昵称"), ok_user_name("新昵称"),
+             lambda v: v, "旧昵称", "新昵称"),
+        ]
+
+        for label, normal_ttl, call_fn, first_raw, second_raw, extract, want_old, want_new in cases:
+            with self.subTest(label=label):
+                f = lark.Feishu(U, "feishu", lambda d: None)
+                c = object.__new__(U.client.LarkClient)
+                c.auth = types.SimpleNamespace(region=types.SimpleNamespace(locale="zh_CN"))
+                f.client = c
+                now = [1000.0]
+                seq = [first_raw, err_502_nonempty, second_raw]
+                calls = [0]
+
+                def gateway_post(pkt, seq=seq, calls=calls):
+                    idx = min(calls[0], len(seq) - 1)
+                    calls[0] += 1
+                    return seq[idx]
+
+                c._gateway_post = gateway_post
+
+                with patch.object(lark.time, "time", side_effect=lambda: now[0]):
+                    self.assertEqual(extract(call_fn(f)), want_old)
+                    self.assertEqual(calls[0], 1)
+
+                    # Expire normal TTL, then hit real LarkClient Packet(status=502, payload=<non-empty>).
+                    now[0] += normal_ttl + 1
+                    self.assertEqual(extract(call_fn(f)), want_old, "stale value must survive 502 with non-empty payload")
+                    self.assertEqual(calls[0], 2)
+
+                    # Stay in 20s short backoff window without hammering gateway.
+                    now[0] += lark.NAME_ERROR_TTL - 1
+                    self.assertEqual(extract(call_fn(f)), want_old)
+                    self.assertEqual(calls[0], 2)
+
+                    # After 20s short backoff expires, retries gateway and refreshes.
+                    now[0] += 2
+                    self.assertEqual(extract(call_fn(f)), want_new)
+                    self.assertEqual(calls[0], 3)

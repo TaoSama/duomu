@@ -198,6 +198,22 @@ class PushStream:
             raise ValueError("unexpected PullPacketsBySidsResponse packets")
         return packets
 
+    @staticmethod
+    def _schedule_retry(loop, delay, item, pending_q, q_event, retry_handles):
+        """Schedules one batch retry with its own bound item and handle reference."""
+        holder = []
+
+        def requeue():
+            if holder:
+                retry_handles.discard(holder[0])
+            pending_q.append(item)
+            q_event.set()
+
+        handle = loop.call_later(delay, requeue)
+        holder.append(handle)
+        retry_handles.add(handle)
+        return handle
+
     async def _sid_worker(self, ws, client, on_message, pending_q, q_event, retry_handles, loop):
         """Drains queued CMD_PUSH_SID batches, delivering and acking only after pull succeeds."""
         while True:
@@ -221,17 +237,7 @@ class PushStream:
                     log.warning("push %s pull failed (attempt %d/%d, %d sid(s)), retrying in %.1fs: %s",
                                 CMD_PUSH_SID, attempt + 1, attempts, len(sids), delay, e)
                     next_item = {"sids": sids, "ack_sids": ack_sids, "got": got, "attempt": attempt + 1}
-                    holder = []
-
-                    def requeue():
-                        if holder:
-                            retry_handles.discard(holder[0])
-                        pending_q.append(next_item)
-                        q_event.set()
-
-                    handle = loop.call_later(delay, requeue)
-                    holder.append(handle)
-                    retry_handles.add(handle)
+                    self._schedule_retry(loop, delay, next_item, pending_q, q_event, retry_handles)
                     continue
                 reason = "exhausted" if _transient_pull_error(e) else "non-retryable"
                 log.warning("push %s pull %s (attempt %d/%d, %d sid(s), not acked): %s",

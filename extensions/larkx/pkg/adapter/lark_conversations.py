@@ -100,6 +100,27 @@ class FeishuConversations:
         other = next((v for k, v in people.items() if k != self.me), None) or people.get(self.me)
         return other[1] if other else ""
 
+    def _gateway_api(self, client, method, params):
+        """Calls a gateway RPC while checking outer Packet.status before decoding payload on real LarkClient."""
+        lark_client_cls = getattr(getattr(self.U, "client", None), "LarkClient", None)
+        if (lark_client_cls is not None
+                and getattr(type(client), "api", None) is lark_client_cls.api
+                and "api" not in getattr(client, "__dict__", {})):
+            cmd, req_cls, resp_cls = self.U.gateway.resolve_cmd(method)
+            req_msg = self.U.gateway.request_from_dict(req_cls, params or {}) if req_cls is not None else None
+            pkt = self.U.gateway.build_packet(cmd, self.U.ids.generate_long_request_id(), req_msg=req_msg)
+            resp_pkt = self.U.P.Packet()
+            resp_pkt.ParseFromString(client._gateway_post(pkt))
+            if resp_pkt.status:
+                raise ValueError("gateway status %s" % resp_pkt.status)
+            if resp_cls is not None and resp_pkt.payload:
+                return self.U.gateway.response_to_dict(resp_cls, resp_pkt.payload)
+            return self.U.decoders.protobuf_to_dict(resp_pkt)
+        reply = client.api(method, params) or {}
+        if isinstance(reply, dict) and reply.get("status"):
+            raise ValueError("gateway status %s" % reply["status"])
+        return reply
+
     def _chatters(self, chat):
         with self._mu:
             client, names = self.client, self.names
@@ -107,9 +128,8 @@ class FeishuConversations:
             return {}
 
         def look():
-            reply = client.api("chats.PullChatChattersRequest", {"chatId": chat, "needChatters": True, "limit": 10}) or {}
-            if reply.get("status"):
-                raise ValueError("gateway status %s" % reply["status"])
+            reply = self._gateway_api(client, "chats.PullChatChattersRequest",
+                                      {"chatId": chat, "needChatters": True, "limit": 10}) or {}
             people = {}
             for uid, person in (reply.get("chatters") or {}).items():
                 kind = person.get("type")
@@ -297,9 +317,7 @@ class FeishuConversations:
         if (lark_client_cls is not None
                 and getattr(type(client), "get_chat_info", None) is lark_client_cls.get_chat_info
                 and "get_chat_info" not in getattr(client, "__dict__", {})):
-            reply = client.api("chats.PullChatsByIdsRequest", {"chatIds": [str(chat)]}) or {}
-            if reply.get("status"):
-                raise ValueError("gateway status %s" % reply["status"])
+            reply = self._gateway_api(client, "chats.PullChatsByIdsRequest", {"chatIds": [str(chat)]}) or {}
             for _, info in (reply.get("chats") or {}).items():
                 return info
             return None
@@ -319,9 +337,7 @@ class FeishuConversations:
             return None
 
         def look():
-            reply = client.api("feed.PullFeedCardsByIdsRequest", {"cardIds": [chat]}) or {}
-            if reply.get("status"):
-                raise ValueError("gateway status %s" % reply["status"])
+            reply = self._gateway_api(client, "feed.PullFeedCardsByIdsRequest", {"cardIds": [chat]}) or {}
             cards = reply.get("cards") or {}
             card = cards.get(chat)
             return "" if card is None else ("folded" if int(card.get("parentCardId") or 0) else "open")

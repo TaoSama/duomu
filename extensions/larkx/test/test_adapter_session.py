@@ -680,6 +680,85 @@ class Session(unittest.TestCase):
         self.assertEqual(acks, [])
         self.assertTrue(any("overflow" in line and "reconnecting" in line for line in warnings), warnings)
 
+    def test_sid_push_concurrent_worker_retries_do_not_clobber_batches_or_leak_handles(self):
+        import asyncio
+        from unittest.mock import patch
+
+        import lark_ws
+        import requests
+        import websockets
+
+        sids = ["A", "B", "C", "D"]
+        frames = [
+            U.P.Frame(payload=U.L.improto.Packet(sid=s, cmd=6000).SerializeToString()).SerializeToString()
+            for s in sids
+        ]
+        acks, pulled_ok, attempts = [], [], {}
+        lock = threading.Lock()
+        all_done = threading.Event()
+        seen_handles, remaining_before_close = [], []
+        tracked_retry_sets = []
+
+        async def serve(ws):
+            for fr in frames:
+                await ws.send(fr)
+            await asyncio.to_thread(all_done.wait, 5)
+            await asyncio.sleep(0.1)
+            remaining_before_close.extend(len(s) for s in tracked_retry_sets)
+
+        class Client:
+            auth = types.SimpleNamespace(user_id="1001")
+
+            async def heartbeat_loop(self, ws):
+                await asyncio.sleep(3600)
+
+            async def send_ack(self, ws, sid):
+                acks.append(sid)
+                if len(set(acks)) == len(sids):
+                    all_done.set()
+
+            def api(self, name, data):
+                key = tuple(data["sids"])
+                with lock:
+                    attempts[key] = attempts.get(key, 0) + 1
+                    n = attempts[key]
+                if n == 1:
+                    resp = requests.Response()
+                    resp.status_code = 502
+                    raise requests.HTTPError("502 Bad Gateway", response=resp)
+                with lock:
+                    pulled_ok.extend(data["sids"])
+                return {"packets": {}}
+
+        async def main():
+            orig_schedule = lark_ws.PushStream._schedule_retry
+
+            def spy_schedule(loop, delay, item, pending_q, q_event, retry_handles):
+                if retry_handles not in tracked_retry_sets:
+                    tracked_retry_sets.append(retry_handles)
+                h = orig_schedule(loop, delay, item, pending_q, q_event, retry_handles)
+                seen_handles.append(h)
+                return h
+
+            async with websockets.serve(serve, "127.0.0.1", 0) as srv:
+                port = srv.sockets[0].getsockname()[1]
+                c = Client()
+                c.build_ws_url = lambda: "ws://127.0.0.1:%d" % port
+                f = test_adapter_messages.Pushes().feishu()
+                f.client = c
+                with patch.object(lark_ws, "SID_PULL_RETRY_DELAYS", (0.05,)), \
+                     patch.object(lark_ws.PushStream, "_schedule_retry", staticmethod(spy_schedule)):
+                    await f._pushes._session(lambda m: None)
+
+        asyncio.run(main())
+        self.assertEqual(sorted(acks), sids, f"all 4 batches must ack once each, got {acks}")
+        self.assertEqual(sorted(pulled_ok), sids)
+        self.assertEqual(attempts, {("A",): 2, ("B",): 2, ("C",): 2, ("D",): 2})
+        self.assertEqual(len(seen_handles), 4)
+        self.assertEqual(remaining_before_close, [0], "zero retry handles may remain leaked before WS closes")
+        self.assertTrue(all(not h.cancelled() for h in seen_handles),
+                        "all 4 retry handles must fire cleanly rather than being cancelled on teardown")
+
 
 class Restore(unittest.TestCase):
     """A network failure while signing in again is not an expired session."""
