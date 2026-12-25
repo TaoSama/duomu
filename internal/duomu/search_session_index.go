@@ -2395,52 +2395,7 @@ func (s *Server) collectLocalSessionCandidates(ctx context.Context) ([]sessionIn
 	// 4. Local session_lifecycle records (unbounded beyond 40 history.list rows,
 	// no 30-day cutoff, includes archived sessions with Archived=true).
 	if ctx.Err() == nil && !s.node && s.sup != nil && s.sup.db != nil {
-		rows, err := s.sup.db.QueryContext(ctx, `SELECT id, kind, session, name, title, cwd, stopped, archived, native
-			FROM session_lifecycle WHERE machine = '' ORDER BY max(stopped, archived, native) DESC`)
-		if err == nil {
-			for rows.Next() {
-				if ctx.Err() != nil {
-					break
-				}
-				var id, kind, sess, name, title, cwd string
-				var stopped, archived, native int64
-				if rows.Scan(&id, &kind, &sess, &name, &title, &cwd, &stopped, &archived, &native) != nil {
-					continue
-				}
-				if sess == "" || name == routerName {
-					continue
-				}
-				if k := externalKinds[kind]; k != "" {
-					kind = k
-				}
-				if kind == "" {
-					continue
-				}
-				expCwd := s.expand(cwd)
-				if s.isRouterSessionDir(expCwd) || s.workerBlockedForSessionIndex(name, "", sess) {
-					continue
-				}
-				path, format := s.findTranscript(kind, "id", sess, "", expCwd)
-				if path == "" {
-					continue
-				}
-				add(sessionIndexCandidate{
-					SessionKey: sessionKey("", kind, sess),
-					Kind:       kind,
-					SessionID:  sess,
-					SourceType: "history",
-					HistoryID:  id,
-					Title:      firstNonEmpty(title, name),
-					Cwd:        expCwd,
-					Path:       path,
-					Format:     format,
-					Ordinary:   true,
-					Archived:   archived > 0 || native > 0,
-					LastAt:     max(stopped, archived, native),
-				}, 2)
-			}
-			rows.Close()
-		}
+		s.addLifecycleSearchCandidates(ctx, add)
 	}
 
 	// 5. Local disk transcript sources across Claude, Codex, and Antigravity
