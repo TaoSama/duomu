@@ -740,7 +740,7 @@ class Feishu(FeishuConversations, FeishuSending):
                 media_seen = request_context.collect_own_media_refs(self, msg, out)
             if mtype in (richtext.MSG_POST, MSG_TEXT):
                 request_context.enrich(self, msg, out, media_seen)
-            self._remember(mid, root, text, again=True)
+        self._remember(mid, root, "" if recalled else text, again=True)
         if sender and (avatar := self.user_pictures(chat, [sender]).get(sender)):
             out["sender_avatar"] = avatar
         out["sender_name"] = self.user_name(sender, chat)
