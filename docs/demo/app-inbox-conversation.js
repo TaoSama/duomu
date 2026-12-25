@@ -538,6 +538,7 @@ duomuApp.register(function* (shared) {
     if (typeof shared.inboxList?.cancelRead === "function") {
       for (const id of ids) shared.inboxList.cancelRead(id);
     }
+    const invalidatedBefore = typeof shared.invalidateInboxConvs === "function" ? (0, shared.invalidateInboxConvs)(ids) : false;
     (0, shared.busy)(button);
     try {
       const res = await (0, shared.api)("/api/inbox/read-all", { body: { ids } });
@@ -556,6 +557,7 @@ duomuApp.register(function* (shared) {
         (0, shared.toast)(err.message, "attn");
       }
     }
+    const invalidatedAfter = typeof shared.invalidateInboxConvs === "function" ? (0, shared.invalidateInboxConvs)(ids) : false;
     await fetchAuto("inbox", { force: true }).catch(() => {});
     if (typeof shared.inboxDetails === "object" && shared.inboxDetails?.delete) {
       for (const id of ids) shared.inboxDetails.delete(id);
@@ -563,12 +565,15 @@ duomuApp.register(function* (shared) {
     if (typeof shared.inboxCur === "string" && shared.inboxCur && ids.includes(shared.inboxCur)) {
       const latest = autoData.inbox?.convs?.find((c) => c.id === shared.inboxCur);
       if (latest) {
+        const latestUnread = latest.unread || 0;
+        const latestAppUnread = latest.app_unread || 0;
+        const latestReadBase = latest.read_base || 0;
         const mergeReadConv = (conv) => ({
           ...conv,
-          unread: latest.unread || 0,
+          unread: latestUnread,
           at_me: !!latest.at_me,
-          ...(latest.app_unread !== undefined && { app_unread: latest.app_unread }),
-          ...(latest.read_base !== undefined && { read_base: latest.read_base }),
+          app_unread: latestAppUnread,
+          read_base: latestReadBase,
           ...(latest.read_source !== undefined && { read_source: latest.read_source }),
           ...(latest.read_through !== undefined && { read_through: latest.read_through }),
         });
@@ -579,16 +584,16 @@ duomuApp.register(function* (shared) {
           shared.inboxPreview = { ...shared.inboxPreview, conv: mergeReadConv(shared.inboxPreview.conv) };
         }
         if (typeof shared.inboxUnread !== "undefined" && shared.inboxUnread?.conv === shared.inboxCur) {
-          if (latest.unread === 0) {
+          if (!latestUnread) {
             shared.inboxUnread = null;
           } else {
             shared.inboxUnread = {
               conv: shared.inboxCur,
               anchorId: "",
-              count: latest.unread,
+              count: latestUnread,
               jump: false,
-              appUnread: latest.app_unread,
-              base: latest.read_base,
+              appUnread: latestAppUnread,
+              base: latestReadBase,
               atMe: !!latest.at_me,
             };
             if (typeof shared.resolveInboxUnread === "function" && typeof shared.inboxDetail === "object" && shared.inboxDetail?.conv?.id === shared.inboxCur) {
@@ -597,6 +602,11 @@ duomuApp.register(function* (shared) {
           }
         }
         if (typeof shared.resetInboxReads === "function") (0, shared.resetInboxReads)();
+      }
+      if ((invalidatedBefore || invalidatedAfter) && !(typeof shared.inboxDetail === "object" && shared.inboxDetail?.conv?.id === shared.inboxCur) && typeof shared.loadConv === "function") {
+        void (0, shared.loadConv)().then(() => {
+          if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(autoData.inbox, null, true);
+        }).catch(() => {});
       }
     }
     if ((0, shared.inboxOpen)()) {

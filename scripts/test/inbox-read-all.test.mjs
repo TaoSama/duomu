@@ -340,3 +340,171 @@ test("markInboxShownRead advances open detail inboxUnread when a newer message r
   assert.equal(ctx.inboxUnread.mentionId, "");
   assert.equal(ctx.inboxUnread.atMe, false);
 });
+
+test("markInboxShownRead treats omitted zero JSON fields as 0 and clears open detail unread and app_unread", async () => {
+  const app = readAppSource();
+  const i18n = loadI18n("zh");
+  const cur = "larkx:1";
+  const convs = [
+    {
+      id: "larkx:1",
+      kind: "dm",
+      ext: "larkx",
+      label: "飞书",
+      unread: 2,
+      at_me: true,
+      app_unread: 2,
+      read_base: 0,
+      read_source: { account: "u1", stream: "m", position: 10, badge: 10, last_badge: 12 },
+    },
+  ];
+  // Go json:"...,omitempty" omits unread, app_unread, read_base, and at_me when they are 0/false.
+  const latestOmittedZeros = [
+    {
+      id: "larkx:1",
+      kind: "dm",
+      ext: "larkx",
+      label: "飞书",
+      read_source: { account: "u1", stream: "m", position: 12, badge: 12, last_badge: 12 },
+      read_through: { stream: "m", position: 12, badge: 12 },
+    },
+  ];
+  const inbox = { convs, read_back: { larkx: true }, doc_read_back: true };
+  const ctx = {
+    globalThis: { DuomuI18n: i18n },
+    autoData: { inbox },
+    inboxCur: cur,
+    inboxDetail: { conv: { ...convs[0] }, msgs: [{ id: "m1" }, { id: "m2" }] },
+    inboxUnread: { conv: cur, anchorId: "m1", count: 2, exact: true, jump: true, mentionId: "m1", atMe: true },
+    inboxList: { present: (r) => r },
+    shownInboxConvs: (r) => r.convs,
+    ask: async () => true,
+    api: async () => ({ read: 1, synced: 1, local_only: 0 }),
+    busy() {},
+    toast() {},
+    fetchAuto: async () => {
+      ctx.autoData.inbox = { ...inbox, convs: latestOmittedZeros };
+      return ctx.autoData.inbox;
+    },
+    resetInboxReads() {},
+    syncConvJumps() {},
+    inboxOpen: () => true,
+    drawAuto() {},
+  };
+  const markFn = vm.runInNewContext(
+    app.slice(
+      app.indexOf("  async function markInboxShownRead("),
+      app.indexOf("  function handleInboxToolbar("),
+    ) + "\nmarkInboxShownRead",
+    ctx,
+  );
+  await markFn({});
+  assert.equal(ctx.inboxDetail.conv.unread, 0);
+  assert.equal(ctx.inboxDetail.conv.app_unread, 0);
+  assert.equal(ctx.inboxDetail.conv.read_base, 0);
+  assert.equal(ctx.inboxDetail.conv.at_me, false);
+  assert.equal(ctx.inboxUnread, null);
+});
+
+test("late pre-read-all GET /api/inbox/conv response is discarded and never overwrites cleared detail or cache", async () => {
+  const { readAppFiles } = await import("./app-source.cjs");
+  const app = readAppSource();
+  const i18n = loadI18n("zh");
+  const cur = "larkx:1";
+  const convs = [
+    {
+      id: "larkx:1",
+      kind: "dm",
+      ext: "larkx",
+      label: "飞书",
+      unread: 2,
+      at_me: true,
+      app_unread: 2,
+      read_base: 0,
+    },
+  ];
+  const latestOmittedZeros = [
+    { id: "larkx:1", kind: "dm", ext: "larkx", label: "飞书" },
+  ];
+  const inbox = { convs, read_back: { larkx: true }, doc_read_back: true };
+  const pendingGets = [];
+  const ctx = {
+    globalThis: { DuomuI18n: i18n },
+    autoData: { inbox },
+    inboxCur: cur,
+    inboxDetail: { conv: { ...convs[0] }, msgs: [{ id: "m1" }, { id: "m2" }] },
+    inboxPreview: null,
+    inboxOlder: null,
+    inboxOlderPrefetch: { cancel() {} },
+    inboxDetails: new Map(),
+    INBOX_DETAIL_TTL_MS: 60_000,
+    INBOX_DETAIL_CACHE_SIZE: 10,
+    inboxNeedBottom: false,
+    inboxUnread: { conv: cur, anchorId: "m1", count: 2, exact: true, jump: true, mentionId: "m1", atMe: true },
+    inboxLark: { async refreshTopic() {}, async refreshReply() {}, reset() {} },
+    inboxList: { present: (r) => r },
+    shownInboxConvs: (r) => r.convs,
+    ask: async () => true,
+    api: (path, opts) => {
+      if (path === "/api/inbox/read-all") return Promise.resolve({ read: 1, synced: 1, local_only: 0 });
+      return new Promise((resolve) => pendingGets.push({ path, opts, resolve }));
+    },
+    busy() {},
+    toast() {},
+    fetchAuto: async () => {
+      ctx.autoData.inbox = { ...inbox, convs: latestOmittedZeros };
+      return ctx.autoData.inbox;
+    },
+    resetInboxReads() {},
+    syncConvJumps() {},
+    inboxOpen: () => true,
+    drawAuto() {},
+  };
+  const historySource = readAppFiles().find(({ name }) => name === "app-inbox-history.js").source;
+  vm.runInNewContext(historySource, {
+    globalThis: ctx.globalThis,
+    duomuInboxHistory: {
+      applyReceipts: (rows) => rows,
+      firstUnread: () => "",
+      unreadMention: () => ({ id: "", more: false }),
+    },
+    duomuInboxLark: { isRoot: () => true },
+    duomuApp: {
+      register(module) {
+        const bindings = module(ctx);
+        Object.defineProperties(ctx, Object.getOwnPropertyDescriptors(bindings.next().value));
+        bindings.next();
+      },
+    },
+  });
+  const markFn = vm.runInNewContext(
+    app.slice(
+      app.indexOf("  async function markInboxShownRead("),
+      app.indexOf("  function handleInboxToolbar("),
+    ) + "\nmarkInboxShownRead",
+    ctx,
+  );
+
+  // Start a slow detail GET before clicking mark-all.
+  const slowLoad = ctx.loadConv(false, false);
+  assert.equal(pendingGets.length, 1);
+
+  // User clicks mark-all; mark-all completes before the slow GET returns.
+  await markFn({});
+  assert.equal(ctx.inboxDetail.conv.unread, 0);
+  assert.equal(ctx.inboxDetail.conv.app_unread, 0);
+  assert.equal(ctx.inboxUnread, null);
+
+  // Now the stale pre-read-all GET resolves with unread=2!
+  pendingGets[0].resolve({
+    conv: { id: cur, kind: "dm", ext: "larkx", unread: 2, app_unread: 2, at_me: true },
+    msgs: [{ id: "m1" }, { id: "m2" }],
+  });
+  await slowLoad;
+
+  // Stale GET must be discarded: detail and cache must NOT revert to unread=2.
+  assert.equal(ctx.inboxDetail.conv.unread, 0);
+  assert.equal(ctx.inboxDetail.conv.app_unread, 0);
+  assert.equal(ctx.inboxUnread, null);
+  assert.equal(ctx.inboxDetails.get(cur)?.detail?.conv?.unread ?? 0, 0);
+});

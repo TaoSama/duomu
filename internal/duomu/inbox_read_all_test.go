@@ -278,6 +278,16 @@ func TestInboxReadAllDoesNotBlockChatsBehindSlowDocs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fastTail := int64(10)
+	h.store.appRead(larkxID, map[string]extproto.ChatRead{
+		"c_fast": {
+			Unread: 1,
+			Boundary: &extproto.InboxReadBoundary{
+				Account: docEvent.Doc.Source.Account, Stream: "m", Position: 9, LastPosition: &fastTail,
+				Badge: 9, LastBadge: 10, SampleSource: "proc1", SampledMS: 1000,
+			},
+		},
+	})
 
 	// Put doc FIRST in ids; chats must still execute in parallel without waiting for slow doc.
 	body := fmt.Sprintf(`{"ids":[%q,%q]}`, docID, chatConv.ID)
@@ -359,6 +369,8 @@ func TestInboxReadAllBatchesOver200AndContinuesAfterBatchFailure(t *testing.T) {
 	now := time.Now()
 	const total = 235
 	ids := make([]string, 0, total)
+	seed := make(map[string]extproto.ChatRead, total)
+	tail := int64(10)
 	for i := 0; i < total; i++ {
 		chat := fmt.Sprintf("%d", 10000+i)
 		c, _, err := h.fileIncoming(manifest, incomingMsg{
@@ -368,7 +380,15 @@ func TestInboxReadAllBatchesOver200AndContinuesAfterBatchFailure(t *testing.T) {
 			t.Fatal(err)
 		}
 		ids = append(ids, c.ID)
+		seed[chat] = extproto.ChatRead{
+			Unread: 1,
+			Boundary: &extproto.InboxReadBoundary{
+				Account: "feishu:u1", Stream: "m", Position: 9, LastPosition: &tail,
+				Badge: 9, LastBadge: 10, SampleSource: "proc1", SampledMS: 1000,
+			},
+		}
 	}
+	h.store.appRead(larkxID, seed)
 
 	raw, _ := json.Marshal(map[string]any{"ids": ids})
 	w := httptest.NewRecorder()
@@ -712,15 +732,26 @@ func TestInboxReadAllIndependentPerBatchTimeoutDoesNotTruncateLaterBatches(t *te
 	manifest := h.manifest(larkxID)
 	now := time.Now()
 	ids := make([]string, 0, 6)
+	seed := make(map[string]extproto.ChatRead, 6)
+	tail := int64(10)
 	for i := 0; i < 6; i++ {
+		ch := fmt.Sprintf("b%d", i)
 		c, _, err := h.fileIncoming(manifest, incomingMsg{
-			Chat: fmt.Sprintf("b%d", i), ChatKind: "dm", ID: fmt.Sprintf("m%d", i), Text: "hi", At: now, Live: true,
+			Chat: ch, ChatKind: "dm", ID: fmt.Sprintf("m%d", i), Text: "hi", At: now, Live: true,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		ids = append(ids, c.ID)
+		seed[ch] = extproto.ChatRead{
+			Unread: 1,
+			Boundary: &extproto.InboxReadBoundary{
+				Account: "feishu:u1", Stream: "m", Position: 9, LastPosition: &tail,
+				Badge: 9, LastBadge: 10, SampleSource: "proc1", SampledMS: 1000,
+			},
+		}
 	}
+	h.store.appRead(larkxID, seed)
 
 	raw, _ := json.Marshal(map[string]any{"ids": ids})
 	w := httptest.NewRecorder()
@@ -745,4 +776,176 @@ func TestInboxReadAllIndependentPerBatchTimeoutDoesNotTruncateLaterBatches(t *te
 	if resp.Read != 6 || resp.Synced != 4 || resp.SyncFailed != 2 {
 		t.Fatalf("unexpected response: %+v (%s)", resp, w.Body.String())
 	}
+}
+
+func TestInboxReadAllWithoutReadSourceStaysLocalOnlyAndNeverWritesRemote(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	var (
+		markCalls  atomic.Int32
+		stateCalls atomic.Int32
+	)
+	attachReadAllConnector(t, h, map[string]any{"read_back": true}, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		switch method {
+		case extproto.MReadMark:
+			markCalls.Add(1)
+			return nil, extproto.Errorf("unexpected", "must not blindly write Feishu without click-time ReadSource")
+		case extproto.MReadState:
+			stateCalls.Add(1)
+			return extproto.ReadStates{
+				Chats: map[string]extproto.ChatRead{
+					"no_source_dm": {
+						Unread: 5,
+						Boundary: &extproto.InboxReadBoundary{
+							Account: "feishu:u1", Stream: "m", Position: 11, Badge: 11, LastBadge: 16,
+							SampleSource: "proc1", SampledMS: 2000,
+						},
+					},
+				},
+			}, nil
+		default:
+			return nil, nil
+		}
+	})
+
+	manifest := h.manifest(larkxID)
+	conv, _, err := h.fileIncoming(manifest, incomingMsg{
+		Chat: "no_source_dm", ChatKind: "dm", ID: "m1", Text: "新私聊", At: time.Now(), Live: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before, _ := h.store.conv(conv.ID); before.ReadSource != nil {
+		t.Fatalf("expected nil ReadSource before sync, got %+v", before.ReadSource)
+	}
+
+	w := httptest.NewRecorder()
+	sp.s.inboxRead(w, httptest.NewRequest(http.MethodPost, "/api/inbox/read-all", strings.NewReader(fmt.Sprintf(`{"ids":[%q]}`, conv.ID))))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+	if markCalls.Load() != 0 {
+		t.Fatalf("expected 0 MReadMark calls when ReadSource is nil, got %d", markCalls.Load())
+	}
+	if stateCalls.Load() != 1 {
+		t.Fatalf("expected read-only MReadState snapshot, got %d", stateCalls.Load())
+	}
+	var resp struct {
+		Read      int `json:"read"`
+		Synced    int `json:"synced"`
+		LocalOnly int `json:"local_only"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Read != 1 || resp.Synced != 0 || resp.LocalOnly != 1 {
+		t.Fatalf("expected local_only=1 without remote write, got %+v", resp)
+	}
+	if got, _ := h.store.conv(conv.ID); got.Unread != 0 {
+		t.Fatalf("expected local unread=0, got %+v", got)
+	}
+}
+
+func TestInboxReadAllPostMarkStateSyncUsesPerBatchTimeoutAndContinuesOnError(t *testing.T) {
+	origPostWait := extReadStatePostMarkBatchWait
+	extReadStatePostMarkBatchWait = 40 * time.Millisecond
+	t.Cleanup(func() {
+		extReadStatePostMarkBatchWait = origPostWait
+	})
+
+	sp, h, _ := newExtTestHub(t)
+	var (
+		mu          sync.Mutex
+		stateChunks [][]string
+		doneCh      = make(chan struct{})
+	)
+	run := attachReadAllConnector(t, h, map[string]any{"read_back": true}, func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+		if method != extproto.MReadState {
+			return nil, nil
+		}
+		var req extproto.ReadChats
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		stateChunks = append(stateChunks, append([]string(nil), req.Chats...))
+		n := len(stateChunks)
+		mu.Unlock()
+
+		if n == 1 {
+			// Batch 1 exhausts its own per-batch timeout.
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		// Batches 2 & 3 take 25ms each (total > 90ms >> 40ms single-batch timeout),
+		// each completing within its own independent 40ms budget.
+		select {
+		case <-time.After(25 * time.Millisecond):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		out := make(map[string]extproto.ChatRead, len(req.Chats))
+		tail := int64(16)
+		for _, ch := range req.Chats {
+			out[ch] = extproto.ChatRead{
+				Unread: 0,
+				Boundary: &extproto.InboxReadBoundary{
+					Account: "feishu:u1", Stream: "m", Position: 16, LastPosition: &tail,
+					Badge: 16, LastBadge: 16, SampleSource: "proc1", SampledMS: 5000,
+				},
+			}
+		}
+		if n == 3 {
+			close(doneCh)
+		}
+		return extproto.ReadStates{Chats: out}, nil
+	})
+
+	manifest := h.manifest(larkxID)
+	now := time.Now()
+	const total = 401 // 3 MReadState chunks: 200 + 200 + 1
+	chats := make([]string, 0, total)
+	seed := make(map[string]extproto.ChatRead, total)
+	tail := int64(16)
+	for i := 0; i < total; i++ {
+		ch := fmt.Sprintf("pm%03d", i)
+		if _, _, err := h.fileIncoming(manifest, incomingMsg{
+			Chat: ch, ChatKind: "dm", ID: fmt.Sprintf("m%d", i), Text: "hi", At: now, Live: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		chats = append(chats, ch)
+		seed[ch] = extproto.ChatRead{
+			Unread: 1,
+			Boundary: &extproto.InboxReadBoundary{
+				Account: "feishu:u1", Stream: "m", Position: 15, LastPosition: &tail,
+				Badge: 15, LastBadge: 16, SampleSource: "proc1", SampledMS: 1000,
+			},
+		}
+	}
+	h.store.appRead(larkxID, seed)
+
+	run.syncReadChats(t.Context(), chats)
+
+	select {
+	case <-doneCh:
+	case <-time.After(2 * time.Second):
+		mu.Lock()
+		got := len(stateChunks)
+		mu.Unlock()
+		t.Fatalf("expected all 3 MReadState batches to run independently, got %d", got)
+	}
+	mu.Lock()
+	gotChunks := len(stateChunks)
+	mu.Unlock()
+	if gotChunks != 3 {
+		t.Fatalf("expected 3 MReadState batches, got %d", gotChunks)
+	}
+	// Batch 2 and batch 3 chats must have reconciled to AppUnread=0 despite batch 1 timing out.
+	for _, idx := range []int{200, 400} {
+		c, _ := h.store.conv(convID(larkxID, fmt.Sprintf("pm%03d", idx)))
+		if c.AppUnread != 0 {
+			t.Fatalf("chat pm%03d was not refreshed after earlier batch failure: %+v", idx, c)
+		}
+	}
+	_ = sp
 }

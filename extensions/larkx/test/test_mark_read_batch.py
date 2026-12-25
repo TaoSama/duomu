@@ -61,7 +61,8 @@ class MarkReadBatchTest(unittest.TestCase):
             return _ok_packet(read["maxPosition"])
 
         f = _make_feishu(chats, post)
-        res = f.mark_read_batch(list(chats))
+        targets = {k: {"account": "123", "position": 20, "max_badge": 20} for k in chats}
+        res = f.mark_read_batch(list(chats), targets=targets)
         self.assertEqual(set(res["marked"]), set(chats))
         self.assertEqual(res["failed"], {})
         self.assertEqual(res["skipped"], {})
@@ -106,8 +107,9 @@ class MarkReadBatchTest(unittest.TestCase):
             return _ok_packet(read["maxPosition"])
 
         f = _make_feishu(chats, post)
+        targets = {k: {"account": "123", "position": 15, "max_badge": 15} for k in ("101", "102")}
         with mock.patch.object(lark_conversations, "MARK_READ_429_WAITS", (0.001, 0.001)):
-            res = f.mark_read_batch(["101", "102"])
+            res = f.mark_read_batch(["101", "102"], targets=targets)
         self.assertEqual(res["marked"], ["101"])
         self.assertIn("102", res["failed"])
         self.assertIn("429", res["failed"]["102"])
@@ -134,7 +136,10 @@ class MarkReadBatchTest(unittest.TestCase):
             },
         }
         f = _make_feishu(chats, lambda packet: _ok_packet(30))
-        res = f.mark_read_batch(["201", "202", "203"])
+        res = f.mark_read_batch(
+            ["201", "202", "203"],
+            targets={"202": {"account": "123", "position": 30, "max_badge": 30}},
+        )
         self.assertEqual(res["marked"], ["202"])
         self.assertEqual(res["skipped"], {"201": "话题群不支持"})
         self.assertEqual(set(res["failed"]), {"203"})
@@ -210,6 +215,57 @@ class MarkReadBatchTest(unittest.TestCase):
         self.assertEqual(b301["last_position"], 17)
         self.assertEqual(b301["last_badge"], 17)
         self.assertLess(b301["badge"], 17, "partial write must not claim post-click badge 17 was read")
+
+    def test_unbounded_chat_is_skipped_in_mark_read_batch_without_writing_feishu(self):
+        chats = {
+            "401": {
+                "chatMode": 1,
+                "lastMessagePosition": 17,
+                "readPosition": 10,
+                "lastMessagePositionBadgeCount": 17,
+                "readPositionBadgeCount": 10,
+            },
+        }
+        writes = []
+
+        def post(packet):
+            writes.append(packet)
+            return _ok_packet(17)
+
+        f = _make_feishu(chats, post)
+        res = f.mark_read_batch(["401"])
+        self.assertEqual(writes, [], "mark_read_batch must not blindly write live tail without a click-time boundary")
+        self.assertEqual(res["marked"], [])
+        self.assertIn("401", res["skipped"])
+        self.assertEqual(res["failed"], {})
+
+    def test_stale_prewrite_boundary_keeps_prewrite_sample_timestamp(self):
+        chats = {
+            "402": {
+                "chatMode": 1,
+                "lastMessagePosition": 16,
+                "readPosition": 10,
+                "lastMessagePositionBadgeCount": 16,
+                "readPositionBadgeCount": 10,
+            },
+        }
+        samples = iter([
+            {"sample_source": "s1", "sampled_ms": 1000},
+            {"sample_source": "s1", "sampled_ms": 2000},
+        ])
+        f = _make_feishu(chats, lambda packet: _ok_packet(16))
+        with mock.patch.object(lark_conversations.history, "read_sample", side_effect=lambda: next(samples)):
+            res = f.mark_read_batch(
+                ["402"],
+                max_unread={"402": 6},
+                targets={"402": {"account": "123", "position": 16, "max_badge": 16}},
+            )
+        self.assertEqual(res["marked"], ["402"])
+        self.assertEqual(
+            res["boundaries"]["402"]["sampled_ms"],
+            1000,
+            "boundary sampled before write must not be re-stamped with post-write completion time",
+        )
 
 
 if __name__ == "__main__":

@@ -256,16 +256,16 @@ class FeishuConversations:
         """
         return self._at_chats_snapshot()[0]
 
-    def mark_read_batch(self, chats, max_unread=None, targets=None):
-        """Marks chats read up to the click-time target position (or live tail when untargeted)
-        with bounded concurrency and 429 backoff. Topic groups stay local-only (reported in
-        skipped) while returning latest boundaries so Duomu can advance its local watermark
-        without resurrecting unread counts."""
+    def mark_read_batch(self, chats, max_unread=None, targets=None, *, allow_unbounded=False):
+        """Marks chats read up to the click-time target position with bounded concurrency and
+        429 backoff. Chats lacking a click-time boundary stay local-only (skipped) unless
+        allow_unbounded=True (legacy explicit mark_read action). Returned boundaries always keep
+        their pre-write sample timestamp so stale tails cannot overwrite newer samples."""
         marked_set, skipped, failed, boundaries = set(), {}, {}, {}
         max_unread = max_unread or {}
         targets = targets or {}
-        infos = self.chats_now(chats)
         sample = history.read_sample()
+        infos = self.chats_now(chats)
         to_write = []
         seen = set()
         for chat in chats:
@@ -311,8 +311,18 @@ class FeishuConversations:
                 else:
                     last_pos = int(info["lastMessagePosition"])
                     to_write.append((chat, last_pos, last_pos))
-            elif chat in max_unread and unread_of(info) > max_unread[chat]:
-                failed[chat] = "会话有新的未读消息"
+            elif chat in max_unread:
+                if unread_of(info) > max_unread[chat]:
+                    failed[chat] = "会话有新的未读消息"
+                elif unread_of(info) == 0:
+                    marked_set.add(chat)
+                elif info.get("lastMessagePosition") is None:
+                    failed[chat] = "飞书没有返回会话末尾位置"
+                else:
+                    last_pos = int(info["lastMessagePosition"])
+                    to_write.append((chat, last_pos, last_pos))
+            elif not allow_unbounded:
+                skipped[chat] = "缺少点击边界"
             elif unread_of(info) == 0:
                 marked_set.add(chat)
             elif info.get("lastMessagePosition") is None:
@@ -339,7 +349,6 @@ class FeishuConversations:
                 with ThreadPoolExecutor(max_workers=workers) as pool:
                     results = list(pool.map(write_one, to_write))
 
-            done_sample = history.read_sample()
             for chat, pos, last_pos, err in results:
                 if err is not None:
                     failed[chat] = err
@@ -349,7 +358,6 @@ class FeishuConversations:
                         b = boundaries[chat]
                         updated = {
                             **b,
-                            **done_sample,
                             "position": max(b["position"], pos),
                         }
                         if pos >= last_pos:
@@ -370,7 +378,7 @@ class FeishuConversations:
     def mark_read(self, chats, max_unread=None):
         """Marks chats read up to their last message, as opening them in Feishu does. Topic groups keep
         a read position a topic at a time, so they are left alone. Answers (marked, {chat: why not})."""
-        res = self.mark_read_batch(chats, max_unread)
+        res = self.mark_read_batch(chats, max_unread, allow_unbounded=True)
         return res["marked"], {**res["skipped"], **res["failed"]}
 
     def _write_read_position_with_retry(self, client, chat, position):

@@ -276,6 +276,7 @@ type pendingMarkRead struct {
 type markReadPlan struct {
 	conv           InboxConv
 	had            bool
+	localOnly      bool
 	needsReconcile bool
 	pending        pendingMarkRead
 	hasMaxUnread   bool
@@ -452,6 +453,7 @@ func (st *extStore) markConvRead(id string) (markReadPlan, bool) {
 				}
 			}
 		} else {
+			plan.localOnly = true
 			plan.needsReconcile = true
 			plan.pending = pendingMarkRead{at: time.Now()}
 		}

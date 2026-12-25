@@ -10,6 +10,7 @@ duomuApp.register(function* (shared) {
     get jumpToInboxUnread() { return jumpToInboxUnread; },
     get highlightInboxMessage() { return highlightInboxMessage; },
     get inboxLoading() { return inboxLoading; }, set inboxLoading(value) { inboxLoading = value; },
+    get invalidateInboxConvs() { return invalidateInboxConvs; },
     get loadConv() { return loadConv; },
     get setConv() { return setConv; },
     get extConfigure() { return extConfigure; },
@@ -201,13 +202,30 @@ duomuApp.register(function* (shared) {
     }
   }
   let inboxLoading = null;
+  let inboxConvEpoch = 0;
+  const inboxConvVersions = new Map();
+  function invalidateInboxConvs(ids) {
+    const next = ++inboxConvEpoch;
+    let invalidatedLoadingCur = false;
+    for (const id of ids || []) {
+      inboxConvVersions.set(id, next);
+      shared.inboxDetails?.delete?.(id);
+      if (inboxLoading?.id === id) {
+        inboxLoading = null;
+        if (id === shared.inboxCur) invalidatedLoadingCur = true;
+      }
+    }
+    return invalidatedLoadingCur;
+  }
   function loadConv(preview = false, openDoc = false) {
     const id = shared.inboxCur;
     if (!id) return Promise.resolve();
     const lang = localizedLarkConv(id) ? inboxLang() : "";
-    if (inboxLoading?.id === id && inboxLoading.lang === lang && (!openDoc || inboxLoading.openDoc)) return inboxLoading.promise;
+    const version = inboxConvVersions.get(id) || 0;
+    if (inboxLoading?.id === id && inboxLoading.lang === lang && inboxLoading.version === version && (!openDoc || inboxLoading.openDoc)) return inboxLoading.promise;
     const sourceName = lang ? shared.autoData.inbox?.convs?.find((conv) => conv.id === id)?.name : undefined;
-    const request = { id, openDoc, lang };
+    const request = { id, openDoc, lang, version };
+    const stale = () => id !== shared.inboxCur || inboxLoading !== request || (inboxConvVersions.get(id) || 0) !== version;
     inboxLoading = request;
     const url = inboxConvURL(id, lang);
     const fresh = openDoc
@@ -217,13 +235,13 @@ duomuApp.register(function* (shared) {
     // next while the history request waits for the extension.
     if (preview && !shared.inboxDetail && (!shared.inboxPreview || shared.inboxPreview.conv.on)) {
       (0, shared.api)(url + "&preview=1").then((d) => {
-        if (id !== shared.inboxCur || inboxLoading !== request || shared.inboxDetail || !d.local_preview || d.conv?.id !== id) return;
+        if (stale() || shared.inboxDetail || !d.local_preview || d.conv?.id !== id) return;
         shared.inboxPreview = d;
         if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(shared.autoData.inbox, null, true, true);
       }).catch((err) => console.debug("loading local inbox preview:", err.message));
     }
     request.promise = fresh.then(async (d) => {
-      if (id !== shared.inboxCur || inboxLoading !== request) return;
+      if (stale()) return;
       if (d.conv?.id !== id) {
         if (d.conv?.kind !== "doc" || d.requested !== id) throw new Error((globalThis.DuomuI18n?.t("inbox.loadConvFail") ?? "读取会话失败"));
         d.conv = { ...d.conv, id };
@@ -266,7 +284,7 @@ duomuApp.register(function* (shared) {
       await shared.inboxLark.refreshTopic();
       await shared.inboxLark.refreshReply?.();
     }).catch((err) => {
-      if (id === shared.inboxCur && inboxLoading === request) {
+      if (!stale()) {
         shared.inboxDetails.delete(id);
         shared.inboxCur = ""; shared.inboxDetail = shared.inboxPreview = null; shared.inboxLark.reset(); (0, shared.toast)(err.message, "attn");
         if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(shared.autoData.inbox);
