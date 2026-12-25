@@ -90,7 +90,7 @@ type Peer struct {
 }
 
 // SetWriteAbort registers an optional callback invoked when a context-bounded
-// write times out, is cancelled while blocked, or fails mid-frame. Callers
+// write times out, is cancelled while blocked, or fails with uncertain delivery. Callers
 // wrapping a multiplexed stream can use it to abort the underlying session.
 func (p *Peer) SetWriteAbort(fn func()) {
 	p.mu.Lock()
@@ -222,6 +222,23 @@ func (p *Peer) write(f Frame) error {
 	return p.writeCtx(context.Background(), f)
 }
 
+func (p *Peer) writeFrame(b []byte, abort func()) error {
+	n, err := p.w.Write(b)
+	if err == nil && n != len(b) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		// Yamux can report zero bytes after queueing a frame. Only the
+		// stream-state checks and send-window deadline prove it never queued.
+		if _, ok := p.w.(*yamux.Stream); ok && n == 0 &&
+			(errors.Is(err, yamux.ErrStreamClosed) || errors.Is(err, yamux.ErrConnectionReset) || errors.Is(err, yamux.ErrTimeout)) {
+			return err
+		}
+		abort()
+	}
+	return err
+}
+
 func (p *Peer) writeCtx(ctx context.Context, f Frame) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -245,11 +262,7 @@ func (p *Peer) writeCtx(ctx context.Context, f Frame) error {
 	}
 	if ctx.Done() == nil {
 		defer func() { <-p.wsem }()
-		n, werr := p.w.Write(b)
-		if werr != nil && n > 0 && n < len(b) {
-			p.abortWrite()
-		}
-		return werr
+		return p.writeFrame(b, p.abortWrite)
 	}
 
 	dw, _ := p.w.(writeDeadliner)
@@ -258,39 +271,33 @@ func (p *Peer) writeCtx(ctx context.Context, f Frame) error {
 			_ = dw.SetWriteDeadline(dl)
 		}
 	}
-	type writeResult struct {
-		n   int
-		err error
-	}
-	resCh := make(chan writeResult, 1)
+	abort := sync.OnceFunc(p.abortWrite)
+	resCh := make(chan error, 1)
 	go func() {
 		defer func() { <-p.wsem }()
-		n, werr := p.w.Write(b)
+		err := p.writeFrame(b, abort)
 		if dw != nil {
 			_ = dw.SetWriteDeadline(time.Time{})
 		}
-		if werr != nil && n > 0 && n < len(b) {
-			p.abortWrite()
-		}
-		resCh <- writeResult{n: n, err: werr}
+		resCh <- err
 	}()
 	select {
-	case r := <-resCh:
-		if r.err != nil {
+	case err := <-resCh:
+		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if errors.Is(r.err, os.ErrDeadlineExceeded) {
+			if errors.Is(err, os.ErrDeadlineExceeded) {
 				return context.DeadlineExceeded
 			}
-			return r.err
+			return err
 		}
 		return nil
 	case <-ctx.Done():
 		// The transport is still blocked in Write when ctx expired/cancelled:
 		// framing and delivery state are indeterminate, so abort/close the
 		// stream/session immediately to unblock the writer and return now.
-		p.abortWrite()
+		abort()
 		return ctx.Err()
 	}
 }

@@ -309,6 +309,10 @@ type extStore struct {
 	// is contended or durable SQLite persistence is still pending.
 	recallMu        sync.Mutex
 	observedRecalls map[string]map[string]time.Time
+	recallPending   *observedRecallBatch
+	recallWriter    chan struct{}
+	recallCancel    context.CancelFunc
+	recallClosed    bool
 }
 
 func (st *extStore) notifyPending() {
@@ -899,38 +903,17 @@ func (st *extStore) recordRecalledLocked(conv string, in incomingMsg) error {
 }
 
 func (st *extStore) trimRecallTombstones(now time.Time) {
-	if _, err := st.db.Exec(`DELETE FROM ext_msg_recalls WHERE at <= ?`, now.Add(-inboxRecallKeep).UnixMilli()); err != nil {
-		log.Printf("ext: trim recall tombstones: %v", err)
-	}
-}
-
-func (st *extStore) noteObservedRecalls(conv string, ids []string, now time.Time) {
-	if st == nil || conv == "" || len(ids) == 0 {
-		return
-	}
-	if now.IsZero() {
-		now = time.Now()
-	}
 	cutoff := now.Add(-inboxRecallKeep)
 	st.recallMu.Lock()
-	defer st.recallMu.Unlock()
-	if st.observedRecalls == nil {
-		st.observedRecalls = map[string]map[string]time.Time{}
-	}
-	m := st.observedRecalls[conv]
-	if m == nil {
-		m = map[string]time.Time{}
-		st.observedRecalls[conv] = m
-	}
-	for id, at := range m {
-		if !at.After(cutoff) {
-			delete(m, id)
+	for conv, ids := range st.observedRecalls {
+		maps.DeleteFunc(ids, func(_ string, at time.Time) bool { return !at.After(cutoff) })
+		if len(ids) == 0 {
+			delete(st.observedRecalls, conv)
 		}
 	}
-	for _, id := range ids {
-		if id != "" {
-			m[id] = now
-		}
+	st.recallMu.Unlock()
+	if _, err := st.db.Exec(`DELETE FROM ext_msg_recalls WHERE at <= ?`, cutoff.UnixMilli()); err != nil {
+		log.Printf("ext: trim recall tombstones: %v", err)
 	}
 }
 
@@ -1009,83 +992,6 @@ func (st *extStore) isMsgRecalledLocked(conv, id string) (bool, error) {
 		)`,
 		conv, id, time.Now().Add(-inboxRecallKeep).UnixMilli(), conv, id, conv, id).Scan(&recalled)
 	return recalled, err
-}
-
-const observedRecallPersistTimeout = 10 * time.Second
-
-// recordObservedRecalls immediately records recalled message IDs in memory
-// (under recallMu, never blocked by st.mu) so subsequent reads and watch commit
-// transactions suppress them right away, then persists tombstones to SQLite
-// using an independent context so a short prefetch deadline neither drops the
-// recall nor blocks past ctx.Done() waiting on st.mu.
-func (st *extStore) recordObservedRecalls(ctx context.Context, conv string, ids []string, now time.Time) error {
-	if st == nil || conv == "" || len(ids) == 0 {
-		return nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	unique := make([]string, 0, len(ids))
-	seen := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		if id == "" || seen[id] {
-			continue
-		}
-		seen[id] = true
-		unique = append(unique, id)
-	}
-	if len(unique) == 0 {
-		return nil
-	}
-	if now.IsZero() {
-		now = time.Now()
-	}
-	st.noteObservedRecalls(conv, unique, now)
-	if st.db == nil {
-		return nil
-	}
-
-	done := make(chan error, 1)
-	go func() {
-		pctx, cancel := context.WithTimeout(context.Background(), observedRecallPersistTimeout)
-		defer cancel()
-		err := st.persistObservedRecallsDurable(pctx, conv, unique, now)
-		if err != nil && !errors.Is(err, sql.ErrConnDone) {
-			log.Printf("ext: persist observed recalls %s: %v", conv, err)
-		}
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		return err
-	case <-ctx.Done():
-		// Caller's short prefetch budget expired while st.mu or SQLite was busy;
-		// in-memory suppression is already active and the detached goroutine
-		// will finish durable persistence once the lock clears.
-		return nil
-	}
-}
-
-func (st *extStore) persistObservedRecallsDurable(ctx context.Context, conv string, ids []string, now time.Time) error {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	tx, err := st.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	atMs := now.UnixMilli()
-	recalledView := &extproto.MessageView{Kind: "recalled"}
-	for _, id := range ids {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO ext_msg_recalls(conv,id,at) VALUES(?,?,?)
-			ON CONFLICT(conv,id) DO UPDATE SET at=excluded.at`, conv, id, atMs); err != nil {
-			return err
-		}
-		if _, err := updateInboxMsgView(tx, conv, id, inboxRecallText, recalledView); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
 }
 
 // recalledMsgIDs returns the set of message IDs recalled for conv within the

@@ -472,27 +472,25 @@ func collectLiveObservedRecalls(chat string, batches ...[]extproto.Message) []st
 	return ids
 }
 
-func (r *ContextResolver) persistAndReloadRecalls(ctx context.Context, convID string, qNow time.Time, observed []string) (map[string]bool, error) {
-	now := r.nowTime(qNow)
-	if r != nil && r.ext != nil && r.ext.store != nil && convID != "" && len(observed) > 0 {
-		// Record in-memory immediately and attempt fast durable persistence
-		// without letting st.mu contention starve the remaining recall/fallback
-		// budget on ctx; recordObservedRecalls detaches durable writes on timeout.
-		persistCtx := ctx
-		if dl, ok := ctx.Deadline(); ok {
-			if rem := time.Until(dl); rem > 0 {
-				wait := min(rem/3, 50*time.Millisecond)
-				if wait > 0 {
-					var cancel context.CancelFunc
-					persistCtx, cancel = context.WithTimeout(ctx, wait)
-					defer cancel()
-				}
-			}
-		}
-		if err := r.ext.store.recordObservedRecalls(persistCtx, convID, observed, now); err != nil {
-			log.Printf("context resolver: persist observed recalls %s: %v", convID, err)
+func (r *ContextResolver) persistLiveRecalls(ctx context.Context, convID string, qNow time.Time, observed []string) {
+	if r.ext.store == nil || convID == "" || len(observed) == 0 {
+		return
+	}
+	// Publish immediately and leave time for recall verification and fallback
+	// if the store is busy. The writer keeps retrying after this wait ends.
+	if dl, ok := ctx.Deadline(); ok {
+		if wait := min(time.Until(dl)/3, 50*time.Millisecond); wait > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, wait)
+			defer cancel()
 		}
 	}
+	if err := r.ext.store.recordObservedRecalls(ctx, convID, observed, r.nowTime(qNow)); err != nil {
+		log.Printf("context resolver: persist observed recalls %s: %v", convID, err)
+	}
+}
+
+func (r *ContextResolver) reloadLiveRecalls(ctx context.Context, convID string, qNow time.Time, observed []string) (map[string]bool, error) {
 	var recalled map[string]bool
 	if r != nil && r.ext != nil && r.ext.store != nil && convID != "" {
 		var err error
@@ -640,11 +638,12 @@ func (r *ContextResolver) resolveLiveContext(
 			return ContextWindow{}, false
 		}
 		var (
-			topicRes extproto.InboxLarkActionResult
-			topicErr error
-			chatRes  extproto.InboxRecentResult
-			chatErr  error
-			wg       sync.WaitGroup
+			topicRes                  extproto.InboxLarkActionResult
+			topicErr                  error
+			chatRes                   extproto.InboxRecentResult
+			chatErr                   error
+			topicRecalls, chatRecalls []string
+			wg                        sync.WaitGroup
 		)
 		if canTopic {
 			wg.Add(1)
@@ -656,6 +655,10 @@ func (r *ContextResolver) resolveLiveContext(
 					ThreadID:  q.ThreadID,
 					MessageID: q.TopicID,
 				}, &topicRes)
+				if topicErr == nil {
+					topicRecalls = collectLiveObservedRecalls(conv.Chat, topicRes.Messages)
+					r.persistLiveRecalls(ctx, conv.ID, q.Now, topicRecalls)
+				}
 			}()
 		} else {
 			topicErr = context.Canceled
@@ -667,6 +670,10 @@ func (r *ContextResolver) resolveLiveContext(
 				chatErr = run.call(liveCtx, extproto.MInboxRecent, extproto.InboxRecentRequest{
 					ChatID: conv.Chat,
 				}, &chatRes)
+				if chatErr == nil {
+					chatRecalls = collectLiveObservedRecalls(conv.Chat, chatRes.Messages)
+					r.persistLiveRecalls(ctx, conv.ID, q.Now, chatRecalls)
+				}
 			}()
 		} else {
 			chatErr = context.Canceled
@@ -690,16 +697,9 @@ func (r *ContextResolver) resolveLiveContext(
 			log.Printf("context resolver: live timeline %s: %v", conv.ID, chatErr)
 		}
 
-		// Persist any recalls discovered in live responses and re-check the
-		// latest recall tombstones after RPCs return (closes the in-flight recall race).
-		var observed []string
-		if topicLiveOK {
-			observed = append(observed, collectLiveObservedRecalls(conv.Chat, topicRes.Messages)...)
-		}
-		if timelineLiveOK {
-			observed = append(observed, collectLiveObservedRecalls(conv.Chat, chatRes.Messages)...)
-		}
-		recalled, recErr := r.persistAndReloadRecalls(ctx, conv.ID, q.Now, observed)
+		// Re-check the shared recall set after both RPCs, including recalls from
+		// other concurrent queries that arrived while these RPCs were in flight.
+		recalled, recErr := r.reloadLiveRecalls(ctx, conv.ID, q.Now, append(topicRecalls, chatRecalls...))
 		if recErr != nil {
 			log.Printf("context resolver: post-rpc recall check %s: %v", conv.ID, recErr)
 			return ContextWindow{}, false
@@ -807,7 +807,8 @@ func (r *ContextResolver) resolveLiveContext(
 	}
 
 	observed := collectLiveObservedRecalls(conv.Chat, recent.Messages)
-	recalled, recErr := r.persistAndReloadRecalls(ctx, conv.ID, q.Now, observed)
+	r.persistLiveRecalls(ctx, conv.ID, q.Now, observed)
+	recalled, recErr := r.reloadLiveRecalls(ctx, conv.ID, q.Now, observed)
 	if recErr != nil {
 		log.Printf("context resolver: post-rpc recall check %s: %v", conv.ID, recErr)
 		return ContextWindow{}, false

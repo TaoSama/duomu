@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -196,5 +197,65 @@ func TestPeerCallWriteDeadlineOnStalledYamux(t *testing.T) {
 	case <-p.Done():
 	case <-time.After(1 * time.Second):
 		t.Fatal("Peer.Serve did not exit after yamux write timeout abort")
+	}
+}
+
+func TestPeerCallAbortsOnYamuxConnectionWriteTimeout(t *testing.T) {
+	client, remote := net.Pipe()
+	t.Cleanup(func() { client.Close(); remote.Close() })
+	if err := remote.SetReadDeadline(time.Now().Add(35 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	cfg := yamux.DefaultConfig()
+	cfg.LogOutput = io.Discard
+	sess, err := yamux.Client(client, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sess.Close() })
+
+	// Let Open send the SYN and the RPC send its data header and five body
+	// bytes. Then stop reading while the underlying body write is blocked.
+	read := make(chan error, 1)
+	go func() {
+		var syn [12]byte
+		_, err := io.ReadFull(remote, syn[:])
+		read <- err
+	}()
+	stream, err := sess.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-read; err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		var prefix [12 + 5]byte
+		_, err := io.ReadFull(remote, prefix[:])
+		read <- err
+	}()
+
+	peer := NewPeer(stream, stream, "h", nil, nil)
+	go peer.Serve(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	err = peer.Call(ctx, "connector.inbox.recent", map[string]string{"chat_id": "test-chat"}, nil)
+	if prefixErr := <-read; prefixErr != nil {
+		t.Fatalf("reading the frame prefix: %v", prefixErr)
+	}
+	if !IsCode(err, ErrClosed) || !strings.Contains(err.Error(), yamux.ErrConnectionWriteTimeout.Error()) || ctx.Err() != nil {
+		t.Fatalf("Call = %v, context = %v, want transport timeout before RPC deadline", err, ctx.Err())
+	}
+	var late [1]byte
+	if n, err := remote.Read(late[:]); n != 0 || err != io.EOF {
+		t.Fatalf("resumed read = %d bytes, %v, want EOF without late frame bytes", n, err)
+	}
+	if !sess.IsClosed() {
+		t.Fatal("session stayed open after transport timeout")
+	}
+	select {
+	case <-peer.Done():
+	case <-time.After(time.Second):
+		t.Fatal("Peer.Serve did not exit after closing the session")
 	}
 }
