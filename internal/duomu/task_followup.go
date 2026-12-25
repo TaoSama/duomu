@@ -30,32 +30,33 @@ var (
 // TaskFollowup holds the schedule independently of the Router's session and
 // the task's Markdown. Path is the stable name of that open task file.
 type TaskFollowup struct {
-	Path           string    `json:"path"`
-	CreatedAt      time.Time `json:"created_at,omitzero"`
-	Worker         string    `json:"worker,omitempty"`
-	WorkerCreated  time.Time `json:"worker_created,omitempty"`
-	Long           bool      `json:"long,omitempty"`
-	Waiting        bool      `json:"waiting,omitempty"`
-	Decision       string    `json:"decision,omitempty"`
-	LastDecision   string    `json:"last_decision,omitempty"`
-	PastDecisions  []string  `json:"past_decisions,omitempty"`
-	Owner          string    `json:"owner,omitempty"`
-	Status         string    `json:"status,omitempty"`
-	Detail         string    `json:"detail,omitempty"`
-	LastProgressAt time.Time `json:"last_progress_at,omitempty"`
-	Evidence       string    `json:"evidence,omitempty"`
-	NextAt         time.Time `json:"next_at,omitzero"`
-	Manual         bool      `json:"manual,omitempty"`
-	ClosedAt       time.Time `json:"closed_at,omitempty"`
-	ArchivedAt     time.Time `json:"archived_at,omitzero"`
-	Version        uint64    `json:"version"`
-	OfflineAt      time.Time `json:"offline_at,omitempty"`
-	Missed         int       `json:"missed_reviews,omitempty"`
-	ReviewStep     int       `json:"review_step,omitempty"`
-	Review         string    `json:"review,omitempty"`
-	ReviewKind     string    `json:"review_kind,omitempty"`
-	ReviewAt       time.Time `json:"review_at,omitempty"`
-	ReviewRetried  bool      `json:"review_retried,omitempty"`
+	Path             string    `json:"path"`
+	CreatedAt        time.Time `json:"created_at,omitzero"`
+	Worker           string    `json:"worker,omitempty"`
+	WorkerCreated    time.Time `json:"worker_created,omitempty"`
+	Long             bool      `json:"long,omitempty"`
+	Waiting          bool      `json:"waiting,omitempty"`
+	Decision         string    `json:"decision,omitempty"`
+	DecisionDeferred bool      `json:"decision_deferred,omitempty"` // view-only: linked decision is pinned & muted
+	LastDecision     string    `json:"last_decision,omitempty"`
+	PastDecisions    []string  `json:"past_decisions,omitempty"`
+	Owner            string    `json:"owner,omitempty"`
+	Status           string    `json:"status,omitempty"`
+	Detail           string    `json:"detail,omitempty"`
+	LastProgressAt   time.Time `json:"last_progress_at,omitempty"`
+	Evidence         string    `json:"evidence,omitempty"`
+	NextAt           time.Time `json:"next_at,omitzero"`
+	Manual           bool      `json:"manual,omitempty"`
+	ClosedAt         time.Time `json:"closed_at,omitempty"`
+	ArchivedAt       time.Time `json:"archived_at,omitzero"`
+	Version          uint64    `json:"version"`
+	OfflineAt        time.Time `json:"offline_at,omitempty"`
+	Missed           int       `json:"missed_reviews,omitempty"`
+	ReviewStep       int       `json:"review_step,omitempty"`
+	Review           string    `json:"review,omitempty"`
+	ReviewKind       string    `json:"review_kind,omitempty"`
+	ReviewAt         time.Time `json:"review_at,omitempty"`
+	ReviewRetried    bool      `json:"review_retried,omitempty"`
 
 	Outcome        string          `json:"outcome,omitempty"`
 	Projects       []taskProject   `json:"projects,omitempty"`
@@ -106,14 +107,15 @@ func (sp *Super) taskViewLocked(task *TaskFollowup, now time.Time) TaskFollowup 
 	view.Status = "active"
 	view.PastDecisions = nil
 	view.Decision = ""
+	view.DecisionDeferred = false
 	view.LastDecision = ""
 	switch {
 	case !task.ClosedAt.IsZero():
 		view.Status = "closed"
 	case task.Waiting:
 		view.Owner, view.Status = "", "waiting"
-		if sp.st.isDeferred(task.Decision) {
-			view.Decision, view.NextAt = task.Decision, time.Time{}
+		if task.Decision != "" && sp.st.isDeferred(task.Decision) {
+			view.Decision, view.DecisionDeferred, view.NextAt = task.Decision, true, time.Time{}
 			break
 		}
 		if sp.taskDecisionLocked(task.Decision, now) == nil {

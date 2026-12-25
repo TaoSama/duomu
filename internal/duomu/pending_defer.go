@@ -62,29 +62,29 @@ func writeDeferredTx(tx *sql.Tx, next []string) error {
 	return err
 }
 
-func (sp *Super) setDeferredPending(id string, deferCard bool) (int, error) {
+func (sp *Super) setDeferredPending(id string, deferCard bool) (int, bool, error) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 
 	e, idx, err := sp.lookupEntryLocked(id)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if !askEntry(e) {
-		return http.StatusBadRequest, nil
+		return http.StatusBadRequest, false, nil
 	}
 	status, _, err := sp.entryOutcomeLocked(e, idx)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if status != decisionOpen {
-		return http.StatusConflict, nil
+		return http.StatusConflict, false, nil
 	}
 	if sp.st.isDeferred(id) == deferCard {
-		return http.StatusOK, nil
+		return http.StatusOK, false, nil
 	}
 	if deferCard && sp.st.pinCount() >= maxPinned && !slices.Contains(sp.st.Pinned, id) {
-		return http.StatusUnprocessableEntity, nil
+		return http.StatusUnprocessableEntity, false, nil
 	}
 
 	next := slices.Clone(sp.st.Deferred)
@@ -108,11 +108,11 @@ func (sp *Super) setDeferredPending(id string, deferCard bool) (int, error) {
 	}
 	tx, err := sp.db.Begin()
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer tx.Rollback()
 	if err := writeStateSeq(tx, sp.st.Seq); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	// The card can be visible over SSE before the normal state flush.
 	if resumed != nil {
@@ -120,22 +120,22 @@ func (sp *Super) setDeferredPending(id string, deferCard bool) (int, error) {
 	}
 	if changes == nil || len(changes.Entries) == 0 {
 		if err := writeEntry(tx, e); err != nil {
-			return 0, err
+			return 0, false, err
 		}
 	}
 	if err := changes.writeTx(tx); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if err := writeDeferredTx(tx, next); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if held != nil {
 		if err := writeHeldTx(tx, held); err != nil {
-			return 0, err
+			return 0, false, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	sp.applyDeferredLocked(next)
 	if held != nil {
@@ -149,8 +149,13 @@ func (sp *Super) setDeferredPending(id string, deferCard bool) (int, error) {
 		delete(sp.pinnedCache, id)
 	}
 	sp.applyAutoPickChangesLocked(changes)
+	syncTaskIndex := false
+	if task := sp.taskForDecisionLocked(id); task != nil && task.ClosedAt.IsZero() {
+		sp.refreshTaskIndexLocked(now)
+		syncTaskIndex = true
+	}
 	sp.changed()
-	return http.StatusOK, nil
+	return http.StatusOK, syncTaskIndex, nil
 }
 
 func writeHeldTx(tx *sql.Tx, held []string) error {
@@ -176,11 +181,14 @@ func (s *Server) superDeferPending(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请选择一条对话确认卡"})
 		return
 	}
-	status, err := s.sup.setDeferredPending(id, *body.Deferred)
+	status, syncTaskIndex, err := s.sup.setDeferredPending(id, *body.Deferred)
 	switch {
 	case err != nil:
 		queuedWriteError(w, err)
 	case status == http.StatusOK:
+		if syncTaskIndex {
+			s.sup.triggerRouterSync()
+		}
 		writeJSON(w, status, map[string]any{"ok": true, "deferred": *body.Deferred})
 	case status == http.StatusUnprocessableEntity:
 		writeJSON(w, status, map[string]any{"error": "钉住数量已达上限"})

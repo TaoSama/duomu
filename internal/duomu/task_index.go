@@ -125,6 +125,9 @@ func (sp *Super) taskIndexLocked(now time.Time) string {
 		if view.Decision != "" {
 			fmt.Fprintf(&b, " · decision #%s", view.Decision)
 		}
+		if view.DecisionDeferred {
+			b.WriteString(" · decision deferred (muted)")
+		}
 		if !view.NextAt.IsZero() {
 			fmt.Fprintf(&b, " · next check %s", view.NextAt.Format(time.RFC3339))
 		}
