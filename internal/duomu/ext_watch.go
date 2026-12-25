@@ -2266,7 +2266,7 @@ func (sp *Super) dispatchIngressPostUnlock(wake, notify bool, sem []watchSemanti
 			}
 			semCh <- struct{}{}
 			defer func() { <-semCh }()
-			ctx, cancel := context.WithTimeout(context.Background(), smallModelClassifyTimeout+smallModelImagePrepTimeout)
+			ctx, cancel := context.WithTimeout(context.Background(), smallModelClassifyTimeout+smallModelImagePrepTimeout+5*time.Second)
 			defer cancel()
 			result, err := d.hook(ctx, d.rule, d.event)
 			return sp.finishSemanticDecision(d.rule, d.event, result, err)

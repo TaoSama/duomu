@@ -820,3 +820,516 @@ func TestSmallModelPlanBSemanticMediaResolveSkipsNodeDownload(t *testing.T) {
 		t.Fatalf("ev.MediaRefs = %+v, want deferred ref preserved for downstream wake trigger", ev.MediaRefs)
 	}
 }
+
+// buildSolidVP8LWebP builds a minimal valid lossless WebP (VP8L) of dimensions
+// w x h filled with a single solid RGBA color using 1-symbol prefix trees.
+func buildSolidVP8LWebP(w, h int, c color.RGBA) []byte {
+	var bits uint64
+	var nbits uint
+	var payload []byte
+	writeBits := func(val uint64, n uint) {
+		bits |= val << nbits
+		nbits += n
+		for nbits >= 8 {
+			payload = append(payload, byte(bits&0xff))
+			bits >>= 8
+			nbits -= 8
+		}
+	}
+	// VP8L signature + 28-bit header (width-1:14, height-1:14, alpha:1, version:3).
+	payload = append(payload, 0x2f)
+	hdr := uint32((w-1)&0x3fff) | (uint32((h-1)&0x3fff) << 14)
+	payload = append(payload, byte(hdr), byte(hdr>>8), byte(hdr>>16), byte(hdr>>24))
+	// No transform (0), no color cache (0), no meta prefix codes (0).
+	writeBits(0, 1)
+	writeBits(0, 1)
+	writeBits(0, 1)
+	// Five 1-symbol simple prefix trees: green, red, blue, alpha, distance.
+	for _, sym := range []byte{c.G, c.R, c.B, c.A, 0} {
+		writeBits(1, 1) // is_simple = 1
+		writeBits(0, 1) // num_symbols - 1 = 0 (1 symbol)
+		writeBits(1, 1) // is_first_8bits = 1
+		writeBits(uint64(sym), 8)
+	}
+	if nbits > 0 {
+		payload = append(payload, byte(bits&0xff))
+	}
+	chunkSize := uint32(len(payload))
+	padded := payload
+	if len(padded)%2 == 1 {
+		padded = append(padded, 0)
+	}
+	riffSize := uint32(4 + 8 + len(padded))
+	var out bytes.Buffer
+	out.WriteString("RIFF")
+	out.Write([]byte{byte(riffSize), byte(riffSize >> 8), byte(riffSize >> 16), byte(riffSize >> 24)})
+	out.WriteString("WEBP")
+	out.WriteString("VP8L")
+	out.Write([]byte{byte(chunkSize), byte(chunkSize >> 8), byte(chunkSize >> 16), byte(chunkSize >> 24)})
+	out.Write(padded)
+	return out.Bytes()
+}
+
+func TestSmallModelR1P1WebPExceeding1024pxShrunkOnHubAndNode(t *testing.T) {
+	webpBytes := buildSolidVP8LWebP(2048, 1024, color.RGBA{R: 40, G: 130, B: 210, A: 255})
+	if len(webpBytes) >= smallModelMaxImageRawBytes {
+		t.Fatalf("webp fixture size = %d, expected tiny file < %d", len(webpBytes), smallModelMaxImageRawBytes)
+	}
+	if got := detectSmallModelImageMIME(webpBytes); got != "image/webp" {
+		t.Fatalf("detectSmallModelImageMIME = %q, want image/webp", got)
+	}
+
+	// 1) Hub path must decode and resize 2048x1024 WebP down to <=1024px JPEG.
+	dataDir := t.TempDir()
+	cacheDir := filepath.Join(extDir(dataDir, larkxID), "data", "media-cache")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	webpPath := filepath.Join(cacheDir, strings.Repeat("f", 64))
+	if err := os.WriteFile(webpPath, webpBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	assertShrunk := func(label string, img smallModelImage) {
+		t.Helper()
+		if img.mime != "image/jpeg" {
+			t.Fatalf("%s: mime = %q, want image/jpeg", label, img.mime)
+		}
+		raw, err := base64.StdEncoding.DecodeString(img.base64Data)
+		if err != nil {
+			t.Fatalf("%s: decode base64: %v", label, err)
+		}
+		if len(raw) > smallModelMaxImageRawBytes {
+			t.Fatalf("%s: size = %d, want <= %d", label, len(raw), smallModelMaxImageRawBytes)
+		}
+		cfg, err := jpeg.DecodeConfig(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatalf("%s: jpeg.DecodeConfig: %v", label, err)
+		}
+		if cfg.Width > smallModelMaxImageDim || cfg.Height > smallModelMaxImageDim {
+			t.Fatalf("%s: dims = %dx%d, want max edge <= %d", label, cfg.Width, cfg.Height, smallModelMaxImageDim)
+		}
+	}
+
+	hubLoaded, hubOmitted := loadSmallModelImages(context.Background(), []string{webpPath})
+	if len(hubLoaded) != 1 || hubOmitted != 0 {
+		t.Fatalf("hub webp load = (%d, %d), want (1, 0)", len(hubLoaded), hubOmitted)
+	}
+	assertShrunk("hub", hubLoaded[0])
+
+	// 2) Node local media-cache path must also resize 2048x1024 WebP down to <=1024px JPEG.
+	nodeHost := &smallModelHost{nodeDataDir: dataDir}
+	nodeLoaded, fallback, err := nodeHost.loadNodeLocalImages(context.Background(), []string{webpPath}, 0)
+	if err != nil || fallback || len(nodeLoaded) != 1 {
+		t.Fatalf("node webp load = (len=%d, fallback=%v, err=%v), want (1, false, nil)", len(nodeLoaded), fallback, err)
+	}
+	assertShrunk("node", nodeLoaded[0])
+
+	// 3) Malformed WebP header must be rejected rather than passed through unchecked.
+	badWebP := []byte("RIFF\x10\x00\x00\x00WEBPVP8 \x04\x00\x00\x00\x00\x00\x00\x00")
+	if _, _, ok := prepareSmallModelImageData(badWebP, smallModelMaxImageRawBytes, smallModelMaxImageRawBytes); ok {
+		t.Fatal("malformed WebP must be rejected, not passed through")
+	}
+}
+
+func TestSmallModelR1P2MixedHubAndNodeImagesPreservedAcrossPaths(t *testing.T) {
+	realBase := t.TempDir()
+	cacheDir := filepath.Join(extDir(realBase, larkxID), "data", "media-cache")
+	hubImgPath := filepath.Join(t.TempDir(), "hub-img.png")
+	writeNoisyPNG(t, hubImgPath, 400, 300)
+	nodeHex := strings.Repeat("1", 64)
+	nodeImgPath := filepath.Join(cacheDir, nodeHex)
+	nodeImgBytes := writeNoisyPNG(t, nodeImgPath, 500, 400)
+
+	var mu sync.Mutex
+	var gotCounts []int
+	var gotPrompts []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		imgCount := 0
+		var promptText string
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/chat/completions"):
+			msgs, _ := body["messages"].([]any)
+			last, _ := msgs[len(msgs)-1].(map[string]any)
+			parts, _ := last["content"].([]any)
+			for _, part := range parts {
+				m, _ := part.(map[string]any)
+				if m["type"] == "image_url" {
+					imgCount++
+				} else if m["type"] == "text" {
+					promptText, _ = m["text"].(string)
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"choices": []map[string]any{{"message": map[string]any{
+				"content": `{"match":true,"reason":"mixed chat ok"}`,
+			}}}})
+		case strings.HasSuffix(r.URL.Path, "/responses"):
+			inp, _ := body["input"].([]any)
+			first, _ := inp[0].(map[string]any)
+			parts, _ := first["content"].([]any)
+			for _, part := range parts {
+				m, _ := part.(map[string]any)
+				if m["type"] == "input_image" {
+					imgCount++
+				} else if m["type"] == "input_text" {
+					promptText, _ = m["text"].(string)
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"output_text": `{"match":true,"reason":"mixed responses ok"}`})
+		case strings.HasSuffix(r.URL.Path, "/messages"):
+			msgs, _ := body["messages"].([]any)
+			last, _ := msgs[len(msgs)-1].(map[string]any)
+			parts, _ := last["content"].([]any)
+			for _, part := range parts {
+				m, _ := part.(map[string]any)
+				if m["type"] == "image" {
+					imgCount++
+				} else if m["type"] == "text" {
+					promptText, _ = m["text"].(string)
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"content": []map[string]any{{"type": "text", "text": `{"match":true,"reason":"mixed anthropic ok"}`}}})
+		}
+		mu.Lock()
+		gotCounts = append(gotCounts, imgCount)
+		gotPrompts = append(gotPrompts, promptText)
+		mu.Unlock()
+	}))
+	defer upstream.Close()
+
+	nodeSrv := &Server{node: true, home: realBase, dataDir: realBase}
+	sp, h, _ := newExtTestHub(t)
+	enableSmallModelForTest(t, h)
+	hub, machine := remoteNode(t, nil, nodeSrv.NodeRoutes(), false)
+	machine.smallModelLocalImages = true
+	sp.s.herdr = hub
+	setSmallModelTestRuntime(h, larkxID, machine.ID, true, true)
+
+	// 1) Same-machine mixed Hub + Node images across all 3 protocols: model receives both 2 images
+	//    and prompt reports "- images: 2".
+	for _, proto := range []string{smallModelProtoOpenAIChat, smallModelProtoOpenAIResponses, smallModelProtoAnthropicMessages} {
+		p, err := h.smallModel.upsertProvider(SmallModelUpsert{
+			Name: "mixed-" + proto, Protocol: proto,
+			BaseURL: upstream.URL + "/v1", Models: []string{"m-mix"}, DefaultModel: "m-mix",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := h.smallModel.classify(context.Background(), ExtWatchRule{
+			ID: "r_mix_" + proto, Name: proto, Semantic: map[string]any{
+				"provider_id": p.ID, "model": "m-mix", "filter_prompt": "check both images",
+			},
+		}, IngressEvent{
+			Channel:          larkxID,
+			Text:             "[图片]",
+			Images:           []string{hubImgPath},
+			nodeImageMachine: machine.ID,
+			nodeImages:       []string{nodeImgPath},
+			smallModelImages: &smallModelImageCache{},
+		})
+		if err != nil || res.Verdict != watchActionWake {
+			t.Fatalf("%s mixed classify failed: res=%+v err=%v", proto, res, err)
+		}
+	}
+
+	// 2) Mixed Hub + missing Node cache -> real fallback fetch via larkx peer pulls the missing
+	//    image onto Hub and delivers BOTH 2 images to upstream.
+	missingNodePath := filepath.Join(cacheDir, strings.Repeat("2", 64))
+	attachFakeLarkxMediaPeer(t, h, machine.ID, func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		if method != extproto.MInboxMedia {
+			return nil, extproto.Errorf(extproto.ErrInternal, "unexpected %s", method)
+		}
+		return extproto.Blob{
+			Data: base64.StdEncoding.EncodeToString(nodeImgBytes),
+			Mime: "image/png",
+			Size: int64(len(nodeImgBytes)),
+		}, nil
+	})
+	pChat, err := h.smallModel.upsertProvider(SmallModelUpsert{
+		Name: "mixed-fb", Protocol: smallModelProtoOpenAIChat,
+		BaseURL: upstream.URL + "/v1", Models: []string{"m-mix"}, DefaultModel: "m-mix",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := h.smallModel.classify(context.Background(), ExtWatchRule{
+		ID: "r_mix_fb", Name: "mix-fb", Semantic: map[string]any{
+			"provider_id": pChat.ID, "model": "m-mix", "filter_prompt": "check fallback",
+		},
+	}, IngressEvent{
+		Channel:          larkxID,
+		Text:             "[图片]",
+		Images:           []string{hubImgPath},
+		nodeImageMachine: machine.ID,
+		nodeImages:       []string{missingNodePath},
+		nodeImageRefs:    []extproto.MediaRef{{Kind: "image", ChatID: "oc_1", MessageID: "om_fb", Key: "img_fb"}},
+		smallModelImages: &smallModelImageCache{},
+	})
+	if err != nil || res.Verdict != watchActionWake {
+		t.Fatalf("mixed fallback classify failed: res=%+v err=%v", res, err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(gotCounts) != 4 {
+		t.Fatalf("upstream calls = %d, want 4", len(gotCounts))
+	}
+	for i, n := range gotCounts {
+		if n != 2 {
+			t.Fatalf("call %d received %d images, want 2", i, n)
+		}
+		if !strings.Contains(gotPrompts[i], "- images: 2\n") {
+			t.Fatalf("call %d prompt missing '- images: 2': %s", i, gotPrompts[i])
+		}
+	}
+}
+
+func TestSmallModelR1P3OldNodeSlowUpstreamAndNewNodePrepTimeoutAttribution(t *testing.T) {
+	base := time.Date(2026, 12, 25, 19, 0, 0, 0, time.UTC)
+
+	// 1) Old-protocol node (smallModelLocalImages == false, ignores timeout_ms) forwarding to
+	//    slow upstream must classify timeout as small_model_fail, NEVER small_model_tunnel.
+	t.Run("old_node_slow_upstream_not_blamed_on_tunnel", func(t *testing.T) {
+		sp, h, cur := setupSmallModelAlertHub(t, base)
+		oldNodeHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Legacy node ignores timeout_ms and blocks until client cancels.
+			select {
+			case <-time.After(2 * time.Second):
+			case <-r.Context().Done():
+			}
+		})
+		hub, machine := remoteNode(t, nil, oldNodeHandler, false)
+		machine.smallModelLocalImages = false // old node
+		sp.s.herdr = hub
+		setSmallModelTestRuntime(h, larkxID, machine.ID, true, true)
+		h.smallModel.classifyTO = 80 * time.Millisecond
+
+		p, err := h.smallModel.upsertProvider(SmallModelUpsert{
+			Name: "old-node-gw", Protocol: smallModelProtoOpenAIChat,
+			BaseURL: "http://slow-upstream.invalid/v1", Models: []string{"m-old"}, DefaultModel: "m-old",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rule := addAlertTestSemanticRule(t, sp, "旧节点规则", p.ID, "m-old")
+		ev := IngressEvent{Channel: larkxID, ChatKind: "group", Chat: "c1", Sender: "u1", Text: "hi"}
+		for i := range 3 {
+			*cur = base.Add(time.Duration(i) * time.Minute)
+			if _, err := h.smallModel.classify(context.Background(), rule, ev); err == nil {
+				t.Fatalf("call %d unexpectedly succeeded", i+1)
+			}
+		}
+		views := sp.resourceAlertViews(*cur)
+		if len(views) != 1 || views[0].Kind != smallModelAlertKind {
+			t.Fatalf("old-node slow upstream views = %+v, want 1 %s (NOT %s)", views, smallModelAlertKind, smallModelTunnelAlertKind)
+		}
+	})
+
+	// 2) New-protocol node whose local image prep takes 220ms (> classifyTO=120ms):
+	//    (a) fast upstream succeeds; (b) slow upstream returns smallModelCallTimeout -> small_model_fail, NOT tunnel.
+	t.Run("new_node_slow_prep_isolated_from_model_timeout", func(t *testing.T) {
+		var slowUpstream atomic.Bool
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if slowUpstream.Load() {
+				select {
+				case <-time.After(2 * time.Second):
+				case <-r.Context().Done():
+				}
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"choices": []map[string]any{{"message": map[string]any{
+				"content": `{"match":true,"reason":"ok after prep"}`,
+			}}}})
+		}))
+		defer upstream.Close()
+
+		dataDir := t.TempDir()
+		cacheDir := filepath.Join(extDir(dataDir, larkxID), "data", "media-cache")
+		imgPath := filepath.Join(cacheDir, strings.Repeat("9", 64))
+		writeNoisyPNG(t, imgPath, 100, 100)
+
+		nodeHost := &smallModelHost{
+			httpClient:  &http.Client{},
+			nodeDataDir: dataDir,
+			nodeLoadImagesHook: func(ctx context.Context, paths []string, budget int) ([]smallModelImage, bool, error) {
+				time.Sleep(220 * time.Millisecond)
+				return []smallModelImage{{mime: "image/png", base64Data: "iVBORw0KGgo="}}, false, nil
+			},
+		}
+		nodeMux := http.NewServeMux()
+		nodeMux.HandleFunc("POST "+smallModelNodeHTTPPath, nodeHost.serveNodeHTTP)
+
+		sp, h, cur := setupSmallModelAlertHub(t, base)
+		hub, machine := remoteNode(t, nil, nodeMux, false)
+		machine.smallModelLocalImages = true
+		sp.s.herdr = hub
+		setSmallModelTestRuntime(h, larkxID, machine.ID, true, true)
+		h.smallModel.classifyTO = 120 * time.Millisecond
+		h.smallModel.nodePrepTO = 2 * time.Second
+
+		p, err := h.smallModel.upsertProvider(SmallModelUpsert{
+			Name: "new-node-gw", Protocol: smallModelProtoOpenAIChat,
+			BaseURL: upstream.URL + "/v1", Models: []string{"m-new"}, DefaultModel: "m-new",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rule := addAlertTestSemanticRule(t, sp, "新节点读图规则", p.ID, "m-new")
+		ev := IngressEvent{
+			Channel:          larkxID,
+			ChatKind:         "group",
+			Chat:             "c1",
+			Sender:           "u1",
+			Text:             "[图片]",
+			nodeImageMachine: machine.ID,
+			nodeImages:       []string{imgPath},
+		}
+
+		// (a) Fast upstream succeeds even though node prep (220ms) > classifyTO (120ms).
+		res, err := h.smallModel.classify(context.Background(), rule, ev)
+		if err != nil || res.Verdict != watchActionWake {
+			t.Fatalf("fast upstream after slow node prep failed: res=%+v err=%v", res, err)
+		}
+
+		// (b) Slow upstream triggers small_model_fail, NOT small_model_tunnel.
+		slowUpstream.Store(true)
+		for i := range 3 {
+			*cur = base.Add(time.Duration(10+i) * time.Minute)
+			if _, err := h.smallModel.classify(context.Background(), rule, ev); err == nil {
+				t.Fatalf("slow upstream call %d unexpectedly succeeded", i+1)
+			}
+		}
+		views := sp.resourceAlertViews(*cur)
+		if len(views) != 1 || views[0].Kind != smallModelAlertKind {
+			t.Fatalf("slow upstream after slow node prep views = %+v, want 1 %s (NOT %s)", views, smallModelAlertKind, smallModelTunnelAlertKind)
+		}
+	})
+}
+
+func TestSmallModelR1P4CapabilityErrorClearsTunnelAlert(t *testing.T) {
+	base := time.Date(2026, 12, 25, 19, 30, 0, 0, time.UTC)
+	sp, _, cur := setupSmallModelAlertHub(t, base)
+
+	offlineErr := &smallModelCallError{message: "machine offline", failure: smallModelCallMachineOffline, machine: "node-cap"}
+	for i := range 3 {
+		*cur = base.Add(time.Duration(i) * time.Minute)
+		sp.observeSmallModelOutcome(smallModelOutcome{
+			providerID: "prov_cap", providerName: "gw-cap", model: "m-cap", machine: "node-cap",
+			caller: "飞书规则「能力测试」", err: offlineErr,
+		})
+	}
+	views := sp.resourceAlertViews(*cur)
+	if len(views) != 1 || views[0].Kind != smallModelTunnelAlertKind {
+		t.Fatalf("expected active tunnel alert, got %+v", views)
+	}
+
+	// 3 HTTP 400 capability rejections prove the node tunnel round-trip works and must clear
+	// the tunnel alert without triggering small_model_fail.
+	capErr := &smallModelCallError{message: "上游返回 HTTP 400: system role is not supported", httpStatus: http.StatusBadRequest}
+	for i := range 3 {
+		*cur = base.Add(time.Duration(5+i) * time.Minute)
+		sp.observeSmallModelOutcome(smallModelOutcome{
+			providerID: "prov_cap", providerName: "gw-cap", model: "m-cap", machine: "node-cap",
+			caller: "飞书规则「能力测试」", err: capErr,
+		})
+	}
+	if views := sp.resourceAlertViews(*cur); len(views) != 0 {
+		t.Fatalf("expected tunnel alert cleared and no model alert after 3 capability rejections, got %+v", views)
+	}
+	var tunnelOK int
+	for _, row := range activityRows(t, sp.db) {
+		if row.Kind == smallModelTunnelAlertLogOK {
+			tunnelOK++
+		}
+	}
+	if tunnelOK != 1 {
+		t.Fatalf("small_model_tunnel_ok logs = %d, want 1", tunnelOK)
+	}
+}
+
+func TestSmallModelR1P5SemanticMediaShared20MiBBudgetAcrossImagesAndFiles(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	enableSmallModelForTest(t, h)
+
+	hub, machine := remoteNode(t, nil, http.NotFoundHandler(), false)
+	machine.smallModelLocalImages = true
+	sp.s.herdr = hub
+	setSmallModelTestRuntime(h, larkxID, machine.ID, true, true)
+
+	var mu sync.Mutex
+	var seenReqs []extproto.InboxMediaRequest
+	imgCachePath := filepath.Join("/data/duomu/ext", larkxID, "data", "media-cache", strings.Repeat("a", 64))
+	const nineteenMiB = 19 << 20
+	const twoMiB = 2 << 20
+	const halfMiB = 512 << 10
+	smallFileData := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("x"), halfMiB))
+
+	attachFakeLarkxMediaPeer(t, h, machine.ID, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		if method != extproto.MInboxMedia {
+			return nil, extproto.Errorf(extproto.ErrInternal, "unexpected %s", method)
+		}
+		var req extproto.InboxMediaRequest
+		_ = json.Unmarshal(raw, &req)
+		mu.Lock()
+		seenReqs = append(seenReqs, req)
+		mu.Unlock()
+		switch req.Key {
+		case "img_19m":
+			return extproto.Blob{Path: imgCachePath, Mime: "image/png", Size: nineteenMiB}, nil
+		case "file_2m":
+			return extproto.Blob{Path: filepath.Join("/data/duomu/ext", larkxID, "data", "media-cache", strings.Repeat("b", 64)), Mime: "application/pdf", Size: twoMiB}, nil
+		case "file_512k":
+			return extproto.Blob{Data: smallFileData, Mime: "application/pdf", Size: halfMiB}, nil
+		default:
+			return nil, extproto.Errorf(extproto.ErrInternal, "unknown key %s", req.Key)
+		}
+	})
+
+	// 1) 19 MiB node image + 2 MiB regular file: file must see MaxBytes == 1 MiB and fail budget check.
+	evOver := IngressEvent{
+		Channel: larkxID,
+		MediaRefs: []extproto.MediaRef{
+			{ChatID: "oc_1", MessageID: "om_1", Kind: "image", Key: "img_19m"},
+			{ChatID: "oc_1", MessageID: "om_1", Kind: "image", Key: "img_19m"}, // duplicate must be deduped
+			{ChatID: "oc_1", MessageID: "om_1", Kind: "file", Key: "file_2m", Name: "big.pdf"},
+		},
+	}
+	sp.resolveIngressEventMediaForSemantic(context.Background(), &evOver)
+	if len(evOver.nodeImages) != 1 || len(evOver.Files) != 0 {
+		t.Fatalf("over-budget resolve: nodeImages=%d files=%d, want 1/0", len(evOver.nodeImages), len(evOver.Files))
+	}
+	if !strings.Contains(strings.Join(evOver.Unsupported, ","), "部分飞书文件未能读取") {
+		t.Fatalf("expected file failure notice in Unsupported, got %v", evOver.Unsupported)
+	}
+	mu.Lock()
+	if len(seenReqs) != 2 {
+		mu.Unlock()
+		t.Fatalf("inbox.media calls = %d, want 2 (duplicate ref must be deduped)", len(seenReqs))
+	}
+	if seenReqs[0].MaxBytes != larkInboundMediaBudget || seenReqs[1].MaxBytes != larkInboundMediaBudget-nineteenMiB {
+		mu.Unlock()
+		t.Fatalf("MaxBytes = [%d, %d], want [%d, %d]", seenReqs[0].MaxBytes, seenReqs[1].MaxBytes, larkInboundMediaBudget, larkInboundMediaBudget-nineteenMiB)
+	}
+	seenReqs = nil
+	mu.Unlock()
+
+	// 2) 19 MiB node image + 512 KiB regular file: fits inside remaining 1 MiB budget.
+	evFit := IngressEvent{
+		Channel: larkxID,
+		MediaRefs: []extproto.MediaRef{
+			{ChatID: "oc_1", MessageID: "om_2", Kind: "image", Key: "img_19m"},
+			{ChatID: "oc_1", MessageID: "om_2", Kind: "file", Key: "file_512k", Name: "small.pdf"},
+		},
+	}
+	sp.resolveIngressEventMediaForSemantic(context.Background(), &evFit)
+	if len(evFit.nodeImages) != 1 || len(evFit.Files) != 1 {
+		t.Fatalf("within-budget resolve: nodeImages=%d files=%d, want 1/1 (unsupported=%v)", len(evFit.nodeImages), len(evFit.Files), evFit.Unsupported)
+	}
+}

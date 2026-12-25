@@ -96,16 +96,18 @@ type SmallModelTestResult struct {
 }
 
 type smallModelHost struct {
-	h              *extHost
-	nodeDataDir    string
-	mu             sync.Mutex
-	providers      []SmallModelProvider
-	httpClient     *http.Client
-	proxyClients   map[string]*http.Client
-	textOnlyModels map[string]bool
-	localImgCache  *smallModelLocalImageCache
-	loadImagesHook func(context.Context, []string) ([]smallModelImage, int) // optional test hook
-	classifyTO     time.Duration
+	h                  *extHost
+	nodeDataDir        string
+	mu                 sync.Mutex
+	providers          []SmallModelProvider
+	httpClient         *http.Client
+	proxyClients       map[string]*http.Client
+	textOnlyModels     map[string]bool
+	localImgCache      *smallModelLocalImageCache
+	loadImagesHook     func(context.Context, []string) ([]smallModelImage, int) // optional test hook
+	nodeLoadImagesHook func(context.Context, []string, int) ([]smallModelImage, bool, error)
+	classifyTO         time.Duration
+	nodePrepTO         time.Duration
 }
 
 func (sm *smallModelHost) isModelTextOnly(providerID, model string) bool {

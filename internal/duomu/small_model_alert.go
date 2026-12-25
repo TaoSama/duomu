@@ -299,7 +299,7 @@ func isContextCanceledOnly(err error) bool {
 	return err != nil && errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
 }
 
-func isSmallModelIgnoredError(err error) bool {
+func isSmallModelCanceledError(err error) bool {
 	if err == nil {
 		return false
 	}
@@ -307,7 +307,14 @@ func isSmallModelIgnoredError(err error) bool {
 		return true
 	}
 	var callErr *smallModelCallError
-	if errors.As(err, &callErr) && callErr.failure == smallModelCallCanceled {
+	return errors.As(err, &callErr) && callErr.failure == smallModelCallCanceled
+}
+
+func isSmallModelIgnoredError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isSmallModelCanceledError(err) {
 		return true
 	}
 	return isSmallModelCapabilityError(err)
@@ -516,7 +523,7 @@ func (sp *Super) observeSmallModelOutcome(out smallModelOutcome) {
 	if key.providerID == "" || key.model == "" {
 		return
 	}
-	if out.err != nil && isSmallModelIgnoredError(out.err) {
+	if out.err != nil && isSmallModelCanceledError(out.err) {
 		return
 	}
 
@@ -537,10 +544,17 @@ func (sp *Super) observeSmallModelOutcome(out smallModelOutcome) {
 		return
 	}
 
+	// Any non-tunnel, non-canceled outcome from a remote machine (including a
+	// model capability rejection returned by upstream) confirms the node tunnel
+	// completed a round-trip and counts toward tunnel recovery.
 	if machine != "" {
 		if tr := sp.smallModelAlerts.recordTunnelSuccess(machine, out, now); tr != nil {
 			sp.emitSmallModelTunnelRecoveryAlert(*tr, now)
 		}
+	}
+
+	if out.err != nil && isSmallModelCapabilityError(out.err) {
+		return
 	}
 
 	tr := sp.smallModelAlerts.record(key, out, now)
@@ -1145,10 +1159,19 @@ func (sp *Super) emitSmallModelTunnelAlert(tr smallModelAlertTransition, now tim
 			DedupKey: smallModelTunnelAlertTag(tr.machine),
 			RefID:    fmt.Sprintf("small-model-tunnel:%s:%d", tr.machine, now.UnixNano()),
 			Detail: map[string]string{
-				"source": "小模型节点隧道监测",
-				"action": advice,
-				"basis":  fmt.Sprintf("%s；使用方：%s", stats, fullUsage),
-				"raw":    fullText,
+				"source":               "小模型节点隧道监测",
+				"action":               advice,
+				"basis":                fmt.Sprintf("%s；使用方：%s", stats, fullUsage),
+				"raw":                  fullText,
+				"machine_label":        machineLabel,
+				"usage":                fullUsage,
+				"safe_error":           shortErr,
+				"time_span":            formatSmallModelTimeRange(tr.firstFailAt, tr.lastFailAt),
+				"by_streak":            strconv.FormatBool(tr.byStreak),
+				"consecutive_failures": strconv.Itoa(tr.consecutiveFailures),
+				"incident_fail_count":  strconv.Itoa(tr.incidentFailCount),
+				"window_fails":         strconv.Itoa(tr.windowFails),
+				"window_total":         strconv.Itoa(tr.windowTotal),
 			},
 		}); err != nil {
 			log.Printf("record small-model tunnel alert: %v", err)
@@ -1186,10 +1209,15 @@ func (sp *Super) emitSmallModelTunnelRecoveryAlert(tr smallModelAlertTransition,
 			Surfaced: "主会话状态条已自动收起并推送恢复",
 			RefID:    fmt.Sprintf("small-model-tunnel-ok:%s:%d", tr.machine, now.UnixNano()),
 			Detail: map[string]string{
-				"source": "小模型节点隧道监测",
-				"action": "节点隧道已恢复正常调用",
-				"basis":  fmt.Sprintf("%s；使用方：%s", stats, fullUsage),
-				"raw":    fullText,
+				"source":              "小模型节点隧道监测",
+				"action":              "节点隧道已恢复正常调用",
+				"basis":               fmt.Sprintf("%s；使用方：%s", stats, fullUsage),
+				"raw":                 fullText,
+				"machine_label":       machineLabel,
+				"usage":               fullUsage,
+				"time_span":           span,
+				"incident_fail_count": strconv.Itoa(tr.incidentFailCount),
+				"recovery_successes":  strconv.Itoa(smallModelAlertRecoverySuccesses),
 			},
 		}); err != nil {
 			log.Printf("record small-model tunnel recovery alert: %v", err)

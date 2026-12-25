@@ -237,8 +237,10 @@
     s = s.replace(/^(.+?)\s*离线（有正在运行的任务）$/, "$1 offline (running tasks)");
     s = s.replace(/^小模型调用失败：(.+)$/, "Small model failed: $1");
     s = s.replace(/^小模型调用失败$/, "Small model failed");
+    s = s.replace(/^节点隧道异常（小模型调用受影响）：(.+?)（(.+)）$/, "Node tunnel issue (small model affected): $1 ($2)");
     s = s.replace(/^节点隧道异常（小模型调用受影响）：(.+)$/, "Node tunnel issue (small model affected): $1");
     s = s.replace(/^节点隧道异常：(.+)$/, "Node tunnel issue: $1");
+    s = s.replace(/^节点隧道已恢复：(.+?)（(.+)）$/, "Node tunnel recovered: $1 ($2)");
     s = s.replace(/^节点隧道已恢复：(.+)$/, "Node tunnel recovered: $1");
     s = s.replace(/未命名提供方/g, "Unnamed provider");
     s = s.replace(/^(.+?)\s*会话\s+(\S+)\s+提示词缓存命中率\s+(\d+%)\s*，连续\s*(\d+)\s*次低于\s*(\d+%)$/,
@@ -260,6 +262,12 @@
     s = s.replace(/连续失败\s*(\d+)\s*次/g, "Failed $1 times in a row");
     s = s.replace(/近\s*(\d+)\s*分钟失败\s*(\d+)\/(\d+)\s*次（(\d+%)，([^）]+)）/g, "$2/$3 failed in last $1m ($4, $5)");
     s = s.replace(/近\s*(\d+)\s*分钟失败\s*(\d+)\/(\d+)\s*次（(\d+%)）/g, "$2/$3 failed in last $1m ($4)");
+    s = s.replace(/已连续成功\s*(\d+)\s*次（此前共失败\s*(\d+)\s*次，([^）]+)）/g, "$1 consecutive successes ($2 failures previously, $3)");
+    s = s.replace(/已连续成功\s*(\d+)\s*次/g, "$1 consecutive successes");
+    s = s.replace(/小模型节点隧道监测/g, "Small-model node tunnel monitor");
+    s = s.replace(/节点隧道已恢复正常调用/g, "Node tunnel resumed normal calls");
+    s = s.replace(/已升级提示主会话状态条并推送/g, "Escalated to main status bar and pushed");
+    s = s.replace(/主会话状态条已自动收起并推送恢复/g, "Auto-cleared from status bar and sent recovery push");
     s = s.replace(/；使用方：/g, "; Used by: ");
     s = s.replace(/^使用方：/g, "Used by: ");
     s = s.replace(/；最近报错：/g, "; Last error: ");

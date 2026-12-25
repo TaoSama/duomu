@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image"
 	"io"
 	"net"
 	"net/http"
@@ -28,14 +27,22 @@ const (
 var errSmallModelLocalImageFallback = errors.New("small-model node local image unavailable")
 
 type smallModelNodeRequest struct {
-	Method          string      `json:"method"`
-	URL             string      `json:"url"`
-	Header          http.Header `json:"header"`
-	Body            []byte      `json:"body,omitempty"`
-	ProxyURL        string      `json:"proxy_url"`
-	Protocol        string      `json:"protocol,omitempty"`
-	LocalImagePaths []string    `json:"local_image_paths,omitempty"`
-	TimeoutMs       int         `json:"timeout_ms,omitempty"`
+	Method           string      `json:"method"`
+	URL              string      `json:"url"`
+	Header           http.Header `json:"header"`
+	Body             []byte      `json:"body,omitempty"`
+	ProxyURL         string      `json:"proxy_url"`
+	Protocol         string      `json:"protocol,omitempty"`
+	LocalImagePaths  []string    `json:"local_image_paths,omitempty"`
+	LocalImageBudget int         `json:"local_image_budget,omitempty"`
+	TimeoutMs        int         `json:"timeout_ms,omitempty"`
+}
+
+type smallModelNodeHTTPOpts struct {
+	proto            string
+	localImagePaths  []string
+	localImageBudget int
+	upstreamTimeout  time.Duration
 }
 
 type smallModelNodeResponse struct {
@@ -90,6 +97,10 @@ func isSmallModelTunnelFailure(err error) (string, smallModelCallFailure, bool) 
 }
 
 func smallModelNodeTunnelError(err error, machine, apiKey, proxyURL string) error {
+	return smallModelNodeTunnelErrorWithMode(err, machine, apiKey, proxyURL, true)
+}
+
+func smallModelNodeTunnelErrorWithMode(err error, machine, apiKey, proxyURL string, enforcedNodeTimeout bool) error {
 	var callErr *smallModelCallError
 	if errors.As(err, &callErr) {
 		if callErr.machine == "" && machine != "" {
@@ -104,12 +115,19 @@ func smallModelNodeTunnelError(err error, machine, apiKey, proxyURL string) erro
 	if errors.As(err, &machineErr) && machineErr.Code == "machine_offline" {
 		return &smallModelCallError{message: message, failure: smallModelCallMachineOffline, machine: machine}
 	}
+	if isContextCanceledOnly(err) {
+		return &smallModelCallError{message: message, failure: smallModelCallCanceled, machine: machine, cause: context.Canceled}
+	}
 	var networkErr net.Error
 	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &networkErr) && networkErr.Timeout()) {
-		return &smallModelCallError{message: message, failure: smallModelCallTunnelTimeout, machine: machine}
-	}
-	if errors.Is(err, context.Canceled) {
-		return &smallModelCallError{message: message, failure: smallModelCallCanceled, machine: machine, cause: context.Canceled}
+		if enforcedNodeTimeout {
+			return &smallModelCallError{message: message, failure: smallModelCallTunnelTimeout, machine: machine}
+		}
+		// Older or mixed-version nodes that do not enforce timeout_ms cannot
+		// distinguish an upstream timeout from a tunnel stall; keep the error
+		// on the model/unattributed timeout path rather than falsely blaming
+		// the node tunnel.
+		return &smallModelCallError{message: message, failure: smallModelCallTimeout, machine: machine}
 	}
 	return &smallModelCallError{message: message, failure: smallModelCallTunnelDisconnect, machine: machine}
 }
@@ -244,14 +262,14 @@ func (sm *smallModelHost) doHTTP(req *http.Request, proxyURL, machine string) (*
 		}
 		return client.Do(req)
 	}
-	return sm.doNodeHTTPWithLocalImages(req, proxyURL, machine, "", nil)
+	return sm.doNodeHTTPWithOpts(req, proxyURL, machine, smallModelNodeHTTPOpts{})
 }
 
 func (sm *smallModelHost) doNodeHTTP(req *http.Request, proxyURL, machine string) (*http.Response, error) {
-	return sm.doNodeHTTPWithLocalImages(req, proxyURL, machine, "", nil)
+	return sm.doNodeHTTPWithOpts(req, proxyURL, machine, smallModelNodeHTTPOpts{})
 }
 
-func (sm *smallModelHost) doNodeHTTPWithLocalImages(req *http.Request, proxyURL, machine, proto string, localImagePaths []string) (*http.Response, error) {
+func (sm *smallModelHost) doNodeHTTPWithOpts(req *http.Request, proxyURL, machine string, opts smallModelNodeHTTPOpts) (*http.Response, error) {
 	if sm == nil || sm.h == nil || sm.h.s == nil || sm.h.s.herdr == nil {
 		return nil, errors.New("小模型节点执行器不可用")
 	}
@@ -260,22 +278,31 @@ func (sm *smallModelHost) doNodeHTTPWithLocalImages(req *http.Request, proxyURL,
 	if err != nil {
 		return nil, smallModelNodeTunnelError(err, machine, apiKey, proxyURL)
 	}
+	newNodeProto := sm.supportsNodeLocalImages(machine)
 	in := smallModelNodeRequest{
-		Method:          req.Method,
-		URL:             req.URL.String(),
-		Header:          req.Header.Clone(),
-		ProxyURL:        proxyURL,
-		Protocol:        proto,
-		LocalImagePaths: localImagePaths,
+		Method:   req.Method,
+		URL:      req.URL.String(),
+		Header:   req.Header.Clone(),
+		ProxyURL: proxyURL,
 	}
-	if deadline, ok := req.Context().Deadline(); ok {
-		if remaining := time.Until(deadline); remaining > 0 {
-			headroom := min(500*time.Millisecond, remaining/5)
-			if nodeBudget := remaining - headroom; nodeBudget >= 20*time.Millisecond {
-				in.TimeoutMs = int(nodeBudget.Milliseconds())
+	if len(opts.localImagePaths) > 0 {
+		in.Protocol = opts.proto
+		in.LocalImagePaths = opts.localImagePaths
+		in.LocalImageBudget = opts.localImageBudget
+	}
+	if opts.upstreamTimeout > 0 {
+		in.TimeoutMs = int(max(1, opts.upstreamTimeout.Milliseconds()))
+	} else if newNodeProto {
+		if deadline, ok := req.Context().Deadline(); ok {
+			if remaining := time.Until(deadline); remaining > 0 {
+				headroom := min(500*time.Millisecond, remaining/5)
+				if nodeBudget := remaining - headroom; nodeBudget >= 20*time.Millisecond {
+					in.TimeoutMs = int(nodeBudget.Milliseconds())
+				}
 			}
 		}
 	}
+	enforcedNodeTimeout := newNodeProto && in.TimeoutMs > 0
 	if req.Body != nil {
 		if req.GetBody == nil {
 			return nil, errors.New("小模型请求正文不可重放")
@@ -306,7 +333,7 @@ func (sm *smallModelHost) doNodeHTTPWithLocalImages(req *http.Request, proxyURL,
 			}
 			return nil, errors.New(scrubSmallModelSecrets(err.Error(), apiKey, proxyURL))
 		}
-		return nil, smallModelNodeTunnelError(err, machine, apiKey, proxyURL)
+		return nil, smallModelNodeTunnelErrorWithMode(err, machine, apiKey, proxyURL, enforcedNodeTimeout)
 	}
 	if out.LocalImageFallback {
 		return nil, errSmallModelLocalImageFallback
@@ -481,12 +508,18 @@ func validateNodeLocalMediaPath(nodeDataDir, rawPath string) (realPath string, f
 	return realSrc, fi, false, nil
 }
 
-func (sm *smallModelHost) loadNodeLocalImages(ctx context.Context, paths []string) (loaded []smallModelImage, fallback bool, err error) {
+func (sm *smallModelHost) loadNodeLocalImages(ctx context.Context, paths []string, budget int) (loaded []smallModelImage, fallback bool, err error) {
+	if sm != nil && sm.nodeLoadImagesHook != nil {
+		return sm.nodeLoadImagesHook(ctx, paths, budget)
+	}
 	if len(paths) > smallModelMaxImages {
 		paths = paths[:smallModelMaxImages]
 	}
 	cache := sm.localImageCache()
 	remainingBudget := smallModelMaxImageRawBytes
+	if budget > 0 && budget < remainingBudget {
+		remainingBudget = budget
+	}
 	for i, rawPath := range paths {
 		if ctx.Err() != nil {
 			return nil, false, ctx.Err()
@@ -533,34 +566,8 @@ func encodeSmallModelImagePath(path string, targetBudget, remainingBudget int) (
 	if err != nil {
 		return smallModelImage{}, false
 	}
-	mime := detectSmallModelImageMIME(raw)
-	if mime == "" {
-		return smallModelImage{}, false
-	}
-	data := raw
-	decodable := mime == "image/jpeg" || mime == "image/png" || mime == "image/gif"
-	needsShrink := len(data) > targetBudget
-	if !needsShrink && decodable {
-		if cfg, _, err := image.DecodeConfig(bytes.NewReader(raw)); err == nil &&
-			(cfg.Width > smallModelMaxImageDim || cfg.Height > smallModelMaxImageDim) {
-			needsShrink = true
-		}
-	}
-	if needsShrink {
-		if decodable {
-			shrunk, shrunkMIME, ok := shrinkSmallModelImage(raw, targetBudget)
-			if !ok || len(shrunk) > remainingBudget {
-				return smallModelImage{}, false
-			}
-			data, mime = shrunk, shrunkMIME
-		} else if len(data) > remainingBudget {
-			return smallModelImage{}, false
-		}
-	}
-	return smallModelImage{
-		mime:       mime,
-		base64Data: base64.StdEncoding.EncodeToString(data),
-	}, true
+	img, _, ok := prepareSmallModelImageData(raw, targetBudget, remainingBudget)
+	return img, ok
 }
 
 func injectSmallModelImagesIntoBody(proto string, body []byte, images []smallModelImage) ([]byte, error) {
@@ -583,12 +590,15 @@ func injectSmallModelImagesIntoBody(proto string, body []byte, images []smallMod
 			if !ok || msg["role"] != "user" {
 				continue
 			}
-			text, ok := msg["content"].(string)
-			if !ok {
-				return nil, errors.New("openai_chat user content must be a string for local image injection")
+			var parts []any
+			switch cur := msg["content"].(type) {
+			case string:
+				parts = []any{map[string]any{"type": "text", "text": cur}}
+			case []any:
+				parts = append(parts, cur...)
+			default:
+				return nil, errors.New("openai_chat user content must be a string or content array for local image injection")
 			}
-			parts := make([]map[string]any, 0, 1+len(images))
-			parts = append(parts, map[string]any{"type": "text", "text": text})
 			for _, img := range images {
 				parts = append(parts, map[string]any{
 					"type": "image_url",
@@ -605,19 +615,44 @@ func injectSmallModelImagesIntoBody(proto string, body []byte, images []smallMod
 			return nil, errors.New("missing user message in openai_chat payload")
 		}
 	case smallModelProtoOpenAIResponses:
-		text, ok := payload["input"].(string)
-		if !ok {
-			return nil, errors.New("openai_responses input must be a string for local image injection")
+		switch cur := payload["input"].(type) {
+		case string:
+			parts := make([]any, 0, 1+len(images))
+			parts = append(parts, map[string]any{"type": "input_text", "text": cur})
+			for _, img := range images {
+				parts = append(parts, map[string]any{
+					"type":      "input_image",
+					"image_url": "data:" + img.mime + ";base64," + img.base64Data,
+				})
+			}
+			payload["input"] = []any{map[string]any{"role": "user", "content": parts}}
+		case []any:
+			injected := false
+			for i := len(cur) - 1; i >= 0; i-- {
+				msg, ok := cur[i].(map[string]any)
+				if !ok || msg["role"] != "user" {
+					continue
+				}
+				parts, ok := msg["content"].([]any)
+				if !ok {
+					return nil, errors.New("openai_responses user content must be an array for local image injection")
+				}
+				for _, img := range images {
+					parts = append(parts, map[string]any{
+						"type":      "input_image",
+						"image_url": "data:" + img.mime + ";base64," + img.base64Data,
+					})
+				}
+				msg["content"] = parts
+				injected = true
+				break
+			}
+			if !injected {
+				return nil, errors.New("missing user message in openai_responses input array")
+			}
+		default:
+			return nil, errors.New("openai_responses input must be a string or message array for local image injection")
 		}
-		parts := make([]map[string]any, 0, 1+len(images))
-		parts = append(parts, map[string]any{"type": "input_text", "text": text})
-		for _, img := range images {
-			parts = append(parts, map[string]any{
-				"type":      "input_image",
-				"image_url": "data:" + img.mime + ";base64," + img.base64Data,
-			})
-		}
-		payload["input"] = []map[string]any{{"role": "user", "content": parts}}
 	case smallModelProtoAnthropicMessages:
 		msgs, ok := payload["messages"].([]any)
 		if !ok || len(msgs) == 0 {
@@ -629,12 +664,15 @@ func injectSmallModelImagesIntoBody(proto string, body []byte, images []smallMod
 			if !ok || msg["role"] != "user" {
 				continue
 			}
-			text, ok := msg["content"].(string)
-			if !ok {
-				return nil, errors.New("anthropic_messages user content must be a string for local image injection")
+			var parts []any
+			switch cur := msg["content"].(type) {
+			case string:
+				parts = []any{map[string]any{"type": "text", "text": cur}}
+			case []any:
+				parts = append(parts, cur...)
+			default:
+				return nil, errors.New("anthropic_messages user content must be a string or content array for local image injection")
 			}
-			parts := make([]map[string]any, 0, 1+len(images))
-			parts = append(parts, map[string]any{"type": "text", "text": text})
 			for _, img := range images {
 				parts = append(parts, map[string]any{
 					"type": "image",
@@ -689,7 +727,11 @@ func (sm *smallModelHost) serveNodeHTTP(w http.ResponseWriter, r *http.Request) 
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid local image request"})
 			return
 		}
-		localImgs, fallback, loadErr := sm.loadNodeLocalImages(r.Context(), in.LocalImagePaths)
+		// Run local image read/resize under an independent prep budget so it
+		// never consumes the upstream model call's TimeoutMs budget below.
+		prepCtx, prepCancel := context.WithTimeout(r.Context(), sm.nodePrepBudget())
+		localImgs, fallback, loadErr := sm.loadNodeLocalImages(prepCtx, in.LocalImagePaths, in.LocalImageBudget)
+		prepCancel()
 		if loadErr != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": loadErr.Error()})
 			return

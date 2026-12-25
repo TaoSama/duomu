@@ -711,15 +711,14 @@ func (sp *Super) resolveIngressEventMediaForSemantic(ctx context.Context, ev *In
 		return
 	}
 
-	var imageRefs, fileRefs []extproto.MediaRef
+	hasImageRef := false
 	for _, ref := range ev.MediaRefs {
 		if ref.Kind == "image" {
-			imageRefs = append(imageRefs, ref)
-		} else {
-			fileRefs = append(fileRefs, ref)
+			hasImageRef = true
+			break
 		}
 	}
-	if len(imageRefs) == 0 {
+	if !hasImageRef {
 		sp.resolveIngressEventMedia(ctx, ev)
 		return
 	}
@@ -731,8 +730,10 @@ func (sp *Super) resolveIngressEventMediaForSemantic(ctx context.Context, ev *In
 	case slots <- struct{}{}:
 		defer func() { <-slots }()
 	case <-ctx.Done():
-		failed.image = true
-		failed.file = len(fileRefs) > 0
+		for _, ref := range ev.MediaRefs {
+			failed.image = failed.image || ref.Kind == "image"
+			failed.file = failed.file || ref.Kind == "file"
+		}
 		if failed.image && !slices.Contains(ev.Unsupported, "部分飞书图片未能读取") {
 			ev.Unsupported = append(ev.Unsupported, "部分飞书图片未能读取")
 		}
@@ -743,15 +744,28 @@ func (sp *Super) resolveIngressEventMediaForSemantic(ctx context.Context, ev *In
 		return
 	}
 
+	// Process all images and regular files in original order under one shared
+	// 20 MiB budget and deduplication set (matching fetchLarkMediaRefsWithOrigin).
+	markFailed := func(ref extproto.MediaRef) {
+		failed.image = failed.image || ref.Kind == "image"
+		failed.file = failed.file || ref.Kind == "file"
+	}
 	remaining := larkInboundMediaBudget
-	seen := make(map[larkMediaRefKey]struct{}, len(imageRefs))
-	for _, ref := range imageRefs {
+	seen := make(map[larkMediaRefKey]struct{}, len(ev.MediaRefs))
+	preferPath := ext.s != nil && ext.home != ""
+	for i, ref := range ev.MediaRefs {
 		if ctx.Err() != nil {
-			failed.image = true
+			for _, rem := range ev.MediaRefs[i:] {
+				k := larkMediaRefKey{chatID: rem.ChatID, msgID: rem.MessageID, key: rem.Key}
+				if _, dup := seen[k]; !dup {
+					seen[k] = struct{}{}
+					markFailed(rem)
+				}
+			}
 			break
 		}
-		if ref.ChatID == "" || ref.MessageID == "" || ref.Key == "" {
-			failed.image = true
+		if ref.ChatID == "" || ref.MessageID == "" || ref.Key == "" || (ref.Kind != "image" && ref.Kind != "file") {
+			markFailed(ref)
 			continue
 		}
 		k := larkMediaRefKey{chatID: ref.ChatID, msgID: ref.MessageID, key: ref.Key}
@@ -760,7 +774,7 @@ func (sp *Super) resolveIngressEventMediaForSemantic(ctx context.Context, ev *In
 		}
 		seen[k] = struct{}{}
 		if remaining <= 0 {
-			failed.image = true
+			markFailed(ref)
 			continue
 		}
 		var blob extproto.Blob
@@ -768,19 +782,18 @@ func (sp *Super) resolveIngressEventMediaForSemantic(ctx context.Context, ev *In
 			ChatID:     ref.ChatID,
 			MessageID:  ref.MessageID,
 			Key:        ref.Key,
-			PreferPath: true,
+			PreferPath: ref.Kind == "image" || preferPath,
 			MaxBytes:   remaining,
 		}
 		if err := run.call(ctx, extproto.MInboxMedia, req, &blob); err != nil {
-			log.Printf("larkx: resolve semantic image path %s/%s: %v", ref.MessageID, ref.Key, err)
-			failed.image = true
+			log.Printf("larkx: resolve semantic %s %s/%s: %v", ref.Kind, ref.MessageID, ref.Key, err)
+			markFailed(ref)
 			continue
 		}
-		switch {
-		case blob.Path != "" && validateRemoteExtMediaPath(larkxID, blob.Path) == nil:
+		if ref.Kind == "image" && blob.Path != "" && validateRemoteExtMediaPath(larkxID, blob.Path) == nil {
 			if blob.Size > 0 && blob.Size > int64(remaining) {
 				log.Printf("larkx: semantic image %s exceeds remaining budget (%d > %d)", ref.MessageID, blob.Size, remaining)
-				failed.image = true
+				markFailed(ref)
 				continue
 			}
 			ev.nodeImageMachine = execMachine
@@ -790,33 +803,38 @@ func (sp *Super) resolveIngressEventMediaForSemantic(ctx context.Context, ev *In
 			if blob.Size > 0 {
 				remaining -= int(blob.Size)
 			}
-		case blob.Data != "":
-			saved, written, err := saveLarkMediaFromBase64(blob.Data, ref, blob.Mime, remaining)
-			if err != nil {
-				log.Printf("larkx: save inline semantic image %s: %v", ref.MessageID, err)
-				failed.image = true
-				continue
-			}
-			remaining -= int(written)
-			ev.Images = append(ev.Images, saved)
-		case blob.Path != "":
-			saved, written, _, err := ext.saveLarkMediaFromPath(ctx, execMachine, blob.Path, ref, blob.Mime, remaining)
-			if err != nil {
-				log.Printf("larkx: fallback fetch semantic image %s: %v", ref.MessageID, err)
-				failed.image = true
-				continue
-			}
-			remaining -= int(written)
-			ev.Images = append(ev.Images, saved)
-		default:
-			failed.image = true
+			continue
 		}
-	}
 
-	if len(fileRefs) > 0 {
-		_, fls, fileFailed, _ := ext.fetchLarkMediaRefs(ctx, fileRefs)
-		ev.Files = append(ev.Files, fls...)
-		failed.file = failed.file || fileFailed.file
+		var (
+			saved   string
+			written int64
+			err     error
+		)
+		switch {
+		case blob.Path != "":
+			if blob.Size > 0 && blob.Size > int64(remaining) {
+				log.Printf("larkx: inbound %s %s exceeds remaining budget (%d > %d)", ref.Kind, ref.MessageID, blob.Size, remaining)
+				markFailed(ref)
+				continue
+			}
+			saved, written, _, err = ext.saveLarkMediaFromPath(ctx, execMachine, blob.Path, ref, blob.Mime, remaining)
+		case blob.Data != "":
+			saved, written, err = saveLarkMediaFromBase64(blob.Data, ref, blob.Mime, remaining)
+		default:
+			err = errors.New("empty media response")
+		}
+		if err != nil {
+			log.Printf("larkx: save semantic %s %s: %v", ref.Kind, ref.MessageID, err)
+			markFailed(ref)
+			continue
+		}
+		remaining -= int(written)
+		if ref.Kind == "image" {
+			ev.Images = append(ev.Images, saved)
+		} else {
+			ev.Files = append(ev.Files, saved)
+		}
 	}
 
 	if failed.image && !slices.Contains(ev.Unsupported, "部分飞书图片未能读取") {

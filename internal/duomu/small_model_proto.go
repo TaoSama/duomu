@@ -143,6 +143,8 @@ type smallModelCall struct {
 	maxTokens                            int
 	images                               []smallModelImage
 	localImagePaths                      []string
+	localImageBudget                     int
+	upstreamTimeout                      time.Duration
 	responseFormat                       json.RawMessage
 	responseDetails                      *smallModelResponseDetails
 }
@@ -268,8 +270,13 @@ func (sm *smallModelHost) callProtocol(ctx context.Context, call smallModelCall)
 	}
 
 	var resp *http.Response
-	if len(call.localImagePaths) > 0 && len(call.images) == 0 && machine != "" {
-		resp, err = sm.doNodeHTTPWithLocalImages(req, proxyURL, machine, proto, call.localImagePaths)
+	if machine != "" {
+		resp, err = sm.doNodeHTTPWithOpts(req, proxyURL, machine, smallModelNodeHTTPOpts{
+			proto:            proto,
+			localImagePaths:  call.localImagePaths,
+			localImageBudget: call.localImageBudget,
+			upstreamTimeout:  call.upstreamTimeout,
+		})
 	} else {
 		resp, err = sm.doHTTP(req, proxyURL, machine)
 	}
@@ -488,8 +495,13 @@ func (sm *smallModelHost) callProtocolStream(ctx context.Context, call smallMode
 	}
 
 	var resp *http.Response
-	if len(call.localImagePaths) > 0 && len(call.images) == 0 && machine != "" {
-		resp, err = sm.doNodeHTTPWithLocalImages(req, proxyURL, machine, proto, call.localImagePaths)
+	if machine != "" {
+		resp, err = sm.doNodeHTTPWithOpts(req, proxyURL, machine, smallModelNodeHTTPOpts{
+			proto:            proto,
+			localImagePaths:  call.localImagePaths,
+			localImageBudget: call.localImageBudget,
+			upstreamTimeout:  call.upstreamTimeout,
+		})
 	} else {
 		resp, err = sm.doHTTP(req, proxyURL, machine)
 	}
