@@ -65,6 +65,27 @@ func (sp *Super) refreshTaskIndexLocked(now time.Time) {
 	}
 }
 
+func (sp *Super) refreshTaskIndexForDecisionLocked(id string, now time.Time) bool {
+	if id == "" {
+		return false
+	}
+	task := sp.taskForDecisionLocked(id)
+	if task == nil || !task.ClosedAt.IsZero() {
+		return false
+	}
+	sp.refreshTaskIndexLocked(now)
+	sp.taskIndexSyncNeeded = true
+	return true
+}
+
+func (sp *Super) takeTaskIndexSyncNeededLocked() bool {
+	if !sp.taskIndexSyncNeeded {
+		return false
+	}
+	sp.taskIndexSyncNeeded = false
+	return true
+}
+
 // Create the index without replacing a task the Router or human just wrote.
 func taskIndexNameConflict(files map[string]routerFile) bool {
 	for path := range files {

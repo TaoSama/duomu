@@ -115,7 +115,11 @@ func (s *Server) superDecide(w http.ResponseWriter, r *http.Request) {
 		default:
 			pane, sig = d.Pane, d.Sig
 		}
+		syncTaskIndex := sp.takeTaskIndexSyncNeededLocked()
 		sp.mu.Unlock()
+		if syncTaskIndex {
+			sp.triggerRouterSync()
+		}
 		if code != 0 {
 			writeJSON(w, code, out)
 			return

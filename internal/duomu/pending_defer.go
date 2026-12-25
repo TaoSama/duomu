@@ -149,11 +149,8 @@ func (sp *Super) setDeferredPending(id string, deferCard bool) (int, bool, error
 		delete(sp.pinnedCache, id)
 	}
 	sp.applyAutoPickChangesLocked(changes)
-	syncTaskIndex := false
-	if task := sp.taskForDecisionLocked(id); task != nil && task.ClosedAt.IsZero() {
-		sp.refreshTaskIndexLocked(now)
-		syncTaskIndex = true
-	}
+	sp.refreshTaskIndexForDecisionLocked(id, now)
+	syncTaskIndex := sp.takeTaskIndexSyncNeededLocked()
 	sp.changed()
 	return http.StatusOK, syncTaskIndex, nil
 }

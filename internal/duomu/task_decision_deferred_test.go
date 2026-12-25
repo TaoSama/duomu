@@ -3,6 +3,8 @@ package duomu
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -173,5 +175,155 @@ func TestTaskDecisionDeferredEdgeCasesAndCompat(t *testing.T) {
 	must(t, json.Unmarshal([]byte(`{"path":"tasks/muted.md","waiting":true,"decision":"e200","decision_deferred":true,"status":"waiting"}`), &withFlag))
 	if !withFlag.DecisionDeferred || withFlag.Decision != "e200" {
 		t.Fatalf("view unmarshal = %+v", withFlag)
+	}
+}
+
+func TestTaskDecisionDeferredDirectCardSettlementRefreshesAndSyncsIndex(t *testing.T) {
+	cases := []struct {
+		name   string
+		check  bool
+		settle func(t *testing.T, call pendingRequest, cardID string)
+	}{
+		{
+			name: "say_pick_option",
+			settle: func(t *testing.T, call pendingRequest, cardID string) {
+				rec := call(http.MethodPost, "/api/super/say", map[string]any{"re": cardID, "text": "Proceed", "pick": true})
+				if rec.Code != http.StatusOK {
+					t.Fatalf("POST /api/super/say = %d: %s", rec.Code, rec.Body)
+				}
+			},
+		},
+		{
+			name: "decide_pick_option",
+			settle: func(t *testing.T, call pendingRequest, cardID string) {
+				rec := call(http.MethodPost, "/api/super/decide", map[string]any{"id": cardID, "choice": "Proceed"})
+				if rec.Code != http.StatusOK {
+					t.Fatalf("POST /api/super/decide (option) = %d: %s", rec.Code, rec.Body)
+				}
+			},
+		},
+		{
+			name:  "dismiss_check",
+			check: true,
+			settle: func(t *testing.T, call pendingRequest, cardID string) {
+				rec := call(http.MethodPost, "/api/super/dismiss", map[string]any{"id": cardID})
+				if rec.Code != http.StatusOK {
+					t.Fatalf("POST /api/super/dismiss = %d: %s", rec.Code, rec.Body)
+				}
+			},
+		},
+		{
+			name:  "decide_confirm_check",
+			check: true,
+			settle: func(t *testing.T, call pendingRequest, cardID string) {
+				rec := call(http.MethodPost, "/api/super/decide", map[string]any{"id": cardID})
+				if rec.Code != http.StatusOK {
+					t.Fatalf("POST /api/super/decide (check) = %d: %s", rec.Code, rec.Body)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, _, call := newPendingTestEnv(t)
+			sp.ensureMemory()
+			now := time.Now()
+			sp.nowFn = func() time.Time { return now }
+
+			// Wire a fake remote router node so triggerRouterSync pushes memory/tasks/index.md.
+			nodeHome := t.TempDir()
+			t.Setenv("DUOMU_HOME", nodeHome)
+			nodeDir := filepath.Join(nodeHome, "router")
+			must(t, os.MkdirAll(filepath.Join(nodeDir, "memory", "tasks"), 0o700))
+			node := &Server{node: true}
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /api/router/files", node.getRouterFiles)
+			mux.HandleFunc("POST /api/router/files", node.putRouterFiles)
+			ts := httptest.NewServer(mux)
+			t.Cleanup(ts.Close)
+
+			target, err := url.Parse(ts.URL)
+			must(t, err)
+			client := &http.Client{Transport: rewriteHost{target.Host}}
+			sp.s.herdr = &Herdr{local: &Machine{Local: true}, remote: map[string]*Machine{
+				"mac": {ID: "mac", Name: "mac", Online: true, client: client},
+			}}
+			sp.mu.Lock()
+			sp.st.Settings.RouterMachine = "mac"
+			sp.mu.Unlock()
+			sp.setRouterOn("mac", "")
+			sp.rsync.machine = "mac"
+			sp.rsync.minGap = 10 * time.Millisecond
+			t.Cleanup(func() {
+				sp.rsync.mu.Lock()
+				sp.rsync.stopTimerLocked()
+				sp.rsync.mu.Unlock()
+				sp.rsync.run.Lock()
+				sp.rsync.run.Unlock()
+			})
+
+			var card *Entry
+			if tc.check {
+				sp.mu.Lock()
+				card = sp.addEntryReplyLocked("collie", mainThread, "Please check rollout notes", "", "", nil, nil, true)
+				sp.mu.Unlock()
+			} else {
+				card, _ = sp.Reply(mainThread, "Confirm rollout plan", "", []string{"Proceed", "Hold"})
+			}
+			changeTask(t, sp, now, TaskUpdate{Action: "start"})
+			changeTask(t, sp, now, TaskUpdate{Action: "wait", Decision: card.ID, Detail: "Waiting for decision"})
+			deferRequest(t, call, card.ID, true, http.StatusOK)
+
+			waitRemoteIndex := func(wantSub, rejectSub string) {
+				t.Helper()
+				remotePath := filepath.Join(nodeDir, routerTaskIndexPath)
+				deadline := time.Now().Add(3 * time.Second)
+				var last string
+				for time.Now().Before(deadline) {
+					if b, err := os.ReadFile(remotePath); err == nil {
+						last = string(b)
+						if (wantSub == "" || strings.Contains(last, wantSub)) &&
+							(rejectSub == "" || !strings.Contains(last, rejectSub)) {
+							return
+						}
+					}
+					time.Sleep(15 * time.Millisecond)
+				}
+				t.Fatalf("remote %s did not sync (want %q, reject %q): %q", routerTaskIndexPath, wantSub, rejectSub, last)
+			}
+
+			// Confirm the deferred marker synced to the remote router first.
+			waitRemoteIndex("decision deferred (muted)", "")
+			// Wait for the defer sync to settle so the settlement triggers a fresh sync.
+			sp.rsync.run.Lock()
+			sp.rsync.run.Unlock()
+
+			// Settle the card directly without calling duomu task resolve.
+			tc.settle(t, call, card.ID)
+
+			// 1. GET /api/super/task omits decision_deferred immediately.
+			rec := call(http.MethodGet, "/api/super/task", nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET /api/super/task = %d: %s", rec.Code, rec.Body)
+			}
+			var raw struct {
+				Tasks map[string]map[string]any `json:"tasks"`
+			}
+			must(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+			if _, exists := raw.Tasks[followupTestPath]["decision_deferred"]; exists {
+				t.Fatalf("settled task JSON still has decision_deferred: %v", raw.Tasks[followupTestPath])
+			}
+
+			// 2. Local tasks/index.md refreshes immediately without waiting for the 1-minute tick.
+			localBody, err := os.ReadFile(filepath.Join(sp.memDir(), taskIndexPath))
+			must(t, err)
+			if strings.Contains(string(localBody), "decision deferred") || strings.Contains(string(localBody), "decision #"+card.ID) {
+				t.Fatalf("local tasks/index.md still stale after direct settlement: %q", string(localBody))
+			}
+
+			// 3. Remote router receives the refreshed tasks/index.md without decision deferred.
+			waitRemoteIndex(`"`+followupTestPath+`" · waiting`, "decision deferred")
+		})
 	}
 }

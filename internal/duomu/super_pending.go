@@ -264,8 +264,13 @@ func (sp *Super) Dismiss(id string) error {
 		return nil
 	}
 	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	return sp.dismissLocked(id)
+	err := sp.dismissLocked(id)
+	syncTaskIndex := sp.takeTaskIndexSyncNeededLocked()
+	sp.mu.Unlock()
+	if err == nil && syncTaskIndex {
+		sp.triggerRouterSync()
+	}
+	return err
 }
 
 func (sp *Super) dismissLocked(id string) error {
@@ -274,10 +279,14 @@ func (sp *Super) dismissLocked(id string) error {
 		return nil
 	}
 	now := sp.now()
+	wasDeferred := sp.st.isDeferred(id)
 	doneTopic, closesTopic := sp.dismissClosesTopicLocked(id, now)
 	if sp.db != nil {
 		if err := sp.commitDismissLocked(id, doneTopic, now, closesTopic); err != nil {
 			return err
+		}
+		if wasDeferred {
+			sp.refreshTaskIndexForDecisionLocked(id, now)
 		}
 		sp.notifySubscribersLocked()
 		return nil
@@ -291,6 +300,9 @@ func (sp *Super) dismissLocked(id string) error {
 		sp.recordTopicDoneAtLocked(doneTopic, now)
 	}
 	sp.applyAutoPickChangesLocked(sp.autoPickCancellationChangesLocked(id, "dismiss", now))
+	if wasDeferred {
+		sp.refreshTaskIndexForDecisionLocked(id, now)
+	}
 	sp.changed()
 	return nil
 }

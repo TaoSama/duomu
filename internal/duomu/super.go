@@ -203,6 +203,7 @@ type Super struct {
 	topicColors             map[string]int // topic -> persisted palette slot (1..topicColors)
 	topicColorsPending      map[string]int // topic -> color awaiting retry after transient SQLite error
 	taskIndexAt             time.Time      // last refresh of the generated task index
+	taskIndexSyncNeeded     bool           // generated task index changed and should sync after sp.mu unlocks
 	remindLookAt            time.Time      // when to look again for the daily reminder
 	notifications           notificationQueue
 	notifyBuf               []notice
