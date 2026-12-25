@@ -132,7 +132,8 @@ func (sp *Super) ensureRouterLocked(explicit, sourceOffline bool) {
 				if resolveErr != nil {
 					err = resolveErr
 				} else {
-					pane, ws, err = sp.s.startPreparedAgent(lctx, machine, kinds[kind], routerName, sp.routerCwd(machine), label, alias, resolved, nil)
+					routerEnv := sp.routerProcessEnv(machine == "")
+					pane, ws, err = sp.s.startPreparedAgent(lctx, machine, kinds[kind], routerName, sp.routerCwd(machine), label, alias, resolved, routerEnv)
 				}
 				switch {
 				case nameTaken(err) && pane != "":

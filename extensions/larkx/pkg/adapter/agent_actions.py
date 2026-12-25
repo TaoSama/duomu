@@ -460,10 +460,14 @@ def _read_message(ext, args, rid):
     b = ext._backend()
     chat, mid = _require(args, "chat"), _require(args, "message_id")
     raw = actions._pull_message(b, chat, mid)
+    if raw.get("isRemoved") or raw.get("isNoTraceRemoved"):
+        raise peer.Error("message_recalled", "该消息已撤回或移除")
     messages = b.history.render_rows(chat, [raw])
     if not messages:
         raise ValueError("找不到可读取的消息")
     message = messages[0]
+    if (message.get("view") or {}).get("kind") == "recalled":
+        raise peer.Error("message_recalled", "该消息已撤回或移除")
     sender = message.get("sender_name") or message.get("sender") or ""
     return _result("%s：%s" % (sender, _clip(message.get("text") or message.get("preview"), 500)), items=[message])
 

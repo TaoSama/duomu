@@ -40,6 +40,7 @@ type reportRequest struct {
 	Protocol         string
 	Principal        string
 	AuthPrincipal    string
+	BoundInstanceID  string
 	RequestID        string
 	InstanceID       string
 	Worker           string

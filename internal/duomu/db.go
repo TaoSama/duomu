@@ -282,6 +282,10 @@ func openDB(path string) (*sql.DB, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := migrateWorkerInstanceCallerToken(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if err := migrateSearchDocsRowID(db); err != nil {
 		db.Close()
 		return nil, err

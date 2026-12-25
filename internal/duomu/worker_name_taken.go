@@ -347,6 +347,10 @@ func (s *Server) resolveAgentNameTaken(ctx context.Context, machine, herdrKind, 
 // invalidateBypassVerificationLocked drops a pane's cached bypass verification
 
 func (sp *Super) reconcileNameTakenLaunch(ctx context.Context, machine, kind, name, cwd string, alias *LauncherAlias, args []string, resume, failedPane, failedWS string, he *HerdrError) (paneID, wsID string, ok bool, err error) {
+	return sp.reconcileNameTakenLaunchWithEnv(ctx, machine, kind, name, cwd, alias, args, nil, resume, failedPane, failedWS, he)
+}
+
+func (sp *Super) reconcileNameTakenLaunchWithEnv(ctx context.Context, machine, kind, name, cwd string, alias *LauncherAlias, args []string, env map[string]string, resume, failedPane, failedWS string, he *HerdrError) (paneID, wsID string, ok bool, err error) {
 	// The failed launch's own pane is explicitly excluded from the candidates
 	// above, so it must never be the anchor pane either: anchoring on it would
 	// make every real candidate miss the pane-id match and fall through to a
@@ -370,6 +374,6 @@ func (sp *Super) reconcileNameTakenLaunch(ctx context.Context, machine, kind, na
 		_ = sp.closeWorkspace(closeCtx, failedWS)
 		cancel()
 	}
-	newPane, newWS, retryErr := sp.s.startPreparedAgent(ctx, machine, kinds[kind], name, cwd, name, alias, args, nil)
+	newPane, newWS, retryErr := sp.s.startPreparedAgent(ctx, machine, kinds[kind], name, cwd, name, alias, args, env)
 	return newPane, newWS, true, retryErr
 }

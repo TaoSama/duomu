@@ -88,12 +88,12 @@ type Super struct {
 	searchBackfillRetryHook func(attempt int, err error) // test hook for repairing an injected failure
 	searchMemorySyncMu      sync.Mutex                   // isolates memory/dreams disk walk from searchSyncMu
 
-	routerLaunching      bool
-	routerFilesWG        sync.WaitGroup
-	promiseMu            sync.Mutex
-	promiseCheckFn       func(*promiseTurn) // optional synchronous test hook
-	routerRestarting     bool
-	rereadTrig           *Trigger // the pending "re-read ROUTER.md", if any
+	routerLaunching               bool
+	routerFilesWG                 sync.WaitGroup
+	promiseMu                     sync.Mutex
+	promiseCheckFn                func(*promiseTurn) // optional synchronous test hook
+	routerRestarting              bool
+	rereadTrig                    *Trigger // the pending "re-read ROUTER.md", if any
 	routerLaunchAt                time.Time
 	routerLaunchGen               uint64
 	routerStartupCancelled        bool
@@ -103,46 +103,46 @@ type Super struct {
 	routerConfirmedLoginSession   string
 	routerConfirmedLoginGen       uint64
 	routerLoginRevokeSeq          uint64
-	routerFresh              bool
-	routerTurn           *routerTurn
-	routerFallback       routerFallbackRuntime
-	routerProbeCache     *routerPrimaryProbeCache
-	routerProbeRunning   bool
-	routerCascadeRunning bool
-	routerSending        bool
+	routerFresh                   bool
+	routerTurn                    *routerTurn
+	routerFallback                routerFallbackRuntime
+	routerProbeCache              *routerPrimaryProbeCache
+	routerProbeRunning            bool
+	routerCascadeRunning          bool
+	routerSending                 bool
 	// delivering counts prompt dispatches currently in flight per target,
 	// including sends spawned outside tick's sending.Wait (detached worker
 	// auto-compact handoffs). recoverDeliveries leaves their ReadBack-less
 	// journal attempts alone until the dispatch settles.
 	delivering                map[string]int
-	convRetryInFlight         map[string]bool // trigger IDs with a manual channel retry in flight (guarded by mu)
+	convRetryInFlight         map[string]bool      // trigger IDs with a manual channel retry in flight (guarded by mu)
 	routerConsecutiveExternal int                  // consecutive external dispatches since the last ordinary background turn
 	selfReplyAt               map[string]time.Time // latest manual self-reply timestamp per conv[/topic]
-	routerWakeCh           chan struct{}
-	watchBatchWakeCh       chan struct{}
-	routerDebounceTimer    *time.Timer
-	routerDebounceDueAt    time.Time
-	routerDebounceDisabled bool
-	webTyping              map[string]time.Time
-	nowFn                  func() time.Time
-	privateAskPane         string // latest prompt in this Router pane belongs to a private Workbench turn
-	routerScreen           screenMark
-	routerNudged           bool // the watchdog interrupted this turn once already
-	routerFails            int  // Router launches in a row that failed, each retried by a later tick
-	routerSwitch           *routerSelection
-	routerProblem            string
-	routerFailTold           bool      // the human heard about this run of failures
-	routerMissingPaneWarnKey string    // dedup key for missing-Router-pane delivery warnings
-	dreamFailAt            time.Time // the last dream that failed; the next waits a while
-	routerUsage            ctxUsage
-	routerCacheGen         uint64    // bumped on router close, restart, launch, or target change
-	routerInvalidatedAt    time.Time // latest router identity invalidation timestamp
-	routerLiveKnownAt      time.Time // when the target machine last confirmed router presence/absence
-	routerLiveKnown        bool      // whether routerLiveKnownAt applies to current gen/closeSeq
-	routerLiveSampleAt     time.Time // source timestamp for ordering observations
-	routerViewProbe        routerViewProbe
-	lastRouterLive         *routerLiveCache // most recently confirmed live Router for current identity
-	closingRetiredRouters  map[string]*retiredRouter
+	routerWakeCh              chan struct{}
+	watchBatchWakeCh          chan struct{}
+	routerDebounceTimer       *time.Timer
+	routerDebounceDueAt       time.Time
+	routerDebounceDisabled    bool
+	webTyping                 map[string]time.Time
+	nowFn                     func() time.Time
+	privateAskPane            string // latest prompt in this Router pane belongs to a private Workbench turn
+	routerScreen              screenMark
+	routerNudged              bool // the watchdog interrupted this turn once already
+	routerFails               int  // Router launches in a row that failed, each retried by a later tick
+	routerSwitch              *routerSelection
+	routerProblem             string
+	routerFailTold            bool      // the human heard about this run of failures
+	routerMissingPaneWarnKey  string    // dedup key for missing-Router-pane delivery warnings
+	dreamFailAt               time.Time // the last dream that failed; the next waits a while
+	routerUsage               ctxUsage
+	routerCacheGen            uint64    // bumped on router close, restart, launch, or target change
+	routerInvalidatedAt       time.Time // latest router identity invalidation timestamp
+	routerLiveKnownAt         time.Time // when the target machine last confirmed router presence/absence
+	routerLiveKnown           bool      // whether routerLiveKnownAt applies to current gen/closeSeq
+	routerLiveSampleAt        time.Time // source timestamp for ordering observations
+	routerViewProbe           routerViewProbe
+	lastRouterLive            *routerLiveCache // most recently confirmed live Router for current identity
+	closingRetiredRouters     map[string]*retiredRouter
 	// The model and effort the running router was launched with (unknown after a hub restart).
 	routerRun            *[2]string
 	routerLaunched       *routerLaunch                 // where and how the running router was started
@@ -160,7 +160,9 @@ type Super struct {
 	hardQuotaTailTimeout time.Duration                 // optional test override; zero uses workerHardQuotaTailTimeout
 	transcripts          map[string]*transcript
 	workerReportState    map[string]workerReportTrack // worker → latest report and subsequent activity
-	noAgent              map[string]time.Time         // worker → since when its pane has had no agent in it
+	workerCallerTokens   map[string]workerCallerTokenRecord
+	routerCallerTokens   []routerCallerTokenRecord
+	noAgent              map[string]time.Time // worker → since when its pane has had no agent in it
 
 	// workerMissed counts consecutive ticks where a settled worker was absent
 	// from the live agent list; it absorbs single-frame herdr/tunnel glitches.
@@ -263,18 +265,19 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	bin := agentCLIPath(dir)
 	sp := &Super{
 		s: s, dir: dir, bin: bin,
-		subs:              map[chan struct{}]bool{},
-		routerWakeCh:      make(chan struct{}, 1),
-		watchBatchWakeCh:  make(chan struct{}, 1),
-		webTyping:         map[string]time.Time{},
-		lastScreen:        map[string]screenMark{},
-		authWallPending:   map[string]authWallPendingHit{},
-		transcripts:       map[string]*transcript{},
-		workerReportState: map[string]workerReportTrack{},
-		noAgent:           map[string]time.Time{},
-		unanswered:        map[string]time.Time{},
-		searchStop:        make(chan struct{}),
-		searchHashes:      map[string]string{},
+		subs:               map[chan struct{}]bool{},
+		routerWakeCh:       make(chan struct{}, 1),
+		watchBatchWakeCh:   make(chan struct{}, 1),
+		webTyping:          map[string]time.Time{},
+		lastScreen:         map[string]screenMark{},
+		authWallPending:    map[string]authWallPendingHit{},
+		transcripts:        map[string]*transcript{},
+		workerReportState:  map[string]workerReportTrack{},
+		workerCallerTokens: map[string]workerCallerTokenRecord{},
+		noAgent:            map[string]time.Time{},
+		unanswered:         map[string]time.Time{},
+		searchStop:         make(chan struct{}),
+		searchHashes:       map[string]string{},
 
 		workerMissed:              map[string]int{},
 		workerMissingSince:        map[string]time.Time{},
@@ -322,6 +325,7 @@ func newSuper(s *Server, dir string) (*Super, error) {
 		return nil, fmt.Errorf("load topic colors: %w", err)
 	}
 	sp.syncArchivedTasksLocked(time.Now())
+	sp.loadCallerTokensLocked()
 	sp.recoverReceiptLaunches()
 	sp.recoverHeldSelfMentionTriggers()
 	sp.startingRecoveryPending = sp.hasOrphanStartingWorkersLocked()
@@ -369,6 +373,7 @@ func (sp *Super) notifyVersionSubscribersLocked() {
 
 func (sp *Super) bumpTasksVersionLocked() {
 	sp.syncArchivedTasksLocked(time.Now())
+	sp.loadCallerTokensLocked()
 	if sp.s != nil {
 		sp.s.tasksVersion.Add(1)
 	}
@@ -381,6 +386,7 @@ func (sp *Super) bumpTasksVersion() {
 	}
 	sp.mu.Lock()
 	sp.syncArchivedTasksLocked(time.Now())
+	sp.loadCallerTokensLocked()
 	sp.notifySubscribersLocked()
 	sp.mu.Unlock()
 }

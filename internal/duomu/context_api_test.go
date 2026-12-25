@@ -274,12 +274,25 @@ func TestContextAPIDMGroupAndTopicGroupDeepPull(t *testing.T) {
 		if err := json.Unmarshal(rec1.Body.Bytes(), &r1); err != nil {
 			t.Fatal(err)
 		}
-		if r1.Source != contextSourceLive || len(r1.Items) != 2 || !r1.HasMore || !strings.HasPrefix(r1.NextCursor, contextCursorPrefix+"2:m:100:") {
+		if r1.Source != contextSourceLive || len(r1.Items) != 2 || !r1.HasMore ||
+			!strings.HasPrefix(r1.NextCursor, contextCursorPrefix+"2:") || !strings.Contains(r1.NextCursor, ":m:100:") {
 			t.Fatalf("unexpected page 1 response: %+v", r1)
 		}
 		if !strings.Contains(r1.Text, "older: duomu context --re t_dm --scope chat --before "+r1.NextCursor) {
 			t.Fatalf("page 1 text missing pagination hint:\n%s", r1.Text)
 		}
+
+		// Unsigned raw cursor must be rejected even for trusted owner callers (P1-4).
+		if rawBad := call(http.MethodGet, "/api/super/context?re=t_dm&before=m:100", "", ""); rawBad.Code != http.StatusBadRequest {
+			t.Fatalf("owner unsigned raw cursor = %d %s, want 400", rawBad.Code, rawBad.Body)
+		}
+
+		// Expired signed cursor must be rejected (P1-4).
+		sp.nowFn = func() time.Time { return now.Add(contextCursorTTL + time.Minute) }
+		if expBad := call(http.MethodGet, "/api/super/context?re=t_dm&before="+url.QueryEscape(r1.NextCursor), "", ""); expBad.Code != http.StatusBadRequest || !strings.Contains(expBad.Body.String(), "过期") {
+			t.Fatalf("expired cursor = %d %s, want 400 expired", expBad.Code, expBad.Body)
+		}
+		sp.nowFn = func() time.Time { return now }
 
 		// Page 2 using signed cursor: 8-day-old message filtered out, 3-day-old kept,
 		// and cursor stops because page 2 crossed 7-day hard cutoff (and hit 2-page cap).
@@ -359,10 +372,61 @@ func TestContextAPIDMGroupAndTopicGroupDeepPull(t *testing.T) {
 			t.Fatalf("unexpected topic group rendered text:\n%s", rt.Text)
 		}
 
-		// Native thread_id fallback via --topic th_1.
+		// Native thread_id query with On=true (MergeLocal=true) and cached local rows (P1-6):
+		// must return actual topic body (root+reply) and keep topic replies out of timeline!
+		putLarkActionConv(t, sp, h, InboxConv{
+			ID: "larkx:chat_example_tg", Ext: larkxID, Chat: "chat_example_tg", Name: "话题群示例",
+			Kind: chatGroup, TopicGroup: true, On: true, LastAt: now,
+		})
+		for _, loc := range []InboxMsg{
+			{ID: "tg_root_1", Conv: "larkx:chat_example_tg", At: now.Add(-30 * time.Minute), SenderName: "同事甲", Text: "话题一根帖", LarkMessage: extproto.LarkMessage{RootID: "tg_root_1", ThreadID: "th_1"}},
+			{ID: "tg_reply_1", Conv: "larkx:chat_example_tg", At: now.Add(-20 * time.Minute), SenderName: "同事乙", Text: "话题一回复", LarkMessage: extproto.LarkMessage{RootID: "tg_root_1", ThreadID: "th_1"}},
+			{ID: "tg_other_1", Conv: "larkx:chat_example_tg", At: now.Add(-15 * time.Minute), SenderName: "同事丙", Text: "同群相邻话题最新进展", LarkMessage: extproto.LarkMessage{RootID: "tg_root_2", ThreadID: "th_2"}},
+		} {
+			if _, err := putInboxMsg(sp.db, loc); err != nil {
+				t.Fatal(err)
+			}
+		}
 		recByThread := call(http.MethodGet, "/api/super/context?conv=larkx:chat_example_tg&topic=th_1", "", "")
 		if recByThread.Code != http.StatusOK {
 			t.Fatalf("topic by thread_id = %d %s", recByThread.Code, recByThread.Body)
+		}
+		var rth contextAPIResponse
+		if err := json.Unmarshal(recByThread.Body.Bytes(), &rth); err != nil {
+			t.Fatal(err)
+		}
+		if len(rth.Items) != 3 || !rth.Items[0].IsRoot || rth.Items[0].ID != "tg_root_1" || rth.Items[1].ID != "tg_reply_1" || rth.Items[2].ID != "tg_anchor" {
+			t.Fatalf("thread_id merged topic items = %+v, want [tg_root_1(root), tg_reply_1, tg_anchor]", rth.Items)
+		}
+		if len(rth.Timeline) != 1 || rth.Timeline[0].ID != "tg_other_1" {
+			t.Fatalf("thread_id merged timeline = %+v, want only [tg_other_1]", rth.Timeline)
+		}
+		// With --re t_tg&topic=th_1, tg_anchor is excluded cleanly while root+reply remain intact.
+		recByThreadRe := call(http.MethodGet, "/api/super/context?re=t_tg&topic=th_1", "", "")
+		if recByThreadRe.Code != http.StatusOK {
+			t.Fatalf("re+topic thread_id = %d %s", recByThreadRe.Code, recByThreadRe.Body)
+		}
+		var rthre contextAPIResponse
+		if err := json.Unmarshal(recByThreadRe.Body.Bytes(), &rthre); err != nil {
+			t.Fatal(err)
+		}
+		if len(rthre.Items) != 2 || !rthre.Items[0].IsRoot || rthre.Items[0].ID != "tg_root_1" || rthre.Items[1].ID != "tg_reply_1" ||
+			len(rthre.Timeline) != 1 || rthre.Timeline[0].ID != "tg_other_1" {
+			t.Fatalf("re+thread_id merged mismatch: items=%+v timeline=%+v", rthre.Items, rthre.Timeline)
+		}
+
+		// Single combined budget cap across topic Items + Timeline (P1-5):
+		// limit=1 must return total 1 (current topic prioritized, 0 timeline).
+		recLim1 := call(http.MethodGet, "/api/super/context?re=t_tg&limit=1", "", "")
+		if recLim1.Code != http.StatusOK {
+			t.Fatalf("topic group limit=1 = %d %s", recLim1.Code, recLim1.Body)
+		}
+		var rl1 contextAPIResponse
+		if err := json.Unmarshal(recLim1.Body.Bytes(), &rl1); err != nil {
+			t.Fatal(err)
+		}
+		if len(rl1.Items)+len(rl1.Timeline) != 1 || len(rl1.Items) != 1 || len(rl1.Timeline) != 0 || !rl1.Truncated {
+			t.Fatalf("limit=1 total budget violated: items=%d timeline=%d truncated=%v", len(rl1.Items), len(rl1.Timeline), rl1.Truncated)
 		}
 
 		// Topic group --scope chat L2 deep-pull across 2 pages.
@@ -428,6 +492,16 @@ func TestContextAPIRecallSuppression48hAndPostRPC(t *testing.T) {
 				return nil, err
 			}
 			if req.Action == "read_message" {
+				switch req.MessageID {
+				case "m_feishu_recalled":
+					return nil, extproto.Errorf(extproto.ErrMessageRecalled, "该消息已撤回或移除")
+				case "m_feishu_notrace":
+					return nil, extproto.Errorf(extproto.ErrMessageNotFound, "该消息不存在或已被移除")
+				case "m_feishu_unreadable":
+					return nil, extproto.Errorf(extproto.ErrMessageUnreadable, "该消息不可读取")
+				case "m_transient_ok":
+					return nil, extproto.Errorf(extproto.ErrInternal, "temporary gateway timeout")
+				}
 				return extproto.InboxLarkActionResult{
 					Messages: []extproto.Message{
 						{ID: req.MessageID, ChatID: "chat_example_rec", SenderName: "同事乙", Text: "单条读取不该吐出的撤回正文", At: now.Add(-5 * time.Minute).Format(time.RFC3339)},
@@ -511,6 +585,50 @@ func TestContextAPIRecallSuppression48hAndPostRPC(t *testing.T) {
 		if len(mr.Items) != 0 || strings.Contains(msgRec.Body.String(), "撤回正文") {
 			t.Fatalf("recalled msg=%s leaked: %+v", id, mr)
 		}
+	}
+
+	// P0-2: Hub has NOT yet received a recall push and still holds cached plaintext in ext_msgs,
+	// while Feishu's authoritative read_message reports message_recalled / message_not_found / message_unreadable.
+	// Must NEVER fall back to local cache plaintext, and must enqueue recall tombstones immediately!
+	for _, cached := range []struct {
+		id, text string
+	}{
+		{"m_feishu_recalled", "本地缓存旧正文-已撤回绝不能泄露"},
+		{"m_feishu_notrace", "本地缓存旧正文-无痕移除绝不能泄露"},
+		{"m_feishu_unreadable", "本地缓存旧正文-不可读取绝不能泄露"},
+		{"m_transient_ok", "临时网络故障时允许回退的合法本地缓存"},
+	} {
+		if _, err := putInboxMsg(sp.db, InboxMsg{
+			ID: cached.id, Conv: conv.ID, At: now.Add(-4 * time.Minute),
+			SenderName: "同事甲", Text: cached.text,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"m_feishu_recalled", "m_feishu_notrace", "m_feishu_unreadable"} {
+		msgRec := call(http.MethodGet, "/api/super/context?conv=larkx:chat_example_rec&msg="+url.QueryEscape(id), "", "")
+		if msgRec.Code != http.StatusOK {
+			t.Fatalf("authoritative removed msg=%s status=%d %s", id, msgRec.Code, msgRec.Body)
+		}
+		var mr contextAPIResponse
+		if err := json.Unmarshal(msgRec.Body.Bytes(), &mr); err != nil {
+			t.Fatal(err)
+		}
+		if mr.Source != contextSourceLive || len(mr.Items) != 0 || strings.Contains(msgRec.Body.String(), "绝不能泄露") {
+			t.Fatalf("authoritative removed msg=%s fell back to local cache: %+v", id, mr)
+		}
+	}
+	// Contrast: transient RPC error on a non-recalled message may still fall back to local cache.
+	if okRec := call(http.MethodGet, "/api/super/context?conv=larkx:chat_example_rec&msg=m_transient_ok", "", ""); okRec.Code != http.StatusOK || !strings.Contains(okRec.Body.String(), "合法本地缓存") {
+		t.Fatalf("transient RPC failure should still fall back to local cache: %d %s", okRec.Code, okRec.Body)
+	}
+	// Verify recall tombstones for m_feishu_recalled and m_feishu_notrace are now immediately active in store!
+	recSet, err := h.store.recalledMsgIDsContext(t.Context(), conv.ID, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !recSet["m_feishu_recalled"] || !recSet["m_feishu_notrace"] {
+		t.Fatalf("expected authoritative recall tombstones to be queued immediately, got %+v", recSet)
 	}
 }
 
@@ -658,7 +776,38 @@ func TestContextAPICallerScopeIsolation(t *testing.T) {
 		t.Fatalf("grp-worker --msg leaked cross-topic body: %d %s", msgRec.Code, msgRec.Body)
 	}
 
-	// 3. Owner worker allowed on own conv, denied on other conv; human owner sees pre_open history.
+	// 3. Owner-triggered external topic worker (P0-3) and owner conv worker:
+	//    topic-bound owner worker is locked to its own topic (blocked on --topic other, --scope chat in normal group, cross-topic --msg).
+	sp.mu.Lock()
+	sp.st.Triggers = append(sp.st.Triggers, &Trigger{
+		ID: "t_grp_owner", Source: larkSource, Thread: "ext:larkx:chat_example_grp#root_1", At: now, Status: "delivered",
+		LarkRequest: &larkRequest{Actor: larkOwner},
+	})
+	wOwnerTopic := &Worker{
+		Name: "owner-topic-worker", PaneID: "owner-topic-worker:p1", Thread: "ext:larkx:chat_example_grp#root_1",
+		Conv: "larkx:chat_example_grp#root_1", ConvTrigger: "t_grp_owner",
+	}
+	sp.st.Workers[wOwnerTopic.Name] = wOwnerTopic
+	sp.mu.Unlock()
+	tokOwnerTopic := issueWorkerTokenForTest(t, sp, wOwnerTopic)
+
+	if okRec := call(http.MethodGet, "/api/super/context?re=t_grp_owner", tokOwnerTopic, ""); okRec.Code != http.StatusOK || !strings.Contains(okRec.Body.String(), "本话题根帖") {
+		t.Fatalf("owner-topic-worker own topic = %d %s", okRec.Code, okRec.Body)
+	}
+	for _, path := range []string{
+		"/api/super/context?re=t_grp_owner&topic=root_2",
+		"/api/super/context?re=t_grp_owner&scope=chat",
+		"/api/super/context?conv=larkx:chat_example_other",
+	} {
+		if bad := call(http.MethodGet, path, tokOwnerTopic, ""); bad.Code != http.StatusForbidden {
+			t.Errorf("owner-topic-worker %s = %d %s, want 403", path, bad.Code, bad.Body)
+		}
+	}
+	if msgRec := call(http.MethodGet, "/api/super/context?re=t_grp_owner&msg=other_topic_msg", tokOwnerTopic, ""); msgRec.Code != http.StatusOK || strings.Contains(msgRec.Body.String(), "其他话题正文") {
+		t.Fatalf("owner-topic-worker --msg leaked cross-topic body: %d %s", msgRec.Code, msgRec.Body)
+	}
+
+	// Owner conv worker allowed on own conv, denied on other conv; human owner sees pre_open history.
 	if okOwner := call(http.MethodGet, "/api/super/context?re=t_other", "", ownerWorkerPane); okOwner.Code != http.StatusOK || !strings.Contains(okOwner.Body.String(), "其他私聊机密") {
 		t.Fatalf("owner-worker own conv = %d %s", okOwner.Code, okOwner.Body)
 	}
@@ -669,12 +818,15 @@ func TestContextAPICallerScopeIsolation(t *testing.T) {
 		t.Fatalf("human owner should see pre-open history within 7 days: %d %s", humanRec.Code, humanRec.Body)
 	}
 
-	// 4. Ended external worker and unbound machine token without pane denied with 403.
+	// 4. Ended external worker and unbound/unknown-pane machine token denied with 403.
 	if ended := call(http.MethodGet, "/api/super/context?re=t_tg", "", endedWorkerPane); ended.Code != http.StatusForbidden {
 		t.Fatalf("ended worker = %d %s, want 403", ended.Code, ended.Body)
 	}
 	if unbound := call(http.MethodGet, "/api/super/context?conv=larkx:chat_example_other", machineTok, ""); unbound.Code != http.StatusForbidden {
 		t.Fatalf("unbound machine token = %d %s, want 403", unbound.Code, unbound.Body)
+	}
+	if unknownPane := call(http.MethodGet, "/api/super/context?conv=larkx:chat_example_other", machineTok, "unknown:p99"); unknownPane.Code != http.StatusForbidden {
+		t.Fatalf("unknown-pane machine token = %d %s, want 403", unknownPane.Code, unknownPane.Body)
 	}
 }
 
@@ -744,8 +896,9 @@ func TestContextAPIEmptyPageTimeoutAndFallback(t *testing.T) {
 			t.Fatalf("offline page 1 should fall back to local: %+v", r1)
 		}
 
-		// With --before cursor while offline, must return unavailable rather than page-1 local rows.
-		rec2 := call(http.MethodGet, "/api/super/context?conv=larkx:chat_offline&before=m:10", "", "")
+		// With signed --before cursor while offline, must return unavailable rather than page-1 local rows.
+		signedCursor := sp.s.encodeContextCursor(now, "larkx:chat_offline", ScopeChat, "", 2, "m:10")
+		rec2 := call(http.MethodGet, "/api/super/context?conv=larkx:chat_offline&before="+url.QueryEscape(signedCursor), "", "")
 		if rec2.Code != http.StatusOK {
 			t.Fatalf("offline page 2 = %d %s", rec2.Code, rec2.Body)
 		}
@@ -753,6 +906,77 @@ func TestContextAPIEmptyPageTimeoutAndFallback(t *testing.T) {
 		_ = json.Unmarshal(rec2.Body.Bytes(), &r2)
 		if r2.Source != contextSourceUnavailable || len(r2.Items) != 0 {
 			t.Fatalf("offline before page must return unavailable: %+v", r2)
+		}
+
+		// Offline native thread_id query in a topic group (P1-6): must return topic items and keep them out of timeline.
+		putLarkActionConv(t, sp, h, InboxConv{
+			ID: "larkx:chat_tg_offline", Ext: larkxID, Chat: "chat_tg_offline", Kind: chatGroup,
+			TopicGroup: true, On: true, LastAt: now,
+		})
+		for _, loc := range []InboxMsg{
+			{ID: "off_root_1", Conv: "larkx:chat_tg_offline", At: now.Add(-30 * time.Minute), SenderName: "甲", Text: "离线话题一根帖", LarkMessage: extproto.LarkMessage{RootID: "off_root_1", ThreadID: "off_th_1"}},
+			{ID: "off_reply_1", Conv: "larkx:chat_tg_offline", At: now.Add(-20 * time.Minute), SenderName: "乙", Text: "离线话题一回复", LarkMessage: extproto.LarkMessage{RootID: "off_root_1", ThreadID: "off_th_1"}},
+			{ID: "off_other_1", Conv: "larkx:chat_tg_offline", At: now.Add(-10 * time.Minute), SenderName: "丙", Text: "离线同群其他话题", LarkMessage: extproto.LarkMessage{RootID: "off_root_2", ThreadID: "off_th_2"}},
+		} {
+			if _, err := putInboxMsg(sp.db, loc); err != nil {
+				t.Fatal(err)
+			}
+		}
+		recOffTh := call(http.MethodGet, "/api/super/context?conv=larkx:chat_tg_offline&topic=off_th_1", "", "")
+		if recOffTh.Code != http.StatusOK {
+			t.Fatalf("offline thread_id = %d %s", recOffTh.Code, recOffTh.Body)
+		}
+		var roth contextAPIResponse
+		_ = json.Unmarshal(recOffTh.Body.Bytes(), &roth)
+		if roth.Source != contextSourceLocal || len(roth.Items) != 2 || !roth.Items[0].IsRoot ||
+			roth.Items[0].ID != "off_root_1" || roth.Items[1].ID != "off_reply_1" ||
+			len(roth.Timeline) != 1 || roth.Timeline[0].ID != "off_other_1" {
+			t.Fatalf("offline native thread_id mismatch: %+v", roth)
+		}
+	})
+
+	t.Run("topic group total budget cap at limit=40 never exceeds 40 combined items", func(t *testing.T) {
+		var topicMsgs, recentMsgs []extproto.Message
+		for i := 0; i < 38; i++ {
+			id := "tm_" + string(rune('a'+i/26)) + string(rune('a'+i%26))
+			topicMsgs = append(topicMsgs, extproto.Message{
+				ID: id, ChatID: "chat_tg_cap40", SenderName: "甲", Text: "话题消息",
+				At:          now.Add(-time.Duration(50-i) * time.Minute).Format(time.RFC3339),
+				LarkMessage: extproto.LarkMessage{RootID: "tm_aa", ThreadID: "th_cap40"},
+			})
+		}
+		for i := 0; i < 6; i++ {
+			id := "tl_" + string(rune('a'+i))
+			recentMsgs = append(recentMsgs, extproto.Message{
+				ID: id, ChatID: "chat_tg_cap40", SenderName: "乙", Text: "同群时间线消息",
+				At:          now.Add(-time.Duration(10-i) * time.Minute).Format(time.RFC3339),
+				LarkMessage: extproto.LarkMessage{RootID: "other_root", ThreadID: "other_th"},
+			})
+		}
+		sp, h, _, _, call := newContextAPITestEnv(t, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+			switch method {
+			case extproto.MInboxLarkAction:
+				return extproto.InboxLarkActionResult{Messages: topicMsgs}, nil
+			case extproto.MInboxRecent:
+				return extproto.InboxRecentResult{Messages: recentMsgs}, nil
+			}
+			return nil, errors.New("unexpected")
+		})
+		sp.nowFn = func() time.Time { return now }
+		putLarkActionConv(t, sp, h, InboxConv{
+			ID: "larkx:chat_tg_cap40", Ext: larkxID, Chat: "chat_tg_cap40", Kind: chatGroup,
+			TopicGroup: true, LastAt: now,
+		})
+		rec := call(http.MethodGet, "/api/super/context?conv=larkx:chat_tg_cap40&topic=tm_aa&limit=40", "", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("limit=40 = %d %s", rec.Code, rec.Body)
+		}
+		var r40 contextAPIResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &r40); err != nil {
+			t.Fatal(err)
+		}
+		if len(r40.Items) != 38 || len(r40.Timeline) != 2 || len(r40.Items)+len(r40.Timeline) != 40 || !r40.Truncated {
+			t.Fatalf("limit=40 combined cap failed: items=%d timeline=%d truncated=%v", len(r40.Items), len(r40.Timeline), r40.Truncated)
 		}
 	})
 

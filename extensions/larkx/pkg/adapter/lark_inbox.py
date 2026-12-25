@@ -503,12 +503,32 @@ class Inbox:
             history = self.adapter.history
             locale = inbox_locale(params.get("lang"))
             with gateway_locale(locale):
-                raw = self.message(chat, mid)
-                if raw.get("isRemoved") or raw.get("isNoTraceRemoved"):
-                    raise ValueError("该消息不可读取")
+                if not raw_id(chat) or not raw_id(mid):
+                    raise peer.Error("invalid_params", "无效的飞书消息")
+                is_known_recalled = getattr(self.adapter, "is_known_recalled", None)
+                if callable(is_known_recalled) and is_known_recalled(chat, mid):
+                    raise peer.Error("message_recalled", "该消息已撤回或移除")
+                reply = require_client(self.adapter).api("messages.PullMessagesByIdsRequest", {"messageIds": [mid]}) or {}
+                raw = (reply.get("messages") or {}).get(mid)
+                M = self.adapter.U.L.entities.Message
+                if not raw:
+                    raise peer.Error("message_not_found", "该消息不存在或已被移除")
+                if str(raw.get("id") or "") != mid or not _matches_chat(raw, chat):
+                    raise peer.Error("message_unreadable", "该消息不属于当前会话或不可读取")
+                no_trace = bool(raw.get("isNoTraceRemoved") or raw.get("is_no_trace_removed"))
+                if message_view.is_removed(M, raw) or raw.get("status") == M.DELETED:
+                    forget = getattr(self.adapter, "_forget_recalled", None)
+                    if callable(forget):
+                        forget(chat, mid, no_trace=no_trace)
+                    raise peer.Error("message_recalled", "该消息已撤回或移除")
+                if raw.get("type") in (None, M.SYSTEM):
+                    raise peer.Error("message_unreadable", "该消息不可读取")
                 messages = history.render_rows(chat, [raw], locale=locale)
             if self.adapter.client is not client or self.adapter.history is not history:
                 raise ValueError("飞书登录账号已变更")
+            for msg in messages:
+                if (msg.get("view") or {}).get("kind") == "recalled":
+                    raise peer.Error("message_recalled", "该消息已撤回或移除")
             return {"messages": messages}
         if action == "recall":
             return self.recall(chat, mid)

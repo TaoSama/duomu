@@ -88,7 +88,7 @@ func (s *Server) extDo(w http.ResponseWriter, r *http.Request) {
 		code := 502
 		if e, ok := err.(*extproto.Error); ok {
 			switch e.Code {
-			case extproto.ErrInvalidParams, errRefused:
+			case extproto.ErrInvalidParams, errRefused, extproto.ErrMessageRecalled:
 				code = 400
 			case errScopeRefused:
 				code = http.StatusForbidden
@@ -151,13 +151,18 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 	if args == nil {
 		args = map[string]any{}
 	}
-	if scope != nil && a.Readonly {
+	if scope != nil {
 		if err := h.checkExtActionScope(id, name, args, *scope); err != nil {
 			return nil, err
 		}
 	}
 	if err := a.checkArgs(args); err != nil {
 		return nil, extproto.Errorf(extproto.ErrInvalidParams, "%v", err)
+	}
+	if scope != nil {
+		if err := h.precheckExtActionMessageTopic(ctx, r, id, name, args, *scope); err != nil {
+			return nil, err
+		}
 	}
 	if m.Runtime.Feature == featureUsage {
 		ctx, cancel := context.WithTimeout(ctx, h.usageActionWait(a, name, args))
@@ -205,6 +210,11 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 	h.audit(id, name, time.Since(started), err)
 	if err != nil {
 		return nil, err
+	}
+	if scope != nil {
+		if err := h.verifyExtActionResultScope(ctx, id, name, args, *scope, &out); err != nil {
+			return nil, err
+		}
 	}
 	return &actionOut{ActionResult: out, Untrusted: a.Untrusted}, nil
 }

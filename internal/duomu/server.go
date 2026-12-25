@@ -309,6 +309,13 @@ func requestTokenCookie(r *http.Request) (c *http.Cookie, legacy bool, ok bool) 
 // paired computers (their node and the CLI their agents run) only where the
 // CLI needs to go.
 func (s *Server) authed(r *http.Request) bool {
+	if _, isBound, valid := s.boundCaller(r); isBound {
+		if !valid {
+			return false
+		}
+		return strings.HasPrefix(r.URL.Path, "/api/super/") ||
+			r.Pattern == extActionsLegacy || r.Pattern == extDoLegacy
+	}
 	master, d := s.identity(r)
 	if master {
 		return true

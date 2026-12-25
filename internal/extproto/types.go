@@ -4,20 +4,23 @@ import "encoding/json"
 
 // Error codes. Extensions may add their own for their methods.
 const (
-	ErrNotInitialized = "not_initialized"
-	ErrUnknownMethod  = "unknown_method"
-	ErrWrongProtocol  = "wrong_protocol"
-	ErrNoContribution = "no_contribution"
-	ErrInvalidParams  = "invalid_params"
-	ErrTimeout        = "timeout"
-	ErrClosed         = "closed"
-	ErrInternal       = "internal"
-	ErrNotReady       = "not_ready" // channel.send: the connector is starting
-	ErrNotSignedIn    = "not_signed_in"
-	ErrCannotSend     = "cannot_send"
-	ErrHubUnavailable = "hub_unavailable"
-	ErrNotRunning     = "not_running" // the extension's program isn't up (the process side answers)
-	ErrUncertain      = "uncertain"   // channel.send: it may have gone out; never sent again
+	ErrNotInitialized    = "not_initialized"
+	ErrUnknownMethod     = "unknown_method"
+	ErrWrongProtocol     = "wrong_protocol"
+	ErrNoContribution    = "no_contribution"
+	ErrInvalidParams     = "invalid_params"
+	ErrTimeout           = "timeout"
+	ErrClosed            = "closed"
+	ErrInternal          = "internal"
+	ErrNotReady          = "not_ready" // channel.send: the connector is starting
+	ErrNotSignedIn       = "not_signed_in"
+	ErrCannotSend        = "cannot_send"
+	ErrHubUnavailable    = "hub_unavailable"
+	ErrNotRunning        = "not_running"        // the extension's program isn't up (the process side answers)
+	ErrUncertain         = "uncertain"          // channel.send: it may have gone out; never sent again
+	ErrMessageRecalled   = "message_recalled"   // authoritative: message was recalled or removed on source platform
+	ErrMessageNotFound   = "message_not_found"  // authoritative: message does not exist or was no-trace removed
+	ErrMessageUnreadable = "message_unreadable" // authoritative: message cannot be read or is outside this chat
 )
 
 // Methods the host calls.

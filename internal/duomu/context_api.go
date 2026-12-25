@@ -22,6 +22,7 @@ const (
 	contextMaxLimit     = 40
 	contextL2MaxChars   = 12000
 	contextCursorPrefix = "ctx:"
+	contextCursorTTL    = 15 * time.Minute
 )
 
 var contextL2Timeout = 5 * time.Second
@@ -53,31 +54,37 @@ type contextAPIResponse struct {
 	Text             string        `json:"text"`
 }
 
-func (s *Server) contextCursorMAC(convID string, scope ContextScope, topicID string, page int, raw string) string {
-	mac := hmac.New(sha256.New, []byte("duomu-context-cursor\n"+s.token))
-	fmt.Fprintf(mac, "%q %q %q %d %q", convID, string(scope), topicID, page, raw)
+func (s *Server) contextCursorMAC(convID string, scope ContextScope, topicID string, page int, expUnix int64, raw string) string {
+	mac := hmac.New(sha256.New, []byte("duomu-context-cursor-v2\n"+s.token))
+	fmt.Fprintf(mac, "%q %q %q %d %d %q", convID, string(scope), topicID, page, expUnix, raw)
 	return hex.EncodeToString(mac.Sum(nil))[:16]
 }
 
-func (s *Server) encodeContextCursor(convID string, scope ContextScope, topicID string, nextPage int, raw string) string {
+func (s *Server) encodeContextCursor(now time.Time, convID string, scope ContextScope, topicID string, nextPage int, raw string) string {
 	if raw == "" || nextPage < 2 || nextPage > contextMaxPages {
 		return ""
 	}
-	sig := s.contextCursorMAC(convID, scope, topicID, nextPage, raw)
-	return fmt.Sprintf("%s%d:%s:%s", contextCursorPrefix, nextPage, raw, sig)
+	expUnix := now.Add(contextCursorTTL).Unix()
+	sig := s.contextCursorMAC(convID, scope, topicID, nextPage, expUnix, raw)
+	return fmt.Sprintf("%s%d:%d:%s:%s", contextCursorPrefix, nextPage, expUnix, raw, sig)
 }
 
 var (
 	errContextCursorInvalid   = errors.New("无效或已失效的翻页游标")
+	errContextCursorExpired   = errors.New("翻页游标已过期，请重新拉取第 1 页")
 	errContextCursorPageLimit = errors.New("已超过最大翻页深度（最多 2 页）")
 )
 
-func (s *Server) decodeContextCursor(convID string, scope ContextScope, topicID, cursor string) (page int, raw string, err error) {
+func (s *Server) decodeContextCursor(now time.Time, convID string, scope ContextScope, topicID, cursor string) (page int, raw string, err error) {
 	rest, ok := strings.CutPrefix(cursor, contextCursorPrefix)
 	if !ok {
 		return 0, "", errContextCursorInvalid
 	}
-	pageStr, tail, ok := strings.Cut(rest, ":")
+	pageStr, afterPage, ok := strings.Cut(rest, ":")
+	if !ok {
+		return 0, "", errContextCursorInvalid
+	}
+	expStr, tail, ok := strings.Cut(afterPage, ":")
 	if !ok {
 		return 0, "", errContextCursorInvalid
 	}
@@ -88,12 +95,16 @@ func (s *Server) decodeContextCursor(convID string, scope ContextScope, topicID,
 	raw = tail[:lastColon]
 	sigHex := tail[lastColon+1:]
 	n, convErr := strconv.Atoi(pageStr)
-	if convErr != nil || n < 2 || !rawContextCursorRe.MatchString(raw) {
+	expUnix, expErr := strconv.ParseInt(expStr, 10, 64)
+	if convErr != nil || expErr != nil || n < 2 || expUnix <= 0 || !rawContextCursorRe.MatchString(raw) {
 		return 0, "", errContextCursorInvalid
 	}
-	expected := s.contextCursorMAC(convID, scope, topicID, n, raw)
+	expected := s.contextCursorMAC(convID, scope, topicID, n, expUnix, raw)
 	if !hmac.Equal([]byte(sigHex), []byte(expected)) {
 		return 0, "", errContextCursorInvalid
+	}
+	if now.Unix() > expUnix {
+		return 0, "", errContextCursorExpired
 	}
 	if n > contextMaxPages {
 		return 0, "", errContextCursorPageLimit
@@ -233,7 +244,7 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 			}
 			cp := *orig
 			anchorTrigger = &cp
-			if caller.Tier == callerTierScopedExt && !s.sup.canScopeShowTriggerLocked(t, caller) && !s.sup.canScopeShowTriggerLocked(orig, caller) {
+			if caller.enforceConvScope() && !s.sup.canScopeShowTriggerLocked(t, caller) && !s.sup.canScopeShowTriggerLocked(orig, caller) {
 				s.sup.mu.Unlock()
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前会话无权读取该事件的上下文"})
 				return
@@ -331,11 +342,12 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	allowedTopics := caller.AllowedTopics[conv.ID]
+	roots, threads := s.ext.resolvedAllowedTopics(conv, caller)
+	topicLocked := caller.enforceConvScope() && (len(roots) > 0 || len(threads) > 0)
 	reqTopicID := anchorTopic
 	if topicParam != "" {
-		if caller.Tier == callerTierScopedExt && len(allowedTopics) > 0 && !allowedTopics[topicParam] {
-			writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前受限会话仅允许读取所属话题的上下文"})
+		if topicLocked && !topicMatchesSets(topicParam, topicParam, topicParam, roots, threads) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前会话仅允许读取所属话题的上下文"})
 			return
 		}
 		reqTopicID = topicParam
@@ -360,18 +372,27 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Non-topic-group restricted topic callers stay strictly locked to their own topic.
-	if caller.Tier == callerTierScopedExt && len(allowedTopics) > 0 && !conv.TopicGroup {
-		if reqScope == ScopeChat && msgParam == "" {
-			writeJSON(w, http.StatusForbidden, map[string]any{"error": "普通群受限话题会话不允许切换到群主时间线"})
+	// Unified topic boundary: topic-bound callers (both restricted and owner-
+	// triggered external workers) stay locked to their allowed topic for
+	// explicit topic/message reads; in non-topic groups they also cannot switch
+	// to --scope chat, while topic groups keep authorized same-group timeline.
+	if topicLocked {
+		if !conv.TopicGroup && reqScope == ScopeChat && msgParam == "" {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "普通群话题会话不允许切换到群主时间线"})
 			return
 		}
 		if msgParam != "" {
 			reqScope = ScopeTopic
 			if reqTopicID == "" {
-				for tid := range allowedTopics {
+				for tid := range roots {
 					reqTopicID = tid
 					break
+				}
+				if reqTopicID == "" {
+					for tid := range threads {
+						reqTopicID = tid
+						break
+					}
 				}
 			}
 		}
@@ -380,7 +401,24 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 	if reqScope == ScopeChat && msgParam == "" {
 		reqTopicID = ""
 	}
+	var reqThreadID string
+	if reqTopicID != "" {
+		var localHints []InboxMsg
+		if s.ext != nil && s.ext.store != nil {
+			localHints = s.ext.store.msgs(conv.ID, time.Time{})
+		}
+		norm := normalizeTopicQuery(conv, ContextQuery{TopicID: reqTopicID}, localHints, nil, false)
+		reqTopicID, reqThreadID = norm.TopicID, norm.ThreadID
+		if reqThreadID == "" && len(threads) == 1 {
+			for tid := range threads {
+				if topicMatchesSets(reqTopicID, reqTopicID, tid, roots, threads) {
+					reqThreadID = tid
+				}
+			}
+		}
+	}
 
+	now := s.sup.now()
 	startPage := 1
 	rawBefore := ""
 	if beforeParam != "" {
@@ -388,31 +426,26 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "话题视图不支持 --before 翻页；话题群请使用 --scope chat --before"})
 			return
 		}
-		if strings.HasPrefix(beforeParam, contextCursorPrefix) {
-			p, raw, decErr := s.decodeContextCursor(conv.ID, reqScope, "", beforeParam)
-			if decErr != nil {
-				writeJSON(w, http.StatusBadRequest, map[string]any{"error": decErr.Error()})
-				return
-			}
-			startPage, rawBefore = p, raw
-		} else {
+		if !strings.HasPrefix(beforeParam, contextCursorPrefix) {
+			status := http.StatusBadRequest
 			if caller.Tier == callerTierScopedExt {
-				writeJSON(w, http.StatusForbidden, map[string]any{"error": "受限会话必须使用 duomu context 返回的游标翻页"})
-				return
+				status = http.StatusForbidden
 			}
-			if !rawContextCursorRe.MatchString(beforeParam) {
-				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "无效的翻页游标格式"})
-				return
-			}
-			startPage, rawBefore = 2, beforeParam
+			writeJSON(w, status, map[string]any{"error": "必须使用 duomu context 签发的翻页游标"})
+			return
 		}
+		p, raw, decErr := s.decodeContextCursor(now, conv.ID, reqScope, "", beforeParam)
+		if decErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": decErr.Error()})
+			return
+		}
+		startPage, rawBefore = p, raw
 	}
 	if startPage+pages-1 > contextMaxPages {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("请求页数超出上限（最多 %d 页）", contextMaxPages)})
 		return
 	}
 
-	now := s.sup.now()
 	minTime := now.Add(-time.Duration(days) * 24 * time.Hour)
 	if caller.Tier == callerTierScopedExt {
 		if conv.Ext == larkxID && !conv.LarkPublicOpenedAt.IsZero() && conv.LarkPublicOpenedAt.After(minTime) {
@@ -434,6 +467,7 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 			Conv:      &conv,
 			Scope:     reqScope,
 			TopicID:   reqTopicID,
+			ThreadID:  reqThreadID,
 			MessageID: msgParam,
 			MaxChars:  contextL2MaxChars,
 			RowRunes:  extContextRowRunes,
@@ -449,11 +483,13 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 			Conv:             &conv,
 			Scope:            reqScope,
 			TopicID:          reqTopicID,
+			ThreadID:         reqThreadID,
 			TopicGroup:       conv.TopicGroup,
 			ExcludeIDs:       anchorExcludeIDs,
 			BeforeCursor:     rawBefore,
 			MaxPages:         pages,
 			MaxMsgs:          limit,
+			TotalMaxMsgs:     limit,
 			MaxChars:         contextL2MaxChars,
 			RowRunes:         extContextRowRunes,
 			IncludeTimeline:  includeTimeline,
@@ -489,7 +525,7 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 	if msgParam == "" && reqScope == ScopeChat && win.HasMore && win.NextCursor != "" {
 		nextPage := startPage + max(pagesFetched, 1)
 		if nextPage <= contextMaxPages {
-			nextCursor = s.encodeContextCursor(conv.ID, reqScope, "", nextPage, win.NextCursor)
+			nextCursor = s.encodeContextCursor(now, conv.ID, reqScope, "", nextPage, win.NextCursor)
 			hasMore = nextCursor != ""
 		} else {
 			pageLimitReached = true

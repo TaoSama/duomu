@@ -70,8 +70,9 @@ func (sp *Super) launchColdSwitchRouter(ctx context.Context, hubID string, inten
 			cancel()
 		}
 	})
-	pane, ws, err := sp.s.startAgentAs(launchCtx, target.Machine, kinds[target.Kind], routerName, cwd,
-		routerGenLabel(hubID, intent.Gen), alias, args)
+	routerEnv := sp.routerProcessEnv(target.Machine == "")
+	pane, ws, err := sp.s.startAgentWithEnv(launchCtx, target.Machine, kinds[target.Kind], routerName, cwd,
+		routerGenLabel(hubID, intent.Gen), alias, args, routerEnv)
 	if persistErr != nil {
 		return persistErr
 	}

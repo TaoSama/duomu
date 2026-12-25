@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -569,22 +568,9 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 				err = launchError("configuration", err)
 			}
 		}
+		var env map[string]string
 		if err == nil {
-			env := map[string]string{
-				workerInstanceEnv:           w.InstanceID,
-				"COLLIE_WORKER_INSTANCE_ID": w.InstanceID,
-			}
-			if m.Local {
-				// A custom DUOMU_HOME/COLLIE_HOME must reach the worker's report CLI as an
-				// absolute path; the worker shell starts in the project directory.
-				home, absErr := filepath.Abs(sp.dir)
-				if absErr != nil {
-					err = fmt.Errorf("resolve Duomu home: %w", absErr)
-				} else {
-					env["DUOMU_HOME"] = home
-					env["COLLIE_HOME"] = home
-				}
-			}
+			env, err = sp.workerProcessEnv(w, m.Local)
 			if err == nil {
 				attemptedCreate = true
 				pane, ws, err = sp.s.startPreparedAgent(ctx, m.ID, kinds[kind], name, dir, name, alias, args, env)
@@ -612,7 +598,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 				// First try to rebind a still-alive original pane or clear dead
 				// stale bindings; only when the name truly belongs to another
 				// live agent do we ask for a spare name.
-				if rp, rw, resolved, rerr := sp.reconcileNameTakenLaunch(ctx, m.ID, kind, name, dir, alias, args, resume, pane, ws, he); resolved {
+				if rp, rw, resolved, rerr := sp.reconcileNameTakenLaunchWithEnv(ctx, m.ID, kind, name, dir, alias, args, env, resume, pane, ws, he); resolved {
 					pane, ws, err = rp, rw, rerr
 					blocked = false
 					if rerr != nil {
