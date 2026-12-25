@@ -176,6 +176,23 @@ class ProfileSourceTest(unittest.TestCase):
                 action.read("12", "", [])
             self.assertEqual(rpc.call_count, 3)
 
+    def test_anonymous_message_is_rejected_even_with_real_user_from_id(self):
+        client = SimpleNamespace(auth=SimpleNamespace(user_id="11", region=SimpleNamespace(locale="zh_CN")))
+        M = SimpleNamespace(DELETED=2, SYSTEM=6, USER=1, BOT=2)
+        adapter = SimpleNamespace(client=client, U=SimpleNamespace(L=SimpleNamespace(entities=SimpleNamespace(Message=M))))
+        inbox = SimpleNamespace(adapter=adapter)
+        adapter.native_inbox = inbox
+        action = ProfileAction(inbox)
+        action.profiles.get = Mock(return_value={"name": "真实姓名"})
+        for anon in ({"isAnonymous": True, "anonymousChatterId": "88"}, {"isAnonymous": True}):
+            with self.subTest(anonymousInfo=anon):
+                raw = {"id": "501", "chatId": "12", "fromId": "41", "fromType": M.USER,
+                       "type": 4, "status": 1, "anonymousInfo": anon}
+                with patch.object(lark_inbox, "pull_message", return_value=raw):
+                    with self.assertRaisesRegex(ValueError, "名片暂不可用"):
+                        action.read("12", "501", [])
+        action.profiles.get.assert_not_called()
+
 
 class ProfileLayoutTest(unittest.TestCase):
     def test_new_layout_wire_switches(self):

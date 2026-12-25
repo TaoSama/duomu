@@ -29,22 +29,24 @@ function fixture({ fail = false } = {}) {
   return { api, model, calls, copied, i18n: ctx.DuomuI18n, esc: ctx.window.duomuMarkdown.esc };
 }
 
-test("Lark DM header, DM peer bubbles, and verified group/topic senders offer an avatar trigger", () => {
+test("Lark DM header, confirmed DM peer bubbles, and verified group/topic senders offer an avatar trigger", () => {
   const { api } = fixture();
   const dm = { ext: "larkx", id: "larkx:11", kind: "dm", name: "示例甲" };
   assert.match(api.trigger(dm, null, "face", String), /data-inbox-profile=""/);
-  assert.match(api.trigger(dm, { id: "71", sender_name: "示例甲" }, "face", String), /data-inbox-profile=""/);
-  assert.match(api.trigger(dm, { id: "72" }, "face", String), /data-profile-name="示例甲"/);
-  assert.equal(api.trigger(dm, { id: "73", mine: true, sender_name: "我" }, "face", String), "face");
-  assert.equal(api.trigger(dm, { id: "74", bot: true, sender_name: "示例甲" }, "face", String), "face");
-  assert.equal(api.trigger(dm, { id: "out:1", ref: "o1", sender_name: "示例甲" }, "face", String), "face");
-  assert.equal(api.trigger(dm, { id: "75", sender_name: "示例甲", view: { kind: "recalled" } }, "face", String), "face");
-  assert.equal(api.trigger(dm, { id: "76", sender_name: "示例甲", view: { kind: "system" } }, "face", String), "face");
+  assert.match(api.trigger(dm, { id: "71", profile_sender: true, sender_name: "示例甲" }, "face", String), /data-inbox-profile=""/);
+  assert.match(api.trigger(dm, { id: "72", profile_sender: true }, "face", String), /data-profile-name="示例甲"/);
+  assert.equal(api.trigger(dm, { id: "72b", text: "缺少发送者" }, "face", String), "face");
+  assert.equal(api.trigger(dm, { id: "72c", sender_name: "示例甲" }, "face", String), "face");
+  assert.equal(api.trigger(dm, { id: "73", profile_sender: true, mine: true, sender_name: "我" }, "face", String), "face");
+  assert.equal(api.trigger(dm, { id: "74", profile_sender: true, bot: true, sender_name: "示例甲" }, "face", String), "face");
+  assert.equal(api.trigger(dm, { id: "out:1", profile_sender: true, ref: "o1", sender_name: "示例甲" }, "face", String), "face");
+  assert.equal(api.trigger(dm, { id: "75", profile_sender: true, sender_name: "示例甲", view: { kind: "recalled" } }, "face", String), "face");
+  assert.equal(api.trigger(dm, { id: "76", profile_sender: true, sender_name: "示例甲", view: { kind: "system" } }, "face", String), "face");
   assert.equal(api.trigger({ ...dm, ext: "wechat" }, null, "face", String), "face");
-  assert.equal(api.trigger({ ...dm, ext: "wechat" }, { id: "w1", sender_name: "示例甲" }, "face", String), "face");
+  assert.equal(api.trigger({ ...dm, ext: "wechat" }, { id: "w1", profile_sender: true, sender_name: "示例甲" }, "face", String), "face");
   assert.equal(api.trigger({ ...dm, tags: ["bot"] }, null, "face", String), "face");
-  assert.equal(api.trigger({ ...dm, tags: ["bot"] }, { id: "b1", sender_name: "机器人" }, "face", String), "face");
-  assert.equal(api.trigger({ ...dm, kind: "self" }, { id: "s1", sender_name: "我自己" }, "face", String), "face");
+  assert.equal(api.trigger({ ...dm, tags: ["bot"] }, { id: "b1", profile_sender: true, sender_name: "机器人" }, "face", String), "face");
+  assert.equal(api.trigger({ ...dm, kind: "self" }, { id: "s1", profile_sender: true, sender_name: "我自己" }, "face", String), "face");
 
   const group = { ...dm, kind: "group" };
   assert.equal(api.trigger(group, null, "face", String), "face");

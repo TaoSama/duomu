@@ -53,7 +53,7 @@ type LarkReplyQuote struct {
 }
 
 type LarkMessage struct {
-	ProfileSender   bool               `json:"profile_sender,omitempty"` // Verified personal account in native group history.
+	ProfileSender   bool               `json:"profile_sender,omitempty"` // Verified personal account in native Lark chats.
 	ReplyQuote      *LarkReplyQuote    `json:"reply_quote,omitempty"`
 	InboxPosition   *InboxPosition     `json:"inbox_position,omitempty"`
 	CommentBoundary *InboxReadBoundary `json:"comment_boundary,omitempty"`

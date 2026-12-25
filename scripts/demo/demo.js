@@ -1791,10 +1791,10 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
   ];
   inboxMsgs["larkx:oc_2"] = [
     { id: "l-old-1", conv: "larkx:oc_2", at: ago(25 * 60), mine: true, can_urgent: true, text: "方案文档补了验收标准，评审前可以先看最后一节。" },
-    { id: "l-old-2", conv: "larkx:oc_2", at: ago(25 * 60 - 12), sender_name: "李四", avatar: face("#0f766e", "李"), text: "好，我也把接口测试的结果整理出来。" },
+    { id: "l-old-2", conv: "larkx:oc_2", at: ago(25 * 60 - 12), profile_sender: true, sender_name: "李四", avatar: face("#0f766e", "李"), text: "好，我也把接口测试的结果整理出来。" },
     { id: "l-old-3", conv: "larkx:oc_2", at: ago(25 * 60 - 20), mine: true, can_urgent: true, can_recall: true, text: "多谢，我会放到评审材料里。" },
-    { id: "l1", conv: "larkx:oc_2", at: ago(180), sender_name: "李四", avatar: face("#0f766e", "李"), text: "明天的方案评审原定上午 10 点，会议室还没约到。" },
-    { id: "l2", conv: "larkx:oc_2", at: ago(1), sender_name: "李四", avatar: face("#0f766e", "李"), text: "明天的评审改到下午了吗" },
+    { id: "l1", conv: "larkx:oc_2", at: ago(180), profile_sender: true, sender_name: "李四", avatar: face("#0f766e", "李"), text: "明天的方案评审原定上午 10 点，会议室还没约到。" },
+    { id: "l2", conv: "larkx:oc_2", at: ago(1), profile_sender: true, sender_name: "李四", avatar: face("#0f766e", "李"), text: "明天的评审改到下午了吗" },
   ];
   inboxMsgs["larkx:oc_bot1"] = [
     { id: "b1", conv: "larkx:oc_bot1", at: ago(14), sender_name: "会议纪要助手", text: "[卡片] 周会纪要已生成", view: { kind: "card", title: "周会纪要已生成", tone: "blue", nodes: [{ kind: "markdown", text: "**产品周会** 的纪要已生成，共 3 项待办。" }, { kind: "actions", children: [{ kind: "button", text: "查看纪要", url: "https://example.com/minutes", tone: "primary" }] }] } },

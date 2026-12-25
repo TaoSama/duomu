@@ -529,7 +529,8 @@ class History:
                 if at_ids:
                     entry["at_user_ids"] = at_ids
             if sender and not is_system:
-                authors.append((entry, raw.get("fromType"), recalled))
+                authors.append((entry, raw.get("fromType"), recalled,
+                                bool(msg.get("anonymous") or message_view.is_anonymous(raw))))
             M = adapter.U.L.entities.Message
             thread_type = msg["thread_message_type"]
             root = raw_id(raw.get("_root")) or message_view.topic_root(
@@ -547,16 +548,16 @@ class History:
                 cal_pairs.append((msg, entry))
         calendars = READ_POOL.submit(actions.enrich_calendars, adapter, cal_pairs) if cal_pairs else None
         topics = READ_POOL.submit(copy_context().run, self._normal_topic_counts, chat, messages) if topic_counts else None
-        pictures = adapter.user_pictures(chat, {m["sender"] for m, _, _ in authors})
+        pictures = adapter.user_pictures(chat, {m["sender"] for m, _, _, _ in authors})
         M = adapter.U.L.entities.Message
-        bot_ids = {entry["sender"] for entry, kind, _ in authors
+        bot_ids = {entry["sender"] for entry, kind, _, _ in authors
                    if kind == M.BOT or adapter.names.peek("sender_type:" + entry["sender"]) == M.BOT}
         bot_names = adapter.inbox_bot_names(chat, bot_ids, locale) if locale and bot_ids else {}
-        for entry, sender_type, recalled in authors:
+        for entry, sender_type, recalled, anonymous in authors:
             sender = entry["sender"]
             entry["sender_name"] = bot_names.get(sender) or adapter.user_name(sender, chat)
             sender_kind = adapter.names.peek("sender_type:" + sender)
-            if not recalled and sender_type != M.BOT and sender_kind not in (0, M.BOT) and (
+            if not recalled and not anonymous and sender_type != M.BOT and sender_kind not in (0, M.BOT) and (
                     sender_type == M.USER or sender_kind == 1):
                 entry["profile_sender"] = True
             if entry["sender_name"] and pictures.get(sender):

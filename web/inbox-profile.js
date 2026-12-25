@@ -15,7 +15,7 @@
     const otherMessage = !!message && !message.mine && !message.bot && !message.ref &&
       !["system", "recalled"].includes(message.view?.kind);
     const allowed = message
-      ? otherMessage && (dm || (conv.kind === "group" && !!id && !!message.profile_sender))
+      ? otherMessage && !!message.profile_sender && (dm || (conv.kind === "group" && !!id))
       : dm;
     if (!name || !allowed) return avatar;
     const label = triggerLabel(name);

@@ -157,4 +157,44 @@ func TestInboxProfileSenderPersistsAndMerges(t *testing.T) {
 	if !byID["203"].ProfileSender {
 		t.Fatal("verified group sender lost ProfileSender=true on merge")
 	}
+
+	// Real-time recall update via fileIncoming immediately replaces stored plain text with recalled view
+	// and clears ProfileSender=false before any history backfill runs.
+	m := fakeManifest(larkxID, "receive")
+	conv, _, err := h.fileIncoming(m, incomingMsg{
+		Chat: "14", ChatKind: "dm", ChatName: "李四", ID: "301", Sender: "41", SenderName: "李四",
+		Text: "普通文本", Live: true,
+		LarkMessage: extproto.LarkMessage{ProfileSender: true},
+	})
+	if err != nil {
+		t.Fatalf("seed dm: %v", err)
+	}
+	if _, ok := h.store.update(conv.ID, func(c *InboxConv) { c.On = true }); !ok {
+		t.Fatal("enable conv")
+	}
+	if _, _, err := h.fileIncoming(m, incomingMsg{
+		Chat: "14", ChatKind: "dm", ChatName: "李四", ID: "302", Sender: "41", SenderName: "李四",
+		Text: "待撤回文本", Live: true,
+		LarkMessage: extproto.LarkMessage{ProfileSender: true},
+	}); err != nil {
+		t.Fatalf("fileIncoming live msg: %v", err)
+	}
+	if _, _, err := h.fileIncoming(m, incomingMsg{
+		Chat: "14", ChatKind: "dm", ChatName: "李四", ID: "302", Sender: "41", SenderName: "李四",
+		Text: inboxRecallText, Updated: true, Live: true,
+		View: &extproto.MessageView{Kind: "recalled", Nodes: []extproto.MessageNode{{Kind: "text", Text: inboxRecallText}}},
+	}); err != nil {
+		t.Fatalf("fileIncoming live recall: %v", err)
+	}
+	dmStored := h.store.msgs(conv.ID, liveHuman.At.Add(-1))
+	var recalled *InboxMsg
+	for i := range dmStored {
+		if dmStored[i].ID == "302" {
+			recalled = &dmStored[i]
+		}
+	}
+	if recalled == nil || recalled.View == nil || recalled.View.Kind != "recalled" ||
+		recalled.Text != inboxRecallText || recalled.ProfileSender {
+		t.Fatalf("live recall did not immediately clear ProfileSender and set recalled view: %+v", recalled)
+	}
 }

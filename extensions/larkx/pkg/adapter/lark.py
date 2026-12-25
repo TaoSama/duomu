@@ -641,104 +641,109 @@ class Feishu(FeishuConversations, FeishuSending):
             return None
         with self._mu:
             inbox = self.history
-        edited = msg.get("status") == self.U.L.entities.Message.MODIFIED
-        inbox.invalidate(chat, edited_id=mid if edited else "")
+        M = self.U.L.entities.Message
+        recalled = msg.get("status") == M.DELETED
+        edited = msg.get("status") == M.MODIFIED
+        anonymous = bool(msg.get("anonymous") or message_view.is_anonymous(msg))
+        inbox.invalidate(chat, recalled_id=mid if recalled else "", edited_id=mid if edited else "")
+        if recalled:
+            self.native_inbox.invalidate(chat)
         if mtype == MSG_SYSTEM:
             return None  # system notices appear in history without increasing the unread count
         with self._mu:
-            if not edited and msg.get("cid") and msg["cid"] in self.own_cids:
+            if not edited and not recalled and msg.get("cid") and msg["cid"] in self.own_cids:
                 return None
             seen_before = mid in self.recent
         p2p = msg.get("chat_type") == CHAT_P2P
         info = self.chat_info(chat)
         topic_mode = not p2p and self.U.decoders.is_thread_chat(info)
-        root = message_view.topic_root(self.U.L.entities.Message, mid, lark_inbox.raw_id(msg.get("root_id")),
+        root = message_view.topic_root(M, mid, lark_inbox.raw_id(msg.get("root_id")),
                                        msg.get("thread_message_type"), topic_mode=topic_mode, position=msg.get("position"))
         out = {"id": mid, "chat_id": chat, "sender": sender, "owner": bool(self.me) and sender == self.me}
         if root:
             out["root_id"] = root
             out["thread_id"] = lark_inbox.raw_id(msg.get("thread_id")) or root
         created, updated = int(msg.get("create_time") or 0), int(msg.get("update_time") or 0)
-        if edited or seen_before or (mtype == message_view.CARD and created and updated > created):
+        if edited or recalled or seen_before or (mtype == message_view.CARD and created and updated > created):
             out["updated"] = True
         data = msg.get("content_data") or {}
-        view, preview = self.describe_message(msg)
-        if view:
+        if recalled:
+            view = history._recalled_view()
+            text = preview = history.RECALLED_TEXT
             out["view"] = view
-            if view.get("kind") == "calendar":
-                actions.enrich_calendars(self, [(msg, out)])
-        if preview:
             out["preview"] = preview
-        if mtype in (richtext.MSG_POST, MSG_TEXT):
-            text, mention, mentions = self._written_details(sender, data)
-            if mentions:
-                out["mentions"] = mentions
-            if not p2p and self.me:
-                users = richtext.at_users(self.U.L, data.get("richText"), complete=True)
-                if users is not None:
-                    out["other_mention"] = bool(users - {self.me})
-                directed = self.other_trigger_enabled and any(m.get("target") == "self" for m in mentions)
-                if (sender != self.me and sender and not out.get("updated")
-                        and not out.get("other_mention", True) and (directed or is_request(text, self.trigger or "/ai"))):
-                    key = "sender_type:" + sender
-                    if self.names.peek(key) is None:
-                        self.cache_chat_profiles(chat, [sender], required=True)
-                    if (sender_type := self.names.peek(key)) is not None:
-                        out["human_sender"] = sender_type == CHATTER_USER
-            if mention:
-                out["mention"] = True
-                # A self @-mention is also an @me event, so Duomu-side
-                # "only @me" rules match it when the switch is on.
-                out["at_me"] = True
-            elif sender != self.me and self._at_me(data):
-                out["at_me"] = True
-        elif mtype in (MSG_IMAGE, MSG_FILE):
-            text = ""
-            if not out.get("updated") and not self.ignored and not request_context.is_stale(msg):
-                key = message_view.resource_key(self.U.media, mtype, data)
-                if key:
-                    ref = {"message_id": mid, "kind": "image" if mtype == MSG_IMAGE else "file", "key": key}
-                    if mtype == MSG_FILE and data.get("name"):
-                        ref["name"] = str(data["name"])
-                    out["media_refs"] = [ref]
-                elif data:
-                    out["unsupported"] = ["图片（没能下载）" if mtype == MSG_IMAGE else "文件 %s（没能下载）" % data.get("name", "")]
         else:
-            text = preview
+            view, preview = self.describe_message(msg)
+            if view:
+                out["view"] = view
+                if view.get("kind") == "calendar":
+                    actions.enrich_calendars(self, [(msg, out)])
+            if preview:
+                out["preview"] = preview
+            if mtype in (richtext.MSG_POST, MSG_TEXT):
+                text, mention, mentions = self._written_details(sender, data)
+                if mentions:
+                    out["mentions"] = mentions
+                if not p2p and self.me:
+                    users = richtext.at_users(self.U.L, data.get("richText"), complete=True)
+                    if users is not None:
+                        out["other_mention"] = bool(users - {self.me})
+                    directed = self.other_trigger_enabled and any(m.get("target") == "self" for m in mentions)
+                    if (sender != self.me and sender and not out.get("updated")
+                            and not out.get("other_mention", True) and (directed or is_request(text, self.trigger or "/ai"))):
+                        key = "sender_type:" + sender
+                        if self.names.peek(key) is None:
+                            self.cache_chat_profiles(chat, [sender], required=True)
+                        if (sender_type := self.names.peek(key)) is not None:
+                            out["human_sender"] = sender_type == CHATTER_USER
+                if mention:
+                    out["mention"] = True
+                    # A self @-mention is also an @me event, so Duomu-side
+                    # "only @me" rules match it when the switch is on.
+                    out["at_me"] = True
+                elif sender != self.me and self._at_me(data):
+                    out["at_me"] = True
+            elif mtype in (MSG_IMAGE, MSG_FILE):
+                text = ""
+                if not out.get("updated") and not self.ignored and not request_context.is_stale(msg):
+                    key = message_view.resource_key(self.U.media, mtype, data)
+                    if key:
+                        ref = {"message_id": mid, "kind": "image" if mtype == MSG_IMAGE else "file", "key": key}
+                        if mtype == MSG_FILE and data.get("name"):
+                            ref["name"] = str(data["name"])
+                        out["media_refs"] = [ref]
+                    elif data:
+                        out["unsupported"] = ["图片（没能下载）" if mtype == MSG_IMAGE else "文件 %s（没能下载）" % data.get("name", "")]
+            else:
+                text = preview
         out["text"] = text
-        if msg.get("status") != self.U.L.entities.Message.DELETED:
+        if not recalled:
             history.remember(self, mid, view, text)
-        with self._mu:
-            quoted = self.recent.get(str(msg.get("parent_id") or ""))
-        if quoted:
-            out["quote"] = quoted[1]
-        parent = reply_view.parent_id(msg, {"threadMessageType": msg.get("thread_message_type")}, self.U.L.entities.Message)
-        if parent and quoted:
             with self._mu:
-                original = self.msg_meta.get(parent)
-            if original and original["chat_id"] == chat:
-                quote = reply_view.quotation(parent, original["sender_name"], quoted[1], original["preview"])
-                if quote:
-                    out["reply_quote"] = quote
+                quoted = self.recent.get(str(msg.get("parent_id") or ""))
+            if quoted:
+                out["quote"] = quoted[1]
+            parent = reply_view.parent_id(msg, {"threadMessageType": msg.get("thread_message_type")}, M)
+            if parent and quoted:
+                with self._mu:
+                    original = self.msg_meta.get(parent)
+                if original and original["chat_id"] == chat:
+                    quote = reply_view.quotation(parent, original["sender_name"], quoted[1], original["preview"])
+                    if quote:
+                        out["reply_quote"] = quote
         if self.group_topics and not p2p:
             # A group topic is a conversation of its own: the one it is in, or the one its answer opens under it.
             out["thread"] = root or mid
-        media_seen = None
-        if mtype in (richtext.MSG_POST, MSG_TEXT, message_view.forward_view.MERGE_FORWARD):
-            media_seen = request_context.collect_own_media_refs(self, msg, out)
-        if mtype in (richtext.MSG_POST, MSG_TEXT):
-            request_context.enrich(self, msg, out, media_seen)
-        self._remember(mid, root, text, again=True)
+        if not recalled:
+            media_seen = None
+            if mtype in (richtext.MSG_POST, MSG_TEXT, message_view.forward_view.MERGE_FORWARD):
+                media_seen = request_context.collect_own_media_refs(self, msg, out)
+            if mtype in (richtext.MSG_POST, MSG_TEXT):
+                request_context.enrich(self, msg, out, media_seen)
+            self._remember(mid, root, text, again=True)
         if sender and (avatar := self.user_pictures(chat, [sender]).get(sender)):
             out["sender_avatar"] = avatar
         out["sender_name"] = self.user_name(sender, chat)
-        M = self.U.L.entities.Message
-        recalled = msg.get("status") == M.DELETED
-        from_type = msg.get("from_type")
-        sender_kind = self.names.peek("sender_type:" + sender) if sender else None
-        if sender and not recalled and from_type != M.BOT and sender_kind not in (0, M.BOT) and (
-                from_type == M.USER or sender_kind == CHATTER_USER):
-            out["profile_sender"] = True
         if p2p:
             peer = self.peer(chat, "" if out["owner"] else sender)
             out["chat_kind"] = "self" if peer is None or chat == self.self_chat else "dm"
@@ -756,6 +761,11 @@ class Feishu(FeishuConversations, FeishuSending):
             if tags:
                 out["chat_tags"] = tags
             pic = self.group_picture(info)
+        from_type = msg.get("from_type")
+        sender_kind = self.names.peek("sender_type:" + sender) if sender else None
+        if sender and not recalled and not anonymous and from_type != M.BOT and sender_kind not in (0, M.BOT) and (
+                from_type == M.USER or sender_kind == CHATTER_USER):
+            out["profile_sender"] = True
         if pic:
             out["chat_avatar"] = pic
         if "isRemind" in info:
@@ -776,8 +786,8 @@ class Feishu(FeishuConversations, FeishuSending):
             "thread": out.get("thread") or "",
             "at": out.get("at") or "",
         })
-        link_msg = msg if mtype in (richtext.MSG_POST, MSG_TEXT) else None
-        if root and root != mid:
+        link_msg = msg if not recalled and mtype in (richtext.MSG_POST, MSG_TEXT) else None
+        if not recalled and root and root != mid:
             entry = {k: out[k] for k in HISTORY_FIELDS if k in out}
             inbox.saw_topic_reply(chat, msg, entry)
             self.native_inbox.invalidate(chat)

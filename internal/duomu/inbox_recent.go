@@ -374,6 +374,9 @@ func mergeInboxRecent(c InboxConv, stored []InboxMsg, recent []extproto.Message,
 				m.ThreadID, m.RootID = stored[i].ThreadID, stored[i].RootID
 			}
 			stored[i].LarkMessage = m.LarkMessage
+			if stored[i].View != nil && stored[i].View.Kind == "recalled" {
+				stored[i].ProfileSender = false
+			}
 			if c.Ext == larkxID && stored[i].ID != m.ID {
 				stored[i].SourceID = m.ID
 			}
@@ -385,6 +388,9 @@ func mergeInboxRecent(c InboxConv, stored []InboxMsg, recent []extproto.Message,
 		}
 		ids[m.ID] = len(stored)
 		mine := m.Owner != nil && *m.Owner
+		if m.View != nil && m.View.Kind == "recalled" {
+			m.ProfileSender = false
+		}
 		stored = append(stored, InboxMsg{ID: m.ID, Conv: c.ID, At: at, Sender: m.Sender, SenderName: m.SenderName,
 			Avatar: m.SenderAvatar, Mine: mine, AtMe: m.AtMe, Bot: mine && endsInFooter(m.Text, footer), Text: m.Text, View: m.View, LarkMessage: m.LarkMessage})
 	}
