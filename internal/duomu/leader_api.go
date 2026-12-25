@@ -142,20 +142,28 @@ func (s *Server) stopLeader(w http.ResponseWriter, r *http.Request) {
 	}
 	sp := s.sup
 	sp.mu.Lock()
-	defer sp.mu.Unlock()
 	run, ok := sp.leaders.runs[r.PathValue("id")]
 	if !ok {
+		sp.mu.Unlock()
 		http.NotFound(w, r)
 		return
 	}
+	syncTaskIndex := false
 	if run.State != "stopped" && run.State != "stopping" {
 		run.State = "stopping"
 		if err := sp.saveLeaderLocked(&run, &leaderOp{Actor: run.ID, Request: "stop", Action: "stop", State: "prepared"}); err != nil {
+			sp.mu.Unlock()
 			queuedWriteError(w, err)
 			return
 		}
+		syncTaskIndex = sp.takeTaskIndexSyncNeededLocked()
 	}
-	writeJSON(w, http.StatusAccepted, map[string]string{"state": run.State})
+	state := run.State
+	sp.mu.Unlock()
+	if syncTaskIndex {
+		sp.triggerRouterSync()
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"state": state})
 }
 
 func (s *Server) leaderSnapshot(w http.ResponseWriter, r *http.Request) {

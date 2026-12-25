@@ -17,15 +17,22 @@ func (s *Server) leaderDecisionSay(w http.ResponseWriter, r *http.Request, entry
 	}
 	sp := s.sup
 	sp.mu.Lock()
-	defer sp.mu.Unlock()
 	e, _ := sp.entryLocked(entry)
 	if e == nil || e.Tone != "leader-decision" {
+		sp.mu.Unlock()
 		return false
 	}
 	if !s.humanLeaderAction(w, r) {
+		sp.mu.Unlock()
 		return true
 	}
-	s.writeLeaderDecision(w, e, text, clientID)
+	entryID, err := sp.answerLeaderDecisionLocked(e, text, clientID)
+	syncTaskIndex := sp.takeTaskIndexSyncNeededLocked()
+	sp.mu.Unlock()
+	if err == nil && syncTaskIndex {
+		sp.triggerRouterSync()
+	}
+	s.writeLeaderDecisionResult(w, entryID, text, err)
 	return true
 }
 
@@ -34,8 +41,7 @@ var (
 	errLeaderDecisionChoice = errors.New("请从卡片上选择一项")
 )
 
-func (s *Server) writeLeaderDecision(w http.ResponseWriter, e *Entry, choice, clientID string) {
-	entry, err := s.sup.answerLeaderDecisionLocked(e, choice, clientID)
+func (s *Server) writeLeaderDecisionResult(w http.ResponseWriter, entry, choice string, err error) {
 	switch {
 	case errors.Is(err, errLeaderDecisionClosed):
 		leaderHTTPError(w, http.StatusConflict, err.Error())

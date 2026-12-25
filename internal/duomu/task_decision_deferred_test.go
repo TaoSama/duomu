@@ -327,3 +327,194 @@ func TestTaskDecisionDeferredDirectCardSettlementRefreshesAndSyncsIndex(t *testi
 		})
 	}
 }
+
+func setupDeferredTaskRemoteSync(t *testing.T, sp *Super) func(wantSub, rejectSub string) {
+	t.Helper()
+	nodeHome := t.TempDir()
+	t.Setenv("DUOMU_HOME", nodeHome)
+	nodeDir := filepath.Join(nodeHome, "router")
+	must(t, os.MkdirAll(filepath.Join(nodeDir, "memory", "tasks"), 0o700))
+	node := &Server{node: true}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/router/files", node.getRouterFiles)
+	mux.HandleFunc("POST /api/router/files", node.putRouterFiles)
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+
+	target, err := url.Parse(ts.URL)
+	must(t, err)
+	client := &http.Client{Transport: rewriteHost{target.Host}}
+	sp.s.herdr = &Herdr{local: &Machine{Local: true}, remote: map[string]*Machine{
+		"mac": {ID: "mac", Name: "mac", Online: true, client: client},
+	}}
+	sp.mu.Lock()
+	sp.st.Settings.RouterMachine = "mac"
+	sp.mu.Unlock()
+	sp.setRouterOn("mac", "")
+	sp.rsync.machine = "mac"
+	sp.rsync.minGap = 10 * time.Millisecond
+	t.Cleanup(func() {
+		sp.rsync.mu.Lock()
+		sp.rsync.stopTimerLocked()
+		sp.rsync.mu.Unlock()
+		sp.rsync.run.Lock()
+		sp.rsync.run.Unlock()
+	})
+	return func(wantSub, rejectSub string) {
+		t.Helper()
+		remotePath := filepath.Join(nodeDir, routerTaskIndexPath)
+		deadline := time.Now().Add(3 * time.Second)
+		var last string
+		for time.Now().Before(deadline) {
+			if b, err := os.ReadFile(remotePath); err == nil {
+				last = string(b)
+				if (wantSub == "" || strings.Contains(last, wantSub)) &&
+					(rejectSub == "" || !strings.Contains(last, rejectSub)) {
+					return
+				}
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("remote %s did not sync (want %q, reject %q): %q", routerTaskIndexPath, wantSub, rejectSub, last)
+	}
+}
+
+func TestTaskDecisionDeferredLeaderCardSettlementRefreshesAndSyncsIndex(t *testing.T) {
+	cases := []struct {
+		name   string
+		settle func(t *testing.T, call pendingRequest, runID, cardID string)
+	}{
+		{
+			name: "leader_say",
+			settle: func(t *testing.T, call pendingRequest, _, cardID string) {
+				rec := call(http.MethodPost, "/api/super/say", map[string]any{"re": cardID, "text": leaderProceed})
+				if rec.Code != http.StatusOK {
+					t.Fatalf("POST /api/super/say (leader) = %d: %s", rec.Code, rec.Body)
+				}
+			},
+		},
+		{
+			name: "leader_decide",
+			settle: func(t *testing.T, call pendingRequest, _, cardID string) {
+				rec := call(http.MethodPost, "/api/super/decide", map[string]any{"id": cardID, "choice": leaderProceed})
+				if rec.Code != http.StatusOK {
+					t.Fatalf("POST /api/super/decide (leader) = %d: %s", rec.Code, rec.Body)
+				}
+			},
+		},
+		{
+			name: "leader_stop",
+			settle: func(t *testing.T, call pendingRequest, runID, _ string) {
+				rec := call(http.MethodPost, "/api/super/leaders/"+runID+"/stop", nil)
+				if rec.Code != http.StatusAccepted {
+					t.Fatalf("POST /api/super/leaders/%s/stop = %d: %s", runID, rec.Code, rec.Body)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, _, call := newPendingTestEnv(t)
+			sp.ensureMemory()
+			now := time.Now()
+			sp.nowFn = func() time.Time { return now }
+			waitRemoteIndex := setupDeferredTaskRemoteSync(t, sp)
+
+			run := leaderRun{
+				ID:        "ldr-1",
+				RootID:    "ldr-1",
+				Role:      "leader",
+				Name:      "leader-1",
+				Title:     "Rollout leader",
+				Primitive: "/goal",
+				State:     "running",
+				Created:   now,
+				Deadline:  now.Add(leaderReviewWindow),
+			}
+			sp.mu.Lock()
+			if sp.leaders.runs == nil {
+				sp.leaders.runs = map[string]leaderRun{}
+			}
+			must(t, sp.newLeaderDecisionLocked(run, nil, "blocked", "Confirm leader rollout?", leaderProceed))
+			cardID := sp.leaders.runs[run.ID].Decision
+			sp.mu.Unlock()
+			if cardID == "" {
+				t.Fatal("leader decision card ID not created")
+			}
+
+			changeTask(t, sp, now, TaskUpdate{Action: "start"})
+			changeTask(t, sp, now, TaskUpdate{Action: "wait", Decision: cardID, Detail: "Waiting for leader confirmation"})
+			deferRequest(t, call, cardID, true, http.StatusOK)
+
+			waitRemoteIndex("decision deferred (muted)", "")
+			sp.rsync.run.Lock()
+			sp.rsync.run.Unlock()
+
+			tc.settle(t, call, run.ID, cardID)
+
+			rec := call(http.MethodGet, "/api/super/task", nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET /api/super/task = %d: %s", rec.Code, rec.Body)
+			}
+			var raw struct {
+				Tasks map[string]map[string]any `json:"tasks"`
+			}
+			must(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+			if _, exists := raw.Tasks[followupTestPath]["decision_deferred"]; exists {
+				t.Fatalf("settled leader task JSON still has decision_deferred: %v", raw.Tasks[followupTestPath])
+			}
+
+			localBody, err := os.ReadFile(filepath.Join(sp.memDir(), taskIndexPath))
+			must(t, err)
+			if strings.Contains(string(localBody), "decision deferred") || strings.Contains(string(localBody), "decision #"+cardID) {
+				t.Fatalf("local tasks/index.md still stale after leader settlement: %q", string(localBody))
+			}
+
+			waitRemoteIndex(`"`+followupTestPath+`" · waiting`, "decision deferred")
+		})
+	}
+}
+
+func TestTaskDecisionDeferredThreadDeleteRefreshesAndSyncsIndex(t *testing.T) {
+	sp, _, call := newPendingTestEnv(t)
+	sp.ensureMemory()
+	now := time.Now()
+	sp.nowFn = func() time.Time { return now }
+	waitRemoteIndex := setupDeferredTaskRemoteSync(t, sp)
+
+	const eventThread = "webhook:ci#42"
+	card, _ := sp.Reply(eventThread, "Approve CI rerun?", "", []string{"Rerun", "Skip"})
+	changeTask(t, sp, now, TaskUpdate{Action: "start"})
+	changeTask(t, sp, now, TaskUpdate{Action: "wait", Decision: card.ID, Detail: "Waiting on CI event thread"})
+	deferRequest(t, call, card.ID, true, http.StatusOK)
+
+	waitRemoteIndex("decision deferred (muted)", "")
+	sp.rsync.run.Lock()
+	sp.rsync.run.Unlock()
+
+	rec := call(http.MethodPost, threadDeletePath, threadDeleteRequest{IDs: []string{eventThread}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST %s = %d: %s", threadDeletePath, rec.Code, rec.Body)
+	}
+
+	taskRec := call(http.MethodGet, "/api/super/task", nil)
+	if taskRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/super/task = %d: %s", taskRec.Code, taskRec.Body)
+	}
+	var raw struct {
+		Tasks map[string]map[string]any `json:"tasks"`
+	}
+	must(t, json.Unmarshal(taskRec.Body.Bytes(), &raw))
+	if _, exists := raw.Tasks[followupTestPath]["decision_deferred"]; exists {
+		t.Fatalf("task JSON after thread delete still has decision_deferred: %v", raw.Tasks[followupTestPath])
+	}
+
+	localBody, err := os.ReadFile(filepath.Join(sp.memDir(), taskIndexPath))
+	must(t, err)
+	if strings.Contains(string(localBody), "decision deferred") || strings.Contains(string(localBody), "decision #"+card.ID) {
+		t.Fatalf("local tasks/index.md still stale after thread delete: %q", string(localBody))
+	}
+
+	waitRemoteIndex(`"`+followupTestPath+`" · waiting`, "decision deferred")
+}

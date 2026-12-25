@@ -28,7 +28,13 @@ func (sp *Super) tickLeaders(ctx context.Context) {
 	}()
 
 	sp.mu.Lock()
-	defer sp.mu.Unlock()
+	defer func() {
+		syncTaskIndex := sp.takeTaskIndexSyncNeededLocked()
+		sp.mu.Unlock()
+		if syncTaskIndex {
+			sp.triggerRouterSync()
+		}
+	}()
 	active := false
 	for _, run := range sp.leaders.runs {
 		if !leaderTerminal(run.State) {
@@ -116,7 +122,13 @@ func (sp *Super) advanceLeader(ctx context.Context, run leaderRun) {
 // launch so that the stop can be retried after a tunnel or Hub restart.
 func (sp *Super) updateLeader(run leaderRun, request, state string) bool {
 	sp.mu.Lock()
-	defer sp.mu.Unlock()
+	defer func() {
+		syncTaskIndex := sp.takeTaskIndexSyncNeededLocked()
+		sp.mu.Unlock()
+		if syncTaskIndex {
+			sp.triggerRouterSync()
+		}
+	}()
 	current := sp.leaders.runs[run.ID]
 	run.Progress = current.Progress
 	if run.Primitive == "/ultracode" && len(current.Progress.Runs) != 0 && run.State == "uncertain" {

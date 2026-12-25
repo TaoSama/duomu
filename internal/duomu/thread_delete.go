@@ -118,6 +118,7 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 	sp.mu.Lock()
 	var canceledDraftIDs []string
 	committed := false
+	syncTaskIndex := false
 	defer func() {
 		sp.mu.Unlock()
 		// Only a committed deletion settles the drafts. On rollback the database
@@ -125,6 +126,9 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 		// staged result waiting for its write retry.
 		if committed && len(canceledDraftIDs) > 0 && sp.s != nil && sp.s.ext != nil {
 			sp.s.ext.invalidateDrafts(canceledDraftIDs)
+		}
+		if committed && syncTaskIndex {
+			sp.triggerRouterSync()
 		}
 	}()
 	result := threadDeleteResult{Deleted: []string{}, Missing: []string{}}
@@ -381,9 +385,21 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 		}
 	}
 	isRemoved := func(id string) bool { return entryIDs[id] }
+	var removedDeferred []string
+	for _, id := range sp.st.Deferred {
+		if isRemoved(id) {
+			removedDeferred = append(removedDeferred, id)
+		}
+	}
 	sp.st.Held = slices.DeleteFunc(sp.st.Held, isRemoved)
 	sp.st.Pinned = slices.DeleteFunc(sp.st.Pinned, isRemoved)
 	sp.st.Deferred = slices.DeleteFunc(sp.st.Deferred, isRemoved)
+	for _, id := range removedDeferred {
+		if sp.refreshTaskIndexForDecisionLocked(id, sp.now()) {
+			break
+		}
+	}
+	syncTaskIndex = sp.takeTaskIndexSyncNeededLocked()
 	sp.notifySubscribersLocked()
 	for _, out := range removedOutbox {
 		dropOutboxFiles(out.Files)
