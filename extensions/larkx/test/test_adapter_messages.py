@@ -479,3 +479,130 @@ class Pushes(unittest.TestCase):
         f._pushes._push(6000, b"", U.L.improto.Packet(sid="s1", compactedSids=[7, 8]), got.append)
         self.assertEqual(Pull.asked, ("improto.PullPacketsBySidsRequest", {"sids": ["s1", "7", "8"]}))
         self.assertEqual([m["id"] for m in got], ["doc:7000000000000000012"])
+
+    def test_sid_pull_sync_retries_transient_404(self):
+        import lark_ws
+        import requests
+
+        f = self.feishu()
+        calls = []
+
+        def api(name, data):
+            calls.append((name, data))
+            if len(calls) == 1:
+                err = requests.HTTPError("404 Client Error: Not Found")
+                err.response = types.SimpleNamespace(status_code=404)
+                raise err
+            return {"packets": {"s1": {"cmd": 14004, "payload": Pushes.feed()}}}
+
+        f.client = types.SimpleNamespace(auth=types.SimpleNamespace(user_id="1001"), api=api)
+        got = []
+        with patch.object(lark_ws, "SID_PULL_RETRY_DELAYS", (0.0, 0.0)):
+            f._pushes._push(6000, b"", U.L.improto.Packet(sid="s1", compactedSids=[7]), got.append)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual([m["id"] for m in got], ["doc:7000000000000000012"])
+
+
+class NamesCache(unittest.TestCase):
+    """_Names.get() uses short backoff and preserves stale values on transient errors."""
+
+    @staticmethod
+    def _http_error(code):
+        import requests
+
+        err = requests.HTTPError(f"{code} gateway error")
+        err.response = types.SimpleNamespace(status_code=code)
+        return err
+
+    def test_transient_error_uses_short_backoff_instead_of_long_cache(self):
+        self.assertGreaterEqual(lark.NAME_ERROR_TTL, 15)
+        self.assertLessEqual(lark.NAME_ERROR_TTL, 30)
+
+        for key, code, recovered in (
+            ("chatters:c1", 404, {"u_b": ("乙", "", False, {})}),
+            ("chatinfo:c1", 404, {"name": "项目群", "isRemind": True}),
+            ("feedcard:c1", 502, "open"),
+            ("user:u_b", 502, "乙"),
+        ):
+            with self.subTest(key=key):
+                names = lark._Names()
+                now = [1000.0]
+                calls = [0]
+
+                def look(fail=True):
+                    calls[0] += 1
+                    if fail:
+                        raise self._http_error(code)
+                    return recovered
+
+                with patch.object(lark.time, "time", side_effect=lambda: now[0]):
+                    self.assertEqual(names.get(key, lambda: look(True)), "")
+                    self.assertEqual(calls[0], 1)
+
+                    # Inside short backoff window: no gateway retry storm.
+                    now[0] += lark.NAME_ERROR_TTL - 1
+                    self.assertEqual(names.get(key, lambda: look(False)), "")
+                    self.assertEqual(calls[0], 1)
+                    self.assertEqual(names.peek(key), "")
+
+                    # Right after short backoff expires (well before 120s / 3600s): recovers.
+                    now[0] += 2
+                    self.assertIsNone(names.peek(key))
+                    self.assertEqual(names.get(key, lambda: look(False)), recovered)
+                    self.assertEqual(calls[0], 2)
+
+                    # Recovered value stays cached for its normal TTL.
+                    now[0] += lark.NAME_ERROR_TTL + 10
+                    self.assertEqual(names.get(key, lambda: look(True)), recovered)
+                    self.assertEqual(calls[0], 2)
+
+    def test_transient_error_preserves_expired_stale_value(self):
+        for key, normal_ttl, old_val, new_val, code in (
+            ("chatters:c1", lark.NAME_TTL, {"u_b": ("旧名", "", False, {})}, {"u_b": ("新名", "", False, {})}, 502),
+            ("chatinfo:c1", lark.CHAT_STATE_TTL, {"name": "旧群名", "chatMode": 3}, {"name": "新群名", "chatMode": 3}, 404),
+            ("user:u_b", lark.NAME_TTL, "旧昵称", "新昵称", 404),
+        ):
+            with self.subTest(key=key):
+                names = lark._Names()
+                now = [1000.0]
+                calls = [0]
+
+                def fail_look():
+                    calls[0] += 1
+                    raise self._http_error(code)
+
+                def ok_look():
+                    calls[0] += 1
+                    return new_val
+
+                with patch.object(lark.time, "time", side_effect=lambda: now[0]):
+                    names.put(key, old_val)
+                    # Expire normal TTL, then hit a transient gateway error.
+                    now[0] += normal_ttl + 1
+                    self.assertEqual(names.get(key, fail_look), old_val)
+                    self.assertEqual(calls[0], 1)
+
+                    # Preserved value stays warm during short backoff.
+                    now[0] += lark.NAME_ERROR_TTL - 1
+                    self.assertEqual(names.get(key, ok_look), old_val)
+                    self.assertEqual(calls[0], 1)
+
+                    # Once short backoff expires, lookup retries and refreshes.
+                    now[0] += 2
+                    self.assertEqual(names.get(key, ok_look), new_val)
+                    self.assertEqual(calls[0], 2)
+
+    def test_concurrent_put_not_clobbered_by_failing_lookup(self):
+        names = lark._Names()
+        now = [1000.0]
+        fresh = {"name": "并发刷新群名"}
+
+        def failing_after_concurrent_put():
+            names.put("chatinfo:c1", fresh)
+            raise self._http_error(404)
+
+        with patch.object(lark.time, "time", side_effect=lambda: now[0]):
+            self.assertEqual(names.get("chatinfo:c1", failing_after_concurrent_put), fresh)
+            # Must retain full CHAT_STATE_TTL rather than being downgraded to NAME_ERROR_TTL.
+            now[0] += lark.NAME_ERROR_TTL + 10
+            self.assertEqual(names.peek("chatinfo:c1"), fresh)

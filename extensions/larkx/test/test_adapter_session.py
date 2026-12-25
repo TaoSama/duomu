@@ -91,6 +91,364 @@ class Session(unittest.TestCase):
         self.assertCountEqual([m["id"] for m in got], ["doc:7000000000000000012", "m1"])
         self.assertEqual(f._pushes._bad_frames, 0, "a bad frame is counted, then said and reset")
 
+    def test_sid_push_retries_transient_404_and_acks_only_after_pull_succeeds(self):
+        import asyncio
+        from unittest.mock import patch
+
+        import lark_ws
+        import requests
+        import websockets
+
+        pkt = U.L.improto.Packet(sid="s_retry", cmd=6000, compactedSids=[7]).SerializeToString()
+        frame = U.P.Frame(payload=pkt).SerializeToString()
+        events, got = [], []
+        acked = threading.Event()
+        delivered = threading.Event()
+
+        async def serve(ws):
+            await ws.send(frame)
+            await asyncio.to_thread(acked.wait, 3)
+            await asyncio.to_thread(delivered.wait, 3)
+
+        class Client:
+            auth = types.SimpleNamespace(user_id="1001")
+            pulls = 0
+
+            async def heartbeat_loop(self, ws):
+                await asyncio.sleep(3600)
+
+            async def send_ack(self, ws, sid):
+                events.append(("ack", sid))
+                acked.set()
+
+            def api(self, name, data):
+                self.pulls += 1
+                events.append(("pull", self.pulls, data["sids"]))
+                if self.pulls < 3:
+                    err = requests.HTTPError("404 Client Error: Not Found")
+                    err.response = types.SimpleNamespace(status_code=404)
+                    raise err
+                return {"packets": {"s_retry": {"cmd": 14004, "payload": test_adapter_messages.Pushes.feed()}}}
+
+        def received(m):
+            got.append(m)
+            delivered.set()
+
+        async def main():
+            async with websockets.serve(serve, "127.0.0.1", 0) as srv:
+                port = srv.sockets[0].getsockname()[1]
+                c = Client()
+                c.build_ws_url = lambda: "ws://127.0.0.1:%d" % port
+                f = test_adapter_messages.Pushes().feishu()
+                f.client = c
+                with patch.object(lark_ws, "SID_PULL_RETRY_DELAYS", (0.01, 0.01, 0.01)):
+                    await f._pushes._session(received)
+                return c
+
+        c = asyncio.run(main())
+        self.assertEqual(c.pulls, 3)
+        self.assertEqual([m["id"] for m in got], ["doc:7000000000000000012"])
+        self.assertEqual(events, [
+            ("pull", 1, ["s_retry", "7"]),
+            ("pull", 2, ["s_retry", "7"]),
+            ("pull", 3, ["s_retry", "7"]),
+            ("ack", "s_retry"),
+        ])
+
+    def test_sid_push_retry_does_not_block_ws_read_loop_or_heartbeat(self):
+        import asyncio
+        from unittest.mock import patch
+
+        import lark_ws
+        import requests
+        import websockets
+
+        sid_frame = U.P.Frame(payload=U.L.improto.Packet(sid="s_slow", cmd=6000).SerializeToString()).SerializeToString()
+        chat_frame = U.P.Frame(payload=U.P.Packet(sid="s_fast", cmd=6).SerializeToString()).SerializeToString()
+        order, heartbeats = [], []
+        first_fail = threading.Event()
+        fast_done = threading.Event()
+        slow_acked = threading.Event()
+
+        async def serve(ws):
+            await ws.send(sid_frame)
+            await asyncio.to_thread(first_fail.wait, 2)
+            await ws.send(chat_frame)
+            await asyncio.to_thread(fast_done.wait, 2)
+            await asyncio.to_thread(slow_acked.wait, 3)
+
+        class Client:
+            auth = types.SimpleNamespace(user_id="1001")
+            pulls = 0
+
+            async def heartbeat_loop(self, ws):
+                while True:
+                    await asyncio.sleep(0.03)
+                    heartbeats.append(True)
+
+            async def send_ack(self, ws, sid):
+                order.append(("ack", sid))
+                if sid == "s_slow":
+                    slow_acked.set()
+
+            def api(self, name, data):
+                self.pulls += 1
+                if self.pulls == 1:
+                    first_fail.set()
+                    err = requests.HTTPError("502 Bad Gateway")
+                    err.response = types.SimpleNamespace(status_code=502)
+                    raise err
+                return {"packets": {}}
+
+        def received(m):
+            order.append(("msg", m["id"]))
+            fast_done.set()
+
+        async def main():
+            async with websockets.serve(serve, "127.0.0.1", 0) as srv:
+                port = srv.sockets[0].getsockname()[1]
+                c = Client()
+                c.build_ws_url = lambda: "ws://127.0.0.1:%d" % port
+                f = test_adapter_messages.Pushes().feishu()
+                f.client = c
+                f._pushes._messages = lambda _: [{"id": "m_fast"}]
+                f._pushes._deliver = lambda m, callback, _: callback(m)
+                with patch.object(lark_ws, "SID_PULL_RETRY_DELAYS", (0.2,)):
+                    await f._pushes._session(received)
+
+        asyncio.run(main())
+        self.assertIn(("ack", "s_fast"), order)
+        self.assertIn(("ack", "s_slow"), order)
+        self.assertLess(order.index(("ack", "s_fast")), order.index(("ack", "s_slow")),
+                        "normal push must ack and deliver while cmd=6000 is backing off")
+        self.assertLess(order.index(("msg", "m_fast")), order.index(("ack", "s_slow")))
+        self.assertGreaterEqual(len(heartbeats), 2, "heartbeat_loop must keep ticking during backoff")
+
+    def test_sid_push_exhausted_does_not_ack_and_logs_warning(self):
+        import asyncio
+        from unittest.mock import patch
+
+        import lark_ws
+        import requests
+        import websockets
+
+        pkt = U.L.improto.Packet(sid="s_dead", cmd=6000, compactedSids=[8, 9]).SerializeToString()
+        frame = U.P.Frame(payload=pkt).SerializeToString()
+        acks = []
+        exhausted = threading.Event()
+
+        async def serve(ws):
+            await ws.send(frame)
+            await asyncio.to_thread(exhausted.wait, 3)
+            await asyncio.sleep(0.05)
+
+        class Client:
+            auth = types.SimpleNamespace(user_id="1001")
+            pulls = 0
+
+            async def heartbeat_loop(self, ws):
+                await asyncio.sleep(3600)
+
+            async def send_ack(self, ws, sid):
+                acks.append(sid)
+
+            def api(self, name, data):
+                self.pulls += 1
+                if self.pulls >= 4:
+                    exhausted.set()
+                err = requests.HTTPError("404 Client Error: Not Found")
+                err.response = types.SimpleNamespace(status_code=404)
+                raise err
+
+        async def main():
+            async with websockets.serve(serve, "127.0.0.1", 0) as srv:
+                port = srv.sockets[0].getsockname()[1]
+                c = Client()
+                c.build_ws_url = lambda: "ws://127.0.0.1:%d" % port
+                f = test_adapter_messages.Pushes().feishu()
+                f.client = c
+                with patch.object(lark_ws, "SID_PULL_RETRY_DELAYS", (0.01, 0.01, 0.01)):
+                    with self.assertLogs("larkx", level="WARNING") as logs:
+                        await f._pushes._session(lambda m: None)
+                return c, logs.output
+
+        c, warnings = asyncio.run(main())
+        self.assertEqual(c.pulls, 4)
+        self.assertEqual(acks, [], "exhausted pull must not send ack")
+        self.assertTrue(any("6000" in line and "3 sid(s)" in line and "exhausted" in line and "not acked" in line
+                            for line in warnings), warnings)
+
+    def test_sid_push_non_transient_error_does_not_retry_or_ack(self):
+        import asyncio
+        from unittest.mock import patch
+
+        import lark_ws
+        import requests
+        import websockets
+
+        pkt = U.L.improto.Packet(sid="s_bad", cmd=6000).SerializeToString()
+        frame = U.P.Frame(payload=pkt).SerializeToString()
+        acks = []
+        called = threading.Event()
+
+        async def serve(ws):
+            await ws.send(frame)
+            await asyncio.to_thread(called.wait, 2)
+            await asyncio.sleep(0.05)
+
+        class Client:
+            auth = types.SimpleNamespace(user_id="1001")
+            pulls = 0
+
+            async def heartbeat_loop(self, ws):
+                await asyncio.sleep(3600)
+
+            async def send_ack(self, ws, sid):
+                acks.append(sid)
+
+            def api(self, name, data):
+                self.pulls += 1
+                called.set()
+                err = requests.HTTPError("400 Client Error: Bad Request")
+                err.response = types.SimpleNamespace(status_code=400)
+                raise err
+
+        async def main():
+            async with websockets.serve(serve, "127.0.0.1", 0) as srv:
+                port = srv.sockets[0].getsockname()[1]
+                c = Client()
+                c.build_ws_url = lambda: "ws://127.0.0.1:%d" % port
+                f = test_adapter_messages.Pushes().feishu()
+                f.client = c
+                with patch.object(lark_ws, "SID_PULL_RETRY_DELAYS", (0.01, 0.01)):
+                    with self.assertLogs("larkx", level="WARNING") as logs:
+                        await f._pushes._session(lambda m: None)
+                return c, logs.output
+
+        c, warnings = asyncio.run(main())
+        self.assertEqual(c.pulls, 1, "non-transient 400 must not retry")
+        self.assertEqual(acks, [], "failed pull must not send ack")
+        self.assertTrue(any("6000" in line and "not acked" in line for line in warnings), warnings)
+
+    def test_sid_push_transient_classification_and_timeout_retry(self):
+        import asyncio
+        from unittest.mock import patch
+
+        import lark_ws
+        import requests
+        import websockets
+
+        def http_err(status):
+            resp = requests.Response()
+            resp.status_code = status
+            return requests.HTTPError(f"{status} error", response=resp)
+
+        for code in (404, 408, 429, 500, 502, 503, 504):
+            self.assertTrue(lark_ws._transient_pull_error(http_err(code)), f"HTTP {code} should be transient")
+        for code in (400, 401, 403, 422):
+            self.assertFalse(lark_ws._transient_pull_error(http_err(code)), f"HTTP {code} must not be transient")
+        self.assertTrue(lark_ws._transient_pull_error(requests.Timeout("read timed out")))
+        self.assertTrue(lark_ws._transient_pull_error(requests.ConnectionError("reset")))
+        self.assertTrue(lark_ws._transient_pull_error(TimeoutError("timed out")))
+        self.assertFalse(lark_ws._transient_pull_error(U.auth.AuthExpired("expired")))
+        self.assertFalse(lark_ws._transient_pull_error(ValueError("bad payload")))
+
+        pkt = U.L.improto.Packet(sid="s_timeout", cmd=6000).SerializeToString()
+        frame = U.P.Frame(payload=pkt).SerializeToString()
+        acks = []
+        acked = threading.Event()
+
+        async def serve(ws):
+            await ws.send(frame)
+            await asyncio.to_thread(acked.wait, 3)
+
+        class Client:
+            auth = types.SimpleNamespace(user_id="1001")
+            pulls = 0
+
+            async def heartbeat_loop(self, ws):
+                await asyncio.sleep(3600)
+
+            async def send_ack(self, ws, sid):
+                acks.append(sid)
+                acked.set()
+
+            def api(self, name, data):
+                self.pulls += 1
+                if self.pulls == 1:
+                    raise requests.Timeout("read timed out")
+                return {"packets": {}}
+
+        async def main():
+            async with websockets.serve(serve, "127.0.0.1", 0) as srv:
+                port = srv.sockets[0].getsockname()[1]
+                c = Client()
+                c.build_ws_url = lambda: "ws://127.0.0.1:%d" % port
+                f = test_adapter_messages.Pushes().feishu()
+                f.client = c
+                with patch.object(lark_ws, "SID_PULL_RETRY_DELAYS", (0.01, 0.01)):
+                    await f._pushes._session(lambda m: None)
+                return c
+
+        c = asyncio.run(main())
+        self.assertEqual(c.pulls, 2)
+        self.assertEqual(acks, ["s_timeout"])
+
+    def test_sid_push_ws_close_cancels_pending_backoff_cleanly(self):
+        import asyncio
+        import time
+        from unittest.mock import patch
+
+        import lark_ws
+        import requests
+        import websockets
+
+        pkt = U.L.improto.Packet(sid="s_cancel", cmd=6000).SerializeToString()
+        frame = U.P.Frame(payload=pkt).SerializeToString()
+        acks = []
+        first_fail = threading.Event()
+
+        async def serve(ws):
+            await ws.send(frame)
+            await asyncio.to_thread(first_fail.wait, 2)
+            # Close WS immediately while cmd=6000 task is sleeping in long backoff.
+
+        class Client:
+            auth = types.SimpleNamespace(user_id="1001")
+            pulls = 0
+
+            async def heartbeat_loop(self, ws):
+                await asyncio.sleep(3600)
+
+            async def send_ack(self, ws, sid):
+                acks.append(sid)
+
+            def api(self, name, data):
+                self.pulls += 1
+                first_fail.set()
+                resp = requests.Response()
+                resp.status_code = 404
+                raise requests.HTTPError("404", response=resp)
+
+        started = time.monotonic()
+
+        async def main():
+            async with websockets.serve(serve, "127.0.0.1", 0) as srv:
+                port = srv.sockets[0].getsockname()[1]
+                c = Client()
+                c.build_ws_url = lambda: "ws://127.0.0.1:%d" % port
+                f = test_adapter_messages.Pushes().feishu()
+                f.client = c
+                with patch.object(lark_ws, "SID_PULL_RETRY_DELAYS", (30.0,)):
+                    await f._pushes._session(lambda m: None)
+                return c
+
+        c = asyncio.run(main())
+        elapsed = time.monotonic() - started
+        self.assertEqual(c.pulls, 1)
+        self.assertEqual(acks, [])
+        self.assertLess(elapsed, 2.0, "ws close must cancel pending backoff immediately")
+
 
 class Restore(unittest.TestCase):
     """A network failure while signing in again is not an expired session."""

@@ -41,6 +41,7 @@ HISTORY_FIELDS = ("id", "chat_id", "sender", "text", "preview", "sender_name", "
                   "thread_id", "root_id", "sender_avatar", "reply_quote")  # a history.recent entry
 DM_LOOKUPS_A_SYNC = 10  # direct chats whose people one read-state answer may look up
 NAME_TTL = 3600
+NAME_ERROR_TTL = 20  # short backoff after transient lookup errors; avoids 1h/2m negative cache
 # A group Meego (飞书项目) opened for one story or issue: its description is the
 # item's link, and its name ends in a tag Feishu cuts off when the name is long.
 MEEGO_LINK = re.compile(r"https?://(?:meego|project)\.[\w.-]+/[\w.-]+/(story|issue)/detail/\d+\S*")
@@ -145,33 +146,52 @@ class _Names:
             return CHAT_STATE_TTL
         return NAME_TTL
 
+    @staticmethod
+    def _fresh(hit, now, ttl):
+        return bool(hit and now < hit[2] and now - hit[1] < ttl)
+
+    def _set_locked(self, key, value, now, ttl):
+        self._m[key] = (value, now, now + ttl)
+        if len(self._m) > RECENT_MOST:
+            self._m = {k: v for k, v in self._m.items() if v[2] > now}
+
     def get(self, key, look, ttl=None):
         ttl = self._ttl_for(key, ttl)
+        now = time.time()
         with self._mu:
             hit = self._m.get(key)
-        if hit and time.time() - hit[1] < ttl:
+        if self._fresh(hit, now, ttl):
             return hit[0]
         try:
             name = look() or ""
         except Exception as e:
             log.warning("name of %s: %s", key, e)
-            name = ""
-        self.put(key, name)
+            now = time.time()
+            err_ttl = min(ttl, NAME_ERROR_TTL)
+            with self._mu:
+                cur = self._m.get(key)
+                if self._fresh(cur, now, ttl):
+                    return cur[0]
+                prev = cur if cur is not None else hit
+                value = prev[0] if prev and prev[0] else ""
+                self._set_locked(key, value, now, err_ttl)
+            return value
+        self.put(key, name, ttl=ttl)
         return name
 
-    def put(self, key, value):
+    def put(self, key, value, ttl=None):
+        now = time.time()
+        entry_ttl = self._ttl_for(key, ttl)
         with self._mu:
-            self._m[key] = (value, time.time())
-            if len(self._m) > RECENT_MOST:
-                old = time.time() - NAME_TTL
-                self._m = {k: v for k, v in self._m.items() if v[1] > old}
+            self._set_locked(key, value, now, entry_ttl)
 
     def peek(self, key, ttl=None):
         """What is kept for key, still fresh; None when nothing is."""
         ttl = self._ttl_for(key, ttl)
+        now = time.time()
         with self._mu:
             hit = self._m.get(key)
-        return hit[0] if hit and time.time() - hit[1] < ttl else None
+        return hit[0] if self._fresh(hit, now, ttl) else None
 
 
 class Feishu(FeishuConversations, FeishuSending):
