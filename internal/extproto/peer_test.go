@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"testing"
 	"time"
 )
@@ -70,4 +71,55 @@ func TestEventsAndClose(t *testing.T) {
 		t.Fatalf("want closed, got %v", err)
 	}
 	_ = host2
+}
+
+func TestPeerCallWriteDeadlineOnStoppedPipe(t *testing.T) {
+	// net.Pipe is unbuffered: when the remote end never reads, Write blocks
+	// indefinitely unless Peer enforces ctx's write deadline.
+	hubConn, extConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = hubConn.Close()
+		_ = extConn.Close()
+	})
+	p := NewPeer(hubConn, hubConn, "h", nil, nil)
+	serveCtx, cancelServe := context.WithCancel(context.Background())
+	t.Cleanup(cancelServe)
+	go p.Serve(serveCtx)
+
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+	err := p.Call(ctx, "inbox.recent", map[string]string{"chat_id": "c1"}, nil)
+	elapsed := time.Since(start)
+	if !IsCode(err, ErrTimeout) {
+		t.Fatalf("stalled net.Pipe Call err = %v, want ErrTimeout", err)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("stalled net.Pipe Call took %v, expected prompt ~120ms deadline abort", elapsed)
+	}
+
+	// Verify a concurrent Call waiting on the write lock also respects its ctx
+	// deadline while another Call is blocked in Write.
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer cancel1()
+	done1 := make(chan error, 1)
+	go func() {
+		done1 <- p.Call(ctx1, "slow1", nil, nil)
+	}()
+	time.Sleep(30 * time.Millisecond)
+
+	start2 := time.Now()
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel2()
+	err2 := p.Call(ctx2, "waiter2", nil, nil)
+	elapsed2 := time.Since(start2)
+	if !IsCode(err2, ErrTimeout) {
+		t.Fatalf("concurrent waiter Call err = %v, want ErrTimeout", err2)
+	}
+	if elapsed2 > 300*time.Millisecond {
+		t.Fatalf("concurrent waiter Call took %v, expected ~80ms abort", elapsed2)
+	}
+	if err1 := <-done1; !IsCode(err1, ErrTimeout) {
+		t.Fatalf("first stalled Call err = %v, want ErrTimeout", err1)
+	}
 }

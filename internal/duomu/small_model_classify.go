@@ -116,15 +116,21 @@ func (sm *smallModelHost) classify(ctx context.Context, rule ExtWatchRule, ev In
 	// low-latency; only fetch short context when explicitly enabled on the rule.
 	if cfg.ClassifierContext && ev.ConvID != "" && sm.h != nil {
 		var excludeIDs []string
-		if ev.Quote != "" && ev.larkMessage.ReplyQuote != nil && ev.larkMessage.ReplyQuote.MessageID != "" {
-			excludeIDs = append(excludeIDs, ev.larkMessage.ReplyQuote.MessageID)
+		if qid := ingressEventQuoteMsgID(ev); qid != "" {
+			excludeIDs = append(excludeIDs, qid)
 		}
 		scope := ScopeChat
 		inTopic := ev.Topic != "" && ev.Topic != ev.MsgID
 		if inTopic {
 			scope = ScopeTopic
 		}
-		if win, ctxErr := sm.h.contextResolver().Resolve(cctx, ContextQuery{
+		resolver := sm.h.contextResolver()
+		now := resolver.nowTime(time.Time{})
+		refTime := ev.At
+		if refTime.IsZero() {
+			refTime = now
+		}
+		if win, ctxErr := resolver.Resolve(cctx, ContextQuery{
 			ConvID:          ev.ConvID,
 			Scope:           scope,
 			TopicID:         ev.Topic,
@@ -133,6 +139,8 @@ func (sm *smallModelHost) classify(ctx context.Context, rule ExtWatchRule, ev In
 			AnchorMsgID:     ev.MsgID,
 			ExcludeIDs:      excludeIDs,
 			AnchorAt:        ev.At,
+			MinTime:         refTime.Add(-watchClassifierContextMaxAge),
+			Now:             now,
 			MaxMsgs:         watchClassifierContextMsgs,
 			MaxChars:        watchClassifierContextChars,
 			RowRunes:        watchClassifierContextRowRunes,

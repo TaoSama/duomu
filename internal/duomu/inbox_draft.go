@@ -154,6 +154,7 @@ func (s *Server) startInboxDraft(ctx context.Context, body inboxDraftRequest) (*
 		RowRunes:     draftContextRowRunes,
 		Timeout:      inboxRecentWait,
 		AllowLive:    true,
+		MergeLocal:   c.On,
 		SkipLocal:    !c.On,
 		SkipOutbox:   false,
 		AILabel:      aiSender,
@@ -295,9 +296,13 @@ func (s *Server) buildDraftPrompt(c InboxConv, msgs []InboxMsg, hint, tone, curr
 		AILabel:      aiSender,
 		UnknownLabel: "对方",
 	}
+	var outMap outboxIDMap
+	if s != nil && s.ext != nil && s.ext.store != nil && c.ID != "" {
+		outMap, _ = s.ext.store.outboxNativeIDMapContext(context.Background(), c.ID)
+	}
 	win := resolveLocalContext(c, msgs, q, false, func(id string) bool {
 		return id != "" && recalled[id]
-	}, time.Time{}, time.Time{}, draftContextMsgs, draftContextChars, draftContextRowRunes, 0, 0, 0)
+	}, outMap, time.Time{}, time.Time{}, draftContextMsgs, draftContextChars, draftContextRowRunes, 0, 0, 0)
 	return s.buildDraftPromptWindow(c, win, hint, tone, currentDraft, files)
 }
 

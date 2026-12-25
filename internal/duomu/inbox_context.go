@@ -56,6 +56,12 @@ func (h *extHost) requestText(m *ExtManifest, conv InboxConv, in incomingMsg, re
 
 	// fileIncoming holds sp.mu and store.mu: resolve from supplied context or
 	// local ext_msgs only, never performing live RPCs under locks.
+	// Topic primary messages keep full lifecycle while chat and same-group
+	// timeline fallbacks stay bounded to 24h.
+	maxAge := 24 * time.Hour
+	if inTopic {
+		maxAge = 0
+	}
 	win, err := h.contextResolver().Resolve(context.Background(), ContextQuery{
 		ConvID:           conv.ID,
 		Conv:             &conv,
@@ -75,7 +81,7 @@ func (h *extHost) requestText(m *ExtManifest, conv InboxConv, in incomingMsg, re
 		TimelineMaxChars: extGroupTimelineChars,
 		TimelineRowRunes: extGroupTimelineRow,
 		TimelineMaxAge:   24 * time.Hour,
-		MaxAge:           24 * time.Hour,
+		MaxAge:           maxAge,
 		AllowLive:        false,
 		SkipOutbox:       true,
 		Supplied:         in.Context,

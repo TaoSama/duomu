@@ -853,3 +853,755 @@ func TestWatchContextPrefetchHungExtensionDegradesWithoutBlockingTx(t *testing.T
 		t.Fatal("flushDueWatchBatches did not degrade within timeout")
 	}
 }
+
+func TestContextResolverRecallCommittedDuringLiveRPCAndWatchTx(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	now := time.Now().Truncate(time.Second)
+	sp.nowFn = func() time.Time { return now }
+
+	conv := InboxConv{ID: convID(larkxID, "chat_r1_p01"), Ext: larkxID, Chat: "chat_r1_p01", Name: "撤回竞态群", Kind: chatGroup, On: true}
+	seedContextConv(t, h, conv)
+	h.store.addMsg(InboxMsg{ID: "m_keep", Conv: conv.ID, At: now.Add(-4 * time.Minute), SenderName: "甲", Text: "保留消息"})
+	h.store.addMsg(InboxMsg{ID: "m_inflight", Conv: conv.ID, At: now.Add(-3 * time.Minute), SenderName: "乙", Text: "RPC期间撤回的机密"})
+
+	rpcEntered := make(chan struct{}, 2)
+	rpcRelease := make(chan struct{})
+	attachTestLarkxPeer(t, h, func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		if method != extproto.MInboxRecent {
+			return nil, errors.New("unexpected rpc " + method)
+		}
+		select {
+		case rpcEntered <- struct{}{}:
+		default:
+		}
+		<-rpcRelease
+		// Stale RPC payload still carries plaintext of m_inflight.
+		return extproto.InboxRecentResult{
+			Messages: []extproto.Message{
+				{ID: "m_keep", ChatID: conv.Chat, SenderName: "甲", Text: "保留消息", At: now.Add(-4 * time.Minute).Format(time.RFC3339)},
+				{ID: "m_inflight", ChatID: conv.Chat, SenderName: "乙", Text: "RPC期间撤回的机密", At: now.Add(-3 * time.Minute).Format(time.RFC3339)},
+			},
+		}, nil
+	})
+
+	// 1) In-flight recall committed via production fileIncoming while live RPC is waiting.
+	winCh := make(chan ContextWindow, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		w, err := h.contextResolver().Resolve(t.Context(), ContextQuery{
+			ConvID: conv.ID, Scope: ScopeChat, AnchorMsgID: "m_cur", AnchorAt: now, AllowLive: true, Now: now,
+		})
+		winCh <- w
+		errCh <- err
+	}()
+	select {
+	case <-rpcEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("live RPC never started")
+	}
+	if _, _, err := h.fileIncoming(h.manifest(larkxID), incomingMsg{
+		ID: "m_inflight", Chat: conv.Chat, ChatKind: chatGroup, At: now.Add(-3 * time.Minute),
+		View: &extproto.MessageView{Kind: "recalled"},
+	}); err != nil {
+		t.Fatalf("commit in-flight recall: %v", err)
+	}
+	close(rpcRelease)
+	if err := <-errCh; err != nil {
+		t.Fatalf("Resolve failed: %v", err)
+	}
+	win := <-winCh
+	block := formatContextWindowBlock(win, contextFormatOpts{})
+	if !strings.Contains(block, "保留消息") {
+		t.Fatalf("expected non-recalled message in window:\n%s", block)
+	}
+	if strings.Contains(block, "RPC期间撤回的机密") {
+		t.Fatalf("in-flight recalled message leaked from stale live RPC:\n%s", block)
+	}
+
+	// 2) Post-prefetch recall committed before watch commit tx (single & batch).
+	prefetched := &ContextWindow{
+		Source: contextSourceLive,
+		Items: []ContextItem{
+			{ID: "m_keep", At: now.Add(-4 * time.Minute), SenderName: "甲", Role: "user", Text: "保留消息"},
+			{ID: "m_post_rec", At: now.Add(-2 * time.Minute), SenderName: "丙", Role: "user", Text: "预取后撤回的机密"},
+		},
+	}
+	if _, _, err := h.fileIncoming(h.manifest(larkxID), incomingMsg{
+		ID: "m_post_rec", Chat: conv.Chat, ChatKind: chatGroup, At: now.Add(-2 * time.Minute),
+		View: &extproto.MessageView{Kind: "recalled"},
+	}); err != nil {
+		t.Fatalf("commit post-prefetch recall: %v", err)
+	}
+	tx, err := sp.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	filteredSingle, err := filterWatchContextTx(tx, conv.ID, now, prefetched, nil)
+	if err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("filterWatchContextTx failed: %v", err)
+	}
+	b := &watchBatchRecord{
+		ID: "wb_rec_test", RuleID: "w_rec_b", ConvID: conv.ID, TargetThread: mainThread, ReplyMode: watchReplyModeApproval,
+		Rule: ExtWatchRule{ID: "w_rec_b", Name: "撤回校验合批", Action: watchActionSemantic},
+	}
+	batchItems := []watchBatchItem{{
+		Seq: 1, MsgKey: conv.ID + ":m_cur",
+		Event: IngressEvent{
+			Channel: larkxID, ConvID: conv.ID, Chat: conv.Chat, ChatKind: chatGroup,
+			MsgID: "m_cur", MsgKey: conv.ID + ":m_cur", Thread: conv.threadOf(""), Text: "请回复", At: now,
+		},
+	}}
+	sp.mu.Lock()
+	trig, trigErr := sp.flushWatchBatchTriggerTx(tx, map[string]*Thread{}, b, batchItems, now, prefetched)
+	sp.mu.Unlock()
+	_ = tx.Rollback()
+	if trigErr != nil {
+		t.Fatalf("flushWatchBatchTriggerTx failed: %v", trigErr)
+	}
+	singleBlock := formatWatchContextBlock(filteredSingle, false)
+	if !strings.Contains(singleBlock, "保留消息") || strings.Contains(singleBlock, "预取后撤回的机密") {
+		t.Fatalf("single watch tx filter leaked recalled message:\n%s", singleBlock)
+	}
+	if !strings.Contains(trig.Text, "保留消息") || strings.Contains(trig.Text, "预取后撤回的机密") {
+		t.Fatalf("batch watch tx filter leaked recalled message:\n%s", trig.Text)
+	}
+}
+
+func TestExtStoreRecallOutboxNativeIDMappingAndLivePersist(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	now := time.Now().Truncate(time.Second)
+	sp.nowFn = func() time.Time { return now }
+
+	conv := InboxConv{ID: convID(larkxID, "chat_out_rec"), Ext: larkxID, Chat: "chat_out_rec", Name: "出箱撤回群", Kind: chatGroup, On: true}
+	seedContextConv(t, h, conv)
+
+	// Outbox row maps internal "out:o_rec1" <-> native "om_native_rec1".
+	if err := putOut(sp.db, &OutboxItem{
+		Ref: "o_rec1", Conv: conv.ID, Kind: "reply", Text: "发错的机密出箱内容",
+		State: extproto.DeliverySent, MessageID: "om_native_rec1", At: now.Add(-5 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.store.addMsg(InboxMsg{
+		ID: "out:o_rec1", Conv: conv.ID, Ref: "o_rec1", At: now.Add(-5 * time.Minute),
+		Mine: true, Text: "发错的机密出箱内容",
+	})
+	// Simulate legacy/browser sync writing ONLY the recalled placeholder on out:o_rec1
+	// (no row in ext_msg_recalls).
+	h.store.updateMsgView(conv.ID, "om_native_rec1", inboxRecallText, &extproto.MessageView{Kind: "recalled"})
+
+	// Also persist a normal incoming message that live history will later report as recalled.
+	h.store.addMsg(InboxMsg{
+		ID: "om_live_rec2", Conv: conv.ID, At: now.Add(-4 * time.Minute),
+		SenderName: "甲", Text: "实时首次发现撤回的正文",
+	})
+
+	recalledSet, err := h.store.recalledMsgIDs(conv.ID, now)
+	if err != nil {
+		t.Fatalf("recalledMsgIDs failed: %v", err)
+	}
+	if !recalledSet["out:o_rec1"] || !recalledSet["om_native_rec1"] {
+		t.Fatalf("recalledMsgIDs must include both out:o_rec1 and om_native_rec1, got %+v", recalledSet)
+	}
+
+	var callNum atomic.Int32
+	attachTestLarkxPeer(t, h, func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		if method != extproto.MInboxRecent {
+			return nil, errors.New("unexpected rpc " + method)
+		}
+		n := callNum.Add(1)
+		if n == 1 {
+			return extproto.InboxRecentResult{
+				Messages: []extproto.Message{
+					// Stale live copy of recalled outbox native ID:
+					{ID: "om_native_rec1", ChatID: conv.Chat, SenderName: "你", Text: "发错的机密出箱内容", At: now.Add(-5 * time.Minute).Format(time.RFC3339)},
+					// Newly discovered recall in live history (with View.Original):
+					{ID: "om_live_rec2", ChatID: conv.Chat, SenderName: "甲", Text: "实时首次发现撤回的正文", At: now.Add(-4 * time.Minute).Format(time.RFC3339),
+						View: &extproto.MessageView{Kind: "recalled", Original: &extproto.MessageView{Kind: "text", Nodes: []extproto.MessageNode{{Kind: "text", Text: "原始撤回秘文"}}}}},
+					{ID: "om_keep", ChatID: conv.Chat, SenderName: "乙", Text: "正常历史消息", At: now.Add(-2 * time.Minute).Format(time.RFC3339)},
+				},
+			}, nil
+		}
+		// Second call simulates a stale cache returning om_live_rec2 without View.Kind=recalled.
+		return extproto.InboxRecentResult{
+			Messages: []extproto.Message{
+				{ID: "om_native_rec1", ChatID: conv.Chat, SenderName: "你", Text: "发错的机密出箱内容", At: now.Add(-5 * time.Minute).Format(time.RFC3339)},
+				{ID: "om_live_rec2", ChatID: conv.Chat, SenderName: "甲", Text: "实时首次发现撤回的正文", At: now.Add(-4 * time.Minute).Format(time.RFC3339)},
+				{ID: "om_keep", ChatID: conv.Chat, SenderName: "乙", Text: "正常历史消息", At: now.Add(-2 * time.Minute).Format(time.RFC3339)},
+			},
+		}, nil
+	})
+
+	// First resolve: blocks om_native_rec1 via outbox mapping AND persists om_live_rec2 recall.
+	win1, err := h.contextResolver().Resolve(t.Context(), ContextQuery{
+		ConvID: conv.ID, Scope: ScopeChat, AnchorMsgID: "om_cur", AnchorAt: now, AllowLive: true, Now: now,
+	})
+	if err != nil {
+		t.Fatalf("first Resolve failed: %v", err)
+	}
+	b1 := formatContextWindowBlock(win1, contextFormatOpts{})
+	if !strings.Contains(b1, "正常历史消息") {
+		t.Fatalf("first resolve missing normal message:\n%s", b1)
+	}
+	for _, leak := range []string{"发错的机密出箱内容", "实时首次发现撤回的正文", "原始撤回秘文"} {
+		if strings.Contains(b1, leak) {
+			t.Fatalf("first resolve leaked %q:\n%s", leak, b1)
+		}
+	}
+
+	// Verify om_live_rec2 recall was persisted to ext_msg_recalls and redacted in ext_msgs.
+	var tombstoneCount int
+	if err := sp.db.QueryRow(`SELECT COUNT(*) FROM ext_msg_recalls WHERE conv = ? AND id = ?`, conv.ID, "om_live_rec2").Scan(&tombstoneCount); err != nil {
+		t.Fatal(err)
+	}
+	if tombstoneCount != 1 {
+		t.Fatalf("ext_msg_recalls count for om_live_rec2 = %d, want 1", tombstoneCount)
+	}
+
+	// Second resolve: stale live response without View.Kind=recalled must STILL suppress om_live_rec2.
+	win2, err := h.contextResolver().Resolve(t.Context(), ContextQuery{
+		ConvID: conv.ID, Scope: ScopeChat, AnchorMsgID: "om_cur", AnchorAt: now, AllowLive: true, Now: now,
+	})
+	if err != nil {
+		t.Fatalf("second Resolve failed: %v", err)
+	}
+	b2 := formatContextWindowBlock(win2, contextFormatOpts{})
+	if !strings.Contains(b2, "正常历史消息") {
+		t.Fatalf("second resolve missing normal message:\n%s", b2)
+	}
+	for _, leak := range []string{"发错的机密出箱内容", "实时首次发现撤回的正文"} {
+		if strings.Contains(b2, leak) {
+			t.Fatalf("second resolve leaked %q after recall persistence:\n%s", leak, b2)
+		}
+	}
+}
+
+func TestSmallModelClassifierTopicEnforces15MinBound(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	now := time.Date(2026, 12, 25, 17, 30, 0, 0, time.Local)
+	sp.nowFn = func() time.Time { return now }
+
+	conv := InboxConv{ID: convID(larkxID, "tg_cls15"), Ext: larkxID, Chat: "tg_cls15", Name: "话题分类群", Kind: chatGroup, TopicGroup: true, On: true}
+	seedContextConv(t, h, conv)
+	// Seed local ext_msgs with a 24h-old root post and a 5min-old reply.
+	h.store.addMsg(InboxMsg{
+		ID: "root_old", Conv: conv.ID, At: now.Add(-24 * time.Hour), SenderName: "甲", Text: "24小时前的旧根帖不应进入分类器",
+		LarkMessage: extproto.LarkMessage{RootID: "root_old", ThreadID: "th_cls15"},
+	})
+	h.store.addMsg(InboxMsg{
+		ID: "reply_recent", Conv: conv.ID, At: now.Add(-5 * time.Minute), SenderName: "乙", Text: "5分钟前的近期回复应保留",
+		LarkMessage: extproto.LarkMessage{RootID: "root_old", ThreadID: "th_cls15"},
+	})
+
+	var mu sync.Mutex
+	var prompts []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content any    `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		for _, m := range req.Messages {
+			if m.Role == "user" {
+				if s, ok := m.Content.(string); ok {
+					mu.Lock()
+					prompts = append(prompts, s)
+					mu.Unlock()
+				}
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"match\":true,\"reason\":\"ok\"}"}}]}`))
+	}))
+	defer srv.Close()
+
+	h.mu.Lock()
+	h.sets[featureSmallModel] = ExtSetting{ID: featureSmallModel, Enabled: true}
+	h.mu.Unlock()
+	prov, err := h.smallModel.upsertProvider(SmallModelUpsert{
+		Name: "cls-topic-prov", Protocol: smallModelProtoOpenAIChat, BaseURL: srv.URL, APIKey: "k",
+		Models: []string{"m-fast"}, DefaultModel: "m-fast",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := ExtWatchRule{
+		ID: "w_cls_topic", Name: "话题分类", Action: watchActionSemantic,
+		Semantic: sanitizeWatchSemanticMap(map[string]any{
+			"provider_id":        prov.ID,
+			"model":              "m-fast",
+			"filter_prompt":      "判断是否需要处理",
+			"reply_mode":         watchReplyModeApproval,
+			"classifier_context": true,
+		}),
+	}
+	ev := IngressEvent{
+		Channel: larkxID, ConvID: conv.ID, Chat: conv.Chat, ChatName: conv.Name, ChatKind: chatGroup, ChatTopicGroup: true,
+		Topic: "root_old", RootID: "root_old", ThreadID: "th_cls15",
+		MsgID: "m_cur", MsgKey: conv.ID + ":m_cur", SenderName: "丙", Text: "同意", At: now,
+	}
+
+	// 1) Live topic RPC path: returns 24h-old root + 5min-old reply.
+	attachTestLarkxPeer(t, h, func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		if method == extproto.MInboxLarkAction {
+			return extproto.InboxLarkActionResult{
+				Messages: []extproto.Message{
+					{ID: "root_old", ChatID: conv.Chat, SenderName: "甲", Text: "24小时前的旧根帖不应进入分类器", At: now.Add(-24 * time.Hour).Format(time.RFC3339), LarkMessage: extproto.LarkMessage{RootID: "root_old", ThreadID: "th_cls15"}},
+					{ID: "reply_recent", ChatID: conv.Chat, SenderName: "乙", Text: "5分钟前的近期回复应保留", At: now.Add(-5 * time.Minute).Format(time.RFC3339), LarkMessage: extproto.LarkMessage{RootID: "root_old", ThreadID: "th_cls15"}},
+				},
+			}, nil
+		}
+		return nil, errors.New("unexpected rpc " + method)
+	})
+	if _, err := h.smallModel.classify(t.Context(), rule, ev); err != nil {
+		t.Fatalf("live topic classify failed: %v", err)
+	}
+
+	// 2) Local fallback path: detach live peer so Resolve reads local ext_msgs.
+	h.mu.Lock()
+	delete(h.runs, larkxID)
+	h.mu.Unlock()
+	if _, err := h.smallModel.classify(t.Context(), rule, ev); err != nil {
+		t.Fatalf("local topic classify failed: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(prompts) != 2 {
+		t.Fatalf("captured %d prompts, want 2", len(prompts))
+	}
+	for i, label := range []string{"live", "local"} {
+		if !strings.Contains(prompts[i], "5分钟前的近期回复应保留") {
+			t.Errorf("%s topic classifier prompt missing 5min reply:\n%s", label, prompts[i])
+		}
+		if strings.Contains(prompts[i], "24小时前的旧根帖不应进入分类器") {
+			t.Errorf("%s topic classifier prompt broke 15min bound and leaked 24h root:\n%s", label, prompts[i])
+		}
+	}
+}
+
+func TestWatchPrefetchRespectsDeadlineOnStoppedPipeAndLocalReads(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	now := time.Now().Truncate(time.Second)
+	sp.nowFn = func() time.Time { return now }
+
+	conv := InboxConv{ID: convID(larkxID, "chat_pipe_stall"), Ext: larkxID, Chat: "chat_pipe_stall", Name: "停读会话", Kind: "dm", On: true}
+	seedContextConv(t, h, conv)
+	h.store.addMsg(InboxMsg{ID: "m_local1", Conv: conv.ID, At: now.Add(-2 * time.Minute), SenderName: "甲", Text: "本地消息"})
+
+	loadBuiltinLarkxManifest(t, h)
+	m := h.manifest(larkxID)
+	hubConn, extConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = hubConn.Close()
+		_ = extConn.Close()
+	})
+	// Remote end intentionally never reads from extConn.
+	peer := extproto.NewPeer(hubConn, hubConn, "h", nil, nil)
+	serveCtx, cancelServe := context.WithCancel(context.Background())
+	t.Cleanup(cancelServe)
+	go peer.Serve(serveCtx)
+	h.mu.Lock()
+	h.runs[larkxID] = &extRun{h: h, man: m, peer: peer, proc: extProcState{State: extRunning}}
+	h.mu.Unlock()
+
+	start := time.Now()
+	win, err := h.contextResolver().Resolve(t.Context(), ContextQuery{
+		ConvID: conv.ID, Scope: ScopeChat, AnchorMsgID: "m_cur", AnchorAt: now,
+		Timeout: 200 * time.Millisecond, AllowLive: true, Now: now,
+	})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("Resolve on stalled pipe returned error: %v", err)
+	}
+	if win.Source != contextSourceUnavailable {
+		t.Fatalf("stalled pipe Source = %q, want unavailable", win.Source)
+	}
+	if elapsed > 1500*time.Millisecond {
+		t.Fatalf("stalled pipe Resolve took %v, expected prompt ~200ms deadline abort", elapsed)
+	}
+
+	// Verify canceled context also aborts local reads immediately.
+	cctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := h.contextResolver().Resolve(cctx, ContextQuery{
+		ConvID: conv.ID, Scope: ScopeChat, AnchorMsgID: "m_cur", AnchorAt: now, AllowLive: false, Now: now,
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled local Resolve err = %v, want context.Canceled", err)
+	}
+}
+
+func TestInboxDraftMergesLocalWhenLiveReturnsEmptyPage(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	now := time.Now().Truncate(time.Second)
+	sp.nowFn = func() time.Time { return now }
+	s := &Server{sup: sp, ext: h}
+
+	conv := InboxConv{ID: convID(larkxID, "chat_draft_merge"), Ext: larkxID, Chat: "chat_draft_merge", Name: "草稿合并群", Kind: chatGroup, On: true}
+	seedContextConv(t, h, conv)
+	h.store.addMsg(InboxMsg{ID: "m_pushed", Conv: conv.ID, At: now.Add(-2 * time.Minute), SenderName: "甲", Text: "已落库推送消息"})
+	if err := putOut(sp.db, &OutboxItem{
+		Ref: "o_d1", Conv: conv.ID, Kind: "reply", Text: "AI 之前回过的话",
+		State: extproto.DeliverySent, MessageID: "om_d1", At: now.Add(-3 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.store.addMsg(InboxMsg{ID: "out:o_d1", Conv: conv.ID, Ref: "o_d1", At: now.Add(-3 * time.Minute), Mine: true, Bot: true, Text: "AI 之前回过的话"})
+
+	var returnLive atomic.Bool
+	attachTestLarkxPeer(t, h, func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		if method != extproto.MInboxRecent {
+			return nil, errors.New("unexpected rpc " + method)
+		}
+		if !returnLive.Load() {
+			return extproto.InboxRecentResult{Messages: nil}, nil
+		}
+		owner := true
+		return extproto.InboxRecentResult{
+			Messages: []extproto.Message{
+				{ID: "om_d1", ChatID: conv.Chat, Owner: &owner, SenderName: "你", Text: "AI 之前回过的话\n\n" + h.footer(), At: now.Add(-3 * time.Minute).Format(time.RFC3339)},
+				{ID: "m_live_only", ChatID: conv.Chat, SenderName: "乙", Text: "仅实时页有的消息", At: now.Add(-1 * time.Minute).Format(time.RFC3339)},
+			},
+		}, nil
+	})
+
+	// 1) Empty live page must still keep persisted local messages for c.On == true.
+	if _, _, err := s.startInboxDraft(t.Context(), inboxDraftRequest{ID: conv.ID}); err != nil {
+		t.Fatalf("startInboxDraft (empty live) failed: %v", err)
+	}
+	sp.mu.Lock()
+	var trig1 *Trigger
+	for _, tr := range sp.st.Triggers {
+		if tr.Source == inboxDraftSource {
+			trig1 = tr
+		}
+	}
+	sp.mu.Unlock()
+	if trig1 == nil || !strings.Contains(trig1.Text, "已落库推送消息") {
+		t.Fatalf("draft with empty live page dropped persisted local message: %+v", trig1)
+	}
+
+	// 2) Non-empty live page merges local + live by ID and deduplicates out:o_d1 <-> om_d1.
+	returnLive.Store(true)
+	if _, _, err := s.startInboxDraft(t.Context(), inboxDraftRequest{ID: conv.ID, Hint: "第二轮"}); err != nil {
+		t.Fatalf("startInboxDraft (merged live) failed: %v", err)
+	}
+	sp.mu.Lock()
+	var trig2 *Trigger
+	for _, tr := range sp.st.Triggers {
+		if tr.Source == inboxDraftSource && strings.Contains(tr.Text, "第二轮") {
+			trig2 = tr
+		}
+	}
+	sp.mu.Unlock()
+	if trig2 == nil {
+		t.Fatal("second draft trigger not created")
+	}
+	for _, want := range []string{"已落库推送消息", "仅实时页有的消息", "AI 之前回过的话"} {
+		if !strings.Contains(trig2.Text, want) {
+			t.Errorf("merged draft missing %q:\n%s", want, trig2.Text)
+		}
+	}
+	if strings.Count(trig2.Text, "AI 之前回过的话") != 1 {
+		t.Errorf("outbox echo and live native copy were not deduplicated:\n%s", trig2.Text)
+	}
+}
+
+func TestContextResolverTopicRPCFailureFallsBackPerSection(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	now := time.Date(2026, 12, 25, 17, 40, 0, 0, time.Local)
+	sp.nowFn = func() time.Time { return now }
+
+	conv := InboxConv{ID: convID(larkxID, "tg_partial"), Ext: larkxID, Chat: "tg_partial", Name: "分段回退话题群", Kind: chatGroup, TopicGroup: true, On: true}
+	seedContextConv(t, h, conv)
+	h.store.addMsg(InboxMsg{
+		ID: "root_loc", Conv: conv.ID, At: now.Add(-10 * time.Minute), SenderName: "甲", Text: "本地已落库话题根帖",
+		LarkMessage: extproto.LarkMessage{RootID: "root_loc", ThreadID: "th_partial"},
+	})
+	h.store.addMsg(InboxMsg{
+		ID: "tl_loc", Conv: conv.ID, At: now.Add(-6 * time.Minute), SenderName: "丁", Text: "本地同群时间线消息",
+	})
+
+	var mode atomic.Int32 // 1 = topic fails + timeline succeeds; 2 = topic succeeds + timeline fails
+	attachTestLarkxPeer(t, h, func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		switch method {
+		case extproto.MInboxLarkAction:
+			if mode.Load() == 1 {
+				return nil, errors.New("topic rpc failed")
+			}
+			return extproto.InboxLarkActionResult{
+				Messages: []extproto.Message{
+					{ID: "root_loc", ChatID: conv.Chat, SenderName: "甲", Text: "实时话题根帖", At: now.Add(-10 * time.Minute).Format(time.RFC3339), LarkMessage: extproto.LarkMessage{RootID: "root_loc", ThreadID: "th_partial"}},
+				},
+			}, nil
+		case extproto.MInboxRecent:
+			if mode.Load() == 2 {
+				return nil, errors.New("recent rpc failed")
+			}
+			return extproto.InboxRecentResult{
+				Messages: []extproto.Message{
+					{ID: "root_loc", ChatID: conv.Chat, SenderName: "甲", Text: "重复根帖", At: now.Add(-10 * time.Minute).Format(time.RFC3339), LarkMessage: extproto.LarkMessage{RootID: "root_loc", ThreadID: "th_partial"}},
+					{ID: "tl_live", ChatID: conv.Chat, SenderName: "丙", Text: "实时同群时间线消息", At: now.Add(-4 * time.Minute).Format(time.RFC3339)},
+				},
+			}, nil
+		}
+		return nil, errors.New("unexpected rpc " + method)
+	})
+
+	// 1) Topic RPC fails, timeline RPC succeeds -> primary falls back to local root, timeline uses live, deduplicated.
+	mode.Store(1)
+	win1, err := h.contextResolver().Resolve(t.Context(), ContextQuery{
+		ConvID: conv.ID, Scope: ScopeTopic, TopicID: "root_loc", ThreadID: "th_partial", TopicGroup: true,
+		AnchorMsgID: "m_cur", AnchorAt: now, IncludeTimeline: true, AllowLive: true, Now: now,
+	})
+	if err != nil {
+		t.Fatalf("partial fallback (mode 1) error: %v", err)
+	}
+	if len(win1.Items) != 1 || win1.Items[0].ID != "root_loc" || !win1.Items[0].IsRoot {
+		t.Fatalf("mode 1 primary items = %+v, want local fallback root_loc", win1.Items)
+	}
+	if len(win1.Timeline) != 1 || win1.Timeline[0].ID != "tl_live" {
+		t.Fatalf("mode 1 timeline = %+v, want live tl_live without duplicate root", win1.Timeline)
+	}
+
+	// 2) Topic RPC succeeds, timeline RPC fails -> primary uses live, timeline falls back to local.
+	mode.Store(2)
+	win2, err := h.contextResolver().Resolve(t.Context(), ContextQuery{
+		ConvID: conv.ID, Scope: ScopeTopic, TopicID: "root_loc", ThreadID: "th_partial", TopicGroup: true,
+		AnchorMsgID: "m_cur", AnchorAt: now, IncludeTimeline: true, AllowLive: true, Now: now,
+	})
+	if err != nil {
+		t.Fatalf("partial fallback (mode 2) error: %v", err)
+	}
+	if len(win2.Items) != 1 || win2.Items[0].Text != "实时话题根帖" {
+		t.Fatalf("mode 2 primary items = %+v, want live root_loc", win2.Items)
+	}
+	if len(win2.Timeline) != 1 || win2.Timeline[0].ID != "tl_loc" {
+		t.Fatalf("mode 2 timeline = %+v, want local fallback tl_loc", win2.Timeline)
+	}
+}
+
+func TestWatchBatchDeduplicatesExpandedQuoteIDAfterPersistRoundTrip(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	now := time.Date(2026, 12, 25, 17, 50, 0, 0, time.Local)
+	sp.nowFn = func() time.Time { return now }
+
+	conv := InboxConv{ID: convID(larkxID, "chat_qdedup"), Ext: larkxID, Chat: "chat_qdedup", Name: "引用去重群", Kind: chatGroup, On: false}
+	seedContextConv(t, h, conv)
+
+	attachTestLarkxPeer(t, h, func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		if method != extproto.MInboxRecent {
+			return nil, errors.New("unexpected rpc " + method)
+		}
+		return extproto.InboxRecentResult{
+			Messages: []extproto.Message{
+				{ID: "m_other", ChatID: conv.Chat, SenderName: "甲", Text: "另一条背景消息", At: now.Add(-6 * time.Minute).Format(time.RFC3339)},
+				{ID: "m_quoted", ChatID: conv.Chat, SenderName: "甲", Text: "原始报价500元", At: now.Add(-5 * time.Minute).Format(time.RFC3339)},
+			},
+		}, nil
+	})
+
+	batchRule := &ExtWatchRule{
+		ID: "w_qdedup", Kind: watchKindRule, Name: "合批引用去重", Action: watchActionSemantic, Enabled: true,
+		Filter: WatchFilter{Channel: larkxID, Scopes: []string{watchScopeGroup}, Chats: []string{conv.Chat}},
+		Semantic: sanitizeWatchSemanticMap(map[string]any{
+			"provider_id":   "p1",
+			"filter_prompt": "需要回复",
+			"reply_mode":    watchReplyModeApproval,
+		}),
+		WakePolicy: &WatchWakePolicy{Batch: WatchBatchPolicy{Mode: watchBatchModeQuiet, Quiet: "30s", MaxWait: "60s"}},
+	}
+	sp.mu.Lock()
+	sp.watches = append(sp.watches, batchRule)
+	if err := writeWatchRule(sp.db, batchRule); err != nil {
+		sp.mu.Unlock()
+		t.Fatal(err)
+	}
+	sp.mu.Unlock()
+
+	// Item 1 quotes historical message m_quoted (only in unexported larkMessage.ReplyQuote before persist).
+	ev1 := IngressEvent{
+		Channel: larkxID, ConvID: conv.ID, Chat: conv.Chat, ChatName: conv.Name, ChatKind: chatGroup,
+		Thread: conv.threadOf(""), MsgID: "m_b1", MsgKey: conv.ID + ":m_b1", SenderName: "乙",
+		Text: "按这个走吗", Quote: "原始报价500元", Live: true, At: now,
+		InboxHref:   "#/auto/inbox/larkx/" + conv.Chat,
+		LarkReq:     newLarkRequest(conv, incomingMsg{Chat: conv.Chat, SenderName: "乙"}),
+		larkMessage: extproto.LarkMessage{ReplyQuote: &extproto.LarkReplyQuote{MessageID: "m_quoted", Summary: "原始报价500元"}},
+	}
+	ev2 := IngressEvent{
+		Channel: larkxID, ConvID: conv.ID, Chat: conv.Chat, ChatName: conv.Name, ChatKind: chatGroup,
+		Thread: conv.threadOf(""), MsgID: "m_b2", MsgKey: conv.ID + ":m_b2", SenderName: "乙",
+		Text: "顺便确认交付时间", Live: true, At: now.Add(5 * time.Second),
+		InboxHref: "#/auto/inbox/larkx/" + conv.Chat,
+		LarkReq:   newLarkRequest(conv, incomingMsg{Chat: conv.Chat, SenderName: "乙"}),
+	}
+	sp.finishSemanticDecision(*batchRule, ev1, IngressSemanticResult{Verdict: watchActionWake, Summary: "hit1"}, nil)
+	sp.finishSemanticDecision(*batchRule, ev2, IngressSemanticResult{Verdict: watchActionWake, Summary: "hit2"}, nil)
+
+	n, err := sp.flushDueWatchBatches(now.Add(2 * time.Minute))
+	if err != nil || n != 1 {
+		t.Fatalf("flushDueWatchBatches = (%d, %v), want (1, nil)", n, err)
+	}
+	sp.mu.Lock()
+	var trig *Trigger
+	for _, tr := range sp.st.Triggers {
+		if tr.WatchRuleID == "w_qdedup" {
+			trig = tr
+		}
+	}
+	sp.mu.Unlock()
+	if trig == nil {
+		t.Fatal("batch trigger not created")
+	}
+	if !strings.Contains(trig.Text, "另一条背景消息") {
+		t.Fatalf("batch prompt missing non-quoted history:\n%s", trig.Text)
+	}
+	if !strings.Contains(trig.Text, "引用：原始报价500元") {
+		t.Fatalf("batch prompt missing expanded quote:\n%s", trig.Text)
+	}
+	// History section must NOT duplicate m_quoted; it should appear only once (in the expanded quote).
+	if strings.Count(trig.Text, "原始报价500元") != 1 {
+		t.Fatalf("batch prompt duplicated expanded quote in history section:\n%s", trig.Text)
+	}
+}
+
+func TestWatchBatchFlushOnlySettlesSnapshottedBatchIDs(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	now := time.Date(2026, 12, 25, 18, 0, 0, 0, time.Local)
+	sp.nowFn = func() time.Time { return now }
+
+	rule := &ExtWatchRule{
+		ID: "w_snap51", Kind: watchKindRule, Name: "51批边界测试", Action: watchActionSemantic, Enabled: true,
+		Filter: WatchFilter{Channel: larkxID, Scopes: []string{watchScopeDM}},
+		Semantic: sanitizeWatchSemanticMap(map[string]any{
+			"provider_id":   "p1",
+			"filter_prompt": "需要回复",
+			"reply_mode":    watchReplyModeApproval,
+		}),
+		WakePolicy: &WatchWakePolicy{Batch: WatchBatchPolicy{Mode: watchBatchModeQuiet, Quiet: "10s", MaxWait: "20s"}},
+	}
+	sp.mu.Lock()
+	sp.watches = append(sp.watches, rule)
+	if err := writeWatchRule(sp.db, rule); err != nil {
+		sp.mu.Unlock()
+		t.Fatal(err)
+	}
+	sp.mu.Unlock()
+
+	// Pause on the first live prefetch RPC so we can settle batch #1 during the prefetch window.
+	prefetchPaused := make(chan struct{}, 1)
+	prefetchRelease := make(chan struct{})
+	var pauseOnce sync.Once
+	attachTestLarkxPeer(t, h, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		if method != extproto.MInboxRecent {
+			return nil, errors.New("unexpected rpc " + method)
+		}
+		var req extproto.InboxRecentRequest
+		_ = json.Unmarshal(raw, &req)
+		if req.ChatID == "c01" {
+			pauseOnce.Do(func() {
+				prefetchPaused <- struct{}{}
+				<-prefetchRelease
+			})
+		}
+		return extproto.InboxRecentResult{Messages: nil}, nil
+	})
+
+	// Seed 51 valid Feishu conversations and 51 due batches (b01..b51).
+	const total = watchBatchDueLimit + 1
+	batchIDs := make([]string, total)
+	for i := 0; i < total; i++ {
+		chat := fmt.Sprintf("c%02d", i+1)
+		conv := InboxConv{ID: convID(larkxID, chat), Ext: larkxID, Chat: chat, Name: "会话" + chat, Kind: "dm", On: false}
+		seedContextConv(t, h, conv)
+		ev := IngressEvent{
+			Channel: larkxID, ConvID: conv.ID, Chat: chat, ChatName: conv.Name, ChatKind: "dm",
+			Thread: conv.threadOf(""), MsgID: "m1_" + chat, MsgKey: conv.ID + ":m1_" + chat,
+			SenderName: "甲", Text: "消息 " + chat, Live: true, At: now.Add(time.Duration(i) * time.Millisecond),
+			InboxHref: "#/auto/inbox/larkx/" + chat,
+			LarkReq:   newLarkRequest(conv, incomingMsg{Chat: chat, SenderName: "甲"}),
+		}
+		bID := fmt.Sprintf("wb_snap_%02d", i+1)
+		batchIDs[i] = bID
+		rec := &watchBatchRecord{
+			ID: bID, RuleID: rule.ID, ScopeKey: watchBatchScopeKey(rule, watchReplyModeApproval, ev),
+			ConvID: conv.ID, TargetThread: mainThread, ReplyMode: watchReplyModeApproval,
+			Rule: *rule, OpenedAt: now, LastAt: now, DueAt: now.Add(time.Duration(i+1) * time.Millisecond),
+			Quiet: 10 * time.Second, MaxWait: 20 * time.Second, Status: watchBatchStatusCollecting, UpdatedAt: now,
+		}
+		tx, err := sp.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := insertWatchBatchTx(tx, rec); err != nil {
+			_ = tx.Rollback()
+			t.Fatal(err)
+		}
+		if err := insertWatchBatchItemTx(tx, bID, rule.ID, ev, "hit", nil); err != nil {
+			_ = tx.Rollback()
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	flushNow := now.Add(30 * time.Second)
+	flushDone := make(chan struct {
+		n   int
+		err error
+	}, 1)
+	go func() {
+		n, err := sp.flushDueWatchBatches(flushNow)
+		flushDone <- struct {
+			n   int
+			err error
+		}{n: n, err: err}
+	}()
+
+	select {
+	case <-prefetchPaused:
+	case <-time.After(3 * time.Second):
+		t.Fatal("flush prefetch never entered pause")
+	}
+
+	// During the prefetch window, settle batch #1 (simulating overdue arrival flush),
+	// so batch #51 would slide into an unconstrained LIMIT 50 query.
+	if _, err := sp.db.Exec(`UPDATE ext_watch_batches SET status=?, flush_reason=? WHERE id=?`,
+		watchBatchStatusDone, watchBatchFlushQuiet, batchIDs[0]); err != nil {
+		t.Fatal(err)
+	}
+	close(prefetchRelease)
+
+	res1 := <-flushDone
+	if res1.err != nil {
+		t.Fatalf("first flushDueWatchBatches err = %v", res1.err)
+	}
+	if res1.n != watchBatchDueLimit-1 {
+		t.Fatalf("first flushDueWatchBatches settled %d batches, want %d (b02..b50)", res1.n, watchBatchDueLimit-1)
+	}
+
+	// Batch #51 must NOT be blocked_permission; it must remain collecting for the next round.
+	var status51 string
+	if err := sp.db.QueryRow(`SELECT status FROM ext_watch_batches WHERE id=?`, batchIDs[total-1]).Scan(&status51); err != nil {
+		t.Fatal(err)
+	}
+	if status51 != watchBatchStatusCollecting {
+		t.Fatalf("batch #51 status after round 1 = %q, want %q (must not be blocked_permission)", status51, watchBatchStatusCollecting)
+	}
+
+	// Round 2 settles batch #51 cleanly with its own fresh snapshot.
+	n2, err := sp.flushDueWatchBatches(flushNow)
+	if err != nil || n2 != 1 {
+		t.Fatalf("second flushDueWatchBatches = (%d, %v), want (1, nil)", n2, err)
+	}
+	if err := sp.db.QueryRow(`SELECT status FROM ext_watch_batches WHERE id=?`, batchIDs[total-1]).Scan(&status51); err != nil {
+		t.Fatal(err)
+	}
+	if status51 != watchBatchStatusDone {
+		t.Fatalf("batch #51 status after round 2 = %q, want %q", status51, watchBatchStatusDone)
+	}
+}

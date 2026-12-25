@@ -191,6 +191,7 @@ type IngressEvent struct {
 	HumanSender    *bool
 	Text           string
 	Quote          string
+	QuoteMsgID     string `json:"QuoteMsgID,omitempty"`
 	Preview        string
 	AtMe           bool
 	FromYou        bool
@@ -676,9 +677,12 @@ func ingressEventBody(ev IngressEvent) string {
 	return clipLinesPreserveLinks(base+"\n"+cardText, extContextChars, utf8.RuneCountInString, clipRunesPreserveLines)
 }
 
-// persistedIngressEvent snapshots card text before serializing an IngressEvent
-// whose View field is omitted from JSON.
+// persistedIngressEvent snapshots card text and quote message ID before
+// serializing an IngressEvent whose View and larkMessage fields are omitted from JSON.
 func persistedIngressEvent(ev IngressEvent) IngressEvent {
+	if ev.QuoteMsgID == "" && ev.larkMessage.ReplyQuote != nil {
+		ev.QuoteMsgID = strings.TrimSpace(ev.larkMessage.ReplyQuote.MessageID)
+	}
 	if ev.View != nil && ev.View.Kind == "card" {
 		ev.Text = ingressEventBody(ev)
 		ev.View = nil
@@ -686,6 +690,19 @@ func persistedIngressEvent(ev IngressEvent) IngressEvent {
 		ev.cardBodyReady = false
 	}
 	return ev
+}
+
+func ingressEventQuoteMsgID(ev IngressEvent) string {
+	if ev.Quote == "" {
+		return ""
+	}
+	if ev.QuoteMsgID != "" {
+		return ev.QuoteMsgID
+	}
+	if ev.larkMessage.ReplyQuote != nil {
+		return strings.TrimSpace(ev.larkMessage.ReplyQuote.MessageID)
+	}
+	return ""
 }
 
 var errSemanticUnavailable = errors.New("semantic classifier is not configured on this hub")
@@ -1376,6 +1393,9 @@ func buildIngressEvent(c InboxConv, in incomingMsg, topic string, ours, botAllow
 		senderAvatar: in.SenderAvatar,
 		larkMessage:  in.LarkMessage,
 	}
+	if in.LarkMessage.ReplyQuote != nil {
+		ev.QuoteMsgID = strings.TrimSpace(in.LarkMessage.ReplyQuote.MessageID)
+	}
 	if c.Ext == larkxID {
 		ev.Files = slices.Clone(in.Files)
 		ev.Images = slices.Clone(in.Images)
@@ -1402,8 +1422,8 @@ func watchContextQueryForEvent(ev IngressEvent, excludeIDs []string, now time.Ti
 	}
 	exclude := make([]string, 0, len(excludeIDs)+1)
 	exclude = append(exclude, excludeIDs...)
-	if ev.Quote != "" && ev.larkMessage.ReplyQuote != nil && ev.larkMessage.ReplyQuote.MessageID != "" {
-		exclude = append(exclude, ev.larkMessage.ReplyQuote.MessageID)
+	if qid := ingressEventQuoteMsgID(ev); qid != "" {
+		exclude = append(exclude, qid)
 	}
 	return ContextQuery{
 		ConvID:           ev.ConvID,
@@ -1439,6 +1459,24 @@ func formatWatchContextBlock(win *ContextWindow, inTopic bool) string {
 		includeRootTag: inTopic,
 		aiLabel:        aiSender,
 	}))
+}
+
+// filterWatchContextTx re-validates a prefetched ContextWindow against the
+// latest recall tombstones inside the committing transaction, ensuring recalls
+// committed between prefetch and commit never leak into the model prompt.
+func filterWatchContextTx(tx *sql.Tx, convID string, now time.Time, win *ContextWindow, excludeIDs []string) (*ContextWindow, error) {
+	if win == nil || (len(win.Items) == 0 && len(win.Timeline) == 0) {
+		return nil, nil
+	}
+	recalled, err := recalledMsgIDsQuery(context.Background(), tx, convID, now)
+	if err != nil {
+		return nil, err
+	}
+	filtered := filterContextWindowExcludes(*win, excludeIDs, recalled)
+	if len(filtered.Items) == 0 && len(filtered.Timeline) == 0 {
+		return nil, nil
+	}
+	return &filtered, nil
 }
 
 // prefetchWatchContext resolves watch history outside sp.mu, store.mu, and any
@@ -2656,6 +2694,7 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 	if hookErr == nil && ruleActive && strings.EqualFold(strings.TrimSpace(result.Verdict), watchActionWake) &&
 		ev.ConvID != "" && watchWakeTargetAllowed(ev, rule.Target) && (ev.Channel != larkBotID || ev.BotAllowed) &&
 		(ev.Channel != larkxID || convSnapshot[ev.ConvID]) {
+		pctx, cancel := context.WithTimeout(context.Background(), contextLiveTimeout)
 		if isV7SemanticRule(&rule) {
 			cfg := parseWatchSemanticConfig(rule.Semantic)
 			if !cfg.isReaction() && !cfg.isFixedReply() {
@@ -2665,18 +2704,19 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 						effMode = watchReplyModeApproval
 					}
 					scope := watchBatchScopeKey(&rule, effMode, ev)
-					if target, err := sp.overdueWatchBatchPrefetchTarget(rule.ID, scope, preNow); err == nil && target != nil {
-						if win := sp.prefetchWatchContext(context.Background(), target.latest, target.excludeIDs); win != nil {
+					if target, err := sp.overdueWatchBatchPrefetchTargetContext(pctx, rule.ID, scope, preNow); err == nil && target != nil {
+						if win := sp.prefetchWatchContext(pctx, target.latest, target.excludeIDs); win != nil {
 							overdueBatchCtx = map[string]*ContextWindow{target.batchID: win}
 						}
 					}
 				} else {
-					singleWatchCtx = sp.prefetchWatchContext(context.Background(), ev, nil)
+					singleWatchCtx = sp.prefetchWatchContext(pctx, ev, nil)
 				}
 			}
 		} else {
-			singleWatchCtx = sp.prefetchWatchContext(context.Background(), ev, nil)
+			singleWatchCtx = sp.prefetchWatchContext(pctx, ev, nil)
 		}
+		cancel()
 	}
 	sp.mu.Lock()
 	now := sp.now()
@@ -3043,9 +3083,21 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 				}
 				break
 			}
-			text = formatSemanticWakePromptWithContext(*cp, ev, effectiveMode, summaryNote, singleWatchCtx)
+			filteredCtx, err := filterWatchContextTx(tx, ev.ConvID, now, singleWatchCtx, nil)
+			if err != nil {
+				log.Printf("watch %s semantic context recalls: %v", ruleID, err)
+				rollback()
+				return
+			}
+			text = formatSemanticWakePromptWithContext(*cp, ev, effectiveMode, summaryNote, filteredCtx)
 		} else {
-			text = formatWatchWakeTextWithContext(viewRule, ev, "", singleWatchCtx)
+			filteredCtx, err := filterWatchContextTx(tx, ev.ConvID, now, singleWatchCtx, nil)
+			if err != nil {
+				log.Printf("watch %s context recalls: %v", ruleID, err)
+				rollback()
+				return
+			}
+			text = formatWatchWakeTextWithContext(viewRule, ev, "", filteredCtx)
 		}
 		trig, th := sp.prepareTriggerLocked(watchSource, targetThread, cp.ID, text, "watch:"+cp.ID+":"+ev.MsgKey, cp.Target, cp.ID)
 		if trig != nil {

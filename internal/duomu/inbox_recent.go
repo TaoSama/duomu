@@ -180,16 +180,22 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 const inboxRecallText = "撤回了一条消息"
 
 func (s *Server) syncRecentMessageViews(c *InboxConv, messages []extproto.Message, canonical bool) {
+	var recalledIDs []string
 	for _, m := range messages {
 		if m.ID == "" || m.ChatID != c.Chat {
 			continue
 		}
 		if m.View != nil && m.View.Kind == "recalled" {
-			// Persist only the tombstone. The connector owns the original and
-			// formats the recalled message for the browser's locale.
-			s.ext.store.updateMsgView(c.ID, m.ID, inboxRecallText, &extproto.MessageView{Kind: "recalled"})
+			recalledIDs = append(recalledIDs, m.ID)
 		} else if canonical && m.Updated && (m.View != nil || m.Text != "") {
 			s.ext.store.updateMsgView(c.ID, m.ID, m.Text, m.View)
+		}
+	}
+	if len(recalledIDs) > 0 {
+		// Persist only the tombstone + redacted placeholder. The connector owns
+		// the original and formats the recalled message for the browser's locale.
+		if err := s.ext.store.recordObservedRecalls(context.Background(), c.ID, recalledIDs, time.Now()); err != nil {
+			log.Printf("ext: record observed recalls %s: %v", c.ID, err)
 		}
 	}
 }

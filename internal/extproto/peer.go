@@ -11,8 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
+	"time"
 )
 
 // Protocol is the version both sides speak; initialize checks it.
@@ -75,7 +78,7 @@ type Peer struct {
 	handle  Handler
 	onEvent EventHandler
 
-	wmu   sync.Mutex
+	wsem  chan struct{}
 	mu    sync.Mutex
 	next  int
 	calls map[string]chan Frame
@@ -89,7 +92,7 @@ type Peer struct {
 // ids never meet. handle or onEvent may be nil.
 func NewPeer(r io.Reader, w io.Writer, prefix string, handle Handler, onEvent EventHandler) *Peer {
 	return &Peer{r: r, w: w, prefix: prefix, handle: handle, onEvent: onEvent,
-		calls: map[string]chan Frame{}, done: make(chan struct{}), sem: make(chan struct{}, maxConcurrent)}
+		wsem: make(chan struct{}, 1), calls: map[string]chan Frame{}, done: make(chan struct{}), sem: make(chan struct{}, maxConcurrent)}
 }
 
 // Serve reads until the other side closes or ctx ends. Calls still waiting
@@ -171,18 +174,84 @@ func (p *Peer) answer(ctx context.Context, f Frame) {
 		}
 	}
 	if f.ID != "" {
-		p.write(out)
+		_ = p.writeCtx(ctx, out)
 	}
 }
 
+type writeDeadliner interface {
+	SetWriteDeadline(time.Time) error
+}
+
 func (p *Peer) write(f Frame) error {
+	return p.writeCtx(context.Background(), f)
+}
+
+func (p *Peer) writeCtx(ctx context.Context, f Frame) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	b, err := json.Marshal(f)
 	if err != nil {
 		return err
 	}
 	b = append(b, '\n')
-	p.wmu.Lock()
-	defer p.wmu.Unlock()
+	select {
+	case p.wsem <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-p.wsem }()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if dw, ok := p.w.(writeDeadliner); ok {
+		dl, hasDL := ctx.Deadline()
+		if hasDL {
+			_ = dw.SetWriteDeadline(dl)
+		}
+		var stopWatch chan struct{}
+		var watchDone chan struct{}
+		var canceled atomic.Bool
+		if ctx.Done() != nil {
+			stopWatch = make(chan struct{})
+			watchDone = make(chan struct{})
+			go func() {
+				defer close(watchDone)
+				select {
+				case <-ctx.Done():
+					canceled.Store(true)
+					_ = dw.SetWriteDeadline(time.Unix(1, 0))
+				case <-stopWatch:
+				}
+			}()
+		}
+		n, werr := p.w.Write(b)
+		if stopWatch != nil {
+			close(stopWatch)
+			<-watchDone
+		}
+		_ = dw.SetWriteDeadline(time.Time{})
+		if werr != nil {
+			// A partial frame leaves the NDJSON stream mid-line; close it so
+			// subsequent frames are never concatenated onto broken bytes.
+			if n > 0 && n < len(b) {
+				if c, ok := p.w.(io.Closer); ok {
+					_ = c.Close()
+				}
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if canceled.Load() || errors.Is(werr, os.ErrDeadlineExceeded) {
+				return context.DeadlineExceeded
+			}
+			return werr
+		}
+		return nil
+	}
 	_, err = p.w.Write(b)
 	return err
 }
@@ -190,6 +259,12 @@ func (p *Peer) write(f Frame) error {
 // Call asks the other side and waits for its answer, decoded into out (which
 // may be nil). It gives up when ctx ends.
 func (p *Peer) Call(ctx context.Context, method string, params, out any) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return Errorf(ErrTimeout, "%s: %v", method, err)
+	}
 	raw, err := json.Marshal(orEmpty(params))
 	if err != nil {
 		return err
@@ -204,8 +279,11 @@ func (p *Peer) Call(ctx context.Context, method string, params, out any) error {
 	ch := make(chan Frame, 1)
 	p.calls[id] = ch
 	p.mu.Unlock()
-	if err := p.write(Frame{ID: id, Method: method, Params: raw}); err != nil {
+	if err := p.writeCtx(ctx, Frame{ID: id, Method: method, Params: raw}); err != nil {
 		p.forget(id)
+		if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return Errorf(ErrTimeout, "%s: %v", method, err)
+		}
 		return Errorf(ErrClosed, "write: %v", err)
 	}
 	select {
