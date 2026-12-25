@@ -108,6 +108,8 @@ class FeishuConversations:
 
         def look():
             reply = client.api("chats.PullChatChattersRequest", {"chatId": chat, "needChatters": True, "limit": 10}) or {}
+            if reply.get("status"):
+                raise ValueError("gateway status %s" % reply["status"])
             people = {}
             for uid, person in (reply.get("chatters") or {}).items():
                 kind = person.get("type")
@@ -290,19 +292,37 @@ class FeishuConversations:
         self.history.invalidate(chat)
         self.native_inbox.invalidate(chat)
 
+    def _lookup_chat_info(self, client, chat):
+        lark_client_cls = getattr(getattr(self.U, "client", None), "LarkClient", None)
+        if (lark_client_cls is not None
+                and getattr(type(client), "get_chat_info", None) is lark_client_cls.get_chat_info
+                and "get_chat_info" not in getattr(client, "__dict__", {})):
+            reply = client.api("chats.PullChatsByIdsRequest", {"chatIds": [str(chat)]}) or {}
+            if reply.get("status"):
+                raise ValueError("gateway status %s" % reply["status"])
+            for _, info in (reply.get("chats") or {}).items():
+                return info
+            return None
+        return client.get_chat_info(chat)
+
     def chat_info(self, chat):
         """The chat as the signed-in person sees it (name, isRemind, chatMode…), refreshed every 2 minutes."""
-        if self.client is None:
+        client = self.client
+        if client is None:
             return {}
-        return self.names.get("chatinfo:" + chat, lambda: self.client.get_chat_info(chat)) or {}
+        return self.names.get("chatinfo:" + chat, lambda: self._lookup_chat_info(client, chat)) or {}
 
     def folded(self, chat):
         """The chat is in 折叠的会话: its feed card sits in a box (parentCardId). None when not known."""
-        if self.client is None:
+        client = self.client
+        if client is None:
             return None
 
         def look():
-            cards = (self.client.api("feed.PullFeedCardsByIdsRequest", {"cardIds": [chat]}) or {}).get("cards") or {}
+            reply = client.api("feed.PullFeedCardsByIdsRequest", {"cardIds": [chat]}) or {}
+            if reply.get("status"):
+                raise ValueError("gateway status %s" % reply["status"])
+            cards = reply.get("cards") or {}
             card = cards.get(chat)
             return "" if card is None else ("folded" if int(card.get("parentCardId") or 0) else "open")
 
@@ -405,10 +425,26 @@ class FeishuConversations:
                 continue
             yield batch, {str(uid): person for uid, person in (result.get("chatters") or {}).items()}
 
+    def _lookup_user_name(self, client, uid, chat):
+        lark_client_cls = getattr(getattr(self.U, "client", None), "LarkClient", None)
+        if (lark_client_cls is not None
+                and getattr(type(client), "get_user_name", None) is lark_client_cls.get_user_name
+                and "get_user_name" not in getattr(client, "__dict__", {})):
+            pkt = self.U.builders.build_user_info_packet(str(uid), str(chat), self.U.ids.generate_long_request_id())
+            content = client._gateway_post(pkt)
+            resp_pkt = self.U.P.Packet()
+            resp_pkt.ParseFromString(content)
+            if resp_pkt.status:
+                raise ValueError("gateway status %s" % resp_pkt.status)
+            return self.U.builders.decode_user_info_response(content, client.auth.region.locale)
+        return client.get_user_name(uid, chat)
+
     def user_name(self, uid, chat):
-        if not uid or self.client is None:
+        client = self.client
+        if not uid or client is None:
             return ""
-        return self.names.get("user:" + uid, lambda: self.client.get_user_name(uid, chat or self.self_chat or "0"))
+        target_chat = chat or self.self_chat or "0"
+        return self.names.get("user:" + uid, lambda: self._lookup_user_name(client, uid, target_chat))
 
     def _download(self, msg):
         M, data, auth = self.U.media, msg.get("content_data") or {}, self.client.auth

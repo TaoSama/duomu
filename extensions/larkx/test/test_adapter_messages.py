@@ -606,3 +606,57 @@ class NamesCache(unittest.TestCase):
             # Must retain full CHAT_STATE_TTL rather than being downgraded to NAME_ERROR_TTL.
             now[0] += lark.NAME_ERROR_TTL + 10
             self.assertEqual(names.peek("chatinfo:c1"), fresh)
+
+    def test_user_name_real_lark_client_502_triggers_short_backoff_and_keeps_stale(self):
+        def user_info_packet(name):
+            info = U.P.UserInfo()
+            info.userInfoDetail.detail.nickname = name.encode("utf-8")
+            return U.P.Packet(cmd=5023, status=0, payload=info.SerializeToString()).SerializeToString()
+
+        f = lark.Feishu(U, "feishu", lambda d: None)
+        c = object.__new__(U.client.LarkClient)
+        c.auth = types.SimpleNamespace(region=types.SimpleNamespace(locale="zh_CN"))
+        f.client = c
+        now = [1000.0]
+        calls = [0]
+        outcome = ["502"]
+
+        def gateway_post(pkt):
+            calls[0] += 1
+            if outcome[0] == "502":
+                raise self._http_error(502)
+            if outcome[0] == "status502":
+                return U.P.Packet(cmd=5023, status=502, payload=b"").SerializeToString()
+            return user_info_packet(outcome[0])
+
+        c._gateway_post = gateway_post
+
+        with patch.object(lark.time, "time", side_effect=lambda: now[0]):
+            # Cold 502 must use 20s short backoff rather than 3600s negative cache.
+            self.assertEqual(f.user_name("12345", "67890"), "")
+            self.assertEqual(calls[0], 1)
+
+            now[0] += lark.NAME_ERROR_TTL - 1
+            outcome[0] = "真实昵称"
+            self.assertEqual(f.user_name("12345", "67890"), "")
+            self.assertEqual(calls[0], 1)
+
+            now[0] += 2
+            self.assertEqual(f.user_name("12345", "67890"), "真实昵称")
+            self.assertEqual(calls[0], 2)
+
+            # After normal 3600s TTL expires, 502 preserves non-empty stale value and retries after 20s.
+            now[0] += lark.NAME_TTL + 1
+            outcome[0] = "502"
+            self.assertEqual(f.user_name("12345", "67890"), "真实昵称")
+            self.assertEqual(calls[0], 3)
+
+            now[0] += lark.NAME_ERROR_TTL + 1
+            outcome[0] = "status502"
+            self.assertEqual(f.user_name("12345", "67890"), "真实昵称")
+            self.assertEqual(calls[0], 4)
+
+            now[0] += lark.NAME_ERROR_TTL + 1
+            outcome[0] = "更新昵称"
+            self.assertEqual(f.user_name("12345", "67890"), "更新昵称")
+            self.assertEqual(calls[0], 5)

@@ -449,6 +449,237 @@ class Session(unittest.TestCase):
         self.assertEqual(acks, [])
         self.assertLess(elapsed, 2.0, "ws close must cancel pending backoff immediately")
 
+    def test_sid_push_gateway_nonzero_status_retries_and_never_acks(self):
+        import asyncio
+        from unittest.mock import patch
+
+        import lark_ws
+        import websockets
+
+        rejected_pkt = U.P.Packet(cmd=12001, status=500, payload=b"").SerializeToString()
+        forbidden_pkt = U.P.Packet(cmd=12001, status=403, payload=b"").SerializeToString()
+        ok_resp = U.L.improto.PullPacketsBySidsResponse()
+        ok_resp.packets["s_recover"].CopyFrom(
+            U.L.improto.Packet(sid="s_recover", cmd=14004, payload=test_adapter_messages.Pushes.feed()))
+        ok_pkt = U.P.Packet(cmd=12001, status=0, payload=ok_resp.SerializeToString()).SerializeToString()
+
+        def make_real_client(responses, acks, done_ev, port):
+            c = object.__new__(U.client.LarkClient)
+            c.auth = types.SimpleNamespace(user_id="1001")
+            c.calls = 0
+
+            def gateway_post(pkt):
+                idx = min(c.calls, len(responses) - 1)
+                c.calls += 1
+                if c.calls >= len(responses):
+                    done_ev.set()
+                return responses[idx]
+
+            async def heartbeat_loop(ws):
+                await asyncio.sleep(3600)
+
+            async def send_ack(ws, sid):
+                acks.append(sid)
+                done_ev.set()
+
+            c._gateway_post = gateway_post
+            c.heartbeat_loop = heartbeat_loop
+            c.send_ack = send_ack
+            c.build_ws_url = lambda: "ws://127.0.0.1:%d" % port
+            return c
+
+        # 1) Exhausted non-zero gateway status (500): retries, logs warning, never ACKs.
+        async def run_rejected():
+            acks = []
+            done = threading.Event()
+            frame = U.P.Frame(payload=U.L.improto.Packet(sid="rejected", cmd=6000).SerializeToString()).SerializeToString()
+
+            async def serve(ws):
+                await ws.send(frame)
+                await asyncio.to_thread(done.wait, 3)
+                await asyncio.sleep(0.05)
+
+            async with websockets.serve(serve, "127.0.0.1", 0) as srv:
+                port = srv.sockets[0].getsockname()[1]
+                c = make_real_client([rejected_pkt, rejected_pkt, rejected_pkt], acks, done, port)
+                f = test_adapter_messages.Pushes().feishu()
+                f.client = c
+                with patch.object(lark_ws, "SID_PULL_RETRY_DELAYS", (0.01, 0.01)):
+                    with self.assertLogs("larkx", level="WARNING") as logs:
+                        await f._pushes._session(lambda m: None)
+                return c.calls, acks, logs.output
+
+        calls, acks, warnings = asyncio.run(run_rejected())
+        self.assertEqual(calls, 3)
+        self.assertEqual(acks, [], "non-zero protobuf status must never be acked")
+        self.assertTrue(any("gateway status 500" in line and "not acked" in line for line in warnings), warnings)
+
+        # 2) Non-retryable gateway status (403): no retry, never ACKs.
+        async def run_forbidden():
+            acks = []
+            done = threading.Event()
+            frame = U.P.Frame(payload=U.L.improto.Packet(sid="forbid", cmd=6000).SerializeToString()).SerializeToString()
+
+            async def serve(ws):
+                await ws.send(frame)
+                await asyncio.to_thread(done.wait, 3)
+                await asyncio.sleep(0.05)
+
+            async with websockets.serve(serve, "127.0.0.1", 0) as srv:
+                port = srv.sockets[0].getsockname()[1]
+                c = make_real_client([forbidden_pkt], acks, done, port)
+                f = test_adapter_messages.Pushes().feishu()
+                f.client = c
+                with patch.object(lark_ws, "SID_PULL_RETRY_DELAYS", (0.01, 0.01)):
+                    with self.assertLogs("larkx", level="WARNING") as logs:
+                        await f._pushes._session(lambda m: None)
+                return c.calls, acks, logs.output
+
+        calls, acks, warnings = asyncio.run(run_forbidden())
+        self.assertEqual(calls, 1)
+        self.assertEqual(acks, [])
+        self.assertTrue(any("gateway status 403" in line and "not acked" in line for line in warnings), warnings)
+
+        # 3) Transient gateway status 500 then valid payload: delivers and ACKs only after recovery.
+        async def run_recover():
+            acks, got = [], []
+            done = threading.Event()
+            delivered = threading.Event()
+            frame = U.P.Frame(payload=U.L.improto.Packet(sid="s_recover", cmd=6000).SerializeToString()).SerializeToString()
+
+            async def serve(ws):
+                await ws.send(frame)
+                await asyncio.to_thread(done.wait, 3)
+                await asyncio.to_thread(delivered.wait, 3)
+
+            async with websockets.serve(serve, "127.0.0.1", 0) as srv:
+                port = srv.sockets[0].getsockname()[1]
+                c = make_real_client([rejected_pkt, ok_pkt], acks, threading.Event(), port)
+                orig_ack = c.send_ack
+
+                async def ack_and_mark(ws, sid):
+                    await orig_ack(ws, sid)
+                    done.set()
+
+                c.send_ack = ack_and_mark
+                f = test_adapter_messages.Pushes().feishu()
+                f.client = c
+                with patch.object(lark_ws, "SID_PULL_RETRY_DELAYS", (0.01, 0.01)):
+                    await f._pushes._session(lambda m: (got.append(m), delivered.set()))
+                return c.calls, acks, got
+
+        calls, acks, got = asyncio.run(run_recover())
+        self.assertEqual(calls, 2)
+        self.assertEqual(acks, ["s_recover"])
+        self.assertEqual([m["id"] for m in got], ["doc:7000000000000000012"])
+
+    def test_sid_push_burst_over_64_drains_and_acks_all_frames(self):
+        import asyncio
+        import websockets
+
+        total = 70
+        frames = [
+            U.P.Frame(payload=U.L.improto.Packet(sid=f"s{i}", cmd=6000).SerializeToString()).SerializeToString()
+            for i in range(total)
+        ]
+        pulled_sids, acks = [], []
+        gate = threading.Event()
+        first_blocked = threading.Event()
+        all_acked = threading.Event()
+
+        async def serve(ws):
+            for fr in frames:
+                await ws.send(fr)
+            await asyncio.to_thread(first_blocked.wait, 2)
+            # Let all 70 frames land in the receive loop before releasing gateway pulls.
+            await asyncio.sleep(0.05)
+            gate.set()
+            await asyncio.to_thread(all_acked.wait, 5)
+
+        class Client:
+            auth = types.SimpleNamespace(user_id="1001")
+
+            async def heartbeat_loop(self, ws):
+                await asyncio.sleep(3600)
+
+            async def send_ack(self, ws, sid):
+                acks.append(sid)
+                if len(acks) >= total:
+                    all_acked.set()
+
+            def api(self, name, data):
+                first_blocked.set()
+                gate.wait(5)
+                pulled_sids.extend(data["sids"])
+                return {"packets": {}}
+
+        async def main():
+            async with websockets.serve(serve, "127.0.0.1", 0) as srv:
+                port = srv.sockets[0].getsockname()[1]
+                c = Client()
+                c.build_ws_url = lambda: "ws://127.0.0.1:%d" % port
+                f = test_adapter_messages.Pushes().feishu()
+                f.client = c
+                await f._pushes._session(lambda m: None)
+
+        asyncio.run(main())
+        expected = [f"s{i}" for i in range(total)]
+        self.assertCountEqual(pulled_sids, expected, "every burst SID frame past 64 must be pulled")
+        self.assertCountEqual(acks, expected, "every burst SID frame past 64 must be acked after pull")
+
+    def test_sid_push_extreme_overflow_triggers_reconnect(self):
+        import asyncio
+        from unittest.mock import patch
+
+        import lark_ws
+        import websockets
+
+        frames = [
+            U.P.Frame(payload=U.L.improto.Packet(sid=f"o{i}", cmd=6000).SerializeToString()).SerializeToString()
+            for i in range(10)
+        ]
+        gate = threading.Event()
+        acks = []
+
+        async def serve(ws):
+            for fr in frames:
+                await ws.send(fr)
+            await asyncio.sleep(0.3)
+
+        class Client:
+            auth = types.SimpleNamespace(user_id="1001")
+
+            async def heartbeat_loop(self, ws):
+                await asyncio.sleep(3600)
+
+            async def send_ack(self, ws, sid):
+                acks.append(sid)
+
+            def api(self, name, data):
+                gate.wait(2)
+                return {"packets": {}}
+
+        async def main():
+            async with websockets.serve(serve, "127.0.0.1", 0) as srv:
+                port = srv.sockets[0].getsockname()[1]
+                c = Client()
+                c.build_ws_url = lambda: "ws://127.0.0.1:%d" % port
+                f = test_adapter_messages.Pushes().feishu()
+                f.client = c
+                try:
+                    with patch.object(lark_ws, "SID_PULL_MAX_PENDING", 2), \
+                         patch.object(lark_ws, "SID_PULL_BATCH_MAX", 2):
+                        with self.assertLogs("larkx", level="WARNING") as logs:
+                            with self.assertRaises(lark_ws._SidQueueOverflow):
+                                await f._pushes._session(lambda m: None)
+                        return logs.output
+                finally:
+                    gate.set()
+
+        warnings = asyncio.run(main())
+        self.assertEqual(acks, [])
+        self.assertTrue(any("overflow" in line and "reconnecting" in line for line in warnings), warnings)
+
 
 class Restore(unittest.TestCase):
     """A network failure while signing in again is not an expired session."""
