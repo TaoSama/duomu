@@ -3,9 +3,10 @@ import asyncio
 import collections
 import gzip
 import logging
+import threading
 import time
 import zlib
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 
 import message_view
 from inbox_receipts import READ_PUSH, READ_PUSH_CMD
@@ -64,6 +65,8 @@ class PushStream:
         self._on_reactions = on_reactions
         self._loop = None
         self._task = None
+        self._paused = threading.Event()
+        self._pending_pushes = set()
         self._bad_frames, self._bad_warned = 0, 0.0
         self._pool = ThreadPoolExecutor(max_workers=4)  # handles pushes; outlives each connection's loop
         self._pull_pool = ThreadPoolExecutor(max_workers=SID_PULL_CONCURRENCY)  # sid pulls never starve delivery
@@ -71,13 +74,19 @@ class PushStream:
     def listen(self, on_message, on_link, stop):
         """Keeps the websocket open until stop is set or Feishu signs the session out."""
         wait = 2
-        while not stop.is_set() and self._get_client() is not None:
+        with self._mu:
+            if stop.is_set():
+                return
+            self._paused.clear()
+        while not (stop.is_set() or self._paused.is_set()) and self._get_client() is not None:
             loop = asyncio.new_event_loop()
             started = time.time()
             try:
                 task = loop.create_task(self._session(on_message))
                 with self._mu:
                     self._loop, self._task = loop, task
+                    if stop.is_set() or self._paused.is_set():
+                        task.cancel()
                 loop.call_later(UP_AFTER, lambda: task.done() or on_link("up"))
                 loop.run_until_complete(task)
                 wait = 2
@@ -102,9 +111,25 @@ class PushStream:
 
     def stop(self):
         with self._mu:
-            loop, task = self._loop, self._task
-        if loop and task:
-            loop.call_soon_threadsafe(task.cancel)
+            self._paused.set()
+            if self._loop and self._task:
+                self._loop.call_soon_threadsafe(self._task.cancel)
+            pending = tuple(self._pending_pushes)
+        wait(pending)
+
+    def _submit_push(self, fn, *args):
+        with self._mu:
+            if self._paused.is_set():
+                return False
+            future = self._pool.submit(fn, *args)
+            self._pending_pushes.add(future)
+
+        def done(completed):
+            with self._mu:
+                self._pending_pushes.discard(completed)
+
+        future.add_done_callback(done)
+        return True
 
     async def _session(self, on_message):
         """One websocket connection: upstream's address, heartbeat and acks; the pushes are read here, so
@@ -139,6 +164,7 @@ class PushStream:
             ]
             try:
                 async for raw in ws:
+                    got = time.monotonic()
                     try:
                         packet = self._packet(raw)
                     except Exception as e:
@@ -151,14 +177,15 @@ class PushStream:
                         if not sids:
                             continue
                         ack_sids = [packet.sid] if packet.sid else []
-                        if not enqueue_new(sids, ack_sids, time.monotonic()):
+                        if not enqueue_new(sids, ack_sids, got):
                             log.warning("push %s pull queue overflow (%d queued, %d retrying, %d sid(s)); reconnecting",
                                         CMD_PUSH_SID, len(pending_q), len(retry_handles), len(sids))
                             raise _SidQueueOverflow("push 6000 pull queue overflow")
                         continue
+                    if not self._submit_push(self._push, packet.cmd, packet.payload, packet, on_message, got):
+                        return
                     if packet.sid:
                         await c.send_ack(ws, packet.sid)
-                    self._pool.submit(self._push, packet.cmd, packet.payload, packet, on_message, time.monotonic())
             finally:
                 for handle in list(retry_handles):
                     handle.cancel()
@@ -245,7 +272,8 @@ class PushStream:
                 continue
             if self._get_client() is not client:
                 return
-            self._pool.submit(self._dispatch_pulled, pulled, on_message, got)
+            if not self._submit_push(self._dispatch_pulled, pulled, on_message, got):
+                return
             for sid in ack_sids:
                 try:
                     await client.send_ack(ws, sid)

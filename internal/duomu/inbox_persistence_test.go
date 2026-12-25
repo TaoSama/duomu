@@ -78,6 +78,20 @@ func TestExtReceiveRollsBackMessageWhenTriggerWriteFails(t *testing.T) {
 	}
 }
 
+func TestExtReceiveRecallLookupErrorRetriesWithoutTrigger(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	r := &extRun{h: h, man: h.manifest("fakew")}
+	if _, err := sp.db.Exec(`DROP TABLE ext_msg_recalls`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.handle(t.Context(), extproto.MChannelReceive, extReceiveParams(t, "m1")); !extproto.IsCode(err, extproto.ErrHubUnavailable) {
+		t.Fatalf("recall lookup error = %v, want retryable hub_unavailable", err)
+	}
+	if n := len(extTriggers(sp, "ext:fakew")); n != 0 {
+		t.Fatalf("failed recall lookup queued %d trigger(s)", n)
+	}
+}
+
 func TestExtReceiveUpdateRetriesOnDBWriteError(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
 	r := &extRun{h: h, man: h.manifest("fakew")}

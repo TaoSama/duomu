@@ -623,7 +623,8 @@ class FeishuConversations:
         if self.defer_group and msg.get("chat_type") != CHAT_P2P:
             return
         if (msg.get("msg_type") not in (richtext.MSG_POST, MSG_TEXT)
-                or msg.get("status") in (self.U.L.entities.Message.MODIFIED, self.U.L.entities.Message.DELETED)):
+                or msg.get("status") == self.U.L.entities.Message.MODIFIED
+                or message_view.is_removed(self.U.L.entities.Message, msg)):
             return
         with self._mu:
             echo = bool(msg.get("cid")) and msg["cid"] in self.own_cids
@@ -632,7 +633,7 @@ class FeishuConversations:
         # Only what Duomu will take: not ignored by 来源策略, not this adapter's own post, not history.
         if self.ignored or echo or not at or time.time() - at > REQUEST_FRESH:
             return
-        text, mention, mentions = self._written_details(self.me, msg.get("content_data") or {})
+        text, mention, mentions = self._written_details(self.me, msg.get("content_data") or {}, allow_emoji_fetch=False)
         if self.other_trigger_enabled and richtext.mention_after_trigger(text, mentions, self.trigger):
             return
         if mention or is_request(text, self.trigger):
@@ -654,6 +655,12 @@ class FeishuConversations:
 
     def emoji_picker(self):
         return self.native_inbox.emoji_picker()
+
+    def cached_emojis(self):
+        """Cached emoji table only; never triggers a network read."""
+        with self._mu:
+            cached = self._emojis
+        return cached[1] if cached else {}
 
     def emojis(self):
         """Emoji key -> (zh-CN label, CDN https URL), kept a day; {} when unavailable."""
@@ -693,13 +700,14 @@ class FeishuConversations:
                 self._emojis = (time.monotonic() + EMOJI_TTL, out)
         return out
 
-    def describe_message(self, msg, forwards=None, *, locale=""):
+    def describe_message(self, msg, forwards=None, *, locale="", allow_emoji_fetch=True):
         if not locale and msg.get("msg_type") == forward_view.MERGE_FORWARD:
             auth = getattr(self.client, "auth", None)
             region = getattr(auth, "region", None) or self.U.region.get_region(self.region)
             locale = region.locale
         locale = locale or "zh_CN"
-        view, preview = message_view.describe(self.U, msg, emojis=self.emojis, me=self.me, locale=locale)
+        emojis = self.emojis if allow_emoji_fetch else self.cached_emojis
+        view, preview = message_view.describe(self.U, msg, emojis=emojis, me=self.me, locale=locale)
         if view and view["kind"] == "forward":
             chat, entries = forward_view.snapshot_authors(msg, view, picture_url, locale)
             if forwards is None:
@@ -717,10 +725,11 @@ class FeishuConversations:
         text, mention, _ = self._written_details(sender, data)
         return text, mention
 
-    def _written_details(self, sender, data):
+    def _written_details(self, sender, data, *, allow_emoji_fetch=True):
         rich = data.get("richText") or {}
         mention = self._self_mention(sender, rich)
-        text, spans = richtext.to_text_with_mentions(self.U.L, rich, drop_at=self.me if mention else "", emojis=self.emojis)
+        emojis = self.emojis if allow_emoji_fetch else self.cached_emojis
+        text, spans = richtext.to_text_with_mentions(self.U.L, rich, drop_at=self.me if mention else "", emojis=emojis)
         text = text.strip() or data.get("text", "")
         prefix = "**%s**\n" % data["title"] if data.get("title") else ""
         if prefix:

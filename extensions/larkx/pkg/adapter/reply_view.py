@@ -8,11 +8,16 @@ log = logging.getLogger("larkx")
 SUMMARY_LIMIT = 160
 
 
+def known_recalled(adapter, chat, mid):
+    check = getattr(adapter, "is_known_recalled", None)
+    return bool(check and check(chat, mid))
+
+
 def enrich(adapter, chat, links, rows, *, locale=""):
     if not links:
         return
     by_id = {row["id"]: row for _, row in rows}
-    missing = sorted(set(links.values()) - by_id.keys())
+    missing = sorted(mid for mid in set(links.values()) - by_id.keys() if not known_recalled(adapter, chat, mid))
     if missing:
         try:
             reply = require_client(adapter).api("messages.PullMessagesByIdsRequest", {"messageIds": missing}) or {}
@@ -28,8 +33,8 @@ def enrich(adapter, chat, links, rows, *, locale=""):
                 if not raw or str(raw.get("id")) != mid or not _matches_chat(raw, chat):
                     continue
                 msg = message_view.decode(adapter.U, raw)
-                if (raw.get("status") == adapter.U.L.entities.Message.DELETED or raw.get("isRemoved")
-                        or raw.get("isNoTraceRemoved") or msg["msg_type"] == message_view.SYSTEM
+                if (known_recalled(adapter, chat, mid) or message_view.is_removed(adapter.U.L.entities.Message, raw)
+                        or msg["msg_type"] == message_view.SYSTEM
                         or not msg["from_id"]):
                     continue
                 _, preview = message_view.describe(adapter.U, msg, emojis=adapter.emojis, me=adapter.me,
@@ -48,7 +53,7 @@ def enrich(adapter, chat, links, rows, *, locale=""):
     for _, row in rows:
         mid = links.get(row["id"])
         original = by_id.get(mid)
-        if not original or (original.get("view") or {}).get("kind") == "recalled":
+        if not original or known_recalled(adapter, chat, mid) or (original.get("view") or {}).get("kind") == "recalled":
             continue
         quote = quotation(mid, original["sender_name"], original["text"], original["preview"])
         if quote:

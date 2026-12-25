@@ -74,6 +74,19 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	if m.ID == larkBotID && prev != nil && prev.Kind != "" && in.ChatKind != "" && in.ChatKind != prev.Kind {
 		return InboxConv{}, nil, nil
 	}
+	if in.View != nil && in.View.Kind == "recalled" {
+		if err := store.recordRecalledLocked(id, in); err != nil {
+			return InboxConv{}, nil, fmt.Errorf("record recalled message: %w", err)
+		}
+		return InboxConv{}, nil, nil
+	}
+	recalled, recallErr := store.isMsgRecalledLocked(id, in.ID)
+	if recallErr != nil {
+		return InboxConv{}, nil, fmt.Errorf("check recalled message: %w", recallErr)
+	}
+	if recalled {
+		return InboxConv{}, nil, nil
+	}
 	if in.Updated {
 		if prev != nil {
 			if err := store.updateMsgViewLocked(id, in.ID, in.Text, in.View); err != nil {

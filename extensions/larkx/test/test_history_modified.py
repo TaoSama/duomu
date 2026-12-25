@@ -200,8 +200,8 @@ class HistoryModifiedTest(unittest.TestCase):
         f.chat_info = lambda chat: {"name": "示例群", "type": 2}
         f.group_picture = lambda info: ""
         f.folded = lambda chat: None
-        f.describe_message = lambda msg: (None, msg.get("content_data", {}).get("text", ""))
-        f._written_details = lambda sender, data: (data.get("text", ""), False, [])
+        f.describe_message = lambda msg, **kwargs: (None, msg.get("content_data", {}).get("text", ""))
+        f._written_details = lambda sender, data, **kwargs: (data.get("text", ""), False, [])
         f._at_me = lambda data: False
         f.history.previews = types.SimpleNamespace(enrich=lambda pairs: False)
 
@@ -293,7 +293,7 @@ class HistoryModifiedTest(unittest.TestCase):
         f.folded = lambda chat: None
         f.describe_message = lambda msg, forwards=None, **kw: (None, "匿名内容")
         f._written = lambda sender, data: ("匿名内容", False)
-        f._written_details = lambda sender, data: ("匿名内容", False, [])
+        f._written_details = lambda sender, data, **kwargs: ("匿名内容", False, [])
         f._at_me = lambda data: False
         f.history.previews = types.SimpleNamespace(enrich=lambda pairs, **kw: False)
 
@@ -343,8 +343,8 @@ class HistoryModifiedTest(unittest.TestCase):
         f.dm_tags = lambda chat: []
         f.dm_picture = lambda chat: ""
         f.folded = lambda chat: None
-        f.describe_message = lambda msg: (None, msg.get("content_data", {}).get("text", ""))
-        f._written_details = lambda sender, data: (data.get("text", ""), False, [])
+        f.describe_message = lambda msg, **kwargs: (None, msg.get("content_data", {}).get("text", ""))
+        f._written_details = lambda sender, data, **kwargs: (data.get("text", ""), False, [])
         f._at_me = lambda data: False
         f.history.previews = types.SimpleNamespace(enrich=lambda pairs: False)
 

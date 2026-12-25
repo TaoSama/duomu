@@ -703,10 +703,11 @@ func saveBlob(b extproto.Blob) (string, error) {
 	return f.Name(), err
 }
 
-// housekeep: drop old sends; stop conversation agents idle for long (the
+// housekeep: drop expired records; stop conversation agents idle for long (the
 // next request resumes them).
 func (h *extHost) housekeep() {
 	h.store.trimOutbox(time.Now())
+	h.store.trimRecallTombstones(time.Now())
 	h.trimStaged(time.Now())
 	h.store.expireStale(time.Now().Add(-outboxGiveUp))
 	h.store.expireWatchDeferred(time.Now().Add(-watchDeferredGiveUp))

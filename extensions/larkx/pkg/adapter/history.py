@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import uuid
+from contextlib import nullcontext
 from contextvars import copy_context
 
 from requests import HTTPError, RequestException, Timeout
@@ -63,9 +64,31 @@ def read_sample():
     return {"sample_source": _SAMPLE_SOURCE, "sampled_ms": time.monotonic_ns() // 1000000}
 
 
+def message_at_ms(msg):
+    ms = int(msg.get("create_time_ms") or msg.get("createTimeMs") or 0)
+    if ms > 0:
+        return ms if ms > 10 ** 12 else ms * 1000
+    at = int(msg.get("create_time") or msg.get("createTime") or 0)
+    if at <= 0:
+        return 0
+    return at if at > 10 ** 12 else at * 1000
+
+
 def message_at(msg):
-    at = int(msg.get("create_time") or 0)
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at / 1000 if at > 10 ** 12 else at)) if at else ""
+    ms = message_at_ms(msg)
+    if not ms:
+        return ""
+    sec, rem = divmod(ms, 1000)
+    base = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(sec))
+    return f"{base}.{rem:03d}Z" if rem else f"{base}Z"
+
+
+def _at_sort_key(at):
+    if not at:
+        return ""
+    if at.endswith("Z") and "." not in at:
+        return at[:-1] + ".000Z"
+    return at
 
 
 def _raw_time_key(raw):
@@ -131,10 +154,12 @@ def remember(adapter, mid, view, text, *, locale=""):
         cache.put(adapter.me, recall_key(mid, locale), original_view(view, text))
 
 
-def recalled_view(adapter, mid, *, locale=""):
+def recalled_view(adapter, mid, *, locale="", include_original=True):
     """The recalled placeholder, carrying the cached original when the switch is on.
     The original only rides in this response; the hub keeps the placeholder."""
     view = _recalled_view()
+    if not include_original:
+        return view
     cache = adapter.recall_cache
     if adapter.show_recalled and cache is not None and adapter.me:
         # If a recall made other translations unavailable, still show the saved original.
@@ -147,6 +172,7 @@ def recalled_view(adapter, mid, *, locale=""):
 
 class History:
     message_at = staticmethod(message_at)
+    message_at_ms = staticmethod(message_at_ms)
     read_boundary = staticmethod(read_boundary)
     inbox_position = staticmethod(inbox_position)
 
@@ -156,6 +182,7 @@ class History:
         self.lock = threading.Lock()
         self.cache = collections.OrderedDict()
         self.older_previews = collections.OrderedDict()
+        self.older_revision = 0
         self.active = {}
         self.receipt_reads = set()
         self.receipts = Receipts(adapter)
@@ -172,18 +199,23 @@ class History:
                 replies.popitem(last=False)
             self._invalidate_windows(chat)
 
-    def invalidate(self, chat, *, recalled_id="", edited_id=""):
+    def invalidate(self, chat, *, recalled_id="", edited_id="", no_trace=False):
         with self.lock:
             if recalled_id and (reply := self.topic_replies.get(chat, {}).get(recalled_id)):
                 _, entry = reply
+                include_original = not (
+                    no_trace or (hasattr(self.adapter, "is_no_trace_recalled")
+                                 and self.adapter.is_no_trace_recalled(chat, recalled_id))
+                )
                 recalled_entry = dict(entry, text=RECALLED_TEXT, preview=RECALLED_TEXT,
-                                      view=recalled_view(self.adapter, recalled_id))
+                                      view=recalled_view(self.adapter, recalled_id, include_original=include_original))
                 recalled_entry.pop("profile_sender", None)
                 self.topic_replies[chat][recalled_id] = (None, recalled_entry)
             if edited_id and chat in self.topic_replies:
                 self.topic_replies[chat].pop(edited_id, None)
             self._invalidate_windows(chat)
             if recalled_id or edited_id:
+                self.older_revision += 1
                 for key in list(self.older_previews):
                     if key[0] == chat:
                         del self.older_previews[key]
@@ -260,7 +292,7 @@ class History:
                 with self.lock:
                     self.receipt_reads.remove(chat)
 
-        return (self._shown(window, locale=locale), history, topic_mode) if self is self.adapter.history else ([], None, False)
+        return (self._shown(chat, window, locale=locale), history, topic_mode) if self is self.adapter.history else ([], None, False)
 
     def _merge_cached_receipts(self, siblings, receipt_key, updates):
         # Receipts apply to every translation, provided its window did not change
@@ -274,6 +306,7 @@ class History:
     def _older_page(self, chat, before, locale):
         key = (chat, before, locale)
         with self.lock:
+            revision = self.older_revision
             cached = self.older_previews.get(key)
             if cached and cached[0] <= time.monotonic():
                 del self.older_previews[key]
@@ -283,10 +316,10 @@ class History:
             return [], None, False
         # Retry the preview renderer on the same window while metadata is being resolved.
         response = dict(history)
-        messages = self._shown(window, response, locale=locale)
+        messages = self._shown(chat, window, response, locale=locale)
         with self.lock:
             if response.get("preview_pending"):
-                if not cached:
+                if not cached and self.older_revision == revision:
                     self.older_previews[key] = (time.monotonic() + OLDER_PREVIEW_TTL, window, topic_mode, history)
                     self.older_previews.move_to_end(key)
                     while len(self.older_previews) > RECENT_CHATS:
@@ -299,7 +332,7 @@ class History:
         with self.lock:
             return any(key[0] == chat and cached[2] for key, cached in self.cache.items())
 
-    def _shown(self, window, history=None, *, locale=""):
+    def _shown(self, chat, window, history=None, *, locale=""):
         # Cache the unadorned window so each poll can pick up newly resolved previews.
         messages, pairs = [], []
         for raw, entry in window:
@@ -311,6 +344,19 @@ class History:
             messages.append(entry)
         if self.previews.enrich(pairs, include_fallback=True, locale=locale or "zh_CN") and history is not None:
             history["preview_pending"] = True
+        # A render or a cached window can outlive the recall that invalidated it.
+        for entry in messages:
+            mid = entry["id"]
+            view = entry.get("view") or {}
+            if reply_view.known_recalled(self.adapter, chat, mid):
+                if view.get("kind") != "recalled":
+                    entry.update(text=RECALLED_TEXT, preview=RECALLED_TEXT, view=_recalled_view())
+                    for field in ("can_recall", "can_urgent", "at_user_ids", "profile_sender", "at_me", "reply_quote"):
+                        entry.pop(field, None)
+                elif "original" in view and self.adapter.is_no_trace_recalled(chat, mid):
+                    entry["view"] = {k: v for k, v in view.items() if k != "original"}
+            if (quote := entry.get("reply_quote")) and reply_view.known_recalled(self.adapter, chat, quote["message_id"]):
+                entry.pop("reply_quote", None)
         return messages
 
     @staticmethod
@@ -440,7 +486,10 @@ class History:
             if entry["id"] in ids:
                 continue
             if locale and (entry.get("view") or {}).get("kind") == "recalled":
-                entry = dict(entry, view=recalled_view(adapter, entry["id"], locale=locale))
+                include_original = not (
+                    hasattr(adapter, "is_no_trace_recalled") and adapter.is_no_trace_recalled(chat, entry["id"])
+                )
+                entry = dict(entry, view=recalled_view(adapter, entry["id"], locale=locale, include_original=include_original))
             if locale and msg and msg["msg_type"] in (
                 message_view.CARD, message_view.POST, message_view.forward_view.MERGE_FORWARD,
             ):
@@ -450,7 +499,7 @@ class History:
                     entry["text"] = preview
             link_msg = msg if msg and msg["msg_type"] in (message_view.TEXT, message_view.POST) else None
             window.append((link_msg, entry))
-        window.sort(key=lambda item: item[1]["at"])
+        window.sort(key=lambda item: _at_sort_key(item[1]["at"]))
         # Keep the full positional window so pushed replies cannot open a gap.
         return window, topic_mode, history
 
@@ -476,7 +525,7 @@ class History:
                 if (root := raw.get("_root")) and root != mid and verified.get(root) == raw.get("_thread")]
 
     def render_rows(self, chat, raws, *, locale=""):
-        return self._shown(self._render(chat, sorted(raws, key=_raw_time_key), locale=locale), locale=locale)
+        return self._shown(chat, self._render(chat, sorted(raws, key=_raw_time_key), locale=locale), locale=locale)
 
     def _render(self, chat, raws, topic_counts=False, topic_mode=False, *, locale=""):
         adapter = self.adapter
@@ -491,12 +540,20 @@ class History:
             if not msg["msg_id"] or str(msg["chat_id"]) != chat:
                 continue
             sender = str(msg["from_id"] or "")
-            recalled = raw.get("status") == adapter.U.L.entities.Message.DELETED
+            mid_str = str(msg["msg_id"])
+            no_trace = bool(raw.get("isNoTraceRemoved") or raw.get("is_no_trace_removed"))
+            recalled = message_view.is_removed(adapter.U.L.entities.Message, raw)
+            if not recalled and hasattr(adapter, "is_known_recalled") and adapter.is_known_recalled(chat, mid_str):
+                recalled = True
+                no_trace = adapter.is_no_trace_recalled(chat, mid_str)
             edited = raw.get("status") == adapter.U.L.entities.Message.MODIFIED
             is_system = msg["msg_type"] == message_view.SYSTEM
             if recalled:
+                if self is getattr(adapter, "history", self) and hasattr(adapter, "_forget_recalled"):
+                    adapter._forget_recalled(chat, mid_str, no_trace=no_trace)
+                no_trace = no_trace or (hasattr(adapter, "is_no_trace_recalled") and adapter.is_no_trace_recalled(chat, mid_str))
                 text = preview = RECALLED_TEXT
-                view = recalled_view(adapter, str(msg["msg_id"]), locale=locale)
+                view = recalled_view(adapter, mid_str, locale=locale, include_original=not no_trace)
             else:
                 view, preview = adapter.describe_message(msg, forwards, locale=locale)
                 text = preview
@@ -571,8 +628,12 @@ class History:
             replies = [row for row in topics.result() if str(row.get("id")) not in ids]
             messages.extend(self._render(chat, replies, locale=locale) if replies else [])
             messages.sort(key=lambda item: item[1]["at"])
-        for mid, view, text in seen:
-            remember(adapter, mid, view, text, locale=locale)
+        commit = getattr(adapter, "_chat_commit_lock", None)
+        with commit(chat) if commit else nullcontext():
+            if self is getattr(adapter, "history", self):
+                for mid, view, text in seen:
+                    if not reply_view.known_recalled(adapter, chat, mid):
+                        remember(adapter, mid, view, text, locale=locale)
         return messages
 
     def media(self, chat, mid, key, max_bytes=MEDIA_MOST):

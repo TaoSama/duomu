@@ -9,4 +9,5 @@ type ContextMessage struct {
 	Owner      bool   `json:"owner,omitempty"`
 	At         string `json:"at,omitempty"`
 	Text       string `json:"text"`
+	Scope      string `json:"scope,omitempty"` // "" = primary (topic/chat), "chat" = same-group nearby timeline alongside a topic
 }

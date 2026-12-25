@@ -47,6 +47,8 @@ class Peer:
         fid = "p%d" % next(self._ids)
         fut = Future()
         with self._wmu:
+            if self.closed.is_set():
+                raise Error("closed", "the host went away")
             self._waiting[fid] = fut
         try:
             self._write({"id": fid, "method": method, "params": params})

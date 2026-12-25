@@ -55,6 +55,8 @@ class Extension(PendingMessages):
         self.renewals = 0
         self.qr = ""  # the QR code being scanned
         self.stop = threading.Event()
+        self.listener_mu = threading.Lock()
+        self.shutting_down = False
         self.loaded = threading.Event()
         self.sent = {}
         self.pending = {}
@@ -236,7 +238,18 @@ class Extension(PendingMessages):
             state = b.login_poll()
             if state == lark.QR_DONE:
                 self.qr = ""
-                account = b.login_finish()
+                # Drain old pushes while rendering and delivery still use the old client.
+                previous = b.personal_account()
+                with self.listener_mu:
+                    self._stop_listener()
+                try:
+                    account = b.login_finish()
+                except Exception:
+                    if self.account:
+                        self._signed_in(self.account)
+                    raise
+                if previous and b.personal_account() != previous:
+                    self._clear_pending()
                 self._signed_in(account)
                 return {"done": True, "account": account}
             if state == lark.QR_EXPIRED and self.renewals < QR_RENEWALS:
@@ -511,14 +524,27 @@ class Extension(PendingMessages):
         data = base64.b64encode(json.dumps(saved).encode()).decode()
         self.peer.call("connector.secrets.save", {"contribution": ID, "data": data})
 
+    def _stop_listener(self):
+        if not self.stop.is_set():
+            if self.backend is not None:
+                self.backend.stop()
+            self.stop.set()
+
+    def shutdown(self):
+        with self.listener_mu:
+            self.shutting_down = True
+            self._stop_listener()
+
     def _signed_in(self, account):
-        self.stop.set()  # a listener of an earlier sign-in, and its websocket
-        self.backend.stop()
-        with self.mu:
-            self.account, self.expired, self.link = account, "", ""
-            self.starting, self.restoring = False, False
-        self.stop = threading.Event()
-        threading.Thread(target=self._listen, args=(self.stop,), daemon=True).start()
+        with self.listener_mu:
+            if self.shutting_down:
+                return
+            self._stop_listener()
+            with self.mu:
+                self.account, self.expired, self.link = account, "", ""
+                self.starting, self.restoring = False, False
+            self.stop = threading.Event()
+            threading.Thread(target=self._listen, args=(self.stop,), daemon=True).start()
         self.changed()
         self.wake_outbox()
 
@@ -591,7 +617,11 @@ def main():
     proto_out = _isolate_protocol_stdout()
     logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(levelname)s %(message)s")
     try:
-        Extension(wr=proto_out).peer.serve()
+        ext = Extension(wr=proto_out)
+        try:
+            ext.peer.serve()
+        finally:
+            ext.shutdown()
     finally:
         proto_out.close()
 
