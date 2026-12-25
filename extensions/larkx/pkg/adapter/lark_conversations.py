@@ -256,12 +256,14 @@ class FeishuConversations:
         """
         return self._at_chats_snapshot()[0]
 
-    def mark_read_batch(self, chats, max_unread=None):
-        """Marks chats read up to their last message with bounded concurrency and 429 backoff.
-        Topic groups stay local-only (reported in skipped) while returning latest boundaries so
-        Duomu can advance its local watermark without resurrecting unread counts."""
+    def mark_read_batch(self, chats, max_unread=None, targets=None):
+        """Marks chats read up to the click-time target position (or live tail when untargeted)
+        with bounded concurrency and 429 backoff. Topic groups stay local-only (reported in
+        skipped) while returning latest boundaries so Duomu can advance its local watermark
+        without resurrecting unread counts."""
         marked_set, skipped, failed, boundaries = set(), {}, {}, {}
         max_unread = max_unread or {}
+        targets = targets or {}
         infos = self.chats_now(chats)
         sample = history.read_sample()
         to_write = []
@@ -280,6 +282,35 @@ class FeishuConversations:
                 boundaries[chat] = {**boundary, **sample}
             if info.get("chatMode") == CHAT_TOPICS:
                 skipped[chat] = "话题群不支持"
+            elif chat in targets and isinstance(targets[chat], dict) and (
+                targets[chat].get("position") is not None or targets[chat].get("max_badge") is not None
+            ):
+                target = targets[chat]
+                target_account = target.get("account") or ""
+                if target_account and target_account != self.me:
+                    failed[chat] = "飞书登录账号已变更"
+                elif target.get("position") is not None:
+                    if info.get("lastMessagePosition") is None:
+                        failed[chat] = "飞书没有返回会话末尾位置"
+                    else:
+                        last_pos = int(info["lastMessagePosition"])
+                        write_pos = min(last_pos, int(target["position"]))
+                        read_pos = info.get("readPosition")
+                        if unread_of(info) == 0 or (read_pos is not None and int(read_pos) >= write_pos):
+                            marked_set.add(chat)
+                        else:
+                            to_write.append((chat, write_pos, last_pos))
+                elif boundary is not None and boundary["last_badge"] > int(target["max_badge"]):
+                    failed[chat] = "会话有新的未读消息"
+                elif chat in max_unread and unread_of(info) > max_unread[chat]:
+                    failed[chat] = "会话有新的未读消息"
+                elif unread_of(info) == 0:
+                    marked_set.add(chat)
+                elif info.get("lastMessagePosition") is None:
+                    failed[chat] = "飞书没有返回会话末尾位置"
+                else:
+                    last_pos = int(info["lastMessagePosition"])
+                    to_write.append((chat, last_pos, last_pos))
             elif chat in max_unread and unread_of(info) > max_unread[chat]:
                 failed[chat] = "会话有新的未读消息"
             elif unread_of(info) == 0:
@@ -287,18 +318,19 @@ class FeishuConversations:
             elif info.get("lastMessagePosition") is None:
                 failed[chat] = "飞书没有返回会话末尾位置"
             else:
-                to_write.append((chat, int(info["lastMessagePosition"])))
+                last_pos = int(info["lastMessagePosition"])
+                to_write.append((chat, last_pos, last_pos))
 
         if to_write:
             client = lark_inbox.require_client(self)
 
             def write_one(item):
-                chat, pos = item
+                chat, pos, last_pos = item
                 try:
                     self._write_read_position_with_retry(client, chat, pos)
                 except Exception as e:
-                    return chat, pos, str(e)[:200]
-                return chat, pos, None
+                    return chat, pos, last_pos, str(e)[:200]
+                return chat, pos, last_pos, None
 
             if len(to_write) == 1:
                 results = [write_one(to_write[0])]
@@ -308,19 +340,21 @@ class FeishuConversations:
                     results = list(pool.map(write_one, to_write))
 
             done_sample = history.read_sample()
-            for chat, pos, err in results:
+            for chat, pos, last_pos, err in results:
                 if err is not None:
                     failed[chat] = err
                 else:
                     marked_set.add(chat)
                     if chat in boundaries:
                         b = boundaries[chat]
-                        boundaries[chat] = {
+                        updated = {
                             **b,
                             **done_sample,
                             "position": max(b["position"], pos),
-                            "badge": b["last_badge"],
                         }
+                        if pos >= last_pos:
+                            updated["badge"] = b["last_badge"]
+                        boundaries[chat] = updated
 
         marked = []
         emitted = set()

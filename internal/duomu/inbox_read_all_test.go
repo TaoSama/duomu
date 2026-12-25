@@ -483,3 +483,266 @@ func TestInboxReadAllPreservesPostClickIncomingPush(t *testing.T) {
 		t.Fatalf("post-click incoming push was swallowed or miscounted: unread=%d conv=%+v", got.Unread, got)
 	}
 }
+
+func TestInboxReadAllPinsClickBoundaryWhenUnpushedMessageArrives(t *testing.T) {
+	t.Run("topic_no_preclick_push", func(t *testing.T) {
+		sp, h, _ := newExtTestHub(t)
+		attachReadAllConnector(t, h, map[string]any{"read_back": true}, func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+			switch method {
+			case extproto.MReadMark:
+				// Async response observes LastBadge=17 before push #17 arrives in Duomu.
+				return extproto.ReadMarked{
+					Skipped: map[string]string{"topic_pin": "话题群不支持"},
+					Boundaries: map[string]*extproto.InboxReadBoundary{
+						"topic_pin": {
+							Account: "feishu:u1", Stream: "t", Position: 10, Badge: 15, LastBadge: 17,
+							SampleSource: "proc1", SampledMS: 2000,
+						},
+					},
+				}, nil
+			case extproto.MReadState:
+				return extproto.ReadStates{Chats: map[string]extproto.ChatRead{}}, nil
+			default:
+				return nil, nil
+			}
+		})
+
+		manifest := h.manifest(larkxID)
+		conv, _, err := h.fileIncoming(manifest, incomingMsg{
+			Chat: "topic_pin", ChatKind: "group", ID: "m1", Text: "话题16", At: time.Now(), Live: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.store.appRead(larkxID, map[string]extproto.ChatRead{
+			"topic_pin": {
+				Unread: 1,
+				Boundary: &extproto.InboxReadBoundary{
+					Account: "feishu:u1", Stream: "t", Position: 10, Badge: 15, LastBadge: 16,
+					SampleSource: "proc1", SampledMS: 1000,
+				},
+			},
+		})
+
+		w := httptest.NewRecorder()
+		sp.s.inboxRead(w, httptest.NewRequest(http.MethodPost, "/api/inbox/read-all", strings.NewReader(fmt.Sprintf(`{"ids":[%q]}`, conv.ID))))
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+		}
+		got, _ := h.store.conv(conv.ID)
+		if got.Unread != 1 || got.ReadThrough == nil || got.ReadThrough.Badge != 16 {
+			t.Fatalf("unpushed post-click topic #17 was swallowed: unread=%d through=%+v conv=%+v", got.Unread, got.ReadThrough, got)
+		}
+	})
+
+	t.Run("topic_with_preclick_push", func(t *testing.T) {
+		sp, h, _ := newExtTestHub(t)
+		attachReadAllConnector(t, h, map[string]any{"read_back": true}, func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+			switch method {
+			case extproto.MReadMark:
+				return extproto.ReadMarked{
+					Skipped: map[string]string{"topic_pin2": "话题群不支持"},
+					Boundaries: map[string]*extproto.InboxReadBoundary{
+						"topic_pin2": {
+							Account: "feishu:u1", Stream: "t", Position: 10, Badge: 14, LastBadge: 17,
+							SampleSource: "proc1", SampledMS: 2000,
+						},
+					},
+				}, nil
+			case extproto.MReadState:
+				return extproto.ReadStates{Chats: map[string]extproto.ChatRead{}}, nil
+			default:
+				return nil, nil
+			}
+		})
+
+		manifest := h.manifest(larkxID)
+		now := time.Now()
+		conv, _, err := h.fileIncoming(manifest, incomingMsg{
+			Chat: "topic_pin2", ChatKind: "group", ID: "m1", Text: "旧话题", At: now.Add(-time.Minute), Live: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.store.appRead(larkxID, map[string]extproto.ChatRead{
+			"topic_pin2": {
+				Unread: 1,
+				Boundary: &extproto.InboxReadBoundary{
+					Account: "feishu:u1", Stream: "t", Position: 10, Badge: 14, LastBadge: 15,
+					SampleSource: "proc1", SampledMS: 1000,
+				},
+			},
+		})
+		// One pre-click push (#16) arrives before the user clicks mark-all.
+		if _, _, err := h.fileIncoming(manifest, incomingMsg{
+			Chat: "topic_pin2", ChatKind: "group", ID: "m2", Text: "话题16", At: now, Live: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		w := httptest.NewRecorder()
+		sp.s.inboxRead(w, httptest.NewRequest(http.MethodPost, "/api/inbox/read-all", strings.NewReader(fmt.Sprintf(`{"ids":[%q]}`, conv.ID))))
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+		}
+		got, _ := h.store.conv(conv.ID)
+		if got.Unread != 1 || got.ReadThrough == nil || got.ReadThrough.Badge != 16 {
+			t.Fatalf("unpushed post-click topic #17 was swallowed after pre-click push: unread=%d through=%+v conv=%+v", got.Unread, got.ReadThrough, got)
+		}
+	})
+
+	t.Run("normal_chat_caps_remote_write_and_local_watermark", func(t *testing.T) {
+		sp, h, _ := newExtTestHub(t)
+		var (
+			mu      sync.Mutex
+			gotReq  extproto.ReadChats
+		)
+		tail16 := int64(16)
+		tail17 := int64(17)
+		attachReadAllConnector(t, h, map[string]any{"read_back": true}, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+			switch method {
+			case extproto.MReadMark:
+				var req extproto.ReadChats
+				if err := json.Unmarshal(raw, &req); err != nil {
+					return nil, err
+				}
+				mu.Lock()
+				gotReq = req
+				mu.Unlock()
+				return extproto.ReadMarked{
+					Marked: []string{"dm_pin"},
+					Boundaries: map[string]*extproto.InboxReadBoundary{
+						"dm_pin": {
+							Account: "feishu:u1", Stream: "m", Position: 16, LastPosition: &tail17,
+							Badge: 10, LastBadge: 17, SampleSource: "proc1", SampledMS: 2000,
+						},
+					},
+				}, nil
+			case extproto.MReadState:
+				return extproto.ReadStates{Chats: map[string]extproto.ChatRead{}}, nil
+			default:
+				return nil, nil
+			}
+		})
+
+		manifest := h.manifest(larkxID)
+		conv, _, err := h.fileIncoming(manifest, incomingMsg{
+			Chat: "dm_pin", ChatKind: "dm", ID: "m1", Text: "消息16", At: time.Now(), Live: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.store.appRead(larkxID, map[string]extproto.ChatRead{
+			"dm_pin": {
+				Unread: 6,
+				Boundary: &extproto.InboxReadBoundary{
+					Account: "feishu:u1", Stream: "m", Position: 10, LastPosition: &tail16,
+					Badge: 10, LastBadge: 16, SampleSource: "proc1", SampledMS: 1000,
+				},
+			},
+		})
+
+		w := httptest.NewRecorder()
+		sp.s.inboxRead(w, httptest.NewRequest(http.MethodPost, "/api/inbox/read-all", strings.NewReader(fmt.Sprintf(`{"ids":[%q]}`, conv.ID))))
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+		}
+		mu.Lock()
+		req := gotReq
+		mu.Unlock()
+		if req.MaxUnread["dm_pin"] != 6 {
+			t.Fatalf("expected click-time max_unread=6, got %+v", req.MaxUnread)
+		}
+		if target, ok := req.Targets["dm_pin"]; !ok || target.Position == nil || *target.Position != 16 || target.MaxBadge == nil || *target.MaxBadge != 16 || target.Account != "feishu:u1" {
+			t.Fatalf("expected click-time target {feishu:u1, pos=16, max_badge=16}, got %+v", req.Targets)
+		}
+		got, _ := h.store.conv(conv.ID)
+		if got.Unread != 1 || got.ReadThrough == nil || got.ReadThrough.Badge != 16 {
+			t.Fatalf("unpushed post-click dm #17 was swallowed: unread=%d through=%+v conv=%+v", got.Unread, got.ReadThrough, got)
+		}
+	})
+}
+
+func TestInboxReadAllIndependentPerBatchTimeoutDoesNotTruncateLaterBatches(t *testing.T) {
+	origBatch := extReadMarkBatch
+	origWait := extReadMarkBatchWait
+	extReadMarkBatch = 2
+	extReadMarkBatchWait = 35 * time.Millisecond
+	t.Cleanup(func() {
+		extReadMarkBatch = origBatch
+		extReadMarkBatchWait = origWait
+	})
+
+	sp, h, _ := newExtTestHub(t)
+	var (
+		mu      sync.Mutex
+		batches int
+	)
+	attachReadAllConnector(t, h, map[string]any{"read_back": true}, func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+		switch method {
+		case extproto.MReadMark:
+			var req extproto.ReadChats
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, err
+			}
+			mu.Lock()
+			batches++
+			n := batches
+			mu.Unlock()
+			if n == 1 {
+				// Batch 1 exhausts its own per-batch timeout.
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			// Batches 2 & 3 take 25ms each (total elapsed > 85ms > 2x batch timeout),
+			// each completing within its own independent 35ms batch timeout.
+			select {
+			case <-time.After(25 * time.Millisecond):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return extproto.ReadMarked{Marked: req.Chats}, nil
+		case extproto.MReadState:
+			return extproto.ReadStates{Chats: map[string]extproto.ChatRead{}}, nil
+		default:
+			return nil, nil
+		}
+	})
+
+	manifest := h.manifest(larkxID)
+	now := time.Now()
+	ids := make([]string, 0, 6)
+	for i := 0; i < 6; i++ {
+		c, _, err := h.fileIncoming(manifest, incomingMsg{
+			Chat: fmt.Sprintf("b%d", i), ChatKind: "dm", ID: fmt.Sprintf("m%d", i), Text: "hi", At: now, Live: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, c.ID)
+	}
+
+	raw, _ := json.Marshal(map[string]any{"ids": ids})
+	w := httptest.NewRecorder()
+	sp.s.inboxRead(w, httptest.NewRequest(http.MethodPost, "/api/inbox/read-all", strings.NewReader(string(raw))))
+	if w.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 because batch 1 timed out, got %d: %s", w.Code, w.Body.String())
+	}
+	mu.Lock()
+	gotBatches := batches
+	mu.Unlock()
+	if gotBatches != 3 {
+		t.Fatalf("expected all 3 batches to run independently, got %d", gotBatches)
+	}
+	var resp struct {
+		Read       int `json:"read"`
+		Synced     int `json:"synced"`
+		SyncFailed int `json:"sync_failed"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Read != 6 || resp.Synced != 4 || resp.SyncFailed != 2 {
+		t.Fatalf("unexpected response: %+v (%s)", resp, w.Body.String())
+	}
+}

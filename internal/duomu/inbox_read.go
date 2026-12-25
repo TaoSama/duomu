@@ -88,13 +88,12 @@ const (
 )
 
 var (
-	extReadEvery           = 30 * time.Second
-	extReadFirst           = 5 * time.Second // after a start, once it has signed in
-	extReadSyncBudget      = 15 * time.Second
-	extReadMarkBatch       = 30               // chats per connector.read.mark RPC
-	extReadMarkBatchWait   = 25 * time.Second // per-batch timeout for connector.read.mark
-	inboxReadAllSyncBudget = 45 * time.Second // overall sync budget for POST /api/inbox/read-all
-	markReadReconcileTTL   = 90 * time.Second // max age for pending local mark-read reconciliation
+	extReadEvery         = 30 * time.Second
+	extReadFirst         = 5 * time.Second // after a start, once it has signed in
+	extReadSyncBudget    = 15 * time.Second
+	extReadMarkBatch     = 30               // chats per connector.read.mark RPC
+	extReadMarkBatchWait = 25 * time.Second // independent per-batch timeout for connector.read.mark
+	markReadReconcileTTL = 90 * time.Second // max age for pending local mark-read reconciliation
 )
 
 func (r *extRun) acquireReadSync(ctx context.Context) (func(), bool) {
@@ -330,7 +329,7 @@ func (st *extStore) appRead(ext string, counts map[string]extproto.ChatRead) {
 			c.AtMe = atMe
 		}
 		if hasPending {
-			c.applyMarkReadThrough(st.pushSeq[c.ID], pending.seq)
+			c.applyMarkReadThrough(st.pushSeq[c.ID], pending)
 			changed = changed || c.Unread != before.Unread || c.ReadBase != before.ReadBase ||
 				c.AtMe != before.AtMe || !sameInboxPosition(c.ReadThrough, before.ReadThrough)
 		}
@@ -377,7 +376,9 @@ func (s *Server) inboxReadAll(w http.ResponseWriter, r *http.Request, ids []stri
 	var docTasks []pendingDocReadTask
 	byExtChats := map[string][]string{}
 	byExtReconcile := map[string][]string{}
-	byExtSeqs := map[string]map[string]uint64{}
+	byExtMaxUnread := map[string]map[string]int{}
+	byExtTargets := map[string]map[string]extproto.ReadTarget{}
+	byExtPending := map[string]map[string]pendingMarkRead{}
 
 	n, localFailed := 0, 0
 	for _, id := range ids {
@@ -401,19 +402,32 @@ func (s *Server) inboxReadAll(w http.ResponseWriter, r *http.Request, ids []stri
 			}
 			continue
 		}
-		c, had, needsReconcile, markSeq, ok := s.ext.store.markConvRead(id)
+		plan, ok := s.ext.store.markConvRead(id)
 		if !ok {
 			localFailed++
 			continue
 		}
 		n++
-		if had {
+		if plan.had {
+			c := plan.conv
 			byExtChats[c.Ext] = append(byExtChats[c.Ext], c.Chat)
-			if byExtSeqs[c.Ext] == nil {
-				byExtSeqs[c.Ext] = map[string]uint64{}
+			if plan.hasMaxUnread {
+				if byExtMaxUnread[c.Ext] == nil {
+					byExtMaxUnread[c.Ext] = map[string]int{}
+				}
+				byExtMaxUnread[c.Ext][c.Chat] = plan.maxUnread
 			}
-			byExtSeqs[c.Ext][c.Chat] = markSeq
-			if needsReconcile {
+			if plan.hasTarget {
+				if byExtTargets[c.Ext] == nil {
+					byExtTargets[c.Ext] = map[string]extproto.ReadTarget{}
+				}
+				byExtTargets[c.Ext][c.Chat] = plan.target
+			}
+			if plan.needsReconcile {
+				if byExtPending[c.Ext] == nil {
+					byExtPending[c.Ext] = map[string]pendingMarkRead{}
+				}
+				byExtPending[c.Ext][c.Chat] = plan.pending
 				byExtReconcile[c.Ext] = append(byExtReconcile[c.Ext], c.Chat)
 			}
 		}
@@ -422,8 +436,9 @@ func (s *Server) inboxReadAll(w http.ResponseWriter, r *http.Request, ids []stri
 		s.ext.store.notifyPending()
 	}
 
-	syncCtx, cancel := context.WithTimeout(r.Context(), inboxReadAllSyncBudget)
-	defer cancel()
+	// Each document call and each chat batch owns its own per-batch timeout;
+	// do not impose a shared cross-batch timeout that truncates later batches.
+	syncCtx := r.Context()
 
 	var (
 		wg         sync.WaitGroup
@@ -450,9 +465,9 @@ func (s *Server) inboxReadAll(w http.ResponseWriter, r *http.Request, ids []stri
 		go func() {
 			defer wg.Done()
 			for ext, chats := range byExtChats {
-				seqs := byExtSeqs[ext]
+				pending := byExtPending[ext]
 				if run := s.ext.readBackRun(ext); run != nil {
-					res := run.markReadSync(syncCtx, chats, nil, seqs)
+					res := run.markReadSync(syncCtx, chats, byExtMaxUnread[ext], byExtTargets[ext], pending)
 					mu.Lock()
 					synced += res.Synced
 					localOnly += res.Skipped
@@ -462,7 +477,7 @@ func (s *Server) inboxReadAll(w http.ResponseWriter, r *http.Request, ids []stri
 				}
 				if ext == larkxID && len(byExtReconcile[ext]) > 0 {
 					if run := s.ext.run(ext); run != nil {
-						run.snapshotMarkReadBoundaries(syncCtx, byExtReconcile[ext], seqs)
+						run.snapshotMarkReadBoundaries(syncCtx, byExtReconcile[ext], pending)
 					}
 				}
 			}
@@ -538,24 +553,41 @@ func (s *Server) syncLarkDocsRead(ctx context.Context, tasks []pendingDocReadTas
 // mark failed (missing conversation or storage error).
 func (h *extHost) readConvs(ids []string) (marked []string, failed []string) {
 	byExt := map[string][]string{}
-	byExtSeqs := map[string]map[string]uint64{}
+	byExtMaxUnread := map[string]map[string]int{}
+	byExtTargets := map[string]map[string]extproto.ReadTarget{}
+	byExtPending := map[string]map[string]pendingMarkRead{}
 	for _, id := range ids {
-		c, had, _, markSeq, ok := h.store.markConvRead(id)
+		plan, ok := h.store.markConvRead(id)
 		if !ok {
 			failed = append(failed, id)
 			continue
 		}
 		marked = append(marked, id)
-		if had {
+		if plan.had {
+			c := plan.conv
 			byExt[c.Ext] = append(byExt[c.Ext], c.Chat)
-			if byExtSeqs[c.Ext] == nil {
-				byExtSeqs[c.Ext] = map[string]uint64{}
+			if plan.hasMaxUnread {
+				if byExtMaxUnread[c.Ext] == nil {
+					byExtMaxUnread[c.Ext] = map[string]int{}
+				}
+				byExtMaxUnread[c.Ext][c.Chat] = plan.maxUnread
 			}
-			byExtSeqs[c.Ext][c.Chat] = markSeq
+			if plan.hasTarget {
+				if byExtTargets[c.Ext] == nil {
+					byExtTargets[c.Ext] = map[string]extproto.ReadTarget{}
+				}
+				byExtTargets[c.Ext][c.Chat] = plan.target
+			}
+			if plan.needsReconcile {
+				if byExtPending[c.Ext] == nil {
+					byExtPending[c.Ext] = map[string]pendingMarkRead{}
+				}
+				byExtPending[c.Ext][c.Chat] = plan.pending
+			}
 		}
 	}
 	for ext, chats := range byExt {
-		h.readBackWithSeqs(ext, chats, nil, byExtSeqs[ext])
+		h.readBackWithPlans(ext, chats, byExtMaxUnread[ext], byExtTargets[ext], byExtPending[ext])
 	}
 	return marked, failed
 }
@@ -569,16 +601,12 @@ func (h *extHost) readBackRun(ext string) *extRun {
 }
 
 func (h *extHost) readBack(ext string, chats []string, maxUnread map[string]int) {
-	h.readBackWithSeqs(ext, chats, maxUnread, nil)
+	h.readBackWithPlans(ext, chats, maxUnread, nil, nil)
 }
 
-func (h *extHost) readBackWithSeqs(ext string, chats []string, maxUnread map[string]int, seqs map[string]uint64) {
+func (h *extHost) readBackWithPlans(ext string, chats []string, maxUnread map[string]int, targets map[string]extproto.ReadTarget, pending map[string]pendingMarkRead) {
 	if r := h.readBackRun(ext); r != nil {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), inboxReadAllSyncBudget)
-			defer cancel()
-			r.markReadSync(ctx, chats, maxUnread, seqs)
-		}()
+		go r.markReadSync(context.Background(), chats, maxUnread, targets, pending)
 	}
 }
 
@@ -599,37 +627,41 @@ func (r *extRun) markReadThrough(c InboxConv, position int64) {
 
 // snapshotMarkReadBoundaries pulls read-only boundaries for local-only marks
 // (when read-back is off) so the next periodic sync does not resurrect unread.
-func (r *extRun) snapshotMarkReadBoundaries(ctx context.Context, chats []string, seqs map[string]uint64) {
+func (r *extRun) snapshotMarkReadBoundaries(ctx context.Context, chats []string, pending map[string]pendingMarkRead) {
 	if !r.man.has(capRead) || !r.running() || !r.signedIn() || len(chats) == 0 {
 		return
 	}
-	snapCtx, cancel := context.WithTimeout(ctx, min(5*time.Second, extReadMarkBatchWait))
-	defer cancel()
+	batchWait := min(5*time.Second, extReadMarkBatchWait)
 	for part := range slices.Chunk(chats, extReadBatch) {
-		if snapCtx.Err() != nil {
+		if ctx.Err() != nil {
 			return
 		}
+		snapCtx, cancel := context.WithTimeout(ctx, batchWait)
 		var res extproto.ReadStates
-		if err := r.call(snapCtx, extproto.MReadState, extproto.ReadChats{Contribution: r.man.Contributes.Connector.ID, Chats: part}, &res); err != nil {
+		err := r.call(snapCtx, extproto.MReadState, extproto.ReadChats{Contribution: r.man.Contributes.Connector.ID, Chats: part}, &res)
+		cancel()
+		if err != nil {
 			log.Printf("ext %s: snapshot read boundaries: %v", r.man.ID, err)
-			return
+			continue
 		}
 		for chat, cr := range res.Chats {
 			if cr.Boundary != nil {
-				seq, hasSeq := uint64(0), false
-				if seqs != nil {
-					seq, hasSeq = seqs[chat]
+				var p *pendingMarkRead
+				if v, ok := pending[chat]; ok {
+					vCopy := v
+					p = &vCopy
 				}
-				r.h.store.reconcileMarkRead(r.man.ID, chat, cr.Boundary, seq, hasSeq)
+				r.h.store.reconcileMarkRead(r.man.ID, chat, cr.Boundary, p)
 			}
 		}
 	}
 }
 
-// markReadSync tells the app in bounded batches with per-batch timeouts,
-// reconciling returned boundaries immediately so skipped or failed chats do not
-// resurrect in Duomu. A failed batch never truncates later batches.
-func (r *extRun) markReadSync(ctx context.Context, chats []string, maxUnread map[string]int, seqs map[string]uint64) readBackSummary {
+// markReadSync tells the app in bounded batches where each batch has its own
+// independent timeout budget, reconciling returned boundaries immediately so
+// skipped or failed chats do not resurrect in Duomu. A failed batch never
+// truncates later batches.
+func (r *extRun) markReadSync(ctx context.Context, chats []string, maxUnread map[string]int, targets map[string]extproto.ReadTarget, pending map[string]pendingMarkRead) readBackSummary {
 	summary := readBackSummary{Failed: map[string]string{}}
 	if !r.running() || len(chats) == 0 {
 		for _, chat := range chats {
@@ -645,7 +677,7 @@ func (r *extRun) markReadSync(ctx context.Context, chats []string, maxUnread map
 	for part := range slices.Chunk(chats, batchSize) {
 		if ctx.Err() != nil {
 			for _, chat := range part {
-				summary.Failed[chat] = "同步超时"
+				summary.Failed[chat] = "同步已取消"
 			}
 			continue
 		}
@@ -660,12 +692,24 @@ func (r *extRun) markReadSync(ctx context.Context, chats []string, maxUnread map
 				}
 			}
 		}
+		var partTargets map[string]extproto.ReadTarget
+		if len(targets) > 0 {
+			for _, chat := range part {
+				if tgt, ok := targets[chat]; ok {
+					if partTargets == nil {
+						partTargets = map[string]extproto.ReadTarget{}
+					}
+					partTargets[chat] = tgt
+				}
+			}
+		}
 		batchCtx, cancel := context.WithTimeout(ctx, extReadMarkBatchWait)
 		var res extproto.ReadMarked
 		err := r.call(batchCtx, extproto.MReadMark, extproto.ReadChats{
 			Contribution: r.man.Contributes.Connector.ID,
 			Chats:        part,
 			MaxUnread:    partMax,
+			Targets:      partTargets,
 		}, &res)
 		cancel()
 		if err != nil {
@@ -676,11 +720,12 @@ func (r *extRun) markReadSync(ctx context.Context, chats []string, maxUnread map
 			continue
 		}
 		for chat, b := range res.Boundaries {
-			seq, hasSeq := uint64(0), false
-			if seqs != nil {
-				seq, hasSeq = seqs[chat]
+			var p *pendingMarkRead
+			if v, ok := pending[chat]; ok {
+				vCopy := v
+				p = &vCopy
 			}
-			r.h.store.reconcileMarkRead(r.man.ID, chat, b, seq, hasSeq)
+			r.h.store.reconcileMarkRead(r.man.ID, chat, b, p)
 		}
 		summary.Synced += len(res.Marked)
 		allMarked = append(allMarked, res.Marked...)
@@ -705,7 +750,5 @@ func (r *extRun) markReadSync(ctx context.Context, chats []string, maxUnread map
 
 // markRead tells the app; its next report shows what took.
 func (r *extRun) markRead(chats []string, maxUnread map[string]int) {
-	ctx, cancel := context.WithTimeout(context.Background(), inboxReadAllSyncBudget)
-	defer cancel()
-	r.markReadSync(ctx, chats, maxUnread, nil)
+	r.markReadSync(context.Background(), chats, maxUnread, nil, nil)
 }

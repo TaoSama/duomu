@@ -148,6 +148,69 @@ class MarkReadBatchTest(unittest.TestCase):
         self.assertEqual(marked, ["202"])
         self.assertEqual(set(failed), {"201", "203"})
 
+    def test_target_position_caps_write_and_preserves_post_click_message(self):
+        chats = {
+            "301": {
+                "chatMode": 1,
+                "lastMessagePosition": 17,
+                "readPosition": 10,
+                "lastMessagePositionBadgeCount": 17,
+                "readPositionBadgeCount": 10,
+            },
+            "302": {
+                "chatMode": 1,
+                "lastMessagePosition": 20,
+                "readPosition": 18,
+                "lastMessagePositionBadgeCount": 20,
+                "readPositionBadgeCount": 18,
+            },
+            "303": {
+                "chatMode": 1,
+                "lastMessagePosition": 17,
+                "readPosition": 10,
+                "lastMessagePositionBadgeCount": 17,
+                "readPositionBadgeCount": 10,
+            },
+            "304": {
+                "chatMode": 1,
+                "lastMessagePosition": 17,
+                "readPosition": 11,
+                "lastMessagePositionBadgeCount": 17,
+                "readPositionBadgeCount": 11,
+            },
+        }
+        written = {}
+
+        def post(packet):
+            _, request, _ = U.gateway.resolve_cmd("messages.PutReadMessagesRequest")
+            read = U.gateway.response_to_dict(request, packet.payload)
+            written[read["chatId"]] = int(read["maxPosition"])
+            return _ok_packet(int(read["maxPosition"]))
+
+        f = _make_feishu(chats, post)
+        res = f.mark_read_batch(
+            ["301", "302", "303", "304"],
+            max_unread={"301": 6, "302": 2, "303": 6, "304": 6},
+            targets={
+                "301": {"account": "123", "position": 16, "max_badge": 16},
+                "302": {"account": "123", "position": 16, "max_badge": 16},
+                "303": {"account": "other-account", "position": 16, "max_badge": 16},
+                # 304 has max_badge=16 (no exact position); mobile read moved readPosition to 11
+                # while post-click msg #17 arrived so unread_of(info) is still 6, but last_badge=17 > 16!
+                "304": {"account": "123", "max_badge": 16},
+            },
+        )
+        # 301 must write click-time position 16 (not live tail 17); 304 must refuse to write 17.
+        self.assertEqual(written, {"301": 16})
+        self.assertEqual(res["marked"], ["301", "302"])
+        self.assertIn("303", res["failed"])
+        self.assertEqual(res["failed"]["304"], "会话有新的未读消息")
+        b301 = res["boundaries"]["301"]
+        self.assertEqual(b301["position"], 16)
+        self.assertEqual(b301["last_position"], 17)
+        self.assertEqual(b301["last_badge"], 17)
+        self.assertLess(b301["badge"], 17, "partial write must not claim post-click badge 17 was read")
+
 
 if __name__ == "__main__":
     unittest.main()

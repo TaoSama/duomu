@@ -109,7 +109,11 @@ func (c *InboxConv) markRead() {
 	if source := c.ReadSource; source != nil {
 		// Push counts may include replies or duplicate badge events. Only the
 		// source's confirmed badge tail can become a durable absolute position.
-		c.advanceInboxRead(extproto.InboxPosition{Stream: source.Stream, Position: -1, Badge: source.LastBadge})
+		pos := int64(-1)
+		if source.LastPosition != nil {
+			pos = *source.LastPosition
+		}
+		c.advanceInboxRead(extproto.InboxPosition{Stream: source.Stream, Position: pos, Badge: source.LastBadge})
 	}
 	c.Unread, c.AtMe, c.ReadBase = 0, false, c.AppUnread
 }
@@ -261,8 +265,23 @@ type InboxMsg struct {
 }
 
 type pendingMarkRead struct {
-	seq uint64
-	at  time.Time
+	seq         uint64
+	at          time.Time
+	hasMaxBadge bool
+	maxBadge    int64
+	account     string
+	stream      string
+}
+
+type markReadPlan struct {
+	conv           InboxConv
+	had            bool
+	needsReconcile bool
+	pending        pendingMarkRead
+	hasMaxUnread   bool
+	maxUnread      int
+	hasTarget      bool
+	target         extproto.ReadTarget
 }
 
 type extStore struct {
@@ -387,9 +406,10 @@ func (st *extStore) clearPendingRead(id string) {
 	st.mu.Unlock()
 }
 
-// markConvRead marks one conversation read locally and records a reconciliation
-// watermark whenever the stored ReadSource is missing or behind recent pushes.
-func (st *extStore) markConvRead(id string) (conv InboxConv, had bool, needsReconcile bool, markSeq uint64, ok bool) {
+// markConvRead marks one conversation read locally and captures the click-time
+// source boundary so remote write-back and async reconciliation never swallow
+// messages that arrive after the click.
+func (st *extStore) markConvRead(id string) (markReadPlan, bool) {
 	var notify bool
 	defer func() {
 		if notify {
@@ -400,54 +420,97 @@ func (st *extStore) markConvRead(id string) (conv InboxConv, had bool, needsReco
 	defer st.mu.Unlock()
 	current := st.conversationLocked(id)
 	if current == nil {
-		return InboxConv{}, false, false, 0, false
+		return markReadPlan{}, false
 	}
 	before := *current
 	c := before
-	had = c.Unread > 0 || c.AppUnread > 0
+	had := c.Unread > 0 || c.AppUnread > 0
+	plan := markReadPlan{had: had}
 	if had && c.Ext == larkxID && c.Kind != "doc" {
-		needsReconcile = c.ReadSource == nil || c.AppUnread > inboxSourceUnread(c.ReadSource, nil)
+		if source := c.ReadSource; source != nil {
+			confirmed := inboxSourceUnread(source, nil)
+			pushDelta := max(0, c.AppUnread-confirmed)
+			maxBadge := source.LastBadge + int64(pushDelta)
+			plan.hasMaxUnread = true
+			plan.maxUnread = c.AppUnread
+			if source.Stream == "m" {
+				plan.hasTarget = true
+				plan.target = extproto.ReadTarget{Account: source.Account, MaxBadge: &maxBadge}
+				if pushDelta == 0 && source.LastPosition != nil {
+					pos := *source.LastPosition
+					plan.target.Position = &pos
+				}
+			}
+			if pushDelta > 0 {
+				plan.needsReconcile = true
+				plan.pending = pendingMarkRead{
+					at:          time.Now(),
+					hasMaxBadge: true,
+					maxBadge:    maxBadge,
+					account:     source.Account,
+					stream:      source.Stream,
+				}
+			}
+		} else {
+			plan.needsReconcile = true
+			plan.pending = pendingMarkRead{at: time.Now()}
+		}
 	}
 	c.markRead()
 	if err := putInboxConv(st.db, &c); err != nil {
 		log.Printf("ext: save conversation: %v", err)
-		return before, false, false, 0, false
+		return markReadPlan{conv: before}, false
 	}
 	st.convs[c.ID] = &c
-	markSeq = st.pushSeq[c.ID]
-	if needsReconcile {
+	plan.conv = c
+	if plan.needsReconcile {
+		plan.pending.seq = st.pushSeq[c.ID]
 		if st.pendingRead == nil {
 			st.pendingRead = map[string]pendingMarkRead{}
 		}
-		st.pendingRead[c.ID] = pendingMarkRead{seq: markSeq, at: time.Now()}
+		st.pendingRead[c.ID] = plan.pending
+	} else {
+		delete(st.pendingRead, c.ID)
 	}
 	notify = larkPendingMaybeDiffers(&before, &c)
-	return c, had, needsReconcile, markSeq, true
+	return plan, true
 }
 
 // applyMarkReadThrough advances c.ReadThrough to cover the newly observed source
-// boundary while preserving any incoming pushes that arrived after markSeq.
-func (c *InboxConv) applyMarkReadThrough(curPushSeq, markSeq uint64) {
+// boundary while staying capped to the click-time boundary ceiling and preserving
+// any incoming pushes that arrived after pending.seq.
+func (c *InboxConv) applyMarkReadThrough(curPushSeq uint64, pending pendingMarkRead) {
 	source := c.ReadSource
 	if source == nil {
-		if curPushSeq == markSeq {
+		if !pending.hasMaxBadge && curPushSeq <= pending.seq {
 			c.markRead()
 		}
 		return
 	}
-	if curPushSeq <= markSeq {
-		c.markRead()
-		return
+	if pending.hasMaxBadge {
+		if pending.account != "" && source.Account != pending.account {
+			return
+		}
+		if pending.stream != "" && source.Stream != pending.stream {
+			return
+		}
 	}
-	delta := int64(curPushSeq - markSeq)
-	targetBadge := max(int64(0), source.LastBadge-delta)
+	targetBadge := source.LastBadge
+	if pending.hasMaxBadge {
+		targetBadge = min(targetBadge, pending.maxBadge)
+	}
+	if curPushSeq > pending.seq {
+		delta := int64(curPushSeq - pending.seq)
+		targetBadge = min(targetBadge, max(int64(0), source.LastBadge-delta))
+	}
 	c.advanceInboxRead(extproto.InboxPosition{Stream: source.Stream, Position: -1, Badge: targetBadge})
 }
 
-// reconcileMarkRead applies a source boundary sampled at mark-read time so
+// reconcileMarkRead applies a source boundary sampled during mark-read so
 // subsequent periodic syncRead calls do not resurrect conversations whose
-// external read-back was skipped (topic groups), disabled, or temporarily failed.
-func (st *extStore) reconcileMarkRead(ext, chat string, boundary *extproto.InboxReadBoundary, markSeq uint64, hasSeq bool) {
+// external read-back was skipped (topic groups), disabled, or temporarily failed,
+// without ever advancing ReadThrough past the click-time ceiling.
+func (st *extStore) reconcileMarkRead(ext, chat string, boundary *extproto.InboxReadBoundary, pending *pendingMarkRead) {
 	if boundary == nil {
 		return
 	}
@@ -463,15 +526,15 @@ func (st *extStore) reconcileMarkRead(ext, chat string, boundary *extproto.Inbox
 	if c == nil {
 		return
 	}
-	if hasSeq {
-		if pending, ok := st.pendingRead[c.ID]; ok && pending.seq <= markSeq {
+	if pending != nil {
+		if cur, ok := st.pendingRead[c.ID]; ok && cur.seq <= pending.seq {
 			delete(st.pendingRead, c.ID)
 		}
 	}
 	before := *c
 	changed := c.observeInboxRead(boundary)
-	if hasSeq {
-		c.applyMarkReadThrough(st.pushSeq[c.ID], markSeq)
+	if pending != nil {
+		c.applyMarkReadThrough(st.pushSeq[c.ID], *pending)
 	}
 	changed = changed || c.Unread != before.Unread || c.AppUnread != before.AppUnread ||
 		c.ReadBase != before.ReadBase || c.AtMe != before.AtMe ||

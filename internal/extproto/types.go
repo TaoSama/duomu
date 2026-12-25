@@ -693,11 +693,20 @@ const MReadState = "connector.read.state"
 // MReadMark marks chats read in the chat app.
 const MReadMark = "connector.read.mark"
 
+// ReadTarget pins connector.read.mark for one chat to the source boundary
+// known when the user acted, so messages arriving afterward are not marked read.
+type ReadTarget struct {
+	Account  string `json:"account,omitempty"`
+	Position *int64 `json:"position,omitempty"`
+	MaxBadge *int64 `json:"max_badge,omitempty"`
+}
+
 // ReadChats is the params of connector.read.state and connector.read.mark.
 type ReadChats struct {
-	Contribution string         `json:"contribution,omitempty"`
-	Chats        []string       `json:"chats"`
-	MaxUnread    map[string]int `json:"max_unread,omitempty"` // mark only: skip chats with more unread messages
+	Contribution string                `json:"contribution,omitempty"`
+	Chats        []string              `json:"chats"`
+	MaxUnread    map[string]int        `json:"max_unread,omitempty"` // mark only: skip chats with more unread messages
+	Targets      map[string]ReadTarget `json:"targets,omitempty"`    // mark only: cap write-back to click-time position
 }
 
 // MReadThrough marks only the messages up to a verified position in a chat.

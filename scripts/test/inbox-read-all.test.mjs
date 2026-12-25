@@ -125,3 +125,218 @@ for (const [lang, wantLocal, wantPartial, wantPartialLocal] of [
     assert.deepEqual(partialLocal.toasts, [{ msg: wantPartialLocal, tone: "attn" }]);
   });
 }
+
+test("markInboxShownRead clears open detail inboxUnread anchor, mention jump, read tracker, and cached details", async () => {
+  const app = readAppSource();
+  const i18n = loadI18n("zh");
+  const cur = "larkx:1";
+  const convs = [
+    {
+      id: "larkx:1",
+      kind: "group",
+      ext: "larkx",
+      label: "飞书",
+      unread: 2,
+      at_me: true,
+      app_unread: 2,
+      read_base: 0,
+      read_source: { account: "u1", stream: "m", position: 10, badge: 10, last_badge: 12 },
+    },
+    { id: "larkx:2", kind: "dm", ext: "larkx", label: "飞书", unread: 1 },
+  ];
+  const latestConvs = [
+    {
+      id: "larkx:1",
+      kind: "group",
+      ext: "larkx",
+      label: "飞书",
+      unread: 0,
+      at_me: false,
+      app_unread: 2,
+      read_base: 2,
+      read_source: { account: "u1", stream: "m", position: 10, badge: 10, last_badge: 12 },
+      read_through: { stream: "m", position: 12, badge: 12 },
+    },
+    { id: "larkx:2", kind: "dm", ext: "larkx", label: "飞书", unread: 0, at_me: false },
+  ];
+  const inbox = { convs, read_back: { larkx: true }, doc_read_back: true };
+  let resetCalls = 0;
+  let syncJumpCalls = 0;
+  const cancelledReads = [];
+  const inboxDetails = new Map([
+    ["larkx:1", { detail: { conv: convs[0] } }],
+    ["larkx:2", { detail: { conv: convs[1] } }],
+    ["larkx:other", { detail: { conv: { id: "larkx:other" } } }],
+  ]);
+  const ctx = {
+    globalThis: { DuomuI18n: i18n },
+    autoData: { inbox },
+    inboxCur: cur,
+    inboxCfgOpen: false,
+    inboxPreview: null,
+    inboxOlder: null,
+    inboxMode: "reply",
+    inboxDraft: null,
+    inboxInput: "",
+    activeInboxLink: null,
+    inboxTopicContext: "",
+    inboxSentBanner: "",
+    store: { get: () => "" },
+    sendShortcut: () => "enter",
+    workbenchInbox: () => false,
+    inboxLark: { opts: () => ({ topicFilter: "all" }) },
+    inboxDetails,
+    inboxDetail: { conv: { ...convs[0] }, msgs: [{ id: "m1" }, { id: "m2" }] },
+    inboxUnread: {
+      conv: cur,
+      anchorId: "m1",
+      count: 2,
+      exact: true,
+      jump: true,
+      mentionId: "m1",
+      mentionMore: false,
+      atMe: true,
+    },
+    inboxList: { present: (r) => r, cancelRead: (id) => cancelledReads.push(id) },
+    shownInboxConvs: (r) => r.convs,
+    ask: async () => true,
+    api: async () => ({ read: 2, synced: 2, local_only: 0 }),
+    busy() {},
+    toast() {},
+    fetchAuto: async () => {
+      ctx.autoData.inbox = { ...inbox, convs: latestConvs };
+      return ctx.autoData.inbox;
+    },
+    resetInboxReads: () => { resetCalls++; },
+    syncConvJumps: () => { syncJumpCalls++; },
+    inboxOpen: () => true,
+    drawAuto() {},
+  };
+  const markFn = vm.runInNewContext(
+    app.slice(
+      app.indexOf("  async function markInboxShownRead("),
+      app.indexOf("  function handleInboxToolbar("),
+    ) + "\nmarkInboxShownRead",
+    ctx,
+  );
+  const optsFn = vm.runInNewContext(
+    app.slice(
+      app.indexOf("  function inboxDetailOpts("),
+      app.indexOf("  const inboxBottomDistance ="),
+    ) + "\ninboxDetailOpts",
+    ctx,
+  );
+
+  // Before mark-all: detail opts show 2 unread and @ jump.
+  const before = optsFn();
+  assert.equal(before.unreadAnchor, "m1");
+  assert.equal(before.unreadCount, 2);
+  assert.equal(before.mentionJump, true);
+
+  await markFn({});
+
+  // After mark-all: detail read progress, unread anchor, mention jump, and cache are cleared.
+  assert.equal(ctx.inboxUnread, null);
+  assert.equal(ctx.inboxDetail.conv.unread, 0);
+  assert.equal(ctx.inboxDetail.conv.at_me, false);
+  assert.equal(ctx.inboxDetail.conv.read_base, 2);
+  assert.equal(ctx.inboxDetail.conv.read_through?.badge, 12);
+  assert.equal(inboxDetails.has("larkx:1"), false);
+  assert.equal(inboxDetails.has("larkx:2"), false);
+  assert.equal(inboxDetails.has("larkx:other"), true);
+  assert.equal(resetCalls, 1);
+  assert.ok(syncJumpCalls >= 1);
+  assert.deepEqual(cancelledReads, ["larkx:1", "larkx:2"]);
+
+  const after = optsFn();
+  assert.equal(after.unreadAnchor, "");
+  assert.equal(after.unreadCount, 0);
+  assert.equal(after.mentionJump, false);
+});
+
+test("markInboxShownRead advances open detail inboxUnread when a newer message remains unread", async () => {
+  const app = readAppSource();
+  const i18n = loadI18n("zh");
+  const cur = "larkx:1";
+  const convs = [
+    {
+      id: "larkx:1",
+      kind: "group",
+      ext: "larkx",
+      label: "飞书",
+      unread: 2,
+      at_me: true,
+      app_unread: 2,
+      read_base: 0,
+      read_source: { account: "u1", stream: "m", position: 10, badge: 10, last_badge: 12 },
+    },
+  ];
+  const latestConvs = [
+    {
+      id: "larkx:1",
+      kind: "group",
+      ext: "larkx",
+      label: "飞书",
+      unread: 1,
+      at_me: false,
+      app_unread: 3,
+      read_base: 2,
+      read_source: { account: "u1", stream: "m", position: 10, badge: 10, last_badge: 13 },
+      read_through: { stream: "m", position: 12, badge: 12 },
+    },
+  ];
+  const inbox = { convs, read_back: { larkx: true }, doc_read_back: true };
+  let resolved = 0;
+  const ctx = {
+    globalThis: { DuomuI18n: i18n },
+    autoData: { inbox },
+    inboxCur: cur,
+    inboxDetail: { conv: { ...convs[0] }, msgs: [{ id: "m1" }, { id: "m2" }, { id: "m3" }] },
+    inboxUnread: {
+      conv: cur,
+      anchorId: "m1",
+      count: 2,
+      exact: true,
+      jump: true,
+      mentionId: "m1",
+      mentionMore: false,
+      atMe: true,
+    },
+    inboxList: { present: (r) => r },
+    shownInboxConvs: (r) => r.convs,
+    ask: async () => true,
+    api: async () => ({ read: 1, synced: 1, local_only: 0 }),
+    busy() {},
+    toast() {},
+    fetchAuto: async () => {
+      ctx.autoData.inbox = { ...inbox, convs: latestConvs };
+      return ctx.autoData.inbox;
+    },
+    resolveInboxUnread: (detail) => {
+      resolved++;
+      ctx.inboxUnread.anchorId = "m3";
+      ctx.inboxUnread.mentionId = "";
+      ctx.inboxUnread.mentionMore = false;
+      ctx.inboxUnread.exact = true;
+    },
+    resetInboxReads() {},
+    syncConvJumps() {},
+    inboxOpen: () => true,
+    drawAuto() {},
+  };
+  const markFn = vm.runInNewContext(
+    app.slice(
+      app.indexOf("  async function markInboxShownRead("),
+      app.indexOf("  function handleInboxToolbar("),
+    ) + "\nmarkInboxShownRead",
+    ctx,
+  );
+  await markFn({});
+  assert.equal(resolved, 1);
+  assert.equal(ctx.inboxDetail.conv.unread, 1);
+  assert.equal(ctx.inboxDetail.conv.at_me, false);
+  assert.equal(ctx.inboxUnread.count, 1);
+  assert.equal(ctx.inboxUnread.anchorId, "m3");
+  assert.equal(ctx.inboxUnread.mentionId, "");
+  assert.equal(ctx.inboxUnread.atMe, false);
+});
