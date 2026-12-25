@@ -247,10 +247,13 @@ duomuApp.register(function* (shared) {
     }
   }
 
-  function buildFailoverView() {
+  function buildFailoverView(startupCancelledView) {
     const fallback = shared.sup?.router?.fallback;
     const recovery = globalThis.duomuRouterRecovery;
     if (!fallback || !recovery?.failoverBar) return { fallback: null, failoverView: null };
+    if (startupCancelledView && ["switching", "rotating_same_alias"].includes(fallback.phase)) {
+      return { fallback, failoverView: null };
+    }
     const view = recovery.failoverBar(fallback, { esc, ico: (n) => (0, shared.ico)(n), labels: agentLabels() });
     if (!view) return { fallback, failoverView: null };
     const localizedHint = fallback.reset_hint ? localize(fallback.reset_hint) : "";
@@ -335,8 +338,8 @@ duomuApp.register(function* (shared) {
     const sseDown = Boolean(shared.sseDisconnected || shared.sup?.sse_disconnected);
     const sseUnstable = Boolean(sseDown || shared.sseTransportDown);
     const sseView = buildSSEView(sseDown);
-    const { fallback, failoverView } = buildFailoverView();
     const startupCancelledView = buildStartupCancelledView();
+    const { fallback, failoverView } = buildFailoverView(startupCancelledView);
     const items = M
       ? M.buildItems({
         resourceAlerts: alerts,
@@ -421,7 +424,9 @@ duomuApp.register(function* (shared) {
       try {
         await (0, shared.api)("/api/super/router/restart", { method: "POST", body: {} });
       } catch (err) {
-        (0, shared.toast)(globalThis.DuomuI18n?.localizeServerText?.(err.message) ?? err.message, "attn", err.toastOpts);
+        const i18n = globalThis.DuomuI18n;
+        (0, shared.toast)(i18n?.localizeServerError?.(err) ?? i18n?.localizeServerText?.(err.message) ?? err.message, "attn", err.toastOpts);
+      } finally {
         (0, shared.busy)(restartBtn, false);
       }
       return;

@@ -343,7 +343,7 @@ func cancelRouterSessionChanged() *cancelStartupError {
 }
 
 func cancelRouterLoginSubmitted() *cancelStartupError {
-	return &cancelStartupError{status: 409, code: "not_login_prompt", msg: "登录选项已提交，请等待终端刷新"}
+	return &cancelStartupError{status: 409, code: "login_choice_submitted", msg: "登录选项已提交，请等待终端刷新"}
 }
 
 // CancelRouterStartup closes a Router pane currently stuck on a login prompt
@@ -381,7 +381,7 @@ func (sp *Super) CancelRouterStartup(ctx context.Context, expectPane string) (re
 
 	redraw, release, err := sp.s.dialogs.claim(expectPane, "")
 	if err != nil {
-		return &cancelStartupError{status: 409, code: "router_busy", msg: "正在提交终端选项，请稍后再试"}
+		return &cancelStartupError{status: 409, code: "dialog_submitting", msg: "正在提交终端选项，请稍后再试"}
 	}
 	defer release("")
 

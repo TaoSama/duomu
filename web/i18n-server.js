@@ -164,6 +164,8 @@
       "缺少会话窗格标识，请刷新后再试": "Missing session pane ID — refresh and try again",
       "暂时无法连接终端服务，请稍后再试": "Terminal service unavailable — please try again later",
       "Duomu 正在启动、交接或处理消息，请稍后再试": "Duomu is starting, handing over, or busy — please try again later",
+      "目标电脑未响应，请检查设备连接": "The target computer did not respond — check its connection",
+      "Duomu 正在交接或重启，请稍后再试": "Duomu is handing over or restarting — please try again later",
       "无法确认目标电脑上的会话状态，请检查设备连接": "Could not verify session status on the target computer — check device connection",
       "会话已变化，请刷新后再试": "Session changed — refresh and try again",
       "无法读取终端屏幕，请稍后再试": "Could not read terminal screen — please try again later",
@@ -374,16 +376,19 @@
     session_changed: ["会话已变化，请刷新后再试", "Session changed — refresh and try again"],
     screen_unreadable: ["无法读取终端屏幕，请稍后再试", "Could not read terminal screen — please try again later"],
     not_login_prompt: ["Duomu 当前不在登录认证页，请使用重启或切换 Agent", "Duomu is not on a sign-in prompt — use Restart or Switch Agent"],
+    login_choice_submitted: ["登录选项已提交，请等待终端刷新", "Sign-in option submitted — wait for the terminal to refresh"],
+    dialog_submitting: ["正在提交终端选项，请稍后再试", "Submitting a terminal option — please try again shortly"],
     close_failed: ["未能关闭登录窗格，请稍后再试", "Could not close the sign-in pane — please try again later"],
   };
 
   function localizeServerError(err) {
+    const msg = typeof err === "object" && err ? err.message : String(err ?? "");
+    if (I.getLang() !== "en" && msg) return String(msg);
     const code = typeof err === "object" && err ? String(err.code || err.data?.code || "") : "";
     if (code && Object.prototype.hasOwnProperty.call(SERVER_ERROR_CODES, code)) {
       const pair = SERVER_ERROR_CODES[code];
       return I.getLang() === "en" ? pair[1] : pair[0];
     }
-    const msg = typeof err === "object" && err ? err.message : String(err ?? "");
     return localizeServerText(msg);
   }
 

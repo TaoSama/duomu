@@ -110,6 +110,9 @@ func TestColdRouterRecoveryDisconnectAfterCreateAllowsManualReplacement(t *testi
 			if loaded := sp.routerFallback.Intent; loaded == nil || loaded.NewPane != old.NewPane || loaded.NewWorkspace != old.NewWorkspace {
 				t.Fatalf("workspace anchors not persisted: %+v", loaded)
 			}
+			if sp.routerFallback.Phase != "" {
+				t.Errorf("interrupted recovery retained phase %q", sp.routerFallback.Phase)
+			}
 			// The persisted intent must still fence automatic retry after a hub restart.
 			sp.routerStartupCancelled = false
 			var sibling string
@@ -203,5 +206,33 @@ func TestColdRouterRecoveryDisconnectAfterCreateAllowsManualReplacement(t *testi
 				t.Fatalf("cleanup retained completed anchors: %+v", sp.routerFallback.RetiredRecoveryPanes)
 			}
 		})
+	}
+}
+
+func TestColdRouterRecoveryResumesCancelledStartupOnSpare(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	sp.st.Settings.RouterFailover.Enabled = true
+	sp.st.Settings.RouterFailover.Chain = []RouterFallbackTarget{{ID: "backup", Enabled: true, Kind: "claude", Model: "backup-model"}}
+	sp.routerFallback.Phase = fallbackRotated
+	sp.routerFallback.Primary = primaryRouterTarget(sp.st.Settings)
+	sp.routerStartupCancelled = true
+	sp.routerCancelledPane = "wOld:p1"
+	if err := sp.recoverRouterTargetLocked("backup", nil); err != nil {
+		t.Fatal(err)
+	}
+	if sp.routerStartupCancelled || sp.routerCancelledPane != "" {
+		t.Error("selecting a backup did not resume startup")
+	}
+	if err := sp.loadRouterFallback(); err != nil {
+		t.Fatal(err)
+	}
+	if it := sp.routerFallback.Intent; it == nil || !it.Recovery || it.TargetSlotID != "backup" {
+		t.Errorf("backup recovery intent was not persisted: %+v", it)
+	}
+	sp.tickRouterFallback(t.Context())
+	waitRouterLaunch(t, sp)
+	if it := sp.routerFallback.Intent; it == nil || it.State != coldSwitchAwaitingReceipt {
+		t.Errorf("backup recovery did not publish: %+v", it)
 	}
 }

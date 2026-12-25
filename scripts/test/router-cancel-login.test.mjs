@@ -141,13 +141,16 @@ test("router login ask and all server error codes localize cleanly in zh and en"
     "screen_unreadable",
     "not_login_prompt",
     "close_failed",
+    "dialog_submitting",
+    "login_choice_submitted",
   ];
   for (const code of codes) {
     i18n.setLang("en");
     const en = i18n.localizeServerError({ code, message: "中文原句" });
     assert.ok(en.length > 0 && !/[\u4e00-\u9fff]/.test(en), `code ${code} leaked Chinese in en: ${en}`);
     i18n.setLang("zh");
-    const zh = i18n.localizeServerError({ code, message: "fallback" });
+    assert.equal(i18n.localizeServerError({ code, message: "服务端精准提示" }), "服务端精准提示");
+    const zh = i18n.localizeServerError({ code });
     assert.ok(/[\u4e00-\u9fff]/.test(zh), `code ${code} missing Chinese in zh: ${zh}`);
   }
 });
@@ -193,6 +196,46 @@ test("startup_cancelled top bar uses neutral info styling without warning triang
   assert.equal(h.apiCalls.length, 1);
   assert.equal(h.apiCalls[0].url, "/api/super/router/restart");
   assert.equal(h.busyCalls[0].on, true);
+  const htmlSets = h.bar.htmlSets;
+  h.exported.renderResourceAlerts();
+  assert.equal(h.bar.htmlSets, htmlSets, "same paused snapshot keeps the original button");
+  assert.equal(btn.getAttribute("aria-busy"), null);
+  await h.bar.listeners.click({ target: btn, stopPropagation() {} });
+  assert.equal(h.apiCalls.length, 2);
+});
+
+test("paused startup hides stale switching banners but preserves the spare action", () => {
+  for (const phase of ["switching", "rotating_same_alias", "same_alias_active"]) {
+    const h = loadAlerts({ router: {
+      alive: false, startup_cancelled: true,
+      fallback: { phase, first_spare: { id: "backup", number: 1 } },
+    } });
+    h.exported.renderResourceAlerts();
+    assert.match(h.bar.innerHTML, /data-alert-id="router:startup_cancelled"/);
+    assert.equal(h.bar.innerHTML.includes('data-alert-id="router:failover"'), phase === "same_alias_active", phase);
+    if (phase === "same_alias_active") assert.match(h.bar.innerHTML, /data-fallback-action="recover"/);
+  }
+});
+
+test("paused startup restart localizes both English failures and releases busy", async () => {
+  for (const [message, code, expected] of [
+    ["目标电脑未响应，请检查设备连接", "machine_unreachable", "Could not verify session status on the target computer — check device connection"],
+    ["目标电脑未响应，请检查设备连接", undefined, "The target computer did not respond — check its connection"],
+    ["Duomu 正在交接或重启，请稍后再试", undefined, "Duomu is handing over or restarting — please try again later"],
+  ]) {
+    const h = loadAlerts({ lang: "en", realI18n: true, apiError: { message, code },
+      router: { alive: false, startup_cancelled: true } });
+    const btn = { attrs: new Map(),
+      getAttribute(k) { return this.attrs.get(k) ?? null; },
+      setAttribute(k, v) { this.attrs.set(k, v); },
+      removeAttribute(k) { this.attrs.delete(k); },
+      closest(sel) { return sel === "[data-ta-router-restart]" ? this : null; },
+    };
+    await h.bar.listeners.click({ target: btn, stopPropagation() {} });
+    assert.deepEqual(h.toasts, [expected]);
+    assert.equal(btn.getAttribute("aria-busy"), null);
+  }
+
 });
 
 test("main chat header prioritizes startup_cancelled over frozen failover switching/exhausted status", () => {

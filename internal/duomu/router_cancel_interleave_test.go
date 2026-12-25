@@ -93,11 +93,11 @@ func TestRouterCancelFencesLoginSelectionThroughRedraw(t *testing.T) {
 	close(release)
 	submitErr := <-submitted
 	var conflict *cancelStartupError
-	if !errors.As(cancelErr, &conflict) || conflict.status != http.StatusConflict || submitErr != nil {
+	if !errors.As(cancelErr, &conflict) || conflict.status != http.StatusConflict || conflict.code != "dialog_submitting" || submitErr != nil {
 		t.Fatalf("cancel during selection = %v; selection = %v; want 409 and successful selection", cancelErr, submitErr)
 	}
 	cancelErr = sp.CancelRouterStartup(t.Context(), pane)
-	if !errors.As(cancelErr, &conflict) || conflict.status != http.StatusConflict {
+	if !errors.As(cancelErr, &conflict) || conflict.status != http.StatusConflict || conflict.code != "login_choice_submitted" {
 		t.Fatalf("cancel against the just-submitted screen = %v, want 409", cancelErr)
 	}
 	if got := f.count("workspace.close"); got != 0 {

@@ -39,7 +39,7 @@ func (sp *Super) failColdRecovery(gen uint64, reason string, unreachable bool) {
 		interrupted := *cur
 		interrupted.State = coldSwitchInterrupted
 		interrupted.UpdatedAt = sp.now()
-		next.Intent = &interrupted
+		next.Intent, next.Phase = &interrupted, ""
 	default:
 		return
 	}
