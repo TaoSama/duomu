@@ -36,10 +36,12 @@ type Machine struct {
 	smallModelMixedImages bool   // node can append local media-cache images to array content (mixed Hub + Node images)
 	// Agents it has installed (herdr kinds); nil when not known.
 	Agents []string `json:"agents"`
-	Home   string   `json:"home,omitempty"`
+	Home   string `json:"home,omitempty"`
 	// RealHome is the symlink-resolved Home reported by the node ("" for
 	// older nodes); recovery folds physical cwds back onto Home with it.
 	RealHome       string    `json:"real_home,omitempty"`
+	hubURL         string    // remote only: hub base URL this node connects to
+	dataDir        string    // remote only: node's DUOMU_HOME data directory
 	Bin            string    `json:"-"`
 	Local          bool      `json:"local"`
 	Online         bool      `json:"online"`

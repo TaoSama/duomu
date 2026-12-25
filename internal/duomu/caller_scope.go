@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -372,11 +373,12 @@ func (h *extHost) resolvedAllowedTopics(conv InboxConv, scope extCallerScope) (r
 	if conv.LatestTopic != nil {
 		ltRoot := strings.TrimSpace(conv.LatestTopic.RootID)
 		ltThread := strings.TrimSpace(conv.LatestTopic.ThreadID)
-		if (ltRoot != "" && roots[ltRoot]) || (ltThread != "" && (threads[ltThread] || roots[ltThread])) {
+		ltReal := isRealNativeThreadID(ltThread, ltRoot, ltRoot)
+		if (ltRoot != "" && roots[ltRoot]) || (ltReal && (threads[ltThread] || roots[ltThread])) {
 			if ltRoot != "" {
 				roots[ltRoot] = true
 			}
-			if ltThread != "" {
+			if ltReal {
 				threads[ltThread] = true
 			}
 		}
@@ -386,9 +388,10 @@ func (h *extHost) resolvedAllowedTopics(conv InboxConv, scope extCallerScope) (r
 		// Two passes handle bidirectional root_id <-> thread_id resolution.
 		for pass := 0; pass < 2; pass++ {
 			for _, m := range msgs {
+				realTID := isRealNativeThreadID(m.ThreadID, m.ID, m.RootID)
 				matched := (m.ID != "" && (roots[m.ID] || threads[m.ID])) ||
 					(m.RootID != "" && (roots[m.RootID] || threads[m.RootID])) ||
-					(m.ThreadID != "" && (threads[m.ThreadID] || roots[m.ThreadID]))
+					(realTID && (threads[m.ThreadID] || roots[m.ThreadID]))
 				if !matched {
 					continue
 				}
@@ -397,7 +400,7 @@ func (h *extHost) resolvedAllowedTopics(conv InboxConv, scope extCallerScope) (r
 				} else if m.ID != "" && m.ThreadID != "" {
 					roots[m.ID] = true
 				}
-				if m.ThreadID != "" {
+				if realTID {
 					threads[m.ThreadID] = true
 				}
 			}
@@ -515,6 +518,9 @@ func (h *extHost) checkExtActionScope(id, name string, args map[string]any, scop
 					if ep, hasEpoch := scope.PublicEpochs[cid]; hasEpoch && (!c.larkPublic() || c.LarkPublicEpoch != ep) {
 						return extproto.Errorf(errScopeRefused, "当前公开会话授权已变更，拒绝执行 %s.%s", id, name)
 					}
+				}
+				if name == "read_messages" && strings.TrimSpace(actionString(args, "before")) != "" {
+					return extproto.Errorf(errScopeRefused, "外部或受限会话不能在 %s.%s 中使用历史翻页游标，请使用受控 duomu context", id, name)
 				}
 				roots, threads := h.resolvedAllowedTopics(c, scope)
 				topicLocked := len(roots) > 0 || len(threads) > 0
@@ -654,14 +660,60 @@ func (h *extHost) precheckExtActionMessageTopic(ctx context.Context, r *extRun, 
 	return extproto.Errorf(errScopeRefused, "话题会话不能跨话题执行 %s.%s", id, name)
 }
 
-// verifyExtActionResultScope enforces authoritative post-RPC topic and recall
-// checks on read_message and read_topic results before returning them to a
-// topic-scoped caller.
+// stripViewOriginal recursively removes cached recalled originals
+// (view.original) from decoded JSON message payloads so agents never receive
+// human-only show_recalled content.
+func stripViewOriginal(v any) {
+	switch x := v.(type) {
+	case map[string]any:
+		if view, ok := x["view"].(map[string]any); ok {
+			delete(view, "original")
+		}
+		for _, child := range x {
+			stripViewOriginal(child)
+		}
+	case []any:
+		for _, child := range x {
+			stripViewOriginal(child)
+		}
+	}
+}
+
+func actionMsgTimestamp(m map[string]any) (time.Time, bool) {
+	raw, _ := m["at"].(string)
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}, false
+	}
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t, true
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t, true
+	}
+	return time.Time{}, false
+}
+
+func actionMsgIsRecalled(m map[string]any, recalled map[string]bool) bool {
+	if id, _ := m["id"].(string); id != "" && recalled[id] {
+		return true
+	}
+	if view, ok := m["view"].(map[string]any); ok {
+		if kind, _ := view["kind"].(string); kind == "recalled" {
+			return true
+		}
+	}
+	return false
+}
+
+// verifyExtActionResultScope enforces authoritative post-RPC topic, time
+// window, budget, pagination, and recall/view.original checks on read_messages,
+// read_message, and read_topic results before returning them to a scoped caller.
 func (h *extHost) verifyExtActionResultScope(ctx context.Context, id, name string, args map[string]any, scope extCallerScope, out *extproto.ActionResult) error {
 	if id != larkxID || out == nil || !scope.enforceConvScope() || h.store == nil {
 		return nil
 	}
-	if name != "read_message" && name != "read_topic" {
+	if name != "read_message" && name != "read_topic" && name != "read_messages" {
 		return nil
 	}
 	chat := strings.TrimSpace(actionString(args, "chat"))
@@ -669,6 +721,14 @@ func (h *extHost) verifyExtActionResultScope(ctx context.Context, id, name strin
 	c, ok := h.store.conv(cid)
 	if !ok {
 		return extproto.Errorf(errScopeRefused, "目标会话不在当前作用域内，拒绝返回 %s.%s 结果", id, name)
+	}
+	now := time.Now()
+	if h.s != nil && h.s.sup != nil {
+		now = h.s.sup.now()
+	}
+	recalled, recErr := h.store.recalledMsgIDsContext(ctx, cid, now)
+	if recErr != nil {
+		return extproto.Errorf(errScopeRefused, "无法核验撤回状态，拒绝返回 %s.%s 结果", id, name)
 	}
 	roots, threads := h.resolvedAllowedTopics(c, scope)
 	topicLocked := len(roots) > 0 || len(threads) > 0
@@ -680,57 +740,137 @@ func (h *extHost) verifyExtActionResultScope(ctx context.Context, id, name strin
 			}
 			return nil
 		}
-		var msg struct {
-			ID       string `json:"id"`
-			RootID   string `json:"root_id"`
-			ThreadID string `json:"thread_id"`
-			View     *struct {
-				Kind string `json:"kind"`
-			} `json:"view"`
-		}
-		if err := json.Unmarshal(out.Items[0], &msg); err != nil {
+		var msgMap map[string]any
+		if err := json.Unmarshal(out.Items[0], &msgMap); err != nil {
 			if topicLocked {
 				return extproto.Errorf(errScopeRefused, "无法核验消息所属话题，拒绝执行 %s.%s", id, name)
 			}
 			return nil
 		}
-		if msg.View != nil && msg.View.Kind == "recalled" {
+		if actionMsgIsRecalled(msgMap, recalled) {
 			return extproto.Errorf(extproto.ErrMessageRecalled, "该消息已撤回或移除")
 		}
-		if msg.ID != "" {
-			if rec, err := h.store.recalledMsgIDsContext(ctx, cid, time.Now()); err == nil && rec[msg.ID] {
-				return extproto.Errorf(extproto.ErrMessageRecalled, "该消息已撤回或移除")
-			}
-		}
-		if topicLocked && !topicMatchesSets(msg.ID, msg.RootID, msg.ThreadID, roots, threads) {
+		msgID, _ := msgMap["id"].(string)
+		rootID, _ := msgMap["root_id"].(string)
+		threadID, _ := msgMap["thread_id"].(string)
+		if topicLocked && !topicMatchesSets(msgID, rootID, threadID, roots, threads) {
 			return extproto.Errorf(errScopeRefused, "话题会话不能跨话题读取消息 %s.%s", id, name)
+		}
+		stripViewOriginal(msgMap)
+		if sanitized, err := json.Marshal(msgMap); err == nil {
+			out.Items[0] = sanitized
 		}
 		return nil
 	}
 
-	// read_topic post-check when topicLocked: verify returned topic belongs to
-	// the caller's allowed topic even when queried by an uncached native thread_id.
-	if !topicLocked {
+	if name == "read_messages" {
+		if len(out.Items) == 0 {
+			return nil
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(out.Items[0], &payload); err != nil {
+			return extproto.Errorf(errScopeRefused, "无法校验 %s.%s 返回内容", id, name)
+		}
+		minTime := now.Add(-time.Duration(contextMaxDays) * 24 * time.Hour)
+		if scope.Tier == callerTierScopedExt && !c.LarkPublicOpenedAt.IsZero() && c.LarkPublicOpenedAt.After(minTime) {
+			minTime = c.LarkPublicOpenedAt
+		}
+		rawMsgs, _ := payload["messages"].([]any)
+		filtered := make([]any, 0, len(rawMsgs))
+		for _, item := range rawMsgs {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if actionMsgIsRecalled(m, recalled) {
+				continue
+			}
+			if ts, hasTS := actionMsgTimestamp(m); hasTS && ts.Before(minTime) {
+				continue
+			}
+			stripViewOriginal(m)
+			filtered = append(filtered, m)
+		}
+		if len(filtered) > contextDefaultLimit {
+			filtered = filtered[len(filtered)-contextDefaultLimit:]
+		}
+		payload["messages"] = filtered
+		delete(payload, "before")
+		delete(payload, "next_before")
+		payload["has_more"] = false
+		if sanitized, err := json.Marshal(payload); err == nil {
+			out.Items[0] = sanitized
+		}
+		// Rebuild out.Text exclusively from the sanitized, in-window messages
+		// so recalled or out-of-window previews can never leak through summary text.
+		previews := make([]string, 0, 3)
+		for i := 0; i < len(filtered) && len(previews) < 3; i++ {
+			m, _ := filtered[i].(map[string]any)
+			txt, _ := m["text"].(string)
+			if strings.TrimSpace(txt) == "" {
+				txt, _ = m["preview"].(string)
+			}
+			if txt = strings.TrimSpace(txt); txt != "" {
+				previews = append(previews, clipRunes(txt, 60))
+			}
+		}
+		summary := "会话 " + chat + " 近期 " + strconv.Itoa(len(filtered)) + " 条消息"
+		if len(previews) > 0 {
+			summary += "：" + strings.Join(previews, "；")
+		}
+		out.Text = summary
 		return nil
 	}
+
+	// read_topic: verify returned topic membership (when topicLocked), filter
+	// recalled messages, and strip view.original.
 	if len(out.Items) == 0 {
+		if topicLocked {
+			return extproto.Errorf(errScopeRefused, "无法核验话题归属，拒绝执行 %s.%s", id, name)
+		}
+		return nil
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(out.Items[0], &payload); err != nil {
+		if topicLocked {
+			return extproto.Errorf(errScopeRefused, "无法核验话题归属，拒绝执行 %s.%s", id, name)
+		}
+		return nil
+	}
+	rawMsgs, _ := payload["messages"].([]any)
+	if topicLocked && len(rawMsgs) == 0 {
 		return extproto.Errorf(errScopeRefused, "无法核验话题归属，拒绝执行 %s.%s", id, name)
 	}
-	var payload struct {
-		Messages []struct {
-			ID       string `json:"id"`
-			RootID   string `json:"root_id"`
-			ThreadID string `json:"thread_id"`
-		} `json:"messages"`
-	}
-	if err := json.Unmarshal(out.Items[0], &payload); err != nil || len(payload.Messages) == 0 {
-		return extproto.Errorf(errScopeRefused, "无法核验话题归属，拒绝执行 %s.%s", id, name)
-	}
-	for _, m := range payload.Messages {
-		if !topicMatchesSets(m.ID, m.RootID, m.ThreadID, roots, threads) {
+	filtered := make([]any, 0, len(rawMsgs))
+	for _, item := range rawMsgs {
+		m, ok := item.(map[string]any)
+		if !ok {
+			if topicLocked {
+				return extproto.Errorf(errScopeRefused, "无法核验话题归属，拒绝执行 %s.%s", id, name)
+			}
+			continue
+		}
+		msgID, _ := m["id"].(string)
+		rootID, _ := m["root_id"].(string)
+		threadID, _ := m["thread_id"].(string)
+		if topicLocked && !topicMatchesSets(msgID, rootID, threadID, roots, threads) {
 			return extproto.Errorf(errScopeRefused, "话题会话不能跨话题读取 %s.%s", id, name)
 		}
+		if actionMsgIsRecalled(m, recalled) {
+			continue
+		}
+		stripViewOriginal(m)
+		filtered = append(filtered, m)
 	}
+	payload["messages"] = filtered
+	if sanitized, err := json.Marshal(payload); err == nil {
+		out.Items[0] = sanitized
+	}
+	tid := strings.TrimSpace(actionString(args, "thread_id"))
+	if tid == "" {
+		tid = strings.TrimSpace(actionString(args, "message_id"))
+	}
+	out.Text = "话题 " + tid + " 读取到 " + strconv.Itoa(len(filtered)) + " 条消息"
 	return nil
 }
 

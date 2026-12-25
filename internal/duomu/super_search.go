@@ -1412,6 +1412,36 @@ func (sp *Super) hydrateSearchRows(rows []searchRawRow, terms [][]rune, mem map[
 // live Router or trusted main-chat worker pane; external, restricted, ended,
 // or unrecognized panes are rejected with 403.
 func (s *Server) authorizeSuperSearch(w http.ResponseWriter, r *http.Request) bool {
+	if bc, isBound, valid := s.boundCaller(r); isBound {
+		if !valid {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return false
+		}
+		sp := s.sup
+		if sp == nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "当前会话无权检索历史与记忆"})
+			return false
+		}
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		if bc.Kind == "router" {
+			if sp.routerSearchBlockedLocked() {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "当前外部会话回合无权检索私人历史与记忆"})
+				return false
+			}
+			return true
+		}
+		if bc.Kind == "worker" {
+			wk := sp.st.Workers[bc.WorkerName]
+			if wk == nil || wk.Ended || wk.InstanceID != bc.InstanceID || workerGeneration(wk) != bc.Generation || sp.workerSearchBlockedLocked(wk) {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "受限或外部会话无权检索历史与记忆"})
+				return false
+			}
+			return true
+		}
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "当前会话无权检索历史与记忆"})
+		return false
+	}
 	pane := strings.TrimSpace(r.URL.Query().Get("pane"))
 	if pane == "" {
 		pane = strings.TrimSpace(getDualHeader(r.Header, watchPaneHeader))

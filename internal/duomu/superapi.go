@@ -261,7 +261,11 @@ func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 // superSearchAuth enforces hub auth and explicitly rejects valid leader
 // capability tokens with 403 Forbidden rather than 401 Unauthorized.
 func (s *Server) superSearchAuth(w http.ResponseWriter, r *http.Request) {
-	if !s.authed(r) {
+	if status := s.authorizeRequest(r); status != 0 {
+		if status == http.StatusForbidden {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "当前会话无权检索历史与记忆"})
+			return
+		}
 		if s.sup != nil {
 			s.sup.mu.Lock()
 			isLeader := s.sup.isLeaderCapabilityLocked(r)

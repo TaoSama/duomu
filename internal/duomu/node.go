@@ -313,6 +313,12 @@ func nodeSessionForServer(ctx context.Context, cfg nodeConfig, name, home, bin, 
 	req.Header.Set("Connection", "Upgrade")
 	setDualHeader(req.Header, "X-Duomu-Name", name)
 	setDualHeader(req.Header, "X-Duomu-Home", home)
+	if hub := strings.TrimRight(strings.TrimSpace(cfg.Hub), "/"); hub != "" {
+		setDualHeader(req.Header, "X-Duomu-Hub-URL", hub)
+	}
+	if srv != nil && strings.TrimSpace(srv.dataDir) != "" {
+		setDualHeader(req.Header, "X-Duomu-Data-Dir", strings.TrimSpace(srv.dataDir))
+	}
 	if realHome := resolveRealHome(home); realHome != "" {
 		setDualHeader(req.Header, nodeRealHomeHeader, realHome)
 	}

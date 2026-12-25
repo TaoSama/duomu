@@ -105,6 +105,7 @@ func (sp *Super) ensureRouterLocked(explicit, sourceOffline bool) {
 			}
 		}
 		var name string // the herdr name the new Router got, if it started
+		var routerTokenID string
 		kept := false
 		if err == nil {
 			sp.closeStaleRouterWorkspaces(lctx)
@@ -132,7 +133,8 @@ func (sp *Super) ensureRouterLocked(explicit, sourceOffline bool) {
 				if resolveErr != nil {
 					err = resolveErr
 				} else {
-					routerEnv := sp.routerProcessEnv(machine == "")
+					var routerEnv map[string]string
+					routerEnv, routerTokenID = sp.routerProcessEnvForMachine(machine)
 					pane, ws, err = sp.s.startPreparedAgent(lctx, machine, kinds[kind], routerName, sp.routerCwd(machine), label, alias, resolved, routerEnv)
 				}
 				switch {
@@ -150,6 +152,11 @@ func (sp *Super) ensureRouterLocked(explicit, sourceOffline bool) {
 			err = fmt.Errorf("没能把 Duomu 的目录同步到 %s：%w", machine, err)
 		}
 		if kept {
+			if routerTokenID != "" {
+				sp.mu.Lock()
+				sp.revokeRouterCallerTokenByIDLocked(routerTokenID, true)
+				sp.mu.Unlock()
+			}
 			keep("") // the Router that had the name all along carries on
 			sp.routerKept(readBefore)
 			return
@@ -165,6 +172,9 @@ func (sp *Super) ensureRouterLocked(explicit, sourceOffline bool) {
 			sp.setRouterNameLocked(name)
 		}
 		if failed {
+			if routerTokenID != "" {
+				sp.revokeRouterCallerTokenByIDLocked(routerTokenID, true)
+			}
 			if explicit {
 				sp.routerFailTold = true
 				sp.routerProblem = "Duomu 启动失败，请检查运行它的电脑和 Agent。"
@@ -277,6 +287,7 @@ func (sp *Super) RestartRouter(ctx context.Context) error {
 			}
 		}
 		sp.clearRouterStartupCancelledLocked()
+		sp.revokeAllRouterCallerTokensLocked()
 		sp.routerProblem = ""
 		sp.resetRouterPaneLocked(pane)
 		sp.routerLaunchAt = time.Time{}
@@ -414,6 +425,7 @@ func (sp *Super) CancelRouterStartup(ctx context.Context, expectPane string) (re
 		sp.routerStartupCancelled = true
 		sp.routerCancelledPane = expectPane
 		sp.clearRouterConfirmedLoginLocked(expectPane)
+		sp.revokeAllRouterCallerTokensLocked()
 		sp.routerSwitch = nil
 		sp.routerProblem = ""
 		sp.addEntryLocked("event", mainThread, fmt.Sprintf("已取消 %s 启动", routerKindDisplay(sp.effectiveRouterSettingsLocked().Kind)), routerName, "")
@@ -459,6 +471,7 @@ func (sp *Super) CancelRouterStartup(ctx context.Context, expectPane string) (re
 	}
 	sp.routerStartupCancelled = true
 	sp.routerCancelledPane = a.Pane
+	sp.revokeAllRouterCallerTokensLocked()
 	sp.routerSwitch = nil
 	sp.routerLaunchAt = time.Time{}
 	sp.routerProblem = ""

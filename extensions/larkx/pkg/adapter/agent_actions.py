@@ -442,11 +442,27 @@ def _get_chat(ext, args, rid):
         text += "，未读 %s" % count
     return _result(text, items=[{"chat": chat, "info": raw or {}, "unread": unread}])
 
+def _strip_recalled_original(obj):
+    """Remove cached recalled originals (view.original) from agent action payloads."""
+    if isinstance(obj, list):
+        return [_strip_recalled_original(item) for item in obj]
+    if not isinstance(obj, dict):
+        return obj
+    out = {}
+    for k, v in obj.items():
+        if k == "view" and isinstance(v, dict):
+            view_copy = {vk: _strip_recalled_original(vv) for vk, vv in v.items() if vk != "original"}
+            out[k] = view_copy
+        else:
+            out[k] = _strip_recalled_original(v)
+    return out
+
+
 def _read_messages(ext, args, rid):
     b = ext._backend()
     chat = _require(args, "chat")
     before = _text(args, "before")
-    payload = b.inbox_recent(chat, before) or {}
+    payload = _strip_recalled_original(b.inbox_recent(chat, before) or {})
     messages = payload.get("messages") or []
     text = "会话 %s 最近 %d 条消息" % (chat, len(messages))
     if before:
@@ -465,7 +481,7 @@ def _read_message(ext, args, rid):
     messages = b.history.render_rows(chat, [raw])
     if not messages:
         raise ValueError("找不到可读取的消息")
-    message = messages[0]
+    message = _strip_recalled_original(messages[0])
     if (message.get("view") or {}).get("kind") == "recalled":
         raise peer.Error("message_recalled", "该消息已撤回或移除")
     sender = message.get("sender_name") or message.get("sender") or ""
@@ -477,8 +493,8 @@ def _read_topic(ext, args, rid):
     tid, mid = _text(args, "thread_id"), _text(args, "message_id")
     if not tid and not mid:
         raise ValueError("thread_id 和 message_id 至少提供一个")
-    payload = b.inbox_lark_action({"action": "topic", "chat_id": chat,
-                                    "thread_id": tid, "message_id": mid}) or {}
+    payload = _strip_recalled_original(b.inbox_lark_action({"action": "topic", "chat_id": chat,
+                                                            "thread_id": tid, "message_id": mid}) or {})
     return _result("话题 %s 读取到 %d 条消息" % (tid or mid, len(payload.get("messages") or [])), items=[payload])
 
 def _documents(ext):

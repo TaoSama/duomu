@@ -373,6 +373,8 @@ func (sp *Super) moveRouter(ctx context.Context, target routerSelection) error {
 			sp.st.Settings, sp.routerProblem = settings, problem
 			return err
 		}
+	} else if target.sourceClosed {
+		sp.revokeAllRouterCallerTokensLocked()
 	}
 	sp.resetRouterPaneLocked(closedPane)
 	sp.routerSwitch = nil

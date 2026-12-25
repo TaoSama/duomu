@@ -74,9 +74,10 @@ type ExtensionInfo struct {
 }
 
 type InitializeResult struct {
-	Protocol int    `json:"protocol"`
-	ID       string `json:"id"`
-	Version  string `json:"version"`
+	Protocol     int      `json:"protocol"`
+	ID           string   `json:"id"`
+	Version      string   `json:"version"`
+	Capabilities []string `json:"capabilities,omitempty"`
 }
 
 // Contribution names the connector a call is about.

@@ -70,7 +70,14 @@ func (sp *Super) launchColdSwitchRouter(ctx context.Context, hubID string, inten
 			cancel()
 		}
 	})
-	routerEnv := sp.routerProcessEnv(target.Machine == "")
+	routerEnv, routerTokenID := sp.routerProcessEnvForMachine(target.Machine)
+	defer func() {
+		if !published && routerTokenID != "" {
+			sp.mu.Lock()
+			sp.revokeRouterCallerTokenByIDLocked(routerTokenID, true)
+			sp.mu.Unlock()
+		}
+	}()
 	pane, ws, err := sp.s.startAgentWithEnv(launchCtx, target.Machine, kinds[target.Kind], routerName, cwd,
 		routerGenLabel(hubID, intent.Gen), alias, args, routerEnv)
 	if persistErr != nil {

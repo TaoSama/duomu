@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -581,7 +582,11 @@ func (r *extRun) session(ctx context.Context) error {
 			cfg[k] = v // to the program, never into the hub's database
 		}
 	}
-	hdr, _ := json.Marshal(extStartHeader{ID: r.man.ID, Manifest: r.man, Config: cfg, HostVersion: version, HostCapabilities: r.man.hostCapabilities(), Proxy: r.set.Proxy, MemoryLimitMB: r.set.MemoryLimitMB})
+	var bundledHash string
+	if bundled, berr := bundledFiles(r.man); berr == nil && len(bundled) > 0 {
+		bundledHash = sourceKey(r.man, bundled)
+	}
+	hdr, _ := json.Marshal(extStartHeader{ID: r.man.ID, Manifest: r.man, Config: cfg, HostVersion: version, BundledHash: bundledHash, HostCapabilities: r.man.hostCapabilities(), Proxy: r.set.Proxy, MemoryLimitMB: r.set.MemoryLimitMB})
 	if _, err := conn.Write(append(hdr, '\n')); err != nil {
 		return err
 	}
@@ -665,6 +670,23 @@ func (r *extRun) running() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.proc.State == extRunning
+}
+
+// supportsAuthoritativeReadMessage reports whether the currently attached
+// extension runtime negotiated structured read_message recall/not-found errors.
+// When an older subprocess is still attached (e.g. an un-upgraded remote node),
+// callers must not fall back to local cache on single-message RPC failures.
+func (r *extRun) supportsAuthoritativeReadMessage() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if slices.Contains(r.proc.Capabilities, capLarkReadMessageStatus) {
+		return true
+	}
+	// In-process test peers do not run a subprocess (PID == 0); honor their manifest.
+	return r.proc.PID == 0 && r.man != nil && r.man.has(capLarkReadMessageStatus)
 }
 
 func (r *extRun) signalPull() {

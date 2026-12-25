@@ -27,6 +27,7 @@ func (sp *Super) retireRouterLocked(machine string) error {
 		}
 		return fmt.Errorf("无法保存原会话的清理记录：%w", err)
 	}
+	sp.revokeRouterCallerTokensOnMachineLocked(machine)
 	return nil
 }
 

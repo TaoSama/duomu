@@ -88,6 +88,12 @@ func splitReplyFile(raw string) (machine, file string, err error) {
 }
 
 func (s *Server) replyOrigin(r *http.Request) string {
+	if bc, isBound, valid := s.boundCaller(r); isBound {
+		if valid {
+			return bc.Machine
+		}
+		return ""
+	}
 	_, device := s.identity(r)
 	if device != nil && device.Kind == "machine" {
 		return device.ID

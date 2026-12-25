@@ -244,7 +244,7 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 			}
 			cp := *orig
 			anchorTrigger = &cp
-			if caller.enforceConvScope() && !s.sup.canScopeShowTriggerLocked(t, caller) && !s.sup.canScopeShowTriggerLocked(orig, caller) {
+			if caller.enforceConvScope() && !s.sup.canScopeShowTriggerLocked(orig, caller) {
 				s.sup.mu.Unlock()
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前会话无权读取该事件的上下文"})
 				return
@@ -346,11 +346,11 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 	topicLocked := caller.enforceConvScope() && (len(roots) > 0 || len(threads) > 0)
 	reqTopicID := anchorTopic
 	if topicParam != "" {
-		if topicLocked && !topicMatchesSets(topicParam, topicParam, topicParam, roots, threads) {
-			writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前会话仅允许读取所属话题的上下文"})
-			return
-		}
 		reqTopicID = topicParam
+	}
+	if topicLocked && reqTopicID != "" && !topicMatchesSets(reqTopicID, reqTopicID, reqTopicID, roots, threads) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前会话仅允许读取所属话题的上下文"})
+		return
 	}
 
 	var reqScope ContextScope
@@ -411,10 +411,15 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 		reqTopicID, reqThreadID = norm.TopicID, norm.ThreadID
 		if reqThreadID == "" && len(threads) == 1 {
 			for tid := range threads {
-				if topicMatchesSets(reqTopicID, reqTopicID, tid, roots, threads) {
+				if isRealNativeThreadID(tid, reqTopicID, reqTopicID) && !roots[tid] &&
+					topicMatchesSets(reqTopicID, reqTopicID, tid, roots, threads) {
 					reqThreadID = tid
 				}
 			}
+		}
+		if topicLocked && !topicMatchesSets(reqTopicID, reqTopicID, reqThreadID, roots, threads) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前会话仅允许读取所属话题的上下文"})
+			return
 		}
 	}
 

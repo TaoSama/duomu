@@ -24,6 +24,22 @@ const watchPaneHeader = "X-Duomu-Pane"
 // Any other paired machine or worker receives 403 Forbidden; unauthenticated
 // callers receive 401 Unauthorized.
 func (s *Server) watchCaller(r *http.Request) (owner string, status int) {
+	if bc, isBound, valid := s.boundCaller(r); isBound {
+		if !valid {
+			return "", http.StatusUnauthorized
+		}
+		if bc.Kind != "router" || s.sup == nil {
+			return "", http.StatusForbidden
+		}
+		if bc.Machine != s.sup.routerOn() {
+			return "", http.StatusForbidden
+		}
+		who, external, worker := s.classifyPaneCaller(r, "", true)
+		if who == routerName && !worker && !external {
+			return routerName, http.StatusOK
+		}
+		return "", http.StatusForbidden
+	}
 	master, d := s.identity(r)
 	pane := strings.TrimSpace(getDualHeader(r.Header, watchPaneHeader))
 	if master {

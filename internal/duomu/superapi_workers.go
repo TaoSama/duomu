@@ -305,7 +305,6 @@ func (s *Server) superReport(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	master, device := s.identity(r)
 	req := reportRequest{
 		Protocol:  reportV1Protocol,
 		RequestID: strings.TrimSpace(body.RequestID),
@@ -314,18 +313,32 @@ func (s *Server) superReport(w http.ResponseWriter, r *http.Request) {
 		Re:        body.Re,
 		Outcome:   strings.TrimSpace(body.Outcome),
 	}
-	if req.keyed() {
-		req.Principal = reportPrincipal(master, device)
-		if req.Principal == "" {
+	if bc, isBound, valid := s.boundCaller(r); isBound {
+		if !valid || bc.Kind != "worker" {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "report authentication required"})
 			return
 		}
-	}
-	if req.Worker == "" {
-		req.Pane = body.Pane
-		// A worker on another computer reports through that computer's token.
-		if req.Pane != "" && device != nil && device.Kind == "machine" {
-			req.Pane = join(req.Pane, device.ID)
+		if req.Worker != "" && req.Worker != bc.WorkerName {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": errReportWorkerMismatch.Error()})
+			return
+		}
+		req.Worker = bc.WorkerName
+		req.Principal = "worker:" + bc.InstanceID
+	} else {
+		master, device := s.identity(r)
+		if req.keyed() {
+			req.Principal = reportPrincipal(master, device)
+			if req.Principal == "" {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "report authentication required"})
+				return
+			}
+		}
+		if req.Worker == "" {
+			req.Pane = body.Pane
+			// A worker on another computer reports through that computer's token.
+			if req.Pane != "" && device != nil && device.Kind == "machine" {
+				req.Pane = join(req.Pane, device.ID)
+			}
 		}
 	}
 	receipt, replayed, err := s.sup.submitReport(r.Context(), req)

@@ -654,13 +654,28 @@ func (r *ContextResolver) resolveLiveContext(
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
+				reqThreadID := q.ThreadID
+				if reqThreadID != "" && q.TopicID != "" && reqThreadID == q.TopicID {
+					reqThreadID = ""
+				}
 				topicErr = run.call(liveCtx, extproto.MInboxLarkAction, extproto.InboxLarkActionRequest{
 					ChatID:    conv.Chat,
 					Action:    "topic",
-					ThreadID:  q.ThreadID,
+					ThreadID:  reqThreadID,
 					MessageID: q.TopicID,
 				}, &topicRes)
-				if topicErr != nil && q.ThreadID == "" && q.TopicID != "" && liveCtx.Err() == nil {
+				if topicErr != nil && reqThreadID != "" && q.TopicID != "" && liveCtx.Err() == nil {
+					// Cached thread_id may be stale or a root placeholder; retry once by
+					// root message_id alone so larkx re-resolves the authoritative thread_id.
+					var retryRes extproto.InboxLarkActionResult
+					if retryErr := run.call(liveCtx, extproto.MInboxLarkAction, extproto.InboxLarkActionRequest{
+						ChatID:    conv.Chat,
+						Action:    "topic",
+						MessageID: q.TopicID,
+					}, &retryRes); retryErr == nil {
+						topicRes, topicErr = retryRes, nil
+					}
+				} else if topicErr != nil && reqThreadID == "" && q.TopicID != "" && liveCtx.Err() == nil {
 					// Callers may pass a native Feishu thread_id via --topic; retry
 					// once with ThreadID if MessageID lookup failed.
 					var retryRes extproto.InboxLarkActionResult
@@ -1243,9 +1258,27 @@ func boundTopicAndTimeline(
 	return primary, timeline, truncPrimary || truncTimeline
 }
 
-// normalizeTopicQuery reconciles a topic root ID and native Feishu thread ID
-// across conv metadata, live topic RPC results, and local ext_msgs before any
-// local merge, topic-membership filter, root tagging, or timeline dedup runs.
+// isRealNativeThreadID distinguishes a genuine native Feishu thread_id from
+// lark.py's root-message placeholder (where thread_id falls back to root_id).
+func isRealNativeThreadID(threadID, msgID, rootID string) bool {
+	threadID = strings.TrimSpace(threadID)
+	if threadID == "" {
+		return false
+	}
+	if rootID != "" && threadID == rootID {
+		return false
+	}
+	if msgID != "" && threadID == msgID {
+		return false
+	}
+	return true
+}
+
+// normalizeTopicQuery reconciles a topic root ID and real native Feishu thread
+// ID across conv metadata, live topic RPC results, and local ext_msgs before
+// any local merge, topic-membership filter, root tagging, or timeline dedup.
+// Root placeholders (thread_id == root_id or msg_id) never shadow a real native
+// thread_id that appears later in cache or live results.
 func normalizeTopicQuery(
 	conv InboxConv,
 	q ContextQuery,
@@ -1255,28 +1288,33 @@ func normalizeTopicQuery(
 ) ContextQuery {
 	topicID := strings.TrimSpace(q.TopicID)
 	threadID := strings.TrimSpace(q.ThreadID)
+	if !matchedByThreadID && threadID != "" && topicID != "" && threadID == topicID {
+		threadID = ""
+	}
 	if matchedByThreadID && threadID == "" && topicID != "" {
 		threadID = topicID
 	}
 	if conv.LatestTopic != nil {
 		ltRoot := strings.TrimSpace(conv.LatestTopic.RootID)
 		ltThread := strings.TrimSpace(conv.LatestTopic.ThreadID)
+		ltReal := isRealNativeThreadID(ltThread, ltRoot, ltRoot)
 		switch {
-		case topicID != "" && ltThread != "" && topicID == ltThread:
+		case topicID != "" && ltReal && topicID == ltThread:
 			threadID = ltThread
 			if ltRoot != "" {
 				topicID = ltRoot
 			}
-		case threadID != "" && ltThread != "" && threadID == ltThread && ltRoot != "" && (topicID == "" || topicID == threadID):
+		case threadID != "" && ltReal && threadID == ltThread && ltRoot != "" && (topicID == "" || topicID == threadID):
 			topicID = ltRoot
-		case topicID != "" && ltRoot != "" && topicID == ltRoot && threadID == "" && ltThread != "":
+		case topicID != "" && ltRoot != "" && topicID == ltRoot && ltReal && (threadID == "" || threadID == topicID):
 			threadID = ltThread
 		}
 	}
 	if len(liveMsgs) > 0 {
 		for _, m := range liveMsgs {
-			if m.ThreadID != "" && (m.ThreadID == threadID || m.ThreadID == topicID || (topicID != "" && (m.ID == topicID || m.RootID == topicID))) {
-				if threadID == "" {
+			realTID := isRealNativeThreadID(m.ThreadID, m.ID, m.RootID)
+			if realTID && (m.ThreadID == threadID || m.ThreadID == topicID || (topicID != "" && (m.ID == topicID || m.RootID == topicID))) {
+				if threadID == "" || threadID == topicID {
 					threadID = m.ThreadID
 				}
 				if m.RootID != "" && (topicID == "" || topicID == threadID) {
@@ -1288,7 +1326,7 @@ func normalizeTopicQuery(
 			for _, m := range liveMsgs {
 				if m.RootID != "" && (matchedByThreadID || m.ThreadID == threadID) {
 					topicID = m.RootID
-					if threadID == "" && m.ThreadID != "" {
+					if (threadID == "" || threadID == topicID) && isRealNativeThreadID(m.ThreadID, m.ID, m.RootID) {
 						threadID = m.ThreadID
 					}
 					break
@@ -1299,7 +1337,7 @@ func normalizeTopicQuery(
 			for _, m := range liveMsgs {
 				if m.ID != "" && (m.RootID == "" || m.RootID == m.ID) && (matchedByThreadID || m.ThreadID == threadID) {
 					topicID = m.ID
-					if threadID == "" && m.ThreadID != "" {
+					if (threadID == "" || threadID == topicID) && isRealNativeThreadID(m.ThreadID, m.ID, m.RootID) {
 						threadID = m.ThreadID
 					}
 					break
@@ -1309,13 +1347,14 @@ func normalizeTopicQuery(
 	}
 	if len(localMsgs) > 0 {
 		for _, m := range localMsgs {
-			if m.ThreadID != "" && (m.ThreadID == topicID || m.ThreadID == threadID) {
+			realTID := isRealNativeThreadID(m.ThreadID, m.ID, m.RootID)
+			if realTID && (m.ThreadID == topicID || m.ThreadID == threadID) {
 				threadID = m.ThreadID
 				if m.RootID != "" && (topicID == "" || topicID == threadID) {
 					topicID = m.RootID
 				}
 			}
-			if topicID != "" && (m.ID == topicID || m.RootID == topicID) && m.ThreadID != "" && threadID == "" {
+			if topicID != "" && (m.ID == topicID || m.RootID == topicID) && realTID && (threadID == "" || threadID == topicID) {
 				threadID = m.ThreadID
 			}
 		}
@@ -1327,6 +1366,9 @@ func normalizeTopicQuery(
 				}
 			}
 		}
+	}
+	if !matchedByThreadID && threadID != "" && topicID != "" && threadID == topicID {
+		threadID = ""
 	}
 	q.TopicID = topicID
 	q.ThreadID = threadID
@@ -1757,6 +1799,11 @@ func (r *ContextResolver) ResolveMessage(ctx context.Context, q ContextQuery) (C
 				}
 			}
 			log.Printf("context resolver: live read_message %s/%s: %v", conv.ID, msgID, rpcErr)
+			if !run.supportsAuthoritativeReadMessage() {
+				// Without negotiated authoritative read_message recall semantics,
+				// never fall back to local cache where recalled text might reside.
+				return ContextWindow{Source: contextSourceUnavailable}, nil
+			}
 			liveUnavailable = true
 		}
 	}

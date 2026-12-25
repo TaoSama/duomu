@@ -1167,7 +1167,7 @@ class NativeInbox(unittest.TestCase):
 
     def test_read_message_distinguishes_recalled_not_found_and_unreadable(self):
         M = self.U.L.entities.Message
-        orig_api = self.api
+        _, _, response = self.U.gateway.resolve_cmd("messages.PullMessagesByIdsRequest")
 
         for label, payload, want_code in (
             ("isRemoved", {"messages": {"90": {"id": "90", "chatId": "31", "type": M.TEXT, "isRemoved": True}}}, "message_recalled"),
@@ -1179,12 +1179,20 @@ class NativeInbox(unittest.TestCase):
         ):
             with self.subTest(label=label):
                 self.adapter.recalled_msgs.clear()
-                self.api = lambda name, params, _p=payload: _p
-                try:
+                encoded = self.U.gateway.request_from_dict(response, payload).SerializeToString()
+                pkt = self.U.P.Packet(cmd=8, status=0, payload=encoded or b"\x08\x00").SerializeToString()
+                with patch.object(self, "_gateway_post", return_value=pkt):
                     with self.assertRaises(peer.Error) as ctx:
                         self.inbox.action({"action": "read_message", "chat_id": "31", "message_id": "90"})
                     self.assertEqual(ctx.exception.code, want_code)
                     if want_code == "message_recalled":
                         self.assertTrue(self.adapter.is_known_recalled("31", "90"))
-                finally:
-                    self.api = orig_api
+
+        # Gateway non-zero status must raise ValueError (not authoritative message_not_found) and never create tombstone.
+        self.adapter.recalled_msgs.clear()
+        err_pkt = self.U.P.Packet(cmd=8, status=500, payload=b"").SerializeToString()
+        with patch.object(self, "_gateway_post", return_value=err_pkt):
+            with self.assertRaises(ValueError) as ctx:
+                self.inbox.action({"action": "read_message", "chat_id": "31", "message_id": "90"})
+            self.assertNotIsInstance(ctx.exception, peer.Error)
+            self.assertFalse(self.adapter.is_known_recalled("31", "90"))

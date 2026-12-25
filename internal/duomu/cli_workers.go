@@ -132,7 +132,13 @@ func cliReport(args []string) error {
 		}
 		requestID = id.String()
 	}
-	if instance := strings.TrimSpace(duomuEnv("WORKER_INSTANCE_ID")); instance != "" {
+	instance := strings.TrimSpace(duomuEnv("WORKER_INSTANCE_ID"))
+	if instance == "" {
+		if callerTok, ok := lookupDuomuEnv("CALLER_TOKEN"); ok {
+			instance = workerInstanceIDFromCallerToken(callerTok)
+		}
+	}
+	if instance != "" {
 		return cliReportV2(reportRequest{InstanceID: instance, RequestID: requestID, Worker: *worker, Text: t, Re: *re})
 	}
 	body := map[string]any{"worker": *worker, "pane": os.Getenv("HERDR_PANE_ID"), "text": t, "request_id": requestID, "re": *re}

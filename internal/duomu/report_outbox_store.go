@@ -10,14 +10,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
 const (
-	reportOutboxPending = "pending"
-	reportOutboxSending = "sending"
-	reportOutboxFailed  = "failed"
-	reportOutboxLease   = 2 * time.Minute
+	reportOutboxPending    = "pending"
+	reportOutboxSending    = "sending"
+	reportOutboxFailed     = "failed"
+	reportOutboxLease      = 2 * time.Minute
+	reportOutboxBoundScope = "bound-instance"
 )
 
 const reportOutboxSchema = `
@@ -68,6 +70,16 @@ type reportOutboxStore struct{ db *sql.DB }
 func reportOutboxScope(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
+}
+
+// reportOutboxScopeForToken maps worker-bound wct.* credentials to a stable
+// scope so both re-signed worker tokens and the trusted local Hub/Node outbox
+// service can claim and deduplicate queued reports for the same hub+instance.
+func reportOutboxScopeForToken(token string) string {
+	if strings.HasPrefix(strings.TrimSpace(token), workerCallerTokenPrefix) {
+		return reportOutboxBoundScope
+	}
+	return reportOutboxScope(token)
 }
 
 func openReportOutboxStore(dir string) (*reportOutboxStore, error) {

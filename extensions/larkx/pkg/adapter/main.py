@@ -204,7 +204,8 @@ class Extension(PendingMessages):
         with self.mu:
             self.starting = True
         threading.Thread(target=self.start, daemon=True).start()
-        return {"protocol": PROTOCOL, "id": ID, "version": self.version}
+        return {"protocol": PROTOCOL, "id": ID, "version": self.version,
+                "capabilities": ["read_message_status"]}
 
     def status(self):
         with self.mu:
