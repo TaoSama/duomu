@@ -503,6 +503,11 @@ func (st *extStore) updateMsgView(conv, id, text string, view *extproto.MessageV
 }
 
 func (st *extStore) updateMsgViewLocked(conv, id, text string, view *extproto.MessageView) error {
+	_, err := st.updateMsgViewFoundLocked(conv, id, text, view)
+	return err
+}
+
+func (st *extStore) updateMsgViewFoundLocked(conv, id, text string, view *extproto.MessageView) (bool, error) {
 	rowID := id
 	var raw string
 	err := st.db.QueryRow(`SELECT data FROM ext_msgs WHERE conv = ? AND id = ?`, conv, rowID).Scan(&raw)
@@ -510,30 +515,32 @@ func (st *extStore) updateMsgViewLocked(conv, id, text string, view *extproto.Me
 		var ref string
 		err = st.db.QueryRow(`SELECT ref FROM ext_outbox WHERE conv = ? AND json_extract(data, '$.message_id') = ? ORDER BY at DESC LIMIT 1`, conv, id).Scan(&ref)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil
+			return false, nil
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
 		rowID = "out:" + ref
 		err = st.db.QueryRow(`SELECT data FROM ext_msgs WHERE conv = ? AND id = ?`, conv, rowID).Scan(&raw)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil
+			return false, nil
 		}
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	var m InboxMsg
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
-		return err
+		return false, err
 	}
 	// A late history response must not restore an edited copy of a recalled message.
 	if m.View != nil && m.View.Kind == "recalled" && (view == nil || view.Kind != "recalled") {
-		return nil
+		return true, nil
 	}
 	if view != nil {
-		m.View = view
+		clean := *view
+		clean.Original = nil
+		m.View = &clean
 	} else if text != "" && m.View != nil && m.View.Kind == "post" {
 		m.View = nil
 	}
@@ -547,13 +554,71 @@ func (st *extStore) updateMsgViewLocked(conv, id, text string, view *extproto.Me
 	}
 	b, err := json.Marshal(m)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if string(b) == raw {
-		return nil
+		return true, nil
 	}
 	_, err = st.db.Exec(`UPDATE ext_msgs SET data = ? WHERE conv = ? AND id = ?`, string(b), conv, rowID)
-	return err
+	return true, err
+}
+
+func (st *extStore) recordRecalledLocked(conv string, in incomingMsg) error {
+	if conv == "" || in.ID == "" {
+		return nil
+	}
+	view := &extproto.MessageView{Kind: "recalled"}
+	if in.View != nil {
+		cp := *in.View
+		cp.Kind = "recalled"
+		cp.Original = nil
+		view = &cp
+	}
+	text := in.Text
+	if text == "" {
+		text = "撤回了一条消息"
+	}
+	found, err := st.updateMsgViewFoundLocked(conv, in.ID, text, view)
+	if err != nil || found {
+		return err
+	}
+	at := in.At
+	if at.IsZero() {
+		at = time.Now()
+	}
+	added, err := putInboxMsg(st.db, InboxMsg{
+		ID:         in.ID,
+		Conv:       conv,
+		At:         at,
+		Sender:     in.Sender,
+		SenderName: in.SenderName,
+		Mine:       in.Mine,
+		Text:       text,
+		View:       view,
+	})
+	if err != nil {
+		return err
+	}
+	if added {
+		return trimInboxMsgs(st.db, conv)
+	}
+	return nil
+}
+
+func (st *extStore) isMsgRecalledLocked(conv, id string) bool {
+	if conv == "" || id == "" {
+		return false
+	}
+	var raw string
+	err := st.db.QueryRow(`SELECT data FROM ext_msgs WHERE conv = ? AND id = ?`, conv, id).Scan(&raw)
+	if err != nil {
+		return false
+	}
+	var m InboxMsg
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return false
+	}
+	return m.View != nil && m.View.Kind == "recalled"
 }
 
 func (st *extStore) hasMsg(conv, id string) bool {

@@ -419,3 +419,102 @@ func TestExtReceiveCountsNewlinesWithinSuppliedContextBudget(t *testing.T) {
 		t.Fatalf("timeline joined runes = %d (lines=%d), exceeded %d", got, len(tLines), extGroupTimelineChars)
 	}
 }
+
+func TestExtReceiveRecallTombstoneBeforeOriginalDropsLateMessageAndTrigger(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	man := fakeManifest("fakew", "receive")
+	man.Defaults.Conversations = ""
+	r := &extRun{h: h, man: man}
+
+	// 1) Recall placeholder arrives first for an unseen DM chat.
+	recallPayload, err := json.Marshal(map[string]any{"message": map[string]any{
+		"id": "93", "chat_id": "dm_race", "chat": "同事甲", "chat_kind": "dm",
+		"owner": true, "updated": true, "text": "撤回了一条消息",
+		"view": map[string]any{"kind": "recalled", "nodes": []map[string]any{{"kind": "text", "text": "撤回了一条消息"}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.handle(t.Context(), extproto.MChannelReceive, recallPayload); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2) Late original /ai message arrives afterward.
+	origPayload, err := json.Marshal(map[string]any{"message": map[string]any{
+		"id": "93", "chat_id": "dm_race", "chat": "同事甲", "chat_kind": "dm",
+		"owner": true, "text": "/ai 迟到的撤回原文绝不能入库或触发",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.handle(t.Context(), extproto.MChannelReceive, origPayload); err != nil {
+		t.Fatal(err)
+	}
+
+	if triggers := extTriggers(sp, "ext:fakew"); len(triggers) != 0 {
+		t.Fatalf("late original after recall fired %d trigger(s): %+v", len(triggers), triggers)
+	}
+	msgs, err := h.store.readMsgs(convID("fakew", "dm_race"), time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range msgs {
+		if strings.Contains(m.Text, "迟到的撤回原文") {
+			t.Fatalf("late original leaked into ext_msgs: %+v", m)
+		}
+	}
+}
+
+func TestExtRequestLocalFallbackForTopicGroupRootEnforcesGroupTimelineBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		topic string
+	}{
+		{name: "topic_equals_id", topic: "93"},
+		{name: "topic_empty", topic: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, h, _ := newExtTestHub(t)
+			man := fakeManifest("fakew", "receive")
+			man.Defaults.Conversations = ""
+			conv := InboxConv{ID: convID("fakew", "tg_fb"), Ext: "fakew", Chat: "tg_fb", Name: "话题讨论群", Kind: chatGroup, TopicGroup: true, On: true}
+			reqAt := time.Date(2026, 12, 25, 16, 0, 0, 0, time.Local)
+			// One message older than 24h plus 8 recent messages of ~220 runes each.
+			if _, err := putInboxMsg(h.store.db, InboxMsg{
+				ID: "old", Conv: conv.ID, At: reqAt.Add(-30 * time.Hour), SenderName: "甲", Text: "超过24小时的旧话题",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for i := 0; i < 8; i++ {
+				if _, err := putInboxMsg(h.store.db, InboxMsg{
+					ID: fmt.Sprintf("m%d", i), Conv: conv.ID, At: reqAt.Add(-time.Duration(10-i) * time.Minute),
+					SenderName: "甲", Text: strings.Repeat("题", 220),
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			topicGroup := true
+			text, err := h.requestText(man, conv, incomingMsg{
+				ID: "93", Chat: "tg_fb", ChatKind: chatGroup, TopicGroup: &topicGroup,
+				Topic: tc.topic, RootID: "93", Owner: true, At: reqAt, Text: "/ai 梳理近况",
+			}, "梳理近况")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(text, "超过24小时的旧话题") {
+				t.Fatalf("local fallback leaked >24h message:\n%s", text)
+			}
+			_, timelinePart, found := strings.Cut(text, extGroupTimelineHeader)
+			if !found {
+				t.Fatalf("missing group timeline header in local fallback:\n%s", text)
+			}
+			lines := strings.Split(strings.TrimSpace(timelinePart), "\n")
+			if len(lines) == 0 || len(lines) > extGroupTimelineMsgs {
+				t.Fatalf("got %d timeline lines, want 1..%d", len(lines), extGroupTimelineMsgs)
+			}
+			if got := len([]rune(strings.TrimSuffix(timelinePart, "\n"))); got > extGroupTimelineChars {
+				t.Fatalf("timeline runes = %d, exceeded %d", got, extGroupTimelineChars)
+			}
+		})
+	}
+}

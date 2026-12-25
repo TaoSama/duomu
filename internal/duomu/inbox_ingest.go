@@ -75,11 +75,26 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		return InboxConv{}, nil, nil
 	}
 	if in.Updated {
+		if in.View != nil && in.View.Kind == "recalled" {
+			if err := store.recordRecalledLocked(id, in); err != nil {
+				return InboxConv{}, nil, fmt.Errorf("record recalled message: %w", err)
+			}
+			return InboxConv{}, nil, nil
+		}
 		if prev != nil {
 			if err := store.updateMsgViewLocked(id, in.ID, in.Text, in.View); err != nil {
 				return InboxConv{}, nil, fmt.Errorf("update message: %w", err)
 			}
 		}
+		return InboxConv{}, nil, nil
+	}
+	if in.View != nil && in.View.Kind == "recalled" {
+		if err := store.recordRecalledLocked(id, in); err != nil {
+			return InboxConv{}, nil, fmt.Errorf("record recalled message: %w", err)
+		}
+		return InboxConv{}, nil, nil
+	}
+	if store.isMsgRecalledLocked(id, in.ID) {
 		return InboxConv{}, nil, nil
 	}
 	c := inboxConversation(m, in, prev)

@@ -159,7 +159,10 @@ def may_enrich(adapter, msg):
         if adapter.ignored or (adapter.defer_group and not p2p) or is_stale(msg):
             return False
         mid = str(msg.get("msg_id") or "")
-        if not mid or not str(msg.get("chat_id") or ""):
+        chat = str(msg.get("chat_id") or "")
+        if not mid or not chat:
+            return False
+        if hasattr(adapter, "is_known_recalled") and adapter.is_known_recalled(chat, mid):
             return False
         with adapter._mu:
             if msg.get("cid") and msg["cid"] in adapter.own_cids:
@@ -167,17 +170,19 @@ def may_enrich(adapter, msg):
             if mid in adapter.recent:
                 return False
         sender = str(msg.get("from_id") or "")
-        text, mention, mentions = adapter._written_details(sender, msg.get("content_data") or {})
+        text, mention, mentions = adapter._written_details(
+            sender, msg.get("content_data") or {}, allow_emoji_fetch=False,
+        )
         probe = {"text": text, "mention": mention, "mentions": mentions}
         return _candidate(adapter, probe)
     except Exception:
         return False
 
 
-def enrich(adapter, msg, out, media_seen=None, *, topic_mode=False):
+def enrich(adapter, msg, out, media_seen=None, *, topic_mode=False, deadline=None, stop_event=None):
     """Recover a complete quote and conversation/topic history without losing the push on failure."""
     try:
-        _enrich(adapter, msg, out, media_seen, topic_mode=topic_mode)
+        _enrich(adapter, msg, out, media_seen, topic_mode=topic_mode, deadline=deadline, stop_event=stop_event)
     except Exception as exc:
         # The read succeeded but the rows are not the expected structure.
         # Quick dedup already marked this message, so aborting normalize here
@@ -198,28 +203,43 @@ def _submit_bounded(fn):
             _IO_SLOTS.release()
     try:
         return _IO_POOL.submit(run)
-    except Exception:
+    except Exception as exc:
         _IO_SLOTS.release()
-        raise
+        log.warning("request context IO pool unavailable: %s", exc)
+        return None
 
 
-def _await_bounded(fut, deadline, label, mid, *, reraise_value_error=False):
+def _await_bounded(fut, deadline, label, mid, *, reraise_value_error=False, stop_event=None):
     if fut is None:
         log.warning("request %s %s: concurrency budget exhausted", label, mid)
         return False, None
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        if fut.cancel():
-            _IO_SLOTS.release()
-        log.warning("request %s %s: timed out", label, mid)
-        return False, None
+    while not fut.done():
+        if stop_event is not None and stop_event.is_set():
+            if fut.cancel():
+                _IO_SLOTS.release()
+            log.warning("request %s %s: interrupted by stop", label, mid)
+            return False, None
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            if fut.cancel():
+                _IO_SLOTS.release()
+            log.warning("request %s %s: timed out", label, mid)
+            return False, None
+        wait_for = min(remaining, 0.02) if stop_event is not None else remaining
+        try:
+            return True, fut.result(timeout=wait_for)
+        except FutureTimeout:
+            continue
+        except ValueError as exc:
+            log.warning("request %s %s: %s", label, mid, exc)
+            if reraise_value_error:
+                raise
+            return False, None
+        except Exception as exc:
+            log.warning("request %s %s: %s", label, mid, exc)
+            return False, None
     try:
-        return True, fut.result(timeout=remaining)
-    except FutureTimeout:
-        if fut.cancel():
-            _IO_SLOTS.release()
-        log.warning("request %s %s: timed out", label, mid)
-        return False, None
+        return True, fut.result(timeout=0)
     except ValueError as exc:
         log.warning("request %s %s: %s", label, mid, exc)
         if reraise_value_error:
@@ -230,19 +250,27 @@ def _await_bounded(fut, deadline, label, mid, *, reraise_value_error=False):
         return False, None
 
 
-def _clear_quote(adapter, out, chat, parent, *, forget_recalled=False):
+def _clear_quote(adapter, out, chat, parent, *, forget_recalled=False, no_trace=False):
     out.pop("quote", None)
     out.pop("reply_quote", None)
     if forget_recalled and hasattr(adapter, "_forget_recalled"):
-        adapter._forget_recalled(chat, parent)
+        adapter._forget_recalled(chat, parent, no_trace=no_trace)
 
 
-def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False):
+def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False, deadline=None, stop_event=None):
     p2p = msg.get("chat_type") == CHAT_P2P
     deferred = adapter.defer_group and not p2p
     if out.get("updated") or adapter.ignored or deferred or not _candidate(adapter, out):
         return
     if is_stale(msg):
+        return
+    if stop_event is None:
+        stop_event = getattr(adapter, "_stopping", None)
+    if stop_event is not None and stop_event.is_set():
+        return
+    if deadline is None:
+        deadline = time.monotonic() + REQUEST_CONTEXT_TIMEOUT
+    if time.monotonic() >= deadline:
         return
 
     M = adapter.U.L.entities.Message
@@ -250,78 +278,99 @@ def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False):
     mid = str(msg.get("msg_id") or "")
     parent = lark_inbox.raw_id(msg.get("parent_id"))
     root = str(out.get("root_id") or "")
+    tid = str(out.get("thread_id") or "")
     cur_ms = history.message_at_ms(msg)
     cur_pos = int(msg.get("position") or 0)
     in_topic = bool(root and root != mid and adapter.group_topics)
     topic_rows = []
     chat_rows = []
     quoted = None
+    quoted_from_comments = False
+    quoted_raw = None
     parent_seen = False
-    deadline = time.monotonic() + REQUEST_CONTEXT_TIMEOUT
+
+    if parent and hasattr(adapter, "is_known_recalled") and adapter.is_known_recalled(chat, parent):
+        _clear_quote(adapter, out, chat, parent, forget_recalled=True)
+        parent_seen = True
 
     if in_topic:
         topic_fut = _submit_bounded(
-            lambda: adapter.native_inbox.comments(chat, str(out.get("thread_id") or "") or root, root)
+            lambda: adapter.native_inbox.comments(chat, tid or root, root)
         )
         chat_fut = _submit_bounded(lambda: adapter.history.recent(chat)) if (topic_mode and chat) else None
-        ok_topic, res_topic = _await_bounded(topic_fut, deadline, "topic context", mid)
+        ok_topic, res_topic = _await_bounded(topic_fut, deadline, "topic context", mid, stop_event=stop_event)
         if ok_topic and res_topic is not None:
             topic_rows = res_topic
-            if parent:
-                quoted = next((row for row in topic_rows if str(row.get("id") or "") == parent), None)
-                if quoted is not None:
+            if parent and not parent_seen:
+                hit = next((row for row in topic_rows if str(row.get("id") or "") == parent), None)
+                if hit is not None:
+                    quoted = hit
+                    quoted_from_comments = True
                     parent_seen = True
         if chat_fut is not None:
-            ok_chat, res_chat = _await_bounded(chat_fut, deadline, "group timeline context", mid)
+            ok_chat, res_chat = _await_bounded(chat_fut, deadline, "group timeline context", mid, stop_event=stop_event)
             if ok_chat and res_chat is not None:
                 chat_rows = res_chat
     elif chat:
         chat_fut = _submit_bounded(lambda: adapter.history.recent(chat))
-        ok_chat, res_chat = _await_bounded(chat_fut, deadline, "chat context", mid)
+        ok_chat, res_chat = _await_bounded(chat_fut, deadline, "chat context", mid, stop_event=stop_event)
         if ok_chat and res_chat is not None:
             chat_rows = res_chat
-            if parent:
-                quoted = next((row for row in chat_rows if str(row.get("id") or "") == parent), None)
-                if quoted is not None:
+            if parent and not parent_seen:
+                hit = next((row for row in chat_rows if str(row.get("id") or "") == parent), None)
+                if hit is not None:
+                    quoted = hit
                     parent_seen = True
 
-    if parent and not parent_seen and time.monotonic() < deadline:
+    if parent and not parent_seen and time.monotonic() < deadline and not (stop_event and stop_event.is_set()):
         def fetch_quote():
             raw = adapter.native_inbox.message(chat, parent)
             if not raw:
-                return None, None
+                return None, None, None
             if message_view.is_removed(M, raw):
-                return "recalled", None
+                no_trace = bool(raw.get("isNoTraceRemoved") or raw.get("is_no_trace_removed"))
+                return "no_trace" if no_trace else "recalled", None, raw
             if raw.get("type") == M.SYSTEM:
-                return "invalid", None
+                return "invalid", None, raw
             rendered = next(iter(adapter.history.render_rows(chat, [raw])), None)
-            return "ok", rendered
+            return "ok", rendered, raw
 
         quote_fut = _submit_bounded(fetch_quote)
         try:
-            ok_quote, res_quote = _await_bounded(quote_fut, deadline, "quote", mid, reraise_value_error=True)
+            ok_quote, res_quote = _await_bounded(
+                quote_fut, deadline, "quote", mid, reraise_value_error=True, stop_event=stop_event,
+            )
         except ValueError:
             _clear_quote(adapter, out, chat, parent, forget_recalled=True)
             quoted = None
         else:
             if ok_quote and res_quote is not None:
-                status, rendered = res_quote
-                if status == "recalled":
-                    _clear_quote(adapter, out, chat, parent, forget_recalled=True)
+                status, rendered, raw = res_quote
+                if status in ("recalled", "no_trace"):
+                    _clear_quote(adapter, out, chat, parent, forget_recalled=True, no_trace=(status == "no_trace"))
                     quoted = None
                 elif status == "invalid":
                     _clear_quote(adapter, out, chat, parent, forget_recalled=False)
                     quoted = None
                 else:
                     quoted = rendered
+                    quoted_raw = raw
+
+    cached_root = ""
+    if parent:
+        with adapter._mu:
+            rec = adapter.recent.get(parent)
+            meta = adapter.msg_meta.get(parent)
+        cached_root = (meta or {}).get("root_id") or (rec[0] if rec else "") or ""
 
     if quoted is not None:
-        verdict = _quote_verdict(
-            quoted, M=M, chat=chat, in_topic=in_topic, root=root, p2p=p2p,
-            topic_mode=topic_mode, cur_ms=cur_ms, cur_id=mid, cur_pos=cur_pos,
+        verdict = quote_verdict(
+            quoted, M=M, adapter=adapter, chat=chat, in_topic=in_topic, root=root, tid=tid,
+            p2p=p2p, topic_mode=topic_mode, cur_ms=cur_ms, cur_id=mid, cur_pos=cur_pos,
+            from_topic_comments=quoted_from_comments, raw=quoted_raw, cached_root=cached_root,
         )
-        if verdict == "recalled":
-            _clear_quote(adapter, out, chat, parent, forget_recalled=True)
+        if verdict in ("recalled", "no_trace"):
+            _clear_quote(adapter, out, chat, parent, forget_recalled=True, no_trace=(verdict == "no_trace"))
             quoted = None
         elif verdict == "invalid":
             _clear_quote(adapter, out, chat, parent, forget_recalled=False)
@@ -331,8 +380,12 @@ def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False):
         out["quote"] = _row_text(quoted)
 
     quoted_id = parent if out.get("quote") else ""
+    eligible_topic_rows = _eligible_topic_rows(
+        topic_rows, M=M, adapter=adapter, chat=chat, cur_ms=cur_ms, cur_id=mid, cur_pos=cur_pos,
+    ) if in_topic else []
+
     if in_topic:
-        context = _context_rows(topic_rows, mid, quoted_id, M=M)
+        context = _context_rows(eligible_topic_rows, mid, quoted_id)
         if chat_rows:
             excluded = {mid}
             if quoted_id:
@@ -342,7 +395,7 @@ def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False):
                 if rid:
                     excluded.add(rid)
             timeline = _chat_context_rows(
-                chat_rows, excluded, M=M, chat=chat, exclude_root=root, p2p=False, topic_mode=True,
+                chat_rows, excluded, M=M, adapter=adapter, chat=chat, exclude_root=root, p2p=False, topic_mode=True,
                 cur_ms=cur_ms, cur_id=mid, cur_pos=cur_pos, max_msgs=GROUP_TIMELINE_MSGS,
                 max_chars=GROUP_TIMELINE_CHARS, row_chars=GROUP_TIMELINE_ROW_CHARS,
                 scope="chat", max_age=GROUP_TIMELINE_MAX_AGE,
@@ -353,7 +406,7 @@ def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False):
         if quoted_id:
             excluded.add(quoted_id)
         context = _chat_context_rows(
-            chat_rows, excluded, M=M, chat=chat, exclude_root="", p2p=False, topic_mode=True,
+            chat_rows, excluded, M=M, adapter=adapter, chat=chat, exclude_root="", p2p=False, topic_mode=True,
             cur_ms=cur_ms, cur_id=mid, cur_pos=cur_pos, max_msgs=GROUP_TIMELINE_MSGS,
             max_chars=GROUP_TIMELINE_CHARS, row_chars=GROUP_TIMELINE_ROW_CHARS,
             scope="chat", max_age=GROUP_TIMELINE_MAX_AGE,
@@ -363,17 +416,20 @@ def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False):
         if quoted_id:
             excluded.add(quoted_id)
         context = _chat_context_rows(
-            chat_rows, excluded, M=M, chat=chat, exclude_root="", p2p=p2p, topic_mode=False,
+            chat_rows, excluded, M=M, adapter=adapter, chat=chat, exclude_root="", p2p=p2p, topic_mode=False,
             cur_ms=cur_ms, cur_id=mid, cur_pos=cur_pos, max_msgs=CHAT_CONTEXT_MSGS,
             max_chars=CHAT_CONTEXT_CHARS, row_chars=CHAT_CONTEXT_ROW_CHARS,
             scope="", max_age=0,
         )
     if context:
         out["context"] = context
-    _collect_context_media_refs(out, [out, quoted, *reversed(topic_rows)], media_seen, M=M)
+    _collect_context_media_refs(
+        out, [out, quoted, *reversed(eligible_topic_rows)], media_seen,
+        M=M, adapter=adapter, chat=chat,
+    )
 
 
-def _collect_context_media_refs(out, rows, media_seen=None, *, M=None):
+def _collect_context_media_refs(out, rows, media_seen=None, *, M=None, adapter=None, chat=""):
     # Prioritize the request and its quote. Bound context media references to
     # REQUEST_IMAGES so the hub's on-demand fetch stays bounded too.
     seen = set(media_seen) if media_seen else set()
@@ -381,7 +437,7 @@ def _collect_context_media_refs(out, rows, media_seen=None, *, M=None):
     incomplete_images = False
     incomplete_files = False
     for row in rows:
-        if not row or _is_recalled(row, M) or _is_system(row):
+        if not row or _is_recalled(row, M, adapter=adapter, chat=chat) or _is_system(row):
             continue
         source = str(row.get("id") or "")
         view = row.get("view") or {}
@@ -419,7 +475,18 @@ def _candidate(adapter, out):
     return adapter.other_trigger_enabled and any(row.get("target") == "self" for row in mentions)
 
 
-def _is_recalled(row, M=None):
+def _is_no_trace_removed(row, adapter=None, chat=""):
+    if not isinstance(row, dict):
+        return False
+    if row.get("isNoTraceRemoved") or row.get("is_no_trace_removed"):
+        return True
+    rid = str(row.get("id") or row.get("msg_id") or "")
+    if adapter is not None and chat and rid and hasattr(adapter, "is_no_trace_recalled"):
+        return adapter.is_no_trace_recalled(chat, rid)
+    return False
+
+
+def _is_recalled(row, M=None, *, adapter=None, chat=""):
     if not isinstance(row, dict):
         return False
     view = row.get("view")
@@ -427,10 +494,13 @@ def _is_recalled(row, M=None):
         return True
     if M is not None and message_view.is_removed(M, row):
         return True
-    return bool(
-        row.get("isRemoved") or row.get("isNoTraceRemoved")
-        or row.get("is_removed") or row.get("is_no_trace_removed")
-    )
+    if (row.get("isRemoved") or row.get("isNoTraceRemoved")
+            or row.get("is_removed") or row.get("is_no_trace_removed")):
+        return True
+    rid = str(row.get("id") or row.get("msg_id") or "")
+    if adapter is not None and chat and rid and hasattr(adapter, "is_known_recalled"):
+        return adapter.is_known_recalled(chat, rid)
+    return False
 
 
 def _is_system(row):
@@ -485,7 +555,7 @@ def _row_position(row):
         return 0
 
 
-def _time_allowed(row, *, cur_ms, cur_id, cur_pos=0, max_age=0):
+def _time_allowed(row, *, cur_ms, cur_id, cur_pos=0, max_age=0, allow_missing_at=False):
     row_ms = _row_ms(row)
     if max_age > 0:
         if cur_ms <= 0 or row_ms <= 0:
@@ -495,7 +565,7 @@ def _time_allowed(row, *, cur_ms, cur_id, cur_pos=0, max_age=0):
             return False
     elif cur_ms > 0:
         if row_ms <= 0:
-            return False
+            return bool(allow_missing_at)
         delta_ms = cur_ms - row_ms
         if delta_ms < 0:
             return False
@@ -512,9 +582,27 @@ def _time_allowed(row, *, cur_ms, cur_id, cur_pos=0, max_age=0):
     return True
 
 
-def _quote_verdict(row, *, M, chat, in_topic, root, p2p, topic_mode, cur_ms, cur_id, cur_pos=0):
-    if _is_recalled(row, M):
-        return "recalled"
+def _raw_contradicts_topic(raw, root):
+    if not isinstance(raw, dict):
+        return False
+    raw_root = lark_inbox.raw_id(raw.get("rootId"))
+    if raw_root and raw_root != root:
+        return True
+    pos = raw.get("position")
+    if pos is not None:
+        try:
+            if int(pos) >= 0 and not raw_root and not lark_inbox.raw_id(raw.get("threadId")):
+                return True
+        except (TypeError, ValueError):
+            pass
+    return False
+
+
+def quote_verdict(row, *, M, adapter=None, chat="", in_topic=False, root="", tid="",
+                  p2p=False, topic_mode=False, cur_ms=0, cur_id="", cur_pos=0,
+                  from_topic_comments=False, raw=None, cached_root="", allow_missing_at=False):
+    if _is_recalled(row, M, adapter=adapter, chat=chat):
+        return "no_trace" if _is_no_trace_removed(row, adapter=adapter, chat=chat) else "recalled"
     if _is_system(row):
         return "invalid"
     row_chat = str(row.get("chat_id") or "")
@@ -522,22 +610,42 @@ def _quote_verdict(row, *, M, chat, in_topic, root, p2p, topic_mode, cur_ms, cur
         return "invalid"
     row_id = str(row.get("id") or "")
     row_root = str(row.get("root_id") or "")
+    row_tid = str(row.get("thread_id") or "")
     if in_topic:
-        if row_root and row_root != "0" and row_root != root:
+        belongs = (
+            from_topic_comments
+            or (root and (row_id == root or row_root == root))
+            or (tid and row_tid == tid)
+            or (not row_root and cached_root == root and not _raw_contradicts_topic(raw, root))
+        )
+        if not belongs:
             return "invalid"
     elif not p2p and not topic_mode and _is_other_topic_reply(row):
         return "invalid"
-    if not _time_allowed(row, cur_ms=cur_ms, cur_id=cur_id, cur_pos=cur_pos, max_age=0):
+    if not _time_allowed(row, cur_ms=cur_ms, cur_id=cur_id, cur_pos=cur_pos, max_age=0,
+                         allow_missing_at=allow_missing_at):
         return "invalid"
     return "ok"
 
 
-def _context_rows(rows, current, quoted, *, M=None):
+def _eligible_topic_rows(rows, *, M, adapter, chat, cur_ms, cur_id, cur_pos):
+    out = []
+    for row in rows:
+        if _is_recalled(row, M, adapter=adapter, chat=chat) or _is_system(row):
+            continue
+        row_chat = str(row.get("chat_id") or "")
+        if row_chat and chat and row_chat != chat:
+            continue
+        if not _time_allowed(row, cur_ms=cur_ms, cur_id=cur_id, cur_pos=cur_pos, max_age=0):
+            continue
+        out.append(row)
+    return out
+
+
+def _context_rows(rows, current, quoted):
     out = []
     seen = set()
     for row in rows:
-        if _is_recalled(row, M) or _is_system(row):
-            continue
         mid = str(row.get("id") or "")
         text = _row_text(row)
         if not mid or mid == current or mid == quoted or mid in seen or not text:
@@ -552,12 +660,12 @@ def _context_rows(rows, current, quoted, *, M=None):
     return out
 
 
-def _chat_context_rows(rows, excluded, *, M, chat, exclude_root, p2p, topic_mode, cur_ms, cur_id, cur_pos,
+def _chat_context_rows(rows, excluded, *, M, adapter, chat, exclude_root, p2p, topic_mode, cur_ms, cur_id, cur_pos,
                        max_msgs, max_chars, row_chars, scope, max_age=0):
     eligible = []
     seen = set(excluded)
     for row in rows:
-        if _is_recalled(row, M) or _is_system(row):
+        if _is_recalled(row, M, adapter=adapter, chat=chat) or _is_system(row):
             continue
         row_chat = str(row.get("chat_id") or "")
         if row_chat and chat and row_chat != chat:

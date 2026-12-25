@@ -829,6 +829,361 @@ class RequestContextTests(unittest.TestCase):
         finally:
             release.set()
 
+    def test_async_recall_during_enrich_drops_late_original_and_preserves_cleared_caches(self):
+        import threading
+        import time
+
+        now = int(time.time())
+        M = U.L.entities.Message
+        self.adapter.chatters = lambda chat: {}
+        self.adapter.user_pictures = lambda chat, uids: {}
+        started = threading.Event()
+        release = threading.Event()
+        delivered = []
+        recall_done = threading.Event()
+
+        def slow_recent(chat):
+            started.set()
+            release.wait(timeout=5)
+            return []
+
+        def on_message(m):
+            delivered.append(m)
+            if (m.get("view") or {}).get("kind") == "recalled":
+                recall_done.set()
+
+        self.adapter.history.recent = slow_recent
+        req = self.msg("异步撤回竞态正文", mid="93", root="0", parent="0", tid="0")
+        req["chat_type"] = M.P2P
+        req["create_time"] = now
+        recalled = {**req, "status": M.DELETED, "content_data": {}}
+
+        try:
+            self.adapter._pushes._deliver(req, on_message, time.monotonic())
+            self.assertTrue(started.wait(timeout=1.0))
+            self.adapter._pushes._deliver(recalled, on_message, time.monotonic())
+            self.assertTrue(recall_done.wait(timeout=1.0))
+            release.set()
+            time.sleep(0.08)
+            self.assertEqual(len(delivered), 1)
+            self.assertEqual(delivered[0]["view"]["kind"], "recalled")
+            self.assertNotIn("异步撤回竞态正文", str(delivered))
+            self.assertEqual(self.adapter.recent.get("93", ("", ""))[1], "")
+            self.assertNotIn("93", self.adapter.msg_meta)
+        finally:
+            release.set()
+
+    def test_parent_recalled_during_enrich_clears_quote_and_reply_quote(self):
+        import threading
+        import time
+
+        now = int(time.time())
+        M = U.L.entities.Message
+        self.adapter.chatters = lambda chat: {}
+        self.adapter.user_pictures = lambda chat, uids: {}
+        started = threading.Event()
+        release = threading.Event()
+        delivered = []
+        child_done = threading.Event()
+
+        parent_msg = self.msg("等待期间被撤回的父正文", mid="91", root="0", parent="0", tid="0", request=False)
+        parent_msg["chat_type"] = M.P2P
+        parent_msg["from_id"] = "u_a"
+        parent_msg["create_time"] = now - 30
+        self.adapter.normalize(parent_msg)
+
+        def slow_recent(chat):
+            started.set()
+            release.wait(timeout=5)
+            return []
+
+        def on_message(m):
+            delivered.append(m)
+            if m["id"] == "93":
+                child_done.set()
+
+        self.adapter.history.recent = slow_recent
+        child = self.msg("看父消息", mid="93", root="0", parent="91", tid="0")
+        child["chat_type"] = M.P2P
+        child["create_time"] = now
+        parent_recall = {**parent_msg, "status": M.DELETED, "content_data": {}}
+
+        try:
+            self.adapter._pushes._deliver(child, on_message, time.monotonic())
+            self.assertTrue(started.wait(timeout=1.0))
+            self.adapter._pushes._deliver(parent_recall, on_message, time.monotonic())
+            release.set()
+            self.assertTrue(child_done.wait(timeout=1.0))
+            child_out = next(m for m in delivered if m["id"] == "93")
+            self.assertNotIn("quote", child_out)
+            self.assertNotIn("reply_quote", child_out)
+            self.assertNotIn("等待期间被撤回的父正文", str(child_out))
+        finally:
+            release.set()
+
+    def test_known_no_trace_removed_blocks_stale_unmarked_source_row_and_media(self):
+        import time
+
+        now = int(time.time())
+        ts = lambda delta: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + delta))
+        M = U.L.entities.Message
+        self.adapter.chatters = lambda chat: {}
+        self.adapter.user_pictures = lambda chat, uids: {}
+
+        removed = self.msg("无痕移除目标", mid="92", root="0", parent="0", tid="0", request=False)
+        removed["chat_type"] = M.P2P
+        removed["from_id"] = "u_a"
+        removed["create_time"] = now - 60
+        removed["isNoTraceRemoved"] = True
+        self.adapter.normalize(removed)
+
+        # Source read returns a stale unmarked row for message 92 with text and image.
+        self.adapter.history.recent = lambda chat: [
+            {"id": "91", "sender": "u_a", "sender_name": "甲", "at": ts(-90), "text": "正常历史消息"},
+            {"id": "92", "sender": "u_a", "sender_name": "甲", "at": ts(-60), "text": "旧历史行泄露正文",
+             "view": {"kind": "post", "nodes": [{"kind": "image", "key": "img_stale_92"}]}},
+        ]
+        req = self.msg("处理这条", mid="93", root="0", parent="92", tid="0")
+        req["chat_type"] = M.P2P
+        req["create_time"] = now
+        out = self.adapter.normalize(req)
+        self.assertNotIn("quote", out)
+        self.assertNotIn("media_refs", out)
+        self.assertEqual([r["id"] for r in out["context"]], ["91"])
+        self.assertNotIn("旧历史行泄露正文", str(out))
+        self.assertNotIn("img_stale_92", str(out))
+
+    def test_no_trace_removed_never_exposes_cached_original_even_when_show_recalled_on(self):
+        import tempfile
+        import time
+        import recall_cache
+
+        now = int(time.time())
+        M = U.L.entities.Message
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.adapter.recall_cache = recall_cache.RecallCache(work.name)
+        self.adapter.show_recalled = True
+        self.adapter.user_pictures = lambda chat, uids: {}
+
+        rich = U.L.entities.TextContent(text="无痕移除绝密原稿").SerializeToString()
+        orig = {"id": "80", "chatId": "31", "fromId": "u_a", "type": M.TEXT, "chatType": M.P2P,
+                "createTime": now - 60, "content": rich}
+        self.assertEqual(self.adapter.history.render_rows("31", [orig])[0]["text"], "无痕移除绝密原稿")
+
+        no_trace_row = self.adapter.history.render_rows("31", [{**orig, "isNoTraceRemoved": True}])[0]
+        self.assertEqual(no_trace_row["view"]["kind"], "recalled")
+        self.assertNotIn("original", no_trace_row["view"])
+        self.assertNotIn("无痕移除绝密原稿", str(no_trace_row))
+
+        # Regular recall on a distinct message still retains original when show_recalled is enabled.
+        orig2 = {**orig, "id": "81", "content": U.L.entities.TextContent(text="普通撤回原稿").SerializeToString()}
+        self.assertEqual(self.adapter.history.render_rows("31", [orig2])[0]["text"], "普通撤回原稿")
+        deleted_row = self.adapter.history.render_rows("31", [{**orig2, "status": M.DELETED, "content": b""}])[0]
+        self.assertEqual(deleted_row["view"]["kind"], "recalled")
+        self.assertIn("original", deleted_row["view"])
+
+    def test_quote_validation_consistent_for_cached_degraded_and_topic_mainline_quotes(self):
+        import time
+
+        now = int(time.time())
+        M = U.L.entities.Message
+        self.adapter.user_pictures = lambda chat, uids: {}
+
+        # 1) Ordinary group cached quote from another topic must be rejected even when enrichment is skipped.
+        topic_reply = self.msg("他话题缓存正文", mid="52", root="51", parent="51", tid="t51", request=False)
+        topic_reply["from_id"] = "u_a"
+        topic_reply["create_time"] = now - 60
+        self.adapter.normalize(topic_reply)
+        req_degraded = self.msg("降级路径检查", mid="93", root="0", parent="52", tid="0")
+        req_degraded["thread_message_type"] = 0
+        req_degraded["create_time"] = now
+        out_degraded = self.adapter.normalize(req_degraded, enrich_context=False)
+        self.assertNotIn("quote", out_degraded)
+        self.assertNotIn("reply_quote", out_degraded)
+
+        # 2) Topic reply quoting a main-timeline group message (empty root) must reject source quote.
+        self.adapter.native_inbox.comments = lambda *args: []
+        main_raw = {
+            "id": "50", "chatId": "31", "fromId": "u_a", "type": M.TEXT, "chatType": M.GROUP,
+            "position": 10, "createTime": now - 60,
+            "content": U.L.entities.TextContent(text="群主线无关消息").SerializeToString(),
+        }
+        self.adapter.native_inbox.message = lambda chat, mid: main_raw if mid == "50" else {}
+        req_topic = self.msg("话题内引用主线", mid="94", root="77", parent="50", tid="79")
+        req_topic["create_time"] = now
+        out_topic = self.adapter.normalize(req_topic)
+        self.assertNotIn("quote", out_topic)
+        self.assertNotIn("群主线无关消息", str(out_topic))
+
+    def test_future_topic_row_excluded_from_quote_context_and_media_refs(self):
+        import time
+
+        now_sec = int(time.time())
+        ts_ms = lambda ms: time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now_sec)) + f".{ms:03d}Z"
+        self.adapter.native_inbox.comments = lambda *args: [
+            {"id": "77", "root_id": "77", "sender": "u_a", "sender_name": "甲",
+             "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_sec - 60)), "text": "话题根帖"},
+            {"id": "94", "root_id": "77", "sender": "u_b", "sender_name": "乙",
+             "at": ts_ms(900), "text": "同秒后续话题回复",
+             "view": {"kind": "post", "nodes": [{"kind": "image", "key": "img_future_94"}]}},
+        ]
+        raw = self.msg("话题时间上界", mid="93", root="77", parent="94", tid="79")
+        raw["create_time"] = now_sec
+        raw["create_time_ms"] = now_sec * 1000 + 100
+        out = self.adapter.normalize(raw)
+        self.assertNotIn("quote", out)
+        self.assertEqual([r["id"] for r in out["context"]], ["77"])
+        self.assertNotIn("media_refs", out)
+        self.assertNotIn("同秒后续话题回复", str(out))
+
+    def test_unified_deadline_partial_branch_shutdown_and_stop_handoff(self):
+        import threading
+        import time
+        from unittest.mock import patch
+
+        now = int(time.time())
+        ts = lambda delta: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + delta))
+        M = U.L.entities.Message
+        self.adapter.chatters = lambda chat: {}
+        self.adapter.user_pictures = lambda chat, uids: {}
+
+        # 1) Partial branch: slow topic comments times out, already-completed group timeline is kept.
+        release_topic = threading.Event()
+        self.adapter.chat_info = lambda chat: {"name": "话题讨论群", "isRemind": True, "chatMode": 3}
+        self.adapter.native_inbox.comments = lambda *args: (release_topic.wait(timeout=5), [])[1]
+        self.adapter.history.recent = lambda chat: [
+            {"id": "80", "root_id": "80", "sender": "u_b", "sender_name": "乙",
+             "at": ts(-60), "text": "已完成的群时间线消息"},
+        ]
+        try:
+            with patch.object(lark.request_context, "REQUEST_CONTEXT_TIMEOUT", 0.08):
+                req_partial = self.msg("部分降级测试", mid="93", root="77", parent="0", tid="79")
+                req_partial["create_time"] = now
+                out_partial = self.adapter.normalize(req_partial)
+            self.assertEqual([r["id"] for r in out_partial.get("context", [])], ["80"])
+            self.assertEqual(out_partial["context"][0].get("scope"), "chat")
+        finally:
+            release_topic.set()
+
+        # 2) Queueing counted in unified deadline: 9 slow requests finish in ~1 budget window, not 2x+.
+        release_q = threading.Event()
+        self.adapter.chat_info = lambda chat: {"name": "私聊", "isRemind": True}
+        self.adapter.history.recent = lambda chat: (release_q.wait(timeout=5), [])[1]
+        got_ids = []
+        all_nine = threading.Event()
+        lock = threading.Lock()
+
+        def collect_nine(m):
+            with lock:
+                got_ids.append(m["id"])
+                if len(got_ids) == 9:
+                    all_nine.set()
+
+        try:
+            with patch.object(lark.request_context, "REQUEST_CONTEXT_TIMEOUT", 0.12):
+                t0 = time.monotonic()
+                for i in range(9):
+                    r = self.msg(f"排队请求{i}", mid=str(200 + i), root="0", parent="0", tid="0")
+                    r["chat_type"] = M.P2P
+                    r["create_time"] = now
+                    self.adapter._pushes._deliver(r, collect_nine, t0)
+                self.assertTrue(all_nine.wait(timeout=0.6), f"only got {len(got_ids)}/9")
+                elapsed = time.monotonic() - t0
+                self.assertLess(elapsed, 0.30, f"queued requests exceeded unified deadline ({elapsed:.3f}s)")
+        finally:
+            release_q.set()
+
+        # 3) stop() immediately degrades and delivers in-flight request before returning.
+        release_stop = threading.Event()
+        stop_started = threading.Event()
+        stop_delivered = []
+        self.adapter.history.recent = lambda chat: (stop_started.set(), release_stop.wait(timeout=5), [])[2]
+        try:
+            with patch.object(lark.request_context, "REQUEST_CONTEXT_TIMEOUT", 5.0):
+                req_stop = self.msg("停机交接请求", mid="301", root="0", parent="0", tid="0")
+                req_stop["chat_type"] = M.P2P
+                req_stop["create_time"] = now
+                self.adapter._pushes._deliver(req_stop, stop_delivered.append, time.monotonic())
+                self.assertTrue(stop_started.wait(timeout=1.0))
+                t_stop = time.monotonic()
+                self.adapter.stop()
+                self.assertLess(time.monotonic() - t_stop, 0.5)
+                self.assertEqual([m["id"] for m in stop_delivered], ["301"])
+        finally:
+            release_stop.set()
+
+        # 4) Closed request pool (without stop flag) degrades cleanly without breaking subsequent packet messages.
+        self.adapter._stopping.clear()
+        self.adapter._request_pool.shutdown(wait=False)
+        fallback_delivered = []
+        req_closed = self.msg("关闭后降级", mid="302", root="0", parent="0", tid="0")
+        req_closed["chat_type"] = M.P2P
+        req_closed["create_time"] = now
+        norm_after = self.msg("后续普通消息", mid="303", root="0", parent="0", tid="0", request=False)
+        norm_after["chat_type"] = M.P2P
+        norm_after["from_id"] = "u_a"
+        norm_after["create_time"] = now
+        with self.assertLogs("larkx", level="WARNING"):
+            self.adapter._pushes._deliver(req_closed, fallback_delivered.append, time.monotonic())
+            self.adapter._pushes._deliver(norm_after, fallback_delivered.append, time.monotonic())
+        self.assertEqual([m["id"] for m in fallback_delivered], ["302", "303"])
+
+    def test_push_precheck_with_inline_emoji_does_not_fetch_emoji_catalog_on_push_thread(self):
+        import threading
+        import time
+
+        now = int(time.time())
+        M = U.L.entities.Message
+        self.adapter.other_trigger_enabled = True
+        self.adapter.other_trigger = "/aiq"
+        self.adapter.chatters = lambda chat: {}
+        self.adapter.user_pictures = lambda chat, uids: {}
+        push_thread = threading.current_thread().ident
+        emoji_threads = []
+
+        def slow_emojis():
+            emoji_threads.append(threading.current_thread().ident)
+            time.sleep(0.15)
+            return {"SMILE": ("微笑", "")}
+
+        self.adapter.emojis = slow_emojis
+        self.adapter.history.recent = lambda chat: []
+        rich = richtext.build(U.L, "/aiq 帮我看下")
+        # Append an inline EMOTION element into richText.
+        el = rich.elements.dictionary["e_emoji"]
+        el.tag = U.L.entities.RichTextElement.EMOTION
+        el.property = U.L.entities.RichTextElement.EmotionProperty(key="SMILE").SerializeToString()
+        rich.elementIds.append("e_emoji")
+
+        cand = {
+            "msg_id": "401", "chat_id": "31", "from_id": "u_a", "msg_type": M.TEXT,
+            "chat_type": M.P2P, "root_id": "0", "parent_id": "0", "thread_id": "0",
+            "create_time": now, "content_data": {"richText": protobuf_to_dict(rich)},
+        }
+        normal = self.msg("同包普通消息", mid="402", root="0", parent="0", tid="0", request=False)
+        normal["chat_type"] = M.P2P
+        normal["from_id"] = "u_a"
+        normal["create_time"] = now
+
+        delivered = []
+        done_both = threading.Event()
+        lock = threading.Lock()
+
+        def on_msg(m):
+            with lock:
+                delivered.append(m["id"])
+                if len(delivered) == 2:
+                    done_both.set()
+
+        t0 = time.monotonic()
+        self.adapter._pushes._deliver(cand, on_msg, t0)
+        self.adapter._pushes._deliver(normal, on_msg, t0)
+        push_elapsed = time.monotonic() - t0
+        self.assertLess(push_elapsed, 0.08, f"push thread blocked on emoji fetch ({push_elapsed:.3f}s)")
+        self.assertNotIn(push_thread, emoji_threads, "emoji catalog must never be fetched on push thread")
+        self.assertTrue(done_both.wait(timeout=1.0))
+
 
 if __name__ == "__main__":
     unittest.main()

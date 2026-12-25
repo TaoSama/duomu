@@ -9,7 +9,8 @@ import sys
 import threading
 import time
 import types
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
+from contextlib import contextmanager
 from pathlib import Path
 
 import actions
@@ -220,6 +221,9 @@ class Feishu(FeishuConversations, FeishuSending):
                                   on_reactions=self._on_reactions)
         self._request_pool = ThreadPoolExecutor(max_workers=4)  # request context reads never block push delivery
         self._request_slots = threading.BoundedSemaphore(16)
+        self._stopping = threading.Event()
+        self._inflight_requests = set()
+        self._commit_locks = {}
         self._react_pool = ThreadPoolExecutor(max_workers=2)  # reactions never wait behind a push
         self._reaction_event_pool = ThreadPoolExecutor(max_workers=2)
         self._reaction_slots = threading.BoundedSemaphore(64)
@@ -320,6 +324,7 @@ class Feishu(FeishuConversations, FeishuSending):
     # Receiving.
 
     def listen(self, on_message, on_link, stop):
+        self._stopping.clear()
         self._pushes.listen(on_message, on_link, stop)
 
     def _remember_meta(self, mid, meta):
@@ -640,35 +645,86 @@ class Feishu(FeishuConversations, FeishuSending):
             log.warning("reaction push %s: %s", mid, e)
 
     def stop(self):
+        self._stopping.set()
         self._pushes.stop()
+        with self._mu:
+            inflight = list(self._inflight_requests)
+        if inflight:
+            wait_futures(inflight, timeout=1.0)
 
     def _deliver_doc_comments(self, payload, on_message):
         self.doc_feed.push(payload, on_message)
 
-    def _forget_recalled(self, chat, mid):
+    def is_known_recalled(self, chat, mid):
+        if not chat or not mid:
+            return False
+        with self._mu:
+            return (chat, str(mid)) in self.recalled_msgs
+
+    def is_no_trace_recalled(self, chat, mid):
+        if not chat or not mid:
+            return False
+        with self._mu:
+            return self.recalled_msgs.get((chat, str(mid))) == "no_trace"
+
+    def _forget_recalled(self, chat, mid, *, no_trace=False):
         if not mid:
             return
+        mid = str(mid)
         with self._mu:
             if chat:
-                self.recalled_msgs[(chat, mid)] = True
-                self.recalled_msgs.move_to_end((chat, mid))
+                key = (chat, mid)
+                kind = "no_trace" if (no_trace or self.recalled_msgs.get(key) == "no_trace") else "recalled"
+                self.recalled_msgs[key] = kind
+                self.recalled_msgs.move_to_end(key)
                 while len(self.recalled_msgs) > RECENT_MOST:
                     self.recalled_msgs.popitem(last=False)
             if mid in self.recent:
                 self.recent[mid] = (self.recent[mid][0], "")
             self.msg_meta.pop(mid, None)
 
-    def _deliver_body(self, msg, on_message, enrich_context=True, release_slot=False):
+    @contextmanager
+    def _msg_commit_lock(self, chat, mid):
+        key = (chat, mid)
+        with self._mu:
+            entry = self._commit_locks.get(key)
+            if entry is None:
+                entry = [threading.Lock(), 0]
+                self._commit_locks[key] = entry
+            entry[1] += 1
         try:
-            m = self.normalize(msg, enrich_context=enrich_context)
+            with entry[0]:
+                yield
+        finally:
+            with self._mu:
+                entry[1] -= 1
+                if entry[1] == 0 and self._commit_locks.get(key) is entry:
+                    del self._commit_locks[key]
+
+    def _track_inflight_request(self, fut):
+        with self._mu:
+            self._inflight_requests.add(fut)
+        def done(f):
+            with self._mu:
+                self._inflight_requests.discard(f)
+            try:
+                exc = f.exception()
+            except Exception:
+                exc = None
+            if exc is not None:
+                log.warning("async request worker failed: %s", exc)
+        fut.add_done_callback(done)
+
+    def _deliver_body(self, msg, on_message, enrich_context=True, release_slot=False, deadline=None):
+        try:
+            if enrich_context and (self._stopping.is_set() or (deadline is not None and time.monotonic() >= deadline)):
+                enrich_context = False
+            self.normalize(msg, enrich_context=enrich_context, deadline=deadline, _on_message=on_message)
         except Exception as e:
             log.warning("message %s: %s", msg.get("msg_id"), e)
-            return
         finally:
             if release_slot:
                 self._request_slots.release()
-        if m is not None:
-            on_message(m)
 
     def _deliver(self, msg, on_message, got=None):
         try:
@@ -683,19 +739,27 @@ class Feishu(FeishuConversations, FeishuSending):
         except Exception as e:
             log.warning("marking %s: %s", msg.get("msg_id"), e)
         if request_context.may_enrich(self, msg):
+            if self._stopping.is_set():
+                self._deliver_body(msg, on_message, enrich_context=False, release_slot=False)
+                return
+            deadline = time.monotonic() + request_context.REQUEST_CONTEXT_TIMEOUT
             if self._request_slots.acquire(blocking=False):
                 try:
-                    self._request_pool.submit(self._deliver_body, msg, on_message, True, True)
-                    return
-                except Exception:
+                    fut = self._request_pool.submit(self._deliver_body, msg, on_message, True, True, deadline)
+                except Exception as exc:
                     self._request_slots.release()
-                    raise
+                    log.warning("request context pool unavailable mid=%s: %s; delivering without context",
+                                msg.get("msg_id"), exc)
+                    self._deliver_body(msg, on_message, enrich_context=False, release_slot=False)
+                    return
+                self._track_inflight_request(fut)
+                return
             log.warning("request context queue saturated mid=%s; delivering without context", msg.get("msg_id"))
             self._deliver_body(msg, on_message, enrich_context=False, release_slot=False)
             return
         self._deliver_body(msg, on_message, enrich_context=True, release_slot=False)
 
-    def normalize(self, msg, *, enrich_context=True):
+    def normalize(self, msg, *, enrich_context=True, deadline=None, _on_message=None):
         """An upstream push message as the host's channel.receive message, or None."""
         mid, chat, sender = str(msg.get("msg_id") or ""), str(msg.get("chat_id") or ""), str(msg.get("from_id") or "")
         mtype = msg.get("msg_type")
@@ -704,13 +768,17 @@ class Feishu(FeishuConversations, FeishuSending):
         with self._mu:
             inbox = self.history
         M = self.U.L.entities.Message
+        no_trace_removed = bool(msg.get("isNoTraceRemoved") or msg.get("is_no_trace_removed"))
         recalled = message_view.is_removed(M, msg)
         edited = msg.get("status") == M.MODIFIED
         anonymous = bool(msg.get("anonymous") or message_view.is_anonymous(msg))
-        inbox.invalidate(chat, recalled_id=mid if recalled else "", edited_id=mid if edited else "")
+        if not recalled and self.is_known_recalled(chat, mid):
+            return None
+        inbox.invalidate(chat, recalled_id=mid if recalled else "", edited_id=mid if edited else "",
+                         no_trace=no_trace_removed)
         if recalled:
             self.native_inbox.invalidate(chat)
-            self._forget_recalled(chat, mid)
+            self._forget_recalled(chat, mid, no_trace=no_trace_removed)
         if mtype == MSG_SYSTEM:
             return None  # system notices appear in history without increasing the unread count
         with self._mu:
@@ -780,13 +848,15 @@ class Feishu(FeishuConversations, FeishuSending):
             else:
                 text = preview
         out["text"] = text
+        parent_raw = str(msg.get("parent_id") or "")
+        if parent_raw == "0":
+            parent_raw = ""
+        in_topic = bool(root and root != mid and self.group_topics)
         if not recalled:
             history.remember(self, mid, view, text)
-            parent_raw = str(msg.get("parent_id") or "")
-            if parent_raw == "0":
-                parent_raw = ""
             quoted = None
             original = None
+            cached_chat = ""
             if parent_raw:
                 with self._mu:
                     if (chat, parent_raw) not in self.recalled_msgs:
@@ -795,12 +865,26 @@ class Feishu(FeishuConversations, FeishuSending):
                         if not cached_chat or cached_chat == chat:
                             quoted = self.recent.get(parent_raw)
             if quoted and quoted[1]:
-                out["quote"] = quoted[1]
-            parent = reply_view.parent_id(msg, {"threadMessageType": msg.get("thread_message_type")}, M)
-            if parent and quoted and quoted[1] and original and original.get("chat_id") == chat:
-                quote = reply_view.quotation(parent, original["sender_name"], quoted[1], original["preview"])
-                if quote:
-                    out["reply_quote"] = quote
+                cached_row = {
+                    "id": parent_raw,
+                    "chat_id": cached_chat,
+                    "root_id": (original or {}).get("root_id") or quoted[0] or "",
+                    "at": (original or {}).get("at") or "",
+                    "text": quoted[1],
+                }
+                verdict = request_context.quote_verdict(
+                    cached_row, M=M, adapter=self, chat=chat, in_topic=in_topic, root=root,
+                    tid=str(out.get("thread_id") or ""), p2p=p2p, topic_mode=topic_mode,
+                    cur_ms=history.message_at_ms(msg), cur_id=mid, cur_pos=int(msg.get("position") or 0),
+                    allow_missing_at=not bool((original or {}).get("at")),
+                )
+                if verdict == "ok":
+                    out["quote"] = quoted[1]
+                    parent = reply_view.parent_id(msg, {"threadMessageType": msg.get("thread_message_type")}, M)
+                    if parent and original and original.get("chat_id") == chat:
+                        quote = reply_view.quotation(parent, original["sender_name"], quoted[1], original["preview"])
+                        if quote:
+                            out["reply_quote"] = quote
         if self.group_topics and not p2p:
             # A group topic is a conversation of its own: the one it is in, or the one its answer opens under it.
             out["thread"] = root or mid
@@ -809,8 +893,10 @@ class Feishu(FeishuConversations, FeishuSending):
             if mtype in (richtext.MSG_POST, MSG_TEXT, message_view.forward_view.MERGE_FORWARD):
                 media_seen = request_context.collect_own_media_refs(self, msg, out)
             if enrich_context and mtype in (richtext.MSG_POST, MSG_TEXT):
-                request_context.enrich(self, msg, out, media_seen, topic_mode=topic_mode)
-        self._remember(mid, root, "" if recalled else text, again=True)
+                request_context.enrich(
+                    self, msg, out, media_seen, topic_mode=topic_mode,
+                    deadline=deadline, stop_event=self._stopping,
+                )
         if sender and (avatar := self.user_pictures(chat, [sender]).get(sender)):
             out["sender_avatar"] = avatar
         out["sender_name"] = self.user_name(sender, chat)
@@ -845,29 +931,56 @@ class Feishu(FeishuConversations, FeishuSending):
             out["folded"] = folded
         if at := history.message_at(msg):
             out["at"] = at
-        if not recalled:
-            self._remember_meta(mid, {
-                "chat_id": chat,
-                "p2p": p2p,
-                "sender": sender,
-                "sender_name": out.get("sender_name") or "",
-                "owner": bool(out.get("owner")),
-                "preview": (out.get("preview") or out.get("text") or "")[:500],
-                "root_id": out.get("root_id") or "",
-                "thread": out.get("thread") or "",
-                "at": out.get("at") or "",
-            })
         link_msg = msg if not recalled and mtype in (richtext.MSG_POST, MSG_TEXT) else None
-        if not recalled and root and root != mid:
-            entry = {k: out[k] for k in HISTORY_FIELDS if k in out}
-            inbox.saw_topic_reply(chat, msg, entry)
-            self.native_inbox.invalidate(chat)
         if link_msg is not None:
             if out.get("view") is not None:
                 out["view"] = dict(out["view"])
             inbox.previews.enrich([(link_msg, out)])
             if inbox is not self.history:
                 return None
+        with self._msg_commit_lock(chat, mid):
+            if not recalled:
+                if self.is_known_recalled(chat, mid):
+                    return None
+                if parent_raw and self.is_known_recalled(chat, parent_raw):
+                    out.pop("quote", None)
+                    out.pop("reply_quote", None)
+                if out.get("context"):
+                    filtered_ctx = [r for r in out["context"] if not self.is_known_recalled(chat, str(r.get("id") or ""))]
+                    if filtered_ctx:
+                        out["context"] = filtered_ctx
+                    else:
+                        out.pop("context", None)
+                if out.get("media_refs"):
+                    filtered_refs = [r for r in out["media_refs"] if not self.is_known_recalled(chat, str(r.get("message_id") or ""))]
+                    if filtered_refs:
+                        out["media_refs"] = filtered_refs
+                    else:
+                        out.pop("media_refs", None)
+                self._remember(mid, root, text, again=True)
+                self._remember_meta(mid, {
+                    "chat_id": chat,
+                    "p2p": p2p,
+                    "sender": sender,
+                    "sender_name": out.get("sender_name") or "",
+                    "owner": bool(out.get("owner")),
+                    "preview": (out.get("preview") or out.get("text") or "")[:500],
+                    "root_id": out.get("root_id") or "",
+                    "thread": out.get("thread") or "",
+                    "at": out.get("at") or "",
+                })
+                if root and root != mid:
+                    entry = {k: out[k] for k in HISTORY_FIELDS if k in out}
+                    inbox.saw_topic_reply(chat, msg, entry)
+                    self.native_inbox.invalidate(chat)
+            else:
+                self._forget_recalled(chat, mid, no_trace=no_trace_removed)
+                self._remember(mid, root, "", again=True)
+            if _on_message is not None:
+                try:
+                    _on_message(out)
+                except Exception as exc:
+                    log.warning("deliver message %s: %s", mid, exc)
         return out
 
     def _remember(self, mid, root, text, again=False):

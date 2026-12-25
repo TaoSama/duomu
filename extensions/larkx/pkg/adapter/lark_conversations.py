@@ -509,7 +509,7 @@ class FeishuConversations:
         # Only what Duomu will take: not ignored by 来源策略, not this adapter's own post, not history.
         if self.ignored or echo or not at or time.time() - at > REQUEST_FRESH:
             return
-        text, mention, mentions = self._written_details(self.me, msg.get("content_data") or {})
+        text, mention, mentions = self._written_details(self.me, msg.get("content_data") or {}, allow_emoji_fetch=False)
         if self.other_trigger_enabled and richtext.mention_after_trigger(text, mentions, self.trigger):
             return
         if mention or is_request(text, self.trigger):
@@ -531,6 +531,12 @@ class FeishuConversations:
 
     def emoji_picker(self):
         return self.native_inbox.emoji_picker()
+
+    def cached_emojis(self):
+        """Cached emoji table only; never triggers a network read."""
+        with self._mu:
+            cached = self._emojis
+        return cached[1] if cached else {}
 
     def emojis(self):
         """Emoji key -> (zh-CN label, CDN https URL), kept a day; {} when unavailable."""
@@ -594,10 +600,11 @@ class FeishuConversations:
         text, mention, _ = self._written_details(sender, data)
         return text, mention
 
-    def _written_details(self, sender, data):
+    def _written_details(self, sender, data, *, allow_emoji_fetch=True):
         rich = data.get("richText") or {}
         mention = self._self_mention(sender, rich)
-        text, spans = richtext.to_text_with_mentions(self.U.L, rich, drop_at=self.me if mention else "", emojis=self.emojis)
+        emojis = self.emojis if allow_emoji_fetch else self.cached_emojis
+        text, spans = richtext.to_text_with_mentions(self.U.L, rich, drop_at=self.me if mention else "", emojis=emojis)
         text = text.strip() or data.get("text", "")
         prefix = "**%s**\n" % data["title"] if data.get("title") else ""
         if prefix:

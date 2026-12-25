@@ -256,7 +256,7 @@ class Mentions(unittest.TestCase):
                 f = self.feishu()
                 f.me = "12"
                 f.chat_info = lambda chat: {"chatMode": 3 if topic_group else 1}
-                f._remember("78", "", "被引用的内容")
+                f._remember("78", root if (root and root != "100") else "", "被引用的内容")
                 push = U.L.messages.PushMessagesRequest()
                 content = U.L.entities.TextContent(text="/ai 你好").SerializeToString()
                 push.messages["100"].CopyFrom(M(id="100", chatId="31", chatType=chat_type,

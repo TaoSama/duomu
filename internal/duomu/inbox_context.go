@@ -48,6 +48,16 @@ func (h *extHost) requestText(m *ExtManifest, conv InboxConv, in incomingMsg, re
 	// Local history remains a fallback for adapters without source reads.
 	var lines []string
 	n := 0
+	inTopic := in.Topic != "" && in.Topic != in.ID
+	topicRootFallback := !inTopic && (conv.TopicGroup || (in.TopicGroup != nil && *in.TopicGroup) || (in.RootID != "" && in.RootID == in.ID))
+	maxMsgs := extContextMsgs
+	maxChars := extContextChars
+	rowRunes := 500
+	if topicRootFallback {
+		maxMsgs = extGroupTimelineMsgs
+		maxChars = extGroupTimelineChars
+		rowRunes = extGroupTimelineRow
+	}
 	ref := in.At
 	if ref.IsZero() {
 		ref = time.Now()
@@ -60,7 +70,7 @@ func (h *extHost) requestText(m *ExtManifest, conv InboxConv, in incomingMsg, re
 	if err != nil {
 		return "", err
 	}
-	for i := len(msgs) - 1; i >= 0 && len(lines) < extContextMsgs; i-- {
+	for i := len(msgs) - 1; i >= 0 && len(lines) < maxMsgs; i-- {
 		x := msgs[i]
 		if x.ID == in.ID || x.Ref != "" || (x.View != nil && x.View.Kind == "recalled") {
 			continue
@@ -72,13 +82,13 @@ func (h *extHost) requestText(m *ExtManifest, conv InboxConv, in incomingMsg, re
 		if x.Mine {
 			name = "你"
 		}
-		line := fmt.Sprintf("- %s %s: %s", name, x.At.Local().Format("15:04"), clipRunes(oneLine(x.Text), 500))
+		line := fmt.Sprintf("- %s %s: %s", name, x.At.Local().Format("15:04"), clipRunes(oneLine(x.Text), rowRunes))
 		sep := 0
 		if len(lines) > 0 {
 			sep = 1
 		}
 		cost := sep + utf8.RuneCountInString(line)
-		if n+cost > extContextChars {
+		if n+cost > maxChars {
 			break
 		}
 		n += cost
@@ -86,6 +96,9 @@ func (h *extHost) requestText(m *ExtManifest, conv InboxConv, in incomingMsg, re
 	}
 	if len(lines) > 0 {
 		b.WriteString(extContextHeader)
+		if topicRootFallback {
+			b.WriteString(extGroupTimelineHeader)
+		}
 		for i := len(lines) - 1; i >= 0; i-- {
 			b.WriteString(lines[i] + "\n")
 		}

@@ -153,10 +153,12 @@ def remember(adapter, mid, view, text, *, locale=""):
         cache.put(adapter.me, recall_key(mid, locale), original_view(view, text))
 
 
-def recalled_view(adapter, mid, *, locale=""):
+def recalled_view(adapter, mid, *, locale="", include_original=True):
     """The recalled placeholder, carrying the cached original when the switch is on.
     The original only rides in this response; the hub keeps the placeholder."""
     view = _recalled_view()
+    if not include_original:
+        return view
     cache = adapter.recall_cache
     if adapter.show_recalled and cache is not None and adapter.me:
         # If a recall made other translations unavailable, still show the saved original.
@@ -195,12 +197,16 @@ class History:
                 replies.popitem(last=False)
             self._invalidate_windows(chat)
 
-    def invalidate(self, chat, *, recalled_id="", edited_id=""):
+    def invalidate(self, chat, *, recalled_id="", edited_id="", no_trace=False):
         with self.lock:
             if recalled_id and (reply := self.topic_replies.get(chat, {}).get(recalled_id)):
                 _, entry = reply
+                include_original = not (
+                    no_trace or (hasattr(self.adapter, "is_no_trace_recalled")
+                                 and self.adapter.is_no_trace_recalled(chat, recalled_id))
+                )
                 recalled_entry = dict(entry, text=RECALLED_TEXT, preview=RECALLED_TEXT,
-                                      view=recalled_view(self.adapter, recalled_id))
+                                      view=recalled_view(self.adapter, recalled_id, include_original=include_original))
                 recalled_entry.pop("profile_sender", None)
                 self.topic_replies[chat][recalled_id] = (None, recalled_entry)
             if edited_id and chat in self.topic_replies:
@@ -463,7 +469,10 @@ class History:
             if entry["id"] in ids:
                 continue
             if locale and (entry.get("view") or {}).get("kind") == "recalled":
-                entry = dict(entry, view=recalled_view(adapter, entry["id"], locale=locale))
+                include_original = not (
+                    hasattr(adapter, "is_no_trace_recalled") and adapter.is_no_trace_recalled(chat, entry["id"])
+                )
+                entry = dict(entry, view=recalled_view(adapter, entry["id"], locale=locale, include_original=include_original))
             if locale and msg and msg["msg_type"] in (
                 message_view.CARD, message_view.POST, message_view.forward_view.MERGE_FORWARD,
             ):
@@ -514,12 +523,20 @@ class History:
             if not msg["msg_id"] or str(msg["chat_id"]) != chat:
                 continue
             sender = str(msg["from_id"] or "")
+            mid_str = str(msg["msg_id"])
+            no_trace = bool(raw.get("isNoTraceRemoved") or raw.get("is_no_trace_removed"))
             recalled = message_view.is_removed(adapter.U.L.entities.Message, raw)
+            if not recalled and hasattr(adapter, "is_known_recalled") and adapter.is_known_recalled(chat, mid_str):
+                recalled = True
+                no_trace = adapter.is_no_trace_recalled(chat, mid_str)
             edited = raw.get("status") == adapter.U.L.entities.Message.MODIFIED
             is_system = msg["msg_type"] == message_view.SYSTEM
             if recalled:
+                if hasattr(adapter, "_forget_recalled"):
+                    adapter._forget_recalled(chat, mid_str, no_trace=no_trace)
+                no_trace = no_trace or (hasattr(adapter, "is_no_trace_recalled") and adapter.is_no_trace_recalled(chat, mid_str))
                 text = preview = RECALLED_TEXT
-                view = recalled_view(adapter, str(msg["msg_id"]), locale=locale)
+                view = recalled_view(adapter, mid_str, locale=locale, include_original=not no_trace)
             else:
                 view, preview = adapter.describe_message(msg, forwards, locale=locale)
                 text = preview
