@@ -89,8 +89,12 @@ func (c *InboxConv) setLarkAccess(previous InboxConv, allow *bool) error {
 		c.AllowDangerous = false
 		if previous.larkPublic() {
 			c.LarkPublicEpoch++
+			c.LarkPublicOpenedAt = time.Time{}
 		}
 		return nil
+	}
+	if !previous.larkPublic() {
+		c.LarkPublicOpenedAt = time.Now()
 	}
 	if allow != nil {
 		c.AllowDangerous = *allow

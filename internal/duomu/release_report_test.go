@@ -2,13 +2,14 @@ package duomu
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"testing"
 )
 
-func TestReleaseNotesReportFromPairedNode(t *testing.T) {
+func TestReleaseNotesReportRequiresAuthorizedCaller(t *testing.T) {
 	sp := newRouterTestSuper(t, newFakeHerdr(t))
 	sp.s.token = "fixture-master"
 	sp.s.auths = newAuth(sp.db, sp.s.token)
@@ -35,8 +36,15 @@ func TestReleaseNotesReportFromPairedNode(t *testing.T) {
 		t.Fatalf("old webhook: expected token rejection, got %v", err)
 	}
 	const message = "BLOCKED: fixture release notes"
+	args := []string{"--client-id", "release-notes:fixture:7", message}
+	var httpErr *cliHTTPError
+	if err := cliSay(args); !errors.As(err, &httpErr) || httpErr.Status != http.StatusForbidden {
+		t.Fatalf("paired machine must be denied: %v", err)
+	}
+	t.Setenv("DUOMU_HUB_URL", server.URL)
+	t.Setenv("DUOMU_CALLER_TOKEN", sp.s.token)
 	for range 2 {
-		if err := cliSay([]string{"--client-id", "release-notes:fixture:7", message}); err != nil {
+		if err := cliSay(args); err != nil {
 			t.Fatal(err)
 		}
 	}

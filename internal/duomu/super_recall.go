@@ -14,36 +14,9 @@ import (
 // Show renders any object by id with links to related ids (chain of recall).
 func (sp *Super) Show(ctx context.Context, id string, before int64) (string, bool) {
 	sp.mu.Lock()
-	var b strings.Builder
-	t := sp.st.trigger(id)
-	if t == nil && sp.db != nil {
-		var err error
-		if t, err = triggerByID(sp.db, id); err != nil {
-			log.Printf("show %s: %v", id, err)
-		}
-	}
-	if t != nil {
+	if t := sp.lookupTriggerLocked(id); t != nil {
 		defer sp.mu.Unlock()
-		if isLarkSource(t.effectiveExtSource()) {
-			th := t.effectiveExtThread()
-			fmt.Fprintf(&b, "trigger %s · 飞书请求资料（每行缩进）\nthread: %s\n", t.ID, th)
-			writeInboxHref(&b, th)
-			b.WriteString(indent(larkPromptData(t.Text), "  ") + "\n")
-			return b.String(), true
-		}
-		fmt.Fprintf(&b, "trigger %s\nsource: %s  thread: %s  from: %s  at: %s  status: %s  action: %s\n", t.ID, t.Source, t.Thread, t.From, t.At.Format(time.RFC3339), sp.triggerStatusLocked(t), t.Action)
-		if t.Ref != "" {
-			fmt.Fprintf(&b, "ref: %s\n", t.Ref)
-		}
-		if t.LarkRequestTrigger != "" {
-			fmt.Fprintf(&b, "original Feishu request: #%s\n", t.LarkRequestTrigger)
-		}
-		writeInboxHref(&b, t.Thread)
-		if t.PromptNote != "" {
-			fmt.Fprintf(&b, "\n%s\n", t.PromptNote)
-		}
-		fmt.Fprintf(&b, "\n%s\n", t.Text)
-		return b.String(), true
+		return sp.renderTriggerShowLocked(t), true
 	}
 	if out, ok := sp.showThreadLocked(id, before); ok {
 		sp.mu.Unlock()
@@ -57,6 +30,41 @@ func (sp *Super) Show(ctx context.Context, id string, before int64) (string, boo
 	}
 	sp.mu.Unlock()
 	return "", false
+}
+
+func (sp *Super) lookupTriggerLocked(id string) *Trigger {
+	t := sp.st.trigger(id)
+	if t == nil && sp.db != nil {
+		var err error
+		if t, err = triggerByID(sp.db, id); err != nil {
+			log.Printf("show %s: %v", id, err)
+		}
+	}
+	return t
+}
+
+func (sp *Super) renderTriggerShowLocked(t *Trigger) string {
+	var b strings.Builder
+	if isLarkSource(t.effectiveExtSource()) {
+		th := t.effectiveExtThread()
+		fmt.Fprintf(&b, "trigger %s · 飞书请求资料（每行缩进）\nthread: %s\n", t.ID, th)
+		writeInboxHref(&b, th)
+		b.WriteString(indent(larkPromptData(t.Text), "  ") + "\n")
+		return b.String()
+	}
+	fmt.Fprintf(&b, "trigger %s\nsource: %s  thread: %s  from: %s  at: %s  status: %s  action: %s\n", t.ID, t.Source, t.Thread, t.From, t.At.Format(time.RFC3339), sp.triggerStatusLocked(t), t.Action)
+	if t.Ref != "" {
+		fmt.Fprintf(&b, "ref: %s\n", t.Ref)
+	}
+	if t.LarkRequestTrigger != "" {
+		fmt.Fprintf(&b, "original Feishu request: #%s\n", t.LarkRequestTrigger)
+	}
+	writeInboxHref(&b, t.Thread)
+	if t.PromptNote != "" {
+		fmt.Fprintf(&b, "\n%s\n", t.PromptNote)
+	}
+	fmt.Fprintf(&b, "\n%s\n", t.Text)
+	return b.String()
 }
 
 func (sp *Super) List() string {

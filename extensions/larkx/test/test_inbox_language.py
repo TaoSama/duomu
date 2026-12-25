@@ -30,7 +30,7 @@ class InboxLanguageTest(unittest.TestCase):
         self.gateway = Mock(side_effect=self.api)
         self.bot_profile = {}
         self.directory = directory.name
-        self.adapter._set_client(SimpleNamespace(api=self.gateway), "12")
+        self.adapter._set_client(SimpleNamespace(api=self.gateway, _gateway_post=self.gateway_post), "12")
         self.adapter.emojis = lambda: {}
         self.adapter.user_name = lambda uid, chat: "Fixture Bot"
         self.adapter.user_pictures = lambda chat, uids: {}
@@ -67,6 +67,17 @@ class InboxLanguageTest(unittest.TestCase):
         if method in ("reactions.PullReactionsRequest", "reactions.PullUserMRUReactionsRequest"):
             return {}
         raise AssertionError(method)
+
+    def gateway_post(self, packet):
+        method = "messages.PullMessagesByIdsRequest"
+        gateway = self.U.gateway
+        command, request, response = gateway.resolve_cmd(method)
+        self.assertEqual(packet.cmd, command)
+        params = gateway.response_to_dict(request, packet.payload)
+        body = response()
+        for mid, raw in self.gateway(method, params)["messages"].items():
+            body.messages[mid].CopyFrom(self.U.L.entities.Message(**raw))
+        return self.U.P.Packet(cmd=command, payload=body.SerializeToString()).SerializeToString()
 
     def window(self, lang, before=""):
         return self.ext.handle("connector.inbox.recent", {"chat_id": "31", "before": before, "lang": lang})

@@ -309,13 +309,14 @@ func (sp *Super) recordRouterLive(id routerCacheIdentity, byName map[string]live
 	sampleAt := sampledAt[id.machine]
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if !sp.routerIdentityCurrentLocked(id, sampleAt) || sampleAt.Before(sp.routerLiveSampleAt) {
+	if !sp.routerIdentityCurrentLocked(id, sampleAt) || (!sp.routerLiveSampleAt.IsZero() && !sampleAt.After(sp.routerLiveSampleAt)) {
 		return
 	}
 	if a, ok := byName[routerName]; ok {
 		if !sp.routerLiveSampleValidLocked(id, a, sampleAt) {
 			return
 		}
+		sp.confirmRouterCallerLocked(a)
 		cp := a
 		if old := sp.lastRouterLive; old != nil && old.agent.Status == "blocked" &&
 			(cp.Status != "blocked" || !sameRouterLoginAgent(old.agent, cp)) {

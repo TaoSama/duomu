@@ -10,14 +10,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
 const (
-	reportOutboxPending = "pending"
-	reportOutboxSending = "sending"
-	reportOutboxFailed  = "failed"
-	reportOutboxLease   = 2 * time.Minute
+	reportOutboxPending    = "pending"
+	reportOutboxSending    = "sending"
+	reportOutboxFailed     = "failed"
+	reportOutboxLease      = 2 * time.Minute
+	reportOutboxBoundScope = "bound-instance"
 )
 
 const reportOutboxSchema = `
@@ -68,6 +70,16 @@ type reportOutboxStore struct{ db *sql.DB }
 func reportOutboxScope(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
+}
+
+// reportOutboxScopeForToken maps worker-bound wct.* credentials to a stable
+// scope so both re-signed worker tokens and the trusted local Hub/Node outbox
+// service can claim and deduplicate queued reports for the same hub+instance.
+func reportOutboxScopeForToken(token string) string {
+	if strings.HasPrefix(strings.TrimSpace(token), workerCallerTokenPrefix) {
+		return reportOutboxBoundScope
+	}
+	return reportOutboxScope(token)
 }
 
 func openReportOutboxStore(dir string) (*reportOutboxStore, error) {
@@ -236,13 +248,22 @@ func (s *reportOutboxStore) requeueLease(item reportOutboxItem, now time.Time) e
 }
 
 func (s *reportOutboxStore) expire(now time.Time) error {
+	return s.expireRows(now, "")
+}
+
+func (s *reportOutboxStore) expireInstance(now time.Time, scope, hub, instance string) error {
+	return s.expireRows(now, ` AND scope=? AND hub=? AND instance_id=?`, scope, hub, instance)
+}
+
+func (s *reportOutboxStore) expireRows(now time.Time, filter string, args ...any) error {
 	cutoff := now.Add(-reportRetryWindow).UnixNano()
+	update := []any{reportOutboxFailed, "retry window expired", now.UnixNano(), cutoff, reportOutboxFailed, reportOutboxPending, now.UnixNano()}
 	if _, err := s.db.Exec(`UPDATE report_outbox SET state=?,lease_owner='',lease_until=0,last_error=?,updated_at=?
-		WHERE created_at<? AND state!=? AND (state=? OR lease_until<=?)`, reportOutboxFailed, "retry window expired", now.UnixNano(),
-		cutoff, reportOutboxFailed, reportOutboxPending, now.UnixNano()); err != nil {
+		WHERE created_at<? AND state!=? AND (state=? OR lease_until<=?)`+filter, append(update, args...)...); err != nil {
 		return err
 	}
-	_, err := s.db.Exec(`DELETE FROM report_outbox WHERE state=? AND updated_at<?`, reportOutboxFailed, now.Add(-30*24*time.Hour).UnixNano())
+	remove := []any{reportOutboxFailed, now.Add(-30 * 24 * time.Hour).UnixNano()}
+	_, err := s.db.Exec(`DELETE FROM report_outbox WHERE state=? AND updated_at<?`+filter, append(remove, args...)...)
 	return err
 }
 

@@ -59,19 +59,32 @@ func (sp *Super) launchColdSwitchRouter(ctx context.Context, hubID string, inten
 	args := routerTargetArgs(target, *intent.LaunchAskPermissions)
 	launchCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	routerEnv, routerTokenID, err := sp.routerProcessEnvForMachine(target.Machine)
+	if err != nil {
+		return err
+	}
 	var persistErr error
+	anchorPersisted := false
 	launchCtx = withWorkspaceCreatedCallback(launchCtx, func(paneID, wsID string) {
 		persistErr = sp.updateColdIntent(intent, func(rt *routerFallbackRuntime) {
-			rt.Intent.NewPane, rt.Intent.NewWorkspace, rt.Intent.NewCwd = paneID, wsID, cwd
+			rt.Intent.NewPane, rt.Intent.NewWorkspace, rt.Intent.NewCwd, rt.Intent.NewCallerID = paneID, wsID, cwd, routerTokenID
 			rt.Intent.LaunchStartedAt = sp.now()
 			sp.advanceRouterLaunchGenLocked()
 		})
-		if persistErr != nil {
+		anchorPersisted = persistErr == nil
+		if !anchorPersisted {
 			cancel()
 		}
 	})
-	pane, ws, err := sp.s.startAgentAs(launchCtx, target.Machine, kinds[target.Kind], routerName, cwd,
-		routerGenLabel(hubID, intent.Gen), alias, args)
+	defer func() {
+		if !published && !anchorPersisted && routerTokenID != "" {
+			sp.mu.Lock()
+			sp.revokeRouterCallerTokenByIDLocked(routerTokenID)
+			sp.mu.Unlock()
+		}
+	}()
+	pane, ws, err := sp.s.startAgentWithEnv(launchCtx, target.Machine, kinds[target.Kind], routerName, cwd,
+		routerGenLabel(hubID, intent.Gen), alias, args, routerEnv)
 	if persistErr != nil {
 		return persistErr
 	}
@@ -204,6 +217,14 @@ func (sp *Super) publishColdRouter(ctx context.Context, hubID string, intent *ro
 	}
 	run := [2]string{target.Model, target.Effort}
 	progress := routerProgress{turn: sp.routerTurn, fresh: true, clearPrivate: true, fallback: &next, launch: &launch, run: &run}
+	if published.NewCallerID != "" {
+		tokens, err := sp.routerCallerLaunchRecordsLocked(published.NewCallerID, pane, ws)
+		if err != nil {
+			return err
+		}
+		launch.CallerID = published.NewCallerID
+		progress.callerTokens = &tokens
+	}
 	if err := sp.queueRouterHandoffProgressLocked(pane, progress, notice); err != nil {
 		return err
 	}

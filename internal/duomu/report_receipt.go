@@ -40,6 +40,7 @@ type reportRequest struct {
 	Protocol         string
 	Principal        string
 	AuthPrincipal    string
+	BoundInstanceID  string
 	RequestID        string
 	InstanceID       string
 	Worker           string
@@ -177,6 +178,8 @@ func (s *Server) superReportCapabilities(w http.ResponseWriter, _ *http.Request)
 
 func reportHTTPError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, errReportInstanceAuth):
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error()})
 	case errors.Is(err, errReportWorkerIdentity):
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 	case errors.Is(err, errUnknownWorker):

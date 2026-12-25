@@ -11,14 +11,14 @@ import (
 const codexShellEnvSetPrefix = "shell_environment_policy.set."
 
 // codexPaneEnvArgs places per-thread Codex shell_environment_policy.set
-// overrides for HERDR_PANE_ID (and local DUOMU_HOME/COLLIE_HOME when given)
-// at Codex's top-level option position (strictly before any subcommand or
-// `--`) so Codex 0.163+ threads running on a shared app-server daemon still
-// receive their own pane identity instead of inheriting the daemon's pane-less
-// environment.
+// overrides for HERDR_PANE_ID, DUOMU_HOME/COLLIE_HOME, DUOMU_HUB_URL, and
+// DUOMU_CALLER_TOKEN at Codex's top-level option position (strictly before any
+// subcommand or `--`) so Codex 0.163+ threads running on a shared app-server
+// daemon still receive their own pane identity, isolated home, and scoped
+// server-bound caller credential instead of inheriting the daemon's environment.
 //
-// Only an explicit non-secret allowlist is emitted on argv: bearer capabilities
-// (DUOMU_LEADER_CAPABILITY) and worker instance secrets stay in process env.
+// Leader capabilities (DUOMU_LEADER_CAPABILITY), master tokens, and standalone
+// worker instance env vars stay off argv.
 func codexPaneEnvArgs(herdrKind, paneID string, args []string, env map[string]string) []string {
 	if herdrKind != "codex" {
 		return args
@@ -64,9 +64,10 @@ func codexAllowedPaneEnv(paneID string, env map[string]string) [][2]string {
 	if localPane != "" && !strings.ContainsFunc(localPane, unicode.IsControl) && !strings.ContainsFunc(localPane, unicode.IsSpace) {
 		out = append(out, [2]string{"HERDR_PANE_ID", localPane})
 	}
-	// Preserve local custom-home overrides (including trailing spaces) for dev
-	// instances; never place credentials, capabilities, or instance tokens on argv.
-	for _, key := range []string{"DUOMU_HOME", "COLLIE_HOME"} {
+	// Preserve per-thread isolated home, hub URL, and scoped server-bound caller
+	// token (including trailing spaces in paths) so shared Codex app-server
+	// threads never lose their scoped credentials or fall back to hub master auth.
+	for _, key := range []string{"DUOMU_HOME", "COLLIE_HOME", hubURLEnv, callerTokenEnv} {
 		v := env[key]
 		if v != "" && !strings.ContainsFunc(v, unicode.IsControl) {
 			out = append(out, [2]string{key, v})

@@ -305,7 +305,6 @@ func (s *Server) superReport(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	master, device := s.identity(r)
 	req := reportRequest{
 		Protocol:  reportV1Protocol,
 		RequestID: strings.TrimSpace(body.RequestID),
@@ -314,18 +313,35 @@ func (s *Server) superReport(w http.ResponseWriter, r *http.Request) {
 		Re:        body.Re,
 		Outcome:   strings.TrimSpace(body.Outcome),
 	}
-	if req.keyed() {
-		req.Principal = reportPrincipal(master, device)
-		if req.Principal == "" {
+	if bc, isBound, valid := s.boundCaller(r); isBound {
+		if !valid || bc.Kind != "worker" {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "report authentication required"})
 			return
 		}
-	}
-	if req.Worker == "" {
-		req.Pane = body.Pane
-		// A worker on another computer reports through that computer's token.
-		if req.Pane != "" && device != nil && device.Kind == "machine" {
-			req.Pane = join(req.Pane, device.ID)
+		if req.Worker != "" && req.Worker != bc.WorkerName {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": errReportWorkerMismatch.Error()})
+			return
+		}
+		req.Worker = bc.WorkerName
+		req.Principal = "worker:" + bc.InstanceID
+	} else {
+		master, device := s.identity(r)
+		if req.keyed() {
+			req.Principal = reportPrincipal(master, device)
+			if req.Principal == "" {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "report authentication required"})
+				return
+			}
+		}
+		if device != nil && device.Kind == "machine" {
+			req.AuthPrincipal = reportPrincipal(false, device)
+		}
+		if req.Worker == "" {
+			req.Pane = body.Pane
+			// A worker on another computer reports through that computer's token.
+			if req.Pane != "" && device != nil && device.Kind == "machine" {
+				req.Pane = join(req.Pane, device.ID)
+			}
 		}
 	}
 	receipt, replayed, err := s.sup.submitReport(r.Context(), req)
@@ -576,13 +592,18 @@ func (s *Server) stopWorkerGeneration(ctx context.Context, name string, force bo
 
 func (s *Server) superShow(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	scope := s.resolveCallerScope(r, requestPane(r))
 	s.sup.flush() // a thread's listing reads the DB
-	if out, ok := s.sup.Show(r.Context(), id, idNum(r.URL.Query().Get("before"))); ok {
+	out, status := s.sup.ShowForScope(r.Context(), id, idNum(r.URL.Query().Get("before")), scope)
+	switch status {
+	case http.StatusOK:
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		io.WriteString(w, out)
-		return
+	case http.StatusForbidden:
+		http.Error(w, "当前会话无权查看此事件或会话", http.StatusForbidden)
+	default:
+		http.Error(w, "nothing found for "+id+" (ids look like t12, a thread like chat:main, or a worker name)", http.StatusNotFound)
 	}
-	http.Error(w, "nothing found for "+id+" (ids look like t12, a thread like chat:main, or a worker name)", 404)
 }
 
 func (s *Server) superList(w http.ResponseWriter, r *http.Request) {

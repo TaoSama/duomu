@@ -89,35 +89,47 @@ func TestDraftCLIWithoutManagedPaneUsesPoll(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	otherCode, _ := sp.s.auths.newCode("machine")
+	_, otherToken, err := sp.s.auths.redeem(otherCode, "machine", "other-node", "linux")
+	if err != nil {
+		t.Fatal(err)
+	}
 	mux := http.NewServeMux()
 	sp.s.extRoutes(mux)
+	call := func(token, query, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/super/ext/larkx/do"+query, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
 	for _, tc := range []struct{ name, query, token string }{
 		{"machine", "", token},
 		{"unknown-pane", "?pane=unmanaged-pane", "test-master"},
 		{"unknown-machine-pane", "?pane=stale-pane", token},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			call := func(body string) *httptest.ResponseRecorder {
-				req := httptest.NewRequest("POST", "/api/super/ext/larkx/do"+tc.query, strings.NewReader(body))
-				req.Header.Set("Authorization", "Bearer "+tc.token)
-				rec := httptest.NewRecorder()
-				mux.ServeHTTP(rec, req)
-				return rec
-			}
-			d := decodeDraftAction(t, call(`{"action":"draft_message","args":{"chat":"chat"}}`))
+			d := decodeDraftAction(t, call(tc.token, tc.query, `{"action":"draft_message","args":{"chat":"chat"}}`))
 			if d.Status != "pending" || d.WaitFor != "poll" {
 				t.Fatalf("want poll contract, got %+v", d)
 			}
 			fillRouterDraft(t, sp, d.ID, "Completed", 200)
-			got := decodeDraftAction(t, call(`{"action":"get_draft","args":{"id":"`+d.ID+`"}}`))
+			got := decodeDraftAction(t, call(tc.token, tc.query, `{"action":"get_draft","args":{"id":"`+d.ID+`"}}`))
 			if got.Status != "done" || got.Draft != "Completed" || len(draftReceipts(t, sp, d.ID)) != 0 {
 				t.Fatalf("poll caller did not get its completed draft: %+v", got)
 			}
-			rec := call(`{"action":"draft_message","args":{"chat":"chat"},"re":"t999"}`)
+			poll := `{"action":"get_draft","args":{"id":"` + d.ID + `"}}`
+			if rec := call(otherToken, "", poll); rec.Code != http.StatusBadRequest || strings.Contains(rec.Body.String(), "Completed") {
+				t.Fatalf("another node could read the draft: %d %s", rec.Code, rec.Body)
+			}
+			rec := call(tc.token, tc.query, `{"action":"draft_message","args":{"chat":"chat"},"re":"t999"}`)
 			if rec.Code != 400 || !strings.Contains(rec.Body.String(), "--re") {
 				t.Fatalf("unowned --re returned %d %s", rec.Code, rec.Body)
 			}
 		})
+	}
+	if rec := call(token, "", `{"action":"list_chats"}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("non-draft action returned %d %s", rec.Code, rec.Body)
 	}
 }
 

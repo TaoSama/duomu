@@ -277,7 +277,7 @@ func TestLarkPersonalToneActionsAndPermissions(t *testing.T) {
 		{name: "external group worker", pane: outsidePane, wantWriteErr: "外部会话"},
 		{name: "subscribed external worker", pane: subPane, wantWriteErr: "外部会话"},
 		{name: "Router serving external thread", pane: router, routerThread: outsideThread, routerSource: larkSource, routerActor: larkMember, wantWriteErr: "外部会话"},
-		{name: "machine token without pane", machine: true, wantWriteErr: "外部会话"},
+		{name: "machine token without pane", machine: true, wantWriteErr: "forbidden"},
 		{name: "NoWrites enabled", pane: router, routerThread: mainThread, routerSource: "chat", noWrites: true, wantWriteErr: "turned off"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -309,9 +309,13 @@ func TestLarkPersonalToneActionsAndPermissions(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// Every caller (including external conversations and NoWrites) can read.
-			if err := cliExt([]string{"do", larkxID, larkActionGetTone}); err != nil {
-				t.Fatalf("get_personal_tone failed for %s: %v", tc.name, err)
+			readErr := cliExt([]string{"do", larkxID, larkActionGetTone})
+			if tc.machine {
+				if readErr == nil || readErr.Error() != "forbidden" {
+					t.Fatalf("get_personal_tone with machine credential: %v", readErr)
+				}
+			} else if readErr != nil {
+				t.Fatalf("get_personal_tone failed for %s: %v", tc.name, readErr)
 			}
 
 			// Only owner callers with writes enabled can write.

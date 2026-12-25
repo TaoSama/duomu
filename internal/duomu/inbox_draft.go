@@ -12,11 +12,11 @@ import (
 )
 
 const (
-	draftThreadPrefix   = "draft:"
-	inboxDraftSource    = "inbox-draft"
-	draftTimeout        = 90 * time.Second
-	draftKeep           = 15 * time.Minute
-	draftFastWait       = 250 * time.Millisecond
+	draftThreadPrefix    = "draft:"
+	inboxDraftSource     = "inbox-draft"
+	draftTimeout         = 90 * time.Second
+	draftKeep            = 15 * time.Minute
+	draftFastWait        = 250 * time.Millisecond
 	draftContextMsgs     = 15
 	draftContextChars    = 4500
 	draftContextRowRunes = 400
@@ -36,6 +36,7 @@ type inboxDraft struct {
 	DeliveryStatus string    `json:"delivery_status,omitempty"`
 	WaitFor        string    `json:"wait_for,omitempty"`
 	CreatedAt      time.Time `json:"-"`
+	machine        string
 	triggerID      string
 	done           chan struct{}
 	persisted      bool
@@ -116,6 +117,7 @@ type inboxDraftRequest struct {
 	Files        []string `json:"files"` // optional hub upload paths for AI context
 	action       bool
 	continuation *draftContinuation
+	draftMachine string
 }
 
 // inboxDraftStart handles POST /api/inbox/draft: asks the conversation's live
@@ -195,7 +197,7 @@ func (s *Server) startInboxDraft(ctx context.Context, body inboxDraftRequest) (*
 		if err := ctx.Err(); err != nil {
 			return nil, http.StatusRequestTimeout, err
 		}
-		d, err := s.ext.queueActionDraft(c.ID, via, target, prompt, body.continuation)
+		d, err := s.ext.queueActionDraft(c.ID, via, target, prompt, body.continuation, body.draftMachine)
 		if err != nil {
 			return nil, http.StatusInternalServerError, err
 		}

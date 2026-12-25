@@ -97,7 +97,11 @@ func (sp *Super) bindReportInstanceLocked(req *reportRequest) error {
 	if err != nil {
 		return err
 	}
-	if binding.Principal != req.AuthPrincipal {
+	if req.BoundInstanceID != "" {
+		if binding.ID != req.BoundInstanceID {
+			return errReportInstanceAuth
+		}
+	} else if binding.Principal != req.AuthPrincipal {
 		return errReportInstanceAuth
 	}
 	if req.Worker != "" && req.Worker != binding.WorkerName {
@@ -110,6 +114,9 @@ func (sp *Super) bindReportInstanceLocked(req *reportRequest) error {
 
 func validateReportWorkerLocked(req reportRequest, w *Worker, threadMissing bool) error {
 	if req.Protocol != reportV2Protocol {
+		if req.AuthPrincipal != "" && (w == nil || workerInstancePrincipal(w) != req.AuthPrincipal) {
+			return errReportInstanceAuth
+		}
 		return nil
 	}
 	if w == nil || w.InstanceID != req.InstanceID || workerGeneration(w) != req.WorkerGeneration {
@@ -162,13 +169,27 @@ func (s *Server) superReportV2(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "report text must be between 1 and 65536 bytes"})
 		return
 	}
-	master, device := s.identity(r)
-	principal := reportPrincipal(master, device)
-	if principal == "" {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "report authentication required"})
-		return
+	var principal, boundInstanceID string
+	if bc, isBound, valid := s.boundCaller(r); isBound {
+		if !valid || bc.Kind != "worker" {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "report authentication required"})
+			return
+		}
+		if bc.InstanceID != body.InstanceID {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": errReportInstanceAuth.Error(), "code": "instance_auth"})
+			return
+		}
+		boundInstanceID = bc.InstanceID
+		principal = "worker:" + bc.InstanceID
+	} else {
+		master, device := s.identity(r)
+		principal = reportPrincipal(master, device)
+		if principal == "" {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "report authentication required"})
+			return
+		}
 	}
-	req := reportRequest{Protocol: reportV2Protocol, Principal: body.InstanceID, AuthPrincipal: principal,
+	req := reportRequest{Protocol: reportV2Protocol, Principal: body.InstanceID, AuthPrincipal: principal, BoundInstanceID: boundInstanceID,
 		InstanceID: body.InstanceID, RequestID: body.ReportID, Worker: body.Worker, Text: body.Text, Re: body.Re, Outcome: strings.TrimSpace(body.Outcome)}
 	receipt, replayed, err := s.sup.submitReport(r.Context(), req)
 	if err != nil {

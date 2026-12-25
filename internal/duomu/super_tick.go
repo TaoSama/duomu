@@ -164,6 +164,11 @@ func (sp *Super) tick(parent context.Context) {
 	sp.finishLaunchCleanup(ctx, answered)
 	sp.closeRetiredRouters(ctx, retired, list, answered)
 	live := sp.byName(list)
+	if sample, ok := samples[fences.routerMachine]; ok && !sample.sampledAt.IsZero() && time.Since(sample.sampledAt) <= routerLiveCacheTTL {
+		id := routerCacheIdentity{gen: fences.routerGen, machine: fences.routerMachine, name: fences.routerName,
+			epoch: sample.epoch, closeSeq: sample.closeSeq}
+		sp.recordRouterLive(id, live, answered, map[string]time.Time{id.machine: sample.sampledAt})
+	}
 	sp.closeRetiredRecoveryPanes(ctx, answered)
 	unconfirmed := sp.findAbandonedLaunchPanes(ctx, settled, live, answered)
 	sp.markCompacting(ctx, live)

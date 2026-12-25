@@ -64,6 +64,10 @@ func (s *Server) extActions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) extDo(w http.ResponseWriter, r *http.Request) {
+	s.extDoForMachine(w, r, "")
+}
+
+func (s *Server) extDoForMachine(w http.ResponseWriter, r *http.Request, draftMachine string) {
 	var body struct {
 		Action string         `json:"action"`
 		Args   map[string]any `json:"args"`
@@ -72,21 +76,35 @@ func (s *Server) extDo(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	who, external := s.paneCaller(r, r.URL.Query().Get("pane"), true)
+	var scope extCallerScope
+	if draftMachine == "" {
+		scope = s.resolveCallerScope(r, requestPane(r))
+	} else {
+		if body.Action != larkActionDraftMessage && body.Action != larkActionGetDraft {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
+			return
+		}
+		scope = extCallerScope{Tier: callerTierUnboundNode, External: true, draftMachine: draftMachine}
+	}
 	var continuation *draftContinuation
 	if r.PathValue("id") == larkxID && body.Action == larkActionDraftMessage {
 		var err error
-		continuation, err = s.sup.draftContinuationForCaller(who, body.Re)
+		continuation, err = s.sup.draftContinuationForCaller(scope.Who, body.Re)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
 	}
-	res, err := s.ext.doAsWithDraft(r.Context(), r.PathValue("id"), body.Action, body.Args, external, continuation)
+	res, err := s.ext.doAsScoped(r.Context(), r.PathValue("id"), body.Action, body.Args, scope, continuation)
 	if err != nil {
 		code := 502
-		if e, ok := err.(*extproto.Error); ok && (e.Code == extproto.ErrInvalidParams || e.Code == errRefused) {
-			code = 400
+		if e, ok := err.(*extproto.Error); ok {
+			switch e.Code {
+			case extproto.ErrInvalidParams, errRefused, extproto.ErrMessageRecalled:
+				code = 400
+			case errScopeRefused:
+				code = http.StatusForbidden
+			}
 		}
 		writeJSON(w, code, map[string]any{"error": err.Error()})
 		return
@@ -115,7 +133,15 @@ func (h *extHost) doAs(ctx context.Context, id, name string, args map[string]any
 	return h.doAsWithDraft(ctx, id, name, args, readOnlyCaller, nil)
 }
 
+func (h *extHost) doAsScoped(ctx context.Context, id, name string, args map[string]any, scope extCallerScope, continuation *draftContinuation) (*actionOut, error) {
+	return h.doAction(ctx, id, name, args, scope.External, &scope, continuation)
+}
+
 func (h *extHost) doAsWithDraft(ctx context.Context, id, name string, args map[string]any, readOnlyCaller bool, continuation *draftContinuation) (*actionOut, error) {
+	return h.doAction(ctx, id, name, args, readOnlyCaller, nil, continuation)
+}
+
+func (h *extHost) doAction(ctx context.Context, id, name string, args map[string]any, readOnlyCaller bool, scope *extCallerScope, continuation *draftContinuation) (*actionOut, error) {
 	h.mu.Lock()
 	m, set, r := h.cat[id], h.settingLocked(id), h.runs[id]
 	h.mu.Unlock()
@@ -137,8 +163,18 @@ func (h *extHost) doAsWithDraft(ctx context.Context, id, name string, args map[s
 	if args == nil {
 		args = map[string]any{}
 	}
+	if scope != nil {
+		if err := h.checkExtActionScope(id, name, args, *scope); err != nil {
+			return nil, err
+		}
+	}
 	if err := a.checkArgs(args); err != nil {
 		return nil, extproto.Errorf(extproto.ErrInvalidParams, "%v", err)
+	}
+	if scope != nil {
+		if err := h.precheckExtActionMessageTopic(ctx, r, id, name, args, *scope); err != nil {
+			return nil, err
+		}
 	}
 	if m.Runtime.Feature == featureUsage {
 		ctx, cancel := context.WithTimeout(ctx, h.usageActionWait(a, name, args))
@@ -166,7 +202,11 @@ func (h *extHost) doAsWithDraft(ctx context.Context, id, name string, args map[s
 		ctx, cancel := context.WithTimeout(ctx, a.wait())
 		defer cancel()
 		started := time.Now()
-		out, err := h.doLarkInboxAction(ctx, name, args, continuation)
+		var draftMachine string
+		if scope != nil {
+			draftMachine = scope.draftMachine
+		}
+		out, err := h.doLarkInboxAction(ctx, name, args, continuation, draftMachine)
 		h.audit(id, name, time.Since(started), err)
 		if err != nil {
 			return nil, err
@@ -186,6 +226,11 @@ func (h *extHost) doAsWithDraft(ctx context.Context, id, name string, args map[s
 	h.audit(id, name, time.Since(started), err)
 	if err != nil {
 		return nil, err
+	}
+	if scope != nil {
+		if err := h.verifyExtActionResultScope(ctx, id, name, args, *scope, &out); err != nil {
+			return nil, err
+		}
 	}
 	return &actionOut{ActionResult: out, Untrusted: a.Untrusted}, nil
 }

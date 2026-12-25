@@ -9,6 +9,8 @@ import (
 	"log"
 	"math/rand/v2"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -54,7 +56,7 @@ func newReportOutboxSender(store *reportOutboxStore, base, token string) (*repor
 		return nil, fmt.Errorf("create report outbox lease owner: %w", err)
 	}
 	sender := &reportOutboxSender{store: store, base: strings.TrimRight(base, "/"), token: token,
-		scope: reportOutboxScope(token), owner: owner.String(), now: time.Now, jitter: rand.Float64,
+		scope: reportOutboxScopeForToken(token), owner: owner.String(), now: time.Now, jitter: rand.Float64,
 		targetCurrent: cliTarget}
 	sender.send = func(payload []byte) ([]byte, error) {
 		return cliDoTo(sender.base, sender.token, http.MethodPost, "/api/super/report/v2",
@@ -238,7 +240,24 @@ func (s *reportOutboxSender) drain(ctx context.Context, force bool) (map[reportO
 	return accepted, drainErr
 }
 
+func (s *reportOutboxSender) drainSingleInstance(ctx context.Context, instance string, force bool) (map[reportOutboxKey]reportAck, error) {
+	accepted := map[reportOutboxKey]reportAck{}
+	if err := drainReportOutboxContext(ctx); err != nil {
+		return accepted, err
+	}
+	if err := s.store.expireInstance(s.now(), s.scope, s.base, instance); err != nil {
+		return accepted, err
+	}
+	if !s.pairingCurrent() {
+		return accepted, nil
+	}
+	var mu sync.Mutex
+	err := s.drainInstance(ctx, instance, force, accepted, &mu)
+	return accepted, err
+}
+
 type reportOutboxService struct {
+	dir    string
 	store  *reportOutboxStore
 	target func() (base, token string, err error)
 	wake   chan struct{}
@@ -246,11 +265,15 @@ type reportOutboxService struct {
 }
 
 func newReportOutboxService() (*reportOutboxService, error) {
-	store, err := openReportOutboxStore(collieDir())
+	return newReportOutboxServiceIn(collieDir())
+}
+
+func newReportOutboxServiceIn(dir string) (*reportOutboxService, error) {
+	store, err := openReportOutboxStore(dir)
 	if err != nil {
 		return nil, err
 	}
-	return &reportOutboxService{store: store, target: cliTarget, wake: make(chan struct{}, 1), done: make(chan struct{})}, nil
+	return &reportOutboxService{dir: dir, store: store, target: cliTarget, wake: make(chan struct{}, 1), done: make(chan struct{})}, nil
 }
 
 func (s *reportOutboxService) kick() {
@@ -276,6 +299,63 @@ func (s *reportOutboxService) scan(ctx context.Context, force bool) {
 	sender.targetCurrent = s.target
 	if _, err := sender.drain(ctx, force); err != nil && ctx.Err() == nil {
 		log.Printf("report outbox: %v", err)
+	}
+	// Also claim worker-bound rows queued under reportOutboxBoundScope in both
+	// the main store (non-isolated workers) and per-instance isolated worker
+	// homes using the trusted local Hub/Node credential.
+	if sender.scope != reportOutboxBoundScope {
+		boundSender, berr := newReportOutboxSender(s.store, base, token)
+		if berr == nil {
+			boundSender.scope = reportOutboxBoundScope
+			boundSender.targetCurrent = s.target
+			if _, err := boundSender.drain(ctx, force); err != nil && ctx.Err() == nil {
+				log.Printf("report outbox (bound): %v", err)
+			}
+		}
+	}
+	s.scanIsolatedWorkerOutboxes(ctx, base, token, force)
+}
+
+func (s *reportOutboxService) scanIsolatedWorkerOutboxes(ctx context.Context, base, token string, force bool) {
+	if s.dir == "" {
+		return
+	}
+	homesDir := filepath.Join(s.dir, "worker-homes")
+	entries, err := os.ReadDir(homesDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return
+		}
+		if !entry.IsDir() || !validInstanceID(entry.Name()) {
+			continue
+		}
+		instanceID := entry.Name()
+		workerDir := filepath.Join(homesDir, instanceID)
+		dbPath := filepath.Join(workerDir, "report-outbox.db")
+		if _, err := os.Stat(dbPath); err != nil {
+			continue
+		}
+		wStore, err := openReportOutboxStore(workerDir)
+		if err != nil {
+			log.Printf("report outbox (%s): %v", instanceID, err)
+			continue
+		}
+		wSender, err := newReportOutboxSender(wStore, base, token)
+		if err == nil {
+			wSender.scope = reportOutboxBoundScope
+			wSender.targetCurrent = s.target
+			if _, derr := wSender.drainSingleInstance(ctx, instanceID, force); derr != nil && ctx.Err() == nil {
+				log.Printf("report outbox (%s): %v", instanceID, derr)
+			}
+		}
+		// A CLI may already be writing through its own connection, even if
+		// this scan found no rows. Leave the database and its sidecars to SQLite.
+		if err := wStore.close(); err != nil {
+			log.Printf("report outbox (%s) close: %v", instanceID, err)
+		}
 	}
 }
 

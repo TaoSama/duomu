@@ -280,6 +280,7 @@ func (s *Server) revokeDevice(d *Device) {
 		}
 		if s.sup != nil {
 			s.sup.forgetMachineAlerts(d.ID)
+			s.sup.revokeMachineCallerTokens(d.ID)
 		}
 		if s.auths != nil && s.auths.db != nil {
 			if _, err := s.auths.db.Exec("DELETE FROM kv WHERE k IN (?,?)", diagnosticReportKey(*d), machineReportKey(diskScanKey, *d)); err != nil {
@@ -374,9 +375,18 @@ func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
 	open := func() (net.Conn, error) { return sess.Open() }
 	httpDial := streamDialer(open, nodeStreamHTTP)
 	cores, _ := strconv.Atoi(strings.TrimSpace(getDualHeader(r.Header, "X-Duomu-Cores")))
+	nodeHubURL := strings.TrimRight(strings.TrimSpace(getDualHeader(r.Header, "X-Duomu-Hub-URL")), "/")
+	if nodeHubURL == "" && strings.TrimSpace(r.Host) != "" {
+		scheme := "http"
+		if r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
+			scheme = "https"
+		}
+		nodeHubURL = scheme + "://" + strings.TrimSpace(r.Host)
+	}
+	nodeDataDir := strings.TrimSpace(getDualHeader(r.Header, "X-Duomu-Data-Dir"))
 	m := &Machine{
 		ID: d.ID, Name: d.Name, OS: getDualHeader(r.Header, "X-Duomu-OS"), Home: getDualHeader(r.Header, "X-Duomu-Home"),
-		RealHome: getDualHeader(r.Header, nodeRealHomeHeader), Cores: cores,
+		RealHome: getDualHeader(r.Header, nodeRealHomeHeader), hubURL: nodeHubURL, dataDir: nodeDataDir, Cores: cores,
 		Bin: getDualHeader(r.Header, "X-Duomu-Bin"), Version: getDualHeader(r.Header, "X-Duomu-Version"), Agents: parseAgentsHeader(getDualHeader(r.Header, "X-Duomu-Agents")), Online: true, Since: time.Now(),
 		Migrated:         getDualHeader(r.Header, "X-Duomu-Migrated") == "1",
 		MigrationError:   strings.TrimSpace(getDualHeader(r.Header, "X-Duomu-Migration-Error")),

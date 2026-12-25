@@ -130,11 +130,11 @@ func TestCLIReportV2DoesNotAcceptAnotherInstanceAck(t *testing.T) {
 		switch body["instance_id"] {
 		case instanceA:
 			sendsA.Add(1)
-			writeJSON(w, http.StatusOK, reportAck{"ok": true, "instance_id": instanceA, "report_id": report,
-				"request_id": report, "trigger_id": "t-a", "entry_id": "e-a", "replayed": false})
+			w.WriteHeader(http.StatusForbidden)
 		case instanceB:
 			sendsB.Add(1)
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "stale instance", "code": "stale_instance"})
+			writeJSON(w, http.StatusOK, reportAck{"ok": true, "instance_id": instanceA, "report_id": report,
+				"request_id": report, "trigger_id": "t-a", "entry_id": "e-a", "replayed": false})
 		default:
 			t.Errorf("unexpected instance %q", body["instance_id"])
 		}
@@ -152,17 +152,18 @@ func TestCLIReportV2DoesNotAcceptAnotherInstanceAck(t *testing.T) {
 	}
 
 	err = cliReportV2(reportRequest{InstanceID: instanceB, RequestID: report, Worker: "worker-b", Text: "rejected"})
-	if err == nil || !strings.Contains(err.Error(), "needs review") {
-		t.Fatalf("instance B accepted instance A's acknowledgement: %v", err)
+	if err != nil {
+		t.Fatalf("save instance B for retry: %v", err)
 	}
-	if sendsA.Load() != 1 || sendsB.Load() != 1 {
+	if sendsA.Load() != 0 || sendsB.Load() != 1 {
 		t.Fatalf("send counts: A=%d B=%d", sendsA.Load(), sendsB.Load())
 	}
-	if _, err := store.get(instanceA, report); err == nil {
-		t.Fatal("accepted instance A remains queued")
+	if item, err := store.get(instanceA, report); err != nil || item.State != reportOutboxPending || item.Attempts != 0 {
+		t.Fatalf("instance A's queued report was touched: %+v, %v", item, err)
 	}
-	failed, err := store.get(instanceB, report)
-	if err != nil || failed.State != reportOutboxFailed {
-		t.Fatalf("instance B was not retained as failed: %+v, %v", failed, err)
+	pending, err := store.get(instanceB, report)
+	if err != nil || pending.State != reportOutboxPending || pending.Attempts != 1 ||
+		!strings.Contains(pending.LastError, "acknowledgement did not match") {
+		t.Fatalf("instance B did not retain its report after the mismatched acknowledgement: %+v, %v", pending, err)
 	}
 }

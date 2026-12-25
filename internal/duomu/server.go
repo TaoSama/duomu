@@ -305,25 +305,171 @@ func requestTokenCookie(r *http.Request) (c *http.Cookie, legacy bool, ok bool) 
 	return nil, false, false
 }
 
-// authed lets in the master token and paired phones/browsers everywhere, and
-// paired computers (their node and the CLI their agents run) only where the
-// CLI needs to go.
-func (s *Server) authed(r *http.Request) bool {
-	master, d := s.identity(r)
-	if master {
-		return true
-	}
-	if d == nil {
+func isSingleSegmentPath(p, prefix, suffix string) bool {
+	if !strings.HasPrefix(p, prefix) || !strings.HasSuffix(p, suffix) {
 		return false
 	}
-	return d.Kind == "browser" || strings.HasPrefix(r.URL.Path, "/api/super/") ||
-		r.Pattern == extActionsLegacy || r.Pattern == extDoLegacy
+	mid := p[len(prefix) : len(p)-len(suffix)]
+	return mid != "" && !strings.Contains(mid, "/")
+}
+
+func isSuperOrExtActionRoute(r *http.Request) bool {
+	p := r.URL.Path
+	return strings.HasPrefix(p, "/api/super/") ||
+		r.Pattern == extActionsLegacy || r.Pattern == extDoLegacy ||
+		p == "/api/ext-actions" || isSingleSegmentPath(p, "/api/ext/", "/do")
+}
+
+func isWorkerReportReplayRoute(r *http.Request) bool {
+	p := r.URL.Path
+	return (r.Method == http.MethodGet && p == "/api/super/report") ||
+		(r.Method == http.MethodPost && p == "/api/super/report/v2")
+}
+
+func isScopedWorkerAllowedRoute(r *http.Request) bool {
+	p := r.URL.Path
+	switch r.Method {
+	case http.MethodGet:
+		return p == "/api/super/report" ||
+			p == "/api/super/context" ||
+			isSingleSegmentPath(p, "/api/super/show/", "") ||
+			p == "/api/super/ext-actions" ||
+			p == "/api/ext-actions"
+	case http.MethodPost:
+		return p == "/api/super/report" ||
+			p == "/api/super/report/v2" ||
+			isSingleSegmentPath(p, "/api/super/ext/", "/do") ||
+			isSingleSegmentPath(p, "/api/ext/", "/do")
+	default:
+		return false
+	}
+}
+
+// These routes enforce caller scope or browser-only access in their handlers.
+func isMachineResourceRoute(r *http.Request) bool {
+	p := r.URL.Path
+	switch r.Method {
+	case http.MethodGet:
+		switch p {
+		case "/api/super/kb/settings", "/api/super/kb/search", "/api/super/kb/list",
+			"/api/super/kb/history/status", "/api/super/wb/ls", "/api/super/task/delivery/diff":
+			return true
+		}
+		return isSingleSegmentPath(p, "/api/super/kb/show/", "") ||
+			isSingleSegmentPath(p, "/api/super/wb/read/", "")
+	case http.MethodPost:
+		return p == "/api/super/kb/note" || p == "/api/super/lark-artifact/read"
+	}
+	return false
+}
+
+func isRouterControlPlaneRoute(r *http.Request) bool {
+	p := r.URL.Path
+	switch {
+	case p == "/api/super" ||
+		p == "/api/super/triggers" ||
+		p == "/api/super/spawn" ||
+		p == "/api/super/send" ||
+		p == "/api/super/subscribe" ||
+		p == "/api/super/stop" ||
+		p == "/api/super/settings" ||
+		p == "/api/super/dream" ||
+		p == threadDeletePath ||
+		strings.HasPrefix(p, "/api/super/router/") ||
+		strings.HasPrefix(p, "/api/super/watches"):
+		return true
+	case r.Method == http.MethodPost && (strings.HasPrefix(p, "/api/super/timers") || strings.HasPrefix(p, "/api/super/memory")):
+		return true
+	default:
+		return false
+	}
+}
+
+// authorizeRequest enforces authentication, active generation / paired machine
+// checks, and capability-tier route boundaries across the Super API.
+// Returns 0 when allowed, 401 when unauthenticated/revoked, or 403 when
+// authenticated but lacking route capability.
+func (s *Server) authorizeRequest(r *http.Request) int {
+	if bc, isBound, valid := s.boundCaller(r); isBound {
+		if !valid {
+			return http.StatusUnauthorized
+		}
+		if !isSuperOrExtActionRoute(r) {
+			return http.StatusForbidden
+		}
+		if bc.Kind == "router" {
+			return 0
+		}
+		if bc.Kind != "worker" || s.sup == nil {
+			return http.StatusForbidden
+		}
+		sp := s.sup
+		sp.mu.Lock()
+		w := sp.st.Workers[bc.WorkerName]
+		active := w != nil && !w.Ended && w.InstanceID == bc.InstanceID && workerGeneration(w) == bc.Generation
+		if !active {
+			sp.mu.Unlock()
+			if isWorkerReportReplayRoute(r) {
+				return 0
+			}
+			return http.StatusForbidden
+		}
+		sc := sp.workerCallerScopeLocked(w)
+		isolated := workerUsesIsolatedHomeLocked(w)
+		sp.mu.Unlock()
+		if sc.enforceConvScope() || isolated {
+			if isScopedWorkerAllowedRoute(r) {
+				return 0
+			}
+			return http.StatusForbidden
+		}
+		if isRouterControlPlaneRoute(r) {
+			return http.StatusForbidden
+		}
+		return 0
+	}
+	master, d := s.identity(r)
+	if master {
+		return 0
+	}
+	if d == nil {
+		return http.StatusUnauthorized
+	}
+	if d.Kind == "browser" {
+		return 0
+	}
+	if !isSuperOrExtActionRoute(r) {
+		return http.StatusUnauthorized
+	}
+	if d.Kind == "machine" {
+		if isMachineResourceRoute(r) || isWorkerReportReplayRoute(r) ||
+			(r.Method == http.MethodPost && r.URL.Path == "/api/super/report") {
+			return 0
+		}
+		// A Router kept through an upgrade may still be using its node token.
+		// Limit that compatibility path to the live Router observed by the hub.
+		if s.sup != nil && s.sup.isLegacyMachineRouter(r.Context(), d.ID, requestPane(r)) {
+			return 0
+		}
+		return http.StatusForbidden
+	}
+	return http.StatusForbidden
+}
+
+// authed lets in the master token and paired phones/browsers everywhere, and
+// paired computers / bound callers only where their capability allows.
+func (s *Server) authed(r *http.Request) bool {
+	return s.authorizeRequest(r) == 0
 }
 
 func (s *Server) auth(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.authed(r) {
-			writeJSON(w, 401, map[string]any{"error": "unauthorized"})
+		if status := s.authorizeRequest(r); status != 0 {
+			if status == http.StatusForbidden {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden"})
+			} else {
+				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+			}
 			return
 		}
 		if cookieAllowed(r) {

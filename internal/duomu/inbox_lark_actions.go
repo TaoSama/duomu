@@ -15,7 +15,8 @@ import (
 )
 
 const (
-	capLarkInbox         = "lark_inbox"
+	capLarkInbox             = "lark_inbox"
+	capLarkReadMessageStatus = "read_message_status"
 	larkEmojiKeyMax      = 256
 	larkUrgentUsersMax   = 200
 	larkMembersLimitMax  = 200

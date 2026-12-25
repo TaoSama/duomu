@@ -244,7 +244,36 @@ func cliConnect(req *http.Request, hub, local string, dialGuard func() bool) (*h
 }
 
 // cliTarget finds the paired hub, or the hub on this machine.
+// When DUOMU_CALLER_TOKEN is present in the environment (injected into managed
+// workers and the Router), it is used directly instead of reading the hub
+// master token or node token from disk.
 func cliTarget() (base, token string, err error) {
+	if callerTok, ok := lookupDuomuEnv("CALLER_TOKEN"); ok {
+		if hubURL, hasHub := lookupDuomuEnv("HUB_URL"); hasHub {
+			a := strings.TrimSpace(hubURL)
+			if !strings.Contains(a, "://") {
+				a = "http://" + a
+			}
+			return strings.TrimRight(a, "/"), callerTok, nil
+		}
+		home, _ := os.UserHomeDir()
+		dir, err := resolveDataDir(home)
+		if err != nil {
+			return "", "", err
+		}
+		if c, ok := loadNodeConfigFrom(dir); ok && strings.TrimSpace(c.Hub) != "" {
+			return strings.TrimRight(strings.TrimSpace(c.Hub), "/"), callerTok, nil
+		}
+		addr, err := os.ReadFile(filepath.Join(dir, "addr"))
+		if err != nil {
+			return "", "", fmt.Errorf("duomu server is not running (no %s/addr)", dir)
+		}
+		a := strings.TrimSpace(string(addr))
+		if !strings.Contains(a, "://") {
+			a = "http://" + a
+		}
+		return strings.TrimRight(a, "/"), callerTok, nil
+	}
 	home, _ := os.UserHomeDir()
 	dir, err := resolveDataDir(home)
 	if err != nil {

@@ -334,10 +334,22 @@ func (sp *Super) relaunchWorkerWithBypass(ctx context.Context, name, oldPane, ca
 		args = appendClaudeAllowedTools(args, canon, sp.machineBin(m))
 	}
 
+	var relaunchEnv map[string]string
+	sp.mu.Lock()
+	if cur := sp.st.Workers[name]; cur != nil {
+		wCopy := *cur
+		sp.mu.Unlock()
+		if env, envErr := sp.workerProcessEnv(&wCopy, machine == ""); envErr == nil {
+			relaunchEnv = env
+		}
+	} else {
+		sp.mu.Unlock()
+	}
+
 	// The detached reconciliation context owns the full launch budget: never
 	// derive it from a tick deadline.
 	lctx, lcancel := context.WithTimeout(ctx, bypassRelaunchTimeout)
-	newPane, newWS, err := sp.s.startAgentAs(lctx, machine, canon, name, cwd, name, nil, args)
+	newPane, newWS, err := sp.s.startAgentWithEnv(lctx, machine, canon, name, cwd, name, nil, args, relaunchEnv)
 	lcancel()
 
 	var he *HerdrError

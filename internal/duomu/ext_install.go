@@ -95,7 +95,7 @@ func platformPinnedFiles(m *ExtManifest, files map[string]string, goos, goarch s
 // bundledFiles is what Duomu itself carries of a built-in package
 // (extensions/<id>/pkg/): its own code, next to the pinned files.
 func bundledFiles(m *ExtManifest) (map[string][]byte, error) {
-	if m.Market != nil || m.Local {
+	if m.Source == nil || m.Market != nil || m.Local {
 		return nil, nil
 	}
 	root := m.ID + "/pkg"

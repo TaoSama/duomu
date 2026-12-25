@@ -126,19 +126,20 @@ func TestLarkThreadRoutesDoNotExposeInboxDataToNodes(t *testing.T) {
 		mux.ServeHTTP(w, r)
 		return w
 	}
-	for _, tc := range []struct {
-		token string
-		want  bool
-	}{{s.token, true}, {token, false}} {
-		w := request("/api/super/triggers", tc.token)
+	checkTriggers := func(credential string, wantStatus int, wantSummaries bool) {
+		t.Helper()
+		w := request("/api/super/triggers", credential)
 		var data map[string]json.RawMessage
-		if err := json.Unmarshal(w.Body.Bytes(), &data); w.Code != http.StatusOK || err != nil {
-			t.Fatalf("triggers status %d, decode %v", w.Code, err)
+		if err := json.Unmarshal(w.Body.Bytes(), &data); w.Code != wantStatus || err != nil {
+			t.Fatalf("triggers status %d, want %d, decode %v", w.Code, wantStatus, err)
 		}
-		if _, ok := data["lark_threads"]; ok != tc.want {
-			t.Fatalf("lark_threads present = %t, want %t", ok, tc.want)
+		if _, ok := data["lark_threads"]; ok != wantSummaries {
+			t.Fatalf("lark_threads present = %t, want %t", ok, wantSummaries)
 		}
 	}
+	checkTriggers(s.token, http.StatusOK, true)
+	checkTriggers(token, http.StatusForbidden, false)
+	checkTriggers(issueRouterTokenForTest(t, sp), http.StatusOK, false)
 	if w := request("/api/inbox/lark-thread?id=ext:larkx:dm", token); w.Code != http.StatusUnauthorized {
 		t.Fatalf("node thread details status = %d, want 401", w.Code)
 	}

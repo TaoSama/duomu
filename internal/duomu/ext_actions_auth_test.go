@@ -9,7 +9,7 @@ import (
 	"github.com/TaoSama/duomu/web"
 )
 
-func TestMachineTokenCanUseExtensionActionRoutes(t *testing.T) {
+func TestMachineTokenCannotUseExtensionActionRoutes(t *testing.T) {
 	sp, _, _ := newExtTestHub(t)
 	s := sp.s
 	s.web = web.FS
@@ -25,10 +25,10 @@ func TestMachineTokenCanUseExtensionActionRoutes(t *testing.T) {
 		method, path string
 		want         int
 	}{
-		{"GET", "/api/super/ext-actions", 200},
-		{"GET", "/api/ext-actions", 200},
-		{"POST", "/api/super/ext/missing/do", 400},
-		{"POST", "/api/ext/missing/do", 400},
+		{"GET", "/api/super/ext-actions", http.StatusForbidden},
+		{"GET", "/api/ext-actions", http.StatusForbidden},
+		{"POST", "/api/super/ext/missing/do", http.StatusForbidden},
+		{"POST", "/api/ext/missing/do", http.StatusForbidden},
 		{"POST", "/api/ext/missing/login", 401},
 		{"POST", "/api/ext/settings", 401},
 	} {

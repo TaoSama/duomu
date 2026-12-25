@@ -42,7 +42,7 @@ const (
 	extStopGrace    = 5 * time.Second
 	// extLease: with no hub attached this long, the program stops, so one
 	// moved to another computer never runs twice (two pollers steal messages).
-	extLease    = 10 * time.Minute
+	extLease           = 10 * time.Minute
 	extLogLines        = 40
 	extLogPush         = time.Second // new log lines reach 接入 within this
 	extHubSendQueue    = 256
@@ -64,6 +64,7 @@ type extStartHeader struct {
 	Manifest         *ExtManifest   `json:"manifest"`
 	Config           map[string]any `json:"config"`
 	HostVersion      string         `json:"host_version"`
+	BundledHash      string         `json:"bundled_hash,omitempty"`
 	HostCapabilities []string       `json:"host_capabilities,omitempty"`
 	// Proxy: its own proxy, ExtSetting.Proxy (ext_proxy.go).
 	Proxy string `json:"proxy,omitempty"`
@@ -75,14 +76,16 @@ type extStartHeader struct {
 }
 
 type extProcState struct {
-	State     string            `json:"state"`
-	Error     string            `json:"error,omitempty"`
-	PID       int               `json:"pid,omitempty"`
-	Since     string            `json:"since,omitempty"`
-	Logs      []string          `json:"logs,omitempty"`
-	Paused    bool              `json:"paused,omitempty"`
-	Isolation *extIsolationInfo `json:"isolation,omitempty"`
-	LastCrash *extCrashRef      `json:"last_crash,omitempty"`
+	State        string            `json:"state"`
+	Error        string            `json:"error,omitempty"`
+	PID          int               `json:"pid,omitempty"`
+	Since        string            `json:"since,omitempty"`
+	Logs         []string          `json:"logs,omitempty"`
+	Paused       bool              `json:"paused,omitempty"`
+	Capabilities []string          `json:"capabilities,omitempty"`
+	Generation   string            `json:"generation,omitempty"`
+	Isolation    *extIsolationInfo `json:"isolation,omitempty"`
+	LastCrash    *extCrashRef      `json:"last_crash,omitempty"`
 }
 
 type extProcs struct {
@@ -128,6 +131,7 @@ type extProc struct {
 	inflight     map[string]struct{} // program->hub request IDs awaiting hub's reply
 	detached     time.Time
 	state        extProcState
+	capabilities []string
 	isolation    extIsolationInfo
 	lastCrash    *extCrashRef
 	lastRSSBytes uint64
@@ -154,10 +158,12 @@ func extKey(h extStartHeader) string {
 	b, _ := json.Marshal(struct {
 		M             *ExtManifest
 		C             map[string]any
+		HostVersion   string   `json:",omitempty"`
+		BundledHash   string   `json:",omitempty"`
 		Capabilities  []string `json:",omitempty"`
 		Proxy         string   `json:",omitempty"` // a new proxy, a new environment
 		MemoryLimitMB int      `json:",omitempty"`
-	}{h.Manifest, h.Config, h.HostCapabilities, h.Proxy, h.MemoryLimitMB})
+	}{h.Manifest, h.Config, h.HostVersion, h.BundledHash, h.HostCapabilities, h.Proxy, h.MemoryLimitMB})
 	return sha256Hex(b)
 }
 
@@ -353,6 +359,9 @@ func stateFrame(st extProcState) extproto.Frame {
 func (p *extProc) stateLocked() extProcState {
 	st := p.state
 	st.Logs = append([]string(nil), p.logs...)
+	if len(p.capabilities) > 0 {
+		st.Capabilities = append([]string(nil), p.capabilities...)
+	}
 	if p.isolation.ProcessGroup != 0 || p.isolation.GoMemLimit != "" || p.isolation.OOMScoreAdj != nil || p.isolation.OOMNote != "" {
 		iso := p.isolation
 		if iso.OOMScoreAdj != nil {
@@ -374,7 +383,19 @@ func (p *extProc) stateLocked() extProcState {
 
 func (p *extProc) setState(state, errText string, pid int) {
 	p.mu.Lock()
+	if state != extRunning {
+		p.capabilities = nil
+	}
 	p.state = extProcState{State: state, Error: errText, PID: pid, Since: time.Now().Format(time.RFC3339)}
+	hub := p.hub
+	p.mu.Unlock()
+	p.sendState(hub)
+}
+
+func (p *extProc) setRunning(pid int, capabilities []string) {
+	p.mu.Lock()
+	p.capabilities = append([]string(nil), capabilities...)
+	p.state = extProcState{State: extRunning, PID: pid, Since: time.Now().Format(time.RFC3339), Generation: randomToken()[:16]}
 	hub := p.hub
 	p.mu.Unlock()
 	p.sendState(hub)
@@ -382,6 +403,7 @@ func (p *extProc) setState(state, errText string, pid int) {
 
 func (p *extProc) setStatePaused(errText string) {
 	p.mu.Lock()
+	p.capabilities = nil
 	p.state = extProcState{State: extFailed, Error: errText, Paused: true, Since: time.Now().Format(time.RFC3339)}
 	hub := p.hub
 	p.mu.Unlock()
@@ -453,8 +475,21 @@ func (p *extProc) toProgram(hub *lineWriter, f extproto.Frame) {
 	if f.Method == "" && f.ID != "" && p.hub == hub {
 		delete(p.inflight, f.ID)
 	}
-	prog, state := p.prog, p.state.State
+	prog, state, generation := p.prog, p.state.State, p.state.Generation
+	attached := p.hub == hub
 	p.mu.Unlock()
+	// The supervisor can replace its subprocess while keeping the stream open.
+	if f.Method == extproto.MInboxLarkAction {
+		var read struct {
+			Generation string `json:"_proc_generation"`
+		}
+		if json.Unmarshal(f.Params, &read) == nil && read.Generation != "" && (!attached || read.Generation != generation) {
+			if err := hub.frame(extproto.Frame{ID: f.ID, Error: extproto.Errorf(extproto.ErrNotRunning, "extension generation changed")}); err != nil {
+				log.Printf("ext %s: send generation error: %v", p.id, err)
+			}
+			return
+		}
+	}
 	if prog != nil && (state == extRunning || f.Method == "") {
 		if prog.frame(f) == nil {
 			return
@@ -1084,7 +1119,7 @@ func (p *extProc) once() (*extCrashSnapshot, error) {
 		initErr := fmt.Errorf("initialize: %w", err)
 		return buildCrashSnapshot(initErr, "init_failed"), initErr
 	}
-	p.setState(extRunning, "", pid)
+	p.setRunning(pid, init.Capabilities)
 	misses := 0
 	tick := time.NewTicker(extPingEvery)
 	defer tick.Stop()

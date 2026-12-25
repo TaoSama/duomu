@@ -15,6 +15,25 @@ func (s *Server) paneCaller(r *http.Request, pane string, extensionWrite bool) (
 
 // classifyPaneCaller also identifies panes still recorded for ended workers.
 func (s *Server) classifyPaneCaller(r *http.Request, pane string, extensionWrite bool) (who string, external, worker bool) {
+	if bc, isBound, valid := s.boundCaller(r); isBound {
+		if !valid || s.sup == nil {
+			return "", true, false
+		}
+		sp := s.sup
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		if bc.Kind == "worker" {
+			w := sp.st.Workers[bc.WorkerName]
+			if w == nil || w.Ended || w.InstanceID != bc.InstanceID || workerGeneration(w) != bc.Generation {
+				return "", true, true
+			}
+			return w.Name, sp.workerOnExternalLocked(w, extensionWrite), true
+		}
+		if bc.Kind == "router" {
+			return routerName, sp.routerOnExternalLocked(extensionWrite), false
+		}
+		return "", true, false
+	}
 	_, d := s.identity(r)
 	machine := d != nil && d.Kind == "machine"
 	if pane == "" {
