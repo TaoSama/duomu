@@ -463,3 +463,187 @@ func TestInboxReadAllFirstZeroUnreadSnapshotWithNativelyReadPostClickPush(t *tes
 		t.Fatalf("next poll left natively-read message17 unread=%d, want 0 (conv=%+v)", got.Unread, got)
 	}
 }
+
+func TestInboxReadAllHistoryFallbackRecomputesFromAcceptedSource(t *testing.T) {
+	for _, mode := range []string{"error_after_native_read", "empty_history_after_native_read", "error_preserves_push_after_accepted_source"} {
+		t.Run(mode, func(t *testing.T) {
+			sp, h, _ := newExtTestHub(t)
+			const chat = "dm_fallback_recompute"
+			oldAt := time.Now().Add(-time.Minute).Truncate(time.Second)
+			boundary := func(pos, badge, tail, sample int64) *extproto.InboxReadBoundary {
+				return &extproto.InboxReadBoundary{
+					Account: "feishu:u1", Stream: "m", Position: pos, LastPosition: &tail,
+					Badge: badge, LastBadge: tail, SampleSource: "proc1", SampledMS: sample,
+				}
+			}
+			push := func(mid string, at time.Time, atMe bool) InboxConv {
+				t.Helper()
+				conv, _, err := h.fileIncoming(h.manifest(larkxID), incomingMsg{
+					Chat: chat, ChatKind: "dm", ID: mid, Text: mid, At: at, AtMe: atMe, Live: true,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return conv
+			}
+
+			recentStarted := make(chan struct{})
+			releaseRecent := make(chan struct{})
+			run := attachReadAllConnector(t, h, map[string]any{"read_back": false}, func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+				switch method {
+				case extproto.MReadState:
+					return extproto.ReadStates{Chats: map[string]extproto.ChatRead{chat: {Boundary: boundary(10, 10, 16, 2000)}}}, nil
+				case extproto.MInboxRecent:
+					close(recentStarted)
+					<-releaseRecent
+					if mode == "empty_history_after_native_read" {
+						return extproto.InboxRecentResult{
+							History: &extproto.InboxHistory{Read: boundary(10, 10, 16, 2000)},
+						}, nil
+					}
+					return nil, extproto.Errorf("unavailable", "history unavailable")
+				default:
+					return nil, extproto.Errorf("unexpected", "unexpected %s", method)
+				}
+			})
+			run.man.Contributes.Connector.Capabilities = append(run.man.Contributes.Connector.Capabilities, capInboxRecent)
+
+			conv := push("message16", oldAt, false)
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				w := httptest.NewRecorder()
+				sp.s.inboxRead(w, httptest.NewRequest(http.MethodPost, "/api/inbox/read-all", strings.NewReader(fmt.Sprintf(`{"ids":[%q]}`, conv.ID))))
+				done <- w
+			}()
+
+			select {
+			case <-recentStarted:
+			case <-time.After(2 * time.Second):
+				t.Fatal("MInboxRecent did not start")
+			}
+
+			// Message 17 with @ arrives after click and is read natively; a newer poll confirms 0 unread.
+			push("message17", time.Now(), true)
+			atMeFalse := false
+			h.store.appRead(larkxID, map[string]extproto.ChatRead{chat: {Boundary: boundary(17, 17, 17, 2100), AtMe: &atMeFalse}})
+
+			if mode == "error_preserves_push_after_accepted_source" {
+				// Message 18 arrives AFTER the accepted 17/17 source sample and before fallback finishes.
+				push("message18", time.Now(), true)
+			}
+
+			close(releaseRecent)
+			w := <-done
+			if w.Code != http.StatusOK {
+				t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+			}
+
+			h.store.mu.Lock()
+			_, stillPending := h.store.pendingRead[conv.ID]
+			h.store.mu.Unlock()
+			if stillPending {
+				t.Fatalf("pendingRead still retained after history fallback")
+			}
+
+			got, _ := h.store.conv(conv.ID)
+			if mode == "error_preserves_push_after_accepted_source" {
+				if got.Unread != 1 || !got.AtMe {
+					t.Fatalf("fallback dropped post-source message18: unread=%d at_me=%t, want 1/true", got.Unread, got.AtMe)
+				}
+				h.store.appRead(larkxID, map[string]extproto.ChatRead{chat: {Boundary: boundary(18, 18, 18, 3000), AtMe: &atMeFalse}})
+				if got, _ = h.store.conv(conv.ID); got.Unread != 0 || got.AtMe {
+					t.Fatalf("native read of message18 left unread=%d at_me=%t, want 0/false", got.Unread, got.AtMe)
+				}
+				return
+			}
+
+			if got.Unread != 0 || got.AtMe {
+				t.Fatalf("history fallback left stale unread=%d at_me=%t, want 0/false (conv=%+v)", got.Unread, got.AtMe, got)
+			}
+		})
+	}
+}
+
+func TestInboxReadAllStaleUnreadPollDuringUnresolvedSnapshotKeepsPostClickDisplay(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	const chat = "dm_stale_unread_during_recent"
+	oldAt := time.Now().Add(-time.Minute).Truncate(time.Second)
+	boundary := func(pos, badge, tail, sample int64) *extproto.InboxReadBoundary {
+		return &extproto.InboxReadBoundary{
+			Account: "feishu:u1", Stream: "m", Position: pos, LastPosition: &tail,
+			Badge: badge, LastBadge: tail, SampleSource: "proc1", SampledMS: sample,
+		}
+	}
+	push := func(mid string, at time.Time, atMe bool) InboxConv {
+		t.Helper()
+		conv, _, err := h.fileIncoming(h.manifest(larkxID), incomingMsg{
+			Chat: chat, ChatKind: "dm", ID: mid, Text: mid, At: at, AtMe: atMe, Live: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return conv
+	}
+
+	recentStarted := make(chan struct{})
+	releaseRecent := make(chan struct{})
+	run := attachReadAllConnector(t, h, map[string]any{"read_back": false}, func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		switch method {
+		case extproto.MReadState:
+			return extproto.ReadStates{Chats: map[string]extproto.ChatRead{chat: {Boundary: boundary(10, 10, 16, 2000)}}}, nil
+		case extproto.MInboxRecent:
+			close(recentStarted)
+			<-releaseRecent
+			return firstReadHistory(chat, "message16", oldAt, boundary(10, 10, 16, 2000), 16), nil
+		default:
+			return nil, extproto.Errorf("unexpected", "unexpected %s", method)
+		}
+	})
+	run.man.Contributes.Connector.Capabilities = append(run.man.Contributes.Connector.Capabilities, capInboxRecent)
+
+	conv := push("message16", oldAt, false)
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		sp.s.inboxRead(w, httptest.NewRequest(http.MethodPost, "/api/inbox/read-all", strings.NewReader(fmt.Sprintf(`{"ids":[%q]}`, conv.ID))))
+		done <- w
+	}()
+
+	select {
+	case <-recentStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("MInboxRecent did not start")
+	}
+
+	// Only post-click message17 (@) arrived; a lagging poll still reports 10..16 unread with AtMe=false.
+	push("message17", time.Now(), true)
+	atMeFalse := false
+	h.store.appRead(larkxID, map[string]extproto.ChatRead{chat: {Boundary: boundary(10, 10, 16, 2100), AtMe: &atMeFalse}})
+	if got, _ := h.store.conv(conv.ID); got.Unread != 1 || !got.AtMe {
+		close(releaseRecent)
+		<-done
+		t.Fatalf("lagging poll during unresolved snapshot overwrote post-click display: unread=%d at_me=%t, want 1/true", got.Unread, got.AtMe)
+	}
+
+	close(releaseRecent)
+	w := <-done
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+
+	if got, _ := h.store.conv(conv.ID); got.Unread != 1 || !got.AtMe {
+		t.Fatalf("after reconcile expected unread=1 at_me=true, got %d/%t", got.Unread, got.AtMe)
+	}
+
+	// Native read of message17 later clears unread and @ cleanly.
+	h.store.appRead(larkxID, map[string]extproto.ChatRead{chat: {Boundary: boundary(17, 17, 17, 3000), AtMe: &atMeFalse}})
+	if got, _ := h.store.conv(conv.ID); got.Unread != 0 || got.AtMe {
+		t.Fatalf("native read of message17 left unread=%d at_me=%t, want 0/false", got.Unread, got.AtMe)
+	}
+	h.store.mu.Lock()
+	_, stillPending := h.store.pendingRead[conv.ID]
+	h.store.mu.Unlock()
+	if stillPending {
+		t.Fatalf("pendingRead still retained after native read of message17")
+	}
+}

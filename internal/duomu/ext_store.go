@@ -267,15 +267,19 @@ type InboxMsg struct {
 }
 
 type pendingMarkRead struct {
-	seq         uint64
-	at          time.Time
-	lastAt      time.Time
-	lastMessage string
-	reconciling bool
-	hasMaxBadge bool
-	maxBadge    int64
-	account     string
-	stream      string
+	seq             uint64
+	at              time.Time
+	lastAt          time.Time
+	lastMessage     string
+	reconciling     bool
+	sourceSeq       uint64
+	afterSourceAtMe bool
+	hasSourceAtMe   bool
+	sourceAtMe      bool
+	hasMaxBadge     bool
+	maxBadge        int64
+	account         string
+	stream          string
 }
 
 type markReadPlan struct {
@@ -399,11 +403,17 @@ func (st *extStore) syncConvSelfReplyInMemory(src *InboxConv) {
 	}
 }
 
-func (st *extStore) noteIncomingUnreadLocked(id string) {
+func (st *extStore) noteIncomingUnreadLocked(id string, atMe bool) {
 	if st.pushSeq == nil {
 		st.pushSeq = map[string]uint64{}
 	}
 	st.pushSeq[id]++
+	if atMe {
+		if cur, ok := st.pendingRead[id]; ok && !cur.hasMaxBadge && cur.reconciling {
+			cur.afterSourceAtMe = true
+			st.pendingRead[id] = cur
+		}
+	}
 }
 
 func (st *extStore) clearPendingRead(id string) {
@@ -412,23 +422,99 @@ func (st *extStore) clearPendingRead(id string) {
 	st.mu.Unlock()
 }
 
-func (st *extStore) finishPendingReconcile(id string, at time.Time) {
+func (st *extStore) noteSnapshotReadSeq(id string, at time.Time) uint64 {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	st.finishPendingReconcileLocked(st.convs[id], id, at)
+	seq := st.pushSeq[id]
+	cur, ok := st.pendingRead[id]
+	if ok && cur.at == at && !cur.hasMaxBadge && cur.reconciling {
+		if c := st.convs[id]; c != nil && c.ReadSource == nil {
+			cur.sourceSeq = seq
+			cur.afterSourceAtMe = false
+			st.pendingRead[id] = cur
+		}
+	}
+	return seq
 }
 
-func (st *extStore) finishPendingReconcileLocked(c *InboxConv, id string, at time.Time) {
-	cur, ok := st.pendingRead[id]
-	if !ok || cur.at != at || cur.hasMaxBadge {
+func (st *extStore) holdPendingSourceAtMeLocked(id string, sourceUpdated, atMe bool) bool {
+	cur, ok := st.activeMarkReadLocked(id)
+	if !ok || cur.hasMaxBadge || !cur.reconciling {
+		return false
+	}
+	if sourceUpdated {
+		cur.hasSourceAtMe = true
+		cur.sourceAtMe = atMe
+		st.pendingRead[id] = cur
+	}
+	return true
+}
+
+func (st *extStore) recomputeFromSourceLocked(c *InboxConv, pending pendingMarkRead) {
+	if c == nil || c.ReadSource == nil {
 		return
 	}
-	if c != nil && c.ReadSource != nil {
-		delete(st.pendingRead, id)
+	confirmed := inboxSourceUnread(c.ReadSource, nil)
+	afterSource := 0
+	if curSeq := st.pushSeq[c.ID]; curSeq > pending.sourceSeq {
+		afterSource = int(curSeq - pending.sourceSeq)
+	}
+	c.AppUnread = confirmed + afterSource
+	c.applyInboxRead()
+	if c.Unread == 0 {
+		c.AtMe = false
 		return
+	}
+	if afterSource > 0 && pending.afterSourceAtMe {
+		c.AtMe = true
+	} else if confirmed == 0 {
+		c.AtMe = false
+	} else if pending.hasSourceAtMe {
+		c.AtMe = pending.sourceAtMe
+	}
+}
+
+func (st *extStore) finishPendingReconcile(id string, at time.Time) {
+	var notify bool
+	defer func() {
+		if notify {
+			st.notifyPending()
+		}
+	}()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	c := st.convs[id]
+	var before InboxConv
+	if c != nil {
+		before = *c
+	}
+	if st.finishPendingReconcileLocked(c, id, at) && c != nil {
+		st.putConvLocked(c)
+		if larkPendingMaybeDiffers(&before, c) {
+			notify = true
+		}
+	}
+}
+
+func (st *extStore) finishPendingReconcileLocked(c *InboxConv, id string, at time.Time) bool {
+	cur, ok := st.pendingRead[id]
+	if !ok || cur.at != at || cur.hasMaxBadge {
+		return false
+	}
+	if c != nil && c.ReadSource != nil {
+		changed := false
+		if cur.reconciling {
+			before := *c
+			st.recomputeFromSourceLocked(c, cur)
+			changed = c.Unread != before.Unread || c.AppUnread != before.AppUnread ||
+				c.ReadBase != before.ReadBase || c.AtMe != before.AtMe
+		}
+		delete(st.pendingRead, id)
+		return changed
 	}
 	cur.reconciling = false
 	st.pendingRead[id] = cur
+	return false
 }
 
 // markConvRead marks one conversation read locally and captures the click-time
@@ -505,20 +591,17 @@ func (st *extStore) markConvRead(id string) (markReadPlan, bool) {
 // any incoming pushes that arrived after pending.seq.
 func (c *InboxConv) applyMarkReadThrough(before InboxConv, curPushSeq uint64, pending pendingMarkRead) {
 	source := c.ReadSource
-	if source == nil || (!pending.hasMaxBadge && !pending.reconciling) {
+	if source == nil || !pending.hasMaxBadge {
 		return
 	}
-	if pending.hasMaxBadge && (source.Account != pending.account || source.Stream != pending.stream) {
+	if source.Account != pending.account || source.Stream != pending.stream {
 		return
 	}
-	var coveredRead int64
-	if pending.hasMaxBadge {
-		targetBadge := min(source.LastBadge, pending.maxBadge)
-		c.advanceInboxRead(extproto.InboxPosition{Stream: source.Stream, Position: -1, Badge: targetBadge})
-		coveredRead = max(0, source.Badge-pending.maxBadge)
-		if source.LastPosition != nil && source.Position >= *source.LastPosition {
-			coveredRead = max(coveredRead, source.LastBadge-pending.maxBadge)
-		}
+	targetBadge := min(source.LastBadge, pending.maxBadge)
+	c.advanceInboxRead(extproto.InboxPosition{Stream: source.Stream, Position: -1, Badge: targetBadge})
+	coveredRead := max(0, source.Badge-pending.maxBadge)
+	if source.LastPosition != nil && source.Position >= *source.LastPosition {
+		coveredRead = max(coveredRead, source.LastBadge-pending.maxBadge)
 	}
 	if curPushSeq <= pending.seq {
 		return
@@ -549,11 +632,25 @@ func (st *extStore) observeMarkReadWithReapplyLocked(c *InboxConv, boundary *ext
 	pending, ok := st.activeMarkReadLocked(c.ID)
 	before := *c
 	changed := c.observeInboxReadWithBase(boundary, !ok)
+	if ok && !pending.hasMaxBadge && pending.reconciling {
+		if c.ReadSource != before.ReadSource {
+			pending.sourceSeq = st.pushSeq[c.ID]
+			pending.afterSourceAtMe = false
+			st.pendingRead[c.ID] = pending
+		}
+		// Keep the post-click display state intact until click-time history
+		// confirms maxBadge or falls back.
+		c.AppUnread, c.ReadBase, c.Unread, c.AtMe = before.AppUnread, before.ReadBase, before.Unread, before.AtMe
+		return !sameInboxReadBoundary(before.ReadSource, c.ReadSource) ||
+			(before.ReadSource != nil && c.ReadSource != nil &&
+				(before.ReadSource.SampleSource != c.ReadSource.SampleSource || before.ReadSource.SampledMS != c.ReadSource.SampledMS)) ||
+			!sameInboxPosition(c.ReadThrough, before.ReadThrough)
+	}
 	if ok && c.ReadSource != nil && (c.ReadSource != before.ReadSource || reapply) {
 		if reapply && c.ReadSource == before.ReadSource && pending.hasMaxBadge &&
 			c.ReadSource.Account == pending.account && c.ReadSource.Stream == pending.stream {
 			// Re-evaluate against the newer existing boundary without carrying
-			// forward provisional unread inflation from an unresolved poll.
+			// forward post-click display counts held during reconciliation.
 			c.AppUnread = inboxSourceUnread(c.ReadSource, nil)
 			c.applyInboxRead()
 		}
@@ -606,21 +703,35 @@ func (st *extStore) reconcileMarkRead(ext, chat string, boundary *extproto.Inbox
 			st.pendingRead[c.ID] = resolved
 			upgraded = true
 		} else if !pending.hasMaxBadge {
-			unresolved := cur
-			unresolved.reconciling = false
-			st.pendingRead[c.ID] = unresolved
 			clearUnresolved = true
 		}
 	}
 	before := *c
-	if st.observeMarkReadWithReapplyLocked(c, boundary, upgraded) {
+	changed := false
+	if clearUnresolved {
+		c.observeInboxReadWithBase(boundary, false)
+		if c.ReadSource != before.ReadSource {
+			if cur, ok := st.pendingRead[c.ID]; ok && cur.at == pending.at && !cur.hasMaxBadge {
+				cur.sourceSeq = pending.sourceSeq
+				cur.hasSourceAtMe = false
+				st.pendingRead[c.ID] = cur
+			}
+		}
+		st.finishPendingReconcileLocked(c, c.ID, pending.at)
+		changed = !sameInboxReadBoundary(before.ReadSource, c.ReadSource) ||
+			(before.ReadSource != nil && c.ReadSource != nil &&
+				(before.ReadSource.SampleSource != c.ReadSource.SampleSource || before.ReadSource.SampledMS != c.ReadSource.SampledMS)) ||
+			c.Unread != before.Unread || c.AppUnread != before.AppUnread ||
+			c.ReadBase != before.ReadBase || c.AtMe != before.AtMe ||
+			!sameInboxPosition(c.ReadThrough, before.ReadThrough)
+	} else {
+		changed = st.observeMarkReadWithReapplyLocked(c, boundary, upgraded)
+	}
+	if changed {
 		st.putConvLocked(c)
 		if larkPendingMaybeDiffers(&before, c) {
 			notify = true
 		}
-	}
-	if clearUnresolved {
-		st.finishPendingReconcileLocked(c, c.ID, pending.at)
 	}
 }
 

@@ -335,8 +335,9 @@ func (st *extStore) appRead(ext string, counts map[string]extproto.ChatRead) {
 		if cr.Boundary == nil {
 			changed = c.appRead(cr.Unread, cr.AtMe)
 		} else {
+			prevSource := c.ReadSource
 			changed = st.observeMarkReadLocked(c, cr.Boundary)
-			if cr.AtMe != nil {
+			if cr.AtMe != nil && !st.holdPendingSourceAtMeLocked(c.ID, c.ReadSource != prevSource, *cr.AtMe) {
 				provisional := c.ReadSource != nil && c.AppUnread > inboxSourceUnread(c.ReadSource, nil)
 				c.AtMe = c.Unread > 0 && (*cr.AtMe || provisional && c.AtMe)
 			}
@@ -692,6 +693,7 @@ func (r *extRun) snapshotMarkReadBoundaries(ctx context.Context, chats []string,
 				var p *pendingMarkRead
 				if v, ok := pending[chat]; ok {
 					if !v.hasMaxBadge {
+						v.sourceSeq = r.h.store.noteSnapshotReadSeq(convID(r.man.ID, chat), v.at)
 						v = r.resolveMarkReadBoundary(snapCtx, chat, cr.Boundary, v)
 					}
 					p = &v
