@@ -190,15 +190,20 @@ func TestExtWatchAuthBoundaryRemoteNodesAndRouterCLI(t *testing.T) {
 		return dev, tok
 	}
 	browserDev, browserTok := pair("browser", "OwnerBrowser")
-	remoteDev, remoteTok := pair("machine", "remote-node")
-	routerDev, routerTok := pair("machine", "router-node")
+	_, remoteTok := pair("machine", "remote-node")
+	routerDev, routerDeviceTok := pair("machine", "router-node")
 
-	// Router runs on routerDev pane %7; a worker runs on routerDev pane %8.
+	// Launch the Router and a worker on the same paired machine.
 	sp.mu.Lock()
 	sp.st.Settings.RouterMachine = routerDev.ID
-	sp.setRouterOn(routerDev.ID, "")
-	sp.routerTurn = &routerTurn{Pane: join("%7", routerDev.ID), StartedAt: now}
-	sp.st.Workers["w-remote"] = &Worker{Name: "w-remote", Machine: routerDev.ID, PaneID: join("%8", routerDev.ID), Thread: mainThread}
+	worker := &Worker{Name: "w-remote", Machine: routerDev.ID, PaneID: join("%8", routerDev.ID), Thread: mainThread}
+	sp.st.Workers[worker.Name] = worker
+	sp.mu.Unlock()
+	workerTok := issueWorkerTokenForTest(t, sp, worker)
+	routerTok := launchRouterTokenForTest(t, sp, routerDev.ID)
+	sp.mu.Lock()
+	routerPane := sp.lastRouterLive.agent.Pane
+	sp.routerTurn = &routerTurn{Pane: routerPane, StartedAt: now}
 	sp.mu.Unlock()
 
 	// Seed one plain timer, one wake-on timer, and one watch rule.
@@ -254,12 +259,13 @@ func TestExtWatchAuthBoundaryRemoteNodesAndRouterCLI(t *testing.T) {
 		t.Fatalf("bad token POST watches = %d, want 401", rec.Code)
 	}
 
-	// 2. Paired remote machine (non-Router) -> 403 on all watch/wake endpoints, and GET /timers filters wake timers.
-	_ = remoteDev
+	// 2. Paired machine credentials cannot read or write watch and timer state.
 	for _, tc := range []struct {
 		name, method, path, pane string
 		body                     any
 	}{
+		{"GET timers", http.MethodGet, "/api/super/timers", "", nil},
+		{"GET list", http.MethodGet, "/api/super/list", "", nil},
 		{"GET watches", http.MethodGet, "/api/super/watches", "", nil},
 		{"POST watches", http.MethodPost, "/api/super/watches", "%7", map[string]any{"filter": map[string]any{"channel": larkxID}}},
 		{"UPDATE watch", http.MethodPost, "/api/super/watches/" + seededWatch.ID, "", map[string]any{"note": "hacked"}},
@@ -275,8 +281,8 @@ func TestExtWatchAuthBoundaryRemoteNodesAndRouterCLI(t *testing.T) {
 			t.Fatalf("remote machine %s = %d, want 403 (%s)", tc.name, rec.Code, rec.Body.String())
 		}
 	}
-	// GET /api/super/timers for remote machine omits wake-on & linked-watch timers.
-	if rec := req(http.MethodGet, "/api/super/timers", remoteTok, "", nil); rec.Code != 200 {
+	// GET /api/super/timers for a bound remote worker omits wake-on & linked-watch timers.
+	if rec := req(http.MethodGet, "/api/super/timers", workerTok, "", nil); rec.Code != 200 {
 		t.Fatalf("remote GET timers = %d", rec.Code)
 	} else {
 		var out struct{ Timers []*Timer }
@@ -287,8 +293,8 @@ func TestExtWatchAuthBoundaryRemoteNodesAndRouterCLI(t *testing.T) {
 			t.Fatalf("remote GET timers leaked wake/linked timers: %+v", out.Timers)
 		}
 	}
-	// GET /api/super/list for remote machine MUST ALSO hide wake-on & linked-watch timers.
-	if rec := req(http.MethodGet, "/api/super/list", remoteTok, "", nil); rec.Code != 200 {
+	// GET /api/super/list for a bound remote worker also hides wake-on & linked-watch timers.
+	if rec := req(http.MethodGet, "/api/super/list", workerTok, "", nil); rec.Code != 200 {
 		t.Fatalf("remote GET list = %d", rec.Code)
 	} else {
 		body := rec.Body.String()
@@ -300,27 +306,22 @@ func TestExtWatchAuthBoundaryRemoteNodesAndRouterCLI(t *testing.T) {
 		}
 	}
 
-	// 3. Worker pane on Router's machine -> 403 on watches, and GET /list hides wake timers.
-	if rec := req(http.MethodGet, "/api/super/watches", routerTok, "%8", nil); rec.Code != 403 {
+	// 3. A worker on the Router's machine lacks watch authority.
+	if rec := req(http.MethodGet, "/api/super/watches", workerTok, "%8", nil); rec.Code != 403 {
 		t.Fatalf("worker pane on router machine = %d, want 403", rec.Code)
 	}
-	if rec := req(http.MethodGet, "/api/super/list", routerTok, "%8", nil); rec.Code != 200 {
-		t.Fatalf("worker pane GET list = %d", rec.Code)
-	} else if body := rec.Body.String(); strings.Contains(body, "secret wake note") || strings.Contains(body, "sensitive memo") {
-		t.Fatalf("worker pane GET list leaked wake/linked timer text:\n%s", body)
-	}
 	// Router machine without X-Collie-Pane -> 403.
-	if rec := req(http.MethodGet, "/api/super/watches", routerTok, "", nil); rec.Code != 403 {
+	if rec := req(http.MethodGet, "/api/super/watches", routerDeviceTok, "", nil); rec.Code != 403 {
 		t.Fatalf("router machine without pane header = %d, want 403", rec.Code)
 	}
 
 	// 4. Verified live Router pane on Router's machine -> 200, Owner is server-derived ("collie"), and GET /list includes wake timers.
-	if rec := req(http.MethodGet, "/api/super/list", routerTok, "%7", nil); rec.Code != 200 {
+	if rec := req(http.MethodGet, "/api/super/list", routerTok, "", nil); rec.Code != 200 {
 		t.Fatalf("verified router GET list = %d", rec.Code)
 	} else if body := rec.Body.String(); !strings.Contains(body, "secret wake note") || !strings.Contains(body, "sensitive memo") {
 		t.Fatalf("verified router GET list missing wake/linked timers:\n%s", body)
 	}
-	rec := req(http.MethodPost, "/api/super/watches", routerTok, "%7", map[string]any{
+	rec := req(http.MethodPost, "/api/super/watches", routerTok, "", map[string]any{
 		"filter": map[string]any{"thread": "ext:larkx:oc_auth_1"},
 		"action": "notify",
 		"owner":  "spoofed-owner",
@@ -344,14 +345,14 @@ func TestExtWatchAuthBoundaryRemoteNodesAndRouterCLI(t *testing.T) {
 		LarkRequest: &larkRequest{Actor: larkMember},
 	}
 	sp.st.Triggers = append(sp.st.Triggers, extTrig)
-	sp.routerTurn = &routerTurn{Pane: join("%7", routerDev.ID), StartedAt: now, Triggers: []string{extTrig.ID}}
+	sp.routerTurn = &routerTurn{Pane: routerPane, StartedAt: now, Triggers: []string{extTrig.ID}}
 	sp.mu.Unlock()
-	if rec := req(http.MethodPost, "/api/super/watches", routerTok, "%7", map[string]any{
+	if rec := req(http.MethodPost, "/api/super/watches", routerTok, "", map[string]any{
 		"filter": map[string]any{"thread": "ext:larkx:oc_auth_1"}, "action": "notify",
 	}); rec.Code != 403 {
 		t.Fatalf("router pane during external turn = %d, want 403", rec.Code)
 	}
-	if rec := req(http.MethodGet, "/api/super/list", routerTok, "%7", nil); rec.Code != 200 {
+	if rec := req(http.MethodGet, "/api/super/list", routerTok, "", nil); rec.Code != 200 {
 		t.Fatalf("external-turn router GET list = %d", rec.Code)
 	} else if body := rec.Body.String(); strings.Contains(body, "secret wake note") || strings.Contains(body, "sensitive memo") {
 		t.Fatalf("external-turn router GET list leaked wake/linked timer text:\n%s", body)

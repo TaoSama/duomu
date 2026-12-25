@@ -358,7 +358,7 @@ func isMachineResourceRoute(r *http.Request) bool {
 		return isSingleSegmentPath(p, "/api/super/kb/show/", "") ||
 			isSingleSegmentPath(p, "/api/super/wb/read/", "")
 	case http.MethodPost:
-		return p == "/api/super/kb/note"
+		return p == "/api/super/kb/note" || p == "/api/super/lark-artifact/read"
 	}
 	return false
 }
