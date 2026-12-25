@@ -123,8 +123,7 @@ func fetchAvatar(m *ExtManifest, raw, path string) error {
 		return fmt.Errorf("status %d", resp.StatusCode)
 	}
 	ct := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
-	sniff := ct == "" || ct == "application/octet-stream"
-	if !strings.HasPrefix(ct, "image/") && !sniff {
+	if !strings.HasPrefix(ct, "image/") {
 		return fmt.Errorf("not a picture: %s", resp.Header.Get("Content-Type"))
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, avatarMost+1))
@@ -133,11 +132,6 @@ func fetchAvatar(m *ExtManifest, raw, path string) error {
 	}
 	if len(b) > avatarMost {
 		return errors.New("picture too large")
-	}
-	if sniff {
-		if _, ok := allowedWechatAvatarType(b); !ok {
-			return fmt.Errorf("not a picture: %s", http.DetectContentType(b))
-		}
 	}
 	if err := os.MkdirAll(avatarDir(), 0o700); err != nil {
 		return err
@@ -181,13 +175,14 @@ func (s *Server) inboxAvatar(w http.ResponseWriter, r *http.Request) {
 
 type profileIconSpec struct {
 	URL    string `json:"u"`
-	Type   int    `json:"t"`
-	Secret string `json:"s"`
-	Nonce  string `json:"n"`
+	Type   int    `json:"t,omitempty"`
+	Secret string `json:"s,omitempty"`
+	Nonce  string `json:"n,omitempty"`
 	AAD    string `json:"a,omitempty"`
 }
 
 const (
+	profileIconPlain  = 0
 	profileIconAESGCM = 1
 	profileIconAESCTR = 2
 	profileIconMaxAAD = 1024
@@ -230,16 +225,21 @@ func (s *Server) profileIconCipher() (cipher.AEAD, error) {
 }
 
 func (s *Server) profileIconPath(conv string, run *extRun, raw string, mc *extproto.LarkMediaCipher) string {
-	if raw == "" || run == nil || run.man == nil || !validProfileIconCipher(mc) {
+	if raw == "" || run == nil || run.man == nil {
+		return ""
+	}
+	if mc != nil && !validProfileIconCipher(mc) {
 		return ""
 	}
 	raw, err := avatarURL(run.man, raw)
 	if err != nil {
 		return ""
 	}
-	payload, err := json.Marshal(profileIconSpec{
-		URL: raw, Type: mc.Type, Secret: mc.Secret, Nonce: mc.Nonce, AAD: mc.AAD,
-	})
+	spec := profileIconSpec{URL: raw}
+	if mc != nil {
+		spec.Type, spec.Secret, spec.Nonce, spec.AAD = mc.Type, mc.Secret, mc.Nonce, mc.AAD
+	}
+	payload, err := json.Marshal(spec)
 	if err != nil {
 		return ""
 	}
@@ -271,11 +271,17 @@ func (s *Server) openProfileIcon(conv, encoded string) (profileIconSpec, bool) {
 		return spec, false
 	}
 	plain, err := aead.Open(nil, sealed[:size], sealed[size:], []byte(conv))
-	if err != nil || json.Unmarshal(plain, &spec) != nil {
+	if err != nil || json.Unmarshal(plain, &spec) != nil || spec.URL == "" {
 		return spec, false
 	}
+	if spec.Type == profileIconPlain {
+		if spec.Secret != "" || spec.Nonce != "" || spec.AAD != "" {
+			return spec, false
+		}
+		return spec, true
+	}
 	mc := &extproto.LarkMediaCipher{Type: spec.Type, Secret: spec.Secret, Nonce: spec.Nonce, AAD: spec.AAD}
-	if spec.URL == "" || !validProfileIconCipher(mc) {
+	if !validProfileIconCipher(mc) {
 		return spec, false
 	}
 	return spec, true
@@ -348,9 +354,14 @@ func fetchProfileIcon(m *ExtManifest, spec profileIconSpec, path string) error {
 	if len(raw) > avatarMost {
 		return errors.New("icon too large")
 	}
-	plain, err := decryptProfileIcon(spec, raw)
-	if err != nil {
-		return err
+	var plain []byte
+	if spec.Type == profileIconPlain {
+		plain = raw
+	} else {
+		plain, err = decryptProfileIcon(spec, raw)
+		if err != nil {
+			return err
+		}
 	}
 	if _, ok := allowedWechatAvatarType(plain); !ok {
 		return fmt.Errorf("not a picture: %s", http.DetectContentType(plain))

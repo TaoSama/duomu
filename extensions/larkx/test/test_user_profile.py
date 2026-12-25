@@ -591,7 +591,7 @@ class ProfileLayoutTest(unittest.TestCase):
             auth=SimpleNamespace(user_id="11", region=SimpleNamespace(name="feishu", locale="zh_CN")),
             api=fake_api,
         )
-        adapter = SimpleNamespace(client=client, _link_previews=SimpleNamespace(cache=shared_cache))
+        adapter = SimpleNamespace(client=client, _link_previews=SimpleNamespace(client=client, cache=shared_cache))
         inbox = SimpleNamespace(adapter=adapter)
         adapter.native_inbox = inbox
         action = ProfileAction(inbox)
@@ -617,3 +617,197 @@ class ProfileLayoutTest(unittest.TestCase):
                 PROFILE_ENRICH_TIMEOUT.reset(token)
             lark.gateway_post("https://example.invalid/gateway", headers=header, timeout=15)
             self.assertEqual(request.call_args.kwargs["timeout"], 15)
+
+    def test_account_switch_blocks_inflight_private_doc_and_icon_cache_pollution(self):
+        import link_preview
+        import threading
+
+        doc_url = "https://example.feishu.cn/docx/PrivateAccountADoc"
+        t2 = self._encode_b62("账号A徽章")
+        miaobi_url = f"https://magic.solutionsuite.cn/r?k=img_v3_02e1_acct_a&t2={t2}&u=https%3A%2F%2Fexample.invalid%2Fa"
+        raw_sig = f"{miaobi_url}\u200b | {doc_url}\u200b"
+        profile_reply = {
+            "chatter": {"id": "41", "name": "示例甲", "description": raw_sig},
+            "profile": {"userInfo": {"showDescription": True}},
+        }
+
+        entered_doc = threading.Event()
+        release_doc = threading.Event()
+
+        def api_a(method, _data):
+            if method == "docs.PullDocByURLsRequest":
+                entered_doc.set()
+                release_doc.wait(timeout=2.0)
+                return {"docs": {doc_url: {"name": "账号A私有文档标题"}}}
+            if method == "url_preview.GetTempPreviewByBatchRequest":
+                return {
+                    "previewResultMap": {
+                        miaobi_url: {"previewEntityV2": {"icon": {"udIcon": {"unicode": "1f512"}}}}
+                    }
+                }
+            return {}
+
+        def api_b(method, _data):
+            if method == "docs.PullDocByURLsRequest":
+                return {"noPermUrls": [doc_url]}
+            return {}
+
+        client_a = SimpleNamespace(
+            auth=SimpleNamespace(user_id="1001", region=SimpleNamespace(name="feishu", locale="zh_CN")),
+            api=api_a,
+        )
+        client_b = SimpleNamespace(
+            auth=SimpleNamespace(user_id="2002", region=SimpleNamespace(name="feishu", locale="zh_CN")),
+            api=api_b,
+        )
+        cache_a = link_preview.LinkCache()
+        cache_b = link_preview.LinkCache()
+        previews_a = SimpleNamespace(client=client_a, cache=cache_a)
+        previews_b = SimpleNamespace(client=client_b, cache=cache_b)
+
+        # Case 1: switch occurs BEFORE _enrich_signature inspects adapter._link_previews.
+        adapter = SimpleNamespace(client=client_a, _link_previews=previews_a)
+        inbox_a = SimpleNamespace(adapter=adapter)
+        action_a = ProfileAction(inbox_a)
+
+        def switch_during_profile_read(*_args, **_kwargs):
+            adapter.client = client_b
+            adapter._link_previews = previews_b
+            return profile_reply
+
+        with patch.object(lark_inbox, "_request", side_effect=switch_during_profile_read):
+            with self.assertRaises(ValueError):
+                action_a._fetch_layout("41", "zh_cn", new_layout=True)
+        self.assertIsNone(cache_b.get(link_preview._cache_key(doc_url, "zh_CN")),
+                          "switched account cache must never receive old account's private doc title")
+
+        # Case 2: switch occurs WHILE account A's doc RPC is already in flight.
+        adapter2 = SimpleNamespace(client=client_a, _link_previews=previews_a)
+        inbox_a2 = SimpleNamespace(adapter=adapter2)
+        action_a2 = ProfileAction(inbox_a2)
+        errors = []
+
+        def run_a():
+            try:
+                with patch.object(lark_inbox, "_request", return_value=profile_reply):
+                    action_a2._fetch_layout("41", "zh_cn", new_layout=True)
+            except Exception as exc:
+                errors.append(exc)
+
+        t = threading.Thread(target=run_a)
+        t.start()
+        self.assertTrue(entered_doc.wait(timeout=2.0), "account A doc lookup never started")
+        adapter2.client = client_b
+        adapter2._link_previews = previews_b
+        release_doc.set()
+        t.join(timeout=3.0)
+        self.assertFalse(t.is_alive())
+        self.assertTrue(errors and isinstance(errors[0], ValueError), "stale fetch must fail after account switch")
+        self.assertIsNone(cache_a.get(link_preview._cache_key(doc_url, "zh_CN")),
+                          "in-flight doc result after account switch must not write into old cache")
+        self.assertIsNone(cache_b.get(link_preview._cache_key(doc_url, "zh_CN")),
+                          "in-flight doc result after account switch must not write into new cache")
+
+    def test_single_and_dual_enrichment_enforce_hard_wall_clock_budget(self):
+        import threading
+        import time
+        import user_profile
+
+        doc_url = "https://example.feishu.cn/docx/SlowDoc1"
+        t2 = self._encode_b62("慢速图标")
+        miaobi_url = f"https://magic.solutionsuite.cn/r?k=img_v3_02e1_slow&t2={t2}&u=https%3A%2F%2Fexample.invalid%2Fslow"
+        release = threading.Event()
+
+        def slow_api(_method, _data):
+            release.wait(timeout=3.0)
+            return {}
+
+        client = SimpleNamespace(
+            auth=SimpleNamespace(user_id="11", region=SimpleNamespace(name="feishu", locale="zh_CN")),
+            api=slow_api,
+        )
+        adapter = SimpleNamespace(client=client)
+        inbox = SimpleNamespace(adapter=adapter)
+        action = ProfileAction(inbox)
+
+        try:
+            with patch.object(user_profile, "SIGNATURE_ENRICH_TIMEOUT", 0.25):
+                # Single-class enrichment (docs only)
+                single_reply = {
+                    "chatter": {"id": "41", "name": "示例甲", "description": doc_url},
+                    "profile": {"userInfo": {"showDescription": True}},
+                }
+                with patch.object(lark_inbox, "_request", return_value=single_reply):
+                    t0 = time.monotonic()
+                    single_out = action._fetch_layout("41", "zh_cn", new_layout=True)
+                    single_elapsed = time.monotonic() - t0
+                self.assertLess(single_elapsed, 0.7, f"single-class enrich blocked {single_elapsed:.2f}s")
+                self.assertEqual(single_out["signature"], doc_url)
+                self.assertNotIn("signature_parts", single_out)
+
+                # Dual-class enrichment (docs + icons)
+                dual_reply = {
+                    "chatter": {"id": "42", "name": "示例乙", "description": f"{miaobi_url} | {doc_url}"},
+                    "profile": {"userInfo": {"showDescription": True}},
+                }
+                with patch.object(lark_inbox, "_request", return_value=dual_reply):
+                    t0 = time.monotonic()
+                    dual_out = action._fetch_layout("42", "zh_cn", new_layout=True)
+                    dual_elapsed = time.monotonic() - t0
+                self.assertLess(dual_elapsed, 0.7, f"dual-class enrich blocked {dual_elapsed:.2f}s")
+                self.assertEqual(dual_out["signature_parts"][0]["text"], "慢速图标")
+                self.assertEqual(dual_out["signature_parts"][2]["text"], doc_url)
+        finally:
+            release.set()
+
+        self.assertLessEqual(user_profile.SIGNATURE_ENRICH_TIMEOUT, 2.0)
+
+    def test_concurrent_failed_doc_lookup_does_not_overwrite_cached_title(self):
+        import link_preview
+        import threading
+
+        doc_url = "https://example.feishu.cn/docx/RaceDoc1"
+        profile_reply = {
+            "chatter": {"id": "41", "name": "示例甲", "description": doc_url},
+            "profile": {"userInfo": {"showDescription": True}},
+        }
+        started_fail = threading.Event()
+        allow_fail_return = threading.Event()
+        call_num = 0
+        call_lock = threading.Lock()
+
+        def racing_api(method, _data):
+            nonlocal call_num
+            if method != "docs.PullDocByURLsRequest":
+                return {}
+            with call_lock:
+                call_num += 1
+                idx = call_num
+            if idx == 1:
+                started_fail.set()
+                allow_fail_return.wait(timeout=2.0)
+                raise TimeoutError("late failure")
+            return {"docs": {doc_url: {"name": "并发成功文档标题"}}}
+
+        client = SimpleNamespace(
+            auth=SimpleNamespace(user_id="11", region=SimpleNamespace(name="feishu", locale="zh_CN")),
+            api=racing_api,
+        )
+        shared_cache = link_preview.LinkCache()
+        adapter = SimpleNamespace(client=client, _link_previews=SimpleNamespace(client=client, cache=shared_cache))
+        inbox = SimpleNamespace(adapter=adapter)
+        action = ProfileAction(inbox)
+
+        with patch.object(lark_inbox, "_request", return_value=profile_reply):
+            t_fail = threading.Thread(target=action._fetch_layout, args=("41", "zh_cn"), kwargs={"new_layout": True})
+            t_fail.start()
+            self.assertTrue(started_fail.wait(timeout=2.0))
+            ok_out = action._fetch_layout("41", "zh_cn", new_layout=True)
+            self.assertEqual(ok_out["signature_parts"], [{"text": "并发成功文档标题", "url": doc_url}])
+            allow_fail_return.set()
+            t_fail.join(timeout=3.0)
+
+        cached = shared_cache.get(link_preview._cache_key(doc_url, "zh_CN"))
+        self.assertIsNotNone(cached)
+        self.assertEqual(cached.get("title"), "并发成功文档标题",
+                         "late concurrent failure must not overwrite cached doc title")

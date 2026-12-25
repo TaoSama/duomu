@@ -249,6 +249,16 @@ func TestInboxLarkProfileSignatureIconProxyAndCipher(t *testing.T) {
 		if !strings.HasPrefix(iconPath, "/api/inbox/avatar?") {
 			t.Fatalf("part[%d].Icon = %q, want proxied /api/inbox/avatar? path", idx, iconPath)
 		}
+		parsedIcon, err := url.Parse(iconPath)
+		if err != nil {
+			t.Fatalf("part[%d].Icon parse error: %v", idx, err)
+		}
+		if parsedIcon.Query().Get("icon") == "" || parsedIcon.Query().Get("u") != "" || parsedIcon.Query().Get("sig") != "" {
+			t.Fatalf("part[%d].Icon = %q, want opaque sealed icon token without plaintext u/sig query params", idx, iconPath)
+		}
+		if strings.Contains(iconPath, cdnURL.Hostname()) || strings.Contains(iconPath, "plain.png") || strings.Contains(iconPath, "gcm.bin") {
+			t.Fatalf("part[%d].Icon = %q leaks upstream CDN URL", idx, iconPath)
+		}
 		imgRec := httptest.NewRecorder()
 		s.inboxAvatar(imgRec, httptest.NewRequest(http.MethodGet, iconPath, nil))
 		if imgRec.Code != http.StatusOK {
@@ -260,6 +270,14 @@ func TestInboxLarkProfileSignatureIconProxyAndCipher(t *testing.T) {
 		if imgRec.Header().Get("X-Content-Type-Options") != "nosniff" {
 			t.Fatalf("part[%d] missing nosniff header", idx)
 		}
+	}
+
+	// Wrong conversation ID for sealed plaintext icon token must also return 404
+	tamperedPlain := strings.Replace(parts[0].Icon, "id=larkx%3A11", "id=larkx%3A12", 1)
+	badPlainRec := httptest.NewRecorder()
+	s.inboxAvatar(badPlainRec, httptest.NewRequest(http.MethodGet, tamperedPlain, nil))
+	if badPlainRec.Code != http.StatusNotFound {
+		t.Fatalf("mismatched conv id for plaintext icon status=%d, want 404", badPlainRec.Code)
 	}
 
 	// Decrypted SVG/HTML must be rejected (never served as image)

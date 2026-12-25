@@ -47,11 +47,7 @@ func (s *Server) inboxLarkProfile(w http.ResponseWriter, r *http.Request, c Inbo
 		cipher := part.IconCipher
 		part.IconCipher = nil
 		if part.Icon != "" {
-			if cipher != nil {
-				part.Icon = s.profileIconPath(c.ID, run, part.Icon, cipher)
-			} else {
-				part.Icon = s.larkProfilePicture(c.ID, run, part.Icon)
-			}
+			part.Icon = s.profileIconPath(c.ID, run, part.Icon, cipher)
 		}
 	}
 	if p.Leader != nil && !larkInboxNumericID.MatchString(p.Leader.ID) {

@@ -214,6 +214,24 @@ class LinkCache:
             while len(self._items) > self._limit:
                 self._items.popitem(last=False)
 
+    def put_if_absent(self, key, value, *, ttl=None, keep_if=None):
+        """Write value unless an unexpired entry exists (and matches keep_if when provided)."""
+        now = time.monotonic()
+        expires = now + (self._ttl if ttl is None else ttl)
+        with self._mu:
+            hit = self._items.get(key)
+            if hit and hit[0] > now and (keep_if is None or keep_if(hit[1])):
+                return False
+            self._items[key] = (expires, dict(value))
+            self._items.move_to_end(key)
+            while len(self._items) > self._limit:
+                self._items.popitem(last=False)
+            return True
+
+    def clear(self):
+        with self._mu:
+            self._items.clear()
+
 
 def _pick_i18n(tpl_map, key, locale):
     entry = message_view.obj(message_view.obj(tpl_map).get(key))
