@@ -11,8 +11,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"sync"
+	"time"
+
+	"github.com/hashicorp/yamux"
 )
 
 // Protocol is the version both sides speak; initialize checks it.
@@ -75,13 +79,23 @@ type Peer struct {
 	handle  Handler
 	onEvent EventHandler
 
-	wmu   sync.Mutex
-	mu    sync.Mutex
-	next  int
-	calls map[string]chan Frame
-	done  chan struct{}
-	err   error
-	sem   chan struct{}
+	wsem         chan struct{}
+	mu           sync.Mutex
+	next         int
+	calls        map[string]chan Frame
+	done         chan struct{}
+	err          error
+	sem          chan struct{}
+	onWriteAbort func()
+}
+
+// SetWriteAbort registers an optional callback invoked when a context-bounded
+// write times out, is cancelled while blocked, or fails with uncertain delivery. Callers
+// wrapping a multiplexed stream can use it to abort the underlying session.
+func (p *Peer) SetWriteAbort(fn func()) {
+	p.mu.Lock()
+	p.onWriteAbort = fn
+	p.mu.Unlock()
 }
 
 // NewPeer reads frames from r and writes to w. prefix starts the ids of its
@@ -89,7 +103,7 @@ type Peer struct {
 // ids never meet. handle or onEvent may be nil.
 func NewPeer(r io.Reader, w io.Writer, prefix string, handle Handler, onEvent EventHandler) *Peer {
 	return &Peer{r: r, w: w, prefix: prefix, handle: handle, onEvent: onEvent,
-		calls: map[string]chan Frame{}, done: make(chan struct{}), sem: make(chan struct{}, maxConcurrent)}
+		wsem: make(chan struct{}, 1), calls: map[string]chan Frame{}, done: make(chan struct{}), sem: make(chan struct{}, maxConcurrent)}
 }
 
 // Serve reads until the other side closes or ctx ends. Calls still waiting
@@ -171,25 +185,132 @@ func (p *Peer) answer(ctx context.Context, f Frame) {
 		}
 	}
 	if f.ID != "" {
-		p.write(out)
+		_ = p.writeCtx(ctx, out)
+	}
+}
+
+type writeDeadliner interface {
+	SetWriteDeadline(time.Time) error
+}
+
+func (p *Peer) abortWrite() {
+	p.mu.Lock()
+	fn := p.onWriteAbort
+	p.mu.Unlock()
+	if fn != nil {
+		fn()
+		return
+	}
+	if dw, ok := p.w.(writeDeadliner); ok {
+		_ = dw.SetWriteDeadline(time.Unix(1, 0))
+	}
+	// yamux v0.1.2 ignores stream-level SetWriteDeadline once sendLoop blocks
+	// on the underlying tunnel conn; closing the session unblocks both write
+	// and read loops immediately.
+	if ys, ok := p.w.(*yamux.Stream); ok {
+		if sess := ys.Session(); sess != nil {
+			_ = sess.Close()
+			return
+		}
+	}
+	if c, ok := p.w.(io.Closer); ok {
+		_ = c.Close()
 	}
 }
 
 func (p *Peer) write(f Frame) error {
+	return p.writeCtx(context.Background(), f)
+}
+
+func (p *Peer) writeFrame(b []byte, abort func()) error {
+	n, err := p.w.Write(b)
+	if err == nil && n != len(b) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		// Yamux can report zero bytes after queueing a frame. Only the
+		// stream-state checks and send-window deadline prove it never queued.
+		if _, ok := p.w.(*yamux.Stream); ok && n == 0 &&
+			(errors.Is(err, yamux.ErrStreamClosed) || errors.Is(err, yamux.ErrConnectionReset) || errors.Is(err, yamux.ErrTimeout)) {
+			return err
+		}
+		abort()
+	}
+	return err
+}
+
+func (p *Peer) writeCtx(ctx context.Context, f Frame) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	b, err := json.Marshal(f)
 	if err != nil {
 		return err
 	}
 	b = append(b, '\n')
-	p.wmu.Lock()
-	defer p.wmu.Unlock()
-	_, err = p.w.Write(b)
-	return err
+	select {
+	case p.wsem <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		<-p.wsem
+		return err
+	}
+	if ctx.Done() == nil {
+		defer func() { <-p.wsem }()
+		return p.writeFrame(b, p.abortWrite)
+	}
+
+	dw, _ := p.w.(writeDeadliner)
+	if dw != nil {
+		if dl, hasDL := ctx.Deadline(); hasDL {
+			_ = dw.SetWriteDeadline(dl)
+		}
+	}
+	abort := sync.OnceFunc(p.abortWrite)
+	resCh := make(chan error, 1)
+	go func() {
+		defer func() { <-p.wsem }()
+		err := p.writeFrame(b, abort)
+		if dw != nil {
+			_ = dw.SetWriteDeadline(time.Time{})
+		}
+		resCh <- err
+	}()
+	select {
+	case err := <-resCh:
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				return context.DeadlineExceeded
+			}
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		// The transport is still blocked in Write when ctx expired/cancelled:
+		// framing and delivery state are indeterminate, so abort/close the
+		// stream/session immediately to unblock the writer and return now.
+		abort()
+		return ctx.Err()
+	}
 }
 
 // Call asks the other side and waits for its answer, decoded into out (which
 // may be nil). It gives up when ctx ends.
 func (p *Peer) Call(ctx context.Context, method string, params, out any) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return Errorf(ErrTimeout, "%s: %v", method, err)
+	}
 	raw, err := json.Marshal(orEmpty(params))
 	if err != nil {
 		return err
@@ -204,8 +325,11 @@ func (p *Peer) Call(ctx context.Context, method string, params, out any) error {
 	ch := make(chan Frame, 1)
 	p.calls[id] = ch
 	p.mu.Unlock()
-	if err := p.write(Frame{ID: id, Method: method, Params: raw}); err != nil {
+	if err := p.writeCtx(ctx, Frame{ID: id, Method: method, Params: raw}); err != nil {
 		p.forget(id)
+		if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return Errorf(ErrTimeout, "%s: %v", method, err)
+		}
 		return Errorf(ErrClosed, "write: %v", err)
 	}
 	select {

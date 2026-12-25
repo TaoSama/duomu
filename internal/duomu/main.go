@@ -191,6 +191,11 @@ func serve() {
 		log.Printf("ephemeral hub: closed %d workspace(s) it started", sup.closeOwnAgents(cctx))
 		cancel()
 	}
+	recallCtx, cancelRecalls := context.WithTimeout(context.Background(), observedRecallPersistTimeout)
+	if err := srv.ext.store.closeRecallWriter(recallCtx); err != nil {
+		log.Printf("ext: flush observed recalls on shutdown: %v", err)
+	}
+	cancelRecalls()
 	sup.FlushForShutdown()
 	os.Remove(filepath.Join(dir, "addr"))
 }

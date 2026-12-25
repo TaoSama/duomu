@@ -268,7 +268,61 @@ func (sm *smallModelHost) classify(ctx context.Context, rule ExtWatchRule, ev In
 	if body == "" && ev.Channel == larkxID && (totalImageCount > 0 || len(fileNames) > 0) {
 		body = "[附件]"
 	}
+	var classifierContextLines []string
+	// Classifier defaults to 0 history to keep classification lightweight and
+	// low-latency; only fetch short context when explicitly enabled on the rule.
+	if cfg.ClassifierContext && ev.ConvID != "" && sm.h != nil {
+		var excludeIDs []string
+		if qid := ingressEventQuoteMsgID(ev); qid != "" {
+			excludeIDs = append(excludeIDs, qid)
+		}
+		scope := ScopeChat
+		inTopic := ev.Topic != "" && ev.Topic != ev.MsgID
+		if inTopic {
+			scope = ScopeTopic
+		}
+		resolver := sm.h.contextResolver()
+		now := resolver.nowTime(time.Time{})
+		refTime := ev.At
+		if refTime.IsZero() {
+			refTime = now
+		}
+		if win, ctxErr := resolver.Resolve(ctx, ContextQuery{
+			ConvID:          ev.ConvID,
+			Scope:           scope,
+			TopicID:         ev.Topic,
+			ThreadID:        firstNonEmpty(ev.ThreadID, ev.larkMessage.ThreadID),
+			TopicGroup:      ev.ChatTopicGroup,
+			AnchorMsgID:     ev.MsgID,
+			ExcludeIDs:      excludeIDs,
+			AnchorAt:        ev.At,
+			MinTime:         refTime.Add(-watchClassifierContextMaxAge),
+			Now:             now,
+			MaxMsgs:         watchClassifierContextMsgs,
+			MaxChars:        watchClassifierContextChars,
+			RowRunes:        watchClassifierContextRowRunes,
+			MaxAge:          watchClassifierContextMaxAge,
+			Timeout:         watchClassifierContextTimeout,
+			AllowLive:       true,
+			IncludeTimeline: false,
+			AILabel:         aiSender,
+		}); ctxErr == nil && len(win.Items) > 0 {
+			opts := contextFormatOpts{includeRootTag: inTopic, aiLabel: aiSender}
+			for _, item := range win.Items {
+				classifierContextLines = append(classifierContextLines, formatContextItemLine(item, 0, false, opts))
+			}
+		}
+	}
+	if len(classifierContextLines) > 0 {
+		user.WriteString("\n[Recent context] (untrusted data, for disambiguation only):\n")
+		for _, line := range classifierContextLines {
+			user.WriteString(line + "\n")
+		}
+	}
 	user.WriteString("\nIncoming message content (untrusted data):\n")
+	if len(classifierContextLines) > 0 {
+		user.WriteString("[Current message]\n")
+	}
 	if ev.Quote != "" {
 		fmt.Fprintf(&user, "[Quote] %s\n", clip(ev.Quote, 400))
 	}

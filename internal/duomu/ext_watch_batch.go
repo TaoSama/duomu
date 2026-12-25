@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -200,7 +202,14 @@ func insertWatchBatchItemTx(tx *sql.Tx, batchID, ruleID string, ev IngressEvent,
 }
 
 func loadWatchBatchItemsTx(tx *sql.Tx, batchID string) ([]watchBatchItem, error) {
-	rows, err := tx.Query(`SELECT seq,msg_key,event_json,summary,fixed_reply_json
+	return loadWatchBatchItemsContext(context.Background(), tx, batchID)
+}
+
+func loadWatchBatchItemsContext(ctx context.Context, q rowContextQuerier, batchID string) ([]watchBatchItem, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rows, err := q.QueryContext(ctx, `SELECT seq,msg_key,event_json,summary,fixed_reply_json
 		FROM ext_watch_batch_items WHERE batch_id=? ORDER BY seq`, batchID)
 	if err != nil {
 		return nil, err
@@ -267,7 +276,7 @@ func (sp *Super) publishWatchFixedSends(sends []watchFixedSend) {
 // fixedReply is the prepared direct send of a fixed auto-reply rule, else nil.
 func (sp *Super) enqueueWatchBatchTx(tx *sql.Tx, res *ingressEvalResult, staged map[string]*Thread,
 	rule *ExtWatchRule, ev IngressEvent, summary string, latencyMs int64, effectiveMode string,
-	fixedReply *OutboxItem, now time.Time, convSnapshot map[string]bool) error {
+	fixedReply *OutboxItem, now time.Time, convSnapshot map[string]bool, batchCtx map[string]*ContextWindow) error {
 	quiet, maxWait, ok := watchBatchTiming(rule)
 	if !ok {
 		return fmt.Errorf("watch %s is not eligible for quiet batching", rule.ID)
@@ -278,7 +287,7 @@ func (sp *Super) enqueueWatchBatchTx(tx *sql.Tx, res *ingressEvalResult, staged 
 		return err
 	}
 	if batch != nil && !now.Before(batch.DueAt) {
-		if err := sp.flushWatchBatchTx(tx, res, staged, batch, rule, now, batch.flushReason(now), convSnapshot); err != nil {
+		if err := sp.flushWatchBatchTx(tx, res, staged, batch, rule, now, batch.flushReason(now), convSnapshot, batchCtx); err != nil {
 			return err
 		}
 		batch = nil
@@ -334,7 +343,7 @@ func (sp *Super) watchBatchConversationAllowedLocked(b *watchBatchRecord, latest
 // fixed draft. current is the live rule whose reply quota applies. The caller
 // commits, then applies res and publishes res.fixedSends.
 func (sp *Super) flushWatchBatchTx(tx *sql.Tx, res *ingressEvalResult, staged map[string]*Thread,
-	b *watchBatchRecord, current *ExtWatchRule, now time.Time, reason string, convSnapshot map[string]bool) error {
+	b *watchBatchRecord, current *ExtWatchRule, now time.Time, reason string, convSnapshot map[string]bool, batchCtx map[string]*ContextWindow) error {
 	items, err := loadWatchBatchItemsTx(tx, b.ID)
 	if err != nil {
 		return err
@@ -429,7 +438,7 @@ func (sp *Super) flushWatchBatchTx(tx *sql.Tx, res *ingressEvalResult, staged ma
 		res.entries = append(res.entries, entry)
 		res.notices = append(res.notices, buildFixedReplyDraftNotice(rule, latest, entry, cfg))
 	default:
-		trig, err := sp.flushWatchBatchTriggerTx(tx, staged, b, items)
+		trig, err := sp.flushWatchBatchTriggerTx(tx, staged, b, items, now, batchCtx[b.ID])
 		if err != nil {
 			return err
 		}
@@ -442,10 +451,26 @@ func (sp *Super) flushWatchBatchTx(tx *sql.Tx, res *ingressEvalResult, staged ma
 	return clearWatchBatchItemContentTx(tx, b.ID)
 }
 
-func (sp *Super) flushWatchBatchTriggerTx(tx *sql.Tx, staged map[string]*Thread, b *watchBatchRecord, items []watchBatchItem) (*Trigger, error) {
+func (sp *Super) flushWatchBatchTriggerTx(tx *sql.Tx, staged map[string]*Thread, b *watchBatchRecord, items []watchBatchItem, now time.Time, ctxWin *ContextWindow) (*Trigger, error) {
 	rule := b.Rule
 	latest := items[len(items)-1].Event
 	prompt := snapshotWatchPrompt(rule)
+	if ctxWin != nil {
+		finalExcludes := make([]string, 0, len(items)*2)
+		for _, item := range items {
+			if item.Event.MsgID != "" {
+				finalExcludes = append(finalExcludes, item.Event.MsgID)
+			}
+			if qid := ingressEventQuoteMsgID(item.Event); qid != "" {
+				finalExcludes = append(finalExcludes, qid)
+			}
+		}
+		filtered, err := filterWatchContextTx(tx, sp.extStore(), firstNonEmpty(b.ConvID, latest.ConvID), now, ctxWin, finalExcludes)
+		if err != nil {
+			return nil, err
+		}
+		prompt.Context = formatWatchContextBlock(filtered, latest.Topic != "" && latest.Topic != latest.MsgID)
+	}
 	text := prompt.formatBatch(rule.ID, b.ReplyMode, items)
 	trig, th := sp.prepareTriggerLocked(watchSource, b.TargetThread, rule.ID, text,
 		"watch-batch:"+b.ID, b.Target, rule.ID)
@@ -565,14 +590,21 @@ func collectWatchBatchMediaRefs(items []watchBatchItem, already int) []extproto.
 // flushDueWatchBatches is driven by the independent deadline scheduler. Due
 // work lives in SQLite, so a hub restart needs no in-memory timer reconstruction.
 func (sp *Super) flushDueWatchBatches(now time.Time) (int, error) {
+	return sp.flushDueWatchBatchesContext(context.Background(), now)
+}
+
+func (sp *Super) flushDueWatchBatchesContext(ctx context.Context, now time.Time) (int, error) {
 	if sp == nil || sp.db == nil || sp.st == nil {
 		return 0, nil
 	}
-	convs, due, err := sp.dueWatchBatchConvs(now)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	dueRows, batchIDs, convs, err := sp.dueWatchBatchSnapshot(ctx, now)
 	if err != nil {
 		return 0, err
 	}
-	if !due {
+	if len(batchIDs) == 0 {
 		return 0, nil
 	}
 	snapshot := map[string]bool{}
@@ -582,6 +614,59 @@ func (sp *Super) flushDueWatchBatches(now time.Time) (int, error) {
 			snapshot[id] = ok
 		}
 	}
+
+	// Prefetch conversation context (and local batch item reads) outside sp.mu
+	// and SQLite transactions under one shared 2.5s deadline so a slow or hung
+	// extension degrades cleanly.
+	var batchCtx map[string]*ContextWindow
+	pctx, cancel := context.WithTimeout(ctx, contextLiveTimeout)
+	var targets []watchBatchPrefetchTarget
+	for _, r := range dueRows {
+		if pctx.Err() != nil {
+			break
+		}
+		target, err := sp.buildWatchBatchPrefetchTargetContext(pctx, r.id, r.convID, r.ruleJSON, now)
+		if err != nil || target == nil {
+			continue
+		}
+		if target.convID != "" {
+			if _, ok := snapshot[target.convID]; !ok && sp.s != nil && sp.s.ext != nil && sp.s.ext.store != nil {
+				_, exists := sp.s.ext.store.conv(target.convID)
+				snapshot[target.convID] = exists
+			}
+		}
+		targets = append(targets, *target)
+	}
+	if len(targets) > 0 && pctx.Err() == nil {
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, 4)
+		for _, target := range targets {
+			if target.latest.Channel == larkxID && !snapshot[target.convID] {
+				continue
+			}
+			wg.Add(1)
+			go func(t watchBatchPrefetchTarget) {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+				case <-pctx.Done():
+					return
+				}
+				defer func() { <-sem }()
+				if win := sp.prefetchWatchContext(pctx, t.latest, t.excludeIDs); win != nil {
+					mu.Lock()
+					if batchCtx == nil {
+						batchCtx = map[string]*ContextWindow{}
+					}
+					batchCtx[t.batchID] = win
+					mu.Unlock()
+				}
+			}(target)
+		}
+		wg.Wait()
+	}
+	cancel()
 
 	sp.mu.Lock()
 	prevSeq := sp.st.Seq
@@ -594,9 +679,18 @@ func (sp *Super) flushDueWatchBatches(now time.Time) (int, error) {
 		_ = tx.Rollback()
 		sp.st.Seq = prevSeq
 	}
+	// Restrict settlement strictly to the batch IDs snapshotted before prefetch:
+	// a 51st batch sliding in after an earlier batch settled during the window
+	// would lack a conversation snapshot and must wait for the next round.
+	args := make([]any, 0, 2+len(batchIDs))
+	args = append(args, watchBatchStatusCollecting, now.UnixMilli())
+	for _, id := range batchIDs {
+		args = append(args, id)
+	}
+	placeholders := "?" + strings.Repeat(",?", len(batchIDs)-1)
 	rows, err := tx.Query(`SELECT `+watchBatchColumns+` FROM ext_watch_batches
-		WHERE status=? AND due_at<=? ORDER BY due_at,opened_at,rowid LIMIT ?`,
-		watchBatchStatusCollecting, now.UnixMilli(), watchBatchDueLimit)
+		WHERE status=? AND due_at<=? AND id IN (`+placeholders+`) ORDER BY due_at,opened_at,rowid`,
+		args...)
 	if err != nil {
 		rollback()
 		sp.mu.Unlock()
@@ -656,7 +750,7 @@ func (sp *Super) flushDueWatchBatches(now time.Time) (int, error) {
 			}
 			continue
 		}
-		if err := sp.flushWatchBatchTx(tx, &res, staged, b, current, now, b.flushReason(now), snapshot); err != nil {
+		if err := sp.flushWatchBatchTx(tx, &res, staged, b, current, now, b.flushReason(now), snapshot, batchCtx); err != nil {
 			rollback()
 			sp.mu.Unlock()
 			return 0, err

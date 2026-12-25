@@ -86,6 +86,11 @@ func newExtTestHubOn(t *testing.T, srv *Server) (*Super, *extHost, string) {
 			h.configure(id, func(x *ExtSetting) { x.Enabled = false })
 		}
 		cancel()
+		flush, stop := context.WithTimeout(context.Background(), observedRecallPersistTimeout)
+		defer stop()
+		if err := h.store.closeRecallWriter(flush); err != nil {
+			t.Error(err)
+		}
 	})
 	go h.Run(ctx)
 	waitFor(t, "the host running", func() bool { h.mu.Lock(); defer h.mu.Unlock(); return h.ctx != nil })

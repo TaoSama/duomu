@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -724,8 +725,34 @@ type rowQuerier interface {
 	Query(string, ...any) (*sql.Rows, error)
 }
 
+type rowContextQuerier interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
 func loadRows[T any](db rowQuerier, q string, into func(*T), args ...any) error {
 	rows, err := db.Query(q, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var data string
+		if err := rows.Scan(&data); err != nil {
+			return err
+		}
+		v := new(T)
+		if json.Unmarshal([]byte(data), v) == nil {
+			into(v)
+		}
+	}
+	return rows.Err()
+}
+
+func loadRowsContext[T any](ctx context.Context, db rowContextQuerier, q string, into func(*T), args ...any) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rows, err := db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return err
 	}

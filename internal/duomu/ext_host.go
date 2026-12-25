@@ -588,6 +588,7 @@ func (r *extRun) session(ctx context.Context) error {
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	peer := extproto.NewPeer(bufio.NewReaderSize(conn, 64<<10), conn, "h", r.handle, r.event)
+	peer.SetWriteAbort(func() { abortStreamWrite(conn) })
 	r.mu.Lock()
 	r.peer, r.dialErr = peer, ""
 	if inboxStatusChannel(r.man.ID) {

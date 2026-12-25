@@ -1,12 +1,14 @@
 package duomu
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"log"
 	"maps"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -283,6 +285,16 @@ type extStore struct {
 	botPersonal larkBotPersonalState
 	docWake     map[string]docWakeEntry
 	onPending   func() // invoked after st.mu unlocks when inbox_pending may have changed
+
+	// recallMu is independent of st.mu so newly observed live recalls become
+	// immediately visible to all reads and watch transactions even while st.mu
+	// is contended or durable SQLite persistence is still pending.
+	recallMu        sync.Mutex
+	observedRecalls map[string]map[string]time.Time
+	recallPending   *observedRecallBatch
+	recallWriter    chan struct{}
+	recallCancel    context.CancelFunc
+	recallClosed    bool
 }
 
 func (st *extStore) notifyPending() {
@@ -340,6 +352,56 @@ func (st *extStore) conv(id string) (InboxConv, bool) {
 		return InboxConv{}, false
 	}
 	return *c, true
+}
+
+// convContext returns a copy of a conversation while obeying ctx cancellation
+// or deadline if st.mu is contended.
+func (st *extStore) convContext(ctx context.Context, id string) (InboxConv, bool, error) {
+	if st == nil || id == "" {
+		return InboxConv{}, false, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return InboxConv{}, false, err
+	}
+	if st.mu.TryLock() {
+		c := st.conversationLocked(id)
+		var out InboxConv
+		ok := false
+		if c != nil {
+			out = *c
+			ok = true
+		}
+		st.mu.Unlock()
+		return out, ok, nil
+	}
+	if ctx.Done() == nil {
+		c, ok := st.conv(id)
+		return c, ok, nil
+	}
+	type result struct {
+		c  InboxConv
+		ok bool
+	}
+	ch := make(chan result, 1)
+	go func() {
+		st.mu.Lock()
+		c := st.conversationLocked(id)
+		var out result
+		if c != nil {
+			out = result{c: *c, ok: true}
+		}
+		st.mu.Unlock()
+		ch <- out
+	}()
+	select {
+	case r := <-ch:
+		return r.c, r.ok, nil
+	case <-ctx.Done():
+		return InboxConv{}, false, ctx.Err()
+	}
 }
 
 // ensureConv returns the existing conversation or persists a minimal entry when
@@ -648,21 +710,253 @@ func (st *extStore) recordRecalledLocked(conv string, in incomingMsg) error {
 }
 
 func (st *extStore) trimRecallTombstones(now time.Time) {
-	if _, err := st.db.Exec(`DELETE FROM ext_msg_recalls WHERE at <= ?`, now.Add(-inboxRecallKeep).UnixMilli()); err != nil {
+	cutoff := now.Add(-inboxRecallKeep)
+	st.recallMu.Lock()
+	for conv, ids := range st.observedRecalls {
+		maps.DeleteFunc(ids, func(_ string, at time.Time) bool { return !at.After(cutoff) })
+		if len(ids) == 0 {
+			delete(st.observedRecalls, conv)
+		}
+	}
+	st.recallMu.Unlock()
+	if _, err := st.db.Exec(`DELETE FROM ext_msg_recalls WHERE at <= ?`, cutoff.UnixMilli()); err != nil {
 		log.Printf("ext: trim recall tombstones: %v", err)
 	}
+}
+
+func (st *extStore) observedRecallIDs(conv string, now time.Time) map[string]bool {
+	if st == nil || conv == "" {
+		return nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	cutoff := now.Add(-inboxRecallKeep)
+	st.recallMu.Lock()
+	defer st.recallMu.Unlock()
+	m := st.observedRecalls[conv]
+	if len(m) == 0 {
+		return nil
+	}
+	var out map[string]bool
+	for id, at := range m {
+		if !at.After(cutoff) {
+			delete(m, id)
+			continue
+		}
+		if out == nil {
+			out = map[string]bool{}
+		}
+		out[id] = true
+	}
+	if len(m) == 0 {
+		delete(st.observedRecalls, conv)
+	}
+	return out
+}
+
+func (st *extStore) hasObservedRecall(conv, id string, now time.Time) bool {
+	if st == nil || conv == "" || id == "" {
+		return false
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	cutoff := now.Add(-inboxRecallKeep)
+	st.recallMu.Lock()
+	defer st.recallMu.Unlock()
+	m := st.observedRecalls[conv]
+	if m == nil {
+		return false
+	}
+	at, ok := m[id]
+	if !ok {
+		return false
+	}
+	if !at.After(cutoff) {
+		delete(m, id)
+		return false
+	}
+	return true
 }
 
 func (st *extStore) isMsgRecalledLocked(conv, id string) (bool, error) {
 	if conv == "" || id == "" {
 		return false, nil
 	}
+	if st.hasObservedRecall(conv, id, time.Now()) {
+		return true, nil
+	}
 	var recalled bool
-	// Also honor placeholders written before independent tombstones were introduced.
+	// Also honor placeholders written before independent tombstones were introduced,
+	// including recalled outbox echoes mapped to native message_id via ext_outbox.
 	err := st.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM ext_msg_recalls WHERE conv=? AND id=? AND at>?)
-		OR EXISTS (SELECT 1 FROM ext_msgs WHERE conv=? AND id=? AND json_extract(data,'$.view.kind')='recalled')`,
-		conv, id, time.Now().Add(-inboxRecallKeep).UnixMilli(), conv, id).Scan(&recalled)
+		OR EXISTS (SELECT 1 FROM ext_msgs WHERE conv=? AND id=? AND json_extract(data,'$.view.kind')='recalled')
+		OR EXISTS (
+			SELECT 1 FROM ext_msgs m
+			JOIN ext_outbox o ON o.conv = m.conv AND (m.id = 'out:' || o.ref OR json_extract(m.data, '$.ref') = o.ref)
+			WHERE m.conv = ? AND json_extract(m.data, '$.view.kind') = 'recalled' AND json_extract(o.data, '$.message_id') = ?
+		)`,
+		conv, id, time.Now().Add(-inboxRecallKeep).UnixMilli(), conv, id, conv, id).Scan(&recalled)
 	return recalled, err
+}
+
+// recalledMsgIDs returns the set of message IDs recalled for conv within the
+// 48h recall retention window, plus any recalled placeholders persisted in
+// ext_msgs, their outbox-associated native/internal ID pairs, and any in-memory
+// observed recalls pending durable persistence. Callers may invoke it with or
+// without st.mu held, but never inside an open SQLite transaction on the
+// single-connection pool (use recalledMsgIDsWithStore(ctx, tx, st, ...)).
+func (st *extStore) recalledMsgIDs(conv string, now time.Time) (map[string]bool, error) {
+	return st.recalledMsgIDsContext(context.Background(), conv, now)
+}
+
+func (st *extStore) recalledMsgIDsContext(ctx context.Context, conv string, now time.Time) (map[string]bool, error) {
+	if st == nil || st.db == nil || conv == "" {
+		return nil, nil
+	}
+	return recalledMsgIDsWithStore(ctx, st.db, st, conv, now)
+}
+
+func recalledMsgIDsWithStore(ctx context.Context, q rowContextQuerier, st *extStore, conv string, now time.Time) (map[string]bool, error) {
+	recalled, err := recalledMsgIDsQuery(ctx, q, conv, now)
+	if err != nil {
+		return nil, err
+	}
+	if st == nil {
+		return recalled, nil
+	}
+	obs := st.observedRecallIDs(conv, now)
+	if len(obs) == 0 {
+		return recalled, nil
+	}
+	if recalled == nil {
+		recalled = make(map[string]bool, len(obs))
+	}
+	for id := range obs {
+		recalled[id] = true
+	}
+	// Also expand any observed native/outbox IDs against ext_outbox on q so
+	// out:<ref> <-> native message_id pairs match before durable write commits.
+	if q != nil {
+		if outMap, err := outboxNativeIDMapQuery(ctx, q, conv); err == nil {
+			for id := range obs {
+				if outID := outMap.nativeToOut[id]; outID != "" {
+					recalled[outID] = true
+				}
+				if ref, ok := strings.CutPrefix(id, "out:"); ok {
+					if nativeID := outMap.refToNative[ref]; nativeID != "" {
+						recalled[nativeID] = true
+					}
+				}
+			}
+		}
+	}
+	return recalled, nil
+}
+
+func recalledMsgIDsQuery(ctx context.Context, q rowContextQuerier, conv string, now time.Time) (map[string]bool, error) {
+	if q == nil || conv == "" {
+		return nil, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	cutoff := now.Add(-inboxRecallKeep).UnixMilli()
+	rows, err := q.QueryContext(ctx, `SELECT id FROM ext_msg_recalls WHERE conv = ? AND at > ?
+		UNION
+		SELECT 'out:' || o.ref FROM ext_outbox o
+		  JOIN ext_msg_recalls r ON r.conv = o.conv AND r.id = json_extract(o.data, '$.message_id')
+		  WHERE o.conv = ? AND r.at > ? AND o.ref <> ''
+		UNION
+		SELECT json_extract(o.data, '$.message_id') FROM ext_msg_recalls r
+		  JOIN ext_outbox o ON o.conv = r.conv AND r.id = 'out:' || o.ref
+		  WHERE r.conv = ? AND r.at > ? AND COALESCE(json_extract(o.data, '$.message_id'), '') <> ''
+		UNION
+		SELECT id FROM ext_msgs WHERE conv = ? AND json_extract(data, '$.view.kind') = 'recalled'
+		UNION
+		SELECT json_extract(data, '$.source_id') FROM ext_msgs
+		  WHERE conv = ? AND json_extract(data, '$.view.kind') = 'recalled'
+		    AND COALESCE(json_extract(data, '$.source_id'), '') <> ''
+		UNION
+		SELECT json_extract(o.data, '$.message_id') FROM ext_msgs m
+		  JOIN ext_outbox o ON o.conv = m.conv AND (m.id = 'out:' || o.ref OR json_extract(m.data, '$.ref') = o.ref)
+		  WHERE m.conv = ? AND json_extract(m.data, '$.view.kind') = 'recalled'
+		    AND COALESCE(json_extract(o.data, '$.message_id'), '') <> ''
+		UNION
+		SELECT 'out:' || o.ref FROM ext_outbox o
+		  JOIN ext_msgs m ON m.conv = o.conv AND m.id = json_extract(o.data, '$.message_id')
+		  WHERE o.conv = ? AND json_extract(m.data, '$.view.kind') = 'recalled' AND o.ref <> ''`,
+		conv, cutoff, conv, cutoff, conv, cutoff, conv, conv, conv, conv)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var recalled map[string]bool
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if id == "" {
+			continue
+		}
+		if recalled == nil {
+			recalled = map[string]bool{}
+		}
+		recalled[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return recalled, nil
+}
+
+type outboxIDMap struct {
+	refToNative map[string]string // outbox ref -> native message_id
+	nativeToOut map[string]string // native message_id -> "out:"+ref
+}
+
+func (st *extStore) outboxNativeIDMapContext(ctx context.Context, conv string) (outboxIDMap, error) {
+	if st == nil || st.db == nil || conv == "" {
+		return outboxIDMap{}, nil
+	}
+	return outboxNativeIDMapQuery(ctx, st.db, conv)
+}
+
+func outboxNativeIDMapQuery(ctx context.Context, q rowContextQuerier, conv string) (outboxIDMap, error) {
+	if q == nil || conv == "" {
+		return outboxIDMap{}, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rows, err := q.QueryContext(ctx, `SELECT ref, COALESCE(json_extract(data, '$.message_id'), '')
+		FROM ext_outbox WHERE conv = ? AND COALESCE(json_extract(data, '$.message_id'), '') <> ''`, conv)
+	if err != nil {
+		return outboxIDMap{}, err
+	}
+	defer rows.Close()
+	var m outboxIDMap
+	for rows.Next() {
+		var ref, msgID string
+		if err := rows.Scan(&ref, &msgID); err != nil {
+			return outboxIDMap{}, err
+		}
+		if ref == "" || msgID == "" {
+			continue
+		}
+		if m.refToNative == nil {
+			m.refToNative = map[string]string{}
+			m.nativeToOut = map[string]string{}
+		}
+		m.refToNative[ref] = msgID
+		m.nativeToOut[msgID] = "out:" + ref
+	}
+	return m, rows.Err()
 }
 
 func (st *extStore) hasMsg(conv, id string) bool {
@@ -716,18 +1010,26 @@ func (st *extStore) msgs(conv string, since time.Time) []InboxMsg {
 }
 
 func (st *extStore) readMsgs(conv string, since time.Time) ([]InboxMsg, error) {
+	return st.readMsgsContext(context.Background(), conv, since)
+}
+
+func (st *extStore) readMsgsContext(ctx context.Context, conv string, since time.Time) ([]InboxMsg, error) {
 	var out []InboxMsg
-	err := loadRows(st.db, `SELECT data FROM ext_msgs WHERE conv = ? AND at > ? ORDER BY at`,
+	err := loadRowsContext(ctx, st.db, `SELECT data FROM ext_msgs WHERE conv = ? AND at > ? ORDER BY at`,
 		func(m *InboxMsg) { out = append(out, *m) }, conv, since.UnixMilli())
 	return out, err
 }
 
 func (st *extStore) readMsgsUntil(conv string, since, until time.Time) ([]InboxMsg, error) {
+	return st.readMsgsUntilContext(context.Background(), conv, since, until)
+}
+
+func (st *extStore) readMsgsUntilContext(ctx context.Context, conv string, since, until time.Time) ([]InboxMsg, error) {
 	if until.IsZero() {
-		return st.readMsgs(conv, since)
+		return st.readMsgsContext(ctx, conv, since)
 	}
 	var out []InboxMsg
-	err := loadRows(st.db, `SELECT data FROM ext_msgs WHERE conv = ? AND at > ? AND at <= ? ORDER BY at`,
+	err := loadRowsContext(ctx, st.db, `SELECT data FROM ext_msgs WHERE conv = ? AND at > ? AND at <= ? ORDER BY at`,
 		func(m *InboxMsg) { out = append(out, *m) }, conv, since.UnixMilli(), until.UnixMilli())
 	return out, err
 }

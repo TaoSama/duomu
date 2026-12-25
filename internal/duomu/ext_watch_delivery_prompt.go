@@ -439,6 +439,9 @@ func parseSinglePromptPreview(section string) (source, body string) {
 	for _, raw := range lines {
 		line := strings.TrimSpace(raw)
 		if inBody {
+			if strings.HasPrefix(line, strings.TrimSpace(extContextHeader)) {
+				break
+			}
 			if strings.HasPrefix(line, "引用：") || strings.HasPrefix(line, "（还带了收不到的内容：") {
 				continue
 			}

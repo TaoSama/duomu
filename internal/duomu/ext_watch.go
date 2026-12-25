@@ -182,6 +182,7 @@ type IngressEvent struct {
 	ChatTags       []string
 	Topic          string
 	RootID         string `json:"RootID,omitempty"`
+	ThreadID       string `json:"ThreadID,omitempty"`
 	Thread         string
 	MsgID          string
 	MsgKey         string
@@ -190,6 +191,7 @@ type IngressEvent struct {
 	HumanSender    *bool
 	Text           string
 	Quote          string
+	QuoteMsgID     string `json:"QuoteMsgID,omitempty"`
 	Preview        string
 	AtMe           bool
 	FromYou        bool
@@ -697,9 +699,12 @@ func ingressEventBody(ev IngressEvent) string {
 	return clipLinesPreserveLinks(base+"\n"+cardText, extContextChars, utf8.RuneCountInString, clipRunesPreserveLines)
 }
 
-// persistedIngressEvent snapshots card text before serializing an IngressEvent
-// whose View field is omitted from JSON.
+// persistedIngressEvent snapshots card text and quote message ID before
+// serializing an IngressEvent whose View and larkMessage fields are omitted from JSON.
 func persistedIngressEvent(ev IngressEvent) IngressEvent {
+	if ev.QuoteMsgID == "" && ev.larkMessage.ReplyQuote != nil {
+		ev.QuoteMsgID = strings.TrimSpace(ev.larkMessage.ReplyQuote.MessageID)
+	}
 	if ev.View != nil && ev.View.Kind == "card" {
 		ev.Text = ingressEventBody(ev)
 		ev.View = nil
@@ -707,6 +712,19 @@ func persistedIngressEvent(ev IngressEvent) IngressEvent {
 		ev.cardBodyReady = false
 	}
 	return ev
+}
+
+func ingressEventQuoteMsgID(ev IngressEvent) string {
+	if ev.Quote == "" {
+		return ""
+	}
+	if ev.QuoteMsgID != "" {
+		return ev.QuoteMsgID
+	}
+	if ev.larkMessage.ReplyQuote != nil {
+		return strings.TrimSpace(ev.larkMessage.ReplyQuote.MessageID)
+	}
+	return ""
 }
 
 var errSemanticUnavailable = errors.New("semantic classifier is not configured on this hub")
@@ -1373,6 +1391,7 @@ func buildIngressEvent(c InboxConv, in incomingMsg, topic string, ours, botAllow
 		ChatTags:       slices.Clone(c.Tags),
 		Topic:          topic,
 		RootID:         in.RootID,
+		ThreadID:       in.LarkMessage.ThreadID,
 		Thread:         c.threadOf(topic),
 		MsgID:          in.ID,
 		MsgKey:         c.ID + ":" + in.ID,
@@ -1396,6 +1415,9 @@ func buildIngressEvent(c InboxConv, in incomingMsg, topic string, ours, botAllow
 		senderAvatar: in.SenderAvatar,
 		larkMessage:  in.LarkMessage,
 	}
+	if in.LarkMessage.ReplyQuote != nil {
+		ev.QuoteMsgID = strings.TrimSpace(in.LarkMessage.ReplyQuote.MessageID)
+	}
 	if c.Ext == larkxID {
 		ev.Files = slices.Clone(in.Files)
 		ev.Images = slices.Clone(in.Images)
@@ -1410,7 +1432,105 @@ func buildIngressEvent(c InboxConv, in incomingMsg, topic string, ours, botAllow
 	return ev
 }
 
+func watchContextQueryForEvent(ev IngressEvent, excludeIDs []string, now time.Time) ContextQuery {
+	inTopic := ev.Topic != "" && ev.Topic != ev.MsgID
+	scope := ScopeChat
+	if inTopic {
+		scope = ScopeTopic
+	}
+	maxMsgs := watchContextGroupMaxMsgs
+	if ev.ChatKind == "dm" {
+		maxMsgs = watchContextDMMaxMsgs
+	}
+	exclude := make([]string, 0, len(excludeIDs)+1)
+	exclude = append(exclude, excludeIDs...)
+	if qid := ingressEventQuoteMsgID(ev); qid != "" {
+		exclude = append(exclude, qid)
+	}
+	return ContextQuery{
+		ConvID:           ev.ConvID,
+		Scope:            scope,
+		TopicID:          ev.Topic,
+		ThreadID:         firstNonEmpty(ev.ThreadID, ev.larkMessage.ThreadID),
+		TopicGroup:       ev.ChatTopicGroup,
+		AnchorMsgID:      ev.MsgID,
+		ExcludeIDs:       exclude,
+		AnchorAt:         ev.At,
+		MaxMsgs:          maxMsgs,
+		MaxChars:         watchContextMaxChars,
+		RowRunes:         watchContextRowRunes,
+		IncludeTimeline:  ev.ChatTopicGroup,
+		TimelineMaxMsgs:  extGroupTimelineMsgs,
+		TimelineMaxChars: 1000,
+		TimelineRowRunes: 300,
+		TimelineMaxAge:   watchContextMaxAge,
+		MaxAge:           watchContextMaxAge,
+		Timeout:          contextLiveTimeout,
+		AllowLive:        true,
+		SkipOutbox:       false,
+		Now:              now,
+		AILabel:          aiSender,
+	}
+}
+
+func formatWatchContextBlock(win *ContextWindow, inTopic bool) string {
+	if win == nil || (len(win.Items) == 0 && len(win.Timeline) == 0) {
+		return ""
+	}
+	return strings.TrimSpace(formatContextWindowBlock(*win, contextFormatOpts{
+		includeRootTag: inTopic,
+		aiLabel:        aiSender,
+	}))
+}
+
+// filterWatchContextTx re-validates a prefetched ContextWindow against the
+// latest recall tombstones (and in-memory observed recalls pending SQLite
+// persistence) inside the committing transaction, ensuring recalls committed
+// or observed between prefetch and commit never leak into the model prompt.
+func filterWatchContextTx(tx *sql.Tx, st *extStore, convID string, now time.Time, win *ContextWindow, excludeIDs []string) (*ContextWindow, error) {
+	if win == nil || (len(win.Items) == 0 && len(win.Timeline) == 0) {
+		return nil, nil
+	}
+	recalled, err := recalledMsgIDsWithStore(context.Background(), tx, st, convID, now)
+	if err != nil {
+		return nil, err
+	}
+	filtered := filterContextWindowExcludes(*win, excludeIDs, recalled)
+	if len(filtered.Items) == 0 && len(filtered.Timeline) == 0 {
+		return nil, nil
+	}
+	return &filtered, nil
+}
+
+func (sp *Super) extStore() *extStore {
+	if sp == nil || sp.s == nil || sp.s.ext == nil {
+		return nil
+	}
+	return sp.s.ext.store
+}
+
+// prefetchWatchContext resolves watch history outside sp.mu, store.mu, and any
+// SQLite transaction. Failures and timeouts degrade silently to nil.
+func (sp *Super) prefetchWatchContext(ctx context.Context, ev IngressEvent, excludeIDs []string) *ContextWindow {
+	if sp == nil || ev.ConvID == "" {
+		return nil
+	}
+	win, err := sp.contextResolver().Resolve(ctx, watchContextQueryForEvent(ev, excludeIDs, sp.now()))
+	if err != nil {
+		log.Printf("watch context prefetch %s: %v", ev.ConvID, err)
+		return nil
+	}
+	if len(win.Items) == 0 && len(win.Timeline) == 0 {
+		return nil
+	}
+	return &win
+}
+
 func formatWatchWakeText(rule ExtWatchRule, ev IngressEvent, cancelledTimer string) string {
+	return formatWatchWakeTextWithContext(rule, ev, cancelledTimer, nil)
+}
+
+func formatWatchWakeTextWithContext(rule ExtWatchRule, ev IngressEvent, cancelledTimer string, win *ContextWindow) string {
 	var b strings.Builder
 	title := rule.Name
 	if title == "" {
@@ -1424,6 +1544,10 @@ func formatWatchWakeText(rule ExtWatchRule, ev IngressEvent, cancelledTimer stri
 		fmt.Fprintf(&b, "已自动取消兜底定时：%s\n", cancelledTimer)
 	}
 	writeIngressEventData(&b, ev)
+	if ctxBlock := formatWatchContextBlock(win, ev.Topic != "" && ev.Topic != ev.MsgID); ctxBlock != "" {
+		b.WriteString("\n\n")
+		b.WriteString(ctxBlock)
+	}
 	return strings.TrimSpace(b.String())
 }
 
@@ -2611,6 +2735,40 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 			convSnapshot = map[string]bool{ev.ConvID: exists}
 		}
 	}
+	// Prefetch conversation history before taking sp.mu or opening a SQLite
+	// transaction so a slow or hung extension degrades cleanly within 2.5s
+	// without inverting lock order or blocking ingress/scheduler work.
+	var singleWatchCtx *ContextWindow
+	var overdueBatchCtx map[string]*ContextWindow
+	preNow := sp.now()
+	ruleActive := rule.Enabled && (rule.ExpiresAt.IsZero() || (ev.At.Before(rule.ExpiresAt) && preNow.Before(rule.ExpiresAt)))
+	if hookErr == nil && ruleActive && strings.EqualFold(strings.TrimSpace(result.Verdict), watchActionWake) &&
+		ev.ConvID != "" && watchWakeTargetAllowed(ev, rule.Target) && (ev.Channel != larkBotID || ev.BotAllowed) &&
+		(ev.Channel != larkxID || convSnapshot[ev.ConvID]) {
+		pctx, cancel := context.WithTimeout(context.Background(), contextLiveTimeout)
+		if isV7SemanticRule(&rule) {
+			cfg := parseWatchSemanticConfig(rule.Semantic)
+			if !cfg.isReaction() && !cfg.isFixedReply() {
+				if _, _, batchOK := watchBatchTiming(&rule); batchOK {
+					effMode := cfg.ReplyMode
+					if effMode == watchReplyModeAuto && noWrites {
+						effMode = watchReplyModeApproval
+					}
+					scope := watchBatchScopeKey(&rule, effMode, ev)
+					if target, err := sp.overdueWatchBatchPrefetchTargetContext(pctx, rule.ID, scope, preNow); err == nil && target != nil {
+						if win := sp.prefetchWatchContext(pctx, target.latest, target.excludeIDs); win != nil {
+							overdueBatchCtx = map[string]*ContextWindow{target.batchID: win}
+						}
+					}
+				} else {
+					singleWatchCtx = sp.prefetchWatchContext(pctx, ev, nil)
+				}
+			}
+		} else {
+			singleWatchCtx = sp.prefetchWatchContext(pctx, ev, nil)
+		}
+		cancel()
+	}
 	sp.mu.Lock()
 	now := sp.now()
 	// Every exit path releases sp.mu (explicit unlock or rollback) before this
@@ -2934,7 +3092,7 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 			}
 			if _, _, batchOK := watchBatchTiming(cp); batchOK {
 				if err := sp.enqueueWatchBatchTx(tx, &res, stagedThreads, cp, ev, summaryNote,
-					result.LatencyMs, effectiveMode, fixedAutoSend, now, convSnapshot); err != nil {
+					result.LatencyMs, effectiveMode, fixedAutoSend, now, convSnapshot, overdueBatchCtx); err != nil {
 					log.Printf("watch %s semantic batch enqueue: %v", ruleID, err)
 					rollback()
 					return
@@ -2976,9 +3134,21 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 				}
 				break
 			}
-			text = formatSemanticWakePrompt(*cp, ev, effectiveMode, summaryNote)
+			filteredCtx, err := filterWatchContextTx(tx, sp.extStore(), ev.ConvID, now, singleWatchCtx, nil)
+			if err != nil {
+				log.Printf("watch %s semantic context recalls: %v", ruleID, err)
+				rollback()
+				return
+			}
+			text = formatSemanticWakePromptWithContext(*cp, ev, effectiveMode, summaryNote, filteredCtx)
 		} else {
-			text = formatWatchWakeText(viewRule, ev, "")
+			filteredCtx, err := filterWatchContextTx(tx, sp.extStore(), ev.ConvID, now, singleWatchCtx, nil)
+			if err != nil {
+				log.Printf("watch %s context recalls: %v", ruleID, err)
+				rollback()
+				return
+			}
+			text = formatWatchWakeTextWithContext(viewRule, ev, "", filteredCtx)
 		}
 		trig, th := sp.prepareTriggerLocked(watchSource, targetThread, cp.ID, text, "watch:"+cp.ID+":"+ev.MsgKey, cp.Target, cp.ID)
 		if trig != nil {
