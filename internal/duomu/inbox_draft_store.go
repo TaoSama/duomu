@@ -27,12 +27,13 @@ type storedInboxDraft struct {
 	CreatedAt    time.Time          `json:"created_at"`
 	SettledAt    int64              `json:"settled_at,omitempty"`
 	Trigger      string             `json:"trigger"`
+	Machine      string             `json:"machine,omitempty"`
 	Continuation *draftContinuation `json:"continuation,omitempty"`
 }
 
 func (s *storedInboxDraft) restore() *inboxDraft {
 	d := &s.inboxDraft
-	d.CreatedAt, d.triggerID, d.continuation = s.CreatedAt, s.Trigger, s.Continuation
+	d.CreatedAt, d.triggerID, d.continuation, d.machine = s.CreatedAt, s.Trigger, s.Continuation, s.Machine
 	d.persisted, d.done = true, make(chan struct{})
 	if d.Status != "pending" {
 		close(d.done)
@@ -40,13 +41,13 @@ func (s *storedInboxDraft) restore() *inboxDraft {
 	return d
 }
 
-func (h *extHost) queueActionDraft(conv, via, target, prompt string, c *draftContinuation) (*inboxDraft, error) {
+func (h *extHost) queueActionDraft(conv, via, target, prompt string, c *draftContinuation, machine string) (*inboxDraft, error) {
 	id, err := newDraftID()
 	if err != nil {
 		return nil, err
 	}
 	d := &inboxDraft{ID: id, Conv: conv, Via: via, Status: "pending", WaitFor: draftWaitPoll,
-		persisted: true, CreatedAt: h.sp.now(), continuation: c, done: make(chan struct{})}
+		persisted: true, machine: machine, CreatedAt: h.sp.now(), continuation: c, done: make(chan struct{})}
 	if c != nil {
 		d.WaitFor = draftWaitEvent
 	}
@@ -82,7 +83,7 @@ func (sp *Super) commitActionDraftLocked(d *inboxDraft, t *Trigger, th *Thread, 
 	}
 	defer tx.Rollback()
 	stored := storedInboxDraft{inboxDraft: *d, CreatedAt: d.CreatedAt,
-		Trigger: d.triggerID, Continuation: d.continuation}
+		Trigger: d.triggerID, Machine: d.machine, Continuation: d.continuation}
 	if d.Status != "pending" {
 		stored.SettledAt = sp.now().Unix()
 	}

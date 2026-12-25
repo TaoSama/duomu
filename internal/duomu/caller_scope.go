@@ -44,6 +44,7 @@ type extCallerScope struct {
 	IsWorker               bool
 	External               bool // matches paneCaller(r, pane, true)
 	HasNonOwnerLarkRequest bool
+	draftMachine           string
 	AllowedConvs           map[string]bool            // conv IDs e.g. "larkx:chat_example_123"
 	AllowedThreads         map[string]bool            // exact thread IDs e.g. "ext:larkx:chat_example_123#root1"
 	AllowedTopics          map[string]map[string]bool // convID -> set of allowed topic root IDs

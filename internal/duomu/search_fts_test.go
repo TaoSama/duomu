@@ -526,7 +526,6 @@ func TestSearchPermissionIsolation(t *testing.T) {
 	// Remote paired node with its own fake herdr and machine device token.
 	remoteHerdr := newFakeHerdr(t)
 	const nodeID = "node-remote"
-	remoteRouterPane := remoteHerdr.add("r-router", "Router", sp.routerAgent(), "claude", sp.routerCwd(nodeID))
 	remoteWorkerPane := remoteHerdr.add("r-worker", "Worker", "remote-ok", "codex", "/tmp")
 	srv.herdr.attach(&Machine{ID: nodeID, Name: nodeID, Online: true, conn: &herdrConn{dial: remoteHerdr.dial}})
 
@@ -570,6 +569,7 @@ func TestSearchPermissionIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = h
+	remoteWorkerToken := issueWorkerTokenForTest(t, sp, sp.st.Workers["remote-ok"])
 
 	routes := srv.Routes()
 	reqSearch := func(tok, pane, extra string) *httptest.ResponseRecorder {
@@ -592,7 +592,7 @@ func TestSearchPermissionIsolation(t *testing.T) {
 		{"browser cookie/token with workers=1", browserToken, "", "&scope=chat&workers=1"},
 		{"hub Router normal turn", srv.token, routerPane, ""},
 		{"hub trusted worker", srv.token, "hub:trusted", ""},
-		{"remote trusted worker", machineToken, remoteWorkerPane, ""},
+		{"remote trusted worker", remoteWorkerToken, "", ""},
 	} {
 		t.Run("allow/"+tc.name, func(t *testing.T) {
 			rec := reqSearch(tc.tok, tc.pane, tc.extra)
@@ -606,17 +606,17 @@ func TestSearchPermissionIsolation(t *testing.T) {
 		})
 	}
 
-	// Remote Router on paired node.
-	sp.setRouterOn(nodeID, "")
+	// Managed callers on paired nodes use their bound credentials.
+	remoteRouterToken := launchRouterTokenForTest(t, sp, nodeID)
 	sp.mu.Lock()
-	sp.routerTurn = &routerTurn{Pane: join(remoteRouterPane, nodeID), StartedAt: now, Triggers: []string{"t-main"}}
+	sp.routerTurn = &routerTurn{Pane: sp.lastRouterLive.agent.Pane, StartedAt: now, Triggers: []string{"t-main"}}
 	sp.mu.Unlock()
-	if rec := reqSearch(machineToken, remoteRouterPane, ""); rec.Code != http.StatusOK {
-		t.Fatalf("remote Router normal turn got %d: %s", rec.Code, rec.Body.String())
+	if rec := reqSearch(remoteRouterToken, "", ""); rec.Code != http.StatusOK {
+		t.Errorf("remote Router normal turn got %d: %s", rec.Code, rec.Body.String())
 	}
 	// Restore Router to hub for remaining checks.
-	sp.setRouterOn("", "")
 	sp.mu.Lock()
+	sp.setRouterOn("", "")
 	sp.routerTurn = &routerTurn{Pane: routerPane, StartedAt: now, Triggers: []string{"t-main"}}
 	sp.mu.Unlock()
 
@@ -625,6 +625,7 @@ func TestSearchPermissionIsolation(t *testing.T) {
 		name, tok, pane string
 	}{
 		{"remote node without pane", machineToken, ""},
+		{"remote node with worker pane", machineToken, remoteWorkerPane},
 		{"restricted worker", srv.token, "hub:restricted"},
 		{"extension conv worker", srv.token, "hub:conv"},
 		{"external thread worker", srv.token, "hub:ext"},

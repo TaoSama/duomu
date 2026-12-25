@@ -64,6 +64,10 @@ func (s *Server) extActions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) extDo(w http.ResponseWriter, r *http.Request) {
+	s.extDoForMachine(w, r, "")
+}
+
+func (s *Server) extDoForMachine(w http.ResponseWriter, r *http.Request, draftMachine string) {
 	var body struct {
 		Action string         `json:"action"`
 		Args   map[string]any `json:"args"`
@@ -72,8 +76,16 @@ func (s *Server) extDo(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	pane := requestPane(r)
-	scope := s.resolveCallerScope(r, pane)
+	var scope extCallerScope
+	if draftMachine == "" {
+		scope = s.resolveCallerScope(r, requestPane(r))
+	} else {
+		if body.Action != larkActionDraftMessage && body.Action != larkActionGetDraft {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
+			return
+		}
+		scope = extCallerScope{Tier: callerTierUnboundNode, External: true, draftMachine: draftMachine}
+	}
 	var continuation *draftContinuation
 	if r.PathValue("id") == larkxID && body.Action == larkActionDraftMessage {
 		var err error
@@ -190,7 +202,11 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 		ctx, cancel := context.WithTimeout(ctx, a.wait())
 		defer cancel()
 		started := time.Now()
-		out, err := h.doLarkInboxAction(ctx, name, args, continuation)
+		var draftMachine string
+		if scope != nil {
+			draftMachine = scope.draftMachine
+		}
+		out, err := h.doLarkInboxAction(ctx, name, args, continuation, draftMachine)
 		h.audit(id, name, time.Since(started), err)
 		if err != nil {
 			return nil, err

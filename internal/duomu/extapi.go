@@ -21,15 +21,16 @@ const (
 // Extension and inbox API routes and extension settings handlers.
 
 func (s *Server) extRoutes(mux *http.ServeMux) {
-	api := func(pattern string, h http.HandlerFunc) {
-		mux.Handle(pattern, s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	auth := func(h http.HandlerFunc) http.Handler {
+		return s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if s.ext == nil {
 				writeJSON(w, 404, map[string]any{"error": "extensions run on the hub"})
 				return
 			}
 			h(w, r)
-		})))
+		}))
 	}
+	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, auth(h)) }
 	api("GET /api/ext", s.extList)
 	api("GET /api/ext/header-status", s.extHeaderStatus)
 	api("POST /api/ext/settings", s.extSaveSettings)
@@ -64,7 +65,20 @@ func (s *Server) extRoutes(mux *http.ServeMux) {
 	// Under /api/super/ so a node's own device token may fetch packages.
 	api("GET /api/super/ext-pkg/{id}/{version}/{path...}", s.extPackageFile)
 	api(extDoLegacy, s.extDo)
-	api("POST /api/super/ext/{id}/do", s.extDo)
+	extDo := auth(s.extDo)
+	mux.HandleFunc("POST /api/super/ext/{id}/do", func(w http.ResponseWriter, r *http.Request) {
+		// The ordinary node CLI can create and poll its own drafts.
+		if r.PathValue("id") == larkxID && s.ext != nil && s.sup != nil {
+			_, device := s.identity(r)
+			if device != nil && device.Kind == "machine" {
+				if _, bound, _ := s.boundCaller(r); !bound && !s.sup.isLegacyMachineRouter(r.Context(), device.ID, requestPane(r)) {
+					s.extDoForMachine(w, r, device.ID)
+					return
+				}
+			}
+		}
+		extDo.ServeHTTP(w, r)
+	})
 	api("GET /api/inbox", s.inboxList)
 	api("POST /api/inbox/channel/{ext}/{op}", s.inboxItemChannel)
 	api("GET /api/inbox/search", s.inboxSearch)

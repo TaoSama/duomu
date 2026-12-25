@@ -345,6 +345,24 @@ func isScopedWorkerAllowedRoute(r *http.Request) bool {
 	}
 }
 
+// These routes enforce caller scope or browser-only access in their handlers.
+func isMachineResourceRoute(r *http.Request) bool {
+	p := r.URL.Path
+	switch r.Method {
+	case http.MethodGet:
+		switch p {
+		case "/api/super/kb/settings", "/api/super/kb/search", "/api/super/kb/list",
+			"/api/super/kb/history/status", "/api/super/wb/ls", "/api/super/task/delivery/diff":
+			return true
+		}
+		return isSingleSegmentPath(p, "/api/super/kb/show/", "") ||
+			isSingleSegmentPath(p, "/api/super/wb/read/", "")
+	case http.MethodPost:
+		return p == "/api/super/kb/note"
+	}
+	return false
+}
+
 func isRouterControlPlaneRoute(r *http.Request) bool {
 	p := r.URL.Path
 	switch {
@@ -424,7 +442,8 @@ func (s *Server) authorizeRequest(r *http.Request) int {
 		return http.StatusUnauthorized
 	}
 	if d.Kind == "machine" {
-		if isWorkerReportReplayRoute(r) || (r.Method == http.MethodPost && r.URL.Path == "/api/super/report") {
+		if isMachineResourceRoute(r) || isWorkerReportReplayRoute(r) ||
+			(r.Method == http.MethodPost && r.URL.Path == "/api/super/report") {
 			return 0
 		}
 		// A Router kept through an upgrade may still be using its node token.
