@@ -198,3 +198,139 @@ func TestInboxProfileSenderPersistsAndMerges(t *testing.T) {
 		t.Fatalf("live recall did not immediately clear ProfileSender and set recalled view: %+v", recalled)
 	}
 }
+
+func TestInboxRecentMergeKeepsStoredRecallOverStaleHistory(t *testing.T) {
+	c := InboxConv{ID: "larkx:12", Ext: larkxID, Chat: "12", Kind: "group"}
+	recalledView := &extproto.MessageView{
+		Kind:  "recalled",
+		Nodes: []extproto.MessageNode{{Kind: "text", Text: inboxRecallText}},
+	}
+	baseStored := func() []InboxMsg {
+		return []InboxMsg{{
+			ID: "501", Conv: c.ID, Sender: "41", SenderName: "示例甲",
+			Text: inboxRecallText, View: recalledView,
+			LarkMessage: extproto.LarkMessage{ThreadID: "91", RootID: "90"},
+		}}
+	}
+
+	cases := []struct {
+		name   string
+		recent []extproto.Message
+	}{
+		{
+			name: "stale_history_updated_false_with_view",
+			recent: []extproto.Message{{
+				ID: "501", ChatID: c.Chat, Sender: "41", SenderName: "示例甲",
+				Text: "撤回前原文", Updated: false,
+				View:        &extproto.MessageView{Kind: "post", Nodes: []extproto.MessageNode{{Kind: "text", Text: "撤回前原文"}}},
+				LarkMessage: extproto.LarkMessage{ProfileSender: true, CanRecall: true, CanUrgent: true},
+			}},
+		},
+		{
+			name: "stale_history_updated_true_with_view",
+			recent: []extproto.Message{{
+				ID: "501", ChatID: c.Chat, Sender: "41", SenderName: "示例甲",
+				Text: "编辑后的原文", Updated: true,
+				View:        &extproto.MessageView{Kind: "post", Nodes: []extproto.MessageNode{{Kind: "text", Text: "编辑后的原文"}}},
+				LarkMessage: extproto.LarkMessage{ProfileSender: true, CanRecall: true, CanUrgent: true},
+			}},
+		},
+		{
+			name: "stale_history_updated_true_plain_text",
+			recent: []extproto.Message{{
+				ID: "501", ChatID: c.Chat, Sender: "41", SenderName: "示例甲",
+				Text: "编辑后的纯文本", Updated: true,
+				LarkMessage: extproto.LarkMessage{ProfileSender: true, CanRecall: true, CanUrgent: true},
+			}},
+		},
+		{
+			name: "interleaved_updated_false_and_true",
+			recent: []extproto.Message{
+				{
+					ID: "501", ChatID: c.Chat, Sender: "41", SenderName: "示例甲",
+					Text: "旧历史非编辑", Updated: false,
+					View:        &extproto.MessageView{Kind: "text", Nodes: []extproto.MessageNode{{Kind: "text", Text: "旧历史非编辑"}}},
+					LarkMessage: extproto.LarkMessage{ProfileSender: true, CanRecall: true, CanUrgent: true},
+				},
+				{
+					ID: "501", ChatID: c.Chat, Sender: "41", SenderName: "示例甲",
+					Text: "旧历史已编辑", Updated: true,
+					View:        &extproto.MessageView{Kind: "post", Nodes: []extproto.MessageNode{{Kind: "text", Text: "旧历史已编辑"}}},
+					LarkMessage: extproto.LarkMessage{ProfileSender: true, CanRecall: true, CanUrgent: true},
+				},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			merged := mergeInboxRecent(c, baseStored(), tc.recent, nil, "")
+			if len(merged) != 1 {
+				t.Fatalf("len(merged) = %d, want 1", len(merged))
+			}
+			got := merged[0]
+			if got.View == nil || got.View.Kind != "recalled" {
+				t.Fatalf("View = %+v, want recalled", got.View)
+			}
+			if got.Text != inboxRecallText {
+				t.Fatalf("Text = %q, want %q", got.Text, inboxRecallText)
+			}
+			if got.ProfileSender || got.CanRecall || got.CanUrgent {
+				t.Fatalf("flags restored after recall merge: profile=%v recall=%v urgent=%v",
+					got.ProfileSender, got.CanRecall, got.CanUrgent)
+			}
+			if got.ThreadID != "91" || got.RootID != "90" {
+				t.Fatalf("topic relation lost: thread=%q root=%q", got.ThreadID, got.RootID)
+			}
+		})
+	}
+
+	// Merging a localized/enriched recalled entry into a stored recalled tombstone still updates
+	// the recalled view while keeping ProfileSender=false.
+	t.Run("recalled_history_updates_recalled_tombstone", func(t *testing.T) {
+		orig := &extproto.MessageView{Kind: "post", Nodes: []extproto.MessageNode{{Kind: "text", Text: "原消息"}}}
+		merged := mergeInboxRecent(c, baseStored(), []extproto.Message{{
+			ID: "501", ChatID: c.Chat, Sender: "41", SenderName: "示例甲",
+			Text: "recalled a message",
+			View: &extproto.MessageView{
+				Kind: "recalled", Nodes: []extproto.MessageNode{{Kind: "text", Text: "recalled a message"}}, Original: orig,
+			},
+			LarkMessage: extproto.LarkMessage{ProfileSender: true, CanRecall: true, CanUrgent: true},
+		}}, nil, "")
+		if len(merged) != 1 {
+			t.Fatalf("len(merged) = %d, want 1", len(merged))
+		}
+		got := merged[0]
+		if got.View == nil || got.View.Kind != "recalled" || got.View.Original == nil || got.Text != "recalled a message" {
+			t.Fatalf("recalled history did not enrich tombstone: %+v", got)
+		}
+		if got.ProfileSender || got.CanRecall || got.CanUrgent {
+			t.Fatalf("recalled enrichment left live flags: %+v", got.LarkMessage)
+		}
+	})
+
+	// When an un-recalled stored message receives a recall followed by stale non-recalled copies
+	// in the same recent batch, the recall wins regardless of Updated=false/true.
+	t.Run("recall_then_stale_in_same_batch", func(t *testing.T) {
+		stored := []InboxMsg{{
+			ID: "502", Conv: c.ID, Sender: "41", SenderName: "示例甲",
+			Text: "原始文本", LarkMessage: extproto.LarkMessage{ProfileSender: true},
+		}}
+		merged := mergeInboxRecent(c, stored, []extproto.Message{
+			{
+				ID: "502", ChatID: c.Chat, Sender: "41", SenderName: "示例甲",
+				Text: inboxRecallText, View: recalledView,
+			},
+			{
+				ID: "502", ChatID: c.Chat, Sender: "41", SenderName: "示例甲",
+				Text: "过期旧文本", Updated: true,
+				View:        &extproto.MessageView{Kind: "post", Nodes: []extproto.MessageNode{{Kind: "text", Text: "过期旧文本"}}},
+				LarkMessage: extproto.LarkMessage{ProfileSender: true, CanRecall: true, CanUrgent: true},
+			},
+		}, nil, "")
+		if len(merged) != 1 || merged[0].View == nil || merged[0].View.Kind != "recalled" ||
+			merged[0].Text != inboxRecallText || merged[0].ProfileSender {
+			t.Fatalf("same-batch stale copy overwrote recall: %+v", merged)
+		}
+	})
+}

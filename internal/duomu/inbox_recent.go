@@ -350,19 +350,23 @@ func mergeInboxRecent(c InboxConv, stored []InboxMsg, recent []extproto.Message,
 			continue
 		}
 		if i, ok := ids[m.ID]; ok {
-			if m.Updated {
-				if m.View != nil {
+			storedRecalled := stored[i].View != nil && stored[i].View.Kind == "recalled"
+			incomingRecalled := m.View != nil && m.View.Kind == "recalled"
+			if !storedRecalled || incomingRecalled {
+				if m.Updated {
+					if m.View != nil {
+						stored[i].View = m.View
+					} else if m.Text != "" && stored[i].View != nil && stored[i].View.Kind == "post" {
+						stored[i].View = nil
+					}
+					if m.Text != "" {
+						stored[i].Text = m.Text
+					}
+				} else if m.View != nil && (stored[i].Ref == "" || incomingRecalled) {
 					stored[i].View = m.View
-				} else if m.Text != "" && stored[i].View != nil && stored[i].View.Kind == "post" {
-					stored[i].View = nil
-				}
-				if m.Text != "" {
-					stored[i].Text = m.Text
-				}
-			} else if m.View != nil && (stored[i].Ref == "" || m.View.Kind == "recalled") {
-				stored[i].View = m.View
-				if m.Text != "" {
-					stored[i].Text = m.Text
+					if m.Text != "" {
+						stored[i].Text = m.Text
+					}
 				}
 			}
 			stored[i].AtMe = m.AtMe
@@ -376,6 +380,8 @@ func mergeInboxRecent(c InboxConv, stored []InboxMsg, recent []extproto.Message,
 			stored[i].LarkMessage = m.LarkMessage
 			if stored[i].View != nil && stored[i].View.Kind == "recalled" {
 				stored[i].ProfileSender = false
+				stored[i].CanRecall = false
+				stored[i].CanUrgent = false
 			}
 			if c.Ext == larkxID && stored[i].ID != m.ID {
 				stored[i].SourceID = m.ID
@@ -390,6 +396,8 @@ func mergeInboxRecent(c InboxConv, stored []InboxMsg, recent []extproto.Message,
 		mine := m.Owner != nil && *m.Owner
 		if m.View != nil && m.View.Kind == "recalled" {
 			m.ProfileSender = false
+			m.CanRecall = false
+			m.CanUrgent = false
 		}
 		stored = append(stored, InboxMsg{ID: m.ID, Conv: c.ID, At: at, Sender: m.Sender, SenderName: m.SenderName,
 			Avatar: m.SenderAvatar, Mine: mine, AtMe: m.AtMe, Bot: mine && endsInFooter(m.Text, footer), Text: m.Text, View: m.View, LarkMessage: m.LarkMessage})
