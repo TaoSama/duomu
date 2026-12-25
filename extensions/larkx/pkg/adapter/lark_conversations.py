@@ -117,6 +117,8 @@ class FeishuConversations:
                     picture_url(person.get("avatar") or {}), bot, chatter_translations(person),
                 )
                 names.put("user-i18n:" + uid, people[uid][3])
+                if kind is not None:
+                    names.put("sender_type:" + uid, 0 if person.get("isAnonymous") else kind)
             return people
 
         return names.get("chatters:" + chat, look) or {}
@@ -375,7 +377,7 @@ class FeishuConversations:
                     continue
                 names.put("user-i18n:" + uid, chatter_translations(person))
                 if "type" in person:
-                    names.put("sender_type:" + uid, person["type"])
+                    names.put("sender_type:" + uid, 0 if person.get("isAnonymous") else person["type"])
                 picture = picture_url(person.get("avatar") or {})
                 if picture or names.peek("pic:" + uid) is None:
                     names.put("pic:" + uid, picture)

@@ -176,9 +176,10 @@ class History:
         with self.lock:
             if recalled_id and (reply := self.topic_replies.get(chat, {}).get(recalled_id)):
                 _, entry = reply
-                self.topic_replies[chat][recalled_id] = (
-                    None, dict(entry, text=RECALLED_TEXT, preview=RECALLED_TEXT,
-                               view=recalled_view(self.adapter, recalled_id)))
+                recalled_entry = dict(entry, text=RECALLED_TEXT, preview=RECALLED_TEXT,
+                                      view=recalled_view(self.adapter, recalled_id))
+                recalled_entry.pop("profile_sender", None)
+                self.topic_replies[chat][recalled_id] = (None, recalled_entry)
             if edited_id and chat in self.topic_replies:
                 self.topic_replies[chat].pop(edited_id, None)
             self._invalidate_windows(chat)
@@ -555,7 +556,8 @@ class History:
             sender = entry["sender"]
             entry["sender_name"] = bot_names.get(sender) or adapter.user_name(sender, chat)
             sender_kind = adapter.names.peek("sender_type:" + sender)
-            if not recalled and sender_type != M.BOT and (sender_type == M.USER or sender_kind == 1):
+            if not recalled and sender_type != M.BOT and sender_kind not in (0, M.BOT) and (
+                    sender_type == M.USER or sender_kind == 1):
                 entry["profile_sender"] = True
             if entry["sender_name"] and pictures.get(sender):
                 entry["sender_avatar"] = pictures[sender]

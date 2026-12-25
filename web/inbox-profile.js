@@ -9,11 +9,15 @@
 
   function trigger(conv, message, avatar, esc) {
     if (conv.ext !== "larkx" || conv.owner || conv.tags?.includes("bot")) return avatar;
-    const name = message ? message.sender_name : conv.name;
-    const id = message?.id || "";
-    const groupSender = conv.kind === "group" && id && message.profile_sender && !message.mine &&
-      !message.bot && !message.ref && !["system", "recalled"].includes(message.view?.kind);
-    if (!name || !(message ? groupSender : conv.kind === "dm")) return avatar;
+    const dm = conv.kind === "dm";
+    const name = message ? (message.sender_name || (dm ? conv.name : "")) : conv.name;
+    const id = message ? (dm ? "" : (message.source_id || message.id || "")) : "";
+    const otherMessage = !!message && !message.mine && !message.bot && !message.ref &&
+      !["system", "recalled"].includes(message.view?.kind);
+    const allowed = message
+      ? otherMessage && (dm || (conv.kind === "group" && !!id && !!message.profile_sender))
+      : dm;
+    if (!name || !allowed) return avatar;
     const label = triggerLabel(name);
     return `<button type="button" class="profile-trigger" data-inbox-profile="${esc(id)}" data-profile-name="${esc(name)}"
       aria-haspopup="dialog" aria-expanded="false" aria-label="${esc(label)}" data-tip="${esc(label)}">${avatar}</button>`;
@@ -197,7 +201,8 @@
       const conv = button.closest("[data-conv-id]");
       if (!conv) return;
       anchor = button;
-      origin = { conv: conv.dataset.convId, message: button.dataset.inboxProfile };
+      const msg = button.closest("[data-msg-id]")?.dataset.msgId || "";
+      origin = { conv: conv.dataset.convId, message: button.dataset.inboxProfile, msg };
       button.setAttribute("aria-expanded", "true");
       card.removeAttribute("style");
       void model.open({ id: conv.dataset.convId, message_id: button.dataset.inboxProfile, name: button.dataset.profileName,
@@ -208,7 +213,8 @@
       focus("close");
       observer = new MutationObserver(() => {
         if (!anchor || anchor.isConnected) return;
-        const replacement = root.querySelector(`[data-conv-id="${CSS.escape(origin.conv)}"] [data-inbox-profile="${CSS.escape(origin.message)}"]`);
+        const scope = origin.msg ? `[data-msg-id="${CSS.escape(origin.msg)}"]` : ".conv-head";
+        const replacement = root.querySelector(`[data-conv-id="${CSS.escape(origin.conv)}"] ${scope} [data-inbox-profile="${CSS.escape(origin.message)}"]`);
         if (!replacement || replacement.dataset.profileName !== anchor.dataset.profileName) { close(false); return; }
         anchor = replacement;
         anchor.setAttribute("aria-expanded", "true");

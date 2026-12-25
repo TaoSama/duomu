@@ -117,6 +117,8 @@ def _lookup_authors(adapter, names, client, chat, entries, picture_url):
     for batch, people in adapter.chat_profile_batches(client, chat, want):
         for uid in batch:
             person = people.get(uid) or {}
+            if "type" in person:
+                names.put("sender_type:" + uid, 0 if person.get("isAnonymous") else person["type"])
             name = person.get("localizedName") or person.get("name")
             picture = picture_url(person.get("avatar") or {})
             for entry in entries_by_uid[uid]:

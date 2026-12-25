@@ -38,7 +38,7 @@ CARD_HISTORY_COMMANDS = {"8", "43", "8108", "8109", "8111"}  # Message and threa
 CARD_HISTORY_VERSION = "7.20.0"
 SIGNED_OUT_RECHECK = 2  # seconds before asking Feishu again whether a session is really gone
 HISTORY_FIELDS = ("id", "chat_id", "sender", "text", "preview", "sender_name", "owner", "at", "view",
-                  "thread_id", "root_id", "sender_avatar", "reply_quote")  # a history.recent entry
+                  "thread_id", "root_id", "sender_avatar", "reply_quote", "profile_sender")  # a history.recent entry
 DM_LOOKUPS_A_SYNC = 10  # direct chats whose people one read-state answer may look up
 NAME_TTL = 3600
 # A group Meego (飞书项目) opened for one story or issue: its description is the
@@ -732,6 +732,13 @@ class Feishu(FeishuConversations, FeishuSending):
         if sender and (avatar := self.user_pictures(chat, [sender]).get(sender)):
             out["sender_avatar"] = avatar
         out["sender_name"] = self.user_name(sender, chat)
+        M = self.U.L.entities.Message
+        recalled = msg.get("status") == M.DELETED
+        from_type = msg.get("from_type")
+        sender_kind = self.names.peek("sender_type:" + sender) if sender else None
+        if sender and not recalled and from_type != M.BOT and sender_kind not in (0, M.BOT) and (
+                from_type == M.USER or sender_kind == CHATTER_USER):
+            out["profile_sender"] = True
         if p2p:
             peer = self.peer(chat, "" if out["owner"] else sender)
             out["chat_kind"] = "self" if peer is None or chat == self.self_chat else "dm"

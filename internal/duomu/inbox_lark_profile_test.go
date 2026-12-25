@@ -108,3 +108,53 @@ func TestInboxLarkProfileSourcesAndProjection(t *testing.T) {
 		t.Fatal("profile linked back to the current conversation")
 	}
 }
+
+func TestInboxProfileSenderPersistsAndMerges(t *testing.T) {
+	s := &Server{token: "synthetic"}
+	_, h, _ := newExtTestHubOn(t, s)
+	c := InboxConv{ID: "larkx:12", Ext: larkxID, Chat: "12", Kind: "group"}
+	now := h.store.convs // ensure store initialized
+	_ = now
+
+	liveHuman := InboxMsg{
+		ID: "201", Conv: c.ID, Sender: "41", SenderName: "示例甲",
+		Text: "群里第一条", LarkMessage: extproto.LarkMessage{ProfileSender: true},
+	}
+	liveBot := InboxMsg{
+		ID: "202", Conv: c.ID, Sender: "42", SenderName: "发布机器人",
+		Text: "自动通知",
+	}
+	for _, m := range []InboxMsg{liveHuman, liveBot} {
+		if added, err := putInboxMsg(h.store.db, m); err != nil || !added {
+			t.Fatalf("putInboxMsg(%s): added=%v err=%v", m.ID, added, err)
+		}
+	}
+	stored, err := h.store.readMsgs(c.ID, liveHuman.At.Add(-1))
+	if err != nil {
+		t.Fatalf("readMsgs: %v", err)
+	}
+	if len(stored) != 2 || !stored[0].ProfileSender || stored[1].ProfileSender {
+		t.Fatalf("stored ProfileSender flags: %+v", stored)
+	}
+
+	// Recalled history message clears ProfileSender on merge; verified sender keeps it.
+	merged := mergeInboxRecent(c, stored, []extproto.Message{
+		{ID: "201", ChatID: "12", Sender: "41", SenderName: "示例甲", Text: "撤回了一条消息",
+			View: &extproto.MessageView{Kind: "recalled"}},
+		{ID: "203", ChatID: "12", Sender: "43", SenderName: "示例乙", Text: "群里新消息",
+			At: "2026-12-25T06:00:00Z", LarkMessage: extproto.LarkMessage{ProfileSender: true}},
+	}, nil, "")
+	byID := map[string]InboxMsg{}
+	for _, m := range merged {
+		byID[m.ID] = m
+	}
+	if byID["201"].ProfileSender {
+		t.Fatal("recalled message kept ProfileSender=true after merge")
+	}
+	if byID["202"].ProfileSender {
+		t.Fatal("bot message unexpectedly marked ProfileSender=true")
+	}
+	if !byID["203"].ProfileSender {
+		t.Fatal("verified group sender lost ProfileSender=true on merge")
+	}
+}
