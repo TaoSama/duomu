@@ -578,7 +578,11 @@ func (h *Herdr) screenAsksChecked(ctx context.Context, pane string) (asking, ok 
 // under "Queued follow-up inputs" until Shift+Left opens them. The hint reads
 // "⇧← to answer" or "shift+← to answer" on Linux.
 func (h *Herdr) ReadAsk(ctx context.Context, pane string) (string, error) {
-	res, err := h.Read(ctx, pane, "detection", "text", 0)
+	return h.readAsk(ctx, pane, h.Read)
+}
+
+func (h *Herdr) readAsk(ctx context.Context, pane string, read func(context.Context, string, string, string, int) (ReadResult, error)) (string, error) {
+	res, err := read(ctx, pane, "detection", "text", 0)
 	if err != nil || !codexQueuedAsk(res.Text) {
 		return res.Text, err
 	}
@@ -598,7 +602,7 @@ func (h *Herdr) ReadAsk(ctx context.Context, pane string) (string, error) {
 		if err := sleepCtx(ctx, unfoldPoll); err != nil {
 			return res.Text, err
 		}
-		if r, err := h.Read(ctx, pane, "detection", "text", 0); err == nil && !codexQueuedAsk(r.Text) {
+		if r, err := read(ctx, pane, "detection", "text", 0); err == nil && !codexQueuedAsk(r.Text) {
 			return r.Text, nil
 		}
 	}
@@ -637,7 +641,12 @@ func codexQueuedAsk(screen string) bool {
 	return false
 }
 
-const agyTermsTitle = "Terms of Service & Data Use"
+const (
+	agyTermsTitle   = "Terms of Service & Data Use"
+	codexAuthTitle  = "Codex · Sign-in"
+	claudeAuthTitle = "Claude · Sign-in"
+	agyAuthTitle    = "Antigravity · Sign-in"
+)
 
 // Onboarding can clip its title, unbox the focused button, and wrap the
 // navigation hints. Only the controls and optional model row can end the page.
@@ -650,8 +659,112 @@ var agyTermsPageRe = regexp.MustCompile(
 		`(?:\n[ \t]+[A-Za-z0-9][^>\n]* · (?:minimal|low|medium|high|xhigh|max))?\z`,
 )
 
+func wrappedPhrase(s string) string {
+	return strings.ReplaceAll(regexp.QuoteMeta(s), " ", `(?:[ \t]+|[ \t]*\n[ \t]*)`)
+}
+
+func normalizeAuthKind(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "claude", "claude-code":
+		return "claude"
+	case "codex":
+		return "codex"
+	case "agy", "antigravity":
+		return "antigravity"
+	default:
+		return ""
+	}
+}
+
+// Post-choice non-menu auth screens across Codex, Claude and Antigravity.
+// Each regex anchors to the end of the trimmed screen (\z), tolerates narrow-
+// terminal line wraps within headings/footers (never across blank lines), and
+// rejects screens with an idle composer below, preventing agent replies that
+// quote login instructions from matching. Card payloads never carry URLs,
+// device codes or API keys.
+var (
+	codexBrowserAuthRe = regexp.MustCompile(
+		`(?m)(?:^[ \t]*(?:` +
+			wrappedPhrase("Finish signing in via your browser") + `|` +
+			wrappedPhrase("Preparing device code login") + `|` +
+			wrappedPhrase("Finish signing in to your gateway in the browser.") + `|` +
+			wrappedPhrase("Sign in with device code") +
+			`)[ \t]*\n(?s:.*?)|` +
+			`^[ \t]*(?:1\.\s*)?` + wrappedPhrase("Open this link in your browser and sign in") + `(?s:.*?)` +
+			`^[ \t]*(?:2\.\s*)?` + wrappedPhrase("Enter this one-time code after you are signed in") + `(?s:.*?))` +
+			`^[ \t]*(?:Press(?:[ \t]+|[ \t]*\n[ \t]*)(?:esc|Esc|Ctrl\+C)(?:[ \t]+|[ \t]*\n[ \t]*)to(?:[ \t]+|[ \t]*\n[ \t]*)(?:cancel|quit)\.?|` +
+			`Press(?:[ \t]+|[ \t]*\n[ \t]*)Enter(?:[ \t]+|[ \t]*\n[ \t]*)to(?:[ \t]+|[ \t]*\n[ \t]*)retry(?:[ \t]+|[ \t]*\n[ \t]*)or(?:[ \t]+|[ \t]*\n[ \t]*)Ctrl\+C(?:[ \t]+|[ \t]*\n[ \t]*)to(?:[ \t]+|[ \t]*\n[ \t]*)quit\.)[ \t]*\z`,
+	)
+	codexAPIKeyAuthRe = regexp.MustCompile(
+		`(?m)^[ \t]*(?:>\s*)?` + wrappedPhrase("Use your own OpenAI API key for usage-based billing") + `[ \t]*\n(?s:.*?)` +
+			`^[ \t]*Press(?:[ \t]+|[ \t]*\n[ \t]*)(?:enter|Enter)(?:[ \t]+|[ \t]*\n[ \t]*)to(?:[ \t]+|[ \t]*\n[ \t]*)save[ \t]*\n[ \t]*Press(?:[ \t]+|[ \t]*\n[ \t]*)(?:esc|Esc)(?:[ \t]+|[ \t]*\n[ \t]*)to(?:[ \t]+|[ \t]*\n[ \t]*)go(?:[ \t]+|[ \t]*\n[ \t]*)back[ \t]*(?:\n[ \t]*\n?[ \t]*[^\n]{1,120})?\z`,
+	)
+	claudeBrowserAuthRe = regexp.MustCompile(
+		`(?m)(?:^[ \t]*(?:` +
+			wrappedPhrase("Browser didn't open?") + `(?:[ \t]+|[ \t]*\n[ \t]*)(?:` + wrappedPhrase("Use the URL below") + `[^\n]*|Visit:)|` +
+			wrappedPhrase("Opening browser to sign in") + `[^\n]*)[ \t]*\n(?s:.*?)` +
+			`^[ \t]*(?:` + wrappedPhrase("Paste code here if prompted") + `[^\n]*|` +
+			wrappedPhrase("Press Esc to cancel") + `[^\n]*|` +
+			wrappedPhrase("Esc to cancel") + `[^\n]*)[ \t]*` +
+			`(?:(?:\n[ \t]*(?:Esc\s+to\s+cancel|Enter\s+to\s+confirm|Press\s+Esc\s+to\s+cancel)[^\n]*){0,2})|` +
+			`^[ \t]*` + wrappedPhrase("Paste code here if prompted") + `\s*>[ \t]*[^\n]*)\z`,
+	)
+	agyBrowserAuthRe = regexp.MustCompile(
+		`(?m)(?:^[ \t]*(?:` +
+			wrappedPhrase("Google OAuth sign-in") + `|` +
+			wrappedPhrase("Welcome to the Antigravity CLI") + `[^\n]*|` +
+			wrappedPhrase("Opening browser for Google OAuth") + `[^\n]*|` +
+			wrappedPhrase("Open this URL in your browser:") +
+			`)[ \t]*\n(?s:.*?)` +
+			`(?:^[ \t]*` + wrappedPhrase("Paste the authorization code (or full callback URL) and press Enter:") + `[ \t]*[^\n]*(?:\n[^\n]{0,200})?(?:\n[ \t]*(?:Press\s+Esc|Esc\s+to\s+cancel)[^\n]*)?|` +
+			`^[ \t]*` + wrappedPhrase("Waiting for authentication") + `(?:\s*\(timeout \d+s\))?\.\.\.[ \t]*\n[ \t]*(?:Press\s+Esc|Esc\s+to\s+cancel|` + wrappedPhrase("Paste the authorization code") + `[^\n]*|[A-Za-z0-9][^>\n]* · (?:minimal|low|medium|high|xhigh|max))[^\n]*)|` +
+			`^[ \t]*` + wrappedPhrase("Paste the authorization code (or full callback URL) and press Enter:") + `[ \t]*[^\n]*(?:\n[^\n]{0,200})?(?:\n[ \t]*(?:Press\s+Esc|Esc\s+to\s+cancel)[^\n]*)?)\z`,
+	)
+	terminalComposerTailRe = regexp.MustCompile(`(?m)^[ \t]*(?:[❯›>][ \t]*$|\?\s+for\s+shortcuts\b|─{4,}[ \t]*$)`)
+)
+
 func agyTermsPage(plain string) bool {
 	return agyTermsPageRe.MatchString(strings.TrimSpace(plain))
+}
+
+func terminalOnlyLoginApproval(screen string) (Approval, bool) {
+	return terminalOnlyLoginApprovalForKind(screen, "")
+}
+
+func terminalOnlyLoginApprovalForKind(screen, kind string) (Approval, bool) {
+	trimmed := strings.TrimSpace(screen)
+	if trimmed == "" {
+		return Approval{}, false
+	}
+	// If the bottom of the screen shows an active CLI composer box, the auth
+	// text above is just quoted conversation or terminal scrollback.
+	tail := tailLines(trimmed, 6)
+	if terminalComposerTailRe.MatchString(tail) {
+		return Approval{}, false
+	}
+	nk := normalizeAuthKind(kind)
+	var title, authCLI string
+	switch {
+	case (nk == "" || nk == "codex") && (codexBrowserAuthRe.MatchString(trimmed) || codexAPIKeyAuthRe.MatchString(trimmed)):
+		title, authCLI = codexAuthTitle, "codex"
+	case (nk == "" || nk == "claude") && claudeBrowserAuthRe.MatchString(trimmed):
+		title, authCLI = claudeAuthTitle, "claude"
+	case (nk == "" || nk == "antigravity") && agyBrowserAuthRe.MatchString(trimmed):
+		title, authCLI = agyAuthTitle, "antigravity"
+	default:
+		return Approval{}, false
+	}
+	if isAgyProxyError(trimmed) {
+		return Approval{}, false
+	}
+	return Approval{
+		Title:        title,
+		TerminalOnly: true,
+		AuthCLI:      authCLI,
+		Question:     title + "\n\nComplete login in terminal.",
+		// Never copy OAuth URLs, device codes, or API key input onto the card.
+		Screen: "",
+	}, true
 }
 
 func screenAsks(screen string) bool {
@@ -660,30 +773,46 @@ func screenAsks(screen string) bool {
 }
 
 // visibleApproval reports a live dialog at the bottom of the screen. The agy
-// terms page requires terminal interaction. For other dialogs, an idle prompt
-// ("❯ Try …") over a status line is not one, and nor is a list or dialog the
-// agent printed in its reply, which has the input box below it:
+// terms page and post-choice CLI sign-in screens require terminal interaction.
+// For other dialogs, an idle prompt ("❯ Try …") over a status line is not one,
+// and nor is a list or dialog the agent printed in its reply, which has the
+// input box below it:
 //   - an empty prompt or the input box's footer under the menu rules it out;
 //   - numbered options need a key hint ("Enter to confirm · Esc to cancel")
 //     or exactly one selection cursor ("❯ 1. Yes");
 //   - unnumbered options need both.
 func visibleApproval(screen string) (Approval, bool) {
-	if agyTermsPage(screen) {
+	return visibleApprovalForKind(screen, "")
+}
+
+func visibleApprovalForKind(screen, kind string) (Approval, bool) {
+	nk := normalizeAuthKind(kind)
+	if (nk == "" || nk == "antigravity") && agyTermsPage(screen) {
 		return Approval{
 			Title:        agyTermsTitle,
+			paneKind:     kind,
 			TerminalOnly: true,
 			Question:     "Antigravity · " + agyTermsTitle + "\n\nReview the terms and any data-use options in the terminal, then select [Done] to continue.",
 			Screen:       tailLines(screen, 18),
 		}, true
 	}
+	if a, ok := terminalOnlyLoginApprovalForKind(screen, kind); ok {
+		a.paneKind = kind
+		return a, true
+	}
 	a := parseApproval(screen)
+	a.paneKind = kind
 	if len(a.Choices) < 2 || a.idleBelow || a.after > maxBelowMenu {
 		return a, false
 	}
+	visible := a.Hint != "" || a.cursors == 1
 	if a.Choices[0].Text == "" {
-		return a, a.Hint != "" && a.cursors == 1
+		visible = a.Hint != "" && a.cursors == 1
 	}
-	return a, a.Hint != "" || a.cursors == 1
+	if visible && isLoginApprovalMark(classifyApproval(a)) {
+		a.loginProxyError = isAgyProxyError(screen)
+	}
+	return a, visible
 }
 
 // maxBelowMenu: a live dialog has at most a footer or status line or two

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func routerGenLabel(hubID string, gen uint64) string {
@@ -208,6 +209,71 @@ func (sp *Super) closeRunningRouterPane(ctx context.Context, paneID string) erro
 	return err
 }
 
+// closeStuckLoginRouterPane resolves the Router's workspace and re-verifies
+// ownership, Router identity/generation, non-working/unchanged-session agent
+// state, and an independent uncoalesced live login screen read immediately
+// before closing the pane.
+func (sp *Super) closeStuckLoginRouterPane(ctx context.Context, observed liveAgent, launch cancelRouterLaunch, redraw map[string]time.Time) error {
+	paneID := observed.Pane
+	machine := machineOf(paneID)
+	all, err := sp.listRouterWorkspaces(ctx, machine)
+	if err != nil {
+		log.Printf("cancel router startup: list workspaces on %q: %v", machine, err)
+		return &cancelStartupError{status: 503, code: "machine_unreachable", msg: "无法确认目标电脑上的会话状态，请检查设备连接"}
+	}
+	lists, ok := all[machine]
+	if !ok {
+		return &cancelStartupError{status: 503, code: "machine_unreachable", msg: "无法确认目标电脑上的会话状态，请检查设备连接"}
+	}
+	p, ok := lists.panes[paneID]
+	if !ok {
+		return nil
+	}
+	ws := lists.workspaces[p.WorkspaceID]
+	if (observed.WorkspaceID != "" && ws.ID != observed.WorkspaceID) ||
+		(!isOwnRouterGenLabel(ws.Label, launch.hubID) &&
+			(ws.Label != routerLabel || !sp.isRouterAgent(lists.agents[paneID], launch.name, machine, sp.routerCwd(machine)))) {
+		return cancelRouterSessionChanged()
+	}
+	ag := lists.agents[paneID]
+	if !sp.isRouterAgent(ag, launch.name, machine, sp.routerCwd(machine)) ||
+		normalizeAuthKind(deref(ag.Agent)) != normalizeAuthKind(observed.Kind) {
+		return cancelRouterSessionChanged()
+	}
+	sess := strings.TrimSpace(workerAgentSession(ag))
+	if ag.AgentStatus == "working" || sess != strings.TrimSpace(observed.Session) {
+		return &cancelStartupError{status: 409, code: "not_login_prompt", msg: "Duomu 当前不在登录认证页，请使用重启或切换 Agent"}
+	}
+	rr, err := sp.s.herdr.ReadFresh(ctx, paneID, "detection", "text", 0)
+	if err != nil {
+		if notFound(err) {
+			return nil
+		}
+		return &cancelStartupError{status: 503, code: "screen_unreadable", msg: "无法读取终端屏幕，请稍后再试"}
+	}
+	ap, visible := visibleApprovalForKind(rr.Text, observed.Kind)
+	if !visible || !isLoginApprovalForKind(ap, observed.Kind) {
+		return &cancelStartupError{status: 409, code: "not_login_prompt", msg: "Duomu 当前不在登录认证页，请使用重启或切换 Agent"}
+	}
+	if _, submitted := redraw[askSig(ap)]; submitted {
+		return cancelRouterLoginSubmitted()
+	}
+	sp.mu.Lock()
+	identityOK := sp.cancelRouterIdentityCurrentLocked(launch, observed)
+	sp.mu.Unlock()
+	if !identityOK {
+		return cancelRouterSessionChanged()
+	}
+	closed, err := sp.closeRouterWorkspaceSafely(ctx, ws, lists.byWS[ws.ID], paneID)
+	if err != nil || !closed {
+		if err != nil {
+			log.Printf("cancel router startup: close %s: %v", paneID, err)
+		}
+		return &cancelStartupError{status: 500, code: "close_failed", msg: "未能关闭登录窗格，请稍后再试"}
+	}
+	return nil
+}
+
 func (sp *Super) closeOwnRouterWorkspaces(ctx context.Context, sourceMachine, knownPane string, machines ...string) {
 	all, err := sp.listRouterWorkspaces(ctx, machines...)
 	if err != nil {
@@ -222,7 +288,8 @@ func (sp *Super) closeOwnRouterWorkspaces(ctx context.Context, sourceMachine, kn
 			rt := sp.routerFallback
 			name := sp.routerAgentLocked()
 			sp.mu.Unlock()
-			if rt.Intent != nil && ws.Label == routerGenLabel(rt.HubInstanceID, rt.Intent.Gen) {
+			if (rt.Intent != nil && ws.Label == routerGenLabel(rt.HubInstanceID, rt.Intent.Gen)) ||
+				rt.retiredRecoveryWorkspace(ws) {
 				continue
 			}
 			cwd := sp.routerCwd(machine)

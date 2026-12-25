@@ -167,6 +167,7 @@
     "collie.blocked": ["等你确认", "Needs approval"],
     "collie.failed": ["出错了", "Error"],
     "collie.dreaming": ["在做梦…", "Dreaming…"],
+    "collie.startupCancelled": ["已暂停启动", "Startup paused"],
     "collie.background": ["后台处理中", "Working in background"],
     "collie.workersRunning": ["{n} 个 Agent 在跑", "{n} running"],
     "collie.workersActive": ["派出 {n} 个 Agent", "{n} spawned"],

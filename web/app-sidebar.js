@@ -716,7 +716,10 @@ duomuApp.register(function* (shared) {
     const r = shared.sup.router || {};
     const active = shared.sup.workers.filter((w) => !w.ended);
     const navSub = (0, shared.$)("#nav-duomu-sub");
-    const wantNavSub = [(0, shared.duomuStatus)(r.status, shared.quietRouterBackground(r)), (0, shared.activeWorkerSummary)(active)].filter(Boolean).join(" · ");
+    const routerSub = r.startup_cancelled && !r.alive
+      ? (globalThis.DuomuI18n?.t("collie.startupCancelled") ?? "已暂停启动")
+      : (0, shared.duomuStatus)(r.status, shared.quietRouterBackground(r));
+    const wantNavSub = [routerSub, (0, shared.activeWorkerSummary)(active)].filter(Boolean).join(" · ");
     if (navSub && navSub.textContent !== wantNavSub) navSub.textContent = wantNavSub;
     // The next time Duomu set itself to look again, under 自动化 where its
     // timers are: "明天 09:00 再看：复查 paper_df…".
@@ -731,7 +734,7 @@ duomuApp.register(function* (shared) {
       if (typeof autoSub.classList?.contains !== "function" || autoSub.classList.contains("follow") !== wantFollow) autoSub.classList.toggle("follow", wantFollow);
     }
     const navDot = (0, shared.$)("#nav-duomu-dot");
-    const wantDot = "dot " + (0, shared.duomuDot)(r.status);
+    const wantDot = "dot " + (r.startup_cancelled && !r.alive ? "asleep" : (0, shared.duomuDot)(r.status));
     if (navDot && navDot.className !== wantDot) navDot.className = wantDot;
     const pend = (0, shared.activePending)();
     const pendCount = pend.length;

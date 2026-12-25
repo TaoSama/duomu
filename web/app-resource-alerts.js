@@ -247,10 +247,13 @@ duomuApp.register(function* (shared) {
     }
   }
 
-  function buildFailoverView() {
+  function buildFailoverView(startupCancelledView) {
     const fallback = shared.sup?.router?.fallback;
     const recovery = globalThis.duomuRouterRecovery;
     if (!fallback || !recovery?.failoverBar) return { fallback: null, failoverView: null };
+    if (startupCancelledView && ["switching", "rotating_same_alias"].includes(fallback.phase)) {
+      return { fallback, failoverView: null };
+    }
     const view = recovery.failoverBar(fallback, { esc, ico: (n) => (0, shared.ico)(n), labels: agentLabels() });
     if (!view) return { fallback, failoverView: null };
     const localizedHint = fallback.reset_hint ? localize(fallback.reset_hint) : "";
@@ -260,6 +263,21 @@ duomuApp.register(function* (shared) {
       Object.assign(view, { hint, at });
     }
     return { fallback, failoverView: view };
+  }
+
+  function buildStartupCancelledView() {
+    const r = shared.sup?.router;
+    if (!r?.startup_cancelled || r.alive) return null;
+    return {
+      sev: "info",
+      icon: "",
+      title: tx("chat.startupPausedBar", "自动拉起已暂停"),
+      reason: "",
+      actions: [
+        `<button type="button" class="btn small ghost ta-biz" data-router-picker="recovery">${esc(tx("collie.menuSwitchAgent", "切换 Agent"))}</button>`,
+        `<button type="button" class="btn small primary" data-ta-router-restart>${esc(tx("chat.restartStartup", "重新启动"))}</button>`,
+      ],
+    };
   }
 
   function buildSSEView(sseDown) {
@@ -320,9 +338,20 @@ duomuApp.register(function* (shared) {
     const sseDown = Boolean(shared.sseDisconnected || shared.sup?.sse_disconnected);
     const sseUnstable = Boolean(sseDown || shared.sseTransportDown);
     const sseView = buildSSEView(sseDown);
-    const { fallback, failoverView } = buildFailoverView();
+    const startupCancelledView = buildStartupCancelledView();
+    const { fallback, failoverView } = buildFailoverView(startupCancelledView);
     const items = M
-      ? M.buildItems({ resourceAlerts: alerts, failover: fallback, failoverView, sseDisconnected: sseDown, sseView, localize, nowMs })
+      ? M.buildItems({
+        resourceAlerts: alerts,
+        failover: fallback,
+        failoverView,
+        startupCancelled: Boolean(startupCancelledView),
+        startupCancelledView,
+        sseDisconnected: sseDown,
+        sseView,
+        localize,
+        nowMs,
+      })
       : [];
 
     const isLiveAlerts = !sseUnstable && (
@@ -387,6 +416,21 @@ duomuApp.register(function* (shared) {
 
   const barEl = (0, shared.$)("#resource-alert-bar");
   barEl?.addEventListener("click", async (event) => {
+    const restartBtn = event.target.closest("[data-ta-router-restart]");
+    if (restartBtn) {
+      event.stopPropagation();
+      if (restartBtn.disabled || restartBtn.getAttribute("aria-busy") === "true") return;
+      (0, shared.busy)(restartBtn, true);
+      try {
+        await (0, shared.api)("/api/super/router/restart", { method: "POST", body: {} });
+      } catch (err) {
+        const i18n = globalThis.DuomuI18n;
+        (0, shared.toast)(i18n?.localizeServerError?.(err) ?? i18n?.localizeServerText?.(err.message) ?? err.message, "attn", err.toastOpts);
+      } finally {
+        (0, shared.busy)(restartBtn, false);
+      }
+      return;
+    }
     const reconnectBtn = event.target.closest("[data-ta-reconnect]");
     if (reconnectBtn) {
       event.stopPropagation();

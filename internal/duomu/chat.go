@@ -797,6 +797,8 @@ type agentSession struct {
 
 type agentDetail struct {
 	Agent                 *string       `json:"agent"`
+	PaneID                string        `json:"pane_id"`
+	WorkspaceID           string        `json:"workspace_id"`
 	Name                  string        `json:"name"`
 	Status                string        `json:"agent_status"`
 	Cwd                   *string       `json:"cwd"`
@@ -939,6 +941,7 @@ type Choice struct {
 type Approval struct {
 	Title           string           `json:"title"`
 	TerminalOnly    bool             `json:"terminal_only,omitempty"`
+	AuthCLI         string           `json:"auth_cli,omitempty"`
 	Question        string           `json:"question"`
 	Choices         []Choice         `json:"choices"`
 	Hint            string           `json:"hint,omitempty"`
@@ -947,6 +950,8 @@ type Approval struct {
 	Origin          *Quote           `json:"origin,omitempty"`
 	CommandBoundary string           `json:"command_boundary,omitempty"`
 	MessagePreview  *OutboundPreview `json:"message_preview,omitempty"`
+	paneKind        string           // CLI observed before this screen was read
+	loginProxyError bool             // the full screen shows a proxy failure
 	after           int              // lines of other text below the menu
 	cursors         int              // options marked with a selection cursor
 	width           int              // widest line on the captured screen, in terminal cells
@@ -1494,6 +1499,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 	}
 	for {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		observation := s.observeRouterLogin(id)
 		var info struct {
 			Agent agentDetail `json:"agent"`
 		}
@@ -1629,14 +1635,15 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 		} else if status == "blocked" {
 			// A read that fails (a slow link to the node) keeps the card on
 			// screen: dropping it would take it away and bring it back.
-			if text, e := s.herdr.ReadAsk(ctx, id); e == nil {
+			observation = observation.forAgent(info.Agent)
+			if text, e := s.readApprovalScreen(ctx, id, observation); e == nil {
 				if externalKinds[kind] == "agy" {
 					queuedAgy = agyQueuePreview(text)
 				}
-				a, asking := visibleApproval(text)
+				a, asking := visibleApprovalForKind(text, kind)
 				if asking {
 					sig := askSig(a)
-					a = s.presentApproval(a, id)
+					a = s.presentApproval(a, id, observation)
 					lastAsk, lastAskSig, askMisses = &a, sig, 0
 				} else if _, left := screenLeftDialog(kind, text); left {
 					askMisses++
@@ -1851,7 +1858,29 @@ func (s *Server) paneAsk(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"asking": false})
 		return
 	}
-	text, err := s.herdr.ReadAsk(r.Context(), id)
+	observation := s.observeRouterLogin(id)
+	var kind string
+	if observation.pane != "" {
+		var found struct {
+			Agent agentDetail `json:"agent"`
+		}
+		err := s.herdr.Call(r.Context(), "agent.get", map[string]any{"target": id}, &found)
+		if err == nil {
+			kind = deref(found.Agent.Agent)
+			observation = observation.forAgent(found.Agent)
+		} else {
+			observation = routerLoginObservation{}
+		}
+	}
+	if kind == "" {
+		pane, err := s.herdr.Pane(r.Context(), id)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		kind = deref(pane.Agent)
+	}
+	text, err := s.readApprovalScreen(r.Context(), id, observation)
 	if s.privateWorkbenchPane(id) {
 		writeJSON(w, 200, map[string]any{"asking": false})
 		return
@@ -1860,13 +1889,13 @@ func (s *Server) paneAsk(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	a, asking := visibleApproval(text)
+	a, asking := visibleApprovalForKind(text, kind)
 	if !asking {
 		writeJSON(w, 200, map[string]any{"asking": false})
 		return
 	}
 	sig := askSig(a)
-	a = s.presentApproval(a, id)
+	a = s.presentApproval(a, id, observation)
 	writeJSON(w, 200, map[string]any{"asking": true, "approval": a, "sig": sig})
 }
 

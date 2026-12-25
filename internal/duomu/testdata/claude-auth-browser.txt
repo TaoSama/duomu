@@ -1,0 +1,6 @@
+Browser didn't open? Use the URL below to sign in
+
+https://auth.example.test/claude/oauth?code_challenge=secret-challenge
+
+Paste code here if prompted > secret-auth-code-12345
+Press Esc to cancel

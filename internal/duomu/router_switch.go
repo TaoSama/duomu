@@ -121,6 +121,7 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 		target.restart, target.useSavedSettings = true, true
 	}
 	sourceAlive := alive
+	recovering := sp.routerStartupCancelled || sp.routerRecoveryRetryableLocked()
 	switch {
 	case sp.routerBusySendingLocked() || sp.handover != nil || sp.routerRestarting || sp.routerLaunching || sp.dream != nil || sp.st.Settings.Paused:
 		fail(http.StatusConflict, "Duomu 正在启动、交接或已暂停，请恢复或稍后再试")
@@ -131,19 +132,56 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 	case !sp.routerSwitchSourceLocked(target):
 		fail(http.StatusConflict, "启动设置已变更，请重试")
 		return
-	case sp.routerFallback.CascadeProbe || (sp.routerFallback.Intent != nil && sp.routerFallback.Intent.State != coldSwitchAwaitingReceipt):
+	case !recovering && (sp.routerFallback.CascadeProbe || (sp.routerFallback.Intent != nil && sp.routerFallback.Intent.State != coldSwitchAwaitingReceipt)):
 		fail(http.StatusConflict, "Duomu 正在切换通道，请稍后再试")
 		return
+	case recovering && (sp.routerFallback.PendingTail != nil || sp.routerFallback.CascadeProbe || (sp.routerFallback.Intent != nil && sp.routerFallback.Intent.State != coldSwitchAwaitingReceipt)):
+		if sp.routerFallback.PendingTail != nil || alive || target.awaitSource {
+			if err := sp.planRouterPrimaryRecoveryLocked(sp.routerSelectionSettingsLocked(target), a.Pane, a.Session); err != nil {
+				fail(http.StatusInternalServerError, err.Error())
+				return
+			}
+			sp.clearRouterStartupCancelledLocked()
+			sp.wakeRouterLoop()
+			writeJSON(w, http.StatusAccepted, map[string]bool{"handover": false, "waiting": false})
+			return
+		}
+		if err := sp.commitRouterFallbackLocked(sp.routerFallback.cleared()); err != nil {
+			fail(http.StatusInternalServerError, err.Error())
+			return
+		}
+		if err := sp.clearRouterRejectedLocked(); err != nil {
+			fail(http.StatusInternalServerError, err.Error())
+			return
+		}
+		sp.routerSwitch = nil
+		if err := sp.selectAgentLocked(target); err != nil {
+			fail(http.StatusInternalServerError, err.Error())
+			return
+		}
+		sp.clearRouterStartupCancelledLocked()
+		sp.routerLaunchAt = time.Time{}
+		sp.ensureRouterLocked(true, false)
+		writeJSON(w, http.StatusAccepted, map[string]bool{"handover": false, "waiting": false})
+		return
 	case sp.isFallbackExhaustedLocked():
-		if target.restart {
+		if target.restart && !recovering {
 			fail(http.StatusConflict, "主会话所有可用通道已耗尽，请先切换或恢复通道")
 			return
 		}
 		settings := sp.routerSelectionSettingsLocked(target)
-		if err := sp.planRouterPrimarySettingsLocked(settings, a.Pane, a.Session); err != nil {
-			fail(http.StatusInternalServerError, err.Error())
+		var planErr error
+		if recovering {
+			planErr = sp.planRouterPrimaryRecoveryLocked(settings, a.Pane, a.Session)
+		} else {
+			planErr = sp.planRouterPrimarySettingsLocked(settings, a.Pane, a.Session)
+		}
+		if planErr != nil {
+			fail(http.StatusInternalServerError, planErr.Error())
 			return
 		}
+		sp.clearRouterStartupCancelledLocked()
+		sp.wakeRouterLoop()
 		writeJSON(w, http.StatusAccepted, map[string]bool{"handover": false, "waiting": false})
 		return
 	case same && !target.useSavedSettings:
@@ -177,6 +215,7 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 			default:
 				target.pane, target.session, target.requestedAt = a.Pane, a.Session, cur.requestedAt
 				sp.routerSwitch = &target
+				sp.clearRouterStartupCancelledLocked()
 				sp.changed()
 			}
 		} else {
@@ -185,6 +224,7 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 			}
 			target.pane, target.session, target.requestedAt = a.Pane, a.Session, time.Now()
 			sp.routerSwitch = &target
+			sp.clearRouterStartupCancelledLocked()
 			sp.changed()
 		}
 	default:
@@ -193,6 +233,8 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 				fail(http.StatusInternalServerError, err.Error())
 				return
 			}
+			sp.clearRouterStartupCancelledLocked()
+			sp.wakeRouterLoop()
 			writeJSON(w, http.StatusAccepted, map[string]bool{"handover": false, "waiting": false})
 			return
 		}
@@ -205,6 +247,7 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 			fail(http.StatusInternalServerError, err.Error())
 			return
 		}
+		sp.clearRouterStartupCancelledLocked()
 		sp.routerLaunchAt = time.Time{}
 		sp.ensureRouterLocked(true, false)
 	}
@@ -217,7 +260,7 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 
 func (sp *Super) skipRouterHandoverLocked(a liveAgent) bool {
 	return (sp.hasActiveRouterTurnLocked() && (sp.routerTurn.Failed || len(sp.routerTurn.Rejected) > 0)) || sp.routerProblem == routerStalledProblem ||
-		((a.Status == "idle" || a.Status == "done") && a.Session == "")
+		((a.Status == "idle" || a.Status == "done" || a.Status == "blocked") && a.Session == "")
 }
 
 // A connected node gets the same grace as a missing worker. The hub's

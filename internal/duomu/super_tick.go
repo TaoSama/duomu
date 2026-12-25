@@ -82,8 +82,10 @@ func (sp *Super) agentList(ctx context.Context) ([]Agent, bool) {
 // byName is the named agents in list: Duomu's workers, and the Router as routerName.
 func (sp *Super) byName(list []Agent) map[string]liveAgent {
 	m := map[string]liveAgent{}
-	router := sp.routerAgent()
-	machine := sp.routerOn()
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	router := sp.routerAgentLocked()
+	machine := sp.routerOnLocked()
 	cwd := sp.routerCwd(machine)
 	for _, a := range list {
 		if a.Name == nil {
@@ -92,7 +94,7 @@ func (sp *Super) byName(list []Agent) map[string]liveAgent {
 		name := *a.Name
 		switch name {
 		case router:
-			if !sp.isRouterAgent(a, router, machine, cwd) {
+			if !sp.isRouterAgent(a, router, machine, cwd) || sp.routerRecoveryPaneExcludedLocked(a.PaneID, a.WorkspaceID) {
 				continue
 			}
 			name = routerName
@@ -162,6 +164,7 @@ func (sp *Super) tick(parent context.Context) {
 	sp.finishLaunchCleanup(ctx, answered)
 	sp.closeRetiredRouters(ctx, retired, list, answered)
 	live := sp.byName(list)
+	sp.closeRetiredRecoveryPanes(ctx, answered)
 	unconfirmed := sp.findAbandonedLaunchPanes(ctx, settled, live, answered)
 	sp.markCompacting(ctx, live)
 	now := sp.now()

@@ -169,10 +169,18 @@ func (sp *Super) recoverRouterTargetLocked(id string, entry *Entry) error {
 	}
 	next := rt.clone()
 	next.clearSameAlias()
+	var rows []*Entry
 	if entry != nil {
-		return sp.planRouterColdSwitchLocked(next, target, false, time.Time{}, snap.ActivePane, snap.ActiveSession, entry)
+		rows = append(rows, entry)
 	}
-	return sp.planRouterColdSwitchLocked(next, target, false, time.Time{}, snap.ActivePane, snap.ActiveSession)
+	if !sp.routerStartupCancelled {
+		return sp.planRouterColdSwitchLocked(next, target, false, time.Time{}, snap.ActivePane, snap.ActiveSession, rows...)
+	}
+	if err := sp.commitRouterColdSwitchSettingsLocked(next, target, false, time.Time{}, snap.ActivePane, snap.ActiveSession, nil, rows, nil, true); err != nil {
+		return err
+	}
+	sp.clearRouterStartupCancelledLocked()
+	return nil
 }
 
 func (s *Server) superProbeRouterFallback(w http.ResponseWriter, r *http.Request) {

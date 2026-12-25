@@ -148,10 +148,10 @@ func (sp *Super) planRouterColdSwitchLocked(next routerFallbackRuntime, target r
 }
 
 func (sp *Super) commitRouterColdSwitchLocked(next routerFallbackRuntime, target routerTargetRef, sameAlias bool, notBefore time.Time, oldPane, oldSession string, rejected []*Trigger, rows []*Entry) error {
-	return sp.commitRouterColdSwitchSettingsLocked(next, target, sameAlias, notBefore, oldPane, oldSession, rejected, rows, nil)
+	return sp.commitRouterColdSwitchSettingsLocked(next, target, sameAlias, notBefore, oldPane, oldSession, rejected, rows, nil, next.Intent != nil && next.Intent.Recovery && !next.Intent.Published)
 }
 
-func (sp *Super) commitRouterColdSwitchSettingsLocked(next routerFallbackRuntime, target routerTargetRef, sameAlias bool, notBefore time.Time, oldPane, oldSession string, rejected []*Trigger, rows []*Entry, settings *Settings) error {
+func (sp *Super) commitRouterColdSwitchSettingsLocked(next routerFallbackRuntime, target routerTargetRef, sameAlias bool, notBefore time.Time, oldPane, oldSession string, rejected []*Trigger, rows []*Entry, settings *Settings, recovery bool) error {
 	if err := sp.ensureRouterHubIDLocked(); err != nil {
 		return err
 	}
@@ -169,7 +169,7 @@ func (sp *Super) commitRouterColdSwitchSettingsLocked(next routerFallbackRuntime
 	next.Intent = &routerSwitchIntent{
 		Gen: next.SwitchGen, State: coldSwitchPlanned, Target: target, TargetSlotID: target.SlotID,
 		TargetActive: target.SlotID != "", SameAlias: sameAlias, OldPane: oldPane, OldSession: oldSession,
-		NotBefore: notBefore, UpdatedAt: now,
+		NotBefore: notBefore, UpdatedAt: now, Recovery: recovery,
 	}
 	if next.PendingTail == nil {
 		next.PendingTail = sp.newColdSwitchTailLocked(next.SwitchGen, now)
@@ -349,14 +349,23 @@ func (rt routerFallbackRuntime) cleared() routerFallbackRuntime {
 	return routerFallbackRuntime{
 		HubInstanceID: rt.HubInstanceID, SwitchGen: rt.SwitchGen + 1,
 		PreservedWorkspaces: rt.PreservedWorkspaces, PendingTail: rt.PendingTail,
+		RetiredRecoveryPanes: rt.retireInterruptedRecovery(),
 	}
 }
 
 func (sp *Super) planRouterPrimarySettingsLocked(settings Settings, pane, session string) error {
+	return sp.planRouterPrimaryLaunchLocked(settings, pane, session, false)
+}
+
+func (sp *Super) planRouterPrimaryRecoveryLocked(settings Settings, pane, session string) error {
+	return sp.planRouterPrimaryLaunchLocked(settings, pane, session, true)
+}
+
+func (sp *Super) planRouterPrimaryLaunchLocked(settings Settings, pane, session string, recovery bool) error {
 	next := sp.routerFallback.cleared()
 	next.SwitchGen = sp.routerFallback.SwitchGen
 	next.Primary = primaryRouterTarget(settings)
-	return sp.commitRouterColdSwitchSettingsLocked(next, next.Primary, false, time.Time{}, pane, session, nil, nil, &settings)
+	return sp.commitRouterColdSwitchSettingsLocked(next, next.Primary, false, time.Time{}, pane, session, nil, nil, &settings, recovery)
 }
 
 func (sp *Super) commitRouterPrimarySettingsLocked(settings Settings) error {

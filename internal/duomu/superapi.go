@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -119,6 +120,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/dream", s.superDream)
 	api("POST /api/super/router/restart", s.superRestartRouter)
 	api("POST /api/super/router/restart-with-handover", s.superRestartWithHandover)
+	api("POST /api/super/router/cancel-startup", s.superCancelRouterStartup)
 	api("POST /api/super/router/switch-agent", s.superSwitchAgent)
 	api("POST /api/super/conv/retry-channel", s.superConvRetryChannel)
 	s.routerFallbackRoutes(api)
@@ -359,6 +361,7 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 	wasPaused := sp.st.Settings.Paused
 	wasAutoApprove := sp.st.Settings.AutoApproveCommand
 	wasNotifyStash := sp.st.Settings.NotifyStash
+	wasStartupCancelled := sp.routerStartupCancelled
 	if body.Settings != nil {
 		ns := Settings{}
 		if err := json.Unmarshal(*body.Settings, &ns); err != nil {
@@ -479,14 +482,19 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		resetFallback := !primaryRouterTarget(prev).sameLaunch(primaryRouterTarget(ns)) ||
 			(prev.RouterFailover.Enabled && !ns.RouterFailover.Enabled)
 		rt := sp.routerFallback
-		if resetFallback && (rt.Phase != "" || rt.Intent != nil) &&
-			(sp.routerLaunching || sp.routerRestarting || sp.routerSwitch != nil || sp.handover != nil || sp.dream != nil ||
-				rt.CascadeProbe || (rt.Intent != nil && rt.Intent.State != coldSwitchAwaitingReceipt)) {
+		retryableRecovery := sp.routerRecoveryRetryableLocked()
+		recovering := sp.routerStartupCancelled || retryableRecovery
+		permissionsChanged := prev.AskPermissions != ns.AskPermissions
+		resetFallback = resetFallback || (retryableRecovery && permissionsChanged)
+		if ((resetFallback || permissionsChanged) && sp.routerRestarting) ||
+			(resetFallback && (rt.Phase != "" || rt.Intent != nil) &&
+				(sp.routerLaunching || sp.routerSwitch != nil || sp.handover != nil || sp.dream != nil ||
+					(!recovering && (rt.CascadeProbe || (rt.Intent != nil && rt.Intent.State != coldSwitchAwaitingReceipt))))) {
 			sp.mu.Unlock()
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "Duomu 正在切换或整理记忆，请稍后再试"})
 			return
 		}
-		if !slices.Equal(prev.RouterArgs, ns.RouterArgs) || prev.AskPermissions != ns.AskPermissions {
+		if !slices.Equal(prev.RouterArgs, ns.RouterArgs) || permissionsChanged {
 			// Older launch records lack these options. Use the saved values
 			// before the first edit until the next launch records fresh ones.
 			if launch := sp.routerLaunchLocked(); launch.Options == nil {
@@ -496,9 +504,15 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if resetFallback && (sp.isFallbackExhaustedLocked() || sp.routerFallback.PendingTail != nil) {
 			pane := sp.listedRouterPaneLocked()
-			if err := sp.planRouterPrimarySettingsLocked(ns, pane, sp.routerQuotaSessionLocked(pane)); err != nil {
+			var planErr error
+			if recovering {
+				planErr = sp.planRouterPrimaryRecoveryLocked(ns, pane, sp.routerQuotaSessionLocked(pane))
+			} else {
+				planErr = sp.planRouterPrimarySettingsLocked(ns, pane, sp.routerQuotaSessionLocked(pane))
+			}
+			if planErr != nil {
 				sp.mu.Unlock()
-				queuedWriteError(w, err)
+				queuedWriteError(w, planErr)
 				return
 			}
 		} else if resetFallback {
@@ -517,6 +531,12 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		} else {
 			sp.st.Settings = ns
 		}
+		if resetFallback {
+			sp.clearRouterStartupCancelledLocked()
+			sp.routerProblem = ""
+		} else if permissionsChanged {
+			sp.advanceRouterLaunchGenLocked()
+		}
 		sp.invalidateRouterPrimaryProbeLocked()
 		sp.syncNotifyStashSettingsLocked(ns.NotifyStash)
 	}
@@ -532,10 +552,11 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 	sp.changed()
 	settings, policies := cloneSettings(sp.st.Settings), clonePolicies(sp.st.Policies)
 	unpaused := wasPaused && !settings.Paused
+	startupResumed := wasStartupCancelled && !sp.routerStartupCancelled
 	autoApproveOn := !wasAutoApprove && settings.AutoApproveCommand && !settings.Paused
 	releaseStash := wasNotifyStash && !settings.NotifyStash
 	sp.mu.Unlock()
-	if unpaused || autoApproveOn || releaseStash {
+	if unpaused || startupResumed || autoApproveOn || releaseStash {
 		sp.wakeRouterLoop()
 	}
 
@@ -556,10 +577,51 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) superRestartRouter(w http.ResponseWriter, r *http.Request) {
 	if err := s.sup.RestartRouter(r.Context()); err != nil {
+		var ce *cancelStartupError
+		if errors.As(err, &ce) {
+			writeJSON(w, ce.status, map[string]string{"error": ce.msg, "code": ce.code})
+			return
+		}
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, 202, map[string]any{"ok": true})
+}
+
+func (s *Server) superCancelRouterStartup(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		PaneID string `json:"pane_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "请求格式无效",
+			"code":  "invalid_request",
+		})
+		return
+	}
+	if err := s.sup.CancelRouterStartup(r.Context(), body.PaneID); err != nil {
+		status := http.StatusInternalServerError
+		code := "close_failed"
+		msg := "未能关闭登录窗格，请稍后再试"
+		var ce *cancelStartupError
+		if errors.As(err, &ce) {
+			status = ce.status
+			if ce.code != "" {
+				code = ce.code
+			}
+			if ce.msg != "" {
+				msg = ce.msg
+			}
+		} else {
+			log.Printf("cancel router startup: %v", err)
+		}
+		writeJSON(w, status, map[string]string{
+			"error": msg,
+			"code":  code,
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) machineByName(n string) string {

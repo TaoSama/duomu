@@ -164,6 +164,8 @@
     resourceAlerts = [],
     failover = null,
     failoverView = null,
+    startupCancelled = false,
+    startupCancelledView = null,
     sseDisconnected = false,
     sseView = null,
     localize = (s) => s,
@@ -251,6 +253,37 @@
         signature: failoverSignature(failover, sev),
         baseSignature: failoverBaseSignature(failover, sev),
         raw: failover,
+      });
+    }
+
+    if (startupCancelled && startupCancelledView) {
+      const sev = normalizeSeverity(startupCancelledView.sev || "info");
+      const icon = Object.prototype.hasOwnProperty.call(startupCancelledView, "icon")
+        ? startupCancelledView.icon
+        : SEV_ICON[sev];
+      const sig = JSON.stringify(["sc", sev, startupCancelledView.title || ""]);
+      items.push({
+        id: "router:startup_cancelled",
+        source: "startup_cancelled",
+        sev,
+        rank: SEV_RANK[sev],
+        icon,
+        order: order++,
+        title: startupCancelledView.title || "",
+        reason: startupCancelledView.reason || "",
+        titleAttr: "",
+        muted: false,
+        mutedUntil: "",
+        canMute: false,
+        canSnooze: false,
+        canDismiss: false,
+        dismissId: "",
+        kind: "router_startup_cancelled",
+        machineId: "",
+        actions: Array.isArray(startupCancelledView.actions) ? startupCancelledView.actions.filter(Boolean) : [],
+        signature: sig,
+        baseSignature: sig,
+        raw: startupCancelledView,
       });
     }
 
@@ -363,7 +396,7 @@
 
     if (isLiveAlerts && !sseDown) {
       for (const id of new Set([...seenActiveIds, ...Object.keys(nextMap)])) {
-        if (id === "router:failover" || id === "sse:disconnected" || activeIds.has(id)) continue;
+        if (id === "router:failover" || id === "router:startup_cancelled" || id === "sse:disconnected" || activeIds.has(id)) continue;
         seenActiveIds.delete(id);
         if (Object.prototype.hasOwnProperty.call(nextMap, id)) {
           nextMap = unsnoozeItem(nextMap, id);
@@ -371,7 +404,7 @@
         }
       }
       for (const id of activeIds) {
-        if (id !== "router:failover" && id !== "sse:disconnected") seenActiveIds.add(id);
+        if (id !== "router:failover" && id !== "router:startup_cancelled" && id !== "sse:disconnected") seenActiveIds.add(id);
       }
     }
     if (isLiveFallback && !sseDown) {
@@ -429,7 +462,7 @@
   function rowActionsHTML(item, ctx) {
     if (ctx.inlineSnoozeId === item.id) return inlineSnoozeHTML(item, ctx);
     const { esc, ico, tx } = ctx;
-    const bizActions = item.source === "failover" || item.source === "sse"
+    const bizActions = item.source === "failover" || item.source === "sse" || item.source === "startup_cancelled"
       ? (item.actions || []).join("")
       : resourceActionsHTML(item, ctx);
     const muteTitle = item.muted
@@ -442,7 +475,9 @@
       ? `<button type="button" class="icon-btn ta-icon-act${item.muted ? " is-muted" : ""}" data-resource-mute="${esc(item.id)}"${item.muted ? " disabled" : ""} aria-label="${esc(muteAria)}" title="${esc(muteTitle)}">${ico(item.muted ? "bell-off" : "bell")}</button>`
       : "";
     const snoozeAria = esc(tx("alert.snoozeAria", "暂隐显示：{summary}", { summary: item.title }));
-    const snoozeBtn = `<button type="button" class="btn small ghost ta-snooze-btn" data-ta-snooze-open="${esc(item.id)}" aria-expanded="false" aria-label="${snoozeAria}">${ico("clock")}<span>${esc(tx("alert.snooze", "暂隐"))}</span></button>`;
+    const snoozeBtn = item.canSnooze === false
+      ? ""
+      : `<button type="button" class="btn small ghost ta-snooze-btn" data-ta-snooze-open="${esc(item.id)}" aria-expanded="false" aria-label="${snoozeAria}">${ico("clock")}<span>${esc(tx("alert.snooze", "暂隐"))}</span></button>`;
     const dismissTitle = item.source === "failover"
       ? tx("alert.dismissNotice", "关闭提示")
       : tx("alert.dismiss", "关闭告警");
@@ -462,9 +497,10 @@
       : "";
     const reasonHTML = item.reason ? `<span class="ta-reason">${esc(item.reason)}</span>` : "";
     const titleAttr = item.titleAttr ? ` title="${esc(item.titleAttr)}"` : "";
+    const iconHTML = item.icon ? ico(item.icon, "ta-ico") : "";
     return `<div class="ta-row" data-sev="${esc(item.sev)}" data-alert-id="${esc(item.id)}" data-alert-source="${esc(item.source)}">
       <div class="ta-main"${titleAttr}>
-        ${ico(item.icon, "ta-ico")}
+        ${iconHTML}
         <div class="ta-text"><strong class="ta-title">${esc(item.title)}</strong>${reasonHTML}${mutedBadge}</div>
       </div>
       <div class="ta-acts">${rowActionsHTML(item, ctx)}</div>

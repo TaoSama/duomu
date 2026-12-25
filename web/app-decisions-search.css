@@ -99,14 +99,30 @@
 .choice .hint { font-size: var(--fs-tiny); color: var(--t-meta); }
 .choice.current .n { background: var(--fg); border-color: var(--fg); color: var(--bg); }
 .choice.current .l { font-weight: var(--fw-medium); }
-.ask-keys { display: flex; gap: 6px; padding: 10px 12px; border-top: var(--bw) solid var(--line); background: var(--bg-2); }
+.ask-keys { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 10px 12px; border-top: var(--bw) solid var(--line); background: var(--bg-2); }
 .ask-keys button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   height: 32px; min-width: 40px; padding: 0 12px; border-radius: var(--btn-radius); border: var(--bw) solid var(--line-2);
-  background: var(--bg); font-size: var(--fs-meta); color: var(--t-secondary);
+  background: var(--bg); font-size: var(--fs-meta); font-weight: var(--fw-medium); color: var(--t-secondary); white-space: nowrap;
 }
 .ask-keys button.go { margin-left: auto; background: var(--fg); border-color: var(--fg); color: var(--bg); font-weight: var(--fw-medium); }
 .ask-keys button:hover { color: var(--fg); }
 .ask-keys button.go:hover { color: var(--bg); opacity: .9; }
+.ask-keys button.danger {
+  color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--bg));
+}
+.ask-keys button.danger:hover {
+  background: color-mix(in srgb, var(--danger) 8%, var(--bg)); border-color: var(--danger); color: var(--danger);
+}
+.ask-keys button[aria-busy="true"] { pointer-events: none; opacity: .78; }
+.ask-keys button[aria-busy="true"]::before {
+  content: ""; width: 11px; height: 11px; border-radius: 50%;
+  border: 1.5px solid currentColor; border-right-color: transparent;
+  animation: spin .8s linear infinite; flex: none;
+}
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .ask-keys button.danger { min-height: 44px; padding: 0 14px; }
+}
 
 /* attention cards in the Duomu conversation */
 .needs { display: grid; gap: 8px; }
@@ -164,6 +180,12 @@
   --ta-border: color-mix(in srgb, var(--info) 20%, var(--line));
 }
 .ta-row[data-sev="info"] .ta-title { font-weight: var(--fw-medium); color: var(--fg); }
+.ta-row[data-alert-source="startup_cancelled"] {
+  --ta-color: var(--t-secondary);
+  --ta-bg: var(--bg-2);
+  --ta-border: var(--line);
+}
+.ta-row[data-alert-source="startup_cancelled"] .ta-title { font-weight: var(--fw-medium); color: var(--fg); }
 
 .ta-main { display: flex; align-items: center; gap: 8px; flex: 1 1 240px; min-width: 0; }
 .ta-ico { width: 15px; height: 15px; flex: none; color: var(--ta-color); }
@@ -188,6 +210,8 @@
 .ta-acts .btn.ghost.ta-biz { color: var(--ta-color); }
 .ta-row[data-sev="info"] .ta-acts .btn.ghost.ta-biz { color: var(--fg); }
 .ta-row[data-sev="info"] .ta-acts .btn.ghost.ta-biz:hover { background: color-mix(in srgb, var(--info) 10%, var(--bg)); color: var(--info); }
+.ta-row[data-alert-source="startup_cancelled"] .ta-acts .btn.ghost.ta-biz { color: var(--t-secondary); }
+.ta-row[data-alert-source="startup_cancelled"] .ta-acts .btn.ghost.ta-biz:hover { background: var(--bg-3); color: var(--fg); }
 .ta-row[data-sev="warn"] .ta-acts .btn.ghost.ta-biz:hover { background: color-mix(in srgb, var(--attn) 12%, var(--bg)); }
 .ta-row[data-sev="error"] .ta-acts .btn.ghost.ta-biz:hover,
 .ta-row[data-sev="fatal"] .ta-acts .btn.ghost.ta-biz:hover { background: color-mix(in srgb, var(--danger) 10%, var(--bg)); }
