@@ -348,9 +348,6 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		kbEvent = &ev
 	}
 	store.convs[id] = &c
-	if !in.Updated && !in.fromYou() && in.Live && time.Since(in.At) < extFresh {
-		store.noteIncomingUnreadLocked(id, in.AtMe)
-	}
 	// differs alone decides the SSE update: a candidate turning muted/folded
 	// (candidate now false) still needs a frame to leave the pending bar.
 	pendingMaybe = larkPendingMaybeDiffers(prevSnapshot, &c)

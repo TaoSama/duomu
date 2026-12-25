@@ -548,6 +548,7 @@ def decode(U, raw, chat=""):
                 from_id=raw.get("fromId"), chat_id=raw.get("chatId") or raw.get("channelId") or chat,
                 root_id=raw.get("rootId"), parent_id=raw.get("parentId"), thread_id=raw.get("threadId"),
                 thread_message_type=raw.get("threadMessageType"), position=raw.get("position"), cid=raw.get("cid"),
-                create_time=raw.get("createTime"), update_time=raw.get("updateTime"),
+                badge_count=raw.get("badgeCount"),
+                is_badged=raw.get("isBadged"), create_time=raw.get("createTime"), update_time=raw.get("updateTime"),
                 content=summary, content_data=data,
                 url_previews=raw.get("urlPreviewHangPointMap") or {})
