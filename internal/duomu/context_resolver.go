@@ -268,13 +268,17 @@ func (r *ContextResolver) Resolve(ctx context.Context, q ContextQuery) (ContextW
 	}
 
 	// Priority 1: source context attached on channel.receive.
+	topicUnavailable := q.Scope == ScopeTopic && q.SuppliedUnavailable
+	var suppliedTimeline ContextWindow
 	if len(q.Supplied) > 0 {
 		win, ok := resolveSuppliedContext(q, isBlocked, maxMsgs, maxChars, rowRunes, tlMaxMsgs, tlMaxChars, tlRowRunes)
 		if ok {
-			if q.SuppliedHasMore {
-				win.HasMore = true
+			if !topicUnavailable || len(win.Items) > 0 {
+				win.HasMore = win.HasMore || q.SuppliedHasMore
+				return win, nil
 			}
-			return win, nil
+			// The group timeline succeeded. Resolve only the missing topic locally.
+			suppliedTimeline = win
 		}
 	}
 
@@ -298,18 +302,37 @@ func (r *ContextResolver) Resolve(ctx context.Context, q ContextQuery) (ContextW
 
 	// Priority 3: local ext_msgs fallback.
 	unavailable := liveUnavailable || q.SuppliedUnavailable
-	if q.SkipLocal || r == nil || r.ext == nil || r.ext.store == nil || convID == "" {
-		if unavailable {
-			return ContextWindow{Source: contextSourceUnavailable}, nil
+	finishLocal := func(win ContextWindow) ContextWindow {
+		if len(suppliedTimeline.Timeline) > 0 {
+			primaryIDs := make(map[string]bool, len(win.Items))
+			for _, item := range win.Items {
+				primaryIDs[item.ID] = true
+				primaryIDs[item.SourceID] = true
+			}
+			win.Timeline = filterContextWindowExcludes(suppliedTimeline, nil, primaryIDs).Timeline
+			win.HasMore = win.HasMore || suppliedTimeline.HasMore
+			win.Truncated = win.Truncated || suppliedTimeline.Truncated
 		}
-		return ContextWindow{Source: contextSourceLocal}, nil
+		win.HasMore = win.HasMore || q.SuppliedHasMore
+		if topicUnavailable && len(win.Items) == 0 {
+			win.Source = contextSourceUnavailable
+			// The group timeline cursor cannot indicate older topic history.
+			win.HasMore = false
+		} else if unavailable && len(win.Items) == 0 && len(win.Timeline) == 0 {
+			win.Source = contextSourceUnavailable
+		}
+		return win
+	}
+	if q.SkipLocal || r == nil || r.ext == nil || r.ext.store == nil || convID == "" {
+		return finishLocal(ContextWindow{Source: contextSourceLocal}), nil
 	}
 	if rctx.Err() != nil {
 		if unavailable {
-			return ContextWindow{Source: contextSourceUnavailable}, nil
+			return finishLocal(ContextWindow{Source: contextSourceLocal}), nil
 		}
 		return ContextWindow{}, rctx.Err()
 	}
+
 	if liveUnavailable {
 		// Re-check recalls after a failed live RPC in case a recall committed
 		// while waiting on the extension.
@@ -323,6 +346,9 @@ func (r *ContextResolver) Resolve(ctx context.Context, q ContextQuery) (ContextW
 		isBlocked = makeBlocked(recalled)
 	}
 
+	if len(suppliedTimeline.Timeline) > 0 {
+		q.IncludeTimeline = false
+	}
 	since := localSinceForQuery(q, topicGroup, primaryMinTime, tlMinTime)
 	localMsgs, err := r.ext.store.readMsgsUntilContext(rctx, convID, localSinceQuery(since), q.AnchorAt)
 	if err != nil {
@@ -345,13 +371,7 @@ func (r *ContextResolver) Resolve(ctx context.Context, q ContextQuery) (ContextW
 			}
 		}
 	}
-	if q.SuppliedHasMore && (len(win.Items) > 0 || len(win.Timeline) > 0) {
-		win.HasMore = true
-	}
-	if len(win.Items) == 0 && len(win.Timeline) == 0 && unavailable {
-		win.Source = contextSourceUnavailable
-	}
-	return win, nil
+	return finishLocal(win), nil
 }
 
 func localSinceQuery(minAt time.Time) time.Time {
