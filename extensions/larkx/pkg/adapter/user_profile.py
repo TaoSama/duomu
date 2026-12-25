@@ -342,7 +342,7 @@ def _finalize_signature_parts(out, raw_signature, parts):
             # Unresolved cloud doc link keeps original text; only keep as structured if other parts need it.
             _append_signature_part(cleaned, entry)
             continue
-        if len(entry) > 1 or miaobi_url or doc_url:
+        if len(entry) > 1 or miaobi_url or doc_url or item.get("_markdown"):
             structured = True
         _append_signature_part(cleaned, entry)
     if structured and cleaned:
@@ -386,7 +386,7 @@ def add_signature(out, raw, *, include_docs=False):
         if not target and scheme in ("http", "https", "mailto"):
             continue
         add_plain(signature[end:match.start()])
-        part = {"text": label}
+        part = {"text": label, "_markdown": True}
         if target:
             part["url"] = target
         _append_signature_part(parts, part)
@@ -619,6 +619,30 @@ def _put_weak(cache, key, value, *, ttl=None, keep_if=None):
         cache.put(key, value, ttl=ttl)
 
 
+class _EnrichGate:
+    """Atomic timeout/session write guard for one signature enrichment pass."""
+
+    def __init__(self, check_active):
+        self._lock = threading.Lock()
+        self._cancelled = False
+        self._check_active = check_active
+
+    def cancel(self):
+        with self._lock:
+            self._cancelled = True
+
+    def is_cancelled(self):
+        with self._lock:
+            return self._cancelled
+
+    def run_write(self, fn):
+        with self._lock:
+            if self._cancelled or not self._check_active():
+                return False
+            fn()
+            return True
+
+
 class ProfileAction:
     def __init__(self, inbox):
         self.inbox = inbox
@@ -693,8 +717,8 @@ class ProfileAction:
         ck = link_preview._cache_key(url, preview_locale)
         return (prefix, ck) if prefix is not None else ck
 
-    def _lookup_doc_metas(self, client, scope, urls, preview_locale, doc_cache, previews, key_prefix, deadline, timed_out):
-        if timed_out.is_set() or not self._session_active(client, scope, previews=previews):
+    def _lookup_doc_metas(self, client, scope, urls, preview_locale, doc_cache, previews, key_prefix, deadline, gate):
+        if gate.is_cancelled() or not self._session_active(client, scope, previews=previews):
             return
         remaining = max(0.05, deadline - time.monotonic())
         token = PROFILE_ENRICH_TIMEOUT.set(remaining)
@@ -702,15 +726,15 @@ class ProfileAction:
             resp = client.api("docs.PullDocByURLsRequest", {"urls": urls}) or {}
         except Exception as exc:
             log.debug("profile doc lookup failed: %s", type(exc).__name__)
-            if timed_out.is_set() or not self._session_active(client, scope, previews=previews):
-                return
             for u in urls:
-                _put_weak(doc_cache, self._doc_cache_key(key_prefix, u, preview_locale), {},
-                          ttl=SIGNATURE_ENRICH_MISS_TTL, keep_if=_has_doc_title)
+                ck = self._doc_cache_key(key_prefix, u, preview_locale)
+                if not gate.run_write(lambda ck=ck: _put_weak(
+                        doc_cache, ck, {}, ttl=SIGNATURE_ENRICH_MISS_TTL, keep_if=_has_doc_title)):
+                    return
             return
         finally:
             PROFILE_ENRICH_TIMEOUT.reset(token)
-        if timed_out.is_set() or not self._session_active(client, scope, previews=previews):
+        if gate.is_cancelled() or not self._session_active(client, scope, previews=previews):
             return
         resolved = set()
         for u, doc_obj in dictionary(resp.get("docs")).items():
@@ -719,29 +743,37 @@ class ProfileAction:
                 info = link_preview._parse_doc_entry(doc_obj, base)
                 ck = self._doc_cache_key(key_prefix, u, preview_locale)
                 if _has_doc_title(info):
-                    doc_cache.put(ck, info)
+                    ok = gate.run_write(lambda ck=ck, info=info: doc_cache.put(ck, info))
                 else:
-                    _put_weak(doc_cache, ck, info, keep_if=_has_doc_title)
+                    ok = gate.run_write(lambda ck=ck, info=info: _put_weak(doc_cache, ck, info, keep_if=_has_doc_title))
+                if not ok:
+                    return
                 resolved.add(ck)
         for u in list(resp.get("noPermUrls") or []) + list(resp.get("noPermUrlsV2") or []):
             base = link_preview.classify_url(u)
             ck = self._doc_cache_key(key_prefix, u, preview_locale)
             if base and ck not in resolved:
-                _put_weak(doc_cache, ck, dict(base, no_perm=True), keep_if=_has_doc_title)
+                if not gate.run_write(lambda ck=ck, base=base: _put_weak(
+                        doc_cache, ck, dict(base, no_perm=True), keep_if=_has_doc_title)):
+                    return
                 resolved.add(ck)
         for u in list(resp.get("deletedUrlsV2") or []):
             base = link_preview.classify_url(u)
             ck = self._doc_cache_key(key_prefix, u, preview_locale)
             if base and ck not in resolved:
-                _put_weak(doc_cache, ck, dict(base, deleted=True), keep_if=_has_doc_title)
+                if not gate.run_write(lambda ck=ck, base=base: _put_weak(
+                        doc_cache, ck, dict(base, deleted=True), keep_if=_has_doc_title)):
+                    return
                 resolved.add(ck)
         for u in urls:
             ck = self._doc_cache_key(key_prefix, u, preview_locale)
             if ck not in resolved:
-                _put_weak(doc_cache, ck, {}, ttl=SIGNATURE_ENRICH_MISS_TTL, keep_if=_has_doc_title)
+                if not gate.run_write(lambda ck=ck: _put_weak(
+                        doc_cache, ck, {}, ttl=SIGNATURE_ENRICH_MISS_TTL, keep_if=_has_doc_title)):
+                    return
 
-    def _lookup_miaobi_icons(self, client, scope, key_urls, preview_locale, region_name, deadline, timed_out):
-        if timed_out.is_set() or not self._session_active(client, scope):
+    def _lookup_miaobi_icons(self, client, scope, key_urls, preview_locale, region_name, deadline, gate):
+        if gate.is_cancelled() or not self._session_active(client, scope):
             return
         urls = list(dict.fromkeys(u for _, u in key_urls))
         remaining = max(0.05, deadline - time.monotonic())
@@ -755,7 +787,7 @@ class ProfileAction:
             resp = {}
         finally:
             PROFILE_ENRICH_TIMEOUT.reset(token)
-        if timed_out.is_set() or not self._session_active(client, scope):
+        if gate.is_cancelled() or not self._session_active(client, scope):
             return
         results = dictionary(resp.get("previewResultMap"))
         entities = dictionary(resp.get("previewEntityMap"))
@@ -763,9 +795,12 @@ class ProfileAction:
             ck = (scope, icon_key, preview_locale)
             resolved = _extract_preview_icon(results.get(u), entities.get(u), region_name)
             if resolved:
-                self._icon_cache.put(ck, resolved)
+                ok = gate.run_write(lambda ck=ck, resolved=resolved: self._icon_cache.put(ck, resolved))
             else:
-                _put_weak(self._icon_cache, ck, {}, ttl=SIGNATURE_ENRICH_MISS_TTL, keep_if=_has_icon_data)
+                ok = gate.run_write(lambda ck=ck: _put_weak(
+                    self._icon_cache, ck, {}, ttl=SIGNATURE_ENRICH_MISS_TTL, keep_if=_has_icon_data))
+            if not ok:
+                return
 
     def _enrich_signature(self, out, client, locale):
         from lark_conversations import FEISHU_CUSTOM_EMOJI
@@ -802,27 +837,27 @@ class ProfileAction:
         if callable(api) and (missing_docs or missing_icons):
             budget = max(0.0, float(SIGNATURE_ENRICH_TIMEOUT))
             deadline = time.monotonic() + budget
-            timed_out = threading.Event()
+            gate = _EnrichGate(lambda: self._session_active(client, scope, previews=previews))
             tasks = []
             if missing_docs:
                 tasks.append((
                     self._lookup_doc_metas,
-                    (client, scope, missing_docs, preview_locale, doc_cache, previews, doc_key_prefix, deadline, timed_out),
+                    (client, scope, missing_docs, preview_locale, doc_cache, previews, doc_key_prefix, deadline, gate),
                 ))
             if missing_icons:
                 tasks.append((
                     self._lookup_miaobi_icons,
-                    (client, scope, missing_icons, preview_locale, region_name, deadline, timed_out),
+                    (client, scope, missing_icons, preview_locale, region_name, deadline, gate),
                 ))
             pool = ThreadPoolExecutor(max_workers=len(tasks))
             try:
                 futures = [pool.submit(contextvars.copy_context().run, fn, *args) for fn, args in tasks]
                 _, not_done = wait(futures, timeout=max(0.0, deadline - time.monotonic()))
-                if not_done:
-                    timed_out.set()
-                    for fut in not_done:
-                        fut.cancel()
+                gate.cancel()
+                for fut in not_done:
+                    fut.cancel()
             finally:
+                gate.cancel()
                 pool.shutdown(wait=False, cancel_futures=True)
 
         if not self._session_active(client, scope, previews=previews):

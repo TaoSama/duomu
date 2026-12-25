@@ -811,3 +811,201 @@ class ProfileLayoutTest(unittest.TestCase):
         self.assertIsNotNone(cached)
         self.assertEqual(cached.get("title"), "并发成功文档标题",
                          "late concurrent failure must not overwrite cached doc title")
+
+    def test_late_enrichment_workers_cannot_write_cache_after_timeout_degrade(self):
+        import link_preview
+        import threading
+        import user_profile
+
+        doc_url = "https://example.feishu.cn/docx/LateWriteDoc"
+        t2 = self._encode_b62("迟到图标")
+        miaobi_url = f"https://magic.solutionsuite.cn/r?k=img_v3_02e1_late&t2={t2}&u=https%3A%2F%2Fexample.invalid%2Flate"
+        profile_reply = {
+            "chatter": {"id": "41", "name": "示例甲", "description": f"{miaobi_url} | {doc_url}"},
+            "profile": {"userInfo": {"showDescription": True}},
+        }
+
+        doc_started = threading.Event()
+        icon_started = threading.Event()
+        release_rpc = threading.Event()
+        doc_entered_put = threading.Event()
+        allow_doc_put = threading.Event()
+
+        class HookedCache(link_preview.LinkCache):
+            def put(self, key, value, *, ttl=None):
+                doc_entered_put.set()
+                allow_doc_put.wait(timeout=2.0)
+                return super().put(key, value, ttl=ttl)
+
+        def delayed_api(method, _data):
+            if method == "docs.PullDocByURLsRequest":
+                doc_started.set()
+                release_rpc.wait(timeout=2.0)
+                return {"docs": {doc_url: {"name": "超时后迟到标题"}}}
+            if method == "url_preview.GetTempPreviewByBatchRequest":
+                icon_started.set()
+                release_rpc.wait(timeout=2.0)
+                return {
+                    "previewResultMap": {
+                        miaobi_url: {"previewEntityV2": {"icon": {"udIcon": {"unicode": "1f525"}}}}
+                    }
+                }
+            return {}
+
+        client = SimpleNamespace(
+            auth=SimpleNamespace(user_id="11", region=SimpleNamespace(name="feishu", locale="zh_CN")),
+            api=delayed_api,
+        )
+        shared_cache = HookedCache()
+        adapter = SimpleNamespace(client=client, _link_previews=SimpleNamespace(client=client, cache=shared_cache))
+        inbox = SimpleNamespace(adapter=adapter)
+        action = ProfileAction(inbox)
+
+        # Case 1: RPC paused until AFTER timeout degrade; late results must not write doc or icon cache.
+        allow_doc_put.set()
+        with patch.object(user_profile, "SIGNATURE_ENRICH_TIMEOUT", 0.15):
+            with patch.object(lark_inbox, "_request", return_value=profile_reply):
+                degraded = action._fetch_layout("41", "zh_cn", new_layout=True)
+        self.assertTrue(doc_started.is_set() and icon_started.is_set())
+        self.assertEqual(degraded["signature_parts"][0]["text"], "迟到图标")
+        self.assertEqual(degraded["signature_parts"][2]["text"], doc_url)
+        release_rpc.set()
+        # Give background worker threads a brief moment to finish unwinding.
+        import time
+        time.sleep(0.1)
+        self.assertIsNone(shared_cache.get(link_preview._cache_key(doc_url, "zh_CN")),
+                          "late doc worker after timeout must not write doc cache")
+        self.assertIsNone(action._icon_cache.get((action._scope, "img_v3_02e1_late", "zh_CN")),
+                          "late icon worker after timeout must not write icon cache")
+
+        # Case 2: TOCTOU window — worker passes initial timed_out check, pauses right before cache write
+        # while timeout degrades, then resumes; atomic write gate must prevent late cache pollution.
+        doc_url2 = "https://example.feishu.cn/docx/LateWriteToctouDoc"
+        profile_reply2 = {
+            "chatter": {"id": "41", "name": "示例甲", "description": doc_url2},
+            "profile": {"userInfo": {"showDescription": True}},
+        }
+        orig_parse = link_preview._parse_doc_entry
+        entered_parse = threading.Event()
+        release_parse = threading.Event()
+
+        def slow_parse(doc_obj, base):
+            entered_parse.set()
+            release_parse.wait(timeout=2.0)
+            return orig_parse(doc_obj, base)
+
+        client2 = SimpleNamespace(
+            auth=SimpleNamespace(user_id="11", region=SimpleNamespace(name="feishu", locale="zh_CN")),
+            api=lambda m, _d: {"docs": {doc_url2: {"name": "窗口期迟到标题"}}} if m == "docs.PullDocByURLsRequest" else {},
+        )
+        shared_cache2 = link_preview.LinkCache()
+        adapter2 = SimpleNamespace(client=client2, _link_previews=SimpleNamespace(client=client2, cache=shared_cache2))
+        action2 = ProfileAction(SimpleNamespace(adapter=adapter2))
+        with patch.object(user_profile, "SIGNATURE_ENRICH_TIMEOUT", 0.15), \
+             patch.object(link_preview, "_parse_doc_entry", side_effect=slow_parse), \
+             patch.object(lark_inbox, "_request", return_value=profile_reply2):
+            out2 = action2._fetch_layout("41", "zh_cn", new_layout=True)
+        self.assertTrue(entered_parse.is_set())
+        self.assertEqual(out2["signature"], doc_url2)
+        release_parse.set()
+        time.sleep(0.1)
+        self.assertIsNone(shared_cache2.get(link_preview._cache_key(doc_url2, "zh_CN")),
+                          "worker paused between timed_out check and cache put must not pollute cache after timeout")
+
+        # Case 3: Icon TOCTOU window — worker passes initial check, pauses in _extract_preview_icon
+        # while timeout degrades, then resumes; atomic write gate must prevent late icon cache pollution.
+        miaobi_url3 = f"https://magic.solutionsuite.cn/r?k=img_v3_02e1_toctou&t2={t2}&u=https%3A%2F%2Fexample.invalid%2Ftoctou"
+        profile_reply3 = {
+            "chatter": {"id": "41", "name": "示例甲", "description": miaobi_url3},
+            "profile": {"userInfo": {"showDescription": True}},
+        }
+        orig_extract = user_profile._extract_preview_icon
+        entered_icon_extract = threading.Event()
+        release_icon_extract = threading.Event()
+
+        def slow_extract(res, ent, region_name):
+            entered_icon_extract.set()
+            release_icon_extract.wait(timeout=2.0)
+            return orig_extract(res, ent, region_name)
+
+        client3 = SimpleNamespace(
+            auth=SimpleNamespace(user_id="11", region=SimpleNamespace(name="feishu", locale="zh_CN")),
+            api=lambda m, _d: {
+                "previewResultMap": {
+                    miaobi_url3: {"previewEntityV2": {"icon": {"udIcon": {"unicode": "1f525"}}}}
+                }
+            } if m == "url_preview.GetTempPreviewByBatchRequest" else {},
+        )
+        action3 = ProfileAction(SimpleNamespace(adapter=SimpleNamespace(client=client3)))
+        with patch.object(user_profile, "SIGNATURE_ENRICH_TIMEOUT", 0.15), \
+             patch.object(user_profile, "_extract_preview_icon", side_effect=slow_extract), \
+             patch.object(lark_inbox, "_request", return_value=profile_reply3):
+            out3 = action3._fetch_layout("41", "zh_cn", new_layout=True)
+        self.assertTrue(entered_icon_extract.is_set())
+        self.assertEqual(out3["signature_parts"], [{"text": "迟到图标", "url": "https://example.invalid/toctou"}])
+        release_icon_extract.set()
+        time.sleep(0.1)
+        self.assertIsNone(action3._icon_cache.get((action3._scope, "img_v3_02e1_toctou", "zh_CN")),
+                          "late icon worker paused before cache put must not pollute icon cache after timeout")
+
+    def test_link_preview_late_no_perm_does_not_overwrite_signature_cached_title(self):
+        import link_preview
+        import link_preview_fetch
+        import threading
+
+        doc_url = "https://example.feishu.cn/docx/SharedRaceDoc"
+        shared_cache = link_preview.LinkCache()
+        base = link_preview.classify_url(doc_url)
+        ck = link_preview._cache_key(doc_url, "zh_CN")
+
+        preview_started = threading.Event()
+        release_preview = threading.Event()
+
+        def preview_api(method, _data):
+            if method == "docs.PullDocByURLsRequest":
+                preview_started.set()
+                release_preview.wait(timeout=2.0)
+                return {"noPermUrls": [doc_url]}
+            return {}
+
+        preview_client = SimpleNamespace(api=preview_api)
+        t = threading.Thread(
+            target=link_preview_fetch._resolve,
+            args=(None, preview_client, shared_cache, [({}, [(doc_url, "", base)])], {ck}, lambda _u: "", "zh_CN"),
+        )
+        t.start()
+        self.assertTrue(preview_started.wait(timeout=2.0))
+
+        # Signature enrichment succeeds and caches the doc title while LinkPreviews is still in flight.
+        shared_cache.put(ck, dict(base, title="签名已解析标题"))
+        release_preview.set()
+        t.join(timeout=2.0)
+        self.assertFalse(t.is_alive())
+
+        cached = shared_cache.get(ck)
+        self.assertIsNotNone(cached)
+        self.assertEqual(cached.get("title"), "签名已解析标题",
+                         "late link_preview noPermUrls must not overwrite cached title")
+        self.assertFalse(cached.get("no_perm"))
+
+    def test_non_http_markdown_signature_degrades_to_plain_label(self):
+        raw = "[标签](ftp://example.invalid/file)"
+        reply = {
+            "chatter": {"id": "41", "name": "示例甲", "description": raw},
+            "profile": {"userInfo": {"showDescription": True}},
+        }
+        projected = project_profile(reply, "41", "zh_cn", lambda k: k, now=1000)
+        self.assertEqual(projected["signature"], "标签")
+        self.assertEqual(projected["signature_parts"], [{"text": "标签"}])
+
+        # Same through ProfileAction._fetch_layout (include_docs=True path).
+        client = SimpleNamespace(
+            auth=SimpleNamespace(user_id="11", region=SimpleNamespace(name="feishu", locale="zh_CN")),
+            api=lambda *_a, **_k: {},
+        )
+        adapter = SimpleNamespace(client=client)
+        action = ProfileAction(SimpleNamespace(adapter=adapter))
+        with patch.object(lark_inbox, "_request", return_value=reply):
+            fetched = action._fetch_layout("41", "zh_cn", new_layout=True)
+        self.assertEqual(fetched["signature"], "标签")
+        self.assertEqual(fetched["signature_parts"], [{"text": "标签"}])
