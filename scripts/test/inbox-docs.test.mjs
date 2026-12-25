@@ -569,3 +569,27 @@ test("document AI mode renders AI footer toggle and forwards ai_footer on previe
   assert.equal(reviewTitles[1], "确认以本人身份回复");
   assert.equal(replyOff.text, "AI 草稿正文");
 });
+
+test("inbox-docs demo returns footered preview text and validates/saves the same footered reply", () => {
+  const demoWindow = {};
+  const ctx = vm.createContext({ window: demoWindow, Date, Map, BigInt, structuredClone, Array });
+  vm.runInContext(readFileSync(new URL("../demo/inbox-docs-demo.js", import.meta.url), "utf8"), ctx);
+  const demo = demoWindow.duomuDemoDocs;
+  const id = demo.convs[0].id;
+  const comment = "threshold";
+
+  // With ai_footer=true: prepare_reply returns footered text, reply rejects raw text and saves footered text.
+  const prepFooter = demo.action({ id, action: "prepare_reply", comment, text: "已补齐自动回滚阈值。", ai_footer: true });
+  assert.match(prepFooter.text || "", /^已补齐自动回滚阈值。\n\n🤖 AI 代答/);
+  const mismatch = demo.action({ id, action: "reply", comment, text: "已补齐自动回滚阈值。", ref: prepFooter.ref, proof: prepFooter.proof });
+  assert.match(mismatch.error || "", /重新确认/);
+  const sentFooter = demo.action({ id, action: "reply", comment, text: prepFooter.text, ref: prepFooter.ref, proof: prepFooter.proof });
+  assert.equal(sentFooter.reply.text, prepFooter.text);
+  assert.match(demo.detail(id).doc.result.comments[0].replies.at(-1).text, /🤖 AI 代答/);
+
+  // Without ai_footer: prepare_reply returns raw text without footer.
+  const prepPlain = demo.action({ id, action: "prepare_reply", comment, text: "纯人工回复。" });
+  assert.equal(prepPlain.text, "纯人工回复。");
+  const sentPlain = demo.action({ id, action: "reply", comment, text: prepPlain.text, ref: prepPlain.ref, proof: prepPlain.proof });
+  assert.equal(sentPlain.reply.text, "纯人工回复。");
+});

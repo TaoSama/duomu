@@ -66,7 +66,7 @@
     const item = byID.get(id);
     if (!item) return;
     const result = { status: "ok", comments: item.comments, can_reply: true, can_resolve: true, can_draft: true, account: "示例账号" };
-    return clone({ conv: item.conv, msgs: item.notices, doc: { version: 1, type: 8, result, ai: item.ai, url: item.url, read_back: readBack } });
+    return clone({ conv: item.conv, msgs: item.notices, doc: { version: 1, type: 8, no_footer: !!item.conv.no_footer, result, ai: item.ai, url: item.url, read_back: readBack } });
   }
 
   function action(input) {
@@ -104,15 +104,20 @@
       }
       case "prepare_reply": {
         if (!thread || thread.solved) return { error: "当前评论暂无法回复" };
+        const raw = String(input.text || "").trim();
+        if (!raw) return { error: "回复内容或目标无效" };
+        const text = input.ai_footer && !item.conv.no_footer
+          ? `${raw}\n\n🤖 AI 代答，仅供参考 · Claude Code · Opus 5.5 · —`
+          : raw;
         const ref = "demo-" + (pending.size + 1);
-        pending.set(ref, { id: input.id, comment: input.comment, text: input.text });
-        return { account: "示例账号", ref, proof: ref };
+        pending.set(ref, { id: input.id, comment: input.comment, text });
+        return { account: "示例账号", ref, proof: ref, text };
       }
       case "reply": {
         const record = pending.get(input.ref);
         if (!thread || !record || record.id !== input.id || record.comment !== input.comment || record.text !== input.text) return { error: "请重新确认回复" };
         if (!record.reply) {
-          record.reply = { id: input.ref, author: "示例账号", text: input.text, at: Date.now() / 1000, mine: true };
+          record.reply = { id: input.ref, author: "示例账号", text: record.text, at: Date.now() / 1000, mine: true };
           thread.replies.push(record.reply);
         }
         return { reply: clone(record.reply) };

@@ -112,8 +112,9 @@ duomuApp.register(function* (shared) {
   (0, shared.$)("#auto-body").addEventListener("change", async (e) => {
     if (e.target.matches("[data-conv-draft-footer]")) {
       shared.inboxAiFooter = e.target.checked;
+      shared.inboxAiFooterManual = true;
       if (shared.inboxDraft) {
-        shared.inboxDraft = { ...shared.inboxDraft, footer: e.target.checked };
+        shared.inboxDraft = { ...shared.inboxDraft, footer: e.target.checked, footerManual: true };
         const context = e.target.closest(".conv-draft")?.querySelector("[data-conv-draft-context]");
         if (context) context.textContent = e.target.checked ? context.dataset.footerContext : context.dataset.selfContext;
       }
