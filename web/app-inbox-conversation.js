@@ -65,6 +65,8 @@ duomuApp.register(function* (shared) {
       inboxDraftSeq++;
       shared.inboxInput = "";
       shared.inboxDraft = null;
+      shared.inboxAiFooter = true;
+      shared.inboxAiFooterManual = false;
       shared.inboxUnread = hadUnread > 0 ? { conv: id, anchorId: "", count: hadUnread, jump: true,
         appUnread: prevConv.app_unread, base: prevConv.read_base, atMe: !!prevConv.at_me } : null;
       shared.inboxLark.reset(id);
@@ -137,7 +139,7 @@ duomuApp.register(function* (shared) {
     inboxDraftSeq++;
     shared.inboxPreviewSelection = false;
     shared.inboxJumpBack = null;
-    shared.inboxCur = ""; shared.inboxDetail = shared.inboxPreview = null; shared.inboxCfgOpen = false; shared.inboxSentBanner = ""; shared.inboxDraft = null; shared.inboxInput = "";
+    shared.inboxCur = ""; shared.inboxDetail = shared.inboxPreview = null; shared.inboxCfgOpen = false; shared.inboxSentBanner = ""; shared.inboxDraft = null; shared.inboxInput = ""; shared.inboxAiFooter = true; shared.inboxAiFooterManual = false;
     if (prevId) globalThis.duomuInboxMention?.clear?.(prevId);
     shared.inboxLark.reset();
     (0, shared.resetInboxReads)();
@@ -187,9 +189,7 @@ duomuApp.register(function* (shared) {
     if (!id) return;
     const seq = ++inboxDraftSeq;
     const current = () => inboxDraftSeq === seq && shared.inboxCur === id;
-    const curConv = shared.inboxDetail?.conv;
     const previous = shared.inboxDraft?.conv === id ? shared.inboxDraft : null;
-    const keepFooter = curConv?.no_footer || curConv?.owner ? false : (previous ? !!previous.footer : true);
     const previousText = previous?.text || "";
     const currentDraft = tone && tone !== "regenerate" ? previousText : "";
     const reminderMeta = { source: previous?.source, reminderId: previous?.reminderId };
@@ -203,12 +203,23 @@ duomuApp.register(function* (shared) {
         filePaths = draftFiles.map((f) => f.path).filter(Boolean);
       } catch (err) { if (current()) (0, shared.toast)(err.message, "attn"); return; }
     }
+    const curConv = shared.inboxDetail?.conv;
+    const latestDraft = shared.inboxDraft?.conv === id ? shared.inboxDraft : null;
+    const footerEl = typeof shared.$ === "function" ? (0, shared.$)("#inbox-detail [data-conv-draft-footer]") : null;
+    const keepFooter = curConv?.no_footer || curConv?.owner
+      ? false
+      : footerEl
+        ? !!footerEl.checked
+        : latestDraft
+          ? !!latestDraft.footer
+          : shared.inboxAiFooter !== false;
+    const keepFooterManual = latestDraft ? !!latestDraft.footerManual : !!shared.inboxAiFooterManual;
     const startedAt = performance.now();
-    const draft = { conv: id, text: tone ? previousText : "", loading: true, footer: keepFooter, startedAt, deliveryStatus: "submitting", ...reminderMeta };
+    const draft = { conv: id, text: tone ? previousText : "", loading: true, footer: keepFooter, footerManual: keepFooterManual, startedAt, deliveryStatus: "submitting", ...reminderMeta };
     const active = () => current() && shared.inboxDraft === draft;
     const restoreDraft = (via) => {
       const text = draft.text || previousText;
-      shared.inboxDraft = text ? { conv: id, text, loading: false, footer: draft.footer, via: via || previous?.via, ...reminderMeta } : null;
+      shared.inboxDraft = text ? { conv: id, text, loading: false, footer: draft.footer, footerManual: draft.footerManual, via: via || previous?.via, ...reminderMeta } : null;
       if (!text) globalThis.duomuInboxMention?.clear?.(id, "aiDraft");
       if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(autoData.inbox);
     };
@@ -234,7 +245,7 @@ duomuApp.register(function* (shared) {
         (0, shared.toast)(res.error || (globalThis.DuomuI18n?.t("inbox.draftFail") ?? "起草失败"), "attn");
         return;
       }
-      shared.inboxDraft = { conv: id, id: res.id || "", text: res.draft || "", loading: false, footer: draft.footer, via: res.via || "", ...reminderMeta };
+      shared.inboxDraft = { conv: id, id: res.id || "", text: res.draft || "", loading: false, footer: draft.footer, footerManual: draft.footerManual, via: res.via || "", ...reminderMeta };
       globalThis.duomuInboxMention?.clear?.(id, "aiDraft");
       if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(autoData.inbox);
     } catch (err) {
@@ -450,9 +461,12 @@ duomuApp.register(function* (shared) {
           (!shared.inboxDraft || (shared.inboxDraft.source === "reminder" && shared.inboxDraft.reminderId === link.draft))) {
         const targetConv = shared.inboxDetail?.conv?.id === conv ? shared.inboxDetail.conv : shared.inboxList.present(autoData.inbox)?.convs?.find((c) => c.id === conv);
         const hasAI = targetConv && window.duomuExtConv.sendProfile(targetConv).hasAI;
+        const ruleFooter = !!(res.watch_rule_id && !res.watch_no_ai_footer);
+        shared.inboxAiFooter = ruleFooter;
+        shared.inboxAiFooterManual = false;
         if (hasAI) {
           shared.inboxMode = "ai";
-          shared.inboxDraft = { conv, text: res.draft, loading: false, footer: !!(res.watch_rule_id && !res.watch_no_ai_footer), via: "Duomu", source: "reminder", reminderId: link.draft };
+          shared.inboxDraft = { conv, text: res.draft, loading: false, footer: ruleFooter, footerManual: false, via: "Duomu", source: "reminder", reminderId: link.draft };
           globalThis.duomuInboxMention?.clear?.(conv, "aiDraft");
         } else {
           shared.inboxMode = "reply";
@@ -460,8 +474,6 @@ duomuApp.register(function* (shared) {
           globalThis.duomuInboxMention?.clear?.(conv, "reply");
         }
         link.prefilled = true;
-        link.watchRuleID = res.watch_rule_id || "";
-        link.watchNoAIFooter = !!res.watch_no_ai_footer;
         (0, shared.drawAuto)(autoData.inbox);
       } else {
         (0, shared.toast)((globalThis.DuomuI18n?.t("inbox.composerChanged") ?? "回复框已变化，草稿未填入。可从聊天再次打开草稿。"), "attn");

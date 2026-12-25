@@ -31,6 +31,7 @@ duomuApp.register(function* (shared) {
       composerMode: shared.inboxMode,
       sendShortcut: (0, shared.sendShortcut)(),
       draft: dr && { text: dr.text, loading: dr.loading, footer: dr.footer, via: dr.via, source: dr.source },
+      aiFooter: shared.inboxAiFooter,
       inputText: shared.inboxInput,
       linkedTopicStatus: shared.activeInboxLink?.topic && !shared.activeInboxLink.topicReady && !shared.inboxTopicContext
         ? shared.activeInboxLink.topicError || (globalThis.DuomuI18n?.t("inbox.openingTopic") ?? "正在打开飞书话题…") : "",

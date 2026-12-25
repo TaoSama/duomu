@@ -474,3 +474,122 @@ test("initial document poll preserves an expanded receipt when another thread ch
   await refreshDocAI(async () => ({ ...ai, threads: { ...ai.threads, other: [{ state: "working" }] } }))(card, state);
   assert.equal(replacements, 0);
 });
+
+test("document AI mode renders AI footer toggle and forwards ai_footer on preview/reply", async () => {
+  const handlers = new Map();
+  const requests = [];
+  const reviewTitles = [];
+  const reviewQuotes = [];
+  const dialog = {
+    className: "",
+    innerHTML: "",
+    returnValue: "confirm",
+    addEventListener(type, fn) { if (type === "close") this._close = fn; },
+    querySelectorAll: () => [],
+    remove() {},
+    showModal() {
+      reviewTitles.push(/<h3>([^<]+)<\/h3>/.exec(this.innerHTML)?.[1] || "");
+      reviewQuotes.push(/<blockquote>([^<]*)<\/blockquote>/.exec(this.innerHTML)?.[1] || "");
+      this._close?.();
+    },
+  };
+  const window = {
+    duomuMarkdown: { esc: (text) => String(text ?? "") },
+    duomuIcons: { svg: () => "" },
+    duomuInboxEmoji: { button: () => "", text: (t) => String(t ?? "") },
+  };
+  const document = {
+    body: { append() {} },
+    createElement: () => ({ ...dialog }),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener: (type, handler) => handlers.set(type, handler),
+  };
+  loadDocs({ window, document, URL, CSS: { escape: String } });
+  const docs = window.duomuInboxDocs;
+  const detail = {
+    conv: { id: "larkx:doc:ai-footer", name: "文档示例", kind: "doc" },
+    doc: {
+      no_footer: false,
+      result: {
+        status: "ok", can_draft: true, can_reply: true,
+        comments: [{ id: "thread1", block: "b1", quote: "原文", replies: [] }],
+      },
+    },
+  };
+  docs.bind(async (url, options) => {
+    if (url === "/api/inbox/draft?id=d1") return { status: "done", draft: "AI 草稿正文" };
+    requests.push(options.body);
+    if (options.body.action === "draft") return { id: "d1", context: [] };
+    if (options.body.action === "prepare_reply") {
+      return {
+        account: "测试用户", ref: "r1", proof: "p1",
+        text: options.body.ai_footer ? `${options.body.text}\n\n🤖 AI 代答` : options.body.text,
+      };
+    }
+    return { reply: { id: "rep1", text: options.body.text } };
+  });
+  const card = { dataset: { docCard: detail.conv.id } };
+  const click = (dataset) => handlers.get("click")({ target: { closest: () => ({ dataset, closest: () => card }) } });
+  const toggleFooter = (checked) => handlers.get("change")({
+    target: { matches: (s) => s === "[data-doc-draft-footer]", checked, closest: () => card },
+  });
+
+  // Direct mode has no footer checkbox.
+  assert.doesNotMatch(docs.render(detail), /data-doc-draft-footer/);
+
+  // AI mode renders checked footer toggle before and after generating a draft.
+  await click({ docMode: "ai" });
+  assert.match(docs.render(detail), /data-doc-draft-footer checked/);
+  assert.doesNotMatch(docs.render({ ...detail, doc: { ...detail.doc, no_footer: true } }), /data-doc-draft-footer/);
+
+  await click({ docAction: "generate" });
+  await new Promise(setImmediate);
+  assert.match(docs.render(detail), /data-doc-draft-footer checked/);
+
+  // Checked -> prepare_reply sends ai_footer: true, confirmation previews footered text, reply sends prepared text.
+  await click({ docAction: "review" });
+  const prepOn = requests.find((r) => r.action === "prepare_reply");
+  const replyOn = requests.find((r) => r.action === "reply");
+  assert.equal(prepOn.ai_footer, true);
+  assert.equal(reviewTitles[0], "确认附带 AI 尾标回复");
+  assert.match(reviewQuotes[0], /🤖 AI 代答/);
+  assert.equal(replyOn.text, "AI 草稿正文\n\n🤖 AI 代答");
+
+  // Re-generate, uncheck footer -> prepare_reply omits ai_footer and sends raw text.
+  requests.length = 0;
+  await click({ docAction: "generate" });
+  await new Promise(setImmediate);
+  toggleFooter(false);
+  assert.match(docs.render(detail), /data-doc-draft-footer(?! checked)/);
+  await click({ docAction: "review" });
+  const prepOff = requests.find((r) => r.action === "prepare_reply");
+  const replyOff = requests.find((r) => r.action === "reply");
+  assert.equal(Object.hasOwn(prepOff, "ai_footer"), false);
+  assert.equal(reviewTitles[1], "确认以本人身份回复");
+  assert.equal(replyOff.text, "AI 草稿正文");
+});
+
+test("inbox-docs demo returns footered preview text and validates/saves the same footered reply", () => {
+  const demoWindow = {};
+  const ctx = vm.createContext({ window: demoWindow, Date, Map, BigInt, structuredClone, Array });
+  vm.runInContext(readFileSync(new URL("../demo/inbox-docs-demo.js", import.meta.url), "utf8"), ctx);
+  const demo = demoWindow.duomuDemoDocs;
+  const id = demo.convs[0].id;
+  const comment = "threshold";
+
+  // With ai_footer=true: prepare_reply returns footered text, reply rejects raw text and saves footered text.
+  const prepFooter = demo.action({ id, action: "prepare_reply", comment, text: "已补齐自动回滚阈值。", ai_footer: true });
+  assert.match(prepFooter.text || "", /^已补齐自动回滚阈值。\n\n🤖 AI 代答/);
+  const mismatch = demo.action({ id, action: "reply", comment, text: "已补齐自动回滚阈值。", ref: prepFooter.ref, proof: prepFooter.proof });
+  assert.match(mismatch.error || "", /重新确认/);
+  const sentFooter = demo.action({ id, action: "reply", comment, text: prepFooter.text, ref: prepFooter.ref, proof: prepFooter.proof });
+  assert.equal(sentFooter.reply.text, prepFooter.text);
+  assert.match(demo.detail(id).doc.result.comments[0].replies.at(-1).text, /🤖 AI 代答/);
+
+  // Without ai_footer: prepare_reply returns raw text without footer.
+  const prepPlain = demo.action({ id, action: "prepare_reply", comment, text: "纯人工回复。" });
+  assert.equal(prepPlain.text, "纯人工回复。");
+  const sentPlain = demo.action({ id, action: "reply", comment, text: prepPlain.text, ref: prepPlain.ref, proof: prepPlain.proof });
+  assert.equal(sentPlain.reply.text, "纯人工回复。");
+});

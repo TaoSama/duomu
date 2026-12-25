@@ -387,12 +387,19 @@ test("composer distinguishes reminder drafts and reveals AI direct send only wit
 
   const empty = ext.convHTML(detail, "/ai", { composerMode: "ai", inputText: "  " });
   assert.match(empty, /data-conv-send-reply data-conv-ai-direct[^>]*hidden/);
+  assert.match(empty, /data-conv-draft-footer checked/);
   const filled = ext.convHTML(detail, "/ai", { composerMode: "ai", inputText: "直接发这条" });
   assert.match(filled, /data-conv-send-reply data-conv-ai-direct(?! hidden)[^>]*>/);
   assert.match(filled, /class="btn small conv-act-btn" data-conv-send-reply data-conv-ai-direct/);
+  assert.match(filled, /data-conv-draft-footer checked/);
   assert.equal(filled.match(/class="btn primary small conv-act-btn"/g)?.length, 1);
+  const unchecked = ext.convHTML(detail, "/ai", { composerMode: "ai", inputText: "直接发这条", aiFooter: false });
+  assert.match(unchecked, /data-conv-draft-footer (?!checked)/);
+  const noFooterDetail = { conv: { ...detail.conv, no_footer: true }, msgs: [] };
+  assert.doesNotMatch(ext.convHTML(noFooterDetail, "/ai", { composerMode: "ai", inputText: "无尾标" }), /data-conv-draft-footer/);
 
   ctx.window.duomuWorkbenchMessages = { alert: () => false };
   const workbench = ext.convHTML(detail, "/ai", { workbench: true, composerMode: "ai", inputText: "工作台直发" });
   assert.match(workbench, /data-conv-send-reply data-conv-ai-direct/);
+  assert.match(workbench, /data-conv-draft-footer checked/);
 });

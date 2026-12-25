@@ -215,10 +215,7 @@ func (h *extHost) sendOutMessageWithWake(thread, text, kind string, ri runInfo, 
 				watchOriginTopic = firstNonEmpty(t.WatchOriginTopic, topicOf(t.WatchOriginThread))
 				watchOriginAt = t.watchLatestMsgAt()
 				watchDeliveryGroup = t.WatchDeliveryGroup
-				watchNoAIFooter = t.WatchNoAIFooter
-				if inc, found := h.sp.watchRuleIncludeAIFooter(t.WatchRuleID); found {
-					watchNoAIFooter = !inc
-				}
+				watchNoAIFooter = h.sp.resolveWatchNoAIFooter(t.WatchRuleID, t.WatchNoAIFooter)
 				if isLarkExtension(conv.Ext) && kind != extproto.KindProgress {
 					kind = extproto.KindAnswer
 				}

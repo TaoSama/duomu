@@ -96,7 +96,7 @@ func (s *Server) inboxLarkDocDetail(w http.ResponseWriter, r *http.Request, c In
 	}
 	result := extproto.LarkDocResult{Status: "notifications_only"}
 	detail := map[string]any{
-		"version": 1, "read_back": c.Doc != nil && s.ext.larkDocReadBack(),
+		"version": 1, "read_back": c.Doc != nil && s.ext.larkDocReadBack(), "no_footer": s.ext.extNoFooter(c.Ext),
 	}
 	if c.Doc != nil {
 		detail["url"], detail["type"] = larkDocURL(c.Doc.URL), c.Doc.Type
@@ -152,6 +152,7 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ID         string        `json:"id"`
 		Proof      string        `json:"proof"`
+		AIFooter   bool          `json:"ai_footer"`
 		Excerpts   []string      `json:"excerpts"`
 		SourceLink bool          `json:"source_link"`
 		Settings   docAISettings `json:"settings"`
@@ -229,6 +230,20 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 			docError(w, http.StatusBadRequest, "回复内容或目标无效", "")
 			return
 		}
+		if body.AIFooter {
+			if footer := s.ext.inboxAIFooter(c, s.sup.routerRunInfo()); footer != "" {
+				full, err := docReplyText(req.Text, footer)
+				if err != nil {
+					docError(w, http.StatusBadRequest, err.Error(), "")
+					return
+				}
+				if larkCredentialType(full) != "" {
+					docError(w, http.StatusBadRequest, "回复内容或目标无效", "")
+					return
+				}
+				req.Text = full
+			}
+		}
 	case "reply":
 		if req.Comment == "" || req.Text == "" || !validDocReplyRef(req.Ref) ||
 			!hmac.Equal([]byte(body.Proof), []byte(s.larkDocReplyProof(c, req))) {
@@ -280,7 +295,7 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req.Ref = strconv.FormatInt(time.Now().Add(10*time.Minute).Unix(), 10) + "-" + id
-		writeJSON(w, http.StatusOK, map[string]any{"account": res.Account, "ref": req.Ref, "proof": s.larkDocReplyProof(c, req)})
+		writeJSON(w, http.StatusOK, map[string]any{"account": res.Account, "ref": req.Ref, "proof": s.larkDocReplyProof(c, req), "text": req.Text})
 		return
 	case "read":
 		if res.Status != "read" {

@@ -53,6 +53,7 @@ async function openHarness(t, { width = 1440, height = 900, touch = false } = {}
       e1004: { href: "#/inbox/larkx/7000000000000000200/7000000000000000999", draft: "话题清单第 2 项已完成。", watch_rule_id: "w2", watch_no_ai_footer: true },
       e1005: { href: "#/inbox/larkx/7000000000000000300", draft: "可以，下午三点会议室见。", watch_rule_id: "w3", watch_no_ai_footer: true },
       e1006: { href: "#/inbox/larkx/7000000000000000300/7000000000000000301", draft: "不应预填的私聊三段草稿", watch_rule_id: "w3", watch_no_ai_footer: true },
+      e1007: { href: "#/inbox/larkx/7000000000000000300", draft: "规则开启尾标后的旧草稿。", watch_rule_id: "w3", watch_no_ai_footer: false },
     };
 
     const installWrap = () => {
@@ -99,6 +100,14 @@ async function openHarness(t, { width = 1440, height = 900, touch = false } = {}
         }
         if (p === "/api/inbox/draft" && method === "POST" && body.id === TOPIC_GROUP_ID) {
           return jsonResp({ status: "done", draft: "测试草稿" });
+        }
+        if (p === "/api/inbox/draft" && method === "POST" && body.id === DM_ID) {
+          return jsonResp({ status: "done", draft: "附件起草结果" });
+        }
+        if (p === "/api/uploads" && method === "POST" && window.__draftTargetTest.holdUpload) {
+          window.__draftTargetTest.holdUpload = false;
+          await new Promise((resolve) => { window.__draftTargetTest.releaseUpload = resolve; });
+          return jsonResp({ path: "/uploads/delayed.png", name: "delayed.png" });
         }
         if (p === "/api/inbox/reply" && method === "POST") {
           const state = window.__draftTargetTest;
@@ -308,3 +317,107 @@ test("mobile 390: normal-group draft has >=44x44 cancel-quote hit area and DM 3-
 
   assert.deepEqual(errors, []);
 });
+
+test("R1 P1-1: discarded approval draft omits ai_footer until user manually toggles checkbox", async (t) => {
+  const { page, errors } = await openHarness(t);
+
+  // 1. Open approval draft with watch_no_ai_footer=true, discard it, direct-send without touching checkbox -> ai_footer omitted.
+  await page.evaluate(() => { location.hash = "#/inbox/larkx/7000000000000000300?draft=e1005"; });
+  await page.locator("#inbox-detail [data-conv-draft-text]").waitFor({ state: "visible" });
+  const footerBox = page.locator("#inbox-detail [data-conv-draft-footer]");
+  assert.equal(await footerBox.isChecked(), false);
+  await page.locator("#inbox-detail [data-conv-draft-cancel]").first().click();
+  await page.locator("#inbox-detail [data-conv-input]").waitFor({ state: "visible" });
+  assert.equal(await footerBox.isChecked(), false);
+  await page.locator("#inbox-detail [data-conv-input]").fill("放弃草稿后直接发送");
+  await page.locator("#inbox-detail [data-conv-ai-direct]").click();
+  await page.waitForFunction(() => window.__draftTargetTest.replies.length === 1);
+  const firstReply = await page.evaluate(() => window.__draftTargetTest.replies[0]);
+  assert.equal(firstReply.reminder_entry_id, "e1005");
+  assert.equal(Object.hasOwn(firstReply, "ai_footer"), false, `untouched discarded approval draft must omit ai_footer, got ${JSON.stringify(firstReply)}`);
+
+  // 2. Open another approval draft with watch_no_ai_footer=true, discard it, manually check AI footer -> sends explicit ai_footer: true.
+  await page.evaluate(() => { location.hash = "#/inbox/larkx/7000000000000000100/7000000000000000379?draft=e1001"; });
+  await page.locator("#inbox-detail [data-conv-draft-text]").waitFor({ state: "visible" });
+  await page.locator("#inbox-detail [data-conv-draft-cancel]").first().click();
+  await page.locator("#inbox-detail [data-conv-input]").waitFor({ state: "visible" });
+  await footerBox.check();
+  assert.equal(await footerBox.isChecked(), true);
+  await page.locator("#inbox-detail [data-conv-input]").fill("手动勾选尾标后直接发送");
+  await page.locator("#inbox-detail [data-conv-ai-direct]").click();
+  await page.waitForFunction(() => window.__draftTargetTest.replies.length === 2);
+  const secondReply = await page.evaluate(() => window.__draftTargetTest.replies[1]);
+  assert.equal(secondReply.reminder_entry_id, "e1001");
+  assert.equal(secondReply.ai_footer, true, `manual toggle must send ai_footer: true, got ${JSON.stringify(secondReply)}`);
+
+  // 3. R2 P1: rule flipped to include_ai_footer=true -> GET /api/inbox/reminder returns watch_no_ai_footer=false,
+  // checkbox renders checked, and confirming without touching checkbox omits ai_footer (matching live rule true).
+  await page.evaluate(() => { location.hash = "#/inbox/larkx/7000000000000000300?draft=e1007"; });
+  await page.locator("#inbox-detail [data-conv-draft-text]").waitFor({ state: "visible" });
+  assert.equal(await footerBox.isChecked(), true);
+  await page.locator("#inbox-detail [data-conv-draft-send]").click();
+  await page.waitForFunction(() => window.__draftTargetTest.replies.length === 3);
+  const thirdReply = await page.evaluate(() => window.__draftTargetTest.replies[2]);
+  assert.equal(thirdReply.reminder_entry_id, "e1007");
+  assert.equal(Object.hasOwn(thirdReply, "ai_footer"), false, `untouched live-rule-on draft must omit ai_footer, got ${JSON.stringify(thirdReply)}`);
+
+  assert.deepEqual(errors, []);
+});
+
+test("R1 P1-2: unchecking AI footer while attachment upload is pending stays unchecked on generated draft", async (t) => {
+  const { page, errors } = await openHarness(t);
+  await page.locator('.inbox-row[data-conv="larkx:7000000000000000300"]').click();
+  await page.locator('[data-conv-mode="ai"]').click();
+  const footerBox = page.locator("#inbox-detail [data-conv-draft-footer]");
+  await footerBox.waitFor({ state: "visible" });
+  assert.equal(await footerBox.isChecked(), true);
+
+  // Hold /api/uploads so generateInboxDraft awaits file upload while user unchecks the footer box.
+  await page.evaluate(() => { window.__draftTargetTest.holdUpload = true; });
+  const png1x1 = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+  await page.locator('#inbox-detail .conv-cbox input[type="file"]').first().setInputFiles({
+    name: "sample.png", mimeType: "image/png", buffer: png1x1,
+  });
+  await page.locator("#inbox-detail [data-conv-draft-gen]").click();
+  await page.waitForFunction(() => typeof window.__draftTargetTest.releaseUpload === "function");
+  await footerBox.uncheck();
+  assert.equal(await footerBox.isChecked(), false);
+
+  await page.evaluate(() => window.__draftTargetTest.releaseUpload());
+  await page.locator("#inbox-detail [data-conv-draft-text]").waitFor({ state: "visible" });
+  assert.equal(await footerBox.isChecked(), false, "generated draft must preserve unchecked AI footer toggled during upload");
+
+  assert.deepEqual(errors, []);
+});
+
+for (const mobile of [false, true]) {
+  test(`R1 P1-3 (${mobile ? "mobile 390" : "desktop 1440"}): doc comment demo preview and simulated reply include AI footer`, async (t) => {
+    const { page, errors } = await openHarness(t, mobile ? { width: 390, height: 844, touch: true } : {});
+    await page.locator('.inbox-row[data-conv="larkx:doc:demo-release"]').click();
+    const card = page.locator('.doc-card[data-doc-card="larkx:doc:demo-release"]');
+    await card.waitFor({ state: "visible" });
+    await card.locator('[data-doc-mode="ai"]').click();
+    const footerBox = card.locator("[data-doc-draft-footer]");
+    await footerBox.waitFor({ state: "visible" });
+    assert.equal(await footerBox.isChecked(), true);
+    await card.locator('[data-doc-action="generate"]').click();
+    await card.locator("[data-doc-input].conv-draft-text").waitFor({ state: "visible" });
+    await card.locator('[data-doc-action="review"]').click();
+
+    const reviewDialog = page.locator("dialog.doc-review[open]");
+    await reviewDialog.waitFor({ state: "visible" });
+    assert.equal(await reviewDialog.locator("h3").textContent(), "确认附带 AI 尾标回复");
+    const previewText = await reviewDialog.locator("blockquote").textContent();
+    assert.match(previewText, /🤖 AI 代答/, `doc review preview must include AI footer, got: ${previewText}`);
+    const beforeCount = await card.locator(".doc-messages .doc-message").count();
+    await reviewDialog.locator('button[value="confirm"]').click();
+    await reviewDialog.waitFor({ state: "detached" });
+    await page.waitForFunction((n) => document.querySelectorAll(".doc-card .doc-messages .doc-message").length > n, beforeCount);
+
+    const lastReply = card.locator(".doc-messages .doc-message .conv-bubble").last();
+    await lastReply.waitFor({ state: "visible" });
+    const replyText = await lastReply.textContent();
+    assert.match(replyText, /🤖 AI 代答/, `simulated doc reply must include AI footer, got: ${replyText}`);
+    assert.deepEqual(errors, []);
+  });
+}

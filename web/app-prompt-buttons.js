@@ -938,7 +938,13 @@ duomuApp.register(function* (shared) {
       renderDockSlots(form, byDock, configChanged);
     }
     if (activeAsideForm?.isConnected) syncAside(activeAsideForm, activeAsideError);
-    if (configChanged) resyncMountedBars();
+    if (configChanged) {
+      resyncMountedBars();
+      if (preview && dialog.open && !preview.streaming) {
+        const larkKind = larkTargetKind(preview.id);
+        if (larkKind && Array.isArray(preview.larkConvs)) renderLarkPanel(preview, larkKind);
+      }
+    }
   }
 
   function contextOf(kind) {
@@ -1301,10 +1307,28 @@ duomuApp.register(function* (shared) {
     return c && (c.send_media === "images" || c.send_media === "all");
   }
 
+  function larkConvNoFooter(c) {
+    return !c || !!c.no_footer || c.send_as === "bot" || !!c.owner;
+  }
+
   function larkSenderIdentity(c) {
     return (c?.send_as === "bot" || c?.owner)
       ? tx("机器人身份", "Bot identity")
       : tx("你本人身份", "Your own identity");
+  }
+
+  function syncLarkFooterRow(run) {
+    const wrap = larkPanel.querySelector("[data-pb-lark-footer-wrap]");
+    if (!wrap) return;
+    const convs = run.larkConvs || [];
+    const selectedConv = convs.find((c) => c.id === run.larkConvId) || null;
+    const show = convs.length > 0 && (selectedConv ? !larkConvNoFooter(selectedConv) : convs.some((c) => !larkConvNoFooter(c)));
+    wrap.hidden = !show;
+    const cb = wrap.querySelector("[data-pb-lark-footer]");
+    if (cb) {
+      cb.checked = run.larkAiFooter !== false;
+      cb.disabled = !!run.larkSending || !!run.larkUncertain;
+    }
   }
 
   function syncLarkSendButton(run, targetKind) {
@@ -1313,6 +1337,7 @@ duomuApp.register(function* (shared) {
     const conv = (run.larkConvs || []).find((c) => c.id === run.larkConvId);
     const mediaOk = targetKind !== "lark-gif" || (!!run.gifArtifact && larkConvSupportsGif(conv));
     sendBtn.disabled = !!run.larkSending || !!run.larkUncertain || !conv || !mediaOk;
+    syncLarkFooterRow(run);
   }
 
   async function loadLarkPreviewTargets(run, targetKind) {
@@ -1389,18 +1414,32 @@ duomuApp.register(function* (shared) {
         </div>`
       : `<div class="muted">${esc(emptyMsg)}</div>`;
 
+    const footerLabel = globalThis.DuomuI18n?.t("inbox.attachAiFooter", null, "附带 AI 代答尾标")
+      ?? tx("附带 AI 代答尾标", "Include AI footer");
+    const footerHtml = convs.length
+      ? `<div class="pb-lark-row pb-lark-footer-row" data-pb-lark-footer-wrap hidden>
+          <label class="conv-draft-opt"><input type="checkbox" data-pb-lark-footer${run.larkAiFooter !== false ? " checked" : ""}${run.larkSending || run.larkUncertain ? " disabled" : ""}><span>${esc(footerLabel)}</span></label>
+        </div>`
+      : "";
+
     const statusHtml = run.larkUncertain
       ? `<div class="pb-preview-warn" role="alert" data-pb-lark-uncertain="1">${esc(run.larkUncertain)}</div>`
       : "";
 
     larkPanel.hidden = false;
-    larkPanel.innerHTML = gifHtml + selectHtml + statusHtml;
+    larkPanel.innerHTML = gifHtml + selectHtml + footerHtml + statusHtml;
     const sel = larkPanel.querySelector("[data-pb-lark-target]");
     if (sel) {
       shared.enhance?.(sel);
       sel.addEventListener("change", () => {
         run.larkConvId = convs.some((c) => c.id === sel.value) ? sel.value : "";
         syncLarkSendButton(run, targetKind);
+      });
+    }
+    const footerCb = larkPanel.querySelector("[data-pb-lark-footer]");
+    if (footerCb) {
+      footerCb.addEventListener("change", () => {
+        run.larkAiFooter = footerCb.checked;
       });
     }
     syncLarkSendButton(run, targetKind);
@@ -1436,6 +1475,7 @@ duomuApp.register(function* (shared) {
     run.gifError = "";
     run.larkError = "";
     run.larkConvId = "";
+    run.larkAiFooter = true;
     run.larkSending = false;
     run.larkUncertain = "";
     run.streaming = true;
@@ -1641,7 +1681,9 @@ duomuApp.register(function* (shared) {
         sendBtn.disabled = true;
         shared.busy?.(sendBtn, true);
       }
-      const payload = { id: conv.id, text: run.reply };
+      syncLarkFooterRow(run);
+      const includeFooter = !larkConvNoFooter(conv) && run.larkAiFooter !== false;
+      const payload = { id: conv.id, text: run.reply, ai_footer: includeFooter };
       if (run.gifArtifact) {
         payload.files = [{ path: run.gifArtifact.path, name: run.gifArtifact.name, mime: run.gifArtifact.mime || "image/gif" }];
       }

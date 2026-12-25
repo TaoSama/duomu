@@ -907,11 +907,19 @@ test("R2 P1-4 + R3 P1-3/P1-4: Pro Feishu brief/GIF enforce zero pre-selection, m
     assert.ok(initState.labFontSize >= 11.5 && initState.labFontSize <= 12.5, `expected .pb-lark-lab 12-12.5px, got ${initState.labFontSize}`);
     assert.ok(initState.options.length >= 3, `expected placeholder + >=2 Feishu options, got ${JSON.stringify(initState.options)}`);
 
-    // Explicitly pick the 2nd real recipient via the custom .pick dropdown.
+    // Bot recipient hides AI footer checkbox; self-send 2nd recipient MUST show it checked by default and toggleable.
     const secondOpt = initState.options[2];
+    const botOpt = initState.options.find((o) => o.value.startsWith("lark-bot:"));
+    assert.ok(botOpt, `expected at least one lark-bot option, got ${JSON.stringify(initState.options)}`);
+    await dlg.locator(".pb-lark-row .pick").click();
+    await page.locator('.pick-pop [role="option"]', { hasText: botOpt.text }).click();
+    assert.equal(await dlg.locator("[data-pb-lark-footer-wrap]").isVisible(), false, `bot recipient ${botOpt.text} must hide AI footer checkbox`);
+
     await dlg.locator(".pb-lark-row .pick").click();
     await page.locator('.pick-pop [role="option"]', { hasText: secondOpt.text }).click();
     assert.equal(await dlg.locator('[data-preview-action="lark-confirm"]').isDisabled(), false);
+    assert.equal(await dlg.locator("[data-pb-lark-footer-wrap]").isVisible(), true, `self-send recipient ${secondOpt.text} must show AI footer checkbox`);
+    assert.equal(await dlg.locator("[data-pb-lark-footer]").isChecked(), true);
 
     // Cancel confirmation -> verify confirmation shows recipient + sender identity, ZERO /api/inbox/reply requests!
     await dlg.locator('[data-preview-action="lark-confirm"]').click();
@@ -925,13 +933,16 @@ test("R2 P1-4 + R3 P1-3/P1-4: Pro Feishu brief/GIF enforce zero pre-selection, m
       window.promptTestRequests.filter((r) => r.path === "/api/inbox/reply").length);
     assert.equal(repliesAfterCancel, 0);
 
-    // Confirm send -> POST /api/inbox/reply targets the EXPLICITLY SELECTED 2nd recipient!
+    // Uncheck AI footer and confirm send -> POST /api/inbox/reply targets the EXPLICITLY SELECTED 2nd recipient with ai_footer: false!
+    await dlg.locator("[data-pb-lark-footer]").uncheck();
+    assert.equal(await dlg.locator("[data-pb-lark-footer]").isChecked(), false);
     await dlg.locator('[data-preview-action="lark-confirm"]').click();
     await page.locator("#ask-ok").click();
     await dlg.waitFor({ state: "hidden" });
     const briefSent = await page.evaluate(() =>
       window.promptTestRequests.find((r) => r.path === "/api/inbox/reply")?.body);
     assert.equal(briefSent?.id, secondOpt.value, JSON.stringify(briefSent));
+    assert.equal(briefSent?.ai_footer, false, JSON.stringify(briefSent));
 
     // R3 P1-3 GIF media filtering + zero pre-selection + confirmed attachment send!
     await msg.hover();

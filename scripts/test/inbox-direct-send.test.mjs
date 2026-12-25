@@ -96,6 +96,7 @@ function draftFixture(result) {
   const ctx = {
     inboxCur: "larkx:g", inboxDraftSeq: 0, inboxDetail: { conv: { id: "larkx:g" } },
     inboxDraft: { conv: "larkx:g", text: "原始正文", loading: false, footer: false, source: "reminder", reminderId: "e41", via: "Duomu" },
+    inboxAiFooter: true, inboxAiFooterManual: false,
     selectInboxFiles: () => ({ files: [] }), inboxFileBox: null, performance: { now: () => 100 },
     setInterval: () => 1, clearInterval() {}, autoData: {}, inboxOpen: () => true, drawAuto() {},
     toast: (...args) => toasts.push(args),
@@ -135,6 +136,7 @@ function sendFixture({ confirmDraft, mode, fails = false, reminder = true }) {
     inboxCur: "larkx:g", inboxDetail: { conv: { id: "larkx:g", ext: "larkx", label: "飞书" } }, inboxDetails: new Map(),
     inboxDraft: confirmDraft ? { conv: "larkx:g", text, footer: false, ...(reminder ? { source: "reminder", reminderId: "e41" } : {}) } : null,
     inboxInput: confirmDraft ? "" : text, inboxDraftSeq: 0, inboxTopicContext: "", inboxMode: mode, activeInboxLink: null,
+    inboxAiFooter: true, inboxAiFooterManual: false,
     inboxEditorRevisions: { reply: 0, aiDraft: 0 },
     inboxLark: { sendOpts: () => ({}), sent() {} },
     $: (selector) => selector.includes(confirmDraft ? "draft-text" : "conv-input") ? { value: text } : { checked: false },
@@ -169,6 +171,102 @@ test("AI input direct send clears its shared input without generating", async ()
   assert.equal(f.calls[0].path, "/api/inbox/reply");
   assert.equal(f.calls[0].body.ai_footer, false);
   assert.equal(f.ctx.inboxInput, "");
+});
+
+test("AI direct send button respects the AI footer checkbox state", async () => {
+  for (const checked of [true, false]) {
+    const f = sendFixture({ confirmDraft: false, mode: "ai" });
+    f.ctx.$ = (selector) => selector.includes("conv-input") ? { value: f.text } : { checked };
+    f.ctx.testButton = {
+      hasAttribute: (name) => name === "data-conv-ai-direct",
+      innerHTML: "直接发送", disabled: false, closest: () => null,
+    };
+    await vm.runInNewContext("(async () => {\n" + slice("  const inboxReplies = new Set();", "  const inboxCardActions = new Set();") + "\nawait sendInboxReply(testButton, false);\n})()", f.ctx);
+    assert.equal(f.calls[0].body.ai_footer, checked);
+  }
+});
+
+test("generateInboxDraft inherits inboxAiFooter when starting without a prior draft", async () => {
+  for (const [inboxAiFooter, want] of [[false, false], [true, true]]) {
+    const f = draftFixture({ status: "done", draft: "新草稿", via: "Duomu" });
+    f.ctx.inboxDraft = null;
+    f.ctx.inboxAiFooter = inboxAiFooter;
+    await f.run("");
+    assert.equal(f.ctx.inboxDraft.footer, want);
+  }
+});
+
+test("generateInboxDraft reads footer toggle after delayed attachment upload resolves", async () => {
+  let finishUpload;
+  const f = draftFixture({ status: "done", draft: "附件草稿", via: "Duomu" });
+  f.ctx.inboxDraft = null;
+  f.ctx.inboxAiFooter = true;
+  f.ctx.inboxAiFooterManual = false;
+  f.ctx.selectInboxFiles = () => ({ files: [{ path: "/tmp/a.png" }] });
+  f.ctx.inboxFileBox = { ready: () => new Promise((resolve) => { finishUpload = resolve; }) };
+  const pending = f.run("");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  // User unchecks the AI footer checkbox while the attachment upload is still pending.
+  f.ctx.inboxAiFooter = false;
+  f.ctx.inboxAiFooterManual = true;
+  finishUpload();
+  await pending;
+  assert.equal(f.ctx.inboxDraft.footer, false);
+  assert.equal(f.ctx.inboxDraft.footerManual, true);
+});
+
+test("watch reminder omits ai_footer until user manually toggles checkbox, including after discarding draft", async () => {
+  // 1. Opening a disabled-footer watch reminder seeds both draft and pre-draft default without marking manual.
+  const linkCtx = linkFixture(undefined, { watch_rule_id: "w1", watch_no_ai_footer: true });
+  const link = reminderLink();
+  await linkCtx.run(link);
+  assert.equal(linkCtx.ctx.inboxDraft.footer, false);
+  assert.equal(linkCtx.ctx.inboxDraft.footerManual, false);
+  assert.equal(linkCtx.ctx.inboxAiFooter, false);
+  assert.equal(linkCtx.ctx.inboxAiFooterManual, false);
+
+  // 2. Discarding the reminder draft and direct-sending without touching the checkbox omits ai_footer.
+  const discarded = sendFixture({ confirmDraft: false, mode: "ai" });
+  discarded.ctx.activeInboxLink = { ...link, prefilled: true };
+  discarded.ctx.inboxAiFooter = false;
+  discarded.ctx.inboxAiFooterManual = false;
+  discarded.ctx.$ = (selector) => selector.includes("conv-input") ? { value: discarded.text } : { checked: false };
+  discarded.ctx.testButton = {
+    hasAttribute: (name) => name === "data-conv-ai-direct",
+    innerHTML: "直接发送", disabled: false, closest: () => null,
+  };
+  await vm.runInNewContext("(async () => {\n" + slice("  const inboxReplies = new Set();", "  const inboxCardActions = new Set();") + "\nawait sendInboxReply(testButton, false);\n})()", discarded.ctx);
+  assert.equal(discarded.calls[0].body.reminder_entry_id, "e41");
+  assert.equal(Object.hasOwn(discarded.calls[0].body, "ai_footer"), false);
+
+  // 3. Manually toggling the checkbox after discarding sends explicit ai_footer: true.
+  const manualDirect = sendFixture({ confirmDraft: false, mode: "ai" });
+  manualDirect.ctx.activeInboxLink = { ...link, prefilled: true };
+  manualDirect.ctx.inboxAiFooter = true;
+  manualDirect.ctx.inboxAiFooterManual = true;
+  manualDirect.ctx.$ = (selector) => selector.includes("conv-input") ? { value: manualDirect.text } : { checked: true };
+  manualDirect.ctx.testButton = {
+    hasAttribute: (name) => name === "data-conv-ai-direct",
+    innerHTML: "直接发送", disabled: false, closest: () => null,
+  };
+  await vm.runInNewContext("(async () => {\n" + slice("  const inboxReplies = new Set();", "  const inboxCardActions = new Set();") + "\nawait sendInboxReply(testButton, false);\n})()", manualDirect.ctx);
+  assert.equal(manualDirect.calls[0].body.reminder_entry_id, "e41");
+  assert.equal(manualDirect.calls[0].body.ai_footer, true);
+
+  // 4. Confirming an untouched reminder draft omits ai_footer; manually toggled draft sends explicit ai_footer.
+  const untouchedConfirm = sendFixture({ confirmDraft: true, mode: "ai", reminder: true });
+  untouchedConfirm.ctx.inboxDraft.footerManual = false;
+  await runSend(untouchedConfirm);
+  assert.equal(untouchedConfirm.calls[0].body.reminder_entry_id, "e41");
+  assert.equal(Object.hasOwn(untouchedConfirm.calls[0].body, "ai_footer"), false);
+
+  const manualConfirm = sendFixture({ confirmDraft: true, mode: "ai", reminder: true });
+  manualConfirm.ctx.inboxDraft.footer = true;
+  manualConfirm.ctx.inboxDraft.footerManual = true;
+  manualConfirm.ctx.$ = (selector) => selector.includes("draft-text") ? { value: manualConfirm.text } : { checked: true };
+  await runSend(manualConfirm);
+  assert.equal(manualConfirm.calls[0].body.reminder_entry_id, "e41");
+  assert.equal(manualConfirm.calls[0].body.ai_footer, true);
 });
 
 test("AI direct send locks the whole composer until the in-flight request settles", async () => {

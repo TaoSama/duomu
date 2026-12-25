@@ -191,9 +191,11 @@ duomuApp.register(function* (shared) {
       if (!confirmDraft) ta?.focus();
       return;
     }
-    const withFooter = confirmDraft
-      ? !!(0, shared.$)("#inbox-detail [data-conv-draft-footer]")?.checked
-      : !!(reminder && linked?.watchRuleID && !linked.watchNoAIFooter && !personal);
+    const aiDirect = !confirmDraft && button.hasAttribute("data-conv-ai-direct");
+    const footerEl = confirmDraft || aiDirect ? (0, shared.$)("#inbox-detail [data-conv-draft-footer]") : null;
+    const footerManual = confirmDraft ? !!draft?.footerManual : aiDirect ? !!shared.inboxAiFooterManual : false;
+    const includeAIFooter = !reminder || (footerManual && !!footerEl);
+    const withFooter = confirmDraft || aiDirect ? !!footerEl?.checked : false;
     const buttonHTML = button.innerHTML;
     const composerPanel = typeof button.closest === "function" ? (confirmDraft ? button.closest(".conv-draft") : button.hasAttribute("data-conv-ai-direct") ? button.closest(".conv-dock") : null) : null;
     const composerControls = composerPanel ? [...composerPanel.querySelectorAll("textarea, button, input")] : [];
@@ -209,7 +211,7 @@ duomuApp.register(function* (shared) {
         if (!text && !sendFiles.length) { (0, shared.toast)((globalThis.DuomuI18n?.t("inbox.emptyBothErr") ?? "回复内容和附件不能都为空"), "attn"); return; }
       }
       const upFiles = sendFiles.map((f) => ({ path: f.path, name: f.name, mime: f.file?.type || "" }));
-      const res = await (0, shared.api)("/api/inbox/reply", { body: { id, text, ai_footer: withFooter, files: upFiles, ...larkReply, ...(personal ? { personal: true } : {}), ...(reminder ? { reminder_entry_id: reminder } : {}) } });
+      const res = await (0, shared.api)("/api/inbox/reply", { body: { id, text, ...(includeAIFooter ? { ai_footer: withFooter } : {}), files: upFiles, ...larkReply, ...(personal ? { personal: true } : {}), ...(reminder ? { reminder_entry_id: reminder } : {}) } });
       if (reminder) (0, shared.markInboxReminderUsed)(reminder);
       shared.inboxDetails.delete(id);
       fileDraft.files = fileDraft.files.filter((f) => {

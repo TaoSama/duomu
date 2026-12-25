@@ -192,6 +192,7 @@
   .conv-draft-tools .conv-chip-btn::after { content: ""; position: absolute; inset: -9px 0; }
   .conv-draft-tools > [data-conv-draft-cancel] { margin-left: auto; }
   .conv-draft .btn, .conv-act-btn { min-height: 44px; }
+  .conv-draft-opt { min-height: 44px; }
   .conv-cbox .conv-draft-text { min-height: 70px; }
   .conv-act-btn > span { display: inline; }
   .ext-qr { flex-direction: column; align-items: flex-start; }

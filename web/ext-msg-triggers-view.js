@@ -860,8 +860,8 @@
         </div>
         <div class="mt-safety-note" data-mt-footer-row>
           <span><b>${esc(tx("mt.footerToggleTitle", null, "附带 AI 尾标"))}</b> · ${esc(d.include_ai_footer !== false
-            ? tx("mt.footerToggleOn", null, "开启：经本规则发出的自动回复与人工审批回复，均附带默认 AI 代答尾标。")
-            : tx("mt.footerToggleOff", null, "关闭：经本规则发出的自动回复和人工审批回复，均不附加 AI / Duomu 尾标。"))}</span>
+            ? tx("mt.footerToggleOn", null, "开启：自动回复附带默认 AI 代答尾标；人工审批草稿默认勾选，发送前可手动取消。")
+            : tx("mt.footerToggleOff", null, "关闭：自动回复不附加 AI / Duomu 尾标；人工审批草稿默认不勾选，发送前仍可手动勾选。"))}</span>
           <button type="button" class="switch" data-mt-toggle-footer role="switch" aria-checked="${d.include_ai_footer !== false}" aria-label="${esc(tx("mt.footerSwitchAria", null, "是否带 AI 尾标"))}"></button>
         </div>`}
         <div class="mt-safety-note">

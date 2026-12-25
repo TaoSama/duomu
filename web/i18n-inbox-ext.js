@@ -80,6 +80,7 @@
     "doc.reopenComment": ["重开评论", "Reopen comment"],
     "doc.refreshFailed": ["评论状态已更新，暂时无法刷新。", "Status updated; couldn't refresh yet."],
     "doc.confirmReplyTitle": ["确认以本人身份回复", "Confirm reply as yourself"],
+    "doc.confirmReplyFooterTitle": ["确认附带 AI 尾标回复", "Confirm reply with AI footer"],
     "doc.confirmSend": ["确认发送", "Send"],
     "doc.replyRefreshFailed": ["回复已发送，请稍后刷新查看。", "Reply sent—refresh shortly to view."],
     "doc.sourceFeishu": ["飞书来源", "Feishu link"],
