@@ -245,7 +245,7 @@ func TestExtRequestLocalHistoryFallbackSkipsRecalled(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	text, err := h.requestText(man, conv, incomingMsg{ID: "3", Chat: "c1", Owner: true, At: now, Text: "/ai 查一下"}, "查一下")
+	text, _, err := h.requestText(man, conv, incomingMsg{ID: "3", Chat: "c1", Owner: true, At: now, Text: "/ai 查一下"}, "查一下")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,7 +379,7 @@ func TestExtRequestLocalHistoryFallbackExcludesMessagesAfterRequestAt(t *testing
 			t.Fatal(err)
 		}
 	}
-	text, err := h.requestText(man, conv, incomingMsg{ID: "9", Chat: "c1", Owner: true, At: reqAt, Text: "/ai 查一下"}, "查一下")
+	text, _, err := h.requestText(man, conv, incomingMsg{ID: "9", Chat: "c1", Owner: true, At: reqAt, Text: "/ai 查一下"}, "查一下")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -505,7 +505,7 @@ func TestExtRequestLocalFallbackForTopicGroupRootEnforcesGroupTimelineBudget(t *
 				}
 			}
 			topicGroup := true
-			text, err := h.requestText(man, conv, incomingMsg{
+			text, _, err := h.requestText(man, conv, incomingMsg{
 				ID: "93", Chat: "tg_fb", ChatKind: chatGroup, TopicGroup: &topicGroup,
 				Topic: tc.topic, RootID: "93", Owner: true, At: reqAt, Text: "/ai 梳理近况",
 			}, "梳理近况")
@@ -525,6 +525,98 @@ func TestExtRequestLocalFallbackForTopicGroupRootEnforcesGroupTimelineBudget(t *
 			}
 			if got := len([]rune(strings.TrimSuffix(timelinePart, "\n"))); got > extGroupTimelineChars {
 				t.Fatalf("timeline runes = %d, exceeded %d", got, extGroupTimelineChars)
+			}
+		})
+	}
+}
+
+func TestInboxIngestPersistsContextWindowFlags(t *testing.T) {
+	now := time.Now()
+	man := fakeManifest("fakew", "receive")
+	man.Defaults.Conversations = ""
+
+	for _, tc := range []struct {
+		name               string
+		win                *ContextWindow
+		wantHasMore        bool
+		wantUnavailable    bool
+		wantJSONHasMore    bool
+		wantJSONUnavail    bool
+	}{
+		{
+			name:            "has_more",
+			win:             &ContextWindow{Source: contextSourceLive, HasMore: true},
+			wantHasMore:     true,
+			wantJSONHasMore: true,
+		},
+		{
+			name:            "unavailable",
+			win:             &ContextWindow{Source: contextSourceUnavailable},
+			wantUnavailable: true,
+			wantJSONUnavail: true,
+		},
+		{
+			name: "complete_default",
+			win:  nil,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, h, _ := newExtTestHub(t)
+			in := incomingMsg{
+				ID:       "msg-" + tc.name,
+				Chat:     "chat-" + tc.name,
+				ChatKind: "dm",
+				Owner:    true,
+				Live:     true,
+				At:       now,
+				Text:     "/ai 检查上文状态",
+			}
+			var (
+				tr  *Trigger
+				err error
+			)
+			if tc.win != nil {
+				win := *tc.win
+				_, tr, err = h.fileIncomingWithContext(man, in, func(_ *ExtManifest, _ InboxConv, _ incomingMsg, req string) (string, ContextWindow, error) {
+					return "[fakew] " + req, win, nil
+				})
+			} else {
+				_, tr, err = h.fileIncoming(man, in)
+			}
+			if err != nil || tr == nil {
+				t.Fatalf("ingest failed: tr=%+v err=%v", tr, err)
+			}
+			if tr.ContextHasMore != tc.wantHasMore || tr.ContextUnavailable != tc.wantUnavailable {
+				t.Fatalf("in-memory trigger flags = (%v, %v), want (%v, %v)",
+					tr.ContextHasMore, tr.ContextUnavailable, tc.wantHasMore, tc.wantUnavailable)
+			}
+
+			raw, err := json.Marshal(tr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(string(raw), `"context_has_more":true`); got != tc.wantJSONHasMore {
+				t.Fatalf("json context_has_more presence = %v, want %v; raw=%s", got, tc.wantJSONHasMore, raw)
+			}
+			if got := strings.Contains(string(raw), `"context_unavailable":true`); got != tc.wantJSONUnavail {
+				t.Fatalf("json context_unavailable presence = %v, want %v; raw=%s", got, tc.wantJSONUnavail, raw)
+			}
+			var decoded Trigger
+			if err := json.Unmarshal(raw, &decoded); err != nil {
+				t.Fatal(err)
+			}
+			if decoded.ContextHasMore != tc.wantHasMore || decoded.ContextUnavailable != tc.wantUnavailable {
+				t.Fatalf("json round-trip flags = (%v, %v), want (%v, %v)",
+					decoded.ContextHasMore, decoded.ContextUnavailable, tc.wantHasMore, tc.wantUnavailable)
+			}
+
+			reloaded, err := triggerByID(sp.db, tr.ID)
+			if err != nil || reloaded == nil {
+				t.Fatalf("triggerByID(%s) = %+v, %v", tr.ID, reloaded, err)
+			}
+			if reloaded.ContextHasMore != tc.wantHasMore || reloaded.ContextUnavailable != tc.wantUnavailable {
+				t.Fatalf("db persisted trigger flags = (%v, %v), want (%v, %v)",
+					reloaded.ContextHasMore, reloaded.ContextUnavailable, tc.wantHasMore, tc.wantUnavailable)
 			}
 		})
 	}

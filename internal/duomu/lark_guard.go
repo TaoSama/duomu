@@ -336,6 +336,7 @@ func (d larkDelivery) writePromptForAnchor(b *strings.Builder, t *Trigger, ancho
 		} else {
 			fmt.Fprintf(b, "需要取回长正文时，只用 `%s show %s` 读取当前事件。\n", bin, anchorID)
 		}
+		fmt.Fprintf(b, "如需查看本会话更早历史（受限范围最多 2 页 / 7 天），运行 `%s context --re %s`。\n", bin, anchorID)
 	}
 	b.WriteString("在群聊里，查不到或无法核实答案时，直接告诉提问人。不要替提问人向其他群友追问或 @ 他们，包括在最终答复里。\n")
 	b.WriteString("遇到工具报错、缺少权限或受阻时，直接一句话说明卡点与所需条件，不要编造结果，也不要贴出本机内部路径、环境变量或冗长报错堆栈。\n")

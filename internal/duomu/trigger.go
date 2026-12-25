@@ -59,6 +59,8 @@ type Trigger struct {
 	LarkFiles              []string            `json:"lark_files,omitempty"`             // saved request files on the hub
 	LarkMediaRefs          []extproto.MediaRef `json:"lark_media_refs,omitempty"`        // lazy request attachments fetched via connector.inbox.media
 	LarkMediaUnavailable   bool                `json:"lark_media_unavailable,omitempty"` // at least one lazy attachment could not be fetched
+	ContextHasMore         bool                `json:"context_has_more,omitempty"`       // L1 context window did not cover older history
+	ContextUnavailable     bool                `json:"context_unavailable,omitempty"`    // L1 context resolution failed or source was unavailable
 
 	LarkMediaFirstFailureAt time.Time `json:"lark_media_first_failure_at,omitzero"` // first retryable download failure
 	// WatchOriginSource, WatchOriginThread, WatchOriginMsgID, and WatchOriginSender

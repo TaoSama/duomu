@@ -348,7 +348,7 @@ func TestExtRequestLocalFallbackSurvivesConsecutiveHandedTurns(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	text, err := h.requestText(man, conv, incomingMsg{
+	text, _, err := h.requestText(man, conv, incomingMsg{
 		ID: "turn2", Chat: "dm_seq", Owner: true, At: now, Text: "/ai 按刚才说的继续",
 	}, "按刚才说的继续")
 	if err != nil {

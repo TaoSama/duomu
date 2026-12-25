@@ -19,7 +19,7 @@ const (
 
 // requestText is what the agent reads: the request, then source material that
 // belongs to the same conversation. Material is never presented as instructions.
-func (h *extHost) requestText(m *ExtManifest, conv InboxConv, in incomingMsg, request string) (string, error) {
+func (h *extHost) requestText(m *ExtManifest, conv InboxConv, in incomingMsg, request string) (string, ContextWindow, error) {
 	var b strings.Builder
 	who := in.SenderName
 	if in.Mine || in.Owner {
@@ -87,7 +87,7 @@ func (h *extHost) requestText(m *ExtManifest, conv InboxConv, in incomingMsg, re
 		Supplied:         in.Context,
 	})
 	if err != nil {
-		return "", err
+		return "", ContextWindow{}, err
 	}
 	if block := formatContextWindowBlock(win, contextFormatOpts{
 		includeRootTag:   inTopic,
@@ -95,7 +95,7 @@ func (h *extHost) requestText(m *ExtManifest, conv InboxConv, in incomingMsg, re
 	}); block != "" {
 		b.WriteString(block)
 	}
-	return strings.TrimSpace(b.String()), nil
+	return strings.TrimSpace(b.String()), win, nil
 }
 
 func formatSuppliedContextSender(name, sender string, owner bool) string {

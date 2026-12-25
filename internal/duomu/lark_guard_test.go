@@ -252,6 +252,72 @@ func TestLarkPromptTuning(t *testing.T) {
 	}
 }
 
+func TestLarkGuardContextHintByMode(t *testing.T) {
+	const wantPrefix = "如需查看本会话更早历史（受限范围最多 2 页 / 7 天），运行 `"
+
+	for _, tc := range []struct {
+		name      string
+		actor     string
+		mode      string
+		anchorID  string
+		memberIDs []string
+		wantHint  bool
+		wantShow  string
+	}{
+		{
+			name:     "restricted_single",
+			actor:    larkMember,
+			mode:     larkRestricted,
+			anchorID: "t-rest",
+			wantHint: true,
+			wantShow: "需要取回长正文时，只用 `duomu show t-rest` 读取当前事件。\n",
+		},
+		{
+			name:      "restricted_coalesced",
+			actor:     larkMember,
+			mode:      larkRestricted,
+			anchorID:  "t-anchor",
+			memberIDs: []string{"t-m1", "t-anchor"},
+			wantHint:  true,
+			wantShow:  "需要取回长正文时，只用 `duomu show <事件ID>` 读取本轮事件（t-m1 / t-anchor）。\n",
+		},
+		{
+			name:     "allowed_single",
+			actor:    larkMember,
+			mode:     larkAllowed,
+			anchorID: "t-allow",
+			wantHint: true,
+			wantShow: "需要取回长正文时，只用 `duomu show t-allow` 读取当前事件。\n",
+		},
+		{
+			name:     "owner_unchanged",
+			actor:    larkOwner,
+			mode:     larkOwner,
+			anchorID: "t-owner",
+			wantHint: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var b strings.Builder
+			d := larkDelivery{actor: tc.actor, mode: tc.mode}
+			tr := &Trigger{ID: tc.anchorID, Source: larkSource, Thread: "ext:larkx:chat1"}
+			d.writePromptForAnchor(&b, tr, tc.anchorID, tc.memberIDs, routerName, "duomu")
+			prompt := b.String()
+			wantLine := wantPrefix + "duomu context --re " + tc.anchorID + "`。\n"
+			if tc.wantHint {
+				if !strings.Contains(prompt, tc.wantShow+wantLine) {
+					t.Fatalf("mode=%s missing expected show+context block:\nwant:\n%s%s\ngot:\n%s",
+						tc.mode, tc.wantShow, wantLine, prompt)
+				}
+			} else {
+				if strings.Contains(prompt, wantPrefix) || strings.Contains(prompt, "context --re") {
+					t.Fatalf("owner prompt must not include non-owner context hint:\n%s", prompt)
+				}
+			}
+		})
+	}
+}
+
 func TestLarkCredentialPatterns(t *testing.T) {
 	for _, secret := range []string{
 		"sk-" + strings.Repeat("Ab9", 13), "ghp_" + strings.Repeat("t6Z", 12),
