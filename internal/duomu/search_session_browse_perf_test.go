@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -160,6 +162,284 @@ func TestBrowseSearchQueryPlansUseCompositeIndexesWithoutTempSort(t *testing.T) 
 	}
 	if noMeta.Total != 20 || noMeta.Coverage.MatchedSessions != 4 || len(noMeta.Results) != 5 || !noMeta.HasMore {
 		t.Fatalf("noMeta browse unexpected: total=%d matched=%d len=%d hasMore=%v", noMeta.Total, noMeta.Coverage.MatchedSessions, len(noMeta.Results), noMeta.HasMore)
+	}
+}
+
+type capturedSQLQuery struct {
+	query string
+	args  []any
+}
+
+type recordingSQLiteConnector struct {
+	base driver.Driver
+	dsn  string
+	mu   sync.Mutex
+	logs []capturedSQLQuery
+}
+
+func (c *recordingSQLiteConnector) Connect(context.Context) (driver.Conn, error) {
+	conn, err := c.base.Open(c.dsn)
+	if err != nil {
+		return nil, err
+	}
+	return &recordingSQLiteConn{Conn: conn, rec: c}, nil
+}
+
+func (c *recordingSQLiteConnector) Driver() driver.Driver { return c.base }
+
+func (c *recordingSQLiteConnector) reset() {
+	c.mu.Lock()
+	c.logs = nil
+	c.mu.Unlock()
+}
+
+func (c *recordingSQLiteConnector) snapshot() []capturedSQLQuery {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]capturedSQLQuery, len(c.logs))
+	copy(out, c.logs)
+	return out
+}
+
+func (c *recordingSQLiteConnector) record(query string, args []driver.NamedValue) {
+	vals := make([]any, len(args))
+	for i, a := range args {
+		vals[i] = a.Value
+	}
+	c.mu.Lock()
+	c.logs = append(c.logs, capturedSQLQuery{query: query, args: vals})
+	c.mu.Unlock()
+}
+
+type recordingSQLiteConn struct {
+	driver.Conn
+	rec *recordingSQLiteConnector
+}
+
+func (c *recordingSQLiteConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	c.rec.record(query, args)
+	if qc, ok := c.Conn.(driver.QueryerContext); ok {
+		return qc.QueryContext(ctx, query, args)
+	}
+	return nil, driver.ErrSkip
+}
+
+func (c *recordingSQLiteConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	if ec, ok := c.Conn.(driver.ExecerContext); ok {
+		return ec.ExecContext(ctx, query, args)
+	}
+	return nil, driver.ErrSkip
+}
+
+func (c *recordingSQLiteConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	if bt, ok := c.Conn.(driver.ConnBeginTx); ok {
+		return bt.BeginTx(ctx, opts)
+	}
+	return c.Conn.Begin()
+}
+
+func TestSearchSessionBrowseRemoteNodeUsesCompositeIndexWithoutTempBTree(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), nodeSessionSearchDBFilename)
+	rawDB, err := openNodeSearchDB(dbPath)
+	if err != nil {
+		t.Fatalf("openNodeSearchDB: %v", err)
+	}
+	t.Cleanup(func() { _ = rawDB.Close() })
+
+	baseTS := time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC).UnixMilli()
+	var sessIDs []string
+	tx, err := rawDB.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for sIdx := 0; sIdx < 4; sIdx++ {
+		sessID := fmt.Sprintf("22222222-2222-4222-8222-00000000000%d", sIdx+1)
+		sessIDs = append(sessIDs, sessID)
+		sk := sessionKey("", "claude", sessID)
+		for turn := 1; turn <= 5; turn++ {
+			ts := baseTS + int64(sIdx*100+turn)*1000
+			docID := fmt.Sprintf("session:%s:%06d", sk, turn)
+			rt, _ := json.Marshal(sessionSearchRoute{
+				Scope:      searchScopeSession,
+				SessionKey: sk,
+				SourceType: "history",
+				Machine:    "",
+				Kind:       "claude",
+				Session:    sessID,
+				Title:      fmt.Sprintf("Node Session %d", sIdx+1),
+				Role:       "assistant",
+				Turn:       turn,
+				At:         ts,
+				MsgTS:      ts,
+				TurnFP:     fmt.Sprintf("node-fp-%d-%d", sIdx, turn),
+			})
+			if _, err := tx.Exec(
+				`INSERT INTO search_docs(doc_id,kind,title,body,meta,route_json,ts,boost,hash) VALUES(?,?,?,?,?,?,?,?,?)`,
+				docID, searchKindSessionTurn, fmt.Sprintf("Node Session %d", sIdx+1),
+				fmt.Sprintf("node turn %d content for session %d", turn, sIdx+1),
+				"", string(rt), ts, 0, fmt.Sprintf("nh-%d-%d", sIdx, turn),
+			); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := tx.Exec(
+			`INSERT INTO search_session_state(session_key,machine,kind,session_id,source_type,title,doc_count,last_msg_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`,
+			sk, "", "claude", sessID, "history", fmt.Sprintf("Node Session %d", sIdx+1), 5, baseTS+int64(sIdx*100+5)*1000, baseTS,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := &recordingSQLiteConnector{
+		base: rawDB.Driver(),
+		dsn:  "file:" + dbPath + "?_pragma=busy_timeout(5000)",
+	}
+	recDB := sql.OpenDB(rec)
+	recDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = recDB.Close() })
+
+	nodeSrv := &Server{
+		node:            true,
+		home:            t.TempDir(),
+		sessionSearchDB: recDB,
+	}
+	t.Cleanup(func() { nodeSrv.stopSessionSearchIndexer() })
+
+	// 1. Remote node empty-state browse (IncludeMeta: true) must hit
+	// search_docs_session_browse for GROUP BY counts with zero TEMP B-TREE,
+	// and search_docs_kind_ts_doc for newest-first page ordering.
+	rec.reset()
+	browseMeta, err := nodeSrv.searchLocalSessionIndex(context.Background(), sessionSearchRequest{Browse: true, Limit: 7}, localSearchOptions{
+		IncludeMeta: true,
+	})
+	if err != nil {
+		t.Fatalf("node browse (IncludeMeta=true): %v", err)
+	}
+	if browseMeta.Total != 20 || browseMeta.Coverage.MatchedSessions != 4 || len(browseMeta.MatchedSessionCounts) != 4 || len(browseMeta.Results) != 7 {
+		t.Fatalf("node browse (IncludeMeta=true) unexpected counts: total=%d matched=%d map=%d results=%d",
+			browseMeta.Total, browseMeta.Coverage.MatchedSessions, len(browseMeta.MatchedSessionCounts), len(browseMeta.Results))
+	}
+	sawGroupBy := false
+	sawOrderBy := false
+	for _, q := range rec.snapshot() {
+		if !strings.Contains(q.query, "FROM search_docs") {
+			continue
+		}
+		if strings.Contains(q.query, "GROUP BY") {
+			sawGroupBy = true
+			plan := explainQueryPlan(t, rawDB, q.query, q.args...)
+			t.Logf("node browse GROUP BY plan: %s", plan)
+			if !strings.Contains(plan, "search_docs_session_browse (kind=? AND <expr>=?)") || strings.Contains(plan, "TEMP B-TREE") {
+				t.Errorf("node browse GROUP BY must use search_docs_session_browse (kind+machine) without TEMP B-TREE; got: %s", plan)
+			}
+		} else if strings.Contains(q.query, "ORDER BY d.ts DESC, d.doc_id DESC") {
+			sawOrderBy = true
+			plan := explainQueryPlan(t, rawDB, q.query, q.args...)
+			t.Logf("node browse ORDER BY plan: %s", plan)
+			if !strings.Contains(plan, "search_docs_kind_ts_doc") || strings.Contains(plan, "TEMP B-TREE") {
+				t.Errorf("node browse ORDER BY must use search_docs_kind_ts_doc without TEMP B-TREE; got: %s", plan)
+			}
+		}
+	}
+	if !sawGroupBy {
+		t.Fatalf("expected node browse (IncludeMeta=true) to run GROUP BY query on search_docs")
+	}
+	if !sawOrderBy {
+		t.Fatalf("expected node browse (IncludeMeta=true) to run ORDER BY query on search_docs")
+	}
+
+	// 2. Remote node empty-state browse (IncludeMeta: false) COUNT(*)/COUNT(DISTINCT)
+	// must bind the (kind, machine) prefix on search_docs_session_browse.
+	rec.reset()
+	browseNoMeta, err := nodeSrv.searchLocalSessionIndex(context.Background(), sessionSearchRequest{Browse: true, Limit: 5}, localSearchOptions{
+		IncludeMeta: false,
+	})
+	if err != nil {
+		t.Fatalf("node browse (IncludeMeta=false): %v", err)
+	}
+	if browseNoMeta.Total != 20 || browseNoMeta.Coverage.MatchedSessions != 4 || len(browseNoMeta.Results) != 5 {
+		t.Fatalf("node browse (IncludeMeta=false) unexpected counts: total=%d matched=%d results=%d",
+			browseNoMeta.Total, browseNoMeta.Coverage.MatchedSessions, len(browseNoMeta.Results))
+	}
+	sawCountDistinct := false
+	for _, q := range rec.snapshot() {
+		if strings.Contains(q.query, "FROM search_docs") && strings.Contains(q.query, "COUNT(DISTINCT") {
+			sawCountDistinct = true
+			plan := explainQueryPlan(t, rawDB, q.query, q.args...)
+			t.Logf("node browse COUNT(DISTINCT) plan: %s", plan)
+			if !strings.Contains(plan, "search_docs_session_browse (kind=? AND <expr>=?)") {
+				t.Errorf("node browse COUNT(DISTINCT) must bind (kind, machine) on search_docs_session_browse; got: %s", plan)
+			}
+		}
+	}
+	if !sawCountDistinct {
+		t.Fatalf("expected node browse (IncludeMeta=false) to run COUNT(DISTINCT) query on search_docs")
+	}
+
+	// 3. Remote node Phase 2 KeysOnly dedup query with single-session SessionsFilter
+	// must bind all 4 leading columns (kind, machine, $.kind, $.session) on
+	// search_docs_session_browse without TEMP B-TREE.
+	rec.reset()
+	singleKeysRes, err := nodeSrv.searchLocalSessionIndex(context.Background(), sessionSearchRequest{Browse: true}, localSearchOptions{
+		KeysOnly:       true,
+		SessionsFilter: []string{"claude|" + sessIDs[0]},
+	})
+	if err != nil {
+		t.Fatalf("node KeysOnly (1 session): %v", err)
+	}
+	if len(singleKeysRes.TurnKeys) != 5 {
+		t.Fatalf("node KeysOnly (1 session) returned %d turn keys, want 5", len(singleKeysRes.TurnKeys))
+	}
+	sawSingleKeysSelect := false
+	for _, q := range rec.snapshot() {
+		if !strings.Contains(q.query, "FROM search_docs") {
+			continue
+		}
+		plan := explainQueryPlan(t, rawDB, q.query, q.args...)
+		t.Logf("node KeysOnly (1 session) plan (%s): %s", strings.TrimSpace(strings.SplitN(q.query, "FROM", 2)[0]), plan)
+		if strings.Contains(q.query, "SELECT d.route_json, d.body") {
+			sawSingleKeysSelect = true
+		}
+		if !strings.Contains(plan, "search_docs_session_browse (kind=? AND <expr>=? AND <expr>=? AND <expr>=?)") || strings.Contains(plan, "TEMP B-TREE") {
+			t.Errorf("node KeysOnly (1 session) must bind 4 columns on search_docs_session_browse without TEMP B-TREE; got: %s", plan)
+		}
+	}
+	if !sawSingleKeysSelect {
+		t.Fatalf("expected node KeysOnly (1 session) to run SELECT d.route_json, d.body query on search_docs")
+	}
+
+	// 4. Remote node Phase 2 KeysOnly dedup query with multi-session SessionsFilter
+	// must hit search_docs_session_browse (binding machine prefix) without TEMP B-TREE.
+	rec.reset()
+	keysRes, err := nodeSrv.searchLocalSessionIndex(context.Background(), sessionSearchRequest{Browse: true}, localSearchOptions{
+		KeysOnly:       true,
+		SessionsFilter: []string{"claude|" + sessIDs[0], "claude|" + sessIDs[1]},
+	})
+	if err != nil {
+		t.Fatalf("node KeysOnly (2 sessions): %v", err)
+	}
+	if len(keysRes.TurnKeys) != 10 {
+		t.Fatalf("node KeysOnly (2 sessions) returned %d turn keys, want 10", len(keysRes.TurnKeys))
+	}
+	sawKeysSelect := false
+	for _, q := range rec.snapshot() {
+		if !strings.Contains(q.query, "FROM search_docs") {
+			continue
+		}
+		plan := explainQueryPlan(t, rawDB, q.query, q.args...)
+		t.Logf("node KeysOnly (2 sessions) plan (%s): %s", strings.TrimSpace(strings.SplitN(q.query, "FROM", 2)[0]), plan)
+		if strings.Contains(q.query, "SELECT d.route_json, d.body") {
+			sawKeysSelect = true
+		}
+		if !strings.Contains(plan, "search_docs_session_browse (kind=? AND <expr>=?") || strings.Contains(plan, "TEMP B-TREE") {
+			t.Errorf("node KeysOnly (2 sessions) must use search_docs_session_browse (kind+machine) without TEMP B-TREE; got: %s", plan)
+		}
+	}
+	if !sawKeysSelect {
+		t.Fatalf("expected node KeysOnly (2 sessions) to run SELECT d.route_json, d.body query on search_docs")
 	}
 }
 

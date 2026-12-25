@@ -3327,9 +3327,7 @@ func (s *Server) searchLocalSessionIndex(
 
 	where := []string{
 		"d.kind = 'session_turn'",
-	}
-	if !s.node {
-		where = append(where, "COALESCE(json_extract(d.route_json, '$.machine'), '') = ''")
+		"COALESCE(json_extract(d.route_json, '$.machine'), '') = ''",
 	}
 	var filterArgs []any
 	if engine != "" {
