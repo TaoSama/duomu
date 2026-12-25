@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -306,5 +307,115 @@ func TestExtReceiveSeparatesTopicAndSameGroupTimelineContext(t *testing.T) {
 	// Sidebar/thread summary extraction must still strip both sections cleanly.
 	if got := larkThreadText(&Trigger{Text: "[飞书 · 话题讨论群 · 你 15:36] 结合群里刚才的进展看下\n" + extContextHeader + "- 根帖 · 甲: x\n" + extGroupTimelineHeader + "- 丙: y"}); got != "结合群里刚才的进展看下" {
 		t.Fatalf("larkThreadText = %q, want clean request", got)
+	}
+}
+
+func TestExtReceiveRendersChatScopeTimelineForTopicRootAndDisabledGroupTopics(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		thread string
+	}{
+		{name: "topic_root_thread_equals_id", thread: "93"},
+		{name: "group_topics_disabled_empty_thread", thread: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, h, _ := newExtTestHub(t)
+			owner := true
+			ctxItems := make([]map[string]any, 0, 8)
+			for i := 0; i < 8; i++ {
+				ctxItems = append(ctxItems, map[string]any{
+					"id":          string(rune('a' + i)),
+					"sender_name": "成员甲",
+					"text":        strings.Repeat("近", 300),
+					"at":          "2026-12-25T15:00:00+08:00",
+					"scope":       "chat",
+				})
+			}
+			payload, err := json.Marshal(map[string]any{"message": map[string]any{
+				"id": "93", "chat_id": "tg1", "chat": "话题讨论群", "chat_kind": chatGroup,
+				"owner": owner, "text": "/ai 总结近况", "thread": tc.thread,
+				"context": ctxItems,
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			man := fakeManifest("fakew", "receive")
+			man.Defaults.Conversations = ""
+			r := &extRun{h: h, man: man}
+			if _, err := r.handle(t.Context(), extproto.MChannelReceive, payload); err != nil {
+				t.Fatal(err)
+			}
+			triggers := extTriggers(sp, "ext:fakew")
+			if len(triggers) != 1 {
+				t.Fatalf("received %d triggers, want 1", len(triggers))
+			}
+			_, timelinePart, found := strings.Cut(triggers[0].Text, extGroupTimelineHeader)
+			if !found {
+				t.Fatalf("missing group timeline header for %s:\n%s", tc.name, triggers[0].Text)
+			}
+			lines := strings.Split(strings.TrimSpace(timelinePart), "\n")
+			if len(lines) == 0 || len(lines) > extGroupTimelineMsgs {
+				t.Fatalf("got %d timeline lines, want 1..%d", len(lines), extGroupTimelineMsgs)
+			}
+			if got := len([]rune(strings.TrimSuffix(timelinePart, "\n"))); got > extGroupTimelineChars {
+				t.Fatalf("timeline runes = %d, exceeded %d", got, extGroupTimelineChars)
+			}
+		})
+	}
+}
+
+func TestExtRequestLocalHistoryFallbackExcludesMessagesAfterRequestAt(t *testing.T) {
+	_, h, _ := newExtTestHub(t)
+	man := fakeManifest("fakew", "receive")
+	man.Defaults.Conversations = ""
+	conv := InboxConv{ID: convID("fakew", "c1"), Ext: "fakew", Chat: "c1", Name: "普通群", On: true}
+	reqAt := time.Date(2026, 12, 25, 15, 35, 0, 100*int(time.Millisecond), time.Local)
+	for _, m := range []InboxMsg{
+		{ID: "1", Conv: conv.ID, At: reqAt.Add(-time.Minute), SenderName: "甲", Text: "请求前的上文"},
+		{ID: "2", Conv: conv.ID, At: reqAt.Add(500 * time.Millisecond), SenderName: "乙", Text: "同秒更晚的后续消息"},
+		{ID: "3", Conv: conv.ID, At: reqAt.Add(2 * time.Minute), SenderName: "丙", Text: "两分钟后的后续消息"},
+	} {
+		if _, err := putInboxMsg(h.store.db, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	text, err := h.requestText(man, conv, incomingMsg{ID: "9", Chat: "c1", Owner: true, At: reqAt, Text: "/ai 查一下"}, "查一下")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "请求前的上文") {
+		t.Fatalf("missing prior local message:\n%s", text)
+	}
+	if strings.Contains(text, "同秒更晚的后续消息") || strings.Contains(text, "两分钟后的后续消息") {
+		t.Fatalf("local fallback leaked future message:\n%s", text)
+	}
+}
+
+func TestExtReceiveCountsNewlinesWithinSuppliedContextBudget(t *testing.T) {
+	// 10 lines * 400 runes = 4000 runes without newlines, but 4009 runes with 9 newlines.
+	prefixLen := len([]rune(formatSuppliedContextLine("", "甲", "2026-12-25T15:00:00+08:00", "")))
+	primaryItems := make([]extproto.ContextMessage, 0, 10)
+	for i := 0; i < 10; i++ {
+		primaryItems = append(primaryItems, extproto.ContextMessage{
+			ID: fmt.Sprintf("p%d", i), SenderName: "甲", At: "2026-12-25T15:00:00+08:00",
+			Text: strings.Repeat("字", 400-prefixLen),
+		})
+	}
+	pLines := boundedSuppliedLines(primaryItems, extContextMsgs, extContextChars, extContextRowRunes)
+	if got := len([]rune(strings.Join(pLines, "\n"))); got > extContextChars {
+		t.Fatalf("primary joined runes = %d (lines=%d), exceeded %d", got, len(pLines), extContextChars)
+	}
+
+	// 6 lines * 250 runes = 1500 runes without newlines, but 1505 runes with 5 newlines.
+	timelineItems := make([]extproto.ContextMessage, 0, 6)
+	for i := 0; i < 6; i++ {
+		timelineItems = append(timelineItems, extproto.ContextMessage{
+			ID: fmt.Sprintf("t%d", i), SenderName: "甲", At: "2026-12-25T15:00:00+08:00",
+			Text: strings.Repeat("线", 250-prefixLen), Scope: "chat",
+		})
+	}
+	tLines := boundedSuppliedLines(timelineItems, extGroupTimelineMsgs, extGroupTimelineChars, extGroupTimelineRow)
+	if got := len([]rune(strings.Join(tLines, "\n"))); got > extGroupTimelineChars {
+		t.Fatalf("timeline joined runes = %d (lines=%d), exceeded %d", got, len(tLines), extGroupTimelineChars)
 	}
 }

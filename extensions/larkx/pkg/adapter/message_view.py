@@ -535,6 +535,19 @@ def is_anonymous(raw):
     return bool(chatter and chatter != "0")
 
 
+def is_removed(message, raw):
+    """True when Feishu marks a message recalled, removed, or no-trace removed."""
+    if not isinstance(raw, dict):
+        return False
+    return bool(
+        raw.get("status") == message.DELETED
+        or raw.get("isRemoved")
+        or raw.get("isNoTraceRemoved")
+        or raw.get("is_removed")
+        or raw.get("is_no_trace_removed")
+    )
+
+
 def decode(U, raw, chat=""):
     """Decode both a push and a message pulled by position into one input shape."""
     from google.protobuf.message import DecodeError
@@ -557,9 +570,10 @@ def decode(U, raw, chat=""):
             log.debug("could not decode the extended fields of message %s", raw.get("id"))
     return dict(msg_id=raw.get("id"), msg_type=kind, status=raw.get("status"), chat_type=D.enum_to_int(raw.get("chatType", 0)),
                 from_id=raw.get("fromId"), from_type=raw.get("fromType"), anonymous=is_anonymous(raw),
+                is_removed=bool(raw.get("isRemoved")), is_no_trace_removed=bool(raw.get("isNoTraceRemoved")),
                 chat_id=raw.get("chatId") or raw.get("channelId") or chat,
                 root_id=raw.get("rootId"), parent_id=raw.get("parentId"), thread_id=raw.get("threadId"),
                 thread_message_type=raw.get("threadMessageType"), position=raw.get("position"), cid=raw.get("cid"),
-                create_time=raw.get("createTime"), update_time=raw.get("updateTime"),
+                create_time=raw.get("createTime"), create_time_ms=raw.get("createTimeMs"), update_time=raw.get("updateTime"),
                 content=summary, content_data=data,
                 url_previews=raw.get("urlPreviewHangPointMap") or {})

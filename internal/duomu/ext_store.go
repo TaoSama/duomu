@@ -613,6 +613,16 @@ func (st *extStore) readMsgs(conv string, since time.Time) ([]InboxMsg, error) {
 	return out, err
 }
 
+func (st *extStore) readMsgsUntil(conv string, since, until time.Time) ([]InboxMsg, error) {
+	if until.IsZero() {
+		return st.readMsgs(conv, since)
+	}
+	var out []InboxMsg
+	err := loadRows(st.db, `SELECT data FROM ext_msgs WHERE conv = ? AND at > ? AND at <= ? ORDER BY at`,
+		func(m *InboxMsg) { out = append(out, *m) }, conv, since.UnixMilli(), until.UnixMilli())
+	return out, err
+}
+
 func (st *extStore) larkDocNotices(conv string) []InboxMsg {
 	var out []InboxMsg
 	if err := loadRows(st.db, `SELECT data FROM ext_msgs WHERE conv = ? AND at > ? AND id NOT GLOB 'doc-content:*' ORDER BY at`,

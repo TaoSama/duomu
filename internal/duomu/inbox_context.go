@@ -48,11 +48,15 @@ func (h *extHost) requestText(m *ExtManifest, conv InboxConv, in incomingMsg, re
 	// Local history remains a fallback for adapters without source reads.
 	var lines []string
 	n := 0
-	since := conv.Handed
-	if time.Since(since) > 24*time.Hour {
-		since = time.Now().Add(-24 * time.Hour)
+	ref := in.At
+	if ref.IsZero() {
+		ref = time.Now()
 	}
-	msgs, err := h.store.readMsgs(conv.ID, since)
+	since := conv.Handed
+	if ref.Sub(since) > 24*time.Hour || since.After(ref) {
+		since = ref.Add(-24 * time.Hour)
+	}
+	msgs, err := h.store.readMsgsUntil(conv.ID, since, in.At)
 	if err != nil {
 		return "", err
 	}
@@ -61,14 +65,23 @@ func (h *extHost) requestText(m *ExtManifest, conv InboxConv, in incomingMsg, re
 		if x.ID == in.ID || x.Ref != "" || (x.View != nil && x.View.Kind == "recalled") {
 			continue
 		}
+		if !in.At.IsZero() && (x.At.IsZero() || x.At.After(in.At)) {
+			continue
+		}
 		name := x.SenderName
 		if x.Mine {
 			name = "你"
 		}
 		line := fmt.Sprintf("- %s %s: %s", name, x.At.Local().Format("15:04"), clipRunes(oneLine(x.Text), 500))
-		if n += utf8.RuneCountInString(line); n > extContextChars {
+		sep := 0
+		if len(lines) > 0 {
+			sep = 1
+		}
+		cost := sep + utf8.RuneCountInString(line)
+		if n+cost > extContextChars {
 			break
 		}
+		n += cost
 		lines = append(lines, line)
 	}
 	if len(lines) > 0 {
@@ -109,7 +122,11 @@ func boundedSuppliedLines(items []extproto.ContextMessage, maxMsgs, maxChars, ro
 		name := formatSuppliedContextSender(x.SenderName, x.Sender, x.Owner)
 		body := clipRunes(oneLine(x.Text), rowRunes)
 		line := formatSuppliedContextLine("", name, x.At, body)
-		cost := utf8.RuneCountInString(line)
+		sep := 0
+		if len(rev) > 0 {
+			sep = 1
+		}
+		cost := sep + utf8.RuneCountInString(line)
 		if used+cost > maxChars {
 			if len(rev) > 0 {
 				break
@@ -140,9 +157,9 @@ func writeSuppliedContext(b *strings.Builder, in incomingMsg) bool {
 	seen := map[string]bool{}
 	var primary []extproto.ContextMessage
 	var timeline []extproto.ContextMessage
-	// Collect primary context first so a same-ID timeline entry can never shadow a topic floor.
+	// Collect primary context first so a same-ID timeline entry can never shadow a primary row.
 	for _, x := range in.Context {
-		if isTopic && x.Scope == "chat" {
+		if x.Scope == "chat" {
 			continue
 		}
 		if x.ID == in.ID || (x.ID != "" && seen[x.ID]) || strings.TrimSpace(x.Text) == "" {
@@ -153,19 +170,17 @@ func writeSuppliedContext(b *strings.Builder, in incomingMsg) bool {
 		}
 		primary = append(primary, x)
 	}
-	if isTopic {
-		for _, x := range in.Context {
-			if x.Scope != "chat" {
-				continue
-			}
-			if x.ID == in.ID || (x.ID != "" && seen[x.ID]) || strings.TrimSpace(x.Text) == "" {
-				continue
-			}
-			if x.ID != "" {
-				seen[x.ID] = true
-			}
-			timeline = append(timeline, x)
+	for _, x := range in.Context {
+		if x.Scope != "chat" {
+			continue
 		}
+		if x.ID == in.ID || (x.ID != "" && seen[x.ID]) || strings.TrimSpace(x.Text) == "" {
+			continue
+		}
+		if x.ID != "" {
+			seen[x.ID] = true
+		}
+		timeline = append(timeline, x)
 	}
 	if len(primary) == 0 && len(timeline) == 0 {
 		return false

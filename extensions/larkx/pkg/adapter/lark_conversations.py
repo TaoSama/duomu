@@ -499,7 +499,8 @@ class FeishuConversations:
         if self.defer_group and msg.get("chat_type") != CHAT_P2P:
             return
         if (msg.get("msg_type") not in (richtext.MSG_POST, MSG_TEXT)
-                or msg.get("status") in (self.U.L.entities.Message.MODIFIED, self.U.L.entities.Message.DELETED)):
+                or msg.get("status") == self.U.L.entities.Message.MODIFIED
+                or message_view.is_removed(self.U.L.entities.Message, msg)):
             return
         with self._mu:
             echo = bool(msg.get("cid")) and msg["cid"] in self.own_cids

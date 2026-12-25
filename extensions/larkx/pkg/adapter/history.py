@@ -63,9 +63,31 @@ def read_sample():
     return {"sample_source": _SAMPLE_SOURCE, "sampled_ms": time.monotonic_ns() // 1000000}
 
 
+def message_at_ms(msg):
+    ms = int(msg.get("create_time_ms") or msg.get("createTimeMs") or 0)
+    if ms > 0:
+        return ms if ms > 10 ** 12 else ms * 1000
+    at = int(msg.get("create_time") or msg.get("createTime") or 0)
+    if at <= 0:
+        return 0
+    return at if at > 10 ** 12 else at * 1000
+
+
 def message_at(msg):
-    at = int(msg.get("create_time") or 0)
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at / 1000 if at > 10 ** 12 else at)) if at else ""
+    ms = message_at_ms(msg)
+    if not ms:
+        return ""
+    sec, rem = divmod(ms, 1000)
+    base = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(sec))
+    return f"{base}.{rem:03d}Z" if rem else f"{base}Z"
+
+
+def _at_sort_key(at):
+    if not at:
+        return ""
+    if at.endswith("Z") and "." not in at:
+        return at[:-1] + ".000Z"
+    return at
 
 
 def _raw_time_key(raw):
@@ -147,6 +169,7 @@ def recalled_view(adapter, mid, *, locale=""):
 
 class History:
     message_at = staticmethod(message_at)
+    message_at_ms = staticmethod(message_at_ms)
     read_boundary = staticmethod(read_boundary)
     inbox_position = staticmethod(inbox_position)
 
@@ -450,7 +473,7 @@ class History:
                     entry["text"] = preview
             link_msg = msg if msg and msg["msg_type"] in (message_view.TEXT, message_view.POST) else None
             window.append((link_msg, entry))
-        window.sort(key=lambda item: item[1]["at"])
+        window.sort(key=lambda item: _at_sort_key(item[1]["at"]))
         # Keep the full positional window so pushed replies cannot open a gap.
         return window, topic_mode, history
 
@@ -491,7 +514,7 @@ class History:
             if not msg["msg_id"] or str(msg["chat_id"]) != chat:
                 continue
             sender = str(msg["from_id"] or "")
-            recalled = raw.get("status") == adapter.U.L.entities.Message.DELETED
+            recalled = message_view.is_removed(adapter.U.L.entities.Message, raw)
             edited = raw.get("status") == adapter.U.L.entities.Message.MODIFIED
             is_system = msg["msg_type"] == message_view.SYSTEM
             if recalled:

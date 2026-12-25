@@ -470,8 +470,10 @@ class Normalize(unittest.TestCase):
         self.assertEqual(m["at"], "2025-11-24T16:00:00Z")
         self.assertTrue(m["muted"], "isRemind off is 免打扰")
         self.assertTrue(m["folded"])
+        f.normalize({"msg_id": "10", "chat_id": "c_self", "from_id": "u_me", "msg_type": 4, "chat_type": 1,
+                     "content_data": content})
         m = f.normalize({"msg_id": "2", "chat_id": "c_self", "from_id": "u_me", "msg_type": 4, "chat_type": 1,
-                         "content_data": content, "parent_id": "1"})
+                         "content_data": content, "parent_id": "10"})
         self.assertEqual((m["chat_kind"], m["owner"], m["quote"]), ("self", True, "你好 `x`"))
         self.assertFalse(m["muted"])
         self.assertFalse(m["folded"])
