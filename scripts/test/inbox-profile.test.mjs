@@ -29,15 +29,182 @@ function fixture({ fail = false } = {}) {
   return { api, model, calls, copied, i18n: ctx.DuomuI18n, esc: ctx.window.duomuMarkdown.esc };
 }
 
-test("only the Lark DM header and verified group senders offer an avatar trigger", () => {
+test("Lark DM header, confirmed DM peer bubbles, and verified group/topic senders offer an avatar trigger", () => {
   const { api } = fixture();
   const dm = { ext: "larkx", id: "larkx:11", kind: "dm", name: "示例甲" };
-  assert.match(api.trigger(dm, null, "face", String), /data-inbox-profile/);
+  assert.match(api.trigger(dm, null, "face", String), /data-inbox-profile=""/);
+  assert.match(api.trigger(dm, { id: "71", profile_sender: true, sender_name: "示例甲" }, "face", String), /data-inbox-profile=""/);
+  assert.match(api.trigger(dm, { id: "72", profile_sender: true }, "face", String), /data-profile-name="示例甲"/);
+  assert.equal(api.trigger(dm, { id: "72b", text: "缺少发送者" }, "face", String), "face");
+  assert.equal(api.trigger(dm, { id: "72c", sender_name: "示例甲" }, "face", String), "face");
+  assert.equal(api.trigger(dm, { id: "73", profile_sender: true, mine: true, sender_name: "我" }, "face", String), "face");
+  assert.equal(api.trigger(dm, { id: "74", profile_sender: true, bot: true, sender_name: "示例甲" }, "face", String), "face");
+  assert.equal(api.trigger(dm, { id: "out:1", profile_sender: true, ref: "o1", sender_name: "示例甲" }, "face", String), "face");
+  assert.equal(api.trigger(dm, { id: "75", profile_sender: true, sender_name: "示例甲", view: { kind: "recalled" } }, "face", String), "face");
+  assert.equal(api.trigger(dm, { id: "76", profile_sender: true, sender_name: "示例甲", view: { kind: "system" } }, "face", String), "face");
   assert.equal(api.trigger({ ...dm, ext: "wechat" }, null, "face", String), "face");
+  assert.equal(api.trigger({ ...dm, ext: "wechat" }, { id: "w1", profile_sender: true, sender_name: "示例甲" }, "face", String), "face");
   assert.equal(api.trigger({ ...dm, tags: ["bot"] }, null, "face", String), "face");
+  assert.equal(api.trigger({ ...dm, tags: ["bot"] }, { id: "b1", profile_sender: true, sender_name: "机器人" }, "face", String), "face");
+  assert.equal(api.trigger({ ...dm, kind: "self" }, { id: "s1", profile_sender: true, sender_name: "我自己" }, "face", String), "face");
+
   const group = { ...dm, kind: "group" };
+  assert.equal(api.trigger(group, null, "face", String), "face");
   assert.match(api.trigger(group, { id: "81", profile_sender: true, sender_name: "示例甲" }, "face", String), /data-inbox-profile="81"/);
+  assert.match(api.trigger(group, { id: "out:82", source_id: "82", profile_sender: true, sender_name: "示例甲" }, "face", String), /data-inbox-profile="82"/);
+  assert.equal(api.trigger(group, { id: "83", sender_name: "发布机器人" }, "face", String), "face");
+  assert.equal(api.trigger(group, { id: "84", profile_sender: true, mine: true, sender_name: "我" }, "face", String), "face");
   assert.equal(api.trigger(group, { id: "81", profile_sender: true, sender_name: "示例甲", bot: true }, "face", String), "face");
+  assert.equal(api.trigger(group, { id: "85", profile_sender: true, sender_name: "示例甲", view: { kind: "recalled" } }, "face", String), "face");
+});
+
+test("bind keeps DM bubble anchor distinct from DM header on DOM replacement and refreshes zh/en tips", async () => {
+  const listeners = { root: new Map(), card: new Map(), doc: new Map(), win: new Map() };
+  let observerCallback = null;
+  let dialogEl = null;
+
+  function makeEl(attrs = {}, parent = null) {
+    const el = {
+      attrs: new Map(Object.entries(attrs)),
+      dataset: {},
+      style: {},
+      children: [],
+      parent,
+      isConnected: true,
+      open: false,
+      offsetWidth: 320,
+      offsetHeight: 240,
+      setAttribute(k, v) { this.attrs.set(k, String(v)); },
+      getAttribute(k) { return this.attrs.get(k) ?? null; },
+      removeAttribute(k) { this.attrs.delete(k); },
+      addEventListener(type, fn) { (this._events ??= new Map()).set(type, fn); },
+      focus() { this._focused = true; },
+      getBoundingClientRect() { return this._rect || { top: 200, bottom: 228, left: 40, right: 68 }; },
+      querySelector(sel) {
+        if (sel === ".inbox-pic") return this._pic || null;
+        if (sel === ".sheet-body") return { scrollTop: 0 };
+        if (sel.startsWith("[data-profile-action=")) return { focus() {} };
+        return null;
+      },
+      querySelectorAll() { return []; },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (cur._matches?.(sel)) return cur;
+          cur = cur.parent;
+        }
+        return null;
+      },
+      contains(node) { return node === this; },
+      show() { this.open = true; },
+      showModal() { this.open = true; },
+      close() { this.open = false; },
+      replaceChildren() {},
+    };
+    return el;
+  }
+
+  const conv = makeEl();
+  conv.dataset = { convId: "larkx:11" };
+  conv._matches = (sel) => sel === "[data-conv-id]";
+
+  const head = makeEl({}, conv);
+  head._matches = (sel) => sel === ".conv-head";
+  const headBtn = makeEl({}, head);
+  headBtn.dataset = { inboxProfile: "", profileName: "示例甲" };
+  headBtn._matches = (sel) => sel === "[data-inbox-profile]";
+  headBtn._rect = { top: 60, bottom: 96, left: 40, right: 76 };
+
+  const msgRow = makeEl({}, conv);
+  msgRow.dataset = { msgId: "m-dm-1" };
+  msgRow._matches = (sel) => sel === "[data-msg-id]";
+  const msgBtn = makeEl({}, msgRow);
+  msgBtn.dataset = { inboxProfile: "", profileName: "示例甲" };
+  msgBtn._matches = (sel) => sel === "[data-inbox-profile]";
+  msgBtn._rect = { top: 320, bottom: 348, left: 40, right: 68 };
+
+  const newMsgRow = makeEl({}, conv);
+  newMsgRow.dataset = { msgId: "m-dm-1" };
+  newMsgRow._matches = (sel) => sel === "[data-msg-id]";
+  const newMsgBtn = makeEl({}, newMsgRow);
+  newMsgBtn.dataset = { inboxProfile: "", profileName: "示例甲" };
+  newMsgBtn._matches = (sel) => sel === "[data-inbox-profile]";
+  newMsgBtn._rect = { top: 320, bottom: 348, left: 40, right: 68 };
+
+  const selectors = [];
+  const root = {
+    addEventListener(type, fn) { listeners.root.set(type, fn); },
+    querySelector(sel) {
+      selectors.push(sel);
+      if (sel === ".conv-dock") return null;
+      if (sel.includes('[data-msg-id="m-dm-1"]')) return newMsgBtn;
+      if (sel.includes(".conv-head")) return headBtn;
+      return headBtn;
+    },
+    querySelectorAll(sel) {
+      if (sel === "[data-inbox-profile]") return [headBtn, newMsgBtn];
+      return [];
+    },
+  };
+
+  const ctx = {
+    window: {
+      innerWidth: 1440,
+      innerHeight: 900,
+      duomuIcons: { svg: (name) => name },
+      addEventListener(type, fn) { listeners.win.set(type, fn); },
+    },
+    document: {
+      activeElement: null,
+      body: { append(el) { dialogEl = el; } },
+      createElement() { return makeEl(); },
+      addEventListener(type, fn) { listeners.doc.set(type, fn); },
+    },
+    matchMedia() { return { matches: false, addEventListener() {} }; },
+    MutationObserver: class {
+      constructor(cb) { observerCallback = cb; }
+      observe() {}
+      disconnect() {}
+    },
+    CSS: { escape: (s) => String(s) },
+    URL,
+    setTimeout,
+    clearTimeout,
+  };
+  for (const file of ["i18n.js", "i18n-inbox.js", "markdown.js", "inbox-message.js", "inbox-profile.js"]) {
+    vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), ctx);
+  }
+  const readCalls = [];
+  ctx.window.duomuInboxProfile.bind(root, {
+    esc: ctx.window.duomuMarkdown.esc,
+    async read(body) { readCalls.push(body); return { name: "示例甲", department: "平台组" }; },
+    async copy() { return true; },
+    openDM() {},
+  });
+
+  // Click DM message bubble avatar
+  listeners.root.get("click")({ target: msgBtn, stopPropagation() {} });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(readCalls.length, 1);
+  assert.equal(readCalls[0].id, "larkx:11");
+  assert.equal(readCalls[0].message_id, "");
+  assert.equal(msgBtn.getAttribute("aria-expanded"), "true");
+  assert.equal(headBtn.getAttribute("aria-expanded"), null);
+  assert.equal(dialogEl.style.top, "320px");
+
+  // Simulate DOM re-render disconnecting old msgBtn: anchor must rebind to newMsgBtn, NOT headBtn
+  msgBtn.isConnected = false;
+  observerCallback();
+  assert.equal(newMsgBtn.getAttribute("aria-expanded"), "true");
+  assert.equal(headBtn.getAttribute("aria-expanded"), null);
+  assert.equal(dialogEl.style.top, "320px");
+
+  // Language switch refreshes aria-label and data-tip on all profile triggers
+  ctx.DuomuI18n.setLang("en");
+  assert.equal(headBtn.getAttribute("aria-label"), "View profile · 示例甲");
+  assert.equal(newMsgBtn.getAttribute("aria-label"), "View profile · 示例甲");
+  assert.equal(newMsgBtn.dataset.tip, "View profile · 示例甲");
 });
 
 test("avatar click loads, copy uses the displayed email, and drill and back clear feedback", async () => {

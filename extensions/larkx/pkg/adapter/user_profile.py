@@ -882,6 +882,7 @@ class ProfileAction:
         _finalize_signature_parts(out, raw_signature, parts)
 
     def read(self, chat, mid, leaders, lang=""):
+        import message_view
         from lark_conversations import CHATTER_USER
         from lark_inbox import _request, pull_message
 
@@ -896,7 +897,8 @@ class ProfileAction:
         if mid:
             raw = pull_message(adapter, client, chat, mid)
             M = adapter.U.L.entities.Message
-            if raw.get("status") == M.DELETED or raw.get("type") in (None, M.SYSTEM):
+            if (raw.get("status") == M.DELETED or raw.get("isRemoved")
+                    or raw.get("type") in (None, M.SYSTEM) or message_view.is_anonymous(raw)):
                 raise ValueError(UNAVAILABLE)
             uid = user_id(raw.get("fromId"))
             if not uid or raw.get("fromType") == M.BOT:

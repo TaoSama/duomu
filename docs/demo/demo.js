@@ -1765,44 +1765,44 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     ];
   }
   inboxMsgs["larkx:oc_5"] = [
-    { id: "r1", conv: "larkx:oc_5", at: ago(60 * 25), sender_name: "陈敏", avatar: face("#7c3aed", "陈"), text: "昨天 v1.3.9 回归通过，今天准备切 v1.4.0-rc2 灰度。" },
-    { id: "r2", conv: "larkx:oc_5", at: ago(60 * 24.8), sender_name: "周涛", avatar: face("#0369a1", "周"), text: "收到，shop-api 订单分页的索引已经提前建好了。" },
+    { id: "r1", conv: "larkx:oc_5", at: ago(60 * 25), profile_sender: true, sender_name: "陈敏", avatar: face("#7c3aed", "陈"), text: "昨天 v1.3.9 回归通过，今天准备切 v1.4.0-rc2 灰度。" },
+    { id: "r2", conv: "larkx:oc_5", at: ago(60 * 24.8), profile_sender: true, sender_name: "周涛", avatar: face("#0369a1", "周"), text: "收到，shop-api 订单分页的索引已经提前建好了。" },
     { id: "r3", conv: "larkx:oc_5", at: ago(60 * 24.5), mine: true, text: "好的，灰度前把回滚脚本再检查一遍。" },
-    { id: "r4", conv: "larkx:oc_5", at: ago(160), sender_name: "陈敏", avatar: face("#7c3aed", "陈"), text: "早！v1.4.0-rc2 的预发包已经打完，冒烟用例全部绿灯。" },
-    { id: "r5", conv: "larkx:oc_5", at: ago(158), sender_name: "陈敏", avatar: face("#7c3aed", "陈"), text: "配置项 cart.ttl 兼容逻辑也测了，老配置不会报错。" },
-    { id: "r6", conv: "larkx:oc_5", at: ago(120), sender_name: "周涛", avatar: face("#0369a1", "周"), text: "压测报告贴一下：1020 并发 P99 从 146ms 降到 28.5ms。" },
+    { id: "r4", conv: "larkx:oc_5", at: ago(160), profile_sender: true, sender_name: "陈敏", avatar: face("#7c3aed", "陈"), text: "早！v1.4.0-rc2 的预发包已经打完，冒烟用例全部绿灯。" },
+    { id: "r5", conv: "larkx:oc_5", at: ago(158), profile_sender: true, sender_name: "陈敏", avatar: face("#7c3aed", "陈"), text: "配置项 cart.ttl 兼容逻辑也测了，老配置不会报错。" },
+    { id: "r6", conv: "larkx:oc_5", at: ago(120), profile_sender: true, sender_name: "周涛", avatar: face("#0369a1", "周"), text: "压测报告贴一下：1020 并发 P99 从 146ms 降到 28.5ms。" },
     { id: "r7", conv: "larkx:oc_5", at: ago(95), mine: true, text: "不错，那按原计划今晚 20:00 开始灰度。" },
-    { id: "r8", conv: "larkx:oc_5", at: ago(70), sender_name: "林悦", avatar: face("#be123c", "林"), text: "前端构建产物也推到 CDN 预热了，暗色模式默认跟随系统。" },
+    { id: "r8", conv: "larkx:oc_5", at: ago(70), profile_sender: true, sender_name: "林悦", avatar: face("#be123c", "林"), text: "前端构建产物也推到 CDN 预热了，暗色模式默认跟随系统。" },
     // Below are the 11 unread messages (starting at r9):
-    { id: "r9", conv: "larkx:oc_5", at: ago(58), sender_name: "赵六", avatar: face("#b45309", "赵"), text: "@你 今晚 20:00 的灰度发布帮忙一起盯一下监控面板？我 20:30 有个外部评审可能走开半小时。" },
-    { id: "r10", conv: "larkx:oc_5", at: ago(56), sender_name: "赵六", avatar: face("#b45309", "赵"), text: "重点看下 /api/orders 的慢查询和 5xx 告警，如果有异常直接点一键回滚就行。" },
-    { id: "r11", conv: "larkx:oc_5", at: ago(48), sender_name: "周涛", avatar: face("#0369a1", "周"), text: "我这边 20:00-21:00 也会在线，数据库监控我已经开着大屏了。" },
+    { id: "r9", conv: "larkx:oc_5", at: ago(58), profile_sender: true, sender_name: "赵六", avatar: face("#b45309", "赵"), text: "@你 今晚 20:00 的灰度发布帮忙一起盯一下监控面板？我 20:30 有个外部评审可能走开半小时。" },
+    { id: "r10", conv: "larkx:oc_5", at: ago(56), profile_sender: true, sender_name: "赵六", avatar: face("#b45309", "赵"), text: "重点看下 /api/orders 的慢查询和 5xx 告警，如果有异常直接点一键回滚就行。" },
+    { id: "r11", conv: "larkx:oc_5", at: ago(48), profile_sender: true, sender_name: "周涛", avatar: face("#0369a1", "周"), text: "我这边 20:00-21:00 也会在线，数据库监控我已经开着大屏了。" },
     { id: "r12", conv: "larkx:oc_5", at: ago(44), sender_name: "发布机器人", text: "[卡片] v1.4.0-rc2 预发验收通过", view: { kind: "card", title: "v1.4.0-rc2 预发验收通过", subtitle: "shop-api · shop-web", tone: "green", url: "", nodes: [{ kind: "fields", children: [{ kind: "field", tone: "short", children: [{ kind: "markdown", text: "**核心用例**\n42/42 通过" }] }, { kind: "field", tone: "short", children: [{ kind: "markdown", text: "**P99 延迟**\n28.5 ms (-80%)" }] }] }] } },
-    { id: "r13", conv: "larkx:oc_5", at: ago(38), sender_name: "林悦", avatar: face("#be123c", "林"), text: "刚刚发现一个边界情况：已取消订单目前仍计入列表页眉 total_count，这个本次灰度先不动吧？" },
-    { id: "r14", conv: "larkx:oc_5", at: ago(35), sender_name: "林悦", avatar: face("#be123c", "林"), text: "我测了下线上老版本也是这么算的，不影响现有下单和结算主链路。" },
-    { id: "r15", conv: "larkx:oc_5", at: ago(28), sender_name: "周涛", avatar: face("#0369a1", "周"), text: "同意，先把复合索引和分页稳定性灰上去，total_count 改动单独走一个 PR。" },
-    { id: "r16", conv: "larkx:oc_5", at: ago(22), sender_name: "孙凯", avatar: face("#047857", "孙"), text: "华东一区和华南一区两个 k8s 集群的副本数都确认好了，灰度开关已就绪。" },
+    { id: "r13", conv: "larkx:oc_5", at: ago(38), profile_sender: true, sender_name: "林悦", avatar: face("#be123c", "林"), text: "刚刚发现一个边界情况：已取消订单目前仍计入列表页眉 total_count，这个本次灰度先不动吧？" },
+    { id: "r14", conv: "larkx:oc_5", at: ago(35), profile_sender: true, sender_name: "林悦", avatar: face("#be123c", "林"), text: "我测了下线上老版本也是这么算的，不影响现有下单和结算主链路。" },
+    { id: "r15", conv: "larkx:oc_5", at: ago(28), profile_sender: true, sender_name: "周涛", avatar: face("#0369a1", "周"), text: "同意，先把复合索引和分页稳定性灰上去，total_count 改动单独走一个 PR。" },
+    { id: "r16", conv: "larkx:oc_5", at: ago(22), profile_sender: true, sender_name: "孙凯", avatar: face("#047857", "孙"), text: "华东一区和华南一区两个 k8s 集群的副本数都确认好了，灰度开关已就绪。" },
     { id: "receipt-full", conv: "larkx:oc_5", at: ago(21), mine: true, human: true, can_urgent: true, text: "回滚预案已确认，我会在这里同步灰度结果。" },
     { id: "receipt-part", conv: "larkx:oc_5", at: ago(18), mine: true, human: true, can_urgent: true, can_recall: true, at_user_ids: ["u_sun", "u_xu", "u_lin"], text: "10% 灰度已开启，先观察 15 分钟。" },
-    { id: "r17", conv: "larkx:oc_5", at: ago(15), sender_name: "赵六", avatar: face("#b45309", "赵"), text: "对，那个先不动，等这波稳定后放 v1.4.1。确认下 @你 今晚 20:00 方便一起看下吗？" },
-    { id: "r18", conv: "larkx:oc_5", at: ago(7), sender_name: "陈敏", avatar: face("#7c3aed", "陈"), text: "灰度工单审批刚过，我把 10% 流量规则和回滚按钮都贴在值班群置顶了。" },
-    { id: "r19", conv: "larkx:oc_5", at: ago(2), sender_name: "陈敏", avatar: face("#7c3aed", "陈"), text: "好的，我先切 10% 流量看看报错率，大家准备好了群里吱一声。" },
+    { id: "r17", conv: "larkx:oc_5", at: ago(15), profile_sender: true, sender_name: "赵六", avatar: face("#b45309", "赵"), text: "对，那个先不动，等这波稳定后放 v1.4.1。确认下 @你 今晚 20:00 方便一起看下吗？" },
+    { id: "r18", conv: "larkx:oc_5", at: ago(7), profile_sender: true, sender_name: "陈敏", avatar: face("#7c3aed", "陈"), text: "灰度工单审批刚过，我把 10% 流量规则和回滚按钮都贴在值班群置顶了。" },
+    { id: "r19", conv: "larkx:oc_5", at: ago(2), profile_sender: true, sender_name: "陈敏", avatar: face("#7c3aed", "陈"), text: "好的，我先切 10% 流量看看报错率，大家准备好了群里吱一声。" },
     { id: "receipt-none", conv: "larkx:oc_5", at: ago(1), mine: true, human: true, can_urgent: true, can_recall: true, text: "我把发布记录也补到值班文档了。" },
   ];
   inboxMsgs["larkx:oc_2"] = [
     { id: "l-old-1", conv: "larkx:oc_2", at: ago(25 * 60), mine: true, can_urgent: true, text: "方案文档补了验收标准，评审前可以先看最后一节。" },
-    { id: "l-old-2", conv: "larkx:oc_2", at: ago(25 * 60 - 12), sender_name: "李四", avatar: face("#0f766e", "李"), text: "好，我也把接口测试的结果整理出来。" },
+    { id: "l-old-2", conv: "larkx:oc_2", at: ago(25 * 60 - 12), profile_sender: true, sender_name: "李四", avatar: face("#0f766e", "李"), text: "好，我也把接口测试的结果整理出来。" },
     { id: "l-old-3", conv: "larkx:oc_2", at: ago(25 * 60 - 20), mine: true, can_urgent: true, can_recall: true, text: "多谢，我会放到评审材料里。" },
-    { id: "l1", conv: "larkx:oc_2", at: ago(180), sender_name: "李四", avatar: face("#0f766e", "李"), text: "明天的方案评审原定上午 10 点，会议室还没约到。" },
-    { id: "l2", conv: "larkx:oc_2", at: ago(1), sender_name: "李四", avatar: face("#0f766e", "李"), text: "明天的评审改到下午了吗" },
+    { id: "l1", conv: "larkx:oc_2", at: ago(180), profile_sender: true, sender_name: "李四", avatar: face("#0f766e", "李"), text: "明天的方案评审原定上午 10 点，会议室还没约到。" },
+    { id: "l2", conv: "larkx:oc_2", at: ago(1), profile_sender: true, sender_name: "李四", avatar: face("#0f766e", "李"), text: "明天的评审改到下午了吗" },
   ];
   inboxMsgs["larkx:oc_bot1"] = [
     { id: "b1", conv: "larkx:oc_bot1", at: ago(14), sender_name: "会议纪要助手", text: "[卡片] 周会纪要已生成", view: { kind: "card", title: "周会纪要已生成", tone: "blue", nodes: [{ kind: "markdown", text: "**产品周会** 的纪要已生成，共 3 项待办。" }, { kind: "actions", children: [{ kind: "button", text: "查看纪要", url: "https://example.com/minutes", tone: "primary" }] }] } },
   ];
   inboxMsgs["larkx:oc_8"] = [
-    { id: "f1", conv: "larkx:oc_8", at: ago(65), sender_name: "林悦", avatar: face("#be123c", "林"), text: "收件箱 390px 手机详情页和 800px 半屏的痛点都整理好了。" },
-    { id: "f2", conv: "larkx:oc_8", at: ago(42), sender_name: "林悦", avatar: face("#be123c", "林"), text: "加上搜索框、历史正序和底部 3 个回复动作，你看看体验顺不顺手。" },
-    { id: "f3", conv: "larkx:oc_8", at: ago(34), sender_name: "林悦", avatar: face("#be123c", "林"), text: "收件箱手机端和 800px 半屏的改动看下设计图" },
+    { id: "f1", conv: "larkx:oc_8", at: ago(65), profile_sender: true, sender_name: "林悦", avatar: face("#be123c", "林"), text: "收件箱 390px 手机详情页和 800px 半屏的痛点都整理好了。" },
+    { id: "f2", conv: "larkx:oc_8", at: ago(42), profile_sender: true, sender_name: "林悦", avatar: face("#be123c", "林"), text: "加上搜索框、历史正序和底部 3 个回复动作，你看看体验顺不顺手。" },
+    { id: "f3", conv: "larkx:oc_8", at: ago(34), profile_sender: true, sender_name: "林悦", avatar: face("#be123c", "林"), text: "收件箱手机端和 800px 半屏的改动看下设计图" },
   ];
   const wx = "wechat:demo00123456789abcdefghijklm@im.wechat";
   inboxMsgs[wx] = [
@@ -1812,11 +1812,11 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
   ];
   inboxMsgs["larkx:oc_7"] = [
     {"id": "d1", "conv": "larkx:oc_7", "at": ago(1560), "sender_name": "", "mine": false, "text": "值班同学加入了会话", "view": {"kind": "system", "nodes": [{"kind": "text", "text": "值班同学加入了会话"}]}},
-    {"id": "d2", "conv": "larkx:oc_7", "at": ago(1500), "sender_name": "王五", "avatar": face("#c2410c", "王"), "mine": false, "text": "昨晚 23:10 数据库连接池告警，我先看下监控"},
+    {"id": "d2", "conv": "larkx:oc_7", "at": ago(1500), "profile_sender": true, "sender_name": "王五", "avatar": face("#c2410c", "王"), "mine": false, "text": "昨晚 23:10 数据库连接池告警，我先看下监控"},
     {"id": "d3", "conv": "larkx:oc_7", "at": ago(1498), "sender_name": "值班助手", "mine": false, "text": "[卡片] 数据库告警已恢复", "view": {"kind": "card", "title": "数据库告警已恢复", "subtitle": "生产环境 · API 服务", "tone": "blue", "url": "", "nodes": [{"kind": "markdown", "text": "**连接池已恢复**\n错误率已回落，值班同学可继续观察。"}, {"kind": "columns", "children": [{"kind": "group", "children": [{"kind": "markdown", "text": "**错误率**\n0.08%"}]}, {"kind": "group", "children": [{"kind": "markdown", "text": "**影响范围**\n华东一区"}]}]}, {"kind": "fields", "children": [{"kind": "field", "children": [{"kind": "markdown", "text": "**负责人**\n数据库值班"}], "tone": "short"}, {"kind": "field", "children": [{"kind": "text", "text": "状态 · 已恢复"}], "tone": "short"}]}, {"kind": "rule"}, {"kind": "actions", "children": [{"kind": "button", "text": "查看监控", "url": "https://example.com/monitor", "tone": "primary"}, {"kind": "button", "text": "确认恢复"}]}]}},
-    {"id": "d4", "conv": "larkx:oc_7", "at": ago(1440), "sender_name": "李四", "avatar": face("#0f766e", "李"), "mine": false, "text": "复盘记录", "view": {"kind": "post", "title": "复盘记录", "nodes": [{"kind": "paragraph", "children": [{"kind": "text", "text": "复盘要点", "tone": "bold"}]}, {"kind": "quote", "children": [{"kind": "paragraph", "children": [{"kind": "text", "text": "恢复时间已更新。"}]}]}, {"kind": "paragraph", "children": [{"kind": "link", "text": "记录", "url": "https://example.com/review"}]}]}},
-    {"id": "d5", "conv": "larkx:oc_7", "at": ago(50), "sender_name": "李四", "avatar": face("#0f766e", "李"), "mine": false, "text": "[文件] 复盘摘要.txt", "view": {"kind": "media", "nodes": [{"kind": "file", "text": "复盘摘要.txt", "key": "file_example", "tone": "18"}]}},
-    {"id": "d6", "conv": "larkx:oc_7", "at": ago(49), "sender_name": "李四", "mine": false, "text": "[图片]", "view": {"kind": "media", "nodes": [{"kind": "image", "key": "img_v3_example"}]}},
+    {"id": "d4", "conv": "larkx:oc_7", "at": ago(1440), "profile_sender": true, "sender_name": "李四", "avatar": face("#0f766e", "李"), "mine": false, "text": "复盘记录", "view": {"kind": "post", "title": "复盘记录", "nodes": [{"kind": "paragraph", "children": [{"kind": "text", "text": "复盘要点", "tone": "bold"}]}, {"kind": "quote", "children": [{"kind": "paragraph", "children": [{"kind": "text", "text": "恢复时间已更新。"}]}]}, {"kind": "paragraph", "children": [{"kind": "link", "text": "记录", "url": "https://example.com/review"}]}]}},
+    {"id": "d5", "conv": "larkx:oc_7", "at": ago(50), "profile_sender": true, "sender_name": "李四", "avatar": face("#0f766e", "李"), "mine": false, "text": "[文件] 复盘摘要.txt", "view": {"kind": "media", "nodes": [{"kind": "file", "text": "复盘摘要.txt", "key": "file_example", "tone": "18"}]}},
+    {"id": "d6", "conv": "larkx:oc_7", "at": ago(49), "profile_sender": true, "sender_name": "李四", "mine": false, "text": "[图片]", "view": {"kind": "media", "nodes": [{"kind": "image", "key": "img_v3_example"}]}},
     {"id": "d7", "conv": "larkx:oc_7", "at": ago(20), "sender_name": "", "mine": true, "text": "/ai 帮我总结一下这次告警"},
     { id: "out:o7", conv: "larkx:oc_7", at: ago(18), mine: true, ref: "o7", text: "这次告警是连接池耗尽，22:40 扩容后已恢复，错误率回到 0.08%。\n\n🤖 AI 代答，仅供参考 · Claude Code · Opus 5.5 · 41秒" },
     {"id": "d9", "conv": "larkx:oc_7", "at": ago(8), "sender_name": "飞书日历", "mine": false, "text": "[日历] 发布复盘 · 11-27 15:00", "view": {"kind": "calendar", "title": "发布复盘", "start": "2026-11-27T15:00:00+08:00", "end": "2026-11-27T15:30:00+08:00", "all_day": false, "url": "", "nodes": [{"kind": "note", "text": "线上会议"}]}},
@@ -2875,6 +2875,16 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       if (body.id === demoDM.id) return json({ profile });
       if (body.id === "larkx:oc_1" && body.message_id === "m1") {
         return json({ profile: { ...profile, cover: "", dm_id: demoDM.id } });
+      }
+      if (body.message_id) {
+        const msg = (inboxMsgs[body.id] || []).find((row) => row.id === body.message_id && row.profile_sender && !row.mine);
+        if (msg) {
+          const dm = inboxConvs.find((row) => row.ext === "larkx" && row.kind === "dm" && !row.tags?.includes("bot") && row.name === msg.sender_name);
+          return json({ profile: {
+            ...profile, name: msg.sender_name, avatar: msg.avatar || profile.avatar, cover: "",
+            ...(dm ? { dm_id: dm.id } : {}),
+          } });
+        }
       }
       const c = inboxConvs.find((row) => row.id === body.id && row.ext === "larkx" && row.kind === "dm");
       return c ? json({ profile: { name: c.name, avatar: c.avatar } }) : json({ error: "飞书名片暂不可用" }, 404);

@@ -139,6 +139,8 @@ class FeishuConversations:
                     picture_url(person.get("avatar") or {}), bot, chatter_translations(person),
                 )
                 names.put("user-i18n:" + uid, people[uid][3])
+                if kind is not None:
+                    names.put("sender_type:" + uid, 0 if person.get("isAnonymous") else kind)
             return people
 
         return names.get("chatters:" + chat, look) or {}
@@ -411,7 +413,7 @@ class FeishuConversations:
                     continue
                 names.put("user-i18n:" + uid, chatter_translations(person))
                 if "type" in person:
-                    names.put("sender_type:" + uid, person["type"])
+                    names.put("sender_type:" + uid, 0 if person.get("isAnonymous") else person["type"])
                 picture = picture_url(person.get("avatar") or {})
                 if picture or names.peek("pic:" + uid) is None:
                     names.put("pic:" + uid, picture)
@@ -497,7 +499,7 @@ class FeishuConversations:
         if self.defer_group and msg.get("chat_type") != CHAT_P2P:
             return
         if (msg.get("msg_type") not in (richtext.MSG_POST, MSG_TEXT)
-                or msg.get("status") == self.U.L.entities.Message.MODIFIED):
+                or msg.get("status") in (self.U.L.entities.Message.MODIFIED, self.U.L.entities.Message.DELETED)):
             return
         with self._mu:
             echo = bool(msg.get("cid")) and msg["cid"] in self.own_cids

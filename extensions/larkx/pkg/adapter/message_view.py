@@ -524,6 +524,17 @@ def topic_root(message, mid, root, thread_type, *, topic_mode=False, position=No
     return ""
 
 
+def is_anonymous(raw):
+    """Message-level anonymous flag carried on a decoded protobuf Message dict."""
+    info = raw.get("anonymousInfo") if isinstance(raw, dict) else None
+    if not isinstance(info, dict):
+        return False
+    if info.get("isAnonymous") is not None:
+        return bool(info.get("isAnonymous"))
+    chatter = str(info.get("anonymousChatterId") or "").strip()
+    return bool(chatter and chatter != "0")
+
+
 def decode(U, raw, chat=""):
     """Decode both a push and a message pulled by position into one input shape."""
     from google.protobuf.message import DecodeError
@@ -545,7 +556,8 @@ def decode(U, raw, chat=""):
         except DecodeError:
             log.debug("could not decode the extended fields of message %s", raw.get("id"))
     return dict(msg_id=raw.get("id"), msg_type=kind, status=raw.get("status"), chat_type=D.enum_to_int(raw.get("chatType", 0)),
-                from_id=raw.get("fromId"), chat_id=raw.get("chatId") or raw.get("channelId") or chat,
+                from_id=raw.get("fromId"), from_type=raw.get("fromType"), anonymous=is_anonymous(raw),
+                chat_id=raw.get("chatId") or raw.get("channelId") or chat,
                 root_id=raw.get("rootId"), parent_id=raw.get("parentId"), thread_id=raw.get("threadId"),
                 thread_message_type=raw.get("threadMessageType"), position=raw.get("position"), cid=raw.get("cid"),
                 create_time=raw.get("createTime"), update_time=raw.get("updateTime"),

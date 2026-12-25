@@ -620,7 +620,8 @@
 .lark-topic-card.flash { background: color-mix(in srgb, var(--info) 12%, var(--bg)); }
 .lark-topic-feed .lark-topic-body { cursor: pointer; }
 .lark-topic-feed .lark-topic-body .conv-ava { cursor: default; }
-.lark-topic-feed .lark-topic-card:has(.lark-topic-body:active):not(:has(.conv-ava:active, .lark-inbox-reaction:active)) {
+.lark-topic-feed .lark-topic-body .profile-trigger .conv-ava { cursor: pointer; }
+.lark-topic-feed .lark-topic-card:has(.lark-topic-body:active):not(:has(.conv-ava:active, .profile-trigger:active, .lark-inbox-reaction:active)) {
   background: var(--bg-2); transition: none;
 }
 .lark-topic-acts button:active { background: var(--bg-3); }

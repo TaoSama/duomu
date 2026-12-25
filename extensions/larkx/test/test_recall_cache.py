@@ -113,6 +113,24 @@ class HistoryTest(unittest.TestCase):
         original = self.adapter.recall_cache.get("12", "90")
         self.assertEqual(original["nodes"][0]["text"], "推送原文")
 
+    def test_live_reply_does_not_quote_recalled_text(self):
+        message_type = self.U.L.entities.Message
+        original = {"msg_id": "90", "chat_id": "31", "from_id": "19", "chat_type": 1,
+                    "from_type": message_type.USER, "msg_type": message_type.TEXT,
+                    "content_data": {"text": "推送原文"}}
+        live = self.adapter.normalize(original)
+        self.assertEqual(live["text"], "推送原文")
+        self.assertTrue(live["profile_sender"])
+
+        recalled = self.adapter.normalize({**original, "status": message_type.DELETED, "content_data": {}})
+        self.assertTrue(recalled["updated"])
+        self.assertEqual(recalled["view"]["kind"], "recalled")
+        self.assertFalse(recalled.get("profile_sender", False))
+
+        reply = self.adapter.normalize({**original, "msg_id": "91", "parent_id": "90",
+                                        "content_data": {"text": "新回复"}})
+        self.assertEqual(reply.get("quote", ""), "")
+
 
 if __name__ == "__main__":
     unittest.main()
