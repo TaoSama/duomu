@@ -21,6 +21,7 @@ import (
 const (
 	smallModelNodeHTTPPath          = "/api/internal/small-model/http"
 	nodeSmallModelLocalImagesHeader = "X-Duomu-Small-Model-Local-Images"
+	nodeSmallModelMixedImagesHeader = "X-Duomu-Small-Model-Mixed-Images"
 	smallModelLocalImgCacheMax      = 16
 )
 
@@ -70,6 +71,7 @@ const (
 	smallModelCallCanceled
 	smallModelCallTunnelTimeout
 	smallModelCallTunnelDisconnect
+	smallModelCallUnattributedTimeout
 )
 
 type smallModelCallError struct {
@@ -94,6 +96,11 @@ func isSmallModelTunnelFailure(err error) (string, smallModelCallFailure, bool) 
 	default:
 		return "", 0, false
 	}
+}
+
+func isSmallModelUnattributedTimeout(err error) bool {
+	var callErr *smallModelCallError
+	return errors.As(err, &callErr) && callErr.failure == smallModelCallUnattributedTimeout
 }
 
 func smallModelNodeTunnelError(err error, machine, apiKey, proxyURL string) error {
@@ -124,10 +131,10 @@ func smallModelNodeTunnelErrorWithMode(err error, machine, apiKey, proxyURL stri
 			return &smallModelCallError{message: message, failure: smallModelCallTunnelTimeout, machine: machine}
 		}
 		// Older or mixed-version nodes that do not enforce timeout_ms cannot
-		// distinguish an upstream timeout from a tunnel stall; keep the error
-		// on the model/unattributed timeout path rather than falsely blaming
-		// the node tunnel.
-		return &smallModelCallError{message: message, failure: smallModelCallTimeout, machine: machine}
+		// distinguish an upstream timeout from a tunnel stall; mark the timeout
+		// as unattributed (no node response received) so it neither blames the
+		// tunnel nor counts as a confirmed node round-trip for tunnel recovery.
+		return &smallModelCallError{message: message, failure: smallModelCallUnattributedTimeout, machine: machine}
 	}
 	return &smallModelCallError{message: message, failure: smallModelCallTunnelDisconnect, machine: machine}
 }

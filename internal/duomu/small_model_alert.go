@@ -190,7 +190,7 @@ func isSmallModelCapabilityError(err error) bool {
 	var callErr *smallModelCallError
 	if errors.As(err, &callErr) {
 		switch callErr.failure {
-		case smallModelCallTimeout, smallModelCallInvalidJSON, smallModelCallInvalidReply,
+		case smallModelCallTimeout, smallModelCallUnattributedTimeout, smallModelCallInvalidJSON, smallModelCallInvalidReply,
 			smallModelCallModelNotFound, smallModelCallMachineOffline, smallModelCallNetwork,
 			smallModelCallTunnelTimeout, smallModelCallTunnelDisconnect:
 			return false
@@ -363,7 +363,7 @@ func summarizeSmallModelErrorForNotice(err error, apiKey, proxyURL string) strin
 	var callErr *smallModelCallError
 	if errors.As(err, &callErr) {
 		switch callErr.failure {
-		case smallModelCallTimeout:
+		case smallModelCallTimeout, smallModelCallUnattributedTimeout:
 			return "请求超时"
 		case smallModelCallNetwork:
 			return "网络连接失败"
@@ -544,13 +544,23 @@ func (sp *Super) observeSmallModelOutcome(out smallModelOutcome) {
 		return
 	}
 
-	// Any non-tunnel, non-canceled outcome from a remote machine (including a
-	// model capability rejection returned by upstream) confirms the node tunnel
-	// completed a round-trip and counts toward tunnel recovery.
-	if machine != "" {
+	unattributedTimeout := isSmallModelUnattributedTimeout(out.err)
+
+	// Only outcomes backed by an actual response from the remote node confirm
+	// tunnel health and count toward tunnel recovery. An unattributed/no-response
+	// timeout (no HTTP response received from a node without timeout_ms
+	// enforcement) must neither record tunnel recovery nor clear an active
+	// tunnel alert.
+	if machine != "" && !unattributedTimeout {
 		if tr := sp.smallModelAlerts.recordTunnelSuccess(machine, out, now); tr != nil {
 			sp.emitSmallModelTunnelRecoveryAlert(*tr, now)
 		}
+	}
+
+	// While a node already has an active tunnel alert, unattributed no-response
+	// timeouts from that node must not falsely escalate into a model alert.
+	if unattributedTimeout && machine != "" && sp.smallModelAlerts.isTunnelAlerting(machine) {
+		return
 	}
 
 	if out.err != nil && isSmallModelCapabilityError(out.err) {
@@ -645,6 +655,16 @@ func (t *smallModelAlertTracker) recordTunnelFailure(machine, machineLabel strin
 		lastRawError:        st.lastRawError,
 		muted:               now.Before(st.mutedUntil),
 	}
+}
+
+func (t *smallModelAlertTracker) isTunnelAlerting(machine string) bool {
+	if t == nil || machine == "" {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	st := t.tunnelStates[machine]
+	return st != nil && st.alerting
 }
 
 func (t *smallModelAlertTracker) recordTunnelSuccess(machine string, out smallModelOutcome, now time.Time) *smallModelAlertTransition {

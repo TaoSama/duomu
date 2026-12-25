@@ -391,6 +391,7 @@ func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
 		sessionSearch:         getDualHeader(r.Header, nodeSessionSearchHeader) == "1",
 		sessionSearchErr:      strings.TrimSpace(getDualHeader(r.Header, nodeSessionSearchErrorHeader)),
 		smallModelLocalImages: getDualHeader(r.Header, nodeSmallModelLocalImagesHeader) == "1",
+		smallModelMixedImages: getDualHeader(r.Header, nodeSmallModelMixedImagesHeader) == "1",
 		client: &http.Client{Transport: &http.Transport{
 			DialContext:         func(ctx context.Context, _, _ string) (net.Conn, error) { return httpDial(ctx) },
 			MaxIdleConnsPerHost: 8, IdleConnTimeout: 60 * time.Second, ResponseHeaderTimeout: 0,

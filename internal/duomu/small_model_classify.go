@@ -153,6 +153,13 @@ func (sm *smallModelHost) supportsNodeLocalImages(machine string) bool {
 	return sm.h.s.herdr.SupportsSmallModelLocalImages(machine)
 }
 
+func (sm *smallModelHost) supportsNodeMixedImages(machine string) bool {
+	if sm == nil || sm.h == nil || sm.h.s == nil || sm.h.s.herdr == nil || machine == "" {
+		return false
+	}
+	return sm.h.s.herdr.SupportsSmallModelMixedImages(machine)
+}
+
 // classify implements IngressSemanticHook using the rule's bound small-model provider.
 func (sm *smallModelHost) classify(ctx context.Context, rule ExtWatchRule, ev IngressEvent) (IngressSemanticResult, error) {
 	if !sm.h.setting(featureSmallModel).Enabled {
@@ -193,7 +200,10 @@ func (sm *smallModelHost) classify(ctx context.Context, rule ExtWatchRule, ev In
 		nodeImagePaths = ev.nodeImages
 	}
 	totalImageCount := len(imagePaths) + len(nodeImagePaths)
-	canUseNodeLocal := len(nodeImagePaths) > 0 && execMachine != "" && ev.nodeImageMachine == execMachine && sm.supportsNodeLocalImages(execMachine)
+	isMixedImages := len(imagePaths) > 0 && len(nodeImagePaths) > 0
+	canUseNodeLocal := len(nodeImagePaths) > 0 && execMachine != "" && ev.nodeImageMachine == execMachine &&
+		sm.supportsNodeLocalImages(execMachine) &&
+		(!isMixedImages || sm.supportsNodeMixedImages(execMachine))
 
 	// Prepare images outside the per-call model timeout so decode/resize latency
 	// never eats into smallModelClassifyTimeout.
@@ -541,13 +551,23 @@ func prepareSmallModelImageData(raw []byte, targetBudget, remainingBudget int) (
 	if mime == "" || remainingBudget <= 0 {
 		return smallModelImage{}, 0, false
 	}
+	if targetBudget <= 0 || targetBudget > remainingBudget {
+		targetBudget = remainingBudget
+	}
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > smallModelMaxDecodePixels {
 		return smallModelImage{}, 0, false
 	}
+	// Fully decode the pixel stream even on the pass-through branch so truncated
+	// or corrupt images with intact headers (e.g. truncated WebP) are rejected
+	// instead of forwarded raw.
+	src, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return smallModelImage{}, 0, false
+	}
 	data := raw
 	if len(data) > targetBudget || cfg.Width > smallModelMaxImageDim || cfg.Height > smallModelMaxImageDim {
-		shrunk, shrunkMIME, ok := shrinkSmallModelImage(raw, targetBudget)
+		shrunk, shrunkMIME, ok := shrinkDecodedSmallModelImage(src, targetBudget)
 		if !ok || len(shrunk) > remainingBudget {
 			return smallModelImage{}, 0, false
 		}
@@ -586,6 +606,10 @@ func shrinkSmallModelImage(raw []byte, maxBytes int) ([]byte, string, bool) {
 	if err != nil {
 		return nil, "", false
 	}
+	return shrinkDecodedSmallModelImage(src, maxBytes)
+}
+
+func shrinkDecodedSmallModelImage(src image.Image, maxBytes int) ([]byte, string, bool) {
 	steps := []struct {
 		maxDim  int
 		quality int
@@ -597,7 +621,7 @@ func shrinkSmallModelImage(raw []byte, maxBytes int) ([]byte, string, bool) {
 		{360, 46},
 	}
 	// Step down progressively so large sources are only scanned once at full resolution.
-	var cur image.Image = src
+	cur := src
 	for _, step := range steps {
 		dst := resizeImageMaxDim(cur, step.maxDim)
 		cur = dst
