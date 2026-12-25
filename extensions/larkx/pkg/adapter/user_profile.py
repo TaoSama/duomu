@@ -1,13 +1,17 @@
 """Profile projection and short-lived read cache for a single Feishu sign-in."""
+import base64
+import contextvars
 import json
 import logging
 import re
 import threading
 import time
 from collections import OrderedDict
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextvars import ContextVar
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
+
+import link_preview
 
 log = logging.getLogger("larkx.profile")
 
@@ -21,6 +25,12 @@ LARK_PROFILE = "users.PullUserProfileV2Request"
 PROFILE_GATEWAY_COMMAND = "5031"
 PROFILE_WEB_VERSION = "8.11.0"
 PROFILE_NEW_LAYOUT = ContextVar("profile_new_layout", default=False)
+PROFILE_ENRICH_TIMEOUT = ContextVar("profile_enrich_timeout", default=None)
+SIGNATURE_ENRICH_TIMEOUT = 1.8  # Hard wall-clock budget (<= 2.0s) for profile signature enrichment.
+SIGNATURE_ENRICH_MISS_TTL = 30
+SIGNATURE_ENRICH_MAX_URLS = 8
+SIGNATURE_ICON_CACHE_TTL = 900
+SIGNATURE_ICON_CACHE_LIMIT = 256
 PROFILE_FIELD_TEXT = 1
 PROFILE_FIELD_LINK = 2
 PROFILE_FIELD_DEPARTMENT = 100
@@ -32,6 +42,17 @@ SIGNATURE_LINK = re.compile(
 SIGNATURE_MAILTO = re.compile(
     r"mailto:[a-z0-9_+-]+(?:\.[a-z0-9_+-]+)*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}",
     re.IGNORECASE | re.ASCII)
+SIGNATURE_BARE_URL = re.compile(
+    r"(?<![\w/])(?i:https?)://[^\x00-\x20<>\"`\x7f-" + "\U0010ffff]+")
+MIAOBI_HOST = "magic.solutionsuite.cn"
+MIAOBI_PATH = "/r"
+BASE62_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+BASE62_INDEX = {ch: idx for idx, ch in enumerate(BASE62_ALPHABET)}
+MAX_MIAOBI_T2_LEN = 1024
+ICON_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$", re.ASCII)
+CIPHER_AES_256_GCM = 1
+CIPHER_AES_CTR = 2
+SUPPORTED_CIPHERS = (CIPHER_AES_256_GCM, CIPHER_AES_CTR)
 
 # Stable field keys where available, with localized names for legacy custom fields.
 FIELD_NAMES = {
@@ -196,14 +217,164 @@ def add_work_status(out, work, locale, now):
     add_status(out, [{"title": title, "effectiveInterval": work}], locale, now)
 
 
-def add_signature(out, raw):
+def _decode_base62_utf8(raw):
+    if not isinstance(raw, str) or not raw or len(raw) > MAX_MIAOBI_T2_LEN:
+        return None
+    n = 0
+    for ch in raw:
+        digit = BASE62_INDEX.get(ch)
+        if digit is None:
+            return None
+        n = n * 62 + digit
+    if n == 0:
+        return None
+    try:
+        decoded = n.to_bytes((n.bit_length() + 7) // 8, "big").decode("utf-8")
+    except (UnicodeDecodeError, OverflowError):
+        return None
+    if any((ord(c) < 32 and c not in ("\t", "\n", "\r")) or ord(c) == 127 for c in decoded):
+        return None
+    cleaned = decoded.strip()[:2048]
+    return cleaned or None
+
+
+def _trim_bare_url(label):
+    while label and (
+        label[-1] in ".,;:!?'"
+        or (label.endswith(")") and label.count(")") > label.count("("))
+        or (label.endswith("]") and label.count("]") > label.count("["))
+    ):
+        label = label[:-1]
+    return label
+
+
+def _parse_miaobi_url(raw_url):
+    try:
+        parsed = urlsplit(raw_url)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in ("http", "https"):
+        return None
+    if (parsed.hostname or "").lower() != MIAOBI_HOST or parsed.path != MIAOBI_PATH:
+        return None
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    raw_k = (query.get("k") or [""])[0].strip()
+    icon_key = raw_k if ICON_KEY_RE.fullmatch(raw_k) else ""
+    raw_t2 = (query.get("t2") or [""])[0].strip()
+    raw_t = (query.get("t") or [""])[0].strip()
+    raw_u = (query.get("u") or [""])[0].strip()
+
+    title = ""
+    if raw_t2:
+        decoded = _decode_base62_utf8(raw_t2)
+        if decoded is None:
+            return None
+        title = decoded
+    elif raw_t:
+        if any((ord(c) < 32 and c not in ("\t", "\n", "\r")) or ord(c) == 127 for c in raw_t):
+            return None
+        title = raw_t[:2048]
+
+    if not title and not icon_key:
+        return None
+    target = safe_url(raw_u, allow_http=True) if raw_u else ""
+    part = {"text": title, "_miaobi_url": raw_url}
+    if target:
+        part["url"] = target
+    if icon_key:
+        part["_icon_key"] = icon_key
+    return part
+
+
+def _expand_plain_signature(chunk, *, include_docs=False):
+    parts = []
+    end = 0
+    matched = False
+    for match in SIGNATURE_BARE_URL.finditer(chunk):
+        label = _trim_bare_url(match.group(0))
+        if not label:
+            continue
+        item = _parse_miaobi_url(label)
+        if item is None and include_docs:
+            base = link_preview.classify_url(label)
+            target = safe_url(label, allow_http=True) if base and base["family"] == "doc" and base["supports_doc_api"] else ""
+            if target:
+                item = {"text": label, "url": target, "_doc_url": label}
+        if item is None:
+            continue
+        matched = True
+        if match.start() > end:
+            parts.append({"text": chunk[end:match.start()]})
+        parts.append(item)
+        end = match.start() + len(label)
+        if end < len(chunk) and chunk[end] == "\u200b":
+            end += 1
+    if not matched:
+        return None
+    if end < len(chunk):
+        parts.append({"text": chunk[end:]})
+    return parts
+
+
+def _append_signature_part(parts, item):
+    if set(item) == {"text"} and not item["text"]:
+        return
+    parts.append(item)
+
+
+def _finalize_signature_parts(out, raw_signature, parts):
+    cleaned = []
+    structured = False
+    for item in parts:
+        doc_url = item.get("_doc_url")
+        miaobi_url = item.get("_miaobi_url")
+        entry = {"text": item.get("text", "")}
+        if item.get("url"):
+            entry["url"] = item["url"]
+        if item.get("icon"):
+            entry["icon"] = item["icon"]
+        if item.get("icon_cipher"):
+            entry["icon_cipher"] = item["icon_cipher"]
+        if miaobi_url and not entry["text"] and not entry.get("icon"):
+            structured = True
+            continue
+        if doc_url and entry["text"] == doc_url and not entry.get("icon"):
+            # Unresolved cloud doc link keeps original text; only keep as structured if other parts need it.
+            _append_signature_part(cleaned, entry)
+            continue
+        if len(entry) > 1 or miaobi_url or doc_url or item.get("_markdown"):
+            structured = True
+        _append_signature_part(cleaned, entry)
+    if structured and cleaned:
+        out["signature_parts"] = cleaned
+        out["signature"] = "".join(part["text"] for part in cleaned)
+    else:
+        out["signature"] = raw_signature
+
+
+def add_signature(out, raw, *, include_docs=False):
     signature = text(raw)
     if not signature:
         return
-    # Feishu returns a string. Keep plain text intact, and preserve labels when
-    # the author writes an explicit Markdown link.
+    # Feishu returns a string. Keep plain text intact, preserve explicit Markdown
+    # links, decode Miaobi signature links locally, and collect Feishu cloud docs
+    # for optional bounded title enrichment.
     parts = []
     end = 0
+    has_structured = False
+
+    def add_plain(segment):
+        nonlocal has_structured
+        if not segment:
+            return
+        expanded = _expand_plain_signature(segment, include_docs=include_docs)
+        if expanded is None:
+            _append_signature_part(parts, {"text": segment})
+        else:
+            has_structured = True
+            for piece in expanded:
+                _append_signature_part(parts, piece)
+
     for match in SIGNATURE_LINK.finditer(signature):
         label, raw_url, scheme = match.groups()
         scheme = scheme.lower()
@@ -214,19 +385,91 @@ def add_signature(out, raw):
             target = raw_url
         if not target and scheme in ("http", "https", "mailto"):
             continue
-        if match.start() > end:
-            parts.append({"text": signature[end:match.start()]})
-        part = {"text": label}
+        add_plain(signature[end:match.start()])
+        part = {"text": label, "_markdown": True}
         if target:
             part["url"] = target
-        parts.append(part)
+        _append_signature_part(parts, part)
+        has_structured = True
         end = match.end()
-    if parts:
-        if end < len(signature):
-            parts.append({"text": signature[end:]})
-        out["signature_parts"] = parts
-        signature = "".join(part["text"] for part in parts)
-    out["signature"] = signature
+
+    if end < len(signature):
+        add_plain(signature[end:])
+
+    if not has_structured:
+        out["signature"] = signature
+        return
+    if include_docs:
+        out["_signature_raw"] = signature
+        out["_signature_parts"] = parts
+        return
+    _finalize_signature_parts(out, signature, parts)
+
+
+def _prefix_emoji(emoji, label):
+    if not emoji:
+        return label
+    if not label:
+        return emoji
+    return label if label.startswith(emoji) else f"{emoji} {label}"
+
+
+def _b64(value):
+    if isinstance(value, bytes) and value:
+        return base64.b64encode(value).decode("ascii")
+    if isinstance(value, str) and value:
+        return value
+    return ""
+
+
+def _extract_image_set_v2(image_set, region_name):
+    from lark_conversations import FEISHU_CUSTOM_EMOJI
+
+    img = dictionary(image_set)
+    key = text(img.get("imageKey"))
+    if not key or not ICON_KEY_RE.fullmatch(key) or region_name != "feishu":
+        return None
+    url = FEISHU_CUSTOM_EMOJI % key
+    crypto = dictionary(img.get("crypto"))
+    ctype = crypto.get("type")
+    if ctype in SUPPORTED_CIPHERS:
+        cipher = dictionary(crypto.get("cipher"))
+        secret = _b64(cipher.get("secret"))
+        nonce = _b64(cipher.get("nonce"))
+        if secret and nonce:
+            payload = {"type": int(ctype), "secret": secret, "nonce": nonce}
+            if aad := _b64(cipher.get("additionalData")):
+                payload["aad"] = aad
+            return {"icon": url, "icon_cipher": payload}
+        return None
+    if not crypto and not key.startswith("img_v3_"):
+        return {"icon": url}
+    return None
+
+
+def _extract_preview_icon(preview_result, preview_entity, region_name):
+    res = dictionary(preview_result)
+    ent = dictionary(preview_entity)
+    v2 = dictionary(res.get("previewEntityV2"))
+    v2_icon = dictionary(v2.get("icon"))
+    header_icon = dictionary(dictionary(ent.get("unifiedHeader")).get("icon"))
+
+    if fav := safe_url(header_icon.get("faviconUrl")):
+        return {"icon": fav}
+
+    for candidate in (
+        v2_icon.get("imageSetV2"),
+        header_icon.get("imageSetV2"),
+        *dictionary(ent.get("i18nIcons")).values(),
+    ):
+        if resolved := _extract_image_set_v2(candidate, region_name):
+            return resolved
+
+    for ud in (v2_icon.get("udIcon"), header_icon.get("udIcon"), ent.get("udIcon")):
+        emoji = link_preview.decode_emoji_key(dictionary(ud).get("unicode") or "")
+        if emoji:
+            return {"icon_emoji": emoji}
+    return {}
 
 
 def add_actions(out, ctas):
@@ -237,7 +480,7 @@ def add_actions(out, ctas):
             return
 
 
-def project_profile(reply, uid, locale, picture_url, now):
+def project_profile(reply, uid, locale, picture_url, now, *, include_docs=False):
     locale = locale_key(locale)
     profile = dictionary(reply.get("profile"))
     info = dictionary(profile.get("userInfo"))
@@ -255,7 +498,8 @@ def project_profile(reply, uid, locale, picture_url, now):
         "email": text(chatter.get("enterpriseEmail") or chatter.get("email")),
     }
     if info.get("showDescription"):
-        add_signature(out, translated_text(chatter.get("i18nDescriptions"), locale) or chatter.get("description"))
+        add_signature(out, translated_text(chatter.get("i18nDescriptions"), locale) or chatter.get("description"),
+                      include_docs=include_docs)
     if leader := user_id(info.get("leaderId")):
         out["leader"] = {"id": leader}
     medal = records(dictionary(info.get("medalList")).get("medalMeta"))
@@ -351,18 +595,86 @@ class ProfileCards:
         pending.set_result(result)
 
 
+def _account_scope(client):
+    auth = getattr(client, "auth", None)
+    uid = str(getattr(auth, "user_id", "") or "")
+    region = str(getattr(getattr(auth, "region", None), "name", "") or "")
+    return (id(client), uid, region)
+
+
+def _has_doc_title(entry):
+    return isinstance(entry, dict) and bool(text(entry.get("title")))
+
+
+def _has_icon_data(entry):
+    return isinstance(entry, dict) and bool(entry.get("icon") or entry.get("icon_emoji"))
+
+
+def _put_weak(cache, key, value, *, ttl=None, keep_if=None):
+    if hasattr(cache, "put_if_absent"):
+        cache.put_if_absent(key, value, ttl=ttl, keep_if=keep_if)
+        return
+    existing = cache.get(key)
+    if existing is None or (keep_if is not None and not keep_if(existing)):
+        cache.put(key, value, ttl=ttl)
+
+
+class _EnrichGate:
+    """Atomic timeout/session write guard for one signature enrichment pass."""
+
+    def __init__(self, check_active):
+        self._lock = threading.Lock()
+        self._cancelled = False
+        self._check_active = check_active
+
+    def cancel(self):
+        with self._lock:
+            self._cancelled = True
+
+    def is_cancelled(self):
+        with self._lock:
+            return self._cancelled
+
+    def run_write(self, fn):
+        with self._lock:
+            if self._cancelled or not self._check_active():
+                return False
+            fn()
+            return True
+
+
 class ProfileAction:
     def __init__(self, inbox):
         self.inbox = inbox
         self.adapter = inbox.adapter
         self.client = self.adapter.client
+        self._scope = _account_scope(self.client)
         self.profiles = ProfileCards(self.fetch)
+        self._doc_cache = link_preview.LinkCache()
+        self._icon_cache = link_preview.LinkCache(ttl=SIGNATURE_ICON_CACHE_TTL, limit=SIGNATURE_ICON_CACHE_LIMIT)
+
+    def _session_active(self, client, scope=None, *, previews=None):
+        expected = self._scope if scope is None else scope
+        active = (
+            client is not None
+            and client is self.client
+            and getattr(self.adapter, "client", None) is client
+            and _account_scope(client) == expected
+            and (previews is None or (
+                getattr(self.adapter, "_link_previews", None) is previews
+                and getattr(previews, "client", None) is client
+            ))
+        )
+        if not active:
+            self._doc_cache.clear()
+            self._icon_cache.clear()
+        return active
 
     def _session(self):
         from lark_inbox import require_client
 
         client = require_client(self.adapter)
-        if client is not self.client:
+        if not self._session_active(client):
             raise ValueError(UNAVAILABLE)
         return client
 
@@ -384,7 +696,190 @@ class ProfileAction:
                              client=client, require_payload=True)
         finally:
             PROFILE_NEW_LAYOUT.reset(token)
-        return project_profile(reply, uid, locale, picture_url, time.time())
+        if not self._session_active(client):
+            raise ValueError(UNAVAILABLE)
+        out = project_profile(reply, uid, locale, picture_url, time.time(), include_docs=True)
+        self._enrich_signature(out, client, locale)
+        if not self._session_active(client):
+            raise ValueError(UNAVAILABLE)
+        return out
+
+    def _doc_preview_cache(self, client, scope):
+        previews = getattr(self.adapter, "_link_previews", None)
+        cache = getattr(previews, "cache", None)
+        if (previews is not None and cache is not None
+                and self._session_active(client, scope, previews=previews)):
+            return cache, previews, None
+        return self._doc_cache, None, scope
+
+    @staticmethod
+    def _doc_cache_key(prefix, url, preview_locale):
+        ck = link_preview._cache_key(url, preview_locale)
+        return (prefix, ck) if prefix is not None else ck
+
+    def _lookup_doc_metas(self, client, scope, urls, preview_locale, doc_cache, previews, key_prefix, deadline, gate):
+        if gate.is_cancelled() or not self._session_active(client, scope, previews=previews):
+            return
+        remaining = max(0.05, deadline - time.monotonic())
+        token = PROFILE_ENRICH_TIMEOUT.set(remaining)
+        try:
+            resp = client.api("docs.PullDocByURLsRequest", {"urls": urls}) or {}
+        except Exception as exc:
+            log.debug("profile doc lookup failed: %s", type(exc).__name__)
+            for u in urls:
+                ck = self._doc_cache_key(key_prefix, u, preview_locale)
+                if not gate.run_write(lambda ck=ck: _put_weak(
+                        doc_cache, ck, {}, ttl=SIGNATURE_ENRICH_MISS_TTL, keep_if=_has_doc_title)):
+                    return
+            return
+        finally:
+            PROFILE_ENRICH_TIMEOUT.reset(token)
+        if gate.is_cancelled() or not self._session_active(client, scope, previews=previews):
+            return
+        resolved = set()
+        for u, doc_obj in dictionary(resp.get("docs")).items():
+            base = link_preview.classify_url(u)
+            if base and isinstance(doc_obj, dict):
+                info = link_preview._parse_doc_entry(doc_obj, base)
+                ck = self._doc_cache_key(key_prefix, u, preview_locale)
+                if _has_doc_title(info):
+                    ok = gate.run_write(lambda ck=ck, info=info: doc_cache.put(ck, info))
+                else:
+                    ok = gate.run_write(lambda ck=ck, info=info: _put_weak(doc_cache, ck, info, keep_if=_has_doc_title))
+                if not ok:
+                    return
+                resolved.add(ck)
+        for u in list(resp.get("noPermUrls") or []) + list(resp.get("noPermUrlsV2") or []):
+            base = link_preview.classify_url(u)
+            ck = self._doc_cache_key(key_prefix, u, preview_locale)
+            if base and ck not in resolved:
+                if not gate.run_write(lambda ck=ck, base=base: _put_weak(
+                        doc_cache, ck, dict(base, no_perm=True), keep_if=_has_doc_title)):
+                    return
+                resolved.add(ck)
+        for u in list(resp.get("deletedUrlsV2") or []):
+            base = link_preview.classify_url(u)
+            ck = self._doc_cache_key(key_prefix, u, preview_locale)
+            if base and ck not in resolved:
+                if not gate.run_write(lambda ck=ck, base=base: _put_weak(
+                        doc_cache, ck, dict(base, deleted=True), keep_if=_has_doc_title)):
+                    return
+                resolved.add(ck)
+        for u in urls:
+            ck = self._doc_cache_key(key_prefix, u, preview_locale)
+            if ck not in resolved:
+                if not gate.run_write(lambda ck=ck: _put_weak(
+                        doc_cache, ck, {}, ttl=SIGNATURE_ENRICH_MISS_TTL, keep_if=_has_doc_title)):
+                    return
+
+    def _lookup_miaobi_icons(self, client, scope, key_urls, preview_locale, region_name, deadline, gate):
+        if gate.is_cancelled() or not self._session_active(client, scope):
+            return
+        urls = list(dict.fromkeys(u for _, u in key_urls))
+        remaining = max(0.05, deadline - time.monotonic())
+        token = PROFILE_ENRICH_TIMEOUT.set(remaining)
+        try:
+            resp = client.api("url_preview.GetTempPreviewByBatchRequest", {
+                "appId": 1, "urls": urls, "locale": preview_locale,
+            }) or {}
+        except Exception as exc:
+            log.debug("profile icon lookup failed: %s", type(exc).__name__)
+            resp = {}
+        finally:
+            PROFILE_ENRICH_TIMEOUT.reset(token)
+        if gate.is_cancelled() or not self._session_active(client, scope):
+            return
+        results = dictionary(resp.get("previewResultMap"))
+        entities = dictionary(resp.get("previewEntityMap"))
+        for icon_key, u in key_urls:
+            ck = (scope, icon_key, preview_locale)
+            resolved = _extract_preview_icon(results.get(u), entities.get(u), region_name)
+            if resolved:
+                ok = gate.run_write(lambda ck=ck, resolved=resolved: self._icon_cache.put(ck, resolved))
+            else:
+                ok = gate.run_write(lambda ck=ck: _put_weak(
+                    self._icon_cache, ck, {}, ttl=SIGNATURE_ENRICH_MISS_TTL, keep_if=_has_icon_data))
+            if not ok:
+                return
+
+    def _enrich_signature(self, out, client, locale):
+        from lark_conversations import FEISHU_CUSTOM_EMOJI
+
+        parts = out.pop("_signature_parts", None)
+        raw_signature = out.pop("_signature_raw", "")
+        if not parts:
+            return
+        scope = self._scope
+        if not self._session_active(client, scope):
+            raise ValueError(UNAVAILABLE)
+        preview_locale = "en_US" if locale_key(locale) == "en_us" else "zh_CN"
+        region_name = getattr(getattr(getattr(client, "auth", None), "region", None), "name", "")
+        doc_cache, previews, doc_key_prefix = self._doc_preview_cache(client, scope)
+
+        doc_urls = list(dict.fromkeys(p["_doc_url"] for p in parts if p.get("_doc_url")))[:SIGNATURE_ENRICH_MAX_URLS]
+        missing_docs = [
+            u for u in doc_urls
+            if doc_cache.get(self._doc_cache_key(doc_key_prefix, u, preview_locale)) is None
+        ]
+
+        miaobi_pairs = []
+        seen_keys = set()
+        for p in parts:
+            k, u = p.get("_icon_key"), p.get("_miaobi_url")
+            if k and u and k not in seen_keys:
+                seen_keys.add(k)
+                miaobi_pairs.append((k, u))
+                if len(miaobi_pairs) >= SIGNATURE_ENRICH_MAX_URLS:
+                    break
+        missing_icons = [(k, u) for k, u in miaobi_pairs if self._icon_cache.get((scope, k, preview_locale)) is None]
+
+        api = getattr(client, "api", None)
+        if callable(api) and (missing_docs or missing_icons):
+            budget = max(0.0, float(SIGNATURE_ENRICH_TIMEOUT))
+            deadline = time.monotonic() + budget
+            gate = _EnrichGate(lambda: self._session_active(client, scope, previews=previews))
+            tasks = []
+            if missing_docs:
+                tasks.append((
+                    self._lookup_doc_metas,
+                    (client, scope, missing_docs, preview_locale, doc_cache, previews, doc_key_prefix, deadline, gate),
+                ))
+            if missing_icons:
+                tasks.append((
+                    self._lookup_miaobi_icons,
+                    (client, scope, missing_icons, preview_locale, region_name, deadline, gate),
+                ))
+            pool = ThreadPoolExecutor(max_workers=len(tasks))
+            try:
+                futures = [pool.submit(contextvars.copy_context().run, fn, *args) for fn, args in tasks]
+                _, not_done = wait(futures, timeout=max(0.0, deadline - time.monotonic()))
+                gate.cancel()
+                for fut in not_done:
+                    fut.cancel()
+            finally:
+                gate.cancel()
+                pool.shutdown(wait=False, cancel_futures=True)
+
+        if not self._session_active(client, scope, previews=previews):
+            raise ValueError(UNAVAILABLE)
+
+        for p in parts:
+            if doc_url := p.get("_doc_url"):
+                info = doc_cache.get(self._doc_cache_key(doc_key_prefix, doc_url, preview_locale)) or {}
+                if title := text(info.get("title")):
+                    p["text"] = _prefix_emoji(info.get("icon_emoji") or "", title)
+            elif icon_key := p.get("_icon_key"):
+                icon_info = self._icon_cache.get((scope, icon_key, preview_locale)) or {}
+                if icon_info.get("icon"):
+                    p["icon"] = icon_info["icon"]
+                    if icon_info.get("icon_cipher"):
+                        p["icon_cipher"] = icon_info["icon_cipher"]
+                elif icon_info.get("icon_emoji"):
+                    p["text"] = _prefix_emoji(icon_info["icon_emoji"], p.get("text", ""))
+                elif region_name == "feishu" and icon_key.startswith("v3_"):
+                    p["icon"] = FEISHU_CUSTOM_EMOJI % icon_key
+
+        _finalize_signature_parts(out, raw_signature, parts)
 
     def read(self, chat, mid, leaders, lang=""):
         from lark_conversations import CHATTER_USER

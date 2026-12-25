@@ -15,7 +15,7 @@ from pathlib import Path
 import actions
 import history
 import lark_inbox
-from user_profile import PROFILE_GATEWAY_COMMAND, PROFILE_NEW_LAYOUT, PROFILE_WEB_VERSION
+from user_profile import PROFILE_ENRICH_TIMEOUT, PROFILE_GATEWAY_COMMAND, PROFILE_NEW_LAYOUT, PROFILE_WEB_VERSION
 from lark_send import FeishuSending
 import message_view
 import peer
@@ -78,6 +78,8 @@ def gateway_post(url, *, headers, **kwargs):
             headers["locale"] = locale
     if headers["x-command"] == PROFILE_GATEWAY_COMMAND and PROFILE_NEW_LAYOUT.get():
         headers = {**headers, "x-command-version": PROFILE_WEB_VERSION, "x-web-version": PROFILE_WEB_VERSION}
+    if (timeout := PROFILE_ENRICH_TIMEOUT.get()) is not None:
+        kwargs = {**kwargs, "timeout": timeout}
     return requests.post(url, headers=headers, **kwargs)
 
 

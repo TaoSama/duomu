@@ -42,6 +42,14 @@ func (s *Server) inboxLarkProfile(w http.ResponseWriter, r *http.Request, c Inbo
 	p := res.Profile
 	p.Avatar = s.larkProfilePicture(c.ID, run, p.Avatar)
 	p.Cover = s.larkProfilePicture(c.ID, run, p.Cover)
+	for i := range p.SignatureParts {
+		part := &p.SignatureParts[i]
+		cipher := part.IconCipher
+		part.IconCipher = nil
+		if part.Icon != "" {
+			part.Icon = s.profileIconPath(c.ID, run, part.Icon, cipher)
+		}
+	}
 	if p.Leader != nil && !larkInboxNumericID.MatchString(p.Leader.ID) {
 		p.Leader = nil
 	}

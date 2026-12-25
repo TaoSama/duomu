@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 // A chat's picture in 收件箱: the extension names an https URL on one of
@@ -119,7 +122,8 @@ func fetchAvatar(m *ExtManifest, raw, path string) error {
 	if resp.StatusCode != 200 {
 		return fmt.Errorf("status %d", resp.StatusCode)
 	}
-	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "image/") {
+	ct := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
+	if !strings.HasPrefix(ct, "image/") {
 		return fmt.Errorf("not a picture: %s", resp.Header.Get("Content-Type"))
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, avatarMost+1))
@@ -145,6 +149,15 @@ func (s *Server) inboxAvatar(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	c, ok := s.ext.store.conv(q.Get("id"))
 	m := s.ext.manifest(c.Ext)
+	if sealed := q.Get("icon"); sealed != "" {
+		spec, valid := s.openProfileIcon(c.ID, sealed)
+		if !ok || !valid || m == nil || c.Ext != larkxID {
+			http.NotFound(w, r)
+			return
+		}
+		serveProfileIcon(w, r, m, spec)
+		return
+	}
 	pic := s.ext.conversationPicture(c)
 	if sealed := q.Get("doc"); sealed != "" {
 		ok = ok && c.Ext == larkxID && c.Kind == "doc" && s.ext.showLarkDoc(c)
@@ -158,6 +171,250 @@ func (s *Server) inboxAvatar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	serveInboxPicture(w, r, m, pic)
+}
+
+type profileIconSpec struct {
+	URL    string `json:"u"`
+	Type   int    `json:"t,omitempty"`
+	Secret string `json:"s,omitempty"`
+	Nonce  string `json:"n,omitempty"`
+	AAD    string `json:"a,omitempty"`
+}
+
+const (
+	profileIconPlain  = 0
+	profileIconAESGCM = 1
+	profileIconAESCTR = 2
+	profileIconMaxAAD = 1024
+)
+
+func validProfileIconCipher(c *extproto.LarkMediaCipher) bool {
+	if c == nil || (c.Type != profileIconAESGCM && c.Type != profileIconAESCTR) {
+		return false
+	}
+	secret, err := base64.StdEncoding.DecodeString(c.Secret)
+	if err != nil || (len(secret) != 16 && len(secret) != 24 && len(secret) != 32) {
+		return false
+	}
+	nonce, err := base64.StdEncoding.DecodeString(c.Nonce)
+	if err != nil {
+		return false
+	}
+	if c.Type == profileIconAESGCM && (len(nonce) < 12 || len(nonce) > 16) {
+		return false
+	}
+	if c.Type == profileIconAESCTR && len(nonce) != aes.BlockSize {
+		return false
+	}
+	if c.AAD != "" {
+		aad, err := base64.StdEncoding.DecodeString(c.AAD)
+		if err != nil || len(aad) > profileIconMaxAAD {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) profileIconCipher() (cipher.AEAD, error) {
+	key := sha256.Sum256([]byte("collie-profile-icon-key\n" + s.token))
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
+}
+
+func (s *Server) profileIconPath(conv string, run *extRun, raw string, mc *extproto.LarkMediaCipher) string {
+	if raw == "" || run == nil || run.man == nil {
+		return ""
+	}
+	if mc != nil && !validProfileIconCipher(mc) {
+		return ""
+	}
+	raw, err := avatarURL(run.man, raw)
+	if err != nil {
+		return ""
+	}
+	spec := profileIconSpec{URL: raw}
+	if mc != nil {
+		spec.Type, spec.Secret, spec.Nonce, spec.AAD = mc.Type, mc.Secret, mc.Nonce, mc.AAD
+	}
+	payload, err := json.Marshal(spec)
+	if err != nil {
+		return ""
+	}
+	aead, err := s.profileIconCipher()
+	if err != nil {
+		log.Printf("profile icon cipher: %v", err)
+		return ""
+	}
+	nonceMAC := hmac.New(sha256.New, []byte("collie-profile-icon-nonce\n"+s.token))
+	fmt.Fprintf(nonceMAC, "%q %s", conv, payload)
+	nonce := nonceMAC.Sum(nil)[:aead.NonceSize()]
+	sealed := aead.Seal(nonce, nonce, payload, []byte(conv))
+	return "/api/inbox/avatar?" + url.Values{"id": {conv}, "icon": {base64.RawURLEncoding.EncodeToString(sealed)}}.Encode()
+}
+
+func (s *Server) openProfileIcon(conv, encoded string) (profileIconSpec, bool) {
+	var spec profileIconSpec
+	sealed, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return spec, false
+	}
+	aead, err := s.profileIconCipher()
+	if err != nil {
+		log.Printf("profile icon cipher: %v", err)
+		return spec, false
+	}
+	size := aead.NonceSize()
+	if len(sealed) < size {
+		return spec, false
+	}
+	plain, err := aead.Open(nil, sealed[:size], sealed[size:], []byte(conv))
+	if err != nil || json.Unmarshal(plain, &spec) != nil || spec.URL == "" {
+		return spec, false
+	}
+	if spec.Type == profileIconPlain {
+		if spec.Secret != "" || spec.Nonce != "" || spec.AAD != "" {
+			return spec, false
+		}
+		return spec, true
+	}
+	mc := &extproto.LarkMediaCipher{Type: spec.Type, Secret: spec.Secret, Nonce: spec.Nonce, AAD: spec.AAD}
+	if !validProfileIconCipher(mc) {
+		return spec, false
+	}
+	return spec, true
+}
+
+func decryptProfileIcon(spec profileIconSpec, ciphertext []byte) ([]byte, error) {
+	if len(ciphertext) == 0 {
+		return nil, errors.New("empty icon payload")
+	}
+	secret, err := base64.StdEncoding.DecodeString(spec.Secret)
+	if err != nil {
+		return nil, err
+	}
+	nonce, err := base64.StdEncoding.DecodeString(spec.Nonce)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(secret)
+	if err != nil {
+		return nil, err
+	}
+	switch spec.Type {
+	case profileIconAESGCM:
+		var aad []byte
+		if spec.AAD != "" {
+			if aad, err = base64.StdEncoding.DecodeString(spec.AAD); err != nil {
+				return nil, err
+			}
+		}
+		var aead cipher.AEAD
+		if len(nonce) == 12 {
+			aead, err = cipher.NewGCM(block)
+		} else {
+			aead, err = cipher.NewGCMWithNonceSize(block, len(nonce))
+		}
+		if err != nil {
+			return nil, err
+		}
+		return aead.Open(nil, nonce, ciphertext, aad)
+	case profileIconAESCTR:
+		plain := make([]byte, len(ciphertext))
+		cipher.NewCTR(block, nonce).XORKeyStream(plain, ciphertext)
+		return plain, nil
+	default:
+		return nil, fmt.Errorf("unsupported icon cipher %d", spec.Type)
+	}
+}
+
+func fetchProfileIcon(m *ExtManifest, spec profileIconSpec, path string) error {
+	client := *avatarClient
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("too many icon redirects")
+		}
+		_, err := avatarURL(m, req.URL.String())
+		return err
+	}
+	resp, err := client.Get(spec.URL)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("status %d", resp.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, avatarMost+1))
+	if err != nil {
+		return err
+	}
+	if len(raw) > avatarMost {
+		return errors.New("icon too large")
+	}
+	var plain []byte
+	if spec.Type == profileIconPlain {
+		plain = raw
+	} else {
+		plain, err = decryptProfileIcon(spec, raw)
+		if err != nil {
+			return err
+		}
+	}
+	if _, ok := allowedWechatAvatarType(plain); !ok {
+		return fmt.Errorf("not a picture: %s", http.DetectContentType(plain))
+	}
+	if err := os.MkdirAll(avatarDir(), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, plain, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func profileIconFile(m *ExtManifest, spec profileIconSpec) (string, error) {
+	key := avatarKey(fmt.Sprintf("icon\n%s\n%d\n%s\n%s\n%s", spec.URL, spec.Type, spec.Secret, spec.Nonce, spec.AAD))
+	path := filepath.Join(avatarDir(), key)
+	if st, err := os.Stat(path); err == nil && time.Since(st.ModTime()) < avatarFresh {
+		return path, nil
+	}
+	mu := &avatarMu[avatarBucket(key)]
+	mu.Lock()
+	defer mu.Unlock()
+	if st, err := os.Stat(path); err == nil && time.Since(st.ModTime()) < avatarFresh {
+		return path, nil
+	}
+	err := fetchProfileIcon(m, spec, path)
+	if err == nil {
+		return path, nil
+	}
+	if _, serr := os.Stat(path); serr == nil {
+		log.Printf("inbox profile icon refresh failed (%T); the old copy stays", err)
+		return path, nil
+	}
+	return "", err
+}
+
+func serveProfileIcon(w http.ResponseWriter, r *http.Request, m *ExtManifest, spec profileIconSpec) {
+	raw, err := avatarURL(m, spec.URL)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	spec.URL = raw
+	path, err := profileIconFile(m, spec)
+	if err != nil {
+		http.Error(w, http.StatusText(http.StatusBadGateway), http.StatusBadGateway)
+		return
+	}
+	cacheExtResponse(w.Header(), avatarClientCache)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'")
+	http.ServeFile(w, r, path)
 }
 
 func serveInboxPicture(w http.ResponseWriter, r *http.Request, m *ExtManifest, pic string) {

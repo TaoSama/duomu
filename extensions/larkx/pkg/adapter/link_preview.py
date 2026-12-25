@@ -214,6 +214,24 @@ class LinkCache:
             while len(self._items) > self._limit:
                 self._items.popitem(last=False)
 
+    def put_if_absent(self, key, value, *, ttl=None, keep_if=None):
+        """Write value unless an unexpired entry exists (and matches keep_if when provided)."""
+        now = time.monotonic()
+        expires = now + (self._ttl if ttl is None else ttl)
+        with self._mu:
+            hit = self._items.get(key)
+            if hit and hit[0] > now and (keep_if is None or keep_if(hit[1])):
+                return False
+            self._items[key] = (expires, dict(value))
+            self._items.move_to_end(key)
+            while len(self._items) > self._limit:
+                self._items.popitem(last=False)
+            return True
+
+    def clear(self):
+        with self._mu:
+            self._items.clear()
+
 
 def _pick_i18n(tpl_map, key, locale):
     entry = message_view.obj(message_view.obj(tpl_map).get(key))
@@ -335,6 +353,27 @@ def _parse_preview_entity(ent, base_info, user_lookup=None, locale=DEFAULT_LOCAL
     return info
 
 
+def decode_emoji_key(raw):
+    """Turn a Feishu hex codepoint sequence (e.g. '1f525' or '1f468-200d-1f4bb') or literal emoji into text."""
+    if not isinstance(raw, str):
+        return ""
+    value = raw.strip()
+    if not value or len(value) > 64:
+        return ""
+    if re.fullmatch(r"[0-9a-fA-F]{2,6}(?:[-_][0-9a-fA-F]{2,6}){0,7}", value):
+        chars = []
+        for token in re.split(r"[-_]", value):
+            cp = int(token, 16)
+            if cp < 0x20 or cp > 0x10FFFF or 0xD800 <= cp <= 0xDFFF:
+                return ""
+            chars.append(chr(cp))
+        out = "".join(chars)
+        return out if any(ord(c) >= 0x80 for c in out) else ""
+    if any(ord(c) >= 0x80 for c in value) and not any(ord(c) < 32 or ord(c) == 127 or c.isspace() for c in value):
+        return value[:8]
+    return ""
+
+
 def _parse_doc_entry(doc_obj, base_info):
     """Extract normalized link metadata from docs.PullDocByURLsResponse.docs entry."""
     info = dict(base_info)
@@ -342,6 +381,11 @@ def _parse_doc_entry(doc_obj, base_info):
     name = (doc_obj.get("name") or "").strip()
     if name:
         info["title"] = name
+    icon = message_view.obj(doc_obj.get("icon"))
+    if icon.get("type") == 1:
+        emoji = decode_emoji_key(icon.get("Key") or icon.get("key") or doc_obj.get("iconKey") or "")
+        if emoji:
+            info["icon_emoji"] = emoji
     owner = (doc_obj.get("ownerName") or "").strip()
     if owner:
         info["owner"] = owner

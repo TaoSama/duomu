@@ -168,8 +168,17 @@ type LarkUserProfile struct {
 }
 
 type LarkProfileText struct {
-	Text string `json:"text"`
-	URL  string `json:"url,omitempty"`
+	Text       string           `json:"text"`
+	URL        string           `json:"url,omitempty"`
+	Icon       string           `json:"icon,omitempty"`
+	IconCipher *LarkMediaCipher `json:"icon_cipher,omitempty"`
+}
+
+type LarkMediaCipher struct {
+	Type   int    `json:"type"`
+	Secret string `json:"secret"`
+	Nonce  string `json:"nonce"`
+	AAD    string `json:"aad,omitempty"`
 }
 
 type LarkProfileLeader struct {
