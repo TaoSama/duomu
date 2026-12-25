@@ -381,7 +381,8 @@ def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False, deadline=No
 
     quoted_id = parent if out.get("quote") else ""
     eligible_topic_rows = _eligible_topic_rows(
-        topic_rows, M=M, adapter=adapter, chat=chat, cur_ms=cur_ms, cur_id=mid, cur_pos=cur_pos,
+        topic_rows, M=M, adapter=adapter, chat=chat, root=root, tid=tid,
+        cur_ms=cur_ms, cur_id=mid, cur_pos=cur_pos,
     ) if in_topic else []
 
     if in_topic:
@@ -390,7 +391,7 @@ def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False, deadline=No
             excluded = {mid}
             if quoted_id:
                 excluded.add(quoted_id)
-            for row in topic_rows:
+            for row in eligible_topic_rows:
                 rid = str(row.get("id") or "")
                 if rid:
                     excluded.add(rid)
@@ -601,17 +602,18 @@ def _raw_contradicts_topic(raw, root):
 def quote_verdict(row, *, M, adapter=None, chat="", in_topic=False, root="", tid="",
                   p2p=False, topic_mode=False, cur_ms=0, cur_id="", cur_pos=0,
                   from_topic_comments=False, raw=None, cached_root="", allow_missing_at=False):
-    if _is_recalled(row, M, adapter=adapter, chat=chat):
-        return "no_trace" if _is_no_trace_removed(row, adapter=adapter, chat=chat) else "recalled"
-    if _is_system(row):
-        return "invalid"
     row_chat = str(row.get("chat_id") or "")
     if row_chat and chat and row_chat != chat:
         return "invalid"
     row_id = str(row.get("id") or "")
-    row_root = str(row.get("root_id") or "")
-    row_tid = str(row.get("thread_id") or "")
+    row_root = lark_inbox.raw_id(row.get("root_id"))
+    row_tid = lark_inbox.raw_id(row.get("thread_id"))
+    if raw is not None:
+        row_root = lark_inbox.raw_id(raw.get("rootId")) or row_root
+        row_tid = lark_inbox.raw_id(raw.get("threadId"))
     if in_topic:
+        if not lark_inbox.topic_ids_match(root, tid, row_root, row_tid):
+            return "invalid"
         belongs = (
             from_topic_comments
             or (root and (row_id == root or row_root == root))
@@ -622,24 +624,21 @@ def quote_verdict(row, *, M, adapter=None, chat="", in_topic=False, root="", tid
             return "invalid"
     elif not p2p and not topic_mode and _is_other_topic_reply(row):
         return "invalid"
+    if _is_recalled(row, M, adapter=adapter, chat=chat):
+        return "no_trace" if _is_no_trace_removed(row, adapter=adapter, chat=chat) else "recalled"
+    if _is_system(row):
+        return "invalid"
     if not _time_allowed(row, cur_ms=cur_ms, cur_id=cur_id, cur_pos=cur_pos, max_age=0,
                          allow_missing_at=allow_missing_at):
         return "invalid"
     return "ok"
 
 
-def _eligible_topic_rows(rows, *, M, adapter, chat, cur_ms, cur_id, cur_pos):
-    out = []
-    for row in rows:
-        if _is_recalled(row, M, adapter=adapter, chat=chat) or _is_system(row):
-            continue
-        row_chat = str(row.get("chat_id") or "")
-        if row_chat and chat and row_chat != chat:
-            continue
-        if not _time_allowed(row, cur_ms=cur_ms, cur_id=cur_id, cur_pos=cur_pos, max_age=0):
-            continue
-        out.append(row)
-    return out
+def _eligible_topic_rows(rows, *, M, adapter, chat, root, tid, cur_ms, cur_id, cur_pos):
+    return [row for row in rows if quote_verdict(
+        row, M=M, adapter=adapter, chat=chat, in_topic=True, root=root, tid=tid,
+        cur_ms=cur_ms, cur_id=cur_id, cur_pos=cur_pos, from_topic_comments=True,
+    ) == "ok"]
 
 
 def _context_rows(rows, current, quoted):

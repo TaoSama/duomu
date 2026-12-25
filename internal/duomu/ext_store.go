@@ -21,6 +21,8 @@ const (
 	inboxKeepMsgs    = 50
 	inboxPreviewMost = 80
 	outboxKeep       = 7 * 24 * time.Hour
+	// Feishu keeps pending deliveries for one day. Allow another day for late pushes.
+	inboxRecallKeep = 48 * time.Hour
 )
 
 // InboxConv is one chat of an extension.
@@ -503,17 +505,22 @@ func (st *extStore) updateMsgView(conv, id, text string, view *extproto.MessageV
 }
 
 func (st *extStore) updateMsgViewLocked(conv, id, text string, view *extproto.MessageView) error {
-	_, err := st.updateMsgViewFoundLocked(conv, id, text, view)
+	_, err := updateInboxMsgView(st.db, conv, id, text, view)
 	return err
 }
 
-func (st *extStore) updateMsgViewFoundLocked(conv, id, text string, view *extproto.MessageView) (bool, error) {
+type inboxMessageStore interface {
+	inboxWriter
+	QueryRow(string, ...any) *sql.Row
+}
+
+func updateInboxMsgView(db inboxMessageStore, conv, id, text string, view *extproto.MessageView) (bool, error) {
 	rowID := id
 	var raw string
-	err := st.db.QueryRow(`SELECT data FROM ext_msgs WHERE conv = ? AND id = ?`, conv, rowID).Scan(&raw)
+	err := db.QueryRow(`SELECT data FROM ext_msgs WHERE conv = ? AND id = ?`, conv, rowID).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		var ref string
-		err = st.db.QueryRow(`SELECT ref FROM ext_outbox WHERE conv = ? AND json_extract(data, '$.message_id') = ? ORDER BY at DESC LIMIT 1`, conv, id).Scan(&ref)
+		err = db.QueryRow(`SELECT ref FROM ext_outbox WHERE conv = ? AND json_extract(data, '$.message_id') = ? ORDER BY at DESC LIMIT 1`, conv, id).Scan(&ref)
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil
 		}
@@ -521,7 +528,7 @@ func (st *extStore) updateMsgViewFoundLocked(conv, id, text string, view *extpro
 			return false, err
 		}
 		rowID = "out:" + ref
-		err = st.db.QueryRow(`SELECT data FROM ext_msgs WHERE conv = ? AND id = ?`, conv, rowID).Scan(&raw)
+		err = db.QueryRow(`SELECT data FROM ext_msgs WHERE conv = ? AND id = ?`, conv, rowID).Scan(&raw)
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil
 		}
@@ -559,7 +566,7 @@ func (st *extStore) updateMsgViewFoundLocked(conv, id, text string, view *extpro
 	if string(b) == raw {
 		return true, nil
 	}
-	_, err = st.db.Exec(`UPDATE ext_msgs SET data = ? WHERE conv = ? AND id = ?`, string(b), conv, rowID)
+	_, err = db.Exec(`UPDATE ext_msgs SET data = ? WHERE conv = ? AND id = ?`, string(b), conv, rowID)
 	return true, err
 }
 
@@ -578,47 +585,57 @@ func (st *extStore) recordRecalledLocked(conv string, in incomingMsg) error {
 	if text == "" {
 		text = "撤回了一条消息"
 	}
-	found, err := st.updateMsgViewFoundLocked(conv, in.ID, text, view)
-	if err != nil || found {
-		return err
-	}
-	at := in.At
-	if at.IsZero() {
-		at = time.Now()
-	}
-	added, err := putInboxMsg(st.db, InboxMsg{
-		ID:         in.ID,
-		Conv:       conv,
-		At:         at,
-		Sender:     in.Sender,
-		SenderName: in.SenderName,
-		Mine:       in.Mine,
-		Text:       text,
-		View:       view,
-	})
+	tx, err := st.db.Begin()
 	if err != nil {
 		return err
 	}
-	if added {
-		return trimInboxMsgs(st.db, conv)
+	defer tx.Rollback()
+	now := time.Now()
+	if _, err := tx.Exec(`INSERT INTO ext_msg_recalls(conv,id,at) VALUES(?,?,?)
+		ON CONFLICT(conv,id) DO UPDATE SET at=excluded.at`, conv, in.ID, now.UnixMilli()); err != nil {
+		return err
 	}
-	return nil
+	found, err := updateInboxMsgView(tx, conv, in.ID, text, view)
+	if err != nil {
+		return err
+	}
+	if !found {
+		at := in.At
+		if at.IsZero() {
+			at = now
+		}
+		added, err := putInboxMsg(tx, InboxMsg{
+			ID: in.ID, Conv: conv, At: at, Sender: in.Sender, SenderName: in.SenderName,
+			Mine: in.Mine, Text: text, View: view,
+		})
+		if err != nil {
+			return err
+		}
+		if added {
+			if err := trimInboxMsgs(tx, conv); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
 }
 
-func (st *extStore) isMsgRecalledLocked(conv, id string) bool {
+func (st *extStore) trimRecallTombstones(now time.Time) {
+	if _, err := st.db.Exec(`DELETE FROM ext_msg_recalls WHERE at <= ?`, now.Add(-inboxRecallKeep).UnixMilli()); err != nil {
+		log.Printf("ext: trim recall tombstones: %v", err)
+	}
+}
+
+func (st *extStore) isMsgRecalledLocked(conv, id string) (bool, error) {
 	if conv == "" || id == "" {
-		return false
+		return false, nil
 	}
-	var raw string
-	err := st.db.QueryRow(`SELECT data FROM ext_msgs WHERE conv = ? AND id = ?`, conv, id).Scan(&raw)
-	if err != nil {
-		return false
-	}
-	var m InboxMsg
-	if err := json.Unmarshal([]byte(raw), &m); err != nil {
-		return false
-	}
-	return m.View != nil && m.View.Kind == "recalled"
+	var recalled bool
+	// Also honor placeholders written before independent tombstones were introduced.
+	err := st.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM ext_msg_recalls WHERE conv=? AND id=? AND at>?)
+		OR EXISTS (SELECT 1 FROM ext_msgs WHERE conv=? AND id=? AND json_extract(data,'$.view.kind')='recalled')`,
+		conv, id, time.Now().Add(-inboxRecallKeep).UnixMilli(), conv, id).Scan(&recalled)
+	return recalled, err
 }
 
 func (st *extStore) hasMsg(conv, id string) bool {

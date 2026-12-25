@@ -476,7 +476,7 @@ class NativeInbox(unittest.TestCase):
         quote = self.raw_message("97", chat="31", thread="97", root="90")
         window = self.adapter.history._render("31", [root, standalone, quote])
         self.adapter.history._normal_topic_counts("31", window)
-        rows = self.adapter.history._shown(window)
+        rows = self.adapter.history._shown("31", window)
         self.assertEqual(rows[0]["reply_count"], 2)
         self.assertNotIn("reply_count", rows[1])
         self.assertEqual([(r["id"], r.get("thread_id"), r.get("root_id")) for r in rows],

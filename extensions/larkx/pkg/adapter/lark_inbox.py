@@ -67,6 +67,17 @@ def raw_id(value):
     return value if value.isascii() and value.isdecimal() and value != "0" and len(value) <= 20 else ""
 
 
+def topic_ids_match(root, tid, row_root, row_tid):
+    return not ((row_root and row_root != root) or (row_tid and tid and row_tid != tid))
+
+
+def _topic_member(raw, chat, root, tid):
+    row_root, row_tid = raw_id(raw.get("rootId")), raw_id(raw.get("threadId"))
+    return (_matches_chat(raw, chat) and topic_ids_match(root, tid, row_root, row_tid)
+            and (str(raw.get("id") or "") == root or row_root == root or row_tid == tid
+                 or raw_id(raw.get("_root")) == root or raw_id(raw.get("_thread")) == tid))
+
+
 def _count(value):
     try:
         return max(0, int(value or 0))
@@ -437,7 +448,9 @@ class Inbox:
     def comments(self, chat, tid, mid, comment_id="", *, locale=""):
         root, topic, reply = self.topic(chat, tid, mid)
         history = self.adapter.history
-        rows = history.thread_rows(chat, reply, self.adapter.me)
+        rows = {rid: {**raw, "_root": root, "_thread": tid}
+                for rid, raw in history.thread_rows(chat, reply, self.adapter.me).items()
+                if _topic_member(raw, chat, root, tid)}
         start = _count(topic.get("messageStartPosition"))
         last = _count(topic.get("lastVisibleMessagePosition", topic.get("lastMessagePosition")))
         positions = list(range(max(start, last - TOPIC_WINDOW + 1), last + 1))
@@ -448,8 +461,7 @@ class Inbox:
             if "status" in response and response["status"]:
                 raise ValueError("飞书未能读取话题评论")
             for position, raw in (response.get("messages") or {}).items():
-                if _matches_chat(raw, chat) and (str(raw.get("threadId") or "") == tid or
-                                                str(raw.get("rootId") or "") == root):
+                if _topic_member(raw, chat, root, tid):
                     rid = str(raw.get("id") or "")
                     if rid != root:
                         rows[rid] = {**raw, "_root": root, "_thread": tid,
@@ -461,7 +473,8 @@ class Inbox:
                 log.debug("topic target %s: %s", comment_id, err)
                 raw = {}
             raw_tid, raw_root = raw_id(raw.get("threadId")), raw_id(raw.get("rootId"))
-            if raw_tid == tid or (not raw_tid and raw_root == root and int(raw.get("position") or 0) < 0):
+            if _topic_member(raw, chat, root, tid) and (raw_tid == tid or (
+                    raw_root == root and int(raw.get("position") or 0) < 0)):
                 rows[comment_id] = {**raw, "_root": root, "_thread": tid}
         if root not in rows:
             raw = self.message(chat, root)
@@ -599,7 +612,10 @@ class Inbox:
                 if write_may_have_arrived:
                     self.recall_requested.add(key)
                 self.recall_pending.remove(key)
-            history.invalidate(chat, recalled_id=mid if confirmed else "")
+            if confirmed and adapter.history is history:
+                adapter._forget_recalled(chat, mid)
+            else:
+                history.invalidate(chat)
             self.invalidate(chat)
 
     def recall_just_sent(self, client, mid):

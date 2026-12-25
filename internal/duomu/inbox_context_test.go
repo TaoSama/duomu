@@ -426,10 +426,21 @@ func TestExtReceiveRecallTombstoneBeforeOriginalDropsLateMessageAndTrigger(t *te
 	man.Defaults.Conversations = ""
 	r := &extRun{h: h, man: man}
 
-	// 1) Recall placeholder arrives first for an unseen DM chat.
+	// An old recall can arrive after the entire local window has advanced.
+	at := time.Now().UTC()
+	conv := convID("fakew", "dm_race")
+	for i := range inboxKeepMsgs + 1 {
+		if _, err := putInboxMsg(h.store.db, InboxMsg{
+			ID: fmt.Sprintf("new%d", i), Conv: conv, At: at.Add(time.Duration(i) * time.Second),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1) Recall placeholder arrives first for the old message.
 	recallPayload, err := json.Marshal(map[string]any{"message": map[string]any{
 		"id": "93", "chat_id": "dm_race", "chat": "同事甲", "chat_kind": "dm",
-		"owner": true, "updated": true, "text": "撤回了一条消息",
+		"owner": true, "updated": true, "text": "撤回了一条消息", "at": at.Add(-time.Hour),
 		"view": map[string]any{"kind": "recalled", "nodes": []map[string]any{{"kind": "text", "text": "撤回了一条消息"}}},
 	}})
 	if err != nil {

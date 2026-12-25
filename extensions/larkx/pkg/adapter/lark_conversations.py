@@ -576,13 +576,14 @@ class FeishuConversations:
                 self._emojis = (time.monotonic() + EMOJI_TTL, out)
         return out
 
-    def describe_message(self, msg, forwards=None, *, locale=""):
+    def describe_message(self, msg, forwards=None, *, locale="", allow_emoji_fetch=True):
         if not locale and msg.get("msg_type") == forward_view.MERGE_FORWARD:
             auth = getattr(self.client, "auth", None)
             region = getattr(auth, "region", None) or self.U.region.get_region(self.region)
             locale = region.locale
         locale = locale or "zh_CN"
-        view, preview = message_view.describe(self.U, msg, emojis=self.emojis, me=self.me, locale=locale)
+        emojis = self.emojis if allow_emoji_fetch else self.cached_emojis
+        view, preview = message_view.describe(self.U, msg, emojis=emojis, me=self.me, locale=locale)
         if view and view["kind"] == "forward":
             chat, entries = forward_view.snapshot_authors(msg, view, picture_url, locale)
             if forwards is None:
