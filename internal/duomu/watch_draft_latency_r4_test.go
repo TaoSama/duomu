@@ -145,14 +145,14 @@ func TestR4OutboxPreparationIsNotAnEchoAttempt(t *testing.T) {
 	h.sending.Delete(o.Ref)
 	done := make(chan bool, 1)
 	go func() { done <- h.trySend(r, o) }()
-	t.Cleanup(func() {
+	defer func() {
 		close(release)
 		select {
 		case <-done:
 		case <-time.After(3 * time.Second):
 			t.Error("send did not exit")
 		}
-	})
+	}()
 	select {
 	case <-started:
 	case <-time.After(3 * time.Second):
