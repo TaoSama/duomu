@@ -331,26 +331,17 @@ func (st *extStore) appRead(ext string, counts map[string]extproto.ChatRead) {
 			continue
 		}
 		before := *c
-		pending, hasPending := st.pendingRead[c.ID]
-		if hasPending {
-			delete(st.pendingRead, c.ID)
-			if time.Since(pending.at) > markReadReconcileTTL {
-				hasPending = false
+		changed := false
+		if cr.Boundary == nil {
+			changed = c.appRead(cr.Unread, cr.AtMe)
+		} else {
+			changed = st.observeMarkReadLocked(c, cr.Boundary)
+			if cr.AtMe != nil {
+				provisional := c.ReadSource != nil && c.AppUnread > inboxSourceUnread(c.ReadSource, nil)
+				c.AtMe = c.Unread > 0 && (*cr.AtMe || provisional && c.AtMe)
 			}
 		}
-		changed := c.observeInboxRead(cr.Boundary)
-		if cr.Boundary == nil {
-			changed = c.appRead(cr.Unread, cr.AtMe) || changed
-		} else if cr.AtMe != nil {
-			atMe := *cr.AtMe && c.Unread > 0
-			changed = changed || c.AtMe != atMe
-			c.AtMe = atMe
-		}
-		if hasPending {
-			c.applyMarkReadThrough(st.pushSeq[c.ID], pending)
-			changed = changed || c.Unread != before.Unread || c.ReadBase != before.ReadBase ||
-				c.AtMe != before.AtMe || !sameInboxPosition(c.ReadThrough, before.ReadThrough)
-		}
+		changed = changed || c.AtMe != before.AtMe
 		if cr.Avatar != "" && cr.Avatar != c.Avatar {
 			c.Avatar, changed = cr.Avatar, true
 		}
@@ -448,11 +439,13 @@ func (s *Server) inboxReadAll(w http.ResponseWriter, r *http.Request, ids []stri
 				}
 				byExtTargets[c.Ext][c.Chat] = plan.target
 			}
-			if plan.needsReconcile {
+			if !plan.pending.at.IsZero() {
 				if byExtPending[c.Ext] == nil {
 					byExtPending[c.Ext] = map[string]pendingMarkRead{}
 				}
 				byExtPending[c.Ext][c.Chat] = plan.pending
+			}
+			if plan.needsReconcile {
 				byExtReconcile[c.Ext] = append(byExtReconcile[c.Ext], c.Chat)
 			}
 		}
@@ -613,7 +606,7 @@ func (h *extHost) readConvs(ids []string) (marked []string, failed []string) {
 				}
 				byExtTargets[c.Ext][c.Chat] = plan.target
 			}
-			if plan.needsReconcile {
+			if !plan.pending.at.IsZero() {
 				if byExtPending[c.Ext] == nil {
 					byExtPending[c.Ext] = map[string]pendingMarkRead{}
 				}
@@ -674,8 +667,8 @@ func (r *extRun) snapshotMarkReadBoundaries(ctx context.Context, chats []string,
 		snapCtx, cancel := context.WithTimeout(ctx, batchWait)
 		var res extproto.ReadStates
 		err := r.call(snapCtx, extproto.MReadState, extproto.ReadChats{Contribution: r.man.Contributes.Connector.ID, Chats: part}, &res)
-		cancel()
 		if err != nil {
+			cancel()
 			log.Printf("ext %s: snapshot read boundaries: %v", r.man.ID, err)
 			continue
 		}
@@ -683,12 +676,15 @@ func (r *extRun) snapshotMarkReadBoundaries(ctx context.Context, chats []string,
 			if cr.Boundary != nil {
 				var p *pendingMarkRead
 				if v, ok := pending[chat]; ok {
-					vCopy := v
-					p = &vCopy
+					if !v.hasMaxBadge {
+						v = r.resolveMarkReadBoundary(snapCtx, chat, cr.Boundary, v)
+					}
+					p = &v
 				}
 				r.h.store.reconcileMarkRead(r.man.ID, chat, cr.Boundary, p)
 			}
 		}
+		cancel()
 	}
 }
 

@@ -371,6 +371,7 @@ func inboxConversation(m *ExtManifest, in incomingMsg, previous *InboxConv) Inbo
 	if !in.At.Before(c.LastAt) {
 		c.LastAt = in.At
 		if m.ID == larkxID {
+			c.lastLarkMessageID = in.ID
 			c.LatestTopic = latestTopicTarget(in.ID, in.LarkMessage)
 		}
 		preview := in.Preview

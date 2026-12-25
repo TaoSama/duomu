@@ -20,6 +20,10 @@ var errInboxReadProof = errors.New("这个阅读位置已失效，请重新打�
 const maxInboxBadge = 1<<53 - 1 // retain exact positions in browser numbers
 
 func (c *InboxConv) observeInboxRead(next *extproto.InboxReadBoundary) bool {
+	return c.observeInboxReadWithBase(next, true)
+}
+
+func (c *InboxConv) observeInboxReadWithBase(next *extproto.InboxReadBoundary, legacyBase bool) bool {
 	if c.Ext != larkxID || next == nil || next.Stream != "m" && next.Stream != "t" ||
 		next.Position < -1 || next.Position > maxInboxBadge || next.Badge < 0 ||
 		next.LastBadge < next.Badge || next.LastBadge > maxInboxBadge ||
@@ -42,7 +46,7 @@ func (c *InboxConv) observeInboxRead(next *extproto.InboxReadBoundary) bool {
 				merged.SampledMS = max(have.SampledMS, next.SampledMS)
 			}
 		}
-	} else if c.ReadBase > 0 {
+	} else if legacyBase && c.ReadBase > 0 {
 		// Convert a legacy read count once, relative to the source account's badge.
 		c.ReadThrough = &extproto.InboxPosition{Stream: next.Stream, Position: -1,
 			Badge: min(next.LastBadge, next.Badge+int64(c.ReadBase))}
@@ -115,7 +119,7 @@ func (c *InboxConv) advanceCommentRead(pos extproto.InboxPosition) bool {
 func (s *Server) observeInboxRead(c InboxConv, next *extproto.InboxReadBoundary) InboxConv {
 	updated, found, err := s.ext.store.changeConv(c.ID, func(current *InboxConv) error {
 		// A reused recent window is not a fresh reconciliation of push counts.
-		if sameInboxReadBoundary(current.ReadSource, next) || !current.observeInboxRead(next) {
+		if sameInboxReadBoundary(current.ReadSource, next) || !s.ext.store.observeMarkReadLocked(current, next) {
 			return errInboxReadUnchanged
 		}
 		return nil

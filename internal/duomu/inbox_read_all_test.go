@@ -176,7 +176,11 @@ func TestInboxReadAllPreservesMarkReadOnRecentPushAndTopicGroup(t *testing.T) {
 
 func TestInboxReadAllNewConvWithoutReadSourceDoesNotRebound(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
+	at := time.Now().Truncate(time.Second)
 	run := attachReadAllConnector(t, h, map[string]any{"read_back": false}, func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		if method == extproto.MInboxRecent {
+			return firstReadHistory("newchat", "m1", at, &extproto.InboxReadBoundary{Account: "feishu:u1", Stream: "m"}, 15), nil
+		}
 		if method == extproto.MReadState {
 			return extproto.ReadStates{
 				Chats: map[string]extproto.ChatRead{
@@ -192,10 +196,11 @@ func TestInboxReadAllNewConvWithoutReadSourceDoesNotRebound(t *testing.T) {
 		}
 		return nil, extproto.Errorf("unexpected", "unexpected %s", method)
 	})
+	run.man.Contributes.Connector.Capabilities = append(run.man.Contributes.Connector.Capabilities, capInboxRecent)
 
 	manifest := h.manifest(larkxID)
 	conv, _, err := h.fileIncoming(manifest, incomingMsg{
-		Chat: "newchat", ChatKind: "dm", ID: "m1", Text: "hello", At: time.Now(), Live: true,
+		Chat: "newchat", ChatKind: "dm", ID: "m1", Text: "hello", At: at, Live: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -614,8 +619,8 @@ func TestInboxReadAllPinsClickBoundaryWhenUnpushedMessageArrives(t *testing.T) {
 	t.Run("normal_chat_caps_remote_write_and_local_watermark", func(t *testing.T) {
 		sp, h, _ := newExtTestHub(t)
 		var (
-			mu      sync.Mutex
-			gotReq  extproto.ReadChats
+			mu     sync.Mutex
+			gotReq extproto.ReadChats
 		)
 		tail16 := int64(16)
 		tail17 := int64(17)
@@ -780,12 +785,15 @@ func TestInboxReadAllIndependentPerBatchTimeoutDoesNotTruncateLaterBatches(t *te
 
 func TestInboxReadAllWithoutReadSourceStaysLocalOnlyAndNeverWritesRemote(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
+	at := time.Now().Truncate(time.Second)
 	var (
 		markCalls  atomic.Int32
 		stateCalls atomic.Int32
 	)
-	attachReadAllConnector(t, h, map[string]any{"read_back": true}, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+	run := attachReadAllConnector(t, h, map[string]any{"read_back": true}, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
 		switch method {
+		case extproto.MInboxRecent:
+			return firstReadHistory("no_source_dm", "m1", at, &extproto.InboxReadBoundary{Account: "feishu:u1", Stream: "m"}, 16), nil
 		case extproto.MReadMark:
 			markCalls.Add(1)
 			return nil, extproto.Errorf("unexpected", "must not blindly write Feishu without click-time ReadSource")
@@ -806,10 +814,11 @@ func TestInboxReadAllWithoutReadSourceStaysLocalOnlyAndNeverWritesRemote(t *test
 			return nil, nil
 		}
 	})
+	run.man.Contributes.Connector.Capabilities = append(run.man.Contributes.Connector.Capabilities, capInboxRecent)
 
 	manifest := h.manifest(larkxID)
 	conv, _, err := h.fileIncoming(manifest, incomingMsg{
-		Chat: "no_source_dm", ChatKind: "dm", ID: "m1", Text: "新私聊", At: time.Now(), Live: true,
+		Chat: "no_source_dm", ChatKind: "dm", ID: "m1", Text: "新私聊", At: at, Live: true,
 	})
 	if err != nil {
 		t.Fatal(err)
