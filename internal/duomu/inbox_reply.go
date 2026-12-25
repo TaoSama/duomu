@@ -382,11 +382,7 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 		}
 		s.sup.mu.Unlock()
 	}
-	if watchRuleID != "" {
-		if inc, found := s.sup.watchRuleIncludeAIFooter(watchRuleID); found {
-			watchNoAIFooter = !inc
-		}
-	}
+	watchNoAIFooter = s.sup.resolveWatchNoAIFooter(watchRuleID, watchNoAIFooter)
 	aiFooter := false
 	if !noFooter {
 		if body.AIFooter != nil {

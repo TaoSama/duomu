@@ -227,7 +227,7 @@ test("watch reminder omits ai_footer until user manually toggles checkbox, inclu
 
   // 2. Discarding the reminder draft and direct-sending without touching the checkbox omits ai_footer.
   const discarded = sendFixture({ confirmDraft: false, mode: "ai" });
-  discarded.ctx.activeInboxLink = { ...link, prefilled: true, watchRuleID: "w1", watchNoAIFooter: true };
+  discarded.ctx.activeInboxLink = { ...link, prefilled: true };
   discarded.ctx.inboxAiFooter = false;
   discarded.ctx.inboxAiFooterManual = false;
   discarded.ctx.$ = (selector) => selector.includes("conv-input") ? { value: discarded.text } : { checked: false };
@@ -241,7 +241,7 @@ test("watch reminder omits ai_footer until user manually toggles checkbox, inclu
 
   // 3. Manually toggling the checkbox after discarding sends explicit ai_footer: true.
   const manualDirect = sendFixture({ confirmDraft: false, mode: "ai" });
-  manualDirect.ctx.activeInboxLink = { ...link, prefilled: true, watchRuleID: "w1", watchNoAIFooter: true };
+  manualDirect.ctx.activeInboxLink = { ...link, prefilled: true };
   manualDirect.ctx.inboxAiFooter = true;
   manualDirect.ctx.inboxAiFooterManual = true;
   manualDirect.ctx.$ = (selector) => selector.includes("conv-input") ? { value: manualDirect.text } : { checked: true };

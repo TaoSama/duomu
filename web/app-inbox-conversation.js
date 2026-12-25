@@ -474,8 +474,6 @@ duomuApp.register(function* (shared) {
           globalThis.duomuInboxMention?.clear?.(conv, "reply");
         }
         link.prefilled = true;
-        link.watchRuleID = res.watch_rule_id || "";
-        link.watchNoAIFooter = !!res.watch_no_ai_footer;
         (0, shared.drawAuto)(autoData.inbox);
       } else {
         (0, shared.toast)((globalThis.DuomuI18n?.t("inbox.composerChanged") ?? "回复框已变化，草稿未填入。可从聊天再次打开草稿。"), "attn");

@@ -100,13 +100,15 @@ func (s *Server) inboxReminderDraft(w http.ResponseWriter, r *http.Request) {
 	s.sup.mu.Lock()
 	entry, _ := s.sup.entryLocked(id)
 	var reminder *inboxReminder
-	if entry != nil && !entry.Removed && entry.Role == "collie" && entry.Thread == mainThread {
-		reminder = entry.InboxReminder
+	if entry != nil && !entry.Removed && entry.Role == "collie" && entry.Thread == mainThread && entry.InboxReminder != nil {
+		cp := *entry.InboxReminder
+		reminder = &cp
 	}
 	s.sup.mu.Unlock()
 	if reminder == nil || reminder.Draft == "" {
 		writeJSON(w, 404, map[string]string{"error": "找不到这条草稿"})
 		return
 	}
+	reminder.WatchNoAIFooter = s.sup.resolveWatchNoAIFooter(reminder.WatchRuleID, reminder.WatchNoAIFooter)
 	writeJSON(w, 200, reminder)
 }

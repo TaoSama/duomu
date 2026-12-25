@@ -567,6 +567,17 @@ func (sp *Super) watchRuleIncludeAIFooter(ruleID string) (include bool, found bo
 	return true, false
 }
 
+// resolveWatchNoAIFooter resolves whether a watch rule currently disables AI
+// footers, falling back to the stored trigger/reminder snapshot when the rule
+// no longer exists. Shared by GET /api/inbox/reminder, POST /api/inbox/reply,
+// and auto-reply outbox rendering so UI checkbox state and send defaults match.
+func (sp *Super) resolveWatchNoAIFooter(ruleID string, fallback bool) bool {
+	if inc, found := sp.watchRuleIncludeAIFooter(ruleID); found {
+		return !inc
+	}
+	return fallback
+}
+
 func (sp *Super) smallModelProviderRefCounts() map[string]int {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()

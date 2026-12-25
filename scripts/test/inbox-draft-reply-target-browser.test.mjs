@@ -53,6 +53,7 @@ async function openHarness(t, { width = 1440, height = 900, touch = false } = {}
       e1004: { href: "#/inbox/larkx/7000000000000000200/7000000000000000999", draft: "话题清单第 2 项已完成。", watch_rule_id: "w2", watch_no_ai_footer: true },
       e1005: { href: "#/inbox/larkx/7000000000000000300", draft: "可以，下午三点会议室见。", watch_rule_id: "w3", watch_no_ai_footer: true },
       e1006: { href: "#/inbox/larkx/7000000000000000300/7000000000000000301", draft: "不应预填的私聊三段草稿", watch_rule_id: "w3", watch_no_ai_footer: true },
+      e1007: { href: "#/inbox/larkx/7000000000000000300", draft: "规则开启尾标后的旧草稿。", watch_rule_id: "w3", watch_no_ai_footer: false },
     };
 
     const installWrap = () => {
@@ -348,6 +349,17 @@ test("R1 P1-1: discarded approval draft omits ai_footer until user manually togg
   const secondReply = await page.evaluate(() => window.__draftTargetTest.replies[1]);
   assert.equal(secondReply.reminder_entry_id, "e1001");
   assert.equal(secondReply.ai_footer, true, `manual toggle must send ai_footer: true, got ${JSON.stringify(secondReply)}`);
+
+  // 3. R2 P1: rule flipped to include_ai_footer=true -> GET /api/inbox/reminder returns watch_no_ai_footer=false,
+  // checkbox renders checked, and confirming without touching checkbox omits ai_footer (matching live rule true).
+  await page.evaluate(() => { location.hash = "#/inbox/larkx/7000000000000000300?draft=e1007"; });
+  await page.locator("#inbox-detail [data-conv-draft-text]").waitFor({ state: "visible" });
+  assert.equal(await footerBox.isChecked(), true);
+  await page.locator("#inbox-detail [data-conv-draft-send]").click();
+  await page.waitForFunction(() => window.__draftTargetTest.replies.length === 3);
+  const thirdReply = await page.evaluate(() => window.__draftTargetTest.replies[2]);
+  assert.equal(thirdReply.reminder_entry_id, "e1007");
+  assert.equal(Object.hasOwn(thirdReply, "ai_footer"), false, `untouched live-rule-on draft must omit ai_footer, got ${JSON.stringify(thirdReply)}`);
 
   assert.deepEqual(errors, []);
 });
