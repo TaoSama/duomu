@@ -133,3 +133,178 @@ func TestClipRunesUsesRuneBudget(t *testing.T) {
 		t.Fatalf("zero budget returned %q", got)
 	}
 }
+
+func TestExtReceiveUsesSuppliedDMContextWhenConversationClosed(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	owner := true
+	payload, err := json.Marshal(map[string]any{"message": map[string]any{
+		"id": "93", "chat_id": "dm1", "chat": "同事甲", "chat_kind": "dm",
+		"owner": owner, "text": "/ai 帮我标记不再负责", "thread": "",
+		"context": []map[string]any{
+			{"id": "91", "sender_name": "同事甲", "text": "请确认权限处理策略：https://example.com/doc/1", "at": "2026-12-25T15:35:12+08:00"},
+			{"id": "91", "sender_name": "同事甲", "text": "重复 ID 不应重复写入", "at": "2026-12-25T15:35:12+08:00"},
+			{"id": "92", "sender_name": "你", "owner": true, "text": "收到，我先看下", "at": "2026-12-25T15:35:40+08:00"},
+			{"id": "93", "sender_name": "你", "owner": true, "text": "/ai 帮我标记不再负责", "at": "2026-12-25T15:36:16+08:00"},
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	man := fakeManifest("fakew", "receive")
+	man.Defaults.Conversations = ""
+	r := &extRun{h: h, man: man}
+	if _, err := r.handle(t.Context(), extproto.MChannelReceive, payload); err != nil {
+		t.Fatal(err)
+	}
+	triggers := extTriggers(sp, "ext:fakew")
+	if len(triggers) != 1 {
+		t.Fatalf("received %d triggers, want 1", len(triggers))
+	}
+	text := triggers[0].Text
+	for _, want := range []string{extContextHeader, "同事甲", "请确认权限处理策略：https://example.com/doc/1", "收到，我先看下"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("DM context missing %q in:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "根帖 · ") {
+		t.Errorf("DM context must not label items as topic root:\n%s", text)
+	}
+	if strings.Contains(text, "重复 ID 不应重复写入") {
+		t.Errorf("duplicate context ID was not skipped:\n%s", text)
+	}
+	if strings.Count(text, "帮我标记不再负责") != 1 {
+		t.Errorf("current request duplicated in context:\n%s", text)
+	}
+	if strings.Index(text, "请确认权限处理策略") > strings.Index(text, "收到，我先看下") {
+		t.Errorf("DM context lost chronological order:\n%s", text)
+	}
+}
+
+func TestExtReceiveBoundsSuppliedOrdinaryGroupContext(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	owner := true
+	ctxItems := make([]map[string]any, 0, 14)
+	for i := 0; i < 14; i++ {
+		ctxItems = append(ctxItems, map[string]any{
+			"id":          string(rune('a' + i)),
+			"sender_name": "成员甲",
+			"text":        strings.Repeat("论", 700),
+			"at":          "2026-12-25T15:00:00+08:00",
+		})
+	}
+	// Ordinary group message with group_topics enabled sets thread == id.
+	payload, err := json.Marshal(map[string]any{"message": map[string]any{
+		"id": "93", "chat_id": "g1", "chat": "项目讨论群", "chat_kind": chatGroup,
+		"owner": owner, "text": "/ai 总结讨论", "thread": "93",
+		"context": ctxItems,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	man := fakeManifest("fakew", "receive")
+	man.Defaults.Conversations = ""
+	r := &extRun{h: h, man: man}
+	if _, err := r.handle(t.Context(), extproto.MChannelReceive, payload); err != nil {
+		t.Fatal(err)
+	}
+	triggers := extTriggers(sp, "ext:fakew")
+	if len(triggers) != 1 {
+		t.Fatalf("received %d triggers, want 1", len(triggers))
+	}
+	_, ctxPart, found := strings.Cut(triggers[0].Text, extContextHeader)
+	if !found {
+		t.Fatalf("ordinary group trigger missing context header:\n%s", triggers[0].Text)
+	}
+	if strings.Contains(ctxPart, "根帖 · ") {
+		t.Errorf("ordinary group context must not mark topic root:\n%s", ctxPart)
+	}
+	lines := strings.Split(strings.TrimSpace(ctxPart), "\n")
+	if len(lines) == 0 || len(lines) > extContextMsgs {
+		t.Fatalf("got %d context lines, want 1..%d", len(lines), extContextMsgs)
+	}
+	if got := len([]rune(strings.TrimSuffix(ctxPart, "\n"))); got > extContextChars {
+		t.Fatalf("context runes = %d, exceeded strict budget %d", got, extContextChars)
+	}
+}
+
+func TestExtRequestLocalHistoryFallbackSkipsRecalled(t *testing.T) {
+	_, h, _ := newExtTestHub(t)
+	man := fakeManifest("fakew", "receive")
+	man.Defaults.Conversations = ""
+	conv := InboxConv{ID: convID("fakew", "c1"), Ext: "fakew", Chat: "c1", Name: "同事甲", On: true}
+	now := time.Now()
+	if _, err := putInboxMsg(h.store.db, InboxMsg{
+		ID: "1", Conv: conv.ID, At: now.Add(-2 * time.Minute), SenderName: "同事甲", Text: "正常本地上文",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := putInboxMsg(h.store.db, InboxMsg{
+		ID: "2", Conv: conv.ID, At: now.Add(-1 * time.Minute), SenderName: "同事甲",
+		Text: "撤回了一条消息", View: &extproto.MessageView{Kind: "recalled"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	text, err := h.requestText(man, conv, incomingMsg{ID: "3", Chat: "c1", Owner: true, At: now, Text: "/ai 查一下"}, "查一下")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "正常本地上文") {
+		t.Fatalf("local fallback missing normal message:\n%s", text)
+	}
+	if strings.Contains(text, "撤回了一条消息") {
+		t.Fatalf("local fallback leaked recalled placeholder:\n%s", text)
+	}
+}
+
+func TestExtReceiveSeparatesTopicAndSameGroupTimelineContext(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	owner := true
+	payload, err := json.Marshal(map[string]any{"message": map[string]any{
+		"id": "93", "chat_id": "tg1", "chat": "话题讨论群", "chat_kind": chatGroup,
+		"owner": owner, "text": "/ai 结合群里刚才的进展看下", "thread": "77",
+		"context": []map[string]any{
+			{"id": "91", "sender_name": "乙", "text": "前置同 ID 重复项应由话题楼层胜出", "at": "2026-12-25T15:32:00+08:00", "scope": "chat"},
+			{"id": "77", "sender_name": "甲", "text": "当前话题根帖", "at": "2026-12-25T15:30:00+08:00"},
+			{"id": "91", "sender_name": "乙", "text": "当前话题回复", "at": "2026-12-25T15:32:00+08:00"},
+			{"id": "91", "sender_name": "乙", "text": "后置同 ID 重复项应去重", "at": "2026-12-25T15:32:00+08:00", "scope": "chat"},
+			{"id": "80", "sender_name": "丙", "text": "同群另一话题：发布改到今晚8点", "at": "2026-12-25T15:34:00+08:00", "scope": "chat"},
+			{"id": "82", "sender_name": "丁", "text": "已同步更新上线清单", "at": "2026-12-25T15:35:00+08:00", "scope": "chat"},
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	man := fakeManifest("fakew", "receive")
+	man.Defaults.Conversations = ""
+	r := &extRun{h: h, man: man}
+	if _, err := r.handle(t.Context(), extproto.MChannelReceive, payload); err != nil {
+		t.Fatal(err)
+	}
+	triggers := extTriggers(sp, "ext:fakew")
+	if len(triggers) != 1 {
+		t.Fatalf("received %d triggers, want 1", len(triggers))
+	}
+	text := triggers[0].Text
+	for _, want := range []string{
+		extContextHeader,
+		"根帖 · 甲",
+		"当前话题回复",
+		extGroupTimelineHeader,
+		"同群另一话题：发布改到今晚8点",
+		"已同步更新上线清单",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("topic-group context missing %q in:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "前置同 ID 重复项应由话题楼层胜出") || strings.Contains(text, "后置同 ID 重复项应去重") {
+		t.Errorf("duplicate item leaked into group timeline:\n%s", text)
+	}
+	if strings.Index(text, "当前话题回复") > strings.Index(text, extGroupTimelineHeader) {
+		t.Errorf("group timeline must appear after current topic context:\n%s", text)
+	}
+	// Sidebar/thread summary extraction must still strip both sections cleanly.
+	if got := larkThreadText(&Trigger{Text: "[飞书 · 话题讨论群 · 你 15:36] 结合群里刚才的进展看下\n" + extContextHeader + "- 根帖 · 甲: x\n" + extGroupTimelineHeader + "- 丙: y"}); got != "结合群里刚才的进展看下" {
+		t.Fatalf("larkThreadText = %q, want clean request", got)
+	}
+}

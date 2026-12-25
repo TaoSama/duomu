@@ -403,6 +403,205 @@ class RequestContextTests(unittest.TestCase):
         finally:
             rc._collect_own_media_refs = orig
 
+    def test_dm_request_recovers_recent_chat_context_and_filters_recalled(self):
+        import time
+
+        now = int(time.time())
+        ts = lambda delta: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + delta))
+        calls = []
+        self.adapter.chatters = lambda chat: {}
+        self.adapter.history.recent = lambda chat: calls.append(chat) or [
+            {"id": "88", "sender": "u_a", "sender_name": "甲", "owner": False,
+             "at": ts(-120), "text": "请确认权限处理策略：https://example.com/doc/1",
+             "view": {"kind": "post", "nodes": [{"kind": "image", "key": "img_old_dm"}]}},
+            {"id": "89", "sender": "u_a", "sender_name": "甲", "owner": False,
+             "at": ts(-90), "text": "撤回了一条消息",
+             "view": {"kind": "recalled", "original": {"kind": "post", "nodes": [{"kind": "text", "text": "绝不能泄露的撤回原文"}]}}},
+            {"id": "90", "sender": "", "sender_name": "", "owner": False,
+             "at": ts(-80), "text": "系统通知",
+             "view": {"kind": "system", "nodes": [{"kind": "text", "text": "系统通知"}]}},
+            {"id": "91", "sender": "u_a", "sender_name": "甲", "owner": False,
+             "at": ts(-60), "text": "可以直接在这里回复我"},
+            {"id": "93", "sender": "u_me", "sender_name": "你", "owner": True,
+             "at": ts(0), "text": "/ai 帮我处理"},
+            {"id": "94", "sender": "u_a", "sender_name": "甲", "owner": False,
+             "at": ts(60), "text": "未来的后续消息"},
+        ]
+        raw = self.msg("帮我处理", mid="93", root="0", parent="0", tid="0")
+        raw["chat_type"] = U.L.entities.Message.P2P
+        raw["create_time"] = now
+        msg = self.adapter.normalize(raw)
+        self.assertEqual(calls, ["31"])
+        self.assertEqual([row["id"] for row in msg["context"]], ["88", "91"])
+        self.assertEqual(msg["context"][0]["text"], "请确认权限处理策略：https://example.com/doc/1")
+        self.assertNotIn("绝不能泄露的撤回原文", str(msg))
+        self.assertNotIn("撤回了一条消息", str(msg))
+        self.assertNotIn("media_refs", msg)
+
+    def test_ordinary_group_request_recovers_main_timeline_and_excludes_other_topic_replies(self):
+        self.adapter.history.recent = lambda chat: [
+            {"id": "50", "sender": "u_a", "sender_name": "甲", "owner": False,
+             "at": "2026-12-25T07:30:00Z", "text": "普通群消息一"},
+            {"id": "51", "root_id": "51", "thread_id": "t51", "sender": "u_b", "sender_name": "乙", "owner": False,
+             "at": "2026-12-25T07:31:00Z", "text": "话题根帖在主时间线上"},
+            {"id": "52", "root_id": "51", "thread_id": "t51", "sender": "u_a", "sender_name": "甲", "owner": False,
+             "at": "2026-12-25T07:32:00Z", "text": "其他话题内部评论不应混入"},
+            {"id": "93", "sender": "u_me", "sender_name": "你", "owner": True,
+             "at": "2026-12-25T07:36:00Z", "text": "/ai 总结上面讨论"},
+        ]
+        raw = self.msg("总结上面讨论", mid="93", root="0", parent="0", tid="0")
+        msg = self.adapter.normalize(raw)
+        self.assertEqual([row["id"] for row in msg["context"]], ["50", "51"])
+
+    def test_chat_context_respects_count_and_rune_budgets(self):
+        self.adapter.chatters = lambda chat: {}
+        # 15 messages, each 600 Chinese runes -> bounded by both count (<=10) and chars (<=4000).
+        rows = [
+            {"id": str(10 + i), "sender": "u_a", "sender_name": "甲", "owner": False,
+             "at": f"2026-12-25T07:{10 + i:02d}:00Z", "text": f"消息{i:02d}-" + ("中" * 595)}
+            for i in range(15)
+        ]
+        self.adapter.history.recent = lambda chat: rows
+        raw = self.msg("帮我看下", mid="93", root="0", parent="0", tid="0")
+        raw["chat_type"] = U.L.entities.Message.P2P
+        msg = self.adapter.normalize(raw)
+        ctx = msg["context"]
+        self.assertGreater(len(ctx), 0)
+        self.assertLessEqual(len(ctx), 10)
+        self.assertLessEqual(sum(len(row["text"]) for row in ctx), 4000)
+        # Newest message is kept last (chronological order).
+        self.assertEqual(ctx[-1]["id"], "24")
+        self.assertTrue(all(int(ctx[i]["id"]) < int(ctx[i + 1]["id"]) for i in range(len(ctx) - 1)))
+
+        # Single oversized message must strictly stay within the per-row rune limit.
+        self.adapter.history.recent = lambda chat: [
+            {"id": "88", "sender": "u_a", "sender_name": "甲", "owner": False,
+             "at": "2026-12-25T07:30:00Z", "text": "长" * 1500},
+        ]
+        raw2 = self.msg("帮我看下", mid="94", root="0", parent="0", tid="0")
+        raw2["chat_type"] = U.L.entities.Message.P2P
+        oversized = self.adapter.normalize(raw2)
+        self.assertEqual(len(oversized["context"]), 1)
+        self.assertLessEqual(len(oversized["context"][0]["text"]), 1000)
+        self.assertTrue(oversized["context"][0]["text"].endswith(" …"))
+
+    def test_dm_request_with_quote_reuses_recent_row_without_duplicating_in_context(self):
+        self.adapter.chatters = lambda chat: {}
+        quote_calls = []
+        self.adapter.native_inbox.message = lambda *args: quote_calls.append(args) or {}
+        self.adapter.history.recent = lambda chat: [
+            {"id": "90", "sender": "u_a", "sender_name": "甲", "owner": False,
+             "at": "2026-12-25T07:34:00Z", "text": "前一条背景"},
+            {"id": "91", "sender": "u_a", "sender_name": "甲", "owner": False,
+             "at": "2026-12-25T07:35:00Z", "text": "被引用的目标消息"},
+        ]
+        raw = self.msg("处理这条", mid="93", root="0", parent="91", tid="0")
+        raw["chat_type"] = U.L.entities.Message.P2P
+        msg = self.adapter.normalize(raw)
+        self.assertEqual(quote_calls, [])
+        self.assertEqual(msg["quote"], "被引用的目标消息")
+        self.assertEqual([row["id"] for row in msg["context"]], ["90"])
+
+    def test_dm_request_quoting_recalled_message_clears_cached_quote(self):
+        self.adapter.chatters = lambda chat: {}
+        self.adapter._remember("91", "", "撤回前的敏感原文")
+        self.adapter.history.recent = lambda chat: [
+            {"id": "90", "sender": "u_a", "sender_name": "甲", "owner": False,
+             "at": "2026-12-25T07:34:00Z", "text": "正常上文"},
+            {"id": "91", "sender": "u_a", "sender_name": "甲", "owner": False,
+             "at": "2026-12-25T07:35:00Z", "text": "撤回了一条消息",
+             "view": {"kind": "recalled", "original": {"kind": "post", "nodes": [{"kind": "text", "text": "撤回前的敏感原文"}]}}},
+        ]
+        raw = self.msg("看这条", mid="93", root="0", parent="91", tid="0")
+        raw["chat_type"] = U.L.entities.Message.P2P
+        msg = self.adapter.normalize(raw)
+        self.assertNotIn("quote", msg)
+        self.assertEqual([row["id"] for row in msg["context"]], ["90"])
+        self.assertNotIn("撤回前的敏感原文", str(msg))
+
+    def test_non_request_dm_and_deferred_group_do_not_call_history_recent(self):
+        calls = []
+        self.adapter.chatters = lambda chat: {}
+        self.adapter.history.recent = lambda chat: calls.append(chat) or []
+        dm_non_req = self.msg("普通私聊消息", mid="95", root="0", parent="0", tid="0", request=False)
+        dm_non_req["chat_type"] = U.L.entities.Message.P2P
+        self.adapter.normalize(dm_non_req)
+        self.adapter.defer_group = True
+        self.adapter.normalize(self.msg("共存群消息", mid="96", root="0", parent="0", tid="0"))
+        self.assertEqual(calls, [])
+
+    def test_chat_context_failure_still_delivers_request(self):
+        self.adapter.chatters = lambda chat: {}
+        self.adapter.history.recent = lambda chat: (_ for _ in ()).throw(OSError("offline"))
+        raw = self.msg("离线兜底", mid="97", root="0", parent="0", tid="0")
+        raw["chat_type"] = U.L.entities.Message.P2P
+        with self.assertLogs("larkx", level="WARNING"):
+            msg = self.adapter.normalize(raw)
+        self.assertEqual(msg["text"], "/ai 离线兜底")
+        self.assertNotIn("context", msg)
+
+    def test_topic_group_in_topic_request_adds_deduped_same_group_timeline_context(self):
+        import time
+
+        now = int(time.time())
+        ts = lambda delta: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + delta))
+        self.adapter.chat_info = lambda chat: {"name": "话题讨论群", "isRemind": True, "chatMode": 3}
+        self.adapter.native_inbox.comments = lambda chat, tid, root: [
+            {"id": "77", "root_id": "77", "sender": "u_a", "sender_name": "甲",
+             "at": ts(-360), "text": "当前话题根帖"},
+            {"id": "91", "root_id": "77", "sender": "u_b", "sender_name": "乙",
+             "at": ts(-240), "text": "当前话题回复"},
+            {"id": "93", "root_id": "77", "sender": "u_me", "sender_name": "你", "owner": True,
+             "at": ts(0), "text": "/ai 结合群里刚才的进展看下"},
+        ]
+        self.adapter.history.recent = lambda chat: [
+            {"id": "70", "root_id": "70", "sender": "u_a", "sender_name": "甲",
+             "at": ts(-30 * 3600), "text": "超过24小时的旧话题不应带入时间线"},
+            {"id": "77", "root_id": "77", "sender": "u_a", "sender_name": "甲",
+             "at": ts(-360), "text": "当前话题根帖"},
+            {"id": "92", "root_id": "77", "sender": "u_b", "sender_name": "乙",
+             "at": ts(-180), "text": "当前话题未在comments里的重复楼层"},
+            {"id": "80", "root_id": "80", "sender": "u_b", "sender_name": "乙",
+             "at": ts(-120), "text": "同群另一话题：发布窗口改到今晚8点"},
+            {"id": "81", "root_id": "80", "sender": "u_a", "sender_name": "甲",
+             "at": ts(-90), "text": "撤回了一条消息",
+             "view": {"kind": "recalled", "original": {"kind": "post", "nodes": [{"kind": "text", "text": "撤回的群内敏感内容"}]}}},
+            {"id": "82", "root_id": "80", "sender": "u_a", "sender_name": "甲",
+             "at": ts(-60), "text": "收到，我同步更新上线清单"},
+            {"id": "95", "root_id": "95", "sender": "u_a", "sender_name": "甲",
+             "at": ts(120), "text": "未来的新话题"},
+        ]
+        raw = self.msg("结合群里刚才的进展看下", mid="93", root="77", parent="0", tid="79")
+        raw["create_time"] = now
+        msg = self.adapter.normalize(raw)
+        topic_ctx = [r for r in msg["context"] if not r.get("scope")]
+        group_ctx = [r for r in msg["context"] if r.get("scope") == "chat"]
+        self.assertEqual([r["id"] for r in topic_ctx], ["77", "91"])
+        self.assertEqual([r["id"] for r in group_ctx], ["80", "82"])
+        self.assertNotIn("撤回的群内敏感内容", str(msg))
+        self.assertNotIn("未来的新话题", str(msg))
+        self.assertNotIn("超过24小时的旧话题不应带入时间线", str(msg))
+
+    def test_topic_group_root_request_recovers_nearby_group_timeline(self):
+        import time
+
+        now = int(time.time())
+        ts = lambda delta: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + delta))
+        self.adapter.chat_info = lambda chat: {"name": "话题讨论群", "isRemind": True, "chatMode": 3}
+        self.adapter.history.recent = lambda chat: [
+            {"id": "80", "root_id": "80", "sender": "u_b", "sender_name": "乙",
+             "at": ts(-120), "text": "前一个话题：服务灰度完成"},
+            {"id": "81", "root_id": "80", "sender": "u_a", "sender_name": "甲",
+             "at": ts(-60), "text": "指标正常"},
+            {"id": "93", "root_id": "93", "sender": "u_me", "sender_name": "你", "owner": True,
+             "at": ts(0), "text": "/ai 总结下刚才的灰度状态"},
+        ]
+        raw = self.msg("总结下刚才的灰度状态", mid="93", root="0", parent="0", tid="0")
+        raw["thread_message_type"] = U.L.entities.Message.THREAD_ROOT_MESSAGE
+        raw["create_time"] = now
+        msg = self.adapter.normalize(raw)
+        self.assertEqual([r["id"] for r in msg["context"]], ["80", "81"])
+
 
 if __name__ == "__main__":
     unittest.main()

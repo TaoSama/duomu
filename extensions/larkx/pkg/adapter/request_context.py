@@ -1,8 +1,10 @@
 """Source reads and inbound media recovery for Feishu messages."""
+from datetime import datetime
 import logging
 import time
 
 import forward_view
+import history
 import lark_inbox
 import message_view
 import richtext
@@ -10,6 +12,13 @@ from lark_conversations import CHAT_P2P, MSG_FILE, REQUEST_FRESH, is_request
 
 log = logging.getLogger("larkx")
 REQUEST_IMAGES = 4
+CHAT_CONTEXT_MSGS = 10
+CHAT_CONTEXT_CHARS = 4000
+CHAT_CONTEXT_ROW_CHARS = 1000
+GROUP_TIMELINE_MSGS = 6
+GROUP_TIMELINE_CHARS = 1500
+GROUP_TIMELINE_ROW_CHARS = 500
+GROUP_TIMELINE_MAX_AGE = 24 * 3600
 _UNSUPPORTED_IMAGES = "部分飞书图片未能读取"
 _UNSUPPORTED_FILES = "部分飞书文件未能读取"
 
@@ -133,10 +142,10 @@ def _collect_own_media_refs(adapter, msg, out):
     return seen
 
 
-def enrich(adapter, msg, out, media_seen=None):
-    """Recover a complete quote and same-topic history without losing the push on failure."""
+def enrich(adapter, msg, out, media_seen=None, *, topic_mode=False):
+    """Recover a complete quote and conversation/topic history without losing the push on failure."""
     try:
-        _enrich(adapter, msg, out, media_seen)
+        _enrich(adapter, msg, out, media_seen, topic_mode=topic_mode)
     except Exception as exc:
         # The read succeeded but the rows are not the expected structure.
         # Quick dedup already marked this message, so aborting normalize here
@@ -147,8 +156,9 @@ def enrich(adapter, msg, out, media_seen=None):
                    str(msg.get("msg_id") or ""), type(exc).__name__)
 
 
-def _enrich(adapter, msg, out, media_seen=None):
-    deferred = adapter.defer_group and msg.get("chat_type") != CHAT_P2P
+def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False):
+    p2p = msg.get("chat_type") == CHAT_P2P
+    deferred = adapter.defer_group and not p2p
     if out.get("updated") or adapter.ignored or deferred or not _candidate(adapter, out):
         return
     if is_stale(msg):
@@ -158,15 +168,31 @@ def _enrich(adapter, msg, out, media_seen=None):
     mid = str(msg.get("msg_id") or "")
     parent = lark_inbox.raw_id(msg.get("parent_id"))
     root = str(out.get("root_id") or "")
-    rows = []
+    cur_at = history.message_at(msg)
+    in_topic = bool(root and root != mid and adapter.group_topics)
+    topic_rows = []
+    chat_rows = []
     quoted = None
-    if root and root != mid and adapter.group_topics:
+    if in_topic:
         try:
-            rows = adapter.native_inbox.comments(chat, str(out.get("thread_id") or "") or root, root)
+            topic_rows = adapter.native_inbox.comments(chat, str(out.get("thread_id") or "") or root, root)
         except Exception as exc:
             log.warning("request topic context %s: %s", mid, exc)
         else:
-            quoted = next((row for row in rows if str(row.get("id") or "") == parent), None) if parent else None
+            quoted = next((row for row in topic_rows if str(row.get("id") or "") == parent), None) if parent else None
+        if topic_mode and chat:
+            try:
+                chat_rows = adapter.history.recent(chat)
+            except Exception as exc:
+                log.warning("request group timeline context %s: %s", mid, exc)
+    elif chat:
+        try:
+            chat_rows = adapter.history.recent(chat)
+        except Exception as exc:
+            log.warning("request chat context %s: %s", mid, exc)
+        else:
+            if parent:
+                quoted = next((row for row in chat_rows if str(row.get("id") or "") == parent), None)
 
     if parent and quoted is None:
         try:
@@ -175,12 +201,41 @@ def _enrich(adapter, msg, out, media_seen=None):
         except Exception as exc:
             log.warning("request quote %s: %s", mid, exc)
 
+    if quoted and _is_recalled(quoted):
+        out.pop("quote", None)
+        quoted = None
     if quoted and not out.get("quote") and _row_text(quoted):
         out["quote"] = _row_text(quoted)
-    context = _context_rows(rows, mid, parent if out.get("quote") else "")
+
+    quoted_id = parent if out.get("quote") else ""
+    if in_topic:
+        context = _context_rows(topic_rows, mid, quoted_id)
+        if chat_rows:
+            excluded = {mid}
+            if quoted_id:
+                excluded.add(quoted_id)
+            for row in topic_rows:
+                rid = str(row.get("id") or "")
+                if rid:
+                    excluded.add(rid)
+            timeline = _chat_context_rows(
+                chat_rows, excluded, exclude_root=root, p2p=False, topic_mode=True,
+                cur_at=cur_at, max_msgs=GROUP_TIMELINE_MSGS, max_chars=GROUP_TIMELINE_CHARS,
+                row_chars=GROUP_TIMELINE_ROW_CHARS, scope="chat", max_age=GROUP_TIMELINE_MAX_AGE,
+            )
+            context.extend(timeline)
+    else:
+        excluded = {mid}
+        if quoted_id:
+            excluded.add(quoted_id)
+        context = _chat_context_rows(
+            chat_rows, excluded, exclude_root="", p2p=p2p, topic_mode=topic_mode,
+            cur_at=cur_at, max_msgs=CHAT_CONTEXT_MSGS, max_chars=CHAT_CONTEXT_CHARS,
+            row_chars=CHAT_CONTEXT_ROW_CHARS, scope="", max_age=0,
+        )
     if context:
         out["context"] = context
-    _collect_context_media_refs(out, [out, quoted, *reversed(rows)], media_seen)
+    _collect_context_media_refs(out, [out, quoted, *reversed(topic_rows)], media_seen)
 
 
 def _collect_context_media_refs(out, rows, media_seen=None):
@@ -191,7 +246,7 @@ def _collect_context_media_refs(out, rows, media_seen=None):
     incomplete_images = False
     incomplete_files = False
     for row in rows:
-        if not row:
+        if not row or _is_recalled(row):
             continue
         source = str(row.get("id") or "")
         view = row.get("view") or {}
@@ -229,10 +284,48 @@ def _candidate(adapter, out):
     return adapter.other_trigger_enabled and any(row.get("target") == "self" for row in mentions)
 
 
+def _is_recalled(row):
+    view = row.get("view")
+    return isinstance(view, dict) and view.get("kind") == "recalled"
+
+
+def _is_system(row):
+    view = row.get("view")
+    return isinstance(view, dict) and view.get("kind") == "system"
+
+
+def _is_other_topic_reply(row):
+    mid = str(row.get("id") or "")
+    root = str(row.get("root_id") or "")
+    return bool(root and root != "0" and root != mid)
+
+
+def _clip_runes(text, limit):
+    text = text.strip()
+    if limit <= 0:
+        return ""
+    if len(text) <= limit:
+        return text
+    if limit <= 2:
+        return text[:limit]
+    return text[:limit - 2].rstrip() + " …"
+
+
+def _parse_iso(value):
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
 def _context_rows(rows, current, quoted):
     out = []
     seen = set()
     for row in rows:
+        if _is_recalled(row) or _is_system(row):
+            continue
         mid = str(row.get("id") or "")
         text = _row_text(row)
         if not mid or mid == current or mid == quoted or mid in seen or not text:
@@ -245,6 +338,60 @@ def _context_rows(rows, current, quoted):
             "at": str(row.get("at") or ""), "text": text,
         })
     return out
+
+
+def _chat_context_rows(rows, excluded, *, exclude_root, p2p, topic_mode, cur_at, max_msgs, max_chars, row_chars, scope, max_age=0):
+    eligible = []
+    seen = set(excluded)
+    cur_dt = _parse_iso(cur_at)
+    for row in rows:
+        if _is_recalled(row) or _is_system(row):
+            continue
+        mid = str(row.get("id") or "")
+        if not mid or mid in seen:
+            continue
+        row_root = str(row.get("root_id") or "")
+        if exclude_root and (mid == exclude_root or row_root == exclude_root):
+            continue
+        if not p2p and not topic_mode and _is_other_topic_reply(row):
+            continue
+        row_at = str(row.get("at") or "")
+        if cur_dt is not None:
+            row_dt = _parse_iso(row_at)
+            if row_dt is not None:
+                delta = (cur_dt - row_dt).total_seconds()
+                if delta < 0 or (max_age > 0 and delta > max_age):
+                    continue
+        text = _row_text(row)
+        if not text:
+            continue
+        seen.add(mid)
+        eligible.append((row, mid, row_at, text))
+
+    picked = []
+    used = 0
+    for row, mid, row_at, text in reversed(eligible):
+        if len(picked) >= max_msgs:
+            break
+        clipped = _clip_runes(text, row_chars)
+        if used + len(clipped) > max_chars:
+            if picked:
+                break
+            clipped = _clip_runes(text, max_chars)
+            if not clipped:
+                break
+        used += len(clipped)
+        item = {
+            "id": mid, "sender": str(row.get("sender") or ""),
+            "sender_name": str(row.get("sender_name") or ""),
+            "owner": bool(row.get("owner")),
+            "at": row_at, "text": clipped,
+        }
+        if scope:
+            item["scope"] = scope
+        picked.append(item)
+    picked.reverse()
+    return picked
 
 
 def _row_text(row):
