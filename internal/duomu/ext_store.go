@@ -68,14 +68,15 @@ type InboxConv struct {
 	// Owner: the signed-in person's own chat with the bot (WeChat).
 	Owner bool `json:"owner,omitempty"`
 	// What you set: handled at all, by anyone in it or only you, by whom.
-	On              bool      `json:"on"`
-	Anyone          bool      `json:"anyone,omitempty"`
-	AllowDangerous  bool      `json:"allow_dangerous,omitempty"`
-	LarkGrant       uint64    `json:"lark_grant,omitempty"`
-	LarkPublicEpoch uint64    `json:"lark_public_epoch,omitempty"`
-	BotOpenedAt     time.Time `json:"bot_opened_at,omitzero"`
-	Handler         string    `json:"handler"` // collie | agent
-	Worker          string    `json:"worker,omitempty"`
+	On                 bool      `json:"on"`
+	Anyone             bool      `json:"anyone,omitempty"`
+	AllowDangerous     bool      `json:"allow_dangerous,omitempty"`
+	LarkGrant          uint64    `json:"lark_grant,omitempty"`
+	LarkPublicEpoch    uint64    `json:"lark_public_epoch,omitempty"`
+	LarkPublicOpenedAt time.Time `json:"lark_public_opened_at,omitzero"`
+	BotOpenedAt        time.Time `json:"bot_opened_at,omitzero"`
+	Handler            string    `json:"handler"` // collie | agent
+	Worker             string    `json:"worker,omitempty"`
 	// The request being answered: its message and when it came.
 	AskMsg string    `json:"ask_msg,omitempty"`
 	AskAt  time.Time `json:"ask_at,omitempty"`

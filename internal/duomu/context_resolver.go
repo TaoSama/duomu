@@ -57,6 +57,8 @@ type ContextQuery struct {
 	ExcludeIDs       []string                  // already-shown quote IDs or batch message IDs
 	AnchorAt         time.Time                 // upper timestamp bound for live/local messages (zero = unbounded)
 	BeforeCursor     string                    // pagination cursor for live reads (e.g. "m:120")
+	MaxPages         int                       // live page fetch budget (default 1, hard-capped at contextMaxPages)
+	MessageID        string                    // single referenced message ID for ResolveMessage
 	MaxMsgs          int                       // primary message count limit
 	MaxChars         int                       // primary Unicode rune budget (strict, including newlines)
 	RowRunes         int                       // per-line body rune clip for primary items
@@ -95,12 +97,13 @@ type ContextItem struct {
 
 // ContextWindow is the bounded, recall-filtered result of ContextResolver.
 type ContextWindow struct {
-	Items      []ContextItem `json:"items,omitempty"`
-	Timeline   []ContextItem `json:"timeline,omitempty"`
-	Source     string        `json:"source"` // supplied | live | local | unavailable
-	HasMore    bool          `json:"has_more,omitempty"`
-	NextCursor string        `json:"next_cursor,omitempty"`
-	Truncated  bool          `json:"truncated,omitempty"`
+	Items        []ContextItem `json:"items,omitempty"`
+	Timeline     []ContextItem `json:"timeline,omitempty"`
+	Source       string        `json:"source"` // supplied | live | local | unavailable
+	HasMore      bool          `json:"has_more,omitempty"`
+	NextCursor   string        `json:"next_cursor,omitempty"`
+	PagesFetched int           `json:"pages_fetched,omitempty"`
+	Truncated    bool          `json:"truncated,omitempty"`
 }
 
 // ContextResolver coordinates Priority 1 (supplied) -> Priority 2 (live RPC
@@ -655,6 +658,18 @@ func (r *ContextResolver) resolveLiveContext(
 					ThreadID:  q.ThreadID,
 					MessageID: q.TopicID,
 				}, &topicRes)
+				if topicErr != nil && q.ThreadID == "" && q.TopicID != "" && liveCtx.Err() == nil {
+					// Callers may pass a native Feishu thread_id via --topic; retry
+					// once with ThreadID if MessageID lookup failed.
+					var retryRes extproto.InboxLarkActionResult
+					if retryErr := run.call(liveCtx, extproto.MInboxLarkAction, extproto.InboxLarkActionRequest{
+						ChatID:   conv.Chat,
+						Action:   "topic",
+						ThreadID: q.TopicID,
+					}, &retryRes); retryErr == nil {
+						topicRes, topicErr = retryRes, nil
+					}
+				}
 				if topicErr == nil {
 					topicRecalls = collectLiveObservedRecalls(conv.Chat, topicRes.Messages)
 					r.persistLiveRecalls(ctx, conv.ID, q.Now, topicRecalls)
@@ -712,6 +727,9 @@ func (r *ContextResolver) resolveLiveContext(
 		needLocalTimeline := wantTimeline && (!timelineLiveOK || q.MergeLocal) && !q.SkipLocal
 		var localMsgs []InboxMsg
 		var outMap outboxIDMap
+		if r.ext.store != nil {
+			outMap, _ = r.ext.store.outboxNativeIDMapContext(ctx, conv.ID)
+		}
 		if (needLocalPrimary || needLocalTimeline) && r.ext.store != nil {
 			var localSince time.Time
 			switch {
@@ -727,7 +745,6 @@ func (r *ContextResolver) resolveLiveContext(
 			if err != nil {
 				log.Printf("context resolver: local topic fallback %s: %v", conv.ID, err)
 			}
-			outMap, _ = r.ext.store.outboxNativeIDMapContext(ctx, conv.ID)
 		}
 
 		seen := map[string]bool{}
@@ -790,25 +807,98 @@ func (r *ContextResolver) resolveLiveContext(
 		}
 		timeline, truncTimeline := boundContextItems(timelineRaw, tlMaxMsgs, tlMaxChars, tlRowRunes, tlOpts)
 		return ContextWindow{
-			Items:     primary,
-			Timeline:  timeline,
-			Source:    contextSourceLive,
-			Truncated: truncPrimary || truncTimeline,
+			Items:        primary,
+			Timeline:     timeline,
+			Source:       contextSourceLive,
+			PagesFetched: 1,
+			Truncated:    truncPrimary || truncTimeline,
 		}, true
 	}
 
-	var recent extproto.InboxRecentResult
-	if err := run.call(liveCtx, extproto.MInboxRecent, extproto.InboxRecentRequest{
-		ChatID: conv.Chat,
-		Before: q.BeforeCursor,
-	}, &recent); err != nil {
-		log.Printf("context resolver: live recent %s: %v", conv.ID, err)
-		return ContextWindow{}, false
+	maxPages := q.MaxPages
+	if maxPages <= 0 {
+		maxPages = 1
+	}
+	if maxPages > contextMaxPages {
+		maxPages = contextMaxPages
 	}
 
-	observed := collectLiveObservedRecalls(conv.Chat, recent.Messages)
-	r.persistLiveRecalls(ctx, conv.ID, q.Now, observed)
-	recalled, recErr := r.reloadLiveRecalls(ctx, conv.ID, q.Now, observed)
+	minAt := primaryMinTime
+	if topicGroup && q.IncludeTimeline {
+		minAt = tlMinTime
+	}
+
+	var (
+		allMessages  []extproto.Message
+		allObserved  []string
+		pagesFetched int
+		lastNext     string
+		curBefore    = q.BeforeCursor
+		seenCursors  = map[string]bool{}
+	)
+	if curBefore != "" {
+		seenCursors[curBefore] = true
+	}
+
+	for page := 0; page < maxPages; page++ {
+		var recent extproto.InboxRecentResult
+		if err := run.call(liveCtx, extproto.MInboxRecent, extproto.InboxRecentRequest{
+			ChatID: conv.Chat,
+			Before: curBefore,
+		}, &recent); err != nil {
+			if pagesFetched == 0 {
+				log.Printf("context resolver: live recent %s: %v", conv.ID, err)
+				return ContextWindow{}, false
+			}
+			log.Printf("context resolver: live recent page %d %s: %v", page+1, conv.ID, err)
+			break
+		}
+		pagesFetched++
+		allMessages = append(allMessages, recent.Messages...)
+		if obs := collectLiveObservedRecalls(conv.Chat, recent.Messages); len(obs) > 0 {
+			allObserved = append(allObserved, obs...)
+		}
+
+		hitHardMinTime := false
+		hitPageMinTime := false
+		if (!q.MinTime.IsZero() || !minAt.IsZero()) && len(recent.Messages) > 0 {
+			var oldestAt time.Time
+			for _, m := range recent.Messages {
+				if m.ChatID != "" && conv.Chat != "" && m.ChatID != conv.Chat {
+					continue
+				}
+				if at := parseAt(m.At); !at.IsZero() && (oldestAt.IsZero() || at.Before(oldestAt)) {
+					oldestAt = at
+				}
+			}
+			if !oldestAt.IsZero() {
+				if !q.MinTime.IsZero() && oldestAt.Before(q.MinTime) {
+					hitHardMinTime = true
+				}
+				if !minAt.IsZero() && oldestAt.Before(minAt) {
+					hitPageMinTime = true
+				}
+			}
+		}
+
+		next := ""
+		if recent.History != nil {
+			next = strings.TrimSpace(recent.History.Next)
+		}
+		if next == "" || seenCursors[next] || hitHardMinTime {
+			lastNext = ""
+			break
+		}
+		lastNext = next
+		seenCursors[next] = true
+		if hitPageMinTime {
+			break
+		}
+		curBefore = next
+	}
+
+	r.persistLiveRecalls(ctx, conv.ID, q.Now, allObserved)
+	recalled, recErr := r.reloadLiveRecalls(ctx, conv.ID, q.Now, allObserved)
 	if recErr != nil {
 		log.Printf("context resolver: post-rpc recall check %s: %v", conv.ID, recErr)
 		return ContextWindow{}, false
@@ -818,25 +908,20 @@ func (r *ContextResolver) resolveLiveContext(
 	}
 
 	var outMap outboxIDMap
-	if q.MergeLocal && !q.SkipLocal && r.ext.store != nil {
+	if r.ext.store != nil {
 		outMap, _ = r.ext.store.outboxNativeIDMapContext(ctx, conv.ID)
 	}
 
 	seen := map[string]bool{}
-	minAt := primaryMinTime
-	if topicGroup && q.IncludeTimeline {
-		minAt = tlMinTime
-	}
-
 	var raw []ContextItem
-	liveCount := len(recent.Messages)
+	liveCount := len(allMessages)
 	if q.MergeLocal && !q.SkipLocal && r.ext.store != nil {
 		localMsgs, err := r.ext.store.readMsgsUntilContext(ctx, conv.ID, localSinceQuery(minAt), q.AnchorAt)
 		if err != nil {
 			log.Printf("context resolver: merge local %s: %v", conv.ID, err)
-			raw = convertLiveMessages(conv.Chat, recent.Messages, footer, q.AnchorAt, minAt, isBlocked, seen, outMap, nil)
+			raw = convertLiveMessages(conv.Chat, allMessages, footer, q.AnchorAt, minAt, isBlocked, seen, outMap, nil)
 		} else {
-			merged := mergeLiveAndLocalInboxMsgs(conv, localMsgs, recent.Messages, outMap, footer)
+			merged := mergeLiveAndLocalInboxMsgs(conv, localMsgs, allMessages, outMap, footer)
 			scope := ""
 			if topicGroup && q.IncludeTimeline {
 				scope = "chat"
@@ -854,17 +939,18 @@ func (r *ContextResolver) resolveLiveContext(
 			})
 		}
 	} else {
-		raw = convertLiveMessages(conv.Chat, recent.Messages, footer, q.AnchorAt, minAt, isBlocked, seen, outMap, nil)
+		raw = convertLiveMessages(conv.Chat, allMessages, footer, q.AnchorAt, minAt, isBlocked, seen, outMap, nil)
 	}
 
 	var win ContextWindow
 	win.Source = contextSourceLive
+	win.PagesFetched = pagesFetched
 	if liveCount == 0 && len(raw) > 0 {
 		win.Source = contextSourceLocal
 	}
-	if recent.History != nil && recent.History.Next != "" && recent.History.Next != q.BeforeCursor {
+	if lastNext != "" {
 		win.HasMore = true
-		win.NextCursor = recent.History.Next
+		win.NextCursor = lastNext
 	}
 	fmtOpts := contextFormatOpts{aiLabel: q.AILabel, unknownLabel: q.UnknownLabel}
 	if topicGroup && q.IncludeTimeline {
@@ -1371,4 +1457,221 @@ func filterContextWindowExcludes(win ContextWindow, excludeIDs []string, dropMap
 	win.Items = filter(win.Items)
 	win.Timeline = filter(win.Timeline)
 	return win
+}
+
+// ResolveMessage fetches a single referenced message within q.ConvID through
+// the same recall-suppression, outbox-ID-mapping, post-RPC recheck, and time-window
+// gates as Resolve. Callers must not hold sp.mu, store.mu, or an open DB tx
+// when q.AllowLive is true.
+func (r *ContextResolver) ResolveMessage(ctx context.Context, q ContextQuery) (ContextWindow, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	msgID := strings.TrimSpace(q.MessageID)
+	if msgID == "" {
+		return ContextWindow{}, fmt.Errorf("message_id is required")
+	}
+	now := r.nowTime(q.Now)
+	refTime := q.AnchorAt
+	if refTime.IsZero() {
+		refTime = now
+	}
+	rctx := ctx
+	timeout := q.Timeout
+	if timeout <= 0 && q.AllowLive {
+		timeout = contextLiveTimeout
+	}
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		rctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+
+	var conv InboxConv
+	hasConv := false
+	if q.Conv != nil {
+		conv = *q.Conv
+		hasConv = true
+	} else if r != nil && r.ext != nil && r.ext.store != nil && q.ConvID != "" {
+		c, ok, err := r.ext.store.convContext(rctx, q.ConvID)
+		if err != nil {
+			if q.AllowLive && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+				return ContextWindow{Source: contextSourceUnavailable}, nil
+			}
+			return ContextWindow{}, err
+		}
+		if ok {
+			conv = c
+			hasConv = true
+		}
+	}
+	convID := q.ConvID
+	if convID == "" && hasConv {
+		convID = conv.ID
+	}
+
+	minTime := q.MinTime
+	if q.MaxAge > 0 {
+		if bound := refTime.Add(-q.MaxAge); minTime.IsZero() || bound.After(minTime) {
+			minTime = bound
+		}
+	}
+	maxChars := q.MaxChars
+	if maxChars <= 0 {
+		maxChars = extContextChars
+	}
+	rowRunes := q.RowRunes
+	if rowRunes <= 0 {
+		rowRunes = extContextRowRunes
+	}
+
+	var outMap outboxIDMap
+	if r != nil && r.ext != nil && r.ext.store != nil && convID != "" {
+		outMap, _ = r.ext.store.outboxNativeIDMapContext(rctx, convID)
+	}
+	nativeID := ""
+	outID := ""
+	if ref, ok := strings.CutPrefix(msgID, "out:"); ok {
+		nativeID = outMap.refToNative[ref]
+		outID = msgID
+	} else {
+		nativeID = msgID
+		outID = outMap.nativeToOut[msgID]
+	}
+
+	loadRecalled := func() (map[string]bool, error) {
+		if r == nil || r.ext == nil || r.ext.store == nil || convID == "" {
+			return nil, nil
+		}
+		return r.ext.store.recalledMsgIDsContext(rctx, convID, r.nowTime(q.Now))
+	}
+	recalled, err := loadRecalled()
+	if err != nil {
+		return ContextWindow{}, err
+	}
+	isBlocked := func(rec map[string]bool) func(string) bool {
+		return func(id string) bool {
+			return id != "" && rec[id]
+		}
+	}
+	if recalled[msgID] || (nativeID != "" && recalled[nativeID]) || (outID != "" && recalled[outID]) {
+		return ContextWindow{Source: contextSourceLocal}, nil
+	}
+
+	requireTopic := q.Scope == ScopeTopic && (q.TopicID != "" || q.ThreadID != "")
+	fmtOpts := contextFormatOpts{includeRootTag: requireTopic, aiLabel: q.AILabel, unknownLabel: q.UnknownLabel}
+
+	liveUnavailable := false
+	if q.AllowLive && hasConv && r != nil && r.ext != nil && conv.Kind != "doc" && conv.Ext == larkxID {
+		run := r.ext.run(conv.Ext)
+		if run == nil || !run.running() || !run.man.has(capLarkInbox) {
+			liveUnavailable = true
+		} else {
+			rpcMsgID := msgID
+			if nativeID != "" {
+				rpcMsgID = nativeID
+			}
+			liveCtx, cancelLive := splitLiveContextBudget(rctx)
+			var res extproto.InboxLarkActionResult
+			rpcErr := run.call(liveCtx, extproto.MInboxLarkAction, extproto.InboxLarkActionRequest{
+				ChatID:    conv.Chat,
+				Action:    "read_message",
+				MessageID: rpcMsgID,
+			}, &res)
+			cancelLive()
+			if rpcErr == nil {
+				observed := collectLiveObservedRecalls(conv.Chat, res.Messages)
+				r.persistLiveRecalls(rctx, conv.ID, q.Now, observed)
+				recalledPost, recErr := r.reloadLiveRecalls(rctx, conv.ID, q.Now, observed)
+				if recErr != nil {
+					log.Printf("context resolver: post-rpc recall check msg %s/%s: %v", conv.ID, msgID, recErr)
+					return ContextWindow{Source: contextSourceUnavailable}, nil
+				}
+				seen := map[string]bool{}
+				raw := convertLiveMessages(conv.Chat, res.Messages, r.ext.footer(), q.AnchorAt, minTime, isBlocked(recalledPost), seen, outMap, func(m extproto.Message) (bool, bool) {
+					if m.ID != rpcMsgID && m.ID != msgID {
+						return false, false
+					}
+					if requireTopic && !sameTopicMessage(m.ID, m.RootID, m.ThreadID, q.TopicID, q.ThreadID) {
+						return false, false
+					}
+					return true, requireTopic && q.TopicID != "" && m.ID == q.TopicID
+				})
+				items, trunc := boundContextItems(raw, 1, maxChars, rowRunes, fmtOpts)
+				return ContextWindow{
+					Items:        items,
+					Source:       contextSourceLive,
+					PagesFetched: 1,
+					Truncated:    trunc,
+				}, nil
+			}
+			log.Printf("context resolver: live read_message %s/%s: %v", conv.ID, msgID, rpcErr)
+			liveUnavailable = true
+		}
+	}
+
+	if q.SkipLocal || r == nil || r.ext == nil || r.ext.store == nil || convID == "" {
+		if liveUnavailable {
+			return ContextWindow{Source: contextSourceUnavailable}, nil
+		}
+		return ContextWindow{Source: contextSourceLocal}, nil
+	}
+	if rctx.Err() != nil {
+		if liveUnavailable {
+			return ContextWindow{Source: contextSourceUnavailable}, nil
+		}
+		return ContextWindow{}, rctx.Err()
+	}
+	if liveUnavailable {
+		recalled, err = loadRecalled()
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+				return ContextWindow{Source: contextSourceUnavailable}, nil
+			}
+			return ContextWindow{}, err
+		}
+		if recalled[msgID] || (nativeID != "" && recalled[nativeID]) || (outID != "" && recalled[outID]) {
+			return ContextWindow{Source: contextSourceLocal}, nil
+		}
+	}
+
+	localMsgs, err := r.ext.store.readMsgsUntilContext(rctx, convID, localSinceQuery(minTime), q.AnchorAt)
+	if err != nil {
+		if liveUnavailable && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+			return ContextWindow{Source: contextSourceUnavailable}, nil
+		}
+		return ContextWindow{}, err
+	}
+	seen := map[string]bool{}
+	blocked := isBlocked(recalled)
+	var raw []ContextItem
+	for _, x := range localMsgs {
+		match := x.ID == msgID || x.SourceID == msgID ||
+			(nativeID != "" && (x.ID == nativeID || x.SourceID == nativeID)) ||
+			(x.Ref != "" && outMap.refToNative[x.Ref] == msgID)
+		if !match {
+			continue
+		}
+		if !minTime.IsZero() && (x.At.IsZero() || x.At.Before(minTime)) {
+			continue
+		}
+		if requireTopic && !sameTopicMessage(x.ID, x.RootID, x.ThreadID, q.TopicID, q.ThreadID) {
+			continue
+		}
+		isRoot := requireTopic && q.TopicID != "" && x.ID == q.TopicID
+		if item, ok := convertLocalMsgItem(x, q, isRoot, "", blocked, seen, outMap); ok {
+			raw = append(raw, item)
+			break
+		}
+	}
+	items, trunc := boundContextItems(raw, 1, maxChars, rowRunes, fmtOpts)
+	src := contextSourceLocal
+	if len(items) == 0 && liveUnavailable {
+		src = contextSourceUnavailable
+	}
+	return ContextWindow{
+		Items:     items,
+		Source:    src,
+		Truncated: trunc,
+	}, nil
 }

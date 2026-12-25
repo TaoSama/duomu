@@ -576,13 +576,18 @@ func (s *Server) stopWorkerGeneration(ctx context.Context, name string, force bo
 
 func (s *Server) superShow(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	scope := s.resolveCallerScope(r, requestPane(r))
 	s.sup.flush() // a thread's listing reads the DB
-	if out, ok := s.sup.Show(r.Context(), id, idNum(r.URL.Query().Get("before"))); ok {
+	out, status := s.sup.ShowForScope(r.Context(), id, idNum(r.URL.Query().Get("before")), scope)
+	switch status {
+	case http.StatusOK:
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		io.WriteString(w, out)
-		return
+	case http.StatusForbidden:
+		http.Error(w, "当前会话无权查看此事件或会话", http.StatusForbidden)
+	default:
+		http.Error(w, "nothing found for "+id+" (ids look like t12, a thread like chat:main, or a worker name)", http.StatusNotFound)
 	}
-	http.Error(w, "nothing found for "+id+" (ids look like t12, a thread like chat:main, or a worker name)", 404)
 }
 
 func (s *Server) superList(w http.ResponseWriter, r *http.Request) {

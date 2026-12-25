@@ -57,6 +57,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/resource-alert/mute", s.superMuteResourceAlert)
 	api("POST /api/super/resource-alert/dismiss", s.superDismissResourceAlert)
 	api("GET /api/super/show/{id}", s.superShow)
+	api("GET /api/super/context", s.superContext)
 	api("POST "+ledgerAliasesPath, s.superLedgerAliases)
 	api("GET /api/super/worker/{name}", s.superWorkerDetail)
 	api("GET /api/super/list", s.superList)
