@@ -535,56 +535,99 @@ func TestInboxIngestPersistsContextWindowFlags(t *testing.T) {
 	man := fakeManifest("fakew", "receive")
 	man.Defaults.Conversations = ""
 
+	makeSupplied := func(n int) []extproto.ContextMessage {
+		out := make([]extproto.ContextMessage, 0, n)
+		for i := 0; i < n; i++ {
+			out = append(out, extproto.ContextMessage{
+				ID:         fmt.Sprintf("sup_%d", i),
+				SenderName: "同事甲",
+				Text:       fmt.Sprintf("历史消息 %d", i),
+				At:         now.Add(-time.Duration(n-i+1) * time.Minute).Format(time.RFC3339),
+			})
+		}
+		return out
+	}
+
 	for _, tc := range []struct {
-		name               string
-		win                *ContextWindow
-		wantHasMore        bool
-		wantUnavailable    bool
-		wantJSONHasMore    bool
-		wantJSONUnavail    bool
+		name            string
+		seedLocal       func(t *testing.T, h *extHost, convID string)
+		supplied        []extproto.ContextMessage
+		wantHasMore     bool
+		wantUnavailable bool
 	}{
 		{
-			name:            "has_more",
-			win:             &ContextWindow{Source: contextSourceLive, HasMore: true},
-			wantHasMore:     true,
-			wantJSONHasMore: true,
+			name:        "supplied_exceeds_msg_budget",
+			supplied:    makeSupplied(extContextMsgs + 2),
+			wantHasMore: true,
 		},
 		{
-			name:            "unavailable",
-			win:             &ContextWindow{Source: contextSourceUnavailable},
-			wantUnavailable: true,
-			wantJSONUnavail: true,
+			name: "local_exceeds_msg_budget",
+			seedLocal: func(t *testing.T, h *extHost, cid string) {
+				for i := 0; i < extContextMsgs+2; i++ {
+					if _, err := putInboxMsg(h.store.db, InboxMsg{
+						ID: fmt.Sprintf("loc_%d", i), Conv: cid,
+						At:         now.Add(-time.Duration(extContextMsgs+3-i) * time.Minute),
+						SenderName: "同事甲", Text: fmt.Sprintf("本地消息 %d", i),
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
+			wantHasMore: true,
 		},
 		{
-			name: "complete_default",
-			win:  nil,
+			name: "local_older_than_24h_cutoff",
+			seedLocal: func(t *testing.T, h *extHost, cid string) {
+				for _, m := range []InboxMsg{
+					{ID: "old_30h", Conv: cid, At: now.Add(-30 * time.Hour), SenderName: "同事甲", Text: "两天前的有效历史"},
+					{ID: "recent_5m", Conv: cid, At: now.Add(-5 * time.Minute), SenderName: "同事甲", Text: "刚才的短消息"},
+				} {
+					if _, err := putInboxMsg(h.store.db, m); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
+			wantHasMore: true,
+		},
+		{
+			name:     "short_supplied_complete",
+			supplied: makeSupplied(2),
+		},
+		{
+			name: "short_local_complete_ignores_recalled_older",
+			seedLocal: func(t *testing.T, h *extHost, cid string) {
+				for _, m := range []InboxMsg{
+					{ID: "old_recalled", Conv: cid, At: now.Add(-30 * time.Hour), SenderName: "同事甲", Text: "撤回了一条消息", View: &extproto.MessageView{Kind: "recalled"}},
+					{ID: "recent_1", Conv: cid, At: now.Add(-5 * time.Minute), SenderName: "同事甲", Text: "第一条"},
+					{ID: "recent_2", Conv: cid, At: now.Add(-2 * time.Minute), SenderName: "同事甲", Text: "第二条"},
+				} {
+					if _, err := putInboxMsg(h.store.db, m); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sp, h, _ := newExtTestHub(t)
+			chat := "chat-" + tc.name
+			cid := convID(man.ID, chat)
+			if tc.seedLocal != nil {
+				tc.seedLocal(t, h, cid)
+			}
 			in := incomingMsg{
 				ID:       "msg-" + tc.name,
-				Chat:     "chat-" + tc.name,
+				Chat:     chat,
 				ChatKind: "dm",
 				Owner:    true,
 				Live:     true,
 				At:       now,
 				Text:     "/ai 检查上文状态",
+				Context:  tc.supplied,
 			}
-			var (
-				tr  *Trigger
-				err error
-			)
-			if tc.win != nil {
-				win := *tc.win
-				_, tr, err = h.fileIncomingWithContext(man, in, func(_ *ExtManifest, _ InboxConv, _ incomingMsg, req string) (string, ContextWindow, error) {
-					return "[fakew] " + req, win, nil
-				})
-			} else {
-				_, tr, err = h.fileIncoming(man, in)
-			}
+			_, tr, err := h.fileIncoming(man, in)
 			if err != nil || tr == nil {
-				t.Fatalf("ingest failed: tr=%+v err=%v", tr, err)
+				t.Fatalf("real fileIncoming failed: tr=%+v err=%v", tr, err)
 			}
 			if tr.ContextHasMore != tc.wantHasMore || tr.ContextUnavailable != tc.wantUnavailable {
 				t.Fatalf("in-memory trigger flags = (%v, %v), want (%v, %v)",
@@ -595,11 +638,11 @@ func TestInboxIngestPersistsContextWindowFlags(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := strings.Contains(string(raw), `"context_has_more":true`); got != tc.wantJSONHasMore {
-				t.Fatalf("json context_has_more presence = %v, want %v; raw=%s", got, tc.wantJSONHasMore, raw)
+			if got := strings.Contains(string(raw), `"context_has_more":true`); got != tc.wantHasMore {
+				t.Fatalf("json context_has_more presence = %v, want %v; raw=%s", got, tc.wantHasMore, raw)
 			}
-			if got := strings.Contains(string(raw), `"context_unavailable":true`); got != tc.wantJSONUnavail {
-				t.Fatalf("json context_unavailable presence = %v, want %v; raw=%s", got, tc.wantJSONUnavail, raw)
+			if got := strings.Contains(string(raw), `"context_unavailable":true`); got != tc.wantUnavailable {
+				t.Fatalf("json context_unavailable presence = %v, want %v; raw=%s", got, tc.wantUnavailable, raw)
 			}
 			var decoded Trigger
 			if err := json.Unmarshal(raw, &decoded); err != nil {
@@ -617,6 +660,16 @@ func TestInboxIngestPersistsContextWindowFlags(t *testing.T) {
 			if reloaded.ContextHasMore != tc.wantHasMore || reloaded.ContextUnavailable != tc.wantUnavailable {
 				t.Fatalf("db persisted trigger flags = (%v, %v), want (%v, %v)",
 					reloaded.ContextHasMore, reloaded.ContextUnavailable, tc.wantHasMore, tc.wantUnavailable)
+			}
+
+			prompt := sp.deliveryPrompt(routerName, "duomu", []*Trigger{reloaded}, larkDelivery{}, false, 120)
+			wantHint := fmt.Sprintf("  （以上为近期上文；需查更早记录运行：`duomu context --re %s`）\n", reloaded.ID)
+			if tc.wantHasMore {
+				if strings.Count(prompt, wantHint) != 1 {
+					t.Fatalf("expected 1 has_more hint in delivery prompt:\n%s", prompt)
+				}
+			} else if strings.Contains(prompt, "context --re") {
+				t.Fatalf("unexpected context hint in complete-history delivery prompt:\n%s", prompt)
 			}
 		})
 	}

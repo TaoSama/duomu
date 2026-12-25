@@ -119,6 +119,14 @@ type Trigger struct {
 	PendingWorking bool `json:"pending_working,omitempty"`
 }
 
+func applyTriggerContextWindow(t *Trigger, win *ContextWindow) {
+	if t == nil || win == nil {
+		return
+	}
+	t.ContextHasMore = win.HasMore
+	t.ContextUnavailable = win.Source == contextSourceUnavailable
+}
+
 // WatchBatchMsgRef identifies one source message inside a merged watch wake.
 // Structured per-item fields allow partial pruning and compact delivery
 // rendering to rebuild prompts, sender/thread anchors, and media sets directly

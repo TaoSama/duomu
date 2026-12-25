@@ -16,14 +16,6 @@ import (
 // fileIncoming commits the message, conversation and any resulting trigger
 // together. The scheduler and the inbox see the new state only after commit.
 func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trigger, error) {
-	return h.fileIncomingWithContext(m, in, nil)
-}
-
-func (h *extHost) fileIncomingWithContext(
-	m *ExtManifest,
-	in incomingMsg,
-	resolveFn func(*ExtManifest, InboxConv, incomingMsg, string) (string, ContextWindow, error),
-) (InboxConv, *Trigger, error) {
 	reqAlias, aliasWord, aliasRest := h.resolveConvAlias(m, in)
 
 	sp, store := h.sp, h.store
@@ -210,11 +202,7 @@ func (h *extHost) fileIncomingWithContext(
 	var ctxWin ContextWindow
 	if requestCandidate {
 		var err error
-		if resolveFn != nil {
-			text, ctxWin, err = resolveFn(m, c, in, reqStr)
-		} else {
-			text, ctxWin, err = h.requestText(m, c, in, reqStr)
-		}
+		text, ctxWin, err = h.requestText(m, c, in, reqStr)
 		if err != nil {
 			return InboxConv{}, nil, fmt.Errorf("read conversation context: %w", err)
 		}
@@ -303,8 +291,7 @@ func (h *extHost) fileIncomingWithContext(
 		var th *Thread
 		t, th = sp.prepareTriggerLocked("ext:"+c.Ext, c.threadOf(topic), from, text, "ext:"+c.ID+":"+in.ID, "", in.ID)
 		if t != nil {
-			t.ContextHasMore = ctxWin.HasMore
-			t.ContextUnavailable = ctxWin.Source == contextSourceUnavailable
+			applyTriggerContextWindow(t, &ctxWin)
 			if larkReq != nil {
 				reqCopy := *larkReq
 				t.LarkRequest = &reqCopy

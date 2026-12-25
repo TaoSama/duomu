@@ -261,6 +261,7 @@ func TestLarkGuardContextHintByMode(t *testing.T) {
 		mode      string
 		anchorID  string
 		memberIDs []string
+		tr        *Trigger
 		wantHint  bool
 		wantShow  string
 	}{
@@ -296,14 +297,63 @@ func TestLarkGuardContextHintByMode(t *testing.T) {
 			anchorID: "t-owner",
 			wantHint: false,
 		},
+		{
+			name:     "restricted_doc_comment_excluded",
+			actor:    larkMember,
+			mode:     larkRestricted,
+			anchorID: "t-doc-rest",
+			tr: &Trigger{
+				ID:          "t-doc-rest",
+				Source:      larkSource,
+				Thread:      "ext:larkx:doc:abc",
+				LarkRequest: &larkRequest{Actor: larkMember, Doc: &larkDocReplyRoute{Comment: "c1", Reply: "r1"}},
+			},
+			wantHint: false,
+			wantShow: "需要取回长正文时，只用 `duomu show t-doc-rest` 读取当前事件。\n",
+		},
+		{
+			name:     "allowed_doc_comment_excluded",
+			actor:    larkMember,
+			mode:     larkAllowed,
+			anchorID: "t-doc-allow",
+			tr: &Trigger{
+				ID:          "t-doc-allow",
+				Source:      larkSource,
+				Thread:      "ext:larkx:doc:abc",
+				LarkRequest: &larkRequest{Actor: larkMember, Doc: &larkDocReplyRoute{Comment: "c1", Reply: "r1"}},
+			},
+			wantHint: false,
+			wantShow: "需要取回长正文时，只用 `duomu show t-doc-allow` 读取当前事件。\n",
+		},
+		{
+			name:     "restricted_watch_doc_excluded",
+			actor:    larkMember,
+			mode:     larkRestricted,
+			anchorID: "t-doc-watch",
+			tr: &Trigger{
+				ID:                  "t-doc-watch",
+				Source:              watchSource,
+				WatchOriginSource:   larkSource,
+				WatchOriginThread:   "ext:larkx:doc:abc",
+				WatchOriginChatKind: "doc",
+			},
+			wantHint: false,
+			wantShow: "需要取回长正文时，只用 `duomu show t-doc-watch` 读取当前事件。\n",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var b strings.Builder
 			d := larkDelivery{actor: tc.actor, mode: tc.mode}
-			tr := &Trigger{ID: tc.anchorID, Source: larkSource, Thread: "ext:larkx:chat1"}
+			tr := tc.tr
+			if tr == nil {
+				tr = &Trigger{ID: tc.anchorID, Source: larkSource, Thread: "ext:larkx:chat1"}
+			}
 			d.writePromptForAnchor(&b, tr, tc.anchorID, tc.memberIDs, routerName, "duomu")
 			prompt := b.String()
 			wantLine := wantPrefix + "duomu context --re " + tc.anchorID + "`。\n"
+			if tc.wantShow != "" && !strings.Contains(prompt, tc.wantShow) {
+				t.Fatalf("mode=%s missing expected show line %q:\n%s", tc.mode, tc.wantShow, prompt)
+			}
 			if tc.wantHint {
 				if !strings.Contains(prompt, tc.wantShow+wantLine) {
 					t.Fatalf("mode=%s missing expected show+context block:\nwant:\n%s%s\ngot:\n%s",
@@ -311,11 +361,52 @@ func TestLarkGuardContextHintByMode(t *testing.T) {
 				}
 			} else {
 				if strings.Contains(prompt, wantPrefix) || strings.Contains(prompt, "context --re") {
-					t.Fatalf("owner prompt must not include non-owner context hint:\n%s", prompt)
+					t.Fatalf("%s prompt must not include context --re hint:\n%s", tc.name, prompt)
 				}
 			}
 		})
 	}
+
+	t.Run("doc_conv_resolved_via_larkDeliveryLocked_excludes_context_hint", func(t *testing.T) {
+		sp, h, _ := newExtTestHub(t)
+		docSource := extproto.LarkDocSource{Account: "acct1", Token: "dox1", Type: 22}
+		docWatch := larkDocWatch{Target: extproto.LarkDocTarget{Token: "dox1", Type: 22, Kind: "docx"}}
+		docConv := InboxConv{
+			ID:     convID(larkxID, "doc:dox1"),
+			Ext:    larkxID,
+			Chat:   "doc:dox1",
+			Name:   "需求评审文档",
+			Kind:   "doc",
+			Anyone: true,
+			Doc:    &docSource,
+			DocAI:  &docWatch,
+		}
+		seedContextConv(t, h, docConv)
+		docTr := &Trigger{
+			ID:     "t-doc-real",
+			Source: larkSource,
+			Thread: docConv.thread(),
+			LarkRequest: &larkRequest{
+				Actor:       larkMember,
+				PublicEpoch: docConv.LarkPublicEpoch,
+				Doc:         &larkDocReplyRoute{Source: docSource, Watch: docWatch, Comment: "c1", Reply: "r1"},
+			},
+			Text: "请帮我确认文档第 2 节",
+		}
+		sp.mu.Lock()
+		d, ok := sp.larkDeliveryLocked(docTr)
+		sp.mu.Unlock()
+		if !ok || d.mode != larkRestricted || !d.isDoc {
+			t.Fatalf("larkDeliveryLocked(doc) = %+v, ok=%v; want restricted isDoc=true", d, ok)
+		}
+		prompt := sp.deliveryPrompt(routerName, "duomu", []*Trigger{docTr}, d, false, 120)
+		if strings.Contains(prompt, wantPrefix) || strings.Contains(prompt, "context --re") {
+			t.Fatalf("real doc delivery prompt must not emit context --re:\n%s", prompt)
+		}
+		if !strings.Contains(prompt, "需要取回长正文时，只用 `duomu show t-doc-real` 读取当前事件。") {
+			t.Fatalf("real doc delivery prompt lost show instruction:\n%s", prompt)
+		}
+	})
 }
 
 func TestLarkCredentialPatterns(t *testing.T) {

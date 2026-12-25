@@ -328,6 +328,24 @@ func (r *ContextResolver) Resolve(ctx context.Context, q ContextQuery) (ContextW
 	outMap, _ := r.ext.store.outboxNativeIDMapContext(rctx, convID)
 	win := resolveLocalContext(conv, localMsgs, q, topicGroup, isBlocked, outMap,
 		primaryMinTime, tlMinTime, maxMsgs, maxChars, rowRunes, tlMaxMsgs, tlMaxChars, tlRowRunes)
+	if !win.HasMore && !since.IsZero() && (q.MinTime.IsZero() || since.After(q.MinTime)) {
+		olderUntil := localSinceQuery(since)
+		if !q.AnchorAt.IsZero() && q.AnchorAt.Before(olderUntil) {
+			olderUntil = q.AnchorAt
+		}
+		if olderMsgs, err := r.ext.store.readMsgsUntilContext(rctx, convID, localSinceQuery(q.MinTime), olderUntil); err == nil {
+			scope := ""
+			if topicGroup && q.IncludeTimeline {
+				scope = "chat"
+			}
+			for _, x := range olderMsgs {
+				if _, ok := convertLocalMsgItem(x, q, false, scope, isBlocked, map[string]bool{}, outMap); ok {
+					win.HasMore = true
+					break
+				}
+			}
+		}
+	}
 	if len(win.Items) == 0 && len(win.Timeline) == 0 && liveUnavailable {
 		win.Source = contextSourceUnavailable
 	}
@@ -371,6 +389,7 @@ func resolveSuppliedContext(
 ) (ContextWindow, bool) {
 	seen := map[string]bool{}
 	var primaryRaw, timelineRaw []ContextItem
+	omittedOlder := false
 	// Collect primary context first so a same-ID timeline entry can never shadow a primary row.
 	for _, x := range q.Supplied {
 		if x.Scope == "chat" {
@@ -385,6 +404,7 @@ func resolveSuppliedContext(
 		}
 		at := parseAt(x.At)
 		if !q.MinTime.IsZero() && !at.IsZero() && at.Before(q.MinTime) {
+			omittedOlder = true
 			continue
 		}
 		if x.ID != "" {
@@ -417,6 +437,7 @@ func resolveSuppliedContext(
 		}
 		at := parseAt(x.At)
 		if !q.MinTime.IsZero() && !at.IsZero() && at.Before(q.MinTime) {
+			omittedOlder = true
 			continue
 		}
 		if x.ID != "" {
@@ -453,10 +474,12 @@ func resolveSuppliedContext(
 	if len(primary) == 0 && len(timeline) == 0 {
 		return ContextWindow{}, false
 	}
+	hasMore := omittedOlder || len(primary) < len(primaryRaw) || len(timeline) < len(timelineRaw)
 	return ContextWindow{
 		Items:     primary,
 		Timeline:  timeline,
 		Source:    contextSourceSupplied,
+		HasMore:   hasMore,
 		Truncated: truncPrimary || truncTimeline,
 	}, true
 }
@@ -821,10 +844,12 @@ func (r *ContextResolver) resolveLiveContext(
 		}
 
 		primary, timeline, trunc := boundTopicAndTimeline(primaryRaw, timelineRaw, q, maxMsgs, maxChars, rowRunes, tlMaxMsgs, tlMaxChars, tlRowRunes)
+		hasMore := len(primary) < len(primaryRaw) || len(timeline) < len(timelineRaw)
 		return ContextWindow{
 			Items:        primary,
 			Timeline:     timeline,
 			Source:       contextSourceLive,
+			HasMore:      hasMore,
 			PagesFetched: 1,
 			Truncated:    trunc,
 		}, true
@@ -929,6 +954,7 @@ func (r *ContextResolver) resolveLiveContext(
 
 	seen := map[string]bool{}
 	var raw []ContextItem
+	omittedByMaxAge := false
 	liveCount := len(allMessages)
 	if q.MergeLocal && !q.SkipLocal && r.ext.store != nil {
 		localMsgs, err := r.ext.store.readMsgsUntilContext(ctx, conv.ID, localSinceQuery(minAt), q.AnchorAt)
@@ -943,6 +969,11 @@ func (r *ContextResolver) resolveLiveContext(
 			}
 			for _, x := range merged {
 				if !minAt.IsZero() && (x.At.IsZero() || x.At.Before(minAt)) {
+					if !x.At.IsZero() && (q.MinTime.IsZero() || !x.At.Before(q.MinTime)) {
+						if _, ok := convertLocalMsgItem(x, q, false, scope, isBlocked, map[string]bool{}, outMap); ok {
+							omittedByMaxAge = true
+						}
+					}
 					continue
 				}
 				if item, ok := convertLocalMsgItem(x, q, false, scope, isBlocked, seen, outMap); ok {
@@ -955,6 +986,12 @@ func (r *ContextResolver) resolveLiveContext(
 		}
 	} else {
 		raw = convertLiveMessages(conv.Chat, allMessages, footer, q.AnchorAt, minAt, isBlocked, seen, outMap, nil)
+		if !minAt.IsZero() && (q.MinTime.IsZero() || minAt.After(q.MinTime)) {
+			allWithinHard := convertLiveMessages(conv.Chat, allMessages, footer, q.AnchorAt, q.MinTime, isBlocked, map[string]bool{}, outMap, nil)
+			if len(allWithinHard) > len(raw) {
+				omittedByMaxAge = true
+			}
+		}
 	}
 
 	var win ContextWindow
@@ -967,15 +1004,24 @@ func (r *ContextResolver) resolveLiveContext(
 		win.HasMore = true
 		win.NextCursor = lastNext
 	}
+	if omittedByMaxAge {
+		win.HasMore = true
+	}
 	fmtOpts := contextFormatOpts{aiLabel: q.AILabel, unknownLabel: q.UnknownLabel}
 	if topicGroup && q.IncludeTimeline {
 		for i := range raw {
 			raw[i].Scope = "chat"
 		}
 		win.Timeline, win.Truncated = boundContextItems(raw, tlMaxMsgs, tlMaxChars, tlRowRunes, fmtOpts)
+		if len(win.Timeline) < len(raw) {
+			win.HasMore = true
+		}
 		return win, true
 	}
 	win.Items, win.Truncated = boundContextItems(raw, maxMsgs, maxChars, rowRunes, fmtOpts)
+	if len(win.Items) < len(raw) {
+		win.HasMore = true
+	}
 	return win, true
 }
 
@@ -1193,10 +1239,12 @@ func resolveLocalContext(
 			timelineRaw = appendLocalTopicTimeline(localMsgs, q, tlMinTime, isBlocked, seen, outMap, nil)
 		}
 		primary, timeline, trunc := boundTopicAndTimeline(primaryRaw, timelineRaw, q, maxMsgs, maxChars, rowRunes, tlMaxMsgs, tlMaxChars, tlRowRunes)
+		hasMore := len(primary) < len(primaryRaw) || len(timeline) < len(timelineRaw)
 		return ContextWindow{
 			Items:     primary,
 			Timeline:  timeline,
 			Source:    contextSourceLocal,
+			HasMore:   hasMore,
 			Truncated: trunc,
 		}
 	}
@@ -1206,13 +1254,19 @@ func resolveLocalContext(
 		minAt = tlMinTime
 	}
 	var raw []ContextItem
+	omittedOlder := false
 	for _, x := range localMsgs {
-		if !minAt.IsZero() && (x.At.IsZero() || x.At.Before(minAt)) {
-			continue
-		}
 		scope := ""
 		if topicGroup && q.IncludeTimeline {
 			scope = "chat"
+		}
+		if !minAt.IsZero() && (x.At.IsZero() || x.At.Before(minAt)) {
+			if !x.At.IsZero() && (q.MinTime.IsZero() || !x.At.Before(q.MinTime)) {
+				if _, ok := convertLocalMsgItem(x, q, false, scope, isBlocked, map[string]bool{}, outMap); ok {
+					omittedOlder = true
+				}
+			}
+			continue
 		}
 		if item, ok := convertLocalMsgItem(x, q, false, scope, isBlocked, seen, outMap); ok {
 			raw = append(raw, item)
@@ -1221,10 +1275,10 @@ func resolveLocalContext(
 	fmtOpts := contextFormatOpts{aiLabel: q.AILabel, unknownLabel: q.UnknownLabel}
 	if topicGroup && q.IncludeTimeline {
 		timeline, trunc := boundContextItems(raw, tlMaxMsgs, tlMaxChars, tlRowRunes, fmtOpts)
-		return ContextWindow{Timeline: timeline, Source: contextSourceLocal, Truncated: trunc}
+		return ContextWindow{Timeline: timeline, Source: contextSourceLocal, HasMore: omittedOlder || len(timeline) < len(raw), Truncated: trunc}
 	}
 	items, trunc := boundContextItems(raw, maxMsgs, maxChars, rowRunes, fmtOpts)
-	return ContextWindow{Items: items, Source: contextSourceLocal, Truncated: trunc}
+	return ContextWindow{Items: items, Source: contextSourceLocal, HasMore: omittedOlder || len(items) < len(raw), Truncated: trunc}
 }
 
 func boundTopicAndTimeline(
