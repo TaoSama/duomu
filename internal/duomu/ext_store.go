@@ -505,17 +505,20 @@ func (st *extStore) markConvRead(id string) (markReadPlan, bool) {
 // any incoming pushes that arrived after pending.seq.
 func (c *InboxConv) applyMarkReadThrough(before InboxConv, curPushSeq uint64, pending pendingMarkRead) {
 	source := c.ReadSource
-	if source == nil || !pending.hasMaxBadge {
+	if source == nil || (!pending.hasMaxBadge && !pending.reconciling) {
 		return
 	}
-	if source.Account != pending.account || source.Stream != pending.stream {
+	if pending.hasMaxBadge && (source.Account != pending.account || source.Stream != pending.stream) {
 		return
 	}
-	targetBadge := min(source.LastBadge, pending.maxBadge)
-	c.advanceInboxRead(extproto.InboxPosition{Stream: source.Stream, Position: -1, Badge: targetBadge})
-	coveredRead := max(0, source.Badge-pending.maxBadge)
-	if source.LastPosition != nil && source.Position >= *source.LastPosition {
-		coveredRead = max(coveredRead, source.LastBadge-pending.maxBadge)
+	var coveredRead int64
+	if pending.hasMaxBadge {
+		targetBadge := min(source.LastBadge, pending.maxBadge)
+		c.advanceInboxRead(extproto.InboxPosition{Stream: source.Stream, Position: -1, Badge: targetBadge})
+		coveredRead = max(0, source.Badge-pending.maxBadge)
+		if source.LastPosition != nil && source.Position >= *source.LastPosition {
+			coveredRead = max(coveredRead, source.LastBadge-pending.maxBadge)
+		}
 	}
 	if curPushSeq <= pending.seq {
 		return
@@ -547,6 +550,13 @@ func (st *extStore) observeMarkReadWithReapplyLocked(c *InboxConv, boundary *ext
 	before := *c
 	changed := c.observeInboxReadWithBase(boundary, !ok)
 	if ok && c.ReadSource != nil && (c.ReadSource != before.ReadSource || reapply) {
+		if reapply && c.ReadSource == before.ReadSource && pending.hasMaxBadge &&
+			c.ReadSource.Account == pending.account && c.ReadSource.Stream == pending.stream {
+			// Re-evaluate against the newer existing boundary without carrying
+			// forward provisional unread inflation from an unresolved poll.
+			c.AppUnread = inboxSourceUnread(c.ReadSource, nil)
+			c.applyInboxRead()
+		}
 		seq := st.pushSeq[c.ID]
 		c.applyMarkReadThrough(before, seq, pending)
 		if pending.hasMaxBadge {
@@ -596,6 +606,9 @@ func (st *extStore) reconcileMarkRead(ext, chat string, boundary *extproto.Inbox
 			st.pendingRead[c.ID] = resolved
 			upgraded = true
 		} else if !pending.hasMaxBadge {
+			unresolved := cur
+			unresolved.reconciling = false
+			st.pendingRead[c.ID] = unresolved
 			clearUnresolved = true
 		}
 	}
