@@ -142,10 +142,14 @@ func writeLeaderJSON(tx *sql.Tx, object any, query string, keys ...any) error {
 
 func (sp *Super) saveLeaderLocked(run *leaderRun, op *leaderOp, entries ...*Entry) error {
 	var nextDeferred []string
+	var clearedDeferredID string
 	if run != nil {
 		previous := sp.leaders.runs[run.ID]
 		if previous.Decision != run.Decision || run.State != "waiting_human" {
 			nextDeferred = sp.st.withoutDeferred(func(id string) bool { return id == previous.Decision })
+			if nextDeferred != nil {
+				clearedDeferredID = previous.Decision
+			}
 		}
 	}
 	tx, err := sp.db.Begin()
@@ -198,6 +202,9 @@ func (sp *Super) saveLeaderLocked(run *leaderRun, op *leaderOp, entries ...*Entr
 	}
 	for _, e := range entries {
 		sp.appendEntryLocked(e)
+	}
+	if clearedDeferredID != "" {
+		sp.refreshTaskIndexForDecisionLocked(clearedDeferredID, sp.now())
 	}
 	sp.notifySubscribersLocked()
 	return nil

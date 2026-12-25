@@ -233,10 +233,14 @@ func (s *Server) superFeedback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	e, t, err := sp.sayLocked("[反馈] "+body.Description, body.Entry, feedbackNote(body), clientID)
+	syncTaskIndex := sp.takeTaskIndexSyncNeededLocked()
 	sp.mu.Unlock()
 	if err != nil {
 		queuedWriteError(w, err)
 		return
+	}
+	if syncTaskIndex {
+		sp.triggerRouterSync()
 	}
 	writeJSON(w, 200, sayAckJSON(e.ID, t.ID, e.Topic, e.Text))
 }

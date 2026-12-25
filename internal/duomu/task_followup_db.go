@@ -12,6 +12,8 @@ func (sp *Super) saveTaskLocked(task *TaskFollowup, trigger *Trigger, thread *Th
 	if len(autoChanges) > 1 {
 		return fmt.Errorf("save task accepts at most one auto-pick change set")
 	}
+	// Never persist view-only projection fields on task records.
+	task.DecisionDeferred = false
 	data, err := json.Marshal(task)
 	if err != nil {
 		return err

@@ -151,7 +151,13 @@ func (s *Server) leaderCLI(w http.ResponseWriter, r *http.Request) {
 		s.spawnLeaderChild(w, r, actor, op, body)
 		return
 	}
-	defer sp.mu.Unlock()
+	defer func() {
+		syncTaskIndex := sp.takeTaskIndexSyncNeededLocked()
+		sp.mu.Unlock()
+		if syncTaskIndex {
+			sp.triggerRouterSync()
+		}
+	}()
 	switch action {
 	case "list":
 		writeJSON(w, http.StatusOK, map[string]any{"children": sp.leaderChildrenLocked(actor.ID)})
@@ -238,7 +244,13 @@ func (s *Server) spawnLeaderChild(w http.ResponseWriter, r *http.Request, actor 
 	}
 	sp := s.sup
 	sp.mu.Lock()
-	defer sp.mu.Unlock()
+	defer func() {
+		syncTaskIndex := sp.takeTaskIndexSyncNeededLocked()
+		sp.mu.Unlock()
+		if syncTaskIndex {
+			sp.triggerRouterSync()
+		}
+	}()
 	current, ok := sp.leaderActorLocked(r)
 	if !ok || !leaderCanDispatch(current, sp.leaders.settings.Enabled) {
 		leaderHTTPError(w, http.StatusConflict, "当前任务的派工已暂停")

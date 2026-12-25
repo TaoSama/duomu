@@ -120,10 +120,12 @@ func (sp *Super) commitWorkerReportLocked(t *Trigger, th *Thread, entry *Entry, 
 
 func (sp *Super) commitTriggerReportReceiptLocked(t *Trigger, th *Thread, entry *Entry, worker *Worker, progress *routerProgress, changes *autoPickChanges, receipt *reportReceipt, skillChoice *dreamSkillChoice, checks *topicCheckAcks, replacements ...*Entry) error {
 	var nextDeferred []string
+	var clearedDeferredID string
 	if id := deferredAnswerID(entry); sp.st.isDeferred(id) {
 		prompt := sp.heldEntryLocked(id)
 		if prompt != nil && decisionReply(prompt, []*Entry{entry}) != nil {
 			nextDeferred = sp.st.withoutDeferred(func(key string) bool { return key == id })
+			clearedDeferredID = id
 		}
 	}
 	sp.tagEntryLocked(entry) // saved with its topic
@@ -235,6 +237,9 @@ func (sp *Super) commitTriggerReportReceiptLocked(t *Trigger, th *Thread, entry 
 		// nothing to clear and one pointless KV flush behind it.
 		sp.applyCommittedManualReopenLocked(manualReopenTopic)
 		sp.appendEntryLocked(entry)
+	}
+	if clearedDeferredID != "" {
+		sp.refreshTaskIndexForDecisionLocked(clearedDeferredID, sp.now())
 	}
 	return nil
 }
