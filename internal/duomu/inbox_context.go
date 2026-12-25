@@ -82,9 +82,11 @@ func (h *extHost) requestText(m *ExtManifest, conv InboxConv, in incomingMsg, re
 		TimelineRowRunes: extGroupTimelineRow,
 		TimelineMaxAge:   24 * time.Hour,
 		MaxAge:           maxAge,
-		AllowLive:        false,
-		SkipOutbox:       true,
-		Supplied:         in.Context,
+		AllowLive:           false,
+		SkipOutbox:          true,
+		Supplied:            in.Context,
+		SuppliedHasMore:     in.ContextHasMore,
+		SuppliedUnavailable: in.ContextUnavailable,
 	})
 	if err != nil {
 		return "", ContextWindow{}, err

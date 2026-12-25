@@ -74,9 +74,11 @@ type ContextQuery struct {
 	AllowLive        bool                      // must be false whenever holding sp.mu, store.mu, or an open DB tx
 	MergeLocal       bool                      // merge local ext_msgs with live results by ID (e.g. inbox_draft when c.On)
 	SkipLocal        bool                      // skip local ext_msgs fallback (e.g. inbox_draft when conversation is off)
-	SkipOutbox       bool                      // skip local outbox rows (Ref != "")
-	Supplied         []extproto.ContextMessage // source context attached on channel.receive
-	MinTime          time.Time                 // optional hard lower timestamp bound
+	SkipOutbox          bool                      // skip local outbox rows (Ref != "")
+	Supplied            []extproto.ContextMessage // source context attached on channel.receive
+	SuppliedHasMore     bool                      // adapter reported omitted older history / upstream pages
+	SuppliedUnavailable bool                      // adapter failed or timed out fetching source context
+	MinTime             time.Time                 // optional hard lower timestamp bound
 	Now              time.Time                 // optional clock override for tests
 	AILabel          string                    // optional sender label for AI replies (e.g. aiSender)
 	UnknownLabel     string                    // optional fallback sender label (defaults to "未知发送者")
@@ -269,6 +271,9 @@ func (r *ContextResolver) Resolve(ctx context.Context, q ContextQuery) (ContextW
 	if len(q.Supplied) > 0 {
 		win, ok := resolveSuppliedContext(q, isBlocked, maxMsgs, maxChars, rowRunes, tlMaxMsgs, tlMaxChars, tlRowRunes)
 		if ok {
+			if q.SuppliedHasMore {
+				win.HasMore = true
+			}
 			return win, nil
 		}
 	}
@@ -292,14 +297,15 @@ func (r *ContextResolver) Resolve(ctx context.Context, q ContextQuery) (ContextW
 	}
 
 	// Priority 3: local ext_msgs fallback.
+	unavailable := liveUnavailable || q.SuppliedUnavailable
 	if q.SkipLocal || r == nil || r.ext == nil || r.ext.store == nil || convID == "" {
-		if liveUnavailable {
+		if unavailable {
 			return ContextWindow{Source: contextSourceUnavailable}, nil
 		}
 		return ContextWindow{Source: contextSourceLocal}, nil
 	}
 	if rctx.Err() != nil {
-		if liveUnavailable {
+		if unavailable {
 			return ContextWindow{Source: contextSourceUnavailable}, nil
 		}
 		return ContextWindow{}, rctx.Err()
@@ -334,19 +340,15 @@ func (r *ContextResolver) Resolve(ctx context.Context, q ContextQuery) (ContextW
 			olderUntil = q.AnchorAt
 		}
 		if olderMsgs, err := r.ext.store.readMsgsUntilContext(rctx, convID, localSinceQuery(q.MinTime), olderUntil); err == nil {
-			scope := ""
-			if topicGroup && q.IncludeTimeline {
-				scope = "chat"
-			}
-			for _, x := range olderMsgs {
-				if _, ok := convertLocalMsgItem(x, q, false, scope, isBlocked, map[string]bool{}, outMap); ok {
-					win.HasMore = true
-					break
-				}
+			if hasOlderLocalContext(conv, localMsgs, olderMsgs, win, q, topicGroup, primaryMinTime, tlMinTime, isBlocked, outMap) {
+				win.HasMore = true
 			}
 		}
 	}
-	if len(win.Items) == 0 && len(win.Timeline) == 0 && liveUnavailable {
+	if q.SuppliedHasMore && (len(win.Items) > 0 || len(win.Timeline) > 0) {
+		win.HasMore = true
+	}
+	if len(win.Items) == 0 && len(win.Timeline) == 0 && unavailable {
 		win.Source = contextSourceUnavailable
 	}
 	return win, nil
@@ -1220,6 +1222,91 @@ func appendLocalTopicTimeline(
 	return dst
 }
 
+func hasLocalTopicMeta(conv InboxConv, q ContextQuery, batches ...[]InboxMsg) bool {
+	if conv.Ext == larkxID {
+		return true
+	}
+	for _, msgs := range batches {
+		for _, x := range msgs {
+			if x.RootID != "" || x.ThreadID != "" || (q.TopicID != "" && x.ID == q.TopicID) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasOlderLocalContext(
+	conv InboxConv,
+	localMsgs, olderMsgs []InboxMsg,
+	win ContextWindow,
+	q ContextQuery,
+	topicGroup bool,
+	primaryMinTime, tlMinTime time.Time,
+	isBlocked func(string) bool,
+	outMap outboxIDMap,
+) bool {
+	if len(olderMsgs) == 0 {
+		return false
+	}
+	seen := make(map[string]bool, len(win.Items)+len(win.Timeline))
+	for _, it := range win.Items {
+		if it.ID != "" {
+			seen[it.ID] = true
+		}
+		if it.SourceID != "" {
+			seen[it.SourceID] = true
+		}
+	}
+	for _, it := range win.Timeline {
+		if it.ID != "" {
+			seen[it.ID] = true
+		}
+		if it.SourceID != "" {
+			seen[it.SourceID] = true
+		}
+	}
+	if q.Scope == ScopeTopic {
+		combined := make([]InboxMsg, 0, len(localMsgs)+len(olderMsgs))
+		combined = append(combined, localMsgs...)
+		combined = append(combined, olderMsgs...)
+		normQ := normalizeTopicQuery(conv, q, combined, nil, false)
+		topicMeta := hasLocalTopicMeta(conv, normQ, localMsgs, olderMsgs)
+		if !primaryMinTime.IsZero() && (q.MinTime.IsZero() || primaryMinTime.After(q.MinTime)) {
+			for _, x := range olderMsgs {
+				if topicMeta && !sameTopicMessage(x.ID, x.RootID, x.ThreadID, normQ.TopicID, normQ.ThreadID) {
+					continue
+				}
+				if !q.MinTime.IsZero() && (x.At.IsZero() || x.At.Before(q.MinTime)) {
+					continue
+				}
+				if _, ok := convertLocalMsgItem(x, normQ, isTopicRootMsg(x.ID, x.RootID, normQ.TopicID, normQ.ThreadID), "", isBlocked, seen, outMap); ok {
+					return true
+				}
+			}
+		}
+		if q.IncludeTimeline && topicGroup && !tlMinTime.IsZero() && (q.MinTime.IsZero() || tlMinTime.After(q.MinTime)) {
+			if len(appendLocalTopicTimeline(olderMsgs, normQ, q.MinTime, isBlocked, seen, outMap, nil)) > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	scope := ""
+	if topicGroup && q.IncludeTimeline {
+		scope = "chat"
+	}
+	for _, x := range olderMsgs {
+		if !q.MinTime.IsZero() && (x.At.IsZero() || x.At.Before(q.MinTime)) {
+			continue
+		}
+		if _, ok := convertLocalMsgItem(x, q, false, scope, isBlocked, seen, outMap); ok {
+			return true
+		}
+	}
+	return false
+}
+
 func resolveLocalContext(
 	conv InboxConv,
 	localMsgs []InboxMsg,
@@ -1240,6 +1327,24 @@ func resolveLocalContext(
 		}
 		primary, timeline, trunc := boundTopicAndTimeline(primaryRaw, timelineRaw, q, maxMsgs, maxChars, rowRunes, tlMaxMsgs, tlMaxChars, tlRowRunes)
 		hasMore := len(primary) < len(primaryRaw) || len(timeline) < len(timelineRaw)
+		if !hasMore && !primaryMinTime.IsZero() && (q.MinTime.IsZero() || primaryMinTime.After(q.MinTime)) {
+			topicMeta := hasLocalTopicMeta(conv, q, localMsgs)
+			for _, x := range localMsgs {
+				if x.At.IsZero() || !x.At.Before(primaryMinTime) {
+					continue
+				}
+				if !q.MinTime.IsZero() && x.At.Before(q.MinTime) {
+					continue
+				}
+				if topicMeta && !sameTopicMessage(x.ID, x.RootID, x.ThreadID, q.TopicID, q.ThreadID) {
+					continue
+				}
+				if _, ok := convertLocalMsgItem(x, q, isTopicRootMsg(x.ID, x.RootID, q.TopicID, q.ThreadID), "", isBlocked, map[string]bool{}, outMap); ok {
+					hasMore = true
+					break
+				}
+			}
+		}
 		return ContextWindow{
 			Items:     primary,
 			Timeline:  timeline,

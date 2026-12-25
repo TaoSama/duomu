@@ -2142,3 +2142,92 @@ func TestWatchSingleAndBatchContextHintsEndToEnd(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalOlderContextProbeRespectsTopicScope(t *testing.T) {
+	now := time.Date(2026, 12, 26, 2, 50, 0, 0, time.Local)
+	sp, h, _ := newExtTestHub(t)
+	conv := InboxConv{
+		ID: convID(larkxID, "grp_topic_probe"), Ext: larkxID, Chat: "grp_topic_probe",
+		Name: "普通群", Kind: chatGroup, TopicGroup: false, On: true,
+	}
+	seedContextConv(t, h, conv)
+
+	// 1) Ordinary group single-topic query (ScopeTopic, IncludeTimeline=false, MaxAge=12h):
+	//    Current topic has 1 short message within 12h; OTHER topic and rootless chat have messages at -13h.
+	//    Must NOT falsely set HasMore=true.
+	for _, m := range []InboxMsg{
+		{
+			ID: "m_other_topic_old", Conv: conv.ID, At: now.Add(-13 * time.Hour),
+			SenderName: "乙", Text: "其他话题 13 小时前旧消息",
+			LarkMessage: extproto.LarkMessage{RootID: "topic_b", ThreadID: "omt_b"},
+		},
+		{
+			ID: "m_chat_old", Conv: conv.ID, At: now.Add(-13 * time.Hour),
+			SenderName: "丙", Text: "普通群主时间线 13 小时前旧消息",
+		},
+		{
+			ID: "m_cur_topic_recent", Conv: conv.ID, At: now.Add(-1 * time.Hour),
+			SenderName: "甲", Text: "当前话题 1 小时前消息",
+			LarkMessage: extproto.LarkMessage{RootID: "topic_a", ThreadID: "omt_a"},
+		},
+	} {
+		if _, err := putInboxMsg(h.store.db, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	q := ContextQuery{
+		ConvID:          conv.ID,
+		Conv:            &conv,
+		Scope:           ScopeTopic,
+		TopicID:         "topic_a",
+		ThreadID:        "omt_a",
+		TopicGroup:      false,
+		AnchorMsgID:     "m_anchor",
+		AnchorAt:        now,
+		MaxMsgs:         watchContextGroupMaxMsgs,
+		MaxChars:        watchContextMaxChars,
+		RowRunes:        watchContextRowRunes,
+		IncludeTimeline: false,
+		MaxAge:          watchContextMaxAge,
+		AllowLive:       false,
+		Now:             now,
+	}
+
+	winNoSameOlder, err := h.contextResolver().Resolve(t.Context(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if winNoSameOlder.Source != contextSourceLocal || len(winNoSameOlder.Items) != 1 || winNoSameOlder.HasMore {
+		t.Fatalf("cross-topic older row triggered false HasMore: %+v", winNoSameOlder)
+	}
+	trNeg := &Trigger{ID: "t_topic_neg", Source: watchSource, Thread: mainThread, At: now, Text: "当前话题消息"}
+	applyTriggerContextWindow(trNeg, &winNoSameOlder)
+	if p := sp.deliveryPrompt(routerName, "duomu", []*Trigger{trNeg}, larkDelivery{}, false, 120); strings.Contains(p, "context --re") {
+		t.Fatalf("cross-topic older row emitted unexpected hint:\n%s", p)
+	}
+
+	// 2) Add an older message belonging to the SAME topic (topic_a) at -13h:
+	//    Must accurately set HasMore=true and emit the 1-line L2 hint.
+	if _, err := putInboxMsg(h.store.db, InboxMsg{
+		ID: "m_same_topic_old", Conv: conv.ID, At: now.Add(-13 * time.Hour),
+		SenderName: "甲", Text: "当前话题 13 小时前旧楼层",
+		LarkMessage: extproto.LarkMessage{RootID: "topic_a", ThreadID: "omt_a"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	winSameOlder, err := h.contextResolver().Resolve(t.Context(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if winSameOlder.Source != contextSourceLocal || len(winSameOlder.Items) != 1 || !winSameOlder.HasMore {
+		t.Fatalf("same-topic older row missed HasMore=true: %+v", winSameOlder)
+	}
+	trPos := &Trigger{ID: "t_topic_pos", Source: watchSource, Thread: mainThread, At: now, Text: "当前话题消息"}
+	applyTriggerContextWindow(trPos, &winSameOlder)
+	wantHint := "  （以上为近期上文；需查更早记录运行：`duomu context --re t_topic_pos`）\n"
+	if p := sp.deliveryPrompt(routerName, "duomu", []*Trigger{trPos}, larkDelivery{}, false, 120); strings.Count(p, wantHint) != 1 {
+		t.Fatalf("same-topic older row missing 1-line hint:\n%s", p)
+	}
+}

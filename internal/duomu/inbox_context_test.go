@@ -674,3 +674,132 @@ func TestInboxIngestPersistsContextWindowFlags(t *testing.T) {
 		})
 	}
 }
+
+func TestExtReceivePropagatesAdapterContextHasMoreAndUnavailable(t *testing.T) {
+	now := time.Now()
+	makeCtx := func(n int) []map[string]any {
+		out := make([]map[string]any, 0, n)
+		for i := 0; i < n; i++ {
+			out = append(out, map[string]any{
+				"id":          fmt.Sprintf("ad_%d", i),
+				"sender_name": "同事甲",
+				"text":        fmt.Sprintf("适配器历史 %d", i),
+				"at":          now.Add(-time.Duration(n-i+1) * time.Minute).Format(time.RFC3339),
+			})
+		}
+		return out
+	}
+
+	for _, tc := range []struct {
+		name               string
+		context            []map[string]any
+		contextHasMore     bool
+		contextUnavailable bool
+		seedLocal          bool
+		wantHasMore        bool
+		wantUnavailable    bool
+	}{
+		{
+			name:           "adapter_capped_10_items_with_has_more",
+			context:        makeCtx(extContextMsgs),
+			contextHasMore: true,
+			wantHasMore:    true,
+		},
+		{
+			name:               "adapter_unavailable_no_local_fallback",
+			contextUnavailable: true,
+			wantUnavailable:    true,
+		},
+		{
+			name:               "adapter_unavailable_rescued_by_local_fallback",
+			contextUnavailable: true,
+			seedLocal:          true,
+		},
+		{
+			name: "normal_empty_history",
+		},
+		{
+			name:    "normal_short_complete_history",
+			context: makeCtx(2),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, h, _ := newExtTestHub(t)
+			man := fakeManifest("fakew", "receive")
+			man.Defaults.Conversations = ""
+			chat := "ad_chat_" + tc.name
+			if tc.seedLocal {
+				if _, err := putInboxMsg(h.store.db, InboxMsg{
+					ID: "loc_rescue", Conv: convID(man.ID, chat),
+					At: now.Add(-2 * time.Minute), SenderName: "同事甲", Text: "本地兜底上文",
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			msg := map[string]any{
+				"id":        "req_" + tc.name,
+				"chat_id":   chat,
+				"chat":      "测试私聊",
+				"chat_kind": "dm",
+				"owner":     true,
+				"at":        now.Format(time.RFC3339),
+				"text":      "/ai 帮我核对上文",
+			}
+			if len(tc.context) > 0 {
+				msg["context"] = tc.context
+			}
+			if tc.contextHasMore {
+				msg["context_has_more"] = true
+			}
+			if tc.contextUnavailable {
+				msg["context_unavailable"] = true
+			}
+			payload, err := json.Marshal(map[string]any{"message": msg})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := &extRun{h: h, man: man}
+			if _, err := r.handle(t.Context(), extproto.MChannelReceive, payload); err != nil {
+				t.Fatal(err)
+			}
+			triggers := extTriggers(sp, "ext:fakew")
+			if len(triggers) != 1 {
+				t.Fatalf("received %d triggers, want 1", len(triggers))
+			}
+			tr := triggers[0]
+			if tr.ContextHasMore != tc.wantHasMore || tr.ContextUnavailable != tc.wantUnavailable {
+				t.Fatalf("trigger flags = (%v, %v), want (%v, %v)",
+					tr.ContextHasMore, tr.ContextUnavailable, tc.wantHasMore, tc.wantUnavailable)
+			}
+			reloaded, err := triggerByID(sp.db, tr.ID)
+			if err != nil || reloaded == nil {
+				t.Fatalf("triggerByID(%s) = %+v, %v", tr.ID, reloaded, err)
+			}
+			if reloaded.ContextHasMore != tc.wantHasMore || reloaded.ContextUnavailable != tc.wantUnavailable {
+				t.Fatalf("reloaded flags = (%v, %v), want (%v, %v)",
+					reloaded.ContextHasMore, reloaded.ContextUnavailable, tc.wantHasMore, tc.wantUnavailable)
+			}
+			if tc.seedLocal && !strings.Contains(reloaded.Text, "本地兜底上文") {
+				t.Fatalf("local fallback rescue missing prior message:\n%s", reloaded.Text)
+			}
+
+			prompt := sp.deliveryPrompt(routerName, "duomu", []*Trigger{reloaded}, larkDelivery{}, false, 120)
+			hasMoreLine := fmt.Sprintf("  （以上为近期上文；需查更早记录运行：`duomu context --re %s`）\n", reloaded.ID)
+			unavailLine := fmt.Sprintf("  （未能自动拉取近期上文；可稍后运行：`duomu context --re %s`）\n", reloaded.ID)
+			switch {
+			case tc.wantHasMore:
+				if strings.Count(prompt, hasMoreLine) != 1 || strings.Contains(prompt, "未能自动拉取近期上文") {
+					t.Fatalf("expected 1 has_more hint line:\n%s", prompt)
+				}
+			case tc.wantUnavailable:
+				if strings.Count(prompt, unavailLine) != 1 || strings.Contains(prompt, "以上为近期上文") {
+					t.Fatalf("expected 1 unavailable hint line:\n%s", prompt)
+				}
+			default:
+				if strings.Contains(prompt, "context --re") {
+					t.Fatalf("expected 0 hint lines:\n%s", prompt)
+				}
+			}
+		})
+	}
+}

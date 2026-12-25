@@ -1191,6 +1191,132 @@ class RequestContextTests(unittest.TestCase):
         self.assertNotIn(push_thread, emoji_threads, "emoji catalog must never be fetched on push thread")
         self.assertTrue(done_both.wait(timeout=1.0))
 
+    def test_context_has_more_on_adapter_cap_and_upstream_page(self):
+        import time
+
+        now = int(time.time())
+        M = U.L.entities.Message
+
+        # 1) 12 short rows exceed CHAT_CONTEXT_MSGS=10: clipped to 10 with context_has_more=True.
+        twelve_rows = [
+            {"id": str(10 + i), "chat_id": "31", "sender": "u_a", "sender_name": "甲",
+             "text": f"短消息 {i}", "at": f"2026-12-26T01:{i:02d}:00+08:00"}
+            for i in range(12)
+        ]
+        self.adapter.history.recent = lambda chat: twelve_rows
+        m1 = self.msg("查一下", mid="501", root="0", parent="0", tid="0")
+        m1["chat_type"] = M.P2P
+        m1["create_time"] = now
+        out1 = self.adapter.normalize(m1)
+        self.assertEqual(len(out1["context"]), 10)
+        self.assertTrue(out1.get("context_has_more"))
+        self.assertNotIn("context_unavailable", out1)
+
+        # 2) 5 long rows exceed CHAT_CONTEXT_CHARS=4000: clipped with context_has_more=True.
+        long_rows = [
+            {"id": str(30 + i), "chat_id": "31", "sender": "u_a", "sender_name": "甲",
+             "text": "长" * 950, "at": f"2026-12-26T01:{i:02d}:00+08:00"}
+            for i in range(5)
+        ]
+        self.adapter.history.recent = lambda chat: long_rows
+        m2 = self.msg("继续查", mid="502", root="0", parent="0", tid="0")
+        m2["chat_type"] = M.P2P
+        m2["create_time"] = now
+        out2 = self.adapter.normalize(m2)
+        self.assertLess(len(out2["context"]), 5)
+        self.assertTrue(out2.get("context_has_more"))
+        self.assertNotIn("context_unavailable", out2)
+
+        # 3) Upstream history.page reports next cursor even when only 3 short rows fit.
+        if "recent" in self.adapter.history.__dict__:
+            del self.adapter.history.__dict__["recent"]
+        short_rows = [
+            {"id": str(50 + i), "chat_id": "31", "sender": "u_a", "sender_name": "甲",
+             "text": f"近期 {i}", "at": f"2026-12-26T01:{i:02d}:00+08:00"}
+            for i in range(3)
+        ]
+        self.adapter.history.page = lambda chat, before="", locale="": (short_rows, {"next": "m:49"}, False)
+        m3 = self.msg("看分页", mid="503", root="0", parent="0", tid="0")
+        m3["chat_type"] = M.P2P
+        m3["create_time"] = now
+        out3 = self.adapter.normalize(m3)
+        self.assertEqual(len(out3["context"]), 3)
+        self.assertTrue(out3.get("context_has_more"))
+        self.assertNotIn("context_unavailable", out3)
+
+    def test_context_unavailable_on_fetch_failure_and_timeout(self):
+        import time
+
+        now = int(time.time())
+        M = U.L.entities.Message
+
+        # 1) Chat history read failure marks context_unavailable=True.
+        self.adapter.history.recent = lambda chat: (_ for _ in ()).throw(OSError("offline"))
+        m1 = self.msg("离线测试", mid="511", root="0", parent="0", tid="0")
+        m1["chat_type"] = M.P2P
+        m1["create_time"] = now
+        with self.assertLogs("larkx", level="WARNING"):
+            out1 = self.adapter.normalize(m1)
+        self.assertNotIn("context", out1)
+        self.assertNotIn("context_has_more", out1)
+        self.assertTrue(out1.get("context_unavailable"))
+
+        # 2) Expired deadline before fetch marks context_unavailable=True.
+        self.adapter.history.recent = lambda chat: []
+        m2 = self.msg("超时测试", mid="512", root="0", parent="0", tid="0")
+        m2["chat_type"] = M.P2P
+        m2["create_time"] = now
+        out2 = self.adapter.normalize(m2, deadline=time.monotonic() - 1.0)
+        self.assertNotIn("context", out2)
+        self.assertNotIn("context_has_more", out2)
+        self.assertTrue(out2.get("context_unavailable"))
+
+        # 3) Topic comments failure marks context_unavailable=True.
+        self.adapter.native_inbox.comments = lambda chat, tid, root: (_ for _ in ()).throw(OSError("topic timeout"))
+        m3 = self.msg("话题超时", mid="513", root="77", parent="0", tid="79")
+        m3["create_time"] = now
+        with self.assertLogs("larkx", level="WARNING"):
+            out3 = self.adapter.normalize(m3)
+        self.assertNotIn("context", out3)
+        self.assertTrue(out3.get("context_unavailable"))
+
+    def test_context_flags_omitted_for_normal_empty_and_short_history(self):
+        import time
+
+        now = int(time.time())
+        M = U.L.entities.Message
+
+        # 1) Empty history with no error and no upstream cursor.
+        self.adapter.history.recent = lambda chat: []
+        m1 = self.msg("空会话测试", mid="521", root="0", parent="0", tid="0")
+        m1["chat_type"] = M.P2P
+        m1["create_time"] = now
+        out1 = self.adapter.normalize(m1)
+        self.assertNotIn("context", out1)
+        self.assertNotIn("context_has_more", out1)
+        self.assertNotIn("context_unavailable", out1)
+
+        # 2) Short complete history via page() with empty metadata.
+        if "recent" in self.adapter.history.__dict__:
+            del self.adapter.history.__dict__["recent"]
+        self.adapter.history.page = lambda chat, before="", locale="": (
+            [
+                {"id": "61", "chat_id": "31", "sender": "u_a", "sender_name": "甲",
+                 "text": "第一句", "at": "2026-12-26T01:01:00+08:00"},
+                {"id": "62", "chat_id": "31", "sender": "u_a", "sender_name": "甲",
+                 "text": "第二句", "at": "2026-12-26T01:02:00+08:00"},
+            ],
+            {},
+            False,
+        )
+        m2 = self.msg("短历史测试", mid="522", root="0", parent="0", tid="0")
+        m2["chat_type"] = M.P2P
+        m2["create_time"] = now
+        out2 = self.adapter.normalize(m2)
+        self.assertEqual(len(out2["context"]), 2)
+        self.assertNotIn("context_has_more", out2)
+        self.assertNotIn("context_unavailable", out2)
+
 
 if __name__ == "__main__":
     unittest.main()
