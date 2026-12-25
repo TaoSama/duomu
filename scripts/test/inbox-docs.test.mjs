@@ -583,8 +583,10 @@ test("inbox-docs demo returns footered preview text and validates/saves the same
   assert.match(prepFooter.text || "", /^已补齐自动回滚阈值。\n\n🤖 AI 代答/);
   const mismatch = demo.action({ id, action: "reply", comment, text: "已补齐自动回滚阈值。", ref: prepFooter.ref, proof: prepFooter.proof });
   assert.match(mismatch.error || "", /重新确认/);
+  const prevAt = demo.detail(id).doc.result.comments[0].replies.at(-1).at;
   const sentFooter = demo.action({ id, action: "reply", comment, text: prepFooter.text, ref: prepFooter.ref, proof: prepFooter.proof });
   assert.equal(sentFooter.reply.text, prepFooter.text);
+  assert.ok(sentFooter.reply.at > prevAt, "simulated reply timestamp must sort after seeded demo replies");
   assert.match(demo.detail(id).doc.result.comments[0].replies.at(-1).text, /🤖 AI 代答/);
 
   // Without ai_footer: prepare_reply returns raw text without footer.

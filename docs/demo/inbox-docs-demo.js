@@ -117,7 +117,8 @@
         const record = pending.get(input.ref);
         if (!thread || !record || record.id !== input.id || record.comment !== input.comment || record.text !== input.text) return { error: "请重新确认回复" };
         if (!record.reply) {
-          record.reply = { id: input.ref, author: "示例账号", text: record.text, at: Date.now() / 1000, mine: true };
+          const latestAt = thread.replies.reduce((max, row) => Math.max(max, Number(row.at) || 0), 0);
+          record.reply = { id: input.ref, author: "示例账号", text: record.text, at: Math.max(Date.now() / 1000, latestAt + 1), mine: true };
           thread.replies.push(record.reply);
         }
         return { reply: clone(record.reply) };
