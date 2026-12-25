@@ -737,8 +737,12 @@ type ChatRead struct {
 	TopicGroup *bool `json:"topic_group,omitempty"`
 }
 
-// ReadMarked is connector.read.mark's result: the chats marked, and why the others weren't.
+// ReadMarked is connector.read.mark's result: the chats marked, any chats
+// intentionally skipped as local-only (e.g. topic groups), why the rest
+// failed, and the source boundaries sampled during the call.
 type ReadMarked struct {
-	Marked []string          `json:"marked"`
-	Failed map[string]string `json:"failed,omitempty"`
+	Marked     []string                      `json:"marked"`
+	Skipped    map[string]string             `json:"skipped,omitempty"`
+	Failed     map[string]string             `json:"failed,omitempty"`
+	Boundaries map[string]*InboxReadBoundary `json:"boundaries,omitempty"`
 }

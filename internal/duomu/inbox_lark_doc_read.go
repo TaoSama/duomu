@@ -14,14 +14,18 @@ func (h *extHost) larkDocReadBack() bool {
 	return !ok || on
 }
 
-func (s *Server) markLarkDocRead(ctx context.Context, c InboxConv, ifCurrent *inboxReadPosition) error {
+func (s *Server) prepareLarkDocRead(c InboxConv, ifCurrent *inboxReadPosition) (map[string][]string, error) {
 	var pending map[string][]string
 	if c.Doc != nil && s.ext.larkDocReadBack() {
 		pending = make(map[string][]string)
 	}
 	if err := s.ext.store.changeLarkDocRead(c.ID, "", ifCurrent, nil, pending); err != nil {
-		return err
+		return nil, err
 	}
+	return pending, nil
+}
+
+func (s *Server) syncLarkDocFeeds(ctx context.Context, c InboxConv, pending map[string][]string) error {
 	var syncErr error
 	for feed, ids := range pending {
 		source := *c.Doc
@@ -39,6 +43,14 @@ func (s *Server) markLarkDocRead(ctx context.Context, c InboxConv, ifCurrent *in
 		}
 	}
 	return syncErr
+}
+
+func (s *Server) markLarkDocRead(ctx context.Context, c InboxConv, ifCurrent *inboxReadPosition) error {
+	pending, err := s.prepareLarkDocRead(c, ifCurrent)
+	if err != nil {
+		return err
+	}
+	return s.syncLarkDocFeeds(ctx, c, pending)
 }
 
 var errLarkDocReadSync = errors.New("Duomu 已标为已读，飞书已读尚未确认。重新打开文档可重试。")

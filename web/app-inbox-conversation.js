@@ -534,10 +534,32 @@ duomuApp.register(function* (shared) {
       text: (globalThis.DuomuI18n?.t("inbox.readAllAskText", { channels: back.join(sep) }) ?? "{channels}里也会标为已读（接入里开着「同步为已读」）。".replace(/\{(\w+)\}/g, (_, k) => ({ channels: back.join(sep) })[k] ?? "")),
       ok: (globalThis.DuomuI18n?.t("inbox.readAll") ?? "全部已读"),
     }))) return;
+    const ids = convs.map((c) => c.id);
     (0, shared.busy)(button);
-    try { const res = await (0, shared.api)("/api/inbox/read-all", { body: { ids: convs.map((c) => c.id) } }); (0, shared.toast)((globalThis.DuomuI18n?.t("inbox.readAllDone", { n: res.read }) ?? "{n} 个会话已读".replace(/\{(\w+)\}/g, (_, k) => ({ n: res.read })[k] ?? ""))); }
-    catch (err) { (0, shared.toast)(err.message, "attn"); }
-    await fetchAuto("inbox").catch(() => {});
+    try {
+      const res = await (0, shared.api)("/api/inbox/read-all", { body: { ids } });
+      const msg = res?.local_only > 0
+        ? (globalThis.DuomuI18n?.t("inbox.readAllDoneLocalOnly", { n: res.read, local: res.local_only }) ?? `${res.read} 个会话已读（其中 ${res.local_only} 个仅在 Duomu 已读）`)
+        : (globalThis.DuomuI18n?.t("inbox.readAllDone", { n: res.read }) ?? "{n} 个会话已读".replace(/\{(\w+)\}/g, (_, k) => ({ n: res.read })[k] ?? ""));
+      (0, shared.toast)(msg);
+    } catch (err) {
+      const d = err?.data;
+      if (d?.sync_failed > 0 && d?.read > 0) {
+        const msg = d.local_only > 0
+          ? (globalThis.DuomuI18n?.t("inbox.readAllPartialLocalOnly", { n: d.read, failed: d.sync_failed, local: d.local_only }) ?? `${d.read} 个会话已在 Duomu 已读，${d.sync_failed} 个同步失败，${d.local_only} 个仅在 Duomu 已读`)
+          : (globalThis.DuomuI18n?.t("inbox.readAllPartial", { n: d.read, failed: d.sync_failed }) ?? `${d.read} 个会话已在 Duomu 已读，${d.sync_failed} 个未能同步`);
+        (0, shared.toast)(msg, "attn");
+      } else {
+        (0, shared.toast)(err.message, "attn");
+      }
+    }
+    await fetchAuto("inbox", { force: true }).catch(() => {});
+    if (typeof shared.inboxCur === "string" && shared.inboxCur && ids.includes(shared.inboxCur) && typeof shared.inboxDetail === "object" && shared.inboxDetail?.conv?.id === shared.inboxCur) {
+      const latest = autoData.inbox?.convs?.find((c) => c.id === shared.inboxCur);
+      if (latest && latest.unread === 0) {
+        shared.inboxDetail = { ...shared.inboxDetail, conv: { ...shared.inboxDetail.conv, unread: 0, at_me: false } };
+      }
+    }
     if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(autoData.inbox);
     (0, shared.busy)(button, false);
   }

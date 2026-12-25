@@ -118,16 +118,21 @@ func TestLarkDocAutomaticRead(t *testing.T) {
 			if len(requests) != tc.calls {
 				t.Fatalf("read calls = %d, want %d", len(requests), tc.calls)
 			}
-			if tc.calls > 0 {
+			byFeed := make(map[string]extproto.LarkDocRequest, tc.calls)
+			for i := 0; i < tc.calls; i++ {
 				req := <-requests
-				if req.Action != "read_many" || req.Source != first.Doc.Source ||
+				byFeed[req.Source.FeedID] = req
+			}
+			if tc.calls > 0 {
+				req, ok := byFeed[first.Doc.Source.FeedID]
+				if !ok || req.Action != "read_many" || req.Source != first.Doc.Source ||
 					strings.Join(req.Notices, ",") != fixtureDocNotice+","+fixtureDocOtherNotice {
 					t.Fatalf("first document scope: %+v", req)
 				}
 			}
 			if tc.calls > 1 {
-				req := <-requests
-				if req.Source != other.Doc.Source || strings.Join(req.Notices, ",") != fixtureDocNotice {
+				req, ok := byFeed[other.Doc.Source.FeedID]
+				if !ok || req.Source != other.Doc.Source || strings.Join(req.Notices, ",") != fixtureDocNotice {
 					t.Fatalf("second document scope: %+v", req)
 				}
 			}
