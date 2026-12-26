@@ -39,6 +39,7 @@ BROWSER_TESTS = (
     "scripts/test/opt-double-click-browser.test.mjs",
     "scripts/test/model-picker-diag-browser.test.mjs",
     "scripts/test/file-reader-rich-markdown-browser.test.mjs",
+    "scripts/test/preview-inline-git-diff-browser.test.mjs",
     "scripts/test/boot-logo-loader-browser.test.mjs",
 )
 

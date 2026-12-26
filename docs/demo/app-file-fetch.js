@@ -16,6 +16,7 @@ duomuApp.register(function* (shared) {
     get fileReadRoute() { return fileReadRoute; },
     get fileRequestPath() { return fileRequestPath; },
     get fetchDirectory() { return fetchDirectory; },
+    get fetchFileDiff() { return fetchFileDiff; },
     get fetchFile() { return fetchFile; },
     get fileTries() { return fileTries; },
     get findFile() { return findFile; },
@@ -139,6 +140,38 @@ duomuApp.register(function* (shared) {
       });
     }
     return data;
+  }
+  const FILE_DIFF_TIMEOUT_MS = 8_000;
+  async function fetchFileDiff(path, machine, signal) {
+    const hub = (0, shared.hubOf)(machine || "");
+    if (machine?.includes("!") && !hub) return null;
+    const target = hub ? (0, shared.untag)(machine, hub) : machine ?? "";
+    const q = new URLSearchParams({ path: fileRequestPath(path) });
+    if (target) q.set("machine", target);
+    const base = hub ? hub.url : "";
+    const reqSignal = signal && typeof AbortSignal?.any === "function" && typeof AbortSignal?.timeout === "function"
+      ? AbortSignal.any([signal, AbortSignal.timeout(FILE_DIFF_TIMEOUT_MS)])
+      : (signal || (typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(FILE_DIFF_TIMEOUT_MS) : undefined));
+    try {
+      const res = await fetch(base + "/api/file/diff?" + q, {
+        signal: reqSignal,
+        credentials: hub ? "omit" : "same-origin",
+        headers: hub ? { Authorization: "Bearer " + hub.token } : {},
+      });
+      if (!res.ok) {
+        await discardBody(res);
+        return null;
+      }
+      if (!res.headers.get("Content-Type")?.startsWith("application/json")) {
+        await discardBody(res);
+        return null;
+      }
+      const data = await res.json();
+      if (!data || typeof data.status !== "string") return null;
+      return data;
+    } catch {
+      return null;
+    }
   }
   // thumb: a picture comes shrunk by the computer it is on (X-File-Thumb).
   async function fetchFile(path, machine, { thumb = false, signal, singleHTML = false, versionOnly = false, sameMachine = false, reader = false, cacheReader = false, structured = false } = {}) {

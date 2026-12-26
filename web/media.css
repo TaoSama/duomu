@@ -24,6 +24,7 @@ body.reading-file .main { display: flex !important; }
   margin: 2px 0 0; font-size: calc(var(--fs-tiny) + 0.5px); line-height: calc(var(--lh-ui) - 0.1);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+.rv-meta.fv-has-diff-meta { white-space: normal; overflow: visible; text-overflow: clip; }
 .rv-meta:empty { display: none; }
 .rv-actions { flex: none; display: inline-flex; align-items: center; gap: 4px; }
 .rv-home-btn { text-decoration: none; gap: 4px; padding: 0 11px 0 8px; color: var(--t-secondary); }
@@ -47,6 +48,7 @@ body.reading-file .main { display: flex !important; }
 .rv-code-card .fv-pre.fv-large, .rv-code-card > .fv-pre { margin: 0; padding: 16px 20px 24px; }
 .rv-container.wrap-on .fv-code { width: auto; min-width: 100%; }
 .rv-container.wrap-on .fv-code-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.rv-container.wrap-on .fv-diff-text, .rv-container.wrap-on .fv-diff-hunk-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .rv-container.wrap-on .fv-pre.fv-large { white-space: pre-wrap; overflow-wrap: anywhere; }
 .rv-md h2 { font-size: var(--fs-title); font-weight: calc(var(--fw-strong) + 50); margin: 1.7em 0 .6em; padding-bottom: .3em; border-bottom: var(--bw) solid var(--line); letter-spacing: calc(var(--ls-title) - .005em); }
 .rv-md h3 { font-size: calc(var(--fs-lead) + 1px); font-weight: var(--fw-strong); margin: 1.45em 0 .5em; letter-spacing: var(--ls-title); }

@@ -380,6 +380,9 @@
             <p class="muted mono rv-meta" id="rv-path"></p>
           </div>
           <div class="rv-actions">
+            <button type="button" class="icon-btn fv-act-btn fv-diff-btn" id="rv-diff" aria-pressed="false" data-dirty="false" data-i18n-aria="reader.viewDiff" data-i18n-tip="reader.viewDiff" aria-label="查看 Git 改动" data-tip="查看 Git 改动" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M9 10h6"/><path d="M12 13V7"/><path d="M9 17h6"/></svg>
+            </button>
             <button type="button" class="icon-btn fv-act-btn" id="rv-dl" data-i18n-aria="reader.downloadOrig" data-i18n-tip="reader.downloadOrig" aria-label="下载完整原件" data-tip="下载完整原件" hidden>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14"/></svg>
             </button>
@@ -455,6 +458,9 @@
       <h3 id="fv-name" tabindex="-1"></h3>
       <span class="fv-lang" id="fv-lang" hidden></span>
       <div class="fv-actions">
+        <button type="button" class="icon-btn fv-act-btn fv-diff-btn" id="fv-diff" aria-pressed="false" data-dirty="false" data-i18n-aria="reader.viewDiff" data-i18n-tip="reader.viewDiff" aria-label="查看 Git 改动" data-tip="查看 Git 改动" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M9 10h6"/><path d="M12 13V7"/><path d="M9 17h6"/></svg>
+        </button>
         <button type="button" class="icon-btn fv-act-btn" id="fv-dl" data-i18n-aria="reader.downloadOrig" data-i18n-tip="reader.downloadOrig" aria-label="下载完整原件" data-tip="下载完整原件" hidden>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14"/></svg>
         </button>
