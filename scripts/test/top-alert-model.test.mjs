@@ -288,3 +288,163 @@ test("R3 P1#1: per-domain isLiveAlerts and isLiveFallback reconcile independentl
   });
   assert.deepEqual(Object.keys(clearedFb.nextMap), []);
 });
+
+test("cache_low timed snoozes (15m/1h/today) survive live hit-rate fluctuations while change/escalation/new-since still restore", () => {
+  const M = loadModel();
+  const now = 1_766_500_000_000;
+  const since1 = "2026-12-26T02:00:00.000Z";
+  const since2 = "2026-12-26T02:30:00.000Z";
+  const makeCacheAlert = (pct, since = since1, severity = "warn") => M.buildItems({
+    resourceAlerts: [{
+      id: "cache:hub:sess-1",
+      dismiss_id: "dismiss-1",
+      machine_id: "hub",
+      kind: "cache_low",
+      severity,
+      summary: `Router 会话 sess-1 提示词缓存命中率 ${pct}%，连续 20 次低于 80%`,
+      reason: "hub；建议手动检查网关或账号",
+      since,
+    }],
+    nowMs: now,
+  })[0];
+
+  const initial = makeCacheAlert(10);
+  const plusOne = makeCacheAlert(11);
+  const minusOne = makeCacheAlert(9);
+
+  assert.equal(initial.baseSignature, plusOne.baseSignature, "timed snooze signature must ignore volatile summary percentage");
+  assert.equal(initial.baseSignature, minusOne.baseSignature);
+  assert.notEqual(initial.signature, plusOne.signature, "until-change signature still tracks summary updates");
+
+  for (const mode of ["15m", "1h", "today"]) {
+    const map = M.snoozeItem({}, initial, mode, now);
+    const afterPlusOne = M.reconcileSnoozed([plusOne], map, now + 10_000);
+    assert.equal(afterPlusOne.visible.length, 0, `${mode} snooze must not pop back on +1% hit-rate change`);
+    assert.equal(afterPlusOne.snoozed.length, 1);
+
+    const afterMinusOne = M.reconcileSnoozed([minusOne], afterPlusOne.nextMap, now + 20_000);
+    assert.equal(afterMinusOne.visible.length, 0, `${mode} snooze must not pop back on -1% hit-rate change`);
+    assert.equal(afterMinusOne.snoozed.length, 1);
+
+    // New incident generation (new since) restores immediately.
+    const newIncident = makeCacheAlert(11, since2);
+    const afterNewIncident = M.reconcileSnoozed([newIncident], afterMinusOne.nextMap, now + 30_000);
+    assert.equal(afterNewIncident.visible.length, 1, `${mode} snooze must restore on a new incident (new since)`);
+    assert.equal(afterNewIncident.snoozed.length, 0);
+
+    // Severity escalation restores immediately.
+    const escalated = makeCacheAlert(11, since1, "danger");
+    const afterEscalation = M.reconcileSnoozed([escalated], afterMinusOne.nextMap, now + 30_000);
+    assert.equal(afterEscalation.visible.length, 1, `${mode} snooze must restore on severity escalation`);
+  }
+
+  // "change" mode still restores when summary percentage changes.
+  const changeMap = M.snoozeItem({}, initial, "change", now);
+  const afterChange = M.reconcileSnoozed([plusOne], changeMap, now + 10_000);
+  assert.equal(afterChange.visible.length, 1, "until-status-changes mode must still restore on summary change");
+  assert.equal(afterChange.snoozed.length, 0);
+});
+
+test("cross-version upgrade preserves legacy main snooze records for resource_critical, small_model_fail, and cache_low", () => {
+  const M = loadModel();
+  const now = 1_766_500_000_000;
+  const since = "2026-12-26T02:00:00.000Z";
+  const newSince = "2026-12-26T02:45:00.000Z";
+
+  const alerts = [
+    {
+      id: "resource:inc-1", dismiss_id: "d-res", machine_id: "hub", kind: "resource_critical", severity: "danger",
+      summary: "hub 资源危险（已暂停新派活）", reason: "可用内存 2.0 GiB", since,
+    },
+    {
+      id: "small-model:gw:mini", dismiss_id: "d-sm", machine_id: "hub", kind: "small_model_fail", severity: "danger",
+      summary: "小模型调用失败：gw / mini", reason: "连续失败 3 次", since,
+    },
+    {
+      id: "cache:hub:sess-1", dismiss_id: "d-cache", machine_id: "hub", kind: "cache_low", severity: "warn",
+      summary: "Router 会话 sess-1 提示词缓存命中率 10%，连续 20 次低于 80%", reason: "hub；建议手动检查网关或账号", since,
+    },
+  ];
+  const items = M.buildItems({ resourceAlerts: alerts, nowMs: now });
+  const [resItem, smItem, cacheItem] = items;
+
+  // Non-cache_low kinds keep summary in baseSignature (exact legacy main format).
+  assert.equal(
+    resItem.baseSignature,
+    JSON.stringify(["r", "resource:inc-1", "resource_critical", "hub", "fatal", "hub 资源危险（已暂停新派活）", since]),
+  );
+  assert.equal(
+    smItem.baseSignature,
+    JSON.stringify(["r", "small-model:gw:mini", "small_model_fail", "hub", "error", "小模型调用失败：gw / mini", since]),
+  );
+  // Summary change on non-cache_low kinds still updates baseSignature as before.
+  const smSummaryChanged = M.buildItems({
+    resourceAlerts: [{ ...alerts[1], summary: "小模型调用失败：gw / mini-v2" }],
+    nowMs: now,
+  })[0];
+  assert.notEqual(smItem.baseSignature, smSummaryChanged.baseSignature);
+
+  // Simulate persisted localStorage records written by previous main (all 3 kinds x 15m/1h/today).
+  for (const mode of ["15m", "1h", "today"]) {
+    const until = M.computeSnoozeUntil(mode, now);
+    const legacyStored = {
+      [resItem.id]: {
+        mode, until, sevRank: resItem.rank, signature: resItem.signature,
+        baseSignature: JSON.stringify(["r", "resource:inc-1", "resource_critical", "hub", "fatal", alerts[0].summary, since]),
+        snoozedAt: now,
+      },
+      [smItem.id]: {
+        mode, until, sevRank: smItem.rank, signature: smItem.signature,
+        baseSignature: JSON.stringify(["r", "small-model:gw:mini", "small_model_fail", "hub", "error", alerts[1].summary, since]),
+        snoozedAt: now,
+      },
+      [cacheItem.id]: {
+        mode, until, sevRank: cacheItem.rank, signature: cacheItem.signature,
+        baseSignature: JSON.stringify(["r", "cache:hub:sess-1", "cache_low", "hub", "warn", alerts[2].summary, since]),
+        snoozedAt: now,
+      },
+    };
+    const storage = makeStorage();
+    M.writeSnoozed(legacyStored, storage);
+    const loaded = M.readSnoozed(storage);
+
+    // After upgrade (even with cache_low fluctuating from 10% -> 11%), all 3 stay smoothly snoozed.
+    const nextItems = M.buildItems({
+      resourceAlerts: [
+        alerts[0],
+        alerts[1],
+        { ...alerts[2], summary: "Router 会话 sess-1 提示词缓存命中率 11%，连续 20 次低于 80%" },
+      ],
+      nowMs: now + 30_000,
+    });
+    const afterUpgrade = M.reconcileSnoozed(nextItems, loaded, now + 30_000);
+    assert.equal(afterUpgrade.visible.length, 0, `${mode}: all 3 legacy snoozed alerts must stay snoozed after upgrade`);
+    assert.equal(afterUpgrade.snoozed.length, 3);
+    assert.equal(afterUpgrade.changed, false);
+
+    // Legacy cache_low record still restores when a new incident (new since) starts.
+    const newCacheIncident = M.buildItems({
+      resourceAlerts: [{ ...alerts[2], summary: "Router 会话 sess-1 提示词缓存命中率 11%，连续 20 次低于 80%", since: newSince }],
+      nowMs: now + 60_000,
+    })[0];
+    const afterNewSince = M.reconcileSnoozed([newCacheIncident], loaded, now + 60_000);
+    assert.equal(afterNewSince.visible.length, 1, `${mode}: legacy cache_low snooze must restore on new since`);
+    assert.equal(afterNewSince.snoozed.length, 0);
+  }
+
+  // Legacy pre-baseSignature cache_low record (empty baseSignature, only signature) also upgrades smoothly.
+  const preBaseStorage = makeStorage();
+  M.writeSnoozed({
+    [cacheItem.id]: {
+      mode: "1h", until: M.computeSnoozeUntil("1h", now), sevRank: cacheItem.rank,
+      signature: cacheItem.signature, baseSignature: "", snoozedAt: now,
+    },
+  }, preBaseStorage);
+  const fluctuated = M.buildItems({
+    resourceAlerts: [{ ...alerts[2], summary: "Router 会话 sess-1 提示词缓存命中率 12%，连续 20 次低于 80%" }],
+    nowMs: now + 30_000,
+  });
+  const afterPreBase = M.reconcileSnoozed(fluctuated, M.readSnoozed(preBaseStorage), now + 30_000);
+  assert.equal(afterPreBase.visible.length, 0);
+  assert.equal(afterPreBase.snoozed.length, 1);
+});

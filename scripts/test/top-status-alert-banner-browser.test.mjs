@@ -288,6 +288,27 @@ test("R1 regressions: SSE disconnect/reconnect preserves snoozes, reason-change 
   await page.locator('.ta-row[data-sev="warn"] [data-ta-snooze-open]').click();
   await page.locator('.ta-row[data-sev="warn"] [data-ta-pick="1h"]').click();
   assert.equal((await page.locator("#top-alert-recall-btn .ta-recall-badge").innerText()).trim(), "2");
+
+  // Live cache_low hit-rate fluctuation (+1% / -1% with same since) must NOT pop the timed snooze back open.
+  await page.evaluate(() => {
+    window.demoResourceAlerts([
+      {
+        id: "resource:demo", dismiss_id: "resource:demo", machine_id: "hub", machine: "hub", kind: "resource_critical", severity: "danger",
+        summary: "hub 资源危险（已暂停新派活）", reason: "可用内存 2.1 GiB / 32.0 GiB (6.6%)", since: "2026-12-23T07:12:00.000Z",
+      },
+      {
+        id: "small-model:gw:mini", dismiss_id: "small-model:gw:mini", machine_id: "hub", machine: "hub", kind: "small_model_fail", severity: "danger",
+        summary: "小模型调用失败：gateway-a / fast-mini", reason: "连续失败 6 次（15:18–15:28）", since: "2026-12-23T07:10:00.000Z",
+      },
+      {
+        id: "cache:hub:router", dismiss_id: "cache:hub:router", machine_id: "hub", machine: "hub", kind: "cache_low", severity: "warn",
+        summary: "Router 会话提示词缓存命中率 15%，连续 20 次低于 80%", reason: "hub；建议手动检查网关或账号", since: "2026-12-23T07:07:00.000Z",
+      },
+    ]);
+  });
+  assert.equal(await page.locator('.ta-row[data-alert-id="cache:hub:router"]').count(), 0, "1% hit-rate change must keep cache_low snoozed");
+  assert.equal((await page.locator("#top-alert-recall-btn .ta-recall-badge").innerText()).trim(), "2");
+
   await page.locator("#top-alert-recall-btn").click();
   await page.locator(".ta-pop:not([hidden]) .ta-recall-row").first().waitFor({ state: "visible" });
   assert.equal(await page.locator(".ta-pop .ta-recall-row").count(), 2);
