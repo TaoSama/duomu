@@ -148,7 +148,7 @@ func serve() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go maintainCodexCache(ctx)
-	go runReportOutbox(ctx)
+	go runReportOutboxWith(ctx, sup.isolatedWorkerLiveness)
 	go sup.Run(ctx)
 	go srv.kbPlacement.run(ctx)
 	go srv.ext.Run(ctx)

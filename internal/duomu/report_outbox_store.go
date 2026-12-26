@@ -103,6 +103,43 @@ func openReportOutboxStore(dir string) (*reportOutboxStore, error) {
 	return &reportOutboxStore{db: db}, nil
 }
 
+// openExistingReportOutboxStore opens an already-initialized outbox database
+// without creating directories, re-running schema DDL, or chmodding the file.
+// It returns (nil, false, nil) if the file or report_outbox table does not exist.
+func openExistingReportOutboxStore(dir string) (*reportOutboxStore, bool, error) {
+	path := filepath.Join(dir, "report-outbox.db")
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)")
+	if err != nil {
+		return nil, false, err
+	}
+	db.SetMaxOpenConns(1)
+	var name string
+	err = db.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name='report_outbox'`).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		db.Close()
+		return nil, false, nil
+	}
+	if err != nil {
+		db.Close()
+		return nil, false, err
+	}
+	return &reportOutboxStore{db: db}, true, nil
+}
+
+func (s *reportOutboxStore) hasAnyRows() (bool, error) {
+	var exists int
+	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM report_outbox)`).Scan(&exists); err != nil {
+		return false, err
+	}
+	return exists != 0, nil
+}
+
 func (s *reportOutboxStore) close() error { return s.db.Close() }
 
 func (s *reportOutboxStore) enqueue(item reportOutboxItem) (reportOutboxItem, bool, error) {

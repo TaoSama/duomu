@@ -3,6 +3,7 @@ package duomu
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -487,8 +488,32 @@ func (h *extHost) checkExtActionScope(id, name string, args map[string]any, scop
 	// Scoped external callers (callerTierScopedExt and owner-triggered external workers):
 	// strictly lock actions to AllowedConvs and the unified topic boundary.
 	switch name {
-	case larkActionListChats, larkActionSearchMessages, larkActionGetDraft:
+	case larkActionListChats, larkActionSearchMessages:
 		return extproto.Errorf(errScopeRefused, "外部或受限会话不能执行跨会话动作 %s.%s", id, name)
+	case larkActionGetDraft:
+		draftID := strings.TrimSpace(actionString(args, "id"))
+		if draftID == "" {
+			return nil // let checkArgs return invalid_params
+		}
+		d, err := h.lookupDraft(draftID)
+		if err != nil {
+			return fmt.Errorf("读取草稿 %s: %w", draftID, err)
+		}
+		if d == nil || d.continuation == nil || scope.Who == "" ||
+			d.continuation.Target != scope.Who ||
+			!scope.AllowedConvs[d.Conv] ||
+			!scope.AllowedThreads[d.continuation.Thread] ||
+			(!scope.IsWorker && (d.continuation.Request == nil || !scope.AllowedTriggers[d.continuation.Request.ID])) {
+			return extproto.Errorf(errScopeRefused, "外部或受限会话不能读取不属于当前会话的草稿 %s.%s", id, name)
+		}
+		if scope.Tier == callerTierScopedExt && h.store != nil {
+			if c, ok := h.store.conv(d.Conv); ok {
+				if ep, hasEpoch := scope.PublicEpochs[d.Conv]; hasEpoch && (!c.larkPublic() || c.LarkPublicEpoch != ep) {
+					return extproto.Errorf(errScopeRefused, "当前公开会话授权已变更，拒绝执行 %s.%s", id, name)
+				}
+			}
+		}
+		return nil
 	case larkActionDraftMessage:
 		if scope.IsWorker || scope.HasNonOwnerLarkRequest {
 			chat := strings.TrimSpace(actionString(args, "chat"))

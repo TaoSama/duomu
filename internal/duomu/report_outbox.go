@@ -19,10 +19,26 @@ import (
 )
 
 const (
-	reportOutboxScanInterval = 5 * time.Second
-	reportOutboxBackoffBase  = time.Second
-	reportOutboxBackoffMax   = 5 * time.Minute
+	reportOutboxScanInterval       = 5 * time.Second
+	reportOutboxBackoffBase        = time.Second
+	reportOutboxBackoffMax         = 5 * time.Minute
+	reportOutboxEmptyCacheSettle   = 2 * time.Second
+	reportOutboxEndedCleanupGrace  = 10 * time.Minute
+	reportOutboxOrphanCleanupGrace = 24 * time.Hour
 )
+
+type isolatedWorkerLiveness uint8
+
+const (
+	isolatedWorkerUnknown isolatedWorkerLiveness = iota
+	isolatedWorkerActive
+	isolatedWorkerEnded
+)
+
+type isolatedOutboxSig struct {
+	size    int64
+	modTime time.Time
+}
 
 type reportAck map[string]any
 
@@ -257,11 +273,16 @@ func (s *reportOutboxSender) drainSingleInstance(ctx context.Context, instance s
 }
 
 type reportOutboxService struct {
-	dir    string
-	store  *reportOutboxStore
-	target func() (base, token string, err error)
-	wake   chan struct{}
-	done   chan struct{}
+	dir            string
+	store          *reportOutboxStore
+	target         func() (base, token string, err error)
+	now            func() time.Time
+	workerStatus   func(instanceID string) (isolatedWorkerLiveness, time.Time)
+	onIsolatedOpen func(instanceID string)
+	mu             sync.Mutex
+	cleanEmpty     map[string]isolatedOutboxSig
+	wake           chan struct{}
+	done           chan struct{}
 }
 
 func newReportOutboxService() (*reportOutboxService, error) {
@@ -273,7 +294,100 @@ func newReportOutboxServiceIn(dir string) (*reportOutboxService, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &reportOutboxService{dir: dir, store: store, target: cliTarget, wake: make(chan struct{}, 1), done: make(chan struct{})}, nil
+	return &reportOutboxService{
+		dir:        dir,
+		store:      store,
+		target:     cliTarget,
+		now:        time.Now,
+		cleanEmpty: map[string]isolatedOutboxSig{},
+		wake:       make(chan struct{}, 1),
+		done:       make(chan struct{}),
+	}, nil
+}
+
+func (sp *Super) isolatedWorkerLiveness(instanceID string) (isolatedWorkerLiveness, time.Time) {
+	if sp == nil || instanceID == "" {
+		return isolatedWorkerUnknown, time.Time{}
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	for _, w := range sp.st.Workers {
+		if w != nil && w.InstanceID == instanceID {
+			if !w.Ended {
+				return isolatedWorkerActive, time.Time{}
+			}
+			return isolatedWorkerEnded, w.EndedAt
+		}
+	}
+	return isolatedWorkerUnknown, time.Time{}
+}
+
+func (s *reportOutboxService) currentTime() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+func (s *reportOutboxService) isolatedStatus(instanceID string) (isolatedWorkerLiveness, time.Time) {
+	if s.workerStatus != nil {
+		return s.workerStatus(instanceID)
+	}
+	return isolatedWorkerUnknown, time.Time{}
+}
+
+func (s *reportOutboxService) isolatedCleanupEligible(instanceID string, modTime, now time.Time) bool {
+	status, endedAt := s.isolatedStatus(instanceID)
+	switch status {
+	case isolatedWorkerActive:
+		return false
+	case isolatedWorkerEnded:
+		lastActivity := modTime
+		if !endedAt.IsZero() && endedAt.After(lastActivity) {
+			lastActivity = endedAt
+		}
+		return now.Sub(lastActivity) >= reportOutboxEndedCleanupGrace
+	default:
+		return now.Sub(modTime) >= reportOutboxOrphanCleanupGrace
+	}
+}
+
+func isolatedOutboxSidecarsAbsent(dbPath string) bool {
+	_, walErr := os.Stat(dbPath + "-wal")
+	_, shmErr := os.Stat(dbPath + "-shm")
+	return errors.Is(walErr, os.ErrNotExist) && errors.Is(shmErr, os.ErrNotExist)
+}
+
+func (s *reportOutboxService) getCleanEmpty(instanceID string) (isolatedOutboxSig, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sig, ok := s.cleanEmpty[instanceID]
+	return sig, ok
+}
+
+func (s *reportOutboxService) setCleanEmpty(instanceID string, sig isolatedOutboxSig) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cleanEmpty == nil {
+		s.cleanEmpty = map[string]isolatedOutboxSig{}
+	}
+	s.cleanEmpty[instanceID] = sig
+}
+
+func (s *reportOutboxService) deleteCleanEmpty(instanceID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.cleanEmpty, instanceID)
+}
+
+func (s *reportOutboxService) pruneCleanEmpty(seen map[string]struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id := range s.cleanEmpty {
+		if _, ok := seen[id]; !ok {
+			delete(s.cleanEmpty, id)
+		}
+	}
 }
 
 func (s *reportOutboxService) kick() {
@@ -325,6 +439,8 @@ func (s *reportOutboxService) scanIsolatedWorkerOutboxes(ctx context.Context, ba
 	if err != nil {
 		return
 	}
+	now := s.currentTime()
+	seen := make(map[string]struct{}, len(entries))
 	for _, entry := range entries {
 		if ctx.Err() != nil {
 			return
@@ -333,30 +449,87 @@ func (s *reportOutboxService) scanIsolatedWorkerOutboxes(ctx context.Context, ba
 			continue
 		}
 		instanceID := entry.Name()
+		seen[instanceID] = struct{}{}
 		workerDir := filepath.Join(homesDir, instanceID)
 		dbPath := filepath.Join(workerDir, "report-outbox.db")
-		if _, err := os.Stat(dbPath); err != nil {
+		dbStat, statErr := os.Stat(dbPath)
+		if statErr != nil {
+			if errors.Is(statErr, os.ErrNotExist) {
+				s.deleteCleanEmpty(instanceID)
+				if info, infoErr := entry.Info(); infoErr == nil && s.isolatedCleanupEligible(instanceID, info.ModTime(), now) {
+					_ = os.Remove(workerDir) // succeeds only when the directory is empty
+				}
+			}
 			continue
 		}
-		wStore, err := openReportOutboxStore(workerDir)
+		sidecarsAbsent := isolatedOutboxSidecarsAbsent(dbPath)
+		cleanupReady := sidecarsAbsent && s.isolatedCleanupEligible(instanceID, dbStat.ModTime(), now)
+		if !force && sidecarsAbsent && !cleanupReady {
+			if cached, ok := s.getCleanEmpty(instanceID); ok && cached.size == dbStat.Size() && cached.modTime.Equal(dbStat.ModTime()) {
+				continue
+			}
+		}
+		if s.onIsolatedOpen != nil {
+			s.onIsolatedOpen(instanceID)
+		}
+		wStore, ready, err := openExistingReportOutboxStore(workerDir)
 		if err != nil {
 			log.Printf("report outbox (%s): %v", instanceID, err)
 			continue
 		}
-		wSender, err := newReportOutboxSender(wStore, base, token)
-		if err == nil {
-			wSender.scope = reportOutboxBoundScope
-			wSender.targetCurrent = s.target
-			if _, derr := wSender.drainSingleInstance(ctx, instanceID, force); derr != nil && ctx.Err() == nil {
-				log.Printf("report outbox (%s): %v", instanceID, derr)
+		if !ready {
+			continue
+		}
+		hasRows, rowErr := wStore.hasAnyRows()
+		if rowErr != nil {
+			log.Printf("report outbox (%s): %v", instanceID, rowErr)
+			hasRows = true
+		} else if hasRows {
+			wSender, serr := newReportOutboxSender(wStore, base, token)
+			if serr == nil {
+				wSender.scope = reportOutboxBoundScope
+				wSender.targetCurrent = s.target
+				if _, derr := wSender.drainSingleInstance(ctx, instanceID, force); derr != nil && ctx.Err() == nil {
+					log.Printf("report outbox (%s): %v", instanceID, derr)
+				}
+			}
+			if rem, err := wStore.hasAnyRows(); err != nil {
+				hasRows = true
+			} else {
+				hasRows = rem
 			}
 		}
 		// A CLI may already be writing through its own connection, even if
-		// this scan found no rows. Leave the database and its sidecars to SQLite.
+		// this scan found no rows. Close first and only cache or reclaim once
+		// WAL/SHM sidecars are gone and the grace window has elapsed.
 		if err := wStore.close(); err != nil {
 			log.Printf("report outbox (%s) close: %v", instanceID, err)
+			continue
+		}
+		if hasRows {
+			s.deleteCleanEmpty(instanceID)
+			continue
+		}
+		afterStat, afterErr := os.Stat(dbPath)
+		if afterErr != nil || !isolatedOutboxSidecarsAbsent(dbPath) {
+			s.deleteCleanEmpty(instanceID)
+			continue
+		}
+		unchanged := afterStat.Size() == dbStat.Size() && afterStat.ModTime().Equal(dbStat.ModTime())
+		if unchanged && s.isolatedCleanupEligible(instanceID, afterStat.ModTime(), now) {
+			if err := os.Remove(dbPath); err == nil || errors.Is(err, os.ErrNotExist) {
+				_ = os.Remove(workerDir) // best-effort; preserves non-empty directories
+				s.deleteCleanEmpty(instanceID)
+			}
+			continue
+		}
+		if now.Sub(afterStat.ModTime()) >= reportOutboxEmptyCacheSettle {
+			s.setCleanEmpty(instanceID, isolatedOutboxSig{size: afterStat.Size(), modTime: afterStat.ModTime()})
+		} else {
+			s.deleteCleanEmpty(instanceID)
 		}
 	}
+	s.pruneCleanEmpty(seen)
 }
 
 func (s *reportOutboxService) run(ctx context.Context) {
@@ -384,10 +557,15 @@ func (s *reportOutboxService) run(ctx context.Context) {
 func (s *reportOutboxService) wait() { <-s.done }
 
 func runReportOutbox(ctx context.Context) {
+	runReportOutboxWith(ctx, nil)
+}
+
+func runReportOutboxWith(ctx context.Context, workerStatus func(instanceID string) (isolatedWorkerLiveness, time.Time)) {
 	service, err := newReportOutboxService()
 	if err != nil {
 		log.Printf("report outbox: %v", err)
 		return
 	}
+	service.workerStatus = workerStatus
 	service.run(ctx)
 }

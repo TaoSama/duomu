@@ -318,48 +318,77 @@ test("mobile 390: normal-group draft has >=44x44 cancel-quote hit area and DM 3-
   assert.deepEqual(errors, []);
 });
 
-test("R1 P1-1: discarded approval draft omits ai_footer until user manually toggles checkbox", async (t) => {
+test("C26-02: prefilled approval draft respects rule default while active and resets AI footer after send or discard", async (t) => {
   const { page, errors } = await openHarness(t);
 
-  // 1. Open approval draft with watch_no_ai_footer=true, discard it, direct-send without touching checkbox -> ai_footer omitted.
+  // 1. Open approval draft with watch_no_ai_footer=true -> checkbox unchecked; confirm untouched omits ai_footer.
   await page.evaluate(() => { location.hash = "#/inbox/larkx/7000000000000000300?draft=e1005"; });
   await page.locator("#inbox-detail [data-conv-draft-text]").waitFor({ state: "visible" });
   const footerBox = page.locator("#inbox-detail [data-conv-draft-footer]");
   assert.equal(await footerBox.isChecked(), false);
-  await page.locator("#inbox-detail [data-conv-draft-cancel]").first().click();
-  await page.locator("#inbox-detail [data-conv-input]").waitFor({ state: "visible" });
-  assert.equal(await footerBox.isChecked(), false);
-  await page.locator("#inbox-detail [data-conv-input]").fill("放弃草稿后直接发送");
-  await page.locator("#inbox-detail [data-conv-ai-direct]").click();
+  await page.locator("#inbox-detail [data-conv-draft-send]").click();
   await page.waitForFunction(() => window.__draftTargetTest.replies.length === 1);
   const firstReply = await page.evaluate(() => window.__draftTargetTest.replies[0]);
   assert.equal(firstReply.reminder_entry_id, "e1005");
-  assert.equal(Object.hasOwn(firstReply, "ai_footer"), false, `untouched discarded approval draft must omit ai_footer, got ${JSON.stringify(firstReply)}`);
+  assert.equal(Object.hasOwn(firstReply, "ai_footer"), false, `untouched approval draft must omit ai_footer, got ${JSON.stringify(firstReply)}`);
 
-  // 2. Open another approval draft with watch_no_ai_footer=true, discard it, manually check AI footer -> sends explicit ai_footer: true.
-  await page.evaluate(() => { location.hash = "#/inbox/larkx/7000000000000000100/7000000000000000379?draft=e1001"; });
-  await page.locator("#inbox-detail [data-conv-draft-text]").waitFor({ state: "visible" });
-  await page.locator("#inbox-detail [data-conv-draft-cancel]").first().click();
+  // Staying in the same conversation and switching to AI mode resets the AI footer checkbox to checked (true).
+  await page.locator('#inbox-detail [data-conv-mode="ai"]').click();
   await page.locator("#inbox-detail [data-conv-input]").waitFor({ state: "visible" });
-  await footerBox.check();
-  assert.equal(await footerBox.isChecked(), true);
-  await page.locator("#inbox-detail [data-conv-input]").fill("手动勾选尾标后直接发送");
+  assert.equal(await footerBox.isChecked(), true, "AI footer must reset to checked after sending a no-footer reminder draft");
+  await page.locator("#inbox-detail [data-conv-input]").fill("发出预填草稿后同会话继续 AI 直发");
   await page.locator("#inbox-detail [data-conv-ai-direct]").click();
   await page.waitForFunction(() => window.__draftTargetTest.replies.length === 2);
-  const secondReply = await page.evaluate(() => window.__draftTargetTest.replies[1]);
-  assert.equal(secondReply.reminder_entry_id, "e1001");
-  assert.equal(secondReply.ai_footer, true, `manual toggle must send ai_footer: true, got ${JSON.stringify(secondReply)}`);
+  const followUpReply = await page.evaluate(() => window.__draftTargetTest.replies[1]);
+  assert.equal(Object.hasOwn(followUpReply, "reminder_entry_id"), false, `follow-up send must not reuse consumed reminder, got ${JSON.stringify(followUpReply)}`);
+  assert.equal(followUpReply.ai_footer, true, `follow-up AI direct send must default to ai_footer: true, got ${JSON.stringify(followUpReply)}`);
 
-  // 3. R2 P1: rule flipped to include_ai_footer=true -> GET /api/inbox/reminder returns watch_no_ai_footer=false,
+  // 2. Open approval draft with watch_no_ai_footer=true, click Discard -> checkbox resets to checked (true),
+  //    subsequent AI direct send defaults to ai_footer: true without stale reminder_entry_id, and manual uncheck sends false.
+  await page.evaluate(() => { location.hash = "#/inbox/larkx/7000000000000000100/7000000000000000379?draft=e1001"; });
+  await page.locator("#inbox-detail [data-conv-draft-text]").waitFor({ state: "visible" });
+  assert.equal(await footerBox.isChecked(), false);
+  await page.locator("#inbox-detail [data-conv-draft-cancel]").first().click();
+  await page.locator("#inbox-detail [data-conv-input]").waitFor({ state: "visible" });
+  assert.equal(await footerBox.isChecked(), true, "AI footer must reset to checked after discarding a no-footer reminder draft");
+  await page.locator("#inbox-detail [data-conv-input]").fill("放弃预填草稿后直接发送");
+  await page.locator("#inbox-detail [data-conv-ai-direct]").click();
+  await page.waitForFunction(() => window.__draftTargetTest.replies.length === 3);
+  const afterDiscardReply = await page.evaluate(() => window.__draftTargetTest.replies[2]);
+  assert.equal(Object.hasOwn(afterDiscardReply, "reminder_entry_id"), false, `discarded reminder must not attach reminder_entry_id, got ${JSON.stringify(afterDiscardReply)}`);
+  assert.equal(afterDiscardReply.ai_footer, true, `AI direct send after discard must default to ai_footer: true, got ${JSON.stringify(afterDiscardReply)}`);
+
+  // User manual uncheck in the current turn is still respected.
+  await footerBox.uncheck();
+  assert.equal(await footerBox.isChecked(), false);
+  await page.locator("#inbox-detail [data-conv-input]").fill("本轮手动取消尾标");
+  await page.locator("#inbox-detail [data-conv-ai-direct]").click();
+  await page.waitForFunction(() => window.__draftTargetTest.replies.length === 4);
+  const manualOffReply = await page.evaluate(() => window.__draftTargetTest.replies[3]);
+  assert.equal(manualOffReply.ai_footer, false, `manual uncheck must send ai_footer: false, got ${JSON.stringify(manualOffReply)}`);
+
+  // 3. Manually checking AI footer on a watch_no_ai_footer=true approval draft sends explicit ai_footer: true.
+  await page.evaluate(() => { location.hash = "#/inbox/larkx/7000000000000000100/7000000000000000001?draft=e1002"; });
+  await page.locator("#inbox-detail [data-conv-draft-text]").waitFor({ state: "visible" });
+  assert.equal(await footerBox.isChecked(), false);
+  await footerBox.check();
+  assert.equal(await footerBox.isChecked(), true);
+  await page.locator("#inbox-detail [data-conv-draft-send]").click();
+  await page.waitForFunction(() => window.__draftTargetTest.replies.length === 5);
+  const manualOnDraftReply = await page.evaluate(() => window.__draftTargetTest.replies[4]);
+  assert.equal(manualOnDraftReply.reminder_entry_id, "e1002");
+  assert.equal(manualOnDraftReply.ai_footer, true, `manual check on prefilled draft must send ai_footer: true, got ${JSON.stringify(manualOnDraftReply)}`);
+
+  // 4. R2 P1: rule flipped to include_ai_footer=true -> GET /api/inbox/reminder returns watch_no_ai_footer=false,
   // checkbox renders checked, and confirming without touching checkbox omits ai_footer (matching live rule true).
   await page.evaluate(() => { location.hash = "#/inbox/larkx/7000000000000000300?draft=e1007"; });
   await page.locator("#inbox-detail [data-conv-draft-text]").waitFor({ state: "visible" });
   assert.equal(await footerBox.isChecked(), true);
   await page.locator("#inbox-detail [data-conv-draft-send]").click();
-  await page.waitForFunction(() => window.__draftTargetTest.replies.length === 3);
-  const thirdReply = await page.evaluate(() => window.__draftTargetTest.replies[2]);
-  assert.equal(thirdReply.reminder_entry_id, "e1007");
-  assert.equal(Object.hasOwn(thirdReply, "ai_footer"), false, `untouched live-rule-on draft must omit ai_footer, got ${JSON.stringify(thirdReply)}`);
+  await page.waitForFunction(() => window.__draftTargetTest.replies.length === 6);
+  const liveRuleOnReply = await page.evaluate(() => window.__draftTargetTest.replies[5]);
+  assert.equal(liveRuleOnReply.reminder_entry_id, "e1007");
+  assert.equal(Object.hasOwn(liveRuleOnReply, "ai_footer"), false, `untouched live-rule-on draft must omit ai_footer, got ${JSON.stringify(liveRuleOnReply)}`);
 
   assert.deepEqual(errors, []);
 });

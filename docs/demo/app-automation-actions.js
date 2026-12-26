@@ -215,8 +215,16 @@ duomuApp.register(function* (shared) {
       return;
     }
     if (b.hasAttribute("data-conv-draft-cancel")) {
+      const discarded = shared.inboxDraft;
       shared.inboxDraftSeq++;
       shared.inboxDraft = null;
+      if (discarded?.source === "reminder") {
+        shared.inboxAiFooter = true;
+        shared.inboxAiFooterManual = false;
+        if (shared.activeInboxLink?.prefilled && (!discarded.reminderId || shared.activeInboxLink.draft === discarded.reminderId)) {
+          shared.activeInboxLink.prefilled = false;
+        }
+      }
       if (shared.inboxCur) globalThis.duomuInboxMention?.clear?.(shared.inboxCur, "aiDraft");
       (0, shared.drawAuto)(shared.autoData.inbox); return;
     }
