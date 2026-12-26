@@ -202,11 +202,7 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 		ctx, cancel := context.WithTimeout(ctx, a.wait())
 		defer cancel()
 		started := time.Now()
-		var draftMachine string
-		if scope != nil {
-			draftMachine = scope.draftMachine
-		}
-		out, err := h.doLarkInboxAction(ctx, name, args, continuation, draftMachine)
+		out, err := h.doLarkInboxAction(ctx, name, args, continuation, scope)
 		h.audit(id, name, time.Since(started), err)
 		if err != nil {
 			return nil, err

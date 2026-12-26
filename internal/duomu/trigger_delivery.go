@@ -17,7 +17,8 @@ func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger, sessi
 }
 
 func (sp *Super) beginDeliveryWithTailLocked(target, pane string, list []*Trigger, sessionStart bool, tailGen uint64, baseline ...*deliveryBaseline) bool {
-	if target == routerName && !sp.routerDeliveryReadyLocked(pane, list[0]) {
+	if target == routerName && (!sp.routerDeliveryReadyLocked(pane, list[0]) ||
+		(len(list) > 1 && slices.ContainsFunc(list, (*Trigger).scopedDraft))) {
 		return false
 	}
 	if sp.deliveryAwaitingReadBackLocked(target, pane) {
@@ -250,7 +251,7 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 	if target == routerName && !retry && sp.routerAttemptProgressCurrentLocked(list[0].Deliveries[target]) {
 		t := list[0]
 		attempt := t.Deliveries[target]
-		if failure == "" {
+		if failure == "" || t.scopedDraft() {
 			progress = sp.deliveredRouterProgressLocked(list)
 			if len(evidence) > 0 {
 				progress = sp.consumeColdTailLocked(progress, attempt, evidence[0])

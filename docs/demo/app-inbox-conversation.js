@@ -124,7 +124,21 @@ duomuApp.register(function* (shared) {
     if (!control || control.contains(e.relatedTarget)) return;
     const id = shared.inboxCur;
     requestAnimationFrame(() => {
-      if (id && id === shared.inboxCur && (0, shared.inboxOpen)()) (0, shared.drawAuto)(autoData.inbox, null, true);
+      if (id && id === shared.inboxCur && (0, shared.inboxOpen)()) {
+        if (shared.inboxDraft && !shared.inboxDraft.loading && !shared.inboxDraft.text) {
+          const cleared = shared.inboxDraft;
+          shared.inboxDraft = null;
+          if (cleared.source === "reminder") {
+            shared.inboxAiFooter = true;
+            shared.inboxAiFooterManual = false;
+            if (activeInboxLink?.prefilled && (!cleared.reminderId || activeInboxLink.draft === cleared.reminderId)) {
+              activeInboxLink.prefilled = false;
+            }
+          }
+          globalThis.duomuInboxMention?.clear?.(id, "aiDraft");
+        }
+        (0, shared.drawAuto)(autoData.inbox, null, true);
+      }
     });
   }
   (0, shared.$)("#auto-body").addEventListener("focusout", refreshInboxAfterBlur);
@@ -462,7 +476,7 @@ duomuApp.register(function* (shared) {
         const targetConv = shared.inboxDetail?.conv?.id === conv ? shared.inboxDetail.conv : shared.inboxList.present(autoData.inbox)?.convs?.find((c) => c.id === conv);
         const hasAI = targetConv && window.duomuExtConv.sendProfile(targetConv).hasAI;
         const ruleFooter = !!(res.watch_rule_id && !res.watch_no_ai_footer);
-        shared.inboxAiFooter = ruleFooter;
+        shared.inboxAiFooter = true;
         shared.inboxAiFooterManual = false;
         if (hasAI) {
           shared.inboxMode = "ai";

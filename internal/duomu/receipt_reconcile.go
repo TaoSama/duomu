@@ -268,7 +268,7 @@ func (sp *Super) reconcileUnknownReceipts(ctx context.Context, now time.Time, li
 
 func (sp *Super) needsDeliveryReadBackLocked(target string, list []*Trigger) bool {
 	return slices.ContainsFunc(list, func(t *Trigger) bool {
-		return routerHandoffDelivery(t, target) ||
+		return routerHandoffDelivery(t, target) || target == routerName && t.scopedDraft() ||
 			tracksDelivery(t, target) && t.Receipt.Confirmed == nil ||
 			sp.retryingDeliveryLocked(target, t) ||
 			t.Deliveries[target].TailGen != 0 ||

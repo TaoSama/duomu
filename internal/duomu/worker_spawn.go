@@ -352,7 +352,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		return nil, nil, launchError("retry", fmt.Errorf("create worker instance: %w", err))
 	}
 	now := time.Now()
-	w := &Worker{Name: name, Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Project: project, Task: task, Thread: thread, CreatedBy: by, CreatedAt: now, InstanceID: instanceID.String(), BusySince: now, Status: "starting", Session: resume, StopSession: resume, Topic: cleanTopic(spec.Topic), launching: true}
+	w := &Worker{Name: name, Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Project: project, Task: task, Thread: thread, CreatedBy: by, CreatedAt: now, InstanceID: instanceID.String(), OutboxLockProtocol: true, BusySince: now, Status: "starting", Session: resume, StopSession: resume, Topic: cleanTopic(spec.Topic), launching: true}
 	if createdWT != nil {
 		w.WorktreeRepo = createdWT.Repo
 		w.WorktreePath = createdWT.Path

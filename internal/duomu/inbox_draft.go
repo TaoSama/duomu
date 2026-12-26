@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 const (
@@ -22,6 +24,22 @@ const (
 	draftContextRowRunes = 400
 	draftThreadCanceled  = "原话题已删除，草稿已取消"
 )
+
+// draftAuthScope records the caller authorization boundary actually enforced
+// when an action draft was generated. Scoped get_draft requests validate this
+// persisted provenance against live permissions before returning draft text.
+type draftAuthScope struct {
+	CallerTier     uint8     `json:"caller_tier"`
+	WorkerInstance string    `json:"worker_instance,omitempty"`
+	Conv           string    `json:"conv"`
+	Thread         string    `json:"thread"`
+	TopicLocked    bool      `json:"topic_locked,omitempty"`
+	TopicID        string    `json:"topic_id,omitempty"`
+	ThreadID       string    `json:"thread_id,omitempty"`
+	MinTime        time.Time `json:"min_time,omitzero"`
+	HasPublicEpoch bool      `json:"has_public_epoch,omitempty"`
+	PublicEpoch    uint64    `json:"public_epoch,omitempty"`
+}
 
 // inboxDraft tracks one in-flight AI reply draft requested from the inbox UI.
 // Drafts never auto-send to Feishu/WeChat; the human reviews and sends via
@@ -41,6 +59,7 @@ type inboxDraft struct {
 	done           chan struct{}
 	persisted      bool
 	continuation   *draftContinuation
+	authScope      *draftAuthScope
 	staged         *inboxDraft
 }
 
@@ -117,6 +136,7 @@ type inboxDraftRequest struct {
 	Files        []string `json:"files"` // optional hub upload paths for AI context
 	action       bool
 	continuation *draftContinuation
+	callerScope  *extCallerScope
 	draftMachine string
 }
 
@@ -147,7 +167,7 @@ func (s *Server) startInboxDraft(ctx context.Context, body inboxDraftRequest) (*
 	if c.sendsAsBot() || c.Ext == "wechat" {
 		return nil, http.StatusBadRequest, fmt.Errorf("机器人会话不支持 AI 帮回，请直接发送或发给 Duomu")
 	}
-	win, ctxErr := s.ext.contextResolver().Resolve(ctx, ContextQuery{
+	q := ContextQuery{
 		ConvID:       c.ID,
 		Conv:         &c,
 		Scope:        ScopeChat,
@@ -161,18 +181,34 @@ func (s *Server) startInboxDraft(ctx context.Context, body inboxDraftRequest) (*
 		SkipOutbox:   false,
 		AILabel:      aiSender,
 		UnknownLabel: "对方",
-	})
+	}
+	var authScope *draftAuthScope
+	if body.callerScope != nil && body.callerScope.enforceConvScope() &&
+		(body.callerScope.IsWorker || body.callerScope.HasNonOwnerLarkRequest || body.callerScope.AllowedConvs[c.ID]) {
+		var scopeErr error
+		authScope, scopeErr = s.applyScopedDraftContext(c, *body.callerScope, body.continuation, &q)
+		if scopeErr != nil {
+			return nil, http.StatusForbidden, scopeErr
+		}
+	}
+	win, ctxErr := s.ext.contextResolver().Resolve(ctx, q)
 	if ctxErr != nil {
 		log.Printf("inbox draft %s: resolve context: %v", c.ID, ctxErr)
 	}
 
 	// Prefer a live, non-blocked dedicated conversation worker; otherwise Duomu Router.
 	target, via := routerName, "Duomu"
+	draftTopic := ""
+	if authScope != nil && authScope.TopicLocked {
+		draftTopic = authScope.TopicID
+	}
 	s.sup.mu.Lock()
-	cand := s.sup.convWorkerLocked(c, "")
+	cand := s.sup.convWorkerLocked(c, draftTopic)
 	var candName string
 	if cand != nil && !cand.Ended {
-		candName = cand.Name
+		if body.continuation == nil || cand.Name != body.continuation.Target {
+			candName = cand.Name
+		}
 	}
 	s.sup.mu.Unlock()
 	if candName != "" {
@@ -197,7 +233,7 @@ func (s *Server) startInboxDraft(ctx context.Context, body inboxDraftRequest) (*
 		if err := ctx.Err(); err != nil {
 			return nil, http.StatusRequestTimeout, err
 		}
-		d, err := s.ext.queueActionDraft(c.ID, via, target, prompt, body.continuation, body.draftMachine)
+		d, err := s.ext.queueActionDraft(c.ID, via, target, prompt, body.continuation, authScope, body.draftMachine)
 		if err != nil {
 			return nil, http.StatusInternalServerError, err
 		}
@@ -230,6 +266,133 @@ func (s *Server) startInboxDraft(ctx context.Context, body inboxDraftRequest) (*
 	}
 
 	return s.waitInboxDraft(ctx, d)
+}
+
+func (s *Server) applyScopedDraftContext(c InboxConv, scope extCallerScope, cont *draftContinuation, q *ContextQuery) (*draftAuthScope, error) {
+	if cont == nil || scope.Who == "" || cont.Target != scope.Who ||
+		!scope.AllowedConvs[c.ID] || !scope.AllowedThreads[cont.Thread] {
+		return nil, extproto.Errorf(errScopeRefused, "外部或受限会话不能越权起草草稿")
+	}
+	if strings.HasPrefix(cont.Thread, extThreadPrefix) {
+		if _, threadConv, ok := channelOf(cont.Thread); !ok || threadConv != c.ID {
+			return nil, extproto.Errorf(errScopeRefused, "外部或受限会话不能跨会话起草草稿")
+		}
+	}
+	if scope.IsWorker && scope.WorkerInstance == "" {
+		return nil, extproto.Errorf(errScopeRefused, "受限工作会话缺少实例标识，拒绝起草")
+	}
+
+	var anchorTrigger *Trigger
+	if cont.Request != nil && cont.Request.ID != "" && s.sup != nil {
+		s.sup.mu.Lock()
+		anchorTrigger = s.sup.callerTriggerLocked(cont.Request.ID)
+		s.sup.mu.Unlock()
+	}
+
+	var hasEpoch bool
+	var epoch uint64
+	if scope.Tier == callerTierScopedExt {
+		bypassPublic := anchorTrigger != nil && (anchorTrigger.WatchReplyMode != "" ||
+			(anchorTrigger.LarkRequest != nil && anchorTrigger.LarkRequest.OtherTrigger))
+		if anchorTrigger != nil && anchorTrigger.LarkRequest != nil && anchorTrigger.LarkRequest.Actor != larkOwner && !bypassPublic {
+			hasEpoch = true
+			epoch = anchorTrigger.LarkRequest.PublicEpoch
+		} else if ep, ok := scope.PublicEpochs[c.ID]; ok {
+			hasEpoch = true
+			epoch = ep
+		} else if !bypassPublic && c.Ext == larkxID && (c.larkPublic() || c.LarkPublicEpoch > 0) {
+			hasEpoch = true
+			epoch = c.LarkPublicEpoch
+		}
+		if hasEpoch {
+			if c.Ext == larkxID && (!c.larkPublic() || c.LarkPublicEpoch != epoch) {
+				return nil, extproto.Errorf(errScopeRefused, "当前公开会话授权已变更，无法起草")
+			}
+			if c.Ext == larkBotID && (!c.On || c.LarkPublicEpoch != epoch) {
+				return nil, extproto.Errorf(errScopeRefused, "当前公开会话授权已变更，无法起草")
+			}
+		}
+	}
+
+	roots, threads := s.ext.resolvedAllowedTopics(c, scope)
+	topicLocked := len(roots) > 0 || len(threads) > 0
+	var reqTopicID, reqThreadID string
+	if topicLocked {
+		reqTopicID = topicOf(cont.Thread)
+		if reqTopicID == "" && anchorTrigger != nil {
+			if anchorTrigger.WatchOriginTopic != "" {
+				reqTopicID = anchorTrigger.WatchOriginTopic
+			} else if anchorTrigger.WatchOriginRootID != "" {
+				reqTopicID = anchorTrigger.WatchOriginRootID
+			}
+		}
+		if reqTopicID == "" {
+			if len(roots) == 1 {
+				for tid := range roots {
+					reqTopicID = tid
+				}
+			} else if len(roots) == 0 && len(threads) == 1 {
+				for tid := range threads {
+					reqTopicID = tid
+				}
+			} else {
+				return nil, extproto.Errorf(errScopeRefused, "无法确定受限会话的话题范围，拒绝起草")
+			}
+		}
+		var localHints []InboxMsg
+		if s.ext != nil && s.ext.store != nil {
+			localHints = s.ext.store.msgs(c.ID, time.Time{})
+		}
+		norm := normalizeTopicQuery(c, ContextQuery{TopicID: reqTopicID}, localHints, nil, false)
+		reqTopicID, reqThreadID = norm.TopicID, norm.ThreadID
+		if reqThreadID == "" && len(threads) == 1 {
+			for tid := range threads {
+				if isRealNativeThreadID(tid, reqTopicID, reqTopicID) && !roots[tid] &&
+					topicMatchesSets(reqTopicID, reqTopicID, tid, roots, threads) {
+					reqThreadID = tid
+				}
+			}
+		}
+		if !topicMatchesSets(reqTopicID, reqTopicID, reqThreadID, roots, threads) {
+			return nil, extproto.Errorf(errScopeRefused, "当前会话仅允许在所属话题内起草")
+		}
+		q.Scope = ScopeTopic
+		q.TopicID = reqTopicID
+		q.ThreadID = reqThreadID
+		q.TopicGroup = c.TopicGroup
+	}
+
+	now := time.Now()
+	if s.sup != nil {
+		now = s.sup.now()
+	}
+	minTime := now.Add(-time.Duration(contextMaxDays) * 24 * time.Hour)
+	if scope.Tier == callerTierScopedExt {
+		if c.Ext == larkxID && !c.LarkPublicOpenedAt.IsZero() && c.LarkPublicOpenedAt.After(minTime) {
+			minTime = c.LarkPublicOpenedAt
+		}
+		if c.Ext == larkBotID && !c.BotOpenedAt.IsZero() && c.BotOpenedAt.After(minTime) {
+			minTime = c.BotOpenedAt
+		}
+	}
+	q.MinTime = minTime
+	q.Now = now
+
+	auth := &draftAuthScope{
+		CallerTier:     uint8(scope.Tier),
+		Conv:           c.ID,
+		Thread:         cont.Thread,
+		TopicLocked:    topicLocked,
+		TopicID:        reqTopicID,
+		ThreadID:       reqThreadID,
+		MinTime:        minTime,
+		HasPublicEpoch: hasEpoch,
+		PublicEpoch:    epoch,
+	}
+	if scope.IsWorker {
+		auth.WorkerInstance = scope.WorkerInstance
+	}
+	return auth, nil
 }
 
 func (s *Server) waitInboxDraft(ctx context.Context, d *inboxDraft) (*inboxDraft, int, error) {

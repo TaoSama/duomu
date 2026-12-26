@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -261,6 +262,10 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		th := anchorTrigger.effectiveExtThread()
+		if !strings.HasPrefix(th, extThreadPrefix) && anchorTrigger.DraftAuthScope != nil &&
+			strings.HasPrefix(anchorTrigger.DraftAuthScope.Thread, extThreadPrefix) {
+			th = anchorTrigger.DraftAuthScope.Thread
+		}
 		_, trigConv, ok := channelOf(th)
 		if !ok {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "该事件不属于外部会话，无法拉取聊天上下文"})
@@ -330,6 +335,15 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前公开会话授权已变更，无法拉取历史上下文"})
 				return
 			}
+		} else if anchorTrigger != nil && anchorTrigger.DraftAuthScope != nil && anchorTrigger.DraftAuthScope.HasPublicEpoch {
+			if conv.Ext == larkxID && (!conv.larkPublic() || conv.LarkPublicEpoch != anchorTrigger.DraftAuthScope.PublicEpoch) {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前公开会话授权已变更，无法拉取历史上下文"})
+				return
+			}
+			if conv.Ext == larkBotID && (!conv.On || conv.LarkPublicEpoch != anchorTrigger.DraftAuthScope.PublicEpoch) {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前公开会话授权已变更，无法拉取历史上下文"})
+				return
+			}
 		} else if ep, hasEpoch := caller.PublicEpochs[conv.ID]; hasEpoch {
 			if conv.Ext == larkxID && (!conv.larkPublic() || conv.LarkPublicEpoch != ep) {
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前公开会话授权已变更，无法拉取历史上下文"})
@@ -377,7 +391,7 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 	// explicit topic/message reads; in non-topic groups they also cannot switch
 	// to --scope chat, while topic groups keep authorized same-group timeline.
 	if topicLocked {
-		if !conv.TopicGroup && reqScope == ScopeChat && msgParam == "" {
+		if (!conv.TopicGroup || caller.draft != nil) && reqScope == ScopeChat && msgParam == "" {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "普通群话题会话不允许切换到群主时间线"})
 			return
 		}
@@ -451,14 +465,10 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	minTime := now.Add(-time.Duration(days) * 24 * time.Hour)
-	if caller.Tier == callerTierScopedExt {
-		if conv.Ext == larkxID && !conv.LarkPublicOpenedAt.IsZero() && conv.LarkPublicOpenedAt.After(minTime) {
-			minTime = conv.LarkPublicOpenedAt
-		}
-		if conv.Ext == larkBotID && !conv.BotOpenedAt.IsZero() && conv.BotOpenedAt.After(minTime) {
-			minTime = conv.BotOpenedAt
-		}
+	minTime := caller.historyMinTime(conv, now.Add(-time.Duration(days)*24*time.Hour))
+	var anchorAt time.Time
+	if caller.draft != nil {
+		anchorAt = now
 	}
 
 	resolver := s.ext.contextResolver()
@@ -477,12 +487,13 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 			MaxChars:  contextL2MaxChars,
 			RowRunes:  extContextRowRunes,
 			MinTime:   minTime,
+			AnchorAt:  anchorAt,
 			Timeout:   contextL2Timeout,
 			AllowLive: true,
 			Now:       now,
 		})
 	} else {
-		includeTimeline := reqScope == ScopeTopic && conv.TopicGroup
+		includeTimeline := reqScope == ScopeTopic && conv.TopicGroup && caller.draft == nil
 		win, resErr = resolver.Resolve(r.Context(), ContextQuery{
 			ConvID:           conv.ID,
 			Conv:             &conv,
@@ -503,6 +514,7 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 			TimelineRowRunes: extGroupTimelineRow,
 			TimelineMaxAge:   time.Duration(days) * 24 * time.Hour,
 			MinTime:          minTime,
+			AnchorAt:         anchorAt,
 			Timeout:          contextL2Timeout,
 			AllowLive:        true,
 			MergeLocal:       conv.On && rawBefore == "",
@@ -518,6 +530,19 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "拉取会话上下文失败"})
 			return
 		}
+	}
+
+	if caller.draft != nil {
+		live, ok := s.ext.store.conv(conv.ID)
+		epoch, public := caller.PublicEpochs[conv.ID]
+		if !ok || public && (live.LarkPublicEpoch != epoch || live.Ext == larkxID && !live.larkPublic() || live.Ext == larkBotID && !live.On) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前公开会话授权已变更，无法拉取历史上下文"})
+			return
+		}
+		bound := caller.historyMinTime(live, minTime)
+		win.Items = slices.DeleteFunc(win.Items, func(item ContextItem) bool {
+			return item.At.Before(bound) || item.At.After(now)
+		})
 	}
 
 	pagesFetched := win.PagesFetched

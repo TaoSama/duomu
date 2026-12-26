@@ -8,23 +8,28 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
 const (
-	reportOutboxPending    = "pending"
-	reportOutboxSending    = "sending"
-	reportOutboxFailed     = "failed"
-	reportOutboxLease      = 2 * time.Minute
-	reportOutboxBoundScope = "bound-instance"
+	reportOutboxPending             = "pending"
+	reportOutboxSending             = "sending"
+	reportOutboxFailed              = "failed"
+	reportOutboxLease               = 2 * time.Minute
+	reportOutboxBoundScope          = "bound-instance"
+	reportOutboxGCLockFile          = ".report-outbox-gc.lock"
+	reportOutboxLockProtocolVersion = 1
 )
 
 const reportOutboxSchema = `
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
+PRAGMA user_version=1;
 CREATE TABLE IF NOT EXISTS report_outbox (
  seq INTEGER PRIMARY KEY AUTOINCREMENT,
  report_id TEXT NOT NULL,
@@ -65,7 +70,115 @@ type reportOutboxItem struct {
 	UpdatedAt     time.Time
 }
 
-type reportOutboxStore struct{ db *sql.DB }
+type reportOutboxStore struct {
+	db     *sql.DB
+	unlock func() error
+}
+
+type reportOutboxProbeState uint8
+
+const (
+	reportOutboxProbeMissing reportOutboxProbeState = iota
+	reportOutboxProbeNoTable
+	reportOutboxProbeEmpty
+	reportOutboxProbeHasRows
+)
+
+func flockReportOutbox(f *os.File, how int) error {
+	for {
+		err := syscall.Flock(int(f.Fd()), how)
+		if !errors.Is(err, syscall.EINTR) {
+			return err
+		}
+	}
+}
+
+// openIsolatedHomesRoot anchors access to <baseDir>/worker-homes without
+// following symlinks on worker-homes itself.
+func openIsolatedHomesRoot(baseDir string) (*os.Root, error) {
+	baseRoot, err := os.OpenRoot(baseDir)
+	if err != nil {
+		return nil, err
+	}
+	defer baseRoot.Close()
+	info, err := baseRoot.Lstat("worker-homes")
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("worker-homes is not a directory")
+	}
+	return baseRoot.OpenRoot("worker-homes")
+}
+
+func openReportOutboxGCLockFile(homesRoot *os.Root) (*os.File, error) {
+	if info, err := homesRoot.Lstat(reportOutboxGCLockFile); err == nil {
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s is not a regular file", reportOutboxGCLockFile)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	return homesRoot.OpenFile(reportOutboxGCLockFile, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+}
+
+// lockIsolatedOutboxWriter coordinates isolated worker-home writers with GC
+// using a shared flock on the stable worker-homes/.report-outbox-gc.lock file.
+// Non-isolated stores (such as the hub's own main data dir) return (nil, nil).
+func lockIsolatedOutboxWriter(dir string) (func() error, error) {
+	cleanDir := filepath.Clean(dir)
+	instanceID := filepath.Base(cleanDir)
+	homesDir := filepath.Dir(cleanDir)
+	if filepath.Base(homesDir) != "worker-homes" || !validInstanceID(instanceID) {
+		return nil, nil
+	}
+	if err := os.MkdirAll(homesDir, 0o700); err != nil {
+		return nil, err
+	}
+	homesRoot, err := openIsolatedHomesRoot(filepath.Dir(homesDir))
+	if err != nil {
+		return nil, err
+	}
+	lockFile, err := openReportOutboxGCLockFile(homesRoot)
+	closeRootErr := homesRoot.Close()
+	if err != nil {
+		return nil, errors.Join(err, closeRootErr)
+	}
+	if closeRootErr != nil {
+		_ = lockFile.Close()
+		return nil, closeRootErr
+	}
+	if err := flockReportOutbox(lockFile, syscall.LOCK_SH); err != nil {
+		_ = lockFile.Close()
+		return nil, err
+	}
+	return func() error {
+		return errors.Join(flockReportOutbox(lockFile, syscall.LOCK_UN), lockFile.Close())
+	}, nil
+}
+
+// tryLockIsolatedOutboxGC acquires the non-blocking exclusive lock required
+// before reclaiming an isolated worker-home outbox database or directory.
+func tryLockIsolatedOutboxGC(homesRoot *os.Root) (func() error, bool, error) {
+	return tryLockIsolatedOutbox(homesRoot, syscall.LOCK_EX)
+}
+
+func tryLockIsolatedOutbox(homesRoot *os.Root, mode int) (func() error, bool, error) {
+	lockFile, err := openReportOutboxGCLockFile(homesRoot)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := flockReportOutbox(lockFile, mode|syscall.LOCK_NB); err != nil {
+		_ = lockFile.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	return func() error {
+		return errors.Join(flockReportOutbox(lockFile, syscall.LOCK_UN), lockFile.Close())
+	}, true, nil
+}
 
 func reportOutboxScope(token string) string {
 	sum := sha256.Sum256([]byte(token))
@@ -82,28 +195,187 @@ func reportOutboxScopeForToken(token string) string {
 	return reportOutboxScope(token)
 }
 
+func sqliteFileDSN(path, rawQuery string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	u := url.URL{
+		Scheme:   "file",
+		Path:     filepath.ToSlash(abs),
+		RawQuery: rawQuery,
+	}
+	return u.String(), nil
+}
+
 func openReportOutboxStore(dir string) (*reportOutboxStore, error) {
+	unlock, err := lockIsolatedOutboxWriter(dir)
+	if err != nil {
+		return nil, err
+	}
+	release := func() {
+		if unlock != nil {
+			_ = unlock()
+		}
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
+		release()
 		return nil, err
 	}
 	path := filepath.Join(dir, "report-outbox.db")
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
+	dsn, err := sqliteFileDSN(path, "_pragma=busy_timeout(5000)")
 	if err != nil {
+		release()
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		release()
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
 	if _, err := db.Exec(reportOutboxSchema); err != nil {
 		db.Close()
+		release()
 		return nil, err
 	}
 	if err := os.Chmod(path, 0o600); err != nil {
 		db.Close()
+		release()
 		return nil, err
 	}
-	return &reportOutboxStore{db: db}, nil
+	return &reportOutboxStore{db: db, unlock: unlock}, nil
 }
 
-func (s *reportOutboxStore) close() error { return s.db.Close() }
+// probeReportOutboxDB inspects an existing outbox database strictly read-only
+// (mode=ro) so probing never creates a missing database file or runs DDL.
+// When immutable is true (only safe when -wal/-shm sidecars are confirmed
+// absent), SQLite reads the main DB file directly without creating -wal/-shm
+// sidecars that a read-only connection cannot clean up on close.
+// It also returns SQLite's PRAGMA user_version so GC can distinguish lock-aware
+// DBs (>= reportOutboxLockProtocolVersion) from legacy pre-upgrade DBs (0).
+func probeReportOutboxDB(path string, immutable bool) (reportOutboxProbeState, int, error) {
+	rawQuery := "mode=ro&_pragma=busy_timeout(2000)"
+	if immutable {
+		rawQuery = "mode=ro&immutable=1&_pragma=busy_timeout(2000)"
+	}
+	dsn, err := sqliteFileDSN(path, rawQuery)
+	if err != nil {
+		return reportOutboxProbeMissing, 0, err
+	}
+	state, version, err := probeReportOutboxDSN(dsn)
+	if err != nil {
+		if _, statErr := os.Stat(path); errors.Is(statErr, os.ErrNotExist) {
+			return reportOutboxProbeMissing, 0, nil
+		}
+	}
+	return state, version, err
+}
+
+func probeReportOutboxDSN(dsn string) (state reportOutboxProbeState, version int, retErr error) {
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return reportOutboxProbeMissing, 0, err
+	}
+	db.SetMaxOpenConns(1)
+	defer func() { retErr = errors.Join(retErr, db.Close()) }()
+
+	var name string
+	err = db.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name='report_outbox'`).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return reportOutboxProbeNoTable, 0, nil
+	}
+	if err != nil {
+		return reportOutboxProbeMissing, 0, err
+	}
+	var userVersion int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&userVersion); err != nil {
+		return reportOutboxProbeMissing, 0, err
+	}
+	var exists int
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM report_outbox)`).Scan(&exists); err != nil {
+		return reportOutboxProbeMissing, 0, err
+	}
+	if exists != 0 {
+		return reportOutboxProbeHasRows, userVersion, nil
+	}
+	return reportOutboxProbeEmpty, userVersion, nil
+}
+
+// The scanner can write too (including checkpointing an empty WAL).
+func openIsolatedReportOutboxStoreRW(root *os.Root, path string) (*reportOutboxStore, bool, error) {
+	unlock, locked, err := tryLockIsolatedOutbox(root, syscall.LOCK_SH)
+	if !locked {
+		return nil, false, err
+	}
+	store, ready, err := openExistingReportOutboxStoreRW(path)
+	if !ready {
+		return nil, false, errors.Join(err, unlock())
+	}
+	store.unlock = unlock
+	return store, true, nil
+}
+
+// openExistingReportOutboxStoreRW opens an already-initialized outbox database
+// in mode=rw without creating a missing file, creating directories, running
+// schema DDL, or chmodding the file. Used both to drain queued rows and to
+// recover/checkpoint empty WAL databases whose sidecars were left behind.
+func openExistingReportOutboxStoreRW(path string) (*reportOutboxStore, bool, error) {
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	dsn, err := sqliteFileDSN(path, "mode=rw&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)")
+	if err != nil {
+		return nil, false, err
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, false, err
+	}
+	db.SetMaxOpenConns(1)
+	var name string
+	err = db.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name='report_outbox'`).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		db.Close()
+		return nil, false, nil
+	}
+	if err != nil {
+		db.Close()
+		if _, statErr := os.Stat(path); errors.Is(statErr, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	return &reportOutboxStore{db: db}, true, nil
+}
+
+func (s *reportOutboxStore) hasAnyRows() (bool, error) {
+	var exists int
+	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM report_outbox)`).Scan(&exists); err != nil {
+		return false, err
+	}
+	return exists != 0, nil
+}
+
+func (s *reportOutboxStore) userVersion() (int, error) {
+	var uv int
+	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&uv); err != nil {
+		return 0, err
+	}
+	return uv, nil
+}
+
+func (s *reportOutboxStore) close() error {
+	err := s.db.Close()
+	if s.unlock != nil {
+		err = errors.Join(err, s.unlock())
+		s.unlock = nil
+	}
+	return err
+}
 
 func (s *reportOutboxStore) enqueue(item reportOutboxItem) (reportOutboxItem, bool, error) {
 	now := item.CreatedAt.UnixNano()

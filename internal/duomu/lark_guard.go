@@ -168,11 +168,56 @@ func (sp *Super) draftPolicyTriggerLocked(t *Trigger) (*Trigger, error) {
 	return t, nil
 }
 
+func (sp *Super) scopedDraftDeliveryLocked(auth *draftAuthScope, convSnapshot map[string]bool) (larkDelivery, bool) {
+	if auth == nil || auth.Conv == "" {
+		return larkDelivery{actor: larkUnknown, mode: larkRestricted}, false
+	}
+	if callerTier(auth.CallerTier) == callerTierOwnerExt {
+		if convSnapshot != nil {
+			return larkDelivery{actor: larkOwner, mode: larkOwner}, convSnapshot[auth.Conv]
+		}
+		if sp.s == nil || sp.s.ext == nil || sp.s.ext.store == nil {
+			return larkDelivery{actor: larkOwner, mode: larkOwner}, false
+		}
+		_, ok := sp.s.ext.store.conv(auth.Conv)
+		return larkDelivery{actor: larkOwner, mode: larkOwner}, ok
+	}
+	d := larkDelivery{actor: larkMember, mode: larkRestricted}
+	if convSnapshot != nil {
+		return d, convSnapshot[auth.Conv]
+	}
+	if sp.s == nil || sp.s.ext == nil || sp.s.ext.store == nil {
+		return d, false
+	}
+	c, ok := sp.s.ext.store.conv(auth.Conv)
+	if !ok {
+		return d, false
+	}
+	if auth.HasPublicEpoch {
+		if c.Ext == larkxID && (!c.larkPublic() || c.LarkPublicEpoch != auth.PublicEpoch) {
+			return d, false
+		}
+		if c.Ext == larkBotID && (!c.On || c.LarkPublicEpoch != auth.PublicEpoch) {
+			return d, false
+		}
+	}
+	if c.Ext == larkxID && !c.LarkPublicOpenedAt.IsZero() && (auth.MinTime.IsZero() || auth.MinTime.Before(c.LarkPublicOpenedAt)) {
+		return d, false
+	}
+	if c.Ext == larkBotID && !c.BotOpenedAt.IsZero() && (auth.MinTime.IsZero() || auth.MinTime.Before(c.BotOpenedAt)) {
+		return d, false
+	}
+	return d, true
+}
+
 // larkDeliveryLockedWithSnapshot serves callers holding an open write
 // transaction. A non-nil convSnapshot replaces the live store.conv read so the
 // transaction never waits for store.mu: conversation writes hold store.mu
 // while writing to the single-connection pool that the transaction owns.
 func (sp *Super) larkDeliveryLockedWithSnapshot(t *Trigger, convSnapshot map[string]bool) (larkDelivery, bool) {
+	if t.Source == inboxDraftSource && t.DraftAuthScope != nil {
+		return sp.scopedDraftDeliveryLocked(t.DraftAuthScope, convSnapshot)
+	}
 	if t.Source == larkBotSource {
 		return sp.larkBotDeliveryLocked(t)
 	}

@@ -29,11 +29,12 @@ type storedInboxDraft struct {
 	Trigger      string             `json:"trigger"`
 	Machine      string             `json:"machine,omitempty"`
 	Continuation *draftContinuation `json:"continuation,omitempty"`
+	AuthScope    *draftAuthScope    `json:"auth_scope,omitempty"`
 }
 
 func (s *storedInboxDraft) restore() *inboxDraft {
 	d := &s.inboxDraft
-	d.CreatedAt, d.triggerID, d.continuation, d.machine = s.CreatedAt, s.Trigger, s.Continuation, s.Machine
+	d.CreatedAt, d.triggerID, d.continuation, d.authScope, d.machine = s.CreatedAt, s.Trigger, s.Continuation, s.AuthScope, s.Machine
 	d.persisted, d.done = true, make(chan struct{})
 	if d.Status != "pending" {
 		close(d.done)
@@ -41,13 +42,13 @@ func (s *storedInboxDraft) restore() *inboxDraft {
 	return d
 }
 
-func (h *extHost) queueActionDraft(conv, via, target, prompt string, c *draftContinuation, machine string) (*inboxDraft, error) {
+func (h *extHost) queueActionDraft(conv, via, target, prompt string, c *draftContinuation, authScope *draftAuthScope, machine string) (*inboxDraft, error) {
 	id, err := newDraftID()
 	if err != nil {
 		return nil, err
 	}
 	d := &inboxDraft{ID: id, Conv: conv, Via: via, Status: "pending", WaitFor: draftWaitPoll,
-		persisted: true, machine: machine, CreatedAt: h.sp.now(), continuation: c, done: make(chan struct{})}
+		persisted: true, machine: machine, CreatedAt: h.sp.now(), continuation: c, authScope: authScope, done: make(chan struct{})}
 	if c != nil {
 		d.WaitFor = draftWaitEvent
 	}
@@ -57,6 +58,7 @@ func (h *extHost) queueActionDraft(conv, via, target, prompt string, c *draftCon
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	t, th := sp.prepareTriggerLocked(inboxDraftSource, draftThreadPrefix+d.ID, "you", prompt, "", target, d.ID)
+	t.DraftAuthScope = authScope
 	d.triggerID = t.ID
 	if err := sp.commitActionDraftLocked(d, t, th, ""); err != nil {
 		return nil, err
@@ -83,7 +85,7 @@ func (sp *Super) commitActionDraftLocked(d *inboxDraft, t *Trigger, th *Thread, 
 	}
 	defer tx.Rollback()
 	stored := storedInboxDraft{inboxDraft: *d, CreatedAt: d.CreatedAt,
-		Trigger: d.triggerID, Machine: d.machine, Continuation: d.continuation}
+		Trigger: d.triggerID, Machine: d.machine, Continuation: d.continuation, AuthScope: d.authScope}
 	if d.Status != "pending" {
 		stored.SettledAt = sp.now().Unix()
 	}

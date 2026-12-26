@@ -57,6 +57,25 @@ func (sp *Super) routerUnsettledTriggersLocked() []string {
 	return sp.routerTurn.Triggers
 }
 
+// Scope a draft from the time its terminal attempt is journaled.
+func (sp *Super) routerDraftLocked() *Trigger {
+	for _, t := range sp.st.Triggers {
+		if t.scopedDraft() && t.Deliveries[routerName].Pane != "" {
+			return t
+		}
+	}
+	for _, id := range sp.routerUnsettledTriggersLocked() {
+		if t := sp.callerTriggerLocked(id); t.scopedDraft() {
+			return t
+		}
+	}
+	return nil
+}
+
+func (t *Trigger) scopedDraft() bool {
+	return t != nil && t.Source == inboxDraftSource && t.DraftAuthScope != nil
+}
+
 func (sp *Super) loadRouterTurn() error {
 	rows, err := sp.db.Query(`SELECT k,v FROM kv WHERE k IN ('router_turn','router_fresh')`)
 	if err != nil {
@@ -217,6 +236,13 @@ func (sp *Super) routerDeliveryReadyLocked(pane string, t *Trigger) bool {
 		return false
 	}
 	turn := sp.routerTurn
+	if sp.routerDraftLocked() != nil && !isRouterHandoff(t) {
+		return false
+	}
+	if t.scopedDraft() && sp.hasActiveRouterTurnLocked() &&
+		(turn.Pane != pane || !slices.Contains(turn.Rejected, t.ID) || len(turn.Triggers) != 0) {
+		return false
+	}
 	switch {
 	case turn != nil && len(turn.Rejected) > 0:
 		return !sp.now().Before(turn.RetryAt) && slices.Contains(turn.Rejected, t.ID)
