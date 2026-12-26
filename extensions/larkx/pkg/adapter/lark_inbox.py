@@ -136,6 +136,36 @@ def _request(adapter, method, data, *, forwarding=False, uncertain_message="", c
         raise uncertain from e
 
 
+class GatewayStatusError(peer.Error):
+    def __init__(self, status):
+        super().__init__("gateway_read_failed", "gateway status %s" % status)
+        self.status = status
+
+
+def gateway_api(adapter, client, method, params):
+    """Calls a gateway RPC while checking outer Packet.status before decoding payload on real LarkClient."""
+    lark_client_cls = getattr(getattr(getattr(adapter, "U", None), "client", None), "LarkClient", None)
+    if (lark_client_cls is not None
+            and getattr(type(client), "api", None) is lark_client_cls.api
+            and "api" not in getattr(client, "__dict__", {})):
+        cmd, req_cls, resp_cls = adapter.U.gateway.resolve_cmd(method)
+        req_msg = adapter.U.gateway.request_from_dict(req_cls, params or {}) if req_cls is not None else None
+        pkt = adapter.U.gateway.build_packet(cmd, adapter.U.ids.generate_long_request_id(), req_msg=req_msg)
+        raw = client._gateway_post(pkt)
+        if not raw:
+            raise peer.Error("gateway_read_failed", "飞书网关返回空响应")
+        resp_pkt = adapter.U.P.Packet.FromString(raw)
+        if resp_pkt.status:
+            raise GatewayStatusError(resp_pkt.status)
+        if resp_cls is not None and resp_pkt.payload:
+            return adapter.U.gateway.response_to_dict(resp_cls, resp_pkt.payload)
+        return adapter.U.decoders.protobuf_to_dict(resp_pkt)
+    reply = client.api(method, params) or {}
+    if isinstance(reply, dict) and reply.get("status"):
+        raise GatewayStatusError(reply["status"])
+    return reply
+
+
 def _matches_chat(raw, chat):
     ids = [str(raw[key]) for key in ("chatId", "channelId") if raw.get(key) not in (None, "", 0, "0")]
     return bool(ids) and all(value == chat for value in ids)
@@ -432,21 +462,27 @@ class Inbox:
             raise ValueError("这条消息还没有可打开的话题")
         return tid
 
-    def message(self, chat, mid):
+    def quote_message(self, chat, mid):
+        """Read a same-chat message, including removal markers and system messages."""
         if not raw_id(chat) or not raw_id(mid):
             raise ValueError("无效的飞书消息")
-        reply = require_client(self.adapter).api("messages.PullMessagesByIdsRequest", {"messageIds": [mid]}) or {}
+        reply = gateway_api(self.adapter, require_client(self.adapter), "messages.PullMessagesByIdsRequest", {"messageIds": [mid]}) or {}
         raw = (reply.get("messages") or {}).get(mid)
+        if not raw or str(raw.get("id") or "") != mid or not _matches_chat(raw, chat):
+            raise ValueError("该消息不可操作或不属于当前会话")
+        return raw
+
+    def message(self, chat, mid):
+        raw = self.quote_message(chat, mid)
         M = self.adapter.U.L.entities.Message
-        if (not raw or str(raw.get("id") or "") != mid or not _matches_chat(raw, chat)
-                or raw.get("status") == M.DELETED or raw.get("type") in (None, M.SYSTEM)):
+        if raw.get("status") == M.DELETED or raw.get("type") in (None, M.SYSTEM):
             raise ValueError("该消息不可操作或不属于当前会话")
         return raw
 
     def topic(self, chat, tid, mid=""):
         if not raw_id(chat) or not raw_id(tid):
             raise ValueError("无效的飞书话题")
-        reply = require_client(self.adapter).api("thread.PullThreadsByIDsRequest", {
+        reply = gateway_api(self.adapter, require_client(self.adapter), "thread.PullThreadsByIDsRequest", {
             "threadIds": [tid], "lastMessageCount": TOPIC_PREVIEW_REPLIES,
         }) or {}
         topic = (reply.get("threads") or {}).get(tid)
@@ -467,11 +503,11 @@ class Inbox:
         last = _count(topic.get("lastVisibleMessagePosition", topic.get("lastMessagePosition")))
         positions = list(range(max(start, last - TOPIC_WINDOW + 1), last + 1))
         if positions and (_count(topic.get("replyCount")) or last > start):
-            response = require_client(self.adapter).api("thread.PullThreadMessagesByPositionsRequest", {
+            response = gateway_api(self.adapter, require_client(self.adapter), "thread.PullThreadMessagesByPositionsRequest", {
                 "threadId": tid, "positions": positions, "channelId": chat, "channelType": 1,
             }) or {}
-            if "status" in response and response["status"]:
-                raise ValueError("飞书未能读取话题评论")
+            if response.get("status"):
+                raise GatewayStatusError(response["status"])
             for position, raw in (response.get("messages") or {}).items():
                 if _topic_member(raw, chat, root, tid):
                     rid = str(raw.get("id") or "")

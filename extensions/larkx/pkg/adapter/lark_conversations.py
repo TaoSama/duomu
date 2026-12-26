@@ -115,25 +115,7 @@ class FeishuConversations:
         return other[1] if other else ""
 
     def _gateway_api(self, client, method, params):
-        """Calls a gateway RPC while checking outer Packet.status before decoding payload on real LarkClient."""
-        lark_client_cls = getattr(getattr(self.U, "client", None), "LarkClient", None)
-        if (lark_client_cls is not None
-                and getattr(type(client), "api", None) is lark_client_cls.api
-                and "api" not in getattr(client, "__dict__", {})):
-            cmd, req_cls, resp_cls = self.U.gateway.resolve_cmd(method)
-            req_msg = self.U.gateway.request_from_dict(req_cls, params or {}) if req_cls is not None else None
-            pkt = self.U.gateway.build_packet(cmd, self.U.ids.generate_long_request_id(), req_msg=req_msg)
-            resp_pkt = self.U.P.Packet()
-            resp_pkt.ParseFromString(client._gateway_post(pkt))
-            if resp_pkt.status:
-                raise ValueError("gateway status %s" % resp_pkt.status)
-            if resp_cls is not None and resp_pkt.payload:
-                return self.U.gateway.response_to_dict(resp_cls, resp_pkt.payload)
-            return self.U.decoders.protobuf_to_dict(resp_pkt)
-        reply = client.api(method, params) or {}
-        if isinstance(reply, dict) and reply.get("status"):
-            raise ValueError("gateway status %s" % reply["status"])
-        return reply
+        return lark_inbox.gateway_api(self, client, method, params)
 
     def _chatters(self, chat):
         with self._mu:
@@ -235,11 +217,14 @@ class FeishuConversations:
                 return set(res), token
 
             try:
-                ids = [str(i) for i in (client.api("messages.PullUnreadAtMessageIdsRequest", {}) or {}).get("messageIds") or []]
+                reply = self._gateway_api(client, "messages.PullUnreadAtMessageIdsRequest", {})
+                ids = [str(i) for i in reply.get("messageIds") or []]
                 with self._mu:
                     unknown = [i for i in ids if i not in self.msg_chat]
                 for i in range(0, len(unknown), READ_BATCH):
-                    got = (client.api("messages.PullMessagesByIdsRequest", {"messageIds": unknown[i:i + READ_BATCH]}) or {}).get("messages") or {}
+                    reply = self._gateway_api(client, "messages.PullMessagesByIdsRequest",
+                                              {"messageIds": unknown[i:i + READ_BATCH]})
+                    got = reply.get("messages") or {}
                     with self._mu:
                         for mid, m in got.items():
                             self.msg_chat[str(mid)] = str(m.get("chatId") or "")
@@ -479,7 +464,8 @@ class FeishuConversations:
         for i in range(0, len(ids), READ_BATCH):
             batch = ids[i:i + READ_BATCH]
             try:
-                cards = (self.client.api("feed.PullFeedCardsByIdsRequest", {"cardIds": batch}) or {}).get("cards") or {}
+                reply = self._gateway_api(self.client, "feed.PullFeedCardsByIdsRequest", {"cardIds": batch})
+                cards = reply.get("cards") or {}
             except Exception as e:
                 log.warning("refresh folded (%d chats): %s", len(batch), e)
                 return
@@ -553,13 +539,14 @@ class FeishuConversations:
                     return
             batch = want[i:i + CHATTER_BATCH]
             try:
-                result = client.api("chats.PullChatChattersByIDsRequest",
-                                    {"chatId": chat, "chatterIds": [int(uid) for uid in batch], "needChatters": True}) or {}
-                if result.get("status"):
-                    raise ValueError("gateway status %s" % result["status"])
+                result = self._gateway_api(client, "chats.PullChatChattersByIDsRequest", {
+                    "chatId": chat, "chatterIds": [int(uid) for uid in batch], "needChatters": True,
+                })
             except Exception as e:
                 log.warning("chat profiles in %s: %s", chat, e)
-                if getattr(getattr(e, "response", None), "status_code", None) == HTTPStatus.TOO_MANY_REQUESTS:
+                status = e.status if isinstance(e, lark_inbox.GatewayStatusError) else getattr(
+                    getattr(e, "response", None), "status_code", None)
+                if status == HTTPStatus.TOO_MANY_REQUESTS:
                     with self._mu:
                         if self.client is client:
                             self._chat_profiles_retry_at = time.monotonic() + CHAT_PROFILE_COOLDOWN

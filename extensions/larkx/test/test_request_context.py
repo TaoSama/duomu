@@ -33,7 +33,7 @@ class RequestContextTests(unittest.TestCase):
         self.adapter.user_name = lambda uid, chat: {"u_me": "你", "u_a": "甲", "u_b": "乙"}.get(uid, "")
         self.adapter.chat_info = lambda chat: {"name": "产品讨论群", "isRemind": True}
         self.adapter.folded = lambda chat: False
-        self.adapter.native_inbox = types.SimpleNamespace(message=lambda chat, mid: {}, invalidate=lambda chat: None)
+        self.adapter.native_inbox = types.SimpleNamespace(quote_message=lambda chat, mid: {}, invalidate=lambda chat: None)
 
     def msg(self, text, *, mid="93", root="77", parent="92", tid="79", request=True):
         body = ("/ai " if request else "") + text
@@ -78,7 +78,7 @@ class RequestContextTests(unittest.TestCase):
         self.assertIn("尾部标记", msg["quote"])
 
     def test_request_quote_is_recovered_without_memory_cache(self):
-        self.adapter.native_inbox.message = lambda chat, mid: {"id": mid, "chat_id": chat}
+        self.adapter.native_inbox.quote_message = lambda chat, mid: {"id": mid, "chat_id": chat}
         self.adapter.history.render_rows = lambda chat, rows: [
             {"id": row["id"], "text": LONG_QUOTE, "sender_name": "甲"} for row in rows
         ]
@@ -119,7 +119,7 @@ class RequestContextTests(unittest.TestCase):
     def test_cached_quote_text_does_not_hide_its_image_outside_the_topic_window(self):
         self.adapter._remember("92", "77", "缓存引用")
         self.adapter.native_inbox.comments = lambda *args: []
-        self.adapter.native_inbox.message = lambda chat, mid: {"id": mid, "chat_id": chat}
+        self.adapter.native_inbox.quote_message = lambda chat, mid: {"id": mid, "chat_id": chat}
         self.adapter.history.render_rows = lambda chat, rows: [
             {"id": rows[0]["id"], "text": "[图片]", "view": {
                 "nodes": [{"kind": "image", "key": "img_quote"}],
@@ -172,7 +172,7 @@ class RequestContextTests(unittest.TestCase):
         self.adapter.other_trigger_enabled = True
         self.adapter.other_trigger = "/aiq"
         self.adapter.chatters = lambda chat: {}
-        self.adapter.native_inbox.message = lambda chat, mid: {"id": mid, "chat_id": chat}
+        self.adapter.native_inbox.quote_message = lambda chat, mid: {"id": mid, "chat_id": chat}
         self.adapter.history.render_rows = lambda chat, rows: [
             {"id": row["id"], "text": LONG_QUOTE, "sender_name": "甲"} for row in rows
         ]
@@ -192,7 +192,7 @@ class RequestContextTests(unittest.TestCase):
 
         self.adapter.defer_group = True
         self.adapter.native_inbox.comments = record
-        self.adapter.native_inbox.message = record
+        self.adapter.native_inbox.quote_message = record
         msg = self.adapter.normalize(self.msg("共存模式下交给 bot"))
         self.assertEqual(calls, [])
         self.assertNotIn("context", msg)
@@ -200,7 +200,7 @@ class RequestContextTests(unittest.TestCase):
 
     def test_zero_parent_id_does_not_read_a_quote(self):
         calls = []
-        self.adapter.native_inbox.message = lambda *args: calls.append(args)
+        self.adapter.native_inbox.quote_message = lambda *args: calls.append(args)
         msg = self.adapter.normalize(self.msg("没有引用", root="0", parent="0", tid="0"))
         self.assertEqual(calls, [])
         self.assertNotIn("quote", msg)
@@ -214,7 +214,7 @@ class RequestContextTests(unittest.TestCase):
             return []
 
         self.adapter.native_inbox.comments = record
-        self.adapter.native_inbox.message = record
+        self.adapter.native_inbox.quote_message = record
         msg = self.adapter.normalize(self.msg("普通讨论，不唤起助手", request=False))
         self.assertEqual(calls, [])
         self.assertNotIn("context", msg)
@@ -223,11 +223,45 @@ class RequestContextTests(unittest.TestCase):
     def test_failed_context_read_keeps_request_and_cached_quote(self):
         self.adapter._remember("92", "77", "缓存中的引用")
         self.adapter.native_inbox.comments = lambda *args: (_ for _ in ()).throw(OSError("offline"))
-        self.adapter.native_inbox.message = lambda *args: (_ for _ in ()).throw(OSError("offline"))
+        self.adapter.native_inbox.quote_message = lambda *args: (_ for _ in ()).throw(OSError("offline"))
         msg = self.adapter.normalize(self.msg("即使历史服务离线也要投递"))
         self.assertEqual(msg["text"], "/ai 即使历史服务离线也要投递")
         self.assertEqual(msg["quote"], "缓存中的引用")
         self.assertNotIn("context", msg)
+
+    def test_quote_lookup_failures_do_not_mark_a_live_parent_recalled(self):
+        from unittest.mock import Mock
+        import lark_inbox
+
+        M = U.L.entities.Message
+        self.adapter.client = object.__new__(U.client.LarkClient)
+        self.adapter.native_inbox = lark_inbox.Inbox(self.adapter)
+        self.adapter.history.recent = lambda chat: []
+        _, _, response = U.gateway.resolve_cmd("messages.PullMessagesByIdsRequest")
+
+        def packet(raw):
+            payload = U.gateway.request_from_dict(response, {"messages": {"92": raw}})
+            return U.P.Packet(payload=payload.SerializeToString()).SerializeToString()
+
+        live = {"id": "92", "chatId": "31", "type": M.TEXT}
+        for i, first in enumerate((b"", U.P.Packet(status=503).SerializeToString(),
+                                   packet({**live, "type": M.SYSTEM}), packet(live))):
+            with self.subTest(first=first):
+                self.adapter.client._gateway_post = Mock(side_effect=[first, packet(live)])
+                self.adapter.history.render_rows = Mock(side_effect=ValueError("render failed"))
+                msg = self.msg("读引用", mid=str(100 + i * 2), root="0", tid="0")
+                out = self.adapter.normalize(msg)
+                self.assertNotIn("quote", out)
+                self.assertFalse(self.adapter.is_known_recalled("31", "92"))
+                self.adapter.history.render_rows = lambda chat, rows: [{"id": "92", "text": "完整引用"}]
+                out = self.adapter.normalize({**msg, "msg_id": str(101 + i * 2)})
+                self.assertEqual(out["quote"], "完整引用")
+                self.assertEqual(self.adapter.client._gateway_post.call_count, 2)
+
+        self.adapter.client._gateway_post = Mock(return_value=packet({**live, "status": M.DELETED}))
+        out = self.adapter.normalize(self.msg("确认撤回", mid="97", root="0", tid="0"))
+        self.assertNotIn("quote", out)
+        self.assertTrue(self.adapter.is_known_recalled("31", "92"))
 
     def test_malformed_topic_rows_still_deliver_original_message(self):
         delivered = []
@@ -257,7 +291,7 @@ class RequestContextTests(unittest.TestCase):
     def test_non_request_post_emits_media_refs_without_downloading_or_history_reads(self):
         media_calls, history_calls = [], []
         self.adapter.native_inbox.comments = lambda *args: history_calls.append(("comments", args)) or []
-        self.adapter.native_inbox.message = lambda *args: history_calls.append(("message", args)) or {}
+        self.adapter.native_inbox.quote_message = lambda *args: history_calls.append(("message", args)) or {}
         self.adapter.history.media = lambda *args, **kwargs: media_calls.append((args, kwargs))
 
         raw = self.msg("提issue吗，还是直接修了哈哈哈", mid="95", root="0", parent="0", tid="0", request=False)
@@ -352,7 +386,7 @@ class RequestContextTests(unittest.TestCase):
         self.adapter.history.media = lambda *args, **kwargs: (_ for _ in ()).throw(
             AssertionError("normalize must not pre-download quoted media")
         )
-        self.adapter.native_inbox.message = lambda chat, mid: {"id": mid, "chat_id": chat}
+        self.adapter.native_inbox.quote_message = lambda chat, mid: {"id": mid, "chat_id": chat}
         self.adapter.history.render_rows = lambda chat, rows: [
             {
                 "id": rows[0]["id"],
@@ -495,7 +529,7 @@ class RequestContextTests(unittest.TestCase):
     def test_dm_request_with_quote_reuses_recent_row_without_duplicating_in_context(self):
         self.adapter.chatters = lambda chat: {}
         quote_calls = []
-        self.adapter.native_inbox.message = lambda *args: quote_calls.append(args) or {}
+        self.adapter.native_inbox.quote_message = lambda *args: quote_calls.append(args) or {}
         self.adapter.history.recent = lambda chat: [
             {"id": "90", "sender": "u_a", "sender_name": "甲", "owner": False,
              "at": "2026-12-25T07:34:00Z", "text": "前一条背景"},
@@ -690,13 +724,13 @@ class RequestContextTests(unittest.TestCase):
         self.assertNotIn("reply_quote", out1)
         self.assertNotIn("敏感旧正文", str(out1))
 
-        # 2) Cached quote whose authoritative fetch rejects with ValueError must be cleared.
+        # 2) Clear this request’s cached quote without marking it recalled.
         orig2 = self.msg("回源被拒的撤回正文", mid="95", root="0", parent="0", tid="0", request=False)
         orig2["chat_type"] = M.P2P
         orig2["from_id"] = "u_a"
         orig2["create_time"] = now - 50
         self.adapter.normalize(orig2)
-        self.adapter.native_inbox.message = lambda chat, mid: (_ for _ in ()).throw(ValueError("该消息不可操作或不属于当前会话"))
+        self.adapter.native_inbox.quote_message = lambda chat, mid: (_ for _ in ()).throw(ValueError("该消息不可操作或不属于当前会话"))
         req2 = self.msg("看这条", mid="96", root="0", parent="95", tid="0")
         req2["chat_type"] = M.P2P
         req2["create_time"] = now
@@ -704,6 +738,7 @@ class RequestContextTests(unittest.TestCase):
         self.assertNotIn("quote", out2)
         self.assertNotIn("reply_quote", out2)
         self.assertNotIn("回源被拒的撤回正文", str(out2))
+        self.assertFalse(self.adapter.is_known_recalled("31", "95"))
 
         # 3) Cached quote from another chat must never leak into chat 31.
         other_chat = self.msg("其他会话的私密正文", mid="97", root="0", parent="0", tid="0", request=False)
@@ -712,7 +747,7 @@ class RequestContextTests(unittest.TestCase):
         other_chat["from_id"] = "u_a"
         other_chat["create_time"] = now - 40
         self.adapter.normalize(other_chat)
-        self.adapter.native_inbox.message = lambda chat, mid: {}
+        self.adapter.native_inbox.quote_message = lambda chat, mid: {}
         req3 = self.msg("跨群引用测试", mid="98", root="0", parent="97", tid="0")
         req3["chat_type"] = M.P2P
         req3["create_time"] = now
@@ -1016,7 +1051,7 @@ class RequestContextTests(unittest.TestCase):
             "position": 10, "createTime": now - 60,
             "content": U.L.entities.TextContent(text="群主线无关消息").SerializeToString(),
         }
-        self.adapter.native_inbox.message = lambda chat, mid: main_raw if mid == "50" else {}
+        self.adapter.native_inbox.quote_message = lambda chat, mid: main_raw if mid == "50" else {}
         req_topic = self.msg("话题内引用主线", mid="94", root="77", parent="50", tid="79")
         req_topic["create_time"] = now
         out_topic = self.adapter.normalize(req_topic)

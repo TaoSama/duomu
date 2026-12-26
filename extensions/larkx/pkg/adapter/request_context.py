@@ -355,7 +355,7 @@ def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False, deadline=No
 
     if parent and not parent_seen and time.monotonic() < deadline and not (stop_event and stop_event.is_set()):
         def fetch_quote():
-            raw = adapter.native_inbox.message(chat, parent)
+            raw = adapter.native_inbox.quote_message(chat, parent)
             if not raw:
                 return None, None, None
             if message_view.is_removed(M, raw):
@@ -372,7 +372,7 @@ def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False, deadline=No
                 quote_fut, deadline, "quote", mid, reraise_value_error=True, stop_event=stop_event,
             )
         except ValueError:
-            _clear_quote(adapter, out, chat, parent, forget_recalled=True)
+            _clear_quote(adapter, out, chat, parent)
             quoted = None
         else:
             if ok_quote and res_quote is not None:

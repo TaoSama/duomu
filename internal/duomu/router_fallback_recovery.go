@@ -11,7 +11,7 @@ func (rt routerFallbackRuntime) recoveryInterrupted() bool {
 }
 
 func (it *routerSwitchIntent) recoveryUnlaunched() bool {
-	return it.OldPane == "" && it.NewPane == "" && it.NewWorkspace == "" && it.ClosingPaneID == ""
+	return (it.OldPane == "" || it.State == coldSwitchLaunching) && it.NewPane == "" && it.NewWorkspace == "" && it.ClosingPaneID == ""
 }
 
 // routerRecoveryRetryableLocked allows manual replacement once the recovery
@@ -22,7 +22,7 @@ func (sp *Super) routerRecoveryRetryableLocked() bool {
 		(it.State == coldSwitchInterrupted || it.recoveryUnlaunched())
 }
 
-func (sp *Super) failColdRecovery(gen uint64, reason string, unreachable bool) {
+func (sp *Super) failColdRecovery(gen uint64, reason string) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	cur := sp.routerFallback.Intent
@@ -35,7 +35,7 @@ func (sp *Super) failColdRecovery(gen uint64, reason string, unreachable bool) {
 	case cur.recoveryUnlaunched():
 		next.Intent, next.Phase = nil, ""
 		next.CascadeProbe, next.CascadePane, next.CascadeSession = false, "", ""
-	case unreachable && cur.State == coldSwitchLaunching && cur.NewPane != "" && cur.NewWorkspace != "":
+	case cur.State == coldSwitchLaunching && cur.NewPane != "" && cur.NewWorkspace != "":
 		interrupted := *cur
 		interrupted.State = coldSwitchInterrupted
 		interrupted.UpdatedAt = sp.now()

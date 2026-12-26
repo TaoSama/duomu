@@ -72,6 +72,8 @@ const (
 	smallModelCallTunnelTimeout
 	smallModelCallTunnelDisconnect
 	smallModelCallUnattributedTimeout
+	smallModelCallLocalRequest
+	smallModelCallNodeIncompatible
 )
 
 type smallModelCallError struct {
@@ -84,6 +86,10 @@ type smallModelCallError struct {
 
 func (e *smallModelCallError) Error() string { return e.message }
 func (e *smallModelCallError) Unwrap() error { return e.cause }
+
+func smallModelLocalRequestError(err error, apiKey, proxyURL string) error {
+	return &smallModelCallError{message: scrubSmallModelSecrets(err.Error(), apiKey, proxyURL), failure: smallModelCallLocalRequest}
+}
 
 func isSmallModelTunnelFailure(err error) (string, smallModelCallFailure, bool) {
 	var callErr *smallModelCallError
@@ -265,7 +271,7 @@ func (sm *smallModelHost) doHTTP(req *http.Request, proxyURL, machine string) (*
 	if machine == "" {
 		client, err := sm.httpClientForProxy(proxyURL)
 		if err != nil {
-			return nil, err
+			return nil, smallModelLocalRequestError(err, smallModelRequestAPIKey(req.Header), proxyURL)
 		}
 		return client.Do(req)
 	}
@@ -278,7 +284,7 @@ func (sm *smallModelHost) doNodeHTTP(req *http.Request, proxyURL, machine string
 
 func (sm *smallModelHost) doNodeHTTPWithOpts(req *http.Request, proxyURL, machine string, opts smallModelNodeHTTPOpts) (*http.Response, error) {
 	if sm == nil || sm.h == nil || sm.h.s == nil || sm.h.s.herdr == nil {
-		return nil, errors.New("小模型节点执行器不可用")
+		return nil, smallModelLocalRequestError(errors.New("小模型节点执行器不可用"), smallModelRequestAPIKey(req.Header), proxyURL)
 	}
 	apiKey := smallModelRequestAPIKey(req.Header)
 	client, err := sm.h.s.herdr.Client(machine)
@@ -312,22 +318,22 @@ func (sm *smallModelHost) doNodeHTTPWithOpts(req *http.Request, proxyURL, machin
 	enforcedNodeTimeout := newNodeProto && in.TimeoutMs > 0
 	if req.Body != nil {
 		if req.GetBody == nil {
-			return nil, errors.New("小模型请求正文不可重放")
+			return nil, smallModelLocalRequestError(errors.New("小模型请求正文不可重放"), apiKey, proxyURL)
 		}
 		body, err := req.GetBody()
 		if err != nil {
-			return nil, err
+			return nil, smallModelLocalRequestError(err, apiKey, proxyURL)
 		}
 		raw, readErr := io.ReadAll(io.LimitReader(body, smallModelMaxRespBytes+1))
 		closeErr := body.Close()
 		if readErr != nil {
-			return nil, readErr
+			return nil, smallModelLocalRequestError(readErr, apiKey, proxyURL)
 		}
 		if closeErr != nil {
-			return nil, closeErr
+			return nil, smallModelLocalRequestError(closeErr, apiKey, proxyURL)
 		}
 		if len(raw) > smallModelMaxRespBytes {
-			return nil, errors.New("小模型请求正文过大")
+			return nil, smallModelLocalRequestError(errors.New("小模型请求正文过大"), apiKey, proxyURL)
 		}
 		in.Body = raw
 	}
@@ -335,10 +341,16 @@ func (sm *smallModelHost) doNodeHTTPWithOpts(req *http.Request, proxyURL, machin
 	if err := nodeJSON(req.Context(), client, http.MethodPost, smallModelNodeHTTPPath, in, &out); err != nil {
 		var statusErr *nodeStatusError
 		if errors.As(err, &statusErr) {
-			if statusErr.Code == http.StatusNotFound {
-				return nil, fmt.Errorf("电脑 %s 版本过旧，请升级后再从它发起小模型请求", machine)
+			switch statusErr.Code {
+			case http.StatusNotFound:
+				message := fmt.Sprintf("电脑 %s 版本过旧，请升级后再从它发起小模型请求", machine)
+				return nil, &smallModelCallError{message: message, failure: smallModelCallNodeIncompatible}
+			case http.StatusBadRequest:
+				message := scrubSmallModelSecrets(err.Error(), apiKey, proxyURL)
+				return nil, &smallModelCallError{message: message, failure: smallModelCallNodeIncompatible}
+			default:
+				return nil, errors.New(scrubSmallModelSecrets(err.Error(), apiKey, proxyURL))
 			}
-			return nil, errors.New(scrubSmallModelSecrets(err.Error(), apiKey, proxyURL))
 		}
 		return nil, smallModelNodeTunnelErrorWithMode(err, machine, apiKey, proxyURL, enforcedNodeTimeout)
 	}

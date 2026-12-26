@@ -262,7 +262,11 @@ func (p *Peer) writeCtx(ctx context.Context, f Frame) error {
 	}
 	if ctx.Done() == nil {
 		defer func() { <-p.wsem }()
-		return p.writeFrame(b, p.abortWrite)
+		err := p.writeFrame(b, p.abortWrite)
+		if errors.Is(err, yamux.ErrTimeout) {
+			return context.DeadlineExceeded
+		}
+		return err
 	}
 
 	dw, _ := p.w.(writeDeadliner)
@@ -287,7 +291,7 @@ func (p *Peer) writeCtx(ctx context.Context, f Frame) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if errors.Is(err, os.ErrDeadlineExceeded) {
+			if errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, yamux.ErrTimeout) {
 				return context.DeadlineExceeded
 			}
 			return err

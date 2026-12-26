@@ -16,7 +16,7 @@ from requests import HTTPError, RequestException, Timeout
 import actions
 from inbox_receipts import Receipts
 from lark_inbox import (
-    INBOX_LOCALES, READ_POOL, TOPIC_PREVIEW_REPLIES, message_at_ids, raw_id, recallable, require_client, urgentable,
+    INBOX_LOCALES, READ_POOL, TOPIC_PREVIEW_REPLIES, gateway_api, message_at_ids, raw_id, recallable, require_client, urgentable,
 )
 import message_view
 import reply_view
@@ -449,7 +449,7 @@ class History:
             return [], {}
         positions = list(range(start, last + 1))
         if mode == "t":
-            result = client.api("thread.PullThreadsByPositionsRequest", {
+            result = gateway_api(self.adapter, client, "thread.PullThreadsByPositionsRequest", {
                 "channelId": chat, "type": CHANNEL_CHAT, "positions": positions, "lastMessageCount": TOPIC_PREVIEW_REPLIES,
             }) or {}
             rows = self.thread_rows(chat, result, self.adapter.me)
@@ -459,7 +459,7 @@ class History:
                 fallback, _ = self._pull_raw(chat, info, False, "")
                 return fallback, {}
             return sorted(rows.values(), key=_raw_time_key), history
-        result = client.api("messages.PullMessagesByPositionsRequest", {"chatId": chat, "positions": positions}) or {}
+        result = gateway_api(self.adapter, client, "messages.PullMessagesByPositionsRequest", {"chatId": chat, "positions": positions}) or {}
         rows = sorted((result.get("messages") or {}).items(), key=lambda kv: int(kv[0]))
         return [{**raw, "_inbox_position": inbox_position("m", position, raw)} for position, raw in rows], history
 

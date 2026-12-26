@@ -259,3 +259,23 @@ func TestPeerCallAbortsOnYamuxConnectionWriteTimeout(t *testing.T) {
 		t.Fatal("Peer.Serve did not exit after closing the session")
 	}
 }
+
+func TestPeerCallClassifiesYamuxStreamTimeout(t *testing.T) {
+	for _, cancelable := range []bool{false, true} {
+		ctx := context.Background()
+		if cancelable {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithCancel(ctx)
+			defer cancel()
+		}
+		p := NewPeer(strings.NewReader(""), yamuxTimeoutWriter{}, "h", nil, nil)
+		err := p.Call(ctx, "connector.inbox.recent", nil, nil)
+		if !IsCode(err, ErrTimeout) || ctx.Err() != nil {
+			t.Fatalf("cancelable=%v: Call = %v, context = %v, want ErrTimeout from yamux", cancelable, err, ctx.Err())
+		}
+	}
+}
+
+type yamuxTimeoutWriter struct{}
+
+func (yamuxTimeoutWriter) Write([]byte) (int, error) { return 0, yamux.ErrTimeout }

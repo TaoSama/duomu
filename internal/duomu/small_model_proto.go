@@ -154,10 +154,10 @@ func (sm *smallModelHost) callProtocol(ctx context.Context, call smallModelCall)
 	apiKey, model, sysPrompt, userPrompt, maxTokens := call.apiKey, call.model, call.sysPrompt, call.userPrompt, call.maxTokens
 	endpoint, err := smallModelEndpointURL(baseURL, proto)
 	if err != nil {
-		return "", err
+		return "", smallModelLocalRequestError(err, apiKey, proxyURL)
 	}
 	if strings.TrimSpace(model) == "" {
-		return "", errors.New("模型名称不能为空")
+		return "", smallModelLocalRequestError(errors.New("模型名称不能为空"), apiKey, proxyURL)
 	}
 	if maxTokens <= 0 {
 		maxTokens = 160
@@ -247,16 +247,16 @@ func (sm *smallModelHost) callProtocol(ctx context.Context, call smallModelCall)
 			}
 		}
 	default:
-		return "", fmt.Errorf("不支持的协议类型 %q", proto)
+		return "", smallModelLocalRequestError(fmt.Errorf("不支持的协议类型 %q", proto), apiKey, proxyURL)
 	}
 
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return "", err
+		return "", smallModelLocalRequestError(err, apiKey, proxyURL)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return "", errors.New(scrubSmallModelSecrets(err.Error(), apiKey, proxyURL))
+		return "", smallModelLocalRequestError(err, apiKey, proxyURL)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")

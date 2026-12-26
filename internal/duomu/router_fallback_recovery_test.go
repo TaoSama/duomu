@@ -236,3 +236,47 @@ func TestColdRouterRecoveryResumesCancelledStartupOnSpare(t *testing.T) {
 		t.Errorf("backup recovery did not publish: %+v", it)
 	}
 }
+
+func TestColdRouterRecoveryLaunchFailureReleasesManualOperation(t *testing.T) {
+	for _, created := range []bool{false, true} {
+		name := "before creation with old pane recorded"
+		if created {
+			name = "after creation with a non-retryable error"
+		}
+		t.Run(name, func(t *testing.T) {
+			sp, f, _ := coldRouterTest(t, coldSwitchPlanned)
+			it := sp.routerFallback.Intent
+			it.Recovery, it.OldPane = true, "old:p1"
+			failure := &HerdrError{Code: "agent_cli_missing", Message: "launch configuration rejected"}
+			if created {
+				f.startError = failure
+			} else {
+				f.createError = failure
+			}
+			tail := *sp.routerFallback.PendingTail
+			if err := coldRouterPass(t, sp); err == nil || !strings.Contains(err.Error(), failure.Message) {
+				t.Fatalf("cold pass = %v, want launch failure", err)
+			}
+			failed := sp.routerFallback.Intent
+			if err := sp.loadRouterFallback(); err != nil {
+				t.Fatal(err)
+			}
+			rt := sp.routerFallback
+			if !sp.routerStartupCancelled || rt.Phase != "" || rt.PendingTail == nil || rt.PendingTail.Gen != tail.Gen || rt.PendingTail.CutoffEntryN != tail.CutoffEntryN || !rt.PendingTail.CreatedAt.Equal(tail.CreatedAt) {
+				t.Fatalf("recovery did not settle with its tail preserved: %+v", rt)
+			}
+			if !created {
+				if rt.Intent != nil {
+					t.Fatalf("unlaunched intent still blocks manual operation: %+v", rt.Intent)
+				}
+				return
+			}
+			if it := rt.Intent; it == nil || it.State != coldSwitchInterrupted || failed == nil || it.NewPane == "" || it.NewWorkspace == "" || it.NewPane != failed.NewPane || it.NewWorkspace != failed.NewWorkspace {
+				t.Fatalf("created workspace anchors were not preserved: %+v", it)
+			}
+			if !sp.routerRecoveryRetryableLocked() {
+				t.Fatal("manual replacement remains blocked")
+			}
+		})
+	}
+}

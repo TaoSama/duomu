@@ -527,6 +527,12 @@ func (sp *Super) observeSmallModelOutcome(out smallModelOutcome) {
 		return
 	}
 
+	var callErr *smallModelCallError
+	if errors.As(out.err, &callErr) &&
+		(callErr.failure == smallModelCallLocalRequest || callErr.failure == smallModelCallNodeIncompatible) {
+		return
+	}
+
 	now := sp.now()
 	errMachine, _, isTunnel := isSmallModelTunnelFailure(out.err)
 	machine := strings.TrimSpace(out.machine)

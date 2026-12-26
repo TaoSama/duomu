@@ -1018,7 +1018,7 @@ class Feishu(FeishuConversations, FeishuSending):
         out = {}
         ids = [c for c in chats if str(c).isdigit()]
         for i in range(0, len(ids), READ_BATCH):
-            r = lark_inbox.require_client(self).api("chats.PullChatsByIdsRequest", {"chatIds": ids[i:i + READ_BATCH]}) or {}
+            r = self._gateway_api(lark_inbox.require_client(self), "chats.PullChatsByIdsRequest", {"chatIds": ids[i:i + READ_BATCH]}) or {}
             out.update(r.get("chats") or {})
         return out
 

@@ -120,11 +120,10 @@ func (sp *Super) reconcileColdSwitchPass(ctx context.Context, hubID string, inte
 		return fmt.Errorf("unknown router switch state %q", intent.State)
 	}
 	machine := intent.Target.Machine
-	attachment := sp.herdrMachineEpoch(machine)
 	all, err := sp.listRouterWorkspaces(withRawAgentNames(ctx), machine)
 	if err != nil {
 		if intent.Recovery {
-			sp.failColdRecovery(intent.Gen, err.Error(), true)
+			sp.failColdRecovery(intent.Gen, err.Error())
 		}
 		return err
 	}
@@ -135,16 +134,14 @@ func (sp *Super) reconcileColdSwitchPass(ctx context.Context, hubID string, inte
 			if targetLabel == "" {
 				targetLabel = "本机"
 			}
-			sp.failColdRecovery(intent.Gen, fmt.Sprintf("目标电脑 %s 未响应，请检查设备连接", targetLabel), true)
+			sp.failColdRecovery(intent.Gen, fmt.Sprintf("目标电脑 %s 未响应，请检查设备连接", targetLabel))
 		}
 		return nil
 	}
 	sp.prunePreservedRouterWorkspaces(all)
 	err = sp.reconcileColdTarget(ctx, hubID, &intent, lists)
 	if err != nil && intent.Recovery {
-		unreachable := sp.herdrMachineEpoch(machine) != attachment ||
-			errors.Is(err, errColdRouterUnreachable) || classifyLaunch(err, "", "").Category == "retry"
-		sp.failColdRecovery(intent.Gen, err.Error(), unreachable)
+		sp.failColdRecovery(intent.Gen, err.Error())
 	}
 	return err
 }

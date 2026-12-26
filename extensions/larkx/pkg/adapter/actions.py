@@ -119,7 +119,10 @@ def enrich_calendars(adapter, pairs):
 
 
 def _pull_message(adapter, chat_id, message_id):
-    res = adapter.client.api("messages.PullMessagesByIdsRequest", {"messageIds": [str(message_id)]}) or {}
+    from lark_inbox import gateway_api, require_client
+
+    res = gateway_api(adapter, require_client(adapter),
+                      "messages.PullMessagesByIdsRequest", {"messageIds": [str(message_id)]})
     raw = (res.get("messages") or {}).get(str(message_id))
     if not raw:
         raise ValueError("找不到对应的飞书消息")
