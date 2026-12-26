@@ -434,6 +434,9 @@ func (s *Server) wbCaller(r *http.Request, pane string) (who string, external bo
 // routerOnExternalLocked checks only events delivered to the Router's unsettled turn
 // (including Failed/retrying turns on the same pane).
 func (sp *Super) routerOnExternalLocked(extensionWrite bool) bool {
+	if sp.routerDraftLocked() != nil {
+		return true
+	}
 	triggers := sp.routerUnsettledTriggersLocked()
 	if len(triggers) == 0 {
 		return false
@@ -451,9 +454,6 @@ func (sp *Super) routerOnExternalLocked(extensionWrite bool) bool {
 			return true
 		}
 		if strings.HasPrefix(t.Thread, extThreadPrefix) && (!extensionWrite || !sp.ownerLarkRequestLocked(t)) {
-			return true
-		}
-		if t.DraftAuthScope != nil && (!extensionWrite || callerTier(t.DraftAuthScope.CallerTier) == callerTierScopedExt) {
 			return true
 		}
 		if t.WatchOriginSource != "" && (t.LarkRequest == nil || t.LarkRequest.Actor != larkOwner) {

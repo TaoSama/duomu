@@ -505,6 +505,12 @@ func (sp *Super) tick(parent context.Context) {
 			}
 		}
 		if target == routerName {
+			if !routerIdle && a.Status != "working" {
+				list = slices.DeleteFunc(slices.Clone(list), (*Trigger).scopedDraft)
+				if len(list) == 0 {
+					continue
+				}
+			}
 			if wait := sp.routerDebounceRemaining(list, now); wait > 0 {
 				sp.mu.Lock()
 				sp.scheduleRouterDebounceWakeLocked(wait, now)

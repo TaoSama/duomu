@@ -326,6 +326,29 @@ func isWorkerReportReplayRoute(r *http.Request) bool {
 		(r.Method == http.MethodPost && p == "/api/super/report/v2")
 }
 
+func isDraftRouterAllowedRoute(r *http.Request) bool {
+	p := r.URL.Path
+	switch r.Method {
+	case http.MethodGet:
+		return p == "/api/super/context" || isSingleSegmentPath(p, "/api/super/show/", "")
+	case http.MethodPost:
+		return p == "/api/super/reply" || isSingleSegmentPath(p, "/api/super/ext/", "/do") ||
+			isSingleSegmentPath(p, "/api/ext/", "/do")
+	default:
+		return false
+	}
+}
+
+func (s *Server) draftRouterThread() string {
+	sp := s.sup
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if t := sp.routerDraftLocked(); t != nil {
+		return t.Thread
+	}
+	return ""
+}
+
 func isScopedWorkerAllowedRoute(r *http.Request) bool {
 	p := r.URL.Path
 	switch r.Method {
@@ -398,6 +421,9 @@ func (s *Server) authorizeRequest(r *http.Request) int {
 			return http.StatusForbidden
 		}
 		if bc.Kind == "router" {
+			if s.draftRouterThread() != "" && !isDraftRouterAllowedRoute(r) {
+				return http.StatusForbidden
+			}
 			return 0
 		}
 		if bc.Kind != "worker" || s.sup == nil {
@@ -449,6 +475,9 @@ func (s *Server) authorizeRequest(r *http.Request) int {
 		// A Router kept through an upgrade may still be using its node token.
 		// Limit that compatibility path to the live Router observed by the hub.
 		if s.sup != nil && s.sup.isLegacyMachineRouter(r.Context(), d.ID, requestPane(r)) {
+			if s.draftRouterThread() != "" && !isDraftRouterAllowedRoute(r) {
+				return http.StatusForbidden
+			}
 			return 0
 		}
 		return http.StatusForbidden

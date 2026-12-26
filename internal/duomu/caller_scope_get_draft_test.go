@@ -436,10 +436,22 @@ func TestScopedDraftRouterExecutionTurnEnforcesScope(t *testing.T) {
 			if do.Name == "read_topic" {
 				rawMsg, _ := json.Marshal(map[string]any{
 					"messages": []map[string]any{
-						{"id": "m_topic1_post", "root_id": "root_1", "thread_id": "th_root_1", "text": "VISIBLE_TOPIC1_POST_OPEN"},
+						{"id": "m_topic1_pre", "root_id": "root_1", "thread_id": "th_root_1", "text": "SECRET_TOPIC1_PRE_OPEN", "at": openedAt.Add(-time.Minute).Format(time.RFC3339)},
+						{"id": "m_topic1_post", "root_id": "root_1", "thread_id": "th_root_1", "text": "VISIBLE_TOPIC1_POST_OPEN", "at": openedAt.Add(time.Minute).Format(time.RFC3339)},
 					},
 				})
-				return extproto.ActionResult{Text: "topic ok", Items: []json.RawMessage{rawMsg}}, nil
+				return extproto.ActionResult{Text: "SECRET_TOPIC1_PRE_OPEN", Items: []json.RawMessage{rawMsg}}, nil
+			}
+			if do.Name == "read_message" {
+				at, txt := openedAt.Add(-time.Minute), "SECRET_TOPIC1_PRE_OPEN"
+				if do.Args["message_id"] == "m_topic1_post" {
+					at, txt = openedAt.Add(time.Minute), "VISIBLE_TOPIC1_POST_OPEN"
+				}
+				rawMsg, err := json.Marshal(map[string]any{"id": do.Args["message_id"], "root_id": "root_1", "thread_id": "th_root_1", "text": txt, "at": at.Format(time.RFC3339)})
+				if err != nil {
+					return nil, err
+				}
+				return extproto.ActionResult{Text: "SECRET_TOPIC1_PRE_OPEN", Items: []json.RawMessage{rawMsg}}, nil
 			}
 			return extproto.ActionResult{Text: "ok"}, nil
 		default:
@@ -546,8 +558,15 @@ func TestScopedDraftRouterExecutionTurnEnforcesScope(t *testing.T) {
 	}
 
 	// In-scope topic read succeeds.
-	if rec := doAction(tokRouter, "read_topic", map[string]any{"chat": "chat_pub", "message_id": "root_1"}); rec.Code != http.StatusOK {
+	if rec := doAction(tokRouter, "read_topic", map[string]any{"chat": "chat_pub", "message_id": "root_1"}); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "SECRET_TOPIC1_PRE_OPEN") || !strings.Contains(rec.Body.String(), "VISIBLE_TOPIC1_POST_OPEN") {
 		t.Fatalf("Router drafting turn in-scope read_topic got %d %s, want 200", rec.Code, rec.Body)
+	}
+
+	for mid, want := range map[string]int{"m_topic1_pre": http.StatusForbidden, "m_topic1_post": http.StatusOK} {
+		rec := doAction(tokRouter, "read_message", map[string]any{"chat": "chat_pub", "message_id": mid})
+		if rec.Code != want || strings.Contains(rec.Body.String(), "SECRET_TOPIC1_PRE_OPEN") {
+			t.Fatalf("read_message %s returned %d %s, want %d without pre-open text", mid, rec.Code, rec.Body, want)
+		}
 	}
 
 	// Context API during drafting turn: out-of-scope chat/topic returns 403; --re <draftTrig.ID> returns only post-open topic_1.

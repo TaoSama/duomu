@@ -48,6 +48,7 @@ type extCallerScope struct {
 	External               bool // matches paneCaller(r, pane, true)
 	HasNonOwnerLarkRequest bool
 	draftMachine           string
+	draft                  *Trigger
 	AllowedConvs           map[string]bool            // conv IDs e.g. "larkx:chat_example_123"
 	AllowedThreads         map[string]bool            // exact thread IDs e.g. "ext:larkx:chat_example_123#root1"
 	AllowedTopics          map[string]map[string]bool // convID -> set of allowed topic root IDs
@@ -272,6 +273,9 @@ func (s *Server) resolveCallerScope(r *http.Request, pane string) extCallerScope
 	if sp.routerTurn != nil && (sp.routerTurn.Pane == pane || sp.routerTurn.HandoffPane == pane) {
 		return sp.routerCallerScopeLocked()
 	}
+	if t := sp.routerDraftLocked(); t != nil && t.Deliveries[routerName].Pane == pane {
+		return sp.routerCallerScopeLocked()
+	}
 	if (!listed || !answered[sp.routerOnLocked()]) && sp.routerOnExternalLocked(true) {
 		return extCallerScope{Tier: callerTierUnboundNode, External: true}
 	}
@@ -345,6 +349,21 @@ func (sp *Super) workerCallerScopeLocked(w *Worker) extCallerScope {
 }
 
 func (sp *Super) routerCallerScopeLocked() extCallerScope {
+	if t := sp.routerDraftLocked(); t != nil {
+		draft := *t
+		sc := extCallerScope{Who: routerName, Tier: callerTierScopedExt, External: true, draft: &draft}
+		sc.allowTrigger(t.ID)
+		auth := t.DraftAuthScope
+		sc.allowConv(auth.Conv, auth.TopicID)
+		if auth.TopicLocked {
+			sc.allowNativeThreadID(auth.Conv, auth.ThreadID)
+		}
+		if auth.HasPublicEpoch {
+			sc.PublicEpochs = map[string]uint64{auth.Conv: auth.PublicEpoch}
+		}
+		return sc
+	}
+
 	extWrite := sp.routerOnExternalLocked(true)
 	extRead := sp.routerOnExternalLocked(false)
 	sc := extCallerScope{
@@ -485,7 +504,31 @@ func (h *extHost) localThreadConflictsWithAllowed(convID, threadID string, roots
 	return false
 }
 
+// historyMinTime intersects the request budget, draft snapshot and live grant.
+func (sc extCallerScope) historyMinTime(c InboxConv, minTime time.Time) time.Time {
+	tier := sc.Tier
+	if sc.draft != nil {
+		auth := sc.draft.DraftAuthScope
+		tier = callerTier(auth.CallerTier)
+		if auth.MinTime.After(minTime) {
+			minTime = auth.MinTime
+		}
+	}
+	if tier == callerTierScopedExt {
+		if c.Ext == larkxID && c.LarkPublicOpenedAt.After(minTime) {
+			minTime = c.LarkPublicOpenedAt
+		}
+		if c.Ext == larkBotID && c.BotOpenedAt.After(minTime) {
+			minTime = c.BotOpenedAt
+		}
+	}
+	return minTime
+}
+
 func (h *extHost) checkExtActionScope(id, name string, args map[string]any, scope extCallerScope) error {
+	if scope.draft != nil && (id != larkxID || (name != "read_message" && name != "read_topic" && name != "read_messages")) {
+		return extproto.Errorf(errScopeRefused, "代拟草稿只能读取原会话消息")
+	}
 	if id != larkxID {
 		return nil
 	}
@@ -577,7 +620,7 @@ func (h *extHost) checkExtActionScope(id, name string, args map[string]any, scop
 				if topicLocked {
 					switch name {
 					case "read_messages":
-						if !c.TopicGroup {
+						if !c.TopicGroup || scope.draft != nil {
 							return extproto.Errorf(errScopeRefused, "普通群话题会话不能读取群主时间线 %s.%s", id, name)
 						}
 					case "read_topic":
@@ -857,16 +900,32 @@ func (h *extHost) verifyExtActionResultScope(ctx context.Context, id, name strin
 	roots, threads := h.resolvedAllowedTopics(c, scope)
 	topicLocked := len(roots) > 0 || len(threads) > 0
 
+	minTime := scope.historyMinTime(c, now.Add(-time.Duration(contextMaxDays)*24*time.Hour))
+	inWindow := func(m map[string]any) bool {
+		ts, ok := actionMsgTimestamp(m)
+		return ok && !ts.Before(minTime) && !ts.After(now)
+	}
+	if scope.draft != nil {
+		if ep, ok := scope.PublicEpochs[cid]; ok && (!c.larkPublic() || c.LarkPublicEpoch != ep) {
+			return extproto.Errorf(errScopeRefused, "当前公开会话授权已变更")
+		}
+		if len(out.Items) == 0 {
+			return extproto.Errorf(errScopeRefused, "无法核验草稿的消息范围")
+		}
+		out.Files = nil
+		out.Items = out.Items[:1]
+	}
+
 	if name == "read_message" {
 		if len(out.Items) == 0 {
-			if topicLocked {
+			if topicLocked || scope.draft != nil {
 				return extproto.Errorf(errScopeRefused, "无法核验消息所属话题，拒绝执行 %s.%s", id, name)
 			}
 			return nil
 		}
 		var msgMap map[string]any
 		if err := json.Unmarshal(out.Items[0], &msgMap); err != nil {
-			if topicLocked {
+			if topicLocked || scope.draft != nil {
 				return extproto.Errorf(errScopeRefused, "无法核验消息所属话题，拒绝执行 %s.%s", id, name)
 			}
 			return nil
@@ -879,6 +938,16 @@ func (h *extHost) verifyExtActionResultScope(ctx context.Context, id, name strin
 		threadID, _ := msgMap["thread_id"].(string)
 		if topicLocked && !topicMatchesSets(msgID, rootID, threadID, roots, threads) {
 			return extproto.Errorf(errScopeRefused, "话题会话不能跨话题读取消息 %s.%s", id, name)
+		}
+		if scope.draft != nil {
+			if !inWindow(msgMap) || msgID != strings.TrimSpace(actionString(args, "message_id")) {
+				return extproto.Errorf(errScopeRefused, "消息超出草稿的读取范围")
+			}
+			txt, _ := msgMap["text"].(string)
+			if strings.TrimSpace(txt) == "" {
+				txt, _ = msgMap["preview"].(string)
+			}
+			out.Text = clipRunes(txt, 500)
 		}
 		stripViewOriginal(msgMap)
 		if sanitized, err := json.Marshal(msgMap); err == nil {
@@ -895,10 +964,6 @@ func (h *extHost) verifyExtActionResultScope(ctx context.Context, id, name strin
 		if err := json.Unmarshal(out.Items[0], &payload); err != nil {
 			return extproto.Errorf(errScopeRefused, "无法校验 %s.%s 返回内容", id, name)
 		}
-		minTime := now.Add(-time.Duration(contextMaxDays) * 24 * time.Hour)
-		if scope.Tier == callerTierScopedExt && !c.LarkPublicOpenedAt.IsZero() && c.LarkPublicOpenedAt.After(minTime) {
-			minTime = c.LarkPublicOpenedAt
-		}
 		rawMsgs, _ := payload["messages"].([]any)
 		filtered := make([]any, 0, len(rawMsgs))
 		for _, item := range rawMsgs {
@@ -909,7 +974,7 @@ func (h *extHost) verifyExtActionResultScope(ctx context.Context, id, name strin
 			if actionMsgIsRecalled(m, recalled) {
 				continue
 			}
-			if ts, hasTS := actionMsgTimestamp(m); !hasTS || ts.Before(minTime) || ts.After(now) {
+			if !inWindow(m) {
 				continue
 			}
 			stripViewOriginal(m)
@@ -917,6 +982,9 @@ func (h *extHost) verifyExtActionResultScope(ctx context.Context, id, name strin
 		}
 		if len(filtered) > contextDefaultLimit {
 			filtered = filtered[len(filtered)-contextDefaultLimit:]
+		}
+		if scope.draft != nil {
+			payload = map[string]any{}
 		}
 		payload["messages"] = filtered
 		delete(payload, "before")
@@ -949,14 +1017,14 @@ func (h *extHost) verifyExtActionResultScope(ctx context.Context, id, name strin
 	// read_topic: verify returned topic membership (when topicLocked), filter
 	// recalled messages, and strip view.original.
 	if len(out.Items) == 0 {
-		if topicLocked {
+		if topicLocked || scope.draft != nil {
 			return extproto.Errorf(errScopeRefused, "无法核验话题归属，拒绝执行 %s.%s", id, name)
 		}
 		return nil
 	}
 	var payload map[string]any
 	if err := json.Unmarshal(out.Items[0], &payload); err != nil {
-		if topicLocked {
+		if topicLocked || scope.draft != nil {
 			return extproto.Errorf(errScopeRefused, "无法核验话题归属，拒绝执行 %s.%s", id, name)
 		}
 		return nil
@@ -980,11 +1048,14 @@ func (h *extHost) verifyExtActionResultScope(ctx context.Context, id, name strin
 		if topicLocked && !topicMatchesSets(msgID, rootID, threadID, roots, threads) {
 			return extproto.Errorf(errScopeRefused, "话题会话不能跨话题读取 %s.%s", id, name)
 		}
-		if actionMsgIsRecalled(m, recalled) {
+		if actionMsgIsRecalled(m, recalled) || scope.draft != nil && !inWindow(m) {
 			continue
 		}
 		stripViewOriginal(m)
 		filtered = append(filtered, m)
+	}
+	if scope.draft != nil {
+		payload = map[string]any{}
 	}
 	payload["messages"] = filtered
 	if sanitized, err := json.Marshal(payload); err == nil {
@@ -1097,6 +1168,9 @@ func (sp *Super) canScopeShowTriggerLocked(t *Trigger, scope extCallerScope) boo
 	}
 	if scope.AllowedTriggers[t.ID] {
 		return true
+	}
+	if scope.draft != nil {
+		return false
 	}
 	if scope.IsWorker && scope.Who != "" {
 		if d, ok := t.Deliveries[scope.Who]; ok && d.Pane != "" {

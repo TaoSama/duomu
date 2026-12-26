@@ -168,10 +168,6 @@ func (sp *Super) draftPolicyTriggerLocked(t *Trigger) (*Trigger, error) {
 	return t, nil
 }
 
-// larkDeliveryLockedWithSnapshot serves callers holding an open write
-// transaction. A non-nil convSnapshot replaces the live store.conv read so the
-// transaction never waits for store.mu: conversation writes hold store.mu
-// while writing to the single-connection pool that the transaction owns.
 func (sp *Super) scopedDraftDeliveryLocked(auth *draftAuthScope, convSnapshot map[string]bool) (larkDelivery, bool) {
 	if auth == nil || auth.Conv == "" {
 		return larkDelivery{actor: larkUnknown, mode: larkRestricted}, false
@@ -214,6 +210,10 @@ func (sp *Super) scopedDraftDeliveryLocked(auth *draftAuthScope, convSnapshot ma
 	return d, true
 }
 
+// larkDeliveryLockedWithSnapshot serves callers holding an open write
+// transaction. A non-nil convSnapshot replaces the live store.conv read so the
+// transaction never waits for store.mu: conversation writes hold store.mu
+// while writing to the single-connection pool that the transaction owns.
 func (sp *Super) larkDeliveryLockedWithSnapshot(t *Trigger, convSnapshot map[string]bool) (larkDelivery, bool) {
 	if t.Source == inboxDraftSource && t.DraftAuthScope != nil {
 		return sp.scopedDraftDeliveryLocked(t.DraftAuthScope, convSnapshot)

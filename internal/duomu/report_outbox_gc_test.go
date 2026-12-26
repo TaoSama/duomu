@@ -893,7 +893,7 @@ func TestIsolatedOutboxConcurrentDirectoryMoveCancelsReclaim(t *testing.T) {
 
 			var moved atomic.Bool
 			var reportID string
-			service.afterIsolatedRootOpen = func(id string) {
+			service.beforeIsolatedProbe = func(id string) {
 				if id != endedID || !moved.CompareAndSwap(false, true) {
 					return
 				}
@@ -943,7 +943,7 @@ func TestIsolatedOutboxConcurrentDirectoryMoveCancelsReclaim(t *testing.T) {
 
 			service.scanIsolatedWorkerOutboxes(t.Context(), srv.URL, "hub-token", false)
 			if !moved.Load() {
-				t.Fatal("afterIsolatedRootOpen hook was never reached")
+				t.Fatal("beforeIsolatedProbe hook was never reached")
 			}
 
 			// The moved directory's DB and its pending report MUST still exist intact!

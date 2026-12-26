@@ -26,7 +26,7 @@ func (sp *Super) targetMachine(target string) string {
 func fromHumanDelivery(list []*Trigger, includeStash bool) []*Trigger {
 	var out []*Trigger
 	for _, t := range list {
-		if t.Source == "chat" || t.Source == inboxDraftSource || includeStash && t.HoldForHuman {
+		if !t.scopedDraft() && (t.Source == "chat" || t.Source == inboxDraftSource || includeStash && t.HoldForHuman) {
 			out = append(out, t)
 		}
 	}
@@ -197,12 +197,14 @@ func (sp *Super) deliveryPromptWithTail(target, bin string, list []*Trigger, lar
 			}
 		}
 		text := t.Text
-		if lark.mode != "" {
+		if lark.mode != "" && !t.scopedDraft() {
 			if !coalescedWatch {
 				lark.writePrompt(&b, t, target, bin)
 			} else if i == 0 {
 				lark.writePromptForAnchor(&b, list[len(list)-1], anchorID, memberIDs, target, bin)
 			}
+		}
+		if lark.mode != "" {
 			text = larkPromptData(text)
 		}
 		if t.Source == "webhook:"+managedGitHubID {
@@ -375,7 +377,7 @@ func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, t
 			}
 		}
 	}
-	fresh := target == routerName && sp.routerFresh && lark.mode != larkRestricted
+	fresh := target == routerName && sp.routerFresh && lark.mode != larkRestricted && !first.scopedDraft()
 	var selected coldDeliveryTail
 	if tail != nil && fresh {
 		intent, pending := sp.routerFallback.Intent, sp.routerFallback.PendingTail
@@ -668,6 +670,10 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 					return
 				}
 				sp.finishDeliveryLocked(target, list, false, err.Error())
+				return
+			}
+			if target == routerName && list[0].scopedDraft() {
+				sp.deferDeliveryReadBackLocked(target, list, "无法确认终端是否收到草稿请求", evidence.Submitted)
 				return
 			}
 			sp.finishDeliveryLocked(target, list, true, "")

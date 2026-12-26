@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -161,11 +160,15 @@ func lockIsolatedOutboxWriter(dir string) (func() error, error) {
 // tryLockIsolatedOutboxGC acquires the non-blocking exclusive lock required
 // before reclaiming an isolated worker-home outbox database or directory.
 func tryLockIsolatedOutboxGC(homesRoot *os.Root) (func() error, bool, error) {
+	return tryLockIsolatedOutbox(homesRoot, syscall.LOCK_EX)
+}
+
+func tryLockIsolatedOutbox(homesRoot *os.Root, mode int) (func() error, bool, error) {
 	lockFile, err := openReportOutboxGCLockFile(homesRoot)
 	if err != nil {
 		return nil, false, err
 	}
-	if err := flockReportOutbox(lockFile, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := flockReportOutbox(lockFile, mode|syscall.LOCK_NB); err != nil {
 		_ = lockFile.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
 			return nil, false, nil
@@ -260,12 +263,22 @@ func probeReportOutboxDB(path string, immutable bool) (reportOutboxProbeState, i
 	if err != nil {
 		return reportOutboxProbeMissing, 0, err
 	}
+	state, version, err := probeReportOutboxDSN(dsn)
+	if err != nil {
+		if _, statErr := os.Stat(path); errors.Is(statErr, os.ErrNotExist) {
+			return reportOutboxProbeMissing, 0, nil
+		}
+	}
+	return state, version, err
+}
+
+func probeReportOutboxDSN(dsn string) (state reportOutboxProbeState, version int, retErr error) {
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return reportOutboxProbeMissing, 0, err
 	}
 	db.SetMaxOpenConns(1)
-	defer db.Close()
+	defer func() { retErr = errors.Join(retErr, db.Close()) }()
 
 	var name string
 	err = db.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name='report_outbox'`).Scan(&name)
@@ -273,9 +286,6 @@ func probeReportOutboxDB(path string, immutable bool) (reportOutboxProbeState, i
 		return reportOutboxProbeNoTable, 0, nil
 	}
 	if err != nil {
-		if _, statErr := os.Stat(path); errors.Is(statErr, os.ErrNotExist) {
-			return reportOutboxProbeMissing, 0, nil
-		}
 		return reportOutboxProbeMissing, 0, err
 	}
 	var userVersion int
@@ -292,16 +302,18 @@ func probeReportOutboxDB(path string, immutable bool) (reportOutboxProbeState, i
 	return reportOutboxProbeEmpty, userVersion, nil
 }
 
-// probeAnchoredReportOutboxDB probes the exact anchored file descriptor when
-// supported by the OS (/proc/self/fd on Linux) so concurrent directory renames
-// cannot redirect SQLite to a different database file than the one anchored for
-// deletion. Callers still verify path/inode identity before and after probing.
-func probeAnchoredReportOutboxDB(anchoredFile *os.File, dbPath string) (reportOutboxProbeState, int, error) {
-	if runtime.GOOS == "linux" && anchoredFile != nil {
-		fdPath := fmt.Sprintf("/proc/self/fd/%d", anchoredFile.Fd())
-		return probeReportOutboxDB(fdPath, true)
+// The scanner can write too (including checkpointing an empty WAL).
+func openIsolatedReportOutboxStoreRW(root *os.Root, path string) (*reportOutboxStore, bool, error) {
+	unlock, locked, err := tryLockIsolatedOutbox(root, syscall.LOCK_SH)
+	if !locked {
+		return nil, false, err
 	}
-	return probeReportOutboxDB(dbPath, true)
+	store, ready, err := openExistingReportOutboxStoreRW(path)
+	if !ready {
+		return nil, false, errors.Join(err, unlock())
+	}
+	store.unlock = unlock
+	return store, true, nil
 }
 
 // openExistingReportOutboxStoreRW opens an already-initialized outbox database
