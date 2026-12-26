@@ -65,6 +65,30 @@ const SAMPLE_UNTRACKED_PATCH = [
 
 const SAMPLE_CLEAN_BODY = "package duomu\n\n// clean file with no uncommitted diff\n";
 const SAMPLE_NONGIT_BODY = "plain note outside any git repository\n";
+const SAMPLE_MD_BODY = [
+  "# Diff Scroll Preservation Guide", // 1
+  "", // 2
+  "```go", // 3
+  "func longMarkdownCodeLine() string { return \"" + "markdownHorizontalPayload_".repeat(12) + "\" }", // 4
+  "```", // 5
+  "", // 6
+  "| Col1 | Col2 | Col3 | Col4 | Col5 | Col6 | Col7 | Col8 |", // 7
+  "| --- | --- | --- | --- | --- | --- | --- | --- |", // 8
+  "| value_alpha_wide_001 | value_beta_wide_002 | value_gamma_wide_003 | value_delta_wide_004 | value_epsilon_wide_005 | value_zeta_wide_006 | value_eta_wide_007 | value_theta_wide_008 |", // 9
+  "",
+].join("\n");
+const SAMPLE_MD_PATCH = [
+  "--- a/docs/guide.md",
+  "+++ b/docs/guide.md",
+  "@@ -1,5 +1,5 @@",
+  " # Diff Scroll Preservation Guide",
+  " ",
+  " ```go",
+  "-func longMarkdownCodeLine() string { return \"old\" }",
+  "+func longMarkdownCodeLine() string { return \"" + "markdownHorizontalPayload_".repeat(12) + "\" }",
+  " ```",
+  "",
+].join("\n");
 
 function installDiffFixtureShim(fixtures) {
   const prevFetch = window.fetch.bind(window);
@@ -115,6 +139,7 @@ const FIXTURES = {
     "~/code/shop-api/internal/duomu/truncated.go": { body: SAMPLE_MODIFIED_BODY, ver: "a1b2c3d" },
     "~/code/shop-api/internal/duomu/new_helper.go": { body: SAMPLE_UNTRACKED_BODY },
     "~/code/shop-api/internal/duomu/clean.go": { body: SAMPLE_CLEAN_BODY, ver: "a1b2c3d" },
+    "~/code/shop-api/docs/guide.md": { body: SAMPLE_MD_BODY, ver: "a1b2c3d" },
     "~/notes/scratch.txt": { body: SAMPLE_NONGIT_BODY },
     "~/code/shop-api/blob.bin": { binary: true },
   },
@@ -150,6 +175,14 @@ const FIXTURES = {
       removed: 0,
       truncated: false,
       patch: "",
+    },
+    "~/code/shop-api/docs/guide.md": {
+      status: "modified",
+      path: "docs/guide.md",
+      added: 1,
+      removed: 1,
+      truncated: false,
+      patch: SAMPLE_MD_PATCH,
     },
     "~/notes/scratch.txt": { status: "not_repo" },
     "~/code/shop-api/blob.bin": { status: "binary" },
@@ -400,6 +433,93 @@ test("standalone wide reader #/file?diff=1 auto-opens in diff mode and toggles c
     assert.deepEqual(pageErrors, [], "zero pageerror on standalone wide reader");
   } finally {
     await context.close();
+  }
+});
+
+test("Markdown drawer and standalone wide reader preserve inner code-block and table horizontal scroll across diff toggle (R2 P1 #4)", async () => {
+  // 1. Side drawer at 960x900 opened via line link (guide.md:4)
+  {
+    const { context, page, pageErrors } = await openFixturePage({
+      width: 960,
+      height: 900,
+      theme: "light",
+      lang: "zh",
+      hash: "#/collie",
+    });
+    try {
+      await openSideFile(page, "~/code/shop-api/docs/guide.md", 4);
+      await page.waitForSelector('#fv-diff:not([hidden])[data-dirty="true"]', { timeout: 10000 });
+      await page.waitForSelector("#fv-body .msg pre", { timeout: 5000 });
+      await page.waitForSelector("#fv-body .md-table", { timeout: 5000 });
+
+      const preSet = await page.evaluate(() => {
+        const pre = document.querySelector("#fv-body .msg pre");
+        const tbl = document.querySelector("#fv-body .md-table");
+        pre.scrollLeft = 170;
+        tbl.scrollLeft = 110;
+        return { preLeft: pre.scrollLeft, tblLeft: tbl.scrollLeft };
+      });
+      assert.ok(preSet.preLeft >= 100, `drawer markdown pre scrollable (got ${preSet.preLeft})`);
+      assert.ok(preSet.tblLeft >= 50, `drawer markdown table scrollable (got ${preSet.tblLeft})`);
+
+      await page.locator("#fv-diff").click();
+      await page.waitForSelector("#fv-body .fv-code.fv-diff", { timeout: 5000 });
+      await page.locator("#fv-diff").click();
+      await page.waitForSelector("#fv-body .msg pre", { timeout: 5000 });
+
+      const restored = await page.evaluate(() => ({
+        preLeft: document.querySelector("#fv-body .msg pre")?.scrollLeft || 0,
+        tblLeft: document.querySelector("#fv-body .md-table")?.scrollLeft || 0,
+        hasLocated: !!document.querySelector("#fv-body [data-located-line]"),
+      }));
+      assert.equal(restored.preLeft, preSet.preLeft, "drawer markdown .msg pre scrollLeft restored");
+      assert.equal(restored.tblLeft, preSet.tblLeft, "drawer markdown .md-table scrollLeft restored");
+      assert.equal(restored.hasLocated, true, "drawer markdown located line highlight restored");
+      assert.deepEqual(pageErrors, [], "zero pageerror on drawer markdown toggle");
+    } finally {
+      await context.close();
+    }
+  }
+
+  // 2. Standalone wide reader at 960x900
+  {
+    const { context, page, pageErrors } = await openFixturePage({
+      width: 960,
+      height: 900,
+      theme: "light",
+      lang: "zh",
+      hash: "#/file?path=~/code/shop-api/docs/guide.md",
+    });
+    try {
+      await page.waitForSelector('#rv-diff:not([hidden])[data-dirty="true"]', { timeout: 10000 });
+      await page.waitForSelector("#rv-body .msg pre", { timeout: 5000 });
+      await page.waitForSelector("#rv-body .md-table", { timeout: 5000 });
+
+      const preSet = await page.evaluate(() => {
+        const pre = document.querySelector("#rv-body .msg pre");
+        const tbl = document.querySelector("#rv-body .md-table");
+        pre.scrollLeft = 170;
+        tbl.scrollLeft = 110;
+        return { preLeft: pre.scrollLeft, tblLeft: tbl.scrollLeft };
+      });
+      assert.ok(preSet.preLeft >= 100, `wide markdown pre scrollable (got ${preSet.preLeft})`);
+      assert.ok(preSet.tblLeft >= 50, `wide markdown table scrollable (got ${preSet.tblLeft})`);
+
+      await page.locator("#rv-diff").click();
+      await page.waitForSelector("#rv-body .fv-code.fv-diff", { timeout: 5000 });
+      await page.locator("#rv-diff").click();
+      await page.waitForSelector("#rv-body .msg pre", { timeout: 5000 });
+
+      const restored = await page.evaluate(() => ({
+        preLeft: document.querySelector("#rv-body .msg pre")?.scrollLeft || 0,
+        tblLeft: document.querySelector("#rv-body .md-table")?.scrollLeft || 0,
+      }));
+      assert.equal(restored.preLeft, preSet.preLeft, "wide markdown .msg pre scrollLeft restored");
+      assert.equal(restored.tblLeft, preSet.tblLeft, "wide markdown .md-table scrollLeft restored");
+      assert.deepEqual(pageErrors, [], "zero pageerror on wide markdown toggle");
+    } finally {
+      await context.close();
+    }
   }
 });
 

@@ -3,6 +3,7 @@ package duomu
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -1096,9 +1097,9 @@ func TestFileDiffR1P5CapProbeCancelAndInFlightSlotHandoff(t *testing.T) {
 	fileDiffReadHook = func(ctx context.Context, p string, f *os.File, limit int) ([]byte, error) {
 		switch filepath.Base(p) {
 		case "slow1.txt":
-			return readFileBoundedCancellable(ctx, s.fileDiffIOSem(), r1, limit)
+			return readFileBounded(ctx, r1, limit)
 		case "slow2.txt":
-			return readFileBoundedCancellable(ctx, s.fileDiffIOSem(), r2, limit)
+			return readFileBounded(ctx, r2, limit)
 		default:
 			return readFileBounded(ctx, f, limit)
 		}
@@ -1184,4 +1185,339 @@ func TestFileDiffR1P5CapProbeCancelAndInFlightSlotHandoff(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("semaphores did not drain: handler=%d io=%d", len(s.fileDiffSem()), len(s.fileDiffIOSem()))
+}
+
+// ------------------------------------------------ R2 P1 targeted regressions
+
+func TestFileDiffR2P1DirectorySwapAndBrokenOuterDotGit(t *testing.T) {
+	home := t.TempDir()
+	repoA := filepath.Join(home, "repoA")
+	repoB := filepath.Join(home, "repoB")
+	repoOld := filepath.Join(home, "repoOld")
+	for _, d := range []string{repoA, repoB} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		initTestRepo(t, d)
+	}
+	writeDiffTestFile(t, filepath.Join(repoA, "a.txt"), []byte("repoA-v1\n"))
+	runDiffTestGit(t, repoA, "add", ".")
+	runDiffTestGit(t, repoA, "commit", "-qm", "init A")
+	writeDiffTestFile(t, filepath.Join(repoA, "a.txt"), []byte("repoA-v2\n"))
+
+	writeDiffTestFile(t, filepath.Join(repoB, "a.txt"), []byte("repoB-v1\n"))
+	runDiffTestGit(t, repoB, "add", ".")
+	runDiffTestGit(t, repoB, "commit", "-qm", "init B")
+	writeDiffTestFile(t, filepath.Join(repoB, "a.txt"), []byte("repoB-v2\n"))
+
+	s := &Server{home: home}
+
+	// 1. Concurrent directory swap right after leaf openat -> (dev, ino) mismatch -> not_repo.
+	var swapOnce sync.Once
+	fileDiffGitCapMu.Lock()
+	fileDiffAfterOpenHook = func(_ context.Context, canonicalPath string) {
+		if filepath.Base(canonicalPath) == "a.txt" {
+			swapOnce.Do(func() {
+				_ = os.Rename(repoA, repoOld)
+				_ = os.Rename(repoB, repoA)
+			})
+		}
+	}
+	fileDiffGitCapMu.Unlock()
+	defer func() {
+		fileDiffGitCapMu.Lock()
+		fileDiffAfterOpenHook = nil
+		fileDiffGitCapMu.Unlock()
+	}()
+	if res := callFileDiff(t, s, filepath.Join(repoA, "a.txt")); res.Status != "not_repo" {
+		t.Fatalf("concurrent directory swap must fail closed with not_repo, got %+v", res)
+	}
+	fileDiffGitCapMu.Lock()
+	fileDiffAfterOpenHook = nil
+	fileDiffGitCapMu.Unlock()
+
+	// 2. Broken / unparseable outer .git marker must fail closed and NEVER allow inner repo.
+	outerBroken := filepath.Join(home, "outer-broken")
+	innerRepo := filepath.Join(outerBroken, "inner")
+	if err := os.MkdirAll(innerRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Corrupted gitfile pointing to a nonexistent gitdir so rev-parse fails on outerBroken.
+	writeDiffTestFile(t, filepath.Join(outerBroken, ".git"), []byte("gitdir: /nonexistent/broken-gitdir\n"))
+	initTestRepo(t, innerRepo)
+	innerFile := filepath.Join(innerRepo, "f.txt")
+	writeDiffTestFile(t, innerFile, []byte("v1\n"))
+	runDiffTestGit(t, innerRepo, "add", ".")
+	runDiffTestGit(t, innerRepo, "commit", "-qm", "init inner")
+	writeDiffTestFile(t, innerFile, []byte("v2\n"))
+
+	if res := callFileDiff(t, s, innerFile); res.Status != "not_repo" {
+		t.Fatalf("broken outer .git marker must fail closed with not_repo, got %+v", res)
+	}
+}
+
+func TestFileDiffR2P2RelativeExcludesMidReadFailureAndWhitespaceStderr(t *testing.T) {
+	// 1. fileDiffCappedStderr tracks whitespace-only output AND truncation.
+	ws := &fileDiffCappedStderr{remaining: 8}
+	_, _ = ws.Write([]byte("   \n"))
+	if !ws.sawAny || ws.truncated {
+		t.Fatalf("whitespace stderr: sawAny=%v truncated=%v, want true/false", ws.sawAny, ws.truncated)
+	}
+	trunc := &fileDiffCappedStderr{remaining: 4}
+	_, _ = trunc.Write([]byte("123456"))
+	if !trunc.sawAny || !trunc.truncated {
+		t.Fatalf("truncated stderr: sawAny=%v truncated=%v, want true/true", trunc.sawAny, trunc.truncated)
+	}
+
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initTestRepo(t, repo)
+	writeDiffTestFile(t, filepath.Join(repo, "tracked.txt"), []byte("ok\n"))
+	runDiffTestGit(t, repo, "add", ".")
+	runDiffTestGit(t, repo, "commit", "-qm", "init")
+
+	// 2. Relative core.excludesFile resolved against repo root (not server cwd).
+	relExcludes := filepath.Join("rules", "my-ignore")
+	writeDiffTestFile(t, filepath.Join(repo, relExcludes), []byte("*.secret\n"))
+	runDiffTestGit(t, repo, "config", "core.excludesFile", relExcludes)
+
+	secretFile := filepath.Join(repo, "data.secret")
+	normalFile := filepath.Join(repo, "note.txt")
+	writeDiffTestFile(t, secretFile, []byte("secret\n"))
+	writeDiffTestFile(t, normalFile, []byte("hello\n"))
+
+	s := &Server{home: home}
+	if res := callFileDiff(t, s, secretFile); res.Status != "not_repo" {
+		t.Fatalf("relative excludesFile ignored file = %+v, want not_repo", res)
+	}
+	if res := callFileDiff(t, s, normalFile); res.Status != "untracked" {
+		t.Fatalf("relative excludesFile non-ignored file = %+v, want untracked", res)
+	}
+
+	// Make the relative excludesFile unreadable (directory at repo/rules/my-ignore) -> fail closed!
+	if err := os.Remove(filepath.Join(repo, relExcludes)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(repo, relExcludes), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if res := callFileDiff(t, s, normalFile); res.Status != "not_repo" {
+		t.Fatalf("unreadable relative excludesFile must fail closed with not_repo, got %+v", res)
+	}
+	_ = os.Remove(filepath.Join(repo, relExcludes))
+	writeDiffTestFile(t, filepath.Join(repo, relExcludes), []byte("*.secret\n"))
+
+	// 3. Mid-read I/O failure after byte 1 of .gitignore -> fail closed (not untracked).
+	writeDiffTestFile(t, filepath.Join(repo, ".gitignore"), []byte("# header\n*.ignored\n"))
+	fileDiffGitCapMu.Lock()
+	fileDiffIgnoreReadHook = func(_ context.Context, name string, r io.Reader, _ int) error {
+		if filepath.Base(name) == ".gitignore" {
+			var b [1]byte
+			_, _ = r.Read(b[:]) // first byte succeeds
+			return errors.New("simulated EIO mid-read")
+		}
+		_, err := io.Copy(io.Discard, r)
+		return err
+	}
+	fileDiffGitCapMu.Unlock()
+	defer func() {
+		fileDiffGitCapMu.Lock()
+		fileDiffIgnoreReadHook = nil
+		fileDiffGitCapMu.Unlock()
+	}()
+	if res := callFileDiff(t, s, normalFile); res.Status != "not_repo" {
+		t.Fatalf("mid-read failure on .gitignore must fail closed with not_repo, got %+v", res)
+	}
+}
+
+func TestFileDiffR2P3MetadataAndIgnorePhaseCancelSlotHandoff(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initTestRepo(t, repo)
+	slow1 := filepath.Join(repo, "meta1.txt")
+	slow2 := filepath.Join(repo, "meta2.txt")
+	fast := filepath.Join(repo, "fast.txt")
+	for _, p := range []string{slow1, slow2, fast} {
+		writeDiffTestFile(t, p, []byte("a\n"))
+	}
+	runDiffTestGit(t, repo, "add", ".")
+	runDiffTestGit(t, repo, "commit", "-qm", "init")
+	for _, p := range []string{slow1, slow2, fast} {
+		writeDiffTestFile(t, p, []byte("a\nb\n"))
+	}
+	untracked1 := filepath.Join(repo, "ign1.txt")
+	untracked2 := filepath.Join(repo, "ign2.txt")
+	writeDiffTestFile(t, filepath.Join(repo, ".gitignore"), []byte("*.tmp\n"))
+	writeDiffTestFile(t, untracked1, []byte("u1\n"))
+	writeDiffTestFile(t, untracked2, []byte("u2\n"))
+
+	s := &Server{home: home}
+	if _, ok := fileDiffCheckGitCapability(context.Background()); !ok {
+		t.Fatal("capability probe failed")
+	}
+	defer func() {
+		fileDiffGitCapMu.Lock()
+		fileDiffMetaHook = nil
+		fileDiffIgnoreReadHook = nil
+		fileDiffGitCapMu.Unlock()
+	}()
+
+	// Phase A: Block 2 requests in metadata/open phase (before leaf Stat),
+	// cancel #1 mid-flight -> #1 returns promptly, releases handler slot, #3 succeeds!
+	entered1, entered2 := make(chan struct{}), make(chan struct{})
+	releaseMeta := make(chan struct{})
+	var o1, o2 sync.Once
+	fileDiffGitCapMu.Lock()
+	fileDiffMetaHook = func(_ context.Context, p string) {
+		switch filepath.Base(p) {
+		case "meta1.txt":
+			o1.Do(func() { close(entered1) })
+			<-releaseMeta
+		case "meta2.txt":
+			o2.Do(func() { close(entered2) })
+			<-releaseMeta
+		}
+	}
+	fileDiffGitCapMu.Unlock()
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel1()
+	defer cancel2()
+
+	done1, done2, done3 := make(chan fileDiffResult, 1), make(chan fileDiffResult, 1), make(chan fileDiffResult, 1)
+	fire := func(ctx context.Context, p string, ch chan<- fileDiffResult) {
+		req := httptest.NewRequest(http.MethodGet, fileDiffPath+"?path="+url.QueryEscape(p), nil).WithContext(ctx)
+		rec := httptest.NewRecorder()
+		s.getFileDiff(rec, req)
+		var res fileDiffResult
+		_ = json.Unmarshal(rec.Body.Bytes(), &res)
+		ch <- res
+	}
+	go fire(ctx1, slow1, done1)
+	go fire(ctx2, slow2, done2)
+	<-entered1
+	<-entered2
+
+	go fire(context.Background(), fast, done3)
+	select {
+	case res := <-done3:
+		t.Fatalf("3rd request bypassed full handler slots during metadata block: %+v", res)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	cancel1()
+	select {
+	case res1 := <-done1:
+		if res1.Status != "not_repo" {
+			t.Fatalf("cancelled metadata req1 = %+v, want not_repo", res1)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("cancelled metadata req1 did not return promptly")
+	}
+	select {
+	case res3 := <-done3:
+		if res3.Status != "modified" {
+			t.Fatalf("req3 after metadata cancel handoff = %+v, want modified", res3)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("req3 did not acquire freed handler slot after metadata cancel")
+	}
+	// Background blocked goroutines still hold independent ioSem until released.
+	if ioUsed := len(s.fileDiffIOSem()); ioUsed == 0 {
+		t.Fatal("expected blocked metadata goroutines to remain accounted in fileDiffIOSem")
+	}
+	cancel2()
+	close(releaseMeta)
+	<-done2
+	fileDiffGitCapMu.Lock()
+	fileDiffMetaHook = nil
+	fileDiffGitCapMu.Unlock()
+
+	// Wait for Phase A background goroutines to drain before Phase B.
+	deadlineA := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadlineA) && (len(s.fileDiffSem()) != 0 || len(s.fileDiffIOSem()) != 0) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(s.fileDiffSem()) != 0 || len(s.fileDiffIOSem()) != 0 {
+		t.Fatalf("Phase A semaphores did not drain: handler=%d io=%d", len(s.fileDiffSem()), len(s.fileDiffIOSem()))
+	}
+
+	// Phase B: Block 2 untracked requests inside ignore-rule reading, cancel #1 -> #3 takes over!
+	ignEntered1, ignEntered2 := make(chan struct{}), make(chan struct{})
+	releaseIgn := make(chan struct{})
+	var ignCount int
+	var ignMu sync.Mutex
+	fileDiffGitCapMu.Lock()
+	fileDiffIgnoreReadHook = func(_ context.Context, name string, r io.Reader, _ int) error {
+		if filepath.Base(name) == ".gitignore" {
+			ignMu.Lock()
+			ignCount++
+			c := ignCount
+			ignMu.Unlock()
+			if c == 1 {
+				close(ignEntered1)
+				<-releaseIgn
+			} else if c == 2 {
+				close(ignEntered2)
+				<-releaseIgn
+			}
+		}
+		_, err := io.Copy(io.Discard, r)
+		return err
+	}
+	fileDiffGitCapMu.Unlock()
+
+	ic1, icancel1 := context.WithCancel(context.Background())
+	ic2, icancel2 := context.WithCancel(context.Background())
+	defer icancel1()
+	defer icancel2()
+
+	idone1, idone2, idone3 := make(chan fileDiffResult, 1), make(chan fileDiffResult, 1), make(chan fileDiffResult, 1)
+	go fire(ic1, untracked1, idone1)
+	go fire(ic2, untracked2, idone2)
+	<-ignEntered1
+	<-ignEntered2
+
+	go fire(context.Background(), fast, idone3)
+	select {
+	case res := <-idone3:
+		t.Fatalf("3rd request bypassed full handler slots during ignore-read block: %+v", res)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	icancel1()
+	select {
+	case res1 := <-idone1:
+		if res1.Status != "not_repo" {
+			t.Fatalf("cancelled ignore req1 = %+v, want not_repo", res1)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("cancelled ignore req1 did not return promptly")
+	}
+	select {
+	case res3 := <-idone3:
+		if res3.Status != "modified" {
+			t.Fatalf("req3 after ignore-read cancel handoff = %+v, want modified", res3)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("req3 did not acquire freed handler slot after ignore-read cancel")
+	}
+
+	icancel2()
+	close(releaseIgn)
+	<-idone2
+	deadlineB := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadlineB) && (len(s.fileDiffSem()) != 0 || len(s.fileDiffIOSem()) != 0) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(s.fileDiffSem()) != 0 || len(s.fileDiffIOSem()) != 0 {
+		t.Fatalf("Phase B semaphores did not drain: handler=%d io=%d", len(s.fileDiffSem()), len(s.fileDiffIOSem()))
+	}
 }

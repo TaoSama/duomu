@@ -420,9 +420,29 @@ duomuApp.register(function* (shared) {
     if (prefix === "rv") return body?.querySelector?.(".rv-code-card") || diffScroller(prefix);
     return diffScroller(prefix);
   }
+  function captureInnerScrolls(body) {
+    if (!body || typeof body.querySelectorAll !== "function") return [];
+    return [...body.querySelectorAll(".msg pre, .md-table")].map((el) => ({
+      left: Number(el.scrollLeft) || 0,
+      top: Number(el.scrollTop) || 0,
+    }));
+  }
+  function restoreInnerScrolls(body, saved) {
+    if (!body || !Array.isArray(saved) || !saved.length || typeof body.querySelectorAll !== "function") return;
+    const nodes = [...body.querySelectorAll(".msg pre, .md-table")];
+    const count = Math.min(nodes.length, saved.length);
+    for (let i = 0; i < count; i++) {
+      if (saved[i].left) nodes[i].scrollLeft = saved[i].left;
+      if (saved[i].top) nodes[i].scrollTop = saved[i].top;
+    }
+  }
   function normalizeDiffScroll(entry) {
-    if (typeof entry === "number") return { top: entry, left: 0 };
-    return { top: Number(entry?.top) || 0, left: Number(entry?.left) || 0 };
+    if (typeof entry === "number") return { top: entry, left: 0, inner: [] };
+    return {
+      top: Number(entry?.top) || 0,
+      left: Number(entry?.left) || 0,
+      inner: Array.isArray(entry?.inner) ? entry.inner : [],
+    };
   }
   function isDiffEligibleStatus(status) {
     return status === "modified" || status === "untracked" || status === "clean";
@@ -441,9 +461,10 @@ duomuApp.register(function* (shared) {
     const nextKey = activeDiff ? "diff" : "full";
     const savedTop = scroller ? scroller.scrollTop : 0;
     const savedLeft = prevHScroller ? prevHScroller.scrollLeft : 0;
+    const savedInner = captureInnerScrolls(body);
     if (trackScroll && prevKey && prevKey !== nextKey) {
-      cur.diffScroll ||= { full: { top: 0, left: 0 }, diff: { top: 0, left: 0 } };
-      cur.diffScroll[prevKey] = { top: savedTop, left: savedLeft };
+      cur.diffScroll ||= { full: { top: 0, left: 0, inner: [] }, diff: { top: 0, left: 0, inner: [] } };
+      cur.diffScroll[prevKey] = { top: savedTop, left: savedLeft, inner: savedInner };
     }
     const srcId = prefix + "-code-src";
     const wideHref = prefix === "fv" && typeof shared.feedbackFileLink === "function"
@@ -516,10 +537,12 @@ duomuApp.register(function* (shared) {
     if (preserveScroll) {
       if (scroller) scroller.scrollTop = savedTop;
       if (nextHScroller) nextHScroller.scrollLeft = savedLeft;
+      restoreInnerScrolls(body, savedInner);
     } else if (trackScroll) {
       const target = normalizeDiffScroll(cur.diffScroll?.[nextKey]);
       if (scroller) scroller.scrollTop = target.top;
       if (nextHScroller) nextHScroller.scrollLeft = target.left;
+      restoreInnerScrolls(body, target.inner);
     }
   }
   function probeFileDiff(prefix, cur, seq, { autoOpen = false } = {}) {
