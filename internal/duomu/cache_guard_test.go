@@ -511,3 +511,76 @@ func TestCacheCallHitRateMatchesUsageAndHandlesEmptyInput(t *testing.T) {
 		t.Fatalf("write-only reply hit rate = %v, want 0", got)
 	}
 }
+
+func TestCacheGuardHitRateFluctuationKeepsIncidentIdentityStable(t *testing.T) {
+	start := time.Date(2026, 12, 26, 10, 0, 0, 0, time.Local)
+	current := start
+	sp := newActivityTestSuper(t, start)
+	sp.nowFn = func() time.Time { return current }
+	sp.cacheGuard.owner = func(_ context.Context, _, _ string) (cacheOwner, bool) {
+		return cacheOwner{Role: cacheRoleRouter, Name: routerName}, true
+	}
+
+	seq := int64(0)
+	observe := func(input, read int64) {
+		seq++
+		sp.observeCacheCalls(t.Context(), "", "inst-1", []cacheCallEvent{{
+			Seq: seq, Session: "sess-fluctuate", Input: input, CacheRead: read,
+		}})
+	}
+
+	for i := 0; i < cacheGuardWindow; i++ {
+		observe(90, 10) // 10%
+	}
+	first := sp.resourceAlertViews(current)
+	if len(first) != 1 {
+		t.Fatalf("initial alerts = %+v, want 1", first)
+	}
+	if !strings.Contains(first[0].Summary, "10%") {
+		t.Fatalf("initial summary = %q, want 10%%", first[0].Summary)
+	}
+
+	// Subsequent low calls with +/-1% or larger live hit-rate fluctuations within
+	// the same ongoing incident must keep ID/MachineID/Kind/Severity/Since/DismissID
+	// stable while updating only the displayed Summary percentage.
+	for _, sample := range [][3]int64{{89, 11, 11}, {91, 9, 9}, {58, 42, 42}} {
+		current = current.Add(15 * time.Second)
+		observe(sample[0], sample[1])
+		got := sp.resourceAlertViews(current)
+		if len(got) != 1 {
+			t.Fatalf("alerts after %d%% sample = %+v, want 1", sample[2], got)
+		}
+		if got[0].ID != first[0].ID ||
+			got[0].MachineID != first[0].MachineID ||
+			got[0].Kind != first[0].Kind ||
+			got[0].Severity != first[0].Severity ||
+			!got[0].Since.Equal(first[0].Since) ||
+			got[0].DismissID != first[0].DismissID {
+			t.Fatalf("incident identity drifted on %d%% fluctuation: first=%+v got=%+v", sample[2], first[0], got[0])
+		}
+		wantPct := fmt.Sprintf("%d%%", sample[2])
+		if !strings.Contains(got[0].Summary, wantPct) {
+			t.Fatalf("summary = %q, want live percentage %s", got[0].Summary, wantPct)
+		}
+	}
+
+	// Recovery clears the incident; a later low streak starts a new generation
+	// with a distinct Since and DismissID so old snoozes/dismissals never mask it.
+	current = current.Add(30 * time.Second)
+	observe(2, 198) // 99% healthy
+	if views := sp.resourceAlertViews(current); len(views) != 0 {
+		t.Fatalf("alerts after recovery = %+v, want none", views)
+	}
+
+	current = current.Add(2 * time.Minute)
+	for i := 0; i < cacheGuardWindow; i++ {
+		observe(89, 11)
+	}
+	retriggered := sp.resourceAlertViews(current)
+	if len(retriggered) != 1 {
+		t.Fatalf("alerts after re-trigger = %+v, want 1", retriggered)
+	}
+	if retriggered[0].Since.Equal(first[0].Since) || retriggered[0].DismissID == first[0].DismissID {
+		t.Fatalf("re-triggered incident reused old generation: first=%+v retriggered=%+v", first[0], retriggered[0])
+	}
+}

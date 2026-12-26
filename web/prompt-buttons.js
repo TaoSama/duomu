@@ -96,13 +96,53 @@
       || (!!meta.liveTpl?.label && l === String(meta.liveTpl.label).trim());
   }
 
+  const cloneField = (f) => ({ ...f, ...(Array.isArray(f?.options) ? { options: [...f.options] } : {}) });
+
+  function mergeLocalizedField(rawF, enF, zhF) {
+    const type = rawF.type === "textarea" || rawF.type === "select" ? rawF.type : "text";
+    const out = { name: enF.name, type, optional: Boolean(rawF.optional) };
+    const defRaw = String(rawF.default || "").trim();
+    if (type === "select") {
+      const rawOpts = Array.isArray(rawF.options) ? rawF.options.map((o) => String(o || "").trim()).filter(Boolean) : [];
+      const zhOpts = zhF?.type === "select" && Array.isArray(zhF.options) ? zhF.options : [];
+      const enOpts = enF.type === "select" && Array.isArray(enF.options) ? enF.options : [];
+      if (rawOpts.length && zhOpts.length && zhOpts.length === enOpts.length && rawOpts.every((o) => zhOpts.includes(o))) {
+        out.options = rawOpts.map((o) => enOpts[zhOpts.indexOf(o)]);
+        const defIdx = zhOpts.indexOf(defRaw);
+        out.default = defIdx >= 0 ? enOpts[defIdx] : defRaw;
+      } else {
+        out.options = rawOpts;
+        out.default = defRaw;
+      }
+    } else if (defRaw) {
+      out.default = zhF?.default && enF.default && defRaw === zhF.default ? enF.default : defRaw;
+    }
+    return out;
+  }
+
+  function mergeLocalizedFields(savedFields, enFields, zhFields) {
+    const saved = Array.isArray(savedFields) ? savedFields : [];
+    if (!saved.length) return enFields.map(cloneField);
+    const byName = new Map(saved.map((f) => [String(f?.name || "").trim(), f]));
+    const sameLen = saved.length === enFields.length;
+    return enFields.map((enF, i) => {
+      const zhF = zhFields?.[i];
+      const rawF = (zhF?.name && byName.get(zhF.name)) || byName.get(enF.name) || (sameLen ? saved[i] : null);
+      return rawF ? mergeLocalizedField(rawF, enF, zhF) : cloneField(enF);
+    });
+  }
+
   function displayFields(it) {
     if (!it) return [];
     const isEn = !!window.DuomuI18n?.isEn?.();
     const def = it.builtin_id ? defaultById.get(it.builtin_id) : null;
-    if (isEn && def?.fields_en && it.prompt === def.prompt) return def.fields_en;
+    if (isEn && def?.fields_en && it.prompt === def.prompt) {
+      return mergeLocalizedFields(it.fields, def.fields_en, def.fields);
+    }
     const meta = starterMeta(it);
-    if (isEn && meta?.stEn?.fields_en && matchesStarterPrompt(it, meta)) return meta.stEn.fields_en;
+    if (isEn && meta?.stEn?.fields_en && matchesStarterPrompt(it, meta)) {
+      return mergeLocalizedFields(it.fields, meta.stEn.fields_en, meta.stEn.fields_zh || meta.liveTpl?.fields);
+    }
     return it.fields || [];
   }
 

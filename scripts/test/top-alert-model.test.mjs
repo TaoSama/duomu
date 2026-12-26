@@ -288,3 +288,59 @@ test("R3 P1#1: per-domain isLiveAlerts and isLiveFallback reconcile independentl
   });
   assert.deepEqual(Object.keys(clearedFb.nextMap), []);
 });
+
+test("cache_low timed snoozes (15m/1h/today) survive live hit-rate fluctuations while change/escalation/new-since still restore", () => {
+  const M = loadModel();
+  const now = 1_766_500_000_000;
+  const since1 = "2026-12-26T02:00:00.000Z";
+  const since2 = "2026-12-26T02:30:00.000Z";
+  const makeCacheAlert = (pct, since = since1, severity = "warn") => M.buildItems({
+    resourceAlerts: [{
+      id: "cache:hub:sess-1",
+      dismiss_id: "dismiss-1",
+      machine_id: "hub",
+      kind: "cache_low",
+      severity,
+      summary: `Router 会话 sess-1 提示词缓存命中率 ${pct}%，连续 20 次低于 80%`,
+      reason: "hub；建议手动检查网关或账号",
+      since,
+    }],
+    nowMs: now,
+  })[0];
+
+  const initial = makeCacheAlert(10);
+  const plusOne = makeCacheAlert(11);
+  const minusOne = makeCacheAlert(9);
+
+  assert.equal(initial.baseSignature, plusOne.baseSignature, "timed snooze signature must ignore volatile summary percentage");
+  assert.equal(initial.baseSignature, minusOne.baseSignature);
+  assert.notEqual(initial.signature, plusOne.signature, "until-change signature still tracks summary updates");
+
+  for (const mode of ["15m", "1h", "today"]) {
+    const map = M.snoozeItem({}, initial, mode, now);
+    const afterPlusOne = M.reconcileSnoozed([plusOne], map, now + 10_000);
+    assert.equal(afterPlusOne.visible.length, 0, `${mode} snooze must not pop back on +1% hit-rate change`);
+    assert.equal(afterPlusOne.snoozed.length, 1);
+
+    const afterMinusOne = M.reconcileSnoozed([minusOne], afterPlusOne.nextMap, now + 20_000);
+    assert.equal(afterMinusOne.visible.length, 0, `${mode} snooze must not pop back on -1% hit-rate change`);
+    assert.equal(afterMinusOne.snoozed.length, 1);
+
+    // New incident generation (new since) restores immediately.
+    const newIncident = makeCacheAlert(11, since2);
+    const afterNewIncident = M.reconcileSnoozed([newIncident], afterMinusOne.nextMap, now + 30_000);
+    assert.equal(afterNewIncident.visible.length, 1, `${mode} snooze must restore on a new incident (new since)`);
+    assert.equal(afterNewIncident.snoozed.length, 0);
+
+    // Severity escalation restores immediately.
+    const escalated = makeCacheAlert(11, since1, "danger");
+    const afterEscalation = M.reconcileSnoozed([escalated], afterMinusOne.nextMap, now + 30_000);
+    assert.equal(afterEscalation.visible.length, 1, `${mode} snooze must restore on severity escalation`);
+  }
+
+  // "change" mode still restores when summary percentage changes.
+  const changeMap = M.snoozeItem({}, initial, "change", now);
+  const afterChange = M.reconcileSnoozed([plusOne], changeMap, now + 10_000);
+  assert.equal(afterChange.visible.length, 1, "until-status-changes mode must still restore on summary change");
+  assert.equal(afterChange.snoozed.length, 0);
+});

@@ -301,3 +301,102 @@ test("prompt-buttons Feishu preview renders AI footer toggle for self-send chats
   assert.match(src, /const includeFooter = !larkConvNoFooter\(conv\) && run\.larkAiFooter !== false;/);
   assert.match(src, /const payload = \{ id: conv\.id, text: run\.reply, ai_footer: includeFooter \};/);
 });
+
+test("displayFields preserves saved user parameter edits in English and across zh/en switches", () => {
+  const win = { DuomuI18n: { isEn: () => true } };
+  runInNewContext(read("web/prompt-buttons-presets.js"), { window: win });
+  runInNewContext(read("web/prompt-buttons.js"), { window: win });
+  const m = win.duomuPromptButtons;
+
+  // 1. Built-in "plan": user sets custom default, converts field 0 to select, and unchecks optional on field 1
+  //    (Go omitempty drops optional:false on wire).
+  const planDef = m.DEFAULT_PRESETS.find((p) => p.id === "plan");
+  m.applyConfig({
+    revision: 11,
+    items: [
+      {
+        ...planDef,
+        fields: [
+          { name: "目标", type: "select", options: ["Auth", "Billing"], default: "Billing", optional: true },
+          { name: "范围或约束", type: "textarea", default: "No breaking changes" },
+        ],
+      },
+      {
+        id: "pb_multi_1",
+        starter_id: "pro-multi-translate",
+        builtin: false,
+        enabled: true,
+        rank: 1010,
+        label: "多语种精翻",
+        label_en: "Multi-language translate",
+        icon: "globe",
+        tone: "language",
+        mode: "preview",
+        mounts: { dock: "none", selection: true, selection_in: ["chat", "doc", "file", "inbox"] },
+        prompt: m.STARTER_EN["pro-multi-translate"].prompt_zh,
+        fields: [
+          { name: "目标语言", type: "select", options: ["英文", "简体中文", "日文", "韩文", "法文", "德文"], default: "日文" },
+          { name: "风格", type: "select", options: ["自然专业", "简明口语", "正式书面"], default: "正式书面", optional: true },
+        ],
+      },
+      {
+        id: "pb_multi_custom",
+        starter_id: "pro-multi-translate",
+        builtin: false,
+        enabled: true,
+        rank: 1020,
+        label: "多语种精翻",
+        label_en: "Multi-language translate",
+        icon: "globe",
+        tone: "language",
+        mode: "preview",
+        mounts: { dock: "none", selection: true, selection_in: ["chat", "doc", "file", "inbox"] },
+        prompt: m.STARTER_EN["pro-multi-translate"].prompt_zh,
+        fields: [
+          { name: "目标语言", type: "select", options: ["English", "Spanish", "German"], default: "Spanish" },
+          { name: "风格", type: "text", default: "Academic" },
+        ],
+      },
+    ],
+  });
+
+  // In EN: localized field names + preserved user type/options/default/optional.
+  const enPlanFields = JSON.parse(JSON.stringify(m.fieldsOf("plan")));
+  assert.deepEqual(enPlanFields, [
+    { name: "Goal", type: "select", options: ["Auth", "Billing"], default: "Billing", optional: true },
+    { name: "Scope or constraints", type: "textarea", default: "No breaking changes", optional: false },
+  ]);
+
+  // Starter with default Chinese options + user-changed defaults/optional localizes options and maps selected defaults.
+  const enMultiFields = JSON.parse(JSON.stringify(m.fieldsOf("pb_multi_1")));
+  assert.deepEqual(enMultiFields, [
+    { name: "Target language", type: "select", options: ["English", "Simplified Chinese", "Japanese", "Korean", "French", "German"], default: "Japanese", optional: false },
+    { name: "Style", type: "select", options: ["Natural & professional", "Concise & conversational", "Formal written"], default: "Formal written", optional: true },
+  ]);
+
+  // Starter with customized options and changed field type keeps exact custom options/type/default while localizing names.
+  const enMultiCustomFields = JSON.parse(JSON.stringify(m.fieldsOf("pb_multi_custom")));
+  assert.deepEqual(enMultiCustomFields, [
+    { name: "Target language", type: "select", options: ["English", "Spanish", "German"], default: "Spanish", optional: false },
+    { name: "Style", type: "text", default: "Academic", optional: false },
+  ]);
+
+  // Switch to ZH: raw persisted fields remain intact with Chinese names.
+  win.DuomuI18n.isEn = () => false;
+  assert.deepEqual(Array.from(m.fieldsOf("plan"), (f) => [f.name, f.type, f.default, Boolean(f.optional)]), [
+    ["目标", "select", "Billing", true],
+    ["范围或约束", "textarea", "No breaking changes", false],
+  ]);
+  assert.equal(m.fieldsOf("pb_multi_1")[0].default, "日文");
+  assert.equal(m.fieldsOf("pb_multi_1")[1].default, "正式书面");
+  assert.equal(m.fieldsOf("pb_multi_1")[1].optional, true);
+  assert.deepEqual(Array.from(m.fieldsOf("pb_multi_custom")[0].options), ["English", "Spanish", "German"]);
+  assert.equal(m.fieldsOf("pb_multi_custom")[1].type, "text");
+  assert.equal(m.fieldsOf("pb_multi_custom")[1].default, "Academic");
+
+  // Switch back to EN: still preserved.
+  win.DuomuI18n.isEn = () => true;
+  assert.equal(m.fieldsOf("plan")[1].optional, false);
+  assert.equal(m.fieldsOf("plan")[1].default, "No breaking changes");
+  assert.equal(m.fieldsOf("pb_multi_1")[0].default, "Japanese");
+});

@@ -504,19 +504,24 @@
         const shownCanon = canonicalFields(orig.fields.shown);
         if (JSON.stringify(curCanon) === JSON.stringify(shownCanon)) {
           payload.fields = orig.fields.raw;
-        } else if (curCanon.length === orig.fields.raw.length && curCanon.every((f, i) => f.name === shownCanon[i]?.name)) {
-          payload.fields = curCanon.map((f, i) => {
-            const rawF = orig.fields.raw[i];
-            const shownF = shownCanon[i];
-            const mapped = { ...f, name: rawF.name };
-            if (f.type === "select" && rawF.type === "select" && Array.isArray(rawF.options) &&
-                JSON.stringify(f.options) === JSON.stringify(shownF.options)) {
-              mapped.options = [...rawF.options];
-              const idx = shownF.options.indexOf(f.default);
-              if (idx >= 0 && rawF.options[idx]) mapped.default = rawF.options[idx];
-            }
-            return mapped;
-          });
+        } else {
+          const rawNames = extractFieldNames(orig.prompt.raw);
+          const rawByName = new Map((orig.fields.raw || []).map((f) => [f.name, f]));
+          if (rawNames.length && curCanon.length >= rawNames.length && rawNames.every((_, i) => curCanon[i]?.name === shownCanon[i]?.name)) {
+            payload.fields = rawNames.map((rawName, i) => {
+              const f = curCanon[i];
+              const rawF = rawByName.get(rawName) || orig.fields.raw[i];
+              const shownF = shownCanon[i];
+              const mapped = { ...f, name: rawName };
+              if (f.type === "select" && rawF?.type === "select" && Array.isArray(rawF.options) &&
+                  JSON.stringify(f.options) === JSON.stringify(shownF.options)) {
+                mapped.options = [...rawF.options];
+                const idx = shownF.options.indexOf(f.default);
+                if (idx >= 0 && rawF.options[idx]) mapped.default = rawF.options[idx];
+              }
+              return mapped;
+            });
+          }
         }
       }
     }

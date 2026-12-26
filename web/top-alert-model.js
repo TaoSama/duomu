@@ -107,7 +107,6 @@
       alert.kind || "",
       alert.machine_id || "",
       sev,
-      alert.summary || "",
       alert.since || "",
     ]);
   }
