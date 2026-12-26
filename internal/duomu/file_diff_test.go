@@ -442,11 +442,19 @@ func TestFileDiffSymlinksWorktreesNestedReposGitlinkAndConflicts(t *testing.T) {
 	runDiffTestGit(t, conflictRepo, "checkout", "-q", "-")
 	writeDiffTestFile(t, cFile, []byte("main\n"))
 	runDiffTestGit(t, conflictRepo, "commit", "-qam", "main")
-	// Trigger merge conflict (ignore non-zero exit).
+	// Trigger merge conflict (ignore non-zero exit from conflict, but verify unmerged stages exist).
 	cmd := exec.Command("git", "merge", "side")
 	cmd.Dir = conflictRepo
-	cmd.Env = worktreeGitEnv()
+	cmd.Env = append(worktreeGitEnv(),
+		"GIT_AUTHOR_NAME=Tester",
+		"GIT_AUTHOR_EMAIL=tester@example.com",
+		"GIT_COMMITTER_NAME=Tester",
+		"GIT_COMMITTER_EMAIL=tester@example.com",
+	)
 	_ = cmd.Run()
+	if unmerged := runDiffTestGit(t, conflictRepo, "ls-files", "--unmerged"); unmerged == "" {
+		t.Fatalf("expected unmerged conflict stages for c.txt after git merge side")
+	}
 	if res := callFileDiff(t, s, cFile); res.Status != "not_repo" {
 		t.Fatalf("conflicted file must return not_repo, got %+v", res)
 	}
