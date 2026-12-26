@@ -3,7 +3,9 @@ package duomu
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -35,14 +37,18 @@ func (h *extHost) larkAccountID() string {
 	return ""
 }
 
-func (h *extHost) doLarkInboxAction(ctx context.Context, name string, args map[string]any, c *draftContinuation, draftMachine string) (*actionOut, error) {
+func (h *extHost) doLarkInboxAction(ctx context.Context, name string, args map[string]any, c *draftContinuation, scope *extCallerScope) (*actionOut, error) {
+	draftMachine := ""
+	if scope != nil {
+		draftMachine = scope.draftMachine
+	}
 	switch name {
 	case larkActionListChats:
 		return h.listLarkChats(args)
 	case larkActionSearchMessages:
 		return h.searchLarkMessages(ctx, args)
 	case larkActionDraftMessage:
-		return h.draftLarkMessage(ctx, args, c, draftMachine)
+		return h.draftLarkMessage(ctx, args, c, scope, draftMachine)
 	case larkActionGetDraft:
 		return h.getLarkDraft(args, draftMachine)
 	default:
@@ -115,7 +121,7 @@ func (h *extHost) searchLarkMessages(ctx context.Context, args map[string]any) (
 	return larkActionJSON(map[string]any{"messages": out, "count": len(out), "scope": "collie_inbox"})
 }
 
-func (h *extHost) draftLarkMessage(ctx context.Context, args map[string]any, c *draftContinuation, draftMachine string) (*actionOut, error) {
+func (h *extHost) draftLarkMessage(ctx context.Context, args map[string]any, c *draftContinuation, scope *extCallerScope, draftMachine string) (*actionOut, error) {
 	chat := strings.TrimSpace(actionString(args, "chat"))
 	if chat == "" {
 		return nil, extproto.Errorf(extproto.ErrInvalidParams, "chat 不能为空")
@@ -123,11 +129,17 @@ func (h *extHost) draftLarkMessage(ctx context.Context, args map[string]any, c *
 	if run := h.run(larkxID); run == nil || !run.running() {
 		return nil, extproto.Errorf(extproto.ErrNotReady, "飞书扩展没在运行，无法起草")
 	}
-	d, status, err := h.s.startInboxDraft(ctx, inboxDraftRequest{ID: convID(larkxID, chat), action: true, continuation: c, draftMachine: draftMachine,
+	d, status, err := h.s.startInboxDraft(ctx, inboxDraftRequest{ID: convID(larkxID, chat), action: true, continuation: c, callerScope: scope, draftMachine: draftMachine,
 		Hint: actionString(args, "hint"), Tone: actionString(args, "tone"), CurrentDraft: actionString(args, "current_draft")})
 	if err != nil {
+		var pe *extproto.Error
+		if errors.As(err, &pe) {
+			return nil, pe
+		}
 		code := errRefused
-		if status >= 400 && status < 500 {
+		if status == http.StatusForbidden {
+			code = errScopeRefused
+		} else if status >= 400 && status < 500 {
 			code = extproto.ErrInvalidParams
 		}
 		return nil, extproto.Errorf(code, "%v", err)

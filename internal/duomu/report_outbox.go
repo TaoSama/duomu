@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"math/rand/v2"
 	"net/http"
@@ -19,12 +20,11 @@ import (
 )
 
 const (
-	reportOutboxScanInterval       = 5 * time.Second
-	reportOutboxBackoffBase        = time.Second
-	reportOutboxBackoffMax         = 5 * time.Minute
-	reportOutboxEmptyCacheSettle   = 2 * time.Second
-	reportOutboxEndedCleanupGrace  = 10 * time.Minute
-	reportOutboxOrphanCleanupGrace = 24 * time.Hour
+	reportOutboxScanInterval      = 5 * time.Second
+	reportOutboxBackoffBase       = time.Second
+	reportOutboxBackoffMax        = 5 * time.Minute
+	reportOutboxEmptyCacheSettle  = 2 * time.Second
+	reportOutboxEndedCleanupGrace = 10 * time.Minute
 )
 
 type isolatedWorkerLiveness uint8
@@ -273,16 +273,17 @@ func (s *reportOutboxSender) drainSingleInstance(ctx context.Context, instance s
 }
 
 type reportOutboxService struct {
-	dir            string
-	store          *reportOutboxStore
-	target         func() (base, token string, err error)
-	now            func() time.Time
-	workerStatus   func(instanceID string) (isolatedWorkerLiveness, time.Time)
-	onIsolatedOpen func(instanceID string)
-	mu             sync.Mutex
-	cleanEmpty     map[string]isolatedOutboxSig
-	wake           chan struct{}
-	done           chan struct{}
+	dir                   string
+	store                 *reportOutboxStore
+	target                func() (base, token string, err error)
+	now                   func() time.Time
+	workerStatus          func(instanceID string) (isolatedWorkerLiveness, time.Time)
+	onIsolatedOpen        func(instanceID string)
+	beforeIsolatedReclaim func(instanceID string)
+	mu                    sync.Mutex
+	cleanEmpty            map[string]isolatedOutboxSig
+	wake                  chan struct{}
+	done                  chan struct{}
 }
 
 func newReportOutboxService() (*reportOutboxService, error) {
@@ -313,10 +314,10 @@ func (sp *Super) isolatedWorkerLiveness(instanceID string) (isolatedWorkerLivene
 	defer sp.mu.Unlock()
 	for _, w := range sp.st.Workers {
 		if w != nil && w.InstanceID == instanceID {
-			if !w.Ended {
+			if !w.Ended || w.launching || w.stopping || w.launchCleanupPending() || w.BotAgentRetiring {
 				return isolatedWorkerActive, time.Time{}
 			}
-			return isolatedWorkerEnded, w.EndedAt
+			return isolatedWorkerEnded, w.retentionStart()
 		}
 	}
 	return isolatedWorkerUnknown, time.Time{}
@@ -336,25 +337,24 @@ func (s *reportOutboxService) isolatedStatus(instanceID string) (isolatedWorkerL
 	return isolatedWorkerUnknown, time.Time{}
 }
 
+// isolatedCleanupEligible reports whether an isolated worker-home is confirmed
+// ended and past the post-end grace window. Unknown instances (such as remote
+// node scans without hub liveness) are conservatively preserved.
 func (s *reportOutboxService) isolatedCleanupEligible(instanceID string, modTime, now time.Time) bool {
 	status, endedAt := s.isolatedStatus(instanceID)
-	switch status {
-	case isolatedWorkerActive:
+	if status != isolatedWorkerEnded || endedAt.IsZero() {
 		return false
-	case isolatedWorkerEnded:
-		lastActivity := modTime
-		if !endedAt.IsZero() && endedAt.After(lastActivity) {
-			lastActivity = endedAt
-		}
-		return now.Sub(lastActivity) >= reportOutboxEndedCleanupGrace
-	default:
-		return now.Sub(modTime) >= reportOutboxOrphanCleanupGrace
 	}
+	lastActivity := modTime
+	if endedAt.After(lastActivity) {
+		lastActivity = endedAt
+	}
+	return now.Sub(lastActivity) >= reportOutboxEndedCleanupGrace
 }
 
-func isolatedOutboxSidecarsAbsent(dbPath string) bool {
-	_, walErr := os.Stat(dbPath + "-wal")
-	_, shmErr := os.Stat(dbPath + "-shm")
+func workerRootSidecarsAbsent(workerRoot *os.Root) bool {
+	_, walErr := workerRoot.Lstat("report-outbox.db-wal")
+	_, shmErr := workerRoot.Lstat("report-outbox.db-shm")
 	return errors.Is(walErr, os.ErrNotExist) && errors.Is(shmErr, os.ErrNotExist)
 }
 
@@ -434,8 +434,12 @@ func (s *reportOutboxService) scanIsolatedWorkerOutboxes(ctx context.Context, ba
 	if s.dir == "" {
 		return
 	}
-	homesDir := filepath.Join(s.dir, "worker-homes")
-	entries, err := os.ReadDir(homesDir)
+	homesRoot, err := openIsolatedHomesRoot(s.dir)
+	if err != nil {
+		return
+	}
+	defer homesRoot.Close()
+	entries, err := fs.ReadDir(homesRoot.FS(), ".")
 	if err != nil {
 		return
 	}
@@ -445,46 +449,71 @@ func (s *reportOutboxService) scanIsolatedWorkerOutboxes(ctx context.Context, ba
 		if ctx.Err() != nil {
 			return
 		}
-		if !entry.IsDir() || !validInstanceID(entry.Name()) {
+		instanceID := entry.Name()
+		if !validInstanceID(instanceID) {
 			continue
 		}
-		instanceID := entry.Name()
+		entryInfo, lstatErr := homesRoot.Lstat(instanceID)
+		if lstatErr != nil || !entryInfo.IsDir() {
+			continue
+		}
 		seen[instanceID] = struct{}{}
-		workerDir := filepath.Join(homesDir, instanceID)
-		dbPath := filepath.Join(workerDir, "report-outbox.db")
-		dbStat, statErr := os.Stat(dbPath)
+		workerRoot, openErr := homesRoot.OpenRoot(instanceID)
+		if openErr != nil {
+			continue
+		}
+		dbStat, statErr := workerRoot.Lstat("report-outbox.db")
 		if statErr != nil {
+			workerRoot.Close()
 			if errors.Is(statErr, os.ErrNotExist) {
 				s.deleteCleanEmpty(instanceID)
-				if info, infoErr := entry.Info(); infoErr == nil && s.isolatedCleanupEligible(instanceID, info.ModTime(), now) {
-					_ = os.Remove(workerDir) // succeeds only when the directory is empty
+				if s.isolatedCleanupEligible(instanceID, entryInfo.ModTime(), now) {
+					if s.beforeIsolatedReclaim != nil {
+						s.beforeIsolatedReclaim(instanceID)
+					}
+					s.reclaimIsolatedWorkerOutbox(homesRoot, instanceID, now)
 				}
 			}
 			continue
 		}
-		sidecarsAbsent := isolatedOutboxSidecarsAbsent(dbPath)
+		if !dbStat.Mode().IsRegular() {
+			workerRoot.Close()
+			continue
+		}
+		sidecarsAbsent := workerRootSidecarsAbsent(workerRoot)
 		cleanupReady := sidecarsAbsent && s.isolatedCleanupEligible(instanceID, dbStat.ModTime(), now)
 		if !force && sidecarsAbsent && !cleanupReady {
 			if cached, ok := s.getCleanEmpty(instanceID); ok && cached.size == dbStat.Size() && cached.modTime.Equal(dbStat.ModTime()) {
+				workerRoot.Close()
 				continue
 			}
 		}
 		if s.onIsolatedOpen != nil {
 			s.onIsolatedOpen(instanceID)
 		}
-		wStore, ready, err := openExistingReportOutboxStore(workerDir)
-		if err != nil {
-			log.Printf("report outbox (%s): %v", instanceID, err)
+		dbPath := filepath.Join(s.dir, "worker-homes", instanceID, "report-outbox.db")
+		probeState, probeErr := probeReportOutboxDB(dbPath, sidecarsAbsent)
+		if probeErr != nil {
+			workerRoot.Close()
+			log.Printf("report outbox (%s): %v", instanceID, probeErr)
 			continue
 		}
-		if !ready {
+		switch probeState {
+		case reportOutboxProbeMissing:
+			workerRoot.Close()
+			s.deleteCleanEmpty(instanceID)
 			continue
-		}
-		hasRows, rowErr := wStore.hasAnyRows()
-		if rowErr != nil {
-			log.Printf("report outbox (%s): %v", instanceID, rowErr)
-			hasRows = true
-		} else if hasRows {
+		case reportOutboxProbeHasRows:
+			wStore, ready, openErr := openExistingReportOutboxStoreRW(dbPath)
+			if openErr != nil {
+				workerRoot.Close()
+				log.Printf("report outbox (%s): %v", instanceID, openErr)
+				continue
+			}
+			if !ready {
+				workerRoot.Close()
+				continue
+			}
 			wSender, serr := newReportOutboxSender(wStore, base, token)
 			if serr == nil {
 				wSender.scope = reportOutboxBoundScope
@@ -493,34 +522,30 @@ func (s *reportOutboxService) scanIsolatedWorkerOutboxes(ctx context.Context, ba
 					log.Printf("report outbox (%s): %v", instanceID, derr)
 				}
 			}
-			if rem, err := wStore.hasAnyRows(); err != nil {
-				hasRows = true
-			} else {
-				hasRows = rem
+			if err := wStore.close(); err != nil {
+				workerRoot.Close()
+				log.Printf("report outbox (%s) close: %v", instanceID, err)
+				continue
 			}
-		}
-		// A CLI may already be writing through its own connection, even if
-		// this scan found no rows. Close first and only cache or reclaim once
-		// WAL/SHM sidecars are gone and the grace window has elapsed.
-		if err := wStore.close(); err != nil {
-			log.Printf("report outbox (%s) close: %v", instanceID, err)
+			// Never reclaim in the same scan that just drained rows; let the
+			// freshly-emptied DB settle and wait for a later scan past grace.
+			workerRoot.Close()
+			s.deleteCleanEmpty(instanceID)
 			continue
+		case reportOutboxProbeEmpty, reportOutboxProbeNoTable:
 		}
-		if hasRows {
+		afterStat, afterErr := workerRoot.Lstat("report-outbox.db")
+		sidecarsAfter := workerRootSidecarsAbsent(workerRoot)
+		workerRoot.Close()
+		if afterErr != nil || !afterStat.Mode().IsRegular() || !sidecarsAfter {
 			s.deleteCleanEmpty(instanceID)
 			continue
 		}
-		afterStat, afterErr := os.Stat(dbPath)
-		if afterErr != nil || !isolatedOutboxSidecarsAbsent(dbPath) {
-			s.deleteCleanEmpty(instanceID)
-			continue
-		}
-		unchanged := afterStat.Size() == dbStat.Size() && afterStat.ModTime().Equal(dbStat.ModTime())
-		if unchanged && s.isolatedCleanupEligible(instanceID, afterStat.ModTime(), now) {
-			if err := os.Remove(dbPath); err == nil || errors.Is(err, os.ErrNotExist) {
-				_ = os.Remove(workerDir) // best-effort; preserves non-empty directories
-				s.deleteCleanEmpty(instanceID)
+		if s.isolatedCleanupEligible(instanceID, afterStat.ModTime(), now) {
+			if s.beforeIsolatedReclaim != nil {
+				s.beforeIsolatedReclaim(instanceID)
 			}
+			s.reclaimIsolatedWorkerOutbox(homesRoot, instanceID, now)
 			continue
 		}
 		if now.Sub(afterStat.ModTime()) >= reportOutboxEmptyCacheSettle {
@@ -530,6 +555,85 @@ func (s *reportOutboxService) scanIsolatedWorkerOutboxes(ctx context.Context, ba
 		}
 	}
 	s.pruneCleanEmpty(seen)
+}
+
+// reclaimIsolatedWorkerOutbox deletes an empty or tableless outbox database and
+// its empty worker-home directory while holding the shared cross-process GC
+// lock and re-verifying liveness, anchored paths, sidecars, and empty state.
+func (s *reportOutboxService) reclaimIsolatedWorkerOutbox(homesRoot *os.Root, instanceID string, now time.Time) bool {
+	unlock, locked, err := tryLockIsolatedOutboxGC(homesRoot)
+	if err != nil {
+		log.Printf("report outbox (%s) gc lock: %v", instanceID, err)
+		return false
+	}
+	if !locked {
+		return false
+	}
+	defer func() {
+		if uerr := unlock(); uerr != nil {
+			log.Printf("report outbox (%s) gc unlock: %v", instanceID, uerr)
+		}
+	}()
+
+	entryInfo, err := homesRoot.Lstat(instanceID)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			s.deleteCleanEmpty(instanceID)
+		}
+		return false
+	}
+	if !entryInfo.IsDir() {
+		return false
+	}
+	workerRoot, err := homesRoot.OpenRoot(instanceID)
+	if err != nil {
+		return false
+	}
+	dbInfo, dbStatErr := workerRoot.Lstat("report-outbox.db")
+	if errors.Is(dbStatErr, os.ErrNotExist) {
+		sidecarsAbsent := workerRootSidecarsAbsent(workerRoot)
+		workerRoot.Close()
+		if !sidecarsAbsent || !s.isolatedCleanupEligible(instanceID, entryInfo.ModTime(), now) {
+			return false
+		}
+		if err := homesRoot.Remove(instanceID); err == nil || errors.Is(err, os.ErrNotExist) {
+			s.deleteCleanEmpty(instanceID)
+			return true
+		}
+		return false
+	}
+	if dbStatErr != nil || !dbInfo.Mode().IsRegular() {
+		workerRoot.Close()
+		return false
+	}
+	if !s.isolatedCleanupEligible(instanceID, dbInfo.ModTime(), now) || !workerRootSidecarsAbsent(workerRoot) {
+		workerRoot.Close()
+		s.deleteCleanEmpty(instanceID)
+		return false
+	}
+	dbPath := filepath.Join(s.dir, "worker-homes", instanceID, "report-outbox.db")
+	probeState, probeErr := probeReportOutboxDB(dbPath, true)
+	if probeErr != nil || (probeState != reportOutboxProbeEmpty && probeState != reportOutboxProbeNoTable && probeState != reportOutboxProbeMissing) {
+		workerRoot.Close()
+		s.deleteCleanEmpty(instanceID)
+		return false
+	}
+	afterInfo, afterErr := workerRoot.Lstat("report-outbox.db")
+	if afterErr != nil || !afterInfo.Mode().IsRegular() || !workerRootSidecarsAbsent(workerRoot) ||
+		!os.SameFile(dbInfo, afterInfo) || afterInfo.Size() != dbInfo.Size() || !afterInfo.ModTime().Equal(dbInfo.ModTime()) ||
+		!s.isolatedCleanupEligible(instanceID, afterInfo.ModTime(), now) {
+		workerRoot.Close()
+		s.deleteCleanEmpty(instanceID)
+		return false
+	}
+	if err := workerRoot.Remove("report-outbox.db"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		workerRoot.Close()
+		return false
+	}
+	workerRoot.Close()
+	_ = homesRoot.Remove(instanceID) // best-effort; preserves non-empty directories
+	s.deleteCleanEmpty(instanceID)
+	return true
 }
 
 func (s *reportOutboxService) run(ctx context.Context) {

@@ -42,7 +42,9 @@ const (
 type extCallerScope struct {
 	Tier                   callerTier
 	Who                    string
+	WorkerInstance         string
 	IsWorker               bool
+	Restricted             bool
 	External               bool // matches paneCaller(r, pane, true)
 	HasNonOwnerLarkRequest bool
 	draftMachine           string
@@ -263,9 +265,11 @@ func (sp *Super) workerCallerScopeLocked(w *Worker) extCallerScope {
 	}
 	extWrite := sp.workerOnExternalLocked(w, true)
 	sc := extCallerScope{
-		Who:      w.Name,
-		IsWorker: true,
-		External: extWrite,
+		Who:            w.Name,
+		WorkerInstance: w.InstanceID,
+		IsWorker:       true,
+		Restricted:     w.Restricted,
+		External:       extWrite,
 	}
 	hasExtContext := w.Restricted || w.Conv != "" || w.LarkRequestTrigger != "" || w.DraftTrigger != "" ||
 		strings.HasPrefix(w.Thread, extThreadPrefix) || strings.HasPrefix(w.Thread, draftThreadPrefix)
@@ -499,19 +503,8 @@ func (h *extHost) checkExtActionScope(id, name string, args map[string]any, scop
 		if err != nil {
 			return fmt.Errorf("读取草稿 %s: %w", draftID, err)
 		}
-		if d == nil || d.continuation == nil || scope.Who == "" ||
-			d.continuation.Target != scope.Who ||
-			!scope.AllowedConvs[d.Conv] ||
-			!scope.AllowedThreads[d.continuation.Thread] ||
-			(!scope.IsWorker && (d.continuation.Request == nil || !scope.AllowedTriggers[d.continuation.Request.ID])) {
-			return extproto.Errorf(errScopeRefused, "外部或受限会话不能读取不属于当前会话的草稿 %s.%s", id, name)
-		}
-		if scope.Tier == callerTierScopedExt && h.store != nil {
-			if c, ok := h.store.conv(d.Conv); ok {
-				if ep, hasEpoch := scope.PublicEpochs[d.Conv]; hasEpoch && (!c.larkPublic() || c.LarkPublicEpoch != ep) {
-					return extproto.Errorf(errScopeRefused, "当前公开会话授权已变更，拒绝执行 %s.%s", id, name)
-				}
-			}
+		if err := h.checkScopedGetDraft(id, name, d, scope); err != nil {
+			return err
 		}
 		return nil
 	case larkActionDraftMessage:
@@ -523,6 +516,13 @@ func (h *extHost) checkExtActionScope(id, name string, args map[string]any, scop
 			cid := convID(larkxID, chat)
 			if !scope.AllowedConvs[cid] {
 				return extproto.Errorf(errScopeRefused, "外部或受限会话不能跨会话执行 %s.%s", id, name)
+			}
+			if scope.Tier == callerTierScopedExt && h.store != nil {
+				if c, ok := h.store.conv(cid); ok {
+					if ep, hasEpoch := scope.PublicEpochs[cid]; hasEpoch && (!c.larkPublic() || c.LarkPublicEpoch != ep) {
+						return extproto.Errorf(errScopeRefused, "当前公开会话授权已变更，拒绝执行 %s.%s", id, name)
+					}
+				}
 			}
 		}
 		return nil
@@ -618,6 +618,80 @@ func (h *extHost) checkExtActionScope(id, name string, args map[string]any, scop
 	default:
 		return nil
 	}
+}
+
+func (h *extHost) checkScopedGetDraft(id, name string, d *inboxDraft, scope extCallerScope) error {
+	if d == nil || d.continuation == nil || d.authScope == nil || scope.Who == "" ||
+		d.continuation.Target != scope.Who {
+		return extproto.Errorf(errScopeRefused, "外部或受限会话不能读取不属于当前会话的草稿 %s.%s", id, name)
+	}
+	auth := d.authScope
+	if scope.IsWorker {
+		if scope.WorkerInstance == "" || auth.WorkerInstance == "" || auth.WorkerInstance != scope.WorkerInstance {
+			return extproto.Errorf(errScopeRefused, "外部或受限会话不能读取不属于当前实例的草稿 %s.%s", id, name)
+		}
+	} else {
+		if auth.WorkerInstance != "" || d.continuation.Request == nil || !scope.AllowedTriggers[d.continuation.Request.ID] {
+			return extproto.Errorf(errScopeRefused, "外部或受限会话不能读取不属于当前回合的草稿 %s.%s", id, name)
+		}
+	}
+	if auth.Conv == "" || auth.Conv != d.Conv || !scope.AllowedConvs[auth.Conv] ||
+		auth.Thread == "" || auth.Thread != d.continuation.Thread || !scope.AllowedThreads[auth.Thread] {
+		return extproto.Errorf(errScopeRefused, "外部或受限会话不能读取不属于当前会话的草稿 %s.%s", id, name)
+	}
+	switch callerTier(auth.CallerTier) {
+	case callerTierScopedExt:
+		if auth.MinTime.IsZero() {
+			return extproto.Errorf(errScopeRefused, "受限草稿缺少有效时间范围证明，拒绝执行 %s.%s", id, name)
+		}
+	case callerTierOwnerExt:
+		if !scope.IsWorker || scope.Restricted || scope.HasNonOwnerLarkRequest {
+			return extproto.Errorf(errScopeRefused, "受限会话不能读取主人权限生成的草稿 %s.%s", id, name)
+		}
+	default:
+		return extproto.Errorf(errScopeRefused, "草稿缺少受限来源证明，拒绝执行 %s.%s", id, name)
+	}
+	if h.store == nil {
+		return extproto.Errorf(errScopeRefused, "无法核验会话实时授权，拒绝执行 %s.%s", id, name)
+	}
+	c, ok := h.store.conv(auth.Conv)
+	if !ok {
+		return extproto.Errorf(errScopeRefused, "目标会话授权已缺失，拒绝执行 %s.%s", id, name)
+	}
+	if auth.HasPublicEpoch {
+		if c.Ext == larkxID && (!c.larkPublic() || c.LarkPublicEpoch != auth.PublicEpoch) {
+			return extproto.Errorf(errScopeRefused, "当前公开会话授权已变更，拒绝执行 %s.%s", id, name)
+		}
+		if c.Ext == larkBotID && (!c.On || c.LarkPublicEpoch != auth.PublicEpoch) {
+			return extproto.Errorf(errScopeRefused, "当前公开会话授权已变更，拒绝执行 %s.%s", id, name)
+		}
+		if ep, hasCurrent := scope.PublicEpochs[auth.Conv]; hasCurrent && ep != auth.PublicEpoch {
+			return extproto.Errorf(errScopeRefused, "当前公开会话授权已变更，拒绝执行 %s.%s", id, name)
+		}
+	} else if ep, hasCurrent := scope.PublicEpochs[auth.Conv]; hasCurrent {
+		if c.Ext == larkxID && (!c.larkPublic() || c.LarkPublicEpoch != ep) {
+			return extproto.Errorf(errScopeRefused, "当前公开会话授权已变更，拒绝执行 %s.%s", id, name)
+		}
+		if callerTier(auth.CallerTier) == callerTierScopedExt {
+			return extproto.Errorf(errScopeRefused, "草稿缺少公开授权代次证明，拒绝执行 %s.%s", id, name)
+		}
+	}
+	if callerTier(auth.CallerTier) == callerTierScopedExt {
+		if c.Ext == larkxID && !c.LarkPublicOpenedAt.IsZero() && auth.MinTime.Before(c.LarkPublicOpenedAt) {
+			return extproto.Errorf(errScopeRefused, "公开会话开放时间已更新，拒绝执行 %s.%s", id, name)
+		}
+		if c.Ext == larkBotID && !c.BotOpenedAt.IsZero() && auth.MinTime.Before(c.BotOpenedAt) {
+			return extproto.Errorf(errScopeRefused, "公开会话开放时间已更新，拒绝执行 %s.%s", id, name)
+		}
+	}
+	roots, threads := h.resolvedAllowedTopics(c, scope)
+	if len(roots) > 0 || len(threads) > 0 {
+		if !auth.TopicLocked || (auth.TopicID == "" && auth.ThreadID == "") ||
+			!topicMatchesSets(auth.TopicID, auth.TopicID, auth.ThreadID, roots, threads) {
+			return extproto.Errorf(errScopeRefused, "话题会话不能读取超出当前话题范围的草稿 %s.%s", id, name)
+		}
+	}
+	return nil
 }
 
 // precheckExtActionMessageTopic enforces the unified topic boundary BEFORE
