@@ -119,7 +119,7 @@ func externalDelivery(t *Trigger) bool {
 
 func isolatedDelivery(t *Trigger, target string) bool {
 	return externalDelivery(t) || t.Source == wbAskSource || t.Source == inboxDraftResultSource ||
-		(target != routerName && t.Source == inboxDraftSource) || workerInitialBrief(t, target)
+		(t.Source == inboxDraftSource && (target != routerName || t.DraftAuthScope != nil)) || workerInitialBrief(t, target)
 }
 
 func watchCoalesceable(t *Trigger, target string) bool {

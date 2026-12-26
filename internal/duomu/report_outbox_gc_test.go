@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -224,14 +225,14 @@ func TestIsolatedOutboxReadOnlyProbeAndTablelessDBRetirement(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(missingPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	state, err := probeReportOutboxDB(missingPath, true)
+	state, _, err := probeReportOutboxDB(missingPath, true)
 	if err != nil || state != reportOutboxProbeMissing {
 		t.Fatalf("probeReportOutboxDB(missing, immutable=true) = (%v, %v), want (Missing, nil)", state, err)
 	}
 	if _, statErr := os.Stat(missingPath); !os.IsNotExist(statErr) {
 		t.Fatalf("read-only immutable probe created missing DB file! stat err=%v", statErr)
 	}
-	state, err = probeReportOutboxDB(missingPath, false)
+	state, _, err = probeReportOutboxDB(missingPath, false)
 	if err != nil || state != reportOutboxProbeMissing {
 		t.Fatalf("probeReportOutboxDB(missing, immutable=false) = (%v, %v), want (Missing, nil)", state, err)
 	}
@@ -764,5 +765,366 @@ func TestIsolatedOutboxAnchoredGCRefusesSymlinks(t *testing.T) {
 	}
 	if _, err := os.Stat(victimDir); err != nil {
 		t.Fatalf("symlink GC touched victim dir: %v", err)
+	}
+}
+
+func TestIsolatedOutboxUpgradeSafetyPreservesLegacyWriters(t *testing.T) {
+	dir := t.TempDir()
+	var statusCode atomic.Int32
+	statusCode.Store(http.StatusOK)
+	var received atomic.Int64
+	srv := newOutboxStatusServer(t, &statusCode, &received)
+
+	baseNow := time.Now().Truncate(time.Second)
+	oldTime := baseNow.Add(-2 * time.Hour)
+
+	// 1. Pre-upgrade worker in Super (OutboxLockProtocol == false) must NOT be deleted.
+	sp := &Super{st: &State{Workers: map[string]*Worker{}}}
+	legacyWorkerID := uuid.NewString()
+	modernWorkerID := uuid.NewString()
+	sp.st.Workers["legacy-w"] = &Worker{Name: "legacy-w", InstanceID: legacyWorkerID, Ended: true, EndedAt: baseNow, OutboxLockProtocol: false}
+	sp.st.Workers["modern-w"] = &Worker{Name: "modern-w", InstanceID: modernWorkerID, Ended: true, EndedAt: baseNow, OutboxLockProtocol: true}
+
+	if st, _ := sp.isolatedWorkerLiveness(legacyWorkerID); st != isolatedWorkerUnknown {
+		t.Fatalf("pre-upgrade worker liveness = %v, want isolatedWorkerUnknown", st)
+	}
+	if st, _ := sp.isolatedWorkerLiveness(modernWorkerID); st != isolatedWorkerEnded {
+		t.Fatalf("post-upgrade worker liveness = %v, want isolatedWorkerEnded", st)
+	}
+
+	legacyDir := filepath.Join(dir, "worker-homes", legacyWorkerID)
+	legacyDB := filepath.Join(legacyDir, "report-outbox.db")
+	st, err := openReportOutboxStore(legacyDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.close()
+	_ = os.Chtimes(legacyDB, oldTime, oldTime)
+
+	// 2. Post-upgrade worker whose DB has PRAGMA user_version=0 (written by an old non-locking CLI binary)
+	//    must ALSO be preserved and cached without repeated opens.
+	legacyCLIDir := filepath.Join(dir, "worker-homes", modernWorkerID)
+	legacyCLIDB := filepath.Join(legacyCLIDir, "report-outbox.db")
+	st2, err := openReportOutboxStore(legacyCLIDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st2.db.Exec(`PRAGMA user_version = 0`); err != nil {
+		_ = st2.close()
+		t.Fatal(err)
+	}
+	_ = st2.close()
+	_ = os.Chtimes(legacyCLIDB, oldTime, oldTime)
+
+	service, err := newReportOutboxServiceIn(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.store.close() })
+	now := baseNow.Add(2 * time.Hour)
+	service.now = func() time.Time { return now }
+	service.target = func() (string, string, error) { return srv.URL, "hub-token", nil }
+	service.workerStatus = sp.isolatedWorkerLiveness
+	var opens atomic.Int64
+	service.onIsolatedOpen = func(id string) {
+		if id == legacyWorkerID || id == modernWorkerID {
+			opens.Add(1)
+		}
+	}
+
+	service.scanIsolatedWorkerOutboxes(t.Context(), srv.URL, "hub-token", false)
+	if opens.Load() != 2 {
+		t.Fatalf("initial opens=%d, want 2", opens.Load())
+	}
+	for range 5 {
+		now = now.Add(reportOutboxScanInterval)
+		service.scanIsolatedWorkerOutboxes(t.Context(), srv.URL, "hub-token", false)
+	}
+	if opens.Load() != 2 {
+		t.Fatalf("legacy DBs were reopened %d extra times during periodic scans", opens.Load()-2)
+	}
+	if _, err := os.Stat(legacyDB); err != nil {
+		t.Fatalf("pre-upgrade worker outbox was mistakenly deleted: %v", err)
+	}
+	if _, err := os.Stat(legacyCLIDB); err != nil {
+		t.Fatalf("user_version=0 legacy-CLI outbox was mistakenly deleted: %v", err)
+	}
+}
+
+func TestIsolatedOutboxConcurrentDirectoryMoveCancelsReclaim(t *testing.T) {
+	for _, replaceWithDecoy := range []bool{false, true} {
+		name := "moved-missing"
+		if replaceWithDecoy {
+			name = "moved-and-replaced-with-empty-decoy"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			var statusCode atomic.Int32
+			statusCode.Store(http.StatusOK)
+			var received atomic.Int64
+			srv := newOutboxStatusServer(t, &statusCode, &received)
+
+			endedID := uuid.NewString()
+			endedDir := filepath.Join(dir, "worker-homes", endedID)
+			endedDB := filepath.Join(endedDir, "report-outbox.db")
+			movedDir := filepath.Join(dir, "moved-"+endedID)
+			st, err := openReportOutboxStore(endedDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = st.close()
+			baseNow := time.Now().Truncate(time.Second)
+			oldTime := baseNow.Add(-2 * time.Hour)
+			_ = os.Chtimes(endedDB, oldTime, oldTime)
+
+			service, err := newReportOutboxServiceIn(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = service.store.close() })
+			service.now = func() time.Time { return baseNow.Add(time.Hour) }
+			service.target = func() (string, string, error) { return srv.URL, "hub-token", nil }
+			service.workerStatus = func(id string) (isolatedWorkerLiveness, time.Time) {
+				if id == endedID {
+					return isolatedWorkerEnded, baseNow
+				}
+				return isolatedWorkerUnknown, time.Time{}
+			}
+
+			var moved atomic.Bool
+			var reportID string
+			service.afterIsolatedRootOpen = func(id string) {
+				if id != endedID || !moved.CompareAndSwap(false, true) {
+					return
+				}
+				// Move the original instance directory away AFTER workerRoot was opened.
+				if err := os.Rename(endedDir, movedDir); err != nil {
+					t.Errorf("rename %s -> %s: %v", endedDir, movedDir, err)
+					return
+				}
+				// Enqueue a pending report in the moved directory (using direct SQLite so LOCK_EX is not deadlocked).
+				dsn, err := sqliteFileDSN(filepath.Join(movedDir, "report-outbox.db"), "_pragma=busy_timeout(5000)")
+				if err != nil {
+					t.Errorf("dsn: %v", err)
+					return
+				}
+				db, err := sql.Open("sqlite", dsn)
+				if err != nil {
+					t.Errorf("open moved db: %v", err)
+					return
+				}
+				mStore := &reportOutboxStore{db: db}
+				reportID = newReportID(t)
+				payload, _ := encodeReportPayload(reportRequest{InstanceID: endedID, RequestID: reportID, Text: "must survive move"})
+				if _, _, err := mStore.enqueue(reportOutboxItem{
+					ReportID: reportID, InstanceID: endedID, Hub: srv.URL, Scope: reportOutboxBoundScope, Payload: payload, CreatedAt: baseNow,
+				}); err != nil {
+					t.Errorf("enqueue moved db: %v", err)
+				}
+				_ = mStore.close()
+
+				if replaceWithDecoy {
+					// Place a brand-new empty lock-protocol DB at the original path.
+					if err := os.MkdirAll(endedDir, 0o700); err != nil {
+						t.Errorf("mkdir decoy: %v", err)
+						return
+					}
+					decoyDSN, _ := sqliteFileDSN(endedDB, "_pragma=busy_timeout(5000)")
+					decoyDB, err := sql.Open("sqlite", decoyDSN)
+					if err != nil {
+						t.Errorf("open decoy: %v", err)
+						return
+					}
+					_, _ = decoyDB.Exec(reportOutboxSchema)
+					_ = decoyDB.Close()
+					_ = os.Chtimes(endedDB, oldTime, oldTime)
+				}
+			}
+
+			service.scanIsolatedWorkerOutboxes(t.Context(), srv.URL, "hub-token", false)
+			if !moved.Load() {
+				t.Fatal("afterIsolatedRootOpen hook was never reached")
+			}
+
+			// The moved directory's DB and its pending report MUST still exist intact!
+			movedDBPath := filepath.Join(movedDir, "report-outbox.db")
+			if _, err := os.Stat(movedDBPath); err != nil {
+				t.Fatalf("GC deleted the moved directory's outbox DB: %v", err)
+			}
+			checkStore, ready, err := openExistingReportOutboxStoreRW(movedDBPath)
+			if err != nil || !ready {
+				t.Fatalf("open moved DB: ready=%v err=%v", ready, err)
+			}
+			defer checkStore.close()
+			if item, err := checkStore.get(endedID, reportID); err != nil || item.ReportID != reportID {
+				t.Fatalf("moved DB pending report missing: %+v err=%v", item, err)
+			}
+		})
+	}
+}
+
+func TestIsolatedOutboxRelativeDataDirDrainsOfflineReports(t *testing.T) {
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpRoot := t.TempDir()
+	if err := os.Chdir(tmpRoot); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	relHome := filepath.Join("rel-data", "duomu-home")
+	var statusCode atomic.Int32
+	statusCode.Store(http.StatusOK)
+	var received atomic.Int64
+	srv := newOutboxStatusServer(t, &statusCode, &received)
+
+	instance := uuid.NewString()
+	absHome, err := filepath.Abs(relHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Persist report using absolute path (as caller_token.go provides to workers),
+	// while the outbox service is initialized from the relative DUOMU_HOME.
+	enqueueBoundIsolatedReport(t, filepath.Join(absHome, "worker-homes", instance), srv.URL, instance, "offline report from relative home", time.Now())
+
+	// Also verify sqliteFileDSN accepts a relative path cleanly.
+	relDB := filepath.Join(relHome, "worker-homes", instance, "report-outbox.db")
+	probeState, uv, err := probeReportOutboxDB(relDB, true)
+	if err != nil || probeState != reportOutboxProbeHasRows || uv < reportOutboxLockProtocolVersion {
+		t.Fatalf("probeReportOutboxDB(relDB) = (%v, %d, %v), want (HasRows, >=1, nil)", probeState, uv, err)
+	}
+
+	service, err := newReportOutboxServiceIn(relHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.store.close() })
+	service.target = func() (string, string, error) { return srv.URL, "hub-token", nil }
+
+	service.scanIsolatedWorkerOutboxes(t.Context(), srv.URL, "hub-token", false)
+	if received.Load() != 1 {
+		t.Fatalf("relative data dir failed to drain isolated report: received=%d, want 1", received.Load())
+	}
+}
+
+func TestIsolatedOutboxOrphanedWALSidecarsRecoverAndStopRescanning(t *testing.T) {
+	dir := t.TempDir()
+	var statusCode atomic.Int32
+	statusCode.Store(http.StatusOK)
+	var received atomic.Int64
+	srv := newOutboxStatusServer(t, &statusCode, &received)
+
+	instance := uuid.NewString()
+	workerDir := filepath.Join(dir, "worker-homes", instance)
+	dbPath := filepath.Join(workerDir, "report-outbox.db")
+
+	// Simulate the last report finishing while a read-only connection overlaps
+	// writer.close(), leaving behind orphaned -wal/-shm sidecars on an empty DB.
+	writer, err := openReportOutboxStore(workerDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reportID := newReportID(t)
+	payload, _ := encodeReportPayload(reportRequest{InstanceID: instance, RequestID: reportID, Text: "last report"})
+	item, _, err := writer.enqueue(reportOutboxItem{
+		ReportID: reportID, InstanceID: instance, Hub: srv.URL, Scope: reportOutboxBoundScope, Payload: payload, CreatedAt: time.Now(),
+	})
+	if err != nil {
+		_ = writer.close()
+		t.Fatal(err)
+	}
+	sender, err := newReportOutboxSender(writer, srv.URL, "hub-token")
+	if err != nil {
+		_ = writer.close()
+		t.Fatal(err)
+	}
+	sender.scope = reportOutboxBoundScope
+	sender.targetCurrent = func() (string, string, error) { return srv.URL, "hub-token", nil }
+	if _, err := sender.drainSingleInstance(t.Context(), instance, true); err != nil {
+		_ = writer.close()
+		t.Fatal(err)
+	}
+	_ = item
+
+	// Hold an overlapping plain mode=ro connection across writer.close() so SQLite
+	// cannot unlink -wal/-shm when writer closes.
+	roDSN, err := sqliteFileDSN(dbPath, "mode=ro&_pragma=busy_timeout(2000)")
+	if err != nil {
+		_ = writer.close()
+		t.Fatal(err)
+	}
+	roDB, err := sql.Open("sqlite", roDSN)
+	if err != nil {
+		_ = writer.close()
+		t.Fatal(err)
+	}
+	var cnt int
+	if err := roDB.QueryRow(`SELECT count(*) FROM report_outbox`).Scan(&cnt); err != nil || cnt != 0 {
+		_ = roDB.Close()
+		_ = writer.close()
+		t.Fatalf("expected empty table during overlap, cnt=%d err=%v", cnt, err)
+	}
+	if err := writer.close(); err != nil {
+		_ = roDB.Close()
+		t.Fatal(err)
+	}
+	_ = roDB.Close()
+
+	// Confirm sidecars were indeed left orphaned on disk.
+	_, walErr := os.Stat(dbPath + "-wal")
+	_, shmErr := os.Stat(dbPath + "-shm")
+	if os.IsNotExist(walErr) && os.IsNotExist(shmErr) {
+		// Force a WAL/SHM pair if SQLite version cleaned them up so the recovery path is always exercised.
+		if err := os.WriteFile(dbPath+"-wal", nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dbPath+"-shm", nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	service, err := newReportOutboxServiceIn(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.store.close() })
+	now := time.Now().Add(reportOutboxEmptyCacheSettle + 10*time.Second)
+	service.now = func() time.Time { return now }
+	service.target = func() (string, string, error) { return srv.URL, "hub-token", nil }
+	service.workerStatus = func(id string) (isolatedWorkerLiveness, time.Time) {
+		if id == instance {
+			return isolatedWorkerActive, time.Time{}
+		}
+		return isolatedWorkerUnknown, time.Time{}
+	}
+	var opens atomic.Int64
+	service.onIsolatedOpen = func(id string) {
+		if id == instance {
+			opens.Add(1)
+		}
+	}
+
+	// First scan recovers/checkpoints orphaned sidecars via mode=rw no-DDL path and caches empty sig.
+	service.scanIsolatedWorkerOutboxes(t.Context(), srv.URL, "hub-token", false)
+	if _, err := os.Stat(dbPath + "-wal"); !os.IsNotExist(err) {
+		t.Fatalf("orphaned -wal sidecar was not cleaned by recovery scan: %v", err)
+	}
+	if _, err := os.Stat(dbPath + "-shm"); !os.IsNotExist(err) {
+		t.Fatalf("orphaned -shm sidecar was not cleaned by recovery scan: %v", err)
+	}
+	recoveredOpens := opens.Load()
+	if recoveredOpens != 1 {
+		t.Fatalf("recovery scan opens=%d, want 1", recoveredOpens)
+	}
+
+	// Subsequent periodic scans must NOT reopen SQLite at all!
+	for range 5 {
+		now = now.Add(reportOutboxScanInterval)
+		service.scanIsolatedWorkerOutboxes(t.Context(), srv.URL, "hub-token", false)
+	}
+	if opens.Load() != recoveredOpens {
+		t.Fatalf("recovered empty DB was reopened %d extra times during periodic scans", opens.Load()-recoveredOpens)
 	}
 }

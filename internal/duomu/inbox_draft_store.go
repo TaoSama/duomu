@@ -58,6 +58,7 @@ func (h *extHost) queueActionDraft(conv, via, target, prompt string, c *draftCon
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	t, th := sp.prepareTriggerLocked(inboxDraftSource, draftThreadPrefix+d.ID, "you", prompt, "", target, d.ID)
+	t.DraftAuthScope = authScope
 	d.triggerID = t.ID
 	if err := sp.commitActionDraftLocked(d, t, th, ""); err != nil {
 		return nil, err

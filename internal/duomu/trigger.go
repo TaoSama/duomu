@@ -75,6 +75,7 @@ type Trigger struct {
 	WatchOriginAt       time.Time           `json:"watch_origin_at,omitzero"`
 	WatchOriginSender   string              `json:"watch_origin_sender,omitempty"`
 	DraftRequest      *draftRequestAnchor `json:"draft_request,omitempty"`
+	DraftAuthScope    *draftAuthScope     `json:"draft_auth_scope,omitempty"`
 	// LarkRequestTrigger is the original request copied onto a worker report.
 	LarkRequestTrigger string   `json:"lark_request_trigger,omitempty"`
 	LarkReplyRun       *runInfo `json:"lark_reply_run,omitempty"`

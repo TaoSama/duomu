@@ -123,6 +123,11 @@ type Worker struct {
 
 	Background *workerBackgroundWait `json:"background_wait,omitempty"`
 
+	// OutboxLockProtocol records that this worker instance was spawned after
+	// isolated report outbox GC locking was enabled, so no pre-upgrade non-locking
+	// CLI process can write to its worker-homes/<instanceID> directory.
+	OutboxLockProtocol bool `json:"outbox_lock_protocol,omitempty"`
+
 	// Managed git worktree metadata (worktree.go, worktree_hub.go).
 	WorktreeRepo         string    `json:"worktree_repo,omitempty"`
 	WorktreePath         string    `json:"worktree_path,omitempty"`

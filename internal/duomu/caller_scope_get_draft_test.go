@@ -400,3 +400,210 @@ func TestExtActionScopedGetDraft(t *testing.T) {
 		t.Errorf("ended worker get_draft got %d %s, want 403", rec.Code, rec.Body)
 	}
 }
+
+func TestScopedDraftRouterExecutionTurnEnforcesScope(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	openedAt := now.Add(-10 * time.Minute)
+	sp, h, f, mux, _ := newContextAPITestEnv(t, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		switch method {
+		case extproto.MInboxRecent:
+			return extproto.InboxRecentResult{
+				Messages: []extproto.Message{
+					{ID: "m_pre_open", ChatID: "chat_pub", SenderName: "Alice", Text: "SECRET_PRE_OPEN_HISTORY", At: openedAt.Add(-time.Hour).Format(time.RFC3339)},
+					{ID: "m_topic1_post", ChatID: "chat_pub", SenderName: "Bob", Text: "VISIBLE_TOPIC1_POST_OPEN", At: openedAt.Add(time.Minute).Format(time.RFC3339),
+						LarkMessage: extproto.LarkMessage{RootID: "root_1", ThreadID: "th_root_1"}},
+					{ID: "m_topic2_post", ChatID: "chat_pub", SenderName: "Carol", Text: "SECRET_OTHER_TOPIC_MSG", At: openedAt.Add(2 * time.Minute).Format(time.RFC3339),
+						LarkMessage: extproto.LarkMessage{RootID: "root_2", ThreadID: "th_root_2"}},
+				},
+			}, nil
+		case extproto.MInboxLarkAction:
+			var req extproto.InboxLarkActionRequest
+			_ = json.Unmarshal(raw, &req)
+			if req.Action == "topic" && (req.MessageID == "root_1" || req.ThreadID == "th_root_1") {
+				return extproto.InboxLarkActionResult{
+					Messages: []extproto.Message{
+						{ID: "m_topic1_pre", ChatID: "chat_pub", SenderName: "Alice", Text: "SECRET_TOPIC1_PRE_OPEN", At: openedAt.Add(-30 * time.Minute).Format(time.RFC3339),
+							LarkMessage: extproto.LarkMessage{RootID: "root_1", ThreadID: "th_root_1"}},
+						{ID: "m_topic1_post", ChatID: "chat_pub", SenderName: "Bob", Text: "VISIBLE_TOPIC1_POST_OPEN", At: openedAt.Add(time.Minute).Format(time.RFC3339),
+							LarkMessage: extproto.LarkMessage{RootID: "root_1", ThreadID: "th_root_1"}},
+					},
+				}, nil
+			}
+			return extproto.InboxLarkActionResult{}, nil
+		case extproto.MActionsDo:
+			var do extproto.ActionsDo
+			_ = json.Unmarshal(raw, &do)
+			if do.Name == "read_topic" {
+				rawMsg, _ := json.Marshal(map[string]any{
+					"messages": []map[string]any{
+						{"id": "m_topic1_post", "root_id": "root_1", "thread_id": "th_root_1", "text": "VISIBLE_TOPIC1_POST_OPEN"},
+					},
+				})
+				return extproto.ActionResult{Text: "topic ok", Items: []json.RawMessage{rawMsg}}, nil
+			}
+			return extproto.ActionResult{Text: "ok"}, nil
+		default:
+			return extproto.ActionResult{Text: "ok"}, nil
+		}
+	})
+	sp.nowFn = func() time.Time { return now }
+
+	putLarkActionConv(t, sp, h, InboxConv{
+		ID: "larkx:chat_pub", Ext: larkxID, Chat: "chat_pub", Name: "公开群", Kind: chatGroup,
+		On: true, Anyone: true, LarkPublicEpoch: 1, LarkPublicOpenedAt: openedAt, LastAt: now,
+	})
+	putLarkActionConv(t, sp, h, InboxConv{
+		ID: "larkx:chat_other", Ext: larkxID, Chat: "chat_other", Name: "另一公开群", Kind: chatGroup,
+		On: true, Anyone: true, LarkPublicEpoch: 1, LarkPublicOpenedAt: openedAt, LastAt: now,
+	})
+	putLarkActionConv(t, sp, h, InboxConv{
+		ID: "larkx:chat_priv", Ext: larkxID, Chat: "chat_priv", Name: "私人会话", Kind: "dm",
+		On: true, LastAt: now,
+	})
+	for _, m := range []InboxMsg{
+		{ID: "m_pre_open", Conv: "larkx:chat_pub", SenderName: "Alice", Text: "SECRET_PRE_OPEN_HISTORY", At: openedAt.Add(-time.Hour)},
+		{ID: "m_topic1_pre", Conv: "larkx:chat_pub", LarkMessage: extproto.LarkMessage{RootID: "root_1", ThreadID: "th_root_1"}, SenderName: "Alice", Text: "SECRET_TOPIC1_PRE_OPEN", At: openedAt.Add(-30 * time.Minute)},
+		{ID: "m_topic1_post", Conv: "larkx:chat_pub", LarkMessage: extproto.LarkMessage{RootID: "root_1", ThreadID: "th_root_1"}, SenderName: "Bob", Text: "VISIBLE_TOPIC1_POST_OPEN", At: openedAt.Add(time.Minute)},
+		{ID: "m_topic2_post", Conv: "larkx:chat_pub", LarkMessage: extproto.LarkMessage{RootID: "root_2", ThreadID: "th_root_2"}, SenderName: "Carol", Text: "SECRET_OTHER_TOPIC_MSG", At: openedAt.Add(2 * time.Minute)},
+	} {
+		h.store.addMsg(m)
+	}
+
+	routerPane := f.add("router", "Router", sp.routerAgent(), "claude", sp.routerCwd(""))
+	sp.mu.Lock()
+	sp.threadLocked("ext:larkx:chat_pub#root_1")
+	sp.st.Triggers = []*Trigger{
+		{ID: "t_rest_topic1", Source: larkSource, Thread: "ext:larkx:chat_pub#root_1", At: now, Status: "delivered",
+			LarkRequest: &larkRequest{Actor: larkMember, PublicEpoch: 1}},
+	}
+	wRestTopic := &Worker{
+		Name: "rest-topic", PaneID: "rest-topic:p1", Thread: "ext:larkx:chat_pub#root_1",
+		Conv: "larkx:chat_pub#root_1", ConvTrigger: "t_rest_topic1", Restricted: true, InstanceID: uuid.NewString(),
+	}
+	sp.st.Workers[wRestTopic.Name] = wRestTopic
+	sp.mu.Unlock()
+
+	doAction := func(token, action string, args map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]any{"action": action, "args": args})
+		req := httptest.NewRequest(http.MethodPost, "/api/super/ext/larkx/do", strings.NewReader(string(payload)))
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	tokRestTopic := issueWorkerTokenForTest(t, sp, wRestTopic)
+	d := decodeDraftAction(t, doAction(tokRestTopic, larkActionDraftMessage, map[string]any{"chat": "chat_pub"}))
+	stored, err := h.lookupDraft(d.ID)
+	if err != nil || stored == nil || stored.triggerID == "" {
+		t.Fatalf("lookupDraft(%s) = %+v, %v", d.ID, stored, err)
+	}
+	sp.mu.Lock()
+	draftTrig, err := sp.deliveryTriggerLocked(stored.triggerID)
+	sp.mu.Unlock()
+	if err != nil || draftTrig == nil {
+		t.Fatalf("deliveryTriggerLocked(%s) = %+v, %v", stored.triggerID, draftTrig, err)
+	}
+	if draftTrig.Thread != draftThreadPrefix+d.ID || draftTrig.Source != inboxDraftSource {
+		t.Fatalf("draft trigger thread/source = %q/%q, want %q/%q", draftTrig.Thread, draftTrig.Source, draftThreadPrefix+d.ID, inboxDraftSource)
+	}
+	if !isolatedDelivery(draftTrig, routerName) {
+		t.Fatal("scoped inbox-draft trigger must be isolated from owner Router batches")
+	}
+
+	// Simulate Router actively executing ONLY this inbox-draft generation turn.
+	tokRouter := issueRouterTokenForTest(t, sp)
+	sp.mu.Lock()
+	sp.routerTurn = &routerTurn{Pane: routerPane, StartedAt: now, Triggers: []string{draftTrig.ID}}
+	routerExtWrite := sp.routerOnExternalLocked(true)
+	routerScope := sp.routerCallerScopeLocked()
+	deliv, allowed := sp.larkDeliveryLocked(draftTrig)
+	sp.mu.Unlock()
+
+	if !routerExtWrite || routerScope.Tier != callerTierScopedExt {
+		t.Fatalf("Router drafting turn must run as callerTierScopedExt, got extWrite=%v tier=%v", routerExtWrite, routerScope.Tier)
+	}
+	if !allowed || deliv.mode != larkRestricted {
+		t.Fatalf("larkDeliveryLocked(draftTrig) = (%+v, %v), want restricted/true", deliv, allowed)
+	}
+
+	// During the actual drafting turn, Router must be blocked from cross-chat, cross-topic, and whole-chat reads.
+	for _, tc := range []struct {
+		label, action string
+		args          map[string]any
+	}{
+		{"list_chats", larkActionListChats, map[string]any{}},
+		{"search_messages", larkActionSearchMessages, map[string]any{"query": "secret"}},
+		{"other chat read_messages", "read_messages", map[string]any{"chat": "chat_other"}},
+		{"private chat read_messages", "read_messages", map[string]any{"chat": "chat_priv"}},
+		{"non-topic-group main timeline", "read_messages", map[string]any{"chat": "chat_pub"}},
+		{"other topic read_topic", "read_topic", map[string]any{"chat": "chat_pub", "message_id": "root_2"}},
+	} {
+		if rec := doAction(tokRouter, tc.action, tc.args); rec.Code != http.StatusForbidden {
+			t.Errorf("Router drafting turn %s got %d %s, want 403", tc.label, rec.Code, rec.Body)
+		}
+	}
+
+	// In-scope topic read succeeds.
+	if rec := doAction(tokRouter, "read_topic", map[string]any{"chat": "chat_pub", "message_id": "root_1"}); rec.Code != http.StatusOK {
+		t.Fatalf("Router drafting turn in-scope read_topic got %d %s, want 200", rec.Code, rec.Body)
+	}
+
+	// Context API during drafting turn: out-of-scope chat/topic returns 403; --re <draftTrig.ID> returns only post-open topic_1.
+	for _, path := range []string{
+		"/api/super/context?conv=larkx:chat_other",
+		"/api/super/context?conv=larkx:chat_pub&topic=root_2",
+		"/api/super/context?conv=larkx:chat_pub&scope=chat",
+	} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+tokRouter)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("Router drafting turn GET %s got %d %s, want 403", path, rec.Code, rec.Body)
+		}
+	}
+	reqCtx := httptest.NewRequest(http.MethodGet, "/api/super/context?re="+draftTrig.ID, nil)
+	reqCtx.Header.Set("Authorization", "Bearer "+tokRouter)
+	recCtx := httptest.NewRecorder()
+	mux.ServeHTTP(recCtx, reqCtx)
+	if recCtx.Code != http.StatusOK {
+		t.Fatalf("Router drafting turn GET context --re %s got %d %s, want 200", draftTrig.ID, recCtx.Code, recCtx.Body)
+	}
+	ctxBody := recCtx.Body.String()
+	if !strings.Contains(ctxBody, "VISIBLE_TOPIC1_POST_OPEN") {
+		t.Fatalf("Router drafting context missing in-scope message: %s", ctxBody)
+	}
+	for _, secret := range []string{"SECRET_PRE_OPEN_HISTORY", "SECRET_TOPIC1_PRE_OPEN", "SECRET_OTHER_TOPIC_MSG"} {
+		if strings.Contains(ctxBody, secret) {
+			t.Fatalf("Router drafting context leaked %q: %s", secret, ctxBody)
+		}
+	}
+
+	// Internal draft reply thread still works to settle the draft cleanly.
+	fillRouterDraft(t, sp, d.ID, "受限代拟正文", http.StatusOK)
+	if got := decodeDraftAction(t, doAction(tokRestTopic, larkActionGetDraft, map[string]any{"id": d.ID})); got.Draft != "受限代拟正文" {
+		t.Fatalf("worker get_draft after restricted Router draft got %+v", got)
+	}
+
+	// Live pre-delivery revocation: rotating public epoch blocks pending draft trigger delivery AND Router in-turn reads.
+	d2 := decodeDraftAction(t, doAction(tokRestTopic, larkActionDraftMessage, map[string]any{"chat": "chat_pub"}))
+	stored2, _ := h.lookupDraft(d2.ID)
+	sp.mu.Lock()
+	draftTrig2, _ := sp.deliveryTriggerLocked(stored2.triggerID)
+	sp.mu.Unlock()
+	putLarkActionConv(t, sp, h, InboxConv{
+		ID: "larkx:chat_pub", Ext: larkxID, Chat: "chat_pub", Name: "公开群", Kind: chatGroup,
+		On: true, Anyone: true, LarkPublicEpoch: 2, LarkPublicOpenedAt: openedAt, LastAt: now,
+	})
+	sp.mu.Lock()
+	_, allowedAfterRotate := sp.larkDeliveryLocked(draftTrig2)
+	sp.mu.Unlock()
+	if allowedAfterRotate {
+		t.Fatal("larkDeliveryLocked must reject queued scoped inbox-draft trigger after public epoch rotation")
+	}
+	if rec := doAction(tokRouter, "read_topic", map[string]any{"chat": "chat_pub", "message_id": "root_1"}); rec.Code != http.StatusForbidden {
+		t.Fatalf("Router drafting turn read_topic after epoch rotation got %d %s, want 403", rec.Code, rec.Body)
+	}
+}

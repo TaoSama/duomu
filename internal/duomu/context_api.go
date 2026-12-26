@@ -261,6 +261,10 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		th := anchorTrigger.effectiveExtThread()
+		if !strings.HasPrefix(th, extThreadPrefix) && anchorTrigger.DraftAuthScope != nil &&
+			strings.HasPrefix(anchorTrigger.DraftAuthScope.Thread, extThreadPrefix) {
+			th = anchorTrigger.DraftAuthScope.Thread
+		}
 		_, trigConv, ok := channelOf(th)
 		if !ok {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "该事件不属于外部会话，无法拉取聊天上下文"})
@@ -327,6 +331,15 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if conv.Ext == larkBotID && (!conv.On || conv.LarkPublicEpoch != anchorTrigger.LarkRequest.PublicEpoch) {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前公开会话授权已变更，无法拉取历史上下文"})
+				return
+			}
+		} else if anchorTrigger != nil && anchorTrigger.DraftAuthScope != nil && anchorTrigger.DraftAuthScope.HasPublicEpoch {
+			if conv.Ext == larkxID && (!conv.larkPublic() || conv.LarkPublicEpoch != anchorTrigger.DraftAuthScope.PublicEpoch) {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前公开会话授权已变更，无法拉取历史上下文"})
+				return
+			}
+			if conv.Ext == larkBotID && (!conv.On || conv.LarkPublicEpoch != anchorTrigger.DraftAuthScope.PublicEpoch) {
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前公开会话授权已变更，无法拉取历史上下文"})
 				return
 			}

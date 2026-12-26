@@ -11,23 +11,26 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
 )
 
 const (
-	reportOutboxPending    = "pending"
-	reportOutboxSending    = "sending"
-	reportOutboxFailed     = "failed"
-	reportOutboxLease      = 2 * time.Minute
-	reportOutboxBoundScope = "bound-instance"
-	reportOutboxGCLockFile = ".report-outbox-gc.lock"
+	reportOutboxPending             = "pending"
+	reportOutboxSending             = "sending"
+	reportOutboxFailed              = "failed"
+	reportOutboxLease               = 2 * time.Minute
+	reportOutboxBoundScope          = "bound-instance"
+	reportOutboxGCLockFile          = ".report-outbox-gc.lock"
+	reportOutboxLockProtocolVersion = 1
 )
 
 const reportOutboxSchema = `
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
+PRAGMA user_version=1;
 CREATE TABLE IF NOT EXISTS report_outbox (
  seq INTEGER PRIMARY KEY AUTOINCREMENT,
  report_id TEXT NOT NULL,
@@ -189,6 +192,19 @@ func reportOutboxScopeForToken(token string) string {
 	return reportOutboxScope(token)
 }
 
+func sqliteFileDSN(path, rawQuery string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	u := url.URL{
+		Scheme:   "file",
+		Path:     filepath.ToSlash(abs),
+		RawQuery: rawQuery,
+	}
+	return u.String(), nil
+}
+
 func openReportOutboxStore(dir string) (*reportOutboxStore, error) {
 	unlock, err := lockIsolatedOutboxWriter(dir)
 	if err != nil {
@@ -204,7 +220,12 @@ func openReportOutboxStore(dir string) (*reportOutboxStore, error) {
 		return nil, err
 	}
 	path := filepath.Join(dir, "report-outbox.db")
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
+	dsn, err := sqliteFileDSN(path, "_pragma=busy_timeout(5000)")
+	if err != nil {
+		release()
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		release()
 		return nil, err
@@ -228,15 +249,20 @@ func openReportOutboxStore(dir string) (*reportOutboxStore, error) {
 // When immutable is true (only safe when -wal/-shm sidecars are confirmed
 // absent), SQLite reads the main DB file directly without creating -wal/-shm
 // sidecars that a read-only connection cannot clean up on close.
-func probeReportOutboxDB(path string, immutable bool) (reportOutboxProbeState, error) {
+// It also returns SQLite's PRAGMA user_version so GC can distinguish lock-aware
+// DBs (>= reportOutboxLockProtocolVersion) from legacy pre-upgrade DBs (0).
+func probeReportOutboxDB(path string, immutable bool) (reportOutboxProbeState, int, error) {
 	rawQuery := "mode=ro&_pragma=busy_timeout(2000)"
 	if immutable {
 		rawQuery = "mode=ro&immutable=1&_pragma=busy_timeout(2000)"
 	}
-	dsn := url.URL{Scheme: "file", Path: path, RawQuery: rawQuery}
-	db, err := sql.Open("sqlite", dsn.String())
+	dsn, err := sqliteFileDSN(path, rawQuery)
 	if err != nil {
-		return reportOutboxProbeMissing, err
+		return reportOutboxProbeMissing, 0, err
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return reportOutboxProbeMissing, 0, err
 	}
 	db.SetMaxOpenConns(1)
 	defer db.Close()
@@ -244,27 +270,44 @@ func probeReportOutboxDB(path string, immutable bool) (reportOutboxProbeState, e
 	var name string
 	err = db.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name='report_outbox'`).Scan(&name)
 	if errors.Is(err, sql.ErrNoRows) {
-		return reportOutboxProbeNoTable, nil
+		return reportOutboxProbeNoTable, 0, nil
 	}
 	if err != nil {
 		if _, statErr := os.Stat(path); errors.Is(statErr, os.ErrNotExist) {
-			return reportOutboxProbeMissing, nil
+			return reportOutboxProbeMissing, 0, nil
 		}
-		return reportOutboxProbeMissing, err
+		return reportOutboxProbeMissing, 0, err
+	}
+	var userVersion int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&userVersion); err != nil {
+		return reportOutboxProbeMissing, 0, err
 	}
 	var exists int
 	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM report_outbox)`).Scan(&exists); err != nil {
-		return reportOutboxProbeMissing, err
+		return reportOutboxProbeMissing, 0, err
 	}
 	if exists != 0 {
-		return reportOutboxProbeHasRows, nil
+		return reportOutboxProbeHasRows, userVersion, nil
 	}
-	return reportOutboxProbeEmpty, nil
+	return reportOutboxProbeEmpty, userVersion, nil
+}
+
+// probeAnchoredReportOutboxDB probes the exact anchored file descriptor when
+// supported by the OS (/proc/self/fd on Linux) so concurrent directory renames
+// cannot redirect SQLite to a different database file than the one anchored for
+// deletion. Callers still verify path/inode identity before and after probing.
+func probeAnchoredReportOutboxDB(anchoredFile *os.File, dbPath string) (reportOutboxProbeState, int, error) {
+	if runtime.GOOS == "linux" && anchoredFile != nil {
+		fdPath := fmt.Sprintf("/proc/self/fd/%d", anchoredFile.Fd())
+		return probeReportOutboxDB(fdPath, true)
+	}
+	return probeReportOutboxDB(dbPath, true)
 }
 
 // openExistingReportOutboxStoreRW opens an already-initialized outbox database
 // in mode=rw without creating a missing file, creating directories, running
-// schema DDL, or chmodding the file.
+// schema DDL, or chmodding the file. Used both to drain queued rows and to
+// recover/checkpoint empty WAL databases whose sidecars were left behind.
 func openExistingReportOutboxStoreRW(path string) (*reportOutboxStore, bool, error) {
 	if _, err := os.Stat(path); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -272,8 +315,11 @@ func openExistingReportOutboxStoreRW(path string) (*reportOutboxStore, bool, err
 		}
 		return nil, false, err
 	}
-	dsn := url.URL{Scheme: "file", Path: path, RawQuery: "mode=rw&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)"}
-	db, err := sql.Open("sqlite", dsn.String())
+	dsn, err := sqliteFileDSN(path, "mode=rw&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)")
+	if err != nil {
+		return nil, false, err
+	}
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, false, err
 	}
@@ -292,6 +338,22 @@ func openExistingReportOutboxStoreRW(path string) (*reportOutboxStore, bool, err
 		return nil, false, err
 	}
 	return &reportOutboxStore{db: db}, true, nil
+}
+
+func (s *reportOutboxStore) hasAnyRows() (bool, error) {
+	var exists int
+	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM report_outbox)`).Scan(&exists); err != nil {
+		return false, err
+	}
+	return exists != 0, nil
+}
+
+func (s *reportOutboxStore) userVersion() (int, error) {
+	var uv int
+	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&uv); err != nil {
+		return 0, err
+	}
+	return uv, nil
 }
 
 func (s *reportOutboxStore) close() error {

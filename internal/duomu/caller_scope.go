@@ -170,6 +170,30 @@ func (sc *extCallerScope) absorbTriggerLocked(sp *Super, t *Trigger) {
 			sc.allowTrigger(t.LarkRequestTrigger)
 		}
 	}
+	if a := t.DraftAuthScope; a != nil {
+		if a.Thread != "" {
+			sc.allowThread(a.Thread)
+		}
+		if a.Conv != "" {
+			topic := ""
+			if a.TopicLocked {
+				topic = a.TopicID
+			}
+			sc.allowConv(a.Conv, topic)
+			if a.TopicLocked && a.ThreadID != "" {
+				sc.allowNativeThreadID(a.Conv, a.ThreadID)
+			}
+			if callerTier(a.CallerTier) == callerTierScopedExt {
+				sc.HasNonOwnerLarkRequest = true
+				if a.HasPublicEpoch {
+					if sc.PublicEpochs == nil {
+						sc.PublicEpochs = map[string]uint64{}
+					}
+					sc.PublicEpochs[a.Conv] = a.PublicEpoch
+				}
+			}
+		}
+	}
 	if t.DraftRequest != nil && t.DraftRequest.ID != "" && t.DraftRequest.ID != t.ID {
 		if orig := sp.callerTriggerLocked(t.DraftRequest.ID); orig != nil {
 			sc.absorbTriggerLocked(sp, orig)
