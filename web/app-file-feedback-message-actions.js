@@ -305,6 +305,14 @@ duomuApp.register(function* (shared) {
   async function invokeCopy(button, target) {
     const cur = target?.id === "fv-code-src" ? shared.fvCur : target?.id === "rv-code-src" ? shared.rvCur : null;
     if (cur) {
+      if (cur.diffOn && cur.diffState) {
+        if (cur.diffState.truncated || !cur.diffState.patch) {
+          reportCopy(button, false);
+          return;
+        }
+        reportCopy(button, await copyText(cur.diffState.patch));
+        return;
+      }
       if (cur.truncated) {
         if (cur.size > shared.FILE_COPY_MAX) {
           reportCopy(button, false);

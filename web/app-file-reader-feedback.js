@@ -27,6 +27,7 @@ duomuApp.register(function* (shared) {
     const machineHint = (q.get("machine") || "").trim(), isHTML = shared.HTML_EXT.test(path);
     const fallback = q.get("fallback") === "1";
     const sameMachine = fallback || q.get("same") === "1";
+    const wantDiff = q.get("diff") === "1";
     const body = (0, shared.$)("#rv-body"), sc = (0, shared.$)("#rv-scroller"), seq = ++shared.wideSeq;
     (0, shared.abortWideFileLoad)();
     quoteSelection.clear();
@@ -103,17 +104,25 @@ duomuApp.register(function* (shared) {
     const truncated = f.size > f.blob.size;
     shared.rvCur.rawText = text;
     shared.rvCur.truncated = truncated;
+    shared.rvCur.canDl = canDl;
+    shared.rvCur.sameMachine = sameMachine;
+    shared.rvCur.isMarkdown = shared.MD_EXT.test(path);
     const cut = truncated ? `<p class="fv-note muted">${globalThis.DuomuI18n?.t("reader.wideTruncated", { size: (0, shared.fmtSize)(f.size) }) ?? `文件有 ${(0, shared.fmtSize)(f.size)}，这里只显示前 1 MB（点右上角下载可获取完整原件）。`}</p>` : "";
-    if (shared.MD_EXT.test(path)) {
-      (0, shared.syncFileBar)("rv", { langLabel: "Markdown", copyable: true, copyTitle: globalThis.DuomuI18n?.t("reader.copyMd") ?? "复制 Markdown 源码", downloadable: canDl });
+    if (shared.rvCur.isMarkdown) {
+      shared.rvCur.langLabel = "Markdown";
+      (0, shared.syncFileBar)("rv", { langLabel: "Markdown", copyable: true, copyTitle: globalThis.DuomuI18n?.t("reader.copyMd") ?? "复制 Markdown 源码", copyKey: "reader.copyMd", downloadable: canDl });
       body.innerHTML = `<article class="msg assistant rv-md" id="rv-code-src">${(0, shared.renderFileMarkdown)(text, cur)}</article>${cut}`;
     } else {
       const lang = (0, shared.renderCodeBody)(body, path, text, cut, "rv-code-src", true);
-      (0, shared.syncFileBar)("rv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: globalThis.DuomuI18n?.t("reader.copyAll") ?? "复制全文", downloadable: canDl, wrapable: true });
+      shared.rvCur.langLabel = lang ? lang.label : "";
+      (0, shared.syncFileBar)("rv", { langLabel: shared.rvCur.langLabel, copyable: true, copyTitle: globalThis.DuomuI18n?.t("reader.copyAll") ?? "复制全文", copyKey: "reader.copyAll", downloadable: canDl, wrapable: true });
     }
     bindQuoteRoot(cur, "rv");
     if (restore) (0, shared.restoreSimpleScroll)(sc, restore);
     else { (0, shared.markProgrammaticScroll)(); sc.scrollTop = sc.scrollLeft = 0; }
+    if (!f.cached && typeof shared.probeFileDiff === "function") {
+      (0, shared.probeFileDiff)("rv", cur, seq, { autoOpen: wantDiff });
+    }
   }
   // The file panel retains the conversation that opened it. Only quote cards
   // move when the feedback destination changes.
@@ -188,11 +197,11 @@ duomuApp.register(function* (shared) {
     (0, shared.$)(".qt-to span", quoteTargetRow).textContent = t?.name || (globalThis.DuomuI18n?.t("qt.chooseSession") ?? "选择会话");
     const totalPart = list.length > currentCount ? (globalThis.DuomuI18n?.t("qt.quotedTotal", { n: list.length }) ?? `（共 ${list.length} 段）`) : "";
     (0, shared.$)(".qt-n", quoteTargetRow).innerHTML = list.length ? (globalThis.DuomuI18n?.t("qt.quotedCount", { cur: currentCount, total: totalPart }) ?? `已引用 <b>${currentCount}</b> 段${totalPart}`) : "";
-    if (cur.kind !== "lark") (0, shared.$)("#fv-wide").href = feedbackFileLink(cur.reqPath, cur.machine, cur.sameMachine);
+    if (cur.kind !== "lark") (0, shared.$)("#fv-wide").href = feedbackFileLink(cur.reqPath, cur.machine, cur.sameMachine, Boolean(cur.diffOn));
     shared.fileQuotes.mark(cur, list);
   }
-  const feedbackFileLink = (path, machine, sameMachine = false) => (0, shared.wideFileHash)(path, machine,
-    feedbackTarget ? { from: feedbackTab, target: feedbackTarget } : null, sameMachine);
+  const feedbackFileLink = (path, machine, sameMachine = false, diff = false) => (0, shared.wideFileHash)(path, machine,
+    feedbackTarget ? { from: feedbackTab, target: feedbackTarget } : null, sameMachine, false, diff);
 
   function closeFeedbackMenu(focus = false) {
     quoteTargetMenu.hidden = true;

@@ -121,6 +121,9 @@ type Server struct {
 
 	transcriptSearchOnce  sync.Once
 	transcriptSearchSlots chan struct{}
+	fileDiffOnce          sync.Once
+	fileDiffSlots         chan struct{}
+	fileDiffIOSlots       chan struct{}
 	sessionIndexerOnce    sync.Once
 	sessionIndexer        *sessionSearchIndexer
 	sessionSearchDB       *sql.DB // node only (or tests): dedicated local FTS5 session search DB
@@ -183,6 +186,7 @@ func (s *Server) machineRoutes(mux *http.ServeMux, wrap func(http.HandlerFunc) h
 	mux.Handle("GET /api/dirs", wrap(s.listDirs))
 	mux.Handle("GET "+fsCompletePath, wrap(s.fsComplete))
 	mux.Handle("GET "+fileDirectoryPath, wrap(s.listFileDirectory))
+	mux.Handle("GET "+fileDiffPath, wrap(s.getFileDiff))
 	mux.Handle("POST /api/agents", wrap(s.launchAgent))
 	mux.Handle("POST "+nodeLaunchAgentPath, wrap(s.launchAgent))
 	mux.Handle("POST /api/agents/{target}/prompt", s.wrapLeaderInput(wrap, s.promptAgent))
