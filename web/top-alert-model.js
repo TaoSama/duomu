@@ -107,8 +107,22 @@
       alert.kind || "",
       alert.machine_id || "",
       sev,
+      alert.kind === "cache_low" ? "" : (alert.summary || ""),
       alert.since || "",
     ]);
+  }
+
+  function normalizeBaseSignature(sig) {
+    if (!sig) return "";
+    try {
+      const parsed = JSON.parse(sig);
+      if (Array.isArray(parsed) && parsed[0] === "r" && parsed[2] === "cache_low" && parsed.length >= 7) {
+        return JSON.stringify(["r", parsed[1], parsed[2], parsed[3], parsed[4], "", parsed[6]]);
+      }
+    } catch {
+      /* non-JSON or custom signature */
+    }
+    return sig;
   }
 
   function resourceSignature(alert, sev) {
@@ -318,7 +332,11 @@
       const itemBaseSig = item.baseSignature || item.signature;
       const statusChanged = rec.mode === "change"
         ? rec.signature !== item.signature
-        : (rec.baseSignature ? rec.baseSignature !== itemBaseSig : rec.signature !== item.signature);
+        : (rec.baseSignature
+          ? normalizeBaseSignature(rec.baseSignature) !== itemBaseSig
+          : (item.kind === "cache_low"
+            ? normalizeBaseSignature(rec.signature) !== itemBaseSig
+            : rec.signature !== item.signature));
       if (escalated || statusChanged) {
         delete nextMap[item.id];
         changed = true;
