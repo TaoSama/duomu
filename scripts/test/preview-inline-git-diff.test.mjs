@@ -30,6 +30,7 @@ function makeElement(id) {
     textContent: "",
     innerHTML: "",
     scrollTop: 0,
+    scrollLeft: 0,
     href: "",
     dataset: {},
     children,
@@ -232,19 +233,23 @@ test("toggleFileDiff switches in place, tracks per-mode scroll, updates #fv-wide
   assert.equal(diffBtn.dataset.dirty, "true");
   assert.equal(diffBtn.dataset.tip, "查看 Git 改动");
 
-  // Scroll full text to 175px, toggle into Diff -> starts at 0, #fv-wide gets diff=1.
+  // Scroll full text (both vertical & horizontal), toggle into Diff -> starts at (0, 0), #fv-wide gets diff=1.
   const body = mod.elements.get("#fv-body");
   body.scrollTop = 175;
+  body.scrollLeft = 88;
   mod.bindings.toggleFileDiff("fv");
   assert.equal(cur.diffOn, true);
   assert.equal(diffBtn.getAttribute("aria-pressed"), "true");
   assert.equal(diffBtn.dataset.tip, "返回全文预览");
   assert.equal(body.scrollTop, 0);
+  assert.equal(body.scrollLeft, 0);
   assert.match(mod.elements.get("#fv-wide").href, /diff=1/);
   assert.equal(mod.elements.get("#fv-copy").dataset.tip, "复制改动");
+  assert.equal(mod.elements.get("#fv-copy-wrap").hidden, false);
 
-  // Check path inline stat (untracked) & online zh -> en switch while preserving diff scroll.
+  // Check path inline stat (untracked) & online zh -> en switch while preserving diff scrollTop & scrollLeft.
   body.scrollTop = 42;
+  body.scrollLeft = 140;
   const pathEl = mod.elements.get("#fv-path");
   assert.equal(pathEl._classes.has("fv-has-diff-meta"), true);
   assert.equal(pathEl.querySelector(".fv-diff-meta-wrap").children[1].children[0].textContent, "未跟踪");
@@ -253,13 +258,98 @@ test("toggleFileDiff switches in place, tracks per-mode scroll, updates #fv-wide
   assert.equal(diffBtn.dataset.tip, "Back to full file");
   assert.equal(pathEl.querySelector(".fv-diff-meta-wrap").children[1].children[0].textContent, "Untracked");
   assert.equal(body.scrollTop, 42, "live language switch preserves diff scrollTop");
+  assert.equal(body.scrollLeft, 140, "live language switch preserves diff scrollLeft");
 
-  // Toggle back to full text -> restores 175px scroll & removes diff=1 & clears path stat.
+  // Toggle back to full text -> restores (175, 88) scroll & removes diff=1 & clears path stat.
   mod.bindings.toggleFileDiff("fv");
   assert.equal(cur.diffOn, false);
   assert.equal(body.scrollTop, 175);
+  assert.equal(body.scrollLeft, 88);
   assert.doesNotMatch(mod.elements.get("#fv-wide").href, /diff=1/);
   assert.equal(pathEl._classes.has("fv-has-diff-meta"), false);
+
+  // Toggle back to diff -> restores diff (42, 140) independently.
+  mod.bindings.toggleFileDiff("fv");
+  assert.equal(body.scrollTop, 42);
+  assert.equal(body.scrollLeft, 140);
+
+  // Truncated diff hides copy button (#fv-copy-wrap) to avoid copying partial patches (R1 P1 #6).
+  cur.diffState = { ...cur.diffState, truncated: true };
+  mod.bindings.refreshFileDiffI18n();
+  assert.equal(mod.elements.get("#fv-copy-wrap").hidden, true, "truncated diff must hide copy button");
+});
+
+test("invokeCopy refuses to copy truncated diff patches and copies complete patches cleanly", async () => {
+  const copied = [];
+  const commandListeners = [];
+  const copyBtn = makeElement("fv-copy");
+  const copyTip = makeElement("fv-copy-tip");
+  copyBtn.nextElementSibling = copyTip;
+  const srcTarget = makeElement("fv-code-src");
+
+  const cur = {
+    diffOn: true,
+    diffState: {
+      status: "modified",
+      truncated: true,
+      patch: "--- a/big.go\n+++ b/big.go\n@@ -1 +1 @@\n-a\n+b\n",
+    },
+    rawText: "full text",
+  };
+  const shared = {
+    fvCur: cur,
+    rvCur: null,
+    FILE_COPY_MAX: 20 << 20,
+    toast: () => {},
+    $: () => null,
+    $$: () => [],
+  };
+  let gen = null;
+  const sandbox = {
+    console,
+    setTimeout: (fn) => { return 0; },
+    clearTimeout: () => {},
+    setInterval: () => 0,
+    clearInterval: () => {},
+    requestAnimationFrame: (fn) => fn(),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    getSelection: () => null,
+    MutationObserver: class { observe() {} disconnect() {} },
+    isSecureContext: true,
+    navigator: {
+      clipboard: {
+        writeText: async (text) => { copied.push(text); },
+      },
+    },
+    window: { CommandEvent: function CommandEvent() {}, addEventListener: () => {}, isSecureContext: true },
+    document: {
+      body: {},
+      addEventListener(ev, fn) {
+        if (ev === "command") commandListeners.push(fn);
+      },
+    },
+    duomuApp: { register(fn) { gen = fn(shared); } },
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(readWeb("app-file-feedback-message-actions.js"), sandbox, { filename: "app-file-feedback-message-actions.js" });
+  gen.next();
+  gen.next();
+
+  assert.equal(commandListeners.length, 1);
+  // 1. Truncated diff -> must NOT write partial patch to clipboard and marks data-failed.
+  commandListeners[0]({ command: "--copy", source: copyBtn, target: srcTarget });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(copied.length, 0, "truncated diff must never write partial patch to clipboard");
+  assert.equal(copyBtn.getAttribute("data-failed"), "");
+
+  // 2. Complete diff -> writes exact patch to clipboard.
+  cur.diffState.truncated = false;
+  commandListeners[0]({ command: "--copy", source: copyBtn, target: srcTarget });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(copied, [cur.diffState.patch]);
+  assert.equal(copyBtn.getAttribute("data-copied"), "");
 });
 
 test("fetchFileDiff reuses cross-hub auth/untag and silently returns null on legacy 404 or 503", async () => {

@@ -123,6 +123,7 @@ type Server struct {
 	transcriptSearchSlots chan struct{}
 	fileDiffOnce          sync.Once
 	fileDiffSlots         chan struct{}
+	fileDiffIOSlots       chan struct{}
 	sessionIndexerOnce    sync.Once
 	sessionIndexer        *sessionSearchIndexer
 	sessionSearchDB       *sql.DB // node only (or tests): dedicated local FTS5 session search DB

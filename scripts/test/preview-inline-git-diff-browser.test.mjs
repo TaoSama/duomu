@@ -20,7 +20,7 @@ after(async () => { await browser?.close(); });
 
 const SAMPLE_MODIFIED_BODY = Array.from({ length: 80 }, (_, i) => {
   const n = i + 1;
-  if (n === 12) return "func openFileDiff(ctx context.Context, path string) (*fileDiffResult, error) {";
+  if (n === 12) return "func openFileDiff(ctx context.Context, path string) (*fileDiffResult, error) { // " + "longHorizontalSegment_".repeat(12);
   if (n === 13) return "\tif path == \"\" { return nil, errInvalidPath }";
   if (n === 14) return "\treturn computeSafeDiff(ctx, path)";
   return `// line ${n}: preview inline diff verification fixture payload`;
@@ -34,7 +34,7 @@ const SAMPLE_MODIFIED_PATCH = [
   " // line 11: preview inline diff verification fixture payload",
   "-func openFileOld(path string) error {",
   "-\treturn nil",
-  "+func openFileDiff(ctx context.Context, path string) (*fileDiffResult, error) {",
+  "+func openFileDiff(ctx context.Context, path string) (*fileDiffResult, error) { // " + "longHorizontalSegment_".repeat(12),
   "+\tif path == \"\" { return nil, errInvalidPath }",
   "+\treturn computeSafeDiff(ctx, path)",
   "+}",
@@ -112,6 +112,7 @@ function installDiffFixtureShim(fixtures) {
 const FIXTURES = {
   files: {
     "~/code/shop-api/internal/duomu/files.go": { body: SAMPLE_MODIFIED_BODY, ver: "a1b2c3d" },
+    "~/code/shop-api/internal/duomu/truncated.go": { body: SAMPLE_MODIFIED_BODY, ver: "a1b2c3d" },
     "~/code/shop-api/internal/duomu/new_helper.go": { body: SAMPLE_UNTRACKED_BODY },
     "~/code/shop-api/internal/duomu/clean.go": { body: SAMPLE_CLEAN_BODY, ver: "a1b2c3d" },
     "~/notes/scratch.txt": { body: SAMPLE_NONGIT_BODY },
@@ -124,6 +125,14 @@ const FIXTURES = {
       added: 8,
       removed: 3,
       truncated: false,
+      patch: SAMPLE_MODIFIED_PATCH,
+    },
+    "~/code/shop-api/internal/duomu/truncated.go": {
+      status: "modified",
+      path: "internal/duomu/truncated.go",
+      added: 800,
+      removed: 300,
+      truncated: true,
       patch: SAMPLE_MODIFIED_PATCH,
     },
     "~/code/shop-api/internal/duomu/new_helper.go": {
@@ -175,17 +184,18 @@ async function openFixturePage({ width, height, theme, lang, touch = false, hash
   return { context, page, pageErrors };
 }
 
-async function openSideFile(page, path) {
+async function openSideFile(page, path, line = 0) {
   await page.waitForSelector("#super-thread", { timeout: 15000 });
-  await page.evaluate((p) => {
+  await page.evaluate(({ p, lineNo }) => {
     const a = document.createElement("a");
     a.className = "fpath";
     a.href = "#";
     a.dataset.path = p;
+    if (lineNo > 0) a.dataset.fileLine = String(lineNo);
     a.textContent = p.split("/").pop();
     document.querySelector("#super-thread").append(a);
     a.click();
-  }, path);
+  }, { p: path, lineNo: line });
   await page.waitForSelector("#file-view:not([hidden])", { timeout: 10000 });
 }
 
@@ -198,13 +208,14 @@ test("side preview drawer toggles Git diff in place, preserves focus/scroll, han
     touch: false,
   });
   try {
-    // 1. Modified Git file
-    await openSideFile(page, "~/code/shop-api/internal/duomu/files.go");
+    // 1. Modified Git file opened via line link (files.go:12)
+    await openSideFile(page, "~/code/shop-api/internal/duomu/files.go", 12);
     const diffBtn = page.locator("#fv-diff");
     await diffBtn.waitFor({ state: "visible", timeout: 10000 });
     assert.equal(await diffBtn.getAttribute("data-dirty"), "true");
     assert.equal(await diffBtn.getAttribute("aria-pressed"), "false");
     assert.equal(await diffBtn.getAttribute("aria-label"), "查看 Git 改动");
+    await page.waitForSelector('#fv-body .fv-line[data-source-line="12"][data-located-line]', { timeout: 5000 });
 
     // Verify desktop button hit target stays in 30-34px range (not mobile 44px) and sits immediately left of #fv-dl.
     const btnGeom = await page.evaluate(() => {
@@ -215,10 +226,11 @@ test("side preview drawer toggles Git diff in place, preserves focus/scroll, han
     assert.ok(btnGeom.dw >= 28 && btnGeom.dw <= 34 && btnGeom.dh >= 28 && btnGeom.dh <= 34, `desktop diff button size: ${JSON.stringify(btnGeom)}`);
     assert.equal(btnGeom.leftOfDl, true, "#fv-diff must be positioned left of #fv-dl");
 
-    // Scroll full file before switching to diff
+    // Scroll full file both vertically & horizontally before switching to diff (R1 P1 #7)
     await page.evaluate(() => {
       const b = document.getElementById("fv-body");
       b.scrollTop = 240;
+      b.scrollLeft = 120;
     });
 
     // Keyboard Enter activation keeps focus on #fv-diff
@@ -228,6 +240,7 @@ test("side preview drawer toggles Git diff in place, preserves focus/scroll, han
 
     const diffCheck = await page.evaluate(() => {
       const btn = document.getElementById("fv-diff");
+      const body = document.getElementById("fv-body");
       const diffEl = document.querySelector("#fv-body .fv-code.fv-diff");
       const meta = document.querySelector("#fv-path .fv-diff-meta-inline");
       const wideHref = document.getElementById("fv-wide").getAttribute("href") || "";
@@ -248,6 +261,8 @@ test("side preview drawer toggles Git diff in place, preserves focus/scroll, han
         srAdds: diffEl.querySelectorAll(".fv-diff-row.is-add .sr-only").length,
         wideHref,
         docOverflow,
+        diffScrollLeft: body.scrollLeft,
+        copyHidden: document.getElementById("fv-copy-wrap").hidden,
       };
     });
     assert.equal(diffCheck.focused, true, "Enter toggle keeps focus on #fv-diff");
@@ -264,6 +279,13 @@ test("side preview drawer toggles Git diff in place, preserves focus/scroll, han
     assert.equal(diffCheck.srAdds, 8);
     assert.match(diffCheck.wideHref, /diff=1/, "#fv-wide propagates diff=1 while diff mode is active");
     assert.ok(diffCheck.docOverflow <= 1, `no horizontal overflow on desktop (${diffCheck.docOverflow})`);
+    assert.equal(diffCheck.diffScrollLeft, 0, "diff mode starts at horizontal scrollLeft=0");
+    assert.equal(diffCheck.copyHidden, false, "non-truncated diff keeps copy button visible");
+
+    // Scroll diff horizontally independently before toggling back to full
+    await page.evaluate(() => {
+      document.getElementById("fv-body").scrollLeft = 64;
+    });
 
     // Live zh -> en switch refreshes diff button labels and sr-only markers without leaving diff mode
     await page.evaluate(() => window.DuomuI18n.setLang("en"));
@@ -271,17 +293,42 @@ test("side preview drawer toggles Git diff in place, preserves focus/scroll, han
       label: document.getElementById("fv-diff").getAttribute("aria-label"),
       region: document.querySelector('#fv-body .fv-code.fv-diff code[role="region"]')?.getAttribute("aria-label"),
       srText: document.querySelector("#fv-body .fv-diff-row.is-add .sr-only")?.textContent?.trim(),
+      diffScrollLeft: document.getElementById("fv-body").scrollLeft,
     }));
     assert.equal(enCheck.label, "Back to full file");
     assert.equal(enCheck.region, "Git diff");
     assert.equal(enCheck.srText, "Added:");
+    assert.ok(enCheck.diffScrollLeft >= 50, `live i18n switch preserves diff scrollLeft (got ${enCheck.diffScrollLeft})`);
     await page.evaluate(() => window.DuomuI18n.setLang("zh"));
 
-    // Toggle back to full restores full scroll position
+    // Toggle back to full restores full scrollTop, full scrollLeft, AND line 12 located highlight (R1 P1 #7)
     await diffBtn.click();
     await page.waitForSelector("#fv-body .fv-code:not(.fv-diff)", { timeout: 5000 });
-    const restoredScroll = await page.evaluate(() => document.getElementById("fv-body").scrollTop);
-    assert.ok(restoredScroll >= 200, `full scroll restored (got ${restoredScroll})`);
+    const restoredFull = await page.evaluate(() => ({
+      top: document.getElementById("fv-body").scrollTop,
+      left: document.getElementById("fv-body").scrollLeft,
+      located12: !!document.querySelector('#fv-body .fv-line[data-source-line="12"][data-located-line]'),
+    }));
+    assert.ok(restoredFull.top >= 200, `full scrollTop restored (got ${restoredFull.top})`);
+    assert.ok(restoredFull.left >= 100, `full scrollLeft restored (got ${restoredFull.left})`);
+    assert.equal(restoredFull.located12, true, "line-link highlight restored after toggling back to full file");
+
+    // Toggle back to diff restores diff scrollLeft independently
+    await diffBtn.click();
+    await page.waitForSelector("#fv-body .fv-code.fv-diff", { timeout: 5000 });
+    const restoredDiffLeft = await page.evaluate(() => document.getElementById("fv-body").scrollLeft);
+    assert.ok(restoredDiffLeft >= 50, `diff scrollLeft restored independently (got ${restoredDiffLeft})`);
+
+    // 1b. Truncated diff hides copy button (R1 P1 #6)
+    await openSideFile(page, "~/code/shop-api/internal/duomu/truncated.go");
+    await page.waitForFunction(() => {
+      const btn = document.getElementById("fv-diff");
+      return btn && !btn.hidden && btn.dataset.dirty === "true";
+    }, { timeout: 10000 });
+    await diffBtn.click();
+    await page.waitForSelector("#fv-body .fv-code.fv-diff", { timeout: 5000 });
+    assert.equal(await page.locator("#fv-copy-wrap").isHidden(), true, "truncated diff hides copy button");
+    assert.match(await page.locator("#fv-body .fv-note").innerText(), /1 MB/);
 
     // 2. Untracked new file
     await openSideFile(page, "~/code/shop-api/internal/duomu/new_helper.go");

@@ -31,6 +31,9 @@ const (
 	fileDiffMaxFrontierSteps = 2_000_000
 	fileDiffMaxTraceInts     = 2_000_000
 	fileDiffConcurrency      = 2
+	fileDiffIOConcurrency    = 4
+	fileDiffCapProbeTimeout  = 2 * time.Second
+	fileDiffStderrMax        = 8 << 10
 	fileDiffReadChunk        = 64 << 10
 	fileDiffContextLines     = 3
 )
@@ -52,22 +55,148 @@ var (
 	errFileDiffBinary      = errors.New("binary file")
 )
 
+type fileDiffGitCap struct {
+	supported       bool
+	noLazyFetchFlag bool
+}
+
 var (
-	fileDiffGitVersionOnce sync.Once
-	fileDiffGitVersionOK   bool
+	fileDiffGitCapMu        sync.Mutex
+	fileDiffGitCapDone      bool
+	fileDiffGitCapVal       fileDiffGitCap
+	fileDiffGitCapCh        chan struct{}
+	fileDiffGitCapProbeHook func(ctx context.Context) fileDiffGitCap // test-only override
+	fileDiffReadHook        func(ctx context.Context, path string, f *os.File, limit int) ([]byte, error)
 )
 
-func fileDiffCheckGitVersion() bool {
-	fileDiffGitVersionOnce.Do(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		out, code, err := fileDiffGitRaw(ctx, "", nil, 1024, "--version")
-		if err != nil || code != 0 {
-			return
-		}
-		fileDiffGitVersionOK = parseGitVersionAtLeast(string(out), 2, 27)
-	})
-	return fileDiffGitVersionOK
+func fileDiffGetReadHook() func(ctx context.Context, path string, f *os.File, limit int) ([]byte, error) {
+	fileDiffGitCapMu.Lock()
+	defer fileDiffGitCapMu.Unlock()
+	return fileDiffReadHook
+}
+
+func fileDiffResetGitCapCache() {
+	fileDiffGitCapMu.Lock()
+	fileDiffGitCapDone = false
+	fileDiffGitCapVal = fileDiffGitCap{}
+	fileDiffGitCapCh = nil
+	fileDiffGitCapMu.Unlock()
+}
+
+func fileDiffCachedGitCap() fileDiffGitCap {
+	fileDiffGitCapMu.Lock()
+	defer fileDiffGitCapMu.Unlock()
+	if fileDiffGitCapDone {
+		return fileDiffGitCapVal
+	}
+	return fileDiffGitCap{}
+}
+
+// fileDiffCheckGitCapability verifies that the installed git binary enforces
+// boolean core.fsmonitor=false (>= 2.37) and in-process lazy-fetch disabling
+// (--no-lazy-fetch on >= 2.45 or empirically verified GIT_NO_LAZY_FETCH=1 on
+// patched 2.37-2.44). Waiting callers respect ctx.Done() immediately so the
+// request's 5s budget covers first-time detection too.
+func fileDiffCheckGitCapability(ctx context.Context) (fileDiffGitCap, bool) {
+	if err := ctx.Err(); err != nil {
+		return fileDiffGitCap{}, false
+	}
+	fileDiffGitCapMu.Lock()
+	if fileDiffGitCapDone {
+		val := fileDiffGitCapVal
+		fileDiffGitCapMu.Unlock()
+		return val, val.supported
+	}
+	ch := fileDiffGitCapCh
+	if ch == nil {
+		ch = make(chan struct{})
+		fileDiffGitCapCh = ch
+		probeFn := fileDiffGitCapProbeHook
+		go func() {
+			probeCtx, cancel := context.WithTimeout(context.Background(), fileDiffCapProbeTimeout)
+			defer cancel()
+			var res fileDiffGitCap
+			if probeFn != nil {
+				res = probeFn(probeCtx)
+			} else {
+				res = fileDiffProbeGitCapability(probeCtx)
+			}
+			fileDiffGitCapMu.Lock()
+			if fileDiffGitCapCh == ch {
+				fileDiffGitCapVal = res
+				fileDiffGitCapDone = true
+				fileDiffGitCapCh = nil
+			}
+			fileDiffGitCapMu.Unlock()
+			close(ch)
+		}()
+	}
+	fileDiffGitCapMu.Unlock()
+
+	select {
+	case <-ch:
+		fileDiffGitCapMu.Lock()
+		val := fileDiffGitCapVal
+		done := fileDiffGitCapDone
+		fileDiffGitCapMu.Unlock()
+		return val, done && val.supported
+	case <-ctx.Done():
+		return fileDiffGitCap{}, false
+	}
+}
+
+func fileDiffProbeGitCapability(ctx context.Context) fileDiffGitCap {
+	out, _, code, err := fileDiffGitRawWithStderr(ctx, "", nil, 1024, 0, "--version")
+	if err != nil || code != 0 {
+		return fileDiffGitCap{}
+	}
+	// Git 2.37 introduced boolean core.fsmonitor=false in fsmonitor-settings.c.
+	// Earlier versions interpret "false" as an external hook command path.
+	if !parseGitVersionAtLeast(string(out), 2, 37) {
+		return fileDiffGitCap{}
+	}
+	// Git 2.45+ exposes --no-lazy-fetch as a top-level option enforced in-process.
+	if _, _, flagCode, flagErr := fileDiffGitRawWithStderr(ctx, "", nil, 1024, 0, "--no-lazy-fetch", "--version"); flagErr == nil && flagCode == 0 {
+		return fileDiffGitCap{supported: true, noLazyFetchFlag: true}
+	}
+	// On patched 2.37-2.44 builds (e.g. distro backports), empirically verify
+	// that GIT_NO_LAZY_FETCH=1 disables promisor lazy fetch in-process before
+	// enabling the feature.
+	if fileDiffProbeEnvNoLazyFetch(ctx) {
+		return fileDiffGitCap{supported: true, noLazyFetchFlag: false}
+	}
+	return fileDiffGitCap{}
+}
+
+func fileDiffProbeEnvNoLazyFetch(ctx context.Context) bool {
+	tmpDir, err := os.MkdirTemp("", "duomu-git-cap-*")
+	if err != nil {
+		return false
+	}
+	defer os.RemoveAll(tmpDir)
+	gitDir := filepath.Join(tmpDir, ".git")
+	if err := os.MkdirAll(filepath.Join(gitDir, "objects"), 0o700); err != nil {
+		return false
+	}
+	if err := os.MkdirAll(filepath.Join(gitDir, "refs"), 0o700); err != nil {
+		return false
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+		return false
+	}
+	cfg := "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tpartialclone = origin\n[remote \"origin\"]\n\turl = file:///nonexistent-promisor\n\tpromisor = true\n"
+	if err := os.WriteFile(filepath.Join(gitDir, "config"), []byte(cfg), 0o600); err != nil {
+		return false
+	}
+	_, stderr, code, _ := fileDiffGitRawWithStderr(ctx, tmpDir, nil, 1024, fileDiffStderrMax,
+		"--no-optional-locks",
+		"--no-pager",
+		"-c", "core.fsmonitor=false",
+		"-c", "core.hooksPath="+os.DevNull,
+		"-c", "protocol.allow=never",
+		"cat-file", "-s", "0123456789abcdef0123456789abcdef01234567",
+	)
+	return code != 0 && strings.Contains(strings.ToLower(string(stderr)), "lazy fetching disabled")
 }
 
 func parseGitVersionAtLeast(out string, minMajor, minMinor int) bool {
@@ -87,19 +216,25 @@ func parseGitVersionAtLeast(out string, minMajor, minMinor int) bool {
 	return false
 }
 
-func (s *Server) fileDiffSem() chan struct{} {
+func (s *Server) initFileDiffPools() {
 	s.fileDiffOnce.Do(func() {
 		s.fileDiffSlots = make(chan struct{}, fileDiffConcurrency)
+		s.fileDiffIOSlots = make(chan struct{}, fileDiffIOConcurrency)
 	})
+}
+
+func (s *Server) fileDiffSem() chan struct{} {
+	s.initFileDiffPools()
 	return s.fileDiffSlots
+}
+
+func (s *Server) fileDiffIOSem() chan struct{} {
+	s.initFileDiffPools()
+	return s.fileDiffIOSlots
 }
 
 func (s *Server) getFileDiff(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !fileDiffCheckGitVersion() {
-		writeJSON(w, http.StatusOK, fileDiffResult{Status: "not_repo"})
-		return
-	}
 	rawPath := r.URL.Query().Get("path")
 	if strings.TrimSpace(rawPath) == "" {
 		writeJSON(w, http.StatusOK, fileDiffResult{Status: "not_repo"})
@@ -108,6 +243,11 @@ func (s *Server) getFileDiff(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), fileDiffTimeout)
 	defer cancel()
+
+	if _, ok := fileDiffCheckGitCapability(ctx); !ok {
+		writeJSON(w, http.StatusOK, fileDiffResult{Status: "not_repo"})
+		return
+	}
 
 	sem := s.fileDiffSem()
 	select {
@@ -153,69 +293,31 @@ func (s *Server) computeFileDiff(ctx context.Context, rawPath string) fileDiffRe
 		return notRepo
 	}
 
-	// Normalize outer home symlink alias (e.g. /home/user -> /mnt/home/user)
-	// without resolving symlinks inside the workspace itself.
-	logicalP := raw
-	if s.home != "" && pathWithin(s.home, raw) {
-		if realHome, err := filepath.EvalSymlinks(s.home); err == nil && realHome != "" {
-			if relHome, err := filepath.Rel(s.home, raw); err == nil {
-				logicalP = filepath.Clean(filepath.Join(realHome, relHome))
-			}
-		}
+	// Map only trusted outer OS/home symlink aliases, then walk every remaining
+	// directory component with O_NOFOLLOW down to the leaf file so no symlink
+	// inside the workspace (even above the repo root) can escape repo boundaries.
+	trustedRoot, tailParts, ok := fileDiffResolveTrustedAnchor(raw, s.home)
+	if !ok || len(tailParts) == 0 {
+		return notRepo
 	}
+	canonicalPath := filepath.Clean(filepath.Join(append([]string{trustedRoot}, tailParts...)...))
 
 	priv := newDeliveryArtifacts(s)
-	if priv.privatePath(raw) || priv.privatePath(logicalP) ||
-		s.isWithinWorkbenchRouterDir(raw) || s.isWithinWorkbenchRouterDir(logicalP) {
+	if priv.privatePath(raw) || priv.privatePath(canonicalPath) ||
+		s.isWithinWorkbenchRouterDir(raw) || s.isWithinWorkbenchRouterDir(canonicalPath) {
 		return notRepo
 	}
 
-	// Step B: discover worktree, anchor logical path without in-repo symlinks,
-	// reject nested repos/submodules (keeping legitimate linked worktrees),
-	// open component-by-component with O_NOFOLLOW and O_NONBLOCK leaf open.
-	repo, err := fileDiffDiscoverRepo(ctx, filepath.Dir(logicalP))
+	// Step B: open component-by-component with O_NOFOLLOW from trustedRoot down
+	// to the leaf file (O_NONBLOCK), collecting every .git boundary encountered
+	// along the symlink-free path, then verify repository ownership and read.
+	repo, rel, parts, worktreeBytes, err := s.fileDiffOpenAndReadAnchored(ctx, trustedRoot, tailParts, canonicalPath, priv)
 	if err != nil {
 		return notRepo
 	}
 
-	anchorRoot, ok := fileDiffAnchorRoot(logicalP, repo.realToplevel)
-	if !ok {
-		return notRepo
-	}
-
-	relOS, err := filepath.Rel(anchorRoot, logicalP)
-	if err != nil || relOS == "" || relOS == "." || relOS == ".." || filepath.IsAbs(relOS) ||
-		strings.HasPrefix(relOS, ".."+string(filepath.Separator)) {
-		return notRepo
-	}
-	rel := filepath.ToSlash(relOS)
-	parts := strings.Split(rel, "/")
-	for _, part := range parts {
-		if part == "" || part == "." || part == ".." || part == ".git" {
-			return notRepo
-		}
-	}
-
-	// Reject nested independent repos and submodules inside an outer worktree,
-	// while permitting linked worktrees that share the outer repo's common dir.
-	if fileDiffInsideOuterNonOwnerRepo(ctx, repo, filepath.Dir(repo.realToplevel)) {
-		return notRepo
-	}
-	if anchorParent := filepath.Dir(anchorRoot); anchorParent != filepath.Dir(repo.realToplevel) {
-		if fileDiffInsideOuterNonOwnerRepo(ctx, repo, anchorParent) {
-			return notRepo
-		}
-	}
-
-	// Open file safely relative to the anchored worktree root without following
-	// any symlink inside the worktree and without blocking on FIFOs/devices.
-	worktreeBytes, err := fileDiffReadWorktreeFile(ctx, repo, relOS, parts, priv, s)
-	if err != nil {
-		return notRepo
-	}
-
-	// Guard against partial clones / promisor remotes before any object lookup
-	// (Git 2.27 lacks GIT_NO_LAZY_FETCH enforcement in its local object reader).
+	// Defense-in-depth guard against partial clones / promisor remotes before any
+	// object lookup (in addition to per-process --no-lazy-fetch / GIT_NO_LAZY_FETCH=1).
 	if fileDiffIsPartialClone(ctx, repo.realToplevel, repo.realCommonDir) {
 		return notRepo
 	}
@@ -266,7 +368,7 @@ func (s *Server) computeFileDiff(ctx context.Context, rawPath string) fileDiffRe
 
 	// Step C.5: ignore check for files absent from both HEAD and index.
 	if !inHead && !inIndex {
-		ignored, ok := fileDiffCheckIgnored(ctx, repo.realToplevel, rel)
+		ignored, ok := fileDiffCheckIgnored(ctx, repo, rel, parts)
 		if !ok || ignored {
 			return notRepo
 		}
@@ -373,24 +475,77 @@ func fileDiffDiscoverRepo(ctx context.Context, dir string) (fileDiffRepo, error)
 	}, nil
 }
 
-// fileDiffAnchorRoot finds the ancestor directory of logicalP that corresponds
-// to realToplevel without accepting a symlinked directory as the worktree root.
-// This permits outer OS/home symlink aliases (e.g. /var -> /private/var) while
-// blocking in-repo directory symlinks that jump into a sibling repository.
-func fileDiffAnchorRoot(logicalP, realToplevel string) (string, bool) {
-	if pathWithin(realToplevel, logicalP) && logicalP != realToplevel {
-		return realToplevel, true
+// fileDiffResolveTrustedAnchor maps only trusted outer OS/home symlink aliases
+// (s.home, os.UserHomeDir, os.TempDir, and OS-level root aliases /var, /tmp,
+// /etc) onto their canonical root and returns the remaining relative path
+// segments. Every segment after trustedRoot will be traversed with O_NOFOLLOW.
+func fileDiffResolveTrustedAnchor(raw, serverHome string) (trustedRoot string, tailParts []string, ok bool) {
+	cleanRaw := filepath.Clean(raw)
+	if !filepath.IsAbs(cleanRaw) || cleanRaw == string(filepath.Separator) {
+		return "", nil, false
 	}
-	for cand := filepath.Dir(logicalP); cand != "" && cand != filepath.Dir(cand); cand = filepath.Dir(cand) {
-		info, err := os.Lstat(cand)
-		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+
+	candidates := make([]string, 0, 6)
+	if serverHome != "" {
+		candidates = append(candidates, filepath.Clean(serverHome))
+	}
+	if uh, err := os.UserHomeDir(); err == nil && uh != "" {
+		candidates = append(candidates, filepath.Clean(uh))
+	}
+	if td := os.TempDir(); td != "" {
+		candidates = append(candidates, filepath.Clean(td))
+	}
+	for _, sysAlias := range []string{"/var", "/tmp", "/etc"} {
+		if info, err := os.Lstat(sysAlias); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			candidates = append(candidates, sysAlias)
+		}
+	}
+
+	bestPrefix := ""
+	bestReal := ""
+	for _, cand := range candidates {
+		if cand == "" || cand == string(filepath.Separator) || !filepath.IsAbs(cand) {
 			continue
 		}
-		if resolved, err := filepath.EvalSymlinks(cand); err == nil && filepath.Clean(resolved) == realToplevel {
-			return cand, true
+		if pathWithin(cand, cleanRaw) && cleanRaw != cand {
+			if real, err := filepath.EvalSymlinks(cand); err == nil && real != "" {
+				if len(cand) > len(bestPrefix) {
+					bestPrefix = cand
+					bestReal = filepath.Clean(real)
+				}
+			}
+		}
+		// Also accept the already-canonical form of a trusted prefix so we anchor
+		// at bestReal instead of walking above it.
+		if real, err := filepath.EvalSymlinks(cand); err == nil && real != "" {
+			cleanReal := filepath.Clean(real)
+			if pathWithin(cleanReal, cleanRaw) && cleanRaw != cleanReal && len(cleanReal) > len(bestPrefix) {
+				bestPrefix = cleanReal
+				bestReal = cleanReal
+			}
 		}
 	}
-	return "", false
+
+	var relOS string
+	var err error
+	if bestPrefix != "" {
+		trustedRoot = bestReal
+		relOS, err = filepath.Rel(bestPrefix, cleanRaw)
+	} else {
+		trustedRoot = string(filepath.Separator)
+		relOS, err = filepath.Rel(trustedRoot, cleanRaw)
+	}
+	if err != nil || relOS == "" || relOS == "." || relOS == ".." || filepath.IsAbs(relOS) ||
+		strings.HasPrefix(relOS, ".."+string(filepath.Separator)) {
+		return "", nil, false
+	}
+	parts := strings.Split(filepath.ToSlash(relOS), "/")
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." || part == ".git" {
+			return "", nil, false
+		}
+	}
+	return trustedRoot, parts, true
 }
 
 // fileDiffInsideOuterNonOwnerRepo returns true if parentDir lies inside an
@@ -411,13 +566,19 @@ func fileDiffInsideOuterNonOwnerRepo(ctx context.Context, repo fileDiffRepo, par
 	return !isLinkedWorktree
 }
 
-func fileDiffReadWorktreeFile(ctx context.Context, repo fileDiffRepo, relOS string, parts []string, priv *deliveryArtifacts, s *Server) ([]byte, error) {
+func (s *Server) fileDiffOpenAndReadAnchored(
+	ctx context.Context,
+	trustedRoot string,
+	tailParts []string,
+	canonicalPath string,
+	priv *deliveryArtifacts,
+) (repo fileDiffRepo, rel string, parts []string, data []byte, err error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return fileDiffRepo{}, "", nil, nil, err
 	}
-	dirFd, err := unix.Open(repo.realToplevel, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	dirFd, err := unix.Open(trustedRoot, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, err
+		return fileDiffRepo{}, "", nil, nil, err
 	}
 	defer func() {
 		if dirFd >= 0 {
@@ -425,51 +586,161 @@ func fileDiffReadWorktreeFile(ctx context.Context, repo fileDiffRepo, relOS stri
 		}
 	}()
 
-	for _, part := range parts[:len(parts)-1] {
+	var gitRoots []string
+	checkDotGit := func(fd int, curPath string) error {
+		var st unix.Stat_t
+		if err := unix.Fstatat(fd, ".git", &st, unix.AT_SYMLINK_NOFOLLOW); err == nil {
+			gitRoots = append(gitRoots, curPath)
+			return nil
+		} else if errors.Is(err, unix.ENOENT) {
+			return nil
+		} else {
+			return errFileDiffNotRepo
+		}
+	}
+	if err := checkDotGit(dirFd, trustedRoot); err != nil {
+		return fileDiffRepo{}, "", nil, nil, err
+	}
+
+	curDir := trustedRoot
+	for _, part := range tailParts[:len(tailParts)-1] {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return fileDiffRepo{}, "", nil, nil, err
 		}
 		nextFd, err := unix.Openat(dirFd, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		if err != nil {
-			return nil, err
+			return fileDiffRepo{}, "", nil, nil, err
 		}
 		_ = unix.Close(dirFd)
 		dirFd = nextFd
-
-		var st unix.Stat_t
-		if err := unix.Fstatat(dirFd, ".git", &st, unix.AT_SYMLINK_NOFOLLOW); err == nil || !errors.Is(err, unix.ENOENT) {
-			return nil, errFileDiffNotRepo
+		curDir = filepath.Join(curDir, part)
+		if err := checkDotGit(dirFd, curDir); err != nil {
+			return fileDiffRepo{}, "", nil, nil, err
 		}
 	}
 
-	leafName := parts[len(parts)-1]
+	leafName := tailParts[len(tailParts)-1]
 	leafFd, err := unix.Openat(dirFd, leafName, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, err
+		return fileDiffRepo{}, "", nil, nil, err
 	}
 	_ = unix.Close(dirFd)
 	dirFd = -1
 
-	canonicalPath := filepath.Join(repo.realToplevel, relOS)
 	f := os.NewFile(uintptr(leafFd), canonicalPath)
-	defer f.Close()
+	closeFile := true
+	defer func() {
+		if closeFile && f != nil {
+			_ = f.Close()
+		}
+	}()
 
 	fi, err := f.Stat()
 	if err != nil || !fi.Mode().IsRegular() || fi.Size() > fileDiffInputMax {
-		return nil, errFileDiffNotRepo
+		return fileDiffRepo{}, "", nil, nil, errFileDiffNotRepo
 	}
 
 	if priv.privatePath(canonicalPath) || s.isWithinWorkbenchRouterDir(canonicalPath) {
-		return nil, errFileDiffNotRepo
+		return fileDiffRepo{}, "", nil, nil, errFileDiffNotRepo
 	}
 
-	// Secondary worktree identity confirmation after anchored path resolution.
-	confirmRepo, err := fileDiffDiscoverRepo(ctx, filepath.Dir(canonicalPath))
-	if err != nil || confirmRepo.realToplevel != repo.realToplevel || confirmRepo.realGitDir != repo.realGitDir {
-		return nil, errFileDiffNotRepo
+	// Determine the owning repository from the symlink-free directory walk.
+	repo, err = fileDiffDiscoverRepo(ctx, curDir)
+	if err != nil {
+		return fileDiffRepo{}, "", nil, nil, errFileDiffNotRepo
+	}
+	if len(gitRoots) > 0 {
+		deepest := gitRoots[len(gitRoots)-1]
+		if repo.realToplevel != deepest {
+			return fileDiffRepo{}, "", nil, nil, errFileDiffNotRepo
+		}
+		// Any shallower .git directory encountered along the walk must either own
+		// repo as a linked worktree or cause fail-closed rejection (nested repo / submodule).
+		for i := len(gitRoots) - 2; i >= 0; i-- {
+			if fileDiffInsideOuterNonOwnerRepo(ctx, repo, gitRoots[i]) {
+				return fileDiffRepo{}, "", nil, nil, errFileDiffNotRepo
+			}
+		}
+	} else {
+		// No .git encountered under trustedRoot: repo must enclose trustedRoot itself.
+		if !pathWithin(repo.realToplevel, trustedRoot) {
+			return fileDiffRepo{}, "", nil, nil, errFileDiffNotRepo
+		}
 	}
 
-	return readFileBounded(ctx, f, fileDiffInputMax)
+	// Also reject nested repos whose enclosing outer repo sits above trustedRoot.
+	if fileDiffInsideOuterNonOwnerRepo(ctx, repo, filepath.Dir(repo.realToplevel)) {
+		return fileDiffRepo{}, "", nil, nil, errFileDiffNotRepo
+	}
+
+	relOS, err := filepath.Rel(repo.realToplevel, canonicalPath)
+	if err != nil || relOS == "" || relOS == "." || relOS == ".." || filepath.IsAbs(relOS) ||
+		strings.HasPrefix(relOS, ".."+string(filepath.Separator)) {
+		return fileDiffRepo{}, "", nil, nil, errFileDiffNotRepo
+	}
+	rel = filepath.ToSlash(relOS)
+	parts = strings.Split(rel, "/")
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." || part == ".git" {
+			return fileDiffRepo{}, "", nil, nil, errFileDiffNotRepo
+		}
+	}
+
+	if hook := fileDiffGetReadHook(); hook != nil {
+		data, err = hook(ctx, canonicalPath, f, fileDiffInputMax)
+		return repo, rel, parts, data, err
+	}
+
+	// Transfer ownership of f to the bounded, cancellable reader so cancellation
+	// returns immediately and releases the handler's concurrency slot while the
+	// underlying I/O goroutine remains independently bounded by fileDiffIOSlots.
+	closeFile = false
+	data, err = readFileBoundedCancellable(ctx, s.fileDiffIOSem(), f, fileDiffInputMax)
+	if err != nil {
+		return fileDiffRepo{}, "", nil, nil, err
+	}
+	return repo, rel, parts, data, nil
+}
+
+type fileDiffReadResult struct {
+	data []byte
+	err  error
+}
+
+type fileDiffDeadlineReader interface {
+	io.ReadCloser
+	SetReadDeadline(time.Time) error
+}
+
+func readFileBoundedCancellable(ctx context.Context, ioSem chan struct{}, r fileDiffDeadlineReader, limit int) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		_ = r.Close()
+		return nil, err
+	}
+	select {
+	case ioSem <- struct{}{}:
+	case <-ctx.Done():
+		_ = r.Close()
+		return nil, ctx.Err()
+	}
+
+	resCh := make(chan fileDiffReadResult, 1)
+	go func() {
+		defer func() {
+			_ = r.Close()
+			<-ioSem
+		}()
+		data, err := readFileBounded(ctx, r, limit)
+		resCh <- fileDiffReadResult{data: data, err: err}
+	}()
+
+	select {
+	case res := <-resCh:
+		return res.data, res.err
+	case <-ctx.Done():
+		_ = r.SetReadDeadline(time.Now())
+		return nil, ctx.Err()
+	}
 }
 
 func readFileBounded(ctx context.Context, r io.Reader, limit int) ([]byte, error) {
@@ -511,11 +782,13 @@ func fileDiffIsPartialClone(ctx context.Context, toplevel, commonDir string) boo
 		return true
 	}
 	entries, err := os.ReadDir(filepath.Join(commonDir, "objects", "pack"))
-	if err == nil {
-		for _, entry := range entries {
-			if strings.HasSuffix(entry.Name(), ".promisor") {
-				return true
-			}
+	if err != nil {
+		// Fail closed on I/O or permission errors listing objects/pack.
+		return !os.IsNotExist(err)
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".promisor") {
+			return true
 		}
 	}
 	return false
@@ -526,6 +799,7 @@ type fileDiffAttrs struct {
 	diff    string
 	binary  string
 	text    string
+	crlf    string
 	eol     string
 	ident   string
 	wtEnc   string
@@ -534,7 +808,7 @@ type fileDiffAttrs struct {
 func fileDiffCheckAttrs(ctx context.Context, toplevel, rel string) (fileDiffAttrs, error) {
 	out, code, err := fileDiffGit(ctx, toplevel, 64<<10,
 		"--literal-pathspecs", "check-attr", "-z",
-		"filter", "diff", "binary", "text", "eol", "ident", "working-tree-encoding",
+		"filter", "diff", "binary", "text", "crlf", "eol", "ident", "working-tree-encoding",
 		"--", rel,
 	)
 	if err != nil || code != 0 {
@@ -544,17 +818,17 @@ func fileDiffCheckAttrs(ctx context.Context, toplevel, rel string) (fileDiffAttr
 		return fileDiffAttrs{}, errFileDiffNotRepo
 	}
 	fields := strings.Split(string(out[:len(out)-1]), "\x00")
-	if len(fields) != 7*3 {
+	if len(fields) != 8*3 {
 		return fileDiffAttrs{}, errFileDiffNotRepo
 	}
-	vals := make(map[string]string, 7)
+	vals := make(map[string]string, 8)
 	for i := 0; i < len(fields); i += 3 {
 		if fields[i] != rel {
 			return fileDiffAttrs{}, errFileDiffNotRepo
 		}
 		vals[fields[i+1]] = fields[i+2]
 	}
-	if len(vals) != 7 {
+	if len(vals) != 8 {
 		return fileDiffAttrs{}, errFileDiffNotRepo
 	}
 	attrs := fileDiffAttrs{
@@ -562,6 +836,7 @@ func fileDiffCheckAttrs(ctx context.Context, toplevel, rel string) (fileDiffAttr
 		diff:   vals["diff"],
 		binary: vals["binary"],
 		text:   vals["text"],
+		crlf:   vals["crlf"],
 		eol:    vals["eol"],
 		ident:  vals["ident"],
 		wtEnc:  vals["working-tree-encoding"],
@@ -615,10 +890,34 @@ func fileDiffCheckEOLPolicy(ctx context.Context, toplevel string, attrs fileDiff
 	default:
 		return fileDiffEOLPolicy{}, errFileDiffNotRepo
 	}
+	switch attrs.crlf {
+	case "unspecified", "unset", "set", "input":
+	default:
+		return fileDiffEOLPolicy{}, errFileDiffNotRepo
+	}
 	switch attrs.eol {
 	case "unspecified", "unset", "lf", "crlf":
 	default:
 		return fileDiffEOLPolicy{}, errFileDiffNotRepo
+	}
+
+	// Per Git convert.c, when text is unspecified, legacy crlf falls back to
+	// equivalent text/eol semantics: crlf -> text=set, -crlf -> text=unset,
+	// crlf=input -> text=set with LF check-in normalization.
+	effText := attrs.text
+	effEOL := attrs.eol
+	if effText == "unspecified" {
+		switch attrs.crlf {
+		case "set":
+			effText = "set"
+		case "unset":
+			effText = "unset"
+		case "input":
+			effText = "set"
+			if effEOL == "unspecified" {
+				effEOL = "lf"
+			}
+		}
 	}
 
 	autoRaw, autoPresent, ok := fileDiffGetConfig(ctx, toplevel, "core.autocrlf")
@@ -651,18 +950,18 @@ func fileDiffCheckEOLPolicy(ctx context.Context, toplevel string, attrs fileDiff
 	}
 
 	// Explicit CRLF checkout rules: always skip in v1.
-	if attrs.eol == "crlf" ||
-		(autocrlfTrue && attrs.text != "unset") ||
-		(coreEOL == "crlf" && (attrs.text == "set" || attrs.text == "auto")) {
+	if effEOL == "crlf" ||
+		(autocrlfTrue && effText != "unset") ||
+		(coreEOL == "crlf" && (effText == "set" || effText == "auto")) {
 		return fileDiffEOLPolicy{skipAlways: true}, nil
 	}
 
 	// Check-in normalization (CRLF -> LF): safe when neither side has CR,
 	// fail-closed when either side contains CR.
-	if attrs.eol == "lf" ||
-		attrs.text == "set" ||
-		attrs.text == "auto" ||
-		(attrs.text == "unspecified" && autocrlfInput) {
+	if effEOL == "lf" ||
+		effText == "set" ||
+		effText == "auto" ||
+		(effText == "unspecified" && autocrlfInput) {
 		return fileDiffEOLPolicy{skipIfCR: true}, nil
 	}
 
@@ -835,16 +1134,125 @@ func fileDiffCheckHeadTree(ctx context.Context, toplevel, rel string, ancestors 
 	return matched == 1, oid, true
 }
 
-func fileDiffCheckIgnored(ctx context.Context, toplevel, rel string) (ignored bool, ok bool) {
+func fileDiffVerifyReadableIgnoreFile(dirFd int, name string) bool {
+	fd, err := unix.Openat(dirFd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return errors.Is(err, unix.ENOENT)
+	}
+	f := os.NewFile(uintptr(fd), name)
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	var probe [1]byte
+	_, err = f.Read(probe[:])
+	return err == nil || errors.Is(err, io.EOF)
+}
+
+func fileDiffVerifyReadableIgnorePath(p string) bool {
+	if p == "" {
+		return true
+	}
+	fd, err := unix.Open(p, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR)
+	}
+	f := os.NewFile(uintptr(fd), p)
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	var probe [1]byte
+	_, err = f.Read(probe[:])
+	return err == nil || errors.Is(err, io.EOF)
+}
+
+// fileDiffVerifyIgnoreFilesReadable checks every ignore rule file that Git may
+// consult for rel (.gitignore at toplevel and ancestor dirs, info/exclude, and
+// core.excludesFile / default global ignore). Git silently skips unreadable
+// ignore files (dir.c) and still exits 1 from check-ignore; fail closed here so
+// unreadable ignore rules never expose an ignored file as untracked.
+func fileDiffVerifyIgnoreFilesReadable(ctx context.Context, repo fileDiffRepo, parts []string) bool {
+	if err := ctx.Err(); err != nil {
+		return false
+	}
+	dirFd, err := unix.Open(repo.realToplevel, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	defer func() {
+		if dirFd >= 0 {
+			_ = unix.Close(dirFd)
+		}
+	}()
+	if !fileDiffVerifyReadableIgnoreFile(dirFd, ".gitignore") {
+		return false
+	}
+	for _, part := range parts[:len(parts)-1] {
+		if err := ctx.Err(); err != nil {
+			return false
+		}
+		nextFd, err := unix.Openat(dirFd, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return false
+		}
+		_ = unix.Close(dirFd)
+		dirFd = nextFd
+		if !fileDiffVerifyReadableIgnoreFile(dirFd, ".gitignore") {
+			return false
+		}
+	}
+
+	if !fileDiffVerifyReadableIgnorePath(filepath.Join(repo.realGitDir, "info", "exclude")) {
+		return false
+	}
+	if repo.realCommonDir != repo.realGitDir {
+		if !fileDiffVerifyReadableIgnorePath(filepath.Join(repo.realCommonDir, "info", "exclude")) {
+			return false
+		}
+	}
+
+	out, code, err := fileDiffGit(ctx, repo.realToplevel, 4096, "config", "--path", "--get", "core.excludesFile")
+	if err == nil && code == 0 {
+		exPath := strings.TrimRight(string(out), "\r\n")
+		if exPath != "" && !fileDiffVerifyReadableIgnorePath(exPath) {
+			return false
+		}
+	} else if code != 1 {
+		return false
+	} else {
+		// Default global ignore file when core.excludesFile is unset.
+		var defIgnore string
+		if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+			defIgnore = filepath.Join(xdg, "git", "ignore")
+		} else if uh, herr := os.UserHomeDir(); herr == nil && uh != "" {
+			defIgnore = filepath.Join(uh, ".config", "git", "ignore")
+		}
+		if defIgnore != "" && !fileDiffVerifyReadableIgnorePath(defIgnore) {
+			return false
+		}
+	}
+	return true
+}
+
+func fileDiffCheckIgnored(ctx context.Context, repo fileDiffRepo, rel string, parts []string) (ignored bool, ok bool) {
+	if !fileDiffVerifyIgnoreFilesReadable(ctx, repo, parts) {
+		return false, false
+	}
 	// Do NOT pass --literal-pathspecs to check-ignore (causes exit 128).
 	// Prefix with "./" via NUL-delimited stdin so names starting with ":" or "-"
 	// are always interpreted literally.
 	stdin := "./" + rel + "\x00"
-	_, code, err := fileDiffGitWithStdin(ctx, toplevel, strings.NewReader(stdin), 4096, "check-ignore", "-q", "--stdin", "-z")
+	_, stderr, code, err := fileDiffGitWithStdinStderr(ctx, repo.realToplevel, strings.NewReader(stdin), 4096, fileDiffStderrMax, "check-ignore", "-q", "--stdin", "-z")
 	if err == nil && code == 0 {
 		return true, true
 	}
 	if code == 1 {
+		if len(bytes.TrimSpace(stderr)) > 0 {
+			return false, false
+		}
 		return false, true
 	}
 	return false, false
@@ -917,18 +1325,45 @@ func fileDiffGit(ctx context.Context, dir string, limit int, args ...string) ([]
 }
 
 func fileDiffGitWithStdin(ctx context.Context, dir string, stdin io.Reader, limit int, args ...string) ([]byte, int, error) {
-	prefix := []string{
+	out, _, code, err := fileDiffGitWithStdinStderr(ctx, dir, stdin, limit, 0, args...)
+	return out, code, err
+}
+
+func fileDiffGitWithStdinStderr(ctx context.Context, dir string, stdin io.Reader, limit, stderrLimit int, args ...string) ([]byte, []byte, int, error) {
+	capInfo := fileDiffCachedGitCap()
+	prefix := make([]string, 0, 11)
+	if capInfo.noLazyFetchFlag {
+		prefix = append(prefix, "--no-lazy-fetch")
+	}
+	prefix = append(prefix,
 		"--no-optional-locks",
 		"--no-pager",
 		"-c", "core.fsmonitor=false",
 		"-c", "core.quotepath=false",
-		"-c", "core.hooksPath=" + os.DevNull,
+		"-c", "core.hooksPath="+os.DevNull,
 		"-c", "protocol.allow=never",
-	}
+	)
 	fullArgs := make([]string, 0, len(prefix)+len(args))
 	fullArgs = append(fullArgs, prefix...)
 	fullArgs = append(fullArgs, args...)
-	return fileDiffGitRaw(ctx, dir, stdin, limit, fullArgs...)
+	return fileDiffGitRawWithStderr(ctx, dir, stdin, limit, stderrLimit, fullArgs...)
+}
+
+type fileDiffCappedStderr struct {
+	dst       bytes.Buffer
+	remaining int
+}
+
+func (w *fileDiffCappedStderr) Write(p []byte) (int, error) {
+	if w.remaining > 0 {
+		n := len(p)
+		if n > w.remaining {
+			n = w.remaining
+		}
+		_, _ = w.dst.Write(p[:n])
+		w.remaining -= n
+	}
+	return len(p), nil
 }
 
 type fileDiffLimitedWriter struct {
@@ -951,8 +1386,13 @@ func (w *fileDiffLimitedWriter) Write(p []byte) (int, error) {
 }
 
 func fileDiffGitRaw(ctx context.Context, dir string, stdin io.Reader, limit int, args ...string) ([]byte, int, error) {
+	out, _, code, err := fileDiffGitRawWithStderr(ctx, dir, stdin, limit, 0, args...)
+	return out, code, err
+}
+
+func fileDiffGitRawWithStderr(ctx context.Context, dir string, stdin io.Reader, limit, stderrLimit int, args ...string) ([]byte, []byte, int, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, -1, err
+		return nil, nil, -1, err
 	}
 	if limit <= 0 {
 		limit = fileDiffGitOutMax
@@ -979,23 +1419,33 @@ func fileDiffGitRaw(ctx context.Context, dir string, stdin io.Reader, limit int,
 	var stdout bytes.Buffer
 	writer := &fileDiffLimitedWriter{dst: &stdout, remaining: limit}
 	cmd.Stdout = writer
-	cmd.Stderr = io.Discard
+	var stderrBuf *fileDiffCappedStderr
+	if stderrLimit > 0 {
+		stderrBuf = &fileDiffCappedStderr{remaining: stderrLimit}
+		cmd.Stderr = stderrBuf
+	} else {
+		cmd.Stderr = io.Discard
+	}
 
 	err := cmd.Run()
+	var stderrBytes []byte
+	if stderrBuf != nil {
+		stderrBytes = stderrBuf.dst.Bytes()
+	}
 	if ctx.Err() != nil {
-		return nil, -1, ctx.Err()
+		return nil, stderrBytes, -1, ctx.Err()
 	}
 	if writer.truncated {
-		return nil, -1, errFileDiffOutputLimit
+		return nil, stderrBytes, -1, errFileDiffOutputLimit
 	}
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
-			return stdout.Bytes(), ee.ExitCode(), err
+			return stdout.Bytes(), stderrBytes, ee.ExitCode(), err
 		}
-		return nil, -1, err
+		return nil, stderrBytes, -1, err
 	}
-	return stdout.Bytes(), 0, nil
+	return stdout.Bytes(), stderrBytes, 0, nil
 }
 
 // ------------------------------------------------ in-process bounded Myers diff

@@ -416,6 +416,14 @@ duomuApp.register(function* (shared) {
   function diffScroller(prefix) {
     return prefix === "rv" ? (0, shared.$)("#rv-scroller") : (0, shared.$)("#fv-body");
   }
+  function diffHScroller(prefix, body) {
+    if (prefix === "rv") return body?.querySelector?.(".rv-code-card") || diffScroller(prefix);
+    return diffScroller(prefix);
+  }
+  function normalizeDiffScroll(entry) {
+    if (typeof entry === "number") return { top: entry, left: 0 };
+    return { top: Number(entry?.top) || 0, left: Number(entry?.left) || 0 };
+  }
   function isDiffEligibleStatus(status) {
     return status === "modified" || status === "untracked" || status === "clean";
   }
@@ -423,6 +431,7 @@ duomuApp.register(function* (shared) {
     if (!cur) return;
     const body = (0, shared.$)("#" + prefix + "-body");
     const scroller = diffScroller(prefix);
+    const prevHScroller = diffHScroller(prefix, body);
     if (!body) return;
     const diff = cur.diffState;
     const available = !!(diff && isDiffEligibleStatus(diff.status));
@@ -430,10 +439,11 @@ duomuApp.register(function* (shared) {
     const dirty = available && (diff.status === "modified" || diff.status === "untracked");
     const prevKey = cur._lastRenderMode;
     const nextKey = activeDiff ? "diff" : "full";
-    const savedScroll = scroller ? scroller.scrollTop : 0;
-    if (trackScroll && scroller && prevKey && prevKey !== nextKey) {
-      cur.diffScroll ||= { full: 0, diff: 0 };
-      cur.diffScroll[prevKey] = savedScroll;
+    const savedTop = scroller ? scroller.scrollTop : 0;
+    const savedLeft = prevHScroller ? prevHScroller.scrollLeft : 0;
+    if (trackScroll && prevKey && prevKey !== nextKey) {
+      cur.diffScroll ||= { full: { top: 0, left: 0 }, diff: { top: 0, left: 0 } };
+      cur.diffScroll[prevKey] = { top: savedTop, left: savedLeft };
     }
     const srcId = prefix + "-code-src";
     const wideHref = prefix === "fv" && typeof shared.feedbackFileLink === "function"
@@ -443,11 +453,11 @@ duomuApp.register(function* (shared) {
       shared.quoteSelection?.clear?.();
       cur.root = null;
       renderInlineDiffBody(body, diff, srcId, prefix === "rv");
-      const hasPatch = Boolean(diff.patch);
+      const canCopyPatch = Boolean(diff.patch) && !diff.truncated;
       const canWrap = diff.status !== "clean";
       syncFileBar(prefix, {
         langLabel: cur.langLabel || "",
-        copyable: hasPatch,
+        copyable: canCopyPatch,
         copyTitle: globalThis.DuomuI18n?.t("reader.copyDiff") ?? "复制改动",
         copyKey: "reader.copyDiff",
         downloadable: !!cur.canDl,
@@ -499,11 +509,17 @@ duomuApp.register(function* (shared) {
         });
       }
       if (typeof shared.bindQuoteRoot === "function") (0, shared.bindQuoteRoot)(cur, prefix);
+      if (cur.locatedLine > 0) markLocatedRange(body, cur.locatedLine, cur.locatedLine);
     }
     cur._lastRenderMode = nextKey;
-    if (scroller) {
-      if (preserveScroll) scroller.scrollTop = savedScroll;
-      else if (trackScroll) scroller.scrollTop = cur.diffScroll?.[nextKey] ?? 0;
+    const nextHScroller = diffHScroller(prefix, body);
+    if (preserveScroll) {
+      if (scroller) scroller.scrollTop = savedTop;
+      if (nextHScroller) nextHScroller.scrollLeft = savedLeft;
+    } else if (trackScroll) {
+      const target = normalizeDiffScroll(cur.diffScroll?.[nextKey]);
+      if (scroller) scroller.scrollTop = target.top;
+      if (nextHScroller) nextHScroller.scrollLeft = target.left;
     }
   }
   function probeFileDiff(prefix, cur, seq, { autoOpen = false } = {}) {
@@ -513,7 +529,7 @@ duomuApp.register(function* (shared) {
     const ctl = new AbortController();
     if (prefix === "rv") wideDiffAbort = ctl;
     else fileDiffAbort = ctl;
-    cur.diffScroll ||= { full: 0, diff: 0 };
+    cur.diffScroll ||= { full: { top: 0, left: 0 }, diff: { top: 0, left: 0 } };
     cur._lastRenderMode = "full";
     (0, shared.fetchFileDiff)(cur.reqPath, cur.machine, ctl.signal).then((data) => {
       if (ctl.signal.aborted) return;
@@ -1053,6 +1069,23 @@ duomuApp.register(function* (shared) {
       if (seq === fileSeq) body.innerHTML = `<p class="fv-note">${(0, shared.esc)(err.message)}</p>`;
     }
   }
+  function markLocatedRange(body, a, b) {
+    const lineNo = Number(a) || 0, endNo = Number(b) || lineNo;
+    if (!body || lineNo <= 0 || typeof body.querySelectorAll !== "function") return null;
+    const codeRows = [...body.querySelectorAll(".fv-code .fv-line[data-source-line]")];
+    const inCode = codeRows.some((el) => +el.dataset.sourceLine === lineNo);
+    if (inCode) {
+      codeRows.filter((el) => {
+        const n = +el.dataset.sourceLine;
+        return n >= lineNo && n <= endNo;
+      }).forEach((el) => el.setAttribute("data-located-line", ""));
+      return codeRows.find((el) => +el.dataset.sourceLine === lineNo) || null;
+    }
+    const nodes = [...body.querySelectorAll("[data-source-line]")];
+    nodes.filter((el) => +el.dataset.sourceLine <= endNo &&
+      +(el.dataset.sourceEnd || el.dataset.sourceLine) >= lineNo).forEach((el) => el.setAttribute("data-located-line", ""));
+    return nodes.find((el) => +(el.dataset.sourceEnd || el.dataset.sourceLine) >= lineNo) || null;
+  }
   function locateFileLine(body, line) {
     locateFileRange(body, line, line);
   }
@@ -1359,6 +1392,7 @@ duomuApp.register(function* (shared) {
       locateFileRange(body, cite.a, cite.b);
       if (scrollTop !== undefined) body.scrollTop = scrollTop;
     } else {
+      fvCur.locatedLine = Number(line) || 0;
       if (line) locateFileLine(body, line);
       if (scrollTop !== undefined) body.scrollTop = scrollTop;
       else if (!line) body.scrollTop = 0;

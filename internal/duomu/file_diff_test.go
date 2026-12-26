@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -741,4 +743,445 @@ func newTestFleetHub(t *testing.T, nodes map[string]*httptest.Server) *Server {
 		})
 	}
 	return &Server{home: hubHome, herdr: herdr}
+}
+
+// ------------------------------------------------ R1 P1 targeted regressions
+
+func TestFileDiffR1P1GitCapabilityAndPackReadDirFailClosed(t *testing.T) {
+	if parseGitVersionAtLeast("git version 2.27.0", 2, 37) {
+		t.Fatal("Git 2.27 must be rejected (boolean core.fsmonitor=false requires >= 2.37)")
+	}
+	if parseGitVersionAtLeast("git version 2.36.9", 2, 37) {
+		t.Fatal("Git 2.36.9 must be rejected")
+	}
+	if !parseGitVersionAtLeast("git version 2.37.0", 2, 37) {
+		t.Fatal("Git 2.37.0 must satisfy minimum version")
+	}
+	if !parseGitVersionAtLeast("git version 2.45.0", 2, 37) {
+		t.Fatal("Git 2.45.0 must satisfy minimum version")
+	}
+
+	// Host git must pass empirical capability probe.
+	fileDiffResetGitCapCache()
+	if capInfo, ok := fileDiffCheckGitCapability(context.Background()); !ok || !capInfo.supported {
+		t.Fatalf("host git capability probe failed: %+v ok=%v", capInfo, ok)
+	}
+
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initTestRepo(t, repo)
+	f := filepath.Join(repo, "a.txt")
+	writeDiffTestFile(t, f, []byte("old\n"))
+	runDiffTestGit(t, repo, "add", ".")
+	runDiffTestGit(t, repo, "commit", "-qm", "init")
+	writeDiffTestFile(t, f, []byte("new\n"))
+
+	s := &Server{home: home}
+
+	// Simulated unsupported old Git -> handler fails closed with not_repo.
+	fileDiffGitCapMu.Lock()
+	fileDiffGitCapProbeHook = func(context.Context) fileDiffGitCap { return fileDiffGitCap{supported: false} }
+	fileDiffGitCapMu.Unlock()
+	fileDiffResetGitCapCache()
+	defer func() {
+		fileDiffGitCapMu.Lock()
+		fileDiffGitCapProbeHook = nil
+		fileDiffGitCapMu.Unlock()
+		fileDiffResetGitCapCache()
+	}()
+	if res := callFileDiff(t, s, f); res.Status != "not_repo" {
+		t.Fatalf("unsupported old git must fail closed with not_repo, got %+v", res)
+	}
+
+	// Restore real capability probe and verify objects/pack ReadDir error fails closed.
+	fileDiffGitCapMu.Lock()
+	fileDiffGitCapProbeHook = nil
+	fileDiffGitCapMu.Unlock()
+	fileDiffResetGitCapCache()
+	packPath := filepath.Join(repo, ".git", "objects", "pack")
+	if err := os.RemoveAll(packPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(packPath, []byte("not-a-dir"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if res := callFileDiff(t, s, f); res.Status != "not_repo" {
+		t.Fatalf("unreadable/non-dir objects/pack must fail closed with not_repo, got %+v", res)
+	}
+}
+
+func TestFileDiffR1P2AncestorSymlinkAboveRepoRoot(t *testing.T) {
+	base := t.TempDir()
+	realHome := filepath.Join(base, "real-home")
+	linkHome := filepath.Join(base, "link-home")
+	outer := filepath.Join(realHome, "outer")
+	parentDir := filepath.Join(realHome, "other-parent")
+	sibling := filepath.Join(parentDir, "sibling-repo")
+	for _, d := range []string{outer, sibling} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(realHome, linkHome); err != nil {
+		t.Fatal(err)
+	}
+
+	initTestRepo(t, outer)
+	writeDiffTestFile(t, filepath.Join(outer, "a.txt"), []byte("v1\n"))
+	runDiffTestGit(t, outer, "add", ".")
+	runDiffTestGit(t, outer, "commit", "-qm", "init outer")
+	writeDiffTestFile(t, filepath.Join(outer, "a.txt"), []byte("v2\n"))
+
+	initTestRepo(t, sibling)
+	writeDiffTestFile(t, filepath.Join(sibling, "s.txt"), []byte("s1\n"))
+	runDiffTestGit(t, sibling, "add", ".")
+	runDiffTestGit(t, sibling, "commit", "-qm", "init sibling")
+	writeDiffTestFile(t, filepath.Join(sibling, "s.txt"), []byte("s2\n"))
+
+	// Symlink inside outer repo pointing to parentDir so sibling-repo itself is
+	// a real directory while its ancestor inside outer is a symlink.
+	if err := os.MkdirAll(filepath.Join(outer, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(parentDir, filepath.Join(outer, "sub", "link")); err != nil {
+		t.Fatal(err)
+	}
+	// Symlink inside home above a repo root.
+	if err := os.Symlink(parentDir, filepath.Join(realHome, "link-parent")); err != nil {
+		t.Fatal(err)
+	}
+	// Legitimate linked worktree inside outer repo.
+	wtDir := filepath.Join(outer, ".worktrees", "wt1")
+	runDiffTestGit(t, outer, "worktree", "add", "-q", "-b", "wt1-branch", wtDir)
+	writeDiffTestFile(t, filepath.Join(wtDir, "a.txt"), []byte("wt-edit\n"))
+
+	s := &Server{home: linkHome}
+
+	// 1. Ancestor symlink inside outer repo -> must reject as not_repo.
+	if res := callFileDiff(t, s, filepath.Join(linkHome, "outer", "sub", "link", "sibling-repo", "s.txt")); res.Status != "not_repo" {
+		t.Fatalf("in-workspace ancestor symlink into sibling repo must return not_repo, got %+v", res)
+	}
+	// 2. Ancestor symlink above repo root inside home -> must reject as not_repo.
+	if res := callFileDiff(t, s, filepath.Join(linkHome, "link-parent", "sibling-repo", "s.txt")); res.Status != "not_repo" {
+		t.Fatalf("symlink ancestor above repo root must return not_repo, got %+v", res)
+	}
+	// 3. Trusted outer home alias -> still works.
+	if res := callFileDiff(t, s, filepath.Join(linkHome, "outer", "a.txt")); res.Status != "modified" {
+		t.Fatalf("trusted outer home alias must return modified, got %+v", res)
+	}
+	// 4. Legitimate linked worktree -> still works.
+	if res := callFileDiff(t, s, filepath.Join(linkHome, "outer", ".worktrees", "wt1", "a.txt")); res.Status != "modified" {
+		t.Fatalf("linked worktree must return modified, got %+v", res)
+	}
+}
+
+func TestFileDiffR1P3LegacyCRLFAttr(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initTestRepo(t, repo)
+
+	writeDiffTestFile(t, filepath.Join(repo, ".gitattributes"), []byte(strings.Join([]string{
+		"legacy-crlf.txt crlf",
+		"legacy-input.txt crlf=input",
+		"legacy-unset.txt -crlf",
+		"legacy-bogus.txt crlf=bogus",
+	}, "\n")+"\n"))
+	for _, name := range []string{"legacy-crlf.txt", "legacy-input.txt", "legacy-unset.txt", "legacy-bogus.txt"} {
+		writeDiffTestFile(t, filepath.Join(repo, name), []byte("line1\nline2\n"))
+	}
+	runDiffTestGit(t, repo, "add", ".")
+	runDiffTestGit(t, repo, "commit", "-qm", "init")
+
+	// Equivalent CRLF in worktree for crlf and crlf=input must skip (not_repo), not report whole-file diff!
+	writeDiffTestFile(t, filepath.Join(repo, "legacy-crlf.txt"), []byte("line1\r\nline2\r\n"))
+	writeDiffTestFile(t, filepath.Join(repo, "legacy-input.txt"), []byte("line1\r\nline2\r\n"))
+	writeDiffTestFile(t, filepath.Join(repo, "legacy-unset.txt"), []byte("line1\r\nline2\r\n"))
+	writeDiffTestFile(t, filepath.Join(repo, "legacy-bogus.txt"), []byte("line1\nline3\n"))
+
+	s := &Server{home: home}
+	for _, tc := range []struct {
+		name string
+		want string
+	}{
+		{"legacy-crlf.txt", "not_repo"},
+		{"legacy-input.txt", "not_repo"},
+		{"legacy-unset.txt", "modified"},
+		{"legacy-bogus.txt", "not_repo"},
+	} {
+		if res := callFileDiff(t, s, filepath.Join(repo, tc.name)); res.Status != tc.want {
+			t.Errorf("%s: status=%q want %q (%+v)", tc.name, res.Status, tc.want, res)
+		}
+	}
+
+	// Pure LF edit under crlf / crlf=input still diffs cleanly.
+	writeDiffTestFile(t, filepath.Join(repo, "legacy-crlf.txt"), []byte("line1\nline2-lf\n"))
+	writeDiffTestFile(t, filepath.Join(repo, "legacy-input.txt"), []byte("line1\nline2-lf\n"))
+	for _, name := range []string{"legacy-crlf.txt", "legacy-input.txt"} {
+		if res := callFileDiff(t, s, filepath.Join(repo, name)); res.Status != "modified" {
+			t.Errorf("%s pure LF edit: got %+v, want modified", name, res)
+		}
+	}
+}
+
+func TestFileDiffR1P4UnreadableIgnoreRulesFailClosed(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initTestRepo(t, repo)
+	writeDiffTestFile(t, filepath.Join(repo, "tracked.txt"), []byte("ok\n"))
+	runDiffTestGit(t, repo, "add", ".")
+	runDiffTestGit(t, repo, "commit", "-qm", "init")
+
+	secret := filepath.Join(repo, "sub", "secret.log")
+	writeDiffTestFile(t, secret, []byte("top-secret\n"))
+	s := &Server{home: home}
+
+	// Baseline: readable repo with no ignore rule marks it untracked.
+	if res := callFileDiff(t, s, secret); res.Status != "untracked" {
+		t.Fatalf("baseline untracked = %+v", res)
+	}
+
+	// 1. Directory at sub/.gitignore (fails even as root) -> fail closed not_repo.
+	subIgnore := filepath.Join(repo, "sub", ".gitignore")
+	if err := os.Mkdir(subIgnore, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if res := callFileDiff(t, s, secret); res.Status != "not_repo" {
+		t.Fatalf("directory .gitignore must fail closed with not_repo, got %+v", res)
+	}
+	if err := os.Remove(subIgnore); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Dangling symlink at .gitignore -> fail closed not_repo.
+	rootIgnore := filepath.Join(repo, ".gitignore")
+	if err := os.Symlink(filepath.Join(repo, "missing-ignore-target"), rootIgnore); err != nil {
+		t.Fatal(err)
+	}
+	if res := callFileDiff(t, s, secret); res.Status != "not_repo" {
+		t.Fatalf("symlink .gitignore must fail closed with not_repo, got %+v", res)
+	}
+	if err := os.Remove(rootIgnore); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Unreadable 0000 .gitignore (when non-root) -> fail closed not_repo.
+	if os.Geteuid() != 0 {
+		writeDiffTestFile(t, rootIgnore, []byte("*.log\n"))
+		if err := os.Chmod(rootIgnore, 0); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(rootIgnore, 0o644)
+		if res := callFileDiff(t, s, secret); res.Status != "not_repo" {
+			t.Fatalf("chmod 000 .gitignore must fail closed with not_repo, got %+v", res)
+		}
+		_ = os.Chmod(rootIgnore, 0o644)
+		_ = os.Remove(rootIgnore)
+	}
+
+	// 4. Unreadable .git/info/exclude (replaced with directory) -> fail closed not_repo.
+	infoExclude := filepath.Join(repo, ".git", "info", "exclude")
+	_ = os.Remove(infoExclude)
+	if err := os.Mkdir(infoExclude, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(infoExclude)
+	if res := callFileDiff(t, s, secret); res.Status != "not_repo" {
+		t.Fatalf("unreadable info/exclude must fail closed with not_repo, got %+v", res)
+	}
+}
+
+type blockingTestReader struct {
+	enteredOnce sync.Once
+	entered     chan struct{}
+	release     chan struct{}
+}
+
+func (b *blockingTestReader) Read(p []byte) (int, error) {
+	b.enteredOnce.Do(func() { close(b.entered) })
+	<-b.release
+	return 0, io.EOF
+}
+func (b *blockingTestReader) Close() error                    { return nil }
+func (b *blockingTestReader) SetReadDeadline(time.Time) error { return nil }
+
+func TestFileDiffR1P5CapProbeCancelAndInFlightSlotHandoff(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initTestRepo(t, repo)
+	slow1 := filepath.Join(repo, "slow1.txt")
+	slow2 := filepath.Join(repo, "slow2.txt")
+	fast := filepath.Join(repo, "fast.txt")
+	for _, p := range []string{slow1, slow2, fast} {
+		writeDiffTestFile(t, p, []byte("a\n"))
+	}
+	runDiffTestGit(t, repo, "add", ".")
+	runDiffTestGit(t, repo, "commit", "-qm", "init")
+	for _, p := range []string{slow1, slow2, fast} {
+		writeDiffTestFile(t, p, []byte("a\nb\n"))
+	}
+
+	s := &Server{home: home}
+
+	// Part A: Request cancelled while first-time Git capability probe is blocked
+	// returns promptly instead of blocking on sync.Once.
+	probeRelease := make(chan struct{})
+	probeStarted := make(chan struct{})
+	var probeStartOnce sync.Once
+	fileDiffGitCapMu.Lock()
+	fileDiffGitCapProbeHook = func(context.Context) fileDiffGitCap {
+		probeStartOnce.Do(func() { close(probeStarted) })
+		<-probeRelease
+		return fileDiffGitCap{supported: true}
+	}
+	fileDiffGitCapMu.Unlock()
+	fileDiffResetGitCapCache()
+	defer func() {
+		fileDiffGitCapMu.Lock()
+		fileDiffGitCapProbeHook = nil
+		fileDiffReadHook = nil
+		fileDiffGitCapMu.Unlock()
+		fileDiffResetGitCapCache()
+	}()
+
+	ctxProbe, cancelProbe := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancelProbe()
+	start := time.Now()
+	reqProbe := httptest.NewRequest(http.MethodGet, fileDiffPath+"?path="+url.QueryEscape(fast), nil).WithContext(ctxProbe)
+	recProbe := httptest.NewRecorder()
+	s.getFileDiff(recProbe, reqProbe)
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("cancelled request waited %v on blocked capability probe", elapsed)
+	}
+	<-probeStarted
+	close(probeRelease)
+	// Restore real capability probe for Part B.
+	fileDiffGitCapMu.Lock()
+	fileDiffGitCapProbeHook = nil
+	fileDiffGitCapMu.Unlock()
+	fileDiffResetGitCapCache()
+	if _, ok := fileDiffCheckGitCapability(context.Background()); !ok {
+		t.Fatal("real capability probe failed")
+	}
+
+	// Part B: Occupy both concurrency slots on the same Server with blocked reads,
+	// cancel request #1 mid-flight, verify slot is released and request #3 takes over!
+	r1 := &blockingTestReader{entered: make(chan struct{}), release: make(chan struct{})}
+	r2 := &blockingTestReader{entered: make(chan struct{}), release: make(chan struct{})}
+	defer func() {
+		select {
+		case <-r1.release:
+		default:
+			close(r1.release)
+		}
+		select {
+		case <-r2.release:
+		default:
+			close(r2.release)
+		}
+	}()
+
+	fileDiffGitCapMu.Lock()
+	fileDiffReadHook = func(ctx context.Context, p string, f *os.File, limit int) ([]byte, error) {
+		switch filepath.Base(p) {
+		case "slow1.txt":
+			return readFileBoundedCancellable(ctx, s.fileDiffIOSem(), r1, limit)
+		case "slow2.txt":
+			return readFileBoundedCancellable(ctx, s.fileDiffIOSem(), r2, limit)
+		default:
+			return readFileBounded(ctx, f, limit)
+		}
+	}
+	fileDiffGitCapMu.Unlock()
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+
+	done1 := make(chan fileDiffResult, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodGet, fileDiffPath+"?path="+url.QueryEscape(slow1), nil).WithContext(ctx1)
+		rec := httptest.NewRecorder()
+		s.getFileDiff(rec, req)
+		var res fileDiffResult
+		_ = json.Unmarshal(rec.Body.Bytes(), &res)
+		done1 <- res
+	}()
+	done2 := make(chan fileDiffResult, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodGet, fileDiffPath+"?path="+url.QueryEscape(slow2), nil).WithContext(ctx2)
+		rec := httptest.NewRecorder()
+		s.getFileDiff(rec, req)
+		var res fileDiffResult
+		_ = json.Unmarshal(rec.Body.Bytes(), &res)
+		done2 <- res
+	}()
+
+	// Wait until BOTH slow requests are genuinely inside their blocked reads and holding both slots.
+	<-r1.entered
+	<-r2.entered
+	if used := len(s.fileDiffSem()); used != fileDiffConcurrency {
+		t.Fatalf("expected %d slots occupied, got %d", fileDiffConcurrency, used)
+	}
+
+	// Launch 3rd request; it must wait while both slots are held.
+	done3 := make(chan fileDiffResult, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodGet, fileDiffPath+"?path="+url.QueryEscape(fast), nil)
+		rec := httptest.NewRecorder()
+		s.getFileDiff(rec, req)
+		var res fileDiffResult
+		_ = json.Unmarshal(rec.Body.Bytes(), &res)
+		done3 <- res
+	}()
+	select {
+	case res := <-done3:
+		t.Fatalf("3rd request unexpectedly bypassed full semaphore: %+v", res)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// Cancel req #1 mid-flight: req #1 returns immediately AND req #3 takes over the freed slot!
+	cancel1()
+	select {
+	case res1 := <-done1:
+		if res1.Status != "not_repo" {
+			t.Fatalf("cancelled req1 status=%q, want not_repo", res1.Status)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("cancelled req1 did not return promptly from blocked read")
+	}
+	select {
+	case res3 := <-done3:
+		if res3.Status != "modified" || res3.Added != 1 {
+			t.Fatalf("req3 after slot handoff = %+v, want modified/+1", res3)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("req3 did not acquire freed slot after req1 cancellation")
+	}
+
+	// Release slow readers and cancel req #2; verify both handler and I/O semaphores drain to 0.
+	cancel2()
+	close(r1.release)
+	close(r2.release)
+	<-done2
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(s.fileDiffSem()) == 0 && len(s.fileDiffIOSem()) == 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("semaphores did not drain: handler=%d io=%d", len(s.fileDiffSem()), len(s.fileDiffIOSem()))
 }
