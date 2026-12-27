@@ -405,8 +405,8 @@ func (h *extHost) configureWithOptions(id string, restart, upgrade bool, newMani
 		x.Config[wechatConversationNameKey] = m.wechatConversationName(x.Config)
 	}
 	if m.ID == larkxID {
-		x.Config[larkPersonalToneKey] = normalizeLarkPersonalTone(x.Config[larkPersonalToneKey])
-		x.Config[larkInstructionsKey] = normalizeLarkInstructions(x.Config[larkInstructionsKey])
+		x.Config[larkPersonalToneKey] = normalizeLarkText(x.Config[larkPersonalToneKey])
+		x.Config[larkInstructionsKey] = normalizeLarkText(x.Config[larkInstructionsKey])
 	}
 	if id == larkBotID && !upgrade && (x.Enabled != before.Enabled || x.Machine != before.Machine || restart ||
 		!sameJSON(m.programConfig(x.Config), m.programConfig(before.Config))) {

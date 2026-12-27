@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 // Doc kinds stored in search_docs.kind.
@@ -78,11 +77,7 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 	if maxBytes <= 0 || len(s) <= maxBytes {
 		return s
 	}
-	cut := maxBytes
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
+	return trimUTF8(s, maxBytes)
 }
 
 // searchDoc is one indexed unit. Title, Meta, and Body hold the raw text used

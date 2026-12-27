@@ -11,12 +11,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
-	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 )
@@ -27,7 +27,6 @@ const (
 	fileDiffForwardTimeout   = 8 * time.Second
 	fileDiffInputMax         = 4 << 20
 	fileDiffPatchMax         = 1 << 20
-	fileDiffGitOutMax        = 2 << 20
 	fileDiffMaxLines         = 50_000
 	fileDiffMaxFrontierSteps = 2_000_000
 	fileDiffMaxTraceInts     = 2_000_000
@@ -146,34 +145,10 @@ func fileDiffLogGitErr(op string, limit, code int, err error, elapsed time.Durat
 	fileDiffWarn("git_exec:"+op, "git command exec failed op=%s elapsed=%dms", op, elapsed.Milliseconds())
 }
 
-func fileDiffGetReadHook() func(ctx context.Context, path string, f *os.File, limit int) ([]byte, error) {
+func fileDiffHook[T any](slot *T) T {
 	fileDiffGitCapMu.Lock()
 	defer fileDiffGitCapMu.Unlock()
-	return fileDiffReadHook
-}
-
-func fileDiffGetAfterOpenHook() func(ctx context.Context, canonicalPath string) {
-	fileDiffGitCapMu.Lock()
-	defer fileDiffGitCapMu.Unlock()
-	return fileDiffAfterOpenHook
-}
-
-func fileDiffGetMetaHook() func(ctx context.Context, canonicalPath string) {
-	fileDiffGitCapMu.Lock()
-	defer fileDiffGitCapMu.Unlock()
-	return fileDiffMetaHook
-}
-
-func fileDiffGetIgnoreReadHook() func(ctx context.Context, name string, r io.Reader, limit int) error {
-	fileDiffGitCapMu.Lock()
-	defer fileDiffGitCapMu.Unlock()
-	return fileDiffIgnoreReadHook
-}
-
-func fileDiffGetHeadTreeHook() func(ctx context.Context, target string) {
-	fileDiffGitCapMu.Lock()
-	defer fileDiffGitCapMu.Unlock()
-	return fileDiffHeadTreeHook
+	return *slot
 }
 
 func fileDiffResetGitCapCache() {
@@ -959,7 +934,7 @@ func (s *Server) fileDiffOpenAndReadAnchored(
 	if err := ctx.Err(); err != nil {
 		return fileDiffRepo{}, nil, "", nil, nil, err
 	}
-	if hook := fileDiffGetMetaHook(); hook != nil {
+	if hook := fileDiffHook(&fileDiffMetaHook); hook != nil {
 		hook(ctx, canonicalPath)
 		if err := ctx.Err(); err != nil {
 			return fileDiffRepo{}, nil, "", nil, nil, err
@@ -1057,7 +1032,7 @@ func (s *Server) fileDiffOpenAndReadAnchored(
 		return fileDiffRepo{}, nil, "", nil, nil, errFileDiffNotRepo
 	}
 
-	if hook := fileDiffGetAfterOpenHook(); hook != nil {
+	if hook := fileDiffHook(&fileDiffAfterOpenHook); hook != nil {
 		hook(ctx, canonicalPath)
 		if err := ctx.Err(); err != nil {
 			return fileDiffRepo{}, nil, "", nil, nil, err
@@ -1160,7 +1135,7 @@ func (s *Server) fileDiffOpenAndReadAnchored(
 		}
 	}
 
-	if hook := fileDiffGetReadHook(); hook != nil {
+	if hook := fileDiffHook(&fileDiffReadHook); hook != nil {
 		data, err = hook(ctx, canonicalPath, f, fileDiffInputMax)
 		if err != nil {
 			return fileDiffRepo{}, nil, "", nil, nil, err
@@ -1274,14 +1249,9 @@ func fileDiffHasPromisorPack(commonDir string) bool {
 }
 
 type fileDiffAttrs struct {
-	filter  string
-	diff    string
-	binary  string
-	text    string
-	crlf    string
-	eol     string
-	ident   string
-	wtEnc   string
+	text string
+	crlf string
+	eol  string
 }
 
 func fileDiffCheckAttrs(ctx context.Context, toplevel, rel string) (fileDiffAttrs, error) {
@@ -1312,26 +1282,20 @@ func fileDiffCheckAttrs(ctx context.Context, toplevel, rel string) (fileDiffAttr
 	if len(vals) != 8 {
 		return fileDiffAttrs{}, errFileDiffNotRepo
 	}
-	attrs := fileDiffAttrs{
-		filter: vals["filter"],
-		diff:   vals["diff"],
-		binary: vals["binary"],
-		text:   vals["text"],
-		crlf:   vals["crlf"],
-		eol:    vals["eol"],
-		ident:  vals["ident"],
-		wtEnc:  vals["working-tree-encoding"],
-	}
-	if attrs.filter != "unspecified" && attrs.filter != "unset" {
+	if filter := vals["filter"]; filter != "unspecified" && filter != "unset" {
 		return fileDiffAttrs{}, errFileDiffNotRepo
 	}
-	if attrs.binary == "set" || attrs.diff == "unset" {
+	if vals["binary"] == "set" || vals["diff"] == "unset" {
 		return fileDiffAttrs{}, errFileDiffBinary
 	}
-	if attrs.ident == "set" || (attrs.wtEnc != "unspecified" && attrs.wtEnc != "unset") {
+	if wtEnc := vals["working-tree-encoding"]; vals["ident"] == "set" || (wtEnc != "unspecified" && wtEnc != "unset") {
 		return fileDiffAttrs{}, errFileDiffNotRepo
 	}
-	return attrs, nil
+	return fileDiffAttrs{
+		text: vals["text"],
+		crlf: vals["crlf"],
+		eol:  vals["eol"],
+	}, nil
 }
 
 type fileDiffEOLPolicy struct {
@@ -1355,19 +1319,9 @@ func parseGitBoolVal(raw string) (val bool, ok bool) {
 
 func fileDiffCheckEOLPolicy(repoCfg fileDiffRepoConfig, attrs fileDiffAttrs) (fileDiffEOLPolicy, error) {
 	// Validate attribute values strictly (fail-closed on unknown tokens).
-	switch attrs.text {
-	case "unspecified", "unset", "set", "auto":
-	default:
-		return fileDiffEOLPolicy{}, errFileDiffNotRepo
-	}
-	switch attrs.crlf {
-	case "unspecified", "unset", "set", "input":
-	default:
-		return fileDiffEOLPolicy{}, errFileDiffNotRepo
-	}
-	switch attrs.eol {
-	case "unspecified", "unset", "lf", "crlf":
-	default:
+	if !slices.Contains([]string{"unspecified", "unset", "set", "auto"}, attrs.text) ||
+		!slices.Contains([]string{"unspecified", "unset", "set", "input"}, attrs.crlf) ||
+		!slices.Contains([]string{"unspecified", "unset", "lf", "crlf"}, attrs.eol) {
 		return fileDiffEOLPolicy{}, errFileDiffNotRepo
 	}
 
@@ -1557,7 +1511,7 @@ func fileDiffCheckIndex(ctx context.Context, toplevel, rel string, ancestors []s
 }
 
 func fileDiffHeadTreeEntry(ctx context.Context, toplevel, headCommitOID, target string) (found bool, mode, objType, oid string, ok bool) {
-	if hook := fileDiffGetHeadTreeHook(); hook != nil {
+	if hook := fileDiffHook(&fileDiffHeadTreeHook); hook != nil {
 		hook(ctx, target)
 		if ctx.Err() != nil {
 			return false, "", "", "", false
@@ -1625,7 +1579,7 @@ func fileDiffCheckHeadTree(ctx context.Context, toplevel, headCommitOID, rel str
 }
 
 func fileDiffDrainIgnoreReader(ctx context.Context, name string, r io.Reader, limit int) error {
-	if hook := fileDiffGetIgnoreReadHook(); hook != nil {
+	if hook := fileDiffHook(&fileDiffIgnoreReadHook); hook != nil {
 		return hook(ctx, name, r, limit)
 	}
 	var total int
@@ -1858,11 +1812,7 @@ func fileDiffGitEnv() []string {
 }
 
 func fileDiffGit(ctx context.Context, dir string, limit int, args ...string) ([]byte, int, error) {
-	return fileDiffGitWithStdin(ctx, dir, nil, limit, args...)
-}
-
-func fileDiffGitWithStdin(ctx context.Context, dir string, stdin io.Reader, limit int, args ...string) ([]byte, int, error) {
-	out, _, _, code, err := fileDiffGitWithStdinStderr(ctx, dir, stdin, limit, 0, args...)
+	out, _, _, code, err := fileDiffGitWithStdinStderr(ctx, dir, nil, limit, 0, args...)
 	return out, code, err
 }
 
@@ -1895,56 +1845,24 @@ type fileDiffCappedStderr struct {
 }
 
 func (w *fileDiffCappedStderr) Write(p []byte) (int, error) {
-	if len(p) > 0 {
-		w.sawAny = true
+	if len(p) == 0 {
+		return 0, nil
 	}
-	if w.remaining <= 0 {
-		if len(p) > 0 {
-			w.truncated = true
-		}
-		return len(p), nil
+	w.sawAny = true
+	take := min(len(p), max(w.remaining, 0))
+	if take > 0 {
+		_, _ = w.dst.Write(p[:take])
+		w.remaining -= take
 	}
-	if len(p) > w.remaining {
-		_, _ = w.dst.Write(p[:w.remaining])
-		w.remaining = 0
+	if take < len(p) {
 		w.truncated = true
-		return len(p), nil
 	}
-	_, _ = w.dst.Write(p)
-	w.remaining -= len(p)
 	return len(p), nil
-}
-
-type fileDiffLimitedWriter struct {
-	dst       *bytes.Buffer
-	remaining int
-	truncated bool
-}
-
-func (w *fileDiffLimitedWriter) Write(p []byte) (int, error) {
-	if len(p) <= w.remaining {
-		w.remaining -= len(p)
-		return w.dst.Write(p)
-	}
-	if w.remaining > 0 {
-		_, _ = w.dst.Write(p[:w.remaining])
-		w.remaining = 0
-	}
-	w.truncated = true
-	return 0, errFileDiffOutputLimit
-}
-
-func fileDiffGitRaw(ctx context.Context, dir string, stdin io.Reader, limit int, args ...string) ([]byte, int, error) {
-	out, _, _, code, err := fileDiffGitRawWithStderr(ctx, dir, stdin, limit, 0, args...)
-	return out, code, err
 }
 
 func fileDiffGitRawWithStderr(ctx context.Context, dir string, stdin io.Reader, limit, stderrLimit int, args ...string) ([]byte, []byte, bool, int, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, false, -1, err
-	}
-	if limit <= 0 {
-		limit = fileDiffGitOutMax
 	}
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
@@ -1966,7 +1884,7 @@ func fileDiffGitRawWithStderr(ctx context.Context, dir string, stdin io.Reader, 
 	cmd.WaitDelay = 2 * time.Second
 
 	var stdout bytes.Buffer
-	writer := &fileDiffLimitedWriter{dst: &stdout, remaining: limit}
+	writer := &limitedSectionWriter{dst: &stdout, remaining: limit}
 	cmd.Stdout = writer
 	var stderrBuf *fileDiffCappedStderr
 	if stderrLimit > 0 {
@@ -2025,27 +1943,14 @@ func splitDiffLines(b []byte) ([]splitLine, error) {
 		return nil, nil
 	}
 	lines := make([]splitLine, 0, min(bytes.Count(b, []byte{'\n'})+1, fileDiffMaxLines+1))
-	start := 0
-	for i := 0; i < len(b); i++ {
-		if b[i] == '\n' {
-			lines = append(lines, splitLine{text: string(b[start:i])})
-			if len(lines) > fileDiffMaxLines {
-				return nil, errFileDiffBudget
-			}
-			start = i + 1
-		}
-	}
-	if start < len(b) {
-		lines = append(lines, splitLine{text: string(b[start:]), noNL: true})
+	for row := range bytes.Lines(b) {
+		text, terminated := bytes.CutSuffix(row, []byte{'\n'})
+		lines = append(lines, splitLine{text: string(text), noNL: !terminated})
 		if len(lines) > fileDiffMaxLines {
 			return nil, errFileDiffBudget
 		}
 	}
 	return lines, nil
-}
-
-func linesEqual(a, b splitLine) bool {
-	return a.text == b.text && a.noNL == b.noNL
 }
 
 func computeMyersOps(ctx context.Context, a, b []splitLine) ([]diffOp, error) {
@@ -2055,7 +1960,7 @@ func computeMyersOps(ctx context.Context, a, b []splitLine) ([]diffOp, error) {
 func computeMyersOpsWithLimits(ctx context.Context, a, b []splitLine, maxSteps, maxTraceInts int) ([]diffOp, error) {
 	// Trim common prefix and suffix first to minimize DP work on real edits.
 	prefix := 0
-	for prefix < len(a) && prefix < len(b) && linesEqual(a[prefix], b[prefix]) {
+	for prefix < len(a) && prefix < len(b) && a[prefix] == b[prefix] {
 		prefix++
 		if prefix&1023 == 0 {
 			if err := ctx.Err(); err != nil {
@@ -2064,7 +1969,7 @@ func computeMyersOpsWithLimits(ctx context.Context, a, b []splitLine, maxSteps, 
 		}
 	}
 	aEnd, bEnd := len(a), len(b)
-	for aEnd > prefix && bEnd > prefix && linesEqual(a[aEnd-1], b[bEnd-1]) {
+	for aEnd > prefix && bEnd > prefix && a[aEnd-1] == b[bEnd-1] {
 		aEnd--
 		bEnd--
 		if (len(a)-aEnd)&1023 == 0 {
@@ -2086,23 +1991,18 @@ func computeMyersOpsWithLimits(ctx context.Context, a, b []splitLine, maxSteps, 
 	switch {
 	case n == 0 && m == 0:
 		// identical
-	case n == 0:
-		for j := 0; j < m; j++ {
-			if j&1023 == 0 {
-				if err := ctx.Err(); err != nil {
-					return nil, err
-				}
-			}
-			ops = append(ops, diffOp{kind: diffInsert, text: midB[j].text, noNL: midB[j].noNL})
+	case n == 0 || m == 0:
+		lines, kind := midB, diffInsert
+		if m == 0 {
+			lines, kind = midA, diffDelete
 		}
-	case m == 0:
-		for i := 0; i < n; i++ {
+		for i, line := range lines {
 			if i&1023 == 0 {
 				if err := ctx.Err(); err != nil {
 					return nil, err
 				}
 			}
-			ops = append(ops, diffOp{kind: diffDelete, text: midA[i].text, noNL: midA[i].noNL})
+			ops = append(ops, diffOp{kind: kind, text: line.text, noNL: line.noNL})
 		}
 	default:
 		midOps, err := myersCore(ctx, midA, midB, maxSteps, maxTraceInts)
@@ -2130,6 +2030,16 @@ func myersCore(ctx context.Context, a, b []splitLine, maxSteps, maxTraceInts int
 	v := make([]int, 2*maxD+1)
 	trace := make([][]int, 0, 64)
 	steps := 0
+	advance := func() error {
+		steps++
+		if steps > maxSteps {
+			return errFileDiffBudget
+		}
+		if steps&1023 == 0 {
+			return ctx.Err()
+		}
+		return nil
+	}
 	traceInts := 0
 
 	foundD := -1
@@ -2144,14 +2054,8 @@ func myersCore(ctx context.Context, a, b []splitLine, maxSteps, maxTraceInts int
 		traceInts += width
 
 		for k := -d; k <= d; k += 2 {
-			steps++
-			if steps > maxSteps {
-				return nil, errFileDiffBudget
-			}
-			if steps&1023 == 0 {
-				if err := ctx.Err(); err != nil {
-					return nil, err
-				}
+			if err := advance(); err != nil {
+				return nil, err
 			}
 			var x int
 			if k == -d || (k != d && v[offset+k-1] < v[offset+k+1]) {
@@ -2160,17 +2064,11 @@ func myersCore(ctx context.Context, a, b []splitLine, maxSteps, maxTraceInts int
 				x = v[offset+k-1] + 1
 			}
 			y := x - k
-			for x < n && y < m && linesEqual(a[x], b[y]) {
+			for x < n && y < m && a[x] == b[y] {
 				x++
 				y++
-				steps++
-				if steps > maxSteps {
-					return nil, errFileDiffBudget
-				}
-				if steps&1023 == 0 {
-					if err := ctx.Err(); err != nil {
-						return nil, err
-					}
+				if err := advance(); err != nil {
+					return nil, err
 				}
 			}
 			v[offset+k] = x
@@ -2205,14 +2103,8 @@ func myersCore(ctx context.Context, a, b []splitLine, maxSteps, maxTraceInts int
 			x--
 			y--
 			rev = append(rev, diffOp{kind: diffEqual, text: a[x].text, noNL: a[x].noNL})
-			steps++
-			if steps > maxSteps {
-				return nil, errFileDiffBudget
-			}
-			if steps&1023 == 0 {
-				if err := ctx.Err(); err != nil {
-					return nil, err
-				}
+			if err := advance(); err != nil {
+				return nil, err
 			}
 		}
 		if x == prevX {
@@ -2231,14 +2123,8 @@ func myersCore(ctx context.Context, a, b []splitLine, maxSteps, maxTraceInts int
 		x--
 		y--
 		rev = append(rev, diffOp{kind: diffEqual, text: a[x].text, noNL: a[x].noNL})
-		steps++
-		if steps > maxSteps {
-			return nil, errFileDiffBudget
-		}
-		if steps&1023 == 0 {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
+		if err := advance(); err != nil {
+			return nil, err
 		}
 	}
 	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
@@ -2305,18 +2191,8 @@ func groupHunks(ops []diffOp, ctxLines int) ([]diffHunk, int, int) {
 
 	hunks := make([]diffHunk, 0, len(spans))
 	for _, sp := range spans {
-		oc, nc := 0, 0
-		for _, op := range ops[sp.start:sp.end] {
-			switch op.kind {
-			case diffEqual:
-				oc++
-				nc++
-			case diffDelete:
-				oc++
-			case diffInsert:
-				nc++
-			}
-		}
+		oc := oldPos[sp.end] - oldPos[sp.start]
+		nc := newPos[sp.end] - newPos[sp.start]
 		os := oldPos[sp.start]
 		ns := newPos[sp.start]
 		if oc == 0 {
@@ -2361,17 +2237,6 @@ func renderHunkLines(h diffHunk) []string {
 	return lines
 }
 
-func truncateUTF8(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
-	}
-	cut := maxBytes
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
-}
-
 func buildUnifiedDiff(ctx context.Context, oldHeader, newHeader string, oldBytes, newBytes []byte, patchMax int) (patch string, added, removed int, truncated bool, err error) {
 	oldLines, err := splitDiffLines(oldBytes)
 	if err != nil {
@@ -2393,7 +2258,7 @@ func buildUnifiedDiff(ctx context.Context, oldHeader, newHeader string, oldBytes
 	var out strings.Builder
 	fileHdr := oldHeader + "\n" + newHeader + "\n"
 	if len(fileHdr) > patchMax {
-		return truncateUTF8(fileHdr, patchMax), added, removed, true, nil
+		return trimUTF8(fileHdr, patchMax), added, removed, true, nil
 	}
 	out.WriteString(fileHdr)
 
@@ -2463,7 +2328,7 @@ func buildUnifiedDiff(ctx context.Context, oldHeader, newHeader string, oldBytes
 			}
 		} else {
 			// Single giant line exceeds patchMax: truncate on UTF-8 rune boundary.
-			out.WriteString(truncateUTF8(hunkText, avail))
+			out.WriteString(trimUTF8(hunkText, avail))
 		}
 		break
 	}

@@ -71,14 +71,6 @@ func (sp *Super) liveAgentsDetailed(ctx context.Context) routerListResult {
 	return routerListResult{identity: id, byName: byName, answered: answered, timedOut: timedOut, sampledAt: sampledAt, ok: true}
 }
 
-func (sp *Super) agentList(ctx context.Context) ([]Agent, bool) {
-	if sp.s == nil || sp.s.herdr == nil {
-		return nil, false
-	}
-	list, err := sp.s.herdr.Agents(ctx)
-	return list, err == nil
-}
-
 // byName is the named agents in list: Duomu's workers, and the Router as routerName.
 func (sp *Super) byName(list []Agent) map[string]liveAgent {
 	m := map[string]liveAgent{}
@@ -271,12 +263,7 @@ func (sp *Super) tick(parent context.Context) {
 		if sp.taskTriggerDeferredLocked(t) {
 			continue
 		}
-		if !sp.taskTriggerCurrentLocked(t) {
-			t.Status = "ignored"
-			sp.changed()
-			continue
-		}
-		if !sp.autoPickTriggerCurrentLocked(t) {
+		if !sp.taskTriggerCurrentLocked(t) || !sp.autoPickTriggerCurrentLocked(t) {
 			t.Status = "ignored"
 			sp.changed()
 			continue
@@ -630,9 +617,7 @@ func (sp *Super) fireTimerLocked(t *Timer, now time.Time) {
 		sp.reopenManualCloseLocked(cleanTopic(t.Topic))
 	}
 	tr, th := sp.prepareTriggerLocked("timer", t.Thread, t.ID, t.Text, "", t.Target, t.ID)
-	if tr != nil {
-		tr.Title = t.displayTitle()
-	}
+	tr.Title = t.displayTitle()
 	sp.publishTriggerLocked(tr, th)
 	sp.recordTimerRunStartLocked(t, tr, now)
 }

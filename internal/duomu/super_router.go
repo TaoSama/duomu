@@ -647,10 +647,6 @@ type routerLaunchOptions struct {
 	AskPermissions bool     `json:"ask_permissions,omitempty"`
 }
 
-func routerOptions(st Settings) *routerLaunchOptions {
-	return &routerLaunchOptions{Args: st.RouterArgs, AskPermissions: st.AskPermissions}
-}
-
 // setRouterOn keeps the Router's herdr name: the running one is still known
 // by it until a new launch has named its own.
 func (sp *Super) setRouterOn(machine, alias string) {

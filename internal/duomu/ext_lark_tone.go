@@ -21,15 +21,8 @@ func isLarkPersonalToneAction(name string) bool {
 	return name == larkActionGetTone || name == larkActionSetTone
 }
 
-func normalizeLarkPersonalTone(raw any) string {
-	s, _ := raw.(string)
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	s = strings.ReplaceAll(s, "\r", "\n")
-	return strings.TrimSpace(s)
-}
-
 func validateLarkPersonalTone(raw any) (string, error) {
-	s := normalizeLarkPersonalTone(raw)
+	s := normalizeLarkText(raw)
 	if utf8.RuneCountInString(s) > larkPersonalToneMax {
 		return "", fmt.Errorf("个人口吻最多 %d 个字", larkPersonalToneMax)
 	}
@@ -40,7 +33,7 @@ func (h *extHost) larkPersonalTone() string {
 	if h == nil {
 		return ""
 	}
-	return normalizeLarkPersonalTone(h.setting(larkxID).Config[larkPersonalToneKey])
+	return normalizeLarkText(h.setting(larkxID).Config[larkPersonalToneKey])
 }
 
 func larkPersonalToneItem(tone string) []json.RawMessage {
@@ -84,7 +77,7 @@ func (h *extHost) doLarkPersonalToneAction(name string, args map[string]any) (*a
 		if _, err := h.configure(larkxID, func(x *ExtSetting) {
 			candidate := tone
 			if mode == "append" {
-				cur := normalizeLarkPersonalTone(x.Config[larkPersonalToneKey])
+				cur := normalizeLarkText(x.Config[larkPersonalToneKey])
 				switch {
 				case cur == "":
 					candidate = tone

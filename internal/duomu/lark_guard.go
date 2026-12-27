@@ -23,7 +23,7 @@ const (
 	larkInstructionsMax = 2000
 )
 
-func normalizeLarkInstructions(raw any) string {
+func normalizeLarkText(raw any) string {
 	s, _ := raw.(string)
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
@@ -35,7 +35,7 @@ func validateLarkInstructions(raw any) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("附加规则必须是文本")
 	}
-	s = normalizeLarkInstructions(s)
+	s = normalizeLarkText(s)
 	if utf8.RuneCountInString(s) > larkInstructionsMax {
 		return "", fmt.Errorf("附加规则最多 %d 个字", larkInstructionsMax)
 	}
@@ -49,7 +49,7 @@ func (h *extHost) larkInstructions() string {
 	h.mu.Lock()
 	raw := h.settingLocked(larkxID).Config[larkInstructionsKey]
 	h.mu.Unlock()
-	return normalizeLarkInstructions(raw)
+	return normalizeLarkText(raw)
 }
 
 var errLarkAccess = errors.New("只有已打开处理且允许任何人唤起的飞书会话可开启危险操作")
@@ -172,17 +172,11 @@ func (sp *Super) scopedDraftDeliveryLocked(auth *draftAuthScope, convSnapshot ma
 	if auth == nil || auth.Conv == "" {
 		return larkDelivery{actor: larkUnknown, mode: larkRestricted}, false
 	}
-	if callerTier(auth.CallerTier) == callerTierOwnerExt {
-		if convSnapshot != nil {
-			return larkDelivery{actor: larkOwner, mode: larkOwner}, convSnapshot[auth.Conv]
-		}
-		if sp.s == nil || sp.s.ext == nil || sp.s.ext.store == nil {
-			return larkDelivery{actor: larkOwner, mode: larkOwner}, false
-		}
-		_, ok := sp.s.ext.store.conv(auth.Conv)
-		return larkDelivery{actor: larkOwner, mode: larkOwner}, ok
-	}
+	owner := callerTier(auth.CallerTier) == callerTierOwnerExt
 	d := larkDelivery{actor: larkMember, mode: larkRestricted}
+	if owner {
+		d = larkDelivery{actor: larkOwner, mode: larkOwner}
+	}
 	if convSnapshot != nil {
 		return d, convSnapshot[auth.Conv]
 	}
@@ -190,8 +184,8 @@ func (sp *Super) scopedDraftDeliveryLocked(auth *draftAuthScope, convSnapshot ma
 		return d, false
 	}
 	c, ok := sp.s.ext.store.conv(auth.Conv)
-	if !ok {
-		return d, false
+	if owner || !ok {
+		return d, ok
 	}
 	if auth.HasPublicEpoch {
 		if c.Ext == larkxID && (!c.larkPublic() || c.LarkPublicEpoch != auth.PublicEpoch) {
@@ -227,10 +221,7 @@ func (sp *Super) larkDeliveryLockedWithSnapshot(t *Trigger, convSnapshot map[str
 	if t.WatchOriginSource == larkSource {
 		req := t.LarkRequest
 		if req == nil {
-			if t.WatchReplyMode != "" {
-				return larkDelivery{actor: larkUnknown, mode: larkRestricted}, false
-			}
-			return larkDelivery{actor: larkUnknown, mode: larkRestricted}, true
+			return larkDelivery{actor: larkUnknown, mode: larkRestricted}, t.WatchReplyMode == ""
 		}
 		if req.Actor == larkOwner {
 			return larkDelivery{actor: larkOwner, mode: larkOwner}, true
@@ -302,10 +293,7 @@ func (sp *Super) larkDeliveryLockedWithSnapshot(t *Trigger, convSnapshot map[str
 		}
 		return d, true
 	}
-	if otherWake {
-		return d, true
-	}
-	return d, false
+	return d, otherWake
 }
 
 // larkxReplyAllowed rechecks a queued reply against the trigger's current
@@ -369,14 +357,8 @@ func (d larkDelivery) writePromptForAnchor(b *strings.Builder, t *Trigger, ancho
 	if anchorID == "" {
 		anchorID = t.ID
 	}
-	src := t.Source
-	thread := t.Thread
-	if t.WatchOriginSource != "" {
-		src = t.WatchOriginSource
-		if t.WatchOriginThread != "" {
-			thread = t.WatchOriginThread
-		}
-	}
+	src := t.effectiveExtSource()
+	thread := t.effectiveExtThread()
 	isLarkx := src == larkSource || (t.DraftRequest != nil && t.DraftRequest.Source == larkSource)
 	fmt.Fprintf(b, "Duomu 飞书投递标记（v%s） source=%s actor=%s mode=%s trigger=%s thread=%q\n", larkPolicyVersion, strings.TrimPrefix(src, extThreadPrefix), d.actor, d.mode, anchorID, thread)
 	if d.mode == larkOwner {

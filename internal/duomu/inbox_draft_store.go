@@ -163,11 +163,6 @@ func (h *extHost) draftPersistedPending(id string) (bool, error) {
 	return status == "pending", nil
 }
 
-// dropCachedDraft removes a stale in-memory draft after the database settled it.
-func (h *extHost) dropCachedDraft(id string) {
-	delete(h.drafts, id)
-}
-
 func (h *extHost) draftTriggerRevoked(triggerID string) (bool, error) {
 	if triggerID == "" || h.sp == nil {
 		return false, nil
@@ -208,7 +203,7 @@ func (h *extHost) settleDraft(id, text, errMsg string) (bool, error) {
 		if !pending {
 			// Thread deletion already settled this draft in the database; the
 			// in-memory copy is stale and must not stage another outcome.
-			h.dropCachedDraft(id)
+			delete(h.drafts, id)
 			return false, nil
 		}
 	}
@@ -253,7 +248,7 @@ func (h *extHost) commitDraftResultLocked(d *inboxDraft) error {
 			return err
 		}
 		if !pending {
-			h.dropCachedDraft(d.ID)
+			delete(h.drafts, d.ID)
 			d.staged = nil
 			return nil
 		}
@@ -311,7 +306,7 @@ func (h *extHost) advanceActionDrafts(now time.Time) {
 		if !pending {
 			// The database settled this draft (e.g. its thread was deleted);
 			// drop the stale in-memory copy without creating a continuation.
-			h.dropCachedDraft(id)
+			delete(h.drafts, id)
 			continue
 		}
 		if d.staged != nil {
