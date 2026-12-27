@@ -12,6 +12,9 @@ struct WidgetPawMark: View {
             let sy = canvasSize.height / 64.0
             let pt: (CGFloat, CGFloat) -> CGPoint = { x, y in CGPoint(x: x * sx, y: y * sy) }
 
+            // The control points use a 64-point grid shared by both targets.
+
+            // Toe 1 (far left)
             var t1 = Path()
             t1.move(to: pt(11.28, 21.24))
             t1.addCurve(to: pt(18.23, 25.38), control1: pt(13.78, 20.23), control2: pt(16.89, 22.08))
@@ -21,6 +24,7 @@ struct WidgetPawMark: View {
             t1.closeSubpath()
             context.fill(t1, with: .color(mainColor))
 
+            // Toe 2 (upper left)
             var t2 = Path()
             t2.move(to: pt(24.40, 10.54))
             t2.addCurve(to: pt(30.39, 16.52), control1: pt(27.19, 10.15), control2: pt(29.87, 12.83))
@@ -30,6 +34,7 @@ struct WidgetPawMark: View {
             t2.closeSubpath()
             context.fill(t2, with: .color(mainColor))
 
+            // Toe 3 (upper right - coral accent #E35D42)
             var t3 = Path()
             t3.move(to: pt(39.60, 10.54))
             t3.addCurve(to: pt(43.70, 17.94), control1: pt(42.38, 10.93), control2: pt(44.22, 14.24))
@@ -39,6 +44,7 @@ struct WidgetPawMark: View {
             t3.closeSubpath()
             context.fill(t3, with: .color(accentColor))
 
+            // Toe 4 (far right)
             var t4 = Path()
             t4.move(to: pt(52.72, 21.24))
             t4.addCurve(to: pt(54.84, 29.05), control1: pt(55.22, 22.25), control2: pt(56.17, 25.75))
@@ -48,6 +54,7 @@ struct WidgetPawMark: View {
             t4.closeSubpath()
             context.fill(t4, with: .color(mainColor))
 
+            // Main pad
             var pad = Path()
             pad.move(to: pt(32.00, 30.75))
             pad.addCurve(to: pt(46.98, 44.27), control1: pt(39.70, 30.75), control2: pt(46.98, 36.99))

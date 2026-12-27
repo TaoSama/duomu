@@ -223,7 +223,7 @@ public final class SingleFlightSyncRunner {
                 cancelInFlight()
             }
 
-            _ = startTask(
+            startTask(
                 generation: generation,
                 operation: operation,
                 onComplete: onComplete,
@@ -266,7 +266,7 @@ public final class SingleFlightSyncRunner {
         operation: @escaping @Sendable () async throws -> Dashboard,
         onComplete: @escaping @MainActor (DashboardSyncOutcome) async -> Void,
         initialWaiters: [Waiter]
-    ) -> Task<DashboardSyncOutcome, Never> {
+    ) {
         nextToken &+= 1
         let token = nextToken
         waitersByToken[token] = initialWaiters
@@ -306,7 +306,7 @@ public final class SingleFlightSyncRunner {
             let followUps = self.pendingFollowUps
             self.pendingFollowUps.removeAll()
             if let next = followUps.last, finalOutcome != .cancelled, finalOutcome != .unauthorized {
-                _ = self.startTask(
+                self.startTask(
                     generation: generation,
                     operation: next.operation,
                     onComplete: next.onComplete,
@@ -328,6 +328,5 @@ public final class SingleFlightSyncRunner {
         inFlightToken = token
         inFlightGeneration = generation
         inFlightTask = task
-        return task
     }
 }

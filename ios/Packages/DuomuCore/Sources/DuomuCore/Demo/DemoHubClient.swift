@@ -6,7 +6,6 @@ import Foundation
 public final class DemoHubClient: HubTransportProtocol, @unchecked Sendable {
     private let lock = NSLock()
     private var resolvedIDs: Set<String> = []
-    private var customNotes: [String: String] = [:]
     private var cancelledAutoPickIDs: Set<String> = []
     private var autoPickDeadline: Date?
 
@@ -24,7 +23,6 @@ public final class DemoHubClient: HubTransportProtocol, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         resolvedIDs.removeAll()
-        customNotes.removeAll()
         cancelledAutoPickIDs.removeAll()
         autoPickDeadline = nil
     }
@@ -67,18 +65,13 @@ public final class DemoHubClient: HubTransportProtocol, @unchecked Sendable {
 
     public func submitDecision(_ credentials: HubCredentials, id: String, choice: String?, reply: String?) async throws {
         lock.withLock {
-            resolvedIDs.insert(id)
-            if let reply {
-                customNotes[id] = reply
-            } else if let choice {
-                customNotes[id] = choice
-            }
+            _ = resolvedIDs.insert(id)
         }
     }
 
     public func cancelAutoPick(_ credentials: HubCredentials, id: String) async throws {
         lock.withLock {
-            cancelledAutoPickIDs.insert(id)
+            _ = cancelledAutoPickIDs.insert(id)
         }
     }
 
@@ -106,10 +99,8 @@ public final class DemoHubClient: HubTransportProtocol, @unchecked Sendable {
         lock.lock()
         let resolved = resolvedIDs
         let cancelledAutoPicks = cancelledAutoPickIDs
-        if autoPickDeadline == nil {
-            autoPickDeadline = now.addingTimeInterval(28 * 60 + 42)
-        }
         let deadline = autoPickDeadline ?? now.addingTimeInterval(28 * 60 + 42)
+        autoPickDeadline = deadline
         lock.unlock()
 
         let demoAutoPick = AutoPickInfo(choice: "先升主库", deadline: deadline)
@@ -118,10 +109,8 @@ public final class DemoHubClient: HubTransportProtocol, @unchecked Sendable {
                 id: "e1001",
                 summary: "只读副本延迟 120ms，请选择本次升级窗口的执行方案",
                 task: "release-migration",
-                check: false,
                 at: now.addingTimeInterval(-120),
                 options: ["先升主库", "等待延迟回落", "仅做预演"],
-                requireChoice: false,
                 explicit: true,
                 taskPath: "tasks/release-migration.md",
                 machineId: "node-mac-01",
@@ -134,8 +123,6 @@ public final class DemoHubClient: HubTransportProtocol, @unchecked Sendable {
                 task: "ios-release-check",
                 check: true,
                 at: now.addingTimeInterval(-540),
-                options: [],
-                requireChoice: false,
                 explicit: true,
                 taskPath: "tasks/ios-release-check.md",
                 machineId: "node-mac-02",
@@ -156,7 +143,6 @@ public final class DemoHubClient: HubTransportProtocol, @unchecked Sendable {
                 at: now.addingTimeInterval(-300),
                 taskPath: "tasks/ios-release-check.md",
                 taskTitle: "ios-build-verify",
-                archived: false,
                 statusFetchedAt: now
             )
         ]
@@ -167,9 +153,7 @@ public final class DemoHubClient: HubTransportProtocol, @unchecked Sendable {
                 title: "iOS 伴侣客户端与推送联调",
                 state: "running",
                 note: "runner-mac-02 · 已完成 4/6 项子任务",
-                parent: "",
                 card: "e1010",
-                decision: "",
                 pane: "pane-leader-01",
                 machineName: "runner-mac-02",
                 progress: LeaderProgress(
@@ -180,9 +164,7 @@ public final class DemoHubClient: HubTransportProtocol, @unchecked Sendable {
                             state: "running",
                             started: 5,
                             completed: 4,
-                            failed: 0,
-                            total: 6,
-                            partial: false
+                            total: 6
                         )
                     ],
                     state: "observed"
@@ -201,9 +183,7 @@ public final class DemoHubClient: HubTransportProtocol, @unchecked Sendable {
                 summary: "验证灵动岛失鲜保护与 APNs 远程更新载荷",
                 status: "work",
                 worker: "ios-builder",
-                decision: "",
                 machineId: "node-mac-02",
-                long: false,
                 createdAt: now.addingTimeInterval(-3600),
                 updatedAt: now.addingTimeInterval(-60),
                 delivery: DeliveryItem(
@@ -218,8 +198,7 @@ public final class DemoHubClient: HubTransportProtocol, @unchecked Sendable {
                         headRef: "feat/ios-duomu-app",
                         head: "a1b2c3d",
                         files: 28,
-                        additions: 1420,
-                        deletions: 0
+                        additions: 1420
                     ),
                     artifacts: [
                         DeliveryArtifact(
@@ -227,7 +206,6 @@ public final class DemoHubClient: HubTransportProtocol, @unchecked Sendable {
                             name: "ios-test-report.md",
                             kind: "report",
                             version: "v1.0.0",
-                            old: false,
                             capturedAt: now.addingTimeInterval(-120)
                         )
                     ]
@@ -250,7 +228,6 @@ public final class DemoHubClient: HubTransportProtocol, @unchecked Sendable {
                 worker: "docs-reviewer",
                 decision: resolved.contains("e1001") ? "" : "e1001",
                 machineId: "node-linux-01",
-                long: false,
                 createdAt: now.addingTimeInterval(-7200),
                 updatedAt: now.addingTimeInterval(-840),
                 projects: [ProjectItem(id: "duomu", name: "duomu", context: "linux-node-01")],
@@ -295,7 +272,6 @@ public final class DemoHubClient: HubTransportProtocol, @unchecked Sendable {
                 preview: "TestFlight 外部测试组已准备就绪，等待上传首个构建。",
                 unread: 2,
                 atMe: true,
-                muted: false,
                 pinned: true,
                 at: now.addingTimeInterval(-180)
             ),
@@ -306,9 +282,6 @@ public final class DemoHubClient: HubTransportProtocol, @unchecked Sendable {
                 name: "构建与监控告警",
                 preview: "build-mac-01 磁盘空间充裕（剩余 68%）。",
                 unread: 1,
-                atMe: false,
-                muted: false,
-                pinned: false,
                 at: now.addingTimeInterval(-900)
             ),
             InboxItem(
@@ -317,25 +290,21 @@ public final class DemoHubClient: HubTransportProtocol, @unchecked Sendable {
                 chat: "demo-daily",
                 name: "每日巡检汇总",
                 preview: "今日 3 项定时任务全部执行成功。",
-                unread: 0,
-                atMe: false,
-                muted: false,
-                pinned: false,
                 at: now.addingTimeInterval(-5400)
             )
         ]
 
         let nodes: [NodeItem] = [
             NodeItem(id: localNodeID, name: "hub-primary", os: "linux/arm64", version: "1.0.0", local: true, online: true, sessions: 2),
-            NodeItem(id: "node-mac-01", name: "build-mac-01", os: "darwin/arm64", version: "1.0.0", local: false, online: true, sessions: 3),
-            NodeItem(id: "node-linux-01", name: "linux-node-01", os: "linux/amd64", version: "1.0.0", local: false, online: false, sessions: 0)
+            NodeItem(id: "node-mac-01", name: "build-mac-01", os: "darwin/arm64", version: "1.0.0", online: true, sessions: 3),
+            NodeItem(id: "node-linux-01", name: "linux-node-01", os: "linux/amd64", version: "1.0.0")
         ]
 
         let timers: [TimerItem] = [
             TimerItem(id: "tm-01", spec: "0 9 * * 1-5", text: "工作日早间巡检与依赖安全扫描", nextRun: now.addingTimeInterval(43200), enabled: true, lastRun: now.addingTimeInterval(-32400)),
             TimerItem(id: "tm-02", spec: "*/30 * * * *", text: "检查构建节点在线状态与磁盘余量", nextRun: now.addingTimeInterval(1200), enabled: true, lastRun: now.addingTimeInterval(-600)),
             TimerItem(id: "tm-03", spec: "0 22 * * *", text: "归档当日完成任务并整理摘要", nextRun: now.addingTimeInterval(14400), enabled: true, lastRun: now.addingTimeInterval(-72000)),
-            TimerItem(id: "tm-04", spec: "0 12 * * 0", text: "每周备份配置快照", nextRun: now.addingTimeInterval(172800), enabled: false, lastRun: now.addingTimeInterval(-432000))
+            TimerItem(id: "tm-04", spec: "0 12 * * 0", text: "每周备份配置快照", nextRun: now.addingTimeInterval(172800), lastRun: now.addingTimeInterval(-432000))
         ]
 
         return Dashboard(

@@ -29,6 +29,7 @@
 		88CE3331E6988BA76B3E5C77 /* DuomuPawMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9779F4DCC9F3DACF1B5DCA1A /* DuomuPawMark.swift */; };
 		ABB2527BC8D953E293E06DA3 /* DuomuTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = C005DC4FAE2F12A5C9BE393A /* DuomuTokens.swift */; };
 		B5AAB8EB40294534951514DB /* LiveActivityIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EA776B190CBCF4F3FBE3A4A /* LiveActivityIntents.swift */; };
+		4843DA099FC3F2075C6FCFFB /* WidgetPawMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97B1F14FF1CFB5458186EE85 /* WidgetPawMark.swift */; };
 		5BD004E0CF8AC825025F905C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 8D7FA28348D8D25AF6F3DFD6 /* Assets.xcassets */; };
 		29FCE8AEAA8F830888DBA9A9 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 3639D0E4ECE9B023774DEABE /* Localizable.xcstrings */; };
 		9F792B43458A5F44F3B67064 /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 55B4A8EA8D217A09D04BD92B /* InfoPlist.xcstrings */; };
@@ -92,6 +93,7 @@
 		9779F4DCC9F3DACF1B5DCA1A /* DuomuPawMark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DuomuPawMark.swift; path = Duomu/Theme/DuomuPawMark.swift; sourceTree = SOURCE_ROOT; };
 		C005DC4FAE2F12A5C9BE393A /* DuomuTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DuomuTokens.swift; path = Duomu/Theme/DuomuTokens.swift; sourceTree = SOURCE_ROOT; };
 		0EA776B190CBCF4F3FBE3A4A /* LiveActivityIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LiveActivityIntents.swift; path = DuomuWidgets/LiveActivity/LiveActivityIntents.swift; sourceTree = SOURCE_ROOT; };
+		97B1F14FF1CFB5458186EE85 /* WidgetPawMark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WidgetPawMark.swift; path = DuomuWidgets/Shared/WidgetPawMark.swift; sourceTree = SOURCE_ROOT; };
 		8D7FA28348D8D25AF6F3DFD6 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = Duomu/Resources/Assets.xcassets; sourceTree = SOURCE_ROOT; };
 		3639D0E4ECE9B023774DEABE /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; name = Localizable.xcstrings; path = Duomu/Resources/Localizable.xcstrings; sourceTree = SOURCE_ROOT; };
 		55B4A8EA8D217A09D04BD92B /* InfoPlist.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; name = InfoPlist.xcstrings; path = Duomu/Resources/InfoPlist.xcstrings; sourceTree = SOURCE_ROOT; };
@@ -100,7 +102,6 @@
 		EBED145C420AAC9DB693CD48 /* DuomuLiveActivityWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DuomuLiveActivityWidget.swift; path = DuomuWidgets/LiveActivity/DuomuLiveActivityWidget.swift; sourceTree = SOURCE_ROOT; };
 		FF46168EEF8E938155A9EA72 /* MailboxIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MailboxIntents.swift; path = DuomuWidgets/MailboxWidget/MailboxIntents.swift; sourceTree = SOURCE_ROOT; };
 		ABBFF1F6E3F84631DAB58938 /* MailboxWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MailboxWidget.swift; path = DuomuWidgets/MailboxWidget/MailboxWidget.swift; sourceTree = SOURCE_ROOT; };
-		97B1F14FF1CFB5458186EE85 /* WidgetPawMark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WidgetPawMark.swift; path = DuomuWidgets/Shared/WidgetPawMark.swift; sourceTree = SOURCE_ROOT; };
 		C8723DEB0E903B40BDD43C41 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; name = PrivacyInfo.xcprivacy; path = DuomuWidgets/Resources/PrivacyInfo.xcprivacy; sourceTree = SOURCE_ROOT; };
 		DC020FB9BD1BD91DE343E244 /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Base.xcconfig; path = Config/Base.xcconfig; sourceTree = SOURCE_ROOT; };
 		EF8F023B4C04C8FF7D6E1415 /* Debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Debug.xcconfig; path = Config/Debug.xcconfig; sourceTree = SOURCE_ROOT; };
@@ -339,6 +340,7 @@
 				88CE3331E6988BA76B3E5C77 /* DuomuPawMark.swift */,
 				ABB2527BC8D953E293E06DA3 /* DuomuTokens.swift */,
 				B5AAB8EB40294534951514DB /* LiveActivityIntents.swift */,
+				4843DA099FC3F2075C6FCFFB /* WidgetPawMark.swift */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

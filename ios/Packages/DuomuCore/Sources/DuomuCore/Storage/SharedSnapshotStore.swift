@@ -105,6 +105,17 @@ public enum QuickAckScopeTarget: Equatable, Sendable {
     case hub(HubCredentials)
     case demo(SharedDashboardSnapshot)
     case rejected
+
+    func accepts(_ snapshot: SharedDashboardSnapshot) -> Bool {
+        switch self {
+        case .hub(let creds):
+            return !snapshot.isDemoMode && snapshot.origin == creds.origin && snapshot.deviceId == creds.deviceId
+        case .demo:
+            return snapshot.isDemoMode && snapshot.origin == DemoHubClient.demoOrigin
+        case .rejected:
+            return false
+        }
+    }
 }
 
 public enum QuickAckScopeGuard {
@@ -244,22 +255,8 @@ public final class SharedSnapshotStore: @unchecked Sendable {
                 activeCredentials: currentCredentials(),
                 cachedSnapshot: loadUnlocked()
             )
-            switch target {
-            case .hub(let creds):
-                guard !snapshot.isDemoMode,
-                      snapshot.origin == creds.origin,
-                      snapshot.deviceId == creds.deviceId else {
-                    return false
-                }
-                return saveUnlocked(snapshot)
-            case .demo:
-                guard snapshot.isDemoMode, snapshot.origin == DemoHubClient.demoOrigin else {
-                    return false
-                }
-                return saveUnlocked(snapshot)
-            case .rejected:
-                return false
-            }
+            guard target.accepts(snapshot) else { return false }
+            return saveUnlocked(snapshot)
         }
     }
 
@@ -280,28 +277,17 @@ public final class SharedSnapshotStore: @unchecked Sendable {
                 activeCredentials: currentCredentials(),
                 cachedSnapshot: latest
             )
+            let scopedLatest: SharedDashboardSnapshot?
             switch target {
             case .hub(let creds):
-                let scope = DashboardSnapshotScope.live(creds)
-                let scopedLatest = (latest?.matchesScope(scope) == true) ? latest : nil
-                guard let next = transform(scopedLatest),
-                      !next.isDemoMode,
-                      next.origin == creds.origin,
-                      next.deviceId == creds.deviceId else {
-                    return nil
-                }
-                return saveUnlocked(next) ? next : nil
+                scopedLatest = (latest?.matchesScope(.live(creds)) == true) ? latest : nil
             case .demo(let demoSnap):
-                let scopedLatest = (latest?.matchesScope(.demo) == true) ? latest : demoSnap
-                guard let next = transform(scopedLatest),
-                      next.isDemoMode,
-                      next.origin == DemoHubClient.demoOrigin else {
-                    return nil
-                }
-                return saveUnlocked(next) ? next : nil
+                scopedLatest = (latest?.matchesScope(.demo) == true) ? latest : demoSnap
             case .rejected:
                 return nil
             }
+            guard let next = transform(scopedLatest), target.accepts(next) else { return nil }
+            return saveUnlocked(next) ? next : nil
         }
     }
 

@@ -14,10 +14,10 @@ public final class LiveActivityLifetimeStore: @unchecked Sendable {
     private let defaults: UserDefaults
     private let storageKey: String
     private let lock = NSLock()
-    private var startedAtEpochs: [String: TimeInterval]
-    private var untrustedAgeIDs: Set<String>
+    private var startedAtEpochs: [String: TimeInterval] = [:]
+    private var untrustedAgeIDs: Set<String> = []
     private var lastObservedWallClock: TimeInterval?
-    private var recoveredFromCorruption: Bool
+    private var recoveredFromCorruption = false
 
     public static let defaultStorageKey = "duomu.live_activity.started_at.v1"
 
@@ -32,24 +32,12 @@ public final class LiveActivityLifetimeStore: @unchecked Sendable {
                 self.startedAtEpochs = decodedV2.startedAtEpochs
                 self.untrustedAgeIDs = decodedV2.untrustedAgeIDs
                 self.lastObservedWallClock = decodedV2.lastObservedWallClock
-                self.recoveredFromCorruption = false
             } else if let decodedV1 = try? JSONDecoder().decode([String: TimeInterval].self, from: data) {
                 self.startedAtEpochs = decodedV1
-                self.untrustedAgeIDs = []
-                self.lastObservedWallClock = nil
-                self.recoveredFromCorruption = false
             } else {
                 // Corrupt storage: do not pretend surviving activities have age 0 on adoption.
-                self.startedAtEpochs = [:]
-                self.untrustedAgeIDs = []
-                self.lastObservedWallClock = nil
                 self.recoveredFromCorruption = true
             }
-        } else {
-            self.startedAtEpochs = [:]
-            self.untrustedAgeIDs = []
-            self.lastObservedWallClock = nil
-            self.recoveredFromCorruption = false
         }
     }
 

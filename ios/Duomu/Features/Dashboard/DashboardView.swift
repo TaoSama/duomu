@@ -5,8 +5,7 @@ struct DashboardView: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.colorScheme) private var colorScheme
 
-    private struct ChoiceConfirmation: Identifiable {
-        let id = UUID()
+    private struct ChoiceConfirmation {
         let decisionId: String
         let headline: String
         let option: String
@@ -27,6 +26,15 @@ struct DashboardView: View {
     @State private var showTimersOverview = false
 
     private let clockTimer = Timer.publish(every: 15, on: .main, in: .common).autoconnect()
+
+    private func emptyRow(_ text: String, palette: DuomuPalette) -> some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundStyle(palette.fg3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 13)
+    }
 
     var body: some View {
         let palette = DuomuPalette.forScheme(colorScheme)
@@ -130,7 +138,7 @@ struct DashboardView: View {
                 phase: appState.decisionPhases[decision.id],
                 onCancel: { replyTarget = nil },
                 onSend: { text in
-                    await appState.replyToDecision(id: decision.id, text: text)
+                    await appState.runDecisionAction(.writeReply(id: decision.id, text: text))
                 }
             )
         }
@@ -148,9 +156,9 @@ struct DashboardView: View {
                     pendingConfirmation = nil
                     Task {
                         if chosen.delegated {
-                            _ = await appState.delegateDecisionToDuomu(id: chosen.decisionId)
+                            _ = await appState.runDecisionAction(.delegateToDuomu(id: chosen.decisionId))
                         } else {
-                            _ = await appState.chooseDecision(id: chosen.decisionId, option: chosen.option)
+                            _ = await appState.runDecisionAction(.choose(id: chosen.decisionId, option: chosen.option))
                         }
                     }
                 }
@@ -365,16 +373,12 @@ struct DashboardView: View {
                 )
 
                 if data.pending.isEmpty {
-                    Text(
+                    emptyRow(
                         data.pendingFetchedAt != nil
                             ? String(localized: "home.pending.empty", defaultValue: "暂无待你确认的事项")
-                            : String(localized: "home.sync.none", defaultValue: "尚未同步")
+                            : String(localized: "home.sync.none", defaultValue: "尚未同步"),
+                        palette: palette
                     )
-                    .font(.footnote)
-                    .foregroundStyle(palette.fg3)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 13)
                 } else {
                     ForEach(Array(data.pending.enumerated()), id: \.element.id) { index, item in
                         if index > 0 { DuomuDivider() }
@@ -391,7 +395,7 @@ struct DashboardView: View {
                                 }
                             },
                             onAcknowledge: {
-                                Task { _ = await appState.acknowledgeDecision(id: item.id) }
+                                Task { _ = await appState.runDecisionAction(.acknowledge(id: item.id)) }
                             },
                             onChoose: { option in
                                 pendingConfirmation = ChoiceConfirmation(
@@ -443,16 +447,12 @@ struct DashboardView: View {
                 )
 
                 if data.activeBlocked.isEmpty {
-                    Text(
+                    emptyRow(
                         data.stateFetchedAt != nil
                             ? String(localized: "home.reply.empty", defaultValue: "暂无待回复的会话")
-                            : String(localized: "home.sync.none", defaultValue: "尚未同步")
+                            : String(localized: "home.sync.none", defaultValue: "尚未同步"),
+                        palette: palette
                     )
-                    .font(.footnote)
-                    .foregroundStyle(palette.fg3)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 13)
                 } else {
                     ForEach(Array(data.activeBlocked.enumerated()), id: \.element.id) { index, pane in
                         if index > 0 { DuomuDivider() }
@@ -487,9 +487,7 @@ struct DashboardView: View {
                                             .lineLimit(2)
                                     }
                                 }
-                                Image(systemName: "chevron.right")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(palette.fg4)
+                                disclosureIndicator(palette, font: .caption.weight(.semibold))
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 11)
@@ -526,12 +524,9 @@ struct DashboardView: View {
                 )
 
                 if activeCount == 0 && otherTasks.isEmpty {
-                    Text(String(localized: "home.running.empty", defaultValue: "当前没有进行中的任务"))
-                        .font(.footnote)
-                        .foregroundStyle(palette.fg3)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 13)
+                    emptyRow(
+                        String(localized: "home.running.empty", defaultValue: "当前没有进行中的任务"), palette: palette
+                    )
                 }
 
                 ForEach(Array(runningLeaders.enumerated()), id: \.element.id) { index, leader in
@@ -602,9 +597,7 @@ struct DashboardView: View {
                             .lineLimit(1)
                     }
                 }
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.fg4)
+                disclosureIndicator(palette, font: .caption.weight(.semibold))
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 11)
@@ -654,9 +647,7 @@ struct DashboardView: View {
                             .lineLimit(1)
                     }
                 }
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.fg4)
+                disclosureIndicator(palette, font: .caption.weight(.semibold))
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -685,12 +676,9 @@ struct DashboardView: View {
                 )
 
                 if rows.isEmpty {
-                    Text(String(localized: "home.completed.empty", defaultValue: "今日暂无已完成任务"))
-                        .font(.footnote)
-                        .foregroundStyle(palette.fg3)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 13)
+                    emptyRow(
+                        String(localized: "home.completed.empty", defaultValue: "今日暂无已完成任务"), palette: palette
+                    )
                 } else {
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, item in
                         if index > 0 { DuomuDivider() }
@@ -711,9 +699,7 @@ struct DashboardView: View {
                                         .monospacedDigit()
                                         .foregroundStyle(palette.fg3)
                                 }
-                                Image(systemName: "chevron.right")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(palette.fg4)
+                                disclosureIndicator(palette, font: .caption2.weight(.semibold))
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 11)

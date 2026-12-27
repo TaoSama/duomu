@@ -10,14 +10,24 @@ import DuomuCore
 extension AppState {
     // MARK: - Pairing, Demo Mode & Unpair
 
-    func pair(origin: String, code: String, deviceName: String) async throws {
-        let creds = try await hubClient.pair(origin: origin, code: code, deviceName: deviceName)
-        try keychainStore.save(creds)
+    private func cancelSessionWork() {
         stopForegroundSyncLoops()
         unauthorizedRecheckTask?.cancel()
         unauthorizedRecheckTask = nil
         syncRunner.cancelInFlight()
         pendingAllowStartingLiveActivity = false
+    }
+
+    private func clearDashboard() {
+        dashboard = Dashboard()
+        lastSyncAt = nil
+        dashboardScope = nil
+    }
+
+    func pair(origin: String, code: String, deviceName: String) async throws {
+        let creds = try await hubClient.pair(origin: origin, code: code, deviceName: deviceName)
+        try keychainStore.save(creds)
+        cancelSessionWork()
         sessionGeneration += 1
         isDemoMode = false
         credentials = creds
@@ -25,9 +35,7 @@ extension AppState {
         highlightedDecisionId = nil
         highlightedPaneId = nil
         syncStatus = .connecting
-        dashboard = Dashboard()
-        lastSyncAt = nil
-        dashboardScope = nil
+        clearDashboard()
         liveActivityManager.setActiveScope(origin: creds.origin, deviceId: creds.deviceId)
 
         await apnsSyncManager.activateSession(sessionGeneration)
@@ -39,16 +47,10 @@ extension AppState {
     }
 
     func enterDemoMode() async {
-        stopForegroundSyncLoops()
-        unauthorizedRecheckTask?.cancel()
-        unauthorizedRecheckTask = nil
-        syncRunner.cancelInFlight()
-        pendingAllowStartingLiveActivity = false
+        cancelSessionWork()
         sessionGeneration += 1
         isDemoMode = true
-        dashboard = Dashboard()
-        lastSyncAt = nil
-        dashboardScope = nil
+        clearDashboard()
         liveActivityManager.setActiveScope(origin: nil, deviceId: nil)
         demoClient.reset()
         syncStatus = .synced
@@ -64,20 +66,14 @@ extension AppState {
     }
 
     func exitDemoMode() async {
-        stopForegroundSyncLoops()
-        unauthorizedRecheckTask?.cancel()
-        unauthorizedRecheckTask = nil
-        syncRunner.cancelInFlight()
-        pendingAllowStartingLiveActivity = false
+        cancelSessionWork()
         sessionGeneration += 1
         let generation = sessionGeneration
         credentials = nil
         isDemoMode = false
         highlightedDecisionId = nil
         highlightedPaneId = nil
-        dashboard = Dashboard()
-        lastSyncAt = nil
-        dashboardScope = nil
+        clearDashboard()
         syncStatus = .connecting
         await liveActivityManager.endAll(immediate: true)
         guard generation == sessionGeneration else { return }
@@ -85,10 +81,7 @@ extension AppState {
             credentials = stored
             let cached = await snapshotStore.loadForApp()
             guard generation == sessionGeneration else { return }
-            let restored = DashboardCacheRestore.restore(cached: cached, targetScope: .live(stored))
-            dashboard = restored.dashboard
-            lastSyncAt = restored.lastSyncAt
-            dashboardScope = restored.scope
+            restoreDashboard(cached, for: stored)
             syncStatus = .connecting
             liveActivityManager.setActiveScope(origin: stored.origin, deviceId: stored.deviceId)
             await apnsSyncManager.activateSession(generation)
@@ -99,9 +92,7 @@ extension AppState {
             await syncAPNsTokens(force: true)
         } else {
             credentials = nil
-            dashboard = Dashboard()
-            lastSyncAt = nil
-            dashboardScope = nil
+            clearDashboard()
             syncStatus = .unpaired
             liveActivityManager.setActiveScope(origin: nil, deviceId: nil)
             await snapshotStore.clearForApp()
@@ -146,11 +137,7 @@ extension AppState {
     }
 
     func unpair() async {
-        stopForegroundSyncLoops()
-        unauthorizedRecheckTask?.cancel()
-        unauthorizedRecheckTask = nil
-        syncRunner.cancelInFlight()
-        pendingAllowStartingLiveActivity = false
+        cancelSessionWork()
         // Capture old session metadata AND existing activity IDs synchronously BEFORE the
         // first `await` so late APNs/ActivityKit callbacks, in-flight quick-ack intents, or
         // a newly paired Hub B's Live Activity can never be interfered with by old Hub A teardown.
@@ -176,9 +163,7 @@ extension AppState {
         stateEnteredStore.clear()
         autoPickCursorStore.reset()
         autoPickPoller.reset()
-        dashboard = Dashboard()
-        lastSyncAt = nil
-        dashboardScope = nil
+        clearDashboard()
         syncStatus = .unpaired
         showSettings = false
         liveActivityManager.setActiveScope(origin: nil, deviceId: nil)
@@ -193,7 +178,7 @@ extension AppState {
                 await self?.apnsSyncManager.endCoordinatorSessionLocally(sessionID: sid)
             },
             endScopedActivities: { [weak self] ids in
-                await self?.liveActivityManager.endActivities(ids: ids, immediate: true, notifyIfEmpty: false)
+                await self?.liveActivityManager.endActivities(ids: ids, immediate: true)
             },
             unregisterAPNs: { [weak self] sid, creds in
                 guard let self else { return }
@@ -208,7 +193,7 @@ extension AppState {
                 try? await self.hubClient.revokeDevice(creds)
             },
             currentGeneration: { [weak self] in
-                await self?.currentSessionGeneration() ?? -1
+                (await self?.sessionGeneration) ?? -1
             }
         )
         if stillUnpaired {
@@ -262,10 +247,7 @@ extension AppState {
             sessionID: gen,
             credentials: creds,
             transport: hubClient,
-            alertsEnabled: preferences.remotePushEnabled,
-            liveActivityEnabled: preferences.liveActivityEnabled,
-            liveRunningEnabled: preferences.liveRunningEnabled,
-            privacyLockscreen: preferences.lockscreenPrivacyEnabled,
+            preferences: preferences,
             force: force,
             respectRetryBackoff: respectRetryBackoff
         )

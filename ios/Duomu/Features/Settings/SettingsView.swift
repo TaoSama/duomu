@@ -10,10 +10,47 @@ struct SettingsView: View {
     @State private var showUnpairConfirm = false
     @State private var showDiagnostics = false
 
+    private func liveBinding(_ key: WritableKeyPath<AppPreferences, Bool>) -> Binding<Bool> {
+        Binding(
+            get: { appState.preferences[keyPath: key] },
+            set: { enabled in
+                appState.preferences[keyPath: key] = enabled
+                Task {
+                    await appState.refreshLiveActivityAndWidgets(allowStartingNew: true)
+                    await appState.syncAPNsTokens(force: true)
+                }
+            }
+        )
+    }
+
     private var appVersionText: String {
         let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
         return "v\(short) (\(build))"
+    }
+
+    private func actionRow(
+        _ title: String,
+        palette: DuomuPalette,
+        font: Font = .subheadline,
+        tone: Color? = nil,
+        icon: String = "chevron.right",
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                    .font(font)
+                    .foregroundStyle(tone ?? palette.fg)
+                Spacer()
+                Image(systemName: icon)
+                    .font(.caption2)
+                    .foregroundStyle(palette.fg4)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+        }
+        .buttonStyle(.plain)
     }
 
     var body: some View {
@@ -44,16 +81,7 @@ struct SettingsView: View {
                         toggleRow(
                             title: String(localized: "settings.live.title", defaultValue: "灵动岛与锁屏实况"),
                             subtitle: String(localized: "settings.live.desc", defaultValue: "控制本机与远程推送灵动岛（7 分钟鲜度保障，关闭后同步通知 Hub 停止启岛）"),
-                            isOn: Binding(
-                                get: { appState.preferences.liveActivityEnabled },
-                                set: { enabled in
-                                    appState.preferences.liveActivityEnabled = enabled
-                                    Task {
-                                        await appState.refreshLiveActivityAndWidgets(allowStartingNew: true)
-                                        await appState.syncAPNsTokens(force: true)
-                                    }
-                                }
-                            ),
+                            isOn: liveBinding(\.liveActivityEnabled),
                             palette: palette
                         )
                         DuomuDivider()
@@ -74,16 +102,7 @@ struct SettingsView: View {
                         toggleRow(
                             title: String(localized: "settings.live_running.title", defaultValue: "显示进行中任务"),
                             subtitle: String(localized: "settings.live_running.desc", defaultValue: "无待确认事项时在灵动岛展示活跃工作流与任务进度"),
-                            isOn: Binding(
-                                get: { appState.preferences.liveRunningEnabled },
-                                set: { enabled in
-                                    appState.preferences.liveRunningEnabled = enabled
-                                    Task {
-                                        await appState.refreshLiveActivityAndWidgets(allowStartingNew: true)
-                                        await appState.syncAPNsTokens(force: true)
-                                    }
-                                }
-                            ),
+                            isOn: liveBinding(\.liveRunningEnabled),
                             disabled: !appState.preferences.liveActivityEnabled,
                             palette: palette
                         )
@@ -124,9 +143,7 @@ struct SettingsView: View {
                                 Text(Locale.current.identifier.hasPrefix("zh") ? "简体中文 / EN" : "English / 中文")
                                     .font(.caption)
                                     .foregroundStyle(palette.fg3)
-                                Image(systemName: "chevron.right")
-                                    .font(.caption2)
-                                    .foregroundStyle(palette.fg4)
+                                disclosureIndicator(palette, font: .caption2)
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 12)
@@ -176,9 +193,7 @@ struct SettingsView: View {
                                         .foregroundStyle(palette.fg3)
                                 }
                                 Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.caption2)
-                                    .foregroundStyle(palette.fg4)
+                                disclosureIndicator(palette, font: .caption2)
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 11)
@@ -188,39 +203,23 @@ struct SettingsView: View {
                         DuomuDivider()
 
                         if appState.isDemoMode {
-                            Button {
+                            actionRow(
+                                String(localized: "settings.demo.exit", defaultValue: "退出演示模式并配对真实 Hub"),
+                                palette: palette,
+                                font: .subheadline.weight(.medium),
+                                tone: palette.info
+                            ) {
                                 Task { await appState.exitDemoMode() }
-                            } label: {
-                                HStack {
-                                    Text(String(localized: "settings.demo.exit", defaultValue: "退出演示模式并配对真实 Hub"))
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(palette.info)
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption2)
-                                        .foregroundStyle(palette.fg4)
-                                }
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 12)
                             }
-                            .buttonStyle(.plain)
                         } else {
-                            Button {
+                            actionRow(
+                                String(localized: "settings.unpair.action", defaultValue: "解除配对 / 切换 Hub"),
+                                palette: palette,
+                                font: .subheadline.weight(.medium),
+                                tone: palette.danger
+                            ) {
                                 showUnpairConfirm = true
-                            } label: {
-                                HStack {
-                                    Text(String(localized: "settings.unpair.action", defaultValue: "解除配对 / 切换 Hub"))
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(palette.danger)
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption2)
-                                        .foregroundStyle(palette.fg4)
-                                }
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 12)
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -258,66 +257,37 @@ struct SettingsView: View {
 
                         DuomuDivider()
 
-                        Button {
+                        actionRow(
+                            String(localized: "settings.about.check_update", defaultValue: "前往 App Store 查看更新"),
+                            palette: palette,
+                            icon: "arrow.up.right"
+                        ) {
                             if let url = URL(string: "itms-apps://apps.apple.com") {
                                 openURL(url)
                             }
-                        } label: {
-                            HStack {
-                                Text(String(localized: "settings.about.check_update", defaultValue: "前往 App Store 查看更新"))
-                                    .font(.subheadline)
-                                    .foregroundStyle(palette.fg)
-                                Spacer()
-                                Image(systemName: "arrow.up.right")
-                                    .font(.caption2)
-                                    .foregroundStyle(palette.fg4)
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 12)
                         }
-                        .buttonStyle(.plain)
 
                         DuomuDivider()
 
-                        Button {
+                        actionRow(
+                            String(localized: "settings.about.privacy", defaultValue: "隐私政策"),
+                            palette: palette
+                        ) {
                             if let url = URL(string: "https://duomu.taoai.site/privacy/") {
                                 appState.activeWebURL = url
                             }
-                        } label: {
-                            HStack {
-                                Text(String(localized: "settings.about.privacy", defaultValue: "隐私政策"))
-                                    .font(.subheadline)
-                                    .foregroundStyle(palette.fg)
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.caption2)
-                                    .foregroundStyle(palette.fg4)
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 12)
                         }
-                        .buttonStyle(.plain)
 
                         DuomuDivider()
 
-                        Button {
+                        actionRow(
+                            String(localized: "settings.about.support", defaultValue: "技术支持与使用指引"),
+                            palette: palette
+                        ) {
                             if let url = URL(string: "https://duomu.taoai.site/support/") {
                                 appState.activeWebURL = url
                             }
-                        } label: {
-                            HStack {
-                                Text(String(localized: "settings.about.support", defaultValue: "技术支持与使用指引"))
-                                    .font(.subheadline)
-                                    .foregroundStyle(palette.fg)
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.caption2)
-                                    .foregroundStyle(palette.fg4)
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 12)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }

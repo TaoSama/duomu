@@ -29,27 +29,22 @@ struct MailboxTimelineProvider: AppIntentTimelineProvider {
     }
 
     func snapshot(for configuration: MailboxWidgetConfigIntent, in context: Context) async -> MailboxEntry {
-        let store = SharedSnapshotStore()
-        let privacyStore = SharedPrivacyStore()
-        return MailboxEntry(
-            date: Date(),
-            configuration: configuration,
-            snapshot: store.load(),
-            privacyLockscreen: privacyStore.loadLockscreenPrivacy()
-        )
+        loadEntry(for: configuration)
     }
 
     func timeline(for configuration: MailboxWidgetConfigIntent, in context: Context) async -> Timeline<MailboxEntry> {
-        let store = SharedSnapshotStore()
-        let privacyStore = SharedPrivacyStore()
-        let entry = MailboxEntry(
-            date: Date(),
-            configuration: configuration,
-            snapshot: store.load(),
-            privacyLockscreen: privacyStore.loadLockscreenPrivacy()
-        )
+        let entry = loadEntry(for: configuration)
         let nextUpdate = Calendar.current.date(byAdding: .minute, value: 15, to: Date()) ?? Date().addingTimeInterval(900)
         return Timeline(entries: [entry], policy: .after(nextUpdate))
+    }
+
+    private func loadEntry(for configuration: MailboxWidgetConfigIntent) -> MailboxEntry {
+        MailboxEntry(
+            date: Date(),
+            configuration: configuration,
+            snapshot: SharedSnapshotStore().load(),
+            privacyLockscreen: SharedPrivacyStore().loadLockscreenPrivacy()
+        )
     }
 }
 

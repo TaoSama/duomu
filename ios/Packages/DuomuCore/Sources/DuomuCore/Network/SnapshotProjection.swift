@@ -293,15 +293,11 @@ public struct SnapshotProjection {
         (status == "blocked" && quietAsk) ? "working" : status
     }
 
-    private static func isBlockingAgent(_ pane: [String: Any]) -> Bool {
-        effectiveAgentStatus(string(pane, "status"), quietAsk: bool(pane, "quiet_ask")) == "blocked"
-    }
-
     private static func isPaneBlocking(_ pane: [String: Any], workerByPane: [String: WorkerSnapshot]) -> Bool {
         if let matched = workerByPane[string(pane, "pane_id")] {
             return matched.status == "blocked"
         }
-        return isBlockingAgent(pane)
+        return effectiveAgentStatus(string(pane, "status"), quietAsk: bool(pane, "quiet_ask")) == "blocked"
     }
 
     private static func machineKey(_ raw: String) -> String {
@@ -701,9 +697,6 @@ public struct SnapshotProjection {
                     name: title.isEmpty ? itemId : title,
                     preview: string(entry, "repo"),
                     unread: bool(entry, "unread") ? 1 : 0,
-                    atMe: false,
-                    muted: false,
-                    pinned: false,
                     at: HubDateParser.parse(string(entry, "at"))
                 ))
             }
@@ -852,16 +845,6 @@ public struct SnapshotProjection {
     private static func singleMatch<T>(_ items: [T], where predicate: (T) -> Bool) -> T? {
         let found = items.filter(predicate)
         return found.count == 1 ? found[0] : nil
-    }
-
-    private static func matches(_ regex: NSRegularExpression, _ text: String) -> Bool {
-        let range = NSRange(location: 0, length: text.utf16.count)
-        return regex.firstMatch(in: text, options: [], range: range) != nil
-    }
-
-    private static func replacing(_ regex: NSRegularExpression, in text: String, with template: String) -> String {
-        let range = NSRange(location: 0, length: text.utf16.count)
-        return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: template)
     }
 
     private static func string(_ dict: [String: Any]?, _ key: String) -> String {

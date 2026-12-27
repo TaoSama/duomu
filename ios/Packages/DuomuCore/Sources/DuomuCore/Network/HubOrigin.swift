@@ -100,8 +100,7 @@ public enum HubOrigin {
     }
 
     public static func isValidDeviceID(_ id: String) -> Bool {
-        let range = NSRange(location: 0, length: id.utf16.count)
-        return deviceIDRegex.firstMatch(in: id, options: [], range: range) != nil
+        matches(deviceIDRegex, id)
     }
 
     public static func isValidBearerToken(_ token: String) -> Bool {

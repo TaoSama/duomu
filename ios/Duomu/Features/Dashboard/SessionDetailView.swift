@@ -91,16 +91,18 @@ struct SessionDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func detailRow(label: String, value: String, mono: Bool = false, palette: DuomuPalette) -> some View {
-        HStack {
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(palette.fg3)
-            Spacer()
-            Text(value)
-                .font(mono ? .system(.caption, design: .monospaced) : .caption.weight(.medium))
-                .foregroundStyle(palette.fg)
-                .lineLimit(1)
-        }
+}
+
+@MainActor
+func detailRow(label: String, value: String, mono: Bool = false, palette: DuomuPalette) -> some View {
+    HStack {
+        Text(label)
+            .font(.caption)
+            .foregroundStyle(palette.fg3)
+        Spacer()
+        Text(value)
+            .font(mono ? .system(.caption, design: .monospaced) : .caption.weight(.medium))
+            .foregroundStyle(palette.fg)
+            .lineLimit(1)
     }
 }

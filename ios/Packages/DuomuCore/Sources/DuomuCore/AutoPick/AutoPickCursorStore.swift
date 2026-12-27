@@ -37,9 +37,7 @@ public final class UserDefaultsAutoPickCursorStore: AutoPickCursorStorage, @unch
     }
 
     public func cursor(forScope scope: String) -> Int? {
-        lock.lock()
-        defer { lock.unlock() }
-        return states[scope]?.cursor
+        lock.withLock { states[scope]?.cursor }
     }
 
     public func saveCursor(_ cursor: Int, scope: String) {
@@ -52,9 +50,7 @@ public final class UserDefaultsAutoPickCursorStore: AutoPickCursorStorage, @unch
     }
 
     public func seenDecisionIDs(scope: String) -> Set<String> {
-        lock.lock()
-        defer { lock.unlock() }
-        return Set(states[scope]?.seen ?? [])
+        lock.withLock { Set(states[scope]?.seen ?? []) }
     }
 
     public func markDecisionIDsSeen(_ ids: [String], scope: String) {
@@ -97,9 +93,7 @@ public final class InMemoryAutoPickCursorStore: AutoPickCursorStorage, @unchecke
     public init() {}
 
     public func cursor(forScope scope: String) -> Int? {
-        lock.lock()
-        defer { lock.unlock() }
-        return cursors[scope]
+        lock.withLock { cursors[scope] }
     }
 
     public func saveCursor(_ cursor: Int, scope: String) {
@@ -109,17 +103,13 @@ public final class InMemoryAutoPickCursorStore: AutoPickCursorStorage, @unchecke
     }
 
     public func seenDecisionIDs(scope: String) -> Set<String> {
-        lock.lock()
-        defer { lock.unlock() }
-        return seen[scope] ?? []
+        lock.withLock { seen[scope] ?? [] }
     }
 
     public func markDecisionIDsSeen(_ ids: [String], scope: String) {
         lock.lock()
         defer { lock.unlock() }
-        var current = seen[scope] ?? []
-        current.formUnion(ids)
-        seen[scope] = current
+        seen[scope, default: []].formUnion(ids)
     }
 
     public func reset() {

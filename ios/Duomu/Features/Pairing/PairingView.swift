@@ -20,6 +20,23 @@ struct PairingView: View {
     @State private var errorMessage: String?
     @State private var showQRScanner: Bool = false
 
+    private func pairingField<Input: View>(
+        _ label: String,
+        palette: DuomuPalette,
+        @ViewBuilder input: () -> Input
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(palette.fg3)
+            input()
+                .padding(10)
+                .background(palette.bg2, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(palette.line2, lineWidth: 1))
+                .disabled(isBusy)
+        }
+    }
+
     var body: some View {
         let palette = DuomuPalette.forScheme(colorScheme)
         ScrollView {
@@ -122,10 +139,7 @@ struct PairingView: View {
                 .disabled(isBusy)
 
                 if inputMode == .link {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(String(localized: "pairing.field.link", defaultValue: "配对地址"))
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(palette.fg3)
+                    pairingField(String(localized: "pairing.field.link", defaultValue: "配对地址"), palette: palette) {
                         TextField(
                             "https://hub.example.org/?pair=CODE",
                             text: $pairingLink
@@ -134,53 +148,28 @@ struct PairingView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
-                        .padding(10)
-                        .background(palette.bg2, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(palette.line2, lineWidth: 1))
-                        .disabled(isBusy)
                     }
                 } else {
                     VStack(alignment: .leading, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(String(localized: "pairing.field.hub_url", defaultValue: "Hub 地址（HTTPS）"))
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(palette.fg3)
+                        pairingField(String(localized: "pairing.field.hub_url", defaultValue: "Hub 地址（HTTPS）"), palette: palette) {
                             TextField("https://hub.example.org", text: $hubOrigin)
                                 .font(.system(.callout, design: .monospaced))
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .keyboardType(.URL)
-                                .padding(10)
-                                .background(palette.bg2, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(palette.line2, lineWidth: 1))
-                                .disabled(isBusy)
                         }
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(String(localized: "pairing.field.code", defaultValue: "配对码"))
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(palette.fg3)
+                        pairingField(String(localized: "pairing.field.code", defaultValue: "配对码"), palette: palette) {
                             TextField("XXXX-XXXX", text: $pairingCode)
                                 .font(.system(.callout, design: .monospaced))
                                 .textInputAutocapitalization(.characters)
                                 .autocorrectionDisabled()
-                                .padding(10)
-                                .background(palette.bg2, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(palette.line2, lineWidth: 1))
-                                .disabled(isBusy)
                         }
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(String(localized: "pairing.field.device_name", defaultValue: "设备名称"))
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(palette.fg3)
+                pairingField(String(localized: "pairing.field.device_name", defaultValue: "设备名称"), palette: palette) {
                     TextField(UIDevice.current.name, text: $deviceName)
                         .font(.callout)
-                        .padding(10)
-                        .background(palette.bg2, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(palette.line2, lineWidth: 1))
-                        .disabled(isBusy)
                 }
 
                 if let errorMessage {

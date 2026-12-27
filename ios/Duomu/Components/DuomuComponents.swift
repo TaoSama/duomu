@@ -21,6 +21,13 @@ struct DuomuCard<Content: View>: View {
     }
 }
 
+@MainActor
+func disclosureIndicator(_ palette: DuomuPalette, font: Font) -> some View {
+    Image(systemName: "chevron.right")
+        .font(font)
+        .foregroundStyle(palette.fg4)
+}
+
 struct DuomuDivider: View {
     @Environment(\.colorScheme) private var colorScheme
 
@@ -67,27 +74,14 @@ struct DuomuActionButton: View {
     @Environment(\.colorScheme) private var colorScheme
     let title: String
     var primary: Bool = false
-    var destructive: Bool = false
     var enabled: Bool = true
     let action: () -> Void
 
     var body: some View {
         let palette = DuomuPalette.forScheme(colorScheme)
-        let bg: Color = {
-            if destructive { return palette.danger.opacity(0.10) }
-            if primary { return palette.accent }
-            return palette.bg
-        }()
-        let fg: Color = {
-            if destructive { return palette.danger }
-            if primary { return palette.onAccent }
-            return palette.fg
-        }()
-        let border: Color = {
-            if destructive { return palette.danger.opacity(0.35) }
-            if primary { return palette.accent }
-            return palette.line2
-        }()
+        let bg = primary ? palette.accent : palette.bg
+        let fg = primary ? palette.onAccent : palette.fg
+        let border = primary ? palette.accent : palette.line2
 
         Button(action: action) {
             Text(title)

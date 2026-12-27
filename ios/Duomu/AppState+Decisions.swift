@@ -9,23 +9,7 @@ import DuomuCore
 extension AppState {
     // MARK: - 4 Native Decision Actions
 
-    func acknowledgeDecision(id: String) async -> DecisionResult {
-        await runDecisionAction(.acknowledge(id: id))
-    }
-
-    func chooseDecision(id: String, option: String) async -> DecisionResult {
-        await runDecisionAction(.choose(id: id, option: option))
-    }
-
-    func replyToDecision(id: String, text: String) async -> DecisionResult {
-        await runDecisionAction(.writeReply(id: id, text: text))
-    }
-
-    func delegateDecisionToDuomu(id: String) async -> DecisionResult {
-        await runDecisionAction(.delegateToDuomu(id: id))
-    }
-
-    private func runDecisionAction(_ action: DecisionAction) async -> DecisionResult {
+    func runDecisionAction(_ action: DecisionAction) async -> DecisionResult {
         guard let creds = activeCredentials else { return .sessionChanged }
         guard decisionPhases[action.id] == nil else { return .inFlight }
 
@@ -56,7 +40,7 @@ extension AppState {
                 return true
             },
             isCurrent: { [weak self] in
-                await self?.isGenerationCurrent(gen) ?? false
+                (await self?.sessionGeneration) == gen
             }
         )
 
@@ -171,8 +155,6 @@ extension AppState {
             presentAutoPickReceipts(receipts)
         } catch let error as HubClientError where error.isUnauthorized {
             await handlePossibleUnauthorized(credentials: creds, generation: gen)
-        } catch is CancellationError {
-            return
         } catch {
             if HubClient.isCancellationError(error) || Task.isCancelled { return }
             // Cursor is only advanced after a successful page, so the next sync retries.
@@ -205,13 +187,5 @@ extension AppState {
         guard generation == sessionGeneration else { return false }
         decisionPhases[id] = .submitting
         return true
-    }
-
-    private func isGenerationCurrent(_ generation: Int) -> Bool {
-        sessionGeneration == generation
-    }
-
-    func currentSessionGeneration() -> Int {
-        sessionGeneration
     }
 }

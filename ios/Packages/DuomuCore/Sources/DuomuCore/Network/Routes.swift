@@ -70,21 +70,21 @@ public enum DuomuRoutes {
 
         let canonical: String?
         if route.hasPrefix("#/p/") {
-            canonical = decodeComponent(String(route.dropFirst("#/p/".count))).flatMap(pane)
+            canonical = String(route.dropFirst("#/p/".count)).removingPercentEncoding.flatMap(pane)
         } else if route.hasPrefix("#/d/pane/") {
-            canonical = decodeComponent(String(route.dropFirst("#/d/pane/".count))).flatMap(paneDecision)
+            canonical = String(route.dropFirst("#/d/pane/".count)).removingPercentEncoding.flatMap(paneDecision)
         } else if route.hasPrefix("#/d/") {
             canonical = decision(String(route.dropFirst("#/d/".count)))
         } else if route.hasPrefix("#/auto/memory?file=") {
-            canonical = decodeComponent(String(route.dropFirst("#/auto/memory?file=".count))).flatMap(task)
+            canonical = String(route.dropFirst("#/auto/memory?file=".count)).removingPercentEncoding.flatMap(task)
         } else if route.hasPrefix("#/collie?delivery=") {
-            canonical = decodeComponent(String(route.dropFirst("#/collie?delivery=".count))).flatMap(delivery)
+            canonical = String(route.dropFirst("#/collie?delivery=".count)).removingPercentEncoding.flatMap(delivery)
         } else if route.hasPrefix("#/collie?entry=") {
             canonical = entry(String(route.dropFirst("#/collie?entry=".count)))
         } else if route.hasPrefix("#/inbox/") {
             let rawParts = String(route.dropFirst("#/inbox/".count)).split(separator: "/", omittingEmptySubsequences: false)
             guard rawParts.count == 2 || rawParts.count == 3 else { return false }
-            let decoded = rawParts.compactMap { decodeComponent(String($0)) }
+            let decoded = rawParts.compactMap { String($0).removingPercentEncoding }
             guard decoded.count == rawParts.count else { return false }
             canonical = inbox(channel: decoded[0], convId: decoded[1], topic: decoded.count == 3 ? decoded[2] : nil)
         } else {
@@ -148,13 +148,9 @@ public enum DuomuRoutes {
         allowed.insert(charactersIn: "-_.~")
         return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
+}
 
-    private static func decodeComponent(_ value: String) -> String? {
-        value.removingPercentEncoding
-    }
-
-    private static func matches(_ regex: NSRegularExpression, _ text: String) -> Bool {
-        let range = NSRange(location: 0, length: text.utf16.count)
-        return regex.firstMatch(in: text, options: [], range: range) != nil
-    }
+func matches(_ regex: NSRegularExpression, _ text: String) -> Bool {
+    let range = NSRange(location: 0, length: text.utf16.count)
+    return regex.firstMatch(in: text, options: [], range: range) != nil
 }

@@ -45,12 +45,16 @@ public struct CheckProtocol: Sendable {
                 return .chosen
             }
             return .acknowledged
-        } catch let error as HubClientError {
-            if error.isUnauthorized { throw error }
-            return try await reconcile(action: action, error: error)
         } catch {
-            return try await reconcile(action: action, error: nil)
+            let failure = try recoverableError(error)
+            return try await reconcile(action: action, error: failure)
         }
+    }
+
+    private func recoverableError(_ error: Error) throws -> HubClientError? {
+        let failure = error as? HubClientError
+        if let failure, failure.isUnauthorized { throw failure }
+        return failure
     }
 
     private func refreshedResult(action: DecisionAction) async throws -> DecisionResult {
@@ -65,24 +69,16 @@ public struct CheckProtocol: Sendable {
         do {
             let detail = try await readDecision(action.id)
             open = action.matchesOpen(detail: detail)
-        } catch let failure as HubClientError {
-            if failure.isUnauthorized { throw failure }
-            if case .httpStatus(404) = failure {
-                open = false
-            } else {
-                open = nil
-            }
         } catch {
-            open = nil
+            let failure = try recoverableError(error)
+            open = failure == .httpStatus(404) ? false : nil
         }
 
         let pending: PendingDecision?
         do {
             pending = try await refreshPending(action.id)
-        } catch let failure as HubClientError {
-            if failure.isUnauthorized { throw failure }
-            return (await isCurrent()) ? .unverified : .sessionChanged
         } catch {
+            _ = try recoverableError(error)
             return (await isCurrent()) ? .unverified : .sessionChanged
         }
 

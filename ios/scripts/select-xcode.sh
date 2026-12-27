@@ -4,7 +4,6 @@ set -euo pipefail
 
 MINIMUM_XCODE="${IOS_MIN_XCODE_VERSION:-27.2}"
 MINIMUM_SDK="${IOS_MIN_SDK_VERSION:-27.2}"
-REQUESTED_XCODE="${IOS_XCODE_VERSION:-}"
 
 SELECTED=$(python3 - <<'PY'
 import glob

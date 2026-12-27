@@ -65,20 +65,15 @@ if [[ "$API_MODE" == true ]]; then
     if [[ -n "${ASC_ISSUER_ID:-}" ]]; then
         ASC_AUTH_ARGS+=(--issuer-id "$ASC_ISSUER_ID")
     fi
-fi
-
-if [[ "$API_MODE" == true ]]; then
     BUILD_ARGS=(next-build-number "${ASC_AUTH_ARGS[@]}")
     if [[ -n "${BUILD_NUMBER_INPUT:-}" ]]; then
         BUILD_ARGS+=(--build-number "$BUILD_NUMBER_INPUT")
     fi
     BUILD_NUMBER=$(node ios/scripts/asc-testflight.mjs "${BUILD_ARGS[@]}")
+elif [[ -n "${BUILD_NUMBER_INPUT:-}" ]]; then
+    BUILD_NUMBER="$BUILD_NUMBER_INPUT"
 else
-    if [[ -n "${BUILD_NUMBER_INPUT:-}" ]]; then
-        BUILD_NUMBER="$BUILD_NUMBER_INPUT"
-    else
-        BUILD_NUMBER=$(date -u +%s)
-    fi
+    BUILD_NUMBER=$(date -u +%s)
 fi
 [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]{0,14}$ ]] || fail "build number must be a positive integer of at most 15 digits"
 ((10#$BUILD_NUMBER > KNOWN_CLOUD_BUILD_MAXIMUM)) || fail "build number must be greater than known cloud build $KNOWN_CLOUD_BUILD_MAXIMUM"

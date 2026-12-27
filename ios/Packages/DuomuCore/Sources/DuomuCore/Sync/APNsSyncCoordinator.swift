@@ -196,19 +196,7 @@ public actor APNsSyncCoordinator {
         guard sessionID >= minValidSessionID else {
             return currentState()
         }
-        let nextValid = sessionID + 1
-        minValidSessionID = nextValid
-        if let desired = desiredSync, desired.sessionID < nextValid {
-            desiredSync = nil
-        }
-        activityUpdateTokenHex = nil
-        activeActivityId = nil
-        shouldClearActivityUpdate = false
-        clearedNoActivitySessionID = nil
-        lastSubmittedPayload = nil
-        lastSubmittedSessionID = nil
-        resetRetryBackoff()
-        status = .idle
+        activateSession(sessionID + 1)
         return currentState()
     }
 
@@ -239,20 +227,14 @@ public actor APNsSyncCoordinator {
                 break
             }
         }
-        let mergedForce = force || (desiredSync?.sessionID == sessionID && (desiredSync?.force ?? false))
-        let mergedRespectBackoff: Bool
-        if let existing = desiredSync, existing.sessionID == sessionID {
-            mergedRespectBackoff = respectRetryBackoff && existing.respectRetryBackoff
-        } else {
-            mergedRespectBackoff = respectRetryBackoff
-        }
+        let existing = desiredSync?.sessionID == sessionID ? desiredSync : nil
         desiredSync = DesiredSync(
             sessionID: sessionID,
             credentials: credentials,
             transport: transport,
             preferences: preferences,
-            force: mergedForce,
-            respectRetryBackoff: mergedRespectBackoff
+            force: force || (existing?.force ?? false),
+            respectRetryBackoff: respectRetryBackoff && (existing?.respectRetryBackoff ?? true)
         )
         await drain()
         return currentState()
@@ -398,12 +380,7 @@ public actor APNsSyncCoordinator {
                     }
                     status = .registered(now())
                 }
-            } catch let error as HubClientError where error.isNotFoundOrUnsupported {
-                if request.sessionID >= minValidSessionID {
-                    recordFailure(for: payload)
-                    status = .unsupportedOnHub
-                }
-            } catch let error as HubClientError where !payload.hasAnyToken && payload.clearActivityUpdate && isBadRequest(error) {
+            } catch let error as HubClientError where !payload.hasAnyToken && payload.clearActivityUpdate && error == .httpStatus(400) {
                 // Hub rejected tokenless clear (HTTP 400: no remaining tokens after clearing stale update token).
                 // Delete the device's APNs registration so no stale update token lingers on Hub.
                 do {
@@ -418,25 +395,24 @@ public actor APNsSyncCoordinator {
                         resetRetryBackoff()
                         status = .idle
                     }
-                } catch let unregisterError as HubClientError where unregisterError.isNotFoundOrUnsupported {
-                    if request.sessionID >= minValidSessionID {
-                        recordFailure(for: payload)
-                        status = .unsupportedOnHub
-                    }
-                } catch let unregisterError {
+                } catch {
                     // Preserve `shouldClearActivityUpdate` and leave `clearedNoActivitySessionID` unset
                     // so subsequent zero-token syncs retry cleanup instead of silently dropping it.
-                    if request.sessionID >= minValidSessionID {
-                        recordFailure(for: payload)
-                        status = .failed(unregisterError.localizedDescription)
-                    }
+                    recordRegistrationFailure(sessionID: request.sessionID, payload: payload, error: error)
                 }
             } catch {
-                if request.sessionID >= minValidSessionID {
-                    recordFailure(for: payload)
-                    status = .failed(error.localizedDescription)
-                }
+                recordRegistrationFailure(sessionID: request.sessionID, payload: payload, error: error)
             }
+        }
+    }
+
+    private func recordRegistrationFailure(sessionID: Int, payload: APNsRegistrationPayload, error: Error) {
+        guard sessionID >= minValidSessionID else { return }
+        recordFailure(for: payload)
+        if let hubError = error as? HubClientError, hubError.isNotFoundOrUnsupported {
+            status = .unsupportedOnHub
+        } else {
+            status = .failed(error.localizedDescription)
         }
     }
 
@@ -452,12 +428,5 @@ public actor APNsSyncCoordinator {
         consecutiveFailures = 0
         lastFailedPayload = nil
         nextAutoRetryAt = nil
-    }
-
-    private func isBadRequest(_ error: HubClientError) -> Bool {
-        if case .httpStatus(400) = error {
-            return true
-        }
-        return false
     }
 }

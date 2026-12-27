@@ -41,6 +41,8 @@ targets:
           - Info.plist
           - Duomu.entitlements
       - path: DuomuWidgets/LiveActivity/LiveActivityIntents.swift
+      # The app supplies its own colors and size to the shared drawing.
+      - path: DuomuWidgets/Shared/WidgetPawMark.swift
     settings:
       base:
         PRODUCT_NAME: Duomu

@@ -41,12 +41,9 @@ public struct SSEParser: Sendable {
     public static func idleTimeoutSeconds(headers: [AnyHashable: Any]) -> TimeInterval {
         func headerValue(_ name: String) -> String? {
             let lower = name.lowercased()
-            for (k, v) in headers {
-                if let ks = k as? String, ks.lowercased() == lower {
-                    return v as? String
-                }
-            }
-            return nil
+            return headers.first { key, _ in
+                (key as? String)?.lowercased() == lower
+            }?.value as? String
         }
         return idleTimeoutSeconds(
             heartbeatHeader: headerValue(heartbeatHeader) ?? headerValue(legacyHeartbeatHeader)
@@ -91,13 +88,9 @@ public struct SSEParser: Sendable {
 
     /// Feeds a chunk of raw UTF-8 bytes from an SSE stream, returning all completed events in order.
     public mutating func feedBytes<S: Sequence>(_ bytes: S) throws -> [HubSSEEvent] where S.Element == UInt8 {
-        var events: [HubSSEEvent] = []
-        for byte in bytes {
-            if let event = try feedByte(byte) {
-                events.append(event)
-            }
+        try bytes.compactMap { byte in
+            try feedByte(byte)
         }
-        return events
     }
 
     private mutating func flushLineBuffer() throws -> HubSSEEvent? {

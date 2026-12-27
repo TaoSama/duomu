@@ -46,11 +46,11 @@ struct TaskDetailView: View {
 
                         VStack(spacing: 6) {
                             if !task.worker.isEmpty {
-                                metaRow(String(localized: "task.detail.worker", defaultValue: "执行 Worker"), task.worker, mono: true, palette: palette)
+                                detailRow(label: String(localized: "task.detail.worker", defaultValue: "执行 Worker"), value: task.worker, mono: true, palette: palette)
                             }
-                            metaRow(String(localized: "task.detail.path", defaultValue: "任务文件"), task.path, mono: true, palette: palette)
+                            detailRow(label: String(localized: "task.detail.path", defaultValue: "任务文件"), value: task.path, mono: true, palette: palette)
                             if let updatedAt = task.updatedAt {
-                                metaRow(String(localized: "task.detail.updated", defaultValue: "最近更新"), RelativeTimeFormatter.format(updatedAt), palette: palette)
+                                detailRow(label: String(localized: "task.detail.updated", defaultValue: "最近更新"), value: RelativeTimeFormatter.format(updatedAt), palette: palette)
                             }
                         }
                     }
@@ -163,19 +163,6 @@ struct TaskDetailView: View {
         case "offline": return palette.danger
         case "ship": return palette.ok
         default: return palette.fg3
-        }
-    }
-
-    private func metaRow(_ label: String, _ value: String, mono: Bool = false, palette: DuomuPalette) -> some View {
-        HStack {
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(palette.fg3)
-            Spacer()
-            Text(value)
-                .font(mono ? .system(.caption, design: .monospaced) : .caption.weight(.medium))
-                .foregroundStyle(palette.fg)
-                .lineLimit(1)
         }
     }
 }

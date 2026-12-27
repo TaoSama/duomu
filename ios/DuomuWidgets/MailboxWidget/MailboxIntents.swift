@@ -57,9 +57,7 @@ struct WidgetAcknowledgeIntent: AppIntent {
     var expectedDeviceId: String
 
     init() {
-        self.decisionId = ""
-        self.expectedOrigin = ""
-        self.expectedDeviceId = ""
+        self.init(decisionId: "", expectedOrigin: "", expectedDeviceId: "")
     }
 
     init(decisionId: String, expectedOrigin: String, expectedDeviceId: String) {

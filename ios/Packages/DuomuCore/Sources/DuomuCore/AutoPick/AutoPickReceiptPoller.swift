@@ -29,9 +29,7 @@ public final class AutoPickReceiptPoller: @unchecked Sendable {
     }
 
     public func reset() {
-        lock.lock()
-        defer { lock.unlock() }
-        unsupportedUntil.removeAll()
+        lock.withLock { unsupportedUntil.removeAll() }
     }
 
     /// Polls one scope and returns receipts that have never been surfaced before, in cursor order.
@@ -41,7 +39,7 @@ public final class AutoPickReceiptPoller: @unchecked Sendable {
         source: AutoPickReceiptSource,
         now: Date = Date()
     ) async throws -> [AutoPickReceipt] {
-        if let retryAt = unsupportedUntilLocked()[scope], retryAt > now {
+        if let retryAt = lock.withLock({ unsupportedUntil[scope] }), retryAt > now {
             return []
         }
 
@@ -91,7 +89,6 @@ public final class AutoPickReceiptPoller: @unchecked Sendable {
         var fresh: [AutoPickReceipt] = []
         var known = storage.seenDecisionIDs(scope: scope)
         var fetchedIDs: [String] = []
-        var finalCursor = initialCursor
 
         for _ in 0..<Self.maxPagesPerPoll {
             let page = try await source.fetchAutoPickReceipts(credentials, after: after)
@@ -99,7 +96,7 @@ public final class AutoPickReceiptPoller: @unchecked Sendable {
                 // The endpoint disappeared mid-catch-up (Hub downgrade): commit the pages we
                 // already have so their toasts are not replayed, then cool down.
                 storage.markDecisionIDsSeen(fetchedIDs, scope: scope)
-                storage.saveCursor(finalCursor, scope: scope)
+                storage.saveCursor(after, scope: scope)
                 markUnsupported(scope: scope)
                 return fresh
             }
@@ -111,8 +108,7 @@ public final class AutoPickReceiptPoller: @unchecked Sendable {
 
             for receipt in ordered {
                 fetchedIDs.append(receipt.id)
-                if !known.contains(receipt.id) {
-                    known.insert(receipt.id)
+                if known.insert(receipt.id).inserted {
                     fresh.append(receipt)
                 }
             }
@@ -123,38 +119,31 @@ public final class AutoPickReceiptPoller: @unchecked Sendable {
                     break
                 }
                 after = lastCursor
-                finalCursor = after
                 continue
             }
 
-            finalCursor = max(after, page.cursor ?? after, ordered.last?.cursor ?? after)
+            after = max(after, page.cursor ?? after, ordered.last?.cursor ?? after)
             break
         }
 
         // Commit cursor + dedupe set only after every page succeeded, so a mid-pagination
         // transport failure retries the whole catch-up instead of losing toasts.
         storage.markDecisionIDsSeen(fetchedIDs, scope: scope)
-        storage.saveCursor(finalCursor, scope: scope)
+        storage.saveCursor(after, scope: scope)
         return fresh
     }
 
     // MARK: - Unsupported (old Hub) cooldown
 
-    private func unsupportedUntilLocked() -> [String: Date] {
-        lock.lock()
-        defer { lock.unlock() }
-        return unsupportedUntil
-    }
-
     private func markUnsupported(scope: String) {
-        lock.lock()
-        defer { lock.unlock() }
-        unsupportedUntil[scope] = Date().addingTimeInterval(Self.unsupportedRetryInterval)
+        lock.withLock {
+            unsupportedUntil[scope] = Date().addingTimeInterval(Self.unsupportedRetryInterval)
+        }
     }
 
     private func clearUnsupported(scope: String) {
-        lock.lock()
-        defer { lock.unlock() }
-        unsupportedUntil.removeValue(forKey: scope)
+        lock.withLock {
+            _ = unsupportedUntil.removeValue(forKey: scope)
+        }
     }
 }

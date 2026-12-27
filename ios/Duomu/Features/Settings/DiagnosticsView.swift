@@ -15,6 +15,8 @@ struct DiagnosticsView: View {
         let bgRefresh = UIApplication.shared.backgroundRefreshStatus
         let notifReady = appState.notificationAuthStatus == .authorized || appState.notificationAuthStatus == .provisional
         let liveReady = appState.liveActivityManager.areActivitiesEnabled
+        let push = pushPresentation(palette)
+        let apns = apnsPresentation(palette)
 
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -52,17 +54,17 @@ struct DiagnosticsView: View {
                         DuomuDivider()
                         statusRow(
                             title: String(localized: "diag.apns", defaultValue: "APNs 远程推送登记"),
-                            detail: apnsDetailSummary,
-                            pill: apnsStatusPill.0,
-                            tone: apnsStatusPill.1(palette),
+                            detail: apns.detail,
+                            pill: apns.pill,
+                            tone: apns.tone,
                             palette: palette
                         )
                         DuomuDivider()
                         statusRow(
                             title: String(localized: "diag.push_to_start", defaultValue: "远程启岛 Token（iOS 17.2+）"),
-                            detail: pushToStartDetailSummary,
-                            pill: pushToStartStatusPill.0,
-                            tone: pushToStartStatusPill.1(palette),
+                            detail: push.detail,
+                            pill: push.pill,
+                            tone: push.tone,
                             palette: palette
                         )
                         DuomuDivider()
@@ -153,71 +155,49 @@ struct DiagnosticsView: View {
         }
     }
 
-    private var pushToStartDetailSummary: String {
+    private func pushPresentation(_ palette: DuomuPalette) -> (detail: String, pill: String, tone: Color) {
         guard appState.apnsSyncManager.pushToStartTokenHex != nil else {
-            return String(localized: "diag.token.pending", defaultValue: "等待系统签发或仅真机支持")
+            let detail = String(localized: "diag.token.pending", defaultValue: "等待系统签发或仅真机支持")
+            return (detail, String(localized: "diag.waiting", defaultValue: "待获取"), palette.fg3)
         }
+
         switch appState.apnsSyncManager.status {
         case .registered:
-            return String(localized: "diag.token.acquired", defaultValue: "已获取并同步至 Hub")
+            let detail = String(localized: "diag.token.acquired", defaultValue: "已获取并同步至 Hub")
+            return (detail, String(localized: "diag.ready", defaultValue: "已同步"), palette.ok)
         case .unsupportedOnHub:
-            return String(localized: "diag.token.waiting_hub_apns", defaultValue: "本机已获取，待 Hub 开启 APNs 后自动同步")
+            let detail = String(localized: "diag.token.waiting_hub_apns", defaultValue: "本机已获取，待 Hub 开启 APNs 后自动同步")
+            return (detail, String(localized: "diag.token.standby", defaultValue: "待 Hub 开启"), palette.info)
         case .failed:
-            return String(localized: "diag.token.retry_pending", defaultValue: "本机已获取，将在网络恢复或回前台时自动重试同步")
+            let detail = String(localized: "diag.token.retry_pending", defaultValue: "本机已获取，将在网络恢复或回前台时自动重试同步")
+            return (detail, String(localized: "diag.token.retrying", defaultValue: "待重试"), palette.attn)
         case .idle, .registering:
-            return String(localized: "diag.token.syncing", defaultValue: "本机已获取，正在同步至 Hub")
+            let detail = String(localized: "diag.token.syncing", defaultValue: "本机已获取，正在同步至 Hub")
+            return (detail, String(localized: "diag.token.local_ready", defaultValue: "已获取"), palette.info)
         }
     }
 
-    private var pushToStartStatusPill: (String, (DuomuPalette) -> Color) {
-        guard appState.apnsSyncManager.pushToStartTokenHex != nil else {
-            return (String(localized: "diag.waiting", defaultValue: "待获取"), { $0.fg3 })
-        }
-        switch appState.apnsSyncManager.status {
-        case .registered:
-            return (String(localized: "diag.ready", defaultValue: "已同步"), { $0.ok })
-        case .unsupportedOnHub:
-            return (String(localized: "diag.token.standby", defaultValue: "待 Hub 开启"), { $0.info })
-        case .failed:
-            return (String(localized: "diag.token.retrying", defaultValue: "待重试"), { $0.attn })
-        case .idle, .registering:
-            return (String(localized: "diag.token.local_ready", defaultValue: "已获取"), { $0.info })
-        }
-    }
-
-    private var apnsDetailSummary: String {
+    private func apnsPresentation(_ palette: DuomuPalette) -> (detail: String, pill: String, tone: Color) {
         if appState.isDemoMode {
-            return String(localized: "diag.apns.demo", defaultValue: "演示模式模拟通过；配对真实 Hub 后自动注册 APNs")
+            let detail = String(localized: "diag.apns.demo", defaultValue: "演示模式模拟通过；配对真实 Hub 后自动注册 APNs")
+            return (detail, String(localized: "settings.hub.demo", defaultValue: "演示"), palette.info)
         }
+
         switch appState.apnsSyncManager.status {
         case .idle:
-            return String(localized: "diag.apns.idle", defaultValue: "尚未收到 APNs 设备令牌（真机开启推送后自动登记）")
+            let detail = String(localized: "diag.apns.idle", defaultValue: "尚未收到 APNs 设备令牌（真机开启推送后自动登记）")
+            return (detail, String(localized: "diag.waiting", defaultValue: "待登记"), palette.fg3)
         case .registering:
-            return String(localized: "diag.apns.registering", defaultValue: "正在向 Hub 登记设备与灵动岛令牌…")
+            let detail = String(localized: "diag.apns.registering", defaultValue: "正在向 Hub 登记设备与灵动岛令牌…")
+            return (detail, String(localized: "home.sync.syncing", defaultValue: "同步中"), palette.info)
         case .registered(let date):
-            return String(format: String(localized: "diag.apns.registered", defaultValue: "已同步至 Hub（%@）"), RelativeTimeFormatter.format(date))
+            let detail = String(format: String(localized: "diag.apns.registered", defaultValue: "已同步至 Hub（%@）"), RelativeTimeFormatter.format(date))
+            return (detail, String(localized: "diag.ready", defaultValue: "已登记"), palette.ok)
         case .unsupportedOnHub:
-            return String(localized: "diag.apns.unsupported", defaultValue: "当前 Hub 尚未开启 APNs 接口，已自动使用前台 SSE + 后台刷新")
+            let detail = String(localized: "diag.apns.unsupported", defaultValue: "当前 Hub 尚未开启 APNs 接口，已自动使用前台 SSE + 后台刷新")
+            return (detail, String(localized: "diag.fallback", defaultValue: "SSE 兜底"), palette.info)
         case .failed(let msg):
-            return msg
-        }
-    }
-
-    private var apnsStatusPill: (String, (DuomuPalette) -> Color) {
-        if appState.isDemoMode {
-            return (String(localized: "settings.hub.demo", defaultValue: "演示"), { $0.info })
-        }
-        switch appState.apnsSyncManager.status {
-        case .registered:
-            return (String(localized: "diag.ready", defaultValue: "已登记"), { $0.ok })
-        case .registering:
-            return (String(localized: "home.sync.syncing", defaultValue: "同步中"), { $0.info })
-        case .unsupportedOnHub:
-            return (String(localized: "diag.fallback", defaultValue: "SSE 兜底"), { $0.info })
-        case .failed:
-            return (String(localized: "diag.failed", defaultValue: "异常"), { $0.danger })
-        case .idle:
-            return (String(localized: "diag.waiting", defaultValue: "待登记"), { $0.fg3 })
+            return (msg, String(localized: "diag.failed", defaultValue: "异常"), palette.danger)
         }
     }
 

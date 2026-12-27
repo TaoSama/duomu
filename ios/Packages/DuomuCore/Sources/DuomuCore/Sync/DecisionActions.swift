@@ -137,11 +137,6 @@ public enum ChoiceLabels {
     private static func collapseWhitespace(_ value: String) -> String {
         replacing(whitespace, in: value, with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
     }
-
-    private static func replacing(_ regex: NSRegularExpression, in text: String, with template: String) -> String {
-        let range = NSRange(location: 0, length: text.utf16.count)
-        return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: template)
-    }
 }
 
 public enum DecisionOptionRules {
@@ -160,11 +155,7 @@ public enum DecisionOptionRules {
     }
 
     public static func hasDelegateDuplicate(_ options: [String]) -> Bool {
-        options.contains { opt in
-            let normalized = normalizeOptionText(opt)
-            let range = NSRange(location: 0, length: normalized.utf16.count)
-            return delegateDupRegex.firstMatch(in: normalized, options: [], range: range) != nil
-        }
+        options.contains { matches(delegateDupRegex, normalizeOptionText($0)) }
     }
 
     public static func isNativeChoiceList(_ options: [String]) -> Bool {
@@ -172,11 +163,11 @@ public enum DecisionOptionRules {
         guard options.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else { return false }
         return Set(options).count == options.count
     }
+}
 
-    private static func replacing(_ regex: NSRegularExpression, in text: String, with template: String) -> String {
-        let range = NSRange(location: 0, length: text.utf16.count)
-        return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: template)
-    }
+func replacing(_ regex: NSRegularExpression, in text: String, with template: String) -> String {
+    let range = NSRange(location: 0, length: text.utf16.count)
+    return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: template)
 }
 
 public extension PendingDecision {

@@ -100,10 +100,7 @@ final class APNsSyncManager: ObservableObject {
         sessionID: Int,
         credentials: HubCredentials?,
         transport: HubTransportProtocol,
-        alertsEnabled: Bool,
-        liveActivityEnabled: Bool,
-        liveRunningEnabled: Bool = true,
-        privacyLockscreen: Bool,
+        preferences: AppPreferences,
         force: Bool = false,
         respectRetryBackoff: Bool = false
     ) async {
@@ -119,10 +116,10 @@ final class APNsSyncManager: ObservableObject {
         guard sessionID >= minValidSessionID, sessionEpoch == epoch else { return }
 
         let prefs = APNsSyncCoordinator.PreferencesSnapshot(
-            alertsEnabled: alertsEnabled,
-            liveActivityEnabled: liveActivityEnabled,
-            liveRunningEnabled: liveRunningEnabled,
-            privacyLockscreen: privacyLockscreen
+            alertsEnabled: preferences.remotePushEnabled,
+            liveActivityEnabled: preferences.liveActivityEnabled,
+            liveRunningEnabled: preferences.liveRunningEnabled,
+            privacyLockscreen: preferences.lockscreenPrivacyEnabled
         )
         let state = await coordinator.sync(
             sessionID: sessionID,
@@ -138,39 +135,14 @@ final class APNsSyncManager: ObservableObject {
         }
     }
 
-    func unregisterAndEndSession(
-        sessionID: Int,
-        credentials: HubCredentials?,
-        transport: HubTransportProtocol
-    ) async {
-        let wasCurrent = sessionID >= minValidSessionID
-        if wasCurrent {
-            minValidSessionID = sessionID + 1
-            sessionEpoch += 1
-            activityUpdateTokenHex = nil
-            activeActivityId = nil
-            activityTokenUpdate = nil
-            status = .idle
-        }
-        let epoch = sessionEpoch
-        let state = await coordinator.unregisterAndEndSession(
-            sessionID: sessionID,
-            credentials: credentials,
-            transport: transport
-        )
-        // Never overwrite `@Published` state if this session was already superseded before or
-        // during the network unregister await (e.g. user paired a new Hub mid-teardown).
-        if wasCurrent && sessionEpoch == epoch {
-            apply(state)
-        }
-    }
-
     func unregisterOldHubAPNs(
         sessionID: Int,
         credentials: HubCredentials?,
         transport: HubTransportProtocol
     ) async {
-        await unregisterAndEndSession(
+        // Never overwrite `@Published` state if this session was already superseded before or
+        // during the network unregister await (e.g. user paired a new Hub mid-teardown).
+        _ = await coordinator.unregisterAndEndSession(
             sessionID: sessionID,
             credentials: credentials,
             transport: transport

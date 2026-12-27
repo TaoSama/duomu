@@ -255,7 +255,7 @@ final class LiveActivityManager: ObservableObject {
 
     /// Ends only the Live Activities matching `ids`, leaving any newer session's activities
     /// and observers untouched.
-    func endActivities(ids: Set<String>, immediate: Bool = true, notifyIfEmpty: Bool = false) async {
+    func endActivities(ids: Set<String>, immediate: Bool = true) async {
         #if canImport(ActivityKit) && os(iOS)
         let ids = ids.subtracting(endingActivityIDs)
         guard !ids.isEmpty else { return }
@@ -271,9 +271,6 @@ final class LiveActivityManager: ObservableObject {
         refreshAuthorizationStatus()
         if !isActivityActive {
             tokenHandoff.resetAfterEndAll()
-            if notifyIfEmpty {
-                onConfirmedNoActiveActivity?()
-            }
         }
         #endif
     }

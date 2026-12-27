@@ -72,9 +72,7 @@ struct DecisionCardRow: View {
                         action: onAcknowledge
                     )
                 } else {
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.fg4)
+                    disclosureIndicator(palette, font: .caption.weight(.semibold))
                 }
             }
 
@@ -171,23 +169,14 @@ struct AutoPickCountdownRow: View {
                 Image(systemName: "clock")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(palette.fg3)
-                if remaining > 0 {
-                    Text(String(
-                        format: String(localized: "autopick.countdown.after", defaultValue: "%@ 后按推荐执行"),
-                        AutoPickCountdown.format(seconds: remaining)
-                    ))
+                let format = remaining > 0
+                    ? String(localized: "autopick.countdown.after", defaultValue: "%@ 后按推荐执行")
+                    : String(localized: "autopick.waiting_hub", defaultValue: "%@ · 等待 Hub 结算")
+                let duration = AutoPickCountdown.format(seconds: max(remaining, 0))
+                Text(String(format: format, duration))
                     .font(.caption.weight(.medium))
                     .monospacedDigit()
-                    .foregroundStyle(palette.fg3)
-                } else {
-                    Text(String(
-                        format: String(localized: "autopick.waiting_hub", defaultValue: "%@ · 等待 Hub 结算"),
-                        AutoPickCountdown.format(seconds: 0)
-                    ))
-                    .font(.caption.weight(.medium))
-                    .monospacedDigit()
-                    .foregroundStyle(palette.attn)
-                }
+                    .foregroundStyle(remaining > 0 ? palette.fg3 : palette.attn)
                 Spacer(minLength: 4)
                 if remaining > 0 {
                     Button(action: onCancel) {

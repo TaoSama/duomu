@@ -4,6 +4,14 @@ import ActivityKit
 import DuomuCore
 
 struct DuomuLiveActivityWidget: Widget {
+    private func pawMark(size: CGFloat, isStale: Bool) -> some View {
+        WidgetPawMark(
+            mainColor: isStale ? .gray : .white,
+            accentColor: isStale ? .gray : Color(red: 227.0 / 255.0, green: 93.0 / 255.0, blue: 66.0 / 255.0),
+            size: size
+        )
+    }
+
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: DuomuActivityAttributes.self) { context in
             LockScreenLiveActivityView(
@@ -23,11 +31,7 @@ struct DuomuLiveActivityWidget: Widget {
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     HStack(spacing: 6) {
-                        WidgetPawMark(
-                            mainColor: stale ? .gray : .white,
-                            accentColor: stale ? .gray : Color(red: 227.0 / 255.0, green: 93.0 / 255.0, blue: 66.0 / 255.0),
-                            size: 16
-                        )
+                        pawMark(size: 16, isStale: stale)
                         Text("Duomu")
                             .font(.caption.weight(.bold))
                             .foregroundStyle(.white)
@@ -111,11 +115,7 @@ struct DuomuLiveActivityWidget: Widget {
                     }
                 }
             } compactLeading: {
-                WidgetPawMark(
-                    mainColor: stale ? .gray : .white,
-                    accentColor: stale ? .gray : Color(red: 227.0 / 255.0, green: 93.0 / 255.0, blue: 66.0 / 255.0),
-                    size: 15
-                )
+                pawMark(size: 15, isStale: stale)
             } compactTrailing: {
                 Text(stale ? "待同步" : compactTrailingLabel(state))
                     .font(.caption2.weight(.semibold))
@@ -124,11 +124,7 @@ struct DuomuLiveActivityWidget: Widget {
                     .lineLimit(1)
             } minimal: {
                 ZStack(alignment: .bottomTrailing) {
-                    WidgetPawMark(
-                        mainColor: stale ? .gray : .white,
-                        accentColor: stale ? .gray : Color(red: 227.0 / 255.0, green: 93.0 / 255.0, blue: 66.0 / 255.0),
-                        size: 14
-                    )
+                    pawMark(size: 14, isStale: stale)
                     if !stale {
                         Circle()
                             .fill(tone)

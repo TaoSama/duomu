@@ -40,8 +40,11 @@ def collect_files(base: str, extensions: tuple[str, ...]) -> list[str]:
 
 def build_pbxproj() -> str:
     app_own_sources = collect_files("Duomu", (".swift",))
-    # LiveActivityIntent executes in the host app process and must belong to BOTH targets.
-    shared_app_sources = ["DuomuWidgets/LiveActivity/LiveActivityIntents.swift"]
+    # Both entry points must compile these sources in the app and the extension.
+    shared_app_sources = [
+        "DuomuWidgets/LiveActivity/LiveActivityIntents.swift",
+        "DuomuWidgets/Shared/WidgetPawMark.swift",
+    ]
     app_sources = app_own_sources + shared_app_sources
     app_resources = [
         "Duomu/Resources/Assets.xcassets",
@@ -63,33 +66,19 @@ def build_pbxproj() -> str:
         "DuomuWidgets/DuomuWidgets.entitlements",
     ]
 
+    file_types = {
+        ".swift": "sourcecode.swift",
+        ".xcassets": "folder.assetcatalog",
+        ".xcstrings": "text.json.xcstrings",
+        ".xcprivacy": "text.xml",
+        ".plist": "text.plist.xml",
+        ".entitlements": "text.plist.entitlements",
+        ".xcconfig": "text.xcconfig",
+    }
     all_file_refs: dict[str, tuple[str, str]] = {}
-
-    def register_ref(path: str) -> str:
-        if path in all_file_refs:
-            return all_file_refs[path][0]
-        fid = uid(f"fileref:{path}")
-        if path.endswith(".swift"):
-            ftype = "sourcecode.swift"
-        elif path.endswith(".xcassets"):
-            ftype = "folder.assetcatalog"
-        elif path.endswith(".xcstrings"):
-            ftype = "text.json.xcstrings"
-        elif path.endswith(".xcprivacy"):
-            ftype = "text.xml"
-        elif path.endswith(".plist"):
-            ftype = "text.plist.xml"
-        elif path.endswith(".entitlements"):
-            ftype = "text.plist.entitlements"
-        elif path.endswith(".xcconfig"):
-            ftype = "text.xcconfig"
-        else:
-            ftype = "text"
-        all_file_refs[path] = (fid, ftype)
-        return fid
-
     for p in app_sources + app_resources + widget_sources + widget_resources + support_files:
-        register_ref(p)
+        if p not in all_file_refs:
+            all_file_refs[p] = (uid(f"fileref:{p}"), file_types.get(Path(p).suffix, "text"))
 
     # Product references
     app_product_id = uid("product:Duomu.app")
@@ -144,37 +133,21 @@ def build_pbxproj() -> str:
 
     # Build files section
     build_files: list[str] = []
-    app_src_bfs: list[tuple[str, str]] = []
-    for p in app_sources:
-        bfid = uid(f"bf:app:src:{p}")
-        fid = all_file_refs[p][0]
-        name = Path(p).name
-        build_files.append(f"\t\t{bfid} /* {name} in Sources */ = {{isa = PBXBuildFile; fileRef = {fid} /* {name} */; }};")
-        app_src_bfs.append((bfid, name))
 
-    app_res_bfs: list[tuple[str, str]] = []
-    for p in app_resources:
-        bfid = uid(f"bf:app:res:{p}")
-        fid = all_file_refs[p][0]
-        name = Path(p).name
-        build_files.append(f"\t\t{bfid} /* {name} in Resources */ = {{isa = PBXBuildFile; fileRef = {fid} /* {name} */; }};")
-        app_res_bfs.append((bfid, name))
+    def build_entries(paths: list[str], prefix: str, phase: str) -> list[tuple[str, str]]:
+        entries: list[tuple[str, str]] = []
+        for p in paths:
+            bfid = uid(f"{prefix}:{p}")
+            fid = all_file_refs[p][0]
+            name = Path(p).name
+            build_files.append(f"\t\t{bfid} /* {name} in {phase} */ = {{isa = PBXBuildFile; fileRef = {fid} /* {name} */; }};")
+            entries.append((bfid, name))
+        return entries
 
-    widget_src_bfs: list[tuple[str, str]] = []
-    for p in widget_sources:
-        bfid = uid(f"bf:widget:src:{p}")
-        fid = all_file_refs[p][0]
-        name = Path(p).name
-        build_files.append(f"\t\t{bfid} /* {name} in Sources */ = {{isa = PBXBuildFile; fileRef = {fid} /* {name} */; }};")
-        widget_src_bfs.append((bfid, name))
-
-    widget_res_bfs: list[tuple[str, str]] = []
-    for p in widget_resources:
-        bfid = uid(f"bf:widget:res:{p}")
-        fid = all_file_refs[p][0]
-        name = Path(p).name
-        build_files.append(f"\t\t{bfid} /* {name} in Resources */ = {{isa = PBXBuildFile; fileRef = {fid} /* {name} */; }};")
-        widget_res_bfs.append((bfid, name))
+    app_src_bfs = build_entries(app_sources, "bf:app:src", "Sources")
+    app_res_bfs = build_entries(app_resources, "bf:app:res", "Resources")
+    widget_src_bfs = build_entries(widget_sources, "bf:widget:src", "Sources")
+    widget_res_bfs = build_entries(widget_resources, "bf:widget:res", "Resources")
 
     build_files.append(f"\t\t{pkg_build_app_id} /* DuomuCore in Frameworks */ = {{isa = PBXBuildFile; productRef = {pkg_dep_app_id} /* DuomuCore */; }};")
     build_files.append(f"\t\t{pkg_build_widget_id} /* DuomuCore in Frameworks */ = {{isa = PBXBuildFile; productRef = {pkg_dep_widget_id} /* DuomuCore */; }};")
@@ -202,6 +175,54 @@ def build_pbxproj() -> str:
 
     def fmt_list(entries: list[tuple[str, str]]) -> str:
         return "\n".join(f"\t\t\t\t{eid} /* {label} */," for eid, label in entries)
+
+    def fmt_phase(phase_id: str, label: str, isa: str, entries: list[tuple[str, str]]) -> str:
+        return (
+            f"\t\t{phase_id} /* {label} */ = {{\n"
+            f"\t\t\tisa = {isa};\n"
+            f"\t\t\tbuildActionMask = 2147483647;\n"
+            f"\t\t\tfiles = (\n"
+            f"{fmt_list(entries)}\n"
+            f"\t\t\t);\n"
+            f"\t\t\trunOnlyForDeploymentPostprocessing = 0;\n"
+            f"\t\t}};"
+        )
+
+    def fmt_config(cfg_id: str, name: str, xcconfig_ref: str, settings: str) -> str:
+        return (
+            f"\t\t{cfg_id} /* {name} */ = {{\n"
+            f"\t\t\tisa = XCBuildConfiguration;\n"
+            f"\t\t\tbaseConfigurationReference = {xcconfig_ref} /* {name}.xcconfig */;\n"
+            f"\t\t\tbuildSettings = {{\n"
+            f"{settings}\n"
+            f"\t\t\t}};\n"
+            f"\t\t\tname = {name};\n"
+            f"\t\t}};"
+        )
+
+    app_settings = """\t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+\t\t\t\tCODE_SIGN_ENTITLEMENTS = Duomu/Duomu.entitlements;
+\t\t\t\tINFOPLIST_FILE = Duomu/Info.plist;
+\t\t\t\tLD_RUNPATH_SEARCH_PATHS = (
+\t\t\t\t\t"$(inherited)",
+\t\t\t\t\t"@executable_path/Frameworks",
+\t\t\t\t);
+\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = "$(DUOMU_BUNDLE_ID)";
+\t\t\t\tPRODUCT_NAME = Duomu;
+\t\t\t\tPROVISIONING_PROFILE_SPECIFIER = "$(DUOMU_APP_PROVISIONING_PROFILE)";"""
+
+    widget_settings = """\t\t\t\tAPPLICATION_EXTENSION_API_ONLY = YES;
+\t\t\t\tCODE_SIGN_ENTITLEMENTS = DuomuWidgets/DuomuWidgets.entitlements;
+\t\t\t\tINFOPLIST_FILE = DuomuWidgets/Info.plist;
+\t\t\t\tLD_RUNPATH_SEARCH_PATHS = (
+\t\t\t\t\t"$(inherited)",
+\t\t\t\t\t"@executable_path/Frameworks",
+\t\t\t\t\t"@executable_path/../../Frameworks",
+\t\t\t\t);
+\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = "$(DUOMU_WIDGETS_BUNDLE_ID)";
+\t\t\t\tPRODUCT_NAME = DuomuWidgets;
+\t\t\t\tPROVISIONING_PROFILE_SPECIFIER = "$(DUOMU_WIDGETS_PROVISIONING_PROFILE)";
+\t\t\t\tSKIP_INSTALL = YES;"""
 
     config_children = [(all_file_refs[p][0], Path(p).name) for p in support_files if p.startswith("Config/")]
     duomu_children = [(all_file_refs[p][0], Path(p).name) for p in app_own_sources + app_resources + ["Duomu/Info.plist", "Duomu/Duomu.entitlements"]]
@@ -248,22 +269,8 @@ def build_pbxproj() -> str:
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
-\t\t{app_frameworks_phase} /* Frameworks */ = {{
-\t\t\tisa = PBXFrameworksBuildPhase;
-\t\t\tbuildActionMask = 2147483647;
-\t\t\tfiles = (
-\t\t\t\t{pkg_build_app_id} /* DuomuCore in Frameworks */,
-\t\t\t);
-\t\t\trunOnlyForDeploymentPostprocessing = 0;
-\t\t}};
-\t\t{widget_frameworks_phase} /* Frameworks */ = {{
-\t\t\tisa = PBXFrameworksBuildPhase;
-\t\t\tbuildActionMask = 2147483647;
-\t\t\tfiles = (
-\t\t\t\t{pkg_build_widget_id} /* DuomuCore in Frameworks */,
-\t\t\t);
-\t\t\trunOnlyForDeploymentPostprocessing = 0;
-\t\t}};
+{fmt_phase(app_frameworks_phase, "Frameworks", "PBXFrameworksBuildPhase", [(pkg_build_app_id, "DuomuCore in Frameworks")])}
+{fmt_phase(widget_frameworks_phase, "Frameworks", "PBXFrameworksBuildPhase", [(pkg_build_widget_id, "DuomuCore in Frameworks")])}
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -389,41 +396,13 @@ def build_pbxproj() -> str:
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
-\t\t{app_resources_phase} /* Resources */ = {{
-\t\t\tisa = PBXResourcesBuildPhase;
-\t\t\tbuildActionMask = 2147483647;
-\t\t\tfiles = (
-{fmt_list(app_res_bfs)}
-\t\t\t);
-\t\t\trunOnlyForDeploymentPostprocessing = 0;
-\t\t}};
-\t\t{widget_resources_phase} /* Resources */ = {{
-\t\t\tisa = PBXResourcesBuildPhase;
-\t\t\tbuildActionMask = 2147483647;
-\t\t\tfiles = (
-{fmt_list(widget_res_bfs)}
-\t\t\t);
-\t\t\trunOnlyForDeploymentPostprocessing = 0;
-\t\t}};
+{fmt_phase(app_resources_phase, "Resources", "PBXResourcesBuildPhase", app_res_bfs)}
+{fmt_phase(widget_resources_phase, "Resources", "PBXResourcesBuildPhase", widget_res_bfs)}
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
-\t\t{app_sources_phase} /* Sources */ = {{
-\t\t\tisa = PBXSourcesBuildPhase;
-\t\t\tbuildActionMask = 2147483647;
-\t\t\tfiles = (
-{fmt_list(app_src_bfs)}
-\t\t\t);
-\t\t\trunOnlyForDeploymentPostprocessing = 0;
-\t\t}};
-\t\t{widget_sources_phase} /* Sources */ = {{
-\t\t\tisa = PBXSourcesBuildPhase;
-\t\t\tbuildActionMask = 2147483647;
-\t\t\tfiles = (
-{fmt_list(widget_src_bfs)}
-\t\t\t);
-\t\t\trunOnlyForDeploymentPostprocessing = 0;
-\t\t}};
+{fmt_phase(app_sources_phase, "Sources", "PBXSourcesBuildPhase", app_src_bfs)}
+{fmt_phase(widget_sources_phase, "Sources", "PBXSourcesBuildPhase", widget_src_bfs)}
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -463,78 +442,10 @@ def build_pbxproj() -> str:
 \t\t\t}};
 \t\t\tname = Release;
 \t\t}};
-\t\t{app_cfg_debug} /* Debug */ = {{
-\t\t\tisa = XCBuildConfiguration;
-\t\t\tbaseConfigurationReference = {debug_xcconfig_ref} /* Debug.xcconfig */;
-\t\t\tbuildSettings = {{
-\t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-\t\t\t\tCODE_SIGN_ENTITLEMENTS = Duomu/Duomu.entitlements;
-\t\t\t\tINFOPLIST_FILE = Duomu/Info.plist;
-\t\t\t\tLD_RUNPATH_SEARCH_PATHS = (
-\t\t\t\t\t"$(inherited)",
-\t\t\t\t\t"@executable_path/Frameworks",
-\t\t\t\t);
-\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = "$(DUOMU_BUNDLE_ID)";
-\t\t\t\tPRODUCT_NAME = Duomu;
-\t\t\t\tPROVISIONING_PROFILE_SPECIFIER = "$(DUOMU_APP_PROVISIONING_PROFILE)";
-\t\t\t}};
-\t\t\tname = Debug;
-\t\t}};
-\t\t{app_cfg_release} /* Release */ = {{
-\t\t\tisa = XCBuildConfiguration;
-\t\t\tbaseConfigurationReference = {release_xcconfig_ref} /* Release.xcconfig */;
-\t\t\tbuildSettings = {{
-\t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-\t\t\t\tCODE_SIGN_ENTITLEMENTS = Duomu/Duomu.entitlements;
-\t\t\t\tINFOPLIST_FILE = Duomu/Info.plist;
-\t\t\t\tLD_RUNPATH_SEARCH_PATHS = (
-\t\t\t\t\t"$(inherited)",
-\t\t\t\t\t"@executable_path/Frameworks",
-\t\t\t\t);
-\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = "$(DUOMU_BUNDLE_ID)";
-\t\t\t\tPRODUCT_NAME = Duomu;
-\t\t\t\tPROVISIONING_PROFILE_SPECIFIER = "$(DUOMU_APP_PROVISIONING_PROFILE)";
-\t\t\t}};
-\t\t\tname = Release;
-\t\t}};
-\t\t{widget_cfg_debug} /* Debug */ = {{
-\t\t\tisa = XCBuildConfiguration;
-\t\t\tbaseConfigurationReference = {debug_xcconfig_ref} /* Debug.xcconfig */;
-\t\t\tbuildSettings = {{
-\t\t\t\tAPPLICATION_EXTENSION_API_ONLY = YES;
-\t\t\t\tCODE_SIGN_ENTITLEMENTS = DuomuWidgets/DuomuWidgets.entitlements;
-\t\t\t\tINFOPLIST_FILE = DuomuWidgets/Info.plist;
-\t\t\t\tLD_RUNPATH_SEARCH_PATHS = (
-\t\t\t\t\t"$(inherited)",
-\t\t\t\t\t"@executable_path/Frameworks",
-\t\t\t\t\t"@executable_path/../../Frameworks",
-\t\t\t\t);
-\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = "$(DUOMU_WIDGETS_BUNDLE_ID)";
-\t\t\t\tPRODUCT_NAME = DuomuWidgets;
-\t\t\t\tPROVISIONING_PROFILE_SPECIFIER = "$(DUOMU_WIDGETS_PROVISIONING_PROFILE)";
-\t\t\t\tSKIP_INSTALL = YES;
-\t\t\t}};
-\t\t\tname = Debug;
-\t\t}};
-\t\t{widget_cfg_release} /* Release */ = {{
-\t\t\tisa = XCBuildConfiguration;
-\t\t\tbaseConfigurationReference = {release_xcconfig_ref} /* Release.xcconfig */;
-\t\t\tbuildSettings = {{
-\t\t\t\tAPPLICATION_EXTENSION_API_ONLY = YES;
-\t\t\t\tCODE_SIGN_ENTITLEMENTS = DuomuWidgets/DuomuWidgets.entitlements;
-\t\t\t\tINFOPLIST_FILE = DuomuWidgets/Info.plist;
-\t\t\t\tLD_RUNPATH_SEARCH_PATHS = (
-\t\t\t\t\t"$(inherited)",
-\t\t\t\t\t"@executable_path/Frameworks",
-\t\t\t\t\t"@executable_path/../../Frameworks",
-\t\t\t\t);
-\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = "$(DUOMU_WIDGETS_BUNDLE_ID)";
-\t\t\t\tPRODUCT_NAME = DuomuWidgets;
-\t\t\t\tPROVISIONING_PROFILE_SPECIFIER = "$(DUOMU_WIDGETS_PROVISIONING_PROFILE)";
-\t\t\t\tSKIP_INSTALL = YES;
-\t\t\t}};
-\t\t\tname = Release;
-\t\t}};
+{fmt_config(app_cfg_debug, "Debug", debug_xcconfig_ref, app_settings)}
+{fmt_config(app_cfg_release, "Release", release_xcconfig_ref, app_settings)}
+{fmt_config(widget_cfg_debug, "Debug", debug_xcconfig_ref, widget_settings)}
+{fmt_config(widget_cfg_release, "Release", release_xcconfig_ref, widget_settings)}
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -593,10 +504,8 @@ def build_pbxproj() -> str:
 
 
 def build_scheme(target_name: str, product_name: str, target_id: str, include_widget: bool) -> str:
-    widget_id = uid("target:DuomuWidgets")
-    extra_entry = ""
-    if include_widget:
-        extra_entry = f"""         <BuildActionEntry
+    def build_entry(blueprint_id: str, buildable_name: str, blueprint_name: str) -> str:
+        return f"""         <BuildActionEntry
             buildForTesting = "YES"
             buildForRunning = "YES"
             buildForProfiling = "YES"
@@ -604,13 +513,29 @@ def build_scheme(target_name: str, product_name: str, target_id: str, include_wi
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "{widget_id}"
-               BuildableName = "DuomuWidgets.appex"
-               BlueprintName = "DuomuWidgets"
+               BlueprintIdentifier = "{blueprint_id}"
+               BuildableName = "{buildable_name}"
+               BlueprintName = "{blueprint_name}"
                ReferencedContainer = "container:Duomu.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
 """
+
+    entries = build_entry(target_id, product_name, target_name)
+    if include_widget:
+        entries += build_entry(uid("target:DuomuWidgets"), "DuomuWidgets.appex", "DuomuWidgets")
+
+    runnable = f"""      <BuildableProductRunnable
+         runnableDebuggingMode = "0">
+         <BuildableReference
+            BuildableIdentifier = "primary"
+            BlueprintIdentifier = "{target_id}"
+            BuildableName = "{product_name}"
+            BlueprintName = "{target_name}"
+            ReferencedContainer = "container:Duomu.xcodeproj">
+         </BuildableReference>
+      </BuildableProductRunnable>"""
+
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <Scheme
    LastUpgradeVersion = "1600"
@@ -619,21 +544,7 @@ def build_scheme(target_name: str, product_name: str, target_id: str, include_wi
       parallelizeBuildables = "YES"
       buildImplicitDependencies = "YES">
       <BuildActionEntries>
-         <BuildActionEntry
-            buildForTesting = "YES"
-            buildForRunning = "YES"
-            buildForProfiling = "YES"
-            buildForArchiving = "YES"
-            buildForAnalyzing = "YES">
-            <BuildableReference
-               BuildableIdentifier = "primary"
-               BlueprintIdentifier = "{target_id}"
-               BuildableName = "{product_name}"
-               BlueprintName = "{target_name}"
-               ReferencedContainer = "container:Duomu.xcodeproj">
-            </BuildableReference>
-         </BuildActionEntry>
-{extra_entry}      </BuildActionEntries>
+{entries}      </BuildActionEntries>
    </BuildAction>
    <TestAction
       buildConfiguration = "Debug"
@@ -653,16 +564,7 @@ def build_scheme(target_name: str, product_name: str, target_id: str, include_wi
       debugDocumentVersioning = "YES"
       debugServiceExtension = "internal"
       allowLocationSimulation = "YES">
-      <BuildableProductRunnable
-         runnableDebuggingMode = "0">
-         <BuildableReference
-            BuildableIdentifier = "primary"
-            BlueprintIdentifier = "{target_id}"
-            BuildableName = "{product_name}"
-            BlueprintName = "{target_name}"
-            ReferencedContainer = "container:Duomu.xcodeproj">
-         </BuildableReference>
-      </BuildableProductRunnable>
+{runnable}
    </LaunchAction>
    <ProfileAction
       buildConfiguration = "Release"
@@ -670,16 +572,7 @@ def build_scheme(target_name: str, product_name: str, target_id: str, include_wi
       savedToolIdentifier = ""
       useCustomWorkingDirectory = "NO"
       debugDocumentVersioning = "YES">
-      <BuildableProductRunnable
-         runnableDebuggingMode = "0">
-         <BuildableReference
-            BuildableIdentifier = "primary"
-            BlueprintIdentifier = "{target_id}"
-            BuildableName = "{product_name}"
-            BlueprintName = "{target_name}"
-            ReferencedContainer = "container:Duomu.xcodeproj">
-         </BuildableReference>
-      </BuildableProductRunnable>
+{runnable}
    </ProfileAction>
    <AnalyzeAction
       buildConfiguration = "Debug">

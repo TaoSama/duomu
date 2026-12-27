@@ -91,10 +91,8 @@ public final class KeychainCredentialStore: @unchecked Sendable {
            response.status == errSecMissingEntitlement || response.status == errSecItemNotFound {
             // Fallback when running without the requested Keychain Sharing entitlement (e.g. unsigned
             // simulator builds) or when migrating credentials saved without an explicit access group.
-            var fallbackQuery = baseQuery(includeAccessGroup: false)
-            fallbackQuery[kSecReturnData as String] = kCFBooleanTrue
-            fallbackQuery[kSecMatchLimit as String] = kSecMatchLimitOne
-            response = backend.copyMatching(fallbackQuery)
+            query.removeValue(forKey: kSecAttrAccessGroup as String)
+            response = backend.copyMatching(query)
         }
         guard response.status == errSecSuccess, let data = response.item as? Data else {
             return nil

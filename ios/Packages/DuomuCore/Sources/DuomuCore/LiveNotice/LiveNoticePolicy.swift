@@ -326,43 +326,12 @@ public enum LiveNoticePolicy {
 
         var primary: LiveNotice?
         if liveEnabled {
-            if let latestDecision = decisions.max(by: { ($0.updatedAt ?? .distantPast) < ($1.updatedAt ?? .distantPast) }) {
-                primary = LiveNotice(
-                    key: latestDecision.key,
-                    kind: .decision,
-                    route: latestDecision.route,
-                    fetchedAt: latestDecision.fetchedAt,
-                    updatedAt: latestDecision.updatedAt,
-                    title: latestDecision.title,
-                    summary: latestDecision.summary,
-                    pending: latestDecision.pending,
-                    count: decisions.count
-                )
-            } else if let latestSession = sessions.max(by: { ($0.updatedAt ?? .distantPast) < ($1.updatedAt ?? .distantPast) }) {
-                primary = LiveNotice(
-                    key: latestSession.key,
-                    kind: .session,
-                    route: latestSession.route,
-                    fetchedAt: latestSession.fetchedAt,
-                    updatedAt: latestSession.updatedAt,
-                    title: latestSession.title,
-                    summary: latestSession.summary,
-                    count: sessions.count
-                )
+            if let latestDecision = latestNotice(in: decisions) {
+                primary = counted(latestDecision, count: decisions.count)
+            } else if let latestSession = latestNotice(in: sessions) {
+                primary = counted(latestSession, count: sessions.count)
             } else if let topAnomaly = exclusiveAnomalies.first {
-                primary = LiveNotice(
-                    key: topAnomaly.key,
-                    kind: .anomaly,
-                    route: topAnomaly.route,
-                    fetchedAt: topAnomaly.fetchedAt,
-                    updatedAt: topAnomaly.updatedAt,
-                    title: topAnomaly.title,
-                    summary: topAnomaly.summary,
-                    progress: topAnomaly.progress,
-                    leaderState: topAnomaly.leaderState,
-                    count: exclusiveAnomalies.count,
-                    anomalyReason: topAnomaly.anomalyReason
-                )
+                primary = counted(topAnomaly, count: exclusiveAnomalies.count)
             } else if liveRunningEnabled,
                       let running = extractRunningNotice(dashboard, groupSummary: groupSummary),
                       !running.isStale(at: now) {
@@ -534,19 +503,8 @@ public enum LiveNoticePolicy {
                     leaderState: leader.state
                 )
             }
-            if let latest = leaders.max(by: { ($0.updatedAt ?? .distantPast) < ($1.updatedAt ?? .distantPast) }) {
-                return LiveNotice(
-                    key: latest.key,
-                    kind: .running,
-                    route: latest.route,
-                    fetchedAt: latest.fetchedAt,
-                    updatedAt: latest.updatedAt,
-                    title: latest.title,
-                    summary: latest.summary,
-                    progress: latest.progress,
-                    leaderState: latest.leaderState,
-                    count: leaders.count
-                )
+            if let latest = latestNotice(in: leaders) {
+                return counted(latest, count: leaders.count)
             }
         }
         if let fetched = dashboard.tasksFetchedAt {
@@ -561,19 +519,31 @@ public enum LiveNoticePolicy {
                     summary: task.summary
                 )
             }
-            if let latest = active.max(by: { ($0.updatedAt ?? .distantPast) < ($1.updatedAt ?? .distantPast) }) {
-                return LiveNotice(
-                    key: latest.key,
-                    kind: latest.kind,
-                    route: latest.route,
-                    fetchedAt: latest.fetchedAt,
-                    updatedAt: latest.updatedAt,
-                    title: latest.title,
-                    summary: latest.summary,
-                    count: active.count
-                )
+            if let latest = latestNotice(in: active) {
+                return counted(latest, count: active.count)
             }
         }
         return nil
+    }
+
+    private static func latestNotice(in notices: [LiveNotice]) -> LiveNotice? {
+        notices.max { ($0.updatedAt ?? .distantPast) < ($1.updatedAt ?? .distantPast) }
+    }
+
+    private static func counted(_ notice: LiveNotice, count: Int) -> LiveNotice {
+        LiveNotice(
+            key: notice.key,
+            kind: notice.kind,
+            route: notice.route,
+            fetchedAt: notice.fetchedAt,
+            updatedAt: notice.updatedAt,
+            title: notice.title,
+            summary: notice.summary,
+            progress: notice.progress,
+            pending: notice.pending,
+            leaderState: notice.leaderState,
+            count: count,
+            anomalyReason: notice.anomalyReason
+        )
     }
 }

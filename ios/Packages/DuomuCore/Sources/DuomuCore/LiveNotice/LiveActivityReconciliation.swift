@@ -97,11 +97,7 @@ public struct LiveActivityTokenHandoff: Equatable, Sendable {
             : LiveActivityScope(origin: cleanOrigin, deviceId: cleanDevice)
         if nextScope != activeScope {
             activeScope = nextScope
-            primaryActivityId = nil
-            primaryIsLocalOnly = false
-            pendingPushTokenActivityId = nil
-            lastPublishedActivityId = nil
-            lastPublishedTokenHex = nil
+            resetAfterEndAll()
         }
     }
 
@@ -347,26 +343,30 @@ public enum LiveActivityReconciliation {
             expectedDeviceId: expectedDeviceId
         )
 
+        func makePlan(
+            duplicates: [String] = [],
+            action: LiveActivityPrimaryAction = .none,
+            confirmNoActive: Bool = false
+        ) -> LiveActivityReconcilePlan {
+            LiveActivityReconcilePlan(
+                orphanIDsToEnd: orphanAliveIDs,
+                duplicateIDsToEnd: duplicates,
+                terminalIDsToStopObserving: terminalIDs,
+                primaryAction: action,
+                shouldConfirmNoActiveActivity: confirmNoActive
+            )
+        }
+
         if !hasDesiredContent {
             if canWithdrawPrimary {
                 let withdrawIDs = rankedMatching.map(\.id)
-                let hadAnyAlive = !withdrawIDs.isEmpty || !orphanAliveIDs.isEmpty
-                return LiveActivityReconcilePlan(
-                    orphanIDsToEnd: orphanAliveIDs,
-                    duplicateIDsToEnd: withdrawIDs,
-                    terminalIDsToStopObserving: terminalIDs,
-                    primaryAction: .none,
-                    shouldConfirmNoActiveActivity: hadAnyAlive
+                return makePlan(
+                    duplicates: withdrawIDs,
+                    confirmNoActive: !withdrawIDs.isEmpty || !orphanAliveIDs.isEmpty
                 )
             }
             let extraDuplicates = rankedMatching.count > 1 ? Array(rankedMatching.dropFirst().map(\.id)) : []
-            return LiveActivityReconcilePlan(
-                orphanIDsToEnd: orphanAliveIDs,
-                duplicateIDsToEnd: extraDuplicates,
-                terminalIDsToStopObserving: terminalIDs,
-                primaryAction: .none,
-                shouldConfirmNoActiveActivity: false
-            )
+            return makePlan(duplicates: extraDuplicates)
         }
 
         if let primary = rankedMatching.first {
@@ -388,21 +388,12 @@ public enum LiveActivityReconciliation {
                 ? .recreate(endingId: primary.id)
                 : .update(id: primary.id)
 
-            return LiveActivityReconcilePlan(
-                orphanIDsToEnd: orphanAliveIDs,
-                duplicateIDsToEnd: duplicateIDs,
-                terminalIDsToStopObserving: terminalIDs,
-                primaryAction: action,
-                shouldConfirmNoActiveActivity: false
-            )
+            return makePlan(duplicates: duplicateIDs, action: action)
         }
 
-        return LiveActivityReconcilePlan(
-            orphanIDsToEnd: orphanAliveIDs,
-            duplicateIDsToEnd: [],
-            terminalIDsToStopObserving: terminalIDs,
-            primaryAction: allowStartingNew ? .startNew : .none,
-            shouldConfirmNoActiveActivity: !allowStartingNew && !orphanAliveIDs.isEmpty
+        return makePlan(
+            action: allowStartingNew ? .startNew : .none,
+            confirmNoActive: !allowStartingNew && !orphanAliveIDs.isEmpty
         )
     }
 

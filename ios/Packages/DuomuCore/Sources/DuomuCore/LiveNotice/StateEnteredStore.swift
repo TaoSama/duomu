@@ -20,18 +20,12 @@ public final class StateEnteredStore: @unchecked Sendable {
         defer { lock.unlock() }
 
         ensureScopeLocked(scope)
-        var changed = false
-
-        for key in Array(entries.keys) where !activeKeys.contains(key) {
-            entries.removeValue(forKey: key)
-            changed = true
-        }
-        let nowEpoch = now.timeIntervalSince1970
-        for key in activeKeys where entries[key] == nil {
-            entries[key] = nowEpoch
-            changed = true
-        }
-        if changed {
+        if Set(entries.keys) != activeKeys {
+            let nowEpoch = now.timeIntervalSince1970
+            entries = entries.filter { activeKeys.contains($0.key) }
+            for key in activeKeys where entries[key] == nil {
+                entries[key] = nowEpoch
+            }
             persistLocked(scope: scope)
         }
         return entries.mapValues { Date(timeIntervalSince1970: $0) }

@@ -73,12 +73,17 @@ export async function findExternalBetaGroups(client, appId, names) {
   });
 }
 
-async function readBetaDetail(client, buildId) {
-  const response = await client.request(queryPath(`/v1/builds/${buildId}/buildBetaDetail`, {
-    'fields[buildBetaDetails]': 'autoNotifyEnabled,externalBuildState',
-  }));
-  if (!response.data?.id) return null;
-  return response.data;
+function buildResourcePost(type, buildId, attributes) {
+  return {
+    method: 'POST',
+    body: {
+      data: {
+        type,
+        ...(attributes ? { attributes } : {}),
+        relationships: { build: { data: { type: 'builds', id: buildId } } },
+      },
+    },
+  };
 }
 
 async function waitForActionableBetaDetail(client, buildId, timeoutMs, pollIntervalMs) {
@@ -87,7 +92,10 @@ async function waitForActionableBetaDetail(client, buildId, timeoutMs, pollInter
     intervalMs: pollIntervalMs,
     timeoutMessage: `ASC build ${buildId} external beta state did not settle within ${timeoutMs}ms`,
     tick: async () => {
-      const detail = await readBetaDetail(client, buildId);
+      const response = await client.request(queryPath(`/v1/builds/${buildId}/buildBetaDetail`, {
+        'fields[buildBetaDetails]': 'autoNotifyEnabled,externalBuildState',
+      }));
+      const detail = response.data?.id ? response.data : null;
       const state = detail?.attributes?.externalBuildState;
       if (detail && !TRANSIENT_BETA_STATES.has(state)) return detail;
       return undefined;
@@ -113,16 +121,10 @@ export async function syncWhatToTest(client, buildId, { locale = DEFAULT_BETA_LO
     });
     return 'updated';
   }
-  await client.request('/v1/betaBuildLocalizations', {
-    method: 'POST',
-    body: {
-      data: {
-        type: 'betaBuildLocalizations',
-        attributes: { locale, whatsNew },
-        relationships: { build: { data: { type: 'builds', id: buildId } } },
-      },
-    },
-  });
+  await client.request(
+    '/v1/betaBuildLocalizations',
+    buildResourcePost('betaBuildLocalizations', buildId, { locale, whatsNew }),
+  );
   return 'created';
 }
 
@@ -161,30 +163,6 @@ async function enableAutomaticNotifications(client, detail) {
     },
   });
   return true;
-}
-
-async function submitBetaReview(client, buildId) {
-  await client.request('/v1/betaAppReviewSubmissions', {
-    method: 'POST',
-    body: {
-      data: {
-        type: 'betaAppReviewSubmissions',
-        relationships: { build: { data: { type: 'builds', id: buildId } } },
-      },
-    },
-  });
-}
-
-async function sendBetaNotification(client, buildId) {
-  await client.request('/v1/buildBetaNotifications', {
-    method: 'POST',
-    body: {
-      data: {
-        type: 'buildBetaNotifications',
-        relationships: { build: { data: { type: 'builds', id: buildId } } },
-      },
-    },
-  });
 }
 
 export async function distributeBuildToBetaGroups({
@@ -232,7 +210,10 @@ export async function distributeBuildToBetaGroups({
 
   let betaReviewSubmitted = false;
   if (externalBuildState === 'READY_FOR_BETA_SUBMISSION') {
-    await submitBetaReview(client, build.id);
+    await client.request(
+      '/v1/betaAppReviewSubmissions',
+      buildResourcePost('betaAppReviewSubmissions', build.id),
+    );
     betaReviewSubmitted = true;
     externalBuildState = 'WAITING_FOR_BETA_REVIEW';
   }
@@ -250,7 +231,10 @@ export async function distributeBuildToBetaGroups({
   if (DIRECT_DISTRIBUTION_STATES.has(externalBuildState)) {
     const hasNewAssociation = associations.some((item) => item.status === 'associated');
     if (!hasNewAssociation && automaticNotificationsChanged) {
-      await sendBetaNotification(client, build.id);
+      await client.request(
+        '/v1/buildBetaNotifications',
+        buildResourcePost('buildBetaNotifications', build.id),
+      );
       notification = 'explicit';
     } else {
       notification = hasNewAssociation ? 'automatic' : 'already-enabled';

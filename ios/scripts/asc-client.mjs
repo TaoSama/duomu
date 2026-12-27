@@ -215,10 +215,6 @@ async function executeUploadOperation(ipaPath, operation) {
   }
 }
 
-function uploadState(resource) {
-  return resource.data?.attributes?.state?.state;
-}
-
 export async function uploadIpa({
   client,
   bundleId,
@@ -235,36 +231,27 @@ export async function uploadIpa({
   const fileStat = await stat(ipaPath);
   if (!fileStat.isFile() || fileStat.size < 1) throw new Error('IPA is empty or not a regular file');
   const app = await client.findApp(bundleId);
-  const created = await client.request('/v1/buildUploads', {
-    method: 'POST',
-    body: {
-      data: {
-        type: 'buildUploads',
-        attributes: {
-          cfBundleShortVersionString: version,
-          cfBundleVersion: String(buildNumber),
-          platform: 'IOS',
-        },
-        relationships: { app: { data: { type: 'apps', id: app.id } } },
-      },
+  const writeResource = (path, method, data) => client.request(path, { method, body: { data } });
+  const created = await writeResource('/v1/buildUploads', 'POST', {
+    type: 'buildUploads',
+    attributes: {
+      cfBundleShortVersionString: version,
+      cfBundleVersion: String(buildNumber),
+      platform: 'IOS',
     },
+    relationships: { app: { data: { type: 'apps', id: app.id } } },
   });
   const uploadId = created.data?.id;
   if (!uploadId) throw new Error('ASC did not return a build upload ID');
-  const reservation = await client.request('/v1/buildUploadFiles', {
-    method: 'POST',
-    body: {
-      data: {
-        type: 'buildUploadFiles',
-        attributes: {
-          assetType: 'ASSET',
-          fileName: basename(ipaPath),
-          fileSize: fileStat.size,
-          uti: 'com.apple.ipa',
-        },
-        relationships: { buildUpload: { data: { type: 'buildUploads', id: uploadId } } },
-      },
+  const reservation = await writeResource('/v1/buildUploadFiles', 'POST', {
+    type: 'buildUploadFiles',
+    attributes: {
+      assetType: 'ASSET',
+      fileName: basename(ipaPath),
+      fileSize: fileStat.size,
+      uti: 'com.apple.ipa',
     },
+    relationships: { buildUpload: { data: { type: 'buildUploads', id: uploadId } } },
   });
   const fileId = reservation.data?.id;
   const operations = reservation.data?.attributes?.uploadOperations;
@@ -273,17 +260,12 @@ export async function uploadIpa({
   }
   for (const operation of operations) await executeUploadOperation(ipaPath, operation);
   const hashes = await fileHashes(ipaPath);
-  await client.request(`/v1/buildUploadFiles/${fileId}`, {
-    method: 'PATCH',
-    body: {
-      data: {
-        type: 'buildUploadFiles',
-        id: fileId,
-        attributes: {
-          uploaded: true,
-          sourceFileChecksums: { composite: { algorithm: 'MD5', hash: hashes.md5 } },
-        },
-      },
+  await writeResource(`/v1/buildUploadFiles/${fileId}`, 'PATCH', {
+    type: 'buildUploadFiles',
+    id: fileId,
+    attributes: {
+      uploaded: true,
+      sourceFileChecksums: { composite: { algorithm: 'MD5', hash: hashes.md5 } },
     },
   });
 
@@ -295,7 +277,7 @@ export async function uploadIpa({
       const current = await client.request(queryPath(`/v1/buildUploads/${uploadId}`, {
         'fields[buildUploads]': 'state',
       }));
-      const state = uploadState(current);
+      const state = current.data?.attributes?.state?.state;
       if (state === 'COMPLETE') {
         return { uploadId, fileId, state, appId: app.id, bundleId, version, buildNumber: String(buildNumber), ipaSha256: hashes.sha256 };
       }

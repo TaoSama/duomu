@@ -46,6 +46,7 @@ public struct QuickAckExecutor: Sendable {
             cachedSnapshot: cachedSnapshot
         )
 
+        let committedSnapshot: SharedDashboardSnapshot?
         switch target {
         case .hub(let creds):
             let readCreds = self.readCurrentCredentials
@@ -74,14 +75,7 @@ public struct QuickAckExecutor: Sendable {
             if checkResult == .sessionChanged {
                 return false
             }
-            let confirmedSettled: Bool = {
-                switch checkResult {
-                case .acknowledged, .chosen, .replied, .delegated, .alreadyClosed:
-                    return true
-                case .changed, .stillOpen, .unverified, .sessionChanged, .inFlight, .none:
-                    return false
-                }
-            }()
+            let confirmedSettled = checkResult?.isSettled == true
 
             // Re-check credentials before fetching refreshed dashboard.
             guard let afterAck = readCreds(),
@@ -92,62 +86,47 @@ public struct QuickAckExecutor: Sendable {
 
             let fetchResult = try? await transport.fetchDashboardWithSelection(creds)
             let scope = DashboardSnapshotScope.live(creds)
-            let committedSnapshot = snapshotStore.updateIfScopeMatches(
+            committedSnapshot = snapshotStore.updateIfScopeMatches(
                 expectedOrigin: expectedOrigin,
                 expectedDeviceId: expectedDeviceId,
                 currentCredentials: readCreds
             ) { latestSameScope in
+                var nextDashboard: Dashboard
+                let nextSyncStatus: SyncStatus
                 if let fetchResult {
-                    var merged = DashboardFeedMerger.mergeScoped(
+                    nextDashboard = DashboardFeedMerger.mergeScoped(
                         previous: latestSameScope?.dashboard,
                         previousScope: latestSameScope != nil ? scope : nil,
                         fetched: fetchResult.dashboard,
                         targetScope: scope,
                         selection: fetchResult.selection
                     )
-                    if confirmedSettled {
-                        merged.pending.removeAll { $0.id == decisionId }
-                        merged.otherPending.removeAll { $0.id == decisionId }
-                    }
-                    return SharedDashboardSnapshot(
-                        dashboard: merged,
-                        origin: creds.origin,
-                        deviceId: creds.deviceId,
-                        isDemoMode: false,
-                        privacyLockscreen: latestSameScope?.privacyLockscreen ?? true,
-                        liveActivityEnabled: latestSameScope?.liveActivityEnabled ?? true,
-                        liveRunningEnabled: latestSameScope?.liveRunningEnabled ?? true,
-                        syncStatus: .synced,
-                        savedAt: Date()
-                    )
+                    nextSyncStatus = .synced
+                } else if confirmedSettled, let latestSameScope {
+                    nextDashboard = latestSameScope.dashboard
+                    nextSyncStatus = latestSameScope.syncStatus
+                } else {
+                    return nil
                 }
-                if confirmedSettled, let latestSameScope {
-                    var updated = latestSameScope.dashboard
-                    updated.pending.removeAll { $0.id == decisionId }
-                    updated.otherPending.removeAll { $0.id == decisionId }
-                    return SharedDashboardSnapshot(
-                        dashboard: updated,
-                        origin: creds.origin,
-                        deviceId: creds.deviceId,
-                        isDemoMode: false,
-                        privacyLockscreen: latestSameScope.privacyLockscreen,
-                        liveActivityEnabled: latestSameScope.liveActivityEnabled,
-                        liveRunningEnabled: latestSameScope.liveRunningEnabled,
-                        syncStatus: latestSameScope.syncStatus,
-                        savedAt: Date()
-                    )
+                if confirmedSettled {
+                    nextDashboard.pending.removeAll { $0.id == decisionId }
+                    nextDashboard.otherPending.removeAll { $0.id == decisionId }
                 }
-                return nil
+                return SharedDashboardSnapshot(
+                    dashboard: nextDashboard,
+                    origin: creds.origin,
+                    deviceId: creds.deviceId,
+                    isDemoMode: false,
+                    privacyLockscreen: latestSameScope?.privacyLockscreen ?? true,
+                    liveActivityEnabled: latestSameScope?.liveActivityEnabled ?? true,
+                    liveRunningEnabled: latestSameScope?.liveRunningEnabled ?? true,
+                    syncStatus: nextSyncStatus,
+                    savedAt: Date()
+                )
             }
-            if let committedSnapshot {
-                onCommitted()
-                await onSnapshotCommitted?(committedSnapshot)
-                return true
-            }
-            return false
 
         case .demo(let demoSnapshot):
-            let committedSnapshot = snapshotStore.updateIfScopeMatches(
+            committedSnapshot = snapshotStore.updateIfScopeMatches(
                 expectedOrigin: expectedOrigin,
                 expectedDeviceId: expectedDeviceId,
                 currentCredentials: readCurrentCredentials
@@ -168,15 +147,14 @@ public struct QuickAckExecutor: Sendable {
                     savedAt: Date()
                 )
             }
-            if let committedSnapshot {
-                onCommitted()
-                await onSnapshotCommitted?(committedSnapshot)
-                return true
-            }
-            return false
 
         case .rejected:
             return false
         }
+
+        guard let committedSnapshot else { return false }
+        onCommitted()
+        await onSnapshotCommitted?(committedSnapshot)
+        return true
     }
 }

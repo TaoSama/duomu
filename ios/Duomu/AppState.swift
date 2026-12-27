@@ -119,13 +119,7 @@ final class AppState: ObservableObject {
             self.sessionGeneration = 1
             self.apnsSyncManager.primeInitialSession(1)
             self.syncStatus = .connecting
-            let restored = DashboardCacheRestore.restore(
-                cached: snapshotStore.load(),
-                targetScope: .live(stored)
-            )
-            self.dashboard = restored.dashboard
-            self.lastSyncAt = restored.lastSyncAt
-            self.dashboardScope = restored.scope
+            restoreDashboard(snapshotStore.load(), for: stored)
         }
 
         wireManagers()
@@ -240,18 +234,19 @@ final class AppState: ObservableObject {
         )
     }
 
+    func restoreDashboard(_ cached: SharedDashboardSnapshot?, for stored: HubCredentials) {
+        let restored = DashboardCacheRestore.restore(cached: cached, targetScope: .live(stored))
+        dashboard = restored.dashboard
+        lastSyncAt = restored.lastSyncAt
+        dashboardScope = restored.scope
+    }
+
     private func handleProtectedDataAvailable() async {
         if credentials == nil && !isDemoMode, let stored = keychainStore.load() {
             sessionGeneration += 1
             credentials = stored
             syncStatus = .connecting
-            let restored = DashboardCacheRestore.restore(
-                cached: snapshotStore.load(),
-                targetScope: .live(stored)
-            )
-            dashboard = restored.dashboard
-            lastSyncAt = restored.lastSyncAt
-            dashboardScope = restored.scope
+            restoreDashboard(snapshotStore.load(), for: stored)
             liveActivityManager.setActiveScope(origin: stored.origin, deviceId: stored.deviceId)
             await apnsSyncManager.activateSession(sessionGeneration)
         }
@@ -259,9 +254,13 @@ final class AppState: ObservableObject {
         if sseTask == nil || resyncTask == nil {
             restartForegroundSyncLoops()
         }
+        await syncForeground(showIndicator: lastSyncAt == nil || syncStatus != .synced)
+    }
+
+    private func syncForeground(showIndicator: Bool) async {
         await syncNow(
             allowStartingLiveActivity: true,
-            showSyncingIndicator: lastSyncAt == nil || syncStatus != .synced,
+            showSyncingIndicator: showIndicator,
             followUpIfInFlight: true
         )
         await syncAPNsTokens()
@@ -296,12 +295,7 @@ final class AppState: ObservableObject {
                     self.hubClient.rotateTransports()
                 }
                 self.restartForegroundSyncLoops()
-                await self.syncNow(
-                    allowStartingLiveActivity: true,
-                    showSyncingIndicator: false,
-                    followUpIfInFlight: true
-                )
-                await self.syncAPNsTokens()
+                await self.syncForeground(showIndicator: false)
             }
         }
         pathMonitor.start(queue: monitorQueue)
@@ -330,12 +324,7 @@ final class AppState: ObservableObject {
             }
 
             Task {
-                await syncNow(
-                    allowStartingLiveActivity: true,
-                    showSyncingIndicator: lastSyncAt == nil || syncStatus != .synced,
-                    followUpIfInFlight: true
-                )
-                await syncAPNsTokens()
+                await syncForeground(showIndicator: lastSyncAt == nil || syncStatus != .synced)
             }
         case .background:
             isInForeground = false
@@ -349,8 +338,8 @@ final class AppState: ObservableObject {
         }
     }
 
-    func performBackgroundRefresh() async -> Bool {
-        guard isAuthenticated else { return false }
+    func performBackgroundRefresh() async {
+        guard isAuthenticated else { return }
         let outcome = await syncNow(
             allowStartingLiveActivity: false,
             showSyncingIndicator: false,
@@ -358,15 +347,11 @@ final class AppState: ObservableObject {
             timeoutSeconds: 20,
             runOptionalPostSync: false
         )
-        if case .synced = outcome {
-            if !isDemoMode && credentials != nil {
-                Task { @MainActor [weak self] in
-                    await self?.syncAPNsTokens(respectRetryBackoff: true)
-                }
+        if case .synced = outcome, !isDemoMode, credentials != nil {
+            Task { @MainActor [weak self] in
+                await self?.syncAPNsTokens(respectRetryBackoff: true)
             }
-            return true
         }
-        return false
     }
 
     func performRemoteNotificationRefresh(

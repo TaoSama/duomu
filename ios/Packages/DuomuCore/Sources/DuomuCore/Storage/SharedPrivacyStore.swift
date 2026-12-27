@@ -53,12 +53,10 @@ public enum LockscreenPrivacySaveOutcome: Equatable, Sendable {
 
     public var effectivePrivacyEnabled: Bool {
         switch self {
-        case .persisted(let effective):
+        case .persisted(let effective), .failed(let effective):
             return effective
         case .enforcedFailClosed:
             return true
-        case .failed(let effective):
-            return effective
         }
     }
 }
@@ -87,24 +85,19 @@ public struct LockscreenPrivacyToggleDecision: Equatable, Sendable {
         outcome: LockscreenPrivacySaveOutcome
     ) -> LockscreenPrivacyToggleDecision {
         let effective = outcome.effectivePrivacyEnabled
-        if effective != requested {
-            return LockscreenPrivacyToggleDecision(
-                appliedPreference: effective,
-                didRollback: true,
-                feedback: requested ? .enableFailedRolledBack : .disableFailedKeptHidden
-            )
-        }
-        if case .enforcedFailClosed = outcome {
-            return LockscreenPrivacyToggleDecision(
-                appliedPreference: true,
-                didRollback: false,
-                feedback: .enforcedFailClosedWarning
-            )
+        let didRollback = effective != requested
+        let feedback: Feedback
+        if didRollback {
+            feedback = requested ? .enableFailedRolledBack : .disableFailedKeptHidden
+        } else if case .enforcedFailClosed = outcome {
+            feedback = .enforcedFailClosedWarning
+        } else {
+            feedback = .none
         }
         return LockscreenPrivacyToggleDecision(
             appliedPreference: effective,
-            didRollback: false,
-            feedback: .none
+            didRollback: didRollback,
+            feedback: feedback
         )
     }
 }
@@ -152,16 +145,11 @@ public final class SharedPrivacyStore: @unchecked Sendable {
         self.defaultsBacking = defaultsBacking ?? AppGroupPrivacyDefaultsBacking(suiteName: appGroupID)
     }
 
-    public init(
+    public convenience init(
         fileURL: URL,
         writer: @escaping AtomicWriter = SharedPrivacyStore.defaultAtomicWriter
     ) {
-        self.fileURL = fileURL
-        self.lockURL = fileURL.appendingPathExtension("lock")
-        self.writer = writer
-        self.remover = SharedPrivacyStore.defaultFileRemover
-        self.truncator = SharedPrivacyStore.defaultFileTruncator
-        self.defaultsBacking = nil
+        self.init(fileURL: fileURL, defaultsBacking: nil, writer: writer)
     }
 
     public init(
@@ -227,22 +215,7 @@ public final class SharedPrivacyStore: @unchecked Sendable {
                 }
 
                 let fileInvalidated = invalidateExistingFileUnlocked()
-
-                let encoder = JSONEncoder()
-                encoder.dateEncodingStrategy = .iso8601
-                let fileWritten: Bool
-                if let data = try? encoder.encode(Payload(lockscreenPrivacyEnabled: true, updatedAt: Date())) {
-                    let dir = fileURL.deletingLastPathComponent()
-                    do {
-                        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                        try writer(data, fileURL)
-                        fileWritten = true
-                    } catch {
-                        fileWritten = false
-                    }
-                } else {
-                    fileWritten = false
-                }
+                let fileWritten = writePayloadUnlocked(true)
 
                 let effective = loadLockscreenPrivacyUnlocked()
                 if fileWritten && effective {
@@ -253,22 +226,7 @@ public final class SharedPrivacyStore: @unchecked Sendable {
                 }
                 return .failed(effective: effective)
             } else {
-                let encoder = JSONEncoder()
-                encoder.dateEncodingStrategy = .iso8601
-                guard let data = try? encoder.encode(Payload(lockscreenPrivacyEnabled: false, updatedAt: Date())) else {
-                    return .failed(effective: loadLockscreenPrivacyUnlocked())
-                }
-                let dir = fileURL.deletingLastPathComponent()
-                let fileWritten: Bool
-                do {
-                    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                    try writer(data, fileURL)
-                    fileWritten = true
-                } catch {
-                    fileWritten = false
-                }
-
-                guard fileWritten else {
+                guard writePayloadUnlocked(false) else {
                     return .failed(effective: loadLockscreenPrivacyUnlocked())
                 }
 
@@ -283,6 +241,24 @@ public final class SharedPrivacyStore: @unchecked Sendable {
                 let effective = loadLockscreenPrivacyUnlocked()
                 return effective == false ? .persisted(effective: false) : .failed(effective: effective)
             }
+        }
+    }
+
+    private func writePayloadUnlocked(_ enabled: Bool) -> Bool {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(Payload(lockscreenPrivacyEnabled: enabled, updatedAt: Date())) else {
+            return false
+        }
+        do {
+            try FileManager.default.createDirectory(
+                at: fileURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try writer(data, fileURL)
+            return true
+        } catch {
+            return false
         }
     }
 

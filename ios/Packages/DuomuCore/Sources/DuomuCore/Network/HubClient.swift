@@ -279,18 +279,7 @@ public final class HubClient: HubTransportProtocol, @unchecked Sendable {
         req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
         req.httpBody = data
 
-        let (respData, response): (Data, URLResponse)
-        do {
-            (respData, response) = try await restSession.data(for: req)
-        } catch {
-            if Self.isCancellationError(error) || Task.isCancelled {
-                throw CancellationError()
-            }
-            throw HubClientError.network(error.localizedDescription)
-        }
-        guard let http = response as? HTTPURLResponse else {
-            throw HubClientError.invalidResponse("Non-HTTP response from Hub.")
-        }
+        let (respData, http) = try await executeHTTP(req)
         if http.statusCode == 401 {
             throw HubClientError.httpStatus(401)
         }
@@ -382,7 +371,7 @@ public final class HubClient: HubTransportProtocol, @unchecked Sendable {
         return request
     }
 
-    private func executeJSON(_ request: URLRequest) async throws -> [String: Any] {
+    private func executeHTTP(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let (data, response): (Data, URLResponse)
         do {
             (data, response) = try await restSession.data(for: request)
@@ -395,6 +384,11 @@ public final class HubClient: HubTransportProtocol, @unchecked Sendable {
         guard let http = response as? HTTPURLResponse else {
             throw HubClientError.invalidResponse("Non-HTTP response from Hub.")
         }
+        return (data, http)
+    }
+
+    private func executeJSON(_ request: URLRequest) async throws -> [String: Any] {
+        let (data, http) = try await executeHTTP(request)
         guard (200...299).contains(http.statusCode) else {
             throw HubClientError.httpStatus(http.statusCode)
         }

@@ -29,7 +29,7 @@ struct DuomuApp: App {
         }
         .backgroundTask(.appRefresh(Self.bgRefreshTaskIdentifier)) {
             Self.scheduleBackgroundRefresh()
-            _ = await appState.performBackgroundRefresh()
+            await appState.performBackgroundRefresh()
         }
     }
 

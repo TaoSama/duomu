@@ -29,11 +29,6 @@ private enum FeedFetchOutcome: Sendable {
         if case .cancelled = self { return true }
         return false
     }
-
-    var failureError: HubClientError? {
-        if case .failed(let error) = self { return error }
-        return nil
-    }
 }
 
 extension HubClient {
@@ -54,40 +49,16 @@ extension HubClient {
         let fetchedAt = Date()
         let dayWindow = LocalDayWindow.current(now: fetchedAt)
         let timeout = feedTimeoutSeconds
+        func fetch(_ path: String, query: [String: String] = [:]) async -> FeedFetchOutcome {
+            await fetchFeedWithTimeout(credentials: credentials, path: path, query: query, timeoutSeconds: timeout)
+        }
 
-        async let superRes = fetchFeedWithTimeout(
-            credentials: credentials,
-            path: "/api/super",
-            query: ["workers": "summary", "entries": "0"],
-            timeoutSeconds: timeout
-        )
-        async let stateRes = fetchFeedWithTimeout(
-            credentials: credentials,
-            path: "/api/state",
-            timeoutSeconds: timeout
-        )
-        async let tasksRes = fetchFeedWithTimeout(
-            credentials: credentials,
-            path: "/api/super/memory",
-            query: ["area": "tasks"],
-            timeoutSeconds: timeout
-        )
-        async let completedRes = fetchFeedWithTimeout(
-            credentials: credentials,
-            path: "/api/super/tasks/completed",
-            query: ["from": dayWindow.from, "to": dayWindow.to],
-            timeoutSeconds: timeout
-        )
-        async let inboxRes = fetchFeedWithTimeout(
-            credentials: credentials,
-            path: "/api/inbox",
-            timeoutSeconds: timeout
-        )
-        async let timersRes = fetchFeedWithTimeout(
-            credentials: credentials,
-            path: "/api/super/timers",
-            timeoutSeconds: timeout
-        )
+        async let superRes = fetch("/api/super", query: ["workers": "summary", "entries": "0"])
+        async let stateRes = fetch("/api/state")
+        async let tasksRes = fetch("/api/super/memory", query: ["area": "tasks"])
+        async let completedRes = fetch("/api/super/tasks/completed", query: ["from": dayWindow.from, "to": dayWindow.to])
+        async let inboxRes = fetch("/api/inbox")
+        async let timersRes = fetch("/api/super/timers")
 
         let superOutcome = await superRes
         let stateOutcome = await stateRes
@@ -122,20 +93,15 @@ extension HubClient {
         )
 
         guard selection.hasAnyFeed else {
-            let firstError = superOutcome.failureError
-                ?? stateOutcome.failureError
-                ?? tasksOutcome.failureError
-                ?? completedOutcome.failureError
-                ?? inboxOutcome.failureError
-                ?? timersOutcome.failureError
-                ?? HubClientError.network("Failed to reach Hub.")
-            throw firstError
+            for outcome in allOutcomes {
+                if case .failed(let error) = outcome { throw error }
+            }
+            throw HubClientError.network("Failed to reach Hub.")
         }
 
         var projected = SnapshotProjection.project(
             superView: superView,
             state: state,
-            lastGoodState: stateOK ? state : nil,
             memory: memory,
             completed: completed,
             inbox: inbox,
