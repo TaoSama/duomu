@@ -1926,11 +1926,11 @@ func TestFileDiffGitCapProbeRetryAndCaching(t *testing.T) {
 		}
 	})
 
-	t.Run("missing_git_binary_is_definitive", func(t *testing.T) {
+	t.Run("missing_git_binary_is_retryable", func(t *testing.T) {
 		t.Setenv("PATH", t.TempDir())
 		res := fileDiffProbeGitCapability(context.Background())
-		if res.cap.supported || !res.definitive || res.reason != "git_not_found" {
-			t.Fatalf("missing git binary = %+v, want supported=false definitive=true reason=git_not_found", res)
+		if res.cap.supported || res.definitive || res.reason != "git_not_found" {
+			t.Fatalf("missing git binary = %+v, want supported=false definitive=false reason=git_not_found", res)
 		}
 	})
 }
@@ -2465,6 +2465,107 @@ exit 0
 		gotLogs := logs()
 		if len(gotLogs) != 1 || !strings.Contains(gotLogs[0], "reason=git_version_unsupported") || !strings.Contains(gotLogs[0], "definitive=true") {
 			t.Fatalf("expected definitive git_version_unsupported warning, got %v", gotLogs)
+		}
+	})
+
+	t.Run("non_executable_git_recovers_after_chmod_x", func(t *testing.T) {
+		logs, _, _ := captureFileDiffWarnings(t)
+		binDir := t.TempDir()
+		gitPath := filepath.Join(binDir, "git")
+		script := `#!/bin/sh
+case "$*" in
+  "--version")
+    echo "git version 2.45.0"
+    exit 0
+    ;;
+  "--no-lazy-fetch --version")
+    echo "git version 2.45.0"
+    exit 0
+    ;;
+esac
+exit 128
+`
+		if err := os.WriteFile(gitPath, []byte(script), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", binDir)
+		fileDiffResetGitCapCache()
+		t.Cleanup(fileDiffResetGitCapCache)
+
+		if _, ok := fileDiffCheckGitCapability(context.Background()); ok {
+			t.Fatal("non-executable git must return ok=false")
+		}
+		fileDiffGitCapMu.Lock()
+		doneBeforeChmod := fileDiffGitCapDone
+		fileDiffGitCapMu.Unlock()
+		if doneBeforeChmod {
+			t.Fatal("non-executable git (LookPath ErrNotFound) must not permanently cache fileDiffGitCapDone=true")
+		}
+		gotLogs := logs()
+		if len(gotLogs) != 1 || !strings.Contains(gotLogs[0], "reason=git_not_found") || !strings.Contains(gotLogs[0], "definitive=false") {
+			t.Fatalf("expected retryable git_not_found warning, got %v", gotLogs)
+		}
+
+		if err := os.Chmod(gitPath, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		capInfo, ok := fileDiffCheckGitCapability(context.Background())
+		if !ok || !capInfo.supported || !capInfo.noLazyFetchFlag {
+			t.Fatalf("probe after chmod +x = %+v ok=%v, want supported=true noLazyFetchFlag=true", capInfo, ok)
+		}
+		fileDiffGitCapMu.Lock()
+		doneAfterChmod := fileDiffGitCapDone
+		fileDiffGitCapMu.Unlock()
+		if !doneAfterChmod {
+			t.Fatal("recovered probe after chmod +x must cache fileDiffGitCapDone=true")
+		}
+	})
+
+	t.Run("env_probe_promisor_warning_with_eio_exit_128_retries_and_recovers", func(t *testing.T) {
+		logs, _, _ := captureFileDiffWarnings(t)
+		marker := filepath.Join(t.TempDir(), "promisor-warn-attempt")
+		installFakeGit(t, fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  "--version")
+    echo "git version 2.39.5"
+    exit 0
+    ;;
+  "--no-lazy-fetch --version")
+    echo "unknown option: --no-lazy-fetch" >&2
+    exit 129
+    ;;
+  *"cat-file"*)
+    if [ ! -f %q ]; then
+      touch %q
+      echo "warning: promisor remote 'origin' could not be inspected" >&2
+      echo "fatal: unable to read object: Input/output error" >&2
+      exit 128
+    fi
+    echo "warning: lazy fetching disabled; some objects may not be available" >&2
+    echo "fatal: git cat-file: could not get object info" >&2
+    exit 128
+    ;;
+esac
+exit 128
+`, marker, marker))
+
+		if _, ok := fileDiffCheckGitCapability(context.Background()); ok {
+			t.Fatal("promisor warning + EIO exit 128 must return ok=false on first attempt")
+		}
+		fileDiffGitCapMu.Lock()
+		doneAfterEIO := fileDiffGitCapDone
+		fileDiffGitCapMu.Unlock()
+		if doneAfterEIO {
+			t.Fatal("unrelated promisor remote warning + EIO exit 128 must not permanently cache fileDiffGitCapDone=true")
+		}
+		gotLogs := logs()
+		if len(gotLogs) != 1 || !strings.Contains(gotLogs[0], "reason=env_probe_exit") || !strings.Contains(gotLogs[0], "definitive=false") {
+			t.Fatalf("expected non-definitive env_probe_exit warning, got %v", gotLogs)
+		}
+
+		capInfo, ok := fileDiffCheckGitCapability(context.Background())
+		if !ok || !capInfo.supported || capInfo.noLazyFetchFlag {
+			t.Fatalf("retry after promisor warning + EIO = %+v ok=%v, want supported=true noLazyFetchFlag=false", capInfo, ok)
 		}
 	})
 }

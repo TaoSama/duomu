@@ -283,7 +283,7 @@ func fileDiffProbeGitCapability(ctx context.Context) fileDiffCapProbeResult {
 	}
 	if err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
-			return fileDiffCapProbeResult{definitive: true, reason: "git_not_found"}
+			return fileDiffCapProbeResult{definitive: false, reason: "git_not_found"}
 		}
 		if code >= 0 {
 			return fileDiffCapProbeResult{definitive: false, reason: "version_probe_exit"}
@@ -311,7 +311,7 @@ func fileDiffProbeGitCapability(ctx context.Context) fileDiffCapProbeResult {
 		return fileDiffCapProbeResult{definitive: false, reason: "lazy_fetch_flag_timeout"}
 	}
 	if errors.Is(flagErr, exec.ErrNotFound) {
-		return fileDiffCapProbeResult{definitive: true, reason: "git_not_found"}
+		return fileDiffCapProbeResult{definitive: false, reason: "git_not_found"}
 	}
 	if flagErr != nil && flagCode == -1 {
 		return fileDiffCapProbeResult{definitive: false, reason: "lazy_fetch_flag_exec"}
@@ -357,7 +357,7 @@ func fileDiffProbeEnvNoLazyFetch(ctx context.Context) fileDiffCapProbeResult {
 		return fileDiffCapProbeResult{definitive: false, reason: "env_probe_timeout"}
 	}
 	if errors.Is(err, exec.ErrNotFound) {
-		return fileDiffCapProbeResult{definitive: true, reason: "git_not_found"}
+		return fileDiffCapProbeResult{definitive: false, reason: "git_not_found"}
 	}
 	if err != nil && code == -1 {
 		return fileDiffCapProbeResult{definitive: false, reason: "env_probe_exec"}
@@ -369,9 +369,8 @@ func fileDiffProbeEnvNoLazyFetch(ctx context.Context) fileDiffCapProbeResult {
 	// Only treat the probe as definitively unsupported when Git demonstrably
 	// attempted a promisor lazy fetch (blocked by protocol.allow=never) or
 	// rejected an unsupported option; other exit codes (e.g. transient EIO /
-	// exit 128) must remain retryable.
+	// exit 128, even alongside unrelated warnings) must remain retryable.
 	if code != 0 && (strings.Contains(lowerStderr, "transport 'file' not allowed") ||
-		strings.Contains(lowerStderr, "promisor remote") ||
 		strings.Contains(lowerStderr, "unknown option")) {
 		return fileDiffCapProbeResult{definitive: true, reason: "env_no_lazy_fetch_unsupported"}
 	}
