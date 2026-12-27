@@ -60,8 +60,9 @@ type routerChanges struct {
 // after the last sync, so a file changed or removed on one side wins over the
 // other's old copy; it is kept per computer in the kv table across restarts.
 type routerSync struct {
-	run   sync.Mutex // held for a whole sync, network included: one at a time
-	write sync.Mutex
+	run      sync.Mutex // held for a whole sync, network included: one at a time
+	write    sync.Mutex
+	writeGen uint64 // incremented under write whenever writeRouterFilesFor publishes
 
 	mu       sync.Mutex // the fields below; never held across I/O
 	machine  string
@@ -379,6 +380,7 @@ func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error)
 		return err
 	}
 	rs.write.Lock()
+	snapGen := rs.writeGen
 	local, err := readRouterFiles(sp.routerDir())
 	rs.write.Unlock()
 	if err != nil {
@@ -390,19 +392,30 @@ func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error)
 			return err
 		}
 	}
-	_, pullsIndex := pull.Put[routerTaskIndexPath]
-	serializeIndex := pullsIndex || taskIndexNameConflict(pull.Put)
+	rs.write.Lock()
+	localNow, rerr := readRouterFiles(sp.routerDir())
+	if rerr != nil {
+		rs.write.Unlock()
+		return rerr
+	}
+	effectivePull, skippedAny := filterStalePull(pull, local, localNow, base, planned, rs.writeGen != snapGen)
+	_, pullsIndex := effectivePull.Put[routerTaskIndexPath]
+	serializeIndex := pullsIndex || taskIndexNameConflict(effectivePull.Put)
 	if serializeIndex {
 		sp.mu.Lock()
 	}
-	err = applyRouterChanges(sp.routerDir(), pull)
+	err = applyRouterChanges(sp.routerDir(), effectivePull)
 	if serializeIndex {
 		sp.mu.Unlock()
 	}
+	rs.write.Unlock()
 	if err != nil {
 		return err
 	}
-	if routerChangesTouchTasks(pull) {
+	if skippedAny {
+		sp.syncRouterNow()
+	}
+	if routerChangesTouchTasks(effectivePull) {
 		sp.bumpTasksVersion()
 	}
 	next = planned
@@ -463,8 +476,25 @@ func planRouterSync(local, remote map[string]routerFile, base map[string]string)
 	for p := range base {
 		seen[p] = true
 	}
+	var geminiGroup []string
+	for p := range seen {
+		if isManagedGeminiSyncPath(p, local, remote, base) {
+			geminiGroup = append(geminiGroup, p)
+		}
+	}
+	sort.Strings(geminiGroup)
+	if len(geminiGroup) > 0 {
+		planGeminiGroupSync(geminiGroup, local, remote, base, &push, &pull, next)
+	}
+	geminiSet := make(map[string]struct{}, len(geminiGroup))
+	for _, p := range geminiGroup {
+		geminiSet[p] = struct{}{}
+	}
 	for p := range seen {
 		if p == routerReadFile { // the hub's own record of what Duomu read
+			continue
+		}
+		if _, ok := geminiSet[p]; ok {
 			continue
 		}
 		l, lok := local[p]
@@ -519,6 +549,218 @@ func planRouterSync(local, remote map[string]routerFile, base map[string]string)
 		}
 	}
 	return push, pull, next
+}
+
+func isManagedGeminiSyncPath(p string, local, remote map[string]routerFile, base map[string]string) bool {
+	if !isRemoteGeminiRulePath(p) {
+		return false
+	}
+	if p == "GEMINI.md" {
+		return true
+	}
+	l, lok := local[p]
+	r, rok := remote[p]
+	if lok && bytes.HasPrefix(l.Data, []byte(geminiRuleHeader)) {
+		return true
+	}
+	if rok && bytes.HasPrefix(r.Data, []byte(geminiRuleHeader)) {
+		return true
+	}
+	if !lok && !rok && base[p] != "" {
+		return true
+	}
+	return false
+}
+
+// planGeminiGroupSync arbitrates GEMINI.md and its managed router-part<N>.md
+// files as a single unit so a sync never mixes parts from different renders.
+func planGeminiGroupSync(paths []string, local, remote map[string]routerFile, base map[string]string, push, pull *routerChanges, next map[string]string) {
+	var active []string
+	for _, p := range paths {
+		l, r := local[p], remote[p]
+		if l.Big || r.Big {
+			if b, ok := base[p]; ok {
+				next[p] = b
+			}
+			continue
+		}
+		active = append(active, p)
+	}
+	if len(active) == 0 {
+		return
+	}
+	allSame := true
+	localChanged := false
+	remoteChanged := false
+	var localMaxMod, remoteMaxMod time.Time
+	hasLocal, hasRemote := false, false
+	for _, p := range active {
+		l, lok := local[p]
+		r, rok := remote[p]
+		lh, rh := hashOf(l, lok), hashOf(r, rok)
+		b, known := base[p]
+		if lh != rh {
+			allSame = false
+		}
+		if !known || lh != b {
+			localChanged = true
+		}
+		if !known || rh != b {
+			remoteChanged = true
+		}
+		if lok {
+			hasLocal = true
+			if l.Mod.After(localMaxMod) {
+				localMaxMod = l.Mod
+			}
+		}
+		if rok {
+			hasRemote = true
+			if r.Mod.After(remoteMaxMod) {
+				remoteMaxMod = r.Mod
+			}
+		}
+	}
+	if allSame {
+		for _, p := range active {
+			l, lok := local[p]
+			if lh := hashOf(l, lok); lh != "" {
+				next[p] = lh
+			}
+		}
+		return
+	}
+	pushHub := false
+	switch {
+	case base == nil, !remoteChanged:
+		pushHub = true
+	case !localChanged:
+		pushHub = false
+	case !hasRemote || (hasLocal && !localMaxMod.Before(remoteMaxMod)):
+		pushHub = true
+	default:
+		pushHub = false
+	}
+	for _, p := range active {
+		l, lok := local[p]
+		r, rok := remote[p]
+		lh, rh := hashOf(l, lok), hashOf(r, rok)
+		if pushHub {
+			if lh != rh {
+				push.take(p, l, lok)
+			}
+			if lh != "" {
+				next[p] = lh
+			}
+		} else {
+			if lh != rh {
+				pull.take(p, r, rok)
+			}
+			if rh != "" {
+				next[p] = rh
+			}
+		}
+	}
+}
+
+func geminiRuleSetChanged(snap, now map[string]routerFile) bool {
+	seen := map[string]struct{}{}
+	for p := range snap {
+		if isRemoteGeminiRulePath(p) {
+			seen[p] = struct{}{}
+		}
+	}
+	for p := range now {
+		if isRemoteGeminiRulePath(p) {
+			seen[p] = struct{}{}
+		}
+	}
+	for p := range seen {
+		l1, ok1 := snap[p]
+		l2, ok2 := now[p]
+		if hashOf(l1, ok1) != hashOf(l2, ok2) {
+			return true
+		}
+	}
+	return false
+}
+
+// filterStalePull drops pull entries whose local targets changed after the sync
+// snapshot (and drops the entire Gemini rule group if Hub re-rendered or any
+// Gemini rule file changed meanwhile), restoring planned base entries for
+// skipped paths so the next sync reconciles cleanly.
+func filterStalePull(pull routerChanges, snap, now map[string]routerFile, base, planned map[string]string, genChanged bool) (routerChanges, bool) {
+	out := routerChanges{Put: map[string]routerFile{}}
+	skipped := false
+	geminiStale := genChanged || geminiRuleSetChanged(snap, now)
+	restoreBase := func(p string) {
+		if b, ok := base[p]; ok {
+			planned[p] = b
+		} else {
+			delete(planned, p)
+		}
+	}
+	dropGemini := false
+	for p, f := range pull.Put {
+		if isRemoteGeminiRulePath(p) {
+			if geminiStale {
+				dropGemini = true
+				skipped = true
+				continue
+			}
+			out.Put[p] = f
+			continue
+		}
+		l1, ok1 := snap[p]
+		l2, ok2 := now[p]
+		if hashOf(l1, ok1) != hashOf(l2, ok2) {
+			restoreBase(p)
+			skipped = true
+			continue
+		}
+		out.Put[p] = f
+	}
+	for _, p := range pull.Del {
+		if isRemoteGeminiRulePath(p) {
+			if geminiStale {
+				dropGemini = true
+				skipped = true
+				continue
+			}
+			out.Del = append(out.Del, p)
+			continue
+		}
+		l1, ok1 := snap[p]
+		l2, ok2 := now[p]
+		if hashOf(l1, ok1) != hashOf(l2, ok2) {
+			restoreBase(p)
+			skipped = true
+			continue
+		}
+		out.Del = append(out.Del, p)
+	}
+	if dropGemini {
+		seen := map[string]struct{}{}
+		for p := range snap {
+			if isRemoteGeminiRulePath(p) {
+				seen[p] = struct{}{}
+			}
+		}
+		for p := range now {
+			if isRemoteGeminiRulePath(p) {
+				seen[p] = struct{}{}
+			}
+		}
+		for p := range planned {
+			if isRemoteGeminiRulePath(p) {
+				seen[p] = struct{}{}
+			}
+		}
+		for p := range seen {
+			restoreBase(p)
+		}
+	}
+	return out, skipped
 }
 
 func (c *routerChanges) take(p string, f routerFile, ok bool) {
@@ -748,29 +990,26 @@ func applyGeminiRouterChanges(dir string, putPaths, delPaths []string, put map[s
 			prevMod:   t.prevMod,
 		})
 	}
-	if err := commitStagedFiles(ops, os.Rename); err != nil {
-		return err
-	}
-
+	var dels []stagedDeleteOp
 	for _, p := range delPaths {
 		full, err := routerPath(dir, p)
 		if err != nil {
+			cleanupStagedFiles(ops)
 			return err
 		}
 		if p != "GEMINI.md" {
 			exists, managed, _, err := inspectGeminiRouterTarget(full, true)
 			if err != nil {
+				cleanupStagedFiles(ops)
 				return err
 			}
 			if !exists || !managed {
 				continue
 			}
 		}
-		if err := os.Remove(full); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
+		dels = append(dels, newStagedDeleteOp(full))
 	}
-	return nil
+	return commitStagedAndDeletes(ops, dels, os.Rename)
 }
 
 // routerPath resolves a synced path inside dir and refuses anything outside it.

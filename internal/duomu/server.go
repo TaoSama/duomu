@@ -39,6 +39,7 @@ type Server struct {
 	ext             *extHost // hub only: extensions and their conversations
 	auths           *Auth    // hub only: paired devices and computers
 	node            bool     // serving the node API inside a tunnel (no auth, no super)
+	routerFilesMu   sync.Mutex // node only: serializes /api/router/files snapshots and updates
 
 	port       int      // hub only: listening port, for addresses
 	publicURLs []string // hub only: addresses given with -url, shown first

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -567,6 +568,7 @@ func (sp *Super) writeRouterFilesFor(targetMachine *string) error {
 	if err := writeRouterHelpFiles(dir, helpDocs, render); err != nil {
 		return err
 	}
+	sp.rsync.writeGen++
 	rs := &sp.rsync
 	rs.rereadMu.Lock()
 	rs.rereadGen++
@@ -654,6 +656,19 @@ type stagedFileOp struct {
 	prevMod   time.Time
 }
 
+type stagedDeleteOp struct {
+	target string
+	backup string
+}
+
+var stagedDeleteSeq atomic.Uint64
+
+func newStagedDeleteOp(target string) stagedDeleteOp {
+	seq := stagedDeleteSeq.Add(1)
+	backup := filepath.Join(filepath.Dir(target), fmt.Sprintf(".duomu-archive-del-%d-%d", os.Getpid(), seq))
+	return stagedDeleteOp{target: target, backup: backup}
+}
+
 func cleanupStagedFiles(ops []stagedFileOp) {
 	for _, op := range ops {
 		if op.staged != "" {
@@ -663,26 +678,64 @@ func cleanupStagedFiles(ops []stagedFileOp) {
 }
 
 func commitStagedFiles(ops []stagedFileOp, rename func(string, string) error) error {
+	return commitStagedAndDeletes(ops, nil, rename)
+}
+
+func commitStagedAndDeletes(ops []stagedFileOp, dels []stagedDeleteOp, rename func(string, string) error) error {
+	var hidden []stagedDeleteOp
 	var committed []stagedFileOp
+
+	rollback := func() error {
+		var rbErr error
+		for j := len(committed) - 1; j >= 0; j-- {
+			done := committed[j]
+			if done.hadPrev {
+				if rErr := replaceArchiveFile(done.target, done.prevBytes, 0o600); rErr != nil {
+					rbErr = errors.Join(rbErr, rErr)
+				} else if !done.prevMod.IsZero() {
+					_ = os.Chtimes(done.target, done.prevMod, done.prevMod)
+				}
+			} else if rErr := os.Remove(done.target); rErr != nil && !errors.Is(rErr, os.ErrNotExist) {
+				rbErr = errors.Join(rbErr, rErr)
+			}
+		}
+		for j := len(hidden) - 1; j >= 0; j-- {
+			h := hidden[j]
+			if rErr := os.Rename(h.backup, h.target); rErr != nil {
+				rbErr = errors.Join(rbErr, rErr)
+			}
+		}
+		return rbErr
+	}
+
+	// Hide obsolete managed files first via same-dir rename: this proves write
+	// permission on their parent directory before touching any target file and
+	// makes rollback lossless if any subsequent step fails.
+	for _, d := range dels {
+		if err := rename(d.target, d.backup); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			cleanupStagedFiles(ops)
+			return errors.Join(err, rollback())
+		}
+		hidden = append(hidden, d)
+	}
+
 	for i, op := range ops {
 		if err := rename(op.staged, op.target); err != nil {
 			cleanupStagedFiles(ops[i:])
-			var rbErr error
-			for j := len(committed) - 1; j >= 0; j-- {
-				done := committed[j]
-				if done.hadPrev {
-					if rErr := replaceArchiveFile(done.target, done.prevBytes, 0o600); rErr != nil {
-						rbErr = errors.Join(rbErr, rErr)
-					} else if !done.prevMod.IsZero() {
-						_ = os.Chtimes(done.target, done.prevMod, done.prevMod)
-					}
-				} else if rErr := os.Remove(done.target); rErr != nil && !errors.Is(rErr, os.ErrNotExist) {
-					rbErr = errors.Join(rbErr, rErr)
-				}
-			}
-			return errors.Join(err, rbErr)
+			return errors.Join(err, rollback())
 		}
 		committed = append(committed, op)
+	}
+
+	for i, h := range hidden {
+		if err := os.Remove(h.backup); err != nil && !errors.Is(err, os.ErrNotExist) {
+			// Restore remaining hidden backups and roll back committed ops.
+			hidden = hidden[i:]
+			return errors.Join(err, rollback())
+		}
 	}
 	return nil
 }
@@ -690,12 +743,16 @@ func commitStagedFiles(ops []stagedFileOp, rename func(string, string) error) er
 // writeGeminiRouterFiles keeps every Antigravity rule file under agy CLI's 24 KB
 // per-file inline truncation ceiling by spilling overflow sections into
 // .agents/rules/router-part<N>.md (trigger: always_on) with ownership markers.
-// All changed files are validated and staged before publishing, and any failure
-// preserves or rolls back to the previous complete rule set.
+// All changed files and stale-part deletions are validated, staged, and
+// committed in one transaction; any failure preserves or rolls back to the
+// previous complete rule set.
 func writeGeminiRouterFiles(dir, doc string) error {
 	rulesDir := filepath.Join(dir, ".agents", "rules")
 	partMax := geminiRuleMaxBytes - len(geminiRuleHeader)
-	chunks := splitMarkdownForRuleLimit(doc, geminiRuleMaxBytes, partMax)
+	chunks, err := splitMarkdownForRuleLimit(doc, geminiRuleMaxBytes, partMax)
+	if err != nil {
+		return err
+	}
 
 	type plannedFile struct {
 		path          string
@@ -725,7 +782,7 @@ func writeGeminiRouterFiles(dir, doc string) error {
 		data: []byte(chunks[0]),
 	})
 
-	// Preflight all targets before creating directories or modifying any file.
+	// Preflight all write targets before creating directories or modifying any file.
 	type preparedTarget struct {
 		plannedFile
 		hadPrev   bool
@@ -757,6 +814,30 @@ func writeGeminiRouterFiles(dir, doc string) error {
 		})
 	}
 
+	// Preflight stale managed parts to include their deletion in the same transaction.
+	var dels []stagedDeleteOp
+	entries, err := os.ReadDir(rulesDir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for _, e := range entries {
+		if e.IsDir() || !isGeminiRouterPart(e.Name()) {
+			continue
+		}
+		if _, ok := keep[e.Name()]; ok {
+			continue
+		}
+		full := filepath.Join(rulesDir, e.Name())
+		exists, managed, _, err := inspectGeminiRouterTarget(full, true)
+		if err != nil {
+			return err
+		}
+		if !exists || !managed {
+			continue
+		}
+		dels = append(dels, newStagedDeleteOp(full))
+	}
+
 	if len(chunks) > 1 {
 		if err := os.MkdirAll(rulesDir, 0o700); err != nil {
 			return err
@@ -781,37 +862,7 @@ func writeGeminiRouterFiles(dir, doc string) error {
 			prevMod:   t.prevMod,
 		})
 	}
-	if err := commitStagedFiles(ops, os.Rename); err != nil {
-		return err
-	}
-
-	entries, err := os.ReadDir(rulesDir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	for _, e := range entries {
-		if e.IsDir() || !isGeminiRouterPart(e.Name()) {
-			continue
-		}
-		if _, ok := keep[e.Name()]; ok {
-			continue
-		}
-		full := filepath.Join(rulesDir, e.Name())
-		exists, managed, _, err := inspectGeminiRouterTarget(full, true)
-		if err != nil {
-			return err
-		}
-		if !exists || !managed {
-			continue
-		}
-		if err := os.Remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
-	return nil
+	return commitStagedAndDeletes(ops, dels, os.Rename)
 }
 
 type markdownFence struct {
@@ -934,24 +985,30 @@ func splitMarkdownBlocks(text string) []markdownBlock {
 	return blocks
 }
 
-func splitOversizedFenceBlock(blk markdownBlock, firstMax, partMax int) []string {
+func splitOversizedFenceBlock(blk markdownBlock, firstMax, partMax int) ([]string, error) {
 	f := *blk.fence
 	openLine := f.openLine
-	midClose := f.closeLine()
-	endClose := midClose
-	if blk.hasClose {
-		endClose = blk.closeLine
-	}
+	// Always use the shortest equivalent CommonMark closing fence so bloated
+	// trailing whitespace or oversized closing markers never exhaust the budget.
+	closeLine := f.closeLine()
 	// Reserve 1 extra byte for inserting '\n' before the closing fence if a long line is cut mid-line.
-	overhead := len(openLine) + max(len(midClose), len(endClose)) + 1
+	overhead := len(openLine) + len(closeLine) + 1
 	firstBodyMax := firstMax - overhead
 	partBodyMax := partMax - overhead
-	if firstBodyMax < 4 || partBodyMax < 4 {
-		return splitTextByBytes(blk.text, firstMax, partMax)
+	if firstBodyMax < utf8.UTFMax || partBodyMax < utf8.UTFMax {
+		return nil, fmt.Errorf("fenced code block markers (%dB) cannot fit within %dB rule file limit", overhead, min(firstMax, partMax))
 	}
 	bodyPieces := splitTextByBytes(blk.body, firstBodyMax, partBodyMax)
 	if len(bodyPieces) == 0 {
-		return []string{blk.text}
+		var b strings.Builder
+		b.WriteString(openLine)
+		if blk.hasClose {
+			b.WriteString(closeLine)
+		}
+		if b.Len() > firstMax {
+			return nil, fmt.Errorf("empty fenced code block (%dB) exceeds %dB rule file limit", b.Len(), firstMax)
+		}
+		return []string{b.String()}, nil
 	}
 	out := make([]string, 0, len(bodyPieces))
 	for i, bp := range bodyPieces {
@@ -959,25 +1016,20 @@ func splitOversizedFenceBlock(blk markdownBlock, firstMax, partMax int) []string
 		b.WriteString(openLine)
 		b.WriteString(bp)
 		isLast := i == len(bodyPieces)-1
-		if !isLast {
-			if !strings.HasSuffix(bp, "\n") {
-				b.WriteByte('\n')
-			}
-			b.WriteString(midClose)
-		} else if blk.hasClose {
+		if !isLast || blk.hasClose {
 			if !strings.HasSuffix(bp, "\n") && bp != "" {
 				b.WriteByte('\n')
 			}
-			b.WriteString(endClose)
+			b.WriteString(closeLine)
 		}
 		out = append(out, b.String())
 	}
-	return out
+	return out, nil
 }
 
-func splitMarkdownForRuleLimit(doc string, firstMax, partMax int) []string {
+func splitMarkdownForRuleLimit(doc string, firstMax, partMax int) ([]string, error) {
 	if len(doc) <= firstMax {
-		return []string{doc}
+		return []string{doc}, nil
 	}
 	var chunks []string
 	var buf strings.Builder
@@ -1001,20 +1053,24 @@ func splitMarkdownForRuleLimit(doc string, firstMax, partMax int) []string {
 			buf.WriteString(piece)
 		}
 	}
-	appendUnit := func(unit string) {
+	appendUnit := func(unit string) error {
 		if buf.Len() > 0 && buf.Len()+len(unit) > curLimit() {
 			flush()
 		}
 		if len(unit) <= curLimit() {
 			buf.WriteString(unit)
-			return
+			return nil
 		}
 		for _, blk := range splitMarkdownBlocks(unit) {
 			if buf.Len() > 0 && buf.Len()+len(blk.text) > curLimit() {
 				if blk.fence != nil && len(blk.text) > partMax {
 					overhead := len(blk.fence.openLine) + len(blk.fence.closeLine()) + 1
 					if avail := curLimit() - buf.Len(); avail >= overhead+64 {
-						appendPieces(splitOversizedFenceBlock(blk, avail, partMax))
+						pieces, err := splitOversizedFenceBlock(blk, avail, partMax)
+						if err != nil {
+							return err
+						}
+						appendPieces(pieces)
 						continue
 					}
 				}
@@ -1025,11 +1081,16 @@ func splitMarkdownForRuleLimit(doc string, firstMax, partMax int) []string {
 				continue
 			}
 			if blk.fence != nil {
-				appendPieces(splitOversizedFenceBlock(blk, curLimit(), partMax))
+				pieces, err := splitOversizedFenceBlock(blk, curLimit(), partMax)
+				if err != nil {
+					return err
+				}
+				appendPieces(pieces)
 				continue
 			}
 			appendPieces(splitTextByBytes(blk.text, curLimit(), partMax))
 		}
+		return nil
 	}
 	for _, sec := range splitMarkdownByHeading(doc, "## ") {
 		if buf.Len() > 0 && buf.Len()+len(sec) > curLimit() {
@@ -1040,11 +1101,13 @@ func splitMarkdownForRuleLimit(doc string, firstMax, partMax int) []string {
 			continue
 		}
 		for _, sub := range splitMarkdownByHeading(sec, "### ") {
-			appendUnit(sub)
+			if err := appendUnit(sub); err != nil {
+				return nil, err
+			}
 		}
 	}
 	flush()
-	return chunks
+	return chunks, nil
 }
 
 func splitMarkdownByHeading(text, prefix string) []string {

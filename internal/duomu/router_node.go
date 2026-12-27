@@ -20,11 +20,14 @@ func (s *Server) getRouterFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dir := nodeRouterDir()
+	s.routerFilesMu.Lock()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
+		s.routerFilesMu.Unlock()
 		writeJSON(w, 500, map[string]any{"error": err.Error()})
 		return
 	}
 	files, err := readRouterFiles(dir)
+	s.routerFilesMu.Unlock()
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"error": err.Error()})
 		return
@@ -42,7 +45,10 @@ func (s *Server) putRouterFiles(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &c) {
 		return
 	}
-	if err := applyRouterChanges(nodeRouterDir(), c); err != nil {
+	s.routerFilesMu.Lock()
+	err := applyRouterChanges(nodeRouterDir(), c)
+	s.routerFilesMu.Unlock()
+	if err != nil {
 		writeJSON(w, 400, map[string]any{"error": err.Error()})
 		return
 	}

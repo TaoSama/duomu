@@ -5,12 +5,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -355,7 +358,10 @@ func TestSplitMarkdownForRuleLimitEdgeCases(t *testing.T) {
 	t.Run("fenced code block with ## heading is not split inside fence", func(t *testing.T) {
 		fenced := "## Code\n```md\n## Not a section heading\nbody\n```\n"
 		doc := "# Intro\n" + strings.Repeat("x", 120) + "\n" + fenced + "## Tail\nend\n"
-		chunks := splitMarkdownForRuleLimit(doc, 160, 140)
+		chunks, err := splitMarkdownForRuleLimit(doc, 160, 140)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if strings.Join(chunks, "") != doc {
 			t.Fatal("round-trip mismatch")
 		}
@@ -375,7 +381,10 @@ func TestSplitMarkdownForRuleLimitEdgeCases(t *testing.T) {
 		hugeLine := "### Line\n" + strings.Repeat("汉", 9000) + "\n"
 		doc := "## Huge\n" + hugeSub + hugeLine
 		partMax := geminiRuleMaxBytes - len(geminiRuleHeader)
-		chunks := splitMarkdownForRuleLimit(doc, geminiRuleMaxBytes, partMax)
+		chunks, err := splitMarkdownForRuleLimit(doc, geminiRuleMaxBytes, partMax)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if len(chunks) < 3 {
 			t.Fatalf("expected oversized section to split into >=3 chunks, got %d", len(chunks))
 		}
@@ -627,7 +636,10 @@ func TestSplitMarkdownForRuleLimitFencePreservationAndContinuation(t *testing.T)
 		doc := plain + fenced + tail
 
 		partMax := geminiRuleMaxBytes - len(geminiRuleHeader)
-		chunks := splitMarkdownForRuleLimit(doc, geminiRuleMaxBytes, partMax)
+		chunks, err := splitMarkdownForRuleLimit(doc, geminiRuleMaxBytes, partMax)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if len(chunks) != 2 {
 			t.Fatalf("expected 2 chunks, got %d", len(chunks))
 		}
@@ -648,7 +660,10 @@ func TestSplitMarkdownForRuleLimitFencePreservationAndContinuation(t *testing.T)
 	t.Run("closing fence requires matching length and trailing whitespace only", func(t *testing.T) {
 		fenced := "````md\n```\n````not-a-close\n## InsideFence\nbody\n````   \n"
 		doc := "## Intro\n" + strings.Repeat("x", 120) + "\n## Sec\n" + fenced + "## Tail\nend\n"
-		chunks := splitMarkdownForRuleLimit(doc, 160, 140)
+		chunks, err := splitMarkdownForRuleLimit(doc, 160, 140)
+		if err != nil {
+			t.Fatal(err)
+		}
 		found := false
 		for _, ch := range chunks {
 			if strings.Contains(ch, fenced) {
@@ -735,4 +750,283 @@ func TestSplitMarkdownForRuleLimitFencePreservationAndContinuation(t *testing.T)
 			t.Fatalf("recovered fence body len=%d != original len=%d", recovered.Len(), body.Len())
 		}
 	})
+
+	t.Run("long closing fence with trailing spaces or extra markers normalizes cleanly", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			closeLine string
+		}{
+			{"trailing_spaces", "~~~" + strings.Repeat(" ", 23435) + "\n"},
+			{"extra_tildes", strings.Repeat("~", 23435) + "\n"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				var body strings.Builder
+				for i := 0; i < 900; i++ {
+					fmt.Fprintf(&body, "echo 'long close line %04d padding payload text'\n", i)
+				}
+				doc := "## HugeFence\n~~~sh\n" + body.String() + tc.closeLine
+				if err := writeGeminiRouterFiles(dir, doc); err != nil {
+					t.Fatalf("writeGeminiRouterFiles failed: %v", err)
+				}
+				mainBytes, err := os.ReadFile(filepath.Join(dir, "GEMINI.md"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(mainBytes) > geminiRuleMaxBytes {
+					t.Fatalf("GEMINI.md size %d exceeds %d", len(mainBytes), geminiRuleMaxBytes)
+				}
+				rulesDir := filepath.Join(dir, ".agents", "rules")
+				entries, err := os.ReadDir(rulesDir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var partNames []string
+				for _, e := range entries {
+					if isGeminiRouterPart(e.Name()) {
+						partNames = append(partNames, e.Name())
+					}
+				}
+				sort.Strings(partNames)
+				if len(partNames) == 0 {
+					t.Fatal("expected split parts for 40KB fenced block")
+				}
+				allChunks := []string{string(mainBytes)}
+				for _, name := range partNames {
+					b, err := os.ReadFile(filepath.Join(rulesDir, name))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(b) > geminiRuleMaxBytes {
+						t.Fatalf("%s size %d exceeds strict %d cap", name, len(b), geminiRuleMaxBytes)
+					}
+					allChunks = append(allChunks, strings.TrimPrefix(string(b), geminiRuleHeader))
+				}
+				var recovered strings.Builder
+				for i, ch := range allChunks {
+					blocks := splitMarkdownBlocks(ch)
+					fenceCount := 0
+					for _, blk := range blocks {
+						if blk.fence != nil {
+							fenceCount++
+							if !blk.hasClose {
+								t.Fatalf("chunk[%d] has unclosed fence", i)
+							}
+							recovered.WriteString(blk.body)
+						}
+					}
+					if fenceCount != 1 {
+						t.Fatalf("chunk[%d] fenceCount = %d, want 1", i, fenceCount)
+					}
+				}
+				if recovered.String() != body.String() {
+					t.Fatalf("recovered body len=%d != original len=%d", recovered.Len(), body.Len())
+				}
+			})
+		}
+	})
+
+	t.Run("unfittable fence opening returns error and preserves previous rule set", func(t *testing.T) {
+		dir := t.TempDir()
+		const prev = "# Valid v1 GEMINI\n"
+		if err := writeGeminiRouterFiles(dir, prev); err != nil {
+			t.Fatal(err)
+		}
+		badDoc := "## Bad\n~~~" + strings.Repeat("x", geminiRuleMaxBytes) + "\necho hi\n~~~\n"
+		if err := writeGeminiRouterFiles(dir, badDoc); err == nil {
+			t.Fatal("expected error for unfittable fence opening marker")
+		}
+		if got, err := os.ReadFile(filepath.Join(dir, "GEMINI.md")); err != nil || string(got) != prev {
+			t.Fatalf("previous GEMINI.md disturbed on fence error: got=%q err=%v", got, err)
+		}
+	})
+}
+
+func TestWriteGeminiRouterFilesShrinkReadOnlyRulesDirPreservesPreviousSet(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses 0500 directory permissions")
+	}
+
+	t.Run("hub shrink fails atomically when rules dir is read-only", func(t *testing.T) {
+		dir := t.TempDir()
+		rulesDir := filepath.Join(dir, ".agents", "rules")
+		doc2 := "## PartOne\n" + strings.Repeat("a", 15000) + "\n## PartTwo\n" + strings.Repeat("b", 15000) + "\n"
+		if err := writeGeminiRouterFiles(dir, doc2); err != nil {
+			t.Fatal(err)
+		}
+		prevMain := readTestFile(t, dir, "GEMINI.md")
+		prevPart2 := readTestFile(t, dir, ".agents/rules/router-part2.md")
+
+		if err := os.Chmod(rulesDir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(rulesDir, 0o700)
+
+		if err := writeGeminiRouterFiles(dir, "# Short v2\n"); err == nil {
+			t.Fatal("expected permission error when rules dir is 0500")
+		}
+		if got := readTestFile(t, dir, "GEMINI.md"); !bytes.Equal(got, prevMain) {
+			t.Fatalf("hub GEMINI.md changed despite shrink delete failure: len=%d want=%d", len(got), len(prevMain))
+		}
+		if got := readTestFile(t, dir, ".agents/rules/router-part2.md"); !bytes.Equal(got, prevPart2) {
+			t.Fatalf("hub router-part2.md changed despite shrink delete failure")
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), ".duomu-archive-") {
+				t.Fatalf("stray temp file left in hub root: %s", e.Name())
+			}
+		}
+	})
+
+	t.Run("remote node shrink fails atomically when node rules dir is read-only", func(t *testing.T) {
+		sp, hubDir, nodeDir := remoteRig(t)
+		if err := sp.syncRouter(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if err := sp.writeRouterFiles(); err != nil {
+			t.Fatal(err)
+		}
+		if err := sp.syncRouter(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		prevNodeMain := readTestFile(t, nodeDir, "GEMINI.md")
+		prevNodePart2 := readTestFile(t, nodeDir, ".agents/rules/router-part2.md")
+
+		nodeRulesDir := filepath.Join(nodeDir, ".agents", "rules")
+		if err := os.Chmod(nodeRulesDir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(nodeRulesDir, 0o700)
+
+		if err := writeGeminiRouterFiles(hubDir, "# Short v2\n"); err != nil {
+			t.Fatal(err)
+		}
+		if err := sp.syncRouter(context.Background()); err == nil {
+			t.Fatal("expected sync error when node rules dir is 0500")
+		}
+		if got := readTestFile(t, nodeDir, "GEMINI.md"); !bytes.Equal(got, prevNodeMain) {
+			t.Fatalf("node GEMINI.md changed despite shrink delete failure: len=%d want=%d", len(got), len(prevNodeMain))
+		}
+		if got := readTestFile(t, nodeDir, ".agents/rules/router-part2.md"); !bytes.Equal(got, prevNodePart2) {
+			t.Fatalf("node router-part2.md changed despite shrink delete failure")
+		}
+	})
+
+	t.Run("rollback restores hidden deleted part when subsequent GEMINI.md rename fails", func(t *testing.T) {
+		dir := t.TempDir()
+		mainPath := filepath.Join(dir, "GEMINI.md")
+		partPath := filepath.Join(dir, "router-part2.md")
+		if err := os.WriteFile(mainPath, []byte("old-main"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(partPath, []byte(geminiRuleHeader+"old-part2"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		staged, err := stageArchiveFile(mainPath, []byte("new-short-main"), 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ops := []stagedFileOp{{target: mainPath, staged: staged, hadPrev: true, prevBytes: []byte("old-main")}}
+		dels := []stagedDeleteOp{newStagedDeleteOp(partPath)}
+		calls := 0
+		err = commitStagedAndDeletes(ops, dels, func(oldpath, newpath string) error {
+			calls++
+			if calls == 2 {
+				return errors.New("injected GEMINI.md rename failure")
+			}
+			return os.Rename(oldpath, newpath)
+		})
+		if err == nil {
+			t.Fatal("expected error from injected rename failure")
+		}
+		if got := string(readTestFile(t, dir, "GEMINI.md")); got != "old-main" {
+			t.Fatalf("GEMINI.md = %q, want old-main", got)
+		}
+		if got := string(readTestFile(t, dir, "router-part2.md")); got != geminiRuleHeader+"old-part2" {
+			t.Fatalf("router-part2.md was not restored on rollback: got=%q", got)
+		}
+	})
+}
+
+func TestRemoteSyncStalePullDoesNotOverwriteFreshGeminiRules(t *testing.T) {
+	postStarted := make(chan struct{}, 1)
+	releasePost := make(chan struct{})
+	var pauseNextPost atomic.Bool
+	sp, hubDir, nodeDir := remoteRigWith(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && r.URL.Path == "/api/router/files" && pauseNextPost.CompareAndSwap(true, false) {
+				postStarted <- struct{}{}
+				<-releasePost
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+
+	// Initial sync with bypass mode so both Hub and Node hold identical v1 rules.
+	if err := sp.syncRouter(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.syncRouter(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Node modifies GEMINI.md (so sync plans a pull of GEMINI.md), while Hub
+	// writes an unrelated note (so sync issues a POST we can pause mid-flight).
+	const staleNodeGemini = "# Stale Node Edit GEMINI\n"
+	writeTestFile(t, nodeDir, "GEMINI.md", []byte(staleNodeGemini))
+	writeTestFile(t, hubDir, "memory/notes/trigger-post.md", []byte("trigger post\n"))
+
+	pauseNextPost.Store(true)
+	syncDone := make(chan error, 1)
+	go func() {
+		syncDone <- sp.syncRouter(context.Background())
+	}()
+
+	<-postStarted
+	// While sync POST is paused, Hub renders fresh ask-before-tool manual.
+	time.Sleep(15 * time.Millisecond)
+	sp.mu.Lock()
+	sp.st.Settings.AskPermissions = true
+	sp.mu.Unlock()
+	if err := sp.writeRouterFiles(); err != nil {
+		close(releasePost)
+		t.Fatal(err)
+	}
+	wantRouter := readTestFile(t, hubDir, "ROUTER.md")
+	wantGemini := readTestFile(t, hubDir, "GEMINI.md")
+	wantPart2 := readTestFile(t, hubDir, ".agents/rules/router-part2.md")
+
+	close(releasePost)
+	if err := <-syncDone; err != nil {
+		t.Fatalf("first sync failed: %v", err)
+	}
+
+	// Stale pull must NOT overwrite Hub's newly rendered GEMINI.md.
+	if got := readTestFile(t, hubDir, "GEMINI.md"); !bytes.Equal(got, wantGemini) {
+		t.Fatalf("stale pull overwrote Hub GEMINI.md: got %dB (%q...), want %dB", len(got), string(got[:min(40, len(got))]), len(wantGemini))
+	}
+	if got := readTestFile(t, hubDir, ".agents/rules/router-part2.md"); !bytes.Equal(got, wantPart2) {
+		t.Fatalf("Hub router-part2.md changed unexpectedly")
+	}
+
+	// Next sync pushes the complete fresh ask-before-tool Gemini rule group to Node.
+	if err := sp.syncRouter(context.Background()); err != nil {
+		t.Fatalf("second sync failed: %v", err)
+	}
+	nodeMain := readTestFile(t, nodeDir, "GEMINI.md")
+	nodePart2 := readTestFile(t, nodeDir, ".agents/rules/router-part2.md")
+	if !bytes.Equal(nodeMain, wantGemini) || !bytes.Equal(nodePart2, wantPart2) {
+		t.Fatalf("node did not converge to complete fresh Gemini rules")
+	}
+	reconstructed := string(nodeMain) + strings.TrimPrefix(string(nodePart2), geminiRuleHeader)
+	if reconstructed != string(wantRouter) {
+		t.Fatalf("reconstructed node Gemini rules (%dB) != ask-before-tool ROUTER.md (%dB)", len(reconstructed), len(wantRouter))
+	}
 }
