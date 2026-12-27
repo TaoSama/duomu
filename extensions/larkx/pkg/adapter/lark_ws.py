@@ -302,7 +302,6 @@ class PushStream:
                 log.warning("push %s pull %s (attempt %d/%d, %d sid(s)): %s",
                             CMD_PUSH_SID, reason, attempt + 1, attempts, len(sids), e)
                 return None
-        return None
 
     def _dispatch_pulled(self, pulled, on_message, got=None):
         try:

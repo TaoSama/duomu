@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import message_view
 from card_view import DEFAULT_LOCALE, locale_key
+from user_profile import _put_weak
 from link_preview import (
     BATCH_SIZE, CACHE_MAX, LinkCache, _cache_key, _extract_message_links, _fallback_info, _link_card_node,
     _parse_doc_entry, _parse_preview_entity, classify_url, collect_links, render_links,
@@ -21,12 +22,7 @@ def _has_title(entry):
 
 
 def _put_preserve_title(cache, key, value, *, ttl=None):
-    if hasattr(cache, "put_if_absent"):
-        cache.put_if_absent(key, value, ttl=ttl, keep_if=_has_title)
-        return
-    existing = cache.get(key)
-    if existing is None or not _has_title(existing):
-        cache.put(key, value, ttl=ttl)
+    _put_weak(cache, key, value, ttl=ttl, keep_if=_has_title)
 
 
 class LinkPreviews:
@@ -123,10 +119,7 @@ class LinkPreviews:
         finally:
             with self._lock:
                 for key in keys:
-                    if hasattr(self.cache, "put_if_absent"):
-                        self.cache.put_if_absent(key, {}, ttl=MISS_TTL)
-                    elif self.cache.get(key) is None:
-                        self.cache.put(key, {}, ttl=MISS_TTL)
+                    _put_weak(self.cache, key, {}, ttl=MISS_TTL)
                 self._pending.difference_update(keys)
 
 

@@ -123,26 +123,8 @@ def _collect_own_media_refs(adapter, msg, out):
         items.extend(_forward_files(adapter, msg))
     if not items:
         return seen
-    refs = list(out.get("media_refs") or [])
-    incomplete_images = False
-    incomplete_files = False
-    for kind, key, name in items:
-        if (mid, key) in seen and key:
-            continue
-        if not key:
-            if kind == "image":
-                incomplete_images = True
-            else:
-                incomplete_files = True
-            continue
-        seen.add((mid, key))
-        refs.append(_make_media_ref(mid, kind, key, name if kind == "file" else ""))
-    if refs:
-        out["media_refs"] = refs
-    if incomplete_images:
-        _append_unsupported(out, _UNSUPPORTED_IMAGES)
-    if incomplete_files:
-        _append_unsupported(out, _UNSUPPORTED_FILES)
+    sources = ((mid, kind, key, name) for kind, key, name in items)
+    _append_media_refs(out, sources, seen)
     return seen
 
 
@@ -416,53 +398,30 @@ def _enrich(adapter, msg, out, media_seen=None, *, topic_mode=False, deadline=No
         cur_ms=cur_ms, cur_id=mid, cur_pos=cur_pos,
     ) if in_topic else []
 
-    context_has_more = False
-    context_unavailable = False
-    if in_topic:
-        context = _context_rows(eligible_topic_rows, mid, quoted_id)
-        if chat_rows:
-            excluded = {mid}
-            if quoted_id:
-                excluded.add(quoted_id)
-            for row in eligible_topic_rows:
-                rid = str(row.get("id") or "")
-                if rid:
-                    excluded.add(rid)
-            timeline, timeline_has_more = _chat_context_rows(
-                chat_rows, excluded, M=M, adapter=adapter, chat=chat, exclude_root=root, p2p=False, topic_mode=True,
-                cur_ms=cur_ms, cur_id=mid, cur_pos=cur_pos, max_msgs=GROUP_TIMELINE_MSGS,
-                max_chars=GROUP_TIMELINE_CHARS, row_chars=GROUP_TIMELINE_ROW_CHARS,
-                scope="chat", max_age=GROUP_TIMELINE_MAX_AGE,
-            )
-            context.extend(timeline)
-            context_has_more = timeline_has_more or chat_upstream_has_more
-        elif chat_upstream_has_more:
-            context_has_more = True
-        context_unavailable = topic_failed
-    elif topic_mode:
+    context = _context_rows(eligible_topic_rows, mid, quoted_id) if in_topic else []
+    context_has_more = chat_upstream_has_more
+    context_unavailable = topic_failed if in_topic else chat_failed
+    if not in_topic or chat_rows:
         excluded = {mid}
         if quoted_id:
             excluded.add(quoted_id)
-        context, chat_has_more = _chat_context_rows(
-            chat_rows, excluded, M=M, adapter=adapter, chat=chat, exclude_root="", p2p=False, topic_mode=True,
-            cur_ms=cur_ms, cur_id=mid, cur_pos=cur_pos, max_msgs=GROUP_TIMELINE_MSGS,
-            max_chars=GROUP_TIMELINE_CHARS, row_chars=GROUP_TIMELINE_ROW_CHARS,
-            scope="chat", max_age=GROUP_TIMELINE_MAX_AGE,
+        for row in eligible_topic_rows:
+            rid = str(row.get("id") or "")
+            if rid:
+                excluded.add(rid)
+        group_timeline = in_topic or topic_mode
+        timeline, omitted = _chat_context_rows(
+            chat_rows, excluded, M=M, adapter=adapter, chat=chat,
+            exclude_root=root if in_topic else "", p2p=False if group_timeline else p2p,
+            topic_mode=group_timeline, cur_ms=cur_ms, cur_id=mid, cur_pos=cur_pos,
+            max_msgs=GROUP_TIMELINE_MSGS if group_timeline else CHAT_CONTEXT_MSGS,
+            max_chars=GROUP_TIMELINE_CHARS if group_timeline else CHAT_CONTEXT_CHARS,
+            row_chars=GROUP_TIMELINE_ROW_CHARS if group_timeline else CHAT_CONTEXT_ROW_CHARS,
+            scope="chat" if group_timeline else "",
+            max_age=GROUP_TIMELINE_MAX_AGE if group_timeline else 0,
         )
-        context_has_more = chat_has_more or chat_upstream_has_more
-        context_unavailable = chat_failed
-    else:
-        excluded = {mid}
-        if quoted_id:
-            excluded.add(quoted_id)
-        context, chat_has_more = _chat_context_rows(
-            chat_rows, excluded, M=M, adapter=adapter, chat=chat, exclude_root="", p2p=p2p, topic_mode=False,
-            cur_ms=cur_ms, cur_id=mid, cur_pos=cur_pos, max_msgs=CHAT_CONTEXT_MSGS,
-            max_chars=CHAT_CONTEXT_CHARS, row_chars=CHAT_CONTEXT_ROW_CHARS,
-            scope="", max_age=0,
-        )
-        context_has_more = chat_has_more or chat_upstream_has_more
-        context_unavailable = chat_failed
+        context.extend(timeline)
+        context_has_more = omitted or chat_upstream_has_more
     if context:
         out["context"] = context
     if context_has_more:
@@ -479,30 +438,33 @@ def _collect_context_media_refs(out, rows, media_seen=None, *, M=None, adapter=N
     # Prioritize the request and its quote. Bound context media references to
     # REQUEST_IMAGES so the hub's on-demand fetch stays bounded too.
     seen = set(media_seen) if media_seen else set()
+    def sources():
+        for row in rows:
+            if not row or _is_recalled(row, M, adapter=adapter, chat=chat) or _is_system(row):
+                continue
+            source = str(row.get("id") or "")
+            for kind, key, name in _view_media(row.get("view") or {}):
+                yield source, kind, key, name
+
+    _append_media_refs(out, sources(), seen, limit=REQUEST_IMAGES)
+
+
+def _append_media_refs(out, sources, seen, limit=None):
     refs = list(out.get("media_refs") or [])
-    incomplete_images = False
-    incomplete_files = False
-    for row in rows:
-        if not row or _is_recalled(row, M, adapter=adapter, chat=chat) or _is_system(row):
+    incomplete = set()
+    for source, kind, key, name in sources:
+        if (source, key) in seen and key:
             continue
-        source = str(row.get("id") or "")
-        view = row.get("view") or {}
-        for kind, key, name in _view_media(view):
-            if (source, key) in seen and key:
-                continue
-            if not source or not key or len(seen) >= REQUEST_IMAGES:
-                if kind == "image":
-                    incomplete_images = True
-                else:
-                    incomplete_files = True
-                continue
-            seen.add((source, key))
-            refs.append(_make_media_ref(source, kind, key, name if kind == "file" else ""))
+        if not source or not key or (limit is not None and len(seen) >= limit):
+            incomplete.add(kind)
+            continue
+        seen.add((source, key))
+        refs.append(_make_media_ref(source, kind, key, name if kind == "file" else ""))
     if refs:
         out["media_refs"] = refs
-    if incomplete_images:
+    if "image" in incomplete:
         _append_unsupported(out, _UNSUPPORTED_IMAGES)
-    if incomplete_files:
+    if "file" in incomplete:
         _append_unsupported(out, _UNSUPPORTED_FILES)
 
 

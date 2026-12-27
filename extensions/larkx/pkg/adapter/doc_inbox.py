@@ -8,7 +8,6 @@ import threading
 import time
 
 import doc_comments
-import doc_feed
 import doc_draft
 import doc_web_comments
 import peer

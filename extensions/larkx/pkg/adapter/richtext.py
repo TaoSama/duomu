@@ -423,11 +423,10 @@ def to_text_with_mentions(L, rich, drop_at="", emojis=None):
     spans, pos = {}, 0
     for piece, mark in parts:
         if mark in at_ids:
-            span = spans.setdefault(mark, {"user_id": at_ids[mark], "start": pos, "end": pos})
-            span["start"], span["end"] = min(span["start"], pos), pos + len(piece)
+            span = spans.setdefault(mark, {"user_id": at_ids[mark], "start": pos})
+            span["end"] = pos + len(piece)
         pos += len(piece)
-    mentions = sorted(spans.values(), key=lambda span: span["start"])
-    return text, mentions
+    return text, list(spans.values())
 
 
 def trim_leading_media(text):

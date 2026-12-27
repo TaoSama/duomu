@@ -214,6 +214,16 @@ def action_id(n):
 
 
 class CardTree:
+    def group_inline(self, nodes, kinds):
+        """Wrap runs of top-level inline nodes in a paragraph so they flow horizontally."""
+        out = []
+        for inline, run in groupby(nodes, key=lambda n: n.get("kind") in kinds):
+            if inline:
+                out.append(node("paragraph", children=list(run)))
+            else:
+                out.extend(run)
+        return out
+
     def label(self, value):
         return card_text(value, self.locale)
 
@@ -265,17 +275,7 @@ class CardTree:
                 for is_break, line in groupby(seq(n["elements"]), key=lambda elem: obj(elem).get("tag") == "br"):
                     if not is_break:
                         children = self.card(list(line), depth + 1)
-                        inline = []
-                        for child in children:
-                            if child["kind"] in ("text", "link", "mention", "code"):
-                                inline.append(child)
-                                continue
-                            if inline:
-                                out.append(node("paragraph", children=inline))
-                                inline = []
-                            out.append(child)
-                        if inline:
-                            out.append(node("paragraph", children=inline))
+                        out.extend(self.group_inline(children, ("text", "link", "mention", "code")))
                 continue
             children = self.card(n.get("elements") or n.get("columns") or (n.get("actions") if tag == "action" else None), depth + 1)
             if tag == "markdown" or tag == "lark_md":
@@ -304,9 +304,9 @@ class CardTree:
             elif tag == "interactive_container":
                 disabled = bool(n.get("disabled")) or self.sender_cannot_click
                 url = link_of(n) if not disabled else ""
-                kind_t, target = self._action_target(action_id(n)) if not disabled and not url else ("", "")
-                out.append(node("panel", children=children, url=url or (target if kind_t == "url" else ""),
-                                action=target if kind_t == "action" else "", disabled=disabled,
+                url, action = self._action_target(action_id(n)) if not disabled and not url else (url, "")
+                out.append(node("panel", children=children, url=url, action=action,
+                                disabled=disabled,
                                 layout=content(n.get("direction")), **card_style(n), **confirmation(n, self.locale)))
             elif tag in ("button", "overflow"):
                 if tag == "overflow":
@@ -314,9 +314,9 @@ class CardTree:
                     for o in seq(n.get("options"))[:20]:
                         oo = obj(o)
                         oaid = content(oo.get("option_action_id")) or action_id(oo) or action_id(n)
-                        kind_t, target = self._action_target(oaid)
-                        ourl = link_of(oo) or (target if kind_t == "url" else "")
-                        oact = target if kind_t == "action" and not ourl else ""
+                        mapped_url, action = self._action_target(oaid)
+                        ourl = link_of(oo) or mapped_url
+                        oact = "" if ourl else action
                         opts.append({k: v for k, v in dict(
                             text=self.label(oo.get("text")) or content(oo.get("value")),
                             value=content(oo.get("value")), url=ourl, action=oact, disabled=bool(oo.get("disabled")),
@@ -326,11 +326,7 @@ class CardTree:
                 else:
                     disabled = bool(n.get("disabled")) or self.sender_cannot_click
                     url = "" if disabled else link_of(n)
-                    aid = action_id(n)
-                    kind_t, target = ("", "") if disabled or url else self._action_target(aid)
-                    if kind_t == "url":
-                        url = target
-                    action = target if kind_t == "action" else ""
+                    url, action = self._action_target(action_id(n), url, disabled)
                     fname = "submit" if n.get("form_action_type") == "submit" else ""
                     out.append(node("button", self.take(text), url=url, action=action, name=fname, tone=content(n.get("type")),
                                     layout=content(obj(n.get("widthValue")).get("value") or n.get("width")),
@@ -345,9 +341,8 @@ class CardTree:
                 if tag == "select_person":
                     out.append(node("select", placeholder=ph, tone="person", disabled=True))
                 else:
-                    aid = action_id(n)
-                    kind_t, target = self._action_target(aid)
-                    action = target if kind_t == "action" and not n.get("disabled") else ""
+                    _, action = self._action_target(action_id(n))
+                    action = "" if n.get("disabled") else action
                     opts = [{"text": self.take(self.label(obj(o).get("text")) or content(obj(o).get("value"))),
                              "value": content(obj(o).get("value")), "disabled": bool(obj(o).get("disabled"))}
                             for o in seq(n.get("options"))[:50]]
@@ -360,9 +355,8 @@ class CardTree:
                                     disabled=bool(n.get("disabled")) or not action, **confirmation(n, self.locale)))
             elif tag in ("date_picker", "picker_time", "picker_datetime"):
                 pkind = {"date_picker": "date", "picker_time": "time", "picker_datetime": "datetime"}[tag]
-                aid = action_id(n)
-                kind_t, target = self._action_target(aid)
-                action = target if kind_t == "action" and not n.get("disabled") else ""
+                _, action = self._action_target(action_id(n))
+                action = "" if n.get("disabled") else action
                 init = content(n.get("initial_date") or n.get("initialDate") or n.get("initial_time") or n.get("initialTime")
                                or n.get("initial_datetime") or n.get("initialDatetime"))
                 out.append(node(pkind, placeholder=self.label(n.get("placeholder")), value=init,

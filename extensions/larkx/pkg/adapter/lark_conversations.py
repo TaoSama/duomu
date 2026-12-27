@@ -1,5 +1,4 @@
 """Feishu conversations, read state and message actions."""
-import base64
 from concurrent.futures import ThreadPoolExecutor
 import logging
 import threading
@@ -24,7 +23,6 @@ TAG_BOT = "bot"  # chat_tags of a direct chat with a bot
 REQUEST_FRESH = 600  # seconds: an older message is history to Duomu, never a request
 WORKING_REACTION = "OnIt"  # the reaction a request gets when Duomu takes it: 「在做了」
 DOC_CHAT = "doc:"  # a document's comments are a chat of their own
-MEDIA_MOST = 20 << 20
 CHAT_TOPICS = 3  # Chat.ChatMode THREAD_V2: a topic group, whose unread count is new topics
 CHAT_STATE_TTL = 120  # seconds: refresh mute/fold/chat-mode state faster than display names
 AT_CHATS_TTL = 10.0  # seconds: share account-level unread @ snapshot across batches in one read sync
@@ -276,6 +274,18 @@ class FeishuConversations:
         sample = history.read_sample()
         infos = self.chats_now(chats)
         to_write = []
+
+        def mark_tail(chat, info):
+            if chat in max_unread and unread_of(info) > max_unread[chat]:
+                failed[chat] = "会话有新的未读消息"
+            elif unread_of(info) == 0:
+                marked_set.add(chat)
+            elif info.get("lastMessagePosition") is None:
+                failed[chat] = "飞书没有返回会话末尾位置"
+            else:
+                last_pos = int(info["lastMessagePosition"])
+                to_write.append((chat, last_pos, last_pos))
+
         seen = set()
         for chat in chats:
             if chat in seen:
@@ -311,34 +321,12 @@ class FeishuConversations:
                             to_write.append((chat, write_pos, last_pos))
                 elif boundary is not None and boundary["last_badge"] > int(target["max_badge"]):
                     failed[chat] = "会话有新的未读消息"
-                elif chat in max_unread and unread_of(info) > max_unread[chat]:
-                    failed[chat] = "会话有新的未读消息"
-                elif unread_of(info) == 0:
-                    marked_set.add(chat)
-                elif info.get("lastMessagePosition") is None:
-                    failed[chat] = "飞书没有返回会话末尾位置"
                 else:
-                    last_pos = int(info["lastMessagePosition"])
-                    to_write.append((chat, last_pos, last_pos))
-            elif chat in max_unread:
-                if unread_of(info) > max_unread[chat]:
-                    failed[chat] = "会话有新的未读消息"
-                elif unread_of(info) == 0:
-                    marked_set.add(chat)
-                elif info.get("lastMessagePosition") is None:
-                    failed[chat] = "飞书没有返回会话末尾位置"
-                else:
-                    last_pos = int(info["lastMessagePosition"])
-                    to_write.append((chat, last_pos, last_pos))
-            elif not allow_unbounded:
-                skipped[chat] = "缺少点击边界"
-            elif unread_of(info) == 0:
-                marked_set.add(chat)
-            elif info.get("lastMessagePosition") is None:
-                failed[chat] = "飞书没有返回会话末尾位置"
+                    mark_tail(chat, info)
+            elif chat in max_unread or allow_unbounded:
+                mark_tail(chat, info)
             else:
-                last_pos = int(info["lastMessagePosition"])
-                to_write.append((chat, last_pos, last_pos))
+                skipped[chat] = "缺少点击边界"
 
         if to_write:
             client = lark_inbox.require_client(self)
@@ -373,12 +361,7 @@ class FeishuConversations:
                             updated["badge"] = b["last_badge"]
                         boundaries[chat] = updated
 
-        marked = []
-        emitted = set()
-        for chat in chats:
-            if chat in marked_set and chat not in emitted:
-                emitted.add(chat)
-                marked.append(chat)
+        marked = [chat for chat in dict.fromkeys(chats) if chat in marked_set]
         if failed:
             log.warning("mark_read: %d marked, %d skipped, %d failed: %s",
                         len(marked), len(skipped), len(failed), failed)
@@ -574,21 +557,6 @@ class FeishuConversations:
             return ""
         target_chat = chat or self.self_chat or "0"
         return self.names.get("user:" + uid, lambda: self._lookup_user_name(client, uid, target_chat))
-
-    def _download(self, msg):
-        M, data, auth = self.U.media, msg.get("content_data") or {}, self.client.auth
-        key = message_view.resource_key(M, msg.get("msg_type", 0), data)
-        if not key:
-            return None
-        try:
-            url = M.message_resource_url(msg["msg_id"], key, msg["chat_id"], host=auth.region.file_host)
-            buf, mime = M.download(auth, url, max_bytes=MEDIA_MOST)
-        except Exception as e:
-            log.warning("download %s: %s", msg.get("msg_id"), e)
-            return None
-        name = data.get("name") or ""
-        return {"name": name, "mime": (mime or "application/octet-stream").split(";")[0],
-                "data": base64.b64encode(buf).decode()}
 
     def _record_own_cid(self, cid):
         with self._mu:

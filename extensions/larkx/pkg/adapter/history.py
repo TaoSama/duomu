@@ -37,27 +37,25 @@ log = logging.getLogger("larkx")
 _SAMPLE_SOURCE = uuid.uuid4().hex
 
 
-def _translate_media_error(exc, *, too_large_msg):
+def _raise_media_error(exc, *, too_large_msg):
     if isinstance(exc, ValueError):
         if "过大" in str(exc):
-            return Error("media_too_large", too_large_msg)
-        return None
-    if isinstance(exc, HTTPError):
+            raise Error("media_too_large", too_large_msg) from exc
+    elif isinstance(exc, HTTPError):
         status = exc.response.status_code if exc.response is not None else None
         if status in (401, 403):
-            return Error("media_forbidden", "当前飞书账号没有此资源的访问权限")
+            raise Error("media_forbidden", "当前飞书账号没有此资源的访问权限") from exc
         if status in (404, 410):
-            return Error("media_unavailable", "飞书资源已失效或已被移除")
+            raise Error("media_unavailable", "飞书资源已失效或已被移除") from exc
         if status == 408:
-            return Error("timeout", "飞书附件下载超时")
+            raise Error("timeout", "飞书附件下载超时") from exc
         if status == 429 or (status is not None and status >= 500):
-            return Error("not_ready", f"飞书附件服务暂不可用（HTTP {status}）")
-        return None
-    if isinstance(exc, (Timeout, TimeoutError)):
-        return Error("timeout", "飞书附件下载超时")
-    if isinstance(exc, (RequestException, OSError)):
-        return Error("not_ready", f"飞书附件下载失败：{exc}")
-    return None
+            raise Error("not_ready", f"飞书附件服务暂不可用（HTTP {status}）") from exc
+    elif isinstance(exc, (Timeout, TimeoutError)):
+        raise Error("timeout", "飞书附件下载超时") from exc
+    elif isinstance(exc, (RequestException, OSError)):
+        raise Error("not_ready", f"飞书附件下载失败：{exc}") from exc
+    raise
 
 
 def read_sample():
@@ -172,7 +170,6 @@ def recalled_view(adapter, mid, *, locale="", include_original=True):
 
 class History:
     message_at = staticmethod(message_at)
-    message_at_ms = staticmethod(message_at_ms)
     read_boundary = staticmethod(read_boundary)
     inbox_position = staticmethod(inbox_position)
 
@@ -244,7 +241,6 @@ class History:
         if before:
             return self._older_page(chat, before, locale)
         key = (chat, locale)
-        topic_mode, history = False, None
         receipt_changes = None
         with self.lock:
             cached = self.cache.get(key)
@@ -327,10 +323,6 @@ class History:
             elif self.older_previews.get(key) is cached:
                 self.older_previews.pop(key, None)
         return messages, response, topic_mode
-
-    def topic_mode(self, chat):
-        with self.lock:
-            return any(key[0] == chat and cached[2] for key, cached in self.cache.items())
 
     def _shown(self, chat, window, history=None, *, locale=""):
         # Cache the unadorned window so each poll can pick up newly resolved previews.
@@ -646,10 +638,7 @@ class History:
         try:
             buf, mime = media.download(auth, url, max_bytes=max_bytes)
         except Exception as exc:
-            mapped = _translate_media_error(exc, too_large_msg="飞书附件超过当前大小上限")
-            if mapped is not None:
-                raise mapped from exc
-            raise
+            _raise_media_error(exc, too_large_msg="飞书附件超过当前大小上限")
         return {"mime": (mime or "application/octet-stream").split(";")[0], "data": base64.b64encode(buf).decode()}
 
     def media_to_file(self, chat, mid, key, data_dir, max_bytes=MEDIA_CACHE_MOST):
@@ -688,10 +677,7 @@ class History:
                 os.unlink(tmp)
             except OSError:
                 pass
-            mapped = _translate_media_error(exc, too_large_msg="飞书附件超过 100 MB 大小上限")
-            if mapped is not None:
-                raise mapped from exc
-            raise
+            _raise_media_error(exc, too_large_msg="飞书附件超过 100 MB 大小上限")
 
         self._prune_media_cache(cache_dir, now)
         return {"mime": (mime or "application/octet-stream").split(";")[0], "path": target, "size": int(size)}

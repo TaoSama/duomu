@@ -2,13 +2,9 @@
 import json
 from html.parser import HTMLParser
 
-from card_view import media_key
+from card_view import media_key, obj as _mapping
 from doc_comments import ID, MAX_REPLY_TEXT, _block_id, _web_url
 from lark_conversations import FEISHU_PICTURE, picture_url
-
-
-def _mapping(value):
-    return value if isinstance(value, dict) else {}
 
 
 def _records(value):

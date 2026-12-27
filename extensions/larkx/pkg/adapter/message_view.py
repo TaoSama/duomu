@@ -99,18 +99,18 @@ class Tree(CardTree):
         self.self_id = self_id
         self.locale = locale
 
-    def _action_target(self, action_id):
-        if not action_id or self.sender_cannot_click:
-            return "", ""
+    def _action_target(self, action_id, url="", disabled=False):
+        if url or disabled or not action_id or self.sender_cannot_click:
+            return url, ""
         act = obj(self.actions.get(action_id))
         if not act:
             return "", ""
         method = act.get("method")
         if method == 4:  # OPEN_URL
             ou = obj(act.get("openUrl"))
-            return "url", content(ou.get("pcUrl") or ou.get("url") or act.get("url"))
+            return content(ou.get("pcUrl") or ou.get("url") or act.get("url")), ""
         if method in (1, 2) and allowed_action_url(act.get("url")):  # GET / POST callback
-            return "action", action_id
+            return "", action_id
         return "", ""
 
     def emoji(self, key):
@@ -165,7 +165,7 @@ class Tree(CardTree):
             return result
 
         out = walk(roots) or ([node("text", content(data))] if content(data) else [])
-        return _group_inline(out)
+        return self.group_inline(out, INLINE_KINDS)
 
     def rich_element(self, el, children):
         from google.protobuf.message import DecodeError
@@ -230,13 +230,7 @@ class Tree(CardTree):
             tone = bp.mode if bp.mode in ("primary", "danger") else ""
             disabled = bool(bp.disable) or self.sender_cannot_click
             url = next((n["url"] for n in children if n.get("url")), "")
-            action = ""
-            if not disabled and not url:
-                kind_t, target = self._action_target(bp.actionId)
-                if kind_t == "url":
-                    url = target
-                elif kind_t == "action":
-                    action = target
+            url, action = self._action_target(bp.actionId, url, disabled)
             return [node("button", words(children), url=url, action=action, tone=tone,
                          disabled=disabled or (not url and not action), **rich_confirmation(bp, self.locale))]
         if tag == E.SELECTMENU:
@@ -248,8 +242,7 @@ class Tree(CardTree):
                 ph = sp.placeHolder or ("Select an option" if en else "请选择")
             if sp.type == 2:  # PERSON
                 return [node("select", placeholder=ph, tone="person", disabled=True)]
-            kind_t, target = self._action_target(sp.actionId)
-            action = target if kind_t == "action" else ""
+            _, action = self._action_target(sp.actionId)
             opts = [{"text": o.text or o.value, "value": o.value} for o in sp.options[:50]]
             return [node("select", placeholder=ph, value=sp.initialOption, action=action,
                          options=opts, disabled=not action, **rich_confirmation(sp, self.locale))]
@@ -259,13 +252,7 @@ class Tree(CardTree):
             for o in op.options[:20]:
                 oaid = o.optionActionId or op.actionId
                 ourl = content(o.url.pcUrl or o.url.url) if o.HasField("url") else ""
-                oact = ""
-                if not ourl:
-                    kind_t, target = self._action_target(oaid)
-                    if kind_t == "url":
-                        ourl = target
-                    elif kind_t == "action":
-                        oact = target
+                ourl, oact = self._action_target(oaid, ourl)
                 if o.text or o.value:
                     opts.append({k: v for k, v in dict(
                         text=o.text or o.value, value=o.value, url=ourl, action=oact,
@@ -278,14 +265,12 @@ class Tree(CardTree):
                 E.DATETIMEPICKER: ("datetime", E.DatetimePickerProperty, "initialDatetime"),
             }[tag]
             dp = prop(cls)
-            kind_t, target = self._action_target(dp.actionId)
-            action = target if kind_t == "action" else ""
+            _, action = self._action_target(dp.actionId)
             return [node(pkind, placeholder=dp.placeHolder, value=getattr(dp, init_field, ""),
                          action=action, disabled=not action, **rich_confirmation(dp, self.locale))]
         if tag == E.PROGRESS_SELECT_OPTION:
             pp = prop(E.ProgressSelectOptionProperty)
-            kind_t, target = self._action_target(pp.actionId)
-            action = target if kind_t == "action" and not pp.disable else ""
+            _, action = self._action_target(pp.actionId, disabled=pp.disable)
             label = pp.content or pp.optionCase or pp.actionParamValue
             if pp.numberOfTotal > 0:
                 label = "%s (%d/%d)" % (label, pp.numberOfSelected, pp.numberOfTotal)
@@ -417,22 +402,6 @@ def system_text(data, locale=DEFAULT_LOCALE):
         if not re.fullmatch(r"[\w.:-]+", rendered, re.ASCII):
             return rendered
     return " · ".join(v for v in values.values() if v) or ("System message" if en else "系统消息")
-
-
-def _group_inline(nodes):
-    """Wrap runs of top-level inline nodes in a paragraph so they flow horizontally."""
-    out, run = [], []
-    for n in nodes:
-        if n.get("kind") in INLINE_KINDS:
-            run.append(n)
-        else:
-            if run:
-                out.append(node("paragraph", children=run))
-                run = []
-            out.append(n)
-    if run:
-        out.append(node("paragraph", children=run))
-    return out
 
 
 def _has_tag(rich, *tags):

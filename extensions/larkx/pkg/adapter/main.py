@@ -291,13 +291,7 @@ class Extension(PendingMessages):
             raise peer.Error("invalid_params", "a send needs ref and chat")
         images = p.get("images") or []
         files = p.get("files") or []
-        with self.mu:
-            starting = self.starting or self.restoring
-            backend, account = self.backend, self.account
-        if not account and starting:
-            raise peer.Error("not_ready", "飞书正在启动连接")
-        if backend is None or not account:
-            raise peer.Error("not_signed_in", "飞书没有登录")
+        backend = self._backend()
         expected = p.get("expected_account") or ""
         lark = self.lark
         if images and not expected:

@@ -54,14 +54,27 @@ class FeishuSending:
             raise NotSent("没有可发送的内容")
         return sent_ids[-1]
 
-    def _post_rich(self, client, U, chat, markdown, footer, reply_to, reply_mode, images, topic_root):
+    def _new_post(self, client, U, chat, kind, reply_to, reply_mode, topic_root):
         req = U.L.messages.PutMessageRequest()
-        req.type = richtext.MSG_POST
+        req.type = kind
         req.chatId = str(chat)
         req.cid = U.ids.generate_request_cid()
         req.isNotified = True
         req.version = 1
         self._apply_reply(req, client, chat, reply_to, reply_mode, topic_root)
+        return req
+
+    def _submit_post(self, client, U, chat, req, reply_mode):
+        self._record_own_cid(req.cid)
+        try:
+            return self._put(U.builders.wrap_packet(CMD_PUT_MESSAGE, req, U.ids.generate_long_request_id()), client=client)
+        finally:
+            if reply_mode:
+                self.history.invalidate(chat)
+                self.native_inbox.invalidate(chat)
+
+    def _post_rich(self, client, U, chat, markdown, footer, reply_to, reply_mode, images, topic_root):
+        req = self._new_post(client, U, chat, richtext.MSG_POST, reply_to, reply_mode, topic_root)
         uploaded = upload_images(client.auth, images) if images else ()
         if self.client is not client:
             raise NotSent("飞书登录会话已变更")
@@ -72,34 +85,16 @@ class FeishuSending:
             int(uid) for eid in rich.atIds
             if (uid := at_property.FromString(rich.elements.dictionary[eid].property).userId).isdecimal()
         ))
-        self._record_own_cid(req.cid)
-        try:
-            return self._put(U.builders.wrap_packet(CMD_PUT_MESSAGE, req, U.ids.generate_long_request_id()), client=client)
-        finally:
-            if reply_mode:
-                self.history.invalidate(chat)
-                self.native_inbox.invalidate(chat)
+        return self._submit_post(client, U, chat, req, reply_mode)
 
     def _post_file(self, client, U, chat, meta, reply_to, reply_mode, topic_root):
-        req = U.L.messages.PutMessageRequest()
-        req.type = MSG_FILE
-        req.chatId = str(chat)
-        req.cid = U.ids.generate_request_cid()
-        req.isNotified = True
-        req.version = 1
-        self._apply_reply(req, client, chat, reply_to, reply_mode, topic_root)
+        req = self._new_post(client, U, chat, MSG_FILE, reply_to, reply_mode, topic_root)
         req.content.fileKey = str(meta["key"])
         req.content.fileName = str(meta["name"])
         req.content.fileSize = int(meta["size"])
         if meta.get("mime"):
             req.content.fileMime = str(meta["mime"])
-        self._record_own_cid(req.cid)
-        try:
-            return self._put(U.builders.wrap_packet(CMD_PUT_MESSAGE, req, U.ids.generate_long_request_id()), client=client)
-        finally:
-            if reply_mode:
-                self.history.invalidate(chat)
-                self.native_inbox.invalidate(chat)
+        return self._submit_post(client, U, chat, req, reply_mode)
 
     def _apply_reply(self, req, client, chat, reply_to, reply_mode, topic_root):
         if topic_root:

@@ -58,6 +58,13 @@ class Unreachable(OSError):
     """Feishu could not be reached (a timeout, no connection, a server error): try again, the sign-in stands."""
 
 
+def _store_recent(cache, key, value):
+    cache[key] = value
+    cache.move_to_end(key)
+    while len(cache) > RECENT_MOST:
+        cache.popitem(last=False)
+
+
 def network_failure(msg):
     """Upstream tells a network failure from a signed-out session only in its message."""
     return "网络" in msg
@@ -334,14 +341,8 @@ class Feishu(FeishuConversations, FeishuSending):
         if not mid or not meta or not meta.get("chat_id"):
             return
         with self._mu:
-            self.msg_chat[mid] = meta["chat_id"]
-            self.msg_chat.move_to_end(mid)
-            while len(self.msg_chat) > RECENT_MOST:
-                self.msg_chat.popitem(last=False)
-            self.msg_meta[mid] = meta
-            self.msg_meta.move_to_end(mid)
-            while len(self.msg_meta) > RECENT_MOST:
-                self.msg_meta.popitem(last=False)
+            _store_recent(self.msg_chat, mid, meta["chat_id"])
+            _store_recent(self.msg_meta, mid, meta)
 
     def _reaction_cfg_sig(self, watched, scope):
         w_sig = tuple(sorted(watched.items()))
@@ -610,42 +611,45 @@ class Feishu(FeishuConversations, FeishuSending):
                 event_base["root_id"] = meta["root_id"]
             if actor_id:
                 event_base["actor_id"] = actor_id
-            if p2p:
-                peer_info = self.peer(chat, "" if meta.get("owner") else (meta.get("sender") or ""))
-                event_base["chat_kind"] = "self" if peer_info is None or chat == self.self_chat else "dm"
-                event_base["chat"] = self.dm_name(chat, peer_info, meta.get("sender_name") if not meta.get("owner") else "")
-                tags = self.dm_tags(chat)
-                if tags is not None:
-                    event_base["chat_tags"] = tags
-            else:
-                event_base["chat_kind"] = "group"
-                event_base["chat"] = info.get("name") or ""
-                if info and ("chatMode" in info or "type" in info):
-                    event_base["topic_group"] = bool(self.U.decoders.is_thread_chat(info))
-                tags = chat_tags(info)
-                if tags:
-                    event_base["chat_tags"] = tags
-            if "isRemind" in info:
-                event_base["muted"] = not info["isRemind"]
-            folded = self.folded(chat)
-            if folded is not None:
-                event_base["folded"] = folded
+            topic_mode = (not p2p and info and ("chatMode" in info or "type" in info)
+                          and self.U.decoders.is_thread_chat(info))
+            self._add_chat_identity(event_base, meta, chat, p2p, info, topic_mode)
+            self._add_chat_flags(event_base, chat, info)
             for key, count, ids_seen, mine, push_sig, emitted_sig in resolved:
                 reactors = [{"id": uid, "name": self.names.peek("user:" + uid) or ""} for uid in ids_seen if uid]
                 ev = {**event_base, "key": key, "count": count, "mine": mine, "reactors": reactors}
                 if on_reaction(ev) is not False and pulled is not None:
                     with self._mu:
                         if push_sig[1] or push_sig[2]:
-                            self._reaction_seen[(mid, key)] = push_sig
-                            self._reaction_seen.move_to_end((mid, key))
-                            while len(self._reaction_seen) > RECENT_MOST:
-                                self._reaction_seen.popitem(last=False)
-                        self._reaction_emitted[(mid, key)] = emitted_sig
-                        self._reaction_emitted.move_to_end((mid, key))
-                        while len(self._reaction_emitted) > RECENT_MOST:
-                            self._reaction_emitted.popitem(last=False)
+                            _store_recent(self._reaction_seen, (mid, key), push_sig)
+                        _store_recent(self._reaction_emitted, (mid, key), emitted_sig)
         except Exception as e:
             log.warning("reaction push %s: %s", mid, e)
+
+    def _add_chat_identity(self, out, source, chat, p2p, info, topic_mode):
+        if p2p:
+            owner = source.get("owner")
+            peer = self.peer(chat, "" if owner else (source.get("sender") or ""))
+            out["chat_kind"] = "self" if peer is None or chat == self.self_chat else "dm"
+            out["chat"] = self.dm_name(chat, peer, "" if owner else source.get("sender_name"))
+            tags = self.dm_tags(chat)
+            if tags is not None:
+                out["chat_tags"] = tags
+        else:
+            out["chat_kind"] = "group"
+            out["chat"] = info.get("name") or ""
+            if info and ("chatMode" in info or "type" in info):
+                out["topic_group"] = bool(topic_mode)
+            tags = chat_tags(info)
+            if tags:
+                out["chat_tags"] = tags
+
+    def _add_chat_flags(self, out, chat, info):
+        if "isRemind" in info:
+            out["muted"] = not info["isRemind"]  # 免打扰 is isRemind off
+        folded = self.folded(chat)
+        if folded is not None:
+            out["folded"] = folded
 
     def stop(self):
         with self._mu:
@@ -683,10 +687,7 @@ class Feishu(FeishuConversations, FeishuSending):
                     previous = self.recalled_msgs.get(key)
                     kind = "no_trace" if (no_trace or previous == "no_trace") else "recalled"
                     changed = previous != kind
-                    self.recalled_msgs[key] = kind
-                    self.recalled_msgs.move_to_end(key)
-                    while len(self.recalled_msgs) > RECENT_MOST:
-                        self.recalled_msgs.popitem(last=False)
+                    _store_recent(self.recalled_msgs, key, kind)
                 if mid in self.recent:
                     self.recent[mid] = (self.recent[mid][0], "")
                 self.msg_meta.pop(mid, None)
@@ -916,23 +917,8 @@ class Feishu(FeishuConversations, FeishuSending):
         if sender and (avatar := self.user_pictures(chat, [sender]).get(sender)):
             out["sender_avatar"] = avatar
         out["sender_name"] = self.user_name(sender, chat)
-        if p2p:
-            peer = self.peer(chat, "" if out["owner"] else sender)
-            out["chat_kind"] = "self" if peer is None or chat == self.self_chat else "dm"
-            out["chat"] = self.dm_name(chat, peer, out["sender_name"] if not out["owner"] else "")
-            tags = self.dm_tags(chat)
-            if tags is not None:
-                out["chat_tags"] = tags
-            pic = self.dm_picture(chat)
-        else:
-            out["chat_kind"] = "group"
-            out["chat"] = info.get("name") or ""
-            if info and ("chatMode" in info or "type" in info):
-                out["topic_group"] = bool(topic_mode)
-            tags = chat_tags(info)
-            if tags:
-                out["chat_tags"] = tags
-            pic = self.group_picture(info)
+        self._add_chat_identity(out, out, chat, p2p, info, topic_mode)
+        pic = self.dm_picture(chat) if p2p else self.group_picture(info)
         from_type = msg.get("from_type")
         sender_kind = self.names.peek("sender_type:" + sender) if sender else None
         if sender and not recalled and not anonymous and from_type != M.BOT and sender_kind not in (0, M.BOT) and (
@@ -940,11 +926,7 @@ class Feishu(FeishuConversations, FeishuSending):
             out["profile_sender"] = True
         if pic:
             out["chat_avatar"] = pic
-        if "isRemind" in info:
-            out["muted"] = not info["isRemind"]  # 免打扰 is isRemind off
-        folded = self.folded(chat)
-        if folded is not None:
-            out["folded"] = folded
+        self._add_chat_flags(out, chat, info)
         if at := history.message_at(msg):
             out["at"] = at
         link_msg = msg if not recalled and mtype in (richtext.MSG_POST, MSG_TEXT) else None
@@ -961,18 +943,14 @@ class Feishu(FeishuConversations, FeishuSending):
                 if parent_raw and self.is_known_recalled(chat, parent_raw):
                     out.pop("quote", None)
                     out.pop("reply_quote", None)
-                if out.get("context"):
-                    filtered_ctx = [r for r in out["context"] if not self.is_known_recalled(chat, str(r.get("id") or ""))]
-                    if filtered_ctx:
-                        out["context"] = filtered_ctx
+                for field, id_key in (("context", "id"), ("media_refs", "message_id")):
+                    if not out.get(field):
+                        continue
+                    kept = [r for r in out[field] if not self.is_known_recalled(chat, str(r.get(id_key) or ""))]
+                    if kept:
+                        out[field] = kept
                     else:
-                        out.pop("context", None)
-                if out.get("media_refs"):
-                    filtered_refs = [r for r in out["media_refs"] if not self.is_known_recalled(chat, str(r.get("message_id") or ""))]
-                    if filtered_refs:
-                        out["media_refs"] = filtered_refs
-                    else:
-                        out.pop("media_refs", None)
+                        out.pop(field, None)
                 inbox.invalidate(chat, edited_id=mid if edited else "")
                 history.remember(self, mid, view, text)
                 self._remember(mid, root, text, again=True)

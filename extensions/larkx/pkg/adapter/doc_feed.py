@@ -11,7 +11,6 @@ from doc_web_payload import body as web_body
 from message_view import Tree
 
 log = logging.getLogger("larkx")
-DOCX = 8
 KINDS = {1: "mention", 2: "comment", 3: "reply"}
 PUSH_CONTENT = (1, 2, 4, 5)
 PAGE_SIZE = 20
@@ -30,11 +29,6 @@ def _timestamp(value):
     if value > 10 ** 12:
         value /= 1000
     return datetime.fromtimestamp(value, timezone.utc).isoformat().replace("+00:00", "Z")
-
-
-def _chunks(values, size):
-    for offset in range(0, len(values), size):
-        yield values[offset:offset + size]
 
 
 def _notice_ids(values):
@@ -236,7 +230,7 @@ class DocFeed:
             missing = sorted(_known(feed) - messages.keys())
             if not _has_source(feed) and not missing:
                 missing = sorted(_known(feed))
-            parts = list(_chunks(missing, PAGE_SIZE))
+            parts = [missing[i:i + PAGE_SIZE] for i in range(0, len(missing), PAGE_SIZE)]
             if not parts and not _has_source(feed):
                 parts = [()]
             for part in parts:

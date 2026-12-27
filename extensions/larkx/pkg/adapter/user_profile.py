@@ -12,6 +12,7 @@ from contextvars import ContextVar
 from urllib.parse import parse_qs, urlsplit
 
 import link_preview
+from card_view import obj as dictionary
 
 log = logging.getLogger("larkx.profile")
 
@@ -79,10 +80,6 @@ def user_id(value):
 
 def text(value):
     return value.strip()[:2048] if isinstance(value, str) else ""
-
-
-def dictionary(value):
-    return value if isinstance(value, dict) else {}
 
 
 def records(value):
@@ -289,11 +286,8 @@ def _parse_miaobi_url(raw_url):
 def _expand_plain_signature(chunk, *, include_docs=False):
     parts = []
     end = 0
-    matched = False
     for match in SIGNATURE_BARE_URL.finditer(chunk):
         label = _trim_bare_url(match.group(0))
-        if not label:
-            continue
         item = _parse_miaobi_url(label)
         if item is None and include_docs:
             base = link_preview.classify_url(label)
@@ -302,14 +296,13 @@ def _expand_plain_signature(chunk, *, include_docs=False):
                 item = {"text": label, "url": target, "_doc_url": label}
         if item is None:
             continue
-        matched = True
         if match.start() > end:
             parts.append({"text": chunk[end:match.start()]})
         parts.append(item)
         end = match.start() + len(label)
         if end < len(chunk) and chunk[end] == "\u200b":
             end += 1
-    if not matched:
+    if not parts:
         return None
     if end < len(chunk):
         parts.append({"text": chunk[end:]})
@@ -329,12 +322,9 @@ def _finalize_signature_parts(out, raw_signature, parts):
         doc_url = item.get("_doc_url")
         miaobi_url = item.get("_miaobi_url")
         entry = {"text": item.get("text", "")}
-        if item.get("url"):
-            entry["url"] = item["url"]
-        if item.get("icon"):
-            entry["icon"] = item["icon"]
-        if item.get("icon_cipher"):
-            entry["icon_cipher"] = item["icon_cipher"]
+        for field in ("url", "icon", "icon_cipher"):
+            if item.get(field):
+                entry[field] = item[field]
         if miaobi_url and not entry["text"] and not entry.get("icon"):
             structured = True
             continue
@@ -822,16 +812,14 @@ class ProfileAction:
             if doc_cache.get(self._doc_cache_key(doc_key_prefix, u, preview_locale)) is None
         ]
 
-        miaobi_pairs = []
-        seen_keys = set()
+        by_key = {}
         for p in parts:
             k, u = p.get("_icon_key"), p.get("_miaobi_url")
-            if k and u and k not in seen_keys:
-                seen_keys.add(k)
-                miaobi_pairs.append((k, u))
-                if len(miaobi_pairs) >= SIGNATURE_ENRICH_MAX_URLS:
+            if k and u:
+                by_key.setdefault(k, u)
+                if len(by_key) >= SIGNATURE_ENRICH_MAX_URLS:
                     break
-        missing_icons = [(k, u) for k, u in miaobi_pairs if self._icon_cache.get((scope, k, preview_locale)) is None]
+        missing_icons = [(k, u) for k, u in by_key.items() if self._icon_cache.get((scope, k, preview_locale)) is None]
 
         api = getattr(client, "api", None)
         if callable(api) and (missing_docs or missing_icons):

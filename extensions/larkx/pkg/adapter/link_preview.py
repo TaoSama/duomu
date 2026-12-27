@@ -9,7 +9,6 @@ Priority order:
 """
 import collections
 import datetime as dt
-import logging
 import re
 import threading
 import time
@@ -17,8 +16,6 @@ from urllib.parse import urlparse
 
 import message_view
 from card_view import DEFAULT_LOCALE, content, first_translation, locale_key, localized_value
-
-log = logging.getLogger("larkx")
 
 CACHE_TTL = 900  # 15 minutes
 CACHE_MAX = 600
@@ -123,28 +120,24 @@ def classify_url(raw_url):
         return None
 
     if MEEGO_HOST_RE.match(host):
-        space = segs[0]
+        def meego(kind, short_label, item_id):
+            label = "飞书项目" if kind == "meego" else f"飞书项目 · {short_label}"
+            return dict(family="meego", kind=kind, label=label, short_label=short_label,
+                        space=segs[0], item_id=item_id, supports_doc_api=False)
+
+        if len(segs) < 3:
+            return None
+        sub = segs[1].lower()
         if len(segs) >= 4 and segs[2] == "detail":
-            item_type, item_id = segs[1].lower(), segs[3]
-            if item_type in ("issue", "bug"):
-                return dict(family="meego", kind="meego-issue", label="飞书项目 · 缺陷",
-                            short_label="缺陷", space=space, item_id=item_id, supports_doc_api=False)
-            if item_type in ("story", "feature"):
-                return dict(family="meego", kind="meego-story", label="飞书项目 · 需求",
-                            short_label="需求", space=space, item_id=item_id, supports_doc_api=False)
-            return dict(family="meego", kind="meego", label="飞书项目",
-                        short_label="项目", space=space, item_id=item_id, supports_doc_api=False)
-        if len(segs) >= 3:
-            sub = segs[1].lower()
-            if sub == "issueview":
-                return dict(family="meego", kind="meego-view", label="飞书项目 · 缺陷视图",
-                            short_label="缺陷视图", space=space, item_id=segs[2], supports_doc_api=False)
-            if sub == "storyview":
-                return dict(family="meego", kind="meego-view", label="飞书项目 · 需求视图",
-                            short_label="需求视图", space=space, item_id=segs[2], supports_doc_api=False)
-            if sub in ("multiprojectview", "view", "workitemview", "kanban"):
-                return dict(family="meego", kind="meego-view", label="飞书项目 · 视图",
-                            short_label="视图", space=space, item_id=segs[2], supports_doc_api=False)
+            if sub in ("issue", "bug"):
+                return meego("meego-issue", "缺陷", segs[3])
+            if sub in ("story", "feature"):
+                return meego("meego-story", "需求", segs[3])
+            return meego("meego", "项目", segs[3])
+        if sub in ("issueview", "storyview"):
+            return meego("meego-view", "缺陷视图" if sub == "issueview" else "需求视图", segs[2])
+        if sub in ("multiprojectview", "view", "workitemview", "kanban"):
+            return meego("meego-view", "视图", segs[2])
         return None
 
     if any(host.endswith(suffix) for suffix in LARK_HOST_SUFFIXES):
@@ -291,8 +284,7 @@ def _parse_preview_entity(ent, base_info, user_lookup=None, locale=DEFAULT_LOCAL
 
     # Meego entity parsing
     space_label = ""
-    priorities = []
-    statuses = []
+    priority = status = ""
     creator_id = ""
     view_items = 0
 
@@ -322,12 +314,9 @@ def _parse_preview_entity(ent, base_info, user_lookup=None, locale=DEFAULT_LOCAL
             if not tag:
                 continue
             if MEEGO_PRIORITY_RE.match(tag):
-                if tag not in priorities:
-                    priorities.append(tag)
-            elif info["kind"] != "meego-view":
-                localized = tag if en else STATUS_LABELS.get(tag.lower(), tag)
-                if localized not in statuses:
-                    statuses.append(localized)
+                priority = priority or tag
+            elif not status and info["kind"] != "meego-view":
+                status = tag if en else STATUS_LABELS.get(tag.lower(), tag)
 
     if title:
         info["title"] = title
@@ -337,10 +326,9 @@ def _parse_preview_entity(ent, base_info, user_lookup=None, locale=DEFAULT_LOCAL
         info["space_label"] = info["space"]
 
     badges = []
-    for p in priorities[:1]:
-        badges.append({"text": p, "value": _tag_tone(p, is_priority=True)})
-    for s in statuses[:1]:
-        badges.append({"text": s, "value": _tag_tone(s, is_priority=False)})
+    for tag, is_priority in ((priority, True), (status, False)):
+        if tag:
+            badges.append({"text": tag, "value": _tag_tone(tag, is_priority=is_priority)})
     if badges:
         info["badges"] = badges
 
@@ -517,22 +505,14 @@ def _extract_message_links(U, msg):
         if isinstance(tag, str):
             tag = E.Tag.Value(tag) if tag in E.Tag.keys() else 0
         raw = el.get("property") or b""
-        if tag == E.A and isinstance(raw, bytes):
-            a = E.AnchorProperty()
+        if tag in (E.A, E.LINK) and isinstance(raw, bytes):
+            prop = E.AnchorProperty() if tag == E.A else E.LinkProperty()
             try:
-                a.ParseFromString(raw)
+                prop.ParseFromString(raw)
             except DecodeError:
                 continue
-            u = (a.pcHref or a.href or "").strip()
-            hp_u, pid = hp_by_eid.get(str(eid), ("", ""))
-            add(u or hp_u, pid, str(eid))
-        elif tag == E.LINK and isinstance(raw, bytes):
-            lp = E.LinkProperty()
-            try:
-                lp.ParseFromString(raw)
-            except DecodeError:
-                continue
-            u = (lp.pcUrl or lp.url or "").strip()
+            href = (prop.pcHref or prop.href) if tag == E.A else (prop.pcUrl or prop.url)
+            u = (href or "").strip()
             hp_u, pid = hp_by_eid.get(str(eid), ("", ""))
             add(u or hp_u, pid, str(eid))
         elif tag in (E.TEXT, E.B, E.I, E.U) and isinstance(raw, bytes):
@@ -558,11 +538,7 @@ def _extract_message_links(U, msg):
 
 def _looks_like_raw_url(text, url):
     s = (text or "").strip()
-    if not s:
-        return True
-    if s == url or s.startswith(("http://", "https://")):
-        return True
-    return False
+    return not s or s == url or s.startswith(("http://", "https://"))
 
 
 def _meta_text(info, locale):
@@ -610,18 +586,16 @@ def _split_text_urls(text, resolved_map):
         return None
     parts = []
     pos = 0
-    matched = False
     for m in URL_RE.finditer(text):
         u = m.group(0).rstrip(".,;:!?)]}")
         end = m.start() + len(u)
         if u not in resolved_map:
             continue
-        matched = True
         if m.start() > pos:
             parts.append(message_view.node("text", text[pos:m.start()]))
         parts.append(message_view.node("link", u, url=u))
         pos = end
-    if not matched:
+    if not parts:
         return None
     if pos < len(text):
         parts.append(message_view.node("text", text[pos:]))
@@ -648,14 +622,11 @@ def _enrich_nodes(nodes, resolved_map, card_mode, locale):
                     new_n = dict(n)
                     new_n["tone"] = info.get("icon_kind", info["kind"])
                     new_n["name"] = info["short_label"]
-                    raw_text = n.get("text") or ""
-                    has_children = bool(n.get("children"))
-                    if not has_children and _looks_like_raw_url(raw_text, u):
+                    children = n.get("children")
+                    label = message_view.words(children) if children else n.get("text") or ""
+                    if _looks_like_raw_url(label, u):
                         new_n["text"] = info.get("title") or info["label"]
-                    elif has_children:
-                        child_text = message_view.words(n["children"])
-                        if _looks_like_raw_url(child_text, u):
-                            new_n["text"] = info.get("title") or info["label"]
+                        if children:
                             new_n.pop("children", None)
                     if not card_mode and info.get("badges"):
                         new_n["options"] = info["badges"]
@@ -720,7 +691,6 @@ def render_links(U, cache, per_msg, include_fallback=False, locale=DEFAULT_LOCAL
     for msg, out, links, emb_eid, emb_url in per_msg:
         resolved_map = {}
         cold_links = {}
-        ordered_urls = []
         for u, pid, eid, base in links:
             if u in resolved_map:
                 continue
@@ -736,10 +706,6 @@ def render_links(U, cache, per_msg, include_fallback=False, locale=DEFAULT_LOCAL
                     cold_links[u] = _fallback_info(u, base, locale)
             info = _fallback_info(u, info, locale)
             resolved_map[u] = info
-            ordered_urls.append(u)
-
-        if not resolved_map:
-            continue
 
         # Ensure view exists (TEXT messages without emojis/images start with view=None)
         view = out.get("view")
@@ -749,12 +715,12 @@ def render_links(U, cache, per_msg, include_fallback=False, locale=DEFAULT_LOCAL
                 continue
             out["view"] = view
 
-        card_mode = len(ordered_urls) <= MAX_CARDS
+        card_mode = len(resolved_map) <= MAX_CARDS
         new_nodes, promoted = _enrich_nodes(view.get("nodes") or [], resolved_map, card_mode, locale)
 
         # Append preview cards for inline links when the message has <= MAX_CARDS unique previewable links
         if card_mode:
-            for u in ordered_urls:
+            for u in resolved_map:
                 if u not in promoted:
                     new_nodes.append(_link_card_node(u, resolved_map[u], locale))
 
