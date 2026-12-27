@@ -420,28 +420,21 @@ func isComposerDock(dock string) bool {
 }
 
 func defaultPromptButtons() []PromptButtonConfig {
-	return []PromptButtonConfig{
+	out := []PromptButtonConfig{
 		{
-			ID:        "continue",
-			BuiltinID: "continue",
-			Enabled:   true,
-			Rank:      10,
-			Label:     "是的，继续",
-			LabelEn:   "Yes, continue",
-			Prompt:    "是的，继续",
-			Icon:      "play",
-			Tone:      "analysis",
-			Mode:      "send",
-			Mounts:    PromptButtonMounts{Dock: "top"},
-			Builtin:   true,
+			ID:      "continue",
+			Label:   "是的，继续",
+			LabelEn: "Yes, continue",
+			Prompt:  "是的，继续",
+			Icon:    "play",
+			Tone:    "analysis",
+			Mode:    "send",
+			Mounts:  PromptButtonMounts{Dock: "top"},
 		},
 		{
-			ID:        "plan",
-			BuiltinID: "plan",
-			Enabled:   true,
-			Rank:      20,
-			Label:     "拆方案",
-			LabelEn:   "Break down a plan",
+			ID:      "plan",
+			Label:   "拆方案",
+			LabelEn: "Break down a plan",
 			Prompt: "请围绕「{{?目标}}」先做只读调研并给出可落地的分步方案：\n" +
 				"1. 明确核心目标、边界和关键假设（信息不足先向我确认）；\n" +
 				"2. 拆成可独立验收的小步骤，标清先后依赖、风险点和每步的验收标准；\n" +
@@ -457,15 +450,11 @@ func defaultPromptButtons() []PromptButtonConfig {
 				{Name: "目标", Type: "text"},
 				{Name: "范围或约束", Type: "textarea", Optional: true},
 			},
-			Builtin: true,
 		},
 		{
-			ID:        "summary",
-			BuiltinID: "summary",
-			Enabled:   true,
-			Rank:      30,
-			Label:     "总结进展",
-			LabelEn:   "Summarize progress",
+			ID:      "summary",
+			Label:   "总结进展",
+			LabelEn: "Summarize progress",
 			Prompt: "请仅依据当前主会话已有记录和已验证结果，用 Duomu 富文本块做一次「多件事并行」进展汇报（今天做了什么、进展如何、什么在排队、有什么卡点），不同事项不要混成一段：\n" +
 				"1. 顶部用 `kpi` 代码块（每行 `指标名 | 数值 | 简短说明`）列出 4 项核心概览：卡点/待拍板、进行中、排队中、已完成；\n" +
 				"2. 若有卡点、异常或待我拍板项，紧接着用 `> [!WARNING]` 高亮块置顶说明需要我决定什么（只放简短行内文字，无卡点则省略）；\n" +
@@ -479,195 +468,151 @@ func defaultPromptButtons() []PromptButtonConfig {
 				"4. 若有卡点、遗留风险或待我拍板项，用 `> [!WARNING]` 块直给问题与建议选项（无则省略）；\n" +
 				"5. 改动文件清单、验证命令输出等细节收进折叠块（按 Duomu 协议逐行书写：`<details>` 独占一行，紧接下一行写 `<summary>验证与改动明细</summary>` 且中间无空行，正文写 Markdown，最后 `</details>` 独占一行），最后用 `- [ ]` 列出紧接着的 1–2 个具体下一步；\n" +
 				"6. 缺少证据的内容标为「待确认」，保留准确的代码/模块/命令名；只读回复，不要改动文件。",
-			Icon:    "layout-list",
-			Tone:    "analysis",
-			Mode:    "send",
-			Mounts:  PromptButtonMounts{Dock: "top"},
-			Follow:  "brief.ready",
-			Builtin: true,
+			Icon:   "layout-list",
+			Tone:   "analysis",
+			Mode:   "send",
+			Mounts: PromptButtonMounts{Dock: "top"},
+			Follow: "brief.ready",
 		},
 		{
-			ID:        "diff",
-			BuiltinID: "diff",
-			Enabled:   true,
-			Rank:      40,
-			Label:     "看改动风险",
-			LabelEn:   "Review change risks",
+			ID:      "diff",
+			Label:   "看改动风险",
+			LabelEn: "Review change risks",
 			Prompt: "请只读检查当前工作区的未提交改动（git status / git diff），输出一份简短审查摘要：\n" +
 				"1. 按模块概括核心改动意图；\n" +
 				"2. 按严重程度列出潜在 Bug、边界漏处理、破坏性变更或遗漏清理项（附 file:line）；\n" +
 				"3. 给出提交前最值得跑的最小验证命令。\n" +
 				"严禁修改任何文件、暂存或执行 commit/push。",
-			Icon:    "file-diff",
-			Tone:    "review",
-			Mode:    "draft",
-			Mounts:  PromptButtonMounts{Dock: "top", SessionScope: "dev"},
-			Builtin: true,
+			Icon:   "file-diff",
+			Tone:   "review",
+			Mode:   "draft",
+			Mounts: PromptButtonMounts{Dock: "top", SessionScope: "dev"},
 		},
 		{
-			ID:        "debug",
-			BuiltinID: "debug",
-			Enabled:   true,
-			Rank:      50,
-			Label:     "排查失败",
-			LabelEn:   "Investigate failure",
+			ID:      "debug",
+			Label:   "排查失败",
+			LabelEn: "Investigate failure",
 			Prompt: "请只读分析刚才任务失败的根因：\n" +
 				"1. 定位第一条关键报错和直接证据（错误码、状态字段、日志行或命令输出）；\n" +
 				"2. 按可能性从高到低列出 1–3 个原因，并给出风险最低的最小验证步骤；\n" +
 				"3. 先不要修改文件，也不要自动重试，等我确认排查方向。",
-			Icon:    "bug",
-			Tone:    "error",
-			Mode:    "draft",
-			Mounts:  PromptButtonMounts{Dock: "top"},
-			When:    "error",
-			Builtin: true,
+			Icon:   "bug",
+			Tone:   "error",
+			Mode:   "draft",
+			Mounts: PromptButtonMounts{Dock: "top"},
+			When:   "error",
 		},
 		{
-			ID:        "plain",
-			BuiltinID: "plain",
-			Enabled:   true,
-			Rank:      60,
-			Label:     "大白话重讲",
-			LabelEn:   "Explain in plain language",
+			ID:      "plain",
+			Label:   "大白话重讲",
+			LabelEn: "Explain in plain language",
 			Prompt: "请把这条回复用好懂、直接的大白话重新讲一遍：\n" +
 				"1. 先用 1–2 句话说清核心结论和对我的直接影响；\n" +
 				"2. 去掉官腔套话、自造黑话和冗长日志堆砌，分条讲清来龙去脉；\n" +
 				"3. 必须保留并复用产品功能名、界面按钮文案以及代码仓库里真实存在的模块/字段/命令名，不要为了通俗把准确概念改名说歪；遇到生僻机制用「原名词 + 一句话直白解释或类比」说明；\n" +
 				"4. 保留关键数字、路径与限制条件，尽量控制在 250 字以内。",
-			Icon:    "lightbulb",
-			Tone:    "language",
-			Mode:    "preview",
-			Mounts:  PromptButtonMounts{Dock: "none", Message: true},
-			Builtin: true,
+			Icon:   "lightbulb",
+			Tone:   "language",
+			Mode:   "preview",
+			Mounts: PromptButtonMounts{Dock: "none", Message: true},
 		},
 		{
-			ID:        "explain",
-			BuiltinID: "explain",
-			Enabled:   true,
-			Rank:      70,
-			Label:     "解释这段",
-			LabelEn:   "Explain selection",
+			ID:      "explain",
+			Label:   "解释这段",
+			LabelEn: "Explain selection",
 			Prompt: "请结合技术或业务语境，用清晰直白的语言解释选中的这段内容：\n" +
 				"1. 先说清它核心在表达什么、起什么作用；\n" +
 				"2. 保留并复用准确的产品功能名、代码模块/字段/命令名，对生僻概念顺手用一句话解释；\n" +
 				"3. 举一个贴近实际的简短例子帮助理解。\n" +
 				"只依据选中内容作答，不要延伸改写原文。",
-			Icon:    "book-open",
-			Tone:    "language",
-			Mode:    "preview",
-			Mounts:  PromptButtonMounts{Dock: "none", Selection: true, SelectionIn: []string{"chat", "doc", "file", "inbox"}},
-			Builtin: true,
+			Icon:   "book-open",
+			Tone:   "language",
+			Mode:   "preview",
+			Mounts: PromptButtonMounts{Dock: "none", Selection: true, SelectionIn: []string{"chat", "doc", "file", "inbox"}},
 		},
 		{
-			ID:        "translate",
-			BuiltinID: "translate",
-			Enabled:   true,
-			Rank:      80,
-			Label:     "翻译",
-			LabelEn:   "Translate",
+			ID:      "translate",
+			Label:   "翻译",
+			LabelEn: "Translate",
 			Prompt: "请直接翻译这段内容（自动判定语言：原文以中文为主则译为自然地道的英文；原文以英文或其他外语为主则译为自然准确的简体中文）：\n" +
 				"1. 准确传达原意、语气和原有段落/列表结构，不添油加醋、不擅自省略；\n" +
 				"2. 代码块、行内代码、CLI 命令、文件路径、URL、API/字段名、产品功能名与业内通用专有名词一律保留原文，不要硬翻；\n" +
 				"3. 只输出可直接使用的译文正文，不要加开场白或额外解释。",
-			Icon:    "languages",
-			Tone:    "language",
-			Mode:    "preview",
-			Mounts:  PromptButtonMounts{Dock: "none", Message: true, Selection: true, SelectionIn: []string{"chat", "doc", "file", "inbox"}},
-			Builtin: true,
+			Icon:   "languages",
+			Tone:   "language",
+			Mode:   "preview",
+			Mounts: PromptButtonMounts{Dock: "none", Message: true, Selection: true, SelectionIn: []string{"chat", "doc", "file", "inbox"}},
 		},
 		{
-			ID:        "compare",
-			BuiltinID: "compare",
-			Enabled:   true,
-			Rank:      90,
-			Label:     "对比方案",
-			LabelEn:   "Compare options",
+			ID:      "compare",
+			Label:   "对比方案",
+			LabelEn: "Compare options",
 			Prompt: "请基于目标消息或选中内容中提到的多个备选方案，在独立预览中整理一份 Duomu 原生 RichText 对比方案（只分析，不要修改文件）：\n" +
 				"1. 用标准 Markdown 表格做横向对比：维度（核心思路、适用场景、实现成本、主要风险、可逆性/维护成本）作为行，各方案作为列，结论直给、短句对齐；\n" +
 				"2. 紧接着用 `> [!TIP]` 高亮块给出明确推荐结论（说明首选哪个、理由和唯一前提条件）；\n" +
 				"3. 若有隐含假设、待确认信息或边界权衡，用折叠块收起细节（按 Duomu 协议逐行书写：`<details>` 独占一行，紧接下一行写 `<summary>假设与权衡明细</summary>` 且中间无空行，正文写 Markdown，最后 `</details>` 独占一行）；\n" +
 				"4. 缺少依据的单元格标为「待确认」，不要脑补未提及的数据。",
-			Icon:    "arrow-left-right",
-			Tone:    "review",
-			Mode:    "preview",
-			Mounts:  PromptButtonMounts{Dock: "none", Message: true, Selection: true, SelectionIn: []string{"chat", "doc", "file", "inbox"}},
-			Builtin: true,
+			Icon:   "arrow-left-right",
+			Tone:   "review",
+			Mode:   "preview",
+			Mounts: PromptButtonMounts{Dock: "none", Message: true, Selection: true, SelectionIn: []string{"chat", "doc", "file", "inbox"}},
 		},
 		{
-			ID:        "review",
-			BuiltinID: "review",
-			Enabled:   true,
-			Rank:      100,
-			Label:     "挑刺复核",
-			LabelEn:   "Critique the answer",
+			ID:      "review",
+			Label:   "挑刺复核",
+			LabelEn: "Critique the answer",
 			Prompt: "请站在挑刺评审的角度复核刚才这条回复：\n" +
 				"1. 找出最可能出错的边界条件、反例或漏考虑的场景；\n" +
 				"2. 标出哪些结论缺少直接证据或只是未经验证的假设；\n" +
 				"3. 给出按风险排序的最小补充验证项。\n" +
 				"只做复核，不要直接修改文件。",
-			Icon:    "shield-check",
-			Tone:    "review",
-			Mode:    "draft",
-			Mounts:  PromptButtonMounts{Dock: "none", Message: true},
-			Builtin: true,
+			Icon:   "shield-check",
+			Tone:   "review",
+			Mode:   "draft",
+			Mounts: PromptButtonMounts{Dock: "none", Message: true},
 		},
 		{
-			ID:        "start",
-			BuiltinID: "start",
-			Enabled:   true,
-			Rank:      110,
-			Label:     "按此开工",
-			LabelEn:   "Start from this plan",
+			ID:      "start",
+			Label:   "按此开工",
+			LabelEn: "Start from this plan",
 			Prompt: "确认按这份方案开始执行：\n" +
 				"1. 严格按方案步骤推进，涉及未列出的大改动前先向我确认；\n" +
 				"2. 每完成一个关键里程碑附上可复现的验证结果；\n" +
 				"3. 全部完成后汇总改动清单、验证证据和剩余风险。",
-			Icon:    "play",
-			Tone:    "analysis",
+			Icon:   "play",
+			Tone:   "analysis",
+			Mode:   "draft",
+			Mounts: PromptButtonMounts{Dock: "none", Message: true},
+			When:   "hook",
+			Match:  "plan.ready",
+		},
+		{
+			ID:      "edit",
+			Label:   "只改这一段",
+			LabelEn: "Edit only this passage",
+			Prompt:  "只改这一段",
+			Icon:    "pen-line",
+			Tone:    "language",
 			Mode:    "draft",
-			Mounts:  PromptButtonMounts{Dock: "none", Message: true},
-			When:    "hook",
-			Match:   "plan.ready",
-			Builtin: true,
+			Mounts:  PromptButtonMounts{Dock: "none", Selection: true, SelectionIn: []string{"chat", "file"}},
 		},
 		{
-			ID:        "edit",
-			BuiltinID: "edit",
-			Enabled:   true,
-			Rank:      120,
-			Label:     "只改这一段",
-			LabelEn:   "Edit only this passage",
-			Prompt:    "只改这一段",
-			Icon:      "pen-line",
-			Tone:      "language",
-			Mode:      "draft",
-			Mounts:    PromptButtonMounts{Dock: "none", Selection: true, SelectionIn: []string{"chat", "file"}},
-			Builtin:   true,
-		},
-		{
-			ID:        "code",
-			BuiltinID: "code",
-			Enabled:   true,
-			Rank:      130,
-			Label:     "查代码与命令风险",
-			LabelEn:   "Review code and command risks",
+			ID:      "code",
+			Label:   "查代码与命令风险",
+			LabelEn: "Review code and command risks",
 			Prompt: "请只读检查这段代码或命令的潜在风险：\n" +
 				"1. 若是程序代码：按影响高低列出可能的 Bug、边界/空值/并发漏处理与性能隐患；\n" +
 				"2. 若是 Shell / Git / SQL 命令：明确指出执行后会改哪些状态、是否存在不可逆或破坏性副作用（如删除、覆盖、强推、全表改动），以及更安全的只读预检写法；\n" +
 				"3. 给出最小修改建议或验证方式，不要直接改文件或执行命令。",
-			Icon:    "shield-alert",
-			Tone:    "review",
-			Mode:    "preview",
-			Mounts:  PromptButtonMounts{Dock: "none", Code: true},
-			Builtin: true,
+			Icon:   "shield-alert",
+			Tone:   "review",
+			Mode:   "preview",
+			Mounts: PromptButtonMounts{Dock: "none", Code: true},
 		},
 		{
-			ID:        "tasks",
-			BuiltinID: "tasks",
-			Enabled:   true,
-			Rank:      140,
-			Label:     "提炼结论待办",
-			LabelEn:   "Extract decisions and to-dos",
+			ID:      "tasks",
+			Label:   "提炼结论待办",
+			LabelEn: "Extract decisions and to-dos",
 			Prompt: "请仅依据这段外部讨论内容，帮我快速提炼：\n" +
 				"1. 一句话核心结论（如尚未达成共识，直接写明分歧点）；\n" +
 				"2. 需要我处理的待办事项（列出事项、相关人、截止时间；原文没提的标为「未说明」）；\n" +
@@ -678,27 +623,29 @@ func defaultPromptButtons() []PromptButtonConfig {
 			Mode:      "preview",
 			InboxMode: "draft",
 			Mounts:    PromptButtonMounts{Dock: "none", Selection: true, SelectionIn: []string{"doc", "inbox"}, Inbox: "duomu"},
-			Builtin:   true,
 		},
 		{
-			ID:        "pr",
-			BuiltinID: "pr",
-			Enabled:   true,
-			Rank:      150,
-			Label:     "梳理 PR 阻塞",
-			LabelEn:   "Identify PR blockers",
+			ID:      "pr",
+			Label:   "梳理 PR 阻塞",
+			LabelEn: "Identify PR blockers",
 			Prompt: "请结合这条 GitHub 事项的上下文、CI 检查和 Review 讨论，帮我梳理：\n" +
 				"1. 当前核心改动或问题是什么；\n" +
 				"2. 为什么需要我介入（Review 卡点、失败的检查项或待拍板争议）；\n" +
 				"3. 建议我下一步怎么回复或处理，并先给一段可直接参考的评论草稿。\n" +
 				"只在这里回复我，不要直接评论或改动 GitHub 状态。",
-			Icon:    "git-pull-request",
-			Tone:    "review",
-			Mode:    "draft",
-			Mounts:  PromptButtonMounts{Dock: "none", Inbox: "github"},
-			Builtin: true,
+			Icon:   "git-pull-request",
+			Tone:   "review",
+			Mode:   "draft",
+			Mounts: PromptButtonMounts{Dock: "none", Inbox: "github"},
 		},
 	}
+	for i := range out {
+		out[i].BuiltinID = out[i].ID
+		out[i].Enabled = true
+		out[i].Rank = (i + 1) * 10
+		out[i].Builtin = true
+	}
+	return out
 }
 
 func proPromptButtonStarters() []PromptButtonStarter {
@@ -2149,7 +2096,11 @@ func (s *Server) superPromptPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	reply, model, engine, fallback, statusCode, errCode, errMsg := s.executePromptPreview(r.Context(), a, prompt)
+	s.writePromptPreviewJSON(r.Context(), w, a, prompt)
+}
+
+func (s *Server) writePromptPreviewJSON(ctx context.Context, w http.ResponseWriter, a asideRequest, prompt string) {
+	reply, model, engine, fallback, statusCode, errCode, errMsg := s.executePromptPreview(ctx, a, prompt)
 	if errMsg != "" {
 		resp := map[string]string{"error": errMsg}
 		if errCode != "" {

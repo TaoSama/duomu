@@ -87,21 +87,7 @@ func (s *Server) superAside(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.Preview {
-		reply, model, engine, fallback, statusCode, errCode, errMsg := s.executePromptPreview(r.Context(), a, prompt)
-		if errMsg != "" {
-			resp := map[string]string{"error": errMsg}
-			if errCode != "" {
-				resp["code"] = errCode
-			}
-			writeJSON(w, statusCode, resp)
-			return
-		}
-		w.Header().Set("Cache-Control", "no-store")
-		out := map[string]any{"reply": reply, "model": model, "engine": engine}
-		if fallback {
-			out["fallback"] = true
-		}
-		writeJSON(w, http.StatusOK, out)
+		s.writePromptPreviewJSON(r.Context(), w, a, prompt)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), asideTimeout)

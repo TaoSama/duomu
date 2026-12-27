@@ -45,22 +45,13 @@ func (e *kbEngine) repairAuditV1Once() error {
 }
 
 func (in *kbIngest) rewriteAllPersonSummaries() error {
-	rows, err := in.engine.db.Query(`SELECT object_id, path, status FROM kb_objects WHERE kind=?`, kbKindPerson)
-	if err != nil {
-		return err
-	}
 	type personRow struct{ id, path, status string }
-	var people []personRow
-	for rows.Next() {
-		var r personRow
-		if err := rows.Scan(&r.id, &r.path, &r.status); err != nil {
-			rows.Close()
-			return err
-		}
-		people = append(people, r)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	rows, err := in.engine.db.Query(`SELECT object_id, path, status FROM kb_objects WHERE kind=?`, kbKindPerson)
+	people, err := kbCollectRows(rows, err, func(r *sql.Rows) (personRow, error) {
+		var p personRow
+		return p, r.Scan(&p.id, &p.path, &p.status)
+	})
+	if err != nil {
 		return err
 	}
 	for _, p := range people {
@@ -95,23 +86,10 @@ func (in *kbIngest) rewriteAllPersonSummaries() error {
 }
 
 func (in *kbIngest) rewriteAllItemSummaries() error {
-	rows, err := in.engine.db.Query(`SELECT i.object_id FROM kb_items i
+	ids, err := kbStringColumn(in.engine.db.Query(`SELECT i.object_id FROM kb_items i
 		JOIN kb_objects o ON o.object_id=i.object_id
-		WHERE o.status IN ('active','fading')`)
+		WHERE o.status IN ('active','fading')`))
 	if err != nil {
-		return err
-	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
 		return err
 	}
 	for _, id := range ids {

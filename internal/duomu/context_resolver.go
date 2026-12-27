@@ -611,36 +611,7 @@ func mergeLiveAndLocalInboxMsgs(c InboxConv, stored []InboxMsg, live []extproto.
 			continue
 		}
 		if i, ok := ids[m.ID]; ok {
-			storedRecalled := merged[i].View != nil && merged[i].View.Kind == "recalled"
-			incomingRecalled := m.View != nil && m.View.Kind == "recalled"
-			if !storedRecalled || incomingRecalled {
-				if m.Updated {
-					if m.View != nil {
-						merged[i].View = m.View
-					} else if m.Text != "" && merged[i].View != nil && merged[i].View.Kind == "post" {
-						merged[i].View = nil
-					}
-					if m.Text != "" {
-						merged[i].Text = m.Text
-					}
-				} else if m.View != nil && (merged[i].Ref == "" || incomingRecalled) {
-					merged[i].View = m.View
-					if m.Text != "" {
-						merged[i].Text = m.Text
-					}
-				}
-			}
-			if c.Ext == larkxID && merged[i].Ref == "" && m.SenderName != "" {
-				merged[i].SenderName = m.SenderName
-			}
-			lm := m.LarkMessage
-			if lm.ThreadID == "" && lm.RootID == "" {
-				lm.ThreadID, lm.RootID = merged[i].ThreadID, merged[i].RootID
-			}
-			merged[i].LarkMessage = lm
-			if c.Ext == larkxID && merged[i].ID != m.ID {
-				merged[i].SourceID = m.ID
-			}
+			mergeKnownInboxMsg(&merged[i], m, c.Ext)
 			continue
 		}
 		at := parseAt(m.At)

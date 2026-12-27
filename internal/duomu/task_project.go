@@ -430,7 +430,7 @@ func (s *Server) enrichTaskPanelProjects(ctx context.Context, files []*memFile) 
 		toPersist = append(toPersist, &next)
 	}
 	if len(toPersist) > 0 {
-		if err := sp.persistTaskProjectsLocked(toPersist); err != nil {
+		if err := sp.persistTaskFollowupsSilentLocked(toPersist); err != nil {
 			log.Printf("persist task project metadata: %v", err)
 		}
 	}

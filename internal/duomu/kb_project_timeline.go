@@ -359,7 +359,7 @@ func (in *kbIngest) evolveCompressedProjectsTx(ctx context.Context, tx *sql.Tx, 
 // job (including failed/done) for the same frozen snapshot hash blocks
 // re-enqueue until new evidence arrives or the user explicitly retries.
 func (in *kbIngest) scheduleProjectRefresh() error {
-	rows, err := in.engine.db.Query(`SELECT o.object_id FROM kb_objects o
+	ids, err := kbStringColumn(in.engine.db.Query(`SELECT o.object_id FROM kb_objects o
 		JOIN kb_entity_meta m ON m.object_id=o.object_id
 		WHERE o.kind='project' AND o.status IN ('active','fading') AND o.sensitive=0
 			AND m.dirty=1 AND COALESCE(m.project_status,'active') NOT IN ('ignored','merged')
@@ -368,21 +368,8 @@ func (in *kbIngest) scheduleProjectRefresh() error {
 			AND NOT EXISTS (SELECT 1 FROM kb_jobs j WHERE j.object_id=o.object_id
 				AND j.lane=? AND j.status IN ('pending','running'))
 		ORDER BY m.relevance DESC, o.updated_at DESC, o.object_id
-		LIMIT 20`, kbLaneProjectRefresh)
+		LIMIT 20`, kbLaneProjectRefresh))
 	if err != nil {
-		return err
-	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
 		return err
 	}
 	scheduled := 0

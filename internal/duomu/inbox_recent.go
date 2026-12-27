@@ -343,6 +343,47 @@ func (s *Server) repairInboxPreview(c *InboxConv, messages []extproto.Message, r
 
 var legacyInboxPreview = regexp.MustCompile(`\[卡片\]$|\[(日历|分享日程)\] [\[{]`)
 
+func clearRecalledLarkPerms(view *extproto.MessageView, lm *extproto.LarkMessage) {
+	if view != nil && view.Kind == "recalled" {
+		lm.ProfileSender = false
+		lm.CanRecall = false
+		lm.CanUrgent = false
+	}
+}
+
+func mergeKnownInboxMsg(dst *InboxMsg, m extproto.Message, ext string) {
+	storedRecalled := dst.View != nil && dst.View.Kind == "recalled"
+	incomingRecalled := m.View != nil && m.View.Kind == "recalled"
+	if !storedRecalled || incomingRecalled {
+		if m.Updated {
+			if m.View != nil {
+				dst.View = m.View
+			} else if m.Text != "" && dst.View != nil && dst.View.Kind == "post" {
+				dst.View = nil
+			}
+			if m.Text != "" {
+				dst.Text = m.Text
+			}
+		} else if m.View != nil && (dst.Ref == "" || incomingRecalled) {
+			dst.View = m.View
+			if m.Text != "" {
+				dst.Text = m.Text
+			}
+		}
+	}
+	if ext == larkxID && dst.Ref == "" && m.SenderName != "" {
+		dst.SenderName = m.SenderName
+	}
+	lm := m.LarkMessage
+	if lm.ThreadID == "" && lm.RootID == "" {
+		lm.ThreadID, lm.RootID = dst.ThreadID, dst.RootID
+	}
+	dst.LarkMessage = lm
+	if ext == larkxID && dst.ID != m.ID {
+		dst.SourceID = m.ID
+	}
+}
+
 func mergeInboxRecent(c InboxConv, stored []InboxMsg, recent []extproto.Message, outs map[string]*OutboxItem, footer string) []InboxMsg {
 	ids := make(map[string]int, len(stored))
 	for i, m := range stored {
@@ -356,42 +397,10 @@ func mergeInboxRecent(c InboxConv, stored []InboxMsg, recent []extproto.Message,
 			continue
 		}
 		if i, ok := ids[m.ID]; ok {
-			storedRecalled := stored[i].View != nil && stored[i].View.Kind == "recalled"
-			incomingRecalled := m.View != nil && m.View.Kind == "recalled"
-			if !storedRecalled || incomingRecalled {
-				if m.Updated {
-					if m.View != nil {
-						stored[i].View = m.View
-					} else if m.Text != "" && stored[i].View != nil && stored[i].View.Kind == "post" {
-						stored[i].View = nil
-					}
-					if m.Text != "" {
-						stored[i].Text = m.Text
-					}
-				} else if m.View != nil && (stored[i].Ref == "" || incomingRecalled) {
-					stored[i].View = m.View
-					if m.Text != "" {
-						stored[i].Text = m.Text
-					}
-				}
-			}
+			mergeKnownInboxMsg(&stored[i], m, c.Ext)
 			stored[i].AtMe = m.AtMe
 			stored[i].Avatar = m.SenderAvatar
-			if c.Ext == larkxID && stored[i].Ref == "" && m.SenderName != "" {
-				stored[i].SenderName = m.SenderName
-			}
-			if m.ThreadID == "" && m.RootID == "" {
-				m.ThreadID, m.RootID = stored[i].ThreadID, stored[i].RootID
-			}
-			stored[i].LarkMessage = m.LarkMessage
-			if stored[i].View != nil && stored[i].View.Kind == "recalled" {
-				stored[i].ProfileSender = false
-				stored[i].CanRecall = false
-				stored[i].CanUrgent = false
-			}
-			if c.Ext == larkxID && stored[i].ID != m.ID {
-				stored[i].SourceID = m.ID
-			}
+			clearRecalledLarkPerms(stored[i].View, &stored[i].LarkMessage)
 			continue
 		}
 		at := parseAt(m.At)
@@ -400,11 +409,7 @@ func mergeInboxRecent(c InboxConv, stored []InboxMsg, recent []extproto.Message,
 		}
 		ids[m.ID] = len(stored)
 		mine := m.Owner != nil && *m.Owner
-		if m.View != nil && m.View.Kind == "recalled" {
-			m.ProfileSender = false
-			m.CanRecall = false
-			m.CanUrgent = false
-		}
+		clearRecalledLarkPerms(m.View, &m.LarkMessage)
 		stored = append(stored, InboxMsg{ID: m.ID, Conv: c.ID, At: at, Sender: m.Sender, SenderName: m.SenderName,
 			Avatar: m.SenderAvatar, Mine: mine, AtMe: m.AtMe, Bot: mine && endsInFooter(m.Text, footer), Text: m.Text, View: m.View, LarkMessage: m.LarkMessage})
 	}

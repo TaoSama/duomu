@@ -198,15 +198,10 @@ func (store *kbObjectStore) listWithStatus(kinds []string, limit int, statuses [
 		limit = kbSearchDefaultLimit
 	}
 	q := `SELECT ` + kbObjectColumns + ` FROM kb_objects WHERE status IN (` + placeholders(len(statuses)) + `)`
-	args := make([]any, 0, len(statuses)+len(kinds)+1)
-	for _, st := range statuses {
-		args = append(args, st)
-	}
+	args := idsToAny(statuses)
 	if len(kinds) > 0 {
 		q += ` AND kind IN (` + placeholders(len(kinds)) + `)`
-		for _, k := range kinds {
-			args = append(args, k)
-		}
+		args = append(args, idsToAny(kinds)...)
 	}
 	q += ` ORDER BY updated_at DESC LIMIT ?`
 	args = append(args, limit)
@@ -249,10 +244,7 @@ func (store *kbObjectStore) statusCounts() (map[string]int, error) {
 // kindCounts counts objects of one kind restricted to the given statuses.
 func (store *kbObjectStore) kindCounts(kind string, statuses []string) (int, error) {
 	q := `SELECT count(*) FROM kb_objects WHERE kind=? AND status IN (` + placeholders(len(statuses)) + `)`
-	args := []any{kind}
-	for _, st := range statuses {
-		args = append(args, st)
-	}
+	args := append([]any{kind}, idsToAny(statuses)...)
 	var n int
 	return n, store.db.QueryRow(q, args...).Scan(&n)
 }
@@ -261,11 +253,7 @@ func (store *kbObjectStore) kindCounts(kind string, statuses []string) (int, err
 // one SQL pass, so filter chips always display true database totals.
 func (store *kbObjectStore) kindVisibleCounts(statuses []string) (map[string]int, error) {
 	q := `SELECT kind, count(*) FROM kb_objects WHERE status IN (` + placeholders(len(statuses)) + `) GROUP BY kind`
-	args := make([]any, 0, len(statuses))
-	for _, st := range statuses {
-		args = append(args, st)
-	}
-	rows, err := store.db.Query(q, args...)
+	rows, err := store.db.Query(q, idsToAny(statuses)...)
 	if err != nil {
 		return nil, err
 	}
@@ -309,15 +297,10 @@ func (store *kbObjectStore) listVisiblePage(kinds []string, query string, offset
 	}
 	statuses := []string{kbObjectActive, kbObjectFading}
 	where := `WHERE o.status IN (` + placeholders(len(statuses)) + `)`
-	args := make([]any, 0, len(statuses)+len(kinds)+6)
-	for _, st := range statuses {
-		args = append(args, st)
-	}
+	args := idsToAny(statuses)
 	if len(kinds) > 0 {
 		where += ` AND o.kind IN (` + placeholders(len(kinds)) + `)`
-		for _, k := range kinds {
-			args = append(args, k)
-		}
+		args = append(args, idsToAny(kinds)...)
 	}
 	if q := strings.TrimSpace(query); q != "" {
 		like := "%" + kbEscapeLike(strings.ToLower(q)) + "%"

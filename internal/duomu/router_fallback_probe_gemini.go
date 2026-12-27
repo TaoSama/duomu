@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -890,26 +889,9 @@ func (s *Server) probeRouterAgyOAuth(ctx context.Context, bin string, cfg agyLau
 			cmd.Dir = cfg.cwd
 		}
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return nil
-		}
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	}
-	cmd.WaitDelay = time.Second
 	var stdout, stderr cappedBuf
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	var err error
-	if err = cmd.Start(); err == nil {
-		pgid := cmd.Process.Pid
-		defer func() {
-			if pgid > 0 {
-				_ = syscall.Kill(-pgid, syscall.SIGKILL)
-			}
-		}()
-		err = cmd.Wait()
-	}
+	err := runCmdInOwnSession(cmd)
 	if ctx.Err() != nil {
 		return routerQuotaProbe{Status: probeError, Reason: "额度试探超时"}
 	}

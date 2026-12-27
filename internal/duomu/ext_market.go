@@ -436,18 +436,7 @@ func (h *extHost) purge(ctx context.Context, m *ExtManifest, machine string) err
 }
 
 func readLineConn(r io.Reader) (string, error) {
-	var b []byte
-	one := make([]byte, 1)
-	for len(b) < 4096 {
-		if _, err := r.Read(one); err != nil {
-			return "", err
-		}
-		if one[0] == '\n' {
-			return string(b), nil
-		}
-		b = append(b, one[0])
-	}
-	return "", fmt.Errorf("answer too long")
+	return readUnbufferedLine(r, 4096, "answer too long")
 }
 
 func marketPackageDirRank(dir string) int {

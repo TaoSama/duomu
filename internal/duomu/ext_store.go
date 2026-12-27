@@ -641,11 +641,7 @@ func updateInboxMsgView(db inboxMessageStore, conv, id, text string, view *extpr
 	} else if text != "" && m.View != nil && m.View.Kind == "post" {
 		m.View = nil
 	}
-	if m.View != nil && m.View.Kind == "recalled" {
-		m.ProfileSender = false
-		m.CanRecall = false
-		m.CanUrgent = false
-	}
+	clearRecalledLarkPerms(m.View, &m.LarkMessage)
 	if text != "" {
 		m.Text = text
 	}

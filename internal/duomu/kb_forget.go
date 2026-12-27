@@ -196,21 +196,8 @@ func (e *kbEngine) forgetSource(source string) (map[string]int, error) {
 	// contain this source's lines. It includes the merge primary itself: a
 	// manifest snapshots only the folded shell's rows, so forgetting the
 	// primary source never reaches it through mergeGenerationsForSource.
-	receiptObjectRows, err := db.Query(`SELECT DISTINCT object_id FROM kb_receipts WHERE source=?`, source)
+	receiptObjects, err := kbStringColumn(db.Query(`SELECT DISTINCT object_id FROM kb_receipts WHERE source=?`, source))
 	if err != nil {
-		return nil, err
-	}
-	var receiptObjects []string
-	for receiptObjectRows.Next() {
-		var id string
-		if err := receiptObjectRows.Scan(&id); err != nil {
-			receiptObjectRows.Close()
-			return nil, err
-		}
-		receiptObjects = append(receiptObjects, id)
-	}
-	receiptObjectRows.Close()
-	if err := receiptObjectRows.Err(); err != nil {
 		return nil, err
 	}
 	// Every object whose aggregate index or materialized file must be rebuilt
@@ -497,19 +484,11 @@ func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error
 	}
 
 	docRows, err := db.Query(`SELECT doc_id,route_json FROM search_docs WHERE json_extract(route_json, '$.id')=?`, mergedID)
-	if err != nil {
-		return "", err
-	}
-	for docRows.Next() {
+	manifest.SearchDocs, err = kbCollectRows(docRows, err, func(r *sql.Rows) (kbSearchRoute, error) {
 		var d kbSearchRoute
-		if err := docRows.Scan(&d.DocID, &d.RouteJSON); err != nil {
-			docRows.Close()
-			return "", err
-		}
-		manifest.SearchDocs = append(manifest.SearchDocs, d)
-	}
-	docRows.Close()
-	if err := docRows.Err(); err != nil {
+		return d, r.Scan(&d.DocID, &d.RouteJSON)
+	})
+	if err != nil {
 		return "", err
 	}
 
@@ -585,19 +564,11 @@ func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error
 			return "", err
 		}
 		logRows, err := tx.Query(`SELECT log_id FROM kb_project_log WHERE project_id=? ORDER BY log_id`, mergedID)
-		if err != nil {
-			return "", err
-		}
-		for logRows.Next() {
+		manifest.MovedLogIDs, err = kbCollectRows(logRows, err, func(r *sql.Rows) (int64, error) {
 			var id int64
-			if err := logRows.Scan(&id); err != nil {
-				logRows.Close()
-				return "", err
-			}
-			manifest.MovedLogIDs = append(manifest.MovedLogIDs, id)
-		}
-		logRows.Close()
-		if err := logRows.Err(); err != nil {
+			return id, r.Scan(&id)
+		})
+		if err != nil {
 			return "", err
 		}
 		if _, err := tx.Exec(`UPDATE kb_project_log SET project_id=? WHERE project_id=?`, primaryID, mergedID); err != nil {
@@ -672,21 +643,8 @@ func (e *kbEngine) unmerge(mergeID string) error {
 	// still-merged sibling on primary instead of moving them away.
 	siblingLinks := map[string]bool{}
 	siblingProv := map[string]bool{}
-	otherRows, err := db.Query(`SELECT manifest_path FROM kb_merges WHERE primary_id=? AND split=0 AND merge_id<>?`, primaryID, mergeID)
+	otherPaths, err := kbStringColumn(db.Query(`SELECT manifest_path FROM kb_merges WHERE primary_id=? AND split=0 AND merge_id<>?`, primaryID, mergeID))
 	if err != nil {
-		return err
-	}
-	var otherPaths []string
-	for otherRows.Next() {
-		var p string
-		if err := otherRows.Scan(&p); err != nil {
-			otherRows.Close()
-			return err
-		}
-		otherPaths = append(otherPaths, p)
-	}
-	otherRows.Close()
-	if err := otherRows.Err(); err != nil {
 		return err
 	}
 	for _, p := range otherPaths {

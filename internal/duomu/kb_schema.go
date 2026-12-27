@@ -437,43 +437,43 @@ func kbTableExists(db *sql.DB, name string) (bool, error) {
 	return err == nil, err
 }
 
+func kbCollectRows[T any](rows *sql.Rows, err error, scan func(*sql.Rows) (T, error)) ([]T, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []T
+	for rows.Next() {
+		v, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func kbStringColumn(rows *sql.Rows, err error) ([]string, error) {
+	return kbCollectRows(rows, err, func(r *sql.Rows) (string, error) {
+		var s string
+		return s, r.Scan(&s)
+	})
+}
+
 // hasLegacyJobsDedupeIndex reports whether kb_jobs still carries the original
 // UNIQUE(dedupe_key) constraint. It inspects each unique index's columns so
 // the job_id PRIMARY KEY autoindex cannot be mistaken for that constraint.
 func hasLegacyJobsDedupeIndex(db *sql.DB) (bool, error) {
-	rows, err := db.Query(`SELECT name FROM pragma_index_list('kb_jobs') WHERE origin='u'`)
+	names, err := kbStringColumn(db.Query(`SELECT name FROM pragma_index_list('kb_jobs') WHERE origin='u'`))
 	if err != nil {
 		return false, err
 	}
-	var names []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			rows.Close()
-			return false, err
-		}
-		names = append(names, name)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return false, err
-	}
 	for _, name := range names {
-		colRows, err := db.Query(`SELECT name FROM pragma_index_info('` + name + `')`)
+		cols, err := kbStringColumn(db.Query(`SELECT name FROM pragma_index_info('` + name + `')`))
 		if err != nil {
-			return false, err
-		}
-		var cols []string
-		for colRows.Next() {
-			var col string
-			if err := colRows.Scan(&col); err != nil {
-				colRows.Close()
-				return false, err
-			}
-			cols = append(cols, col)
-		}
-		colRows.Close()
-		if err := colRows.Err(); err != nil {
 			return false, err
 		}
 		if len(cols) == 1 && cols[0] == "dedupe_key" {

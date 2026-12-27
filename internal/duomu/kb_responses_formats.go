@@ -1,18 +1,26 @@
 package duomu
 
+import "fmt"
+
 type kbResponsesOutput struct {
 	schema    string
 	maxTokens int
 }
 
+func kbStrictOutput(name string, maxTokens int, innerSchema string) kbResponsesOutput {
+	return kbResponsesOutput{
+		maxTokens: maxTokens,
+		schema: fmt.Sprintf(`{
+  "type": "json_schema", "name": %q, "strict": true,
+  "schema": %s
+}`, name, innerSchema),
+	}
+}
+
 // Responses counts reasoning tokens against the same cap as visible output.
 // Topic points and project candidates are bounded collections. Project
 // rewrites also need room for a long Markdown summary.
-var kbTopicResponsesOutput = kbResponsesOutput{
-	maxTokens: 4096,
-	schema: `{
-  "type": "json_schema", "name": "knowledge_base_topic_points", "strict": true,
-  "schema": {
+var kbTopicResponsesOutput = kbStrictOutput("knowledge_base_topic_points", 4096, `{
     "type": "object", "additionalProperties": false, "required": ["points"],
     "properties": {
       "points": {
@@ -31,15 +39,9 @@ var kbTopicResponsesOutput = kbResponsesOutput{
         }
       }
     }
-  }
-}`,
-}
+  }`)
 
-var kbProjectDiscoveryResponsesOutput = kbResponsesOutput{
-	maxTokens: 4096,
-	schema: `{
-  "type": "json_schema", "name": "knowledge_base_project_candidates", "strict": true,
-  "schema": {
+var kbProjectDiscoveryResponsesOutput = kbStrictOutput("knowledge_base_project_candidates", 4096, `{
     "type": "object", "additionalProperties": false, "required": ["projects"],
     "properties": {
       "projects": {
@@ -55,15 +57,9 @@ var kbProjectDiscoveryResponsesOutput = kbResponsesOutput{
         }
       }
     }
-  }
-}`,
-}
+  }`)
 
-var kbProjectRewriteResponsesOutput = kbResponsesOutput{
-	maxTokens: 6144,
-	schema: `{
-  "type": "json_schema", "name": "knowledge_base_project_summary", "strict": true,
-  "schema": {
+var kbProjectRewriteResponsesOutput = kbStrictOutput("knowledge_base_project_summary", 6144, `{
     "type": "object", "additionalProperties": false,
     "required": ["summary", "one_line", "goal", "kind", "status", "importance", "relevance", "tags", "keywords"],
     "properties": {
@@ -77,15 +73,9 @@ var kbProjectRewriteResponsesOutput = kbResponsesOutput{
       "tags": {"type": "array", "items": {"type": "string"}},
       "keywords": {"type": "array", "items": {"type": "string"}}
     }
-  }
-}`,
-}
+  }`)
 
-var kbTopicMergeResponsesOutput = kbResponsesOutput{
-	maxTokens: 12000,
-	schema: `{
-  "type": "json_schema", "name": "knowledge_base_topic_merge", "strict": true,
-  "schema": {
+var kbTopicMergeResponsesOutput = kbStrictOutput("knowledge_base_topic_merge", 12000, `{
     "type": "object", "additionalProperties": false,
     "required": ["note", "ops"],
     "properties": {
@@ -107,15 +97,9 @@ var kbTopicMergeResponsesOutput = kbResponsesOutput{
         }
       }
     }
-  }
-}`,
-}
+  }`)
 
-var kbDedupeResponsesOutput = kbResponsesOutput{
-	maxTokens: 1024,
-	schema: `{
-  "type": "json_schema", "name": "knowledge_base_project_dedupe", "strict": true,
-  "schema": {
+var kbDedupeResponsesOutput = kbStrictOutput("knowledge_base_project_dedupe", 1024, `{
     "type": "object", "additionalProperties": false,
     "required": ["same", "sure", "keep", "reason"],
     "properties": {
@@ -124,15 +108,9 @@ var kbDedupeResponsesOutput = kbResponsesOutput{
       "keep": {"type": "string", "enum": ["A", "B", ""]},
       "reason": {"type": "string"}
     }
-  }
-}`,
-}
+  }`)
 
-var kbItemsResponsesOutput = kbResponsesOutput{
-	maxTokens: 6000,
-	schema: `{
-  "type": "json_schema", "name": "knowledge_base_item_tags", "strict": true,
-  "schema": {
+var kbItemsResponsesOutput = kbStrictOutput("knowledge_base_item_tags", 6000, `{
     "type": "object", "additionalProperties": false,
     "required": ["items"],
     "properties": {
@@ -152,6 +130,4 @@ var kbItemsResponsesOutput = kbResponsesOutput{
         }
       }
     }
-  }
-}`,
-}
+  }`)

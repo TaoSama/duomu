@@ -266,17 +266,10 @@ func (s *Server) kbMapTopicsQuery(where string, whereArgs ...any) ([]kbMapTopic,
 	if len(mergedPoints) > 0 {
 		liveSources := map[string]kbMapLink{}
 		const chunkSize = 500
-		for start := 0; start < len(srcIDs); start += chunkSize {
-			end := min(start+chunkSize, len(srcIDs))
-			chunk := srcIDs[start:end]
-			placeholders := strings.Repeat(",?", len(chunk))[1:]
-			qArgs := make([]any, 0, len(chunk)+2)
-			for _, id := range chunk {
-				qArgs = append(qArgs, id)
-			}
-			qArgs = append(qArgs, kbObjectActive, kbObjectFading)
+		for chunk := range slices.Chunk(srcIDs, chunkSize) {
+			qArgs := idsToAny(chunk, kbObjectActive, kbObjectFading)
 			srcRows, err := db.Query(`SELECT object_id, kind, title FROM kb_objects
-				WHERE object_id IN (`+placeholders+`) AND status IN (?,?) AND sensitive=0 AND (expire_at=0 OR expire_at>unixepoch())`, qArgs...)
+				WHERE object_id IN (`+placeholders(len(chunk))+`) AND status IN (?,?) AND sensitive=0 AND (expire_at=0 OR expire_at>unixepoch())`, qArgs...)
 			if err != nil {
 				return nil, err
 			}

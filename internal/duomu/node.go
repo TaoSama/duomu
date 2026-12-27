@@ -492,12 +492,12 @@ func openNodeTunnel(req *http.Request, upgrade string) (*bufConn, error) {
 	return &bufConn{Conn: conn, r: br}, nil
 }
 
-// readLine reads one "\n"-terminated header without buffering past it.
-func readLine(c net.Conn) (string, error) {
+// readUnbufferedLine reads one "\n"-terminated line without buffering past it.
+func readUnbufferedLine(r io.Reader, limit int, tooLongMsg string) (string, error) {
 	var b []byte
 	one := make([]byte, 1)
-	for len(b) < 32 {
-		if _, err := c.Read(one); err != nil {
+	for len(b) < limit {
+		if _, err := r.Read(one); err != nil {
 			return "", err
 		}
 		if one[0] == '\n' {
@@ -505,7 +505,12 @@ func readLine(c net.Conn) (string, error) {
 		}
 		b = append(b, one[0])
 	}
-	return "", errors.New("header too long")
+	return "", errors.New(tooLongMsg)
+}
+
+// readLine reads one "\n"-terminated header without buffering past it.
+func readLine(c net.Conn) (string, error) {
+	return readUnbufferedLine(c, 32, "header too long")
 }
 
 // chanListener hands tunnel streams to an http.Server.

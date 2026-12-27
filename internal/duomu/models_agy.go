@@ -18,6 +18,27 @@ import (
 	"time"
 )
 
+func runCmdInOwnSession(cmd *exec.Cmd) error {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	cmd.WaitDelay = time.Second
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	pgid := cmd.Process.Pid
+	defer func() {
+		if pgid > 0 {
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		}
+	}()
+	return cmd.Wait()
+}
+
 const (
 	modelErrNotInstalled  = "not_installed"
 	modelErrAuthRequired  = "auth_required"
@@ -108,26 +129,9 @@ func probeAgyVariants(ctx context.Context, home string, aliasFallback func() map
 	}
 	env := buildAgyProbeEnv(ctx, runtime.GOOS, home, asideEnv(os.Environ()), nil, aliasFallback)
 	cmd.Env = setEnvKV(env, "AGY_CLI_DISABLE_AUTO_UPDATE", "1")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return nil
-		}
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	}
-	cmd.WaitDelay = time.Second
 	var stdout, stderr cappedBuf
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	var err error
-	if err = cmd.Start(); err == nil {
-		pgid := cmd.Process.Pid
-		defer func() {
-			if pgid > 0 {
-				_ = syscall.Kill(-pgid, syscall.SIGKILL)
-			}
-		}()
-		err = cmd.Wait()
-	}
+	err := runCmdInOwnSession(cmd)
 	outStr := stdout.String()
 	if err != nil {
 		code := classifyAgyModelsFailure(ctx, outStr, stderr.String(), err)
