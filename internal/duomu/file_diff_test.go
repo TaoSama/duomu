@@ -1604,4 +1604,120 @@ func TestFileDiffLargeDirectoryAndHeadOnlyGitlink(t *testing.T) {
 	if res := callFileDiff(t, s, headModFile); res.Status != "not_repo" {
 		t.Fatalf("HEAD-only ancestor gitlink must return not_repo, got %+v", res)
 	}
+
+	// 6. HEAD ancestor is a 120000 symlink, replaced on disk by a real directory:
+	// while the symlink remains at index stage 0 -> not_repo; once replaced/removed
+	// from the index, fileDiffCheckHeadTree preserves existing non-gitlink semantics.
+	if err := os.Symlink("large", filepath.Join(repo, "symdir")); err != nil {
+		t.Fatal(err)
+	}
+	runDiffTestGit(t, repo, "add", "symdir")
+	runDiffTestGit(t, repo, "commit", "-qm", "add ancestor symlink")
+	if err := os.Remove(filepath.Join(repo, "symdir")); err != nil {
+		t.Fatal(err)
+	}
+	symChild := filepath.Join(repo, "symdir", "sub", "inside.txt")
+	writeDiffTestFile(t, symChild, []byte("real directory replacement\n"))
+	if res := callFileDiff(t, s, symChild); res.Status != "not_repo" {
+		t.Fatalf("HEAD+index ancestor symlink replaced on disk = %+v, want not_repo", res)
+	}
+	runDiffTestGit(t, repo, "rm", "--cached", "-q", "symdir")
+	symUntracked := callFileDiff(t, s, symChild)
+	if symUntracked.Status != "untracked" || symUntracked.RelPath != "symdir/sub/inside.txt" || symUntracked.Added != 1 || symUntracked.Removed != 0 {
+		t.Fatalf("HEAD-only ancestor symlink replaced by real dir (untracked) = %+v", symUntracked)
+	}
+	runDiffTestGit(t, repo, "add", "symdir/sub/inside.txt")
+	symStaged := callFileDiff(t, s, symChild)
+	if symStaged.Status != "modified" || symStaged.Base != "HEAD" || symStaged.RelPath != "symdir/sub/inside.txt" || symStaged.Added != 1 || symStaged.Removed != 0 {
+		t.Fatalf("HEAD-only ancestor symlink replaced by real dir (staged) = %+v", symStaged)
+	}
+	if !strings.Contains(symStaged.Patch, "--- /dev/null\n+++ b/symdir/sub/inside.txt\n") {
+		t.Fatalf("unexpected HEAD-only ancestor symlink staged patch:\n%s", symStaged.Patch)
+	}
+}
+
+func TestFileDiffHeadTreePinnedImmutableOID(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initTestRepo(t, repo)
+
+	// Base commit needed to have a valid target OID for the 160000 gitlink.
+	writeDiffTestFile(t, filepath.Join(repo, "README.md"), []byte("init\n"))
+	runDiffTestGit(t, repo, "add", ".")
+	runDiffTestGit(t, repo, "commit", "-qm", "base")
+	baseOID := runDiffTestGit(t, repo, "rev-parse", "HEAD")
+
+	// Commit A: submod is a 160000 gitlink (stable not_repo for submod/file.txt).
+	runDiffTestGit(t, repo, "update-index", "--add", "--cacheinfo", "160000,"+baseOID+",submod")
+	runDiffTestGit(t, repo, "commit", "-qm", "commit A gitlink")
+	commitA := runDiffTestGit(t, repo, "rev-parse", "HEAD")
+
+	// Commit B: submod/file.txt is a normal tracked blob (stable clean).
+	runDiffTestGit(t, repo, "rm", "--cached", "-q", "submod")
+	target := filepath.Join(repo, "submod", "file.txt")
+	writeDiffTestFile(t, target, []byte("hello from B\n"))
+	runDiffTestGit(t, repo, "add", "submod/file.txt")
+	runDiffTestGit(t, repo, "commit", "-qm", "commit B normal file")
+	commitB := runDiffTestGit(t, repo, "rev-parse", "HEAD")
+
+	s := &Server{home: home}
+	defer func() {
+		fileDiffGitCapMu.Lock()
+		fileDiffHeadTreeHook = nil
+		fileDiffGitCapMu.Unlock()
+	}()
+
+	// Case 1: HEAD starts at Commit A (gitlink), index & worktree have Commit B's
+	// file. Move HEAD from A -> B right between the target ls-tree and ancestor
+	// ls-tree calls. All HEAD queries must stay pinned to Commit A -> not_repo
+	// (never a mixed modified /dev/null patch).
+	runDiffTestGit(t, repo, "update-ref", "HEAD", commitA)
+	movedAtoB := false
+	fileDiffGitCapMu.Lock()
+	fileDiffHeadTreeHook = func(_ context.Context, qTarget string) {
+		if qTarget == "submod" && !movedAtoB {
+			movedAtoB = true
+			runDiffTestGit(t, repo, "update-ref", "HEAD", commitB)
+		}
+	}
+	fileDiffGitCapMu.Unlock()
+
+	resA := callFileDiff(t, s, target)
+	if !movedAtoB {
+		t.Fatal("expected head-tree hook to fire between target and ancestor ls-tree")
+	}
+	if resA.Status != "not_repo" {
+		t.Fatalf("HEAD moved A->B between ls-tree calls = %+v, want not_repo (pinned to A)", resA)
+	}
+
+	// Now HEAD is Commit B; without interference, the file is stably clean.
+	fileDiffGitCapMu.Lock()
+	fileDiffHeadTreeHook = nil
+	fileDiffGitCapMu.Unlock()
+	if cleanB := callFileDiff(t, s, target); cleanB.Status != "clean" || cleanB.Base != "HEAD" || cleanB.RelPath != "submod/file.txt" {
+		t.Fatalf("stable commit B = %+v, want clean", cleanB)
+	}
+
+	// Case 2: HEAD starts at Commit B, then moves B -> A after fileDiffResolveHead
+	// and before the target ls-tree. All HEAD queries must stay pinned to Commit B -> clean.
+	movedBtoA := false
+	fileDiffGitCapMu.Lock()
+	fileDiffHeadTreeHook = func(_ context.Context, qTarget string) {
+		if qTarget == "submod/file.txt" && !movedBtoA {
+			movedBtoA = true
+			runDiffTestGit(t, repo, "update-ref", "HEAD", commitA)
+		}
+	}
+	fileDiffGitCapMu.Unlock()
+
+	resB := callFileDiff(t, s, target)
+	if !movedBtoA {
+		t.Fatal("expected head-tree hook to fire before target ls-tree")
+	}
+	if resB.Status != "clean" || resB.Base != "HEAD" || resB.RelPath != "submod/file.txt" {
+		t.Fatalf("HEAD moved B->A after resolve = %+v, want clean (pinned to B)", resB)
+	}
 }

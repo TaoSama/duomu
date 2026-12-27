@@ -70,6 +70,7 @@ var (
 	fileDiffAfterOpenHook   func(ctx context.Context, canonicalPath string)
 	fileDiffMetaHook        func(ctx context.Context, canonicalPath string)
 	fileDiffIgnoreReadHook  func(ctx context.Context, name string, r io.Reader, limit int) error
+	fileDiffHeadTreeHook    func(ctx context.Context, target string)
 )
 
 func fileDiffGetReadHook() func(ctx context.Context, path string, f *os.File, limit int) ([]byte, error) {
@@ -94,6 +95,12 @@ func fileDiffGetIgnoreReadHook() func(ctx context.Context, name string, r io.Rea
 	fileDiffGitCapMu.Lock()
 	defer fileDiffGitCapMu.Unlock()
 	return fileDiffIgnoreReadHook
+}
+
+func fileDiffGetHeadTreeHook() func(ctx context.Context, target string) {
+	fileDiffGitCapMu.Lock()
+	defer fileDiffGitCapMu.Unlock()
+	return fileDiffHeadTreeHook
 }
 
 func fileDiffResetGitCapCache() {
@@ -385,8 +392,9 @@ func (s *Server) computeFileDiff(ctx context.Context, rawPath string) fileDiffRe
 	}
 
 	// Step C.2: resolve HEAD state FIRST so unborn repos skip all HEAD queries
-	// cleanly instead of aborting on ls-tree HEAD exit 128.
-	hasHead, ok := fileDiffResolveHead(ctx, repo.realToplevel)
+	// cleanly instead of aborting on ls-tree HEAD exit 128, and pin all
+	// subsequent HEAD tree lookups to one immutable commit OID.
+	headCommitOID, ok := fileDiffResolveHead(ctx, repo.realToplevel)
 	if !ok {
 		return notRepo
 	}
@@ -402,8 +410,8 @@ func (s *Server) computeFileDiff(ctx context.Context, rawPath string) fileDiffRe
 	// Step C.4: HEAD entry & ancestor gitlink checks (only when HEAD exists).
 	var inHead bool
 	var headOID string
-	if hasHead {
-		inHead, headOID, ok = fileDiffCheckHeadTree(ctx, repo.realToplevel, rel, ancestors)
+	if headCommitOID != "" {
+		inHead, headOID, ok = fileDiffCheckHeadTree(ctx, repo.realToplevel, headCommitOID, rel, ancestors)
 		if !ok {
 			return notRepo
 		}
@@ -1207,30 +1215,48 @@ func fileDiffCheckEOLPolicy(ctx context.Context, toplevel string, attrs fileDiff
 	return fileDiffEOLPolicy{}, nil
 }
 
-// fileDiffResolveHead distinguishes a valid commit HEAD from a genuine unborn
-// HEAD (fresh git init with zero commits). Any unexpected git error fails closed.
-func fileDiffResolveHead(ctx context.Context, toplevel string) (hasHead bool, ok bool) {
-	out, code, err := fileDiffGit(ctx, toplevel, 4096, "rev-parse", "--verify", "-q", "HEAD")
-	if err == nil && code == 0 && strings.TrimSpace(string(out)) != "" {
-		return true, true
+func fileDiffIsHexOID(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+// fileDiffResolveHead resolves HEAD to an immutable commit OID, distinguishing
+// a valid commit HEAD from a genuine unborn HEAD (fresh git init with zero
+// commits, returned as "", true). Any unexpected git error fails closed.
+func fileDiffResolveHead(ctx context.Context, toplevel string) (headCommitOID string, ok bool) {
+	out, code, err := fileDiffGit(ctx, toplevel, 4096, "rev-parse", "--verify", "-q", "HEAD^{commit}")
+	if err == nil && code == 0 {
+		oid := strings.TrimSpace(string(out))
+		if fileDiffIsHexOID(oid) {
+			return oid, true
+		}
+		return "", false
 	}
 	if code != 1 {
-		return false, false
+		return "", false
 	}
 	symOut, symCode, symErr := fileDiffGit(ctx, toplevel, 4096, "symbolic-ref", "-q", "HEAD")
 	if symErr != nil || symCode != 0 {
-		return false, false
+		return "", false
 	}
 	ref := strings.TrimSpace(string(symOut))
 	if ref == "" {
-		return false, false
+		return "", false
 	}
 	// Confirm the symbolic ref target genuinely does not exist yet (unborn).
 	_, refCode, _ := fileDiffGit(ctx, toplevel, 4096, "show-ref", "--verify", "-q", ref)
 	if refCode == 1 {
-		return false, true
+		return "", true
 	}
-	return false, false
+	return "", false
 }
 
 func fileDiffAncestors(parts []string) []string {
@@ -1321,8 +1347,14 @@ func fileDiffCheckIndex(ctx context.Context, toplevel, rel string, ancestors []s
 	return inIndex, true
 }
 
-func fileDiffHeadTreeEntry(ctx context.Context, toplevel, target string) (found bool, mode, objType, oid string, ok bool) {
-	out, code, err := fileDiffGit(ctx, toplevel, 64<<10, "--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", target)
+func fileDiffHeadTreeEntry(ctx context.Context, toplevel, headCommitOID, target string) (found bool, mode, objType, oid string, ok bool) {
+	if hook := fileDiffGetHeadTreeHook(); hook != nil {
+		hook(ctx, target)
+		if ctx.Err() != nil {
+			return false, "", "", "", false
+		}
+	}
+	out, code, err := fileDiffGit(ctx, toplevel, 64<<10, "--literal-pathspecs", "ls-tree", "-z", headCommitOID, "--", target)
 	if err != nil || code != 0 {
 		return false, "", "", "", false
 	}
@@ -1347,12 +1379,13 @@ func fileDiffHeadTreeEntry(ctx context.Context, toplevel, target string) (found 
 	return true, fields[0], fields[1], fields[2], true
 }
 
-func fileDiffCheckHeadTree(ctx context.Context, toplevel, rel string, ancestors []string) (inHead bool, oid string, ok bool) {
-	// Query rel alone first so Git never descends into ancestor trees and
-	// enumerates sibling entries (which overflows the 64 KiB output cap on
-	// large directories). A valid blob at rel in HEAD already proves every
-	// ancestor in HEAD is a 040000 tree, not a 160000 gitlink.
-	found, mode, objType, objOID, ok := fileDiffHeadTreeEntry(ctx, toplevel, rel)
+func fileDiffCheckHeadTree(ctx context.Context, toplevel, headCommitOID, rel string, ancestors []string) (inHead bool, oid string, ok bool) {
+	// Query rel alone first against the pinned immutable commit OID so Git never
+	// descends into ancestor trees and enumerates sibling entries (which
+	// overflows the 64 KiB output cap on large directories), and concurrent HEAD
+	// updates cannot mix entries across commits. A valid blob at rel already
+	// proves every ancestor in that tree is a 040000 tree, not a 160000 gitlink.
+	found, mode, objType, objOID, ok := fileDiffHeadTreeEntry(ctx, toplevel, headCommitOID, rel)
 	if !ok {
 		return false, "", false
 	}
@@ -1363,7 +1396,7 @@ func fileDiffCheckHeadTree(ctx context.Context, toplevel, rel string, ancestors 
 		return true, objOID, true
 	}
 	for _, anc := range ancestors {
-		ancFound, ancMode, ancType, _, ancOK := fileDiffHeadTreeEntry(ctx, toplevel, anc)
+		ancFound, ancMode, ancType, _, ancOK := fileDiffHeadTreeEntry(ctx, toplevel, headCommitOID, anc)
 		if !ancOK {
 			return false, "", false
 		}
