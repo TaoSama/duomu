@@ -1029,4 +1029,221 @@ func TestRemoteSyncStalePullDoesNotOverwriteFreshGeminiRules(t *testing.T) {
 	if reconstructed != string(wantRouter) {
 		t.Fatalf("reconstructed node Gemini rules (%dB) != ask-before-tool ROUTER.md (%dB)", len(reconstructed), len(wantRouter))
 	}
+
+	t.Run("node clock 5s ahead never overwrites hub across two sync rounds", func(t *testing.T) {
+		postStarted := make(chan struct{}, 1)
+		releasePost := make(chan struct{})
+		var pauseNextPost atomic.Bool
+		sp, hubDir, nodeDir := remoteRigWith(t, func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost && r.URL.Path == "/api/router/files" && pauseNextPost.CompareAndSwap(true, false) {
+					postStarted <- struct{}{}
+					<-releasePost
+				}
+				next.ServeHTTP(w, r)
+			})
+		})
+
+		// Initial sync with bypass mode so both Hub and Node hold identical v1 rules.
+		if err := sp.syncRouter(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if err := sp.writeRouterFiles(); err != nil {
+			t.Fatal(err)
+		}
+		if err := sp.syncRouter(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		bypassPart2 := readTestFile(t, nodeDir, ".agents/rules/router-part2.md")
+
+		// Simulate node clock running 5 seconds ahead of Hub with stale/edited Gemini files.
+		skewed := time.Now().Add(5 * time.Second)
+		const staleNodeGemini = "# Skewed Stale Node GEMINI\n"
+		writeTestFile(t, nodeDir, "GEMINI.md", []byte(staleNodeGemini))
+		if err := os.Chtimes(filepath.Join(nodeDir, "GEMINI.md"), skewed, skewed); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(filepath.Join(nodeDir, ".agents", "rules", "router-part2.md"), skewed, skewed); err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, hubDir, "memory/notes/skew-trigger.md", []byte("skew trigger\n"))
+
+		pauseNextPost.Store(true)
+		syncDone := make(chan error, 1)
+		go func() {
+			syncDone <- sp.syncRouter(context.Background())
+		}()
+
+		<-postStarted
+		sp.mu.Lock()
+		sp.st.Settings.AskPermissions = true
+		sp.mu.Unlock()
+		if err := sp.writeRouterFiles(); err != nil {
+			close(releasePost)
+			t.Fatal(err)
+		}
+		wantRouter := readTestFile(t, hubDir, "ROUTER.md")
+		wantGemini := readTestFile(t, hubDir, "GEMINI.md")
+		wantPart2 := readTestFile(t, hubDir, ".agents/rules/router-part2.md")
+
+		close(releasePost)
+		if err := <-syncDone; err != nil {
+			t.Fatalf("first sync failed: %v", err)
+		}
+
+		// Re-skew node files +5s with stale bypass content before round 2 to prove
+		// node clock skew cannot win on the follow-up sync either.
+		skewed2 := time.Now().Add(5 * time.Second)
+		writeTestFile(t, nodeDir, "GEMINI.md", []byte(staleNodeGemini))
+		writeTestFile(t, nodeDir, ".agents/rules/router-part2.md", bypassPart2)
+		if err := os.Chtimes(filepath.Join(nodeDir, "GEMINI.md"), skewed2, skewed2); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(filepath.Join(nodeDir, ".agents", "rules", "router-part2.md"), skewed2, skewed2); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := sp.syncRouter(context.Background()); err != nil {
+			t.Fatalf("second sync failed: %v", err)
+		}
+		if got := readTestFile(t, hubDir, "GEMINI.md"); !bytes.Equal(got, wantGemini) {
+			t.Fatalf("hub GEMINI.md overwritten by skewed node: got %dB, want %dB", len(got), len(wantGemini))
+		}
+		if got := readTestFile(t, hubDir, ".agents/rules/router-part2.md"); !bytes.Equal(got, wantPart2) {
+			t.Fatalf("hub router-part2.md overwritten by skewed node: got %dB, want %dB", len(got), len(wantPart2))
+		}
+		nodeMain := readTestFile(t, nodeDir, "GEMINI.md")
+		nodePart2 := readTestFile(t, nodeDir, ".agents/rules/router-part2.md")
+		if !bytes.Equal(nodeMain, wantGemini) || !bytes.Equal(nodePart2, wantPart2) {
+			t.Fatalf("node did not converge to hub ask-before-tool Gemini group on round 2")
+		}
+		reconstructed := string(nodeMain) + strings.TrimPrefix(string(nodePart2), geminiRuleHeader)
+		if reconstructed != string(wantRouter) {
+			t.Fatalf("reconstructed node Gemini rules (%dB) != ask-before-tool ROUTER.md (%dB)", len(reconstructed), len(wantRouter))
+		}
+	})
+
+	t.Run("unmanaged remote router-part2 returns explicit conflict and preserves node files", func(t *testing.T) {
+		sp, hubDir, nodeDir := remoteRig(t)
+		const prevNodeMain = "# Existing Node GEMINI\n"
+		const customPart2 = "---\ntrigger: always_on\n---\n# User-owned part2\n"
+		writeTestFile(t, hubDir, "GEMINI.md", []byte(prevNodeMain))
+		if err := sp.syncRouter(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, nodeDir, ".agents/rules/router-part2.md", []byte(customPart2))
+		if err := sp.writeRouterFiles(); err != nil {
+			t.Fatal(err)
+		}
+		if err := sp.syncRouter(context.Background()); err == nil {
+			t.Fatal("expected explicit conflict error when remote router-part2.md is unmanaged")
+		}
+		if got := string(readTestFile(t, nodeDir, "GEMINI.md")); got != prevNodeMain {
+			t.Fatalf("node GEMINI.md changed despite unmanaged part2 conflict: got=%q", got)
+		}
+		if got := string(readTestFile(t, nodeDir, ".agents/rules/router-part2.md")); got != customPart2 {
+			t.Fatalf("node unmanaged router-part2.md was modified: got=%q", got)
+		}
+	})
+}
+
+func TestRemoteSyncOversizedGeminiGroupRejected(t *testing.T) {
+	t.Run("oversized node GEMINI.md fails sync and never installs partial part2", func(t *testing.T) {
+		sp, _, nodeDir := remoteRig(t)
+		if err := sp.syncRouter(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		big := bytes.Repeat([]byte("x"), maxRouterFile+1)
+		writeTestFile(t, nodeDir, "GEMINI.md", big)
+		if err := sp.writeRouterFiles(); err != nil {
+			t.Fatal(err)
+		}
+		if err := sp.syncRouter(context.Background()); err == nil {
+			t.Fatal("expected sync error when node GEMINI.md exceeds mirror limit")
+		}
+		if got := readTestFile(t, nodeDir, "GEMINI.md"); !bytes.Equal(got, big) {
+			t.Fatalf("node oversized GEMINI.md was modified: len=%d want=%d", len(got), len(big))
+		}
+		if _, err := os.Stat(filepath.Join(nodeDir, ".agents", "rules", "router-part2.md")); !os.IsNotExist(err) {
+			t.Fatalf("partial router-part2.md was installed despite oversized GEMINI.md: err=%v", err)
+		}
+	})
+
+	t.Run("oversized node GEMINI.md blocks remote agy router launch", func(t *testing.T) {
+		sp, f, _, nodeDir := remoteLaunchRig(t)
+		fullState(t, sp)
+		sp.st.Settings.RouterKind = "agy"
+		sp.s.herdr.remote["mac"].Agents = []string{"agy"}
+		binCache.Store("agy", "/usr/bin/true")
+		t.Cleanup(func() { binCache.Delete("agy") })
+
+		big := bytes.Repeat([]byte("x"), maxRouterFile+1)
+		writeTestFile(t, nodeDir, "GEMINI.md", big)
+
+		launchRouter(t, sp)
+		if f.count("agent.start") != 0 {
+			t.Fatalf("agy router should not launch when node GEMINI.md is oversized, got %d starts", f.count("agent.start"))
+		}
+		if got := readTestFile(t, nodeDir, "GEMINI.md"); !bytes.Equal(got, big) {
+			t.Fatalf("node oversized GEMINI.md changed during blocked launch: len=%d", len(got))
+		}
+		if _, err := os.Stat(filepath.Join(nodeDir, ".agents", "rules", "router-part2.md")); !os.IsNotExist(err) {
+			t.Fatalf("partial router-part2.md was installed during blocked launch: err=%v", err)
+		}
+	})
+
+	t.Run("oversized node router-part2.md fails sync and preserves node GEMINI.md", func(t *testing.T) {
+		sp, hubDir, nodeDir := remoteRig(t)
+		if err := sp.syncRouter(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if err := sp.writeRouterFiles(); err != nil {
+			t.Fatal(err)
+		}
+		if err := sp.syncRouter(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		prevNodeMain := readTestFile(t, nodeDir, "GEMINI.md")
+		bigPart2 := append([]byte(geminiRuleHeader), bytes.Repeat([]byte("y"), maxRouterFile+1)...)
+		writeTestFile(t, nodeDir, ".agents/rules/router-part2.md", bigPart2)
+
+		// Update Hub GEMINI group so sync would otherwise push a new GEMINI.md.
+		if err := writeGeminiRouterFiles(hubDir, "# Short v2 GEMINI\n"); err != nil {
+			t.Fatal(err)
+		}
+		if err := sp.syncRouter(context.Background()); err == nil {
+			t.Fatal("expected sync error when node router-part2.md exceeds mirror limit")
+		}
+		if got := readTestFile(t, nodeDir, "GEMINI.md"); !bytes.Equal(got, prevNodeMain) {
+			t.Fatalf("node GEMINI.md changed despite oversized router-part2.md: len=%d want=%d", len(got), len(prevNodeMain))
+		}
+		if got := readTestFile(t, nodeDir, ".agents/rules/router-part2.md"); !bytes.Equal(got, bigPart2) {
+			t.Fatalf("node oversized router-part2.md changed: len=%d", len(got))
+		}
+	})
+
+	t.Run("claude router with oversized node GEMINI.md skips whole Gemini group without installing part2", func(t *testing.T) {
+		sp, hubDir, nodeDir := remoteRig(t)
+		sp.st.Settings.RouterKind = "claude"
+		if err := sp.syncRouter(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		big := bytes.Repeat([]byte("x"), maxRouterFile+1)
+		writeTestFile(t, nodeDir, "GEMINI.md", big)
+		if err := sp.writeRouterFiles(); err != nil {
+			t.Fatal(err)
+		}
+		if err := sp.syncRouter(context.Background()); err != nil {
+			t.Fatalf("claude sync should not fail on unused oversized GEMINI.md: %v", err)
+		}
+		if !bytes.Equal(readTestFile(t, nodeDir, "ROUTER.md"), readTestFile(t, hubDir, "ROUTER.md")) {
+			t.Fatal("ROUTER.md did not sync for claude router")
+		}
+		if got := readTestFile(t, nodeDir, "GEMINI.md"); !bytes.Equal(got, big) {
+			t.Fatalf("node oversized GEMINI.md changed: len=%d", len(got))
+		}
+		if _, err := os.Stat(filepath.Join(nodeDir, ".agents", "rules", "router-part2.md")); !os.IsNotExist(err) {
+			t.Fatalf("partial router-part2.md was installed alongside oversized GEMINI.md: err=%v", err)
+		}
+	})
 }
