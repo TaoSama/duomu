@@ -1321,56 +1321,63 @@ func fileDiffCheckIndex(ctx context.Context, toplevel, rel string, ancestors []s
 	return inIndex, true
 }
 
-func fileDiffCheckHeadTree(ctx context.Context, toplevel, rel string, ancestors []string) (inHead bool, oid string, ok bool) {
-	args := make([]string, 0, 5+len(ancestors)+1)
-	args = append(args, "--literal-pathspecs", "ls-tree", "-z", "HEAD", "--")
-	args = append(args, ancestors...)
-	args = append(args, rel)
-	out, code, err := fileDiffGit(ctx, toplevel, 64<<10, args...)
+func fileDiffHeadTreeEntry(ctx context.Context, toplevel, target string) (found bool, mode, objType, oid string, ok bool) {
+	out, code, err := fileDiffGit(ctx, toplevel, 64<<10, "--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", target)
 	if err != nil || code != 0 {
-		return false, "", false
+		return false, "", "", "", false
 	}
 	if len(out) == 0 {
-		return false, "", true
+		return false, "", "", "", true
 	}
 	if out[len(out)-1] != 0 {
-		return false, "", false
-	}
-	ancSet := make(map[string]struct{}, len(ancestors))
-	for _, anc := range ancestors {
-		ancSet[anc] = struct{}{}
+		return false, "", "", "", false
 	}
 	records := strings.Split(string(out[:len(out)-1]), "\x00")
-	matched := 0
-	for _, rec := range records {
-		meta, pathPart, found := strings.Cut(rec, "\t")
-		if !found {
-			return false, "", false
-		}
-		fields := strings.Fields(meta)
-		if len(fields) != 3 {
-			return false, "", false
-		}
-		mode, objType, objOID := fields[0], fields[1], fields[2]
-		if _, isAnc := ancSet[pathPart]; isAnc {
-			if mode == "160000" {
-				return false, "", false
-			}
-			continue
-		}
-		if pathPart != rel {
-			continue
-		}
-		matched++
-		if matched > 1 {
-			return false, "", false
-		}
+	if len(records) != 1 {
+		return false, "", "", "", false
+	}
+	meta, pathPart, hasTab := strings.Cut(records[0], "\t")
+	if !hasTab || pathPart != target {
+		return false, "", "", "", false
+	}
+	fields := strings.Fields(meta)
+	if len(fields) != 3 {
+		return false, "", "", "", false
+	}
+	return true, fields[0], fields[1], fields[2], true
+}
+
+func fileDiffCheckHeadTree(ctx context.Context, toplevel, rel string, ancestors []string) (inHead bool, oid string, ok bool) {
+	// Query rel alone first so Git never descends into ancestor trees and
+	// enumerates sibling entries (which overflows the 64 KiB output cap on
+	// large directories). A valid blob at rel in HEAD already proves every
+	// ancestor in HEAD is a 040000 tree, not a 160000 gitlink.
+	found, mode, objType, objOID, ok := fileDiffHeadTreeEntry(ctx, toplevel, rel)
+	if !ok {
+		return false, "", false
+	}
+	if found {
 		if objType != "blob" || (mode != "100644" && mode != "100755") {
 			return false, "", false
 		}
-		oid = objOID
+		return true, objOID, true
 	}
-	return matched == 1, oid, true
+	for _, anc := range ancestors {
+		ancFound, ancMode, ancType, _, ancOK := fileDiffHeadTreeEntry(ctx, toplevel, anc)
+		if !ancOK {
+			return false, "", false
+		}
+		if !ancFound {
+			break
+		}
+		if ancMode == "160000" {
+			return false, "", false
+		}
+		if ancType != "tree" {
+			break
+		}
+	}
+	return false, "", true
 }
 
 func fileDiffDrainIgnoreReader(ctx context.Context, name string, r io.Reader, limit int) error {

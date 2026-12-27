@@ -1521,3 +1521,87 @@ func TestFileDiffR2P3MetadataAndIgnorePhaseCancelSlotHandoff(t *testing.T) {
 		t.Fatalf("Phase B semaphores did not drain: handler=%d io=%d", len(s.fileDiffSem()), len(s.fileDiffIOSem()))
 	}
 }
+
+func TestFileDiffLargeDirectoryAndHeadOnlyGitlink(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initTestRepo(t, repo)
+
+	pkgDir := filepath.Join(repo, "large", "pkg")
+	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Populate >64 KiB of HEAD ls-tree entries inside large/pkg so passing
+	// ancestor + target together to git ls-tree would overflow the 64 KiB cap.
+	for i := 0; i < 900; i++ {
+		name := fmt.Sprintf("generated_module_entry_%04d.go", i)
+		if err := os.WriteFile(filepath.Join(pkgDir, name), []byte("package pkg\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := filepath.Join(pkgDir, "target.go")
+	writeDiffTestFile(t, target, []byte("package pkg\n\nconst version = 1\n"))
+	runDiffTestGit(t, repo, "add", ".")
+	runDiffTestGit(t, repo, "commit", "-qm", "large directory")
+
+	// Confirm the combined ancestor+target ls-tree output really exceeds 64 KiB.
+	cmd := exec.Command("git", "--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", "large", "large/pkg", "large/pkg/target.go")
+	cmd.Dir = repo
+	cmd.Env = worktreeGitEnv()
+	combinedOut, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git ls-tree verification failed: %v", err)
+	}
+	if len(combinedOut) <= 64<<10 {
+		t.Fatalf("expected combined ls-tree output > 64 KiB, got %d bytes", len(combinedOut))
+	}
+
+	s := &Server{home: home}
+
+	// 1. Clean tracked file in large directory.
+	clean := callFileDiff(t, s, target)
+	if clean.Status != "clean" || clean.Base != "HEAD" || clean.RelPath != "large/pkg/target.go" || clean.Patch != "" {
+		t.Fatalf("large dir clean = %+v", clean)
+	}
+
+	// 2. Modified tracked file in large directory.
+	writeDiffTestFile(t, target, []byte("package pkg\n\nconst version = 2\n"))
+	mod := callFileDiff(t, s, target)
+	if mod.Status != "modified" || mod.Base != "HEAD" || mod.RelPath != "large/pkg/target.go" || mod.Added != 1 || mod.Removed != 1 {
+		t.Fatalf("large dir modified = %+v", mod)
+	}
+	if !strings.Contains(mod.Patch, "--- a/large/pkg/target.go\n+++ b/large/pkg/target.go\n") {
+		t.Fatalf("unexpected large dir patch:\n%s", mod.Patch)
+	}
+
+	// 3. Untracked file directly in large directory.
+	untracked := filepath.Join(pkgDir, "new_file.go")
+	writeDiffTestFile(t, untracked, []byte("package pkg\n// new\n"))
+	untrackedRes := callFileDiff(t, s, untracked)
+	if untrackedRes.Status != "untracked" || untrackedRes.RelPath != "large/pkg/new_file.go" || untrackedRes.Added != 2 || untrackedRes.Removed != 0 {
+		t.Fatalf("large dir untracked = %+v", untrackedRes)
+	}
+
+	// 4. Untracked file inside a nested directory under the large directory.
+	nested := filepath.Join(pkgDir, "nested", "extra.go")
+	writeDiffTestFile(t, nested, []byte("package nested\n"))
+	nestedRes := callFileDiff(t, s, nested)
+	if nestedRes.Status != "untracked" || nestedRes.RelPath != "large/pkg/nested/extra.go" || nestedRes.Added != 1 || nestedRes.Removed != 0 {
+		t.Fatalf("large dir nested untracked = %+v", nestedRes)
+	}
+
+	// 5. HEAD-only ancestor gitlink (removed from index so fileDiffCheckHeadTree
+	// must reject it) still fails closed with not_repo.
+	headOID := runDiffTestGit(t, repo, "rev-parse", "HEAD")
+	runDiffTestGit(t, repo, "update-index", "--add", "--cacheinfo", "160000,"+headOID+",headmod")
+	runDiffTestGit(t, repo, "commit", "-qm", "add head gitlink")
+	runDiffTestGit(t, repo, "rm", "--cached", "-q", "headmod")
+	headModFile := filepath.Join(repo, "headmod", "inside.txt")
+	writeDiffTestFile(t, headModFile, []byte("inside head gitlink\n"))
+	if res := callFileDiff(t, s, headModFile); res.Status != "not_repo" {
+		t.Fatalf("HEAD-only ancestor gitlink must return not_repo, got %+v", res)
+	}
+}
