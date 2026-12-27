@@ -659,6 +659,44 @@ for (const tc of [
       assert.equal(metrics.oldDisp === "none", tc.singleCol, `${tc.name} old column hidden=${tc.singleCol}`);
       assert.notEqual(metrics.newDisp, "none", `${tc.name} new column visible`);
       assert.ok(metrics.docOverflow <= 1, `${tc.name} zero doc overflow (got ${metrics.docOverflow})`);
+
+      // Markdown full-text preview must keep .fv-x visible on mobile, hide it only in diff mode (when #fv-wrap appears),
+      // and restore .fv-x when returning to full-text Markdown.
+      await openSideFile(page, "~/code/shop-api/docs/guide.md");
+      await page.waitForSelector("#fv-body .fv-md", { timeout: 5000 });
+      await page.waitForSelector('#fv-diff:not([hidden])[data-dirty="true"]', { timeout: 10000 });
+      const mdFull = await page.evaluate(() => {
+        const pane = document.getElementById("file-view");
+        const closeEl = pane.querySelector(".fv-x");
+        const wrapEl = document.getElementById("fv-wrap");
+        const closeRect = closeEl.getBoundingClientRect();
+        const nameRect = document.getElementById("fv-name").getBoundingClientRect();
+        const actsRect = pane.querySelector(".fv-actions").getBoundingClientRect();
+        return {
+          wrapHidden: wrapEl.hidden,
+          closeDisp: getComputedStyle(closeEl).display,
+          closeW: closeRect.width,
+          closeH: closeRect.height,
+          nameW: nameRect.width,
+          nameRight: nameRect.right,
+          actsLeft: actsRect.left,
+          docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+        };
+      });
+      assert.equal(mdFull.wrapHidden, true, `${tc.name} markdown full view hides #fv-wrap`);
+      assert.notEqual(mdFull.closeDisp, "none", `${tc.name} markdown full view keeps .fv-x visible`);
+      assert.ok(mdFull.closeW >= 43.5 && mdFull.closeH >= 43.5, `${tc.name} markdown full view .fv-x keeps >= 44x44 touch target (got ${mdFull.closeW}x${mdFull.closeH})`);
+      assert.ok(mdFull.nameW >= 105, `${tc.name} markdown full view keeps readable filename width (got ${mdFull.nameW}px)`);
+      assert.ok(mdFull.nameRight <= mdFull.actsLeft + 0.5, `${tc.name} markdown full view #fv-name does not overlap .fv-actions`);
+      assert.ok(mdFull.docOverflow <= 1, `${tc.name} markdown full view zero doc overflow`);
+
+      await diffBtn.click();
+      await page.waitForSelector("#fv-body .fv-code.fv-diff", { timeout: 5000 });
+      assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector("#file-view .fv-x")).display), "none", `${tc.name} markdown diff mode hides duplicate .fv-x while #fv-wrap is shown`);
+      await diffBtn.click();
+      await page.waitForSelector("#fv-body .fv-md", { timeout: 5000 });
+      assert.notEqual(await page.evaluate(() => getComputedStyle(document.querySelector("#file-view .fv-x")).display), "none", `${tc.name} returning to markdown full view restores .fv-x`);
+
       assert.deepEqual(pageErrors, [], `${tc.name} zero pageerror`);
     } finally {
       await context.close();
