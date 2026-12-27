@@ -1,8 +1,6 @@
 package wechat
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"io/fs"
 	"os"
@@ -17,8 +15,7 @@ func (b blobDir) path(sum string) string { return filepath.Join(b.dir, sum) }
 
 // put stores data and answers its sha256.
 func (b blobDir) put(data []byte) (string, error) {
-	h := sha256.Sum256(data)
-	sum := hex.EncodeToString(h[:])
+	sum := sha256Hex(data)
 	if _, err := os.Stat(b.path(sum)); err == nil {
 		return sum, nil
 	}
@@ -33,8 +30,7 @@ func (b blobDir) get(sum string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := sha256.Sum256(data)
-	if hex.EncodeToString(h[:]) != sum {
+	if sha256Hex(data) != sum {
 		return nil, errors.New("stored attachment changed on disk")
 	}
 	return data, nil

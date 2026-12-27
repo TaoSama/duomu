@@ -46,27 +46,20 @@ func writePrivateJSON(path string, data any) (err error) {
 	if err != nil {
 		return err
 	}
-	if err := checkpointHook("open-file", temp); err != nil {
-		f.Close()
-		return err
+	err = checkpointHook("open-file", temp)
+	if err == nil {
+		err = checkpointHook("write-file", temp)
 	}
-	if err := checkpointHook("write-file", temp); err != nil {
-		f.Close()
-		return err
+	if err == nil {
+		_, err = f.Write(content)
 	}
-	if _, err := f.Write(content); err != nil {
-		f.Close()
-		return err
+	if err == nil {
+		err = checkpointHook("fsync-file", temp)
 	}
-	if err := checkpointHook("fsync-file", temp); err != nil {
-		f.Close()
-		return err
+	if err == nil {
+		err = f.Sync()
 	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
+	if err = firstErr(err, f.Close()); err != nil {
 		return err
 	}
 	if err := checkpointHook("close-file", temp); err != nil {
@@ -100,18 +93,15 @@ func syncDir(dir string) error {
 	if err != nil {
 		return err
 	}
-	if err := checkpointHook("fsync-directory", dir); err != nil {
-		d.Close()
-		return checkpointCloseHook(dir, err)
+	err = checkpointHook("fsync-directory", dir)
+	if err == nil {
+		err = d.Sync()
 	}
-	if err := d.Sync(); err != nil {
-		d.Close()
-		return checkpointCloseHook(dir, err)
+	if closeErr := d.Close(); err == nil && closeErr != nil {
+		return closeErr
 	}
-	if err := d.Close(); err != nil {
-		return err
-	}
-	return checkpointHook("close-directory", dir)
+	// Report close even after a failed sync, retaining the first error.
+	return firstErr(err, checkpointHook("close-directory", dir))
 }
 
 // checkpointStep, when set, sees every step of a checkpoint and may fail it
@@ -123,15 +113,6 @@ func checkpointHook(step, path string) error {
 		return nil
 	}
 	return checkpointStep(step, path)
-}
-
-// checkpointCloseHook reports the close of a directory that failed earlier;
-// the first failure wins.
-func checkpointCloseHook(dir string, failure error) error {
-	if err := checkpointHook("close-directory", dir); err != nil && failure == nil {
-		return err
-	}
-	return failure
 }
 
 // readPrivateJSON decodes path into v; false when there is no file.

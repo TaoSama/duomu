@@ -30,7 +30,7 @@ func (c *ILinkClient) pollBatch(ctx context.Context) (PollBatch, error) {
 		return PollBatch{}, fmt.Errorf("WeChat getupdates failed: ret=%s errcode=%s", jsString(response["ret"]), jsString(response["errcode"]))
 	}
 	// Invalid or unbounded hints never change the last usable local budget.
-	if hint, ok := safeInt(response["longpolling_timeout_ms"]); ok && isJSONNumber(response["longpolling_timeout_ms"]) &&
+	if hint, ok := safeInt(response["longpolling_timeout_ms"]); ok &&
 		hint > 0 && hint <= MaxPollTimeoutMs {
 		c.pollTimeoutMs = hint
 	}
@@ -45,7 +45,7 @@ func (c *ILinkClient) pollBatch(ctx context.Context) (PollBatch, error) {
 		if msg == nil {
 			continue
 		}
-		if t, ok := safeInt(msg["message_type"]); !ok || !isJSONNumber(msg["message_type"]) || t != MessageTypeInboundText {
+		if t, ok := safeInt(msg["message_type"]); !ok || t != MessageTypeInboundText {
 			continue
 		}
 		sender := "unknown"

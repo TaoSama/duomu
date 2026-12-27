@@ -51,6 +51,10 @@ func (l *loop) await(f func()) {
 
 // wait blocks on ch or ctx with the loop released; false when ctx ended first.
 func (l *loop) wait(ctx context.Context, ch <-chan struct{}) bool {
+	return waitFor(l, ctx, ch)
+}
+
+func waitFor[T any](l *loop, ctx context.Context, ch <-chan T) bool {
 	ok := true
 	l.await(func() {
 		select {
@@ -66,15 +70,7 @@ func (l *loop) wait(ctx context.Context, ch <-chan struct{}) bool {
 func (l *loop) sleep(ctx context.Context, d time.Duration) bool {
 	t := time.NewTimer(d)
 	defer t.Stop()
-	ok := true
-	l.await(func() {
-		select {
-		case <-t.C:
-		case <-ctx.Done():
-			ok = false
-		}
-	})
-	return ok
+	return waitFor(l, ctx, t.C)
 }
 
 // jsonText is JSON.stringify for identities: arrays of strings and numbers,
@@ -89,7 +85,7 @@ func jsonText(v any) string {
 	return string(bytes.TrimRight(b.Bytes(), "\n"))
 }
 
-func sha256Hex(s string) string {
+func sha256Hex[T string | []byte](s T) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
 }
@@ -102,11 +98,7 @@ func hashJSON(v any) string { return sha256Hex(jsonText(v)) }
 func utf16Len(s string) int {
 	n := 0
 	for _, r := range s {
-		if r >= 0x10000 {
-			n += 2
-		} else {
-			n++
-		}
+		n += utf16.RuneLen(r)
 	}
 	return n
 }

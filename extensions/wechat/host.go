@@ -88,8 +88,5 @@ func humanReason(state, code string) string {
 	if t, ok := reasonTexts[code]; ok {
 		return t
 	}
-	if state == DeliverySent {
-		return ""
-	}
 	return stateTexts[state]
 }

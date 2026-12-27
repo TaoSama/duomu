@@ -138,14 +138,11 @@ func (s *answerStore) put(r FrozenReply, images, files [][]byte) (*FrozenReply, 
 		}
 		s.replies = append(s.replies[:evicted:evicted], s.replies[evicted+1:]...)
 	}
-	for _, data := range images {
-		if _, err := s.blobs.put(data); err != nil {
-			return nil, err
-		}
-	}
-	for _, data := range files {
-		if _, err := s.blobs.put(data); err != nil {
-			return nil, err
+	for _, batch := range [][][]byte{images, files} {
+		for _, data := range batch {
+			if _, err := s.blobs.put(data); err != nil {
+				return nil, err
+			}
 		}
 	}
 	stored := r

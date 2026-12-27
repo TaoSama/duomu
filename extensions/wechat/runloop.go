@@ -36,16 +36,11 @@ func (g *Gateway) runLoop(pollIntervalMs int64, onError, onNotificationError fun
 	}
 	g.onInboundError = onError
 	g.runner.Schedule()
-	var notificationFailure error
 	notifyDone := make(chan struct{})
 	go g.loop.do(func() {
 		defer close(notifyDone)
 		for !g.stopped {
-			if err := g.notifyOnce(onError, onNotificationError); err != nil {
-				notificationFailure = err
-				g.stop()
-				return
-			}
+			g.notifyOnce(onError, onNotificationError)
 			if g.stopped {
 				return
 			}
@@ -89,18 +84,14 @@ func (g *Gateway) runLoop(pollIntervalMs int64, onError, onNotificationError fun
 	if loopErr != nil {
 		return loopErr
 	}
-	if notificationFailure != nil {
-		return notificationFailure
-	}
 	return g.inboundErr
 }
 
-// notifyOnce runs one notification cycle; an error back means the loop
-// must stop (a failing error callback).
-func (g *Gateway) notifyOnce(onError, onNotificationError func(error)) error {
+// notifyOnce reports errors through the configured callbacks or the log.
+func (g *Gateway) notifyOnce(onError, onNotificationError func(error)) {
 	_, err := g.deliverNotificationsOnce(g.ctx)
 	if err == nil || g.stopped || g.ctx.Err() != nil {
-		return nil
+		return
 	}
 	switch {
 	case onNotificationError != nil:
@@ -110,7 +101,6 @@ func (g *Gateway) notifyOnce(onError, onNotificationError func(error)) error {
 	default:
 		writeLogLine(map[string]any{"event": "notification_cycle_error", "errorType": SanitizeErrorType(err)}, "")
 	}
-	return nil
 }
 
 // waitNotification sleeps one interval, cut short by a new result or answer.

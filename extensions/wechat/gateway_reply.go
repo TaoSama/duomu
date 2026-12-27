@@ -4,7 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,13 +13,6 @@ import (
 )
 
 const fileReplyPrefix = "file-reply:"
-
-// replyContent is what one reply sends: pictures, then files, then text.
-type replyContent struct {
-	Text   string
-	Images []ImageAttachment
-	Files  []FrozenFile
-}
 
 // errReplyUnavailable: the frozen reply is gone; recovery cannot send it.
 var errReplyUnavailable = errors.New("Reply is unavailable or already closed")
@@ -45,11 +39,7 @@ func (g *Gateway) hasUncertainFile(key string) bool {
 }
 
 func sortedOutbox(s *StateManager) []DeliveryOutboxItem {
-	keys := make([]string, 0, len(s.Outbox))
-	for k := range s.Outbox {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(s.Outbox))
 	out := make([]DeliveryOutboxItem, 0, len(keys))
 	for _, k := range keys {
 		out = append(out, s.Outbox[k])
@@ -60,7 +50,7 @@ func sortedOutbox(s *StateManager) []DeliveryOutboxItem {
 // deliverReply sends one outbox reply: refused too often means expired; the
 // whole reply has REPLY_TIMEOUT_MS; deferred stops here and waits; an
 // unknown outcome is isolated and reported, never sent again.
-func (g *Gateway) deliverReply(ctx context.Context, item DeliveryOutboxItem, reply replyContent) error {
+func (g *Gateway) deliverReply(ctx context.Context, item DeliveryOutboxItem, reply FrozenReply) error {
 	if g.stopped || item.Status != OutboxPending || g.activeReplyDeliveries[item.DeliveryKey] {
 		return nil
 	}
@@ -79,7 +69,7 @@ func (g *Gateway) deliverReply(ctx context.Context, item DeliveryOutboxItem, rep
 	// A restart can resume a delivery whose last refusal was recorded before its outbox expired.
 	if g.hasExhaustedReplyRejections(item.DeliveryKey) {
 		receipt = "rejected"
-		return g.expireRejectedReply(item)
+		return g.closeFailedReply(item, OutboxExpired)
 	}
 	messageID, err := g.sendReply(ctx, item, reply)
 	if err == nil {
@@ -106,27 +96,21 @@ func (g *Gateway) deliverReply(ctx context.Context, item DeliveryOutboxItem, rep
 	var permanent *permanentAttachmentError
 	if errors.As(err, &permanent) {
 		receipt = "expired"
-		if err := g.state.UpdateOutbox(item.DeliveryKey, setStatus(OutboxExpired)); err != nil {
-			return err
-		}
-		return g.ackEngineReply(item, "expired", "")
+		return g.closeFailedReply(item, OutboxExpired)
 	}
 	if IsRejectedSendReceipt(err) && g.hasExhaustedReplyRejections(item.DeliveryKey) {
 		receipt = "rejected"
-		return g.expireRejectedReply(item)
+		return g.closeFailedReply(item, OutboxExpired)
 	}
 	if g.hasQuarantinedInboundReply(item.DeliveryKey) {
 		receipt = "uncertain"
-		if err := g.state.UpdateOutbox(item.DeliveryKey, setStatus(OutboxUncertain)); err != nil {
-			return err
-		}
-		return g.ackEngineReply(item, "uncertain", "")
+		return g.closeFailedReply(item, OutboxUncertain)
 	}
 	return err
 }
 
 // sendReply sends pictures, files, then text within one deadline.
-func (g *Gateway) sendReply(ctx context.Context, item DeliveryOutboxItem, reply replyContent) (string, error) {
+func (g *Gateway) sendReply(ctx context.Context, item DeliveryOutboxItem, reply FrozenReply) (string, error) {
 	deadline := nowMs() + ReplyTimeoutMs
 	shouldContinue := func() bool { return !g.stopped }
 	if len(reply.Images) > 0 {
@@ -219,7 +203,9 @@ func (g *Gateway) flushRepliesOnce(ctx context.Context, chatID, callerChatID str
 		}
 	}
 	offset := g.replyOutboxCursor % max(1, len(items))
-	for _, item := range append(append([]DeliveryOutboxItem(nil), items[offset:]...), items[:offset]...) {
+	for step := range items {
+		index := (offset + step) % len(items)
+		item := items[index]
 		if !canRecover(item) || g.activeReplyDeliveries[item.DeliveryKey] {
 			continue
 		}
@@ -243,14 +229,10 @@ func (g *Gateway) flushRepliesOnce(ctx context.Context, chatID, callerChatID str
 		if !g.state.CanSendToChat(item.ChatID, SendFinal) {
 			continue
 		}
-		for i, candidate := range items {
-			if candidate.DeliveryKey == item.DeliveryKey {
-				g.replyOutboxCursor = (i + 1) % len(items)
-			}
-		}
+		g.replyOutboxCursor = (index + 1) % len(items)
 		err := g.withRecoveryTrace(ctx, item, func(ctx context.Context) error {
 			err := traceStep(ctx, "delivery.recovery.attempt", nil, func() error {
-				reply, err := traceSpan(ctx, "delivery.recovery.read", nil, func() (replyContent, error) { return g.frozenReply(item) })
+				reply, err := traceSpan(ctx, "delivery.recovery.read", nil, func() (FrozenReply, error) { return g.frozenReply(item) })
 				if err != nil {
 					return err
 				}
@@ -293,16 +275,14 @@ func (g *Gateway) withRecoveryTrace(ctx context.Context, item DeliveryOutboxItem
 		func() error { return action(rctx) })
 }
 
-func (g *Gateway) frozenReply(item DeliveryOutboxItem) (replyContent, error) {
-	switch item.Source {
-	case SourceEngine:
-		r := g.answers.get(item.DeliveryKey)
-		if r == nil || r.State != "" {
-			return replyContent{}, errReplyUnavailable
+// Recovery may only replay open engine replies, using the frozen content.
+func (g *Gateway) frozenReply(item DeliveryOutboxItem) (FrozenReply, error) {
+	if item.Source == SourceEngine {
+		if r := g.answers.get(item.DeliveryKey); r != nil && r.State == "" {
+			return *r, nil
 		}
-		return replyContent{Text: r.Text, Images: r.Images, Files: r.Files}, nil
 	}
-	return replyContent{}, errReplyUnavailable
+	return FrozenReply{}, errReplyUnavailable
 }
 
 // ackEngineReply tells Duomu how its answer ended, once.
@@ -323,13 +303,13 @@ func (g *Gateway) ackEngineReply(item DeliveryOutboxItem, status, messageID stri
 	return g.state.UpdateOutbox(item.DeliveryKey, func(i *DeliveryOutboxItem) { i.EngineAcked = true })
 }
 
-// expireRejectedReply ends a reply WeChat keeps refusing, so retries cannot
-// drain the shared budget.
-func (g *Gateway) expireRejectedReply(item DeliveryOutboxItem) error {
-	if err := g.state.UpdateOutbox(item.DeliveryKey, setStatus(OutboxExpired)); err != nil {
+// Persist failure before reporting it. Repeated refusals expire the reply
+// so that further retries cannot drain the shared budget.
+func (g *Gateway) closeFailedReply(item DeliveryOutboxItem, status string) error {
+	if err := g.state.UpdateOutbox(item.DeliveryKey, setStatus(status)); err != nil {
 		return err
 	}
-	return g.ackEngineReply(item, "expired", "")
+	return g.ackEngineReply(item, status, "")
 }
 
 // resultTransport sends result steps verbatim through the shared client.

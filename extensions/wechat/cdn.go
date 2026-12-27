@@ -6,7 +6,6 @@ import (
 	"crypto/aes"
 	"crypto/md5"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -82,9 +81,6 @@ func maxMediaBytes(kind string) int64 {
 // safeFileName keeps a display-safe base name.
 func safeFileName(raw, fallback string) string {
 	base := path.Base(strings.ReplaceAll(raw, `\`, "/"))
-	if raw == "" {
-		base = ""
-	}
 	base = strings.TrimSpace(unsafeNameChars.ReplaceAllString(base, "_"))
 	name := fallback
 	if base != "" && base != "." && base != ".." && base != "/" {
@@ -244,8 +240,7 @@ func downloadInboundMedia(ctx context.Context, l *loop, hc *http.Client, ref Inb
 		m.Name = safeFileName(ref.FileName, defaultFileName)
 		m.Mime = fileMime(m.Name, data)
 	}
-	sum := sha256.Sum256(data)
-	m.SHA256 = hex.EncodeToString(sum[:])
+	m.SHA256 = sha256Hex(data)
 	return m, nil
 }
 

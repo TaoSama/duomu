@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/TaoSama/duomu/internal/extproto"
@@ -24,13 +25,9 @@ func (g *Gateway) processMessage(ctx context.Context, m InboundMessage, batch *b
 		return outcomeSkipped, nil
 	}
 	starting := make(chan struct{})
-	readyOnce := false
-	ready := func() {
-		if !readyOnce {
-			readyOnce = true
-			close(starting)
-		}
-	}
+	ready := sync.OnceFunc(func() {
+		close(starting)
+	})
 	g.queryStarts[m.ChatID] = starting
 	g.activeInboundChats[m.ChatID] = true
 	fields := Fields{}
@@ -54,17 +51,12 @@ func (g *Gateway) processMessage(ctx context.Context, m InboundMessage, batch *b
 	outcome = "error"
 	if g.hasQuarantinedInboundReply(m.DeliveryKey) {
 		outcome = outcomeSkipped
-		return outcome, g.quarantineInboundReply(m.DeliveryKey)
+		return outcome, g.checkpointInbound(m.DeliveryKey, true)
 	}
 	if errors.Is(err, ErrChatNotAllowed) {
 		// Poison protection: a message from anyone else is marked done so
 		// the cursor moves and later messages are not starved.
-		outcome = outcomeSkipped
-		if err := g.state.RecordProcessedMessageKey(m.DeliveryKey, false); err != nil {
-			return outcome, err
-		}
-		g.health.RecordMessageProgress()
-		return outcome, nil
+		return outcomeSkipped, g.checkpointInbound(m.DeliveryKey, false)
 	}
 	return outcome, err
 }
@@ -72,7 +64,7 @@ func (g *Gateway) processMessage(ctx context.Context, m InboundMessage, batch *b
 func (g *Gateway) process(ctx context.Context, m InboundMessage, ready func()) (string, error) {
 	s := g.state
 	if g.hasQuarantinedInboundReply(m.DeliveryKey) {
-		return outcomeSkipped, g.quarantineInboundReply(m.DeliveryKey)
+		return outcomeSkipped, g.checkpointInbound(m.DeliveryKey, true)
 	}
 	if err := traceStep(ctx, "message.authorization", nil, func() error { return g.assertChatAllowed(m.ChatID) }); err != nil {
 		return "", err
@@ -110,13 +102,16 @@ func (g *Gateway) process(ctx context.Context, m InboundMessage, ready func()) (
 			return "", err
 		}
 	}
-	var media []DownloadedMedia
-	stored := true
-	if len(m.Media) > 0 {
-		media, stored, err = g.storeInboundMedia(ctx, m)
-		if err != nil {
+	finish := func(outcome string) (string, error) {
+		if err := g.checkpointInbound(m.DeliveryKey, true); err != nil {
 			return "", err
 		}
+		return outcome, nil
+	}
+
+	media, stored, err := g.storeInboundMedia(ctx, m)
+	if err != nil {
+		return "", err
 	}
 	if len(m.Media) > 0 && m.Text == "" && stored {
 		// An attachment alone is held as context for the next text: no answer spends the budget.
@@ -136,11 +131,7 @@ func (g *Gateway) process(ctx context.Context, m InboundMessage, ready func()) (
 		} else if err := g.stash.hold(m.ChatID, media); err != nil {
 			return "", err
 		}
-		if err := s.RecordProcessedMessageKey(m.DeliveryKey, true); err != nil {
-			return "", err
-		}
-		g.health.RecordMessageProgress()
-		return outcomeProcessed, nil
+		return finish(outcomeProcessed)
 	}
 	g.ilink.sendTyping(m.ChatID)
 	// Content that can't be passed on (a video, an attachment that failed)
@@ -157,11 +148,7 @@ func (g *Gateway) process(ctx context.Context, m InboundMessage, ready func()) (
 	if g.conflicts(m, text) {
 		// The same id with other content: taken as the message already handed over.
 		writeLogLine(map[string]any{"event": "message_conflict_ignored"}, "")
-		if err := s.RecordProcessedMessageKey(m.DeliveryKey, true); err != nil {
-			return "", err
-		}
-		g.health.RecordMessageProgress()
-		return outcomeSkipped, nil
+		return finish(outcomeSkipped)
 	}
 	if err := traceStep(ctx, "message.host", nil, func() error { return g.forward(ctx, m, text, append(held, media...)) }); err != nil {
 		return "", err
@@ -169,11 +156,7 @@ func (g *Gateway) process(ctx context.Context, m InboundMessage, ready func()) (
 	if err := g.stash.release(m.ChatID); err != nil {
 		return "", err
 	}
-	if err := s.RecordProcessedMessageKey(m.DeliveryKey, true); err != nil {
-		return "", err
-	}
-	g.health.RecordMessageProgress()
-	return outcomeProcessed, nil
+	return finish(outcomeProcessed)
 }
 
 // contentHash identifies what a message carried, to notice an id reused
@@ -210,11 +193,7 @@ func (g *Gateway) forward(ctx context.Context, m InboundMessage, text string, me
 	var err error
 	g.loop.await(func() { err = g.host.Receive(ctx, msg) })
 	if err != nil {
-		if had {
-			g.awaiting[m.ChatID] = previous
-		} else {
-			delete(g.awaiting, m.ChatID)
-		}
+		restoreMapEntry(g.awaiting, m.ChatID, previous, had)
 		return err
 	}
 	return g.state.recordReceived(m.DeliveryKey, contentHash(m, text))
@@ -250,17 +229,13 @@ func (g *Gateway) steer(m InboundMessage) (bool, error) {
 		g.loop.wait(context.Background(), starting)
 	}
 	ctx := withTrace(g.ctx, createMessageTrace(m.ChatID, m.MessageID))
-	var media []DownloadedMedia
-	if len(m.Media) > 0 {
-		stored := false
-		var err error
-		// A failure falls back to normal processing, which retries and reports it.
-		if media, stored, err = g.storeInboundMedia(ctx, m); err != nil || !stored {
-			return false, err
-		}
-		if m.Text == "" {
-			return false, nil
-		}
+	// A failure falls back to normal processing, which retries and reports it.
+	media, stored, err := g.storeInboundMedia(ctx, m)
+	if err != nil || !stored {
+		return false, err
+	}
+	if len(m.Media) > 0 && m.Text == "" {
+		return false, nil
 	}
 	if g.conflicts(m, m.Text) {
 		return false, nil
@@ -351,9 +326,6 @@ func (g *Gateway) progressSink(chatID string) ProgressSink {
 	return func(ctx context.Context, text, id string) (bool, string, string) {
 		if !g.active() {
 			return false, "unavailable", ""
-		}
-		if strings.TrimSpace(text) == "" || utf16Len(text) > MaxProgressChars {
-			return false, "rejected", ""
 		}
 		if g.state.HasUncertainReply(id) {
 			return false, "previous_send_unknown", ""

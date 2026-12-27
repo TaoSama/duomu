@@ -127,7 +127,7 @@ func validateInboxMessage(raw json.RawMessage) (InboundMessage, error) {
 		if len(m.Media) == 0 || len(m.Media) > MaxInboundMedia {
 			return InboundMessage{}, errInboxMedia
 		}
-		for _, item := range fieldsOf(fields["media"]) {
+		for _, item := range refs {
 			if _, err := inboxObject(item, inboxMediaFields); err != nil {
 				return InboundMessage{}, err
 			}
@@ -174,14 +174,6 @@ func validateInboxMessage(raw json.RawMessage) (InboundMessage, error) {
 		}
 	}
 	return m, nil
-}
-
-func fieldsOf(raw json.RawMessage) []json.RawMessage {
-	var list []json.RawMessage
-	if json.Unmarshal(raw, &list) != nil {
-		return nil
-	}
-	return list
 }
 
 type inboxFile struct {
@@ -407,35 +399,7 @@ func (b *FileInboundInbox) Put(value InboundMessage) error {
 	if err != nil {
 		return err
 	}
-	return withFileLock(b.path, func() error {
-		st, err := b.read(true)
-		if err != nil {
-			return err
-		}
-		if st != nil && st.fingerprint != b.fingerprint {
-			return errInboxFingerprint
-		}
-		var current []InboundMessage
-		if st != nil {
-			current = st.items
-		}
-		if i := b.index(current, validated.DeliveryKey); i >= 0 {
-			if jsonText(current[i]) != jsonText(validated) {
-				return InboxConflictError
-			}
-			b.items = current
-			return nil
-		}
-		if len(current) >= b.limit {
-			return OutboxBackpressureError
-		}
-		next := append(append([]InboundMessage(nil), current...), validated)
-		if err := b.save(next, b.fingerprint); err != nil {
-			return err
-		}
-		b.items = next
-		return nil
-	})
+	return b.mutate(validated.DeliveryKey, &validated)
 }
 
 func (b *FileInboundInbox) Remove(key string) error {
@@ -445,6 +409,11 @@ func (b *FileInboundInbox) Remove(key string) error {
 	if err := inboxString(key, inboxIDMaxBytes); err != nil {
 		return err
 	}
+	return b.mutate(key, nil)
+}
+
+// mutate re-reads under the file lock. A nil message requests removal.
+func (b *FileInboundInbox) mutate(key string, put *InboundMessage) error {
 	return withFileLock(b.path, func() error {
 		st, err := b.read(true)
 		if err != nil {
@@ -458,11 +427,22 @@ func (b *FileInboundInbox) Remove(key string) error {
 			current = st.items
 		}
 		i := b.index(current, key)
-		if i < 0 {
+		var next []InboundMessage
+		switch {
+		case put == nil && i >= 0:
+			next = append(append([]InboundMessage(nil), current[:i]...), current[i+1:]...)
+		case put != nil && i < 0:
+			if len(current) >= b.limit {
+				return OutboxBackpressureError
+			}
+			next = append(append([]InboundMessage(nil), current...), *put)
+		default:
+			if put != nil && jsonText(current[i]) != jsonText(*put) {
+				return InboxConflictError
+			}
 			b.items = current
 			return nil
 		}
-		next := append(append([]InboundMessage(nil), current[:i]...), current[i+1:]...)
 		if err := b.save(next, b.fingerprint); err != nil {
 			return err
 		}

@@ -15,11 +15,10 @@ const (
 	// received, so nobody assumes they exist.
 	MediaFailedNote = "\n（用户随消息发送的图片或文件未能接收，请勿假设已收到附件。）"
 
-	minNotificationIntervalMs   = 1
-	notificationInterestCacheMs = 30_000
-	defaultBaselineBatches      = 20
-	inboxFileName               = "state.json.inbox.json"
-	resultOutboxFileName        = "result-outbox.json"
+	minNotificationIntervalMs = 1
+	defaultBaselineBatches    = 20
+	inboxFileName             = "state.json.inbox.json"
+	resultOutboxFileName      = "result-outbox.json"
 )
 
 // PollCycleSummary counts one poll.
@@ -47,7 +46,6 @@ type GatewayOptions struct {
 }
 
 type notificationInterest struct {
-	fetchedAt  int64
 	chatIDs    []string
 	interested []string
 }
@@ -84,8 +82,7 @@ type Gateway struct {
 	resultOutbox *FileResultOutbox
 	dispatcher   *ResultDispatcher
 	renewal      *RenewalNotifier
-	interest     *notificationInterest
-	hostInterest []string
+	interest     notificationInterest
 
 	answers      *answerStore
 	stash        *mediaStash
@@ -192,9 +189,7 @@ func (g *Gateway) wireResults() {
 		IsReplyPending: isReplyPendingAnywhere})
 	g.dispatcher = NewResultDispatcher(ResultDispatcherOptions{Service: localResults{g}, Store: g.resultOutbox, Runner: runner, State: s,
 		CanDispatch: canDispatch, DeferReason: deferReason, IsReplyPending: isReplyPendingAnywhere, Active: g.active, Ctx: g.ctx,
-		OnSendUnknown: func(id, attempt, errorType string) error {
-			return reportNotificationSendFailure(id, attempt, errorType)
-		}})
+		OnSendUnknown: reportNotificationSendFailure})
 	g.renewal = NewRenewalNotifier(g.ctx, s, func(ctx context.Context, chat, text string, o ReplyOptions) (int, error) {
 		n, _, err := g.ilink.sendMarkdownReply(ctx, chat, text, o)
 		return n, err
@@ -250,57 +245,37 @@ func (g *Gateway) deliverNotificationsOnce(ctx context.Context) (ResultDispatchS
 	if !g.active() {
 		return summary, nil
 	}
-	var first, renewalErr error
-	if g.interest == nil || nowMs()-g.interest.fetchedAt >= notificationInterestCacheMs {
-		g.refreshInterest()
-	}
-	if _, _, err := g.renewal.DeliverOnce(g.renewalInterestedChats()); err != nil {
-		renewalErr = err
-	}
-	if err := g.flushRepliesOnce(ctx, "", ""); err != nil {
-		first = err
-	}
+	_, _, renewalErr := g.renewal.DeliverOnce(g.renewalInterestedChats())
+	first := g.flushRepliesOnce(ctx, "", "")
 	g.refreshInterest()
 	if s, err := g.dispatcher.DeliverOnce(g.interest.chatIDs); err != nil {
 		first = firstErr(first, err)
 	} else {
 		summary = s
 	}
-	if _, _, err := g.renewal.DeliverOnce(g.renewalInterestedChats()); err != nil && renewalErr == nil {
-		renewalErr = err
-	}
-	if err := g.results.prune(nowMs()); err != nil {
-		first = firstErr(first, err)
-	}
-	if first != nil {
-		return summary, first
-	}
-	return summary, renewalErr
+	_, _, err := g.renewal.DeliverOnce(g.renewalInterestedChats())
+	renewalErr = firstErr(renewalErr, err)
+	first = firstErr(first, g.results.prune(nowMs()))
+	return summary, firstErr(first, renewalErr)
 }
 
 // refreshInterest joins what Duomu said is waiting with the results held
 // here.
 func (g *Gateway) refreshInterest() {
-	chats := append([]string(nil), g.hostInterest...)
+	chats := append([]string(nil), g.interest.interested...)
 	for _, c := range g.results.chats(nowMs()) {
 		if !containsString(chats, c) {
 			chats = append(chats, c)
 		}
 	}
-	fetched := nowMs()
-	if g.interest != nil {
-		fetched = g.interest.fetchedAt
-	}
-	g.interest = &notificationInterest{fetchedAt: fetched, chatIDs: chats, interested: append([]string(nil), g.hostInterest...)}
+	g.interest.chatIDs = chats
 }
 
 // SetInterest is channel.interest: chats with active timers or waiting results.
 func (g *Gateway) SetInterest(chats []string) {
 	g.loop.do(func() {
-		g.hostInterest = append([]string(nil), chats...)
-		g.interest = nil
+		g.interest.interested = append([]string(nil), chats...)
 		g.refreshInterest()
-		g.interest.fetchedAt = nowMs()
 		if g.active() {
 			g.runner.Schedule()
 		}
@@ -434,10 +409,7 @@ type batchPosition struct {
 // renewalInterestedChats: chats Duomu says wait for results, and chats
 // with an unsent reply.
 func (g *Gateway) renewalInterestedChats() []string {
-	var chats []string
-	if g.interest != nil {
-		chats = append(chats, g.interest.interested...)
-	}
+	chats := append([]string(nil), g.interest.interested...)
 	for _, item := range sortedOutbox(g.state) {
 		if item.Kind != "reply" || item.Status != OutboxPending || g.hasQuarantinedInboundReply(item.DeliveryKey) {
 			continue
@@ -477,9 +449,9 @@ func (g *Gateway) hasQuarantinedInboundReply(key string) bool {
 		g.state.HasPermanentReplyFailure(imageReplyPrefix+key) || g.hasUncertainFile(key))
 }
 
-func (g *Gateway) quarantineInboundReply(key string) error {
-	// Isolates this message while keeping its delivery failure evidence.
-	if err := g.state.RecordProcessedMessageKey(key, true); err != nil {
+func (g *Gateway) checkpointInbound(key string, preserve bool) error {
+	// Keep delivery evidence unless a foreign chat must be skipped.
+	if err := g.state.RecordProcessedMessageKey(key, preserve); err != nil {
 		return err
 	}
 	g.health.RecordMessageProgress()

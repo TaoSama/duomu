@@ -2,8 +2,6 @@ package wechat
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"strings"
 )
@@ -321,6 +319,5 @@ func boolCount(b bool) int {
 
 // fileMetadataFor describes file bytes for a frozen reply or result.
 func fileMetadataFor(name string, data []byte) FileMetadata {
-	sum := sha256.Sum256(data)
-	return FileMetadata{FileName: name, ByteLength: len(data), SHA256: hex.EncodeToString(sum[:])}
+	return FileMetadata{FileName: name, ByteLength: len(data), SHA256: sha256Hex(data)}
 }

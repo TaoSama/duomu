@@ -85,6 +85,7 @@ func reviveIDs(key string, v any) (any, error) {
 }
 
 // safeInt is Number.isSafeInteger for a JSON number.
+// It rejects other types before testing the range.
 func safeInt(v any) (int64, bool) {
 	var f float64
 	switch n := v.(type) {
@@ -109,15 +110,6 @@ func safeInt(v any) (int64, bool) {
 	return int64(f), true
 }
 
-// isJSONNumber is typeof value === "number".
-func isJSONNumber(v any) bool {
-	switch v.(type) {
-	case json.Number, float64, int, int64:
-		return true
-	}
-	return false
-}
-
 // IsRejectedSendReceipt reports whether WeChat explicitly refused a message,
 // as opposed to an ambiguous or malformed receipt.
 func IsRejectedSendReceipt(err error) bool {
@@ -134,7 +126,7 @@ func ValidateSendReceipt(response map[string]any) error {
 			continue
 		}
 		n, safe := safeInt(value)
-		if !isJSONNumber(value) || !safe {
+		if !safe {
 			if field == "ret" {
 				return &SendReceiptError{ReceiptInvalidRet}
 			}
@@ -160,7 +152,7 @@ func ValidateSendReceipt(response map[string]any) error {
 			valid = strings.TrimSpace(x) != ""
 		default:
 			n, safe := safeInt(x)
-			valid = isJSONNumber(x) && safe && n >= 0
+			valid = safe && n >= 0
 		}
 		if !valid {
 			return &SendReceiptError{ReceiptInvalidMessageID}
@@ -180,7 +172,7 @@ func ValidateSendReceipt(response map[string]any) error {
 
 func isZero(v any) bool {
 	n, ok := safeInt(v)
-	return ok && isJSONNumber(v) && n == 0
+	return ok && n == 0
 }
 
 // receiptMessageID is the id a valid receipt names, as text.

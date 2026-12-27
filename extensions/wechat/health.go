@@ -133,10 +133,7 @@ func (h *HealthTracker) RecordPollStart(budgetMs int64) error {
 	}
 	now := isoTime(nowMs())
 	h.data.LastPollStartedAt, h.data.UpdatedAt = now, now
-	if err := h.setPhase("polling", budgetMs); err != nil {
-		return err
-	}
-	return nil
+	return h.setPhase("polling", budgetMs)
 }
 
 func (h *HealthTracker) setPhase(name string, budgetMs int64) error {

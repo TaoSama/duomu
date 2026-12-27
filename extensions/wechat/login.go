@@ -21,7 +21,8 @@ import (
 // long-polls how it stands. A confirmed scan names the bot's token, its id,
 // the person who scanned (the only one served) and the base URL.
 const (
-	loginClientVersion = "2.4.6"
+	// The three client version components occupy one byte each.
+	loginClientVersion = 2<<16 | 4<<8 | 6
 	qrIntervalSeconds  = 2
 	qrWait             = 8 * time.Second
 	qrMaxAge           = 5 * time.Minute
@@ -71,19 +72,6 @@ type pendingQR struct {
 	scanned             bool
 }
 
-func versionNumber(v string) int {
-	n := 0
-	parts := strings.SplitN(v, ".", 3)
-	for i := 0; i < 3; i++ {
-		x := 0
-		if i < len(parts) {
-			x, _ = strconv.Atoi(parts[i])
-		}
-		n = n<<8 | x&0xff
-	}
-	return n
-}
-
 func tencentHost(h string) bool {
 	h = strings.ToLower(h)
 	return h == "weixin.qq.com" || strings.HasSuffix(h, ".weixin.qq.com")
@@ -127,7 +115,7 @@ func (c *loginClient) call(ctx context.Context, method, base, path string, body 
 		return nil, err
 	}
 	req.Header.Set("iLink-App-Id", "bot")
-	req.Header.Set("iLink-App-ClientVersion", strconv.Itoa(versionNumber(loginClientVersion)))
+	req.Header.Set("iLink-App-ClientVersion", strconv.Itoa(loginClientVersion))
 	req.Header.Set("X-WECHAT-UIN", randomUIN())
 	if method == http.MethodPost {
 		req.Header.Set("Content-Type", "application/json")

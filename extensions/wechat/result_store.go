@@ -98,10 +98,7 @@ func (s *resultStore) account() error {
 }
 
 func (s *resultStore) save() error {
-	plans := make([]*storedResult, 0, len(s.plans))
-	for _, p := range s.sorted() {
-		plans = append(plans, p)
-	}
+	plans := s.sorted()
 	err := writePrivateJSON(filepath.Join(s.dir, resultsFileName), resultStoreFile{Fingerprint: s.current, Plans: plans, Resumes: s.resumes})
 	s.savePending = err != nil
 	return err
@@ -129,7 +126,6 @@ func (s *resultStore) artifactPath(id string) string {
 func (s *resultStore) commit(before map[string]storedResult) error {
 	if err := s.save(); err != nil {
 		for id, p := range before {
-			p := p
 			s.plans[id] = &p
 		}
 		return err

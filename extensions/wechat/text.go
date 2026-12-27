@@ -37,17 +37,12 @@ func SplitWeChatReply(text string, maxChars int) ([]string, error) {
 		chunks = append(chunks, fromUTF16(u[:splitAt]))
 		u = u[splitAt:]
 	}
-	if len(u) > 0 {
-		chunks = append(chunks, fromUTF16(u))
-	}
+	chunks = append(chunks, fromUTF16(u))
 	return chunks, nil
 }
 
 // lastNewline is lastIndexOf("\n", from) over UTF-16 units.
 func lastNewline(u []uint16, from int) int {
-	if from >= len(u) {
-		from = len(u) - 1
-	}
 	for i := from; i >= 0; i-- {
 		if u[i] == '\n' {
 			return i

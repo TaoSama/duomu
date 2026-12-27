@@ -15,7 +15,6 @@ const (
 	ResultDispatchMs    = 60_000
 	deliveryAttemptMs   = 30 * 60_000
 	terminalResultTTLMs = 7 * millisecondsPerDay
-	progressResultTTLMs = 5 * 60_000
 	resultRetentionMs   = 7 * millisecondsPerDay
 	downloadLinkPrefix  = "完整结果下载："
 	resultArtifactName  = "result.md"
@@ -244,10 +243,7 @@ func splitResultMessages(text string, maxChars int) []string {
 	u := toUTF16(text)
 	var chunks []string
 	for offset := 0; offset < len(u); {
-		end := min(len(u), offset+maxChars)
-		if end < len(u) && isHighSurrogate(u[end-1]) && isLowSurrogate(u[end]) {
-			end--
-		}
+		end := unicodeSafeBoundary(u, min(len(u), offset+maxChars))
 		chunks = append(chunks, fromUTF16(u[offset:end]))
 		offset = end
 	}

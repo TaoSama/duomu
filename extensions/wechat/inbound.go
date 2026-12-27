@@ -98,7 +98,7 @@ func record(v any) map[string]any {
 
 func itemType(item map[string]any) int {
 	n, ok := safeInt(item["type"])
-	if !ok || !isJSONNumber(item["type"]) {
+	if !ok {
 		return -1
 	}
 	return int(n)
@@ -126,17 +126,11 @@ func quoted(items []map[string]any) string {
 		if ref == nil {
 			continue
 		}
-		text := ""
-		if quotedItem := record(ref["message_item"]); quotedItem != nil {
-			text = itemText(quotedItem)
-		}
+		text := itemText(record(ref["message_item"]))
 		if text == "" {
 			text, _ = ref["title"].(string)
 		}
 		text = strings.TrimSpace(whitespaceRun.ReplaceAllString(text, " "))
-		if text == "" {
-			return ""
-		}
 		cut := utf16Prefix(text, QuoteMaxChars)
 		if cut != text {
 			cut += quoteEllipsis
@@ -190,16 +184,11 @@ func NormalizeAESKey(hexKey, base64Key any) (key string, ok bool) {
 // mediaRef is an item's attachment; nil when the item is not one or its
 // reference is unusable.
 func mediaRef(item map[string]any) *InboundMediaRef {
-	kind := ""
-	var body map[string]any
-	switch itemType(item) {
-	case ItemTypeImage:
-		kind, body = KindImage, record(item["image_item"])
-	case ItemTypeFile:
-		kind, body = KindFile, record(item["file_item"])
-	default:
+	kind := mediaKinds[itemType(item)]
+	if kind != KindImage && kind != KindFile {
 		return nil
 	}
+	body := record(item[kind+"_item"])
 	media := record(body["media"])
 	if body == nil || media == nil {
 		return nil

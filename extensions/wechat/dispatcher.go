@@ -173,9 +173,7 @@ func (d *ResultDispatcher) DeliverOnce(chats []string) (ResultDispatchSummary, e
 		item, err := d.o.Service.getDelivery(ref.ID)
 		if errors.Is(err, errResultNotFound) {
 			// Purged plans cannot be resumed or receipted; retire only their reference.
-			if err := d.o.Store.Remove(ref.ID); err != nil {
-				first = firstErr(first, err)
-			}
+			first = firstErr(first, d.o.Store.Remove(ref.ID))
 			summary.Skipped++
 			continue
 		}
@@ -210,9 +208,7 @@ func (d *ResultDispatcher) DeliverOnce(chats []string) (ResultDispatchSummary, e
 		if !d.active() {
 			break
 		}
-		if err := d.offer(chat, &summary); err != nil {
-			first = firstErr(first, err)
-		}
+		first = firstErr(first, d.offer(chat, &summary))
 	}
 	return summary, first
 }
@@ -318,19 +314,13 @@ func (d *ResultDispatcher) finishDefer(ref ResultReference) error {
 	return d.o.Store.Remove(ref.ID)
 }
 
-func (d *ResultDispatcher) persistReceipt(ref ResultReference, status string) (ResultReference, error) {
-	if err := d.o.Store.Update(ref.ID, func(r *ResultReference) { r.Status, r.ReceiptStatus = RefReceipt, status }); err != nil {
-		return ref, err
-	}
-	ref.Status, ref.ReceiptStatus = RefReceipt, status
-	return ref, nil
-}
-
 func (d *ResultDispatcher) receiptNow(ref ResultReference, status string, summary *ResultDispatchSummary) error {
-	ref, err := d.persistReceipt(ref, status)
-	if err != nil {
+	if err := d.o.Store.Update(ref.ID, func(r *ResultReference) {
+		r.Status, r.ReceiptStatus = RefReceipt, status
+	}); err != nil {
 		return err
 	}
+	ref.Status, ref.ReceiptStatus = RefReceipt, status
 	return d.receipt(ref, summary)
 }
 

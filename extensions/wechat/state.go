@@ -116,34 +116,25 @@ func NewStateManager(account *Account, statePath string, policy PolicyOptions) (
 	if err != nil {
 		return nil, err
 	}
-	s := &StateManager{StatePath: abs, Policy: p, replyEvidenceProtection: func(string) bool { return false }}
+	s := &StateManager{
+		StatePath: abs, Policy: p,
+		replyEvidenceProtection: func(string) bool { return false },
+		ContextTokens:           map[string]string{},
+		processed:               map[string]bool{},
+		SentReplyProgress:       map[string]int{},
+		ReplyDeliveries:         map[string]ReplyDeliveryState{},
+		ContextWindows:          map[string]ChatContextWindow{},
+		InboundWatermarks:       map[string]inboundWatermark{},
+		Outbox:                  map[string]DeliveryOutboxItem{},
+	}
 	if account != nil {
 		a := *account
 		s.Account = &a
 	}
-	s.reset()
 	if err := s.loadState(); err != nil {
 		return nil, err
 	}
 	return s, nil
-}
-
-func (s *StateManager) reset() {
-	s.SyncBuf = ""
-	s.ContextTokens = map[string]string{}
-	s.ProcessedMessageKeys = nil
-	s.processed = map[string]bool{}
-	s.SentReplyProgress = map[string]int{}
-	s.ReplyDeliveries = map[string]ReplyDeliveryState{}
-	s.ContextWindows = map[string]ChatContextWindow{}
-	s.AccountBudget = nil
-	s.InboundWatermarks = map[string]inboundWatermark{}
-	s.Outbox = map[string]DeliveryOutboxItem{}
-	s.received = nil
-	s.replyOrder = nil
-	s.BaselineEstablished = false
-	s.BaselineInProgress = false
-	s.BaselineEstablishedAt = ""
 }
 
 func (s *StateManager) SetReplyEvidenceProtection(protect func(string) bool) {
@@ -181,7 +172,7 @@ func (s *StateManager) loadState() error {
 
 func (s *StateManager) restore(st *syncState) error {
 	if st.LoginFingerprint != "" && st.LoginFingerprint != s.LoginFingerprint() {
-		s.reset()
+		// The new manager has not loaded anything from this account.
 		return nil
 	}
 	s.SyncBuf = st.SyncBuf
@@ -251,7 +242,6 @@ func (s *StateManager) SaveState() error {
 	s.replyOrder = s.replyKeys()
 	outbox := make(map[string]*DeliveryOutboxItem, len(s.Outbox))
 	for k, v := range s.Outbox {
-		v := v
 		outbox[k] = &v
 	}
 	st := syncState{

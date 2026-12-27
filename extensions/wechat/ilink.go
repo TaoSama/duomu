@@ -115,13 +115,9 @@ func NewILinkClient(state *StateManager, l *loop, o ILinkOptions) (*ILinkClient,
 	if err != nil {
 		return nil, err
 	}
-	hc := http.Client{}
-	if o.HTTP != nil {
-		hc = *o.HTTP
-	}
 	// Never follow a redirect: the token must not leave iLink's origin.
-	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return errRedirect }
-	c := &ILinkClient{BaseURL: base, state: state, http: &hc, loop: l, pollTimeoutMs: poll, chatSends: map[string]chan struct{}{}}
+	c := &ILinkClient{BaseURL: base, state: state, http: noRedirect(o.HTTP),
+		loop: l, pollTimeoutMs: poll, chatSends: map[string]chan struct{}{}}
 	c.typing = newTypingIndicator(typingOptions{
 		request: c.request,
 		account: func() *typingAccount {
@@ -139,9 +135,7 @@ func NewILinkClient(state *StateManager, l *loop, o ILinkOptions) (*ILinkClient,
 		payload["base_info"] = map[string]any{"channel_version": ChannelVersion}
 		return c.request(ctx, endpoint, payload, state.Account.Token, timeoutMs)
 	}
-	if c.imageUploader, err = newImageUploader(c, upload); err != nil {
-		return nil, err
-	}
+	c.imageUploader = &ImageUploader{&cdnUploader{client: c, request: upload, label: KindImage}}
 	if c.fileUploader, err = newFileUploader(c, upload, o.MaxFileBytes); err != nil {
 		return nil, err
 	}
@@ -186,14 +180,8 @@ func randomUIN() string {
 
 func purposeOf(endpoint string) string {
 	switch endpoint {
-	case endpointSendMessage:
-		return "sendmessage"
-	case endpointGetUpdates:
-		return "getupdates"
-	case endpointGetConfig:
-		return "getconfig"
-	case endpointSendTyping:
-		return "sendtyping"
+	case endpointSendMessage, endpointGetUpdates, endpointGetConfig, endpointSendTyping:
+		return strings.TrimPrefix(endpoint, "ilink/bot/")
 	}
 	return "media"
 }
@@ -218,7 +206,6 @@ func (c *ILinkClient) request(ctx context.Context, endpoint string, payload map[
 	defer func() {
 		traceEvent(ctx, "wechat.http.end", Fields{"purpose": purpose, "outcome": outcome, "durationMs": msSince(started)})
 	}()
-	fail := func(err error) (map[string]any, error) { return nil, err }
 	var status int
 	var raw []byte
 	var httpErr error
@@ -246,45 +233,38 @@ func (c *ILinkClient) request(ctx context.Context, endpoint string, payload map[
 	})
 	if httpErr != nil {
 		if cause := abortCause(ctx); cause != nil {
-			return fail(cause)
+			return nil, cause
 		}
-		return fail(httpErr)
+		return nil, httpErr
 	}
 	traceEvent(ctx, "wechat.http.headers", Fields{"purpose": purpose, "httpStatus": status, "durationMs": msSince(started)})
 	if status < 200 || status > 299 {
-		return fail(fmt.Errorf("WeChat iLink HTTP %d on %s", status, endpoint))
+		return nil, fmt.Errorf("WeChat iLink HTTP %d on %s", status, endpoint)
 	}
 	if len(raw) > maxILinkResponseBytes {
-		return fail(errNonObject)
+		return nil, errNonObject
 	}
 	if strings.TrimSpace(string(raw)) == "" && endpoint == endpointSendMessage {
-		return fail(&SendReceiptError{ReceiptEmptyResponse})
+		return nil, &SendReceiptError{ReceiptEmptyResponse}
 	}
 	parsed, err := ParseILinkJSON(string(raw))
 	if err != nil {
-		return fail(err)
+		return nil, err
 	}
 	if cause := abortCause(ctx); cause != nil {
-		return fail(cause)
+		return nil, cause
 	}
 	obj, ok := parsed.(map[string]any)
 	if !ok {
-		return fail(errNonObject)
+		return nil, errNonObject
 	}
 	outcome = "ok"
 	return obj, nil
 }
 
 func jsString(v any) string {
-	switch x := v.(type) {
-	case nil:
+	if v == nil {
 		return "undefined"
-	case string:
-		return x
-	case json.Number:
-		return x.String()
-	case bool:
-		return strconv.FormatBool(x)
 	}
 	return fmt.Sprint(v)
 }
@@ -306,11 +286,7 @@ func truthy(v any) bool {
 }
 
 func nonZeroCode(v any) bool {
-	if v == nil {
-		return false
-	}
-	n, ok := safeInt(v)
-	return !(ok && isJSONNumber(v) && n == 0)
+	return v != nil && !isZero(v)
 }
 
 // withChatSend runs send after every earlier send to chat finished.

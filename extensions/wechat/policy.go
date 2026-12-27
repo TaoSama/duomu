@@ -3,6 +3,7 @@ package wechat
 import (
 	"errors"
 	"fmt"
+	"slices"
 )
 
 // Send kinds: a final reply, or a progress note that must leave room for one.
@@ -129,10 +130,7 @@ func EffectiveRemaining(state ContextBudgetState, policy ContextPolicy) int64 {
 // ConsumeSend returns the state after one send; the original is left as is.
 func ConsumeSend(state *ContextBudgetState, policy ContextPolicy, kind string, now int64) (ContextBudgetState, error) {
 	reason := GetDeferReason(state, policy, kind, now)
-	if reason != "" || state == nil {
-		if reason == "" {
-			reason = DeferWindowExpired
-		}
+	if reason != "" {
 		return ContextBudgetState{}, deferred(reason)
 	}
 	next := *state
@@ -171,7 +169,6 @@ func validBudget(b *ContextBudgetState) bool {
 // the older per-chat ledgers when that is all a state file has.
 func restoreAccountContext(st *syncState, policy ContextPolicy) (map[string]ChatContextWindow, *AccountSendBudget, error) {
 	for _, b := range st.ContextBudgets {
-		b := b
 		if !validBudget(&b) {
 			return nil, nil, errors.New("Invalid legacy context budget")
 		}
@@ -181,7 +178,6 @@ func restoreAccountContext(st *syncState, policy ContextPolicy) (map[string]Chat
 			return nil, nil, errors.New("Invalid chat context windows")
 		}
 		for _, w := range st.ContextWindows {
-			w := w
 			if !validWindow(&w) {
 				return nil, nil, errors.New("Invalid chat context window")
 			}
@@ -195,7 +191,6 @@ func restoreAccountContext(st *syncState, policy ContextPolicy) (map[string]Chat
 	windows := map[string]ChatContextWindow{}
 	var latest *ContextBudgetState
 	for chat, b := range st.ContextBudgets {
-		b := b
 		windows[chat] = ChatContextWindow{RefreshedAt: b.RefreshedAt, LastInboundKey: b.LastInboundKey}
 		if latest == nil || b.RefreshedAt > latest.RefreshedAt {
 			latest = &b
@@ -236,10 +231,5 @@ func restoreAccountContext(st *syncState, policy ContextPolicy) (map[string]Chat
 }
 
 func containsString(list []string, s string) bool {
-	for _, item := range list {
-		if item == s {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(list, s)
 }

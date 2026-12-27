@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"sync"
@@ -131,12 +132,8 @@ func traceSpan[T any](ctx context.Context, stage string, fields Fields, action f
 	spanID := newUUID()
 	with := func(extra Fields) Fields {
 		out := Fields{"spanId": spanID}
-		for k, v := range fields {
-			out[k] = v
-		}
-		for k, v := range extra {
-			out[k] = v
-		}
+		maps.Copy(out, fields)
+		maps.Copy(out, extra)
 		return out
 	}
 	traceEvent(ctx, stage+".start", with(nil))

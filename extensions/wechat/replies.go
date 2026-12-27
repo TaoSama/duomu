@@ -176,11 +176,7 @@ func (s *StateManager) updateReplyDelivery(key string, index int, inFlight, ackn
 	}
 	return s.save(func() {
 		s.ReplyDeliveries[key] = previous
-		if hadProgress {
-			s.SentReplyProgress[key] = previousProgress
-		} else {
-			delete(s.SentReplyProgress, key)
-		}
+		restoreMapEntry(s.SentReplyProgress, key, previousProgress, hadProgress)
 	})
 }
 

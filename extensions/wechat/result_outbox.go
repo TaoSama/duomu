@@ -2,7 +2,9 @@ package wechat
 
 import (
 	"errors"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -131,13 +133,18 @@ func (o *FileResultOutbox) account() error {
 	if current != o.current {
 		o.current = current
 		o.items, o.order, o.dispatchTimes, o.resumes = map[string]ResultReference{}, nil, map[string]int64{}, map[string]string{}
-		return o.save()
+		return o.save(nil)
 	}
 	return nil
 }
 
-func (o *FileResultOutbox) save() error {
-	return writePrivateJSON(o.path, resultOutboxFile{Fingerprint: o.current, Items: o.list(), DispatchTimes: o.dispatchTimes, Resumes: o.resumes})
+// A failed checkpoint rolls back only the change made by its caller.
+func (o *FileResultOutbox) save(undo func()) error {
+	err := writePrivateJSON(o.path, resultOutboxFile{Fingerprint: o.current, Items: o.list(), DispatchTimes: o.dispatchTimes, Resumes: o.resumes})
+	if err != nil && undo != nil {
+		undo()
+	}
+	return err
 }
 
 func (o *FileResultOutbox) list() []ResultReference {
@@ -175,12 +182,10 @@ func (o *FileResultOutbox) Put(r ResultReference) error {
 	}
 	o.items[r.ID] = r
 	o.order = append(o.order, r.ID)
-	if err := o.save(); err != nil {
+	return o.save(func() {
 		delete(o.items, r.ID)
 		o.order = o.order[:len(o.order)-1]
-		return err
-	}
-	return nil
+	})
 }
 
 func (o *FileResultOutbox) Update(id string, patch func(*ResultReference)) error {
@@ -205,11 +210,7 @@ func (o *FileResultOutbox) Update(id string, patch func(*ResultReference)) error
 		return errors.New("Result outbox identity changed")
 	}
 	o.items[id] = next
-	if err := o.save(); err != nil {
-		o.items[id] = previous
-		return err
-	}
-	return nil
+	return o.save(func() { o.items[id] = previous })
 }
 
 func (o *FileResultOutbox) Remove(id string) error {
@@ -221,11 +222,7 @@ func (o *FileResultOutbox) Remove(id string) error {
 		return nil
 	}
 	delete(o.items, id)
-	if err := o.save(); err != nil {
-		o.items[id] = previous
-		return err
-	}
-	return nil
+	return o.save(func() { o.items[id] = previous })
 }
 
 func (o *FileResultOutbox) LastDispatchAt(chatID string) (int64, error) {
@@ -244,24 +241,14 @@ func (o *FileResultOutbox) RecordDispatch(chatID string, at int64) error {
 	if strings.TrimSpace(chatID) == "" || len(chatID) > maxChatIDChars || at < 0 {
 		return errors.New("Invalid result dispatch timestamp")
 	}
-	previous := make(map[string]int64, len(o.dispatchTimes))
-	for k, v := range o.dispatchTimes {
-		previous[k] = v
-	}
+	previous := maps.Clone(o.dispatchTimes)
 	o.dispatchTimes[chatID] = at
 	if len(o.dispatchTimes) > ResultOutboxLimit {
-		chats := make([]string, 0, len(o.dispatchTimes))
-		for k := range o.dispatchTimes {
-			chats = append(chats, k)
-		}
+		chats := slices.Collect(maps.Keys(o.dispatchTimes))
 		sort.SliceStable(chats, func(i, j int) bool { return o.dispatchTimes[chats[i]] < o.dispatchTimes[chats[j]] })
 		delete(o.dispatchTimes, chats[0])
 	}
-	if err := o.save(); err != nil {
-		o.dispatchTimes = previous
-		return err
-	}
-	return nil
+	return o.save(func() { o.dispatchTimes = previous })
 }
 
 // ResumeIntent is a chat whose waiting results should be released by a new
@@ -272,11 +259,7 @@ func (o *FileResultOutbox) PendingResumes() ([]ResumeIntent, error) {
 	if err := o.account(); err != nil {
 		return nil, err
 	}
-	chats := make([]string, 0, len(o.resumes))
-	for c := range o.resumes {
-		chats = append(chats, c)
-	}
-	sort.Strings(chats)
+	chats := slices.Sorted(maps.Keys(o.resumes))
 	out := make([]ResumeIntent, 0, len(chats))
 	for _, c := range chats {
 		out = append(out, ResumeIntent{c, o.resumes[c]})
@@ -299,15 +282,9 @@ func (o *FileResultOutbox) QueueResume(chatID, generation string) error {
 		return errors.New("Result resume outbox capacity exhausted")
 	}
 	o.resumes[chatID] = generation
-	if err := o.save(); err != nil {
-		if had {
-			o.resumes[chatID] = previous
-		} else {
-			delete(o.resumes, chatID)
-		}
-		return err
-	}
-	return nil
+	return o.save(func() {
+		restoreMapEntry(o.resumes, chatID, previous, had)
+	})
 }
 
 func (o *FileResultOutbox) CompleteResume(chatID, generation string) error {
@@ -318,11 +295,7 @@ func (o *FileResultOutbox) CompleteResume(chatID, generation string) error {
 		return nil
 	}
 	delete(o.resumes, chatID)
-	if err := o.save(); err != nil {
-		o.resumes[chatID] = generation
-		return err
-	}
-	return nil
+	return o.save(func() { o.resumes[chatID] = generation })
 }
 
 // ProtectsDeliveryKey keeps a result step's evidence while its reference

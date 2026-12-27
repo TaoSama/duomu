@@ -112,9 +112,6 @@ func (s *StateManager) restoreDeliveryState(st *syncState) error {
 		}
 		outbox[key] = *item
 	}
-	if windows == nil {
-		windows = map[string]ChatContextWindow{}
-	}
 	s.ContextWindows, s.AccountBudget, s.Outbox = windows, budget, outbox
 	if st.InboundWatermarks != nil {
 		s.InboundWatermarks = st.InboundWatermarks
@@ -156,24 +153,21 @@ func (s *StateManager) RecordInboundContext(key, chatID string, createdAtMs *int
 		s.ContextTokens[chatID] = contextToken
 	}
 	err := s.save(func() {
-		if hadWindow {
-			s.ContextWindows[chatID] = previous
-		} else {
-			delete(s.ContextWindows, chatID)
-		}
+		restoreMapEntry(s.ContextWindows, chatID, previous, hadWindow)
 		s.AccountBudget = previousBudget
-		if hadWatermark {
-			s.InboundWatermarks[chatID] = watermark
-		} else {
-			delete(s.InboundWatermarks, chatID)
-		}
-		if hadToken {
-			s.ContextTokens[chatID] = previousToken
-		} else {
-			delete(s.ContextTokens, chatID)
-		}
+		restoreMapEntry(s.InboundWatermarks, chatID, watermark, hadWatermark)
+		restoreMapEntry(s.ContextTokens, chatID, previousToken, hadToken)
 	})
 	return err == nil, err
+}
+
+// restoreMapEntry distinguishes a missing key from a stored zero value.
+func restoreMapEntry[V any](m map[string]V, key string, previous V, had bool) {
+	if had {
+		m[key] = previous
+	} else {
+		delete(m, key)
+	}
 }
 
 func (s *StateManager) CanSendToChat(chatID, kind string) bool {

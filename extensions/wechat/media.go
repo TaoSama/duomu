@@ -3,8 +3,6 @@ package wechat
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"regexp"
 	"strconv"
@@ -68,10 +66,6 @@ func validateImageAttachments(images []ImageAttachment) error {
 // ImageUploader puts reply pictures on the CDN.
 type ImageUploader struct{ uploader *cdnUploader }
 
-func newImageUploader(c *ILinkClient, request uploadRequest) (*ImageUploader, error) {
-	return &ImageUploader{&cdnUploader{client: c, request: request, label: KindImage}}, nil
-}
-
 func (u *ImageUploader) upload(ctx context.Context, chatID string, data []byte) (map[string]any, error) {
 	if _, err := validateImageBytes(data); err != nil {
 		return nil, err
@@ -118,8 +112,8 @@ func (u *FileUploader) upload(ctx context.Context, chatID string, data []byte, m
 		fileNameBad.MatchString(meta.FileName) || len(meta.FileName) > maxFileNameBytes || !utf8.ValidString(meta.FileName) {
 		return nil, errors.New("WeChat file requires a valid file name without a path")
 	}
-	sum := sha256.Sum256(data)
-	if meta.ByteLength != len(data) || !sha256Pattern.MatchString(meta.SHA256) || hex.EncodeToString(sum[:]) != meta.SHA256 {
+	sum := sha256Hex(data)
+	if meta.ByteLength != len(data) || !sha256Pattern.MatchString(meta.SHA256) || sum != meta.SHA256 {
 		return nil, errors.New("WeChat file bytes do not match artifact integrity metadata")
 	}
 	up, err := u.uploader.upload(ctx, chatID, data, mediaTypeFile)
@@ -183,8 +177,8 @@ func deliverImages(ctx context.Context, s *StateManager, chatID string, o imageR
 			return 0, err
 		}
 		mime, mimeErr := validateImageBytes(data)
-		sum := sha256.Sum256(data)
-		if len(data) != image.Size || mimeErr != nil || mime != image.Mime || hex.EncodeToString(sum[:]) != image.SHA256 {
+		sum := sha256Hex(data)
+		if len(data) != image.Size || mimeErr != nil || mime != image.Mime || sum != image.SHA256 {
 			return 0, errors.New("WeChat image bytes do not match the attachment metadata")
 		}
 		if err := stop(errImageBeforeUpload); err != nil {
@@ -230,6 +224,5 @@ func imageAttachmentFor(id string, data []byte) (ImageAttachment, error) {
 	if err != nil {
 		return ImageAttachment{}, err
 	}
-	sum := sha256.Sum256(data)
-	return ImageAttachment{ID: id, Mime: mime, Size: len(data), SHA256: hex.EncodeToString(sum[:])}, nil
+	return ImageAttachment{ID: id, Mime: mime, Size: len(data), SHA256: sha256Hex(data)}, nil
 }

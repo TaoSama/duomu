@@ -1,6 +1,7 @@
 package wechat
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -106,10 +107,7 @@ func (g *Gateway) sendAnswer(ctx context.Context, p extproto.Send) (extproto.Sen
 	if p.Kind != extproto.KindPush {
 		delete(g.awaiting, p.Chat)
 	}
-	messageID := p.ReplyTo
-	if messageID == "" {
-		messageID = p.Ref
-	}
+	messageID := cmp.Or(p.ReplyTo, p.Ref)
 	if err := g.state.PutOutbox(DeliveryOutboxItem{Kind: "reply", Source: SourceEngine, ChatID: p.Chat, MessageID: messageID,
 		DeliveryKey: p.Ref, SplitMaxChars: g.splitMaxChars, Status: OutboxPending}); err != nil {
 		return extproto.SendResult{}, extproto.Errorf(extproto.ErrCannotSend, "%s", SanitizeErrorType(err))
@@ -117,7 +115,7 @@ func (g *Gateway) sendAnswer(ctx context.Context, p extproto.Send) (extproto.Sen
 	item := g.state.Outbox[p.Ref]
 	var sendErr error
 	if g.state.CanSendToChat(p.Chat, SendFinal) {
-		sendErr = g.deliverReply(ctx, item, replyContent{Text: frozen.Text, Images: frozen.Images, Files: frozen.Files})
+		sendErr = g.deliverReply(ctx, item, frozen)
 	}
 	if r := g.answers.get(p.Ref); r != nil && r.State != "" {
 		return answerOutcome(r)
@@ -149,10 +147,7 @@ func (g *Gateway) sendProgress(ctx context.Context, p extproto.Send) (extproto.S
 	if r, ok := g.progressRefs[p.Ref]; ok {
 		return progressOutcome(r)
 	}
-	request := p.ReplyTo
-	if request == "" {
-		request = p.Ref
-	}
+	request := cmp.Or(p.ReplyTo, p.Ref)
 	key := jsonText([]string{p.Chat, request})
 	q, ok := g.progress[key]
 	if !ok {
