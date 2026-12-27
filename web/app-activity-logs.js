@@ -7,7 +7,6 @@ duomuApp.register(function* (shared) {
     get activityLogsDraw() { return activityLogsDraw; },
     get activityLogsParseRoute() { return activityLogsParseRoute; },
     get activityLogsApplyRoute() { return activityLogsApplyRoute; },
-    get activityLogsIsOpen() { return activityLogsIsOpen; },
     get activityLogsVersionChanged() { return activityLogsVersionChanged; },
   };
 

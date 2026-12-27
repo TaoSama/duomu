@@ -38,8 +38,6 @@ duomuApp.register(function* (shared) {
     get KIND_LABEL() { return KIND_LABEL; },
     get STATUS_LABEL() { return STATUS_LABEL; },
     get ROUTER() { return ROUTER; },
-    get isDuomuActor() { return isDuomuActor; },
-    get displayActor() { return displayActor; },
     get isLocalRouter() { return isLocalRouter; },
     get isRouterHistory() { return isRouterHistory; },
     get SOURCE_LABEL() { return SOURCE_LABEL; },
@@ -57,7 +55,6 @@ duomuApp.register(function* (shared) {
     get webBuild() { return webBuild; },
     get noteControllerBuild() { return noteControllerBuild; },
     get offerReload() { return offerReload; },
-    get reloadToLatest() { return reloadToLatest; },
     get hardReload() { return hardReload; },
     get setSWRegistration() { return setSWRegistration; },
   };

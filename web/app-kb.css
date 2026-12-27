@@ -47,20 +47,6 @@
 .kb-search .search-clr:hover { background: var(--bg-3); color: var(--fg); }
 .kb-search .search-clr .ico { width: 13px; height: 13px; }
 
-.kb-tag-active {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--info) 11%, var(--bg));
-  color: var(--info);
-  font-size: var(--fs-tiny);
-  font-weight: var(--fw-medium);
-  border: 0;
-}
-.kb-tag-active .ico { width: 11px; height: 11px; }
 .kb-search-scope { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--fs-tiny); color: var(--t-meta); }
 .kb-scope-seg { display: inline-flex; align-items: center; gap: 2px; height: var(--seg-h); background: var(--bg-3); padding: 2px; border-radius: calc(7px * var(--round)); }
 .kb-scope-seg button {
@@ -414,7 +400,6 @@ a.kb-src-row:hover { background: var(--bg-2); }
 }
 .kb-set-status { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .kb-set-err { color: var(--danger); font-size: var(--fs-small); }
-.kb-set-desc { margin: 8px 0 0; }
 #kb-model-card :is(select, .pick) { width: 100%; min-width: 0; }
 .kb-model-status { flex: 1 1 180px; font-size: var(--fs-meta); color: var(--t-secondary); overflow-wrap: anywhere; }
 .kb-model-status.kb-set-err { color: var(--danger); }

@@ -1,10 +1,7 @@
 
 /* ───────────── extensions: 接入 cards, 收件箱 (web/ext.js) */
-.ext-card .card-h { gap: 12px; }
-.switch-row { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-meta); font-weight: var(--fw-normal); }
 .ext-desc { margin: 0; color: var(--t-desc); font-size: var(--fs-meta); line-height: calc(var(--lh-ui) + 0.2); }
 .ext-warn { margin: 0; padding: 8px 10px; border-radius: calc(8px * var(--round)); background: var(--attn-soft); color: var(--fg); font-size: var(--fs-meta); line-height: calc(var(--lh-ui) + 0.2); }
-.ext-state { font-weight: var(--fw-medium); font-size: var(--fs-meta); }
 .ext-detail { color: var(--t-meta); font-size: var(--fs-meta); }
 .ext-qr { display: flex; gap: 16px; align-items: center; padding: 12px; border: var(--bw) solid var(--line); border-radius: calc(10px * var(--round)); }
 .ext-qr img { width: 180px; height: 180px; image-rendering: pixelated; border-radius: calc(6px * var(--round)); flex: none; }

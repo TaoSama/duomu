@@ -1015,10 +1015,6 @@
     function syncParamsFromDOM() {
       if (!editorDlg || !draft) return;
       const rows = [...editorDlg.querySelectorAll("[data-pb-param]")];
-      if (!rows.length) {
-        draft.fields = [];
-        return;
-      }
       draft.fields = rows.map((row, idx) => {
         const name = row.dataset.pbParam;
         const type = row.querySelector(`[data-pb-param-type="${idx}"]`)?.value || "text";

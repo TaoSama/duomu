@@ -85,30 +85,6 @@
   flex-wrap: wrap;
   min-width: 0;
 }
-.mt-si-metrics {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 4px;
-  padding-top: 6px;
-  border-top: var(--bw) solid var(--line);
-  margin-top: 2px;
-}
-.mt-si-m {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-}
-.mt-si-m b {
-  font-size: var(--fs-small);
-  font-weight: var(--fw-strong);
-  line-height: 1.2;
-  color: var(--fg);
-}
-.mt-si-m span {
-  font-size: var(--fs-tiny);
-  color: var(--t-meta);
-}
 .mt-split-editor {
   padding: var(--card-py) var(--card-px);
   display: flex;
@@ -131,13 +107,6 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.mt-ed-head-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
-}
-
 /* Warning banners aggregated across all rules. */
 .mt-banner-warn {
   padding: 9px var(--card-px);

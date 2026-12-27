@@ -3,7 +3,6 @@
 duomuApp.register(function* (shared) {
   "use strict";
   yield {
-    get guardForward() { return guardForward; },
     get restoreEdgeSwipe() { return restoreEdgeSwipe; },
   };
 

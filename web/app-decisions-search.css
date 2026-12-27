@@ -174,11 +174,6 @@
   --ta-border: color-mix(in srgb, var(--attn) 28%, var(--line));
 }
 .ta-row[data-sev="warn"] .ta-title { font-weight: var(--fw-medium); color: var(--attn); }
-.ta-row[data-sev="info"] {
-  --ta-color: var(--info);
-  --ta-bg: color-mix(in srgb, var(--info) 4.5%, var(--bg));
-  --ta-border: color-mix(in srgb, var(--info) 20%, var(--line));
-}
 .ta-row[data-sev="info"] .ta-title { font-weight: var(--fw-medium); color: var(--fg); }
 .ta-row[data-alert-source="startup_cancelled"] {
   --ta-color: var(--t-secondary);
@@ -326,45 +321,11 @@
 }
 .crew { display: flex; align-items: center; gap: 8px; padding: 10px 16px; overflow-x: auto; scrollbar-width: none; }
 
-/* super-agent history search: zero footprint when closed, floating results */
-.super-search {
-  position: relative; z-index: 24; border-bottom: var(--bw) solid var(--line); background: var(--bg);
-  animation: ss-bar-in .12s ease-out;
-}
+/* shared search result rows & drop-in keyframes */
 @keyframes ss-bar-in { from { opacity: 0; transform: translateY(-4px); } }
-.ss-bar {
-  display: flex; align-items: center; gap: 6px;
-  padding: 8px max(16px, calc((100% - var(--col)) / 2));
-}
-.ss-field { flex: 1; padding-inline-end: 5px; }
 .ss-ico { display: inline-grid; place-items: center; color: var(--t-icon); cursor: text; flex: none; }
 .ss-ico svg { width: 15px; height: 15px; stroke-width: calc(1.75 * var(--stroke)); }
-.ss-meta {
-  flex: none; font-size: calc(var(--fs-tiny) + 0.5px); color: var(--t-meta); font-variant-numeric: tabular-nums;
-  white-space: nowrap; padding: 0 2px; user-select: none;
-}
-.ss-clear {
-  flex: none; min-inline-size: 24px; min-block-size: 24px; width: 24px; height: 24px; padding: 0;
-  border: 0; border-radius: calc(6px * var(--round)); display: grid; place-items: center;
-  background: transparent; color: var(--t-icon); transition: background .12s, color .12s;
-}
-.ss-clear svg { width: 13.5px; height: 13.5px; stroke-width: calc(1.9 * var(--stroke)); }
-.ss-clear:hover { background: var(--bg-3); color: var(--fg); }
-.ss-clear:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--fg) 14%, transparent); }
-.ss-close { margin-right: -4px; }
-.ss-panel {
-  position: absolute; top: calc(100% + 5px); z-index: 30;
-  left: max(14px, calc((100% - var(--col)) / 2)); right: max(14px, calc((100% - var(--col)) / 2));
-  display: flex; flex-direction: column; max-height: min(380px, calc(var(--vh) - 160px));
-  background: var(--bg); border: var(--bw) solid var(--line-2); border-radius: calc(12px * var(--round));
-  box-shadow: var(--shadow-lg); overflow: hidden; animation: ss-panel-in .12s ease-out;
-}
 @keyframes ss-panel-in { from { opacity: 0; transform: translateY(-3px); } }
-.ss-head {
-  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 7px 12px; border-bottom: var(--bw) solid var(--line); background: var(--bg-2);
-  font-size: calc(var(--fs-tiny) + 0.5px); color: var(--t-meta); font-variant-numeric: tabular-nums;
-}
 .ss-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 4px; }
 .ss-item {
   display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: calc(8px * var(--round));
@@ -387,19 +348,8 @@
   background: color-mix(in srgb, var(--attn) var(--mark-mix), transparent); color: var(--fg);
   border-radius: calc(3px * var(--round)); padding: 0 2px; font-weight: var(--fw-medium);
 }
-.ss-empty { padding: 22px 14px; text-align: center; font-size: var(--fs-meta); color: var(--t-empty); overflow-wrap: anywhere; }
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .ss-bar { padding: 8px 12px; gap: 6px; }
-  .ss-panel { left: 10px; right: 10px; max-height: min(330px, calc(var(--vh) - 148px)); }
-  .ss-hint { display: none; }
-}
 @media (pointer: coarse) {
-  .ss-clear { min-inline-size: 30px; min-block-size: 30px; width: 30px; height: 30px; }
   .ss-item { padding: 10px; }
-  .ss-hint { display: none; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .super-search, .ss-panel { animation: none; }
 }
 .crew::-webkit-scrollbar { display: none; }
 .crew:empty { display: none; }

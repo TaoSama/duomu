@@ -105,7 +105,6 @@
 .lark-bot-detail-head .ext-detail { color: var(--t-meta); font-size: var(--fs-small); font-weight: var(--fw-normal); }
 .lark-bot-detail .card, .lark-bot-settings-section .card { margin: 0; border: 0; box-shadow: none; border-radius: 0; }
 .lark-bot-settings-section .card-h { border-top: var(--bw) solid var(--line); }
-.lark-bot-detail .card-h:has(.card-title) { border-top: var(--bw) solid var(--line); }
 .lark-bot-bio, .lark-bot-personal { gap: 8px; }
 .lark-bot-detail { container: settings / inline-size; }
 .lark-bot-agent { border-bottom: var(--bw) solid var(--line); }

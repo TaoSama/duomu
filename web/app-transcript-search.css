@@ -15,39 +15,6 @@
   margin: 10px auto 0;
 }
 
-/* ── Main chat #super-search scope switcher ── */
-.ss-scope-seg {
-  flex: none;
-}
-
-/* ── Session full-text search container (zero footprint when hidden) ── */
-.ts-wrap {
-  position: relative;
-  z-index: 22;
-  flex: none;
-  border-bottom: var(--bw) solid var(--line);
-  background: var(--bg);
-}
-.ts-wrap[hidden] { display: none; }
-.side-scroll > .ts-wrap { z-index: auto; }
-
-.ts-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 16px 6px;
-}
-.ts-scope.seg {
-  flex: none;
-}
-.ts-field {
-  flex: 1;
-  min-width: 0;
-  padding-inline-end: 2px;
-}
-.ts-field input[type="search"] {
-  min-width: 0;
-}
 .ts-meta {
   flex: none;
   font-size: calc(var(--fs-tiny) + 0.5px);
@@ -192,34 +159,7 @@
 }
 .ts-notice[hidden] { display: none; }
 
-/* ── Results tray (inline collapsible under search bar) ── */
-.ts-results {
-  display: flex;
-  flex-direction: column;
-  border-top: var(--bw) solid var(--line);
-  background: var(--bg);
-}
-.ts-results[hidden] { display: none; }
-.ts-res-head {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 16px;
-  border-bottom: var(--bw) solid var(--line);
-  background: var(--bg-2);
-  font-size: calc(var(--fs-tiny) + 0.5px);
-  color: var(--t-meta);
-  font-variant-numeric: tabular-nums;
-}
-.ts-res-head[hidden] { display: none; }
-.ts-res-list {
-  max-height: min(290px, calc(var(--vh, 100dvh) * 0.36));
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 4px 10px 6px;
-}
+/* ── Search hits ── */
 .ts-hit {
   display: block;
   width: 100%;
@@ -271,11 +211,6 @@
   border: var(--bw) solid var(--line);
   color: var(--t-secondary);
 }
-.ts-hit-role.is-tool {
-  background: color-mix(in srgb, var(--info) 11%, var(--bg));
-  border-color: color-mix(in srgb, var(--info) 32%, var(--line));
-  color: var(--info);
-}
 .ts-hit-role.is-err {
   background: color-mix(in srgb, var(--danger) 10%, var(--bg));
   border-color: color-mix(in srgb, var(--danger) 35%, var(--line));
@@ -312,11 +247,6 @@
   padding: 0 2px;
   font-weight: var(--fw-medium);
 }
-.ts-load-more {
-  display: flex;
-  justify-content: center;
-  padding: 6px 8px 4px;
-}
 .ts-empty {
   display: flex;
   flex-direction: column;
@@ -337,13 +267,6 @@
   font-weight: var(--fw-medium);
   color: var(--fg);
 }
-.ts-empty-desc {
-  margin: 0;
-  max-width: 420px;
-  font-size: var(--fs-small);
-  color: var(--t-desc);
-  line-height: var(--lh-ui);
-}
 .ts-empty-acts {
   display: flex;
   align-items: center;
@@ -360,37 +283,6 @@
   padding: 16px;
   font-size: var(--fs-small);
   color: var(--t-meta);
-}
-
-/* ── Context Reader (<dialog class="sheet transcriptpane">) ── */
-dialog.sheet.transcriptpane:not([open]) {
-  display: none;
-}
-
-@media (min-width: 1001px) {
-  .app.has-transcript { --file-col: var(--transcript-w, 460px); }
-  dialog.sheet.transcriptpane:not(:modal)[open] {
-    grid-area: 1 / 4;
-    position: relative;
-    inset: auto;
-    margin: 0;
-    width: 100%;
-    max-width: none;
-    height: 100%;
-    max-height: none;
-    padding: 0;
-    border: 0;
-    border-left: var(--bw) solid var(--line);
-    border-radius: 0;
-    box-shadow: none;
-    display: flex;
-    flex-direction: row;
-    justify-content: flex-end;
-    min-width: 0;
-    min-height: 0;
-    overflow: hidden;
-    background: var(--bg);
-  }
 }
 
 .tr-inner {
@@ -667,14 +559,6 @@ dialog.sheet.transcriptpane:not([open]) {
   border-top: var(--bw) solid var(--line);
   background: var(--bg);
 }
-.tr-foot-hint {
-  font-size: var(--fs-tiny);
-  color: var(--t-meta);
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .tr-foot-acts {
   display: inline-flex;
   align-items: center;
@@ -682,47 +566,20 @@ dialog.sheet.transcriptpane:not([open]) {
   flex: none;
 }
 
-/* ── Tablet & narrow desktop (<= 1000px): native modal dialog.sheet ── */
+/* ── Tablet & narrow desktop (<= 1000px) ── */
 @media (max-width: 1000px) {
-  .app.has-transcript { grid-template-columns: var(--side-w) 1fr; }
-  dialog.sheet.transcriptpane[open] {
-    width: min(560px, calc(100vw - 32px));
-    height: min(86dvh, calc(var(--vh, 100dvh) - 32px));
-  }
   .tr-inner {
     width: 100%;
     flex: 1;
     min-height: 0;
   }
-  #tr-grip { display: none; }
 }
 
 /* ── Mobile / coarse touch breakpoint (44px touch targets live strictly here) ── */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .app.has-transcript { grid-template-columns: minmax(0, 1fr); }
   .d-head .icon-btn.ts-trigger-btn {
     width: 44px;
     height: 44px;
-  }
-  .ts-bar {
-    flex-wrap: wrap;
-    padding: 8px 12px 6px;
-    gap: 8px;
-  }
-  .ts-scope.seg {
-    flex: 1 0 100%;
-    width: 100%;
-    height: auto;
-  }
-  .ts-scope.seg button {
-    flex: 1;
-    min-height: 44px;
-    justify-content: center;
-    text-align: center;
-  }
-  .ts-field {
-    height: 44px;
-    min-height: 44px;
   }
   .ts-clear,
   .ts-case-btn,
@@ -756,7 +613,6 @@ dialog.sheet.transcriptpane:not([open]) {
   #tr-raw-toggle,
   .tr-edge-btn,
   .tr-chunk-acts .btn,
-  .ts-load-more .btn,
   .ts-empty-acts .btn,
   .ts-notice .btn {
     min-height: 44px;
@@ -767,25 +623,10 @@ dialog.sheet.transcriptpane:not([open]) {
     padding: 10px 12px;
     line-height: var(--lh-code);
   }
-  .ts-res-head {
-    padding: 6px 12px;
-  }
-  .ts-res-head-hint { display: none; }
-  .ts-res-list {
-    padding: 4px 8px 6px;
-  }
   .ts-hit {
     padding: 10px 10px;
   }
 
-  /* Reuse existing .sheet mobile bottom-sheet geometry from app-responsive.css */
-  dialog.sheet.transcriptpane[open] {
-    width: 100vw;
-    max-width: 100vw;
-    height: min(92dvh, calc(var(--vh, 100dvh) - 12px));
-    padding-left: 0;
-    padding-right: 0;
-  }
   .tr-head {
     padding: 10px max(10px, env(safe-area-inset-right)) 10px max(10px, env(safe-area-inset-left));
   }
@@ -794,7 +635,6 @@ dialog.sheet.transcriptpane:not([open]) {
     height: 44px;
   }
   .tr-step { display: none; }
-  .tr-foot-hint { display: none; }
   .tr-foot-acts {
     width: 100%;
     display: grid;
@@ -823,19 +663,10 @@ dialog.sheet.transcriptpane:not([open]) {
   #tr-raw-toggle,
   .tr-edge-btn,
   .tr-chunk-acts .btn,
-  .ts-load-more .btn,
   .ts-empty-acts .btn,
   .ts-notice .btn,
   .tr-tool-box > summary {
     height: auto;
     min-height: 44px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  dialog.sheet.transcriptpane,
-  .ts-wrap {
-    transition: none !important;
-    animation: none !important;
   }
 }

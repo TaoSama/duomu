@@ -243,7 +243,6 @@
     // User browsing / pending fetch state
     let lastUserScrollAt = 0;
     let pendingUpDemand = 0;   // lines the user wanted above index 0 when a miss fired
-    let pendingUpSentAt = 0;
     let prefetchInFlight = false;
     let noOpUpCount = 0;       // consecutive confirmed no-op upward fetches at agentTop === 0
     let lastAgentBodySig = "";
@@ -274,7 +273,6 @@
       linesPerTick = DEFAULT_TICKS_SPEED[newKind] || 1;
       lastUserScrollAt = 0;
       pendingUpDemand = 0;
-      pendingUpSentAt = 0;
       prefetchInFlight = false;
       noOpUpCount = 0;
       lastAgentBodySig = "";
@@ -454,7 +452,6 @@
       lastAgentBodySig = bodySig;
 
       // Align incoming body against our stitched line buffer.
-      const prevAgentTop = agentTop;
       const ov = findOverlap(keys, bodyKeys, agentTop);
       let prepended = 0;
 
@@ -466,7 +463,6 @@
           prepended = prepend;
           hitTop = false;
           noOpUpCount = 0;
-          pendingUpSentAt = 0;
           const newLines = new Array(prepend);
           const newKeys = new Array(prepend);
           const newClean = new Array(prepend);
@@ -565,7 +561,6 @@
         if (!hasBanner) hitTop = false;
       }
       prefetchInFlight = false;
-      if (agentTop < prevAgentTop) pendingUpSentAt = 0;
 
       // Decide whether to render from local cache (user is browsing at viewTop
       // while agent catches up or prefetched ahead) or verbatim authoritative frame.
@@ -643,7 +638,6 @@
         const needPrefetch = deltaLines < 0 && !hitTop && !prefetchInFlight && viewTop <= PREFETCH_MARGIN;
         if (needPrefetch) {
           prefetchInFlight = true;
-          pendingUpSentAt = now;
         }
         return {
           hit: true,
@@ -676,7 +670,6 @@
       viewTop = 0;
       atBottom = false;
       pendingUpDemand = Math.min(32, pendingUpDemand + shortfall);
-      pendingUpSentAt = now;
       prefetchInFlight = true;
       // Fetch requested lines + prefetch headroom (bounded by safe BURST = 8).
       const wantFetchLines = Math.max(shortfall + 6, 8);
@@ -825,7 +818,6 @@
       const needLines = Math.max(1, -cacheIdx);
       viewTop = 0;
       atBottom = false;
-      pendingUpSentAt = now;
       prefetchInFlight = true;
       const pageUp = needLines >= sb.viewport ? Math.min(6, Math.max(1, Math.ceil(needLines / sb.viewport))) : 0;
       if (pageUp) pendingPageUpLines = Math.max(pendingPageUpLines, Math.max(sb.viewport, sb.maxOffset - targetVirtual));
@@ -844,7 +836,6 @@
       if (!prefetchInFlight && !pendingUpDemand) return false;
       prefetchInFlight = false;
       pendingUpDemand = 0;
-      pendingUpSentAt = 0;
       if (agentTop === 0) {
         noOpUpCount++;
         // If server history hint indicates substantially more unseen lines

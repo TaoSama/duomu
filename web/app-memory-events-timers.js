@@ -19,13 +19,6 @@ duomuApp.register(function* (shared) {
     get toggleLarkThread() { return toggleLarkThread; },
     get deleteEventThread() { return deleteEventThread; },
     get threadsHTML() { return threadsHTML; },
-    get describeSpec() { return describeSpec; },
-    get timerSpec() { return timerSpec; },
-    get timerSubmitThread() { return timerSubmitThread; },
-    get timerEditing() { return timerEditing; }, set timerEditing(value) { timerEditing = value; },
-    get editTimer() { return editTimer; },
-    get updateTimerChannels() { return updateTimerChannels; },
-    get timersHTML() { return timersHTML; },
     get hooksHTML() { return hooksHTML; },
     get policyRow() { return policyRow; },
   };
@@ -384,20 +377,12 @@ duomuApp.register(function* (shared) {
       memRenderBody(memSearchActive() ? memSearchBodyHTML() : memNormalBodyHTML(shared.autoData.memory));
       return;
     }
-    const input = body.querySelector("[data-mem-search]");
-    const hadFocus = input && document.activeElement === input;
-    const caret = hadFocus ? input.selectionStart : null;
     const prevQuery = memSearch.query;
     body._memSig = "";
     (0, shared.drawAuto)(shared.autoData.memory);
     const next = body.querySelector("[data-mem-search]");
     if (next) {
       if (prevQuery) next.value = prevQuery;
-      if (hadFocus) {
-        next.focus();
-        const pos = Math.min(caret ?? next.value.length, next.value.length);
-        next.setSelectionRange(pos, pos);
-      }
       memRenderToolbarMeta();
     }
   }

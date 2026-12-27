@@ -319,18 +319,6 @@ duomuApp.register(function* (shared) {
       await refreshExtAndMarkets();
       drawHooks(); return;
     }
-    if (b.hasAttribute("data-market-refresh")) {
-      (0, shared.busy)(b);
-      try {
-        const r = await (0, shared.api)("/api/ext-markets?fresh");
-        shared.autoData.markets = r;
-        delete shared.autoErr.markets;
-      } catch (err) {
-        shared.autoErr.markets = err?.message || (globalThis.DuomuI18n?.t("common.refreshFailed") ?? "刷新失败");
-        (0, shared.toast)(err.message, "attn");
-      } finally { (0, shared.busy)(b, false); }
-      drawHooks(); return;
-    }
     if (market && b.hasAttribute("data-market-disable")) {
       (0, shared.busy)(b);
       try {
