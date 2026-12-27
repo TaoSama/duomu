@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 func (sp *Super) routerDir() string { return filepath.Join(sp.dir, "router") }
@@ -550,10 +552,13 @@ func (sp *Super) writeRouterFilesFor(targetMachine *string) error {
 		return repl.Replace(strings.ReplaceAll(text, "{{WB}}", wbDoc))
 	}
 	doc := render(manual)
-	for _, name := range []string{"ROUTER.md", "CLAUDE.md", "AGENTS.md", "GEMINI.md"} {
+	for _, name := range []string{"ROUTER.md", "CLAUDE.md", "AGENTS.md"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(doc), 0o600); err != nil {
 			return err
 		}
+	}
+	if err := writeGeminiRouterFiles(dir, doc); err != nil {
+		return err
 	}
 	if err := writeRouterHelpFiles(dir, helpDocs, render); err != nil {
 		return err
@@ -582,6 +587,179 @@ func (sp *Super) writeRouterFilesFor(targetMachine *string) error {
 	sp.ensureMemory()
 	sp.syncRouterNow()
 	return nil
+}
+
+const (
+	geminiRuleMaxBytes    = 23500
+	geminiRuleFrontmatter = "---\ntrigger: always_on\n---\n"
+)
+
+func isGeminiRouterPart(name string) bool {
+	return strings.HasPrefix(name, "router-part") && strings.HasSuffix(name, ".md")
+}
+
+// writeGeminiRouterFiles keeps every Antigravity rule file under agy CLI's 24 KB
+// per-file inline truncation ceiling by spilling overflow ## sections into
+// .agents/rules/router-part*.md (trigger: always_on).
+func writeGeminiRouterFiles(dir, doc string) error {
+	rulesDir := filepath.Join(dir, ".agents", "rules")
+	partMax := geminiRuleMaxBytes - len(geminiRuleFrontmatter)
+	chunks := splitMarkdownForRuleLimit(doc, geminiRuleMaxBytes, partMax)
+	if err := writeRouterFileIfChanged(filepath.Join(dir, "GEMINI.md"), []byte(chunks[0])); err != nil {
+		return err
+	}
+	keep := make(map[string]struct{}, max(0, len(chunks)-1))
+	if len(chunks) > 1 {
+		if err := os.MkdirAll(rulesDir, 0o700); err != nil {
+			return err
+		}
+		for i, ch := range chunks[1:] {
+			name := fmt.Sprintf("router-part%d.md", i+2)
+			body := geminiRuleFrontmatter + ch
+			if err := writeRouterFileIfChanged(filepath.Join(rulesDir, name), []byte(body)); err != nil {
+				return err
+			}
+			keep[name] = struct{}{}
+		}
+	}
+	entries, err := os.ReadDir(rulesDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	for _, e := range entries {
+		if e.IsDir() || !isGeminiRouterPart(e.Name()) {
+			continue
+		}
+		if _, ok := keep[e.Name()]; ok {
+			continue
+		}
+		if err := os.Remove(filepath.Join(rulesDir, e.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeRouterFileIfChanged(path string, data []byte) error {
+	if cur, err := os.ReadFile(path); err == nil && bytes.Equal(cur, data) {
+		return nil
+	}
+	return replaceArchiveFile(path, data, 0o600)
+}
+
+func splitMarkdownForRuleLimit(doc string, firstMax, partMax int) []string {
+	if len(doc) <= firstMax {
+		return []string{doc}
+	}
+	var chunks []string
+	var buf strings.Builder
+	curLimit := func() int {
+		if len(chunks) == 0 {
+			return firstMax
+		}
+		return partMax
+	}
+	flush := func() {
+		if buf.Len() > 0 {
+			chunks = append(chunks, buf.String())
+			buf.Reset()
+		}
+	}
+	appendUnit := func(unit string) {
+		if buf.Len() > 0 && buf.Len()+len(unit) > curLimit() {
+			flush()
+		}
+		if len(unit) <= curLimit() {
+			buf.WriteString(unit)
+			return
+		}
+		for _, piece := range splitTextByBytes(unit, curLimit(), partMax) {
+			if buf.Len() > 0 && buf.Len()+len(piece) > curLimit() {
+				flush()
+			}
+			buf.WriteString(piece)
+		}
+	}
+	for _, sec := range splitMarkdownByHeading(doc, "## ") {
+		if buf.Len() > 0 && buf.Len()+len(sec) > curLimit() {
+			flush()
+		}
+		if len(sec) <= curLimit() {
+			buf.WriteString(sec)
+			continue
+		}
+		for _, sub := range splitMarkdownByHeading(sec, "### ") {
+			appendUnit(sub)
+		}
+	}
+	flush()
+	return chunks
+}
+
+func splitMarkdownByHeading(text, prefix string) []string {
+	var parts []string
+	var cur strings.Builder
+	fence := ""
+	for _, line := range strings.SplitAfter(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			marker := trimmed[:3]
+			if fence == "" {
+				fence = marker
+			} else if fence == marker {
+				fence = ""
+			}
+		} else if fence == "" && strings.HasPrefix(line, prefix) && cur.Len() > 0 {
+			parts = append(parts, cur.String())
+			cur.Reset()
+		}
+		cur.WriteString(line)
+	}
+	if cur.Len() > 0 {
+		parts = append(parts, cur.String())
+	}
+	return parts
+}
+
+func splitTextByBytes(text string, firstMax, partMax int) []string {
+	var parts []string
+	var buf strings.Builder
+	curLimit := func() int {
+		if len(parts) == 0 {
+			return firstMax
+		}
+		return partMax
+	}
+	flush := func() {
+		if buf.Len() > 0 {
+			parts = append(parts, buf.String())
+			buf.Reset()
+		}
+	}
+	for _, line := range strings.SplitAfter(text, "\n") {
+		if buf.Len() > 0 && buf.Len()+len(line) > curLimit() {
+			flush()
+		}
+		for len(line) > curLimit() {
+			limit := curLimit()
+			cut := limit
+			for cut > 0 && !utf8.RuneStart(line[cut]) {
+				cut--
+			}
+			if cut == 0 {
+				_, cut = utf8.DecodeRuneInString(line)
+			}
+			buf.WriteString(line[:cut])
+			flush()
+			line = line[cut:]
+		}
+		buf.WriteString(line)
+	}
+	flush()
+	return parts
 }
 
 func workerDefaultsText(st WorkerAgentSettings) string {

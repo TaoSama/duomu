@@ -42,6 +42,9 @@ func TestSplitAndReadRouterHelp(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "help", "stale.md"), []byte("stale"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "help", "replies.md"), []byte("old-inlined-help"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	render := strings.NewReplacer("{{BIN}}", "/opt/collie", "{{WB}}", "").Replace
 	topics["workbench"] = "{{WB}}\n"
 	if err := writeRouterHelpFiles(dir, topics, render); err != nil {
@@ -57,6 +60,9 @@ func TestSplitAndReadRouterHelp(t *testing.T) {
 	stale, err := os.ReadFile(filepath.Join(dir, "help", "stale.md"))
 	if err != nil || string(stale) != "stale" {
 		t.Fatalf("user help file changed: %q, %v", stale, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "help", "replies.md")); !os.IsNotExist(err) {
+		t.Fatalf("obsolete built-in help/replies.md should be removed once inlined, got err=%v", err)
 	}
 	disabled, err := os.ReadFile(filepath.Join(dir, "help", "workbench.md"))
 	if err != nil || len(disabled) != 0 {
@@ -176,10 +182,12 @@ func TestRouterSlimWorkflowGuards(t *testing.T) {
 	}
 	manual := strings.Join(strings.Fields(string(raw)), " ")
 	for _, want := range []string{
-		"Required topic reads do not count against the optional 1–2",
-		"`collie help tasks` before `collie task start SLUG`",
+		"do **NOT** run `collie help` for these topics: `replies`, `authorization`, `tasks`, `workers`, `topics`, `cli`, `ledger`, `memory`",
+		"they do not count against the 1–2 fast local lookup budget above",
+		"follow the task rules below before `collie task start SLUG`",
 		"`collie ledger list --re HUMAN_ENTRY --limit 0`",
 		"read-only restriction scoped to extension actions",
+		"Two consecutive checks without activity",
 	} {
 		if !strings.Contains(manual, want) {
 			t.Fatalf("up-front manual lost %q:\n%s", want, manual)
@@ -187,7 +195,6 @@ func TestRouterSlimWorkflowGuards(t *testing.T) {
 	}
 	for _, unwanted := range []string{
 		"No report for about 60 minutes",
-		"Two consecutive checks without activity",
 		"ledger list --limit 0",
 		"Outside conversations are read-only",
 	} {
