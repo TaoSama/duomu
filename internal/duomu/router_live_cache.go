@@ -156,9 +156,7 @@ func (h *Herdr) recordClose(machine, method, fullID string) {
 	now := time.Now()
 	h.closeMu.Lock()
 	defer h.closeMu.Unlock()
-	if h.closes == nil {
-		h.closes = map[string]*machineCloses{}
-	}
+	ensureMap(&h.closes)
 	mc := h.closes[machine]
 	if mc == nil {
 		mc = &machineCloses{}

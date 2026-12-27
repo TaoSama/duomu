@@ -105,9 +105,7 @@ func (c *larkLookupCache) get(key string) (any, bool) {
 func (c *larkLookupCache) put(key string, value any) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.entries == nil {
-		c.entries = make(map[string]larkLookupEntry)
-	}
+	ensureMap(&c.entries)
 	c.entries[key] = larkLookupEntry{at: time.Now(), value: value}
 	forgetOldest(c.entries, func(e larkLookupEntry) time.Time { return e.at }, maxLarkLookupCache, larkLookupTTL)
 }

@@ -227,9 +227,7 @@ func retainRecentRecalls(chat string, source, localized []extproto.Message) {
 	var recalled map[string]bool
 	for _, m := range localized {
 		if m.ID != "" && m.ChatID == chat && m.View != nil && m.View.Kind == "recalled" {
-			if recalled == nil {
-				recalled = make(map[string]bool)
-			}
+			ensureMap(&recalled)
 			recalled[m.ID] = true
 		}
 	}

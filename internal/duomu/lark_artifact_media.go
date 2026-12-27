@@ -81,9 +81,7 @@ func (g *larkMediaGrants) grantKeys(keys ...string) {
 	now := time.Now()
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.tokens == nil {
-		g.tokens = make(map[string]time.Time)
-	}
+	ensureMap(&g.tokens)
 	for _, key := range keys {
 		g.tokens[key] = now
 	}

@@ -139,9 +139,7 @@ func (sp *Super) recordPreservedRouterWorkspaceLocked(ws Workspace) error {
 	}
 	old := sp.routerFallback.PreservedWorkspaces
 	sp.routerFallback.PreservedWorkspaces = maps.Clone(old)
-	if sp.routerFallback.PreservedWorkspaces == nil {
-		sp.routerFallback.PreservedWorkspaces = make(map[string]string)
-	}
+	ensureMap(&sp.routerFallback.PreservedWorkspaces)
 	sp.routerFallback.PreservedWorkspaces[ws.ID] = ws.Label
 	if err := sp.saveRouterFallbackLocked(); err != nil {
 		sp.routerFallback.PreservedWorkspaces = old

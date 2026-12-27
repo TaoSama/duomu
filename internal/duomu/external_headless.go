@@ -57,9 +57,7 @@ type headlessManager struct {
 }
 
 func (m *headlessManager) slotLocked(session string) *headlessSlot {
-	if m.slots == nil {
-		m.slots = map[string]*headlessSlot{}
-	}
+	ensureMap(&m.slots)
 	sl := m.slots[session]
 	if sl == nil {
 		sl = &headlessSlot{}

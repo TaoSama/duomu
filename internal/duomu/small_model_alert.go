@@ -570,9 +570,7 @@ func (sp *Super) observeSmallModelOutcome(out smallModelOutcome) {
 func (t *smallModelAlertTracker) recordTunnelFailure(machine, machineLabel string, key smallModelAlertKey, out smallModelOutcome, now time.Time) *smallModelAlertTransition {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.tunnelStates == nil {
-		t.tunnelStates = map[string]*smallModelTunnelAlertState{}
-	}
+	ensureMap(&t.tunnelStates)
 	st := t.tunnelStates[machine]
 	if st == nil {
 		st = &smallModelTunnelAlertState{machine: machine}
@@ -707,9 +705,7 @@ func (t *smallModelAlertTracker) recordTunnelSuccess(machine string, out smallMo
 func (t *smallModelAlertTracker) record(key smallModelAlertKey, out smallModelOutcome, now time.Time) *smallModelAlertTransition {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.states == nil {
-		t.states = map[smallModelAlertKey]*smallModelAlertState{}
-	}
+	ensureMap(&t.states)
 	st := t.states[key]
 	if st == nil {
 		st = &smallModelAlertState{key: key}

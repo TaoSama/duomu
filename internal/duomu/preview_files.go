@@ -54,9 +54,7 @@ func (s *previewStore) issue(scope previewScope) string {
 		}
 		return ""
 	}
-	if s.leases == nil {
-		s.leases = make(map[string]previewLease)
-	}
+	ensureMap(&s.leases)
 	if len(s.leases) >= previewMaxLeases {
 		var oldest string
 		for key, lease := range s.leases {

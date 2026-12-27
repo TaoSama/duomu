@@ -115,9 +115,7 @@ func (r *extRun) cacheLarkBotViews(bots []extproto.BotStatus, at time.Time) {
 	if h.runs[larkBotID] != r || !current || reflect.DeepEqual(h.larkBotViews[r.set.Machine], bots) {
 		return
 	}
-	if h.larkBotViews == nil {
-		h.larkBotViews = make(map[string][]extproto.BotStatus)
-	}
+	ensureMap(&h.larkBotViews)
 	h.larkBotViews[r.set.Machine] = bots
 	h.saveLarkBotViewsLocked()
 }

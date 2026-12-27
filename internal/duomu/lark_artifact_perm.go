@@ -78,9 +78,7 @@ type larkPermState struct {
 func (p *larkPermState) acquire(canonical string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.inflight == nil {
-		p.inflight = make(map[string]bool)
-	}
+	ensureMap(&p.inflight)
 	if p.inflight[canonical] {
 		return false
 	}
@@ -460,9 +458,7 @@ func (s *Server) saveLarkPermApplied(canonical string, rec larkPermApplied) {
 	}
 	s.larkPerm.mu.Lock()
 	defer s.larkPerm.mu.Unlock()
-	if s.larkPerm.mem == nil {
-		s.larkPerm.mem = make(map[string]larkPermApplied)
-	}
+	ensureMap(&s.larkPerm.mem)
 	for k, v := range s.larkPerm.mem {
 		if v.AppliedAt < cutoff {
 			delete(s.larkPerm.mem, k)

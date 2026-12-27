@@ -104,9 +104,7 @@ func (s *Server) pendingSwitchState(id string) (*pendingModelSwitch, *modelSwitc
 func (s *Server) setPendingSwitch(id string, sw pendingModelSwitch) (pendingModelSwitch, chan struct{}) {
 	st := &s.pendingSwitches
 	st.mu.Lock()
-	if st.by == nil {
-		st.by = make(map[string]*pendingSwitchEntry)
-	}
+	ensureMap(&st.by)
 	delete(st.failures, id)
 	st.nextGen++
 	gen := st.nextGen
@@ -152,9 +150,7 @@ func (s *Server) claimApplyingSwitch(ctx context.Context, id string) (chan struc
 			}
 		}
 		done := make(chan struct{})
-		if st.applying == nil {
-			st.applying = make(map[string]chan struct{})
-		}
+		ensureMap(&st.applying)
 		st.applying[id] = done
 		st.mu.Unlock()
 		return done, true
@@ -208,9 +204,7 @@ func (s *Server) finishPendingSwitch(id string, gen uint64, failure error) bool 
 	}
 	delete(st.by, id)
 	if failure != nil && e.sw.Kind == "claude" {
-		if st.failures == nil {
-			st.failures = make(map[string]modelSwitchFailure)
-		}
+		ensureMap(&st.failures)
 		reason := "请查看会话终端"
 		var he *HerdrError
 		if errors.As(failure, &he) {
@@ -684,9 +678,7 @@ func (s *Server) watchPendingSwitch(id string, stopCh chan struct{}) {
 			sw = e.sw
 			sw.Expect = clonePaneTarget(e.sw.Expect)
 			done = make(chan struct{})
-			if st.applying == nil {
-				st.applying = make(map[string]chan struct{})
-			}
+			ensureMap(&st.applying)
 			st.applying[id] = done
 			st.mu.Unlock()
 			break
@@ -788,9 +780,7 @@ func (s *Server) flushPendingSwitchBeforeSubmit(ctx context.Context, id string, 
 		sw := e.sw
 		sw.Expect = clonePaneTarget(e.sw.Expect)
 		done := make(chan struct{})
-		if st.applying == nil {
-			st.applying = make(map[string]chan struct{})
-		}
+		ensureMap(&st.applying)
 		st.applying[id] = done
 		st.mu.Unlock()
 

@@ -219,9 +219,7 @@ func (h *extHost) observeInboxChannel(id string, now time.Time) string {
 			return ""
 		}
 		o = &channelOutage{last: last}
-		if h.inboxOutages == nil {
-			h.inboxOutages = make(map[string]*channelOutage)
-		}
+		ensureMap(&h.inboxOutages)
 		h.inboxOutages[id] = o
 	}
 	if recovered.After(o.lastRecovery) {

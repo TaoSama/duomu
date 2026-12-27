@@ -62,9 +62,7 @@ func (sp *Super) tickAgentFencesLocked(observed map[string]*Worker) tickAgentFen
 	}
 	for name, w := range observed {
 		m := f.machines[w.Machine]
-		if m.workers == nil {
-			m.workers = make(map[string]tickAgentWorker)
-		}
+		ensureMap(&m.workers)
 		// A pane can be bound while its worker is still starting. A list
 		// taken then cannot establish absence once the worker settles.
 		m.workers[name] = tickAgentWorker{

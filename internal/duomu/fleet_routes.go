@@ -15,9 +15,7 @@ func (h *Herdr) bumpNameRevLocked(name string) {
 		return
 	}
 	h.nameSeq++
-	if h.nameRev == nil {
-		h.nameRev = map[string]uint64{}
-	}
+	ensureMap(&h.nameRev)
 	h.nameRev[name] = h.nameSeq
 }
 
@@ -142,9 +140,7 @@ func (h *Herdr) applyAgentListRoutes(merged []json.RawMessage, rawNames, fullLiv
 		}
 		for loc, entries := range h.locatedEntries {
 			if len(entries) > 0 && (!liveMachines[loc.machine] || h.nameRev[loc.name] > startNameSeq) {
-				if locatedEntries == nil {
-					locatedEntries = map[agentLocation][]locatedPane{}
-				}
+				ensureMap(&locatedEntries)
 				locatedEntries[loc] = append([]locatedPane(nil), entries...)
 			}
 		}
@@ -199,9 +195,7 @@ func (h *Herdr) applyAgentListRoutes(merged []json.RawMessage, rawNames, fullLiv
 		}
 		for loc, entries := range h.locatedEntries {
 			if h.nameRev[loc.name] > startNameSeq && len(entries) > 0 {
-				if locatedEntries == nil {
-					locatedEntries = map[agentLocation][]locatedPane{}
-				}
+				ensureMap(&locatedEntries)
 				locatedEntries[loc] = append([]locatedPane(nil), entries...)
 			}
 		}

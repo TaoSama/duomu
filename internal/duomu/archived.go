@@ -61,9 +61,7 @@ func (s *Server) archivedIDs() map[string]bool {
 	for _, id := range found {
 		ids[id] = true
 	}
-	if archivedCache.byHome == nil {
-		archivedCache.byHome = map[string]archivedCacheEntry{}
-	}
+	ensureMap(&archivedCache.byHome)
 	archivedCache.byHome[s.home] = archivedCacheEntry{at: time.Now(), ids: ids}
 	return ids
 }

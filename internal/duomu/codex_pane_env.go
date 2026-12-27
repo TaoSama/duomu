@@ -162,9 +162,7 @@ func splitCodexShellEnvArgs(args []string) (overrides []string, managed map[stri
 				i++
 			}
 			if key, ok := codexShellEnvSetKey(cfgVal); ok {
-				if managed == nil {
-					managed = map[string]bool{}
-				}
+				ensureMap(&managed)
 				managed[key] = true
 				overrides = append(overrides, pair...)
 				continue

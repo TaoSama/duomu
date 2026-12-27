@@ -194,9 +194,7 @@ func (sp *Super) saveLeaderLocked(run *leaderRun, op *leaderOp, entries ...*Entr
 		if run.State != "uncertain" {
 			delete(sp.leaders.recheckAt, run.ID)
 		} else if previous.State != "uncertain" && leaderHasScreenReceipt(run.Primitive) && !run.SentAt.IsZero() {
-			if sp.leaders.recheckAt == nil {
-				sp.leaders.recheckAt = map[string]time.Time{}
-			}
+			ensureMap(&sp.leaders.recheckAt)
 			sp.leaders.recheckAt[run.ID] = time.Now().Add(leaderUncertainRecheckEvery)
 		}
 	}

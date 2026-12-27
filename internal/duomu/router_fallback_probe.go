@@ -356,9 +356,7 @@ func (sp *Super) commitRouterPrimaryProbeWithBindingLocked(purpose routerProbePu
 		case probeError, probeUnsupported:
 			result.CooldownEnd = cd.CooldownEnd
 		}
-		if next.Cooldowns == nil {
-			next.Cooldowns = map[string]routerCooldownEntry{}
-		}
+		ensureMap(&next.Cooldowns)
 		next.Cooldowns[key] = cd
 	}
 	// A true restore consumes the proof in the same critical section that

@@ -52,9 +52,7 @@ func (d *directoryStore) get(cursor, path string) (directorySnapshot, bool) {
 func (d *directoryStore) put(page directorySnapshot) string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.pages == nil {
-		d.pages = make(map[string]directorySnapshot)
-	}
+	ensureMap(&d.pages)
 	now := time.Now()
 	var oldest string
 	for key, old := range d.pages {

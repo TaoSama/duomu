@@ -402,9 +402,7 @@ func (o *leaderClaudeObserver) observe(root *os.Root, project, session, digest s
 	if !o.parent.seen {
 		return out
 	}
-	if o.journals == nil {
-		o.journals = map[string]*leaderJournal{}
-	}
+	ensureMap(&o.journals)
 	var candidates []string
 	if len(o.parent.tools) > 0 {
 		dir := filepath.Join(path, "subagents", "workflows")

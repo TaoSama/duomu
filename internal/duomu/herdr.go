@@ -385,9 +385,7 @@ func (h *Herdr) ReadFresh(ctx context.Context, paneID, source, format string, li
 func (h *Herdr) readDetection(ctx context.Context, paneID string) (ReadResult, error) {
 	for {
 		h.mu.Lock()
-		if h.reading == nil {
-			h.reading = map[string]*inflightRead{}
-		}
+		ensureMap(&h.reading)
 		if f := h.reading[paneID]; f != nil {
 			h.mu.Unlock()
 			select {

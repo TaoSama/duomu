@@ -137,9 +137,7 @@ func (sp *Super) entryForPinLocked(id string) *Entry {
 		var e Entry
 		if sp.db.QueryRow(`SELECT data FROM entries WHERE id = ?`, id).Scan(&raw) == nil &&
 			json.Unmarshal([]byte(raw), &e) == nil && pinnableEntry(&e) {
-			if sp.pinnedCache == nil {
-				sp.pinnedCache = map[string]*Entry{}
-			}
+			ensureMap(&sp.pinnedCache)
 			sp.pinnedCache[id] = &e
 			return &e
 		}
@@ -195,9 +193,7 @@ func (sp *Super) PinWithSource(id string, pinned bool, source string) (skipped b
 			// Ownership is decided at creation: a later auto request must never
 			// overwrite a pin the human (or another device) made manually.
 			if source == pinSourceAuto {
-				if sp.st.PinAuto == nil {
-					sp.st.PinAuto = map[string]bool{}
-				}
+				ensureMap(&sp.st.PinAuto)
 				sp.st.PinAuto[id] = true
 			}
 			changed = true
@@ -291,9 +287,7 @@ func (sp *Super) dismissLocked(id string) error {
 		sp.notifySubscribersLocked()
 		return nil
 	}
-	if sp.st.Dismissed == nil {
-		sp.st.Dismissed = map[string]bool{}
-	}
+	ensureMap(&sp.st.Dismissed)
 	sp.st.Dismissed[id] = true
 	sp.applyDeferredLocked(sp.st.withoutDeferred(func(key string) bool { return key == id }))
 	if closesTopic {
@@ -317,9 +311,7 @@ func (sp *Super) commitDismissLocked(id, doneTopic string, doneAt time.Time, clo
 		return err
 	}
 	if hasTopicDoneKV {
-		if extraKV == nil {
-			extraKV = map[string]string{}
-		}
+		ensureMap(&extraKV)
 		extraKV[topicDoneAtKVKey] = topicDoneJSON
 	}
 	nextDismissed := make(map[string]bool, len(sp.st.Dismissed)+1)
@@ -376,9 +368,7 @@ func (sp *Super) pendingIndexesLocked() (map[string][]indexedQuote, map[string]*
 	var quotes map[string][]indexedQuote
 	for i, e := range sp.st.Entries {
 		if id := chatQuote(e); id != "" {
-			if quotes == nil {
-				quotes = make(map[string][]indexedQuote)
-			}
+			ensureMap(&quotes)
 			quotes[id] = append(quotes[id], indexedQuote{idx: i, entry: e})
 		}
 	}

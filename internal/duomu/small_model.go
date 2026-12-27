@@ -119,9 +119,7 @@ func (sm *smallModelHost) isModelTextOnly(providerID, model string) bool {
 func (sm *smallModelHost) markModelTextOnly(providerID, model string) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
-	if sm.textOnlyModels == nil {
-		sm.textOnlyModels = map[string]bool{}
-	}
+	ensureMap(&sm.textOnlyModels)
 	sm.textOnlyModels[providerID+"\x00"+model] = true
 }
 

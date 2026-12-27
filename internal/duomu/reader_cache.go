@@ -92,9 +92,7 @@ func (c *readerCache) put(write readerCacheWrite, entry readerCacheEntry) {
 	if write.epoch != c.epoch {
 		return
 	}
-	if c.entries == nil {
-		c.entries = make(map[readerCacheKey]readerCacheEntry)
-	}
+	ensureMap(&c.entries)
 	c.remove(write.key)
 	for key, cached := range c.entries {
 		if !entry.at.Before(cached.at.Add(readerCacheTTL)) {

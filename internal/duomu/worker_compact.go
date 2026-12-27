@@ -391,9 +391,7 @@ func (sp *Super) claimWorkerCompactFlow(parent context.Context, target, pane str
 		return nil, nil
 	}
 
-	if sp.workerCompacts == nil {
-		sp.workerCompacts = map[string]*workerCompactState{}
-	}
+	ensureMap(&sp.workerCompacts)
 	flowCtx, flowCancel := context.WithCancel(parent)
 	st := &workerCompactState{
 		pane:      pane,

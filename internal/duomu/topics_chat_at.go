@@ -165,9 +165,7 @@ func (sp *Super) recordTopicDoneAtLocked(topic string, at time.Time) {
 	if topic == "" || at.IsZero() {
 		return
 	}
-	if sp.topicDoneAt == nil {
-		sp.topicDoneAt = map[string]time.Time{}
-	}
+	ensureMap(&sp.topicDoneAt)
 	if at.After(sp.topicDoneAt[topic]) {
 		sp.topicDoneAt[topic] = at
 		sp.topicDoneDirty = true
@@ -300,9 +298,7 @@ func (sp *Super) prepareTopicDoneKVLocked(doneTopic string, doneAt time.Time, cl
 
 func (sp *Super) applyCommittedTopicDoneLocked(doneTopic string, doneAt time.Time, closesTopic bool, reopenTopic string) {
 	if closesTopic && doneTopic != "" && !doneAt.IsZero() {
-		if sp.topicDoneAt == nil {
-			sp.topicDoneAt = map[string]time.Time{}
-		}
+		ensureMap(&sp.topicDoneAt)
 		if doneAt.After(sp.topicDoneAt[doneTopic]) {
 			sp.topicDoneAt[doneTopic] = doneAt
 		}
@@ -375,9 +371,7 @@ func (sp *Super) recordTopicChatEntryLocked(e *Entry) {
 	if sp.topicChatRecompute[e.Topic] {
 		return
 	}
-	if sp.topicChatAt == nil {
-		sp.topicChatAt = map[string]time.Time{}
-	}
+	ensureMap(&sp.topicChatAt)
 	if e.At.After(sp.topicChatAt[e.Topic]) {
 		sp.topicChatAt[e.Topic] = e.At
 		sp.topicChatDirty = true
@@ -454,18 +448,14 @@ func (sp *Super) topicChatAtLocked(topic string, memLatest time.Time) time.Time 
 		if err != nil {
 			log.Printf("lookup topic chat time %q: %v", topic, err)
 		} else if found.IsZero() {
-			if sp.topicChatChecked == nil {
-				sp.topicChatChecked = map[string]bool{}
-			}
+			ensureMap(&sp.topicChatChecked)
 			sp.topicChatChecked[topic] = true
 		} else {
 			best = found
 		}
 	}
 	if !best.IsZero() {
-		if sp.topicChatAt == nil {
-			sp.topicChatAt = map[string]time.Time{}
-		}
+		ensureMap(&sp.topicChatAt)
 		sp.topicChatAt[topic] = best
 		sp.topicChatDirty = true
 		if sp.topicChatChecked != nil {

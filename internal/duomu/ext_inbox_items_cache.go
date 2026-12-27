@@ -99,9 +99,7 @@ func (h *extHost) inboxItemSnapshotLocked(id string, config map[string]any) *inb
 	snap := h.inboxItems[id]
 	if snap == nil || snap.run != run || snap.identity != identity || !reflect.DeepEqual(snap.config, config) {
 		snap = &inboxItemSnapshot{run: run, identity: identity, config: config}
-		if h.inboxItems == nil {
-			h.inboxItems = make(map[string]*inboxItemSnapshot)
-		}
+		ensureMap(&h.inboxItems)
 		h.inboxItems[id] = snap
 	}
 	return snap

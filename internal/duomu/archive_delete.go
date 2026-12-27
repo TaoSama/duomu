@@ -285,9 +285,7 @@ func (s *Server) finishArchiveDeletion(ctx context.Context, entry sessionLifecyc
 			delete(s.archiveEndings, key)
 		}
 	}
-	if s.archiveEndings == nil {
-		s.archiveEndings = map[string]time.Time{}
-	}
+	ensureMap(&s.archiveEndings)
 	s.archiveEndings[sessionKey(entry.Machine, entry.Kind, entry.Session)] = now.Add(archiveEndingGrace)
 	if entry.Machine != "" {
 		remoteExternal.dropSession(entry.Machine, entry.Kind, entry.Session)

@@ -228,9 +228,7 @@ func (s *Server) routerProbeClaudeArgs(target routerTargetRef, raw []string, env
 	}
 	settings := claudeSettingsAt(root)
 	settings.Env = maps.Clone(settings.Env)
-	if settings.Env == nil {
-		settings.Env = make(map[string]string)
-	}
+	ensureMap(&settings.Env)
 	if value := flagValue(raw, "--settings"); value != "" {
 		if strings.HasPrefix(strings.TrimSpace(value), "{") {
 			var configured claudeSettings

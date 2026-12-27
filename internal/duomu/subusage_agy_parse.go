@@ -52,9 +52,7 @@ func (w agyQuotaSummaryWire) toSummaryAndInvalid() (agyQuotaSummaryResp, map[str
 		if pool == "" {
 			pool = "*"
 		}
-		if invalid == nil {
-			invalid = map[string]bool{}
-		}
+		ensureMap(&invalid)
 		invalid[pool] = true
 	}
 	for _, g := range w.Groups {
@@ -144,9 +142,7 @@ func (w agyFetchModelsWire) toModelsAndInvalid() (agyFetchModelsResp, map[string
 		if pool == "" {
 			pool = "*"
 		}
-		if invalid == nil {
-			invalid = map[string]bool{}
-		}
+		ensureMap(&invalid)
 		invalid[pool] = true
 	}
 	for id, m := range w.Models {

@@ -35,9 +35,7 @@ func (c *contextConfigCache[T]) load(path string, parse func([]byte) T) T {
 		var zero T
 		return zero
 	}
-	if c.files == nil {
-		c.files = make(map[string]contextConfigFile[T])
-	}
+	ensureMap(&c.files)
 	value := parse(b)
 	c.files[path] = contextConfigFile[T]{mod: info.ModTime(), size: info.Size(), value: value}
 	return value

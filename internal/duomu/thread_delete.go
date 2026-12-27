@@ -306,9 +306,7 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 	committed = true
 	sp.searchDeleteGen = nextSearchDeleteGen
 	for k := range preservedExcludedKeys {
-		if sp.st.ExcludedSessions == nil {
-			sp.st.ExcludedSessions = map[string]bool{}
-		}
+		ensureMap(&sp.st.ExcludedSessions)
 		sp.st.ExcludedSessions[k] = true
 	}
 	for id := range threads {

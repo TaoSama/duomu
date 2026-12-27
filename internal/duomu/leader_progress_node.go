@@ -105,9 +105,7 @@ func (p *leaderNodeProgress) forRequest(req leaderObserveRequest) *leaderNodeObs
 			delete(p.panes, key)
 		}
 	}
-	if p.panes == nil {
-		p.panes = map[leaderObserveRequest]*leaderNodeObserver{}
-	}
+	ensureMap(&p.panes)
 	observer := p.panes[req]
 	if observer == nil {
 		observer = &leaderNodeObserver{}

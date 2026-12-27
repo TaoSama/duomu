@@ -660,9 +660,7 @@ func (s *Server) sharedSuperJSON(ctx context.Context, key superFrameKey) ([]byte
 			return nil, err
 		}
 		s.superFrameMu.Lock()
-		if s.superFrames == nil {
-			s.superFrames = make(map[superFrameKey]*superFrameEntry)
-		}
+		ensureMap(&s.superFrames)
 		entry := s.superFrames[key]
 		if entry == nil {
 			entry = &superFrameEntry{}

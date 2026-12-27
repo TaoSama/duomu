@@ -245,9 +245,7 @@ func (st *extStore) markConvRead(id string) (markReadPlan, bool) {
 	st.convs[c.ID] = &c
 	plan.conv = c
 	if !plan.pending.at.IsZero() {
-		if st.pendingRead == nil {
-			st.pendingRead = map[string]pendingMarkRead{}
-		}
+		ensureMap(&st.pendingRead)
 		st.pendingRead[c.ID] = plan.pending
 	} else {
 		delete(st.pendingRead, c.ID)

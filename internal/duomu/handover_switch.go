@@ -267,9 +267,7 @@ func (s *Server) switchAgentHandover(ctx context.Context, req agentSwitchRequest
 			return 0, nil, herr
 		}
 	}
-	if payload == nil {
-		payload = map[string]any{}
-	}
+	ensureMap(&payload)
 	// A pane already created before a launch/prompt error is a partial
 	// success: the browser only navigates on 2xx, so surface 202 + pane_id
 	// rather than 502 that invites a duplicate launch.

@@ -95,9 +95,7 @@ func (c *subUsageCollector) httpClientFor(ctx context.Context) *http.Client {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.proxyClients == nil {
-		c.proxyClients = map[string]*http.Client{}
-	}
+	ensureMap(&c.proxyClients)
 	if cli, ok := c.proxyClients[proxySpec]; ok {
 		return cli
 	}

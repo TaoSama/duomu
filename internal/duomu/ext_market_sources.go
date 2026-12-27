@@ -69,9 +69,7 @@ func (h *extHost) marketTokens() (map[string]string, error) {
 	if err := json.Unmarshal(b, &out); err != nil {
 		return nil, fmt.Errorf("读取市场 Token：%w", err)
 	}
-	if out == nil {
-		out = map[string]string{}
-	}
+	ensureMap(&out)
 	return out, nil
 }
 

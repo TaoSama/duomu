@@ -41,9 +41,7 @@ func (sp *Super) confirmAuthWall(targetKey, paneID, rule string, now time.Time) 
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if sp.authWallPending == nil {
-		sp.authWallPending = map[string]authWallPendingHit{}
-	}
+	ensureMap(&sp.authWallPending)
 	prev, ok := sp.authWallPending[targetKey]
 	if !ok || prev.paneID != paneID || prev.rule != rule || now.Sub(prev.lastAt) > authWallPendingStaleWindow {
 		sp.authWallPending[targetKey] = authWallPendingHit{paneID: paneID, rule: rule, firstAt: now, lastAt: now}

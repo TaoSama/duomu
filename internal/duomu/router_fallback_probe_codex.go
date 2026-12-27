@@ -56,9 +56,7 @@ func (c *routerProbeCodexConfig) merge(profile routerProbeCodexConfig) {
 	c.BaseURL = orStr(profile.BaseURL, c.BaseURL)
 	c.AuthStore = orStr(profile.AuthStore, c.AuthStore)
 	if len(profile.Providers) > 0 {
-		if c.Providers == nil {
-			c.Providers = make(map[string]routerProbeCodexProvider)
-		}
+		ensureMap(&c.Providers)
 		maps.Copy(c.Providers, profile.Providers)
 	}
 }
@@ -295,9 +293,7 @@ func applyRouterProbeCodexOverrides(raw []string, cfg *routerProbeCodexConfig) e
 			if err := decodeRouterProbeTOML(strings.NewReader(field+" = "+val), &provider); err != nil {
 				return err
 			}
-			if cfg.Providers == nil {
-				cfg.Providers = make(map[string]routerProbeCodexProvider)
-			}
+			ensureMap(&cfg.Providers)
 			cfg.Providers[orStr(cfg.Provider, "openai")] = provider
 		}
 	}

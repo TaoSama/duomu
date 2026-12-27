@@ -174,9 +174,7 @@ func (s *Server) getMetricsHistory(w http.ResponseWriter, r *http.Request) {
 		disks = []sysDisk{}
 	}
 	vers := st.Versions
-	if vers == nil {
-		vers = map[string]string{}
-	}
+	ensureMap(&vers)
 	writeJSON(w, 200, metricsHistoryResp{
 		Machine:        id,
 		Online:         online,
@@ -274,9 +272,7 @@ func (s *Server) getMetricsSummary(w http.ResponseWriter, r *http.Request) {
 			disks = []sysDisk{}
 		}
 		vers := st.Versions
-		if vers == nil {
-			vers = map[string]string{}
-		}
+		ensureMap(&vers)
 		item := metricsSummaryMachine{
 			ID:            id,
 			Online:        onlineMap[id],

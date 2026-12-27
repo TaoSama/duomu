@@ -144,9 +144,7 @@ func (c *modelCache) get(ctx context.Context, kind string, refresh bool, probe f
 
 func (c *modelCache) getWithBackoff(ctx context.Context, key string, refresh bool, backoff time.Duration, probe func(context.Context) (*ModelInfo, bool)) (*ModelInfo, error) {
 	c.Lock()
-	if c.entries == nil {
-		c.entries = make(map[string]*modelMark)
-	}
+	ensureMap(&c.entries)
 	mk := c.entries[key]
 	if mk == nil {
 		mk = &modelMark{}

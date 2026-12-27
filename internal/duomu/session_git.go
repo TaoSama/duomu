@@ -97,9 +97,7 @@ func (s *Server) sessionGitAt(dir string) *sessionGit {
 	now := time.Now()
 	local := c.dirs[dir]
 	if !now.Before(local.until) && !c.scans[dir] && len(c.scans) < sessionGitCacheSize {
-		if c.scans == nil {
-			c.scans = make(map[string]bool)
-		}
+		ensureMap(&c.scans)
 		c.scans[dir] = true
 		c.queue = append(c.queue, dir)
 		if c.workers < sessionGitWorkers {

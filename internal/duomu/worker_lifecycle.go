@@ -599,9 +599,7 @@ func (sp *Super) workerAgentErrorAndScreen(ctx context.Context, w *Worker, summa
 		now := sp.now()
 		last := sp.screenReadFailAt[w.Name]
 		if last.IsZero() || now.Sub(last) >= screenReadFailLogInterval {
-			if sp.screenReadFailAt == nil {
-				sp.screenReadFailAt = map[string]time.Time{}
-			}
+			ensureMap(&sp.screenReadFailAt)
 			sp.screenReadFailAt[w.Name] = now
 			shouldLog = true
 		}

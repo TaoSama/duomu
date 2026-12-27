@@ -184,9 +184,7 @@ func (s *Server) superDecided(w http.ResponseWriter, r *http.Request) {
 	if e := sp.lastAskLocked(body.Pane); e != nil && e.Ask.Done != nil {
 		sp.settleAskLocked(body.Pane, choice, byYou)
 	} else if e != nil {
-		if sp.picked == nil {
-			sp.picked = map[string]Answer{}
-		}
+		ensureMap(&sp.picked)
 		sp.picked[body.Pane] = Answer{Choice: choice, By: byYou, At: time.Now()}
 	}
 	sp.mu.Unlock()

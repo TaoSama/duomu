@@ -178,9 +178,7 @@ func (s *Server) deliveryGitHub(ctx context.Context, endpoint string, out any, p
 				break
 			}
 		}
-		if cache.entries == nil {
-			cache.entries = make(map[string]deliveryGitHubEntry)
-		}
+		ensureMap(&cache.entries)
 		cache.entries[key] = deliveryGitHubEntry{raw, time.Now().Add(deliveryGitHubTTL)}
 		cache.mu.Unlock()
 	}

@@ -423,9 +423,7 @@ func (sp *Super) answerPane(ctx context.Context, pane, by string, selection dial
 		sp.mu.Unlock()
 		return "", errDialogApplying
 	}
-	if sp.answering == nil {
-		sp.answering = make(map[string]bool)
-	}
+	ensureMap(&sp.answering)
 	sp.answering[pane] = true
 	collieGuard := by == byCollie && current != nil && current.Ask != nil && (current.Ask.Family != "" || current.Ask.Boundary != "")
 	sp.mu.Unlock()

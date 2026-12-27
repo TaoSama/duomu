@@ -126,9 +126,7 @@ func (sp *Super) setRouterCooldownLocked(rt *routerFallbackRuntime, target route
 	if reason == "alias_missing" {
 		duration = 5 * time.Minute
 	}
-	if rt.Cooldowns == nil {
-		rt.Cooldowns = map[string]routerCooldownEntry{}
-	}
+	ensureMap(&rt.Cooldowns)
 	next := routerCooldownEntry{
 		Key: key, AccountMode: string(target.AccountMode), ExhaustReason: reason, ExhaustedAt: now,
 		CooldownEnd: now.Add(duration), CooldownSource: source, ResetWindowKind: window,

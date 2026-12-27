@@ -375,9 +375,7 @@ func (s *Server) readLarkDocument(ctx context.Context, ref larkArtifactRef, docU
 		if !larkArtifactBlockID.MatchString(ref) || resource.Data == "" || len(resource.Data) > remaining {
 			continue
 		}
-		if result.HTMLBlocks == nil {
-			result.HTMLBlocks = make(map[string]string)
-		}
+		ensureMap(&result.HTMLBlocks)
 		result.HTMLBlocks[ref] = resource.Data
 		remaining -= len(resource.Data)
 	}

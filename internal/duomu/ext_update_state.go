@@ -128,9 +128,7 @@ func (h *extHost) updateLock(id string) *sync.Mutex {
 
 func (h *extHost) setUpdateJob(job ExtUpdateJob) {
 	h.updateMu.Lock()
-	if h.updateJobs == nil {
-		h.updateJobs = map[string]ExtUpdateJob{}
-	}
+	ensureMap(&h.updateJobs)
 	h.updateJobs[job.ID] = job
 	h.updateMu.Unlock()
 }
@@ -281,9 +279,7 @@ func (h *extHost) clearBlockedUpdate(id string) {
 func (h *extHost) deferUpdate(id string, now time.Time) bool {
 	h.updateMu.Lock()
 	defer h.updateMu.Unlock()
-	if h.deferredUpdates == nil {
-		h.deferredUpdates = map[string]extDeferredUpdate{}
-	}
+	ensureMap(&h.deferredUpdates)
 	d, ok := h.deferredUpdates[id]
 	if !ok {
 		d = extDeferredUpdate{first: now}

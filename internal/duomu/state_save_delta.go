@@ -52,9 +52,7 @@ func (sp *Super) initStateSaveVersions() error {
 // close). Their state, metadata and auto-pick rows still commit together.
 func (sp *Super) saveStateDeltaLocked(st *State, extraKV map[string]string, autoChanges ...*autoPickChanges) error {
 	delta := prepareStateSaveDelta(st, sp.stateSaveVersions)
-	if sp.searchHashes == nil {
-		sp.searchHashes = map[string]string{}
-	}
+	ensureMap(&sp.searchHashes)
 	if err := saveStateTransaction(sp.db, st, sp.deletedTimers, extraKV, sp.searchHashes, delta, autoChanges...); err != nil {
 		return err
 	}
@@ -102,9 +100,7 @@ func (d *stateSaveDelta) capture(table, id string, value any) {
 	if _, seen := d.next.rows[key]; seen {
 		// Preserve the original ordered upserts if the working set contains
 		// more than one version of the same row.
-		if d.repeated == nil {
-			d.repeated = map[stateRowKey]bool{}
-		}
+		ensureMap(&d.repeated)
 		d.repeated[key] = true
 		d.changed[key] = true
 	}

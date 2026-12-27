@@ -74,9 +74,7 @@ func (g *dialogSubmissions) claim(pane, skipSig string) (map[string]time.Time, f
 	if _, guarded := d.redraw[skipSig]; guarded {
 		return nil, nil, errNotAsking
 	}
-	if g.panes == nil {
-		g.panes = map[string]dialogSubmission{}
-	}
+	ensureMap(&g.panes)
 	d.busy = true
 	g.panes[pane] = d
 
@@ -89,9 +87,7 @@ func (g *dialogSubmissions) claim(pane, skipSig string) (map[string]time.Time, f
 		}
 		d.busy = false
 		if submittedSig != "" {
-			if d.redraw == nil {
-				d.redraw = make(map[string]time.Time)
-			}
+			ensureMap(&d.redraw)
 			d.redraw[submittedSig] = time.Now().Add(dialogRedraw)
 		}
 		if len(d.redraw) == 0 {

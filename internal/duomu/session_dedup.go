@@ -38,9 +38,7 @@ func (l *sessionLaunchLocks) tryAcquire(machine, kind, session string) (release 
 	}
 	key := sessionLaunchKey(machine, kind, session)
 	l.mu.Lock()
-	if l.active == nil {
-		l.active = map[string]bool{}
-	}
+	ensureMap(&l.active)
 	if l.active[key] {
 		l.mu.Unlock()
 		return nil, false

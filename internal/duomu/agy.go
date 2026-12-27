@@ -135,9 +135,7 @@ func (s *Server) agyPaneSession(ctx context.Context, pane, cwd, sessKind, value 
 	if probeErr != nil || pid != 0 && since.IsZero() || b.checked.After(checked) {
 		return b.session() // no newer, confirmed observation
 	}
-	if s.agy.byPane == nil {
-		s.agy.byPane = map[string]agyBinding{}
-	}
+	ensureMap(&s.agy.byPane)
 	if !since.IsZero() && (b.pid != pid || !b.started.Equal(since)) {
 		if !b.started.Equal(since) {
 			b.previous = nil

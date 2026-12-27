@@ -238,9 +238,7 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if sp.convRetryInFlight == nil {
-		sp.convRetryInFlight = map[string]bool{}
-	}
+	ensureMap(&sp.convRetryInFlight)
 	sp.convRetryInFlight[trig.ID] = true
 	inFlightHeld := true
 	defer func() {

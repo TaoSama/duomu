@@ -144,9 +144,7 @@ func (p *linuxProbe) virtualNet(name string) bool {
 		return v
 	}
 	if link, err := os.Readlink(filepath.Join(p.root, "sys/class/net", name)); err == nil {
-		if p.virtual == nil {
-			p.virtual = map[string]bool{}
-		}
+		ensureMap(&p.virtual)
 		p.virtual[name] = strings.Contains(link, "/virtual/")
 		return p.virtual[name]
 	}

@@ -93,9 +93,7 @@ func loadStaticShellConfig(home string) (map[string]string, []LauncherAlias) {
 	}
 
 	shellProxyCache.Lock()
-	if shellProxyCache.byHome == nil {
-		shellProxyCache.byHome = map[string]shellProxyCacheEntry{}
-	}
+	ensureMap(&shellProxyCache.byHome)
 	shellProxyCache.byHome[home] = shellProxyCacheEntry{at: time.Now(), vars: maps.Clone(vars), aliases: slices.Clone(st.aliases)}
 	shellProxyCache.Unlock()
 	return vars, st.aliases
@@ -291,9 +289,7 @@ func (p *staticShellParser) evalTopStmt(stmt []shWord, depth int) {
 	}
 	evalProxyAssignStmt(stmt, p.locals, func(k, v string) {
 		if agyProxyEnvKey(k) && strings.TrimSpace(v) != "" && validAgyProxyEnvValue(k, v) {
-			if p.exported == nil {
-				p.exported = map[string]string{}
-			}
+			ensureMap(&p.exported)
 			p.exported[k] = v
 		}
 	})
@@ -385,15 +381,11 @@ func evalProxyAssignStmt(stmt []shWord, locals map[string]string, recordExport f
 
 func parseProxyFuncWords(words []shWord, baseLocals map[string]string) map[string]string {
 	locals := maps.Clone(baseLocals)
-	if locals == nil {
-		locals = map[string]string{}
-	}
+	ensureMap(&locals)
 	var exported map[string]string
 	recordExport := func(k, v string) {
 		if agyProxyEnvKey(k) && strings.TrimSpace(v) != "" && validAgyProxyEnvValue(k, v) {
-			if exported == nil {
-				exported = map[string]string{}
-			}
+			ensureMap(&exported)
 			exported[k] = v
 		}
 	}

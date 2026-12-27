@@ -187,9 +187,7 @@ func (sp *Super) pendingAutoPickLocked(entry *Entry) *AutoPickPending {
 }
 
 func autoPickActivity(kind, summary string, entry *Entry, at time.Time, detail map[string]string) *ActivityLogInput {
-	if detail == nil {
-		detail = map[string]string{}
-	}
+	ensureMap(&detail)
 	if entry != nil {
 		detail["decision_id"] = entry.ID
 		if entry.AutoPick != nil && entry.AutoPick.Action != "" {

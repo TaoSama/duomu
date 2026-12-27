@@ -363,9 +363,7 @@ func inspectScreenPostReportTools(screen string) (sawReport, hasToolAfter bool, 
 }
 
 func (sp *Super) trackWorkerReportLocked(w *Worker, at time.Time) {
-	if sp.workerReportState == nil {
-		sp.workerReportState = map[string]workerReportTrack{}
-	}
+	ensureMap(&sp.workerReportState)
 	sp.workerReportState[w.Name] = workerReportTrack{
 		owner: w, reportAt: at, lifecycleWorked: w.Background != nil,
 	}

@@ -447,9 +447,7 @@ func (m *metricsDB) WriteBatch(ctx context.Context, batches []metricsMachineBatc
 			}
 			disksJSON, _ := json.Marshal(disks)
 			vers := b.Versions
-			if vers == nil {
-				vers = map[string]string{}
-			}
+			ensureMap(&vers)
 			versJSON, _ := json.Marshal(vers)
 			tokJSON := "{}"
 			if b.Tokens != nil && (len(b.Tokens.Recent) > 0 || b.Tokens.Today > 0 || b.Tokens.Minute > 0) {

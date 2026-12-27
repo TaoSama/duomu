@@ -91,9 +91,7 @@ func (r *paneResizer) size(paneID string) (Rect, bool) {
 
 func (r *paneResizer) enterStream(paneID string) {
 	r.mu.Lock()
-	if r.streams == nil {
-		r.streams = map[string]int{}
-	}
+	ensureMap(&r.streams)
 	r.streams[paneID]++
 	r.mu.Unlock()
 }
@@ -139,15 +137,9 @@ func (r *paneResizer) set(ctx context.Context, socket, home, paneID string, orig
 	}
 
 	r.mu.Lock()
-	if r.sessions == nil {
-		r.sessions = map[string]*paneResizeSess{}
-	}
-	if r.gen == nil {
-		r.gen = map[string]uint64{}
-	}
-	if r.origs == nil {
-		r.origs = map[string]Rect{}
-	}
+	ensureMap(&r.sessions)
+	ensureMap(&r.gen)
+	ensureMap(&r.origs)
 	r.gen[paneID]++
 	myGen := r.gen[paneID]
 	cur := r.sessions[paneID]
@@ -290,9 +282,7 @@ func (r *paneResizer) restoreIfSame(paneID string, target *paneResizeSess) {
 
 func (r *paneResizer) restore(paneID string) bool {
 	r.mu.Lock()
-	if r.gen == nil {
-		r.gen = map[string]uint64{}
-	}
+	ensureMap(&r.gen)
 	r.gen[paneID]++
 	delete(r.origs, paneID)
 	sess := r.sessions[paneID]

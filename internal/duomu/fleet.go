@@ -203,9 +203,7 @@ func (h *Herdr) LoadRunsWithSwitches(runs map[string][2]string, switches map[str
 	for k, v := range runs {
 		h.runs[k] = v
 	}
-	if h.runSwitchedAt == nil {
-		h.runSwitchedAt = map[string][2]time.Time{}
-	}
+	ensureMap(&h.runSwitchedAt)
 	for k, v := range switches {
 		if !v[0].IsZero() || !v[1].IsZero() {
 			h.runSwitchedAt[k] = v
@@ -235,9 +233,7 @@ func (h *Herdr) RememberRunSwitch(pane, model, effort string) {
 	}
 	h.mu.Lock()
 	h.runs[pane] = [2]string{model, effort}
-	if h.runSwitchedAt == nil {
-		h.runSwitchedAt = map[string][2]time.Time{}
-	}
+	ensureMap(&h.runSwitchedAt)
 	now := h.now()
 	h.runSwitchedAt[pane] = [2]time.Time{now, now}
 	h.persistRunsLocked()
@@ -255,9 +251,7 @@ func (h *Herdr) RememberEffortSwitch(pane, effort string) {
 	cur := h.runs[pane]
 	cur[1] = effort
 	h.runs[pane] = cur
-	if h.runSwitchedAt == nil {
-		h.runSwitchedAt = map[string][2]time.Time{}
-	}
+	ensureMap(&h.runSwitchedAt)
 	sw := h.runSwitchedAt[pane]
 	sw[1] = h.now()
 	h.runSwitchedAt[pane] = sw
@@ -536,9 +530,7 @@ func (h *Herdr) call(ctx context.Context, method string, params any) (json.RawMe
 		}
 		if id != "" {
 			h.mu.Lock()
-			if h.askGen == nil {
-				h.askGen = map[string]uint64{}
-			}
+			ensureMap(&h.askGen)
 			delete(h.asks, id)
 			delete(h.compactChk, id)
 			h.askGen[id]++

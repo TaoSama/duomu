@@ -430,9 +430,7 @@ func (idx *sessionSearchIndexer) storeRecoveryEmitted(parentID string, seed []em
 
 	id := hashRecoveryNodeID(parentID, fullDelta)
 	protect[id] = true
-	if idx.recoveryNodes == nil {
-		idx.recoveryNodes = map[string]*searchRecoveryNode{}
-	}
+	ensureMap(&idx.recoveryNodes)
 	if idx.recoveryLRU == nil {
 		idx.recoveryLRU = list.New()
 	}
@@ -560,9 +558,7 @@ func (s *Server) markSessionSearchDeleted(key string) {
 	now := time.Now()
 	idx.deletedMu.Lock()
 	defer idx.deletedMu.Unlock()
-	if idx.deleted == nil {
-		idx.deleted = map[string]time.Time{}
-	}
+	ensureMap(&idx.deleted)
 	for k, until := range idx.deleted {
 		if !now.Before(until) {
 			delete(idx.deleted, k)
@@ -2606,9 +2602,7 @@ func (s *Server) searchLocalSessionIndex(
 	for k := range blocked {
 		if rest, ok := strings.CutPrefix(k, "pane:"); ok {
 			if local, m := split(rest); local != "" && m == "" {
-				if blockedPanes == nil {
-					blockedPanes = map[string]bool{}
-				}
+				ensureMap(&blockedPanes)
 				blockedPanes[local] = true
 			}
 		}

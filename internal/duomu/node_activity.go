@@ -160,9 +160,7 @@ func (sp *Super) finishNodeUpgradeRequest(machineID string, confirmed bool, now 
 }
 
 func (sp *Super) nodeIncidentLocked(machineID string) *nodeActivityIncident {
-	if sp.nodes.machines == nil {
-		sp.nodes.machines = map[string]*nodeActivityIncident{}
-	}
+	ensureMap(&sp.nodes.machines)
 	if sp.nodes.machines[machineID] == nil {
 		sp.nodes.machines[machineID] = &nodeActivityIncident{machineID: machineID}
 	}

@@ -160,9 +160,7 @@ func (h *extHost) doAction(ctx context.Context, id, name string, args map[string
 	case !a.Readonly && set.NoWrites:
 		return nil, extproto.Errorf(errRefused, "%s's actions that change something are turned off in 接入", id)
 	}
-	if args == nil {
-		args = map[string]any{}
-	}
+	ensureMap(&args)
 	if scope != nil {
 		if err := h.checkExtActionScope(id, name, args, *scope); err != nil {
 			return nil, err

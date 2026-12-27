@@ -163,9 +163,7 @@ type resourceGuardState struct {
 }
 
 func (rg *resourceGuardState) entryLocked(machine string) *machineResourceState {
-	if rg.machines == nil {
-		rg.machines = map[string]*machineResourceState{}
-	}
+	ensureMap(&rg.machines)
 	if rg.machines[machine] == nil {
 		rg.machines[machine] = &machineResourceState{}
 	}

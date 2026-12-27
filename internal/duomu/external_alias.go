@@ -37,9 +37,7 @@ func addEnv(env map[string]string, kv string) map[string]string {
 	if !ok || k == "" {
 		return env
 	}
-	if env == nil {
-		env = map[string]string{}
-	}
+	ensureMap(&env)
 	if _, seen := env[k]; !seen { // the first one is what getenv returns
 		env[k] = v
 	}

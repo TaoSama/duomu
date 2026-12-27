@@ -326,9 +326,7 @@ func (s *Server) externalSessions() []*External {
 		defer func() {
 			externalCache.Lock()
 			if ok && externalCache.gen == gen {
-				if externalCache.byHome == nil {
-					externalCache.byHome = map[string]externalCacheEntry{}
-				}
+				ensureMap(&externalCache.byHome)
 				externalCache.byHome[s.home] = externalCacheEntry{at: time.Now(), list: list}
 			}
 			if externalCache.ready == ready {

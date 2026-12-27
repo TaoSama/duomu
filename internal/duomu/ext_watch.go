@@ -1942,9 +1942,7 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 			if err := writeWatchRule(tx, cp); err != nil {
 				return ingressEvalResult{}, err
 			}
-			if res.ruleUpdates == nil {
-				res.ruleUpdates = map[string]*ExtWatchRule{}
-			}
+			ensureMap(&res.ruleUpdates)
 			res.ruleUpdates[cp.ID] = cp
 		}
 		return res, nil
@@ -1982,9 +1980,7 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 			if err := writeEntry(tx, entry); err != nil {
 				return ingressEvalResult{}, err
 			}
-			if res.ruleUpdates == nil {
-				res.ruleUpdates = map[string]*ExtWatchRule{}
-			}
+			ensureMap(&res.ruleUpdates)
 			res.ruleUpdates[cp.ID] = cp
 			res.entries = append(res.entries, entry)
 			res.notices = append(res.notices, buildWatchNotice(*cp, ev))
@@ -2007,9 +2003,7 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 					if err := writeWatchRule(tx, cp); err != nil {
 						return ingressEvalResult{}, err
 					}
-					if res.ruleUpdates == nil {
-						res.ruleUpdates = map[string]*ExtWatchRule{}
-					}
+					ensureMap(&res.ruleUpdates)
 					res.ruleUpdates[cp.ID] = cp
 					continue
 				}
@@ -2023,9 +2017,7 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 					if err := writeTimerRow(tx, &tmCopy); err != nil {
 						return ingressEvalResult{}, err
 					}
-					if res.timerUpdates == nil {
-						res.timerUpdates = map[string]*Timer{}
-					}
+					ensureMap(&res.timerUpdates)
 					res.timerUpdates[tmCopy.ID] = &tmCopy
 				}
 			}
@@ -2033,9 +2025,7 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 			if err := writeWatchRule(tx, cp); err != nil {
 				return ingressEvalResult{}, err
 			}
-			if res.ruleUpdates == nil {
-				res.ruleUpdates = map[string]*ExtWatchRule{}
-			}
+			ensureMap(&res.ruleUpdates)
 			res.ruleUpdates[cp.ID] = cp
 
 			// When a legacy trigger is already being emitted for this message,
@@ -2094,9 +2084,7 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 				// Already consumed (e.g. after crash/restart): sync in-memory state.
 				tmCopy := *tm
 				tmCopy.Enabled = false
-				if res.timerUpdates == nil {
-					res.timerUpdates = map[string]*Timer{}
-				}
+				ensureMap(&res.timerUpdates)
 				res.timerUpdates[tmCopy.ID] = &tmCopy
 				continue
 			}
@@ -2112,9 +2100,7 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 			if err := writeTimerRow(tx, &tmCopy); err != nil {
 				return ingressEvalResult{}, err
 			}
-			if res.timerUpdates == nil {
-				res.timerUpdates = map[string]*Timer{}
-			}
+			ensureMap(&res.timerUpdates)
 			res.timerUpdates[tmCopy.ID] = &tmCopy
 
 			targetThread := tmCopy.Thread
@@ -2128,9 +2114,7 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 			if isMainThread(targetThread) {
 				if topic := cleanTopic(tmCopy.Topic); topic != "" {
 					if _, ok := sp.topicManualClosed[topic]; ok {
-						if wakeReopenTopics == nil {
-							wakeReopenTopics = map[string]bool{}
-						}
+						ensureMap(&wakeReopenTopics)
 						wakeReopenTopics[topic] = true
 					}
 				}
@@ -2230,9 +2214,7 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 					if err := writeEntry(tx, entry); err != nil {
 						return ingressEvalResult{}, err
 					}
-					if res.ruleUpdates == nil {
-						res.ruleUpdates = map[string]*ExtWatchRule{}
-					}
+					ensureMap(&res.ruleUpdates)
 					res.ruleUpdates[cp.ID] = cp
 					res.entries = append(res.entries, entry)
 					res.notices = append(res.notices, buildWatchNotice(*cp, ev))
@@ -2255,9 +2237,7 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 					if err := writeWatchRule(tx, cp); err != nil {
 						return ingressEvalResult{}, err
 					}
-					if res.ruleUpdates == nil {
-						res.ruleUpdates = map[string]*ExtWatchRule{}
-					}
+					ensureMap(&res.ruleUpdates)
 					res.ruleUpdates[cp.ID] = cp
 				default:
 					// Semantic classifier unavailable without fallback: do not
@@ -2359,9 +2339,7 @@ func (sp *Super) applyIngressEvalLocked(res ingressEvalResult, stagedThreads map
 	if p := res.selfMention; p != nil && p.asyncPending > 0 {
 		// Hold the legacy wake until every asynchronous verdict lands; a
 		// synchronous fallback-notify has already taken over instead.
-		if sp.selfMentionTakeovers == nil {
-			sp.selfMentionTakeovers = map[string]*selfMentionTakeover{}
-		}
+		ensureMap(&sp.selfMentionTakeovers)
 		sp.selfMentionTakeovers[p.ev.MsgKey] = &selfMentionTakeover{
 			triggerID: p.triggerID,
 			pending:   p.asyncPending,

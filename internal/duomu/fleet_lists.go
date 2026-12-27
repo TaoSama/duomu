@@ -445,9 +445,7 @@ func (h *Herdr) fanOutSnapshotWithCached(ctx context.Context, method string, onl
 			}
 		}
 		h.mu.Lock()
-		if h.listVer == nil {
-			h.listVer = map[string]listVersion{}
-		}
+		ensureMap(&h.listVer)
 		freshNamed := make(map[string]bool, len(byMachine))
 		for id := range byMachine {
 			ver := sampleVer[id]

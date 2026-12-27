@@ -103,9 +103,7 @@ func (sp *Super) loadCallerTokensLocked() {
 	if sp == nil || sp.db == nil {
 		return
 	}
-	if sp.workerCallerTokens == nil {
-		sp.workerCallerTokens = map[string]workerCallerTokenRecord{}
-	}
+	ensureMap(&sp.workerCallerTokens)
 	if rows, err := sp.db.Query(`SELECT instance_id, principal, worker_name, worker_generation, caller_token_hash FROM worker_instances WHERE caller_token_hash != ''`); err == nil {
 		defer rows.Close()
 		for rows.Next() {
@@ -164,9 +162,7 @@ func (sp *Super) issueWorkerCallerTokenLocked(w *Worker) (string, error) {
 		Machine:    w.Machine,
 		TokenHash:  hash,
 	}
-	if sp.workerCallerTokens == nil {
-		sp.workerCallerTokens = map[string]workerCallerTokenRecord{}
-	}
+	ensureMap(&sp.workerCallerTokens)
 	sp.workerCallerTokens[w.InstanceID] = rec
 	if sp.db != nil {
 		created := w.CreatedAt.UnixNano()
@@ -327,9 +323,7 @@ func (sp *Super) lookupWorkerCallerToken(instanceID string) (workerCallerTokenRe
 		return workerCallerTokenRecord{}, false
 	}
 	rec.Machine = machineFromPrincipal(principal)
-	if sp.workerCallerTokens == nil {
-		sp.workerCallerTokens = map[string]workerCallerTokenRecord{}
-	}
+	ensureMap(&sp.workerCallerTokens)
 	sp.workerCallerTokens[instanceID] = rec
 	return rec, true
 }

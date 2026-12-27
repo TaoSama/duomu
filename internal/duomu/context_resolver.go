@@ -552,9 +552,7 @@ func (r *ContextResolver) reloadLiveRecalls(ctx context.Context, convID string, 
 		if id == "" {
 			continue
 		}
-		if recalled == nil {
-			recalled = map[string]bool{}
-		}
+		ensureMap(&recalled)
 		recalled[id] = true
 	}
 	return recalled, nil

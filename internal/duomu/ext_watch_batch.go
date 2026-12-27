@@ -417,9 +417,7 @@ func (sp *Super) flushWatchBatchTx(tx *sql.Tx, res *ingressEvalResult, staged ma
 			if err := writeWatchRule(tx, cp); err != nil {
 				return err
 			}
-			if res.ruleUpdates == nil {
-				res.ruleUpdates = map[string]*ExtWatchRule{}
-			}
+			ensureMap(&res.ruleUpdates)
 			res.ruleUpdates[cp.ID] = cp
 		}
 	case latestItem.FixedReply != nil:
@@ -659,9 +657,7 @@ func (sp *Super) flushDueWatchBatchesContext(ctx context.Context, now time.Time)
 				defer func() { <-sem }()
 				if win := sp.prefetchWatchContext(pctx, t.latest, t.excludeIDs); win != nil {
 					mu.Lock()
-					if batchCtx == nil {
-						batchCtx = map[string]*ContextWindow{}
-					}
+					ensureMap(&batchCtx)
 					batchCtx[t.batchID] = win
 					mu.Unlock()
 				}

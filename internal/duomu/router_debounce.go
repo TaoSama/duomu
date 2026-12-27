@@ -270,9 +270,7 @@ func (sp *Super) setWebTypingClientAt(clientID string, active bool, now time.Tim
 	sp.mu.Lock()
 	wasActive := !sp.webTypingUntilLocked(now).IsZero()
 	if active {
-		if sp.webTyping == nil {
-			sp.webTyping = map[string]time.Time{}
-		}
+		ensureMap(&sp.webTyping)
 		if _, exists := sp.webTyping[key]; !exists && len(sp.webTyping) >= maxTypingClients {
 			var oldestKey string
 			var oldestAt time.Time

@@ -68,9 +68,7 @@ func (c *taskProjectLookupCache) begin(ctx context.Context, key taskProjectCache
 	if ctx != nil && ctx.Err() != nil {
 		return 0, false
 	}
-	if c.entries == nil {
-		c.entries = map[taskProjectCacheKey]taskProjectCacheEntry{}
-	}
+	ensureMap(&c.entries)
 	c.pruneLocked(now)
 	c.nextSeq++
 	seq := c.nextSeq
@@ -116,9 +114,7 @@ func (c *taskProjectLookupCache) set(ctx context.Context, key taskProjectCacheKe
 	if seq <= c.floorSeq {
 		return false
 	}
-	if c.entries == nil {
-		c.entries = map[taskProjectCacheKey]taskProjectCacheEntry{}
-	}
+	ensureMap(&c.entries)
 	if cur, ok := c.entries[key]; ok && seq < cur.seq {
 		return false
 	}

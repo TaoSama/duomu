@@ -47,9 +47,7 @@ func (sp *Super) markLogBaselineBrokenLocked(id string, b *deliveryBaseline) {
 	if key == "" {
 		return
 	}
-	if sp.brokenLogBaselines == nil {
-		sp.brokenLogBaselines = map[string]bool{}
-	}
+	ensureMap(&sp.brokenLogBaselines)
 	sp.brokenLogBaselines[key] = true
 }
 
@@ -365,9 +363,7 @@ func (sp *Super) readReceiptEvidence(ctx context.Context, pane, kind string, ids
 				found[id] = true
 			}
 			if broken {
-				if ev.broken == nil {
-					ev.broken = map[string]bool{}
-				}
+				ensureMap(&ev.broken)
 				ev.broken[id] = true
 			}
 			if cursor.Generation != "" {

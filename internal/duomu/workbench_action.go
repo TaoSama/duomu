@@ -157,9 +157,7 @@ func (wb *workbench) addTicket(ref string, ticket wbActionTicket) bool {
 	if len(wb.tickets) >= wbMaxTickets {
 		return false
 	}
-	if wb.tickets == nil {
-		wb.tickets = make(map[string]wbActionTicket)
-	}
+	ensureMap(&wb.tickets)
 	wb.tickets[ref] = ticket
 	return true
 }

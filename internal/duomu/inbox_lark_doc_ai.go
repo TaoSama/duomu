@@ -81,9 +81,7 @@ func (h *extHost) receiveLarkDocNotice(m extproto.Message) error {
 		if c := st.convs[id]; c != nil {
 			chatName = c.Name
 			if c.DocAI != nil || (otherActive && c.Doc != nil) {
-				if st.docWake == nil {
-					st.docWake = make(map[string]docWakeEntry)
-				}
+				ensureMap(&st.docWake)
 				hint := m.Doc.Notice.CommentID
 				if !larkInboxID.MatchString(hint) {
 					hint = larkDocPreview(m.Doc.Source.URL)
@@ -232,9 +230,7 @@ func (h *extHost) stepDocAI(ctx context.Context, now, started time.Time, schedul
 func (st *extStore) restoreDocWake(id string, wake docWakeEntry) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if st.docWake == nil {
-		st.docWake = make(map[string]docWakeEntry)
-	}
+	ensureMap(&st.docWake)
 	current, exists := st.docWake[id]
 	if !exists {
 		st.docWake[id] = wake

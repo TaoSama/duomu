@@ -156,9 +156,7 @@ func (sp *Super) beginDeliveryWithTailLocked(target, pane string, list []*Trigge
 		if newCoalesceGroup {
 			t.WatchDeliveryGroup = coalesceGroup
 		}
-		if t.Deliveries == nil {
-			t.Deliveries = map[string]deliveryAttempt{}
-		}
+		ensureMap(&t.Deliveries)
 		t.Deliveries[target] = attempt
 		if !isRouterWorkerDelivery(t, target) || t.RetryCount == 0 {
 			t.RetryAt, t.RetryHoldUntil = time.Time{}, time.Time{}
@@ -471,9 +469,7 @@ func (sp *Super) updateDeliveryStateWithRowsLocked(list []*Trigger, notice *Entr
 		*sp.st.Workers[worker.Name] = *worker
 		if worker.SearchExcluded {
 			if keys := workerSearchSessionKeys(worker); len(keys) > 0 {
-				if sp.st.ExcludedSessions == nil {
-					sp.st.ExcludedSessions = map[string]bool{}
-				}
+				ensureMap(&sp.st.ExcludedSessions)
 				for _, k := range keys {
 					sp.st.ExcludedSessions[k] = true
 				}
@@ -550,9 +546,7 @@ func (sp *Super) inLog(ctx context.Context, pane, probe string) bool {
 // count nests because several dispatches to the same target can overlap
 // (tick senders and a detached auto-compact handoff). Callers hold sp.mu.
 func (sp *Super) beginDeliveryInFlightLocked(target string) {
-	if sp.delivering == nil {
-		sp.delivering = map[string]int{}
-	}
+	ensureMap(&sp.delivering)
 	sp.delivering[target]++
 }
 

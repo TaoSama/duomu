@@ -26,9 +26,7 @@ const (
 func (h *usageHub) warnUsageErr(key, format string, args ...any) {
 	now := h.now()
 	h.mu.Lock()
-	if h.lastErrLog == nil {
-		h.lastErrLog = map[string]time.Time{}
-	}
+	ensureMap(&h.lastErrLog)
 	if last, ok := h.lastErrLog[key]; ok && now.Sub(last) < usageErrLogCooldown {
 		h.mu.Unlock()
 		return
@@ -55,12 +53,8 @@ func usageBackfillBackoffDelay(failures int) time.Duration {
 func (h *usageHub) recordBackfillFailure(machineID string, at time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.backfillFails == nil {
-		h.backfillFails = map[string]int{}
-	}
-	if h.backfillNotBefore == nil {
-		h.backfillNotBefore = map[string]time.Time{}
-	}
+	ensureMap(&h.backfillFails)
+	ensureMap(&h.backfillNotBefore)
 	fails := h.backfillFails[machineID] + 1
 	h.backfillFails[machineID] = fails
 	h.backfillNotBefore[machineID] = at.Add(usageBackfillBackoffDelay(fails))

@@ -80,9 +80,7 @@ func (h *extHost) newDraft(conv, via string) (*inboxDraft, error) {
 	now := time.Now()
 	d := &inboxDraft{ID: id, Conv: conv, Via: via, Status: "pending", CreatedAt: now, done: make(chan struct{})}
 	h.draftMu.Lock()
-	if h.drafts == nil {
-		h.drafts = map[string]*inboxDraft{}
-	}
+	ensureMap(&h.drafts)
 	for k, old := range h.drafts {
 		if !old.persisted && now.Sub(old.CreatedAt) > draftKeep {
 			delete(h.drafts, k)

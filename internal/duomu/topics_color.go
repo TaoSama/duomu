@@ -253,9 +253,7 @@ func (sp *Super) persistTopicColorsLocked(pairs map[string]int) {
 }
 
 func (sp *Super) queuePendingTopicColorsLocked(pairs map[string]int) {
-	if sp.topicColorsPending == nil {
-		sp.topicColorsPending = map[string]int{}
-	}
+	ensureMap(&sp.topicColorsPending)
 	for name, color := range pairs {
 		if name != "" && validTopicColor(color) {
 			sp.topicColorsPending[name] = color
@@ -295,9 +293,7 @@ func (sp *Super) ensureTopicColorLocked(name string, active bool) int {
 	if name == "" {
 		return 1
 	}
-	if sp.topicColors == nil {
-		sp.topicColors = map[string]int{}
-	}
+	ensureMap(&sp.topicColors)
 	existing, hasExisting := sp.topicColors[name]
 	if hasExisting && validTopicColor(existing) && !active {
 		return existing
@@ -409,9 +405,7 @@ func (sp *Super) assignTopicViewsColorsLocked(out []topicView) {
 	if len(out) == 0 {
 		return
 	}
-	if sp.topicColors == nil {
-		sp.topicColors = map[string]int{}
-	}
+	ensureMap(&sp.topicColors)
 
 	// Sub-pass A: count distinct persisted colors among currently active topics.
 	var persistedActive [topicColors + 1]bool
@@ -517,9 +511,7 @@ func (sp *Super) persistedTopicColorsForEntriesLocked(es []*Entry) map[string]in
 			continue
 		}
 		if c, ok := sp.topicColors[e.Topic]; ok && validTopicColor(c) {
-			if out == nil {
-				out = map[string]int{}
-			}
+			ensureMap(&out)
 			out[e.Topic] = c
 		}
 	}

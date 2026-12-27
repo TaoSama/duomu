@@ -65,9 +65,7 @@ func isTrustChoice(label string) bool {
 }
 
 func (sp *Super) noteAnsweredLocked(w *Worker, quiet bool) {
-	if sp.lastAnswer == nil {
-		sp.lastAnswer = map[string]time.Time{}
-	}
+	ensureMap(&sp.lastAnswer)
 	if w != nil {
 		w.dialogReadFailures = 0
 		if w.PaneID != "" {
@@ -133,14 +131,10 @@ func (sp *Super) submitTrustGuarded(ctx context.Context, pane string, a Approval
 				// Non-worker panes also advance the redraw gate; worker dialog
 				// timing stays owned by the worker state machine.
 				sp.mu.Lock()
-				if sp.lastTrust == nil {
-					sp.lastTrust = map[string]string{}
-				}
+				ensureMap(&sp.lastTrust)
 				sp.lastTrust[pane] = sig
 				if sp.workerByPaneLocked(pane) == "" {
-					if sp.lastAnswer == nil {
-						sp.lastAnswer = map[string]time.Time{}
-					}
+					ensureMap(&sp.lastAnswer)
 					sp.lastAnswer[pane] = sp.now()
 				}
 				sp.mu.Unlock()
@@ -149,9 +143,7 @@ func (sp *Super) submitTrustGuarded(ctx context.Context, pane string, a Approval
 			return false
 		}
 		sp.mu.Lock()
-		if sp.lastTrust == nil {
-			sp.lastTrust = map[string]string{}
-		}
+		ensureMap(&sp.lastTrust)
 		sp.lastTrust[pane] = sig
 		worker := sp.workerByPaneLocked(pane)
 		sp.mu.Unlock()

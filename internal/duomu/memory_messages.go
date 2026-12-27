@@ -207,9 +207,7 @@ func deliveredBatchEntries(byEntry map[string]userDeliveryMeta) map[string][]str
 		if eid == "" || meta.state != userDeliveryDelivered || meta.batchKey == "" {
 			continue
 		}
-		if byBatch == nil {
-			byBatch = map[string][]string{}
-		}
+		ensureMap(&byBatch)
 		byBatch[meta.batchKey] = append(byBatch[meta.batchKey], eid)
 	}
 	return byBatch

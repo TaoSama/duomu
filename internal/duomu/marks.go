@@ -70,9 +70,7 @@ func (s *Server) loadMarksLocked(ctx context.Context) error {
 			}
 		}
 	}
-	if next == nil {
-		next = map[string]*sessionMark{}
-	}
+	ensureMap(&next)
 	for key, m := range next {
 		if m == nil {
 			delete(next, key)

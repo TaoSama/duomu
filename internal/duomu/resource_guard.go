@@ -420,9 +420,7 @@ func (sp *Super) syncLinuxWorkerOOMAdj(ctx context.Context, m Machine, targets [
 		sp.resGuard.mu.Lock()
 		st := sp.resGuard.entryLocked(m.ID)
 		if len(confirmedKeys) > 0 {
-			if st.oomAdjSynced == nil {
-				st.oomAdjSynced = map[string]bool{}
-			}
+			ensureMap(&st.oomAdjSynced)
 			for _, k := range confirmedKeys {
 				st.oomAdjSynced[k] = true
 			}
@@ -455,9 +453,7 @@ func (sp *Super) alertWorkerRSS(m Machine, sample HostResourceSample, stats []wo
 		var warnNow bool
 		sp.resGuard.mu.Lock()
 		st := sp.resGuard.entryLocked(m.ID)
-		if st.lastRSSWarn == nil {
-			st.lastRSSWarn = map[string]time.Time{}
-		}
+		ensureMap(&st.lastRSSWarn)
 		if last := st.lastRSSWarn[k]; last.IsZero() || now.Sub(last) >= cooldown {
 			st.lastRSSWarn[k] = now
 			warnNow = true

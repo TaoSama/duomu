@@ -75,9 +75,7 @@ func (h *Herdr) recordCleanCompactCheck(pane, status string, gen uint64) {
 	now := h.now()
 	h.mu.Lock()
 	if h.askGen[pane] == gen {
-		if h.compactChk == nil {
-			h.compactChk = make(map[string]compactCheck)
-		}
+		ensureMap(&h.compactChk)
 		h.compactChk[pane] = compactCheck{at: now, gen: gen, status: status}
 	}
 	h.mu.Unlock()
@@ -145,9 +143,7 @@ func (h *Herdr) cachedDialogStatus(ctx context.Context, pane, kind, raw string, 
 
 func (h *Herdr) scheduleBlockedRefresh(pane, kind, raw string) {
 	h.mu.Lock()
-	if h.askProbing == nil {
-		h.askProbing = map[string]bool{}
-	}
+	ensureMap(&h.askProbing)
 	if h.askProbing[pane] {
 		h.mu.Unlock()
 		return

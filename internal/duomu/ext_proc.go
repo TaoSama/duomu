@@ -753,9 +753,7 @@ type oomSigTracker struct {
 func (t *oomSigTracker) observe(line string) {
 	if pat := matchOOMLogPattern(line); pat != "" {
 		t.mu.Lock()
-		if t.seen == nil {
-			t.seen = map[string]bool{}
-		}
+		ensureMap(&t.seen)
 		if !t.seen[pat] {
 			t.seen[pat] = true
 			t.list = append(t.list, pat)

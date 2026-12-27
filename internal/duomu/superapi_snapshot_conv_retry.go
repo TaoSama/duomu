@@ -38,9 +38,7 @@ func (s *Server) populateConvDispatchSnapshotLocked(v *superView, st Settings) {
 	if s.ext == nil || st.WorkerKind == "" {
 		return
 	}
-	if v.ConvDispatch == nil {
-		v.ConvDispatch = map[string]routerFallbackTargetView{}
-	}
+	ensureMap(&v.ConvDispatch)
 	add := func(convKey string) {
 		if convKey == "" {
 			return

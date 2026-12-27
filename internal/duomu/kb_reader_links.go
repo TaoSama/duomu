@@ -60,9 +60,7 @@ func (s *Server) kbReaderLinks(conv string, msg *InboxMsg) map[string]string {
 		if !ok || !kbReadableLarkDocument(ref) {
 			return
 		}
-		if links == nil {
-			links = map[string]string{}
-		}
+		ensureMap(&links)
 		links[ref.canonical] = strconv.FormatInt(expiry, 10) + "." + s.kbReaderLinkSig(conv, msg.ID, ref.canonical, expiry)
 	}
 	var walkNodes func([]extproto.MessageNode)

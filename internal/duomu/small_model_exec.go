@@ -222,9 +222,7 @@ func (sm *smallModelHost) httpClientForProxy(proxyURL string) (*http.Client, err
 	}
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
-	if sm.proxyClients == nil {
-		sm.proxyClients = map[string]*http.Client{}
-	}
+	ensureMap(&sm.proxyClients)
 	if cli, ok := sm.proxyClients[norm]; ok {
 		return cli, nil
 	}
@@ -412,9 +410,7 @@ type smallModelLocalImageCache struct {
 
 func (c *smallModelLocalImageCache) getOrLoad(key smallModelLocalImgKey, load func() (smallModelImage, bool)) (smallModelImage, bool) {
 	c.mu.Lock()
-	if c.entries == nil {
-		c.entries = map[smallModelLocalImgKey]*smallModelLocalImgEntry{}
-	}
+	ensureMap(&c.entries)
 	if e, exists := c.entries[key]; exists {
 		c.seq++
 		e.touched = c.seq

@@ -313,9 +313,7 @@ func (sp *Super) reconcileColdTarget(ctx context.Context, hubID string, intent *
 		err := sp.updateColdIntent(intent, func(rt *routerFallbackRuntime) {
 			rt.Intent.ClosingPaneID, rt.Intent.ClosingWorkspaceID = pane.ID, ws.ID
 			rt.PreservedWorkspaces = maps.Clone(rt.PreservedWorkspaces)
-			if rt.PreservedWorkspaces == nil {
-				rt.PreservedWorkspaces = make(map[string]string)
-			}
+			ensureMap(&rt.PreservedWorkspaces)
 			rt.PreservedWorkspaces[ws.ID] = ws.Label
 		})
 		if err != nil {
@@ -417,9 +415,7 @@ func (sp *Super) replaceColdGeneration(ctx context.Context, hubID string, intent
 		}
 		if preserve.ID != "" {
 			rt.PreservedWorkspaces = maps.Clone(rt.PreservedWorkspaces)
-			if rt.PreservedWorkspaces == nil {
-				rt.PreservedWorkspaces = make(map[string]string)
-			}
+			ensureMap(&rt.PreservedWorkspaces)
 			rt.PreservedWorkspaces[preserve.ID] = preserve.Label
 		}
 		clearColdLaunchAnchors(rt.Intent, sp.now())

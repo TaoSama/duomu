@@ -250,9 +250,7 @@ func (h *extHost) startPersonalProof(binding *extproto.ChannelBinding, account, 
 	p := &h.store.botPersonal
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.proofs == nil {
-		p.proofs = make(map[string]larkBotPersonalProof)
-	}
+	ensureMap(&p.proofs)
 	for id, proof := range p.proofs {
 		if now.After(proof.until) {
 			delete(p.proofs, id)

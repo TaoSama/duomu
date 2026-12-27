@@ -1092,9 +1092,7 @@ func (sp *Super) suppressedQuoteEntryDocs(plan searchQueryPlan, terms [][]rune, 
 	var suppressed map[string]bool
 	for _, c := range checks {
 		if parentMatched[c.parentID] {
-			if suppressed == nil {
-				suppressed = map[string]bool{}
-			}
+			ensureMap(&suppressed)
 			suppressed[c.docID] = true
 		}
 	}
@@ -1509,9 +1507,7 @@ func (sp *Super) publishExcludedSessionKeysLocked(keys []string) {
 	if sp == nil || sp.st == nil || len(keys) == 0 {
 		return
 	}
-	if sp.st.ExcludedSessions == nil {
-		sp.st.ExcludedSessions = map[string]bool{}
-	}
+	ensureMap(&sp.st.ExcludedSessions)
 	for _, k := range keys {
 		if k != "" {
 			sp.st.ExcludedSessions[k] = true
@@ -1523,18 +1519,14 @@ func (sp *Super) recordExcludedSessionKeysLocked(keys []string) {
 	if sp == nil || sp.st == nil || len(keys) == 0 {
 		return
 	}
-	if sp.st.pendingExcludedSessions == nil {
-		sp.st.pendingExcludedSessions = map[string]bool{}
-	}
+	ensureMap(&sp.st.pendingExcludedSessions)
 	for _, k := range keys {
 		if k == "" {
 			continue
 		}
 		sp.st.pendingExcludedSessions[k] = true
 		if sp.db == nil {
-			if sp.st.ExcludedSessions == nil {
-				sp.st.ExcludedSessions = map[string]bool{}
-			}
+			ensureMap(&sp.st.ExcludedSessions)
 			sp.st.ExcludedSessions[k] = true
 		}
 	}

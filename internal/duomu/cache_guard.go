@@ -105,9 +105,7 @@ func (sp *Super) observeCacheCalls(ctx context.Context, machine, instance string
 		g.lastSeq = map[string]int64{}
 		g.pending = map[string][]cacheCallEvent{}
 	}
-	if g.pending == nil {
-		g.pending = map[string][]cacheCallEvent{}
-	}
+	ensureMap(&g.pending)
 	previous := g.pending[machine]
 	if instance != "" && g.instances[machine] != instance {
 		previous = nil

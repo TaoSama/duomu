@@ -305,12 +305,8 @@ func (s *listSnap) setForSeqs(connGen uint64, lists map[string]json.RawMessage, 
 			if s.lists == nil || s.at.IsZero() || time.Since(s.at) >= watchStale {
 				return false, false
 			}
-			if s.methodAt == nil {
-				s.methodAt = map[string]time.Time{}
-			}
-			if s.methodSeq == nil {
-				s.methodSeq = map[string]uint64{}
-			}
+			ensureMap(&s.methodAt)
+			ensureMap(&s.methodSeq)
 			applied := 0
 			for k, v := range lists {
 				inSeq, floor := nodeSeq, s.methodSeqLocked(k)
@@ -453,12 +449,8 @@ func (s *listSnap) reconcileLiveNodeSeq(nodeSeq uint64, method string, raw json.
 			if sampledAt.IsZero() {
 				sampledAt = time.Now()
 			}
-			if s.methodAt == nil {
-				s.methodAt = map[string]time.Time{}
-			}
-			if s.methodSeq == nil {
-				s.methodSeq = map[string]uint64{}
-			}
+			ensureMap(&s.methodAt)
+			ensureMap(&s.methodSeq)
 			prev, hadPrev := s.lists[method]
 			same := hadPrev && method == "pane.list" && paneListEquivalent(prev, raw)
 			if !same {
@@ -475,9 +467,7 @@ func (s *listSnap) reconcileLiveNodeSeq(nodeSeq uint64, method string, raw json.
 			s.methodAt[method] = sampledAt
 			s.methodSeq[method] = nodeSeq
 		} else if s.methodSeqLocked(method) < nodeSeq {
-			if s.methodSeq == nil {
-				s.methodSeq = map[string]uint64{}
-			}
+			ensureMap(&s.methodSeq)
 			delete(s.lists, method)
 			delete(s.methodAt, method)
 			s.methodSeq[method] = nodeSeq

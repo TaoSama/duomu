@@ -382,9 +382,7 @@ func (s *reportOutboxService) getCleanEmpty(instanceID string) (isolatedOutboxSi
 func (s *reportOutboxService) setCleanEmpty(instanceID string, sig isolatedOutboxSig) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.cleanEmpty == nil {
-		s.cleanEmpty = map[string]isolatedOutboxSig{}
-	}
+	ensureMap(&s.cleanEmpty)
 	s.cleanEmpty[instanceID] = sig
 }
 

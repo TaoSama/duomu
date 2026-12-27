@@ -498,9 +498,7 @@ func (sp *Super) startTriggerMediaFetchOpts(trigID string, checkBackoff bool, no
 			case clearBackoff:
 				delete(sp.mediaFetchRetry, trigID)
 			case recordBackoff:
-				if sp.mediaFetchRetry == nil {
-					sp.mediaFetchRetry = map[string]mediaFetchBackoff{}
-				}
+				ensureMap(&sp.mediaFetchRetry)
 				b := sp.mediaFetchRetry[trigID]
 				if resetFails {
 					b.fails = 0

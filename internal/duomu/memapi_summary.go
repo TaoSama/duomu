@@ -98,9 +98,7 @@ func (sp *Super) memMetaFor(path string, fi os.FileInfo) (title, preview string)
 		preview = memPreviewFromText(s)
 	}
 	sp.memMetaMu.Lock()
-	if sp.memMeta == nil {
-		sp.memMeta = map[string]memMetaEntry{}
-	}
+	ensureMap(&sp.memMeta)
 	sp.memMeta[path] = memMetaEntry{size: fi.Size(), modUnixNano: modNano, title: title, preview: preview}
 	sp.memMetaMu.Unlock()
 	return title, preview

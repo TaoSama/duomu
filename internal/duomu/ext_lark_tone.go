@@ -101,9 +101,7 @@ func (h *extHost) doLarkPersonalToneAction(name string, args map[string]any) (*a
 			}
 			next = validated
 			cfg := maps.Clone(x.Config)
-			if cfg == nil {
-				cfg = map[string]any{}
-			}
+			ensureMap(&cfg)
 			cfg[larkPersonalToneKey] = next
 			x.Config = cfg
 		}); err != nil {

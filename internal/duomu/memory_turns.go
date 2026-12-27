@@ -142,9 +142,7 @@ func (sp *Super) snapshotUserDeliveryMetaLocked() (byEntry, byTrigger map[string
 		}
 		meta := extractUserDeliveryMeta(t)
 		if t.ID != "" {
-			if byTrigger == nil {
-				byTrigger = map[string]userDeliveryMeta{}
-			}
+			ensureMap(&byTrigger)
 			byTrigger[t.ID] = meta
 		}
 		eid := t.Ref
@@ -152,9 +150,7 @@ func (sp *Super) snapshotUserDeliveryMetaLocked() (byEntry, byTrigger map[string
 			eid = t.Receipt.EntryID
 		}
 		if eid != "" {
-			if byEntry == nil {
-				byEntry = map[string]userDeliveryMeta{}
-			}
+			ensureMap(&byEntry)
 			byEntry[eid] = meta
 		}
 	}

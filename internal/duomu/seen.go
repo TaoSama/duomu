@@ -84,27 +84,13 @@ func (sp *seenPanes) attachDB(db *sql.DB) {
 }
 
 func (sp *seenPanes) ensureLoadedLocked() {
-	if sp.entries == nil {
-		sp.entries = map[string]*seenPaneState{}
-	}
-	if sp.synced == nil {
-		sp.synced = map[string]bool{}
-	}
-	if sp.baselineEpoch == nil {
-		sp.baselineEpoch = map[string]uint64{}
-	}
-	if sp.reconnectAt == nil {
-		sp.reconnectAt = map[string]time.Time{}
-	}
-	if sp.reconnectEpoch == nil {
-		sp.reconnectEpoch = map[string]uint64{}
-	}
-	if sp.lastVer == nil {
-		sp.lastVer = map[string]listVersion{}
-	}
-	if sp.lastAgentVer == nil {
-		sp.lastAgentVer = map[string]listVersion{}
-	}
+	ensureMap(&sp.entries)
+	ensureMap(&sp.synced)
+	ensureMap(&sp.baselineEpoch)
+	ensureMap(&sp.reconnectAt)
+	ensureMap(&sp.reconnectEpoch)
+	ensureMap(&sp.lastVer)
+	ensureMap(&sp.lastAgentVer)
 	if sp.loaded || sp.db == nil {
 		return
 	}
@@ -726,4 +712,11 @@ func (s *Server) seenPane(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func ensureMap[M ~map[K]V, K comparable, V any](m *M) M {
+	if *m == nil {
+		*m = make(M)
+	}
+	return *m
 }

@@ -152,9 +152,7 @@ func (b *turnPatchBuilder) file(path string) *TurnFile {
 	if len(b.order) >= turnFileLimit {
 		return nil
 	}
-	if b.files == nil {
-		b.files = make(map[string]*TurnFile)
-	}
+	ensureMap(&b.files)
 	f := &TurnFile{Path: path}
 	b.files[path] = f
 	b.order = append(b.order, f)

@@ -95,9 +95,7 @@ func (s *Server) desktopRows() ([]desktopRow, bool) {
 	rows = append(rows, s.codexAppRows()...)
 	rows = append(rows, s.agyDesktopRows()...)
 	appUp := s.codexAppUp()
-	if desktopCache.byHome == nil {
-		desktopCache.byHome = map[string]desktopCacheEntry{}
-	}
+	ensureMap(&desktopCache.byHome)
 	desktopCache.byHome[s.home] = desktopCacheEntry{at: time.Now(), rows: rows, app: appUp}
 	return rows, appUp
 }

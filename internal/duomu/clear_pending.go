@@ -510,9 +510,7 @@ func (sp *Super) commitClearPendingLocked(dismissIDs []string, addMuted map[stri
 			continue
 		}
 		if e := sp.peekHeldEntryLocked(dropID); e != nil {
-			if droppedCleared == nil {
-				droppedCleared = map[string]*Entry{}
-			}
+			ensureMap(&droppedCleared)
 			droppedCleared[dropID] = e
 		}
 	}
@@ -554,9 +552,7 @@ func (sp *Super) commitClearPendingLocked(dismissIDs []string, addMuted map[stri
 			if err != nil {
 				return err
 			}
-			if extraKV == nil {
-				extraKV = map[string]string{}
-			}
+			ensureMap(&extraKV)
 			extraKV[topicDoneAtKVKey] = string(b)
 		} else {
 			nextTopicDone = nil
@@ -716,9 +712,7 @@ func (sp *Super) rememberClearedHeldLocked(entries map[string]*Entry) {
 	if len(entries) == 0 {
 		return
 	}
-	if sp.clearedHeld == nil {
-		sp.clearedHeld = map[string]*Entry{}
-	}
+	ensureMap(&sp.clearedHeld)
 	for id, e := range entries {
 		if e != nil {
 			sp.clearedHeld[id] = e
@@ -934,9 +928,7 @@ func (sp *Super) commitRestorePendingLocked(nextDismissed map[string]bool, nextH
 			if err != nil {
 				return err
 			}
-			if extraKV == nil {
-				extraKV = map[string]string{}
-			}
+			ensureMap(&extraKV)
 			extraKV[topicDoneAtKVKey] = string(b)
 		} else {
 			nextTopicDone = nil

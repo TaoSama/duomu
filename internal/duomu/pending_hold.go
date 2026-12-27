@@ -111,9 +111,7 @@ func (sp *Super) heldEntryLocked(id string) *Entry {
 // decision-restore callers store entries they already resolved without paying
 // for another SQLite lookup.
 func (sp *Super) cacheHeldEntryLocked(id string, e *Entry) {
-	if sp.heldCache == nil {
-		sp.heldCache = map[string]*Entry{}
-	}
+	ensureMap(&sp.heldCache)
 	sp.heldCache[id] = e
 }
 

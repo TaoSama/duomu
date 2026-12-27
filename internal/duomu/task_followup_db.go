@@ -53,9 +53,7 @@ func (sp *Super) saveTaskLocked(task *TaskFollowup, trigger *Trigger, thread *Th
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	if sp.st.TaskFollowups == nil {
-		sp.st.TaskFollowups = map[string]*TaskFollowup{}
-	}
+	ensureMap(&sp.st.TaskFollowups)
 	sp.applyDeferredLocked(nextDeferred)
 	sp.st.TaskFollowups[task.Path] = task
 	if len(autoChanges) == 1 {
@@ -99,9 +97,7 @@ func (sp *Super) persistTaskFollowupsSilentLocked(updated []*TaskFollowup) error
 			return err
 		}
 	}
-	if sp.st.TaskFollowups == nil {
-		sp.st.TaskFollowups = map[string]*TaskFollowup{}
-	}
+	ensureMap(&sp.st.TaskFollowups)
 	for _, task := range updated {
 		sp.st.TaskFollowups[task.Path] = task
 	}

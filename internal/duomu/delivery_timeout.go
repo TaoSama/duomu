@@ -39,9 +39,7 @@ func (sp *Super) tryStartBaselineRead(key string) bool {
 	}
 	sp.baselineMu.Lock()
 	defer sp.baselineMu.Unlock()
-	if sp.baselineInFlight == nil {
-		sp.baselineInFlight = map[string]bool{}
-	}
+	ensureMap(&sp.baselineInFlight)
 	if sp.baselineInFlight[key] {
 		return false
 	}
@@ -61,9 +59,7 @@ func (sp *Super) finishBaselineRead(key string) {
 // baselineWarnAllowedLocked applies the per-pane warning throttle and records
 // the emission time. Caller holds baselineMu.
 func (sp *Super) baselineWarnAllowedLocked(key string, now time.Time) bool {
-	if sp.baselineWarnAt == nil {
-		sp.baselineWarnAt = map[string]time.Time{}
-	}
+	ensureMap(&sp.baselineWarnAt)
 	for k, at := range sp.baselineWarnAt {
 		if at.After(now) || !at.Add(defaultDeliveryBaselineWarnInterval).After(now) {
 			delete(sp.baselineWarnAt, k)

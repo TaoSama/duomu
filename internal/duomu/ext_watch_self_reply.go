@@ -33,9 +33,7 @@ func (sp *Super) recordSelfReplyLocked(convID, scope string, at time.Time) {
 	if sp == nil || convID == "" || at.IsZero() {
 		return
 	}
-	if sp.selfReplyAt == nil {
-		sp.selfReplyAt = map[string]time.Time{}
-	}
+	ensureMap(&sp.selfReplyAt)
 	key := selfReplyScopeKey(convID, scope)
 	if at.After(sp.selfReplyAt[key]) {
 		sp.selfReplyAt[key] = at

@@ -56,9 +56,7 @@ func (s *Server) deletionPlanOwner(r *http.Request) string {
 func (p *archivePlanStore) save(plan archivePlan) string {
 	p.Lock()
 	defer p.Unlock()
-	if p.plans == nil {
-		p.plans = map[string]archivePlan{}
-	}
+	ensureMap(&p.plans)
 	var oldest string
 	for key, plan := range p.plans {
 		if time.Since(plan.at) >= archivePlanTTL {

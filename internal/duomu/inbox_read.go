@@ -729,9 +729,7 @@ func (r *extRun) markReadSync(ctx context.Context, chats []string, maxUnread map
 		if len(maxUnread) > 0 {
 			for _, chat := range part {
 				if n, ok := maxUnread[chat]; ok {
-					if partMax == nil {
-						partMax = map[string]int{}
-					}
+					ensureMap(&partMax)
 					partMax[chat] = n
 				}
 			}
@@ -740,9 +738,7 @@ func (r *extRun) markReadSync(ctx context.Context, chats []string, maxUnread map
 		if len(targets) > 0 {
 			for _, chat := range part {
 				if tgt, ok := targets[chat]; ok {
-					if partTargets == nil {
-						partTargets = map[string]extproto.ReadTarget{}
-					}
+					ensureMap(&partTargets)
 					partTargets[chat] = tgt
 				}
 			}

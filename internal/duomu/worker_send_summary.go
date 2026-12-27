@@ -144,9 +144,7 @@ func (sp *Super) routerSendFailSummaryLocked(target string, list []*Trigger, fai
 		notice.TriggerID = latestTracked.ID
 	}
 	return notice.ID, notice, nil, func() {
-		if sp.routerSendFails.byTarget == nil {
-			sp.routerSendFails.byTarget = map[string]*routerSendFailSummary{}
-		}
+		ensureMap(&sp.routerSendFails.byTarget)
 		sp.routerSendFails.byTarget[target] = &routerSendFailSummary{
 			entryID: notice.ID,
 			thread:  thread,

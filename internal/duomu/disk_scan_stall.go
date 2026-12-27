@@ -44,9 +44,7 @@ type diskPathSet struct {
 func (s *diskPathSet) add(path string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.counts == nil {
-		s.counts = make(map[string]int)
-	}
+	ensureMap(&s.counts)
 	s.counts[path]++
 }
 
@@ -188,9 +186,7 @@ func (t *diskTask) finish() {
 func (t *diskTask) track(fork *diskTask) {
 	t.treeMu.Lock()
 	defer t.treeMu.Unlock()
-	if t.tree == nil {
-		t.tree = make(map[*diskTask]struct{})
-	}
+	ensureMap(&t.tree)
 	t.tree[fork] = struct{}{}
 	fork.job = t
 }

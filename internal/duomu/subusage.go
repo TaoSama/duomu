@@ -192,9 +192,7 @@ func (c *subUsageCollector) agyKeychainReadCoolingLocked(meta keychainMeta, now 
 func (c *subUsageCollector) recordAgyKeychainReadFailure(meta keychainMeta, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.agyKeychainRetry == nil {
-		c.agyKeychainRetry = map[keychainMeta]time.Time{}
-	}
+	ensureMap(&c.agyKeychainRetry)
 	c.pruneAgyKeychainRetryLocked(now)
 	if until := now.Add(agyKeychainReadFailTTL); until.After(c.agyKeychainRetry[meta]) {
 		c.agyKeychainRetry[meta] = until
@@ -281,9 +279,7 @@ func (c *subUsageCollector) inventory(ctx context.Context) subUsageInventory {
 	var provErrs map[string]string
 	recordReadErr := func(prov string, st subUsageCredState) {
 		if st == credFailed {
-			if provErrs == nil {
-				provErrs = map[string]string{}
-			}
+			ensureMap(&provErrs)
 			provErrs[prov] = "本地凭据读取失败"
 		}
 	}

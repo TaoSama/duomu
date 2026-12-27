@@ -80,9 +80,7 @@ func (sc *extCallerScope) allowThread(thread string) {
 	if thread == "" {
 		return
 	}
-	if sc.AllowedThreads == nil {
-		sc.AllowedThreads = map[string]bool{}
-	}
+	ensureMap(&sc.AllowedThreads)
 	sc.AllowedThreads[thread] = true
 	if _, conv, ok := channelOf(thread); ok {
 		sc.allowConv(conv, topicOf(thread))
@@ -93,18 +91,14 @@ func (sc *extCallerScope) allowConv(conv, topic string) {
 	if conv == "" {
 		return
 	}
-	if sc.AllowedConvs == nil {
-		sc.AllowedConvs = map[string]bool{}
-	}
+	ensureMap(&sc.AllowedConvs)
 	sc.AllowedConvs[conv] = true
 	if sc.DefaultConv == "" {
 		sc.DefaultConv = conv
 		sc.DefaultTopic = topic
 	}
 	if topic != "" {
-		if sc.AllowedTopics == nil {
-			sc.AllowedTopics = map[string]map[string]bool{}
-		}
+		ensureMap(&sc.AllowedTopics)
 		if sc.AllowedTopics[conv] == nil {
 			sc.AllowedTopics[conv] = map[string]bool{}
 		}
@@ -116,9 +110,7 @@ func (sc *extCallerScope) allowNativeThreadID(conv, threadID string) {
 	if conv == "" || threadID == "" {
 		return
 	}
-	if sc.AllowedThreadIDs == nil {
-		sc.AllowedThreadIDs = map[string]map[string]bool{}
-	}
+	ensureMap(&sc.AllowedThreadIDs)
 	if sc.AllowedThreadIDs[conv] == nil {
 		sc.AllowedThreadIDs[conv] = map[string]bool{}
 	}
@@ -129,9 +121,7 @@ func (sc *extCallerScope) allowTrigger(id string) {
 	if id == "" {
 		return
 	}
-	if sc.AllowedTriggers == nil {
-		sc.AllowedTriggers = map[string]bool{}
-	}
+	ensureMap(&sc.AllowedTriggers)
 	sc.AllowedTriggers[id] = true
 	if sc.DefaultTrigger == "" {
 		sc.DefaultTrigger = id
@@ -150,9 +140,7 @@ func (sc *extCallerScope) absorbTriggerLocked(sp *Super, t *Trigger) {
 			if t.LarkRequest != nil && t.LarkRequest.Actor != larkOwner {
 				sc.HasNonOwnerLarkRequest = true
 				if !t.LarkRequest.OtherTrigger && t.WatchReplyMode == "" {
-					if sc.PublicEpochs == nil {
-						sc.PublicEpochs = map[string]uint64{}
-					}
+					ensureMap(&sc.PublicEpochs)
 					sc.PublicEpochs[conv] = t.LarkRequest.PublicEpoch
 				}
 			}
@@ -187,9 +175,7 @@ func (sc *extCallerScope) absorbTriggerLocked(sp *Super, t *Trigger) {
 			if callerTier(a.CallerTier) == callerTierScopedExt {
 				sc.HasNonOwnerLarkRequest = true
 				if a.HasPublicEpoch {
-					if sc.PublicEpochs == nil {
-						sc.PublicEpochs = map[string]uint64{}
-					}
+					ensureMap(&sc.PublicEpochs)
 					sc.PublicEpochs[a.Conv] = a.PublicEpoch
 				}
 			}

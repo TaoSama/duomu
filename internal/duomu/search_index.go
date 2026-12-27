@@ -866,9 +866,7 @@ func (sp *Super) syncPendingSearchDocs() {
 			sp.mu.Unlock()
 			return
 		}
-		if sp.searchHashes == nil {
-			sp.searchHashes = map[string]string{}
-		}
+		ensureMap(&sp.searchHashes)
 		gen := sp.searchDeleteGen
 		snap := snapshotSearchStateLocked(sp)
 		ids := snap.candidateDocIDs()
@@ -885,9 +883,7 @@ func (sp *Super) syncPendingSearchDocs() {
 			loaded, err := loadSearchDocHashes(sp.db, ids)
 			sp.mu.Lock()
 			if err == nil && sp.searchDeleteGen == gen {
-				if sp.searchHashes == nil {
-					sp.searchHashes = map[string]string{}
-				}
+				ensureMap(&sp.searchHashes)
 				for id, h := range loaded {
 					sp.searchHashes[id] = h
 					existing[id] = h

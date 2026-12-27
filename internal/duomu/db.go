@@ -875,9 +875,7 @@ func loadState(db *sql.DB) (*State, error) {
 			}
 			for id, on := range auto {
 				if on && pinnedSet[id] {
-					if st.PinAuto == nil {
-						st.PinAuto = map[string]bool{}
-					}
+					ensureMap(&st.PinAuto)
 					st.PinAuto[id] = true
 				}
 			}
@@ -1128,9 +1126,7 @@ func externalSubscribedWorkers(st *State) map[string]bool {
 		if th == nil || !isExternalOrDraftThread(id) || len(th.Subscribers) == 0 {
 			continue
 		}
-		if out == nil {
-			out = map[string]bool{}
-		}
+		ensureMap(&out)
 		for _, sub := range th.Subscribers {
 			if sub != "" {
 				out[sub] = true
@@ -1146,9 +1142,7 @@ func externalSubscribedWorkers(st *State) map[string]bool {
 // subscriptions, inherent worker flags, and generation-matched historical
 // external/draft triggers. Errors are non-fatal so Hub startup is never blocked.
 func loadSearchExcludedSessions(db *sql.DB, st *State, kv map[string]string) error {
-	if st.ExcludedSessions == nil {
-		st.ExcludedSessions = map[string]bool{}
-	}
+	ensureMap(&st.ExcludedSessions)
 	persisted := map[string]bool{}
 	if rows, err := db.Query(`SELECT session_key FROM search_session_excluded`); err == nil {
 		for rows.Next() {
@@ -1424,9 +1418,7 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 	})
 	putKV("dismissed", js(dismissed))
 	mutedAsks := st.MutedAsks
-	if mutedAsks == nil {
-		mutedAsks = map[string]MutedAsk{}
-	}
+	ensureMap(&mutedAsks)
 	putKV("muted_asks", js(mutedAsks))
 	pinned := st.Pinned
 	if pinned == nil {
@@ -1592,9 +1584,7 @@ func saveStateTransaction(db *sql.DB, st *State, deletedTimers []string, extraKV
 		return err
 	}
 	if len(writtenExcluded) > 0 || len(flushedExcluded) > 0 {
-		if st.ExcludedSessions == nil {
-			st.ExcludedSessions = map[string]bool{}
-		}
+		ensureMap(&st.ExcludedSessions)
 		for _, k := range writtenExcluded {
 			if k != "" {
 				st.ExcludedSessions[k] = true

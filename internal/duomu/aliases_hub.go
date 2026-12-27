@@ -56,9 +56,7 @@ func (b *aliasBook) get(machine string) (aliasSnap, bool) {
 func (b *aliasBook) put(machine string, rep aliasReport, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.by == nil {
-		b.by = map[string]*aliasSnap{}
-	}
+	ensureMap(&b.by)
 	s := b.by[machine]
 	if s == nil {
 		s = &aliasSnap{}

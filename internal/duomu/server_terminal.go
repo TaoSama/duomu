@@ -39,9 +39,7 @@ func (c *screenMetaCache) get(id string) (paneScreenMeta, bool) {
 func (c *screenMetaCache) set(id string, v paneScreenMeta) uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.m == nil {
-		c.m = map[string]paneScreenMeta{}
-	}
+	ensureMap(&c.m)
 	c.next++
 	v.seq = c.next
 	v.at = time.Now()
@@ -55,9 +53,7 @@ func (c *screenMetaCache) set(id string, v paneScreenMeta) uint64 {
 func (c *screenMetaCache) setLastText(id, raw string, sz Rect, wheel bool, kind string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.m == nil {
-		c.m = map[string]paneScreenMeta{}
-	}
+	ensureMap(&c.m)
 	v := c.m[id]
 	if sz.Width > 0 {
 		v.size = sz

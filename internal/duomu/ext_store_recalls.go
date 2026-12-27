@@ -54,9 +54,7 @@ func (st *extStore) recordObservedRecalls(ctx context.Context, conv string, ids 
 func (st *extStore) enqueueObservedRecalls(conv string, ids []string, now time.Time) (batch, writer <-chan struct{}, err error) {
 	st.recallMu.Lock()
 	defer st.recallMu.Unlock()
-	if st.observedRecalls == nil {
-		st.observedRecalls = make(map[string]map[string]time.Time)
-	}
+	ensureMap(&st.observedRecalls)
 	for _, id := range ids {
 		if id == "" {
 			continue

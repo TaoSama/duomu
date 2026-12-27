@@ -123,9 +123,7 @@ type pageSeen struct{ at, active time.Time }
 func (sp *Super) seenPage(page, url string, away bool, idle time.Duration) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if sp.seenPages == nil {
-		sp.seenPages = map[string]pageSeen{}
-	}
+	ensureMap(&sp.seenPages)
 	for p, s := range sp.seenPages {
 		if time.Since(s.at) > lookingFor {
 			delete(sp.seenPages, p)

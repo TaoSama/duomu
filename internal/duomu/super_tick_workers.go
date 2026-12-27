@@ -57,18 +57,10 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 }
 
 func (sp *Super) tickWorkersWithSamplesLocked(now time.Time, paused bool, settled map[string]*Worker, live map[string]liveAgent, answered, unconfirmed, away map[string]bool, samples map[string]tickAgentSample) (fin []workerTickResult, dead, resumes []*Worker, noAgentChecks []noAgentCheck) {
-	if sp.workerMissed == nil {
-		sp.workerMissed = map[string]int{}
-	}
-	if sp.workerMissingSince == nil {
-		sp.workerMissingSince = map[string]time.Time{}
-	}
-	if sp.workerMissSample == nil {
-		sp.workerMissSample = map[string]tickAgentSample{}
-	}
-	if sp.workerSeenLive == nil {
-		sp.workerSeenLive = map[string]bool{}
-	}
+	ensureMap(&sp.workerMissed)
+	ensureMap(&sp.workerMissingSince)
+	ensureMap(&sp.workerMissSample)
+	ensureMap(&sp.workerSeenLive)
 	for _, w := range sp.st.Workers {
 		// A bypass relaunch closes the old workspace and re-launches the agent,
 		// which can outlast the gone-debounce window: hold all tick transitions

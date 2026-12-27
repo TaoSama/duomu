@@ -29,9 +29,7 @@ type directTokens struct {
 func (d *directTokens) mint() string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.m == nil {
-		d.m = map[string]time.Time{}
-	}
+	ensureMap(&d.m)
 	now := time.Now()
 	for t, exp := range d.m {
 		if now.After(exp) {

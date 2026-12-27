@@ -44,9 +44,7 @@ func (s *signupAvatarStore) put(token string, picture []byte, ttl time.Duration)
 	if len(s.byToken) >= maxSignupAvatars {
 		return false
 	}
-	if s.byToken == nil {
-		s.byToken = make(map[string]*signupAvatar)
-	}
+	ensureMap(&s.byToken)
 	entry := &signupAvatar{image: picture, until: time.Now().Add(ttl)}
 	entry.timer = time.AfterFunc(ttl, func() { s.removeToken(token) })
 	s.byToken[token] = entry

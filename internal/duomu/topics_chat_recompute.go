@@ -209,26 +209,20 @@ func (sp *Super) invalidateTopicChatAtLocked(topic string) {
 	if sp.topicChatChecked != nil {
 		delete(sp.topicChatChecked, topic)
 	}
-	if sp.topicChatRecompute == nil {
-		sp.topicChatRecompute = map[string]bool{}
-	}
+	ensureMap(&sp.topicChatRecompute)
 	sp.topicChatRecompute[topic] = true
 	sp.topicChatDirty = true
 }
 
 func (sp *Super) applyTopicChatAtLocked(topic string, best time.Time) {
-	if sp.topicChatAt == nil {
-		sp.topicChatAt = map[string]time.Time{}
-	}
+	ensureMap(&sp.topicChatAt)
 	prev, had := sp.topicChatAt[topic]
 	if best.IsZero() {
 		if had {
 			delete(sp.topicChatAt, topic)
 			sp.topicChatDirty = true
 		}
-		if sp.topicChatChecked == nil {
-			sp.topicChatChecked = map[string]bool{}
-		}
+		ensureMap(&sp.topicChatChecked)
 		sp.topicChatChecked[topic] = true
 		return
 	}
@@ -341,9 +335,7 @@ func (sp *Super) stageTopicChatForCommitLocked() (stagedTopicChat, map[string]st
 		recompute: maps.Clone(sp.topicChatRecompute),
 		dirty:     sp.topicChatDirty,
 	}
-	if st.chatAt == nil {
-		st.chatAt = map[string]time.Time{}
-	}
+	ensureMap(&st.chatAt)
 	for _, e := range sp.st.Entries {
 		if e == nil || e.Topic == "" || e.Removed || !isMainThread(e.Thread) || !isTopicChatEntry(e) || e.At.IsZero() || st.recompute[e.Topic] {
 			continue
@@ -370,9 +362,7 @@ func (sp *Super) stageTopicChatForCommitLocked() (stagedTopicChat, map[string]st
 			st.dirty = true
 			if best.IsZero() {
 				delete(st.chatAt, topic)
-				if st.checked == nil {
-					st.checked = map[string]bool{}
-				}
+				ensureMap(&st.checked)
 				st.checked[topic] = true
 			} else {
 				st.chatAt[topic] = best
@@ -410,9 +400,7 @@ func (sp *Super) stageTopicChatForCommitLocked() (stagedTopicChat, map[string]st
 		if err != nil {
 			return stagedTopicChat{}, nil, err
 		}
-		if extra == nil {
-			extra = map[string]string{}
-		}
+		ensureMap(&extra)
 		extra[topicDoneAtKVKey] = string(b)
 	}
 	// A reopen only sets topicManualDirty; carry it through dismiss/clear-pending
@@ -420,9 +408,7 @@ func (sp *Super) stageTopicChatForCommitLocked() (stagedTopicChat, map[string]st
 	if manualJSON, hasManual, err := sp.manualCloseKVLocked(); err != nil {
 		return stagedTopicChat{}, nil, err
 	} else if hasManual {
-		if extra == nil {
-			extra = map[string]string{}
-		}
+		ensureMap(&extra)
 		extra[topicManualCloseKVKey] = manualJSON
 	}
 	return st, extra, nil

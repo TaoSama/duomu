@@ -197,9 +197,7 @@ func (c *InboxConv) setAsk(topic string, change func(*ConvAsk)) {
 	}
 	// Readers keep snapshots of the old map, including during an incoming transaction.
 	topics := maps.Clone(c.Topics)
-	if topics == nil {
-		topics = map[string]*ConvAsk{}
-	}
+	ensureMap(&topics)
 	topics[topic] = &a
 	c.Topics = topics
 	for len(c.Topics) > topicsMost {
@@ -229,9 +227,7 @@ func (c *InboxConv) recordSelfReply(topic string, at time.Time) {
 		return
 	}
 	topics := maps.Clone(c.TopicSelfReplyAt)
-	if topics == nil {
-		topics = map[string]time.Time{}
-	}
+	ensureMap(&topics)
 	topics[topic] = at
 	c.TopicSelfReplyAt = topics
 	for len(c.TopicSelfReplyAt) > topicsMost {
@@ -741,9 +737,7 @@ func (st *extStore) observedRecallIDs(conv string, now time.Time) map[string]boo
 			delete(m, id)
 			continue
 		}
-		if out == nil {
-			out = map[string]bool{}
-		}
+		ensureMap(&out)
 		out[id] = true
 	}
 	if len(m) == 0 {
@@ -901,9 +895,7 @@ func recalledMsgIDsQuery(ctx context.Context, q rowContextQuerier, conv string, 
 		if id == "" {
 			continue
 		}
-		if recalled == nil {
-			recalled = map[string]bool{}
-		}
+		ensureMap(&recalled)
 		recalled[id] = true
 	}
 	if err := rows.Err(); err != nil {

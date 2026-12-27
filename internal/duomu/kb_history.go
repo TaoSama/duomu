@@ -52,9 +52,7 @@ func loadKBHistory(db *sql.DB) (kbHistoryState, error) {
 	if err := json.Unmarshal([]byte(raw), &state); err != nil {
 		return state, fmt.Errorf("load history state: %w", err)
 	}
-	if state.Plans == nil {
-		state.Plans = map[string]kbHistoryPlan{}
-	}
+	ensureMap(&state.Plans)
 	return state, nil
 }
 

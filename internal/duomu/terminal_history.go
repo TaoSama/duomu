@@ -59,9 +59,7 @@ func (c *paneHistoryCache) acquire(tr *transcript) *paneHistoryEstimate {
 			}
 			delete(c.sources, evict)
 		}
-		if c.sources == nil {
-			c.sources = make(map[paneHistoryKey]*paneHistoryEstimate)
-		}
+		ensureMap(&c.sources)
 		e = &paneHistoryEstimate{gate: make(chan struct{}, 1), tr: tr}
 		c.sources[key] = e
 	}

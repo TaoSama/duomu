@@ -861,9 +861,7 @@ func (m *tokenMeter) todayDetail(now time.Time) tokenDayStats {
 				if ps.tokens <= 0 {
 					continue
 				}
-				if byProv == nil {
-					byProv = map[string]tokenDayStats{}
-				}
+				ensureMap(&byProv)
 				cur := byProv[prov]
 				cur.Tokens += ps.tokens
 				cur.Requests += ps.requests

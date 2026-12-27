@@ -148,9 +148,7 @@ func (h *usageHub) cursor(machineID string) usageCursor {
 
 func (h *usageHub) setCursor(machineID string, c usageCursor) {
 	h.mu.Lock()
-	if h.lastCursor == nil {
-		h.lastCursor = map[string]usageCursor{}
-	}
+	ensureMap(&h.lastCursor)
 	h.lastCursor[machineID] = c
 	h.mu.Unlock()
 }

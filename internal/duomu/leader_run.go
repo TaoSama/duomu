@@ -72,9 +72,7 @@ func (sp *Super) tickLeaders(ctx context.Context) {
 			if !sp.leaderRecheckDueLocked(run, now) {
 				continue
 			}
-			if sp.leaders.recheckAt == nil {
-				sp.leaders.recheckAt = map[string]time.Time{}
-			}
+			ensureMap(&sp.leaders.recheckAt)
 			sp.leaders.recheckAt[id] = now.Add(leaderUncertainRecheckEvery)
 			sp.leaders.busy[id] = true
 			go sp.advanceLeader(ctx, run)

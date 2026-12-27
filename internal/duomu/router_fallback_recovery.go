@@ -68,9 +68,7 @@ func (rt routerFallbackRuntime) retireInterruptedRecovery() map[string]retiredRe
 		return rt.RetiredRecoveryPanes
 	}
 	retired := maps.Clone(rt.RetiredRecoveryPanes)
-	if retired == nil {
-		retired = make(map[string]retiredRecoveryPane)
-	}
+	ensureMap(&retired)
 	retired[it.NewPane] = retiredRecoveryPane{Workspace: it.NewWorkspace, Gen: it.Gen, Kind: kinds[it.Target.Kind], Cwd: it.NewCwd}
 	return retired
 }

@@ -308,9 +308,7 @@ func (sp *Super) reserveWorktreeDirLocked(machine, dir string) (string, error) {
 	if sp.isWorktreeReclaimingLocked(machine, clean) {
 		return "", launchError("retry", fmt.Errorf("worktree %q is currently being reclaimed; retry shortly", clean))
 	}
-	if sp.worktreePending == nil {
-		sp.worktreePending = map[string]int{}
-	}
+	ensureMap(&sp.worktreePending)
 	key := worktreeKey(machine, clean)
 	sp.worktreePending[key]++
 	return key, nil
@@ -350,9 +348,7 @@ func (sp *Super) hasPendingWorktreeReservationWithSnapLocked(snap machinePathSna
 }
 
 func (sp *Super) beginWorktreeCreateLocked(machine string) {
-	if sp.worktreeCreating == nil {
-		sp.worktreeCreating = map[string]int{}
-	}
+	ensureMap(&sp.worktreeCreating)
 	sp.worktreeCreating[machine]++
 }
 
@@ -388,9 +384,7 @@ func (sp *Super) setWorktreeCooldown(d time.Duration) {
 }
 
 func (sp *Super) ensureManagedWorktreesMapLocked() {
-	if sp.st.ManagedWorktrees == nil {
-		sp.st.ManagedWorktrees = map[string]*ManagedWorktree{}
-	}
+	ensureMap(&sp.st.ManagedWorktrees)
 }
 
 func (sp *Super) registerManagedWorktreeLocked(wt *ManagedWorktree) {
@@ -798,9 +792,7 @@ func (sp *Super) evaluateAndReclaimRecord(ctx context.Context, wt ManagedWorktre
 				return baseRes
 			}
 		}
-		if sp.worktreeReclaiming == nil {
-			sp.worktreeReclaiming = map[string]bool{}
-		}
+		ensureMap(&sp.worktreeReclaiming)
 		sp.worktreeReclaiming[key] = true
 	}
 	sp.mu.Unlock()

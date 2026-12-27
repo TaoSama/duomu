@@ -373,9 +373,7 @@ func (sp *Super) tryAutoDialog(ctx context.Context, pane, label string, w *Worke
 		sp.mu.Unlock()
 		return false
 	}
-	if sp.lastAutoApprove == nil {
-		sp.lastAutoApprove = map[string]autoApproveAttempt{}
-	}
+	ensureMap(&sp.lastAutoApprove)
 	cur := sp.lastAutoApprove[pane]
 	cur.sig, cur.inFlight, cur.approved = sig, true, false
 	sp.lastAutoApprove[pane] = cur
@@ -443,15 +441,11 @@ func (sp *Super) tryAutoDialog(ctx context.Context, pane, label string, w *Worke
 		}
 	}
 	sp.mu.Lock()
-	if sp.lastAutoApprove == nil {
-		sp.lastAutoApprove = map[string]autoApproveAttempt{}
-	}
+	ensureMap(&sp.lastAutoApprove)
 	done := sp.lastAutoApprove[pane]
 	done.sig, done.inFlight, done.approved = sig, false, true
 	sp.lastAutoApprove[pane] = done
-	if sp.lastAnswer == nil {
-		sp.lastAnswer = map[string]time.Time{}
-	}
+	ensureMap(&sp.lastAnswer)
 	sp.lastAnswer[pane] = now
 	_, machine := split(pane)
 	logInput := ActivityLogInput{
@@ -528,9 +522,7 @@ func (sp *Super) startAutoApproveOtherPanes(ctx context.Context, list []Agent, r
 		if prev.probing || prev.inFlight {
 			continue
 		}
-		if sp.lastAutoApprove == nil {
-			sp.lastAutoApprove = map[string]autoApproveAttempt{}
-		}
+		ensureMap(&sp.lastAutoApprove)
 		prev.probing = true
 		sp.lastAutoApprove[a.PaneID] = prev
 		targets = append(targets, a)

@@ -350,9 +350,7 @@ func (sp *Super) autoSkipRouterUpdate(ctx context.Context, pane string) {
 		sp.mu.Unlock()
 		return
 	}
-	if sp.lastAutoApprove == nil {
-		sp.lastAutoApprove = map[string]autoApproveAttempt{}
-	}
+	ensureMap(&sp.lastAutoApprove)
 	prev.probing = true
 	sp.lastAutoApprove[pane] = prev
 	sp.mu.Unlock()
