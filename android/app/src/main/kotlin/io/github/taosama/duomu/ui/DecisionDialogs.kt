@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -69,51 +70,27 @@ internal fun ChoiceConfirmationDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(
-            Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 16.dp, vertical = 20.dp),
-            contentAlignment = Alignment.BottomCenter,
+    BottomModalDialog(onDismiss) {
+        Text(
+            stringResource(R.string.home_confirm_choice),
+            Modifier.semantics { heading() },
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+            if (selection.delegated) {
+                stringResource(R.string.home_confirm_delegate_description, selection.title)
+            } else {
+                stringResource(R.string.home_confirm_choice_description, selection.title, selection.option)
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = duomuColors.fg3,
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
         ) {
-            Box(
-                Modifier.matchParentSize().clickable(
-                    interactionSource = null,
-                    indication = null,
-                    onClick = onDismiss,
-                ).clearAndSetSemantics {},
-            )
-            Surface(
-                modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth(),
-                shape = CompanionControlShape,
-                color = duomuColors.bg,
-                border = BorderStroke(1.dp, duomuColors.line2),
-            ) {
-                Column(
-                    Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        stringResource(R.string.home_confirm_choice),
-                        Modifier.semantics { heading() },
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        if (selection.delegated) {
-                            stringResource(R.string.home_confirm_delegate_description, selection.title)
-                        } else {
-                            stringResource(R.string.home_confirm_choice_description, selection.title, selection.option)
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = duomuColors.fg3,
-                    )
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    ) {
-                        CompanionButton(stringResource(R.string.companion_cancel), onDismiss)
-                        CompanionButton(stringResource(R.string.home_confirm_submit), onConfirm, primary = true)
-                    }
-                }
-            }
+            CompanionButton(stringResource(R.string.companion_cancel), onDismiss)
+            CompanionButton(stringResource(R.string.home_confirm_submit), onConfirm, primary = true)
         }
     }
 }
@@ -138,111 +115,127 @@ internal fun WriteReplySheet(
         phase == DecisionPhase.CHECKING || busy -> stringResource(R.string.home_checking)
         else -> stringResource(R.string.home_reply_send)
     }
+    BottomModalDialog(onDismiss, dismissible = !busy, sheet = true) {
+        Box(
+            Modifier.align(Alignment.CenterHorizontally)
+                .padding(top = 4.dp, bottom = 4.dp)
+                .size(width = 32.dp, height = 4.dp)
+                .clip(CircleShape)
+                .background(colors.line2),
+        )
+        Text(
+            stringResource(R.string.home_brand),
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.fg3,
+        )
+        Row(
+            Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(Modifier.width(3.dp).fillMaxHeight().background(colors.line2, CircleShape))
+            Text(
+                summary,
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.fg2,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        OutlinedTextField(
+            value = draft,
+            onValueChange = onDraftChange,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp).focusRequester(focusRequester),
+            placeholder = {
+                Text(
+                    stringResource(R.string.home_reply_placeholder),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.fg4,
+                )
+            },
+            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.fg),
+            shape = CompanionControlShape,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = colors.fg,
+                unfocusedBorderColor = colors.fg,
+                focusedContainerColor = colors.bg,
+                unfocusedContainerColor = colors.bg,
+                cursorColor = colors.fg,
+            ),
+            minLines = 3,
+            maxLines = 6,
+        )
+        if (errorRes != null) {
+            Text(
+                stringResource(errorRes),
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.attn,
+            )
+        }
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        ) {
+            CompanionButton(
+                stringResource(R.string.companion_cancel),
+                onDismiss,
+                enabled = !busy,
+            )
+            CompanionButton(
+                sendLabel,
+                onSend,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                primary = true,
+                enabled = !busy && draft.isNotBlank(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun BottomModalDialog(
+    onDismiss: () -> Unit,
+    dismissible: Boolean = true,
+    sheet: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val colors = duomuColors
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
-            dismissOnBackPress = !busy,
-            dismissOnClickOutside = !busy,
+            dismissOnBackPress = dismissible,
+            dismissOnClickOutside = dismissible,
         ),
     ) {
         Box(
-            Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding(),
+            Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
+                .then(if (sheet) Modifier.imePadding() else Modifier.padding(horizontal = 16.dp, vertical = 20.dp)),
             contentAlignment = Alignment.BottomCenter,
         ) {
             Box(
                 Modifier.matchParentSize().clickable(
                     interactionSource = null,
                     indication = null,
-                    enabled = !busy,
+                    enabled = dismissible,
                     onClick = onDismiss,
                 ).clearAndSetSemantics {},
             )
             Surface(
-                modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth(),
-                shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+                modifier = Modifier.widthIn(max = if (sheet) 520.dp else 480.dp).fillMaxWidth(),
+                shape = if (sheet) RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp) else CompanionControlShape,
                 color = colors.bg,
-                border = BorderStroke(1.dp, colors.line),
+                border = BorderStroke(1.dp, if (sheet) colors.line else colors.line2),
             ) {
                 Column(
-                    Modifier.verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 14.dp),
+                    Modifier.verticalScroll(rememberScrollState()).then(
+                        if (sheet) Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 14.dp)
+                        else Modifier.padding(16.dp),
+                    ),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(
-                        Modifier.align(Alignment.CenterHorizontally)
-                            .padding(top = 4.dp, bottom = 4.dp)
-                            .size(width = 32.dp, height = 4.dp)
-                            .clip(CircleShape)
-                            .background(colors.line2),
-                    )
-                    Text(
-                        stringResource(R.string.home_brand),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.fg3,
-                    )
-                    Row(
-                        Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Box(Modifier.width(3.dp).fillMaxHeight().background(colors.line2, CircleShape))
-                        Text(
-                            summary,
-                            Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.fg2,
-                            maxLines = 4,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = onDraftChange,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp).focusRequester(focusRequester),
-                        placeholder = {
-                            Text(
-                                stringResource(R.string.home_reply_placeholder),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.fg4,
-                            )
-                        },
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.fg),
-                        shape = CompanionControlShape,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = colors.fg,
-                            unfocusedBorderColor = colors.fg,
-                            focusedContainerColor = colors.bg,
-                            unfocusedContainerColor = colors.bg,
-                            cursorColor = colors.fg,
-                        ),
-                        minLines = 3,
-                        maxLines = 6,
-                    )
-                    if (errorRes != null) {
-                        Text(
-                            stringResource(errorRes),
-                            Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.attn,
-                        )
-                    }
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    ) {
-                        CompanionButton(
-                            stringResource(R.string.companion_cancel),
-                            onDismiss,
-                            enabled = !busy,
-                        )
-                        CompanionButton(
-                            sendLabel,
-                            onSend,
-                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                            primary = true,
-                            enabled = !busy && draft.isNotBlank(),
-                        )
-                    }
-                }
+                    content = content,
+                )
             }
         }
     }

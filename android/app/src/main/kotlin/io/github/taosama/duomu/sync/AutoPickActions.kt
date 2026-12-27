@@ -44,8 +44,8 @@ internal suspend fun CompanionRuntime.cancelAutoPick(
         refreshDecisions(session, DecisionSource.CHECK)
         pollAutoPickReceipts(session)
         AutoPickCancelResult.CANCELLED
-    } catch (error: HubHttpException) {
-        when (error.status) {
+    } catch (error: IOException) {
+        when ((error as? HubHttpException)?.status) {
             409 -> {
                 refreshDecisions(session, DecisionSource.CHECK)
                 pollAutoPickReceipts(session)
@@ -58,8 +58,6 @@ internal suspend fun CompanionRuntime.cancelAutoPick(
             }
             else -> AutoPickCancelResult.UNREACHABLE
         }
-    } catch (error: IOException) {
-        AutoPickCancelResult.UNREACHABLE
     }
 }
 
@@ -91,11 +89,9 @@ private suspend fun CompanionRuntime.pollAutoPickReceiptsLocked(session: PairedS
     try {
         val receipts = autoPickReceipts.poll(session.credentials, session.scope)
         if (paired.value === session) showAutoPickReceiptToasts(receipts)
-    } catch (error: HubHttpException) {
-        if (error.status == 401) scheduleAuthRecheck(session)
-        else Log.w(SYNC_LOG_TAG, "Auto-pick receipt poll failed", error)
     } catch (error: IOException) {
-        Log.w(SYNC_LOG_TAG, "Auto-pick receipt poll failed", error)
+        if (error.isUnauthorized) scheduleAuthRecheck(session)
+        else Log.w(SYNC_LOG_TAG, "Auto-pick receipt poll failed", error)
     }
 }
 

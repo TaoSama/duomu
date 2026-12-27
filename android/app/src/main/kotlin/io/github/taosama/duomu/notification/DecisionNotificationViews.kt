@@ -34,14 +34,7 @@ internal object DecisionNotificationViews {
         } else {
             visible.body.resolve(context)
         }
-        val summaryTag = context.getString(
-            when (notice.kind) {
-                NoticeKind.Decision -> R.string.live_summary_pending
-                NoticeKind.Session -> R.string.live_summary_reply
-                NoticeKind.Anomaly -> R.string.live_summary_anomaly
-                else -> R.string.live_summary_running
-            },
-        )
+        val summaryTag = notice.summaryTag(context)
         val contentIntent = Routes.pendingIntent(context, notice.route, scope)
         val smallIcon = Icon.createWithResource(context, R.drawable.ic_collie_notification)
 

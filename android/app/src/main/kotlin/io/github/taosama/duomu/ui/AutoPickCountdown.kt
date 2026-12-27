@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -20,15 +20,10 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import io.github.taosama.duomu.R
 import io.github.taosama.duomu.data.PendingDecision
 import io.github.taosama.duomu.data.formatAutoPickRemaining
-import kotlinx.coroutines.delay
 import java.time.Duration
-import java.time.Instant
 
 /**
  * Hub-authoritative countdown line under a decision's options. The client only renders the
@@ -43,7 +38,7 @@ internal fun AutoPickCountdownLine(
     modifier: Modifier = Modifier,
 ) {
     val autoPick = item.autoPick ?: return
-    val now = rememberAutoPickClock()
+    val now = rememberHomeClock(1_000L)
     val remaining = Duration.between(now, autoPick.deadline)
     val waiting = remaining <= Duration.ZERO
     val colors = duomuColors
@@ -54,18 +49,12 @@ internal fun AutoPickCountdownLine(
     ) {
         HomeIcon(R.drawable.ic_home_timer, null, 14, color = if (waiting) colors.fg3 else colors.info)
         val time = formatAutoPickRemaining(remaining)
-        if (waiting) {
+        key(waiting) {
             Text(
-                stringResource(R.string.auto_pick_waiting_hub, time),
-                color = colors.fg3,
+                stringResource(if (waiting) R.string.auto_pick_waiting_hub else R.string.auto_pick_remaining, time),
+                color = if (waiting) colors.fg3 else colors.fg2,
                 style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-            )
-        } else {
-            Text(
-                stringResource(R.string.auto_pick_remaining, time),
-                color = colors.fg2,
-                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                modifier = if (waiting) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier,
             )
         }
         if (!waiting) {
@@ -85,17 +74,4 @@ internal fun AutoPickCountdownLine(
             )
         }
     }
-}
-
-@Composable
-private fun rememberAutoPickClock(): Instant {
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    return produceState(Instant.now(), lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                value = Instant.now()
-                delay(1_000L)
-            }
-        }
-    }.value
 }

@@ -12,6 +12,7 @@ import io.github.taosama.duomu.data.onlineComputerCount
 import io.github.taosama.duomu.notification.ProgressUnit
 import io.github.taosama.duomu.notification.measuredProgress
 import io.github.taosama.duomu.ui.Routes
+import io.github.taosama.duomu.ui.taskStatusLabel
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -45,15 +46,9 @@ internal fun Dashboard.mailboxRows(
     val candidates = attentionItems.mapNotNull { it.mailboxRow(strings) } +
         config.modules.sortedBy { it.ordinal }.flatMap { rowsFor(it, config.filter, scope, strings) }
     val rows = candidates.filter { it.module in config.modules && config.filter.accepts(it.module, scope, it.taskPath, it.machineId) }
-    val priority = if (size.showCategories) {
-        val primary = rows.filter { it.module.category == config.category }
-        if (size == WidgetSize.WIDE_TALL && config.category == WidgetCategory.DECISIONS) {
-            primary + rows.filter { it.module.category != WidgetCategory.DECISIONS }
-        } else {
-            primary
-        }
-    } else {
-        rows
+    val priority = when {
+        !size.showCategories || (size == WidgetSize.WIDE_TALL && config.category == WidgetCategory.DECISIONS) -> rows
+        else -> rows.filter { it.module.category == config.category }
     }
     return MailboxRows(
         pendingCount = rows.count { it.module.category == WidgetCategory.DECISIONS },
@@ -151,15 +146,7 @@ private fun Dashboard.rowsFor(
 }
 
 private fun TaskItem.widgetSummary(strings: MailboxStrings): String {
-    val status = strings.get(when (status) {
-        "wait" -> R.string.mailbox_pending
-        "work" -> R.string.mailbox_status_work
-        "ship" -> R.string.mailbox_status_ship
-        "review" -> R.string.mailbox_status_review
-        "offline" -> R.string.mailbox_computer_offline
-        "stalled" -> R.string.mailbox_status_stalled
-        else -> R.string.mailbox_status_idle
-    })
+    val status = strings.get(status.taskStatusLabel(widget = true))
     val detail = delivery?.let {
         it.summary.ifBlank {
             val count = it.currentArtifactCount

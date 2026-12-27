@@ -81,20 +81,7 @@ internal class SuperXThrottle(
      */
     @Synchronized
     fun onIdleBoundary() {
-        val scope = boundScope ?: preferences.getString(KEY_SCOPE, null)
-        sessionStartedAt = null
-        sessionExpired = false
-        lastPostedAt = null
-        hasPendingFlush = false
-        if (scope != null) {
-            preferences.edit()
-                .putString(KEY_SCOPE, scope)
-                .remove(KEY_STARTED_AT)
-                .putBoolean(KEY_EXPIRED, false)
-                .apply()
-        } else {
-            preferences.edit().clear().apply()
-        }
+        clearSessionLocked(boundScope ?: preferences.getString(KEY_SCOPE, null))
     }
 
     /** Offline/stale withdraws the island card without resetting the 8-hour ceiling. */
@@ -143,33 +130,36 @@ internal class SuperXThrottle(
     @Synchronized
     fun clearAll() {
         boundScope = null
-        sessionStartedAt = null
-        sessionExpired = false
-        lastPostedAt = null
-        hasPendingFlush = false
-        preferences.edit().clear().apply()
+        clearSessionLocked(null)
     }
 
     private fun ensureScope(scope: String) {
         val storedScope = preferences.getString(KEY_SCOPE, null)
+        boundScope = scope
         if (storedScope != scope) {
-            boundScope = scope
-            sessionStartedAt = null
-            sessionExpired = false
-            lastPostedAt = null
-            hasPendingFlush = false
+            clearSessionLocked(scope)
+            return
+        }
+        // Re-read persisted expiry/start so debug receiver or restarted instances stay in sync.
+        val startedMs = preferences.getLong(KEY_STARTED_AT, -1L)
+        sessionStartedAt = if (startedMs >= 0L) Instant.ofEpochMilli(startedMs) else null
+        sessionExpired = preferences.getBoolean(KEY_EXPIRED, false)
+    }
+
+    private fun clearSessionLocked(scope: String?) {
+        sessionStartedAt = null
+        sessionExpired = false
+        lastPostedAt = null
+        hasPendingFlush = false
+        if (scope != null) {
             preferences.edit()
                 .putString(KEY_SCOPE, scope)
                 .remove(KEY_STARTED_AT)
                 .putBoolean(KEY_EXPIRED, false)
                 .apply()
-            return
+        } else {
+            preferences.edit().clear().apply()
         }
-        boundScope = scope
-        // Re-read persisted expiry/start so debug receiver or restarted instances stay in sync.
-        val startedMs = preferences.getLong(KEY_STARTED_AT, -1L)
-        sessionStartedAt = if (startedMs >= 0L) Instant.ofEpochMilli(startedMs) else null
-        sessionExpired = preferences.getBoolean(KEY_EXPIRED, false)
     }
 
     private fun resetSessionLocked(scope: String, now: Instant) {

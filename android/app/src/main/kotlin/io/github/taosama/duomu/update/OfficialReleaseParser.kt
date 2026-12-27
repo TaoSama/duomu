@@ -11,7 +11,7 @@ import java.util.Locale
 private val ANDROID_TAG_REGEX = Regex("""^android-v(\d+)\.(\d+)\.(\d+)$""")
 private val VERSION_NAME_REGEX = Regex("""^v?(\d+)\.(\d+)\.(\d+)(?:-[A-Za-z0-9._-]+)?$""")
 private val SHA256_LINE_REGEX = Regex("""^([0-9a-fA-F]{64})\s+\*?(.+)$""")
-private val TRUSTED_DOWNLOAD_HOSTS = setOf(
+internal val TRUSTED_DOWNLOAD_HOSTS = setOf(
     "github.com",
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
@@ -21,16 +21,12 @@ private const val MAX_NOTE_LINES = 4
 
 internal data class OfficialAndroidTag(val tag: String, val version: SemVer)
 
-internal fun parseAndroidTag(tag: String): SemVer? {
-    val match = ANDROID_TAG_REGEX.matchEntire(tag.trim()) ?: return null
-    val major = match.groupValues[1].toIntOrNull() ?: return null
-    val minor = match.groupValues[2].toIntOrNull() ?: return null
-    val patch = match.groupValues[3].toIntOrNull() ?: return null
-    return SemVer(major, minor, patch)
-}
+internal fun parseAndroidTag(tag: String): SemVer? = parseSemVer(tag, ANDROID_TAG_REGEX)
 
-internal fun parseVersionName(versionName: String): SemVer? {
-    val match = VERSION_NAME_REGEX.matchEntire(versionName.trim()) ?: return null
+internal fun parseVersionName(versionName: String): SemVer? = parseSemVer(versionName, VERSION_NAME_REGEX)
+
+private fun parseSemVer(raw: String, pattern: Regex): SemVer? {
+    val match = pattern.matchEntire(raw.trim()) ?: return null
     val major = match.groupValues[1].toIntOrNull() ?: return null
     val minor = match.groupValues[2].toIntOrNull() ?: return null
     val patch = match.groupValues[3].toIntOrNull() ?: return null
@@ -116,10 +112,10 @@ internal fun selectOfficialApkAsset(
     assets.firstOrNull { it.name == LEGACY_UNIVERSAL_APK_NAME }?.let { return it }
     val xiaomiLegacy = "collie-xiaomi-release-v$version.apk"
     val vivoLegacy = "collie-vivo-release-v$version.apk"
-    val preferredOrder = when {
-        rom == PhoneRom.ORIGIN_OS -> listOf(vivoLegacy, xiaomiLegacy)
-        rom.isXiaomi -> listOf(xiaomiLegacy, vivoLegacy)
-        else -> listOf(xiaomiLegacy, vivoLegacy)
+    val preferredOrder = if (rom == PhoneRom.ORIGIN_OS) {
+        listOf(vivoLegacy, xiaomiLegacy)
+    } else {
+        listOf(xiaomiLegacy, vivoLegacy)
     }
     for (allowedName in preferredOrder) {
         assets.firstOrNull { it.name == allowedName }?.let { return it }

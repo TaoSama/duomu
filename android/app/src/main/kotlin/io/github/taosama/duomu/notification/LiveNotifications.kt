@@ -180,7 +180,6 @@ class LiveNotifications internal constructor(
                     live = true,
                     promoted = promoteLive,
                     focusAllowed = focusAllowed,
-                    stale = false,
                     capsule = capsule,
                     runningMeta = counts.join(app, RUNNING_META_FIELDS).takeIf { running },
                     shownFields = setOfNotNull(selected.field) +
@@ -209,7 +208,7 @@ class LiveNotifications internal constructor(
             val primary = desiredLive.notice
             val isNewBoundary = primary.kind in setOf(NoticeKind.Decision, NoticeKind.Session, NoticeKind.Anomaly) &&
                 primary.key != lastPrimaryBoundaryKey
-            val superxHint = superXHint(primary)
+            val superxHint = primary.summaryTag(app)
             val superxOutcome = if (
                 previous != null &&
                 desiredLive.matchesRecentlyPublished(previous) &&
@@ -232,21 +231,17 @@ class LiveNotifications internal constructor(
                 )
             }
             when (superxOutcome) {
-                SuperXPublishOutcome.POSTED -> {
+                SuperXPublishOutcome.POSTED, SuperXPublishOutcome.THROTTLED -> {
                     manager.cancel(liveTag, NOTICE_ID)
-                    lastPublished[liveTag] = desiredLive
+                    if (superxOutcome == SuperXPublishOutcome.POSTED) {
+                        lastPublished[liveTag] = desiredLive
+                    } else {
+                        vivoFallbackForAnomaly = true
+                    }
                     lastPrimaryBoundaryKey = primary.key
                     observedPromotedLive = false
                     focusRecovery.reset()
                     islandHostingActive = true
-                }
-                SuperXPublishOutcome.THROTTLED -> {
-                    manager.cancel(liveTag, NOTICE_ID)
-                    lastPrimaryBoundaryKey = primary.key
-                    observedPromotedLive = false
-                    focusRecovery.reset()
-                    islandHostingActive = true
-                    vivoFallbackForAnomaly = true
                 }
                 SuperXPublishOutcome.DEGRADED, SuperXPublishOutcome.UNSUPPORTED -> {
                     if (superxOutcome == SuperXPublishOutcome.DEGRADED) {
@@ -305,7 +300,6 @@ class LiveNotifications internal constructor(
                         lastPublished.remove(liveTag)
                         observedPromotedLive = false
                         focusRecovery.reset()
-                        islandHostingActive = false
                     }
                 }
             }
@@ -379,7 +373,7 @@ class LiveNotifications internal constructor(
 
     @Synchronized
     fun clear() {
-        for (tag in activeTags() + lastPublished.keys) manager.cancel(tag, NOTICE_ID)
+        for (tag in activeNoticeRecords().keys + lastPublished.keys) manager.cancel(tag, NOTICE_ID)
         manager.cancel(KeepAliveNotificationViews.NOTIFICATION_ID)
         lastPublished.clear()
         lastBarSignature = null
@@ -398,15 +392,6 @@ class LiveNotifications internal constructor(
         clear()
         preferences.forgetSession()
     }
-
-    private fun superXHint(primary: Notice): String = app.getString(
-        when (primary.kind) {
-            NoticeKind.Decision -> R.string.live_summary_pending
-            NoticeKind.Session -> R.string.live_summary_reply
-            NoticeKind.Anomaly -> R.string.live_summary_anomaly
-            NoticeKind.Running, NoticeKind.LongTask, NoticeKind.Workflow -> R.string.live_summary_running
-        },
-    )
 
     private fun publishKeepAliveBar(
         state: KeepAliveBarState,
@@ -427,8 +412,6 @@ class LiveNotifications internal constructor(
             lastBarSignature = signature
         }
     }
-
-    private fun activeTags(): Set<String> = activeNoticeRecords().keys
 
     private fun activeNoticeRecords(): Map<String, StatusBarNotification> = buildMap {
         manager.activeNotifications.forEach { posted ->
@@ -463,3 +446,12 @@ class LiveNotifications internal constructor(
         if (superxIsland.supported) superxIsland.ensureChannel()
     }
 }
+
+internal fun Notice.summaryTag(context: Context): String = context.getString(
+    when (kind) {
+        NoticeKind.Decision -> R.string.live_summary_pending
+        NoticeKind.Session -> R.string.live_summary_reply
+        NoticeKind.Anomaly -> R.string.live_summary_anomaly
+        NoticeKind.Running, NoticeKind.LongTask -> R.string.live_summary_running
+    },
+)

@@ -283,26 +283,23 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def _write_icon(image: Image.Image, output: Path) -> None:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    image.save(output)
+    print(f"wrote {output} ({image.size[0]}x{image.size[1]})")
+
+
 def main() -> None:
     args = parse_args()
 
     if args.target in ("plain", "all"):
-        plain = build_plain_icon(args.size, rounded=True)
-        args.plain_output.parent.mkdir(parents=True, exist_ok=True)
-        plain.save(args.plain_output)
-        print(f"wrote {args.plain_output} ({plain.size[0]}x{plain.size[1]})")
+        _write_icon(build_plain_icon(args.size, rounded=True), args.plain_output)
 
     if args.target in ("badge", "both", "all"):
-        badged = build_legacy_badge(args.size)
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        badged.save(args.output)
-        print(f"wrote {args.output} ({badged.size[0]}x{badged.size[1]})")
+        _write_icon(build_legacy_badge(args.size), args.output)
 
     if args.target in ("foreground", "both", "all"):
-        foreground = build_adaptive_foreground(args.foreground_size)
-        args.foreground_output.parent.mkdir(parents=True, exist_ok=True)
-        foreground.save(args.foreground_output)
-        print(f"wrote {args.foreground_output} ({foreground.size[0]}x{foreground.size[1]})")
+        _write_icon(build_adaptive_foreground(args.foreground_size), args.foreground_output)
 
 
 if __name__ == "__main__":

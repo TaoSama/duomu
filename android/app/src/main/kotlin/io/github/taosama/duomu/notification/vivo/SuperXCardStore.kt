@@ -110,38 +110,29 @@ internal class SuperXCardStore(context: Context) {
     @Synchronized
     fun readHosted(): SuperXPersistedCard? {
         val all = safeAll()
-        if (safeBoolean(all, KEY_HOSTED) != true) return null
-        val title = safeString(all, KEY_TITLE) ?: return null
-        val content = safeString(all, KEY_CONTENT) ?: title
-        val left = safeString(all, KEY_LEFT) ?: title
-        val right = safeString(all, KEY_RIGHT) ?: left
-        val highlight = safeString(all, KEY_HIGHLIGHT) ?: title
-        val normal = safeString(all, KEY_NORMAL) ?: "\n$content"
-        val sub = safeString(all, KEY_SUB) ?: right
-        val assist = safeString(all, KEY_ASSIST) ?: content
-        val buttons = decodeButtons(safeString(all, KEY_BUTTONS))
-        val route = safeString(all, KEY_ROUTE)?.takeIf(Routes::valid) ?: Routes.home()
-        val scope = safeString(all, KEY_SCOPE).orEmpty()
-        val publicTitle = safeString(all, KEY_PUBLIC_TITLE) ?: left
-        val publicBody = safeString(all, KEY_PUBLIC_BODY) ?: right
-        val capsuleBgColor = safeInt(all, KEY_CAPSULE_BG) ?: VivoSuperX.CAPSULE_BACKGROUND
+        if (safeValue<Boolean>(all, KEY_HOSTED, "boolean") != true) return null
+        val title = safeValue<String>(all, KEY_TITLE, "string") ?: return null
+        val content = safeValue<String>(all, KEY_CONTENT, "string") ?: title
+        val left = safeValue<String>(all, KEY_LEFT, "string") ?: title
+        val right = safeValue<String>(all, KEY_RIGHT, "string") ?: left
+        val spec = SuperXCardSpec(
+            title = title,
+            content = content,
+            left = left,
+            right = right,
+            highlight = safeValue<String>(all, KEY_HIGHLIGHT, "string") ?: title,
+            normal = safeValue<String>(all, KEY_NORMAL, "string") ?: "\n$content",
+            sub = safeValue<String>(all, KEY_SUB, "string") ?: right,
+            assist = safeValue<String>(all, KEY_ASSIST, "string") ?: content,
+            buttons = decodeButtons(safeValue<String>(all, KEY_BUTTONS, "string")),
+        )
         return SuperXPersistedCard(
-            scope = scope,
-            route = route,
-            spec = SuperXCardSpec(
-                title = title,
-                content = content,
-                left = left,
-                right = right,
-                highlight = highlight,
-                normal = normal,
-                sub = sub,
-                assist = assist,
-                buttons = buttons,
-            ),
-            publicTitle = publicTitle,
-            publicBody = publicBody,
-            capsuleBgColor = capsuleBgColor,
+            scope = safeValue<String>(all, KEY_SCOPE, "string").orEmpty(),
+            route = safeValue<String>(all, KEY_ROUTE, "string")?.takeIf(Routes::valid) ?: Routes.home(),
+            spec = spec,
+            publicTitle = safeValue<String>(all, KEY_PUBLIC_TITLE, "string") ?: left,
+            publicBody = safeValue<String>(all, KEY_PUBLIC_BODY, "string") ?: right,
+            capsuleBgColor = safeValue<Int>(all, KEY_CAPSULE_BG, "int") ?: VivoSuperX.CAPSULE_BACKGROUND,
         )
     }
 
@@ -188,26 +179,10 @@ internal class SuperXCardStore(context: Context) {
         emptyMap<String, Any>()
     }
 
-    private fun safeBoolean(all: Map<String, *>, key: String): Boolean? {
+    private inline fun <reified T> safeValue(all: Map<String, *>, key: String, typeName: String): T? {
         val value = all[key] ?: return null
-        return value as? Boolean ?: run {
-            Log.w(VivoSuperX.LOG_TAG, "Ignoring corrupted SuperX boolean key=$key type=${value::class.java.simpleName}")
-            null
-        }
-    }
-
-    private fun safeString(all: Map<String, *>, key: String): String? {
-        val value = all[key] ?: return null
-        return value as? String ?: run {
-            Log.w(VivoSuperX.LOG_TAG, "Ignoring corrupted SuperX string key=$key type=${value::class.java.simpleName}")
-            null
-        }
-    }
-
-    private fun safeInt(all: Map<String, *>, key: String): Int? {
-        val value = all[key] ?: return null
-        return value as? Int ?: run {
-            Log.w(VivoSuperX.LOG_TAG, "Ignoring corrupted SuperX int key=$key type=${value::class.java.simpleName}")
+        return value as? T ?: run {
+            Log.w(VivoSuperX.LOG_TAG, "Ignoring corrupted SuperX $typeName key=$key type=${value::class.java.simpleName}")
             null
         }
     }

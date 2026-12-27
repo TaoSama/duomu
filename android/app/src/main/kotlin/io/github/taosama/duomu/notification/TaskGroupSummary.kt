@@ -94,15 +94,10 @@ internal fun summarizeTaskGroups(
     open.forEach { task ->
         val projects = task.projects
         val first = projects.firstOrNull()
-        val key = when {
-            projects.size > 1 -> KEY_MULTI
-            first != null -> "project:${first.id}"
-            else -> KEY_UNKNOWN
-        }
-        val groupName = when {
-            key == KEY_MULTI -> NAME_MULTI
-            first != null -> projectLabel(first)
-            else -> NAME_UNKNOWN
+        val (key, groupName) = when {
+            projects.size > 1 -> KEY_MULTI to NAME_MULTI
+            first != null -> "project:${first.id}" to projectLabel(first)
+            else -> KEY_UNKNOWN to NAME_UNKNOWN
         }
         grouped.getOrPut(key) { groupName to mutableListOf() }.second.add(task)
         groupNameByPath[task.path] = groupName

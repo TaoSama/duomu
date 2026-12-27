@@ -17,8 +17,8 @@ private const val VIVO_PERMISSION_MANAGER = "com.vivo.permissionmanager"
 
 private const val ACTION_ZEN_MODE_SETTINGS = "android.settings.ZEN_MODE_SETTINGS"
 
-internal enum class PhoneSettingsPage {
-    NOTIFICATIONS, KEEPALIVE_CHANNEL, REMINDER_CHANNEL, LIVE_CHANNEL, SUPERX_CHANNEL, PROMOTION,
+internal enum class PhoneSettingsPage(val fallsBackToNotifications: Boolean = false) {
+    NOTIFICATIONS, KEEPALIVE_CHANNEL(true), REMINDER_CHANNEL(true), LIVE_CHANNEL(true), SUPERX_CHANNEL(true), PROMOTION(true),
     BATTERY, BACKGROUND_ACTIVITY, POWER_SAVER, BACKGROUND_DATA, DND, AUTOSTART, RECENTS_LOCK, VENDOR_BATTERY, APP_DETAILS,
 }
 
@@ -33,7 +33,7 @@ internal fun openPhoneSettings(
 
     val fallback = when {
         destination == PhoneSettingsPage.BATTERY -> Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-        destination in notificationPages -> PhoneSettingsPage.NOTIFICATIONS.intent(packageName, rom)
+        destination.fallsBackToNotifications -> PhoneSettingsPage.NOTIFICATIONS.intent(packageName, rom)
         else -> null
     }
     if (fallback != null && launch(context, destination, fallback)) return true
@@ -41,11 +41,6 @@ internal fun openPhoneSettings(
     return destination != PhoneSettingsPage.APP_DETAILS &&
         launch(context, PhoneSettingsPage.APP_DETAILS, appDetails(packageName))
 }
-
-private val notificationPages = setOf(
-    PhoneSettingsPage.KEEPALIVE_CHANNEL, PhoneSettingsPage.REMINDER_CHANNEL,
-    PhoneSettingsPage.LIVE_CHANNEL, PhoneSettingsPage.SUPERX_CHANNEL, PhoneSettingsPage.PROMOTION,
-)
 
 private fun launch(context: Context, page: PhoneSettingsPage, intent: Intent): Boolean = try {
     context.startActivity(intent)

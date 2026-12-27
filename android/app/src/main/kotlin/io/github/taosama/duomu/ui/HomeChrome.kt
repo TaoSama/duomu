@@ -65,13 +65,13 @@ import java.time.Duration
 import java.time.Instant
 
 @Composable
-internal fun rememberHomeClock(): Instant {
+internal fun rememberHomeClock(intervalMillis: Long = 15_000L): Instant {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val now by produceState(Instant.now(), lifecycle) {
+    val now by produceState(Instant.now(), lifecycle, intervalMillis) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 value = Instant.now()
-                delay(15_000)
+                delay(intervalMillis)
             }
         }
     }

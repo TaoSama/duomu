@@ -18,12 +18,7 @@ private const val MAX_CHECKSUM_BYTES = 64 * 1024L
 private const val MAX_APK_BYTES = 200L * 1024L * 1024L
 private const val MAX_REDIRECTS = 5
 private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
-private val ALLOWED_HOSTS = setOf(
-    "api.github.com",
-    "github.com",
-    "objects.githubusercontent.com",
-    "release-assets.githubusercontent.com",
-)
+private val ALLOWED_HOSTS = TRUSTED_DOWNLOAD_HOSTS + "api.github.com"
 
 internal interface ReleaseDownloadClient {
     suspend fun fetchOfficialAndroidTagsJson(): String
@@ -49,11 +44,7 @@ internal class OfficialReleaseClient(
         .build()
 
     override suspend fun fetchOfficialAndroidTagsJson(): String = withContext(Dispatchers.IO) {
-        val request = Request.Builder()
-            .url(OFFICIAL_ANDROID_TAGS_API_URL)
-            .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "DuomuAndroid")
-            .build()
+        val request = releaseRequest(OFFICIAL_ANDROID_TAGS_API_URL, "application/vnd.github+json")
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("GitHub API HTTP ${response.code}")
             response.body?.string() ?: throw IOException("Empty GitHub API response")
@@ -62,11 +53,7 @@ internal class OfficialReleaseClient(
 
     override suspend fun fetchReleaseByTagJson(tag: String): String? = withContext(Dispatchers.IO) {
         require(parseAndroidTag(tag) != null) { "Invalid official Android tag" }
-        val request = Request.Builder()
-            .url(officialReleaseByTagUrl(tag))
-            .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "DuomuAndroid")
-            .build()
+        val request = releaseRequest(officialReleaseByTagUrl(tag), "application/vnd.github+json")
         client.newCall(request).execute().use { response ->
             if (response.code == 404) return@withContext null
             if (!response.isSuccessful) throw IOException("GitHub Release HTTP ${response.code}")
@@ -76,10 +63,7 @@ internal class OfficialReleaseClient(
 
     override suspend fun fetchChecksumText(url: String): String = withContext(Dispatchers.IO) {
         require(isTrustedAssetUrl(url)) { "Untrusted checksum URL" }
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", "DuomuAndroid")
-            .build()
+        val request = releaseRequest(url)
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("Checksum HTTP ${response.code}")
             val body = response.body ?: throw IOException("Empty checksum body")
@@ -110,10 +94,7 @@ internal class OfficialReleaseClient(
         withContext(Dispatchers.IO) {
             destination.parentFile?.mkdirs()
             val tempFile = File(destination.parentFile, "${destination.name}.part")
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", "DuomuAndroid")
-                .build()
+            val request = releaseRequest(url)
             val call = client.newCall(request)
             try {
                 call.execute().use { response ->
@@ -155,6 +136,12 @@ internal class OfficialReleaseClient(
             }
         }
     }
+
+    private fun releaseRequest(url: String, accept: String? = null): Request = Request.Builder()
+        .url(url)
+        .apply { accept?.let { header("Accept", it) } }
+        .header("User-Agent", "DuomuAndroid")
+        .build()
 }
 
 private fun followTrustedGitHubRedirects(chain: Interceptor.Chain): Response {

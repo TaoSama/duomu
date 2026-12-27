@@ -70,25 +70,15 @@ internal fun PhoneDiagnosticRows(
             open(PhoneSettingsPage.REMINDER_CHANNEL)
         }
     }
-    val liveChannel = when (report.notifications.liveChannelVisible) {
-        true -> DiagnosticChannel.ON
-        false -> DiagnosticChannel.OFF
-        null -> DiagnosticChannel.MISSING
-    }
     ChannelRow(
         R.string.companion_diagnostics_live_channel,
-        liveChannel,
+        report.notifications.liveChannelVisible.toDiagnosticChannel(),
         report.liveChannelNeedsAttention(settings.liveEnabled),
     ) { open(PhoneSettingsPage.LIVE_CHANNEL) }
     if (report.rom == PhoneRom.ORIGIN_OS && report.notifications.supportsVivoLive) {
-        val superXChannel = when (report.notifications.superXChannelVisible) {
-            true -> DiagnosticChannel.ON
-            false -> DiagnosticChannel.OFF
-            null -> DiagnosticChannel.MISSING
-        }
         ChannelRow(
             R.string.companion_diagnostics_superx_channel,
-            superXChannel,
+            report.notifications.superXChannelVisible.toDiagnosticChannel(),
             settings.liveEnabled,
         ) { open(PhoneSettingsPage.SUPERX_CHANNEL) }
     }
@@ -372,4 +362,10 @@ internal fun PhoneRom.label(): Int = when (this) {
     PhoneRom.ORIGIN_OS -> R.string.companion_diagnostics_rom_origin
     PhoneRom.MAGIC_OS -> R.string.companion_diagnostics_rom_magic
     PhoneRom.ANDROID -> R.string.companion_diagnostics_rom_android
+}
+
+private fun Boolean?.toDiagnosticChannel(): DiagnosticChannel = when (this) {
+    true -> DiagnosticChannel.ON
+    false -> DiagnosticChannel.OFF
+    null -> DiagnosticChannel.MISSING
 }

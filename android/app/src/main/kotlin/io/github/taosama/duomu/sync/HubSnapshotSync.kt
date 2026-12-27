@@ -3,7 +3,6 @@ package io.github.taosama.duomu.sync
 import io.github.taosama.duomu.data.Dashboard
 import io.github.taosama.duomu.data.HubApi
 import io.github.taosama.duomu.data.HubCredentials
-import io.github.taosama.duomu.data.HubHttpException
 import io.github.taosama.duomu.data.SnapshotParts
 import io.github.taosama.duomu.data.activeBlocked
 import io.github.taosama.duomu.data.localDayWindow
@@ -16,12 +15,6 @@ import java.io.IOException
 import java.time.Instant
 
 internal class HubSnapshotSync(private val api: HubApi) {
-    suspend fun readCore(credentials: HubCredentials) = coroutineScope {
-        val superView = async { read(credentials, Feed.SUPER) }
-        val state = async { read(credentials, Feed.STATE) }
-        mapOf(Feed.SUPER to superView.await(), Feed.STATE to state.await())
-    }
-
     suspend fun readOverview(credentials: HubCredentials, onUnauthorized: () -> Unit = {}) =
         readOptionalFeeds(credentials, setOf(Feed.TASKS, Feed.COMPLETED, Feed.INBOX, Feed.TIMERS), onUnauthorized)
 
@@ -92,10 +85,8 @@ internal class HubSnapshotSync(private val api: HubApi) {
 
     private suspend fun <T> readOptional(onUnauthorized: () -> Unit, block: suspend () -> T): T? = try {
         block()
-    } catch (e: HubHttpException) {
-        if (e.status == 401) onUnauthorized()
-        null
-    } catch (_: IOException) {
+    } catch (error: IOException) {
+        if (error.isUnauthorized) onUnauthorized()
         null // A partial Hub response leaves its previous feed intact.
     }
 }

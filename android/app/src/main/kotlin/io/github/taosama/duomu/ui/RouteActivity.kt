@@ -43,8 +43,7 @@ internal object HubRouteIntents {
      * reinstalls (its own task finishing with no web app coming forward), while this flag makes
      * the platform perform the resolution itself and fail explicitly when no PWA is available.
      */
-    fun openInInstalledApp(uri: Uri): Intent = Intent(Intent.ACTION_VIEW, uri)
-        .addCategory(Intent.CATEGORY_BROWSABLE)
+    fun openInInstalledApp(uri: Uri): Intent = openInBrowser(uri)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER)
 
     /** Ordinary browser launch, used when the device has no qualifying PWA for the Hub origin. */

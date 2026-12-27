@@ -7,7 +7,6 @@ import io.github.taosama.duomu.R
 import io.github.taosama.duomu.data.CredentialStore
 import io.github.taosama.duomu.data.Dashboard
 import io.github.taosama.duomu.data.HubApi
-import io.github.taosama.duomu.data.HubCredentials
 import io.github.taosama.duomu.data.HubHttpException
 import io.github.taosama.duomu.data.activeBlocked
 import io.github.taosama.duomu.notification.LiveNotifications
@@ -97,7 +96,7 @@ class CompanionRuntime(internal val context: Context, internal val api: HubApi =
             notifications.settings.collect {
                 refreshSurfaces()
                 awaitReady()
-                updateKeepAliveService()
+                ensureKeepAliveStarted()
             }
         }
         appScope.launch { keepAlive.running.collect { refreshSurfaces() } }
@@ -119,15 +118,13 @@ class CompanionRuntime(internal val context: Context, internal val api: HubApi =
     override fun isCurrentKeepAliveAttempt(attemptToken: Long): Boolean = keepAlive.isCurrentAttempt(attemptToken)
     override fun canAcceptKeepAliveAttempt(attemptToken: Long): Boolean = keepAlive.canAcceptAttempt(attemptToken)
 
-    private fun updateKeepAliveService() = ensureKeepAliveStarted()
-
     override suspend fun awaitReady() = firstLoad.await()
 
     private suspend fun restore() {
         val saved = try {
             credentials.load()
         } catch (error: Exception) {
-            Log.w(TAG, "Could not restore the Hub credentials", error)
+            Log.w(SYNC_LOG_TAG, "Could not restore the Hub credentials", error)
             null
         }
         lock.withLock {
@@ -136,13 +133,13 @@ class CompanionRuntime(internal val context: Context, internal val api: HubApi =
                 work.cancelSyncWork()
                 notifications.forgetSession()
                 mutableState.value = CompanionState(busy = false)
-                updateKeepAliveService()
+                ensureKeepAliveStarted()
             } else {
                 val session = PairedSession(saved)
                 session.snapshot = try {
                     cache.read(session.scope) ?: session.snapshot
                 } catch (error: Exception) {
-                    Log.w(TAG, "Could not restore the Hub snapshot", error)
+                    Log.w(SYNC_LOG_TAG, "Could not restore the Hub snapshot", error)
                     clearCache()
                     session.snapshot
                 }
@@ -152,7 +149,7 @@ class CompanionRuntime(internal val context: Context, internal val api: HubApi =
             }
             firstLoad.complete(Unit)
             refreshSurfaces()
-            updateKeepAliveService()
+            ensureKeepAliveStarted()
         }
     }
 
@@ -176,7 +173,7 @@ class CompanionRuntime(internal val context: Context, internal val api: HubApi =
                     lock.withLock {
                         mutableState.value = mutableState.value.copy(busy = false)
                         refreshSurfaces()
-                        updateKeepAliveService()
+                        ensureKeepAliveStarted()
                     }
                 }
             }
@@ -209,7 +206,7 @@ class CompanionRuntime(internal val context: Context, internal val api: HubApi =
             wakeReconnect()
             paired.value?.let(::refreshDecisionsOnForeground)
         }
-        if (isReady) updateKeepAliveService()
+        if (isReady) ensureKeepAliveStarted()
     }
 
     internal fun cancelReadSync() = readSync.cancel()
@@ -297,19 +294,15 @@ class CompanionRuntime(internal val context: Context, internal val api: HubApi =
     internal fun expireMessage(): String = context.getString(R.string.runtime_pair_expired)
 
     internal suspend fun handleConnectionError(session: PairedSession, error: IOException): Boolean {
-        if (error is HubHttpException && error.status == 401) {
+        if (error.isUnauthorized) {
             if (paired.value !== session) return true
-            return when (confirmSessionAuth(session)) {
+            when (confirmSessionAuth(session)) {
                 SessionAuthStatus.REVOKED -> {
                     invalidate(session, expireMessage())
-                    true
+                    return true
                 }
-                SessionAuthStatus.VALID -> paired.value !== session
-                SessionAuthStatus.UNREACHABLE -> {
-                    if (paired.value !== session) return true
-                    markOffline(session)
-                    false
-                }
+                SessionAuthStatus.VALID -> return paired.value !== session
+                SessionAuthStatus.UNREACHABLE -> Unit
             }
         }
         if (paired.value !== session) return true
@@ -412,7 +405,7 @@ class CompanionRuntime(internal val context: Context, internal val api: HubApi =
         try {
             credentials.clear()
         } catch (error: Exception) {
-            Log.e(TAG, "Could not delete the Hub credentials", error)
+            Log.e(SYNC_LOG_TAG, "Could not delete the Hub credentials", error)
             message = context.getString(R.string.runtime_unpair_credentials_failed)
         }
         clearCache()
@@ -421,14 +414,14 @@ class CompanionRuntime(internal val context: Context, internal val api: HubApi =
         autoPickCursorStore.clear()
         mutableState.value = CompanionState(message = message, busy = false)
         refreshSurfaces()
-        updateKeepAliveService()
+        ensureKeepAliveStarted()
     }
 
     private fun save(session: PairedSession, snapshot: CachedSnapshot) {
         try {
             cache.write(session.scope, snapshot)
         } catch (error: IOException) {
-            Log.w(TAG, "Could not persist the Hub snapshot", error)
+            Log.w(SYNC_LOG_TAG, "Could not persist the Hub snapshot", error)
         }
         session.snapshot = snapshot
     }
@@ -437,7 +430,7 @@ class CompanionRuntime(internal val context: Context, internal val api: HubApi =
         try {
             cache.clear()
         } catch (error: IOException) {
-            Log.w(TAG, "Could not delete the Hub snapshot", error)
+            Log.w(SYNC_LOG_TAG, "Could not delete the Hub snapshot", error)
         }
     }
 
@@ -485,12 +478,11 @@ class CompanionRuntime(internal val context: Context, internal val api: HubApi =
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            Log.w(TAG, "Could not update the widgets", error)
+            Log.w(SYNC_LOG_TAG, "Could not update the widgets", error)
         }
     }
 
     private companion object {
-        const val TAG = "DuomuSync"
         const val DECISION_TIMEOUT_MILLIS = 8_000L
     }
 }

@@ -63,15 +63,11 @@ internal object StandardLiveNotification {
             notice.islandSubtitle().resolve(context)
         }
         val expandedBody = buildExpandedBody(context, notice, runningMeta, subtitle, stale)
-        val summaryTag = context.getString(
-            when {
-                stale -> R.string.notification_short_stale
-                notice.kind == NoticeKind.Decision -> R.string.live_summary_pending
-                notice.kind == NoticeKind.Session -> R.string.live_summary_reply
-                notice.kind == NoticeKind.Anomaly -> R.string.live_summary_anomaly
-                else -> R.string.live_summary_running
-            },
-        )
+        val summaryTag = if (stale) {
+            context.getString(R.string.notification_short_stale)
+        } else {
+            notice.summaryTag(context)
+        }
         val publicCopy = notice.publicCopy(stale)
         val publicVersion = Notification.Builder(context, LIVE_CHANNEL)
             .setSmallIcon(smallIcon)

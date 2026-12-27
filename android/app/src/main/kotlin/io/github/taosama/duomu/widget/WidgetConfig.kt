@@ -28,24 +28,19 @@ internal enum class WidgetCategory(@get:StringRes val label: Int, @get:StringRes
     NODES(R.string.mailbox_computers),
 }
 
-enum class WidgetModule(@get:StringRes val label: Int, @get:StringRes val description: Int) {
-    PENDING(R.string.mailbox_pending, R.string.mailbox_pending_description),
-    BLOCKED(R.string.mailbox_session_confirmation, R.string.mailbox_blocked_description),
-    TASKS(R.string.mailbox_active_work, R.string.mailbox_tasks_description),
-    LEADER(R.string.mailbox_workflow, R.string.mailbox_leader_description),
-    INBOX(R.string.mailbox_inbox, R.string.mailbox_inbox_description),
-    COMPLETED(R.string.mailbox_completed, R.string.mailbox_completed_description),
-    NODES(R.string.mailbox_computers, R.string.mailbox_nodes_description),
-    TIMERS(R.string.mailbox_timers, R.string.mailbox_timers_description),
-    ;
-
-    internal val category: WidgetCategory
-        get() = when (this) {
-            PENDING, BLOCKED -> WidgetCategory.DECISIONS
-            TASKS, LEADER, COMPLETED -> WidgetCategory.WORK
-            INBOX -> WidgetCategory.INBOX
-            NODES, TIMERS -> WidgetCategory.NODES
-        }
+enum class WidgetModule(
+    @get:StringRes val label: Int,
+    @get:StringRes val description: Int,
+    internal val category: WidgetCategory,
+) {
+    PENDING(R.string.mailbox_pending, R.string.mailbox_pending_description, WidgetCategory.DECISIONS),
+    BLOCKED(R.string.mailbox_session_confirmation, R.string.mailbox_blocked_description, WidgetCategory.DECISIONS),
+    TASKS(R.string.mailbox_active_work, R.string.mailbox_tasks_description, WidgetCategory.WORK),
+    LEADER(R.string.mailbox_workflow, R.string.mailbox_leader_description, WidgetCategory.WORK),
+    INBOX(R.string.mailbox_inbox, R.string.mailbox_inbox_description, WidgetCategory.INBOX),
+    COMPLETED(R.string.mailbox_completed, R.string.mailbox_completed_description, WidgetCategory.WORK),
+    NODES(R.string.mailbox_computers, R.string.mailbox_nodes_description, WidgetCategory.NODES),
+    TIMERS(R.string.mailbox_timers, R.string.mailbox_timers_description, WidgetCategory.NODES),
 }
 
 enum class WidgetDensity(@get:StringRes val label: Int) {

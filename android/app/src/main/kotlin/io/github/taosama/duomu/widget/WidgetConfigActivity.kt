@@ -39,7 +39,7 @@ open class WidgetConfigActivity : ComponentActivity() {
                 store.read(id)
             } catch (error: IOException) {
                 Log.w(TAG, "Could not read Widget configuration", error)
-                showLoadError()
+                setContent { WidgetSettingsError(onClose = { finish() }) }
                 return@launch
             }
             val currentSize = WidgetSize.current(this@WidgetConfigActivity, id)
@@ -78,10 +78,6 @@ open class WidgetConfigActivity : ComponentActivity() {
                 )
             }
         }
-    }
-
-    private fun showLoadError() {
-        setContent { WidgetSettingsError(onClose = { finish() }) }
     }
 
     companion object {

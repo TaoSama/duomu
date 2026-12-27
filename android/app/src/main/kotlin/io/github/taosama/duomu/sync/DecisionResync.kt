@@ -78,39 +78,21 @@ internal suspend fun CompanionRuntime.resyncDecisions(
     decisionResyncIntervals(session, cadence).collectLatest { intervalMillis ->
         while (true) {
             delay(intervalMillis)
-            if (onTick != null) {
-                try {
-                    onTick()
-                } catch (error: IOException) {
-                    if (error is HubHttpException && error.status == 401) {
-                        scheduleAuthRecheck(session)
-                    }
-                    Log.w(SYNC_LOG_TAG, "Decision resync failed; retrying next interval", error)
-                }
-            } else {
-                val now = Instant.now()
-                val allowOverviewRetry = lastOverviewRecoveryAt == null ||
-                    !now.isBefore(lastOverviewRecoveryAt!!.plusMillis(OVERVIEW_STEADY_INTERVAL_MILLIS))
-                val shouldRefreshOverview = allowOverviewRetry && needsOverviewRecovery(session, now)
-                var decisionsError: IOException? = null
-                try {
-                    refreshDecisions(session, DecisionSource.RESYNC)
-                } catch (error: IOException) {
-                    decisionsError = error
-                    if (error is HubHttpException && error.status == 401) {
-                        scheduleAuthRecheck(session)
-                    }
-                    Log.w(SYNC_LOG_TAG, "Decision resync failed; retrying next interval", error)
-                }
-                val unauthorized = decisionsError is HubHttpException && decisionsError.status == 401
-                if (shouldRefreshOverview && !unauthorized && paired.value === session) {
-                    lastOverviewRecoveryAt = now
-                    if (decisionsError == null) {
-                        requestSync()
-                    } else {
-                        recoverOverviewFeeds(session)
-                    }
-                }
+            val now = if (onTick == null) Instant.now() else null
+            val shouldRefreshOverview = now != null &&
+                (lastOverviewRecoveryAt == null || !now.isBefore(lastOverviewRecoveryAt!!.plusMillis(OVERVIEW_STEADY_INTERVAL_MILLIS))) &&
+                needsOverviewRecovery(session, now)
+            var decisionsError: IOException? = null
+            try {
+                if (onTick != null) onTick() else refreshDecisions(session, DecisionSource.RESYNC)
+            } catch (error: IOException) {
+                decisionsError = error
+                if (error.isUnauthorized) scheduleAuthRecheck(session)
+                Log.w(SYNC_LOG_TAG, "Decision resync failed; retrying next interval", error)
+            }
+            if (shouldRefreshOverview && decisionsError?.isUnauthorized != true && paired.value === session) {
+                lastOverviewRecoveryAt = now
+                if (decisionsError == null) requestSync() else recoverOverviewFeeds(session)
             }
         }
     }
@@ -138,18 +120,13 @@ internal class ForegroundDecisionRefresh(private val scope: CoroutineScope) {
         active?.request()
     }
 
-    fun cancel(target: PairedSession? = null) {
-        val toCancel = synchronized(lock) {
-            if (target != null && session !== target) return
-            session = null
-            queue.also { queue = null }
-        }
-        toCancel?.cancel()
-    }
+    fun cancel(target: PairedSession? = null) = cancelIf { target == null || session === target }
 
-    fun cancelUnless(active: PairedSession?) {
+    fun cancelUnless(active: PairedSession?) = cancelIf { active == null || session !== active }
+
+    private inline fun cancelIf(predicate: () -> Boolean) {
         val toCancel = synchronized(lock) {
-            if (active != null && session === active) return
+            if (!predicate()) return
             session = null
             queue.also { queue = null }
         }

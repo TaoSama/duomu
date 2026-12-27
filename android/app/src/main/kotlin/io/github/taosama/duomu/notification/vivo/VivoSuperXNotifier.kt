@@ -134,16 +134,12 @@ internal class VivoSuperXNotifier(
         ensureChannel()
         if (!notificationChannelEnabled(manager, VivoSuperX.CHANNEL_ID)) {
             endCard(canPostOrphan = false)
-            activeTag = null
-            lastCard = null
-            return SuperXPublishOutcome.DEGRADED
+            return degrade()
         }
         when (throttle.evaluate(scope, isNewActivityBoundary = isNewActivityBoundary, now = now)) {
             SuperXThrottleDecision.HANDOFF_EXPIRED -> {
                 endCard(canPostOrphan = true, scenesAlreadyRegistered = false)
-                activeTag = null
-                lastCard = null
-                return SuperXPublishOutcome.DEGRADED
+                return degrade()
             }
             SuperXThrottleDecision.THROTTLED -> {
                 if (activeTag == tag && lastCard != null) {
@@ -152,8 +148,7 @@ internal class VivoSuperXNotifier(
                         return SuperXPublishOutcome.THROTTLED
                     }
                     endCard(canPostOrphan = false)
-                    activeTag = null
-                    lastCard = null
+                    forgetCard()
                     withdrawnTag = tag
                 }
                 if (withdrawnTag == tag) return SuperXPublishOutcome.DEGRADED
@@ -164,9 +159,7 @@ internal class VivoSuperXNotifier(
         if (!sceneRegistrar(manager, app.packageName)) {
             // Preserve persisted skeleton & carrier so a subsequent render/withdraw can emit END
             // cleanly once scene registration succeeds again.
-            activeTag = null
-            lastCard = null
-            return SuperXPublishOutcome.DEGRADED
+            return degrade()
         }
         return try {
             val buttons = notice.pending?.notificationButtons(
@@ -220,8 +213,7 @@ internal class VivoSuperXNotifier(
                 // OriginOS does not reliably mutate template 8 <-> 9 in place on UPDATE(1):
                 // tear down the previous template with END(2) and open the new one with CREATE(0).
                 val ended = endCard(canPostOrphan = false, scenesAlreadyRegistered = true)
-                activeTag = null
-                lastCard = null
+                forgetCard()
                 if (!ended) return SuperXPublishOutcome.DEGRADED
             } else if (activeTag == null && previousCard == null && hasOrphanCard()) {
                 // Restarted process or in-place upgrade over an OriginOS-hosted card:
@@ -231,9 +223,7 @@ internal class VivoSuperXNotifier(
             }
             if (!syncSequenceFloor()) {
                 Log.w(VivoSuperX.LOG_TAG, "SuperX post aborted: could not persist sequence floor")
-                activeTag = null
-                lastCard = null
-                return SuperXPublishOutcome.DEGRADED
+                return degrade()
             }
             val persistedCard = card.toPersistedCard(app)
             val lifecycle = clock.forTag(activeTag, tag) { seq ->
@@ -241,9 +231,7 @@ internal class VivoSuperXNotifier(
             }
             if (lifecycle == null) {
                 Log.w(VivoSuperX.LOG_TAG, "SuperX post aborted: sequence exhausted or storage commit failed")
-                activeTag = null
-                lastCard = null
-                return SuperXPublishOutcome.DEGRADED
+                return degrade()
             }
             cardPoster(manager, buildCardNotification(card, lifecycle))
             activeTag = tag
@@ -259,14 +247,10 @@ internal class VivoSuperXNotifier(
             SuperXPublishOutcome.POSTED
         } catch (error: SecurityException) {
             Log.w(VivoSuperX.LOG_TAG, "SuperX notify rejected by permission", error)
-            activeTag = null
-            lastCard = null
-            SuperXPublishOutcome.DEGRADED
+            degrade()
         } catch (error: RuntimeException) {
             Log.w(VivoSuperX.LOG_TAG, "SuperX card build or post failed", error)
-            activeTag = null
-            lastCard = null
-            SuperXPublishOutcome.DEGRADED
+            degrade()
         }
     }
 
@@ -276,26 +260,13 @@ internal class VivoSuperXNotifier(
      */
     fun withdrawTransient() {
         throttle.onTransientWithdraw()
-        if (activeTag != null || lastCard != null) {
-            withdrawnTag = activeTag
-            endCard(canPostOrphan = false)
-            activeTag = null
-            lastCard = null
-        } else if (supported) {
-            endCard(canPostOrphan = true, scenesAlreadyRegistered = false)
-        }
+        withdrawCard(rememberWithdrawn = true)
     }
 
     /** Withdraw the mirrored card on a real idle boundary, allowing a fresh 8h session next time. */
     fun onIdleBoundary() {
         throttle.onIdleBoundary()
-        if (activeTag != null || lastCard != null) {
-            endCard(canPostOrphan = false)
-            activeTag = null
-            lastCard = null
-        } else if (supported) {
-            endCard(canPostOrphan = true, scenesAlreadyRegistered = false)
-        }
+        withdrawCard(rememberWithdrawn = false)
     }
 
     fun nextScheduledAt(scope: String, now: Instant = nowProvider()): Instant? =
@@ -308,8 +279,7 @@ internal class VivoSuperXNotifier(
     fun cancel(tag: String) {
         if (activeTag == tag) {
             endCard(canPostOrphan = false)
-            activeTag = null
-            lastCard = null
+            forgetCard()
         }
     }
 
@@ -324,9 +294,28 @@ internal class VivoSuperXNotifier(
         if (supported) {
             endCard(canPostOrphan = true, scenesAlreadyRegistered = false)
         }
+        forgetCard()
+        withdrawnTag = null
+    }
+
+    private fun forgetCard() {
         activeTag = null
         lastCard = null
-        withdrawnTag = null
+    }
+
+    private fun degrade(): SuperXPublishOutcome {
+        forgetCard()
+        return SuperXPublishOutcome.DEGRADED
+    }
+
+    private fun withdrawCard(rememberWithdrawn: Boolean) {
+        if (activeTag != null || lastCard != null) {
+            if (rememberWithdrawn) withdrawnTag = activeTag
+            endCard(canPostOrphan = false)
+            forgetCard()
+        } else if (supported) {
+            endCard(canPostOrphan = true, scenesAlreadyRegistered = false)
+        }
     }
 
     internal fun ensureChannel() {

@@ -50,22 +50,18 @@ internal data class DecisionAction(
     fun matchesOpen(detail: JSONObject): Boolean {
         if (detail.opt("id") != id || detail.opt("status") != "open") return false
         val choices = detail.optJSONArray("options")
-        return when {
-            trimmedReply != null -> {
-                val options = choices?.let { values ->
-                    (0 until values.length()).map { values.opt(it) as? String ?: return false }
-                }.orEmpty()
-                val requireChoice = detail.optBoolean("require_choice", false)
-                detail.opt("kind") == "options" && !requireChoice && options.isNativeChoiceList() &&
-                    (!delegated || (options.size >= 2 && !options.hasDelegateOptionDuplicate()))
-            }
-            choice != null -> {
-                val options = choices?.let { values ->
-                    (0 until values.length()).map { values.opt(it) as? String ?: return false }
-                }.orEmpty()
-                detail.opt("kind") == "options" && options.isNativeChoiceList() && choice in options
-            }
-            else -> detail.opt("kind") == "check" && (!detail.has("options") || choices?.length() == 0)
+        if (trimmedReply == null && choice == null) {
+            return detail.opt("kind") == "check" && (!detail.has("options") || choices?.length() == 0)
+        }
+        val options = choices?.let { values ->
+            (0 until values.length()).map { values.opt(it) as? String ?: return false }
+        }.orEmpty()
+        if (detail.opt("kind") != "options" || !options.isNativeChoiceList()) return false
+        return if (trimmedReply != null) {
+            !detail.optBoolean("require_choice", false) &&
+                (!delegated || (options.size >= 2 && !options.hasDelegateOptionDuplicate()))
+        } else {
+            choice in options
         }
     }
 }

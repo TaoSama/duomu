@@ -30,7 +30,7 @@ private val terminalWorkflowStates = setOf("completed", "failed", "cancelled", "
 private val anomalyTaskStatuses = setOf("stalled", "offline")
 
 internal enum class NoticeKind {
-    Decision, Session, Anomaly, Workflow, LongTask, Running;
+    Decision, Session, Anomaly, LongTask, Running;
 
     val requiresAttention: Boolean get() = this == Decision || this == Session
 }
@@ -241,20 +241,7 @@ private fun Dashboard.anomalies(now: Instant? = null): List<Notice> {
         }.forEach { leader ->
             if (leader.taskPath.isNotEmpty() && leader.taskPath in seenTaskPaths) return@forEach
             val reason = if (leader.state == "uncertain") "uncertain" else "failed"
-            out.add(
-                Notice(
-                    key = "anomaly:leader:${leader.id}",
-                    kind = NoticeKind.Anomaly,
-                    route = Routes.entry(leader.card) ?: Routes.pane(leader.pane) ?: Routes.home(),
-                    fetchedAt = fetched,
-                    updatedAt = leader.updatedAt ?: leader.progress?.observedAt,
-                    title = leader.title,
-                    summary = leader.note,
-                    progress = measuredProgress(leader),
-                    leaderState = leader.state,
-                    anomalyReason = reason,
-                ),
-            )
+            out.add(leader.toNotice("anomaly:leader:${leader.id}", NoticeKind.Anomaly, fetched, measuredProgress(leader), reason))
         }
     }
     return if (now == null) out else out.filterNot { it.isStale(now) }
@@ -285,17 +272,8 @@ private fun Dashboard.runningGroupNotice(groupSummary: TaskGroupSummary): Notice
     }
 
     val leaders = pendingFetchedAt?.let { fetched ->
-        activeLeaders.filter { it.state != "waiting_human" }.map { leader ->
-            Notice(
-                key = "leader:${leader.id}",
-                kind = NoticeKind.Running,
-                route = Routes.entry(leader.card) ?: Routes.pane(leader.pane) ?: Routes.home(),
-                fetchedAt = fetched,
-                updatedAt = leader.updatedAt ?: leader.progress?.observedAt,
-                title = leader.title,
-                summary = leader.note,
-                leaderState = leader.state,
-            )
+        activeLeaders.filter { it.state != "waiting_human" }.map {
+            it.toNotice("leader:${it.id}", NoticeKind.Running, fetched)
         }
     }.orEmpty()
     if (leaders.isNotEmpty()) {
@@ -317,3 +295,22 @@ private fun Dashboard.runningGroupNotice(groupSummary: TaskGroupSummary): Notice
     }.orEmpty()
     return active.maxWithOrNull(byUpdatedAt)?.copy(count = active.size)
 }
+
+private fun LeaderItem.toNotice(
+    key: String,
+    kind: NoticeKind,
+    fetchedAt: Instant,
+    progress: MeasuredProgress? = null,
+    anomalyReason: String? = null,
+): Notice = Notice(
+    key = key,
+    kind = kind,
+    route = Routes.entry(card) ?: Routes.pane(pane) ?: Routes.home(),
+    fetchedAt = fetchedAt,
+    updatedAt = updatedAt ?: this.progress?.observedAt,
+    title = title,
+    summary = note,
+    progress = progress,
+    leaderState = state,
+    anomalyReason = anomalyReason,
+)

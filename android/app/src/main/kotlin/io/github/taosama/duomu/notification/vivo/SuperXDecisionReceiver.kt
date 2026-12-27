@@ -48,19 +48,16 @@ internal class SuperXDecisionReceiver : BroadcastReceiver() {
         val title = runtime.decisionTitle(request.scope, id)
         val attempt = runtime.notifications.decisionFeedback.begin()
         val pendingResult = goAsync()
-        if (isDeviceLocked(context)) {
+        val locked = isDeviceLocked(context)
+        if (locked) {
             Log.i(VivoSuperX.LOG_TAG, "SuperX broadcast decision blocked while device locked id=$id")
-            runtime.appScope.launch {
-                try {
-                    runtime.reportDecisionFeedback(request.scope, id, attempt, DecisionResult.UNVERIFIED, title)
-                } finally {
-                    pendingResult.finish()
-                }
-            }
-            return
         }
         runtime.appScope.launch {
             try {
+                if (locked) {
+                    runtime.reportDecisionFeedback(request.scope, id, attempt, DecisionResult.UNVERIFIED, title)
+                    return@launch
+                }
                 val result = awaitSuperXDecision(DECISION_WAIT_MILLIS) {
                     if (choice == null) runtime.acknowledge(id, request.scope) else runtime.decide(id, choice, request.scope)
                 }
@@ -85,8 +82,6 @@ internal class SuperXDecisionReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        const val ACTION_SUPERX_DECISION = "io.github.taosama.collie.action.SUPERX_DECISION"
-
         const val EXTRA_SCOPE = "collie.superx.scope"
         const val EXTRA_DECISION_ID = "collie.superx.decisionId"
         const val EXTRA_ACTION_KEY = "collie.superx.actionKey"

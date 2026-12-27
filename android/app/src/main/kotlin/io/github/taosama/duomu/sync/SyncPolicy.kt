@@ -18,6 +18,9 @@ import kotlinx.coroutines.withContext
 
 internal enum class SessionAuthStatus { VALID, REVOKED, UNREACHABLE }
 
+internal val IOException.isUnauthorized: Boolean
+    get() = this is HubHttpException && status == 401
+
 internal object SyncPolicy {
     private val checkLifetime = Duration.ofSeconds(120)
 
@@ -45,10 +48,8 @@ internal object SyncPolicy {
         return try {
             verifySession()
             SessionAuthStatus.VALID
-        } catch (error: HubHttpException) {
-            if (error.status == 401) SessionAuthStatus.REVOKED else SessionAuthStatus.UNREACHABLE
-        } catch (_: IOException) {
-            SessionAuthStatus.UNREACHABLE
+        } catch (error: IOException) {
+            if (error.isUnauthorized) SessionAuthStatus.REVOKED else SessionAuthStatus.UNREACHABLE
         }
     }
 
@@ -201,12 +202,7 @@ internal class ReadSyncQueue(
             lateinit var launched: Job
             launched = scope.launch(start = CoroutineStart.LAZY) {
                 while (true) {
-                    val shouldRun = synchronized(lock) {
-                        if (!queued) false else {
-                            queued = false
-                            true
-                        }
-                    }
+                    val shouldRun = synchronized(lock) { queued.also { queued = false } }
                     if (!shouldRun) break
                     run()
                 }

@@ -207,16 +207,8 @@ internal fun capSuperXHighlight(title: String, maxUnits: Int = MAX_SUPERX_HIGHLI
     return title
 }
 
-internal fun superXWidthUnits(text: String): Int {
-    var units = 0
-    var i = 0
-    while (i < text.length) {
-        val cp = text.codePointAt(i)
-        units += superXCharUnits(cp)
-        i += Character.charCount(cp)
-    }
-    return units
-}
+internal fun superXWidthUnits(text: String): Int =
+    text.codePoints().map(::superXCharUnits).sum()
 
 private fun superXCharUnits(cp: Int): Int = when {
     cp == ' '.code -> 1
@@ -257,8 +249,6 @@ internal class SuperXCardClock(
     initialSequence: Int = 0,
     private val persistSequence: (Int) -> Boolean = { true },
 ) {
-    constructor(context: Context) : this(SuperXCardStore(context))
-
     internal constructor(store: SuperXCardStore) : this(
         initialSequence = store.readSequence(),
         persistSequence = store::commitSequence,
@@ -365,14 +355,9 @@ internal fun registerSuperXScenes(manager: NotificationManager, packageName: Str
     )
     method.isAccessible = true
     val scenes = ArrayList(VivoSuperX.SCENES)
-    val enabled = ArrayList<String>()
-    val packages = ArrayList<String>()
-    val allowed = ArrayList<String>()
-    repeat(VivoSuperX.SCENES.size) {
-        enabled.add("true")
-        packages.add(packageName)
-        allowed.add("true")
-    }
+    val enabled = ArrayList(List(scenes.size) { "true" })
+    val packages = ArrayList(List(scenes.size) { packageName })
+    val allowed = ArrayList(enabled)
     val result = method.invoke(manager, scenes, enabled, packages, allowed)
     if (result is Boolean && !result) {
         Log.w(VivoSuperX.LOG_TAG, "setSuperXInfosSceneList returned false pkg=$packageName")

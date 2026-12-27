@@ -1,6 +1,7 @@
 package io.github.taosama.duomu.ui
 
 import android.content.Intent
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -242,17 +243,9 @@ private fun ExpandedUpdateBody(
             SettingsDetail("✓ ${stringResource(R.string.update_verifying_step_identity, installed.packageName)}")
         }
         is AppUpdateState.PermissionNeeded -> {
-            UpdateNoticeStrip(
-                stringResource(R.string.update_perm_needed_notice),
-                colors.attn,
-                colors.attnSoft,
-            )
+            UpdateNoticeStrip(stringResource(R.string.update_perm_needed_notice))
             if (state.recheckFailed) {
-                UpdateNoticeStrip(
-                    stringResource(R.string.update_perm_recheck_failed),
-                    colors.danger,
-                    colors.danger.copy(alpha = 0.11f),
-                )
+                UpdateNoticeStrip(stringResource(R.string.update_perm_recheck_failed), danger = true)
             }
             UpdateActionRow {
                 CompanionButton(stringResource(R.string.companion_cancel), onCancel)
@@ -312,57 +305,24 @@ private fun FailedUpdateBody(
     onRetryDownload: (OfficialRelease) -> Unit,
     onContinueInstall: () -> Unit,
 ) {
-    val colors = duomuColors
     when (state.kind) {
-        UpdateFailureKind.CHECK_FAILED -> {
-            UpdateNoticeStrip(stringResource(R.string.update_fail_check_detail), colors.attn, colors.attnSoft)
-            UpdateActionRow { CompanionButton(stringResource(R.string.update_retry), onCheck) }
+        UpdateFailureKind.CHECK_FAILED -> UpdateRetry(R.string.update_fail_check_detail, onRetry = onCheck)
+        UpdateFailureKind.DOWNLOAD_FAILED -> UpdateRetry(R.string.update_fail_download_detail) {
+            state.release?.let(onRetryDownload) ?: onCheck()
         }
-        UpdateFailureKind.DOWNLOAD_FAILED -> {
-            UpdateNoticeStrip(stringResource(R.string.update_fail_download_detail), colors.attn, colors.attnSoft)
-            UpdateActionRow {
-                CompanionButton(
-                    stringResource(R.string.update_retry),
-                    onClick = { state.release?.let(onRetryDownload) ?: onCheck() },
-                )
-            }
-        }
-        UpdateFailureKind.VERIFY_FAILED -> {
-            UpdateNoticeStrip(
-                stringResource(R.string.update_fail_verify_mismatch),
-                colors.danger,
-                colors.danger.copy(alpha = 0.11f),
-            )
-            UpdateActionRow { CompanionButton(stringResource(R.string.update_retry), onCheck) }
-        }
+        UpdateFailureKind.VERIFY_FAILED -> UpdateRetry(R.string.update_fail_verify_mismatch, danger = true, onRetry = onCheck)
         UpdateFailureKind.INSTALL_CANCELLED -> {
             val release = state.release
             if (release != null && state.verifiedApkPath != null) {
-                UpdateNoticeStrip(
-                    stringResource(R.string.update_fail_cancel_detail, release.version.toString()),
-                    colors.attn,
-                    colors.attnSoft,
-                )
+                UpdateNoticeStrip(stringResource(R.string.update_fail_cancel_detail, release.version.toString()))
                 UpdateActionRow {
                     CompanionButton(stringResource(R.string.update_continue_install), onContinueInstall, primary = true)
                 }
             } else {
-                UpdateNoticeStrip(
-                    stringResource(R.string.update_fail_rejected_detail),
-                    colors.attn,
-                    colors.attnSoft,
-                )
-                UpdateActionRow { CompanionButton(stringResource(R.string.update_retry), onCheck) }
+                UpdateRetry(R.string.update_fail_rejected_detail, onRetry = onCheck)
             }
         }
-        UpdateFailureKind.INSTALL_REJECTED -> {
-            UpdateNoticeStrip(
-                stringResource(R.string.update_fail_rejected_detail),
-                colors.danger,
-                colors.danger.copy(alpha = 0.11f),
-            )
-            UpdateActionRow { CompanionButton(stringResource(R.string.update_retry), onCheck) }
-        }
+        UpdateFailureKind.INSTALL_REJECTED -> UpdateRetry(R.string.update_fail_rejected_detail, danger = true, onRetry = onCheck)
     }
 }
 
@@ -384,7 +344,10 @@ private fun ChannelChip(channel: BuildChannel) {
 }
 
 @Composable
-private fun UpdateNoticeStrip(text: String, foreground: Color, background: Color) {
+private fun UpdateNoticeStrip(text: String, danger: Boolean = false) {
+    val colors = duomuColors
+    val foreground = if (danger) colors.danger else colors.attn
+    val background = if (danger) colors.danger.copy(alpha = 0.11f) else colors.attnSoft
     Row(
         Modifier.fillMaxWidth().clip(CompanionControlShape).background(background)
             .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -394,6 +357,12 @@ private fun UpdateNoticeStrip(text: String, foreground: Color, background: Color
         HomeIcon(R.drawable.ic_home_notice, null, 14, color = foreground)
         Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = foreground)
     }
+}
+
+@Composable
+private fun UpdateRetry(@StringRes detailRes: Int, danger: Boolean = false, onRetry: () -> Unit) {
+    UpdateNoticeStrip(stringResource(detailRes), danger = danger)
+    UpdateActionRow { CompanionButton(stringResource(R.string.update_retry), onRetry) }
 }
 
 @Composable
@@ -413,13 +382,12 @@ private fun updateStatusPill(state: AppUpdateState): Pair<String, Color>? {
     return when (state) {
         is AppUpdateState.Unchecked -> null
         is AppUpdateState.Checking -> stringResource(R.string.companion_diagnostics_checking) to colors.info
-        is AppUpdateState.UpToDate -> stringResource(R.string.update_up_to_date) to colors.ok
+        is AppUpdateState.UpToDate, is AppUpdateState.Installed -> stringResource(R.string.update_up_to_date) to colors.ok
         is AppUpdateState.Available -> stringResource(R.string.update_available) to colors.info
         is AppUpdateState.Downloading -> stringResource(R.string.update_downloading_pill, state.percent) to colors.info
         is AppUpdateState.Verifying -> stringResource(R.string.update_verifying_pill) to colors.info
         is AppUpdateState.PermissionNeeded -> stringResource(R.string.update_perm_needed_pill) to colors.attn
         is AppUpdateState.WaitingSystemConfirm -> stringResource(R.string.update_waiting_confirm_pill) to colors.info
-        is AppUpdateState.Installed -> stringResource(R.string.update_up_to_date) to colors.ok
         is AppUpdateState.Failed -> when (state.kind) {
             UpdateFailureKind.CHECK_FAILED -> stringResource(R.string.update_fail_check_pill) to colors.attn
             UpdateFailureKind.DOWNLOAD_FAILED -> stringResource(R.string.update_fail_download_pill) to colors.attn

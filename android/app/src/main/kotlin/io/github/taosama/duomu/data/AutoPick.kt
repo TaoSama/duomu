@@ -125,18 +125,10 @@ internal class AutoPickReceiptTracker(
         }
         val nextCursor = page.cursor ?: page.receipts.lastOrNull()?.cursor?.takeIf { it > 0L }
         if (nextCursor != null) cursor = nextCursor
-        trimSeen()
+        while (seen.size > maxSeen) seen.remove(seen.first())
         return fresh
     }
 
     fun state(): AutoPickCursorState =
         AutoPickCursorState(initialized = initialized, cursor = cursor, seen = seen.toList())
-
-    private fun trimSeen() {
-        while (seen.size > maxSeen) {
-            val iterator = seen.iterator()
-            iterator.next()
-            iterator.remove()
-        }
-    }
 }

@@ -107,22 +107,15 @@ internal fun Notification.Builder.addDecisionButtons(
         openLabel = context.getString(R.string.decision_open),
     ).orEmpty()
     buttons.forEach { button ->
-        when (button) {
-            is DecisionNotificationButton.Submit -> addAction(
-                Notification.Action.Builder(
-                    null,
-                    button.label,
-                    decisionActionPendingIntent(context, scope, button.action),
-                ).setAuthenticationRequired(true).build(),
-            )
-            is DecisionNotificationButton.Open -> addAction(
-                Notification.Action.Builder(
-                    null,
-                    button.label,
-                    Routes.pendingIntent(context, button.route, scope),
-                ).build(),
-            )
-        }
+        val pendingIntent = button.pendingIntent(
+            onSubmit = { decisionActionPendingIntent(context, scope, it) },
+            onOpen = { Routes.pendingIntent(context, it, scope) },
+        )
+        addAction(
+            Notification.Action.Builder(null, button.label, pendingIntent).apply {
+                if (button is DecisionNotificationButton.Submit) setAuthenticationRequired(true)
+            }.build(),
+        )
     }
 }
 

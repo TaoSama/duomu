@@ -42,23 +42,13 @@ internal class NotificationPreferences(context: Context) {
         keepAliveEnabled = prefs.getBoolean(KEEP_ALIVE, true),
     )
 
-    fun setLiveEnabled(enabled: Boolean) = synchronized(preferencesLock) {
-        prefs.edit { putBoolean(LIVE, enabled) }
-        mutableSettings.value = loadSettings()
-    }
+    fun setLiveEnabled(enabled: Boolean) = setBoolean(LIVE, enabled)
+    fun setLiveRunningEnabled(enabled: Boolean) = setBoolean(LIVE_RUNNING, enabled)
+    fun setRemindersEnabled(enabled: Boolean) = setBoolean(REMINDERS, enabled)
+    fun setKeepAliveEnabled(enabled: Boolean) = setBoolean(KEEP_ALIVE, enabled)
 
-    fun setLiveRunningEnabled(enabled: Boolean) = synchronized(preferencesLock) {
-        prefs.edit { putBoolean(LIVE_RUNNING, enabled) }
-        mutableSettings.value = loadSettings()
-    }
-
-    fun setRemindersEnabled(enabled: Boolean) = synchronized(preferencesLock) {
-        prefs.edit { putBoolean(REMINDERS, enabled) }
-        mutableSettings.value = loadSettings()
-    }
-
-    fun setKeepAliveEnabled(enabled: Boolean) = synchronized(preferencesLock) {
-        prefs.edit { putBoolean(KEEP_ALIVE, enabled) }
+    private fun setBoolean(key: String, enabled: Boolean) = synchronized(preferencesLock) {
+        prefs.edit { putBoolean(key, enabled) }
         mutableSettings.value = loadSettings()
     }
 

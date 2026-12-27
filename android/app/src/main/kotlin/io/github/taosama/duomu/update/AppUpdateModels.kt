@@ -16,11 +16,8 @@ internal fun officialReleaseByTagUrl(tag: String): String =
     "https://api.github.com/repos/$OFFICIAL_REPO_PATH/releases/tags/$tag"
 
 internal data class SemVer(val major: Int, val minor: Int, val patch: Int) : Comparable<SemVer> {
-    override fun compareTo(other: SemVer): Int {
-        if (major != other.major) return major.compareTo(other.major)
-        if (minor != other.minor) return minor.compareTo(other.minor)
-        return patch.compareTo(other.patch)
-    }
+    override fun compareTo(other: SemVer): Int =
+        compareValuesBy(this, other, SemVer::major, SemVer::minor, SemVer::patch)
 
     override fun toString(): String = "$major.$minor.$patch"
 }

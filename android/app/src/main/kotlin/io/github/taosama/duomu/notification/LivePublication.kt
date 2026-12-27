@@ -11,7 +11,6 @@ internal data class Publication(
     val live: Boolean,
     val promoted: Boolean = false,
     val focusAllowed: Boolean? = null,
-    val stale: Boolean = false,
     val capsule: String = "",
     val runningMeta: String? = null,
     /** Count fields this card shows; an island card may not stay up once one expires. */

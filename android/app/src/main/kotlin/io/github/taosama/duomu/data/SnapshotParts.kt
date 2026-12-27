@@ -90,19 +90,15 @@ data class SnapshotParts(
 private fun pendingDecisions(payload: JSONObject?): List<PendingDecision> =
     payload.objects("pending").mapNotNull { entry ->
         val id = entry.string("id")
-        val at = entry.instant("at")
-        val check = entry.optBoolean("check")
-        val requireChoice = entry.optBoolean("require_choice")
-        val options = entry.strings("options")
         if (id.isBlank()) return@mapNotNull null
         PendingDecision(
             id = id,
             summary = entry.string("summary"),
             task = entry.string("task"),
-            check = check,
-            at = at,
-            options = options,
-            requireChoice = requireChoice,
+            check = entry.optBoolean("check"),
+            at = entry.instant("at"),
+            options = entry.strings("options"),
+            requireChoice = entry.optBoolean("require_choice"),
             explicit = entry.optBoolean("explicit"),
             autoPick = entry.autoPick(),
         )
@@ -291,14 +287,12 @@ internal fun observeStateDialogs(
     val previous = previousState?.optJSONObject("observed_dialogs")
     val panes = state.objects("agents").filter { it.string("pane_id").isNotBlank() }
     val observedWorkers = superView?.optJSONObject("observed_workers")
-    val workerByPane = if (superView == null) {
-        emptyMap()
-    } else {
+    val workerByPane = superView?.let { sv ->
         val paneById = panes.associateBy { it.string("pane_id") }
-        superView.objects("workers")
+        sv.objects("workers")
             .mapNotNull { worker(it, paneById, superFetchedAt, stateFetchedAt, observedWorkers) }
             .byMatchedPane()
-    }
+    }.orEmpty()
     val observed = JSONObject()
     for (pane in panes) {
         if (pane.optBoolean("archived") || !isPaneBlocking(pane, workerByPane)) continue

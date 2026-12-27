@@ -69,7 +69,6 @@ internal fun Notice.visibleCopy(stale: Boolean): NoticeCopy {
         NoticeKind.Decision -> R.string.notification_brand
         NoticeKind.Session -> R.string.home_session_source
         NoticeKind.Anomaly -> R.string.live_summary_anomaly
-        NoticeKind.Workflow -> R.string.notification_workflow
         NoticeKind.LongTask, NoticeKind.Running -> R.string.notification_running
     }
     val fallbackSummary = when {
@@ -94,12 +93,8 @@ private fun MeasuredProgress.description(): NoticeText.Resource = when {
 
 private val inlineWhitespace = Regex("[\\p{C}\\p{Z}\\s]+")
 
-private fun String.oneLine(limit: Int, @StringRes fallback: Int): NoticeText {
-    val line = replace(inlineWhitespace, " ").trim()
-    if (line.isEmpty()) return text(fallback)
-    if (line.codePointCount(0, line.length) <= limit) return NoticeText.Literal(line)
-    return NoticeText.Literal(line.substring(0, line.offsetByCodePoints(0, limit - 1)) + "…")
-}
+private fun String.oneLine(limit: Int, @StringRes fallback: Int): NoticeText =
+    compactSingleLine(this, limit).takeIf(String::isNotEmpty)?.let(NoticeText::Literal) ?: text(fallback)
 
 /**
  * Second line of the expanded island card: for the Direction B group-summary running notice,

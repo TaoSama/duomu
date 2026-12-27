@@ -55,14 +55,10 @@ internal fun distinctChoiceLabels(choices: List<String?>, ackFallback: String): 
 
     val prefixBudget = if (choices.size >= 3) SAFE_PREFIX_THREE_BUTTONS else SAFE_PREFIX_TWO_BUTTONS
 
-    val short = choices.map { shortChoiceLabel(it) ?: ackFallback }
-    if (areSafelyDistinct(short, prefixBudget)) return short
-
-    val withPrefix = choices.map { keepPrefixLabel(it) ?: ackFallback }
-    if (areSafelyDistinct(withPrefix, prefixBudget)) return withPrefix
-
-    val withNotes = choices.map { rawCompactLabel(it) ?: ackFallback }
-    if (areSafelyDistinct(withNotes, prefixBudget)) return withNotes
+    for (shape in listOf(::shortChoiceLabel, ::keepPrefixLabel, ::rawCompactLabel)) {
+        val labels = choices.map { shape(it) ?: ackFallback }
+        if (areSafelyDistinct(labels, prefixBudget)) return labels
+    }
 
     return null
 }

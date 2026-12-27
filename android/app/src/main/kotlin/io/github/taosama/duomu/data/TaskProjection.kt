@@ -60,14 +60,10 @@ internal fun observeSuperWorkers(
         val key = workerStatusKey(item)
         val quietAsk = item.optBoolean("quiet_ask")
         val prior = previous?.optJSONObject(key)
-        val at = when {
-            prior != null -> prior.instant("at").takeIf {
-                prior.string("status") == status && prior.optBoolean("quiet_ask") == quietAsk
-            } ?: observedAt
-            else -> legacyPrevious[key]?.takeIf {
-                it.string("status") == status && it.optBoolean("quiet_ask") == quietAsk
-            }?.let { previousSuperAt } ?: observedAt
-        }
+        val previousItem = prior ?: legacyPrevious[key]
+        val at = previousItem?.takeIf {
+            it.string("status") == status && it.optBoolean("quiet_ask") == quietAsk
+        }?.let { if (prior != null) prior.instant("at") else previousSuperAt } ?: observedAt
         observed.put(
             key,
             JSONObject()

@@ -2,9 +2,9 @@ package io.github.taosama.duomu.sync
 
 import android.content.Context
 import android.util.AtomicFile
+import io.github.taosama.duomu.data.readFullyOrNull
 import org.json.JSONObject
 import java.io.File
-import java.io.FileNotFoundException
 import java.io.IOException
 import java.time.Instant
 
@@ -21,12 +21,7 @@ internal class SnapshotCache(context: Context) {
     private val file = AtomicFile(File(context.noBackupFilesDir, "dashboard"))
 
     fun read(scope: String): CachedSnapshot? {
-        val bytes = try {
-            file.readFully()
-        } catch (error: FileNotFoundException) {
-            if (file.baseFile.exists()) throw error
-            return null
-        }
+        val bytes = file.readFullyOrNull() ?: return null
         val json = JSONObject(bytes.decodeToString())
         if (json.optString("scope") != scope) return null
         val data = json.getJSONObject("feeds")

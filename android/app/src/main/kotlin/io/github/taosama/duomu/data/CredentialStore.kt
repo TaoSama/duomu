@@ -19,12 +19,7 @@ class CredentialStore(context: Context) {
 
     @Synchronized
     fun load(): HubCredentials? {
-        val record = try {
-            file.readFully()
-        } catch (error: FileNotFoundException) {
-            if (file.baseFile.exists()) throw error
-            return null
-        }
+        val record = file.readFullyOrNull() ?: return null
         if (record.size <= HEADER_LENGTH || record[0] != VERSION) {
             throw IOException("配对凭证格式无效")
         }
@@ -100,4 +95,11 @@ class CredentialStore(context: Context) {
         const val TAG_BITS = 128
         const val VERSION: Byte = 1
     }
+}
+
+internal fun AtomicFile.readFullyOrNull(): ByteArray? = try {
+    readFully()
+} catch (error: FileNotFoundException) {
+    if (baseFile.exists()) throw error
+    null
 }

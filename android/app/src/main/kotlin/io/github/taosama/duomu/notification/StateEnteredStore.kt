@@ -23,14 +23,7 @@ internal class StateEnteredStore(context: Context) {
     @Synchronized
     fun sync(scope: String, activeKeys: Set<String>, now: Instant): Map<String, Instant> {
         ensureScope(scope)
-        var changed = false
-        val iterator = entries.entries.iterator()
-        while (iterator.hasNext()) {
-            if (iterator.next().key !in activeKeys) {
-                iterator.remove()
-                changed = true
-            }
-        }
+        var changed = entries.keys.retainAll(activeKeys)
         val nowMs = now.toEpochMilli()
         activeKeys.forEach { key ->
             if (key !in entries) {

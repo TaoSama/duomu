@@ -36,13 +36,15 @@ data class HubCredentials(val origin: String, val deviceId: String, val token: S
 data class HubEvent(val type: String, val data: JSONObject)
 class HubHttpException(val status: Int) : IOException("Hub HTTP $status")
 
+private fun parseUri(value: String, message: String): URI = try {
+    URI(value)
+} catch (_: URISyntaxException) {
+    throw IllegalArgumentException(message)
+}
+
 fun canonicalHubOrigin(input: String): String {
     val value = input.trim()
-    val uri = try {
-        URI(value)
-    } catch (_: URISyntaxException) {
-        throw IllegalArgumentException("Invalid Hub HTTPS origin")
-    }
+    val uri = parseUri(value, "Invalid Hub HTTPS origin")
     val url = value.toHttpUrlOrNull()
     require(
         url != null && url.isHttps && !uri.isOpaque &&
@@ -56,11 +58,7 @@ fun canonicalHubOrigin(input: String): String {
 
 internal fun parsePairingLink(input: String): Pair<String, String> {
     val value = input.trim()
-    val uri = try {
-        URI(value)
-    } catch (_: URISyntaxException) {
-        throw IllegalArgumentException("Invalid pairing link")
-    }
+    val uri = parseUri(value, "Invalid pairing link")
     require(uri.rawPath.isNullOrEmpty() || uri.rawPath == "/")
     val origin = canonicalHubOrigin("${uri.scheme}://${uri.rawAuthority.orEmpty()}")
     val codes = value.toHttpUrl().queryParameterValues("pair")
@@ -81,29 +79,23 @@ class HubApi internal constructor(
         val streaming: OkHttpClient,
     )
 
-    // Write requests (pair/revoke/decision submit) stay on a dedicated client so rotating the
-    // read-only sync connection pool on network transitions never disrupts in-flight writes.
-    private val writes = baseClient.newBuilder()
+    private fun restClientBuilder(): OkHttpClient.Builder = baseClient.newBuilder()
         .followRedirects(false)
         .followSslRedirects(false)
         .retryOnConnectionFailure(false)
         .callTimeout(REST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .apply { interceptors().add(0, Interceptor(::followHubRedirects)) }
-        .build()
+
+    // Write requests (pair/revoke/decision submit) stay on a dedicated client so rotating the
+    // read-only sync connection pool on network transitions never disrupts in-flight writes.
+    private val writes = restClientBuilder().build()
 
     @Volatile
     private var syncTransport: SyncTransport = newSyncTransport()
 
     private fun newSyncTransport(): SyncTransport {
         val pool = ConnectionPool()
-        val rest = baseClient.newBuilder()
-            .connectionPool(pool)
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .retryOnConnectionFailure(false)
-            .callTimeout(REST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .apply { interceptors().add(0, Interceptor(::followHubRedirects)) }
-            .build()
+        val rest = restClientBuilder().connectionPool(pool).build()
         val streaming = rest.newBuilder()
             .callTimeout(0, TimeUnit.SECONDS)
             .readTimeout(STREAM_LEGACY_IDLE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -327,9 +319,7 @@ internal fun sseIdleTimeoutMillis(heartbeatHeader: String?): Long {
     if (seconds == null || seconds !in 1L..MAX_NEGOTIATED_HEARTBEAT_SECONDS) {
         return TimeUnit.SECONDS.toMillis(STREAM_LEGACY_IDLE_TIMEOUT_SECONDS)
     }
-    val timeoutSeconds = (seconds + STREAM_HEARTBEAT_MARGIN_SECONDS)
-        .coerceAtMost(STREAM_LEGACY_IDLE_TIMEOUT_SECONDS)
-    return TimeUnit.SECONDS.toMillis(timeoutSeconds)
+    return TimeUnit.SECONDS.toMillis(seconds + STREAM_HEARTBEAT_MARGIN_SECONDS)
 }
 
 private class HubWrite(body: JSONObject) : RequestBody() {
@@ -401,12 +391,7 @@ internal fun readHubEvents(source: BufferedSource, emit: (HubEvent) -> Boolean) 
                         HubEvent(type, JSONObject().put("version", version))
                     }
                     type == "tasks-version" -> {
-                        val raw = data.toString().trim()
-                        val version = if (raw.length >= 2 && raw.startsWith("\"") && raw.endsWith("\"")) {
-                            raw.substring(1, raw.length - 1)
-                        } else {
-                            raw
-                        }
+                        val version = data.toString().trim().removeSurrounding("\"")
                         if (version.isEmpty()) null else HubEvent(type, JSONObject().put("version", version))
                     }
                     else -> null

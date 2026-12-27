@@ -89,16 +89,10 @@ internal suspend fun runKeepAliveRetry(
     retryKeepAlive: suspend () -> Boolean,
     fallbackRefresh: suspend () -> Unit,
 ): androidx.work.ListenableWorker.Result {
-    if (!awaitReady()) {
-        return if (attempt < KEEPALIVE_RETRY_MAX_ATTEMPTS) {
-            androidx.work.ListenableWorker.Result.retry()
-        } else {
-            androidx.work.ListenableWorker.Result.failure()
-        }
+    if (awaitReady()) {
+        if (!shouldKeepAliveRunning() || retryKeepAlive()) return androidx.work.ListenableWorker.Result.success()
+        fallbackRefresh()
     }
-    if (!shouldKeepAliveRunning()) return androidx.work.ListenableWorker.Result.success()
-    if (retryKeepAlive()) return androidx.work.ListenableWorker.Result.success()
-    fallbackRefresh()
     return if (attempt < KEEPALIVE_RETRY_MAX_ATTEMPTS) {
         androidx.work.ListenableWorker.Result.retry()
     } else {

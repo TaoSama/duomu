@@ -3,6 +3,7 @@ package io.github.taosama.duomu.ui
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import androidx.annotation.StringRes
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -245,40 +246,12 @@ private fun NotificationSection(
             }
         }
         CompanionDivider()
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 14.dp, end = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SettingsText(
-                stringResource(R.string.companion_live_switch),
-                stringResource(R.string.companion_live_summary),
-                Modifier.weight(1f).padding(vertical = 6.dp),
-            )
-            val toggleLabel = stringResource(R.string.companion_live_switch)
-            CompanionSwitch(
-                liveEnabled,
-                notifications::setLiveEnabled,
-                Modifier.semantics { contentDescription = toggleLabel },
-            )
-        }
+        SettingsSwitchRow(R.string.companion_live_switch, R.string.companion_live_summary, liveEnabled, notifications::setLiveEnabled)
         CompanionDivider()
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 14.dp, end = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SettingsText(
-                stringResource(R.string.companion_live_running_switch),
-                stringResource(R.string.companion_live_running_summary),
-                Modifier.weight(1f).padding(vertical = 6.dp).alpha(if (liveEnabled) 1f else 0.65f),
-            )
-            val runningToggleLabel = stringResource(R.string.companion_live_running_switch)
-            CompanionSwitch(
-                checked = liveRunningEnabled,
-                onCheckedChange = notifications::setLiveRunningEnabled,
-                modifier = Modifier.semantics { contentDescription = runningToggleLabel },
-                enabled = liveEnabled,
-            )
-        }
+        SettingsSwitchRow(
+            R.string.companion_live_running_switch, R.string.companion_live_running_summary,
+            liveRunningEnabled, notifications::setLiveRunningEnabled, enabled = liveEnabled,
+        )
     }
 }
 
@@ -290,22 +263,7 @@ private fun KeepAliveSection(
     onOpenAutostart: () -> Unit,
 ) {
     SettingsSection(R.string.companion_keepalive_section) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 14.dp, end = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SettingsText(
-                stringResource(R.string.companion_keepalive_switch),
-                stringResource(R.string.companion_keepalive_summary),
-                Modifier.weight(1f).padding(vertical = 6.dp),
-            )
-            val toggleLabel = stringResource(R.string.companion_keepalive_switch)
-            CompanionSwitch(
-                enabled,
-                onChanged,
-                Modifier.semantics { contentDescription = toggleLabel },
-            )
-        }
+        SettingsSwitchRow(R.string.companion_keepalive_switch, R.string.companion_keepalive_summary, enabled, onChanged)
         CompanionDivider()
         SettingsActionRow(
             title = stringResource(R.string.companion_diagnostics_autostart),
@@ -412,5 +370,32 @@ internal fun SettingsPill(label: String, tone: Color) {
     ) {
         Box(Modifier.size(5.dp).background(tone, CircleShape))
         Text(label, color = tone, style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    @StringRes titleRes: Int,
+    @StringRes summaryRes: Int,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
+) {
+    val label = stringResource(titleRes)
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 14.dp, end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SettingsText(
+            label,
+            stringResource(summaryRes),
+            Modifier.weight(1f).padding(vertical = 6.dp).alpha(if (enabled) 1f else 0.65f),
+        )
+        CompanionSwitch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.semantics { contentDescription = label },
+            enabled = enabled,
+        )
     }
 }

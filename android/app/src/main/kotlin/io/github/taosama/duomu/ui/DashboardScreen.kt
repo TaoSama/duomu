@@ -92,6 +92,11 @@ internal fun DashboardScreen(
     var replyError by remember { mutableStateOf<Int?>(null) }
     var autoPickCancelId by remember { mutableStateOf<String?>(null) }
     val sheetScope = rememberCoroutineScope()
+    val resetReply: (ReplySheetTarget?) -> Unit = { target ->
+        replyTarget = target
+        replyDraft = ""
+        replyError = null
+    }
     val cancelAutoPick: suspend (String) -> AutoPickCancelResult = { id ->
         onCancelAutoPick(id).also { result -> result.message?.let(onMessage) }
     }
@@ -140,88 +145,60 @@ internal fun DashboardScreen(
                     }
                 }
                 item("pending") {
-                    val known = data.pendingFetchedAt != null
-                    CompanionCard {
-                        Column {
-                            HomeCardHeading(
-                                stringResource(R.string.home_pending_count, counts.pendingConfirm),
-                                if (counts.pendingConfirm > 0) colors.attn else colors.fg,
-                            )
-                            if (data.pending.isEmpty()) {
-                                HomeEmpty(
-                                    stringResource(
-                                        if (known) R.string.companion_pending_empty
-                                        else R.string.companion_sync_none,
-                                    ),
-                                )
-                            }
-                            data.pending.forEachIndexed { index, item ->
-                                if (index > 0) CompanionDivider()
-                                key("decision", item.id) {
-                                    val fallback = stringResource(R.string.home_decision_source)
-                                    val summaryFallback = stringResource(R.string.companion_attention_fallback)
-                                    val headline = decisionHeadline(item.summary, item.taskTitle, item.task)
-                                        .ifBlank { fallback }
-                                    DecisionRow(
-                                        item, state.decisionPhases[item.id], now, onRoute,
-                                        onAcknowledge = { onAcknowledge(item.id) },
-                                        onChoose = { option ->
-                                            confirmation = ChoiceConfirmation(item.id, headline, option)
-                                        },
-                                        onWrite = {
-                                            runAutoPickCancel(item.id) {
-                                                openDecisionReply(
-                                                    item = item,
-                                                    summaryFallback = summaryFallback,
-                                                    replySubmitting = replySubmitting,
-                                                    onCancelAutoPick = cancelAutoPick,
-                                                    onOpen = { target ->
-                                                        replyTarget = target
-                                                        replyDraft = ""
-                                                        replyError = null
-                                                    },
-                                                )
-                                            }
-                                        },
-                                        onDelegate = {
-                                            confirmation = ChoiceConfirmation(
-                                                item.id,
-                                                headline,
-                                                DELEGATE_REPLY_TEXT,
-                                                delegated = true,
-                                            )
-                                        },
-                                        autoPickCancelling = autoPickCancelId == item.id,
-                                        onCancelAutoPick = { requestAutoPickCancel(item.id) },
+                    AttentionCard(
+                        title = stringResource(R.string.home_pending_count, counts.pendingConfirm),
+                        titleColor = if (counts.pendingConfirm > 0) colors.attn else colors.fg,
+                        known = data.pendingFetchedAt != null,
+                        emptyText = stringResource(R.string.companion_pending_empty),
+                        items = data.pending,
+                        keyPrefix = "decision",
+                        itemId = { it.id },
+                    ) { item ->
+                        val fallback = stringResource(R.string.home_decision_source)
+                        val summaryFallback = stringResource(R.string.companion_attention_fallback)
+                        val headline = decisionHeadline(item.summary, item.taskTitle, item.task)
+                            .ifBlank { fallback }
+                        DecisionRow(
+                            item, state.decisionPhases[item.id], now, onRoute,
+                            onAcknowledge = { onAcknowledge(item.id) },
+                            onChoose = { option ->
+                                confirmation = ChoiceConfirmation(item.id, headline, option)
+                            },
+                            onWrite = {
+                                runAutoPickCancel(item.id) {
+                                    openDecisionReply(
+                                        item = item,
+                                        summaryFallback = summaryFallback,
+                                        replySubmitting = replySubmitting,
+                                        onCancelAutoPick = cancelAutoPick,
+                                        onOpen = resetReply,
                                     )
                                 }
-                            }
-                        }
+                            },
+                            onDelegate = {
+                                confirmation = ChoiceConfirmation(
+                                    item.id,
+                                    headline,
+                                    DELEGATE_REPLY_TEXT,
+                                    delegated = true,
+                                )
+                            },
+                            autoPickCancelling = autoPickCancelId == item.id,
+                            onCancelAutoPick = { requestAutoPickCancel(item.id) },
+                        )
                     }
                 }
                 item("reply") {
-                    val known = data.stateFetchedAt != null
-                    CompanionCard {
-                        Column {
-                            HomeCardHeading(
-                                stringResource(R.string.home_reply_count, counts.awaitingReply),
-                                if (counts.awaitingReply > 0) colors.info else colors.fg,
-                            )
-                            if (data.blocked.isEmpty()) {
-                                HomeEmpty(
-                                    stringResource(
-                                        if (known) R.string.home_reply_empty
-                                        else R.string.companion_sync_none,
-                                    ),
-                                )
-                            }
-                            data.blocked.forEachIndexed { index, item ->
-                                if (index > 0) CompanionDivider()
-                                key("session", item.id) {
-                                    SessionRow(item, now, onRoute)
-                                }
-                            }
-                        }
+                    AttentionCard(
+                        title = stringResource(R.string.home_reply_count, counts.awaitingReply),
+                        titleColor = if (counts.awaitingReply > 0) colors.info else colors.fg,
+                        known = data.stateFetchedAt != null,
+                        emptyText = stringResource(R.string.home_reply_empty),
+                        items = data.blocked,
+                        keyPrefix = "session",
+                        itemId = { it.id },
+                    ) { item ->
+                        SessionRow(item, now, onRoute)
                     }
                 }
                 if (diagnosticsVisible) {
@@ -305,16 +282,11 @@ internal fun DashboardScreen(
             onConfirm = {
                 confirmation = null
                 val current = data.pending.firstOrNull { it.id == selected.id }
-                if (selected.delegated) {
-                    if (current != null && current.canDelegateToDuomu) {
-                        onDelegate(selected.id)
-                    } else {
-                        onMessage(R.string.home_choice_unavailable)
-                    }
-                } else if (current != null && selected.option in current.nativeChoices) {
-                    onDecide(selected.id, selected.option)
-                } else {
-                    onMessage(R.string.home_choice_unavailable)
+                when {
+                    selected.delegated && current?.canDelegateToDuomu == true -> onDelegate(selected.id)
+                    !selected.delegated && current != null && selected.option in current.nativeChoices ->
+                        onDecide(selected.id, selected.option)
+                    else -> onMessage(R.string.home_choice_unavailable)
                 }
             },
         )
@@ -332,13 +304,7 @@ internal fun DashboardScreen(
                 replyDraft = next
                 if (replyError != null) replyError = null
             },
-            onDismiss = {
-                if (!busy) {
-                    replyTarget = null
-                    replyDraft = ""
-                    replyError = null
-                }
-            },
+            onDismiss = { if (!busy) resetReply(null) },
             onSend = {
                 if (busy || replyDraft.isBlank()) return@WriteReplySheet
                 val text = replyDraft.trim()
@@ -349,18 +315,12 @@ internal fun DashboardScreen(
                     try {
                         val result = onReply(target.id, text)
                         when (result) {
-                            DecisionResult.REPLIED, DecisionResult.ALREADY_CLOSED, DecisionResult.SESSION_CHANGED -> {
-                                replyTarget = null
-                                replyDraft = ""
-                                replyError = null
-                                result.message?.let(onMessage)
-                            }
+                            DecisionResult.REPLIED, DecisionResult.ALREADY_CLOSED, DecisionResult.SESSION_CHANGED ->
+                                resetReply(null)
                             DecisionResult.IN_FLIGHT -> Unit
-                            else -> {
-                                replyError = result.message
-                                result.message?.let(onMessage)
-                            }
+                            else -> replyError = result.message
                         }
+                        if (result != DecisionResult.IN_FLIGHT) result.message?.let(onMessage)
                     } finally {
                         replySubmitting = false
                     }
@@ -371,11 +331,36 @@ internal fun DashboardScreen(
 }
 
 @Composable
+private fun <T> AttentionCard(
+    title: String,
+    titleColor: Color,
+    known: Boolean,
+    emptyText: String,
+    items: List<T>,
+    keyPrefix: String,
+    itemId: (T) -> String,
+    row: @Composable (T) -> Unit,
+) {
+    CompanionCard {
+        Column {
+            HomeCardHeading(title, titleColor)
+            if (items.isEmpty()) {
+                HomeEmpty(if (known) emptyText else stringResource(R.string.companion_sync_none))
+            }
+            items.forEachIndexed { index, item ->
+                if (index > 0) CompanionDivider()
+                key(keyPrefix, itemId(item)) { row(item) }
+            }
+        }
+    }
+}
+
+@Composable
 private fun HomeCardHeading(
     title: String,
     color: Color = duomuColors.fg,
     actionLabel: String? = null,
-    expand: Boolean? = null,
+    expand: Boolean = false,
     onAction: () -> Unit = {},
 ) {
     val action = if (actionLabel == null) Modifier
@@ -395,12 +380,7 @@ private fun HomeCardHeading(
         if (actionLabel != null) {
             Text(actionLabel, color = duomuColors.fg3, style = MaterialTheme.typography.labelMedium)
             val down = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 90f else -90f
-            val rotation = when (expand) {
-                null -> 0f
-                true -> -down
-                false -> down
-            }
-            Box(Modifier.rotate(rotation)) { DisclosureChevron() }
+            Box(Modifier.rotate(if (expand) -down else down)) { DisclosureChevron() }
         }
     }
     CompanionDivider()

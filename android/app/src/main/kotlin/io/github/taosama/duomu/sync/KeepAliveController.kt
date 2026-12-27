@@ -151,7 +151,7 @@ internal class KeepAliveController(
                     pendingStart.also { pendingStart = null }
                 }
                 !canAcceptAttemptLocked(attemptToken) -> {
-                    Log.i(TAG, "Ignoring stale keep-alive foreground entry token=$attemptToken activeToken=$activeAttemptToken")
+                    Log.i(SYNC_LOG_TAG, "Ignoring stale keep-alive foreground entry token=$attemptToken activeToken=$activeAttemptToken")
                     return
                 }
                 attemptToken == NO_KEEPALIVE_ATTEMPT_TOKEN -> {
@@ -172,18 +172,10 @@ internal class KeepAliveController(
     fun onForegroundStopped(attemptToken: Long? = null) {
         val pending = synchronized(lock) {
             if (attemptToken != null && activeAttemptToken != attemptToken && pendingStart?.token != attemptToken) {
-                Log.i(TAG, "Ignoring stale keep-alive stop callback token=$attemptToken activeToken=$activeAttemptToken")
+                Log.i(SYNC_LOG_TAG, "Ignoring stale keep-alive stop callback token=$attemptToken activeToken=$activeAttemptToken")
                 return
             }
-            mutableRunning.value = false
-            if (attemptToken == null || activeAttemptToken == attemptToken) {
-                activeAttemptToken = null
-            }
-            if (attemptToken == null || pendingStart?.token == attemptToken) {
-                pendingStart.also { pendingStart = null }
-            } else {
-                null
-            }
+            clearAttemptLocked(attemptToken)
         }
         pending?.result?.complete(false)
     }
@@ -200,23 +192,27 @@ internal class KeepAliveController(
         var suppressServiceSchedule = false
         val pending = synchronized(lock) {
             if (attemptToken != null && !canAcceptAttemptLocked(attemptToken)) {
-                Log.i(TAG, "Ignoring stale keep-alive start failure token=$attemptToken activeToken=$activeAttemptToken")
+                Log.i(SYNC_LOG_TAG, "Ignoring stale keep-alive start failure token=$attemptToken activeToken=$activeAttemptToken")
                 return true
             }
-            mutableRunning.value = false
-            if (attemptToken == null || activeAttemptToken == attemptToken) {
-                activeAttemptToken = null
-            }
-            val current = if (attemptToken == null || pendingStart?.token == attemptToken) {
-                pendingStart.also { pendingStart = null }
-            } else {
-                null
-            }
+            val current = clearAttemptLocked(attemptToken)
             suppressServiceSchedule = current?.ownedByRetryWorker == true
             current
         }
         pending?.result?.complete(false)
         return suppressServiceSchedule
+    }
+
+    private fun clearAttemptLocked(attemptToken: Long?): PendingStart? {
+        mutableRunning.value = false
+        if (attemptToken == null || activeAttemptToken == attemptToken) {
+            activeAttemptToken = null
+        }
+        return if (attemptToken == null || pendingStart?.token == attemptToken) {
+            pendingStart.also { pendingStart = null }
+        } else {
+            null
+        }
     }
 
     private fun stopService() {
@@ -230,7 +226,7 @@ internal class KeepAliveController(
         try {
             stopper(context, Intent(context, SyncKeepAliveService::class.java))
         } catch (error: RuntimeException) {
-            Log.w(TAG, "Could not stop the keep-alive service", error)
+            Log.w(SYNC_LOG_TAG, "Could not stop the keep-alive service", error)
         }
     }
 
@@ -282,17 +278,16 @@ internal class KeepAliveController(
                 if (activeAttemptToken == active.token) activeAttemptToken = null
             }
             active.result.complete(false)
-            Log.w(TAG, "Could not update the keep-alive service", error)
+            Log.w(SYNC_LOG_TAG, "Could not update the keep-alive service", error)
             if (scheduleOnFailure) {
                 runCatching { onStartRejected() }
-                    .onFailure { Log.w(TAG, "Could not schedule keep-alive recovery after rejection", it) }
+                    .onFailure { Log.w(SYNC_LOG_TAG, "Could not schedule keep-alive recovery after rejection", it) }
             }
             StartDispatch.Rejected
         }
     }
 
     private companion object {
-        const val TAG = "DuomuSync"
         const val DEFAULT_SCOPE = "paired"
     }
 }

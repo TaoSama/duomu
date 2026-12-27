@@ -37,7 +37,7 @@ internal class AutoPickCursorStore(context: Context) : AutoPickCursorStorage {
                 seen = seen,
             )
         } catch (error: Exception) {
-            Log.w(TAG, "Could not read the auto-pick cursor; re-initializing", error)
+            Log.w(SYNC_LOG_TAG, "Could not read the auto-pick cursor; re-initializing", error)
             AutoPickCursorState()
         }
     }
@@ -61,7 +61,6 @@ internal class AutoPickCursorStore(context: Context) : AutoPickCursorStorage {
         const val KEY_INITIALIZED = "initialized"
         const val KEY_CURSOR = "cursor"
         const val KEY_SEEN = "seen"
-        const val TAG = "DuomuSync"
     }
 }
 
@@ -84,7 +83,7 @@ internal class AutoPickReceiptSyncer(
         } catch (error: HubHttpException) {
             if (error.status == 404) {
                 unavailableScopes += scope
-                Log.i(TAG, "Hub has no auto-pick receipt feed; skipping until process restart")
+                Log.i(SYNC_LOG_TAG, "Hub has no auto-pick receipt feed; skipping until process restart")
                 emptyList()
             } else {
                 throw error
@@ -120,7 +119,6 @@ internal class AutoPickReceiptSyncer(
     }
 
     private companion object {
-        const val TAG = "DuomuSync"
         const val MAX_PAGES_PER_POLL = 20
     }
 }

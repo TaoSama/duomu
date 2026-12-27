@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.graphics.drawable.Icon
 import io.github.taosama.duomu.R
+import io.github.taosama.duomu.data.CompanionStatusCounts
 import io.github.taosama.duomu.ui.Routes
 
 /** Channel id of the ongoing status notification owned by [SyncKeepAliveService]. */
@@ -201,10 +202,8 @@ internal object KeepAliveNotificationViews {
 }
 
 internal data class BarSignature(
-    val counts: List<Int>,
+    val counts: CompanionStatusCounts,
     val available: Set<CountField>,
-    val online: Int,
-    val totalNodes: Int,
     val offline: Boolean,
     val expandedFallback: Boolean,
     val groupHeadline: String,
@@ -223,10 +222,8 @@ internal data class KeepAliveBarState(
     val scope: String? = null,
 ) {
     fun signature(context: Context): BarSignature = BarSignature(
-        counts = counts.values.run { listOf(pendingConfirm, awaitingReply, inProgress, completedToday) },
+        counts = counts.values,
         available = counts.available,
-        online = counts.values.onlineComputers,
-        totalNodes = counts.values.totalComputers,
         offline = offline,
         expandedFallback = expandedFallback,
         groupHeadline = groupSummary.formatHeadline(restLabel = { context.getString(R.string.ka_group_rest, it) }),

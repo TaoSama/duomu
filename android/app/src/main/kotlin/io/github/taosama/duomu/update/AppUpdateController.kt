@@ -97,21 +97,12 @@ internal class AppUpdateController internal constructor(
                     }
                 }
                 if (downloadGeneration != attemptId) return@launch
-                if (latest == null) {
-                    _state.value = AppUpdateState.UpToDate(installedNow.versionName)
-                    return@launch
+                _state.value = when {
+                    latest == null -> AppUpdateState.UpToDate(installedNow.versionName)
+                    latest.apkAsset == null -> verifyFailed(latest, VerifyFailureReason.MISSING_APK_ASSET)
+                    latest.checksumAsset == null -> verifyFailed(latest, VerifyFailureReason.MISSING_CHECKSUM_ASSET)
+                    else -> AppUpdateState.Available(latest)
                 }
-                if (latest.apkAsset == null) {
-                    _state.value = verifyFailed(latest, VerifyFailureReason.MISSING_APK_ASSET)
-                    return@launch
-                }
-                if (latest.checksumAsset == null) {
-                    _state.value = verifyFailed(latest, VerifyFailureReason.MISSING_CHECKSUM_ASSET)
-                    return@launch
-                }
-                _state.value = AppUpdateState.Available(latest)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
             } catch (error: IOException) {
                 if (downloadGeneration != attemptId) return@launch
                 logInfo("Official release check failed", error)
@@ -145,8 +136,6 @@ internal class AppUpdateController internal constructor(
             val expectedSha256 = try {
                 val checksumText = client.fetchChecksumText(checksumAsset.downloadUrl)
                 parseSha256Sums(checksumText, apkAsset.name)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
             } catch (error: IOException) {
                 if (downloadGeneration != attemptId) return@launch
                 logInfo("Failed to download SHA256SUMS", error)
@@ -219,7 +208,7 @@ internal class AppUpdateController internal constructor(
                 downloadGeneration++
                 activeJob?.cancel()
                 activeJob = null
-                abandonActiveSession()
+                abandonSession()
                 clearPendingSessionState()
                 _state.value = AppUpdateState.Available(current.release)
             }
@@ -236,7 +225,7 @@ internal class AppUpdateController internal constructor(
         when (val current = _state.value) {
             is AppUpdateState.WaitingSystemConfirm -> {
                 if (flushPendingConfirmIfForeground()) return
-                abandonActiveSession()
+                abandonSession()
                 clearPendingSessionState()
                 launchInstallIfPresent(current.release, File(current.verifiedApkPath))
             }
@@ -331,10 +320,7 @@ internal class AppUpdateController internal constructor(
             )
         } else {
             clearCachedApks()
-            _state.value = AppUpdateState.Failed(
-                kind = UpdateFailureKind.INSTALL_REJECTED,
-                release = current.release,
-            )
+            _state.value = installRejected(current.release)
         }
     }
 
@@ -344,10 +330,7 @@ internal class AppUpdateController internal constructor(
         val release = (_state.value as? AppUpdateState.WaitingSystemConfirm)?.release
         clearPendingSessionState()
         clearCachedApks()
-        _state.value = AppUpdateState.Failed(
-            kind = UpdateFailureKind.INSTALL_REJECTED,
-            release = release,
-        )
+        _state.value = installRejected(release)
     }
 
     private fun flushPendingConfirmIfForeground(): Boolean {
@@ -379,9 +362,8 @@ internal class AppUpdateController internal constructor(
         }
     }
 
-    private fun abandonActiveSession() {
-        val id = activeSessionId ?: return
-        if (id != INVALID_INSTALL_SESSION_ID) {
+    private fun abandonSession(id: Int? = activeSessionId) {
+        if (id != null && id != INVALID_INSTALL_SESSION_ID) {
             abandonedSessionIds.add(id)
             installer.abandonSession(id)
         }
@@ -411,10 +393,7 @@ internal class AppUpdateController internal constructor(
             val sessionId = installer.commitInstall(verifiedApk)
             committingSession = false
             if (downloadGeneration != attemptId) {
-                if (sessionId != INVALID_INSTALL_SESSION_ID) {
-                    abandonedSessionIds.add(sessionId)
-                    installer.abandonSession(sessionId)
-                }
+                abandonSession(sessionId)
                 return
             }
             if (_state.value is AppUpdateState.WaitingSystemConfirm) {
@@ -429,10 +408,7 @@ internal class AppUpdateController internal constructor(
             logWarn("Failed to commit PackageInstaller session", error)
             verifiedApk.delete()
             clearPendingSessionState()
-            _state.value = AppUpdateState.Failed(
-                kind = UpdateFailureKind.INSTALL_REJECTED,
-                release = release,
-            )
+            _state.value = installRejected(release)
         }
     }
 
@@ -458,6 +434,9 @@ internal class AppUpdateController internal constructor(
 
 private fun verifyFailed(release: OfficialRelease, reason: VerifyFailureReason) =
     AppUpdateState.Failed(UpdateFailureKind.VERIFY_FAILED, release = release, verifyReason = reason)
+
+private fun installRejected(release: OfficialRelease?) =
+    AppUpdateState.Failed(kind = UpdateFailureKind.INSTALL_REJECTED, release = release)
 
 private fun logInfo(message: String, error: Throwable) {
     runCatching { Log.i(CONTROLLER_TAG, message, error) }

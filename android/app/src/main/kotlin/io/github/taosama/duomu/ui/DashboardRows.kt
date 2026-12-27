@@ -1,5 +1,6 @@
 package io.github.taosama.duomu.ui
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -122,32 +123,26 @@ internal fun DecisionRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            WriteReplyButton(onWrite)
-                            DelegateCollieButton(onDelegate)
+                            DecisionAuxButton(delegated = false, onClick = onWrite)
+                            DecisionAuxButton(delegated = true, onClick = onDelegate)
                         }
                     } else {
-                        if (item.canWriteReply) {
-                            WriteReplyButton(onWrite)
-                        }
-                        if (item.canDelegateToDuomu) {
-                            DelegateCollieButton(onDelegate)
-                        }
+                        if (item.canWriteReply) DecisionAuxButton(delegated = false, onClick = onWrite)
+                        if (item.canDelegateToDuomu) DecisionAuxButton(delegated = true, onClick = onDelegate)
                     }
                 }
             }
-            if (item.autoPick != null) {
-                AutoPickCountdownLine(
-                    item = item,
-                    cancelling = autoPickCancelling || phase != null,
-                    onCancel = onCancelAutoPick,
-                )
-            }
+            AutoPickCountdownLine(
+                item = item,
+                cancelling = autoPickCancelling || phase != null,
+                onCancel = onCancelAutoPick,
+            )
         }
     }
 }
 
 @Composable
-private fun WriteReplyButton(onClick: () -> Unit) {
+private fun DecisionAuxButton(delegated: Boolean, onClick: () -> Unit) {
     val colors = duomuColors
     val dashBorderColor = colors.line2
     Box(
@@ -157,56 +152,40 @@ private fun WriteReplyButton(onClick: () -> Unit) {
             .padding(vertical = 5.dp),
         contentAlignment = Alignment.Center,
     ) {
+        val innerModifier = Modifier.clip(CompanionControlShape).let { base ->
+            if (delegated) base else base.drawBehind {
+                val strokeWidth = 1.dp.toPx()
+                val radius = 8.dp.toPx()
+                drawRoundRect(
+                    color = dashBorderColor,
+                    topLeft = Offset(strokeWidth / 2f, strokeWidth / 2f),
+                    size = Size(size.width - strokeWidth, size.height - strokeWidth),
+                    cornerRadius = CornerRadius(radius, radius),
+                    style = Stroke(
+                        width = strokeWidth,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()), 0f),
+                    ),
+                )
+            }
+        }.padding(horizontal = if (delegated) 8.dp else 12.dp, vertical = 7.dp)
         Row(
-            Modifier.clip(CompanionControlShape)
-                .drawBehind {
-                    val strokeWidth = 1.dp.toPx()
-                    val radius = 8.dp.toPx()
-                    drawRoundRect(
-                        color = dashBorderColor,
-                        topLeft = Offset(strokeWidth / 2f, strokeWidth / 2f),
-                        size = Size(size.width - strokeWidth, size.height - strokeWidth),
-                        cornerRadius = CornerRadius(radius, radius),
-                        style = Stroke(
-                            width = strokeWidth,
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()), 0f),
-                        ),
-                    )
-                }
-                .padding(horizontal = 12.dp, vertical = 7.dp),
+            innerModifier,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            HomeIcon(R.drawable.ic_opt_write, null, 14, color = colors.fg3)
-            Text(
-                stringResource(R.string.home_reply_write),
-                style = MaterialTheme.typography.labelLarge,
-                color = colors.fg3,
+            HomeIcon(
+                if (delegated) R.drawable.ic_delegate_paw else R.drawable.ic_opt_write,
+                null,
+                14,
+                color = if (delegated) colors.fg3.copy(alpha = 0.84f) else colors.fg3,
             )
-        }
-    }
-}
-
-@Composable
-private fun DelegateCollieButton(onClick: () -> Unit) {
-    val colors = duomuColors
-    Box(
-        Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-            .clip(CompanionControlShape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(vertical = 5.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(
-            Modifier.clip(CompanionControlShape)
-                .padding(horizontal = 8.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            HomeIcon(R.drawable.ic_delegate_paw, null, 14, color = colors.fg3.copy(alpha = 0.84f))
             Text(
-                stringResource(R.string.home_delegate_collie),
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Normal),
+                stringResource(if (delegated) R.string.home_delegate_collie else R.string.home_reply_write),
+                style = if (delegated) {
+                    MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Normal)
+                } else {
+                    MaterialTheme.typography.labelLarge
+                },
                 color = colors.fg3,
             )
         }
@@ -327,17 +306,7 @@ internal fun TaskDashboardRow(item: TaskItem, pendingDecision: String?, onRoute:
             verticalArrangement = Arrangement.Center,
         ) {
             RowTitle(item.title)
-            val status = stringResource(
-                when (item.status) {
-                    "wait" -> R.string.companion_task_wait
-                    "work" -> R.string.companion_task_work
-                    "ship" -> R.string.companion_task_ship
-                    "review" -> R.string.companion_task_review
-                    "offline" -> R.string.companion_task_offline
-                    "stalled" -> R.string.companion_task_stalled
-                    else -> R.string.companion_task_idle
-                },
-            )
+            val status = stringResource(item.status.taskStatusLabel())
             val copy = if (item.summary.isBlank()) status
                 else stringResource(R.string.home_working_summary, status, item.summary)
             Text(
@@ -435,3 +404,14 @@ private fun RowTitle(title: String, modifier: Modifier = Modifier) {
 
 private fun Modifier.clickableRoute(route: String?, onRoute: (String) -> Unit): Modifier =
     if (route == null) this else clickable(role = Role.Button) { onRoute(route) }
+
+@StringRes
+internal fun String.taskStatusLabel(widget: Boolean = false): Int = when (this) {
+    "wait" -> if (widget) R.string.mailbox_pending else R.string.companion_task_wait
+    "work" -> if (widget) R.string.mailbox_status_work else R.string.companion_task_work
+    "ship" -> if (widget) R.string.mailbox_status_ship else R.string.companion_task_ship
+    "review" -> if (widget) R.string.mailbox_status_review else R.string.companion_task_review
+    "offline" -> if (widget) R.string.mailbox_computer_offline else R.string.companion_task_offline
+    "stalled" -> if (widget) R.string.mailbox_status_stalled else R.string.companion_task_stalled
+    else -> if (widget) R.string.mailbox_status_idle else R.string.companion_task_idle
+}
