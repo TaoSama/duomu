@@ -592,6 +592,7 @@ for (const tc of [
   { name: "fold-720-light-zh", width: 720, height: 860, theme: "light", lang: "zh", singleCol: false },
   { name: "phone-390-dark-zh", width: 390, height: 844, theme: "dark", lang: "zh", singleCol: true },
   { name: "phone-390-light-en", width: 390, height: 844, theme: "light", lang: "en", singleCol: true },
+  { name: "phone-844x390-landscape-zh", width: 844, height: 390, theme: "dark", lang: "zh", singleCol: false },
 ]) {
   test(`responsive touch layout (${tc.name}) enforces 44x44px hit targets, column adaptation, and zero overflow`, async () => {
     const { context, page, pageErrors } = await openFixturePage({
@@ -692,10 +693,62 @@ for (const tc of [
 
       await diffBtn.click();
       await page.waitForSelector("#fv-body .fv-code.fv-diff", { timeout: 5000 });
-      assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector("#file-view .fv-x")).display), "none", `${tc.name} markdown diff mode hides duplicate .fv-x while #fv-wrap is shown`);
+      assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector("#file-view .fv-x")).display), "none", `${tc.name} markdown diff mode hides duplicate .fv-x`);
       await diffBtn.click();
       await page.waitForSelector("#fv-body .fv-md", { timeout: 5000 });
       assert.notEqual(await page.evaluate(() => getComputedStyle(document.querySelector("#file-view .fv-x")).display), "none", `${tc.name} returning to markdown full view restores .fv-x`);
+
+      // Plain text file (LICENSE) must keep .fv-x visible on initial full view AND after Diff -> full round-trip,
+      // while hiding duplicate .fv-x in Diff mode (where #fv-body.is-code is active).
+      await openSideFile(page, "~/code/shop-api/LICENSE");
+      await page.waitForSelector("#fv-body > pre.fv-pre", { timeout: 5000 });
+      await page.waitForSelector('#fv-diff:not([hidden])[data-dirty="true"]', { timeout: 10000 });
+      const plainInit = await page.evaluate(() => {
+        const body = document.getElementById("fv-body");
+        const closeEl = document.querySelector("#file-view .fv-x");
+        const closeRect = closeEl.getBoundingClientRect();
+        return {
+          isCode: body.classList.contains("is-code"),
+          closeDisp: getComputedStyle(closeEl).display,
+          closeW: closeRect.width,
+          closeH: closeRect.height,
+          docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+        };
+      });
+      assert.equal(plainInit.isCode, false, `${tc.name} plain text initial full view lacks is-code`);
+      assert.notEqual(plainInit.closeDisp, "none", `${tc.name} plain text initial full view keeps .fv-x visible`);
+      assert.ok(plainInit.closeW >= 43.5 && plainInit.closeH >= 43.5, `${tc.name} plain text initial .fv-x keeps >= 44x44 touch target (got ${plainInit.closeW}x${plainInit.closeH})`);
+      assert.ok(plainInit.docOverflow <= 1, `${tc.name} plain text initial full view zero doc overflow`);
+
+      await diffBtn.click();
+      await page.waitForSelector("#fv-body .fv-code.fv-diff", { timeout: 5000 });
+      const plainDiff = await page.evaluate(() => ({
+        isCode: document.getElementById("fv-body").classList.contains("is-code"),
+        closeDisp: getComputedStyle(document.querySelector("#file-view .fv-x")).display,
+        nameW: document.getElementById("fv-name").getBoundingClientRect().width,
+      }));
+      assert.equal(plainDiff.isCode, true, `${tc.name} plain text diff mode sets is-code`);
+      assert.equal(plainDiff.closeDisp, "none", `${tc.name} plain text diff mode hides duplicate .fv-x`);
+      assert.ok(plainDiff.nameW >= 105, `${tc.name} plain text diff mode keeps widened filename width (got ${plainDiff.nameW}px)`);
+
+      await diffBtn.click();
+      await page.waitForSelector("#fv-body > pre.fv-pre", { timeout: 5000 });
+      const plainBack = await page.evaluate(() => {
+        const body = document.getElementById("fv-body");
+        const closeEl = document.querySelector("#file-view .fv-x");
+        const closeRect = closeEl.getBoundingClientRect();
+        return {
+          isCode: body.classList.contains("is-code"),
+          closeDisp: getComputedStyle(closeEl).display,
+          closeW: closeRect.width,
+          closeH: closeRect.height,
+          docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+        };
+      });
+      assert.equal(plainBack.isCode, false, `${tc.name} plain text diff->full removes is-code`);
+      assert.notEqual(plainBack.closeDisp, "none", `${tc.name} plain text diff->full restores .fv-x`);
+      assert.ok(plainBack.closeW >= 43.5 && plainBack.closeH >= 43.5, `${tc.name} plain text diff->full .fv-x keeps >= 44x44 touch target (got ${plainBack.closeW}x${plainBack.closeH})`);
+      assert.ok(plainBack.docOverflow <= 1, `${tc.name} plain text diff->full zero doc overflow`);
 
       assert.deepEqual(pageErrors, [], `${tc.name} zero pageerror`);
     } finally {
