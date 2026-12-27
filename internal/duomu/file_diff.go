@@ -295,11 +295,15 @@ func fileDiffProbeGitCapability(ctx context.Context) fileDiffCapProbeResult {
 	}
 	// Git 2.37 introduced boolean core.fsmonitor=false in fsmonitor-settings.c.
 	// Earlier versions interpret "false" as an external hook command path.
-	if !parseGitVersionAtLeast(string(out), 2, 37) {
+	major, minor, parsed := parseGitVersion(string(out))
+	if !parsed {
+		return fileDiffCapProbeResult{definitive: false, reason: "version_probe_unparseable"}
+	}
+	if major < 2 || (major == 2 && minor < 37) {
 		return fileDiffCapProbeResult{definitive: true, reason: "git_version_unsupported"}
 	}
 	// Git 2.45+ exposes --no-lazy-fetch as a top-level option enforced in-process.
-	_, _, _, flagCode, flagErr := fileDiffGitRawWithStderr(ctx, "", nil, 1024, 0, "--no-lazy-fetch", "--version")
+	_, flagStderr, _, flagCode, flagErr := fileDiffGitRawWithStderr(ctx, "", nil, 1024, fileDiffStderrMax, "--no-lazy-fetch", "--version")
 	if flagErr == nil && flagCode == 0 {
 		return fileDiffCapProbeResult{cap: fileDiffGitCap{supported: true, noLazyFetchFlag: true}, definitive: true}
 	}
@@ -311,6 +315,9 @@ func fileDiffProbeGitCapability(ctx context.Context) fileDiffCapProbeResult {
 	}
 	if flagErr != nil && flagCode == -1 {
 		return fileDiffCapProbeResult{definitive: false, reason: "lazy_fetch_flag_exec"}
+	}
+	if flagCode != 129 && !strings.Contains(strings.ToLower(string(flagStderr)), "unknown option") {
+		return fileDiffCapProbeResult{definitive: false, reason: "lazy_fetch_flag_exit"}
 	}
 	// On patched 2.37-2.44 builds (e.g. distro backports), empirically verify
 	// that GIT_NO_LAZY_FETCH=1 disables promisor lazy fetch in-process before
@@ -355,27 +362,45 @@ func fileDiffProbeEnvNoLazyFetch(ctx context.Context) fileDiffCapProbeResult {
 	if err != nil && code == -1 {
 		return fileDiffCapProbeResult{definitive: false, reason: "env_probe_exec"}
 	}
-	if code != 0 && strings.Contains(strings.ToLower(string(stderr)), "lazy fetching disabled") {
+	lowerStderr := strings.ToLower(string(stderr))
+	if code != 0 && strings.Contains(lowerStderr, "lazy fetching disabled") {
 		return fileDiffCapProbeResult{cap: fileDiffGitCap{supported: true, noLazyFetchFlag: false}, definitive: true}
 	}
-	return fileDiffCapProbeResult{definitive: true, reason: "env_no_lazy_fetch_unsupported"}
+	// Only treat the probe as definitively unsupported when Git demonstrably
+	// attempted a promisor lazy fetch (blocked by protocol.allow=never) or
+	// rejected an unsupported option; other exit codes (e.g. transient EIO /
+	// exit 128) must remain retryable.
+	if code != 0 && (strings.Contains(lowerStderr, "transport 'file' not allowed") ||
+		strings.Contains(lowerStderr, "promisor remote") ||
+		strings.Contains(lowerStderr, "unknown option")) {
+		return fileDiffCapProbeResult{definitive: true, reason: "env_no_lazy_fetch_unsupported"}
+	}
+	return fileDiffCapProbeResult{definitive: false, reason: "env_probe_exit"}
 }
 
-func parseGitVersionAtLeast(out string, minMajor, minMinor int) bool {
+func parseGitVersion(out string) (major, minor int, ok bool) {
 	fields := strings.Fields(out)
 	for _, f := range fields {
 		parts := strings.Split(f, ".")
 		if len(parts) < 2 {
 			continue
 		}
-		major, err1 := strconv.Atoi(parts[0])
-		minor, err2 := strconv.Atoi(parts[1])
+		maj, err1 := strconv.Atoi(parts[0])
+		min, err2 := strconv.Atoi(parts[1])
 		if err1 != nil || err2 != nil {
 			continue
 		}
-		return major > minMajor || (major == minMajor && minor >= minMinor)
+		return maj, min, true
 	}
-	return false
+	return 0, 0, false
+}
+
+func parseGitVersionAtLeast(out string, minMajor, minMinor int) bool {
+	major, minor, ok := parseGitVersion(out)
+	if !ok {
+		return false
+	}
+	return major > minMajor || (major == minMajor && minor >= minMinor)
 }
 
 func (s *Server) initFileDiffPools() {
@@ -1783,14 +1808,18 @@ func fileDiffReadHeadBlob(ctx context.Context, toplevel, oid string) ([]byte, er
 
 func fileDiffGitEnv() []string {
 	base := worktreeGitEnv()
-	env := make([]string, 0, len(base)+4)
+	env := make([]string, 0, len(base)+8)
 	for _, kv := range base {
 		k, _, ok := strings.Cut(kv, "=")
 		if !ok {
 			continue
 		}
 		switch {
-		case k == "GIT_OBJECT_DIRECTORY",
+		case k == "LC_ALL",
+			k == "LANG",
+			k == "LANGUAGE",
+			strings.HasPrefix(k, "LC_"),
+			k == "GIT_OBJECT_DIRECTORY",
 			k == "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 			k == "GIT_REPLACE_REFS",
 			k == "GIT_NO_REPLACE_OBJECTS",
@@ -1818,6 +1847,9 @@ func fileDiffGitEnv() []string {
 		env = append(env, kv)
 	}
 	return append(env,
+		"LC_ALL=C",
+		"LANG=C",
+		"LANGUAGE=C",
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_NO_LAZY_FETCH=1",
 		"GIT_NO_REPLACE_OBJECTS=1",

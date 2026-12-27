@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -680,4 +681,138 @@ func TestLarkRevokeCancelsQueuedScopedDraftImmediately(t *testing.T) {
 			t.Fatalf("unscoped draft = %+v %v, want pending", got, err)
 		}
 	})
+
+	t.Run("worker_stop_ignored_reopen_db_does_not_misclassify_as_auth_revoked", func(t *testing.T) {
+		sp, h, c, _, _ := newScopedFixture(t)
+		authScope := &draftAuthScope{
+			CallerTier:     uint8(callerTierScopedExt),
+			Conv:           c.ID,
+			Thread:         c.thread(),
+			MinTime:        c.LarkPublicOpenedAt,
+			HasPublicEpoch: true,
+			PublicEpoch:    c.LarkPublicEpoch,
+		}
+		d, err := h.queueActionDraft(c.ID, "scoped-worker", "scoped-worker", "请起草回复", nil, authScope, "")
+		if err != nil {
+			t.Fatalf("queueActionDraft: %v", err)
+		}
+		sp.mu.Lock()
+		trig, err := sp.deliveryTriggerLocked(d.triggerID)
+		if err != nil || trig == nil {
+			sp.mu.Unlock()
+			t.Fatalf("deliveryTriggerLocked: %+v %v", trig, err)
+		}
+		// Stopping the targeted worker leaves status=ignored without CancelReason,
+		// while conversation authorization remains valid.
+		if !sp.updateDeliveryLocked([]*Trigger{trig}, nil, func(tr *Trigger) {
+			tr.cancelWorkerDelivery("scoped-worker")
+		}) {
+			sp.mu.Unlock()
+			t.Fatal("failed to persist worker-stopped trigger cancellation")
+		}
+		sp.mu.Unlock()
+
+		reopened := reopenDraftHub(t, sp)
+		reopened.s.ext.advanceActionDrafts(d.CreatedAt.Add(time.Second))
+		got, err := reopened.s.ext.lookupDraft(d.ID)
+		if err != nil || got == nil {
+			t.Fatalf("lookupDraft after reopen: %+v %v", got, err)
+		}
+		if got.Status != "pending" || got.Error == draftAuthCanceled {
+			t.Fatalf("worker-stopped ignored trigger after reopen must not be misclassified as auth revoked: %+v", got)
+		}
+
+		// Once draftTimeout elapses it expires normally rather than claiming auth revocation.
+		reopened.s.ext.advanceActionDrafts(d.CreatedAt.Add(draftTimeout + time.Second))
+		expired, err := reopened.s.ext.lookupDraft(d.ID)
+		if err != nil || expired == nil || expired.Status != "error" || expired.Error != draftExpired {
+			t.Fatalf("worker-stopped draft after timeout = %+v %v, want error=%q", expired, err, draftExpired)
+		}
+	})
+
+	t.Run("real_revoke_reopen_db_settles_as_auth_canceled", func(t *testing.T) {
+		sp, _, c, d, trig := newScopedFixture(t)
+		revokePublic(t, sp, c.ID)
+
+		// Persist cancelLarkDeliveryLocked without completeDraft (simulating crash before settlement).
+		sp.mu.Lock()
+		canceledID := sp.cancelLarkDeliveryLocked(trig)
+		sp.mu.Unlock()
+		if canceledID != d.ID {
+			t.Fatalf("cancelLarkDeliveryLocked returned %q, want %q", canceledID, d.ID)
+		}
+
+		reopened := reopenDraftHub(t, sp)
+		reopened.s.ext.advanceActionDrafts(d.CreatedAt.Add(time.Second))
+		assertAuthCanceled(t, reopened, reopened.s.ext, d.ID, trig.ID)
+	})
+}
+
+func TestLarkDraftTriggerRevokedConcurrentRace(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	m := &ExtManifest{ID: larkxID}
+	c, _, err := h.fileIncoming(m, incomingMsg{Chat: "race-draft", ChatKind: chatGroup, ID: "seed", At: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, "/api/inbox/conv", strings.NewReader(`{"id":"`+c.ID+`","on":true,"anyone":true}`))
+	sp.s.inboxSetConv(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("enable public access: %d %s", w.Code, w.Body)
+	}
+	updated, ok := h.store.conv(c.ID)
+	if !ok {
+		t.Fatal("missing conv")
+	}
+	authScope := &draftAuthScope{
+		CallerTier:     uint8(callerTierScopedExt),
+		Conv:           updated.ID,
+		Thread:         updated.thread(),
+		MinTime:        updated.LarkPublicOpenedAt,
+		HasPublicEpoch: true,
+		PublicEpoch:    updated.LarkPublicEpoch,
+	}
+	d, err := h.queueActionDraft(updated.ID, "Duomu", routerName, "并发检查草稿", nil, authScope, "")
+	if err != nil {
+		t.Fatalf("queueActionDraft: %v", err)
+	}
+	sp.mu.Lock()
+	trig, err := sp.deliveryTriggerLocked(d.triggerID)
+	sp.mu.Unlock()
+	if err != nil || trig == nil {
+		t.Fatalf("deliveryTriggerLocked: %+v %v", trig, err)
+	}
+
+	const iters = 150
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iters; i++ {
+			if _, err := h.draftTriggerRevoked(trig.ID); err != nil {
+				t.Errorf("draftTriggerRevoked: %v", err)
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iters; i++ {
+			sp.mu.Lock()
+			if i%2 == 0 {
+				sp.updateDeliveryLocked([]*Trigger{trig}, nil, func(tr *Trigger) {
+					tr.Status = "queued"
+					tr.Deliveries = map[string]deliveryAttempt{routerName: {Pane: "pane-race"}}
+				})
+			} else {
+				sp.updateDeliveryLocked([]*Trigger{trig}, nil, func(tr *Trigger) {
+					tr.Status = "queued"
+					tr.Deliveries = nil
+				})
+			}
+			sp.mu.Unlock()
+		}
+	}()
+	wg.Wait()
 }

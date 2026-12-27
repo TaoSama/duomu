@@ -46,6 +46,8 @@ type Trigger struct {
 	At         time.Time `json:"at"`
 	Action     string    `json:"action"` // respond | candidate | ignore (fast-path decision)
 	Status     string    `json:"status"` // queued | delivered | ignored | failed | held
+	// CancelReason records why a queued trigger was durably ignored (e.g. "access-revoked").
+	CancelReason string `json:"cancel_reason,omitempty"`
 	Targets    []string  `json:"targets,omitempty"`
 	// Deliveries records each target whose prompt may already be in its terminal.
 	Deliveries map[string]deliveryAttempt `json:"deliveries,omitempty"`

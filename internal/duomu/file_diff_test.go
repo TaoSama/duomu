@@ -2284,3 +2284,235 @@ func TestFileDiffLargeUnmergedSubtreeAndMergedConfig(t *testing.T) {
 		t.Fatalf("normal merged config skips must not emit warnings, got %v", got)
 	}
 }
+
+func TestFileDiffGitCapProbeTransientExit128AndDefinitiveUnsupported(t *testing.T) {
+	installFakeGit := func(t *testing.T, script string) string {
+		t.Helper()
+		binDir := t.TempDir()
+		gitPath := filepath.Join(binDir, "git")
+		if err := os.WriteFile(gitPath, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		fileDiffResetGitCapCache()
+		t.Cleanup(fileDiffResetGitCapCache)
+		return binDir
+	}
+
+	t.Run("env_probe_eio_exit_128_retries_and_recovers", func(t *testing.T) {
+		logs, _, _ := captureFileDiffWarnings(t)
+		marker := filepath.Join(t.TempDir(), "catfile-attempt")
+		installFakeGit(t, fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  "--version")
+    echo "git version 2.39.5"
+    exit 0
+    ;;
+  "--no-lazy-fetch --version")
+    echo "unknown option: --no-lazy-fetch" >&2
+    exit 129
+    ;;
+  *"cat-file"*)
+    if [ ! -f %q ]; then
+      touch %q
+      echo "fatal: unable to read object: Input/output error" >&2
+      exit 128
+    fi
+    echo "warning: lazy fetching disabled; some objects may not be available" >&2
+    echo "fatal: git cat-file: could not get object info" >&2
+    exit 128
+    ;;
+esac
+exit 128
+`, marker, marker))
+
+		if _, ok := fileDiffCheckGitCapability(context.Background()); ok {
+			t.Fatal("transient EIO exit 128 must return ok=false on first attempt")
+		}
+		fileDiffGitCapMu.Lock()
+		doneAfterEIO := fileDiffGitCapDone
+		fileDiffGitCapMu.Unlock()
+		if doneAfterEIO {
+			t.Fatal("transient EIO exit 128 must not permanently cache fileDiffGitCapDone=true")
+		}
+		gotLogs := logs()
+		if len(gotLogs) != 1 || !strings.Contains(gotLogs[0], "reason=env_probe_exit") || !strings.Contains(gotLogs[0], "definitive=false") {
+			t.Fatalf("expected non-definitive env_probe_exit warning, got %v", gotLogs)
+		}
+
+		// Next request retries and succeeds once transient EIO clears.
+		capInfo, ok := fileDiffCheckGitCapability(context.Background())
+		if !ok || !capInfo.supported || capInfo.noLazyFetchFlag {
+			t.Fatalf("retry after transient EIO = %+v ok=%v, want supported=true noLazyFetchFlag=false", capInfo, ok)
+		}
+		fileDiffGitCapMu.Lock()
+		doneAfterRecovery := fileDiffGitCapDone
+		fileDiffGitCapMu.Unlock()
+		if !doneAfterRecovery {
+			t.Fatal("recovered capability probe must cache fileDiffGitCapDone=true")
+		}
+	})
+
+	t.Run("flag_probe_eio_exit_128_retries_and_recovers", func(t *testing.T) {
+		logs, _, _ := captureFileDiffWarnings(t)
+		marker := filepath.Join(t.TempDir(), "flag-attempt")
+		installFakeGit(t, fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  "--version")
+    echo "git version 2.45.0"
+    exit 0
+    ;;
+  "--no-lazy-fetch --version")
+    if [ ! -f %q ]; then
+      touch %q
+      echo "fatal: Input/output error" >&2
+      exit 128
+    fi
+    echo "git version 2.45.0"
+    exit 0
+    ;;
+esac
+exit 128
+`, marker, marker))
+
+		if _, ok := fileDiffCheckGitCapability(context.Background()); ok {
+			t.Fatal("transient flag probe exit 128 must return ok=false on first attempt")
+		}
+		fileDiffGitCapMu.Lock()
+		doneAfterEIO := fileDiffGitCapDone
+		fileDiffGitCapMu.Unlock()
+		if doneAfterEIO {
+			t.Fatal("transient flag probe exit 128 must not permanently cache fileDiffGitCapDone=true")
+		}
+		gotLogs := logs()
+		if len(gotLogs) != 1 || !strings.Contains(gotLogs[0], "reason=lazy_fetch_flag_exit") || !strings.Contains(gotLogs[0], "definitive=false") {
+			t.Fatalf("expected non-definitive lazy_fetch_flag_exit warning, got %v", gotLogs)
+		}
+
+		capInfo, ok := fileDiffCheckGitCapability(context.Background())
+		if !ok || !capInfo.supported || !capInfo.noLazyFetchFlag {
+			t.Fatalf("retry after flag EIO = %+v ok=%v, want supported=true noLazyFetchFlag=true", capInfo, ok)
+		}
+	})
+
+	t.Run("unpatched_env_probe_transport_not_allowed_is_definitive", func(t *testing.T) {
+		logs, _, _ := captureFileDiffWarnings(t)
+		counter := filepath.Join(t.TempDir(), "calls")
+		installFakeGit(t, fmt.Sprintf(`#!/bin/sh
+echo x >> %q
+case "$*" in
+  "--version")
+    echo "git version 2.39.5"
+    exit 0
+    ;;
+  "--no-lazy-fetch --version")
+    echo "unknown option: --no-lazy-fetch" >&2
+    exit 129
+    ;;
+  *"cat-file"*)
+    echo "fatal: transport 'file' not allowed" >&2
+    echo "fatal: git cat-file: could not get object info" >&2
+    exit 128
+    ;;
+esac
+exit 128
+`, counter))
+
+		if _, ok := fileDiffCheckGitCapability(context.Background()); ok {
+			t.Fatal("unpatched git without GIT_NO_LAZY_FETCH support must return ok=false")
+		}
+		fileDiffGitCapMu.Lock()
+		done := fileDiffGitCapDone
+		fileDiffGitCapMu.Unlock()
+		if !done {
+			t.Fatal("definitive transport-not-allowed probe must cache fileDiffGitCapDone=true")
+		}
+		firstCount, err := os.ReadFile(counter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := fileDiffCheckGitCapability(context.Background()); ok {
+			t.Fatal("cached unsupported probe must stay ok=false")
+		}
+		secondCount, err := os.ReadFile(counter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(secondCount) != len(firstCount) {
+			t.Fatalf("definitive unsupported probe must not re-invoke git (%d -> %d)", len(firstCount), len(secondCount))
+		}
+		gotLogs := logs()
+		if len(gotLogs) != 1 || !strings.Contains(gotLogs[0], "reason=env_no_lazy_fetch_unsupported") || !strings.Contains(gotLogs[0], "definitive=true") {
+			t.Fatalf("expected definitive env_no_lazy_fetch_unsupported warning, got %v", gotLogs)
+		}
+	})
+
+	t.Run("old_git_version_is_definitive", func(t *testing.T) {
+		logs, _, _ := captureFileDiffWarnings(t)
+		installFakeGit(t, `#!/bin/sh
+echo "git version 2.34.1"
+exit 0
+`)
+		if _, ok := fileDiffCheckGitCapability(context.Background()); ok {
+			t.Fatal("git 2.34.1 must return ok=false")
+		}
+		fileDiffGitCapMu.Lock()
+		done := fileDiffGitCapDone
+		fileDiffGitCapMu.Unlock()
+		if !done {
+			t.Fatal("git < 2.37 must cache fileDiffGitCapDone=true")
+		}
+		gotLogs := logs()
+		if len(gotLogs) != 1 || !strings.Contains(gotLogs[0], "reason=git_version_unsupported") || !strings.Contains(gotLogs[0], "definitive=true") {
+			t.Fatalf("expected definitive git_version_unsupported warning, got %v", gotLogs)
+		}
+	})
+}
+
+func TestFileDiffLocalizedGitLocaleForcedToC(t *testing.T) {
+	t.Setenv("LC_ALL", "zh_CN.UTF-8")
+	t.Setenv("LANG", "zh_CN.UTF-8")
+	t.Setenv("LANGUAGE", "zh_CN:zh")
+	t.Setenv("LC_MESSAGES", "zh_CN.UTF-8")
+
+	fileDiffResetGitCapCache()
+	t.Cleanup(fileDiffResetGitCapCache)
+	logs, _, _ := captureFileDiffWarnings(t)
+
+	if _, ok := fileDiffCheckGitCapability(context.Background()); !ok {
+		t.Fatal("git capability probe must succeed under localized host env")
+	}
+
+	home := t.TempDir()
+	s := &Server{home: home}
+
+	// Non-repo file under localized locale must return not_repo with ZERO warning logs.
+	outside := filepath.Join(home, "outside-note.txt")
+	writeDiffTestFile(t, outside, []byte("plain text\n"))
+	if res := callFileDiff(t, s, outside); res.Status != "not_repo" {
+		t.Fatalf("outside repo under zh_CN locale = %+v, want not_repo", res)
+	}
+	if got := logs(); len(got) != 0 {
+		t.Fatalf("non-repo file under zh_CN locale must not emit warning logs, got %v", got)
+	}
+
+	// UTF-8 repo and file paths must continue to diff cleanly under LC_ALL=C.
+	repo := filepath.Join(home, "中文仓")
+	if err := os.MkdirAll(filepath.Join(repo, "中文目录"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initTestRepo(t, repo)
+	utf8File := filepath.Join(repo, "中文目录", "测试文件.txt")
+	writeDiffTestFile(t, utf8File, []byte("第一行\n"))
+	runDiffTestGit(t, repo, "add", ".")
+	runDiffTestGit(t, repo, "commit", "-qm", "init utf8")
+	writeDiffTestFile(t, utf8File, []byte("第一行\n第二行\n"))
+
+	res := callFileDiff(t, s, utf8File)
+	if res.Status != "modified" || res.RelPath != "中文目录/测试文件.txt" || res.Added != 1 || res.Removed != 0 {
+		t.Fatalf("utf8 file diff under LC_ALL=C = %+v", res)
+	}
+	if got := logs(); len(got) != 0 {
+		t.Fatalf("utf8 file diff must not emit warning logs, got %v", got)
+	}
+}

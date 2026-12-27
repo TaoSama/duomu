@@ -452,6 +452,7 @@ func (sp *Super) updateDeliveryStateWithRowsLocked(list []*Trigger, notice *Entr
 	}
 	for i, t := range list {
 		t.Deliveries, t.Targets, t.Status, t.Receipt = updated[i].Deliveries, updated[i].Targets, updated[i].Status, updated[i].Receipt
+		t.CancelReason = updated[i].CancelReason
 		t.FirstDeliveryAttemptAt = updated[i].FirstDeliveryAttemptAt
 		t.RetryCount, t.RetryAt, t.RetryHoldUntil = updated[i].RetryCount, updated[i].RetryAt, updated[i].RetryHoldUntil
 		t.HoldForHuman = updated[i].HoldForHuman

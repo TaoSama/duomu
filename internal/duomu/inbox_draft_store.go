@@ -173,12 +173,12 @@ func (h *extHost) draftTriggerRevoked(triggerID string) (bool, error) {
 		return false, nil
 	}
 	h.sp.mu.Lock()
+	defer h.sp.mu.Unlock()
 	t, err := h.sp.deliveryTriggerLocked(triggerID)
-	h.sp.mu.Unlock()
 	if err != nil || t == nil {
 		return false, err
 	}
-	return t.scopedDraft() && t.Status == "ignored" && len(t.Deliveries) == 0, nil
+	return t.scopedDraft() && t.Status == "ignored" && t.CancelReason == larkCancelReasonAccessRevoked && len(t.Deliveries) == 0, nil
 }
 
 // invalidateDrafts drops in-memory drafts that a committed thread deletion
