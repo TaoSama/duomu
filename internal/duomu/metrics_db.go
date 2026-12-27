@@ -468,12 +468,12 @@ func (m *metricsDB) WriteBatch(ctx context.Context, batches []metricsMachineBatc
 			txSum, txCnt := floatStat(s.TX)
 			if _, err := sampleStmt.ExecContext(ctx,
 				b.MachineID, s.T, metricsRawStep,
-				nullableFloat(s.CPU), nullableFloat(s.Load),
+				s.CPU, s.Load,
 				int64(s.MemUsed), int64(s.MemTotal),
-				nullableFloat(s.RX), nullableFloat(s.TX),
+				s.RX, s.TX,
 				int64(s.DiskUsed), int64(s.DiskTotal),
-				cpuSum, cpuCnt, nullableFloat(s.CPU),
-				loadSum, loadCnt, nullableFloat(s.Load),
+				cpuSum, cpuCnt, s.CPU,
+				loadSum, loadCnt, s.Load,
 				float64(s.MemUsed), int64(s.MemUsed),
 				rxSum, rxCnt, txSum, txCnt, float64(s.DiskUsed),
 				s.T, s.T, float64(s.T),
@@ -484,7 +484,7 @@ func (m *metricsDB) WriteBatch(ctx context.Context, batches []metricsMachineBatc
 				procsJSON, _ := json.Marshal(s.TopMem)
 				if _, err := bbStmt.ExecContext(ctx,
 					b.MachineID, s.T, int64(s.MemUsed), int64(s.MemTotal),
-					nullableFloat(s.CPU), nullableFloat(s.Load), string(procsJSON),
+					s.CPU, s.Load, string(procsJSON),
 				); err != nil {
 					return err
 				}
@@ -563,28 +563,9 @@ func (t *metricsDeleteTx) Rollback() error {
 	return closeErr
 }
 
-func (m *metricsDB) DeleteMachine(ctx context.Context, machineID string) error {
-	tx, err := m.beginDeleteMachine(ctx, machineID)
-	if err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	return nil
-}
-
 func floatStat(p *float64) (float64, int) {
 	if p == nil {
 		return 0, 0
 	}
 	return *p, 1
-}
-
-func nullableFloat(p *float64) any {
-	if p == nil {
-		return nil
-	}
-	return *p
 }

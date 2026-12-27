@@ -280,19 +280,6 @@ func subProviderGroupTitle(provider string) string {
 	}
 }
 
-func subProviderRowName(provider string) string {
-	switch strings.ToLower(provider) {
-	case "claude":
-		return "Claude"
-	case "codex":
-		return "Codex"
-	case "antigravity":
-		return "Antigravity"
-	default:
-		return subProviderLabel(provider, "")
-	}
-}
-
 func subProviderIconKey(provider string) string {
 	switch strings.ToLower(provider) {
 	case "claude":

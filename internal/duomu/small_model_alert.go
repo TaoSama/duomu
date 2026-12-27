@@ -205,24 +205,7 @@ func isSmallModelCapabilityError(err error) bool {
 	low := strings.ToLower(err.Error())
 
 	for _, phrase := range []string{
-		"does not support image",
-		"doesn't support image",
-		"not support image",
-		"images are not supported",
-		"image input is not supported",
-		"image inputs are not supported",
-		"unsupported image",
 		"not a vision model",
-		"does not support vision",
-		"doesn't support vision",
-		"vision is not supported",
-		"vision not supported",
-		"does not support multimodal",
-		"multimodal is not supported",
-		"does not support audio",
-		"audio input is not supported",
-		"does not support video",
-		"video input is not supported",
 		"does not support file",
 		"does not support pdf",
 		"does not support tool",
@@ -262,7 +245,6 @@ func isSmallModelCapabilityError(err error) bool {
 
 	hasUnsupported := strings.Contains(low, "not support") ||
 		strings.Contains(low, "unsupported") ||
-		strings.Contains(low, "does not support") ||
 		strings.Contains(low, "doesn't support") ||
 		strings.Contains(low, "不支持") ||
 		strings.Contains(low, "仅支持")
@@ -270,7 +252,7 @@ func isSmallModelCapabilityError(err error) bool {
 		return false
 	}
 	for _, capTerm := range []string{
-		"image_url", "input_image", "image_input", "image content", "image",
+		"image",
 		"vision", "multimodal", "multi-modal",
 		"audio", "video",
 		"response_format", "json_schema", "structured output", "reasoning_effort",

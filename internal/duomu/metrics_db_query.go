@@ -278,21 +278,12 @@ func (m *metricsDB) QueryBlackbox(ctx context.Context, machineID string, from, t
 	for rows.Next() {
 		var b metricsBlackbox
 		var memUsed, memTotal int64
-		var cpu, load sql.NullFloat64
 		var procsJSON string
-		if err := rows.Scan(&b.T, &memUsed, &memTotal, &cpu, &load, &procsJSON); err != nil {
+		if err := rows.Scan(&b.T, &memUsed, &memTotal, &b.CPU, &b.Load, &procsJSON); err != nil {
 			return nil, err
 		}
 		b.MemUsed = uint64(max(0, memUsed))
 		b.MemTotal = uint64(max(0, memTotal))
-		if cpu.Valid {
-			v := cpu.Float64
-			b.CPU = &v
-		}
-		if load.Valid {
-			v := load.Float64
-			b.Load = &v
-		}
 		_ = json.Unmarshal([]byte(procsJSON), &b.Procs)
 		if b.Procs == nil {
 			b.Procs = []sysProc{}
@@ -333,40 +324,19 @@ func (m *metricsDB) BlackboxCounts(ctx context.Context, since int64) (map[string
 
 func scanMetricsSeriesPoint(rows *sql.Rows, includeMax bool) (metricsPoint, error) {
 	var p metricsPoint
-	var cpu, load, rx, tx, cpuMax, loadMax sql.NullFloat64
+	var cpuMax, loadMax *float64
 	var memUsed, memTotal, diskUsed, diskTotal, memMax int64
-	if err := rows.Scan(&p.T, &cpu, &load, &memUsed, &memTotal, &rx, &tx, &diskUsed, &diskTotal, &cpuMax, &loadMax, &memMax); err != nil {
-		return p, err
-	}
-	if cpu.Valid {
-		v := cpu.Float64
-		p.CPU = &v
-	}
-	if load.Valid {
-		v := load.Float64
-		p.Load = &v
-	}
-	if rx.Valid {
-		v := rx.Float64
-		p.RX = &v
-	}
-	if tx.Valid {
-		v := tx.Float64
-		p.TX = &v
+	if err := rows.Scan(&p.T, &p.CPU, &p.Load, &memUsed, &memTotal, &p.RX, &p.TX,
+		&diskUsed, &diskTotal, &cpuMax, &loadMax, &memMax); err != nil {
+		return metricsPoint{T: p.T}, err
 	}
 	p.MemUsed = uint64(max(0, memUsed))
 	p.MemTotal = uint64(max(0, memTotal))
 	p.DiskUsed = uint64(max(0, diskUsed))
 	p.DiskTotal = uint64(max(0, diskTotal))
 	if includeMax {
-		if cpuMax.Valid {
-			v := cpuMax.Float64
-			p.CPUMax = &v
-		}
-		if loadMax.Valid {
-			v := loadMax.Float64
-			p.LoadMax = &v
-		}
+		p.CPUMax = cpuMax
+		p.LoadMax = loadMax
 		p.MemMax = uint64(max(0, memMax))
 	}
 	return p, nil
@@ -374,26 +344,10 @@ func scanMetricsSeriesPoint(rows *sql.Rows, includeMax bool) (metricsPoint, erro
 
 func scanMetricsPointWithID(rows *sql.Rows, id *string) (metricsPoint, error) {
 	var p metricsPoint
-	var cpu, load, rx, tx sql.NullFloat64
 	var memUsed, memTotal, diskUsed, diskTotal int64
-	if err := rows.Scan(id, &p.T, &cpu, &load, &memUsed, &memTotal, &rx, &tx, &diskUsed, &diskTotal); err != nil {
-		return p, err
-	}
-	if cpu.Valid {
-		v := cpu.Float64
-		p.CPU = &v
-	}
-	if load.Valid {
-		v := load.Float64
-		p.Load = &v
-	}
-	if rx.Valid {
-		v := rx.Float64
-		p.RX = &v
-	}
-	if tx.Valid {
-		v := tx.Float64
-		p.TX = &v
+	if err := rows.Scan(id, &p.T, &p.CPU, &p.Load, &memUsed, &memTotal, &p.RX, &p.TX,
+		&diskUsed, &diskTotal); err != nil {
+		return metricsPoint{T: p.T}, err
 	}
 	p.MemUsed = uint64(max(0, memUsed))
 	p.MemTotal = uint64(max(0, memTotal))

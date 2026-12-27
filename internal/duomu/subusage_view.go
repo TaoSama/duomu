@@ -15,9 +15,6 @@ const (
 // deduplication by (provider, account_hash).
 type aggSubAccount struct {
 	Provider    string
-	AccountHash string
-	Machines    []string
-	Email       string
 	Tier        string // canonical weight key: Ultra | Max | Pro | Free
 	TierDisplay string // e.g. Max 20x ($200), Pro 20x, G1 Ultra Lite
 	Status      string // ok | limited | expired | error
@@ -56,10 +53,8 @@ type subPoolSummary struct {
 	Available       int
 	Total           int
 	SingleTier      string // populated when Total == 1
-	SingleMachines  []string
 	Windows         []subPoolWindow
 	CreditLeft      float64 // summed open-ended credit balance (e.g. Codex credits)
-	CreditUnit      string
 	NextAvailableAt *time.Time
 	SingleStatus    string // ok | limited | expired | error when Total == 1
 	Stale           bool
@@ -69,18 +64,10 @@ type subPoolSummary struct {
 }
 
 func aggregateSubSnapshotAccounts(snap subUsageSnapshot, dedupe bool, now time.Time) []aggSubAccount {
-	return aggregateSubAccountsWithCached(snap.Machines, snap.CachedAccounts, dedupe, now)
-}
-
-func aggregateSubAccounts(nodes []subUsageMachineNode, dedupe bool, now time.Time) []aggSubAccount {
-	return aggregateSubAccountsWithCached(nodes, nil, dedupe, now)
-}
-
-func aggregateSubAccountsWithCached(nodes []subUsageMachineNode, cached []subUsageAccount, dedupe bool, now time.Time) []aggSubAccount {
 	var out []aggSubAccount
 	byKey := map[string]int{}
 
-	ingest := func(machineID, mName string, a subUsageAccount) {
+	ingest := func(machineID string, a subUsageAccount) {
 		prov := strings.ToLower(strings.TrimSpace(a.Provider))
 		if prov == "" {
 			return
@@ -89,8 +76,6 @@ func aggregateSubAccountsWithCached(nodes []subUsageMachineNode, cached []subUsa
 
 		cand := aggSubAccount{
 			Provider:    prov,
-			AccountHash: a.AccountHash,
-			Email:       strings.TrimSpace(a.Email),
 			Tier:        resolveSubTier(prov, a.Plan, a.PlanRaw, a.PlanDisplay),
 			TierDisplay: formatSubPlanDisplay(prov, a.Plan, a.PlanRaw, a.PlanDisplay),
 			Status:      normalizeSubStatus(a.Status),
@@ -98,9 +83,6 @@ func aggregateSubAccountsWithCached(nodes []subUsageMachineNode, cached []subUsa
 			Stale:       a.Stale,
 			Windows:     parseSubWindows(a.Windows, a.Stale),
 			Credit:      a.Credit,
-		}
-		if mName != "" {
-			cand.Machines = []string{mName}
 		}
 		if t, ok := parseSubTime(a.CachedAt); ok {
 			cand.CachedAt = t
@@ -111,29 +93,16 @@ func aggregateSubAccountsWithCached(nodes []subUsageMachineNode, cached []subUsa
 
 		if idx, exists := byKey[key]; exists {
 			existing := &out[idx]
-			if mName != "" {
-				existing.Machines = appendUniqueSorted(existing.Machines, mName)
-			}
-			if existing.Email == "" && cand.Email != "" {
-				existing.Email = cand.Email
-			}
 			if existing.TierDisplay == "" && cand.TierDisplay != "" {
 				existing.TierDisplay = cand.TierDisplay
 				existing.Tier = cand.Tier
 			}
 			if shouldPreferSubReading(cand, *existing, now) {
-				machines := existing.Machines
-				email := existing.Email
-				if cand.Email != "" {
-					email = cand.Email
-				}
 				tier, tierDisp := existing.Tier, existing.TierDisplay
 				if cand.TierDisplay != "" {
 					tier, tierDisp = cand.Tier, cand.TierDisplay
 				}
 				*existing = cand
-				existing.Machines = machines
-				existing.Email = email
 				existing.Tier = tier
 				existing.TierDisplay = tierDisp
 			}
@@ -143,14 +112,13 @@ func aggregateSubAccountsWithCached(nodes []subUsageMachineNode, cached []subUsa
 		out = append(out, cand)
 	}
 
-	for _, n := range nodes {
-		mName := subMachineDisplayName(n)
+	for _, n := range snap.Machines {
 		for _, a := range n.Report.Accounts {
-			ingest(n.ID, mName, a)
+			ingest(n.ID, a)
 		}
 	}
-	for i, a := range cached {
-		ingest(fmt.Sprintf("cached:%d", i), "", a)
+	for i, a := range snap.CachedAccounts {
+		ingest(fmt.Sprintf("cached:%d", i), a)
 	}
 	return out
 }
@@ -164,17 +132,6 @@ func subMachineDisplayName(n subUsageMachineNode) string {
 		return n.ID
 	}
 	return mName
-}
-
-func appendUniqueSorted(list []string, v string) []string {
-	for _, x := range list {
-		if x == v {
-			return list
-		}
-	}
-	list = append(list, v)
-	sort.Slice(list, func(i, j int) bool { return strings.ToLower(list[i]) < strings.ToLower(list[j]) })
-	return list
 }
 
 func normalizeSubStatus(s string) string {
@@ -284,7 +241,6 @@ func summarizeSubPools(accounts []aggSubAccount, model string, now time.Time, in
 		staleNote := ""
 
 		var creditLeft float64
-		var creditUnit string
 		for _, a := range members {
 			avail := subAccountAvailable(a, now)
 			if avail {
@@ -301,9 +257,6 @@ func summarizeSubPools(accounts []aggSubAccount, model string, now time.Time, in
 			}
 			if a.Credit != nil && a.Credit.Left > 0 && a.Credit.Limit <= 0 {
 				creditLeft += a.Credit.Left
-				if creditUnit == "" && a.Credit.Unit != "" {
-					creditUnit = a.Credit.Unit
-				}
 			}
 		}
 
@@ -459,7 +412,6 @@ func summarizeSubPools(accounts []aggSubAccount, model string, now time.Time, in
 			Total:           len(members),
 			Windows:         wins,
 			CreditLeft:      creditLeft,
-			CreditUnit:      creditUnit,
 			NextAvailableAt: nextAvail,
 			Stale:           poolStale,
 			StaleNote:       staleNote,
@@ -468,7 +420,6 @@ func summarizeSubPools(accounts []aggSubAccount, model string, now time.Time, in
 		}
 		if len(members) == 1 {
 			ps.SingleTier = members[0].TierDisplay
-			ps.SingleMachines = members[0].Machines
 			ps.SingleStatus = members[0].Status
 		}
 		pools = append(pools, ps)

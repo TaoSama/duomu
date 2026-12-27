@@ -70,11 +70,6 @@ type claudeResolvedLocal struct {
 	fromKeychain bool
 }
 
-func (c *subUsageCollector) resolveClaudeLocal(ctx context.Context, now time.Time) (claudeResolvedLocal, bool) {
-	loc, st := c.resolveClaudeLocalStatus(ctx, now)
-	return loc, st == credOK
-}
-
 func (c *subUsageCollector) resolveClaudeLocalStatus(ctx context.Context, now time.Time) (claudeResolvedLocal, subUsageCredState) {
 	creds, fromKC, st := c.readClaudeLocalCredsStatus(ctx)
 	if st != credOK || creds.ClaudeAiOauth == nil || strings.TrimSpace(creds.ClaudeAiOauth.AccessToken) == "" {
@@ -117,11 +112,6 @@ func (c *subUsageCollector) resolveClaudeLocalStatus(ctx context.Context, now ti
 	}, credOK
 }
 
-func (c *subUsageCollector) inventoryClaude(ctx context.Context, now time.Time) *subUsageInventoryItem {
-	it, _ := c.inventoryClaudeWithStatus(ctx, now)
-	return it
-}
-
 func (c *subUsageCollector) inventoryClaudeWithStatus(ctx context.Context, now time.Time) (*subUsageInventoryItem, subUsageCredState) {
 	loc, st := c.resolveClaudeLocalStatus(ctx, now)
 	if st != credOK {
@@ -145,8 +135,8 @@ func (c *subUsageCollector) inventoryClaudeWithStatus(ctx context.Context, now t
 }
 
 func (c *subUsageCollector) probeClaude(ctx context.Context, now time.Time, expectedHash string) subUsageProbeResult {
-	loc, ok := c.resolveClaudeLocal(ctx, now)
-	if !ok {
+	loc, st := c.resolveClaudeLocalStatus(ctx, now)
+	if st != credOK {
 		return subUsageProbeResult{}
 	}
 	if expectedHash != "" && loc.accountHash != "" && !strings.EqualFold(expectedHash, loc.accountHash) {
@@ -259,11 +249,6 @@ func (c *subUsageCollector) claudeUserAgent() string {
 		}
 	}
 	return defaultClaudeUA
-}
-
-func (c *subUsageCollector) readClaudeLocalCreds(ctx context.Context) (claudeLocalCreds, bool, bool) {
-	creds, fromKC, st := c.readClaudeLocalCredsStatus(ctx)
-	return creds, fromKC, st == credOK
 }
 
 func (c *subUsageCollector) readClaudeLocalCredsStatus(ctx context.Context) (claudeLocalCreds, bool, subUsageCredState) {

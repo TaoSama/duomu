@@ -15,8 +15,7 @@ func buildSubUsageHeaderStatus(snap subUsageSnapshot, cfg subUsageConfig, model 
 
 func buildSubUsageHeaderStatusWithPace(snap subUsageSnapshot, cfg subUsageConfig, model string, now time.Time, pace *usagePace) extproto.HeaderStatus {
 	hs := extproto.HeaderStatus{
-		Title:     "订阅用量",
-		UpdatedAt: snap.CollectedAt.UTC().Format(time.RFC3339),
+		Title: "订阅用量",
 	}
 	accounts := aggregateSubSnapshotAccounts(snap, cfg.DedupeAccounts, now)
 	hs.UpdatedAt = headerStatusUpdatedAt(snap.CollectedAt, accounts)

@@ -47,7 +47,6 @@ type smallModelImageCache struct {
 	hubLoaded        []smallModelImage
 	hubOmitted       int
 	hubUsedBytes     int
-	hubSlots         int
 	hubFallbackOnce  sync.Once
 	fallbackLoaded   []smallModelImage
 	fallbackOmitted  int
@@ -83,7 +82,6 @@ func (sm *smallModelHost) prepareHubImagesWithSlots(ctx context.Context, ev Ingr
 		prepCtx, cancel := context.WithTimeout(context.Background(), smallModelImagePrepTimeout)
 		defer cancel()
 		ev.smallModelImages.hubLoaded, ev.smallModelImages.hubOmitted, ev.smallModelImages.hubUsedBytes = runLoad(prepCtx)
-		ev.smallModelImages.hubSlots = totalSlots
 	})
 	return ev.smallModelImages.hubLoaded, ev.smallModelImages.hubOmitted, ev.smallModelImages.hubUsedBytes
 }
@@ -485,7 +483,6 @@ func smallModelShouldCacheTextOnly(err error) bool {
 		}
 	}
 	for _, capErr := range []string{
-		"does not support image",
 		"doesn't support image",
 		"not support image",
 		"image input is not supported",
@@ -493,12 +490,10 @@ func smallModelShouldCacheTextOnly(err error) bool {
 		"images are not supported",
 		"image_url is not supported",
 		"input_image is not supported",
-		"does not support vision",
 		"doesn't support vision",
 		"not support vision",
 		"vision is not supported",
 		"not a vision",
-		"does not support multimodal",
 		"doesn't support multimodal",
 		"not support multimodal",
 		"multimodal is not supported",

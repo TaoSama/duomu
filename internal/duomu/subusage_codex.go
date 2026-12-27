@@ -71,11 +71,6 @@ type codexResolvedLocal struct {
 	fromKeychain bool
 }
 
-func (c *subUsageCollector) resolveCodexLocal(ctx context.Context, now time.Time) (codexResolvedLocal, bool) {
-	loc, st := c.resolveCodexLocalStatus(ctx, now)
-	return loc, st == credOK
-}
-
 func (c *subUsageCollector) resolveCodexLocalStatus(ctx context.Context, now time.Time) (codexResolvedLocal, subUsageCredState) {
 	auth, fromKC, st := c.readCodexLocalAuthStatus(ctx)
 	if st != credOK || auth.Tokens == nil || strings.TrimSpace(auth.Tokens.AccessToken) == "" {
@@ -119,11 +114,6 @@ func (c *subUsageCollector) resolveCodexLocalStatus(ctx context.Context, now tim
 	}, credOK
 }
 
-func (c *subUsageCollector) inventoryCodex(ctx context.Context, now time.Time) *subUsageInventoryItem {
-	it, _ := c.inventoryCodexWithStatus(ctx, now)
-	return it
-}
-
 func (c *subUsageCollector) inventoryCodexWithStatus(ctx context.Context, now time.Time) (*subUsageInventoryItem, subUsageCredState) {
 	loc, st := c.resolveCodexLocalStatus(ctx, now)
 	if st != credOK {
@@ -157,8 +147,8 @@ func (c *subUsageCollector) inventoryCodexWithStatus(ctx context.Context, now ti
 }
 
 func (c *subUsageCollector) probeCodex(ctx context.Context, now time.Time, expectedHash string) subUsageProbeResult {
-	loc, ok := c.resolveCodexLocal(ctx, now)
-	if !ok {
+	loc, st := c.resolveCodexLocalStatus(ctx, now)
+	if st != credOK {
 		if snap := readCodexSessionRateLimits(c.home, now); snap != nil {
 			return subUsageProbeResult{Account: snap}
 		}

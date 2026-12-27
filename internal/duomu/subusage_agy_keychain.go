@@ -76,11 +76,6 @@ func (c *subUsageCollector) resolveAgyFileStatus(now time.Time) (agyResolvedLoca
 	}, credOK
 }
 
-func (c *subUsageCollector) inventoryAntigravity(ctx context.Context, now time.Time) *subUsageInventoryItem {
-	it, _ := c.inventoryAntigravityWithStatus(ctx, now)
-	return it
-}
-
 func (c *subUsageCollector) inventoryAntigravityWithStatus(ctx context.Context, now time.Time) (*subUsageInventoryItem, subUsageCredState) {
 	loc, fileSt := c.resolveAgyFileStatus(now)
 	if fileSt == credOK {
@@ -164,11 +159,6 @@ func (c *subUsageCollector) saveAgyKeychainCache(entry agyKeychainCacheEntry) {
 		_ = os.MkdirAll(dir, 0o700)
 		_ = os.WriteFile(p, b, 0o600)
 	}
-}
-
-func (c *subUsageCollector) inventoryAgyKeychain(ctx context.Context, now time.Time) *subUsageInventoryItem {
-	it, _ := c.inventoryAgyKeychainWithStatus(ctx, now)
-	return it
 }
 
 func (c *subUsageCollector) inventoryAgyKeychainWithStatus(ctx context.Context, now time.Time) (*subUsageInventoryItem, subUsageCredState) {
@@ -338,11 +328,6 @@ func (c *subUsageCollector) resolveAgyForProbe(ctx context.Context, now time.Tim
 		expiresAt:   expiry,
 		tokenValid:  valid,
 	}, true
-}
-
-func readAgyLocalToken(home string) (token, email string, expiry time.Time, ok bool) {
-	tok, em, exp, st := readAgyLocalTokenStatus(home)
-	return tok, em, exp, st == credOK
 }
 
 func readAgyLocalTokenStatus(home string) (token, email string, expiry time.Time, st subUsageCredState) {

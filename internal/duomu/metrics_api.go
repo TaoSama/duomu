@@ -9,19 +9,6 @@ import (
 	"time"
 )
 
-const (
-	metricsGuardMiB            uint64 = 1024 * 1024
-	metricsGuardGiB            uint64 = 1024 * metricsGuardMiB
-	metricsGuardWarnFloorLarge        = 4 * metricsGuardGiB
-	metricsGuardWarnFloorSmall        = 2 * metricsGuardGiB
-	metricsGuardWarnSmallMax          = 32 * metricsGuardGiB
-	metricsGuardCritFloor             = 2 * metricsGuardGiB
-	metricsGuardPSICrit               = 15.0
-	metricsGuardConfirmSamples        = 2
-	metricsGuardLoadWarnPer           = 1.5
-	metricsGuardLoadCritPer           = 3.0
-)
-
 // metricsWatermarks holds read-only curve reference levels aligned with the
 // node resource guard's effective thresholds. Alerting and spawn circuit-breaking
 // are owned by the resource guard; metricsHub never sends notifications.
@@ -38,10 +25,6 @@ type metricsWatermarks struct {
 	LoadCritPer            float64 `json:"load_crit_per_core"`
 }
 
-func defaultMetricsWatermarks() metricsWatermarks {
-	return metricsWatermarksFor(0, duomuEnv("MEM_WARN_PCT"))
-}
-
 // metricsWatermarksFor computes the exact read-only memory warning/critical
 // thresholds matching the resource guard formula (calcMemThresholds) for a
 // host with memTotal bytes and optional DUOMU_MEM_WARN_PCT override.
@@ -52,56 +35,22 @@ func metricsWatermarksFor(memTotal uint64, warnPctEnv string) metricsWatermarks 
 		MemCritPct:          blackboxCritPct,
 		GuardMemWarnPct:     blackboxMemPct,
 		GuardMemCritPct:     blackboxCritPct,
-		GuardPSICrit:        metricsGuardPSICrit,
-		GuardConfirmSamples: metricsGuardConfirmSamples,
-		LoadWarnPer:         metricsGuardLoadWarnPer,
-		LoadCritPer:         metricsGuardLoadCritPer,
+		GuardPSICrit:        guardPSICritEnter,
+		GuardConfirmSamples: guardConfirmSamples,
+		LoadWarnPer:         guardLoadWarnEnterMult,
+		LoadCritPer:         guardLoadCritEnterMult,
 	}
-	if memTotal == 0 {
+	th, ok := calcMemThresholds(memTotal, warnPctEnv)
+	if !ok {
 		return wm
 	}
-	warnEnter, critEnter := calcMetricsGuardMemBytes(memTotal, warnPctEnv)
-	warnUsed := roundTenths((1.0 - float64(warnEnter)/float64(memTotal)) * 100.0)
-	critUsed := roundTenths((1.0 - float64(critEnter)/float64(memTotal)) * 100.0)
+	warnUsed := roundTenths((1.0 - float64(th.WarnEnter)/float64(memTotal)) * 100.0)
+	critUsed := roundTenths((1.0 - float64(th.CritEnter)/float64(memTotal)) * 100.0)
 	wm.GuardMemWarnPct = warnUsed
 	wm.GuardMemCritPct = critUsed
-	wm.GuardMemCritAvailBytes = critEnter
+	wm.GuardMemCritAvailBytes = th.CritEnter
 	wm.MemCritPct = critUsed
 	return wm
-}
-
-func calcMetricsGuardMemBytes(totalBytes uint64, warnPctEnv string) (warnEnter, critEnter uint64) {
-	warnPct := 15.0
-	if s := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(warnPctEnv), "%")); s != "" {
-		if v, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0 && v <= 95 {
-			warnPct = v
-		}
-	}
-	pctBytes := func(pct float64) uint64 {
-		if pct <= 0 {
-			return 0
-		}
-		return uint64(float64(totalBytes) * (pct / 100.0))
-	}
-	warnFloor := metricsGuardWarnFloorLarge
-	if totalBytes < metricsGuardWarnSmallMax {
-		warnFloor = metricsGuardWarnFloorSmall
-	}
-	warnFloor = min(warnFloor, totalBytes/3)
-	warnEnter = max(pctBytes(warnPct), warnFloor)
-
-	critPct := 8.0
-	if warnPct < 13.5 {
-		critPct = warnPct * 0.6
-	}
-	minBand := min(400*metricsGuardMiB, max(uint64(2), warnEnter/4))
-	critCap := warnEnter - minBand
-	critFloor := min(metricsGuardCritFloor, critCap)
-	critEnter = min(max(pctBytes(critPct), critFloor), critCap)
-	if critEnter == 0 {
-		critEnter = max(uint64(1), warnEnter/2)
-	}
-	return warnEnter, critEnter
 }
 
 func roundTenths(v float64) float64 {
@@ -361,7 +310,7 @@ func (s *Server) getMetricsSummary(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, metricsSummaryResp{
 		At:         to,
-		Watermarks: defaultMetricsWatermarks(),
+		Watermarks: metricsWatermarksFor(0, duomuEnv("MEM_WARN_PCT")),
 		Retention:  s.metrics.Retention(),
 		Machines:   out,
 	})
