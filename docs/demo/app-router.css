@@ -13,13 +13,7 @@
   border-bottom: var(--bw) solid color-mix(in srgb, var(--fb-tone) 28%, var(--line));
   background: color-mix(in srgb, var(--fb-tone) 7%, var(--bg));
 }
-.router-failover-bar[hidden] { display: none; }
-.router-failover-bar[data-tone="info"] { --fb-tone: var(--info); }
-.router-failover-bar[data-tone="active"] { --fb-tone: var(--attn); }
-.router-failover-bar[data-tone="ready"] { --fb-tone: var(--ok); }
-.router-failover-bar[data-tone="danger"] { --fb-tone: var(--danger); }
-.router-failover-bar[data-tone="danger"] .fb-bar-text, #router-status.error { color: var(--danger); }
-.router-failover-bar[data-tone="neutral"] { background: var(--bg); border-color: var(--line); }
+#router-status.error { color: var(--danger); }
 .fb-bar-text {
   display: flex; flex: 1 1 260px; align-items: flex-start; gap: 8px; min-width: 0;
   font-size: var(--fs-meta); line-height: var(--lh-ui); color: var(--fg); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
@@ -30,7 +24,6 @@
 .quota-switch-card .msg { min-width: 0; overflow-wrap: anywhere; }
 .quota-switch-card .reply-opt { text-align: start; min-height: var(--seg-h); }
 @media (pointer: coarse) {
-  .router-failover-bar { padding: 7px 16px; }
   :is(.router-failover-bar, .fb-cooldown) .fb-bar-actions { gap: 8px; }
   :is(.router-failover-bar, .fb-cooldown) .fb-bar-actions .btn { position: relative; height: 32px; min-height: 32px; }
   :is(.router-failover-bar, .fb-cooldown) .fb-bar-actions .btn::after { content: ""; position: absolute; inset: calc(-7px - var(--bw)) 0; }

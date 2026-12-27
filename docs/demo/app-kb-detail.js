@@ -114,19 +114,20 @@ duomuApp.register(function* (shared) {
     </${tag}>`;
   }
 
-  function sourceRowHTML(p, q) {
+  function sourceRowHTML(p, q, badge = "") {
     if (p.source?.startsWith("wb:")) return moduleRowHTML(p, q);
     const c = sourceConv(p);
     const channel = h().sourceLabel(p.source);
     const m = p.msg;
     const name = c?.name || c?.chat || channel || "—";
     const preview = sourcePreview(c, m);
-    const href = p.href || (c?.id?.startsWith(c.ext + ":") ? shared.inboxPendingHref(c) : "");
+    const href = (!badge && p.href) || (c?.id?.startsWith(c.ext + ":") ? shared.inboxPendingHref(c) : "");
     const tag = href ? "a" : "div";
     return `<${tag} class="kb-src-row"${href ? ` href="${esc(href)}"` : ""}>
       ${c ? duomuExt.avatar(c, channel) : ico("link")}
       <div class="kb-src-body">
         <div class="kb-src-head"><span class="kb-src-name">${h().highlight(name, q)}</span>
+          ${badge ? `<span class="kb-badge">${esc(badge)}</span>` : ""}
           ${m?.at ? `<time class="inbox-time" title="${esc(shared.fullTime(m.at))}">${esc(duomuExt.shortTime(m.at))}</time>` : ""}</div>
         ${preview ? `<div class="kb-src-ref">${h().highlight(preview, q)}</div>` : ""}
       </div>
@@ -155,31 +156,12 @@ duomuApp.register(function* (shared) {
       }
       const latest = g.items[g.items.length - 1];
       if (latest.source?.startsWith("wb:")) return g.items.map((p) => moduleRowHTML(p, q)).join("");
-      const c = sourceConv(latest);
       if (!g.items.some((item) => sourcePreview(sourceConv(item), item.msg))) {
         const best = g.items.find((item) => item.conv?.id && !item.conv.id.startsWith("ext-")) || g.items[0];
         return sourceRowHTML(best, q);
       }
-      const channel = h().sourceLabel(latest.source);
-      const name = c?.name || c?.chat || channel || "—";
-      const href = c?.id?.startsWith(c.ext + ":") ? shared.inboxPendingHref(c) : "";
-      const tag = href ? "a" : "div";
-      const latestPreview = sourcePreview(c, latest.msg);
       const countLabel = h().tt("kb.sourceMsgsCount", "{n} 条消息", { n: g.items.length });
-      return `<div class="kb-src-group">
-        <${tag} class="kb-src-row"${href ? ` href="${esc(href)}"` : ""}>
-          ${c ? duomuExt.avatar(c, channel) : ico("link")}
-          <div class="kb-src-body">
-            <div class="kb-src-head">
-              <span class="kb-src-name">${h().highlight(name, q)}</span>
-              <span class="kb-badge">${esc(countLabel)}</span>
-              ${latest.msg?.at ? `<time class="inbox-time" title="${esc(shared.fullTime(latest.msg.at))}">${esc(duomuExt.shortTime(latest.msg.at))}</time>` : ""}
-            </div>
-            ${latestPreview ? `<div class="kb-src-ref">${h().highlight(latestPreview, q)}</div>` : ""}
-          </div>
-        </${tag}>
-        ${sourceMessagesHTML(g.items, countLabel)}
-      </div>`;
+      return `<div class="kb-src-group">${sourceRowHTML(latest, q, countLabel)}${sourceMessagesHTML(g.items, countLabel)}</div>`;
     }).join("");
   }
 

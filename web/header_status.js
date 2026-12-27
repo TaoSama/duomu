@@ -275,16 +275,7 @@
       + `<span class="hs-desktop">${desktopMain}</span>`
       + `<span class="hs-mobile"><span class="hs-mobile-ico">${mobileIco}</span><span class="hs-mobile-t">${esc(compact)}</span>${CHEV_SVG}</span>`
       + `</button>`
-      + renderPanel(slot, {
-        open,
-        pinned,
-        loading: !!opts.loading,
-        when: opts.when,
-        refreshIcon: opts.refreshIcon,
-        icons: opts.icons,
-        secState: opts.secState,
-        expandedFolds: opts.expandedFolds,
-      })
+      + renderPanel(slot, { ...opts, open, pinned, loading: !!opts.loading })
       + `</div>`;
   }
 
@@ -381,16 +372,6 @@
       let wrap = container.querySelector(`:scope > .hs-wrap[data-hs-id="${slot.id.replace(/"/g, '\\"')}"]`);
       const open = opts.openId === slot.id;
       const pinned = opts.pinnedId === slot.id;
-      const slotOpts = {
-        open,
-        pinned,
-        loading: !!opts.loading,
-        when,
-        refreshIcon: opts.refreshIcon,
-        icons: opts.icons,
-        secState: opts.secState,
-        expandedFolds: opts.expandedFolds,
-      };
 
       const st = slot.status;
       const title = lq(st?.title || slot.label || slot.name || slot.id);
@@ -402,7 +383,7 @@
       const mobIcoHtml = (slot.icon_url ? `<img class="src-logo" src="${esc(slot.icon_url)}" alt="">` : "")
         || (items[0] && renderIcon(items[0].icon, opts, "hs-item-ico"))
         || "";
-      const bodyHtml = renderPanelBodyInner(slot, slotOpts);
+      const bodyHtml = renderPanelBodyInner(slot, opts);
 
       if (!wrap) {
         const frag = parseFrag(renderSlot(slot, opts));

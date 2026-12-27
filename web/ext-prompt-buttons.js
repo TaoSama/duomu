@@ -382,72 +382,46 @@
   }
 
   function makeDraft(item) {
-    if (!item) {
-      return {
-        id: "",
-        builtin_id: "",
-        starter_id: "",
-        builtin: false,
-        modified: false,
-        enabled: true,
-        rank: 0,
-        label: "",
-        label_en: "",
-        show_label: false,
-        prompt: "",
-        prompt_single: "",
-        icon: "sparkles",
-        tone: "analysis",
-        mode: "draft",
-        input_source: "",
-        inbox_mode: "",
-        confirm_target: "",
-        mounts: { dock: "top", session_scope: "", message: false, selection: false, selection_in: ["chat", "doc", "file"], code: false, inbox: "" },
-        when: "",
-        match: "",
-        follow: "",
-        fields: [],
-      };
-    }
-    const m = item.mounts || {};
-    const dock = ["none", "top", "tools", "left", "right", "finder"].includes(m.dock) ? m.dock : "none";
+    const src = item || {};
+    const m = src.mounts || {};
+    const dock = !item ? "top" : (["none", "top", "tools", "left", "right", "finder"].includes(m.dock) ? m.dock : "none");
     const inbox = m.inbox === "reply" ? "ai" : (m.inbox || "");
-    const rawLabel = item.label || "";
-    const rawPrompt = item.prompt || "";
-    const rawSingle = item.prompt_single || "";
-    const rawFields = Array.isArray(item.fields) ? item.fields.map((f) => ({ ...f, options: Array.isArray(f.options) ? [...f.options] : [] })) : [];
-    const shownLabel = isEn() ? displayLabel(item) : rawLabel;
-    const shownPrompt = isEn() ? displayPromptText(item, "super") : rawPrompt;
-    const shownSingle = isEn() && rawSingle ? displayPromptText(item, "pane") : rawSingle;
-    const localizedFields = isEn() ? (window.duomuPromptButtons?.displayFields?.(item) || rawFields) : rawFields;
+    const rawLabel = src.label || "";
+    const rawPrompt = src.prompt || "";
+    const rawSingle = src.prompt_single || "";
+    const rawFields = Array.isArray(src.fields) ? src.fields.map((f) => ({ ...f, options: Array.isArray(f.options) ? [...f.options] : [] })) : [];
+    const shownLabel = item && isEn() ? displayLabel(item) : rawLabel;
+    const shownPrompt = item && isEn() ? displayPromptText(item, "super") : rawPrompt;
+    const shownSingle = item && isEn() && rawSingle ? displayPromptText(item, "pane") : rawSingle;
+    const localizedFields = item && isEn() ? (window.duomuPromptButtons?.displayFields?.(item) || rawFields) : rawFields;
     const shownFields = Array.isArray(localizedFields)
       ? localizedFields.map((f) => ({ ...f, options: Array.isArray(f.options) ? [...f.options] : [] }))
       : [];
-    const enOrig = isEn() ? {
+    const enOrig = item && isEn() ? {
       label: shownLabel !== rawLabel ? { raw: rawLabel, shown: shownLabel } : null,
       prompt: shownPrompt !== rawPrompt ? { raw: rawPrompt, shown: shownPrompt } : null,
       prompt_single: shownSingle !== rawSingle ? { raw: rawSingle, shown: shownSingle } : null,
       fields: shownPrompt !== rawPrompt ? { raw: rawFields, shown: shownFields } : null,
     } : null;
     return {
-      id: item.id || "",
-      builtin_id: item.builtin_id || "",
-      starter_id: item.starter_id || "",
-      builtin: !!item.builtin,
-      modified: !!item.modified,
-      enabled: item.enabled !== false,
-      rank: item.rank || 0,
+      id: src.id || "",
+      builtin_id: src.builtin_id || "",
+      starter_id: src.starter_id || "",
+      builtin: !!src.builtin,
+      modified: !!src.modified,
+      enabled: src.enabled !== false,
+      rank: src.rank || 0,
       label: shownLabel,
-      label_en: item.label_en || "",
-      show_label: !!item.show_label,
+      label_en: src.label_en || "",
+      show_label: !!src.show_label,
       prompt: shownPrompt,
       prompt_single: shownSingle,
-      icon: item.icon || "sparkles",
-      tone: item.tone || "analysis",
-      mode: item.mode || "draft",
-      input_source: item.input_source || "",
-      inbox_mode: item.inbox_mode || "",
-      confirm_target: item.confirm_target || "",
+      icon: src.icon || "sparkles",
+      tone: src.tone || "analysis",
+      mode: src.mode || "draft",
+      input_source: src.input_source || "",
+      inbox_mode: src.inbox_mode || "",
+      confirm_target: src.confirm_target || "",
       mounts: {
         dock,
         session_scope: m.session_scope || "",
@@ -457,11 +431,11 @@
         code: !!m.code,
         inbox,
       },
-      when: item.when || "",
-      match: item.match || "",
-      follow: item.follow || "",
+      when: src.when || "",
+      match: src.match || "",
+      follow: src.follow || "",
       fields: shownFields,
-      _enOrig: enOrig,
+      ...(item ? { _enOrig: enOrig } : {}),
     };
   }
 

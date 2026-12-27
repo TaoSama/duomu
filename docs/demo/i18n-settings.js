@@ -1,10 +1,5 @@
 /* Duomu i18n dictionary — preferences, devices, upgrades, metrics, disk, diagnostics. */
-(() => {
-  "use strict";
-  const I = globalThis.DuomuI18n;
-  if (!I) return;
-
-  I.add({
+globalThis.DuomuI18n?.add({
     "fallback.title": ["额度耗尽备用", "Quota failover"],
     "fallback.primaryAccount": ["主通道账号", "Primary account"],
     "fallback.single": ["单账号", "Single account"],
@@ -430,5 +425,4 @@
     "diag.proxyPrivacy": ["只显示代理地址和端口。自检不使用或上传代理账号、密码和令牌。", "Only proxy host and port are shown. Credentials and tokens are never read or uploaded."],
     "diag.seeDisk": ["看磁盘去向 ›", "View disk usage ›"],
     "diag.verUpdateTip": ["更新命令在电脑卡片的「详情」里。", "Update command is in the computer card's Details."],
-  });
-})();
+});

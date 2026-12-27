@@ -594,7 +594,7 @@ duomuApp.register(function* (shared) {
     syncTabRail({ reveal: revealTab });
   }
 
-  function openBookmarksPanel({ entryFilter = "", focusId = "", dock = null } = {}) {
+  function openBookmarksPanel({ entryFilter = "", focusId = "" } = {}) {
     bmFilter.entry = entryFilter || "";
     if (entryFilter) {
       bmComposing = false;
@@ -607,11 +607,6 @@ duomuApp.register(function* (shared) {
       shared.toggleTaskPanel?.(true, { tab: "bookmarks" });
     } else {
       shared.selectTaskTab?.("bookmarks");
-    }
-    if (dock === true && !shared.narrow() && !shared.taskDock?.pinned) {
-      taskPanel?.querySelector(".tp-pin")?.click();
-    } else if (dock === false && shared.taskDock?.pinned) {
-      taskPanel?.querySelector(".tp-pin")?.click();
     }
     shared.renderTaskPanel?.();
     if (focusId) {

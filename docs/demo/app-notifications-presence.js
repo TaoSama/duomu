@@ -31,8 +31,6 @@ duomuApp.register(function* (shared) {
     get workerStatus() { return workerStatus; },
     get workingStatus() { return workingStatus; },
     get workerBusy() { return workerBusy; },
-    get crewTier() { return crewTier; },
-    get sortCrewWorkers() { return sortCrewWorkers; },
     get crewStripHTML() { return crewStripHTML; },
     get toggleCrewExternal() { return toggleCrewExternal; },
     get activeWorkerSummary() { return activeWorkerSummary; },

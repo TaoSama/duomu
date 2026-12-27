@@ -1,10 +1,5 @@
 /* Duomu i18n dictionary — sidebar, sessions, terminal, external sessions, launcher, pickers, share, archive. */
-(() => {
-  "use strict";
-  const I = globalThis.DuomuI18n;
-  if (!I) return;
-
-  I.add({
+globalThis.DuomuI18n?.add({
     // Sidebar & session lifecycle
     "side.hasTimer": ["有定时任务", "Has scheduled task"],
     "side.pin": ["置顶", "Pin"],
@@ -601,5 +596,4 @@
     "share.addFailed": ["没能放进草稿，请重新分享", "Could not add to draft — please share again"],
     "share.targetChanged": ["分享会话已变更", "Shared session has changed"],
     "share.storageAborted": ["本机存储操作中断", "Local storage operation aborted"],
-  });
-})();
+});

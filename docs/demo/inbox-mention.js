@@ -466,10 +466,7 @@
       if (resolve(e.target)) composing = true;
     }, true);
 
-    root.addEventListener("compositionend", (e) => {
-      composing = false;
-      const ctx = resolve(e.target);
-      if (!ctx) return;
+    function reconcileEditor(ctx) {
       const st = getEditorState(ctx.conv.id, ctx.editorKey, "");
       const prevVal = st.value;
       const nextVal = ctx.ta.value;
@@ -482,6 +479,12 @@
       st.selEnd = ctx.ta.selectionEnd ?? nextSel;
       syncPills(ctx.ta, ctx.conv.id, ctx.editorKey);
       detectTrigger(ctx.conv, ctx.editorKey, ctx.ta, hooks.action);
+    }
+
+    root.addEventListener("compositionend", (e) => {
+      composing = false;
+      const ctx = resolve(e.target);
+      if (ctx) reconcileEditor(ctx);
     }, true);
 
     // Capture phase keydown so Enter/Esc/Arrows are handled BEFORE app-inbox-search-settings.js send key.
@@ -522,20 +525,8 @@
 
     root.addEventListener("input", (e) => {
       const ctx = resolve(e.target);
-      if (!ctx) return;
-      if (composing || e.isComposing) return;
-      const st = getEditorState(ctx.conv.id, ctx.editorKey, "");
-      const prevVal = st.value;
-      const nextVal = ctx.ta.value;
-      const nextSel = ctx.ta.selectionStart ?? nextVal.length;
-      if (prevVal !== nextVal) {
-        st.spans = reconcileSpans(st.spans, prevVal, nextVal, st.selStart, st.selEnd, nextSel);
-        st.value = nextVal;
-      }
-      st.selStart = nextSel;
-      st.selEnd = ctx.ta.selectionEnd ?? nextSel;
-      syncPills(ctx.ta, ctx.conv.id, ctx.editorKey);
-      detectTrigger(ctx.conv, ctx.editorKey, ctx.ta, hooks.action);
+      if (!ctx || composing || e.isComposing) return;
+      reconcileEditor(ctx);
     }, true);
 
     root.addEventListener("click", (e) => {

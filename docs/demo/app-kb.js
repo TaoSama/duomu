@@ -252,14 +252,6 @@ duomuApp.register(function* (shared) {
     }
   }
 
-  function firstAvatarChar(title) {
-    const s = String(title || "").trim();
-    for (const ch of Array.from(s)) {
-      if (/[\p{L}\p{N}]/u.test(ch)) return ch.toUpperCase();
-    }
-    return Array.from(s)[0] || "?";
-  }
-
   let markdownRenderer = null;
   function renderMarkdown(text) {
     if (!text) return "";
@@ -435,7 +427,7 @@ duomuApp.register(function* (shared) {
 
   const helpers = {
     tt, KIND_META, KIND_ORDER, kindLabel, isRawKind, highlight, groupEntries, kbAgo,
-    formatTime, formatFullTime, projectStatusMeta, importanceTone, firstAvatarChar,
+    formatTime, formatFullTime, projectStatusMeta, importanceTone,
     renderMarkdown, openSheet, closeSheet, api, state, kbStatus, statusMeta, beginRender, invalidateRender, hashWantsMap,
     sourceLabel, isBareProtocolTitle, entryDisplayTitle, searchHitDisplay,
   };

@@ -1,10 +1,5 @@
 /* Duomu i18n dictionary — main chat, composer, opt-reply, decisions, search, tasks, topics, receipts, leader. */
-(() => {
-  "use strict";
-  const I = globalThis.DuomuI18n;
-  if (!I) return;
-
-  I.add({
+globalThis.DuomuI18n?.add({
     "fallback.backup": ["备用 #{n}", "Backup #{n}"],
     "fallback.backupChannel": ["{backup}（{name}）", "{backup} ({name})"],
     "fallback.rotating": ["额度已满，正在同通道换新会话（{count}）…", "Quota reached. Starting a new session in this channel ({count})…"],
@@ -769,5 +764,4 @@
     "shareCard.diagramModalTitle": ["导出图表为图片", "Export diagram image"],
     "shareCard.tableModalTitle": ["导出表格为图片", "Export table image"],
     "shareCard.codeModalTitle": ["导出代码为图片", "Export code image"],
-  });
-})();
+});

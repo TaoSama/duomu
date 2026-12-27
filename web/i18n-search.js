@@ -1,9 +1,5 @@
 /* Duomu Web i18n — Agent session full-text search & context reader. */
-(() => {
-  "use strict";
-  const I = globalThis.DuomuI18n;
-  if (!I) return;
-  I.add({
+globalThis.DuomuI18n?.add({
     "search.dialog": ["搜索", "Search"],
     "search.scope": ["范围", "Scope"],
     "search.role": ["内容类型", "Content type"],
@@ -96,5 +92,4 @@
     "tsearch.contextStale": ["会话记录已更新，未能重新定位到原命中，请刷新搜索结果", "Session log updated and the original match could not be relocated. Refresh search results."],
     "tsearch.remoteImageBlocked": ["[外部图片已隐藏：{alt}]", "[External image hidden: {alt}]"],
     "tsearch.you": ["你", "You"],
-  });
-})();
+});

@@ -1,10 +1,5 @@
 /* Duomu i18n dictionary — small-model integration & minimal message trigger rules. */
-(() => {
-  "use strict";
-  const I = globalThis.DuomuI18n;
-  if (!I) return;
-
-  I.add({
+globalThis.DuomuI18n?.add({
     // Small-model integration (built-in feature extension)
     "sm.providersTitle": ["模型提供方", "Model Providers"],
     "sm.newProvider": ["+ 新增提供方", "+ Add provider"],
@@ -297,5 +292,4 @@
     "mt.replyQuotaExceeded": ["已达回复额度，未执行", "Reply quota reached; not run"],
     "mt.replyPending": ["等待回复", "Awaiting reply"],
     "mt.replySkipped": ["未唤醒大模型", "LLM skipped"],
-  });
-})();
+});

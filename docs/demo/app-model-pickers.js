@@ -33,15 +33,16 @@ duomuApp.register(function* (shared) {
     get targetNow() { return targetNow; },
   };
 
-  const EFFORT_LABEL_ZH = { none: "关闭", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高", ultra: "极致", persistent: "持续" };
-  const EFFORT_LABEL = new Proxy(EFFORT_LABEL_ZH, {
+  const liveLabels = (prefix, zh) => new Proxy(zh, {
     get(target, prop) {
       if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(target, prop)) {
-        return globalThis.DuomuI18n?.t("effort." + prop) ?? target[prop];
+        return globalThis.DuomuI18n?.t(prefix + prop) ?? target[prop];
       }
       return target[prop];
     },
   });
+  const EFFORT_LABEL_ZH = { none: "关闭", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高", ultra: "极致", persistent: "持续" };
+  const EFFORT_LABEL = liveLabels("effort.", EFFORT_LABEL_ZH);
   const modelInfo = new Map(), modelMachines = new Set();
   const MODEL_KEEP = 10 * 60e3, MODEL_RETRY = 15e3;
   function modelsFor(kind, machine = "", refresh = false) {
@@ -261,14 +262,7 @@ duomuApp.register(function* (shared) {
   // list is fetched when it opens, so the menu shows from memory.
   const SLASH_FRESH = 60e3, SLASH_RETRY = 15e3, SLASH_MAX = 60, SLASH_WORD = 64;
   const SLASH_SRC_ZH = { builtin: "内置", skill: "技能", command: "命令", prompt: "prompt", plugin: "插件", project: "项目" };
-  const SLASH_SRC = new Proxy(SLASH_SRC_ZH, {
-    get(target, prop) {
-      if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(target, prop)) {
-        return globalThis.DuomuI18n?.t("slash." + prop) ?? target[prop];
-      }
-      return target[prop];
-    },
-  });
+  const SLASH_SRC = liveLabels("slash.", SLASH_SRC_ZH);
   const slashLists = new Map(); // slashKey -> { at, list, p }
   const slashKey = (c) => [c.machine, c.kind, c.cwd].join("|");
   function slashList(c) {

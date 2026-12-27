@@ -38,8 +38,6 @@ duomuApp.register(function* (shared) {
     get KIND_LABEL() { return KIND_LABEL; },
     get STATUS_LABEL() { return STATUS_LABEL; },
     get ROUTER() { return ROUTER; },
-    get isDuomuActor() { return isDuomuActor; },
-    get displayActor() { return displayActor; },
     get isLocalRouter() { return isLocalRouter; },
     get isRouterHistory() { return isRouterHistory; },
     get SOURCE_LABEL() { return SOURCE_LABEL; },
@@ -57,7 +55,6 @@ duomuApp.register(function* (shared) {
     get webBuild() { return webBuild; },
     get noteControllerBuild() { return noteControllerBuild; },
     get offerReload() { return offerReload; },
-    get reloadToLatest() { return reloadToLatest; },
     get hardReload() { return hardReload; },
     get setSWRegistration() { return setSWRegistration; },
   };
@@ -191,18 +188,19 @@ duomuApp.register(function* (shared) {
   const AGENT_KINDS = [["claude", "Claude"], ["codex", "Codex"], ["agy", "Antigravity"]];
   const shortKind = (k) => (k === "antigravity" ? "agy" : k || "");
   const KIND_LABEL = { claude: "claude", codex: "codex", agy: "antigravity", antigravity: "antigravity" };
-  const STATUS_ZH = {
-    idle: "空闲", working: "工作中", compacting: "正在压缩上下文", waiting: "在等后台任务", blocked: "等你确认", done: "已完成", unknown: "运行中", shell: "终端",
-    asleep: "休眠中", starting: "启动中", gone: "已退出", failed: "启动失败", retrying: "重试中", error: "运行出错",
-  };
-  const STATUS_LABEL = new Proxy(STATUS_ZH, {
+  const liveLabels = (prefix, zh) => new Proxy(zh, {
     get(target, prop) {
       if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(target, prop)) {
-        return globalThis.DuomuI18n?.t("status." + prop) ?? target[prop];
+        return globalThis.DuomuI18n?.t(prefix + prop) ?? target[prop];
       }
       return target[prop];
     },
   });
+  const STATUS_ZH = {
+    idle: "空闲", working: "工作中", compacting: "正在压缩上下文", waiting: "在等后台任务", blocked: "等你确认", done: "已完成", unknown: "运行中", shell: "终端",
+    asleep: "休眠中", starting: "启动中", gone: "已退出", failed: "启动失败", retrying: "重试中", error: "运行出错",
+  };
+  const STATUS_LABEL = liveLabels("status.", STATUS_ZH);
   const ROUTER = "collie";
   const isDuomuActor = (name) => {
     const v = String(name || "").trim().toLowerCase();
@@ -220,14 +218,7 @@ duomuApp.register(function* (shared) {
   // implementation detail. "done" just means a turn ended: it is idle.
   const COLLIE_STATUS_ZH = { asleep: "休眠中", starting: "正在唤醒", working: "在想…", compacting: "正在压缩上下文", blocked: "等你确认", failed: "出错了", dreaming: "在做梦…" };
   const SOURCE_ZH = { worker: "派出的 agent", chat: "对话", timer: "定时", system: "Duomu" };
-  const SOURCE_LABEL = new Proxy(SOURCE_ZH, {
-    get(target, prop) {
-      if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(target, prop)) {
-        return globalThis.DuomuI18n?.t("source." + prop) ?? target[prop];
-      }
-      return target[prop];
-    },
-  });
+  const SOURCE_LABEL = liveLabels("source.", SOURCE_ZH);
   const SOURCE_ICON = { worker: "bot", chat: "message-circle", timer: "alarm-clock", system: "bot" };
   const { svg: ico, title: cardTitle } = duomuIcons;
   const fileQuotes = window.duomuFileQuotes;

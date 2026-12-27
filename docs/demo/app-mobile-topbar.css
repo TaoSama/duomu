@@ -136,9 +136,9 @@
   }
 }
 
-/* Medium-wide phones (431px–559px): hide lowest-priority redundant items first while
-   preserving #router-model, queue, and "%" cleanly without 0px collapse or collision. */
-@media (max-width: 559px) {
+/* Medium-wide phones (431px–559px) & short coarse landscape: hide lowest-priority redundant
+   items first while preserving #router-model, queue, and "%" cleanly without 0px collapse. */
+@media (max-width: 559px), (max-height: 500px) and (pointer: coarse) {
   #v-duomu .router-where,
   #detail .d-name > .tag {
     display: none;
@@ -161,16 +161,14 @@
     line-height: 1.25;
     text-align: left;
   }
-}
-
-@media (min-width: 431px) and (max-width: 559px) {
-  /* Group short status/%/queue tokens before the full-width model line so 431px–559px
-     stays balanced in both standard and dense states without orphan lines or 0px collapse. */
   #v-duomu .d-meta > #router-status { order: 1; }
   #v-duomu .d-meta > #router-status:not([hidden]) ~ #router-ctx { order: 2; }
   #v-duomu .d-meta > #router-queue,
   #v-duomu .d-meta > #router-ctx { order: 3; }
   #v-duomu .d-meta > #router-apply { order: 4; }
+}
+
+@media (min-width: 431px) and (max-width: 559px) {
   #v-duomu .d-meta > #router-model { order: 5; }
   #v-duomu .d-meta > :not([hidden], :empty) ~ #router-ctx .ctx-l {
     display: none;
@@ -180,53 +178,16 @@
 /* Regular/narrow phones (<= 430px) & short coarse landscape: compact 2-line hierarchy,
    safe wrapping in dense states, preserved #v-ext read-only tag, and zero badge overlap. */
 @media (max-width: 430px), (max-height: 500px) and (pointer: coarse) {
-  #v-duomu .d-name > .kind {
-    font-size: var(--fs-tiny);
-    padding: 2px 5px;
-    letter-spacing: -0.01em;
-  }
-  #v-duomu .router-where,
-  #v-duomu #router-model {
+  #v-duomu #router-model,
+  #v-ext .d-name > .kind,
+  #detail .d-name > .kind {
     display: none;
-  }
-  #v-duomu .d-meta {
-    flex-wrap: wrap;
-    gap: 1px 6px;
-    margin-top: 1px;
-  }
-  #v-duomu .d-meta > * {
-    min-width: 0;
-    max-width: 100%;
-  }
-  #v-duomu .d-meta > #router-status,
-  #v-duomu .d-meta > #router-apply,
-  #v-duomu .d-meta > #router-queue {
-    flex: 0 1 auto;
-    white-space: normal;
-    overflow-wrap: break-word;
-    line-height: 1.25;
-    text-align: left;
   }
   #v-duomu .d-meta > .status {
     flex: 0 1 auto;
   }
-  #v-duomu .d-meta > .ctx {
-    flex: none;
-  }
-  #v-duomu .d-meta > #router-status { order: 1; }
-  #v-duomu .d-meta > #router-status:not([hidden]) ~ #router-ctx { order: 2; }
-  #v-duomu .d-meta > #router-queue,
-  #v-duomu .d-meta > #router-ctx { order: 3; }
-  #v-duomu .d-meta > #router-apply { order: 4; }
   /* Drop redundant "上下文 "/"Context " label when another visible meta item leads. */
   #v-duomu .d-meta > :not([hidden], :empty, #router-model) ~ #router-ctx .ctx-l {
-    display: none;
-  }
-
-  /* External/sub-session headers hide engine badge on narrow phone while keeping read-only tag. */
-  #v-ext .d-name > .kind,
-  #detail .d-name > .kind,
-  #detail .d-name > .tag {
     display: none;
   }
   #v-ext .d-name > .tag {
