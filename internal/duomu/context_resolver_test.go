@@ -361,7 +361,8 @@ func TestExtRequestLocalFallbackSurvivesConsecutiveHandedTurns(t *testing.T) {
 
 func TestInboxDraftUsesRuneBudgetAndSkipsRecalls(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
-	now := time.Date(2026, 12, 25, 16, 40, 0, 0, time.Local)
+	now := time.Now().Truncate(time.Minute)
+	sp.nowFn = func() time.Time { return now }
 	conv := InboxConv{ID: convID(larkxID, "draft1"), Ext: larkxID, Chat: "draft1", Name: "发布群", Kind: chatGroup, On: true}
 	seedContextConv(t, h, conv)
 	insertRecallTombstone(t, h, conv.ID, "rec_tomb", now.Add(-time.Hour))
