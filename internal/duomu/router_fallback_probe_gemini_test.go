@@ -3,13 +3,17 @@ package duomu
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -1327,5 +1331,149 @@ func TestRouterFallbackProbeAgyVertexAndGatewaySkipProbeRestoreAndAutoRestore(t 
 				t.Fatalf("cascade probe did not plan cold restore to primary: %+v", sp.routerFallback)
 			}
 		})
+	}
+}
+
+func TestHelperAgyLegacyForwarder(t *testing.T) {
+	if os.Getenv("DUOMU_TEST_AGY_LEGACY_HELPER") != "1" {
+		return
+	}
+	sockPath := os.Getenv("DUOMU_TEST_AGY_LEGACY_SOCK")
+	pidPath := os.Getenv("DUOMU_TEST_AGY_LEGACY_PID")
+	readyPath := os.Getenv("DUOMU_TEST_AGY_LEGACY_READY")
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// Safety net so the helper can never outlive an aborted test run.
+	time.AfterFunc(30*time.Second, func() { os.Exit(0) })
+
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		os.Exit(11)
+	}
+	defer ln.Close()
+
+	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		os.Exit(12)
+	}
+	if err := os.WriteFile(readyPath, []byte("ok"), 0o600); err != nil {
+		os.Exit(13)
+	}
+
+	summary := fmt.Sprintf(
+		`{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-5h","window":"5h","remainingFraction":0.72,"resetTime":%q},{"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.65,"resetTime":%q}]}]}`,
+		now.Add(3*time.Hour).Format(time.RFC3339),
+		now.Add(96*time.Hour).Format(time.RFC3339),
+	)
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/v1internal:loadCodeAssist":
+				_, _ = fmt.Fprint(w, `{"currentTier":{"id":"pro","name":"Pro"},"cloudaicompanionProject":"proj-1"}`)
+			case "/v1internal:retrieveUserQuotaSummary":
+				_, _ = fmt.Fprint(w, summary)
+			case "/v1internal:fetchAvailableModels":
+				_, _ = fmt.Fprint(w, `{"models":{}}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}),
+	}
+	_ = srv.Serve(ln)
+	os.Exit(0)
+}
+
+func TestRouterFallbackProbeAgyLegacyFallbackKeepsProcessGroupAliveUntilHTTPDone(t *testing.T) {
+	clearAgyProbeEnv(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// Keep the Unix socket path short for macOS sun_path limits.
+	sockDir, err := os.MkdirTemp("", "agy-pgrp-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "s")
+	pidPath := filepath.Join(sockDir, "pid")
+	readyPath := filepath.Join(sockDir, "ready")
+
+	// Fake legacy agy wrapper: starts a same-process-group HTTP forwarder
+	// (with stdio redirected to /dev/null so cmd.Wait returns immediately when
+	// the wrapper exits), waits until it is listening, then exits with the
+	// legacy "unexpected argument usage" diagnostic.
+	script := fmt.Sprintf(`
+DUOMU_TEST_AGY_LEGACY_HELPER=1 \
+DUOMU_TEST_AGY_LEGACY_SOCK=%q \
+DUOMU_TEST_AGY_LEGACY_PID=%q \
+DUOMU_TEST_AGY_LEGACY_READY=%q \
+%q -test.run=^TestHelperAgyLegacyForwarder$ </dev/null >/dev/null 2>&1 &
+i=0
+while [ ! -f %q ] && [ "$i" -lt 200 ]; do
+  sleep 0.02
+  i=$((i + 1))
+done
+echo 'Error: unexpected argument "usage".' >&2
+exit 2
+`, sockPath, pidPath, readyPath, os.Args[0], readyPath)
+	home := installFakeAgyScript(t, script)
+
+	tokDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(tokDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tok := fmt.Sprintf(`{"token":{"access_token":"tok-legacy-pgrp","expiry":%q},"id_token_email":"test@example.com"}`, now.Add(time.Hour).Format(time.RFC3339))
+	if err := os.WriteFile(filepath.Join(tokDir, "antigravity-oauth-token"), []byte(tok), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{home: home}
+	col := srv.localSubUsageCollector()
+	col.agyURLs = []string{"http://agy-legacy-pgrp.local"}
+	col.client = &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, "unix", sockPath)
+			},
+		},
+	}
+	col.readKeychainMetaFn = nil
+	col.readKeychainSecretFn = nil
+
+	var childPID int
+	t.Cleanup(func() {
+		if childPID > 0 {
+			_ = syscall.Kill(childPID, syscall.SIGKILL)
+		}
+	})
+
+	got := srv.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Model: "gemini-4-neon-high"})
+
+	pidBytes, err := os.ReadFile(pidPath)
+	if err != nil {
+		t.Fatalf("read helper pid: %v", err)
+	}
+	childPID, err = strconv.Atoi(strings.TrimSpace(string(pidBytes)))
+	if err != nil || childPID <= 0 {
+		t.Fatalf("invalid helper pid %q: %v", string(pidBytes), err)
+	}
+
+	if got.Status != probeHealthy {
+		t.Fatalf("legacy HTTP fallback with same-pgrp helper: got %+v, want healthy", got)
+	}
+
+	// After probeRouterAgyOAuth returns, the deferred process-group cleanup must
+	// have terminated the helper so no orphan process leaks.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		err := syscall.Kill(childPID, 0)
+		if errors.Is(err, syscall.ESRCH) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("same-pgrp helper pid %d still alive after probe returned (kill(0)=%v)", childPID, err)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

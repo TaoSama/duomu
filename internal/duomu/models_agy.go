@@ -18,7 +18,11 @@ import (
 	"time"
 )
 
-func runCmdInOwnSession(cmd *exec.Cmd) error {
+// runCmdInOwnSession runs cmd in its own session (Setsid) and returns a
+// non-nil cleanup function that kills the process group. Callers must defer
+// cleanup() so any helper spawned in the same session stays alive only until
+// the caller finishes (for example, an outer HTTP fallback).
+func runCmdInOwnSession(cmd *exec.Cmd) (func(), error) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
@@ -28,15 +32,17 @@ func runCmdInOwnSession(cmd *exec.Cmd) error {
 	}
 	cmd.WaitDelay = time.Second
 	if err := cmd.Start(); err != nil {
-		return err
+		return func() {}, err
 	}
 	pgid := cmd.Process.Pid
-	defer func() {
+	cleanup := func() {
 		if pgid > 0 {
-			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			pid := pgid
+			pgid = 0
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
 		}
-	}()
-	return cmd.Wait()
+	}
+	return cleanup, cmd.Wait()
 }
 
 const (
@@ -131,7 +137,8 @@ func probeAgyVariants(ctx context.Context, home string, aliasFallback func() map
 	cmd.Env = setEnvKV(env, "AGY_CLI_DISABLE_AUTO_UPDATE", "1")
 	var stdout, stderr cappedBuf
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := runCmdInOwnSession(cmd)
+	cleanup, err := runCmdInOwnSession(cmd)
+	defer cleanup()
 	outStr := stdout.String()
 	if err != nil {
 		code := classifyAgyModelsFailure(ctx, outStr, stderr.String(), err)

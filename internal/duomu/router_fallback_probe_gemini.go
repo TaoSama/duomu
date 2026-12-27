@@ -891,7 +891,8 @@ func (s *Server) probeRouterAgyOAuth(ctx context.Context, bin string, cfg agyLau
 	}
 	var stdout, stderr cappedBuf
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := runCmdInOwnSession(cmd)
+	cleanup, err := runCmdInOwnSession(cmd)
+	defer cleanup()
 	if ctx.Err() != nil {
 		return routerQuotaProbe{Status: probeError, Reason: "额度试探超时"}
 	}
