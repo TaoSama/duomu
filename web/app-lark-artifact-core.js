@@ -167,7 +167,6 @@
     if (cell) return `${loc.sheet_title || loc.sheet_id || ""}${loc.sheet_title ? "!" : ""}${cell}`.replace(/^!/, "");
     if (loc.block_id) return loc.block_id;
     const a = anchorFromShareURL(raw);
-    if (a.cell) return a.cell;
     if (a.blockId) return a.blockId;
     return "";
   }

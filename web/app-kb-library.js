@@ -6,7 +6,6 @@ duomuApp.register(function* (shared) {
     get patchKBListBody() { return patchListBody; },
     get refreshKBListAfterMutation() { return refreshListAfterMutation; },
     get kbTileHTML() { return tileHTML; },
-    get kbEntryBadges() { return entryBadges; },
   };
 
   const { esc, ico } = shared;

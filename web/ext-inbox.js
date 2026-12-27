@@ -47,7 +47,6 @@
   const listed = (r) => (r?.convs || []).filter((c) => !c.hidden);
   const unreadText = (n) => n > 99 ? "99+" : String(n);
   const unreadOf = (convs) => convs.filter(unreadActive).length;
-  const firstLetter = (name) => Array.from(name.trim())[0] || "?";
 
   function create(deps) {
     const { getEnv, ico, logo, connectionIssue, statePill } = deps;

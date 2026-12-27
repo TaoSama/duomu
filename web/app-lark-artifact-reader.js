@@ -430,7 +430,6 @@
   const openMessage = opener(store.openMessage);
   const openLink = opener(store.openLink);
   function openChild(key) { ensureDom(); return store.openChild(key); }
-  function close(restoreFocus = true) { return closeReader(restoreFocus); }
   function disable() { setEnabled(false); }
   // false until the extension list has been seen once; an empty task
   // artifact list only hides the reader, it does not report the state.
@@ -704,7 +703,7 @@
   }
 
   globalThis.duomuLarkReader = {
-    configure, openTask, openMessage, openLink, openChild, close, disable,
+    configure, openTask, openMessage, openLink, openChild, close: closeReader, disable,
     extensionKnown: () => extensionKnown,
     // Whether Feishu links should open here now (larkx confirmed on).
     readable: () => inlineEnabled,

@@ -10,7 +10,6 @@ duomuApp.register(function* (shared) {
     get topicReaderPlaceholder() { return topicReaderPlaceholder; },
     get renderTopicReader() { return renderTopicReader; },
     get openTopic() { return openTopic; },
-    get openGoalFile() { return openGoalFile; },
     get closeTopicReader() { return closeReader; },
     get chatTopicRevisionChanged() { return reloadTopicForRevision; },
   };

@@ -3,7 +3,6 @@ duomuApp.register(function* (shared) {
   yield {
     get describeSpec() { return describeSpec; },
     get timerSpec() { return timerSpec; },
-    get timerSubmitThread() { return timerSubmitThread; },
     get timerTimezoneFields() { return timerTimezoneFields; },
     get timerUpdatePayload() { return timerUpdatePayload; },
     get resetTimerForm() { return resetTimerForm; },
@@ -20,12 +19,10 @@ duomuApp.register(function* (shared) {
     get patchTimersList() { return patchTimersList; },
     get applyUpdatedTimer() { return applyUpdatedTimer; },
     get timerById() { return timerById; },
-    get timerStatus() { return timerStatus; },
     get resolveTimerConflict() { return resolveTimerConflict; },
     get openTimerHistory() { return openTimerHistory; },
     get closeTimerHistory() { return closeTimerHistory; },
     get toggleTimerHistory() { return toggleTimerHistory; },
-    get renderTimerHistoryDrawer() { return renderTimerHistoryDrawer; },
   };
 
   // ───────────────────────────── timers: picked, not typed
@@ -40,7 +37,6 @@ duomuApp.register(function* (shared) {
   const ALL_DAYS = WEEK.map(([c]) => c);
   const WEEKDAYS_LIST = ["mon", "tue", "wed", "thu", "fri"];
   const sameDays = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
-  const UNIT = { m: "分钟", h: "小时" };
   let timerEditing = "";
   let timerList = [];
   let timerFilter = "all";

@@ -4,7 +4,6 @@ duomuApp.register(function* (shared) {
     get sessionGitHTML() { return sessionGitHTML; },
     get sessionWorktreeHTML() { return sessionWorktreeHTML; },
     get formatPRCI() { return formatPRCI; },
-    get pickPrimaryPR() { return pickPrimaryPR; },
     get workerEngMeta() { return workerEngMeta; },
     get summarizeTaskEng() { return summarizeTaskEng; },
   };

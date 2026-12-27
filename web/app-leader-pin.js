@@ -3,7 +3,6 @@ duomuApp.register(function* (shared) {
   yield {
     get syncLeaderPins() { return syncLeaderPins; },
     get leaderPinViewChange() { return viewChange; },
-    get leaderPinPrefOn() { return prefOn; },
     get setLeaderPinPref() { return setPref; },
     get leaderPinIntent() { return leaderPinIntent; },
     get leaderCardPinned() { return cardPinned; },

@@ -15,7 +15,6 @@ duomuApp.register(function* (shared) {
   const esc = (s) => (0, shared.esc)(s);
   const ico = (name) => (0, shared.ico)(name);
   const tx = (key, fallback, vars) => shared.tx(key, fallback, vars);
-  const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   const readerEl = $("#search-preview");
   if (!model || !readerEl) return;

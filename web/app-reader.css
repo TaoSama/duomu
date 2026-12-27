@@ -147,16 +147,19 @@ body.dragging .app, .app.sidebar-toggling { transition: none; }
     minmax(0, 1fr);
   align-items: stretch;
 }
-.fv-diff-ln {
+.fv-diff-ln,
+.fv-diff-sign {
   position: sticky;
   z-index: 1;
-  padding: 0 7px;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
   color: var(--fg-3);
   background: var(--code-bg);
   user-select: none;
   -webkit-user-select: none;
+}
+.fv-diff-ln {
+  padding: 0 7px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 .fv-diff-ln.old { left: 0; }
 .fv-diff-ln.new {
@@ -164,14 +167,8 @@ body.dragging .app, .app.sidebar-toggling { transition: none; }
   border-right: var(--bw) solid var(--line);
 }
 .fv-diff-sign {
-  position: sticky;
   left: calc((var(--fv-ln-digits) * 1ch + 14px) * 2);
-  z-index: 1;
   text-align: center;
-  user-select: none;
-  -webkit-user-select: none;
-  color: var(--fg-3);
-  background: var(--code-bg);
 }
 .fv-diff-text {
   display: block;
@@ -444,32 +441,21 @@ button.fv-crumb-more { flex: none; text-decoration: none; }
   }
   #file-view .fv-head h3 { padding-inline: 2px 4px; }
   #file-view .fv-actions { gap: 0; }
-  #file-view .fv-back,
-  #file-view .fv-act-btn,
-  #file-view .fv-copy-btn,
-  #v-file .rv-actions .fv-act-btn,
-  #v-file .rv-actions .fv-copy-btn {
+  #file-view :is(.fv-back, .fv-act-btn, .fv-copy-btn),
+  #v-file .rv-actions :is(.fv-act-btn, .fv-copy-btn) {
     min-block-size: 44px;
     height: 44px;
     min-inline-size: 44px;
     width: 44px;
   }
-  #file-view .fv-back:hover,
-  #file-view .fv-act-btn:hover,
-  #file-view .fv-copy-btn:hover,
-  #file-view #fv-wrap[aria-pressed="true"],
-  #file-view .fv-diff-btn[aria-pressed="true"],
-  #v-file .rv-actions .fv-act-btn:hover,
-  #v-file .rv-actions .fv-copy-btn:hover,
-  #v-file #rv-wrap[aria-pressed="true"],
-  #v-file .fv-diff-btn[aria-pressed="true"] {
+  #file-view :is(.fv-back, .fv-act-btn, .fv-copy-btn):hover,
+  #file-view :is(#fv-wrap, .fv-diff-btn)[aria-pressed="true"],
+  #v-file .rv-actions :is(.fv-act-btn, .fv-copy-btn):hover,
+  #v-file :is(#rv-wrap, .fv-diff-btn)[aria-pressed="true"] {
     background: transparent;
   }
-  #file-view .fv-back::before,
-  #file-view .fv-act-btn::before,
-  #file-view .fv-copy-btn::before,
-  #v-file .rv-actions .fv-act-btn::before,
-  #v-file .rv-actions .fv-copy-btn::before {
+  #file-view :is(.fv-back, .fv-act-btn, .fv-copy-btn)::before,
+  #v-file .rv-actions :is(.fv-act-btn, .fv-copy-btn)::before {
     content: "";
     position: absolute;
     width: 32px;
@@ -479,15 +465,10 @@ button.fv-crumb-more { flex: none; text-decoration: none; }
     transition: background .12s;
     pointer-events: none;
   }
-  #file-view .fv-back:hover::before,
-  #file-view .fv-act-btn:hover::before,
-  #file-view .fv-copy-btn:hover::before,
-  #file-view #fv-wrap[aria-pressed="true"]::before,
-  #file-view .fv-diff-btn[aria-pressed="true"]::before,
-  #v-file .rv-actions .fv-act-btn:hover::before,
-  #v-file .rv-actions .fv-copy-btn:hover::before,
-  #v-file #rv-wrap[aria-pressed="true"]::before,
-  #v-file .fv-diff-btn[aria-pressed="true"]::before {
+  #file-view :is(.fv-back, .fv-act-btn, .fv-copy-btn):hover::before,
+  #file-view :is(#fv-wrap, .fv-diff-btn)[aria-pressed="true"]::before,
+  #v-file .rv-actions :is(.fv-act-btn, .fv-copy-btn):hover::before,
+  #v-file :is(#rv-wrap, .fv-diff-btn)[aria-pressed="true"]::before {
     background: var(--bg-3);
   }
   #file-view .fv-diff-btn[data-dirty="true"][aria-pressed="false"]::after,

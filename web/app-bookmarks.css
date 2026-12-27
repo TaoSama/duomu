@@ -290,7 +290,6 @@ button.ptx-pill.bm-topic-btn:hover {
   font-size: var(--fs-small);
   color: var(--t-meta);
 }
-.bm-reader-meta .bm-topic-btn { max-width: none; }
 .bm-reader-meta .pill.plain { height: 20px; font-size: var(--fs-tiny); }
 .bm-reader-section {
   display: grid;

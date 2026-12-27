@@ -50,12 +50,7 @@ duomuApp.register(function* (shared) {
     return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
   }
 
-  function todayKey() {
-    return localDateKey(Date.now());
-  }
-
   function dayOffset(dateKey) {
-    if (dateKey === "unknown") return -1;
     const [year, month, day] = dateKey.split("-").map(Number);
     const today = new Date();
     return Math.round((new Date(today.getFullYear(), today.getMonth(), today.getDate()) - new Date(year, month - 1, day)) / 86400000);
@@ -122,7 +117,7 @@ duomuApp.register(function* (shared) {
     const isOldest = date === oldestDate && hasMore;
     const count = (0, shared.tx)(isOldest ? "changelog.loadedCount" : "changelog.versionCount", "{count} 个版本", { count: releases.length });
     const articles = `<div class="day-releases">${releases.map(releaseHTML).join("")}</div>`;
-    if (date === todayKey()) {
+    if (date === localDateKey(Date.now())) {
       return `<section class="changelog-day" data-date="${date}"><div class="day-heading"><h2>${title}</h2><span class="day-count">${(0, shared.esc)(count)}</span></div>${articles}</section>`;
     }
     const open = openDays.has(date) ? openDays.get(date) : date === latestDate;

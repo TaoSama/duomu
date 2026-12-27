@@ -48,7 +48,6 @@ duomuApp.register(function* (shared) {
     if (!id) return null;
     const pane = typeof shared.find === "function" ? shared.find(id) : null;
     const worker = typeof shared.workerAtPane === "function" ? shared.workerAtPane(id, pane) : null;
-    if (!pane && !worker) return null;
     const v = pane || worker;
     if (!pane?.is_agent && !worker) return null;
     if (typeof shared.isLocalRouter === "function" && shared.isLocalRouter(v)) return null;

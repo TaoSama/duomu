@@ -26,7 +26,6 @@ duomuApp.register(function* (shared) {
     get readProjectPins() { return readPrefs; },
     get readDerivedOpenMap() { return readDerivedMap; },
     get pinnedCountHTML() { return pinnedCountHTML; },
-    get initSidebarProjects() { return initSidebarProjects; },
   };
 
   // Project pinning is this browser's view preference, like the sidebar folds
