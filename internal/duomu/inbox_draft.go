@@ -23,6 +23,7 @@ const (
 	draftContextChars    = 4500
 	draftContextRowRunes = 400
 	draftThreadCanceled  = "原话题已删除，草稿已取消"
+	draftAuthCanceled    = "当前会话授权已变更，草稿已取消"
 )
 
 // draftAuthScope records the caller authorization boundary actually enforced

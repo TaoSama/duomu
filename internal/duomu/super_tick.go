@@ -244,7 +244,7 @@ func (sp *Super) tick(parent context.Context) {
 	// 3. Route queued triggers to sessions: subscribed workers first (fast path), router otherwise.
 	privateDeliveryReady := sp.wbAskDeliveryReady(live[routerName].Pane)
 	docTurns := map[string]bool{}
-	var pendingMediaIDs, expiredMediaIDs []string
+	var pendingMediaIDs, expiredMediaIDs, canceledDraftIDs []string
 	releaseStash := sp.notifyStashReleaseLocked()
 	for _, t := range sp.st.Triggers {
 		if t.Status != "queued" || (t.Receipt != nil && t.Receipt.State == "launching") {
@@ -292,7 +292,9 @@ func (sp *Super) tick(parent context.Context) {
 			continue
 		}
 		if policy == nil {
-			sp.cancelLarkDeliveryLocked(t)
+			if id := sp.cancelLarkDeliveryLocked(t); id != "" {
+				canceledDraftIDs = append(canceledDraftIDs, id)
+			}
 			continue
 		}
 		if req := policy.LarkRequest; req != nil && req.Doc != nil {
@@ -300,12 +302,16 @@ func (sp *Super) tick(parent context.Context) {
 				continue
 			}
 			if docAccount != req.Doc.Source.Account {
-				sp.cancelLarkDeliveryLocked(t)
+				if id := sp.cancelLarkDeliveryLocked(t); id != "" {
+					canceledDraftIDs = append(canceledDraftIDs, id)
+				}
 				continue
 			}
 		}
 		if _, ok := sp.larkDeliveryLockedWithSnapshot(policy, nil); !ok {
-			sp.cancelLarkDeliveryLocked(t)
+			if id := sp.cancelLarkDeliveryLocked(t); id != "" {
+				canceledDraftIDs = append(canceledDraftIDs, id)
+			}
 			continue
 		}
 		if policy.effectiveExtSource() == larkBotSource && sp.s.ext != nil {
@@ -383,6 +389,11 @@ func (sp *Super) tick(parent context.Context) {
 	}
 	sp.mu.Unlock()
 
+	if sp.s != nil && sp.s.ext != nil {
+		for _, draftID := range canceledDraftIDs {
+			sp.s.ext.completeDraft(draftID, "", draftAuthCanceled)
+		}
+	}
 	for _, trigID := range expiredMediaIDs {
 		sp.clearMediaFetchBackoff(trigID)
 	}

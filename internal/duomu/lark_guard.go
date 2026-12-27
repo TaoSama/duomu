@@ -343,16 +343,20 @@ func (h *extHost) larkxReplyAllowed(o *OutboxItem) (bool, error) {
 	return true, nil // timer and legacy records carry no public grant
 }
 
-func (sp *Super) cancelLarkDeliveryLocked(t *Trigger) {
+func (sp *Super) cancelLarkDeliveryLocked(t *Trigger) string {
 	if len(t.Deliveries) != 0 {
-		return // recovery checks the terminal before resolving an in-flight attempt
+		return "" // recovery checks the terminal before resolving an in-flight attempt
 	}
 	if sp.updateDeliveryLocked([]*Trigger{t}, nil, func(t *Trigger) {
 		t.Status, t.Targets = "ignored", nil
 	}) {
 		log.Printf("%s guard policy=%s cancel trigger=%s thread=%q reason=access-revoked", t.Source, larkPolicyVersion, t.ID, t.Thread)
 		sp.changed()
+		if t.Source == inboxDraftSource && t.Ref != "" {
+			return t.Ref
+		}
 	}
+	return ""
 }
 
 func (d larkDelivery) writePrompt(b *strings.Builder, t *Trigger, target, bin string) {

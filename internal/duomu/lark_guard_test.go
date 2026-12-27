@@ -543,3 +543,141 @@ func TestLarkInboxReplyChecksBeforeKeepingFiles(t *testing.T) {
 		t.Fatal("the extension did not receive the link in place of the file")
 	}
 }
+
+func TestLarkRevokeCancelsQueuedScopedDraftImmediately(t *testing.T) {
+	newScopedFixture := func(t *testing.T) (*Super, *extHost, InboxConv, *inboxDraft, *Trigger) {
+		t.Helper()
+		sp, h, _ := newExtTestHub(t)
+		m := &ExtManifest{ID: larkxID}
+		c, _, err := h.fileIncoming(m, incomingMsg{Chat: "pub-draft", ChatKind: chatGroup, ID: "seed", At: time.Now()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/inbox/conv", strings.NewReader(`{"id":"`+c.ID+`","on":true,"anyone":true}`))
+		sp.s.inboxSetConv(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("enable public access: %d %s", w.Code, w.Body)
+		}
+		updated, ok := h.store.conv(c.ID)
+		if !ok || !updated.larkPublic() {
+			t.Fatalf("expected public lark conv, got %+v", updated)
+		}
+		authScope := &draftAuthScope{
+			CallerTier:     uint8(callerTierScopedExt),
+			Conv:           updated.ID,
+			Thread:         updated.thread(),
+			MinTime:        updated.LarkPublicOpenedAt,
+			HasPublicEpoch: true,
+			PublicEpoch:    updated.LarkPublicEpoch,
+		}
+		d, err := h.queueActionDraft(updated.ID, "Duomu", routerName, "请起草回复", nil, authScope, "")
+		if err != nil {
+			t.Fatalf("queueActionDraft: %v", err)
+		}
+		sp.mu.Lock()
+		trig, err := sp.deliveryTriggerLocked(d.triggerID)
+		sp.mu.Unlock()
+		if err != nil || trig == nil || trig.Status != "queued" {
+			t.Fatalf("queued draft trigger = %+v %v", trig, err)
+		}
+		return sp, h, updated, d, trig
+	}
+
+	revokePublic := func(t *testing.T, sp *Super, convID string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/inbox/conv", strings.NewReader(`{"id":"`+convID+`","anyone":false}`))
+		sp.s.inboxSetConv(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("revoke public access: %d %s", w.Code, w.Body)
+		}
+	}
+
+	assertAuthCanceled := func(t *testing.T, sp *Super, h *extHost, draftID, trigID string) {
+		t.Helper()
+		sp.mu.Lock()
+		trig, err := sp.deliveryTriggerLocked(trigID)
+		sp.mu.Unlock()
+		if err != nil || trig == nil || trig.Status != "ignored" || len(trig.Targets) != 0 {
+			t.Fatalf("canceled draft trigger = %+v %v, want ignored with no targets", trig, err)
+		}
+		got, err := h.lookupDraft(draftID)
+		if err != nil || got == nil {
+			t.Fatalf("lookupDraft: %+v %v", got, err)
+		}
+		if got.Status != "error" || got.Error != draftAuthCanceled || got.WaitFor != "" {
+			t.Fatalf("settled draft = %+v, want status=error error=%q", got, draftAuthCanceled)
+		}
+		if got.Error == draftExpired {
+			t.Fatalf("revoked draft must not report timeout error %q", draftExpired)
+		}
+		var persistedStatus string
+		if err := sp.db.QueryRow(`SELECT status FROM inbox_drafts WHERE id=?`, draftID).Scan(&persistedStatus); err != nil || persistedStatus != "error" {
+			t.Fatalf("persisted inbox_drafts status = %q, %v", persistedStatus, err)
+		}
+	}
+
+	t.Run("tick_settles_immediately", func(t *testing.T) {
+		sp, h, c, d, trig := newScopedFixture(t)
+		f := newFakeHerdr(t)
+		sp.s.herdr.local.conn.dial = f.dial
+		f.add("router-test", "router", routerName, "claude", sp.routerDir())
+
+		revokePublic(t, sp, c.ID)
+		sp.tick(t.Context())
+		assertAuthCanceled(t, sp, h, d.ID, trig.ID)
+	})
+
+	t.Run("prepareDelivery_settles_immediately", func(t *testing.T) {
+		sp, h, c, d, trig := newScopedFixture(t)
+		revokePublic(t, sp, c.ID)
+
+		if _, _, _, ready := sp.prepareDelivery(routerName, "fake-pane", []*Trigger{trig}); ready {
+			t.Fatal("revoked scoped draft must not be prepared for delivery")
+		}
+		assertAuthCanceled(t, sp, h, d.ID, trig.ID)
+	})
+
+	t.Run("advanceActionDrafts_recovers_if_trigger_ignored_before_settlement", func(t *testing.T) {
+		sp, h, _, d, trig := newScopedFixture(t)
+
+		// Simulate crash/direct call where cancelLarkDeliveryLocked persisted
+		// trigger status=ignored before completeDraft ran.
+		sp.mu.Lock()
+		canceledID := sp.cancelLarkDeliveryLocked(trig)
+		sp.mu.Unlock()
+		if canceledID != d.ID {
+			t.Fatalf("cancelLarkDeliveryLocked returned %q, want %q", canceledID, d.ID)
+		}
+
+		// Even if advanceActionDrafts runs after draftTimeout, it settles with
+		// draftAuthCanceled instead of misclassifying as draftExpired.
+		h.advanceActionDrafts(d.CreatedAt.Add(draftTimeout + time.Second))
+		assertAuthCanceled(t, sp, h, d.ID, trig.ID)
+	})
+
+	t.Run("unscoped_human_draft_stays_pending_when_public_revoked", func(t *testing.T) {
+		sp, h, c, _, _ := newScopedFixture(t)
+		f := newFakeHerdr(t)
+		sp.s.herdr.local.conn.dial = f.dial
+		f.add("router-test", "router", routerName, "claude", sp.routerDir())
+
+		humanDraft, err := h.queueActionDraft(c.ID, "Duomu", routerName, "人类收件箱草稿", nil, nil, "")
+		if err != nil {
+			t.Fatalf("queueActionDraft human: %v", err)
+		}
+		revokePublic(t, sp, c.ID)
+		sp.mu.Lock()
+		humanTrig, err := sp.deliveryTriggerLocked(humanDraft.triggerID)
+		_, ok := sp.larkDeliveryLockedWithSnapshot(humanTrig, nil)
+		sp.mu.Unlock()
+		if err != nil || humanTrig == nil || !ok {
+			t.Fatalf("unscoped draft must stay allowed after public revoke: trig=%+v ok=%v err=%v", humanTrig, ok, err)
+		}
+		got, err := h.lookupDraft(humanDraft.ID)
+		if err != nil || got == nil || got.Status != "pending" {
+			t.Fatalf("unscoped draft = %+v %v, want pending", got, err)
+		}
+	})
+}

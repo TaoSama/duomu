@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -32,11 +33,13 @@ const (
 	fileDiffMaxTraceInts     = 2_000_000
 	fileDiffConcurrency      = 2
 	fileDiffIOConcurrency    = 4
-	fileDiffCapProbeTimeout  = 2 * time.Second
 	fileDiffStderrMax        = 8 << 10
 	fileDiffReadChunk        = 64 << 10
 	fileDiffContextLines     = 3
+	fileDiffWarnInterval     = time.Minute
 )
+
+var fileDiffCapProbeTimeout = 5 * time.Second
 
 type fileDiffResult struct {
 	Status    string `json:"status"`
@@ -71,7 +74,77 @@ var (
 	fileDiffMetaHook        func(ctx context.Context, canonicalPath string)
 	fileDiffIgnoreReadHook  func(ctx context.Context, name string, r io.Reader, limit int) error
 	fileDiffHeadTreeHook    func(ctx context.Context, target string)
+
+	fileDiffWarnMu         sync.Mutex
+	fileDiffWarnLast       = map[string]time.Time{}
+	fileDiffWarnSuppressed = map[string]int{}
+	fileDiffWarnNowHook    func() time.Time
+	fileDiffWarnLogHook    func(format string, args ...any)
 )
+
+func fileDiffResetWarnLimiter() {
+	fileDiffWarnMu.Lock()
+	clear(fileDiffWarnLast)
+	clear(fileDiffWarnSuppressed)
+	fileDiffWarnMu.Unlock()
+}
+
+// fileDiffWarn emits sanitized, rate-limited diagnostic warnings for abnormal
+// /api/file/diff failures without logging file paths, repository names, or
+// file contents. key must belong to a small static set of failure categories.
+func fileDiffWarn(key, format string, args ...any) {
+	fileDiffWarnMu.Lock()
+	nowFn := fileDiffWarnNowHook
+	logFn := fileDiffWarnLogHook
+	now := time.Now()
+	if nowFn != nil {
+		now = nowFn()
+	}
+	if last, ok := fileDiffWarnLast[key]; ok && now.Sub(last) < fileDiffWarnInterval {
+		fileDiffWarnSuppressed[key]++
+		fileDiffWarnMu.Unlock()
+		return
+	}
+	sup := fileDiffWarnSuppressed[key]
+	fileDiffWarnLast[key] = now
+	fileDiffWarnSuppressed[key] = 0
+	fileDiffWarnMu.Unlock()
+
+	msg := fmt.Sprintf(format, args...)
+	if sup > 0 {
+		msg = fmt.Sprintf("%s (suppressed=%d)", msg, sup)
+	}
+	if logFn != nil {
+		logFn("file diff: %s", msg)
+		return
+	}
+	log.Printf("file diff: %s", msg)
+}
+
+func fileDiffLogGitErr(op string, limit, code int, err error, elapsed time.Duration, exit1Expected bool) {
+	if err == nil && code == 0 {
+		return
+	}
+	if errors.Is(err, context.Canceled) {
+		return
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		fileDiffWarn("git_timeout:"+op, "git command timed out op=%s elapsed=%dms", op, elapsed.Milliseconds())
+		return
+	}
+	if errors.Is(err, errFileDiffOutputLimit) {
+		fileDiffWarn("git_output_limit:"+op, "git output exceeded limit op=%s limit=%d elapsed=%dms", op, limit, elapsed.Milliseconds())
+		return
+	}
+	if exit1Expected && code == 1 {
+		return
+	}
+	if code >= 0 {
+		fileDiffWarn("git_exit:"+op, "git command exited unexpectedly op=%s exit=%d elapsed=%dms", op, code, elapsed.Milliseconds())
+		return
+	}
+	fileDiffWarn("git_exec:"+op, "git command exec failed op=%s elapsed=%dms", op, elapsed.Milliseconds())
+}
 
 func fileDiffGetReadHook() func(ctx context.Context, path string, f *os.File, limit int) ([]byte, error) {
 	fileDiffGitCapMu.Lock()
@@ -120,11 +193,19 @@ func fileDiffCachedGitCap() fileDiffGitCap {
 	return fileDiffGitCap{}
 }
 
+type fileDiffCapProbeResult struct {
+	cap        fileDiffGitCap
+	definitive bool
+	reason     string
+}
+
 // fileDiffCheckGitCapability verifies that the installed git binary enforces
 // boolean core.fsmonitor=false (>= 2.37) and in-process lazy-fetch disabling
 // (--no-lazy-fetch on >= 2.45 or empirically verified GIT_NO_LAZY_FETCH=1 on
 // patched 2.37-2.44). Waiting callers respect ctx.Done() immediately so the
-// request's 5s budget covers first-time detection too.
+// request's 5s budget covers first-time detection too. Only definitive results
+// are cached permanently; probe timeouts and transient OS/exec failures allow
+// subsequent requests to retry.
 func fileDiffCheckGitCapability(ctx context.Context) (fileDiffGitCap, bool) {
 	if err := ctx.Err(); err != nil {
 		return fileDiffGitCap{}, false
@@ -140,22 +221,44 @@ func fileDiffCheckGitCapability(ctx context.Context) (fileDiffGitCap, bool) {
 		ch = make(chan struct{})
 		fileDiffGitCapCh = ch
 		probeFn := fileDiffGitCapProbeHook
+		probeTimeout := fileDiffCapProbeTimeout
 		go func() {
-			probeCtx, cancel := context.WithTimeout(context.Background(), fileDiffCapProbeTimeout)
+			probeStart := time.Now()
+			probeCtx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 			defer cancel()
-			var res fileDiffGitCap
+			var res fileDiffCapProbeResult
 			if probeFn != nil {
-				res = probeFn(probeCtx)
+				capVal := probeFn(probeCtx)
+				switch {
+				case capVal.supported:
+					res = fileDiffCapProbeResult{cap: capVal, definitive: true}
+				case probeCtx.Err() != nil:
+					res = fileDiffCapProbeResult{definitive: false, reason: "cap_probe_timeout"}
+				default:
+					res = fileDiffCapProbeResult{definitive: true, reason: "cap_probe_unsupported"}
+				}
 			} else {
 				res = fileDiffProbeGitCapability(probeCtx)
 			}
+			var shouldLog bool
 			fileDiffGitCapMu.Lock()
 			if fileDiffGitCapCh == ch {
-				fileDiffGitCapVal = res
-				fileDiffGitCapDone = true
+				if res.definitive {
+					fileDiffGitCapVal = res.cap
+					fileDiffGitCapDone = true
+				}
 				fileDiffGitCapCh = nil
+				shouldLog = !res.cap.supported
 			}
 			fileDiffGitCapMu.Unlock()
+			if shouldLog {
+				reason := res.reason
+				if reason == "" {
+					reason = "unknown"
+				}
+				fileDiffWarn("cap_probe:"+reason, "git capability probe failed reason=%s definitive=%t elapsed=%dms",
+					reason, res.definitive, time.Since(probeStart).Milliseconds())
+			}
 			close(ch)
 		}()
 	}
@@ -173,50 +276,69 @@ func fileDiffCheckGitCapability(ctx context.Context) (fileDiffGitCap, bool) {
 	}
 }
 
-func fileDiffProbeGitCapability(ctx context.Context) fileDiffGitCap {
+func fileDiffProbeGitCapability(ctx context.Context) fileDiffCapProbeResult {
 	out, _, _, code, err := fileDiffGitRawWithStderr(ctx, "", nil, 1024, 0, "--version")
-	if err != nil || code != 0 {
-		return fileDiffGitCap{}
+	if ctx.Err() != nil {
+		return fileDiffCapProbeResult{definitive: false, reason: "version_probe_timeout"}
+	}
+	if err != nil {
+		if errors.Is(err, exec.ErrNotFound) {
+			return fileDiffCapProbeResult{definitive: true, reason: "git_not_found"}
+		}
+		if code >= 0 {
+			return fileDiffCapProbeResult{definitive: false, reason: "version_probe_exit"}
+		}
+		return fileDiffCapProbeResult{definitive: false, reason: "version_probe_exec"}
+	}
+	if code != 0 {
+		return fileDiffCapProbeResult{definitive: false, reason: "version_probe_exit"}
 	}
 	// Git 2.37 introduced boolean core.fsmonitor=false in fsmonitor-settings.c.
 	// Earlier versions interpret "false" as an external hook command path.
 	if !parseGitVersionAtLeast(string(out), 2, 37) {
-		return fileDiffGitCap{}
+		return fileDiffCapProbeResult{definitive: true, reason: "git_version_unsupported"}
 	}
 	// Git 2.45+ exposes --no-lazy-fetch as a top-level option enforced in-process.
-	if _, _, _, flagCode, flagErr := fileDiffGitRawWithStderr(ctx, "", nil, 1024, 0, "--no-lazy-fetch", "--version"); flagErr == nil && flagCode == 0 {
-		return fileDiffGitCap{supported: true, noLazyFetchFlag: true}
+	_, _, _, flagCode, flagErr := fileDiffGitRawWithStderr(ctx, "", nil, 1024, 0, "--no-lazy-fetch", "--version")
+	if flagErr == nil && flagCode == 0 {
+		return fileDiffCapProbeResult{cap: fileDiffGitCap{supported: true, noLazyFetchFlag: true}, definitive: true}
+	}
+	if ctx.Err() != nil {
+		return fileDiffCapProbeResult{definitive: false, reason: "lazy_fetch_flag_timeout"}
+	}
+	if errors.Is(flagErr, exec.ErrNotFound) {
+		return fileDiffCapProbeResult{definitive: true, reason: "git_not_found"}
+	}
+	if flagErr != nil && flagCode == -1 {
+		return fileDiffCapProbeResult{definitive: false, reason: "lazy_fetch_flag_exec"}
 	}
 	// On patched 2.37-2.44 builds (e.g. distro backports), empirically verify
 	// that GIT_NO_LAZY_FETCH=1 disables promisor lazy fetch in-process before
 	// enabling the feature.
-	if fileDiffProbeEnvNoLazyFetch(ctx) {
-		return fileDiffGitCap{supported: true, noLazyFetchFlag: false}
-	}
-	return fileDiffGitCap{}
+	return fileDiffProbeEnvNoLazyFetch(ctx)
 }
 
-func fileDiffProbeEnvNoLazyFetch(ctx context.Context) bool {
+func fileDiffProbeEnvNoLazyFetch(ctx context.Context) fileDiffCapProbeResult {
 	tmpDir, err := os.MkdirTemp("", "duomu-git-cap-*")
 	if err != nil {
-		return false
+		return fileDiffCapProbeResult{definitive: false, reason: "env_probe_tmpdir"}
 	}
 	defer os.RemoveAll(tmpDir)
 	gitDir := filepath.Join(tmpDir, ".git")
 	if err := os.MkdirAll(filepath.Join(gitDir, "objects"), 0o700); err != nil {
-		return false
+		return fileDiffCapProbeResult{definitive: false, reason: "env_probe_setup"}
 	}
 	if err := os.MkdirAll(filepath.Join(gitDir, "refs"), 0o700); err != nil {
-		return false
+		return fileDiffCapProbeResult{definitive: false, reason: "env_probe_setup"}
 	}
 	if err := os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
-		return false
+		return fileDiffCapProbeResult{definitive: false, reason: "env_probe_setup"}
 	}
 	cfg := "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tpartialclone = origin\n[remote \"origin\"]\n\turl = file:///nonexistent-promisor\n\tpromisor = true\n"
 	if err := os.WriteFile(filepath.Join(gitDir, "config"), []byte(cfg), 0o600); err != nil {
-		return false
+		return fileDiffCapProbeResult{definitive: false, reason: "env_probe_setup"}
 	}
-	_, stderr, _, code, _ := fileDiffGitRawWithStderr(ctx, tmpDir, nil, 1024, fileDiffStderrMax,
+	_, stderr, _, code, err := fileDiffGitRawWithStderr(ctx, tmpDir, nil, 1024, fileDiffStderrMax,
 		"--no-optional-locks",
 		"--no-pager",
 		"-c", "core.fsmonitor=false",
@@ -224,7 +346,19 @@ func fileDiffProbeEnvNoLazyFetch(ctx context.Context) bool {
 		"-c", "protocol.allow=never",
 		"cat-file", "-s", "0123456789abcdef0123456789abcdef01234567",
 	)
-	return code != 0 && strings.Contains(strings.ToLower(string(stderr)), "lazy fetching disabled")
+	if ctx.Err() != nil {
+		return fileDiffCapProbeResult{definitive: false, reason: "env_probe_timeout"}
+	}
+	if errors.Is(err, exec.ErrNotFound) {
+		return fileDiffCapProbeResult{definitive: true, reason: "git_not_found"}
+	}
+	if err != nil && code == -1 {
+		return fileDiffCapProbeResult{definitive: false, reason: "env_probe_exec"}
+	}
+	if code != 0 && strings.Contains(strings.ToLower(string(stderr)), "lazy fetching disabled") {
+		return fileDiffCapProbeResult{cap: fileDiffGitCap{supported: true, noLazyFetchFlag: false}, definitive: true}
+	}
+	return fileDiffCapProbeResult{definitive: true, reason: "env_no_lazy_fetch_unsupported"}
 }
 
 func parseGitVersionAtLeast(out string, minMajor, minMinor int) bool {
@@ -269,10 +403,14 @@ func (s *Server) getFileDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	reqStart := time.Now()
 	ctx, cancel := context.WithTimeout(r.Context(), fileDiffTimeout)
 	defer cancel()
 
 	if _, ok := fileDiffCheckGitCapability(ctx); !ok {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			fileDiffWarn("cap_wait_timeout", "capability wait timed out elapsed=%dms", time.Since(reqStart).Milliseconds())
+		}
 		writeJSON(w, http.StatusOK, fileDiffResult{Status: "not_repo"})
 		return
 	}
@@ -282,6 +420,9 @@ func (s *Server) getFileDiff(w http.ResponseWriter, r *http.Request) {
 	case sem <- struct{}{}:
 		defer func() { <-sem }()
 	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			fileDiffWarn("slot_timeout", "concurrency slot wait timed out elapsed=%dms", time.Since(reqStart).Milliseconds())
+		}
 		writeJSON(w, http.StatusOK, fileDiffResult{Status: "not_repo"})
 		return
 	}
@@ -293,6 +434,9 @@ func (s *Server) getFileDiff(w http.ResponseWriter, r *http.Request) {
 	select {
 	case ioSem <- struct{}{}:
 	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			fileDiffWarn("io_slot_timeout", "io slot wait timed out elapsed=%dms", time.Since(reqStart).Milliseconds())
+		}
 		writeJSON(w, http.StatusOK, fileDiffResult{Status: "not_repo"})
 		return
 	}
@@ -305,8 +449,14 @@ func (s *Server) getFileDiff(w http.ResponseWriter, r *http.Request) {
 
 	select {
 	case res := <-resCh:
+		if res.Status == "not_repo" && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			fileDiffWarn("compute_timeout", "diff computation timed out elapsed=%dms", time.Since(reqStart).Milliseconds())
+		}
 		writeJSON(w, http.StatusOK, res)
 	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			fileDiffWarn("compute_timeout", "diff computation timed out elapsed=%dms", time.Since(reqStart).Milliseconds())
+		}
 		writeJSON(w, http.StatusOK, fileDiffResult{Status: "not_repo"})
 	}
 }
@@ -366,9 +516,10 @@ func (s *Server) computeFileDiff(ctx context.Context, rawPath string) fileDiffRe
 	}
 	defer anchor.Close()
 
-	// Defense-in-depth guard against partial clones / promisor remotes before any
-	// object lookup (in addition to per-process --no-lazy-fetch / GIT_NO_LAZY_FETCH=1).
-	if fileDiffIsPartialClone(ctx, repo.realToplevel, repo.realCommonDir) {
+	// Read partial-clone and EOL git config keys in a single subprocess, and
+	// guard against partial clones / promisor remotes before any object lookup.
+	repoCfg, ok := fileDiffReadRepoConfig(ctx, repo.realToplevel)
+	if !ok || repoCfg.hasPartialClone || fileDiffHasPromisorPack(repo.realCommonDir) {
 		return notRepo
 	}
 
@@ -380,7 +531,7 @@ func (s *Server) computeFileDiff(ctx context.Context, rawPath string) fileDiffRe
 		}
 		return notRepo
 	}
-	eolPolicy, err := fileDiffCheckEOLPolicy(ctx, repo.realToplevel, attrs)
+	eolPolicy, err := fileDiffCheckEOLPolicy(repoCfg, attrs)
 	if err != nil {
 		return notRepo
 	}
@@ -469,8 +620,16 @@ func (s *Server) computeFileDiff(ctx context.Context, rawPath string) fileDiffRe
 	}
 	newHeader := "+++ b/" + rel
 
+	diffStart := time.Now()
 	patch, added, removed, truncated, err := buildUnifiedDiff(ctx, oldHeader, newHeader, headBytes, worktreeBytes, fileDiffPatchMax)
 	if err != nil {
+		if errors.Is(err, errFileDiffBudget) {
+			fileDiffWarn("diff_budget", "myers diff budget exceeded old_bytes=%d new_bytes=%d elapsed=%dms",
+				len(headBytes), len(worktreeBytes), time.Since(diffStart).Milliseconds())
+		} else if errors.Is(err, context.DeadlineExceeded) {
+			fileDiffWarn("compute_timeout", "myers diff timed out old_bytes=%d new_bytes=%d elapsed=%dms",
+				len(headBytes), len(worktreeBytes), time.Since(diffStart).Milliseconds())
+		}
 		return notRepo
 	}
 	return fileDiffResult{
@@ -494,8 +653,12 @@ func fileDiffDiscoverRepo(ctx context.Context, dir string) (fileDiffRepo, error)
 	if dir == "" {
 		return fileDiffRepo{}, errFileDiffNotRepo
 	}
-	out, code, err := fileDiffGit(ctx, dir, 64<<10, "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir", "--is-inside-work-tree")
+	t0 := time.Now()
+	out, stderr, _, code, err := fileDiffGitWithStdinStderr(ctx, dir, nil, 64<<10, fileDiffStderrMax, "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir", "--is-inside-work-tree")
 	if err != nil || code != 0 {
+		if !fileDiffIsExpectedNotRepoExit(code, err, stderr) {
+			fileDiffLogGitErr("rev-parse", 64<<10, code, err, time.Since(t0), false)
+		}
 		return fileDiffRepo{}, errFileDiffNotRepo
 	}
 	lines := strings.Split(strings.TrimRight(string(out), "\r\n"), "\n")
@@ -1013,21 +1176,66 @@ func readFileBounded(ctx context.Context, r io.Reader, limit int) ([]byte, error
 	}
 }
 
-func fileDiffIsPartialClone(ctx context.Context, toplevel, commonDir string) bool {
-	if _, code, err := fileDiffGit(ctx, toplevel, 4096, "config", "--get", "extensions.partialclone"); err != nil {
-		if code != 1 {
-			return true
-		}
-	} else if code == 0 {
-		return true
+func fileDiffIsExpectedNotRepoExit(code int, err error, stderr []byte) bool {
+	if code != 128 || errors.Is(err, errFileDiffOutputLimit) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return false
 	}
-	if _, code, err := fileDiffGit(ctx, toplevel, 4096, "config", "--get-regexp", `^remote\..*\.promisor$`); err != nil {
-		if code != 1 {
-			return true
+	msg := strings.ToLower(string(stderr))
+	return strings.Contains(msg, "not a git repository") || strings.Contains(msg, "must be run in a work tree")
+}
+
+type fileDiffRepoConfig struct {
+	hasPartialClone bool
+	autocrlf        string
+	autocrlfPresent bool
+	coreEOL         string
+	coreEOLPresent  bool
+}
+
+func fileDiffReadRepoConfig(ctx context.Context, toplevel string) (fileDiffRepoConfig, bool) {
+	t0 := time.Now()
+	out, code, err := fileDiffGit(ctx, toplevel, 64<<10, "config", "--null", "--get-regexp",
+		`^(extensions\.partialclone|remote\..*\.promisor|core\.autocrlf|core\.eol)$`)
+	if err != nil {
+		if code == 1 && len(out) == 0 && !errors.Is(err, errFileDiffOutputLimit) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+			return fileDiffRepoConfig{}, true
 		}
-	} else if code == 0 {
-		return true
+		fileDiffLogGitErr("config", 64<<10, code, err, time.Since(t0), len(out) == 0)
+		return fileDiffRepoConfig{}, false
 	}
+	if code != 0 {
+		fileDiffLogGitErr("config", 64<<10, code, nil, time.Since(t0), false)
+		return fileDiffRepoConfig{}, false
+	}
+	var cfg fileDiffRepoConfig
+	if len(out) == 0 {
+		return cfg, true
+	}
+	if out[len(out)-1] != 0 {
+		return fileDiffRepoConfig{}, false
+	}
+	for _, rec := range strings.Split(string(out[:len(out)-1]), "\x00") {
+		key, val, hasNL := strings.Cut(rec, "\n")
+		if !hasNL {
+			val = ""
+		}
+		switch {
+		case key == "extensions.partialclone":
+			cfg.hasPartialClone = true
+		case strings.HasPrefix(key, "remote.") && strings.HasSuffix(key, ".promisor"):
+			cfg.hasPartialClone = true
+		case key == "core.autocrlf":
+			cfg.autocrlf = strings.TrimRight(val, "\r\n")
+			cfg.autocrlfPresent = true
+		case key == "core.eol":
+			cfg.coreEOL = strings.TrimRight(val, "\r\n")
+			cfg.coreEOLPresent = true
+		}
+	}
+	return cfg, true
+}
+
+func fileDiffHasPromisorPack(commonDir string) bool {
 	entries, err := os.ReadDir(filepath.Join(commonDir, "objects", "pack"))
 	if err != nil {
 		// Fail closed on I/O or permission errors listing objects/pack.
@@ -1053,12 +1261,14 @@ type fileDiffAttrs struct {
 }
 
 func fileDiffCheckAttrs(ctx context.Context, toplevel, rel string) (fileDiffAttrs, error) {
+	t0 := time.Now()
 	out, code, err := fileDiffGit(ctx, toplevel, 64<<10,
 		"--literal-pathspecs", "check-attr", "-z",
 		"filter", "diff", "binary", "text", "crlf", "eol", "ident", "working-tree-encoding",
 		"--", rel,
 	)
 	if err != nil || code != 0 {
+		fileDiffLogGitErr("check-attr", 64<<10, code, err, time.Since(t0), false)
 		return fileDiffAttrs{}, errFileDiffNotRepo
 	}
 	if len(out) == 0 || out[len(out)-1] != 0 {
@@ -1119,18 +1329,7 @@ func parseGitBoolVal(raw string) (val bool, ok bool) {
 	return false, false
 }
 
-func fileDiffGetConfig(ctx context.Context, toplevel, key string) (val string, present bool, ok bool) {
-	out, code, err := fileDiffGit(ctx, toplevel, 4096, "config", "--get", key)
-	if err == nil && code == 0 {
-		return strings.TrimRight(string(out), "\r\n"), true, true
-	}
-	if code == 1 && len(out) == 0 {
-		return "", false, true
-	}
-	return "", false, false
-}
-
-func fileDiffCheckEOLPolicy(ctx context.Context, toplevel string, attrs fileDiffAttrs) (fileDiffEOLPolicy, error) {
+func fileDiffCheckEOLPolicy(repoCfg fileDiffRepoConfig, attrs fileDiffAttrs) (fileDiffEOLPolicy, error) {
 	// Validate attribute values strictly (fail-closed on unknown tokens).
 	switch attrs.text {
 	case "unspecified", "unset", "set", "auto":
@@ -1167,28 +1366,20 @@ func fileDiffCheckEOLPolicy(ctx context.Context, toplevel string, attrs fileDiff
 		}
 	}
 
-	autoRaw, autoPresent, ok := fileDiffGetConfig(ctx, toplevel, "core.autocrlf")
-	if !ok {
-		return fileDiffEOLPolicy{}, errFileDiffNotRepo
-	}
 	var autocrlfTrue, autocrlfInput bool
-	if autoPresent {
-		if strings.EqualFold(strings.TrimSpace(autoRaw), "input") {
+	if repoCfg.autocrlfPresent {
+		if strings.EqualFold(strings.TrimSpace(repoCfg.autocrlf), "input") {
 			autocrlfInput = true
-		} else if b, valid := parseGitBoolVal(autoRaw); valid {
+		} else if b, valid := parseGitBoolVal(repoCfg.autocrlf); valid {
 			autocrlfTrue = b
 		} else {
 			return fileDiffEOLPolicy{}, errFileDiffNotRepo
 		}
 	}
 
-	eolRaw, eolPresent, ok := fileDiffGetConfig(ctx, toplevel, "core.eol")
-	if !ok {
-		return fileDiffEOLPolicy{}, errFileDiffNotRepo
-	}
 	coreEOL := ""
-	if eolPresent {
-		coreEOL = strings.ToLower(strings.TrimSpace(eolRaw))
+	if repoCfg.coreEOLPresent {
+		coreEOL = strings.ToLower(strings.TrimSpace(repoCfg.coreEOL))
 		switch coreEOL {
 		case "", "native", "lf", "crlf":
 		default:
@@ -1232,6 +1423,7 @@ func fileDiffIsHexOID(s string) bool {
 // a valid commit HEAD from a genuine unborn HEAD (fresh git init with zero
 // commits, returned as "", true). Any unexpected git error fails closed.
 func fileDiffResolveHead(ctx context.Context, toplevel string) (headCommitOID string, ok bool) {
+	t0 := time.Now()
 	out, code, err := fileDiffGit(ctx, toplevel, 4096, "rev-parse", "--verify", "-q", "HEAD^{commit}")
 	if err == nil && code == 0 {
 		oid := strings.TrimSpace(string(out))
@@ -1240,11 +1432,14 @@ func fileDiffResolveHead(ctx context.Context, toplevel string) (headCommitOID st
 		}
 		return "", false
 	}
-	if code != 1 {
+	if code != 1 || errors.Is(err, errFileDiffOutputLimit) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		fileDiffLogGitErr("rev-parse", 4096, code, err, time.Since(t0), true)
 		return "", false
 	}
+	t1 := time.Now()
 	symOut, symCode, symErr := fileDiffGit(ctx, toplevel, 4096, "symbolic-ref", "-q", "HEAD")
 	if symErr != nil || symCode != 0 {
+		fileDiffLogGitErr("symbolic-ref", 4096, symCode, symErr, time.Since(t1), false)
 		return "", false
 	}
 	ref := strings.TrimSpace(string(symOut))
@@ -1252,9 +1447,13 @@ func fileDiffResolveHead(ctx context.Context, toplevel string) (headCommitOID st
 		return "", false
 	}
 	// Confirm the symbolic ref target genuinely does not exist yet (unborn).
-	_, refCode, _ := fileDiffGit(ctx, toplevel, 4096, "show-ref", "--verify", "-q", ref)
-	if refCode == 1 {
+	t2 := time.Now()
+	_, refCode, refErr := fileDiffGit(ctx, toplevel, 4096, "show-ref", "--verify", "-q", ref)
+	if refCode == 1 && !errors.Is(refErr, errFileDiffOutputLimit) && !errors.Is(refErr, context.DeadlineExceeded) && !errors.Is(refErr, context.Canceled) {
 		return "", true
+	}
+	if refErr != nil || refCode != 0 {
+		fileDiffLogGitErr("show-ref", 4096, refCode, refErr, time.Since(t2), true)
 	}
 	return "", false
 }
@@ -1271,8 +1470,10 @@ func fileDiffAncestors(parts []string) []string {
 }
 
 func fileDiffCheckIndex(ctx context.Context, toplevel, rel string, ancestors []string) (inIndex bool, ok bool) {
+	t0 := time.Now()
 	out, code, err := fileDiffGit(ctx, toplevel, 64<<10, "--literal-pathspecs", "ls-files", "--stage", "-z", "--", rel)
 	if err != nil || code != 0 {
+		fileDiffLogGitErr("ls-files", 64<<10, code, err, time.Since(t0), false)
 		return false, false
 	}
 	if len(out) > 0 {
@@ -1305,40 +1506,24 @@ func fileDiffCheckIndex(ctx context.Context, toplevel, rel string, ancestors []s
 		inIndex = matched == 1
 	}
 
-	// Check ancestor gitlinks / unmerged D/F entries in the index without
-	// enumerating tracked files inside ancestor directories.
+	// Probe exact ancestor paths in the index across unmerged stages (1..3) and,
+	// when rel itself is not staged, stage 0 (e.g. 160000 gitlink / 120000 symlink),
+	// without enumerating sibling conflicts inside ancestor directories.
 	if len(ancestors) > 0 {
-		unmergedArgs := append([]string{"--literal-pathspecs", "ls-files", "--unmerged", "-z", "--"}, ancestors...)
-		uOut, uCode, uErr := fileDiffGit(ctx, toplevel, 64<<10, unmergedArgs...)
-		if uErr != nil || uCode != 0 {
-			return false, false
-		}
-		if len(uOut) > 0 {
-			ancSet := make(map[string]struct{}, len(ancestors))
-			for _, anc := range ancestors {
-				ancSet[anc] = struct{}{}
-			}
-			for _, rec := range strings.Split(strings.TrimSuffix(string(uOut), "\x00"), "\x00") {
-				if rec == "" {
-					continue
-				}
-				_, pathPart, found := strings.Cut(rec, "\t")
-				if !found {
-					return false, false
-				}
-				if _, hit := ancSet[pathPart]; hit {
-					return false, false
-				}
-			}
-		}
+		stages := []string{"1", "2", "3"}
 		if !inIndex {
-			for _, anc := range ancestors {
-				_, c, e := fileDiffGit(ctx, toplevel, 4096, "rev-parse", "--verify", "-q", ":0:"+anc)
+			stages = []string{"0", "1", "2", "3"}
+		}
+		for _, anc := range ancestors {
+			for _, stage := range stages {
+				stStart := time.Now()
+				_, c, e := fileDiffGit(ctx, toplevel, 4096, "rev-parse", "--verify", "-q", ":"+stage+":"+anc)
 				if e == nil && c == 0 {
-					// Exact ancestor path exists as an index entry (e.g. 160000 gitlink).
+					// Exact ancestor path exists as an index entry (e.g. 160000 gitlink or unmerged D/F conflict).
 					return false, false
 				}
-				if c != 1 {
+				if c != 1 || errors.Is(e, errFileDiffOutputLimit) || errors.Is(e, context.DeadlineExceeded) || errors.Is(e, context.Canceled) {
+					fileDiffLogGitErr("rev-parse", 4096, c, e, time.Since(stStart), true)
 					return false, false
 				}
 			}
@@ -1354,8 +1539,10 @@ func fileDiffHeadTreeEntry(ctx context.Context, toplevel, headCommitOID, target 
 			return false, "", "", "", false
 		}
 	}
+	t0 := time.Now()
 	out, code, err := fileDiffGit(ctx, toplevel, 64<<10, "--literal-pathspecs", "ls-tree", "-z", headCommitOID, "--", target)
 	if err != nil || code != 0 {
+		fileDiffLogGitErr("ls-tree", 64<<10, code, err, time.Since(t0), false)
 		return false, "", "", "", false
 	}
 	if len(out) == 0 {
@@ -1515,6 +1702,7 @@ func fileDiffVerifyIgnoreFilesReadable(ctx context.Context, repo fileDiffRepo, p
 		}
 	}
 
+	t0 := time.Now()
 	out, code, err := fileDiffGit(ctx, repo.realToplevel, 4096, "config", "--path", "--get", "core.excludesFile")
 	if err == nil && code == 0 {
 		exPath := strings.TrimRight(string(out), "\r\n")
@@ -1526,7 +1714,8 @@ func fileDiffVerifyIgnoreFilesReadable(ctx context.Context, repo fileDiffRepo, p
 				return false
 			}
 		}
-	} else if code != 1 {
+	} else if code != 1 || errors.Is(err, errFileDiffOutputLimit) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		fileDiffLogGitErr("config", 4096, code, err, time.Since(t0), true)
 		return false
 	} else {
 		// Default global ignore file when core.excludesFile is unset.
@@ -1551,16 +1740,19 @@ func fileDiffCheckIgnored(ctx context.Context, repo fileDiffRepo, rel string, pa
 	// Prefix with "./" via NUL-delimited stdin so names starting with ":" or "-"
 	// are always interpreted literally.
 	stdin := "./" + rel + "\x00"
+	t0 := time.Now()
 	_, _, stderrSawData, code, err := fileDiffGitWithStdinStderr(ctx, repo.realToplevel, strings.NewReader(stdin), 4096, fileDiffStderrMax, "check-ignore", "-q", "--stdin", "-z")
 	if err == nil && code == 0 {
 		return true, true
 	}
-	if code == 1 {
+	if code == 1 && !errors.Is(err, errFileDiffOutputLimit) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
 		if stderrSawData {
+			fileDiffWarn("git_stderr:check-ignore", "git check-ignore wrote stderr exit=1 elapsed=%dms", time.Since(t0).Milliseconds())
 			return false, false
 		}
 		return false, true
 	}
+	fileDiffLogGitErr("check-ignore", 4096, code, err, time.Since(t0), true)
 	return false, false
 }
 
@@ -1568,16 +1760,22 @@ func fileDiffReadHeadBlob(ctx context.Context, toplevel, oid string) ([]byte, er
 	if oid == "" {
 		return nil, errFileDiffNotRepo
 	}
+	t0 := time.Now()
 	sizeOut, code, err := fileDiffGit(ctx, toplevel, 1024, "cat-file", "-s", oid)
 	if err != nil || code != 0 {
+		fileDiffLogGitErr("cat-file", 1024, code, err, time.Since(t0), false)
 		return nil, errFileDiffNotRepo
 	}
 	size, err := strconv.ParseInt(strings.TrimSpace(string(sizeOut)), 10, 64)
 	if err != nil || size < 0 || size > fileDiffInputMax {
 		return nil, errFileDiffNotRepo
 	}
+	t1 := time.Now()
 	blob, code, err := fileDiffGit(ctx, toplevel, fileDiffInputMax+1, "cat-file", "blob", oid)
 	if err != nil || code != 0 || len(blob) > fileDiffInputMax {
+		if err != nil || code != 0 {
+			fileDiffLogGitErr("cat-file", fileDiffInputMax+1, code, err, time.Since(t1), false)
+		}
 		return nil, errFileDiffNotRepo
 	}
 	return blob, nil

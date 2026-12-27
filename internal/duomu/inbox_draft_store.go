@@ -70,7 +70,7 @@ func (h *extHost) queueActionDraft(conv, via, target, prompt string, c *draftCon
 
 func (sp *Super) commitActionDraftLocked(d *inboxDraft, t *Trigger, th *Thread, receipt string) error {
 	var canceled *Trigger
-	if d.Status == "error" && (d.Error == draftExpired || d.Error == draftThreadCanceled) {
+	if d.Status == "error" && (d.Error == draftExpired || d.Error == draftThreadCanceled || d.Error == draftAuthCanceled) {
 		generation, err := sp.deliveryTriggerLocked(d.triggerID)
 		if err != nil {
 			return err
@@ -168,6 +168,19 @@ func (h *extHost) dropCachedDraft(id string) {
 	delete(h.drafts, id)
 }
 
+func (h *extHost) draftTriggerRevoked(triggerID string) (bool, error) {
+	if triggerID == "" || h.sp == nil {
+		return false, nil
+	}
+	h.sp.mu.Lock()
+	t, err := h.sp.deliveryTriggerLocked(triggerID)
+	h.sp.mu.Unlock()
+	if err != nil || t == nil {
+		return false, err
+	}
+	return t.scopedDraft() && t.Status == "ignored" && len(t.Deliveries) == 0, nil
+}
+
 // invalidateDrafts drops in-memory drafts that a committed thread deletion
 // already settled in the database. Called without sp.mu held.
 func (h *extHost) invalidateDrafts(ids []string) {
@@ -209,7 +222,7 @@ func (h *extHost) settleDraft(id, text, errMsg string) (bool, error) {
 	if !d.persisted {
 		now = time.Now()
 	}
-	if !now.Before(d.CreatedAt.Add(draftTimeout)) {
+	if errMsg != draftAuthCanceled && !now.Before(d.CreatedAt.Add(draftTimeout)) {
 		return false, nil
 	}
 	return true, h.stageDraftLocked(d, text, errMsg)
@@ -303,6 +316,10 @@ func (h *extHost) advanceActionDrafts(now time.Time) {
 		}
 		if d.staged != nil {
 			err = h.commitDraftResultLocked(d)
+		} else if revoked, rerr := h.draftTriggerRevoked(d.triggerID); rerr != nil {
+			err = rerr
+		} else if revoked {
+			err = h.stageDraftLocked(d, "", draftAuthCanceled)
 		} else if !now.Before(d.CreatedAt.Add(draftTimeout)) {
 			err = h.stageDraftLocked(d, "", draftExpired)
 		}

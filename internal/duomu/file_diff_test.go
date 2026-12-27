@@ -1772,3 +1772,515 @@ func TestFileDiffHeadTreePinnedImmutableOID(t *testing.T) {
 		t.Fatalf("concurrent git replace on blob OID = %+v, want clean", resReplaceBlob)
 	}
 }
+
+func captureFileDiffWarnings(t *testing.T) (lines func() []string, clearLines func(), advance func(time.Duration)) {
+	t.Helper()
+	var mu sync.Mutex
+	var logs []string
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+
+	fileDiffResetWarnLimiter()
+	fileDiffWarnMu.Lock()
+	fileDiffWarnNowHook = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	fileDiffWarnLogHook = func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		logs = append(logs, fmt.Sprintf(format, args...))
+	}
+	fileDiffWarnMu.Unlock()
+	t.Cleanup(func() {
+		fileDiffWarnMu.Lock()
+		fileDiffWarnNowHook = nil
+		fileDiffWarnLogHook = nil
+		fileDiffWarnMu.Unlock()
+		fileDiffResetWarnLimiter()
+	})
+	return func() []string {
+			mu.Lock()
+			defer mu.Unlock()
+			return append([]string(nil), logs...)
+		}, func() {
+			mu.Lock()
+			defer mu.Unlock()
+			logs = nil
+		}, func(d time.Duration) {
+			mu.Lock()
+			defer mu.Unlock()
+			now = now.Add(d)
+		}
+}
+
+func TestFileDiffGitCapProbeRetryAndCaching(t *testing.T) {
+	t.Run("timeout_allows_retry_and_logs", func(t *testing.T) {
+		logs, _, _ := captureFileDiffWarnings(t)
+
+		fileDiffGitCapMu.Lock()
+		origTimeout := fileDiffCapProbeTimeout
+		fileDiffCapProbeTimeout = 40 * time.Millisecond
+		var callsMu sync.Mutex
+		calls := 0
+		fileDiffGitCapProbeHook = func(ctx context.Context) fileDiffGitCap {
+			callsMu.Lock()
+			calls++
+			n := calls
+			callsMu.Unlock()
+			if n == 1 {
+				<-ctx.Done()
+				return fileDiffGitCap{supported: false}
+			}
+			return fileDiffGitCap{supported: true}
+		}
+		fileDiffGitCapMu.Unlock()
+		fileDiffResetGitCapCache()
+		t.Cleanup(func() {
+			fileDiffGitCapMu.Lock()
+			fileDiffGitCapProbeHook = nil
+			fileDiffCapProbeTimeout = origTimeout
+			fileDiffGitCapMu.Unlock()
+			fileDiffResetGitCapCache()
+		})
+
+		if _, ok := fileDiffCheckGitCapability(context.Background()); ok {
+			t.Fatal("timed-out capability probe must return ok=false")
+		}
+		fileDiffGitCapMu.Lock()
+		doneAfterTimeout := fileDiffGitCapDone
+		fileDiffGitCapMu.Unlock()
+		if doneAfterTimeout {
+			t.Fatal("timed-out capability probe must not set fileDiffGitCapDone=true")
+		}
+		gotLogs := logs()
+		if len(gotLogs) != 1 || !strings.Contains(gotLogs[0], "reason=cap_probe_timeout") || !strings.Contains(gotLogs[0], "definitive=false") {
+			t.Fatalf("expected single transient probe warning, got %v", gotLogs)
+		}
+
+		// Subsequent call retries and succeeds, then caches permanently.
+		if _, ok := fileDiffCheckGitCapability(context.Background()); !ok {
+			t.Fatal("retry after transient timeout should succeed")
+		}
+		if _, ok := fileDiffCheckGitCapability(context.Background()); !ok {
+			t.Fatal("cached supported capability should return ok=true")
+		}
+		callsMu.Lock()
+		gotCalls := calls
+		callsMu.Unlock()
+		if gotCalls != 2 {
+			t.Fatalf("expected exactly 2 probe invocations (1 timeout + 1 cached success), got %d", gotCalls)
+		}
+	})
+
+	t.Run("definitive_unsupported_caches_and_logs_once", func(t *testing.T) {
+		logs, _, _ := captureFileDiffWarnings(t)
+
+		var callsMu sync.Mutex
+		calls := 0
+		fileDiffGitCapMu.Lock()
+		fileDiffGitCapProbeHook = func(context.Context) fileDiffGitCap {
+			callsMu.Lock()
+			calls++
+			callsMu.Unlock()
+			return fileDiffGitCap{supported: false}
+		}
+		fileDiffGitCapMu.Unlock()
+		fileDiffResetGitCapCache()
+		t.Cleanup(func() {
+			fileDiffGitCapMu.Lock()
+			fileDiffGitCapProbeHook = nil
+			fileDiffGitCapMu.Unlock()
+			fileDiffResetGitCapCache()
+		})
+
+		if _, ok := fileDiffCheckGitCapability(context.Background()); ok {
+			t.Fatal("definitive unsupported probe must return ok=false")
+		}
+		if _, ok := fileDiffCheckGitCapability(context.Background()); ok {
+			t.Fatal("cached definitive unsupported probe must return ok=false")
+		}
+		fileDiffGitCapMu.Lock()
+		done := fileDiffGitCapDone
+		fileDiffGitCapMu.Unlock()
+		if !done {
+			t.Fatal("definitive unsupported probe must set fileDiffGitCapDone=true")
+		}
+		callsMu.Lock()
+		gotCalls := calls
+		callsMu.Unlock()
+		if gotCalls != 1 {
+			t.Fatalf("definitive unsupported must not re-probe, got %d calls", gotCalls)
+		}
+		gotLogs := logs()
+		if len(gotLogs) != 1 || !strings.Contains(gotLogs[0], "definitive=true") {
+			t.Fatalf("expected 1 definitive unsupported warning, got %v", gotLogs)
+		}
+	})
+
+	t.Run("transient_tmpdir_failure_is_not_definitive", func(t *testing.T) {
+		t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing", "nested"))
+		res := fileDiffProbeEnvNoLazyFetch(context.Background())
+		if res.cap.supported || res.definitive || res.reason != "env_probe_tmpdir" {
+			t.Fatalf("transient MkdirTemp failure = %+v, want supported=false definitive=false reason=env_probe_tmpdir", res)
+		}
+	})
+
+	t.Run("missing_git_binary_is_definitive", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		res := fileDiffProbeGitCapability(context.Background())
+		if res.cap.supported || !res.definitive || res.reason != "git_not_found" {
+			t.Fatalf("missing git binary = %+v, want supported=false definitive=true reason=git_not_found", res)
+		}
+	})
+}
+
+func TestFileDiffAbnormalFailureLoggingSanitizedAndRateLimited(t *testing.T) {
+	// Ensure capability probe is already cached so we isolate handler/compute warnings.
+	if _, ok := fileDiffCheckGitCapability(context.Background()); !ok {
+		t.Fatal("git capability probe failed")
+	}
+
+	home := t.TempDir()
+	secretDir := "secret-project-999"
+	secretFile := "private-token-note.txt"
+	secretContent := "TOP_SECRET_MARKER_VALUE\n"
+
+	// 1. Normal non-repo file must return not_repo with ZERO warning logs.
+	outsidePath := filepath.Join(home, secretDir, secretFile)
+	writeDiffTestFile(t, outsidePath, []byte(secretContent))
+	logs, clearLogs, advance := captureFileDiffWarnings(t)
+	s := &Server{home: home}
+	if res := callFileDiff(t, s, outsidePath); res.Status != "not_repo" {
+		t.Fatalf("outside repo = %+v, want not_repo", res)
+	}
+	if got := logs(); len(got) != 0 {
+		t.Fatalf("normal non-repo file must not emit warning logs, got %v", got)
+	}
+
+	// Set up a normal repo for abnormal failure tests.
+	repo := filepath.Join(home, secretDir, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initTestRepo(t, repo)
+	target := filepath.Join(repo, secretFile)
+	writeDiffTestFile(t, target, []byte("line1\n"))
+	runDiffTestGit(t, repo, "add", ".")
+	runDiffTestGit(t, repo, "commit", "-qm", "init")
+	writeDiffTestFile(t, target, []byte(secretContent))
+
+	assertNoSecretLeaked := func(t *testing.T, entries []string) {
+		t.Helper()
+		for _, ln := range entries {
+			if strings.Contains(ln, secretDir) || strings.Contains(ln, secretFile) || strings.Contains(ln, "TOP_SECRET") {
+				t.Fatalf("warning log leaked sensitive path or content: %q", ln)
+			}
+		}
+	}
+
+	// 2. Client context.Canceled must NOT emit server warning logs.
+	cancelCtx, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+	reqCancel := httptest.NewRequest(http.MethodGet, fileDiffPath+"?path="+url.QueryEscape(target), nil).WithContext(cancelCtx)
+	recCancel := httptest.NewRecorder()
+	s.getFileDiff(recCancel, reqCancel)
+	if recCancel.Code != http.StatusOK {
+		t.Fatalf("canceled status = %d, want 200", recCancel.Code)
+	}
+	if got := logs(); len(got) != 0 {
+		t.Fatalf("client context.Canceled must not log warnings, got %v", got)
+	}
+
+	// 3. Concurrency slot saturation -> HTTP 200 not_repo + rate-limited slot_timeout warning.
+	sem := s.fileDiffSem()
+	for i := 0; i < cap(sem); i++ {
+		sem <- struct{}{}
+	}
+	callWithShortDeadline := func() fileDiffResult {
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+		defer cancel()
+		req := httptest.NewRequest(http.MethodGet, fileDiffPath+"?path="+url.QueryEscape(target), nil).WithContext(ctx)
+		rec := httptest.NewRecorder()
+		s.getFileDiff(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("HTTP status = %d, want 200", rec.Code)
+		}
+		var res fileDiffResult
+		if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		return res
+	}
+	if res := callWithShortDeadline(); res.Status != "not_repo" {
+		t.Fatalf("saturated slot = %+v, want not_repo", res)
+	}
+	got := logs()
+	if len(got) != 1 || !strings.Contains(got[0], "concurrency slot wait timed out") {
+		t.Fatalf("expected slot_timeout warning, got %v", got)
+	}
+	assertNoSecretLeaked(t, got)
+
+	// Repeat within rate-limit window: suppressed, then emitted with suppressed=2 after interval.
+	advance(5 * time.Second)
+	_ = callWithShortDeadline()
+	_ = callWithShortDeadline()
+	if len(logs()) != 1 {
+		t.Fatalf("expected rate limiter to suppress repeated slot_timeout logs, got %v", logs())
+	}
+	advance(fileDiffWarnInterval + time.Second)
+	_ = callWithShortDeadline()
+	got = logs()
+	if len(got) != 2 || !strings.Contains(got[1], "(suppressed=2)") {
+		t.Fatalf("expected suppressed=2 after rate-limit window, got %v", got)
+	}
+	for i := 0; i < cap(sem); i++ {
+		<-sem
+	}
+	clearLogs()
+
+	// 4. Compute timeout -> HTTP 200 not_repo + compute_timeout warning.
+	blockRelease := make(chan struct{})
+	fileDiffGitCapMu.Lock()
+	fileDiffReadHook = func(ctx context.Context, _ string, _ *os.File, _ int) ([]byte, error) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-blockRelease:
+			return []byte("done\n"), nil
+		}
+	}
+	fileDiffGitCapMu.Unlock()
+	t.Cleanup(func() {
+		fileDiffGitCapMu.Lock()
+		fileDiffReadHook = nil
+		fileDiffGitCapMu.Unlock()
+	})
+	if res := callWithShortDeadline(); res.Status != "not_repo" {
+		t.Fatalf("compute timeout = %+v, want not_repo", res)
+	}
+	close(blockRelease)
+	fileDiffGitCapMu.Lock()
+	fileDiffReadHook = nil
+	fileDiffGitCapMu.Unlock()
+	got = logs()
+	if len(got) == 0 || !strings.Contains(strings.Join(got, "\n"), "diff computation timed out") {
+		t.Fatalf("expected compute_timeout warning, got %v", got)
+	}
+	assertNoSecretLeaked(t, got)
+	clearLogs()
+
+	// 5. Myers budget overflow (>50k lines) -> HTTP 200 not_repo + diff_budget warning.
+	manyLines := strings.Repeat("a\n", fileDiffMaxLines+5)
+	writeDiffTestFile(t, target, []byte(manyLines))
+	if res := callFileDiff(t, s, target); res.Status != "not_repo" {
+		t.Fatalf("myers budget overflow = %+v, want not_repo", res)
+	}
+	got = logs()
+	if len(got) != 1 || !strings.Contains(got[0], "myers diff budget exceeded") {
+		t.Fatalf("expected diff_budget warning, got %v", got)
+	}
+	assertNoSecretLeaked(t, got)
+	clearLogs()
+
+	// 6. 64 KiB output truncation (dir in index with >64 KiB entries replaced by leaf file on disk).
+	truncRepo := filepath.Join(home, secretDir, "trunc-repo")
+	if err := os.MkdirAll(filepath.Join(truncRepo, "blobdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initTestRepo(t, truncRepo)
+	for i := 0; i < 900; i++ {
+		name := fmt.Sprintf("indexed_child_entry_%04d.txt", i)
+		if err := os.WriteFile(filepath.Join(truncRepo, "blobdir", name), []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runDiffTestGit(t, truncRepo, "add", ".")
+	runDiffTestGit(t, truncRepo, "commit", "-qm", "many children")
+	if err := os.RemoveAll(filepath.Join(truncRepo, "blobdir")); err != nil {
+		t.Fatal(err)
+	}
+	writeDiffTestFile(t, filepath.Join(truncRepo, "blobdir"), []byte("now a file\n"))
+	if res := callFileDiff(t, s, filepath.Join(truncRepo, "blobdir")); res.Status != "not_repo" {
+		t.Fatalf("output limit truncation = %+v, want not_repo", res)
+	}
+	got = logs()
+	if len(got) != 1 || !strings.Contains(got[0], "git output exceeded limit") || !strings.Contains(got[0], "op=ls-files") {
+		t.Fatalf("expected git_output_limit warning for ls-files, got %v", got)
+	}
+	assertNoSecretLeaked(t, got)
+	clearLogs()
+
+	// 7. Unexpected git exit code (corrupt .git/config causes git config exit 128).
+	badCfgRepo := filepath.Join(home, secretDir, "badcfg-repo")
+	if err := os.MkdirAll(badCfgRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initTestRepo(t, badCfgRepo)
+	badFile := filepath.Join(badCfgRepo, secretFile)
+	writeDiffTestFile(t, badFile, []byte("ok\n"))
+	runDiffTestGit(t, badCfgRepo, "add", ".")
+	runDiffTestGit(t, badCfgRepo, "commit", "-qm", "init")
+	writeDiffTestFile(t, filepath.Join(badCfgRepo, ".git", "config"), []byte("[core\n\tbroken syntax\n"))
+	if res := callFileDiff(t, s, badFile); res.Status != "not_repo" {
+		t.Fatalf("corrupt git config = %+v, want not_repo", res)
+	}
+	got = logs()
+	if len(got) == 0 || !strings.Contains(strings.Join(got, "\n"), "git command exited unexpectedly") || !strings.Contains(strings.Join(got, "\n"), "exit=128") {
+		t.Fatalf("expected unexpected git exit warning, got %v", got)
+	}
+	assertNoSecretLeaked(t, got)
+}
+
+func TestFileDiffLargeUnmergedSubtreeAndMergedConfig(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initTestRepo(t, repo)
+
+	pkgDir := filepath.Join(repo, "big", "pkg")
+	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cleanFile := filepath.Join(pkgDir, "clean.go")
+	modFile := filepath.Join(pkgDir, "mod.go")
+	writeDiffTestFile(t, cleanFile, []byte("package pkg\n\nconst a = 1\n"))
+	writeDiffTestFile(t, modFile, []byte("package pkg\n\nconst b = 1\n"))
+	specialDir := filepath.Join(repo, "dir:a*b[0]", "sub^1")
+	specialFile := filepath.Join(specialDir, "item.txt")
+	writeDiffTestFile(t, specialFile, []byte("v1\n"))
+	runDiffTestGit(t, repo, "add", ".")
+	runDiffTestGit(t, repo, "commit", "-qm", "init")
+
+	// Inject >64 KiB of unmerged conflict entries inside big/pkg so enumerating
+	// ls-files --unmerged on ancestor directories would overflow the 64 KiB cap.
+	blobOID := runDiffTestGit(t, repo, "rev-parse", "HEAD:big/pkg/clean.go")
+	var idxInput strings.Builder
+	for i := 0; i < 400; i++ {
+		name := fmt.Sprintf("big/pkg/conflicted_generated_file_entry_%04d.go", i)
+		fmt.Fprintf(&idxInput, "100644 %s 1\t%s\n", blobOID, name)
+		fmt.Fprintf(&idxInput, "100644 %s 2\t%s\n", blobOID, name)
+		fmt.Fprintf(&idxInput, "100644 %s 3\t%s\n", blobOID, name)
+	}
+	cmd := exec.Command("git", "update-index", "--index-info")
+	cmd.Dir = repo
+	cmd.Env = worktreeGitEnv()
+	cmd.Stdin = strings.NewReader(idxInput.String())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git update-index --index-info failed: %v\n%s", err, out)
+	}
+
+	// Confirm the ancestor ls-files --unmerged output really exceeds 64 KiB.
+	uCmd := exec.Command("git", "--literal-pathspecs", "ls-files", "--unmerged", "-z", "--", "big", "big/pkg")
+	uCmd.Dir = repo
+	uCmd.Env = worktreeGitEnv()
+	uOut, err := uCmd.Output()
+	if err != nil {
+		t.Fatalf("git ls-files --unmerged verification failed: %v", err)
+	}
+	if len(uOut) <= 64<<10 {
+		t.Fatalf("expected ancestor unmerged output > 64 KiB, got %d bytes", len(uOut))
+	}
+
+	s := &Server{home: home}
+	logs, clearLogs, _ := captureFileDiffWarnings(t)
+
+	// 1. Clean, modified, and untracked files under big/pkg all work without hitting 64 KiB limit.
+	if res := callFileDiff(t, s, cleanFile); res.Status != "clean" || res.RelPath != "big/pkg/clean.go" {
+		t.Fatalf("large unmerged subtree clean = %+v", res)
+	}
+	writeDiffTestFile(t, modFile, []byte("package pkg\n\nconst b = 2\n"))
+	if res := callFileDiff(t, s, modFile); res.Status != "modified" || res.Added != 1 || res.Removed != 1 {
+		t.Fatalf("large unmerged subtree modified = %+v", res)
+	}
+	untrackedFile := filepath.Join(pkgDir, "fresh.go")
+	writeDiffTestFile(t, untrackedFile, []byte("package pkg\n// new\n"))
+	if res := callFileDiff(t, s, untrackedFile); res.Status != "untracked" || res.Added != 2 {
+		t.Fatalf("large unmerged subtree untracked = %+v", res)
+	}
+	if got := logs(); len(got) != 0 {
+		t.Fatalf("large unmerged subtree valid files must not emit warnings, got %v", got)
+	}
+
+	// 2. Special-character ancestor path works, then fails closed once that exact ancestor has an unmerged stage.
+	writeDiffTestFile(t, specialFile, []byte("v2\n"))
+	if res := callFileDiff(t, s, specialFile); res.Status != "modified" || res.RelPath != "dir:a*b[0]/sub^1/item.txt" {
+		t.Fatalf("special-char ancestor modified = %+v", res)
+	}
+	dfCmd := exec.Command("git", "update-index", "--index-info")
+	dfCmd.Dir = repo
+	dfCmd.Env = worktreeGitEnv()
+	dfCmd.Stdin = strings.NewReader(fmt.Sprintf("100644 %s 2\tdir:a*b[0]/sub^1\n", blobOID))
+	if out, err := dfCmd.CombinedOutput(); err != nil {
+		t.Fatalf("add unmerged D/F ancestor: %v\n%s", err, out)
+	}
+	if res := callFileDiff(t, s, specialFile); res.Status != "not_repo" {
+		t.Fatalf("exact unmerged D/F ancestor must fail closed with not_repo, got %+v", res)
+	}
+
+	// 3. Unmerged ancestor gitlink (stage 2, 160000) and unmerged ancestor symlink (stage 3, 120000) fail closed.
+	headOID := runDiffTestGit(t, repo, "rev-parse", "HEAD")
+	for _, tc := range []struct {
+		name string
+		line string
+	}{
+		{"unmerged_gitlink", fmt.Sprintf("160000 %s 2\tdfmod\n", headOID)},
+		{"unmerged_symlink", fmt.Sprintf("120000 %s 3\tdfsym\n", blobOID)},
+	} {
+		c := exec.Command("git", "update-index", "--index-info")
+		c.Dir = repo
+		c.Env = worktreeGitEnv()
+		c.Stdin = strings.NewReader(tc.line)
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("%s update-index: %v\n%s", tc.name, err, out)
+		}
+		dirName := strings.TrimSpace(strings.Split(tc.line, "\t")[1])
+		child := filepath.Join(repo, dirName, "child.txt")
+		writeDiffTestFile(t, child, []byte("inside\n"))
+		if res := callFileDiff(t, s, child); res.Status != "not_repo" {
+			t.Fatalf("%s must fail closed with not_repo, got %+v", tc.name, res)
+		}
+	}
+
+	// 4. Merged git config preserves multi-valued last-wins, bare boolean key, and promisor detection.
+	clearLogs()
+	cfgRepo := filepath.Join(home, "cfg-repo")
+	if err := os.MkdirAll(cfgRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initTestRepo(t, cfgRepo)
+	cfgFile := filepath.Join(cfgRepo, "f.txt")
+	writeDiffTestFile(t, cfgFile, []byte("a\n"))
+	runDiffTestGit(t, cfgRepo, "add", ".")
+	runDiffTestGit(t, cfgRepo, "commit", "-qm", "init")
+	writeDiffTestFile(t, cfgFile, []byte("a\r\nb\r\n"))
+
+	// Multi-valued core.autocrlf: first true, later false -> last value (false) wins.
+	runDiffTestGit(t, cfgRepo, "config", "--add", "core.autocrlf", "true")
+	runDiffTestGit(t, cfgRepo, "config", "--add", "core.autocrlf", "false")
+	if res := callFileDiff(t, s, cfgFile); res.Status != "modified" {
+		t.Fatalf("multi-valued core.autocrlf=false (last wins) = %+v, want modified", res)
+	}
+
+	// Bare boolean key [core]\n\tautocrlf\n (no '= value') means true -> skipAlways (not_repo).
+	cfgPath := filepath.Join(cfgRepo, ".git", "config")
+	rawCfg, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeDiffTestFile(t, cfgPath, append(rawCfg, []byte("\n[core]\n\tautocrlf\n")...))
+	if res := callFileDiff(t, s, cfgFile); res.Status != "not_repo" {
+		t.Fatalf("bare core.autocrlf key must be treated as true (not_repo), got %+v", res)
+	}
+
+	// Promisor remote config detected by merged config -> not_repo.
+	writeDiffTestFile(t, cfgPath, append(rawCfg, []byte("\n[remote \"Origin\"]\n\tpromisor = true\n")...))
+	if res := callFileDiff(t, s, cfgFile); res.Status != "not_repo" {
+		t.Fatalf("promisor remote must be rejected by merged config, got %+v", res)
+	}
+	if got := logs(); len(got) != 0 {
+		t.Fatalf("normal merged config skips must not emit warnings, got %v", got)
+	}
+}

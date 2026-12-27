@@ -308,6 +308,15 @@ func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, t
 			docAccount = sp.s.ext.docAIAccount()
 		}
 	}
+	var canceledDraftIDs []string
+	defer func() {
+		if len(canceledDraftIDs) == 0 || sp.s == nil || sp.s.ext == nil {
+			return
+		}
+		for _, draftID := range canceledDraftIDs {
+			sp.s.ext.completeDraft(draftID, "", draftAuthCanceled)
+		}
+	}()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	for _, t := range list {
@@ -325,7 +334,9 @@ func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, t
 		return larkDelivery{}, false, 0, false
 	}
 	if policy == nil {
-		sp.cancelLarkDeliveryLocked(first)
+		if id := sp.cancelLarkDeliveryLocked(first); id != "" {
+			canceledDraftIDs = append(canceledDraftIDs, id)
+		}
 		return larkDelivery{}, false, 0, false
 	}
 	if req := policy.LarkRequest; req != nil && req.Doc != nil && docAccount != req.Doc.Source.Account {
@@ -334,7 +345,9 @@ func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, t
 	lark, ok := sp.larkDeliveryLockedWithSnapshot(policy, nil)
 	if !ok {
 		for _, t := range list {
-			sp.cancelLarkDeliveryLocked(t)
+			if id := sp.cancelLarkDeliveryLocked(t); id != "" {
+				canceledDraftIDs = append(canceledDraftIDs, id)
+			}
 		}
 		return larkDelivery{}, false, 0, false
 	}
