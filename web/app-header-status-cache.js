@@ -123,7 +123,9 @@ duomuApp.register(function* (shared) {
     }) : st.sections;
     const compact = st.compact && !hasTag(st.compact) ? `${st.compact} · 缓存` : st.compact;
     const subline = st.subline ? (hasTag(st.subline) ? st.subline : `${st.subline} · 缓存`) : "缓存";
-    return { ...slot, status: { ...st, compact, subline, sections } };
+    const { error: _slotError, ...cleanSlot } = slot;
+    const { error: _statusError, ...cleanSt } = st;
+    return { ...cleanSlot, status: { ...cleanSt, compact, subline, sections } };
   }
 
   function hsWithCacheLock(fn) {

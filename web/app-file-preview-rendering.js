@@ -624,6 +624,7 @@ duomuApp.register(function* (shared) {
       body.classList.add("is-code");
       inner = `<pre class="fv-pre fv-large" id="${srcId}">${(0, shared.esc)(text)}</pre>`;
     } else {
+      body.classList.remove("is-code");
       inner = `<pre class="fv-pre" id="${srcId}">${(0, shared.esc)(text)}</pre>`;
     }
     body.innerHTML = wrapCard ? `<div class="rv-code-card">${inner}</div>${cut}` : `${inner}${cut}`;

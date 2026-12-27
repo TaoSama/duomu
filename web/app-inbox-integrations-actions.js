@@ -254,17 +254,29 @@ duomuApp.register(function* (shared) {
           shared.inboxNeedBottom = true;
         } else {
           const saved = shared.inboxTopicDrafts.get(topicContext);
-          if (saved && revisions[mentionKey] === saved.revisions[mentionKey]) {
-            if (confirmDraft) saved.draft = null;
-            else {
-              saved.input = "";
-              if (reminder && saved.draft?.reminderId === reminder) saved.draft = null;
+          if (saved && saved.revisions) {
+            const sameInput = revisions.reply === saved.revisions.reply;
+            const sameDraft = revisions.aiDraft === saved.revisions.aiDraft;
+            const consumed = confirmDraft ? sameDraft : sameInput;
+            if (consumed) {
+              const clearInput = confirmDraft ? sameInput : mode === "reply" || mode === "ai";
+              if (confirmDraft) {
+                saved.draft = null;
+                if (saved.mentions) delete saved.mentions.aiDraft;
+              } else if (reminder && sameDraft && saved.draft?.reminderId === reminder) {
+                saved.draft = null;
+                if (saved.mentions) delete saved.mentions.aiDraft;
+              }
+              if (clearInput) {
+                saved.input = "";
+                if (saved.mentions) delete saved.mentions.reply;
+              }
+              if (reminder) {
+                saved.aiFooter = true;
+                saved.aiFooterManual = false;
+              }
+              if (saved.mentions && !Object.keys(saved.mentions).length) saved.mentions = null;
             }
-            if (reminder) {
-              saved.aiFooter = true;
-              saved.aiFooterManual = false;
-            }
-            if (saved.mentions) delete saved.mentions[mentionKey];
           }
         }
         shared.inboxLoading = null;

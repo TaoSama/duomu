@@ -424,3 +424,94 @@ test("inbox-message.css scopes 44px cancel-quote touch target to coarse/mobile b
   assert.match(coarsePart, /\.lark-inbox-quote\s+\.icon-btn[\s\S]*?min-width:\s*44px;\s*min-height:\s*44px/);
   assert.match(mobilePart, /\.lark-inbox-quote\s+\.icon-btn[\s\S]*?min-width:\s*44px;\s*min-height:\s*44px/);
 });
+
+test("confirming AI draft while switching topics clears saved original topic input, reply mentions, draft, and resets reminder footer", async () => {
+  const root = { id: "7000000000000000900", thread_id: "topic_A", sender_name: "同事甲", text: "话题 A" };
+  let releaseReply;
+  const h = createHarness({
+    topicMode: true,
+    msgs: [root],
+    actionHandler: (body) => body.action === "topic" ? { msgs: [root] } : (() => { throw new Error("unexpected"); })(),
+  });
+  await h.open({
+    href: "#/inbox/larkx/7000000000000000100/7000000000000000900",
+    channel: "larkx", id: "7000000000000000100", topic: "7000000000000000900", draft: "e2001",
+  });
+  const baseApi = h.ctx.api;
+  h.ctx.api = async (path, options) => {
+    if (path === "/api/inbox/reply") {
+      await new Promise((resolve) => { releaseReply = resolve; });
+    }
+    return baseApi(path, options);
+  };
+
+  // Case 1: Original topic input and @ mentions untouched while request is in flight -> both cleared on cross-topic completion.
+  h.ctx.inboxTopicContext = "topic_A";
+  h.ctx.inboxMode = "ai";
+  h.ctx.inboxInput = "@同事甲 请同步确认下";
+  h.ctx.inboxDraft = { text: "好的，我马上核对", reminderId: "e2001", footer: false };
+  h.ctx.inboxEditorRevisions = { reply: 3, aiDraft: 4 };
+
+  const sending = h.send(true);
+  await new Promise((r) => setTimeout(r, 0));
+
+  // User switches to topic_B while /api/inbox/reply is in flight (mirroring switchInboxTopic snapshot).
+  const savedA = {
+    input: h.ctx.inboxInput,
+    draft: h.ctx.inboxDraft,
+    aiFooter: false,
+    aiFooterManual: true,
+    mentions: {
+      reply: { value: "@同事甲 请同步确认下", selStart: 4, selEnd: 4, spans: [{ id: "ou_1", name: "同事甲", start: 0, end: 4 }] },
+      aiDraft: { value: "好的，我马上核对", selStart: 0, selEnd: 0, spans: [{ id: "ou_2", name: "同事乙", start: 0, end: 4 }] },
+    },
+    revisions: { reply: 3, aiDraft: 4 },
+  };
+  h.ctx.inboxTopicDrafts.set("topic_A", savedA);
+  h.ctx.inboxTopicContext = "topic_B";
+  h.ctx.inboxInput = "话题 B 新输入";
+  h.ctx.inboxDraft = null;
+  h.ctx.inboxEditorRevisions = { reply: 5, aiDraft: 6 };
+
+  releaseReply();
+  await sending;
+
+  assert.equal(savedA.draft, null, "cross-topic confirmDraft must clear saved draft");
+  assert.equal(savedA.input, "", "cross-topic confirmDraft must clear saved original reply input");
+  assert.equal(savedA.mentions, null, "cross-topic confirmDraft must clear both aiDraft and reply mentions");
+  assert.equal(savedA.aiFooter, true, "cross-topic reminder send must reset saved aiFooter");
+  assert.equal(savedA.aiFooterManual, false, "cross-topic reminder send must reset saved aiFooterManual");
+  assert.equal(h.ctx.inboxInput, "话题 B 新输入", "active topic B input must stay untouched");
+
+  // Case 2: If user edited topic_A reply input (bumping revisions.reply) before send completed, preserve new input & reply mentions.
+  h.ctx.inboxTopicContext = "topic_A";
+  h.ctx.inboxMode = "ai";
+  h.ctx.inboxInput = "旧起草指令";
+  h.ctx.inboxDraft = { text: "第二版草稿", footer: true };
+  h.ctx.inboxEditorRevisions = { reply: 10, aiDraft: 11 };
+
+  const sending2 = h.send(true);
+  await new Promise((r) => setTimeout(r, 0));
+
+  const savedAEdited = {
+    input: "@同事丙 新写的内容",
+    draft: h.ctx.inboxDraft,
+    aiFooter: true,
+    aiFooterManual: false,
+    mentions: {
+      reply: { value: "@同事丙 新写的内容", selStart: 4, selEnd: 4, spans: [{ id: "ou_3", name: "同事丙", start: 0, end: 4 }] },
+      aiDraft: { value: "第二版草稿", selStart: 0, selEnd: 0, spans: [{ id: "ou_4", name: "同事丁", start: 0, end: 4 }] },
+    },
+    revisions: { reply: 12, aiDraft: 11 }, // reply revision bumped after send started
+  };
+  h.ctx.inboxTopicDrafts.set("topic_A", savedAEdited);
+  h.ctx.inboxTopicContext = "topic_B";
+
+  releaseReply();
+  await sending2;
+
+  assert.equal(savedAEdited.draft, null, "unchanged draft must still be cleared");
+  assert.equal(savedAEdited.input, "@同事丙 新写的内容", "newly edited input must be preserved");
+  assert.equal(savedAEdited.mentions?.aiDraft, undefined, "sent aiDraft mentions must be cleared");
+  assert.ok(savedAEdited.mentions?.reply, "newly edited reply mentions must be preserved");
+});

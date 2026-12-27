@@ -361,3 +361,68 @@ test("i18n localizes all cache, parse-error, and node-failure details in English
     assert.equal(/[\u4e00-\u9fff]/.test(out), false, `Chinese residual in "${out}" for input "${input}"`);
   }
 });
+
+test("stale manual force-refresh error banner clears on subsequent silent poll, other-slot refresh, and network error warm-cache fallback", async () => {
+  let now = 1_760_000_000_000;
+  let nextResp = async () => ({ slots: [GOOD_USAGE_SLOT] });
+  const env = loadHeaderStatusModule({ api: (url) => nextResp(url), nowFn: () => now });
+
+  // 1. Seed warm usage slot (82%).
+  await env.exports.fetchHeaderStatus({ fresh: false, silent: true });
+  assert.equal(env.exports.hdrStatus.slots[0]?.status?.error, undefined);
+  assert.equal(env.lastRenderedHTML.includes("hs-err"), false);
+
+  // 2. Manual force refresh of usage times out -> warm cache kept AND timeout banner shown.
+  now += 5_000;
+  nextResp = async () => ({
+    slots: [{ id: "usage", name: "订阅用量", state: "error", error: "强制刷新超时，请稍后重试" }],
+  });
+  await env.exports.fetchHeaderStatus({ fresh: true, silent: false, slotId: "usage" });
+  assert.equal(env.exports.hdrStatus.slots[0]?.status?.error, "强制刷新超时，请稍后重试");
+  assert.equal(env.lastRenderedHTML.includes("hs-err"), true);
+  assert.equal(env.lastRenderedHTML.includes("82%"), true);
+
+  // 3. Subsequent 60s silent background poll still gets state="error" -> warm cache kept, stale red banner cleared.
+  now += 60_000;
+  nextResp = async () => ({
+    slots: [{ id: "usage", name: "订阅用量", state: "error", error: "暂不可达，稍后自动重试" }],
+  });
+  await env.exports.fetchHeaderStatus({ fresh: false, silent: true });
+  assert.equal(env.exports.hdrStatus.slots[0]?.status?.error, undefined, "silent poll fallback must strip stale manual-refresh error");
+  assert.equal(env.lastRenderedHTML.includes("hs-err"), false, "rendered panel must drop stale .hs-err banner");
+  assert.equal(env.lastRenderedHTML.includes("82%"), true, "warm cached quota must remain visible");
+
+  // 4. Manual force refresh of ANOTHER slot ("other") must not attach usage's error banner and must clear any prior stale error on usage.
+  now += 5_000;
+  nextResp = async () => ({
+    slots: [{ id: "usage", name: "订阅用量", state: "error", error: "强制刷新超时，请稍后重试" }],
+  });
+  await env.exports.fetchHeaderStatus({ fresh: true, silent: false, slotId: "usage" });
+  assert.equal(env.exports.hdrStatus.slots[0]?.status?.error, "强制刷新超时，请稍后重试");
+
+  now += 5_000;
+  nextResp = async () => ({
+    slots: [
+      { id: "usage", name: "订阅用量", state: "error", error: "后台暂不可用" },
+      { id: "other", name: "其他", state: "ok", status: { title: "其他", compact: "OK", items: [{ label: "状态", value: "OK" }] } },
+    ],
+  });
+  await env.exports.fetchHeaderStatus({ fresh: true, silent: false, slotId: "other" });
+  const usageAfterOther = env.exports.hdrStatus.slots.find((s) => s.id === "usage");
+  assert.equal(usageAfterOther?.status?.error, undefined, "refreshing another slot must not leave or attach error on usage");
+
+  // 5. Network reject (.catch) after a manual timeout also strips stale error while preserving warm cache.
+  now += 5_000;
+  nextResp = async () => ({
+    slots: [{ id: "usage", name: "订阅用量", state: "error", error: "强制刷新超时，请稍后重试" }],
+  });
+  await env.exports.fetchHeaderStatus({ fresh: true, silent: false, slotId: "usage" });
+  assert.equal(env.exports.hdrStatus.slots[0]?.status?.error, "强制刷新超时，请稍后重试");
+
+  now += 60_000;
+  nextResp = async () => { throw new Error("network down"); };
+  await env.exports.fetchHeaderStatus({ fresh: false, silent: true });
+  assert.equal(env.exports.hdrStatus.slots[0]?.status?.error, undefined, "network fallback must strip stale manual-refresh error");
+  assert.equal(env.lastRenderedHTML.includes("hs-err"), false);
+  assert.equal(env.lastRenderedHTML.includes("82%"), true);
+});

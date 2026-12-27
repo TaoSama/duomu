@@ -64,6 +64,17 @@ const SAMPLE_UNTRACKED_PATCH = [
 ].join("\n");
 
 const SAMPLE_CLEAN_BODY = "package duomu\n\n// clean file with no uncommitted diff\n";
+const SAMPLE_PLAIN_BODY = "MIT License\n\nPermission is hereby granted, free of charge.\n";
+const SAMPLE_PLAIN_PATCH = [
+  "--- a/LICENSE",
+  "+++ b/LICENSE",
+  "@@ -1,3 +1,3 @@",
+  " MIT License",
+  " ",
+  "-Permission is granted.",
+  "+Permission is hereby granted, free of charge.",
+  "",
+].join("\n");
 const SAMPLE_NONGIT_BODY = "plain note outside any git repository\n";
 const SAMPLE_MD_BODY = [
   "# Diff Scroll Preservation Guide", // 1
@@ -139,6 +150,7 @@ const FIXTURES = {
     "~/code/shop-api/internal/duomu/truncated.go": { body: SAMPLE_MODIFIED_BODY, ver: "a1b2c3d" },
     "~/code/shop-api/internal/duomu/new_helper.go": { body: SAMPLE_UNTRACKED_BODY },
     "~/code/shop-api/internal/duomu/clean.go": { body: SAMPLE_CLEAN_BODY, ver: "a1b2c3d" },
+    "~/code/shop-api/LICENSE": { body: SAMPLE_PLAIN_BODY, ver: "a1b2c3d" },
     "~/code/shop-api/docs/guide.md": { body: SAMPLE_MD_BODY, ver: "a1b2c3d" },
     "~/notes/scratch.txt": { body: SAMPLE_NONGIT_BODY },
     "~/code/shop-api/blob.bin": { binary: true },
@@ -175,6 +187,14 @@ const FIXTURES = {
       removed: 0,
       truncated: false,
       patch: "",
+    },
+    "~/code/shop-api/LICENSE": {
+      status: "modified",
+      path: "LICENSE",
+      added: 1,
+      removed: 1,
+      truncated: false,
+      patch: SAMPLE_PLAIN_PATCH,
     },
     "~/code/shop-api/docs/guide.md": {
       status: "modified",
@@ -250,14 +270,19 @@ test("side preview drawer toggles Git diff in place, preserves focus/scroll, han
     assert.equal(await diffBtn.getAttribute("aria-label"), "查看 Git 改动");
     await page.waitForSelector('#fv-body .fv-line[data-source-line="12"][data-located-line]', { timeout: 5000 });
 
-    // Verify desktop button hit target stays in 30-34px range (not mobile 44px) and sits immediately left of #fv-dl.
+    // Verify desktop button hit target stays in 30-34px range (not mobile 44px), sits left of #fv-dl,
+    // and desktop header keeps .fv-x visible while hiding .fv-back.
     const btnGeom = await page.evaluate(() => {
       const d = document.getElementById("fv-diff").getBoundingClientRect();
       const dl = document.getElementById("fv-dl").getBoundingClientRect();
-      return { dw: d.width, dh: d.height, leftOfDl: d.right <= dl.left + 1 };
+      const xDisp = getComputedStyle(document.querySelector("#file-view .fv-x")).display;
+      const backDisp = getComputedStyle(document.querySelector("#file-view .fv-back")).display;
+      return { dw: d.width, dh: d.height, leftOfDl: d.right <= dl.left + 1, xDisp, backDisp };
     });
     assert.ok(btnGeom.dw >= 28 && btnGeom.dw <= 34 && btnGeom.dh >= 28 && btnGeom.dh <= 34, `desktop diff button size: ${JSON.stringify(btnGeom)}`);
     assert.equal(btnGeom.leftOfDl, true, "#fv-diff must be positioned left of #fv-dl");
+    assert.notEqual(btnGeom.xDisp, "none", "desktop preview drawer keeps .fv-x visible");
+    assert.equal(btnGeom.backDisp, "none", "desktop preview drawer keeps .fv-back hidden");
 
     // Scroll full file both vertically & horizontally before switching to diff (R1 P1 #7)
     await page.evaluate(() => {
@@ -389,6 +414,46 @@ test("side preview drawer toggles Git diff in place, preserves focus/scroll, han
     await page.waitForSelector("#fv-body .fv-code:not(.fv-diff)", { timeout: 5000 });
     const backFocused = await page.evaluate(() => document.activeElement?.id === "fv-diff");
     assert.equal(backFocused, true, "returning from clean empty state restores focus to #fv-diff");
+
+    // 3b. Plain text file (LICENSE) restores horizontal padding and non-code styling after diff round-trip (C27-02).
+    await openSideFile(page, "~/code/shop-api/LICENSE");
+    await page.waitForFunction(() => {
+      const btn = document.getElementById("fv-diff");
+      return btn && !btn.hidden && btn.dataset.dirty === "true";
+    }, { timeout: 10000 });
+    const plainBefore = await page.evaluate(() => {
+      const b = document.getElementById("fv-body");
+      const cs = getComputedStyle(b);
+      return {
+        isCode: b.classList.contains("is-code"),
+        padL: parseFloat(cs.paddingLeft),
+        padR: parseFloat(cs.paddingRight),
+        bg: cs.backgroundColor,
+      };
+    });
+    assert.equal(plainBefore.isCode, false, "plain text initially lacks is-code");
+    assert.ok(plainBefore.padL >= 16 && plainBefore.padR >= 16, `plain text initially has horizontal padding (${plainBefore.padL}/${plainBefore.padR})`);
+
+    await diffBtn.click();
+    await page.waitForSelector("#fv-body .fv-code.fv-diff", { timeout: 5000 });
+    assert.equal(await page.evaluate(() => document.getElementById("fv-body").classList.contains("is-code")), true);
+
+    await diffBtn.click();
+    await page.waitForSelector("#fv-body > pre.fv-pre", { timeout: 5000 });
+    const plainAfter = await page.evaluate(() => {
+      const b = document.getElementById("fv-body");
+      const cs = getComputedStyle(b);
+      return {
+        isCode: b.classList.contains("is-code"),
+        padL: parseFloat(cs.paddingLeft),
+        padR: parseFloat(cs.paddingRight),
+        bg: cs.backgroundColor,
+      };
+    });
+    assert.equal(plainAfter.isCode, false, "plain text removes is-code when returning to full view");
+    assert.equal(plainAfter.padL, plainBefore.padL, "plain text restores left padding");
+    assert.equal(plainAfter.padR, plainBefore.padR, "plain text restores right padding");
+    assert.equal(plainAfter.bg, plainBefore.bg, "plain text restores initial background");
 
     // 4. Non-Git & binary files hide #fv-diff
     await openSideFile(page, "~/notes/scratch.txt");
@@ -545,18 +610,52 @@ for (const tc of [
 
       const metrics = await page.evaluate(() => {
         const d = document.getElementById("fv-diff").getBoundingClientRect();
+        const pane = document.getElementById("file-view");
+        const backEl = pane.querySelector(".fv-back");
+        const closeEl = pane.querySelector(".fv-x");
+        const nameEl = document.getElementById("fv-name");
+        const actsEl = pane.querySelector(".fv-actions");
+        const backRect = backEl.getBoundingClientRect();
+        const nameRect = nameEl.getBoundingClientRect();
+        const actsRect = actsEl.getBoundingClientRect();
+        const closeDispSingle = getComputedStyle(closeEl).display;
+        pane.classList.add("has-file-back");
+        const closeDispHistory = getComputedStyle(closeEl).display;
+        pane.classList.remove("has-file-back");
+        pane.classList.add("has-directory-history");
+        const closeDispDirRoot = getComputedStyle(closeEl).display;
+        pane.classList.remove("has-directory-history");
         const oldDisp = getComputedStyle(document.querySelector("#fv-body .fv-diff-ln.old")).display;
         const newDisp = getComputedStyle(document.querySelector("#fv-body .fv-diff-ln.new")).display;
         const docOverflow = document.documentElement.scrollWidth - window.innerWidth;
         return {
           w: d.width,
           h: d.height,
+          backW: backRect.width,
+          backH: backRect.height,
+          backLabel: backEl.getAttribute("aria-label") || "",
+          backRight: backRect.right,
+          nameW: nameRect.width,
+          nameLeft: nameRect.left,
+          nameRight: nameRect.right,
+          actsLeft: actsRect.left,
+          closeDispSingle,
+          closeDispHistory,
+          closeDispDirRoot,
           oldDisp,
           newDisp,
           docOverflow,
         };
       });
       assert.ok(metrics.w >= 43.5 && metrics.h >= 43.5, `${tc.name} touch target >= 44x44px (got ${metrics.w}x${metrics.h})`);
+      assert.ok(metrics.backW >= 43.5 && metrics.backH >= 43.5, `${tc.name} .fv-back touch target >= 44x44px (got ${metrics.backW}x${metrics.backH})`);
+      assert.equal(metrics.backLabel, tc.lang === "en" ? "Back" : "返回", `${tc.name} .fv-back localized aria-label`);
+      assert.equal(metrics.closeDispSingle, "none", `${tc.name} hides duplicate .fv-x without multi-level history`);
+      assert.notEqual(metrics.closeDispHistory, "none", `${tc.name} keeps .fv-x when multi-level history (.has-file-back) is active`);
+      assert.notEqual(metrics.closeDispDirRoot, "none", `${tc.name} keeps .fv-x on directory root (.has-directory-history) where .fv-back is hidden`);
+      assert.ok(metrics.nameW >= 105, `${tc.name} filename area widened by removing duplicate close button (got ${metrics.nameW}px)`);
+      assert.ok(metrics.backRight <= metrics.nameLeft + 0.5, `${tc.name} .fv-back must not overlap #fv-name`);
+      assert.ok(metrics.nameRight <= metrics.actsLeft + 0.5, `${tc.name} #fv-name must not overlap .fv-actions`);
       assert.equal(metrics.oldDisp === "none", tc.singleCol, `${tc.name} old column hidden=${tc.singleCol}`);
       assert.notEqual(metrics.newDisp, "none", `${tc.name} new column visible`);
       assert.ok(metrics.docOverflow <= 1, `${tc.name} zero doc overflow (got ${metrics.docOverflow})`);

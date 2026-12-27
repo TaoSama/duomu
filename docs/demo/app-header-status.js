@@ -25,7 +25,7 @@ duomuApp.register(function* (shared) {
     openTimer: 0, closeTimer: 0, ttlTimer: 0, lastPointerDownAt: 0,
     suppressFocusOpen: false, pendingFocusId: "",
   };
-  function mergeHeaderStatusSlots(prevSlots, nextSlots, now = Date.now(), { fresh = false } = {}) {
+  function mergeHeaderStatusSlots(prevSlots, nextSlots, now = Date.now(), { fresh = false, slotId = "" } = {}) {
     const next = Array.isArray(nextSlots) ? nextSlots : [];
     const prevById = new Map((Array.isArray(prevSlots) ? prevSlots : []).map((s) => [s?.id, s]));
     const persistIds = new Set();
@@ -50,7 +50,7 @@ duomuApp.register(function* (shared) {
       if (prev && shared.hsCache.hasReadableStatus(prev) && (slot.state === "error" || slot.state === "starting")
         && typeof prevSavedAt === "number" && now - prevSavedAt <= shared.hsCache.CACHE_TTL_MS) {
         const cached = shared.hsCache.markCachedCopy(prev, prevSavedAt, now);
-        if (fresh && slot.state === "error") {
+        if (fresh && (!slotId || slot.id === slotId) && slot.state === "error") {
           const errMsg = slot.error || slot.status?.error || "";
           if (errMsg) return { ...cached, status: { ...cached.status, error: errMsg } };
         }
@@ -301,7 +301,7 @@ duomuApp.register(function* (shared) {
         || shared.hsCache.isAuthSwitching(shared.store, now)
         || shared.hsCache.readAuthGen(shared.store) !== reqAuthGen) return;
       if (!Array.isArray(r?.slots)) return;
-      const { merged, persistIds } = mergeHeaderStatusSlots(hdrStatus.slots, r.slots, now, { fresh });
+      const { merged, persistIds } = mergeHeaderStatusSlots(hdrStatus.slots, r.slots, now, { fresh, slotId });
       hdrStatus.slots = merged;
       hdrStatus.at = now;
       shared.hsCache.saveCachedSlots(shared.store, hdrStatus.slots, hdrStatus.slotSavedAt, persistIds, reqAuthGen, now, reqSwitching);

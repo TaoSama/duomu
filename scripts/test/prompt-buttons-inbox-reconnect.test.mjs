@@ -263,7 +263,7 @@ function createHarness() {
     esc: (s) => String(s ?? ""),
     toast() {},
     api: async () => ({ items: [] }),
-    githubInbox: { current: () => "" },
+    githubInbox: { current: () => undefined },
   };
 
   const win = {
@@ -434,8 +434,8 @@ test("doc card and GitHub card previews also reconnect on poll redraw and close 
   }
   assert.equal(doc1Redrawn.textarea.value, "文档回复草稿");
 
-  // GitHub item switch closes stale preview.
-  let ghCur = "gh:101";
+  // GitHub item reconnects on same-item poll redraw and closes on item switch (including when DOM redraw is skipped).
+  let ghCur = { id: "gh:101" };
   h.shared.githubInbox = { current: () => ghCur };
   const mountGh = (id) => {
     const card = new FakeElement("div", { class: "card conv-card gh-card", "data-gh-current": id });
@@ -447,13 +447,56 @@ test("doc card and GitHub card previews also reconnect on poll redraw and close 
     return { card, textarea };
   };
   const gh1 = mountGh("gh:101");
-  const ghPromise = h.shared.promptAction("inbox-preview-test", "PR 正文", "super", gh1.textarea, null, null, { surface: "selection" });
+  const ghSamePromise = h.shared.promptAction("inbox-preview-test", "PR 101 正文", "super", gh1.textarea, null, null, { surface: "selection" });
   assert.equal(h.dialog.open, true);
-  ghCur = "gh:202";
-  mountGh("gh:202");
+  // Same item redrawn during poll -> preview stays open and reconnects to live textarea.
+  const gh1Redrawn = mountGh("gh:101");
+  assert.equal(gh1.textarea.isConnected, false);
   h.shared.syncPromptButtons();
-  await ghPromise;
-  assert.equal(h.dialog.open, false, "switching GitHub item must close stale preview");
+  assert.equal(h.dialog.open, true);
+  h.resolvePreview("PR 101 评论草稿");
+  await ghSamePromise;
+  const ghDraftBtn = h.dialog.querySelector('[data-preview-action="draft"]');
+  assert.ok(ghDraftBtn, "same GitHub item poll redraw must retain draft button");
+  for (const fn of h.dialog.listeners.get("click") || []) {
+    await fn({ target: ghDraftBtn });
+  }
+  assert.equal(gh1Redrawn.textarea.value, "PR 101 评论草稿");
+
+  // Background poll switches githubInbox.current() to another item object while skipping DOM redraw (stale card still in DOM).
+  const gh1Again = mountGh("gh:101");
+  const ghSwitchPromise = h.shared.promptAction("inbox-preview-test", "PR 101 正文", "super", gh1Again.textarea, null, null, { surface: "selection" });
+  assert.equal(h.dialog.open, true);
+  ghCur = { id: "gh:202" };
+  // Deliberately do NOT replace DOM card to mirror githubInbox.draw() skipping redraw on poll.
+  h.shared.syncPromptButtons();
+  await ghSwitchPromise;
+  assert.equal(h.dialog.open, false, "switching GitHub item object must close stale preview even when DOM redraw is skipped");
+
+  // Background poll clears githubInbox.current() to undefined while skipping DOM redraw.
+  ghCur = { id: "gh:202" };
+  const gh2 = mountGh("gh:202");
+  const ghClearPromise = h.shared.promptAction("inbox-preview-test", "PR 202 正文", "super", gh2.textarea, null, null, { surface: "selection" });
+  assert.equal(h.dialog.open, true);
+  ghCur = undefined;
+  h.shared.syncPromptButtons();
+  await ghClearPromise;
+  assert.equal(h.dialog.open, false, "clearing GitHub item (undefined) must close stale preview even when DOM redraw is skipped");
+
+  // Already-resolved preview refuses to fill textarea if current GitHub item switched without DOM redraw.
+  ghCur = { id: "gh:303" };
+  const gh3 = mountGh("gh:303");
+  const ghResolvedPromise = h.shared.promptAction("inbox-preview-test", "PR 303 正文", "super", gh3.textarea, null, null, { surface: "selection" });
+  h.resolvePreview("PR 303 过期结果");
+  await ghResolvedPromise;
+  assert.equal(h.dialog.open, true);
+  const staleGhDraftBtn = h.dialog.querySelector('[data-preview-action="draft"]');
+  ghCur = { id: "gh:404" };
+  for (const fn of h.dialog.listeners.get("click") || []) {
+    await fn({ target: staleGhDraftBtn });
+  }
+  assert.equal(h.dialog.open, false, "clicking draft after GitHub item switch must close stale preview");
+  assert.equal(gh3.textarea.value, "", "stale GitHub preview must never write into input after item switch");
 });
 
 test("doc comment refresh downgrading to a notification closes stale preview and never fills another notice draft", async () => {

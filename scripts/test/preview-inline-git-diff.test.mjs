@@ -279,6 +279,61 @@ test("toggleFileDiff switches in place, tracks per-mode scroll, updates #fv-wide
   assert.equal(mod.elements.get("#fv-copy-wrap").hidden, true, "truncated diff must hide copy button");
 });
 
+test("plain text file removes is-code and restores cur.code=false when toggling back from Git diff", async () => {
+  const mod = loadRendering({
+    fetchFileDiff: async () => ({
+      status: "modified",
+      base: "HEAD",
+      rel_path: "LICENSE",
+      added: 1,
+      removed: 1,
+      truncated: false,
+      patch: "--- a/LICENSE\n+++ b/LICENSE\n@@ -1 +1 @@\n-old\n+new\n",
+    }),
+  });
+  mod.shared.detectCodeLang = () => null;
+  mod.shared.bindQuoteRoot = (cur, prefix) => {
+    const body = mod.elements.get("#" + prefix + "-body");
+    cur.root = body;
+    cur.code = body.classList.contains("is-code");
+  };
+  const body = mod.elements.get("#fv-body");
+  const cur = {
+    reqPath: "/repo/LICENSE",
+    path: "/repo/LICENSE",
+    machine: "",
+    rawText: "MIT License\nCopyright\n",
+    truncated: false,
+    size: 22,
+    canDl: true,
+    sameMachine: false,
+    isMarkdown: false,
+    langLabel: "",
+  };
+  mod.bindings.fvCur = cur;
+  mod.bindings.fileSeq = 9;
+
+  // Initial plain-text render must not set is-code.
+  mod.bindings.renderCodeBody(body, cur.reqPath, cur.rawText, "", "fv-code-src", false);
+  mod.shared.bindQuoteRoot(cur, "fv");
+  assert.equal(body.classList.contains("is-code"), false);
+  assert.equal(cur.code, false);
+
+  mod.bindings.probeFileDiff("fv", cur, 9);
+  await new Promise((r) => setTimeout(r, 0));
+
+  // Toggle into diff -> sets is-code.
+  mod.bindings.toggleFileDiff("fv");
+  assert.equal(cur.diffOn, true);
+  assert.equal(body.classList.contains("is-code"), true);
+
+  // Toggle back to full plain text -> clears is-code and restores cur.code=false.
+  mod.bindings.toggleFileDiff("fv");
+  assert.equal(cur.diffOn, false);
+  assert.equal(body.classList.contains("is-code"), false, "plain text must remove is-code when leaving diff");
+  assert.equal(cur.code, false, "plain text must restore cur.code=false when leaving diff");
+});
+
 test("invokeCopy refuses to copy truncated diff patches and copies complete patches cleanly", async () => {
   const copied = [];
   const commandListeners = [];

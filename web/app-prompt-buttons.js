@@ -1019,8 +1019,12 @@ duomuApp.register(function* (shared) {
       return false;
     }
     if (target.kind === "gh") {
-      const curGh = shared.githubInbox?.current?.();
-      if (typeof curGh === "string" && curGh !== target.id) return false;
+      const gh = shared.githubInbox;
+      if (typeof gh?.current === "function") {
+        const curGh = gh.current();
+        const curGhId = typeof curGh === "string" ? curGh : (typeof curGh?.id === "string" ? curGh.id : "");
+        if (curGhId !== target.id) return false;
+      }
     }
     if (target.kind === "el") return !!target.input?.isConnected;
     const card = findInboxCard(target);
