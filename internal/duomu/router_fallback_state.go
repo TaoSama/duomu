@@ -98,15 +98,6 @@ func (sp *Super) loadRouterFallback() error {
 	return sp.ensureRouterHubIDLocked()
 }
 
-func writeRouterFallback(tx *sql.Tx, state routerFallbackRuntime) error {
-	data, err := json.Marshal(state)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, routerFallbackKey, string(data))
-	return err
-}
-
 func (sp *Super) saveRouterFallbackLocked() error {
 	return sp.commitRouterFallbackLocked(sp.routerFallback)
 }
@@ -117,7 +108,7 @@ func (sp *Super) commitRouterFallbackLocked(state routerFallbackRuntime) error {
 		return err
 	}
 	defer tx.Rollback()
-	if err := writeRouterFallback(tx, state); err != nil {
+	if err := writeRouterProgressKV(tx, routerFallbackKey, state); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

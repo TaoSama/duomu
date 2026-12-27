@@ -116,15 +116,6 @@ func (store *kbObjectStore) upsert(o *kbObject) error {
 	return store.upsertTx(store.db, o)
 }
 
-// upsertFromIngest is the deterministic pipeline's conflict policy. A new
-// message may only refresh material fields and the retention deadline; it can
-// never revive a trashed object or clear human-directed fields (parent tree,
-// pin, sensitivity, revision and the generation hashes). The WHERE clause
-// turns the conflict update into a no-op for trashed rows.
-func (store *kbObjectStore) upsertFromIngest(o *kbObject) error {
-	return store.upsertFromIngestTx(store.db, o)
-}
-
 // kbTxExecer is satisfied by both *sql.DB and *sql.Tx.
 type kbTxExecer interface {
 	Exec(query string, args ...any) (sql.Result, error)
@@ -161,6 +152,11 @@ func (store *kbObjectStore) upsertTx(ex kbTxExecer, o *kbObject) error {
 	return err
 }
 
+// upsertFromIngestTx applies the deterministic pipeline's conflict policy
+// inside a transaction: a new message may only refresh material fields and the
+// retention deadline, never revive a trashed object or clear human-directed
+// fields. The WHERE clause turns the conflict update into a no-op for trashed
+// rows.
 func (store *kbObjectStore) upsertFromIngestTx(ex kbTxExecer, o *kbObject) error {
 	if o.ID == "" || o.Kind == "" || o.Path == "" {
 		return errors.New("kb object requires id, kind and path")
@@ -194,12 +190,6 @@ func (store *kbObjectStore) get(id string) (*kbObject, error) {
 // newest updated first, bounded by limit.
 func (store *kbObjectStore) list(kinds []string, limit int) ([]kbObject, error) {
 	return store.listWithStatus(kinds, limit, []string{kbObjectActive})
-}
-
-// listVisible is the browser archive view: active and fading objects, never
-// trashed or merged-away rows.
-func (store *kbObjectStore) listVisible(kinds []string, limit int) ([]kbObject, error) {
-	return store.listWithStatus(kinds, limit, []string{kbObjectActive, kbObjectFading})
 }
 
 func (store *kbObjectStore) listWithStatus(kinds []string, limit int, statuses []string) ([]kbObject, error) {
@@ -649,18 +639,6 @@ func placeholders(n int) string {
 	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
 }
 
-// addReceipt records that one source line was archived, making replay
-// idempotent. The (source, ref, line_hash) primary key rejects duplicates.
-func (store *kbObjectStore) addReceipt(r kbReceipt) (bool, error) {
-	res, err := store.db.Exec(`INSERT OR IGNORE INTO kb_receipts(source,ref,object_id,path,line_hash,body_hash,rule_set,ts)
-		VALUES(?,?,?,?,?,?,?,?)`, r.Source, r.Ref, r.ObjectID, r.Path, r.LineHash, r.BodyHash, r.RuleSet, r.TS)
-	if err != nil {
-		return false, err
-	}
-	n, _ := res.RowsAffected()
-	return n > 0, nil
-}
-
 func (store *kbObjectStore) hasReceipt(source, ref, lineHash string) (bool, error) {
 	var x int
 	err := store.db.QueryRow(`SELECT 1 FROM kb_receipts WHERE source=? AND ref=? AND line_hash=?`, source, ref, lineHash).Scan(&x)
@@ -670,8 +648,9 @@ func (store *kbObjectStore) hasReceipt(source, ref, lineHash string) (bool, erro
 	return err == nil, err
 }
 
-// addReceiptTx is the transactional form of addReceipt used by the ingest
-// commit so object, receipt, provenance and FTS share one atomic boundary.
+// addReceiptTx records inside a transaction that one source line was archived,
+// making replay idempotent via the (source, ref, line_hash) primary key so
+// object, receipt, provenance and FTS share one atomic commit boundary.
 func (store *kbObjectStore) addReceiptTx(tx *sql.Tx, r kbReceipt) (bool, error) {
 	res, err := tx.Exec(`INSERT OR IGNORE INTO kb_receipts(source,ref,object_id,path,line_hash,body_hash,rule_set,ts)
 		VALUES(?,?,?,?,?,?,?,?)`, r.Source, r.Ref, r.ObjectID, r.Path, r.LineHash, r.BodyHash, r.RuleSet, r.TS)

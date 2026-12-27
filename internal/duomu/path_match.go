@@ -84,10 +84,6 @@ func (s machinePathSnapshot) same(a, b string) bool {
 	return s.normalize(a) == s.normalize(b)
 }
 
-func (h *Herdr) normalizePath(machine, dir string) string {
-	return h.pathSnapshot(machine).normalize(dir)
-}
-
 func (h *Herdr) samePath(machine, a, b string) bool {
 	return h.pathSnapshot(machine).same(a, b)
 }
@@ -335,10 +331,6 @@ func (sp *Super) herdr() *Herdr {
 
 func (sp *Super) machinePathSnapshot(machine string) machinePathSnapshot {
 	return sp.herdr().pathSnapshot(machine)
-}
-
-func (sp *Super) normalizeMachinePath(machine, dir string) string {
-	return sp.herdr().normalizePath(machine, dir)
 }
 
 func (sp *Super) sameMachinePath(machine, a, b string) bool {

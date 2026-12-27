@@ -436,12 +436,7 @@ func unionEfforts(models []ModelOpt) []string {
 	return out
 }
 
-// codexModelList asks a short-lived `codex app-server` for its models.
-func codexModelList(ctx context.Context, bin string) []ModelOpt {
-	models, _ := codexModelListWithDefault(ctx, bin)
-	return models
-}
-
+// codexModelListWithDefault asks a short-lived `codex app-server` for its models.
 func codexModelListWithDefault(ctx context.Context, bin string) ([]ModelOpt, string) {
 	raw, err := codexOnce(ctx, bin, "model/list", map[string]any{})
 	if err != nil {

@@ -268,12 +268,6 @@ func (sp *Super) nameTakenLocked(n string, liveNames map[string]bool) bool {
 		liveNames[n] || sp.s.herdr.hasName(n) || n == routerName || n == sp.routerAgentLocked()
 }
 
-func (sp *Super) workerByPane(pane string) string {
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	return sp.workerByPaneLocked(pane)
-}
-
 func cloneTimePtr(t *time.Time) *time.Time {
 	if t == nil {
 		return nil

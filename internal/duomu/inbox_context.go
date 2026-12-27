@@ -100,18 +100,6 @@ func (h *extHost) requestText(m *ExtManifest, conv InboxConv, in incomingMsg, re
 	return strings.TrimSpace(b.String()), win, nil
 }
 
-func formatSuppliedContextSender(name, sender string, owner bool) string {
-	role := "user"
-	if owner {
-		role = "self"
-	}
-	return formatContextSender(ContextItem{
-		Sender:     sender,
-		SenderName: name,
-		Role:       role,
-	}, contextFormatOpts{})
-}
-
 func formatSuppliedContextLine(kind, name, atRaw, text string) string {
 	stamp := ""
 	if at := parseAt(atRaw); !at.IsZero() {

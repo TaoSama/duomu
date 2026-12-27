@@ -372,19 +372,6 @@ func (a *Auth) remove(id string) *Device {
 	return nil
 }
 
-func (a *Auth) removeByHash(id, hash string) *Device {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	d, ok := a.devices[hash]
-	if !ok || d.ID != id {
-		return nil
-	}
-	delete(a.devices, hash)
-	a.dirty = true
-	a.rev++
-	return d
-}
-
 func (a *Auth) persistDevices(list []Device) error {
 	if a.db == nil {
 		return nil

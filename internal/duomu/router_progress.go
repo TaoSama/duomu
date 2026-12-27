@@ -30,7 +30,7 @@ func (p routerProgress) write(tx *sql.Tx) error {
 		return err
 	}
 	if p.fallback != nil {
-		if err := writeRouterFallback(tx, *p.fallback); err != nil {
+		if err := writeRouterProgressKV(tx, routerFallbackKey, *p.fallback); err != nil {
 			return err
 		}
 	}

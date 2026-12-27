@@ -1101,19 +1101,6 @@ func (sp *Super) suppressedQuoteEntryDocs(plan searchQueryPlan, terms [][]rune, 
 	return suppressed, nil
 }
 
-func searchRecencyBonus(nowMS, ts int64) float64 {
-	if ts <= 0 || nowMS <= 0 {
-		return 0
-	}
-	ratio := float64(nowMS-ts) / float64(searchRecencyWindowMS)
-	if ratio < 0 {
-		ratio = 0
-	} else if ratio > 1 {
-		ratio = 1
-	}
-	return searchRecencyWeight * (1.0 - ratio)
-}
-
 func searchCountDB(ctx context.Context, db *sql.DB, query string, args []any) (int, error) {
 	var n int
 	if err := db.QueryRowContext(ctx, query, args...).Scan(&n); err != nil {
@@ -1175,20 +1162,8 @@ func (sp *Super) searchCount(query string, args []any) (int, error) {
 	return searchCountDB(context.Background(), sp.db, query, args)
 }
 
-func (sp *Super) searchCountContext(ctx context.Context, query string, args []any) (int, error) {
-	return searchCountDB(ctx, sp.db, query, args)
-}
-
-func (sp *Super) searchExistsContext(ctx context.Context, query string, args []any) (bool, error) {
-	return searchExistsDB(ctx, sp.db, query, args)
-}
-
 func (sp *Super) searchRows(query string, args []any) ([]searchRawRow, error) {
 	return searchRowsDB(context.Background(), sp.db, query, args)
-}
-
-func (sp *Super) searchRowsContext(ctx context.Context, query string, args []any) ([]searchRawRow, error) {
-	return searchRowsDB(ctx, sp.db, query, args)
 }
 
 func (sp *Super) scanSearchRowsContext(ctx context.Context, query string, args []any, fn func(searchRawRow) (bool, error)) error {

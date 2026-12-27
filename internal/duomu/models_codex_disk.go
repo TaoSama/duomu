@@ -15,11 +15,6 @@ type codexDiskCatalog struct {
 
 var codexEffortCatalog contextConfigCache[codexDiskCatalog]
 
-func (s *Server) codexDiskModels(info *ModelInfo) []ModelOpt {
-	models, _ := s.codexDiskModelsWithDefault(info)
-	return models
-}
-
 func (s *Server) codexDiskModelsWithDefault(info *ModelInfo) ([]ModelOpt, string) {
 	root := s.codexHome()
 	cfg := readCodexConfig(filepath.Join(root, "config.toml"))

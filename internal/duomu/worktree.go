@@ -25,7 +25,6 @@ const (
 	worktreeGateNoUnpushed   = "no_unpushed"   // Gate 4: ahead == 0 (pushed to real remote tracking ref or merged into target branch)
 	worktreeGateBranchSafety = "branch_safety" // Gate 5: not detached HEAD, no in-progress git op, not a protected branch
 
-	worktreeRelRoot         = ".claude/worktrees"
 	worktreeBranchPrefix    = "duomu/"
 	worktreeIdentityFile    = "collie-managed-id"
 	defaultWorktreeCooldown = 24 * time.Hour
@@ -579,12 +578,9 @@ func createManagedWorktreeLocal(ctx context.Context, home string, req worktreeCr
 }
 
 type porcelainWorktree struct {
-	Path     string
-	Head     string
-	Branch   string // short branch name if refs/heads/...
-	Detached bool
-	Locked   bool
-	Prunable bool
+	Path   string
+	Branch string // short branch name if refs/heads/...
+	Locked bool
 }
 
 func listWorktreesPorcelain(ctx context.Context, repoRoot string) ([]porcelainWorktree, error) {
@@ -616,17 +612,11 @@ func listWorktreesPorcelain(ctx context.Context, repoRoot string) ([]porcelainWo
 			flush()
 			cur = &porcelainWorktree{Path: strings.TrimPrefix(line, "worktree ")}
 		case cur == nil:
-		case strings.HasPrefix(line, "HEAD "):
-			cur.Head = strings.TrimPrefix(line, "HEAD ")
 		case strings.HasPrefix(line, "branch "):
 			ref := strings.TrimPrefix(line, "branch ")
 			cur.Branch = strings.TrimPrefix(ref, "refs/heads/")
-		case line == "detached":
-			cur.Detached = true
 		case line == "locked" || strings.HasPrefix(line, "locked "):
 			cur.Locked = true
-		case line == "prunable" || strings.HasPrefix(line, "prunable "):
-			cur.Prunable = true
 		}
 	}
 	flush()

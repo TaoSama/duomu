@@ -151,11 +151,6 @@ func classifyLarkApproval(a *Approval) larkCommandDecision {
 		if larkWrapperCommands[head] {
 			return blockedLark(larkReasonWrapper)
 		}
-		for _, w := range words[1:] {
-			if isLarkExecutable(w) || strings.Contains(w, larkCLIName) {
-				return blockedLark(larkReasonNotDirect)
-			}
-		}
 		return blockedLark(larkReasonNotDirect)
 	}
 	pos := 1
@@ -393,14 +388,6 @@ func lexLarkSimpleLine(line string, preview bool) ([]string, string) {
 	}
 	for i := 0; i < len(line); i++ {
 		c := line[i]
-		if quote == '\'' {
-			if c == '\'' {
-				quote = 0
-			} else {
-				write(c)
-			}
-			continue
-		}
 		if quote == '"' {
 			switch c {
 			case '"':

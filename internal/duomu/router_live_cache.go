@@ -15,20 +15,8 @@ const (
 	closeRecordTTL             = 60 * time.Second
 )
 
-func isASCIIUint(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
 func isCanonicalUint(s string) bool {
-	return len(s) > 0 && s[0] >= '1' && s[0] <= '9' && isASCIIUint(s)
+	return len(s) > 0 && s[0] >= '1' && s[0] <= '9' && isDigitsASCII(s)
 }
 
 func isCanonicalWorkspaceID(local string) bool {
@@ -59,7 +47,7 @@ func isCanonicalCloseID(method, localID string) bool {
 // (optional leading '+', leading zeros allowed, e.g. "1", "+1", "01", "+02").
 func parseHerdrPositiveUint(s string) (int, bool) {
 	s = strings.TrimPrefix(s, "+")
-	if !isASCIIUint(s) {
+	if !isDigitsASCII(s) {
 		return 0, false
 	}
 	n, err := strconv.Atoi(s)
@@ -133,15 +121,6 @@ func (h *Herdr) resolveCloseTarget(ctx context.Context, mc *Machine, method, loc
 	}
 }
 
-func wsPrefixOfPane(pane string) string {
-	local, machine := split(pane)
-	ws, _, ok := strings.Cut(local, ":")
-	if !ok || ws == "" {
-		return ""
-	}
-	return join(ws, machine)
-}
-
 func matchesClosedTarget(pane, workspaceID, method, closedID string) bool {
 	if closedID == "" {
 		return true
@@ -155,7 +134,7 @@ func matchesClosedTarget(pane, workspaceID, method, closedID string) bool {
 	case "pane.close":
 		return pane == closedID
 	case "workspace.close":
-		return workspaceID == closedID || wsPrefixOfPane(pane) == closedID
+		return workspaceID == closedID || workspaceOfPane(pane) == closedID
 	default:
 		return false
 	}

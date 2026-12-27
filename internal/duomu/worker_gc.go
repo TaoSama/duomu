@@ -11,7 +11,6 @@ import (
 )
 
 const (
-	workerIdleGCMinutesEnv           = "DUOMU_WORKER_IDLE_GC_MINUTES"
 	defaultWorkerGCInterval          = 2 * time.Minute
 	defaultWorkerGCGracePeriod       = 2 * time.Minute
 	defaultWorkerGCIdle              = 120 * time.Minute

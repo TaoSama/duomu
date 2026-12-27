@@ -170,12 +170,3 @@ func (f *kbFakeExecutor) CompleteJSON(_ context.Context, req kbModelRequest) (js
 	f.replies = f.replies[1:]
 	return reply, nil
 }
-
-// kbModelCall records non-secret telemetry for one generation.
-type kbModelCall struct {
-	Lane     string
-	BytesIn  int
-	BytesOut int
-	Status   string
-	At       int64
-}

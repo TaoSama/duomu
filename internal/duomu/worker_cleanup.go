@@ -30,10 +30,6 @@ func workerPaneInUse(pane, reason string) error {
 	return &HerdrError{Code: "worker_pane_in_use", Message: "已保留窗格 " + pane + "（" + reason + "），请在原窗格核对会话或输入后再停止"}
 }
 
-func (s *Server) stopWorkerSession(ctx context.Context, w Worker) (string, error) {
-	return s.stopWorkerSessionGuarded(ctx, w, nil)
-}
-
 func (s *Server) stopWorkerSessionGuarded(ctx context.Context, w Worker, stillCurrent func() bool) (string, error) {
 	superseded := func() bool { return stillCurrent != nil && !stillCurrent() }
 	root, pane := w.workerRootPane(), w.PaneID

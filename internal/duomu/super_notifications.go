@@ -35,23 +35,6 @@ func (sp *Super) queueNotifyLocked(e *Entry) {
 	sp.notifyBuf = append(sp.notifyBuf, n)
 }
 
-func (sp *Super) addResourceAlertEntryLocked(text, tag string) *Entry {
-	e := &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: mainThread, Text: text, At: sp.now(), Ref: resourceGuardRef, Tone: "error"}
-	sp.tagEntryLocked(e)
-	sp.recordTopicChatEntryLocked(e)
-	applyDone := sp.prepareEntryTopicDoneLocked(e)
-	sp.st.Entries = append(sp.st.Entries, e)
-	applyDone()
-	if sp.st.Settings.NotifyWebhook != "" || sp.st.Settings.NotifyLark || sp.push.has() {
-		if tag == "" {
-			tag = resourceGuardRef
-		}
-		sp.notifyBuf = append(sp.notifyBuf, notice{tone: e.Tone, text: e.Text, alertTag: tag})
-	}
-	sp.changed()
-	return e
-}
-
 // A notice is one thing to tell you: what Duomu said (and what about), or
 // what needs you. One that needs you is a decision: it says whose it is and
 // what it needs (line), and links to it; the text stays on the page.
