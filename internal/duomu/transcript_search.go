@@ -163,34 +163,6 @@ func splitTranscriptTerms(q string, caseSensitive bool) [][]rune {
 	return out
 }
 
-func runesIndexExact(hay, needle []rune) int {
-	n, m := len(hay), len(needle)
-	if m == 0 {
-		return 0
-	}
-	if m > n {
-		return -1
-	}
-	first := needle[0]
-	limit := n - m
-	for i := 0; i <= limit; i++ {
-		if hay[i] != first {
-			continue
-		}
-		ok := true
-		for j := 1; j < m; j++ {
-			if hay[i+j] != needle[j] {
-				ok = false
-				break
-			}
-		}
-		if ok {
-			return i
-		}
-	}
-	return -1
-}
-
 func matchTranscriptTerms(text string, terms [][]rune, caseSensitive bool) (int, bool) {
 	if text == "" || len(terms) == 0 {
 		return -1, false
@@ -203,12 +175,7 @@ func matchTranscriptTerms(text string, terms [][]rune, caseSensitive bool) (int,
 	}
 	firstIdx := -1
 	for i, term := range terms {
-		var idx int
-		if caseSensitive {
-			idx = runesIndexExact(hay, term)
-		} else {
-			idx = runesIndexFold(hay, term)
-		}
+		idx := runesIndexFold(hay, term)
 		if idx < 0 {
 			return -1, false
 		}
@@ -616,7 +583,7 @@ func readTranscriptContext(ctx context.Context, path, format string, ordinary bo
 	afterList := make([]rawEntry, 0, ctxAfter)
 	moreAfter := false
 
-	_, err := walkTranscript(ctx, path, format, 0, 0, ordinary, true, func(wm walkedMessage) bool {
+	_, err := walkTranscriptWithState(ctx, path, format, 0, 0, ordinary, true, nil, func(wm walkedMessage) bool {
 		if wm.Update {
 			if target != nil && wm.Loc.At == target.loc.At && wm.Loc.Part == target.loc.Part {
 				target.toolOut = strings.Clone(wm.ToolOutput)

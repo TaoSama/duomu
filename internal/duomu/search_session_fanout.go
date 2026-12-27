@@ -22,14 +22,6 @@ var (
 	searchSessionKeysOnlyMaxKeysPerCall       = 5000
 )
 
-func (s *Server) machineHasLocalSessionSearch(machine string) bool {
-	if s == nil || s.herdr == nil || machine == "" {
-		return false
-	}
-	m, err := s.herdr.machine(machine)
-	return err == nil && m != nil && m.sessionSearch
-}
-
 type sourceCursorBound struct {
 	FromStart bool    `json:"fs,omitempty"` // resume source from beginning (After = nil)
 	Exhausted bool    `json:"ex,omitempty"` // source returned 0 hits and hit EOF; skip hit query

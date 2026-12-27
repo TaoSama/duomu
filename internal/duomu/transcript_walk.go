@@ -85,24 +85,11 @@ type detachedWalkTool struct {
 	committedDone bool // true ONLY after visit() accepts the final done update
 }
 
-// walkTranscript streams an agent JSONL log once using the regular transcript
-// line parser so privacy boundaries (wbHidden), compaction handling, and
-// message merging match the live conversation view while bounding memory.
-func walkTranscript(
-	ctx context.Context,
-	path, format string,
-	startOffset, endOffset int64,
-	ordinary, includeTools bool,
-	visit func(walkedMessage) bool,
-	cwd ...string,
-) (int64, error) {
-	return walkTranscriptWithState(ctx, path, format, startOffset, endOffset, ordinary, includeTools, nil, visit, cwd...)
-}
-
-// walkTranscriptWithState extends walkTranscript with bounded detached tool
-// tracking and optional cross-batch pending tool state so delayed tool results
-// arriving 65+ messages later or in a subsequent incremental pass still pair
-// cleanly without unbounded memory or full-file rescans.
+// walkTranscriptWithState streams an agent JSONL log once using the regular
+// transcript line parser with bounded detached tool tracking and optional
+// cross-batch pending tool state so delayed tool results arriving 65+ messages
+// later or in a subsequent incremental pass still pair cleanly without
+// unbounded memory or full-file rescans.
 func walkTranscriptWithState(
 	ctx context.Context,
 	path, format string,

@@ -282,8 +282,6 @@ type dbMaintenanceReport struct {
 	After             DBHealthStats       `json:"after"`
 	DeletedTriggers   int                 `json:"deleted_triggers"`
 	DeletedTimers     int                 `json:"deleted_timers"`
-	DeletedTriggerIDs []string            `json:"-"`
-	DeletedTimerIDs   []string            `json:"-"`
 	FTSOptimized      bool                `json:"fts_optimized"`
 	VacuumAction      string              `json:"vacuum_action"`
 	IncrementalPasses int                 `json:"incremental_passes"`
@@ -405,14 +403,11 @@ func (sp *Super) runDBMaintenance(now time.Time, opts dbMaintenanceOpts) (dbMain
 	delTrigs, delTimers, err := sp.pruneMaintenanceData(now, opts)
 	if err != nil {
 		return dbMaintenanceReport{
-			DeletedTriggerIDs: delTrigs, DeletedTimerIDs: delTimers,
 			DeletedTriggers: len(delTrigs), DeletedTimers: len(delTimers),
 		}, err
 	}
 
 	rep, err := runDBMaintenanceOnDB(sp.db, dbPath, now, opts)
-	rep.DeletedTriggerIDs = delTrigs
-	rep.DeletedTimerIDs = delTimers
 	rep.DeletedTriggers = len(delTrigs)
 	rep.DeletedTimers = len(delTimers)
 	if err != nil {

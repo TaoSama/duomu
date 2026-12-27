@@ -276,53 +276,24 @@ func reconcileDeletedSearchDocsTx(tx *sql.Tx, affectedTopics, affectedFiles map[
 				topicArgs = append(topicArgs, rt)
 			}
 		}
-		rows, err := tx.Query(topicQuery, topicArgs...)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var raw string
-			if err := rows.Scan(&raw); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			var e Entry
-			if json.Unmarshal([]byte(raw), &e) != nil || e.Removed {
-				continue
+		if err := loadRows(tx, topicQuery, func(e *Entry) {
+			if e.Removed {
+				return
 			}
 			if key := strings.ToLower(cleanTopic(e.Topic)); affectedTopics[key] {
 				addTopicAgg(aggs, e.Topic, e.At, e.Thread, e.ID)
 			}
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
+		}, topicArgs...); err != nil {
 			return nil, err
 		}
-		rows.Close()
 
-		wrows, err := tx.Query(`SELECT data FROM workers`)
-		if err != nil {
-			return nil, err
-		}
-		for wrows.Next() {
-			var raw string
-			if err := wrows.Scan(&raw); err != nil {
-				wrows.Close()
-				return nil, err
-			}
-			var w Worker
-			if json.Unmarshal([]byte(raw), &w) != nil {
-				continue
-			}
+		if err := loadRows(tx, `SELECT data FROM workers`, func(w *Worker) {
 			if key := strings.ToLower(cleanTopic(w.Topic)); affectedTopics[key] {
 				addTopicAgg(aggs, w.Topic, w.CreatedAt, w.Thread, w.Name)
 			}
-		}
-		if err := wrows.Err(); err != nil {
-			wrows.Close()
+		}); err != nil {
 			return nil, err
 		}
-		wrows.Close()
 
 		for key := range affectedTopics {
 			if key == "" {
@@ -346,36 +317,22 @@ func reconcileDeletedSearchDocsTx(tx *sql.Tx, affectedTopics, affectedFiles map[
 
 	if len(affectedFiles) > 0 {
 		best := map[string]*Entry{}
-		rows, err := tx.Query(`SELECT data FROM entries WHERE CASE WHEN json_valid(data) THEN data->>'role' IN ('user','collie') AND COALESCE(json_extract(data,'$.removed'), 0) = 0 ELSE 0 END`)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var raw string
-			if err := rows.Scan(&raw); err != nil {
-				rows.Close()
-				return nil, err
+		if err := loadRows(tx, `SELECT data FROM entries WHERE CASE WHEN json_valid(data) THEN data->>'role' IN ('user','collie') AND COALESCE(json_extract(data,'$.removed'), 0) = 0 ELSE 0 END`, func(e *Entry) {
+			if !searchEntryIndexable(e) {
+				return
 			}
-			var e Entry
-			if json.Unmarshal([]byte(raw), &e) != nil || !searchEntryIndexable(&e) {
-				continue
-			}
-			for _, p := range entryFilePaths(&e) {
+			for _, p := range entryFilePaths(e) {
 				if !affectedFiles[p] {
 					continue
 				}
 				cur := best[p]
 				if cur == nil || e.At.After(cur.At) || (e.At.Equal(cur.At) && e.ID > cur.ID) {
-					cp := e
-					best[p] = &cp
+					best[p] = e
 				}
 			}
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
+		}); err != nil {
 			return nil, err
 		}
-		rows.Close()
 
 		for p := range affectedFiles {
 			if p == "" {
@@ -397,23 +354,6 @@ func reconcileDeletedSearchDocsTx(tx *sql.Tx, affectedTopics, affectedFiles map[
 		}
 	}
 	return updates, nil
-}
-
-func indexSearchDocs(db *sql.DB, docs []searchDoc) error {
-	if db == nil || len(docs) == 0 {
-		return nil
-	}
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for _, d := range docs {
-		if err := upsertSearchDoc(tx, d); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
 }
 
 func indexSearchDocsIfGen(db *sql.DB, expectedGen uint64, docs []searchDoc) error {
@@ -1689,52 +1629,22 @@ func (sp *Super) backfillEntries(expectedGen uint64, aggs map[string]*topicAgg, 
 }
 
 func (sp *Super) backfillWorkersAndTopics(expectedGen uint64, aggs map[string]*topicAgg) error {
-	rows, err := sp.db.Query(`SELECT data FROM workers`)
-	if err != nil {
-		return err
-	}
 	var workers []*Worker
-	for rows.Next() {
-		var data string
-		if err := rows.Scan(&data); err != nil {
-			rows.Close()
-			return err
+	if err := loadRows(sp.db, `SELECT data FROM workers`, func(w *Worker) {
+		if w.Topic != "" {
+			w.Topic = cleanTopic(w.Topic)
 		}
-		w := new(Worker)
-		if json.Unmarshal([]byte(data), w) == nil {
-			if w.Topic != "" {
-				w.Topic = cleanTopic(w.Topic)
-			}
-			workers = append(workers, w)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
+		workers = append(workers, w)
+	}); err != nil {
 		return err
 	}
-	rows.Close()
 
-	rows, err = sp.db.Query(`SELECT data FROM threads`)
-	if err != nil {
-		return err
-	}
 	var threads []*Thread
-	for rows.Next() {
-		var data string
-		if err := rows.Scan(&data); err != nil {
-			rows.Close()
-			return err
-		}
-		th := new(Thread)
-		if json.Unmarshal([]byte(data), th) == nil {
-			threads = append(threads, th)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
+	if err := loadRows(sp.db, `SELECT data FROM threads`, func(th *Thread) {
+		threads = append(threads, th)
+	}); err != nil {
 		return err
 	}
-	rows.Close()
 
 	docs := make([]searchDoc, 0, len(workers)+len(threads))
 	for _, w := range workers {

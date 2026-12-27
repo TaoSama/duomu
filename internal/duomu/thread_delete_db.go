@@ -175,28 +175,13 @@ func removeDeletedWorkerLinks(tx *sql.Tx, workers map[string]bool, affectedTopic
 		return err
 	}
 	const removed = "(SELECT value FROM json_each(:names))"
-	wrows, err := tx.Query(`DELETE FROM workers WHERE name IN `+removed+` RETURNING data`, sql.Named("names", string(names)))
-	if err != nil {
+	if err := loadRows(tx, `DELETE FROM workers WHERE name IN `+removed+` RETURNING data`, func(w *Worker) {
+		if key := strings.ToLower(cleanTopic(w.Topic)); key != "" && affectedTopics != nil {
+			affectedTopics[key] = true
+		}
+	}, sql.Named("names", string(names))); err != nil {
 		return err
 	}
-	for wrows.Next() {
-		var data string
-		if err := wrows.Scan(&data); err != nil {
-			wrows.Close()
-			return err
-		}
-		var w Worker
-		if json.Unmarshal([]byte(data), &w) == nil {
-			if key := strings.ToLower(cleanTopic(w.Topic)); key != "" && affectedTopics != nil {
-				affectedTopics[key] = true
-			}
-		}
-	}
-	if err := wrows.Err(); err != nil {
-		wrows.Close()
-		return err
-	}
-	wrows.Close()
 	for _, statement := range []string{
 		`UPDATE task_followups SET data = json_remove(data, '$.worker', '$.worker_created')
 			WHERE data->>'worker' IN ` + removed,

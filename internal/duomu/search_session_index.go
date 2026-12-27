@@ -1,8 +1,6 @@
 package duomu
 
 import (
-	"bufio"
-	"bytes"
 	"container/list"
 	"context"
 	"crypto/sha256"
@@ -225,9 +223,6 @@ type sessionSearchIndexer struct {
 	backfillUpdated  int  // guarded by mu
 	bgStarted        atomic.Bool
 	remotePurgeDone  atomic.Bool
-	remotePurgeErrMu sync.Mutex
-	remotePurgeErr   string
-	discoveredCount  atomic.Int64
 	pendingBackfill  atomic.Int64
 	started          sync.Once
 	stopOnce         sync.Once
@@ -716,13 +711,7 @@ func deleteSessionSearchStateTx(ctx context.Context, tx *sql.Tx, sessionKey stri
 	if tx == nil || strings.TrimSpace(sessionKey) == "" {
 		return nil
 	}
-	low, high := sessionDocPrefix(sessionKey)
-	if _, err := tx.ExecContext(ctx, `DELETE FROM search_fts WHERE rowid IN (SELECT id FROM search_docs WHERE kind=? AND doc_id >= ? AND doc_id < ?)`,
-		searchKindSessionTurn, low, high); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM search_docs WHERE kind=? AND doc_id >= ? AND doc_id < ?`,
-		searchKindSessionTurn, low, high); err != nil {
+	if err := deleteSessionSearchDocsTxContext(ctx, tx, sessionKey); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM search_session_state WHERE session_key=?`, sessionKey); err != nil {
@@ -794,10 +783,6 @@ func deleteSessionSearchDocs(db *sql.DB, sessionKey string) error {
 	return tx.Commit()
 }
 
-func deleteSessionSearchDocsTx(tx *sql.Tx, sessionKey string) error {
-	return deleteSessionSearchDocsTxContext(context.Background(), tx, sessionKey)
-}
-
 func deleteSessionSearchDocsTxContext(ctx context.Context, tx *sql.Tx, sessionKey string) error {
 	if tx == nil || strings.TrimSpace(sessionKey) == "" {
 		return nil
@@ -812,10 +797,6 @@ func deleteSessionSearchDocsTxContext(ctx context.Context, tx *sql.Tx, sessionKe
 		return err
 	}
 	return nil
-}
-
-func countSessionSearchDocsTx(tx *sql.Tx, sessionKey string) (int, error) {
-	return countSessionSearchDocsTxContext(context.Background(), tx, sessionKey)
 }
 
 func countSessionSearchDocsTxContext(ctx context.Context, tx *sql.Tx, sessionKey string) (int, error) {
@@ -1023,21 +1004,6 @@ var (
 	errSessionIndexIneligible = errors.New("session no longer eligible for indexing")
 	errSessionIndexRetryCheck = errors.New("session lifecycle version changed; re-check")
 )
-
-func sessionArchivedInTx(ctx context.Context, tx *sql.Tx, key string) (bool, error) {
-	if tx == nil || strings.TrimSpace(key) == "" {
-		return false, nil
-	}
-	var archived, native int64
-	err := tx.QueryRowContext(ctx, `SELECT archived, native FROM session_lifecycle WHERE key=?`, key).Scan(&archived, &native)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return archived > 0 || native > 0, nil
-}
 
 // isSessionSearchEligiblePreTx checks in-memory state (Super.mu, archiveEndings,
 // filesystem) STRICTLY BEFORE opening a SQLite transaction so we never invert
@@ -1519,292 +1485,6 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 	return indexedDocs, nil
 }
 
-// remoteSessionMeta identifies a remote session observed through Hub proxying
-// (live SSE chat stream, /earlier paging, or /api/transcript reads).
-type remoteSessionMeta struct {
-	Machine    string
-	Kind       string
-	SessionID  string
-	SourceType string // pane | external | history
-	PaneID     string
-	ExtID      string
-	HistoryID  string
-	Title      string
-	Cwd        string
-}
-
-// indexRemoteSessionPage ingests messages observed from an opened or recently
-// read remote node session into the Hub's cross-session FTS5 index, applying
-// the exact same privacy and lifecycle fences as local indexing.
-func (s *Server) indexRemoteSessionPage(ctx context.Context, meta remoteSessionMeta, generation string, msgs []*Message) int {
-	if s == nil || s.node || s.sup == nil || s.sup.db == nil || len(msgs) == 0 {
-		return 0
-	}
-	if meta.Machine == "" {
-		return 0
-	}
-	kind := meta.Kind
-	if kind == "antigravity" {
-		kind = "agy"
-	}
-	if kind == "" {
-		return 0
-	}
-	if s.isWorkbenchRouterDir(meta.Cwd) || s.workerBlockedForSessionIndex(meta.Title, meta.PaneID, meta.SessionID) {
-		return 0
-	}
-	key := ""
-	if meta.SessionID != "" {
-		key = sessionKey(meta.Machine, kind, meta.SessionID)
-	} else if meta.PaneID != "" {
-		key = "pane:" + meta.PaneID
-	} else if meta.ExtID != "" {
-		key = "ext:" + meta.ExtID
-	}
-	if key == "" || s.isSessionSearchDeleted(key) {
-		return 0
-	}
-	cand := sessionIndexCandidate{
-		SessionKey: key,
-		Machine:    meta.Machine,
-		Kind:       kind,
-		SessionID:  meta.SessionID,
-		SourceType: meta.SourceType,
-		PaneID:     meta.PaneID,
-		ExtID:      meta.ExtID,
-		HistoryID:  meta.HistoryID,
-		Title:      meta.Title,
-		Cwd:        meta.Cwd,
-		Ordinary:   true,
-	}
-	fallbackTS := time.Now().UnixMilli()
-	docs := make([]searchDoc, 0, len(msgs))
-	var maxAt int64
-	var lastMsgAt int64
-	turn := 0
-	for i, m := range msgs {
-		if m == nil || m.wbHidden || m.compact || m.Kind == "retry" {
-			continue
-		}
-		turn++
-		var loc TranscriptLoc
-		if m.Location != nil {
-			// Preserve exact real coordinates, including valid byte offset 0.
-			loc = *m.Location
-		} else if m.at > 0 || m.part > 0 {
-			loc = TranscriptLoc{At: m.at, Part: m.part}
-		} else {
-			loc = TranscriptLoc{At: int64(i)}
-		}
-		if loc.At > maxAt {
-			maxAt = loc.At
-		}
-		out := m.Output
-		if m.fullOutput != "" {
-			out = m.fullOutput
-		}
-		doc, ts := buildSessionTurnDoc(cand, generation, walkedMessage{
-			Msg:        m,
-			Loc:        loc,
-			Turn:       turn,
-			ToolOutput: out,
-		}, turn, fallbackTS)
-		if doc.DocID == "" {
-			continue
-		}
-		if ts > lastMsgAt {
-			lastMsgAt = ts
-		}
-		docs = append(docs, doc)
-	}
-	if len(docs) == 0 {
-		return 0
-	}
-
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-	defer cancel()
-	for attempt := 0; attempt < 2; attempt++ {
-		preOK, preVer := s.isSessionSearchEligiblePreTx(cand, "")
-		tx, err := s.sup.db.BeginTx(writeCtx, nil)
-		if err != nil {
-			return 0
-		}
-		eligible := preOK
-		if eligible {
-			eligible, err = s.isSessionSearchEligibleTx(writeCtx, tx, cand, preVer)
-		}
-		if errors.Is(err, errSessionIndexRetryCheck) {
-			tx.Rollback()
-			continue
-		}
-		if err != nil {
-			tx.Rollback()
-			return 0
-		}
-		if !eligible {
-			_ = deleteSessionSearchStateTx(writeCtx, tx, cand.SessionKey)
-			_ = tx.Commit()
-			return 0
-		}
-		// If generation changed for this remote session, drop stale docs first.
-		var prevGen string
-		var prevOffset, prevLastMsg int64
-		var prevTurn, prevDocCount int
-		err = tx.QueryRowContext(writeCtx, `SELECT generation, indexed_offset, last_turn, last_msg_at, doc_count FROM search_session_state WHERE session_key=?`,
-			cand.SessionKey).Scan(&prevGen, &prevOffset, &prevLastMsg, &prevTurn, &prevDocCount)
-		if err == nil && generation != "" && prevGen != "" && prevGen != generation {
-			if err := deleteSessionSearchDocsTxContext(writeCtx, tx, cand.SessionKey); err != nil {
-				tx.Rollback()
-				return 0
-			}
-			prevOffset, prevLastMsg, prevTurn, prevDocCount = 0, 0, 0, 0
-		}
-		docCount := prevDocCount
-		for _, d := range docs {
-			inserted, err := upsertSearchDocCounted(tx, d)
-			if err != nil {
-				tx.Rollback()
-				return 0
-			}
-			if inserted {
-				docCount++
-			}
-		}
-		stateRow := sessionSearchStateRow{
-			SessionKey:    cand.SessionKey,
-			Machine:       cand.Machine,
-			Kind:          cand.Kind,
-			SessionID:     cand.SessionID,
-			SourceType:    cand.SourceType,
-			PaneID:        cand.PaneID,
-			ExtID:         cand.ExtID,
-			HistoryID:     cand.HistoryID,
-			Title:         sessionDisplayTitle(cand.Title, cand.Cwd, cand.Kind),
-			Cwd:           cand.Cwd,
-			PathHash:      "remote:" + cand.Machine,
-			Format:        cand.Kind,
-			Generation:    firstNonEmpty(generation, prevGen),
-			IndexedOffset: max(maxAt, prevOffset),
-			LastTurn:      max(turn, prevTurn),
-			DocCount:      docCount,
-			LastMsgAt:     max(max(lastMsgAt, prevLastMsg), fallbackTS),
-			UpdatedAt:     time.Now().UnixMilli(),
-		}
-		if err := upsertSessionSearchStateTxContext(writeCtx, tx, stateRow); err != nil {
-			tx.Rollback()
-			return 0
-		}
-		if err := tx.Commit(); err != nil {
-			return 0
-		}
-		return len(docs)
-	}
-	return 0
-}
-
-func (s *Server) resolveRemoteSessionMeta(r *http.Request, machine string) (remoteSessionMeta, bool) {
-	if s == nil || machine == "" || r == nil {
-		return remoteSessionMeta{}, false
-	}
-	switch r.Pattern {
-	case paneChatRoute, paneEarlierRoute:
-		paneID := r.PathValue("id")
-		if paneID == "" {
-			return remoteSessionMeta{}, false
-		}
-		meta := remoteSessionMeta{
-			Machine:    machine,
-			SourceType: "pane",
-			PaneID:     paneID,
-		}
-		if s.herdr != nil {
-			callCtx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
-			var resp struct {
-				Agents []Agent `json:"agents"`
-			}
-			err := s.herdr.Call(callCtx, "agent.list", nil, &resp)
-			cancel()
-			if err == nil {
-				for _, a := range resp.Agents {
-					if a.PaneID != paneID {
-						continue
-					}
-					if deref(a.Name) == routerName {
-						return remoteSessionMeta{}, false
-					}
-					meta.Kind = deref(a.Agent)
-					meta.Cwd = deref(a.Cwd)
-					meta.Title = firstNonEmpty(a.TerminalTitle, deref(a.Name))
-					if a.Session != nil {
-						meta.SessionID = a.Session.Value
-					}
-					break
-				}
-			}
-		}
-		return meta, meta.Kind != ""
-	case externalChatRoute, externalEarlierRoute:
-		extID := r.PathValue("id")
-		if extID == "" {
-			return remoteSessionMeta{}, false
-		}
-		rawID, _ := split(extID)
-		if cached, _ := remoteExternal.get(machine); cached != nil {
-			for _, e := range cached {
-				if e == nil {
-					continue
-				}
-				if e.ID == extID || e.ID == rawID {
-					return remoteSessionMeta{
-						Machine:    machine,
-						Kind:       e.Kind,
-						SessionID:  e.Session,
-						SourceType: "external",
-						ExtID:      extID,
-						Title:      e.Title,
-						Cwd:        e.Cwd,
-					}, true
-				}
-			}
-		}
-		return remoteSessionMeta{}, false
-	}
-	if r.URL.Path == "/api/transcript" {
-		q := r.URL.Query()
-		kind := q.Get("kind")
-		session := q.Get("session")
-		if kind == "" || session == "" {
-			return remoteSessionMeta{}, false
-		}
-		meta := remoteSessionMeta{
-			Machine:    machine,
-			Kind:       kind,
-			SessionID:  session,
-			SourceType: "history",
-			Cwd:        q.Get("cwd"),
-		}
-		history.Lock()
-		s.loadHistory()
-		for _, e := range history.list {
-			if e != nil && e.Machine == machine && e.Session == session && externalKinds[e.Kind] == externalKinds[kind] {
-				if e.isRouter() {
-					history.Unlock()
-					return remoteSessionMeta{}, false
-				}
-				meta.HistoryID = e.ID
-				meta.Title = firstNonEmpty(e.Title, e.Name)
-				if meta.Cwd == "" {
-					meta.Cwd = e.Cwd
-				}
-				break
-			}
-		}
-		history.Unlock()
-		return meta, true
-	}
-	return remoteSessionMeta{}, false
-}
-
 // indexRemoteTranscriptJSON is intentionally a no-op under the node-local FTS5
 // architecture: transcript bodies stay strictly on the machine that owns them
 // for both upgraded and legacy nodes.
@@ -1816,242 +1496,6 @@ func (s *Server) indexRemoteTranscriptJSON(ctx context.Context, r *http.Request,
 // persisting remote transcript bodies into the Hub database.
 func (s *Server) tapRemoteChatSearchIndex(ctx context.Context, body io.ReadCloser, r *http.Request, machine string) io.ReadCloser {
 	return body
-}
-
-type remoteIndexBatch struct {
-	gen  string
-	msgs []*Message
-}
-
-func remoteMsgLocKey(m *Message, fallbackIdx int) TranscriptLoc {
-	if m.Location != nil {
-		return *m.Location
-	}
-	if m.at > 0 || m.part > 0 {
-		return TranscriptLoc{At: m.at, Part: m.part}
-	}
-	return TranscriptLoc{At: int64(fallbackIdx)}
-}
-
-// coalesceRemoteIndexBatches collapses consecutive same-generation batches in
-// strict FIFO order so the latest snapshot (including append_text deltas) wins
-// at each coordinate while preserving generation transitions in exact order.
-func coalesceRemoteIndexBatches(batches []remoteIndexBatch) []remoteIndexBatch {
-	if len(batches) <= 1 {
-		return batches
-	}
-	out := make([]remoteIndexBatch, 0, len(batches))
-	for _, b := range batches {
-		if len(b.msgs) == 0 {
-			continue
-		}
-		if len(out) == 0 || out[len(out)-1].gen != b.gen {
-			cp := make([]*Message, len(b.msgs))
-			copy(cp, b.msgs)
-			out = append(out, remoteIndexBatch{gen: b.gen, msgs: cp})
-			continue
-		}
-		last := &out[len(out)-1]
-		idxByLoc := make(map[TranscriptLoc]int, len(last.msgs))
-		for i, m := range last.msgs {
-			idxByLoc[remoteMsgLocKey(m, i)] = i
-		}
-		for i, m := range b.msgs {
-			key := remoteMsgLocKey(m, i)
-			if pos, exists := idxByLoc[key]; exists {
-				last.msgs[pos] = m
-			} else {
-				idxByLoc[key] = len(last.msgs)
-				last.msgs = append(last.msgs, m)
-			}
-		}
-	}
-	return out
-}
-
-func (s *Server) newRemoteChatSearchTap(ctx context.Context, body io.ReadCloser, meta remoteSessionMeta) io.ReadCloser {
-	var stateMu sync.Mutex
-	window := map[int]*Message{}
-	curGen := ""
-	tap := &remoteChatSearchTap{
-		ReadCloser: body,
-		input:      bufio.NewReader(body),
-		wake:       make(chan struct{}, 1),
-		done:       make(chan struct{}),
-	}
-	// Single ordered background writer goroutine guarantees SSE frames (e.g.
-	// initial patch followed by append_text delta or generation switch) commit
-	// in exact causal order and an older frame can never overwrite newer text.
-	go func() {
-		defer close(tap.done)
-		for {
-			tap.qMu.Lock()
-			if len(tap.queue) == 0 {
-				if tap.closed {
-					tap.qMu.Unlock()
-					return
-				}
-				tap.qMu.Unlock()
-				<-tap.wake
-				continue
-			}
-			batches := tap.queue
-			tap.queue = nil
-			tap.qMu.Unlock()
-
-			for _, b := range coalesceRemoteIndexBatches(batches) {
-				s.indexRemoteSessionPage(ctx, meta, b.gen, b.msgs)
-			}
-		}
-	}()
-
-	tap.onEvent = func(eventName string, payload []byte) {
-		if eventName == "patch" {
-			var patch msgPatch
-			if err := json.Unmarshal(payload, &patch); err != nil {
-				return
-			}
-			stateMu.Lock()
-			if patch.Generation != "" && curGen != "" && patch.Generation != curGen {
-				clear(window)
-			}
-			if patch.Generation != "" {
-				curGen = patch.Generation
-			}
-			var toIndex []*Message
-			if patch.AppendText != "" && patch.From > 0 {
-				if prev := window[patch.From-1]; prev != nil {
-					cp := *prev
-					cp.Text += patch.AppendText
-					window[patch.From-1] = &cp
-					toIndex = append(toIndex, &cp)
-				}
-			}
-			for i, m := range patch.Msgs {
-				if m == nil {
-					continue
-				}
-				cp := *m
-				window[patch.From+i] = &cp
-				toIndex = append(toIndex, &cp)
-			}
-			gen := curGen
-			stateMu.Unlock()
-			if len(toIndex) > 0 {
-				tap.enqueue(gen, toIndex)
-			}
-			return
-		}
-		if eventName == "messages" {
-			var page transcriptPage
-			if err := json.Unmarshal(payload, &page); err != nil || len(page.Messages) == 0 {
-				return
-			}
-			cp := make([]*Message, 0, len(page.Messages))
-			for _, m := range page.Messages {
-				if m == nil {
-					continue
-				}
-				mc := *m
-				cp = append(cp, &mc)
-			}
-			if len(cp) > 0 {
-				tap.enqueue(page.Generation, cp)
-			}
-		}
-	}
-	return tap
-}
-
-type remoteChatSearchTap struct {
-	io.ReadCloser
-	input     *bufio.Reader
-	onEvent   func(eventName string, payload []byte)
-	output    []byte
-	eventName string
-
-	qMu    sync.Mutex
-	queue  []remoteIndexBatch
-	closed bool
-	wake   chan struct{}
-	done   chan struct{}
-}
-
-func (t *remoteChatSearchTap) enqueue(gen string, msgs []*Message) {
-	t.qMu.Lock()
-	if !t.closed {
-		t.queue = append(t.queue, remoteIndexBatch{gen: gen, msgs: msgs})
-		if len(t.queue) > 128 {
-			t.queue = coalesceRemoteIndexBatches(t.queue)
-		}
-	}
-	t.qMu.Unlock()
-	select {
-	case t.wake <- struct{}{}:
-	default:
-	}
-}
-
-func (t *remoteChatSearchTap) finishQueue() {
-	t.qMu.Lock()
-	t.closed = true
-	t.qMu.Unlock()
-	select {
-	case t.wake <- struct{}{}:
-	default:
-	}
-}
-
-func (t *remoteChatSearchTap) waitIndexed(timeout time.Duration) bool {
-	if t == nil || t.done == nil {
-		return true
-	}
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case <-t.done:
-		return true
-	case <-timer.C:
-		return false
-	}
-}
-
-func (t *remoteChatSearchTap) Close() error {
-	t.finishQueue()
-	return t.ReadCloser.Close()
-}
-
-func (t *remoteChatSearchTap) Read(p []byte) (int, error) {
-	for len(t.output) == 0 {
-		line, err := t.input.ReadBytes('\n')
-		if len(line) > 0 {
-			trimmed := bytes.TrimRight(line, "\r\n")
-			if bytes.HasPrefix(trimmed, []byte("event:")) {
-				t.eventName = strings.TrimSpace(string(bytes.TrimPrefix(trimmed, []byte("event:"))))
-			} else if (t.eventName == "patch" || t.eventName == "messages") && bytes.HasPrefix(trimmed, []byte("data:")) {
-				payload := bytes.TrimSpace(bytes.TrimPrefix(trimmed, []byte("data:")))
-				if len(payload) > 0 && t.onEvent != nil {
-					cp := append([]byte(nil), payload...)
-					ev := t.eventName
-					t.onEvent(ev, cp)
-				}
-				t.eventName = ""
-			} else if len(trimmed) == 0 {
-				t.eventName = ""
-			}
-			t.output = line
-		}
-		if err != nil {
-			t.finishQueue()
-			if len(t.output) > 0 {
-				break
-			}
-			return 0, err
-		}
-	}
-	n := copy(p, t.output)
-	t.output = t.output[n:]
-	return n, nil
 }
 
 func (s *Server) workerBlockedForSessionIndex(name, paneID, sessionID string) bool {
@@ -2517,7 +1961,6 @@ func (s *Server) runSessionSearchIndexPassBatch(sliceBudget time.Duration, respe
 	}()
 
 	candidates, incompleteKinds := s.collectLocalSessionCandidatesCached(ctx)
-	idx.discoveredCount.Store(int64(len(candidates)))
 	progressed := 0
 	yieldedAny := false
 	failedAny := false
@@ -2608,15 +2051,9 @@ func (s *Server) retryPurgeRemoteSessionSearchDocs(db *sql.DB) {
 	}
 	purged, err := purgeRemoteSessionSearchDocs(db)
 	if err != nil {
-		idx.remotePurgeErrMu.Lock()
-		idx.remotePurgeErr = err.Error()
-		idx.remotePurgeErrMu.Unlock()
 		log.Printf("search: retry remote session index purge failed (will retry): %v", err)
 		return
 	}
-	idx.remotePurgeErrMu.Lock()
-	idx.remotePurgeErr = ""
-	idx.remotePurgeErrMu.Unlock()
 	idx.remotePurgeDone.Store(true)
 	if purged {
 		idx.invalidateStatsCache()
