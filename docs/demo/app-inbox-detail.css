@@ -146,7 +146,6 @@
 .conv-mode:disabled { opacity: .45; cursor: not-allowed; }
 .conv-draft-acts { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
 .conv-draft-acts .btn > svg { width: 14px; height: 14px; }
-.conv-close { display: none; }
 @media (max-width: 1120px) {
   .inbox-row { padding: 9px 10px; gap: 9px; }
   .inbox-ava { width: 32px; height: 32px; }
@@ -184,7 +183,6 @@
   #v-wb.inbox-detail-open .conv-ai-pill .switch::before {
     content: ""; position: absolute; inset: 50% auto auto 50%; width: 52px; height: 52px; transform: translate(-50%, -50%);
   }
-  .conv-close { display: inline-flex; }
   .conv-mode { font-size: var(--fs-small); height: 32px; }
   .conv-shortcut, .conv-draft-discard-foot { display: none; }
   .conv-draft { padding: 9px 10px; gap: 7px; }
@@ -197,7 +195,6 @@
   .conv-act-btn > span { display: inline; }
   .ext-qr { flex-direction: column; align-items: flex-start; }
 }
-.ext-actions ul { margin: 6px 0 0; padding-left: 18px; font-size: var(--fs-meta); line-height: calc(var(--lh-ui) + 0.2); }
 .ext-actions .tag { font-size: var(--fs-tiny); }
 .ext-secret { display: grid; gap: 8px; }
 .market-bar { display: flex; align-items: flex-start; gap: 16px; margin-bottom: 14px; }

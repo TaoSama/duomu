@@ -456,7 +456,6 @@ duomuApp.register(function* (shared) {
 
   function initPromptColon(slot) {
     const { form, input, selectDraft } = slot;
-    if (!form || !input) return;
     const cbox = form.querySelector?.(".cbox");
     const pop = typeof document !== "undefined" ? document.createElement("div") : null;
     const guideBar = typeof document !== "undefined" ? document.createElement("div") : null;

@@ -145,20 +145,24 @@ duomuApp.register(function* (shared) {
     return typeof v === "string" && v ? v : "0";
   }
 
-  function hsPendingKeys(store) {
-    if (typeof store?.keys === "function") return store.keys(HS_AUTH_PENDING_PREFIX);
+  function hsScanPrefixKeys(store, prefix) {
+    if (typeof store?.keys === "function") return { keys: store.keys(prefix), fromStore: true, scanned: true };
     try {
       if (typeof localStorage !== "undefined" && typeof localStorage.length === "number") {
-        const full = HS_STORAGE_PREFIX + HS_AUTH_PENDING_PREFIX;
-        return Object.keys(localStorage).filter((k) => k.startsWith(full)).map((k) => k.slice(HS_STORAGE_PREFIX.length));
+        const full = HS_STORAGE_PREFIX + prefix;
+        return {
+          keys: Object.keys(localStorage).filter((k) => k.startsWith(full)).map((k) => k.slice(HS_STORAGE_PREFIX.length)),
+          fromStore: false,
+          scanned: true,
+        };
       }
     } catch {}
-    return [];
+    return { keys: [], fromStore: false, scanned: false };
   }
 
   function hsIsAuthSwitching(store, now = Date.now()) {
     let active = false;
-    for (const k of hsPendingKeys(store)) {
+    for (const k of hsScanPrefixKeys(store, HS_AUTH_PENDING_PREFIX).keys) {
       const ts = store?.get?.(k, null);
       if (typeof ts === "number" && Number.isFinite(ts)
         && ts <= now + 60e3 && now - ts < HS_AUTH_SWITCH_TTL_MS) {
@@ -239,21 +243,9 @@ duomuApp.register(function* (shared) {
         out.push(k);
       }
     };
-    if (typeof store?.keys === "function") {
-      for (const k of store.keys(HS_CACHE_KEY)) add(k);
-    } else {
-      let scanned = false;
-      try {
-        if (typeof localStorage !== "undefined" && typeof localStorage.length === "number") {
-          scanned = true;
-          const full = HS_STORAGE_PREFIX + HS_CACHE_KEY;
-          for (const k of Object.keys(localStorage)) {
-            if (k.startsWith(full)) add(k.slice(HS_STORAGE_PREFIX.length));
-          }
-        }
-      } catch {}
-      if (!scanned || (!out.length && store?.get?.(HS_CACHE_KEY, null) !== null)) add(HS_CACHE_KEY);
-    }
+    const { keys, fromStore, scanned } = hsScanPrefixKeys(store, HS_CACHE_KEY);
+    for (const k of keys) add(k);
+    if (!fromStore && (!scanned || (!out.length && store?.get?.(HS_CACHE_KEY, null) !== null))) add(HS_CACHE_KEY);
     return out;
   }
 
@@ -476,12 +468,9 @@ duomuApp.register(function* (shared) {
   }
 
   const hsCache = {
-    CACHE_KEY: HS_CACHE_KEY,
-    CACHE_PREFIX: HS_CACHE_PREFIX,
     AUTH_GEN_KEY: HS_AUTH_GEN_KEY,
     AUTH_PENDING_PREFIX: HS_AUTH_PENDING_PREFIX,
     CACHE_TTL_MS: HS_CACHE_TTL_MS,
-    isValidSlot: hsIsValidSlot,
     hasReadableStatus: hsHasReadableStatus,
     isServerCached: hsIsServerCached,
     resolveObservedAt: hsResolveObservedAt,
@@ -491,12 +480,10 @@ duomuApp.register(function* (shared) {
     bumpAuthGen: hsBumpAuthGen,
     beginAuthSwitch: hsBeginAuthSwitch,
     endAuthSwitch: hsEndAuthSwitch,
-    sanitizeSlotForCache: hsSanitizeSlotForCache,
     pruneExpiredStorage: hsPruneExpiredStorage,
     evictExpiredSlots: hsEvictExpiredSlots,
     loadCachedSlots: hsLoadCachedSlots,
     saveCachedSlots: hsSaveCachedSlots,
     expireUsageSlot: hsExpireUsageSlot,
   };
-  void shared;
 });

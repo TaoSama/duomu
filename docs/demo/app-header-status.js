@@ -295,11 +295,12 @@ duomuApp.register(function* (shared) {
     if (model) qs.set("model", model);
     if (fresh) qs.set("fresh", "1");
     const url = "/api/ext/header-status" + (qs.toString() ? "?" + qs.toString() : "");
+    const isStale = (now) => seq !== hdrStatus.seq || reqSwitching
+      || shared.hsCache.isAuthSwitching(shared.store, now)
+      || shared.hsCache.readAuthGen(shared.store) !== reqAuthGen;
     const p = (0, shared.api)(url).then((r) => {
       const now = Date.now();
-      if (seq !== hdrStatus.seq || reqSwitching
-        || shared.hsCache.isAuthSwitching(shared.store, now)
-        || shared.hsCache.readAuthGen(shared.store) !== reqAuthGen) return;
+      if (isStale(now)) return;
       if (!Array.isArray(r?.slots)) return;
       const { merged, persistIds } = mergeHeaderStatusSlots(hdrStatus.slots, r.slots, now, { fresh, slotId });
       hdrStatus.slots = merged;
@@ -322,9 +323,7 @@ duomuApp.register(function* (shared) {
       }
     }).catch((err) => {
       const now = Date.now();
-      if (seq !== hdrStatus.seq || reqSwitching
-        || shared.hsCache.isAuthSwitching(shared.store, now)
-        || shared.hsCache.readAuthGen(shared.store) !== reqAuthGen) return;
+      if (isStale(now)) return;
       hdrStatus.slots = hdrStatus.slots.map((s) => {
         if (s?.id !== "usage") return s;
         const savedAt = hdrStatus.slotSavedAt.get("usage");
@@ -551,12 +550,11 @@ duomuApp.register(function* (shared) {
       closeHeaderStatus({ restoreFocus: inPanel });
     }
   });
-  document.addEventListener("visibilitychange", () => {
+  const refreshVisible = () => {
     if (document.visibilityState === "visible") maybeRefreshHeaderStatus();
-  });
-  setInterval(() => {
-    if (document.visibilityState === "visible") maybeRefreshHeaderStatus();
-  }, HDR_STATUS_EVERY_MS);
+  };
+  document.addEventListener("visibilitychange", refreshVisible);
+  setInterval(refreshVisible, HDR_STATUS_EVERY_MS);
 
   // Quick-reply buttons under a Duomu message still waiting on you.
 });

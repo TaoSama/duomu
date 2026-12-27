@@ -700,14 +700,10 @@
     min-block-size: 36px;
     padding: 7px 14px 7px 12px;
     border-radius: calc(18px * var(--round));
-    font-size: var(--fs-meta);
-    line-height: 20px;
   }
   .settled-pill.is-check {
     min-block-size: 32px;
     padding: 6px 12px 6px 10px;
-    border-radius: 999px;
-    line-height: 18px;
   }
   .settled-pill .settled-paw-ico {
     width: 16px;
@@ -718,7 +714,6 @@
     min-inline-size: 44px;
     margin-left: -6px;
     padding: 0 8px;
-    font-size: var(--fs-small);
   }
   .settled-opts-toggle:first-child {
     margin-left: -8px;

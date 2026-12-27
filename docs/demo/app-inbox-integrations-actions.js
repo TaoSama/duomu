@@ -231,13 +231,10 @@ duomuApp.register(function* (shared) {
           const consumed = confirmDraft ? sameDraft : sameInput;
           if (consumed) {
             const clearInput = confirmDraft ? sameInput : mode === "reply" || mode === "ai";
-            if (confirmDraft) {
+            if (confirmDraft || (reminder && sameDraft && shared.inboxDraft?.reminderId === reminder)) {
               shared.inboxDraft = null;
               globalThis.duomuInboxMention?.clear(id, "aiDraft");
-              if (reminder) shared.inboxMode = "reply";
-            } else if (reminder && sameDraft && shared.inboxDraft?.reminderId === reminder) {
-              shared.inboxDraft = null;
-              globalThis.duomuInboxMention?.clear(id, "aiDraft");
+              if (confirmDraft && reminder) shared.inboxMode = "reply";
             }
             if (clearInput) {
               shared.inboxInput = "";
@@ -260,10 +257,7 @@ duomuApp.register(function* (shared) {
             const consumed = confirmDraft ? sameDraft : sameInput;
             if (consumed) {
               const clearInput = confirmDraft ? sameInput : mode === "reply" || mode === "ai";
-              if (confirmDraft) {
-                saved.draft = null;
-                if (saved.mentions) delete saved.mentions.aiDraft;
-              } else if (reminder && sameDraft && saved.draft?.reminderId === reminder) {
+              if (confirmDraft || (reminder && sameDraft && saved.draft?.reminderId === reminder)) {
                 saved.draft = null;
                 if (saved.mentions) delete saved.mentions.aiDraft;
               }
@@ -320,11 +314,14 @@ duomuApp.register(function* (shared) {
     if (!convId || !msgId || !actionId || !sig || inboxCardActions.has(key)) return;
     inboxCardActions.add(key);
     const isBtn = el.tagName === "BUTTON";
-    if (isBtn) (0, shared.busy)(el);
-    else {
-      el.disabled = true;
-      if (el._pick) (0, shared.syncPick)(el);
-    }
+    const setBusy = (on) => {
+      if (isBtn) (0, shared.busy)(el, on);
+      else {
+        el.disabled = on;
+        if (el._pick) (0, shared.syncPick)(el);
+      }
+    };
+    setBusy(true);
     const priorView = shared.inboxDetail?.msgs?.find((m) => m.id === msgId)?.view;
     try {
       if (el.dataset.imConfirmTitle && !await confirmInboxAction(el)) return;
@@ -365,11 +362,7 @@ duomuApp.register(function* (shared) {
       (0, shared.toast)(err.message, "attn");
     } finally {
       inboxCardActions.delete(key);
-      if (isBtn) (0, shared.busy)(el, false);
-      else {
-        el.disabled = false;
-        if (el._pick) (0, shared.syncPick)(el);
-      }
+      setBusy(false);
     }
   }
   (0, shared.$)("#auto-body").addEventListener("change", async (e) => {

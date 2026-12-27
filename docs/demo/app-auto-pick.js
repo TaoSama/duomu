@@ -1,8 +1,6 @@
 duomuApp.register(function* (shared) {
   "use strict";
   yield {
-    get AUTO_PICK_PRESETS() { return AUTO_PICK_PRESETS; },
-    get DEFAULT_AUTO_PICK_SECONDS() { return DEFAULT_AUTO_PICK_SECONDS; },
     get autoPickPresetLabel() { return autoPickPresetLabel; },
     get autoPickSettingsOptions() { return autoPickSettingsOptions; },
     get formatAutoPickRemaining() { return formatAutoPickRemaining; },
@@ -14,7 +12,6 @@ duomuApp.register(function* (shared) {
     get correctAutoPick() { return correctAutoPick; },
     get requestAutoPickCancel() { return requestAutoPickCancel; },
     get cancelAutoPickOnDraft() { return cancelAutoPickOnDraft; },
-    get tickAutoPickCountdowns() { return tickAutoPickCountdowns; },
   };
 
   // Hub-validated tiers; 0 disables the feature. Keep in sync with the backend enum.

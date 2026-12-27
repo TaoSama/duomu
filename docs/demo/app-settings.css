@@ -99,13 +99,7 @@
 .tm-add-clock svg { width: 14px; height: 14px; }
 .tm-row-acts, .tm-submit-group { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .tm-row-acts .btn.small svg { width: 14px; height: 14px; }
-.tm-row-acts .btn.small.is-active {
-  background: color-mix(in srgb, var(--info) 10%, var(--bg));
-  border-color: color-mix(in srgb, var(--info) 38%, var(--line-2));
-  color: var(--info);
-}
 .tm-submit-group > [hidden] { display: none; }
-.row.is-editing, .row.is-selected { background: color-mix(in srgb, var(--info) 6%, var(--bg)); }
 
 /* timer status segmented filter & light-toggle cards */
 .tm-filter-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 18px 0 10px; }
@@ -385,9 +379,6 @@
   .form .tm-target { gap: 8px; }
   .tm-foot > .btn, .tm-foot > .tm-submit-group { margin-left: auto; }
   .tm-sum { text-align: left; flex-basis: 100%; order: 3; }
-  .row:has(> .tm-row-acts) { grid-template-columns: auto minmax(0, 1fr); }
-  .row > .tm-row-acts { grid-column: 1 / -1; justify-content: flex-end; margin-top: 2px; }
-  .tm-row-acts .btn.small { height: 44px; padding: 0 14px; }
   .tm-filter-bar { margin: 14px 0 10px; }
   .seg.tm-filter-seg { width: 100%; height: auto; min-height: 44px; padding: 2px; }
   .seg.tm-filter-seg button { flex: 1; justify-content: center; height: 44px; padding: 0 6px; font-size: var(--fs-small); }
@@ -494,7 +485,6 @@
   .set-grid.three.fb-primary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .set-grid.three.fb-primary > :first-child { grid-column: 1 / -1; }
   .fb-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
-  .fb-idx { grid-row: 1; grid-column: 1; }
   .fb-status { grid-row: 1; grid-column: 2; justify-self: end; justify-content: flex-end; text-align: end; }
   .fb-ops { grid-row: auto; grid-column: 1 / -1; border-top: var(--bw) solid var(--line); padding-top: 6px; }
 }
@@ -510,7 +500,6 @@
   #settings-form .set-grid .span2, #settings-form .set-grid .span3, .set-grid.three.fb-primary > :first-child { grid-column: auto; }
   #settings-form .set-actions > .grow { display: none; }
   #settings-form .set-actions > .btn.small { flex: 1; min-height: 44px; }
-  .fb-cooldown { gap: 6px 10px; padding: 8px 12px; }
   #router-failover-settings .fb-cooldown .fb-bar-actions .btn.small { height: 30px; min-height: 30px; }
   .fb-list-head { display: none; }
   .fb-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 12px; }

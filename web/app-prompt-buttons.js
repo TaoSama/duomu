@@ -8,7 +8,6 @@ duomuApp.register(function* (shared) {
     get promptExternalEvent() { return externalEvent; },
     get promptPaneSend() { return paneSend; },
     get syncAsidePromptButtons() { return syncAside; },
-    get refreshPromptButtonsConfig() { return refreshConfig; },
     get applyPromptButtonsConfig() { return applyRemoteConfig; },
     get subscribePromptButtons() { return subscribeConfig; },
     get promptButtonsRevSeen() { return revSeen; },
@@ -118,14 +117,10 @@ duomuApp.register(function* (shared) {
     if (kind === "super") {
       const all = (shared.chatEntries?.() || []).filter((e) => !e.removed && (e.role === "collie" || e.role === "assistant") && e.text?.trim());
       const activeFilter = typeof shared.topicFilter === "string" ? shared.topicFilter : "";
-      if (activeFilter) {
-        const hit = all.findLast((e) => e.topic === activeFilter);
-        return hit ? model.stripAllMarkers(hit.text) : "";
-      }
       // Main session without a topic filter: strictly match untagged main-chat entries only.
       // Never fall back to topic-tagged entries rendered in the timeline (R3 P1-7).
-      const untagged = all.findLast((e) => !e.topic);
-      return untagged ? model.stripAllMarkers(untagged.text) : "";
+      const hit = all.findLast(activeFilter ? (e) => e.topic === activeFilter : (e) => !e.topic);
+      return hit ? model.stripAllMarkers(hit.text) : "";
     }
     if (kind === "topic") {
       const topicName = shared.topicReaderName || "";
@@ -260,6 +255,7 @@ duomuApp.register(function* (shared) {
   let ctxTargetId = "";
 
   const DOCK_ORDER = ["top", "tools", "left", "right"];
+  const mapDocks = (fn) => Object.fromEntries(DOCK_ORDER.map((d) => [d, fn(d)]));
   const dockLabels = () => ({
     top: tx("输入框上方", "Above input"),
     tools: tx("工具栏", "Toolbar"),
@@ -302,46 +298,49 @@ duomuApp.register(function* (shared) {
     if (focusFirst) ctxMenu.querySelector('[role="menuitem"]')?.focus();
   }
 
+  function toastWithUndo(msg, undoMsg, onUndo) {
+    shared.toast(msg, "", {
+      ms: 5000,
+      action: {
+        label: tx("撤销", "Undo"),
+        onClick: async () => {
+          try {
+            if (await onUndo() !== false) shared.toast(undoMsg);
+          } catch (err) {
+            shared.toast(err.message, "attn");
+          }
+        },
+      },
+    });
+  }
+
   async function moveButtonDock(id, targetDock) {
-    if (!DOCK_ORDER.includes(targetDock)) return false;
+    if (!DOCK_ORDER.includes(targetDock)) return;
     const it = model.item(id);
-    if (!it) return false;
+    if (!it) return;
     const prevDock = it.mounts?.dock || "none";
-    if (!model.isComposerDock(prevDock) || prevDock === targetDock) return false;
+    if (!model.isComposerDock(prevDock) || prevDock === targetDock) return;
     const next = { ...it, mounts: { ...(it.mounts || {}), dock: targetDock } };
     const warn = model.validateButton?.(next);
     if (warn) {
       shared.toast(warn, "attn");
-      return false;
+      return;
     }
     const name = model.label(id);
     const labels = dockLabels();
     try {
       await postPromptButtons({ action: "save", item: next });
-      shared.toast(
+      toastWithUndo(
         tx(`已将「${name}」移到${labels[targetDock]}`, `Moved "${name}" to ${labels[targetDock]}`),
-        "",
-        {
-          ms: 5000,
-          action: {
-            label: tx("撤销", "Undo"),
-            onClick: async () => {
-              try {
-                const cur = model.item(id);
-                if (!cur) return;
-                await postPromptButtons({ action: "save", item: { ...cur, mounts: { ...(cur.mounts || {}), dock: prevDock } } });
-                shared.toast(tx(`已还原「${name}」到${labels[prevDock]}`, `Restored "${name}" to ${labels[prevDock]}`));
-              } catch (err) {
-                shared.toast(err.message, "attn");
-              }
-            },
-          },
+        tx(`已还原「${name}」到${labels[prevDock]}`, `Restored "${name}" to ${labels[prevDock]}`),
+        async () => {
+          const cur = model.item(id);
+          if (!cur) return false;
+          await postPromptButtons({ action: "save", item: { ...cur, mounts: { ...(cur.mounts || {}), dock: prevDock } } });
         },
       );
-      return true;
     } catch (err) {
       shared.toast(err.message, "attn");
-      return false;
     }
   }
 
@@ -355,6 +354,7 @@ duomuApp.register(function* (shared) {
     cbox?.classList.remove("pb-dragging-composer");
     cbox?.querySelectorAll(".pb-drop-zone").forEach((z) => z.remove());
     cbox?.querySelectorAll(".pb-drop-over").forEach((z) => z.classList.remove("pb-drop-over"));
+    unwrapTempSideWrap(cbox);
     composerDrag = null;
   }
 
@@ -440,19 +440,14 @@ duomuApp.register(function* (shared) {
     const targetDock = zone && state.cbox.contains(zone)
       ? (zone.dataset.pbDropDock || zone.dataset.promptDockSlot)
       : "";
-    const cbox = state.cbox;
     clearComposerDropZones();
-    unwrapTempSideWrap(cbox);
     if (!DOCK_ORDER.includes(targetDock) || targetDock === state.sourceDock) return;
     event.preventDefault();
     void moveButtonDock(state.id, targetDock);
   });
 
   document.addEventListener("dragend", () => {
-    if (!composerDrag) return;
-    const cbox = composerDrag.cbox;
     clearComposerDropZones();
-    unwrapTempSideWrap(cbox);
   });
 
   document.addEventListener("contextmenu", (event) => {
@@ -469,24 +464,14 @@ duomuApp.register(function* (shared) {
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
       if (!ctxMenu.hidden) { closeCtxMenu(); return; }
-      if (composerDrag) {
-        const cbox = composerDrag.cbox;
-        clearComposerDropZones();
-        unwrapTempSideWrap(cbox);
-        return;
-      }
+      if (composerDrag) { clearComposerDropZones(); return; }
     }
     if (!ctxMenu.hidden && ctxMenu.contains(document.activeElement)) {
       const items = [...ctxMenu.querySelectorAll('[role="menuitem"]')];
-      const idx = items.indexOf(document.activeElement);
-      if (event.key === "ArrowDown" && items.length) {
+      const delta = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+      if (delta && items.length) {
         event.preventDefault();
-        items[(idx + 1) % items.length]?.focus();
-        return;
-      }
-      if (event.key === "ArrowUp" && items.length) {
-        event.preventDefault();
-        items[(idx - 1 + items.length) % items.length]?.focus();
+        items[(items.indexOf(document.activeElement) + delta + items.length) % items.length]?.focus();
         return;
       }
     }
@@ -514,7 +499,6 @@ duomuApp.register(function* (shared) {
     const payload = appliedRev >= 0 ? { expected_revision: appliedRev, ...body } : body;
     const cfg = await (0, shared.api)("/api/prompt-buttons", { body: payload, hub: false });
     applyRemoteConfig(cfg);
-    return cfg;
   }
 
   ctxMenu.addEventListener("click", async (event) => {
@@ -552,23 +536,10 @@ duomuApp.register(function* (shared) {
       const name = model.label(id);
       try {
         await postPromptButtons({ action: "toggle", id, enabled: false });
-        shared.toast(
+        toastWithUndo(
           tx(`已暂停「${name}」`, `Paused "${name}"`),
-          "",
-          {
-            ms: 5000,
-            action: {
-              label: tx("撤销", "Undo"),
-              onClick: async () => {
-                try {
-                  await postPromptButtons({ action: "toggle", id, enabled: true });
-                  shared.toast(tx(`已恢复「${name}」`, `Restored "${name}"`));
-                } catch (err) {
-                  shared.toast(err.message, "attn");
-                }
-              },
-            },
-          },
+          tx(`已恢复「${name}」`, `Restored "${name}"`),
+          () => postPromptButtons({ action: "toggle", id, enabled: true }),
         );
       } catch (err) {
         shared.toast(err.message, "attn");
@@ -717,28 +688,21 @@ duomuApp.register(function* (shared) {
     } else {
       let used = 0;
       const halfBudget = Math.floor(sideBudget / 2);
-      let usedLeft = 0;
-      let usedRight = 0;
-      for (const id of origLeft) {
-        const w = estimateDockBtnWidth(id, false);
-        if (keepLeft.length < 2 && used + w <= sideBudget && (origRight.length === 0 || usedLeft + w <= halfBudget)) {
-          keepLeft.push(id);
-          used += w;
-          usedLeft += w;
-        } else {
-          folded.push(id);
+      const fitSide = (orig, keep, otherEmpty) => {
+        let usedSide = 0;
+        for (const id of orig) {
+          const w = estimateDockBtnWidth(id, false);
+          if (keep.length < 2 && used + w <= sideBudget && (otherEmpty || usedSide + w <= halfBudget)) {
+            keep.push(id);
+            used += w;
+            usedSide += w;
+          } else {
+            folded.push(id);
+          }
         }
-      }
-      for (const id of origRight) {
-        const w = estimateDockBtnWidth(id, false);
-        if (keepRight.length < 2 && used + w <= sideBudget && (origLeft.length === 0 || usedRight + w <= halfBudget)) {
-          keepRight.push(id);
-          used += w;
-          usedRight += w;
-        } else {
-          folded.push(id);
-        }
-      }
+      };
+      fitSide(origLeft, keepLeft, origRight.length === 0);
+      fitSide(origRight, keepRight, origLeft.length === 0);
     }
 
     const combinedTop = [...(actionsByDock.top || []), ...folded];
@@ -817,12 +781,7 @@ duomuApp.register(function* (shared) {
     if (!form || !form.isConnected) return;
     const on = enabled();
     const isErr = model.failed("aside", { error: activeAsideError });
-    const byDock = {
-      top: on ? model.composerActions("aside", isErr, false, { dock: "top" }) : [],
-      tools: on ? model.composerActions("aside", isErr, false, { dock: "tools" }) : [],
-      left: on ? model.composerActions("aside", isErr, false, { dock: "left" }) : [],
-      right: on ? model.composerActions("aside", isErr, false, { dock: "right" }) : [],
-    };
+    const byDock = mapDocks((dock) => (on ? model.composerActions("aside", isErr, false, { dock }) : []));
     renderDockSlots(form, byDock, false);
   }
 
@@ -865,13 +824,7 @@ duomuApp.register(function* (shared) {
 
   function dockActionsBySlot(kind) {
     const st = composerState(kind);
-    if (!st) return { top: [], tools: [], left: [], right: [] };
-    return {
-      top: model.composerActions(kind, st.error, st.dev, { dock: "top", runState: st.runState }),
-      tools: model.composerActions(kind, st.error, st.dev, { dock: "tools", runState: st.runState }),
-      left: model.composerActions(kind, st.error, st.dev, { dock: "left", runState: st.runState }),
-      right: model.composerActions(kind, st.error, st.dev, { dock: "right", runState: st.runState }),
-    };
+    return mapDocks((dock) => (st ? model.composerActions(kind, st.error, st.dev, { dock, runState: st.runState }) : []));
   }
 
   function renderInboxQuickRowHTML(mode) {
@@ -934,7 +887,7 @@ duomuApp.register(function* (shared) {
     for (const kind of kinds) {
       const form = formOf(kind);
       if (!form) continue;
-      const byDock = on ? dockActionsBySlot(kind) : { top: [], tools: [], left: [], right: [] };
+      const byDock = on ? dockActionsBySlot(kind) : mapDocks(() => []);
       renderDockSlots(form, byDock, configChanged);
     }
     if (activeAsideForm?.isConnected) syncAside(activeAsideForm, activeAsideError);
@@ -1186,7 +1139,6 @@ duomuApp.register(function* (shared) {
       const end = input.value.length;
       try { input.setSelectionRange?.(end, end); } catch {}
     }
-    return true;
   }
 
   async function launchPreview(context, id, quote, question) {

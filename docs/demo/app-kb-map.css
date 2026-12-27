@@ -51,7 +51,6 @@
   background: transparent; text-align: left; font-size: var(--fs-meta); color: var(--fg);
 }
 .kb-map-list-btn:hover { color: var(--info); }
-.kb-map-list-btn .cnt { margin-left: auto; font-size: var(--fs-tiny); color: var(--t-meta); }
 .kb-map-sheet-close { display: none; }
 
 .mm-node { cursor: pointer; }

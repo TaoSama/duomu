@@ -205,9 +205,6 @@
   .auto-pick-setting .pick {
     min-block-size: 44px;
   }
-  .auto-link-btn {
-    min-block-size: 32px;
-  }
   .auto-link-btn::before {
     content: "";
     position: absolute;
@@ -221,7 +218,6 @@
   }
   .auto-line {
     padding: 4px 2px;
-    line-height: 1.6;
   }
 }
 

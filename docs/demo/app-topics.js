@@ -453,6 +453,5 @@ duomuApp.register(function* (shared) {
     closePending,
     closeBar,
     tx,
-    cssEsc,
   };
 });

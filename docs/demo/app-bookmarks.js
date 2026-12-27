@@ -20,13 +20,10 @@ duomuApp.register(function* (shared) {
     get syncBookmarkTabUI() { return syncBookmarkTabUI; },
     get syncTabRail() { return syncTabRail; },
     get openBookmarksPanel() { return openBookmarksPanel; },
-    get openBookmarkReader() { return openBookmarkReader; },
-    get closeBookmarkReader() { return closeBookmarkReader; },
     get jumpToBookmark() { return jumpToBookmark; },
     get bookmarkSearchItemHTML() { return bookmarkSearchItemHTML; },
     get matchBookmarksForSearch() { return matchBookmarksForSearch; },
     get parseBookmarkSearchQuery() { return parseBookmarkSearchQuery; },
-    get syncMsgBookmarkButtons() { return syncMsgBookmarkButtons; },
   };
 
   const B = globalThis.duomuBookmarks;

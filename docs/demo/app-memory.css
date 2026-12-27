@@ -8,7 +8,6 @@
 }
 .mem-search-clr:hover { color: var(--fg); background: var(--bg-3); }
 .mem-search-meta { flex: 0 1 auto; min-width: 0; font-size: var(--fs-small); color: var(--t-secondary); font-variant-numeric: tabular-nums; white-space: normal; overflow-wrap: anywhere; }
-.mem-search-meta[hidden] { display: none; }
 .mem-search-empty { padding: 18px 16px; color: var(--t-secondary); font-size: var(--fs-meta); }
 .mem-hit-cnt {
   margin-left: 8px; padding: 1px 6px; border-radius: 999px; background: var(--bg-3); color: var(--t-secondary);

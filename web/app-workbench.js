@@ -161,24 +161,7 @@ duomuApp.register(function* (shared) {
     const readAllBtn = root?.querySelector("[data-inbox-read-all]");
     if (readAllBtn) readAllBtn.disabled = !shown.some((c) => c.unread > 0);
   }
-  async function refreshWorkbenchInboxSearch() {
-    const query = shared.inboxQuery.trim();
-    if (!query) return;
-    const request = shared.inboxSearchRequest = new AbortController();
-    try {
-      const r = await (0, shared.api)("/api/inbox/search?q=" + encodeURIComponent(query), { hub: false, signal: request.signal });
-      if (request.signal.aborted || (0, shared.showGitHubInbox)?.()) return;
-      const list = Array.isArray(r?.matches) ? r.matches : [];
-      const matches = new Set(list);
-      if (matches.size === shared.inboxSearchMatches.size && list.every((id) => shared.inboxSearchMatches.has(id))) return;
-      shared.inboxSearchMatches = matches;
-      if ((0, shared.inboxOpen)?.()) drawWorkbenchSearchRows();
-    } catch (err) {
-      if (!request.signal.aborted && (0, shared.inboxOpen)?.() && !(0, shared.showGitHubInbox)?.()) (0, shared.toast)(err.message, "attn");
-    } finally {
-      if (shared.inboxSearchRequest === request) shared.inboxSearchRequest = null;
-    }
-  }
+  const refreshWorkbenchInboxSearch = () => origRefreshInboxSearch?.(drawWorkbenchSearchRows);
   if (typeof origDrawInboxSearchRows === "function") {
     Object.defineProperty(shared, "drawInboxSearchRows", {
       configurable: true, enumerable: true,
@@ -196,23 +179,28 @@ duomuApp.register(function* (shared) {
     });
   }
   if (wbMessagesOverview && shared.wbMessages?.createSearchController) {
+    const commitWbSearchQuery = (query, draw) => {
+      shared.inboxQuery = query;
+      shared.inboxSearchRequest?.abort();
+      clearTimeout(shared.inboxSearchTimer);
+      shared.inboxSearchTimer = null;
+      shared.inboxSearchMatches = new Set();
+      if (draw) {
+        shared.wbMessages.resetWindow?.();
+        drawWorkbenchSearchRows();
+      }
+      if (query.trim()) {
+        shared.inboxSearchTimer = setTimeout(() => {
+          shared.inboxSearchTimer = null;
+          refreshWorkbenchInboxSearch();
+        }, 200);
+      }
+    };
     const wbSearchCtrl = shared.wbMessages.createSearchController({
       delayMs: 120,
       onCommit(query) {
         if (!(0, shared.workbenchInbox)()) return;
-        shared.inboxQuery = query;
-        shared.inboxSearchRequest?.abort();
-        clearTimeout(shared.inboxSearchTimer);
-        shared.inboxSearchTimer = null;
-        shared.inboxSearchMatches = new Set();
-        shared.wbMessages.resetWindow?.();
-        drawWorkbenchSearchRows();
-        if (query.trim()) {
-          shared.inboxSearchTimer = setTimeout(() => {
-            shared.inboxSearchTimer = null;
-            refreshWorkbenchInboxSearch();
-          }, 200);
-        }
+        commitWbSearchQuery(query, true);
       },
     });
     wbMessagesOverview.addEventListener("compositionstart", (e) => {
@@ -240,17 +228,7 @@ duomuApp.register(function* (shared) {
         wbSearchCtrl.cancel();
         shared.wbMessages.resetWindow?.();
         if (searchInput && !wasComposing && searchInput.value !== shared.inboxQuery) {
-          shared.inboxQuery = searchInput.value;
-          shared.inboxSearchRequest?.abort();
-          clearTimeout(shared.inboxSearchTimer);
-          shared.inboxSearchTimer = null;
-          shared.inboxSearchMatches = new Set();
-          if (shared.inboxQuery.trim()) {
-            shared.inboxSearchTimer = setTimeout(() => {
-              shared.inboxSearchTimer = null;
-              refreshWorkbenchInboxSearch();
-            }, 200);
-          }
+          commitWbSearchQuery(searchInput.value, false);
         }
       }
     }, true);

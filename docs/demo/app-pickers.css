@@ -104,12 +104,10 @@ select.picked { display: none; }
   .pick.chip.queued { padding: 0 7px; gap: 3px; font-size: var(--fs-tiny); }
   .pick.chip.queued .q-dot, .pick.chip.queued .q-cur { display: none; }
   .pick.chip.queued .q-arrow { margin: 0 1px 0 0; }
-  .pick.chip.queued .q-next { max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 /* a session's menu: the picker's look; archiving is the warning colour */
 .ctx-menu .po.danger, .ctx-menu .po.danger .pi { color: var(--danger); }
 .ctx-menu .pi svg { fill: none; stroke: currentColor; stroke-width: calc(1.7 * var(--stroke)); stroke-linecap: round; stroke-linejoin: round; }
-.ctx-menu .po .ck { display: none; }
 /* the sidebar's menu on a phone or touch screen: centered over the scrim, as wide as the app's confirm */
 .ctx-menu.center {
   inset: 0; margin: auto; width: min(400px, calc(100vw - 48px)); height: fit-content; max-width: none; max-height: calc(var(--vh) - 48px);

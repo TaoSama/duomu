@@ -50,7 +50,6 @@
   background: var(--bg);
   box-shadow: var(--shadow-lg);
 }
-.mem-cite-pop[hidden] { display: none; }
 .mem-cite-pop::before,
 .mem-cite-pop::after { content: ""; position: absolute; left: 0; right: 0; height: 8px; }
 .mem-cite-pop::before { top: -8px; }

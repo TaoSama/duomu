@@ -329,7 +329,6 @@ duomuApp.register(function* (shared) {
     const loaded = (r) => {
       const hub = (0, shared.hubSuffix)(r.machine).slice(1), remoteHub = shared.remote.get(hub);
       if (!hub) return r.src === "ext" ? shared.localExtReady : shared.localShareStateReady;
-      if (shared.shareHubsReady && !shared.hubs.some((h) => h.key === hub)) return true;
       return r.src === "ext" ? remoteHub?.extReady : remoteHub?.online;
     };
     const present = new Set(fresh.map((r) => r.src + ":" + r.id));

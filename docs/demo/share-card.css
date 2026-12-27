@@ -42,9 +42,6 @@ dialog.sc-sheet::backdrop {
   font-size: var(--fs-page);
   font-weight: var(--fw-page);
   letter-spacing: var(--ls-title);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .sc-body {
   display: flex;
@@ -106,9 +103,6 @@ dialog.sc-sheet::backdrop {
   color: var(--t-secondary);
   font-size: var(--btn-fs);
   font-weight: var(--fw-medium);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
   transition: background .14s, color .14s, box-shadow .14s;
 }
 .sc-seg-btn:hover {
@@ -156,9 +150,6 @@ dialog.sc-sheet::backdrop {
   font-size: var(--fs-small);
   font-weight: var(--fw-medium);
   color: var(--fg);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .sc-slider-row { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
 .sc-slider {
@@ -234,6 +225,8 @@ dialog.sc-sheet::backdrop {
   min-width: 0;
   font-size: var(--fs-small);
   color: var(--fg);
+}
+.sc-head h2, .sc-seg-btn, .sc-block-scope-title, .sc-multi-snip {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1201,18 +1194,10 @@ dialog.sc-sheet::backdrop {
     min-height: 44px;
     padding: 6px 8px;
   }
-  .sc-toggle, .sc-slider {
+  .sc-toggle, .sc-slider, .sc-multi-item {
     min-height: 44px;
   }
-  .sc-multi-item {
-    min-height: 44px;
-  }
-  .sc-link-btn {
-    min-height: 44px;
-    min-width: 44px;
-    padding: 0 12px;
-  }
-  .sc-foot .btn {
+  .sc-link-btn, .sc-foot .btn {
     min-height: 44px;
     min-width: 44px;
     padding: 0 12px;

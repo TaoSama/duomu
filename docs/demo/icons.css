@@ -15,7 +15,6 @@ svg.lark-doc-icon { stroke: none; }
 .ext-icon.sym > svg { width: 18px; height: 18px; }
 .market-entry { align-items: center; }
 .market-entry .ext-icon { width: 32px; height: 32px; }
-.market-h > svg { width: 15px; height: 15px; color: var(--t-icon); }
 
 /* Where a chat or an event is from: logo or icon, then its name. */
 .src-logo { width: 14px; height: 14px; flex: none; object-fit: contain; border-radius: calc(4px * var(--round)); background: var(--logo-bg); box-shadow: 0 0 0 var(--bw) var(--line); }

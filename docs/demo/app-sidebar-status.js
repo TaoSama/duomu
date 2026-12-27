@@ -3,7 +3,6 @@ duomuApp.register(function* (shared) {
   yield {
     get validTimestamp() { return validTimestamp; },
     get statusIsBlocked() { return statusIsBlocked; },
-    get statusIsIdle() { return statusIsIdle; },
     get statusSubKind() { return statusSubKind; },
     get statusBucket() { return statusBucket; },
     get statusLeaderState() { return statusLeaderState; },

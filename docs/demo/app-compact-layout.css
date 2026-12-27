@@ -89,7 +89,6 @@
     padding-left: max(12px, calc((100% - var(--col) - 24px) / 2), var(--view-safe-left));
     padding-right: max(12px, calc((100% - var(--col) - 24px) / 2), var(--view-safe-right));
   }
-  #v-duomu .ss-panel { inset-inline: max(14px, var(--view-safe-left)) max(14px, var(--view-safe-right)); }
 
   .view .d-head:has(.hdr-slots:not([hidden])) { flex-wrap: wrap; padding-bottom: 6px; }
   .view .hdr-slots {
