@@ -226,10 +226,8 @@ func (u *subUsageHub) collectionFallback() subUsageSnapshot {
 }
 
 type invTarget struct {
-	machine Machine
-	node    subUsageMachineNode
-	inv     subUsageInventory
-	legacy  bool // node only supports legacy /api/sub-usage
+	node subUsageMachineNode
+	inv  subUsageInventory
 }
 
 type probeCandidate struct {
@@ -273,7 +271,6 @@ func (u *subUsageHub) runTwoPhase(ctx context.Context, cfg subUsageConfig, fresh
 				name = "hub"
 			}
 			t := invTarget{
-				machine: mc,
 				node: subUsageMachineNode{
 					ID:     mc.ID,
 					Name:   name,

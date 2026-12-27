@@ -43,9 +43,6 @@ func (e *kbEngine) kbSearch(_ context.Context, query, kind string, limit int, ex
 		wantKind = searchKindKBPublic
 	}
 	q := strings.TrimSpace(query)
-	if q == "" {
-		return []kbSearchHit{}, nil
-	}
 	match, _ := buildFTSQuery(q)
 	if match == "" {
 		return []kbSearchHit{}, nil
@@ -159,9 +156,6 @@ func kbSanitizeSnippet(body string) string {
 // and feeding it straight into a []rune slice panics on multi-byte text.
 func kbSnippet(body, query string) string {
 	body = kbSanitizeSnippet(body)
-	if body == "" {
-		return ""
-	}
 	const maxRunes = 140
 	runes := []rune(body)
 	if len(runes) <= maxRunes {

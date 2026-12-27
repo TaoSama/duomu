@@ -484,7 +484,6 @@ func (s *Server) authorizeRequest(r *http.Request) int {
 			}
 			return 0
 		}
-		return http.StatusForbidden
 	}
 	return http.StatusForbidden
 }

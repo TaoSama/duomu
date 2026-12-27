@@ -437,11 +437,7 @@ func (sp *Super) routerOnExternalLocked(extensionWrite bool) bool {
 	if sp.routerDraftLocked() != nil {
 		return true
 	}
-	triggers := sp.routerUnsettledTriggersLocked()
-	if len(triggers) == 0 {
-		return false
-	}
-	for _, id := range triggers {
+	for _, id := range sp.routerUnsettledTriggersLocked() {
 		t, err := sp.deliveryTriggerLocked(id)
 		if err != nil {
 			log.Printf("check Router turn trigger %s: %v", id, err)

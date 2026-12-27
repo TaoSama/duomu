@@ -150,9 +150,6 @@ func clipSearchRunes(s string, maxRunes int) string {
 	if len(rs) <= maxRunes {
 		return s
 	}
-	if maxRunes == 1 {
-		return "…"
-	}
 	return strings.TrimRight(string(rs[:maxRunes-1]), " ") + "…"
 }
 

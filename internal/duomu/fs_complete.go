@@ -151,11 +151,7 @@ func resolveFsScope(anchor, relSlash string) (fsScope, error) {
 }
 
 func fsParseLimit(raw string) int {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return fsCompleteDefaultLimit
-	}
-	n, err := strconv.Atoi(raw)
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
 	if err != nil || n <= 0 {
 		return fsCompleteDefaultLimit
 	}

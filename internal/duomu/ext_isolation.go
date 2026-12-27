@@ -153,7 +153,6 @@ var extOOMLogPatterns = []string{
 	"cannot allocate memory",
 	"out of memory",
 	"memoryerror",
-	"javascript heap out of memory",
 	"oom-kill",
 	"oom_kill",
 	"memory limit exceeded",

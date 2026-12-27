@@ -24,9 +24,6 @@ func (s *Server) smallModelRefCounts() map[string]int {
 func (s *Server) smallModelList(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	providers := s.ext.smallModel.listProviders()
-	if providers == nil {
-		providers = []SmallModelProvider{}
-	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"enabled":         s.ext.setting(featureSmallModel).Enabled,
 		"providers":       providers,

@@ -43,7 +43,6 @@ type kbEngine struct {
 	gen    uint64
 
 	// Worker lifecycle; cancel is nil while the engine is off.
-	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
@@ -233,7 +232,7 @@ func (e *kbEngine) startLocked() {
 	e.status = kbStatusStarting
 	e.lastErr = ""
 	ctx, cancel := context.WithCancel(context.Background())
-	e.ctx, e.cancel = ctx, cancel
+	e.cancel = cancel
 	e.mu.Unlock()
 	e.notifyChanged()
 

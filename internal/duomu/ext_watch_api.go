@@ -553,7 +553,6 @@ func (sp *Super) updateWatch(id string, spec watchUpdateSpec) (*ExtWatchRule, bo
 		return nil, false, nil
 	}
 	cp := cur.clone()
-	cp.compiledRe = cur.compiledRe
 	if spec.Name != nil {
 		cp.Name = strings.TrimSpace(*spec.Name)
 	}

@@ -98,7 +98,7 @@ func (sp *Super) topicMetaKVLocked() (map[string]string, error) {
 			return nil, err
 		}
 		extra[topicChatAtKVKey] = string(b)
-		pendingJSON, err := sp.topicChatRecomputeJSONLocked()
+		pendingJSON, err := marshalTopicChatRecompute(sp.topicChatRecompute)
 		if err != nil {
 			return nil, err
 		}

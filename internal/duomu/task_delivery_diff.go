@@ -18,11 +18,9 @@ const deliveryDiffLimit = 1 << 20
 
 var deliveryFullSHA = regexp.MustCompile(`^(?:[a-f0-9]{40}|[a-f0-9]{64})$`)
 
-func fullDeliverySHA(sha string) bool { return deliveryFullSHA.MatchString(sha) }
-
 func localDeliveryHead(ctx context.Context, dir string) string {
 	head, err := deliveryGit(ctx, dir, "rev-parse", "--verify", "HEAD")
-	if err != nil || !fullDeliverySHA(head) {
+	if err != nil || !deliveryFullSHA.MatchString(head) {
 		return ""
 	}
 	return head
@@ -50,7 +48,7 @@ func findDeliveryChange(ctx context.Context, cwd string, cursor *deliveryCursor,
 	if branch != nil {
 		dir, head, title = branch.push.Dir, branch.SHA, branch.Title
 	} else {
-		if !fullDeliverySHA(cursor.Head) {
+		if !deliveryFullSHA.MatchString(cursor.Head) {
 			return nil
 		}
 		commit, err := deliveryGit(ctx, cwd, "show", "-s", "--format=%H%x09%s", "HEAD", "--")
@@ -62,10 +60,10 @@ func findDeliveryChange(ctx context.Context, cwd string, cursor *deliveryCursor,
 			return nil
 		}
 	}
-	if !fullDeliverySHA(head) {
+	if !deliveryFullSHA.MatchString(head) {
 		return nil
 	}
-	if fullDeliverySHA(cursor.Head) {
+	if deliveryFullSHA.MatchString(cursor.Head) {
 		if _, err := deliveryGit(ctx, dir, "merge-base", "--is-ancestor", cursor.Head, head); err == nil {
 			bases = append(bases, cursor.Head)
 		}
@@ -86,7 +84,7 @@ func findDeliveryChange(ctx context.Context, cwd string, cursor *deliveryCursor,
 		}
 	}
 	for _, base := range bases {
-		if fullDeliverySHA(base) && base != head {
+		if deliveryFullSHA.MatchString(base) && base != head {
 			return &deliveryChange{Title: clip(title, 200), Head: head, Base: base, dir: dir}
 		}
 	}

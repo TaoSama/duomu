@@ -177,7 +177,6 @@ func encryptPush(plaintext, p256dh, auth, salt []byte, sender *ecdh.PrivateKey) 
 type pushMessage struct {
 	payload []byte
 	topic   string // a later push with the same topic replaces this one if it hasn't been delivered
-	ttl     time.Duration
 }
 
 // pushTTL: how long a push service keeps a message for a device that is off.
@@ -206,14 +205,10 @@ func sendPush(ctx context.Context, client *http.Client, key *vapidKey, subject s
 	if err != nil {
 		return 0, err
 	}
-	ttl := msg.ttl
-	if ttl <= 0 {
-		ttl = pushTTL
-	}
 	req.Header.Set("Authorization", authz)
 	req.Header.Set("Content-Encoding", "aes128gcm")
 	req.Header.Set("Content-Type", "application/octet-stream")
-	req.Header.Set("TTL", strconv.Itoa(int(ttl.Seconds())))
+	req.Header.Set("TTL", strconv.Itoa(int(pushTTL.Seconds())))
 	req.Header.Set("Urgency", "high") // wakes a phone that is dozing
 	if msg.topic != "" {
 		req.Header.Set("Topic", msg.topic)

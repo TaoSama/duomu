@@ -95,7 +95,7 @@ func (s *Server) extDoForMachine(w http.ResponseWriter, r *http.Request, draftMa
 			return
 		}
 	}
-	res, err := s.ext.doAsScoped(r.Context(), r.PathValue("id"), body.Action, body.Args, scope, continuation)
+	res, err := s.ext.doAction(r.Context(), r.PathValue("id"), body.Action, body.Args, scope.External, &scope, continuation)
 	if err != nil {
 		code := 502
 		if e, ok := err.(*extproto.Error); ok {
@@ -130,15 +130,7 @@ func hubExtActionNeedsRun(m *ExtManifest, name string) bool {
 }
 
 func (h *extHost) doAs(ctx context.Context, id, name string, args map[string]any, readOnlyCaller bool) (*actionOut, error) {
-	return h.doAsWithDraft(ctx, id, name, args, readOnlyCaller, nil)
-}
-
-func (h *extHost) doAsScoped(ctx context.Context, id, name string, args map[string]any, scope extCallerScope, continuation *draftContinuation) (*actionOut, error) {
-	return h.doAction(ctx, id, name, args, scope.External, &scope, continuation)
-}
-
-func (h *extHost) doAsWithDraft(ctx context.Context, id, name string, args map[string]any, readOnlyCaller bool, continuation *draftContinuation) (*actionOut, error) {
-	return h.doAction(ctx, id, name, args, readOnlyCaller, nil, continuation)
+	return h.doAction(ctx, id, name, args, readOnlyCaller, nil, nil)
 }
 
 func (h *extHost) doAction(ctx context.Context, id, name string, args map[string]any, readOnlyCaller bool, scope *extCallerScope, continuation *draftContinuation) (*actionOut, error) {

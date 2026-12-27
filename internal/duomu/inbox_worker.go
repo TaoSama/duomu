@@ -307,11 +307,7 @@ func (h *extHost) startConvWorkerWithToken(conv InboxConv, topic string, old Wor
 // the brief before starting means a restart sends that same request once
 // the worker appears, even when the worker started just before the crash.
 func (h *extHost) saveConvBrief(c InboxConv, t *Trigger) (string, error) {
-	m := h.manifest(c.Ext)
-	label := c.Ext
-	if m != nil {
-		label = extLabel(m)
-	}
+	label := extLabelOrID(h.manifest(c.Ext), c.Ext)
 	brief := convBrief(label, h.displayConversation(c))
 	if isLarkExtension(c.Ext) {
 		return brief, nil // each delivery supplies the current authorization and request

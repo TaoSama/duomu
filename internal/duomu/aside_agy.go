@@ -51,10 +51,6 @@ func prepareIsolatedAgyHome(realHome, dir string) (string, error) {
 
 	srcAppDir := filepath.Join(srcHome, ".gemini", "antigravity-cli")
 	allowExact := map[string]bool{
-		"antigravity-oauth-token":         true,
-		"antigravity-oauth-token-unified": true,
-		"auth-tokens.json":                true,
-		"auth-tokens-v2.json":             true,
 		"auth-state.json":                 true,
 		"installation_id":                 true,
 		"settings.json":                   true,

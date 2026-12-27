@@ -27,10 +27,8 @@ func readKBOwnerRecord(dir string) (kbOwnerRecord, error) {
 	if err != nil {
 		return rec, err
 	}
-	if err := json.Unmarshal(data, &rec); err != nil {
-		return rec, err
-	}
-	return rec, nil
+	err = json.Unmarshal(data, &rec)
+	return rec, err
 }
 
 func writeKBOwnerRecord(dir string, rec kbOwnerRecord) error {

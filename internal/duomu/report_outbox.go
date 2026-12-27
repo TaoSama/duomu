@@ -170,10 +170,7 @@ func (s *reportOutboxSender) drainInstance(ctx context.Context, instance string,
 		// freezes the lease back to pending instead of letting an old token turn
 		// the row into a failure it never earned.
 		if !s.pairingCurrent() {
-			if err := s.store.requeueLease(item, s.now()); err != nil {
-				return err
-			}
-			return nil
+			return s.store.requeueLease(item, s.now())
 		}
 		ack, sendErr := s.sendClaimed(item)
 		if sendErr == nil {
@@ -190,10 +187,7 @@ func (s *reportOutboxSender) drainInstance(ctx context.Context, instance string,
 		// failure: freeze the lease back to pending so it stays reviewable under
 		// the pairing the payload was actually addressed to.
 		if !s.pairingCurrent() {
-			if err := s.store.requeueLease(item, s.now()); err != nil {
-				return err
-			}
-			return nil
+			return s.store.requeueLease(item, s.now())
 		}
 		failed := !reportRetryable(sendErr) || s.now().Sub(item.CreatedAt) >= reportRetryWindow
 		next := s.now().Add(s.backoff(item.Attempts))
@@ -643,10 +637,6 @@ func (s *reportOutboxService) run(ctx context.Context) {
 }
 
 func (s *reportOutboxService) wait() { <-s.done }
-
-func runReportOutbox(ctx context.Context) {
-	runReportOutboxWith(ctx, nil)
-}
 
 func runReportOutboxWith(ctx context.Context, workerStatus func(instanceID string) (isolatedWorkerLiveness, time.Time)) {
 	service, err := newReportOutboxService()

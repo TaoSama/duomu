@@ -727,7 +727,6 @@ func (sp *Super) memorySearchFTS(q string, limit int, includeText bool) (outFile
 		}
 		snippet := bodySearchSnippet(r.body, terms)
 		f := &memFile{
-			Name:        "",
 			Title:       r.title,
 			Preview:     snippet,
 			Snippet:     snippet,

@@ -33,9 +33,6 @@ func isTerminalOnlyLoginTitle(title string) bool {
 
 func isNonLoginPermissionChoice(label string) bool {
 	l := strings.ToLower(strings.TrimSpace(label))
-	if l == "" {
-		return false
-	}
 	return l == "yes" || l == "no" || l == "allow" || l == "deny" || l == "reject" ||
 		strings.HasPrefix(l, "yes,") || strings.HasPrefix(l, "yes ") ||
 		strings.HasPrefix(l, "no,") || strings.HasPrefix(l, "no ") ||
@@ -46,9 +43,6 @@ func isNonLoginPermissionChoice(label string) bool {
 
 func isClaudeLoginChoice(label string) bool {
 	l := strings.ToLower(strings.TrimSpace(label))
-	if l == "" || isNonLoginPermissionChoice(l) {
-		return false
-	}
 	switch l {
 	case "anthropic account", "claude account", "claude.ai", "claude console",
 		"anthropic console", "api key":
@@ -63,9 +57,6 @@ func isClaudeLoginChoice(label string) bool {
 
 func isCodexLoginChoice(label string) bool {
 	l := strings.ToLower(strings.TrimSpace(label))
-	if l == "" || isNonLoginPermissionChoice(l) {
-		return false
-	}
 	switch l {
 	case "sign in with chatgpt", "sign in with device code",
 		"sign in in another way", "sign in another way",
@@ -80,9 +71,6 @@ func isCodexLoginChoice(label string) bool {
 
 func isAgyLoginChoice(label string) bool {
 	l := strings.ToLower(strings.TrimSpace(label))
-	if l == "" || isNonLoginPermissionChoice(l) {
-		return false
-	}
 	switch l {
 	case "google oauth", "use a google cloud project", "vertex ai",
 		"gemini api key", "continue with advanced sso", "sign in with google":

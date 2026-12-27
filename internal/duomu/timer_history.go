@@ -182,9 +182,6 @@ func clipTimerRunes(s string, maxRunes int) string {
 	if len(runes) <= maxRunes {
 		return s
 	}
-	if maxRunes == 1 {
-		return "…"
-	}
 	return string(runes[:maxRunes-1]) + "…"
 }
 

@@ -72,17 +72,12 @@ func parseCommandFamilyArgs(args []string) (commandFamilyCLIRequest, error) {
 func parseCommandFamilyFlags(name string, args []string) (bool, []string, error) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	help, shortHelp := commandFamilyHelpFlags(fs)
+	help := fs.Bool("help", false, "show help")
+	shortHelp := fs.Bool("h", false, "show help")
 	if err := fs.Parse(args); err != nil {
 		return false, nil, err
 	}
 	return *help || *shortHelp, fs.Args(), nil
-}
-
-func commandFamilyHelpFlags(fs *flag.FlagSet) (*bool, *bool) {
-	help := fs.Bool("help", false, "show help")
-	short := fs.Bool("h", false, "show help")
-	return help, short
 }
 
 // cliCommandFamily is `duomu command-family`: list or revoke lark-cli family

@@ -159,9 +159,6 @@ func cgroupDirWithinMountRoot(mountRoot, dir string) bool {
 	if err != nil {
 		return false
 	}
-	if rel == "." {
-		return true
-	}
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
 }
 

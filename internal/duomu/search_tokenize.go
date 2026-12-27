@@ -91,23 +91,12 @@ func camelSplit(s string) []string {
 			boundary = true
 		}
 		if boundary {
-			if i > start {
-				out = append(out, strings.ToLower(string(rs[start:i])))
-			}
+			out = append(out, strings.ToLower(string(rs[start:i])))
 			start = i
 		}
 	}
 	out = append(out, strings.ToLower(string(rs[start:])))
-	res := out[:0]
-	for _, p := range out {
-		if p != "" {
-			res = append(res, p)
-		}
-	}
-	if len(res) == 0 {
-		return []string{strings.ToLower(s)}
-	}
-	return res
+	return out
 }
 
 // latinParts splits an identifier-like run on _ - . / : ~ + @ # % and then at

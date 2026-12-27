@@ -253,9 +253,6 @@ func mentionClipSummary(s string) string {
 	if len(runes) <= mentionSummaryRunes {
 		return compact
 	}
-	if mentionSummaryRunes <= 1 {
-		return "…"
-	}
 	return string(runes[:mentionSummaryRunes-1]) + "…"
 }
 

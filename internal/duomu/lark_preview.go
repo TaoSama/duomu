@@ -282,7 +282,6 @@ func (s *Server) enrichOutboundPreview(p *OutboundPreview) {
 			// More than one Feishu conversation with the same chat id is ambiguous.
 			return
 		}
-		c := c
 		match = &c
 	}
 	if match != nil {

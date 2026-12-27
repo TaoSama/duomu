@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"runtime"
 	"runtime/pprof"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -331,7 +330,6 @@ func pruneMemSnapshotsLocked(dir string, keep int) {
 			files = append(files, e.Name())
 		}
 	}
-	sort.Strings(files)
 	if excess := len(files) - keep; excess > 0 {
 		for _, name := range files[:excess] {
 			if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {

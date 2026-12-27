@@ -123,11 +123,7 @@ func (sp *Super) hiddenWorkerEventNameLocked(id string) string {
 			}
 			return ""
 		}
-		// The row aged out of every store: trust the trigger's own shape.
-		if workerTriggerSemanticallyHidden(t, name) {
-			return name
-		}
-		return ""
+		// The row aged out of every store: fall through to the trigger's own shape.
 	}
 	if workerTriggerSemanticallyHidden(t, name) {
 		return name

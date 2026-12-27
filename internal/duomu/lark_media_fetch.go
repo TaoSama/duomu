@@ -65,7 +65,7 @@ func isRetryableMediaCallErr(ctx context.Context, err error) bool {
 }
 
 type larkMediaFailures struct {
-	image, file, permanent bool
+	image, file bool
 }
 
 type larkMediaRefKey struct {
@@ -101,7 +101,6 @@ func (h *extHost) fetchLarkMediaRefsWithOrigin(ctx context.Context, refs []extpr
 	markFailure := func(ref extproto.MediaRef, retry bool) {
 		failures.image = failures.image || ref.Kind == "image"
 		failures.file = failures.file || ref.Kind == "file"
-		failures.permanent = failures.permanent || !retry
 		if retry {
 			retryRefs = append(retryRefs, ref)
 		} else {

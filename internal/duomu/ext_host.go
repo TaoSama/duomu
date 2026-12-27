@@ -602,8 +602,7 @@ func (r *extRun) session(ctx context.Context) error {
 	r.mu.Unlock()
 	go func() { <-sctx.Done(); conn.Close() }()
 	go r.housekeep(sctx, peer)
-	err = peer.Serve(sctx)
-	return err
+	return peer.Serve(sctx)
 }
 
 // housekeep: status now and then, the archive when told and as a fallback,

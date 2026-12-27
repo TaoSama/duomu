@@ -189,11 +189,7 @@ func readDelegatedLog(ctx context.Context, q url.Values, t delegatedTask) (deleg
 			atBoundary = err == nil && previous[0] == '\n'
 		}
 		if !atBoundary {
-			var found bool
-			_, b, found = bytes.Cut(b, []byte{'\n'})
-			if !found {
-				b = nil
-			}
+			_, b, _ = bytes.Cut(b, []byte{'\n'})
 		}
 		// Preserve a partial JSON row for the next read. Drop overlong
 		// rows and resync at the next newline.

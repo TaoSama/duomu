@@ -19,7 +19,6 @@ const kbHistoryKey = "kb_history_state"
 // History backfill states.
 const (
 	kbHistoryRunning  = "running"
-	kbHistoryResting  = "resting"
 	kbHistoryPaused   = "paused"
 	kbHistoryStopping = "stopping"
 	kbHistoryDone     = "done"

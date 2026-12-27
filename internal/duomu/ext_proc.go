@@ -738,9 +738,6 @@ func (r *ringLines) add(line string) {
 func (r *ringLines) snapshot() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.data) == 0 {
-		return nil
-	}
 	return append([]string(nil), r.data...)
 }
 
@@ -765,9 +762,6 @@ func (t *oomSigTracker) observe(line string) {
 func (t *oomSigTracker) snapshot() []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if len(t.list) == 0 {
-		return nil
-	}
 	return append([]string(nil), t.list...)
 }
 

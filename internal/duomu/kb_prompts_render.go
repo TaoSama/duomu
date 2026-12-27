@@ -34,13 +34,6 @@ const (
 	kbTmplMaintenance        = "maintenance.md"
 )
 
-// Retention defaults rendered into the generated directory README; the
-// values mirror the knowledge-base design limits and are locked by tests.
-const (
-	kbReadmeTextDays       = 365
-	kbReadmeAttachmentDays = 30
-)
-
 // Allowed Kind enumerations. The render boundary rejects anything else so a
 // value outside the chat/document scope can never reach a prompt verbatim.
 var (
@@ -193,8 +186,8 @@ func RenderKBTopicSummary(in KBSummaryInput) (string, error) {
 // the default retention values.
 func RenderKBReadme() (string, error) {
 	return kbRender(kbTmplReadme, KBReadmeConfig{
-		TextDays:       kbReadmeTextDays,
-		AttachmentDays: kbReadmeAttachmentDays,
+		TextDays:       kbDefaultTextDays,
+		AttachmentDays: kbDefaultAttachmentDays,
 	})
 }
 

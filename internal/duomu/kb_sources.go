@@ -249,7 +249,7 @@ func (s *Server) lookupKBSources(ctx context.Context, inputs []kbSourceLookup) (
 	var rows []kbSourceView
 	var err error
 	if s.kbRemoteSources != nil {
-		rows, err = s.kbRemoteSources.describe(ctx, inputs)
+		err = s.kbRemoteSources.post(ctx, "describe", inputs, &rows)
 	} else if s.kbSourceHost != nil {
 		rows, err = s.kbSourceHost.describeKBSourceViews(inputs)
 	} else {

@@ -304,7 +304,7 @@ func (s *Server) agyAliasProxyEnv(_ context.Context) map[string]string {
 	if snap, ok := s.aliases.get(""); ok && len(snap.rep.Aliases) > 0 {
 		aliases = snap.rep.Aliases
 	} else {
-		aliases = readStaticAgyAliases(s.home)
+		_, aliases = loadStaticShellConfig(s.home)
 	}
 	if len(aliases) == 0 {
 		return nil

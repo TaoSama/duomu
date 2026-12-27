@@ -248,21 +248,16 @@ func (s *Server) startInboxDraft(ctx context.Context, body inboxDraftRequest) (*
 	}
 	s.sup.mu.Lock()
 	t, th := s.sup.prepareTriggerLocked(inboxDraftSource, draftThreadPrefix+d.ID, "you", prompt, "", target, d.ID)
-	var commitErr error
-	if t != nil {
-		commitErr = s.sup.commitTriggerLocked(t, th, nil, nil)
-	}
+	commitErr := s.sup.commitTriggerLocked(t, th, nil, nil)
 	s.sup.mu.Unlock()
 	if commitErr != nil {
 		s.ext.completeDraft(d.ID, "", commitErr.Error())
 		return nil, http.StatusInternalServerError, commitErr
 	}
 
-	if t != nil {
-		s.ext.draftMu.Lock()
-		d.triggerID = t.ID
-		s.ext.draftMu.Unlock()
-	}
+	s.ext.draftMu.Lock()
+	d.triggerID = t.ID
+	s.ext.draftMu.Unlock()
 
 	return s.waitInboxDraft(ctx, d)
 }

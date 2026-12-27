@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -187,7 +186,6 @@ func pruneExtCrashSnapshotsLocked(dir, extID string, keepPerExt, keepTotal int) 
 		}
 		all = append(all, managedFile{name: name, extID: m[3]})
 	}
-	sort.Slice(all, func(i, j int) bool { return all[i].name < all[j].name })
 
 	removed := map[string]bool{}
 	removeFile := func(name string) {

@@ -95,21 +95,9 @@ func (s *kbRemoteSources) post(ctx context.Context, action string, in, out any) 
 	return json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(out)
 }
 
-func (s *kbRemoteSources) describe(ctx context.Context, rows []kbSourceLookup) ([]kbSourceView, error) {
-	var reply []kbSourceView
-	err := s.post(ctx, "describe", rows, &reply)
-	return reply, err
-}
-
 type kbOriginalRequest struct {
 	Ref     string `json:"ref"`
 	Locator string `json:"locator"`
-}
-
-func (s *kbRemoteSources) recover(ctx context.Context, row kbSourceView) (kbRecoveredMessage, error) {
-	var reply kbRecoveredMessage
-	err := s.post(ctx, "original", kbOriginalRequest{Ref: row.Ref, Locator: row.Locator}, &reply)
-	return reply, err
 }
 
 type kbWorkbenchPage struct {

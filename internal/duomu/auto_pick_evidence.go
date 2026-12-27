@@ -109,18 +109,10 @@ var evidencePatchRuleTokens = map[string]bool{
 
 func isEvidenceLinkLike(raw string) bool {
 	value := strings.TrimSpace(raw)
-	if value == "" {
-		return false
-	}
 	if replyLinkMarkdown.MatchString(value) {
 		return true
 	}
-	lower := strings.ToLower(value)
-	return strings.HasPrefix(lower, "http://") ||
-		strings.HasPrefix(lower, "https://") ||
-		strings.HasPrefix(lower, "ftp://") ||
-		strings.HasPrefix(lower, "file://") ||
-		strings.Contains(lower, "://")
+	return strings.Contains(strings.ToLower(value), "://")
 }
 
 func hasRawTraversalSegment(raw string) bool {

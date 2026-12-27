@@ -37,11 +37,6 @@ func currentMigrationStatus() migrationStatus {
 	return migrationStatus{}
 }
 
-func setMigrationStatus(st migrationStatus) {
-	cp := st
-	selfMigration.Store(&cp)
-}
-
 type selfMigrationOptions struct {
 	Role        string // "hub" or "node"
 	SkipService bool
@@ -50,7 +45,7 @@ type selfMigrationOptions struct {
 // runSelfMigration performs idempotent, crash-safe migration from Collie's
 // runtime layout (~/.collie, bin/collie, collie-<role> service) to Duomu's
 // layout before the daemon opens its database or extensions.
-func runSelfMigration(opts selfMigrationOptions) migrationStatus {
+func runSelfMigration(opts selfMigrationOptions) {
 	var errs []string
 	home, _ := os.UserHomeDir()
 	dataOK := true
@@ -104,14 +99,12 @@ func runSelfMigration(opts selfMigrationOptions) migrationStatus {
 		}
 	}
 
-	st := migrationStatus{
+	selfMigration.Store(&migrationStatus{
 		Migrated: dataOK && binOK && svcOK && len(errs) == 0,
 		Pending:  pending,
 		Error:    strings.Join(errs, "; "),
 		binary:   exe,
-	}
-	setMigrationStatus(st)
-	return st
+	})
 }
 
 const dataDirMigrateMarker = ".duomu-migrating"

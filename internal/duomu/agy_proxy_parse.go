@@ -106,11 +106,6 @@ func readShellProxyEnv(_ context.Context, home string) map[string]string {
 	return vars
 }
 
-func readStaticAgyAliases(home string) []LauncherAlias {
-	_, aliases := loadStaticShellConfig(home)
-	return aliases
-}
-
 type staticShellParser struct {
 	home           string
 	locals         map[string]string

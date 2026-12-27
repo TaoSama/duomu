@@ -177,7 +177,7 @@ func typedName(home string, names []string, started time.Time) (near, most strin
 				continue
 			}
 			for _, seg := range segments(words) {
-				i := commandAt(seg, func(string) {})
+				i := commandAt(seg)
 				if i < 0 || !slices.Contains(names, seg[i]) {
 					continue
 				}

@@ -21,10 +21,6 @@ const (
 	workerOOMScoreAdj     = 500
 )
 
-func guardRunCmd(ctx context.Context, name string, args ...string) ([]byte, error) {
-	return exec.CommandContext(ctx, name, args...).Output()
-}
-
 // HostResourceSample captures a point-in-time host RAM, load, and CPU core snapshot.
 // Reuses sysmon when fresh and supplements Linux PSI; works identically on cgroup v1 and v2.
 type HostResourceSample struct {
@@ -169,7 +165,7 @@ func parseDarwinMemoryLevel(raw string, memTotal uint64) (uint64, bool) {
 }
 
 func readDarwinMemoryAvailable(ctx context.Context, memTotal uint64) (uint64, bool) {
-	raw, err := guardRunCmd(ctx, "sysctl", "-n", "kern.memorystatus_level")
+	raw, err := exec.CommandContext(ctx, "sysctl", "-n", "kern.memorystatus_level").Output()
 	if err != nil {
 		return 0, false
 	}
@@ -261,7 +257,7 @@ func readHostResourcesAtRoots(goos, procRoot, fsRoot string, numCPU int, sysmon 
 	case "darwin":
 		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 		defer cancel()
-		rawTotal, err := guardRunCmd(ctx, "sysctl", "-n", "hw.memsize")
+		rawTotal, err := exec.CommandContext(ctx, "sysctl", "-n", "hw.memsize").Output()
 		if err != nil {
 			return HostResourceSample{}, false
 		}
@@ -274,7 +270,7 @@ func readHostResourcesAtRoots(goos, procRoot, fsRoot string, numCPU int, sysmon 
 			return HostResourceSample{}, false
 		}
 		s := HostResourceSample{TotalBytes: total, AvailableBytes: available}
-		if rawLoad, err := guardRunCmd(ctx, "sysctl", "-n", "vm.loadavg"); err == nil {
+		if rawLoad, err := exec.CommandContext(ctx, "sysctl", "-n", "vm.loadavg").Output(); err == nil {
 			if l1, lok := parseDarwinLoad1(string(rawLoad)); lok {
 				s.Load1, s.HasLoad = l1, true
 			}
@@ -390,7 +386,7 @@ func readProcessTreeRSSMapAt(goos, procRoot string, rootPIDs []int) map[int]uint
 	case "darwin":
 		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 		defer cancel()
-		raw, err := guardRunCmd(ctx, "ps", "-axo", "pid=,ppid=,rss=")
+		raw, err := exec.CommandContext(ctx, "ps", "-axo", "pid=,ppid=,rss=").Output()
 		if err != nil {
 			return nil
 		}

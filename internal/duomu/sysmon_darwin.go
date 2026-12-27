@@ -302,10 +302,6 @@ func (p *darwinProbe) topMem(limit int) []sysProc {
 func parseDarwinTopMem(out string, limit int) []sysProc {
 	var procs []sysProc
 	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
 		f := strings.Fields(line)
 		if len(f) < 3 {
 			continue

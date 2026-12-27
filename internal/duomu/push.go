@@ -254,11 +254,7 @@ func pushHost(endpoint string) string {
 // to push to. A pane seen for the first time is not news: it was already
 // asking before the hub started.
 func (wp *webPush) watch(list []Agent) {
-	wp.watchFor(list, wp.has())
-}
-
-func (wp *webPush) watchFor(list []Agent, notify bool) {
-	wp.watchForAnswered(list, notify, nil)
+	wp.watchForAnswered(list, wp.has(), nil)
 }
 
 func (wp *webPush) watchForAnswered(list []Agent, notify bool, answered map[string]bool) {

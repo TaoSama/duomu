@@ -25,11 +25,6 @@ type watchBatchPrefetchTarget struct {
 	excludeIDs []string
 }
 
-func (sp *Super) dueWatchBatchConvs(now time.Time) ([]string, bool, error) {
-	dueRows, _, convs, err := sp.dueWatchBatchSnapshot(context.Background(), now)
-	return convs, len(dueRows) > 0, err
-}
-
 func (sp *Super) dueWatchBatchSnapshot(ctx context.Context, now time.Time) ([]dueWatchBatchRow, []string, []string, error) {
 	if sp.db == nil {
 		return nil, nil, nil, nil

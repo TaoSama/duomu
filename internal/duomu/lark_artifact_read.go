@@ -199,9 +199,6 @@ func classifyLarkArtifactCLIError(out larkCLIEnvelope) error {
 		detail = strings.ToLower(strings.Join([]string{out.Error.Type, out.Error.Subtype, out.Error.Message}, " "))
 		structured = strings.ToLower(out.Error.Type + " " + out.Error.Subtype)
 		code = strings.Trim(strings.TrimSpace(string(out.Error.Code)), `"`)
-		if code == "null" {
-			code = ""
-		}
 		hint = strings.ToLower(out.Error.Hint)
 	}
 	spaced := strings.NewReplacer("_", " ", "-", " ").Replace(detail)

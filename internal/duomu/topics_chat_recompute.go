@@ -117,10 +117,6 @@ func invalidatePersistedTopicChatTx(tx *sql.Tx, topics []string) error {
 	return err
 }
 
-func (sp *Super) topicChatRecomputeJSONLocked() (string, error) {
-	return marshalTopicChatRecompute(sp.topicChatRecompute)
-}
-
 func marshalTopicChatRecompute(recompute map[string]bool) (string, error) {
 	if len(recompute) == 0 {
 		return "", nil
@@ -156,7 +152,7 @@ func (sp *Super) saveTopicChatAtLocked() error {
 		if err != nil {
 			return err
 		}
-		pendingJSON, err := sp.topicChatRecomputeJSONLocked()
+		pendingJSON, err := marshalTopicChatRecompute(sp.topicChatRecompute)
 		if err != nil {
 			return err
 		}
@@ -203,12 +199,8 @@ func (sp *Super) saveTopicChatAtLocked() error {
 }
 
 func (sp *Super) invalidateTopicChatAtLocked(topic string) {
-	if sp.topicChatAt != nil {
-		delete(sp.topicChatAt, topic)
-	}
-	if sp.topicChatChecked != nil {
-		delete(sp.topicChatChecked, topic)
-	}
+	delete(sp.topicChatAt, topic)
+	delete(sp.topicChatChecked, topic)
 	ensureMap(&sp.topicChatRecompute)
 	sp.topicChatRecompute[topic] = true
 	sp.topicChatDirty = true

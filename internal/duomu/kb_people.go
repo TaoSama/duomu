@@ -961,6 +961,3 @@ func (in *kbIngest) purgeNonHumanPeople() (int, error) {
 	}
 	return trashed, nil
 }
-
-// kbMarshalJSONArray encodes a non-nil string slice helper for tests or logs.
-var _ = json.Marshal

@@ -93,9 +93,6 @@ func (sp *Super) sayTopicLocked(topic, reID, text string) string {
 
 func (sp *Super) chatQuotesTopicLocked(text string) string {
 	ids := chatQuoteEntryIDs(text)
-	if len(ids) == 0 {
-		return ""
-	}
 	found := ""
 	for _, id := range ids {
 		t := sp.topicOfLocked(id)

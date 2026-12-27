@@ -98,11 +98,6 @@ func (s *listSnap) get(method string) (json.RawMessage, bool) {
 	return raw, ok
 }
 
-func (s *listSnap) getWithAt(method string) (json.RawMessage, time.Time, bool) {
-	raw, at, _, ok := s.getWithMeta(method)
-	return raw, at, ok
-}
-
 func (s *listSnap) methodSeqLocked(method string) uint64 {
 	if seq, ok := s.methodSeq[method]; ok {
 		return seq

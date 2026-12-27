@@ -642,10 +642,8 @@ func codexLookupEnv(key string, aliasEnv map[string]string) string {
 	if key == "" {
 		return ""
 	}
-	if aliasEnv != nil {
-		if v, ok := aliasEnv[key]; ok {
-			return strings.TrimSpace(v)
-		}
+	if v, ok := aliasEnv[key]; ok {
+		return strings.TrimSpace(v)
 	}
 	return strings.TrimSpace(os.Getenv(key))
 }
@@ -850,13 +848,11 @@ func (s *Server) resolveCodexDirectProvider(ctx context.Context, model, effort, 
 // merging node-level and alias-level NO_PROXY rules.
 func codexProxySelector(aliasEnv map[string]string) (func(*http.Request) (*url.URL, error), []string) {
 	pick := func(upper, lower string) string {
-		if aliasEnv != nil {
-			if v, ok := aliasEnv[upper]; ok {
-				return strings.TrimSpace(v)
-			}
-			if v, ok := aliasEnv[lower]; ok {
-				return strings.TrimSpace(v)
-			}
+		if v, ok := aliasEnv[upper]; ok {
+			return strings.TrimSpace(v)
+		}
+		if v, ok := aliasEnv[lower]; ok {
+			return strings.TrimSpace(v)
 		}
 		if v, ok := os.LookupEnv(upper); ok {
 			return strings.TrimSpace(v)

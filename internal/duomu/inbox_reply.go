@@ -117,11 +117,7 @@ func loadInboxUploadFiles(refs []inboxReplyFile) ([]sendFile, error) {
 // uploaded files/images) from the inbox UI through the extension's normal outbox
 // & idempotent ref pipeline.
 func (h *extHost) sendInboxReply(c InboxConv, text string, aiFooter bool, ri runInfo, files []sendFile, replyTo, replyMode string) (*OutboxItem, error) {
-	return h.sendInboxReplyVia(c, text, aiFooter, ri, files, replyTo, replyMode, nil)
-}
-
-func (h *extHost) sendInboxReplyVia(c InboxConv, text string, aiFooter bool, ri runInfo, files []sendFile, replyTo, replyMode string, personal *larkBotPersonalRoute) (*OutboxItem, error) {
-	return h.sendInboxReplyWithWatch(c, text, aiFooter, ri, files, replyTo, replyMode, personal, "", "")
+	return h.sendInboxReplyWithWatch(c, text, aiFooter, ri, files, replyTo, replyMode, nil, "", "")
 }
 
 // putInboxReplyOut holds an approved watch reply to its rule's quota.

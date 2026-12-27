@@ -116,7 +116,7 @@ func (s *Server) kbRecoverLine(ctx context.Context, object *kbObject, v kbSource
 	var got kbRecoveredMessage
 	var err error
 	if s.kbRemoteSources != nil {
-		got, err = s.kbRemoteSources.recover(ctx, v)
+		err = s.kbRemoteSources.post(ctx, "original", kbOriginalRequest{Ref: v.Ref, Locator: v.Locator}, &got)
 	} else {
 		host := s
 		if s.kbSourceHost != nil {
@@ -185,8 +185,6 @@ func (s *Server) readKBSourceOriginal(ctx context.Context, ref, locator string) 
 	if len(out.Items) == 0 {
 		return got, errKBSourceReply
 	}
-	if err := json.Unmarshal(out.Items[0], &got); err != nil {
-		return got, err
-	}
-	return got, nil
+	err = json.Unmarshal(out.Items[0], &got)
+	return got, err
 }

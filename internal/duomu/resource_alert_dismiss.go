@@ -35,10 +35,6 @@ func (alert resourceAlertView) dismissalID() string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(key)))
 }
 
-func (sp *Super) applyResourceAlertDismissals(alerts []resourceAlertView) {
-	sp.applyResourceAlertDismissalsCtx(context.Background(), alerts)
-}
-
 func (sp *Super) applyResourceAlertDismissalsCtx(ctx context.Context, alerts []resourceAlertView) {
 	if len(alerts) == 0 {
 		return

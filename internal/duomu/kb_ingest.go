@@ -530,10 +530,6 @@ func kbTitle(ev kbEvent) string {
 	return clip(ev.Text, 60)
 }
 
-func kbLine(ev kbEvent) string {
-	return kbLineWithFallback(ev, 0)
-}
-
 func kbLineWithFallback(ev kbEvent, fallbackUnix int64) string {
 	who := ev.Sender
 	if ev.Mine {

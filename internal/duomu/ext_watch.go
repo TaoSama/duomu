@@ -1258,9 +1258,6 @@ func timerTriggerKey(prefix, timerID string, gen int) string {
 func semanticCandidateKey(ruleID string) string { return "sem_cand:" + ruleID }
 
 func semanticFallback(sem map[string]any) (string, error) {
-	if sem == nil {
-		return "", nil
-	}
 	raw, ok := sem["fallback"]
 	if !ok || raw == nil {
 		return "", nil

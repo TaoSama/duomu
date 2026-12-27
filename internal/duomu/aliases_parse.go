@@ -68,7 +68,6 @@ const (
 type aliasPrefixOp struct {
 	kind         aliasPrefixOpKind
 	word         shWord
-	inline       bool // for env --chdir=DIR (no tilde expansion)
 	afterWrapper bool // assignment token appeared after a command wrapper (e.g. `command K=V cmd`)
 }
 
@@ -198,17 +197,12 @@ func parseLauncher(name, value string) (LauncherAlias, bool) {
 }
 
 // commandAt: where seg's command is, past assignments and wrappers; -1 if none.
-func commandAt(seg []string, setEnv func(string)) int {
+func commandAt(seg []string) int {
 	words := make([]shWord, len(seg))
 	for i, s := range seg {
 		words[i] = shWord{text: s}
 	}
-	idx, _, assigns, _, _ := commandAtWords(words)
-	if setEnv != nil {
-		for _, w := range assigns {
-			setEnv(w)
-		}
-	}
+	idx, _, _, _, _ := commandAtWords(words)
 	return idx
 }
 
@@ -334,9 +328,8 @@ func skipEnvOptsWords(seg []shWord, i int) (next int, ops []aliasPrefixOp, assig
 			i += 2
 		case strings.HasPrefix(w.text, "--chdir="):
 			ops = append(ops, aliasPrefixOp{
-				kind:   aliasPrefixEnvChdir,
-				word:   shWord{text: strings.TrimPrefix(w.text, "--chdir="), quotedLead: w.valQuotedLead, literalShell: w.literalShell},
-				inline: true,
+				kind: aliasPrefixEnvChdir,
+				word: shWord{text: strings.TrimPrefix(w.text, "--chdir="), quotedLead: w.valQuotedLead, literalShell: w.literalShell},
 			})
 			i++
 		case strings.HasPrefix(w.text, "-"): // unknown env option (-S, -u=..., etc.)

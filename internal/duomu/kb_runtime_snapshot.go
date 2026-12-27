@@ -234,11 +234,7 @@ func syncKBArchiveDirs(root string) error {
 		if err != nil || !entry.IsDir() {
 			return err
 		}
-		dir, err := os.Open(name)
-		if err != nil {
-			return err
-		}
-		return errors.Join(dir.Sync(), dir.Close())
+		return syncKBOwnerDir(name)
 	})
 }
 

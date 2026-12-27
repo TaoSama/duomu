@@ -255,12 +255,7 @@ func (sp *Super) pinAutoFingerprintLocked() uint64 {
 		if !on {
 			continue
 		}
-		var h uint64 = 14695981039346656037
-		for i := 0; i < len(k); i++ {
-			h ^= uint64(k[i])
-			h *= 1099511628211
-		}
-		fp ^= h
+		fp ^= fnv64a(k)
 	}
 	return fp
 }

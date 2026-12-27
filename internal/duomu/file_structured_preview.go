@@ -295,9 +295,6 @@ func parseCSVPreview(r io.Reader, format, title string) (*structuredPreview, err
 			sheet.Truncated = true
 		}
 	}
-	if sheet.TotalCols > sheetPreviewMaxCols {
-		sheet.Truncated = true
-	}
 	return &structuredPreview{
 		Kind:        "sheet",
 		Format:      format,

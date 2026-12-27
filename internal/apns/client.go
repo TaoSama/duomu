@@ -24,7 +24,6 @@ type DirectSender struct {
 	Client          *http.Client
 	ProdEndpoint    string
 	SandboxEndpoint string
-	NowFn           func() time.Time
 }
 
 // NewDirectSender creates a DirectSender with an HTTP/2-capable client.
@@ -91,9 +90,6 @@ func (d *DirectSender) Send(ctx context.Context, req RelayRequest) (RelayRespons
 		return RelayResponse{Status: http.StatusForbidden, Error: err.Error()}, err
 	}
 	now := time.Now()
-	if d.NowFn != nil {
-		now = d.NowFn()
-	}
 	topicSuffix, payload, err := BuildApplePayload(req, now)
 	if err != nil {
 		return RelayResponse{Status: http.StatusBadRequest, Error: err.Error()}, err

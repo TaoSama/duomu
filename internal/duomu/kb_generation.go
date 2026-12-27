@@ -311,11 +311,6 @@ func kbShortText(value string, size int) bool {
 // Each topic or project has one stable node. A separate contribution per
 // archive keeps the source and its generated text independently removable.
 // points are a topic contribution's points, nil otherwise.
-func (in *kbIngest) storeGenerated(ctx context.Context, tx *sql.Tx, source *kbObject, kind, title, body, evidence string, points []KBPoint) error {
-	_, err := in.storeGeneratedWithID(ctx, tx, source, kind, "", title, body, evidence, points)
-	return err
-}
-
 func (in *kbIngest) storeGeneratedWithID(ctx context.Context, tx *sql.Tx, source *kbObject, kind, existingID, title, body, evidence string, points []KBPoint) (string, error) {
 	stored := ""
 	if points != nil {

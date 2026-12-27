@@ -282,7 +282,6 @@ func (m *ExtManifest) readBack(cfg map[string]any) bool {
 // Connector capabilities (extensions/README.md §2).
 const (
 	capStatus       = "status"
-	capLogin        = "login"
 	capArchive      = "archive"
 	capReceive      = "receive"
 	capActions      = "actions"

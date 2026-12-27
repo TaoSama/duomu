@@ -783,8 +783,3 @@ func (r *extRun) markReadSync(ctx context.Context, chats []string, maxUnread map
 	}
 	return summary
 }
-
-// markRead tells the app; its next report shows what took.
-func (r *extRun) markRead(chats []string, maxUnread map[string]int) {
-	r.markReadSync(context.Background(), chats, maxUnread, nil, nil)
-}

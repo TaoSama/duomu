@@ -307,13 +307,8 @@ func agyTranscriptPath(convDir string) (string, fs.FileInfo, bool) {
 
 func (m *tokenMeter) walkAgy(from time.Time) {
 	ws := m.agyWorkspaceLookup(time.Now())
-	seenDirs := map[string]bool{}
 	for _, root := range agyRoots(m.home) {
 		brain := filepath.Join(root, "brain")
-		if seenDirs[brain] {
-			continue
-		}
-		seenDirs[brain] = true
 		entries, err := os.ReadDir(brain)
 		if err != nil {
 			continue
@@ -508,7 +503,6 @@ func seekStartForCutoff(fh *os.File, size int64, cutoff time.Time) int64 {
 			return 0
 		}
 		// Inspect up to 64 lines for a timestamp.
-		foundBefore := false
 		for i := 0; i < 64; i++ {
 			line, err := r.ReadBytes('\n')
 			if err != nil {
@@ -516,13 +510,10 @@ func seekStartForCutoff(fh *os.File, size int64, cutoff time.Time) int64 {
 			}
 			if ts, ok := quickLineTimestamp(line); ok {
 				if ts.Before(cutoff) {
-					foundBefore = true
+					return off
 				}
 				break
 			}
-		}
-		if foundBefore {
-			return off
 		}
 		win *= 2
 	}

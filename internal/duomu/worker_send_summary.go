@@ -108,24 +108,22 @@ func (sp *Super) routerSendFailSummaryLocked(target string, list []*Trigger, fai
 	}
 
 	windowStart := max(0, len(sp.st.Entries)-superSnapshotEntries)
-	if sp.routerSendFails.byTarget != nil {
-		if cur := sp.routerSendFails.byTarget[target]; cur != nil && cur.thread == thread && now.Sub(cur.at) <= routerSendFailSummaryWindow {
-			if existing, idx := sp.entryLocked(cur.entryID); existing != nil && !existing.Removed && idx >= windowStart {
-				nextItems := append(slices.Clone(cur.items), added...)
-				row := *existing
-				row.Text = formatRouterSendFailSummary(target, nextItems)
-				row.FailedItems = slices.Clone(nextItems)
-				if latestTracked != nil {
-					row.TriggerID = latestTracked.ID
-				}
-				if pane != "" {
-					row.PaneID = pane
-				}
-				return row.ID, nil, &row, func() {
-					cur.items = nextItems
-					cur.at = now
-					sp.st.Entries[idx] = &row
-				}
+	if cur := sp.routerSendFails.byTarget[target]; cur != nil && cur.thread == thread && now.Sub(cur.at) <= routerSendFailSummaryWindow {
+		if existing, idx := sp.entryLocked(cur.entryID); existing != nil && !existing.Removed && idx >= windowStart {
+			nextItems := append(slices.Clone(cur.items), added...)
+			row := *existing
+			row.Text = formatRouterSendFailSummary(target, nextItems)
+			row.FailedItems = slices.Clone(nextItems)
+			if latestTracked != nil {
+				row.TriggerID = latestTracked.ID
+			}
+			if pane != "" {
+				row.PaneID = pane
+			}
+			return row.ID, nil, &row, func() {
+				cur.items = nextItems
+				cur.at = now
+				sp.st.Entries[idx] = &row
 			}
 		}
 	}
@@ -155,16 +153,12 @@ func (sp *Super) routerSendFailSummaryLocked(target string, list []*Trigger, fai
 }
 
 func (sp *Super) clearRouterSendFailSummaryLocked(target string) {
-	if sp.routerSendFails.byTarget != nil {
-		delete(sp.routerSendFails.byTarget, target)
-	}
+	delete(sp.routerSendFails.byTarget, target)
 }
 
 func (sp *Super) clearRouterSendFailSummaryForLocked(target, summaryID string) {
-	if sp.routerSendFails.byTarget != nil {
-		if cur := sp.routerSendFails.byTarget[target]; cur != nil && cur.entryID == summaryID {
-			delete(sp.routerSendFails.byTarget, target)
-		}
+	if cur := sp.routerSendFails.byTarget[target]; cur != nil && cur.entryID == summaryID {
+		delete(sp.routerSendFails.byTarget, target)
 	}
 }
 
@@ -419,13 +413,11 @@ func (sp *Super) prepareSummaryRemoveItemLocked(summaryID, removedTriggerID, fal
 		if idx >= 0 {
 			sp.st.Entries[idx] = &row
 		}
-		if sp.routerSendFails.byTarget != nil {
-			if cur := sp.routerSendFails.byTarget[target]; cur != nil && cur.entryID == summaryID {
-				if len(remaining) == 0 {
-					delete(sp.routerSendFails.byTarget, target)
-				} else {
-					cur.items = slices.Clone(remaining)
-				}
+		if cur := sp.routerSendFails.byTarget[target]; cur != nil && cur.entryID == summaryID {
+			if len(remaining) == 0 {
+				delete(sp.routerSendFails.byTarget, target)
+			} else {
+				cur.items = slices.Clone(remaining)
 			}
 		}
 		sp.rememberLateSummaryLocked(summaryID, time.Now())

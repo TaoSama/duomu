@@ -52,12 +52,7 @@ func runCLI(cmd string, args []string) {
 }
 
 func cliCall(method, path string, body any) ([]byte, error) {
-	var rd io.Reader
-	if body != nil {
-		b, _ := json.Marshal(body)
-		rd = bytes.NewReader(b)
-	}
-	return cliDo(method, path, rd, -1, "application/json", 30*time.Second)
+	return cliCallTimeout(method, path, body, 30*time.Second)
 }
 
 // cliCallTimeout is cliCall with an explicit deadline. A graceful stop can

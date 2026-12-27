@@ -495,21 +495,17 @@ func planRouterSync(local, remote map[string]routerFile, base map[string]string)
 				l.Replace = rh // the legacy file matches base and was removed on the hub
 			}
 			push.take(p, l, true)
-			rh = lh
 		case p == routerTaskIndexPath && generatedTaskIndex(r.Data):
 			if lok {
 				push.take(p, l, true)
 			}
-			rh = lh
 		case base == nil, known && rh == b: // only the hub changed it
 			push.take(p, l, lok)
-			rh = lh
 		case known && lh == b: // only the node changed it
 			pull.take(p, r, rok)
 			lh = rh
 		case !rok || (lok && !l.Mod.Before(r.Mod)): // both did, or new on both: the newer (or only) copy
 			push.take(p, l, lok)
-			rh = lh
 		default:
 			pull.take(p, r, rok)
 			lh = rh

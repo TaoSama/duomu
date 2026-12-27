@@ -26,7 +26,6 @@ const (
 	// emoji instead of replying.
 	watchExecModeReaction = "reaction"
 
-	watchVerdictPending = "pending"
 	watchVerdictSkip    = "skip"
 	watchVerdictHit     = "hit"
 	watchVerdictError   = "error"

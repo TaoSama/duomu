@@ -143,10 +143,6 @@ func (ap *apnsPush) broadcastAlerts(ctx context.Context, notes []pushNote) {
 	wg.Wait()
 }
 
-func (ap *apnsPush) deliverLive(ctx context.Context, reg apnsReg, event apns.LiveEvent, state apns.LiveState, startAlert *apns.AlertData) (apns.RelayResponse, error) {
-	return ap.deliverLiveWithForce(ctx, reg, event, state, startAlert, false)
-}
-
 func (ap *apnsPush) deliverLiveWithForce(ctx context.Context, reg apnsReg, event apns.LiveEvent, state apns.LiveState, startAlert *apns.AlertData, force bool) (apns.RelayResponse, error) {
 	if !ap.enabled() {
 		return apns.RelayResponse{Status: 503, Error: "apns disabled"}, errors.New("apns disabled")
@@ -275,7 +271,6 @@ func liveDeviceSignature(s apns.LiveState, r apnsReg) string {
 type workerLiveSnap struct {
 	name      string
 	status    string
-	paneID    string
 	updatedAt time.Time
 }
 
@@ -378,7 +373,7 @@ func (sp *Super) buildAPNSLiveState(now time.Time) apns.LiveState {
 		if upd.IsZero() {
 			upd = w.CreatedAt
 		}
-		snap := workerLiveSnap{name: w.Name, status: st, paneID: w.PaneID, updatedAt: upd}
+		snap := workerLiveSnap{name: w.Name, status: st, updatedAt: upd}
 		switch st {
 		case "stalled", "offline", "error":
 			anomalyWorkers = append(anomalyWorkers, snap)
@@ -741,7 +736,7 @@ func (sp *Super) syncAPNSLiveActivity() {
 					}
 				}
 				dctx, dcancel := context.WithTimeout(ctx, apnsTimeout)
-				res, err := ap.deliverLive(dctx, p.reg, p.event, p.state, startAlert)
+				res, err := ap.deliverLiveWithForce(dctx, p.reg, p.event, p.state, startAlert, false)
 				dcancel()
 
 				doneAt := ap.now()

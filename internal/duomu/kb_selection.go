@@ -187,15 +187,7 @@ func (sel *kbSelection) EvaluateDoc(ev kbEvent) kbDecision {
 	return kbDecision{Rule: "doc:no-match"}
 }
 
-// effectiveDays resolves a rule's 0 day to the global text default, then caps
-// any attachment retention at the text lifetime.
-func (sel *kbSelection) effectiveTextDays(ruleDays int) int {
-	if ruleDays > 0 {
-		return ruleDays
-	}
-	return sel.rules.Retention.TextDays
-}
-
+// attachmentDays caps attachment retention at the text lifetime.
 func (sel *kbSelection) attachmentDays(textDays int) int {
 	att := sel.rules.Retention.AttachmentDays
 	if att > textDays {

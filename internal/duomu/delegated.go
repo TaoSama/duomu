@@ -243,9 +243,7 @@ type delegatedSignal struct {
 
 func (d *delegatedSignal) update(s *Server, scope delegatedScope) string {
 	if scope != d.scope || !time.Now().Before(d.next) {
-		if scope != d.scope {
-			d.scope, d.rev = scope, ""
-		}
+		d.scope = scope
 		list, _ := s.delegated.request(scope, s.discoverDelegated, false)
 		d.rev = list.Rev
 		d.next = time.Now().Add(time.Second)
