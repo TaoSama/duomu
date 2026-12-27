@@ -1,7 +1,6 @@
 package duomu
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -80,18 +79,10 @@ func splitRouterHelp(doc string) (string, map[string]string, error) {
 }
 
 func writeRouterHelpFiles(dir string, topics map[string]string, render func(string) string) error {
-	helpDir := filepath.Join(dir, "help")
-	for topic := range legacyHelpSections {
-		if _, ok := topics[topic]; ok {
-			continue
-		}
-		if err := os.Remove(filepath.Join(helpDir, topic+".md")); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
 	if len(topics) == 0 {
 		return nil
 	}
+	helpDir := filepath.Join(dir, "help")
 	if err := os.MkdirAll(helpDir, 0o700); err != nil {
 		return err
 	}

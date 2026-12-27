@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -376,7 +378,9 @@ func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error)
 	if err := nodeJSON(ctx, client, "GET", "/api/router/files", nil, &remote); err != nil {
 		return err
 	}
+	rs.write.Lock()
 	local, err := readRouterFiles(sp.routerDir())
+	rs.write.Unlock()
 	if err != nil {
 		return err
 	}
@@ -584,8 +588,41 @@ func routerChangesTouchTasks(c routerChanges) bool {
 }
 
 // applyRouterChanges writes and removes files inside dir, keeping their times.
+// Gemini rule files (GEMINI.md and .agents/rules/router-part<N>.md) are staged
+// and committed as one group so a mid-update failure never leaves partial rules.
 func applyRouterChanges(dir string, c routerChanges) error {
-	for p, f := range c.Put {
+	var geminiPut []string
+	var otherPut []string
+	for p := range c.Put {
+		if isRemoteGeminiRulePath(p) {
+			geminiPut = append(geminiPut, p)
+		} else {
+			otherPut = append(otherPut, p)
+		}
+	}
+	sort.Strings(geminiPut)
+	sort.Strings(otherPut)
+
+	var geminiDel []string
+	var otherDel []string
+	for _, p := range c.Del {
+		if isRemoteGeminiRulePath(p) {
+			geminiDel = append(geminiDel, p)
+		} else {
+			otherDel = append(otherDel, p)
+		}
+	}
+	sort.Strings(geminiDel)
+	sort.Strings(otherDel)
+
+	if len(geminiPut) > 0 || len(geminiDel) > 0 {
+		if err := applyGeminiRouterChanges(dir, geminiPut, geminiDel, c.Put); err != nil {
+			return err
+		}
+	}
+
+	for _, p := range otherPut {
+		f := c.Put[p]
 		full, err := routerPath(dir, p)
 		if err != nil {
 			return err
@@ -608,10 +645,126 @@ func applyRouterChanges(dir string, c routerChanges) error {
 			}
 		}
 	}
-	for _, p := range c.Del {
+	for _, p := range otherDel {
 		full, err := routerPath(dir, p)
 		if err != nil {
 			return err
+		}
+		if err := os.Remove(full); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+func applyGeminiRouterChanges(dir string, putPaths, delPaths []string, put map[string]routerFile) error {
+	type preparedRemote struct {
+		rel       string
+		full      string
+		file      routerFile
+		hadPrev   bool
+		prevBytes []byte
+		prevMod   time.Time
+		unchanged bool
+	}
+	// Put overflow parts before GEMINI.md so parts are validated and committed first.
+	ordered := make([]string, 0, len(putPaths))
+	hasMain := false
+	for _, p := range putPaths {
+		if p == "GEMINI.md" {
+			hasMain = true
+			continue
+		}
+		ordered = append(ordered, p)
+	}
+	if hasMain {
+		ordered = append(ordered, "GEMINI.md")
+	}
+
+	targets := make([]preparedRemote, 0, len(ordered))
+	for _, p := range ordered {
+		full, err := routerPath(dir, p)
+		if err != nil {
+			return err
+		}
+		requireMarker := p != "GEMINI.md"
+		exists, allowed, prev, err := inspectGeminiRouterTarget(full, requireMarker)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return fmt.Errorf("cannot sync %s: path is occupied by an unmanaged file or directory", p)
+		}
+		var prevMod time.Time
+		if exists {
+			if fi, err := os.Stat(full); err == nil {
+				prevMod = fi.ModTime()
+			}
+		}
+		f := put[p]
+		targets = append(targets, preparedRemote{
+			rel:       p,
+			full:      full,
+			file:      f,
+			hadPrev:   exists,
+			prevBytes: prev,
+			prevMod:   prevMod,
+			unchanged: exists && bytes.Equal(prev, f.Data),
+		})
+	}
+
+	var ops []stagedFileOp
+	for _, t := range targets {
+		if t.unchanged {
+			if !t.file.Mod.IsZero() {
+				if err := os.Chtimes(t.full, t.file.Mod, t.file.Mod); err != nil {
+					cleanupStagedFiles(ops)
+					return err
+				}
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(t.full), 0o700); err != nil {
+			cleanupStagedFiles(ops)
+			return err
+		}
+		staged, err := stageArchiveFile(t.full, t.file.Data, 0o600)
+		if err != nil {
+			cleanupStagedFiles(ops)
+			return err
+		}
+		if !t.file.Mod.IsZero() {
+			if err := os.Chtimes(staged, t.file.Mod, t.file.Mod); err != nil {
+				_ = os.Remove(staged)
+				cleanupStagedFiles(ops)
+				return err
+			}
+		}
+		ops = append(ops, stagedFileOp{
+			target:    t.full,
+			staged:    staged,
+			hadPrev:   t.hadPrev,
+			prevBytes: t.prevBytes,
+			prevMod:   t.prevMod,
+		})
+	}
+	if err := commitStagedFiles(ops, os.Rename); err != nil {
+		return err
+	}
+
+	for _, p := range delPaths {
+		full, err := routerPath(dir, p)
+		if err != nil {
+			return err
+		}
+		if p != "GEMINI.md" {
+			exists, managed, _, err := inspectGeminiRouterTarget(full, true)
+			if err != nil {
+				return err
+			}
+			if !exists || !managed {
+				continue
+			}
 		}
 		if err := os.Remove(full); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err

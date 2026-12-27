@@ -42,9 +42,6 @@ func TestSplitAndReadRouterHelp(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "help", "stale.md"), []byte("stale"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "help", "replies.md"), []byte("old-inlined-help"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	render := strings.NewReplacer("{{BIN}}", "/opt/collie", "{{WB}}", "").Replace
 	topics["workbench"] = "{{WB}}\n"
 	if err := writeRouterHelpFiles(dir, topics, render); err != nil {
@@ -60,9 +57,6 @@ func TestSplitAndReadRouterHelp(t *testing.T) {
 	stale, err := os.ReadFile(filepath.Join(dir, "help", "stale.md"))
 	if err != nil || string(stale) != "stale" {
 		t.Fatalf("user help file changed: %q, %v", stale, err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "help", "replies.md")); !os.IsNotExist(err) {
-		t.Fatalf("obsolete built-in help/replies.md should be removed once inlined, got err=%v", err)
 	}
 	disabled, err := os.ReadFile(filepath.Join(dir, "help", "workbench.md"))
 	if err != nil || len(disabled) != 0 {
@@ -246,5 +240,36 @@ func TestSplitRouterHelpRejectsBadMarkers(t *testing.T) {
 		if _, _, err := splitRouterHelp(doc); err == nil {
 			t.Fatalf("splitRouterHelp(%q) succeeded", doc)
 		}
+	}
+}
+
+func TestWriteRouterFilesPreservesCustomHelpMemory(t *testing.T) {
+	sp := &Super{s: &Server{}, dir: t.TempDir(), bin: "collie", st: &State{}}
+	helpDir := filepath.Join(sp.routerDir(), "help")
+	if err := os.MkdirAll(helpDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const customMemory = "# Custom memory notes\nkeep user file intact\n"
+	if err := os.WriteFile(filepath.Join(helpDir, "memory.md"), []byte(customMemory), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(helpDir, "custom.md"), []byte("custom-topic\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	gotMem, err := readRouterHelp(sp.routerDir(), "memory")
+	if err != nil || gotMem != customMemory {
+		t.Fatalf("custom help/memory.md lost or overwritten: got=%q err=%v", gotMem, err)
+	}
+	t.Chdir(sp.routerDir())
+	cliOut, err := captureCommandStdout(t, func() error { return cliHelp([]string{"memory"}) })
+	if err != nil || cliOut != customMemory {
+		t.Fatalf("cliHelp(memory) = %q, err=%v; want custom file", cliOut, err)
+	}
+	gotCustom, err := os.ReadFile(filepath.Join(helpDir, "custom.md"))
+	if err != nil || string(gotCustom) != "custom-topic\n" {
+		t.Fatalf("custom help/custom.md lost: got=%q err=%v", gotCustom, err)
 	}
 }

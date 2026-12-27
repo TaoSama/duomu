@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -86,12 +87,15 @@ func (sp *Super) ensureRouterLocked(explicit, sourceOffline bool) {
 		}
 		var readBefore routerRead // what routerReadsFresh replaced, if it ran
 		fresh := false
+		writeFailed := false
 		if err == nil {
 			if err = sp.writeRouterFiles(); err != nil {
 				log.Printf("router files: %v", err)
+				writeFailed = true
+			} else {
+				readBefore, fresh = sp.routerReadsFresh(), true
+				err = sp.syncRouter(lctx)
 			}
-			readBefore, fresh = sp.routerReadsFresh(), true
-			err = sp.syncRouter(lctx)
 		}
 		// The tick that sent us here may have listed agents while the Router's
 		// computer was still reconnecting (a hub restart, a node update): a
@@ -151,7 +155,7 @@ func (sp *Super) ensureRouterLocked(explicit, sourceOffline bool) {
 					sp.s.herdr.RememberRun(pane, actualRun[0], actualRun[1])
 				}
 			}
-		} else {
+		} else if !writeFailed {
 			err = fmt.Errorf("没能把 Duomu 的目录同步到 %s：%w", machine, err)
 		}
 		if kept {
@@ -552,13 +556,13 @@ func (sp *Super) writeRouterFilesFor(targetMachine *string) error {
 		return repl.Replace(strings.ReplaceAll(text, "{{WB}}", wbDoc))
 	}
 	doc := render(manual)
+	if err := writeGeminiRouterFiles(dir, doc); err != nil {
+		return err
+	}
 	for _, name := range []string{"ROUTER.md", "CLAUDE.md", "AGENTS.md"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(doc), 0o600); err != nil {
 			return err
 		}
-	}
-	if err := writeGeminiRouterFiles(dir, doc); err != nil {
-		return err
 	}
 	if err := writeRouterHelpFiles(dir, helpDocs, render); err != nil {
 		return err
@@ -592,36 +596,195 @@ func (sp *Super) writeRouterFilesFor(targetMachine *string) error {
 const (
 	geminiRuleMaxBytes    = 23500
 	geminiRuleFrontmatter = "---\ntrigger: always_on\n---\n"
+	geminiRuleMarker      = "<!-- duomu-generated: router-part -->\n"
+	geminiRuleHeader      = geminiRuleFrontmatter + geminiRuleMarker
 )
 
+// isGeminiRouterPart matches only canonical generated split filenames router-part<N>.md (N >= 2).
 func isGeminiRouterPart(name string) bool {
-	return strings.HasPrefix(name, "router-part") && strings.HasSuffix(name, ".md")
+	if !strings.HasPrefix(name, "router-part") || !strings.HasSuffix(name, ".md") {
+		return false
+	}
+	num := strings.TrimSuffix(strings.TrimPrefix(name, "router-part"), ".md")
+	if num == "" || num[0] == '0' {
+		return false
+	}
+	n, err := strconv.Atoi(num)
+	return err == nil && n >= 2
+}
+
+func isRemoteGeminiRulePath(rel string) bool {
+	if rel == "GEMINI.md" {
+		return true
+	}
+	if rest, ok := strings.CutPrefix(rel, ".agents/rules/"); ok && !strings.Contains(rest, "/") {
+		return isGeminiRouterPart(rest)
+	}
+	return false
+}
+
+// inspectGeminiRouterTarget reports whether path already exists, whether it is
+// safe for Duomu to overwrite/remove, and its previous bytes when existing.
+func inspectGeminiRouterTarget(path string, requireMarker bool) (exists, allowed bool, prev []byte, err error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, true, nil, nil
+		}
+		return false, false, nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return true, false, nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return true, false, nil, err
+	}
+	if requireMarker && !bytes.HasPrefix(data, []byte(geminiRuleHeader)) {
+		return true, false, data, nil
+	}
+	return true, true, data, nil
+}
+
+type stagedFileOp struct {
+	target    string
+	staged    string
+	hadPrev   bool
+	prevBytes []byte
+	prevMod   time.Time
+}
+
+func cleanupStagedFiles(ops []stagedFileOp) {
+	for _, op := range ops {
+		if op.staged != "" {
+			_ = os.Remove(op.staged)
+		}
+	}
+}
+
+func commitStagedFiles(ops []stagedFileOp, rename func(string, string) error) error {
+	var committed []stagedFileOp
+	for i, op := range ops {
+		if err := rename(op.staged, op.target); err != nil {
+			cleanupStagedFiles(ops[i:])
+			var rbErr error
+			for j := len(committed) - 1; j >= 0; j-- {
+				done := committed[j]
+				if done.hadPrev {
+					if rErr := replaceArchiveFile(done.target, done.prevBytes, 0o600); rErr != nil {
+						rbErr = errors.Join(rbErr, rErr)
+					} else if !done.prevMod.IsZero() {
+						_ = os.Chtimes(done.target, done.prevMod, done.prevMod)
+					}
+				} else if rErr := os.Remove(done.target); rErr != nil && !errors.Is(rErr, os.ErrNotExist) {
+					rbErr = errors.Join(rbErr, rErr)
+				}
+			}
+			return errors.Join(err, rbErr)
+		}
+		committed = append(committed, op)
+	}
+	return nil
 }
 
 // writeGeminiRouterFiles keeps every Antigravity rule file under agy CLI's 24 KB
-// per-file inline truncation ceiling by spilling overflow ## sections into
-// .agents/rules/router-part*.md (trigger: always_on).
+// per-file inline truncation ceiling by spilling overflow sections into
+// .agents/rules/router-part<N>.md (trigger: always_on) with ownership markers.
+// All changed files are validated and staged before publishing, and any failure
+// preserves or rolls back to the previous complete rule set.
 func writeGeminiRouterFiles(dir, doc string) error {
 	rulesDir := filepath.Join(dir, ".agents", "rules")
-	partMax := geminiRuleMaxBytes - len(geminiRuleFrontmatter)
+	partMax := geminiRuleMaxBytes - len(geminiRuleHeader)
 	chunks := splitMarkdownForRuleLimit(doc, geminiRuleMaxBytes, partMax)
-	if err := writeRouterFileIfChanged(filepath.Join(dir, "GEMINI.md"), []byte(chunks[0])); err != nil {
-		return err
+
+	type plannedFile struct {
+		path          string
+		data          []byte
+		requireMarker bool
 	}
+	planned := make([]plannedFile, 0, len(chunks))
 	keep := make(map[string]struct{}, max(0, len(chunks)-1))
+	for i, ch := range chunks[1:] {
+		name := fmt.Sprintf("router-part%d.md", i+2)
+		body := []byte(geminiRuleHeader + ch)
+		if len(body) > geminiRuleMaxBytes {
+			return fmt.Errorf("generated %s (%dB) exceeds %dB cap", name, len(body), geminiRuleMaxBytes)
+		}
+		planned = append(planned, plannedFile{
+			path:          filepath.Join(rulesDir, name),
+			data:          body,
+			requireMarker: true,
+		})
+		keep[name] = struct{}{}
+	}
+	if len(chunks[0]) > geminiRuleMaxBytes {
+		return fmt.Errorf("generated GEMINI.md (%dB) exceeds %dB cap", len(chunks[0]), geminiRuleMaxBytes)
+	}
+	planned = append(planned, plannedFile{
+		path: filepath.Join(dir, "GEMINI.md"),
+		data: []byte(chunks[0]),
+	})
+
+	// Preflight all targets before creating directories or modifying any file.
+	type preparedTarget struct {
+		plannedFile
+		hadPrev   bool
+		prevBytes []byte
+		prevMod   time.Time
+		unchanged bool
+	}
+	targets := make([]preparedTarget, 0, len(planned))
+	for _, pf := range planned {
+		exists, allowed, prev, err := inspectGeminiRouterTarget(pf.path, pf.requireMarker)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return fmt.Errorf("cannot write %s: path is occupied by an unmanaged file or directory", pf.path)
+		}
+		var prevMod time.Time
+		if exists {
+			if fi, err := os.Stat(pf.path); err == nil {
+				prevMod = fi.ModTime()
+			}
+		}
+		targets = append(targets, preparedTarget{
+			plannedFile: pf,
+			hadPrev:     exists,
+			prevBytes:   prev,
+			prevMod:     prevMod,
+			unchanged:   exists && bytes.Equal(prev, pf.data),
+		})
+	}
+
 	if len(chunks) > 1 {
 		if err := os.MkdirAll(rulesDir, 0o700); err != nil {
 			return err
 		}
-		for i, ch := range chunks[1:] {
-			name := fmt.Sprintf("router-part%d.md", i+2)
-			body := geminiRuleFrontmatter + ch
-			if err := writeRouterFileIfChanged(filepath.Join(rulesDir, name), []byte(body)); err != nil {
-				return err
-			}
-			keep[name] = struct{}{}
-		}
 	}
+
+	var ops []stagedFileOp
+	for _, t := range targets {
+		if t.unchanged {
+			continue
+		}
+		staged, err := stageArchiveFile(t.path, t.data, 0o600)
+		if err != nil {
+			cleanupStagedFiles(ops)
+			return err
+		}
+		ops = append(ops, stagedFileOp{
+			target:    t.path,
+			staged:    staged,
+			hadPrev:   t.hadPrev,
+			prevBytes: t.prevBytes,
+			prevMod:   t.prevMod,
+		})
+	}
+	if err := commitStagedFiles(ops, os.Rename); err != nil {
+		return err
+	}
+
 	entries, err := os.ReadDir(rulesDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -636,18 +799,180 @@ func writeGeminiRouterFiles(dir, doc string) error {
 		if _, ok := keep[e.Name()]; ok {
 			continue
 		}
-		if err := os.Remove(filepath.Join(rulesDir, e.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+		full := filepath.Join(rulesDir, e.Name())
+		exists, managed, _, err := inspectGeminiRouterTarget(full, true)
+		if err != nil {
+			return err
+		}
+		if !exists || !managed {
+			continue
+		}
+		if err := os.Remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}
 	return nil
 }
 
-func writeRouterFileIfChanged(path string, data []byte) error {
-	if cur, err := os.ReadFile(path); err == nil && bytes.Equal(cur, data) {
-		return nil
+type markdownFence struct {
+	char     byte
+	length   int
+	openLine string
+}
+
+func parseFenceOpen(line string) (markdownFence, bool) {
+	s := strings.TrimRight(line, "\r\n")
+	indent := 0
+	for indent < len(s) && s[indent] == ' ' && indent < 4 {
+		indent++
 	}
-	return replaceArchiveFile(path, data, 0o600)
+	if indent > 3 || indent >= len(s) {
+		return markdownFence{}, false
+	}
+	ch := s[indent]
+	if ch != '`' && ch != '~' {
+		return markdownFence{}, false
+	}
+	n := 0
+	for indent+n < len(s) && s[indent+n] == ch {
+		n++
+	}
+	if n < 3 {
+		return markdownFence{}, false
+	}
+	info := s[indent+n:]
+	if ch == '`' && strings.ContainsRune(info, '`') {
+		return markdownFence{}, false
+	}
+	open := line
+	if !strings.HasSuffix(open, "\n") {
+		open += "\n"
+	}
+	return markdownFence{char: ch, length: n, openLine: open}, true
+}
+
+func isFenceClose(line string, f markdownFence) bool {
+	s := strings.TrimRight(line, "\r\n")
+	indent := 0
+	for indent < len(s) && s[indent] == ' ' && indent < 4 {
+		indent++
+	}
+	if indent > 3 || indent >= len(s) {
+		return false
+	}
+	n := 0
+	for indent+n < len(s) && s[indent+n] == f.char {
+		n++
+	}
+	if n < f.length {
+		return false
+	}
+	return strings.Trim(s[indent+n:], " \t") == ""
+}
+
+func (f markdownFence) closeLine() string {
+	return strings.Repeat(string(f.char), f.length) + "\n"
+}
+
+type markdownBlock struct {
+	text      string
+	fence     *markdownFence
+	body      string
+	closeLine string
+	hasClose  bool
+}
+
+func splitMarkdownBlocks(text string) []markdownBlock {
+	var blocks []markdownBlock
+	var plain strings.Builder
+	var fence *markdownFence
+	var rawFence strings.Builder
+	var fenceBody strings.Builder
+
+	flushPlain := func() {
+		if plain.Len() > 0 {
+			blocks = append(blocks, markdownBlock{text: plain.String()})
+			plain.Reset()
+		}
+	}
+	for _, line := range strings.SplitAfter(text, "\n") {
+		if fence == nil {
+			if f, ok := parseFenceOpen(line); ok {
+				flushPlain()
+				fc := f
+				fence = &fc
+				rawFence.Reset()
+				fenceBody.Reset()
+				rawFence.WriteString(line)
+				continue
+			}
+			plain.WriteString(line)
+			continue
+		}
+		rawFence.WriteString(line)
+		if isFenceClose(line, *fence) {
+			blocks = append(blocks, markdownBlock{
+				text:      rawFence.String(),
+				fence:     fence,
+				body:      fenceBody.String(),
+				closeLine: line,
+				hasClose:  true,
+			})
+			fence = nil
+			continue
+		}
+		fenceBody.WriteString(line)
+	}
+	flushPlain()
+	if fence != nil {
+		blocks = append(blocks, markdownBlock{
+			text:  rawFence.String(),
+			fence: fence,
+			body:  fenceBody.String(),
+		})
+	}
+	return blocks
+}
+
+func splitOversizedFenceBlock(blk markdownBlock, firstMax, partMax int) []string {
+	f := *blk.fence
+	openLine := f.openLine
+	midClose := f.closeLine()
+	endClose := midClose
+	if blk.hasClose {
+		endClose = blk.closeLine
+	}
+	// Reserve 1 extra byte for inserting '\n' before the closing fence if a long line is cut mid-line.
+	overhead := len(openLine) + max(len(midClose), len(endClose)) + 1
+	firstBodyMax := firstMax - overhead
+	partBodyMax := partMax - overhead
+	if firstBodyMax < 4 || partBodyMax < 4 {
+		return splitTextByBytes(blk.text, firstMax, partMax)
+	}
+	bodyPieces := splitTextByBytes(blk.body, firstBodyMax, partBodyMax)
+	if len(bodyPieces) == 0 {
+		return []string{blk.text}
+	}
+	out := make([]string, 0, len(bodyPieces))
+	for i, bp := range bodyPieces {
+		var b strings.Builder
+		b.WriteString(openLine)
+		b.WriteString(bp)
+		isLast := i == len(bodyPieces)-1
+		if !isLast {
+			if !strings.HasSuffix(bp, "\n") {
+				b.WriteByte('\n')
+			}
+			b.WriteString(midClose)
+		} else if blk.hasClose {
+			if !strings.HasSuffix(bp, "\n") && bp != "" {
+				b.WriteByte('\n')
+			}
+			b.WriteString(endClose)
+		}
+		out = append(out, b.String())
+	}
+	return out
 }
 
 func splitMarkdownForRuleLimit(doc string, firstMax, partMax int) []string {
@@ -668,6 +993,14 @@ func splitMarkdownForRuleLimit(doc string, firstMax, partMax int) []string {
 			buf.Reset()
 		}
 	}
+	appendPieces := func(pieces []string) {
+		for _, piece := range pieces {
+			if buf.Len() > 0 && buf.Len()+len(piece) > curLimit() {
+				flush()
+			}
+			buf.WriteString(piece)
+		}
+	}
 	appendUnit := func(unit string) {
 		if buf.Len() > 0 && buf.Len()+len(unit) > curLimit() {
 			flush()
@@ -676,11 +1009,26 @@ func splitMarkdownForRuleLimit(doc string, firstMax, partMax int) []string {
 			buf.WriteString(unit)
 			return
 		}
-		for _, piece := range splitTextByBytes(unit, curLimit(), partMax) {
-			if buf.Len() > 0 && buf.Len()+len(piece) > curLimit() {
+		for _, blk := range splitMarkdownBlocks(unit) {
+			if buf.Len() > 0 && buf.Len()+len(blk.text) > curLimit() {
+				if blk.fence != nil && len(blk.text) > partMax {
+					overhead := len(blk.fence.openLine) + len(blk.fence.closeLine()) + 1
+					if avail := curLimit() - buf.Len(); avail >= overhead+64 {
+						appendPieces(splitOversizedFenceBlock(blk, avail, partMax))
+						continue
+					}
+				}
 				flush()
 			}
-			buf.WriteString(piece)
+			if len(blk.text) <= curLimit() {
+				buf.WriteString(blk.text)
+				continue
+			}
+			if blk.fence != nil {
+				appendPieces(splitOversizedFenceBlock(blk, curLimit(), partMax))
+				continue
+			}
+			appendPieces(splitTextByBytes(blk.text, curLimit(), partMax))
 		}
 	}
 	for _, sec := range splitMarkdownByHeading(doc, "## ") {
@@ -702,19 +1050,18 @@ func splitMarkdownForRuleLimit(doc string, firstMax, partMax int) []string {
 func splitMarkdownByHeading(text, prefix string) []string {
 	var parts []string
 	var cur strings.Builder
-	fence := ""
+	var fence *markdownFence
 	for _, line := range strings.SplitAfter(text, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
-			marker := trimmed[:3]
-			if fence == "" {
-				fence = marker
-			} else if fence == marker {
-				fence = ""
+		if fence == nil {
+			if f, ok := parseFenceOpen(line); ok {
+				fc := f
+				fence = &fc
+			} else if strings.HasPrefix(line, prefix) && cur.Len() > 0 {
+				parts = append(parts, cur.String())
+				cur.Reset()
 			}
-		} else if fence == "" && strings.HasPrefix(line, prefix) && cur.Len() > 0 {
-			parts = append(parts, cur.String())
-			cur.Reset()
+		} else if isFenceClose(line, *fence) {
+			fence = nil
 		}
 		cur.WriteString(line)
 	}

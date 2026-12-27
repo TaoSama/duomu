@@ -3,6 +3,7 @@ package duomu
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -78,11 +79,11 @@ func TestRouterDocPermissionModeAndRichReply(t *testing.T) {
 			if len(b) > geminiRuleMaxBytes {
 				t.Errorf("%s size %d exceeds strict %dB cap", name, len(b), geminiRuleMaxBytes)
 			}
-			if !strings.HasPrefix(string(b), geminiRuleFrontmatter) {
-				t.Errorf("%s missing always_on frontmatter", name)
+			if !strings.HasPrefix(string(b), geminiRuleHeader) {
+				t.Errorf("%s missing always_on frontmatter + ownership marker", name)
 			}
 			partSizes = append(partSizes, fmt.Sprintf("%s=%dB", name, len(b)))
-			gParts.WriteString(strings.TrimPrefix(string(b), geminiRuleFrontmatter))
+			gParts.WriteString(strings.TrimPrefix(string(b), geminiRuleHeader))
 		}
 		t.Logf("mode=%s ROUTER.md=%dB GEMINI.md=%dB parts=%v", tc.mode, len(fullDoc), len(gMain), partSizes)
 		gDoc := gParts.String()
@@ -269,10 +270,10 @@ func TestWriteGeminiRouterFilesSplitShrinkCleanupAndIdempotency(t *testing.T) {
 			if len(b) > geminiRuleMaxBytes {
 				t.Fatalf("%s size %d exceeds strict %d cap", name, len(b), geminiRuleMaxBytes)
 			}
-			if !strings.HasPrefix(string(b), geminiRuleFrontmatter) {
-				t.Fatalf("%s missing always_on frontmatter", name)
+			if !strings.HasPrefix(string(b), geminiRuleHeader) {
+				t.Fatalf("%s missing always_on frontmatter + ownership marker", name)
 			}
-			joined.WriteString(strings.TrimPrefix(string(b), geminiRuleFrontmatter))
+			joined.WriteString(strings.TrimPrefix(string(b), geminiRuleHeader))
 		}
 		if joined.String() != wantDoc {
 			t.Fatalf("joined len=%d != want len=%d", joined.Len(), len(wantDoc))
@@ -328,7 +329,7 @@ func TestWriteGeminiRouterFilesSplitShrinkCleanupAndIdempotency(t *testing.T) {
 func TestSplitMarkdownForRuleLimitEdgeCases(t *testing.T) {
 	t.Run("frontmatter budget strictly respected on exact boundary", func(t *testing.T) {
 		dir := t.TempDir()
-		partMax := geminiRuleMaxBytes - len(geminiRuleFrontmatter)
+		partMax := geminiRuleMaxBytes - len(geminiRuleHeader)
 		sec1 := "## First\n" + strings.Repeat("a", geminiRuleMaxBytes-len("## First\n")-1) + "\n"
 		sec2 := "## Second\n" + strings.Repeat("b", partMax-len("## Second\n")-1) + "\n"
 		doc := sec1 + sec2
@@ -373,7 +374,7 @@ func TestSplitMarkdownForRuleLimitEdgeCases(t *testing.T) {
 		hugeSub := "### Sub\n" + strings.Repeat("中文测试行\n", 2000)
 		hugeLine := "### Line\n" + strings.Repeat("汉", 9000) + "\n"
 		doc := "## Huge\n" + hugeSub + hugeLine
-		partMax := geminiRuleMaxBytes - len(geminiRuleFrontmatter)
+		partMax := geminiRuleMaxBytes - len(geminiRuleHeader)
 		chunks := splitMarkdownForRuleLimit(doc, geminiRuleMaxBytes, partMax)
 		if len(chunks) < 3 {
 			t.Fatalf("expected oversized section to split into >=3 chunks, got %d", len(chunks))
@@ -427,4 +428,311 @@ func TestWriteRouterFilesSyncsGeminiPartsToRemoteNode(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(nodeDir, ".agents", "rules", "router-part2.md")); !os.IsNotExist(err) {
 		t.Fatalf("stale remote router-part2.md should be removed after shrink, got err=%v", err)
 	}
+}
+
+func TestWriteGeminiRouterFilesPreservesCustomAndUnmanagedRuleFiles(t *testing.T) {
+	dir := t.TempDir()
+	rulesDir := filepath.Join(dir, ".agents", "rules")
+	if err := os.MkdirAll(rulesDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Custom rule files with router-part* prefixes or non-canonical numbers, plus an unmanaged numbered file.
+	keepFiles := map[string]string{
+		"router-part-personal.md": "personal rule\n",
+		"router-part0.md":         "zero rule\n",
+		"router-part1.md":         "one rule\n",
+		"router-part02.md":        "padded rule\n",
+		"router-part9.md":         "---\ntrigger: always_on\n---\nuser-authored numbered rule\n",
+	}
+	for name, content := range keepFiles {
+		if err := os.WriteFile(filepath.Join(rulesDir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Generate a short manual: must NOT remove any custom or unmanaged files.
+	const v1 = "# Short v1\nhello\n"
+	if err := writeGeminiRouterFiles(dir, v1); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range keepFiles {
+		got, err := os.ReadFile(filepath.Join(rulesDir, name))
+		if err != nil || string(got) != want {
+			t.Fatalf("%s disturbed after short write: got=%q err=%v", name, got, err)
+		}
+	}
+
+	// Place an unmanaged file at router-part2.md; spilling into part 2 must report conflict
+	// and preserve BOTH router-part2.md and the previous GEMINI.md intact.
+	const userPart2 = "---\ntrigger: always_on\n---\nmy own router-part2\n"
+	if err := os.WriteFile(filepath.Join(rulesDir, "router-part2.md"), []byte(userPart2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bigDoc := "## Sec1\n" + strings.Repeat("a", 15000) + "\n## Sec2\n" + strings.Repeat("b", 15000) + "\n"
+	if err := writeGeminiRouterFiles(dir, bigDoc); err == nil {
+		t.Fatal("expected conflict error when router-part2.md is occupied by unmanaged user file")
+	}
+	if got, err := os.ReadFile(filepath.Join(rulesDir, "router-part2.md")); err != nil || string(got) != userPart2 {
+		t.Fatalf("unmanaged router-part2.md overwritten: got=%q err=%v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "GEMINI.md")); err != nil || string(got) != v1 {
+		t.Fatalf("previous GEMINI.md clobbered on conflict: got=%q err=%v", got, err)
+	}
+}
+
+func TestWriteGeminiRouterFilesFailedPublishKeepsPreviousSetAndBlocksLaunchSync(t *testing.T) {
+	t.Run("hub blocking directory keeps previous complete set", func(t *testing.T) {
+		dir := t.TempDir()
+		const prevMain = "# Complete v1 GEMINI\n"
+		if err := writeGeminiRouterFiles(dir, prevMain); err != nil {
+			t.Fatal(err)
+		}
+		// Block router-part2.md with a directory so publishing a multi-part update fails.
+		blocker := filepath.Join(dir, ".agents", "rules", "router-part2.md")
+		if err := os.MkdirAll(blocker, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		bigDoc := "## PartA\n" + strings.Repeat("x", 15000) + "\n## PartB\n" + strings.Repeat("y", 15000) + "\n"
+		if err := writeGeminiRouterFiles(dir, bigDoc); err == nil {
+			t.Fatal("expected error when router-part2.md is blocked by a directory")
+		}
+		if got, err := os.ReadFile(filepath.Join(dir, "GEMINI.md")); err != nil || string(got) != prevMain {
+			t.Fatalf("previous GEMINI.md was replaced by partial publish: len=%d err=%v", len(got), err)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), ".duomu-archive-") {
+				t.Fatalf("stray temp file left after failed publish: %s", e.Name())
+			}
+		}
+	})
+
+	t.Run("mid-commit rename failure rolls back already renamed files", func(t *testing.T) {
+		dir := t.TempDir()
+		p1 := filepath.Join(dir, "part2.md")
+		p2 := filepath.Join(dir, "part3.md")
+		p3 := filepath.Join(dir, "GEMINI.md")
+		if err := os.WriteFile(p1, []byte("old-part2"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p3, []byte("old-main"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s1, err := stageArchiveFile(p1, []byte("new-part2"), 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s2, err := stageArchiveFile(p2, []byte("new-part3"), 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s3, err := stageArchiveFile(p3, []byte("new-main"), 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ops := []stagedFileOp{
+			{target: p1, staged: s1, hadPrev: true, prevBytes: []byte("old-part2")},
+			{target: p2, staged: s2, hadPrev: false},
+			{target: p3, staged: s3, hadPrev: true, prevBytes: []byte("old-main")},
+		}
+		calls := 0
+		err = commitStagedFiles(ops, func(oldpath, newpath string) error {
+			calls++
+			if calls == 3 {
+				return errors.New("injected rename failure")
+			}
+			return os.Rename(oldpath, newpath)
+		})
+		if err == nil {
+			t.Fatal("expected error from injected rename failure")
+		}
+		if got, err := os.ReadFile(p1); err != nil || string(got) != "old-part2" {
+			t.Fatalf("p1 not rolled back: got=%q err=%v", got, err)
+		}
+		if _, err := os.Stat(p2); !os.IsNotExist(err) {
+			t.Fatalf("newly created p2 not removed on rollback: err=%v", err)
+		}
+		if got, err := os.ReadFile(p3); err != nil || string(got) != "old-main" {
+			t.Fatalf("p3 altered despite failed rename: got=%q err=%v", got, err)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), ".duomu-archive-") {
+				t.Fatalf("stray temp file left after rollback: %s", e.Name())
+			}
+		}
+	})
+
+	t.Run("remote node apply failure preserves previous node GEMINI.md", func(t *testing.T) {
+		sp, hubDir, nodeDir := remoteRig(t)
+		const prevNodeMain = "# Complete Node v1 GEMINI\n"
+		writeTestFile(t, hubDir, "GEMINI.md", []byte(prevNodeMain))
+		if err := sp.syncRouter(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := string(readTestFile(t, nodeDir, "GEMINI.md")); got != prevNodeMain {
+			t.Fatalf("initial sync did not populate node GEMINI.md: got=%q", got)
+		}
+		// Block router-part2.md on the remote node with a directory.
+		if err := os.MkdirAll(filepath.Join(nodeDir, ".agents", "rules", "router-part2.md"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := sp.writeRouterFiles(); err != nil {
+			t.Fatal(err)
+		}
+		if err := sp.syncRouter(context.Background()); err == nil {
+			t.Fatal("expected remote sync to fail when node router-part2.md is blocked")
+		}
+		if got := string(readTestFile(t, nodeDir, "GEMINI.md")); got != prevNodeMain {
+			t.Fatalf("node GEMINI.md was partially replaced: len=%d", len(got))
+		}
+	})
+
+	t.Run("launch does not sync or start router when writeRouterFiles fails", func(t *testing.T) {
+		sp, f, hubDir, nodeDir := remoteLaunchRig(t)
+		fullState(t, sp)
+		const prevMain = "# Complete v1 GEMINI\n"
+		writeTestFile(t, hubDir, "GEMINI.md", []byte(prevMain))
+		writeTestFile(t, nodeDir, "GEMINI.md", []byte(prevMain))
+		// Block hub router-part2.md so writeRouterFiles fails during launch.
+		if err := os.MkdirAll(filepath.Join(hubDir, ".agents", "rules", "router-part2.md"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		launchRouter(t, sp)
+		if f.count("agent.start") != 0 {
+			t.Fatalf("router should not launch after writeRouterFiles failure, got %d starts", f.count("agent.start"))
+		}
+		if got := string(readTestFile(t, hubDir, "GEMINI.md")); got != prevMain {
+			t.Fatalf("hub GEMINI.md changed after failed launch write: len=%d", len(got))
+		}
+		if got := string(readTestFile(t, nodeDir, "GEMINI.md")); got != prevMain {
+			t.Fatalf("node GEMINI.md changed after failed launch write: len=%d", len(got))
+		}
+	})
+}
+
+func TestSplitMarkdownForRuleLimitFencePreservationAndContinuation(t *testing.T) {
+	t.Run("normal fenced block in oversized section moves whole instead of splitting", func(t *testing.T) {
+		plain := "## Huge\n" + strings.Repeat("plain line of normal text\n", 885) // ~23,018 B
+		fenceBody := strings.Repeat("echo 'command line example'\n", 171)        // ~4,788 B
+		fenced := "~~~sh\n" + fenceBody + "~~~\n"
+		tail := "trailing paragraph after fence\n"
+		doc := plain + fenced + tail
+
+		partMax := geminiRuleMaxBytes - len(geminiRuleHeader)
+		chunks := splitMarkdownForRuleLimit(doc, geminiRuleMaxBytes, partMax)
+		if len(chunks) != 2 {
+			t.Fatalf("expected 2 chunks, got %d", len(chunks))
+		}
+		if len(chunks[0]) > geminiRuleMaxBytes || len(chunks[1]) > partMax {
+			t.Fatalf("chunk sizes exceed cap: chunk0=%d chunk1=%d", len(chunks[0]), len(chunks[1]))
+		}
+		if strings.Contains(chunks[0], "~~~sh") {
+			t.Fatalf("fenced block was split into chunk 0 instead of moving whole to chunk 1")
+		}
+		if !strings.Contains(chunks[1], fenced) {
+			t.Fatalf("fenced block not preserved whole in chunk 1")
+		}
+		if strings.Join(chunks, "") != doc {
+			t.Fatal("round-trip mismatch")
+		}
+	})
+
+	t.Run("closing fence requires matching length and trailing whitespace only", func(t *testing.T) {
+		fenced := "````md\n```\n````not-a-close\n## InsideFence\nbody\n````   \n"
+		doc := "## Intro\n" + strings.Repeat("x", 120) + "\n## Sec\n" + fenced + "## Tail\nend\n"
+		chunks := splitMarkdownForRuleLimit(doc, 160, 140)
+		found := false
+		for _, ch := range chunks {
+			if strings.Contains(ch, fenced) {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("4-backtick fence was falsely closed or split: %q", chunks)
+		}
+		if strings.Join(chunks, "") != doc {
+			t.Fatal("round-trip mismatch")
+		}
+	})
+
+	t.Run("single oversized fenced block splits cleanly with valid open and close fences under cap", func(t *testing.T) {
+		dir := t.TempDir()
+		var body strings.Builder
+		for i := 0; i < 900; i++ {
+			fmt.Fprintf(&body, "echo 'oversized fenced line %04d padding text'\n", i)
+		}
+		doc := "## HugeFence\n~~~sh\n" + body.String() + "~~~\n"
+		if err := writeGeminiRouterFiles(dir, doc); err != nil {
+			t.Fatal(err)
+		}
+		mainBytes, err := os.ReadFile(filepath.Join(dir, "GEMINI.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(mainBytes) > geminiRuleMaxBytes {
+			t.Fatalf("GEMINI.md size %d exceeds %d", len(mainBytes), geminiRuleMaxBytes)
+		}
+		rulesDir := filepath.Join(dir, ".agents", "rules")
+		entries, err := os.ReadDir(rulesDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var partNames []string
+		for _, e := range entries {
+			if isGeminiRouterPart(e.Name()) {
+				partNames = append(partNames, e.Name())
+			}
+		}
+		sort.Strings(partNames)
+		if len(partNames) == 0 {
+			t.Fatal("expected oversized fence to spill into router-part*.md")
+		}
+		allChunks := []string{string(mainBytes)}
+		for _, name := range partNames {
+			b, err := os.ReadFile(filepath.Join(rulesDir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(b) > geminiRuleMaxBytes {
+				t.Fatalf("%s size %d exceeds strict %d cap", name, len(b), geminiRuleMaxBytes)
+			}
+			if !strings.HasPrefix(string(b), geminiRuleHeader) {
+				t.Fatalf("%s missing header", name)
+			}
+			allChunks = append(allChunks, strings.TrimPrefix(string(b), geminiRuleHeader))
+		}
+		// Every continuation chunk containing the fence must have balanced open/close fences
+		// and together reconstruct the exact inner code body.
+		var recovered strings.Builder
+		for i, ch := range allChunks {
+			blocks := splitMarkdownBlocks(ch)
+			fenceCount := 0
+			for _, blk := range blocks {
+				if blk.fence != nil {
+					fenceCount++
+					if !blk.hasClose {
+						t.Fatalf("chunk[%d] has unclosed fenced code block:\n%s", i, ch)
+					}
+					if blk.fence.openLine != "~~~sh\n" {
+						t.Fatalf("chunk[%d] fence open = %q, want ~~~sh\\n", i, blk.fence.openLine)
+					}
+					recovered.WriteString(blk.body)
+				}
+			}
+			if fenceCount != 1 {
+				t.Fatalf("chunk[%d] fenceCount = %d, want 1", i, fenceCount)
+			}
+		}
+		if recovered.String() != body.String() {
+			t.Fatalf("recovered fence body len=%d != original len=%d", recovered.Len(), body.Len())
+		}
+	})
 }
