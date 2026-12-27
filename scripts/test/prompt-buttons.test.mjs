@@ -400,3 +400,78 @@ test("displayFields preserves saved user parameter edits in English and across z
   assert.equal(m.fieldsOf("plan")[1].default, "No breaking changes");
   assert.equal(m.fieldsOf("pb_multi_1")[0].default, "Japanese");
 });
+
+test("prompt-buttons undo success toast evaluates copy in the active language after locale switch", async () => {
+  const src = read("web/app-prompt-buttons.js");
+  const startDock = src.indexOf("  const DOCK_ORDER =");
+  const endDock = src.indexOf("  // Direct drag-and-drop re-docking");
+  const startCtx = src.indexOf('  ctxMenu.addEventListener("click", async (event) => {');
+  const endCtx = src.indexOf("  // ───────────────────────────── Monotonic revision config store");
+  assert.ok(startDock >= 0 && endDock > startDock, "missing dock/undo helpers");
+  assert.ok(startCtx >= 0 && endCtx > startCtx, "missing ctxMenu click handler");
+
+  let isEn = false;
+  const win = { DuomuI18n: { isEn: () => isEn } };
+  runInNewContext(read("web/prompt-buttons-presets.js"), { window: win });
+  runInNewContext(read("web/prompt-buttons.js"), { window: win });
+  const m = win.duomuPromptButtons;
+  m.applyConfig({
+    revision: 1,
+    items: m.DEFAULT_PRESETS.map((p) => (p.id === "plan" ? { ...p, mounts: { ...(p.mounts || {}), dock: "left" } } : p)),
+  });
+
+  const toasts = [];
+  let ctxClick = null;
+  let onPostHook = null;
+  const ctx = {
+    window: win,
+    model: m,
+    ctxTargetId: "plan",
+    tx: (zh, en) => (isEn ? en : zh),
+    esc: (s) => String(s ?? ""),
+    location: { hash: "" },
+    setTimeout,
+    ctxMenu: {
+      hidden: false,
+      addEventListener(type, fn) {
+        if (type === "click") ctxClick = fn;
+      },
+    },
+    shared: {
+      ico: () => "",
+      toast(msg, tone = "", opts) {
+        toasts.push({ msg, tone, opts });
+      },
+    },
+    async postPromptButtons(payload) {
+      if (onPostHook) await onPostHook(payload);
+    },
+  };
+  runInNewContext(
+    `${src.slice(startDock, endDock)}\n${src.slice(startCtx, endCtx)}\nObject.assign(this, { moveButtonDock, toastWithUndo });`,
+    ctx,
+  );
+
+  // 1. Move dock in ZH, switch locale to EN before clicking Undo -> undo toast must be full EN.
+  await ctx.moveButtonDock("plan", "right");
+  assert.equal(toasts.at(-1).msg, "已将「拆方案」移到输入右侧");
+  isEn = true;
+  await toasts.at(-1).opts.action.onClick();
+  assert.equal(toasts.at(-1).msg, 'Restored "Break down a plan" to Left of input');
+
+  // 2. Pause button in EN, switch locale to ZH while undo request is in flight -> undo toast must be full ZH.
+  ctx.ctxTargetId = "plan";
+  await ctxClick({
+    target: {
+      closest(sel) {
+        return sel === "[data-pb-ctx]" ? { dataset: { pbCtx: "pause" } } : null;
+      },
+    },
+  });
+  assert.equal(toasts.at(-1).msg, 'Paused "Break down a plan"');
+  onPostHook = async (payload) => {
+    if (payload.action === "toggle" && payload.enabled === true) isEn = false;
+  };
+  await toasts.at(-1).opts.action.onClick();
+  assert.equal(toasts.at(-1).msg, "已恢复「拆方案」");
+});

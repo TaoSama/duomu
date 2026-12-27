@@ -305,7 +305,7 @@ duomuApp.register(function* (shared) {
         label: tx("撤销", "Undo"),
         onClick: async () => {
           try {
-            if (await onUndo() !== false) shared.toast(undoMsg);
+            if (await onUndo() !== false) shared.toast(typeof undoMsg === "function" ? undoMsg() : undoMsg);
           } catch (err) {
             shared.toast(err.message, "attn");
           }
@@ -332,7 +332,11 @@ duomuApp.register(function* (shared) {
       await postPromptButtons({ action: "save", item: next });
       toastWithUndo(
         tx(`已将「${name}」移到${labels[targetDock]}`, `Moved "${name}" to ${labels[targetDock]}`),
-        tx(`已还原「${name}」到${labels[prevDock]}`, `Restored "${name}" to ${labels[prevDock]}`),
+        () => {
+          const curName = model.item(id) ? model.label(id) : name;
+          const prevLabel = dockLabels()[prevDock];
+          return tx(`已还原「${curName}」到${prevLabel}`, `Restored "${curName}" to ${prevLabel}`);
+        },
         async () => {
           const cur = model.item(id);
           if (!cur) return false;
@@ -538,7 +542,10 @@ duomuApp.register(function* (shared) {
         await postPromptButtons({ action: "toggle", id, enabled: false });
         toastWithUndo(
           tx(`已暂停「${name}」`, `Paused "${name}"`),
-          tx(`已恢复「${name}」`, `Restored "${name}"`),
+          () => {
+            const curName = model.item(id) ? model.label(id) : name;
+            return tx(`已恢复「${curName}」`, `Restored "${curName}"`);
+          },
           () => postPromptButtons({ action: "toggle", id, enabled: true }),
         );
       } catch (err) {
