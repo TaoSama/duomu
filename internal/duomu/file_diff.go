@@ -1595,6 +1595,7 @@ func fileDiffGitEnv() []string {
 		case k == "GIT_OBJECT_DIRECTORY",
 			k == "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 			k == "GIT_REPLACE_REFS",
+			k == "GIT_NO_REPLACE_OBJECTS",
 			k == "GIT_EXTERNAL_DIFF",
 			k == "GIT_DIFF_OPTS",
 			k == "GIT_ASKPASS",
@@ -1621,6 +1622,7 @@ func fileDiffGitEnv() []string {
 	return append(env,
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_NO_LAZY_FETCH=1",
+		"GIT_NO_REPLACE_OBJECTS=1",
 		"GIT_ALLOW_PROTOCOL=",
 		"GIT_PAGER=cat",
 	)
@@ -1637,13 +1639,14 @@ func fileDiffGitWithStdin(ctx context.Context, dir string, stdin io.Reader, limi
 
 func fileDiffGitWithStdinStderr(ctx context.Context, dir string, stdin io.Reader, limit, stderrLimit int, args ...string) ([]byte, []byte, bool, int, error) {
 	capInfo := fileDiffCachedGitCap()
-	prefix := make([]string, 0, 11)
+	prefix := make([]string, 0, 12)
 	if capInfo.noLazyFetchFlag {
 		prefix = append(prefix, "--no-lazy-fetch")
 	}
 	prefix = append(prefix,
 		"--no-optional-locks",
 		"--no-pager",
+		"--no-replace-objects",
 		"-c", "core.fsmonitor=false",
 		"-c", "core.quotepath=false",
 		"-c", "core.hooksPath="+os.DevNull,

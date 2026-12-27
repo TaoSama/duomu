@@ -1720,4 +1720,55 @@ func TestFileDiffHeadTreePinnedImmutableOID(t *testing.T) {
 	if resB.Status != "clean" || resB.Base != "HEAD" || resB.RelPath != "submod/file.txt" {
 		t.Fatalf("HEAD moved B->A after resolve = %+v, want clean (pinned to B)", resB)
 	}
+
+	// Case 3: Concurrent git replace on Commit A -> Commit B between target
+	// ls-tree and ancestor ls-tree must not produce a torn read (modified /dev/null).
+	runDiffTestGit(t, repo, "update-ref", "HEAD", commitA)
+	replacedCommit := false
+	fileDiffGitCapMu.Lock()
+	fileDiffHeadTreeHook = func(_ context.Context, qTarget string) {
+		if qTarget == "submod" && !replacedCommit {
+			replacedCommit = true
+			runDiffTestGit(t, repo, "replace", commitA, commitB)
+		}
+	}
+	fileDiffGitCapMu.Unlock()
+
+	resReplaceCommit := callFileDiff(t, s, target)
+	if !replacedCommit {
+		t.Fatal("expected head-tree hook to install git replace between target and ancestor ls-tree")
+	}
+	if resReplaceCommit.Status != "not_repo" {
+		t.Fatalf("concurrent git replace commit A->B = %+v, want not_repo", resReplaceCommit)
+	}
+	fileDiffGitCapMu.Lock()
+	fileDiffHeadTreeHook = nil
+	fileDiffGitCapMu.Unlock()
+	if steadyReplace := callFileDiff(t, s, target); steadyReplace.Status != "not_repo" {
+		t.Fatalf("steady git replace commit A->B = %+v, want not_repo", steadyReplace)
+	}
+	runDiffTestGit(t, repo, "replace", "-d", commitA)
+
+	// Case 4: Concurrent git replace on blob OID before cat-file must not
+	// alter the immutable blob read for Commit B.
+	runDiffTestGit(t, repo, "update-ref", "HEAD", commitB)
+	blobB := runDiffTestGit(t, repo, "rev-parse", commitB+":submod/file.txt")
+	otherBlob := runDiffTestGit(t, repo, "rev-parse", commitB+":README.md")
+	replacedBlob := false
+	fileDiffGitCapMu.Lock()
+	fileDiffHeadTreeHook = func(_ context.Context, qTarget string) {
+		if qTarget == "submod/file.txt" && !replacedBlob {
+			replacedBlob = true
+			runDiffTestGit(t, repo, "replace", blobB, otherBlob)
+		}
+	}
+	fileDiffGitCapMu.Unlock()
+
+	resReplaceBlob := callFileDiff(t, s, target)
+	if !replacedBlob {
+		t.Fatal("expected head-tree hook to install blob git replace before cat-file")
+	}
+	if resReplaceBlob.Status != "clean" || resReplaceBlob.Base != "HEAD" || resReplaceBlob.RelPath != "submod/file.txt" {
+		t.Fatalf("concurrent git replace on blob OID = %+v, want clean", resReplaceBlob)
+	}
 }
