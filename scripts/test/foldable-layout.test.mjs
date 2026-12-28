@@ -36,8 +36,8 @@ async function openDemo(context, { width, right = 0, savedSide, withRun = false 
       const pinnedIds`);
   assert.notEqual(fixture, demo);
   if (savedSide) await context.addInitScript(({ side, origin }) => {
-    if (window === window.top && location.origin === origin && localStorage.getItem("collie.sideW") === null) {
-      localStorage.setItem("collie.sideW", side);
+    if (window === window.top && location.origin === origin && localStorage.getItem("duomu.sideW") === null) {
+      localStorage.setItem("duomu.sideW", side);
     }
   }, { side: String(savedSide), origin });
   await context.route("**/*", async (route) => {
@@ -156,8 +156,8 @@ test("Restoring the desktop sidebar leaves room for chat and open panels", { ski
       assert.deepEqual(expanded, { side, chat: width - side - file - run, file, run, overflow: 0 });
       assert.ok(expanded.chat >= 420);
       assert.equal(await toggle.getAttribute("aria-expanded"), "true");
-      if (scenario.savedSide) assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("collie.sideW"))), scenario.savedSide);
-      if (drag) assert.equal(await page.evaluate((key) => JSON.parse(localStorage.getItem("collie." + key)), drag + "W"), 980);
+      if (scenario.savedSide) assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("duomu.sideW"))), scenario.savedSide);
+      if (drag) assert.equal(await page.evaluate((key) => JSON.parse(localStorage.getItem("duomu." + key)), drag + "W"), 980);
       if (both && !run) await page.waitForFunction(() => !history.state.run && history.state.file);
       await saveScreenshot(page, "restored-" + scenario.name);
     });
@@ -222,7 +222,7 @@ test("Duomu chat adapts to phone, fold-out, tablet, and desktop windows", { skip
         await page.mouse.down();
         await page.mouse.move(grip.x + 32, grip.y + 320, { steps: 4 });
         await page.mouse.up();
-        assert.ok(await page.evaluate(() => JSON.parse(localStorage.getItem("collie.sideW")) > 313));
+        assert.ok(await page.evaluate(() => JSON.parse(localStorage.getItem("duomu.sideW")) > 313));
       }
       if (!touch) {
         const aside = page.locator(".side");
@@ -240,7 +240,7 @@ test("Duomu chat adapts to phone, fold-out, tablet, and desktop windows", { skip
         await toggle.waitFor();
         assert.equal(await toggle.getAttribute("aria-expanded"), "false");
         assert.equal(await aside.isVisible(), false);
-        await page.getByRole("button", { name: "展开会话列表" }).press("Enter");
+        await toggle.press("Enter");
         await aside.waitFor();
         await page.waitForFunction((w) => document.querySelector(".side").offsetWidth === w, savedWidth);
         assert.equal(await toggle.getAttribute("aria-expanded"), "true");
@@ -420,8 +420,9 @@ test("Phone search stays capsule, aligned and fluid through fold transitions", {
       const box = selector => document.querySelector(selector).getBoundingClientRect();
       const app = document.querySelector("#app");
       const side = box(".side"), search = box(".side-search-field"), batch = box("#side-batch-read");
-      const nav = box("#nav-duomu"), navIcon = box("#nav-duomu .nav-ico");
+      const nav = box("#nav-duomu .nav-right"), navIcon = box("#nav-duomu .nav-ico");
       return {
+        drawer: document.body.classList.contains("mob-drawer-open"),
         width: innerWidth, height: innerHeight, sideWidth: side.width, appScrollWidth: app.scrollWidth,
         searchRight: search.right, batchRight: batch.right, searchHeight: search.height,
         radius: parseFloat(getComputedStyle(document.querySelector(".side-search-field")).borderTopLeftRadius),
@@ -430,7 +431,8 @@ test("Phone search stays capsule, aligned and fluid through fold transitions", {
       };
     });
     const issues = [];
-    if (Math.abs(sample.sideWidth - width) > 1) issues.push("sidebar-track-not-fluid");
+    const expectedWidth = sample.drawer ? Math.min(width * .86, 312) : width;
+    if (Math.abs(sample.sideWidth - expectedWidth) > 1) issues.push("sidebar-track-not-fluid");
     if (sample.appScrollWidth > width + 1) issues.push("app-content-clipped");
     if (sample.searchRight > width + 1 || sample.batchRight > width + 1) issues.push("search-row-outside-viewport");
     if (sample.radius + 1 < sample.searchHeight / 2) issues.push("search-not-capsule");

@@ -259,6 +259,7 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
       await openDrawer(page);
       await back(page);
       await page.locator("#quickview-dialog").waitFor({ state: "hidden" });
+      await page.locator("#side-search-clear").click();
       await page.locator("#side-search-input").fill("shop-api");
       await page.locator("#super-search-btn").click();
       await page.locator("#super-search-input").fill("发布");

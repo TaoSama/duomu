@@ -34,7 +34,7 @@ test("delivery events wrap inside the main conversation on mobile", { skip: !end
   const browser = await chromium.connectOverCDP(endpoint, { noDefaults: true });
   t.after(() => browser.close());
 
-  const index = await readFile(new URL("../../web/index.html", import.meta.url), "utf8");
+  const index = await readFile(new URL("../../docs/demo/index.html", import.meta.url), "utf8");
   const demo = await readFile(new URL("../demo/demo.js", import.meta.url), "utf8");
   const fixture = demo.replace("  const pinnedIds", `  entries.splice(0, entries.length, ...${JSON.stringify(entries)});\n  const pinnedIds`);
   assert.notEqual(fixture, demo);
@@ -47,11 +47,7 @@ test("delivery events wrap inside the main conversation on mobile", { skip: !end
         const url = new URL(route.request().url());
         if (url.origin !== origin) return route.abort();
         const path = url.pathname.slice(1);
-        if (!path) {
-          return route.fulfill({ contentType: assetTypes.html, body: index.replace(
-            '<script src="/vendor/xterm.js">', '<script src="/demo.js"></script><script src="/vendor/xterm.js">',
-          ) });
-        }
+        if (!path) return route.fulfill({ contentType: assetTypes.html, body: index });
         if (path === "demo.js") return route.fulfill({ contentType: assetTypes.js, body: fixture });
         if (path === "img/hero-dark.webp") {
           const body = await readFile(new URL("../../docs/" + path, import.meta.url));
@@ -60,7 +56,7 @@ test("delivery events wrap inside the main conversation on mobile", { skip: !end
         const contentType = assetTypes[path.split(".").pop()];
         if (!contentType || !/^[-\w./]+$/.test(path) || path.includes("..")) return route.fulfill({ status: 404 });
         try {
-          const body = await readFile(new URL("../../web/" + path, import.meta.url));
+          const body = await readFile(new URL("../../docs/demo/" + path, import.meta.url));
           return route.fulfill({ contentType, body });
         } catch (error) {
           if (error.code !== "ENOENT") throw error;

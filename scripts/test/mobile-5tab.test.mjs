@@ -250,3 +250,19 @@ test("timersVersionChanged refreshes More counts when on #/more and ensureMoreCo
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(fetchCalls, 5, "explicit re-entry retries after transient error");
 });
+
+test("mobile inbox badge distinguishes mentions from ordinary unread conversations", () => {
+  const source = mobile5TabSrc.slice(mobile5TabSrc.indexOf("  function inboxBadge("),
+    mobile5TabSrc.indexOf("  function pendingAttentionCount("));
+  const shared = { autoData: {} };
+  const badge = vm.runInNewContext(source + "\n inboxBadge", { shared });
+  assert.deepEqual({ ...badge() }, { total: 0, mentioned: false });
+  const convs = [{ unread: 3 }, { unread: 1, muted: true, at_me: true },
+    { unread: 1, hidden: true, at_me: true }, { unread: 0, at_me: true }];
+  shared.autoData.inbox = { convs };
+  assert.deepEqual({ ...badge() }, { total: 1, mentioned: false });
+  convs.push({ unread: 2, at_me: true });
+  assert.deepEqual({ ...badge() }, { total: 2, mentioned: true });
+  shared.inboxList = { present: () => ({ convs: convs.slice(0, 1) }) };
+  assert.deepEqual({ ...badge() }, { total: 1, mentioned: false });
+});

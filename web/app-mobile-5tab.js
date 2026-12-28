@@ -45,7 +45,7 @@ duomuApp.register(function* (shared) {
   const TAB_DEFS = [
     { id: "today", icon: "sun", key: "mob.tabToday", zh: "今日" },
     { id: "tasks", icon: "list-checks", key: "mob.tabTasks", zh: "任务" },
-    { id: "chat", icon: "message-circle", key: "mob.tabChat", zh: "对话" },
+    { id: "chat", icon: null, key: "mob.tabChat", zh: "对话" },
     { id: "inbox", icon: "inbox", key: "mob.tabInbox", zh: "收件箱" },
     { id: "more", icon: "ellipsis", key: "mob.tabMore", zh: "更多" },
   ];
@@ -58,9 +58,20 @@ duomuApp.register(function* (shared) {
     tabbar.setAttribute("aria-label", t("mob.navLabel", "主导航"));
     tabbar.innerHTML = TAB_DEFS.map((tab) => `
       <a class="mob-tab" href="#/collie" data-mob-tab="${tab.id}">
-        <span class="mob-tab-ico">${shared.ico(tab.icon)}<span class="mob-tab-badge" id="mob-badge-${tab.id}" hidden></span></span>
+        <span class="mob-tab-ico">${tab.icon ? shared.ico(tab.icon) : ""}<span class="mob-tab-badge" id="mob-badge-${tab.id}" hidden></span></span>
         <span class="mob-tab-lbl">${esc(t(tab.key, tab.zh))}</span>
       </a>`).join("");
+    // Reuse the inline brand artwork so theme changes need no image reload.
+    const mark = document.querySelector("#boot-logo svg");
+    for (const host of [
+      tabbar.querySelector('[data-mob-tab="chat"] .mob-tab-ico'),
+      document.querySelector("#v-duomu .d-name"),
+      document.querySelector("#v-more .d-title"),
+    ]) {
+      const logo = mark.cloneNode(true);
+      logo.classList.add("mob-logo");
+      host.prepend(logo);
+    }
     app.append(tabbar);
   }
 
@@ -325,15 +336,23 @@ duomuApp.register(function* (shared) {
     el.textContent = count > 99 ? "99+" : String(count);
   }
 
-  function unreadInboxCount() {
+  function inboxBadge() {
     const raw = shared.autoData?.inbox;
-    if (!raw?.convs) return 0;
+    if (!raw?.convs) return { total: 0, mentioned: false };
     const presented = shared.inboxList?.present ? shared.inboxList.present(raw) : raw;
     let total = 0;
+    let mentioned = false;
     for (const c of presented.convs || []) {
-      if (c.unread > 0 && !c.muted && !c.hidden) total++;
+      if (c.unread > 0 && !c.muted && !c.hidden) {
+        total++;
+        if (c.at_me) mentioned = true;
+      }
     }
-    return total;
+    return { total, mentioned };
+  }
+
+  function unreadInboxCount() {
+    return inboxBadge().total;
   }
 
   function pendingAttentionCount() {
@@ -354,7 +373,8 @@ duomuApp.register(function* (shared) {
     else if (chatBusy) setBadge("chat", 1, { dot: true, info: true });
     else setBadge("chat", 0);
 
-    setBadge("inbox", unreadInboxCount());
+    const { total, mentioned } = inboxBadge();
+    setBadge("inbox", total, { info: !mentioned });
 
     const updateNote = (0, shared.$)("#update-note");
     const hasUpdate = !!updateNote && !updateNote.hidden;
