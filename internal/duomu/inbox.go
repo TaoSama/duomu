@@ -44,6 +44,7 @@ type incomingMsg struct {
 	Folded                    *bool    // folded away in the chat app's list (nil: not known)
 	TopicGroup                *bool    // group chat uses topic/thread mode (nil: not known)
 	Tags                      []string // what the chat is besides its kind (nil: not known)
+	ChatLink                  string   // whitelisted project/issue link from group description
 	AtMe                      bool     // someone else @-mentioned you, or everyone
 	Avatar                    string   // the chat's picture ("" not known)
 	SenderAvatar              string   // the sender's picture ("" not known), separate from the chat picture
@@ -203,7 +204,7 @@ func (h *extHost) received(ctx context.Context, r *extRun, m extproto.Message) e
 			mediaRefs = append(mediaRefs, ref)
 		}
 	}
-	in := incomingMsg{Chat: m.ChatID, ChatName: m.Chat, ChatKind: m.ChatKind, Muted: m.Muted, Folded: m.Folded, TopicGroup: m.TopicGroup, Tags: m.ChatTags, AtMe: m.AtMe, Avatar: m.ChatAvatar, SenderAvatar: m.SenderAvatar, ID: m.ID, Sender: m.Sender,
+	in := incomingMsg{Chat: m.ChatID, ChatName: m.Chat, ChatKind: m.ChatKind, Muted: m.Muted, Folded: m.Folded, TopicGroup: m.TopicGroup, Tags: m.ChatTags, ChatLink: sanitizeChatLink(m.ChatLink), AtMe: m.AtMe, Avatar: m.ChatAvatar, SenderAvatar: m.SenderAvatar, ID: m.ID, Sender: m.Sender,
 		SenderName: m.SenderName, Owner: m.Owner != nil && *m.Owner, Mention: m.Mention, Mentions: m.Mentions, Topic: m.Thread, RootID: m.RootID, LarkMessage: m.LarkMessage, Text: m.Text, Quote: m.Quote, Context: m.Context, ContextHasMore: m.ContextHasMore, ContextUnavailable: m.ContextUnavailable, At: at, Live: true, Updated: m.Updated,
 		BindingEpoch: bindingEpoch, Addressed: m.Addressed, OtherMention: m.OtherMention, HumanSender: m.HumanSender,
 		Unsupported: m.Unsupported, Preview: m.Preview, View: m.View, MediaRefs: mediaRefs, rawImages: m.Images, rawFiles: m.Files}
@@ -366,6 +367,11 @@ func inboxConversation(m *ExtManifest, in incomingMsg, previous *InboxConv) Inbo
 	}
 	if in.Tags != nil {
 		c.Tags = in.Tags
+	}
+	if c.Kind == chatGroup {
+		if link := sanitizeChatLink(in.ChatLink); link != "" {
+			c.ChatLink = link
+		}
 	}
 	if in.Avatar != "" {
 		c.Avatar = in.Avatar

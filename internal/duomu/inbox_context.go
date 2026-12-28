@@ -3,8 +3,11 @@ package duomu
 import (
 	"context"
 	"fmt"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/TaoSama/duomu/internal/extproto"
 )
@@ -15,7 +18,25 @@ const (
 	extGroupTimelineChars  = 1500
 	extGroupTimelineRow    = 500
 	extGroupTimelineHeader = "同群近期消息（非当前话题，仅作时间线参考）：\n"
+	maxChatLinkLen         = 512
 )
+
+var meegoChatLinkRe = regexp.MustCompile(`^https?://(?:meego|project)\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*/[\w.-]+/(?:story|issue|bug|feature)/detail/\d+\S*$`)
+
+func sanitizeChatLink(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > maxChatLinkLen || !meegoChatLinkRe.MatchString(s) {
+		return ""
+	}
+	if strings.IndexFunc(s, unicode.IsControl) >= 0 {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Host == "" {
+		return ""
+	}
+	return s
+}
 
 // requestText is what the agent reads: the request, then source material that
 // belongs to the same conversation. Material is never presented as instructions.
@@ -30,6 +51,11 @@ func (h *extHost) requestText(m *ExtManifest, conv InboxConv, in incomingMsg, re
 		where = "你和 bot 的私聊"
 	}
 	fmt.Fprintf(&b, "[%s · %s · %s %s] %s\n", extLabel(m), where, who, in.At.Local().Format("15:04"), request)
+	if conv.Kind == chatGroup {
+		if link := sanitizeChatLink(firstNonEmpty(in.ChatLink, conv.ChatLink)); link != "" {
+			fmt.Fprintf(&b, "群关联链接：%s\n", link)
+		}
+	}
 	if quote := strings.TrimSpace(in.Quote); quote != "" {
 		fmt.Fprintf(&b, "引用：%s\n", quote)
 	}

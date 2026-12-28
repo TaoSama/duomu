@@ -65,6 +65,8 @@ type InboxConv struct {
 	Avatar string `json:"avatar,omitempty"`
 	// Tags: what the chat is besides its kind, as the extension tells it.
 	Tags []string `json:"tags,omitempty"`
+	// ChatLink: a whitelisted project/issue link from a group's description.
+	ChatLink string `json:"chat_link,omitempty"`
 	// Owner: the signed-in person's own chat with the bot (WeChat).
 	Owner bool `json:"owner,omitempty"`
 	// What you set: handled at all, by anyone in it or only you, by whom.

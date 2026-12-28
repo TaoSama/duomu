@@ -259,6 +259,9 @@ type Message struct {
 	// ChatTags: what the chat is besides its kind, for the 收件箱 rules
 	// (x-hide "tag:<tag>"), e.g. a group a project tool opened for one issue.
 	ChatTags []string `json:"chat_tags,omitempty"`
+	// ChatLink: a whitelisted project/issue link from the group's description
+	// (e.g. a Meego story or issue URL), carried as read-only request material.
+	ChatLink string `json:"chat_link,omitempty"`
 	// ChatAvatar: the chat's picture, an https address on one of the
 	// manifest's permissions.network hosts; Duomu fetches and keeps it.
 	ChatAvatar string `json:"chat_avatar,omitempty"`
