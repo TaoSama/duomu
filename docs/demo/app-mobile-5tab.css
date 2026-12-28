@@ -21,6 +21,12 @@
     min-height: 0;
   }
 
+  /* Keep touch adjustment from redirecting the bottom edge of a failover
+     action to the first chat bubble below the alert. */
+  body.mob-5tab .resource-alert-bar:has(.ta-row[data-alert-source="failover"]:last-child) {
+    margin-block-end: 8px;
+  }
+
   /* ── 5-Tab bottom bar (Today · Tasks · Chat · Inbox · More) ── */
   body.mob-5tab.show-main #mob-tabbar {
     grid-row: 2;
