@@ -73,7 +73,7 @@ test("desktop fused-v3 preserves all existing + new modules, quick peek, filters
   const page = await openWb(t, { width: 1440, height: 900 });
   await page.waitForSelector(".wb-bento .wb-tile.is-hero");
 
-  // All 6 primary modules (3 extension + 3 existing web modules) & 3 shortcuts rendered.
+  // All 6 primary modules (3 extension + 3 existing web modules) & all 4 shortcuts (incl. inbox) rendered.
   const counts = await page.evaluate(() => ({
     tiles: document.querySelectorAll(".wb-bento .wb-tile").length,
     shortcuts: document.querySelectorAll(".wb-shortcuts-row .wb-shortcut-card").length,
@@ -83,6 +83,7 @@ test("desktop fused-v3 preserves all existing + new modules, quick peek, filters
     hasBooks: !!document.querySelector('[data-wb-tile="books"]'),
     hasLedger: !!document.querySelector('[data-wb-tile="ledger"]'),
     hasRouter: !!document.querySelector('[data-wb-tile="router"]'),
+    hasInbox: !!document.querySelector('[data-wb-shortcut="inbox"]'),
     hasTimers: !!document.querySelector('[data-wb-shortcut="timers"]'),
     hasMemory: !!document.querySelector('[data-wb-shortcut="memory"]'),
     hasMachines: !!document.querySelector('[data-wb-shortcut="machines"]'),
@@ -93,10 +94,10 @@ test("desktop fused-v3 preserves all existing + new modules, quick peek, filters
   }));
 
   assert.equal(counts.tiles, 6, "all 6 primary modules render as Bento tiles");
-  assert.equal(counts.shortcuts, 3, "all 3 Duomu page shortcuts render");
+  assert.equal(counts.shortcuts, 4, "all 4 Duomu page shortcuts (incl. auto:inbox) render");
   assert.equal(counts.swatches, 6, "sidebar renders pastel swatches for all non-link modules");
   assert.equal(counts.hasBooks && counts.hasLedger && counts.hasRouter, true);
-  assert.equal(counts.hasTimers && counts.hasMemory && counts.hasMachines, true);
+  assert.equal(counts.hasInbox && counts.hasTimers && counts.hasMemory && counts.hasMachines, true);
   assert.equal(counts.overflow, false, "no document horizontal overflow on 1440px");
   assert.equal(counts.mainOverflow, false, "no #wb-main horizontal overflow on 1440px");
   assert.ok(counts.desktopChipH >= 30 && counts.desktopChipH <= 36, `desktop chip height 32px, got ${counts.desktopChipH}`);
@@ -270,4 +271,197 @@ test("switching ZH <-> EN syncs document.title and workbench UI cleanly with zer
   assert.match(titles.zhTitle, /工作台/, `ZH document.title should update immediately, got: ${titles.zhTitle}`);
   assert.match(titles.enTitle, /Workbench/i, `EN document.title should update back immediately, got: ${titles.enTitle}`);
   assert.doesNotMatch(titles.enTitle, /[\u4e00-\u9fff]/);
+});
+
+test("R2 P1-1: Overview renders companion open_web_id web modules and custom auto:inbox links while sidebar keeps dedup", async (t) => {
+  const page = await openWb(t, { width: 1440, height: 900 });
+  await page.evaluate(() => {
+    const origFetch = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const res = await origFetch(input, init);
+      const url = new URL(typeof input === "string" ? input : input.url, location.href);
+      if (url.pathname.endsWith("/api/wb") && (!init || !init.method || init.method === "GET")) {
+        const data = await res.json();
+        const ext = data.modules.find((m) => m.kind === "extension");
+        if (ext) ext.open_web_id = "companion-web";
+        data.modules.push(
+          { id: "companion-web", group: "fav", kind: "web", title: "伴随网页", url: "https://companion.example.com", embed: "tab", share: "read" },
+          { id: "custom-inbox", group: "collie", kind: "link", title: "自定义收件箱", url: "auto:inbox", share: "off" },
+        );
+        return new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
+      }
+      return res;
+    };
+  });
+  // Reload route so workbench fetches the augmented /api/wb config.
+  await page.evaluate(() => { location.hash = "#/wb"; });
+  await page.waitForTimeout(80);
+  await page.evaluate(() => { location.hash = "#/wb/_/modules"; });
+  await page.waitForSelector('[data-wb-tile="companion-web"]');
+
+  const res = await page.evaluate(() => ({
+    tileHref: document.querySelector('[data-wb-tile="companion-web"]')?.getAttribute("href"),
+    inboxHref: document.querySelector('[data-wb-shortcut="inbox"]')?.getAttribute("href"),
+    customInboxHref: document.querySelector('[data-wb-shortcut="custom-inbox"]')?.getAttribute("href"),
+    navHasCompanion: !!document.querySelector('#wb-nav a[href="#/wb/companion-web"]'),
+  }));
+  assert.equal(res.tileHref, "#/wb/companion-web", "companion open_web_id web module is rendered and clickable in overview");
+  assert.equal(res.inboxHref, "#/wb/_/messages", "default auto:inbox shortcut renders and links to workbench messages");
+  assert.equal(res.customInboxHref, "#/wb/_/messages", "custom auto:inbox shortcut renders and links to workbench messages");
+  assert.equal(res.navHasCompanion, false, "sidebar navigation preserves baseline companion dedup");
+});
+
+test("R2 P1-2: 390x844 mobile Quick Peek opens inside viewport and stays synced when cycling hero", async (t) => {
+  for (const [label, ua] of [["iOS", IOS_UA], ["Android", ANDROID_UA]]) {
+    const page = await openWb(t, { width: 390, height: 844, mobile: true, userAgent: ua });
+    await page.waitForSelector(".wb-tile.is-hero [data-wb-peek]");
+
+    const initialHero = await page.getAttribute(".wb-tile.is-hero", "data-wb-tile");
+    await page.click(".wb-tile.is-hero [data-wb-peek]");
+    await page.waitForSelector(`[data-wb-peek-panel="${initialHero}"]`);
+
+    const geom = await page.evaluate(() => {
+      const main = document.querySelector("#wb-main");
+      const panel = document.querySelector("[data-wb-peek-panel]");
+      const mainR = main.getBoundingClientRect();
+      const panelR = panel.getBoundingClientRect();
+      return {
+        mainTop: mainR.top,
+        mainBottom: mainR.bottom,
+        panelTop: panelR.top,
+        panelBottom: panelR.bottom,
+        activeElIsPanel: document.activeElement === panel,
+      };
+    });
+    assert.ok(
+      geom.panelTop >= geom.mainTop && geom.panelTop < geom.mainBottom - 60,
+      `${label} 390x844 peek panel top (${geom.panelTop}) must be visible inside #wb-main (${geom.mainTop}..${geom.mainBottom})`,
+    );
+    assert.equal(geom.activeElIsPanel, true, `${label} peek panel receives focus on open`);
+
+    // Cycling hero updates the open peek panel to the new hero and dock close button closes it cleanly.
+    await page.click("[data-wb-cycle-hero]");
+    const nextHero = await page.getAttribute(".wb-tile.is-hero", "data-wb-tile");
+    assert.notEqual(nextHero, initialHero);
+    const syncedPeekId = await page.getAttribute("[data-wb-peek-panel]", "data-wb-peek-panel");
+    assert.equal(syncedPeekId, nextHero, `${label} cycling hero syncs open peek panel to new hero`);
+
+    await page.click(".wb-bento-dock [data-wb-peek]");
+    assert.equal(await page.locator("[data-wb-peek-panel]").count(), 0, `${label} dock toggle closes synced peek cleanly`);
+  }
+});
+
+test("R2 P1-3: ZH cold-open switched in-place to EN refreshes card copy & peek to English with zero Han leakage while preserving custom titles", async (t) => {
+  const page = await openWb(t, { width: 1440, height: 900, lang: "zh" });
+  await page.waitForSelector(".wb-tile.is-hero");
+  const zhBefore = await page.textContent("#wb-main");
+  assert.match(zhBefore, /阅读书单/);
+  assert.match(zhBefore, /岛屿的形状/);
+
+  // Switch in-place from ZH -> EN without page reload.
+  await page.evaluate(() => window.DuomuI18n.setLang("en"));
+  await page.waitForFunction(() => {
+    const t = document.querySelector("#wb-main")?.innerText || "";
+    return t.includes("Reading List") && t.includes("The Shape of Islands") && t.includes("Mark read") && !/[\u4e00-\u9fff]/.test(t);
+  }, { timeout: 4000 });
+
+  // Open Quick Peek after live ZH -> EN switch and verify zero Han chars across #v-wb & title.
+  await page.click(".wb-tile.is-hero [data-wb-peek]");
+  await page.waitForSelector(".wb-peek-panel");
+  const after = await page.evaluate(() => ({
+    title: document.title,
+    wbText: document.querySelector("#v-wb").innerText,
+    peekText: document.querySelector(".wb-peek-panel").innerText,
+  }));
+  assert.match(after.title, /Overview · Workbench/);
+  assert.doesNotMatch(after.title, /[\u4e00-\u9fff]/);
+  assert.match(after.peekText, /The Shape of Islands/);
+  assert.match(after.peekText, /Mark read/);
+  assert.deepEqual(after.wbText.match(/[\u4e00-\u9fff]+/g) || [], [], `ZH->EN in-place switch leaked Han: ${after.wbText}`);
+  // Also verify real user custom module titles are preserved verbatim on ZH -> EN switch.
+  await page.evaluate(() => {
+    const origFetch = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const res = await origFetch(input, init);
+      const url = new URL(typeof input === "string" ? input : input.url, location.href);
+      if (url.pathname.endsWith("/api/wb") && (!init || !init.method || init.method === "GET")) {
+        const data = await res.json();
+        data.modules.push({ id: "user-custom", group: "life", kind: "web", title: "MyCustomPortal", url: "https://portal.example.com", embed: "tab", share: "off" });
+        return new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
+      }
+      return res;
+    };
+    window.DuomuI18n.setLang("zh");
+    window.DuomuI18n.setLang("en");
+  });
+  await page.waitForSelector('[data-wb-tile="user-custom"]');
+  const customTitle = await page.textContent('[data-wb-tile="user-custom"] .wb-tile-name');
+  assert.match(customTitle, /MyCustomPortal/, "user custom module title stays preserved across ZH <-> EN switch");
+});
+
+test("R2 P1-4: 720-760px unfolded foldable keeps baseline #wb-tabs while <720px and coarse landscape phones apply iOS/Android styles", async (t) => {
+  for (const width of [720, 760]) {
+    const snap = {};
+    for (const [label, ua] of [["ios", IOS_UA], ["android", ANDROID_UA]]) {
+      const page = await openWb(t, { width, height: 900, mobile: true, userAgent: ua });
+      await page.waitForSelector("#wb-tabs .wb-item[aria-current='page']");
+      snap[label] = await page.evaluate(() => {
+        const bar = document.querySelector("#wb-tabs");
+        const active = bar.querySelector('.wb-item[aria-current="page"]');
+        const activeIco = active.querySelector(".wb-ico");
+        const cs = getComputedStyle(bar);
+        return {
+          radius: parseFloat(cs.borderTopLeftRadius),
+          backdrop: cs.backdropFilter || cs.webkitBackdropFilter || "",
+          icoW: Math.round(activeIco.getBoundingClientRect().width),
+          itemH: Math.round(active.getBoundingClientRect().height),
+        };
+      });
+      assert.equal(snap[label].radius, 0, `${label} ${width}px unfolded foldable must not get iOS 28px capsule`);
+      assert.equal(snap[label].backdrop, "none", `${label} ${width}px unfolded foldable must not get frosted backdrop`);
+      assert.ok(snap[label].icoW < 50, `${label} ${width}px unfolded foldable must not get Android 56px MD3 icon pill (got ${snap[label].icoW})`);
+      assert.ok(snap[label].itemH < 52, `${label} ${width}px unfolded foldable must not get Android 54px MD3 bar item (got ${snap[label].itemH})`);
+    }
+    assert.deepEqual(snap.ios, snap.android, `${width}px unfolded foldable must keep identical baseline #wb-tabs across platforms`);
+  }
+
+  // 719px outer cover screen DOES get platform tab bar styles.
+  const ios719 = await openWb(t, { width: 719, height: 900, mobile: true, userAgent: IOS_UA });
+  await ios719.waitForSelector("#wb-tabs");
+  const r719 = await ios719.evaluate(() => parseFloat(getComputedStyle(document.querySelector("#wb-tabs")).borderTopLeftRadius));
+  assert.ok(r719 >= 24, `iOS 719px phone applies frosted capsule (radius=${r719})`);
+});
+
+test("R2 P1-5: leaving Workbench while delayed /prepare is in-flight cancels confirmation modal and blocks /execute", async (t) => {
+  const page = await openWb(t, { width: 1440, height: 900 });
+  await page.waitForSelector('.wb-tile.is-hero [data-wb-collage-action="mark-read"]');
+
+  await page.evaluate(() => {
+    window.__execCalls = 0;
+    const origFetch = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const url = new URL(typeof input === "string" ? input : input.url, location.href);
+      if (url.pathname.endsWith("/prepare")) {
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        return origFetch(input, init);
+      }
+      if (url.pathname.endsWith("/execute")) window.__execCalls++;
+      return origFetch(input, init);
+    };
+  });
+
+  await page.click('.wb-tile.is-hero [data-wb-collage-action="mark-read"]');
+  // Immediately navigate away from Workbench to Duomu main view before /prepare resolves.
+  await page.evaluate(() => { location.hash = "#/collie"; });
+  await page.waitForFunction(() => !!document.querySelector("#v-wb")?.hidden);
+  await page.waitForTimeout(550);
+
+  const state = await page.evaluate(() => ({
+    confirmOpen: !!document.querySelector("#wb-confirm")?.open,
+    wbHidden: !!document.querySelector("#v-wb")?.hidden,
+    execCalls: window.__execCalls,
+  }));
+  assert.equal(state.wbHidden, true, "user navigated away from Workbench");
+  assert.equal(state.confirmOpen, false, "stale #wb-confirm must NOT open after leaving Workbench");
+  assert.equal(state.execCalls, 0, "stale /execute must never fire after leaving Workbench");
 });

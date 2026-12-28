@@ -70,9 +70,10 @@ test("leaves desktop browsers unset unless explicitly overridden", () => {
   assert.equal(queryOverride.root.dataset.mobilePlatform, "ios");
 });
 
-test("mobile-tabbar-platform.css scopes rules strictly inside mobile breakpoints and covers 5-tab #mob-tabbar", () => {
+test("mobile-tabbar-platform.css scopes rules strictly inside <720px mobile breakpoints (leaving 720-760px unfolded foldable untouched) and covers 5-tab #mob-tabbar", () => {
   const css = readFileSync(new URL("../../web/mobile-tabbar-platform.css", import.meta.url), "utf8");
-  assert.match(css, /@media\s*\(max-width:\s*760px\)/);
+  assert.doesNotMatch(css, /max-width:\s*760px/, "must not apply platform tab override to 720-760px unfolded foldable");
+  assert.match(css, /@media\s*\(max-width:\s*719\.98px\),\s*\(max-height:\s*500px\)\s*and\s*\(pointer:\s*coarse\)/);
   assert.match(css, /@media\s*\(max-width:\s*719\.98px\)/);
   assert.match(css, /:root\[data-mobile-platform="ios"\]\s+#wb-tabs\.wb-tabs/);
   assert.match(css, /backdrop-filter:\s*blur\(/);

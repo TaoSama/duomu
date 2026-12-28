@@ -172,8 +172,8 @@
       }
     }
 
-    function open(cfg, showHomeSummaries = false) {
-      if (!cfg) return;
+    function open(cfg, showHomeSummaries = false, opts = {}) {
+      if (!cfg) return Promise.resolve();
       config = cfg;
       home = showHomeSummaries;
       const today = isToday(home);
@@ -183,23 +183,26 @@
       const ids = [...new Set((cfg.modules || []).filter(readableView).map((module) => module.id))];
       const key = JSON.stringify([home, today, ...ids.sort()]);
       const now = Date.now();
-      if (active?.key === key && now - active.started < FRESH_MS) return;
+      if (!opts.force && active?.key === key && now - active.started < FRESH_MS) return Promise.resolve();
       active?.controller.abort();
       for (const id of native.keys()) if (!ids.includes(id)) { native.delete(id); nativeViews.delete(id); }
       const request = active = { key, started: now, controller: new AbortController() };
+      const tasks = [];
       if (load) {
-        void source("inbox", request);
-        void source("timers", request);
+        tasks.push(source("inbox", request));
+        tasks.push(source("timers", request));
       }
       if (home) {
-        void loadHomeSummaries("extension", request);
-        void loadHomeSummaries("feed", request);
+        tasks.push(loadHomeSummaries("extension", request));
+        tasks.push(loadHomeSummaries("feed", request));
       }
-      if (today) void loadWorkerProgress(request);
-      if (!ids.length) return;
-      const pending = [...ids];
-      void Promise.all(Array.from({ length: Math.min(CONCURRENCY, ids.length) }, () => queue(pending, request)))
-        .then(() => { if (active === request) onChange?.(); });
+      if (today) tasks.push(loadWorkerProgress(request));
+      if (ids.length) {
+        const pending = [...ids];
+        tasks.push(Promise.all(Array.from({ length: Math.min(CONCURRENCY, ids.length) }, () => queue(pending, request)))
+          .then(() => { if (active === request) onChange?.(); }));
+      }
+      return Promise.allSettled(tasks);
     }
 
     function close() {
@@ -219,10 +222,9 @@
       void source("timers", active);
     }
 
-    async function refreshAll() {
-      if (!config) return;
-      if (active) active.started = 0;
-      open(config, home);
+    async function refreshAll(nextCfg = config) {
+      if (!nextCfg) return;
+      await open(nextCfg, home, { force: true });
     }
 
     async function refreshModule(id) {

@@ -6,7 +6,9 @@
    Scoped strictly to mobile breakpoints; desktop & unfolded foldable screens stay untouched.
    Compatible with both Workbench #wb-tabs and feat/web-mobile-5tab #mob-tabbar. */
 
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+/* Strictly aligned with the < 720px mobile breakpoint (#t88494 unfolded foldable
+   720-760px stays on baseline styling; coarse-pointer landscape phones keep mobile styling). */
+@media (max-width: 719.98px), (max-height: 500px) and (pointer: coarse) {
   /* ── Android Material Design 3 Navigation Bar (default mobile & explicit Android) ── */
   :root:not([data-mobile-platform="ios"]) #wb-tabs.wb-tabs {
     margin: 0;
