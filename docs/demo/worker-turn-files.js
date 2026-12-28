@@ -275,19 +275,30 @@
     return full.slice(Math.max(0, start), Math.min(full.length, end));
   }
 
+  function isCodeBlockVisible(codeEl) {
+    if (!codeEl || codeEl.hidden) return false;
+    const body = codeEl.closest?.(".worker-diff-file-body");
+    if (body?.hidden) return false;
+    const section = codeEl.closest?.(".worker-diff-file");
+    if (section && section.dataset?.open !== "1") return false;
+    if (codeEl.closest?.("[hidden]")) return false;
+    return true;
+  }
+
   function extractSelectionQuote(dialog, sel) {
     if (!dialog || !sel || sel.isCollapsed || sel.rangeCount <= 0) return null;
     const range = sel.getRangeAt(0);
     let codeBlocks = [];
     if (typeof dialog.querySelectorAll === "function") {
       codeBlocks = [...dialog.querySelectorAll(".worker-diff-code")].filter((el) => {
+        if (!isCodeBlockVisible(el)) return false;
         try { return range.intersectsNode(el); } catch { return false; }
       });
     } else {
       const anchor = range.startContainer || sel.anchorNode;
       const anchorEl = anchor?.nodeType === 1 ? anchor : anchor?.parentElement;
       const codeEl = anchorEl?.closest?.(".worker-diff-code");
-      if (codeEl && dialog.contains(codeEl)) codeBlocks = [codeEl];
+      if (codeEl && dialog.contains(codeEl) && isCodeBlockVisible(codeEl)) codeBlocks = [codeEl];
     }
     if (!codeBlocks.length) return null;
     const blocks = [];

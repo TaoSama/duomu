@@ -148,6 +148,36 @@ test("extractQuote reads partial-line, multi-line, and cross-file selections acc
     const cross = turns.extractQuote(dialog, files, new Set([0, 1]));
     assert.equal(cross.path, "src/first.go, src/second.go");
     assert.equal(cross.formatted, "> src/first.go:12\n> new2\n\n> src/second.go:20\n> +alp\n");
+
+    // Cross-file selection spanning a collapsed middle file skips its hidden code DOM.
+    const thirdRows = [makeRow(30, "+thirdLine")];
+    const collapsedBody = { hidden: true };
+    const collapsedSection = { dataset: {} };
+    const collapsedMiddle = {
+      dataset: { diffPath: "src/second.go" },
+      closest: (sel) => sel === ".worker-diff-file-body" ? collapsedBody
+        : sel === ".worker-diff-file" ? collapsedSection
+        : sel === "[hidden]" ? collapsedBody : null,
+      querySelectorAll: (sel) => sel === ".worker-diff-line" ? secondRows : [],
+    };
+    const thirdCode = { dataset: { diffPath: "src/third.go" }, querySelectorAll: (sel) => sel === ".worker-diff-line" ? thirdRows : [] };
+    const threeDialog = {
+      contains: (node) => node === firstCode || node === collapsedMiddle || node === thirdCode,
+      querySelectorAll: (sel) => sel === ".worker-diff-code" ? [firstCode, collapsedMiddle, thirdCode] : [],
+    };
+    const skipCollapsedRange = {
+      startContainer: firstRows[2].textNode,
+      startOffset: 1,
+      endContainer: thirdRows[0].textNode,
+      endOffset: 6,
+      intersectsNode: (node) => node === firstCode || node === collapsedMiddle || node === thirdCode
+        || node === firstRows[2] || secondRows.includes(node) || node === thirdRows[0],
+    };
+    context.getSelection = () => ({ isCollapsed: false, rangeCount: 1, anchorNode: firstRows[2].textNode, getRangeAt: () => skipCollapsedRange });
+    const skipped = turns.extractQuote(threeDialog, [...files, { path: "src/third.go", added: 1, removed: 0, lines: ["@@ -30 +30 @@", "+thirdLine"] }], new Set([0, 2]));
+    assert.equal(skipped.path, "src/first.go, src/third.go");
+    assert.equal(skipped.formatted, "> src/first.go:12\n> new2\n\n> src/third.go:30\n> +third\n");
+    assert.doesNotMatch(skipped.formatted, /second\.go|alpha|beta|gamma/);
   } finally {
     context.getSelection = prevGetSel;
   }

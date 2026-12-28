@@ -231,6 +231,43 @@ test("desktop worker pane: 32-34px controls, expand/collapse all, sticky header,
   const crossVal = await page.locator("#input").inputValue();
   assert.match(crossVal, /^> CHANGELOG\.md:\d+\n>/);
   assert.match(crossVal, /\n\n> docs\/upgrade-v1\.4\.md:1\n> \+# Upgrading\n$/);
+
+  // Expand all -> collapse file #2 -> drag-select with real mouse across file #1 over collapsed file #2 into file #3:
+  // hidden DOM lines from collapsed file #2 must NOT be included in the quoted draft.
+  await page.locator("#input").fill("");
+  await page.locator("#thread .worker-turn-receipt .worker-turn-file").first().click();
+  await page.waitForSelector("dialog.worker-diff[open]");
+  await page.locator('dialog.worker-diff [data-diff-action="toggle-all"]').click();
+  await page.locator('dialog.worker-diff [data-diff-toggle="1"]').click();
+  const dragCoords = await page.evaluate(() => {
+    const dlg = document.querySelector("dialog.worker-diff[open]");
+    const collapsedBody = dlg.querySelector('[data-diff-file-index="1"] .worker-diff-file-body');
+    const hiddenCodePresent = !!collapsedBody?.hidden && !!collapsedBody.querySelector(".worker-diff-code");
+    const startCode = dlg.querySelector('.worker-diff-code[data-diff-path="CHANGELOG.md"] .worker-diff-line[data-line-no="33"] code');
+    const endLines = dlg.querySelectorAll('.worker-diff-code[data-diff-path="config/defaults.yaml"] .worker-diff-line[data-line-no] code');
+    const endCode = endLines[Math.min(3, endLines.length - 1)];
+    startCode.scrollIntoView({ block: "center" });
+    const sr = startCode.getBoundingClientRect();
+    const er = endCode.getBoundingClientRect();
+    return {
+      hiddenCodePresent,
+      startX: sr.left + 8,
+      startY: sr.top + sr.height / 2,
+      endX: er.left + Math.min(80, Math.max(12, er.width - 4)),
+      endY: er.top + er.height / 2,
+    };
+  });
+  assert.equal(dragCoords.hiddenCodePresent, true, "expected collapsed file #2 to retain hidden code node");
+  await page.mouse.move(dragCoords.startX, dragCoords.startY);
+  await page.mouse.down();
+  await page.mouse.move(dragCoords.endX, dragCoords.endY, { steps: 10 });
+  await page.mouse.up();
+  await page.locator('dialog.worker-diff [data-diff-action="quote-snippet"]').click();
+  await page.waitForFunction(() => !document.querySelector("dialog.worker-diff[open]"));
+  const skipCollapsedVal = await page.locator("#input").inputValue();
+  assert.match(skipCollapsedVal, /^> CHANGELOG\.md:33\n>/);
+  assert.match(skipCollapsedVal, /\n\n> config\/defaults\.yaml:\d+(?:-\d+)?\n>/);
+  assert.doesNotMatch(skipCollapsedVal, /docs\/upgrade-v1\.4\.md|Upgrading to v1\.4|Configuration/);
   assert.deepEqual(errors, []);
 });
 
