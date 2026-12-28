@@ -392,3 +392,267 @@ test("Foldable 720px viewport renders Settings -> Projects & Topics without hori
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert.ok(overflow <= 1, `720px horizontal overflow: ${overflow}`);
   }));
+
+test("R2 P1 #6 & #7: 1440 coarse & 390 mobile hit-test >=44px on recall/topics actions, and tri-state inherit has no redundant subtitle", () =>
+  withDemo({ hash: "#/settings/scopes", width: 1440, lang: "en", coarse: true }, async (page) => {
+    await page.locator("#scopes-settings-body .scopes-grid").waitFor();
+    // P1 #7: linked topic in inherit mode keeps concise isolation boundary copy, NOT redundant "Follows isolation setting of project".
+    await page.locator('#scopes-settings-body [data-scope-select="topic:订单分页与发布"]').click();
+    const desc = await page.locator("#scopes-settings-body [data-scope-strict-desc]").textContent();
+    assert.doesNotMatch(desc || "", /Follows isolation setting|按所属项目/i);
+    assert.match(desc || "", /Restrict chat, task, and memory/i);
+
+    // Helper: verifies center, center - 21.5px, and center + 21.5px all hit the element (or its child/pseudo).
+    const assertHitTarget44 = async (selector, label) => {
+      const ok = await page.evaluate((sel) => {
+        const el = document.querySelector(sel);
+        if (!el) return { ok: false, reason: "missing" };
+        el.scrollIntoView({ block: "center", inline: "center" });
+        const r = el.getBoundingClientRect();
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        const hits = [cy - 21.5, cy, cy + 21.5].map((y) => {
+          const hit = document.elementFromPoint(cx, y);
+          return !!(hit && (hit === el || el.contains(hit)));
+        });
+        return { ok: hits.every(Boolean), hits, h: r.height, w: r.width };
+      }, selector);
+      assert.equal(ok.ok, true, `${label} failed 44px hit-test: ${JSON.stringify(ok)}`);
+    };
+
+    // Go to main chat on 1440 coarse pointer: check recall pill, popover actions, and Tasks -> Topics footer button.
+    await page.evaluate(() => { location.hash = "#/collie"; });
+    await page.locator(".mem-cite[data-auto-recall-entry]").first().waitFor();
+    await assertHitTarget44(".mem-cite[data-auto-recall-entry]", "1440 coarse .mem-cite");
+
+    await page.locator(".mem-cite[data-auto-recall-entry]").first().click();
+    await page.locator("#mem-cite-pop:not([hidden])").waitFor();
+    await assertHitTarget44("#mem-cite-pop [data-auto-recall-config]", "1440 coarse recall popover config link");
+    await assertHitTarget44("#mem-cite-pop [data-auto-recall-open]", "1440 coarse recall popover open link");
+    await page.keyboard.press("Escape");
+
+    // Tasks -> Topics bottom manage-all button >= 44px on 1440 coarse.
+    await page.locator("#task-btn").click();
+    await page.locator("#task-panel:not([hidden])").waitFor();
+    await page.locator("#tp-tab-topics").click();
+    await page.locator("#task-panel .tp-more[data-scope-manage-all]").waitFor();
+    await assertHitTarget44("#task-panel .tp-more[data-scope-manage-all]", "1440 coarse Tasks->Topics manage-all");
+  }));
+
+test("R2 P1 #6 mobile 390: recall sheet action buttons & topics footer pass 44px hit-test", () =>
+  withDemo({ hash: "#/collie", width: 390, lang: "en", mobile: true }, async (page) => {
+    await page.locator(".mem-cite[data-auto-recall-entry]").first().waitFor();
+    await page.locator(".mem-cite[data-auto-recall-entry]").first().click();
+    await page.locator("#mem-cite-sheet[open]").waitFor();
+    for (const [sel, label] of [
+      ["#mem-cite-sheet [data-auto-recall-config]", "390 recall sheet Project config"],
+      ["#mem-cite-sheet [data-auto-recall-open]", "390 recall sheet View full memory"],
+    ]) {
+      const res = await page.evaluate((s) => {
+        const el = document.querySelector(s);
+        if (!el) return { ok: false, reason: "missing" };
+        const r = el.getBoundingClientRect();
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        const hits = [cy - 21.5, cy, cy + 21.5].map((y) => {
+          const hit = document.elementFromPoint(cx, y);
+          return !!(hit && (hit === el || el.contains(hit)));
+        });
+        return { ok: hits.every(Boolean), hits, h: r.height };
+      }, sel);
+      assert.equal(res.ok, true, `${label} failed 44px hit-test: ${JSON.stringify(res)}`);
+    }
+  }));
+
+test("v4 Desktop 1440: flat [+] [···], Entry A More menu, Entry B project & session context menus, locked-dir-bar, Esc focus return, and live zh->en 0-CJK", () =>
+  withDemo({ hash: "#/collie", width: 1440, lang: "zh" }, async (page) => {
+    await page.locator("#side-groups details.group.proj:not(.lark-task-fold)").first().waitFor();
+
+    // 1. Flat shadowless 24x24px [+] [···] on desktop, and status view hides [+].
+    const btnMetrics = await page.evaluate(() => {
+      const add = document.querySelector("#side-groups details.group.proj:not(.lark-task-fold) [data-proj-add]");
+      const more = document.querySelector("#side-groups details.group.proj:not(.lark-task-fold) [data-proj-more]");
+      const ar = add.getBoundingClientRect(), mr = more.getBoundingClientRect();
+      return {
+        addW: Math.round(ar.width), addH: Math.round(ar.height), addShadow: getComputedStyle(add).boxShadow,
+        moreW: Math.round(mr.width), moreH: Math.round(mr.height), moreShadow: getComputedStyle(more).boxShadow,
+      };
+    });
+    assert.deepEqual(btnMetrics, { addW: 24, addH: 24, addShadow: "none", moreW: 24, moreH: 24, moreShadow: "none" });
+
+    // Status view hides [+].
+    await page.locator('#side-view button[data-view="status"]').click();
+    await page.waitForTimeout(100);
+    assert.equal(await page.evaluate(() => document.querySelectorAll('#side-groups [data-proj-add]').length === 0 || [...document.querySelectorAll('#side-groups [data-proj-add]')].every((el) => getComputedStyle(el).display === "none")), true);
+    await page.locator('#side-view button[data-view="all"]').click();
+    await page.waitForTimeout(100);
+
+    // 2. [+] opens #launch with locked-dir-bar and Esc returns focus to [data-proj-add].
+    const firstAdd = page.locator("#side-groups details.group.proj:not(.lark-task-fold) [data-proj-add]").first();
+    const firstKey = await firstAdd.getAttribute("data-proj-add");
+    await firstAdd.click();
+    await page.locator("#launch[open]").waitFor();
+    assert.equal(await page.locator("#l-locked-dir-field").isVisible(), true);
+    assert.equal(await page.locator("#l-cwd-field").isVisible(), false);
+    await page.locator("#l-locked-dir-edit").click();
+    assert.equal(await page.locator("#l-cwd-field").isVisible(), true);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => !document.getElementById("launch")?.open);
+    assert.equal(await page.evaluate(() => document.activeElement?.dataset?.projAdd || ""), firstKey);
+
+    // 3. Entry A: [···] popover header, 3 items in order + divider + danger, opens #scope-sheet & Esc returns focus to [data-proj-more].
+    const firstMore = page.locator("#side-groups details.group.proj:not(.lark-task-fold) [data-proj-more]").first();
+    await firstMore.click();
+    await page.locator("#proj-more-pop:not([hidden])").waitFor();
+    const moreAudit = await page.evaluate(() => {
+      const pop = document.getElementById("proj-more-pop");
+      const acts = [...pop.querySelectorAll("[data-more-proj]")].map((b) => ({
+        act: b.dataset.moreProj,
+        text: b.textContent.trim(),
+        danger: b.classList.contains("danger"),
+      }));
+      return {
+        hasHeader: !!pop.querySelector(".ph .dir-pop-head-row"),
+        hasPath: !!pop.querySelector(".ph .dir-pop-path"),
+        hasSep: !!pop.querySelector("hr.pop-sep"),
+        acts,
+      };
+    });
+    assert.equal(moreAudit.hasHeader, true);
+    assert.equal(moreAudit.hasPath, true);
+    assert.equal(moreAudit.hasSep, true);
+    assert.deepEqual(moreAudit.acts.map((a) => a.act), ["config", "pin", "archive"]);
+    assert.equal(moreAudit.acts[2].danger, true);
+
+    // Open #scope-sheet via Entry A -> Esc returns focus to [data-proj-more].
+    await page.locator('#proj-more-pop [data-more-proj="config"]').click();
+    await page.locator("#scope-sheet[open]").waitFor();
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => !document.getElementById("scope-sheet")?.open);
+    assert.equal(await page.evaluate(() => document.activeElement?.dataset?.projMore || ""), firstKey);
+
+    // 4. Entry B (project row right-click) -> identical items, Esc returns focus to summary.
+    const projSummary = page.locator("#side-groups details.group.proj:not(.lark-task-fold) > summary").first();
+    await projSummary.click({ button: "right" });
+    await page.locator("#ctx-pop:not([hidden])").waitFor();
+    const ctxProjActs = await page.evaluate(() => [...document.querySelectorAll("#ctx-pop [data-ctx-proj]")].map((b) => b.dataset.ctxProj));
+    assert.deepEqual(ctxProjActs, ["config", "pin", "archive"]);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => document.getElementById("ctx-pop")?.hidden === true);
+    assert.equal(await page.evaluate(() => document.activeElement?.tagName), "SUMMARY");
+
+    // 5. Entry B (session row right-click) -> includes Project config with .opt-badge before archive, opens #scope-sheet.
+    const sessItem = page.locator("#side-groups details.group.proj:not(.lark-task-fold) .item[data-row]").first();
+    const sessId = await sessItem.getAttribute("data-row");
+    await sessItem.click({ button: "right" });
+    await page.locator("#ctx-pop:not([hidden])").waitFor();
+    const sessCtx = await page.evaluate(() => {
+      const pop = document.getElementById("ctx-pop");
+      const acts = [...pop.querySelectorAll("[data-ctx]")].map((b) => b.dataset.ctx);
+      const badge = pop.querySelector('[data-ctx="project-config"] .opt-badge')?.textContent?.trim() || "";
+      return { acts, badge, seps: pop.querySelectorAll("hr.pop-sep").length };
+    });
+    assert.ok(sessCtx.acts.includes("project-config"), `session ctx missing project-config: ${JSON.stringify(sessCtx)}`);
+    assert.ok(sessCtx.acts.indexOf("project-config") < sessCtx.acts.indexOf("archive"), "project-config must sit above archive");
+    assert.ok(sessCtx.badge.length > 0, "project-config must show project badge");
+    assert.ok(sessCtx.seps >= 2, "project-config must be bracketed by separators");
+    await page.locator('#ctx-pop [data-ctx="project-config"]').click();
+    await page.locator("#scope-sheet[open]").waitFor();
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => !document.getElementById("scope-sheet")?.open);
+    assert.equal(await page.evaluate(() => document.activeElement?.dataset?.row || ""), sessId);
+
+    // 6. Live zh->en refresh & closed-state 0-CJK audit (open archive confirm in zh -> cancel -> open more pop -> switch EN -> close).
+    await firstMore.click();
+    await page.locator("#proj-more-pop:not([hidden])").waitFor();
+    await page.locator('#proj-more-pop [data-more-proj="archive"]').click();
+    await page.locator("#ask[open]").waitFor();
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => !document.getElementById("ask")?.open);
+
+    await firstMore.click();
+    await page.locator("#proj-more-pop:not([hidden])").waitFor();
+    await page.evaluate(() => globalThis.DuomuI18n.setLang("en"));
+    await page.waitForTimeout(120);
+    const openEnText = await page.evaluate(() => [...document.querySelectorAll("#proj-more-pop .po")].map((b) => b.textContent.trim()));
+    assert.deepEqual(openEnText, ["Project config", "Pin project", "Archive project"]);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => document.getElementById("proj-more-pop")?.hidden === true);
+
+    const closedCjk = await page.evaluate(() => {
+      const ids = ["proj-more-pop", "ctx-pop", "scope-sheet", "ask"];
+      const leaked = {};
+      for (const id of ids) {
+        const el = document.getElementById(id);
+        const txt = (el?.textContent || "") + " " + (el?.getAttribute("aria-label") || "");
+        if (/[\u4e00-\u9fff]/.test(txt)) leaked[id] = txt.trim().slice(0, 80);
+      }
+      return leaked;
+    });
+    assert.deepEqual(closedCjk, {}, `closed menus/dialogs leaked CJK after EN switch: ${JSON.stringify(closedCjk)}`);
+  }));
+
+test("v4 Mobile 390: >=44px [+] [···], bottom-sheet Entry A (>=48px items), touch long-press Entry B anti-click-through", () =>
+  withDemo({ hash: "#/", width: 390, lang: "zh", mobile: true }, async (page) => {
+    await page.locator("#side-groups details.group.proj:not(.lark-task-fold)").first().waitFor();
+
+    // 1. Mobile [+] [···] >= 44x44px and flat shadowless.
+    const mobileBtns = await page.evaluate(() => {
+      const add = document.querySelector("#side-groups details.group.proj:not(.lark-task-fold) [data-proj-add]");
+      const more = document.querySelector("#side-groups details.group.proj:not(.lark-task-fold) [data-proj-more]");
+      const ar = add.getBoundingClientRect(), mr = more.getBoundingClientRect();
+      return { addW: ar.width, addH: ar.height, moreW: mr.width, moreH: mr.height, shadow: getComputedStyle(more).boxShadow };
+    });
+    assert.ok(mobileBtns.addW >= 44 && mobileBtns.addH >= 44, `mobile [+] < 44px: ${JSON.stringify(mobileBtns)}`);
+    assert.ok(mobileBtns.moreW >= 44 && mobileBtns.moreH >= 44, `mobile [···] < 44px: ${JSON.stringify(mobileBtns)}`);
+    assert.equal(mobileBtns.shadow, "none");
+
+    // 2. Entry A opens bottom sheet (.sheet) with >= 48px items.
+    await page.locator("#side-groups details.group.proj:not(.lark-task-fold) [data-proj-more]").first().click();
+    await page.locator("#proj-more-pop.sheet:not([hidden])").waitFor();
+    const itemHeights = await page.evaluate(() => [...document.querySelectorAll("#proj-more-pop .po")].map((b) => b.getBoundingClientRect().height));
+    assert.ok(itemHeights.length === 3 && itemHeights.every((h) => h >= 48), `mobile sheet items < 48px: ${JSON.stringify(itemHeights)}`);
+    await page.locator("#proj-more-back").click();
+    await page.waitForFunction(() => document.getElementById("proj-more-pop")?.hidden === true);
+
+    // 3. Real CDP touch long-press on project summary opens centered Entry B and lifting finger does NOT dismiss or toggle fold!
+    const target = await page.evaluate(() => {
+      const det = document.querySelector("#side-groups details.group.proj:not(.lark-task-fold)");
+      const gname = det.querySelector("summary .gname");
+      gname.scrollIntoView({ block: "center" });
+      const r = gname.getBoundingClientRect();
+      return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), openBefore: det.open };
+    });
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: target.x, y: target.y, id: 1, radiusX: 10, radiusY: 10, force: 1 }],
+    });
+    await page.waitForTimeout(580);
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
+    await page.waitForTimeout(180);
+
+    const afterHold = await page.evaluate(() => {
+      const det = document.querySelector("#side-groups details.group.proj:not(.lark-task-fold)");
+      const ctx = document.getElementById("ctx-pop");
+      return {
+        ctxOpen: !!ctx && !ctx.hidden && ctx.classList.contains("center"),
+        openAfter: det.open,
+        itemHeights: [...(ctx?.querySelectorAll(".po") || [])].map((b) => b.getBoundingClientRect().height),
+      };
+    });
+    assert.equal(afterHold.ctxOpen, true, "touch long-press must open centered Entry B and stay open after touchend");
+    assert.equal(afterHold.openAfter, target.openBefore, "touch long-press release must NOT toggle <details> fold");
+    assert.ok(afterHold.itemHeights.length === 3 && afterHold.itemHeights.every((h) => h >= 48), `mobile center ctx items < 48px: ${JSON.stringify(afterHold.itemHeights)}`);
+
+    // Dismiss and verify short tap still folds <details> normally.
+    await page.locator("#ctx-back").click({ position: { x: 10, y: 10 } });
+    await page.waitForFunction(() => document.getElementById("ctx-pop")?.hidden === true);
+    await page.locator("#side-groups details.group.proj:not(.lark-task-fold) > summary .gname").first().tap();
+    await page.waitForTimeout(120);
+    const openAfterTap = await page.evaluate(() => document.querySelector("#side-groups details.group.proj:not(.lark-task-fold)").open);
+    assert.equal(openAfterTap, !target.openBefore, "short tap must still fold/unfold project group");
+  }));

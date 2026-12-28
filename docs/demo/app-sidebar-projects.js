@@ -23,11 +23,14 @@ duomuApp.register(function* (shared) {
     get setDerivedOpen() { return setDerivedOpen; },
     get renderProjectGroup() { return renderProjectGroup; },
     get projectGroupDescriptor() { return projectGroupDescriptor; },
+    get projectMeta() { return projectMeta; },
+    get buildProjectMenuHTML() { return buildProjectMenuHTML; },
+    get openProjMore() { return openProjMore; },
+    get closeProjMore() { return closeProjMore; },
+    get moreProjKey() { return moreProjKey; },
     get readProjectPins() { return readPrefs; },
     get readDerivedOpenMap() { return readDerivedMap; },
     get pinnedCountHTML() { return pinnedCountHTML; },
-    get openProjMore() { return openProjMore; },
-    get closeProjMore() { return closeProjMore; },
   };
 
   // Project pinning is this browser's view preference, like the sidebar folds
@@ -71,7 +74,7 @@ duomuApp.register(function* (shared) {
 
   // Equal basenames on one machine still belong to distinct repository roots.
   const projectRootOf = (row) => {
-    const raw = row.projectPath || row.projectDir || row.cwd;
+    const raw = row?.projectPath || row?.projectDir || row?.cwd;
     return typeof shared.repoOf === "function" ? shared.repoOf(raw) : String(raw || "");
   };
   const projectLabelOf = (row) => {
@@ -254,215 +257,48 @@ duomuApp.register(function* (shared) {
   }
 
   const tSide = (key, zh, vars) => globalThis.DuomuI18n?.t(key, vars, zh) ?? zh;
+  const escAttrSel = (s) => (typeof CSS !== "undefined" && typeof CSS.escape === "function")
+    ? CSS.escape(s)
+    : String(s ?? "").replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\a ");
 
-  // Match #new-btn and #foot-more SVGs so sidebar project actions feel native.
-  const PLUS_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
-  const MORE_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.2" fill="currentColor" stroke="none"/></svg>';
+  // Latest metadata per project key for Entry A (···) and Entry B (context menu).
   const projectMetaByKey = new Map();
-  let moreProjKey = "", moreReturnKey = "", moreAnchorEl = null;
-  let projMorePop = null, projMoreBack = null;
+  let moreProjKey = "";
+  let morePop = null;
+  let moreBack = null;
 
-  function resolveProjectMeta(key) {
+  function projectMeta(key) {
     const cached = projectMetaByKey.get(key);
-    if (cached) return { ...cached, pinned: projectPin(key) };
+    if (cached) {
+      const pinned = projectPin(key);
+      const offlineName = (0, shared.machineOnline)(cached.machine) ? "" : (0, shared.machineName)(cached.machine);
+      return { ...cached, pinned, offlineName };
+    }
     const rows = (shared.sideAllRows || []).filter((r) => (0, shared.rowProjectKey)(r) === key);
     if (!rows.length) return null;
     const labels = projectDisplayLabels(shared.sideAllRows || rows);
     const rootPath = projectRootOf(rows[0]) || "";
     const machine = rows[0].machine || "";
+    const label = labels.get(key) || (0, shared.projectLabelOf)(rows[0]);
     const displayPath = rootPath ? (typeof shared.tilde === "function" ? (0, shared.tilde)(rootPath) : rootPath) : "";
+    const offlineName = (0, shared.machineOnline)(machine) ? "" : (0, shared.machineName)(machine);
     return {
       key,
+      label,
+      scopeName: (0, shared.projectLabelOf)(rows[0]) || label,
       machine,
-      label: labels.get(key) || (0, shared.projectLabelOf)(rows[0]),
       rootPath,
+      cwd: displayPath || rootPath,
       displayPath,
+      hasRealDir: Boolean(rootPath),
       pinned: projectPin(key),
+      offlineName,
+      on: "",
     };
   }
 
-  function ensureProjMoreNodes() {
-    if (projMorePop || typeof document === "undefined" || !document.body) return;
-    projMoreBack = document.createElement("div");
-    projMoreBack.className = "pick-back";
-    projMoreBack.hidden = true;
-    projMorePop = document.createElement("div");
-    projMorePop.className = "pick-pop proj-more-pop";
-    projMorePop.hidden = true;
-    projMorePop.setAttribute("role", "menu");
-    document.body.append(projMoreBack, projMorePop);
-
-    projMoreBack.addEventListener("click", () => closeProjMore(true));
-    projMorePop.addEventListener("click", async (event) => {
-      const pinBtn = event.target.closest("[data-more-pin]");
-      if (pinBtn) {
-        const key = pinBtn.dataset.morePin;
-        const meta = resolveProjectMeta(key);
-        closeProjMore(false);
-        toggleProjectPin(key);
-        const nowPinned = projectPin(key);
-        (0, shared.renderSessions)();
-        if (meta?.label) {
-          (0, shared.toast)(nowPinned
-            ? tSide("side.projectPinned", `已置顶项目「${meta.label}」`, { name: meta.label })
-            : tSide("side.projectUnpinned", `已取消置顶「${meta.label}」`, { name: meta.label }));
-        }
-        refocus(`.proj-act-btn[data-proj-more="${CSS.escape(key)}"]`);
-        return;
-      }
-      const archBtn = event.target.closest("[data-more-archive]");
-      if (archBtn) {
-        const key = archBtn.dataset.moreArchive;
-        const meta = resolveProjectMeta(key);
-        closeProjMore(false);
-        if (meta && typeof shared.machineOnline === "function" && !(0, shared.machineOnline)(meta.machine)) {
-          shared.offlineReadOnly?.({ machine: meta.machine, offlineCache: true });
-          refocus(`.proj-act-btn[data-proj-more="${CSS.escape(key)}"]`);
-          return;
-        }
-        const trigger = document.querySelector(`.proj-act-btn[data-proj-more="${CSS.escape(key)}"]`);
-        try {
-          await archiveProject(key, trigger);
-        } catch (err) {
-          (0, shared.toast)(err.message, "attn");
-        } finally {
-          const selector = `.proj-act-btn[data-proj-more="${CSS.escape(key)}"]`;
-          refocus(document.querySelector(selector) ? selector : "#side-search-input");
-        }
-      }
-    });
-    projMorePop.addEventListener("keydown", (event) => {
-      const items = [...projMorePop.querySelectorAll(".po:not([disabled])")];
-      const idx = items.indexOf(document.activeElement);
-      if (event.key === "Escape") {
-        event.preventDefault();
-        closeProjMore(true);
-      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        event.preventDefault();
-        if (!items.length) return;
-        const delta = event.key === "ArrowDown" ? 1 : -1;
-        items[(idx + delta + items.length) % items.length]?.focus({ preventScroll: true });
-      } else if (event.key === "Home") {
-        event.preventDefault();
-        items[0]?.focus({ preventScroll: true });
-      } else if (event.key === "End") {
-        event.preventDefault();
-        items[items.length - 1]?.focus({ preventScroll: true });
-      } else if (event.key === "Tab") {
-        closeProjMore(false);
-      }
-    });
-    document.addEventListener("mousedown", (event) => {
-      if (!moreProjKey || !projMorePop || projMorePop.hidden) return;
-      if (projMorePop.contains(event.target) || event.target.closest?.("[data-proj-more]")) return;
-      closeProjMore(false);
-    });
-    document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && moreProjKey && projMorePop && !projMorePop.hidden) {
-        event.preventDefault();
-        closeProjMore(true);
-      }
-    });
-    globalThis.addEventListener?.("resize", () => {
-      if (moreProjKey) closeProjMore(false);
-    });
-    globalThis.addEventListener?.("hashchange", () => {
-      if (moreProjKey) closeProjMore(false);
-    });
-    globalThis.DuomuI18n?.onChange?.(() => {
-      if (!moreProjKey || !projMorePop || projMorePop.hidden) return;
-      const items = [...projMorePop.querySelectorAll(".po")];
-      const activeIdx = items.indexOf(document.activeElement);
-      renderProjMoreContents(moreProjKey);
-      if (activeIdx >= 0) projMorePop.querySelectorAll(".po")[activeIdx]?.focus?.({ preventScroll: true });
-    });
-  }
-
-  function renderProjMoreContents(key) {
-    if (!projMorePop) return false;
-    const meta = resolveProjectMeta(key);
-    if (!meta) return false;
-    projMorePop.setAttribute("aria-label", tSide("side.projectActions", "项目操作"));
-    const pinLabel = tSide(meta.pinned ? "side.unpinProject" : "side.pinProject", meta.pinned ? "取消置顶项目" : "置顶项目");
-    const archLabel = tSide("side.archiveProject", "归档项目");
-    const archiveBusy = archivingProjects.has(key) ? ' aria-busy="true" disabled' : "";
-    const machineChip = projectMachineHTML(meta);
-    const pathHTML = meta.displayPath ? `<div class="dir-pop-path">${(0, shared.esc)(meta.displayPath)}</div>` : "";
-    projMorePop.innerHTML = `
-      <div class="pop-handle" aria-hidden="true"></div>
-      <div class="ph">
-        <div class="dir-pop-head-row">${shared.ico("folder")}<span class="gname">${(0, shared.esc)(meta.label)}</span>${machineChip}</div>
-        ${pathHTML}
-      </div>
-      <button type="button" class="po${meta.pinned ? " on" : ""}" role="menuitem" data-more-pin="${(0, shared.esc)(key)}">
-        <span class="pi">${shared.ico("pin")}</span>
-        <span class="pl"><span>${(0, shared.esc)(pinLabel)}</span></span>
-      </button>
-      <button type="button" class="po danger" role="menuitem" data-more-archive="${(0, shared.esc)(key)}"${archiveBusy}>
-        <span class="pi">${shared.ico("archive")}</span>
-        <span class="pl"><span>${(0, shared.esc)(archLabel)}</span></span>
-      </button>
-    `;
-    return true;
-  }
-
-  function openProjMore(key, anchorBtn) {
-    ensureProjMoreNodes();
-    if (!projMorePop) return;
-    shared.closeCtx?.();
-    shared.closePick?.();
-    shared.closeAttach?.();
-    moreProjKey = key;
-    moreReturnKey = key;
-    moreAnchorEl = anchorBtn || null;
-    (0, shared.renderSessions)();
-    if (!renderProjMoreContents(key)) {
-      closeProjMore(false);
-      return;
-    }
-    const isSheet = Boolean((0, shared.narrow)?.() || shared.touchMQ?.matches || (typeof window !== "undefined" && window.innerWidth <= 760));
-    projMorePop.classList.toggle("sheet", isSheet);
-    if (projMoreBack) projMoreBack.hidden = !isSheet;
-    projMorePop.hidden = false;
-    if (isSheet) {
-      projMorePop.style.left = "";
-      projMorePop.style.top = "";
-    } else {
-      const escKey = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(key) : key;
-      const freshAnchor = document.querySelector(`.proj-act-btn[data-proj-more="${escKey}"]`) || anchorBtn;
-      const rect = freshAnchor?.getBoundingClientRect?.();
-      if (rect) {
-        const pw = projMorePop.offsetWidth || 236;
-        const ph = projMorePop.offsetHeight || 148;
-        let left = rect.right + 8;
-        if (left + pw > window.innerWidth - 10) left = Math.max(8, rect.left - pw - 6);
-        let top = rect.top - 4;
-        if (top + ph > window.innerHeight - 10) top = Math.max(8, window.innerHeight - ph - 10);
-        projMorePop.style.left = Math.round(left) + "px";
-        projMorePop.style.top = Math.round(top) + "px";
-      }
-    }
-    projMorePop.querySelector(".po:not([disabled])")?.focus?.({ preventScroll: true });
-    shared.trackOverlay?.(projMorePop, () => openProjMore(key, moreAnchorEl), () => closeProjMore(false));
-  }
-
-  function closeProjMore(restoreFocus = false) {
-    if (!moreProjKey && (!projMorePop || projMorePop.hidden)) return;
-    const retKey = moreReturnKey;
-    moreProjKey = "";
-    moreReturnKey = "";
-    moreAnchorEl = null;
-    if (projMorePop) {
-      projMorePop.hidden = true;
-      projMorePop.innerHTML = "";
-    }
-    if (projMoreBack) projMoreBack.hidden = true;
-    shared.untrackOverlay?.(projMorePop);
-    (0, shared.renderSessions)();
-    if (restoreFocus && retKey) {
-      const escKey = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(retKey) : retKey;
-      refocus(`.proj-act-btn[data-proj-more="${escKey}"]`);
-    }
+  function moreAnchorSelector(key) {
+    return `.proj-act-btn[data-proj-more="${escAttrSel(key)}"]`;
   }
 
   // The computer a project lives on, as a dot and its name: green while it is
@@ -474,6 +310,30 @@ duomuApp.register(function* (shared) {
     const tip = up ? name : tSide("side.machineOfflineCached", `${name} 离线，显示上次的缓存`, { name });
     const color = (0, shared.machineColor)(g.machine);
     return `<span class="proj-machine${up ? "" : " offline"}"${color ? ` style="--mc: ${color}"` : ""} title="${(0, shared.esc)(tip)}"><span class="dot ${up ? "online" : "offline"}"></span><span class="pm-name">${(0, shared.esc)(name)}</span></span>`;
+  }
+
+  // Shared menu HTML for Entry A (··· popover/sheet) and Entry B (project context menu).
+  function buildProjectMenuHTML(meta, { prefix = "more", showHandle = false } = {}) {
+    if (!meta) return "";
+    const esc = (s) => (0, shared.esc)(s);
+    const pinned = !!meta.pinned;
+    const pinLabel = tSide(pinned ? "side.unpinProject" : "side.pinProject", pinned ? "取消置顶项目" : "置顶项目");
+    const cfgLabel = tSide("side.projectConfig", "项目配置");
+    const archLabel = tSide("side.archiveProject", "归档项目");
+    const archiveBusy = archivingProjects.has(meta.key) ? ' aria-busy="true" disabled' : "";
+    const machineChip = projectMachineHTML({ machine: meta.machine, on: meta.on });
+    const pathText = meta.displayPath || meta.cwd || "";
+    const morePinAttr = prefix === "more" ? ` data-more-pin="${esc(meta.key)}"` : "";
+    const moreArchAttr = prefix === "more" ? ` data-more-archive="${esc(meta.key)}"` : "";
+    return `${showHandle ? '<div class="pop-handle" aria-hidden="true"></div>' : ""}
+      <div class="ph">
+        <div class="dir-pop-head-row">${shared.ico("folder")}<span class="gname">${esc(meta.label)}</span>${machineChip}</div>
+        ${pathText ? `<div class="dir-pop-path" title="${esc(pathText)}">${esc(pathText)}</div>` : ""}
+      </div>
+      ${meta.hasRealDir ? `<button type="button" class="po" role="menuitem" data-${prefix}-proj="config" data-proj-key="${esc(meta.key)}"><span class="pi">${shared.ico("sliders-horizontal")}</span><span class="pl"><span>${esc(cfgLabel)}</span></span></button>` : ""}
+      <button type="button" class="po${pinned ? " on" : ""}" role="menuitem" data-${prefix}-proj="pin" data-proj-key="${esc(meta.key)}"${morePinAttr} aria-pressed="${pinned ? "true" : "false"}"><span class="pi">${shared.ico("pin")}</span><span class="pl"><span>${esc(pinLabel)}</span></span></button>
+      <hr class="pop-sep" role="separator">
+      <button type="button" class="po danger" role="menuitem" data-${prefix}-proj="archive" data-proj-key="${esc(meta.key)}"${moreArchAttr}${archiveBusy}><span class="pi">${shared.ico("archive")}</span><span class="pl"><span>${esc(archLabel)}</span></span></button>`;
   }
   // How many sessions a project holds, led by the marks of the agents running
   // them (most used first, at most three).
@@ -530,26 +390,33 @@ duomuApp.register(function* (shared) {
     const derivedExpanded = !foldOf(derivedFoldKey(g.key), !isDerivedOpen, query);
     const rootPath = g.rootPath || (g.rows?.[0] ? projectRootOf(g.rows[0]) : "") || "";
     const displayPath = g.title || (rootPath ? (typeof shared.tilde === "function" ? (0, shared.tilde)(rootPath) : rootPath) : "");
+    const cwd = (g.title || "").split("\n").filter(Boolean)[0] || rootPath;
+    const hasRealDir = g.paths ? g.paths.size > 0 : Boolean(rootPath || cwd);
+    const scopeName = g.baseLabel || g.label || "";
+    // The computer's name marks a project whose computer is down, on one
+    // computer or many, for the read-only notice.
+    const offlineName = (0, shared.machineOnline)(g.machine) ? "" : (0, shared.machineName)(g.machine);
     projectMetaByKey.set(g.key, {
       key: g.key,
-      machine: g.machine || "",
       label: g.label,
+      scopeName,
+      machine: g.machine || "",
       rootPath,
+      cwd,
       displayPath,
+      hasRealDir,
       pinned: !!g.pinned,
+      offlineName,
+      on: g.on || "",
     });
-    const addActive = shared.launchProjectKey === g.key;
-    const moreActive = moreProjKey === g.key;
     const addLabel = tSide("side.newInProject", `在 ${g.label} 新建`, { name: g.label });
-    const moreLabel = tSide("side.projectMore", `${g.label} 更多操作`, { name: g.label });
-    const pinnedFlagLabel = tSide("side.projectPinnedFlag", "已置顶");
-    const pinFlag = g.pinned
-      ? `<span class="proj-pin-flag" title="${(0, shared.esc)(pinnedFlagLabel)}" aria-label="${(0, shared.esc)(pinnedFlagLabel)}">${shared.ico("pin")}</span>`
-      : "";
-    const acts = `<span class="proj-acts">
-      <button type="button" class="proj-act-btn${addActive ? " on" : ""}" data-proj-add="${(0, shared.esc)(g.key)}" aria-haspopup="dialog" aria-expanded="${addActive ? "true" : "false"}" title="${(0, shared.esc)(addLabel)}" aria-label="${(0, shared.esc)(addLabel)}">${PLUS_SVG}</button>
-      <button type="button" class="proj-act-btn${moreActive ? " on" : ""}" data-proj-more="${(0, shared.esc)(g.key)}" aria-haspopup="menu" aria-expanded="${moreActive ? "true" : "false"}" title="${(0, shared.esc)(moreLabel)}" aria-label="${(0, shared.esc)(moreLabel)}">${MORE_SVG}</button>
-    </span>`;
+    const moreLabel = tSide("side.projectMoreAria", `${g.label} 更多操作`, { name: g.label });
+    const actsAria = tSide("side.projectActionsAria", `${g.label} 的项目操作`, { name: g.label });
+    const addActive = shared.launchProjectKey === g.key;
+    const moreActive = !!(morePop && !morePop.hidden && moreProjKey === g.key);
+    const acts = `<span class="proj-acts" role="group" aria-label="${(0, shared.esc)(actsAria)}">${hasRealDir
+      ? `<button type="button" class="proj-act-btn${addActive ? " on" : ""}" data-proj-add="${(0, shared.esc)(g.key)}" aria-haspopup="dialog" aria-expanded="${addActive ? "true" : "false"}" title="${(0, shared.esc)(addLabel)}" aria-label="${(0, shared.esc)(addLabel)}">${shared.ico("plus")}</button>`
+      : ""}<button type="button" class="proj-act-btn${moreActive ? " on" : ""}" data-proj-more="${(0, shared.esc)(g.key)}" aria-haspopup="menu" aria-expanded="${moreActive ? "true" : "false"}" title="${(0, shared.esc)(moreLabel)}" aria-label="${(0, shared.esc)(moreLabel)}">${shared.ico("ellipsis")}</button></span>`;
     // Keep the collapse entry whenever the history overflows, in both states.
     const more = ended.length > recentN
       ? `<li><button type="button" class="more-row" data-act="ext-more">${(0, shared.esc)(extAll
@@ -567,11 +434,11 @@ duomuApp.register(function* (shared) {
       <summary>${derivedSummaryHTML}</summary>
       <ul class="list">${derived.map((r) => r.html).join("")}</ul>
     </details>` : "";
-    // The computer's name marks a project whose computer is down, on one
-    // computer or many, for the read-only notice.
-    const offlineName = (0, shared.machineOnline)(g.machine) ? "" : (0, shared.machineName)(g.machine);
     const offline = offlineName ? ` data-machine-offline="${(0, shared.esc)(offlineName)}"` : "";
-    const strictLock = shared.isProjectStrict?.(g.label)
+    const pinFlag = g.pinned
+      ? `<span class="proj-pin-flag" title="${(0, shared.esc)(tSide("side.projectPinnedFlag", "已置顶"))}" aria-label="${(0, shared.esc)(tSide("side.projectPinnedFlag", "已置顶"))}">${shared.ico("pin")}</span>`
+      : "";
+    const strictLock = shared.isProjectStrict?.(scopeName)
       ? `<span class="proj-lock-ico" title="${(0, shared.esc)(tSide("scopes.strictBadge", "严格隔离"))}" aria-label="${(0, shared.esc)(tSide("scopes.strictBadge", "严格隔离"))}">${(0, shared.ico)("lock")}</span>`
       : "";
     const summaryHTML = `<h2>${shared.FOLDER_SVG}<span class="gname">${query ? (0, shared.highlightSide)(g.label) : (0, shared.esc)(g.label)}</span>${pinFlag}${strictLock}${projectMachineHTML(g)}${projectAgentsHTML(g.rows)}</h2>${acts}`;
@@ -626,10 +493,204 @@ duomuApp.register(function* (shared) {
   // Re-rendering rebuilds the sidebar DOM. Normally put keyboard focus back
   // onto the activated control; while an IME composition owns the search field,
   // return focus there so the in-progress text and composition are not dropped.
-  const refocus = (selector) => requestAnimationFrame(() => {
-    const target = composing ? "#side-search-input" : selector;
-    document.querySelector(target)?.focus({ preventScroll: true });
-  });
+  const refocus = (selector) => {
+    if (typeof requestAnimationFrame !== "function" || typeof document === "undefined") return;
+    requestAnimationFrame(() => {
+      const target = composing ? "#side-search-input" : selector;
+      document.querySelector(target)?.focus({ preventScroll: true });
+    });
+  };
+
+  function syncMoreTriggerState(key, open) {
+    if (!key || typeof document === "undefined") return;
+    const btn = document.querySelector(moreAnchorSelector(key));
+    if (!btn) return;
+    btn.classList.toggle("on", open);
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+
+  function ensureProjMoreDOM() {
+    if (morePop || typeof document === "undefined" || !document.body) return !!morePop;
+    moreBack = document.createElement("div");
+    moreBack.id = "proj-more-back";
+    moreBack.className = "pick-back";
+    moreBack.hidden = true;
+    morePop = document.createElement("div");
+    morePop.id = "proj-more-pop";
+    morePop.className = "pick-pop proj-more-pop";
+    morePop.hidden = true;
+    morePop.setAttribute("role", "menu");
+    document.body.append(moreBack, morePop);
+
+    moreBack.addEventListener("click", () => closeProjMore(true));
+    document.addEventListener("mousedown", (e) => {
+      if (!morePop || morePop.hidden) return;
+      if (morePop.contains(e.target) || e.target.closest?.("[data-proj-more]")) return;
+      closeProjMore(false);
+    });
+    morePop.addEventListener("keydown", (e) => {
+      if (morePop.hidden) return;
+      const items = [...morePop.querySelectorAll(".po:not([disabled])")];
+      if (!items.length) return;
+      const idx = items.indexOf(document.activeElement);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeProjMore(true);
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        items[(idx + 1 + items.length) % items.length].focus({ preventScroll: true });
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        items[(idx - 1 + items.length) % items.length].focus({ preventScroll: true });
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        items[0].focus({ preventScroll: true });
+      } else if (e.key === "End") {
+        e.preventDefault();
+        items[items.length - 1].focus({ preventScroll: true });
+      } else if (e.key === "Tab") {
+        closeProjMore(false);
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && morePop && !morePop.hidden) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeProjMore(true);
+      }
+    });
+    if (typeof addEventListener === "function") {
+      addEventListener("resize", () => { if (morePop && !morePop.hidden) closeProjMore(false); });
+      addEventListener("hashchange", () => { if (morePop && !morePop.hidden) closeProjMore(false); });
+    }
+    morePop.addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-more-proj]");
+      if (!btn || !moreProjKey) return;
+      const act = btn.dataset.moreProj;
+      const key = btn.dataset.projKey || moreProjKey;
+      const meta = projectMeta(key);
+      if (!meta) { closeProjMore(false); return; }
+      const retSel = moreAnchorSelector(key);
+      if (act === "config") {
+        closeProjMore(false);
+        void shared.openScopeSheet?.("project:" + meta.scopeName.toLowerCase(), retSel, { cwd: meta.cwd });
+        return;
+      }
+      if (act === "pin") {
+        toggleProjectPin(key);
+        const nowPinned = projectPin(key);
+        closeProjMore(false);
+        (0, shared.renderSessions)();
+        if (meta.label) {
+          (0, shared.toast)(nowPinned
+            ? tSide("side.projectPinned", `已置顶项目「${meta.label}」`, { name: meta.label })
+            : tSide("side.projectUnpinned", `已取消置顶「${meta.label}」`, { name: meta.label }));
+        }
+        refocus(retSel);
+        return;
+      }
+      if (act === "archive") {
+        closeProjMore(false);
+        if (meta.offlineName) {
+          if (typeof shared.offlineReadOnly === "function") {
+            shared.offlineReadOnly({ machine: meta.machine, offlineCache: true });
+          } else {
+            (0, shared.toast)(tSide("side.offlineReadOnly", `${meta.offlineName} 离线，这里是上次的缓存，上线后才能操作`, { name: meta.offlineName }));
+          }
+          refocus(retSel);
+          return;
+        }
+        try {
+          await archiveProject(key, document.querySelector(retSel));
+        } catch (err) {
+          (0, shared.toast)(err.message, "attn");
+        } finally {
+          refocus(document.querySelector(retSel) ? retSel : "#side-search-input");
+        }
+      }
+    });
+    globalThis.DuomuI18n?.onChange?.(() => {
+      if (!morePop) return;
+      if (morePop.hidden || !moreProjKey) {
+        morePop.innerHTML = "";
+        morePop.removeAttribute("aria-label");
+        return;
+      }
+      const items = [...morePop.querySelectorAll(".po:not([disabled])")];
+      const focusIdx = Math.max(0, items.indexOf(document.activeElement));
+      renderProjMore(moreProjKey, focusIdx);
+    });
+    return true;
+  }
+
+  function renderProjMore(key, focusIdx = 0) {
+    if (!ensureProjMoreDOM()) return;
+    const meta = projectMeta(key);
+    if (!meta) { closeProjMore(false); return; }
+    const isSheet = (typeof shared.narrow === "function" && shared.narrow()) || !!shared.touchMQ?.matches;
+    morePop.classList.toggle("sheet", isSheet);
+    moreBack.hidden = !isSheet;
+    morePop.setAttribute("aria-label", tSide("side.projectMoreAria", `${meta.label} 的更多操作`, { name: meta.label }));
+    morePop.innerHTML = buildProjectMenuHTML(meta, { prefix: "more", showHandle: isSheet });
+    morePop.hidden = false;
+    if (isSheet) {
+      morePop.style.cssText = "";
+    } else {
+      morePop.style.cssText = "";
+      const anchor = document.querySelector(moreAnchorSelector(key));
+      const rect = anchor?.getBoundingClientRect();
+      if (rect) {
+        const w = morePop.offsetWidth || 224;
+        const h = morePop.offsetHeight || 180;
+        let left = rect.right + 6;
+        if (left + w > innerWidth - 8) left = Math.max(8, rect.left - w - 6);
+        let top = rect.top - 4;
+        if (top + h > innerHeight - 8) top = Math.max(8, innerHeight - h - 8);
+        morePop.style.left = Math.round(left) + "px";
+        morePop.style.top = Math.round(top) + "px";
+      }
+    }
+    const items = [...morePop.querySelectorAll(".po:not([disabled])")];
+    items[Math.min(focusIdx, Math.max(0, items.length - 1))]?.focus({ preventScroll: true });
+  }
+
+  function openProjMore(key) {
+    if (!ensureProjMoreDOM()) return;
+    if (!morePop.hidden && moreProjKey === key) {
+      closeProjMore(true);
+      return;
+    }
+    const prevKey = moreProjKey;
+    shared.closePick?.();
+    shared.closeAttach?.();
+    shared.closeCtx?.(false);
+    if (prevKey && prevKey !== key) syncMoreTriggerState(prevKey, false);
+    moreProjKey = key;
+    syncMoreTriggerState(key, true);
+    renderProjMore(key, 0);
+    shared.trackOverlay?.(morePop, () => openProjMore(key), () => closeProjMore(false));
+  }
+
+  function closeProjMore(restoreFocus = false) {
+    const prevKey = moreProjKey;
+    moreProjKey = "";
+    if (morePop) {
+      morePop.hidden = true;
+      morePop.classList.remove("sheet");
+      morePop.innerHTML = "";
+      morePop.removeAttribute("aria-label");
+      shared.untrackOverlay?.(morePop);
+    }
+    if (moreBack) moreBack.hidden = true;
+    if (prevKey) {
+      syncMoreTriggerState(prevKey, false);
+      if (restoreFocus && typeof document !== "undefined") {
+        document.querySelector(moreAnchorSelector(prevKey))?.focus({ preventScroll: true });
+      }
+    }
+  }
+
   function initSidebarProjects() {
     const input = (0, shared.$)("#side-search-input");
     const clearBtn = (0, shared.$)("#side-search-clear");
@@ -665,45 +726,46 @@ duomuApp.register(function* (shared) {
     // click handler on .side-scroll would otherwise toggle the group too.
     box.addEventListener("click", async (event) => {
       const addBtn = event.target.closest("[data-proj-add]");
+      const moreBtn = event.target.closest("[data-proj-more]");
+      const pinBtn = event.target.closest("[data-proj-pin]");
+      const archBtn = event.target.closest("[data-proj-archive]");
+      if (!addBtn && !moreBtn && !pinBtn && !archBtn) return;
+      event.preventDefault();
+      event.stopPropagation();
       if (addBtn) {
-        event.preventDefault();
-        event.stopPropagation();
-        closeProjMore(false);
         const key = addBtn.dataset.projAdd;
-        const meta = resolveProjectMeta(key);
+        const meta = projectMeta(key);
+        closeProjMore(false);
+        shared.closeCtx?.(false);
         if (!meta) return;
-        if (typeof shared.machineOnline === "function" && !(0, shared.machineOnline)(meta.machine)) {
-          shared.offlineReadOnly?.({ machine: meta.machine, offlineCache: true });
+        if (meta.offlineName) {
+          if (typeof shared.offlineReadOnly === "function") {
+            shared.offlineReadOnly({ machine: meta.machine, offlineCache: true });
+          } else {
+            (0, shared.toast)(tSide("side.offlineReadOnly", `${meta.offlineName} 离线，这里是上次的缓存，上线后才能操作`, { name: meta.offlineName }));
+          }
           return;
         }
+        const dirCwd = meta.rootPath || meta.cwd || "";
         shared.openLauncher?.({
-          machine: meta.machine,
-          cwd: meta.rootPath || "",
-          projectKey: meta.rootPath ? meta.key : "",
-          projectLabel: meta.label,
+          machine: meta.machine ?? "",
+          cwd: dirCwd,
+          projectLabel: meta.label || "",
+          projectKey: dirCwd ? meta.key : "",
           returnTarget: { kind: "proj-add", projId: meta.key },
         });
         return;
       }
-      const moreBtn = event.target.closest("[data-proj-more]");
       if (moreBtn) {
-        event.preventDefault();
-        event.stopPropagation();
         const key = moreBtn.dataset.projMore;
-        if (moreProjKey === key) closeProjMore(true);
-        else openProjMore(key, moreBtn);
+        openProjMore(key);
         return;
       }
-      const pinBtn = event.target.closest("[data-proj-pin]");
-      const archBtn = event.target.closest("[data-proj-archive]");
-      if (!pinBtn && !archBtn) return;
-      event.preventDefault();
-      event.stopPropagation();
       if (pinBtn) {
         const key = pinBtn.dataset.projPin;
         toggleProjectPin(key);
         (0, shared.renderSessions)();
-        refocus(`.proj-act-btn[data-proj-pin="${CSS.escape(key)}"]`);
+        refocus(`.proj-act-btn[data-proj-pin="${escAttrSel(key)}"]`);
         return;
       }
       const key = archBtn.dataset.projArchive;
@@ -712,8 +774,8 @@ duomuApp.register(function* (shared) {
       } catch (err) {
         (0, shared.toast)(err.message, "attn");
       } finally {
-        const selector = `.proj-act-btn[data-proj-archive="${CSS.escape(key)}"]`;
-        refocus(document.querySelector(selector) ? selector : "#side-search-input");
+        const selector = `.proj-act-btn[data-proj-archive="${escAttrSel(key)}"]`;
+        refocus(typeof document !== "undefined" && document.querySelector(selector) ? selector : "#side-search-input");
       }
     }, true);
     // The toggle event does not bubble: listen in the capture phase so an

@@ -285,6 +285,15 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 	stashRows, commitStash := sp.notifyStashDeliveryRowsLocked(target, list, retry, failure)
 	rows = append(rows, stashRows...)
 	first := list[0]
+	var routerAttempts map[string]deliveryAttempt
+	if target == routerName {
+		routerAttempts = make(map[string]deliveryAttempt, len(list))
+		for _, t := range list {
+			if a, ok := t.Deliveries[routerName]; ok {
+				routerAttempts[t.ID] = a
+			}
+		}
+	}
 	// Settlement releases held notices and clears the attempt. Use the
 	// pre-settlement state when deciding if this was a background dispatch.
 	updateFairness := target == routerName && !retry && first.Deliveries[target].Pane != "" &&
@@ -339,6 +348,24 @@ func (sp *Super) finishDeliveryWithResetLocked(target string, list []*Trigger, r
 		}
 	}) {
 		return
+	}
+	if target == routerName {
+		switch {
+		case !retry && failure == "":
+			sp.commitPendingAutoRecall(list, routerAttempts)
+		case retry:
+			sp.clearPendingAutoRecall(list, routerAttempts)
+		default:
+			var permanentlyFailed []*Trigger
+			for _, t := range list {
+				if t.Receipt == nil || t.Receipt.State != "unknown" {
+					permanentlyFailed = append(permanentlyFailed, t)
+				}
+			}
+			if len(permanentlyFailed) > 0 {
+				sp.clearPendingAutoRecall(permanentlyFailed, routerAttempts)
+			}
+		}
 	}
 	if !retry {
 		now := sp.now()

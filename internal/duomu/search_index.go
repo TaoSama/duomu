@@ -260,7 +260,11 @@ func deleteSearchDocsByThread(tx *sql.Tx, threadID string, entryIDs []string, af
 // optionally carries the exact stored topic values behind affectedTopics, so
 // the entry scan can use an IN filter instead of a full table scan; nil falls
 // back to scanning every topic-bearing entry.
-func reconcileDeletedSearchDocsTx(tx *sql.Tx, affectedTopics, affectedFiles map[string]bool, rawTopics []string) (map[string]string, error) {
+func reconcileDeletedSearchDocsTx(tx *sql.Tx, affectedTopics, affectedFiles map[string]bool, rawTopics []string, projects ...*searchProjectResolver) (map[string]string, error) {
+	var resolver *searchProjectResolver
+	if len(projects) > 0 {
+		resolver = projects[0]
+	}
 	updates := map[string]string{}
 	if len(affectedTopics) > 0 {
 		aggs := map[string]*topicAgg{}
@@ -298,6 +302,12 @@ func reconcileDeletedSearchDocsTx(tx *sql.Tx, affectedTopics, affectedFiles map[
 			docID := "topic:" + key
 			if a := aggs[key]; a != nil {
 				d := topicDocFromAgg(key, a)
+				if resolver != nil {
+					if proj := resolver.forTopic(a.label); proj != d.Project {
+						d.Project = proj
+						d = d.withHash()
+					}
+				}
 				if err := upsertSearchDoc(tx, d); err != nil {
 					return nil, err
 				}
@@ -337,6 +347,12 @@ func reconcileDeletedSearchDocsTx(tx *sql.Tx, affectedTopics, affectedFiles map[
 			docID := "file:" + p
 			if e := best[p]; e != nil {
 				d := searchDocForEntryFile(e, p)
+				if resolver != nil {
+					if proj := resolver.forEntry(e); proj != d.Project {
+						d.Project = proj
+						d = d.withHash()
+					}
+				}
 				if err := upsertSearchDoc(tx, d); err != nil {
 					return nil, err
 				}
@@ -1546,7 +1562,9 @@ func (sp *Super) searchBackfillStep(name string, fn func() error) error {
 // buildBackfillProjectResolver builds the deterministic topic->project map
 // across both in-memory state and all persisted DB rows so historical entries
 // outside the in-memory working window receive authoritative project tags.
-func (sp *Super) buildBackfillProjectResolver() searchProjectResolver {
+// Any query, scan, or row-iteration error fails the pass so incomplete
+// observations never commit the backfill completion marker.
+func (sp *Super) buildBackfillProjectResolver() (searchProjectResolver, error) {
 	sp.mu.Lock()
 	configs := make(map[string]*ProjectScopeConfig, len(sp.projectScopes))
 	for k, v := range sp.projectScopes {
@@ -1556,7 +1574,7 @@ func (sp *Super) buildBackfillProjectResolver() searchProjectResolver {
 	sp.mu.Unlock()
 
 	if sp.db == nil {
-		return r
+		return r, nil
 	}
 	explicit := map[string]string{}
 	for _, c := range configs {
@@ -1591,15 +1609,24 @@ func (sp *Super) buildBackfillProjectResolver() searchProjectResolver {
 		`SELECT DISTINCT COALESCE(json_extract(data,'$.topic'),''), COALESCE(json_extract(data,'$.cwd'),'') FROM entries WHERE COALESCE(json_extract(data,'$.removed'), 0) = 0 AND COALESCE(json_extract(data,'$.topic'),'') != '' AND COALESCE(json_extract(data,'$.cwd'),'') != ''`,
 		`SELECT DISTINCT COALESCE(json_extract(data,'$.topic'),''), COALESCE(json_extract(data,'$.cwd'),'') FROM workers WHERE COALESCE(json_extract(data,'$.topic'),'') != '' AND COALESCE(json_extract(data,'$.cwd'),'') != ''`,
 	} {
+		if sp.searchStopped() {
+			return searchProjectResolver{}, errSearchBackfillStopped
+		}
 		rows, err := sp.db.Query(q)
 		if err != nil {
-			continue
+			return searchProjectResolver{}, fmt.Errorf("project scan query: %w", err)
 		}
 		for rows.Next() {
 			var topic, cwd string
-			if rows.Scan(&topic, &cwd) == nil {
-				observe(topic, cwd)
+			if err := rows.Scan(&topic, &cwd); err != nil {
+				rows.Close()
+				return searchProjectResolver{}, fmt.Errorf("project scan row: %w", err)
 			}
+			observe(topic, cwd)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return searchProjectResolver{}, fmt.Errorf("project scan iter: %w", err)
 		}
 		rows.Close()
 	}
@@ -1614,7 +1641,7 @@ func (sp *Super) buildBackfillProjectResolver() searchProjectResolver {
 	for t, p := range explicit {
 		out.topicToProject[t] = p
 	}
-	return out
+	return out, nil
 }
 
 func (sp *Super) runSearchBackfill() error {
@@ -1630,7 +1657,10 @@ func (sp *Super) runSearchBackfill() error {
 		sp.mu.Lock()
 		pinned := sp.pinnedSetLocked()
 		sp.mu.Unlock()
-		projects := sp.buildBackfillProjectResolver()
+		projects, err := sp.buildBackfillProjectResolver()
+		if err != nil {
+			return fmt.Errorf("project resolver: %w", err)
+		}
 		aggs := map[string]*topicAgg{}
 		if err := sp.searchBackfillStep("entries", func() error { return sp.backfillEntries(startGen, aggs, pinned, projects) }); errors.Is(err, errSearchStaleSnapshot) {
 			continue

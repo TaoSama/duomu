@@ -67,6 +67,9 @@ globalThis.DuomuI18n?.add({
     "side.searchEmpty": ["未找到匹配「{q}」的项目或会话。", "No projects or sessions match \"{q}\"."],
     "side.pinProject": ["置顶项目", "Pin project"],
     "side.unpinProject": ["取消置顶项目", "Unpin project"],
+    "side.projectActionsAria": ["项目操作", "Project actions"],
+    "side.projectMoreAria": ["{name} 更多操作", "More actions for {name}"],
+    "side.projectConfig": ["项目配置", "Project config"],
     "side.archiveProject": ["归档项目", "Archive project"],
     "side.newInProject": ["在 {name} 新建", "New in {name}"],
     "side.projectMore": ["{name} 更多操作", "More actions for {name}"],
@@ -112,6 +115,7 @@ globalThis.DuomuI18n?.add({
 
     // Session context menu & dialogs
     "ctx.menuLabel": ["会话操作菜单", "Session actions"],
+    "ctx.projectMenuLabel": ["项目操作菜单", "Project actions"],
     "ctx.copySessionId": ["复制对话 ID", "Copy session ID"],
     "ctx.rename": ["重命名", "Rename"],
     "ctx.markRead": ["标记为已读", "Mark as read"],

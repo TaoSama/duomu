@@ -194,10 +194,14 @@ func (sp *Super) BuildAutoRecallBlock(scope, project, query string) (string, *Au
 		return "", nil
 	}
 	resolved := sp.ResolveProjectScopeConfig(scope, project)
-	effProject := resolved.Project
-	if effProject == "" {
-		effProject = normalizeProjectName(project)
+	return sp.buildAutoRecallBlockResolved(resolved, query, false)
+}
+
+func (sp *Super) buildAutoRecallBlockResolved(resolved ResolvedProjectScopeConfig, query string, conflicted bool) (string, *AutoRecallMeta) {
+	if sp == nil || conflicted {
+		return "", nil
 	}
+	effProject := resolved.Project
 	strict := resolved.StrictProjectScope
 
 	var sections []string
@@ -481,6 +485,159 @@ type activeRouterRecall struct {
 	triggerIDs map[string]bool
 }
 
+type pendingDeliveryRecall struct {
+	pane string
+	at   time.Time
+	meta *AutoRecallMeta // nil marks a confirmed no-recall attempt that should clear activeTurnRecall
+}
+
+func (sp *Super) stagePendingAutoRecall(list []*Trigger, pane string, attemptAt time.Time, meta *AutoRecallMeta) {
+	if sp == nil || len(list) == 0 || attemptAt.IsZero() {
+		return
+	}
+	sp.autoRecallMu.Lock()
+	defer sp.autoRecallMu.Unlock()
+	if sp.pendingRecallByTrig == nil {
+		sp.pendingRecallByTrig = map[string]pendingDeliveryRecall{}
+	}
+	if len(sp.pendingRecallByTrig) > maxTrackedRecallTriggers {
+		cutoff := sp.now().Add(-15 * time.Minute)
+		for id, p := range sp.pendingRecallByTrig {
+			if p.at.Before(cutoff) {
+				delete(sp.pendingRecallByTrig, id)
+			}
+		}
+		if len(sp.pendingRecallByTrig) > maxTrackedRecallTriggers {
+			sp.pendingRecallByTrig = map[string]pendingDeliveryRecall{}
+		}
+	}
+	for _, t := range list {
+		if t == nil || t.ID == "" {
+			continue
+		}
+		sp.pendingRecallByTrig[t.ID] = pendingDeliveryRecall{
+			pane: pane,
+			at:   attemptAt,
+			meta: cloneAutoRecallMeta(meta),
+		}
+	}
+}
+
+func (sp *Super) clearPendingAutoRecall(list []*Trigger, attempts map[string]deliveryAttempt) {
+	if sp == nil || len(list) == 0 {
+		return
+	}
+	sp.autoRecallMu.Lock()
+	defer sp.autoRecallMu.Unlock()
+	if len(sp.pendingRecallByTrig) == 0 {
+		return
+	}
+	for _, t := range list {
+		if t == nil || t.ID == "" {
+			continue
+		}
+		p, ok := sp.pendingRecallByTrig[t.ID]
+		if !ok {
+			continue
+		}
+		if a, has := attempts[t.ID]; has {
+			if a.Pane != "" && p.pane != a.Pane {
+				continue
+			}
+			if !a.At.IsZero() && !p.at.Equal(a.At) {
+				continue
+			}
+		}
+		delete(sp.pendingRecallByTrig, t.ID)
+	}
+}
+
+func (sp *Super) clearPendingAutoRecallForReceipt(t *Trigger) {
+	if sp == nil || t == nil || t.ID == "" || t.Receipt == nil {
+		return
+	}
+	sp.autoRecallMu.Lock()
+	defer sp.autoRecallMu.Unlock()
+	p, ok := sp.pendingRecallByTrig[t.ID]
+	if !ok {
+		return
+	}
+	if t.Receipt.PaneID != "" && p.pane != t.Receipt.PaneID {
+		return
+	}
+	if t.Receipt.Started != nil && !p.at.Equal(*t.Receipt.Started) {
+		return
+	}
+	delete(sp.pendingRecallByTrig, t.ID)
+}
+
+func (sp *Super) commitPendingAutoRecall(list []*Trigger, attempts map[string]deliveryAttempt) {
+	if sp == nil || len(list) == 0 {
+		return
+	}
+	var matched []*Trigger
+	var meta *AutoRecallMeta
+	foundAny := false
+	sp.autoRecallMu.Lock()
+	for _, t := range list {
+		if t == nil || t.ID == "" {
+			continue
+		}
+		p, ok := sp.pendingRecallByTrig[t.ID]
+		if !ok {
+			continue
+		}
+		a, has := attempts[t.ID]
+		if has {
+			if a.Pane != "" && p.pane != a.Pane {
+				continue
+			}
+			if !a.At.IsZero() && !p.at.Equal(a.At) {
+				continue
+			}
+		}
+		delete(sp.pendingRecallByTrig, t.ID)
+		matched = append(matched, t)
+		if !foundAny {
+			foundAny = true
+			meta = cloneAutoRecallMeta(p.meta)
+		}
+	}
+	sp.autoRecallMu.Unlock()
+	if foundAny {
+		sp.recordConfirmedAutoRecall(matched, meta)
+	}
+}
+
+func (sp *Super) commitPendingAutoRecallForReceipt(t *Trigger) {
+	if sp == nil || t == nil || t.ID == "" || t.Receipt == nil {
+		return
+	}
+	sp.autoRecallMu.Lock()
+	p, ok := sp.pendingRecallByTrig[t.ID]
+	if ok {
+		if (t.Receipt.PaneID != "" && p.pane != t.Receipt.PaneID) ||
+			(t.Receipt.Started != nil && !p.at.Equal(*t.Receipt.Started)) {
+			ok = false
+		} else {
+			delete(sp.pendingRecallByTrig, t.ID)
+		}
+	}
+	sp.autoRecallMu.Unlock()
+	if ok {
+		sp.recordConfirmedAutoRecall([]*Trigger{t}, p.meta)
+	}
+}
+
+func (sp *Super) persistEntryAutoRecallLocked(e *Entry) {
+	if sp == nil || sp.db == nil || e == nil || e.ID == "" {
+		return
+	}
+	if raw, err := json.Marshal(e); err == nil {
+		_, _ = sp.db.Exec(`UPDATE entries SET data=? WHERE id=?`, string(raw), e.ID)
+	}
+}
+
 // recordConfirmedAutoRecall records recall metadata ONLY after a Router
 // delivery has been confirmed. Passing meta == nil clears activeTurnRecall so
 // an un-replied older turn's recall cannot leak onto a new no-recall turn.
@@ -624,6 +781,8 @@ type triggerDeliveryScope struct {
 	project   string
 	strict    bool
 	hasConfig bool
+	conflict  bool
+	resolved  ResolvedProjectScopeConfig
 }
 
 func (sp *Super) triggerCwdLocked(t *Trigger) string {
@@ -669,36 +828,48 @@ func (sp *Super) triggerEffectiveScopeLocked(t *Trigger, topics map[string]strin
 
 	if topic != "" {
 		scopeKey := "topic:" + strings.ToLower(topic)
-		effProj := ""
-		if cwdProj != "" && topicProj != "" {
-			if strings.EqualFold(cwdProj, topicProj) {
-				effProj = cwdProj
+		// If Cwd and topic attribution explicitly conflict, keep only this
+		// topic's own policy (never inherit either candidate project's
+		// directives, strict flag, or small profile).
+		if cwdProj != "" && topicProj != "" && !strings.EqualFold(cwdProj, topicProj) {
+			res := ResolvedProjectScopeConfig{
+				Key:  scopeKey,
+				Kind: "topic",
+				Name: topic,
 			}
-		} else if cwdProj != "" {
+			if tc := sp.projectScopes[scopeKey]; tc != nil {
+				res.HasOwnConfig = true
+				res.Cwd = tc.Cwd
+				if strings.TrimSpace(tc.Instructions) != "" {
+					res.Instructions = tc.Instructions
+					res.InstructionsSource = "topic"
+				}
+				if tc.StrictProjectScope != nil {
+					res.StrictProjectScope = *tc.StrictProjectScope
+					res.StrictSource = "topic"
+				}
+			}
+			return triggerDeliveryScope{
+				scopeKey:  scopeKey,
+				strict:    res.StrictProjectScope,
+				hasConfig: res.HasOwnConfig || strings.TrimSpace(res.Instructions) != "" || res.StrictProjectScope,
+				conflict:  true,
+				resolved:  res,
+			}
+		}
+		effProj := ""
+		if cwdProj != "" {
 			effProj = cwdProj
 		} else {
 			effProj = topicProj
 		}
 		res := sp.resolveProjectScopeConfigLocked(scopeKey, effProj)
-		// If Cwd and topic config explicitly conflicted, do not inherit project
-		// directives/archive from the conflicting side.
-		if cwdProj != "" && topicProj != "" && !strings.EqualFold(cwdProj, topicProj) {
-			tc := sp.projectScopes[scopeKey]
-			if tc == nil {
-				return triggerDeliveryScope{scopeKey: scopeKey}
-			}
-			strict := tc.StrictProjectScope != nil && *tc.StrictProjectScope
-			return triggerDeliveryScope{
-				scopeKey:  scopeKey,
-				strict:    strict,
-				hasConfig: strings.TrimSpace(tc.Instructions) != "" || strict,
-			}
-		}
 		return triggerDeliveryScope{
 			scopeKey:  scopeKey,
 			project:   res.Project,
 			strict:    res.StrictProjectScope,
 			hasConfig: res.HasOwnConfig || strings.TrimSpace(res.Instructions) != "" || res.StrictProjectScope,
+			resolved:  res,
 		}
 	}
 	if cwdProj != "" {
@@ -709,12 +880,16 @@ func (sp *Super) triggerEffectiveScopeLocked(t *Trigger, topics map[string]strin
 			project:   res.Project,
 			strict:    res.StrictProjectScope,
 			hasConfig: res.HasOwnConfig || strings.TrimSpace(res.Instructions) != "" || res.StrictProjectScope,
+			resolved:  res,
 		}
 	}
 	return triggerDeliveryScope{}
 }
 
 func routerScopesCompatible(a, b triggerDeliveryScope) bool {
+	if a.conflict || b.conflict {
+		return a.conflict && b.conflict && a.scopeKey != "" && a.scopeKey == b.scopeKey && a.strict == b.strict
+	}
 	if a.strict || b.strict {
 		return a.strict == b.strict && a.project != "" && strings.EqualFold(a.project, b.project) && a.scopeKey == b.scopeKey
 	}
@@ -724,14 +899,12 @@ func routerScopesCompatible(a, b triggerDeliveryScope) bool {
 	return strings.EqualFold(a.project, b.project) && a.scopeKey == b.scopeKey
 }
 
-// deliveryScopeContext resolves the authoritative (scope, project, queryText)
-// for a Router delivery batch. Every trigger in the batch is resolved
-// individually; if triggers carry conflicting projects/scopes, it fails closed
-// to an explicit no-project context so one project's instructions/archive can
-// never bleed onto another project's event.
-func (sp *Super) deliveryScopeContext(list []*Trigger, topics map[string]string) (scope, project, queryText string) {
+// deliveryResolvedScopeContext resolves the authoritative scope for a Router
+// delivery batch without re-inferring conflicted project bindings during
+// rendering. Mixed incompatible triggers fail closed to an empty context.
+func (sp *Super) deliveryResolvedScopeContext(list []*Trigger, topics map[string]string) (resolved ResolvedProjectScopeConfig, queryText string, conflicted bool, ok bool) {
 	if sp == nil || len(list) == 0 {
-		return "", "", ""
+		return ResolvedProjectScopeConfig{}, "", false, false
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -739,7 +912,7 @@ func (sp *Super) deliveryScopeContext(list []*Trigger, topics map[string]string)
 	var queryParts []string
 	var chosen triggerDeliveryScope
 	hasChosen := false
-	conflict := false
+	batchConflict := false
 
 	for _, t := range list {
 		if t == nil {
@@ -757,12 +930,22 @@ func (sp *Super) deliveryScopeContext(list []*Trigger, topics map[string]string)
 			continue
 		}
 		if !routerScopesCompatible(chosen, cur) {
-			conflict = true
+			batchConflict = true
 		}
 	}
 	queryText = strings.Join(queryParts, "\n")
-	if conflict || !hasChosen {
+	if batchConflict || !hasChosen {
+		return ResolvedProjectScopeConfig{}, "", true, false
+	}
+	return chosen.resolved, queryText, chosen.conflict, true
+}
+
+// deliveryScopeContext resolves the authoritative (scope, project, queryText)
+// for a Router delivery batch.
+func (sp *Super) deliveryScopeContext(list []*Trigger, topics map[string]string) (scope, project, queryText string) {
+	resolved, q, conflicted, ok := sp.deliveryResolvedScopeContext(list, topics)
+	if !ok || conflicted {
 		return "", "", ""
 	}
-	return chosen.scopeKey, chosen.project, queryText
+	return resolved.Key, resolved.Project, q
 }

@@ -590,6 +590,7 @@ dialog.scope-sheet .scopes-form textarea {
   dialog.scope-sheet .pick,
   dialog.scope-sheet .btn,
   .pt-row-cfg,
+  .tp-more[data-scope-manage-all],
   .search-strict-btn {
     height: auto;
     min-height: 44px;
@@ -637,6 +638,7 @@ dialog.scope-sheet .scopes-form textarea {
   dialog.scope-sheet .pick,
   dialog.scope-sheet .btn,
   .pt-row-cfg,
+  .tp-more[data-scope-manage-all],
   .search-strict-btn {
     height: auto;
     min-height: 44px;

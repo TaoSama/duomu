@@ -556,6 +556,9 @@ a.url:hover { text-decoration-color: currentColor; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .locked-dir-edit { flex: none; height: 28px; padding: 0 9px; font-size: var(--fs-small); }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse), (pointer: coarse) {
+  #launch .locked-dir-edit { min-height: 44px; height: auto; padding: 0 12px; }
+}
 .dir { display: flex; align-items: center; gap: 6px; }
 .dir .icon-btn { border: var(--bw) solid var(--line-2); background: var(--bg); box-shadow: none; }
 .dir .icon-btn:hover { border-color: var(--fg-4); background: var(--bg-2); }

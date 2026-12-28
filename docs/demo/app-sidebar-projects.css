@@ -67,6 +67,12 @@
 /* Project summary keeps the title and its 2-key ([+] [···]) actions on one line. */
 .group.proj > summary { position: relative; display: flex; align-items: center; }
 .group.proj > summary h2 { flex: 1 1 0; min-width: 0; overflow: hidden; }
+.group.proj > summary:focus { outline: none; }
+.group.proj > summary:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--fg) 18%, transparent);
+  border-radius: calc(7px * var(--round));
+}
 /* Quiet inline pin mark when a project is pinned (0 extra buttons). */
 .proj-pin-flag {
   display: inline-grid;
@@ -171,7 +177,13 @@
   box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--fg) 10%, transparent);
 }
 
-/* Project [···] More Menu (reuses native .pick-pop / .pick-back). */
+/* Entry A: Project [···] More Menu & shared divider with Entry B Context Menu */
+.pick-pop .pop-sep {
+  height: 0;
+  border: 0;
+  border-top: var(--bw) solid var(--line);
+  margin: 4px 6px;
+}
 .proj-more-pop {
   min-width: 224px;
   max-width: min(300px, calc(100vw - 16px));
@@ -186,7 +198,8 @@
   background: var(--line-2);
   margin: 4px auto 6px;
 }
-.proj-more-pop .ph {
+.proj-more-pop .ph,
+.ctx-menu .ph {
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -213,21 +226,35 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.proj-more-pop .po {
+.proj-more-pop .po,
+.ctx-menu .po {
   gap: 10px;
   min-height: 36px;
   padding: 7px 10px;
   border-radius: calc(8px * var(--round));
 }
-.proj-more-pop .po .pi { width: 18px; height: 18px; }
-.proj-more-pop .po .pi svg { width: 16px; height: 16px; }
-.proj-more-pop .po.on { color: var(--pin-accent); }
-.proj-more-pop .po.on .pi { color: var(--pin-accent); }
-.proj-more-pop .po.on .pin-body { fill: color-mix(in srgb, currentColor 25%, transparent); }
-.proj-more-pop .po.danger { color: var(--danger); }
-.proj-more-pop .po.danger .pi { color: var(--danger); }
+.proj-more-pop .po .pi,
+.ctx-menu .po .pi { width: 18px; height: 18px; }
+.proj-more-pop .po .pi svg,
+.ctx-menu .po .pi svg { width: 16px; height: 16px; }
+.proj-more-pop .po.on,
+.ctx-menu .po.on { color: var(--pin-accent); }
+.proj-more-pop .po.on .pi,
+.ctx-menu .po.on .pi { color: var(--pin-accent); }
+.proj-more-pop .po.on .pin-body,
+.ctx-menu .po.on .pin-body { fill: color-mix(in srgb, currentColor 25%, transparent); }
+.proj-more-pop .po.danger,
+.proj-more-pop .po.danger .pi,
+.ctx-menu .po.danger,
+.ctx-menu .po.danger .pi { color: var(--danger); }
 .proj-more-pop .po.danger:hover,
-.proj-more-pop .po.danger:focus-visible { background: color-mix(in srgb, var(--danger) 8%, var(--bg)); }
+.proj-more-pop .po.danger:focus-visible,
+.ctx-menu .po.danger:hover,
+.ctx-menu .po.danger:focus-visible { background: color-mix(in srgb, var(--danger) 8%, var(--bg)); }
+.ctx-menu.center .po { min-height: 48px; padding: 11px 12px; font-size: var(--fs-body); }
+.ctx-menu.center .po .pi { width: 20px; height: 20px; }
+.ctx-menu.center .po .pi svg { width: 18px; height: 18px; }
+.group.proj > summary { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 
 /* Inline mark-as-read on an unread row; touch screens keep the context menu. */
 .row-act.read-act { color: var(--t-icon); }
@@ -296,7 +323,7 @@
    and bottom-sheet More menu. */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse), (pointer: coarse) {
   .group.proj > summary { min-height: 46px; padding-block: 0; }
-  .proj-acts { gap: 0; --pa-slot: 32px; --pa-btn: 44px; }
+  .proj-acts { opacity: 1; pointer-events: auto; gap: 0; --pa-slot: 32px; --pa-btn: 44px; }
   .proj-act-btn {
     width: 44px;
     height: 44px;

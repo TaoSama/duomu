@@ -243,12 +243,14 @@ test("desktop 1440 (light & dark): flat shadowless [+] [···], prefilled Agent
       };
     });
     assert.equal(moreInfo.isSheet, false, "desktop opens anchored popover, not bottom sheet");
-    assert.equal(moreInfo.items.length, 2);
-    assert.equal(moreInfo.items[0].text, "置顶项目");
-    assert.equal(moreInfo.items[1].text, "归档项目");
-    assert.equal(moreInfo.items[1].danger, true);
+    assert.equal(moreInfo.items.length, 3);
+    assert.equal(moreInfo.items[0].text, "项目配置");
+    assert.equal(moreInfo.items[1].text, "置顶项目");
+    assert.equal(moreInfo.items[2].text, "归档项目");
+    assert.equal(moreInfo.items[2].danger, true);
 
-    // Pin via keyboard Enter on first focused menu item.
+    // Pin via keyboard ArrowDown + Enter on second menu item.
+    await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Enter");
     await page.waitForTimeout(150);
     const pinCheck = await page.evaluate((key) => {

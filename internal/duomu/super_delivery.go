@@ -249,15 +249,16 @@ func (sp *Super) buildDeliveryPromptWithTail(target, bin string, list []*Trigger
 	}
 	var recallMeta *AutoRecallMeta
 	if target == routerName && lark.mode == "" && !hasNonLarkExtTrigger(list) {
-		scope, project, queryText := sp.deliveryScopeContext(list, topics)
-		if instBlock := sp.FormatProjectInstructionsBlock(scope, project); instBlock != "" {
-			b.WriteByte('\n')
-			b.WriteString(instBlock)
-		}
-		var recallBlock string
-		if recallBlock, recallMeta = sp.BuildAutoRecallBlock(scope, project, queryText); recallBlock != "" {
-			b.WriteByte('\n')
-			b.WriteString(recallBlock)
+		if resolved, queryText, conflicted, ok := sp.deliveryResolvedScopeContext(list, topics); ok {
+			if instBlock := formatProjectInstructionsBlockResolved(resolved); instBlock != "" {
+				b.WriteByte('\n')
+				b.WriteString(instBlock)
+			}
+			var recallBlock string
+			if recallBlock, recallMeta = sp.buildAutoRecallBlockResolved(resolved, queryText, conflicted); recallBlock != "" {
+				b.WriteByte('\n')
+				b.WriteString(recallBlock)
+			}
 		}
 	}
 	if target == routerName {
@@ -627,6 +628,12 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 		if !sp.recheckWatchDeliveryBeforePrompt(target, list) {
 			return
 		}
+		if target == routerName {
+			sp.mu.Lock()
+			attemptAt := list[0].Deliveries[routerName].At
+			sp.mu.Unlock()
+			sp.stagePendingAutoRecall(list, pane, attemptAt, pendingRecall)
+		}
 	}
 	if workerRetry {
 		if sp.checkBeforeRetry(ctx, target, pane, list) {
@@ -663,6 +670,15 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 			if private {
 				sp.finishDeliveryLocked(target, list, false, "Duomu 拒绝了问题")
 			} else {
+				if target == routerName {
+					attempts := make(map[string]deliveryAttempt, len(list))
+					for _, t := range list {
+						if a, ok := t.Deliveries[routerName]; ok {
+							attempts[t.ID] = a
+						}
+					}
+					sp.clearPendingAutoRecall(list, attempts)
+				}
 				stopActivity = sp.deliveryRejectedLocked(target, pane, list, he.Message)
 			}
 		case he != nil && he.Code == "prompt_unconfirmed":
@@ -717,9 +733,6 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 		evidence.Confirmed = receiptTime()
 	}
 	sp.finishDeliveryLocked(target, list, false, "", evidence)
-	if target == routerName && !private {
-		sp.recordConfirmedAutoRecall(list, pendingRecall)
-	}
 	if w := sp.st.Workers[target]; w != nil {
 		delete(sp.workerReportState, target)
 		w.clearResume() // new words for it: they carry it on

@@ -407,8 +407,9 @@ func (sp *Super) DeleteProjectScopeConfig(key string) (bool, error) {
 }
 
 // reconcileTopicSearchDocsProject recomputes authoritative search_docs.project
-// for one topic's topic/entry/worker docs using the unified resolver so
-// directory-vs-topic conflicts and shared multi-project topics never misattribute.
+// for one topic's topic, entry, worker, and entry-derived file docs in a single
+// transaction using the full DB resolver, bumping searchDeleteGen so any
+// concurrent backfill pass retries with the updated attribution.
 func (sp *Super) reconcileTopicSearchDocsProject(topicName string) {
 	if sp == nil || sp.db == nil {
 		return
@@ -417,66 +418,143 @@ func (sp *Super) reconcileTopicSearchDocsProject(topicName string) {
 	if t == "" {
 		return
 	}
-	sp.mu.Lock()
-	resolver := sp.snapshotSearchProjectResolverLocked()
-	sp.mu.Unlock()
+	resolver, err := sp.buildBackfillProjectResolver()
+	if err != nil {
+		sp.mu.Lock()
+		resolver = sp.snapshotSearchProjectResolverLocked()
+		sp.mu.Unlock()
+	}
+
+	tx, err := sp.db.Begin()
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
 
 	topicProj := resolver.forTopic(t)
-	_, _ = sp.db.Exec(`UPDATE search_docs SET project=? WHERE doc_id=?`, topicProj, "topic:"+strings.ToLower(t))
+	if _, err := tx.Exec(`UPDATE search_docs SET project=? WHERE doc_id=?`, topicProj, "topic:"+strings.ToLower(t)); err != nil {
+		return
+	}
 
-	rows, err := sp.db.Query(`SELECT id, data FROM entries WHERE LOWER(COALESCE(json_extract(data,'$.topic'),'')) = LOWER(?) AND COALESCE(json_extract(data,'$.removed'), 0) = 0`, t)
-	if err == nil {
-		type upd struct {
-			docID   string
-			project string
+	affectedFiles := map[string]bool{}
+	entryIDs := make([]string, 0)
+	type upd struct {
+		docID   string
+		project string
+	}
+	var updates []upd
+
+	rows, err := tx.Query(`SELECT id, data FROM entries WHERE LOWER(COALESCE(json_extract(data,'$.topic'),'')) = LOWER(?) AND COALESCE(json_extract(data,'$.removed'), 0) = 0`, t)
+	if err != nil {
+		return
+	}
+	for rows.Next() {
+		var id, raw string
+		if rows.Scan(&id, &raw) != nil {
+			continue
 		}
-		var updates []upd
-		for rows.Next() {
-			var id, raw string
-			if rows.Scan(&id, &raw) != nil {
-				continue
-			}
-			var e Entry
-			if json.Unmarshal([]byte(raw), &e) != nil {
-				continue
-			}
-			if e.ID == "" {
-				e.ID = id
-			}
-			updates = append(updates, upd{docID: "entry:" + e.ID, project: resolver.forEntry(&e)})
+		var e Entry
+		if json.Unmarshal([]byte(raw), &e) != nil {
+			continue
 		}
+		if e.ID == "" {
+			e.ID = id
+		}
+		entryIDs = append(entryIDs, e.ID)
+		updates = append(updates, upd{docID: "entry:" + e.ID, project: resolver.forEntry(&e)})
+		for _, p := range entryFilePaths(&e) {
+			if p != "" {
+				affectedFiles[p] = true
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
 		rows.Close()
-		for _, u := range updates {
-			_, _ = sp.db.Exec(`UPDATE search_docs SET project=? WHERE doc_id=?`, u.project, u.docID)
+		return
+	}
+	rows.Close()
+
+	// Also catch any indexed file doc whose route_json points at one of these entries.
+	if len(entryIDs) > 0 {
+		const chunk = 200
+		for start := 0; start < len(entryIDs); start += chunk {
+			part := entryIDs[start:min(start+chunk, len(entryIDs))]
+			placeholders := strings.TrimSuffix(strings.Repeat("?,", len(part)), ",")
+			args := make([]any, 0, len(part))
+			for _, id := range part {
+				args = append(args, id)
+			}
+			fRows, err := tx.Query(`SELECT doc_id, COALESCE(json_extract(route_json,'$.path'),'') FROM search_docs WHERE kind='file' AND json_extract(route_json,'$.entry') IN (`+placeholders+`)`, args...)
+			if err != nil {
+				return
+			}
+			for fRows.Next() {
+				var docID, p string
+				if fRows.Scan(&docID, &p) == nil {
+					if p == "" {
+						p = strings.TrimPrefix(docID, "file:")
+					}
+					if p != "" {
+						affectedFiles[p] = true
+					}
+				}
+			}
+			if err := fRows.Err(); err != nil {
+				fRows.Close()
+				return
+			}
+			fRows.Close()
 		}
 	}
 
-	wRows, err := sp.db.Query(`SELECT name, data FROM workers WHERE LOWER(COALESCE(json_extract(data,'$.topic'),'')) = LOWER(?)`, t)
-	if err == nil {
-		type upd struct {
-			docID   string
-			project string
+	wRows, err := tx.Query(`SELECT name, data FROM workers WHERE LOWER(COALESCE(json_extract(data,'$.topic'),'')) = LOWER(?)`, t)
+	if err != nil {
+		return
+	}
+	for wRows.Next() {
+		var name, raw string
+		if wRows.Scan(&name, &raw) != nil {
+			continue
 		}
-		var updates []upd
-		for wRows.Next() {
-			var name, raw string
-			if wRows.Scan(&name, &raw) != nil {
-				continue
-			}
-			var w Worker
-			if json.Unmarshal([]byte(raw), &w) != nil {
-				continue
-			}
-			if w.Name == "" {
-				w.Name = name
-			}
-			updates = append(updates, upd{docID: "worker:" + w.Name, project: resolver.forWorker(&w)})
+		var w Worker
+		if json.Unmarshal([]byte(raw), &w) != nil {
+			continue
 		}
+		if w.Name == "" {
+			w.Name = name
+		}
+		updates = append(updates, upd{docID: "worker:" + w.Name, project: resolver.forWorker(&w)})
+	}
+	if err := wRows.Err(); err != nil {
 		wRows.Close()
-		for _, u := range updates {
-			_, _ = sp.db.Exec(`UPDATE search_docs SET project=? WHERE doc_id=?`, u.project, u.docID)
+		return
+	}
+	wRows.Close()
+
+	for _, u := range updates {
+		if _, err := tx.Exec(`UPDATE search_docs SET project=? WHERE doc_id=?`, u.project, u.docID); err != nil {
+			return
 		}
 	}
+
+	if len(affectedFiles) > 0 {
+		if _, err := reconcileDeletedSearchDocsTx(tx, nil, affectedFiles, nil, &resolver); err != nil {
+			return
+		}
+	}
+
+	nextGen, err := bumpSearchDeleteGenTx(tx)
+	if err != nil {
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		return
+	}
+	sp.mu.Lock()
+	sp.searchDeleteGen = nextGen
+	sp.searchHashesInit = false
+	sp.searchHashes = map[string]string{}
+	sp.mu.Unlock()
 }
 
 func (sp *Super) strictProjectsLocked() []string {
@@ -646,7 +724,10 @@ func (sp *Super) resolveProjectScopeConfigLocked(scope, project string) Resolved
 // isolation directives to prepend/inject for a delivery turn. Returns "" when
 // no instructions and no strict isolation apply.
 func (sp *Super) FormatProjectInstructionsBlock(scope, project string) string {
-	res := sp.ResolveProjectScopeConfig(scope, project)
+	return formatProjectInstructionsBlockResolved(sp.ResolveProjectScopeConfig(scope, project))
+}
+
+func formatProjectInstructionsBlockResolved(res ResolvedProjectScopeConfig) string {
 	inst := strings.TrimSpace(res.Instructions)
 	if inst == "" && !res.StrictProjectScope {
 		return ""
