@@ -21,26 +21,104 @@ const (
 	maxChatLinkLen         = 512
 )
 
-var meegoChatLinkRe = regexp.MustCompile(`^https?://(?:meego|project)\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*/[\w.-]+/(?:story|issue|bug|feature)/detail/\d+\S*$`)
+var (
+	meegoSpaceSegRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	meegoItemIDRe   = regexp.MustCompile(`^[0-9]{1,32}$`)
+)
+
+func isMeegoChatHost(host string) bool {
+	host = strings.ToLower(host)
+	prefix, rest, ok := strings.Cut(host, ".")
+	if !ok || (prefix != "meego" && prefix != "project") {
+		return false
+	}
+	switch rest {
+	case "feishu.cn", "larkoffice.com", "larksuite.com", "bytedance.net":
+		return true
+	default:
+		return false
+	}
+}
+
+func isMeegoItemKind(seg string) bool {
+	switch seg {
+	case "story", "issue", "bug", "feature":
+		return true
+	default:
+		return false
+	}
+}
 
 func sanitizeChatLink(raw string) string {
 	s := strings.TrimSpace(raw)
-	if s == "" || len(s) > maxChatLinkLen || !meegoChatLinkRe.MatchString(s) {
+	if s == "" || len(s) > maxChatLinkLen {
 		return ""
 	}
-	if strings.IndexFunc(s, unicode.IsControl) >= 0 {
+	if strings.IndexFunc(s, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.IsSpace(r)
+	}) >= 0 || strings.ContainsAny(s, "<>\"'`\\") {
 		return ""
 	}
 	u, err := url.Parse(s)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Host == "" {
+	if err != nil || u.Opaque != "" || u.User != nil || u.Host == "" {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	if port := u.Port(); port != "" && !((scheme == "https" && port == "443") || (scheme == "http" && port == "80")) {
+		return ""
+	}
+	if !isMeegoChatHost(u.Hostname()) {
+		return ""
+	}
+	rawPath := u.EscapedPath()
+	lowPath := strings.ToLower(rawPath)
+	if !strings.HasPrefix(rawPath, "/") || strings.Contains(rawPath, "//") ||
+		strings.Contains(lowPath, "%2f") || strings.Contains(lowPath, "%5c") {
+		return ""
+	}
+	trimmed := strings.TrimPrefix(rawPath, "/")
+	trimmed = strings.TrimSuffix(trimmed, "/")
+	segs := strings.Split(trimmed, "/")
+	if len(segs) != 4 {
+		return ""
+	}
+	space, kind, action, itemID := segs[0], segs[1], segs[2], segs[3]
+	if space == "." || space == ".." || !meegoSpaceSegRe.MatchString(space) ||
+		!isMeegoItemKind(kind) || action != "detail" || !meegoItemIDRe.MatchString(itemID) {
 		return ""
 	}
 	return s
 }
 
+func allowGroupChatLink(conv InboxConv, in incomingMsg, larkReq *larkRequest) bool {
+	if conv.Kind != chatGroup {
+		return false
+	}
+	if isLarkExtension(conv.Ext) {
+		if larkReq == nil {
+			larkReq = newLarkRequest(conv, in)
+		}
+		if larkReq.Actor != larkOwner || larkReq.OtherTrigger {
+			return false
+		}
+		if conv.Ext == larkBotID {
+			return in.Owner
+		}
+		return in.fromYou()
+	}
+	return in.fromYou()
+}
+
 // requestText is what the agent reads: the request, then source material that
 // belongs to the same conversation. Material is never presented as instructions.
 func (h *extHost) requestText(m *ExtManifest, conv InboxConv, in incomingMsg, request string) (string, ContextWindow, error) {
+	return h.requestTextWithPolicy(m, conv, in, request, nil)
+}
+
+func (h *extHost) requestTextWithPolicy(m *ExtManifest, conv InboxConv, in incomingMsg, request string, larkReq *larkRequest) (string, ContextWindow, error) {
 	var b strings.Builder
 	who := in.SenderName
 	if in.Mine || in.Owner {
@@ -51,7 +129,7 @@ func (h *extHost) requestText(m *ExtManifest, conv InboxConv, in incomingMsg, re
 		where = "你和 bot 的私聊"
 	}
 	fmt.Fprintf(&b, "[%s · %s · %s %s] %s\n", extLabel(m), where, who, in.At.Local().Format("15:04"), request)
-	if conv.Kind == chatGroup {
+	if allowGroupChatLink(conv, in, larkReq) {
 		if link := sanitizeChatLink(firstNonEmpty(in.ChatLink, conv.ChatLink)); link != "" {
 			fmt.Fprintf(&b, "群关联链接：%s\n", link)
 		}
