@@ -385,6 +385,113 @@ test("cross-tab snooze and restore keep Dock badge consistent across tabs on sto
   assert.deepEqual(errors, [], "page/console errors across tabs");
 });
 
+test("cross-tab staggered alert frames: lagging tab storage/focus never wipes new snooze, hides on arrival, and restores cleanly", async (t) => {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    deviceScaleFactor: 2,
+    locale: "zh-CN",
+    colorScheme: "light",
+    serviceWorkers: "block",
+    reducedMotion: "reduce",
+  });
+  t.after(() => context.close());
+  const errors = [];
+  await context.route("**/*", (route) => route.abort());
+  await installDemoRoute(context);
+  await context.addInitScript(() => {
+    window.__badgeCalls = [];
+    Object.defineProperty(navigator, "setAppBadge", {
+      configurable: true,
+      value(n) {
+        window.__badgeCalls.push({ op: "set", count: n });
+        return Promise.resolve();
+      },
+    });
+    Object.defineProperty(navigator, "clearAppBadge", {
+      configurable: true,
+      value() {
+        window.__badgeCalls.push({ op: "clear", count: 0 });
+        return Promise.resolve();
+      },
+    });
+  });
+
+  const attachErrorListeners = (p, label) => {
+    p.setDefaultTimeout(5000);
+    p.on("pageerror", (err) => errors.push(`${label}: ${err.message}`));
+    p.on("console", (msg) => {
+      if (msg.type() === "error") errors.push(`${label} console.error: ${msg.text()}`);
+    });
+  };
+
+  // Both tabs start with failover=active (zero pending, zero resource alerts, zero 404s)
+  const pageA = await context.newPage();
+  attachErrorListeners(pageA, "tabA");
+  await pageA.goto(demo + "?failover=active#/collie", { waitUntil: "networkidle" });
+  await pageA.evaluate(() => {
+    localStorage.setItem("duomu.theme", JSON.stringify("light"));
+    localStorage.setItem("duomu.lang", JSON.stringify("zh"));
+    localStorage.setItem("duomu.dockBadge", JSON.stringify("pending_alerts"));
+    localStorage.removeItem("duomu.topAlerts.snoozed.v1");
+  });
+  await pageA.reload({ waitUntil: "networkidle" });
+  await pageA.waitForFunction(() => window.__badgeCalls.at(-1)?.op === "clear");
+
+  const pageB = await context.newPage();
+  attachErrorListeners(pageB, "tabB");
+  await pageB.goto(demo + "?failover=active#/collie", { waitUntil: "networkidle" });
+  await pageB.waitForFunction(() => window.__badgeCalls.at(-1)?.op === "clear");
+
+  // Only Tab A receives a new authoritative frame with fatal (new1) + error (second); Tab B lags with []
+  const staggeredAlerts = [
+    { id: "new1", dismiss_id: "new1", machine_id: "hub", kind: "resource_critical", severity: "danger", summary: "mem critical" },
+    { id: "second", dismiss_id: "second", machine_id: "hub", kind: "small_model_fail", severity: "danger", summary: "small model fail" },
+  ];
+  await pageA.evaluate((list) => window.demoResourceAlerts(list), staggeredAlerts);
+  await pageA.locator('#resource-alert-bar .ta-row[data-alert-id="new1"]').waitFor({ state: "visible" });
+  await pageA.waitForFunction(() => window.__badgeCalls.at(-1)?.count === 2);
+
+  // Tab A snoozes fatal "new1" for 1h -> Tab B receives storage event while still holding stale []
+  await pageA.locator('#resource-alert-bar .ta-row[data-alert-id="new1"] [data-ta-snooze-open]').click();
+  await pageA.locator('#resource-alert-bar .ta-inline-snooze [data-ta-pick="1h"]').click();
+  await pageA.waitForFunction(() => window.__badgeCalls.at(-1)?.count === 1);
+
+  // Also trigger foreground focus & visibilitychange on lagging Tab B, then wait to ensure no boomerang wipe
+  await pageB.evaluate(() => {
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await pageA.waitForTimeout(300);
+
+  // Tab A must NOT bounce back to 2, fatal row stays hidden, and localStorage keeps "new1"
+  assert.deepEqual(await pageA.evaluate(() => window.__badgeCalls.at(-1)), { op: "set", count: 1 });
+  assert.equal(await pageA.locator('#resource-alert-bar .ta-row[data-alert-id="new1"]').count(), 0);
+  const snoozedKeys = await pageA.evaluate(() => Object.keys(window.duomuTopAlerts.readSnoozed()));
+  assert.deepEqual(snoozedKeys, ["new1"]);
+
+  // Now lagging Tab B receives the same alert frame -> "new1" stays snoozed (hidden), badge is 1
+  await pageB.evaluate((list) => window.demoResourceAlerts(list), staggeredAlerts);
+  await pageB.locator('#resource-alert-bar .ta-row[data-alert-id="second"]').waitFor({ state: "visible" });
+  await pageB.waitForFunction(() => window.__badgeCalls.at(-1)?.count === 1);
+  assert.equal(await pageB.locator('#resource-alert-bar .ta-row[data-alert-id="new1"]').count(), 0);
+
+  // Focusing Tab B keeps badge at 1
+  const lenBeforeFocusB = await pageB.evaluate(() => window.__badgeCalls.length);
+  await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await pageB.waitForFunction((n) => window.__badgeCalls.length > n, lenBeforeFocusB);
+  assert.deepEqual(await pageB.evaluate(() => window.__badgeCalls.at(-1)), { op: "set", count: 1 });
+
+  // Tab A restores "new1" via the real recall menu -> both tabs show fatal again and badge returns to 2
+  await pageA.locator("#top-alert-recall-btn").click();
+  await pageA.locator('.ta-pop [data-ta-act="restore"][data-item-id="new1"]').click();
+  await pageA.waitForFunction(() => window.__badgeCalls.at(-1)?.count === 2);
+  await pageB.waitForFunction(() => window.__badgeCalls.at(-1)?.count === 2);
+  assert.equal(await pageA.locator('#resource-alert-bar .ta-row[data-alert-id="new1"]').count(), 1);
+  assert.equal(await pageB.locator('#resource-alert-bar .ta-row[data-alert-id="new1"]').count(), 1);
+  assert.deepEqual(await pageA.evaluate(() => Object.keys(window.duomuTopAlerts.readSnoozed())), []);
+  assert.deepEqual(errors, [], "page/console errors across staggered tabs");
+});
+
 test("zh/en live switch, light/dark themes, all 4 skins (incl. Linear 32px), and 3-viewport layout sizing", async (t) => {
   for (const vp of [
     { name: "desktop-1440-default-light-zh", width: 1440, height: 900, mobile: false, theme: "light", lang: "zh", skin: null, expectedBtnFs: "13px" },

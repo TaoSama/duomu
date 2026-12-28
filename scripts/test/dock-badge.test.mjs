@@ -11,6 +11,7 @@ import vm from "node:vm";
 const topAlertSource = readFileSync(new URL("../../web/top-alert-model.js", import.meta.url), "utf8");
 const dockBadgeSource = readFileSync(new URL("../../web/dock-badge.js", import.meta.url), "utf8");
 const appDockBadgeSource = readFileSync(new URL("../../web/app-dock-badge.js", import.meta.url), "utf8");
+const appResourceAlertsSource = readFileSync(new URL("../../web/app-resource-alerts.js", import.meta.url), "utf8");
 
 function loadDockBadge({ navigator = {} } = {}) {
   const ctx = {
@@ -194,6 +195,7 @@ test("app-dock-badge reconciles cross-tab snooze/unsnooze and foreground refresh
   };
   let moduleExports = null;
   let renderCalls = 0;
+  const renderArgs = [];
   let allItems = [];
   let staleVisibleItems = [];
 
@@ -205,8 +207,9 @@ test("app-dock-badge reconciles cross-tab snooze/unsnooze and foreground refresh
     get hasComputedAlerts() { return true; },
     get allAlertItems() { return allItems; },
     get activeAlertItems() { return staleVisibleItems; },
-    renderResourceAlerts() {
+    renderResourceAlerts(opts) {
       renderCalls++;
+      renderArgs.push(opts);
       // Simulate renderResourceAlerts updating visible list and calling syncDockBadge() re-entrantly
       const M = ctx.window.duomuTopAlerts;
       staleVisibleItems = M.reconcileSnoozed(allItems, M.readSnoozed()).visible;
@@ -266,19 +269,112 @@ test("app-dock-badge reconciles cross-tab snooze/unsnooze and foreground refresh
   // Even before renderResourceAlerts runs, snapshot/sync uses fresh snooze state -> 5 (never 6)
   assert.equal(moduleExports.getDockBadgeSnapshot().count, 5);
 
-  // Focus triggers renderResourceAlerts + exactly ONE force badge write with 5 (never writes 6)
+  // Focus triggers read-only renderResourceAlerts + exactly ONE force badge write with 5 (never writes 6)
   const beforeFocusLen = calls.length;
   winListeners.get("focus")();
   assert.equal(renderCalls, 1);
+  assert.deepEqual({ ...renderArgs[0] }, { readOnlySnooze: true });
   assert.equal(calls.length, beforeFocusLen + 1, "focus writes badge exactly once without re-entrant duplicate");
   assert.deepEqual(calls.at(-1), ["set", 5]);
 
-  // Simulate another tab restoring r1 -> visibilitychange visible resyncs back to 6
+  // Simulate another tab restoring r1 -> visibilitychange visible resyncs back to 6 in read-only mode
   M.writeSnoozed({});
   doc.hidden = false;
   docListeners.get("visibilitychange")();
   assert.equal(renderCalls, 2);
+  assert.deepEqual({ ...renderArgs[1] }, { readOnlySnooze: true });
   assert.deepEqual(calls.at(-1), ["set", 6]);
+});
+
+test("app-resource-alerts storage event and readOnlySnooze re-render never prune snoozes written by another tab", () => {
+  const store = new Map();
+  let writeCount = 0;
+  const localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { writeCount++; store.set(k, String(v)); },
+    removeItem: (k) => { writeCount++; store.delete(k); },
+  };
+  const winListeners = new Map();
+  const bar = {
+    hidden: true,
+    innerHTML: "",
+    replaceChildren() { this.innerHTML = ""; },
+    addEventListener() {},
+  };
+  const recallBtn = {
+    hidden: true,
+    innerHTML: "",
+    replaceChildren() { this.innerHTML = ""; },
+    classList: { toggle() {}, remove() {} },
+    setAttribute() {},
+    addEventListener() {},
+  };
+  let alertExports = null;
+  let badgeSyncs = 0;
+  const shared = {
+    $: (sel) => (sel === "#resource-alert-bar" ? bar : sel === "#top-alert-recall-btn" ? recallBtn : null),
+    tx: (_k, zh) => zh,
+    esc: (s) => String(s ?? ""),
+    ico: () => "",
+    sup: { live: true, liveAlerts: true, resource_alerts: [] },
+    syncDockBadge() { badgeSyncs++; },
+  };
+  const ctx = {
+    window: null,
+    globalThis: null,
+    localStorage,
+    addEventListener(ev, fn) { winListeners.set(ev, fn); },
+    setTimeout,
+    clearTimeout,
+    duomuApp: {
+      register(fn) {
+        const gen = fn(shared);
+        alertExports = gen.next().value;
+        gen.next();
+      },
+    },
+    console,
+    Date,
+    JSON,
+    Math,
+    Number,
+    String,
+    Object,
+    Array,
+    Set,
+    Promise,
+  };
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(topAlertSource, ctx, { filename: "top-alert-model.js" });
+  vm.runInContext(appResourceAlertsSource, ctx, { filename: "app-resource-alerts.js" });
+
+  const M = ctx.window.duomuTopAlerts;
+  // Tab B renders initially with liveAlerts=true and empty alerts
+  alertExports.renderResourceAlerts();
+
+  // Tab A receives a brand-new fatal alert "new1" and snoozes it for 1h in shared localStorage
+  const newFatal = M.buildItems({
+    resourceAlerts: [{ id: "new1", dismiss_id: "new1", machine_id: "hub", kind: "resource_critical", severity: "danger", summary: "mem critical" }],
+  })[0];
+  M.writeSnoozed(M.snoozeItem({}, newFatal, "1h", Date.now()));
+  const writesAfterTabA = writeCount;
+
+  // Tab B still has stale resource_alerts=[] with liveAlerts=true when storage event & readOnly foreground render fire
+  winListeners.get("storage")({ key: M.STORAGE_KEY });
+  alertExports.renderResourceAlerts({ readOnlySnooze: true });
+
+  // Neither storage nor readOnlySnooze may touch localStorage or prune "new1"
+  assert.equal(writeCount, writesAfterTabA, "read-only storage/foreground re-render must not write localStorage");
+  assert.ok(M.readSnoozed().new1, "new1 snooze from tab A must stay intact");
+  assert.ok(badgeSyncs >= 2);
+
+  // When Tab B subsequently receives the same authoritative alert frame, "new1" remains snoozed (hidden)
+  shared.sup.resource_alerts = [{ id: "new1", dismiss_id: "new1", machine_id: "hub", kind: "resource_critical", severity: "danger", summary: "mem critical" }];
+  alertExports.renderResourceAlerts();
+  assert.equal(alertExports.activeAlertItems.length, 0, "new1 stays hidden once Tab B catches up");
+  assert.ok(M.readSnoozed().new1, "new1 snooze survives authoritative arrival on Tab B");
 });
 
 test("app-dock-badge wires pending + error alerts, ignores unread, clears on sign-out, and resyncs on foreground", () => {

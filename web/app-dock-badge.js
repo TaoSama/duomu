@@ -85,7 +85,9 @@ duomuApp.register(function* (shared) {
     if (syncingForeground) return;
     syncingForeground = true;
     try {
-      if (typeof shared.renderResourceAlerts === "function") shared.renderResourceAlerts();
+      if (typeof shared.renderResourceAlerts === "function") {
+        shared.renderResourceAlerts({ readOnlySnooze: true });
+      }
     } finally {
       syncingForeground = false;
     }

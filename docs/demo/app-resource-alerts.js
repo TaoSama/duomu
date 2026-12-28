@@ -336,7 +336,7 @@ duomuApp.register(function* (shared) {
     expiryTimer?.unref?.();
   }
 
-  function renderResourceAlerts() {
+  function renderResourceAlerts({ readOnlySnooze = false } = {}) {
     const bar = (0, shared.$)("#resource-alert-bar");
     if (!bar) return;
     const M = model();
@@ -361,10 +361,10 @@ duomuApp.register(function* (shared) {
       })
       : [];
 
-    const isLiveAlerts = !sseUnstable && (
+    const isLiveAlerts = !readOnlySnooze && !sseUnstable && (
       typeof shared.sup?.liveAlerts === "boolean" ? shared.sup.liveAlerts : shared.sup?.live === true
     );
-    const isLiveFallback = !sseUnstable && (
+    const isLiveFallback = !readOnlySnooze && !sseUnstable && (
       typeof shared.sup?.liveFallback === "boolean"
         ? shared.sup.liveFallback
         : (shared.sup?.live === true && (
@@ -372,18 +372,20 @@ duomuApp.register(function* (shared) {
         ))
     );
     const reconciled = M
-      ? M.reconcileLiveState({
-        items,
-        snoozedMap: M.readSnoozed(),
-        seenActiveIds,
-        isLiveAlerts,
-        isLiveFallback,
-        hasFailover: Boolean(failoverView),
-        sseDown,
-        nowMs,
-      })
+      ? (readOnlySnooze
+        ? M.reconcileSnoozed(items, M.readSnoozed(), nowMs, { pruneMissing: false })
+        : M.reconcileLiveState({
+          items,
+          snoozedMap: M.readSnoozed(),
+          seenActiveIds,
+          isLiveAlerts,
+          isLiveFallback,
+          hasFailover: Boolean(failoverView),
+          sseDown,
+          nowMs,
+        }))
       : { visible: items, snoozed: [], nextMap: {}, changed: false, nextExpiryMs: null };
-    if (M && reconciled.changed) M.writeSnoozed(reconciled.nextMap);
+    if (M && !readOnlySnooze && reconciled.changed) M.writeSnoozed(reconciled.nextMap);
     scheduleExpiry(reconciled.nextExpiryMs, nowMs);
 
     lastItems = items;
@@ -517,6 +519,6 @@ duomuApp.register(function* (shared) {
     closePop(false);
     inlineSnoozeId = null;
     lastSignature = "";
-    renderResourceAlerts();
+    renderResourceAlerts({ readOnlySnooze: true });
   });
 });
