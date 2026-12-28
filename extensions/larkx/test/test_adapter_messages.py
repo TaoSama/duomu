@@ -214,10 +214,20 @@ class Mentions(unittest.TestCase):
         f.trigger, f.defer_group = "/ai", True
         reacted = []
         f.mark_working = lambda message, got: reacted.append(message)
+        now = int(time.time())
         rich = protobuf_to_dict(richtext.build(U.L, "/ai x"))
-        f._quick(dict(self.msg("1", "u_me", rich), create_time=int(time.time())), None)
-        f._quick(dict(self.msg("2", "u_me", rich, chat_type=1), create_time=int(time.time())), None)
-        self.assertEqual(reacted, ["2"])
+        # Owner group /ai without other mentions and owner self-mention react at once.
+        f._quick(dict(self.msg("1", "u_me", rich), create_time=now), None)
+        f._quick(dict(self.msg("1_self", "u_me", at_rich("u_me", "我", " x")), create_time=now), None)
+        # Owner group /ai mentioning another user/bot, @all, or missing richText yields.
+        f._quick(dict(self.msg("1_bot", "u_me", at_between("/ai ", "u_bot", "机器人", " x")), create_time=now), None)
+        f._quick(dict(self.msg("1_all", "u_me", at_between("/ai ", "all", "所有人", " x")), create_time=now), None)
+        f._quick(dict(self.msg("1_norich", "u_me", None), create_time=now, content_data={"text": "/ai x"}), None)
+        # Non-owner group /ai never quick-reacts.
+        f._quick(dict(self.msg("1_other", "u_a", rich), create_time=now), None)
+        # Owner DM still reacts at once.
+        f._quick(dict(self.msg("2", "u_me", rich, chat_type=1), create_time=now), None)
+        self.assertEqual(reacted, ["1", "1_self", "2"])
 
     def test_self_mention_marked_at_once(self):
         import threading
