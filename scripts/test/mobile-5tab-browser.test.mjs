@@ -249,6 +249,8 @@ test("Chat uses the Duomu mark in all skins, themes and selection states", async
         else delete root.dataset.skin;
         for (const theme of ["light", "dark"]) {
           root.dataset.theme = theme;
+          // Compare settled colors, after the tab and MD3 icon transitions.
+          chat.getAnimations({ subtree: true }).forEach(animation => animation.finish());
           const box = logo.getBoundingClientRect();
           const slot = logo.parentElement.getBoundingClientRect();
           result.push({
