@@ -46,7 +46,7 @@ tick 原来只有一个 20 秒的总超时。一台电脑半断线、请求不�
 
 - 各电脑的列表查询独立限时 `tickListWait`。调度只等新查询最多 150 毫秒，晚到的结果在后续轮次核对电脑、窗格和 worker 身份后使用。每次投递有自己的 `deliverWait`。
 - 主聊快照使用最新的有效 Router 状态，后台只刷新 Router 所在电脑。冷启动时聊天和 SSE 先发，Router 状态在探测返回后更新。
-- 没答话（或还没连上，比如 hub 刚重启）的电脑上的 worker 和 Router，`awayGrace` 内不判退出、不改投、不重起 Router，事件留着，电脑一答话下一轮就投。超过 `awayGrace` 才按退出处理。
+- 没答话（或还没连上，比如 hub 刚重启）的电脑上的 worker 和 Router，`awayGrace` 内不判退出、不改投、不重起 Router，事件留着，电脑一答话下一轮就投。超过 `awayGrace` 后 Router 才按失联交接/重起，但该机未实际应答前仍不把普通 worker 判为窗格消失退出（等该机重新应答且确认窗格缺失后再按退出处理）。
 - 拨 herdr socket 超时不等于 herdr 没在跑：只有默认 socket（`~/.config/herdr/herdr.sock`）不存在或被拒、且未设 `DUOMU_NO_AUTO_HERDR=1` 时才去起 `herdr server`（`dialHerdr`）；非默认 socket 直接返回原错误，避免测试或自定义 socket 误拉起孤儿 `herdr server`。
 
 复现办法：开一个独立的 herdr 会话（`herdr --session NAME server`），用一个延迟回包的 unix socket 代理接到它，再用 `duomu node --socket 代理` 把它作为另一台电脑接到开发实例上。

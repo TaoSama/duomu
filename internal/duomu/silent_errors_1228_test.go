@@ -210,22 +210,36 @@ func TestWorkerDraftDetectionForPlaceholdersAndSelectionStates(t *testing.T) {
 		screen    string
 		wantDraft bool
 	}{
-		// Codex empty prompts and placeholders (unstyled, new » glyph, wrapped, inverse cursor).
-		{name: "codex new glyph plain placeholder", kind: "codex", status: "idle",
-			screen: "• Done.\n» Ask Codex to do anything\n  GPT-6.2 · Context 4% used", wantDraft: false},
-		{name: "codex old glyph plain placeholder", kind: "codex", status: "done",
-			screen: "• Done.\n› Ask Codex to do anything\n  ? for shortcuts", wantDraft: false},
+		// Codex empty prompts and faded placeholders (new » glyph, wrapped, inverse cursor).
+		{name: "codex new glyph dimmed placeholder", kind: "codex", status: "idle",
+			screen: "• Done.\n» \x1b[2mAsk Codex to do anything\x1b[0m\n  GPT-6.2 · Context 4% used", wantDraft: false},
+		{name: "codex new glyph truecolor gray placeholder", kind: "codex", status: "idle",
+			screen: "• Done.\n» \x1b[38;2;153;153;153mAsk Codex to do anything\x1b[0m\n  ? for shortcuts", wantDraft: false},
+		{name: "codex old glyph inverse cursor on dim placeholder", kind: "codex", status: "done",
+			screen: "• Done.\n› \x1b[7mA\x1b[0m\x1b[2msk Codex to do anything\x1b[0m\n  ? for shortcuts", wantDraft: false},
 		{name: "codex new glyph after markdown quote", kind: "codex", status: "idle",
-			screen: "• Summary:\n> quoted markdown line\n\n» Ask Codex to do anything", wantDraft: false},
-		{name: "codex new glyph wrapped placeholder", kind: "codex", status: "idle",
-			screen: "» Ask Codex to do\n  anything\n\n  ? for shortcuts", wantDraft: false},
+			screen: "• Summary:\n> quoted markdown line\n\n» \x1b[2mAsk Codex to do anything\x1b[0m", wantDraft: false},
+		{name: "codex new glyph wrapped faded placeholder", kind: "codex", status: "idle",
+			screen: "» \x1b[2mAsk Codex to do\x1b[0m\n  \x1b[2manything\x1b[0m\n\n  ? for shortcuts", wantDraft: false},
 		{name: "codex inverse cursor on dim placeholder", kind: "codex", status: "idle",
 			screen: "» \x1b[7mA\x1b[0m\x1b[2msk Codex to do anything\x1b[0m", wantDraft: false},
 		{name: "codex new glyph bare empty", kind: "codex", status: "idle",
 			screen: "• Done.\n» ", wantDraft: false},
-		{name: "codex built-in suggestion placeholder", kind: "codex", status: "idle",
-			screen: "› Improve documentation in @filename", wantDraft: false},
-		// Codex real drafts must remain protected.
+		{name: "codex built-in dimmed suggestion placeholder", kind: "codex", status: "idle",
+			screen: "› \x1b[90mImprove documentation in @filename\x1b[0m", wantDraft: false},
+		// Codex real drafts must remain protected (including placeholder-identical unstyled text and continuation lines).
+		{name: "codex unstyled text matching placeholder is real draft", kind: "codex", status: "idle",
+			screen: "› Ask Codex to do anything", wantDraft: true},
+		{name: "codex new glyph unstyled text matching placeholder is real draft", kind: "codex", status: "idle",
+			screen: "» Ask Codex to do anything", wantDraft: true},
+		{name: "codex white text matching placeholder is real draft", kind: "codex", status: "idle",
+			screen: "› \x1b[38;2;255;255;255mAsk Codex to do anything\x1b[0m", wantDraft: true},
+		{name: "codex unstyled wrapped placeholder with continuation draft", kind: "codex", status: "idle",
+			screen: "» Ask Codex to do\n  anything\n  extra continuation draft", wantDraft: true},
+		{name: "codex faded wrapped placeholder with non-faded continuation draft", kind: "codex", status: "idle",
+			screen: "» \x1b[2mAsk Codex to do\x1b[0m\n  \x1b[2manything\x1b[0m\n  extra continuation draft", wantDraft: true},
+		{name: "codex bare empty prompt with continuation draft line", kind: "codex", status: "idle",
+			screen: "» \n  continuation draft line", wantDraft: true},
 		{name: "codex new glyph real draft", kind: "codex", status: "idle",
 			screen: "» fix the failing test", wantDraft: true},
 		{name: "codex placeholder with extra text is draft", kind: "codex", status: "idle",
@@ -258,26 +272,36 @@ func TestWorkerDraftDetectionForPlaceholdersAndSelectionStates(t *testing.T) {
 		{name: "claude multiline draft with status bottom rule", kind: "claude", status: "idle",
 			screen: "────\n❯\n  multiline draft\n─── 24% context ───", wantDraft: true},
 
-		// Agy non-blocked selection states and placeholders.
-		{name: "agy non-blocked bare current selection", kind: "agy", status: "idle",
-			screen: "> (current)", wantDraft: false},
-		{name: "agy non-blocked current selection does not fall back to scrollback", kind: "agy", status: "done",
+		// Agy non-blocked selection states and faded placeholders.
+		{name: "agy non-blocked current selection with sibling option does not fall back to scrollback", kind: "agy", status: "done",
 			screen: "> earlier user prompt\n● Replied.\n\n> (current)\n  other option", wantDraft: false},
-		{name: "agy non-blocked model current selection", kind: "agy", status: "idle",
+		{name: "agy non-blocked model current selection with picker hint", kind: "agy", status: "idle",
 			screen: "Select model:\n> Gemini 4 Neon (current)\n  Gemini 4 Carbon\n  ↑/↓ Navigate · enter Select", wantDraft: false},
-		{name: "agy plain Type your message placeholder", kind: "agy", status: "idle",
-			screen: "│ > Type your message... │", wantDraft: false},
-		{name: "agy plain Ask anything placeholder", kind: "agy", status: "idle",
-			screen: "> Ask anything", wantDraft: false},
+		{name: "agy non-blocked model current selection with header and sibling", kind: "agy", status: "idle",
+			screen: "Select model:\n> Gemini 4 Neon (current)\n  Gemini 4 Carbon", wantDraft: false},
 		{name: "agy inverse cursor on dim placeholder", kind: "agy", status: "idle",
 			screen: "│ > \x1b[7mT\x1b[0m\x1b[2mype your message...\x1b[0m │", wantDraft: false},
-		// Agy real drafts must remain protected.
-		{name: "agy real draft ending in current inside composer", kind: "agy", status: "idle",
+		// Agy real drafts must remain protected (including drafts ending in (current)).
+		{name: "agy unframed real draft ending in current", kind: "agy", status: "idle",
+			screen: "> check status (current)", wantDraft: true},
+		{name: "agy unframed multiline real draft ending in current", kind: "agy", status: "idle",
+			screen: "> check status (current)\n  second line of draft", wantDraft: true},
+		{name: "agy boxed real draft ending in current", kind: "agy", status: "idle",
+			screen: "│ > check status (current) │", wantDraft: true},
+		{name: "agy ruled real draft ending in current without shortcut footer", kind: "agy", status: "idle",
+			screen: "────\n> check status (current)\n────", wantDraft: true},
+		{name: "agy real draft ending in current inside composer with footer", kind: "agy", status: "idle",
 			screen: "────\n> check status (current)\n────\n? for shortcuts", wantDraft: true},
+		{name: "agy lone uncontextualized current line is protected as draft", kind: "agy", status: "idle",
+			screen: "> (current)", wantDraft: true},
+		{name: "agy framed bare current draft is protected", kind: "agy", status: "idle",
+			screen: "────\n> (current)\n────", wantDraft: true},
 		{name: "agy real draft mentioning current", kind: "agy", status: "idle",
 			screen: "> (current) config is broken", wantDraft: true},
-		{name: "agy framed placeholder with extra draft line", kind: "agy", status: "idle",
-			screen: "────\n> Type your message...\n  my extra draft\n────", wantDraft: true},
+		{name: "agy unstyled text matching placeholder is real draft", kind: "agy", status: "idle",
+			screen: "> Ask anything", wantDraft: true},
+		{name: "agy framed faded placeholder with extra draft line", kind: "agy", status: "idle",
+			screen: "────\n> \x1b[2mType your message...\x1b[0m\n  my extra draft\n────", wantDraft: true},
 		{name: "agy boxed real draft", kind: "agy", status: "idle",
 			screen: "│ > unsent draft │", wantDraft: true},
 	} {
@@ -299,16 +323,22 @@ func TestStopWorkerClosesIdlePlaceholdersAndProtectsRealDrafts(t *testing.T) {
 		wantKeep bool
 	}{
 		{
-			name:   "codex new glyph placeholder stops cleanly",
+			name:   "codex new glyph dimmed placeholder stops cleanly",
 			kind:   "codex",
 			status: "idle",
-			screen: "• Done.\n» Ask Codex to do anything\n  ? for shortcuts",
+			screen: "• Done.\n» \x1b[2mAsk Codex to do anything\x1b[0m\n  ? for shortcuts",
 		},
 		{
-			name:   "codex old glyph plain placeholder stops cleanly",
+			name:   "codex old glyph inverse cursor on dim placeholder stops cleanly",
 			kind:   "codex",
 			status: "done",
-			screen: "• Done.\n› Ask Codex to do anything\n  ? for shortcuts",
+			screen: "• Done.\n› \x1b[7mA\x1b[0m\x1b[2msk Codex to do anything\x1b[0m\n  ? for shortcuts",
+		},
+		{
+			name:   "codex wrapped faded placeholder stops cleanly",
+			kind:   "codex",
+			status: "idle",
+			screen: "• Done.\n» \x1b[2mAsk Codex to do\x1b[0m\n  \x1b[2manything\x1b[0m\n\n  ? for shortcuts",
 		},
 		{
 			name:   "claude empty prompt with status rule stops cleanly",
@@ -321,6 +351,54 @@ func TestStopWorkerClosesIdlePlaceholdersAndProtectsRealDrafts(t *testing.T) {
 			kind:   "agy",
 			status: "idle",
 			screen: "> previous prompt\n● Done.\n\n> (current)\n  other option",
+		},
+		{
+			name:     "codex normal stop protects draft identical to placeholder text",
+			kind:     "codex",
+			status:   "idle",
+			screen:   "› Ask Codex to do anything",
+			force:    false,
+			wantKeep: true,
+		},
+		{
+			name:     "codex normal stop protects new glyph draft identical to placeholder text",
+			kind:     "codex",
+			status:   "idle",
+			screen:   "» Ask Codex to do anything",
+			force:    false,
+			wantKeep: true,
+		},
+		{
+			name:     "codex normal stop protects wrapped placeholder followed by continuation draft",
+			kind:     "codex",
+			status:   "idle",
+			screen:   "» \x1b[2mAsk Codex to do\x1b[0m\n  \x1b[2manything\x1b[0m\n  unsent continuation line",
+			force:    false,
+			wantKeep: true,
+		},
+		{
+			name:     "codex normal stop protects unstyled wrapped placeholder with continuation draft",
+			kind:     "codex",
+			status:   "idle",
+			screen:   "» Ask Codex to do\n  anything\n  unsent continuation line",
+			force:    false,
+			wantKeep: true,
+		},
+		{
+			name:     "agy normal stop protects draft ending in (current)",
+			kind:     "agy",
+			status:   "idle",
+			screen:   "> check status (current)",
+			force:    false,
+			wantKeep: true,
+		},
+		{
+			name:     "agy normal stop protects multiline draft ending in (current)",
+			kind:     "agy",
+			status:   "idle",
+			screen:   "> check status (current)\n  still typing details",
+			force:    false,
+			wantKeep: true,
 		},
 		{
 			name:     "codex real draft still protected even with force",
@@ -366,8 +444,8 @@ func TestStopWorkerClosesIdlePlaceholdersAndProtectsRealDrafts(t *testing.T) {
 				if !errors.As(err, &he) || he.Code != "worker_pane_in_use" {
 					t.Fatalf("stopWorkerForce err = %v, want worker_pane_in_use", err)
 				}
-				if w.Stopped || f.panes[w.PaneID] == nil || f.count("pane.close") != 0 {
-					t.Fatalf("real draft pane was not protected: worker=%+v closes=%d", w, f.count("pane.close"))
+				if w.Stopped || f.panes[w.PaneID] == nil || f.count("pane.close") != 0 || len(p.sentKeys) != 0 {
+					t.Fatalf("real draft pane was not protected: worker=%+v closes=%d keys=%v", w, f.count("pane.close"), p.sentKeys)
 				}
 				return
 			}

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 )
@@ -524,21 +523,6 @@ var (
 	codexEmptyBoxRe   = regexp.MustCompile(`^\s*(?:[│┃|]\s*)?[›»]\s*$`)
 	codexMenuLineRe   = regexp.MustCompile(`^\s*(?:[│┃|]\s*)?[›»][\s\x{a0}]*\d[.)]\s`)
 	claudePromptRe    = regexp.MustCompile(`^\s*❯(?:[\s\x{a0}]|$)`)
-
-	codexEmptyPlaceholders = []string{
-		"Ask Codex to do anything",
-		"Improve documentation in @filename",
-		"Find and fix a bug in @filename",
-		"Explain this codebase",
-		"Write tests for @filename",
-		"Summarize recent commits",
-		"Use /skills to list available skills",
-	}
-
-	agyEmptyPlaceholders = []string{
-		"Type your message...",
-		"Ask anything",
-	}
 )
 
 func trimZeroWidthSpace(s string) string {
@@ -601,19 +585,19 @@ func workerInputState(screen, kind string) (empty, found bool) {
 			cells = cells[:len(cells)-1]
 		}
 		inputText := trimZeroWidthSpace(strings.TrimSpace(plainScreenLine(row, cells)))
-		if kind == "agy" && agySelectionLine(lines, i, inputText) {
+		if kind == "agy" && agySelectionLine(lines, i, plain, inputText) {
 			return false, false
 		}
-		if inputText == "" {
-			return true, true
+		if inputText != "" && !emptyWorkerInputCells(row, cells) {
+			return false, true
 		}
-		if kind == "codex" && codexPlaceholderText(lines, i, inputText) {
-			return true, true
+		if kind == "codex" && codexHasContinuationDraft(lines, i) {
+			return false, true
 		}
-		if kind == "agy" && agyPlaceholderText(lines, i, inputText) {
-			return true, true
+		if kind == "agy" && agyHasContinuationDraft(lines, i) {
+			return false, true
 		}
-		return emptyWorkerInputCells(cells), true
+		return true, true
 	}
 	return false, false
 }
@@ -686,76 +670,201 @@ func isClaudeOutputLine(t string) bool {
 		strings.HasPrefix(t, "⚠ ")
 }
 
-// codexPlaceholderText recognizes known Codex empty composer placeholders even
-// when rendered without dim/gray SGR or wrapped across narrow lines.
-func codexPlaceholderText(lines []string, prompt int, input string) bool {
-	if slices.Contains(codexEmptyPlaceholders, input) {
-		return true
+func trimBorderCells(cells []screenRune) []screenRune {
+	for len(cells) > 0 && cells[0].space {
+		cells = cells[1:]
 	}
-	for _, placeholder := range codexEmptyPlaceholders {
-		if !strings.HasPrefix(placeholder, input) {
+	if len(cells) > 0 && cells[0].border {
+		cells = cells[1:]
+	}
+	for len(cells) > 0 && cells[len(cells)-1].space {
+		cells = cells[:len(cells)-1]
+	}
+	if len(cells) > 0 && cells[len(cells)-1].border {
+		cells = cells[:len(cells)-1]
+	}
+	return cells
+}
+
+func allFadedCells(raw string, cells []screenRune) bool {
+	for _, cell := range cells {
+		if cell.space || trimZeroWidthSpace(raw[cell.start:cell.end]) == "" {
 			continue
 		}
-		wrapped := input
-		for _, raw := range lines[prompt+1:] {
-			part := trimZeroWidthSpace(strings.TrimSpace(strings.Trim(plainScreenLine(raw, parseScreenLine(raw)), " │┃|")))
-			if part == "" || isComposerBottomRule(part) {
-				break
+		if !cell.dim && !cell.gray {
+			return false
+		}
+	}
+	return true
+}
+
+func isCodexFooterLine(t string) bool {
+	if isComposerBottomRule(t) || strings.HasPrefix(t, "⚠") {
+		return true
+	}
+	low := strings.ToLower(t)
+	if strings.Contains(low, "? for shortcuts") ||
+		strings.Contains(low, "for commands") ||
+		strings.Contains(low, "⏎ send") ||
+		strings.Contains(low, "⇧⏎ newline") ||
+		strings.Contains(low, "← for agents") ||
+		strings.Contains(low, "context left") ||
+		strings.Contains(low, "background terminal running") ||
+		strings.Contains(low, "background terminals running") ||
+		strings.Contains(low, "shift+tab") ||
+		strings.Contains(low, "tab to queue") ||
+		strings.Contains(low, "esc to interrupt") ||
+		strings.Contains(low, "f2 to view") {
+		return true
+	}
+	return strings.Contains(t, "·") && (strings.Contains(low, "% left") || strings.Contains(low, "% used") || strings.Contains(low, "context"))
+}
+
+// codexHasContinuationDraft reports whether a Codex composer whose prompt line
+// is empty or faded still holds non-faded continuation draft lines below it.
+func codexHasContinuationDraft(lines []string, prompt int) bool {
+	for _, raw := range lines[prompt+1:] {
+		cells := parseScreenLine(raw)
+		plain := plainScreenLine(raw, cells)
+		t := trimZeroWidthSpace(strings.TrimSpace(plain))
+		if t == "" || isCodexFooterLine(t) {
+			return false
+		}
+		inner := trimBorderCells(cells)
+		if trimZeroWidthSpace(strings.TrimSpace(plainScreenLine(raw, inner))) == "" {
+			if strings.ContainsAny(t, "│┃|") {
+				continue
 			}
-			wrapped = strings.Join(strings.Fields(wrapped+" "+part), " ")
-			if wrapped == placeholder {
-				return true
-			}
-			if !strings.HasPrefix(placeholder, wrapped) {
-				break
-			}
+			return false
+		}
+		if !allFadedCells(raw, inner) {
+			return true
 		}
 	}
 	return false
 }
 
-// agySelectionLine identifies non-blocked Agy picker items such as "> (current)"
-// or "> Gemini 4 Neon (current)" so they are neither mistaken for a composer
-// draft nor skipped to fall back onto older scrollback lines.
-func agySelectionLine(lines []string, idx int, input string) bool {
-	if input == "(current)" {
-		return true
-	}
-	if !strings.HasSuffix(input, " (current)") {
+// agyHasContinuationDraft reports whether a framed Agy composer whose prompt
+// line is empty or faded still holds non-faded continuation draft lines.
+func agyHasContinuationDraft(lines []string, prompt int) bool {
+	if prompt == 0 || !isComposerTopRule(plainScreenLine(lines[prompt-1], parseScreenLine(lines[prompt-1]))) {
 		return false
 	}
-	for i := idx + 1; i < len(lines); i++ {
-		low := strings.ToLower(strings.TrimSpace(plainScreenLine(lines[i], parseScreenLine(lines[i]))))
-		if strings.Contains(low, "? for shortcuts") {
+	for _, raw := range lines[prompt+1:] {
+		cells := parseScreenLine(raw)
+		plain := plainScreenLine(raw, cells)
+		t := trimZeroWidthSpace(strings.TrimSpace(plain))
+		if isComposerBottomRule(t) {
 			return false
 		}
+		inner := trimBorderCells(cells)
+		if trimZeroWidthSpace(strings.TrimSpace(plainScreenLine(raw, inner))) == "" {
+			continue
+		}
+		if !allFadedCells(raw, inner) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAgyComposerFooter(t string) bool {
+	low := strings.ToLower(t)
+	return strings.Contains(low, "? for shortcuts") ||
+		strings.Contains(low, "shift+tab to cycle") ||
+		strings.Contains(low, agyQueueFooter)
+}
+
+func isAgyPickerHint(t string) bool {
+	if dialogActionHintRe.MatchString(t) {
+		return true
+	}
+	low := strings.ToLower(t)
+	return strings.Contains(t, "↑/↓") || strings.Contains(t, "←/→") ||
+		strings.Contains(low, "enter select") || strings.Contains(low, "enter confirm") ||
+		strings.Contains(low, "esc cancel") || strings.Contains(low, "esc back")
+}
+
+func isAgyPickerHeader(plain string) bool {
+	t := strings.TrimSpace(plain)
+	if t == "" || isClaudeOutputLine(t) || strings.HasPrefix(t, "• ") || isPromptLine(t) {
+		return false
+	}
+	low := strings.ToLower(t)
+	return strings.HasPrefix(low, "select ") ||
+		strings.HasPrefix(low, "choose ") ||
+		strings.HasPrefix(low, "switch ") ||
+		strings.HasPrefix(low, "pick ") ||
+		strings.HasPrefix(low, "选择") ||
+		strings.HasPrefix(low, "切换")
+}
+
+func isAgyIndentedOption(plain string) bool {
+	if !strings.HasPrefix(plain, "  ") && !strings.HasPrefix(plain, "\t") {
+		return false
+	}
+	t := trimZeroWidthSpace(strings.TrimSpace(plain))
+	if t == "" || isComposerTopRule(t) || isComposerBottomRule(t) || strings.ContainsAny(t, "│┃|") ||
+		isClaudeOutputLine(t) || strings.HasPrefix(t, "• ") || isAgyPickerHint(t) || isAgyComposerFooter(t) {
+		return false
 	}
 	return true
 }
 
-// agyPlaceholderText recognizes Agy's built-in empty composer placeholders when
-// rendered without dim/gray SGR, rejecting framed composers with extra draft lines.
-func agyPlaceholderText(lines []string, prompt int, input string) bool {
-	if !slices.Contains(agyEmptyPlaceholders, input) {
+// agySelectionLine identifies non-blocked Agy picker items such as "> (current)"
+// or "> Gemini 4 Neon (current)" using surrounding selection-menu context so
+// real user drafts ending in "(current)" are never mistaken for a picker.
+func agySelectionLine(lines []string, idx int, rowPlain, input string) bool {
+	bareCurrent := input == "(current)"
+	if !bareCurrent && !strings.HasSuffix(input, " (current)") {
 		return false
 	}
-	if prompt == 0 {
-		return true
+	if strings.ContainsAny(rowPlain, "│┃|") {
+		return false
 	}
-	top := strings.TrimSpace(plainScreenLine(lines[prompt-1], parseScreenLine(lines[prompt-1])))
-	if top == "" || strings.Trim(top, "─╭╮") != "" {
-		return true
+	plainAt := func(i int) string {
+		return plainScreenLine(lines[i], parseScreenLine(lines[i]))
 	}
-	for _, raw := range lines[prompt+1:] {
-		part := strings.TrimSpace(plainScreenLine(raw, parseScreenLine(raw)))
-		if part != "" && strings.Trim(part, "─╰╯") == "" {
-			return true
-		}
-		if strings.TrimSpace(strings.Trim(part, " │┃|")) != "" {
+	if idx > 0 && isComposerTopRule(plainAt(idx-1)) {
+		return false
+	}
+	if idx+1 < len(lines) && isComposerBottomRule(plainAt(idx+1)) {
+		return false
+	}
+	hasPickerHint := false
+	hasBottomRule := false
+	for i := idx + 1; i < len(lines); i++ {
+		t := strings.TrimSpace(plainAt(i))
+		if isAgyComposerFooter(t) {
 			return false
 		}
+		if isComposerBottomRule(t) {
+			hasBottomRule = true
+		}
+		if isAgyPickerHint(t) {
+			hasPickerHint = true
+		}
 	}
-	return true
+	hasSiblingOption := (idx > 0 && isAgyIndentedOption(plainAt(idx-1))) ||
+		(idx+1 < len(lines) && isAgyIndentedOption(plainAt(idx+1)))
+	hasPickerHeader := false
+	for i := idx - 1; i >= 0 && i >= idx-8; i-- {
+		p := plainAt(i)
+		if isAgyPickerHeader(p) {
+			hasPickerHeader = true
+			break
+		}
+		if !isAgyIndentedOption(p) {
+			break
+		}
+	}
+	if hasBottomRule && !hasPickerHint && !hasPickerHeader {
+		return false
+	}
+	if bareCurrent {
+		return hasPickerHint || hasSiblingOption || hasPickerHeader
+	}
+	return hasPickerHint || (hasSiblingOption && hasPickerHeader)
 }
 
 // Agy can render the mode hint without ANSI styling. Match its stable
@@ -788,19 +897,20 @@ func agyModeHint(lines []string, prompt int, row string) bool {
 // emptyWorkerInputCells reports whether the cells after a prompt glyph hold no
 // typed draft: only spaces, dim/gray placeholder text, or a single leading
 // inverse cursor cell on a space or at the start of faded placeholder text.
-func emptyWorkerInputCells(cells []screenRune) bool {
+func emptyWorkerInputCells(raw string, cells []screenRune) bool {
 	var cursor, hasFaded, needsFaded bool
 	for i, cell := range cells {
+		blank := cell.space || trimZeroWidthSpace(raw[cell.start:cell.end]) == ""
 		faded := cell.dim || cell.gray
 		if cell.inverse {
 			if cursor || hasFaded || (i+1 < len(cells) && cells[i+1].inverse) {
 				return false
 			}
 			cursor = true
-			needsFaded = !cell.space && !faded
+			needsFaded = !blank && !faded
 			continue
 		}
-		if !cell.space {
+		if !blank {
 			if !faded {
 				return false
 			}
