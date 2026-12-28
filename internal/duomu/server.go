@@ -38,9 +38,9 @@ type Server struct {
 	kbRuntimeNode   *kbOwnerRuntime
 	kbPlacement     *kbPlacement
 	kbResourceHop   func(http.ResponseWriter, *http.Request, http.HandlerFunc, bool)
-	ext             *extHost // hub only: extensions and their conversations
-	auths           *Auth    // hub only: paired devices and computers
-	node            bool     // serving the node API inside a tunnel (no auth, no super)
+	ext             *extHost   // hub only: extensions and their conversations
+	auths           *Auth      // hub only: paired devices and computers
+	node            bool       // serving the node API inside a tunnel (no auth, no super)
 	routerFilesMu   sync.Mutex // node only: serializes /api/router/files snapshots and updates
 
 	port       int      // hub only: listening port, for addresses
@@ -298,6 +298,8 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux.HandleFunc("POST "+nodeSessionSearchDeletePath, s.nodeSearchSessionsDelete)
 	mux.Handle("POST "+nodeDiskScanPath, compress(http.HandlerFunc(s.nodeDiskScan)))
 	mux.HandleFunc("GET "+nodePingPath, s.nodePing)
+	mux.HandleFunc("GET "+nodeColdUploadsPath, s.nodeColdUploads)
+	mux.HandleFunc("PUT "+nodeColdUploadsPath, s.nodeColdUploads)
 	mux.HandleFunc("POST "+nodeHAColdSnapshotPath, s.nodeHAColdSnapshot)
 	mux.HandleFunc("POST "+nodeHAHubsPath, s.nodeHAHubs)
 	if s.kbRuntimeNode != nil {

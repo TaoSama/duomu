@@ -35,6 +35,7 @@ func (s *Server) haRoutes(mux *http.ServeMux) {
 	admin("POST /api/ha/cold/snapshot", s.triggerHAColdSnapshot)
 
 	// Hub-to-Hub standby replication & control endpoints (dedicated scoped HA peer token ONLY)
+	peer("GET "+haUploadsPath, s.haPeerUploads)
 	peer("GET /api/ha/health", s.haPeerHealth)
 	peer("GET /api/ha/sync/snapshot", s.haPeerSyncSnapshot)
 	peer("POST /api/ha/sync/push", s.haPeerSyncPush)
@@ -371,6 +372,7 @@ func (s *Server) haPeerHealth(w http.ResponseWriter, r *http.Request) {
 	epoch := ha.cfg.Lease.Epoch
 	holder := ha.cfg.Lease.Holder
 	lastSync := ha.standbySyncAt
+	uploads := ha.uploadStatus
 	syncBytes := ha.standbySyncBytes
 	snapSHA := ha.standbySnapSHA
 	snapSeq := ha.standbySyncSeq
@@ -407,6 +409,7 @@ func (s *Server) haPeerHealth(w http.ResponseWriter, r *http.Request) {
 		"last_sync_at":    lastSync,
 		"snap_sha256":     snapSHA,
 		"snap_seq":        snapSeq,
+		"uploads":         uploads,
 		"db_bytes":        syncBytes,
 		"connected_nodes": connectedNodes,
 		"total_nodes":     totalNodes,
@@ -459,6 +462,20 @@ func (s *Server) haPeerSyncPush(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 		return
 	}
+	if r.Header.Get("X-Duomu-HA-Final") == "1" {
+		primary, err := ha.normalizeRemoteHAURL(ha.opts.PrimaryURL)
+		if err == nil {
+			ha.mu.RLock()
+			snap := ha.standbySnapPath
+			ha.mu.RUnlock()
+			err = ha.pullUploads(r.Context(), primary, ha.PeerToken(), snap)
+		}
+		if err != nil {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	w.Header().Set("X-Duomu-HA-Uploads", "verified")
 	if rawVer := strings.TrimSpace(r.Header.Get("X-Duomu-HA-Policy-Ver")); rawVer != "" {
 		pVer, _ := strconv.ParseUint(rawVer, 10, 64)
 		elig := strings.TrimSpace(r.Header.Get("X-Duomu-HA-Auto-Eligible")) == "1"
@@ -556,7 +573,7 @@ func (s *Server) nodeHAColdSnapshot(w http.ResponseWriter, r *http.Request) {
 		"generation":     manifest.Generation,
 		"path":           dbPath,
 		"size_bytes":     manifest.BundleBytes,
-		"files":          manifest.Files,
+		"files":          coldFileSummary(manifest.Files),
 		"free_gb":        diskFreeGB(home),
 		"mirror_warning": manifest.MirrorWarning,
 	})

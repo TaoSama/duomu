@@ -93,18 +93,19 @@ func (m *haManager) ProbeStandby(ctx context.Context, rawURL string) (HAProbeRes
 }
 
 type peerHealthPayload struct {
-	OK             bool      `json:"ok"`
-	Name           string    `json:"name"`
-	Role           string    `json:"role"`
-	Version        string    `json:"version"`
-	Epoch          uint64    `json:"epoch"`
-	LeaseHolder    string    `json:"lease_holder"`
-	Synced         bool      `json:"synced"`
-	SyncLagSec     int       `json:"sync_lag_sec"`
-	LastSyncAt     time.Time `json:"last_sync_at"`
-	SnapSHA        string    `json:"snap_sha256"`
-	ConnectedNodes int       `json:"connected_nodes"`
-	TotalNodes     int       `json:"total_nodes"`
+	Uploads        HAUploadStatus `json:"uploads"`
+	OK             bool           `json:"ok"`
+	Name           string         `json:"name"`
+	Role           string         `json:"role"`
+	Version        string         `json:"version"`
+	Epoch          uint64         `json:"epoch"`
+	LeaseHolder    string         `json:"lease_holder"`
+	Synced         bool           `json:"synced"`
+	SyncLagSec     int            `json:"sync_lag_sec"`
+	LastSyncAt     time.Time      `json:"last_sync_at"`
+	SnapSHA        string         `json:"snap_sha256"`
+	ConnectedNodes int            `json:"connected_nodes"`
+	TotalNodes     int            `json:"total_nodes"`
 }
 
 // queryConfirmedPeerHealth queries /api/ha/health on an already-confirmed standby
@@ -336,6 +337,7 @@ func (m *haManager) pushSnapshotToStandby(ctx context.Context, standby WarmStand
 	}
 
 	m.mu.RLock()
+	final := m.role == "fenced" && m.failover.State == "switching"
 	pVer, eligible, grace := m.standbyPolicyForLocked(standby)
 	m.mu.RUnlock()
 
@@ -346,6 +348,9 @@ func (m *haManager) pushSnapshotToStandby(ctx context.Context, standby WarmStand
 	req.Header.Set("Content-Type", "application/octet-stream")
 	req.Header.Set(haPeerTokenHeader, m.peerTokenFor(standby))
 	req.Header.Set("X-Duomu-HA-Epoch", strconv.FormatUint(epoch, 10))
+	if final {
+		req.Header.Set("X-Duomu-HA-Final", "1")
+	}
 	req.Header.Set("X-Duomu-HA-Seq", strconv.FormatUint(seq, 10))
 	req.Header.Set("X-Duomu-HA-SHA256", shaHex)
 	req.Header.Set("X-Duomu-HA-Policy-Ver", strconv.FormatUint(pVer, 10))
@@ -356,7 +361,11 @@ func (m *haManager) pushSnapshotToStandby(ctx context.Context, standby WarmStand
 	}
 	req.Header.Set("X-Duomu-HA-Grace-Min", strconv.Itoa(grace))
 	started := time.Now()
-	resp, err := m.httpClient.Do(req)
+	client := *m.httpClient
+	if final {
+		client.Timeout = haTransferTimeout
+	}
+	resp, err := client.Do(req)
 	elapsed := max(int64(1), time.Since(started).Milliseconds())
 	if err != nil {
 		return elapsed, 0, 0, "", err
@@ -370,6 +379,9 @@ func (m *haManager) pushSnapshotToStandby(ctx context.Context, standby WarmStand
 			return elapsed, 0, 0, "", errors.New(eb.Error)
 		}
 		return elapsed, 0, 0, "", fmt.Errorf("standby sync push returned HTTP %d", resp.StatusCode)
+	}
+	if final && resp.Header.Get("X-Duomu-HA-Uploads") != "verified" {
+		return elapsed, 0, 0, "", errors.New("standby did not verify uploads")
 	}
 	return elapsed, int64(len(data)), seq, shaHex, nil
 }
@@ -1157,7 +1169,7 @@ func (m *haManager) HealthCheck(ctx context.Context) (HAStatusResponse, error) {
 
 // TriggerFailover executes a persistent, idempotent, split-brain-safe failover:
 //   - "drill"/"promote": fence old primary + stop runtime + disconnect node tunnels
-//     + drain writes -> push final snapshot -> promote standby (loads snapshot &
+//   - drain writes -> push final snapshot -> promote standby (loads snapshot &
 //     starts runtime) -> read real standby connected_nodes. If promote response
 //     is lost, primary NEVER un-fences; it reconciles against standby health.
 //   - "failback": demote & freeze standby -> reverse-pull final snapshot from
@@ -1174,10 +1186,10 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 	// outage auto-failover (which bumped standby/arbiter epoch while primary was
 	// fenced) never traps failback in a stale conflicting epoch.
 	var (
-		reconciledFailback      bool
-		reconciledNextEpoch     uint64
-		reconciledResumeStage   string
-		reconciledDiscardPend   bool
+		reconciledFailback    bool
+		reconciledNextEpoch   uint64
+		reconciledResumeStage string
+		reconciledDiscardPend bool
 	)
 	if action == "failback" {
 		m.mu.RLock()
@@ -1422,7 +1434,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 				}
 				// Uncertain standby state: stay fenced!
 				m.mu.Lock()
-				m.cfg.Pending.Stage = "promote_uncertain"
+				m.cfg.Pending.Stage = "fenced"
 				m.failover = HAFailoverState{State: "uncertain", Action: action, TargetID: standby.ID, Error: err.Error(), UpdatedAt: m.now()}
 				if saveErr := m.saveConfigLocked(); saveErr != nil {
 					m.mu.Unlock()
@@ -1652,6 +1664,12 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 		_ = revFile.Sync()
 		_ = revFile.Close()
 
+		if err := m.pullUploads(ctx, standby.URL, m.peerTokenFor(standby), revPath); err != nil {
+			m.mu.Lock()
+			m.failover = HAFailoverState{State: "uncertain", Action: "failback", Step: 2, Error: err.Error(), UpdatedAt: m.now()}
+			m.mu.Unlock()
+			return m.Status(), fmt.Errorf("reverse uploads: %w", err)
+		}
 		// Persist failback_installing into local HA journal (outside herd.db!) BEFORE swapping herd.db.
 		m.mu.Lock()
 		m.role = "fenced"
@@ -1882,7 +1900,7 @@ func (m *haManager) ConfigureColdBackup(machineID, schedule string) (HAStatusRes
 
 	if err == nil && needInitial {
 		go func() {
-			sctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			sctx, cancel := context.WithTimeout(context.Background(), haTransferTimeout)
 			defer cancel()
 			if _, serr := m.TriggerColdSnapshot(sctx); serr != nil && !errors.Is(serr, errHAColdOffline) {
 				log.Printf("ha: initial cold snapshot failed (will retry on schedule): %v", serr)
@@ -1912,7 +1930,11 @@ func (m *haManager) TriggerColdSnapshot(ctx context.Context) (HAStatusResponse, 
 	if err != nil {
 		return m.Status(), errHAColdOffline
 	}
-	bundleBytes, files, err := m.buildColdBackupBundle(ctx)
+	if !m.coldRunning.CompareAndSwap(false, true) {
+		return m.Status(), errors.New("cold snapshot already running")
+	}
+	defer m.coldRunning.Store(false)
+	bundleBytes, files, err := m.buildColdBundle(ctx, client)
 	if err != nil {
 		return m.Status(), err
 	}
@@ -1999,10 +2021,10 @@ func (m *haManager) RefreshNodeLatencies(ctx context.Context) {
 	}
 	machines := m.srv.herdr.Machines()
 	var (
-		wg      sync.WaitGroup
-		resMu   sync.Mutex
-		fresh   = make(map[string]nodeLatencyStat)
-		sem     = make(chan struct{}, 6)
+		wg    sync.WaitGroup
+		resMu sync.Mutex
+		fresh = make(map[string]nodeLatencyStat)
+		sem   = make(chan struct{}, 6)
 	)
 	for _, mc := range machines {
 		if mc.Local || mc.ID == "" || !mc.Online || mc.client == nil {
@@ -2095,6 +2117,7 @@ func (m *haManager) pollActiveStandbyOnce(ctx context.Context) {
 	m.cfg.WarmStandbys[idx].LatencyMS = latMS
 	m.cfg.WarmStandbys[idx].LastProbeAt = now
 	if err == nil && ph.OK {
+		m.cfg.WarmStandbys[idx].Uploads = ph.Uploads
 		m.cfg.WarmStandbys[idx].Synced = ph.Synced
 		m.cfg.WarmStandbys[idx].SyncLagSec = ph.SyncLagSec
 		if !ph.LastSyncAt.IsZero() {
@@ -2291,12 +2314,14 @@ func (m *haManager) Run(ctx context.Context) {
 			}
 
 			// Run initial backup when LastOKAt is zero, or periodic backup when overdue.
-			if role == "primary" && m.AcceptsBusinessWrites() && !switching && coldID != "" && (coldRec.LastOKAt.IsZero() || isColdRecordOverdue(coldRec, coldSched, m.now())) {
-				sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-				if _, err := m.TriggerColdSnapshot(sctx); err != nil && !errors.Is(err, errHAColdOffline) {
-					log.Printf("ha: scheduled cold snapshot failed: %v", err)
-				}
-				cancel()
+			if role == "primary" && m.AcceptsBusinessWrites() && !switching && !m.coldRunning.Load() && coldID != "" && (coldRec.LastOKAt.IsZero() || isColdRecordOverdue(coldRec, coldSched, m.now())) {
+				go func() {
+					sctx, cancel := context.WithTimeout(ctx, haTransferTimeout)
+					defer cancel()
+					if _, err := m.TriggerColdSnapshot(sctx); err != nil && !errors.Is(err, errHAColdOffline) {
+						log.Printf("ha: scheduled cold snapshot failed: %v", err)
+					}
+				}()
 			}
 		}
 	}
@@ -2386,6 +2411,7 @@ func (m *haManager) runStandbyLoop(ctx context.Context) {
 		log.Printf("ha standby: invalid primary URL %q: %v", m.opts.PrimaryURL, err)
 		return
 	}
+	go m.runUploadLoop(ctx, primaryURL)
 	m.standbyTickOnce(ctx, primaryURL)
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()

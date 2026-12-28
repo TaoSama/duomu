@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -48,18 +49,19 @@ type HAOptions struct {
 // WarmStandby represents an independently addressed standby Hub VPS.
 // Warm standbys are strictly isolated from paired working machines (duomu node).
 type WarmStandby struct {
-	ID                string    `json:"id"`
-	Name              string    `json:"name"`
-	URL               string    `json:"url"`
-	PeerToken         string    `json:"peer_token,omitempty"`
-	Reachable         bool      `json:"reachable"`
-	Synced            bool      `json:"synced"`
-	LatencyMS         int64     `json:"latency_ms"`
-	SyncLagSec        int       `json:"sync_lag_sec"`
-	LastSyncAt        time.Time `json:"last_sync_at,omitempty"`
-	LastProbeAt       time.Time `json:"last_probe_at,omitempty"`
-	LastError         string    `json:"last_error,omitempty"`
-	PolicySyncPending bool      `json:"policy_sync_pending,omitempty"`
+	Uploads           HAUploadStatus `json:"uploads"`
+	ID                string         `json:"id"`
+	Name              string         `json:"name"`
+	URL               string         `json:"url"`
+	PeerToken         string         `json:"peer_token,omitempty"`
+	Reachable         bool           `json:"reachable"`
+	Synced            bool           `json:"synced"`
+	LatencyMS         int64          `json:"latency_ms"`
+	SyncLagSec        int            `json:"sync_lag_sec"`
+	LastSyncAt        time.Time      `json:"last_sync_at,omitempty"`
+	LastProbeAt       time.Time      `json:"last_probe_at,omitempty"`
+	LastError         string         `json:"last_error,omitempty"`
+	PolicySyncPending bool           `json:"policy_sync_pending,omitempty"`
 }
 
 // redacted returns a copy safe for UI/API responses (strips PeerToken).
@@ -200,6 +202,7 @@ type HAColdRecoveryGuide struct {
 }
 
 type HAStatusResponse struct {
+	Uploads            HAUploadStatus      `json:"uploads"`
 	Mode               string              `json:"mode"` // "single" | "ha"
 	Sys                string              `json:"sys"`  // "single" | "healthy" | "lagging" | "switching" | "standby"
 	Role               string              `json:"role"` // "primary" | "standby" | "fenced"
@@ -220,6 +223,9 @@ type HAStatusResponse struct {
 }
 
 type haManager struct {
+	uploadMu             sync.Mutex
+	uploadStatus         HAUploadStatus
+	coldRunning          atomic.Bool
 	mu                   sync.RWMutex
 	syncCommitMu         sync.Mutex
 	snapshotGenMu        sync.Mutex
@@ -922,9 +928,10 @@ func (m *haManager) Status() HAStatusResponse {
 	}
 
 	return HAStatusResponse{
-		Mode: mode,
-		Sys:  sys,
-		Role: m.role,
+		Mode:    mode,
+		Uploads: m.uploadStatus,
+		Sys:     sys,
+		Role:    m.role,
 		Primary: HAPrimaryStatus{
 			Name:      pName,
 			URL:       pURL,

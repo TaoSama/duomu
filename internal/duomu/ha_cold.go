@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -49,7 +50,7 @@ type coldCurrentPointer struct {
 	CreatedAt      string `json:"created_at"`
 }
 
-// buildColdBackupBundle constructs a complete, self-contained, restorable tar.gz
+// buildColdBackupBundle constructs the metadata and DB portion of a tar.gz
 // cold backup bundle containing:
 //   - herd.db (consistent VACUUM INTO + PRAGMA quick_check)
 //   - token (0600, if present)
@@ -57,6 +58,15 @@ type coldCurrentPointer struct {
 //   - router/** (handbook, memory/, etc.; regular files only, no symlinks)
 //   - ext/*/config-secrets.json (0600, regular files only, no symlinks)
 func (m *haManager) buildColdBackupBundle(ctx context.Context) ([]byte, []string, error) {
+	return m.buildColdBundle(ctx, nil)
+}
+
+func (m *haManager) buildColdBundle(ctx context.Context, client *http.Client) ([]byte, []string, error) {
+	unlock, err := acquireUploadsGCFileLock(m.dataDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer unlock()
 	dbBytes, err := m.buildConsistentDBSnapshot(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -70,6 +80,28 @@ func (m *haManager) buildColdBackupBundle(ctx context.Context) ([]byte, []string
 		{rel: "herd.db", mode: 0o600, data: dbBytes},
 	}
 
+	root, inv, err := indexHAUploads(ctx, m.dataDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	if client != nil {
+		if err := pushColdUploads(ctx, client, root, inv); err != nil {
+			return nil, nil, err
+		}
+		index, err := json.Marshal(inv)
+		if err != nil {
+			return nil, nil, err
+		}
+		entries = append(entries, entry{rel: coldUploadIndex, mode: 0600, data: index})
+	} else {
+		for rel := range inv {
+			b, err := readHAUpload(root, rel)
+			if err != nil {
+				return nil, nil, err
+			}
+			entries = append(entries, entry{rel: "uploads/" + rel, mode: 0600, data: b})
+		}
+	}
 	if m.dataDir != "" {
 		realDataDir, err := evalExistingOrCreateDir(m.dataDir)
 		if err == nil {
@@ -177,19 +209,20 @@ func (m *haManager) buildColdBackupBundle(ctx context.Context) ([]byte, []string
 }
 
 func validateColdRelPath(raw string) (string, error) {
-	cleaned := path.Clean(strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/"))
-	if cleaned == "" || cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "/") || strings.HasPrefix(cleaned, "../") {
+	if !fs.ValidPath(raw) || strings.Contains(raw, "\\") {
 		return "", fmt.Errorf("invalid cold backup path %q", raw)
 	}
 	switch {
-	case cleaned == "herd.db", cleaned == "token", cleaned == "ha_token":
-		return cleaned, nil
-	case strings.HasPrefix(cleaned, "router/"):
-		return cleaned, nil
-	case strings.HasPrefix(cleaned, "ext/") && strings.HasSuffix(cleaned, "/config-secrets.json"):
-		parts := strings.Split(cleaned, "/")
+	case strings.HasPrefix(raw, "uploads/") && validUploadRel(strings.TrimPrefix(raw, "uploads/")):
+		return raw, nil
+	case raw == "herd.db", raw == "token", raw == "ha_token":
+		return raw, nil
+	case strings.HasPrefix(raw, "router/"):
+		return raw, nil
+	case strings.HasPrefix(raw, "ext/") && strings.HasSuffix(raw, "/config-secrets.json"):
+		parts := strings.Split(raw, "/")
 		if len(parts) == 3 && parts[1] != "" && parts[1] != "." && parts[1] != ".." {
-			return cleaned, nil
+			return raw, nil
 		}
 	}
 	return "", fmt.Errorf("disallowed cold backup entry %q", raw)
@@ -265,6 +298,7 @@ func (s *Server) commitColdBackupOnNode(ctx context.Context, home, format, wantS
 	genID := newColdGenerationID()
 	fileHashes := map[string]string{}
 	var extracted []string
+	var uploads uploadInventory
 
 	if format != haColdBundleFormat {
 		// Backward compatibility: raw SQLite snapshot committed into its own isolated generation.
@@ -300,6 +334,23 @@ func (s *Server) commitColdBackupOnNode(ctx context.Context, home, format, wantS
 			}
 			if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
 				return ColdBackupManifest{}, "", fmt.Errorf("unsupported tar entry type %d for %q", hdr.Typeflag, hdr.Name)
+			}
+			if hdr.Name == coldUploadIndex {
+				if uploads != nil {
+					return ColdBackupManifest{}, "", errors.New("duplicate cold upload index")
+				}
+				content, err := readBoundedHA(tr, haInventoryLimit)
+				if err != nil {
+					return ColdBackupManifest{}, "", err
+				}
+				uploads, err = stageColdUploads(ctx, home, stageDir, content, fileHashes)
+				if err != nil {
+					return ColdBackupManifest{}, "", err
+				}
+				for rel := range uploads {
+					extracted = append(extracted, "uploads/"+rel)
+				}
+				continue
 			}
 			rel, err := validateColdRelPath(hdr.Name)
 			if err != nil {
@@ -397,6 +448,11 @@ func (s *Server) commitColdBackupOnNode(ctx context.Context, home, format, wantS
 	}
 
 	pruneOldColdGenerations(gensDir, genID, haColdRetainedGenerations)
+	if uploads != nil {
+		if err := pruneColdUploads(home, uploads); err != nil {
+			manifest.MirrorWarning += fmt.Sprintf(" cache cleanup: %v", err)
+		}
+	}
 	return manifest, filepath.Join(genDir, "herd.db"), nil
 }
 
@@ -522,6 +578,12 @@ func RestoreColdBackupDir(backupDir, targetDataDir string) (ColdBackupManifest, 
 		src := filepath.Join(sourceDir, filepath.FromSlash(rel))
 		if fi, err := os.Lstat(src); err != nil || !fi.Mode().IsRegular() {
 			return ColdBackupManifest{}, fmt.Errorf("cold backup source %q invalid or missing", rel)
+		}
+		if strings.HasPrefix(rel, "uploads/") {
+			real, err := filepath.EvalSymlinks(src)
+			if err != nil || real != src || manifest.FileHashes[rel] == "" {
+				return ColdBackupManifest{}, fmt.Errorf("invalid cold upload source %q", rel)
+			}
 		}
 		content, err := os.ReadFile(src)
 		if err != nil {

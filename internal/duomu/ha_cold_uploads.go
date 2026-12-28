@@ -1,0 +1,196 @@
+package duomu
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+const (
+	nodeColdUploadsPath = "/api/node/ha/cold-uploads"
+	coldUploadIndex     = "uploads.json"
+	coldUploadCache     = "upload-cache"
+)
+
+func coldCacheDir(home string) (string, error) {
+	if home == "" {
+		var err error
+		home, err = os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+	}
+	root, err := ensureNoSymlinkSubdir(home, haColdBackupDirName)
+	if err != nil {
+		return "", err
+	}
+	return ensureNoSymlinkSubdir(root, coldUploadCache)
+}
+
+func (s *Server) nodeColdUploads(w http.ResponseWriter, r *http.Request) {
+	s.coldCommitMu.Lock()
+	defer s.coldCommitMu.Unlock()
+	dir, err := coldCacheDir(s.home)
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	if r.Method == http.MethodGet {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		inv := uploadInventory{}
+		for _, e := range entries {
+			if !e.Type().IsRegular() || len(e.Name()) != 64 {
+				continue
+			}
+			digest, err := hashHAUpload(dir, e.Name())
+			if err != nil {
+				http.Error(w, err.Error(), 500)
+				return
+			}
+			if digest == e.Name() {
+				inv[e.Name()] = e.Name()
+			}
+		}
+		writeJSON(w, 200, inv)
+		return
+	}
+	b, err := readBoundedHA(r.Body, haUploadLimit)
+	if err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	digest := uploadDigest(b)
+	if digest != r.URL.Query().Get("sha") {
+		http.Error(w, "invalid upload checksum", 400)
+		return
+	}
+	if err := writeAtomicVerifiedFile(dir, digest, b, 0600, nil); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func pushColdUploads(ctx context.Context, client *http.Client, root string, inv uploadInventory) error {
+	const endpoint = "http://node" + nodeColdUploadsPath
+	have, err := fetchHAInventory(ctx, client, endpoint, "")
+	if err != nil {
+		return err
+	}
+	for rel, digest := range inv {
+		if have[digest] == digest {
+			continue
+		}
+		b, err := readHAUpload(root, rel)
+		if err != nil {
+			return err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint+"?sha="+digest, bytes.NewReader(b))
+		if err != nil {
+			return err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		if err := resp.Body.Close(); err != nil {
+			return err
+		}
+		if resp.StatusCode != http.StatusNoContent {
+			return fmt.Errorf("cold upload %q HTTP %d", rel, resp.StatusCode)
+		}
+		have[digest] = digest
+	}
+	return nil
+}
+
+// Only verified content is linked into a private generation. Cache updates
+// replace inodes, so a retry can never mutate a published generation.
+func stageColdUploads(ctx context.Context, home, stage string, content []byte, hashes map[string]string) (uploadInventory, error) {
+	var inv uploadInventory
+	if err := json.Unmarshal(content, &inv); err != nil {
+		return nil, err
+	}
+	if inv == nil {
+		return nil, errors.New("missing cold upload index")
+	}
+	cache, err := coldCacheDir(home)
+	if err != nil {
+		return nil, err
+	}
+	for rel, digest := range inv {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if _, err := hex.DecodeString(digest); err != nil || len(digest) != 64 || !validUploadRel(rel) {
+			return nil, errors.New("invalid cold upload entry")
+		}
+		got, err := hashHAUpload(cache, digest)
+		if err != nil {
+			return nil, err
+		}
+		if got != digest {
+			return nil, fmt.Errorf("cold upload checksum mismatch: %q", rel)
+		}
+		name := "uploads/" + rel
+		dst := filepath.Join(stage, filepath.FromSlash(name))
+		if err := ensureRealDirChain(stage, filepath.Dir(dst)); err != nil {
+			return nil, err
+		}
+		if err := os.Link(filepath.Join(cache, digest), dst); err != nil {
+			return nil, err
+		}
+		hashes[name] = digest
+	}
+	return inv, nil
+}
+
+func pruneColdUploads(home string, inv uploadInventory) error {
+	cache, err := coldCacheDir(home)
+	if err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(cache)
+	if err != nil {
+		return err
+	}
+	keep := map[string]bool{}
+	for _, digest := range inv {
+		keep[digest] = true
+	}
+	for _, e := range entries {
+		if _, err := hex.DecodeString(e.Name()); err != nil || len(e.Name()) != 64 || keep[e.Name()] || !e.Type().IsRegular() {
+			continue
+		}
+		if err := os.Remove(filepath.Join(cache, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Keep the acknowledgement and persisted HA status independent of file count.
+func coldFileSummary(files []string) []string {
+	var out []string
+	for _, name := range files {
+		if strings.HasPrefix(name, "uploads/") {
+			if len(out) == 0 || out[len(out)-1] != "uploads/" {
+				out = append(out, "uploads/")
+			}
+		} else {
+			out = append(out, name)
+		}
+	}
+	return out
+}

@@ -1133,7 +1133,7 @@ func walkUploadFiles(ctx context.Context, uploadsDir string) ([]uploadFileEntry,
 			if os.IsNotExist(err) {
 				return nil
 			}
-			return nil
+			return err
 		}
 		if !info.Mode().IsRegular() {
 			return nil

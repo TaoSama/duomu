@@ -306,6 +306,10 @@ func ensureNoSymlinkSubdir(baseDir, subName string) (string, error) {
 // runs verifyFn on that exact file (if non-nil), verifies the final path is not
 // a symlink, and atomically renames the temp file into place.
 func writeAtomicVerifiedFile(dir, finalName string, data []byte, perm os.FileMode, verifyFn func(string) error) error {
+	return writeAtomicWithCommit(dir, finalName, data, perm, verifyFn, os.Rename)
+}
+
+func writeAtomicWithCommit(dir, finalName string, data []byte, perm os.FileMode, verifyFn func(string) error, commit func(string, string) error) error {
 	if strings.TrimSpace(finalName) == "" || strings.ContainsAny(finalName, `/\`) || finalName == "." || finalName == ".." {
 		return errors.New("invalid target filename")
 	}
@@ -352,7 +356,7 @@ func writeAtomicVerifiedFile(dir, finalName string, data []byte, perm os.FileMod
 	if fi, err := os.Lstat(finalPath); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("refusing symlink destination %q", finalName)
 	}
-	if err := os.Rename(tmpPath, finalPath); err != nil {
+	if err := commit(tmpPath, finalPath); err != nil {
 		return err
 	}
 	cleanup = false
