@@ -246,6 +246,7 @@ type haManager struct {
 	leaseTTLOverride     time.Duration
 	needsBootArbitration bool
 	policyVersion        uint64
+	arbiterPolicyPending bool
 	autoEligible         bool
 	nodeStats            map[string]nodeLatencyStat
 	httpClient           *http.Client
@@ -578,6 +579,13 @@ func (m *haManager) saveConfigLocked() error {
 	if m.db == nil {
 		return nil
 	}
+	// A fenced pool must stay unwritable, even for the config mirror. The
+	// local journal above owns failback progress until snapshot replacement.
+	if d, ok := m.db.Driver().(*leaseDriver); ok {
+		if l := d.lease.Load(); l != nil && l.ctx.Err() != nil {
+			return nil
+		}
+	}
 	b, err := json.Marshal(m.cfg)
 	if err != nil {
 		return err
@@ -830,7 +838,7 @@ func (m *haManager) Status() HAStatusResponse {
 	pHost := hostOfHAURL(pURL)
 
 	warms := make([]WarmStandby, len(m.cfg.WarmStandbys))
-	policySyncPending := false
+	policySyncPending := m.arbiterPolicyPending
 	for i, w := range m.cfg.WarmStandbys {
 		warms[i] = w.redacted()
 		if w.PolicySyncPending {

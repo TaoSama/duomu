@@ -1007,7 +1007,7 @@ func TestHAOutagePromoteStandbyAutoFailoverAndNodeHubSync(t *testing.T) {
 		defer clockMu.Unlock()
 		return sharedNow
 	}
-	arbiterTS := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, getNow))
+	arbiterTS := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, getNow, t.TempDir()))
 	defer arbiterTS.Close()
 
 	primary2 := newTestHAHub(t, "hub-primary-2", "p2", HAOptions{PeerToken: peerTok, LeaseURL: arbiterTS.URL})
@@ -1466,7 +1466,7 @@ func TestHAR2PartitionAndExclusiveLeaseNoSplitBrain(t *testing.T) {
 			clockMu.Unlock()
 		}
 
-		arbiterTS := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, getNow))
+		arbiterTS := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, getNow, t.TempDir()))
 		defer arbiterTS.Close()
 
 		// Separate arbiter proxy for primary so we can simulate primary losing arbiter connectivity.
@@ -1975,7 +1975,7 @@ func TestHAR2InactiveStandbyAndManualGracePropagation(t *testing.T) {
 		defer clockMu.Unlock()
 		return sharedNow
 	}
-	arbiterTS := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, getNow))
+	arbiterTS := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, getNow, t.TempDir()))
 	defer arbiterTS.Close()
 
 	primary := newTestHAHub(t, "hub-primary", "p-tok", HAOptions{PeerToken: peerTok, LeaseURL: arbiterTS.URL})
@@ -2168,7 +2168,7 @@ func TestHAR3LeaseReplyDelayNoDualWrite(t *testing.T) {
 		clockMu.Unlock()
 	}
 
-	arbiterTS := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, getNow))
+	arbiterTS := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, getNow, t.TempDir()))
 	defer arbiterTS.Close()
 
 	// Proxy in front of arbiter for primary: when delayNextReply is set, forwards
@@ -2254,7 +2254,7 @@ func TestHAR3LeaseReplyDelayNoDualWrite(t *testing.T) {
 	// Subtest 2: Real monotonic time.Now() with short TTL + pre-expiry timer fences
 	// both writes and active runtime BEFORE arbiter's TTL expires!
 	t.Run("realMonotonicPreExpiryTimerFencesRuntime", func(t *testing.T) {
-		mArbTS := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, nil))
+		mArbTS := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, nil, t.TempDir()))
 		defer mArbTS.Close()
 
 		p2 := newTestHAHub(t, "hub-mono", "p-tok", HAOptions{PeerToken: peerTok, LeaseURL: mArbTS.URL})
@@ -2356,7 +2356,7 @@ func TestHAR3OutagePromoteServerGate(t *testing.T) {
 	var clockMu sync.Mutex
 	sharedNow := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
 	getNow := func() time.Time { clockMu.Lock(); defer clockMu.Unlock(); return sharedNow }
-	arbTS := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, getNow))
+	arbTS := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, getNow, t.TempDir()))
 	defer arbTS.Close()
 
 	pArb := newTestHAHub(t, "hub-arb-p", "p-tok", HAOptions{PeerToken: peerTok, LeaseURL: arbTS.URL})
@@ -2433,84 +2433,7 @@ func TestHAR3OutagePromoteServerGate(t *testing.T) {
 }
 
 func TestHAR3RevokingUnreachableStandbyBlocksAutoPromote(t *testing.T) {
-	peerTok := "r3-revoke-503-tok"
-	var clockMu sync.Mutex
-	sharedNow := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
-	getNow := func() time.Time {
-		clockMu.Lock()
-		defer clockMu.Unlock()
-		return sharedNow
-	}
-	advance := func(d time.Duration) {
-		clockMu.Lock()
-		sharedNow = sharedNow.Add(d)
-		clockMu.Unlock()
-	}
-
-	arbiterTS := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, getNow))
-	defer arbiterTS.Close()
-
-	primary := newTestHAHub(t, "hub-primary", "p-tok", HAOptions{PeerToken: peerTok, LeaseURL: arbiterTS.URL})
-	primary.ha.nowFn = getNow
-	if err := primary.ha.ArbitrateLeaseOnce(context.Background()); err != nil {
-		t.Fatalf("primary acquire lease: %v", err)
-	}
-
-	standby := newTestHAHub(t, "standby-revoke", "s-tok", HAOptions{
-		Standby:    true,
-		PrimaryURL: primary.ts.URL,
-		PeerToken:  peerTok,
-		LeaseURL:   arbiterTS.URL,
-	})
-	standby.ha.nowFn = getNow
-
-	// Wrap standby behind a proxy so we can inject 503 on /api/ha/policy during revocation.
-	sbURL, _ := url.Parse(standby.ts.URL)
-	sbRP := httputil.NewSingleHostReverseProxy(sbURL)
-	var failPolicy503 atomic.Bool
-	sbProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if failPolicy503.Load() && r.URL.Path == "/api/ha/policy" {
-			http.Error(w, "standby policy endpoint unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		sbRP.ServeHTTP(w, r)
-	}))
-	defer sbProxy.Close()
-
-	// Activate standby with default grace=10 -> standby receives autoEligible=true, grace=10.
-	if code, res := primary.doJSON(t, http.MethodPost, "/api/ha/warm", map[string]any{
-		"name":   "standby-revoke",
-		"url":    sbProxy.URL,
-		"enable": true,
-	}); code != http.StatusOK {
-		t.Fatalf("add standby = %d (%v)", code, res)
-	}
-	standby.ha.mu.RLock()
-	if !standby.ha.autoEligible || standby.ha.cfg.GraceMin != 10 {
-		standby.ha.mu.RUnlock()
-		t.Fatalf("expected standby activated with autoEligible=true grace=10")
-	}
-	standby.ha.mu.RUnlock()
-
-	// Inject 503 on standby /api/ha/policy, then switch primary to Manual (grace_min=0).
-	failPolicy503.Store(true)
-	if code, res := primary.doJSON(t, http.MethodPut, "/api/ha/grace", map[string]any{"grace_min": 0}); code != http.StatusOK {
-		t.Fatalf("set grace=0 returned %d (%v)", code, res)
-	}
-	if !primary.ha.Status().PolicySyncPending {
-		t.Fatalf("expected primary Status().PolicySyncPending=true after standby 503 on policy push")
-	}
-
-	// Shut down primary and advance clock by 11 minutes (> stale 10m grace and > 5m lease TTL).
-	primary.ts.Close()
-	standby.ha.standbyTickOnce(context.Background(), primary.ts.URL)
-	advance(11 * time.Minute)
-	standby.ha.standbyTickOnce(context.Background(), primary.ts.URL)
-
-	// Standby MUST NOT auto-promote using stale autoEligible=true/grace=10 after primary revoked to manual!
-	if standby.ha.Role() != "standby" {
-		t.Fatalf("R3 P1-1: unreachable standby auto-promoted with stale policy after primary switched to manual (role=%s)", standby.ha.Role())
-	}
+	testRevoke(t, "standby")
 }
 
 func TestHAR3ColdBackupMirrorFailureConsistentCommit(t *testing.T) {
@@ -2590,7 +2513,7 @@ func TestHAR3FailbackAfterOutageAutoFailover(t *testing.T) {
 		clockMu.Unlock()
 	}
 
-	arbiterTS := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, getNow))
+	arbiterTS := httptest.NewServer(NewHALeaseArbiterHandler(peerTok, getNow, t.TempDir()))
 	defer arbiterTS.Close()
 
 	arbURL, _ := url.Parse(arbiterTS.URL)

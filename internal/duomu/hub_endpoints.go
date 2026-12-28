@@ -435,12 +435,15 @@ func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
 	// haWriteMu.RLock so concurrent fencing/DisconnectAllRemotes can never miss
 	// a tunnel that passed initial admission before fencing completed.
 	s.haWriteMu.RLock()
+	s.haAttachMu.Lock()
 	if s.ha != nil && !s.ha.AcceptsBusinessWrites() {
+		s.haAttachMu.Unlock()
 		s.haWriteMu.RUnlock()
 		sess.Close()
 		return
 	}
 	s.herdr.attach(m)
+	s.haAttachMu.Unlock()
 	s.haWriteMu.RUnlock()
 	if s.sup != nil {
 		s.sup.nodeConnected(m.ID, m.Name, m.epoch, time.Now())

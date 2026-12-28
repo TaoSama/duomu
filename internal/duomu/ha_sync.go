@@ -251,11 +251,35 @@ func (m *haManager) ApplyStandbyPolicy(ver uint64, eligible bool, graceMin int) 
 	return m.saveLocalStateLocked()
 }
 
-func (m *haManager) pushPolicyToStandbys(ctx context.Context) {
+func (m *haManager) bumpPolicyLocked() {
+	m.policyVersion++
+	m.arbiterPolicyPending = strings.TrimSpace(m.opts.LeaseURL) != ""
+}
+
+func (m *haManager) confirmArbiterPolicy(ctx context.Context, version uint64) error {
+	if err := m.publishArbiterPolicy(ctx); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if version != m.policyVersion {
+		return errHAStaleConfig
+	}
+	if m.arbiterPolicyPending {
+		m.arbiterPolicyPending = false
+		if err := m.saveLocalStateLocked(); err != nil {
+			m.arbiterPolicyPending = true
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *haManager) pushPolicyToStandbys(ctx context.Context) error {
 	m.mu.RLock()
 	if m.role != "primary" {
 		m.mu.RUnlock()
-		return
+		return errHALeaseLocked
 	}
 	type target struct {
 		ws       WarmStandby
@@ -263,6 +287,7 @@ func (m *haManager) pushPolicyToStandbys(ctx context.Context) {
 		eligible bool
 		grace    int
 	}
+	version := m.policyVersion
 	var targets []target
 	for _, ws := range m.cfg.WarmStandbys {
 		ver, elig, grace := m.standbyPolicyForLocked(ws)
@@ -270,7 +295,7 @@ func (m *haManager) pushPolicyToStandbys(ctx context.Context) {
 	}
 	m.mu.RUnlock()
 
-	_ = m.publishArbiterPolicy(ctx)
+	arbErr := m.confirmArbiterPolicy(ctx, version)
 
 	for _, t := range targets {
 		pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
@@ -287,12 +312,16 @@ func (m *haManager) pushPolicyToStandbys(ctx context.Context) {
 				wantPending := pushErr != nil
 				if m.cfg.WarmStandbys[idx].PolicySyncPending != wantPending {
 					m.cfg.WarmStandbys[idx].PolicySyncPending = wantPending
-					_ = m.saveConfigLocked()
+					if err := m.saveConfigLocked(); err != nil {
+						m.mu.Unlock()
+						return err
+					}
 				}
 			}
 		}
 		m.mu.Unlock()
 	}
+	return arbErr
 }
 
 // pushSnapshotToStandby pushes a consistent, versioned herd.db snapshot and
@@ -559,6 +588,10 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 	snapSHA := m.standbySnapSHA
 	snapSeq := m.standbySyncSeq
 	wasStandby := m.role == "standby"
+	if action == "auto-promote" && (!wasStandby || !m.autoEligible || m.policyVersion == 0 || m.cfg.GraceMin <= 0 || strings.TrimSpace(m.opts.LeaseURL) == "") {
+		m.mu.Unlock()
+		return HALease{}, errHAPolicyRevoked
+	}
 	graceMin := m.cfg.GraceMin
 	policyVer := m.policyVersion
 	m.mu.Unlock()
@@ -609,9 +642,7 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 	m.cfg.PersistedRole = "primary"
 	m.cfg.Pending = nil
 	m.needsBootArbitration = false
-	if !promotedDeadline.IsZero() {
-		m.setLeaseDeadlineLocked(promotedDeadline)
-	}
+
 	m.cfg.Lease = HALease{
 		Epoch:     epoch,
 		Holder:    holderName,
@@ -619,6 +650,9 @@ func (m *haManager) PromoteLocalWithExpect(epoch uint64, action, holderName, hol
 		HolderURL: holderURL,
 		Fenced:    false,
 		UpdatedAt: now,
+	}
+	if !promotedDeadline.IsZero() {
+		m.setLeaseDeadlineLocked(promotedDeadline)
 	}
 	m.cfg.LastTransition = &HATransition{
 		Epoch:       epoch,
@@ -683,6 +717,7 @@ func (m *haManager) DemoteLocal(epoch uint64, action, newHolder string) (HALease
 	m.mu.Lock()
 	now := m.now()
 	m.stopLeaseTimerLocked()
+	m.setCommitLeaseLocked(time.Time{})
 	m.role = "standby"
 	m.cfg.PersistedRole = "standby"
 	m.cfg.Pending = nil
@@ -806,14 +841,16 @@ func (m *haManager) AddWarmStandby(ctx context.Context, name, rawURL, peerTok st
 		m.cfg.ActiveWarmID = ws.ID
 	}
 	m.configVersion++
-	m.policyVersion++
+	m.bumpPolicyLocked()
 	if err := m.saveConfigLocked(); err != nil {
 		m.mu.Unlock()
 		return WarmStandby{}, err
 	}
 	m.mu.Unlock()
 
-	m.pushPolicyToStandbys(ctx)
+	if err := m.pushPolicyToStandbys(ctx); err != nil {
+		return WarmStandby{}, err
+	}
 	if enable {
 		go m.PushHubCandidatesToNodes(context.Background())
 	}
@@ -901,7 +938,7 @@ func (m *haManager) UpdateWarmStandby(ctx context.Context, id, name, rawURL, pee
 	m.configVersion++
 	isActive := m.cfg.ActiveWarmID == id
 	if isActive && urlChanged {
-		m.policyVersion++
+		m.bumpPolicyLocked()
 	}
 	if err := m.saveConfigLocked(); err != nil {
 		m.mu.Unlock()
@@ -910,7 +947,9 @@ func (m *haManager) UpdateWarmStandby(ctx context.Context, id, name, rawURL, pee
 	m.mu.Unlock()
 
 	if isActive && urlChanged {
-		m.pushPolicyToStandbys(ctx)
+		if err := m.pushPolicyToStandbys(ctx); err != nil {
+			return WarmStandby{}, err
+		}
 		go m.PushHubCandidatesToNodes(context.Background())
 	}
 	return updated.redacted(), nil
@@ -935,20 +974,23 @@ func (m *haManager) DeleteWarmStandby(id string) error {
 		m.cfg.ActiveWarmID = ""
 	}
 	m.configVersion++
-	m.policyVersion++
+	m.bumpPolicyLocked()
 	pVer := m.policyVersion
 	err := m.saveConfigLocked()
 	m.mu.Unlock()
 	if err == nil {
-		_ = m.publishArbiterPolicy(context.Background())
+		err = m.confirmArbiterPolicy(context.Background(), pVer)
 		// Explicitly revoke auto-failover eligibility on the removed standby.
 		pctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		_ = m.callPeerJSON(pctx, removed, removed.URL+"/api/ha/policy", map[string]any{
+		peerErr := m.callPeerJSON(pctx, removed, removed.URL+"/api/ha/policy", map[string]any{
 			"policy_version": pVer,
 			"auto_eligible":  false,
 			"grace_min":      0,
 		})
 		cancel()
+		if peerErr != nil {
+			log.Printf("ha: removed standby policy push failed: %v", peerErr)
+		}
 		if wasActive {
 			go m.PushHubCandidatesToNodes(context.Background())
 		}
@@ -967,11 +1009,11 @@ func (m *haManager) SetActiveWarmStandby(ctx context.Context, id string) error {
 	if id == "" {
 		m.cfg.ActiveWarmID = ""
 		m.configVersion++
-		m.policyVersion++
+		m.bumpPolicyLocked()
 		err := m.saveConfigLocked()
 		m.mu.Unlock()
 		if err == nil {
-			m.pushPolicyToStandbys(ctx)
+			err = m.pushPolicyToStandbys(ctx)
 			go m.PushHubCandidatesToNodes(context.Background())
 		}
 		return err
@@ -1019,12 +1061,12 @@ func (m *haManager) SetActiveWarmStandby(ctx context.Context, id string) error {
 	m.cfg.WarmStandbys[idx].LastError = ""
 	m.cfg.ActiveWarmID = id
 	m.configVersion++
-	m.policyVersion++
+	m.bumpPolicyLocked()
 	err = m.saveConfigLocked()
 	m.mu.Unlock()
 
 	if err == nil {
-		m.pushPolicyToStandbys(ctx)
+		err = m.pushPolicyToStandbys(ctx)
 		go m.PushHubCandidatesToNodes(context.Background())
 	}
 	return err
@@ -1038,11 +1080,11 @@ func (m *haManager) SetGraceMin(min int) error {
 	}
 	m.mu.Lock()
 	m.cfg.GraceMin = min
-	m.policyVersion++
+	m.bumpPolicyLocked()
 	err := m.saveConfigLocked()
 	m.mu.Unlock()
 	if err == nil {
-		m.pushPolicyToStandbys(context.Background())
+		err = m.pushPolicyToStandbys(context.Background())
 	}
 	return err
 }
@@ -1298,6 +1340,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 		m.mu.Lock()
 		prevEpoch := m.cfg.Lease.Epoch
 		m.stopLeaseTimerLocked()
+		m.setCommitLeaseLocked(time.Time{})
 		m.role = "fenced"
 		m.cfg.PersistedRole = "fenced"
 		m.cfg.Lease.Fenced = true
@@ -1674,7 +1717,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 	m.cfg.PersistedRole = "primary"
 	m.cfg.Pending = nil
 	m.needsBootArbitration = false
-	m.setLeaseDeadlineLocked(newLeaseExpires)
+
 	m.cfg.Lease = HALease{
 		Epoch:     nextEpoch,
 		Holder:    pName,
@@ -1683,6 +1726,7 @@ func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatu
 		Fenced:    false,
 		UpdatedAt: doneAt,
 	}
+	m.setLeaseDeadlineLocked(newLeaseExpires)
 	m.cfg.LastTransition = &HATransition{
 		Epoch:       nextEpoch,
 		Action:      "failback",
@@ -2062,14 +2106,11 @@ func (m *haManager) pollActiveStandbyOnce(ctx context.Context) {
 	}
 }
 
-// fenceSelf atomically fences this Hub under haWriteMu.Lock(), disconnects all
-// remote node tunnels, stops active runtime loops, and persists the fenced state.
+// Revoke before draining. A blocked handler cannot delay expiry or runtime shutdown.
 func (m *haManager) fenceSelf(epoch uint64, holderID, holderName, reason string) {
-	if m.srv != nil {
-		m.srv.haWriteMu.Lock()
-	}
 	m.mu.Lock()
 	now := m.now()
+	m.setCommitLeaseLocked(time.Time{})
 	m.stopLeaseTimerLocked()
 	m.role = "fenced"
 	m.cfg.PersistedRole = "fenced"
@@ -2095,11 +2136,12 @@ func (m *haManager) fenceSelf(epoch uint64, holderID, holderName, reason string)
 	_ = m.saveLocalStateLocked()
 	m.mu.Unlock()
 	if m.srv != nil {
+		m.srv.stopActiveRuntime()
+		m.srv.haAttachMu.Lock()
 		if m.srv.herdr != nil {
 			m.srv.herdr.DisconnectAllRemotes()
 		}
-		m.srv.haWriteMu.Unlock()
-		m.srv.stopActiveRuntime()
+		m.srv.haAttachMu.Unlock()
 	}
 }
 
@@ -2158,6 +2200,11 @@ func (m *haManager) ArbitrateLeaseOnce(ctx context.Context) error {
 			return err
 		}
 		m.mu.Lock()
+		if m.role != "primary" || m.cfg.Lease.Epoch != epoch || !m.now().Before(m.leaseExpiresAt) {
+			m.mu.Unlock()
+			m.fenceIfLeaseExpired()
+			return errHALeaseExpired
+		}
 		m.setLeaseDeadlineLocked(deadline)
 		_ = m.saveLocalStateLocked()
 		m.mu.Unlock()
@@ -2228,7 +2275,7 @@ func (m *haManager) Run(ctx context.Context) {
 			coldID := m.cfg.ColdMachineID
 			coldSched := m.cfg.ColdSchedule
 			coldRec := m.cfg.ColdHistory[coldID]
-			needPolicySync := false
+			needPolicySync := m.arbiterPolicyPending
 			for _, w := range m.cfg.WarmStandbys {
 				if w.PolicySyncPending {
 					needPolicySync = true
@@ -2238,7 +2285,9 @@ func (m *haManager) Run(ctx context.Context) {
 			m.mu.RUnlock()
 
 			if role == "primary" && needPolicySync {
-				m.pushPolicyToStandbys(ctx)
+				if err := m.pushPolicyToStandbys(ctx); err != nil {
+					log.Printf("ha: policy retry failed: %v", err)
+				}
 			}
 
 			// Run initial backup when LastOKAt is zero, or periodic backup when overdue.

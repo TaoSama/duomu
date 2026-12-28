@@ -3,8 +3,7 @@ package duomu
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
+
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,7 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
+
 	"time"
 )
 
@@ -33,29 +32,30 @@ var (
 // can NEVER clobber this Hub's local role, pending failover journal, sequence
 // counters, or standby auto-failover policy.
 type HALocalState struct {
-	Version          int                   `json:"version"`
-	Role             string                `json:"role"` // "primary" | "standby" | "fenced"
-	Lease            HALease               `json:"lease"`
-	LeaseExpiresAt   time.Time             `json:"lease_expires_at,omitempty"`
-	Pending          *HATransition         `json:"pending,omitempty"`
-	LastTransition   *HATransition         `json:"last_transition,omitempty"`
-	PrimarySyncSeq   uint64                `json:"primary_sync_seq,omitempty"`
-	StandbySnapEpoch uint64                `json:"standby_snap_epoch,omitempty"`
-	StandbySyncSeq   uint64                `json:"standby_sync_seq,omitempty"`
-	StandbySnapSHA   string                `json:"standby_snap_sha,omitempty"`
-	StandbySnapPath  string                `json:"standby_snap_path,omitempty"`
-	StandbySyncAt    time.Time             `json:"standby_sync_at,omitempty"`
-	StandbySyncBytes int64                 `json:"standby_sync_bytes,omitempty"`
-	WarmStandbys     []WarmStandby         `json:"warm_standbys,omitempty"`
-	ActiveWarmID     string                `json:"active_warm_id,omitempty"`
-	GraceMin         int                   `json:"grace_min"`
-	GraceSet         bool                  `json:"grace_set,omitempty"`
-	ColdMachineID    string                `json:"cold_machine_id,omitempty"`
-	ColdSchedule     string                `json:"cold_schedule,omitempty"`
-	ColdHistory      map[string]ColdRecord `json:"cold_history,omitempty"`
-	PolicyVersion    uint64                `json:"policy_version,omitempty"`
-	AutoEligible     bool                  `json:"auto_eligible,omitempty"`
-	UpdatedAt        time.Time             `json:"updated_at,omitempty"`
+	Version              int                   `json:"version"`
+	Role                 string                `json:"role"` // "primary" | "standby" | "fenced"
+	Lease                HALease               `json:"lease"`
+	LeaseExpiresAt       time.Time             `json:"lease_expires_at,omitempty"`
+	Pending              *HATransition         `json:"pending,omitempty"`
+	LastTransition       *HATransition         `json:"last_transition,omitempty"`
+	PrimarySyncSeq       uint64                `json:"primary_sync_seq,omitempty"`
+	StandbySnapEpoch     uint64                `json:"standby_snap_epoch,omitempty"`
+	StandbySyncSeq       uint64                `json:"standby_sync_seq,omitempty"`
+	StandbySnapSHA       string                `json:"standby_snap_sha,omitempty"`
+	StandbySnapPath      string                `json:"standby_snap_path,omitempty"`
+	StandbySyncAt        time.Time             `json:"standby_sync_at,omitempty"`
+	StandbySyncBytes     int64                 `json:"standby_sync_bytes,omitempty"`
+	WarmStandbys         []WarmStandby         `json:"warm_standbys,omitempty"`
+	ActiveWarmID         string                `json:"active_warm_id,omitempty"`
+	GraceMin             int                   `json:"grace_min"`
+	GraceSet             bool                  `json:"grace_set,omitempty"`
+	ColdMachineID        string                `json:"cold_machine_id,omitempty"`
+	ColdSchedule         string                `json:"cold_schedule,omitempty"`
+	ColdHistory          map[string]ColdRecord `json:"cold_history,omitempty"`
+	ArbiterPolicyPending bool                  `json:"arbiter_policy_pending,omitempty"`
+	PolicyVersion        uint64                `json:"policy_version,omitempty"`
+	AutoEligible         bool                  `json:"auto_eligible,omitempty"`
+	UpdatedAt            time.Time             `json:"updated_at,omitempty"`
 }
 
 func (m *haManager) localStatePath() string {
@@ -109,7 +109,7 @@ func (m *haManager) loadLocalState() bool {
 	if st.StandbySyncBytes > 0 {
 		m.standbySyncBytes = st.StandbySyncBytes
 	}
-	if st.WarmStandbys != nil {
+	if st.WarmStandbys != nil || st.Version > 0 {
 		m.cfg.WarmStandbys = st.WarmStandbys
 	}
 	if st.ActiveWarmID != "" || st.Version > 0 {
@@ -130,6 +130,7 @@ func (m *haManager) loadLocalState() bool {
 	if st.PolicyVersion > m.policyVersion {
 		m.policyVersion = st.PolicyVersion
 	}
+	m.arbiterPolicyPending = st.ArbiterPolicyPending
 	m.autoEligible = st.AutoEligible
 	if m.role == "fenced" {
 		if m.cfg.Pending != nil && m.cfg.Pending.Stage != "" {
@@ -153,29 +154,30 @@ func (m *haManager) saveLocalStateLocked() error {
 		return err
 	}
 	st := HALocalState{
-		Version:          1,
-		Role:             m.role,
-		Lease:            m.cfg.Lease,
-		LeaseExpiresAt:   m.leaseExpiresAt,
-		Pending:          m.cfg.Pending,
-		LastTransition:   m.cfg.LastTransition,
-		PrimarySyncSeq:   m.primarySyncSeq,
-		StandbySnapEpoch: m.standbySnapEpoch,
-		StandbySyncSeq:   m.standbySyncSeq,
-		StandbySnapSHA:   m.standbySnapSHA,
-		StandbySnapPath:  m.standbySnapPath,
-		StandbySyncAt:    m.standbySyncAt,
-		StandbySyncBytes: m.standbySyncBytes,
-		WarmStandbys:     m.cfg.WarmStandbys,
-		ActiveWarmID:     m.cfg.ActiveWarmID,
-		GraceMin:         m.cfg.GraceMin,
-		GraceSet:         true,
-		ColdMachineID:    m.cfg.ColdMachineID,
-		ColdSchedule:     m.cfg.ColdSchedule,
-		ColdHistory:      m.cfg.ColdHistory,
-		PolicyVersion:    m.policyVersion,
-		AutoEligible:     m.autoEligible,
-		UpdatedAt:        m.now(),
+		Version:              1,
+		Role:                 m.role,
+		Lease:                m.cfg.Lease,
+		LeaseExpiresAt:       m.leaseExpiresAt,
+		Pending:              m.cfg.Pending,
+		LastTransition:       m.cfg.LastTransition,
+		PrimarySyncSeq:       m.primarySyncSeq,
+		StandbySnapEpoch:     m.standbySnapEpoch,
+		StandbySyncSeq:       m.standbySyncSeq,
+		StandbySnapSHA:       m.standbySnapSHA,
+		StandbySnapPath:      m.standbySnapPath,
+		StandbySyncAt:        m.standbySyncAt,
+		StandbySyncBytes:     m.standbySyncBytes,
+		WarmStandbys:         m.cfg.WarmStandbys,
+		ActiveWarmID:         m.cfg.ActiveWarmID,
+		GraceMin:             m.cfg.GraceMin,
+		GraceSet:             true,
+		ColdMachineID:        m.cfg.ColdMachineID,
+		ColdSchedule:         m.cfg.ColdSchedule,
+		ColdHistory:          m.cfg.ColdHistory,
+		PolicyVersion:        m.policyVersion,
+		AutoEligible:         m.autoEligible,
+		ArbiterPolicyPending: m.arbiterPolicyPending,
+		UpdatedAt:            m.now(),
 	}
 	b, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
@@ -212,357 +214,6 @@ type HALeaseGrant struct {
 	AutoPolicy *HAAutoPolicy `json:"auto_policy,omitempty"`
 	Code       string        `json:"code,omitempty"`
 	Error      string        `json:"error,omitempty"`
-}
-
-// NewHALeaseArbiterHandler returns a reference HTTP exclusive lease arbiter
-// implementing monotonic epoch CAS with time-bounded leases and versioned
-// auto-failover authorization. Production deployments may run this on an
-// independent 3rd host/witness (or any service implementing the same
-// POST /acquire, /renew, /release, /policy, GET /status contract).
-func NewHALeaseArbiterHandler(peerToken string, nowFn func() time.Time) http.Handler {
-	if nowFn == nil {
-		nowFn = time.Now
-	}
-	var mu sync.Mutex
-	var (
-		epoch         uint64
-		holderID      string
-		holderName    string
-		holderURL     string
-		expiresAt     time.Time
-		released      bool
-		autoPolicy    HAAutoPolicy
-		hasAutoPolicy bool
-	)
-
-	copyPolicy := func() *HAAutoPolicy {
-		if !hasAutoPolicy {
-			return nil
-		}
-		cp := autoPolicy
-		return &cp
-	}
-
-	checkAuth := func(r *http.Request) bool {
-		if strings.TrimSpace(peerToken) == "" {
-			return true
-		}
-		got := strings.TrimSpace(r.Header.Get(haPeerTokenHeader))
-		if got == "" {
-			if a := r.Header.Get("Authorization"); strings.HasPrefix(a, "Bearer ") {
-				got = strings.TrimSpace(strings.TrimPrefix(a, "Bearer "))
-			}
-		}
-		x, y := sha256.Sum256([]byte(got)), sha256.Sum256([]byte(strings.TrimSpace(peerToken)))
-		return subtle.ConstantTimeCompare(x[:], y[:]) == 1
-	}
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
-		if !checkAuth(r) {
-			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
-			return
-		}
-		mu.Lock()
-		now := nowFn()
-		exp := expiresAt.IsZero() || !now.Before(expiresAt) || released
-		grant := HALeaseGrant{
-			OK:         true,
-			Epoch:      epoch,
-			HolderID:   holderID,
-			HolderName: holderName,
-			HolderURL:  holderURL,
-			ExpiresAt:  expiresAt,
-			Expired:    exp,
-			Released:   released,
-			AutoPolicy: copyPolicy(),
-		}
-		mu.Unlock()
-		writeJSON(w, http.StatusOK, grant)
-	})
-
-	mux.HandleFunc("POST /policy", func(w http.ResponseWriter, r *http.Request) {
-		if !checkAuth(r) {
-			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
-			return
-		}
-		var req struct {
-			HolderID string       `json:"holder_id"`
-			Epoch    uint64       `json:"epoch"`
-			Policy   HAAutoPolicy `json:"policy"`
-		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid request"})
-			return
-		}
-		req.HolderID = strings.TrimSpace(req.HolderID)
-		mu.Lock()
-		defer mu.Unlock()
-		now := nowFn()
-		activeOther := holderID != "" && req.HolderID != "" && holderID != req.HolderID && !released && now.Before(expiresAt)
-		if activeOther {
-			writeJSON(w, http.StatusConflict, HALeaseGrant{
-				OK:         false,
-				Epoch:      epoch,
-				HolderID:   holderID,
-				HolderName: holderName,
-				HolderURL:  holderURL,
-				ExpiresAt:  expiresAt,
-				AutoPolicy: copyPolicy(),
-				Error:      "policy update rejected: lease held by another hub",
-			})
-			return
-		}
-		if req.Epoch > 0 && req.Epoch < epoch {
-			writeJSON(w, http.StatusConflict, HALeaseGrant{
-				OK:         false,
-				Epoch:      epoch,
-				HolderID:   holderID,
-				HolderName: holderName,
-				HolderURL:  holderURL,
-				ExpiresAt:  expiresAt,
-				AutoPolicy: copyPolicy(),
-				Error:      fmt.Sprintf("stale policy epoch %d < %d", req.Epoch, epoch),
-			})
-			return
-		}
-		if !hasAutoPolicy || req.Policy.PolicyVersion >= autoPolicy.PolicyVersion {
-			autoPolicy = req.Policy
-			autoPolicy.UpdatedAt = now
-			hasAutoPolicy = true
-		}
-		writeJSON(w, http.StatusOK, HALeaseGrant{
-			OK:         true,
-			Epoch:      epoch,
-			HolderID:   holderID,
-			HolderName: holderName,
-			HolderURL:  holderURL,
-			ExpiresAt:  expiresAt,
-			AutoPolicy: copyPolicy(),
-		})
-	})
-
-	mux.HandleFunc("POST /acquire", func(w http.ResponseWriter, r *http.Request) {
-		if !checkAuth(r) {
-			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
-			return
-		}
-		var req struct {
-			HolderID      string        `json:"holder_id"`
-			HolderName    string        `json:"holder_name"`
-			HolderURL     string        `json:"holder_url"`
-			MinEpoch      uint64        `json:"min_epoch"`
-			TTLMS         int64         `json:"ttl_ms"`
-			Reason        string        `json:"reason"`
-			PolicyVersion uint64        `json:"policy_version"`
-			AutoPolicy    *HAAutoPolicy `json:"auto_policy"`
-		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid request"})
-			return
-		}
-		req.HolderID = strings.TrimSpace(req.HolderID)
-		if req.HolderID == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "holder_id required"})
-			return
-		}
-		ttl := time.Duration(req.TTLMS) * time.Millisecond
-		if ttl <= 0 {
-			ttl = 30 * time.Second
-		}
-
-		mu.Lock()
-		defer mu.Unlock()
-		now := nowFn()
-		activeOther := holderID != "" && holderID != req.HolderID && !released && now.Before(expiresAt)
-		if activeOther {
-			writeJSON(w, http.StatusConflict, HALeaseGrant{
-				OK:         false,
-				Epoch:      epoch,
-				HolderID:   holderID,
-				HolderName: holderName,
-				HolderURL:  holderURL,
-				ExpiresAt:  expiresAt,
-				AutoPolicy: copyPolicy(),
-				Error:      "lease held by active primary",
-			})
-			return
-		}
-		if req.Reason == "auto_failover" && hasAutoPolicy {
-			if !autoPolicy.Enabled || autoPolicy.GraceMin <= 0 {
-				writeJSON(w, http.StatusConflict, HALeaseGrant{
-					OK:         false,
-					Epoch:      epoch,
-					HolderID:   holderID,
-					HolderName: holderName,
-					HolderURL:  holderURL,
-					ExpiresAt:  expiresAt,
-					AutoPolicy: copyPolicy(),
-					Code:       "auto_policy_revoked",
-					Error:      "auto-failover revoked or set to manual by primary",
-				})
-				return
-			}
-			if req.PolicyVersion < autoPolicy.PolicyVersion {
-				writeJSON(w, http.StatusConflict, HALeaseGrant{
-					OK:         false,
-					Epoch:      epoch,
-					HolderID:   holderID,
-					HolderName: holderName,
-					HolderURL:  holderURL,
-					ExpiresAt:  expiresAt,
-					AutoPolicy: copyPolicy(),
-					Code:       "stale_policy",
-					Error:      fmt.Sprintf("stale standby auto-failover policy version %d < %d", req.PolicyVersion, autoPolicy.PolicyVersion),
-				})
-				return
-			}
-			if autoPolicy.AllowedURL != "" || autoPolicy.AllowedName != "" {
-				normReqURL, _ := normalizeHAURL(req.HolderURL)
-				normAllowURL, _ := normalizeHAURL(autoPolicy.AllowedURL)
-				urlMatch := normReqURL != "" && normAllowURL != "" && strings.EqualFold(normReqURL, normAllowURL)
-				nameMatch := strings.TrimSpace(req.HolderName) != "" && strings.TrimSpace(autoPolicy.AllowedName) != "" &&
-					strings.EqualFold(strings.TrimSpace(req.HolderName), strings.TrimSpace(autoPolicy.AllowedName))
-				if !urlMatch && !nameMatch {
-					writeJSON(w, http.StatusConflict, HALeaseGrant{
-						OK:         false,
-						Epoch:      epoch,
-						HolderID:   holderID,
-						HolderName: holderName,
-						HolderURL:  holderURL,
-						ExpiresAt:  expiresAt,
-						AutoPolicy: copyPolicy(),
-						Code:       "standby_not_authorized",
-						Error:      "standby is not authorized for automatic failover",
-					})
-					return
-				}
-			}
-		}
-		if req.MinEpoch > 0 && req.MinEpoch < epoch {
-			writeJSON(w, http.StatusConflict, HALeaseGrant{
-				OK:         false,
-				Epoch:      epoch,
-				HolderID:   holderID,
-				HolderName: holderName,
-				HolderURL:  holderURL,
-				ExpiresAt:  expiresAt,
-				AutoPolicy: copyPolicy(),
-				Error:      fmt.Sprintf("stale epoch %d < %d", req.MinEpoch, epoch),
-			})
-			return
-		}
-		if holderID != req.HolderID || released || !now.Before(expiresAt) || epoch == 0 {
-			epoch++
-			if req.MinEpoch > epoch {
-				epoch = req.MinEpoch
-			}
-		} else if req.MinEpoch > epoch {
-			epoch = req.MinEpoch
-		}
-		holderID = req.HolderID
-		holderName = req.HolderName
-		holderURL = req.HolderURL
-		expiresAt = now.Add(ttl)
-		released = false
-		if req.AutoPolicy != nil && (!hasAutoPolicy || req.AutoPolicy.PolicyVersion >= autoPolicy.PolicyVersion) {
-			autoPolicy = *req.AutoPolicy
-			autoPolicy.UpdatedAt = now
-			hasAutoPolicy = true
-		}
-		writeJSON(w, http.StatusOK, HALeaseGrant{
-			OK:         true,
-			Epoch:      epoch,
-			HolderID:   holderID,
-			HolderName: holderName,
-			HolderURL:  holderURL,
-			TTLMS:      ttl.Milliseconds(),
-			ExpiresAt:  expiresAt,
-			AutoPolicy: copyPolicy(),
-		})
-	})
-
-	mux.HandleFunc("POST /renew", func(w http.ResponseWriter, r *http.Request) {
-		if !checkAuth(r) {
-			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
-			return
-		}
-		var req struct {
-			HolderID   string        `json:"holder_id"`
-			Epoch      uint64        `json:"epoch"`
-			TTLMS      int64         `json:"ttl_ms"`
-			AutoPolicy *HAAutoPolicy `json:"auto_policy"`
-		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid request"})
-			return
-		}
-		ttl := time.Duration(req.TTLMS) * time.Millisecond
-		if ttl <= 0 {
-			ttl = 30 * time.Second
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		now := nowFn()
-		if holderID != req.HolderID || epoch != req.Epoch || released || !now.Before(expiresAt) {
-			writeJSON(w, http.StatusConflict, HALeaseGrant{
-				OK:         false,
-				Epoch:      epoch,
-				HolderID:   holderID,
-				HolderName: holderName,
-				HolderURL:  holderURL,
-				ExpiresAt:  expiresAt,
-				Expired:    !now.Before(expiresAt),
-				Released:   released,
-				AutoPolicy: copyPolicy(),
-				Error:      "lease lost or superseded",
-			})
-			return
-		}
-		expiresAt = now.Add(ttl)
-		if req.AutoPolicy != nil && (!hasAutoPolicy || req.AutoPolicy.PolicyVersion >= autoPolicy.PolicyVersion) {
-			autoPolicy = *req.AutoPolicy
-			autoPolicy.UpdatedAt = now
-			hasAutoPolicy = true
-		}
-		writeJSON(w, http.StatusOK, HALeaseGrant{
-			OK:         true,
-			Epoch:      epoch,
-			HolderID:   holderID,
-			HolderName: holderName,
-			HolderURL:  holderURL,
-			TTLMS:      ttl.Milliseconds(),
-			ExpiresAt:  expiresAt,
-			AutoPolicy: copyPolicy(),
-		})
-	})
-
-	mux.HandleFunc("POST /release", func(w http.ResponseWriter, r *http.Request) {
-		if !checkAuth(r) {
-			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
-			return
-		}
-		var req struct {
-			HolderID string `json:"holder_id"`
-			Epoch    uint64 `json:"epoch"`
-		}
-		_ = json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req)
-		mu.Lock()
-		defer mu.Unlock()
-		if holderID == req.HolderID && (req.Epoch == 0 || req.Epoch == epoch) {
-			released = true
-			expiresAt = nowFn()
-		}
-		writeJSON(w, http.StatusOK, HALeaseGrant{
-			OK:         true,
-			Epoch:      epoch,
-			HolderID:   holderID,
-			Released:   released,
-			AutoPolicy: copyPolicy(),
-		})
-	})
-
-	return mux
 }
 
 // computeLeaseTTL returns a lease duration strictly shorter than grace_min
@@ -630,6 +281,7 @@ func (m *haManager) setLeaseDeadlineLocked(deadline time.Time) {
 	if deadline.IsZero() || strings.TrimSpace(m.opts.LeaseURL) == "" || m.role != "primary" {
 		return
 	}
+	m.setCommitLeaseLocked(deadline)
 	wait := deadline.Sub(m.now())
 	if wait <= 0 {
 		go m.fenceIfLeaseExpired()
@@ -762,12 +414,28 @@ func (m *haManager) publishArbiterPolicy(ctx context.Context) error {
 	m.mu.RUnlock()
 	pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	_, _, err := m.callLeaseArbiter(pctx, "/policy", map[string]any{
+	grant, _, err := m.callLeaseArbiter(pctx, "/policy", map[string]any{
 		"holder_id": m.leaseHolderID(),
 		"epoch":     epoch,
 		"policy":    pol,
 	})
-	return err
+	if errors.Is(err, errHALeaseUnavailable) {
+		// A witness can still accept the policy via the lease owner's CAS renewal.
+		// Keep the original local deadline, even if this extends the remote lease.
+		m.mu.RLock()
+		remaining := m.leaseExpiresAt.Sub(m.now())
+		m.mu.RUnlock()
+		ttl := max(m.effectiveLeaseTTL(pol.GraceMin), remaining+leaseGuardMargin(remaining)+time.Second)
+		grant, _, err = m.renewArbiterLeaseBounded(ctx, epoch, ttl)
+	}
+	if err != nil || !sameAutoPolicy(grant.AutoPolicy, pol) {
+		return fmt.Errorf("%w: policy change not confirmed, previous authorization may remain active", errHALeaseUnavailable)
+	}
+	return nil
+}
+
+func sameAutoPolicy(a, b *HAAutoPolicy) bool {
+	return a != nil && b != nil && a.PolicyVersion == b.PolicyVersion && a.Enabled == b.Enabled && a.GraceMin == b.GraceMin && a.AllowedName == b.AllowedName && a.AllowedURL == b.AllowedURL
 }
 
 func (m *haManager) acquireArbiterLeaseBounded(ctx context.Context, minEpoch uint64, ttl time.Duration, reason string, policyVer uint64) (HALeaseGrant, time.Time, error) {
@@ -787,6 +455,15 @@ func (m *haManager) acquireArbiterLeaseBounded(ctx context.Context, minEpoch uin
 	grant, _, err := m.callLeaseArbiter(ctx, "/acquire", payload)
 	if err != nil {
 		return grant, time.Time{}, err
+	}
+	if reason == "auto_failover" {
+		pol := grant.AutoPolicy
+		m.mu.RLock()
+		eligible := m.autoEligible && m.policyVersion == policyVer && policyVer > 0 && pol != nil && pol.Enabled && pol.PolicyVersion == policyVer && pol.GraceMin == m.cfg.GraceMin && pol.GraceMin > 0
+		m.mu.RUnlock()
+		if !eligible || !pol.allows(m.primaryName(), m.selfURL()) || grant.HolderID != m.leaseHolderID() {
+			return grant, time.Time{}, errHAPolicyRevoked
+		}
 	}
 	deadline := computeLocalLeaseDeadline(sentAt, ttl, grant.TTLMS)
 	if !m.now().Before(deadline) {

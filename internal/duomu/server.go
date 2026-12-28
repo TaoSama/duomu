@@ -135,6 +135,7 @@ type Server struct {
 	promptButtonsMu    sync.Mutex
 	promptButtonsCache *promptButtonsState
 
+	haAttachMu       sync.Mutex
 	haWriteMu        sync.RWMutex
 	haRuntimeMu      sync.Mutex
 	haRuntimeCancel  context.CancelFunc

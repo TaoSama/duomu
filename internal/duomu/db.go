@@ -13,8 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	_ "modernc.org/sqlite"
 )
 
 // SQLite (WAL) is the source of truth for the super-agent: the trigger inbox,
@@ -269,10 +267,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
 `
 
 func openDB(path string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
-	if err != nil {
-		return nil, err
-	}
+	db := sql.OpenDB(leaseConnector{&leaseDriver{dsn: "file:" + path + "?_pragma=busy_timeout(5000)"}})
 	db.SetMaxOpenConns(1)
 	// Brand-new databases opt into incremental auto_vacuum before any table is
 	// created, so later pruning can reclaim dead pages without a full VACUUM.

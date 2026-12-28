@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -50,6 +51,27 @@ func (s *Server) haLeaseGate(next http.Handler) http.Handler {
 			return
 		}
 		defer s.haWriteMu.RUnlock()
+		if lease := s.ha.businessLease(); lease != nil {
+			ctx, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			body := r.Body
+			done := make(chan struct{})
+			stop := context.AfterFunc(lease.ctx, func() {
+				defer close(done)
+				cancel()
+				if err := http.NewResponseController(w).SetReadDeadline(time.Now()); err != nil && errors.Is(err, http.ErrNotSupported) {
+					if err := body.Close(); err != nil {
+						log.Printf("ha: interrupt request body: %v", err)
+					}
+				}
+			})
+			defer func() {
+				if !stop() {
+					<-done
+				}
+			}()
+			r = r.WithContext(ctx)
+		}
 		next.ServeHTTP(w, r)
 	})
 }
